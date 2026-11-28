@@ -11,7 +11,7 @@ open Syntax
 delta_part StDelta4 diffPart4 applyPart4 fitsPart4 clearPart4 restorePart4 [
   fieldReads : ArrD (Nat × Nat),
   fieldSites : ArrD (Nat × Bool × Ty × List Nat × List (Option String) × String × Option Syntax.Here),
-  fieldTable : ArrD (Nat × Bool × List Nat × List (Option String × Nat)),
+  fieldTable : ArrD (Nat × Bool × List Nat × List (Elab.FieldStep × Nat)),
   calls : ArrD (Nat × Ty × Bool),
   instRows : ListD Nat,
   unrunGiven : ArrD (Nat × Nat × Ty × List (String × Nat) × Syntax.Said × Nat),

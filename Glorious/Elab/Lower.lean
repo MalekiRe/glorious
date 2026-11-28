@@ -64,7 +64,7 @@ structure LowerKept where
   pool : Array (String × List Nat)
   asked : Array ((String × List Nat × Bool) × String)
   /-- The spreads it asked written out (`Copies.spreads`). -/
-  spreads : Array (String × String × Nat) := #[]
+  spreads : Array (String × SpreadKind × Nat) := #[]
   /-- What the type parameters of the implementations it numbered are,
   where the checker found them (`Copies.types`). -/
   types : Array (Nat × List (String × TypeExpr)) := #[]
@@ -164,15 +164,15 @@ def lowering (b : Blocks) (written : List Item) (items : List Syntax.Item) : Exc
 `spread_split` takes a tuple of `n + 1` apart, its first and a tuple of the
 rest; `spread_cons` and `spread_snoc` put one before or after a tuple of
 `n`; `spread_call` calls a callable with a tuple of `n`'s parts. -/
-def spreadItem (name kind : String) (n : Nat) : Syntax.Item :=
+def spreadItem (name : String) (kind : SpreadKind) (n : Nat) : Syntax.Item :=
   let xs := (List.range n).map fun i => s!"%p{i}"
   let pats := xs.map Pattern.var
   let vals := xs.map (Expr.name none ·)
   let clause : Clause := match kind with
-    | "split" => .mk [.tuple (.var "%first" :: pats)] [.expr (.tuple [.name none "%first", .tuple vals])]
-    | "cons" => .mk [.var "%first", .tuple pats] [.expr (.tuple (.name none "%first" :: vals))]
-    | "call" => .mk [.var "%f", .tuple pats] [.expr (.tailCall 0 (.name none "%f") vals)]
-    | _ => .mk [.tuple pats, .var "%last"] [.expr (.tuple (vals ++ [.name none "%last"]))]
+    | .split => .mk [.tuple (.var "%first" :: pats)] [.expr (.tuple [.name none "%first", .tuple vals])]
+    | .cons => .mk [.var "%first", .tuple pats] [.expr (.tuple (.name none "%first" :: vals))]
+    | .call => .mk [.var "%f", .tuple pats] [.expr (.tailCall 0 (.name none "%f") vals)]
+    | .snoc => .mk [.tuple pats, .var "%last"] [.expr (.tuple (vals ++ [.name none "%last"]))]
   Item.fnOf name [] [] none [clause]
 
 /-- Where lowering starts: no copy asked, the implementations numbered as the

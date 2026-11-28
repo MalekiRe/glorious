@@ -33,7 +33,7 @@ copy of it, the families with several instances, the functions that are
 copied, which effect each operation is of, and the function's own name with
 this copy's. -/
 structure Copy where
-  table : List (Nat × String × String × Nat × Nat)
+  table : List (Nat × SiteKind × String × Nat × Nat)
   types : List TypeExpr
   several : List String
   copied : List String
@@ -46,10 +46,10 @@ def Copy.key (c : Copy) (off len : Nat) : String :=
 /-- The name called at the call numbered `id`, as this copy has it. -/
 def Copy.callee (c : Copy) (id : Nat) (x : String) : String :=
   let here := c.table.filter fun (i, _, _, _, _) => i == id && id != 0
-  match here.find? fun (_, kind, e, _, _) => kind == "op" && c.opOf.lookup x == some e && c.several.contains e with
+  match here.find? fun (_, kind, e, _, _) => kind == .op && c.opOf.lookup x == some e && c.several.contains e with
   | some (_, _, _, off, len) => instName x (c.key off len)
   | none =>
-    match here.find? fun (_, kind, f, _, _) => kind == "call" && f == x && c.copied.contains x with
+    match here.find? fun (_, kind, f, _, _) => kind == .call && f == x && c.copied.contains x with
     | some (_, _, _, off, len) => instName x (c.key off len)
     | none => if x == c.self.1 then c.self.2 else x
 
@@ -71,7 +71,7 @@ def copyRewrite (c : Copy) : Flat.FRewrite where
       let id := b.subjectCall subject
       -- The effects this handler handles an instance of, with which.
       let handled := c.table.filterMap fun (i, kind, e, off, len) =>
-        if i == id && id != 0 && kind == "handle" && c.several.contains e then some (e, c.key off len) else none
+        if i == id && id != 0 && kind == .handle && c.several.contains e then some (e, c.key off len) else none
       some (do
         let subject' ← go.ex subject
         let arms' ← arms.mapM fun arm => do
@@ -123,7 +123,7 @@ partial def instancesOf (b : Blocks) (written : List Item) : Except String Insta
       if done.any (·.2.1 == name) then reach fuel rest done
       else
         let more := (tableOf f).filterMap fun (_, kind, g, off, len) =>
-          if kind == "call" && copied.contains g then
+          if kind == .call && copied.contains g then
             let slice := (types.drop off).take len
             some (g, instName g (", ".intercalate (slice.map TypeExpr.spell)), slice)
           else none
@@ -133,7 +133,7 @@ partial def instancesOf (b : Blocks) (written : List Item) : Except String Insta
   let mut found : List (String × List (String × List TypeExpr)) := []
   for (f, _, types) in all do
     for (_, kind, e, off, len) in tableOf f do
-      if kind == "op" || kind == "handle" then
+      if kind == .op || kind == .handle then
         let slice := (types.drop off).take len
         let key := ", ".intercalate (slice.map TypeExpr.spell)
         let known := (found.lookup e).getD []

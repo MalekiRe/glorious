@@ -220,9 +220,15 @@ end
 def unifyAt (what : String) (expected actual : Ty) : M Unit := do
   tryCatchThe Syntax.Said (unify expected actual) fun e => do
     let detail := if e.kinds.any ([.occurs, .unhandled, .lifetime].contains ·) then s!" ({e.msg})" else ""
-    let (wanted, given) := (showTy (← zonk expected), showTy (← zonk actual))
+    let (expected, actual) := (← zonk expected, ← zonk actual)
+    let (wanted, given) := (showTy expected, showTy actual)
+    let headOf := fun (t : Ty) => match t with
+      | .fn [] .. => Syntax.SaidHead.thunk
+      | .con n (_ :: _) => .named (bareName n)
+      | _ => .other
     throwThe Syntax.Said { msg := s!"{what}: expected `{wanted}`, found `{given}`{detail}"
-                           kinds := .mismatch :: e.kinds, expected := wanted, found := given }
+                           kinds := .mismatch :: e.kinds, expected := wanted, found := given
+                           expectedHead := headOf expected, foundHead := headOf actual }
 
 /-! ## The effects of a callee
 

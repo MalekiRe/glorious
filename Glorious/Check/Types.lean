@@ -718,7 +718,7 @@ structure St where
   /-- Each whole number written where a scalar type is wanted, by its
   function and its node's identity there (`Flat.Body.idOf`), with the type:
   made that scalar in Core. -/
-  scalarLits : List (String × Nat × String) := []
+  scalarLits : List (String × Nat × Elab.LitAs) := []
   /-- What it decided of how the program is read, where it found it
   (`Elab.Adjust`). -/
   adjust : List Elab.Adjust := []
@@ -848,7 +848,7 @@ structure St where
   fieldSites : Array (Nat × Bool × Ty × List Nat × List (Option String) × String × Option Syntax.Here) := #[]
   /-- For each, what is gone through to reach the field: at each step the
   constructor, or none for a tuple, and how many fields it has. -/
-  fieldTable : Array (Nat × Bool × List Nat × List (Option String × Nat)) := #[]
+  fieldTable : Array (Nat × Bool × List Nat × List (Elab.FieldStep × Nat)) := #[]
   /-- Every call of a callee with a type, by the call's identity, and whether
   the callee was then seen to perform nothing: its effects were a variable of
   its own that none of its parameters mention. -/
@@ -1092,11 +1092,11 @@ structure St where
   an effect that has type parameters, or calls a function that does: the
   function, the call's number, which of the three (`op`, `handle`, `call`),
   the effect or the function called, and the types that say which instance. -/
-  instSites : Array (FnName × Nat × String × String × List Ty) := #[]
+  instSites : Array (FnName × Nat × Elab.SiteKind × String × List Ty) := #[]
   /-- The same once a function is done: for each, its places with where each
   one's types are among the function's `sites`; and those types, where they
   are known without knowing who calls the function. -/
-  siteTable : List (String × List (Nat × String × String × Nat × Nat)) := []
+  siteTable : List (String × List (Nat × Elab.SiteKind × String × Nat × Nat)) := []
   siteTypes : List (String × List (Option Syntax.TypeExpr)) := []
   /-- Bounds to meet once the types of the group being inferred are known. -/
   bounds : Array Bound := #[]

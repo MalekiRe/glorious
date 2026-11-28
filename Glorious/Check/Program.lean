@@ -1102,7 +1102,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
       (⟨im.dictFn, im.context.length + im.extra.length, names.map fun m =>
         (Syntax.implFnName im.trait.spelled im.head m,
           if im.trait == .of Syntax.destroyTrait then 1
-          else arityBy.getD m 0)⟩ :
+          else arityBy.getD m 0), im.trait.base⟩ :
         Elab.ImplE)) ++ [({ dictFn := Syntax.markerDict, conditions := 0, methods := [] } : Elab.ImplE)]
     -- How each type is destroyed, for the elaborator to write the function:
     -- its own `Drop` first, if it has one, and then for each constructor
@@ -1152,7 +1152,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
     -- are, as calls of them: some are found only once the bounds are met.)
     -- (And each literal found of a type made of it, `u8_of(200)`.)
     let cs := Elab.firstOf s.coercions.toList
-    let lits : Std.HashMap (String × Nat) String := s.scalarLits.foldl (fun m (f, e, t) => m.insert (f, e) t) {}
+    let lits : Std.HashMap (String × Nat) Elab.LitAs := s.scalarLits.foldl (fun m (f, e, t) => m.insert (f, e) t) {}
     let owners : Std.HashSet String := s.scalarLits.foldl (fun m (f, _, _) => m.insert f) {}
     -- (And each borrow of a field and field read by name written out,
     -- `Elab.unfieldBody`.)

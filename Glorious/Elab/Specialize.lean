@@ -496,7 +496,7 @@ the elaborator.
 goes through a reference, the way to the field by number, and what is gone
 through; and for each field read by name, which field it is. -/
 structure FieldInfo where
-  shapes : Std.HashMap Nat (Bool × List Nat × List (Option String × Nat))
+  shapes : Std.HashMap Nat (Bool × List Nat × List (FieldStep × Nat))
   reads : Std.HashMap Nat Nat
   /-- The blocks given what an `is` found, each with the names it then has. -/
   packs : Std.HashMap Nat (List String) := {}
@@ -559,30 +559,22 @@ def unfieldRewrite (info : FieldInfo) : Flat.FRewrite where
       | some (viaRef, path, shape) =>
         -- A step into one of a type's several constructors is followed by
         -- the constructor's name.
-        let stepOf := fun (n : Nat) (c : Option String) =>
-          match c with
-          | some c =>
-            if c.startsWith "#" then [Expr.int (Int.ofNat n), .name none (c.drop 1).toString]
-            else [Expr.int (Int.ofNat n)]
-          | none => [Expr.int (Int.ofNat n)]
+        let stepOf := fun (n : Nat) (step : FieldStep) =>
+          match step with
+          | { several := true, ctor := some c, .. } => [Expr.int (Int.ofNat n), .name none c]
+          | _ => [Expr.int (Int.ofNat n)]
         -- Of what a reference points to, that reference; of a variable, a
         -- borrow of the variable.
         let base := if viaRef then Expr.name none x else .ref uniq x
-        -- (A step marked `*` is past a reference the field before holds: what
-        -- is focused so far is read for that reference, and focused from.)
-        let (base, steps) := (path.zip (shape ++ path.map fun _ => (none, 0))).foldl
-          (fun (acc : Expr × List Expr) (n, c, _) =>
-            match c with
-            | some c =>
-              if c.startsWith "*" then
-                -- (One `*` for each reference gone through.)
-                let stars := (c.toList.takeWhile (· == '*')).length
-                let rest := (c.drop stars).toString
-                let first := Expr.deref (.call 0 (.mark .focus) (acc.1 :: acc.2))
-                ((List.range (stars - 1)).foldl (fun e _ => Expr.deref e) first,
-                  stepOf n (if rest.isEmpty then none else some rest))
-              else (acc.1, acc.2 ++ stepOf n (some c))
-            | none => (acc.1, acc.2 ++ stepOf n none)) (base, [])
+        -- (A step past a reference the field before holds: what is focused
+        -- so far is read for that reference, and focused from.)
+        let (base, steps) := (path.zip (shape ++ path.map fun _ => (({} : FieldStep), 0))).foldl
+          (fun (acc : Expr × List Expr) (n, step, _) =>
+            if step.derefs > 0 then
+              -- (One dereference for each reference gone through.)
+              let first := Expr.deref (.call 0 (.mark .focus) (acc.1 :: acc.2))
+              ((List.range (step.derefs - 1)).foldl (fun e _ => Expr.deref e) first, stepOf n step)
+            else (acc.1, acc.2 ++ stepOf n step)) (base, [])
         some (Flat.flatExpr (.call 0 (.mark .focus) (base :: steps)))
     | _ => none
 
@@ -618,19 +610,21 @@ def givenBody (taking : Std.HashSet Nat) (body : Flat.Body) : Flat.Body :=
 of `name` made that scalar, `u8_of(200)`, and each text where `&str` is
 wanted its bytes (`lits`, by the function and the node's identity): Core's
 types say which whole numbers are what. -/
-def scalarBody (lits : Std.HashMap (String × Nat) String) (name : String) (body : Flat.Body) : Flat.Body :=
+def scalarBody (lits : Std.HashMap (String × Nat) LitAs) (name : String) (body : Flat.Body) : Flat.Body :=
   let rw : Flat.FRewrite :=
     { onExpr := fun _ body e => (lits[(name, body.idOf e)]?).map fun t => do
         -- (A text where `&str` is wanted: its UTF-8 bytes, from the
         -- program's start, borrowed.)
-        if t == "%text" then
+        match t with
+        | .text =>
           let bytes := (String.ofList (((body.textCodes e).getD []).map Char.ofNat)).toUTF8.toList
           let at_ ← Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none "static_bytes"))
             (← bytes.toArray.mapM fun b => Flat.pushExpr (.int b.toNat)))
           return ← Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none "str_at"))
             #[at_, ← Flat.pushExpr (.int bytes.length)])
-        let lit ← Flat.pushExpr (body.expr e)
-        Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none s!"{t}_of")) #[lit]) }
+        | .scalar t =>
+          let lit ← Flat.pushExpr (body.expr e)
+          Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none s!"{t}_of")) #[lit]) }
   rw.body body
 
 /-- A function's body with each local the checker found to be a place

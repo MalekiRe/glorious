@@ -310,6 +310,15 @@ inductive SaidKind where
   | occurs | unhandled | lifetime | mismatch | recursiveUse | noField | throughRef | toChooseClause
   deriving BEq
 
+/-- What a type said in a mismatch is made with, as what says more of the
+mismatch reads it: a callable given nothing (`fn() -> R`, a block), a
+named type given arguments, by its name as shown; or something else. -/
+inductive SaidHead where
+  | other
+  | thunk
+  | named (name : String)
+  deriving BEq, Inhabited
+
 /-- What a compile says where it stops (the checker, names, the elaborator): why, and what it found to decide,
 where it stops for that; `result` where what does not fit is a clause's
 result; what it is of (`kinds`), and of a mismatch the types expected and
@@ -320,6 +329,9 @@ structure Said where
   kinds : List SaidKind := []
   expected : String := ""
   found : String := ""
+  /-- What the types expected and found are made with. -/
+  expectedHead : SaidHead := .other
+  foundHead : SaidHead := .other
   /-- Where it is said (none: of no one place), and of which function's
   body (none: of none), written in front of it as `Said.render` writes it. -/
   at_ : Option Here := none

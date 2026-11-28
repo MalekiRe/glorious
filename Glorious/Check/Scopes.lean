@@ -991,8 +991,10 @@ def checkDups (dups : Array (Ty × Syntax.Said)) : M Unit := do
         let through := why.kinds.contains .throughRef
         -- (Of a `drop`: the function being checked, or the one a requirement
         -- checked again at the end was made in, which its message names.)
-        let inDrop := (s.owner.name.splitOn "@").head? == some "Drop::drop" || why.inFn.any (·.startsWith "Drop::drop@")
-        let home := inDrop && s.kimpls.impls.any fun I => I.trait == .of "Drop" && bareName I.head.spell == name
+        let drops := s.kimpls.impls.toList.filter (·.trait == .of "Drop")
+        let dropFn := fun (I : Traits.Impl Syntax.TraitKey) => Syntax.implFnName "Drop" I.head "drop"
+        let inDrop := drops.any fun I => s.owner == FnName.of (dropFn I) || why.inFn == some (dropFn I)
+        let home := inDrop && drops.any fun I => bareName I.head.spell == name
         let observed := why.kinds.contains .toChooseClause
         if through && (home || observed) then continue
         throwThe Syntax.Said (why.map (· ++ s!", but a `{name}` has a `drop`, which would then run once for each"))

@@ -137,7 +137,7 @@ def resolveName (scope : Scope) (asked : Option String) (x : String) : M Head :=
   -- (A spread whose length the copier did not find: its function in the
   -- prelude only stands for the one written out for a length,
   -- `spreadItem`.)
-  if ["spread_split", "spread_cons", "spread_snoc", "spread_call"].any (fun p => x.startsWith p) && (← fnAt x).isNone then
+  if (spreadKind x).isSome && (← fnAt x).isNone then
     throw s!"a list of values is spread here (`{x}`) whose length is not known when the program is compiled"
   if let some idx ← fnAt x then return .fn idx
   if let some (p, n) := prims.lookup x then return .prim p n
@@ -938,7 +938,7 @@ def copyFor (tr : TraitInfo) (env : Array Nat) (call : Nat) (g : String) (ds : L
   -- has `Spread`: one implementation for each of its parts.)
   if let some kind := spreadKind g then
     for i in ids do
-      if let some n := spreadLength (← get).byId i 4096 then
+      if let some n := spreadLength tr.implsAt (← get).byId i 4096 then
         let name := s!"{g} of {n}"
         modify fun c => { c with spreads := c.spreads.insert name (kind, n) }
         return name

@@ -556,7 +556,7 @@ met (`settleBounds`): with the traits at arguments its bounds name, the
 conditions on types made from its implementation's parameters, and what
 it is given, each with this function's added. -/
 def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
-    (instSites : Array (FnName × Nat × String × String × List Ty)) (leafs : Array (Syntax.TraitKey × Nat × Ty))
+    (instSites : Array (FnName × Nat × Elab.SiteKind × String × List Ty)) (leafs : Array (Syntax.TraitKey × Nat × Ty))
     (heldIncl : List (Ty × Ty)) (d : FnDecl) (keyed : List (Syntax.TraitKey × Syntax.TraitKey × List Ty))
     (compound : List (String × Syntax.TraitKey × UInt64 × Ty)) (givensOf : List (String × Traits.Givens Syntax.TraitKey)) :
     M (List (Syntax.TraitKey × Syntax.TraitKey × List Ty) × List (String × Syntax.TraitKey × UInt64 × Ty)
@@ -734,7 +734,7 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
   -- Which instance of an effect each operation of the function is about,
   -- as the function's type has its type parameters.
   let mut vector : Array Ty := #[]
-  let mut table : Array (Nat × String × String × Nat × Nat) := #[]
+  let mut table : Array (Nat × Elab.SiteKind × String × Nat × Nat) := #[]
   for (owner, id, kind, name, tys) in instSites do
     if owner == d.name then
       let mut whose : List Ty := []
@@ -1038,7 +1038,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
   for (id, viaRef, ty, path, chosen, owner, pos) in sites do
     -- (the way to the field is by number by now)
     let mut cur ← zonk ty
-    let mut steps : Array (Option String × Nat) := #[]
+    let mut steps : Array (Elab.FieldStep × Nat) := #[]
     for (idx, said) in path.zip (chosen ++ path.map fun _ => none) do
       -- (Past a reference a field before holds, or what is reached through
       -- is a reference to one: the step is marked `*` for each, and taken
@@ -1049,11 +1049,9 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
           if let .ref _ inner _ := cur then
             cur ← zonk inner
             past := past + 1
-      let mark := fun (c : Option String) =>
-        if past > 0 then some ("".pushn '*' past ++ c.getD "") else c
       match cur with
       | .tuple ts =>
-        steps := steps.push (mark none, ts.length)
+        steps := steps.push ({ derefs := past }, ts.length)
         cur := ts.getD idx .unit
       | .con n args =>
         let declared := (← get).types
@@ -1074,7 +1072,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
           let several := match declared[n.name]? with
             | some decl => decl.ctors.length != 1
             | none => true
-          steps := steps.push (mark (some (if said.isSome && several then "#" ++ c else c)), fields.length)
+          steps := steps.push ({ derefs := past, ctor := some c, several := said.isSome && several }, fields.length)
           cur ← zonk (fields.getD idx .unit)
         | none =>
           throwThe Syntax.Said ((whyAt pos s!"a field of a `{showTy cur}` cannot be borrowed: it has more than one constructor").ofFn owner)

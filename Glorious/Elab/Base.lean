@@ -60,7 +60,37 @@ structure ImplE where
   dictFn : String
   conditions : Nat
   methods : List (String × Nat)
+  /-- The trait it is of, by name. -/
+  trait : String := ""
   deriving Hashable
+
+/-- What a site the checker says an effect's instance at is
+(`Check.St.instSites`): an operation performed, a call of a function that
+performs one, a handler, or a function named as a value. -/
+inductive SiteKind where
+  | op
+  | call
+  | handle
+  | ref
+  deriving BEq, Hashable, Inhabited, Repr
+
+/-- A step on the way to a field that is borrowed (`Check.St.fieldTable`):
+past so many references a field before holds, into the constructor
+`ctor`'s fields (`several`: one of several constructors, its fields taken by
+matching), or a tuple's (no constructor). -/
+structure FieldStep where
+  derefs : Nat := 0
+  ctor : Option String := none
+  several : Bool := false
+  deriving BEq, Hashable, Inhabited, Repr
+
+/-- How a literal the checker found is made in Core (`Check.St.scalarLits`):
+a whole number of the scalar type named, or text where borrowed text is
+wanted. -/
+inductive LitAs where
+  | scalar (name : String)
+  | text
+  deriving BEq, Hashable, Inhabited, Repr
 
 /-- The name a `_` has where what it takes is destroyed: its number among
 the `_` of its clause's patterns, read in order. -/
@@ -249,7 +279,7 @@ def TraitInfo.index (t : TraitInfo) : TraitInfo :=
     implsAt := firstOf ((t.impls.map fun im => (im.dictFn, im)) ++ t.destroys.map fun D =>
       let dictFn := implDictName Syntax.destroyTrait D.head
       (dictFn, ({ dictFn, conditions := D.given,
-                  methods := [(Syntax.implFnName Syntax.destroyTrait D.head Syntax.destroyFn, 1)] } : ImplE)))
+                  methods := [(Syntax.implFnName Syntax.destroyTrait D.head Syntax.destroyFn, 1)], trait := Syntax.destroyTrait } : ImplE)))
     dropsAt := firstOf t.drops
     partsAt := t.drops.foldl (fun m (site, _) =>
       match site.name, site.assign with
@@ -627,7 +657,7 @@ structure Blocks where
   with type parameters, or calls one that does: the places, by the number of
   the call, with which of `op`, `handle`, `call`, `ref` each is, the effect or
   the function called, and where its types are among the function's. -/
-  sites : List (String × List (Nat × String × String × Nat × Nat)) := []
+  sites : List (String × List (Nat × SiteKind × String × Nat × Nat)) := []
   /-- Those types, each where it is known without knowing who calls the
   function. -/
   siteTypes : List (String × List (Option Syntax.TypeExpr)) := []
@@ -1235,6 +1265,16 @@ partial def irrefutable : Pattern → M Bool
   | .tuple ps => ps.allM irrefutable
   | .var x => isBinder x
 
+/-- Which of the prelude's spreads a spread written out for a length is
+(`spreadItem`): a tuple taken apart into its first and the rest, one put
+before or after a tuple, or a callable called with a tuple's parts. -/
+inductive SpreadKind where
+  | split
+  | cons
+  | snoc
+  | call
+  deriving BEq, Hashable, Inhabited, Repr
+
 /-- The copies asked for: each by its name, with the function it is of, the
 implementations it is for, and whether their places are dropped. An
 implementation with nothing left to be known is a number here (`pool`: its
@@ -1256,7 +1296,7 @@ structure Copies where
   calls : Array (Nat × List Nat) := #[]
   /-- The spreads written out for a length (`spreadItem`), by the name each
   is called by: which, and the length. -/
-  spreads : Std.HashMap String (String × Nat) := {}
+  spreads : Std.HashMap String (SpreadKind × Nat) := {}
   /-- What the type parameters of each implementation numbered here are,
   of those made from what a function is given (`resolveDict`), where the
   checker found them (`TraitInfo.dictTypes`). -/
@@ -1279,24 +1319,25 @@ def askCopy (fn : String) (ids : List Nat) (drop : Bool) : StateM Copies String 
   pure name
 
 /-- Which of the prelude's spreads `g` is. -/
-def spreadKind (g : String) : Option String :=
-  if g == "spread_split" || g == "spread_split_as" then some "split"
-  else if g == "spread_cons" || g == "spread_cons_as" then some "cons"
-  else if g == "spread_snoc" || g == "spread_snoc_as" then some "snoc"
-  else if g == "spread_call" || g == "spread_call_as" then some "call"
+def spreadKind (g : String) : Option SpreadKind :=
+  if g == "spread_split" || g == "spread_split_as" then some .split
+  else if g == "spread_cons" || g == "spread_cons_as" then some .cons
+  else if g == "spread_snoc" || g == "spread_snoc_as" then some .snoc
+  else if g == "spread_call" || g == "spread_call_as" then some .call
   else none
 
 /-- How long a list is, by the implementation of `Spread` it has: one for
 `()`, or one for its first and rest given the rest's. -/
-def spreadLength (byId : Array (String × List Nat)) (i : Nat) : Nat → Option Nat
+def spreadLength (implsAt : Std.HashMap String ImplE) (byId : Array (String × List Nat)) (i : Nat) : Nat → Option Nat
   | 0 => none
   | fuel + 1 =>
+    let spread := fun (f : String) => (implsAt[f]?).any (·.trait == "Spread")
     match byId[i]? with
-    | some (f, []) => if f.startsWith (implDictName "Spread" (.named "")) then some 0 else none
+    | some (f, []) => if spread f then some 0 else none
     -- (The rest's `Spread` first; after it, how what is held is destroyed,
     -- where the program asks that of the parts too.)
     | some (f, j :: _) =>
-      if f.startsWith (implDictName "Spread" (.named "")) then (spreadLength byId j fuel).map (· + 1) else none
+      if spread f then (spreadLength implsAt byId j fuel).map (· + 1) else none
     | _ => none
 
 end Glorious.Elab

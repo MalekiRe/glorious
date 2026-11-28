@@ -494,7 +494,7 @@ partial def inferExprNamed (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :
       else
         let sites := (← get).lastSites
         unless sites.isEmpty do
-          modify fun s => { s with instSites := s.instSites.push (s.owner, 0, "ref", x, sites) }
+          modify fun s => { s with instSites := s.instSites.push (s.owner, 0, .ref, x, sites) }
         -- (Named as a value, it is for every lifetime of the references it
         -- is given, as it is where it is called: it holds none of them.)
         rankParams t
@@ -1538,13 +1538,13 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
               | _ => false
             | none => false
           | _ => false
-        if blocky && (e.expected.startsWith "fn() ->" || e.found.startsWith "fn() ->") then
+        if blocky && (e.expectedHead == .thunk || e.foundHead == .thunk) then
           return some (i, e.map (· ++ ". A block `{ .. }` a clause ends with is a callable; to run its statements there, write them without the braces: `pattern => a; b`"))
         -- (`a + if(c) { x } else { y }` is `(a + if(c) { x }) else { y }`:
         -- `else` binds loosest of all.)
         if let .call _ f _ := b.expr a then
           if (b.name? f).map (·.2) == some "if" then
-            if e.found.startsWith "Result<" then
+            if e.foundHead == .named "Result" then
               return some (i, e.map (· ++ ". `else` binds more loosely than any other operator: `a + if(c) { x } else { y }` is `(a + if(c) { x }) else { y }`; write the conditional in parentheses"))
         return some (i, e)
       pushTemp p
@@ -1627,7 +1627,7 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
     let which := (inst.zip (decl.lifetimes ++ List.replicate inst.length false)).filterMap fun (t, life) =>
       if life then none else some t
     unless which.isEmpty do
-      modify fun s => { s with instSites := s.instSites.push (s.owner, call, "op", sig.effect, which) }
+      modify fun s => { s with instSites := s.instSites.push (s.owner, call, .op, sig.effect, which) }
     -- What the effect's declaration asks of its parameters.
     if let some asked := (← get).typeBounds.lookup sig.effect then
       if call != 0 then
@@ -1814,7 +1814,7 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
     unless inGroup do
       let sites := (← get).lastSites
       unless sites.isEmpty do
-        modify fun s => { s with instSites := s.instSites.push (s.owner, call, "call", x, sites) }
+        modify fun s => { s with instSites := s.instSites.push (s.owner, call, .call, x, sites) }
     -- Blocks given to run in an environment, as the function says; of
     -- them, those given what holds it run in its place (`checkArg`).
     for (i, inPlace) in ((← get).fnRunsIn.lookup (FnName.of x)).getD [] do
@@ -3158,7 +3158,7 @@ partial def inferHandle (scope : Scope) (amb : Row) (whole subject : Flat.ExprId
     unless which.isEmpty do
       -- (Told by the number of the call that is the computation handled.)
       let subjectId := b.subjectCall subject
-      modify fun st => { st with instSites := st.instSites.push (st.owner, subjectId, "handle", e, which) }
+      modify fun st => { st with instSites := st.instSites.push (st.owner, subjectId, .handle, e, which) }
     unless decl.ops.all covered.contains do
       try unifyRow amb ⟨[(e, inst)], some (← freshRowVar)⟩
       catch err =>
