@@ -86,7 +86,7 @@ def abandons (waiting : List Ty) (what : String) (call : Nat := 0) : M Unit := d
     let why := s!"a value computed before {what} is let go if that does not return (give it a name first)"
     -- A call with an identity is looked at again once its type is known.
     if call == 0 then mustDrop t why
-    else modify fun s => { s with abandoned := s.abandoned.push (call, t, s.pos ++ why) }
+    else modify fun s => { s with abandoned := s.abandoned.push (call, t, whyAt s.pos why) }
 
 def use (scope : Scope) (kind : UseKind) : M Unit :=
   modify fun s =>
@@ -304,7 +304,7 @@ def checkLoans (loansAt cellsAt : Nat := 0) : M Unit := do
   let cells := s0.cells.extract cellsAt s0.cells.size
   let s := { s0 with cells }
   modify fun st => { st with uses := #[], heldMoves := #[] }
-  let fail := fun (u : Use) (msg : String) => (throw (inFunction u.owner (u.pos ++ msg)) : M Unit)
+  let fail := fun (u : Use) (msg : String) => (throwThe Elab.Said ((whyAt u.pos msg).ofFn u.owner) : M Unit)
   -- A variable that gives its value away is not looked at again: a callable
   -- that uses the variable, written before, must not be able to run after.
   for u in s.uses ++ s.heldMoves do
@@ -1068,7 +1068,7 @@ def ownDropRead (subject : Ty) : M Unit := do
     let s ← get
     if s.dropMode && s.kimpls.has (.of "Drop") n
         && s.owner != Syntax.implFnName "Drop" n "drop" then
-      throw s!"{s.pos}a field is read of a `{bareName n}` that is in no variable, and a `{bareName n}` has a `drop` to run, which nothing then would: give the value a name first, `let value = ..; value.field`"
+      throwThe Elab.Said (whyAt s.pos s!"a field is read of a `{bareName n}` that is in no variable, and a `{bareName n}` has a `drop` to run, which nothing then would: give the value a name first, `let value = ..; value.field`")
 
 /-- A whole number written without a type, where a value of type `t` is
 wanted: if `t` is known to be a type of whole numbers, the number is of that

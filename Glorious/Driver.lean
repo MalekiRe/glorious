@@ -794,7 +794,7 @@ def compileSource (src : String) (check : Bool := true)
     | .error _ => all
   let (blocks, checkMade, libraryMade, groupsMade) ← match checked with
     | .ok (blocks, made, shared, groups) => pure (some blocks, made, shared, groups)
-    | .error e => if check then throw e.msg else pure (none, [], [], #[])
+    | .error e => if check then throw e.render else pure (none, [], [], #[])
   -- (Where only what the checker found is asked, that is all.)
   if lenient then
     return { core := ⟨#[], .ret (.int 0), [], #[], []⟩, ctorNames := #[], fnNames := #[], opNames := #[], checkKept := checkMade }

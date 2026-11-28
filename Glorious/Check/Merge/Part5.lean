@@ -19,7 +19,7 @@ delta_part StDelta5 diffPart5 applyPart5 fitsPart5 clearPart5 restorePart5 [
   runOps : MapD String Bool,
   runExact : Array String,
   runNow : Array Nat,
-  rowIncl : ArrD (Row × Row × String),
+  rowIncl : ArrD (Row × Row × Elab.Said),
   types : MapD String TypeDecl,
   ctors : MapD String CtorSig,
   ops : ListD (String × OpSig),

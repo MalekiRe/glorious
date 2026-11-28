@@ -235,7 +235,7 @@ calls of one function value made under different handlers.
 -/
 
 /-- The named effects of a callee must be permitted where it is called. -/
-def includeNamed (callee amb : Row) (what : String) : M Unit := do
+def includeNamed (callee amb : Row) (what : Elab.Said) : M Unit := do
   let c ← flattenRow callee
   for (e, args) in ← collapse c.effs do
     let a ← flattenRow amb
@@ -243,7 +243,7 @@ def includeNamed (callee amb : Row) (what : String) : M Unit := do
       match ← findInstance a.effs (e, args) with
       | some (_, args') => unifyAll args args'
       | none => unifyRow amb ⟨[(e, args)], some (← freshRowVar)⟩
-    catch err => throw s!"{what} cannot be called here: {err}"
+    catch err => throwThe Elab.Said (what.map (· ++ s!" cannot be called here: {err}"))
 
 /-- The callee's unknown remaining effects, unless they are the caller's own. -/
 def openTail (callee amb : Row) : M (Option Nat) := do
@@ -281,7 +281,7 @@ def assocTails : M (List Nat) := do
 def includeRow (callee amb : Row) (what : String) : M Unit := do
   includeNamed callee amb what
   if (← openTail callee amb).isSome then
-    modify fun s => { s with rowIncl := s.rowIncl.push (callee, amb, s.pos ++ what) }
+    modify fun s => { s with rowIncl := s.rowIncl.push (callee, amb, whyAt s.pos what) }
 
 /--
 Work through the remembered calls. Named effects are always passed on. With
@@ -293,7 +293,7 @@ all; otherwise, and only when `final`, it is made equal to each in turn.
 partial def settleRows (bind : Option (Nat → Bool)) (final : Bool) : M Unit := do
   let pending := (← get).rowIncl
   modify fun s => { s with rowIncl := #[] }
-  let mut left : Array (Row × Row × String × Nat) := #[]
+  let mut left : Array (Row × Row × Elab.Said × Nat) := #[]
   for (callee, amb, what) in pending do
     includeNamed callee amb what
     if let some ρ ← openTail callee amb then left := left.push (callee, amb, what, ρ)
@@ -329,7 +329,7 @@ partial def settleRows (bind : Option (Nat → Bool)) (final : Bool) : M Unit :=
         else if final then
           for (callee, amb, what, _) in mine do
             try unifyRow callee amb
-            catch err => throw s!"{what} cannot be called here: {err}"
+            catch err => throwThe Elab.Said (what.map (· ++ s!" cannot be called here: {err}"))
           restore
           return ← settleRows bind final
     restore

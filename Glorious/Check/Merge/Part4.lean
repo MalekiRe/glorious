@@ -10,16 +10,16 @@ open Syntax
 
 delta_part StDelta4 diffPart4 applyPart4 fitsPart4 clearPart4 restorePart4 [
   fieldReads : ArrD (Nat × Nat),
-  fieldSites : ArrD (Nat × Bool × Ty × List Nat × List (Option String) × String × String),
+  fieldSites : ArrD (Nat × Bool × Ty × List Nat × List (Option String) × String × Option Syntax.Here),
   fieldTable : ArrD (Nat × Bool × List Nat × List (Option String × Nat)),
   calls : ArrD (Nat × Ty × Bool),
   instRows : ListD Nat,
-  unrunGiven : ArrD (Nat × Nat × Ty × List (String × Nat) × String × Nat),
+  unrunGiven : ArrD (Nat × Nat × Ty × List (String × Nat) × Elab.Said × Nat),
   sharedEdges : Array Nat,
-  assumedLinks : ArrD (Nat × Nat × Ty × String),
-  abandoned : ArrD (Nat × Ty × String),
+  assumedLinks : ArrD (Nat × Nat × Ty × Elab.Said),
+  abandoned : ArrD (Nat × Ty × Elab.Said),
   sure : Array Nat,
-  lowerChecks : ArrD (String × String × Ty × Ty × List String × Flat.Body × List Flat.StmtId),
-  refusals : ArrD String]
+  lowerChecks : ArrD (Option Syntax.Here × String × Ty × Ty × List String × Flat.Body × List Flat.StmtId),
+  refusals : ArrD (Option Nat × Elab.Said)]
 
 end Glorious.Check

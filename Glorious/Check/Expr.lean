@@ -58,7 +58,7 @@ def readPart (scope : Scope) (e : Flat.ExprId) (subject : Ty) (idx : Nat) (name 
     | some rest =>
       for r in rest do
         mustDrop r why
-        modify fun s => { s with leftBehind := s.leftBehind.push (r, s.pos ++ why) }
+        modify fun s => { s with leftBehind := s.leftBehind.push (r, whyAt s.pos why) }
     | none => mustDrop subject why
 
 /-- Is `x` a value made where a dot call is made on it (`borrowed%..`, the
@@ -470,12 +470,12 @@ partial def inferExprNamed (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :
       -- What a variable that is never changed holds can be given away:
       -- that is counted as a use of the value, as a name's is.
       if (← get).movedCells.contains brand then
-        modify fun s => { s with givenReads := s.givenReads.push (t, s.pos ++ readsCell x) }
+        modify fun s => { s with givenReads := s.givenReads.push (t, whyAt s.pos (readsCell x)) }
         use scope (.var brand x .move)
       else if (← get).openCells.contains brand then
         -- (Of one whose statements are being read: a move or a copy as it
         -- is found to give its value away or not, `closeCell`.)
-        modify fun s => { s with cellTakes := s.cellTakes.push (brand, t, s.pos ++ readsCell x, s.uses.size) }
+        modify fun s => { s with cellTakes := s.cellTakes.push (brand, t, whyAt s.pos (readsCell x), s.uses.size) }
         use scope (.var brand x .read)
       else
         mustDup t (readsCell x)
@@ -611,7 +611,7 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
         match ← fieldType inner idx with
         | some t =>
           modify fun s => { s with fieldReads := s.fieldReads.push (id, idx), derefReads := s.derefReads.push id }
-          mustDup t "reading through a reference copies the value (`replace` takes it out instead)"
+          mustDup t "reading through a reference copies the value (`replace` takes it out instead)" [.throughRef]
           return t
         | none =>
           -- (Of a reference to what is not known yet, `deref(&m).0`: the
@@ -620,7 +620,7 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
             let t ← freshTy
             modify fun s => { s with fieldReads := s.fieldReads.push (id, idx), derefReads := s.derefReads.push id,
                                      projections := s.projections.push (inner, idx, t, s.pos, id) }
-            mustDup t "reading through a reference copies the value (`replace` takes it out instead)"
+            mustDup t "reading through a reference copies the value (`replace` takes it out instead)" [.throughRef]
             return t
     -- (Of which name it is a part, where it is one of a name's.)
     let named ← namedVal scope e
@@ -686,7 +686,7 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
 /-- The count of uses of `binds` over `body` (`checkUses`), said at `pos`
 with the names of `outer` in scope: made once the function is read
 (`countUsesNow`), of its body as read, every adjustment in it. -/
-partial def usesLater (pos : String) (outer binds : Scope) (body : List Flat.StmtId) (kind : UsesKind := .plain) : M Unit :=
+partial def usesLater (pos : Option Syntax.Here) (outer binds : Scope) (body : List Flat.StmtId) (kind : UsesKind := .plain) : M Unit :=
   modify fun s => { s with usesLater := s.usesLater.push ⟨pos, outer, binds, body, kind⟩ }
 
 /-- The number of parameters of the function `x` (`q::x`) names, where it
@@ -855,10 +855,10 @@ partial def inferExprRef (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : Fla
       | .call _ f _ => (body.name? f).map (·.2) == some "element_at"
       | _ => false
     if choosing then
-      mustDup inner "reading through a reference copies the value to choose a clause"
+      mustDup inner "reading through a reference copies the value to choose a clause" [.throughRef, .toChooseClause]
     else if element then
       mustDup inner "`a[i]` copies the element (take it out with `pop` or `remove`, or borrow it, `&a[i]`)"
-    else mustDup inner "reading through a reference copies the value (`replace` takes it out instead)"
+    else mustDup inner "reading through a reference copies the value (`replace` takes it out instead)" [.throughRef]
     pure inner
   | _ => throw "an expression was taken for one of another kind; this is a compiler defect"
 
@@ -899,7 +899,7 @@ where
     if through.any (·.1 == 0) then
       if let some (_, some first) := path.head? then
         modify fun s => { s with derefReads := s.derefReads.push (first + Syntax.derefTwice) }
-    mustDup field "reading through a reference copies the value (`replace` takes it out instead)"
+    mustDup field "reading through a reference copies the value (`replace` takes it out instead)" [.throughRef]
     use scope (.through cap s!"`{x}`" false numbered)
     pure field
 
@@ -989,7 +989,7 @@ partial def checkArg (scope : Scope) (amb : Row) (what : String) (p : Ty) (a : F
           if (← get).anyMust then
             modify fun s =>
               { s with unrunGiven :=
-                  s.unrunGiven.push (id, cap, input, mentioned, s.pos ++ why, own) }
+                  s.unrunGiven.push (id, cap, input, mentioned, whyAt s.pos why, own) }
           modify fun s => { s with unrun := s.unrun.push (id, cap) }
         else mustDrop input why
       | _ => mustDrop input why
@@ -1886,9 +1886,9 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
       let (lower, upper) := (sig.uses.find? (·.1 == g)).map (·.2) |>.getD (0, some 1)
       let pos := (← get).pos
       if lower == 0 then
-        modify fun s => { s with drops := s.drops.push (t, s!"{pos}`{x}` may leave a `{g}` unused") }
+        modify fun s => { s with drops := s.drops.push (t, (whyAt pos s!"`{x}` may leave a `{g}` unused")) }
       if upper.isNone then
-        modify fun s => { s with dups := s.dups.push (t, s!"{pos}`{x}` may use a `{g}` more than once") }
+        modify fun s => { s with dups := s.dups.push (t, (whyAt pos s!"`{x}` may use a `{g}` more than once")) }
     -- (What `Self` is at this call, by the callee's node: of the
     -- implementation's function called, `Flat.implSelfNode`; and what its
     -- own type parameters are, by their names, `%m:T`.)
@@ -1933,8 +1933,8 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
       for p in ps do
         if let .fn .. ← find p then
           modify fun s =>
-            { s with dups := s.dups.push (p, s!"{pos}`{x}` may call what it is given more than once")
-                     drops := s.drops.push (p, s!"{pos}`{x}` may leave what it is given uncalled") }
+            { s with dups := s.dups.push (p, (whyAt pos s!"`{x}` may call what it is given more than once"))
+                     drops := s.drops.push (p, (whyAt pos s!"`{x}` may leave what it is given uncalled")) }
     -- (Needed first: what it asks may decide what its arguments are wanted
     -- to be, `x + 1` of `Add<R = Self>`. Kept after those its arguments
     -- need, as they would have been.)
@@ -2312,12 +2312,11 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
     let callee ← match callee with
       | .inl t => pure t
       | .inr said => do
-      let e := said.msg
       match b.expr f with
       | .fieldOf _ _ name =>
         let theirs := (((← get).fns.toList.filter fun (fn, _) => fn.endsWith s!"::{name}").map (·.1.name)).mergeSort (· ≤ ·)
         if said.kinds.contains .noField && theirs.length > 1 then
-          throw s!"{e}. More than one type has a function `{name}` of its own ({", ".intercalate (theirs.map fun fn => s!"`{bareName fn}`")}): say which, `Type::{name}(value, ..)`"
+          throwThe Elab.Said (said.map (· ++ s!". More than one type has a function `{name}` of its own ({", ".intercalate (theirs.map fun fn => s!"`{bareName fn}`")}): say which, `Type::{name}(value, ..)`"))
         else throwThe Elab.Said said
       | _ => throwThe Elab.Said said
     applyTy scope amb "this callee" callee args call
@@ -2375,11 +2374,11 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
     -- is general in: a callable is given nothing by which it could be
     -- told how each type is destroyed, so each use is asked that the
     -- type it is used at has nothing to destroy.
-    let mut quiets : List (Ty × String) := []
+    let mut quiets : List (Ty × Elab.Said) := []
     for held in (← get).dropCands.toList.map (·.2.1) ++ (← get).lateKeeps.toList.map (·.2.1) do
       let held ← zonk held
       if (freeTys held).any scheme.tvars.contains then
-        quiets := quiets ++ [(held, s!"`{x}` lets go of what it is given, whatever type that is, and is used here at a type with something to destroy, which it has no way to: say the type where `{x}` takes it, `fn(value: Type) \{ .. }`")]
+        quiets := quiets ++ [(held, ({ msg := s!"`{x}` lets go of what it is given, whatever type that is, and is used here at a type with something to destroy, which it has no way to: say the type where `{x}` takes it, `fn(value: Type) \{ .. }`" } : Elab.Said))]
     let scheme := { scheme with quiets := quiets }
     let here := (← get).pos
     let result ← inferStmts ((x, .poly scheme) :: scope) amb rest want
@@ -2492,7 +2491,7 @@ partial def inferLetMutStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId
   -- A variable owns what it holds. One that gives it away owns it where it
   -- has not: whether that is anywhere is seen once the uses are counted,
   -- and its cleanup is put in then.
-  let cand : Elab.DropSite × Ty × String := (⟨(← get).owner, at_.1, at_.2, .name x, false⟩, t, pos)
+  let cand : Elab.DropSite × Ty × Option Syntax.Here := (⟨(← get).owner, at_.1, at_.2, .name x, false⟩, t, pos)
   modify fun s =>
     { s with
       cells := s.cells.push (brand, x, t)
@@ -2632,14 +2631,14 @@ partial def inferStmts (scope : Scope) (amb : Row) (stmts : List Flat.StmtId)
   let b := (← get).body
   match b.stmt s0 with
   | .located line col s => do
-    modify fun st => { st with pos := s!"{line}:{col}: ", at_ := (line, col) }
+    modify fun st => { st with pos := some ⟨line, col⟩, at_ := (line, col) }
     -- What `move x` hands on is not there for the statements after.
     for x in b.movedStmt s do
       if (b.fvStmts [] rest).contains x then
-        throw (positioned line col s!"`{x}` is used after `move {x}` handed it on")
+        throwAt (some ⟨line, col⟩) s!"`{x}` is used after `move {x}` handed it on"
     let within := (← get).within
-    modify fun st => { st with within := s!"{line}:{col}: " }
-    let t ← onError (inferStmts scope amb (s :: rest) want) (positioned line col)
+    modify fun st => { st with within := some ⟨line, col⟩ }
+    let t ← onSaid (inferStmts scope amb (s :: rest) want) (·.at (some ⟨line, col⟩))
     modify fun st => { st with within := within }
     pure t
   | .expr e =>
@@ -2990,17 +2989,17 @@ partial def inferCallable (scope : Scope) (annots : List (Option Ty)) (ret : Opt
             modify fun s => { s with pos := place.1, at_ := place.2 }
             placedParams binds body
             pure none) fun e =>
-          if e.result then pure (some e.msg)
+          if e.result then pure (some e)
           else throwThe Elab.Said e
       match failure with
       | some e => pure (some e)
       | none =>
         -- Uses are counted in the body as it will be elaborated.
         usesLater here scope binds body (.clause clauses[j]! (site j))
-        pure none : M (Option String))
+        pure none : M (Option Elab.Said))
   -- (Each read once: a clause whose result does not fit is said so.)
   for j in List.range clauses.size do
-    if let some e ← checkClause j then throw e
+    if let some e ← checkClause j then throwThe Elab.Said { e with result := false }
   let check : Pending := ⟨(← get).pos, what, params, clauses.toList.map fun c => (b.clause c).pats⟩
   modify fun s => { s with pending := s.pending.push check }
   -- A function's own label returns from it, so nothing holding that label may

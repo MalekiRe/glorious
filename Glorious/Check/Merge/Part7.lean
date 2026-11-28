@@ -9,9 +9,9 @@ namespace Glorious.Check
 open Syntax
 
 delta_part StDelta7 diffPart7 applyPart7 fitsPart7 clearPart7 restorePart7 [
-  leftBehind : ArrD (Ty × String),
-  takenApart : ArrD (Ty × String),
-  partReads : ArrD (Nat × String × Ty × Nat × String × String),
+  leftBehind : ArrD (Ty × Elab.Said),
+  takenApart : ArrD (Ty × Elab.Said),
+  partReads : ArrD (Nat × String × Ty × Nat × String × Option Syntax.Here),
   uses : ArrD Use,
   heldMoves : ArrD Use,
   traits : ListD (String × List String),

@@ -109,7 +109,7 @@ def implShown (im : ImplDecl) : String :=
 /-- How often an implementation chosen for a type uses a value of each of its
 type parameters, as its where says, `T: Use<[0, *]>`, at most once where it
 says nothing: asked of what each is there. -/
-def askUses (im : ImplDecl) (at_ : List (Nat × Ty)) (pos : String) : M Unit := do
+def askUses (im : ImplDecl) (at_ : List (Nat × Ty)) (pos : Option Syntax.Here) : M Unit := do
   if im.trait == Syntax.destroyKey then return
   for (p, id) in im.pvars do
     if let some t := at_.lookup id then
@@ -117,7 +117,7 @@ def askUses (im : ImplDecl) (at_ : List (Nat × Ty)) (pos : String) : M Unit := 
       if lower == 0 || upper.isNone then
         -- (Said as the implementation writes its type, which names the
         -- parameter: not the type here, which would be spelled each time.)
-        let whose := s!"{pos}the implementation of `{im.trait.shown}` for `{implShown im}`"
+        let whose := (whyAt pos s!"the implementation of `{im.trait.shown}` for `{implShown im}`")
         if lower == 0 then
           modify fun s => { s with drops := s.drops.push (t, s!"{whose} may leave a `{p}` unused") }
         if upper.isNone then
@@ -126,7 +126,7 @@ def askUses (im : ImplDecl) (at_ : List (Nat × Ty)) (pos : String) : M Unit := 
 /-- The bounds on types a function is generic in that a bound comes down to,
 each with the number of its type. This is only to say what a function needs
 and to explain a failure: the evidence itself is `Traits.solve`'s. -/
-partial def leaves (pos : String) (trait : Syntax.TraitKey) (t : Ty) : M (List (Syntax.TraitKey × Nat × Ty)) := do
+partial def leaves (pos : Option Syntax.Here) (trait : Syntax.TraitKey) (t : Ty) : M (List (Syntax.TraitKey × Nat × Ty)) := do
   let t ← find t
   -- (What a trait leaves to an implementation, not known here, of which a
   -- condition is written: that condition.)
@@ -135,7 +135,7 @@ partial def leaves (pos : String) (trait : Syntax.TraitKey) (t : Ty) : M (List (
   | some k => pure [(trait, k, t)]
   | none =>
     let missing : M (List (Syntax.TraitKey × Nat × Ty)) := do
-      throw s!"{pos}`{showTy (← zonk t)}` does not implement `{trait}`"
+      throwThe Elab.Said (whyAt pos s!"`{showTy (← zonk t)}` does not implement `{trait}`")
     -- (Its head's: a name, a tuple, a callable, a reference; of how a
     -- value is destroyed, one for every callable and every reference.)
     let head ← match t with
@@ -383,7 +383,7 @@ partial def solveFittingNow (givens : Traits.Givens Syntax.TraitKey) (fuel : Nat
   let some (i, _) := (← get).kimpls.find key h hargs.length | return none
   let some im := (← get).impls[i]? | return none
   let some at_ ← fitHead im hargs args | return none
-  unless ← fitConditions im at_ hargs (← get).owner "" do return none
+  unless ← fitConditions im at_ hargs (← get).owner none do return none
   let mut subs : List Traits.Dict := []
   for (tr, j) in im.context do
     let some arg := hargs[j]? | return none
@@ -406,7 +406,7 @@ end
 mutual
 
 /-- `leaves`, where implementations are chosen by fitting types. -/
-partial def leavesFitting (pos : String) (key : Syntax.TraitKey) (t : Ty) (args : List Ty) (owner : FnName := FnName.of "")
+partial def leavesFitting (pos : Option Syntax.Here) (key : Syntax.TraitKey) (t : Ty) (args : List Ty) (owner : FnName := FnName.of "")
     (via : List (String × Ty) := []) (asking : List ((Syntax.TraitKey × List UInt64) × Ty) := []) : M (List (Syntax.TraitKey × Nat × Ty × List Ty)) := do
   if key == Syntax.destroyKey then
     -- (A type of nothing still to be found, and no type parameter: how it
@@ -433,12 +433,12 @@ partial def leavesFitting (pos : String) (key : Syntax.TraitKey) (t : Ty) (args 
   let here := (key, spelled)
   if asking.any (·.1 == here) then
     let chain ← ((here, t) :: asking).reverse.mapM fun ((k, _), ty) => do pure s!"{k} of {showTy (← zonk ty)}"
-    throw s!"{pos}`{key.shown}` of `{showTy (← zonk t)}` asks itself: its implementation's conditions come back to it ({" -> ".intercalate chain})"
+    throwThe Elab.Said (whyAt pos s!"`{key.shown}` of `{showTy (← zonk t)}` asks itself: its implementation's conditions come back to it ({" -> ".intercalate chain})")
   let ls ← leavesFittingNow pos key t args owner via ((here, t) :: asking)
   modify fun s => { s with leavesFit := s.leavesFit.insert k ls, leavesAt := s.leavesAt.insert at_ (t', args', ls) }
   pure ls
 
-partial def leavesFittingNow (pos : String) (key : Syntax.TraitKey) (t : Ty) (args : List Ty) (owner : FnName := FnName.of "")
+partial def leavesFittingNow (pos : Option Syntax.Here) (key : Syntax.TraitKey) (t : Ty) (args : List Ty) (owner : FnName := FnName.of "")
     (via : List (String × Ty) := []) (asking : List ((Syntax.TraitKey × List UInt64) × Ty) := []) : M (List (Syntax.TraitKey × Nat × Ty × List Ty)) := do
   let t ← find t
   -- (How a value is destroyed is found by the type's shape alone, as
@@ -463,10 +463,10 @@ partial def leavesFittingNow (pos : String) (key : Syntax.TraitKey) (t : Ty) (ar
     let because := match ws with
       | [] => ""
       | ws => s!", which {", which ".intercalate (ws.map (· ++ " needs"))}"
-    throw s!"{pos}`{showTy (← zonk t)}` does not implement `{key.shown}`{because}"
+    throwThe Elab.Said (whyAt pos s!"`{showTy (← zonk t)}` does not implement `{key.shown}`{because}")
   if let .fn _ _ effs tail _ := t then
     try unifyRow ⟨effs, tail⟩ ⟨[], none⟩
-    catch _ => throw s!"{pos}`{showTy (← zonk t)}` performs effects, and `{key.shown}` is implemented for functions that perform none"
+    catch _ => throwThe Elab.Said (whyAt pos s!"`{showTy (← zonk t)}` performs effects, and `{key.shown}` is implemented for functions that perform none")
   let some (h, hargs) ← headFor key.base t | missing
   let some (i, _) := (← get).kimpls.find key h hargs.length | missing
   let some im := (← get).impls[i]? | missing
@@ -492,19 +492,19 @@ reference to a value whose type implements it, found only once the
 bounds are met: refused, asking for the function by its name or for
 `(*r).name(..)` (what the call gives was typed as the trait's function's
 when it was read). -/
-def dotOwnInstead (call : Nat) (trait : Syntax.TraitKey) (ty : Ty) (said : String) : M Unit := do
+def dotOwnInstead (call : Nat) (trait : Syntax.TraitKey) (ty : Ty) (said : Elab.Said) : M Unit := do
   if let some alts := dotAltsOf (← get).modules call then
     if let some h ← headName 8 ty then
       if let some alt := alts.find? (·.startsWith (h ++ "::")) then
         -- (Found only once the call was read, and what it gives typed as
         -- the trait's function's: said where the call is.)
-        throw s!"{said}: `{h}` has a function `{Syntax.lastSegment alt}` of its own, found only after the call was read: write `{bareName alt}(receiver, ..)`"
+        throwThe Elab.Said (said.map (· ++ s!": `{h}` has a function `{Syntax.lastSegment alt}` of its own, found only after the call was read: write `{bareName alt}(receiver, ..)`"))
     if let .ref _ inner _ ← find ty then
       if let some h ← headName 8 inner then
         if (← get).kimpls.has (.of trait.base) h then
           -- (Found only once the call was read, and what it gives typed as
           -- the reference's: read through it where the call is.)
-          throw s!"{said}: the receiver is a reference to a `{h}`, which has it, found only after the call was read: write `(*receiver).name(..)`"
+          throwThe Elab.Said (said.map (· ++ s!": the receiver is a reference to a `{h}`, which has it, found only after the call was read: write `(*receiver).name(..)`"))
 
 /-- A dot call's receiver, a name whose type was not known where the call
 is (`lateReceivers`), once the bounds of types whose heads are known have
@@ -586,9 +586,9 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
   -- be used more than once, it needs of the type the parameter is at each
   -- use: said of the parameter as the function's type has it.
   let before ← get
-  let mut opened : Array (Array (Ty × String)) := #[]
+  let mut opened : Array (Array (Ty × Elab.Said)) := #[]
   for needs in [before.dups, before.drops, before.stays] do
-    let mut out : Array (Ty × String) := #[]
+    let mut out : Array (Ty × Elab.Said) := #[]
     for (need, why) in needs do
       let (need, seen') ← openParams seen (← zonk need)
       seen := seen'
@@ -631,8 +631,8 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
       if lower ≥ 1 then
         if let some (_, why) ← (opened.getD 1 #[]).findM? fun (need, _) => mentions need then
           if written.isNone then
-            throw (inFunction d.name s!"{nothing} a `{p}` has to be used, but {why}: write `{p}: Use<[0, 1]>` for one that can go unused")
-          throw (inFunction d.name s!"`{p}: Use<[{lower}, ..]>` says a `{p}` has to be used, but {why}")
+            throwThe Elab.Said ({ msg := s!"{nothing} a `{p}` has to be used, but {why}: write `{p}: Use<[0, 1]>` for one that can go unused", inFn := some d.name } : Elab.Said)
+          throwThe Elab.Said ({ msg := s!"`{p}: Use<[{lower}, ..]>` says a `{p}` has to be used, but {why}", inFn := some d.name } : Elab.Said)
       if upper.isSome then
         let said_ := if written.isSome then s!"`{p}: Use<[.., 1]>` says" else nothing
         if let some (_, why) ← (opened.getD 0 #[]).findM? fun (need, _) => mentions need then
@@ -640,14 +640,14 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
             | some (_, sig) => if sig.mparams.any (·.1 == p) then " in the trait's function" else ""
             | none => ""
           let hint := if written.isNone then s!": write `{p}: Use<[0, *]>`{whereTo} for one that can be used any number of times" else ""
-          throw (inFunction d.name s!"{said_} a `{p}` is used at most once, but {why}{hint}")
+          throwThe Elab.Said ({ msg := s!"{said_} a `{p}` is used at most once, but {why}{hint}", inFn := some d.name } : Elab.Said)
       said := said.push (param, lower == 0, upper.isNone)
   -- (A callable it is given: as many times as it likes, or none, unless
   -- its type parameter says how often, `F: Use<[1, 1]>` for once.)
-  let mut envNeeds : List ((Ty × String) × Bool) := []
-  let mut saidStays : Array (Ty × String) := #[]
-  let mut saidStatics : Array (Ty × String) := #[]
-  let mut envStays : List (Ty × String) := []
+  let mut envNeeds : List ((Ty × Elab.Said) × Bool) := []
+  let mut saidStays : Array (Ty × Elab.Said) := #[]
+  let mut saidStatics : Array (Ty × Elab.Said) := #[]
+  let mut envStays : List (Ty × Elab.Said) := []
   if let .fn ps _ _ _ _ ← find t1 then
       for ((q, annot), place) in (ps.zip d.annots).zipIdx do
         if let .fn _ _ _ _ cap ← find q then
@@ -684,19 +684,19 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
             let (drops, dups) := match written with
               | some (lower, upper) => (lower == 0, upper.isNone)
               | none => (lent || !(must && members == 1), lent)
-            if dups then envNeeds := envNeeds ++ [((q, s!"`{f}` may be called any number of times"), true)]
-            if drops then envNeeds := envNeeds ++ [((q, s!"`{f}` runs in an environment, and may not be the one that runs"), false)]
+            if dups then envNeeds := envNeeds ++ [((q, (s!"`{f}` may be called any number of times" : Elab.Said)), true)]
+            if drops then envNeeds := envNeeds ++ [((q, (s!"`{f}` runs in an environment, and may not be the one that runs" : Elab.Said)), false)]
             if named.any fun f => d.bounds.any fun b => b.trait == "Returns" && b.subject == f then
-              envStays := envStays ++ [(q, "it is said to come back when called")]
+              envStays := envStays ++ [(q, ("it is said to come back when called" : Elab.Said))]
             else if let some (_, why) ← (opened.getD 2 #[]).findM? fun (need, _) => isIt need then
-              throw (inFunction d.name s!"{why}, and what it is given may jump to a label and not come back: write `{f}: Returns`")
+              throwThe Elab.Said ((why.map (· ++ s!", and what it is given may jump to a label and not come back: write `{f}: Returns`")).ofFn d.name)
             continue
           if lower ≥ 1 then
             if let some (_, why) ← (opened.getD 1 #[]).findM? fun (need, _) => isIt need then
-              throw (inFunction d.name s!"`{f}: Use<[{lower}, ..]>` says it has to be called, but {why}")
+              throwThe Elab.Said ({ msg := s!"`{f}: Use<[{lower}, ..]>` says it has to be called, but {why}", inFn := some d.name } : Elab.Said)
           if upper.isSome then
             if let some (_, why) ← (opened.getD 0 #[]).findM? fun (need, _) => isIt need then
-              throw (inFunction d.name s!"`{f}: Use<[.., 1]>` says it is called at most once, but {why}")
+              throwThe Elab.Said ({ msg := s!"`{f}: Use<[.., 1]>` says it is called at most once, but {why}", inFn := some d.name } : Elab.Said)
           said := said.push (q, lower == 0, upper.isNone)
           -- (One the function calls while it holds a value that has to be
           -- used has to come back: `F: Returns`. Any other may jump to a
@@ -707,11 +707,11 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
             let hint := match named with
               | some f => s!"write `{f}: Returns`"
               | none => s!"say so of a type parameter for parameter {place + 1}, `F: Fn<..>, F: Returns`"
-            throw (inFunction d.name s!"{why}, and what it is given may jump to a label and not come back: {hint}")
+            throwThe Elab.Said ((why.map (· ++ s!", and what it is given may jump to a label and not come back: {hint}")).ofFn d.name)
   let saidDrops := said.filterMap fun (param, drops, _) =>
-    if drops then some (param, "its type parameter is said to be one that can go unused") else none
+    if drops then some (param, ("its type parameter is said to be one that can go unused" : Elab.Said)) else none
   let saidDups := said.filterMap fun (param, _, dups) =>
-    if dups then some (param, "its type parameter is said to be one that can be used more than once") else none
+    if dups then some (param, ("its type parameter is said to be one that can be used more than once" : Elab.Said)) else none
   let envDups := (envNeeds.filter (·.2)).map (·.1)
   let envDrops := (envNeeds.filter (!·.2)).map (·.1)
   modify fun s =>
@@ -895,7 +895,7 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
               -- its key spelled again, `settleBounds`.)
               if fitted then fittedKeys := fittedKeys.push (tr, k)
               else
-                throw (inFunction d.name s!"`{bareName n}` is not said to have `{tr}`: write `{bareName n}: {tr}`")
+                throwThe Elab.Said ({ msg := s!"`{bareName n}` is not said to have `{tr}`: write `{bareName n}: {tr}`", inFn := some d.name } : Elab.Said)
         pure (written ++ inferred.filter fun (tr, k, _) =>
           !written.any (fun w => w.1 == tr && w.2.1 == k) && !fittedKeys.contains (tr, k))
   -- As the function's type has them: a trait with arguments is asked of
@@ -981,16 +981,16 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
                 && !(← tyOwnsOnce [] ft) && (← tyHasDrop [] ft).isNone)
             | none => pure false
           unless plain do
-            throw (inFunction site.owner s!"{pos}a field that has to be destroyed is moved out of a `{bareName n}`, which has a `drop` of its own to run: say the value's type where it is taken, so that this is seen there")
+            throwThe Elab.Said ((whyAt pos s!"a field that has to be destroyed is moved out of a `{bareName n}`, which has a `drop` of its own to run: say the value's type where it is taken, so that this is seen there").ofFn site.owner)
         modify fun st => { st with dropCands := st.dropCands.push (site, t, pos) }
   modify fun s => { s with lateKeeps := #[] }
   -- A callable that lets go of what it is given whatever its type, used at
   -- a type with something to destroy: nothing would.
-  let mut later : Array (Ty × String) := #[]
+  let mut later : Array (Ty × Elab.Said) := #[]
   for (t, why) in (← get).quiets do
     let t ← zonk t
     if !(freeTys t).isEmpty then later := later.push (t, why)
-    else if ← needsDestroying [] t then throw why
+    else if ← needsDestroying [] t then throwThe Elab.Said why
   modify fun s => { s with quiets := later }
   let mut pending := (← get).bounds
   let uses := (← get).groupUses
@@ -1027,7 +1027,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
       if let .fn _ _ effs _ _ ← find ty then
         if !effs.isEmpty && (← needsDestroying [] ty) then
           let name := site.name.var
-          throw (inFunction site.owner s!"{pos}`{name}` is let go here, and giving it up destroys what it holds (a `drop` runs, or the cleanups of the computation it suspended); but it performs operations, and it can be given up only where they could be performed, which is not where it is let go. Call it, or give it up before with `cancel({name})`")
+          throwThe Elab.Said ((whyAt pos s!"`{name}` is let go here, and giving it up destroys what it holds (a `drop` runs, or the cleanups of the computation it suspended); but it performs operations, and it can be given up only where they could be performed, which is not where it is let go. Call it, or give it up before with `cancel({name})`").ofFn site.owner)
       if (← needsDestroying [] ty) || !(freeTys ty).isEmpty || hasParam ty then
         let id := 2000000000 + (← get).dropAsked
         modify fun s => { s with dropAsked := s.dropAsked + 1, dropSites := s.dropSites.push (site, id) }
@@ -1077,9 +1077,9 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
           steps := steps.push (mark (some (if said.isSome && several then "#" ++ c else c)), fields.length)
           cur ← zonk (fields.getD idx .unit)
         | none =>
-          throw (inFunction owner (pos ++ s!"a field of a `{showTy cur}` cannot be borrowed: it has more than one constructor"))
+          throwThe Elab.Said ((whyAt pos s!"a field of a `{showTy cur}` cannot be borrowed: it has more than one constructor").ofFn owner)
       | _ =>
-        throw (inFunction owner (pos ++ "the type whose field is borrowed here is not known: say what it is"))
+        throwThe Elab.Said ((whyAt pos "the type whose field is borrowed here is not known: say what it is").ofFn owner)
     modify fun s => { s with fieldTable := s.fieldTable.push (id, viaRef, path, steps.toList) }
   -- A row parameter is whatever whoever calls says it is: the function
   -- cannot have found it to hold an effect, or to be another's row.
@@ -1090,10 +1090,10 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
       match ← zonk carrier with
       | .fn _ _ [] (some k) _ =>
         if rowsSeen.contains k then
-          throw (inFunction owner s!"the row `{e}` is taken to be the same as another row parameter: what the function does with them makes them one")
+          throwThe Elab.Said ({ msg := s!"the row `{e}` is taken to be the same as another row parameter: what the function does with them makes them one", inFn := some owner } : Elab.Said)
         rowsSeen := k :: rowsSeen
       | .fn _ _ effs _ _ =>
-        throw (inFunction owner s!"the row `{e}` is whatever the caller chooses, and what is written needs it to hold {showEffs effs}")
+        throwThe Elab.Said ({ msg := s!"the row `{e}` is whatever the caller chooses, and what is written needs it to hold {showEffs effs}", inFn := some owner } : Elab.Said)
       | _ => pure ()
   -- An implementation for another name of a type, `impl T for Option<A>`,
   -- is one for the type with some of its arguments fixed: a type it is asked
@@ -1178,8 +1178,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
                   let whole := match goal with
                     | .tuple _ => Ty.tuple (args.set j fits)
                     | _ => .con h (args.set j fits)
-                  throw (inFunction b.owner
-                    s!"{b.pos}`{b.trait}` is implemented for `{showTy whole}`, not for `{showTy goal}`")
+                  throwThe Elab.Said ((whyAt b.pos s!"`{b.trait}` is implemented for `{showTy whole}`, not for `{showTy goal}`").ofFn b.owner)
             -- What the implementation's conditions say of a type left to
             -- another trait's implementations is asked of the arguments.
             for (j, asked, name, said) in im.equal do
@@ -1205,7 +1204,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
     if args.isEmpty && !several then split := split.push b
     else
       let key ← try implKey b.trait.base self args
-        catch e => throw (inFunction b.owner (b.pos ++ e))
+        catch e => throwThe Elab.Said ((whyAt b.pos e).ofFn b.owner)
       unless keyed.any (·.1 == key) do keyed := (key, b.trait, args) :: keyed
       split := split.push { b with trait := key, ty := self, args := args }
   pending := split
@@ -1244,7 +1243,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
     let ls ← try (timedM "bounds: leaves" (leavesOf b.ty)) catch e =>
       if b.trait == Syntax.destroyKey then pure [] else do
         dotOwnInstead b.call b.trait b.ty e
-        throw (inFunction b.owner e)
+        throwThe Elab.Said ({ msg := e, inFn := some b.owner.name } : Elab.Said)
     for (tr, k, t, args) in ls do
       -- (One at arguments, `S: Get<Value>` that a condition comes down to,
       -- is said with them in the function's type, as one written is.)
@@ -1257,7 +1256,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
   unless decls.isEmpty do
     let held ← assocTails
     let given ← paramTails
-    let mut rest : Array (Row × Row × String) := #[]
+    let mut rest : Array (Row × Row × Elab.Said) := #[]
     for (callee, amb, what) in (← get).rowIncl do
       let c ← flattenRow callee
       if c.tail.any held.contains then
@@ -1270,9 +1269,9 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
         -- which is how `impl Iterator` for what wraps a generator says it.)
         if let some e := c.tail.bind fun ρ => given.lookup ρ then
           if a.tail.isNone || a.tail.any held.contains then
-            throw s!"{what} performs the row `{e}`, which is whatever the caller chooses, and the row written here does not have it: write it after `|`, with any other after a comma"
+            throwThe Elab.Said (what.map (· ++ s!" performs the row `{e}`, which is whatever the caller chooses, and the row written here does not have it: write it after `|`, with any other after a comma"))
         if a.tail.any held.contains then
-          throw s!"{what} performs what the implementation for a type parameter says it does, and the row written here has another's alone: write each after `|`, as `| <A as Trait>::Effects, <B as Trait>::Effects`"
+          throwThe Elab.Said (what.map (· ++ s!" performs what the implementation for a type parameter says it does, and the row written here has another's alone: write each after `|`, as `| <A as Trait>::Effects, <B as Trait>::Effects`"))
         heldIncl := heldIncl ++ [(Ty.func [] .unit c cap, Ty.func [] .unit a cap)]
       else rest := rest.push (callee, amb, what)
     modify fun s => { s with rowIncl := rest }
@@ -1337,7 +1336,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
     let b ← timedM "bounds: rekey" (rekey b)
     -- What `Traits.coherent` asks of the assumptions.
     unless Traits.distinct givens do
-      throw (inFunction b.owner s!"{b.pos}a bound is assumed twice; this is a compiler defect")
+      throwThe Elab.Said ((whyAt b.pos s!"a bound is assumed twice; this is a compiler defect").ofFn b.owner)
     -- How a value is destroyed: a part of its type that nothing decides, and
     -- the function is not given, has nothing to destroy.
     let sty ← if b.trait == Syntax.destroyKey then do pure (destroyShape givens (← toSTy b.ty))
@@ -1387,7 +1386,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
       -- (A dot call of a trait's function, of a value whose type does not
       -- implement the trait but has a function of the name of its own:
       -- refused, saying so.)
-      dotOwnInstead b.call b.trait b.ty s!"{b.pos}`{b.trait}` is not implemented"
+      dotOwnInstead b.call b.trait b.ty (whyAt b.pos s!"`{b.trait}` is not implemented")
       for (tr, k, t) in ← leaves b.pos b.trait b.ty do
         unless givens.contains (tr, k) do
           let named := match t with
@@ -1398,28 +1397,25 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
           | some n =>
             let hint := if (decls.find? (·.name == b.owner)).any (·.impl.isSome) then
               s!": add `where {bareName n}: {tr}` to the implementation" else ""
-            throw (inFunction b.owner
-              s!"{b.pos}`{bareName n}` is not known to implement `{tr}`{hint}")
+            throwThe Elab.Said ((whyAt b.pos s!"`{bareName n}` is not known to implement `{tr}`{hint}").ofFn b.owner)
           | _ =>
-            throw (inFunction b.owner
-              s!"{b.pos}`{tr}` is needed of a type that nothing here decides")
+            throwThe Elab.Said ((whyAt b.pos s!"`{tr}` is needed of a type that nothing here decides").ofFn b.owner)
       let shownArgs ← b.args.mapM fun a => do pure (showTy (← zonk a))
       let at_ := if shownArgs.isEmpty then "" else s!" at {", ".intercalate shownArgs}"
-      throw (inFunction b.owner s!"{b.pos}no implementation of `{b.trait}` was found for `{showTy (← zonk b.ty)}`{at_}; this is a compiler defect")
+      throwThe Elab.Said ((whyAt b.pos s!"no implementation of `{b.trait}` was found for `{showTy (← zonk b.ty)}`{at_}; this is a compiler defect").ofFn b.owner)
   -- A use of one of the group's functions inside the group passes on what the
   -- function it is in was given.
   for u in uses do
     let theirs := (givensOf.lookup u.callee).getD []
     unless theirs.isEmpty do
       if u.call == 0 then
-        throw (inFunction u.owner s!"{u.pos}`{u.callee}` needs a trait of a type it is used at, so it is called where it is named: write a block that calls it")
+        throwThe Elab.Said ((whyAt u.pos s!"`{u.callee}` needs a trait of a type it is used at, so it is called where it is named: write a block that calls it").ofFn u.owner)
       let mine := (givensOf.lookup u.owner.name).getD []
       for g in theirs do
         match mine.idxOf? g with
         | some i => table := record table u.call (.param i)
         | none =>
-          throw (inFunction u.owner
-            s!"{u.pos}`{u.callee}` needs `{g.1}` of a type that `{u.owner}` is not given")
+          throwThe Elab.Said ((whyAt u.pos s!"`{u.callee}` needs `{g.1}` of a type that `{u.owner}` is not given").ofFn u.owner)
   modify fun s => { s with dictTable := s.dictTable ++ table.toArray, solvedFit := {}, leavesFit := {} }
 
 end Glorious.Check

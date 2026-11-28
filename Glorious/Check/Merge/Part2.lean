@@ -9,7 +9,7 @@ namespace Glorious.Check
 open Syntax
 
 delta_part StDelta2 diffPart2 applyPart2 fitsPart2 clearPart2 restorePart2 [
-  aparts : ArrD (Ty × String × Option Nat),
+  aparts : ArrD (Ty × Option Syntax.Here × Option Nat),
   fieldNames : MapLD String String,
   scalarLits : ListD (String × Nat × String),
   adjust : ListD Elab.Adjust,

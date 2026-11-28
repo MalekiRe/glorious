@@ -113,7 +113,7 @@ def attempt {α : Type} (x : M α) : M (Except Elab.Said α) := fun s =>
 def checkMaybe (decls : List FnDecl) : M Unit := do
   if (← get).lenient then
     tryCatchThe Elab.Said (checkWritten decls) fun e => do
-      modify fun s => { s with refusals := s.refusals.push e.msg }
+      modify fun s => { s with refusals := s.refusals.push (none, e) }
   else checkWritten decls
 
 /-- How far apart the ids of units checked side by side start: room for the
@@ -410,7 +410,7 @@ out whole, and what the checker keeps of it by its name for its callers
 type parameters as written, whether it is `unsafe`, its rows). -/
 def interfaceOf (c : String) : M UInt64 := do
   let s ← get
-  let shown := fun (xs : List (Ty × String)) => xs.map fun (t, w) => (showTy t, w)
+  let shown := fun (xs : List (Ty × Elab.Said)) => xs.map fun (t, w) => (showTy t, w)
   let sch := match (s.fnCalls[FnName.of c]?).orElse fun _ => s.fns[FnName.of c]? with
     | some sc => s!"{schemeDetail sc} {shown sc.stays} {shown sc.statics} {sc.sites.map showTy} {sc.ranked} {shown sc.quiets} {sc.assocs.map fun ((a, t, b, u) : String × Ty × String × Ty) => (a, showTy t, b, showTy u)} {sc.incls.map fun ((t, u) : Ty × Ty) => (showTy t, showTy u)} {sc.rvars} {showTyCaps sc.ty}"
     | none => ""
@@ -486,15 +486,15 @@ partial def typeExprNames : TypeExpr → List String
 /-- Errors said together: each once, in the order of where they are in the
 text (`line:col:` first; one that says no place, first of all), a line
 each (`errorLines` writes each as an error). -/
-def sortedErrors (errors : List String) : String :=
-  let place := fun (e : String) => match (e.splitOn ":").take 2 |>.map String.toNat? with
-    | [some l, some c] => (l, c)
-    | _ => (0, 0)
-  let sorted := errors.eraseDups.mergeSort fun a b =>
+def sortedErrors (errors : List Elab.Said) : String :=
+  let place := fun (e : Elab.Said) => match e.at_ with
+    | some h => (h.line, h.col)
+    | none => (0, 0)
+  let sorted := errors.mergeSort fun a b =>
     let (la, ca) := place a
     let (lb, cb) := place b
     la < lb || (la == lb && ca ≤ cb)
-  "\n".intercalate sorted
+  "\n".intercalate (sorted.map (·.render)).eraseDups
 
 /-- Check items. With `kept` from an earlier check of a program that began
 alike (`seed`: what was checked before them), the state after each step whose
@@ -785,7 +785,6 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     -- need no more: one after another, then callees first.
     -- (Each group kept as the signatures are, `checkGroupKept`: what it
     -- read of the others, held or not, says whether it is checked again.)
-    let failMark := "%refused "
     -- (Where only what `main` reaches is asked, `St.reachOnly` (`watch`, to
     -- run before the rest is checked): of the unit `main` is in, the bodies
     -- of the groups it reaches. The others' are checked by the compile
@@ -818,7 +817,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
       match got with
       | .ok made => pure made
       | .error e =>
-        modify fun s => { s with refusals := s.refusals.push s!"{failMark}{k} {e.msg}" }
+        modify fun s => { s with refusals := s.refusals.push (some k, e) }
         pure #[]
     let mut settled := rest.isEmpty
     let mut together := false
@@ -828,11 +827,9 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
         else checkSideBySideWith rest.toList (jump := deltas.isNone) one
       let now ← get
       let refused : Std.HashSet Nat := (now.refusals.extract fromSt.refusals.size now.refusals.size).foldl
-        (fun s m => if m.startsWith failMark then
-          match ((m.drop failMark.length).takeWhile Char.isDigit).toString.toNat? with
+        (fun s (k, _) => match k with
           | some k => s.insert k
-          | none => s
-          else s) {}
+          | none => s) {}
       -- (A constant's type is its value's, which no signature says.)
       let isSettled := fun (g : List FnDecl) => g.all fun d =>
         Syntax.isConstFn d.name || match fromSt.fns[FnName.of d.name]?, now.bodySchemes[FnName.of d.name]? with
@@ -842,7 +839,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
       let before := rest.toList.takeWhile fun (_, k) => !refused.contains k
       -- A body that needs more of its callers than its signature says: said,
       -- as Rust's is, with what to write.
-      let mut beyond : Array String := #[]
+      let mut beyond : Array Elab.Said := #[]
       for (g, _) in before do
         unless skipped g || isSettled g do
           for d in g do
@@ -869,7 +866,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
         -- callers do). One that calls a refused one is not asked: what it
         -- would say follows from that.
         set pre
-        let mut errors : Array String := #[]
+        let mut errors : Array Elab.Said := #[]
         let mut failed : Std.HashSet String := {}
         for (g, k) in rest do
           if ((calleesAt[k]?).getD []).any failed.contains then
@@ -878,13 +875,10 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
           match ← attempt (checkMaybe g) with
           | .ok _ => pure ()
           | .error e =>
-            errors := errors.push e.msg
+            errors := errors.push e
             for d in g do failed := failed.insert d.name
         if errors.isEmpty then
-          let said := (now.refusals.find? (·.startsWith failMark)).getD ""
-          errors := errors.push (match (said.drop failMark.length).toString.splitOn " " with
-            | _ :: rest => " ".intercalate rest
-            | [] => said)
+          errors := errors.push ((now.refusals.find? (·.1.isSome)).map (·.2) |>.getD "")
         throw (sortedErrors (declErrors ++ errors.toList))
       if deltas.isSome then
         match sigsKept with
@@ -1057,7 +1051,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
         unless effs.isEmpty do
           throw s!"`main` performs effects that nothing handles: {showEffs effs}"
         -- Nothing uses what the program gives.
-        modify fun s => { s with pos := "", drops := #[] }
+        modify fun s => { s with pos := none, drops := #[] }
         mustDrop r "the result of `main` is let go when the program ends"
         checkDrops (← get).drops
       | _ => pure ()
@@ -1077,7 +1071,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
       if let [owner] := owners then links := (id, owner) :: links
     -- A block taken to be given one particular block, where in the end it
     -- may be given another, lets go of whatever it is given.
-    let mut unlinked : Array (Ty × String) := #[]
+    let mut unlinked : Array (Ty × Elab.Said) := #[]
     for (id, owner, input, why) in s.assumedLinks do
       unless links.contains (id, owner) do unlinked := unlinked.push (input, why)
     -- (What such a block lets go of, nothing destroys.)
@@ -1193,7 +1187,7 @@ def checkProgram (items : List Syntax.Item) (modules : Syntax.ModuleInfo := {}) 
     modify fun s => { s with modules }
     let _ ← checkItems items
     finish
-  let (blocks, _) ← (action.runE { dropMode := drops }).mapError (·.msg)
+  let (blocks, _) ← (action.runE { dropMode := drops }).mapError (·.render)
   pure blocks
 
 /-- What is known once some items are checked: for a program that is checked
@@ -1203,7 +1197,7 @@ def checkFirst (items : List Syntax.Item) (modules : Syntax.ModuleInfo := {}) (d
   let action : M Unit := do
     modify fun s => { s with modules }
     let _ ← checkItems items
-  let (_, st) ← (action.runE { dropMode := drops }).mapError (·.msg)
+  let (_, st) ← (action.runE { dropMode := drops }).mapError (·.render)
   pure st
 
 /-- Check a program's units, each a module, in the order given, which has a

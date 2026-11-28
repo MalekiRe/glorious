@@ -608,9 +608,10 @@ def refPatsNode (id : Nat) (clauses : List Clause) (b : Flat.Body) : Option Flat
 /-- What a message the checker stops with is of, where what says it more
 reads that: a type that would contain itself, an effect not handled there,
 lifetimes that do not fit, a mismatch (`unifyAt`), a function used in its
-group at another type, a field a type does not have. -/
+group at another type, a field a type does not have, a value copied by
+reading through a reference (to choose a clause). -/
 inductive SaidKind where
-  | occurs | unhandled | lifetime | mismatch | recursiveUse | noField
+  | occurs | unhandled | lifetime | mismatch | recursiveUse | noField | throughRef | toChooseClause
   deriving BEq
 
 /-- What the checker says where it stops: why, and what it found to decide,
@@ -623,8 +624,42 @@ structure Said where
   kinds : List SaidKind := []
   expected : String := ""
   found : String := ""
+  /-- Where it is said (none: of no one place), and of which function's
+  body (none: of none), written in front of it as `Said.render` writes it. -/
+  at_ : Option Syntax.Here := none
+  inFn : Option String := none
 
 instance : Coe String Said := ⟨fun msg => { msg }⟩
+
+/-- What a function is said as in a message about its body: a constant's as
+the constant, or as the block (`Syntax.inFunction`'s). -/
+def saidFn (name : String) : String :=
+  match name.splitOn "$const" with
+  | [bare, ""] =>
+    if ((bare.splitOn "::").getLastD bare).startsWith "const%" then "a `const { .. }` block (worked out at compile time, from constants and functions alone)"
+    else s!"the constant `{bare}`"
+  | _ => s!"`{name}`"
+
+/-- As it is said: where, of which function, and what. -/
+def Said.render (s : Said) : String :=
+  let at_ := match s.at_ with
+    | some h => s!"{h.line}:{h.col}: "
+    | none => ""
+  let fn := match s.inFn with
+    | some f => s!"in {saidFn f}: "
+    | none => ""
+  at_ ++ fn ++ s.msg
+
+/-- Within another message: as it is said, where it is too. -/
+instance : ToString Said := ⟨Said.render⟩
+
+/-- Said at `h` where it says no place yet. -/
+def Said.at (s : Said) (h : Option Syntax.Here) : Said :=
+  if s.at_.isSome then s else { s with at_ := h }
+
+/-- Said of `f`'s body where it says no function yet. -/
+def Said.ofFn (s : Said) (f : String) : Said :=
+  if s.inFn.isSome then s else { s with inFn := some f }
 
 /-- The same, said otherwise: what it found kept. -/
 def Said.map (s : Said) (f : String → String) : Said := { s with msg := f s.msg }

@@ -307,7 +307,7 @@ partial def resolveRowIn (params : List (String × Ty)) (decl : Bool)
     let all ← freshRowVar
     for t in rows do
       let k ← one t
-      modify fun s => { s with rowIncl := s.rowIncl.push (⟨[], some k⟩, ⟨[], some all⟩, s.pos ++ "what is written after `|`") }
+      modify fun s => { s with rowIncl := s.rowIncl.push (⟨[], some k⟩, ⟨[], some all⟩, whyAt s.pos "what is written after `|`") }
     pure (effs, some all)
 
 /-- The effects written after a callable's result. An effect's arguments may
@@ -837,8 +837,7 @@ def declareTraits (items : List Item) : M Unit := do
   -- names its type is not read.)
   for item in items do
     if let .impl i := item then
-      try declareImpl i
-      catch e => modify fun s => { s with declFailed := s.declFailed.push ([i.head], e) }
+      tryCatchThe Elab.Said (declareImpl i) fun e => modify fun s => { s with declFailed := s.declFailed.push ([i.head], e) }
   -- Every type can be destroyed: by nothing at all, by its own `Drop` and
   -- then its parts', or part by part. Said as an implementation for each
   -- type, on condition that each type parameter can be destroyed, and that
@@ -951,7 +950,7 @@ def declare (items : List Item) : M Unit := do
     | _ => pure ()
   -- (A declaration refused is said with what else is refused, and what
   -- names it is not checked: `St.declFailed`.)
-  let refused := fun (names : List String) (e : String) =>
+  let refused := fun (names : List String) (e : Elab.Said) =>
     (modify fun s => { s with declFailed := s.declFailed.push (names, e) } : M Unit)
   for item in items do
     match item with

@@ -18,6 +18,6 @@ delta_part StDelta9 diffPart9 applyPart9 fitsPart9 clearPart9 restorePart9 [
   impls : ArrD ImplDecl,
   fnBodies : MapD FnName Flat.Body,
   followed : ArrD String,
-  declFailed : ArrD (List String × String)]
+  declFailed : ArrD (List String × Elab.Said)]
 
 end Glorious.Check

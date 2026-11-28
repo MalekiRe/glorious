@@ -234,6 +234,13 @@ deriving instance Hashable for Expr, Stmt, Clause
 
 instance : Inhabited Expr := ⟨.int 0⟩
 
+/-- Where something is in the source: what a message is said at. (No text
+of its own: a message says it only as `Said.render` writes it.) -/
+structure Here where
+  line : Nat
+  col : Nat
+  deriving BEq, Hashable, Inhabited
+
 /-- Does a message already begin with a `line:column:` position? -/
 def hasPosition (msg : String) : Bool :=
   match msg.splitOn ":" with

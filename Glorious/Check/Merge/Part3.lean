@@ -16,7 +16,7 @@ delta_part StDelta3 diffPart3 applyPart3 fitsPart3 clearPart3 restorePart3 [
   envBlocks : Array Nat,
   inPlace : Array Nat,
   envMust : ListD String,
-  envHeld : ArrD (String × String × List Nat),
+  envHeld : ArrD (Option Syntax.Here × String × List Nat),
   derefReads : ArrD Nat,
   rowChecks : ListD (String × List (String × Ty)),
   typeBounds : ListD (String × List (String × Nat)),
