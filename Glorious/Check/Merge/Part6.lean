@@ -9,9 +9,9 @@ namespace Glorious.Check
 open Syntax
 
 delta_part StDelta6 diffPart6 applyPart6 fitsPart6 clearPart6 restorePart6 [
-  fns : MapD String Scheme,
-  bodySchemes : MapD String Scheme,
-  fnCalls : MapD String Scheme,
+  fns : MapD FnName Scheme,
+  bodySchemes : MapD FnName Scheme,
+  fnCalls : MapD FnName Scheme,
   pending : ArrD Pending,
   projections : ArrD (Ty × Nat × Ty × String × Nat),
   namedReads : ArrD (Ty × String × Ty × Nat × String),

@@ -14,9 +14,9 @@ delta_part StDelta9 diffPart9 applyPart9 fitsPart9 clearPart9 restorePart9 [
   dictTypes : MapLD USize (String × Syntax.TypeExpr),
   projAt : MapD Nat (Nat × String × List Ty),
   methodCalls : ArrD (Nat × Nat),
-  fnBounds : ListD (String × Nat),
+  fnBounds : ListD (FnName × Nat),
   impls : ArrD ImplDecl,
-  fnBodies : MapD String Flat.Body,
+  fnBodies : MapD FnName Flat.Body,
   followed : ArrD String,
   declFailed : ArrD (List String × String)]
 

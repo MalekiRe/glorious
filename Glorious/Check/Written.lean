@@ -239,8 +239,8 @@ def writtenMethods (st : St) : List (String × Except String Written) :=
 not the library's or the prelude's: written, or why not. -/
 def writtenSignatures (st : St) (library : Bool := false) : List (String × Except String Written) :=
   let names := st.fns.toList.filter fun (name, _) =>
-    library || (!libraryOwner name && !(st.modules.homes.lookup name).any (· == "%prelude"))
-  let sorted := names.mergeSort fun a b => a.1 ≤ b.1
+    library || (!libraryOwner name && !(st.modules.homes.lookup name.name).any (· == "%prelude"))
+  let sorted := names.mergeSort fun a b => a.1.name ≤ b.1.name
   -- (A function an implementation gives: its type parameters are the
   -- implementation's, by their names.)
   let implParams : Std.HashMap String (List (Nat × String)) := st.impls.foldl (fun m im =>

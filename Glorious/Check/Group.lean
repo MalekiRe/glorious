@@ -361,10 +361,10 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
               | .var y => y == x
               | _ => false
           if must && !(← get).envMust.contains d.name then modify fun s => { s with envMust := d.name :: s.envMust }
-          unless (((← get).fnGroups.lookup d.name).getD []).contains places do
+          unless (((← get).fnGroups.lookup (FnName.of d.name)).getD []).contains places do
             modify fun s =>
               { s with
-                fnGroups := (d.name, places :: ((s.fnGroups.lookup d.name).getD []))
+                fnGroups := (d.name, places :: ((s.fnGroups.lookup (FnName.of d.name)).getD []))
                   :: s.fnGroups.filter (·.1 != d.name) }
   -- The parameters said to run in an environment, and of them those given
   -- one argument of a type parameter's type: a caller's block for one
@@ -379,7 +379,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
           | _ => false)
     | _ => none
   -- (Once: its signature's and its body's are the same.)
-  unless runsIn.isEmpty || (← get).fnRunsIn.lookup d.name == some runsIn do
+  unless runsIn.isEmpty || (← get).fnRunsIn.lookup (FnName.of d.name) == some runsIn do
     modify fun s => { s with fnRunsIn := (d.name, runsIn) :: s.fnRunsIn.filter (·.1 != d.name) }
   -- `After = E2`: the environment a callable leaves, in which others run
   -- only once it has.
@@ -671,7 +671,7 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
   let outerUndo := (← get).capUndo
   modify fun s => { s with capsBase := s.caps.size, capUndo := #[] }
   let sigs := if signature then [] else decls.filterMap fun d =>
-    (fns[d.name]?).map fun sig => (d.name, sig, params.lookup d.name)
+    (fns[FnName.of d.name]?).map fun sig => (d.name, sig, params.lookup d.name)
   let mut defs : List (String × Ty) := []
   let mut reused : List (String × Ty) := []
   if !signature then
@@ -732,9 +732,9 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
     capOut := s.capUndo.foldl (fun os (c, _, out) => os.set! c out) s.capOut
     capsBase := outerBase, capUndo := outerUndo }
   for (name, sig, ids) in sigs do
-    modify fun s => match s.fns[name]? with
+    modify fun s => match s.fns[FnName.of name]? with
       | some body =>
-        let written := match ids, s.typeParams.lookup name with
+        let written := match ids, s.typeParams.lookup (FnName.of name) with
           | some ids, some own => (own.zip ids).filterMap fun
               | (some b, some a) => some (b, a)
               | _ => none

@@ -780,11 +780,11 @@ structure St where
   the order it writes them (`typeParams`). -/
   callInsts : Array (Nat × List (String × Option Ty)) := #[]
   /-- Of each function read, `callInsts` written (`Ty.writtenRigid`). -/
-  bodyInsts : Std.HashMap String (Array (Nat × List (String × Option Ty))) := {}
+  bodyInsts : Std.HashMap FnName (Array (Nat × List (String × Option Ty))) := {}
   /-- Of each function read, the type of each of its expressions whose type
   is known whole (`Ty.written`), by the node's identity: what the
   elaborator's `let`s are of. -/
-  bodyTys : Std.HashMap String (Array (Nat × Ty)) := {}
+  bodyTys : Std.HashMap FnName (Array (Nat × Ty)) := {}
   /-- The declarations refused, each with the names it declares and what is
   said: what names them is not checked (`Check.checkItems`). -/
   declFailed : Array (List String × String) := #[]
@@ -826,13 +826,13 @@ structure St where
   envLent : Array (String × List (String × Nat) × List (String × Nat) × List String × Flat.Body × List Flat.StmtId) := #[]
   /-- For a function whose callables run in an environment given whole:
   which of its parameters they are, for each such environment. -/
-  fnGroups : List (String × List (List Nat)) := []
+  fnGroups : List (FnName × List (List Nat)) := []
   /-- For each function, its parameters said to run in an environment
   (`F: RunsIn<E, ..>`), each with whether it is given one argument of a
   type parameter's type (`G: RunsIn<E, (X,)>`): a block given for such a
   one runs in the place of what it is given, if that is a block given to
   run in an environment too. -/
-  fnRunsIn : List (String × List (Nat × Bool)) := []
+  fnRunsIn : List (FnName × List (Nat × Bool)) := []
   /-- Blocks given where a callable that runs in an environment is wanted. -/
   envBlocks : Std.HashSet Nat := {}
   /-- Of those, the blocks that run in the place of what they are given. -/
@@ -854,9 +854,9 @@ structure St where
   typeBounds : List (String × List (String × Nat)) := []
   /-- The type parameters each function of a module declares, in the order
   written, as its type has them; none for one its type does not mention. -/
-  typeParams : List (String × List (Option Nat)) := []
+  typeParams : List (FnName × List (Option Nat)) := []
   /-- The names of those, in the same order. -/
-  typeParamNames : List (String × List String) := []
+  typeParamNames : List (FnName × List String) := []
   /-- The types a call writes for the type parameters of the function it
   calls, `f<A, B>(..)`, until the function is found. -/
   instWith : Option (List Ty) := none
@@ -925,7 +925,7 @@ structure St where
   ops : List (String × OpSig) := []
   effects : List (String × EffectDecl) := []
   aliases : Std.HashMap String Expr := {}
-  fns : Std.HashMap String Scheme := {}
+  fns : Std.HashMap FnName Scheme := {}
   /-- How many captures there were when the group being checked began, and
   what each it changed of those was (`checkGroup`): what a group finds of a
   capture made before it is its own, and is put back when it is done. -/
@@ -933,11 +933,11 @@ structure St where
   capUndo : Array (Nat × Option Nat × Array Nat) := #[]
   /-- What each body checked needs of its callers, where its signature is
   what they are checked with (`fns`): to be within it (`schemeWithin`). -/
-  bodySchemes : Std.HashMap String Scheme := {}
+  bodySchemes : Std.HashMap FnName Scheme := {}
   /-- How a call of a function is made, where its body found more of that
   than its signature says: the signature, with the instances of effects at
   its sites and the types it leaves to implementations (`withBodyParts`). -/
-  fnCalls : Std.HashMap String Scheme := {}
+  fnCalls : Std.HashMap FnName Scheme := {}
   /-- The functions being inferred together, with their types so far. -/
   group : List (String × Ty) := []
   /-- The functions of the group whose signatures are written whole: each
@@ -1190,7 +1190,7 @@ structure St where
   something uses the implementation (`checkItems`, at a unit's end). -/
   pendingCopies : Array (String × FnDecl) := #[]
   methodCalls : Array (Nat × Nat) := #[]
-  fnBounds : List (String × Nat) := []
+  fnBounds : List (FnName × Nat) := []
   /-- The body of the function being checked, flat: what an `ExprId` the
   checker is given is a place of. What the checker reads that was not
   written (a block called where it is written, a receiver given otherwise) is
@@ -1199,7 +1199,7 @@ structure St where
   /-- The bodies of the functions declared so far, by the names they are
   checked by (an implementation's by `implFnName`): what an implementation's
   function is checked from, its declaration having none. -/
-  fnBodies : Std.HashMap String Flat.Body := {}
+  fnBodies : Std.HashMap FnName Flat.Body := {}
 
 /-- (One result made at each step, not a pair inside an `Except`. What fails
 goes back to the state it began with, `try` as over `Except`: the whole state

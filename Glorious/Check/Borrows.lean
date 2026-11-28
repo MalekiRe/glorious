@@ -638,7 +638,7 @@ def resolveName (scope : Scope) (asked : Option String) (x : String) : M Head :=
     -- (One whose signature is written whole: at lifetimes of its own.)
     if s.groupSigned.contains x then return .fn (← freshSigCaps t) [] true
     return .fn t [] true
-  if let some scheme := (s.fnCalls[x]?).orElse fun _ => s.fns[x]? then
+  if let some scheme := (s.fnCalls[FnName.of x]?).orElse fun _ => s.fns[FnName.of x]? then
     if s.unsafeFns.contains x && !(s.unsafeBlock || s.unsafeFns.contains s.owner) then
       throw s!"`{Syntax.lastSegment x}` is unsafe: it can be named only in `unsafe \{ .. }` or in an `unsafe fn`"
     -- `x<A, B>(..)`: the first type parameters are the types written.
@@ -646,7 +646,7 @@ def resolveName (scope : Scope) (asked : Option String) (x : String) : M Head :=
       | none => pure []
       | some tys => do
         modify fun st => { st with instWith := none }
-        let ids := (s.typeParams.lookup x).getD []
+        let ids := (s.typeParams.lookup (FnName.of x)).getD []
         if tys.length > ids.length then
           throw s!"`{Syntax.lastSegment x}` has {ids.length} type parameter{if ids.length == 1 then "" else "s"}, and is given {tys.length}"
         pure ((ids.zip tys).filterMap fun
@@ -831,7 +831,7 @@ def coerceTo (scope : Scope) (amb : Row) (expected actual : Ty) : M (List String
   let mine := (s.modules.homes.lookup s.owner.name).bind fun home => s.modules.coercions.lookup home
   for name in s.coercing.filter fun name => (mine.map (·.contains name)).getD true do
     if (scope.lookup name).isNone then
-      if let some scheme := s.fns[name]? then
+      if let some scheme := s.fns[FnName.of name]? then
         let saved ← get
         let ok ← try
             (do
@@ -846,7 +846,7 @@ def coerceTo (scope : Scope) (amb : Row) (expected actual : Ty) : M (List String
         if ok then fits := name :: fits
   match fits with
   | [name] =>
-    match s.fns[name]? with
+    match s.fns[FnName.of name]? with
     | some scheme =>
       match ← find (← instantiate scheme (some name)) with
       | .fn [a] b effs tail _ => do
@@ -1252,7 +1252,7 @@ def receiverTaken (fn : String) : M (Option Bool) := do
       | .con ⟨"&mut", _⟩ [] => pure (some true)
       | _ => pure (some false)
     | _ => pure none : M (Option Bool))
-  match (← get).fns[fn]? with
+  match (← get).fns[FnName.of fn]? with
   | some scheme =>
     let saved ← get
     let taken ← match ← instantiate scheme with

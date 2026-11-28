@@ -81,7 +81,7 @@ def wholeReceiver (b : Flat.Body) (x : String) (t : Ty) (rest : List Flat.StmtId
   let some alts := dotAltsOf (← get).modules call | return false
   let some (h, _) := (← find t).head | return false
   let some alt := alts.find? (·.startsWith (h ++ "::")) | return false
-  let some scheme := (← get).fns[alt]? | return false
+  let some scheme := (← get).fns[FnName.of alt]? | return false
   let saved ← get
   let whole ← match ← instantiate scheme with
     | .fn (p :: _) _ _ _ _ =>
@@ -1130,7 +1130,7 @@ partial def dotAltReading (scope : Scope) (amb : Row) (alts : List String) (a : 
 reference, `2` by a `&mut` one (none where it is no function known so). -/
 partial def receiverKinds (f g : String) : M (Option Nat × Option Nat) := do
   let first := fun (name : String) => (do
-    match (← get).fns[name]? with
+    match (← get).fns[FnName.of name]? with
     | none =>
       -- (One of the group being checked: as its signature writes it.)
       if let some k := (← get).groupFirst.lookup name then return some k
@@ -1817,7 +1817,7 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
         modify fun s => { s with instSites := s.instSites.push (s.owner, call, "call", x, sites) }
     -- Blocks given to run in an environment, as the function says; of
     -- them, those given what holds it run in its place (`checkArg`).
-    for (i, inPlace) in ((← get).fnRunsIn.lookup x).getD [] do
+    for (i, inPlace) in ((← get).fnRunsIn.lookup (FnName.of x)).getD [] do
       if let some (id, _) := (args[i]?).bind b.plainBlock then
         modify fun s =>
           { s with envBlocks := s.envBlocks.insert id
@@ -1828,7 +1828,7 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
     -- used must then be held by every one, and nothing but a block may
     -- hold such a thing.
     if (← get).envMust.contains x then
-      for group in ((← get).fnGroups.lookup x).getD [] do
+      for group in ((← get).fnGroups.lookup (FnName.of x)).getD [] do
         let mut caps : List Nat := []
         for i in group do
           match args[i]? with
@@ -2264,7 +2264,7 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
     -- (And what each of its type parameters is at this call.)
     if let .fn .. := head then
       let s ← get
-      if let (some ids, some names) := (s.typeParams.lookup x, s.typeParamNames.lookup x) then
+      if let (some ids, some names) := (s.typeParams.lookup (FnName.of x), s.typeParamNames.lookup (FnName.of x)) then
         let inst := names.zip (ids.map fun id => id.bind (s.lastInst.lookup ·))
         modify fun s => { s with callInsts := s.callInsts.push (s.body.idOf f, inst) }
     match head with
@@ -2303,7 +2303,7 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
         set saved
         if let some h := h then
           let own := s!"{h}::{name}"
-          if ((← get).fns[own]?).isSome then
+          if ((← get).fns[FnName.of own]?).isSome then
             if let some t ← ownCall scope amb call own then return t
     let before ← get
     let callee ← (fun s => match inferExpr scope amb f s with
@@ -2315,7 +2315,7 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
       let e := said.msg
       match b.expr f with
       | .fieldOf _ _ name =>
-        let theirs := (((← get).fns.toList.filter fun (fn, _) => fn.endsWith s!"::{name}").map (·.1)).mergeSort (· ≤ ·)
+        let theirs := (((← get).fns.toList.filter fun (fn, _) => fn.endsWith s!"::{name}").map (·.1.name)).mergeSort (· ≤ ·)
         if said.kinds.contains .noField && theirs.length > 1 then
           throw s!"{e}. More than one type has a function `{name}` of its own ({", ".intercalate (theirs.map fun fn => s!"`{bareName fn}`")}): say which, `Type::{name}(value, ..)`"
         else throwThe Elab.Said said
