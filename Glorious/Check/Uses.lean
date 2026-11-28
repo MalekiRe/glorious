@@ -48,7 +48,7 @@ one that is let go without being called would take the value with it. -/
 partial def tyMustUse (info : MustInfo) (visiting : List String) (t : Ty)
     (callables : Bool := false) : M (Option String) :=
   walkTy (fun name => do
-      pure (match (← get).useDecls[name]? with
+      pure (match (((← get).head? name).bind ((← get).useDecls[·]?)) with
         | some (true, _) => some s!"a `{bareName name}`"
         | _ => none))
     (fun visiting cap => do
@@ -1696,7 +1696,7 @@ partial def irrefutable : Pattern → M Bool
   | .tuple ps => ps.allM irrefutable
   | .var x => do
     if (← resolveCtor x none).isSome then return false
-    return ((← get).aliases[x]?).isNone
+    return ((((← get).head? x).bind ((← get).aliases[·]?))).isNone
 
 end Glorious.Check
 

@@ -1044,7 +1044,7 @@ partial def checkArg (scope : Scope) (amb : Row) (what : String) (p : Ty) (a : F
             | .tuple (_ :: _) => pure true
             | .con name _ =>
               let st ← get
-              pure (match st.types[name.name]? with
+              pure (match st.types[name]? with
                 | some decl => match decl.ctors with
                   | [c] => st.fieldNames.contains c
                   | _ => false
@@ -1122,7 +1122,7 @@ partial def dotAltReading (scope : Scope) (amb : Row) (alts : List String) (a : 
     let s ← get
     if let some own := alts.find? (s.modules.ownerOf · == some h) then return some own
     -- (Or a function of another trait, where the type has that trait.)
-    pure (alts.find? fun alt => match s.methods[alt]? with
+    pure (alts.find? fun alt => match ((s.head? alt).bind (s.methods[·]?)) with
       | some sig => s.kimpls.has (.of sig.trait) (.named h)
       | none => false)
 
@@ -1135,7 +1135,7 @@ partial def receiverKinds (f g : String) : M (Option Nat × Option Nat) := do
       -- (One of the group being checked: as its signature writes it.)
       if let some k := (← get).groupFirst.lookup name then return some k
       -- (A trait's function: as its first parameter is written.)
-      match (← get).methods[name]? with
+      match (((← get).head? name).bind ((← get).methods[·]?)) with
       | some sig =>
         match sig.params.head? with
         | some (.ref how _ _) =>
@@ -1440,8 +1440,8 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
               -- them out, `Flat.byReference`.)
               let kindOf := fun (x : String) => (do
                 let s ← getThe St
-                if (s.ctors[x]?).isSome then return 1
-                if (s.aliases[x]?).isSome then return 2
+                if (((s.head? x).bind (s.ctors[·]?))).isSome then return 1
+                if (((s.head? x).bind (s.aliases[·]?))).isSome then return 2
                 return 0 : StateT Flat.Body (StateT Nat M) Nat)
               let rn : Syntax.RefNames (StateT Flat.Body (StateT Nat M)) :=
                 { kind := kindOf
@@ -1944,7 +1944,7 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
     -- ends with: of a trait whose other arguments are its type where not
     -- written, the type it is asked of is that one.)
     if let some (id, wanted) := (← get).wantResult then
-      if id == call && (← get).selfDefaults.contains (sig.trait) then
+      if id == call && (← get).selfDefaults.contains ((← get).headOf sig.trait) then
         if let .var _ ← find self then unify self wanted
     needBounds call [(sig.trait, subject)]
     let r ← applyTy scope amb s!"`{x}`" callee args call
@@ -1955,7 +1955,7 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
     -- (Of a type not decided at an argument that is a type of whole numbers
     -- where the trait's argument is its type where not written, `n + 1`:
     -- of that type, as an implementation that does not write it is.)
-    if let some places := (← get).selfDefaults[sig.trait]? then
+    if let some places := (((← get).head? sig.trait).bind ((← get).selfDefaults[·]?)) then
       if let .var _ ← find self then
         for i in places do
           if let some a := targs[i]? then
@@ -2249,7 +2249,7 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
   -- `<T as Trait>::f(..)` is.
   if let .name (some q) x := b.expr f then
     if let some self := (← get).rigidParams.lookup q then
-      if let some sig := (← get).methods[x]? then
+      if let some sig := (((← get).head? x).bind ((← get).methods[·]?)) then
         if (← get).instWith.isNone then
           modify fun s => { s with instWith := some [self] }
           let t ← inferCall scope amb (← pushE (.name (some sig.trait) x)) args call
@@ -2344,7 +2344,7 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
   | some x => do
   let (at_, pos) := ((← get).at_, (← get).pos)
   let t ← withLater (b.fvStmts [x] rest) (inferExpr scope amb value)
-  if (← resolveCtor x none).isSome || ((← get).aliases[x]?).isSome then
+  if (← resolveCtor x none).isSome || ((((← get).head? x).bind ((← get).aliases[·]?))).isSome then
     let binds ← inferPat (.var x) t
     inferStmts (binds ++ scope) amb rest want
   else
@@ -2397,7 +2397,7 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
   -- is one to destroy, that happens when the block ends.
   if let .var x := pat then
     unless (b.fvStmts [] rest).contains x || (← resolveCtor x none).isSome
-        || ((← get).aliases[x]?).isSome do
+        || ((((← get).head? x).bind ((← get).aliases[·]?))).isSome do
       modify fun s =>
         { s with dropCands := s.dropCands.push (⟨s.owner, at_.1, at_.2, .name x, false⟩, t, pos) }
   -- (A type left to an implementation is found now where it can be: what
@@ -2803,7 +2803,7 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
       unifyAt s!"the pattern `{x}`" result t
       pure []
     | none =>
-      match (← get).aliases[x]? with
+      match (((← get).head? x).bind ((← get).aliases[·]?)) with
       | some e => do inferPat (← match Syntax.exprToPat e with | .ok p => pure p | .error m => throw m) t
       | none => do
         let id ← freshBrand

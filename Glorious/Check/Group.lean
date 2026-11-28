@@ -10,10 +10,10 @@ open Syntax
 
 /-- What a type says of its own uses may only narrow what its fields allow. -/
 def checkUseDecls : M Unit := do
-  for (head, must, once) in ((← get).useDecls.toList.map fun (h, m, o) => (h, m, o)).mergeSort (fun a b => a.1 ≤ b.1) do
+  for (head, must, once) in ((← get).useDecls.toList.map fun (h, m, o) => (h.name, m, o)).mergeSort (fun a b => a.1 ≤ b.1) do
     if must && (← get).kimpls.has (.of "Drop") (.named head) then
       throw s!"`impl Drop for {Syntax.lastSegment head}`: a `{Syntax.lastSegment head}` has to be used, so one is never destroyed, and `drop` would never run"
-    let arity := (((← get).types[head]?).map (·.arity)).getD 0
+    let arity := (((((← get).head? head).bind ((← get).types[·]?))).map (·.arity)).getD 0
     let args ← (List.range arity).mapM fun _ => freshTy
     for part in ← partsOf (.con (← headOf head) args) do
       unless must do
@@ -314,7 +314,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
     else
       unless ((← get).traits.lookup b.trait).isSome do
         throw s!"`{b.subject}: {b.trait}`: unknown trait `{b.trait}`"
-      let arity := (((← get).traitShape[b.trait]?).map (·.1)).getD 0
+      let arity := (((((← get).head? b.trait).bind ((← get).traitShape[·]?))).map (·.1)).getD 0
       unless b.args.length == arity do
         throw s!"`{b.subject}: {b.trait}`: `{b.trait}` takes {arity} type arguments, but is given {b.args.length}"
       let args ← b.args.mapM (resolveType rigid false)
@@ -458,7 +458,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
   for b in d.bounds do
     unless ["Fn", "RunsIn", "Environment", "Use", "Label", "Returns"].contains b.trait do
       for (name, said) in b.assoc do
-        match rigid.lookup b.subject, ((← get).traitShape[b.trait]?).map (fun x => (b.trait, x)) with
+        match rigid.lookup b.subject, ((((← get).head? b.trait).bind ((← get).traitShape[·]?))).map (fun x => (b.trait, x)) with
         | some self, some (_, _, assocs) =>
           unless assocs.contains name do
             throw s!"`{b.subject}: {Syntax.lastSegment b.trait}<{name} = ..>`: `{Syntax.lastSegment b.trait}` leaves no type `{name}` to its implementations"

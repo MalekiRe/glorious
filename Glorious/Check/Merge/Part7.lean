@@ -15,7 +15,7 @@ delta_part StDelta7 diffPart7 applyPart7 fitsPart7 clearPart7 restorePart7 [
   uses : ArrD Use,
   heldMoves : ArrD Use,
   traits : ListD (String × List String),
-  methods : MapD String MethodSig,
+  methods : MapD TyHead MethodSig,
   kimpls : Array (Traits.Impl Syntax.TraitKey),
   blanketTraits : ListD (String × List String),
   instSites : ArrD (FnName × Nat × Elab.SiteKind × String × List Ty),

@@ -626,7 +626,7 @@ def namesOf (items : List Syntax.Item) (info : Syntax.ModuleInfo) (base : Syntax
     | .fieldNames m [k] [] => if m == Syntax.unitMark then library := info.libraryUnits.contains k
     | .struct n _ _ => names := names.intern n library
     | .enum n _ cs => names := cs.foldl (fun t (c, _) => t.intern c library) (names.intern n library)
-    | .trait n _ => names := names.intern n library
+    | .trait n ms => names := ms.foldl (fun t m => t.intern m.name library) (names.intern n library)
     | .traitInfo n _ ds _ assocs =>
       names := assocs.foldl (fun t a => t.intern a library) (names.intern n library)
       for d in ds do

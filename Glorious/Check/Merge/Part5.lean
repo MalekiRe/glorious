@@ -20,10 +20,10 @@ delta_part StDelta5 diffPart5 applyPart5 fitsPart5 clearPart5 restorePart5 [
   runExact : Array String,
   runNow : Array Nat,
   rowIncl : ArrD (Row × Row × Syntax.Said),
-  types : MapD String TypeDecl,
-  ctors : MapD String CtorSig,
+  types : MapD TyHead TypeDecl,
+  ctors : MapD TyHead CtorSig,
   ops : ListD (String × OpSig),
   effects : ListD (String × EffectDecl),
-  aliases : MapD String Expr]
+  aliases : MapD TyHead Expr]
 
 end Glorious.Check

@@ -36,7 +36,7 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
         unless nargs.all (fun | .name l [] => l.startsWith "'" | _ => false) do
           throw s!"`<.. as {Syntax.lastSegment tr}>::{name}<..>`: only lifetimes are written after what a trait leaves"
         let self ← resolveType params decl self
-        match ((← get).traitShape[tr]?).map (fun x => (tr, x)) with
+        match ((((← get).head? tr).bind ((← get).traitShape[·]?))).map (fun x => (tr, x)) with
         | some (_, arity, assocs) =>
           unless arity == targs.length do
             throw s!"`<.. as {Syntax.lastSegment tr}>::{name}`: `{Syntax.lastSegment tr}` takes {arity} arguments, and is given {targs.length}"
@@ -103,7 +103,7 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
       else if Syntax.isScalar x then
         if args.isEmpty then pure (.con (← headOf x) []) else throw s!"`{x}` takes no arguments"
       else
-        match (← get).types[x]? with
+        match (((← get).head? x).bind ((← get).types[·]?)) with
         | some d =>
           -- (Its lifetimes not written, `WorldQuery<'_, Q>` or `WorldQuery<Q>`:
           -- each is one left to be found, as in a reference written `&T`.)
@@ -148,7 +148,7 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
     -- which leaves a `Got` too.)
     let mine ← (← get).paramTraits.filterMapM fun (q, tr, targs) => do
       if q != p then return none
-      match (← get).traitShape[tr]? with
+      match (((← get).head? tr).bind ((← get).traitShape[·]?)) with
       | some (arity, assocs) => pure (if arity == targs.length && assocs.contains name then some (tr, targs) else none)
       | none => pure none
     if let some (tr, targs) := (if (mine.map (·.1)).eraseDups.length == 1 then mine.head? else none) then
@@ -515,7 +515,7 @@ def declareTrait (items : List Item) (name : String) (methods : List Syntax.Meth
       assocVars := assocVars ++ [(a, id)]
   -- (In front of what was there, which is kept as it was where it had no
   -- shape of this trait: units checked side by side are put together.)
-  modify fun s => { s with traitShape := s.traitShape.insert name (tparams.length, assocNames) }
+  modify fun s => { s with traitShape := s.traitShape.insert (s.headOf name) (tparams.length, assocNames) }
   let mut index := 0
   for md in methods do
     let (m, params, ret, uses, ownNames) := (md.name, md.params, md.ret, md.uses, md.generics)
@@ -525,7 +525,7 @@ def declareTrait (items : List Item) (name : String) (methods : List Syntax.Meth
     for g in ownNames.filter (!·.startsWith "'") do
       if let .var id ← freshTy then mparams := mparams ++ [(g, id)]
     modify fun s => { s with gatScope := assocNames, gatOccs := #[] }
-    if ((← get).methods[m]?).isSome then
+    if ((((← get).head? m).bind ((← get).methods[·]?))).isSome then
       throw s!"`{m}` is declared twice as a function of a trait"
     -- A trait's function has no body its lifetimes could be found from,
     -- so the unwritten ones are one: what it gives may borrow whatever
@@ -565,7 +565,7 @@ def declareTrait (items : List Item) (name : String) (methods : List Syntax.Meth
     modify fun s => { s with gatScope := [], gatOccs := #[] }
     let sig : MethodSig :=
       ⟨name, index, self, ps, r, (one, "'_") :: written, tparams, assocVars, row, rowVars, mparams, gats, uses⟩
-    modify fun s => { s with methods := s.methods.insert m sig }
+    modify fun s => { s with methods := s.methods.insert (s.headOf m) sig }
     index := index + 1
   modify fun s => { s with traits := (name, methods.map (·.1)) :: s.traits }
 
@@ -587,7 +587,7 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.H
     -- reference's, with what it is to.)
     | .fn _ => pure args.length
     | .ref _ => pure 1
-    | .named n => if n == "Int" || Syntax.isScalar n then pure 0 else match (← get).types[n]? with
+    | .named n => if n == "Int" || Syntax.isScalar n then pure 0 else match (((← get).head? n).bind ((← get).types[·]?)) with
       | some d => pure d.arity
       | none => throw s!"{what}: unknown type `{head}`"
     | _ => throw s!"{what}: unknown type `{head}`"
@@ -636,7 +636,7 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.H
   if (← get).kimpls.has tr head then
     throw s!"`{tr.shown}` is implemented twice for `{head}`"
   -- The arguments it gives its trait, and the types the trait leaves to it.
-  let (arityOfTrait, assocNames) := ((← get).traitShape[base]?).getD (0, [])
+  let (arityOfTrait, assocNames) := ((((← get).head? base).bind ((← get).traitShape[·]?))).getD (0, [])
   let (pmap, _, _) ← freshParams params
   let pvars := pmap.filterMap fun
     | (p, .var id) => some (p, id)
@@ -667,7 +667,7 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.H
         | some t, _ => pure t
         | none, some body => zonk (← resolveType pmap false body)
         | none, none => throw s!"{what}: `{p}` is not one of its type parameters"
-      let arity := (((← get).traitShape[t']?).map (·.1)).getD 0
+      let arity := (((((← get).head? t').bind ((← get).traitShape[·]?))).map (·.1)).getD 0
       if c.trait.written.length < arity then
         throw s!"{what}: `{Syntax.lastSegment t'}` takes arguments: `{p}: {Syntax.lastSegment t'}<..>`"
       let mut cargs : List Ty := []
@@ -740,7 +740,7 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.H
   for c in context do
     for (name, body) in c.equal do
       let (subject, asked) := (c.subject, c.trait.base)
-      let left := (((← get).traitShape[asked]?).map (·.2)).getD []
+      let left := (((((← get).head? asked).bind ((← get).traitShape[·]?))).map (·.2)).getD []
       unless left.contains name do
         throw s!"{what}: `{Syntax.lastSegment asked}` leaves no type `{name}` to its implementations"
       match args.idxOf? subject with
@@ -752,7 +752,7 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.H
           | none, some b => zonk (← resolveType pmap false b)
           | none, none => throw s!"{what}: `{subject}` is not one of its type parameters"
         -- (The trait's own arguments go with the type asked of.)
-        let arity := (((← get).traitShape[asked]?).map (·.1)).getD 0
+        let arity := (((((← get).head? asked).bind ((← get).traitShape[·]?))).map (·.1)).getD 0
         let mut cargs : List Ty := []
         for b in c.trait.written.take arity do
           cargs := cargs ++ [← zonk (← resolveType pmap false b)]
@@ -790,7 +790,7 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.H
         throw s!"`impl {tr.shown} for {bareName head.spell}`: some type fits this and another implementation of `{other.trait.shown}` for `{bareName head.spell}` both, and neither asks more of it than the other: say which is for those, with an implementation for just them"
   modify fun s =>
     { s with
-      implsByBase := s.implsByBase.insert base ((s.implsByBase.getD base #[]).push s.impls.size)
+      implsByBase := s.implsByBase.insert (s.headOf base) ((s.implsByBase.getD (s.headOf base) #[]).push s.impls.size)
       implsByHead := s.implsByHead.insert (base, head) ((s.implsByHead.getD (base, head) #[]).push s.impls.size)
       impls := s.impls.push
         { trait := tr, head, params := args, context := ctx, methods, uses, blanket, askedOnly,
@@ -823,7 +823,7 @@ def declareTraits (items : List Item) : M Unit := do
     modify fun s =>
       { s with
         traits := ("Drop", ["drop"]) :: s.traits
-        methods := s.methods.insert "drop" ⟨"Drop", 0, dropSelf, [.ref .uniq (.var dropSelf) dropCap], .unit, [], [], [], ⟨[], none⟩, [], [], [], []⟩ }
+        methods := s.methods.insert (s.headOf "drop") ⟨"Drop", 0, dropSelf, [.ref .uniq (.var dropSelf) dropCap], .unit, [], [], [], ⟨[], none⟩, [], [], [], []⟩ }
   for item in items do
     if let .trait name methods := item then
       declareTrait items name methods
@@ -851,10 +851,11 @@ def declareTraits (items : List Item) : M Unit := do
       [(.named "Int", 0, []), (.callable, 0, []), (.reference, 0, [])] ++ Syntax.scalars.map (fun (n, _) => (.named n, 0, []))
       ++ (List.range 17).map fun n => (.tuple n, n, List.range n)
     let st ← get
-    let declared := st.types.toList.map fun (name, decl) =>
+    let declared := st.types.toList.map fun (head, decl) =>
+      let name := head.name
       -- (which of its parameters are types, and in a field: one in none,
       -- `PtrMut<T>`'s `T`, has nothing of its own to destroy)
-      let sigs := decl.ctors.filterMap (st.ctors[·]?)
+      let sigs := decl.ctors.filterMap fun c => (st.head? c).bind (st.ctors[·]?)
       let inField := fun (j : Nat) => sigs.isEmpty || sigs.any fun sig =>
         match sig.tvars[j]? with
         | some v => sig.fields.any fun f => (freeTys f).contains v
@@ -869,8 +870,8 @@ def declareTraits (items : List Item) : M Unit := do
         let ctx := keys.map fun (c, j) => (c.base, j)
         modify fun s =>
           { s with
-            implsByBase := s.implsByBase.insert Syntax.destroyTrait
-              ((s.implsByBase.getD Syntax.destroyTrait #[]).push s.impls.size)
+            implsByBase := s.implsByBase.insert (s.headOf Syntax.destroyTrait)
+              ((s.implsByBase.getD (s.headOf Syntax.destroyTrait) #[]).push s.impls.size)
             implsByHead := s.implsByHead.insert (Syntax.destroyTrait, head)
               ((s.implsByHead.getD (Syntax.destroyTrait, head) #[]).push s.impls.size)
             impls := s.impls.push
@@ -904,10 +905,10 @@ def declare (items : List Item) : M Unit := do
   -- operation may name it of the effect's type parameters (`S::Out`).
   for item in items do
     if let .traitInfo n _ fns params assocs := item then
-      unless (← get).traitShape.contains n do
+      unless (← get).traitShape.contains ((← get).headOf n) do
         let all := genericParams params
         let params := all.filter (!isLifetime ·)
-        modify fun s => { s with traitShape := s.traitShape.insert n (params.length, assocs) }
+        modify fun s => { s with traitShape := s.traitShape.insert (s.headOf n) (params.length, assocs) }
         -- (Those that are the trait's type where not written: by their
         -- place among the types.)
         let selfs := fns.filterMap fun
@@ -918,24 +919,26 @@ def declare (items : List Item) : M Unit := do
             else none
           | _ => none
         unless selfs.isEmpty do
-          modify fun s => { s with selfDefaults := s.selfDefaults.insert n selfs }
+          modify fun s => { s with selfDefaults := s.selfDefaults.insert (s.headOf n) selfs }
   -- Names first, so that declarations may refer to each other.
   for item in items do
     match item with
     | .enum name params ctors =>
-      if ((← get).types[name]?).isSome then throw s!"type `{name}` is declared twice"
+      if ((((← get).head? name).bind ((← get).types[·]?))).isSome then throw s!"type `{name}` is declared twice"
       let params := genericParams params
+      let head ← headOf name
       modify fun s =>
         { s with types :=
-            s.types.insert name ⟨params.length, ctors.map (·.1), params.map isLifetime, []⟩ }
+            s.types.insert head ⟨params.length, ctors.map (·.1), params.map isLifetime, []⟩ }
     | .struct name params _ =>
-      if ((← get).types[name]?).isSome then throw s!"type `{name}` is declared twice"
+      if ((((← get).head? name).bind ((← get).types[·]?))).isSome then throw s!"type `{name}` is declared twice"
       let params := genericParams params
+      let head ← headOf name
       modify fun s =>
-        { s with types := s.types.insert name ⟨params.length, [name], params.map isLifetime, []⟩ }
+        { s with types := s.types.insert head ⟨params.length, [name], params.map isLifetime, []⟩ }
     | .alias name b e => modify fun s =>
       let value := Flat.treeExpr b e
-      { s with aliases := s.aliases.insert name value, runAliases := s.runAliases.insert name value }
+      { s with aliases := s.aliases.insert (s.headOf name) value, runAliases := s.runAliases.insert name value }
     | .coerce name => modify fun s => { s with coercing := s.coercing ++ [name] }
     | .unsafeFn name => modify fun s => { s with unsafeFns := name :: s.unsafeFns }
     | .fieldNames ctor names _ =>
@@ -960,7 +963,7 @@ def declare (items : List Item) : M Unit := do
         match ← (tryCatchThe Syntax.Said (some <$> fields.mapM (resolveType pmap true)) fun e => do refused (name :: ctors.map (·.1)) (e.ofFn c); pure none) with
         | some fields =>
           modify fun s =>
-            { s with ctors := s.ctors.insert c ⟨name, ids, fields, result, caps, kinds⟩,
+            { s with ctors := s.ctors.insert (s.headOf c) ⟨name, ids, fields, result, caps, kinds⟩,
                      runCtors := s.runCtors.insert c }
         | none => pure ()
     | .struct name params fields =>
@@ -970,22 +973,22 @@ def declare (items : List Item) : M Unit := do
       | some fields =>
         let head ← headOf name
         modify fun s =>
-          { s with ctors := s.ctors.insert name ⟨name, ids, fields, .con head (pmap.map (·.2)), caps, kinds⟩,
+          { s with ctors := s.ctors.insert (s.headOf name) ⟨name, ids, fields, .con head (pmap.map (·.2)), caps, kinds⟩,
                    runCtors := s.runCtors.insert name }
       | none => pure ()
     | .effect name params ops =>
       tryCatchThe Syntax.Said (declareEffect items name params ops) fun e => refused (name :: ops.map (·.name)) (e.ofFn name)
     | .use head lower upper =>
-      unless ((← get).types[head]?).isSome do
+      unless ((((← get).head? head).bind ((← get).types[·]?))).isSome do
         throw s!"`impl Use` for `{head}`: there is no such declared type"
-      if (← get).useDecls.contains head then
+      if (← get).useDecls.contains ((← get).headOf head) then
         throw s!"`impl Use` for `{head}` is written twice"
       -- The language has three: any number of uses, at most one, and exactly
       -- one (specification 7.1). At least one is counted here as well.
       unless lower ≤ 1 && (upper == some 1 || upper == none) do
         throw s!"`impl Use` for `{head}`: a type is used any number of times (`[0, infinity]`), at most once (`[0, 1]`) or exactly once (`[1, 1]`); the language has no other count"
       if lower == 1 then modify fun s => { s with anyMust := true }
-      modify fun s => { s with useDecls := s.useDecls.insert head (lower == 1, upper == some 1) }
+      modify fun s => { s with useDecls := s.useDecls.insert (s.headOf head) (lower == 1, upper == some 1) }
     | _ => pure ()
   -- A callable kept in a type said to be used at most once is called at
   -- most once (exactly once, of one used exactly once), as Rust's
@@ -994,11 +997,12 @@ def declare (items : List Item) : M Unit := do
   let saidHere := items.filterMap fun
     | .use head _ _ => some head
     | _ => none
-  for (head, (must, once)) in (← get).useDecls.toList do
+  for (h, (must, once)) in (← get).useDecls.toList do
+    let head := h.name
     if once && saidHere.contains head then
-      let ctors := (((← get).types[head]?).map (·.ctors)).getD []
+      let ctors := ((((← get).types[h]?)).map (·.ctors)).getD []
       for c in ctors do
-        if let some sig := (← get).ctors[c]? then
+        if let some sig := (((← get).head? c).bind ((← get).ctors[·]?)) then
           let rec callables : Ty → List Nat
             | .fn ps r _ _ cap => cap :: (ps.flatMap callables ++ callables r)
             | .con _ args | .tuple args => args.flatMap callables
@@ -1016,19 +1020,20 @@ def declare (items : List Item) : M Unit := do
     | .con n _ => [n]
     | .tuple ts => ts.flatMap heads
     | _ => []
-  let ctorsOf := fun (n : String) => ((s.types[n]?).map (·.ctors)).getD []
-  let mut founded : List String := (s.types.toList.filter fun (_, d) => d.ctors.isEmpty).map (·.1)
+  let ctorsOf := fun (n : String) => ((((s.head? n).bind (s.types[·]?))).map (·.ctors)).getD []
+  let mut founded : List String := (s.types.toList.filter fun (_, d) => d.ctors.isEmpty).map (·.1.name)
   let mut changed := true
   let mut fuel := s.types.size + 1
   while changed && fuel > 0 do
     changed := false
     fuel := fuel - 1
-    for (n, d) in s.types do
+    for (h, d) in s.types do
+      let n := h.name
       unless founded.contains n do
         let ok := d.ctors.any fun c =>
-          match s.ctors[c]? with
+          match ((s.head? c).bind (s.ctors[·]?)) with
           | some sig => (sig.fields.flatMap heads).all fun h =>
-              founded.contains h || (s.types[h]?).isNone
+              founded.contains h || (((s.head? h).bind (s.types[·]?))).isNone
           | none => true
         if ok then
           founded := n :: founded
@@ -1069,7 +1074,7 @@ def lengthTy : Nat → Nat → Ty
 /-- Resolve a name to a constructor, following constructor aliases. -/
 partial def resolveCtor (name : String) (qual : Option String) : M (Option (String × CtorSig)) := do
   let s ← get
-  match s.ctors[name]? with
+  match ((s.head? name).bind (s.ctors[·]?)) with
   | some sig =>
     match qual with
     | some q =>
@@ -1080,10 +1085,10 @@ partial def resolveCtor (name : String) (qual : Option String) : M (Option (Stri
     -- `[a, b, c]` in a pattern: the constructor of a `[T; 3]`, of so many
     -- elements, each of the element's type, its length the pattern's.
     if let some n := Syntax.fixedPatLen name then
-      if let some sig := s.ctors["Fixed"]? then
+      if let some sig := s.ctors[TyHead.builtin "Fixed"]? then
         let elem := sig.fields.headD .unit
         return some (name, { sig with fields := List.replicate n elem, result := .con (.builtin "Fixed") [elem, lengthTy 64 n] })
-    match (s.aliases[name]?).map Syntax.aliasValue with
+    match (((s.head? name).bind (s.aliases[·]?))).map Syntax.aliasValue with
     | some (.name q y) => resolveCtor y q
     | _ => pure none
 

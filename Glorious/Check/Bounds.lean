@@ -220,11 +220,11 @@ def partsOf (t : Ty) : M (List Ty) := do
   match ← find t with
   | .tuple args => pure args
   | .con name args =>
-    match (← get).types[name.name]? with
+    match (← get).types[name]? with
     | none => pure []
     | some decl =>
       decl.ctors.flatMapM fun c => do
-        match (← get).ctors[c]? with
+        match (((← get).head? c).bind ((← get).ctors[·]?)) with
         | none => pure []
         | some sig => pure (sig.fieldsAt args)
   | _ => pure []
@@ -1060,18 +1060,18 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
         let ctor := match said with
           | some c => some c
           | none =>
-            match declared[n.name]? with
+            match declared[n]? with
             | some decl => match decl.ctors with
               | [c] => some c
               | _ => none
             | none => none
-        let known := (← get).ctors
-        match ctor.bind fun c => (known[c]?).map fun sig => (c, sig) with
+        let st ← get
+        match ctor.bind fun c => ((st.head? c).bind (st.ctors[·]?)).map fun sig => (c, sig) with
         | some (c, sig) =>
           let fields := sig.fieldsAt args
           -- `#` marks one of several constructors: its fields are taken by
           -- matching, since which a value has cannot be read off it.
-          let several := match declared[n.name]? with
+          let several := match declared[n]? with
             | some decl => decl.ctors.length != 1
             | none => true
           steps := steps.push ({ derefs := past, ctor := some c, several := said.isSome && several }, fields.length)
@@ -1137,10 +1137,11 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
               if w == v && other.trait != Syntax.destroyKey
                   && other.trait.base != b.trait.base then
                 asked := other.trait.base :: asked
-          let byBase := (← get).implsByBase
-          let impls := (← get).impls
+          let st ← get
+          let byBase := st.implsByBase
+          let impls := st.impls
           let fitsAll := fun (head : Traits.Head) => asked.all fun tr =>
-            (byBase.getD tr #[]).any fun i => (impls[i]?.map (·.head)) == some head
+            (byBase.getD (st.headOf tr) #[]).any fun i => (impls[i]?.map (·.head)) == some head
           match (first ++ others).find? (fun im => fitsAll im.head) with
           | some { head := .named n, params, .. } => unify self (.con (← headOf n) (← params.mapM fun _ => freshTy))
           | _ => pure ()

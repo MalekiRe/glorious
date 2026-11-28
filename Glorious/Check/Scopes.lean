@@ -30,7 +30,7 @@ partial def normPat : Pattern → M NPat
     match ← resolveCtor x none with
     | some (name, _) => pure (.ctor name [])
     | none =>
-      match (← get).aliases[x]? with
+      match (((← get).head? x).bind ((← get).aliases[·]?)) with
       | some e => do normPat (← match Syntax.exprToPat e with | .ok p => pure p | .error m => throw m)
       | none => pure .any
   | .ctor x q ps => do
@@ -75,7 +75,7 @@ partial def uncovered (tys : List Ty) (rows : List (List NPat)) : M (Option (Lis
       | some n => uncovered (.tuple (List.replicate n elem) :: rest) rows
       | none => fallback
     | .con name args =>
-      match (← get).types[name.name]? with
+      match (← get).types[name]? with
       | some decl =>
         let tested := rows.any fun
           | .ctor _ _ :: _ => true
@@ -83,7 +83,7 @@ partial def uncovered (tys : List Ty) (rows : List (List NPat)) : M (Option (Lis
         if !tested then fallback
         else
           for c in decl.ctors do
-            let some sig := (← get).ctors[c]? | return some ["_"]
+            let some sig := (((← get).head? c).bind ((← get).ctors[·]?)) | return some ["_"]
             let fields := sig.fieldsAt args
             let found ← uncovered (fields ++ rest) (rows.filterMap fun
               | .ctor c' ps :: tl => if c' == c then some (ps ++ tl) else none
@@ -117,7 +117,7 @@ def otherFields (t : Ty) (idx : Nat) : M (Option (List Ty)) := do
   match ← find t with
   | .tuple ts => pure (some ((ts.zipIdx.filter (·.2 != idx)).map (·.1)))
   | .con name args =>
-    match (← get).ctors[name.name]? with
+    match (← get).ctors[name]? with
     | some sig => pure (some (((sig.fieldsAt args).zipIdx.filter (·.2 != idx)).map (·.1)))
     | none => pure none
   | _ => pure none
@@ -141,7 +141,7 @@ partial def fieldType (t : Ty) (idx : Nat) : M (Option Ty) := do
   | t => throw s!"`.{idx}` reads a field, but `{showTy (← zonk t)}` has none"
 where
   fieldOfCtor (name : String) (args : List Ty) : M (Option Ty) := do
-    match (← get).ctors[name]? with
+    match (((← get).head? name).bind ((← get).ctors[·]?)) with
     | some sig =>
       -- A field that is not `pub` is its module's to read and to borrow.
       let s ← get
@@ -162,7 +162,7 @@ def fieldIndex (t : Ty) (step : String) : M (Option Nat) := do
   if let some n := step.toNat? then return some n
   match ← find t with
   | .con name _ =>
-    let ctor := match (← get).types[name.name]? with
+    let ctor := match (← get).types[name]? with
       | some decl => match decl.ctors with
         | [c] => some c
         | _ => none
@@ -304,7 +304,7 @@ partial def tyKey (t : Ty) (seen : List Nat := []) : M UInt64 := do
 /-- What a trait is asked of, taken apart: the type, and the trait's own
 arguments if it has some. -/
 def subjectOf (trait : String) (subject : Ty) : M (Ty × List Ty) := do
-  let arity := (((← get).traitShape[trait]?).map (·.1)).getD 0
+  let arity := (((((← get).head? trait).bind ((← get).traitShape[·]?))).map (·.1)).getD 0
   if arity == 0 then return (subject, [])
   match ← find subject with
   | .tuple (self :: args) => pure (self, args)
@@ -321,7 +321,7 @@ those arguments the type, as a use that does not write them has. With
 `known`, only where the type is decided. Whether one was. -/
 def defaultTraitArgs (trait : Syntax.TraitKey) (subject : Ty) (keyed : List Ty := []) (known : Bool := false)
     (only : Option Nat := none) : M Bool := do
-  let some places := (← get).selfDefaults[trait.base]? | return false
+  let some places := (((← get).head? trait.base).bind ((← get).selfDefaults[·]?)) | return false
   -- (Of a bound keyed by its arguments, `Add<Int>`, they are `keyed`.)
   let (self, args) ← if keyed.isEmpty then subjectOfKey trait subject else pure (subject, keyed)
   if known && only.isNone then if let .var _ ← find self then return false
@@ -875,18 +875,18 @@ partial def walkTy {α : Type} (atCon : String → M (Option α)) (atFn : List S
     if ← stop name then return none
     if let some a ← args.findSomeM? (walkTy atCon atFn visiting · stop) then return some a
     if visiting.contains name then return none
-    match (← get).types[name.name]? with
+    match (← get).types[name]? with
     | none => pure none
     | some decl =>
       decl.ctors.findSomeM? fun c => do
-        match (← get).ctors[c]? with
+        match (((← get).head? c).bind ((← get).ctors[·]?)) with
         | none => pure none
         | some sig => (sig.fieldsAt args).findSomeM? (walkTy atCon atFn (name :: visiting) · stop)
   | _ => pure none
 
 /-- A declared type that says its values are used once. -/
 def usedOnceDecl (name : String) : M (Option String) := do
-  pure (match (← get).useDecls[name]? with
+  pure (match (((← get).head? name).bind ((← get).useDecls[·]?)) with
     | some (_, true) => some name
     | _ => none)
 
@@ -895,7 +895,7 @@ def usedOnceDecl (name : String) : M (Option String) := do
 not looked into to see whether it is used once. (What it holds was checked
 against what it says, `checkUseDecls`.) -/
 def usedAnyNumber (name : String) : M Bool := do
-  pure (match (← get).useDecls[name]? with
+  pure (match (((← get).head? name).bind ((← get).useDecls[·]?)) with
     | some (_, false) => true
     | _ => false)
 
@@ -941,7 +941,7 @@ partial def tyHoldsVar (visiting : List String) (id : Nat) (t : Ty) : M Bool := 
     tyHoldsVar visiting id elem
   | .con name args => do
     if visiting.contains name then return false
-    match (← get).types[name.name]? with
+    match (← get).types[name]? with
     | none => args.anyM (tyHoldsVar visiting id)
     | some decl =>
       let s ← get
@@ -949,7 +949,7 @@ partial def tyHoldsVar (visiting : List String) (id : Nat) (t : Ty) : M Bool := 
       -- what it is given.)
       if decl.ctors.isEmpty then return ← args.anyM (tyHoldsVar visiting id)
       decl.ctors.anyM fun c => do
-        match s.ctors[c]? with
+        match ((s.head? c).bind (s.ctors[·]?)) with
         | none => args.anyM (tyHoldsVar visiting id)
         | some sig => (sig.fieldsAt args).anyM (tyHoldsVar (name :: visiting) id)
 

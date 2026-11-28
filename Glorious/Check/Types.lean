@@ -650,7 +650,7 @@ structure St where
   lateStays : Array (Ty × Syntax.Said) := #[]
   /-- What `impl Use<[lower, upper]>` says of a declared type: whether a value
   has to be used, and whether it can be used only once. -/
-  useDecls : Std.HashMap String (Bool × Bool) := {}
+  useDecls : Std.HashMap TyHead (Bool × Bool) := {}
   /-- Whether the program declares anything that has to be used. Without it
   nothing can have to be, and nothing is checked. -/
   anyMust : Bool := false
@@ -743,11 +743,11 @@ structure St where
   wantResult : Option (Nat × Ty) := none
   /-- For each trait, how many type parameters it has and the names of the
   types it leaves to implementations. -/
-  traitShape : Std.HashMap String (Nat × List String) := {}
+  traitShape : Std.HashMap TyHead (Nat × List String) := {}
   /-- For each trait, which of its type parameters (by place among them) are
   the type it is of where a use does not write them: `R` of
   `trait Add<R = Self>`. -/
-  selfDefaults : Std.HashMap String (List Nat) := {}
+  selfDefaults : Std.HashMap TyHead (List Nat) := {}
   /-- A type a trait leaves to its implementations, at a use: the trait, what
   it is asked of (the type, and after it the trait's arguments if it has
   some), which type, the variable that stands for it, the function this is in,
@@ -918,11 +918,11 @@ structure St where
   /-- Calls whose callee has effects not yet known: the callee's row, the row
   permitted where it is called, and a description of the call. -/
   rowIncl : Array (Row × Row × Syntax.Said) := #[]
-  types : Std.HashMap String TypeDecl := {}
-  ctors : Std.HashMap String CtorSig := {}
+  types : Std.HashMap TyHead TypeDecl := {}
+  ctors : Std.HashMap TyHead CtorSig := {}
   ops : List (String × OpSig) := []
   effects : List (String × EffectDecl) := []
-  aliases : Std.HashMap String Expr := {}
+  aliases : Std.HashMap TyHead Expr := {}
   fns : Std.HashMap FnName Scheme := {}
   /-- How many captures there were when the group being checked began, and
   what each it changed of those was (`checkGroup`): what a group finds of a
@@ -1033,11 +1033,11 @@ structure St where
   heldMoves : Array Use := #[]
   /-- The functions of each trait, in order. -/
   traits : List (String × List String) := []
-  methods : Std.HashMap String MethodSig := {}
+  methods : Std.HashMap TyHead MethodSig := {}
   impls : Array ImplDecl := #[]
   /-- The implementations of each trait, by the trait's name without its
   arguments: their places in `impls`. -/
-  implsByBase : Std.HashMap String (Array Nat) := {}
+  implsByBase : Std.HashMap TyHead (Array Nat) := {}
   /-- The same by the trait's name without its arguments and the type's head. -/
   implsByHead : Std.HashMap (String × Traits.Head) (Array Nat) := {}
   /-- What fitting found of a trait at a type made of named types and tuples
@@ -1275,10 +1275,20 @@ def withBody {α : Type} (b : Flat.Body) (act : M α) : M α := do
     modify fun s => { s with body := before }
     throwThe Syntax.Said e
 
+/-- The head the table names `x`, if it names one. -/
+def St.head? (s : St) (x : String) : Option TyHead := (s.modules.names.ids[x]?).map (⟨x, ·⟩)
+
+/-- The head the table names `x`, which it does: every name declared is in
+it (`Driver.namesOf`); one it does not name is no name's. -/
+def St.headOf (s : St) (x : String) : TyHead :=
+  match s.modules.names.ids[x]? with
+  | some i => ⟨x, i⟩
+  | none => dbgTrace s!"compiler defect: `{x}` is not in the table of names" fun _ => ⟨x, 0⟩
+
 /-- The implementations of a trait, by its name without arguments. -/
 def implsOfBase (base : String) : M (List ImplDecl) := do
   let s ← get
-  pure ((s.implsByBase.getD base #[]).toList.filterMap fun i => s.impls[i]?)
+  pure ((s.implsByBase.getD (s.headOf base) #[]).toList.filterMap fun i => s.impls[i]?)
 
 /-- Those for types of this head. -/
 def implsOfHead (base : String) (head : Traits.Head) : M (List ImplDecl) := do

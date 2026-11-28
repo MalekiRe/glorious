@@ -15,7 +15,7 @@ delta_part StDelta1 diffPart1 applyPart1 fitsPart1 clearPart1 restorePart1 [
   lateStays : ArrD (Ty × Syntax.Said),
   statics : ArrD (Ty × Syntax.Said),
   pendingCopies : ArrD (String × FnDecl),
-  useDecls : MapD String (Bool × Bool),
+  useDecls : MapD TyHead (Bool × Bool),
   movedCells : ListD Nat,
   placedVals : ListD Nat,
   placedLets : ArrD (String × Nat × Nat × String),

@@ -284,11 +284,11 @@ partial def bothAtOnce (loan brand : Nat) (write : Bool) (t : Ty) : M Bool := do
   match ← find t with
   | .tuple fields => together fields
   | .con name args =>
-    match (← get).types[name.name]? with
+    match (← get).types[name]? with
     | none => pure true
     | some decl =>
       for c in decl.ctors do
-        match (← get).ctors[c]? with
+        match (((← get).head? c).bind ((← get).ctors[·]?)) with
         | none => return true
         | some sig =>
           if ← together (sig.fieldsAt args) then return true
@@ -476,7 +476,7 @@ partial def holdsNothing (e : Expr) : M Bool :=
     match ← resolveCtor x q with
     | some (_, sig) => pure (sig.fields.isEmpty && !(← mustByDecl sig.owner))
     | none =>
-      match (← get).aliases[x]? with
+      match (((← get).head? x).bind ((← get).aliases[·]?)) with
       | some e => holdsNothing e
       | none => pure false
   | .call _ (.name q x) args => do
@@ -489,7 +489,7 @@ partial def holdsNothing (e : Expr) : M Bool :=
 where
   -- A value of a type that says it has to be used is one, whatever is in it.
   mustByDecl (owner : String) : M Bool := do
-    pure (match (← get).useDecls[owner]? with
+    pure (match (((← get).head? owner).bind ((← get).useDecls[·]?)) with
       | some (must, _) => must
       | none => false)
 
@@ -611,7 +611,7 @@ def resolveName (scope : Scope) (asked : Option String) (x : String) : M Head :=
     if let some b := scope.lookup x then return .local b
     -- A name for a constructor that was written with a type is of that
     -- type where it is used as a value; a pattern looks through it.
-    if let some e := (← get).aliases[x]? then
+    if let some e := (((← get).head? x).bind ((← get).aliases[·]?)) then
       if Syntax.aliasTyped e then
         match e, Syntax.aliasValue e with
         | .call _ _ [_, ty], .name q y =>
@@ -625,7 +625,7 @@ def resolveName (scope : Scope) (asked : Option String) (x : String) : M Head :=
     if let some q := qual then
       unless q == sig.effect do throw s!"`{x}` is not an operation of `{q}`"
     return .op sig
-  if let some sig := s.methods[x]? then
+  if let some sig := ((s.head? x).bind (s.methods[·]?)) then
     if let some q := qual then
       unless q == sig.trait do throw s!"`{x}` is not a function of `{q}`"
     if s.unsafeFns.contains (unsafeMethodKey sig.trait x) && !(s.unsafeBlock || s.unsafeFns.contains s.owner) then
@@ -667,7 +667,7 @@ def resolveName (scope : Scope) (asked : Option String) (x : String) : M Head :=
   if x == "overwrite" then return .overwrite
   if x == "read_out" then return .readOut
   if x == "transmute" then return .transmute
-  if let some e := s.aliases[x]? then return .const e
+  if let some e := ((s.head? x).bind (s.aliases[·]?)) then return .const e
   throw s!"unknown name `{x}`"
 
 /-- A call needs these traits of these types: to be met when the types are known. -/
@@ -724,7 +724,7 @@ def fieldAtThrough (t : Ty) (path : List String) :
     -- A field of one of several constructors: the value was just found to
     -- be made by that one.
     if let some (ctor, idx) := Syntax.splitCtorStep step then
-      match (← get).ctors[ctor]? with
+      match (((← get).head? ctor).bind ((← get).ctors[·]?)) with
       | some sig =>
         let (fields, result) ← instCtor sig
         unifyAt s!"a field of a `{Syntax.lastSegment ctor}`" result cur
@@ -946,7 +946,7 @@ partial def fitLifetimes (pos : Variance) (expected actual : Ty) (whole : Bool :
   | .con n es, .con m as =>
     if n != m || es.length != as.length then unify e a
     else
-      let variances := (((← get).types[n.name]?).map (·.variances)).getD []
+      let variances := (((← get).types[n]?).map (·.variances)).getD []
       for ((x, y), i) in (es.zip as).zipIdx do
         fitLifetimes (pos.through (variances.getD i .inv)) x y whole
   | .fn ps r effs tail cap, .fn ps' r' effs' tail' cap' =>
@@ -1000,7 +1000,7 @@ partial def computeVariances : M Unit := do
       let mut found : List ((Bool × Nat) × Variance) := []
       let mut keys : List (Bool × Nat) := []
       for c in decl.ctors do
-        let some sig := s.ctors[c]? | continue
+        let some sig := ((s.head? c).bind (s.ctors[·]?)) | continue
         keys := keysOf sig
         for field in sig.fields do
           found := found ++ occurrences s .co field
@@ -1025,7 +1025,7 @@ where
       ((true, cap), pos) :: ps.flatMap (occurrences s pos.flip) ++ occurrences s pos r
         ++ effs.flatMap fun (_, args) => args.flatMap (occurrences s (pos.through .inv))
     | .con n args =>
-      let variances := ((s.types[n.name]?).map (·.variances)).getD []
+      let variances := ((s.types[n]?).map (·.variances)).getD []
       (args.zip (List.range args.length)).flatMap fun (arg, i) =>
         occurrences s (pos.through (variances.getD i .bi)) arg
 
@@ -1261,7 +1261,7 @@ def receiverTaken (fn : String) : M (Option Bool) := do
     set saved
     pure taken
   | none =>
-    match ((← get).methods[fn]?).bind (·.params.head?) with
+    match ((((← get).head? fn).bind ((← get).methods[·]?))).bind (·.params.head?) with
     | some p => how p
     | none => pure none
 

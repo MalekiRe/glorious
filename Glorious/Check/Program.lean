@@ -55,7 +55,7 @@ def implFnDecls (im : ImplDecl) : M (List FnDecl) := do
   let mut out : List FnDecl := []
   for item in im.methods do
     if let .fn m written annots ret clauses := item then
-      if let some sig := (← get).methods[m]? then
+      if let some sig := (((← get).head? m).bind ((← get).methods[·]?)) then
         -- (Its type parameters: the head's arguments, and then those that
         -- are only inside one, or among the trait's own; and the lifetimes
         -- it writes of its own, `fn at<'a>(..)`.)
@@ -1099,7 +1099,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
     -- (Each trait's functions and each function's arity, the first of each
     -- name as a lookup finds it, found once.)
     let traitsBy := Elab.firstOf s.traits
-    let arityBy : Std.HashMap String Nat := s.methods.fold (fun m n sig => m.insert n sig.params.length) {}
+    let arityBy : Std.HashMap String Nat := s.methods.fold (fun m n sig => m.insert n.name sig.params.length) {}
     let implEs := (s.impls.toList.map fun im =>
       let names := traitsBy.getD (im.trait.base) []
       (⟨im.dictFn, im.context.length + im.extra.length, names.map fun m =>
@@ -1125,9 +1125,9 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
         if im.head == .named "Fixed" then ctors := [("%each", [place 0])]
         else if let .tuple _ := im.head then
           ctors := [("", (List.range arity).map place)]
-        else if let some decl := (match im.head with | .named n => s.types[n]? | _ => none) then
+        else if let some decl := (match im.head with | .named n => ((s.head? n).bind (s.types[·]?)) | _ => none) then
           for c in decl.ctors do
-            if let some sig := s.ctors[c]? then
+            if let some sig := ((s.head? c).bind (s.ctors[·]?)) then
               -- A field's type, as the solver knows types: a parameter of
               -- the type by its place among them.
               let places := (List.range arity).filter fun j => sig.kinds[j]? != some true

@@ -294,11 +294,14 @@ the types the language has (`Int`, the marks of how a reference borrows,
 one, `'given`; a tuple seen as its first and the rest and as all but its last
 and its last; a callable's arguments as a tuple's; what a trait leaves to an
 implementation, and at types; arrays of so many; the prelude's numbers; the
-type of what does not return) and the scalars (`Syntax.scalars`). -/
+type of what does not return) and the scalars (`Syntax.scalars`); and the
+traits the checker declares itself, how a value is destroyed and `Drop`,
+with their functions. -/
 def builtinNames : Array String :=
   #["", "Int", "&mut", "&", "'", "'given", "%Cons", "%Snoc", "%Spread", "%proj", "%gat", "Fixed",
     "Z", "B0", "B1", "%never",
-    "i8", "i16", "i32", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128", "f32", "f64", "bool", "char"]
+    "i8", "i16", "i32", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128", "f32", "f64", "bool", "char",
+    "%Destroy", "%destroy", "Drop", "drop"]
 
 /-- The table of a compile's names: each function's, type's, constructor's,
 trait's, effect's and operation's, by its place, the number it is known by.
