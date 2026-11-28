@@ -15,7 +15,7 @@ def checkUseDecls : M Unit := do
       throw s!"`impl Drop for {Syntax.lastSegment head}`: a `{Syntax.lastSegment head}` has to be used, so one is never destroyed, and `drop` would never run"
     let arity := (((← get).types[head]?).map (·.arity)).getD 0
     let args ← (List.range arity).mapM fun _ => freshTy
-    for part in ← partsOf (.con head args) do
+    for part in ← partsOf (.con (← headOf head) args) do
       unless must do
         if let some what ← tyMustUse {} [head] part then
           throw s!"`impl Use` for `{head}`: it holds {what}, which has to be used, so the fewest uses of a `{head}` cannot be 0"
@@ -84,8 +84,8 @@ def implWanted (d : FnDecl) (rigid : List (String × Ty)) : M (Option (Ty × Syn
         -- (A function of as many arguments as a tuple has.)
         | .anyFn =>
           match parts with
-          | [ps, r] => do pure (Ty.fn [.con Syntax.spreadParams [ps]] r [] none (← freshCap))
-          | _ => pure (Ty.con (TyHead.ofImpl im.head) parts)
+          | [ps, r] => do pure (Ty.fn [.con (.builtin Syntax.spreadParams) [ps]] r [] none (← freshCap))
+          | _ => pure (Ty.con (← headOfImpl im.head) parts)
         -- (A function that performs nothing; a reference with a
         -- lifetime of its own.)
         | .fn _ => do
@@ -100,7 +100,7 @@ def implWanted (d : FnDecl) (rigid : List (String × Ty)) : M (Option (Ty × Syn
             modify fun s => { s with ranked := (cap, given.map (·, "'_")) :: s.ranked }
           pure (Ty.fn parts.dropLast (parts.getLast?.getD .unit) [] none cap)
         | .ref uniq => do pure (Ty.ref (if uniq then Ty.uniq else Ty.shared) (parts.headD .unit) (← freshCap))
-        | h => pure (Ty.con (TyHead.ofImpl h) parts)
+        | h => pure (Ty.con (← headOfImpl h) parts)
       -- (`Self` written in its body is that type; so is `T` in a copy of
       -- an implementation for every type, `impl<T: Show> .. for T`.)
       let blanket := im.blanket.toList.map (·, self)

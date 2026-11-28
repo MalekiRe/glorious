@@ -181,8 +181,8 @@ partial def Ty.alike : Ty → Ty → Bool
         e == e' && as.length == bs.length && (as.zip bs).all fun (a, b) => a.alike b
   | .ref how t _, .ref how' t' _ =>
     let kind := fun (h : Ty) => match h with
-      | .con ⟨"&mut", _⟩ [] => 0
-      | .con ⟨"'", _⟩ [] => 1
+      | .con (.uniqH _) [] => 0
+      | .con (.lifeH _) [] => 1
       | _ => 2
     kind how == kind how' && (kind how == 1 || t.alike t')
   | _, _ => false
@@ -220,7 +220,7 @@ def shapeOf (s : Scheme) : Shape :=
     | 0 => []
     | fuel + 1 =>
       (s.edges.filter (·.1 == c)).flatMap fun (_, w) => match w with
-        | .ty (.ref (.con ⟨"'", _⟩ []) (.tuple []) c') => match place c' with
+        | .ty (.ref (.con (.lifeH _) []) (.tuple []) c') => match place c' with
           | some k => [.life k]
           | none => if seen.contains c' then [] else holds fuel (c' :: seen) c'
         -- (A value held whose type is a reference with a lifetime of the
@@ -1039,10 +1039,10 @@ partial def implAssocs (im : ImplDecl) : List (String × Syntax.TypeExpr) :=
       pure (.fn (← ps.mapM (write takes)) (if tail.isSome then .performsOpen r effs else .performs r effs))
     | .ref how t _ => do
       let uniq := match how with
-        | .con ⟨"&mut", _⟩ [] => true
+        | .con (.uniqH _) [] => true
         | _ => false
       pure (.ref uniq (← write takes t) none)
-    | .rigid (.param name _) => some (.param name.name)
+    | .rigid (.param name _) => some (.param name)
     | .rigid _ => none
   im.assocs.filterMap fun (x, t) => (write ((im.gatParams.lookup x).getD []) t).map (x, ·)
 

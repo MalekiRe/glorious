@@ -44,7 +44,7 @@ def keyOf (t : Ty) : M (Option Nat) := do
   | .var id => pure (some (2 * id))
   | .rigid r => numbered r
   -- (A lifetime's mark, `'`, as a type of its own.)
-  | .con n [] => if n == lifeHead then numbered (.param n FnName.none) else pure none
+  | .con n [] => if n == lifeHead then numbered (.param n.name FnName.none) else pure none
   | _ => pure none
 
 /-- The number a condition said in `owner` of a type made from type
@@ -521,7 +521,7 @@ def checkLateReceivers : M Unit := do
     | .var _, _ | .ref .., _ => unify given wanted
     | _, .ref how _ _ =>
       let uniq := match ← find how with
-        | .con ⟨"&mut", _⟩ [] => true
+        | .con (.uniqH _) [] => true
         | _ => false
       -- (Of what is copied, borrowed to be read: a copy of it, borrowed,
       -- written where it is, `Elab.receiverCopyNode`. Else its type is
@@ -754,7 +754,7 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
   -- The type parameters as written, for a call that writes types for them.
   let rigidAt := rigidOwner decls d
   let written := (d.params.filter fun p => !p.startsWith "'").map fun p =>
-    match seen.lookup (Rigid.param (TyHead.of p) rigidAt) with
+    match seen.lookup (Rigid.param p rigidAt) with
     | some (.var id) => if scheme.tvars.contains id then some id else none
     | _ => none
   modify fun s => { s with typeParams := (d.fn, written) :: s.typeParams
@@ -1142,7 +1142,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
           let fitsAll := fun (head : Traits.Head) => asked.all fun tr =>
             (byBase.getD tr #[]).any fun i => (impls[i]?.map (·.head)) == some head
           match (first ++ others).find? (fun im => fitsAll im.head) with
-          | some { head := .named n, params, .. } => unify self (.con n (← params.mapM fun _ => freshTy))
+          | some { head := .named n, params, .. } => unify self (.con (← headOf n) (← params.mapM fun _ => freshTy))
           | _ => pure ()
     for (b, at_) in pending.toList.zipIdx do
       -- (The second time, those whose type was not decided the first.)
@@ -1175,9 +1175,9 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
                 try unify want got
                 catch _ =>
                   let fits ← zonk want
-                  let whole := match goal with
-                    | .tuple _ => Ty.tuple (args.set j fits)
-                    | _ => .con h.spell (args.set j fits)
+                  let whole ← match goal with
+                    | .tuple _ => pure (Ty.tuple (args.set j fits))
+                    | _ => do pure (.con (← headOfImpl h) (args.set j fits))
                   throwThe Syntax.Said ((whyAt b.pos s!"`{b.trait}` is implemented for `{showTy whole}`, not for `{showTy goal}`").ofFn b.owner)
             -- What the implementation's conditions say of a type left to
             -- another trait's implementations is asked of the arguments.

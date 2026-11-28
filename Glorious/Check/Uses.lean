@@ -118,7 +118,7 @@ partial def paramNames : Ty → List Rigid
 def mustDrop (t : Ty) (why : String) : M Unit := do
   unless (← get).anyMust do return
   match ← find t with
-  | .con ⟨"Int", _⟩ [] => pure ()
+  | .con (.intH _) [] => pure ()
   | .tuple [] => pure ()
   | .con name [] => unless Syntax.isScalar name do
       modify fun s => { s with drops := s.drops.push (t, whyAt s.pos why) }
@@ -1554,7 +1554,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
     if hasParam t then
       let params := paramNames t
       if !params.isEmpty && params.all (fun
-          | .param p _ => s.copyParams.contains p.name
+          | .param p _ => s.copyParams.contains p
           | .cond .. => false) then
         modify fun st => { st with seen := {} }
         if (← tyHasDrop [] t).isNone && (← tyMustUse roots [] t).isNone then continue

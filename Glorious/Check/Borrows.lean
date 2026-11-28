@@ -123,7 +123,7 @@ partial def capHoldsLoan (loan : Nat) (cap : Nat) (suspended : Bool := false)
       -- thereby held by everything else of that lifetime: a parameter
       -- holds what it was given, and what is put into it.
       let given := match t with
-        | .ref (.con ⟨"'given", _⟩ []) (.tuple []) _ => true
+        | .ref (.con (.givenH _) []) (.tuple []) _ => true
         | _ => false
       if !given then
         if ← tyHoldsLoan loan t suspended plain then return true
@@ -416,7 +416,7 @@ def lend (scope : Scope) (x : String) (t : Ty) : M Ty := do
   match ← find t with
   | .ref how inner cap =>
     match ← find how with
-    | .con ⟨"&mut", _⟩ [] =>
+    | .con (.uniqH _) [] =>
       use scope (.through cap s!"`{x}`" true)
       let cap' ← freshCap
       captures cap' (.loan (← freshLoan none true (some (cap, cap'))))
@@ -864,7 +864,7 @@ def shareRef (scope : Scope) (expected actual : Ty) : M Bool := do
   match ← find expected, ← find actual with
   | .ref how inner cap, .ref how' inner' cap' =>
     match ← find how, ← find how' with
-    | .con ⟨"&", _⟩ [], .con ⟨"&mut", _⟩ [] =>
+    | .con (.sharedH _) [], .con (.uniqH _) [] =>
       let fits ← try (do unify inner inner'; pure true) catch _ => pure false
       unless fits do return false
       use scope (.through cap' "a reference" false)
@@ -903,7 +903,7 @@ def outlivesReq (long short : Nat) : M Unit := do
     -- What the body of a function ends with, given at a lifetime the
     -- function declares: marked, so that it is not counted as held by the
     -- function's other values of that lifetime.
-    if s.givingBack then captures short (.ty (.ref (.con "'given" []) (.tuple []) long))
+    if s.givingBack then captures short (.ty (.ref (.con (.builtin "'given") []) (.tuple []) long))
     else captures short (.ty (Ty.life long))
   | none, none => captures short (.ty (Ty.life long))
 
@@ -935,8 +935,8 @@ partial def fitLifetimes (pos : Variance) (expected actual : Ty) (whole : Bool :
     unify how how'
     lifeFits pos cap cap'
     match ← find how with
-    | .con ⟨"&", _⟩ [] => fitLifetimes pos t t' whole
-    | .con ⟨"'", _⟩ [] => pure ()
+    | .con (.sharedH _) [] => fitLifetimes pos t t' whole
+    | .con (.lifeH _) [] => pure ()
     | _ => unify t t'
   | .tuple es, .tuple as =>
     if es.length != as.length then unify e a
@@ -973,7 +973,7 @@ partial def mentionsRef (t : Ty) : M Bool := do
   match ← find t with
   | .ref _ _ _ => pure true
   | .tuple ts => ts.anyM mentionsRef
-  | .con ⟨"'", _⟩ _ => pure true
+  | .con (.lifeH _) _ => pure true
   | .con _ args => args.anyM mentionsRef
   | _ => pure false
 
@@ -1018,8 +1018,8 @@ where
     | .tuple ts => ts.flatMap (occurrences s pos)
     | .ref how inner cap =>
       ((true, cap), pos) :: (match how with
-        | .con ⟨"&", _⟩ [] => occurrences s pos inner
-        | .con ⟨"'", _⟩ [] => []
+        | .con (.sharedH _) [] => occurrences s pos inner
+        | .con (.lifeH _) [] => []
         | _ => occurrences s (pos.through .inv) inner)
     | .fn ps r effs _ cap =>
       ((true, cap), pos) :: ps.flatMap (occurrences s pos.flip) ++ occurrences s pos r
@@ -1249,7 +1249,7 @@ def receiverTaken (fn : String) : M (Option Bool) := do
     match ← find t with
     | .ref how _ _ =>
       match ← find how with
-      | .con ⟨"&mut", _⟩ [] => pure (some true)
+      | .con (.uniqH _) [] => pure (some true)
       | _ => pure (some false)
     | _ => pure none : M (Option Bool))
   match (((← get).fn? fn).bind ((← get).fns[·]?)) with

@@ -119,8 +119,8 @@ partial def writeTy (t : Ty) : StateT Names M String := do
   | .ref how t _ =>
     match ← (find how : M Ty) with
     -- (A lifetime given to a type: written so where none is named.)
-    | .con ⟨"'", _⟩ [] => pure "'_"
-    | .con ⟨"&mut", _⟩ [] => pure s!"&mut {← writeTy t}"
+    | .con (.lifeH _) [] => pure "'_"
+    | .con (.uniqH _) [] => pure s!"&mut {← writeTy t}"
     | _ => pure s!"&{← writeTy t}"
 
 /-- What a callable performs, `{Log, Ask<Int> | e}`, or nothing where it

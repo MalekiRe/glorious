@@ -16,7 +16,7 @@ types are being read, to be answered at each use; else a fresh type found
 when the implementation is. -/
 def assocOf (tr name : String) (self subject : Ty) : M Ty := do
   if (freeTys self).any (← get).projecting.contains then
-    return .con Syntax.projMark [subject, .con tr [], .con name []]
+    return .con (.builtin Syntax.projMark) [subject, .con (← headOf tr) [], .con (← headOf name) []]
   let a ← freshTy
   modify fun s => { s with assocUses := s.assocUses.push (tr, subject, name, a, s.owner, s.pos) }
   return a
@@ -87,21 +87,21 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
         -- (A tuple's first and the rest, `(H, ..R)`; a tuple once the rest is.)
         match ← args.mapM (resolveType params decl) with
         | [first, .tuple rest] => pure (.tuple (first :: rest))
-        | [first, rest] => pure (.con x [first, rest])
+        | [first, rest] => pure (.con (← headOf x) [first, rest])
         | _ => throw "a tuple's rest is written last: `(H, ..R)`"
       else if x == Syntax.snocHead then
         -- (All but a tuple's last, and its last, `(..G, X)`.)
         match ← args.mapM (resolveType params decl) with
         | [.tuple init, last] => pure (.tuple (init ++ [last]))
-        | [init, last] => pure (.con x [init, last])
+        | [init, last] => pure (.con (← headOf x) [init, last])
         | _ => throw "a tuple's list is written first: `(..G, X)`"
       else if x == Syntax.spreadParams then
         -- (A callable's arguments as many as a tuple has, `Fn<(..P)>`.)
         match ← args.mapM (resolveType params decl) with
-        | [t] => pure (.con x [t])
+        | [t] => pure (.con (← headOf x) [t])
         | _ => throw "`..` before one tuple: `Fn<(..P)>`"
       else if Syntax.isScalar x then
-        if args.isEmpty then pure (.con x []) else throw s!"`{x}` takes no arguments"
+        if args.isEmpty then pure (.con (← headOf x) []) else throw s!"`{x}` takes no arguments"
       else
         match (← get).types[x]? with
         | some d =>
@@ -123,7 +123,7 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
             unless life == written do
               throw (if life then s!"type `{x}` takes a lifetime where a type is written"
                 else s!"type `{x}` takes a type where a lifetime is written")
-          pure (.con x (← args.mapM (resolveType params decl)))
+          pure (.con (← headOf x) (← args.mapM (resolveType params decl)))
         | none =>
           -- (A name written with a capital is a type's, not a field's: one
           -- that is not known is a mistake, not a type to infer.)
@@ -160,7 +160,7 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
         match a, (← get).projElided with
         | .name "'_" [], some c => pure (Ty.life c)
         | _, _ => resolveType params decl a
-      let subject := if asked.isEmpty then base else Ty.con Syntax.gatMark (base :: asked)
+      let subject := if asked.isEmpty then base else Ty.con (.builtin Syntax.gatMark) (base :: asked)
       return ← assocOf tr name self subject
     let traits := (← get).traitShape.toList.filter fun (_, arity, assocs) => arity == 0 && assocs.contains name
     -- (Several: the one written of the parameter, if one is.)
@@ -183,7 +183,7 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
         match a, (← get).projElided with
         | .name "'_" [], some c => pure (Ty.life c)
         | _, _ => resolveType params decl a
-      let subject := if asked.isEmpty then self else Ty.con Syntax.gatMark (self :: asked)
+      let subject := if asked.isEmpty then self else Ty.con (.builtin Syntax.gatMark) (self :: asked)
       return ← assocOf tr name self subject
     | [] => throw s!"`{x}`: no trait leaves a type `{name}` to its implementations"
     | _ => throw s!"`{x}`: more than one trait leaves a type `{name}` to its implementations"
@@ -955,7 +955,7 @@ def declare (items : List Item) : M Unit := do
     | .enum name params ctors =>
       let (pmap, ids, caps) ← freshParams params
       let kinds := (genericParams params).map isLifetime
-      let result := Ty.con name (pmap.map (·.2))
+      let result := Ty.con (← headOf name) (pmap.map (·.2))
       for (c, fields) in ctors do
         match ← (tryCatchThe Syntax.Said (some <$> fields.mapM (resolveType pmap true)) fun e => do refused (name :: ctors.map (·.1)) (e.ofFn c); pure none) with
         | some fields =>
@@ -968,8 +968,9 @@ def declare (items : List Item) : M Unit := do
       let kinds := (genericParams params).map isLifetime
       match ← (tryCatchThe Syntax.Said (some <$> fields.mapM (resolveType pmap true)) fun e => do refused [name] (e.ofFn name); pure none) with
       | some fields =>
+        let head ← headOf name
         modify fun s =>
-          { s with ctors := s.ctors.insert name ⟨name, ids, fields, .con name (pmap.map (·.2)), caps, kinds⟩,
+          { s with ctors := s.ctors.insert name ⟨name, ids, fields, .con head (pmap.map (·.2)), caps, kinds⟩,
                    runCtors := s.runCtors.insert name }
       | none => pure ()
     | .effect name params ops =>
@@ -1061,9 +1062,9 @@ def instOp (sig : OpSig) (inst : List Ty) (own : List (Nat × Nat) := []) : List
 
 /-- A length as the type of a `[T; N]` says it, `B1<B1<Z>>` of 3. -/
 def lengthTy : Nat → Nat → Ty
-  | 0, _ => .con "Z" []
-  | _, 0 => .con "Z" []
-  | fuel + 1, k => .con (if k % 2 == 0 then "B0" else "B1") [lengthTy fuel (k / 2)]
+  | 0, _ => .con (.builtin "Z") []
+  | _, 0 => .con (.builtin "Z") []
+  | fuel + 1, k => .con (.builtin (if k % 2 == 0 then "B0" else "B1")) [lengthTy fuel (k / 2)]
 
 /-- Resolve a name to a constructor, following constructor aliases. -/
 partial def resolveCtor (name : String) (qual : Option String) : M (Option (String × CtorSig)) := do
@@ -1081,7 +1082,7 @@ partial def resolveCtor (name : String) (qual : Option String) : M (Option (Stri
     if let some n := Syntax.fixedPatLen name then
       if let some sig := s.ctors["Fixed"]? then
         let elem := sig.fields.headD .unit
-        return some (name, { sig with fields := List.replicate n elem, result := .con "Fixed" [elem, lengthTy 64 n] })
+        return some (name, { sig with fields := List.replicate n elem, result := .con (.builtin "Fixed") [elem, lengthTy 64 n] })
     match (s.aliases[name]?).map Syntax.aliasValue with
     | some (.name q y) => resolveCtor y q
     | _ => pure none

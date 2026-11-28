@@ -288,14 +288,30 @@ structure NameInfo where
   library : Bool := false
   deriving Inhabited, Hashable, BEq
 
-/-- The table of a compile's names: each function's, by its place, the
-number it is known by. Only added to, so that a number means one name in
-every compile that goes on from it (what one keeps for the next refers to
-the numbers). -/
+/-- The names every compile's table has first, at these numbers: no name;
+the types the language has (`Int`, the marks of how a reference borrows,
+`&mut` and `&`, and of a lifetime, `'`, and of what a function gives back at
+one, `'given`; a tuple seen as its first and the rest and as all but its last
+and its last; a callable's arguments as a tuple's; what a trait leaves to an
+implementation, and at types; arrays of so many; the prelude's numbers; the
+type of what does not return) and the scalars (`Syntax.scalars`). -/
+def builtinNames : Array String :=
+  #["", "Int", "&mut", "&", "'", "'given", "%Cons", "%Snoc", "%Spread", "%proj", "%gat", "Fixed",
+    "Z", "B0", "B1", "%never",
+    "i8", "i16", "i32", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128", "f32", "f64", "bool", "char"]
+
+/-- The table of a compile's names: each function's, type's, constructor's,
+trait's, effect's and operation's, by its place, the number it is known by.
+Only added to, so that a number means one name in every compile that goes
+on from it (what one keeps for the next refers to the numbers). -/
 structure Names where
-  infos : Array NameInfo := #[{ text := "" }]
-  ids : Std.HashMap String Nat := Std.HashMap.emptyWithCapacity 1 |>.insert "" 0
+  infos : Array NameInfo := builtinNames.map ({ text := · })
+  ids : Std.HashMap String Nat := builtinNames.zipIdx.foldl (fun m (n, i) => m.insertIfNew n i) {}
   deriving Inhabited
+
+/-- The number of the builtin name `n` (`builtinNames`), none where it is
+not one. -/
+def builtinId? (n : String) : Option Nat := builtinNames.idxOf? n
 
 instance : Hashable Names := ⟨fun t => hash t.infos⟩
 

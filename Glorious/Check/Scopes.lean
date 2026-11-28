@@ -69,7 +69,7 @@ partial def uncovered (tys : List Ty) (rows : List (List NPat)) : M (Option (Lis
           | _ => none) with
       | some w => pure (some (s!"({", ".intercalate (w.take ts.length)})" :: w.drop ts.length))
       | none => pure none
-    | .con ⟨"Fixed", _⟩ (elem :: _) =>
+    | .con (.fixedH _) (elem :: _) =>
       -- (Taken apart as a tuple of its elements, `[a, b, c]`.)
       match rows.findSome? fun | .tuple ps :: _ => some ps.length | _ => none with
       | some n => uncovered (.tuple (List.replicate n elem) :: rest) rows
@@ -275,7 +275,7 @@ def projectionOf (t : Ty) : M (Option Ty) := do
   let .var v ← find t | return none
   for (tr, self, name, a, _, _) in (← get).assocUses do
     if let .var w ← find a then
-      if w == v then return some (.con Syntax.projMark [← zonk self, .con tr [], .con name []])
+      if w == v then return some (.con (.builtin Syntax.projMark) [← zonk self, .con (← headOf tr) [], .con (← headOf name) []])
   return none
 
 /-- A type's identity, what it performs and holds not part of it (one not
@@ -297,7 +297,7 @@ partial def tyKey (t : Ty) (seen : List Nat := []) : M UInt64 := do
   | .fn ps r _ _ _ => do pure ((← ps.mapM (tyKey · seen)).foldl mixHash (mixHash 5 (← tyKey r seen)))
   | .ref how inner _ => do
     let uniq := match ← find how with
-      | .con ⟨"&mut", _⟩ [] => true
+      | .con (.uniqH _) [] => true
       | _ => false
     pure (mixHash (if uniq then 6 else 7) (← tyKey inner seen))
 
@@ -380,7 +380,7 @@ partial def keyTy (t : Ty) (seen : List Nat := []) : M TypeExpr := do
   | .fn ps r _ _ _ => do pure (.fn (← ps.mapM (keyTy · seen)) (← keyTy r seen))
   | .ref how inner _ => do
     let uniq := match ← find how with
-      | .con ⟨"&mut", _⟩ [] => true
+      | .con (.uniqH _) [] => true
       | _ => false
     pure (.ref uniq (← keyTy inner seen) none)
 
@@ -647,7 +647,7 @@ def settleAssocs : M Unit := do
     | some (_, tr2, name2, asked2) =>
       if tr2 == tr && name2 == name then
         for (x, y) in asked.zip asked2 do
-          if let (.ref (.con ⟨"'", _⟩ []) _ _, .ref (.con ⟨"'", _⟩ []) _ _) := (← find x, ← find y) then unify x y
+          if let (.ref (.con (.lifeH _) []) _ _, .ref (.con (.lifeH _) []) _ _) := (← find x, ← find y) then unify x y
     | none => answers := (id, tr, name, asked) :: answers
   modify fun s => { s with assocUses := left ++ s.assocUses }
 
@@ -936,7 +936,7 @@ partial def tyHoldsVar (visiting : List String) (id : Nat) (t : Ty) : M Bool := 
   | .tuple args => args.anyM (tyHoldsVar visiting id)
   | .fn _ _ _ _ _ | .ref _ _ _ => pure false
   -- (A `[T; 0]` holds no `T`.)
-  | .con ⟨"Fixed", _⟩ [elem, len] => do
+  | .con (.fixedH _) [elem, len] => do
     if numberOf (← zonk len) == some 0 then return false
     tyHoldsVar visiting id elem
   | .con name args => do

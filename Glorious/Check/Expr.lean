@@ -362,8 +362,8 @@ partial def shortenStatic (t : Ty) : M Ty := do
     match ← find t with
     | .ref how inner cap =>
       match ← find how with
-      | .con ⟨"'", _⟩ [] => if cap == st then pure (.ref how inner (← freshCap)) else pure t
-      | .con ⟨"&", _⟩ [] => pure (.ref how (← go inner fuel) cap)
+      | .con (.lifeH _) [] => if cap == st then pure (.ref how inner (← freshCap)) else pure t
+      | .con (.sharedH _) [] => pure (.ref how (← go inner fuel) cap)
       | _ => pure t
     | .con n args => pure (.con n (← args.mapM (go · fuel)))
     | .tuple args => pure (.tuple (← args.mapM (go · fuel)))
@@ -783,7 +783,7 @@ partial def inferExprRef (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : Fla
     | some (.val t id) => do
       if uniq then
         if let Ty.ref how _ _ ← find t then
-          if let .con ⟨"&mut", _⟩ [] ← find how then
+          if let .con (.uniqH _) [] ← find how then
             -- (Written so where it is, `&mut *x`, for the elaborator too:
             -- borrowed elsewhere, `x` may be a variable there, whose `&mut`
             -- would be of the variable, `Elab.reborrowNode`.)
@@ -1140,7 +1140,7 @@ partial def receiverKinds (f g : String) : M (Option Nat × Option Nat) := do
         match sig.params.head? with
         | some (.ref how _ _) =>
           match how with
-          | .con ⟨"&mut", _⟩ [] => pure (some 2)
+          | .con (.uniqH _) [] => pure (some 2)
           | _ => pure (some 1)
         | some _ => pure (some 0)
         | none => pure none
@@ -1151,7 +1151,7 @@ partial def receiverKinds (f g : String) : M (Option Nat × Option Nat) := do
         match ← find p with
         | .ref how _ _ =>
           match ← find how with
-          | .con ⟨"&mut", _⟩ [] => pure (some 2)
+          | .con (.uniqH _) [] => pure (some 2)
           | _ => pure (some 1)
         | _ => pure (some 0)
       | _ => pure none : M (Option Nat))
@@ -1374,7 +1374,7 @@ partial def receiverByType (scope : Scope) (p : Ty) (a : Flat.ExprId) : M Unit :
     | .ref .., some (.ref ..) => pure (some (.name none x))
     | .ref how _ _, some _ => do
       let uniq := match ← find how with
-        | .con ⟨"&mut", _⟩ [] => true
+        | .con (.uniqH _) [] => true
         | _ => false
       pure (some (.ref uniq x))
     | _, _ => pure (some (.name none x))
@@ -1425,7 +1425,7 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
           if let .fn (first :: _) _ _ _ _ ← find p then
             if let .ref how _ _ ← find first then
               let uniq := match ← find how with
-                | .con ⟨"&mut", _⟩ [] => true
+                | .con (.uniqH _) [] => true
                 | _ => false
               let shown := if uniq then "&mut " else "&"
               -- (Written `&Pattern` and written out as the resolver writes
@@ -1473,7 +1473,7 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
               match ← find t, ← find wantInner with
               | .ref how _ _, .con .. =>
                 let holdsUniq := match ← find how with
-                  | .con ⟨"&mut", _⟩ [] => true
+                  | .con (.uniqH _) [] => true
                   | _ => false
                 pure (i == 0 && call != 0 && (holdsUniq || !uniq))
               | _, _ => pure false
@@ -1520,7 +1520,7 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
           if let some (.val t _) := scope.lookup x then
             if let .ref how _ _ ← find p then
               match ← find t, ← find how with
-              | .ref .., _ | .var _, _ | _, .con ⟨"&mut", _⟩ [] => pure ()
+              | .ref .., _ | .var _, _ | _, .con (.uniqH _) [] => pure ()
               | _, _ => modify fun s => { s with body := { s.body with exprs := s.body.exprs.set! a (.ref false x) } }
       let checked ← checkArg scope amb s!"argument {i + 1} of {what}" p a site
       if let some e := checked then
@@ -1646,40 +1646,40 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
     match x with
     | "fixed_make" =>
       checkArgs scope amb "the array" (List.replicate args.size t) args call
-      pure (.con "Fixed" [t, lengthTy 64 args.size])
+      pure (.con (.builtin "Fixed") [t, lengthTy 64 args.size])
     -- Of `[T; N]`: `N` of one value, the element at a place, one with
     -- another there, and a place in one.
     | "fixed_fill" =>
       let n ← freshTy
       checkArgs scope amb s!"intrinsic `{x}`" [t, .int] args call
       mustDup t "`[x; n]` is `n` of one value, copied"
-      pure (.con "Fixed" [t, n])
+      pure (.con (.builtin "Fixed") [t, n])
     | "fixed_get" =>
-      checkArgs scope amb s!"intrinsic `{x}`" [.con "Fixed" [t, ← freshTy], .int] args call
+      checkArgs scope amb s!"intrinsic `{x}`" [.con (.builtin "Fixed") [t, ← freshTy], .int] args call
       mustDrop t "reading a place of a `[T; N]` lets go of the rest of it"
       pure t
     | "fixed_set" =>
       let n ← freshTy
-      checkArgs scope amb s!"intrinsic `{x}`" [.con "Fixed" [t, n], .int, t] args call
+      checkArgs scope amb s!"intrinsic `{x}`" [.con (.builtin "Fixed") [t, n], .int, t] args call
       mustDrop t "putting a value at a place of a `[T; N]` lets go of what was there"
-      pure (.con "Fixed" [t, n])
+      pure (.con (.builtin "Fixed") [t, n])
     | "fixed_len" =>
-      checkArgs scope amb s!"intrinsic `{x}`" [.con "Fixed" [t, ← freshTy]] args call
+      checkArgs scope amb s!"intrinsic `{x}`" [.con (.builtin "Fixed") [t, ← freshTy]] args call
       mustDrop t "measuring a `[T; N]` lets go of it"
       pure .int
     | "fixed_len_at" =>
-      checkArgs scope amb s!"intrinsic `{x}`" [.ref (← freshTy) (.con "Fixed" [t, ← freshTy]) (← freshCap)] args call
+      checkArgs scope amb s!"intrinsic `{x}`" [.ref (← freshTy) (.con (.builtin "Fixed") [t, ← freshTy]) (← freshCap)] args call
       pure .int
     | "fixed_at" =>
       let how ← freshTy
       let cap ← freshCap
-      checkArgs scope amb s!"intrinsic `{x}`" [.ref how (.con "Fixed" [t, ← freshTy]) cap, .int] args call
+      checkArgs scope amb s!"intrinsic `{x}`" [.ref how (.con (.builtin "Fixed") [t, ← freshTy]) cap, .int] args call
       pure (.ref how t cap)
     | _ => throw s!"`{x}`: an intrinsic not declared; this is a compiler defect"
   | .pack name => do
     let ts ← args.toList.mapM fun _ => freshTy
     checkArgs scope amb "what an `is` found" ts args call
-    pure (.con name ts)
+    pure (.con (← headOf name) ts)
   | .host id => do
     -- (The host's operations are declared in the prelude, each with its
     -- type, but for these three: bytes the program has from its start, a
@@ -1688,7 +1688,7 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
     if id == 19 then
       -- The address of a block of these bytes, written out.
       checkArgs scope amb s!"`{x}`" (args.toList.map fun _ => Ty.int) args call
-      return .con "usize" []
+      return .con (.builtin "usize") []
     let s ← get
     unless s.unsafeBlock || s.unsafeFns.contains s.owner do
       throw s!"`{x}` is unsafe: it can be named only in `unsafe \{ .. }` or in an `unsafe fn`"
@@ -1705,9 +1705,9 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
         | [_, .int n] => pure n.toNat
         | _ => throw s!"`{x}` is given a callable and how many whole numbers C gives it, written out: `{x}(f, 2)`"
       unless arity ≤ 5 do throw s!"`{x}`: C gives a callable at most five whole numbers"
-      let given := Ty.func (List.replicate arity (.con "usize" [])) .int ⟨[], none⟩ (← freshCap)
+      let given := Ty.func (List.replicate arity (.con (.builtin "usize") [])) .int ⟨[], none⟩ (← freshCap)
       checkArgs scope amb s!"`{x}`" [given, .int] args call
-      pure (.con "usize" [])
+      pure (.con (.builtin "usize") [])
   | _ => throw "a call's callee was taken for one of another kind; this is a compiler defect"
 
 /-- A call of what works on a place (`cancel`, `replace`, `swap`,
@@ -1921,9 +1921,9 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
         | .tuple ts => ts
         | t => [t]
       let answer := subst tm [] [] (.var id)
-      let use := (sig.trait, Ty.con Syntax.gatMark (self :: asked), name, answer, (← get).owner, (← get).pos)
+      let use := (sig.trait, Ty.con (.builtin Syntax.gatMark) (self :: asked), name, answer, (← get).owner, (← get).pos)
       modify fun s => { s with assocUses := s.assocUses.push use }
-      let lives := asked.filterMap fun | .ref (.con ⟨"'", _⟩ []) _ c => some c | _ => none
+      let lives := asked.filterMap fun | .ref (.con (.lifeH _) []) _ c => some c | _ => none
       if let .var v := answer then
         unless lives.isEmpty do modify fun s => { s with gatHolds := s.gatHolds.push (v, lives) }
     -- (A callable it is given may be called any number of times, or not
@@ -2811,11 +2811,11 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
         pure [(x, .val t id)]
   | .ctor x q ps => do
     if let some (scalar, _) := Syntax.scalarPattern (.ctor x q ps) then
-      unifyAt s!"a pattern of type `{scalar}`" (.con scalar []) t
+      unifyAt s!"a pattern of type `{scalar}`" (.con (← headOf scalar) []) t
       return []
     if (Syntax.packNames x).isSome then
       let ts ← ps.mapM fun _ => freshTy
-      unifyAt "what an `is` found" (.con x ts) t
+      unifyAt "what an `is` found" (.con (← headOf x) ts) t
       return ← inferPats ps ts
     match ← resolveCtor x q with
     | some (_, sig) => do

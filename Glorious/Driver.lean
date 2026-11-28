@@ -617,20 +617,32 @@ def namesOf (items : List Syntax.Item) (info : Syntax.ModuleInfo) (base : Syntax
     | _ => pure ()
   let mut names := base
   library := false
+  -- (And every name a body names that it does not bind: a pack of what an
+  -- `is` found is a type of its own, `Syntax.packName`.)
+  let free := fun (names : Syntax.Names) (b : Syntax.Flat.Body) =>
+    (b.fvClauses b.roots).foldl (fun t x => t.intern x false) names
   for item in items do
     match item with
     | .fieldNames m [k] [] => if m == Syntax.unitMark then library := info.libraryUnits.contains k
-    | .fn n .. => names := names.intern n library
-    | .traitInfo _ _ ds _ _ =>
+    | .struct n _ _ => names := names.intern n library
+    | .enum n _ cs => names := cs.foldl (fun t (c, _) => t.intern c library) (names.intern n library)
+    | .trait n _ => names := names.intern n library
+    | .traitInfo n _ ds _ assocs =>
+      names := assocs.foldl (fun t a => t.intern a library) (names.intern n library)
       for d in ds do
-        if let .fn n .. := d then names := names.intern n library
+        if let .fn f _ _ _ b := d then names := free (names.intern f library) b
+    | .effect n _ ops => names := ops.foldl (fun t op => t.intern op.name library) (names.intern n library)
+    | .alias n b _ => names := free (names.intern n library) b
+    | .fn n _ _ _ b => names := free (names.intern n library) b
     | .impl im =>
       let forLibrary := libraryTypes.contains im.trait.base || match im.head with
         | .named n => libraryTypes.contains n
         | _ => false
       for d in im.methods do
-        if let .fn m .. := d then
-          names := names.intern (Syntax.implFnName im.trait.spelled im.head m) (library || forLibrary)
+        match d with
+        | .fn m _ _ _ b => names := free (names.intern (Syntax.implFnName im.trait.spelled im.head m) (library || forLibrary)) b
+        | .typeAlias a .. => names := names.intern a library
+        | _ => pure ()
     | _ => pure ()
   pure names
 

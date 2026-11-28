@@ -19,18 +19,33 @@ open Syntax
 /-! ## Types -/
 
 /-- A type's head, as types are made of one: its name, for what is said,
-and its identity, a number (`TyHead.of`); two heads are one where the numbers
-are, so that telling heads apart is an integer's equality. -/
+and its number in the table of names (`Syntax.Names`); two heads are one
+where the numbers are, so that telling heads apart is an integer's
+equality. -/
 structure TyHead where
   name : String
-  key : UInt64
+  id : Nat
   deriving Inhabited
 
-instance : BEq TyHead := ⟨fun a b => a.key == b.key⟩
-instance : Hashable TyHead := ⟨(·.key)⟩
-@[inline] def TyHead.of (n : String) : TyHead := ⟨n, hash n⟩
-instance : Coe String TyHead := ⟨TyHead.of⟩
+instance : BEq TyHead := ⟨fun a b => a.id == b.id⟩
+instance : Hashable TyHead := ⟨fun h => hash h.id⟩
 instance : CoeOut TyHead String := ⟨(·.name)⟩
+
+/-- The head of a name every table has (`Syntax.builtinNames`). -/
+def TyHead.builtin (n : String) : TyHead := ⟨n, (Syntax.builtinId? n).getD 0⟩
+
+/-- The builtin heads, matched by their numbers alone: `Int`, how a
+reference borrows (`&mut`, `&`), a lifetime's mark and that of what a
+function gives back at one, an array of so many, the prelude's numbers. -/
+@[expose, match_pattern] def TyHead.intH (n : String) : TyHead := ⟨n, 1⟩
+@[expose, match_pattern] def TyHead.uniqH (n : String) : TyHead := ⟨n, 2⟩
+@[expose, match_pattern] def TyHead.sharedH (n : String) : TyHead := ⟨n, 3⟩
+@[expose, match_pattern] def TyHead.lifeH (n : String) : TyHead := ⟨n, 4⟩
+@[expose, match_pattern] def TyHead.givenH (n : String) : TyHead := ⟨n, 5⟩
+@[expose, match_pattern] def TyHead.fixedH (n : String) : TyHead := ⟨n, 11⟩
+@[expose, match_pattern] def TyHead.zH (n : String) : TyHead := ⟨n, 12⟩
+@[expose, match_pattern] def TyHead.b0H (n : String) : TyHead := ⟨n, 13⟩
+@[expose, match_pattern] def TyHead.b1H (n : String) : TyHead := ⟨n, 14⟩
 instance : ToString TyHead := ⟨(·.name)⟩
 -- (What is said of a head's name, as of its text.)
 @[inline] def TyHead.startsWith (h : TyHead) (s : String) : Bool := h.name.startsWith s
@@ -42,7 +57,7 @@ instance : ToString TyHead := ⟨(·.name)⟩
 a condition of an implementation is said of. -/
 inductive Rigid where
   /-- The type parameter `name` of `owner` (`T` of `f`). -/
-  | param (name : TyHead) (owner : FnName)
+  | param (name : String) (owner : FnName)
   /-- A type made from `owner`'s type parameters that a condition of its
   implementation is said of, `where (A, B): Apart`: the trait at its
   arguments, and the type as written (`keyTy`). -/
@@ -51,12 +66,12 @@ inductive Rigid where
 
 /-- As a trait key's argument has it (`keyTy`). -/
 def Rigid.written : Rigid → Syntax.TypeExpr
-  | .param name owner => .rigid name.name owner.name
+  | .param name owner => .rigid name owner.name
   | .cond owner key ty => .condition owner.name key.base key.nth key.args ty
 
 /-- How messages name it: a type parameter by its name. -/
 def Rigid.shown : Rigid → String
-  | .param name _ => name.name
+  | .param name _ => name
   | .cond .. => "a type its conditions are said of"
 
 inductive Ty where
@@ -83,7 +98,7 @@ structure Row where
   effs : List (String × List Ty)
   tail : Option Nat
 
-def Ty.int : Ty := .con "Int" []
+def Ty.int : Ty := .con (.builtin "Int") []
 
 /-- How a trait's `unsafe fn` is known among the unsafe functions. -/
 def unsafeMethodKey (tr m : String) : String := s!"%method {Syntax.lastSegment tr}::{m}"
@@ -92,9 +107,9 @@ def Ty.unit : Ty := .tuple []
 
 /-- How a reference borrows: for writing too, with nothing else using the
 variable meanwhile, or for reading only, alongside other readers. -/
-def Ty.uniq : Ty := .con "&mut" []
+def Ty.uniq : Ty := .con (.builtin "&mut") []
 
-def Ty.shared : Ty := .con "&" []
+def Ty.shared : Ty := .con (.builtin "&") []
 
 def Ty.func (params : List Ty) (ret : Ty) (row : Row) (cap : Nat) : Ty :=
   .fn params ret row.effs row.tail cap
@@ -102,7 +117,7 @@ def Ty.func (params : List Ty) (ret : Ty) (row : Row) (cap : Nat) : Ty :=
 /-- A lifetime, where a type is expected: as an argument of a declared type.
 It is a capture variable, as a reference's is, and says what a value of the
 type may be holding borrows of. -/
-def Ty.life (cap : Nat) : Ty := .ref (.con "'" []) (.tuple []) cap
+def Ty.life (cap : Nat) : Ty := .ref (.con (.builtin "'") []) (.tuple []) cap
 
 /-- A type with each of its parts made anew: the types directly in it by `ty`,
 a callable's row tail by `tail`, and what callables and references capture by
@@ -1382,6 +1397,13 @@ def fnName (x : String) : M FnName := do
   | some f => pure f
   | none => throw s!"`{x}` is not in the table of names; this is a compiler defect"
 
+/-- The head the table names `n` (`Syntax.Names`): every type a program
+declares, and every name its bodies name, is in it (`Driver.namesOf`). -/
+def headOf (n : String) : M TyHead := do
+  match (← get).modules.names.ids[n]? with
+  | some i => pure ⟨n, i⟩
+  | none => throw s!"`{n}` is not in the table of names; this is a compiler defect"
+
 /-- Follow a type variable to what it stands for. -/
 partial def find (t : Ty) : M Ty := do
   match t with
@@ -1446,7 +1468,7 @@ partial def Ty.same : Ty → Ty → Bool
 
 /-- The head of a lifetime's mark, `'`: how a reference that is a lifetime
 borrows (`Ty.life`). -/
-def lifeHead : TyHead := "'"
+def lifeHead : TyHead := .builtin "'"
 
 /-- What a named type is made with, as an implementation is for one: a
 declared type, or a tuple of one or more as its first and the rest
@@ -1456,10 +1478,10 @@ def TyHead.implHead (n : TyHead) : Traits.Head :=
 
 /-- The named type's head an implementation's is (`TyHead.implHead`'s
 other way). -/
-def TyHead.ofImpl : Traits.Head → TyHead
-  | .named n => n
-  | .cons => Syntax.consHead
-  | h => h.spell
+def headOfImpl : Traits.Head → M TyHead
+  | .named n => headOf n
+  | .cons => pure (.builtin Syntax.consHead)
+  | h => headOf h.spell
 
 /-- What a type is made with, as an implementation is for one, and its
 arguments: a declared type's own; a tuple and its parts; a function, what
@@ -1469,7 +1491,7 @@ def Ty.head : Ty → Option (Traits.Head × List Ty)
   | .con n args => some (n.implHead, args)
   | .tuple parts => some (.tuple parts.length, parts)
   | .fn ps r _ _ _ => some (.fn ps.length, ps ++ [r])
-  | .ref (.con ⟨"&mut", _⟩ []) t _ => some (.ref true, [t])
+  | .ref (.con (.uniqH _) []) t _ => some (.ref true, [t])
   | .ref _ t _ => some (.ref false, [t])
   | .rigid _ | .var _ => none
 
@@ -1644,7 +1666,7 @@ partial def Ty.written : Ty → Option Syntax.TypeExpr
   | .fn ps r _ _ _ => do pure (.fn (← ps.mapM Ty.written) (← r.written))
   | .ref how t _ =>
     match how with
-    | .con ⟨"&mut", _⟩ [] => t.written.map (.ref true · none)
+    | .con (.uniqH _) [] => t.written.map (.ref true · none)
     | _ => t.written.map (.ref false · none)
 
 /-- A type as `Ty.written` has it, a type parameter of the function
@@ -1656,7 +1678,7 @@ partial def Ty.writtenRigid (projs : Std.HashMap Nat (Nat × String × List Ty) 
   | .var n => match projs[n]? with
     | some (j, x, asked) => do pure (.proj j x (← asked.mapM (Ty.writtenRigid projs)))
     | none => some (.general n)
-  | .rigid (.param name _) => some (.param name.name)
+  | .rigid (.param name _) => some (.param name)
   | .rigid _ => none
   -- (A lifetime as itself: what Core's types make of one.)
   | .con n args =>
@@ -1671,7 +1693,7 @@ partial def Ty.writtenRigid (projs : Std.HashMap Nat (Nat × String × List Ty) 
     pure (.fn (← ps.mapM (Ty.writtenRigid projs)) (if tail.isSome then .performsOpen r effs else .performs r effs))
   | .ref how t _ =>
     match how with
-    | .con ⟨"&mut", _⟩ [] => (t.writtenRigid projs).map (.ref true · none)
+    | .con (.uniqH _) [] => (t.writtenRigid projs).map (.ref true · none)
     | _ => (t.writtenRigid projs).map (.ref false · none)
 
 /-- A row with each instance of an effect once (of types filled in). -/
@@ -1709,9 +1731,9 @@ def bareName (n : String) : String :=
 /-- The whole number a type of the prelude stands for, if it is one of those:
 `B1<B0<B1<Z>>>` is five. -/
 partial def numberOf : Ty → Option Nat
-  | .con ⟨"Z", _⟩ [] => some 0
-  | .con ⟨"B0", _⟩ [n] => (numberOf n).map (2 * ·)
-  | .con ⟨"B1", _⟩ [n] => (numberOf n).map (2 * · + 1)
+  | .con (.zH _) [] => some 0
+  | .con (.b0H _) [n] => (numberOf n).map (2 * ·)
+  | .con (.b1H _) [n] => (numberOf n).map (2 * · + 1)
   | _ => none
 
 mutual
@@ -1735,8 +1757,8 @@ partial def showTy : Ty → String
   | .fn ps r effs _ _ =>
     let sig := s!"fn({", ".intercalate (ps.map showTy)}) -> {showTy r}"
     if effs.isEmpty then sig else s!"{sig} / {showEffs effs}"
-  | .ref (.con ⟨"&mut", _⟩ []) t _ => s!"&mut {showTy t}"
-  | .ref (.con ⟨"'", _⟩ []) _ _ => "'_"
+  | .ref (.con (.uniqH _) []) t _ => s!"&mut {showTy t}"
+  | .ref (.con (.lifeH _) []) _ _ => "'_"
   | .ref _ t _ => s!"&{showTy t}"
 
 partial def showEffs (effs : List (String × List Ty)) : String :=
