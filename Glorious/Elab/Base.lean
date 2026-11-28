@@ -605,65 +605,6 @@ def refPatsNode (id : Nat) (clauses : List Clause) (b : Flat.Body) : Option Flat
   let ids := (List.range' start (b.exprs.size - start)).foldl (fun ids k => ids.set! k (space + (k - start))) b.ids
   pure { b with exprs := b.exprs.set! e (.closure id cs), ids }
 
-/-- What a message the checker stops with is of, where what says it more
-reads that: a type that would contain itself, an effect not handled there,
-lifetimes that do not fit, a mismatch (`unifyAt`), a function used in its
-group at another type, a field a type does not have, a value copied by
-reading through a reference (to choose a clause). -/
-inductive SaidKind where
-  | occurs | unhandled | lifetime | mismatch | recursiveUse | noField | throughRef | toChooseClause
-  deriving BEq
-
-/-- What the checker says where it stops: why, and what it found to decide,
-where it stops for that; `result` where what does not fit is a clause's
-result; what it is of (`kinds`), and of a mismatch the types expected and
-found, as said. -/
-structure Said where
-  msg : String
-  result : Bool := false
-  kinds : List SaidKind := []
-  expected : String := ""
-  found : String := ""
-  /-- Where it is said (none: of no one place), and of which function's
-  body (none: of none), written in front of it as `Said.render` writes it. -/
-  at_ : Option Syntax.Here := none
-  inFn : Option String := none
-
-instance : Coe String Said := ⟨fun msg => { msg }⟩
-
-/-- What a function is said as in a message about its body: a constant's as
-the constant, or as the block (`Syntax.inFunction`'s). -/
-def saidFn (name : String) : String :=
-  match name.splitOn "$const" with
-  | [bare, ""] =>
-    if ((bare.splitOn "::").getLastD bare).startsWith "const%" then "a `const { .. }` block (worked out at compile time, from constants and functions alone)"
-    else s!"the constant `{bare}`"
-  | _ => s!"`{name}`"
-
-/-- As it is said: where, of which function, and what. -/
-def Said.render (s : Said) : String :=
-  let at_ := match s.at_ with
-    | some h => s!"{h.line}:{h.col}: "
-    | none => ""
-  let fn := match s.inFn with
-    | some f => s!"in {saidFn f}: "
-    | none => ""
-  at_ ++ fn ++ s.msg
-
-/-- Within another message: as it is said, where it is too. -/
-instance : ToString Said := ⟨Said.render⟩
-
-/-- Said at `h` where it says no place yet. -/
-def Said.at (s : Said) (h : Option Syntax.Here) : Said :=
-  if s.at_.isSome then s else { s with at_ := h }
-
-/-- Said of `f`'s body where it says no function yet. -/
-def Said.ofFn (s : Said) (f : String) : Said :=
-  if s.inFn.isSome then s else { s with inFn := some f }
-
-/-- The same, said otherwise: what it found kept. -/
-def Said.map (s : Said) (f : String → String) : Said := { s with msg := f s.msg }
-
 /-- What the checker tells the elaborator about the blocks of a program, each
 named by its identity. -/
 structure Blocks where
@@ -853,7 +794,13 @@ structure ElabKept where
 /-- Each top-level function's `ElabKept`, by its name. -/
 abbrev ElabMemo := Std.HashMap String ElabKept
 
-abbrev M := ReaderT Globals (StateT St (Except String))
+abbrev M := ReaderT Globals (StateT St (Except Syntax.Said))
+
+/-- A message is what stops the elaborator, said where it is made
+(`Syntax.Said.at`); a handler given what was said whole. -/
+instance : MonadExceptOf String M where
+  throw msg := throwThe Syntax.Said { msg }
+  tryCatch act handle := tryCatchThe Syntax.Said act fun e => handle e.render
 
 instance {α : Type} : Inhabited (M α) := ⟨throw "elaborator: unreachable"⟩
 

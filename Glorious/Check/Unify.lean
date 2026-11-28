@@ -12,7 +12,7 @@ open Syntax
 
 def bindTy (id : Nat) (t : Ty) : M Unit := do
   if (freeTys (← zonk t)).contains id then
-    throwThe Elab.Said { msg := "this would need a type that contains itself", kinds := [.occurs] }
+    throwThe Syntax.Said { msg := "this would need a type that contains itself", kinds := [.occurs] }
   modify fun s => { s with tys := s.tys.set! id (some t) }
 
 def bindRow (id : Nat) (r : Row) : M Unit :=
@@ -171,7 +171,7 @@ partial def unifyRow (r1 r2 : Row) : M Unit := do
     | none => only1 := only1 ++ [(n, args)]
   let only2 := e2.zipIdx.filterMap fun (e, i) => if taken.contains i then none else some e
   let unhandled := fun (e : String × List Ty) =>
-    (throwThe Elab.Said { msg := s!"effect `{e.1}` is not handled here", kinds := [.unhandled] } : M Unit)
+    (throwThe Syntax.Said { msg := s!"effect `{e.1}` is not handled here", kinds := [.unhandled] } : M Unit)
   match r1.tail, r2.tail with
   | none, none =>
     match only1 ++ only2 with
@@ -218,11 +218,11 @@ end
 
 /-- Unify, reporting a failure as a mismatch between what was expected and found. -/
 def unifyAt (what : String) (expected actual : Ty) : M Unit := do
-  tryCatchThe Elab.Said (unify expected actual) fun e => do
+  tryCatchThe Syntax.Said (unify expected actual) fun e => do
     let detail := if e.kinds.any ([.occurs, .unhandled, .lifetime].contains ·) then s!" ({e.msg})" else ""
     let (wanted, given) := (showTy (← zonk expected), showTy (← zonk actual))
-    throwThe Elab.Said { msg := s!"{what}: expected `{wanted}`, found `{given}`{detail}"
-                         kinds := .mismatch :: e.kinds, expected := wanted, found := given }
+    throwThe Syntax.Said { msg := s!"{what}: expected `{wanted}`, found `{given}`{detail}"
+                           kinds := .mismatch :: e.kinds, expected := wanted, found := given }
 
 /-! ## The effects of a callee
 
@@ -235,7 +235,7 @@ calls of one function value made under different handlers.
 -/
 
 /-- The named effects of a callee must be permitted where it is called. -/
-def includeNamed (callee amb : Row) (what : Elab.Said) : M Unit := do
+def includeNamed (callee amb : Row) (what : Syntax.Said) : M Unit := do
   let c ← flattenRow callee
   for (e, args) in ← collapse c.effs do
     let a ← flattenRow amb
@@ -243,7 +243,7 @@ def includeNamed (callee amb : Row) (what : Elab.Said) : M Unit := do
       match ← findInstance a.effs (e, args) with
       | some (_, args') => unifyAll args args'
       | none => unifyRow amb ⟨[(e, args)], some (← freshRowVar)⟩
-    catch err => throwThe Elab.Said (what.map (· ++ s!" cannot be called here: {err}"))
+    catch err => throwThe Syntax.Said (what.map (· ++ s!" cannot be called here: {err}"))
 
 /-- The callee's unknown remaining effects, unless they are the caller's own. -/
 def openTail (callee amb : Row) : M (Option Nat) := do
@@ -293,7 +293,7 @@ all; otherwise, and only when `final`, it is made equal to each in turn.
 partial def settleRows (bind : Option (Nat → Bool)) (final : Bool) : M Unit := do
   let pending := (← get).rowIncl
   modify fun s => { s with rowIncl := #[] }
-  let mut left : Array (Row × Row × Elab.Said × Nat) := #[]
+  let mut left : Array (Row × Row × Syntax.Said × Nat) := #[]
   for (callee, amb, what) in pending do
     includeNamed callee amb what
     if let some ρ ← openTail callee amb then left := left.push (callee, amb, what, ρ)
@@ -329,7 +329,7 @@ partial def settleRows (bind : Option (Nat → Bool)) (final : Bool) : M Unit :=
         else if final then
           for (callee, amb, what, _) in mine do
             try unifyRow callee amb
-            catch err => throwThe Elab.Said (what.map (· ++ s!" cannot be called here: {err}"))
+            catch err => throwThe Syntax.Said (what.map (· ++ s!" cannot be called here: {err}"))
           restore
           return ← settleRows bind final
     restore

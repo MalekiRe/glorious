@@ -14,12 +14,12 @@ delta_part StDelta4 diffPart4 applyPart4 fitsPart4 clearPart4 restorePart4 [
   fieldTable : ArrD (Nat × Bool × List Nat × List (Option String × Nat)),
   calls : ArrD (Nat × Ty × Bool),
   instRows : ListD Nat,
-  unrunGiven : ArrD (Nat × Nat × Ty × List (String × Nat) × Elab.Said × Nat),
+  unrunGiven : ArrD (Nat × Nat × Ty × List (String × Nat) × Syntax.Said × Nat),
   sharedEdges : Array Nat,
-  assumedLinks : ArrD (Nat × Nat × Ty × Elab.Said),
-  abandoned : ArrD (Nat × Ty × Elab.Said),
+  assumedLinks : ArrD (Nat × Nat × Ty × Syntax.Said),
+  abandoned : ArrD (Nat × Ty × Syntax.Said),
   sure : Array Nat,
   lowerChecks : ArrD (Option Syntax.Here × String × Ty × Ty × List String × Flat.Body × List Flat.StmtId),
-  refusals : ArrD (Option Nat × Elab.Said)]
+  refusals : ArrD (Option Nat × Syntax.Said)]
 
 end Glorious.Check

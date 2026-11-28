@@ -16,8 +16,8 @@ delta_part StDelta0 diffPart0 applyPart0 fitsPart0 clearPart0 restorePart0 [
   capEdges : StoreD (Nat × Captured),
   capOut : StoreD (Array Nat),
   capEdgeNames : StoreD (Option (String × Nat)),
-  dups : ArrD (Ty × Elab.Said),
-  lateDups : ArrD (Ty × Elab.Said),
-  drops : ArrD (Ty × Elab.Said)]
+  dups : ArrD (Ty × Syntax.Said),
+  lateDups : ArrD (Ty × Syntax.Said),
+  drops : ArrD (Ty × Syntax.Said)]
 
 end Glorious.Check

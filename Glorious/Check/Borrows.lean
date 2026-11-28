@@ -304,7 +304,7 @@ def checkLoans (loansAt cellsAt : Nat := 0) : M Unit := do
   let cells := s0.cells.extract cellsAt s0.cells.size
   let s := { s0 with cells }
   modify fun st => { st with uses := #[], heldMoves := #[] }
-  let fail := fun (u : Use) (msg : String) => (throwThe Elab.Said ((whyAt u.pos msg).ofFn u.owner) : M Unit)
+  let fail := fun (u : Use) (msg : String) => (throwThe Syntax.Said ((whyAt u.pos msg).ofFn u.owner) : M Unit)
   -- A variable that gives its value away is not looked at again: a callable
   -- that uses the variable, written before, must not be able to run after.
   for u in s.uses ++ s.heldMoves do
@@ -895,7 +895,7 @@ def outlivesReq (long short : Nat) : M Unit := do
   match s.rigidCaps.lookup rl, s.rigidCaps.lookup rs with
   | some x, some y =>
     unless ← outlasts rl rs do
-      throwThe Elab.Said { msg := s!"lifetime `{x}` is not known to last as long as `{y}`: say `{x}: {y}`", kinds := [.lifetime] }
+      throwThe Syntax.Said { msg := s!"lifetime `{x}` is not known to last as long as `{y}`: say `{x}: {y}`", kinds := [.lifetime] }
   | some _, none =>
     -- (`short` is the declared one here only where `long` is not.)
     captures short (.ty (Ty.life long))
@@ -962,9 +962,9 @@ partial def fitLifetimes (pos : Variance) (expected actual : Ty) (whole : Bool :
   | _, _ => unify e a
 
 /-- Try that, changing nothing if it does not work: then why not. -/
-def tryLifetimes (expected actual : Ty) (whole : Bool := false) : M (Option Elab.Said) := do
+def tryLifetimes (expected actual : Ty) (whole : Bool := false) : M (Option Syntax.Said) := do
   let saved ← get
-  tryCatchThe Elab.Said (do fitLifetimes .co expected actual whole; pure none) fun e => do
+  tryCatchThe Syntax.Said (do fitLifetimes .co expected actual whole; pure none) fun e => do
     set saved
     pure (some e)
 
@@ -1068,7 +1068,7 @@ def ownDropRead (subject : Ty) : M Unit := do
     let s ← get
     if s.dropMode && s.kimpls.has (.of "Drop") n
         && s.owner != Syntax.implFnName "Drop" n "drop" then
-      throwThe Elab.Said (whyAt s.pos s!"a field is read of a `{bareName n}` that is in no variable, and a `{bareName n}` has a `drop` to run, which nothing then would: give the value a name first, `let value = ..; value.field`")
+      throwThe Syntax.Said (whyAt s.pos s!"a field is read of a `{bareName n}` that is in no variable, and a `{bareName n}` has a `drop` to run, which nothing then would: give the value a name first, `let value = ..; value.field`")
 
 /-- A whole number written without a type, where a value of type `t` is
 wanted: if `t` is known to be a type of whole numbers, the number is of that
@@ -1150,7 +1150,7 @@ def capsReached (t : Ty) : M (List Nat) := do
 /-- Make what was found the type expected, by a declared coercion at `site` if
 the two differ. Gives the mismatch if neither works. -/
 def fitAtCore (scope : Scope) (amb : Row) (what : String) (site : Option Elab.Site)
-    (expected actual : Ty) : M (Option Elab.Said) := do
+    (expected actual : Ty) : M (Option Syntax.Said) := do
   -- Where references meet, their lifetimes are related as the position asks,
   -- not made one: a reference given where a shorter one will do is not
   -- thereby taken to borrow what the other one borrows.
@@ -1172,7 +1172,7 @@ def fitAtCore (scope : Scope) (amb : Row) (what : String) (site : Option Elab.Si
           return none
         catch _ => set saved
     if (← tryLifetimes expected actual true).isNone then return none
-  tryCatchThe Elab.Said (do unifyAt what expected actual; pure none) fun e => do
+  tryCatchThe Syntax.Said (do unifyAt what expected actual; pure none) fun e => do
     -- The same type but for lifetimes will do if each lifetime is related as
     -- its position asks.
     let lifetimes ← tryLifetimes expected actual
@@ -1199,7 +1199,7 @@ each itself, and nothing in scope may come to hold one of them, since a
 reference the callable is given later would then be kept. A callable for
 every lifetime that is given is given at lifetimes of its own. -/
 def fitAt (scope : Scope) (amb : Row) (what : String) (site : Option Elab.Site)
-    (expected actual : Ty) : M (Option Elab.Said) := do
+    (expected actual : Ty) : M (Option Syntax.Said) := do
   let (expected, held) ← openRanked expected true
   let (actual, _) ← openRanked actual
   let found ← fitAtCore scope amb what site expected actual

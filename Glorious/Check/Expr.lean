@@ -218,8 +218,8 @@ def readBefore (id : Nat) (x : String) : M Unit := do
 def inArm {α : Type} (arm : Nat × Nat) (run : M α) : M α := do
   let outer := (← get).armPath
   modify fun s => { s with armPath := s.armPath ++ [arm] }
-  tryCatchThe Elab.Said (do let r ← run; modify fun s => { s with armPath := outer }; pure r)
-    fun e => do modify fun s => { s with armPath := outer }; throwThe Elab.Said e
+  tryCatchThe Syntax.Said (do let r ← run; modify fun s => { s with armPath := outer }; pure r)
+    fun e => do modify fun s => { s with armPath := outer }; throwThe Syntax.Said e
 
 /-- Whether a comparison of `args` is of what is not copied, or of what is
 not known yet, by what its operands are before it is read (names, whose
@@ -739,12 +739,12 @@ partial def inferExprCall (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :=
         let drops := (← get).drops
         modify fun s => { s with shapes := true }
         -- (Whatever goes wrong, patterns are read as usual again after.)
-        let wrong ← tryCatchThe Elab.Said (do
+        let wrong ← tryCatchThe Syntax.Said (do
             for c in clauses do
               let _ ← inferPats (b.clause c).pats tys.toList
             pure none) fun e => pure (some e)
         modify fun s => { s with drops := drops, shapes := false }
-        if let some e := wrong then throwThe Elab.Said e
+        if let some e := wrong then throwThe Syntax.Said e
         let check : Pending := ⟨(← get).pos, "the clauses of this callable do", tys.toList,
           clauses.toList.map fun c => (b.clause c).pats⟩
         modify fun s => { s with pending := s.pending.push check }
@@ -915,7 +915,7 @@ partial def inferPlace (scope : Scope) (amb : Row) (e : Flat.ExprId) : M Ty := d
 
 /-- Check one argument. Gives the mismatch if it does not fit. -/
 partial def checkArg (scope : Scope) (amb : Row) (what : String) (p : Ty) (a : Flat.ExprId)
-    (site : Option Elab.Site) : M (Option Elab.Said) := do
+    (site : Option Elab.Site) : M (Option Syntax.Said) := do
   let b := (← get).body
   -- A whole number written where a type of whole numbers is wanted is of it.
   if let .int n := b.expr a then
@@ -925,7 +925,7 @@ partial def checkArg (scope : Scope) (amb : Row) (what : String) (p : Ty) (a : F
     if let .var v ← find p then
       for bd in (← get).bounds do
         if ← defaultTraitArgs bd.trait bd.ty bd.args (known := true) (only := some v) then break
-    if let some fits ← literalAt p n a then return fits.map fun e => (s!"{what}: {e}" : Elab.Said)
+    if let some fits ← literalAt p n a then return fits.map fun e => (s!"{what}: {e}" : Syntax.Said)
   -- (Wanted where a trait's argument is, of a known type that has one
   -- implementation of the trait: that implementation's, `owned + "more"`.)
   if let .var v ← find p then
@@ -1090,7 +1090,7 @@ partial def dotAltReading (scope : Scope) (amb : Row) (alts : List String) (a : 
     let a ← match ← node a with
       | .ref _ x => pushE (.name none x)
       | _ => pure a
-    let found ← tryCatchThe Elab.Said (some <$> inferExpr scope amb a) fun _ => pure none
+    let found ← tryCatchThe Syntax.Said (some <$> inferExpr scope amb a) fun _ => pure none
     -- (Its head read before what was found on the way is let go; what a
     -- trait leaves to an implementation found first where it is one, the
     -- element of `g[0]`.)
@@ -1382,7 +1382,7 @@ partial def receiverByType (scope : Scope) (p : Ty) (a : Flat.ExprId) : M Unit :
 
 /-- Check arguments in the given order. Gives the first that does not fit. -/
 partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : List Ty)
-    (args : Array Flat.ExprId) (call : Nat) (order : List Nat) : M (Option (Nat × Elab.Said)) := do
+    (args : Array Flat.ExprId) (call : Nat) (order : List Nat) : M (Option (Nat × Syntax.Said)) := do
   for i in order do
     match params[i]?, args[i]? with
     | some p, some a =>
@@ -1572,7 +1572,7 @@ partial def checkArgs (scope : Scope) (amb : Row) (what : String) (params : List
   -- (Each read once: what does not fit is said where it is found.)
   match ← checkArgsIn scope amb what params args call later with
   | none => pure ()
-  | some (_, e) => throwThe Elab.Said e
+  | some (_, e) => throwThe Syntax.Said e
 
 /-- A call of a constructor, an operation, a primitive, what an `is` found, a
 cast or a host function (`inferCall`). -/
@@ -2035,7 +2035,7 @@ partial def inferMarkedCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args 
         | _, _ => inferExpr scope amb value
       match ← fitAt scope amb "the value of a `let` with a type" none expected found with
       | none => return some expected
-      | some e => throwThe Elab.Said e
+      | some e => throwThe Syntax.Said e
   pure none
 
 /-- A dot call of a reference to a value of the function's type, where the
@@ -2308,7 +2308,7 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
     let before ← get
     let callee ← (fun s => match inferExpr scope amb f s with
       | .ok t s => .ok (Sum.inl t) s
-      | .error e s => .ok (Sum.inr e) { before with body := s.body, adjust := s.adjust, altFound := s.altFound } : M (Ty ⊕ Elab.Said))
+      | .error e s => .ok (Sum.inr e) { before with body := s.body, adjust := s.adjust, altFound := s.altFound } : M (Ty ⊕ Syntax.Said))
     let callee ← match callee with
       | .inl t => pure t
       | .inr said => do
@@ -2316,9 +2316,9 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
       | .fieldOf _ _ name =>
         let theirs := (((← get).fns.toList.filter fun (fn, _) => fn.endsWith s!"::{name}").map (·.1.name)).mergeSort (· ≤ ·)
         if said.kinds.contains .noField && theirs.length > 1 then
-          throwThe Elab.Said (said.map (· ++ s!". More than one type has a function `{name}` of its own ({", ".intercalate (theirs.map fun fn => s!"`{bareName fn}`")}): say which, `Type::{name}(value, ..)`"))
-        else throwThe Elab.Said said
-      | _ => throwThe Elab.Said said
+          throwThe Syntax.Said (said.map (· ++ s!". More than one type has a function `{name}` of its own ({", ".intercalate (theirs.map fun fn => s!"`{bareName fn}`")}): say which, `Type::{name}(value, ..)`"))
+        else throwThe Syntax.Said said
+      | _ => throwThe Syntax.Said said
     applyTy scope amb "this callee" callee args call
 
 /-- What is said of a binding `x` that could be used after its block has
@@ -2374,11 +2374,11 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
     -- is general in: a callable is given nothing by which it could be
     -- told how each type is destroyed, so each use is asked that the
     -- type it is used at has nothing to destroy.
-    let mut quiets : List (Ty × Elab.Said) := []
+    let mut quiets : List (Ty × Syntax.Said) := []
     for held in (← get).dropCands.toList.map (·.2.1) ++ (← get).lateKeeps.toList.map (·.2.1) do
       let held ← zonk held
       if (freeTys held).any scheme.tvars.contains then
-        quiets := quiets ++ [(held, ({ msg := s!"`{x}` lets go of what it is given, whatever type that is, and is used here at a type with something to destroy, which it has no way to: say the type where `{x}` takes it, `fn(value: Type) \{ .. }`" } : Elab.Said))]
+        quiets := quiets ++ [(held, ({ msg := s!"`{x}` lets go of what it is given, whatever type that is, and is used here at a type with something to destroy, which it has no way to: say the type where `{x}` takes it, `fn(value: Type) \{ .. }`" } : Syntax.Said))]
     let scheme := { scheme with quiets := quiets }
     let here := (← get).pos
     let result ← inferStmts ((x, .poly scheme) :: scope) amb rest want
@@ -2622,7 +2622,7 @@ partial def inferStmts (scope : Scope) (amb : Row) (stmts : List Flat.StmtId)
       modify fun s => { s with givingBack := before }
       match fitted with
       | none => pure expected
-      | some e => throwThe Elab.Said { e with result := true } : M Ty)
+      | some e => throwThe Syntax.Said { e with result := true } : M Ty)
   match stmts with
   | [] => finish .unit false
   | s0 :: rest => do
@@ -2666,7 +2666,7 @@ partial def inferStmts (scope : Scope) (amb : Row) (stmts : List Flat.StmtId)
       if let (.int n, some (expected, _)) := (b.expr e, want) then
         match ← literalAt expected n e with
         | some none => return expected
-        | some (some why) => throwThe Elab.Said { msg := s!"the result of a clause: {why}", result := true }
+        | some (some why) => throwThe Syntax.Said { msg := s!"the result of a clause: {why}", result := true }
         | none => pure ()
       -- (`if(c) { a }` without `else` gives a `Result`: where a value is
       -- wanted, `else` is what is missing.)
@@ -2983,23 +2983,23 @@ partial def inferCallable (scope : Scope) (annots : List (Option Ty)) (ret : Opt
       -- where the callable is, as is what the compiler wrote at no place in
       -- the next clause.)
       let place := ((← get).pos, (← get).at_)
-      let failure ← tryCatchThe Elab.Said
+      let failure ← tryCatchThe Syntax.Said
           (do
             let _ ← inArm arm (inferStmts (binds ++ scope) row body (some (result, at_)))
             modify fun s => { s with pos := place.1, at_ := place.2 }
             placedParams binds body
             pure none) fun e =>
           if e.result then pure (some e)
-          else throwThe Elab.Said e
+          else throwThe Syntax.Said e
       match failure with
       | some e => pure (some e)
       | none =>
         -- Uses are counted in the body as it will be elaborated.
         usesLater here scope binds body (.clause clauses[j]! (site j))
-        pure none : M (Option Elab.Said))
+        pure none : M (Option Syntax.Said))
   -- (Each read once: a clause whose result does not fit is said so.)
   for j in List.range clauses.size do
-    if let some e ← checkClause j then throwThe Elab.Said { e with result := false }
+    if let some e ← checkClause j then throwThe Syntax.Said { e with result := false }
   let check : Pending := ⟨(← get).pos, what, params, clauses.toList.map fun c => (b.clause c).pats⟩
   modify fun s => { s with pending := s.pending.push check }
   -- A function's own label returns from it, so nothing holding that label may

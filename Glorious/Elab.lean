@@ -76,7 +76,7 @@ partial def toCorePat : Pattern → M (Core.Pat × List String)
       else throw s!"constructor `{x}` takes {info.arity} arguments"
     | none =>
       match (← read).aliases[x]? with
-      | some e => do toCorePat (← Syntax.exprToPat e)
+      | some e => do toCorePat (← liftExcept (Syntax.exprToPat e))
       | none => pure (.bind, [x])
   | .ctor x q args => do
     -- A scalar is the integer it is held as.
@@ -500,8 +500,7 @@ partial def elabStmts (scope : Scope) (tailPos : Bool) : List Flat.StmtId → M 
       match b.stmt first with
       | .located line col s =>
         modify fun st => { st with pos := (line, col) }
-        try elabStmts scope tailPos (s :: rest)
-        catch e => throw (positioned line col e)
+        tryCatchThe Syntax.Said (elabStmts scope tailPos (s :: rest)) fun e => throwThe Syntax.Said (e.at (some ⟨line, col⟩))
       | _ => elabStmts scope tailPos sunk
     | [] => elabStmts scope tailPos sunk
   | .expr e => do
@@ -1639,7 +1638,7 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
     { fns := Array.replicate fns.length ⟨[]⟩
       names := fnNames, owner := ""
       b := { ops := #[], depth := 0, done := none }, noTail := none }
-  let (made, st) ← (action.run g).run init
+  let (made, st) ← ((action.run g).run init).mapError (·.render)
   let opNames := Id.run do
     let mut out := Array.replicate g.ops.length ""
     for (name, info) in g.ops do

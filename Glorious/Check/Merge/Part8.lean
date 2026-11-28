@@ -18,7 +18,7 @@ delta_part StDelta8 diffPart8 applyPart8 fitsPart8 clearPart8 restorePart8 [
   unsafeFns : ListD String,
   dropSites : ArrD (Elab.DropSite × Nat),
   lateKeeps : ArrD (Elab.DropSite × Ty × List (Ty × Nat) × Option Syntax.Here),
-  quiets : ArrD (Ty × Elab.Said),
+  quiets : ArrD (Ty × Syntax.Said),
   paramTraits : ListD (String × String × List TypeExpr),
   gatOccs : ArrD (String × List Ty × Nat)]
 

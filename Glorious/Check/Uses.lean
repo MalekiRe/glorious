@@ -138,9 +138,9 @@ def checkAparts : M Unit := do
         if let some here := s.modules.homes.lookup s.owner.name then
           let home := "::".intercalate ((n.name.splitOn "::").dropLast)
           unless here == home do
-            throwThe Elab.Said (whyAt pos s!"`{Syntax.lastSegment n}` has `Drop`, so only the module that declares it can take a field out of one: what `drop` does would not be done. Borrow the field, or ask the module for it")
+            throwThe Syntax.Said (whyAt pos s!"`{Syntax.lastSegment n}` has `Drop`, so only the module that declares it can take a field out of one: what `drop` does would not be done. Borrow the field, or ask the module for it")
 
-def checkDrops (drops : Array (Ty × Elab.Said)) (callables : Bool := false) : M Unit := do
+def checkDrops (drops : Array (Ty × Syntax.Said)) (callables : Bool := false) : M Unit := do
   if drops.isEmpty then return
   let info ← mustInfo
   -- (Each type once: what is said is of the first that has to be used, as
@@ -154,7 +154,7 @@ def checkDrops (drops : Array (Ty × Elab.Said)) (callables : Bool := false) : M
     done := done.insert key
     modify fun s => { s with seen := {} }
     if let some what ← tyMustUse info [] t callables then
-      throwThe Elab.Said (why.map (· ++ s!", but {what} has to be used"))
+      throwThe Syntax.Said (why.map (· ++ s!", but {what} has to be used"))
 
 def addUses (a b : Nat) : Nat := min 2 (a + b)
 
@@ -1338,16 +1338,16 @@ partial def tyBorrows (t : Ty) (seen : List Nat := []) : M Bool := do
   pure false
 
 /-- What must borrow nothing does not: a thread's callable (`F: 'static`). -/
-def checkStatics (statics : Array (Ty × Elab.Said)) : M Unit := do
+def checkStatics (statics : Array (Ty × Syntax.Said)) : M Unit := do
   for (t, why) in statics do
-    if ← tyBorrows t then throwThe Elab.Said why
+    if ← tyBorrows t then throwThe Syntax.Said why
 
 /-- A callable that has to come back when called may hold no label. -/
-def checkStays (stays : Array (Ty × Elab.Said)) : M Unit := do
+def checkStays (stays : Array (Ty × Syntax.Said)) : M Unit := do
   for (t, why) in stays do
     modify fun s => { s with seen := {} }
     if ← tyJumps t then
-      throwThe Elab.Said (why.map (· ++ s!", but what it is given here can jump to a label and not come back"))
+      throwThe Syntax.Said (why.map (· ++ s!", but what it is given here can jump to a label and not come back"))
 
 /-- The edges whose source is the capture variable `c` itself, in the order
 made: each by its number, with what it is and the name it is under. -/
@@ -1512,7 +1512,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
             | some h => (h.line, h.col)
             | none => (0, 0)
           if ← flagPlace s.owner line col x whole pos b body then continue
-          throwThe Elab.Said (whyAt pos s!"`{x}` is used on one path and not on another, and its type may have a `drop` to run: where it is not used nothing would run it. Use it on every path, let it go there with a function that takes it, or keep it in a variable (`let mut {x}`), which is destroyed where it was not used")
+          throwThe Syntax.Said (whyAt pos s!"`{x}` is used on one path and not on another, and its type may have a `drop` to run: where it is not used nothing would run it. Use it on every path, let it go there with a function that takes it, or keep it in a variable (`let mut {x}`), which is destroyed where it was not used")
     unless (free && !heldDrop) || (← tyMustUse roots [] t).isSome do
       -- A value with a `drop` to run that is used on one path and not on
       -- another: where it is not, nothing would run its `drop`, since the
@@ -1535,9 +1535,9 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
             else pathUses { ctx with handed := true, capturesOwned := true } names x b body
           if count == some 0 then
             if heldDrop && name == "%generic" then
-              throwThe Elab.Said (whyAt pos s!"`{x}` holds a value of a type the function is generic in, which may have a `drop` to run, and is not used on every path (a function it is given uses it only if it calls it or hands it on): where it is not used nothing would run the `drop`. Use it on every path, or give it up there with `cancel({x})`, which destroys what it holds")
+              throwThe Syntax.Said (whyAt pos s!"`{x}` holds a value of a type the function is generic in, which may have a `drop` to run, and is not used on every path (a function it is given uses it only if it calls it or hands it on): where it is not used nothing would run the `drop`. Use it on every path, or give it up there with `cancel({x})`, which destroys what it holds")
             if heldDrop then
-              throwThe Elab.Said (whyAt pos s!"`{x}` holds a `{name}`, which has a `drop` to run, and is not used on every path (a function it is given uses it only if it calls it or hands it on): where it is not used nothing would run the `drop`. Use it on every path, or give it up there with `cancel({x})`, which destroys what it holds")
+              throwThe Syntax.Said (whyAt pos s!"`{x}` holds a `{name}`, which has a `drop` to run, and is not used on every path (a function it is given uses it only if it calls it or hands it on): where it is not used nothing would run the `drop`. Use it on every path, or give it up there with `cancel({x})`, which destroys what it holds")
             -- (Said with which `let` it is: the program is read again with
             -- the value kept in a variable, which destroys it where no path
             -- used it.)
@@ -1549,7 +1549,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
             -- (One whose part with something to destroy is taken, `eat(p.a)`,
             -- has its flag set there too, `Elab.takenSite`.)
             if ← flagPlace owner line col x whole pos b body then continue
-            throwThe Elab.Said (whyAt pos s!"`{x}` is used on one path and not on another, and a `{name}` has a `drop` to run: where it is not used nothing would run it. Use it on every path, let it go there with a function that takes it, or keep it in a variable (`let mut {x}`), which is destroyed where it was not used")
+            throwThe Syntax.Said (whyAt pos s!"`{x}` is used on one path and not on another, and a `{name}` has a `drop` to run: where it is not used nothing would run it. Use it on every path, let it go there with a function that takes it, or keep it in a variable (`let mut {x}`), which is destroyed where it was not used")
       continue
     -- (A value whose type has nothing to destroy, its type parameters each
     -- said to be copied, `A: Use<[0, *]>`: let go on a path that does not
@@ -1596,7 +1596,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
       for x in names do
         unless x != "%unnamed" && held.all (·.contains x) do
           let what := if x == "%unnamed" then "a value" else s!"`{x}`"
-          throwThe Elab.Said (whyAt pos s!"{what} has to be used, and one of the blocks given to `{callee}` holds it but not every one: only one of them runs")
+          throwThe Syntax.Said (whyAt pos s!"{what} has to be used, and one of the blocks given to `{callee}` holds it but not every one: only one of them runs")
   -- Callables that run in one environment, given whole: calling one uses it
   -- up. Each is taken to use the environment when called, and the uses are
   -- counted along every path, as for any value used once.
@@ -1712,7 +1712,7 @@ def countUsesNow : M Unit := do
   for (brand, what, roots, amb, pos) in escapes do
     modify fun s => { s with pos := pos }
     try escapeSearch brand what roots amb
-    catch e => throwThe Elab.Said (whyAt pos e)
+    catch e => throwThe Syntax.Said (whyAt pos e)
   let later := (← get).usesLater
   modify fun s => { s with usesLater := #[] }
   for u in later do

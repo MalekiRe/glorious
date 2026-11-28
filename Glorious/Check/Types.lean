@@ -171,16 +171,16 @@ structure Scheme where
   cvars : List Nat
   edges : List (Nat × Captured)
   /-- Types that must be free to use more than once, with the reason. -/
-  dups : List (Ty × Elab.Said)
+  dups : List (Ty × Syntax.Said)
   ty : Ty
   /-- Types whose values must be free to go unused, with the reason. -/
-  drops : List (Ty × Elab.Said) := []
+  drops : List (Ty × Syntax.Said) := []
   /-- Types of callables that must come back when called: they may hold no
   label to jump to. With the reason. -/
-  stays : List (Ty × Elab.Said) := []
+  stays : List (Ty × Syntax.Said) := []
   /-- Types of callables that must borrow nothing (`F: 'static`): a thread's,
   run after the block a borrow would be of may have ended. With the reason. -/
-  statics : List (Ty × Elab.Said) := []
+  statics : List (Ty × Syntax.Said) := []
   /-- The types that say which instance of an effect each operation performed
   or handled in the function is, and which those of the functions it calls
   are: one after another, in the order of the function's text. A use of the
@@ -193,7 +193,7 @@ structure Scheme where
   ranked : List (Nat × List (Nat × String)) := []
   /-- Types a callable lets go of whatever they are: each use has to be at
   one with nothing to destroy. With what to say where it is not. -/
-  quiets : List (Ty × Elab.Said) := []
+  quiets : List (Ty × Syntax.Said) := []
   /-- Types left to implementations that the type mentions: see `St.assocUses`. -/
   assocs : List (String × Ty × String × Ty) := []
   /-- Rows of effects the function performs that are left to implementations:
@@ -630,9 +630,9 @@ structure St where
   seen : Std.HashSet Nat := {}
   /-- Types that must be free to use more than once, with the reason; checked
   once the types are known. -/
-  dups : Array (Ty × Elab.Said) := #[]
+  dups : Array (Ty × Syntax.Said) := #[]
   /-- The same, for types that later functions can still affect. -/
-  lateDups : Array (Ty × Elab.Said) := #[]
+  lateDups : Array (Ty × Syntax.Said) := #[]
   /-- Each dot call whose receiver, a name, was of a type not known where
   the function takes a reference: the type it is given as, and the type the
   function takes (`checkLateReceivers`). -/
@@ -643,13 +643,13 @@ structure St where
   closedRows : Bool := false
   /-- Types whose values must be free to go unused, with the reason; checked
   once the types are known. -/
-  drops : Array (Ty × Elab.Said) := #[]
-  lateDrops : Array (Ty × Elab.Said) := #[]
+  drops : Array (Ty × Syntax.Said) := #[]
+  lateDrops : Array (Ty × Syntax.Said) := #[]
   /-- Types of callables that must come back when called, with the reason. -/
-  stays : Array (Ty × Elab.Said) := #[]
+  stays : Array (Ty × Syntax.Said) := #[]
   /-- What must borrow nothing, as `stays` are: from the functions called. -/
-  statics : Array (Ty × Elab.Said) := #[]
-  lateStays : Array (Ty × Elab.Said) := #[]
+  statics : Array (Ty × Syntax.Said) := #[]
+  lateStays : Array (Ty × Syntax.Said) := #[]
   /-- What `impl Use<[lower, upper]>` says of a declared type: whether a value
   has to be used, and whether it can be used only once. -/
   useDecls : Std.HashMap String (Bool × Bool) := {}
@@ -718,7 +718,7 @@ structure St where
   /-- What was read out of such a variable: a value that holds a resumption
   cannot be, since the machine's read is a copy and a resumption is not
   copied. -/
-  givenReads : Array (Ty × Elab.Said) := #[]
+  givenReads : Array (Ty × Syntax.Said) := #[]
   /-- The values a field was taken out of, leaving the rest: their types and
   where. One with `Drop` is taken apart only where it is declared. -/
   aparts : Array (Ty × Option Syntax.Here × Option Nat) := #[]
@@ -787,7 +787,7 @@ structure St where
   bodyTys : Std.HashMap FnName (Array (Nat × Ty)) := {}
   /-- The declarations refused, each with the names it declares and what is
   said: what names them is not checked (`Check.checkItems`). -/
-  declFailed : Array (List String × Elab.Said) := #[]
+  declFailed : Array (List String × Syntax.Said) := #[]
   /-- The escapes to look for once the function is read (`checkEscape`):
   the brand, what is said, the roots, the effects, where. -/
   escapesLater : Array (Nat × String × List (String × Ty) × Row × Option Syntax.Here) := #[]
@@ -879,16 +879,16 @@ structure St where
   run: the block, the capture variable and type of what it is given, the names
   it mentions, and a message. What the other block held that this one does not
   mention is let go. -/
-  unrunGiven : Array (Nat × Nat × Ty × List (String × Nat) × Elab.Said × Nat) := #[]
+  unrunGiven : Array (Nat × Nat × Ty × List (String × Nat) × Syntax.Said × Nat) := #[]
   /-- Captures, by their place in `capEdges`, of a block that runs in place of
   another: what both mention is held once, by the other. -/
   sharedEdges : Std.HashSet Nat := {}
   /-- Of those, the ones taken to be given one particular block, to be
   confirmed when the whole program is known. -/
-  assumedLinks : Array (Nat × Nat × Ty × Elab.Said) := #[]
+  assumedLinks : Array (Nat × Nat × Ty × Syntax.Said) := #[]
   /-- Values that are let go if a call does not come back: the call, the type,
   and the message. -/
-  abandoned : Array (Nat × Ty × Elab.Said) := #[]
+  abandoned : Array (Nat × Ty × Syntax.Said) := #[]
   /-- The calls that certainly come back if they end at all: the callee
   performs nothing and can jump to no label. -/
   sure : Std.HashSet Nat := {}
@@ -919,7 +919,7 @@ structure St where
   runNow : Std.HashSet Nat := {}
   /-- Calls whose callee has effects not yet known: the callee's row, the row
   permitted where it is called, and a description of the call. -/
-  rowIncl : Array (Row × Row × Elab.Said) := #[]
+  rowIncl : Array (Row × Row × Syntax.Said) := #[]
   types : Std.HashMap String TypeDecl := {}
   ctors : Std.HashMap String CtorSig := {}
   ops : List (String × OpSig) := []
@@ -994,7 +994,7 @@ structure St where
   openCells : List Nat := []
   /-- Each read of an open variable's value: the variable, its type, what
   is said if it is not given away, and the use recorded. -/
-  cellTakes : Array (Nat × Ty × Elab.Said × Nat) := #[]
+  cellTakes : Array (Nat × Ty × Syntax.Said × Nat) := #[]
   /-- Each callable that uses an open variable's value: the variable, the
   callable's capture, the type, the name. -/
   cellCaptures : Array (Nat × Nat × Ty × String) := #[]
@@ -1018,11 +1018,11 @@ structure St where
   /-- Values let go where nothing destroys them: the fields left when one is
   taken out of a value that has no name to clean up under. One with a `drop`
   is refused. -/
-  leftBehind : Array (Ty × Elab.Said) := #[]
+  leftBehind : Array (Ty × Syntax.Said) := #[]
   /-- Values whose parts are read more than once in all, each part a value
   of its own: not one that holds a resumption, of which the machine counts
   every read as a use of the whole. -/
-  takenApart : Array (Ty × Elab.Said) := #[]
+  takenApart : Array (Ty × Syntax.Said) := #[]
   /-- A part of a name's value read, `x.f`: the binding, the value's type,
   which field, as it is written, and where. What it lets go of is seen once
   every part read of that name is known. -/
@@ -1153,7 +1153,7 @@ structure St where
   would be destroyed if it stays whole, its type, the parts read, and where. -/
   lateKeeps : Array (Elab.DropSite × Ty × List (Ty × Nat) × Option Syntax.Here) := #[]
   /-- Types that have to have nothing to destroy, and what to say if one has. -/
-  quiets : Array (Ty × Elab.Said) := #[]
+  quiets : Array (Ty × Syntax.Said) := #[]
   /-- While a trait's functions are read: the types it leaves to
   implementations, and where one is asked at types, as `MethodSig.gats`. -/
   gatScope : List String := []
@@ -1182,7 +1182,7 @@ structure St where
   /-- How many `Drop`s have been asked for, to name each. -/
   dropAsked : Nat := 0
   /-- What was refused, where only what can be found is asked (`lenient`). -/
-  refusals : Array (Option Nat × Elab.Said) := #[]
+  refusals : Array (Option Nat × Syntax.Said) := #[]
   /-- How each call's bounds are met, for the elaborator. -/
   dictTable : Array (Nat × List Elab.DictE) := #[]
   /-- The functions of copies of implementations for every type not yet
@@ -1204,12 +1204,12 @@ structure St where
 /-- (One result made at each step, not a pair inside an `Except`. What fails
 goes back to the state it began with, `try` as over `Except`: the whole state
 is what is saved.) -/
-abbrev M := EStateM Elab.Said St
+abbrev M := EStateM Syntax.Said St
 
 instance : EStateM.Backtrackable St St := ⟨id, fun _ saved => saved⟩
 
 /-- `act` run from `s`: what it gives and the state after, or why it stopped. -/
-@[inline] def M.runE {α : Type} (act : M α) (s : St) : Except Elab.Said (α × St) :=
+@[inline] def M.runE {α : Type} (act : M α) (s : St) : Except Syntax.Said (α × St) :=
   match act.run s with
   | .ok a s => .ok (a, s)
   | .error e _ => .error e
@@ -1224,17 +1224,17 @@ def timedM {α : Type} (label : String) (act : M α) : M α := fun s =>
 
 /-- A message is what stops the checker, with nothing found. -/
 instance : MonadExceptOf String M where
-  throw msg := throwThe Elab.Said { msg }
-  tryCatch act handle := tryCatchThe Elab.Said act fun e => handle e.render
+  throw msg := throwThe Syntax.Said { msg }
+  tryCatch act handle := tryCatchThe Syntax.Said act fun e => handle e.render
 
 /-- `msg`, said at `h`. -/
-@[inline] def whyAt (h : Option Syntax.Here) (msg : String) : Elab.Said := { msg, at_ := h }
+@[inline] def whyAt (h : Option Syntax.Here) (msg : String) : Syntax.Said := { msg, at_ := h }
 
 /-- Stop, saying `msg` at `h`. -/
-def throwAt {α : Type} (h : Option Syntax.Here) (msg : String) : M α := throwThe Elab.Said { msg, at_ := h }
+def throwAt {α : Type} (h : Option Syntax.Here) (msg : String) : M α := throwThe Syntax.Said { msg, at_ := h }
 
 /-- `onError`, changing what the error says of itself too. -/
-@[inline] def onSaid {α : Type} (act : M α) (f : Elab.Said → Elab.Said) : M α := fun s =>
+@[inline] def onSaid {α : Type} (act : M α) (f : Syntax.Said → Syntax.Said) : M α := fun s =>
   match act s with
   | .ok a s => .ok a s
   | .error e s => .error (f e) s
@@ -1270,12 +1270,12 @@ after as it was. -/
 def withBody {α : Type} (b : Flat.Body) (act : M α) : M α := do
   let before := (← get).body
   modify fun s => { s with body := b }
-  tryCatchThe Elab.Said (do
+  tryCatchThe Syntax.Said (do
       let r ← act
       modify fun s => { s with body := before }
       pure r) fun e => do
     modify fun s => { s with body := before }
-    throwThe Elab.Said e
+    throwThe Syntax.Said e
 
 /-- The implementations of a trait, by its name without arguments. -/
 def implsOfBase (base : String) : M (List ImplDecl) := do
@@ -1336,7 +1336,7 @@ def unifyCap (a b : Nat) : M Unit := do
     -- unknown one turns out to be, but not another declared one.
     match s.rigidCaps.lookup ra, s.rigidCaps.lookup rb with
     | some x, some y =>
-      throwThe Elab.Said { msg := s!"lifetime `{x}` is not `{y}`: a reference that lasts for one is used where one that lasts for the other is wanted", kinds := [.lifetime] }
+      throwThe Syntax.Said { msg := s!"lifetime `{x}` is not `{y}`: a reference that lasts for one is used where one that lasts for the other is wanted", kinds := [.lifetime] }
     -- (What the one that gives way captured is the other's from now on.)
     -- (Each array is taken out before the store is written, so that the
     -- store is the only holder of itself and is changed where it is.)
@@ -1989,16 +1989,16 @@ def generalize (t : Ty) (keep : List Ty := []) (top : Bool := true) : M Scheme :
     fixedCaps := (freeCaps m).foldl (·.insert ·) fixedCaps
   -- What must be free to use more than once is part of the function's
   -- contract, so the capture variables it mentions are generalised too.
-  let mut dups : Array (Ty × Elab.Said) := #[]
+  let mut dups : Array (Ty × Syntax.Said) := #[]
   for (d, why) in s.dups do
     dups := dups.push (← zonk d, why)
-  let mut drops : Array (Ty × Elab.Said) := #[]
+  let mut drops : Array (Ty × Syntax.Said) := #[]
   for (d, why) in s.drops do
     drops := drops.push (← zonk d, why)
-  let mut stays : Array (Ty × Elab.Said) := #[]
+  let mut stays : Array (Ty × Syntax.Said) := #[]
   for (d, why) in s.stays do
     stays := stays.push (← zonk d, why)
-  let mut statics : Array (Ty × Elab.Said) := #[]
+  let mut statics : Array (Ty × Syntax.Said) := #[]
   for (d, why) in s.statics do
     statics := statics.push (← zonk d, why)
 -- Capture variables reachable from the type through what they capture,
@@ -2084,8 +2084,8 @@ def generalize (t : Ty) (keep : List Ty := []) (top : Bool := true) : M Scheme :
   -- A need of what the function made for itself, a callable that holds
   -- one it was given (a block that calls `body`, given to `loop`): what
   -- that holds of the caller's is needed in turn, as the caller's.
-  let lift := fun (needs : Array (Ty × Elab.Said)) => do
-    let mut out : Array (Ty × Elab.Said) := #[]
+  let lift := fun (needs : Array (Ty × Syntax.Said)) => do
+    let mut out : Array (Ty × Syntax.Said) := #[]
     for (d, why) in needs do
       if callers d then out := out.push (d, why); continue
       let mut seen : Std.HashSet Nat := {}

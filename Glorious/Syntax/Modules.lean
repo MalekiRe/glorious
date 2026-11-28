@@ -165,7 +165,13 @@ structure St where
   typesOf : Std.HashMap (List String) (Std.HashSet String) := {}
   fieldsNamed : Std.HashMap String (Array (List String × Bool)) := {}
 
-abbrev R := StateT St (Except String)
+abbrev R := StateT St (Except Said)
+
+/-- A message is what stops names being found, said where it is made
+(`Said.at`, `Said.ofFn`); a handler given what was said whole. -/
+instance : MonadExceptOf String R where
+  throw msg := throwThe Said { msg }
+  tryCatch act handle := tryCatchThe Said act fun e => handle e.render
 
 /-- A constructor of an `enum` whose name another constructor of its module
 has too is named with its type, `TaskError::Cancelled`, here and wherever it
@@ -1200,7 +1206,7 @@ partial def resolveStmtF (ctx : Ctx) (bound : List String) (s : StmtId) : RF (St
     let v ← resolveExprF ctx bound value
     pure (← fpushS (.assign t v), [])
   | .located line col inner => do
-    let (inner, names) ← tryCatch (resolveStmtF ctx bound inner) fun err => throw (positioned line col err)
+    let (inner, names) ← tryCatchThe Said (resolveStmtF ctx bound inner) fun err => throwThe Said (err.at (some ⟨line, col⟩))
     pure (← fpushS (.located line col inner), names)
 
 partial def resolveStmtsF (ctx : Ctx) (bound : List String) : List StmtId → RF (List StmtId)
@@ -1352,7 +1358,7 @@ def resolveFnF (ctx : Ctx) (global : String) (generics : List String) (name : St
     set st
     modify fun s => { s with homes := (global, key ctx.here) :: s.homes }
     pure (.fn global ps annots ret { body with roots })
-  | .error e => throw (inFunction name e)
+  | .error e => throwThe Said (e.ofFn name)
 
 /-- An item with its names resolved, its bodies flat: none for what only this
 pass reads. What has no code is resolved as it is (`resolveItem`). -/
@@ -1572,7 +1578,7 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
       | _ => m
   let ((items, coercions, unitsMade), st) ← match run.run { units, fields, hidden, bare, typeFns, typesOf, fieldsNamed } with
     | .ok r => pure r
-    | .error e => throw e
+    | .error e => throw e.render
   if let some cycle := findCycle st.edges then
     let chain := " -> ".intercalate (cycle.map fun q =>
       if q.isEmpty then "the first module" else "::".intercalate q)

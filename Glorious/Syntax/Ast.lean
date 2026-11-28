@@ -241,29 +241,65 @@ structure Here where
   col : Nat
   deriving BEq, Hashable, Inhabited
 
-/-- Does a message already begin with a `line:column:` position? -/
-def hasPosition (msg : String) : Bool :=
-  match msg.splitOn ":" with
-  | l :: c :: _ :: _ => !l.isEmpty && l.all Char.isDigit && !c.isEmpty && c.all Char.isDigit
-  | _ => false
+/-- What a message the checker stops with is of, where what says it more
+reads that: a type that would contain itself, an effect not handled there,
+lifetimes that do not fit, a mismatch (`unifyAt`), a function used in its
+group at another type, a field a type does not have, a value copied by
+reading through a reference (to choose a clause). -/
+inductive SaidKind where
+  | occurs | unhandled | lifetime | mismatch | recursiveUse | noField | throughRef | toChooseClause
+  deriving BEq
 
-/-- Give a message a position unless it has a more precise one already. -/
-def positioned (line col : Nat) (msg : String) : String :=
-  if hasPosition msg then msg else s!"{line}:{col}: {msg}"
+/-- What a compile says where it stops (the checker, names, the elaborator): why, and what it found to decide,
+where it stops for that; `result` where what does not fit is a clause's
+result; what it is of (`kinds`), and of a mismatch the types expected and
+found, as said. -/
+structure Said where
+  msg : String
+  result : Bool := false
+  kinds : List SaidKind := []
+  expected : String := ""
+  found : String := ""
+  /-- Where it is said (none: of no one place), and of which function's
+  body (none: of none), written in front of it as `Said.render` writes it. -/
+  at_ : Option Here := none
+  inFn : Option String := none
 
-/-- Name the function a message is about, keeping its position in front. -/
-def inFunction (name : String) (msg : String) : String :=
-  -- (A constant's function is said as the constant, or as the block.)
-  let said := match name.splitOn "$const" with
-    | [bare, ""] =>
-      if ((bare.splitOn "::").getLastD bare).startsWith "const%" then "a `const { .. }` block (worked out at compile time, from constants and functions alone)"
-      else s!"the constant `{bare}`"
-    | _ => s!"`{name}`"
-  if hasPosition msg then
-    match msg.splitOn ": " with
-    | pos :: rest => s!"{pos}: in {said}: {": ".intercalate rest}"
-    | [] => msg
-  else s!"in {said}: {msg}"
+instance : Coe String Said := ⟨fun msg => { msg }⟩
+
+/-- What a function is said as in a message about its body: a constant's as
+the constant, or as the block. -/
+def saidFn (name : String) : String :=
+  match name.splitOn "$const" with
+  | [bare, ""] =>
+    if ((bare.splitOn "::").getLastD bare).startsWith "const%" then "a `const { .. }` block (worked out at compile time, from constants and functions alone)"
+    else s!"the constant `{bare}`"
+  | _ => s!"`{name}`"
+
+/-- As it is said: where, of which function, and what. -/
+def Said.render (s : Said) : String :=
+  let at_ := match s.at_ with
+    | some h => s!"{h.line}:{h.col}: "
+    | none => ""
+  let fn := match s.inFn with
+    | some f => s!"in {saidFn f}: "
+    | none => ""
+  at_ ++ fn ++ s.msg
+
+/-- Within another message: as it is said, where it is too. -/
+instance : ToString Said := ⟨Said.render⟩
+
+/-- Said at `h` where it says no place yet. -/
+def Said.at (s : Said) (h : Option Here) : Said :=
+  if s.at_.isSome then s else { s with at_ := h }
+
+/-- Said of `f`'s body where it says no function yet. -/
+def Said.ofFn (s : Said) (f : String) : Said :=
+  if s.inFn.isSome then s else { s with inFn := some f }
+
+/-- The same, said otherwise: what it found kept. -/
+def Said.map (s : Said) (f : String → String) : Said := { s with msg := f s.msg }
+
 
 instance : Inhabited Clause := ⟨.mk [] []⟩
 

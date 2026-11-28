@@ -129,7 +129,7 @@ partial def fieldType (t : Ty) (idx : Nat) : M (Option Ty) := do
   | .tuple ts =>
     match ts[idx]? with
     | some t => pure (some t)
-    | none => throwThe Elab.Said { msg := s!"a tuple of {ts.length} values has no field {idx}", kinds := [.noField] }
+    | none => throwThe Syntax.Said { msg := s!"a tuple of {ts.length} values has no field {idx}", kinds := [.noField] }
   -- (A tuple's first and the rest, `(H, ..R)`: the first, or of the rest.)
   | .con name [h, rest] =>
     if name == Traits.consHead then
@@ -152,8 +152,8 @@ where
               throw s!"this field of `{Syntax.lastSegment name}` is not `pub`: only the module that declares `{Syntax.lastSegment name}` can read or borrow it"
       match (sig.fieldsAt args)[idx]? with
       | some t => pure (some t)
-      | none => throwThe Elab.Said { msg := s!"`{name}` has no field {idx}", kinds := [.noField] }
-    | none => throwThe Elab.Said { msg := s!"`{bareName name}` has no fields to read with `.{idx}`", kinds := [.noField] }
+      | none => throwThe Syntax.Said { msg := s!"`{name}` has no field {idx}", kinds := [.noField] }
+    | none => throwThe Syntax.Said { msg := s!"`{bareName name}` has no fields to read with `.{idx}`", kinds := [.noField] }
 
 /-- Which field of a value of type `t` a step is: its number, or the place of
 its name among the fields of the type's one constructor. None if the type is
@@ -172,11 +172,11 @@ def fieldIndex (t : Ty) (step : String) : M (Option Nat) := do
     | some names =>
       match names.idxOf? step with
       | some i => pure (some i)
-      | none => throwThe Elab.Said { msg := s!"`{showTy (← zonk t)}` has no field `{step}`", kinds := [.noField] }
-    | none => throwThe Elab.Said { msg := s!"`{showTy (← zonk t)}` has no field `{step}`: its fields have no names", kinds := [.noField] }
+      | none => throwThe Syntax.Said { msg := s!"`{showTy (← zonk t)}` has no field `{step}`", kinds := [.noField] }
+    | none => throwThe Syntax.Said { msg := s!"`{showTy (← zonk t)}` has no field `{step}`: its fields have no names", kinds := [.noField] }
   | .var _ =>
     throw s!"the field `{step}` is read from a value whose type is not known here; annotate it"
-  | t => throwThe Elab.Said { msg := s!"`{showTy (← zonk t)}` has no field `{step}`", kinds := [.noField] }
+  | t => throwThe Syntax.Said { msg := s!"`{showTy (← zonk t)}` has no field `{step}`", kinds := [.noField] }
 
 /-- What a field is read through: a reference to a reference is read
 through both, the read noted so (`Syntax.derefTwice`). -/
@@ -207,10 +207,10 @@ partial def runProjections (final : Bool) : M Unit := do
     -- through it, which copies it, as where it is known at once.)
     if let .ref _ inner _ ← find subject then
       if let .con .. ← find inner then
-        if let some idx ← (try fieldIndex inner name catch e => throwThe Elab.Said (whyAt pos e)) then
-          if let some t ← (try fieldType inner idx catch e => throwThe Elab.Said (whyAt pos e)) then
+        if let some idx ← (try fieldIndex inner name catch e => throwThe Syntax.Said (whyAt pos e)) then
+          if let some t ← (try fieldType inner idx catch e => throwThe Syntax.Said (whyAt pos e)) then
             try unifyAt s!"the field `{name}`" result t
-            catch e => throwThe Elab.Said (whyAt pos e)
+            catch e => throwThe Syntax.Said (whyAt pos e)
             modify fun s => { s with fieldReads := s.fieldReads.push (id, idx), derefReads := s.derefReads.push id,
                                      dups := s.dups.push (t, { whyAt pos "reading through a reference copies the value (`replace` takes it out instead)" with kinds := [.throughRef] }) }
             continue
@@ -221,9 +221,9 @@ partial def runProjections (final : Bool) : M Unit := do
         if let .var _ ← find inner then
           unnamed := unnamed.push (subject, name, result, id, pos)
           continue
-      throwThe Elab.Said (whyAt pos s!"the field `{name}` is read through a reference, and where it is read the type of what it is read from is not known: say what that is")
+      throwThe Syntax.Said (whyAt pos s!"the field `{name}` is read through a reference, and where it is read the type of what it is read from is not known: say what that is")
     let found ← if unknown then pure none else
-      match ← (try fieldIndex subject name catch e => throwThe Elab.Said (whyAt pos e)) with
+      match ← (try fieldIndex subject name catch e => throwThe Syntax.Said (whyAt pos e)) with
       | some idx => do
         match ← fieldType subject idx with
         | some t => pure (some (idx, t))
@@ -232,12 +232,12 @@ partial def runProjections (final : Bool) : M Unit := do
     match found with
     | some (idx, t) =>
       try unifyAt s!"the field `{name}`" result t
-      catch e => throwThe Elab.Said (whyAt pos e)
+      catch e => throwThe Syntax.Said (whyAt pos e)
       modify fun s => { s with fieldReads := s.fieldReads.push (id, idx) }
     | none => unnamed := unnamed.push (subject, name, result, id, pos)
   if final then
     if let some (_, name, _, _, pos) := unnamed[0]? then
-      throwThe Elab.Said (whyAt pos s!"the field `{name}` is read from a value whose type is not known here; annotate it")
+      throwThe Syntax.Said (whyAt pos s!"the field `{name}` is read from a value whose type is not known here; annotate it")
   modify fun s => { s with namedReads := unnamed ++ s.namedReads }
   let waiting := (← get).projections
   modify fun s => { s with projections := #[] }
@@ -249,10 +249,10 @@ partial def runProjections (final : Bool) : M Unit := do
     let (subject, through) ← match ← find subject with
       | .ref _ inner _ => pure (if id != 0 then (inner, true) else (subject, false))
       | _ => pure (subject, false)
-    match ← (try fieldType subject idx catch e => throwThe Elab.Said (whyAt pos e)) with
+    match ← (try fieldType subject idx catch e => throwThe Syntax.Said (whyAt pos e)) with
     | some t =>
       try unifyAt s!"the field `.{idx}`" result t
-      catch e => throwThe Elab.Said (whyAt pos e)
+      catch e => throwThe Syntax.Said (whyAt pos e)
       if through then
         modify fun s =>
           { s with derefReads := s.derefReads.push id,
@@ -267,7 +267,7 @@ partial def runProjections (final : Bool) : M Unit := do
   else
     match left[0]? with
     | some (_, idx, _, pos, _) =>
-      throwThe Elab.Said (whyAt pos s!"`.{idx}` reads a field of a value whose type is not known here; \
+      throwThe Syntax.Said (whyAt pos s!"`.{idx}` reads a field of a value whose type is not known here; \
         annotate the value it is read from")
     | none => pure ()
 
@@ -571,7 +571,7 @@ def settleAssocs : M Unit := do
   let mut left : Array (String × Ty × String × Ty × FnName × Option Syntax.Here) := #[]
   for (tr, subject, name, a, owner, pos) in uses do
     let fit := fun (what : String) (found : Ty) => do
-      try unifyAt what found a catch e => throwThe Elab.Said (whyAt pos e)
+      try unifyAt what found a catch e => throwThe Syntax.Said (whyAt pos e)
     -- (Asked before of the same type, all known: the same answer.)
     let zsubject ← zonk subject
     let subjectKey ← tyKey zsubject
@@ -719,7 +719,7 @@ def runPending : M Unit := do
         | [w] => if telling w then s!": not `{w}`" else ""
         | ws => if ws.isEmpty || !ws.any telling then ""
           else s!": not `{", ".intercalate ws}`"
-      throwThe Elab.Said (whyAt p.pos s!"{p.what} not cover every case{case_}")
+      throwThe Syntax.Said (whyAt p.pos s!"{p.what} not cover every case{case_}")
     -- A clause that tests for something the clauses before it have already
     -- taken every case of is never reached (6.2). One that takes whatever
     -- is left is not said to be: the compiler writes such clauses itself.
@@ -729,7 +729,7 @@ def runPending : M Unit := do
         | _ => true
       if tests then
         if (← uncovered p.tys (rows.take i)).isNone then
-          throwThe Elab.Said (whyAt p.pos s!"clause {i + 1} is never reached: the clauses before it take every case")
+          throwThe Syntax.Said (whyAt p.pos s!"clause {i + 1} is never reached: the clauses before it take every case")
 
 /-! ## Scopes that values cannot outlive
 
@@ -957,7 +957,7 @@ partial def tyHoldsVar (visiting : List String) (id : Nat) (t : Ty) : M Bool := 
         | some sig => (sig.fieldsAt args).anyM (tyHoldsVar (name :: visiting) id)
 
 /-- Require that values of a type may be used more than once. -/
-def mustDup (t : Ty) (why : String) (kinds : List Elab.SaidKind := []) : M Unit :=
+def mustDup (t : Ty) (why : String) (kinds : List Syntax.SaidKind := []) : M Unit :=
   modify fun s => { s with dups := s.dups.push (t, { whyAt s.pos why with kinds }) }
 
 /-- The declared type, if any, that makes a type one whose values are used
@@ -979,12 +979,12 @@ partial def tyHasDrop (visiting : List String) (t : Ty) : M (Option String) :=
     -- what it names is not looked into.)
     (stop := usedAnyNumber)
 
-def checkDups (dups : Array (Ty × Elab.Said)) : M Unit := do
+def checkDups (dups : Array (Ty × Syntax.Said)) : M Unit := do
   for (t, why) in dups do
     modify fun s => { s with seen := {} }
     if ← tyOwnsOnce [] t then
       if let some name ← onceBy [] t then
-        throwThe Elab.Said (why.map (· ++ s!", but a `{name}` can be used only once"))
+        throwThe Syntax.Said (why.map (· ++ s!", but a `{name}` can be used only once"))
       -- A value with a `drop` to run is not copied: each copy would run it.
       -- (Its `drop` may read one through a reference, as it takes one apart,
       -- to see what to do; nothing else may.)
@@ -998,8 +998,8 @@ def checkDups (dups : Array (Ty × Elab.Said)) : M Unit := do
         let home := inDrop && s.kimpls.impls.any fun I => I.trait == .of "Drop" && bareName I.head == name
         let observed := why.kinds.contains .toChooseClause
         if through && (home || observed) then continue
-        throwThe Elab.Said (why.map (· ++ s!", but a `{name}` has a `drop`, which would then run once for each"))
-      throwThe Elab.Said (why.map (· ++ s!", but a value that holds a resumption can be used only once"))
+        throwThe Syntax.Said (why.map (· ++ s!", but a `{name}` has a `drop`, which would then run once for each"))
+      throwThe Syntax.Said (why.map (· ++ s!", but a value that holds a resumption can be used only once"))
 
 /-- Does a value of this type hold a callable that can be called only once: a
 resumption, or a callable that holds what is used once? -/
@@ -1014,13 +1014,13 @@ def checkUnrun : M Unit := do
   for (t, why) in apart do
     modify fun s => { s with seen := {} }
     if ← tyHoldsOnceCallable [] t then
-      throwThe Elab.Said (why.map (· ++ s!", but a value that holds a resumption can be used only once"))
+      throwThe Syntax.Said (why.map (· ++ s!", but a value that holds a resumption can be used only once"))
   let left := (← get).leftBehind
   modify fun s => { s with leftBehind := #[] }
   for (t, why) in left do
     modify fun s => { s with seen := {} }
     if let some name ← tyHasDrop [] t then
-      throwThe Elab.Said (why.map (· ++ s!", and here nothing would run the `drop` of a `{name}` in it: take the value apart with a pattern, which destroys what it does not name"))
+      throwThe Syntax.Said (why.map (· ++ s!", and here nothing would run the `drop` of a `{name}` in it: take the value apart with a pattern, which destroys what it does not name"))
 
 /-- What a variable gives away is read out of it by the machine, which is a
 copy: fine for a value that is counted as used once here and can be copied
@@ -1034,6 +1034,6 @@ def checkGivenReads : M Unit := do
       if (← onceBy [] t).isNone then
         modify fun s => { s with seen := {} }
         if (← tyHasDrop [] t).isNone then
-          throwThe Elab.Said (why.map (· ++ s!", but a value that holds a resumption can be used only once"))
+          throwThe Syntax.Said (why.map (· ++ s!", but a value that holds a resumption can be used only once"))
 
 end Glorious.Check

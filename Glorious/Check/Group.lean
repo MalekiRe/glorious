@@ -73,7 +73,7 @@ partial def refLives : TypeExpr → List (Option String)
 
 /-- What the trait declares of a function an implementation gives, at the
 implementation's type, with the trait's name (`checkGroupFn`). -/
-def implWanted (d : FnDecl) (rigid : List (String × Ty)) : M (Option (Ty × Elab.Said)) := do
+def implWanted (d : FnDecl) (rigid : List (String × Ty)) : M (Option (Ty × Syntax.Said)) := do
   match d.impl with
     | none => pure none
     | some (im, sig) => do
@@ -132,7 +132,7 @@ def implWanted (d : FnDecl) (rigid : List (String × Ty)) : M (Option (Ty × Ela
         if let some said := im.assocs.lookup a then
           try unify (.fn [] .unit [] (some k') (← freshCap)) (← unproject (subst own [] [] said))
           catch _ =>
-            throwThe Elab.Said ({ msg := s!"`{a}` is a row of effects here: write `type {a} = \{Effect, ..};`", inFn := some d.name } : Elab.Said)
+            throwThe Syntax.Said ({ msg := s!"`{a}` is a row of effects here: write `type {a} = \{Effect, ..};`", inFn := some d.name } : Syntax.Said)
       let row : Row :=
         ⟨sig.row.effs.map fun (e, args) => (e, args.map (subst tm rm [])),
           sig.row.tail.map fun k => (rm.lookup k).getD k⟩
@@ -683,7 +683,7 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
         tryCatch (discard (checkGroupFn decls signature group d [] [] (announce := true))) fun _ => pure ()
   for d in decls do
     let (defs', reused') ← onSaid (checkGroupFn decls signature group d defs reused)
-      fun said => Elab.Said.ofFn (said.map fun e =>
+      fun said => Syntax.Said.ofFn (said.map fun e =>
         -- The usual cause: the body ends in an expression run only for its effect,
         -- whose value has become the function's result.
         let recursive := said.kinds.contains .recursiveUse && said.kinds.contains .occurs
@@ -708,7 +708,7 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
   for (name, used) in reused do
     if let some t := defs.lookup name then
       try unify (← instantiate (← generalize t) (some name)) used
-      catch e => throwThe Elab.Said ({ msg := s!"`{name}` is used recursively at a different type: {e}", inFn := some name } : Elab.Said)
+      catch e => throwThe Syntax.Said ({ msg := s!"`{name}` is used recursively at a different type: {e}", inFn := some name } : Syntax.Said)
   (fun s => Glorious.Trace.said "loans" fun _ => (timedM "group: loans" (checkLoans loansAt cellsAt) : M Unit).run s : M Unit)
   (fun s => Glorious.Trace.said "bounds" fun _ => (timedM "group: bounds" (settleBounds decls defs) : M Unit).run s : M Unit)
   modify fun s => { s with assocUses := #[] }
@@ -766,16 +766,16 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
   let owner := (decls.head?.map (·.name)).getD "the program"
   -- (Each type once, the first: two alike now are alike whatever is found
   -- later, and what is said is of the first, `checkDrops`.)
-  let once := fun (xs : Array (Ty × Elab.Said)) => (do
+  let once := fun (xs : Array (Ty × Syntax.Said)) => (do
     let mut seen : Std.HashSet String := {}
-    let mut out : Array (Ty × Elab.Said) := #[]
+    let mut out : Array (Ty × Syntax.Said) := #[]
     for (t, why) in xs do
       let t ← zonk t
       let key := s!"{showTy t} {← (freeCaps t).mapM findCap} {why}"
       unless seen.contains key do
         seen := seen.insert key
         out := out.push (t, why.ofFn owner)
-    pure out : M (Array (Ty × Elab.Said)))
+    pure out : M (Array (Ty × Syntax.Said)))
   let late ← once (← get).dups
   let lateDrops ← once (← get).drops
   let lateStays ← once (← get).stays

@@ -780,7 +780,7 @@ def compileSource (src : String) (check : Bool := true)
     | true, true, .ok (count, _) =>
       Check.checkUnitsKept { dropMode := drops } ((all.take count, hash resolved.info.text) :: cut (all.drop count))
         resolved.info (mixHash seed 77) checkKept (own := false)
-    | _, _, _ => ((Check.checkProgram all resolved.info drops).map (·, [], [], #[])).mapError (fun e => ({ msg := e } : Elab.Said))
+    | _, _, _ => ((Check.checkProgram all resolved.info drops).map (·, [], [], #[])).mapError (fun e => ({ msg := e } : Syntax.Said))
   -- (What the checker finds of how the program is read once it knows
   -- types it writes where it finds it, and the elaborator alike
   -- (`Elab.decidedProgram`).)

@@ -99,11 +99,11 @@ follow (`placeLets`). Nothing is checked again. -/
 def checkWritten (decls : List FnDecl) : M Unit := do
   -- (Refused, said from the state the group began from: what it had
   -- recorded is not another's to meet.)
-  tryCatchThe Elab.Said (do checkGroup decls; placeLets decls) fun e => throwThe Elab.Said e
+  tryCatchThe Syntax.Said (do checkGroup decls; placeLets decls) fun e => throwThe Syntax.Said e
 
 /-- `x`, or its refusal: what it did kept, the state not put
 back (which would hold it twice, and copy what it changes). -/
-def attempt {α : Type} (x : M α) : M (Except Elab.Said α) := fun s =>
+def attempt {α : Type} (x : M α) : M (Except Syntax.Said α) := fun s =>
   match x s with
   | .ok a s => .ok (.ok a) s
   | .error e s => .ok (.error e) s
@@ -112,7 +112,7 @@ def attempt {α : Type} (x : M α) : M (Except Elab.Said α) := fun s =>
 (`St.lenient`), one that is refused is let be. -/
 def checkMaybe (decls : List FnDecl) : M Unit := do
   if (← get).lenient then
-    tryCatchThe Elab.Said (checkWritten decls) fun e => do
+    tryCatchThe Syntax.Said (checkWritten decls) fun e => do
       modify fun s => { s with refusals := s.refusals.push (none, e) }
   else checkWritten decls
 
@@ -410,7 +410,7 @@ out whole, and what the checker keeps of it by its name for its callers
 type parameters as written, whether it is `unsafe`, its rows). -/
 def interfaceOf (c : String) : M UInt64 := do
   let s ← get
-  let shown := fun (xs : List (Ty × Elab.Said)) => xs.map fun (t, w) => (showTy t, w)
+  let shown := fun (xs : List (Ty × Syntax.Said)) => xs.map fun (t, w) => (showTy t, w)
   let sch := match (s.fnCalls[FnName.of c]?).orElse fun _ => s.fns[FnName.of c]? with
     | some sc => s!"{schemeDetail sc} {shown sc.stays} {shown sc.statics} {sc.sites.map showTy} {sc.ranked} {shown sc.quiets} {sc.assocs.map fun ((a, t, b, u) : String × Ty × String × Ty) => (a, showTy t, b, showTy u)} {sc.incls.map fun ((t, u) : Ty × Ty) => (showTy t, showTy u)} {sc.rvars} {showTyCaps sc.ty}"
     | none => ""
@@ -486,8 +486,8 @@ partial def typeExprNames : TypeExpr → List String
 /-- Errors said together: each once, in the order of where they are in the
 text (`line:col:` first; one that says no place, first of all), a line
 each (`errorLines` writes each as an error). -/
-def sortedErrors (errors : List Elab.Said) : String :=
-  let place := fun (e : Elab.Said) => match e.at_ with
+def sortedErrors (errors : List Syntax.Said) : String :=
+  let place := fun (e : Syntax.Said) => match e.at_ with
     | some h => (h.line, h.col)
     | none => (0, 0)
   let sorted := errors.mergeSort fun a b =>
@@ -778,7 +778,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
             sigsKept := some d
     if sigsKept.isNone then
       for (g, _) in rest do
-        for d in g do tryCatchThe Elab.Said (checkGroup [d] (signature := true)) fun _ => pure ()
+        for d in g do tryCatchThe Syntax.Said (checkGroup [d] (signature := true)) fun _ => pure ()
     -- Then every body checked from those, side by side, none waiting for
     -- another's: each is to need no more of its callers than its signature
     -- says, as Rust's (`schemeWithin`). A group refused where all before it
@@ -810,7 +810,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     -- would hold it twice: what comes after it is checked again.)
     let one := fun ((g, k) : List FnDecl × Nat) => do
       if skipped g then return #[]
-      let got : Except Elab.Said (Array (UInt64 × KeptGroup)) ← attempt (match deltas with
+      let got : Except Syntax.Said (Array (UInt64 × KeptGroup)) ← attempt (match deltas with
           | some kept => checkGroupKept kept fromSt (mixHash ((ownKeyAt[k]?).getD 0) (mixHash sigFrom (hash k)))
               k g ((calleesAt[k]?).getD []) localFns
           | none => do checkMaybe g; pure #[])
@@ -839,7 +839,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
       let before := rest.toList.takeWhile fun (_, k) => !refused.contains k
       -- A body that needs more of its callers than its signature says: said,
       -- as Rust's is, with what to write.
-      let mut beyond : Array Elab.Said := #[]
+      let mut beyond : Array Syntax.Said := #[]
       for (g, _) in before do
         unless skipped g || isSettled g do
           for d in g do
@@ -866,7 +866,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
         -- callers do). One that calls a refused one is not asked: what it
         -- would say follows from that.
         set pre
-        let mut errors : Array Elab.Said := #[]
+        let mut errors : Array Syntax.Said := #[]
         let mut failed : Std.HashSet String := {}
         for (g, k) in rest do
           if ((calleesAt[k]?).getD []).any failed.contains then
@@ -1071,7 +1071,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
       if let [owner] := owners then links := (id, owner) :: links
     -- A block taken to be given one particular block, where in the end it
     -- may be given another, lets go of whatever it is given.
-    let mut unlinked : Array (Ty × Elab.Said) := #[]
+    let mut unlinked : Array (Ty × Syntax.Said) := #[]
     for (id, owner, input, why) in s.assumedLinks do
       unless links.contains (id, owner) do unlinked := unlinked.push (input, why)
     -- (What such a block lets go of, nothing destroys.)
@@ -1214,7 +1214,7 @@ another, as all were. -/
 def checkUnitsKept (first : St) (units : List (List Syntax.Item × UInt64)) (modules : Syntax.ModuleInfo)
     (seed : UInt64) (kept : Kept) (own : Bool := true) (library : Nat := 0)
     (deps : List (List Nat) := []) (groupsKept : Option Deltas := none) :
-    Except Elab.Said (Elab.Blocks × Kept × Kept × Array (UInt64 × KeptGroup)) := do
+    Except Syntax.Said (Elab.Blocks × Kept × Kept × Array (UInt64 × KeptGroup)) := do
   -- (Each unit's level: one more than the highest of the units it uses.)
   let levelOf := units.length.fold (init := (#[] : Array Nat)) fun i _ acc =>
     acc.push (((deps[i]?).getD []).foldl (fun m d => max m ((acc[d]?).getD 0 + 1)) 0)
@@ -1289,7 +1289,7 @@ def checkUnitsKept (first : St) (units : List (List Syntax.Item × UInt64)) (mod
         let ((mine, ds), after) ← match Trace.timed s!"check unit {k}" fun _ =>
             (checkItems u (mixHash key info) kept (deltasOf k)).runE before with
           | .ok r => pure r
-          | .error e => throwThe Elab.Said e
+          | .error e => throwThe Syntax.Said e
         set after
         groupsMade := groupsMade ++ ds
         if let some (k, _) := mine.head? then key := k
