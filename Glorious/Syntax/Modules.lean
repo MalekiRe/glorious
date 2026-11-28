@@ -963,6 +963,7 @@ partial def nestedRefsF (clauses : Array ClauseId) (within : Bool := false) : RF
   -- the clauses that follow, given the value again.
   let k ← liftM freshId
   let given := (List.range arity).map fun i => s!"%again{k}_{i}"
+  for x in given do modifyThe Flat.Body (·.noteMade x .again)
   let later := s!"%later{k}"
   let after ← nestedRefsF rest.toArray true
   let never := fun (_ : Unit) => (do fpush (.tailCall 0 (← fpush (.name none "%never")) #[]) : RF ExprId)
@@ -1233,6 +1234,7 @@ partial def resolveStmtsF (ctx : Ctx) (bound : List String) : List StmtId → RF
         fpushS (.located line col (← acc))) (pure st) : RF StmtId)
       let k ← liftM freshId
       let holder := s!"%given{k}_0"
+      modifyThe Flat.Body (·.noteMade holder .given)
       let (_, names) ← liftM (shapeOf (refNamesOf ctx) [] pat)
       let mut lets : List StmtId := [← wrap (← fpushS (.let_ (.var holder) value))]
       for (x, way) in names do

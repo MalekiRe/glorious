@@ -66,7 +66,7 @@ call the first of `rest` to take it first), whose type has a function of
 its own of the name that takes it whole, where the function the resolver
 took borrows it? -/
 def wholeReceiver (b : Flat.Body) (x : String) (t : Ty) (rest : List Flat.StmtId) : M Bool := do
-  unless x.startsWith "borrowed%" do return false
+  unless (b.madeAs? x).any (· matches .receiver _) do return false
   let takes := fun (e : Flat.ExprId) => match b.expr e with
     | .call call _ args | .tailCall call _ args =>
       match args[0]?.map b.expr with
@@ -579,12 +579,12 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
           modify fun s =>
             { s with fieldSites := s.fieldSites.push (id, false, t, numbered, chosen, s.owner, s.pos) }
           return .ref .shared field cap
-        if x.startsWith "%through" || x.startsWith "%given" then
+        if (← get).body.madeAs? x matches some .through | some .given then
           throw "what a field is borrowed of here is a value that nothing holds, not a reference: give it a `let mut` first"
         throw s!"`{x}` is neither a variable nor a reference, so no field of it can be borrowed here: say what it is where it is bound (`let {x}: Type = ..`), or bind it with `let mut`"
       fieldThrough scope id uniq x path t
     | some _ => do
-      if x.startsWith "%through" || x.startsWith "%given" then
+      if (← get).body.madeAs? x matches some .through | some .given then
         throw "what a field is borrowed of here is a value that nothing holds, not a reference: give it a `let mut` first"
       throw s!"`{x}` is not a mutable variable or a reference, so no field of it can be borrowed"
     | none => throw s!"unknown name `{x}`"
@@ -802,7 +802,7 @@ partial def inferExprRef (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : Fla
         let sliceMut := match ← find t with
           | .con n _ => Syntax.lastSegment n == "SliceMut"
           | _ => false
-        unless x.startsWith "borrowed%" || sliceMut do
+        unless ((← get).body.madeAs? x).any (· matches .receiver _) || sliceMut do
           throw s!"`{x}` is not a mutable variable, so it cannot be borrowed"
       do
         -- A value a name holds is a place: borrowed, it is one from where
@@ -845,8 +845,9 @@ partial def inferExprRef (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : Fla
     use scope (.through cap (placeName (← get).body e) false)
     -- (What a clause that binds by reference is chosen by, `*%given..`, is
     -- a copy only for that: nothing of it is destroyed.)
-    let choosing := match (← get).body.bare? e with
-      | some x => x.startsWith "%given"
+    let made := (← get).body
+    let choosing : Bool := match made.bare? e with
+      | some x => made.madeAs? x == some .given
       | none => false
     -- (`a[i]` read where the element is, `*element_at(&a, i)`.)
     let body := (← get).body
@@ -1193,7 +1194,7 @@ the function takes the field by `&mut`, the element's place,
 `place_at(i, &mut ..)`, for writing through. -/
 partial def elementPlaceFor (x : String) (value : Flat.ExprId) (rest : List Flat.StmtId) : M Unit := do
   let b := (← get).body
-  unless x.startsWith "borrowed%" do return
+  unless (b.madeAs? x).any (· matches .receiver _) do return
   let .call cid g #[base, i] := b.expr value | return
   unless (b.name? g).map (·.2) == some "element_at" do return
   let rec rooted (fuel : Nat) (e : Flat.ExprId) : Bool := match fuel, b.expr e with
@@ -1456,7 +1457,7 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
               let lowered := ids.toList.map (Flat.treeClause own)
               -- (Written so where it is, before it is read, `refPatsNode`.)
               match Elab.refPatsNode id lowered (← get).body with
-              | some b' => modify fun s => { s with body := b' }
+              | some b' => modify fun s => { s with body := { b' with made := b'.made ++ own.made } }
               | none => throw s!"argument {i + 1} of {what}: what is matched is a reference: a pattern of what it points to is written `{shown}Pattern`, and binds references (`{shown}Some(x) => *x`)"
       -- (A value made where a dot call is made on it, named and borrowed for
       -- the call (`Flat.receiverExpr`), that is a reference already: the
@@ -1481,7 +1482,7 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
             let given ← flatIn (Expr.reborrow uniq (.name none x))
             modify fun s => { s with body := { s.body with exprs := s.body.exprs.set! a (s.body.expr given) } }
             pure a
-          else if i == 0 && call != 0 && x == s!"borrowed%{call}" then do
+          else if i == 0 && call != 0 && (← get).body.madeAs? x == some (.receiver call) then do
             let held := match scope.lookup x with
               | some (.val t _) => some t
               | some (.cell t _) => some t
@@ -2137,7 +2138,8 @@ partial def inferDotAltCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args 
                 | some (.cell _ brand) => moved.contains brand
                 | some (.val ..) => true
                 | _ => false
-              if k != 0 && (!v.startsWith "borrowed%" || held) then
+              let receiver := ((← get).body.madeAs? v).any (· matches .receiver _)
+              if k != 0 && (!receiver || held) then
                 return ← chosenCall scope amb call alt (#[← pushE (.name none v)] ++ args.extract 1 args.size)
             -- (The one in scope takes the value whole, the type's own a
             -- reference: a mutable variable is borrowed for it.)
@@ -2326,8 +2328,8 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
 /-- What is said of a binding `x` that could be used after its block has
 ended: of a value made for a dot call, that it is let go where its
 statement ends. -/
-partial def endedSaid (x : String) : String :=
-  if x.startsWith "borrowed%" then
+partial def endedSaid (b : Flat.Body) (x : String) : String :=
+  if (b.madeAs? x).any (· matches .receiver _) then
     "a value made for a dot call is let go where its statement ends, and what borrows it could be used after: name it with a `let` of its own"
   else s!"`{x}` could be used after its block has ended"
 
@@ -2450,7 +2452,7 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
     for (x, bd) in binds do
       if let .val _ bid := bd then
         if (← get).placedVals.contains bid then
-          checkEscape bid (endedSaid x)
+          checkEscape bid (endedSaid (← get).body x)
             (("something that uses it is the block's result", result) :: scopeRoots scope) amb
           -- (Only borrowed, never given away, nor a part of it read, which
           -- may give that part away: destroyed where its block ends, as a
@@ -2533,7 +2535,7 @@ partial def inferLetMutStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId
         drops := if dropSaid then s.drops.eraseIdx! dropAt else s.drops }
   if gone then
     usesLater here scope [(x, .val t brand)] rest (.lessParts x)
-  checkEscape brand (endedSaid x)
+  checkEscape brand (endedSaid (← get).body x)
     (("something that uses it is the block's result", result) :: scopeRoots scope) amb
   pure result
 

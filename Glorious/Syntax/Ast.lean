@@ -970,6 +970,19 @@ structure FClause where
   body : Array StmtId
   deriving Inhabited, Hashable, BEq
 
+/-- What a local the front end makes is for, where something reads that
+(`Body.made`): the value a dot call is made on, named for the call
+(`Mark.held`, of the call numbered `call`); what a field is borrowed
+through (`Mark.through`); a value clauses that bind by reference are given
+(`ByRef`), or are given again after one reached through a reference in it
+and was not for what it found. -/
+inductive MadeAs where
+  | receiver (call : Nat)
+  | through
+  | given
+  | again
+  deriving Inhabited, Hashable, BEq, Repr
+
 /-- A declaration's body: its nodes, each kind in an array of its own, and
 its own clauses (`roots`). -/
 structure Body where
@@ -989,7 +1002,16 @@ structure Body where
   without one is known by, so that no two are known alike, also once the
   body is written again with fewer (`Flat.Body.compact`). -/
   idTop : Nat := 0
+  /-- The locals the front end made that something reads what they are
+  for of, with that. -/
+  made : Array (String × MadeAs) := #[]
   deriving Hashable, BEq
+
+/-- What the local `x` the front end made is for, where that is read. -/
+def Body.madeAs? (b : Body) (x : String) : Option MadeAs := (b.made.find? (·.1 == x)).map (·.2)
+
+/-- `x` made for `what`. -/
+def Body.noteMade (b : Body) (x : String) (what : MadeAs) : Body := { b with made := b.made.push (x, what) }
 
 /-- Above the identities of the nodes the checker makes to read a body:
 those the elaborator makes, which the checker's types are not of, are

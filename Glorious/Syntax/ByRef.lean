@@ -117,6 +117,7 @@ def Flat.byReference [MonadStateOf Flat.Body m] (rn : RefNames m) (clauses : Arr
   let pushTree := fun (e : Expr) => (modifyGet fun (b : Flat.Body) => (Flat.flatExpr e).run b : m Flat.ExprId)
   let k ← rn.fresh
   let outer := (List.range arity).map fun i => s!"%given{k}_{i}"
+  for x in outer do modify fun (b : Flat.Body) => b.noteMade x .given
   -- What the clauses ask of what each reference points to: each constructor
   -- at each place.
   let mut asked : List (Nat × List (List Nat × Expr)) := []

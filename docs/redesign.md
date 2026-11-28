@@ -869,10 +869,15 @@ past it):
   the checker writes for a function named as a value by their identity
   (`Flat.isEtaBlock`).
 
+- `T::Name` written in a type: `TypeExpr.paramAssoc`, written so by the
+  resolver where it reads the path.
+- What a local the front end makes is for: said in the body where it is
+  made (`Flat.Body.made`, `MadeAs`: the receiver of a dot call, what a
+  field is borrowed through, what clauses binding by reference are given
+  and given again), not by a prefix of its name.
+
 Left, with the table: what a function's name says of it (a constant,
 `NAME$const`; an elaborator's copy, `f⟨2,3⟩'`, `take@<Int>`; the
 library's, `std::`), and the prelude's numbers by name (`B0`, `B1`,
-`Z`). Left, and not in the plan's list: the kinds of locals the front end
-makes, said by a prefix of their names (`borrowed%`, `%given`,
-`%through`, `%again`; `%` for any the compiler made), and `T::Item`
-written in a type, taken apart by the checker.
+`Z`). Left as a rule of names: a name the compiler makes begins with `%`,
+which a program cannot write, and that is all that is read of it.

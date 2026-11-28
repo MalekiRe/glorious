@@ -403,6 +403,7 @@ partial def hoistExpr (h : Hoist) (e : ExprId) : P Hoist := do
           let before := h.seen
           let h ← hoistExpr { h with seen := false } base
           let name := s!"%through{id}"
+          modifyThe Flat.Body (·.noteMade name .through)
           let path ← steps.toList.filterMapM fun s => do
             match ← node s with
             | .name none s => pure (some s)

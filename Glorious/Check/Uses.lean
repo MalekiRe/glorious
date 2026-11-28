@@ -1107,7 +1107,7 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
   -- (A value clauses are given again, after one of them reached through a
   -- reference in it and was not for what it found: said as that.)
   let twice := fun (x : String) =>
-    if x.startsWith "%again" then
+    if code.madeAs? x == some .again then
       "a clause reaches through a reference inside the value, and where it is not for what it finds the clauses after it are given the value again"
     else s!"`{x}` is used more than once"
   let t := match b with
