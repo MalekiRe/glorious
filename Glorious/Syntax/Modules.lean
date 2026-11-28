@@ -1603,7 +1603,12 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
     if b.entry.kind == .type && (b.entry.vis matches .priv) then some (b.entry.global, key u.path) else none
   let unitUses := (units.filter (·.path.head? != preludePath.head?)).map fun u =>
     (key u.path, ((st.edges.filter (·.1 == u.path)).map fun (_, t) => key t).eraseDups)
+  let own := units.flatMap fun u => u.own.filterMap fun b => match b.name.splitOn "::" with
+    | [ty, f] => (u.own.find? fun t => t.name == ty && t.entry.kind == .type).map fun t => (b.entry.global, t.entry.global, f)
+    | _ => none
+  let owners := own.map fun (g, t, _) => (g, t)
+  let ownNamed := (own.foldl (fun (m : Std.HashMap String (List String)) (g, _, f) => m.insert f (m.getD f [] ++ [g])) {}).toList
   pure ⟨items, ⟨st.homes, fieldVis, text, preludeNames.any taken.contains, pubFns, privTypes, coercions,
-    st.dotAlts, unitUses⟩, unitsMade⟩
+    st.dotAlts, unitUses, owners, ownNamed⟩, unitsMade⟩
 
 end Glorious.Syntax.Modules

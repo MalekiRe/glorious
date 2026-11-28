@@ -794,9 +794,6 @@ structure St where
   noTail : Option String
   /-- Where the statement being elaborated starts. -/
   pos : Nat × Nat := (0, 0)
-  /-- How many calls the top-level function being elaborated split at a
-  borrow's end (`splitCallOn`): the names of the parts taken out are of it. -/
-  splits : Nat := 0
   /-- Each function whose closures say how they are destroyed, with the
   function that destroys what one captured. -/
   drops : List (Nat × Nat) := []
@@ -959,53 +956,6 @@ partial def patVars : Pattern → List String
   | .ctor _ _ args | .tuple args | .marked _ args => args.flatMap patVars
 
 open Flat in
-/-- The names a statement gives values that may hold what `tracked` names hold. -/
-def madeFrom (b : Body) (tracked : List String) (s : StmtId) : List String :=
-  match b.stmt (b.unlocated s) with
-  | .let_ pat value => if (b.fvExpr [] value).any tracked.contains then patVars pat else []
-  | .letMut y value => if (b.fvExpr [] value).any tracked.contains then [y] else []
-  | .assign t value =>
-    match b.bare? t with
-    | some y => if (b.fvExpr [] value).any tracked.contains then [y] else []
-    | none => []
-  | _ => []
-
-open Flat in
-/--
-How many of the statements after `let p = &x` the borrow's scope takes in: up
-to the last that mentions `p`, and with `wide`, anything made from `p`. A
-mutable variable declared inside the scope ends with it, so the scope also
-takes in every statement that mentions one; and a `defer` inside it would run
-when the scope ends, so a scope that has one takes in the whole block.
--/
-partial def scopeExtent (b : Body) (p : String) (rest : List StmtId) (wide : Bool) : Nat :=
-  go [p] 0
-where
-  go (tracked : List String) (k : Nat) : Nat :=
-    let inner := (rest.take k).map fun s => b.stmt (b.unlocated s)
-    let defers := inner.any fun
-      | .defer _ => true
-      | _ => false
-    if defers then rest.length
-    else
-      let muts := inner.filterMap fun
-        | .letMut y _ => some y
-        | _ => none
-      let made :=
-        if wide then (rest.take k).foldl (fun acc s => acc ++ madeFrom b acc s) tracked else tracked
-      let tracked' := (made ++ muts).eraseDups
-      let k' := ((List.range (rest.length + 1)).drop k).find? fun j =>
-        !(b.fvStmts [] (rest.drop j)).any tracked'.contains
-      let k' := k'.getD rest.length
-      if k' == k && tracked'.length == tracked.length then k else go tracked' k'
-
-/-- Is this the name of a borrow the elaborator made before a statement that
-had it written in it? Such a `let p = &x` is a scope, and not a place of its
-own: the statement was the place. -/
-def madeBorrow (p : String) : Bool :=
-  p.startsWith "%lend" || p.startsWith "%held" || p.startsWith "%borrow"
-
-open Flat in
 /-- The statements of a block with each `let p = &x` moved to just before the
 first statement that mentions `p`. Making a reference does nothing, and the
 later it is made the less its scope has to take in: two borrows that overlapped
@@ -1041,78 +991,6 @@ partial def sinkBorrows (b : Body) (stmts : List StmtId) : List StmtId :=
         if targets.getD i none == some j then before i ++ arr[i]?.toList else []
     (List.range arr.size).flatMap fun j =>
       if (targets.getD j none).isSome then [] else before j ++ arr[j]?.toList
-
-open Flat in
-/-- A statement that ends in a call some of whose arguments mention `p` and are
-followed by arguments that do not: those up to the last that does, each given a
-name, and the statement with the names in their place. -/
-def splitCallOn (p : String) (site : Nat) (s : StmtId) : Build (Option (List StmtId × StmtId)) := do
-  let b ← get
-  let split := fun (e : ExprId) => (do
-    match b.expr e with
-    | .call id g args =>
-      match b.expr g with
-      | .name q gn =>
-        if gn == p then return none
-        let last := (List.range args.size).reverse.find? fun i =>
-          (b.fvExpr [] args[i]!).contains p
-        match last with
-        | none => return none
-        | some j =>
-          if j + 1 == args.size then return none
-          let named : List (Option (String × ExprId)) := (List.range args.size).map fun i =>
-            let a := args[i]!
-            let plain := match b.expr a with
-              | .name _ _ | .int _ => true
-              | _ => false
-            if i ≤ j && !plain then some (s!"%part{site}.{i}", a) else none
-          -- An argument that is `p` itself would still be mentioned.
-          if ((List.range (j + 1)).any fun i =>
-              named[i]!.isNone && (b.fvExpr [] args[i]!).contains p) then return none
-          let mut lets : List StmtId := []
-          let mut newArgs : Array ExprId := #[]
-          for (n, i) in named.zipIdx do
-            match n with
-            | some (name, a) =>
-              lets := lets ++ [← pushStmt (.let_ (.var name) a)]
-              newArgs := newArgs.push (← pushExpr (.name none name))
-            | none => newArgs := newArgs.push args[i]!
-          let g' ← pushExpr (.name q gn)
-          return some (lets, ← pushExpr (.call id g' newArgs))
-      | _ => return none
-    | _ => return none : Build (Option (List StmtId × ExprId)))
-  let rec go (s : StmtId) (fuel : Nat) : Build (Option (List StmtId × StmtId)) := do
-    match fuel with
-    | 0 => return none
-    | fuel + 1 =>
-    match b.stmt s with
-    | .located line col inner =>
-      match ← go inner fuel with
-      | some (lets, last) => return some (lets, ← pushStmt (.located line col last))
-      | none => return none
-    | .expr e =>
-      match ← split e with
-      | some (lets, e) => return some (lets, ← pushStmt (.expr e))
-      | none => return none
-    | .let_ pat e =>
-      match ← split e with
-      | some (lets, e) => return some (lets, ← pushStmt (.let_ pat e))
-      | none => return none
-    | .assign target e =>
-      if (b.fvExpr [] target).contains p then return none
-      match ← split e with
-      | some (lets, e) => return some (lets, ← pushStmt (.assign target e))
-      | none => return none
-    | _ => return none
-  go s 64
-
-open Flat in
-/-- The names the statements of a block bind with `let`. -/
-def letNames (b : Body) (ss : List StmtId) : List String :=
-  ss.flatMap fun s =>
-    match b.stmt (b.unlocated s) with
-    | .let_ pat _ => patVars pat
-    | _ => []
 
 /-! ## What a function gives a callable it is passed -/
 

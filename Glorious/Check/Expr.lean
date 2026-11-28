@@ -80,7 +80,8 @@ def wholeReceiver (b : Flat.Body) (x : String) (t : Ty) (rest : List Flat.StmtId
   let some call := rest.findSome? fun s => (b.stmtExprs s).toList.findSome? (find? 256) | return false
   let some alts := dotAltsOf (← get).modules call | return false
   let some (h, _) := (← find t).head | return false
-  let some alt := alts.find? (·.startsWith (h.spell ++ "::")) | return false
+  let modules := (← get).modules
+  let some alt := alts.find? (modules.ownerOf · == some h.spell) | return false
   let some scheme := (← get).fns[FnName.of alt]? | return false
   let saved ← get
   let whole ← match ← instantiate scheme with
@@ -397,7 +398,7 @@ partial def inferExprAt (scope : Scope) (amb : Row) (e0 : Flat.ExprId) : M Ty :=
     if let some arity ← (if q.isNone && (scope.lookup x).isSome then pure none else etaArity scope q x) then
       let s ← get
       let node := s.body.idOf e0
-      let id := 700000000000000 + (hash (s.owner, node)).toNat % 100000000000000 * 2
+      let id := Syntax.Flat.etaBase + (hash (s.owner, node)).toNat % 100000000000000 * 2
       if let some b' := Elab.etaNode node x arity id s.body then
         modify fun s => { s with body := b' }
         return ← inferExprAt scope amb e0
@@ -761,10 +762,8 @@ partial def inferExprCall (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :=
       -- A block written for a function named as a value (`Elab.etaBody`)
       -- is for every lifetime of the references it is given, as the
       -- function is: it holds none of them.
-      if let #[c] := clauses then
-        let pats := ((← get).body.clause c).pats
-        if !pats.isEmpty && pats.all (fun | .var x => x.startsWith "%eta" | _ => false) then
-          rankParams (.fn ps .unit [] none cap)
+      if Syntax.Flat.isEtaBlock id && !ps.isEmpty then
+        rankParams (.fn ps .unit [] none cap)
     pure t
   | _ => throw "an expression was taken for one of another kind; this is a compiler defect"
 
@@ -1119,9 +1118,9 @@ partial def dotAltReading (scope : Scope) (amb : Row) (alts : List String) (a : 
     let found := (← get).altFound
     set { saved with altFound := found }
     let some h := h | return none
-    if let some own := alts.find? (·.startsWith (h ++ "::")) then return some own
-    -- (Or a function of another trait, where the type has that trait.)
     let s ← get
+    if let some own := alts.find? (s.modules.ownerOf · == some h) then return some own
+    -- (Or a function of another trait, where the type has that trait.)
     pure (alts.find? fun alt => match s.methods[alt]? with
       | some sig => s.kimpls.has (.of sig.trait) (.named h)
       | none => false)
@@ -1181,7 +1180,8 @@ partial def dotBorrows (b : Flat.Body) (x : String) (t : Ty) (rest : List Flat.S
   let found := rest.flatMap fun s => (b.stmtExprs s).toList.flatMap (calls 256)
   found.filterMapM fun (a, call, name) => do
     let some alts := dotAltsOf (← get).modules call | return none
-    let some alt := alts.find? (·.startsWith (h ++ "::")) | return none
+    let modules := (← get).modules
+    let some alt := alts.find? (modules.ownerOf · == some h) | return none
     if alt == name then return none
     match ← receiverKinds name alt with
     | (some 0, some k) => pure (if k != 0 then some (a, k == 2) else none)
@@ -2059,7 +2059,9 @@ partial def derefReceiver (scope : Scope) (amb : Row) (args : Array Flat.ExprId)
   let through ← match found with
     | some t => do
       match ← find t with
-      | .ref _ inner _ => do pure ((← headName 8 inner).any fun h => alt.startsWith (h ++ "::"))
+      | .ref _ inner _ => do
+        let owner := (← get).modules.ownerOf alt
+        pure ((← headName 8 inner).any fun h => owner == some h)
       | _ => pure false
     | none => pure false
   unless through do return none
@@ -2285,7 +2287,7 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
     -- type's own function: the function, known by a reading of the field
     -- that is let go, before the call is read.)
     if let .fieldOf _ recv name := b.expr f then
-      if call != 0 && ((← get).fns.toList.any fun (fn, _) => fn.endsWith s!"::{name}") then
+      if call != 0 && !(((← get).modules.ownNamed.lookup name).getD []).isEmpty then
         let saved ← get
         let found ← try some <$> inferExpr scope amb f catch _ => pure none
         let callable ← match found with
@@ -2314,7 +2316,7 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
       | .inr said => do
       match b.expr f with
       | .fieldOf _ _ name =>
-        let theirs := (((← get).fns.toList.filter fun (fn, _) => fn.endsWith s!"::{name}").map (·.1.name)).mergeSort (· ≤ ·)
+        let theirs := (((← get).modules.ownNamed.lookup name).getD []).mergeSort (· ≤ ·)
         if said.kinds.contains .noField && theirs.length > 1 then
           throwThe Syntax.Said (said.map (· ++ s!". More than one type has a function `{name}` of its own ({", ".intercalate (theirs.map fun fn => s!"`{bareName fn}`")}): say which, `Type::{name}(value, ..)`"))
         else throwThe Syntax.Said said

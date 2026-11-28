@@ -495,7 +495,8 @@ when it was read). -/
 def dotOwnInstead (call : Nat) (trait : Syntax.TraitKey) (ty : Ty) (said : Syntax.Said) : M Unit := do
   if let some alts := dotAltsOf (← get).modules call then
     if let some h ← headName 8 ty then
-      if let some alt := alts.find? (·.startsWith (h ++ "::")) then
+      let modules := (← get).modules
+      if let some alt := alts.find? fun alt => modules.ownerOf alt == some h then
         -- (Found only once the call was read, and what it gives typed as
         -- the trait's function's: said where the call is.)
         throwThe Syntax.Said (said.map (· ++ s!": `{h}` has a function `{Syntax.lastSegment alt}` of its own, found only after the call was read: write `{bareName alt}(receiver, ..)`"))

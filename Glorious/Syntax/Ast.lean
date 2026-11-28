@@ -466,7 +466,16 @@ structure ModuleInfo where
   dotAlts : List (Nat × List String) := []
   /-- For each module, by its key, the modules whose names it uses. -/
   unitUses : List (String × List String) := []
+  /-- Each type's own function (`Type::f`) with the type, by their names in
+  the whole program. -/
+  owners : List (String × String) := []
+  /-- The types' own functions by the name after the type's, `f` of
+  `Type::f`: each by its name in the whole program. -/
+  ownNamed : List (String × List String) := []
   deriving Hashable
+
+/-- The type whose own function `f` is, by its name in the whole program. -/
+def ModuleInfo.ownerOf (m : ModuleInfo) (f : String) : Option String := m.owners.lookup f
 
 /-- What the resolver writes before the items of each module but the
 prelude's, with the module's key: each module is a unit of the program,
@@ -980,6 +989,14 @@ those the elaborator makes, which the checker's types are not of, are
 known from here on (`Check.Blocks`), so that no node of the one is
 taken for one of the other's. -/
 def elabIdBase : Nat := 1 <<< 41
+
+/-- Where the identities of the blocks the checker writes for a function
+named as a value start (`Elab.etaNode`), each with its call after it: a
+block's identity says it is one. -/
+def etaBase : Nat := 700000000000000
+
+/-- Is the block numbered `id` one written for a function named as a value? -/
+def isEtaBlock (id : Nat) : Bool := etaBase ≤ id && id < 3 * etaBase
 
 /-- The identity under which the checker keeps a function's own type among
 its expressions' (`Check.St.bodyTys`): no node's. -/

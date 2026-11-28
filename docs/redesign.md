@@ -831,24 +831,48 @@ copy of each signature (`targetsOf`), the grouping of signatures into kinds
 (`settle`) gone. `NilRepresented`, a bound a program asks, is still written
 out for each type that is nothing (`writeNils`).
 
-## Section 1, ids, as done
+## Section 1, ids: where it stands
 
-Every type, type's head, trait key, function and type parameter the
-checker tells apart is told apart by an integer: a type by `tyKey` (its
-structure), a head by `TyHead`, a trait key by `TraitKey.id`, a function
-by `Syntax.FnName`, a type parameter by its head and owner; implementations
-were numbers already (`St.impls`). The integers are hashes of what they
-stand for, not places in a table: the same thing has the same number in
-every check, in checks put together (`Merge`) and in every compile, so
-what is kept between compiles (the checker's kept states and groups, with
-what each group read, `GroupRead`; the elaborator's and its lowering's
-memos, by `FnName`) refers to them with no table to keep beside it. What
-that gives up against rustc's interning (pointers into one table): a
-collision of two 64-bit hashes would make two things one; not guarded.
+Not done to the plan yet. What the first pass did: every type, type's
+head, trait key, function and type parameter the checker tells apart is
+told apart by an integer, a structural hash (`tyKey`, `TyHead`,
+`TraitKey.id`, `Syntax.FnName`). That is not one table: types are still
+trees walked whole, names are hashed text, and a hash collision is not
+guarded. The table (each type a node of head and argument ids, each name,
+function, trait and implementation an index, kept between compiles) is
+still to come. Interning the types the checker builds while it infers
+waits for the jobs of section 2: checks run side by side would each add
+nodes, and putting their states together would have to renumber them.
 
-No string is read back in control flow: a message is `Syntax.Said` for
-every stage, its place (`Here`) and function fields set where it is made
-and written in front only as it leaves the stage; what it is of is a kind
-(`SaidKind`), not its text; refusals and what a kept group read are
-structured.
+Strings out of control flow (the second pass, to the plan's list and
+past it):
 
+- Messages: `Syntax.Said` in every stage, its place and function fields
+  set where it is made; what it is of a kind (`SaidKind`); of a mismatch,
+  what the types are made with (`SaidHead`), not their text read back.
+- What an implementation is for: `Traits.Head` (named, tuple, function,
+  reference, the views of every length, callable, reference, opaque), in
+  the solver, the checker and the elaborator; no `"(tuple2)"` taken apart.
+- Rigid type names: none. A trait key writes a type parameter as
+  `TypeExpr.rigid`/`condition` (`Rigid.written`), messages name it
+  (`Rigid.shown`).
+- What the checker writes for the elaborator: `TypeExpr.param`,
+  `general`, `proj`, `asked`, `performsOpen`; `Hints` learns `Var`s and
+  call instances are keyed by `InstKey`. No `%rigid:`, `%proj:`, `%gat:`,
+  `%open`, `%Self`, `%m:`, `%settled`.
+- Scheme shapes compared as structures (`Shape`, `Held`), not printed and
+  split; site kinds (`SiteKind`), steps to a field (`FieldStep`),
+  literals (`LitAs`) and spreads (`SpreadKind`) as constructors; a
+  spread's length by its implementations' trait; a type's own functions
+  by the resolver's table (`ModuleInfo.owners`, `ownNamed`), not by a
+  name's prefix; `Drop`'s functions by the implementations; the blocks
+  the checker writes for a function named as a value by their identity
+  (`Flat.isEtaBlock`).
+
+Left, with the table: what a function's name says of it (a constant,
+`NAME$const`; an elaborator's copy, `f⟨2,3⟩'`, `take@<Int>`; the
+library's, `std::`), and the prelude's numbers by name (`B0`, `B1`,
+`Z`). Left, and not in the plan's list: the kinds of locals the front end
+makes, said by a prefix of their names (`borrowed%`, `%given`,
+`%through`, `%again`; `%` for any the compiler made), and `T::Item`
+written in a type, taken apart by the checker.

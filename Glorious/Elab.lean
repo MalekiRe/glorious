@@ -48,17 +48,6 @@ def withElabBody {α : Type} (b : Flat.Body) (act : M α) : M α := do
     modify fun s => { s with body := before, ownBody := own }
     throw e
 
-/-- A borrow as it is written: of a variable, or of a part of one, which is
-a borrow of the variable narrowed. Whether for writing, and the variable. -/
-def borrowOf (b : Flat.Body) (e : Flat.ExprId) : Option (Bool × String) :=
-  match b.expr e with
-  | .ref uniq y => some (uniq, y)
-  | .call _ f args =>
-    match b.mark? f, args[0]?.map b.expr with
-    | some .focus, some (.ref uniq y) => some (uniq, y)
-    | _, _ => none
-  | _ => none
-
 mutual
 
 /-- A Core pattern and the names it binds, in binder order. -/
@@ -513,14 +502,6 @@ partial def elabStmts (scope : Scope) (tailPos : Bool) : List Flat.StmtId → M 
       let _ ← elabExpr scope false e
       elabStmts scope tailPos rest
   | .let_ pat value => do
-    -- A borrow the front end made, of a mutable variable, before a
-    -- statement is a scope of its own: how long it lasts is in its name.
-    if let (.var p, some (uniq, x)) := (pat, borrowOf b value) then
-      if let some (true, _, _) := lookupVar scope x then
-        if madeBorrow p then
-          if ← isBinder p then
-            return ← elabBorrowScope scope tailPos p uniq (← elabExpr scope false value) rest
-              (p.startsWith "%borrow")
     let a ← elabExpr scope false value
     let scope ← bindLet scope pat a
     elabStmts scope tailPos rest
@@ -570,52 +551,6 @@ partial def elabStmts (scope : Scope) (tailPos : Bool) : List Flat.StmtId → M 
     let st ← epushS (.expr e)
     let cleanup ← elabClosure scope #[← epushC ⟨[], #[st]⟩]
     elabGuarded scope tailPos cleanup rest "a `defer` runs after the call returns"
-
-/-- The scope of the borrow `p` the front end made: the statements it lasts
-over, run by a callable given the borrow. -/
-partial def elabBorrowScope (scope : Scope) (tailPos : Bool) (p : String) (uniq : Bool)
-    (cell : Atom) (rest : List Flat.StmtId) (wide : Bool) : M Atom := do
-  let b := (← get).body
-  let k := scopeExtent b p rest wide
-  let inner := rest.take k
-  let after := rest.drop k
-  -- If the last statement of the scope is a call whose later arguments do not
-  -- mention the borrow, the scope ends before them: the arguments up to the
-  -- last that does are computed first and given names.
-  let split ← match inner.getLast? with
-    | some last => do
-      let n ← modifyGet fun s => (s.splits, { s with splits := s.splits + 1 })
-      ebuild (splitCallOn p n last)
-    | none => pure none
-  let (inner, after) := match split with
-    | some (lets, last) =>
-      -- (Not where the borrow is to last as long as the statement.)
-      if wide || p.startsWith "%heldw" then (inner, after) else (inner.dropLast ++ lets, last :: after)
-    | none => (inner, after)
-  let b := (← get).body
-  let used := b.fvStmts [] after
-  let out := ((letNames b inner).filter used.contains).eraseDups
-  let (inner, pat) : List Flat.StmtId × Option Pattern ←
-    if after.isEmpty then pure (inner, none)
-    else match out with
-      | [] => pure (inner ++ [← epushS (.expr (← epush (.tuple #[])))], some .wild)
-      | [n] => pure (inner ++ [← epushS (.expr (← epush (.name none n)))], some (.var n))
-      | ns =>
-        let parts ← ns.toArray.mapM fun n => epush (.name none n)
-        pure (inner ++ [← epushS (.expr (← epush (.tuple parts)))], some (.tuple (ns.map .var)))
-  let why := s!"the borrow `{p}` ends after the call returns"
-  let captures := captureNames scope ((← get).body.fvStmts [p] inner)
-  let body ← mkClause captures [.var p] (fun sc => withNoTail (some why) (elabStmts sc true inner))
-  let idx ← addFn ⟨[body]⟩ s!"the scope of the borrow `{p}` in `{(← get).owner}`"
-  let b := (← get).body
-  let captured ← useCaptured scope captures fun y => inner.findSome? (b.findStmt (isName y))
-  let thunk ← emit (.let_ (.closure idx captured))
-  let r ← emit (.lend uniq cell thunk [] [])
-  match pat with
-  | none => pure r
-  | some pat =>
-    let scope ← bindLet scope pat r
-    elabStmts scope tailPos after
 
 /-- Run the rest of a block under a guard. A `tail` call written directly in
 that rest would leave the guard behind on every iteration, so it is refused. -/
@@ -1613,7 +1548,7 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
       match taken with
       | some k => made := made.insert name k
       | none =>
-        modify fun s => { s with owner := name, body := b, reads := #[], splits := 0 }
+        modify fun s => { s with owner := name, body := b, reads := #[] }
         let coreClauses ← b.roots.toList.mapM fun c =>
           let ⟨pats, body⟩ := b.clause c
           mkClause [] pats (fun sc => elabStmts sc true body.toList)
