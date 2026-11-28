@@ -70,7 +70,7 @@ partial def toSTy (t : Ty) : M Traits.STy := do
     match t with
     -- (What an `is` found is a tuple of it, `Elab`'s `.pack`.)
     | .con n args =>
-      if (Syntax.packNames n).isSome then pure (.con (.tuple args.length) (← args.mapM toSTy))
+      if ((← get).modules.names.packOf? n.name).isSome then pure (.con (.tuple args.length) (← args.mapM toSTy))
       else pure (.con n.implHead (← args.mapM toSTy))
     | .tuple args => pure (.con (.tuple args.length) (← args.mapM toSTy))
     | .fn _ _ _ _ _ => pure (.con .callable [])

@@ -329,7 +329,7 @@ written at the place of its first statement (`letMutRewriteF`); a `let x`
 the compiler wrote at no place, as of a pattern by reference
 (`Flat.byReference`), `let mut x`, and so one at `at_` (a value the front
 end named for the statement there, in a block of the statement's own). -/
-def heldFirst (x : String) (at_ : Option (Nat × Nat) := none) : Flat.FRewrite where
+def heldFirst (names : Syntax.Names) (x : String) (at_ : Option (Nat × Nat) := none) : Flat.FRewrite where
   -- (`if(e is Some(n)) { .. &n .. }`: the names an `is` among a call's
   -- arguments binds are the blocks' given to the call, `Blocks.packs`: kept
   -- in a variable where each starts, as a clause's are.)
@@ -343,7 +343,7 @@ def heldFirst (x : String) (at_ : Option (Nat × Nat) := none) : Flat.FRewrite w
         | 0 => false
         | fuel + 1 =>
           (match b.expr a with
-            | .call _ g _ => ((b.bare? g).bind Syntax.packNames).any (·.contains x)
+            | .call _ g _ => ((b.bare? g).bind names.packOf?).any (·.contains x)
             | _ => false) || (b.children a).any (packs fuel)
       -- (The test, `(clauses)(e)`, the clauses building what the `is`
       -- finds; or the block that is a `while`'s test, `{ e is Some(x) }`.)
@@ -429,7 +429,7 @@ where a clause of the statement there that binds it starts. At place `0:0`,
 a clause that takes `x` as a parameter (or a name its patterns bind) starts
 by keeping it in a variable, written at the place of its first statement,
 and a `let x` the compiler wrote at no place is `let mut x` (`heldFirst`). -/
-def letMutRewriteF (line col : Nat) (x : String) : Flat.FRewrite where
+def letMutRewriteF (names : Syntax.Names) (line col : Nat) (x : String) : Flat.FRewrite where
   onStmts go b ss :=
     match ss with
     | s :: rest =>
@@ -440,7 +440,7 @@ def letMutRewriteF (line col : Nat) (x : String) : Flat.FRewrite where
         | .let_ pat value =>
           -- (One that binds another, with a value that names `x` first
           -- inside it, `{ let x = ..; .. }`: there.)
-          if !(patVars pat).contains x then some (do pure ((← (heldFirst x (some (l, c))).st s) :: (← go.stmts rest))) else
+          if !(patVars pat).contains x then some (do pure ((← (heldFirst names x (some (l, c))).st s) :: (← go.stmts rest))) else
           some (do
             let value ← go.ex value
             let rest ← go.stmts rest
@@ -456,15 +456,15 @@ def letMutRewriteF (line col : Nat) (x : String) : Flat.FRewrite where
               else pure (first :: rest))
         -- (A name a clause in the statement binds, `A(name, n) => ..` of a
         -- `match`: kept in a variable where the clause starts.)
-        | _ => some (do pure ((← (heldFirst x (some (l, c))).st s) :: (← go.stmts rest)))
+        | _ => some (do pure ((← (heldFirst names x (some (l, c))).st s) :: (← go.stmts rest)))
       | .let_ (.var y) _ =>
-        if line != 0 || col != 0 || y != x then none else (heldFirst x).onStmts go b ss
+        if line != 0 || col != 0 || y != x then none else (heldFirst names x).onStmts go b ss
       | _ => none
     | [] => none
   onClause go b c :=
-    if line != 0 || col != 0 then none else (heldFirst x).onClause go b c
+    if line != 0 || col != 0 then none else (heldFirst names x).onClause go b c
   onExpr go b e :=
-    if line != 0 || col != 0 then none else (heldFirst x).onExpr go b e
+    if line != 0 || col != 0 then none else (heldFirst names x).onExpr go b e
 
 /-- Every function of an item with what the checker decided written in, each
 under the name it is checked by. -/
@@ -632,7 +632,7 @@ def scalarBody (lits : Std.HashMap (String × Nat) LitAs) (name : String) (body 
 written `let mut` (`letMutRewriteF`), a name a clause binds kept in one
 where the clause starts (`heldFirst`). -/
 def promote (b : Blocks) (name : String) (body : Flat.Body) : Flat.Body :=
-  ((((b.names.fn? name).bind (b.places[·]?))).getD []).foldl (fun body (l, c, x) => (letMutRewriteF l c x).body body) body
+  ((((b.names.fn? name).bind (b.places[·]?))).getD []).foldl (fun body (l, c, x) => (letMutRewriteF b.names l c x).body body) body
 
 /-- A program as the checker read it: each function's body the checker's
 (`Blocks.bodies`), with what it found written where it found it, its places

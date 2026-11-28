@@ -31,6 +31,9 @@ open Lower Core Syntax
 
 /-- What is declared, as Core's types are made of it. -/
 structure Decls where
+  /-- The table of names (`Syntax.Names`): what a name is beside it, a pack
+  of what an `is` found. -/
+  names : Syntax.Names := {}
   /-- Each declared type's name, by its number in Core (`Ty.data`). -/
   typeNames : Array String := #[]
   typeIds : Std.HashMap String Nat := {}
@@ -185,7 +188,7 @@ partial def tyOf (d : Decls) (vars : Binds := []) : TypeExpr → Option Ty
     -- (A callable for every lifetime, `%for<'a, fn(..)>`: the callable.)
     else if x == rankedMark then args.getLast?.bind (tyOf d vars)
     -- (What an `is` found, `%is:a,b<A, B>`: the values, a tuple.)
-    else if (packNames x).isSome then do pure (.tuple (← args.mapM (tyOf d vars)))
+    else if (d.names.packOf? x).isSome then do pure (.tuple (← args.mapM (tyOf d vars)))
     else if x.startsWith "'" then some (.ref .unit)
     -- (A tuple as an implementation for every length sees it, its first
     -- and the rest, `Traits.consHead`.)
@@ -994,7 +997,7 @@ def envOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (nodeTy
     (projTypes : Std.HashMap String (List ((Nat × String) × TypeExpr)) := {}) :
     Except String Env := do
   let g ← Elab.collectDeclared items
-  let decls := declsOf items g
+  let decls := { declsOf items g with names }
   -- (Each copy's types with what it reads of its implementations' types
   -- that take types written out, `expandProjs`.)
   let ex := fun (owner : String) (te : TypeExpr) => expandProjs (projTypes.getD owner []) te

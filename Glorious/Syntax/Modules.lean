@@ -157,6 +157,9 @@ structure St where
   fresh : Nat := 0
   /-- Dot calls with a function in scope and types' own of the same name. -/
   dotAlts : List (Nat × List String) := []
+  /-- The packs of what an `is` found made, each by its name with the
+  names it holds (`Syntax.packName`). -/
+  packs : List (String × List String) := []
   /-- Types' own functions, `Type::f`, by `f`: each with its module and the
   type's name, in the order of the modules; the types each module declares;
   and the fields written with names, by name, each with its module and
@@ -1125,6 +1128,8 @@ partial def resolveExprF (ctx : Ctx) (bound : List String) (e : ExprId) : RF Exp
             pure (Expr.call 0 (.name qual name) [payload]) : R Expr)
           let found := if names.isEmpty then Expr.tuple []
             else .call 0 (.name none (packName names)) (names.map fun x => .name none x)
+          unless names.isEmpty do
+            modifyThe St fun s => { s with packs := (packName names, names) :: s.packs }
           let ok ← liftM (result "Ok" found)
           let err ← liftM (result "Err" (.tuple []))
           let callable ← fpushTree (.closure 0 [.mk [pat] [.expr ok], .mk [.wild] [.expr err]])
@@ -1473,6 +1478,7 @@ structure UnitMade where
   homes : List (String × String)
   coerced : List (List String × String)
   dotAlts : List (Nat × List String)
+  packs : List (String × List String) := []
   fresh : Nat
   made : Nat
 
@@ -1532,7 +1538,7 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
       match kept.bind (·[unitKey]?) with
       | some (items, m) =>
         modify fun s => { s with edges := m.edges ++ s.edges, homes := m.homes ++ s.homes,
-                                 coerced := s.coerced ++ m.coerced, dotAlts := m.dotAlts ++ s.dotAlts,
+                                 coerced := s.coerced ++ m.coerced, dotAlts := m.dotAlts ++ s.dotAlts, packs := m.packs ++ s.packs,
                                  fresh := m.fresh, made := m.made }
         out := out ++ items.toArray
         unitsMade := (unitKey, items, m) :: unitsMade
@@ -1546,6 +1552,7 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
           let m : UnitMade :=
             { edges := grown after.edges before.edges, homes := grown after.homes before.homes,
               coerced := after.coerced.drop before.coerced.length, dotAlts := grown after.dotAlts before.dotAlts,
+              packs := grown after.packs before.packs,
               fresh := after.fresh, made := after.made }
           unitsMade := (unitKey, (out.extract start out.size).toList, m) :: unitsMade
     -- Where each coercion applies: in the module that declares it, in one
@@ -1617,6 +1624,6 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
   let libraryUnits := units.filterMap fun u =>
     if ["std", "core", "alloc"].any (u.path.head? == some ·) then some (key u.path) else none
   pure ⟨items, ⟨st.homes, fieldVis, text, preludeNames.any taken.contains, pubFns, privTypes, coercions,
-    st.dotAlts, unitUses, owners, ownNamed, libraryUnits, {}⟩, unitsMade⟩
+    st.dotAlts, unitUses, owners, ownNamed, libraryUnits, st.packs.eraseDups, {}⟩, unitsMade⟩
 
 end Glorious.Syntax.Modules

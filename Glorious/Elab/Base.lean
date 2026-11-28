@@ -668,6 +668,9 @@ structure Blocks where
   siteTypes : List (String × List (Option Syntax.TypeExpr)) := []
 
 structure Globals where
+  /-- The table of names (`Syntax.Names`): what a name is said to be beside
+  it, a pack of what an `is` found. -/
+  names : Syntax.Names := {}
   ctors : Std.HashMap String CtorInfo := {}
   ops : List (String × OpInfo) := []
   fns : Std.HashMap String Nat := {}

@@ -646,6 +646,8 @@ def namesOf (items : List Syntax.Item) (info : Syntax.ModuleInfo) (base : Syntax
         | .typeAlias a .. => names := names.intern a library
         | _ => pure ()
     | _ => pure ()
+  -- (Each pack of what an `is` found, with the names it holds.)
+  for (n, held) in info.packs do names := names.update n ({ · with pack := some held })
   pure names
 
 /-- The items without the marks of units. -/
@@ -698,9 +700,9 @@ partial def hasDrop : List Syntax.Item → Bool
 
 /-- Elaborate, and work out the constants at compile time (`Comptime`). -/
 def elaborate (items : List Syntax.Item) (blocks : Option Elab.Blocks)
-    (root : String := "main") (kept : Option Elab.ElabMemo := none) :
+    (root : String := "main") (kept : Option Elab.ElabMemo := none) (names : Syntax.Names := {}) :
     Except String Elab.Output := do
-  Comptime.evaluate (← Elab.elabProgram items blocks root kept)
+  Comptime.evaluate (← Elab.elabProgram items blocks root kept names)
 
 /-- (`GLORIOUS_UNLOWERED`: no program is lowered, for trying how one runs
 that is not.) -/
@@ -925,7 +927,7 @@ def compileSource (src : String) (check : Bool := true)
       let st' ← L.reach st missing
 
       match Trace.timed "elaborate what main does not reach" fun _ =>
-          elaborate (Elab.reachable missing (L.items st')) blocks
+          elaborate (Elab.reachable missing (L.items st')) blocks (names := resolved.info.names)
             (root := missing.headD "main") with
       | .error e => .error e
       | .ok _ => .ok ()
@@ -946,7 +948,7 @@ def compileSource (src : String) (check : Bool := true)
                    | some st => st.names
                    | none => resolved.info.names } } : Compiled)
   let build := fun (blocks : Option Elab.Blocks) => do
-    let out ← match Trace.timed "elaborate" fun _ => elaborate all blocks (kept := memos.map Memos.elaborated) with
+    let out ← match Trace.timed "elaborate" fun _ => elaborate all blocks (kept := memos.map Memos.elaborated) (names := resolved.info.names) with
       | .ok out => do aside.get; pure out
       | .error e => do aside.get; throw e
     -- Core's types, for the lowering, found forward from the checker's

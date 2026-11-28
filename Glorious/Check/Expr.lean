@@ -950,7 +950,7 @@ partial def checkArg (scope : Scope) (amb : Row) (what : String) (p : Ty) (a : F
     -- without parameters: it takes the argument without naming it. Given
     -- what an `is` found, it has the names that found.
     let pack ← match ← find input with
-      | .con name _ => pure ((Syntax.packNames name).map fun names => (name, names))
+      | .con name _ => pure (((← get).modules.names.packOf? name.name).map fun names => (name, names))
       | _ => pure none
     let taken := match pack with
       | some (name, names) => Pattern.ctor name none (names.map Pattern.var)
@@ -2813,7 +2813,7 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
     if let some (scalar, _) := Syntax.scalarPattern (.ctor x q ps) then
       unifyAt s!"a pattern of type `{scalar}`" (.con (← headOf scalar) []) t
       return []
-    if (Syntax.packNames x).isSome then
+    if ((← get).modules.names.packOf? x).isSome then
       let ts ← ps.mapM fun _ => freshTy
       unifyAt "what an `is` found" (.con (← headOf x) ts) t
       return ← inferPats ps ts

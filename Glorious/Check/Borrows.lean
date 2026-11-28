@@ -657,7 +657,7 @@ def resolveName (scope : Scope) (asked : Option String) (x : String) : M Head :=
   -- (The machine's operations are declared in the prelude, but for those of
   -- arrays and these two of the host's.)
   if (Elab.prims.lookup x).isSome then return .prim
-  if (Syntax.packNames x).isSome then return .pack x
+  if ((← get).modules.names.packOf? x).isSome then return .pack x
   if x == "c_callback" then return .host 5
   if x == Syntax.foreignCall then return .host 2
   if x == "static_bytes" then return .host 19

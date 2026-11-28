@@ -290,6 +290,8 @@ structure NameInfo where
   it is given, `f⟨2,3⟩'`, or for an effect's instance, `take@<Int>`): the
   number of the function it is a copy of. -/
   copyOf : Option Nat := none
+  /-- Of a pack of what an `is` found (`packName`): the names it holds. -/
+  pack : Option (List String) := none
   deriving Inhabited, Hashable, BEq
 
 /-- The names every compile's table has first, at these numbers: no name;
@@ -326,6 +328,18 @@ instance : Hashable Names := ⟨fun t => hash t.infos⟩
 def Names.intern (t : Names) (text : String) (library : Bool := false) (copyOf : Option Nat := none) : Names :=
   if t.ids.contains text then t
   else { infos := t.infos.push { text, library, copyOf }, ids := t.ids.insert text t.infos.size }
+
+/-- `text`'s entry with `f` done to it, `text` added first where it is not
+in the table. -/
+def Names.update (t : Names) (text : String) (f : NameInfo → NameInfo) : Names :=
+  let t := t.intern text
+  match t.ids[text]? with
+  | some i => { t with infos := t.infos.modify i f }
+  | none => t
+
+/-- The names a pack of what an `is` found holds, if `text` is one. -/
+def Names.packOf? (t : Names) (text : String) : Option (List String) :=
+  (t.ids[text]?).bind fun i => (t.infos[i]?).bind (·.pack)
 
 /-- The function `text` is a copy of, through copies of copies (itself, of
 one that is no copy or not in the table). -/
@@ -448,12 +462,9 @@ instance : Inhabited Clause := ⟨.mk [] []⟩
 
 /-- The values an `is` found, under the names it found them by: `%is:a,b` is
 the name of what builds them and of their type. A block that is given them
-without naming them has those names. -/
+without naming them has those names. The names are said beside it in the
+table (`NameInfo.pack`), not read back from it. -/
 def packName (names : List String) : String := "%is:" ++ ",".intercalate names
-
-/-- The names of a pack, if this is the name of one. -/
-def packNames (name : String) : Option (List String) :=
-  if name.startsWith "%is:" then some (((name.drop 4).toString.splitOn ",").filter (· != "")) else none
 
 /-- A step to a field of one of a type's several constructors, `Circle#0`:
 only where a value was just found to be made by that constructor. -/
@@ -545,6 +556,9 @@ structure ModuleInfo where
   ownNamed : List (String × List String) := []
   /-- The modules of the library (`std`, `core`, `alloc`), by their keys. -/
   libraryUnits : List String := []
+  /-- The packs of what an `is` found, each by its name with the names it
+  holds (`packName`). -/
+  packs : List (String × List String) := []
   /-- The table of the compile's names (`Names`). -/
   names : Names := {}
   deriving Hashable

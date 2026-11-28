@@ -131,7 +131,7 @@ def resolveName (scope : Scope) (asked : Option String) (x : String) : M Head :=
   if let some idx ← fnAt x then return .fn idx
   if let some (p, n) := prims.lookup x then return .prim p n
   if (Syntax.scalarCast x).isSome then return .cast
-  if (Syntax.packNames x).isSome then return .pack
+  if (g.names.packOf? x).isSome then return .pack
   if let some (id, n) := hosts.lookup x then return .host id n
   if x == Syntax.foreignCall then return .host 2 0
   if x == "static_bytes" then return .host 19 0
@@ -1497,10 +1497,10 @@ def reachable (roots : List String) (items : List Syntax.Item) : List Syntax.Ite
 /-- Elaborate a program. `blocks` is what the checker learnt about its blocks;
 without it, every block captures what it mentions for itself. -/
 def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
-    (root : String := "main") (kept : Option ElabMemo := none) :
+    (root : String := "main") (kept : Option ElabMemo := none) (table : Syntax.Names := {}) :
     Except String Output := do
   let (g, fns, names) ← collect items
-  let g := { g with blocks := blocks }
+  let g := { g with blocks := blocks, names := (blocks.map (·.names)).getD table }
   let mainIdx ← match g.fns[root]? with
     | some idx => pure idx
     | none => throw s!"the program has no `{root}` function"

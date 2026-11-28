@@ -36,7 +36,7 @@ partial def normPat : Pattern → M NPat
   | .ctor x q ps => do
     if let some (_, n) := Syntax.scalarPattern (.ctor x q ps) then return .int n
     -- What an `is` found, taken apart: its names, which nothing can fail.
-    if (Syntax.packNames x).isSome then return .any
+    if ((← get).modules.names.packOf? x).isSome then return .any
     -- (A `[T; N]` taken apart is a tuple of its `N` elements.)
     if (Syntax.fixedPatLen x).isSome then return .tuple (← ps.mapM normPat)
     match ← resolveCtor x q with
