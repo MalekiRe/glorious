@@ -955,7 +955,7 @@ def destroyCall (tr : TraitInfo) (env : Array Nat) (d : DictE) (value : Expr) : 
   match ← methodOf tr env d 0 with
   | some fn =>
     -- (A callable is given up where it is.)
-    if fn == Syntax.implFnName Syntax.destroyTrait Syntax.callableHead Syntax.destroyFn then
+    if fn == Syntax.implFnName Syntax.destroyTrait .callable Syntax.destroyFn then
       pure (.call dropCallId (.name none "cancel") [value])
     else pure (.call dropCallId (.name none fn) [value])
   | none => pure (.call dropCallId (.name none "%undestroyed") [value])
@@ -990,7 +990,7 @@ def destroyersOf (tr : TraitInfo) (D : Destroy) (env : Array Nat) (names : Strin
   let blank := [(none : Option TypeExpr)]
   -- A `[T; N]`: its elements one by one, from the last.
   if let (true, [(_, [some element])]) := (D.array, D.ctors) then
-    let from_ := "%destroy from " ++ D.head
+    let from_ := "%destroy from " ++ D.head.spell
     let before := Expr.call dropCallId (name "int_sub") [name "%n", .int 1]
     let length := Expr.call dropCallId (name "fixed_len") [name "%value"]
     let one ← destroyCall tr env element (.call dropCallId (name "fixed_get") [name "%value", before])
@@ -1013,7 +1013,7 @@ def destroyersOf (tr : TraitInfo) (D : Destroy) (env : Array Nat) (names : Strin
   if clauses.isEmpty then clauses := [Clause.mk [.wild] [.expr unit]]
   -- A callable is destroyed by giving it up: a closure of a function that
   -- says how it is destroyed then destroys what it captured.
-  if D.head == Syntax.callableHead then
+  if D.head == .callable then
     clauses := [Clause.mk [.var "%value"] [.expr (.call 0 (name "cancel") [name "%value"])]]
   let inner := D.ctors.any fun (_, parts) => parts.any (·.isSome)
   match D.hook with
@@ -1021,7 +1021,7 @@ def destroyersOf (tr : TraitInfo) (D : Destroy) (env : Array Nat) (names : Strin
     let hook ← match ← methodOf tr env d 0 with
       | some fn => pure fn
       | none => pure "%undestroyed"
-    let fields := "%fields " ++ D.head
+    let fields := "%fields " ++ D.head.spell
     pure ([Item.fnOf (names method) [] blank none
         [.mk [.var "%value"]
           ([.letMut "%held" (name "%value"), .expr (.call dropCallId (name hook) [.ref true "%held"])]
@@ -1363,7 +1363,7 @@ destroyer, made for how the type's parameters are destroyed. -/
 def untraitExtra (tr : TraitInfo) : List Untraited :=
   tr.destroys.flatMap fun D =>
     let method := Syntax.implFnName Syntax.destroyTrait D.head Syntax.destroyFn
-    let own := [method, "%destroy from " ++ D.head, "%fields " ++ D.head]
+    let own := [method, "%destroy from " ++ D.head.spell, "%fields " ++ D.head.spell]
     own.map fun n => .fn n fun env => do
       -- (The others it calls, each for the same, as the copier names them.)
       let mut names : Std.HashMap String String := {}

@@ -70,12 +70,12 @@ partial def toSTy (t : Ty) : M Traits.STy := do
     match t with
     -- (What an `is` found is a tuple of it, `Elab`'s `.pack`.)
     | .con n args =>
-      if (Syntax.packNames n).isSome then pure (.con s!"(tuple{args.length})" (← args.mapM toSTy))
-      else pure (.con n (← args.mapM toSTy))
-    | .tuple args => pure (.con s!"(tuple{args.length})" (← args.mapM toSTy))
-    | .fn _ _ _ _ _ => pure (.con "(callable)" [])
-    | .ref _ _ _ => pure (.con "(reference)" [])
-    | .rigid r => pure (.con r.spelled [])
+      if (Syntax.packNames n).isSome then pure (.con (.tuple args.length) (← args.mapM toSTy))
+      else pure (.con n.implHead (← args.mapM toSTy))
+    | .tuple args => pure (.con (.tuple args.length) (← args.mapM toSTy))
+    | .fn _ _ _ _ _ => pure (.con .callable [])
+    | .ref _ _ _ => pure (.con .reference [])
+    | .rigid _ => pure (.con .opaque [])
     | .var _ => pure (.var 0)
 
 /-- The numbers under which a condition of an implementation on a type made
@@ -102,9 +102,9 @@ def projectedCondition (key : Syntax.TraitKey) (t : Ty) : M (List Nat) := do
 
 /-- The type an implementation is for, as it writes it: `W<T>`, `(H, R)`. -/
 def implShown (im : ImplDecl) : String :=
-  if im.head.startsWith "(tuple" then s!"({", ".intercalate im.params})"
-  else if im.params.isEmpty then im.head
-  else s!"{im.head}<{", ".intercalate im.params}>"
+  match im.head with
+  | .tuple _ => s!"({", ".intercalate im.params})"
+  | h => if im.params.isEmpty then h.spell else s!"{h.spell}<{", ".intercalate im.params}>"
 
 /-- How often an implementation chosen for a type uses a value of each of its
 type parameters, as its where says, `T: Use<[0, *]>`, at most once where it
@@ -139,8 +139,8 @@ partial def leaves (pos : Option Syntax.Here) (trait : Syntax.TraitKey) (t : Ty)
     -- (Its head's: a name, a tuple, a callable, a reference; of how a
     -- value is destroyed, one for every callable and every reference.)
     let head ← match t with
-      | .fn .. => pure (if trait == Syntax.destroyKey then some ("(callable)", []) else t.head)
-      | .ref .. => pure (if trait == Syntax.destroyKey then some ("(reference)", []) else t.head)
+      | .fn .. => pure (if trait == Syntax.destroyKey then some (.callable, []) else t.head)
+      | .ref .. => pure (if trait == Syntax.destroyKey then some (.reference, []) else t.head)
       | t => headFor trait.base t
     match head with
     | some (n, args) =>
@@ -208,12 +208,12 @@ partial def fieldSTy (tvars places : List Nat) : Ty → Traits.STy
   | .var id =>
     match (tvars.idxOf? id).bind (places[·]?) with
     | some j => .var j
-    | none => .con "(reference)" []
-  | .con n args => .con n (args.map (fieldSTy tvars places))
-  | .tuple args => .con s!"(tuple{args.length})" (args.map (fieldSTy tvars places))
-  | .fn _ _ _ _ _ => .con "(callable)" []
-  | .ref _ _ _ => .con "(reference)" []
-  | .rigid r => .con r.spelled []
+    | none => .con .reference []
+  | .con n args => .con n.implHead (args.map (fieldSTy tvars places))
+  | .tuple args => .con (.tuple args.length) (args.map (fieldSTy tvars places))
+  | .fn _ _ _ _ _ => .con .callable []
+  | .ref _ _ _ => .con .reference []
+  | .rigid _ => .con .opaque []
 
 /-- The types a value of this type directly holds. -/
 def partsOf (t : Ty) : M (List Ty) := do
@@ -261,7 +261,7 @@ partial def needsDestroying (seen : List UInt64) (t : Ty) : M Bool := do
     modify fun s => { s with seen := before }
     pure held.isSome
   | .con name args =>
-    if (← get).kimpls.has (.of "Drop") name then return true
+    if (← get).kimpls.has (.of "Drop") name.implHead then return true
     let key ← tyKey (.con name args)
     if seen.contains key then return false
     (← partsOf (.con name args)).anyM (needsDestroying (key :: seen))
@@ -335,7 +335,7 @@ def fitKey (ty : Ty) (args : List Ty) : M (Option (List UInt64)) := internTy.int
 decides, and that the function is not given how to destroy, holds nothing
 to destroy. -/
 def destroyShape (givens : Traits.Givens Syntax.TraitKey) : Traits.STy → Traits.STy
-  | .var k => if givens.contains (Syntax.destroyKey, k) then .var k else .con "(reference)" []
+  | .var k => if givens.contains (Syntax.destroyKey, k) then .var k else .con .reference []
   | .con n args => .con n (args.map (destroyShape givens))
 
 mutual
@@ -501,7 +501,7 @@ def dotOwnInstead (call : Nat) (trait : Syntax.TraitKey) (ty : Ty) (said : Synta
         throwThe Syntax.Said (said.map (· ++ s!": `{h}` has a function `{Syntax.lastSegment alt}` of its own, found only after the call was read: write `{bareName alt}(receiver, ..)`"))
     if let .ref _ inner _ ← find ty then
       if let some h ← headName 8 inner then
-        if (← get).kimpls.has (.of trait.base) h then
+        if (← get).kimpls.has (.of trait.base) (.named h) then
           -- (Found only once the call was read, and what it gives typed as
           -- the reference's: read through it where the call is.)
           throwThe Syntax.Said (said.map (· ++ s!": the receiver is a reference to a `{h}`, which has it, found only after the call was read: write `(*receiver).name(..)`"))
@@ -970,8 +970,8 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
   -- is left. A part that has to be destroyed cannot be moved out of it.
   for (site, t, reads, pos) in (← get).lateKeeps do
     if let .con n _ ← find t then
-      if (← get).kimpls.has (.of "Drop") n
-          && site.owner != Syntax.implFnName "Drop" n "drop" then
+      if (← get).kimpls.has (.of "Drop") n.implHead
+          && site.owner != Syntax.implFnName "Drop" n.implHead "drop" then
         for (subject, idx) in reads do
           let plain ← match ← (try fieldType subject idx catch _ => pure none) with
             | some ft => do
@@ -1115,7 +1115,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
           let (self, wanted) ← subjectOfKey b.trait b.ty
           if wanted.isEmpty then continue
           let found ← match ← find self with
-            | .con h args => pure (some (h, args))
+            | .con h args => pure (some (h.implHead, args))
             | _ => pure none
           if let some (h, args) := found then
             let mine ← implsOfHead (b.trait.base) h
@@ -1139,11 +1139,11 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
                 asked := other.trait.base :: asked
           let byBase := (← get).implsByBase
           let impls := (← get).impls
-          let fitsAll := fun (head : String) => asked.all fun tr =>
+          let fitsAll := fun (head : Traits.Head) => asked.all fun tr =>
             (byBase.getD tr #[]).any fun i => (impls[i]?.map (·.head)) == some head
           match (first ++ others).find? (fun im => fitsAll im.head) with
-          | some im => unify self (.con im.head (← im.params.mapM fun _ => freshTy))
-          | none => pure ()
+          | some { head := .named n, params, .. } => unify self (.con n (← params.mapM fun _ => freshTy))
+          | _ => pure ()
     for (b, at_) in pending.toList.zipIdx do
       -- (The second time, those whose type was not decided the first.)
       if round == 1 && !undecided.contains at_ then continue
@@ -1152,7 +1152,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
       let goal ← zonk b.ty
       let fitting := (← get).patterned
       let named ← match goal with
-        | .con h args => pure (some (h.name, args))
+        | .con h args => pure (some (h.implHead, args))
         | .tuple _ => headFor b.trait.base goal
         | _ => pure (if fitting then goal.head else none)
       if let some (h, args) := named then
@@ -1177,7 +1177,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
                   let fits ← zonk want
                   let whole := match goal with
                     | .tuple _ => Ty.tuple (args.set j fits)
-                    | _ => .con h (args.set j fits)
+                    | _ => .con h.spell (args.set j fits)
                   throwThe Syntax.Said ((whyAt b.pos s!"`{b.trait}` is implemented for `{showTy whole}`, not for `{showTy goal}`").ofFn b.owner)
             -- What the implementation's conditions say of a type left to
             -- another trait's implementations is asked of the arguments.
@@ -1377,7 +1377,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
           | .fn .. => pure true
           | _ => pure false
         unless callable do
-          if let some d := Traits.solveIx kimpls givens 100000 b.trait (.con "(reference)" []) then
+          if let some d := Traits.solveIx kimpls givens 100000 b.trait (.con .reference []) then
             table := record table b.call (← toDictEShared impls marker d)
         continue
       if !last && !(← zonk b.ty).ground then

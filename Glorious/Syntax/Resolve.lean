@@ -204,7 +204,7 @@ partial def expandAliases (items : List Item) (memo : FrontMemo := {}) : Except 
     let mut fresh : Array String := #[]
     let mut fixed := whole.fixed
     for (a, j) in whole.args.zipIdx do
-      if whole.params.contains a || whole.head.startsWith "(tuple" then newArgs := newArgs.push a
+      if whole.params.contains a || (match whole.head with | .tuple _ => true | _ => false) then newArgs := newArgs.push a
       else
         let name := s!"%fixed{j}"
         newArgs := newArgs.push name
@@ -237,7 +237,7 @@ partial def expandAliases (items : List Item) (memo : FrontMemo := {}) : Except 
       let fixed ← whole.fixed.mapM fun (j, t) => do pure (j, ← ty t)
       -- For a type whose last parameter is `..T`: the arguments written from
       -- there on are one tuple, an argument the implementation fixes.
-      let (ps, args, fixed) := match byName[variadicKey head]? with
+      let (ps, args, fixed) := match byName[variadicKey head.spell]? with
         | some (_, .name kk []) =>
           match kk.toNat? with
           | some k =>
@@ -253,7 +253,7 @@ partial def expandAliases (items : List Item) (memo : FrontMemo := {}) : Except 
       -- An implementation for another name of a type, `impl T for
       -- Option<A>`, is one for the type the name stands for, with the
       -- arguments the name fixes said beside it.
-      match byName[head]? with
+      match (match head with | .named h => byName[h]? | _ => none) with
       | some (aps, .name target targs) =>
         let given := aps.zip args
         let mut newArgs : Array String := #[]
@@ -270,7 +270,7 @@ partial def expandAliases (items : List Item) (memo : FrontMemo := {}) : Except 
             newArgs := newArgs.push name
             fresh := fresh.push name
             fixed := fixed ++ [(j, ← ty targ)]
-        concrete { whole with params := ps ++ fresh.toList, head := target, args := newArgs.toList, fixed }
+        concrete { whole with params := ps ++ fresh.toList, head := .named target, args := newArgs.toList, fixed }
       | _ => concrete whole
     -- A name given a value with its type written, `let Just: fn(Int) ->
     -- Option<Int> = Ok;`.
@@ -300,12 +300,12 @@ partial def expandAliases (items : List Item) (memo : FrontMemo := {}) : Except 
 /-- The heads a type can have without being declared, with type parameters
 for their parts: `Int` and the scalars, then `declared`, then tuples,
 callables and references. -/
-def builtinHeads (declared : List (String × List String) := []) : List (String × List String) :=
+def builtinHeads (declared : List (String × List String) := []) : List (Traits.Head × List String) :=
   let params := fun (n : Nat) => (List.range n).map (s!"T{·}")
-  [("Int", [])] ++ scalars.map (fun (n, _) => (n, [])) ++ declared
-    ++ (List.range 9).map (fun n => (s!"(tuple{n})", params n))
-    ++ (List.range 7).map (fun n => (s!"(fn{n})", params (n + 1)))
-    ++ [("(&)", ["T"]), ("(&mut)", ["T"])]
+  [(.named "Int", [])] ++ scalars.map (fun (n, _) => (.named n, [])) ++ declared.map (fun (n, ps) => (.named n, ps))
+    ++ (List.range 9).map (fun n => (.tuple n, params n))
+    ++ (List.range 7).map (fun n => (.fn n, params (n + 1)))
+    ++ [(.ref false, ["T"]), (.ref true, ["T"])]
 
 /-- `NilRepresented` (the prelude's) for each type that is nothing (one
 constructor, each field a type parameter, asked it too, or of a type that is
@@ -335,18 +335,20 @@ def writeNils (items : List Item) (memo : FrontMemo := {}) : List Item × FrontM
     | _ => none
   -- (The implementation for one head; none for a type with a field whose
   -- type is left to be found.)
-  let implFor := fun (head : String) (ps : List String) =>
+  let implFor := fun (head : Traits.Head) (ps : List String) =>
     let fresh := ps.zipIdx.map fun (p, j) => if p.startsWith "'" then s!"'%l{j}" else s!"%l{j}"
-    let untyped := match fieldsOf[head]? with
+    let untyped := match fieldsOf[head.spell]? with
       | some (ps, cs) => cs.any (·.any (!typedField known ps ·))
       | none => false
     if untyped then [] else
-    match (if head.startsWith "(tuple" then some (ps, [ps.map (TypeExpr.name · [])]) else fieldsOf[head]?) with
+    match (match head with
+      | .tuple _ => some (ps, [ps.map (TypeExpr.name · [])])
+      | _ => fieldsOf[head.spell]?) with
     | some (hps, [fs]) =>
       let isParam := fun (f : TypeExpr) => match f with
         | .name x [] => hps.contains x
         | _ => false
-      let nothing := fun (f : TypeExpr) => isParam f || (staticLayout fieldsOf [head] f).any (·.1 == 0)
+      let nothing := fun (f : TypeExpr) => isParam f || (staticLayout fieldsOf [head.spell] f).any (·.1 == 0)
       if !dropped.contains head && fs.all nothing then
         let m := hps.zip fresh
         let asked := (fs.filterMap fun f => match f with
@@ -364,7 +366,7 @@ def writeNils (items : List Item) (memo : FrontMemo := {}) : List Item × FrontM
     | rest => ([], rest)
   -- (Each type's made from the type and what the types declared are.)
   let ctx := mixHash (hash "nils") (hash (unorderedHash fieldsOf, dropped))
-  let implKept := fun (memo : FrontMemo) (h : String) (ps : List String) =>
+  let implKept := fun (memo : FrontMemo) (h : Traits.Head) (ps : List String) =>
     memo.take (mixHash ctx (hash (h, ps))) fun _ => implFor h ps
   -- (`fuel`: one for each item.)
   let rec go (fuel : Nat) (memo : FrontMemo) : List Item → (List Item × FrontMemo)
@@ -380,14 +382,14 @@ def writeNils (items : List Item) (memo : FrontMemo := {}) : List Item × FrontM
         match declared with
         | some (n, ps) =>
           let (names, rest) := beside rest
-          let (mine, memo) := implKept memo n ps
+          let (mine, memo) := implKept memo (.named n) ps
           let (more, memo) := go fuel memo rest
           (item :: names ++ mine ++ more, memo)
         | none =>
           let (mine, memo) : List Item × FrontMemo := match item with
             | (.trait n _) =>
               if n == nilTrait then
-                let (out, memo) := (builtinHeads.filter (·.1.startsWith "(tuple")).foldl (fun (acc : List Item × FrontMemo) (h, ps) =>
+                let (out, memo) := (builtinHeads.filter fun (h, _) => match h with | .tuple _ => true | _ => false).foldl (fun (acc : List Item × FrontMemo) (h, ps) =>
                   let (made, m) := implKept acc.2 h ps
                   (acc.1 ++ made, m)) ([], memo)
                 (item :: out, memo)
@@ -414,11 +416,11 @@ asks more of the type is the one for those (as for any two). In each copy
 copies'. The copies come after everything else. -/
 def expandBlankets (items : List Item) : List Item := Id.run do
   let blankets := items.filterMap fun
-    | .impl whole@{ params := ps, trait := tr, head := head, args := [t], context := ctx, methods := ms, .. } => if head == blanketHead then some (ps, tr, t, ctx, ms, whole) else none
+    | .impl whole@{ params := ps, trait := tr, head := head, args := [t], context := ctx, methods := ms, .. } => if head == .blanket then some (ps, tr, t, ctx, ms, whole) else none
     | _ => none
   if blankets.isEmpty then return items
   let rest := items.filter fun
-    | .impl { head := head, .. } => head != blanketHead
+    | .impl { head := head, .. } => head != .blanket
     | _ => true
   let declared : List (String × List String) := rest.filterMap fun
     | (.struct n ps _) | .pub _ ((.struct n ps _)) | (.enum n ps _)
@@ -428,14 +430,14 @@ def expandBlankets (items : List Item) : List Item := Id.run do
   -- (The arguments an implementation gives its trait, as written.)
   -- (Which trait each implementation is of, at which arguments, for which
   -- head.)
-  let implOf : Item → Option (String × String × List String) := fun
+  let implOf : Item → Option (String × Traits.Head × List String) := fun
     | .impl { trait := tr, head := head, .. } => some (tr.base, head, tr.written.map (·.spell))
     | _ => none
-  let mut known : Std.HashSet (String × String × List String) := .ofList (rest.filterMap implOf)
+  let mut known : Std.HashSet (String × Traits.Head × List String) := .ofList (rest.filterMap implOf)
   -- (Which traits each head has some implementation of.)
-  let mut has : Std.HashSet (String × String) := .ofList ((rest.filterMap implOf).map fun (tr, h, _) => (tr, h))
+  let mut has : Std.HashSet (String × Traits.Head) := .ofList ((rest.filterMap implOf).map fun (tr, h, _) => (tr, h))
   -- (Those another implementation for every type gave, by which.)
-  let mut byBlanket : Std.HashMap (String × String × List String) (List Nat) := {}
+  let mut byBlanket : Std.HashMap (String × Traits.Head × List String) (List Nat) := {}
   -- (`impl !Print for Secret {}`: not written out for that type.)
   let last := fun (s : String) => (s.splitOn "::").getLast!
   let denied := rest.filterMap fun
@@ -471,10 +473,12 @@ def expandBlankets (items : List Item) : List Item := Id.run do
         if givers.any (fun g => asksOf g > asked.length) then continue
         let mineToo := givers.any (· != b)
         if !mineToo && known.contains (tr.base, h, mine) then continue
-        if denied.contains (last (tr.base), last h) then continue
+        if denied.contains (last (tr.base), last h.spell) then continue
         -- (A tuple of one or more has the one for its first and the rest.)
-        if h.startsWith "(tuple" && h != "(tuple0)" && has.contains (tr.base, consHead) then continue
-        if h.startsWith "(fn" && has.contains (tr.base, "%Fn") then continue
+        match h with
+        | .tuple n => if n != 0 && has.contains (tr.base, .cons) then continue
+        | .fn _ => if has.contains (tr.base, .anyFn) then continue
+        | _ => pure ()
         unless asked.all (fun c => has.contains (c, h)) do continue
         let ctx' := ctx.zipIdx.map fun (c, k) =>
           let c := c.mapTypes (substTypeExpr [(t, self)])
@@ -486,7 +490,7 @@ def expandBlankets (items : List Item) : List Item := Id.run do
           | .call _ f #[] =>
             -- (Written as the resolver has written texts by now: the
             -- prelude's constructors by their own names.)
-            if b.bare? f == some selfNameFn then some (flatExpr (textValue ((last h).toList.map Char.toNat)))
+            if b.bare? f == some selfNameFn then some (flatExpr (textValue ((last h.spell).toList.map Char.toNat)))
             else none
           | _ => none }
         let ms' := ms.map fun
@@ -524,9 +528,10 @@ def traitArgDefaults (items : List Item) : List Item := Id.run do
     | none => args
     | some ds => ds.foldl (fun args (i, earlier, ty) =>
         if args.length == i then args ++ [substTypeExpr (("Self", self) :: earlier.zip args) ty] else args) args
-  let selfOf := fun (head : String) (args : List String) =>
-    if head.startsWith "(tuple" then TypeExpr.tuple (args.map (.name · []))
-    else TypeExpr.name head (args.map (.name · []))
+  let selfOf := fun (head : Traits.Head) (args : List String) =>
+    match head with
+    | .tuple _ => TypeExpr.tuple (args.map (.name · []))
+    | _ => TypeExpr.name head.spell (args.map (.name · []))
   let rec go : Item → Item
     | .bounds f bs => .bounds f (bs.map fun b => { b with args := fill b.trait (.name b.subject []) b.args })
     | .pub parent i => .pub parent (go i)
@@ -558,7 +563,7 @@ def fillDefaults (items : List Item) (memo : FrontMemo := {}) : List Item × Fro
   -- from its item, where it is and which of its trait at its arguments it
   -- is, and its trait's defaults.)
   let defaultKeys : Std.HashMap String UInt64 := defaults.foldl (fun m (n, fns) => m.insertIfNew n (hash fns)) {}
-  let (_, out, memo) := Trace.timed "fill: defaults" fun _ => items.zipIdx.foldl (init := (({} : Std.HashMap (String × String × List String) Nat), #[], memo))
+  let (_, out, memo) := Trace.timed "fill: defaults" fun _ => items.zipIdx.foldl (init := (({} : Std.HashMap (String × Traits.Head × List String) Nat), #[], memo))
     fun (seen, out, memo) (item, index) => match item with
     | .impl whole@{ trait := tr, head := head, args := args, methods := methods, .. } =>
       let targs := tr.written

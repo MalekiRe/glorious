@@ -134,7 +134,7 @@ def checkAparts : M Unit := do
   modify fun st => { st with aparts := #[] }
   for (t, pos, _) in s.aparts do
     if let .con n _ ← find t then
-      if s.kimpls.has (.of "Drop") n then
+      if s.kimpls.has (.of "Drop") n.implHead then
         if let some here := s.modules.homes.lookup s.owner.name then
           let home := "::".intercalate ((n.name.splitOn "::").dropLast)
           unless here == home do
@@ -1165,8 +1165,8 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
   if apart then
     if let (some t, .val _ bid) := (t, b) then
       if let .con n _ ← find t then
-        if s.kimpls.has (.of "Drop") n
-            && s.owner != Syntax.implFnName "Drop" n "drop" then
+        if s.kimpls.has (.of "Drop") n.implHead
+            && s.owner != Syntax.implFnName "Drop" n.implHead "drop" then
           let mut plain := true
           for (subject, idx, _, _) in mine do
             match ← (try fieldType subject idx catch _ => pure none) with

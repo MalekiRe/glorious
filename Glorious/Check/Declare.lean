@@ -570,7 +570,7 @@ def declareTrait (items : List Item) (name : String) (methods : List Syntax.Meth
 
 /-- An implementation read: what it is for, on what conditions, and what it
 leaves to its trait said (`declareTraits`). -/
-def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : String) (args : List String) (context : List Syntax.Cond)
+def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.Head) (args : List String) (context : List Syntax.Cond)
     (methods : List Item) (uses : List (String × Nat × Option Nat)) (fixedWritten : List (Nat × Syntax.TypeExpr))
     (blanket : Option String) (askedOnly : Bool) : M Unit := do
   let what := s!"`impl {tr.shown} for {head}`"
@@ -579,16 +579,17 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : String) 
   let names ← match (← get).traits.lookup base with
     | some ns => pure ns
     | none => throw s!"{what}: unknown trait `{base}`"
-  let arity ← if head == "Int" || Syntax.isScalar head then pure 0
-    else if head.startsWith "(tuple" then pure args.length
-    else if head == Syntax.consHead || head == Traits.fnHead then pure 2
+  let arity ← match head with
+    | .tuple _ => pure args.length
+    | .cons | .anyFn => pure 2
     -- (A function's, with what it gives after what it is given; a
     -- reference's, with what it is to.)
-    else if head.startsWith "(fn" then pure args.length
-    else if head == "(&)" || head == "(&mut)" then pure 1
-    else match (← get).types[head]? with
+    | .fn _ => pure args.length
+    | .ref _ => pure 1
+    | .named n => if n == "Int" || Syntax.isScalar n then pure 0 else match (← get).types[n]? with
       | some d => pure d.arity
       | none => throw s!"{what}: unknown type `{head}`"
+    | _ => throw s!"{what}: unknown type `{head}`"
   unless args.length == arity do
     throw s!"{what}: `{head}` takes {arity} type arguments, but is given {args.length}"
   -- (A type parameter that is no argument of the head is inside a type
@@ -678,7 +679,7 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : String) 
   -- it is given how that is destroyed, as a head's argument is.
   -- (Not of a callable's parameters and result: a callable holds no
   -- value of those to destroy. Nor of a list of types.)
-  if (← get).dropMode && !head.startsWith "(fn" then
+  if (← get).dropMode && !(match head with | .fn _ => true | _ => false) then
     let said := context.filterMap fun c => if c.trait.base == Syntax.destroyTrait then some c.subject else none
     for p in genericParams params do
       if !args.contains p && !p.startsWith "'" && !p.startsWith ".." && !said.contains p then
@@ -763,7 +764,7 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : String) 
   -- Chosen by fitting types: where an implementation has a condition
   -- kept apart, or shares its trait and type with another.
   let shared := !(← implsOfHead base head).isEmpty
-  if !extra.isEmpty || shared || head.startsWith "(fn" || head.startsWith "(&" then
+  if !extra.isEmpty || shared || (match head with | .fn _ | .ref _ => true | _ => false) then
     modify fun s => { s with patterned := true }
   -- Two implementations of a trait for one type: no type is both's
   -- (`From<Int>`, `From<String>`), or one asks more of the type than the
@@ -785,7 +786,7 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : String) 
       if narrower && wider then
         throw s!"`{other.trait.shown}` is implemented twice for `{head}`"
       if !narrower && !wider && (Ty.meetAll mine theirs []).isSome then
-        throw s!"`impl {tr.shown} for {bareName head}`: some type fits this and another implementation of `{other.trait.shown}` for `{bareName head}` both, and neither asks more of it than the other: say which is for those, with an implementation for just them"
+        throw s!"`impl {tr.shown} for {bareName head.spell}`: some type fits this and another implementation of `{other.trait.shown}` for `{bareName head.spell}` both, and neither asks more of it than the other: say which is for those, with an implementation for just them"
   modify fun s =>
     { s with
       implsByBase := s.implsByBase.insert base ((s.implsByBase.getD base #[]).push s.impls.size)
@@ -837,7 +838,7 @@ def declareTraits (items : List Item) : M Unit := do
   -- names its type is not read.)
   for item in items do
     if let .impl i := item then
-      tryCatchThe Syntax.Said (declareImpl i) fun e => modify fun s => { s with declFailed := s.declFailed.push ([i.head], e) }
+      tryCatchThe Syntax.Said (declareImpl i) fun e => modify fun s => { s with declFailed := s.declFailed.push ([i.head.spell], e) }
   -- Every type can be destroyed: by nothing at all, by its own `Drop` and
   -- then its parts', or part by part. Said as an implementation for each
   -- type, on condition that each type parameter can be destroyed, and that
@@ -845,8 +846,9 @@ def declareTraits (items : List Item) : M Unit := do
   if (← get).dropMode then
     unless ((← get).traits.lookup Syntax.destroyTrait).isSome do
       modify fun s => { s with traits := (Syntax.destroyTrait, [Syntax.destroyFn]) :: s.traits }
-    let builtin := ["Int", "(callable)", "(reference)"] ++ Syntax.scalars.map (·.1)
-      ++ (List.range 17).map fun n => s!"(tuple{n})"
+    let builtin : List (Traits.Head × Nat × List Nat) :=
+      [(.named "Int", 0, []), (.callable, 0, []), (.reference, 0, [])] ++ Syntax.scalars.map (fun (n, _) => (.named n, 0, []))
+      ++ (List.range 17).map fun n => (.tuple n, n, List.range n)
     let st ← get
     let declared := st.types.toList.map fun (name, decl) =>
       -- (which of its parameters are types, and in a field: one in none,
@@ -856,13 +858,8 @@ def declareTraits (items : List Item) : M Unit := do
         match sig.tvars[j]? with
         | some v => sig.fields.any fun f => (freeTys f).contains v
         | none => true
-      (name, decl.arity, (List.range decl.arity).filter fun j => decl.kinds[j]? != some true && inField j)
-    let heads := builtin.map (fun h =>
-        if h.startsWith "(tuple" then
-          let n := ((h.drop 6).takeWhile Char.isDigit).toString.toNat!
-          (h, n, List.range n)
-        else (h, 0, []))
-      ++ declared
+      (Traits.Head.named name, decl.arity, (List.range decl.arity).filter fun j => decl.kinds[j]? != some true && inField j)
+    let heads := builtin ++ declared
     for (head, arity, typeParams) in heads do
       unless (← get).kimpls.has Syntax.destroyKey head do
         let own := typeParams.map fun j => (Syntax.destroyKey, j)
@@ -897,9 +894,9 @@ def declareTraits (items : List Item) : M Unit := do
       | some (_, J) =>
         for c in J.context do
           unless I.context.contains c do
-            throw s!"`impl {I.trait} for {bareName I.head}` needs `{s}` of the same type, and `impl {s} for {bareName I.head}` asks `{c.1}` of a type parameter that this one does not"
+            throw s!"`impl {I.trait} for {bareName I.head.spell}` needs `{s}` of the same type, and `impl {s} for {bareName I.head.spell}` asks `{c.1}` of a type parameter that this one does not"
       | none =>
-        throw s!"`impl {I.trait} for {bareName I.head}`: a type that has `{I.trait}` has `{s}`, and there is no `impl {s} for {bareName I.head}`"
+        throw s!"`impl {I.trait} for {bareName I.head.spell}`: a type that has `{I.trait}` has `{s}`, and there is no `impl {s} for {bareName I.head.spell}`"
 
 def declare (items : List Item) : M Unit := do
   -- What each trait leaves to its implementations, first: an effect's

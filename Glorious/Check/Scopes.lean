@@ -132,7 +132,7 @@ partial def fieldType (t : Ty) (idx : Nat) : M (Option Ty) := do
     | none => throwThe Syntax.Said { msg := s!"a tuple of {ts.length} values has no field {idx}", kinds := [.noField] }
   -- (A tuple's first and the rest, `(H, ..R)`: the first, or of the rest.)
   | .con name [h, rest] =>
-    if name == Traits.consHead then
+    if name == Syntax.consHead then
       match idx with
       | 0 => pure (some h)
       | k + 1 => fieldType rest k
@@ -472,7 +472,7 @@ def implKey (trait : String) (self : Ty) (args : List Ty) : M Syntax.TraitKey :=
     let family := (← implsOfHead trait h).filter fun im => im.targs.length == args.length
     -- The implementation to make the arguments fit, and its name.
     let commit := fun (im : ImplDecl) => do
-      let _ ← fitHead im hargs args (said := some s!"`{bareName trait}` for `{bareName h}`")
+      let _ ← fitHead im hargs args (said := some s!"`{bareName trait}` for `{bareName h.spell}`")
       pure im.trait
     match family with
     | [] => pure ()
@@ -524,7 +524,7 @@ argument? Then what the arguments are need not be known to find it. -/
 def hasGenericImpl (trait : String) (self : Ty) : M Bool := do
   match ← find self with
   | .con h _ =>
-    pure ((← implsOfHead trait h).any (·.generic))
+    pure ((← implsOfHead trait h.implHead).any (·.generic))
   | _ => pure false
 
 /-- What an implementation's conditions say of the types other traits leave
@@ -549,7 +549,7 @@ def assocAt (tr : String) (subject : Ty) (name : String) : M (Option Ty) := do
   let (self, args) ← subjectOf tr subject
   let known ← match ← find self with
     | .rigid _ => pure none
-    | .con n hargs => pure (if n.startsWith "'" then none else some (n.name, hargs))
+    | .con n hargs => pure (if n.startsWith "'" then none else some (n.implHead, hargs))
     | other => headFor tr other
   let some (head, hargs) := known | return none
   let key ← try implKey tr self args catch _ => return none
@@ -591,7 +591,7 @@ def settleAssocs : M Unit := do
     let (self, args) ← subjectOf tr subject
     let known ← match ← find self with
       | .rigid _ => pure none
-      | .con n hargs => pure (if n.startsWith "'" then none else some (n.name, hargs))
+      | .con n hargs => pure (if n.startsWith "'" then none else some (n.implHead, hargs))
       | other => headFor tr other
     let ground ← args.allM fun x => do pure (freeTys (← zonk x)).isEmpty
     let ground := ground || (← hasGenericImpl tr self)
@@ -622,7 +622,7 @@ def settleAssocs : M Unit := do
             | some at_ => pure at_
             | none => implAt im hargs
           equalUses im at_ hargs owner pos
-          fit s!"`{name}` of `{key}` for `{bareName head}`" (← unproject (subst at_ [] [] said))
+          fit s!"`{name}` of `{key}` for `{bareName head.spell}`" (← unproject (subst at_ [] [] said))
           remember
         | none => left := left.push (tr, subject, name, a, owner, pos)
       | none => left := left.push (tr, subject, name, a, owner, pos)
@@ -901,7 +901,7 @@ def usedAnyNumber (name : String) : M Bool := do
 
 /-- A declared type with a `drop` of its own. -/
 def dropDecl (name : String) : M (Option String) := do
-  pure (if (← get).kimpls.has (.of "Drop") name then some (bareName name) else none)
+  pure (if (← get).kimpls.has (.of "Drop") (.named name) then some (bareName name) else none)
 
 mutual
 
@@ -992,7 +992,7 @@ def checkDups (dups : Array (Ty × Syntax.Said)) : M Unit := do
         -- (Of a `drop`: the function being checked, or the one a requirement
         -- checked again at the end was made in, which its message names.)
         let inDrop := (s.owner.name.splitOn "@").head? == some "Drop::drop" || why.inFn.any (·.startsWith "Drop::drop@")
-        let home := inDrop && s.kimpls.impls.any fun I => I.trait == .of "Drop" && bareName I.head == name
+        let home := inDrop && s.kimpls.impls.any fun I => I.trait == .of "Drop" && bareName I.head.spell == name
         let observed := why.kinds.contains .toChooseClause
         if through && (home || observed) then continue
         throwThe Syntax.Said (why.map (· ++ s!", but a `{name}` has a `drop`, which would then run once for each"))

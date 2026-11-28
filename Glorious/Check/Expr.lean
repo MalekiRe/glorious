@@ -80,7 +80,7 @@ def wholeReceiver (b : Flat.Body) (x : String) (t : Ty) (rest : List Flat.StmtId
   let some call := rest.findSome? fun s => (b.stmtExprs s).toList.findSome? (find? 256) | return false
   let some alts := dotAltsOf (← get).modules call | return false
   let some (h, _) := (← find t).head | return false
-  let some alt := alts.find? (·.startsWith (h ++ "::")) | return false
+  let some alt := alts.find? (·.startsWith (h.spell ++ "::")) | return false
   let some scheme := (← get).fns[FnName.of alt]? | return false
   let saved ← get
   let whole ← match ← instantiate scheme with
@@ -112,7 +112,7 @@ def derefsFor (t : Ty) (step : String) : M Bool := do
     | .ref _ inner _ => find inner
     | t => pure t
   let .con n _ := t | return false
-  if (← implsOfHead "Deref" n).isEmpty then return false
+  if (← implsOfHead "Deref" n.implHead).isEmpty then return false
   let saved ← get
   let shown ← try
       match ← fieldIndex t step with
@@ -1123,7 +1123,7 @@ partial def dotAltReading (scope : Scope) (amb : Row) (alts : List String) (a : 
     -- (Or a function of another trait, where the type has that trait.)
     let s ← get
     pure (alts.find? fun alt => match s.methods[alt]? with
-      | some sig => s.kimpls.has (.of sig.trait) h
+      | some sig => s.kimpls.has (.of sig.trait) (.named h)
       | none => false)
 
 /-- How two functions take their first argument: `0` whole, `1` by a shared
@@ -2822,7 +2822,7 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
       -- it: anywhere else its function would not have run.
       if let .con n _ := result then
         let s ← get
-        if !ps.isEmpty && s.kimpls.has (.of "Drop") n then
+        if !ps.isEmpty && s.kimpls.has (.of "Drop") n.implHead then
           if let some here := s.modules.homes.lookup s.owner.name then
             let home := "::".intercalate ((n.name.splitOn "::").dropLast)
             unless here == home do

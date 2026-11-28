@@ -318,26 +318,25 @@ private partial def parseItem : P Item := do
     -- argument has to be: `impl<T, R> Get<T> for (Column<T>, R)` is for the
     -- pairs whose first part is a `Column<T>`.
     let (head, written) ← match substTypeExpr callable target with
-      | .tuple ts => pure (s!"(tuple{ts.length})", ts)
+      | .tuple ts => pure (Traits.Head.tuple ts.length, ts)
       -- `impl<T: Show> Print for T`: for every type, written out for each
       -- that may have what is asked of `T` (`Syntax.Flat.expandBlankets`).
-      | .name h [] => if params.contains h then pure (blanketHead, [.name h []]) else pure (h, [])
-      | .name h ts => pure (h, ts)
+      | .name h [] => if params.contains h then pure (.blanket, [.name h []]) else pure (.named h, [])
+      | .name h ts => pure (if h == consHead then .cons else .named h, ts)
       -- `impl<P, R> System for fn(P) -> R`: for the functions of one
       -- argument that perform nothing. `impl<T> Fetch for &mut T`.
       -- `fn(..P) -> R`: for functions of every number of arguments.
-      | .fn [.name s [ps]] r => if s == spreadParams then pure ("%Fn", [ps, r]) else pure ("(fn1)", [.name s [ps], r])
-      | .fn ps r => pure (s!"(fn{ps.length})", ps ++ [r])
+      | .fn [.name s [ps]] r => if s == spreadParams then pure (.anyFn, [ps, r]) else pure (.fn 1, [.name s [ps], r])
+      | .fn ps r => pure (.fn ps.length, ps ++ [r])
       -- `impl<'a, T> Tr for &'a [T]`: for slices, the prelude's `SliceRef`
       -- (as `&[T]` is wherever a type is written).
       | .ref uniq (.name x [t]) life =>
-        if x == sliceMark then pure (if uniq then "SliceMut" else "SliceRef", [.name (life.getD elidedLife) [], t])
-        else pure (if uniq then "(&mut)" else "(&)", [.name x [t]])
+        if x == sliceMark then pure (.named (if uniq then "SliceMut" else "SliceRef"), [.name (life.getD elidedLife) [], t])
+        else pure (.ref uniq, [.name x [t]])
       -- `impl<'a> Tr for &'a str`: for borrowed text, the prelude's `StrRef`
       -- (as `&str` is wherever a type is written).
-      | .ref false (.name "str" []) life => pure ("StrRef", [.name (life.getD elidedLife) []])
-      | .ref true t _ => pure ("(&mut)", [t])
-      | .ref false t _ => pure ("(&)", [t])
+      | .ref false (.name "str" []) life => pure (.named "StrRef", [.name (life.getD elidedLife) []])
+      | .ref uniq t _ => pure (.ref uniq, [t])
       | _ => failAt "an implementation is for a type made with a name, a tuple, a function or a reference"
     -- (A lifetime not written, `&mut [A]`: one of the implementation's own,
     -- as any lifetime.)
@@ -365,14 +364,14 @@ private partial def parseItem : P Item := do
       match ← peek with
       | .ident "fn" =>
         methods := methods.push (← withReader (fun c =>
-          if c.records.contains head then { c with records := "Self" :: c.records } else c)
+          if c.records.contains head.spell then { c with records := "Self" :: c.records } else c)
           parseItem)
       | .ident "unsafe" =>
         -- `unsafe fn`: its body may name what is unsafe, as an `unsafe { .. }`
         -- block's may.
         advance
         match ← withReader (fun c =>
-            if c.records.contains head then { c with records := "Self" :: c.records } else c) parseItem with
+            if c.records.contains head.spell then { c with records := "Self" :: c.records } else c) parseItem with
         | .fn name ps annots ret b => methods := methods.push (.fn name ps annots ret b.unsafeBody)
         | _ => failAt "`unsafe` in an implementation is written before `fn`"
       | .ident "type" =>
@@ -425,7 +424,7 @@ private partial def parseItem : P Item := do
       | .fn name ps annots ret body =>
         let fix := unnamed ps ∘ TypeExpr.withSelf self ∘ called
         Item.fn name ps (annots.map (·.map fix)) (ret.map fix)
-          ((Flat.selfRewrite head (some (tr, Expr.type (.tuple [self])))).body (calledBody body))
+          ((Flat.selfRewrite head.spell (some (tr, Expr.type (.tuple [self])))).body (calledBody body))
       | other => other
     pure (.impl { params := params, trait := (.at tr 0 (trArgs.toList.map (substTypeExpr callable))), head := head, args := args, context := context.toList, methods := written, uses := uses.toList, fixed := fixed.toList })
   | .ident "coerce" =>
@@ -933,7 +932,7 @@ private partial def parseItemGroup : P (List Item) := do
     -- checker sees; `unsafe impl` is the promise.
     | items@(.trait name _ :: _) => pure (items ++ [.fieldNames (attrMark "unsafe_trait") [name] []])
     | items@(.impl { trait := tr, head := head, .. } :: _) =>
-      pure (items ++ [.fieldNames (attrMark "unsafe_impl") [tr.base, head] []])
+      pure (items ++ [.fieldNames (attrMark "unsafe_impl") [tr.base, head.spell] []])
     | _ => failAt "`unsafe` is written before `fn`, `trait` or `impl`, or before a block"
   | .ident "extern" =>
     parseExtern

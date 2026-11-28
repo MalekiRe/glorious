@@ -1387,7 +1387,11 @@ partial def resolveItemF (ctx : Ctx) : Syntax.Item → R (List Syntax.Item)
     pure [.traitInfo (ownName ctx .trait name) supers defaults params assocs]
   | .impl whole@{ params := ps, trait := tr, head := head, context := context, methods := methods, .. } => do
     let (tr', trEntry) ← resolveNamed ctx .trait [] tr.base
-    let (head', headEntry) ← resolveNamed ctx .type [] head
+    let (head', headEntry) ← match head with
+      | .named h => do
+        let (h', e) ← resolveNamed ctx .type [] h
+        pure (Traits.Head.named h', e)
+      | h => pure (h, none)
     -- An implementation is written beside the trait or beside the type, so
     -- that there is one place to look for it and no two can disagree.
     let foreign := fun (e : Option Entry) => match e with

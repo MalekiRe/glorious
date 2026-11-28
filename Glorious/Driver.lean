@@ -263,11 +263,13 @@ partial def checkUnsafeImpls (items : List Syntax.Item) : Except String Unit := 
   for item in all do
     if let .impl { trait := tr, head := head, .. } := item then
       let tr := tr.base
+      let head := head.spell
       if denied.contains (last tr, last head) then
         throw s!"`{last head}` is said not to have `{last tr}` (`impl !{last tr} for {last head}`), and an implementation says it does"
   for item in all do
     if let .impl { trait := tr, head := head, .. } := item then
       let tr := tr.base
+      let head := head.spell
       let said := promised.contains (last tr, last head)
       if traits.contains (last tr) && !said then
         throw s!"`{last tr}` is an `unsafe trait`: its implementation for `{last head}` is written `unsafe impl {last tr} for {last head}`"

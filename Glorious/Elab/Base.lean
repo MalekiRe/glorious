@@ -133,7 +133,7 @@ what the type's `Drop` asks), how its own `Drop` is found if it has one,
 whether it is the type of arrays, and for each constructor (the empty name for
 a tuple) how each field is destroyed, none for a field with nothing to do. -/
 structure Destroy where
-  head : String
+  head : Traits.Head
   given : Nat
   hook : Option DictE
   array : Bool
@@ -219,7 +219,7 @@ def firstOf {κ ν : Type} [BEq κ] [Hashable κ] (l : List (κ × ν)) : Std.Ha
   l.foldl (fun m (k, v) => if m.contains k then m else m.insert k v) {}
 
 /-- The function that makes an implementation a value. -/
-def implDictName (trait head : String) : String := s!"impl {trait} for {head}"
+def implDictName (trait : String) (head : Traits.Head) : String := s!"impl {trait} for {head.spell}"
 
 /-- What the elaborator looks up of a program's traits, by what it looks it
 up by. -/
@@ -244,7 +244,7 @@ def TraitInfo.index (t : TraitInfo) : TraitInfo :=
     boundedAt := firstOf (t.bounded ++ t.destroys.flatMap fun D =>
       if D.given == 0 then [] else
       [(Syntax.implFnName Syntax.destroyTrait D.head Syntax.destroyFn, D.given),
-       ("%destroy from " ++ D.head, D.given), ("%fields " ++ D.head, D.given)])
+       ("%destroy from " ++ D.head.spell, D.given), ("%fields " ++ D.head.spell, D.given)])
     -- (And each destroyer's value: an implementation known as any other.)
     implsAt := firstOf ((t.impls.map fun im => (im.dictFn, im)) ++ t.destroys.map fun D =>
       let dictFn := implDictName Syntax.destroyTrait D.head
@@ -1292,11 +1292,11 @@ def spreadLength (byId : Array (String × List Nat)) (i : Nat) : Nat → Option 
   | 0 => none
   | fuel + 1 =>
     match byId[i]? with
-    | some (f, []) => if f.startsWith (implDictName "Spread" "") then some 0 else none
+    | some (f, []) => if f.startsWith (implDictName "Spread" (.named "")) then some 0 else none
     -- (The rest's `Spread` first; after it, how what is held is destroyed,
     -- where the program asks that of the parts too.)
     | some (f, j :: _) =>
-      if f.startsWith (implDictName "Spread" "") then (spreadLength byId j fuel).map (· + 1) else none
+      if f.startsWith (implDictName "Spread" (.named "")) then (spreadLength byId j fuel).map (· + 1) else none
     | _ => none
 
 end Glorious.Elab

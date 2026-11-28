@@ -1,5 +1,7 @@
 module
 
+public import Glorious.Traits
+
 /-!
 # Surface syntax
 
@@ -486,8 +488,6 @@ def openRowMark : String := "%open"
 whichever implementation it is. -/
 def markerDict : String := "%marker"
 
-/-- The head under which callables are destroyed: by giving them up. -/
-def callableHead : String := "(callable)"
 
 /-- The name an array pattern with a rest has until its clause is written
 out: how many patterns come before the rest, and the identity of its `[`. -/
@@ -529,7 +529,7 @@ def lastSegment (name : String) : String :=
   | parts => parts.getLast!
 
 /-- The function of an implementation: `method` of `trait` for `head`. -/
-def implFnName (trait head method : String) : String := s!"{trait}::{method}@{head}"
+def implFnName (trait : String) (head : Traits.Head) (method : String) : String := s!"{trait}::{method}@{head.spell}"
 
 /-- A written type with each type directly in it made by `f`. -/
 def TypeExpr.mapParts (f : TypeExpr → TypeExpr) : TypeExpr → TypeExpr
@@ -640,9 +640,6 @@ def TraitKey.spelled (k : TraitKey) : String :=
 
 instance : ToString TraitKey := ⟨TraitKey.spelled⟩
 
-/-- What an implementation for every type, `impl<T: Show> Print for T`, is
-for, before it is written out for each type (`expandBlankets`). -/
-def blanketHead : String := "(any)"
 
 /-- The type a tuple of one or more is as its first and the tuple of the
 rest, `(H, ..R)` (`Traits.consHead`, the same name). -/
@@ -658,12 +655,12 @@ def spreadParams : String := "%Spread"
 
 /-- The type an implementation is for, from the name it is made with and its
 arguments: see `Ty.head` in the checker for the names. -/
-def selfTypeOf (head : String) (args : List TypeExpr) : TypeExpr :=
-  if head.startsWith "(tuple" then .tuple args
-  else if head.startsWith "(fn" then .fn args.dropLast (args.getLast?.getD (.tuple []))
-  else if head == "(&mut)" then .ref true (args.headD (.tuple [])) none
-  else if head == "(&)" then .ref false (args.headD (.tuple [])) none
-  else .name head args
+def selfTypeOf (head : Traits.Head) (args : List TypeExpr) : TypeExpr :=
+  match head with
+  | .tuple _ => .tuple args
+  | .fn _ => .fn args.dropLast (args.getLast?.getD (.tuple []))
+  | .ref uniq => .ref uniq (args.headD (.tuple [])) none
+  | h => .name h.spell args
 
 /-- The function that works out the constant `name` at compile time. -/
 def constFnName (name : String) : String := name ++ "$const"
@@ -1014,7 +1011,7 @@ structure ImplOf (α : Type) where
   params : List String
   /-- The trait, at the arguments the implementation gives it. -/
   trait : TraitKey
-  head : String
+  head : Traits.Head
   args : List String
   context : List Cond
   methods : List α

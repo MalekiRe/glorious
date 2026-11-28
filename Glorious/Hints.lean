@@ -167,7 +167,7 @@ partial def tyOf (d : Decls) (vars : List (String × Ty) := []) : TypeExpr → O
     else if x.startsWith "'" then some (.ref .unit)
     -- (A tuple as an implementation for every length sees it, its first
     -- and the rest, `Traits.consHead`.)
-    else if x == "%Cons" then match args with
+    else if x == Syntax.consHead then match args with
       | [h, r] => do
         match ← tyOf d vars r with
         | .tuple ts => pure (.tuple ((← tyOf d vars h) :: ts))

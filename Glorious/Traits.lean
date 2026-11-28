@@ -32,10 +32,48 @@ namespace Glorious.Traits
 -- `Syntax.TraitKey`.)
 variable {κ : Type} [BEq κ] [Hashable κ]
 
+/-- What a type is made with, as an implementation is for one: a declared
+type by its name, a tuple or function of so many, a reference; the view of
+a tuple of one or more as its first and the rest (`consHead`) and of a
+function of any number of arguments (`fnHead`); any type before an
+implementation for every type is written out for each (`blanket`); and how
+the destroying of callables and references is asked (`callable`,
+`reference`). -/
+inductive Head where
+  | named (name : String)
+  | tuple (n : Nat)
+  | fn (n : Nat)
+  | ref (uniq : Bool)
+  | cons
+  | anyFn
+  | blanket
+  | callable
+  | reference
+  /-- A type no implementation is for: one the function being checked is
+  generic in, as a field's type has it. -/
+  | opaque
+  deriving BEq, DecidableEq, Hashable, Inhabited, Repr, Ord
+
+/-- As written in the names made of it (`impl Show for (tuple2)`). -/
+def Head.spell : Head → String
+  | .named n => n
+  | .tuple n => s!"(tuple{n})"
+  | .fn n => s!"(fn{n})"
+  | .ref true => "(&mut)"
+  | .ref false => "(&)"
+  | .cons => "%Cons"
+  | .anyFn => "%Fn"
+  | .blanket => "(any)"
+  | .callable => "(callable)"
+  | .reference => "(reference)"
+  | .opaque => "(opaque)"
+
+instance : ToString Head := ⟨Head.spell⟩
+
 /-- A type as far as finding an implementation is concerned: one made with a
-name, or one the function being checked is generic in. -/
+head, or one the function being checked is generic in. -/
 inductive STy where
-  | con (name : String) (args : List STy)
+  | con (head : Head) (args : List STy)
   | var (id : Nat)
   deriving BEq, Hashable
 
@@ -43,37 +81,21 @@ inductive STy where
 `context` holds: that `Ti` has that trait. -/
 structure Impl (κ : Type) where
   trait : κ
-  head : String
+  head : Head
   arity : Nat
   context : List (κ × Nat)
 
-/-- The head a tuple of one or more has as its first and the tuple of the
-rest: what an implementation for `(H, ..R)` is for, one for every length. -/
-def consHead : String := "%Cons"
-
-/-- The head of a tuple of `n`. -/
-def tupleHead (n : Nat) : String := s!"(tuple{n})"
-
-/-- The head a function of any number of arguments has, as the tuple of
-what it is given and what it gives: what an implementation for `fn(..P) -> R`
-is for. -/
-def fnHead : String := "%Fn"
-
-/-- The head of a function of `n` arguments (its arguments `n` and its
-result). -/
-def fnArityHead (n : Nat) : String := s!"(fn{n})"
-
 /-- A type as an implementation for every length sees it, with that head:
 a tuple of one or more as its first and the tuple of the rest
-(`consHead`); a function as the tuple of what it is given and what it
-gives (`fnHead`). -/
-def consView : String → List STy → Option (String × List STy)
+(`Head.cons`); a function as the tuple of what it is given and what it
+gives (`Head.anyFn`). -/
+def consView : Head → List STy → Option (Head × List STy)
   | _, [] => none
   | head, a :: rest =>
-    if head = tupleHead (rest.length + 1) then some (consHead, [a, .con (tupleHead rest.length) rest])
-    else if head = fnArityHead rest.length then
+    if head = .tuple (rest.length + 1) then some (.cons, [a, .con (.tuple rest.length) rest])
+    else if head = .fn rest.length then
       let all := a :: rest
-      some (fnHead, [.con (tupleHead rest.length) all.dropLast, all.getLast (by simp)])
+      some (.anyFn, [.con (.tuple rest.length) all.dropLast, all.getLast (by simp)])
     else none
 
 /-- How a bound is met: by an implementation, given how each of its conditions
@@ -92,13 +114,13 @@ mutual
 inductive Entails (impls : List (Impl κ)) (givens : Givens κ) : κ → STy → Dict → Prop where
   | given {k : Nat} {tr : κ} {v : Nat} :
       givens[k]? = some (tr, v) → Entails impls givens tr (.var v) (.given k)
-  | impl {i : Nat} {I : Impl κ} {tr : κ} {head : String} {args : List STy} {subs : List Dict} :
+  | impl {i : Nat} {I : Impl κ} {tr : κ} {head : Head} {args : List STy} {subs : List Dict} :
       impls[i]? = some I → I.trait = tr → I.head = head → I.arity = args.length →
       EntailsAll impls givens I.context args subs →
       Entails impls givens tr (.con head args) (.impl i subs)
   /-- A tuple of one or more by an implementation for its first and the
   rest, a function by one for every number of arguments (`consView`). -/
-  | cons {i : Nat} {I : Impl κ} {tr : κ} {head : String} {args args' : List STy} {subs : List Dict} :
+  | cons {i : Nat} {I : Impl κ} {tr : κ} {head : Head} {args args' : List STy} {subs : List Dict} :
       impls[i]? = some I → I.trait = tr → I.arity = 2 →
       consView head args = some (I.head, args') →
       EntailsAll impls givens I.context args' subs →
@@ -118,7 +140,7 @@ end
 /-! ## Finding it -/
 
 /-- The first implementation of `tr` for `head` at this arity, with its place. -/
-def findImpl (tr : κ) (head : String) (n : Nat) : List (Impl κ) → Option (Nat × Impl κ)
+def findImpl (tr : κ) (head : Head) (n : Nat) : List (Impl κ) → Option (Nat × Impl κ)
   | [] => none
   | I :: rest =>
     if I.trait == tr && I.head == head && I.arity == n then some (0, I)
@@ -145,7 +167,7 @@ def collect (f : κ → STy → Option Dict) (args : List STy) :
 one inside another, the implementation for a trait, a head and an arity found
 by `find`; for a tuple of one or more none is, one for its first and the
 rest. A type variable has a trait only if that is assumed. -/
-def solveBy (find : κ → String → Nat → Option (Nat × Impl κ)) (givens : Givens κ) :
+def solveBy (find : κ → Head → Nat → Option (Nat × Impl κ)) (givens : Givens κ) :
     Nat → κ → STy → Option Dict
   | 0, _, _ => none
   | _ + 1, tr, .var v => (findGiven tr v givens).map .given
@@ -173,8 +195,8 @@ as `findImpl`'s is. -/
 
 structure ImplIndex (κ : Type) [BEq κ] [Hashable κ] where
   impls : Array (Impl κ) := #[]
-  first : Std.HashMap (κ × String × Nat) Nat := {}
-  heads : Std.HashMap (κ × String) Nat := {}
+  first : Std.HashMap (κ × Head × Nat) Nat := {}
+  heads : Std.HashMap (κ × Head) Nat := {}
 
 /-- One more implementation, after the others. -/
 def ImplIndex.push (ix : ImplIndex κ) (I : Impl κ) : ImplIndex κ :=
@@ -187,7 +209,7 @@ def ImplIndex.push (ix : ImplIndex κ) (I : Impl κ) : ImplIndex κ :=
 def ImplIndex.ofArray (impls : Array (Impl κ)) : ImplIndex κ := impls.foldl ImplIndex.push {}
 
 /-- The first implementation of `tr` for `head` at this arity, with its place. -/
-def ImplIndex.find (ix : ImplIndex κ) (tr : κ) (head : String) (n : Nat) : Option (Nat × Impl κ) :=
+def ImplIndex.find (ix : ImplIndex κ) (tr : κ) (head : Head) (n : Nat) : Option (Nat × Impl κ) :=
   match ix.first[(tr, head, n)]? with
   | some i =>
     match ix.impls[i]? with
@@ -196,11 +218,11 @@ def ImplIndex.find (ix : ImplIndex κ) (tr : κ) (head : String) (n : Nat) : Opt
   | none => none
 
 /-- The first implementation of `tr` for `head`, at any arity. -/
-def ImplIndex.firstFor (ix : ImplIndex κ) (tr : κ) (head : String) : Option (Impl κ) :=
+def ImplIndex.firstFor (ix : ImplIndex κ) (tr : κ) (head : Head) : Option (Impl κ) :=
   ix.heads[(tr, head)]?.bind (ix.impls[·]?)
 
 /-- Is there an implementation of `tr` for `head`? -/
-def ImplIndex.has (ix : ImplIndex κ) (tr : κ) (head : String) : Bool := ix.heads.contains (tr, head)
+def ImplIndex.has (ix : ImplIndex κ) (tr : κ) (head : Head) : Bool := ix.heads.contains (tr, head)
 
 /-- `solve`, the implementations found by key. -/
 def solveIx (ix : ImplIndex κ) (givens : Givens κ) : Nat → κ → STy → Option Dict :=
@@ -221,8 +243,8 @@ def noOverlap : List (Impl κ) → Bool
 for every length (`J`) would be for too? -/
 def overlapsView (I J : Impl κ) : Bool :=
   (I.trait == J.trait) && decide (0 < I.arity) &&
-    (decide (J.head = consHead) && decide (I.head = tupleHead I.arity)
-      || decide (J.head = fnHead) && decide (I.head = fnArityHead (I.arity - 1)))
+    (decide (J.head = .cons) && decide (I.head = .tuple I.arity)
+      || decide (J.head = .anyFn) && decide (I.head = .fn (I.arity - 1)))
 
 /-- Has no trait an implementation for a tuple of one or more beside one for
 its first and the rest, nor for a function of some number of arguments
@@ -235,7 +257,7 @@ answer, in a step for each implementation rather than for each pair of
 them, which over the library's and a program's thousands made checking a
 module's declarations quadratic. -/
 def noOverlapFast (impls : List (Impl κ)) : Bool := Id.run do
-  let mut seen : Std.HashSet (κ × String × Nat) := {}
+  let mut seen : Std.HashSet (κ × Head × Nat) := {}
   for I in impls do
     if seen.contains (I.trait, I.head, I.arity) then return false
     seen := seen.insert (I.trait, I.head, I.arity)
@@ -244,11 +266,11 @@ def noOverlapFast (impls : List (Impl κ)) : Bool := Id.run do
 /-- `noConsOverlap`, likewise: the traits with an implementation for every
 length of tuple, and for every length of function, found first. -/
 def noConsOverlapFast (impls : List (Impl κ)) : Bool :=
-  let cons : Std.HashSet κ := impls.foldl (fun s J => if J.head == consHead then s.insert J.trait else s) {}
-  let fns : Std.HashSet κ := impls.foldl (fun s J => if J.head == fnHead then s.insert J.trait else s) {}
+  let cons : Std.HashSet κ := impls.foldl (fun s J => if J.head == .cons then s.insert J.trait else s) {}
+  let fns : Std.HashSet κ := impls.foldl (fun s J => if J.head == .anyFn then s.insert J.trait else s) {}
   impls.all fun I =>
-    !(0 < I.arity && (cons.contains I.trait && I.head == tupleHead I.arity
-      || fns.contains I.trait && I.head == fnArityHead (I.arity - 1)))
+    !(0 < I.arity && (cons.contains I.trait && I.head == .tuple I.arity
+      || fns.contains I.trait && I.head == .fn (I.arity - 1)))
 
 /-- Is nothing assumed twice? -/
 def distinct : Givens κ → Bool

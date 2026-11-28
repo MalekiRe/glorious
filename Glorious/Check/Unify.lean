@@ -31,7 +31,7 @@ partial def apart (a b : Ty) : M Bool := do
     if n != m || as.length != bs.length then pure true else anyApart as bs
   | .tuple as, .tuple bs => if as.length != bs.length then pure true else anyApart as bs
   | .con n [h, r], .tuple bs | .tuple bs, .con n [h, r] =>
-    if n == Traits.consHead then
+    if n == Syntax.consHead then
       match bs with
       | [] => pure true
       | x :: xs => do pure ((← apart h x) || (← apart r (.tuple xs)))
@@ -96,11 +96,11 @@ partial def unify (a b : Ty) : M Unit := do
   | .tuple as, .tuple bs => if as.length == bs.length then unifyAll as bs else mismatch a b
   -- (A tuple's first and the rest, `(H, ..R)`, and a tuple of one or more.)
   | .con n [h, r], .tuple (x :: xs) =>
-    if n == Traits.consHead then do unify h x; unify r (.tuple xs)
+    if n == Syntax.consHead then do unify h x; unify r (.tuple xs)
     else if n == Syntax.snocHead then do unify h (.tuple (x :: xs).dropLast); unify r ((x :: xs).getLast (by simp))
     else mismatch a b
   | .tuple (x :: xs), .con n [h, r] =>
-    if n == Traits.consHead then do unify x h; unify (.tuple xs) r
+    if n == Syntax.consHead then do unify x h; unify (.tuple xs) r
     else if n == Syntax.snocHead then do unify (.tuple (x :: xs).dropLast) h; unify ((x :: xs).getLast (by simp)) r
     else mismatch a b
   -- (A callable's arguments as many as a tuple has, `Fn<(..P)>`.)

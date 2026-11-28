@@ -388,7 +388,7 @@ structure ImplDecl where
   /-- Its trait at the arguments it gives it, numbered where two are written
   alike for one type, `Get#1<T>`. -/
   trait : Syntax.TraitKey
-  head : String
+  head : Traits.Head
   /-- How often its functions use a value of a type parameter, where it
   says: `T: Use<[0, *]>`. -/
   uses : List (String × Nat × Option Nat) := []
@@ -1018,7 +1018,7 @@ structure St where
   arguments: their places in `impls`. -/
   implsByBase : Std.HashMap String (Array Nat) := {}
   /-- The same by the trait's name without its arguments and the type's head. -/
-  implsByHead : Std.HashMap (String × String) (Array Nat) := {}
+  implsByHead : Std.HashMap (String × Traits.Head) (Array Nat) := {}
   /-- What fitting found of a trait at a type made of named types and tuples
   alone, while one group's bounds are settled: by the function, the trait,
   the type and arguments spelled, and what the function is given
@@ -1260,12 +1260,12 @@ def implsOfBase (base : String) : M (List ImplDecl) := do
   pure ((s.implsByBase.getD base #[]).toList.filterMap fun i => s.impls[i]?)
 
 /-- Those for types of this head. -/
-def implsOfHead (base head : String) : M (List ImplDecl) := do
+def implsOfHead (base : String) (head : Traits.Head) : M (List ImplDecl) := do
   let s ← get
   pure ((s.implsByHead.getD (base, head) #[]).toList.filterMap fun i => s.impls[i]?)
 
 /-- Has a trait more than one implementation for types of this head? -/
-def severalFor (base : String) : Option String → M Bool
+def severalFor (base : String) : Option Traits.Head → M Bool
   | some head => do pure (((← get).implsByHead.getD (base, head) #[]).size > 1)
   | none => pure false
 
@@ -1373,7 +1373,7 @@ partial def find (t : Ty) : M Ty := do
   -- (A tuple's first and a rest that is known: the tuple; all but its last
   -- known and its last, the same.)
   | .con n [first, rest] =>
-    if n == Traits.consHead then
+    if n == Syntax.consHead then
       match ← find rest with
       | .tuple more => pure (.tuple (first :: more))
       | _ => pure t
@@ -1425,35 +1425,47 @@ partial def Ty.same : Ty → Ty → Bool
   | .ref _ x _, .ref _ y _ => x.same y
   | _, _ => false
 
-/-- The name a type is made with, as an implementation is for one, and its
-arguments: a declared type's own; `(tuple2)` and its parts; `(fn2)`, what the
-function is given and then what it gives; `(&)` or `(&mut)` and what the
-reference is to. -/
-def Ty.head : Ty → Option (String × List Ty)
-  | .con n args => some (n, args)
-  | .tuple parts => some (s!"(tuple{parts.length})", parts)
-  | .fn ps r _ _ _ => some (s!"(fn{ps.length})", ps ++ [r])
-  | .ref (.con ⟨"&mut", _⟩ []) t _ => some ("(&mut)", [t])
-  | .ref _ t _ => some ("(&)", [t])
-  | .rigid r => some (r.spelled, [])
-  | .var _ => none
+/-- What a named type is made with, as an implementation is for one: a
+declared type, or a tuple of one or more as its first and the rest
+(`Syntax.consHead`). -/
+def TyHead.implHead (n : TyHead) : Traits.Head :=
+  if n == Syntax.consHead then .cons else .named n.name
+
+/-- The named type's head an implementation's is (`TyHead.implHead`'s
+other way). -/
+def TyHead.ofImpl : Traits.Head → TyHead
+  | .named n => n
+  | .cons => Syntax.consHead
+  | h => h.spell
+
+/-- What a type is made with, as an implementation is for one, and its
+arguments: a declared type's own; a tuple and its parts; a function, what
+it is given and then what it gives; a reference and what it is to. A type
+the function is generic in has none: no implementation is for it. -/
+def Ty.head : Ty → Option (Traits.Head × List Ty)
+  | .con n args => some (n.implHead, args)
+  | .tuple parts => some (.tuple parts.length, parts)
+  | .fn ps r _ _ _ => some (.fn ps.length, ps ++ [r])
+  | .ref (.con ⟨"&mut", _⟩ []) t _ => some (.ref true, [t])
+  | .ref _ t _ => some (.ref false, [t])
+  | .rigid _ | .var _ => none
 
 /-- The head a type has as the implementations of a trait are for, and its
 arguments: `Ty.head`, but a tuple of one or more that has none of the
 trait for its length is its first and the tuple of the rest
 (`Traits.consHead`), where the trait has one for `(H, ..R)`. -/
-def headFor (base : String) (t : Ty) : M (Option (String × List Ty)) := do
+def headFor (base : String) (t : Ty) : M (Option (Traits.Head × List Ty)) := do
   let s ← get
-  let none_ := fun (h : String) => (s.implsByHead.getD (base, h) #[]).isEmpty
+  let none_ := fun (h : Traits.Head) => (s.implsByHead.getD (base, h) #[]).isEmpty
   match t with
   | .tuple (first :: rest) =>
-    if none_ s!"(tuple{rest.length + 1})" && !none_ Traits.consHead then
-      pure (some (Traits.consHead, [first, .tuple rest]))
+    if none_ (.tuple (rest.length + 1)) && !none_ .cons then
+      pure (some (.cons, [first, .tuple rest]))
     else pure t.head
   -- (A function, where the trait has one for every number of arguments.)
   | .fn ps r _ _ _ =>
-    if none_ s!"(fn{ps.length})" && !none_ Traits.fnHead then
-      pure (some (Traits.fnHead, [.tuple ps, r]))
+    if none_ (.fn ps.length) && !none_ .anyFn then
+      pure (some (.anyFn, [.tuple ps, r]))
     else pure t.head
   | _ => pure t.head
 

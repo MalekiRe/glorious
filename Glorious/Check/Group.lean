@@ -11,7 +11,7 @@ open Syntax
 /-- What a type says of its own uses may only narrow what its fields allow. -/
 def checkUseDecls : M Unit := do
   for (head, must, once) in ((← get).useDecls.toList.map fun (h, m, o) => (h, m, o)).mergeSort (fun a b => a.1 ≤ b.1) do
-    if must && (← get).kimpls.has (.of "Drop") head then
+    if must && (← get).kimpls.has (.of "Drop") (.named head) then
       throw s!"`impl Drop for {Syntax.lastSegment head}`: a `{Syntax.lastSegment head}` has to be used, so one is never destroyed, and `drop` would never run"
     let arity := (((← get).types[head]?).map (·.arity)).getD 0
     let args ← (List.range arity).mapM fun _ => freshTy
@@ -79,15 +79,16 @@ def implWanted (d : FnDecl) (rigid : List (String × Ty)) : M (Option (Ty × Syn
     | some (im, sig) => do
       -- A tuple is the tuple of its parts; any other is made with its name.
       let parts := im.params.filterMap fun p => rigid.lookup p
-      let self ← if im.head.startsWith "(tuple" then pure (Ty.tuple parts)
+      let self ← match im.head with
+        | .tuple _ => pure (Ty.tuple parts)
         -- (A function of as many arguments as a tuple has.)
-        else if im.head == Traits.fnHead then
+        | .anyFn =>
           match parts with
           | [ps, r] => do pure (Ty.fn [.con Syntax.spreadParams [ps]] r [] none (← freshCap))
-          | _ => pure (Ty.con im.head parts)
+          | _ => pure (Ty.con (TyHead.ofImpl im.head) parts)
         -- (A function that performs nothing; a reference with a
         -- lifetime of its own.)
-        else if im.head.startsWith "(fn" then
+        | .fn _ => do
           -- The lifetimes of the references it is given are the
           -- function's to choose at each call: it is one for every
           -- lifetime, as `for<'a> fn(&'a T)` is.
@@ -98,9 +99,8 @@ def implWanted (d : FnDecl) (rigid : List (String × Ty)) : M (Option (Ty × Syn
           unless given.isEmpty do
             modify fun s => { s with ranked := (cap, given.map (·, "'_")) :: s.ranked }
           pure (Ty.fn parts.dropLast (parts.getLast?.getD .unit) [] none cap)
-        else if im.head == "(&mut)" then pure (Ty.ref Ty.uniq (parts.headD .unit) (← freshCap))
-        else if im.head == "(&)" then pure (Ty.ref Ty.shared (parts.headD .unit) (← freshCap))
-        else pure (Ty.con im.head parts)
+        | .ref uniq => do pure (Ty.ref (if uniq then Ty.uniq else Ty.shared) (parts.headD .unit) (← freshCap))
+        | h => pure (Ty.con (TyHead.ofImpl h) parts)
       -- (`Self` written in its body is that type; so is `T` in a copy of
       -- an implementation for every type, `impl<T: Show> .. for T`.)
       let blanket := im.blanket.toList.map (·, self)

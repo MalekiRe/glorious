@@ -156,30 +156,71 @@ partial def capsOf : Ty → List Nat
   | .con _ args | .tuple args => args.flatMap capsOf
   | .var _ | .rigid _ => []
 
-/-- The `k`-th lifetime of a type, as `schemeShape` writes it: with no digit,
-which it numbers anew. -/
-def lifeAt (k : Nat) : String := "life" ++ String.ofList (List.replicate (k + 1) '\'')
+/-- What a lifetime or callable of a function's type holds in the end, as
+callers see it (`Shape`): a lifetime of the type, by its place among the
+type's; a value of a type with variables; a borrow made while it runs; a
+label; what has to be used once or used; a variable it reads or writes. -/
+inductive Held where
+  | life (k : Nat)
+  | ty (t : Ty)
+  | inner | brand | once | must
+  | touch (write : Bool)
 
-/-- A function's type as callers see it: the type, with its variables
-numbered in order; how many bounds, of what; and for each capture of the
-type, what it holds in the end, through captures the type does not have
-(by place among the type's, or what it is). The same of a signature and of
-the body it says, whichever variables each was given. A borrow a callable
-makes while it runs (`inner`) is the function's own, and not a caller's to
-see where it performs nothing: then none can be held across a suspension. -/
-def schemeShape (s : Scheme) : String :=
+/-- Whether two types look alike to callers, as `showTy` writes them: their
+variables any, what callables perform in any order, captures not part of it. -/
+partial def Ty.alike : Ty → Ty → Bool
+  | .var _, .var _ => true
+  | .rigid a, .rigid b => bareName a.spelled == bareName b.spelled
+  | .con n as, .con m bs => n == m && as.length == bs.length && (as.zip bs).all fun (a, b) => a.alike b
+  | .tuple as, .tuple bs => as.length == bs.length && (as.zip bs).all fun (a, b) => a.alike b
+  | .fn ps r effs _ _, .fn qs s effs' _ _ =>
+    ps.length == qs.length && (ps.zip qs).all (fun (a, b) => a.alike b) && r.alike s
+      && effs.length == effs'.length
+      && effs.all fun (e, as) => effs'.any fun (e', bs) =>
+        e == e' && as.length == bs.length && (as.zip bs).all fun (a, b) => a.alike b
+  | .ref how t _, .ref how' t' _ =>
+    let kind := fun (h : Ty) => match h with
+      | .con ⟨"&mut", _⟩ [] => 0
+      | .con ⟨"'", _⟩ [] => 1
+      | _ => 2
+    kind how == kind how' && (kind how == 1 || t.alike t')
+  | _, _ => false
+
+instance : BEq Held where
+  beq
+    | .life a, .life b => a == b
+    | .ty a, .ty b => a.alike b
+    | .inner, .inner | .brand, .brand | .once, .once | .must, .must => true
+    | .touch a, .touch b => a == b
+    | _, _ => false
+
+/-- A function's type as callers see it: the type; the traits its bounds ask,
+in order of name; how many types it uses more than once, lets go of unused
+and calls while holding what has to be used; and for each capture of the
+type, what it holds in the end, through captures the type does not have.
+The same of a signature and of the body it says, whichever variables each
+was given. A borrow a callable makes while it runs (`inner`) is the
+function's own, and not a caller's to see where it performs nothing: then
+none can be held across a suspension. -/
+structure Shape where
+  ty : Ty
+  bounds : List String
+  counts : List Nat
+  held : List (List Held)
+
+def shapeOf (s : Scheme) : Shape :=
   let caps := capsOf s.ty
   let place := fun (c : Nat) => caps.idxOf? c
   let quiet := match s.ty with
     | .fn _ _ effs tail _ => effs.isEmpty && tail.isNone
     | _ => false
-  let rec holds (fuel : Nat) (seen : List Nat) (c : Nat) : List String :=
+  let rec holds (fuel : Nat) (seen : List Nat) (c : Nat) : List Held :=
     match fuel with
     | 0 => []
     | fuel + 1 =>
       (s.edges.filter (·.1 == c)).flatMap fun (_, w) => match w with
         | .ty (.ref (.con ⟨"'", _⟩ []) (.tuple []) c') => match place c' with
-          | some k => [lifeAt k]
+          | some k => [.life k]
           | none => if seen.contains c' then [] else holds fuel (c' :: seen) c'
         -- (A value held whose type is a reference with a lifetime of the
         -- type's own: as that lifetime held, which is what a signature says
@@ -189,62 +230,29 @@ def schemeShape (s : Scheme) : String :=
         | .ty t => match capsOf t with
           -- (A value of a type with no variable and no lifetime holds
           -- nothing of the caller's: an `Int` a callable keeps.)
-          | [] => if (freeTys t).isEmpty then [] else [s!"ty {showTy t}"]
-          | cs => if cs.all (fun c' => (place c').isSome) then cs.filterMap fun c' => (place c').map (lifeAt ·)
+          | [] => if (freeTys t).isEmpty then [] else [.ty t]
+          | cs => if cs.all (fun c' => (place c').isSome) then cs.filterMap fun c' => (place c').map .life
             else cs.flatMap fun c' => match place c' with
-              | some k => [lifeAt k]
+              | some k => [.life k]
               | none => if seen.contains c' then [] else holds fuel (c' :: seen) c'
-        | .inner _ => if quiet then [] else ["inner"]
-        | .brand _ => ["brand"]
-        | .once => ["once"]
-        | .must => ["must"]
+        | .inner _ => if quiet then [] else [.inner]
+        | .brand _ => [.brand]
+        | .once => [.once]
+        | .must => [.must]
         -- (That it is a borrow, not a value: what it is a borrow of says it.)
         | .loan _ => []
-        | .touch _ w => [s!"touch {w}"]
-  let held := caps.map fun c => ((holds 32 [c] c).eraseDups.mergeSort (· ≤ ·))
-  let n := fun (k : Nat) => String.ofList (List.replicate k '|')
-  let text := s!"{showTy s.ty} b{n s.bounds.length} {(s.bounds.map (·.1)).mergeSort (· ≤ ·)} u{n s.dups.length} d{n s.drops.length} s{n s.stays.length} holds {held}"
-  -- (The type's variables by their place among those before it.)
-  let (out, _, cur) := text.foldl (fun (acc : String × List (String × Nat) × String) c =>
-    let (out, seen, cur) := acc
-    if c.isDigit then (out, seen, cur.push c)
-    else if cur.isEmpty then (out.push c, seen, "")
-    else
-      let (k, seen) := match seen.lookup cur with
-        | some k => (k, seen)
-        | none => (seen.length, seen ++ [(cur, seen.length)])
-      ((out ++ s!"#{k}").push c, seen, "")) ("", [], "")
-  out ++ cur
+        | .touch _ w => [.touch w]
+  { ty := s.ty, bounds := (s.bounds.map (·.1)).mergeSort (· ≤ ·)
+    counts := [s.dups.length, s.drops.length, s.stays.length]
+    held := caps.map fun c => (holds 32 [c] c).foldl (fun acc h => if acc.contains h then acc else acc ++ [h]) [] }
 
 /-- Whether what a function's body was found to need of its callers is no
-more than its signature says (`schemeShape` of each): the same type; of the
+more than its signature says (`shapeOf` each): the same type; of the
 traits it asks, those the signature asks; as many types to use more than
 once, to let go and to come back, or fewer; and of what each of its
 lifetimes and callables holds, what the signature says or less. So callers
 checked with the signature are checked with all the body needs. -/
 def schemeWithin (body sig : Scheme) : Bool :=
-  let parts := fun (text : String) =>
-    match text.splitOn " holds " with
-    | [head, held] =>
-      let toks : List String := head.splitOn " "
-      let counts := (toks.drop (toks.length - 3)).map fun (t : String) => t.length - 1
-      let early := toks.take (toks.length - 3)
-      match early.findIdx? (fun (t : String) => t.startsWith "b" && (t.drop 1).all (· == '|')) with
-      | some i =>
-        let ty := " ".intercalate (early.take i)
-        let bounds := ((" ".intercalate (early.drop (i + 1))).drop 1 |>.dropEnd 1 |>.toString).splitOn ", "
-          |>.filter (· != "")
-        let inner := ((held.drop 1).dropEnd 1).toString
-        let lists := if inner.isEmpty then [] else
-          ((inner.drop 1).dropEnd 1).toString.splitOn "], [" |>.map fun (l : String) => (l.splitOn ", ").filter (· != "")
-        some (ty, bounds, counts, lists)
-      | none => none
-    | _ => none
-  -- (What a callable performs, in any order.)
-  let rows := fun (t : String) => (t.splitOn "{").mapIdx (fun i (part : String) =>
-    if i == 0 then part else match part.splitOn "}" with
-      | inner :: rest => "}".intercalate (", ".intercalate ((inner.splitOn ", ").mergeSort (· ≤ ·)) :: rest)
-      | [] => part) |> "{".intercalate
   -- (What holds a reference holds what it is to holds, as Rust's implied
   -- bounds have it: `&'a mut Q<'w>` held, `'w` is.)
   let caps := capsOf sig.ty
@@ -253,20 +261,21 @@ def schemeWithin (body sig : Scheme) : Bool :=
     | .fn ps r _ _ _ => ps.flatMap implied ++ implied r
     | .con _ args | .tuple args => args.flatMap implied
     | .var _ | .rigid _ => []
-  let within := (implied sig.ty).filterMap fun (c, inner) =>
-    (caps.idxOf? c).map fun k => (lifeAt k, inner.filterMap fun c' => (caps.idxOf? c').map lifeAt)
-  let close := fun (h : List String) => h ++ h.flatMap fun x => ((within.lookup x).getD [])
-  match parts (schemeShape body), parts (schemeShape sig) with
-  | some (t, bs, cs, hs), some (t', bs', cs', hs') =>
-    -- (The traits asked are the signature's, in its order: a caller gives a
-    -- dictionary for each, where the signature says.)
-    rows t == rows t' && bs.all bs'.contains && body.bounds.map (·.1) == sig.bounds.map (·.1)
-      && (cs.zip cs').all (fun (a, b) => a ≤ b) && hs.length == hs'.length
-      -- (A lifetime is any place the signature has it: `'a` twice.)
-      && ((hs.zip hs').zipIdx).all fun ((h, h'), i) =>
-        let same := caps.zipIdx.filterMap fun (c, j) => if caps[i]? == some c then some (lifeAt j) else none
-        h.all (close (lifeAt i :: same ++ h')).contains
-  | _, _ => false
+  let within : List (Nat × List Nat) := (implied sig.ty).filterMap fun (c, inner) =>
+    (caps.idxOf? c).map fun k => (k, inner.filterMap fun c' => caps.idxOf? c')
+  let close := fun (h : List Held) => h ++ h.flatMap fun
+    | .life k => ((within.lookup k).getD []).map .life
+    | _ => []
+  let b := shapeOf body
+  let s := shapeOf sig
+  -- (The traits asked are the signature's, in its order: a caller gives a
+  -- dictionary for each, where the signature says.)
+  b.ty.alike s.ty && b.bounds.all s.bounds.contains && body.bounds.map (·.1) == sig.bounds.map (·.1)
+    && (b.counts.zip s.counts).all (fun (x, y) => x ≤ y) && b.held.length == s.held.length
+    -- (A lifetime is any place the signature has it: `'a` twice.)
+    && ((b.held.zip s.held).zipIdx).all fun ((h, h'), i) =>
+      let same := caps.zipIdx.filterMap fun (c, j) => if caps[i]? == some c then some (Held.life j) else none
+      h.all (close (.life i :: same ++ h')).contains
 
 /-- A function's type with what calls of a label it is given give left out:
 a jump gives nothing back, and whatever is wanted where it is made. -/
@@ -285,11 +294,10 @@ def withoutLabelResults (d : FnDecl) (s : Scheme) : Scheme :=
 /-- What a body needs that its signature does not say, as an error: what to
 write (`schemeWithin`). -/
 def beyondSignature (name : String) (sig body : Scheme) : String :=
-  let ty := fun (s : Scheme) => (schemeShape s).splitOn " b" |>.headD ""
   let traits := body.bounds.filterMap fun (tr, _) =>
     if (body.bounds.filter (·.1 == tr)).length > (sig.bounds.filter (·.1 == tr)).length then some tr else none
   let what :=
-    if ty body != ty sig then s!"its body is found to have the type `{ty body}`, and its signature says `{ty sig}`"
+    if !body.ty.alike sig.ty then s!"its body is found to have the type `{showTy body.ty}`, and its signature says `{showTy sig.ty}`"
     else if !traits.isEmpty then
       s!"its body asks {", ".intercalate (traits.eraseDups.map (s!"`{·}`"))} of a type its signature says nothing of: write it after `where`"
     else if body.dups.length > sig.dups.length then
@@ -1108,10 +1116,10 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
           else none
         let mut ctors : List (String × List (Option Elab.DictE)) := []
         -- (A `[T; N]`: each of its elements.)
-        if im.head == "Fixed" then ctors := [("%each", [place 0])]
-        else if im.head.startsWith "(tuple" then
+        if im.head == .named "Fixed" then ctors := [("%each", [place 0])]
+        else if let .tuple _ := im.head then
           ctors := [("", (List.range arity).map place)]
-        else if let some decl := s.types[im.head]? then
+        else if let some decl := (match im.head with | .named n => s.types[n]? | _ => none) then
           for c in decl.ctors do
             if let some sig := s.ctors[c]? then
               -- A field's type, as the solver knows types: a parameter of
@@ -1124,7 +1132,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
                 parts := parts ++ [if plain then none
                   else (Traits.solveIx s.kimpls givens 1000 Syntax.destroyKey (sty f)).map (toDictE s.impls)]
               ctors := ctors ++ [(c, parts)]
-        destroys := destroys.push ⟨im.head, im.context.length, hook, im.head == "Fixed", ctors⟩
+        destroys := destroys.push ⟨im.head, im.context.length, hook, im.head == .named "Fixed", ctors⟩
     let traitInfo : Elab.TraitInfo :=
       { dicts := s.dictTable.toList
         methods := s.methodCalls.toList
