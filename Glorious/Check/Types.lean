@@ -728,7 +728,7 @@ structure St where
   /-- What is known of the program's modules: see `ModuleInfo`. -/
   modules : Syntax.ModuleInfo := {}
   /-- The names of the fields of each constructor declared with names. -/
-  fieldNames : Std.HashMap String (List String) := {}
+  fieldNames : Std.HashMap TyHead (List String) := {}
   /-- The type parameters of the function being checked, each as what it
   stands for while it is. -/
   rigidParams : List (String × Ty) := []
@@ -1039,7 +1039,7 @@ structure St where
   arguments: their places in `impls`. -/
   implsByBase : Std.HashMap TyHead (Array Nat) := {}
   /-- The same by the trait's name without its arguments and the type's head. -/
-  implsByHead : Std.HashMap (String × Traits.Head) (Array Nat) := {}
+  implsByHead : Std.HashMap (TyHead × Traits.Head) (Array Nat) := {}
   /-- What fitting found of a trait at a type made of named types and tuples
   alone, while one group's bounds are settled: by the function, the trait,
   the type and arguments spelled, and what the function is given
@@ -1293,11 +1293,11 @@ def implsOfBase (base : String) : M (List ImplDecl) := do
 /-- Those for types of this head. -/
 def implsOfHead (base : String) (head : Traits.Head) : M (List ImplDecl) := do
   let s ← get
-  pure ((s.implsByHead.getD (base, head) #[]).toList.filterMap fun i => s.impls[i]?)
+  pure ((s.implsByHead.getD (s.headOf base, head) #[]).toList.filterMap fun i => s.impls[i]?)
 
 /-- Has a trait more than one implementation for types of this head? -/
 def severalFor (base : String) : Option Traits.Head → M Bool
-  | some head => do pure (((← get).implsByHead.getD (base, head) #[]).size > 1)
+  | some head => do pure (((← get).implsByHead.getD ((← get).headOf base, head) #[]).size > 1)
   | none => pure false
 
 instance {α : Type} : Inhabited (M α) := ⟨throw "checker: unreachable"⟩
@@ -1511,7 +1511,7 @@ trait for its length is its first and the tuple of the rest
 (`Traits.consHead`), where the trait has one for `(H, ..R)`. -/
 def headFor (base : String) (t : Ty) : M (Option (Traits.Head × List Ty)) := do
   let s ← get
-  let none_ := fun (h : Traits.Head) => (s.implsByHead.getD (base, h) #[]).isEmpty
+  let none_ := fun (h : Traits.Head) => (s.implsByHead.getD (s.headOf base, h) #[]).isEmpty
   match t with
   | .tuple (first :: rest) =>
     if none_ (.tuple (rest.length + 1)) && !none_ .cons then

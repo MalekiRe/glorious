@@ -1046,7 +1046,7 @@ partial def checkArg (scope : Scope) (amb : Row) (what : String) (p : Ty) (a : F
               let st ← get
               pure (match st.types[name]? with
                 | some decl => match decl.ctors with
-                  | [c] => st.fieldNames.contains c
+                  | [c] => st.fieldNames.contains (st.headOf c)
                   | _ => false
                 | none => false)
             | _ => pure false

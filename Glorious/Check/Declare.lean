@@ -791,7 +791,7 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.H
   modify fun s =>
     { s with
       implsByBase := s.implsByBase.insert (s.headOf base) ((s.implsByBase.getD (s.headOf base) #[]).push s.impls.size)
-      implsByHead := s.implsByHead.insert (base, head) ((s.implsByHead.getD (base, head) #[]).push s.impls.size)
+      implsByHead := s.implsByHead.insert (s.headOf base, head) ((s.implsByHead.getD (s.headOf base, head) #[]).push s.impls.size)
       impls := s.impls.push
         { trait := tr, head, params := args, context := ctx, methods, uses, blanket, askedOnly,
           dictFn := Elab.implDictName tr.spelled head, targs, assocs, pvars, fixed, equal, generic, extra,
@@ -872,8 +872,8 @@ def declareTraits (items : List Item) : M Unit := do
           { s with
             implsByBase := s.implsByBase.insert (s.headOf Syntax.destroyTrait)
               ((s.implsByBase.getD (s.headOf Syntax.destroyTrait) #[]).push s.impls.size)
-            implsByHead := s.implsByHead.insert (Syntax.destroyTrait, head)
-              ((s.implsByHead.getD (Syntax.destroyTrait, head) #[]).push s.impls.size)
+            implsByHead := s.implsByHead.insert (s.headOf Syntax.destroyTrait, head)
+              ((s.implsByHead.getD (s.headOf Syntax.destroyTrait, head) #[]).push s.impls.size)
             impls := s.impls.push
               ⟨.of Syntax.destroyTrait, head, [], none, false, (List.range arity).map (s!"T{·}"), ctx, [],
                 Elab.implDictName Syntax.destroyTrait head, [], [], [], [], [], false, [], [], []⟩
@@ -947,7 +947,7 @@ def declare (items : List Item) : M Unit := do
         if let [tr, m] := names then
           modify fun s => { s with unsafeFns := unsafeMethodKey tr m :: s.unsafeFns }
       else unless names.isEmpty do
-        modify fun s => { s with fieldNames := s.fieldNames.insert ctor names }
+        modify fun s => { s with fieldNames := s.fieldNames.insert (s.headOf ctor) names }
     | _ => pure ()
   -- (A declaration refused is said with what else is refused, and what
   -- names it is not checked: `St.declFailed`.)

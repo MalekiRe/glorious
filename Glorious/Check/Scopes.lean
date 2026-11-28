@@ -167,8 +167,8 @@ def fieldIndex (t : Ty) (step : String) : M (Option Nat) := do
         | [c] => some c
         | _ => none
       | none => none
-    let declared := (← get).fieldNames
-    match ctor.bind fun c => declared[c]? with
+    let st ← get
+    match ctor.bind fun c => st.fieldNames[st.headOf c]? with
     | some names =>
       match names.idxOf? step with
       | some i => pure (some i)
