@@ -970,11 +970,6 @@ partial def fnRet (env : Env) (depth : Nat) (g : Nat) (binds : Binds) (params ca
 
 end
 
-/-- The function a function the elaborator made is a copy of, by name:
-`f⟨..⟩'` for implementations, `f@<..>` for an effect's instance. -/
-def baseOf (owner : String) : String :=
-  (((owner.splitOn "⟨").headD owner).splitOn "@<").headD owner
-
 /-- A written type with `TypeExpr.asked` each the type it is asked at. -/
 partial def atAsked (asked : List TypeExpr) : TypeExpr → TypeExpr
   | .asked i => (asked[i]?).getD (.asked i)
@@ -995,8 +990,8 @@ partial def expandProjs (tpl : List ((Nat × String) × TypeExpr)) : TypeExpr �
 
 
 /-- The environment of a program for the forward typing. -/
-def envOf (items : List Item) (out : Elab.Output) (nodeTys : Std.HashMap String (Std.HashMap Nat TypeExpr))
-    (nodeInsts : Std.HashMap String (Std.HashMap Nat (List (InstKey × Option TypeExpr))) := {})
+def envOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (nodeTys : Std.HashMap Syntax.FnName (Std.HashMap Nat TypeExpr))
+    (nodeInsts : Std.HashMap Syntax.FnName (Std.HashMap Nat (List (InstKey × Option TypeExpr))) := {})
     (implTypes : Std.HashMap String (List (String × TypeExpr)) := {})
     (projTypes : Std.HashMap String (List ((Nat × String) × TypeExpr)) := {}) :
     Except String Env := do
@@ -1006,8 +1001,8 @@ def envOf (items : List Item) (out : Elab.Output) (nodeTys : Std.HashMap String 
   -- that take types written out, `expandProjs`.)
   let ex := fun (owner : String) (te : TypeExpr) => expandProjs (projTypes.getD owner []) te
   let said := out.fnNodes.fold (fun m f (owner, clauses) =>
-    let base := baseOf owner
-    match nodeTys[owner]? <|> nodeTys[base]? with
+    let base := names.root owner
+    match (names.fn? owner).bind (nodeTys[·]?) <|> (names.fn? base).bind (nodeTys[·]?) with
     | none => m
     | some tys => clauses.zipIdx.foldl (fun m (locals, c) =>
         locals.foldl (fun m (i, n) => match tys[n]? with
@@ -1015,13 +1010,13 @@ def envOf (items : List Item) (out : Elab.Output) (nodeTys : Std.HashMap String 
           | none => m) m) m) {}
   let selfTy := out.fnNodes.fold (fun m f (owner, _) =>
     if out.fnNames[f]? != some s!"`{owner}`" then m else
-    let base := baseOf owner
-    match (nodeTys[owner]? <|> nodeTys[base]?).bind (·[Flat.selfNode]?) with
+    let base := names.root owner
+    match ((names.fn? owner).bind (nodeTys[·]?) <|> (names.fn? base).bind (nodeTys[·]?)).bind (·[Flat.selfNode]?) with
     | some te => m.insert f (ex owner te)
     | none => m) {}
   let insts := out.fnNodes.fold (fun m f (owner, clauses) =>
-    let base := baseOf owner
-    match nodeInsts[owner]? <|> nodeInsts[base]? with
+    let base := names.root owner
+    match (names.fn? owner).bind (nodeInsts[·]?) <|> (names.fn? base).bind (nodeInsts[·]?) with
     | none => m
     | some is => clauses.zipIdx.foldl (fun m (locals, c) =>
         locals.foldl (fun m (i, n) => match is[n]? with
@@ -1029,19 +1024,19 @@ def envOf (items : List Item) (out : Elab.Output) (nodeTys : Std.HashMap String 
           | none => m) m) m) {}
   let implSelf := out.fnNodes.fold (fun m f (owner, _) =>
     if out.fnNames[f]? != some s!"`{owner}`" then m else
-    let base := baseOf owner
-    match (nodeTys[owner]? <|> nodeTys[base]?).bind (·[Flat.implSelfNode]?) with
+    let base := names.root owner
+    match ((names.fn? owner).bind (nodeTys[·]?) <|> (names.fn? base).bind (nodeTys[·]?)).bind (·[Flat.implSelfNode]?) with
     | some te => m.insert f te
     | none => m) {}
   -- (Not one general in a type its type does not name, `fill<S: Shelf>()`,
   -- nor an implementation's function.)
   let settled := out.fnNodes.fold (fun s f (owner, _) =>
-    let base := baseOf owner
+    let base := names.root owner
     let own := match decls.fns[f]? with
       | some (tparams, _, _) => tparams.any (!·.startsWith "'")
       | none => false
     if own || owner != base || implSelf.contains f then s else
-    match (nodeTys[owner]? <|> nodeTys[base]?).bind (·[Flat.selfNode]?) with
+    match ((names.fn? owner).bind (nodeTys[·]?) <|> (names.fn? base).bind (nodeTys[·]?)).bind (·[Flat.selfNode]?) with
     | some te => if namesRigid te then s else s.insert f
     | none => s) {}
   let implTypes := out.fnNodes.fold (fun m f (owner, _) =>
@@ -1155,12 +1150,12 @@ partial def declsFor (d : Decls) (types : List Ty) (rows : List (Nat × List Ty)
 /-- Core's types, found forward from the checker's: each function at each signature a closure of it is made at, from
 `main`, with each clause's hints, and the declared types and operations
 those use. -/
-def typesOf (items : List Item) (out : Elab.Output) (nodeTys : Std.HashMap String (Std.HashMap Nat TypeExpr))
-    (nodeInsts : Std.HashMap String (Std.HashMap Nat (List (InstKey × Option TypeExpr))) := {})
+def typesOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (nodeTys : Std.HashMap Syntax.FnName (Std.HashMap Nat TypeExpr))
+    (nodeInsts : Std.HashMap Syntax.FnName (Std.HashMap Nat (List (InstKey × Option TypeExpr))) := {})
     (implTypes : Std.HashMap String (List (String × TypeExpr)) := {})
     (projTypes : Std.HashMap String (List ((Nat × String) × TypeExpr)) := {}) :
     Except String Types := do
-  let env ← envOf items out nodeTys nodeInsts implTypes projTypes
+  let env ← envOf items out names nodeTys nodeInsts implTypes projTypes
   let p := out.program
   -- (`main`: run with nothing, performing nothing.)
   let (w, mainTy) := go env 0 p.fns.size 0 { binds := [(.settled, .unit)] } p.main

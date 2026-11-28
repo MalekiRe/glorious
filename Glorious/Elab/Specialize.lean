@@ -632,12 +632,12 @@ def scalarBody (lits : Std.HashMap (String × Nat) LitAs) (name : String) (body 
 written `let mut` (`letMutRewriteF`), a name a clause binds kept in one
 where the clause starts (`heldFirst`). -/
 def promote (b : Blocks) (name : String) (body : Flat.Body) : Flat.Body :=
-  ((b.places[name]?).getD []).foldl (fun body (l, c, x) => (letMutRewriteF l c x).body body) body
+  ((((b.names.fn? name).bind (b.places[·]?))).getD []).foldl (fun body (l, c, x) => (letMutRewriteF l c x).body body) body
 
 /-- A program as the checker read it: each function's body the checker's
 (`Blocks.bodies`), with what it found written where it found it, its places
 made cells (`promote`). -/
 def decidedProgram (b : Blocks) (items : List Syntax.Item) : List Syntax.Item :=
-  items.map (Item.decide fun name _ body => promote b name ((b.bodies[name]?).getD body))
+  items.map (Item.decide fun name _ body => promote b name ((((b.names.fn? name).bind (b.bodies[·]?))).getD body))
 
 end Glorious.Elab

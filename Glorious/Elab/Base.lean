@@ -306,7 +306,7 @@ inductive Adjust where
   | rest (id count : Nat)
   /-- In `owner`, what the `let` of `x` at `line:col` binds (or, at `0:0`, a
   clause binds) is a place: kept in a variable (`Elab.promote`). -/
-  | place (owner : String) (line col : Nat) (x : String)
+  | place (owner : Syntax.FnName) (line col : Nat) (x : String)
 
 /-- `&mut x` of a name that holds a `&mut`, at the node whose identity is
 `node`, written as the borrow again through it that it is, `&mut *x`, as
@@ -646,17 +646,17 @@ structure Blocks where
   /-- The locals of each function the checker found to be places (borrowed
   where they are), by the `let` (`line:col`) or, at `0:0`, the clause that
   binds them: each made a cell where it is bound (`Elab.promote`). -/
-  places : Std.HashMap String (List (Nat × Nat × String)) := {}
+  places : Std.HashMap Syntax.FnName (List (Nat × Nat × String)) := {}
   /-- Each function's body as the checker read it, with what it wrote where
   it found it (`Adjust`), by the name it is checked by: what is
   elaborated in place of the body as written. -/
-  bodies : Std.HashMap String Flat.Body := {}
+  bodies : Std.HashMap Syntax.FnName Flat.Body := {}
   /-- Of each function, the type of each expression whose type the checker
   knows whole, by the node's identity. -/
-  nodeTys : Std.HashMap String (Std.HashMap Nat Syntax.TypeExpr) := {}
+  nodeTys : Std.HashMap Syntax.FnName (Std.HashMap Nat Syntax.TypeExpr) := {}
   /-- Of each function, at each call of a named function, by the callee's
   node: what each of the callee's type parameters is there. -/
-  nodeInsts : Std.HashMap String (Std.HashMap Nat (List (Syntax.InstKey × Option Syntax.TypeExpr))) := {}
+  nodeInsts : Std.HashMap Syntax.FnName (Std.HashMap Nat (List (Syntax.InstKey × Option Syntax.TypeExpr))) := {}
   traits : TraitInfo := {}
   /-- For each function that performs or handles an operation of an effect
   with type parameters, or calls one that does: the places, by the number of

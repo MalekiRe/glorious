@@ -286,6 +286,10 @@ implementation's function written there). -/
 structure NameInfo where
   text : String
   library : Bool := false
+  /-- Of a copy the elaborator makes of a function (for the implementations
+  it is given, `f⟨2,3⟩'`, or for an effect's instance, `take@<Int>`): the
+  number of the function it is a copy of. -/
+  copyOf : Option Nat := none
   deriving Inhabited, Hashable, BEq
 
 /-- The names every compile's table has first, at these numbers: no name;
@@ -319,9 +323,24 @@ def builtinId? (n : String) : Option Nat := builtinNames.idxOf? n
 instance : Hashable Names := ⟨fun t => hash t.infos⟩
 
 /-- `text` in the table, with what is said of it where it is new. -/
-def Names.intern (t : Names) (text : String) (library : Bool := false) : Names :=
+def Names.intern (t : Names) (text : String) (library : Bool := false) (copyOf : Option Nat := none) : Names :=
   if t.ids.contains text then t
-  else { infos := t.infos.push { text, library }, ids := t.ids.insert text t.infos.size }
+  else { infos := t.infos.push { text, library, copyOf }, ids := t.ids.insert text t.infos.size }
+
+/-- The function `text` is a copy of, through copies of copies (itself, of
+one that is no copy or not in the table). -/
+def Names.root (t : Names) (text : String) : String := Id.run do
+  let mut at_ := t.ids[text]?
+  let mut out := text
+  for _ in [0:64] do
+    match at_.bind (t.infos[·]?) with
+    | some info =>
+      out := info.text
+      match info.copyOf with
+      | some j => at_ := some j
+      | none => break
+    | none => break
+  pure out
 
 /-- Does `t` begin with every name of `s`, at the same numbers? -/
 def Names.extends (t s : Names) : Bool :=

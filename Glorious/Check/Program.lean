@@ -84,11 +84,11 @@ a clause binds that is one, said for the elaborator to make it a cell
 again. -/
 def placeLets (decls : List FnDecl) : M Unit := do
   let s ← get
-  let lets := s.placedLets.toList.filter fun p => decls.any (·.name == p.1)
+  let lets := s.placedLets.toList.filter fun p => decls.any (·.fn == p.1)
   -- (A name a clause binds: kept in a variable where the clause starts,
   -- `Elab.heldFirst`.)
   let params := (s.placedNames.toList.filter fun (owner, _, id) =>
-      decls.any (·.name == owner) && !s.placedLetIds.contains id).map (fun (owner, x, _) => (owner, 0, 0, x))
+      decls.any (·.fn == owner) && !s.placedLetIds.contains id).map (fun (owner, x, _) => (owner, 0, 0, x))
   let mine := lets ++ params.eraseDups
   if mine.isEmpty then return
   let ds := mine.map fun (owner, l, c, x) => Elab.Adjust.place owner l c x
@@ -1149,7 +1149,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
         destroys := destroys.toList
         dictTypes := s.dictTypes
         assocs := s.impls.foldl (fun m im => m.insert im.dictFn (implAssocs im)) {} }
-    let places := s.adjust.foldl (fun (m : Std.HashMap String (List (Nat × Nat × String))) d => match d with
+    let places := s.adjust.foldl (fun (m : Std.HashMap FnName (List (Nat × Nat × String))) d => match d with
       | .place owner l c x => m.insert owner ((m.getD owner []) ++ [(l, c, x)])
       | _ => m) {}
     -- (Each body with the coercions applied in it written out where they
@@ -1171,7 +1171,9 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
       let b := { b with idTop := max b.idTop Syntax.Flat.elabIdBase }
       let b := if owners.contains n then Elab.scalarBody lits n b else b
       let b := if cs.isEmpty then b else Elab.coerceFn cs n b
-      m.insert n (Elab.givenBody taking (Elab.unfieldBody info b))) {}
+      match s.fn? n with
+      | some f => m.insert f (Elab.givenBody taking (Elab.unfieldBody info b))
+      | none => m) {}
     -- (Each expression's type as the program has it once checked: what a
     -- trait or a later group decided of it too.)
     -- (What each type read from an implementation that takes types is
@@ -1179,13 +1181,13 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
     let mut projAt : Std.HashMap Nat (Nat × String × List Ty) := {}
     for (v, (j, x, asked)) in s.projAt.toList do
       projAt := projAt.insert v (j, x, ← asked.mapM zonk)
-    let mut nodeTys : Std.HashMap String (Std.HashMap Nat Syntax.TypeExpr) := {}
+    let mut nodeTys : Std.HashMap FnName (Std.HashMap Nat Syntax.TypeExpr) := {}
     for (n, tys) in s.bodyTys.toList do
       let mut m : Std.HashMap Nat Syntax.TypeExpr := {}
       for (e, t) in tys do
         if let some w := (← zonk t).writtenRigid projAt then m := m.insert e w
       nodeTys := nodeTys.insert n m
-    let mut nodeInsts : Std.HashMap String (Std.HashMap Nat (List (Syntax.InstKey × Option Syntax.TypeExpr))) := {}
+    let mut nodeInsts : Std.HashMap FnName (Std.HashMap Nat (List (Syntax.InstKey × Option Syntax.TypeExpr))) := {}
     for (n, is) in s.bodyInsts.toList do
       let mut m : Std.HashMap Nat (List (Syntax.InstKey × Option Syntax.TypeExpr)) := {}
       for (e, ts) in is do

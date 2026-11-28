@@ -950,12 +950,16 @@ def compileSource (src : String) (check : Bool := true)
     -- Core's types, for the lowering, found forward from the checker's
     -- (`Hints`). Where they are not found, the program runs as it is.
     let nodeTys := (blocks.map (·.nodeTys)).getD {}
+    -- (The table with the lowering's copies, each with what it is of.)
+    let names := match lowered with
+      | some st => st.names
+      | none => resolved.info.names
     let nodeInsts := (blocks.map (·.nodeInsts)).getD {}
     let (implTypes, projTypes) := match lowering, lowered with
       | some L, some st => (st.implTypes L.blocks.traits, st.projTypes L.blocks.traits)
       | _, _ => ({}, {})
     let found : Except String Lower.Types :=
-      Trace.timed "types" fun _ => Hints.typesOf declared out nodeTys nodeInsts implTypes projTypes
+      Trace.timed "types" fun _ => Hints.typesOf declared out names nodeTys nodeInsts implTypes projTypes
     let types : Except String (Option Lower.Types) := if !check then .ok none else
       match found with
       | .ok types =>

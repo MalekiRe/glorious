@@ -947,7 +947,10 @@ def declare (items : List Item) : M Unit := do
         if let [tr, m] := names then
           modify fun s => { s with unsafeFns := unsafeMethodKey tr m :: s.unsafeFns }
       else unless names.isEmpty do
-        modify fun s => { s with fieldNames := s.fieldNames.insert (s.headOf ctor) names }
+        -- (Of a constructor; not of what the compiler marks so, `attrMark`.)
+        modify fun s => match s.head? ctor with
+          | some h => { s with fieldNames := s.fieldNames.insert h names }
+          | none => s
     | _ => pure ()
   -- (A declaration refused is said with what else is refused, and what
   -- names it is not checked: `St.declFailed`.)

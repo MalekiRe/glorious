@@ -673,13 +673,13 @@ structure St where
   placedVals : List Nat := []
   /-- Each `let x` that is a place (`placedVals`), by its function and where
   it is: written `let mut x` for the elaborator. -/
-  placedLets : Array (String × Nat × Nat × String) := #[]
+  placedLets : Array (FnName × Nat × Nat × String) := #[]
   /-- The brands of the bindings `placedLets` says. -/
   placedLetIds : List Nat := []
   /-- Each name made a place (`placeVal`): its function, the name and its
   binding's brand. One no `let` binds is a clause's: kept in a variable
   where the clause starts. -/
-  placedNames : Array (String × String × Nat) := #[]
+  placedNames : Array (FnName × String × Nat) := #[]
   /-- The names holding values read so far in the group, by their bindings'
   brands, with what of each was read (the whole, or a field read out of
   it) and where (`armPath`): one borrowed after, where both can run, is

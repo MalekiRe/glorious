@@ -45,6 +45,8 @@ structure Lowering where
   twice : List (String × (Array Nat → String → StateM Copies (Option Syntax.Item)))
   /-- What each constant names. -/
   aliasUses : Std.HashMap String (List String)
+  /-- What each copy for an effect's instance is a copy of. -/
+  instanceOf : Std.HashMap String String := {}
   /-- What each function is lowered from: the item it is written in, and its
   name (`LowerKept`). -/
   srcKeys : Std.HashMap String UInt64 := {}
@@ -160,7 +162,11 @@ def lowering (b : Blocks) (written : List Item) (items : List Syntax.Item) : Exc
           | some it => some <$> (renamed as <$> callsCopied calls it)
           | none => pure none : StateM Copies (Option Syntax.Item))
         if fns.contains n then twice := (n, get) :: twice else fns := fns.insert n get
-  pure { blocks := b, others, fns, twice, aliasUses, srcKeys, globalKey }
+  -- (What each copy for an effect's instance is a copy of.)
+  let instanceOf : Std.HashMap String String := items.foldl (fun m item => match item with
+    | .fn name .. => (inst.names name).foldl (fun m n => if n == name then m else m.insert n name) m
+    | _ => m) {}
+  pure { blocks := b, others, fns, twice, aliasUses, srcKeys, globalKey, instanceOf }
 
 /-- The function a spread is for a list of `n` (`copyFor`), under `name`:
 `spread_split` takes a tuple of `n + 1` apart, its first and a tuple of the
@@ -181,6 +187,24 @@ def spreadItem (name : String) (kind : SpreadKind) (n : Nat) : Syntax.Item :=
 checker numbered them. -/
 def Lowering.start (L : Lowering) : Lowered :=
   { copies := { pool := L.blocks.traits.knownIds, byId := L.blocks.traits.knownPool }, names := L.blocks.names }
+
+/-- `x` in the table of names, and, where it is a copy (for implementations,
+`Copies.byName`, or for an effect's instance, `instanceOf`), what it is a
+copy of first, said with it (`NameInfo.copyOf`). -/
+def Lowering.internCopy (L : Lowering) (copies : Copies) (names : Syntax.Names) (x : String) : Syntax.Names := Id.run do
+  -- (The chain of what each is a copy of, `x` first.)
+  let mut chain : List String := [x]
+  for _ in [0:64] do
+    let last := chain.headD x
+    match (copies.byName[last]?).map (·.1) <|> L.instanceOf[last]? with
+    | some f => if chain.contains f then break else chain := f :: chain
+    | none => break
+  let mut names := names
+  let mut prev : Option Syntax.FnName := none
+  for n in chain do
+    names := names.intern n ((prev.map (·.library)).getD false) (prev.map (·.id))
+    prev := names.fn? n
+  pure names
 
 /-- Lowered on from `st`, through what `roots` reach; none if more copies
 would be made than `copyFuel`. -/
@@ -203,12 +227,9 @@ def Lowering.reachWith (L : Lowering) (st : Lowered) (roots : List String) : Opt
     let key := match src with
       | some h => mixHash h (mixHash L.globalKey st.chain)
       | none => 0
-    -- (Its number: a copy's is made where it is first lowered, the
-    -- library's where what it is of is.)
-    let library := match st.copies.byName[x]? with
-      | some (fn, _, _) => ((st.names.fn? fn).map (·.library)).getD false
-      | none => false
-    st := { st with names := st.names.intern x library }
+    -- (Its number: a copy's is made where it is first lowered, with what
+    -- it is a copy of, and that first; the library's where that is.)
+    st := { st with names := L.internCopy st.copies st.names x }
     let some xName := st.names.fn? x | continue
     if key != 0 then
       if let some k := st.kept[xName]? then
