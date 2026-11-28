@@ -54,6 +54,30 @@ instance : ToString TyHead := ⟨(·.name)⟩
 @[inline] def TyHead.startsWith (h : TyHead) (s : String) : Bool := h.name.startsWith s
 @[inline] def TyHead.endsWith (h : TyHead) (s : String) : Bool := h.name.endsWith s
 
+/-- A function as the checker names what is in one, a body's owner: its
+name, for what is said, and its identity, a number (`FnName.of`); two are
+one where the numbers are. Whether it is the library's (`libraryOwner`) is
+said of it when it is made. -/
+structure FnName where
+  name : String
+  key : UInt64
+  library : Bool
+  deriving Inhabited
+
+instance : BEq FnName := ⟨fun a b => a.key == b.key⟩
+instance : Hashable FnName := ⟨(·.key)⟩
+/-- Of the library: of `std`, `core` or `alloc`, or an implementation's
+function for a type of the library's (`Iterator::next@std::iterator::Zip`). -/
+def libraryName (name : String) : Bool :=
+  ["std::", "core::", "alloc::"].any fun p => name.startsWith p || (name.splitOn ("@" ++ p)).length > 1
+@[inline] def FnName.of (n : String) : FnName := ⟨n, hash n, libraryName n⟩
+instance : Coe String FnName := ⟨FnName.of⟩
+instance : CoeOut FnName String := ⟨(·.name)⟩
+instance : ToString FnName := ⟨(·.name)⟩
+@[inline] def FnName.startsWith (f : FnName) (s : String) : Bool := f.name.startsWith s
+@[inline] def FnName.endsWith (f : FnName) (s : String) : Bool := f.name.endsWith s
+@[inline] def FnName.isEmpty (f : FnName) : Bool := f.name.isEmpty
+
 inductive Ty where
   /-- A type not yet known. -/
   | var (id : Nat)
@@ -324,7 +348,7 @@ inductive UseKind where
 of the computation mentions, and the values the expression around it had
 already computed. -/
 structure Use where
-  owner : String
+  owner : FnName
   pos : String
   kind : UseKind
   scope : Scope
@@ -444,7 +468,7 @@ structure Bound where
   ty : Ty
   call : Nat
   slot : Nat
-  owner : String
+  owner : FnName
   pos : String
   /-- The arguments the trait is asked at, once the bound is one of an
   implementation's own name (`Get<T>` at `Int`). -/
@@ -572,7 +596,7 @@ not known until the group is done. `call` is zero where it is not called. -/
 structure GroupUse where
   call : Nat
   callee : String
-  owner : String
+  owner : FnName
   pos : String
 
 structure St where
@@ -731,7 +755,7 @@ structure St where
   some), which type, the variable that stands for it, the function this is in,
   and where. Once the type asked of is known, the variable is the type its
   implementation says; until then the same question has the same answer. -/
-  assocUses : Array (String × Ty × String × Ty × String × String) := #[]
+  assocUses : Array (String × Ty × String × Ty × FnName × String) := #[]
   /-- What is written of each function's type parameters by way of ordinary
   traits, with the trait's arguments as types: the function, the type
   parameter, the trait, the arguments. -/
@@ -956,7 +980,7 @@ structure St where
   /-- The coercions applied, each with the place it is applied at. -/
   coercions : Array (Elab.Site × String) := #[]
   /-- The function being checked. -/
-  owner : String := ""
+  owner : FnName := FnName.of ""
   /-- The names the computation still mentions after the expression being checked. -/
   later : List String := []
   /-- Names bound in the blocks being read whose values have a `drop` to run
@@ -1022,11 +1046,11 @@ structure St where
   alone, while one group's bounds are settled: by the function, the trait,
   the type and arguments spelled, and what the function is given
   (`solveFitting`, `leavesFitting`). -/
-  solvedFit : PMap (String × Syntax.TraitKey × List UInt64 × Traits.Givens Syntax.TraitKey) (Option Traits.Dict) := {}
+  solvedFit : PMap (FnName × Syntax.TraitKey × List UInt64 × Traits.Givens Syntax.TraitKey) (Option Traits.Dict) := {}
   /-- How each type's values are destroyed, as found in a group: by the type
   as the solver has it and what the function is given. -/
   destroyFit : Std.HashMap (Traits.STy × Traits.Givens Syntax.TraitKey) (Option Traits.Dict) := {}
-  leavesFit : PMap (String × Syntax.TraitKey × List UInt64) (List (Syntax.TraitKey × Nat × Ty × List Ty)) := {}
+  leavesFit : PMap (FnName × Syntax.TraitKey × List UInt64) (List (Syntax.TraitKey × Nat × Ty × List Ty)) := {}
   /-- What the implementation whose function is being checked says of types
   made of its type parameters, `(..R): Registers<S>`: the trait at its
   arguments and the type, spelled, as this function names them. -/
@@ -1065,7 +1089,7 @@ structure St where
   dictByShape : Std.HashMap (String × List USize) Elab.DictE := {}
   /-- `leavesFit` by where the type and its arguments are, kept with them so
   that no other object comes to be there. -/
-  leavesAt : PMap (String × Syntax.TraitKey × USize × List USize) (Ty × List Ty × List (Syntax.TraitKey × Nat × Ty × List Ty)) := {}
+  leavesAt : PMap (FnName × Syntax.TraitKey × USize × List USize) (Ty × List Ty × List (Syntax.TraitKey × Nat × Ty × List Ty)) := {}
   /-- The implementations as `Traits.solve` sees them, in the same order. -/
   kimpls : Traits.ImplIndex Syntax.TraitKey := {}
   /-- The bounds of the scheme last instantiated, at that use. -/
@@ -1354,10 +1378,7 @@ def unseenEdges (cap : Nat) : M (Option (Array (Nat × Captured))) := do
   some <$> edgesFrom root
 
 /-- A function of the library, which is checked once for every program. -/
-def libraryOwner (owner : String) : Bool :=
-  -- (Or an implementation's function, of a trait of the prelude's, for a
-  -- type of the library's: `Iterator::next@std::iterator::Zip`.)
-  ["std::", "core::", "alloc::"].any fun p => owner.startsWith p || (owner.splitOn ("@" ++ p)).length > 1
+def libraryOwner (owner : FnName) : Bool := owner.library
 
 /-- Follow a type variable to what it stands for. -/
 partial def find (t : Ty) : M Ty := do

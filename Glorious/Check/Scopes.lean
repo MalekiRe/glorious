@@ -147,7 +147,7 @@ where
       let s ← get
       if let some (home, pubs) := s.modules.fieldVis.lookup name then
         if pubs[idx]? == some false then
-          if let some here := s.modules.homes.lookup s.owner then
+          if let some here := s.modules.homes.lookup s.owner.name then
             unless here == home do
               throw s!"this field of `{Syntax.lastSegment name}` is not `pub`: only the module that declares `{Syntax.lastSegment name}` can read or borrow it"
       match (sig.fieldsAt args)[idx]? with
@@ -568,7 +568,7 @@ and the same question asked twice has one answer. -/
 def settleAssocs : M Unit := do
   let uses := (← get).assocUses
   modify fun s => { s with assocUses := #[] }
-  let mut left : Array (String × Ty × String × Ty × String × String) := #[]
+  let mut left : Array (String × Ty × String × Ty × FnName × String) := #[]
   for (tr, subject, name, a, owner, pos) in uses do
     let fit := fun (what : String) (found : Ty) => do
       try unifyAt what found a catch e => throw (pos ++ e)
@@ -678,7 +678,7 @@ partial def settleAssocsAll (fuel : Nat := 256) : M Unit := do
 implementations (`where I: Iterator<Item = A>`), said of a use of it at
 `at_`: false where what is known says otherwise. What is not known yet is
 found once what it is asked of is. -/
-def fitConditions (im : ImplDecl) (at_ : List (Nat × Ty)) (hargs : List Ty) (owner pos : String) :
+def fitConditions (im : ImplDecl) (at_ : List (Nat × Ty)) (hargs : List Ty) (owner : FnName) (pos : String) :
     M Bool := do
   for (j, asked, name, said) in im.equal do
     if let some subject := hargs[j]? then
@@ -994,7 +994,7 @@ def checkDups (dups : Array (Ty × String)) : M Unit := do
         let through := (why.splitOn "reading through a reference").length > 1
         -- (Of a `drop`: the function being checked, or the one a requirement
         -- checked again at the end was made in, which its message names.)
-        let inDrop := (s.owner.splitOn "@").head? == some "Drop::drop" || (why.splitOn "in `Drop::drop@").length > 1
+        let inDrop := (s.owner.name.splitOn "@").head? == some "Drop::drop" || (why.splitOn "in `Drop::drop@").length > 1
         let home := inDrop && s.kimpls.impls.any fun I => I.trait == .of "Drop" && bareName I.head == name
         let observed := (why.splitOn "to choose a clause").length > 1
         if through && (home || observed) then continue

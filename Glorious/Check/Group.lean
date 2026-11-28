@@ -255,7 +255,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
       match (im.params[j]?).bind fun p => rigid.lookup p with
       | some subject =>
         let mine := im.pvars.filterMap fun (p, id) => (rigid.lookup p).map fun t => (id, t)
-        let use := (asked, subject, name, subst mine [] [] said, d.name, "")
+        let use := (asked, subject, name, subst mine [] [] said, FnName.of d.name, "")
         modify fun s => { s with assocUses := s.assocUses.push use }
       | none => pure ()
   -- A row parameter stands for a row no one here knows: it is held as

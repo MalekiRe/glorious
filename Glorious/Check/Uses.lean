@@ -135,7 +135,7 @@ def checkAparts : M Unit := do
   for (t, pos, _) in s.aparts do
     if let .con n _ ← find t then
       if s.kimpls.has (.of "Drop") n then
-        if let some here := s.modules.homes.lookup s.owner then
+        if let some here := s.modules.homes.lookup s.owner.name then
           let home := "::".intercalate ((n.name.splitOn "::").dropLast)
           unless here == home do
             throw s!"{pos}`{Syntax.lastSegment n}` has `Drop`, so only the module that declares it can take a field out of one: what `drop` does would not be done. Borrow the field, or ask the module for it"

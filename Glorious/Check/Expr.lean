@@ -2824,7 +2824,7 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
       if let .con n _ := result then
         let s ← get
         if !ps.isEmpty && s.kimpls.has (.of "Drop") n then
-          if let some here := s.modules.homes.lookup s.owner then
+          if let some here := s.modules.homes.lookup s.owner.name then
             let home := "::".intercalate ((n.name.splitOn "::").dropLast)
             unless here == home do
               throw s!"`{Syntax.lastSegment n}` has `Drop`, so only the module that declares it can take one apart with a pattern: what `drop` does would not be done"
@@ -2977,7 +2977,7 @@ partial def inferCallable (scope : Scope) (annots : List (Option Ty)) (ret : Opt
       let here := (← get).pos
       let at_ := if b.wrapsResult body then site j else none
       -- (In an arm: the branch of an `if` it is, or the clause.)
-      let arm := match (← get).altArms[((← get).owner, id)]? with
+      let arm := match (← get).altArms[((← get).owner.name, id)]? with
         | some (g, k) => (2 * g + 1, k)
         | none => (2 * id, j)
       -- (Where the clause's statements are is theirs: what follows it is

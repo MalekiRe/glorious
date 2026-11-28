@@ -24,7 +24,7 @@ structure StDelta where
   rest : St
   /-- Where the implementations the check declared start. -/
   implsStart : Nat
-  assocUses : ArrD (String × Ty × String × Ty × String × String)
+  assocUses : ArrD (String × Ty × String × Ty × FnName × String)
   part0 : StDelta0
   part1 : StDelta1
   part2 : StDelta2

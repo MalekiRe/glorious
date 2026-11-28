@@ -828,7 +828,7 @@ def coerceTo (scope : Scope) (amb : Row) (expected actual : Ty) : M (List String
   let mut fits : List String := []
   -- A coercion applies in the module that declares it and in one that brings
   -- its function in with `use`.
-  let mine := (s.modules.homes.lookup s.owner).bind fun home => s.modules.coercions.lookup home
+  let mine := (s.modules.homes.lookup s.owner.name).bind fun home => s.modules.coercions.lookup home
   for name in s.coercing.filter fun name => (mine.map (·.contains name)).getD true do
     if (scope.lookup name).isNone then
       if let some scheme := s.fns[name]? then

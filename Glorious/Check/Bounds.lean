@@ -406,7 +406,7 @@ end
 mutual
 
 /-- `leaves`, where implementations are chosen by fitting types. -/
-partial def leavesFitting (pos : String) (key : Syntax.TraitKey) (t : Ty) (args : List Ty) (owner : String := "")
+partial def leavesFitting (pos : String) (key : Syntax.TraitKey) (t : Ty) (args : List Ty) (owner : FnName := FnName.of "")
     (via : List (String × Ty) := []) (asking : List ((Syntax.TraitKey × List UInt64) × Ty) := []) : M (List (Syntax.TraitKey × Nat × Ty × List Ty)) := do
   if key == Syntax.destroyKey then
     -- (A type of nothing still to be found, and no type parameter: how it
@@ -438,7 +438,7 @@ partial def leavesFitting (pos : String) (key : Syntax.TraitKey) (t : Ty) (args 
   modify fun s => { s with leavesFit := s.leavesFit.insert k ls, leavesAt := s.leavesAt.insert at_ (t', args', ls) }
   pure ls
 
-partial def leavesFittingNow (pos : String) (key : Syntax.TraitKey) (t : Ty) (args : List Ty) (owner : String := "")
+partial def leavesFittingNow (pos : String) (key : Syntax.TraitKey) (t : Ty) (args : List Ty) (owner : FnName := FnName.of "")
     (via : List (String × Ty) := []) (asking : List ((Syntax.TraitKey × List UInt64) × Ty) := []) : M (List (Syntax.TraitKey × Nat × Ty × List Ty)) := do
   let t ← find t
   -- (How a value is destroyed is found by the type's shape alone, as
@@ -1325,7 +1325,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
    let now := waiting
    waiting := []
    for b in now do
-    let givens := (givensOf.lookup b.owner).getD []
+    let givens := (givensOf.lookup b.owner.name).getD []
     -- (A need at arguments decided since, by a written bound, `T: Unlinks<?>`
     -- with `T: Unlinks<T>` written: that bound's, its key spelled again.)
     let b ← if b.args.isEmpty || givens.any (·.1 == b.trait) then pure b else do
@@ -1413,7 +1413,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
     unless theirs.isEmpty do
       if u.call == 0 then
         throw (inFunction u.owner s!"{u.pos}`{u.callee}` needs a trait of a type it is used at, so it is called where it is named: write a block that calls it")
-      let mine := (givensOf.lookup u.owner).getD []
+      let mine := (givensOf.lookup u.owner.name).getD []
       for g in theirs do
         match mine.idxOf? g with
         | some i => table := record table u.call (.param i)
