@@ -546,7 +546,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
   -- (The machine's operations, `#[intrinsic]`: each has the type its
   -- signature says, which is declared with the rest; it has no body.)
   let intrinsic := items.filterMap fun
-    | .fieldNames mark [n] _ => if mark == Syntax.attrMark "intrinsic" then some n else none
+    | .attr .intrinsic [n] => some n
     | _ => none
   let (machine, decls) := decls.partition (intrinsic.contains ·.name)
   -- What is asked of a declared type's parameters: a trait without arguments

@@ -577,6 +577,9 @@ structure ModuleInfo where
   /-- The packs of what an `is` found, each by its name with the names it
   holds (`packName`). -/
   packs : List (String × List String) := []
+  /-- The module each declared type is written in, by its name in the whole
+  program. -/
+  typeHomes : List (String × String) := []
   /-- The table of the compile's names (`Names`). -/
   names : Names := {}
   deriving Hashable
@@ -883,12 +886,6 @@ def rowMark : String := "%row"
 def rowParam (p : String) : Option String :=
   if p.endsWith ": EffectRow" then some (String.ofList (p.toList.take (p.length - ": EffectRow".length))) else none
 
-/-- An attribute, `#[name]` before a declaration or `#![name]` at the top of a
-text, is kept beside the declarations as the names of a constructor's fields
-are: under this mark and its name, with what it is written of and what it is
-given. -/
-def attrMark (name : String) : String := "%attr:" ++ name
-
 /-- The type parameter a function written `-> !` gives: whatever is wanted. -/
 def neverParam : String := "%never"
 
@@ -1190,6 +1187,30 @@ structure ImplOf (α : Type) where
   askedOnly : Bool := false
   deriving Hashable
 
+/-- What an attribute says of what it is written beside (`Item.attr`), and
+what the item's names are of. -/
+inductive Attr where
+  /-- `#[intrinsic]` on a function: one of the machine's own. Its name. -/
+  | intrinsic
+  /-- `unsafe trait`: its implementations promise more than the checker
+  sees. The trait. -/
+  | unsafeTrait
+  /-- `unsafe impl Trait for Type`: the promise. The trait and the type. -/
+  | unsafeImpl
+  /-- `impl !Trait for Type {}`: no implementation says otherwise. The trait
+  and the type. -/
+  | negativeImpl
+  /-- A trait's `unsafe fn`. The trait and the function. -/
+  | unsafeMethod
+  /-- What a function generic in `T` may take a trait of `T` to be met by
+  (`Resolve`): the trait, and the traits of `T` its implementation for
+  every type asks. -/
+  | blanketImpl
+  /-- `#![no_std]` or `#![no_implicit_prelude]`: the text is read without
+  the library's names. -/
+  | bare
+  deriving Inhabited, Hashable, BEq, Repr
+
 /-- What a type parameter is where a use does not write it, `struct S<T,
 U = Vec<T>>` or `trait Add<R = Self>`: its place among the parameters
 (`at_`), how many lifetimes come before it (a use that writes no lifetime
@@ -1239,6 +1260,8 @@ inductive Item where
   them, and the place of a last one written `..T`, which takes the rest of
   a use's arguments as one tuple: beside the declaration. -/
   | typeDefaults (type : String) (defaults : List TypeDefault) (variadic : Option Nat)
+  /-- What an attribute says (`Attr`), of the names it is of. -/
+  | attr (a : Attr) (names : List String)
   /-- What a trait has beside its functions: the traits a type must have to
   have it (`trait Ord: Eq`), the functions it gives a body, which an
   implementation that does not give them gets, its own type parameters
@@ -1266,7 +1289,7 @@ deriving instance Hashable for OpDecl, Bound, Item
 the machine's operation, and its declaration is the checker's alone. -/
 def Item.withoutIntrinsics (items : List Item) : List Item :=
   let own := items.filterMap fun
-    | .fieldNames mark [n] _ => if mark == attrMark "intrinsic" then some n else none
+    | .attr .intrinsic [n] => some n
     | _ => none
   if own.isEmpty then items else items.filter fun
     | .fn n .. => !own.contains n

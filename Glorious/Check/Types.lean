@@ -101,8 +101,6 @@ structure Row where
 def Ty.int : Ty := .con (.builtin "Int") []
 
 /-- How a trait's `unsafe fn` is known among the unsafe functions. -/
-def unsafeMethodKey (tr m : String) : String := s!"%method {Syntax.lastSegment tr}::{m}"
-
 def Ty.unit : Ty := .tuple []
 
 /-- How a reference borrows: for writing too, with nothing else using the
@@ -1135,6 +1133,8 @@ structure St where
   /-- The functions that can be named only where `unsafe` is written, and
   whether what is being checked is in a block written `unsafe { .. }`. -/
   unsafeFns : List String := []
+  /-- A trait's functions declared `unsafe fn`: the trait and the function. -/
+  unsafeMethods : List (String × String) := []
   unsafeBlock : Bool := false
   dropSites : Array (Elab.DropSite × Nat) := #[]
   /-- Where the patterns being read are, and how many `_` they have had so

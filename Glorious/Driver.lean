@@ -252,34 +252,32 @@ partial def checkUnsafeImpls (items : List Syntax.Item) : Except String Unit := 
     | .module _ (some body) :: rest => flat body ++ flat rest
     | i :: rest => i :: flat rest
   let all := flat items
-  let last := fun (s : String) => (s.splitOn "::").getLast!
+  let shown := Syntax.lastSegment
   let traits := all.filterMap fun
-    | .fieldNames mark [name] _ => if mark == Syntax.attrMark "unsafe_trait" then some name else none
+    | .attr .unsafeTrait [name] => some name
     | _ => none
   let promised := all.filterMap fun
-    | .fieldNames mark [tr, head] _ =>
-      if mark == Syntax.attrMark "unsafe_impl" then some (last tr, last head) else none
+    | .attr .unsafeImpl [tr, head] => some (tr, head)
     | _ => none
   -- `impl !Trait for Type {}`: no implementation says otherwise.
   let denied := all.filterMap fun
-    | .fieldNames mark [tr, head] _ =>
-      if mark == Syntax.attrMark "negative_impl" then some (last tr, last head) else none
+    | .attr .negativeImpl [tr, head] => some (tr, head)
     | _ => none
   for item in all do
     if let .impl { trait := tr, head := head, .. } := item then
       let tr := tr.base
       let head := head.spell
-      if denied.contains (last tr, last head) then
-        throw s!"`{last head}` is said not to have `{last tr}` (`impl !{last tr} for {last head}`), and an implementation says it does"
+      if denied.contains (tr, head) then
+        throw s!"`{shown head}` is said not to have `{shown tr}` (`impl !{shown tr} for {shown head}`), and an implementation says it does"
   for item in all do
     if let .impl { trait := tr, head := head, .. } := item then
       let tr := tr.base
       let head := head.spell
-      let said := promised.contains (last tr, last head)
-      if traits.contains (last tr) && !said then
-        throw s!"`{last tr}` is an `unsafe trait`: its implementation for `{last head}` is written `unsafe impl {last tr} for {last head}`"
-      if !traits.contains (last tr) && said then
-        throw s!"`unsafe impl {last tr} for {last head}`: `{last tr}` is not an `unsafe trait`"
+      let said := promised.contains (tr, head)
+      if traits.contains tr && !said then
+        throw s!"`{shown tr}` is an `unsafe trait`: its implementation for `{shown head}` is written `unsafe impl {shown tr} for {shown head}`"
+      if !traits.contains tr && said then
+        throw s!"`unsafe impl {shown tr} for {shown head}`: `{shown tr}` is not an `unsafe trait`"
 
 /-- The prelude read, once. -/
 def readPrelude : Thunk (Except String (List Syntax.Item × Syntax.Fixities)) := Thunk.mk fun _ =>
@@ -557,7 +555,6 @@ def parseProgram (src : String) (files : List (List String × String)) (check : 
         pure (wrap (.module name (some (← fill fuel (path ++ [name]) body))))
       | _, _ => pure item
   let (items, made) ← (fill 64 [] items).run []
-  checkUnsafeImpls items
   pure (prelude, items, made, ownRead ++ unread, itemsMade)
 
 /-- A program's items as the resolver gives them, each module's after a mark
@@ -746,6 +743,7 @@ def compileSource (src : String) (check : Bool := true)
   -- the same: `Syntax.Flat.FrontMemo`.)
   let front : Syntax.Flat.FrontMemo := { kept := m.front, keep := memos.isSome }
   let resolved ← Trace.timed "resolve names" fun _ => Syntax.Modules.resolve prelude items (memos.map (·.units))
+  checkUnsafeImpls resolved.items
   let (firstItems, unitItems) := unitsOfFlat resolved.items resolved.info.unitUses
   let resolved := { resolved with items :=
     firstItems ++ unitItems.flatMap (fun (k, is) => (Syntax.Item.fieldNames Syntax.unitMark [k] []) :: is) }

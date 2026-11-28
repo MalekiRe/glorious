@@ -815,9 +815,8 @@ def declareImpl (i : Syntax.ImplOf Item) : M Unit := do
 /-- Read the traits and their implementations. Types are declared by now. -/
 def declareTraits (items : List Item) : M Unit := do
   for item in items do
-    if let .fieldNames mark (tr :: asked) [] := item then
-      if mark == Syntax.attrMark "blanket_impl" then
-        modify fun s => { s with blanketTraits := (tr, asked) :: s.blanketTraits }
+    if let .attr .blanketImpl (tr :: asked) := item then
+      modify fun s => { s with blanketTraits := (tr, asked) :: s.blanketTraits }
   -- `Drop` is the compiler's: its function is run on what a variable holds
   -- when the variable's block ends.
   let dropSelf ← match ← freshTy with
@@ -941,13 +940,9 @@ def declare (items : List Item) : M Unit := do
       { s with aliases := s.aliases.insert (s.headOf name) value, runAliases := s.runAliases.insert name value }
     | .coerce name => modify fun s => { s with coercing := s.coercing ++ [name] }
     | .unsafeFn name => modify fun s => { s with unsafeFns := name :: s.unsafeFns }
+    | .attr .unsafeMethod [tr, m] => modify fun s => { s with unsafeMethods := (tr, m) :: s.unsafeMethods }
     | .fieldNames ctor names _ =>
-      if ctor == Syntax.attrMark "unsafe_method" then
-        -- (A trait's `unsafe fn`, by the trait's last name and its own.)
-        if let [tr, m] := names then
-          modify fun s => { s with unsafeFns := unsafeMethodKey tr m :: s.unsafeFns }
-      else unless names.isEmpty do
-        -- (Of a constructor; not of what the compiler marks so, `attrMark`.)
+      unless names.isEmpty do
         modify fun s => match s.head? ctor with
           | some h => { s with fieldNames := s.fieldNames.insert h names }
           | none => s

@@ -134,8 +134,7 @@ def checkAparts : M Unit := do
     if let .con n _ ← find t then
       if s.kimpls.has (.of "Drop") n.implHead then
         if let some here := s.modules.homes.lookup s.owner.name then
-          let home := "::".intercalate ((n.name.splitOn "::").dropLast)
-          unless here == home do
+          unless s.modules.typeHomes.lookup n.name == some here do
             throwThe Syntax.Said (whyAt pos s!"`{Syntax.lastSegment n}` has `Drop`, so only the module that declares it can take a field out of one: what `drop` does would not be done. Borrow the field, or ask the module for it")
 
 def checkDrops (drops : Array (Ty × Syntax.Said)) (callables : Bool := false) : M Unit := do

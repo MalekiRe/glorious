@@ -119,7 +119,7 @@ private partial def parseItem : P Item := do
       let _ ← parseGenerics
       expectPunct "{"
       expectPunct "}"
-      return .fieldNames (attrMark "negative_impl") [tr, head] []
+      return .attr .negativeImpl [tr, head]
     let tr ← expectPath
     -- `impl From<Int> for u8`: the trait's own arguments, kept among what
     -- the implementation declares.
@@ -619,7 +619,7 @@ private partial def parseTrait : P (List Item) := do
   let info : List Item :=
     if supers.isEmpty && defaults.isEmpty && params.isEmpty && assocs.isEmpty then []
     else [.traitInfo name supers.toList defaults.toList params assocs.toList pdefaults]
-  pure (.trait name methods.toList :: info ++ unsafeMethods.toList.map fun m => .fieldNames (attrMark "unsafe_method") [name, m] [])
+  pure (.trait name methods.toList :: info ++ unsafeMethods.toList.map fun m => .attr .unsafeMethod [name, m])
 
 /-- What is written before a declaration in `#[..]`, and the declaration:
 `next` reads the declaration. A function of its own, as the one below is,
@@ -649,13 +649,13 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
   if inner then
     unless name == "no_std" || name == "no_implicit_prelude" do
       failAt s!"`#![{name}]` is not known: `#![no_std]` and `#![no_implicit_prelude]` are"
-    return [.fieldNames (attrMark name) [] []]
+    return [.attr .bare []]
   -- `#[fallback] impl ..`: the implementation a type nothing decides is
   -- taken to have, where the trait is asked of it.
   if name == "intrinsic" then
     let items ← withReader (fun ctx => { ctx with intrinsic := true }) next
     return items ++ items.filterMap fun
-      | .fn n .. | .pub _ (.fn n ..) => some (.fieldNames (attrMark "intrinsic") [n] [])
+      | .fn n .. | .pub _ (.fn n ..) => some (.attr .intrinsic [n])
       | _ => none
   if name == "fallback" then
     let items ← next
@@ -756,7 +756,7 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
           Item.fnOf s!"{n}::c_read" [] [some usize] (some self) [.mk [.var "%at"] [.expr built]],
           .unsafeFn s!"{n}::c_read"]
   match subject with
-  | some n => pure (items ++ made ++ [.fieldNames (attrMark name) [n, arg] []])
+  | some _ => pure (items ++ made)
   | none => failAt s!"`#[{name}]` is written before a type or a function"
 
 /-- `extern "C" { .. }`: the functions it declares. -/
@@ -924,9 +924,9 @@ private partial def parseItemGroup : P (List Item) := do
     | items@(.fn name _ _ _ _ :: _) => pure (items ++ [.unsafeFn name])
     -- `unsafe trait`: one whose implementations promise more than the
     -- checker sees; `unsafe impl` is the promise.
-    | items@(.trait name _ :: _) => pure (items ++ [.fieldNames (attrMark "unsafe_trait") [name] []])
+    | items@(.trait name _ :: _) => pure (items ++ [.attr .unsafeTrait [name]])
     | items@(.impl { trait := tr, head := head, .. } :: _) =>
-      pure (items ++ [.fieldNames (attrMark "unsafe_impl") [tr.base, head.spell] []])
+      pure (items ++ [.attr .unsafeImpl [tr.base, head.spell]])
     | _ => failAt "`unsafe` is written before `fn`, `trait` or `impl`, or before a block"
   | .ident "extern" =>
     parseExtern

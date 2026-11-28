@@ -426,14 +426,13 @@ def expandBlankets (items : List Item) : List Item := Id.run do
   -- (Those another implementation for every type gave, by which.)
   let mut byBlanket : Std.HashMap (String × Traits.Head × List String) (List Nat) := {}
   -- (`impl !Print for Secret {}`: not written out for that type.)
-  let last := fun (s : String) => (s.splitOn "::").getLast!
   let denied := rest.filterMap fun
-    | (.fieldNames mark [tr, head] _) => if mark == attrMark "negative_impl" then some (last tr, last head) else none
+    | .attr .negativeImpl [tr, head] => some (tr, head)
     | _ => none
   -- (What a function generic in `T` may take a trait of `T` to be met by.)
   let mut out : Array Item := (blankets.map fun (_, tr, t, ctx, _, _) =>
-    (.fieldNames (attrMark "blanket_impl")
-      (tr.base :: ctx.filterMap fun (c : Cond) => if c.subject == t then some c.trait.base else none) [])).toArray
+    Item.attr .blanketImpl
+      (tr.base :: ctx.filterMap fun (c : Cond) => if c.subject == t then some c.trait.base else none)).toArray
   let mut copies := 0
   -- (How many traits of its type each asks: tried first.)
   let askedOf := fun (b : Nat) => match blankets[b]? with
@@ -460,7 +459,7 @@ def expandBlankets (items : List Item) : List Item := Id.run do
         if givers.any (fun g => asksOf g > asked.length) then continue
         let mineToo := givers.any (· != b)
         if !mineToo && known.contains (tr.base, h, mine) then continue
-        if denied.contains (last (tr.base), last h.spell) then continue
+        if denied.contains (tr.base, h.spell) then continue
         -- (A tuple of one or more has the one for its first and the rest.)
         match h with
         | .tuple n => if n != 0 && has.contains (tr.base, .cons) then continue
@@ -477,7 +476,7 @@ def expandBlankets (items : List Item) : List Item := Id.run do
           | .call _ f #[] =>
             -- (Written as the resolver has written texts by now: the
             -- prelude's constructors by their own names.)
-            if b.bare? f == some selfNameFn then some (flatExpr (textValue ((last h.spell).toList.map Char.toNat)))
+            if b.bare? f == some selfNameFn then some (flatExpr (textValue ((lastSegment h.spell).toList.map Char.toNat)))
             else none
           | _ => none }
         let ms' := ms.map fun

@@ -1431,7 +1431,7 @@ def collect (items : List Syntax.Item) :
     | .use _ _ _ => pure ()
     -- So are the names of fields, and by now every field is a number.
     | .fieldNames _ _ _ => pure ()
-    | .typeAlias _ _ _ | .typeDefaults .. => pure ()
+    | .typeAlias _ _ _ | .typeDefaults .. | .attr .. => pure ()
     -- And modules: every name is one name of the whole program by now.
     | .pub _ _ => pure ()
     | .unsafeFn _ => pure ()

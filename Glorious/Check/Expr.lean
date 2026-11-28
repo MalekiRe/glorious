@@ -2832,8 +2832,7 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
         let s ← get
         if !ps.isEmpty && s.kimpls.has (.of "Drop") n.implHead then
           if let some here := s.modules.homes.lookup s.owner.name then
-            let home := "::".intercalate ((n.name.splitOn "::").dropLast)
-            unless here == home do
+            unless s.modules.typeHomes.lookup n.name == some here do
               throw s!"`{Syntax.lastSegment n}` has `Drop`, so only the module that declares it can take one apart with a pattern: what `drop` does would not be done"
       inferPats ps fields
     | none => throw s!"unknown constructor `{x}` in a pattern"

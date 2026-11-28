@@ -1358,6 +1358,16 @@ def resolveItem (ctx : Ctx) : Item → R (List Item)
   | .fieldNames ctor names pubs => pure [.fieldNames (ownName ctx .value ctor) names pubs]
   | .typeAlias name ps body => do
     pure [.typeAlias (ownName ctx .type name) ps (← resolveType ctx (genericParams ps) body)]
+  -- (What an attribute is of, by its names in the whole program; a type
+  -- the resolver does not know as written, as it is written.)
+  | .attr a names => do
+    let named := fun (space : Space) (x : String) => do
+      tryCatch (do pure (← resolveNamed ctx space [] x).1) fun _ => pure x
+    match a, names with
+    | .intrinsic, [n] => pure [.attr a [ownName ctx .value n]]
+    | .unsafeTrait, [t] | .unsafeMethod, [t] => pure [.attr a (ownName ctx .trait t :: names.drop 1)]
+    | .unsafeImpl, [tr, head] | .negativeImpl, [tr, head] => pure [.attr a [← named .trait tr, ← named .type head]]
+    | _, _ => pure [.attr a names]
   | .typeDefaults type ds variadic => do
     let ds ← ds.mapM fun d => do pure { d with ty := ← resolveType ctx (genericParams d.earlier) d.ty }
     pure [.typeDefaults (ownName ctx .type type) ds variadic]
@@ -1588,7 +1598,7 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
       applies := applies ++ [(key u.path, here)]
     pure (out.toList, applies, unitsMade)
   let bare := root.any fun
-    | (.fieldNames mark _ _) => mark == attrMark "no_std" || mark == attrMark "no_implicit_prelude"
+    | .attr .bare _ => true
     | _ => false
   -- (For dot calls: see `St.typeFns`.)
   let typeFns := units.foldl (init := {}) fun (m : Std.HashMap String (Array (List String × Bound × String))) u =>
@@ -1627,6 +1637,8 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
     if b.entry.kind == .fn && !(b.entry.vis matches .priv) then some b.entry.global else none
   let privTypes := mine.flatMap fun u => u.own.filterMap fun b =>
     if b.entry.kind == .type && (b.entry.vis matches .priv) then some (b.entry.global, key u.path) else none
+  let typeHomes := units.flatMap fun u => u.own.filterMap fun b =>
+    if b.entry.kind == .type then some (b.entry.global, key u.path) else none
   let unitUses := (units.filter (·.path.head? != preludePath.head?)).map fun u =>
     (key u.path, ((st.edges.filter (·.1 == u.path)).map fun (_, t) => key t).eraseDups)
   let own := units.flatMap fun u => u.own.filterMap fun b => match b.name.splitOn "::" with
@@ -1637,6 +1649,6 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
   let libraryUnits := units.filterMap fun u =>
     if ["std", "core", "alloc"].any (u.path.head? == some ·) then some (key u.path) else none
   pure ⟨items, ⟨st.homes, fieldVis, text, preludeNames.any taken.contains, pubFns, privTypes, coercions,
-    st.dotAlts, unitUses, owners, ownNamed, libraryUnits, st.packs.eraseDups, {}⟩, unitsMade⟩
+    st.dotAlts, unitUses, owners, ownNamed, libraryUnits, st.packs.eraseDups, typeHomes, {}⟩, unitsMade⟩
 
 end Glorious.Syntax.Modules
