@@ -561,6 +561,8 @@ end Store
 /-- A function to check: its name, what is written of it, and its clauses. -/
 structure FnDecl where
   name : String
+  /-- The same, as the table names it. -/
+  fn : FnName
   params : List String
   annots : List (Option TypeExpr)
   ret : Option TypeExpr
@@ -961,7 +963,7 @@ structure St where
   /-- The coercions applied, each with the place it is applied at. -/
   coercions : Array (Elab.Site × String) := #[]
   /-- The function being checked. -/
-  owner : FnName := FnName.of ""
+  owner : FnName := FnName.none
   /-- The names the computation still mentions after the expression being checked. -/
   later : List String := []
   /-- Names bound in the blocks being read whose values have a `drop` to run
@@ -1366,6 +1368,19 @@ def unseenEdges (cap : Nat) : M (Option (Array (Nat × Captured))) := do
 
 /-- A function of the library, which is checked once for every program. -/
 def libraryOwner (owner : FnName) : Bool := owner.library
+
+/-- The function the table names `x`, if it names one (`Syntax.Names`). -/
+def St.fn? (s : St) (x : String) : Option FnName := s.modules.names.fn? x
+
+/-- The same, in the state checked. -/
+def fnName? (x : String) : M (Option FnName) := do pure ((← get).fn? x)
+
+/-- The function the table names `x`: every function a program writes, and
+every implementation gives, is in it (`Driver.namesOf`). -/
+def fnName (x : String) : M FnName := do
+  match (← get).modules.names.fn? x with
+  | some f => pure f
+  | none => throw s!"`{x}` is not in the table of names; this is a compiler defect"
 
 /-- Follow a type variable to what it stands for. -/
 partial def find (t : Ty) : M Ty := do

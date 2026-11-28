@@ -993,7 +993,7 @@ def checkDups (dups : Array (Ty × Syntax.Said)) : M Unit := do
         -- checked again at the end was made in, which its message names.)
         let drops := s.kimpls.impls.toList.filter (·.trait == .of "Drop")
         let dropFn := fun (I : Traits.Impl Syntax.TraitKey) => Syntax.implFnName "Drop" I.head "drop"
-        let inDrop := drops.any fun I => s.owner == FnName.of (dropFn I) || why.inFn == some (dropFn I)
+        let inDrop := drops.any fun I => s.modules.names.fn? (dropFn I) == some s.owner || why.inFn == some (dropFn I)
         let home := inDrop && drops.any fun I => bareName I.head.spell == name
         let observed := why.kinds.contains .toChooseClause
         if through && (home || observed) then continue

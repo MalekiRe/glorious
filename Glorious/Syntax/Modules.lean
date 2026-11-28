@@ -1614,7 +1614,9 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
     | _ => none
   let owners := own.map fun (g, t, _) => (g, t)
   let ownNamed := (own.foldl (fun (m : Std.HashMap String (List String)) (g, _, f) => m.insert f (m.getD f [] ++ [g])) {}).toList
+  let libraryUnits := units.filterMap fun u =>
+    if ["std", "core", "alloc"].any (u.path.head? == some ·) then some (key u.path) else none
   pure ⟨items, ⟨st.homes, fieldVis, text, preludeNames.any taken.contains, pubFns, privTypes, coercions,
-    st.dotAlts, unitUses, owners, ownNamed⟩, unitsMade⟩
+    st.dotAlts, unitUses, owners, ownNamed, libraryUnits, {}⟩, unitsMade⟩
 
 end Glorious.Syntax.Modules

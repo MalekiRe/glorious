@@ -72,6 +72,9 @@ structure Memos where
   elaborated : Elab.ElabMemo := {}
   /-- Each function as lowered by its types (`Lower.TypedMemo`). -/
   typed : Lower.TypedMemo := {}
+  /-- The table of names the compile went on from (`Syntax.Names`): the
+  next goes on from it, so that what is kept means what it did. -/
+  names : Syntax.Names := {}
 
 structure Compiled where
   /-- What the machines run: `checked` lowered by its types (`Lower.program`),
@@ -592,6 +595,45 @@ def unitsOfFlat (items : List Syntax.Item) (uses : List (String × List String))
     List Syntax.Item × List (String × List Syntax.Item) :=
   unitsOfBy unitMarkOf items uses
 
+/-- The table of names (`Syntax.Names`) gone on from `base` with each
+function of `items`: each written, and each an implementation gives
+(`Syntax.implFnName`). One is the library's where it is in a module of the
+library (`ModuleInfo.libraryUnits`, the module said by the mark before
+it), or is an implementation's function for a type declared there. -/
+def namesOf (items : List Syntax.Item) (info : Syntax.ModuleInfo) (base : Syntax.Names) : Syntax.Names := Id.run do
+  let rec flat : List Syntax.Item → List Syntax.Item
+    | [] => []
+    | .pub _ i :: rest => flat (i :: rest)
+    | .module _ (some body) :: rest => flat body ++ flat rest
+    | i :: rest => i :: flat rest
+  let items := flat items
+  -- (The types and traits declared in a module of the library.)
+  let mut library := false
+  let mut libraryTypes : Std.HashSet String := {}
+  for item in items do
+    match item with
+    | .fieldNames m [k] [] => if m == Syntax.unitMark then library := info.libraryUnits.contains k
+    | .struct n _ _ | .enum n _ _ | .trait n _ | .traitInfo n .. => if library then libraryTypes := libraryTypes.insert n
+    | _ => pure ()
+  let mut names := base
+  library := false
+  for item in items do
+    match item with
+    | .fieldNames m [k] [] => if m == Syntax.unitMark then library := info.libraryUnits.contains k
+    | .fn n .. => names := names.intern n library
+    | .traitInfo _ _ ds _ _ =>
+      for d in ds do
+        if let .fn n .. := d then names := names.intern n library
+    | .impl im =>
+      let forLibrary := libraryTypes.contains im.trait.base || match im.head with
+        | .named n => libraryTypes.contains n
+        | _ => false
+      for d in im.methods do
+        if let .fn m .. := d then
+          names := names.intern (Syntax.implFnName im.trait.spelled im.head m) (library || forLibrary)
+    | _ => pure ()
+  pure names
+
 /-- The items without the marks of units. -/
 def withoutUnitMarksFlat (items : List Syntax.Item) : List Syntax.Item :=
   items.filter fun
@@ -611,7 +653,7 @@ def checkFirstPart (std drop : Bool) : Except String (Nat × Check.St) := do
     -- (Compacted, as a program's are before they are checked: what the
     -- check records of an expression is by its place in the body.)
     let all := all.map Syntax.Item.compact
-    return (all.length, ← Check.checkFirst all resolved.info drop)
+    return (all.length, ← Check.checkFirst all { resolved.info with names := namesOf all resolved.info {} } drop)
   let (prelude, items, _, _, _) ← parseProgram "// std" []
   let resolved ← Syntax.Modules.resolve prelude items
   -- (Its modules in the order a program has them, marks and all, so that
@@ -623,7 +665,8 @@ def checkFirstPart (std drop : Bool) : Except String (Nat × Check.St) := do
   let all := match all.getLast? with
     | some ((.fieldNames m [""] [])) => if m == Syntax.unitMark then all.dropLast else all
     | _ => all
-  pure (all.length, ← Check.checkFirst ((withoutUnitMarksFlat all).map Syntax.Item.compact) resolved.info drop)
+  let info := { resolved.info with names := namesOf all resolved.info {} }
+  pure (all.length, ← Check.checkFirst ((withoutUnitMarksFlat all).map Syntax.Item.compact) info drop)
 
 /-- Each of those, checked once in a process. -/
 def checkedPrelude : Thunk (Except String (Nat × Check.St)) := Thunk.mk fun _ => checkFirstPart false false
@@ -760,6 +803,15 @@ def compileSource (src : String) (check : Bool := true)
   let library := unitList.length - 1
   let infoKeys := Trace.timed "units' keys" fun _ => unitList.zipIdx.map fun ((k, is), i) =>
     unitInfoKey resolved.info ((unitList.take i).map (·.1)) k is
+  -- (The table of names: gone on from the one what is kept was made with,
+  -- the longest of those that go on from the first part's.)
+  let names := Trace.timed "names" fun _ =>
+    let fromFirst := match first with
+      | .ok (_, st) => st.modules.names
+      | .error _ => {}
+    let earlier := checkKept.map (·.2.modules.names) ++ (memos.map (·.names)).toList
+    namesOf all resolved.info (earlier.foldl (fun b t => if t.extends b then t else b) fromFirst)
+  let resolved := { resolved with info := { resolved.info with names } }
   -- (And what the prelude and library checked first count, without marks.)
   let first := first.map fun (count, st) => ((withoutUnitMarksFlat (all.take count)).length, st)
   let all := withoutUnitMarksFlat all
@@ -875,7 +927,10 @@ def compileSource (src : String) (check : Bool := true)
                  groups := .ofList groupsMade.toList, elaborated := out.made
                  lower := match lowered with
                    | some st => st.keptMade
-                   | none => {} } } : Compiled)
+                   | none => {}
+                 names := match lowered with
+                   | some st => st.names
+                   | none => resolved.info.names } } : Compiled)
   let build := fun (blocks : Option Elab.Blocks) => do
     let out ← match Trace.timed "elaborate" fun _ => elaborate all blocks (kept := memos.map Memos.elaborated) with
       | .ok out => do aside.get; pure out

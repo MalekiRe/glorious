@@ -908,7 +908,7 @@ def dropHook (tr : TraitInfo) (env : Array Nat) (site : DropSite) : StateM Copie
 
 /-- The cleanups of the parts of a name's value that are never read, where
 the name is bound at a place. -/
-def partHooks (tr : TraitInfo) (env : Array Nat) (owner : String) (pos : Nat × Nat) (x : String) :
+def partHooks (tr : TraitInfo) (env : Array Nat) (owner : Syntax.FnName) (pos : Nat × Nat) (x : String) :
     StateM Copies (List Expr) :=
   ((tr.partsAt[(owner, pos.1, pos.2, x)]?).getD #[]).toList.filterMapM (dropHook tr env)
 
@@ -1021,7 +1021,7 @@ on another (`SiteName.given`, at `pos`): `rest` with a flag of its own
 before it, set wherever the value is used (`markMoves`), and what destroys
 the value where its block is left if the flag is not set, as Rust's drop
 flags do. None where it is not so. -/
-def flagged (tr : TraitInfo) (env : Array Nat) (owner : String) (pos : Nat × Nat) (x : String)
+def flagged (tr : TraitInfo) (env : Array Nat) (owner : Syntax.FnName) (pos : Nat × Nat) (x : String)
     (rest : List Flat.StmtId) : UntraitM (Option (List Flat.StmtId)) := do
   let some [d] := (tr.dropsAt[(⟨owner, pos.1, pos.2, .given x, false⟩ : DropSite)]?).bind
       fun id => tr.dictsAt[id]? | return none
@@ -1038,7 +1038,7 @@ def flagged (tr : TraitInfo) (env : Array Nat) (owner : String) (pos : Nat × Na
 open Flat in
 mutual
 
-private partial def untraitExpr (tr : TraitInfo) (env : Array Nat) (owner : String) (e : ExprId) : UntraitM ExprId := do
+private partial def untraitExpr (tr : TraitInfo) (env : Array Nat) (owner : Syntax.FnName) (e : ExprId) : UntraitM ExprId := do
   let b ← get
   match b.expr e with
   | .call id f args => untraitCall tr env owner e id f args false
@@ -1062,7 +1062,7 @@ private partial def untraitExpr (tr : TraitInfo) (env : Array Nat) (owner : Stri
       fun body => do pure (← untraitStmts tr env owner (0, 0) body.toList).toArray
     if n' == n then pure e else pushExprAs n' (b.idOf e)
 
-private partial def untraitCall (tr : TraitInfo) (env : Array Nat) (owner : String) (e : ExprId) (id : Nat) (f : ExprId)
+private partial def untraitCall (tr : TraitInfo) (env : Array Nat) (owner : Syntax.FnName) (e : ExprId) (id : Nat) (f : ExprId)
     (args : Array ExprId) (isTail : Bool) : UntraitM ExprId := do
   let at_ := (← get).idOf e
   let args ← args.mapM (untraitExpr tr env owner)
@@ -1085,7 +1085,7 @@ private partial def untraitCall (tr : TraitInfo) (env : Array Nat) (owner : Stri
     | none => mk (← untraitExpr tr env owner f) args
   | _, _ => mk (← untraitExpr tr env owner f) args
 
-private partial def untraitClause (tr : TraitInfo) (env : Array Nat) (owner : String) (c : ClauseId) : UntraitM ClauseId := do
+private partial def untraitClause (tr : TraitInfo) (env : Array Nat) (owner : Syntax.FnName) (c : ClauseId) : UntraitM ClauseId := do
   let b ← get
   let ⟨pats, body⟩ := b.clause c
   let body := body.toList
@@ -1125,7 +1125,7 @@ private partial def untraitClause (tr : TraitInfo) (env : Array Nat) (owner : St
 /-- The statements of a block. A variable whose value is to be destroyed is
 followed by a cleanup that does it when the block is left; an assignment to one
 destroys what it held, once the new value is computed. -/
-private partial def untraitStmts (tr : TraitInfo) (env : Array Nat) (owner : String) (pos : Nat × Nat) :
+private partial def untraitStmts (tr : TraitInfo) (env : Array Nat) (owner : Syntax.FnName) (pos : Nat × Nat) :
     List StmtId → UntraitM (List StmtId)
   | [] => pure []
   | s :: rest => do
@@ -1233,7 +1233,8 @@ implementation's, each call of a function given implementations one of its
 copy. -/
 def untraitFn (tr : TraitInfo) (env : Array Nat) (name : String) (params : List String)
     (annots : List (Option TypeExpr)) (ret : Option TypeExpr) (b : Flat.Body) : StateM Copies Syntax.Item := do
-  let ((roots, b) : Array Flat.ClauseId × Flat.Body) ← (b.roots.mapM (untraitClause tr env name)).run b
+  let owner := (tr.names.fn? name).getD Syntax.FnName.none
+  let ((roots, b) : Array Flat.ClauseId × Flat.Body) ← (b.roots.mapM (untraitClause tr env owner)).run b
   -- (Every node is made anew: what was there is reached by nothing.)
   pure (Syntax.Item.fn name params annots ret { b with roots }.compact)
 
@@ -1508,6 +1509,7 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
   -- each count stood; and what it read of the rest is as it was. Only where
   -- the checker ran: without it, what a callee's body gives is read too.)
   let memo := if blocks.isSome then kept else none
+  let table := (blocks.map (·.names)).getD {}
   let declKey := if memo.isSome then hash (items.filter fun
       | .fn .. => false
       | _ => true) else 0
@@ -1529,7 +1531,8 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
         pure (s.fns.size, s.names.size, s.pos, s.noTail, s.drops)
       let key := if memo.isNone then 0 else
         mixHash (hash (name, b, declKey)) (hash (nFns, nNames, pos0, noTail0))
-      let taken ← match (memo.getD {})[Syntax.FnName.of name]? with
+      let fnName := table.fn? name
+      let taken ← match fnName.bind ((memo.getD {})[·]?) with
         | some k =>
           if k.key == key && key != 0 then do
             if ← k.reads.allM readHolds then
@@ -1546,9 +1549,9 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
           else pure none
         | none => pure none
       match taken with
-      | some k => made := made.insert name k
+      | some k => if let some f := fnName then made := made.insert f k
       | none =>
-        modify fun s => { s with owner := name, body := b, reads := #[] }
+        modify fun s => { s with owner := name, ownerFn := fnName.getD Syntax.FnName.none, body := b, reads := #[] }
         let coreClauses ← b.roots.toList.mapM fun c =>
           let ⟨pats, body⟩ := b.clause c
           mkClause [] pats (fun sc => elabStmts sc true body.toList)
@@ -1562,10 +1565,11 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
           let s ← get
           if let some drops := prefixTo s.drops drops0 then
             if s.noTail == noTail0 then
-              made := made.insert name
-                { key, reads := s.reads, clauses := coreClauses
-                  fns := s.fns.extract nFns s.fns.size, names := s.names.extract nNames s.names.size
-                  drops, pos := s.pos }
+              if let some f := fnName then
+                made := made.insert f
+                  { key, reads := s.reads, clauses := coreClauses
+                    fns := s.fns.extract nFns s.fns.size, names := s.names.extract nNames s.names.size
+                    drops, pos := s.pos }
       idx := idx + 1
     pure made
   let fnNames := (fns.map fun (name, _) => s!"`{name}`").toArray

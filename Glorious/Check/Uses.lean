@@ -1362,7 +1362,7 @@ gives away and another does not: kept in a variable with a flag, set where it is
 destroys it where its block ends if it is not (the elaborator's, from the
 drop site `SiteName.given`, `Elab.flagged`), as Rust's drop flags do: it
 stays the value it was checked as. -/
-def flagPlace (owner : String) (line col : Nat) (x : String) (t : Ty) (pos : Option Syntax.Here)
+def flagPlace (owner : FnName) (line col : Nat) (x : String) (t : Ty) (pos : Option Syntax.Here)
     (b : Flat.Body) (body : List Flat.StmtId) : M Bool := do
   -- (A parameter, at no place: its variable starts where the clause's first
   -- statement is, `Elab.heldFirst`, and its flag is said there.)

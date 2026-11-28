@@ -69,10 +69,11 @@ def implFnDecls (im : ImplDecl) : M (List FnDecl) := do
         let uses := uses ++ sig.uses.map fun (p, lo, hi) =>
           ({ subject := p, trait := "Use", quantity := some (lo, hi) } : Syntax.Bound)
         let name := Syntax.implFnName im.trait.spelled im.head m
+        let fn ← fnName name
         -- (Its body, where the declaration has none: by its name.)
-        let kept := (← get).fnBodies[FnName.of name]?
+        let kept := (← get).fnBodies[fn]?
         let body := if clauses.roots.isEmpty then kept.getD {} else clauses
-        out := out ++ [{ name,
+        out := out ++ [{ name, fn,
                          params := im.params ++ inner ++ sig.mparams.map (·.1) ++ lifetimes, annots,
                          ret, body, impl := some (im, sig), bounds := uses }]
   pure out
@@ -425,11 +426,11 @@ type parameters as written, whether it is `unsafe`, its rows). -/
 def interfaceOf (c : String) : M UInt64 := do
   let s ← get
   let shown := fun (xs : List (Ty × Syntax.Said)) => xs.map fun (t, w) => (showTy t, w)
-  let sch := match (s.fnCalls[FnName.of c]?).orElse fun _ => s.fns[FnName.of c]? with
+  let sch := match (((s.fn? c).bind (s.fnCalls[·]?))).orElse fun _ => ((s.fn? c).bind (s.fns[·]?)) with
     | some sc => s!"{schemeDetail sc} {shown sc.stays} {shown sc.statics} {sc.sites.map showTy} {sc.ranked} {shown sc.quiets} {sc.assocs.map fun ((a, t, b, u) : String × Ty × String × Ty) => (a, showTy t, b, showTy u)} {sc.incls.map fun ((t, u) : Ty × Ty) => (showTy t, showTy u)} {sc.rvars} {showTyCaps sc.ty}"
     | none => ""
   let rows := (s.rowChecks.filter (·.1 == c)).map fun (_, ps) => ps.map fun ((n, t) : String × Ty) => (n, showTy t)
-  pure (hash (sch, s.fnRunsIn.lookup (FnName.of c), s.fnGroups.lookup (FnName.of c), s.envMust.contains c, s.typeParams.lookup (FnName.of c),
+  pure (hash (sch, ((s.fn? c).bind (s.fnRunsIn.lookup ·)), ((s.fn? c).bind (s.fnGroups.lookup ·)), s.envMust.contains c, ((s.fn? c).bind (s.typeParams.lookup ·)),
     s.unsafeFns.contains c, rows))
 
 /-- What a function's body is, as the count of uses follows it. -/
@@ -483,9 +484,9 @@ def checkGroupKept (kept : Deltas) (pre : St) (key : UInt64) (i : Nat) (g : List
   let followed := (after.followed.extract st.followed.size after.followed.size).toList.eraseDups
   if followed.contains "*" then return #[]
   let mut reads : Array (GroupRead × UInt64) := #[]
-  for c in callees do reads := reads.push (.fn c, ← interfaceOf c)
+  for c in callees do reads := reads.push (.fn (← fnName c), ← interfaceOf c)
   for f in followed do
-    if locals.contains f then reads := reads.push (.body f, ← bodyKey f)
+    if locals.contains f then reads := reads.push (.body (← fnName f), ← bodyKey f)
   pure ((Trace.timed "group: delta" fun _ => diffStates st after).toArray.map fun d => (key, (d, reads)))
 
 /-- Every name a type mentions. -/
@@ -526,16 +527,18 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
   let items := fitems.map Syntax.Item.declared
   let bodies := fitems.flatMap Syntax.Item.bodies
   let ownBodies := fun (_ : Unit) => (modify fun s =>
-    { s with fnBodies := bodies.foldl (fun m (n, b) => m.insert n b) s.fnBodies } : M Unit)
+    { s with fnBodies := bodies.foldl (fun m (n, b) => match s.fn? n with
+        | some f => m.insert f b
+        | none => m) s.fnBodies } : M Unit)
   ownBodies ()
   let bodyOf : Std.HashMap String Flat.Body := bodies.foldl (fun m (n, b) => m.insertIfNew n b) {}
   let written := items.filterMap fun
     | .bounds fn bounds => some (fn, bounds)
     | _ => none
-  let decls : List FnDecl := items.filterMap fun
-    | .fn name params annots ret _ =>
-      some { name, params, annots, ret, body := (bodyOf[name]?).getD {}, bounds := (written.lookup name).getD [] }
-    | _ => none
+  let decls : List FnDecl ← items.filterMapM fun
+    | .fn name params annots ret _ => do
+      pure (some { name, fn := ← fnName name, params, annots, ret, body := (bodyOf[name]?).getD {}, bounds := (written.lookup name).getD [] })
+    | _ => pure none
   -- (The machine's operations, `#[intrinsic]`: each has the type its
   -- signature says, which is declared with the rest; it has no body.)
   let intrinsic := items.filterMap fun
@@ -846,7 +849,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
           | none => s) {}
       -- (A constant's type is its value's, which no signature says.)
       let isSettled := fun (g : List FnDecl) => g.all fun d =>
-        Syntax.isConstFn d.name || match fromSt.fns[FnName.of d.name]?, now.bodySchemes[FnName.of d.name]? with
+        Syntax.isConstFn d.name || match ((fromSt.fn? d.name).bind (fromSt.fns[·]?)), ((now.fn? d.name).bind (now.bodySchemes[·]?)) with
         | some a, some b => schemeWithin (withoutLabelResults d b) (withoutLabelResults d a)
         | _, _ => false
       let firstRefused := rest.toList.find? fun (_, k) => refused.contains k
@@ -857,7 +860,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
       for (g, _) in before do
         unless skipped g || isSettled g do
           for d in g do
-            match fromSt.fns[FnName.of d.name]?, now.bodySchemes[FnName.of d.name]? with
+            match ((fromSt.fn? d.name).bind (fromSt.fns[·]?)), ((now.fn? d.name).bind (now.bodySchemes[·]?)) with
             | some a, some b =>
               unless schemeWithin (withoutLabelResults d b) (withoutLabelResults d a) do
                 beyond := beyond.push (beyondSignature d.name a b)
@@ -930,7 +933,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
       if let some k := implKeys.getLast? then made := (k, noBodies (← get)) :: made
     if let some k := implKeys.getLast? then key := k
     for c in coercing do
-      unless (((← get).fnBounds.lookup (FnName.of c)).getD 0) == 0 do
+      unless (((((← get).fn? c).bind ((← get).fnBounds.lookup ·))).getD 0) == 0 do
         throw s!"`coerce {c}`: a coercion cannot need a trait of a type it is used at"
     -- The copies of implementations for every type that something now
     -- uses: checked, and then those that they use, until none is left that
@@ -1048,7 +1051,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
     -- One who calls a `pub` function has to be able to write its type.
     let info := (← get).modules
     for f in info.pubFns do
-      if let some scheme := (← get).fns[FnName.of f]? then
+      if let some scheme := (((← get).fn? f).bind ((← get).fns[·]?)) then
         let t ← zonk (← instantiate scheme)
         for n in namedIn t do
           -- (A type's own function is named through the type: where the
@@ -1057,9 +1060,9 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
           if let some home := info.privTypes.lookup n then
             if info.homes.lookup f == some home then
               throw s!"`{Syntax.lastSegment f}` is `pub`, but its type, `{showTy t}`, has `{Syntax.lastSegment n}` in it, which is private to its module: one who calls `{Syntax.lastSegment f}` could not write that type (`pub struct` with fields that are not `pub` keeps what is inside private)"
-    unless (((← get).fnBounds.lookup (FnName.of "main")).getD 0) == 0 do
+    unless (((((← get).fn? "main").bind ((← get).fnBounds.lookup ·))).getD 0) == 0 do
       throw "`main` needs a trait of a type that nothing decides"
-    match (← get).fns[FnName.of ("main")]? with
+    match (((← get).fn? ("main")).bind ((← get).fns[·]?)) with
     | none => pure ()
     | some scheme =>
       match ← zonk (← instantiate scheme) with
@@ -1137,7 +1140,8 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
               ctors := ctors ++ [(c, parts)]
         destroys := destroys.push ⟨im.head, im.context.length, hook, im.head == .named "Fixed", ctors⟩
     let traitInfo : Elab.TraitInfo :=
-      { dicts := s.dictTable.toList
+      { names := s.modules.names
+        dicts := s.dictTable.toList
         methods := s.methodCalls.toList
         bounded := s.fnBounds.map fun (f, n) => (f.name, n)
         impls := implEs
@@ -1190,7 +1194,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
           | some t => pure (p, (← zonk t).writtenRigid projAt)
           | none => pure (p, none))
       nodeInsts := nodeInsts.insert n m
-    pure { bodies, places, nodeTys, nodeInsts
+    pure { names := (← get).modules.names, bodies, places, nodeTys, nodeInsts
            traits := traitInfo.index
            sites := s.siteTable, siteTypes := s.siteTypes }).run st
 

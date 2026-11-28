@@ -215,7 +215,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
     (defs reused : List (String × Ty)) (announce : Bool := false) : M (List (String × Ty) × List (String × Ty)) := do
   let mut defs := defs
   let mut reused := reused
-  modify fun s => { s with pos := none, owner := d.name, later := [], temps := [], anon := [], implConds := [], assocMemo := {}, nodeTys := #[], callInsts := #[],
+  modify fun s => { s with pos := none, owner := d.fn, later := [], temps := [], anon := [], implConds := [], assocMemo := {}, nodeTys := #[], callInsts := #[],
                            copyParams := d.bounds.filterMap fun b =>
                              if b.trait == "Use" && (b.quantity.any fun (_, hi) => hi.isNone) then some b.subject else none }
   -- The function's own type parameters stand for themselves while it is
@@ -255,7 +255,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
       match (im.params[j]?).bind fun p => rigid.lookup p with
       | some subject =>
         let mine := im.pvars.filterMap fun (p, id) => (rigid.lookup p).map fun t => (id, t)
-        let use := (asked, subject, name, subst mine [] [] said, FnName.of d.name, (none : Option Syntax.Here))
+        let use := (asked, subject, name, subst mine [] [] said, d.fn, (none : Option Syntax.Here))
         modify fun s => { s with assocUses := s.assocUses.push use }
       | none => pure ()
   -- A row parameter stands for a row no one here knows: it is held as
@@ -361,10 +361,10 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
               | .var y => y == x
               | _ => false
           if must && !(← get).envMust.contains d.name then modify fun s => { s with envMust := d.name :: s.envMust }
-          unless (((← get).fnGroups.lookup (FnName.of d.name)).getD []).contains places do
+          unless (((((← get).fn? d.name).bind ((← get).fnGroups.lookup ·))).getD []).contains places do
             modify fun s =>
               { s with
-                fnGroups := (d.name, places :: ((s.fnGroups.lookup (FnName.of d.name)).getD []))
+                fnGroups := (d.fn, places :: ((((s.fn? d.name).bind (s.fnGroups.lookup ·))).getD []))
                   :: s.fnGroups.filter (·.1 != d.name) }
   -- The parameters said to run in an environment, and of them those given
   -- one argument of a type parameter's type: a caller's block for one
@@ -379,8 +379,8 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
           | _ => false)
     | _ => none
   -- (Once: its signature's and its body's are the same.)
-  unless runsIn.isEmpty || (← get).fnRunsIn.lookup (FnName.of d.name) == some runsIn do
-    modify fun s => { s with fnRunsIn := (d.name, runsIn) :: s.fnRunsIn.filter (·.1 != d.name) }
+  unless runsIn.isEmpty || (((← get).fn? d.name).bind ((← get).fnRunsIn.lookup ·)) == some runsIn do
+    modify fun s => { s with fnRunsIn := (d.fn, runsIn) :: s.fnRunsIn.filter (·.1 != d.name) }
   -- `After = E2`: the environment a callable leaves, in which others run
   -- only once it has.
   let (pats', body') : List Pattern × List Flat.StmtId := match d.body.roots with
@@ -467,7 +467,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
           -- = A>` and `F: Family<String, Of = B>` are two questions.)
           let targs ← b.args.mapM (resolveType rigid false)
           let subject := if targs.isEmpty then self else Ty.tuple (self :: targs)
-          modify fun s => { s with assocUses := s.assocUses.push (b.trait, subject, name, a, d.name, none) }
+          modify fun s => { s with assocUses := s.assocUses.push (b.trait, subject, name, a, d.fn, none) }
         | _, _ => throw s!"`{b.subject}: {Syntax.lastSegment b.trait}<{name} = ..>`: `{b.subject}` is not a type parameter of `{d.name}`, or `{Syntax.lastSegment b.trait}` is not a trait"
   let rankedBefore := (← get).ranked.length
   -- (What is written of its type parameters: `B::Had` of `B: Bundle<S>`
@@ -553,8 +553,8 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
             read := read.push (Syntax.Flat.implSelfNode, self)
         let calls := (← get).callInsts
         modify fun s => { s with nodeTys := #[], callInsts := #[]
-                                 bodyTys := s.bodyTys.insert d.name read
-                                 bodyInsts := s.bodyInsts.insert d.name calls }
+                                 bodyTys := s.bodyTys.insert d.fn read
+                                 bodyInsts := s.bodyInsts.insert d.fn calls }
         -- (The body as read, with what was written where it was found: what
         -- the count of uses follows, `placeLets`.)
         modify fun s => { s with runFns := s.runFns.insert d.name s.body, decidedFns := s.decidedFns.insert d.name s.body }
@@ -671,7 +671,7 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
   let outerUndo := (← get).capUndo
   modify fun s => { s with capsBase := s.caps.size, capUndo := #[] }
   let sigs := if signature then [] else decls.filterMap fun d =>
-    (fns[FnName.of d.name]?).map fun sig => (d.name, sig, params.lookup d.name)
+    (fns[d.fn]?).map fun sig => (d.fn, sig, params.lookup d.fn)
   let mut defs : List (String × Ty) := []
   let mut reused : List (String × Ty) := []
   if !signature then
@@ -732,9 +732,9 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
     capOut := s.capUndo.foldl (fun os (c, _, out) => os.set! c out) s.capOut
     capsBase := outerBase, capUndo := outerUndo }
   for (name, sig, ids) in sigs do
-    modify fun s => match s.fns[FnName.of name]? with
+    modify fun s => match s.fns[name]? with
       | some body =>
-        let written := match ids, s.typeParams.lookup (FnName.of name) with
+        let written := match ids, s.typeParams.lookup name with
           | some ids, some own => (own.zip ids).filterMap fun
               | (some b, some a) => some (b, a)
               | _ => none

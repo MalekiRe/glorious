@@ -22,11 +22,11 @@ whoever calls it. -/
 call each other, the group's: a parameter two of them write with one name
 is then one type to both, which is what lets one call the other with what
 it was given. -/
-def rigidOwner (decls : List FnDecl) (d : FnDecl) : String :=
-  if d.impl.isSome then d.name else
+def rigidOwner (decls : List FnDecl) (d : FnDecl) : FnName :=
+  if d.impl.isSome then d.fn else
   match decls.filter (·.impl.isNone) with
-  | first :: _ :: _ => first.name
-  | _ => d.name
+  | first :: _ :: _ => first.fn
+  | _ => d.fn
 
 /-- The number `Traits.solve` knows a type by, if it is one a function is
 generic in: a type nothing has decided, or one of the function's own type
@@ -44,13 +44,13 @@ def keyOf (t : Ty) : M (Option Nat) := do
   | .var id => pure (some (2 * id))
   | .rigid r => numbered r
   -- (A lifetime's mark, `'`, as a type of its own.)
-  | .con n [] => if n == lifeHead then numbered (.param n "") else pure none
+  | .con n [] => if n == lifeHead then numbered (.param n FnName.none) else pure none
   | _ => pure none
 
 /-- The number a condition said in `owner` of a type made from type
 parameters is known by, `'%condition:owner:key:type`, kept also under
 `key:type` (`conditionKeys`). -/
-def conditionKey (owner : String) (key : Syntax.TraitKey) (t : Ty) : M (Option Nat) := do
+def conditionKey (owner : FnName) (key : Syntax.TraitKey) (t : Ty) : M (Option Nat) := do
   let written ← keyTy t
   let r := Rigid.cond owner key written
   let known := (← get).rigidAt.contains r
@@ -406,7 +406,7 @@ end
 mutual
 
 /-- `leaves`, where implementations are chosen by fitting types. -/
-partial def leavesFitting (pos : Option Syntax.Here) (key : Syntax.TraitKey) (t : Ty) (args : List Ty) (owner : FnName := FnName.of "")
+partial def leavesFitting (pos : Option Syntax.Here) (key : Syntax.TraitKey) (t : Ty) (args : List Ty) (owner : FnName := FnName.none)
     (via : List (String × Ty) := []) (asking : List ((Syntax.TraitKey × List UInt64) × Ty) := []) : M (List (Syntax.TraitKey × Nat × Ty × List Ty)) := do
   if key == Syntax.destroyKey then
     -- (A type of nothing still to be found, and no type parameter: how it
@@ -438,7 +438,7 @@ partial def leavesFitting (pos : Option Syntax.Here) (key : Syntax.TraitKey) (t 
   modify fun s => { s with leavesFit := s.leavesFit.insert k ls, leavesAt := s.leavesAt.insert at_ (t', args', ls) }
   pure ls
 
-partial def leavesFittingNow (pos : Option Syntax.Here) (key : Syntax.TraitKey) (t : Ty) (args : List Ty) (owner : FnName := FnName.of "")
+partial def leavesFittingNow (pos : Option Syntax.Here) (key : Syntax.TraitKey) (t : Ty) (args : List Ty) (owner : FnName := FnName.none)
     (via : List (String × Ty) := []) (asking : List ((Syntax.TraitKey × List UInt64) × Ty) := []) : M (List (Syntax.TraitKey × Nat × Ty × List Ty)) := do
   let t ← find t
   -- (How a value is destroyed is found by the type's shape alone, as
@@ -752,12 +752,13 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
   let scheme := { scheme with edges := edges.toList, ranked, sites := vector.toList
                               tvars := scheme.tvars ++ unmentioned }
   -- The type parameters as written, for a call that writes types for them.
+  let rigidAt := rigidOwner decls d
   let written := (d.params.filter fun p => !p.startsWith "'").map fun p =>
-    match seen.lookup (Rigid.param (TyHead.of p) (FnName.of (rigidOwner decls d))) with
+    match seen.lookup (Rigid.param (TyHead.of p) rigidAt) with
     | some (.var id) => if scheme.tvars.contains id then some id else none
     | _ => none
-  modify fun s => { s with typeParams := (d.name, written) :: s.typeParams
-                           typeParamNames := (d.name, d.params.filter fun p => !p.startsWith "'") :: s.typeParamNames }
+  modify fun s => { s with typeParams := (d.fn, written) :: s.typeParams
+                           typeParamNames := (d.fn, d.params.filter fun p => !p.startsWith "'") :: s.typeParamNames }
   -- A type parameter may be in the function's type only as what a trait's
   -- type is said to be, `X: Graph<Node = N>`: it is one of the function's
   -- all the same, and what is written of it holds.
@@ -773,11 +774,11 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
       let im := ((← implsOfHead (im.trait.base) im.head).find? (·.dictFn == im.dictFn)).getD im
       -- An implementation says what it assumes.
       let plain ← im.context.mapM fun (tr, j) => do
-        let t := .rigid (.param ((im.params[j]?).getD "") d.name)
+        let t := .rigid (.param ((im.params[j]?).getD "") d.fn)
         pure (Syntax.TraitKey.of tr, ((← keyOf t).getD 0), t)
       -- Those kept apart: the trait at its arguments, of a type
       -- parameter, as this function names the implementation's.
-      let own := im.pvars.map fun (p, id) => (id, Ty.rigid (.param p d.name))
+      let own := im.pvars.map fun (p, id) => (id, Ty.rigid (.param p d.fn))
       let apart ← im.extra.mapM fun (tr, cargs, subject) => do
         let t := subst own [] [] subject
         let key ← if cargs.isEmpty then pure (Syntax.TraitKey.of tr) else traitKey tr (cargs.map (subst own [] []))
@@ -788,11 +789,11 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
           -- implementation has to meet it. In here it is known by a
           -- number of its own, which a need of the trait of that very
           -- type is met by.
-          let own ← conditionKey d.name key t
+          let own ← conditionKey d.fn key t
           pure (key, own.getD 0, t)
       for (key, _, t) in apart do
         if (← keyOf t).isNone then
-          compound := (d.name, key, ← tyKey t, Ty.rigid (.cond d.name key (← keyTy t))) :: compound
+          compound := (d.name, key, ← tyKey t, Ty.rigid (.cond d.fn key (← keyTy t))) :: compound
       pure (plain ++ apart)
     | none =>
       let inferred := leafs.toList.filter fun (_, _, k) =>
@@ -956,8 +957,8 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
   givensOf := (d.name, mine.map fun (tr, k, _) => (tr, k)) :: givensOf
   modify fun s =>
     { s with
-      fns := s.fns.insert d.name { scheme with bounds := bounds }
-      fnBounds := (d.name, mine.length) :: s.fnBounds }
+      fns := s.fns.insert d.fn { scheme with bounds := bounds }
+      fnBounds := (d.fn, mine.length) :: s.fnBounds }
   pure (keyed, compound, givensOf)
 
 /-- Meet the bounds of the group just inferred, and give each of its functions
@@ -1212,12 +1213,12 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
   -- looked for.)
   for d in decls do
     if let some (im, _) := d.impl then
-      let own := im.pvars.map fun (p, id) => (id, Ty.rigid (.param p d.name))
+      let own := im.pvars.map fun (p, id) => (id, Ty.rigid (.param p d.fn))
       for (tr, cargs, subject) in im.extra do
         let t := subst own [] [] subject
         if (← keyOf t).isNone then
           let key ← if cargs.isEmpty then pure (Syntax.TraitKey.of tr) else traitKey tr (cargs.map (subst own [] []))
-          let _ ← conditionKey d.name key t
+          let _ ← conditionKey d.fn key t
   -- What the group's functions need of the types they are generic in.
   let mut leafs : Array (Syntax.TraitKey × Nat × Ty) := #[]
   -- (Those of a type whose head is known first: what their implementations
@@ -1394,7 +1395,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
             | _ => none
           match named with
           | some n =>
-            let hint := if (decls.find? (·.name == b.owner)).any (·.impl.isSome) then
+            let hint := if (decls.find? (·.fn == b.owner)).any (·.impl.isSome) then
               s!": add `where {bareName n}: {tr}` to the implementation" else ""
             throwThe Syntax.Said ((whyAt b.pos s!"`{bareName n}` is not known to implement `{tr}`{hint}").ofFn b.owner)
           | _ =>

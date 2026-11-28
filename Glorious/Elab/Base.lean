@@ -135,7 +135,7 @@ def SiteName.var : SiteName → String
 /-- A place where what a variable holds is destroyed: where the variable is
 declared, for the end of its block, or where it is assigned, for what it held. -/
 structure DropSite where
-  owner : String
+  owner : Syntax.FnName
   line : Nat
   col : Nat
   name : SiteName
@@ -145,12 +145,12 @@ structure DropSite where
 /-- The site under which the checker says that the part of `x` read at the
 node `node` (its identity, `Flat.Body.ids`) has something to destroy: where
 it is taken, `x` is given away. -/
-def takenSite (owner : String) (node : Nat) (x : String) : DropSite :=
+def takenSite (owner : Syntax.FnName) (node : Nat) (x : String) : DropSite :=
   ⟨owner, 0, node, .taken x, false⟩
 
 /-- The site under which the checker says how what `x` holds is destroyed when
 the callable written as `written` (its hash), which captured it, is let go. -/
-def captureDropSite (owner : String) (written : UInt64) (x : String) : DropSite :=
+def captureDropSite (owner : Syntax.FnName) (written : UInt64) (x : String) : DropSite :=
   ⟨owner, written.toNat, 0, .capture x, false⟩
 
 /-- The identity given to the calls of `Drop`'s function that the compiler
@@ -172,6 +172,9 @@ structure Destroy where
 
 /-- What the checker tells the elaborator about a program's traits. -/
 structure TraitInfo where
+  /-- The table of names (`Syntax.Names`): what the drop sites' owners are
+  numbers in. -/
+  names : Syntax.Names := {}
   /-- For a call, by its identity: how the bounds it needs are met. -/
   dicts : List (Nat × List DictE) := []
   /-- The calls of a trait's function, each with which of the trait's it is. -/
@@ -193,7 +196,7 @@ structure TraitInfo where
   dropsAt : Std.HashMap DropSite Nat := {}
   /-- The sites of the parts of a name's value, by where the name is bound
   and the name, in the order `drops` has them. -/
-  partsAt : Std.HashMap (String × Nat × Nat × String) (Array DropSite) := {}
+  partsAt : Std.HashMap (Syntax.FnName × Nat × Nat × String) (Array DropSite) := {}
   /-- The implementations with nothing left to be known, numbered once for
   the program: each its function and its parts' numbers (`knownPool`), and
   back (`knownIds`); and the number of each such dictionary object the
@@ -638,6 +641,8 @@ def refPatsNode (id : Nat) (clauses : List Clause) (b : Flat.Body) : Option Flat
 /-- What the checker tells the elaborator about the blocks of a program, each
 named by its identity. -/
 structure Blocks where
+  /-- The table of the compile's names the checker had (`Syntax.Names`). -/
+  names : Syntax.Names := {}
   /-- The locals of each function the checker found to be places (borrowed
   where they are), by the `let` (`line:col`) or, at `0:0`, the clause that
   binds them: each made a cell where it is bound (`Elab.promote`). -/
@@ -780,6 +785,8 @@ structure St where
   names : Array String
   /-- The top-level function being elaborated. -/
   owner : String
+  /-- The same, as the table names it (none where it does not). -/
+  ownerFn : Syntax.FnName := Syntax.FnName.none
   b : Builder
   /-- Of each clause made and not yet a function's, the locals made for
   expressions of the body (`Builder.nodes`). -/

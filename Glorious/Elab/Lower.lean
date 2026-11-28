@@ -89,6 +89,8 @@ structure Lowered where
   kept : LowerMemo := {}
   /-- What this one made, for the next. -/
   keptMade : LowerMemo := {}
+  /-- The table of names, with the copies made (`Syntax.Names`). -/
+  names : Syntax.Names := {}
 
 /-- How many copies are made at most. -/
 def copyFuel : Nat := 50000
@@ -178,7 +180,7 @@ def spreadItem (name : String) (kind : SpreadKind) (n : Nat) : Syntax.Item :=
 /-- Where lowering starts: no copy asked, the implementations numbered as the
 checker numbered them. -/
 def Lowering.start (L : Lowering) : Lowered :=
-  { copies := { pool := L.blocks.traits.knownIds, byId := L.blocks.traits.knownPool } }
+  { copies := { pool := L.blocks.traits.knownIds, byId := L.blocks.traits.knownPool }, names := L.blocks.names }
 
 /-- Lowered on from `st`, through what `roots` reach; none if more copies
 would be made than `copyFuel`. -/
@@ -201,8 +203,15 @@ def Lowering.reachWith (L : Lowering) (st : Lowered) (roots : List String) : Opt
     let key := match src with
       | some h => mixHash h (mixHash L.globalKey st.chain)
       | none => 0
+    -- (Its number: a copy's is made where it is first lowered, the
+    -- library's where what it is of is.)
+    let library := match st.copies.byName[x]? with
+      | some (fn, _, _) => ((st.names.fn? fn).map (·.library)).getD false
+      | none => false
+    st := { st with names := st.names.intern x library }
+    let some xName := st.names.fn? x | continue
     if key != 0 then
-      if let some k := st.kept[Syntax.FnName.of x]? then
+      if let some k := st.kept[xName]? then
         if k.key == key then
           let copies0 := st.copies
           st := { st with copies := {} }
@@ -214,7 +223,7 @@ def Lowering.reachWith (L : Lowering) (st : Lowered) (roots : List String) : Opt
           let copies := k.spreads.foldl (fun c (name, kind, n) => { c with spreads := c.spreads.insert name (kind, n) }) copies
           let copies := k.types.foldl (fun c (n, ts) => { c with types := c.types.insert n ts }) copies
           let chain := k.asked.foldl (fun h e => mixHash h (hash e)) (k.pool.foldl (fun h e => mixHash h (hash e)) st.chain)
-          st := { st with copies, made := st.made + k.made, chain, keptMade := st.keptMade.insert x k }
+          st := { st with copies, made := st.made + k.made, chain, keptMade := st.keptMade.insert xName k }
           if let some (.fn name ps annots ret b) := k.item then
             st := { st with done := st.done.push (.fn name ps annots ret b) }
             todo := todo ++ (b.fvClauses b.roots).reverse.toArray
@@ -249,7 +258,7 @@ def Lowering.reachWith (L : Lowering) (st : Lowered) (roots : List String) : Opt
     if key != 0 then
       let spreads := copies.spreads.fold (fun acc name v => if spreads0.contains name then acc else acc.push (name, v.1, v.2)) #[]
       let types := copies.types.fold (fun acc n ts => if n ≥ pool0 then acc.push (n, ts) else acc) #[]
-      st := { st with keptMade := st.keptMade.insert x { key, item := lowered, pool, asked, spreads, types, made := madeHere } }
+      st := { st with keptMade := st.keptMade.insert xName { key, item := lowered, pool, asked, spreads, types, made := madeHere } }
     if let some (.fn name ps annots ret b) := lowered then
       st := { st with done := st.done.push (.fn name ps annots ret b) }
       todo := todo ++ (b.fvClauses b.roots).reverse.toArray

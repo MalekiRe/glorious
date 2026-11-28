@@ -280,25 +280,54 @@ structure Here where
   col : Nat
   deriving BEq, Hashable, Inhabited
 
+/-- What the table says of a name (`Names`): its text, and whether it is
+the library's (of a module of `std`, `core` or `alloc`, or an
+implementation's function written there). -/
+structure NameInfo where
+  text : String
+  library : Bool := false
+  deriving Inhabited, Hashable, BEq
+
+/-- The table of a compile's names: each function's, by its place, the
+number it is known by. Only added to, so that a number means one name in
+every compile that goes on from it (what one keeps for the next refers to
+the numbers). -/
+structure Names where
+  infos : Array NameInfo := #[{ text := "" }]
+  ids : Std.HashMap String Nat := Std.HashMap.emptyWithCapacity 1 |>.insert "" 0
+  deriving Inhabited
+
+instance : Hashable Names := ⟨fun t => hash t.infos⟩
+
+/-- `text` in the table, with what is said of it where it is new. -/
+def Names.intern (t : Names) (text : String) (library : Bool := false) : Names :=
+  if t.ids.contains text then t
+  else { infos := t.infos.push { text, library }, ids := t.ids.insert text t.infos.size }
+
+/-- Does `t` begin with every name of `s`, at the same numbers? -/
+def Names.extends (t s : Names) : Bool :=
+  s.infos.size ≤ t.infos.size && (s.infos.zip t.infos).all fun (a, b) => a == b
+
 /-- A function as a compile names it (a body's owner, what a stage keeps of
-it between compiles): its
-name, for what is said, and its identity, a number (`FnName.of`); two are
-one where the numbers are. Whether it is the library's (`libraryOwner`) is
-said of it when it is made. -/
+it between compiles): its name, for what is said, and its number in the
+table (`Names`); two are one where the numbers are. Whether it is the
+library's is the table's. -/
 structure FnName where
   name : String
-  key : UInt64
+  id : Nat
   library : Bool
   deriving Inhabited
 
-instance : BEq FnName := ⟨fun a b => a.key == b.key⟩
-instance : Hashable FnName := ⟨(·.key)⟩
-/-- Of the library: of `std`, `core` or `alloc`, or an implementation's
-function for a type of the library's (`Iterator::next@std::iterator::Zip`). -/
-def libraryName (name : String) : Bool :=
-  ["std::", "core::", "alloc::"].any fun p => name.startsWith p || (name.splitOn ("@" ++ p)).length > 1
-@[inline] def FnName.of (n : String) : FnName := ⟨n, hash n, libraryName n⟩
-instance : Coe String FnName := ⟨FnName.of⟩
+instance : BEq FnName := ⟨fun a b => a.id == b.id⟩
+instance : Hashable FnName := ⟨fun f => hash f.id⟩
+
+/-- The function the table names `text`, if it does. -/
+def Names.fn? (t : Names) (text : String) : Option FnName :=
+  (t.ids[text]?).map fun i => ⟨text, i, ((t.infos[i]?).map (·.library)).getD false⟩
+
+/-- The one that is no function: what no body is of. -/
+def FnName.none : FnName := ⟨"", 0, false⟩
+
 instance : CoeOut FnName String := ⟨(·.name)⟩
 instance : ToString FnName := ⟨(·.name)⟩
 @[inline] def FnName.startsWith (f : FnName) (s : String) : Bool := f.name.startsWith s
@@ -476,6 +505,10 @@ structure ModuleInfo where
   /-- The types' own functions by the name after the type's, `f` of
   `Type::f`: each by its name in the whole program. -/
   ownNamed : List (String × List String) := []
+  /-- The modules of the library (`std`, `core`, `alloc`), by their keys. -/
+  libraryUnits : List String := []
+  /-- The table of the compile's names (`Names`). -/
+  names : Names := {}
   deriving Hashable
 
 /-- The type whose own function `f` is, by its name in the whole program. -/
