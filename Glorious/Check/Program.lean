@@ -501,7 +501,8 @@ partial def typeExprNames : TypeExpr → List String
 /-- Errors said together: each once, in the order of where they are in the
 text (`line:col:` first; one that says no place, first of all), a line
 each (`errorLines` writes each as an error). -/
-def sortedErrors (errors : List Syntax.Said) : String :=
+def sortedErrors (errors : List Syntax.Said) (consts : String → Option Syntax.ConstOf := fun _ => none) : String :=
+  let errors := errors.map (·.withConsts consts)
   let place := fun (e : Syntax.Said) => match e.at_ with
     | some h => (h.line, h.col)
     | none => (0, 0)
@@ -532,6 +533,9 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
         | none => m) s.fnBodies } : M Unit)
   ownBodies ()
   let bodyOf : Std.HashMap String Flat.Body := bodies.foldl (fun m (n, b) => m.insertIfNew n b) {}
+  -- (What each function that works out a constant works out, for what is
+  -- said of it.)
+  let constOf := fun (f : String) => (bodyOf[f]?).bind (·.comptime)
   let written := items.filterMap fun
     | .bounds fn bounds => some (fn, bounds)
     | _ => none
@@ -849,7 +853,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
           | none => s) {}
       -- (A constant's type is its value's, which no signature says.)
       let isSettled := fun (g : List FnDecl) => g.all fun d =>
-        Syntax.isConstFn d.name || match ((fromSt.fn? d.name).bind (fromSt.fns[·]?)), ((now.fn? d.name).bind (now.bodySchemes[·]?)) with
+        d.body.comptime.isSome || match ((fromSt.fn? d.name).bind (fromSt.fns[·]?)), ((now.fn? d.name).bind (now.bodySchemes[·]?)) with
         | some a, some b => schemeWithin (withoutLabelResults d b) (withoutLabelResults d a)
         | _, _ => false
       let firstRefused := rest.toList.find? fun (_, k) => refused.contains k
@@ -865,7 +869,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
               unless schemeWithin (withoutLabelResults d b) (withoutLabelResults d a) do
                 beyond := beyond.push (beyondSignature d.name a b)
             | _, _ => beyond := beyond.push s!"in `{d.name}`: its signature says too little to check its callers with: write it whole"
-      unless beyond.isEmpty do throw (sortedErrors (declErrors ++ beyond.toList))
+      unless beyond.isEmpty do throw (sortedErrors (declErrors ++ beyond.toList) constOf)
       settled := true
       if firstRefused.isSome then
         -- A refusal where all before it are settled: from a group checked
@@ -896,7 +900,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
             for d in g do failed := failed.insert d.name
         if errors.isEmpty then
           errors := errors.push ((now.refusals.find? (·.1.isSome)).map (·.2) |>.getD "")
-        throw (sortedErrors (declErrors ++ errors.toList))
+        throw (sortedErrors (declErrors ++ errors.toList) constOf)
       if deltas.isSome then
         match sigsKept with
         | some d => groupDeltas := groupDeltas.push (sigKey, (d, #[]))
@@ -906,7 +910,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
       if let some (_, last) := rest.back? then
         unless reachOnly do made := (keys[last]!, forKeeping (← get)) :: made
     if let some k := keys.getLast? then key := k
-    unless declErrors.isEmpty do throw (sortedErrors declErrors)
+    unless declErrors.isEmpty do throw (sortedErrors declErrors constOf)
     -- The functions implementations give, each on its own: any function may
     -- call them, but only through a trait, whose types are declared.
     -- (Those of one that leaves a type to be found were checked with the

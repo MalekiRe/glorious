@@ -864,7 +864,13 @@ def compileSource (src : String) (check : Bool := true)
     | .error _ => all
   let (blocks, checkMade, libraryMade, groupsMade) ← match checked with
     | .ok (blocks, made, shared, groups) => pure (some blocks, made, shared, groups)
-    | .error e => if check then throw e.render else pure (none, [], [], #[])
+    | .error e =>
+      -- (Of a constant's function, said as the constant.)
+      let consts : Std.HashMap String Syntax.ConstOf := all.foldl (fun m item =>
+        (Syntax.Item.bodies item).foldl (fun m (n, b) => match b.comptime with
+          | some c => m.insert n c
+          | none => m) m) {}
+      if check then throw (e.withConsts (consts[·]?)).render else pure (none, [], [], #[])
   -- (Where only what the checker found is asked, that is all.)
   if lenient then
     return { core := ⟨#[], .ret (.int 0), [], #[], []⟩, ctorNames := #[], fnNames := #[], opNames := #[], checkKept := checkMade }
@@ -927,7 +933,7 @@ def compileSource (src : String) (check : Bool := true)
       let st' ← L.reach st missing
 
       match Trace.timed "elaborate what main does not reach" fun _ =>
-          elaborate (Elab.reachable missing (L.items st')) blocks (names := resolved.info.names)
+          elaborate (Elab.reachable missing (L.items st')) blocks (names := st'.names)
             (root := missing.headD "main") with
       | .error e => .error e
       | .ok _ => .ok ()
@@ -948,7 +954,10 @@ def compileSource (src : String) (check : Bool := true)
                    | some st => st.names
                    | none => resolved.info.names } } : Compiled)
   let build := fun (blocks : Option Elab.Blocks) => do
-    let out ← match Trace.timed "elaborate" fun _ => elaborate all blocks (kept := memos.map Memos.elaborated) (names := resolved.info.names) with
+    let out ← match Trace.timed "elaborate" fun _ => elaborate all blocks (kept := memos.map Memos.elaborated)
+        (names := match lowered with
+          | some st => st.names
+          | none => resolved.info.names) with
       | .ok out => do aside.get; pure out
       | .error e => do aside.get; throw e
     -- Core's types, for the lowering, found forward from the checker's

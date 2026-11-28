@@ -47,10 +47,9 @@ def literal (v : Value) (params : Nat := 0) : Option Tm := do
   pure (rhss.foldr (fun r t => .let_ r t) (.ret a))
 
 /-- How a constant is said: by its name, or as the block it is. -/
-def constName (fnName : String) : String :=
-  let bare := (fnName.splitOn "$const").headD fnName
-  let bare := ((bare.splitOn "`").filter (!·.isEmpty)).getLastD bare
-  if ((bare.splitOn "::").getLastD bare).startsWith "const%" then "a `const { .. }` block" else s!"the constant `{bare}`"
+def constName : Syntax.ConstOf → String
+  | .named shown => s!"the constant `{shown}`"
+  | .block => "a `const { .. }` block"
 
 /-- Run function `fn` of the program, given nothing, for at most `fuel`
 steps: the value, or what went wrong, with what it wrote (`display`). -/
@@ -105,25 +104,25 @@ here. -/
 def evaluate (out : Elab.Output) (display : Value → String := shown out.ctorNames) (fuel : Nat := 1000000) :
     Except String Elab.Output := do
   let mut fns := out.program.fns
-  for (name, i) in out.fnNames.toList.zipIdx do
-    unless (name.splitOn "$const").length > 1 do continue
+  for (i, (const, copy)) in out.consts.toList.mergeSort (fun a b => a.1 ≤ b.1) do
+    let name := constName const
     -- (One generic in types, given how they have what it asks of them, is
-    -- worked out in each copy at known types, `NAME$const⟨impl ..⟩`, which
-    -- is given in their place nothing it reads.)
+    -- worked out in each copy at known types, which is given in their
+    -- place nothing it reads.)
     let some f := fns[i]? | continue
     let arity := (f.clauses.head?.map (·.pats.length)).getD 0
     let plain := f.clauses.all fun c => c.pats.all fun
       | .wild | .bind => true
       | _ => false
-    unless arity == 0 || ((name.splitOn "⟨").length > 1 && plain) do continue
+    unless arity == 0 || (copy && plain) do continue
     -- (Its texts' bytes in the program's blocks, as where it runs.)
     let v ← match runConst ({ out.program with fns := fns }).internStatics i fuel display arity with
       | .ok v => pure v
-      | .error e => throw s!"{constName name} could not be worked out at compile time: {e}"
+      | .error e => throw s!"{name} could not be worked out at compile time: {e}"
     match literal v arity with
     | some body => fns := fns.set! i { clauses := [⟨(List.range arity).map fun _ => .wild, body⟩] }
     | none =>
-      throw s!"{constName name} gives a value that is there only while a program runs (a callable, a reference): it cannot be worked out at compile time"
+      throw s!"{name} gives a value that is there only while a program runs (a callable, a reference): it cannot be worked out at compile time"
   pure { out with program := { out.program with fns := fns } }
 
 end Glorious.Comptime

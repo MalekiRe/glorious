@@ -805,6 +805,10 @@ structure Output where
   /-- Of each function, the top-level function whose body its expressions
   are of, and of each clause the locals made for them. -/
   fnNodes : Std.HashMap Nat (String × List (Array (Nat × Nat))) := {}
+  /-- The functions that work out a constant (`Flat.Body.comptime`), by
+  their numbers: which, and whether it is a copy made for the
+  implementations it is given (`Syntax.NameInfo.copyOf`). -/
+  consts : Std.HashMap Nat (Syntax.ConstOf × Bool) := {}
 
 /-! ## Traits
 
@@ -1500,7 +1504,10 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
     (root : String := "main") (kept : Option ElabMemo := none) (table : Syntax.Names := {}) :
     Except String Output := do
   let (g, fns, names) ← collect items
-  let g := { g with blocks := blocks, names := (blocks.map (·.names)).getD table }
+  -- (The table given, with what the lowering added, where it goes on
+  -- from the checker's.)
+  let checked := (blocks.map (·.names)).getD {}
+  let g := { g with blocks := blocks, names := if table.extends checked then table else checked }
   let mainIdx ← match g.fns[root]? with
     | some idx => pure idx
     | none => throw s!"the program has no `{root}` function"
@@ -1583,7 +1590,13 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
     for (name, info) in g.ops do
       out := out.set! info.id name
     pure out
+  let consts : Std.HashMap Nat (Syntax.ConstOf × Bool) := fns.zipIdx.foldl (fun m ((name, b), i) =>
+    match b.comptime with
+    | some c =>
+      let copy := ((g.names.ids[name]?).bind (g.names.infos[·]?)).any (·.copyOf.isSome)
+      m.insert i (c, copy)
+    | none => m) {}
   pure ⟨⟨st.fns, .let_ (.closure mainIdx []) (.tail (.var 0) []), st.drops.reverse, fns.toArray.map (·.1), []⟩, names, st.names,
-    opNames, made, st.fnNodes⟩
+    opNames, made, st.fnNodes, consts⟩
 
 end Glorious.Elab

@@ -740,7 +740,8 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
               | _ => none
           | _, _ => []
         -- (A constant's type is its value's: a call of it, that.)
-        let call := if Syntax.isConstFn name then some body else withBodyParts sig body written
+        let constant := (s.fnBodies[name]?).any (·.comptime.isSome)
+        let call := if constant then some body else withBodyParts sig body written
         { s with
           bodySchemes := s.bodySchemes.insert name body
           fns := s.fns.insert name sig
@@ -748,7 +749,7 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
             | some call => s.fnCalls.insert name call
             | none => s.fnCalls
           typeParams := match ids with
-            | some ids => if Syntax.isConstFn name then s.typeParams else (name, ids) :: s.typeParams
+            | some ids => if constant then s.typeParams else (name, ids) :: s.typeParams
             | none => s.typeParams }
       | none => s
   -- Later functions follow calls into these as they will be elaborated.

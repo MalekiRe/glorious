@@ -548,7 +548,7 @@ partial def parsePrimary (noBlock : Bool) : P ExprId := do
       -- one at those types.)
       let wanted := bounds.filter (types.contains ·.subject)
       -- (Its clauses, out of the body they were read in.)
-      let body := { (← getThe Flat.Body) with roots := clauses }.compact
+      let body := { { (← getThe Flat.Body) with roots := clauses }.compact with comptime := some .block }
       modifyThe (Array Item) fun made =>
         (made.push (Item.fn fn types [] none body)) ++ (if wanted.isEmpty then #[] else #[.bounds fn wanted])
       -- (Known by the place of `const`: what it needs is given there.)

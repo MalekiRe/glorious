@@ -1368,7 +1368,12 @@ def resolveFnF (ctx : Ctx) (global : String) (generics : List String) (name : St
   | .ok ((roots, body), st) =>
     set st
     modify fun s => { s with homes := (global, key ctx.here) :: s.homes }
-    pure (.fn global ps annots ret { body with roots })
+    -- (A constant's function says the constant by its name in the whole
+    -- program.)
+    let comptime := body.comptime.map fun
+      | .named n => .named (ownName ctx .value n)
+      | c => c
+    pure (.fn global ps annots ret { body with roots, comptime })
   | .error e => throwThe Said (e.ofFn name)
 
 /-- An item with its names resolved, its bodies flat: none for what only this

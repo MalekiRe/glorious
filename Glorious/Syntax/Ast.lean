@@ -404,6 +404,18 @@ inductive SaidHead where
   | named (name : String)
   deriving BEq, Inhabited
 
+/-- What a function is worked out at compile time for (`Body.comptime`): the
+constant `shown` (`const NAME: T = value;`), or a `const { .. }` block. -/
+inductive ConstOf where
+  | named (shown : String)
+  | block
+  deriving Inhabited, Hashable, BEq, Repr
+
+/-- How messages say such a function. -/
+def ConstOf.said : ConstOf → String
+  | .named shown => s!"the constant `{shown}`"
+  | .block => "a `const { .. }` block (worked out at compile time, from constants and functions alone)"
+
 /-- What a compile says where it stops (the checker, names, the elaborator): why, and what it found to decide,
 where it stops for that; `result` where what does not fit is a clause's
 result; what it is of (`kinds`), and of a mismatch the types expected and
@@ -421,17 +433,10 @@ structure Said where
   body (none: of none), written in front of it as `Said.render` writes it. -/
   at_ : Option Here := none
   inFn : Option String := none
+  /-- Where that function works out a constant: which (`Said.withConsts`). -/
+  inConst : Option ConstOf := none
 
 instance : Coe String Said := ⟨fun msg => { msg }⟩
-
-/-- What a function is said as in a message about its body: a constant's as
-the constant, or as the block. -/
-def saidFn (name : String) : String :=
-  match name.splitOn "$const" with
-  | [bare, ""] =>
-    if ((bare.splitOn "::").getLastD bare).startsWith "const%" then "a `const { .. }` block (worked out at compile time, from constants and functions alone)"
-    else s!"the constant `{bare}`"
-  | _ => s!"`{name}`"
 
 /-- As it is said: where, of which function, and what. -/
 def Said.render (s : Said) : String :=
@@ -439,12 +444,19 @@ def Said.render (s : Said) : String :=
     | some h => s!"{h.line}:{h.col}: "
     | none => ""
   let fn := match s.inFn with
-    | some f => s!"in {saidFn f}: "
+    | some f => s!"in {(s.inConst.map (·.said)).getD s!"`{f}`"}: "
     | none => ""
   at_ ++ fn ++ s.msg
 
 /-- Within another message: as it is said, where it is too. -/
 instance : ToString Said := ⟨Said.render⟩
+
+/-- Said with what the function it is of works out at compile time, where
+it is a constant's (`consts`, by the function's name). -/
+def Said.withConsts (s : Said) (consts : String → Option ConstOf) : Said :=
+  match s.inFn with
+  | some f => { s with inConst := consts f }
+  | none => s
 
 /-- Said at `h` where it says no place yet. -/
 def Said.at (s : Said) (h : Option Here) : Said :=
@@ -810,11 +822,11 @@ def selfTypeOf (head : Traits.Head) (args : List TypeExpr) : TypeExpr :=
   | .ref uniq => .ref uniq (args.headD (.tuple [])) none
   | h => .name h.spell args
 
-/-- The function that works out the constant `name` at compile time. -/
+/-- The function that works out the constant `name` at compile time (its
+body says it is one, `Body.comptime`). -/
 def constFnName (name : String) : String := name ++ "$const"
 
-/-- Is this the function of a constant? -/
-def isConstFn (name : String) : Bool := name.endsWith "$const"
+
 
 /-- The trait every type has of being destroyed, and its one function. The
 compiler's own: where a value is let go, its type's function is called, and a
@@ -1090,6 +1102,9 @@ structure Body where
   /-- The locals the front end made that something reads what they are
   for of, with that. -/
   made : Array (String × MadeAs) := #[]
+  /-- Of the function a constant or a `const { .. }` block is worked out
+  by, which (said where the parser makes it). -/
+  comptime : Option ConstOf := none
   deriving Hashable, BEq
 
 /-- What the local `x` the front end made is for, where that is read. -/

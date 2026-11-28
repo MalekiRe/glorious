@@ -868,7 +868,8 @@ private def constItems (items : List Item) : List Item :=
       if writtenOut value then [wrap (Item.aliasOf name value)]
       else
         let fn := constFnName name
-        [wrap (Item.aliasOf name (.call 0 (.name none fn) [])), wrap (Item.fnOf fn [] [] none [.mk [] [.expr value]])]
+        [wrap (Item.aliasOf name (.call 0 (.name none fn) [])),
+         wrap (.fn fn [] [] none { Flat.ofClauses [.mk [] [.expr value]] with comptime := some (.named name) })]
     | _ => [item]
   items.flatMap fun
     | item@(.alias name b e) => one name b e item id
@@ -893,7 +894,7 @@ private partial def parseItemGroup : P (List Item) := do
     | items@(.import _ _ _ :: _) => pure (items.map (.pub parent))
     -- (A constant's function is as visible as it is: its uses call it.)
     | item :: more => pure (.pub parent item :: more.map fun
-        | .fn n ps annots ret clauses => if isConstFn n then .pub parent (.fn n ps annots ret clauses) else .fn n ps annots ret clauses
+        | .fn n ps annots ret clauses => if clauses.comptime.isSome then .pub parent (.fn n ps annots ret clauses) else .fn n ps annots ret clauses
         | other => other)
     | [] => pure []
   | .ident "mod" =>
