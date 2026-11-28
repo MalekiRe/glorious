@@ -170,7 +170,7 @@ inductive Held where
 variables any, what callables perform in any order, captures not part of it. -/
 partial def Ty.alike : Ty → Ty → Bool
   | .var _, .var _ => true
-  | .rigid a, .rigid b => bareName a.spelled == bareName b.spelled
+  | .rigid a, .rigid b => a.shown == b.shown
   | .con n as, .con m bs => n == m && as.length == bs.length && (as.zip bs).all fun (a, b) => a.alike b
   | .tuple as, .tuple bs => as.length == bs.length && (as.zip bs).all fun (a, b) => a.alike b
   | .fn ps r effs _ _, .fn qs s effs' _ _ =>
@@ -312,7 +312,7 @@ def beyondSignature (name : String) (sig body : Scheme) : String :=
 /-- A type with its variables and captures numbered (to see where two differ). -/
 partial def showTyCaps : Ty → String
   | .var id => s!"?{id}"
-  | .rigid r => r.spelled
+  | .rigid r => r.written.spell
   | .con n args => if args.isEmpty then n else s!"{n}<{", ".intercalate (args.map showTyCaps)}>"
   | .tuple args => s!"({", ".intercalate (args.map showTyCaps)})"
   | .fn ps r _ _ cap => s!"fn^{cap}({", ".intercalate (ps.map showTyCaps)}) -> {showTyCaps r}"
@@ -985,8 +985,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
 
 /-- The declared types a type is made of. -/
 partial def namedIn : Ty → List String
-  | .var _ => []
-  | .rigid r => [r.spelled]
+  | .var _ | .rigid _ => []
   | .con name args => name :: args.flatMap namedIn
   | .tuple args => args.flatMap namedIn
   | .fn params ret effs _ _ =>
@@ -995,10 +994,11 @@ partial def namedIn : Ty → List String
 
 
 /-- The types an implementation gives what its trait leaves to it, as
-written for the elaborator: its type parameters `%rigid:T`, and a type read
-from what a trait leaves to the implementation of one of its conditions
-by which of those it is (`Syntax.projAtName`, in the order its dictionary
-has them, `context` then `extra`). None where one is not so found. -/
+written for the elaborator: its type parameters `TypeExpr.param`, what a
+type it says takes types is asked at `TypeExpr.asked`, and a type read from
+what a trait leaves to the implementation of one of its conditions by
+which of those it is (`TypeExpr.proj`, in the order its dictionary has
+them, `context` then `extra`). None where one is not so found. -/
 partial def implAssocs (im : ImplDecl) : List (String × Syntax.TypeExpr) :=
   let base := fun (tr : String) => (tr.takeWhile (· != '<')).toString
   -- (A projection's subject is the type with the trait's arguments,
@@ -1007,19 +1007,12 @@ partial def implAssocs (im : ImplDecl) : List (String × Syntax.TypeExpr) :=
     (im.context.map fun (tr, j) => (base tr, match (im.params[j]?).bind (fun p => im.pvars.lookup p) with
       | some id => Ty.tuple [Ty.var id]
       | none => .unit)) ++ im.extra.map fun (tr, cargs, subject) => (base tr, Ty.tuple (subject :: cargs))
-  let rec key : Ty → String
-    | .var id => s!"?{id}"
-    | .rigid r => r.spelled
-    | .con n args => s!"{n}<{",".intercalate (args.map key)}>"
-    | .tuple args => s!"({",".intercalate (args.map key)})"
-    | .ref _ t _ => s!"&{key t}"
-    | .fn ps r _ _ _ => s!"fn({",".intercalate (ps.map key)})->{key r}"
-  let rec named (takes : List (Bool × Nat)) : Ty → Ty
+  let rec write (takes : List (Bool × Nat)) : Ty → Option Syntax.TypeExpr
     | .var id => match im.pvars.find? (·.2 == id) with
-      | some (x, _) => .con s!"%rigid:{x}" []
+      | some (x, _) => some (.param x)
       | none => match takes.findIdx? (· == (false, id)) with
-        | some i => .con s!"%gat:{i}" []
-        | none => .var id
+        | some i => some (.asked i)
+        | none => some (.general id)
     | .con n [subject, .con tr [], .con x []] =>
       if n == Syntax.projMark then
         -- (Asked at types, `H::Got<'a>`: the type and those.)
@@ -1029,16 +1022,26 @@ partial def implAssocs (im : ImplDecl) : List (String × Syntax.TypeExpr) :=
         let subject' := match subject with
           | .tuple _ => subject
           | t => .tuple [t]
-        match subjects.findIdx? fun (tr', s) => tr' == base tr && key s == key subject' with
-        | some j => .con (Syntax.projAtName j x) (asked.map (named takes))
-        | none => .con n [named takes subject, .con tr [], .con x []]
-      else .con n [named takes subject, .con tr [], .con x []]
-    | .con n args => .con n (args.map (named takes))
-    | .tuple args => .tuple (args.map (named takes))
-    | .fn ps r effs tail once => .fn (ps.map (named takes)) (named takes r) effs tail once
-    | .ref how t c => .ref how (named takes t) c
-    | t => t
-  im.assocs.filterMap fun (x, t) => ((named ((im.gatParams.lookup x).getD []) t).writtenRigid).map (x, ·)
+        match subjects.findIdx? fun (tr', s) => tr' == base tr && s.same subject' with
+        | some j => do pure (.proj j x (← asked.mapM (write takes)))
+        | none => none
+      else do pure (.name n [← write takes subject, .name tr [], .name x []])
+    | .con n args =>
+      if n == lifeHead then some (.name "'" [])
+      else do pure (.name n (← args.mapM (write takes)))
+    | .tuple args => do pure (.tuple (← args.mapM (write takes)))
+    | .fn ps r effs tail _ => do
+      let effs ← effs.mapM fun (e, args) => do pure (e, ← args.mapM (fun a => a.writtenRigid))
+      let r ← write takes r
+      pure (.fn (← ps.mapM (write takes)) (if tail.isSome then .performsOpen r effs else .performs r effs))
+    | .ref how t _ => do
+      let uniq := match how with
+        | .con ⟨"&mut", _⟩ [] => true
+        | _ => false
+      pure (.ref uniq (← write takes t) none)
+    | .rigid (.param name _) => some (.param name.name)
+    | .rigid _ => none
+  im.assocs.filterMap fun (x, t) => (write ((im.gatParams.lookup x).getD []) t).map (x, ·)
 
 /-- What the checker tells the elaborator, once every item is checked. -/
 def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (show M Elab.Blocks from do
@@ -1176,15 +1179,15 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
     for (n, tys) in s.bodyTys.toList do
       let mut m : Std.HashMap Nat Syntax.TypeExpr := {}
       for (e, t) in tys do
-        if let some w := ((← zonk t).projsAt projAt).writtenRigid then m := m.insert e w
+        if let some w := (← zonk t).writtenRigid projAt then m := m.insert e w
       nodeTys := nodeTys.insert n m
-    let mut nodeInsts : Std.HashMap String (Std.HashMap Nat (List (String × Option Syntax.TypeExpr))) := {}
+    let mut nodeInsts : Std.HashMap String (Std.HashMap Nat (List (Syntax.InstKey × Option Syntax.TypeExpr))) := {}
     for (n, is) in s.bodyInsts.toList do
-      let mut m : Std.HashMap Nat (List (String × Option Syntax.TypeExpr)) := {}
+      let mut m : Std.HashMap Nat (List (Syntax.InstKey × Option Syntax.TypeExpr)) := {}
       for (e, ts) in is do
         m := m.insert e (← ts.mapM fun (p, t) => do
           match t with
-          | some t => pure (p, ((← zonk t).projsAt projAt).writtenRigid)
+          | some t => pure (p, (← zonk t).writtenRigid projAt)
           | none => pure (p, none))
       nodeInsts := nodeInsts.insert n m
     pure { bodies, places, nodeTys, nodeInsts

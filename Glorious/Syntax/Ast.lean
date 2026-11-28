@@ -166,6 +166,39 @@ inductive TypeExpr where
   | never
   /-- `_`: to be inferred. -/
   | hole
+  /-- Of a type the checker writes for the elaborator: the function's own
+  type parameter `name`. -/
+  | param (name : String)
+  /-- The same, of one the checker found the function general in where
+  nothing decides it, by its variable. -/
+  | general (id : Nat)
+  /-- The same: a type read from what a trait leaves to the implementation
+  the function is given for its `j`th bound, under `name`, at the types it
+  is asked at. -/
+  | proj (j : Nat) (name : String) (args : List TypeExpr)
+  /-- In what an implementation says a type that takes types is,
+  `type Of<T> = [T];`: the `i`th it is asked at. -/
+  | asked (i : Nat)
+  /-- A callable's result and effects, as `performs`, where it performs more
+  than those that is not known there: the code around's, as of a function
+  whose type leaves it to the code around. -/
+  | performsOpen (ret : TypeExpr) (effects : List (String × List TypeExpr))
+  /-- Of a type as the checker tells trait keys apart: the type parameter
+  `name` of `owner`. -/
+  | rigid (name : String) (owner : String)
+  /-- The same: a type made from `owner`'s type parameters that a condition
+  of its implementation is said of, the trait (`base`, which of those
+  written alike, its arguments) and the type as written. -/
+  | condition (owner : String) (base : String) (nth : Nat) (args : List TypeExpr) (ty : TypeExpr)
+  deriving Inhabited, Hashable, BEq
+
+/-- Which type parameter of a function called the checker says the type of
+at a call (`Check.St.callInsts`): one of its own, by name; the `Self` of a
+trait's function; or a trait's function's own type parameter, by name. -/
+inductive InstKey where
+  | param (name : String)
+  | self
+  | method (name : String)
   deriving Inhabited, Hashable, BEq
 
 mutual
@@ -473,16 +506,6 @@ its trait's types is, where `T` is one of its type parameters: answered at
 each use of the implementation, once `T` is known there. -/
 def projMark : String := "%proj"
 
-/-- A type a function's body reads from what a trait leaves to the
-implementation of its `j`th bound, as the checker writes it in the body's
-types (`Check.St.projAt`): found from the implementation the function is
-given there. -/
-def projAtName (j : Nat) (name : String) : String := s!"%proj:{j}:{name}"
-
-/-- Among the effects of a callable's type as the checker writes it for the
-elaborator's `let`s: the rest of what it performs is not known there, as
-of a function whose type leaves it to the code around (`Check.Ty.writtenRigid`). -/
-def openRowMark : String := "%open"
 
 /-- The implementation, as a value, of a trait with no functions: `()`,
 whichever implementation it is. -/
@@ -537,14 +560,16 @@ def TypeExpr.mapParts (f : TypeExpr → TypeExpr) : TypeExpr → TypeExpr
   | .tuple args => .tuple (args.map f)
   | .fn ps r => .fn (ps.map f) (f r)
   | .performs r effects => .performs (f r) (effects.map fun (e, args) => (e, args.map f))
+  | .performsOpen r effects => .performsOpen (f r) (effects.map fun (e, args) => (e, args.map f))
   | .ref uniq t life => .ref uniq (f t) life
+  | .proj j x args => .proj j x (args.map f)
   | t => t
 
 /-- The types directly in a written type. -/
 def TypeExpr.parts : TypeExpr → List TypeExpr
-  | .name _ args | .tuple args => args
+  | .name _ args | .tuple args | .proj _ _ args => args
   | .fn ps r => ps ++ [r]
-  | .performs r effects => r :: effects.flatMap (·.2)
+  | .performs r effects | .performsOpen r effects => r :: effects.flatMap (·.2)
   | .ref _ t _ => [t]
   | _ => []
 
@@ -571,10 +596,20 @@ partial def TypeExpr.spell : TypeExpr → String
   | .name x args => s!"{x}<{", ".intercalate (args.map spell)}>"
   | .tuple args => s!"({", ".intercalate (args.map spell)})"
   | .fn ps r => s!"fn({", ".intercalate (ps.map spell)}) -> {spell r}"
-  | .performs r _ => spell r
+  | .performs r _ | .performsOpen r _ => spell r
   | .ref uniq t _ => (if uniq then "&mut " else "&") ++ spell t
   | .never => "!"
   | .hole => "_"
+  | .param x => x
+  | .general n => s!"?{n}"
+  | .rigid x owner => s!"'{x}@{owner}"
+  | .condition owner base nth args ty =>
+    let named := if nth == 0 then base else s!"{base}#{nth}"
+    let key := if args.isEmpty then named else s!"{named}<{", ".intercalate (args.map spell)}>"
+    s!"'%condition:{owner}:{key}:{spell ty}"
+  | .proj j x [] => s!"<#{j}>::{x}"
+  | .proj j x args => s!"<#{j}>::{x}<{", ".intercalate (args.map spell)}>"
+  | .asked i => s!"#{i}"
 
 /-- A trait at its arguments, as an implementation of it is known, and a
 bound that asks for one: `From<Int>`, or the second of two implementations

@@ -49,11 +49,15 @@ inductive Rigid where
   | cond (owner : FnName) (key : Syntax.TraitKey) (ty : Syntax.TypeExpr)
   deriving BEq, Hashable, Inhabited
 
-/-- The name it had when it was a named type, `'T@f`: what a type
-parameter's maps are still keyed by (`openParams`' `seen`). -/
-def Rigid.spelled : Rigid → String
-  | .param name owner => s!"'{name}@{owner}"
-  | .cond owner key ty => s!"'%condition:{owner}:{key}:{ty.spell}"
+/-- As a trait key's argument has it (`keyTy`). -/
+def Rigid.written : Rigid → Syntax.TypeExpr
+  | .param name owner => .rigid name.name owner.name
+  | .cond owner key ty => .condition owner.name key.base key.nth key.args ty
+
+/-- How messages name it: a type parameter by its name. -/
+def Rigid.shown : Rigid → String
+  | .param name _ => name.name
+  | .cond .. => "a type its conditions are said of"
 
 inductive Ty where
   /-- A type not yet known. -/
@@ -755,9 +759,9 @@ structure St where
   /-- At each call of a named function of the function being read, by the
   callee's node: what each of the callee's type parameters is there, in
   the order it writes them (`typeParams`). -/
-  callInsts : Array (Nat × List (String × Option Ty)) := #[]
+  callInsts : Array (Nat × List (Syntax.InstKey × Option Ty)) := #[]
   /-- Of each function read, `callInsts` written (`Ty.writtenRigid`). -/
-  bodyInsts : Std.HashMap FnName (Array (Nat × List (String × Option Ty))) := {}
+  bodyInsts : Std.HashMap FnName (Array (Nat × List (Syntax.InstKey × Option Ty))) := {}
   /-- Of each function read, the type of each of its expressions whose type
   is known whole (`Ty.written`), by the node's identity: what the
   elaborator's `let`s are of. -/
@@ -1425,6 +1429,10 @@ partial def Ty.same : Ty → Ty → Bool
   | .ref _ x _, .ref _ y _ => x.same y
   | _, _ => false
 
+/-- The head of a lifetime's mark, `'`: how a reference that is a lifetime
+borrows (`Ty.life`). -/
+def lifeHead : TyHead := "'"
+
 /-- What a named type is made with, as an implementation is for one: a
 declared type, or a tuple of one or more as its first and the rest
 (`Syntax.consHead`). -/
@@ -1565,7 +1573,7 @@ end
 function it is in? -/
 partial def Ty.ground : Ty → Bool
   | .var _ | .rigid _ => false
-  | .con n args => !n.startsWith "'" && args.all Ty.ground
+  | .con n args => n != lifeHead && args.all Ty.ground
   | .tuple args => args.all Ty.ground
   | .fn ps r _ _ _ => r.ground && ps.all Ty.ground
   | .ref _ t _ => t.ground
@@ -1599,10 +1607,10 @@ partial def Ty.mayFit (pattern term : Ty) : Bool :=
   | _, .var _ => true
   | .rigid _, _ | _, .rigid _ => true
   | .con n as, .con m bs =>
-    (m.startsWith "'" && bs.isEmpty) || (n.startsWith "'" && as.isEmpty)
+    (m == lifeHead && bs.isEmpty) || (n == lifeHead && as.isEmpty)
       || (n == m && as.length == bs.length && (as.zip bs).all fun (x, y) => x.mayFit y)
-  | _, .con m [] => m.startsWith "'"
-  | .con n [], _ => n.startsWith "'"
+  | _, .con m [] => m == lifeHead
+  | .con n [], _ => n == lifeHead
   | .tuple as, .tuple bs => as.length == bs.length && (as.zip bs).all fun (x, y) => x.mayFit y
   | .fn ps r _ _ _, .fn qs s _ _ _ =>
     ps.length == qs.length && r.mayFit s && (ps.zip qs).all fun (x, y) => x.mayFit y
@@ -1615,7 +1623,7 @@ own. -/
 partial def Ty.written : Ty → Option Syntax.TypeExpr
   | .var _ | .rigid _ => none
   | .con n args =>
-    if n.startsWith "'" then none
+    if n == lifeHead then none
     else (args.mapM Ty.written).map (Syntax.TypeExpr.name n)
   | .tuple args => (args.mapM Ty.written).map .tuple
   | .fn ps r _ _ _ => do pure (.fn (← ps.mapM Ty.written) (← r.written))
@@ -1624,40 +1632,32 @@ partial def Ty.written : Ty → Option Syntax.TypeExpr
     | .con ⟨"&mut", _⟩ [] => t.written.map (.ref true · none)
     | _ => t.written.map (.ref false · none)
 
-/-- A type with each variable that is a type read from the implementation of
-one of the function's bounds named so (`St.projAt`, `Syntax.projAtName`). -/
-partial def Ty.projsAt (m : Std.HashMap Nat (Nat × String × List Ty)) : Ty → Ty
-  | .var n => match m[n]? with
-    | some (j, x, asked) => .con (Syntax.projAtName j x) (asked.map (Ty.projsAt m))
-    | none => .var n
-  | .con n args => .con n (args.map (Ty.projsAt m))
-  | .tuple args => .tuple (args.map (Ty.projsAt m))
-  | .fn ps r effs tail once => .fn (ps.map (Ty.projsAt m)) (r.projsAt m) (effs.map fun (e, a) => (e, a.map (Ty.projsAt m))) tail once
-  | .ref how t c => .ref (how.projsAt m) (t.projsAt m) c
-  | t => t
-
-/-- A type as `Ty.written` has it, a type parameter of the function written
-`%rigid:T` and one it was found general in `%rigid:%n`: what the
+/-- A type as `Ty.written` has it, a type parameter of the function
+`TypeExpr.param` and one it was found general in `TypeExpr.general`; each
+variable that is a type read from the implementation of one of the
+function's bounds (`projs`, `St.projAt`) `TypeExpr.proj`: what the
 elaborator's `let`s are of (`St.bodyTys`). -/
-partial def Ty.writtenRigid : Ty → Option Syntax.TypeExpr
-  | .var n => some (.name s!"%rigid:%{n}" [])
-  | .rigid (.param name _) => some (.name s!"%rigid:{name}" [])
+partial def Ty.writtenRigid (projs : Std.HashMap Nat (Nat × String × List Ty) := {}) : Ty → Option Syntax.TypeExpr
+  | .var n => match projs[n]? with
+    | some (j, x, asked) => do pure (.proj j x (← asked.mapM (Ty.writtenRigid projs)))
+    | none => some (.general n)
+  | .rigid (.param name _) => some (.param name.name)
   | .rigid _ => none
   -- (A lifetime as itself: what Core's types make of one.)
   | .con n args =>
-    if n.startsWith "'" then some (.name "'" [])
-    else (args.mapM Ty.writtenRigid).map (Syntax.TypeExpr.name n)
-  | .tuple args => (args.mapM Ty.writtenRigid).map .tuple
+    if n == lifeHead then some (.name "'" [])
+    else (args.mapM (Ty.writtenRigid projs)).map (Syntax.TypeExpr.name n)
+  | .tuple args => (args.mapM (Ty.writtenRigid projs)).map .tuple
   -- (With what it performs, each effect at its arguments; and where more
-  -- is not known, `Syntax.openRowMark`, the code around's.)
+  -- is not known, the code around's, `performsOpen`.)
   | .fn ps r effs tail _ => do
-    let effs ← effs.mapM fun (e, args) => do pure (e, ← args.mapM Ty.writtenRigid)
-    let effs := if tail.isSome then effs ++ [(Syntax.openRowMark, [])] else effs
-    pure (.fn (← ps.mapM Ty.writtenRigid) (.performs (← r.writtenRigid) effs))
+    let effs ← effs.mapM fun (e, args) => do pure (e, ← args.mapM (Ty.writtenRigid projs))
+    let r ← r.writtenRigid projs
+    pure (.fn (← ps.mapM (Ty.writtenRigid projs)) (if tail.isSome then .performsOpen r effs else .performs r effs))
   | .ref how t _ =>
     match how with
-    | .con ⟨"&mut", _⟩ [] => t.writtenRigid.map (.ref true · none)
-    | _ => t.writtenRigid.map (.ref false · none)
+    | .con ⟨"&mut", _⟩ [] => (t.writtenRigid projs).map (.ref true · none)
+    | _ => (t.writtenRigid projs).map (.ref false · none)
 
 /-- A row with each instance of an effect once (of types filled in). -/
 def dedupe (effs : List (String × List Ty)) : List (String × List Ty) :=
@@ -1703,7 +1703,7 @@ mutual
 
 partial def showTy : Ty → String
   | .var _ => "_"
-  | .rigid r => if bareName r.spelled == Syntax.neverParam then "!" else bareName r.spelled
+  | .rigid r => if r.shown == Syntax.neverParam then "!" else r.shown
   | .con n [] => if bareName n == Syntax.neverParam then "!" else if n == "Z" then "0" else bareName n
   | .con n args =>
     -- (A length is shown as the number, and an array with one as written.)
@@ -2104,7 +2104,7 @@ def generalize (t : Ty) (keep : List Ty := []) (top : Bool := true) : M Scheme :
 /-- Does the type have one of a function's own type parameters in it? -/
 partial def Ty.hasRigid : Ty → Bool
   | .rigid _ => true
-  | .con n args => n.startsWith "'" || args.any Ty.hasRigid
+  | .con n args => n == lifeHead || args.any Ty.hasRigid
   | .tuple args => args.any Ty.hasRigid
   | .ref _ t _ => Ty.hasRigid t
   | _ => false

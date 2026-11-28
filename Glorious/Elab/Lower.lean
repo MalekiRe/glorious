@@ -277,47 +277,33 @@ partial def assocAt (tr : TraitInfo) (copies : Copies) (n : Nat) (name : String)
     let te ← (tr.assocs[dictFn]?).bind (·.lookup name)
     let params := (tr.knownTypes[n]? <|> copies.types[n]?).getD []
     let rec fill : TypeExpr → Option TypeExpr
-      | .name x args =>
-        -- (One read from an implementation not found here: none.)
-        if x == Syntax.projMark then none
-        else if x.startsWith "%rigid:" && args.isEmpty then params.lookup (x.drop 7).toString
-        else match projAtOf x with
-          | some (j, y) => do
-            -- (One that takes types, at those asked: `%gat:i` each.)
-            let found ← assocAt tr copies (← subs[j]?) y fuel
-            let asked ← args.mapM fill
-            pure (atGat asked found)
-          | none => do pure (.name x (← args.mapM fill))
+      | .param x => params.lookup x
+      -- (One that takes types, at those asked.)
+      | .proj j y args => do
+        let found ← assocAt tr copies (← subs[j]?) y fuel
+        let asked ← args.mapM fill
+        pure (atAsked asked found)
+      | .name x args => do pure (.name x (← args.mapM fill))
       | .tuple args => do pure (.tuple (← args.mapM fill))
       | .fn ps r => do pure (.fn (← ps.mapM fill) (← fill r))
       | .performs r effs => do pure (.performs (← fill r) (← effs.mapM fun (e, a) => do pure (e, ← a.mapM fill)))
+      | .performsOpen r effs => do pure (.performsOpen (← fill r) (← effs.mapM fun (e, a) => do pure (e, ← a.mapM fill)))
       | .ref u t l => do pure (.ref u (← fill t) l)
       | t => some t
     fill te
 where
-  atGat (asked : List TypeExpr) : TypeExpr → TypeExpr
-    | .name x [] => match x.splitOn ":" with
-      | ["%gat", i] => ((i.toNat?).bind (asked[·]?)).getD (.name x [])
-      | _ => .name x []
-    | .name x args => .name x (args.map (atGat asked))
-    | .tuple args => .tuple (args.map (atGat asked))
-    | .fn ps r => .fn (ps.map (atGat asked)) (atGat asked r)
-    | .performs r effs => .performs (atGat asked r) (effs.map fun (e, a) => (e, a.map (atGat asked)))
-    | .ref u t l => .ref u (atGat asked t) l
-    | t => t
-  projAtOf (x : String) : Option (Nat × String) :=
-    match x.splitOn ":" with
-    | ["%proj", j, y] => j.toNat?.map (·, y)
-    | _ => none
+  atAsked (asked : List TypeExpr) : TypeExpr → TypeExpr
+    | .asked i => (asked[i]?).getD (.asked i)
+    | t => t.mapParts (atAsked asked)
 
 /-- What each copy of a function reads from what traits leave to the
 implementations it is given (`Syntax.projAtName`), where found: by the
 copy's name. -/
-def Lowered.projTypes (tr : TraitInfo) (st : Lowered) : Std.HashMap String (List (String × TypeExpr)) :=
+def Lowered.projTypes (tr : TraitInfo) (st : Lowered) : Std.HashMap String (List ((Nat × String) × TypeExpr)) :=
   st.copies.byName.fold (fun m name (_, ids, _) =>
     let found := ids.zipIdx.flatMap fun (n, j) =>
       match (st.copies.byId[n]?).bind fun (dictFn, _) => tr.assocs[dictFn]? with
-      | some assocs => assocs.filterMap fun (x, _) => (assocAt tr st.copies n x 64).map (Syntax.projAtName j x, ·)
+      | some assocs => assocs.filterMap fun (x, _) => (assocAt tr st.copies n x 64).map ((j, x), ·)
       | none => []
     if found.isEmpty then m else m.insert name found) {}
 

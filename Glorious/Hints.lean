@@ -109,6 +109,26 @@ def showSigs (C : Types) : String :=
   "\n".intercalate (C.sigs.toList.map fun e => s!"fn{e.fn}: {showSig e.sig}")
 
 
+/-- What a clause learns the types of, as the checker writes types: a
+declared type's parameter by its name (of a field's type, `fieldOf`), the
+function's type parameter, one it was found general in, and one it reads
+from what a trait leaves to an implementation it is given, at the types it
+is asked at; and `settled`, there where what nothing decided is `()` (a
+function general in nothing, the program checked whole). -/
+inductive Var where
+  | name (x : String)
+  | param (x : String)
+  | general (n : Nat)
+  | proj (j : Nat) (x : String) (args : List TypeExpr)
+  | settled
+  deriving BEq, Hashable, Inhabited
+
+/-- What a clause has learned, by what it learned it of. -/
+abbrev Binds := List (Var × Ty)
+
+/-- Declared parameters at their arguments. -/
+def namedAt (ps : List String) (args : List Ty) : Binds := (ps.map Var.name).zip args
+
 structure Env where
   decls : Decls
   p : Program
@@ -129,13 +149,13 @@ structure Env where
   phantoms : Std.HashMap Nat (List String) := {}
   /-- What a function in a copy reads from what traits leave to the
   implementations the copy is given (`Elab.Lowered.projTypes`). -/
-  projTypes : Std.HashMap Nat (List (String × TypeExpr)) := {}
+  projTypes : Std.HashMap Nat (List ((Nat × String) × TypeExpr)) := {}
   /-- What each type parameter of the function a local is a closure of is,
   where the local is made for a call of it, as the checker found it there:
   by function, clause and local. -/
-  insts : Std.HashMap (Nat × Nat × Nat) (List (String × Option TypeExpr)) := {}
+  insts : Std.HashMap (Nat × Nat × Nat) (List (InstKey × Option TypeExpr)) := {}
   /-- The functions of a top-level function that is general in nothing
-  (`%settled`). -/
+  (`Var.settled`). -/
   settled : Std.HashSet Nat := {}
 
 /-- What a type counting a length (`B0<B1<Z>>`) counts. -/
@@ -153,13 +173,15 @@ partial def countTy (d : Decls) : Ty → Option Nat
 
 /-- A type written whole, as Core's types are: a callable's not (its
 effects and what it was made with are not written). -/
-partial def tyOf (d : Decls) (vars : List (String × Ty) := []) : TypeExpr → Option Ty
+partial def tyOf (d : Decls) (vars : Binds := []) : TypeExpr → Option Ty
+  | .param x => vars.lookup (.param x)
+  -- (What nothing decided in a function general in nothing, the program
+  -- checked whole: `()`, as of what nothing decides; `Var.settled` says it
+  -- is such a one.)
+  | .general n => (vars.lookup (.general n)).orElse fun _ => if (vars.lookup .settled).isSome then some .unit else none
+  | .proj j x args => vars.lookup (.proj j x args)
   | .name x args =>
-    if let (some t, []) := (vars.lookup x, args) then some t
-    -- (What nothing decided in a function general in nothing, the program
-    -- checked whole: `()`, as of what nothing decides; `%settled` says it is such a
-    -- one.)
-    else if x.startsWith "%rigid:%" && args.isEmpty && (vars.lookup "%settled").isSome then some .unit
+    if let (some t, []) := (vars.lookup (.name x), args) then some t
     -- (A callable for every lifetime, `%for<'a, fn(..)>`: the callable.)
     else if x == rankedMark then args.getLast?.bind (tyOf d vars)
     -- (What an `is` found, `%is:a,b<A, B>`: the values, a tuple.)
@@ -181,7 +203,7 @@ partial def tyOf (d : Decls) (vars : List (String × Ty) := []) : TypeExpr → O
         -- (A length that is a parameter: as it is, a length or the type
         -- that counts it.)
         let len ← match n with
-          | .name p [] => match vars.lookup p with
+          | .name p [] => match vars.lookup (.name p) with
             | some (.data id args) =>
               if id ≥ lenBase then some (.data id args)
               else (countTy d (.data id args)).map fun k => .data (lenBase + k) []
@@ -214,11 +236,11 @@ else match d.typeIds[x]? with
       | none => none
   | .tuple ts => do pure (.tuple (← ts.mapM (tyOf d vars)))
   | .ref _ t _ => do pure (.ref (← tyOf d vars t))
-  | .performs r _ => tyOf d vars r
+  | .performs r _ | .performsOpen r _ => tyOf d vars r
   | .never => some .never
   -- (What it performs, each operation of each effect at the effect's
   -- arguments; what it was made with is not written, found apart.)
-  | .fn ps (.performs r effs) => do
+  | .fn ps (.performs r effs) | .fn ps (.performsOpen r effs) => do
     let eff ← effs.flatMapM fun (e, args) => do
       match d.effectOps[e]? with
       | some ops =>
@@ -263,18 +285,17 @@ partial def shape : Ty → Ty
   | .ref t => .ref (shape t)
   | t => t
 
-/-- What each type parameter (`%rigid:T`) a written type names is, where
+/-- What each type parameter (`Var.param`) a written type names is, where
 the type is `t`: added to `binds`; where the two are not alike, nothing
 (none is learned of a type that does not fit what is written). -/
-partial def matchTyOpt (d : Decls) (binds : List (String × Ty)) : TypeExpr → Ty → Option (List (String × Ty))
+partial def matchTyOpt (d : Decls) (binds : Binds) : TypeExpr → Ty → Option Binds
+  | .param x, t => learn (.param x) t
+  | .general n, t => learn (.general n) t
+  -- (And a type read from what a trait leaves to an implementation the
+  -- function is given.)
+  | .proj j x args, t => learn (.proj j x args) t
   | .name x [], t =>
-    -- (And a type read from what a trait leaves to an implementation the
-    -- function is given, `%proj:j:Item`.)
-    if x.startsWith "%rigid:" || x.startsWith "%proj:" then
-      match binds.lookup x with
-      | some u => if shape u == shape t then some binds else none
-      | none => some ((x, t) :: binds)
-    else match tyOf d [] (.name x []) with
+    match tyOf d [] (.name x []) with
       | some u => if shape u == shape t then some binds else none
       | none => some binds
   | .name x args, t =>
@@ -311,7 +332,7 @@ partial def matchTyOpt (d : Decls) (binds : List (String × Ty)) : TypeExpr → 
       -- (And what it performs: each effect's arguments, of the arguments
       -- its operations are performed at.)
       let b := match r with
-        | .performs _ effs => effs.foldl (fun b (e, args) =>
+        | .performs _ effs | .performsOpen _ effs => effs.foldl (fun b (e, args) =>
             match ((d.effectOps[e]?).getD []).findSome? (eff.lookup ·) with
             | some targs => if args.length == targs.length then
                 (args.zip targs).foldl (fun b (a, t) => (matchTyOpt d b a t).getD b) b
@@ -321,11 +342,16 @@ partial def matchTyOpt (d : Decls) (binds : List (String × Ty)) : TypeExpr → 
       matchTyOpt d b r s
     else none
   | .fn _ _, _ => none
-  | .performs r _, t => matchTyOpt d binds r t
+  | .performs r _, t | .performsOpen r _, t => matchTyOpt d binds r t
   | _, _ => some binds
+where
+  learn (v : Var) (t : Ty) : Option Binds :=
+    match binds.lookup v with
+    | some u => if shape u == shape t then some binds else none
+    | none => some ((v, t) :: binds)
 
 /-- `matchTyOpt`, `binds` as they were where the two are not alike. -/
-def matchTy (d : Decls) (binds : List (String × Ty)) (te : TypeExpr) (t : Ty) : List (String × Ty) :=
+def matchTy (d : Decls) (binds : Binds) (te : TypeExpr) (t : Ty) : Binds :=
   (matchTyOpt d binds te t).getD binds
 
 /-- A field of a value of a type, where the type says it. -/
@@ -338,7 +364,7 @@ def fieldOf (d : Decls) (t : Ty) (i : Nat) : Option Ty :=
       | some [tag] => do
         let (_, fields) ← d.ctors[tag]?
         let f ← fields[i]?
-        tyOf d (((d.typeParams[n]?).getD []).zip args) f
+        tyOf d (namedAt ((d.typeParams[n]?).getD []) args) f
       | _ => none
   | _ => none
 
@@ -347,10 +373,21 @@ def retOf : Ty → Option Ty
   | .fn _ r _ _ _ => some r
   | _ => none
 
+/-- The type parameters a written type names (`TypeExpr.param`). -/
+partial def paramsIn : TypeExpr → List String
+  | .param x => [x]
+  | t => t.parts.flatMap paramsIn
+
+/-- Does a written type name a type parameter, or one the function was
+found general in? -/
+partial def namesRigid : TypeExpr → Bool
+  | .param _ | .general _ => true
+  | t => t.parts.any namesRigid
+
 /-- A written type with the type parameters `ps` named as the checker's
-(`%rigid:T`). -/
+(`TypeExpr.param`). -/
 partial def rigidOf (ps : List String) : TypeExpr → TypeExpr
-  | .name x [] => if ps.contains x then .name s!"%rigid:{x}" [] else .name x []
+  | .name x [] => if ps.contains x then .param x else .name x []
   | .name x args => .name x (args.map (rigidOf ps))
   | .tuple ts => .tuple (ts.map (rigidOf ps))
   | .fn as r => .fn (as.map (rigidOf ps)) (rigidOf ps r)
@@ -381,7 +418,7 @@ def memTy (env : Env) (Γ : Array (Option Ty)) (op : MemOp) (args : List Atom) :
     | some (.ref (.data n args)) => do
       let (_, fields) ← env.decls.ctors[built.toNat]?
       let f ← fields[i.toNat]?
-      (tyOf env.decls (((env.decls.typeParams[n]?).getD []).zip args) f).map .ref
+      (tyOf env.decls (namedAt ((env.decls.typeParams[n]?).getD []) args) f).map .ref
     | _ => none
   | .deref, [_, _, .int tag] => do
     let (owner, _) ← env.decls.ctors[tag.toNat]?
@@ -420,7 +457,7 @@ partial def patTysD (d : Decls) : Pat → Ty → Option (List Ty)
       | _ => none
     else do
     let (_, fields) ← d.ctors[tag]?
-    let vars := ((d.typeParams[n]?).getD []).zip args
+    let vars := namedAt ((d.typeParams[n]?).getD []) args
     patsTysD d ps (← fields.mapM (tyOf d vars))
   | _, _ => none
 partial def patsTysD (d : Decls) : List Pat → List Ty → Option (List Ty)
@@ -432,7 +469,7 @@ end
 /-- What a constructor builds, its type's arguments read off what its
 fields are given (`[T; N]`'s too); one no field shows, of what the checker
 said of it. -/
-def constructOf (env : Env) (Γ : Array (Option Ty)) (binds : List (String × Ty)) (said : Option TypeExpr)
+def constructOf (env : Env) (Γ : Array (Option Ty)) (binds : Binds) (said : Option TypeExpr)
     (tag : Nat) (args : List Atom) : Option Ty := do
   let atomTy := fun (a : Atom) => match a with
     | .var i => Γ[i]?.join
@@ -453,11 +490,11 @@ def constructOf (env : Env) (Γ : Array (Option Ty)) (binds : List (String × Ty
     | _ => params.map fun _ => none
   let targs ← (params.zip saidArgs).mapM fun (p, s) =>
     if p.startsWith "'" then some (.ref .unit)
-    else (learned.lookup s!"%rigid:{p}").orElse fun _ => s.bind (tyOf env.decls binds)
+    else (learned.lookup (.param p)).orElse fun _ => s.bind (tyOf env.decls binds)
   pure (.data owner targs)
 
 /-- The type of a right-hand side, where its parts or the checker say it. -/
-def rhsTy (env : Env) (binds : List (String × Ty)) (Γ : Array (Option Ty)) (said : Option TypeExpr) : Rhs → Option Ty
+def rhsTy (env : Env) (binds : Binds) (Γ : Array (Option Ty)) (said : Option TypeExpr) : Rhs → Option Ty
   | .atom a => atomTy Γ a
   | .prim p args =>
     match p, args with
@@ -522,13 +559,13 @@ structure W where
   pend : Std.HashMap Nat (Nat × List Ty) := {}
   hints : Array (Option Hint) := #[]
   hintAt : Std.HashMap Nat Nat := {}
-  binds : List (String × Ty) := []
+  binds : Binds := []
   /-- The type parameters where a closure of each callable of the function's
   own was made (by the callable and what it was made with). -/
-  made : Array ((Nat × List Ty) × List (String × Ty)) := #[]
+  made : Array ((Nat × List Ty) × Binds) := #[]
   /-- What each type parameter of a function called is, at the signature it
   is called at (by the function and what it is given). -/
-  called : Array ((Nat × List Ty) × List (String × Ty)) := #[]
+  called : Array ((Nat × List Ty) × Binds) := #[]
   /-- Why a local's type was not found, by local (`GLORIOUS_TRACE=hints`). -/
   why : Std.HashMap Nat String := {}
   /-- What the clause gives, where that is known: what a scope it ends in
@@ -568,19 +605,19 @@ def W.noteCalled (w : W) (env : Env) (f c i g : Nat) (params : List Ty) : W :=
       | some t =>
         -- (`Self` at a call of a trait's function: the implementation's
         -- type parameters, of its `Self`.)
-        if p == "%Self" then match env.implSelf[g]? with
+        match p with
+        | .self => match env.implSelf[g]? with
           | some self => matchTy env.decls [] self t
           | none => []
         -- (A trait's function's own type parameter, where the
         -- implementation's function has no parameter of its own so named.)
-        else if p.startsWith "%m:" then
-          let x := (p.drop 3).toString
+        | .method x =>
           let implOwn := (env.implTypes.getD g []).any (·.1 == x)
             || (match env.implSelf[g]? with
-                | some (te : TypeExpr) => decide ((te.spell.splitOn s!"%rigid:{x}").length > 1)
+                | some (te : TypeExpr) => (paramsIn te).contains x
                 | none => false)
-          if implOwn then [] else [(s!"%rigid:{x}", t)]
-        else [(s!"%rigid:{p}", t)]
+          if implOwn then [] else [(.param x, t)]
+        | .param x => [(.param x, t)]
     if binds.isEmpty then w else { w with called := w.called.push ((g, params), binds) }
   | none => w
 
@@ -592,7 +629,7 @@ def W.useAt (w : W) (env : Env) (f c i g : Nat) (sig : FnSig) : W :=
   let w := w.noteCalled env f c i g sig.params
   let ts : List Ty := match env.phantoms[g]?, env.insts[(f, c, i)]? with
     | some ps, some insts =>
-      (ps.mapM fun p => ((insts.lookup p).join).bind (tyOf env.decls w.binds)).getD []
+      (ps.mapM fun p => ((insts.lookup (.param p)).join).bind (tyOf env.decls w.binds)).getD []
     | _, _ => []
   let w := { w with uses := w.uses.push (g, { sig with targs := ts }) }
   if ts.isEmpty then w else
@@ -616,7 +653,7 @@ def handlerUses (env : Env) (w : W) (ret : Nat) (ops : List (Nat × Nat)) (caps 
   for (op, arm) in ops do
     let some (ps, payload, result) := env.decls.ops[op]? | continue
     let some targs := H.lookup op | continue
-    let vars := ps.zip targs
+    let vars := namedAt ps targs
     let some payload := payload.mapM (tyOf env.decls vars) | continue
     let params ← match result with
       | some r => match tyOf env.decls vars r with
@@ -628,13 +665,13 @@ def handlerUses (env : Env) (w : W) (ret : Nat) (ops : List (Nat × Nat)) (caps 
 
 /-- A copy of an implementation's function: its type parameters as the
 checker found them where the implementation was (`Env.implTypes`). -/
-def implBinds (env : Env) (fn : Nat) : List (String × Ty) :=
-  (env.implTypes.getD fn []).filterMap (fun (x, te) => (tyOf env.decls [] te).map (s!"%rigid:{x}", ·))
-    ++ (env.projTypes.getD fn []).filterMap (fun (x, te) => (tyOf env.decls [] te).map (x, ·))
+def implBinds (env : Env) (fn : Nat) : Binds :=
+  (env.implTypes.getD fn []).filterMap (fun (x, te) => (tyOf env.decls [] te).map (.param x, ·))
+    ++ (env.projTypes.getD fn []).filterMap (fun ((j, x), te) => (tyOf env.decls [] te).map (.proj j x [], ·))
     -- (`main` general in a type nothing gives it, `main<T>()`: `()`, as
     -- what nothing decides is.)
     ++ (if env.names[fn]? == some "`main`" then match env.decls.fns[fn]? with
-        | some (tparams, _, _) => tparams.filterMap fun p => if p.startsWith "'" then none else some (s!"%rigid:{p}", .unit)
+        | some (tparams, _, _) => tparams.filterMap fun p => if p.startsWith "'" then none else some (.param p, .unit)
         | none => []
       else [])
 
@@ -784,7 +821,7 @@ partial def go (env : Env) (depth : Nat) (f c : Nat) (w : W) (tm : Tm) : W × Op
   | .handleTail ret ops caps thunk =>
     let w := match caps.mapM w.atomTy with
       | some capTys => if w.binds.isEmpty then w else
-          { w with made := (ret :: ops.map (fun (p : Nat × Nat) => p.2)).foldl (fun (m : Array ((Nat × List Ty) × List (String × Ty))) g => m.push ((g, capTys), w.binds)) w.made }
+          { w with made := (ret :: ops.map (fun (p : Nat × Nat) => p.2)).foldl (fun (m : Array ((Nat × List Ty) × Binds)) g => m.push ((g, capTys), w.binds)) w.made }
       | none => w
     let H : Option Row := ops.mapM fun (op, _) => do
       let (ps, _, _) ← env.decls.ops[op]?
@@ -804,27 +841,25 @@ partial def go (env : Env) (depth : Nat) (f c : Nat) (w : W) (tm : Tm) : W × Op
     -- (A callable of which the checker leaves the rest of what it performs
     -- to the code around: performing what that does too, one row.)
     let mine : Option Ty := match mine, said i with
-      | some (Ty.fn ps r eff once caps), some (TypeExpr.fn _ (.performs _ effs)) =>
-        if effs.any (·.1 == openRowMark) then
-          some (.fn ps r (eff ++ w.eff.filter fun (op, _) => !eff.any (·.1 == op)) once caps)
-        else mine
+      | some (Ty.fn ps r eff once caps), some (TypeExpr.fn _ (.performsOpen _ _)) =>
+        some (.fn ps r (eff ++ w.eff.filter fun (op, _) => !eff.any (·.1 == op)) once caps)
       | _, _ => mine
     let w := if mine.isSome then w else { w with why := w.why.insert i (match rhs with
       | .place pl => match w.Γ[pl.var]?.join with
         | none => "place of unknown"
         | some t => s!"place of {match t with | .data .. => "data" | .ref _ => "ref" | .tuple _ => "tuple" | _ => "other"}"
       | .construct _ _ => match said i with
-        | some te => s!"construct said, not written: {(te.spell.take 80).toString} with {w.binds.map (·.1)}"
+        | some te => s!"construct said, not written: {(te.spell.take 80).toString} with {w.binds.length} learned"
         | none => "construct not said"
       | .closure _ caps => if (caps.mapM w.atomTy).isNone then "closure caps unknown" else match said i with
-        | some te => s!"closure said, not written: {(te.spell.take 120).toString} with {w.binds.map (·.1)}"
+        | some te => s!"closure said, not written: {(te.spell.take 120).toString} with {w.binds.length} learned"
         | none =>
           let fnSaid : String := match rhs with
             | .closure g _ => match env.selfTy[g]? with
               | some te => (te.spell.take 200).toString
               | none => "none"
             | _ => ""
-          s!"closure waits: {firstRef i body} (with {w.binds.map (·.1)}, the use's said {((said (i + 1)).map fun te => (te.spell.take 80).toString).getD "none"}; the function {fnSaid})"
+          s!"closure waits: {firstRef i body} (with {w.binds.length} learned, the use's said {((said (i + 1)).map fun te => (te.spell.take 80).toString).getD "none"}; the function {fnSaid})"
       | .atom _ => "atom of unknown"
       | .prim _ _ => "prim"
       ) }
@@ -876,7 +911,7 @@ partial def go (env : Env) (depth : Nat) (f c : Nat) (w : W) (tm : Tm) : W × Op
     -- (Its functions are of this one's type parameters.)
     let w := match caps.mapM w.atomTy with
       | some capTys => if w.binds.isEmpty then w else
-          { w with made := (ret :: ops.map (fun (p : Nat × Nat) => p.2)).foldl (fun (m : Array ((Nat × List Ty) × List (String × Ty))) g => m.push ((g, capTys), w.binds)) w.made }
+          { w with made := (ret :: ops.map (fun (p : Nat × Nat) => p.2)).foldl (fun (m : Array ((Nat × List Ty) × Binds)) g => m.push ((g, capTys), w.binds)) w.made }
       | none => w
     -- (What it gives, as the checker says it; the operations it serves,
     -- each at its effect's arguments: none, of an effect that takes none.)
@@ -899,7 +934,7 @@ partial def go (env : Env) (depth : Nat) (f c : Nat) (w : W) (tm : Tm) : W × Op
     let σ := ((said w.Γ.size).bind (tyOf env.decls w.binds)).orElse fun _ => do
       let (ps, _, result) ← env.decls.ops[op]?
       let targs ← w.eff.lookup op
-      tyOf env.decls (ps.zip targs) (← result)
+      tyOf env.decls (namedAt ps targs) (← result)
     go env depth f c (w.bind σ false) body
   | .label thunk body | .guard _ thunk body | .cell _ thunk body | .cellL _ _ thunk body | .lend _ _ thunk _ _ body =>
     go env depth f c (w.bind ((w.atomTy thunk).bind retOf) false) body
@@ -911,14 +946,14 @@ partial def go (env : Env) (depth : Nat) (f c : Nat) (w : W) (tm : Tm) : W × Op
 
 /-- What a label's scope `g` gives, its body gone through with a label of a
 result not known: what it ends with where that returns. -/
-partial def labelRet (env : Env) (depth : Nat) (g : Nat) (binds : List (String × Ty)) (caps : List Ty) : Option Ty :=
+partial def labelRet (env : Env) (depth : Nat) (g : Nat) (binds : Binds) (caps : List Ty) : Option Ty :=
   match fnRet env (depth + 1) g binds [.fn [.never] .never [] false none] caps with
   | some .never | none => none
   | r => r
 
 /-- What `g` gives at what it is given and made with: its first clause's
 that says. -/
-partial def fnRet (env : Env) (depth : Nat) (g : Nat) (binds : List (String × Ty)) (params caps : List Ty)
+partial def fnRet (env : Env) (depth : Nat) (g : Nat) (binds : Binds) (params caps : List Ty)
     (stack : List Nat := []) : Option Ty := do
   if depth > 40 then none
   -- (Reached again while what it gives is being found: going on from here
@@ -940,49 +975,30 @@ end
 def baseOf (owner : String) : String :=
   (((owner.splitOn "⟨").headD owner).splitOn "@<").headD owner
 
-/-- A type with each it reads from what traits leave to the implementations
-the function is given (`Syntax.projAtName`) as those say it, at what it is
-asked at where it takes types (`%gat:i`). -/
-partial def expandProjs (tpl : List (String × TypeExpr)) : TypeExpr → TypeExpr
-  | .name x args =>
-    let args := args.map (expandProjs tpl)
-    if x.startsWith "%proj:" && !args.isEmpty then
-      match tpl.lookup x with
-      | some t => atGat args t
-      -- (Not found: one type for each it is asked at, learned as a type
-      -- parameter is.)
-      | none => .name s!"{x}<{", ".intercalate (args.map (·.spell))}>" []
-    else .name x args
-  | .tuple ts => .tuple (ts.map (expandProjs tpl))
-  | .fn ps r => .fn (ps.map (expandProjs tpl)) (expandProjs tpl r)
-  | .performs r effs => .performs (expandProjs tpl r) (effs.map fun (e, a) => (e, a.map (expandProjs tpl)))
-  | .ref u t l => .ref u (expandProjs tpl t) l
-  | t => t
-where
-  atGat (asked : List TypeExpr) : TypeExpr → TypeExpr
-    | .name x [] => match x.splitOn ":" with
-      | ["%gat", i] => ((i.toNat?).bind (asked[·]?)).getD (.name x [])
-      | _ => .name x []
-    | .name x as => .name x (as.map (atGat asked))
-    | .tuple ts => .tuple (ts.map (atGat asked))
-    | .fn ps r => .fn (ps.map (atGat asked)) (atGat asked r)
-    | .performs r effs => .performs (atGat asked r) (effs.map fun (e, a) => (e, a.map (atGat asked)))
-    | .ref u t l => .ref u (atGat asked t) l
-    | t => t
+/-- A written type with `TypeExpr.asked` each the type it is asked at. -/
+partial def atAsked (asked : List TypeExpr) : TypeExpr → TypeExpr
+  | .asked i => (asked[i]?).getD (.asked i)
+  | t => t.mapParts (atAsked asked)
 
-/-- The type parameters a written type names (`%rigid:T`). -/
-partial def rigidsIn : TypeExpr → List String
-  | .name x args => (if x.startsWith "%rigid:" then [x] else []) ++ args.flatMap rigidsIn
-  | .tuple ts => ts.flatMap rigidsIn
-  | .fn ps r => ps.flatMap rigidsIn ++ rigidsIn r
-  | .performs r effs => rigidsIn r ++ effs.flatMap fun (_, a) => a.flatMap rigidsIn
-  | .ref _ t _ => rigidsIn t
-  | _ => []
+/-- A type with each it reads from what traits leave to the implementations
+the function is given (`TypeExpr.proj`) as those say it, at what it is
+asked at where it takes types. -/
+partial def expandProjs (tpl : List ((Nat × String) × TypeExpr)) : TypeExpr → TypeExpr
+  | .proj j x args =>
+    let args := args.map (expandProjs tpl)
+    -- (Not found, or asked at no types: learned as a type parameter is.)
+    if args.isEmpty then .proj j x [] else
+    match tpl.lookup (j, x) with
+    | some t => atAsked args t
+    | none => .proj j x args
+  | t => t.mapParts (expandProjs tpl)
+
 
 /-- The environment of a program for the forward typing. -/
 def envOf (items : List Item) (out : Elab.Output) (nodeTys : Std.HashMap String (Std.HashMap Nat TypeExpr))
-    (nodeInsts : Std.HashMap String (Std.HashMap Nat (List (String × Option TypeExpr))) := {})
-    (implTypes projTypes : Std.HashMap String (List (String × TypeExpr)) := {}) :
+    (nodeInsts : Std.HashMap String (Std.HashMap Nat (List (InstKey × Option TypeExpr))) := {})
+    (implTypes : Std.HashMap String (List (String × TypeExpr)) := {})
+    (projTypes : Std.HashMap String (List ((Nat × String) × TypeExpr)) := {}) :
     Except String Env := do
   let g ← Elab.collectDeclared items
   let decls := declsOf items g
@@ -1017,7 +1033,6 @@ def envOf (items : List Item) (out : Elab.Output) (nodeTys : Std.HashMap String 
     match (nodeTys[owner]? <|> nodeTys[base]?).bind (·[Flat.implSelfNode]?) with
     | some te => m.insert f te
     | none => m) {}
-  let general := fun (te : TypeExpr) => (te.spell.splitOn "%rigid:").length > 1
   -- (Not one general in a type its type does not name, `fill<S: Shelf>()`,
   -- nor an implementation's function.)
   let settled := out.fnNodes.fold (fun s f (owner, _) =>
@@ -1027,7 +1042,7 @@ def envOf (items : List Item) (out : Elab.Output) (nodeTys : Std.HashMap String 
       | none => false
     if own || owner != base || implSelf.contains f then s else
     match (nodeTys[owner]? <|> nodeTys[base]?).bind (·[Flat.selfNode]?) with
-    | some te => if general te then s else s.insert f
+    | some te => if namesRigid te then s else s.insert f
     | none => s) {}
   let implTypes := out.fnNodes.fold (fun m f (owner, _) =>
     if out.fnNames[f]? != some s!"`{owner}`" then m else
@@ -1041,8 +1056,8 @@ def envOf (items : List Item) (out : Elab.Output) (nodeTys : Std.HashMap String 
   let phantoms := selfTy.fold (fun m f te =>
     match decls.fns[f]? with
     | some (tparams, _, _) =>
-      let shown := rigidsIn te
-      let ps := tparams.filter fun p => !p.startsWith "'" && !shown.contains s!"%rigid:{p}"
+      let shown := paramsIn te
+      let ps := tparams.filter fun p => !p.startsWith "'" && !shown.contains p
       if ps.isEmpty then m else m.insert f ps
     | none => m) {}
   pure { decls, p := out.program, said, names := out.fnNames, selfTy, insts, implSelf, implTypes, projTypes, phantoms, settled }
@@ -1050,9 +1065,9 @@ def envOf (items : List Item) (out : Elab.Output) (nodeTys : Std.HashMap String 
 /-- A function's clause at a signature: its hints, the functions at the
 signatures its closures are made at, and what it was found to give; an
 error where a hint is not found. -/
-def clauseAt (env : Env) (made called : Std.HashMap (Nat × List Ty) (List (String × Ty))) (fn ci : Nat)
+def clauseAt (env : Env) (made called : Std.HashMap (Nat × List Ty) Binds) (fn ci : Nat)
     (cl : Core.Clause) (sig : FnSig) :
-    Except String (List Hint × Array (Nat × FnSig) × Array ((Nat × List Ty) × List (String × Ty)) × Array ((Nat × List Ty) × List (String × Ty))) := do
+    Except String (List Hint × Array (Nat × FnSig) × Array ((Nat × List Ty) × Binds) × Array ((Nat × List Ty) × Binds)) := do
   let some bound := patsTysD env.decls cl.pats sig.params
     | throw s!"function {fn}: what its patterns bind is not found, at {showSig sig}"
   let Γ : Array (Option Ty) := (sig.params ++ sig.caps ++ bound).toArray.map some
@@ -1064,7 +1079,7 @@ def clauseAt (env : Env) (made called : Std.HashMap (Nat × List Ty) (List (Stri
     | none => []
   -- (What its signature says of the type parameters nothing else shows,
   -- first.)
-  let given := ((env.phantoms.getD fn []).zip sig.targs).map fun (p, t) => (s!"%rigid:{p}", t)
+  let given : Binds := ((env.phantoms.getD fn []).zip sig.targs).map fun (p, t) => (.param p, t)
   -- (Then what its own type says of them at the signature, before what a
   -- call said, which a call at other types with the same arguments says
   -- too.)
@@ -1073,7 +1088,7 @@ def clauseAt (env : Env) (made called : Std.HashMap (Nat × List Ty) (List (Stri
     | _ => []
   let binds := given ++ binds ++ own ++ (made.getD (fn, sig.caps) []) ++ (called.getD (fn, sig.params) [])
   let binds := binds ++ implBinds env fn
-  let binds := if env.settled.contains fn then binds ++ [("%settled", .unit)] else binds
+  let binds := if env.settled.contains fn then binds ++ [(.settled, .unit)] else binds
   let (w, _) := go env 0 fn ci { Γ, binds, ret := some sig.ret, eff := sig.eff } cl.body
   let localOf : Std.HashMap Nat Nat := w.hintAt.fold (fun m i h => m.insert h i) {}
   let hints ← w.hints.toList.zipIdx.mapM fun (h, k) => match h with
@@ -1095,7 +1110,7 @@ partial def declsFor (d : Decls) (types : List Ty) (rows : List (Nat × List Ty)
   let mut seenOps : Std.HashSet (Nat × List Ty) := {}
   let mut todo := types
   let mut opsTodo := rows
-  let written := fun (vars : List (String × Ty)) (w : TypeExpr) =>
+  let written := fun (vars : Binds) (w : TypeExpr) =>
     match tyOf d vars w with
     | some t => Except.ok t
     | none => Except.error s!"`{w.spell}` is not a type here"
@@ -1106,7 +1121,7 @@ partial def declsFor (d : Decls) (types : List Ty) (rows : List (Nat × List Ty)
       unless seenOps.contains (op, targs) do
         seenOps := seenOps.insert (op, targs)
         let some (ps, payload, result) := d.ops[op]? | throw s!"operation {op} is not declared"
-        let vars := ps.zip targs
+        let vars := namedAt ps targs
         let payload ← payload.mapM (written vars)
         let result ← result.mapM (written vars)
         ops := ops.push ⟨op, targs, payload, result⟩
@@ -1120,7 +1135,7 @@ partial def declsFor (d : Decls) (types : List Ty) (rows : List (Nat × List Ty)
           todo := args ++ todo
           if name < builtinNames && !seen.contains (name, args) then
             seen := seen.insert (name, args)
-            let vars := ((d.typeParams[name]?).getD []).zip args
+            let vars := namedAt ((d.typeParams[name]?).getD []) args
             let mut ctors : List (Nat × List Ty) := []
             for tag in d.tagsOf.getD name [] do
               let some (_, fields) := d.ctors[tag]? | throw s!"constructor {tag} is not declared"
@@ -1141,21 +1156,22 @@ partial def declsFor (d : Decls) (types : List Ty) (rows : List (Nat × List Ty)
 `main`, with each clause's hints, and the declared types and operations
 those use. -/
 def typesOf (items : List Item) (out : Elab.Output) (nodeTys : Std.HashMap String (Std.HashMap Nat TypeExpr))
-    (nodeInsts : Std.HashMap String (Std.HashMap Nat (List (String × Option TypeExpr))) := {})
-    (implTypes projTypes : Std.HashMap String (List (String × TypeExpr)) := {}) :
+    (nodeInsts : Std.HashMap String (Std.HashMap Nat (List (InstKey × Option TypeExpr))) := {})
+    (implTypes : Std.HashMap String (List (String × TypeExpr)) := {})
+    (projTypes : Std.HashMap String (List ((Nat × String) × TypeExpr)) := {}) :
     Except String Types := do
   let env ← envOf items out nodeTys nodeInsts implTypes projTypes
   let p := out.program
   -- (`main`: run with nothing, performing nothing.)
-  let (w, mainTy) := go env 0 p.fns.size 0 { binds := [("%settled", .unit)] } p.main
+  let (w, mainTy) := go env 0 p.fns.size 0 { binds := [(.settled, .unit)] } p.main
   let some mainTy := mainTy | throw "what `main` gives is not found"
   let localOf : Std.HashMap Nat Nat := w.hintAt.fold (fun m i h => m.insert h i) {}
   let mainHints ← w.hints.toList.zipIdx.mapM fun (h, k) => match h with
     | some h => pure h
     | none => throw s!"a hint of `main` not found ({(localOf[k]?.bind (w.why[·]?)).getD "?"})"
   let mut todo : List (Nat × FnSig) := w.uses.toList
-  let mut made : Std.HashMap (Nat × List Ty) (List (String × Ty)) := w.made.foldl (fun m (k, b) => m.insert k b) {}
-  let mut called : Std.HashMap (Nat × List Ty) (List (String × Ty)) := w.called.foldl (fun m (k, b) => m.insert k b) {}
+  let mut made : Std.HashMap (Nat × List Ty) Binds := w.made.foldl (fun m (k, b) => m.insert k b) {}
+  let mut called : Std.HashMap (Nat × List Ty) Binds := w.called.foldl (fun m (k, b) => m.insert k b) {}
   let mut emitted : Std.HashMap Nat (List FnSig) := {}
   let mut sigs : Array SigEntry := #[]
   let mut fuel := 1000000

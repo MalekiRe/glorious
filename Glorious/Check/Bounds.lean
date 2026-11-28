@@ -44,7 +44,7 @@ def keyOf (t : Ty) : M (Option Nat) := do
   | .var id => pure (some (2 * id))
   | .rigid r => numbered r
   -- (A lifetime's mark, `'`, as a type of its own.)
-  | .con n [] => if n.startsWith "'" then numbered (.param n "") else pure none
+  | .con n [] => if n == lifeHead then numbered (.param n "") else pure none
   | _ => pure none
 
 /-- The number a condition said in `owner` of a type made from type
@@ -865,8 +865,8 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
         let blankets := (← get).blanketTraits
         for (tr, k, t) in inferred do
           let named := match t with
-            | .rigid r => some r.spelled
-            | .con n [] => some n
+            | .rigid r => some r.shown
+            | .con n [] => some (bareName n)
             | _ => none
           if let some n := named then
             -- (How a type parameter is destroyed is never written.)
@@ -1390,8 +1390,8 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
       for (tr, k, t) in ← leaves b.pos b.trait b.ty do
         unless givens.contains (tr, k) do
           let named := match t with
-            | .rigid r => some r.spelled
-            | .con n [] => some n
+            | .rigid r => some r.shown
+            | .con n [] => some (bareName n)
             | _ => none
           match named with
           | some n =>

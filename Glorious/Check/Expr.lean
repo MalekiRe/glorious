@@ -1891,10 +1891,10 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
         modify fun s => { s with dups := s.dups.push (t, (whyAt pos s!"`{x}` may use a `{g}` more than once")) }
     -- (What `Self` is at this call, by the callee's node: of the
     -- implementation's function called, `Flat.implSelfNode`; and what its
-    -- own type parameters are, by their names, `%m:T`.)
+    -- own type parameters are, by their names.)
     if let some n := calleeNode then
-      let own := (sig.mparams.zip anew).map fun ((g, _), (_, t)) => (s!"%m:{g}", some t)
-      modify fun s => { s with callInsts := s.callInsts.push (n, ("%Self", some self) :: own) }
+      let own := (sig.mparams.zip anew).map fun ((g, _), (_, t)) => (Syntax.InstKey.method g, some t)
+      modify fun s => { s with callInsts := s.callInsts.push (n, (.self, some self) :: own) }
     for (_, _, id) in sig.gats do
       anew := anew ++ [(id, ← freshTy)]
     let tm := (sig.self, self) :: sig.tparams.zip targs ++ (sig.assocs.map (·.2)).zip found ++ anew
@@ -2265,7 +2265,7 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
     if let .fn .. := head then
       let s ← get
       if let (some ids, some names) := (s.typeParams.lookup (FnName.of x), s.typeParamNames.lookup (FnName.of x)) then
-        let inst := names.zip (ids.map fun id => id.bind (s.lastInst.lookup ·))
+        let inst := (names.map Syntax.InstKey.param).zip (ids.map fun id => id.bind (s.lastInst.lookup ·))
         modify fun s => { s with callInsts := s.callInsts.push (s.body.idOf f, inst) }
     match head with
     | .ctor .. | .op _ | .prim | .pack _ | .host _ => inferCallBuiltin scope amb args call x head

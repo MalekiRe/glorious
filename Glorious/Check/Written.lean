@@ -64,12 +64,12 @@ partial def writeTy (t : Ty) : StateT Names M String := do
       modify fun s => { s with tys := s.tys ++ [(v, n)] }
       pure n
   | .rigid r =>
-    let p := bareName r.spelled
+    let p := r.shown
     unless ((← get).tys.map (·.2)).contains p do
       modify fun s => { s with tys := s.tys ++ [(0, p)] }
     pure p
   | .con n [] =>
-    if n.startsWith "'" then
+    if n == lifeHead then
       let p := bareName n
       unless ((← get).tys.map (·.2)).contains p do
         modify fun s => { s with tys := s.tys ++ [(0, p)] }

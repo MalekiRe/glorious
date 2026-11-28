@@ -291,7 +291,7 @@ partial def tyKey (t : Ty) (seen : List Nat := []) : M UInt64 := do
     match ← projectionOf (.var id) with
     | some p => tyKey p (id :: seen)
     | none => pure (mixHash 1 (hash id))
-  | .rigid r => pure (mixHash 2 (hash r.spelled))
+  | .rigid r => pure (mixHash 2 (hash r))
   | .con n args => do pure ((← args.mapM (tyKey · seen)).foldl mixHash (mixHash 3 (hash n)))
   | .tuple args => do pure ((← args.mapM (tyKey · seen)).foldl mixHash (mixHash 4 (hash args.length)))
   | .fn ps r _ _ _ => do pure ((← ps.mapM (tyKey · seen)).foldl mixHash (mixHash 5 (← tyKey r seen)))
@@ -374,7 +374,7 @@ partial def keyTy (t : Ty) (seen : List Nat := []) : M TypeExpr := do
     match ← projectionOf (.var id) with
     | some p => keyTy p (id :: seen)
     | none => pure (.name s!"?{id}" [])
-  | .rigid r => pure (.name r.spelled [])
+  | .rigid r => pure r.written
   | .con n args => do pure (.name n (← args.mapM (keyTy · seen)))
   | .tuple args => do pure (.tuple (← args.mapM (keyTy · seen)))
   | .fn ps r _ _ _ => do pure (.fn (← ps.mapM (keyTy · seen)) (← keyTy r seen))
@@ -549,7 +549,7 @@ def assocAt (tr : String) (subject : Ty) (name : String) : M (Option Ty) := do
   let (self, args) ← subjectOf tr subject
   let known ← match ← find self with
     | .rigid _ => pure none
-    | .con n hargs => pure (if n.startsWith "'" then none else some (n.implHead, hargs))
+    | .con n hargs => pure (if n == lifeHead then none else some (n.implHead, hargs))
     | other => headFor tr other
   let some (head, hargs) := known | return none
   let key ← try implKey tr self args catch _ => return none
@@ -591,7 +591,7 @@ def settleAssocs : M Unit := do
     let (self, args) ← subjectOf tr subject
     let known ← match ← find self with
       | .rigid _ => pure none
-      | .con n hargs => pure (if n.startsWith "'" then none else some (n.implHead, hargs))
+      | .con n hargs => pure (if n == lifeHead then none else some (n.implHead, hargs))
       | other => headFor tr other
     let ground ← args.allM fun x => do pure (freeTys (← zonk x)).isEmpty
     let ground := ground || (← hasGenericImpl tr self)

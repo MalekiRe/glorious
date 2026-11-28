@@ -91,7 +91,6 @@ partial def tyMustUse (info : MustInfo) (visiting : List String) (t : Ty)
 What such a type is, is known only where the function is used. -/
 partial def hasParam : Ty → Bool
   | .rigid _ => true
-  | .con n [] => n.startsWith "'" && n.name.length > 1
   | .con _ args => args.any hasParam
   | .tuple args => args.any hasParam
   | .fn ps r _ _ _ => ps.any hasParam || hasParam r
@@ -107,9 +106,8 @@ def borrowsOnlyStatic (t : Ty) : M Bool := do
   (freeCaps t).allM fun c => do pure (statics.contains (← findCap c))
 
 /-- The type parameters a type mentions (`hasParam`'s). -/
-partial def paramNames : Ty → List String
-  | .rigid r => [r.spelled]
-  | .con n [] => if n.startsWith "'" && n.name.length > 1 then [n] else []
+partial def paramNames : Ty → List Rigid
+  | .rigid r => [r]
   | .con _ args => args.flatMap paramNames
   | .tuple args => args.flatMap paramNames
   | .fn ps r _ _ _ => ps.flatMap paramNames ++ paramNames r
@@ -1500,8 +1498,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
         let named := match r with
           | .param p _ => s.copyParams.contains p
           | .cond .. => false
-        pure (named || (← usedAnyNumber r.spelled))
-      | .con n [] => pure (n.startsWith "'" && s.copyParams.contains (((n.name.drop 1).takeWhile (· != '@')).toString) || (← usedAnyNumber n))
+        pure named
       | .con n _ => usedAnyNumber n
       | _ => pure false
     if free && !heldDrop && hasParam t && ownValue && s.ownItems && !library && !copied
@@ -1556,7 +1553,9 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
     -- use it, nothing is lost.)
     if hasParam t then
       let params := paramNames t
-      if !params.isEmpty && params.all (fun n => s.copyParams.contains (((n.drop 1).takeWhile (· != '@')).toString)) then
+      if !params.isEmpty && params.all (fun
+          | .param p _ => s.copyParams.contains p.name
+          | .cond .. => false) then
         modify fun st => { st with seen := {} }
         if (← tyHasDrop [] t).isNone && (← tyMustUse roots [] t).isNone then continue
     let mut unused := false

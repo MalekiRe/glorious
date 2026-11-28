@@ -217,6 +217,8 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
     pure (.ref (if uniq then .uniq else .shared) (← resolveType params decl t) cap)
   | .never => throw "`!` can only be the result of an operation"
   | .hole => if decl then throw "`_` in a declaration: a declaration writes each type, as a function's signature does; nothing that uses it decides it" else freshTy
+  -- (What the checker writes for the elaborator is not read back.)
+  | .param _ | .general _ | .proj .. | .asked _ | .performsOpen .. | .rigid .. | .condition .. => throw "checker: a type written for the elaborator read as written"
 
 /-- The capture variable a written lifetime stands for. Unwritten, or `'_`,
 it is a new one, to be inferred; in a declaration that is one for every value

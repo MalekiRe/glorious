@@ -13,7 +13,7 @@ delta_part StDelta5 diffPart5 applyPart5 fitsPart5 clearPart5 restorePart5 [
   declFns : MapD String Flat.Body,
   decidedFns : MapD String Flat.Body,
   bodyTys : MapD FnName (Array (Nat × Ty)),
-  bodyInsts : MapD FnName (Array (Nat × List (String × Option Ty))),
+  bodyInsts : MapD FnName (Array (Nat × List (Syntax.InstKey × Option Ty))),
   runCtors : Array String,
   runAliases : MapD String Expr,
   runOps : MapD String Bool,
