@@ -148,7 +148,7 @@ kept, and so checked, as it was.) -/
 partial def withoutUnreached (info : Syntax.ModuleInfo) (items : List Syntax.Item) : List Syntax.Item := Id.run do
   -- (Which are in a module of the library: by the mark before them.)
   let (inLibrary, _) := items.foldl (fun (acc : Array Bool × Bool) item => match item with
-    | .fieldNames m [k] [] => if m == Syntax.unitMark then (acc.1.push false, info.libraryUnits.contains k) else (acc.1.push acc.2, acc.2)
+    | .unit k => (acc.1.push false, info.libraryUnits.contains k)
     | _ => (acc.1.push acc.2, acc.2)) (#[], false)
   let isLibraryFn : Syntax.Item × Nat → Option String
     | (.fn name _ _ _ _, k) => if inLibrary.getD k false then some (Syntax.lastSegment name) else none
@@ -558,7 +558,7 @@ def parseProgram (src : String) (files : List (List String × String)) (check : 
   pure (prelude, items, made, ownRead ++ unread, itemsMade)
 
 /-- A program's items as the resolver gives them, each module's after a mark
-(`Syntax.unitMark`), put in an order that has every module after those it
+(`Syntax.Item.unit`), put in an order that has every module after those it
 uses, the prelude's items first and the library's modules before the
 program's: the items before the first mark, and each module's key and items. -/
 def unitsOfBy {α : Type} (mark : α → Option String) (items : List α) (uses : List (String × List String)) :
@@ -587,7 +587,7 @@ def unitsOfBy {α : Type} (mark : α → Option String) (items : List α) (uses 
 
 /-- The unit a mark item begins. -/
 def unitMarkOf : Syntax.Item → Option String
-  | .fieldNames m [k] [] => if m == Syntax.unitMark then some k else none
+  | .unit k => some k
   | _ => none
 
 def unitsOfFlat (items : List Syntax.Item) (uses : List (String × List String)) :
@@ -611,7 +611,7 @@ def namesOf (items : List Syntax.Item) (info : Syntax.ModuleInfo) (base : Syntax
   let mut libraryTypes : Std.HashSet String := {}
   for item in items do
     match item with
-    | .fieldNames m [k] [] => if m == Syntax.unitMark then library := info.libraryUnits.contains k
+    | .unit k => library := info.libraryUnits.contains k
     | .struct n _ _ | .enum n _ _ | .trait n _ | .traitInfo n .. => if library then libraryTypes := libraryTypes.insert n
     | _ => pure ()
   let mut names := base
@@ -622,7 +622,7 @@ def namesOf (items : List Syntax.Item) (info : Syntax.ModuleInfo) (base : Syntax
     (b.fvClauses b.roots).foldl (fun t x => t.intern x false) names
   for item in items do
     match item with
-    | .fieldNames m [k] [] => if m == Syntax.unitMark then library := info.libraryUnits.contains k
+    | .unit k => library := info.libraryUnits.contains k
     | .struct n _ _ => names := names.intern n library
     | .enum n _ cs => names := cs.foldl (fun t (c, _) => t.intern c library) (names.intern n library)
     | .trait n ms => names := ms.foldl (fun t m => t.intern m.name library) (names.intern n library)
@@ -650,7 +650,7 @@ def namesOf (items : List Syntax.Item) (info : Syntax.ModuleInfo) (base : Syntax
 /-- The items without the marks of units. -/
 def withoutUnitMarksFlat (items : List Syntax.Item) : List Syntax.Item :=
   items.filter fun
-    | (.fieldNames m [_] []) => m != Syntax.unitMark
+    | .unit _ => false
     | _ => true
 
 /-- The prelude, with the standard library if `std`, checked: how many items
@@ -672,11 +672,11 @@ def checkFirstPart (std drop : Bool) : Except String (Nat × Check.St) := do
   -- (Its modules in the order a program has them, marks and all, so that
   -- what a program has first is these, item for item.)
   let (first, units) := unitsOfFlat resolved.items resolved.info.unitUses
-  let items := first ++ units.flatMap (fun (k, is) => (Syntax.Item.fieldNames Syntax.unitMark [k] []) :: is)
+  let items := first ++ units.flatMap (fun (k, is) => Syntax.Item.unit k :: is)
   let all := (Syntax.Flat.fillDefaults (← Syntax.Flat.expandAliases items).1).1
   -- (Without the first module's mark, at the end: it has nothing.)
   let all := match all.getLast? with
-    | some ((.fieldNames m [""] [])) => if m == Syntax.unitMark then all.dropLast else all
+    | some (.unit "") => all.dropLast
     | _ => all
   let info := { resolved.info with names := namesOf all resolved.info {} }
   pure (all.length, ← Check.checkFirst ((withoutUnitMarksFlat all).map Syntax.Item.compact) info drop)
@@ -746,7 +746,7 @@ def compileSource (src : String) (check : Bool := true)
   checkUnsafeImpls resolved.items
   let (firstItems, unitItems) := unitsOfFlat resolved.items resolved.info.unitUses
   let resolved := { resolved with items :=
-    firstItems ++ unitItems.flatMap (fun (k, is) => (Syntax.Item.fieldNames Syntax.unitMark [k] []) :: is) }
+    firstItems ++ unitItems.flatMap (fun (k, is) => Syntax.Item.unit k :: is) }
   -- How a constructor is named where a value is shown: without its module,
   -- and the two of the prelude's text under names that mark them.
   let shownName := fun (name : String) =>

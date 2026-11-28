@@ -1555,7 +1555,7 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
     for (u, (_, fitems)) in units.zip mods do
       let scope ← scopeOf u.path
       let ctx : Ctx := { here := u.path, scope := scope, named := byName scope, ctorsByLast := ctorsByLastName scope }
-      unless u.path.head? == preludePath.head? do out := out.push ((.fieldNames unitMark [key u.path] []))
+      unless u.path.head? == preludePath.head? do out := out.push (.unit (key u.path))
       let before ← get
       let unitKey := mixHash declaredKey (hash (u.path, fitems, before.fresh, before.made))
       match kept.bind (·[unitKey]?) with

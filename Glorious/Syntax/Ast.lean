@@ -587,11 +587,6 @@ structure ModuleInfo where
 /-- The type whose own function `f` is, by its name in the whole program. -/
 def ModuleInfo.ownerOf (m : ModuleInfo) (f : String) : Option String := m.owners.lookup f
 
-/-- What the resolver writes before the items of each module but the
-prelude's, with the module's key: each module is a unit of the program,
-checked after those it uses (`Driver.unitsOf`). -/
-def unitMark : String := "%unit"
-
 /-- How the constructors of a text are named where values are shown: no
 program can write these names. -/
 def textEndName : String := "%end"
@@ -1262,6 +1257,10 @@ inductive Item where
   | typeDefaults (type : String) (defaults : List TypeDefault) (variadic : Option Nat)
   /-- What an attribute says (`Attr`), of the names it is of. -/
   | attr (a : Attr) (names : List String)
+  /-- What the resolver writes before the items of each module but the
+  prelude's, with the module's key: each module is a unit of the program,
+  checked after those it uses (`Driver.unitsOf`). -/
+  | unit (key : String)
   /-- What a trait has beside its functions: the traits a type must have to
   have it (`trait Ord: Eq`), the functions it gives a body, which an
   implementation that does not give them gets, its own type parameters
