@@ -792,7 +792,7 @@ structure ElabKept where
   pos : Nat × Nat
 
 /-- Each top-level function's `ElabKept`, by its name. -/
-abbrev ElabMemo := Std.HashMap String ElabKept
+abbrev ElabMemo := Std.HashMap Syntax.FnName ElabKept
 
 abbrev M := ReaderT Globals (StateT St (Except Syntax.Said))
 

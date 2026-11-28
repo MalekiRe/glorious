@@ -36,29 +36,6 @@ instance : ToString TyHead := ⟨(·.name)⟩
 @[inline] def TyHead.startsWith (h : TyHead) (s : String) : Bool := h.name.startsWith s
 @[inline] def TyHead.endsWith (h : TyHead) (s : String) : Bool := h.name.endsWith s
 
-/-- A function as the checker names what is in one, a body's owner: its
-name, for what is said, and its identity, a number (`FnName.of`); two are
-one where the numbers are. Whether it is the library's (`libraryOwner`) is
-said of it when it is made. -/
-structure FnName where
-  name : String
-  key : UInt64
-  library : Bool
-  deriving Inhabited
-
-instance : BEq FnName := ⟨fun a b => a.key == b.key⟩
-instance : Hashable FnName := ⟨(·.key)⟩
-/-- Of the library: of `std`, `core` or `alloc`, or an implementation's
-function for a type of the library's (`Iterator::next@std::iterator::Zip`). -/
-def libraryName (name : String) : Bool :=
-  ["std::", "core::", "alloc::"].any fun p => name.startsWith p || (name.splitOn ("@" ++ p)).length > 1
-@[inline] def FnName.of (n : String) : FnName := ⟨n, hash n, libraryName n⟩
-instance : Coe String FnName := ⟨FnName.of⟩
-instance : CoeOut FnName String := ⟨(·.name)⟩
-instance : ToString FnName := ⟨(·.name)⟩
-@[inline] def FnName.startsWith (f : FnName) (s : String) : Bool := f.name.startsWith s
-@[inline] def FnName.endsWith (f : FnName) (s : String) : Bool := f.name.endsWith s
-@[inline] def FnName.isEmpty (f : FnName) : Bool := f.name.isEmpty
 
 /-- A type the function being checked is generic in, known by what it is
 (not a name spelled for it): a type parameter, or a type made from them that

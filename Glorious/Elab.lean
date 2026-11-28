@@ -1594,7 +1594,7 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
         pure (s.fns.size, s.names.size, s.pos, s.noTail, s.drops)
       let key := if memo.isNone then 0 else
         mixHash (hash (name, b, declKey)) (hash (nFns, nNames, pos0, noTail0))
-      let taken ← match (memo.getD {})[name]? with
+      let taken ← match (memo.getD {})[Syntax.FnName.of name]? with
         | some k =>
           if k.key == key && key != 0 then do
             if ← k.reads.allM readHolds then

@@ -71,7 +71,7 @@ structure LowerKept where
   made : Nat
 
 /-- Each function's `LowerKept`, by its name once lowered. -/
-abbrev LowerMemo := Std.HashMap String LowerKept
+abbrev LowerMemo := Std.HashMap Syntax.FnName LowerKept
 
 /-- A program as it is lowered: what is lowered, and the copies asked. -/
 structure Lowered where
@@ -202,7 +202,7 @@ def Lowering.reachWith (L : Lowering) (st : Lowered) (roots : List String) : Opt
       | some h => mixHash h (mixHash L.globalKey st.chain)
       | none => 0
     if key != 0 then
-      if let some k := st.kept[x]? then
+      if let some k := st.kept[Syntax.FnName.of x]? then
         if k.key == key then
           let copies0 := st.copies
           st := { st with copies := {} }

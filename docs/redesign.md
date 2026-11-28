@@ -831,3 +831,24 @@ copy of each signature (`targetsOf`), the grouping of signatures into kinds
 (`settle`) gone. `NilRepresented`, a bound a program asks, is still written
 out for each type that is nothing (`writeNils`).
 
+## Section 1, ids, as done
+
+Every type, type's head, trait key, function and type parameter the
+checker tells apart is told apart by an integer: a type by `tyKey` (its
+structure), a head by `TyHead`, a trait key by `TraitKey.id`, a function
+by `Syntax.FnName`, a type parameter by its head and owner; implementations
+were numbers already (`St.impls`). The integers are hashes of what they
+stand for, not places in a table: the same thing has the same number in
+every check, in checks put together (`Merge`) and in every compile, so
+what is kept between compiles (the checker's kept states and groups, with
+what each group read, `GroupRead`; the elaborator's and its lowering's
+memos, by `FnName`) refers to them with no table to keep beside it. What
+that gives up against rustc's interning (pointers into one table): a
+collision of two 64-bit hashes would make two things one; not guarded.
+
+No string is read back in control flow: a message is `Syntax.Said` for
+every stage, its place (`Here`) and function fields set where it is made
+and written in front only as it leaves the stage; what it is of is a kind
+(`SaidKind`), not its text; refusals and what a kept group read are
+structured.
+

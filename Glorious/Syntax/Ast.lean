@@ -241,6 +241,31 @@ structure Here where
   col : Nat
   deriving BEq, Hashable, Inhabited
 
+/-- A function as a compile names it (a body's owner, what a stage keeps of
+it between compiles): its
+name, for what is said, and its identity, a number (`FnName.of`); two are
+one where the numbers are. Whether it is the library's (`libraryOwner`) is
+said of it when it is made. -/
+structure FnName where
+  name : String
+  key : UInt64
+  library : Bool
+  deriving Inhabited
+
+instance : BEq FnName := ⟨fun a b => a.key == b.key⟩
+instance : Hashable FnName := ⟨(·.key)⟩
+/-- Of the library: of `std`, `core` or `alloc`, or an implementation's
+function for a type of the library's (`Iterator::next@std::iterator::Zip`). -/
+def libraryName (name : String) : Bool :=
+  ["std::", "core::", "alloc::"].any fun p => name.startsWith p || (name.splitOn ("@" ++ p)).length > 1
+@[inline] def FnName.of (n : String) : FnName := ⟨n, hash n, libraryName n⟩
+instance : Coe String FnName := ⟨FnName.of⟩
+instance : CoeOut FnName String := ⟨(·.name)⟩
+instance : ToString FnName := ⟨(·.name)⟩
+@[inline] def FnName.startsWith (f : FnName) (s : String) : Bool := f.name.startsWith s
+@[inline] def FnName.endsWith (f : FnName) (s : String) : Bool := f.name.endsWith s
+@[inline] def FnName.isEmpty (f : FnName) : Bool := f.name.isEmpty
+
 /-- What a message the checker stops with is of, where what says it more
 reads that: a type that would contain itself, an effect not handled there,
 lifetimes that do not fit, a mismatch (`unifyAt`), a function used in its
