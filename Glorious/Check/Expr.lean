@@ -11,7 +11,7 @@ open Syntax
 /-- A borrow of a field of what a reference points to: borrowed from the
 reference, which is in the way only of that field meanwhile. `t` is the type
 of what holds the reference, the name `x`. -/
-def fieldThrough (scope : Scope) (id : Nat) (uniq : Bool) (x : String) (path : List String)
+def fieldThrough (scope : Scope) (id : Nat) (uniq : Bool) (x : String) (path : List Syntax.PathStep)
     (t : Ty) : M Ty := do
   let whole ← freshTy
   let cap ← freshCap
@@ -184,7 +184,7 @@ def derefAssignHere (scope : Scope) (s : Flat.StmtId) : M Bool := do
   let some (id, x, step) := (match b.stmt s with
     | .assign t _ => match b.expr t with
       | .deref r => match b.expr r with
-        | .refField id true x path false => some (id, x, path.headD "")
+        | .refField id true x (.field step :: _) false => some (id, x, step)
         | _ => none
       | _ => none
     | _ => none) | return false
@@ -539,9 +539,13 @@ partial def inferExprNamed (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :
 partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : Flat.FExpr) : M Ty := do
   match n with
   | .refField id uniq x path star => do
-    if !star then
-      if ← derefRefHere scope id uniq x (path.headD "") then return ← inferExprAt scope amb e0
-    derefAt scope x (path.headD "")
+    -- (Of a first step by name: one into a constructor's field is no
+    -- field `Deref` could give.)
+    let first := ((path.head?).bind (·.field?)).getD ""
+    if let .field first :: _ := path then
+      if !star then
+        if ← derefRefHere scope id uniq x first then return ← inferExprAt scope amb e0
+      derefAt scope x first
     match scope.lookup x with
     | some (.cell t brand) => do
       -- A variable that holds a reference: the field is of what that points
@@ -550,7 +554,7 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
         use scope (.var brand x .read)
         return ← fieldThrough scope id uniq x path t
       if star then
-        throw s!"`{x}` is a mutable variable, not a reference: its field is `{x}.{path.headD ""}`"
+        throw s!"`{x}` is a mutable variable, not a reference: its field is `{x}.{first}`"
       let (field, numbered, chosen, through) ← fieldAtThrough t path
       use scope (.var brand x (if uniq then .lend else .share) numbered)
       let cap ← freshCap
@@ -869,7 +873,7 @@ field is in the way. None if the expression is not that. -/
 partial def inferFieldOfPlace (scope : Scope) (whole : Flat.ExprId) : M (Option Ty) := do
   if let some (x, path) := fieldOfName (← get).body whole then
     if let some (.cell t brand) := scope.lookup x then
-      let (field, numbered, _, through) ← fieldAtThrough t (path.map (·.1))
+      let (field, numbered, _, through) ← fieldAtThrough t (path.map fun p => .field p.1)
       noteFieldReads path numbered through
       mustDup field (readsCell x)
       use scope (.var brand x .read numbered)
@@ -892,7 +896,7 @@ partial def inferFieldOfPlace (scope : Scope) (whole : Flat.ExprId) : M (Option 
 where
   /-- A field read through a reference: copied out. -/
   readThrough (x : String) (path : List (String × Option Nat)) (inner : Ty) (cap : Nat) : M Ty := do
-    let (field, numbered, _, through) ← fieldAtThrough inner (path.map (·.1))
+    let (field, numbered, _, through) ← fieldAtThrough inner (path.map fun p => .field p.1)
     noteFieldReads path numbered through
     -- (What the reference is to is a reference too, `r.0` of an `r:
     -- &&Name`: read through both.)
@@ -1229,7 +1233,7 @@ partial def writeDotBorrows (x : String) (borrows : List (Flat.ExprId × Bool)) 
 
 /-- `x.f.g` where `x` holds a reference: the name, the path of fields, and the
 identity of the last read. -/
-partial def fieldThroughRef (scope : Scope) (e : Flat.ExprId) : M (Option (String × List String × Nat)) := do
+partial def fieldThroughRef (scope : Scope) (e : Flat.ExprId) : M (Option (String × List Syntax.PathStep × Nat)) := do
   let b := (← get).body
   match b.expr e with
   | .fieldOf fid inner field =>
@@ -1241,11 +1245,11 @@ partial def fieldThroughRef (scope : Scope) (e : Flat.ExprId) : M (Option (Strin
         | _ => none
       match held with
       | some t => do pure (match ← find t with
-        | .ref .. => some (x, [field], fid)
+        | .ref .. => some (x, [.field field], fid)
         | _ => none)
       | none => pure none
     | none =>
-      pure ((← fieldThroughRef scope inner).map fun (x, path, _) => (x, path ++ [field], fid))
+      pure ((← fieldThroughRef scope inner).map fun (x, path, _) => (x, path ++ [.field field], fid))
   | _ => pure none
 
 /-- The receiver at `a`, `%receiver(*element_at(r, i))`, an element read where
@@ -1298,13 +1302,13 @@ partial def elementBase (scope : Scope) (f : Flat.ExprId) (args : Array Flat.Exp
 
 /-- A path of fields from a name, `x.f.g`: the name, the path, and the
 outermost field's identity. -/
-partial def fieldRoot (b : Flat.Body) (e : Flat.ExprId) : Option (String × List String × Nat) :=
-  let rec go (e : Flat.ExprId) (fuel : Nat) : Option (String × List String × Nat) :=
+partial def fieldRoot (b : Flat.Body) (e : Flat.ExprId) : Option (String × List Syntax.PathStep × Nat) :=
+  let rec go (e : Flat.ExprId) (fuel : Nat) : Option (String × List Syntax.PathStep × Nat) :=
     match fuel, b.expr e with
     | fuel + 1, .fieldOf fid inner name =>
       match b.bare? inner with
-      | some x => some (x, [name], fid)
-      | none => (go inner fuel).map fun (x, path, _) => (x, path ++ [name], fid)
+      | some x => some (x, [.field name], fid)
+      | none => (go inner fuel).map fun (x, path, _) => (x, path ++ [.field name], fid)
     | _, _ => none
   (go e 64).filter (·.2.2 != 0)
 
@@ -2809,10 +2813,10 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
         let id ← freshBrand
         modify fun s => { s with bindLoans := s.bindLoans.insert id s.loans.size }
         pure [(x, .val t id)]
+  | .scalar scalar _ => do
+    unifyAt s!"a pattern of type `{scalar}`" (.con (← headOf scalar) []) t
+    pure []
   | .ctor x q ps => do
-    if let some (scalar, _) := Syntax.scalarPattern (.ctor x q ps) then
-      unifyAt s!"a pattern of type `{scalar}`" (.con (← headOf scalar) []) t
-      return []
     if ((← get).modules.names.packOf? x).isSome then
       let ts ← ps.mapM fun _ => freshTy
       unifyAt "what an `is` found" (.con (← headOf x) ts) t
@@ -2832,10 +2836,13 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
             unless here == home do
               throw s!"`{Syntax.lastSegment n}` has `Drop`, so only the module that declares it can take one apart with a pattern: what `drop` does would not be done"
       inferPats ps fields
-    | none =>
-      if (Syntax.restPatParts x).isSome then
-        throw "an array pattern with `..` is a whole clause's pattern, `[first, ..rest] => ..`: it is not read inside another pattern, nor where a function's parameters are"
-      throw s!"unknown constructor `{x}` in a pattern"
+    | none => throw s!"unknown constructor `{x}` in a pattern"
+  | .array ps none => do
+    let some sig ← arraySig ps.length | throw "the prelude's `Fixed` is not declared; this is a compiler defect"
+    let (fields, result) ← instCtor sig
+    unifyAt s!"the pattern `[..]` of {ps.length}" result t
+    inferPats ps fields
+  | .array _ (some _) => throw restInside
 
 /-- Read the patterns of a clause whose body is `body`. What the clause is
 given under a name and does not mention is the name's, and what a `_` takes is

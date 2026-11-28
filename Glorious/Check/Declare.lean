@@ -486,7 +486,7 @@ def declareTrait (items : List Item) (name : String) (methods : List Syntax.Meth
   -- Its own type parameters, and the types it leaves to implementations:
   -- a variable each, the same in all its functions.
   let (params, assocNames) := match items.findSome? fun
-      | .traitInfo n _ _ params assocs =>
+      | .traitInfo n _ _ params assocs _ =>
         -- A lifetime written of a trait is a name its functions' types
         -- may use; it is no argument an implementation gives.
         if n == name then some ((genericParams params).filter (!isLifetime ·), assocs) else none
@@ -833,7 +833,7 @@ def declareTraits (items : List Item) : M Unit := do
     if let .trait name methods := item then
       declareTrait items name methods
   for item in items do
-    if let .traitInfo name supers _ _ _ := item then
+    if let .traitInfo name supers .. := item then
       for s in supers do
         unless ((← get).traits.lookup s).isSome do
           throw s!"trait `{name}`: unknown trait `{s}`"
@@ -909,20 +909,15 @@ def declare (items : List Item) : M Unit := do
   -- What each trait leaves to its implementations, first: an effect's
   -- operation may name it of the effect's type parameters (`S::Out`).
   for item in items do
-    if let .traitInfo n _ fns params assocs := item then
+    if let .traitInfo n _ _ params assocs pdefaults := item then
       unless (← get).traitShape.contains ((← get).headOf n) do
         let all := genericParams params
         let params := all.filter (!isLifetime ·)
         modify fun s => { s with traitShape := s.traitShape.insert (s.headOf n) (params.length, assocs) }
         -- (Those that are the trait's type where not written: by their
         -- place among the types.)
-        let selfs := fns.filterMap fun
-          | .typeAlias a _ (.name "Self" []) =>
-            if a.startsWith "%traitDefault" then
-              ((a.drop "%traitDefault".length).toString.toNat?).map fun i =>
-                ((all.take i).filter (!isLifetime ·)).length
-            else none
-          | _ => none
+        let selfs := pdefaults.filterMap fun d =>
+          if d.ty matches .name "Self" [] then some ((all.take d.at_).filter (!isLifetime ·)).length else none
         unless selfs.isEmpty do
           modify fun s => { s with selfDefaults := s.selfDefaults.insert (s.headOf n) selfs }
   -- Names first, so that declarations may refer to each other.
@@ -1079,6 +1074,13 @@ def lengthTy : Nat → Nat → Ty
   | _, 0 => .con (.builtin "Z") []
   | fuel + 1, k => .con (.builtin (if k % 2 == 0 then "B0" else "B1")) [lengthTy fuel (k / 2)]
 
+/-- `[a, b, c]` in a pattern: the constructor of a `[T; 3]`, of so many
+elements, each of the element's type, its length the pattern's. -/
+def arraySig (n : Nat) : M (Option CtorSig) := do
+  let some sig := (← get).ctors[TyHead.builtin "Fixed"]? | return none
+  let elem := sig.fields.headD .unit
+  pure (some { sig with fields := List.replicate n elem, result := .con (.builtin "Fixed") [elem, lengthTy 64 n] })
+
 /-- Resolve a name to a constructor, following constructor aliases. -/
 partial def resolveCtor (name : String) (qual : Option String) : M (Option (String × CtorSig)) := do
   let s ← get
@@ -1090,12 +1092,6 @@ partial def resolveCtor (name : String) (qual : Option String) : M (Option (Stri
       else throw s!"`{name}` is not a constructor of `{q}`"
     | none => pure (some (name, sig))
   | none =>
-    -- `[a, b, c]` in a pattern: the constructor of a `[T; 3]`, of so many
-    -- elements, each of the element's type, its length the pattern's.
-    if let some n := Syntax.fixedPatLen name then
-      if let some sig := s.ctors[TyHead.builtin "Fixed"]? then
-        let elem := sig.fields.headD .unit
-        return some (name, { sig with fields := List.replicate n elem, result := .con (.builtin "Fixed") [elem, lengthTy 64 n] })
     match (((s.head? name).bind (s.aliases[·]?))).map Syntax.aliasValue with
     | some (.name q y) => resolveCtor y q
     | _ => pure none

@@ -42,9 +42,10 @@ variable {m : Type → Type} [Monad m] [MonadExceptOf String m]
 /-- A pattern as the test of a value's shape that it is, its names left out;
 and for each name, the way to the part it names: through tuples by number,
 through constructors by constructor and number. -/
-partial def shapeOf (rn : RefNames m) (way : List String) : Pattern → m (Pattern × List (String × List String))
+partial def shapeOf (rn : RefNames m) (way : List PathStep) : Pattern → m (Pattern × List (String × List PathStep))
   | .wild => pure (.wild, [])
   | .int n => pure (.int n, [])
+  | .scalar t n => pure (.scalar t n, [])
   -- (`..` of a tuple: the parts it stands for, found once types are.)
   | p@(.marked .rest [.int _]) => pure (p, [])
   | .var x => do
@@ -52,19 +53,20 @@ partial def shapeOf (rn : RefNames m) (way : List String) : Pattern → m (Patte
     if (← rn.kind x) != 0 then pure (.var x, []) else pure (.wild, [(x, way)])
   | .tuple args => do
     let mut pats : Array Pattern := #[]
-    let mut names : List (String × List String) := []
+    let mut names : List (String × List PathStep) := []
     for (p, i) in args.zipIdx do
-      let (p, ns) ← shapeOf rn (way ++ [toString i]) p
+      let (p, ns) ← shapeOf rn (way ++ [.field (toString i)]) p
       pats := pats.push p
       names := names ++ ns
     pure (.tuple pats.toList, names)
   | .marked _ _ => throw "a pattern that binds by reference is written once, around the whole pattern"
+  | .array .. => throw "an array pattern does not bind by reference"
   | .ctor name qual args => do
     let (global, args) ← rn.ctor name qual args
     let mut pats : Array Pattern := #[]
-    let mut names : List (String × List String) := []
+    let mut names : List (String × List PathStep) := []
     for (p, i) in args.zipIdx do
-      let (p, ns) ← shapeOf rn (way ++ [ctorStep global i]) p
+      let (p, ns) ← shapeOf rn (way ++ [.ctor global i]) p
       pats := pats.push p
       names := names ++ ns
     pure (.ctor name qual pats.toList, names)
@@ -75,7 +77,7 @@ read to be compared. -/
 partial def shapeTests (rn : RefNames m) (path : List Nat) :
     Pattern → m (Option (List (List Nat × Expr)))
   | .wild | .marked .rest [.int _] => pure (some [])
-  | .int _ | .marked _ _ => pure none
+  | .int _ | .scalar .. | .marked _ _ | .array .. => pure none
   | .var x => do
     match ← rn.kind x with
     | 0 => pure (some [])

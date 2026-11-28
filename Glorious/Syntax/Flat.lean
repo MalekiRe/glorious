@@ -358,7 +358,7 @@ without its clauses (whose bodies `Item.bodies` gives). -/
 partial def Item.declared : Item → Item
   | .fn n ps annots ret _ => .fn n ps annots ret {}
   | .impl whole@{ methods := ms, .. } => .impl { whole with methods := (ms.map Item.declared) }
-  | .traitInfo n supers ds ps assocs => .traitInfo n supers (ds.map Item.declared) ps assocs
+  | .traitInfo n supers ds ps assocs pd => .traitInfo n supers (ds.map Item.declared) ps assocs pd
   | .module n body => .module n (body.map (·.map Item.declared))
   | .pub parent item => .pub parent item.declared
   | item => item
@@ -368,7 +368,7 @@ partial def Item.allBodies : Item → List Body
   | .fn _ _ _ _ b => [b]
   | .alias _ b _ => [b]
   | .impl { methods := ms, .. } => ms.flatMap Item.allBodies
-  | .traitInfo _ _ ds _ _ => ds.flatMap Item.allBodies
+  | .traitInfo _ _ ds _ _ _ => ds.flatMap Item.allBodies
   | .module _ (some body) => body.flatMap Item.allBodies
   | .pub _ item => item.allBodies
   | _ => []
@@ -388,7 +388,7 @@ implementations, traits' defaults and modules too. -/
 partial def Item.mapBodies (f : Body → Body) : Item → Item
   | .fn n ps annots ret b => .fn n ps annots ret (f b)
   | .impl whole@{ methods := ms, .. } => .impl { whole with methods := (ms.map (·.mapBodies f)) }
-  | .traitInfo n supers ds ps assocs => .traitInfo n supers (ds.map (·.mapBodies f)) ps assocs
+  | .traitInfo n supers ds ps assocs pd => .traitInfo n supers (ds.map (·.mapBodies f)) ps assocs pd
   | .module n (some body) => .module n (some (body.map (·.mapBodies f)))
   | .pub parent item => .pub parent (item.mapBodies f)
   | item => item
@@ -398,7 +398,7 @@ too. -/
 partial def Item.compact : Item → Item
   | .alias n b e => let (e, nb) := (compactExpr b e).run {}; .alias n nb e
   | .impl whole@{ methods := ms, .. } => .impl { whole with methods := (ms.map Item.compact) }
-  | .traitInfo n supers ds ps assocs => .traitInfo n supers (ds.map Item.compact) ps assocs
+  | .traitInfo n supers ds ps assocs pd => .traitInfo n supers (ds.map Item.compact) ps assocs pd
   | .module n (some body) => .module n (some (body.map Item.compact))
   | .pub parent item => .pub parent item.compact
   | .fn n ps annots ret b => .fn n ps annots ret b.compact

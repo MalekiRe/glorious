@@ -315,7 +315,7 @@ def noteUse (viewer : List String) (e : Entry) : R Unit := noteEdge viewer e.hom
 /-- The names a pattern says are new with `let name`. -/
 partial def forcedNames : Pattern → List String
   | .marked .letBind [.var x] => [x]
-  | .ctor _ _ args | .marked _ args => args.flatMap forcedNames
+  | .ctor _ _ args | .marked _ args | .array args _ => args.flatMap forcedNames
   | .tuple args => args.flatMap forcedNames
   | _ => []
 
@@ -325,6 +325,7 @@ partial def unforce : Pattern → Pattern
   | .marked m args => .marked m (args.map unforce)
   | .ctor c q args => .ctor c q (args.map unforce)
   | .tuple args => .tuple (args.map unforce)
+  | .array args rest => .array (args.map unforce) rest
   | p => p
 
 mutual
@@ -775,6 +776,9 @@ partial def liftRefs (top : Bool) : Pattern → R (Pattern × List (String × Pa
   | .ctor name qual args => do
     let (args, refs) ← liftRefsAll args
     pure (.ctor name qual args, refs)
+  | .array args rest => do
+    let (args, refs) ← liftRefsAll args
+    pure (.array args rest, refs)
   | p => pure (p, [])
 
 partial def liftRefsAll (ps : List Pattern) : R (List Pattern × List (String × Pattern)) := do
@@ -794,6 +798,7 @@ partial def throughRefs : Pattern → Pattern
   | .tuple ps => .tuple (ps.map throughRefs)
   | .marked (.byRef _) [p] => throughRefs p
   | .ctor name qual args => .ctor name qual (args.map throughRefs)
+  | .array args rest => .array (args.map throughRefs) rest
   | p => p
 
 /-- A pattern as it is apart from the names it binds: two clauses whose
@@ -802,11 +807,13 @@ inside. -/
 partial def patternShape : Pattern → String
   | .wild => "_"
   | .int n => toString n
+  | .scalar t n => s!"{n}{t}"
   | .var x => if x.startsWith "%ref" then "&" else s!"({x})"
   | .tuple ps => "(" ++ ",".intercalate (ps.map patternShape) ++ ")"
   | .ctor name qual args =>
     s!"{qual.getD ""}::{name}(" ++ ",".intercalate (args.map patternShape) ++ ")"
   | .marked m args => s!"{m.shown}(" ++ ",".intercalate (args.map patternShape) ++ ")"
+  | .array args rest => s!"[{(rest.map (·.1)).getD args.length}](" ++ ",".intercalate (args.map patternShape) ++ ")"
 
 /-- A constructor's patterns given by its fields' names, `C { a, b: p, .. }`,
 in the declared order; none where they are not given so. (`hint`: said
@@ -856,6 +863,7 @@ def refNamesOf (ctx : Ctx) : RefNames R where
 partial def resolvePattern (ctx : Ctx) : Pattern → R (Pattern × List String)
   | .wild => pure (.wild, [])
   | .int n => pure (.int n, [])
+  | .scalar t n => pure (.scalar t n, [])
   | .var x => do
     -- A constructor or a constant, if the name is one; else a new name.
     match lookupIn (ctx.of x) .value x with
@@ -869,11 +877,11 @@ partial def resolvePattern (ctx : Ctx) : Pattern → R (Pattern × List String)
   | .tuple args => do
     let args ← args.mapM (resolvePattern ctx)
     pure (.tuple (args.map (·.1)), args.flatMap (·.2))
+  -- An array of so many elements: its parts are patterns like any.
+  | .array args rest => do
+    let args ← args.mapM (resolvePattern ctx)
+    pure (.array (args.map (·.1)) rest, args.flatMap (·.2))
   | .ctor name qual args => do
-    -- An array of so many elements: its parts are patterns like any.
-    if (fixedPatLen name).isSome then
-      let args ← args.mapM (resolvePattern ctx)
-      return (.ctor name none (args.map (·.1)), args.flatMap (·.2))
     let (qual', name', entry) ← resolveValue ctx [] qual name
     let args ← match ← orderedFieldPats name entry args " (`..` lets the rest go)" with
       | some ps => pure ps
@@ -1304,7 +1312,7 @@ def resolveItem (ctx : Ctx) : Item → R (List Item)
           | .pub _ i => i
           | i => i
         match item with
-        | .traitInfo n _ _ params assocs => if n == name then some (genericParams params ++ assocs) else none
+        | .traitInfo n _ _ params assocs _ => if n == name then some (genericParams params ++ assocs) else none
         | _ => none with
       | some names => names
       | none => []
@@ -1350,6 +1358,9 @@ def resolveItem (ctx : Ctx) : Item → R (List Item)
   | .fieldNames ctor names pubs => pure [.fieldNames (ownName ctx .value ctor) names pubs]
   | .typeAlias name ps body => do
     pure [.typeAlias (ownName ctx .type name) ps (← resolveType ctx (genericParams ps) body)]
+  | .typeDefaults type ds variadic => do
+    let ds ← ds.mapM fun d => do pure { d with ty := ← resolveType ctx (genericParams d.earlier) d.ty }
+    pure [.typeDefaults (ownName ctx .type type) ds variadic]
   | item => pure [item]
 
 /-- A function with its names resolved, under the name it has in the
@@ -1387,20 +1398,17 @@ partial def resolveItemF (ctx : Ctx) : Syntax.Item → R (List Syntax.Item)
     let (value, b) ← (resolveExprF ctx [] value).run b
     let (value, b) := (Flat.receiverExpr value).run b
     pure [.alias (ownName ctx .value name) b value]
-  | .traitInfo name supers defaults params assocs => do
+  | .traitInfo name supers defaults params assocs pdefaults => do
     let supers ← supers.mapM fun s => (·.1) <$> resolveNamed ctx .trait [] s
     let generics := "Self" :: genericParams params ++ assocs
     let defaults ← defaults.mapM fun
       | .fn m ps annots ret b =>
         resolveFnF ctx (methodName ctx name m) generics m ps annots ret b
-      -- (What a type parameter is where it is not written, or a type left
-      -- to implementations: its names resolved, `Self` and the parameters
-      -- before it as they are.)
-      | .typeAlias n aps body =>
-        if n.startsWith "%traitDefault" then do pure (.typeAlias n aps (← resolveType ctx (generics ++ aps) body))
-        else pure (.typeAlias n aps body)
       | item => pure item
-    pure [.traitInfo (ownName ctx .trait name) supers defaults params assocs]
+    -- (What a type parameter is where it is not written: its names
+    -- resolved, `Self` and the parameters before it as they are.)
+    let pdefaults ← pdefaults.mapM fun d => do pure { d with ty := ← resolveType ctx (generics ++ d.earlier) d.ty }
+    pure [.traitInfo (ownName ctx .trait name) supers defaults params assocs pdefaults]
   | .impl whole@{ params := ps, trait := tr, head := head, context := context, methods := methods, .. } => do
     let (tr', trEntry) ← resolveNamed ctx .trait [] tr.base
     let (head', headEntry) ← match head with

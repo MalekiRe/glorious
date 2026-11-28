@@ -181,7 +181,7 @@ def plainInt (neg : Bool) (n : Nat) : P Int := do
   pure v
 
 /-- A whole number written with a type, `5u8`: it has to fit, and is then a
-value of that type. The name of the type's value and the number. -/
+value of that type. The type (none of an `Int`) and the number. -/
 def typedInt (neg : Bool) (n : Nat) (suffix : String) : P (Option String × Int) := do
   let v : Int := if neg then -(n : Int) else n
   if suffix == "i64" || suffix == "Int" then return (none, ← plainInt neg n)
@@ -191,11 +191,11 @@ def typedInt (neg : Bool) (n : Nat) (suffix : String) : P (Option String × Int)
     -- 128 bits without a sign are held as the same bits with one.
     let held := if width == -128 && v ≥ 170141183460469231731687303715884105728
       then v - 340282366920938463463374607431768211456 else v
-    pure (some (suffix ++ "_of"), held)
+    pure (some suffix, held)
   | _ => failAt s!"`{suffix}` is not a type of whole numbers"
 
 /-- A number with a point or an exponent: the nearest number its type holds,
-as the name of the type's value and its bits. One too large to hold is an
+as its type and its bits. One too large to hold is an
 error. -/
 def floatBits (neg : Bool) (digits : Nat) (exp10 : Int) (suffix : String) :
     P (String × Int) := do
@@ -205,7 +205,7 @@ def floatBits (neg : Bool) (digits : Nat) (exp10 : Int) (suffix : String) :
   let d : Int := if neg then -(digits : Int) else digits
   let bits := if digits == 0 then format.zeroBits neg else Ieee.ofDecimal format d exp10
   if bits == format.infBits neg then failAt "this number is too large for its type"
-  pure (if suffix == "f32" then "f32_of" else "f64_of", Ieee.ofBits bits)
+  pure (if suffix == "f32" then "f32" else "f64", Ieee.ofBits bits)
 
 /-! ## The body being read
 
@@ -287,7 +287,7 @@ def scalarLiteral (neg : Bool) : P (Option ExprId) := do
   | .char code =>
     if neg then failAt "a character has no sign"
     advance
-    some <$> tree (scalarValue "char_of" code)
+    some <$> tree (scalarValue "char" code)
   | .str codes =>
     if neg then failAt "a text has no sign"
     advance
@@ -299,26 +299,30 @@ def scalarLiteral (neg : Bool) : P (Option ExprId) := do
     let at_ ← get
     let base := (← read).base
     advance
-    let bytes ← codes.mapM fun (c : Nat) => tree (scalarValue "u8_of" (c : Int))
+    let bytes ← codes.mapM fun (c : Nat) => tree (scalarValue "u8" (c : Int))
     let made := 850000000000000000 + (base / 1000000) * 100000000000 + at_ * 1000 + 999
     some <$> mk (.call made (← mkName none "fixed_make") bytes.toArray)
   | _ => pure none
 
-/-- A literal as a pattern: the value it is, to be compared with. -/
-partial def literalPattern (e : ExprId) : P (Option Pattern) := do
-  match ← node e with
-  | .int n => pure (some (.int n))
-  | .call _ f args =>
-    match ← node f with
-    | .name qual name => pure (((← args.toList.mapM literalPattern).mapM id).map (.ctor name qual))
-    | _ => pure none
-  | .name (some qual) name => pure (some (.ctor name (some qual) []))
+/-- A literal other than a plain whole number as a pattern, if one is
+next, perhaps after a `-` already read: a scalar, or a text's characters. -/
+def literalPattern (neg : Bool) : P (Option Pattern) := do
+  match ← peek with
+  | .typed n suffix =>
+    let (t, v) ← typedInt neg n suffix
+    advance
+    pure (some (match t with
+      | some t => .scalar t v
+      | none => .int v))
+  | .char code =>
+    if neg then failAt "a character has no sign"
+    advance
+    pure (some (.scalar "char" code))
+  | .str codes =>
+    if neg then failAt "a text has no sign"
+    advance
+    pure (some (textPattern codes))
   | _ => pure none
-
-/-- A literal read, if one was, as a pattern. -/
-def literalOf : Option ExprId → P (Option Pattern)
-  | some e => literalPattern e
-  | none => pure none
 
 /-- What a field is a field of: a named variable, a named reference written
 `(*p)`, or what an expression that gives a reference points to. -/
@@ -327,29 +331,29 @@ inductive FieldRoot where
   | through (base : ExprId)
 
 /-- `root.a.0` as its root and the way to the field, if it is a field. -/
-partial def fieldRoot (e : ExprId) : P (Option (FieldRoot × List String)) := do
+partial def fieldRoot (e : ExprId) : P (Option (FieldRoot × List PathStep)) := do
   match ← node e with
   | .proj e idx => step e (toString idx)
   | .fieldOf _ e name => step e name
   | _ => pure none
 where
-  step (e : ExprId) (s : String) : P (Option (FieldRoot × List String)) := do
+  step (e : ExprId) (s : String) : P (Option (FieldRoot × List PathStep)) := do
     match ← node e with
-    | .name none x => pure (some (.named x false, [s]))
+    | .name none x => pure (some (.named x false, [.field s]))
     | .deref inner =>
       match ← node inner with
-      | .name none x => pure (some (.named x true, [s]))
-      | _ => pure (some (.through inner, [s]))
-    | .proj _ _ | .fieldOf _ _ _ => pure ((← fieldRoot e).map fun (root, path) => (root, path ++ [s]))
-    | _ => pure (some (.through e, [s]))
+      | .name none x => pure (some (.named x true, [.field s]))
+      | _ => pure (some (.through inner, [.field s]))
+    | .proj _ _ | .fieldOf _ _ _ => pure ((← fieldRoot e).map fun (root, path) => (root, path ++ [.field s]))
+    | _ => pure (some (.through e, [.field s]))
 
 /-- A borrow of a field: of a variable or a named reference as it is, of what
 an expression points to as a mark for its statement to settle. -/
-def fieldBorrow (id : Nat) (uniq : Bool) (root : FieldRoot) (path : List String) : P ExprId := do
+def fieldBorrow (id : Nat) (uniq : Bool) (root : FieldRoot) (path : List PathStep) : P ExprId := do
   match root with
   | .named x star => mk (.refField id uniq x path star)
   | .through base =>
-    let steps ← mk (.tuple (← path.toArray.mapM (mkName none)))
+    let steps ← mk (.tuple (← (path.filterMap PathStep.field?).toArray.mapM (mkName none)))
     markOf id .through #[base, steps, ← mk (.int (if uniq then 1 else 0))]
 
 /-- `&a[i]` and `&mut a[i]`: a reference to the element where it is, if `a`
@@ -406,7 +410,7 @@ partial def hoistExpr (h : Hoist) (e : ExprId) : P Hoist := do
           modifyThe Flat.Body (·.noteMade name .through)
           let path ← steps.toList.filterMapM fun s => do
             match ← node s with
-            | .name none s => pure (some s)
+            | .name none s => pure (some (PathStep.field s))
             | _ => pure none
           modifyThe Flat.Body fun b => { b with exprs := b.exprs.set! e (.refField id (uniq == 1) name path true) }
           return { h with lets := h.lets.push (name, base), seen := before, bad := h.bad || before }
@@ -830,14 +834,15 @@ partial def parseBoundsOf (subject : String) : P (List Bound) := do
 parameters and lifetimes, a lifetime perhaps with one it lasts at least as
 long as, a type parameter perhaps with what is asked of it. -/
 partial def parseGenericsFull :
-    P (List String × List Bound × List (Nat × List String × TypeExpr)) := do
-  if !(← isOp "<") then return ([], [], [])
+    P (List String × List Bound × List TypeDefault × Option Nat) := do
+  if !(← isOp "<") then return ([], [], [], none)
   advance
   let mut out : Array String := #[]
   let mut bounds : Array Bound := #[]
   -- `T = Type`: what the parameter is where it is not written, with its
   -- place and the parameters before it, which the type may mention.
-  let mut defaults : Array (Nat × List String × TypeExpr) := #[]
+  let mut defaults : Array TypeDefault := #[]
+  let mut variadic : Option Nat := none
   repeat
     if ← isOp ">" then break
     -- `const N: Int`: a parameter that stands for a whole number. It is a
@@ -856,7 +861,7 @@ partial def parseGenericsFull :
       advance
       advance
       let x ← expectIdent
-      defaults := defaults.push ((genericParams out.toList).length, [variadicMark], .hole)
+      variadic := some (genericParams out.toList).length
       out := out.push x
       unless ← isOp ">" do failAt "`..T` takes the rest of the arguments: it is the last parameter"
       break
@@ -875,18 +880,20 @@ partial def parseGenericsFull :
         out := out.pop.push s!"{x}: EffectRow"
       else bounds := bounds ++ (← parseBoundsOf x).toArray
     if ← acceptPunct "=" then
-      defaults := defaults.push ((genericParams before).length, genericParams before, ← parseType)
+      let earlier := genericParams before
+      defaults := defaults.push { at_ := earlier.length, lives := (earlier.filter (·.startsWith "'")).length,
+                                  earlier, ty := ← parseType }
     else unless defaults.isEmpty do
       failAt "a parameter that is always written comes before those that need not be"
     if !(← acceptPunct ",") then break
   expectOp ">"
-  pure (out.toList, bounds.toList, defaults.toList)
+  pure (out.toList, bounds.toList, defaults.toList, variadic)
 
 partial def parseGenericsWith : P (List String × List Bound) := do
-  let (params, bounds, defaults) ← parseGenericsFull
+  let (params, bounds, defaults, variadic) ← parseGenericsFull
+  if variadic.isSome then
+    failAt "`..T` is a declared type's: a function takes its arguments as it says"
   unless defaults.isEmpty do
-    if defaults.any (·.2.1 == [variadicMark]) then
-      failAt "`..T` is a declared type's: a function takes its arguments as it says"
     failAt "what a parameter is where it is not written, `T = Type`, is said of a declared type's"
   pure (params, bounds)
 
@@ -943,15 +950,12 @@ as a tuple of them: nothing if the pattern is for no such array. -/
 def asTupleOf (j : Nat) : Pattern → Option Pattern
   | .wild => some .wild
   | .var x => some (.var x)
-  | .ctor name none args =>
-    match fixedPatLen name, restPatParts name with
-    | some n, _ => if n == j then some (.tuple args) else none
-    | none, some (k, _, _, _) =>
-      let named := args.length - 1
-      if named ≤ j then
-        some (.tuple (args.take k ++ List.replicate (j - named) Pattern.wild ++ args.drop (k + 1)))
-      else none
-    | none, none => none
+  | .array args none => if args.length == j then some (.tuple args) else none
+  | .array args (some (k, _, _, _)) =>
+    let named := args.length - 1
+    if named ≤ j then
+      some (.tuple (args.take k ++ List.replicate (j - named) Pattern.wild ++ args.drop (k + 1)))
+    else none
   | _ => none
 
 /-- Clauses with those whose pattern is an array with a rest, `[first,
@@ -975,16 +979,16 @@ partial def restClausesOf (all : List Pattern) (total : Nat) : List ClauseId →
   | [] => pure []
   | c :: following => do
     let ⟨pats, body⟩ := (← getThe Flat.Body).clause c
-    let some (.ctor name none args) := (match pats with | [p] => some p | _ => none)
+    let some (.array args rest) := (match pats with | [p] => some p | _ => none)
       | return c :: (← restClausesOf all total following)
     -- (An array pattern of exactly so many, among patterns with a rest: of
     -- a slice too, which it takes if it has exactly so many. Its calls and
     -- callables are known by numbers of their own, past any a token has,
     -- from where the clauses end and its place among them.)
     let exact := if (all.any fun p => match p with
-        | .ctor n none _ => (restPatParts n).isSome
-        | _ => false) then fixedPatLen name else none
-    let parts : Option (Nat × Nat × Nat × Nat) ← match restPatParts name, exact with
+        | .array _ (some _) => true
+        | _ => false) && rest.isNone then some args.length else none
+    let parts : Option (Nat × Nat × Nat × Nat) ← match rest, exact with
       | some p, _ => pure (some p)
       | none, some n =>
         let place := total - following.length - 1
@@ -993,7 +997,7 @@ partial def restClausesOf (all : List Pattern) (total : Nat) : List ClauseId →
       | none, none => pure none
     let some (k, id, line, col) := parts
       | return c :: (← restClausesOf all total following)
-    let isExact := exact.isSome && (restPatParts name).isNone
+    let isExact := exact.isSome && rest.isNone
     let rest := if isExact then .wild else args[k]?.getD .wild
     let first := args.take k
     let last := if isExact then [] else args.drop (k + 1)

@@ -17,6 +17,10 @@ inductive NPat where
   | ctor (name : String) (args : List NPat)
   | tuple (args : List NPat)
 
+/-- Said of an array pattern with `..` where it is not a whole clause's. -/
+def restInside : String :=
+  "an array pattern with `..` is a whole clause's pattern, `[first, ..rest] => ..`: it is not read inside another pattern, nor where a function's parameters are"
+
 partial def normPat : Pattern → M NPat
   | .wild => pure .any
   -- (`..` of a tuple before how many parts it stands for is written: as the
@@ -33,19 +37,17 @@ partial def normPat : Pattern → M NPat
       match (((← get).head? x).bind ((← get).aliases[·]?)) with
       | some e => do normPat (← match Syntax.exprToPat e with | .ok p => pure p | .error m => throw m)
       | none => pure .any
+  | .scalar _ n => pure (.int n)
   | .ctor x q ps => do
-    if let some (_, n) := Syntax.scalarPattern (.ctor x q ps) then return .int n
     -- What an `is` found, taken apart: its names, which nothing can fail.
     if ((← get).modules.names.packOf? x).isSome then return .any
-    -- (A `[T; N]` taken apart is a tuple of its `N` elements.)
-    if (Syntax.fixedPatLen x).isSome then return .tuple (← ps.mapM normPat)
     match ← resolveCtor x q with
     | some (name, _) => do
       pure (.ctor name (← ps.mapM normPat))
-    | none =>
-      if (Syntax.restPatParts x).isSome then
-        throw "an array pattern with `..` is a whole clause's pattern, `[first, ..rest] => ..`: it is not read inside another pattern, nor where a function's parameters are"
-      throw s!"unknown constructor `{x}` in a pattern"
+    | none => throw s!"unknown constructor `{x}` in a pattern"
+  -- (A `[T; N]` taken apart is a tuple of its `N` elements.)
+  | .array ps none => do pure (.tuple (← ps.mapM normPat))
+  | .array _ (some _) => throw restInside
 
 /-- A case the rows do not cover, as patterns written for the columns; none
 where they cover every value of the column types. A type is split by

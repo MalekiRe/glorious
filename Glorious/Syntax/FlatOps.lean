@@ -679,7 +679,7 @@ partial def nameBorrowsE (e : ExprId) : StateT (Array StmtId) Build ExprId := do
     modifyThe Body (·.noteMade name .through)
     let st ← (pushStmt (.let_ (.var name) base') : Build StmtId)
     modify (·.push st)
-    let path := steps.toList.filterMap b.bare?
+    let path := steps.toList.filterMap fun s => (b.bare? s).map .field
     (pushExpr (.refField id (uniq == 1) name path true) : Build ExprId)
   | .call id f #[x] =>
     match b.mark? f with
@@ -951,15 +951,15 @@ def elementRead (b : Body) (id : Nat) (a i : ExprId) : Build (Option ExprId) := 
       return some (← pushExpr (.deref (← pushExpr (.call id (← pushExpr (.name none "element_at")) #[inner, i]))))
   -- (`a[i].f[j]`: the element of a field of the element, through the
   -- element's reference, held for it.)
-  let rec fieldsOfElement (e : ExprId) (fuel : Nat) : Option (ExprId × List String × Nat) :=
+  let rec fieldsOfElement (e : ExprId) (fuel : Nat) : Option (ExprId × List PathStep × Nat) :=
     match fuel, b.expr e with
     | fuel + 1, .fieldOf fid inner field =>
       match b.expr inner with
-      | .deref r => if isElement r then some (r, [field], fid) else none
+      | .deref r => if isElement r then some (r, [.field field], fid) else none
       -- (Read through the element's reference already, `receiverExpr`.)
       | _ =>
-        if isElement inner then some (inner, [field], fid)
-        else (fieldsOfElement inner fuel).map fun (r, path, _) => (r, path ++ [field], fid)
+        if isElement inner then some (inner, [.field field], fid)
+        else (fieldsOfElement inner fuel).map fun (r, path, _) => (r, path ++ [.field field], fid)
     | _, _ => none
   if let some (r, path, fid) := fieldsOfElement a 64 then
     if fid != 0 then
@@ -971,16 +971,16 @@ def elementRead (b : Body) (id : Nat) (a i : ExprId) : Build (Option ExprId) := 
   -- (A name, or a path of fields from one, borrowed where it is, as Rust's
   -- `x[i]` is `*x.index(i)`: through the reference it holds where it holds
   -- one, `Check.elementBase`.)
-  let rec chain (e : ExprId) (fuel : Nat) : Option (String × List String × Nat) :=
+  let rec chain (e : ExprId) (fuel : Nat) : Option (String × List PathStep × Nat) :=
     match fuel, b.expr e with
     | fuel + 1, .fieldOf fid inner field =>
       match b.expr inner with
-      | .name none x => some (x, [field], fid)
-      | _ => (chain inner fuel).map fun (x, path, _) => (x, path ++ [field], fid)
+      | .name none x => some (x, [.field field], fid)
+      | _ => (chain inner fuel).map fun (x, path, _) => (x, path ++ [.field field], fid)
     | fuel + 1, .proj inner n =>
       match b.expr inner with
-      | .name none x => some (x, [toString n], 0)
-      | _ => (chain inner fuel).map fun (x, path, fid) => (x, path ++ [toString n], fid)
+      | .name none x => some (x, [.field (toString n)], 0)
+      | _ => (chain inner fuel).map fun (x, path, fid) => (x, path ++ [.field (toString n)], fid)
     | _, _ => none
   let base ← match b.expr a, chain a 64 with
     | .name none x, _ =>

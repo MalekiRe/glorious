@@ -703,7 +703,7 @@ def fieldOfDeref (b : Flat.Body) (e : Flat.ExprId) : Option (String × List (Str
 /-- The type of the field reached by `path` in a value of type `t`, and the
 way to it by number. Where `t` is not known yet, a step by number is settled
 once the rest of the function is inferred. -/
-def fieldAtThrough (t : Ty) (path : List String) :
+def fieldAtThrough (t : Ty) (path : List Syntax.PathStep) :
     M (Ty × List Nat × List (Option String) × List (Nat × Ty × Nat)) := do
   let mut cur := t
   let mut numbered : Array Nat := #[]
@@ -723,7 +723,7 @@ def fieldAtThrough (t : Ty) (path : List String) :
       unless (← get).assocUses.isEmpty do settleAssocsAll
     -- A field of one of several constructors: the value was just found to
     -- be made by that one.
-    if let some (ctor, idx) := Syntax.splitCtorStep step then
+    if let .ctor ctor idx := step then
       match (((← get).head? ctor).bind ((← get).ctors[·]?)) with
       | some sig =>
         let (fields, result) ← instCtor sig
@@ -733,6 +733,7 @@ def fieldAtThrough (t : Ty) (path : List String) :
         cur := fields.getD idx .unit
       | none => throw s!"unknown constructor `{ctor}`"
       continue
+    let .field step := step | continue
     let idx := (← fieldIndex cur step).getD 0
     numbered := numbered.push idx
     chosen := chosen.push none

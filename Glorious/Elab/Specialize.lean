@@ -181,7 +181,7 @@ def splitRewrite (x : String) (sp : Split) : Flat.FRewrite where
       | some i, true => some (Flat.pushExpr (.name none (sp.var x i)))
       | _, _ => none
     | .refField id uniq y (s :: path) star =>
-      match sp.index s, y == x && !star with
+      match (Syntax.PathStep.field? s).bind sp.index, y == x && !star with
       | some i, true =>
         some (Flat.pushExpr (if path.isEmpty then .ref uniq (sp.var x i) else .refField id uniq (sp.var x i) path false))
       | _, _ => none
@@ -473,9 +473,9 @@ partial def Item.decide (f : String → List (Option TypeExpr) → Flat.Body →
   | .impl whole@{ trait := tr, head := head, methods := methods, .. } => .impl { whole with methods := (methods.map fun
     | .fn m mps annots ret b => .fn m mps annots ret (f (implFnName tr.spelled head m) annots b)
     | item => Item.decide f item) }
-  | .traitInfo n supers defaults ps assocs => .traitInfo n supers (defaults.map fun
+  | .traitInfo n supers defaults ps assocs pd => .traitInfo n supers (defaults.map fun
     | .fn m mps annots ret b => .fn m mps annots ret (f "" annots b)
-    | item => item) ps assocs
+    | item => item) ps assocs pd
   | .module name (some body) => .module name (some (body.map (Item.decide f)))
   | .pub parent item => .pub parent (Item.decide f item)
   | item => item

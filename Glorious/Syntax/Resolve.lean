@@ -23,15 +23,9 @@ partial def elideLifetimes (lifes : List String) : TypeExpr → TypeExpr
   | .ref uniq t life => .ref uniq (elideLifetimes lifes t) (if life.any lifes.contains then none else life)
   | t => t.mapParts (elideLifetimes lifes)
 
-/-- The type a default's alias (`defaultKey`) is of, with whether it is of a
-place among the types (`~`). -/
-def defaultOf? (alias : String) : Option (String × Bool) :=
-  let segs := alias.splitOn "::"
-  let last := segs.getLast!
-  if last.startsWith "%default:" then
-    let parts := (last.drop "%default:".length).toString.splitOn ":"
-    some ("::".intercalate (segs.dropLast ++ [":".intercalate parts.dropLast]), alias.endsWith "~")
-  else none
+/-- What each declared type says of its type parameters a use need not
+write (`Item.typeDefaults`), by its name. -/
+abbrev Defaults := Std.HashMap String (List TypeDefault × Option Nat)
 
 mutual
 
@@ -40,42 +34,41 @@ written out already: one that stands for itself has no meaning. `defaulted`:
 the types with defaults, each with whether one is of a place among the
 types. -/
 partial def expandTypeExpr (aliases : Std.HashMap String (List String × TypeExpr))
-    (defaulted : Std.HashMap String Bool) (seen : List String) : TypeExpr → Except String TypeExpr
+    (defaults : Defaults) (seen : List String) : TypeExpr → Except String TypeExpr
   | .name x args => do
-    let mut args ← args.mapM (expandTypeExpr aliases defaulted seen)
+    let mut args ← args.mapM (expandTypeExpr aliases defaults seen)
     -- A declared type whose last parameter is `..T`: what is written from
     -- there on is one tuple.
-    if let some (_, .name k []) := aliases[variadicKey x]? then
-      if let some k := k.toNat? then args := args.take k ++ [.tuple (args.drop k)]
-    let some byTypes := defaulted[x]? | expandNamed aliases defaulted seen x args
+    let some (ds, variadic) := defaults[x]? | expandNamed aliases defaults seen x args
+    if let some k := variadic then args := args.take k ++ [.tuple (args.drop k)]
     -- A declared type written with fewer arguments than it has parameters:
     -- the rest are what its declaration says they are where not written.
     -- (Of a use that writes no lifetime, by the place among the types,
     -- which are what the default is given.)
     let written := args.any fun | .name l [] => l.startsWith "'" | _ => false
-    let byTypes := !written && byTypes
+    let byTypes := !written && ds.any (·.lives > 0)
     repeat
-      match aliases[defaultKey x args.length ++ (if byTypes then "~" else "")]? with
-      | some (params, body) =>
-        let params := genericParams params
-        let params := if byTypes then params.filter (!·.startsWith "'") else params
+      let n := args.length
+      match ds.find? fun d => if byTypes then d.lives > 0 && d.at_ - d.lives == n else d.at_ == n with
+      | some d =>
+        let params := if byTypes then d.earlier.filter (!·.startsWith "'") else d.earlier
         let given := params.zip args
-        args := args ++ [← expandTypeExpr aliases defaulted seen (substTypeExpr given body)]
+        args := args ++ [← expandTypeExpr aliases defaults seen (substTypeExpr given d.ty)]
       | none => break
-    expandNamed aliases defaulted seen x args
-  | .tuple args => .tuple <$> args.mapM (expandTypeExpr aliases defaulted seen)
+    expandNamed aliases defaults seen x args
+  | .tuple args => .tuple <$> args.mapM (expandTypeExpr aliases defaults seen)
   | .fn ps r => do
-    pure (.fn (← ps.mapM (expandTypeExpr aliases defaulted seen)) (← expandTypeExpr aliases defaulted seen r))
+    pure (.fn (← ps.mapM (expandTypeExpr aliases defaults seen)) (← expandTypeExpr aliases defaults seen r))
   | .performs r effects => do
     let effects ← effects.mapM fun (e, args) => do
-      pure (e, ← args.mapM (expandTypeExpr aliases defaulted seen))
-    pure (.performs (← expandTypeExpr aliases defaulted seen r) effects)
-  | .ref uniq t life => do pure (.ref uniq (← expandTypeExpr aliases defaulted seen t) life)
+      pure (e, ← args.mapM (expandTypeExpr aliases defaults seen))
+    pure (.performs (← expandTypeExpr aliases defaults seen r) effects)
+  | .ref uniq t life => do pure (.ref uniq (← expandTypeExpr aliases defaults seen t) life)
   | t => pure t
 
 /-- A named type, its arguments written out, with the alias it is written out. -/
 partial def expandNamed (aliases : Std.HashMap String (List String × TypeExpr))
-    (defaulted : Std.HashMap String Bool) (seen : List String) (x : String) (args : List TypeExpr) :
+    (defaults : Defaults) (seen : List String) (x : String) (args : List TypeExpr) :
     Except String TypeExpr := do
     match aliases[x]? with
     | none => pure (.name x args)
@@ -89,7 +82,7 @@ partial def expandNamed (aliases : Std.HashMap String (List String × TypeExpr))
         then (params.filter (!·.startsWith "'"), elideLifetimes lifes body) else (params, body)
       unless params.length == args.length do
         throw s!"type alias `{x}` takes {params.length} arguments, but is given {args.length}"
-      expandTypeExpr aliases defaulted (x :: seen) (substTypeExpr (params.zip args) body)
+      expandTypeExpr aliases defaults (x :: seen) (substTypeExpr (params.zip args) body)
 
 end
 
@@ -185,14 +178,14 @@ partial def expandAliases (items : List Item) (memo : FrontMemo := {}) : Except 
     | (.struct name _ _) => some name
     | _ => none)
   let aliases := aliases.filter fun (name, _, _) => !declared.contains name
-  if aliases.isEmpty then return (items, memo)
+  let defaultsList := items.filterMap fun
+    | (.typeDefaults type ds variadic) => some (type, ds, variadic)
+    | _ => none
+  if aliases.isEmpty && defaultsList.isEmpty then return (items, memo)
+  let defaults : Defaults := defaultsList.foldl (fun m (x, ds, v) => m.insert x (ds, v)) {}
   let byName : Std.HashMap String (List String × TypeExpr) :=
     aliases.foldl (fun m (name, ps, body) => if m.contains name then m else m.insert name (ps, body)) {}
-  let defaulted : Std.HashMap String Bool := aliases.foldl (fun m (name, _, _) =>
-    match defaultOf? name with
-    | some (x, byTypes) => m.insert x (byTypes || m.getD x false)
-    | none => m) {}
-  let ty := expandTypeExpr byName defaulted []
+  let ty := expandTypeExpr byName defaults []
   -- An argument of an implementation's type that is not one of its type
   -- parameters is a type: `impl T for Option<Int>`. It is fixed, as an
   -- argument another name of the type fixes is.
@@ -234,18 +227,15 @@ partial def expandAliases (items : List Item) (memo : FrontMemo := {}) : Except 
       let fixed ← whole.fixed.mapM fun (j, t) => do pure (j, ← ty t)
       -- For a type whose last parameter is `..T`: the arguments written from
       -- there on are one tuple, an argument the implementation fixes.
-      let (ps, args, fixed) := match byName[variadicKey head.spell]? with
-        | some (_, .name kk []) =>
-          match kk.toNat? with
-          | some k =>
-            let parts := (args.drop k).zipIdx.map fun (a, i) =>
-              if ps.contains a then TypeExpr.name a [] else (fixed.lookup (k + i)).getD (.name a [])
-            let rest := fixed.filter fun (j, _) => j < k
-            let name := s!"%fixed{k}"
-            (ps.filter (fun p => !((List.range args.length).drop k |>.any (s!"%fixed{·}" == p))) ++ [name],
-              args.take k ++ [name], rest ++ [(k, .tuple parts)])
-          | none => (ps, args, fixed)
-        | _ => (ps, args, fixed)
+      let (ps, args, fixed) := match (defaults[head.spell]?).bind (·.2) with
+        | some k =>
+          let parts := (args.drop k).zipIdx.map fun (a, i) =>
+            if ps.contains a then TypeExpr.name a [] else (fixed.lookup (k + i)).getD (.name a [])
+          let rest := fixed.filter fun (j, _) => j < k
+          let name := s!"%fixed{k}"
+          (ps.filter (fun p => !((List.range args.length).drop k |>.any (s!"%fixed{·}" == p))) ++ [name],
+            args.take k ++ [name], rest ++ [(k, .tuple parts)])
+        | none => (ps, args, fixed)
       let whole := { whole with params := ps, trait := tr, args, context, methods, fixed }
       -- An implementation for another name of a type, `impl T for
       -- Option<A>`, is one for the type the name stands for, with the
@@ -276,10 +266,10 @@ partial def expandAliases (items : List Item) (memo : FrontMemo := {}) : Except 
       pure (.alias name b value)
     | i => pure i
   let rest := items.filter fun
-    | (.typeAlias _ _ _) => false
+    | (.typeAlias _ _ _) | (.typeDefaults ..) => false
     | _ => true
   -- (Each item made from it, the aliases and the types declared.)
-  let ctx := mixHash (hash "aliases") (mixHash (hash aliases) (unorderedHash (declared.fold (init := ({} : Std.HashMap String Unit)) fun m n => m.insert n ())))
+  let ctx := mixHash (hash "aliases") (mixHash (hash (aliases, defaultsList)) (unorderedHash (declared.fold (init := ({} : Std.HashMap String Unit)) fun m n => m.insert n ())))
   let mut out : Array Item := #[]
   let mut memo := memo
   for i in rest do
@@ -510,21 +500,17 @@ trait says (`trait Add<R = Self>`): of a function's bounds, `T: Add` is
 of what an implementation asks, the same of its subject. `Self` is the type
 the trait is of there. -/
 def traitArgDefaults (items : List Item) : List Item := Id.run do
-  let defaults : Std.HashMap String (List (Nat × List String × TypeExpr)) := items.foldl (init := {}) fun m item =>
+  let defaults : Std.HashMap String (List TypeDefault) := items.foldl (init := {}) fun m item =>
     match item with
-    | .traitInfo name _ fns _ _ =>
-      let ds := fns.filterMap fun
-        | .typeAlias n earlier ty =>
-          if n.startsWith "%traitDefault" then ((n.drop "%traitDefault".length).toString.toNat?).map (·, earlier, ty) else none
-        | _ => none
-      if ds.isEmpty then m else m.insert name (ds.mergeSort fun a b => a.1 ≤ b.1)
+    | .traitInfo name _ _ _ _ ds =>
+      if ds.isEmpty then m else m.insert name (ds.mergeSort fun a b => a.at_ ≤ b.at_)
     | _ => m
   if defaults.isEmpty then return items
   let fill := fun (tr : String) (self : TypeExpr) (args : List TypeExpr) =>
     match defaults[tr]? with
     | none => args
-    | some ds => ds.foldl (fun args (i, earlier, ty) =>
-        if args.length == i then args ++ [substTypeExpr (("Self", self) :: earlier.zip args) ty] else args) args
+    | some ds => ds.foldl (fun args d =>
+        if args.length == d.at_ then args ++ [substTypeExpr (("Self", self) :: d.earlier.zip args) d.ty] else args) args
   let selfOf := fun (head : Traits.Head) (args : List String) =>
     match head with
     | .tuple _ => TypeExpr.tuple (args.map (.name · []))
@@ -552,7 +538,7 @@ def fillDefaults (items : List Item) (memo : FrontMemo := {}) : List Item × Fro
   let (items, memo) := Trace.timed "fill: nils" fun _ => writeNils items memo
   let items := Trace.timed "fill: blankets" fun _ => expandBlankets items
   let defaults := items.filterMap fun
-    | .traitInfo name _ fns _ _ => some (name, fns)
+    | .traitInfo name _ fns _ _ _ => some (name, fns)
     | _ => none
   -- (How many implementations of each trait for each type, at the same
   -- arguments, came before: the later ones are numbered.)
@@ -611,7 +597,7 @@ def fillDefaults (items : List Item) (memo : FrontMemo := {}) : List Item × Fro
     -- generic in `Self`, with the trait's bound and what its signature
     -- asks of types made of `Self`; checked once, as Rust checks a default,
     -- and copied for each type as any generic function is.)
-    | item@(.traitInfo tr _ fns params _) =>
+    | item@(.traitInfo tr _ fns params _ _) =>
       let decls := ((items.findSome? fun | .trait n ms => if n == tr then some ms else none | _ => none).getD [])
       let generic := fns.filterMap fun
         | .fn m _ _ _ b => do

@@ -146,6 +146,15 @@ inductive Pattern where
   /-- A pattern the compiler marks, `%refmut(Pattern)`, until names are
   resolved (`Mark`). -/
   | marked (m : Mark) (args : List Pattern)
+  /-- `[a, b, c]`: an array of so many, by its parts (a `[T; 3]` is taken
+  apart as a tuple of them). With `..` (`rest`): after how many of them it
+  is, and the identity of its `[` and where that is (`id`, `line`, `col`):
+  any array of at least so many, a whole clause's pattern until its clause
+  is written out (`Parse.restClausesOf`). -/
+  | array (args : List Pattern) (rest : Option (Nat × Nat × Nat × Nat))
+  /-- A scalar written as a pattern, `'a'` or `5u8`: its type and the
+  integer it is held as. -/
+  | scalar (type : String) (n : Int)
   deriving Inhabited, Hashable
 
 /-- A type as written in the source. -/
@@ -205,6 +214,20 @@ inductive InstKey where
   | method (name : String)
   deriving Inhabited, Hashable, BEq
 
+/-- A step of a path to a field (`refField`): a field by its name or a
+part by its number, as written (`left`, `0`); or the `i`-th field of one of
+a type's several constructors, only where a value was just found to be made
+by that constructor (`&mut Circle(r) => ..`, `ByRef`). -/
+inductive PathStep where
+  | field (name : String)
+  | ctor (ctor : String) (i : Nat)
+  deriving BEq, Hashable, Repr, Inhabited
+
+/-- The name a step reads, where it reads one by its name or number. -/
+def PathStep.field? : PathStep → Option String
+  | .field x => some x
+  | .ctor .. => none
+
 mutual
 
 inductive Expr where
@@ -244,7 +267,7 @@ inductive Expr where
   through `path`, each step a field's number or its name. With `star` it was
   written `&(*x).0`, which only a reference can be. `id` tells this borrow from
   every other. -/
-  | refField (id : Nat) (uniq : Bool) (name : String) (path : List String) (star : Bool)
+  | refField (id : Nat) (uniq : Bool) (name : String) (path : List PathStep) (star : Bool)
   /-- `e.name`: the field of that name. `id` tells this read from every other. -/
   | fieldOf (id : Nat) (e : Expr) (name : String)
   /-- A mark, the callee of the call it is said of: `%as(value, type)`. -/
@@ -478,15 +501,6 @@ without naming them has those names. The names are said beside it in the
 table (`NameInfo.pack`), not read back from it. -/
 def packName (names : List String) : String := "%is:" ++ ",".intercalate names
 
-/-- A step to a field of one of a type's several constructors, `Circle#0`:
-only where a value was just found to be made by that constructor. -/
-def ctorStep (ctor : String) (i : Nat) : String := s!"{ctor}#{i}"
-
-/-- The constructor and the field of such a step, if it is one. -/
-def splitCtorStep (step : String) : Option (String × Nat) :=
-  match step.splitOn "#" with
-  | [ctor, i] => i.toNat?.map fun i => (ctor, i)
-  | _ => none
 
 /-- The scalar types beside `Int`. A value of each is held as an integer: an
 integer type's own value, the code of a character, the bits of a floating
@@ -523,14 +537,6 @@ def scalarCast (name : String) : Option (String × Bool) :=
     else if name == t ++ "_bits" then some (t, false)
     else none
 
-/-- A scalar written as a pattern, `'a'` or `5u8`: its type and the integer
-it is held as. It is the pattern `char_of(97)`. -/
-def scalarPattern : Pattern → Option (String × Int)
-  | .ctor name none [.int n] =>
-    match scalarCast name with
-    | some (t, true) => some (t, n)
-    | _ => none
-  | _ => none
 
 /-- What the checker is told of a program's modules, which it otherwise does
 not see: the module each function is written in, and for each constructor with
@@ -592,11 +598,6 @@ what two references are to, as it does. -/
 def compareOps : List (String × String) :=
   [("==", "eq"), ("!=", "ne"), ("<", "lt"), (">", "gt"), ("<=", "le"), (">=", "ge")]
 
-/-- What a trait's `i`-th type parameter is where a use of the trait does not
-write it (`trait Add<R = Self>`), kept among what the trait gives
-implementations (`traitInfo`'s), with the parameters before it. -/
-def traitParamDefaultName (i : Nat) : String := s!"%traitDefault{i}"
-
 /-- The name of a trait's function where another trait of its module has a
 function of the same name: the trait's and its own (`Debug::fmt`). -/
 def sharedMethodName (trait m : String) : String := s!"{trait}::{m}"
@@ -605,10 +606,6 @@ def sharedMethodName (trait m : String) : String := s!"{trait}::{m}"
 reference, `&[T]` (`Modules.resolveType` makes it the prelude's
 `SliceRef`). -/
 def sliceMark : String := "%slice"
-
-/-- `[a, b, c]` as a pattern of a `[T; 3]`, where literals are read with a
-length their type says. -/
-def fixedPatName (n : Nat) : String := s!"%fixed:{n}"
 
 /-- The trait of the prelude a type that stands for a whole number has: the
 number is its `VALUE`. -/
@@ -633,21 +630,6 @@ def projMark : String := "%proj"
 whichever implementation it is. -/
 def markerDict : String := "%marker"
 
-
-/-- The name an array pattern with a rest has until its clause is written
-out: how many patterns come before the rest, and the identity of its `[`. -/
-def restPatName (before id line col : Nat) : String := s!"%rest:{before}:{id}:{line}:{col}"
-
-def restPatParts (name : String) : Option (Nat × Nat × Nat × Nat) :=
-  if name.startsWith "%rest:" then
-    match ((name.drop 6).toString.splitOn ":").map String.toNat? with
-    | [some k, some id, some line, some col] => some (k, id, line, col)
-    | _ => none
-  else none
-
-/-- The length of a pattern of a `[T; N]`, `fixedPatName`. -/
-def fixedPatLen (name : String) : Option Nat :=
-  if name.startsWith "%fixed:" then (name.drop 7).toString.toNat? else none
 
 /-- The host operations that are unsafe, by name: a call of a foreign
 function, and reading and writing memory at an address. -/
@@ -837,8 +819,9 @@ def destroyTrait : String := "%Destroy"
 /-- The same, as a key (`TraitKey`). -/
 def destroyKey : TraitKey := .of destroyTrait
 
-/-- The value a scalar's name makes of an integer. -/
-def scalarValue (name : String) (n : Int) : Expr := .call 0 (.name (some "%prelude") name) [.int n]
+/-- The value of a scalar type made of an integer: the prelude's
+`u8_of(n)`. -/
+def scalarValue (type : String) (n : Int) : Expr := .call 0 (.name (some "%prelude") (type ++ "_of")) [.int n]
 
 /-- A text written out, `"abc"`, as the parser writes it before it is
 anything: its characters, one after another, as the constructors of a type
@@ -847,8 +830,14 @@ str`, its bytes where the program has them from its start; a program that
 is not checked writes it as its characters. -/
 def textValue (codes : List Nat) : Expr :=
   codes.foldr (fun (c : Nat) rest =>
-      .call 0 (.name (some "%prelude::%Text") textCharName) [scalarValue "char_of" (c : Int), rest])
+      .call 0 (.name (some "%prelude::%Text") textCharName) [scalarValue "char" (c : Int), rest])
     (.name (some "%prelude::%Text") textEndName)
+
+/-- The same as a pattern. -/
+def textPattern (codes : List Nat) : Pattern :=
+  codes.foldr (fun (c : Nat) rest =>
+      .ctor textCharName (some "%prelude::%Text") [.scalar "char" (c : Int), rest])
+    (.ctor textEndName (some "%prelude::%Text") [])
 
 /-- `self_name()` in an implementation for every type: in its copy for each
 type, the type's name, as a text (what Rust's `type_name::<Self>()` names
@@ -862,27 +851,6 @@ def nilTrait : String := "NilRepresented"
 
 def destroyFn : String := "%destroy"
 
-/-- The name under which the type a declared type's parameter is, where it is
-not written, is kept: an alias beside the declaration. `i` counts the
-parameters from none. -/
-def defaultName (type : String) (i : Nat) : String := s!"%default:{type}:{i}"
-
-/-- That name for a type known by its whole name, module and all. -/
-def defaultKey (global : String) (i : Nat) : String :=
-  let segs := global.splitOn "::"
-  "::".intercalate (segs.dropLast ++ [defaultName (segs.getLast!) i])
-
-/-- The name under which a declared type's last parameter, written `..T`,
-is kept as taking the rest of the arguments as one tuple: an alias beside
-the declaration whose body is the parameter's place. -/
-def variadicName (type : String) : String := s!"%variadic:{type}"
-
-def variadicKey (global : String) : String :=
-  let segs := global.splitOn "::"
-  "::".intercalate (segs.dropLast ++ [variadicName (segs.getLast!)])
-
-/-- What a parse of type parameters marks `..T` with, among the defaults. -/
-def variadicMark : String := "%variadic"
 
 /-- Said of a block, as `spreadMark` is: it is written where a value that is
 no callable is wanted, so it is run there and is its value. -/
@@ -1045,7 +1013,7 @@ inductive FExpr where
   | ref (uniq : Bool) (name : String)
   | deref (e : ExprId)
   | reborrow (uniq : Bool) (e : ExprId)
-  | refField (id : Nat) (uniq : Bool) (name : String) (path : List String) (star : Bool)
+  | refField (id : Nat) (uniq : Bool) (name : String) (path : List PathStep) (star : Bool)
   | fieldOf (id : Nat) (e : ExprId) (name : String)
   | mark (m : Mark)
   | type (t : TypeExpr)
@@ -1222,6 +1190,18 @@ structure ImplOf (α : Type) where
   askedOnly : Bool := false
   deriving Hashable
 
+/-- What a type parameter is where a use does not write it, `struct S<T,
+U = Vec<T>>` or `trait Add<R = Self>`: its place among the parameters
+(`at_`), how many lifetimes come before it (a use that writes no lifetime
+finds it by its place among the types), the parameters before it, which
+it may name, and the type. -/
+structure TypeDefault where
+  at_ : Nat
+  lives : Nat := 0
+  earlier : List String
+  ty : TypeExpr
+  deriving Hashable, Inhabited
+
 inductive Item where
   /-- An enum: its type parameters and its constructors with their fields. -/
   | enum (name : String) (params : List String) (ctors : List (String × List TypeExpr))
@@ -1255,12 +1235,16 @@ inductive Item where
   | fieldNames (ctor : String) (names : List String) (pubs : List Bool)
   /-- `type Name<T> = Type;`: another way to write a type, not a new one. -/
   | typeAlias (name : String) (params : List String) (body : TypeExpr)
+  /-- What a declared type's parameters are where a use does not write
+  them, and the place of a last one written `..T`, which takes the rest of
+  a use's arguments as one tuple: beside the declaration. -/
+  | typeDefaults (type : String) (defaults : List TypeDefault) (variadic : Option Nat)
   /-- What a trait has beside its functions: the traits a type must have to
   have it (`trait Ord: Eq`), the functions it gives a body, which an
   implementation that does not give them gets, its own type parameters
   (`trait From<T>`), and the types an implementation is to say (`type Item;`). -/
   | traitInfo (name : String) (supers : List String) (defaults : List Item)
-      (params : List String) (assocs : List String)
+      (params : List String) (assocs : List String) (paramDefaults : List TypeDefault)
   /-- What is written of the type parameters of the function `fn`, beside
   the function. -/
   | bounds (fn : String) (bounds : List Bound)
@@ -1291,7 +1275,7 @@ def Item.withoutIntrinsics (items : List Item) : List Item :=
 /-- Every name a pattern could bind. -/
 partial def patternNames : Pattern → List String
   | .var x => [x]
-  | .ctor _ _ args | .marked _ args => args.flatMap patternNames
+  | .ctor _ _ args | .marked _ args | .array args _ => args.flatMap patternNames
   | .tuple args => args.flatMap patternNames
   | _ => []
 
@@ -1302,6 +1286,7 @@ partial def selfPattern (self : String) : Pattern → Pattern
       (args.map (selfPattern self))
   | .tuple args => .tuple (args.map (selfPattern self))
   | .marked m args => .marked m (args.map (selfPattern self))
+  | .array args rest => .array (args.map (selfPattern self)) rest
   | p => p
 
 /-- How a name is used in what follows where it is bound: borrowed with `&`,
@@ -1341,7 +1326,9 @@ partial def exprToPat : Expr → Except String Pattern
   | .name q x => pure (if q.isSome then .ctor x q [] else .var x)
   -- A constant written with its type is its value.
   | .call _ (.mark .ascribe) (value :: _) => exprToPat value
+  -- (A scalar's value, the prelude's `u8_of(n)`: the scalar.)
   | .call _ (.name q x) args => do
+    if let (some (t, true), [.int n]) := (scalarCast x, args) then return .scalar t n
     pure (.ctor x q (← args.mapM exprToPat))
   | .tuple args => do
     pure (.tuple (← args.mapM exprToPat))
@@ -1379,6 +1366,9 @@ partial def unmutPat : Pattern → Pattern × List String
   | .tuple args =>
     let parts := args.map unmutPat
     (.tuple (parts.map (·.1)), parts.flatMap (·.2))
+  | .array args rest =>
+    let parts := args.map unmutPat
+    (.array (parts.map (·.1)) rest, parts.flatMap (·.2))
   | p => (p, [])
 
 /-- The type of a text written out as the parser writes it (`textValue`):

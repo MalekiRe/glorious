@@ -125,7 +125,7 @@ never less. -/
 def namesInBody (acc : List String) (b : Syntax.Flat.Body) : List String :=
   b.exprs.foldl (fun acc n => match n with
     | .name _ x | .ref _ x => x :: acc
-    | .refField _ _ x path _ => x :: path ++ acc
+    | .refField _ _ x path _ => x :: path.map (fun | .field f => f | .ctor c _ => c) ++ acc
     | .fieldOf _ _ x => x :: acc
     | _ => acc) acc
 
@@ -133,7 +133,7 @@ def namesInBody (acc : List String) (b : Syntax.Flat.Body) : List String :=
 partial def namesInItem (acc : List String) : Syntax.Item → List String
   | .fn _ _ _ _ b => namesInBody acc b
   | .impl { methods := methods, .. } => methods.foldl namesInItem acc
-  | .traitInfo _ _ defaults _ _ => defaults.foldl namesInItem acc
+  | .traitInfo _ _ defaults _ _ _ => defaults.foldl namesInItem acc
   | .alias _ b _ => namesInBody acc b
   | (.coerce name) => name :: acc
   | .pub _ item => namesInItem acc item
@@ -629,7 +629,7 @@ def namesOf (items : List Syntax.Item) (info : Syntax.ModuleInfo) (base : Syntax
     | .struct n _ _ => names := names.intern n library
     | .enum n _ cs => names := cs.foldl (fun t (c, _) => t.intern c library) (names.intern n library)
     | .trait n ms => names := ms.foldl (fun t m => t.intern m.name library) (names.intern n library)
-    | .traitInfo n _ ds _ assocs =>
+    | .traitInfo n _ ds _ assocs _ =>
       names := assocs.foldl (fun t a => t.intern a library) (names.intern n library)
       for d in ds do
         if let .fn f _ _ _ b := d then names := free (names.intern f library) b

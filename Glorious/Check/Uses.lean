@@ -342,10 +342,10 @@ partial def ACtx.ctorOf (ctx : ACtx) (name : String) : Option String :=
 
 /-- The names a pattern binds, leaving out constructors and constants. -/
 partial def binders (ctx : ACtx) : Pattern → List String
-  | .wild | .int _ => []
+  | .wild | .int _ | .scalar .. => []
   | .var x =>
     if (ctx.ctorOf x).isSome || (ctx.aliases[x]?).isSome then [] else [x]
-  | .ctor _ _ ps | .tuple ps | .marked _ ps => ps.flatMap (binders ctx)
+  | .ctor _ _ ps | .tuple ps | .marked _ ps | .array ps _ => ps.flatMap (binders ctx)
 
 inductive Fit where
   | yes
@@ -364,7 +364,7 @@ mutual
 /-- Does a value match a pattern, and what does the pattern bind? -/
 partial def fit (ctx : ACtx) : Pattern → AVal → Fit × List (String × AVal)
   | .wild, _ => (.yes, [])
-  | .int _, _ | .marked _ _, _ => (.maybe, [])
+  | .int _, _ | .scalar .., _ | .marked _ _, _ => (.maybe, [])
   | .var x, v =>
     match ctx.ctorOf x with
     | some c => fitData ctx c [] v
@@ -379,6 +379,7 @@ partial def fit (ctx : ACtx) : Pattern → AVal → Fit × List (String × AVal)
     match ctx.ctorOf x with
     | some c => fitData ctx c ps v
     | none => (.maybe, (ps.flatMap (binders ctx)).map (·, AVal.unknown))
+  | .array ps _, _ => (.maybe, (ps.flatMap (binders ctx)).map (·, AVal.unknown))
   | .tuple ps, v => fitData ctx "" ps v
 
 partial def fitData (ctx : ACtx) (tag : String) (ps : List Pattern) (v : AVal) :
@@ -409,7 +410,7 @@ partial def takenApart (ctx : ACtx) : Pattern → AVal → Nat
       | _ => 0
     else 0
   | _, .tracked => 1
-  | .ctor _ _ ps, .data _ args =>
+  | .ctor _ _ ps, .data _ args | .array ps _, .data _ args =>
     ((ps.zip args).map fun (p, v) => takenApart ctx p v).foldl (· + ·) 0
   | .tuple ps, .data _ args =>
     ((ps.zip args).map fun (p, v) => takenApart ctx p v).foldl (· + ·) 0
@@ -1692,7 +1693,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
 /-- Can this pattern fail to match? Decided from its shape alone. -/
 partial def irrefutable : Pattern → M Bool
   | .wild => pure true
-  | .int _ | .ctor _ _ _ | .marked _ _ => pure false
+  | .int _ | .scalar .. | .ctor _ _ _ | .marked _ _ | .array .. => pure false
   | .tuple ps => ps.allM irrefutable
   | .var x => do
     if (← resolveCtor x none).isSome then return false

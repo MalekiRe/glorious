@@ -67,9 +67,9 @@ partial def toCorePat : Pattern → M (Core.Pat × List String)
       match (← read).aliases[x]? with
       | some e => do toCorePat (← liftExcept (Syntax.exprToPat e))
       | none => pure (.bind, [x])
+  -- A scalar is the integer it is held as.
+  | .scalar _ n => pure (.int n, [])
   | .ctor x q args => do
-    -- A scalar is the integer it is held as.
-    if let some (_, n) := Syntax.scalarPattern (.ctor x q args) then return (.int n, [])
     match ← resolveCtor x q with
     | some info =>
       if info.arity != args.length then
@@ -77,6 +77,11 @@ partial def toCorePat : Pattern → M (Core.Pat × List String)
       let (ps, names) ← toCorePats args
       pure (.ctor info.tag ps, names)
     | none => throw s!"unknown constructor `{x}` in a pattern"
+  -- `[a, b, c]`: what builds an array of so many elements.
+  | .array args none => do
+    let (ps, names) ← toCorePats args
+    pure (.ctor (fixedBase + args.length) ps, names)
+  | .array _ (some _) => throw "an array pattern with `..` the checker passed; this is a compiler defect"
 
 partial def toCorePats : List Pattern → M (List Core.Pat × List String)
   | [] => pure ([], [])
@@ -583,7 +588,7 @@ partial def bindLet (scope : Scope) (pat : Pattern) (a : Atom) : M Scope := do
 partial def destructure (scope : Scope) (pat : Pattern) (i : Nat) (path : List Nat) : M Scope := do
   match pat with
   | .wild => pure scope
-  | .int _ => throw "a `let` pattern must not be able to fail"
+  | .int _ | .scalar .. => throw "a `let` pattern must not be able to fail"
   | .marked m _ => throw s!"`{m.shown}` in a pattern the checker passed; this is a compiler defect"
   | .var x =>
     if ← isBinder x then
@@ -600,6 +605,8 @@ partial def destructure (scope : Scope) (pat : Pattern) (i : Nat) (path : List N
         throw s!"constructor `{x}` takes {info.arity} arguments, but the pattern has {args.length}"
       destructureAll scope args i path 0
     | none => throw s!"unknown constructor `{x}` in a pattern"
+  | .array args none => destructureAll scope args i path 0
+  | .array _ (some _) => throw "an array pattern with `..` the checker passed; this is a compiler defect"
 
 partial def destructureAll (scope : Scope) (pats : List Pattern) (i : Nat) (path : List Nat)
     (k : Nat) : M Scope := do
@@ -990,6 +997,9 @@ partial def nameWild (named : Nat → Bool) (name : Nat → String) : Pattern �
   | .ctor c q ps, k =>
     let (ps, k) := nameWilds named name ps k
     (.ctor c q ps, k)
+  | .array ps rest, k =>
+    let (ps, k) := nameWilds named name ps k
+    (.array ps rest, k)
   | p, k => (p, k)
 
 end
@@ -1421,12 +1431,12 @@ def collect (items : List Syntax.Item) :
     | .use _ _ _ => pure ()
     -- So are the names of fields, and by now every field is a number.
     | .fieldNames _ _ _ => pure ()
-    | .typeAlias _ _ _ => pure ()
+    | .typeAlias _ _ _ | .typeDefaults .. => pure ()
     -- And modules: every name is one name of the whole program by now.
     | .pub _ _ => pure ()
     | .unsafeFn _ => pure ()
     | .bounds _ _ => pure ()
-    | .traitInfo _ _ _ _ _ => pure ()
+    | .traitInfo .. => pure ()
     | .module _ _ => pure ()
     | .import _ _ _ => pure ()
     | .trait name _ =>

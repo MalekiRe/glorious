@@ -385,6 +385,7 @@ partial def restPat (id count : Nat) : Pattern → Pattern
       | p@(.marked .rest [.int i]) => if i.toNat == id then List.replicate count Pattern.wild else [p]
       | p => [restPat id count p])
   | .ctor c q ps => .ctor c q (ps.map (restPat id count))
+  | .array ps rest => .array (ps.map (restPat id count)) rest
   | p => p
 
 /-- Every pattern of the body with `..` of the tuple pattern `id` written as
@@ -467,17 +468,17 @@ def receiverFieldNode (call : Nat) (fn : Option String) (uniq star : Bool) (b : 
       if h : 0 < args.size then some (callee, unmarked b args[0], args.extract 1 args.size) else none
   -- (The way from the name to the field, and the outermost field's number;
   -- or from what a reference points to, `v[0].s` of `*element_at(&v, 0)`.)
-  let rec chain (x : Flat.ExprId) (fuel : Nat) : Option (Sum String Flat.ExprId × List String × Nat) :=
+  let rec chain (x : Flat.ExprId) (fuel : Nat) : Option (Sum String Flat.ExprId × List Syntax.PathStep × Nat) :=
     match fuel, b.expr x with
     | fuel + 1, .fieldOf fid inner name =>
       match b.bare? inner, b.expr inner with
-      | some root, _ => some (.inl root, [name], fid)
-      | none, .deref r => some (.inr r, [name], fid)
+      | some root, _ => some (.inl root, [.field name], fid)
+      | none, .deref r => some (.inr r, [.field name], fid)
       -- (An element read where it is gives a reference to it.)
       | none, .call _ g _ =>
-        if elementCall b g then some (.inr inner, [name], fid)
-        else (chain inner fuel).map fun (root, path, _) => (root, path ++ [name], fid)
-      | none, _ => (chain inner fuel).map fun (root, path, _) => (root, path ++ [name], fid)
+        if elementCall b g then some (.inr inner, [.field name], fid)
+        else (chain inner fuel).map fun (root, path, _) => (root, path ++ [.field name], fid)
+      | none, _ => (chain inner fuel).map fun (root, path, _) => (root, path ++ [.field name], fid)
     | _, _ => none
   let (root, path, fid) ← chain recv 64
   if fid == 0 then none
@@ -962,8 +963,8 @@ def captureNames (scope : Scope) (free : List String) : List String :=
 partial def patVars : Pattern → List String
   | .wild => []
   | .var x => [x]
-  | .int _ => []
-  | .ctor _ _ args | .tuple args | .marked _ args => args.flatMap patVars
+  | .int _ | .scalar .. => []
+  | .ctor _ _ args | .tuple args | .marked _ args | .array args _ => args.flatMap patVars
 
 open Flat in
 /-- The statements of a block with each `let p = &x` moved to just before the
@@ -1132,10 +1133,6 @@ partial def resolveCtor (name : String) (qual : Option String) : M (Option CtorI
       else throw s!"`{name}` is not a constructor of `{q}`"
     | none => pure (some info)
   | none =>
-    -- `[a, b, c]` in a pattern: the constructor that builds an array of so
-    -- many elements.
-    if let some n := Syntax.fixedPatLen name then
-      return some { owner := "", tag := fixedBase + n, arity := n, single := true }
     match (g.aliases[name]?).map Syntax.aliasValue with
     | some (.name q y) => resolveCtor y q
     | _ => pure none
@@ -1149,7 +1146,7 @@ def isBinder (x : String) : M Bool := do
 checker decides it. -/
 partial def irrefutable : Pattern → M Bool
   | .wild => pure true
-  | .int _ | .ctor _ _ _ | .marked _ _ => pure false
+  | .int _ | .scalar .. | .ctor _ _ _ | .marked _ _ | .array .. => pure false
   | .tuple ps => ps.allM irrefutable
   | .var x => isBinder x
 

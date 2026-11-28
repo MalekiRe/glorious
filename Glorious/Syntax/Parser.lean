@@ -9,16 +9,10 @@ namespace Glorious.Syntax
 
 open Parse
 
-/-- The aliases a declaration's type parameters' defaults are kept under:
-by their place among the parameters, and, where lifetimes come before, by
-their place among the types alone, for a use that writes no lifetime. -/
-private def defaultAliases (name : String) (params : List String)
-    (defaults : List (Nat × List String × TypeExpr)) : List Item :=
-  defaults.flatMap fun (i, earlier, ty) =>
-    if earlier == [variadicMark] then [.typeAlias (variadicName name) [] (.name (toString i) [])] else
-    let lives := ((params.take i).filter (·.startsWith "'")).length
-    .typeAlias (defaultName name i) earlier ty
-      :: (if lives == 0 then [] else [.typeAlias (defaultName name (i - lives) ++ "~") earlier ty])
+/-- What a declaration says of its type parameters a use need not write,
+beside it. -/
+private def defaultsOf (name : String) (defaults : List TypeDefault) (variadic : Option Nat) : List Item :=
+  if defaults.isEmpty && variadic.isNone then [] else [.typeDefaults name defaults variadic]
 
 /-- A constant's value, `const NAME: T = value`: worked out at compile time,
 of that type (`constItems`), in a body of its own. -/
@@ -521,10 +515,10 @@ private partial def parseTrait : P (List Item) := do
   let name ← expectIdent
   -- (`trait Add<R = Self>`: what a use that does not write `R` has; `Self`
   -- is the type the trait is of there.)
-  let (params, pbounds, pdefaults) ← parseGenericsFull
+  let (params, pbounds, pdefaults, variadic) ← parseGenericsFull
   unless (pbounds.filter (·.trait != knownTrait)).isEmpty do
     failAt "what is asked of a type parameter is written on a function"
-  if pdefaults.any (·.2.1 == [variadicMark]) then
+  if variadic.isSome then
     failAt "`..T` is a declared type's: a trait takes its arguments as it says"
   let mut supers : Array String := #[]
   if ← acceptPunct ":" then
@@ -534,8 +528,7 @@ private partial def parseTrait : P (List Item) := do
   expectPunct "{"
   let mut methods : Array MethodDecl := #[]
   let mut unsafeMethods : Array String := #[]
-  let mut defaults : Array Item := (pdefaults.map fun (i, earlier, ty) =>
-    Item.typeAlias (traitParamDefaultName i) earlier ty).toArray
+  let mut defaults : Array Item := #[]
   let mut assocs : Array String := #[]
   repeat
     if (← peek) == .punct "}" then break
@@ -625,7 +618,7 @@ private partial def parseTrait : P (List Item) := do
   expectPunct "}"
   let info : List Item :=
     if supers.isEmpty && defaults.isEmpty && params.isEmpty && assocs.isEmpty then []
-    else [.traitInfo name supers.toList defaults.toList params assocs.toList]
+    else [.traitInfo name supers.toList defaults.toList params assocs.toList pdefaults]
   pure (.trait name methods.toList :: info ++ unsafeMethods.toList.map fun m => .fieldNames (attrMark "unsafe_method") [name, m] [])
 
 /-- What is written before a declaration in `#[..]`, and the declaration:
@@ -942,7 +935,7 @@ private partial def parseItemGroup : P (List Item) := do
     let name ← expectIdent
     -- What is asked of a type parameter, `struct W<T: Show>` or `where T:
     -- Show` before or after the fields, is asked where a `W` is built.
-    let (params, bounds, defaults) ← parseGenericsFull
+    let (params, bounds, defaults, variadic) ← parseGenericsFull
     let (_, before) ← parseWhere
     let (fields, names, pubs) ← parseFieldDecls
     let (_, after) ← parseWhere
@@ -950,11 +943,11 @@ private partial def parseItemGroup : P (List Item) := do
     let asked := bounds ++ before ++ after
     pure ([.struct name params fields, .fieldNames name names pubs]
       ++ (if asked.isEmpty then [] else [.bounds name asked])
-      ++ defaultAliases name params defaults)
+      ++ defaultsOf name defaults variadic)
   | .ident "enum" =>
     advance
     let name ← expectIdent
-    let (params, bounds, defaults) ← parseGenericsFull
+    let (params, bounds, defaults, variadic) ← parseGenericsFull
     let (_, more) ← parseWhere
     let asked := bounds ++ more
     expectPunct "{"
@@ -973,7 +966,7 @@ private partial def parseItemGroup : P (List Item) := do
     expectPunct "}"
     pure (.enum name params ctors.toList :: named.toList
       ++ (if asked.isEmpty then [] else [.bounds name asked])
-      ++ defaultAliases name params defaults)
+      ++ defaultsOf name defaults variadic)
   | .ident "type" =>
     advance
     let name ← expectIdent

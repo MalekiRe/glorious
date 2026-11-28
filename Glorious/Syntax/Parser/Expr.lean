@@ -41,9 +41,7 @@ partial def parsePatternRest : P Pattern := do
       else ps := ps.push (← parsePattern)
       if !(← acceptPunct ",") then break
     expectPunct "]"
-    match before with
-    | some k => pure (.ctor (restPatName k opened at_.line at_.col) none ps.toList)
-    | none => pure (.ctor (fixedPatName ps.size) none ps.toList)
+    pure (.array ps.toList (before.map (·, opened, at_.line, at_.col)))
   | .ident "let" =>
     -- `let name`: a new name, whatever constant or constructor has it.
     advance
@@ -91,12 +89,12 @@ partial def parsePatternRest : P Pattern := do
       pure (.int v)
     | .typed _ _ =>
       advance
-      match ← literalOf (← scalarLiteral true) with
+      match ← literalPattern true with
       | some p => pure p
       | none => failAt "expected a pattern"
     | _ => failAt "expected a pattern"
   | .typed _ _ | .char _ | .str _ =>
-    match ← literalOf (← scalarLiteral false) with
+    match ← literalPattern false with
     | some p => pure p
     | none => failAt "expected a pattern"
   | .float _ _ _ => failAt "a floating point number is not a pattern: compare it instead"
@@ -766,10 +764,8 @@ partial def parseStmts : P (Array StmtId) := do
           let ctx ← read
           let id := if here < 100000 then ctx.base + here + 900000 else 0
           let (pat, value) ← match pat with
-            | .ctor name none args =>
-              if (fixedPatLen name).isSome then
-                pure (Pattern.tuple args, ← mk (.call id (← preludeFn "elements") #[value]))
-              else pure (pat, value)
+            | .array args none =>
+              pure (Pattern.tuple args, ← mk (.call id (← preludeFn "elements") #[value]))
             | _ => pure (pat, value)
           out := out ++ (← settle (.let_ pat value))
     else if t == .ident "defer" then
