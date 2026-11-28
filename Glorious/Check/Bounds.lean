@@ -752,7 +752,7 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
                               tvars := scheme.tvars ++ unmentioned }
   -- The type parameters as written, for a call that writes types for them.
   let written := (d.params.filter fun p => !p.startsWith "'").map fun p =>
-    match seen.lookup (Rigid.param p (rigidOwner decls d)) with
+    match seen.lookup (Rigid.param (TyHead.of p) (FnName.of (rigidOwner decls d))) with
     | some (.var id) => if scheme.tvars.contains id then some id else none
     | _ => none
   modify fun s => { s with typeParams := (d.name, written) :: s.typeParams

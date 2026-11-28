@@ -18,24 +18,6 @@ open Syntax
 
 /-! ## Types -/
 
-/-- A type the function being checked is generic in, known by what it is
-(not a name spelled for it): a type parameter, or a type made from them that
-a condition of an implementation is said of. -/
-inductive Rigid where
-  /-- The type parameter `name` of `owner` (`T` of `f`). -/
-  | param (name owner : String)
-  /-- A type made from `owner`'s type parameters that a condition of its
-  implementation is said of, `where (A, B): Apart`: the trait at its
-  arguments, and the type as written (`keyTy`). -/
-  | cond (owner : String) (key : Syntax.TraitKey) (ty : Syntax.TypeExpr)
-  deriving BEq, Hashable, Inhabited
-
-/-- The name it had when it was a named type, `'T@f`: what a type
-parameter's maps are still keyed by (`openParams`' `seen`). -/
-def Rigid.spelled : Rigid → String
-  | .param name owner => s!"'{name}@{owner}"
-  | .cond owner key ty => s!"'%condition:{owner}:{key}:{ty.spell}"
-
 /-- A type's head, as types are made of one: its name, for what is said,
 and its identity, a number (`TyHead.of`); two heads are one where the numbers
 are, so that telling heads apart is an integer's equality. -/
@@ -77,6 +59,24 @@ instance : ToString FnName := ⟨(·.name)⟩
 @[inline] def FnName.startsWith (f : FnName) (s : String) : Bool := f.name.startsWith s
 @[inline] def FnName.endsWith (f : FnName) (s : String) : Bool := f.name.endsWith s
 @[inline] def FnName.isEmpty (f : FnName) : Bool := f.name.isEmpty
+
+/-- A type the function being checked is generic in, known by what it is
+(not a name spelled for it): a type parameter, or a type made from them that
+a condition of an implementation is said of. -/
+inductive Rigid where
+  /-- The type parameter `name` of `owner` (`T` of `f`). -/
+  | param (name : TyHead) (owner : FnName)
+  /-- A type made from `owner`'s type parameters that a condition of its
+  implementation is said of, `where (A, B): Apart`: the trait at its
+  arguments, and the type as written (`keyTy`). -/
+  | cond (owner : FnName) (key : Syntax.TraitKey) (ty : Syntax.TypeExpr)
+  deriving BEq, Hashable, Inhabited
+
+/-- The name it had when it was a named type, `'T@f`: what a type
+parameter's maps are still keyed by (`openParams`' `seen`). -/
+def Rigid.spelled : Rigid → String
+  | .param name owner => s!"'{name}@{owner}"
+  | .cond owner key ty => s!"'%condition:{owner}:{key}:{ty.spell}"
 
 inductive Ty where
   /-- A type not yet known. -/
