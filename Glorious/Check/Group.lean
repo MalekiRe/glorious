@@ -753,8 +753,10 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
             | none => s.typeParams }
       | none => s
   -- Later functions follow calls into these as they will be elaborated.
+  -- (Their bodies, once checked: not of a signature's check, which reads
+  -- no body.)
   let cs := Elab.firstOf (← get).coercions.toList
-  unless cs.isEmpty do
+  unless cs.isEmpty || signature do
     let write := fun (m : Std.HashMap String Flat.Body) (alt : Std.HashMap String Flat.Body) => decls.foldl (fun m d =>
       match (m[d.name]?).orElse fun _ => alt[d.name]? with
       | some fb => m.insert d.name (Elab.coerceFn cs d.name fb)

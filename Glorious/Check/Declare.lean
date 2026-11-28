@@ -21,6 +21,20 @@ def assocOf (tr name : String) (self subject : Ty) : M Ty := do
   modify fun s => { s with assocUses := s.assocUses.push (tr, subject, name, a, s.owner, s.pos) }
   return a
 
+/-- The capture variable `'static` stands for: a lifetime that is no
+borrow's, nothing borrowed from a variable has it. Made where the
+declarations are, before any body is checked (`checkItems`), so that every
+body has the same one. -/
+def staticLifetime : M Nat := do
+  match (← get).staticCap with
+  | some cap => pure cap
+  | none =>
+    let cap ← freshCap
+    modify fun s =>
+      { s with staticCap := some cap, rigidCaps := (cap, "'static") :: s.rigidCaps,
+               monoCaps := cap :: s.monoCaps }
+    pure cap
+
 mutual
 
 /-- Read a type as written. In a declaration, a bare unknown name is a field
@@ -234,16 +248,7 @@ partial def lifetimeCap (params : List (String × Ty)) (decl : Bool) (life : Opt
   match life with
   | none => unnamed
   | some "'_" => unnamed
-  | some "'static" =>
-    match (← get).staticCap with
-    | some cap => pure cap
-    | none =>
-      -- A lifetime that is no borrow's: nothing borrowed from a variable has it.
-      let cap ← freshCap
-      modify fun s =>
-        { s with staticCap := some cap, rigidCaps := (cap, "'static") :: s.rigidCaps,
-                 monoCaps := cap :: s.monoCaps }
-      pure cap
+  | some "'static" => staticLifetime
   | some x =>
     match params.lookup x with
     | some (.ref _ _ cap) => pure cap

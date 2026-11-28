@@ -653,6 +653,8 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
         groupDeltas := groupDeltas.push (declFrom, (d, #[]))
       | none =>
         timedM "unit: declare" do
+          -- (`'static`, one for every body.)
+          let _ ← staticLifetime
           declare items
           computeVariances
           declareTraits items
