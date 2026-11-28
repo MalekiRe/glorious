@@ -657,6 +657,10 @@ partial def resolveType (ctx : Ctx) (generics : List String) : TypeExpr → R Ty
         return .name x [← resolveType ctx generics self,
           .name (← resolveNamed ctx .trait [] tr).1 (← targs.mapM (resolveType ctx generics)), name]
       | _ => throw "`<Type as Trait>::Name` names a trait and what it leaves to an implementation"
+    -- `T::Name` of a type parameter: what a trait of it leaves.
+    if let [p, name] := x.splitOn "::" then
+      if p == "Self" || generics.contains p then
+        return .paramAssoc p name (← args.mapM (resolveType ctx generics))
     pure (.name (← resolveNamed ctx .type generics x).1 (← args.mapM (resolveType ctx generics)))
   | .tuple args => .tuple <$> args.mapM (resolveType ctx generics)
   | .fn ps r => do

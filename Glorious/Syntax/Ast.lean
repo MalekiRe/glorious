@@ -190,6 +190,10 @@ inductive TypeExpr where
   of its implementation is said of, the trait (`base`, which of those
   written alike, its arguments) and the type as written. -/
   | condition (owner : String) (base : String) (nth : Nat) (args : List TypeExpr) (ty : TypeExpr)
+  /-- `T::Name`, of a type parameter `T` (or `Self`): what a trait of the
+  parameter leaves to its implementation under `name`, at the types
+  `args` where it takes types. -/
+  | paramAssoc (param : String) (name : String) (args : List TypeExpr)
   deriving Inhabited, Hashable, BEq
 
 /-- Which type parameter of a function called the checker says the type of
@@ -584,11 +588,12 @@ def TypeExpr.mapParts (f : TypeExpr → TypeExpr) : TypeExpr → TypeExpr
   | .performsOpen r effects => .performsOpen (f r) (effects.map fun (e, args) => (e, args.map f))
   | .ref uniq t life => .ref uniq (f t) life
   | .proj j x args => .proj j x (args.map f)
+  | .paramAssoc p x args => .paramAssoc p x (args.map f)
   | t => t
 
 /-- The types directly in a written type. -/
 def TypeExpr.parts : TypeExpr → List TypeExpr
-  | .name _ args | .tuple args | .proj _ _ args => args
+  | .name _ args | .tuple args | .proj _ _ args | .paramAssoc _ _ args => args
   | .fn ps r => ps ++ [r]
   | .performs r effects | .performsOpen r effects => r :: effects.flatMap (·.2)
   | .ref _ t _ => [t]
@@ -624,6 +629,8 @@ partial def TypeExpr.spell : TypeExpr → String
   | .param x => x
   | .general n => s!"?{n}"
   | .rigid x owner => s!"'{x}@{owner}"
+  | .paramAssoc p x [] => s!"{p}::{x}"
+  | .paramAssoc p x args => s!"{p}::{x}<{", ".intercalate (args.map spell)}>"
   | .condition owner base nth args ty =>
     let named := if nth == 0 then base else s!"{base}#{nth}"
     let key := if args.isEmpty then named else s!"{named}<{", ".intercalate (args.map spell)}>"

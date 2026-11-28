@@ -51,61 +51,6 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
           return ← assocOf tr name self self
         | none => throw s!"unknown trait `{tr}`"
       | _ => throw "`<Type as Trait>::Name` names a trait and what it leaves to an implementation"
-    -- `T::Item`: the type a trait of `T` leaves to its implementation.
-    if let [p, name] := x.splitOn "::" then
-      if let some self := params.lookup p then
-        -- In a trait's own declaration, `Self::Item` is the type the trait
-        -- leaves open: the one every use of the trait gives its own answer
-        -- for, not one answer shared by them all.
-        if p == "Self" then
-          if !args.isEmpty && (← get).gatScope.contains name then
-            return ← resolveType params decl (.name name args)
-          if let some own := params.lookup name then return own
-        -- (Of a trait written of the parameter that leaves it, with its
-        -- arguments: that one, before any other that leaves a type of the
-        -- name, `K::Got` of `K: KindOf<T>` in an implementation of `Item`,
-        -- which leaves a `Got` too.)
-        let mine ← (← get).paramTraits.filterMapM fun (q, tr, targs) => do
-          if q != p then return none
-          match (← get).traitShape[tr]? with
-          | some (arity, assocs) => pure (if arity == targs.length && assocs.contains name then some (tr, targs) else none)
-          | none => pure none
-        if let some (tr, targs) := (if (mine.map (·.1)).eraseDups.length == 1 then mine.head? else none) then
-          let targTys ← targs.mapM (resolveType params decl)
-          let base := if targTys.isEmpty then self else Ty.tuple (self :: targTys)
-          -- (An unwritten lifetime in a function's result is its first
-          -- reference's.)
-          let asked ← args.mapM fun a => do
-            match a, (← get).projElided with
-            | .name "'_" [], some c => pure (Ty.life c)
-            | _, _ => resolveType params decl a
-          let subject := if asked.isEmpty then base else Ty.con Syntax.gatMark (base :: asked)
-          return ← assocOf tr name self subject
-        let traits := (← get).traitShape.toList.filter fun (_, arity, assocs) => arity == 0 && assocs.contains name
-        -- (Several: the one written of the parameter, if one is.)
-        let written := (← get).paramTraits.filterMap fun (q, tr, _) => if q == p then some tr else none
-        -- (None without arguments: one with them written of the parameter,
-        -- `B::Had` of `B: Bundle<S>`, asked of the type with those.)
-        if traits.isEmpty then
-          if let [(tr, targs)] := mine.filter (!·.2.isEmpty) then
-            let subject := Ty.tuple (self :: (← targs.mapM (resolveType params decl)))
-            return ← assocOf tr name self subject
-        let traits := if traits.length > 1 && !written.isEmpty then
-            traits.filter fun (tr, _, _) => written.any fun w => w == tr || Syntax.lastSegment tr == Syntax.lastSegment w
-          else traits
-        match traits with
-        | [(tr, _, _)] =>
-          -- (`F::Of<Int>`: asked at types, which go with the type asked. An
-          -- unwritten lifetime in a function's result is its first
-          -- reference's.)
-          let asked ← args.mapM fun a => do
-            match a, (← get).projElided with
-            | .name "'_" [], some c => pure (Ty.life c)
-            | _, _ => resolveType params decl a
-          let subject := if asked.isEmpty then self else Ty.con Syntax.gatMark (self :: asked)
-          return ← assocOf tr name self subject
-        | [] => throw s!"`{x}`: no trait leaves a type `{name}` to its implementations"
-        | _ => throw s!"`{x}`: more than one trait leaves a type `{name}` to its implementations"
     -- `Of<T>` in a trait's own functions: the type the trait leaves to an
     -- implementation, at these types. Each place it is written has its own
     -- answer, found where the implementation is known.
@@ -186,6 +131,62 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
             throw s!"unknown type `{x}`: a declaration writes the type of each of its fields and operations' arguments, as a function's signature does (`Int`, or a type parameter it declares, `<T>`); nothing that uses it decides it"
           else if x == "Never" then throw s!"unknown type `Never`: what does not return is written `!`"
           else throw s!"unknown type `{x}`"
+  -- `T::Item`: the type a trait of `T` leaves to its implementation.
+  | .paramAssoc p name args => do
+    let x := s!"{p}::{name}"
+    let some self := params.lookup p | throw s!"unknown type `{x}`"
+    -- In a trait's own declaration, `Self::Item` is the type the trait
+    -- leaves open: the one every use of the trait gives its own answer
+    -- for, not one answer shared by them all.
+    if p == "Self" then
+      if !args.isEmpty && (← get).gatScope.contains name then
+        return ← resolveType params decl (.name name args)
+      if let some own := params.lookup name then return own
+    -- (Of a trait written of the parameter that leaves it, with its
+    -- arguments: that one, before any other that leaves a type of the
+    -- name, `K::Got` of `K: KindOf<T>` in an implementation of `Item`,
+    -- which leaves a `Got` too.)
+    let mine ← (← get).paramTraits.filterMapM fun (q, tr, targs) => do
+      if q != p then return none
+      match (← get).traitShape[tr]? with
+      | some (arity, assocs) => pure (if arity == targs.length && assocs.contains name then some (tr, targs) else none)
+      | none => pure none
+    if let some (tr, targs) := (if (mine.map (·.1)).eraseDups.length == 1 then mine.head? else none) then
+      let targTys ← targs.mapM (resolveType params decl)
+      let base := if targTys.isEmpty then self else Ty.tuple (self :: targTys)
+      -- (An unwritten lifetime in a function's result is its first
+      -- reference's.)
+      let asked ← args.mapM fun a => do
+        match a, (← get).projElided with
+        | .name "'_" [], some c => pure (Ty.life c)
+        | _, _ => resolveType params decl a
+      let subject := if asked.isEmpty then base else Ty.con Syntax.gatMark (base :: asked)
+      return ← assocOf tr name self subject
+    let traits := (← get).traitShape.toList.filter fun (_, arity, assocs) => arity == 0 && assocs.contains name
+    -- (Several: the one written of the parameter, if one is.)
+    let written := (← get).paramTraits.filterMap fun (q, tr, _) => if q == p then some tr else none
+    -- (None without arguments: one with them written of the parameter,
+    -- `B::Had` of `B: Bundle<S>`, asked of the type with those.)
+    if traits.isEmpty then
+      if let [(tr, targs)] := mine.filter (!·.2.isEmpty) then
+        let subject := Ty.tuple (self :: (← targs.mapM (resolveType params decl)))
+        return ← assocOf tr name self subject
+    let traits := if traits.length > 1 && !written.isEmpty then
+        traits.filter fun (tr, _, _) => written.any fun w => w == tr || Syntax.lastSegment tr == Syntax.lastSegment w
+      else traits
+    match traits with
+    | [(tr, _, _)] =>
+      -- (`F::Of<Int>`: asked at types, which go with the type asked. An
+      -- unwritten lifetime in a function's result is its first
+      -- reference's.)
+      let asked ← args.mapM fun a => do
+        match a, (← get).projElided with
+        | .name "'_" [], some c => pure (Ty.life c)
+        | _, _ => resolveType params decl a
+      let subject := if asked.isEmpty then self else Ty.con Syntax.gatMark (self :: asked)
+      return ← assocOf tr name self subject
+    | [] => throw s!"`{x}`: no trait leaves a type `{name}` to its implementations"
+    | _ => throw s!"`{x}`: more than one trait leaves a type `{name}` to its implementations"
   | .tuple args => do
     pure (.tuple (← args.mapM (resolveType params decl)))
   | .fn ps r => do
@@ -289,7 +290,8 @@ partial def resolveRowIn (params : List (String × Ty)) (decl : Bool)
       -- to its implementation, held as the type of a callable that
       -- performs it.
       let asked := match t with
-        | .name e args => e == Syntax.assocOfMark && !args.isEmpty || (e.splitOn "::").length == 2
+        | .name e args => e == Syntax.assocOfMark && !args.isEmpty
+        | .paramAssoc .. => true
         | _ => false
       if asked then
         let held ← resolveType params decl t
@@ -499,10 +501,7 @@ def declareTrait (items : List Item) (name : String) (methods : List Syntax.Meth
   let asRows := methods.flatMap fun md =>
     match md.ret with
     | some (.performs _ effects) => effects.filterMap fun
-      | (mark, [.name e []]) =>
-        match e.splitOn "::" with
-        | ["Self", a] => if mark == Syntax.rowMark then some a else none
-        | _ => none
+      | (mark, [.paramAssoc "Self" a []]) => if mark == Syntax.rowMark then some a else none
       | _ => none
     | _ => []
   let mut rowVars : List (String × Nat) := []

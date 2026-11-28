@@ -143,10 +143,7 @@ partial def typedField (known : Std.HashSet String) (ps : List String) : TypeExp
 /-- A type with `Self::Name` in it written `<Self as Trait<..>>::Name`, of
 the implementation's own trait and type. -/
 partial def selfAssocs (self : TypeExpr) (tr : String) (targs : List TypeExpr) : TypeExpr → TypeExpr
-  | .name x [] =>
-    match x.splitOn "::" with
-    | ["Self", name] => .name assocOfMark [self, .name tr targs, .name name []]
-    | _ => .name x []
+  | .paramAssoc "Self" name [] => .name assocOfMark [self, .name tr targs, .name name []]
   | t => t.mapParts (selfAssocs self tr targs)
 
 namespace Flat
