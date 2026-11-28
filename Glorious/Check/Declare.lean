@@ -959,7 +959,7 @@ def declare (items : List Item) : M Unit := do
       let kinds := (genericParams params).map isLifetime
       let result := Ty.con name (pmap.map (·.2))
       for (c, fields) in ctors do
-        match ← (try some <$> fields.mapM (resolveType pmap true) catch e => do refused (name :: ctors.map (·.1)) s!"in `{c}`: {e}"; pure none) with
+        match ← (tryCatchThe Syntax.Said (some <$> fields.mapM (resolveType pmap true)) fun e => do refused (name :: ctors.map (·.1)) (e.ofFn c); pure none) with
         | some fields =>
           modify fun s =>
             { s with ctors := s.ctors.insert c ⟨name, ids, fields, result, caps, kinds⟩,
@@ -968,15 +968,14 @@ def declare (items : List Item) : M Unit := do
     | .struct name params fields =>
       let (pmap, ids, caps) ← freshParams params
       let kinds := (genericParams params).map isLifetime
-      match ← (try some <$> fields.mapM (resolveType pmap true) catch e => do refused [name] s!"in `{name}`: {e}"; pure none) with
+      match ← (tryCatchThe Syntax.Said (some <$> fields.mapM (resolveType pmap true)) fun e => do refused [name] (e.ofFn name); pure none) with
       | some fields =>
         modify fun s =>
           { s with ctors := s.ctors.insert name ⟨name, ids, fields, .con name (pmap.map (·.2)), caps, kinds⟩,
                    runCtors := s.runCtors.insert name }
       | none => pure ()
     | .effect name params ops =>
-      try declareEffect items name params ops
-      catch e => refused (name :: ops.map (·.name)) s!"in `{name}`: {e}"
+      tryCatchThe Syntax.Said (declareEffect items name params ops) fun e => refused (name :: ops.map (·.name)) (e.ofFn name)
     | .use head lower upper =>
       unless ((← get).types[head]?).isSome do
         throw s!"`impl Use` for `{head}`: there is no such declared type"

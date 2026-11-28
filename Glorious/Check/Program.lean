@@ -324,10 +324,16 @@ def schemeDetail (s : Scheme) : String :=
     | .inner l => s!"inner {l}"
   s!"bounds {s.bounds.map fun (tr, t) => (tr, showTy t)} dups {dups} drops {drops} edges {s.edges.map fun (c, w) => (c, what w)} cvars {s.cvars} tvars {s.tvars} ty {showTyCaps s.ty}"
 
-/-- What a group added, with what it read of the rest of its unit: each
-name it calls, with what that function showed it (`interfaceOf`), and each
-body its count of uses followed (`bodyKey`). -/
-abbrev KeptGroup := StDelta × Array (String × UInt64)
+/-- What a group read of the rest of its unit: a function it calls, as that
+showed it (`interfaceOf`), or a body its count of uses followed
+(`bodyKey`). -/
+inductive GroupRead where
+  | fn (name : FnName)
+  | body (name : FnName)
+
+/-- What a group added, with what it read of the rest of its unit, each
+with the number of what it was. -/
+abbrev KeptGroup := StDelta × Array (GroupRead × UInt64)
 
 /-- Groups none of which uses another, checked side by side: a few runs of
 them, each on a thread of its own from the state before, its ids from a place
@@ -425,11 +431,11 @@ def bodyKey (f : String) : M UInt64 := do
 
 /-- Is what a group read still what it was? `fn ` a name it calls, `body ` a
 body it followed; `*` a count that did not finish, never. -/
-def readsHold (reads : Array (String × UInt64)) : M Bool := do
+def readsHold (reads : Array (GroupRead × UInt64)) : M Bool := do
   for (what, was) in reads do
-    let now ← if what.startsWith "fn " then interfaceOf (what.drop 3).toString
-      else if what.startsWith "body " then bodyKey (what.drop 5).toString
-      else pure (was + 1)
+    let now ← match what with
+      | .fn f => interfaceOf f.name
+      | .body f => bodyKey f.name
     unless now == was do return false
   pure true
 
@@ -468,10 +474,10 @@ def checkGroupKept (kept : Deltas) (pre : St) (key : UInt64) (i : Nat) (g : List
   unless jumpRoom after pre (i + 1) do return #[]
   let followed := (after.followed.extract st.followed.size after.followed.size).toList.eraseDups
   if followed.contains "*" then return #[]
-  let mut reads : Array (String × UInt64) := #[]
-  for c in callees do reads := reads.push (s!"fn {c}", ← interfaceOf c)
+  let mut reads : Array (GroupRead × UInt64) := #[]
+  for c in callees do reads := reads.push (.fn c, ← interfaceOf c)
   for f in followed do
-    if locals.contains f then reads := reads.push (s!"body {f}", ← bodyKey f)
+    if locals.contains f then reads := reads.push (.body f, ← bodyKey f)
   pure ((Trace.timed "group: delta" fun _ => diffStates st after).toArray.map fun d => (key, (d, reads)))
 
 /-- Every name a type mentions. -/
