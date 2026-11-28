@@ -350,7 +350,7 @@ def lowered (C : Types) (p : Program) (kept : Option TypedMemo := none) : L (Pro
           pure (k.clauses.map (fun c => { c with body := c.body.mapStatics fun h => staticAt.getD h h }),
             k.asks.map (·.mapFn fun s => bySid.getD s.toUInt64 s))
         | none => do
-          let (cs, asks) ← tryCatch ((lowerClauses C e F.clauses).run #[]) fun err => throw s!"{err} (in function {fn})"
+          let (cs, asks) ← tryCatch ((lowerClauses C e F.clauses).run #[]) fun err => throw s!"{err} (in function {fn}, {(p.names[fn]?).getD "?"})"
           if kept.isSome then made := made.insert key ⟨cs.map (fun c => { c with body := c.body.mapStatics bytesOf }),
             asks.map (·.mapFn fun g => ((sids[g]?).getD (hash g)).toNat)⟩
           pure (cs, asks)

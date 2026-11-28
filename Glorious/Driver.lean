@@ -166,16 +166,6 @@ partial def withoutUnreached (items : List Syntax.Item) : List Syntax.Item := Id
   pure <| indexed.filterMap fun (item, k) =>
     if (isLibraryFn item).isSome && !kept.contains k then none else some item
 
-/-- What the typer or the lowering said, with each function it names (`function 12`) followed by what that function is. -/
-def withFnNames (names : Array String) (e : String) : String :=
-  match e.splitOn "function " with
-  | [] => e
-  | first :: rest => first ++ String.join (rest.map fun after =>
-      let digits := (after.takeWhile Char.isDigit).toString
-      match digits.toNat? with
-      | some n => s!"function {digits} ({(names[n]?).getD "?"})" ++ (after.drop digits.length).toString
-      | none => "function " ++ after)
-
 /-- Does `text` have `pat` in it, byte for byte. -/
 def hasText (text pat : String) : Bool := Id.run do
   let t := text.toUTF8
@@ -904,7 +894,7 @@ def compileSource (src : String) (check : Bool := true)
         else .ok (some types)
       | .error e =>
         -- (`GLORIOUS_TRACE`: why there are none.)
-        if Trace.enabled then dbgTrace s!"no types: {withFnNames out.fnNames e}" fun _ => .ok none
+        if Trace.enabled then dbgTrace s!"no types: {e}" fun _ => .ok none
         else .ok none
     pure (compiled out (← types))
   build blocks
