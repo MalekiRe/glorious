@@ -833,19 +833,36 @@ out for each type that is nothing (`writeNils`).
 
 ## Section 1, ids: where it stands
 
-Not done to the plan yet. What the first pass did: every type, type's
-head, trait key, function and type parameter the checker tells apart is
-told apart by an integer, a structural hash (`tyKey`, `TyHead`,
-`TraitKey.id`, `Syntax.FnName`). That is not one table: types are still
-trees walked whole, names are hashed text, and a hash collision is not
-guarded. The table (each type a node of head and argument ids, each name,
-function, trait and implementation an index, kept between compiles) is
-still to come. Interning the types the checker builds while it infers
-waits for the jobs of section 2: checks run side by side would each add
-nodes, and putting their states together would have to renumber them.
+The table of names (`Syntax.Names`): every name a compile has, by its
+place, only added to; the language's own first at fixed numbers
+(`builtinNames`), then each function, type, constructor, trait (and its
+functions and what it leaves), effect and operation a program declares,
+and each name a body names and does not bind (`Driver.namesOf`); the
+lowering's copies after, each with what it is a copy of
+(`NameInfo.copyOf`). Each entry says whether it is the library's (by the
+module it is in, `ModuleInfo.libraryUnits`). A compile goes on from the
+table what it keeps was made with (the first part's, a kept check's, the
+memos', `Memos.names`), so a number means one name in every compile that
+goes on from it.
 
-Strings out of control flow (the second pass, to the plan's list and
-past it):
+- A function (`Syntax.FnName`) and a type's head (`Check.TyHead`) are the
+  text and the number: equality and hashing are the number's. The
+  builtins are matched by number (`TyHead.uniqH`, `lifeH`, ..).
+- The checker's maps of declared names (types, constructors, aliases,
+  trait functions, what traits leave, implementations by trait and by
+  head, uses, field names) and the elaborator's input (`Blocks`), drop
+  sites, adjustments and placed lets are keyed and owned by numbers.
+
+Not done yet, with the jobs (section 2) and keeping (section 7): types
+are still trees, told apart by a structural hash (`tyKey`); interning
+them as nodes of head and argument numbers waits for the jobs, since
+checks run side by side would each add nodes, and putting their states
+together would renumber them. A trait key is its trait's name and its
+arguments as written, told apart by a hash of those (`TraitKey.id`):
+its arguments are types, numbered with them. The table is kept with the
+memos; what a kept check state refers to is numbers of it.
+
+Strings out of control flow:
 
 - Messages: `Syntax.Said` in every stage, its place and function fields
   set where it is made; what it is of a kind (`SaidKind`); of a mismatch,
@@ -855,7 +872,9 @@ past it):
   the solver, the checker and the elaborator; no `"(tuple2)"` taken apart.
 - Rigid type names: none. A trait key writes a type parameter as
   `TypeExpr.rigid`/`condition` (`Rigid.written`), messages name it
-  (`Rigid.shown`).
+  (`Rigid.shown`); a type parameter is its name within its function.
+- Owners: functions by number (drop sites, adjustments, placed lets,
+  what a kept group read).
 - What the checker writes for the elaborator: `TypeExpr.param`,
   `general`, `proj`, `asked`, `performsOpen`; `Hints` learns `Var`s and
   call instances are keyed by `InstKey`. No `%rigid:`, `%proj:`, `%gat:`,
@@ -868,16 +887,28 @@ past it):
   name's prefix; `Drop`'s functions by the implementations; the blocks
   the checker writes for a function named as a value by their identity
   (`Flat.isEtaBlock`).
-
 - `T::Name` written in a type: `TypeExpr.paramAssoc`, written so by the
   resolver where it reads the path.
 - What a local the front end makes is for: said in the body where it is
-  made (`Flat.Body.made`, `MadeAs`: the receiver of a dot call, what a
-  field is borrowed through, what clauses binding by reference are given
-  and given again), not by a prefix of its name.
+  made (`Flat.Body.made`, `MadeAs`), not by a prefix of its name.
+- What a copy is of: the table's (`Names.root`), not its name cut at
+  `⟨` or `@<`; the library's functions and types by their modules, not a
+  `std::` prefix; the prelude's numbers by name, not a suffix.
 
-Left, with the table: what a function's name says of it (a constant,
-`NAME$const`; an elaborator's copy, `f⟨2,3⟩'`, `take@<Int>`; the
-library's, `std::`), and the prelude's numbers by name (`B0`, `B1`,
-`Z`). Left as a rule of names: a name the compiler makes begins with `%`,
-which a program cannot write, and that is all that is read of it.
+Left: the front end says kinds of things in their names, and later
+stages read them back: a type parameter list is text (`'a` a lifetime,
+`'b: 'a` a bound between two, `e: EffectRow` a row, `isLifetime`,
+`lifetimeBound`, `rowParam`); a constant's function (`NAME$const`,
+`const%3`: `isConstFn`, `saidFn`, `Comptime`); a pack of what `is` found
+(`%is:a,b`, `packNames`); a step into one of several constructors (`C#i`,
+`splitCtorStep`); a default of a type parameter (`%default:T:i`,
+`defaultOf?`); the scalars' casts and patterns and an array pattern's
+length (`u8_of`, `scalarCast`, `scalarPattern`, `%fixed:3`,
+`fixedPatLen`); the attributes the driver matches by the last segment of
+names (`unsafe_impl`, `negative_impl`). Each is to be said where it is
+made, in the syntax's structure (a type parameter with its kind and
+bounds) or beside the name (as `Body.made` and `NameInfo.copyOf` are),
+not read back from the text: a change to the parser's output and every
+stage that reads type parameters, not made yet. A name the compiler makes
+begins with `%`, which a program cannot write; that alone is read of it
+elsewhere.
