@@ -532,7 +532,7 @@ def checkLateReceivers : M Unit := do
       if let .ref _ inner _ ← find wanted then unify given inner
       -- (Written where it is in the body as read, and in the one the count
       -- of uses follows.)
-      let write := fun (m : Std.HashMap String Flat.Body) => match m[owner]? with
+      let write := fun (m : Std.HashMap String Flat.Body) => match m[owner.name]? with
         | some b => m.insert owner ((Elab.receiverCopyNode call b).getD b)
         | none => m
       modify fun s => { s with runFns := write s.runFns, decidedFns := write s.decidedFns }
@@ -556,7 +556,7 @@ met (`settleBounds`): with the traits at arguments its bounds name, the
 conditions on types made from its implementation's parameters, and what
 it is given, each with this function's added. -/
 def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
-    (instSites : Array (String × Nat × String × String × List Ty)) (leafs : Array (Syntax.TraitKey × Nat × Ty))
+    (instSites : Array (FnName × Nat × String × String × List Ty)) (leafs : Array (Syntax.TraitKey × Nat × Ty))
     (heldIncl : List (Ty × Ty)) (d : FnDecl) (keyed : List (Syntax.TraitKey × Syntax.TraitKey × List Ty))
     (compound : List (String × Syntax.TraitKey × UInt64 × Ty)) (givensOf : List (String × Traits.Givens Syntax.TraitKey)) :
     M (List (Syntax.TraitKey × Syntax.TraitKey × List Ty) × List (String × Syntax.TraitKey × UInt64 × Ty)

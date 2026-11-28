@@ -636,7 +636,7 @@ structure St where
   /-- Each dot call whose receiver, a name, was of a type not known where
   the function takes a reference: the type it is given as, and the type the
   function takes (`checkLateReceivers`). -/
-  lateReceivers : Array (String × Nat × Ty × Ty) := #[]
+  lateReceivers : Array (FnName × Nat × Ty × Ty) := #[]
   /-- Whether the types being read are a function's signature: a callable
   among them written without what it performs performs nothing, as in a
   declaration, so that its body decides nothing of the signature. -/
@@ -703,7 +703,7 @@ structure St where
   /-- Where such variables are, as the count of uses knows a binding: one of
   them may hold a value with `Drop` that some paths use and others do not,
   since its cleanup asks whether it was. -/
-  flagged : List (String × Option Syntax.Here) := []
+  flagged : List (FnName × Option Syntax.Here) := []
   /-- For each of them, where its cleanup would go: it is put there only if
   some path does not use the value, which is known once the function's
   uses are counted. -/
@@ -1111,7 +1111,7 @@ structure St where
   an effect that has type parameters, or calls a function that does: the
   function, the call's number, which of the three (`op`, `handle`, `call`),
   the effect or the function called, and the types that say which instance. -/
-  instSites : Array (String × Nat × String × String × List Ty) := #[]
+  instSites : Array (FnName × Nat × String × String × List Ty) := #[]
   /-- The same once a function is done: for each, its places with where each
   one's types are among the function's `sites`; and those types, where they
   are known without knowing who calls the function. -/
