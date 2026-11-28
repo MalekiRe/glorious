@@ -163,10 +163,10 @@ partial def countTy (d : Decls) : Ty → Option Nat
   | .data id args =>
     let name := (d.typeNames[id]?).getD ""
     match args with
-    | [] => if name == "Z" || name.endsWith "::Z" then some 0 else none
+    | [] => if name == "Z" then some 0 else none
     | [inner] =>
-      if name.endsWith "B0" then (countTy d inner).map (2 * ·)
-      else if name.endsWith "B1" then (countTy d inner).map (2 * · + 1)
+      if name == "B0" then (countTy d inner).map (2 * ·)
+      else if name == "B1" then (countTy d inner).map (2 * · + 1)
       else none
     | _ => none
   | _ => none
@@ -268,11 +268,9 @@ where
       | _ => (tyOf d vars p).map ([·])
   lengthOf (n : TypeExpr) : Option Ty :=
     let rec count : TypeExpr → Option Nat
-      | .name "Z" [] | .name "%prelude::Z" [] => some 0
-      | .name b [inner] =>
-        if b.endsWith "B0" then (count inner).map (2 * ·)
-        else if b.endsWith "B1" then (count inner).map (2 * · + 1)
-        else none
+      | .name "Z" [] => some 0
+      | .name "B0" [inner] => (count inner).map (2 * ·)
+      | .name "B1" [inner] => (count inner).map (2 * · + 1)
       | _ => none
     (count n).map fun k => .data (lenBase + k) []
 

@@ -145,29 +145,31 @@ the program's text can reach: each is kept if its name, without its module, is
 written in what is kept. (They are known to be well typed: the library is
 checked whole by the tests. A function its text names but nothing calls is
 kept, and so checked, as it was.) -/
-partial def withoutUnreached (items : List Syntax.Item) : List Syntax.Item := Id.run do
-  let library := fun (name : String) =>
-    name.startsWith "std::" || name.startsWith "core::" || name.startsWith "alloc::"
-  let isLibraryFn : Syntax.Item → Option String
-    | .fn name _ _ _ _ => if library name then some (Syntax.lastSegment name) else none
+partial def withoutUnreached (info : Syntax.ModuleInfo) (items : List Syntax.Item) : List Syntax.Item := Id.run do
+  -- (Which are in a module of the library: by the mark before them.)
+  let (inLibrary, _) := items.foldl (fun (acc : Array Bool × Bool) item => match item with
+    | .fieldNames m [k] [] => if m == Syntax.unitMark then (acc.1.push false, info.libraryUnits.contains k) else (acc.1.push acc.2, acc.2)
+    | _ => (acc.1.push acc.2, acc.2)) (#[], false)
+  let isLibraryFn : Syntax.Item × Nat → Option String
+    | (.fn name _ _ _ _, k) => if inLibrary.getD k false then some (Syntax.lastSegment name) else none
     | _ => none
   let mut wanted : Std.HashSet String := {}
-  for item in items do
-    if (isLibraryFn item).isNone then
+  let indexed := items.zipIdx
+  for (item, k) in indexed do
+    if (isLibraryFn (item, k)).isNone then
       for n in namesInItem [] item do wanted := wanted.insert (Syntax.lastSegment n)
   let mut kept : Std.HashSet Nat := {}
   let mut changed := true
-  let indexed := items.zipIdx
   while changed do
     changed := false
     for (item, k) in indexed do
-      if let some short := isLibraryFn item then
+      if let some short := isLibraryFn (item, k) then
         if !kept.contains k && wanted.contains short then
           kept := kept.insert k
           changed := true
           for n in namesInItem [] item do wanted := wanted.insert (Syntax.lastSegment n)
   pure <| indexed.filterMap fun (item, k) =>
-    if (isLibraryFn item).isSome && !kept.contains k then none else some item
+    if (isLibraryFn (item, k)).isSome && !kept.contains k then none else some item
 
 /-- Does `text` have `pat` in it, byte for byte. -/
 def hasText (text pat : String) : Bool := Id.run do
@@ -785,7 +787,7 @@ def compileSource (src : String) (check : Bool := true)
   -- (The library's modules read for this program alone: without what it
   -- cannot reach.)
   let all := match first with
-    | .ok (count, _) => if few && check then all.take count ++ withoutUnreached (all.drop count) else all
+    | .ok (count, _) => if few && check then all.take count ++ withoutUnreached resolved.info (all.drop count) else all
     | .error _ => all
   -- (The program's own tuple variables whose fields are borrowed apart: a
   -- variable per field. The library, checked once for every program, is as
