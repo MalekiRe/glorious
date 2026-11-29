@@ -19,7 +19,7 @@ job_part JobOut3 outPart3 putPart3 clearPart3 restorePart3 [
   envHeld : Array (Option Syntax.Here × String × List Nat),
   derefReads : Array Nat,
   rowChecks : ListO (FnName × List (String × Ty)),
-  typeBounds : ListO (String × List (String × Nat)),
+  typeBounds : MapLO TyHead (String × Nat),
   typeParams : ListO (FnName × List (Option Nat)),
   typeParamNames : ListO (FnName × List String)]
 

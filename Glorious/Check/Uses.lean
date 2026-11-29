@@ -220,8 +220,9 @@ inductive AVal where
   | unknown
   /-- The binding whose uses are being counted. -/
   | tracked
-  /-- A constructed value; a tuple has the empty tag. -/
-  | data (tag : String) (args : List AVal)
+  /-- A constructed value, tagged by its constructor's number; a tuple's
+  tag is 0 (no name's). -/
+  | data (tag : Nat) (args : List AVal)
   | clo (body : Flat.Body) (clauses : Array Flat.ClauseId) (env : List (Ident × AVal))
   | fn (f : Nat)
   /-- No value: the path left for somewhere else, an operation's handler
@@ -305,11 +306,36 @@ def ACtx.fold (ctx : ACtx) : List Nat → Nat
   | [] => 0
   | n :: ns => if ctx.lower then ns.foldl min n else ns.foldl max n
 
+/-- A value as a call followed is remembered by (`AState.memo`), where it
+holds no callable: a call given the same such values, in the same context,
+comes to the same. -/
+inductive AKey where
+  | unknown
+  | tracked
+  | probe
+  | fn (f : Nat)
+  | gone (target : Ident)
+  | data (tag : Nat) (args : List AKey)
+  deriving BEq, Hashable
+
+partial def AVal.key? : AVal → Option AKey
+  | .unknown => some .unknown
+  | .tracked => some .tracked
+  | .probe => some .probe
+  | .fn n => some (.fn n)
+  | .gone t => some (.gone t)
+  | .data tag args => do pure (.data tag (← args.mapM AVal.key?))
+  | .clo _ _ _ => none
+
+/-- A call followed, as it is remembered: the function, the depth, the
+context's switches and the functions being followed, and its arguments. -/
+abbrev MemoKey := Nat × Nat × Bool × Bool × Bool × Bool × List Nat × List AKey
+
 /-- A budget of steps, running out of which abandons the count; and what calls of functions it already
 followed gave: by the call, what came of it and what it cost. -/
 structure AState where
   fuel : Nat
-  memo : Std.HashMap String (List (AVal × Nat) × Nat) := {}
+  memo : Std.HashMap MemoKey (List (AVal × Nat) × Nat) := {}
   /-- The functions whose bodies were followed, by their numbers: what the
   count read of the program besides the body counted in. -/
   followed : Array Nat := #[]
@@ -323,21 +349,6 @@ def tick : A Unit := do
   | 0 => failure
   | n + 1 => set { s with fuel := n }
 
-/-- A value written out, where it holds no callable: a call given the same
-such values, in the same context, comes to the same. -/
-partial def AVal.key? : AVal → Option String
-  | .unknown => some "u"
-  | .tracked => some "t"
-  | .probe => some "p"
-  | .fn n => some s!"f{n}"
-  | .gone (.text t) => some s!"g{t.length}:{t}"
-  | .gone (.loc i) => some s!"l{i}"
-  | .gone (.glob i) => some s!"n{i}"
-  | .data tag args => do
-    let ks ← args.mapM AVal.key?
-    pure s!"d{tag.length}:{tag}({args.length}:{String.join ks})"
-  | .clo _ _ _ => none
-
 /-- The outcomes of a computation: its value and the uses so far, per path. -/
 abbrev Alts := List (AVal × Nat)
 
@@ -347,9 +358,9 @@ def ACtx.idOf (ctx : ACtx) : Ident → Option Nat
   | .text s => ctx.names.ids[s]?
   | .loc _ => none
 
-/-- The constructor `i` is, or stands for: by its name. -/
-partial def ACtx.ctorOf (ctx : ACtx) (i : Nat) : Option String :=
-  if ctx.ctors.contains i then some (ctx.names.textOf i)
+/-- The constructor `i` is, or stands for: by its number. -/
+partial def ACtx.ctorOf (ctx : ACtx) (i : Nat) : Option Nat :=
+  if ctx.ctors.contains i then some i
   else
     match (ctx.aliases[i]?).map Syntax.aliasValue with
     | some (.name _ yn) => (ctx.idOf yn).bind ctx.ctorOf
@@ -400,9 +411,9 @@ partial def fit (ctx : ACtx) : Pattern → AVal → Fit × List (Ident × AVal)
     | some c => fitData ctx c ps v
     | none => (.maybe, (ps.flatMap (binders ctx)).map (·, AVal.unknown))
   | .array ps _, _ => (.maybe, (ps.flatMap (binders ctx)).map (·, AVal.unknown))
-  | .tuple ps, v => fitData ctx "" ps v
+  | .tuple ps, v => fitData ctx 0 ps v
 
-partial def fitData (ctx : ACtx) (tag : String) (ps : List Pattern) (v : AVal) :
+partial def fitData (ctx : ACtx) (tag : Nat) (ps : List Pattern) (v : AVal) :
     Fit × List (Ident × AVal) :=
   match v with
   | .data tag' args =>
@@ -604,7 +615,7 @@ partial def callValue (ctx : ACtx) (depth : Nat) (f : AVal) (args : List AVal) :
         match args.mapM AVal.key? with
         | none => follow
         | some ks =>
-          let key := s!"{name}|{d}|{ctx.lower}{ctx.handed}{ctx.probing}{ctx.lenient}|{ctx.active}|{ks}"
+          let key : MemoKey := (name, d, ctx.lower, ctx.handed, ctx.probing, ctx.lenient, ctx.active, ks)
           match (← get).memo[key]? with
           | some (alts, cost) =>
             let s ← get
@@ -675,7 +686,7 @@ partial def runExpr (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident × 
     pure (alts.map fun (vs, n) =>
       match goneOf vs with
       | some t => (.gone t, n)
-      | none => (.data "" vs, n))
+      | none => (.data 0 vs, n))
   | .proj e idx => do
     let alts ← runExpr ctx depth b env e
     pure (alts.map fun (v, n) =>
@@ -698,7 +709,7 @@ partial def runExpr (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident × 
         else []
       let env := if captured.isEmpty then env
         else env.map fun (y, v) => if captured.any (·.1 == y) then (y, AVal.unknown) else (y, v)
-      pure [(.clo b clauses ((activeKey, .data activeMark (ctx.active.map AVal.fn)) :: env),
+      pure [(.clo b clauses ((activeKey, .data 0 (ctx.active.map AVal.fn)) :: env),
         if captured.isEmpty then 0 else 1)]
   | .handle subject arms => do
     let subject ← runExpr ctx depth b env subject
@@ -905,7 +916,7 @@ partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident �
 
 partial def runStmts (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident × AVal)) :
     List StmtId → A Alts
-  | [] => pure [(.data "" [], 0)]
+  | [] => pure [(.data 0 [], 0)]
   | s :: rest =>
     match b.stmt s, rest with
     | .located _ _ s, rest => runStmts ctx depth b env (s :: rest)

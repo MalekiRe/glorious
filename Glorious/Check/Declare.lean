@@ -327,7 +327,7 @@ be left out, to be inferred. -/
 partial def resolveEffects (params : List (String × Ty)) (decl : Bool)
     (effects : List (String × List TypeExpr)) : M (List (String × List Ty)) := do
   effects.mapM fun (name, args) => do
-    match (← get).effects.lookup name with
+    match (← get).effectOf? name with
     | none => throw s!"unknown effect `{name}`"
     | some d =>
       if args.isEmpty then
@@ -426,7 +426,7 @@ def declareEffect (items : List Item) (name : String) (params : List TypeParam) 
   -- (Known before its operations are read: one may take or give a callable
   -- that performs it, `spawn(fn() -> () / {Task})`.)
   modify fun s =>
-    { s with effects := (name, ⟨ids, ops.map (·.name), lifetimes.map (·.isSome)⟩) :: s.effects }
+    { s with effects := s.effects.insert (s.headOf name) ⟨ids, ops.map (·.name), lifetimes.map (·.isSome)⟩ }
   for op in ops do
     -- (Its own lifetimes, and those it does not write: not the
     -- declaration's, but each use's.)

@@ -1613,7 +1613,7 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
     checkArgs scope amb s!"constructor `{x}`" fields args call
     -- What the type's declaration asks of its parameters.
     if let .con owner targs := result then
-      if let some asked := (← get).typeBounds.lookup owner.name then
+      if let some asked := (← get).typeBoundsOf? owner.name then
         -- (Asked, and not handed over: under a number no call has.)
         if call != 0 then
           needBounds (100000000000000000 + call) (asked.filterMap fun (tr, i) => targs[i]?.map (tr, ·))
@@ -1621,7 +1621,7 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
   | .op sig => do
     -- (An operation declared `[1, 1]` comes back: its resumption is resumed.)
     unless sig.must && sig.result.isSome do abandons (← get).anon s!"operation `{x}`"
-    let decl := ((← get).effects.lookup sig.effect).getD ⟨[], [], []⟩
+    let decl := ((← get).effectOf? sig.effect).getD ⟨[], [], []⟩
     let inst ← decl.fresh
     -- `operation<A>(..)`: which instance of its effect, said.
     if let some written := (← get).instWith then
@@ -1653,7 +1653,7 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
     unless which.isEmpty do
       modify fun s => { s with instSites := s.instSites.push (s.owner, call, .op, sig.effect, which) }
     -- What the effect's declaration asks of its parameters.
-    if let some asked := (← get).typeBounds.lookup sig.effect then
+    if let some asked := (← get).typeBoundsOf? sig.effect then
       if call != 0 then
         needBounds (100000000000000000 + call) (asked.filterMap fun (tr, i) => inst[i]?.map (tr, ·))
     -- The handler may run a callable it is given, there and then.
@@ -3090,7 +3090,7 @@ partial def inferHandle (scope : Scope) (amb : Row) (whole subject : Flat.ExprId
   -- One instance of each handled effect.
   let mut insts : List (String × List Ty) := []
   for e in (opArms.toList.map (·.2.1.effect)).eraseDups do
-    let decl := (s.effects.lookup e).getD ⟨[], [], []⟩
+    let decl := (s.effectOf? e).getD ⟨[], [], []⟩
     insts := insts ++ [(e, ← decl.fresh)]
   let ambFlat ← flattenRow amb
   -- An arm can run whenever the subject performs, and the subject goes on
@@ -3196,7 +3196,7 @@ partial def inferHandle (scope : Scope) (amb : Row) (whole subject : Flat.ExprId
         if ← ps.allM irrefutable then covered := x :: covered
       else arityError s!"an arm for the operation `{x}`" payload.length ps.length
   for (e, inst) in insts do
-    let decl := (s.effects.lookup e).getD ⟨[], [], []⟩
+    let decl := (s.effectOf? e).getD ⟨[], [], []⟩
     let which := (inst.zip (decl.lifetimes ++ List.replicate inst.length false)).filterMap fun (t, life) =>
       if life then none else some t
     unless which.isEmpty do

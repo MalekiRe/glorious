@@ -23,7 +23,7 @@ job_part JobOut5 outPart5 putPart5 clearPart5 restorePart5 [
   types : MapO TyHead TypeDecl,
   ctors : MapO TyHead CtorSig,
   ops : MapO Nat OpSig,
-  effects : ListO (String × EffectDecl),
+  effects : MapO TyHead EffectDecl,
   aliases : MapO TyHead Expr]
 
 end Glorious.Check

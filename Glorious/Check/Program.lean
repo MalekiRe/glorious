@@ -561,8 +561,8 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     | .effect name params _ => (written.lookup name).map (name, params, ·)
     | _ => none
   modify fun s =>
-    { s with typeBounds := s.typeBounds ++ asked.map fun (name, params, bounds) =>
-        (name, bounds.filterMap fun b =>
+    { s with typeBounds := asked.foldl (init := s.typeBounds) fun m (name, params, bounds) =>
+        m.insertIfNew (s.headOf name) (bounds.filterMap fun b =>
           if b.kind == .outlives || !b.args.isEmpty then none
           else ((genericParams params).idxOf? b.subject).map (b.trait, ·)) }
   let names := decls.map (·.fn)

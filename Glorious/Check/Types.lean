@@ -905,7 +905,7 @@ structure St where
   rowChecks : List (FnName × List (String × Ty)) := []
   /-- What is asked of the type parameters of a declared type, where a value
   of it is built: for each such type, a trait and which parameter. -/
-  typeBounds : List (String × List (String × Nat)) := []
+  typeBounds : Std.HashMap TyHead (List (String × Nat)) := {}
   /-- The type parameters each function of a module declares, in the order
   written, as its type has them; none for one its type does not mention. -/
   typeParams : List (FnName × List (Option Nat)) := []
@@ -978,7 +978,7 @@ structure St where
   ctors : Std.HashMap TyHead CtorSig := {}
   /-- Each operation, by the number the table gives its name. -/
   ops : Std.HashMap Nat OpSig := {}
-  effects : List (String × EffectDecl) := []
+  effects : Std.HashMap TyHead EffectDecl := {}
   aliases : Std.HashMap TyHead Expr := {}
   fns : Std.HashMap FnName Scheme := {}
   /-- How many captures there were when the group being checked began, and
@@ -1466,6 +1466,12 @@ def St.headI? (s : St) : Ident → Option TyHead
 /-- The same, as a function. -/
 def St.fnI? (s : St) (x : Ident) : Option FnName :=
   (s.headI? x).map fun h => ⟨h.name, h.id, ((s.modules.names.infos[h.id]?).map (·.library)).getD false⟩
+
+/-- The effect `e`, where it is one. -/
+def St.effectOf? (s : St) (e : String) : Option EffectDecl := (s.head? e).bind (s.effects[·]?)
+
+/-- What is asked of the parameters of the type or effect `t`. -/
+def St.typeBoundsOf? (s : St) (t : String) : Option (List (String × Nat)) := (s.head? t).bind (s.typeBounds[·]?)
 
 /-- The functions of the trait `tr`, where it is one. -/
 def St.traitFns? (s : St) (tr : String) : Option (List String) := (s.head? tr).bind (s.traits[·]?)
