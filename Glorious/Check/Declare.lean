@@ -1123,7 +1123,10 @@ partial def resolveCtor (name : String) (qual : Option String) : M (Option (Stri
     | none => pure (some (name, sig))
   | none =>
     match (((s.head? name).bind (s.aliases[·]?))).map Syntax.aliasValue with
-    | some (.name q (.text y)) => resolveCtor y q
+    | some (.name q yn) =>
+      match s.global? yn with
+      | some y => resolveCtor y q
+      | none => pure none
     | _ => pure none
 
 end Glorious.Check

@@ -304,7 +304,7 @@ def receiverHere (scope : Scope) (call : Nat) (node : Option Nat) (fn : Option S
       -- where it holds one.)
       -- (What is no name, given whole: as it is written, the node itself.)
       if borrow.isNone then
-        let some b' := Elab.receiverNode call fn none b (some e0) | return false
+        let some b' := Elab.receiverNode (← get).modules.names call fn none b (some e0) | return false
         modify fun s => { s with body := b' }
         return true
       let some uniq := borrow | return false
@@ -328,7 +328,7 @@ def receiverHere (scope : Scope) (call : Nat) (node : Option Nat) (fn : Option S
             | .ref .. => pure true
             | _ => pure false
           | _ => return false
-      let some b' := Elab.receiverFieldNode call fn uniq star b (some e0) | return false
+      let some b' := Elab.receiverFieldNode (← get).modules.names call fn uniq star b (some e0) | return false
       modify fun s => { s with body := b' }
       return true
   let holdsRef := fun (t : Ty) => do
@@ -341,7 +341,7 @@ def receiverHere (scope : Scope) (call : Nat) (node : Option Nat) (fn : Option S
     | some _, some _ => return false
     | _, none => pure none
     | none, _ => return false
-  let some b' := Elab.receiverNode call fn borrow b (some e0) | return false
+  let some b' := Elab.receiverNode (← get).modules.names call fn borrow b (some e0) | return false
   modify fun s => { s with body := b' }
   pure true
 
@@ -381,7 +381,7 @@ partial def inferExprAt (scope : Scope) (amb : Row) (e0 : Flat.ExprId) : M Ty :=
   -- has them from its start.
   -- (Of any lifetime it is asked, as Rust's `'static` one is wherever a
   -- shorter is wanted: `["<", n.to_string().as_str()]`.)
-  if ((← get).body.textCodes e0).isSome then
+  if ((← get).body.textCodes (← get).modules.names e0).isSome then
     let t ← match ← resolveType [] false (.name "StrRef" [.lifetime "'static"]) with
       | .con n [_] => pure (Ty.con n [← freshTy])
       | t => pure t
@@ -398,8 +398,8 @@ partial def inferExprAt (scope : Scope) (amb : Row) (e0 : Flat.ExprId) : M Ty :=
     -- read, and read so.)
     if let some arity ← (if q.isNone && (scope.lookup x).isSome then pure none else
         match x with
-        | .text g => etaArity scope q g
-        | .loc _ => pure none) then
+        | .loc _ => pure none
+        | x => etaArity scope q x) then
       let s ← get
       let node := s.body.idOf e0
       let id := Syntax.Flat.etaBase + (hash (s.owner, node)).toNat % 100000000000000 * 2
@@ -414,15 +414,16 @@ partial def inferExprAt (scope : Scope) (amb : Row) (e0 : Flat.ExprId) : M Ty :=
     -- arms of which one runs, `St.armPath`.)
     if let #[i, other] := args then
       let b := (← get).body
-      if let (some (_, .text "else"), .call _ g #[_, first]) := (b.name? f, b.expr i) then
-        if (b.name? g).map (·.2) == some (.text "if") then
+      if let (some (_, el), .call _ g #[_, first]) := (b.name? f, b.expr i) then
+        if el.is Known.else_ && ((b.name? g).map (·.2)).any (·.is Known.if_) then
           if let (.closure a _, .closure o _) := (b.expr first, b.expr other) then
             modify fun s => { s with altArms := (s.altArms.insert (s.owner, a) (id, 0)).insert (s.owner, o) (id, 1) }
     -- (A comparison of what is not copied, or of what is not known yet:
     -- by reference, `eq(&a, &b)`, written where it is before it is read,
     -- as Rust's operators compare. Its operands are names or literals, the
     -- rest named first by the front end, so what it compares is known.)
-    if args.size == 2 && (((← get).body.name? f).bind fun (_, op) => op.text?.bind (compareOps.lookup ·)).isSome then
+    let s ← get
+    if args.size == 2 && ((s.body.name? f).bind fun (_, op) => (s.global? op).bind (compareOps.lookup ·)).isSome then
       if ← compareByType scope args then
         let b := (← get).body
         -- (A name that holds a reference is given as it is: `&T` compares
@@ -434,7 +435,7 @@ partial def inferExprAt (scope : Scope) (amb : Row) (e0 : Flat.ExprId) : M Ty :=
             | .ref .. => pure true
             | _ => pure false
           | _ => pure false
-        if let some b' := Elab.compareNode id refs b then
+        if let some b' := Elab.compareNode (← get).modules.names id refs b then
           modify fun s => { s with body := b' }
           return ← inferExprAt scope amb e0
       return ← inferExprCall scope amb n
@@ -703,10 +704,10 @@ partial def usesLater (pos : Option Syntax.Here) (outer binds : Scope) (body : L
 /-- The number of parameters of the function `x` (`q::x`) names, where it
 needs a trait of a type it is used at and so is named as a block that calls
 it (`Elab.etaNode`): known by what the name is, before it is read. -/
-partial def etaArity (scope : Scope) (q : Option String) (x : String) : M (Option Nat) := do
+partial def etaArity (scope : Scope) (q : Option String) (x : Ident) : M (Option Nat) := do
   let saved ← get
   let found ← try (do
-      match ← resolveName scope q (.text x) with
+      match ← resolveName scope q x with
       | .fn t bounds inGroup =>
         if bounds.isEmpty || inGroup then pure none else
         match ← find t with
@@ -763,7 +764,7 @@ partial def inferExprCall (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :=
     withTemps (inferCall scope amb f args id)
   | .tailCall id f args => do
     -- The case that cannot be: of whatever type is wanted.
-    if (← get).body.bare? f == some (Ident.text "%never") then return ← freshTy
+    if ((← get).body.bare? f).any (·.is Known.never) then return ← freshTy
     withTemps (inferCall scope amb f args id)
   | .closure id clauses => do
     let t ← inferCallable scope [] none none clauses "the clauses of this callable do" id
@@ -862,7 +863,7 @@ partial def inferExprRef (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : Fla
     -- (`a[i]` read where the element is, `*element_at(&a, i)`.)
     let body := (← get).body
     let element : Bool := match body.expr e with
-      | .call _ f _ => (body.name? f).map (·.2) == some (Ident.text "element_at")
+      | .call _ f _ => ((body.name? f).map (·.2)).any (·.is Known.elementAt)
       | _ => false
     if choosing then
       mustDup inner "reading through a reference copies the value to choose a clause" [.throughRef, .toChooseClause]
@@ -1180,13 +1181,14 @@ own takes by reference where the one in scope takes it whole
 writing. The variable is borrowed there, not given away. -/
 partial def dotBorrows (b : Flat.Body) (x : Ident) (t : Ty) (rest : List Flat.StmtId) : M (List (Flat.ExprId × Bool)) := do
   let some h ← headName 8 t | return []
+  let s ← get
   let rec calls (fuel : Nat) (e : Flat.ExprId) : List (Flat.ExprId × Nat × String) :=
     match fuel with
     | 0 => []
     | fuel + 1 =>
       let here := match b.expr e with
         | .call id f args =>
-          match (b.bare? f).bind (·.text?), args[0]? with
+          match (b.bare? f).bind s.global?, args[0]? with
           | some name, some a => if b.bare? a == some x then [(a, id, name)] else []
           | _, _ => []
         | _ => []
@@ -1209,7 +1211,8 @@ partial def elementPlaceFor (x : Ident) (value : Flat.ExprId) (rest : List Flat.
   let b := (← get).body
   unless (b.madeAs? x).any (· matches .receiver _) do return
   let .call cid g #[base, i] := b.expr value | return
-  unless (b.name? g).map (·.2) == some (Ident.text "element_at") do return
+  unless ((b.name? g).map (·.2)).any (·.is Known.elementAt) do return
+  let s ← get
   let rec rooted (fuel : Nat) (e : Flat.ExprId) : Bool := match fuel, b.expr e with
     | fuel + 1, .fieldOf _ inner _ => b.bare? inner == some x || rooted fuel inner
     | _, _ => false
@@ -1219,7 +1222,7 @@ partial def elementPlaceFor (x : Ident) (value : Flat.ExprId) (rest : List Flat.
     | fuel + 1 =>
       let here := match b.expr e with
         | .call _ f args | .tailCall _ f args =>
-          match (b.bare? f).bind (·.text?), args[0]?.map b.expr with
+          match (b.bare? f).bind s.global?, args[0]?.map b.expr with
           | some fx, some (.call _ m #[r]) => if b.mark? m == some .receiver && rooted 64 r then [fx] else []
           | _, _ => []
         | _ => []
@@ -1231,7 +1234,7 @@ partial def elementPlaceFor (x : Ident) (value : Flat.ExprId) (rest : List Flat.
         | .refField fid _ y path star => .refField fid true y path star
         | n => n
       let (be, b') := b.add base'
-      let (pe, b') := b'.add (.name none (.text "place_at"))
+      let (pe, b') := b'.add (.name none Known.placeAt)
       modify fun s => { s with body := { b' with exprs := b'.exprs.set! value (.call cid pe #[i, be]) } }
       return
 
@@ -1278,7 +1281,7 @@ partial def writeElementReceiver (a : Flat.ExprId) (fx : String) : M Unit := do
         | .refField fid _ x path star => .refField fid true x path star
         | n => n
       let (be, b') := b.add base'
-      let (pe, b') := b'.add (.name none (.text "place_at"))
+      let (pe, b') := b'.add (.name none Known.placeAt)
       modify fun s => { s with body := b' }
       pure (.call cid pe #[i, be])
     | _ => pure (b.expr r)
@@ -1290,7 +1293,8 @@ a name that holds a reference: through it, `element_at(x, i)`, as Rust's
 it). -/
 partial def elementBase (scope : Scope) (f : Flat.ExprId) (args : Array Flat.ExprId) : M Unit := do
   let b := (← get).body
-  let some (_, .text g) := b.name? f | return
+  let some (_, gn) := b.name? f | return
+  let some g := (← get).global? gn | return
   let at_ ← match g with
     | "element_at" => pure 0
     | "place_at" => pure 1
@@ -1344,7 +1348,7 @@ partial def receiverByName (scope : Scope) (f : Flat.ExprId) (args : Array Flat.
   let some a := args[0]? | return
   let .call _ m #[r] := b.expr a | return
   unless b.mark? m == some .receiver do return
-  let some fx := (b.bare? f).bind (·.text?) | return
+  let some fx := (b.bare? f).bind (← get).global? | return
   let some x := b.bare? r | do
     -- (An element read where it is, `v[i].len()`.)
     if let .deref _ := b.expr r then return ← writeElementReceiver a fx
@@ -1430,7 +1434,8 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
           | .mk [.tuple _] _ => if arity ≤ 1 then valuePats := valuePats ++ [k]
           | .mk (.tuple _ :: _) _ => valuePats := valuePats ++ [k]
           -- (Or a constant that is a constructor's other name, `None`.)
-          | .mk (.var (.text x) :: _) _ =>
+          | .mk (.var xn :: _) _ =>
+            let x := ((← get).global? xn).getD ""
             if (← resolveCtor x none).isSome || (((← get).head? x).bind ((← get).aliases[·]?)).isSome then
               valuePats := valuePats ++ [k]
           | _ => pure ()
@@ -1453,7 +1458,7 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
               -- them out, `Flat.byReference`.)
               let kindOf := fun (x : Ident) => (do
                 let s ← getThe St
-                let .text x := x | return 0
+                let some x := s.global? x | return 0
                 if (((s.head? x).bind (s.ctors[·]?))).isSome then return 1
                 if (((s.head? x).bind (s.aliases[·]?))).isSome then return 2
                 return 0 : StateT Flat.Body (StateT Nat M) Nat)
@@ -1464,7 +1469,8 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
                     | some (global, _) => pure (global, args)
                     | none => pure (name, args)
                   ctorTest := fun name qual => do
-                    pure ((← (resolveCtor name qual : M _)).map fun (global, _) => Expr.name none (.text global))
+                    let s ← getThe St
+                    pure ((← (resolveCtor name qual : M _)).map fun (global, _) => Expr.name none (s.ident global))
                   fresh := modifyGetThe Nat fun n => (n, n + 1) }
               -- (Its locals the body's, those made for it after them.)
               let own := Flat.ofClauses wrapped (← get).body.locals
@@ -1559,7 +1565,7 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
         -- (`a + if(c) { x } else { y }` is `(a + if(c) { x }) else { y }`:
         -- `else` binds loosest of all.)
         if let .call _ f _ := b.expr a then
-          if (b.name? f).map (·.2) == some (Ident.text "if") then
+          if ((b.name? f).map (·.2)).any (·.is Known.if_) then
             if e.foundHead == .named "Result" then
               return some (i, e.map (· ++ ". `else` binds more loosely than any other operator: `a + if(c) { x } else { y }` is `(a + if(c) { x }) else { y }`; write the conditional in parentheses"))
         return some (i, e)
@@ -2120,7 +2126,7 @@ partial def inferDotAltCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args 
   -- type, where it takes its first argument as the one written does (so
   -- that the receiver is borrowed as it should be); the program is read
   -- again only where it does not.
-  if let some x := (b.bare? f).bind (·.text?) then
+  if let some x := (b.bare? f).bind (← get).global? then
     if let some alts := dotAltsOf (← get).modules call then
       -- (The only one of the name: as it is, or through the reference; or,
       -- where it borrows and the resolver could not tell to, of a field of
@@ -2241,7 +2247,7 @@ partial def applyTy (scope : Scope) (amb : Row) (what : String) (callee : Ty) (a
 written where it is (`writeCall`) and read. -/
 partial def chosenCall (scope : Scope) (amb : Row) (call : Nat) (alt : String) (args : Array Flat.ExprId) :
     M (Option Ty) := do
-  let f ← pushE (.name none (.text alt))
+  let f ← pushE (.name none ((← get).ident alt))
   writeCall call f args
   some <$> inferCall scope amb f args call
 
@@ -2263,12 +2269,13 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
   if let some t ← inferDotAltCall scope amb f args call then return t
   -- `T::f(..)` of a type parameter `T` and a trait's function `f`: as
   -- `<T as Trait>::f(..)` is.
-  if let .name (some q) (.text x) := b.expr f then
+  if let .name (some q) xn := b.expr f then
+    let x := ((← get).global? xn).getD ""
     if let some self := (← get).rigidParams.lookup q then
       if let some sig := (((← get).head? x).bind ((← get).methods[·]?)) then
         if (← get).instWith.isNone then
           modify fun s => { s with instWith := some [self] }
-          let t ← inferCall scope amb (← pushE (.name (some sig.trait) (.text x))) args call
+          let t ← inferCall scope amb (← pushE (.name (some sig.trait) ((← get).ident x))) args call
           if (← get).instWith.isSome then modify fun s => { s with instWith := none }
           return t
   match b.expr f with
@@ -2353,7 +2360,8 @@ partial def endedSaid (b : Flat.Body) (x : Ident) : String :=
 /-- Is `x` a constructor or a constant, as a pattern's name is read? -/
 partial def valueIdent : Ident → M Bool
   | .loc _ => pure false
-  | .text x => do
+  | n => do
+    let some x := (← get).global? n | return false
     pure ((← resolveCtor x none).isSome || ((((← get).head? x).bind ((← get).aliases[·]?))).isSome)
 
 /-- `let pattern = value` and the statements after it (`inferStmts`). -/
@@ -2697,7 +2705,7 @@ partial def inferStmts (scope : Scope) (amb : Row) (stmts : List Flat.StmtId)
       -- (`if(c) { a }` without `else` gives a `Result`: where a value is
       -- wanted, `else` is what is missing.)
       let isIf := match b.expr e with
-        | .call _ f _ => (b.name? f).map (·.2) == some (Ident.text "if")
+        | .call _ f _ => ((b.name? f).map (·.2)).any (·.is Known.if_)
         | _ => false
       if let (true, some (expected, _)) := (isIf, want) then
         match ← find expected with
@@ -2820,7 +2828,8 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
     let id ← freshBrand
     modify fun s => { s with bindLoans := s.bindLoans.insert id s.loans.size }
     pure [(.loc i, .val t id)]
-  | .var (.text x) => do
+  | .var n => do
+    let x := ((← get).global? n).getD ""
     match ← resolveCtor x none with
     | some (_, sig) => do
       let (fields, result) ← instCtor sig
@@ -2829,11 +2838,11 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
       pure []
     | none =>
       match (((← get).head? x).bind ((← get).aliases[·]?)) with
-      | some e => do inferPat (← match Syntax.exprToPat e with | .ok p => pure p | .error m => throw m) t
+      | some e => do inferPat (← match Syntax.exprToPat (← get).modules.names e with | .ok p => pure p | .error m => throw m) t
       | none => do
         let id ← freshBrand
         modify fun s => { s with bindLoans := s.bindLoans.insert id s.loans.size }
-        pure [(.text x, .val t id)]
+        pure [(n, .val t id)]
   | .scalar scalar _ => do
     unifyAt s!"a pattern of type `{scalar}`" (.con (← headOf scalar) []) t
     pure []

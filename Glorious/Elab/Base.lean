@@ -320,7 +320,7 @@ def reborrowNode (node : Nat) (x : Ident) (b : Flat.Body) : Option Flat.Body := 
 or `place_at` (`Syntax.elementRead`), which gives a reference to it? -/
 def elementCall (b : Flat.Body) (g : Flat.ExprId) : Bool :=
   match b.name? g with
-  | some (_, x) => x == .text "element_at" || x == .text "place_at"
+  | some (_, x) => x.is Known.elementAt || x.is Known.placeAt
   | none => false
 
 /-- A receiver as written, the mark the resolver puts on one it could not
@@ -339,7 +339,7 @@ on (`Check.receiverHere`) and the elaborator writes it: of `fn` where
 given, its receiver a name borrowed (`some uniq`) or given as it is (what
 is no name given whole, as it is written). None where what is borrowed is
 no name (`receiverFieldNode`). -/
-def receiverNode (call : Nat) (fn : Option String) (borrow : Option Bool) (b : Flat.Body)
+def receiverNode (names : Syntax.Names) (call : Nat) (fn : Option String) (borrow : Option Bool) (b : Flat.Body)
     (at_ : Option Flat.ExprId := none) : Option Flat.Body := do
   -- (The checker says which node: its body has copies of nodes it made to
   -- read the call, with its number.)
@@ -351,10 +351,10 @@ def receiverNode (call : Nat) (fn : Option String) (borrow : Option Bool) (b : F
     | .tailCall _ f args => some (true, f, args)
     | _ => none
   let (callee, recv, rest) ← match b.expr f, fn with
-    | .fieldOf _ recv _, some g => some (Flat.FExpr.name none (.text g), unmarked b recv, args)
+    | .fieldOf _ recv _, some g => some (Flat.FExpr.name none (names.ident g), unmarked b recv, args)
     | _, _ =>
       let callee := match fn with
-        | some g => Flat.FExpr.name none (.text g)
+        | some g => Flat.FExpr.name none (names.ident g)
         | none => b.expr f
       if h : 0 < args.size then some (callee, unmarked b args[0], args.extract 1 args.size) else none
   let named := match b.expr recv with
@@ -447,7 +447,7 @@ borrowed where it is, `len(&p.x)` (through the reference the name holds
 where `star`), of `fn` where given: as the checker reads it on and the
 elaborator writes it (`Check.receiverHere`). None where the receiver
 is not such a field. -/
-def receiverFieldNode (call : Nat) (fn : Option String) (uniq star : Bool) (b : Flat.Body)
+def receiverFieldNode (names : Syntax.Names) (call : Nat) (fn : Option String) (uniq star : Bool) (b : Flat.Body)
     (at_ : Option Flat.ExprId := none) : Option Flat.Body := do
   let e ← at_.orElse fun _ => (List.range b.exprs.size).reverse.find? fun i => match b.exprs[i]! with
     | .call i _ _ | .tailCall i _ _ => i == call
@@ -457,10 +457,10 @@ def receiverFieldNode (call : Nat) (fn : Option String) (uniq star : Bool) (b : 
     | .tailCall _ f args => some (true, f, args)
     | _ => none
   let (callee, recv, rest) ← match b.expr f, fn with
-    | .fieldOf _ recv _, some g => some (Flat.FExpr.name none (.text g), unmarked b recv, args)
+    | .fieldOf _ recv _, some g => some (Flat.FExpr.name none (names.ident g), unmarked b recv, args)
     | _, _ =>
       let callee := match fn with
-        | some g => Flat.FExpr.name none (.text g)
+        | some g => Flat.FExpr.name none (names.ident g)
         | none => b.expr f
       if h : 0 < args.size then some (callee, unmarked b args[0], args.extract 1 args.size) else none
   -- (The way from the name to the field, and the outermost field's number;
@@ -512,7 +512,7 @@ def derefNode (id : Nat) (borrow : Option Bool) (b : Flat.Body) : Option Flat.Bo
   let given : Flat.FExpr := match borrow with
     | some u => .ref u x
     | none => .name none x
-  let (fe, b) := b.add (.name none (.text "deref"))
+  let (fe, b) := b.add (.name none Known.deref)
   let (ge, b) := b.add given
   let (ce, b) := b.add (.call (900000000000 + id) fe #[ge])
   pure { b with exprs := b.exprs.set! e (.fieldOf id ce f) }
@@ -532,7 +532,7 @@ def derefRefNode (id : Nat) (uniq : Bool) (borrow : Option Bool) (b : Flat.Body)
   let given : Flat.FExpr := match borrow with
     | some u => .ref u x
     | none => .name none x
-  let (fe, b) := b.add (.name none (.text (if uniq then "deref_mut" else "deref")))
+  let (fe, b) := b.add (.name none (if uniq then Known.derefMut else Known.deref))
   let (ge, b) := b.add given
   let (ce, b) := b.add (.call (900000000000 + id) fe #[ge])
   let first := b.stmts.size
@@ -571,7 +571,7 @@ def derefAssignNode (id : Nat) (borrow : Option Bool) (b : Flat.Body) : Option F
   let push := fun (b : Flat.Body) (n : Flat.FExpr) => b.add n
   let pushS := fun (b : Flat.Body) (n : Flat.FStmt) => (b.stmts.size, { b with stmts := b.stmts.push n })
   let (s1, b) := pushS b (.let_ (.var named) value)
-  let (fe, b) := push b (.name none (.text "deref_mut"))
+  let (fe, b) := push b (.name none Known.derefMut)
   let (ge, b) := push b given
   let (ce, b) := push b (.call (900000000000 + id) fe #[ge])
   let (s2, b) := pushS b (.let_ (.var held) ce)
@@ -588,14 +588,14 @@ compare; a name that holds a reference given as it is (`refs`); an
 operand that is no name kept in a variable of its own first, `{ let mut
 a' = f(); eq(&a', &b) }`. As the checker reads it on and the elaborator
 reads on (`Check.compareByType`). -/
-def compareNode (call : Nat) (refs : List Bool) (b : Flat.Body) : Option Flat.Body := do
+def compareNode (names : Syntax.Names) (call : Nat) (refs : List Bool) (b : Flat.Body) : Option Flat.Body := do
   let e ← (List.range b.exprs.size).reverse.find? fun i => match b.exprs[i]! with
     | .call i _ _ => i == call
     | _ => false
   let (f, l, r) ← match b.exprs[e]! with
     | .call _ f #[l, r] => some (f, l, r)
     | _ => none
-  let fn ← (b.name? f).bind fun (_, op) => op.text?.bind (Syntax.compareOps.lookup ·)
+  let fn ← (b.name? f).bind fun (_, op) => (names.global? op).bind (Syntax.compareOps.lookup ·)
   let named := fun (a : Flat.ExprId) => (b.bare? a).filter fun x => !b.isValueName x
   -- (An operand that is no name is kept in a variable of its own for the
   -- comparison, in the order written, and borrowed.)
@@ -612,7 +612,7 @@ def compareNode (call : Nat) (refs : List Bool) (b : Flat.Body) : Option Flat.Bo
       (r, some s, b)
   let (le, ls, b) := operand b l 0
   let (re, rs, b) := operand b r 1
-  let (fe, b) := b.add (.name none (.text fn))
+  let (fe, b) := b.add (.name none (names.ident fn))
   if ls.isNone && rs.isNone then
     return { b with exprs := b.exprs.set! e (.call call fe #[le, re]) }
   let (ce, b) := b.add (.call call fe #[le, re])
@@ -842,7 +842,7 @@ instance : MonadExceptOf String M where
 instance {α : Type} : Inhabited (M α) := ⟨throw "elaborator: unreachable"⟩
 
 /-- How the body being elaborated shows the name `x`. -/
-def shown (x : Ident) : M String := return (← get).body.shown x
+def shown (x : Ident) : M String := return (← get).body.shown x (← read).names
 
 /-- What a scope has a name for: the value of `x`, or (`cell`) the cell of
 the mutable variable `x`. -/
@@ -1066,14 +1066,14 @@ def givesOne (b : Flat.Body) (i : Nat) : Bool :=
 open Flat in
 /-- Apply `fn` to the value a body ends with. A body that ends with a statement,
 or with a `tail` call, which must stay the last thing done, has no such value. -/
-partial def wrapResult (fn : String) : List StmtId → Build (Option (List StmtId))
+partial def wrapResult (fn : Ident) : List StmtId → Build (Option (List StmtId))
   | [] => pure none
   | [s] => do
     match (← get).stmt s with
     | .expr e =>
       match (← get).expr e with
       | .tailCall .. => pure none
-      | _ => pure (some [← pushStmt (.expr (← pushExpr (.call 0 (← pushExpr (.name none (.text fn))) #[e])))])
+      | _ => pure (some [← pushStmt (.expr (← pushExpr (.call 0 (← pushExpr (.name none fn)) #[e])))])
     | .located line col inner =>
       match ← wrapResult fn [inner] with
       | some ss => some <$> ss.mapM fun s => pushStmt (.located line col s)
@@ -1083,7 +1083,7 @@ partial def wrapResult (fn : String) : List StmtId → Build (Option (List StmtI
 
 open Flat in
 /-- A clause's value given to the coercion `fn`, where there is one. -/
-def coercedClause (result : Option String) (c : ClauseId) : Build ClauseId := do
+def coercedClause (result : Option Ident) (c : ClauseId) : Build ClauseId := do
   let some fn := result | return c
   let ⟨pats, body⟩ := (← get).clause c
   match ← wrapResult fn body.toList with
@@ -1092,12 +1092,12 @@ def coercedClause (result : Option String) (c : ClauseId) : Build ClauseId := do
 
 open Flat in
 /-- The coercions the checker decided on, written out as the calls they are. -/
-def coerceRewrite (cs : Std.HashMap Site String) : FRewrite where
+def coerceRewrite (cs : Std.HashMap Site Ident) : FRewrite where
   onExpr go b e :=
     let args := fun (call : Nat) (as : Array ExprId) => as.toList.zipIdx.toArray.mapM fun (a, i) => (do
       let a ← go.ex a
       match cs[Site.arg call i]? with
-      | some fn => pushExpr (.call 0 (← pushExpr (.name none (.text fn))) #[a])
+      | some fn => pushExpr (.call 0 (← pushExpr (.name none fn)) #[a])
       | none => pure a : Build ExprId)
     -- (Each node made again known as it was, `Body.idOf`: what is found of
     -- a node is kept by it, `scalarLits`.)
@@ -1113,11 +1113,11 @@ def coerceRewrite (cs : Std.HashMap Site String) : FRewrite where
 
 /-- A clause with the coercions in it written out, its value given to the
 coercion `result`, where there is one. -/
-def coerceClause (cs : Std.HashMap Site String) (result : Option String) (c : Flat.ClauseId) : Flat.Build Flat.ClauseId := do
+def coerceClause (cs : Std.HashMap Site Ident) (result : Option Ident) (c : Flat.ClauseId) : Flat.Build Flat.ClauseId := do
   coercedClause result (← (coerceRewrite cs).clause c)
 
 /-- A top-level function's body with its coercions written out. -/
-def coerceFn (cs : Std.HashMap Site String) (name : String) (b : Flat.Body) : Flat.Body :=
+def coerceFn (cs : Std.HashMap Site Ident) (name : String) (b : Flat.Body) : Flat.Body :=
   if cs.isEmpty then b else
   let (roots, b) := (b.roots.toList.zipIdx.toArray.mapM fun (c, j) => coerceClause cs cs[Site.fnResult name j]? c).run b
   { b with roots }
@@ -1136,13 +1136,17 @@ partial def resolveCtor (name : String) (qual : Option String) : M (Option CtorI
     | none => pure (some info)
   | none =>
     match (g.aliases[name]?).map Syntax.aliasValue with
-    | some (.name q (.text y)) => resolveCtor y q
+    | some (.name q yn) =>
+      match g.names.global? yn with
+      | some y => resolveCtor y q
+      | none => pure none
     | _ => pure none
 
 /-- Does a bare name in a pattern bind a variable? -/
 def isBinder : Ident → M Bool
   | .loc _ => pure true
-  | .text x => do
+  | n => do
+    let some x := (← read).names.global? n | return true
     if (← resolveCtor x none).isSome then return false
     return !(← read).aliases.contains x
 

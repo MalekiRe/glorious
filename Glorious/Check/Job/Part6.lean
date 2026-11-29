@@ -19,7 +19,7 @@ job_part JobOut6 outPart6 putPart6 clearPart6 restorePart6 [
   given : Array Nat,
   unrun : Array (Nat × Nat),
   coercing : ListO String,
-  coercions : Array (Elab.Site × String),
+  coercions : Array (Elab.Site × Ident),
   loans : StoreO Loan,
   cells : Array (Nat × String × Ty),
   bindSites : ListO (Nat × Nat × Nat)]

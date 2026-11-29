@@ -147,7 +147,7 @@ def lowering (b : Blocks) (written : List Item) (items : List Syntax.Item) : Exc
     | .item item =>
       for o in inst.other item do
         others := others.push o
-        if let .alias n ab e := o then aliasUses := aliasUses.insert n ((ab.fvExpr [] e).filterMap (·.text?))
+        if let .alias n ab e := o then aliasUses := aliasUses.insert n ((ab.fvExpr [] e).filterMap tr.names.global?)
     | .fn name make =>
       -- (A function and every copy made of it for effects, made together,
       -- for the implementations it is given; its calls of copies named
@@ -159,7 +159,7 @@ def lowering (b : Blocks) (written : List Item) (items : List Syntax.Item) : Exc
           let calls := (← get).calls.foldl (fun m (c, ids) => m.insert c ids) ({} : Std.HashMap Nat (List Nat))
           modify fun c => { c with calls := #[] }
           match (inst.fn item).find? fun | .fn m .. => m == n | _ => false with
-          | some it => some <$> (renamed as <$> callsCopied calls it)
+          | some it => some <$> (renamed as <$> callsCopied tr.names calls it)
           | none => pure none : StateM Copies (Option Syntax.Item))
         if fns.contains n then twice := (n, get) :: twice else fns := fns.insert n get
   -- (What each copy for an effect's instance is a copy of.)
@@ -249,7 +249,7 @@ def Lowering.reachWith (L : Lowering) (st : Lowered) (roots : List String) : Opt
           st := { st with copies, made := st.made + k.made, chain, keptMade := st.keptMade.insert xName k }
           if let some (.fn name ps annots ret b) := k.item then
             st := { st with done := st.done.push (.fn name ps annots ret b) }
-            todo := todo ++ ((b.fvClauses b.roots).filterMap (·.text?)).reverse.toArray
+            todo := todo ++ ((b.fvClauses b.roots).filterMap st.names.global?).reverse.toArray
           continue
     let (pool0, asked0) := (st.copies.byId.size, st.copies.asked.size)
     let spreads0 := st.copies.spreads
@@ -284,7 +284,7 @@ def Lowering.reachWith (L : Lowering) (st : Lowered) (roots : List String) : Opt
       st := { st with keptMade := st.keptMade.insert xName { key, item := lowered, pool, asked, spreads, types, made := madeHere } }
     if let some (.fn name ps annots ret b) := lowered then
       st := { st with done := st.done.push (.fn name ps annots ret b) }
-      todo := todo ++ ((b.fvClauses b.roots).filterMap (·.text?)).reverse.toArray
+      todo := todo ++ ((b.fvClauses b.roots).filterMap st.names.global?).reverse.toArray
   some st
 
 /-- What the type parameters of the implementation each copy of an
@@ -352,7 +352,7 @@ def Lowering.reach (L : Lowering) (st : Lowered) (roots : List String) : Except 
 function declared again where one is reached. -/
 def Lowering.items (L : Lowering) (st : Lowered) : List Syntax.Item :=
   let again := L.twice.filterMap fun (n, get) => if st.seen.contains n then ((get #[] n).run' st.copies) else none
-  let items := foldConstants (L.others.toList ++ st.done.toList ++ again)
+  let items := foldConstants st.names (L.others.toList ++ st.done.toList ++ again)
   if Glorious.Trace.groupsTraced then
     dbgTrace s!"lowered: {st.done.size} functions, {st.made} copies, {st.copies.byId.size} implementation values" fun _ => items
   else items

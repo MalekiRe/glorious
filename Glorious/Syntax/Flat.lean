@@ -258,7 +258,7 @@ def Body.padLocals (b : Body) : Body := Id.run do
   let mut top := b.locals.size
   let see := fun (top : Nat) (x : Ident) => match x with
     | .loc i => max top (i + 1)
-    | .text _ => top
+    | _ => top
   let rec pat (top : Nat) : Pattern → Nat
     | .var x => see top x
     | .ctor _ _ ps | .tuple ps | .marked _ ps | .array ps _ => ps.foldl pat top

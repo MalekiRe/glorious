@@ -232,6 +232,8 @@ inductive AVal where
   | probe
 
 structure ACtx where
+  /-- The table, by which the names a body names are read. -/
+  names : Syntax.Names := {}
   fns : Std.HashMap String Flat.Body
   /-- The bodies as written, of those not checked yet (`St.declFns`). -/
   declFns : Std.HashMap String Flat.Body := {}
@@ -328,6 +330,7 @@ partial def AVal.key? : AVal → Option String
   | .fn n => some s!"f{n.length}:{n}"
   | .gone (.text t) => some s!"g{t.length}:{t}"
   | .gone (.loc i) => some s!"l{i}"
+  | .gone (.glob i) => some s!"n{i}"
   | .data tag args => do
     let ks ← args.mapM AVal.key?
     pure s!"d{tag.length}:{tag}({args.length}:{String.join ks})"
@@ -340,15 +343,16 @@ partial def ACtx.ctorOf (ctx : ACtx) (name : String) : Option String :=
   if ctx.ctors.contains name then some name
   else
     match (ctx.aliases[name]?).map Syntax.aliasValue with
-    | some (.name _ (.text y)) => ctx.ctorOf y
+    | some (.name _ yn) => (ctx.names.global? yn).bind ctx.ctorOf
     | _ => none
 
 /-- The names a pattern binds, leaving out constructors and constants. -/
 partial def binders (ctx : ACtx) : Pattern → List Ident
   | .wild | .int _ | .scalar .. => []
   | .var (.loc i) => [.loc i]
-  | .var (.text x) =>
-    if (ctx.ctorOf x).isSome || (ctx.aliases[x]?).isSome then [] else [.text x]
+  | .var n =>
+    let x := (ctx.names.global? n).getD ""
+    if (ctx.ctorOf x).isSome || (ctx.aliases[x]?).isSome then [] else [n]
   | .ctor _ _ ps | .tuple ps | .marked _ ps | .array ps _ => ps.flatMap (binders ctx)
 
 inductive Fit where
@@ -370,16 +374,17 @@ partial def fit (ctx : ACtx) : Pattern → AVal → Fit × List (Ident × AVal)
   | .wild, _ => (.yes, [])
   | .int _, _ | .scalar .., _ | .marked _ _, _ => (.maybe, [])
   | .var (.loc i), v => (.yes, [(.loc i, v)])
-  | .var (.text x), v =>
+  | .var n, v =>
+    let x := (ctx.names.global? n).getD ""
     match ctx.ctorOf x with
     | some c => fitData ctx c [] v
     | none =>
       match ctx.aliases[x]? with
       | some e =>
-        match (exprToPat e).toOption with
+        match (exprToPat ctx.names e).toOption with
         | some p => fit ctx p v
         | none => (.maybe, [])
-      | none => (.yes, [(.text x, v)])
+      | none => (.yes, [(n, v)])
   | .ctor x _ ps, v =>
     match ctx.ctorOf x with
     | some c => fitData ctx c ps v
@@ -643,7 +648,8 @@ partial def runExpr (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident × 
     match (if q.isNone then env.lookup x else none), x with
     | some v, _ => pure [(v, 0)]
     | none, .loc _ => pure [(.unknown, 0)]
-    | none, .text x =>
+    | none, n =>
+      let x := (ctx.names.global? n).getD ""
       if let some c := ctx.ctorOf x then pure [(.data c [], 0)]
       else if (ctx.ops[x]?).isSome then pure [(.unknown, 0)]
       else if (ctx.bodyOf x).isSome then pure [(.fn x, 0)]
@@ -849,8 +855,9 @@ partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident �
   -- (Asking what a reference points to was built by only looks.)
   | .mark .ctorIs | .mark .shapes => if ctx.lower then handedOn fun n => [(.unknown, n)] else general
   | .name _ (.loc _) => general
-  | .name q (.text x) =>
-    if q.isNone && (env.lookup (.text x)).isSome then general
+  | .name q n =>
+    let x := (ctx.names.global? n).getD ""
+    if q.isNone && (env.lookup n).isSome then general
     else if let some c := ctx.ctorOf x then
       let alts ← runList ctx depth b env args
       pure (alts.map fun (vs, n) =>
@@ -1023,13 +1030,13 @@ def usesBeforeProbe (ctx : ACtx) (outer : List Ident) (x : Ident) (b : Flat.Body
 open Flat in
 /-- Does evaluating this run nothing at all? `quiet` names what only builds a
 value. -/
-partial def stillExpr (b : Body) (quiet : String → Bool) (e : ExprId) : Bool :=
+partial def stillExpr (b : Body) (quiet : Ident → Bool) (e : ExprId) : Bool :=
   match b.expr e with
   | .int _ | .name _ _ | .label _ | .closure _ _ | .ref _ _ => true
   | .tuple es => es.all (stillExpr b quiet)
   | .call _ f args =>
     match b.expr f with
-    | .name _ g => (g.text?.any quiet) && args.all (stillExpr b quiet)
+    | .name _ g => quiet g && args.all (stillExpr b quiet)
     | .mark .ctorIs | .mark .shapes => args.all (stillExpr b quiet)
     | _ => false
   | _ => false
@@ -1042,12 +1049,12 @@ mutual
 /-- Whether `x` is used by this expression before anything in it could fail to
 come back: `some true` if so, `some false` if something that may not come back
 runs first, `none` if neither happens. -/
-partial def firstUse (b : Body) (quiet : String → Bool) (x : Ident) (e : ExprId) : Option Bool :=
+partial def firstUse (b : Body) (quiet : Ident → Bool) (x : Ident) (e : ExprId) : Option Bool :=
   match b.expr e with
   | .tuple es => firstParts b quiet x true false es.toList
   | .call _ f args | .tailCall _ f args =>
     firstParts b quiet x (match b.expr f with
-      | .name _ g => g.text?.any quiet
+      | .name _ g => quiet g
       | .mark .ctorIs | .mark .shapes => true
       | _ => false) false (f :: args.toList)
   | .proj e _ => if isName b x e then some true else firstUse b quiet x e
@@ -1059,7 +1066,7 @@ partial def firstUse (b : Body) (quiet : String → Bool) (x : Ident) (e : ExprI
 /-- The parts of a tuple or call, in order. `x` among them is handed on once
 all are computed, so nothing after it may fail to come back. `builds` says the
 whole only builds a value; otherwise it is a call that may not come back. -/
-partial def firstParts (b : Body) (quiet : String → Bool) (x : Ident) (builds pending : Bool) :
+partial def firstParts (b : Body) (quiet : Ident → Bool) (x : Ident) (builds pending : Bool) :
     List ExprId → Option Bool
   | [] => if pending then some true else if builds then none else some false
   | e :: rest =>
@@ -1077,7 +1084,7 @@ open Flat in
 /-- Is `x` certainly used before anything in these statements could fail to
 come back? Decided from their shape, in the order they are evaluated: a quick
 yes that saves counting along paths. -/
-partial def usedFirst (b : Body) (quiet : String → Bool) (x : Ident) : List StmtId → Bool
+partial def usedFirst (b : Body) (quiet : Ident → Bool) (x : Ident) : List StmtId → Bool
   | [] => false
   | s :: rest =>
     match b.stmt s, rest with
@@ -1300,7 +1307,7 @@ def checkUses (code : Flat.Body) (pos : Option Syntax.Here) (outer : Scope) (bin
   let s ← get
   -- What only computes: the machine's own operations and what builds a value.
   let ctx : ACtx :=
-    { fns := {}, declFns := s.declFns, ctors := s.runCtors, aliases := s.runAliases, ops := s.runOps,
+    { names := s.modules.names, fns := {}, declFns := s.declFns, ctors := s.runCtors, aliases := s.runAliases, ops := s.runOps,
       quiet := intrinsics, exact := s.runExact, now := s.runNow }
   let names := (binds ++ outer).map (·.1)
   for (x, b) in binds do
@@ -1441,10 +1448,11 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
     | some sig => sig.result.isSome
     | none => false
   let ctx : ACtx :=
-    { fns := {}, declFns := s.declFns, ctors := s.runCtors, aliases := s.runAliases, ops := s.runOps,
+    { names := s.modules.names, fns := {}, declFns := s.declFns, ctors := s.runCtors, aliases := s.runAliases, ops := s.runOps,
       quiet := intrinsics, exact := s.runExact, lower := true, sure := sure }
-  let quiet := fun (f : String) =>
-    (ctx.ctorOf f).isSome || (intrinsics.contains f && (ctx.bodyOf f).isNone)
+  let quiet := fun (f : Ident) => match ctx.names.global? f with
+    | some f => (ctx.ctorOf f).isSome || (intrinsics.contains f && (ctx.bodyOf f).isNone)
+    | none => false
   let roots ← mustInfo
   -- What is found here is said first: it names the binding.
   let earlier := (← get).drops
@@ -1713,7 +1721,8 @@ partial def irrefutable : Pattern → M Bool
   | .int _ | .scalar .. | .ctor _ _ _ | .marked _ _ | .array .. => pure false
   | .tuple ps => ps.allM irrefutable
   | .var (.loc _) => pure true
-  | .var (.text x) => do
+  | .var n => do
+    let x := ((← get).global? n).getD ""
     if (← resolveCtor x none).isSome then return false
     return ((((← get).head? x).bind ((← get).aliases[·]?))).isNone
 

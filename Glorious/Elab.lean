@@ -61,15 +61,16 @@ partial def toCorePat : Pattern → M (Core.Pat × List Ident)
     let (ps, names) ← toCorePats args
     pure (.ctor 0 ps, names)
   | .var (.loc i) => pure (.bind, [.loc i])
-  | .var (.text x) => do
+  | .var n => do
+    let x := ((← read).names.global? n).getD ""
     match ← resolveCtor x none with
     | some info =>
       if info.arity == 0 then pure (.ctor info.tag [], [])
       else throw s!"constructor `{x}` takes {info.arity} arguments"
     | none =>
       match (← read).aliases[x]? with
-      | some e => do toCorePat (← liftExcept (Syntax.exprToPat e))
-      | none => pure (.bind, [.text x])
+      | some e => do toCorePat (← liftExcept (Syntax.exprToPat (← read).names e))
+      | none => pure (.bind, [n])
   -- A scalar is the integer it is held as.
   | .scalar _ n => pure (.int n, [])
   | .ctor x q args => do
@@ -123,7 +124,7 @@ def resolveName (scope : Scope) (asked : Option String) (name : Ident) : M Head 
     | some (false, _, a) => return .local a
     | some (true, _, c) => return .cell c
     | none => pure ()
-  let .text x := name | throw s!"unknown name `{← shown name}`"
+  let some x := (← read).names.global? name | throw s!"unknown name `{← shown name}`"
   if let some info ← resolveCtor x qual then return .ctor info
   let g ← read
   if let some info := g.ops.lookup x then
@@ -319,7 +320,8 @@ partial def elabCall (scope : Scope) (isTail : Bool) (f : Flat.ExprId) (args : A
       for (step, next) in rest.zip (rest.drop 1 ++ [Flat.FExpr.int 0]) do
         if let .int i := step then
           match next with
-          | .name q (.text c) =>
+          | .name q cn =>
+            let c := ((← read).names.global? cn).getD ""
             match ← resolveCtor c q with
             | some info => at_ ← emit (.mem .focus [at_, .int i, .int (info.tag : Int)])
             | none => throw s!"`{c}` is not a constructor"
@@ -331,7 +333,8 @@ partial def elabCall (scope : Scope) (isTail : Bool) (f : Flat.ExprId) (args : A
         | .int n => some (Atom.int n)
         | _ => none
       let tag ← match rest.getLast? with
-        | some (.name q (.text c)) =>
+        | some (.name q cn) =>
+          let c := ((← read).names.global? cn).getD ""
           match ← resolveCtor c q with
           | some info => pure (info.tag : Int)
           | none => throw s!"`{c}` is not a constructor"
@@ -902,9 +905,9 @@ def destroyCall (tr : TraitInfo) (env : Array Nat) (d : DictE) (value : Expr) : 
   | some fn =>
     -- (A callable is given up where it is.)
     if fn == Syntax.implFnName Syntax.destroyTrait .callable Syntax.destroyFn then
-      pure (.call dropCallId (.name none (.text "cancel")) [value])
-    else pure (.call dropCallId (.name none (.text fn)) [value])
-  | none => pure (.call dropCallId (.name none (.text "%undestroyed")) [value])
+      pure (.call dropCallId (.name none Known.cancel) [value])
+    else pure (.call dropCallId (.name none (tr.names.ident fn)) [value])
+  | none => pure (.call dropCallId (.name none Known.undestroyed) [value])
 
 /-- The call that destroys what the local `x` holds, if `site` is a place
 where that happens and its type has something to destroy. -/
@@ -933,7 +936,7 @@ second, a constructor's parts from there.) -/
 def destroyersOf (tr : TraitInfo) (D : Destroy) (env : Array Nat) (names : String → String) :
     StateM Copies (List Item) := do
   let unit := Expr.tuple []
-  let name := fun (x : String) => Expr.name none (.text x)
+  let name := fun (x : String) => Expr.name none (tr.names.ident x)
   let value : Ident := .loc 0
   let second : Ident := .loc 1
   let local_ := fun (x : Ident) => Expr.name none x
@@ -1099,14 +1102,14 @@ private partial def untraitCall (tr : TraitInfo) (env : Array Nat) (owner : Synt
     -- implementation's conditions are met by.
     let callee := (← get).idOf f
     match ← (methodOf tr env d idx (some id) : StateM Copies _) with
-    | some fn => mk (← pushExprAs (.name none (.text fn)) callee) args
-    | none => mk (← pushExprAs (.name none (.text "%unresolved")) callee) args
+    | some fn => mk (← pushExprAs (.name none (tr.names.ident fn)) callee) args
+    | none => mk (← pushExprAs (.name none Known.unresolved) callee) args
   -- (A machine operation is given no implementation: it is no function.)
   | some ds, none =>
-    match ((← get).bare? f).bind (·.text?) with
+    match ((← get).bare? f).bind tr.names.global? with
     | some g =>
       if isIntrinsic g then mk f args
-      else mk (← pushExprAs (.name none (.text (← (copyFor tr env id g ds : StateM Copies _)))) ((← get).idOf f)) args
+      else mk (← pushExprAs (.name none (tr.names.ident (← (copyFor tr env id g ds : StateM Copies _)))) ((← get).idOf f)) args
     | none => mk (← untraitExpr tr env owner f) args
   | _, _ => mk (← untraitExpr tr env owner f) args
 
@@ -1268,7 +1271,7 @@ def untraitFn (tr : TraitInfo) (env : Array Nat) (name : String) (params : List 
 /-- A function's calls of copies (`Copies.calls`) written as calls of them,
 of the function each calls as it is now named (a copy for an effect's
 instance, `name@<..>`, where it is one). -/
-def callsCopied (calls : Std.HashMap Nat (List Nat)) : Syntax.Item → StateM Copies Syntax.Item
+def callsCopied (names : Syntax.Names) (calls : Std.HashMap Nat (List Nat)) : Syntax.Item → StateM Copies Syntax.Item
   | .fn name ps annots ret b => do
     if calls.isEmpty then return .fn name ps annots ret b
     let mut b := b
@@ -1276,9 +1279,9 @@ def callsCopied (calls : Std.HashMap Nat (List Nat)) : Syntax.Item → StateM Co
       match b.exprs[i]! with
       | .call c f args | .tailCall c f args =>
         if let some ids := calls[c]? then
-          if let some g := (b.bare? f).bind (·.text?) then
+          if let some g := (b.bare? f).bind names.global? then
             let copy ← askCopy g ids true
-            let (fe, b') := b.add (.name none (.text copy)) (some (b.idOf f))
+            let (fe, b') := b.add (.name none (names.ident copy)) (some (b.idOf f))
             b := { b' with exprs := b'.exprs.set! i (match b'.exprs[i]! with
               | .tailCall .. => .tailCall c fe args
               | _ => .call c fe args) }
@@ -1474,24 +1477,24 @@ private def withSelfLabel (b : Flat.Body) : Flat.Body := Id.run do
 
 /-- The program without the functions nothing reaches from `main` or from a
 coercion, which a call may be given without its being written. -/
-def reachable (roots : List String) (items : List Syntax.Item) : List Syntax.Item := Id.run do
+def reachable (names : Syntax.Names) (roots : List String) (items : List Syntax.Item) : List Syntax.Item := Id.run do
   -- The function for a case that cannot be, if something is written with it
   -- and it is not yet there.
   let defined := items.any fun
     | .fn name _ _ _ _ => name == neverName
     | _ => false
   let wanted := items.any fun
-    | .fn _ _ _ _ b => (b.fvClauses b.roots).contains (.text neverName)
+    | .fn _ _ _ _ b => (b.fvClauses b.roots).any (·.is Known.never)
     | _ => false
   let items := if wanted && !defined then
-      Syntax.Item.fn neverName [] [] none (Flat.ofClauses [.mk [] [.expr (.tailCall 0 (.name none (.text neverName)) [])]]) :: items
+      Syntax.Item.fn neverName [] [] none (Flat.ofClauses [.mk [] [.expr (.tailCall 0 (.name none Known.never) [])]]) :: items
     else items
   let bodies : Std.HashMap String (List String) := items.foldl (init := {}) fun acc item =>
     match item with
     | .fn name _ _ _ b =>
-      acc.insert name ((acc.getD name []) ++ (b.fvClauses b.roots).filterMap (·.text?))
+      acc.insert name ((acc.getD name []) ++ (b.fvClauses b.roots).filterMap names.global?)
     -- (A name for an expression, a constant's: what the expression uses.)
-    | .alias name b e => acc.insert name ((acc.getD name []) ++ (b.fvExpr [] e).filterMap (·.text?))
+    | .alias name b e => acc.insert name ((acc.getD name []) ++ (b.fvExpr [] e).filterMap names.global?)
     | _ => acc
   let mut seen : Std.HashSet String := {}
   let mut todo := roots

@@ -188,7 +188,8 @@ partial def nameUseExpr (b : Body) (noDefers : Bool) (x : Ident) (e : ExprId) : 
   -- of `x`.)
   | .call _ f #[a, i] =>
     match b.expr f with
-    | .name _ (.text "index") =>
+    | .name _ g =>
+      if !g.is Known.index then b.foldDirect (fun u e => u.or (b.nameUseExpr noDefers x e)) {} e else
       if b.placeRoot a == some x then ({ indexed := true } : NameUse).or (b.nameUseExpr noDefers x i)
       else b.foldDirect (fun u e => u.or (b.nameUseExpr noDefers x e)) {} e
     | _ => b.foldDirect (fun u e => u.or (b.nameUseExpr noDefers x e)) {} e
@@ -251,7 +252,7 @@ partial def borrowAfterValue (b : Body) (x : Ident) (seen : Bool) (e : ExprId) :
   let branches : Option (ExprId × ExprId × ExprId) := match b.expr e with
     | .call _ f #[i, other] =>
       match (b.name? f).map (·.2), b.expr i with
-      | some (Ident.text "else"), .call _ g #[c, first] => if (b.name? g).map (·.2) == some (Ident.text "if") then some (c, first, other) else none
+      | some el, .call _ g #[c, first] => if !el.is Known.else_ then none else if ((b.name? g).map (·.2)).any (·.is Known.if_) then some (c, first, other) else none
       | _, _ => none
     | _ => none
   match branches with
@@ -342,15 +343,16 @@ end
 
 /-- The characters of a text written out (`"..."`, the prelude's `StrChar`s
 ending in `StrEnd`, as the parser writes it), if it is one. -/
-partial def textCodes (b : Body) (e : ExprId) : Option (List Nat) :=
+partial def textCodes (names : Names) (b : Body) (e : ExprId) : Option (List Nat) :=
   match b.expr e with
-  | .name _ (.text x) => if lastSegment x == textEndName then some [] else none
+  | .name _ x => if (names.global? x).any (lastSegment · == textEndName) then some [] else none
   | .call _ f #[c, rest] =>
     match b.expr f, b.expr c with
-    | .name _ (.text x), .call _ g #[n] =>
-      if lastSegment x != textCharName then none else
+    | .name _ x, .call _ g #[n] =>
+      if !(names.global? x).any (lastSegment · == textCharName) then none else
       match b.expr g, b.expr n with
-      | .name _ (.text y), .int code => if scalarMakers[y]? == some "char" then (textCodes b rest).map (code.toNat :: ·) else none
+      | .name _ y, .int code =>
+        if ((names.global? y).bind (scalarMakers[·]?)) == some "char" then (textCodes names b rest).map (code.toNat :: ·) else none
       | _, _ => none
     | _, _ => none
   | _ => none
@@ -405,6 +407,39 @@ def partRead (b : Body) (x : Ident) (e : ExprId) : Option String :=
   | _ => none
 
 end Body
+
+/-- A pattern with each name it tests for that the table has numbered by it. -/
+partial def numberedPat (t : Names) : Pattern → Pattern
+  | .var (.text s) => .var (t.ident s)
+  | .ctor c q ps => .ctor c q (ps.map (numberedPat t))
+  | .tuple ps => .tuple (ps.map (numberedPat t))
+  | .marked m ps => .marked m (ps.map (numberedPat t))
+  | .array ps r => .array (ps.map (numberedPat t)) r
+  | p => p
+
+/-- The body with each name it names that the table has numbered by it
+(`Ident.glob`), as Zig's semantic analysis interns its input's names: what
+reads it after compares and finds them by number. -/
+def Body.numbered (t : Names) (b : Body) : Body :=
+  let num := fun (x : Ident) => match x with
+    | .text s => t.ident s
+    | x => x
+  { b with
+    exprs := b.exprs.map fun n => match n with
+      | .name q x => .name q (num x)
+      | n => n
+    stmts := b.stmts.map fun s => match s with
+      | .let_ p v => .let_ (numberedPat t p) v
+      | s => s
+    clauses := b.clauses.map fun c => { c with pats := c.pats.map (numberedPat t) }
+    values := b.values.map num }
+
+/-- Every body of an item numbered (`Body.numbered`), a constant's too. -/
+partial def Item.numbered (t : Names) : Item → Item
+  | .alias n b e => .alias n (b.numbered t) e
+  | .module n (some body) => .module n (some (body.map (Item.numbered t)))
+  | .pub parent item => .pub parent (Item.numbered t item)
+  | item => item.mapBodies (·.numbered t)
 
 /-! ## Rewrites: copies of what changes, the rest left where it is -/
 
@@ -946,11 +981,11 @@ where it is, `*element_at(&a, i)`; none where `a` is not such a place. -/
 def elementRead (b : Body) (id : Nat) (a i : ExprId) : Build (Option ExprId) := do
   -- (`a[i][j]`: the element of the element, where it is.)
   let isElement : ExprId → Bool := fun e => match b.expr e with
-    | .call _ g _ => (b.name? g).map (·.2) == some (Ident.text "element_at")
+    | .call _ g _ => ((b.name? g).map (·.2)).any (·.is Known.elementAt)
     | _ => false
   if let .deref inner := b.expr a then
     if isElement inner then
-      return some (← pushExpr (.deref (← pushExpr (.call id (← pushExpr (.name none (.text "element_at"))) #[inner, i]))))
+      return some (← pushExpr (.deref (← pushExpr (.call id (← pushExpr (.name none Known.elementAt)) #[inner, i]))))
   -- (`a[i].f[j]`: the element of a field of the element, through the
   -- element's reference, held for it.)
   let rec fieldsOfElement (e : ExprId) (fuel : Nat) : Option (ExprId × List PathStep × Nat) :=
@@ -968,7 +1003,7 @@ def elementRead (b : Body) (id : Nat) (a i : ExprId) : Build (Option ExprId) := 
       let held ← modifyGet (·.newLocal s!"%element{id}")
       let first ← pushStmt (.let_ (.var held) r)
       let base ← pushExpr (.refField fid false held path true)
-      let read ← pushExpr (.deref (← pushExpr (.call id (← pushExpr (.name none (.text "element_at"))) #[base, i])))
+      let read ← pushExpr (.deref (← pushExpr (.call id (← pushExpr (.name none Known.elementAt)) #[base, i])))
       return some (← pushExpr (.labelScope (.text "%block") #[first, ← pushStmt (.expr read)]))
   -- (A name, or a path of fields from one, borrowed where it is, as Rust's
   -- `x[i]` is `*x.index(i)`: through the reference it holds where it holds
@@ -990,7 +1025,7 @@ def elementRead (b : Body) (id : Nat) (a i : ExprId) : Build (Option ExprId) := 
     | _, some (x, path, fid) => if fid != 0 then some <$> pushExpr (.refField fid false x path false) else pure none
     | _, none => pure none
   match base with
-  | some r => some <$> pushExpr (.deref (← pushExpr (.call id (← pushExpr (.name none (.text "element_at"))) #[r, i])))
+  | some r => some <$> pushExpr (.deref (← pushExpr (.call id (← pushExpr (.name none Known.elementAt)) #[r, i])))
   | none => pure none
 
 mutual
@@ -1066,7 +1101,7 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
         | _, _ => false
       let isElement := fun (e : ExprId) => match b.expr e with
         | .deref inner => match b.expr inner with
-          | .call _ g _ => (b.name? g).map (·.2) == some (Ident.text "element_at")
+          | .call _ g _ => ((b.name? g).map (·.2)).any (·.is Known.elementAt)
           | _ => false
         | _ => false
       let givenOf := fun (k : Nat) (receiver : ExprId) => (do
@@ -1082,7 +1117,7 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
         -- name of its own for the statement, a variable, for the checker
         -- to say how the call takes it, `Mark.held`.)
         let made : Bool := match b.expr receiver with
-          | .call _ g _ => (b.name? g).map (·.2) != some (Ident.text "element_at")
+          | .call _ g _ => !((b.name? g).map (·.2)).any (·.is Known.elementAt)
           | .name none x => b.isValueName x
           | _ => false
         if made then
@@ -1099,7 +1134,7 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
               | .deref r => r
               | _ => inner
             let atElement : Bool := match b.expr r with
-              | .call _ g _ => (b.name? g).map (·.2) == some (Ident.text "element_at")
+              | .call _ g _ => ((b.name? g).map (·.2)).any (·.is Known.elementAt)
               | _ => false
             let inner' ← if atElement then
                 some <$> pushExpr (.call (id + 600000 + k) (← pushExpr (.mark .held)) #[r])
@@ -1126,7 +1161,7 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
       match b.expr r with
       | .call _ g _ =>
         -- (By name: a numbered field, `.0`, is read of the element as it is.)
-        if (b.name? g).map (·.2) == some (Ident.text "element_at") && field.toNat?.isNone then pushExpr (.fieldOf fid r field)
+        if ((b.name? g).map (·.2)).any (·.is Known.elementAt) && field.toNat?.isNone then pushExpr (.fieldOf fid r field)
         else if inner' == inner then pure e else pushExpr (.fieldOf fid inner' field)
       | _ => if inner' == inner then pure e else pushExpr (.fieldOf fid inner' field)
     | _ => if inner' == inner then pure e else pushExpr (.fieldOf fid inner' field)
@@ -1154,7 +1189,7 @@ partial def receiverStmts : List StmtId → Build (List StmtId)
         -- (`a[i] = v` is written where it is: what is below it is looked at.)
         let t ← match b.expr target with
           | .call id f #[a, i] =>
-            if (b.name? f).map (·.2) == some (Ident.text "index") then do
+            if ((b.name? f).map (·.2)).any (·.is Known.index) then do
               pushExpr (.call id f #[← receiverExpr a, ← receiverExpr i])
             else receiverExpr target
           | _ => receiverExpr target

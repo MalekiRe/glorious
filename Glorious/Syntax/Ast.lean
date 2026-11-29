@@ -138,17 +138,27 @@ text. -/
 inductive Ident where
   | text (s : String)
   | loc (i : Nat)
+  /-- What the program declares, by its number in the table of names
+  (`Names`): as each name a body names is, once the table is made
+  (`Flat.Body.numbered`), as Zig's semantic analysis interns the names its
+  input has as text. -/
+  | glob (i : Nat)
   deriving BEq, Hashable, Inhabited, Repr
 
-/-- The text of a name that is not a local. -/
+/-- The text of a name not resolved or not numbered yet. -/
 def Ident.text? : Ident → Option String
   | .text s => some s
-  | .loc _ => none
+  | _ => none
 
 /-- The number of a local. -/
 def Ident.loc? : Ident → Option Nat
   | .loc i => some i
-  | .text _ => none
+  | _ => none
+
+/-- The number of what the program declares. -/
+def Ident.glob? : Ident → Option Nat
+  | .glob i => some i
+  | _ => none
 
 /-- A surface pattern. A bare name is a binder unless it resolves to a
 constructor or a declared constant.
@@ -375,7 +385,16 @@ def builtinNames : Array String :=
   #["", "Int", "&mut", "&", "'", "'given", "%Cons", "%Snoc", "%Spread", "%proj", "%gat", "Fixed",
     "Z", "B0", "B1", "%never",
     "i8", "i16", "i32", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128", "f32", "f64", "bool", "char",
-    "%Destroy", "%destroy", "Drop", "drop"]
+    "%Destroy", "%destroy", "Drop", "drop",
+    -- (The prelude's functions the compiler itself calls or looks for, and
+    -- those it writes no body for: each the same number in every table.)
+    "if", "else", "index", "element_at", "place_at", "deref", "deref_mut", "replace", "swap",
+    "cancel", "overwrite", "read_out", "transmute", "static_bytes", "str_at",
+    "fixed_make", "fixed_at", "fixed_len_at", "fixed_len", "fixed_get", "fixed_set", "fixed_fill",
+    "int_add", "int_sub", "int_mul",
+    "spread_split", "spread_split_as", "spread_cons", "spread_cons_as",
+    "spread_snoc", "spread_snoc_as", "spread_call", "spread_call_as",
+    "eq", "ne", "lt", "gt", "le", "ge", "c_callback", "%unresolved", "%undestroyed"]
 
 /-- A type as an entry of the table (`Names.nodes`): its head's number and
 its parts' numbers, what it performs and holds not part of it (as
@@ -454,12 +473,91 @@ structure Names where
 not one. -/
 def builtinId? (n : String) : Option Nat := builtinNames.idxOf? n
 
+/-- The builtin name `n` as a body names it, numbered (`builtinNames`). -/
+def known (n : String) : Ident := .glob ((builtinId? n).getD 0)
+
+-- The names the compiler itself names, numbered (`builtinNames`): each
+-- compared by its number.
+namespace Known
+def if_ : Ident := known "if"
+def else_ : Ident := known "else"
+def index : Ident := known "index"
+def elementAt : Ident := known "element_at"
+def placeAt : Ident := known "place_at"
+def deref : Ident := known "deref"
+def derefMut : Ident := known "deref_mut"
+def replace : Ident := known "replace"
+def swap : Ident := known "swap"
+def cancel : Ident := known "cancel"
+def overwrite : Ident := known "overwrite"
+def readOut : Ident := known "read_out"
+def transmute : Ident := known "transmute"
+def staticBytes : Ident := known "static_bytes"
+def strAt : Ident := known "str_at"
+def fixedMake : Ident := known "fixed_make"
+def fixedAt : Ident := known "fixed_at"
+def fixedLenAt : Ident := known "fixed_len_at"
+def fixedLen : Ident := known "fixed_len"
+def fixedGet : Ident := known "fixed_get"
+def fixedSet : Ident := known "fixed_set"
+def fixedFill : Ident := known "fixed_fill"
+def intAdd : Ident := known "int_add"
+def intSub : Ident := known "int_sub"
+def intMul : Ident := known "int_mul"
+def spreadSplit : Ident := known "spread_split"
+def spreadSplitAs : Ident := known "spread_split_as"
+def spreadCons : Ident := known "spread_cons"
+def spreadConsAs : Ident := known "spread_cons_as"
+def spreadSnoc : Ident := known "spread_snoc"
+def spreadSnocAs : Ident := known "spread_snoc_as"
+def spreadCall : Ident := known "spread_call"
+def spreadCallAs : Ident := known "spread_call_as"
+def eq : Ident := known "eq"
+def ne : Ident := known "ne"
+def lt : Ident := known "lt"
+def gt : Ident := known "gt"
+def le : Ident := known "le"
+def ge : Ident := known "ge"
+def cCallback : Ident := known "c_callback"
+def unresolved : Ident := known "%unresolved"
+def undestroyed : Ident := known "%undestroyed"
+def never : Ident := known "%never"
+def drop : Ident := known "drop"
+end Known
+
+/-- Is `x` the name `n`, as a body names it numbered (`Known`) or, before
+names are numbered, as written? -/
+@[inline] def Ident.is (x : Ident) (n : Ident) : Bool :=
+  x == n || match x, n with
+    | .text s, .glob i => builtinNames[i]? == some s
+    | _, _ => false
+
+/-- `text` as a body names it once the table numbers it: by its number
+where the table has it. -/
+def Names.ident (t : Names) (text : String) : Ident :=
+  match t.ids[text]? with
+  | some i => .glob i
+  | none => .text text
+
+/-- The text of the name numbered `i`. -/
+def Names.textOf (t : Names) (i : Nat) : String := ((t.infos[i]?).map (·.text)).getD ""
+
+/-- The text of what a body names that the program declares, numbered or
+not yet: none of a local. -/
+def Names.global? (t : Names) : Ident → Option String
+  | .text s => some s
+  | .glob i => some (t.textOf i)
+  | .loc _ => none
+
 instance : Hashable Names := ⟨fun t => hash t.infos⟩
 
 /-- `text` in the table, with what is said of it where it is new. -/
 def Names.intern (t : Names) (text : String) (library : Bool := false) (copyOf : Option Nat := none) : Names :=
-  if t.ids.contains text then t
-  else { infos := t.infos.push { text, library, copyOf }, ids := t.ids.insert text t.infos.size }
+  match t.ids[text]? with
+  -- (A builtin name the library declares: the library's.)
+  | some i => if library && i < builtinNames.size && !((t.infos[i]?).any (·.library)) then
+      { t with infos := t.infos.modify i ({ · with library := true }) } else t
+  | none => { infos := t.infos.push { text, library, copyOf }, ids := t.ids.insert text t.infos.size }
 
 /-- `text`'s entry with `f` done to it, `text` added first where it is not
 in the table. -/
@@ -1302,7 +1400,7 @@ structure Body where
   /-- The names it names that are constructors or constants, not variables,
   as the resolver found them: what a pass after it asks of a name
   (`isValueName`). -/
-  values : Array String := #[]
+  values : Array Ident := #[]
   /-- The text of each local, by its number (`Ident.loc`): only to be
   shown. -/
   locals : Array String := #[]
@@ -1317,9 +1415,7 @@ def Body.madeAs? (b : Body) (x : Ident) : Option MadeAs := (b.made.find? (·.1 =
 
 /-- Is `x` a constructor or a constant where the body names it, as the
 resolver found? -/
-def Body.isValueName (b : Body) : Ident → Bool
-  | .text x => b.values.contains x
-  | .loc _ => false
+def Body.isValueName (b : Body) (x : Ident) : Bool := b.values.contains x
 
 /-- `x` made for `what`. -/
 def Body.noteMade (b : Body) (x : Ident) (what : MadeAs) : Body := { b with made := b.made.push (x, what) }
@@ -1329,9 +1425,11 @@ def Body.newLocal (b : Body) (text : String) : Ident × Body :=
   (.loc b.locals.size, { b with locals := b.locals.push text })
 
 /-- How the name `x` is shown: a local's text, or the name's. -/
-def Body.shown (b : Body) : Ident → String
+def Body.shown (b : Body) (x : Ident) (names : Names := {}) : String :=
+  match x with
   | .text s => s
   | .loc i => b.locals.getD i s!"%local{i}"
+  | .glob i => ((names.infos[i]?).map (·.text)).getD s!"%global{i}"
 
 /-- Above the identities of the nodes the checker makes to read a body:
 those the elaborator makes, which the checker's types are not of, are
@@ -1598,20 +1696,21 @@ def NameUse.or (a b : NameUse) : NameUse :=
     a.valued || b.valued, a.valuedInside || b.valuedInside, a.looked || b.looked, a.indexed || b.indexed⟩
 
 /-- A constant expression read as a pattern. -/
-partial def exprToPat : Expr → Except String Pattern
+partial def exprToPat (names : Names) : Expr → Except String Pattern
   | .int n => pure (.int n)
-  | .name q x => pure (match q, x with
-    | some _, .text s => .ctor s q []
+  | .name q x => pure (match q, names.global? x with
+    | some _, some s => .ctor s q []
     | _, _ => .var x)
   -- A constant written with its type is its value; a path, what it names.
-  | .call _ (.mark .ascribe) (value :: _) => exprToPat value
-  | .call _ (.mark .path) [value] => exprToPat value
+  | .call _ (.mark .ascribe) (value :: _) => exprToPat names value
+  | .call _ (.mark .path) [value] => exprToPat names value
   -- (A scalar's value, the prelude's `u8_of(5)`: the scalar.)
-  | .call _ (.name q (.text x)) args => do
+  | .call _ (.name q f) args => do
+    let some x := names.global? f | throw "this constant cannot be used as a pattern"
     if let (some t, [.int n]) := (scalarMakers[x]?, args) then return .scalar t n
-    pure (.ctor x q (← args.mapM exprToPat))
+    pure (.ctor x q (← args.mapM (exprToPat names)))
   | .tuple args => do
-    pure (.tuple (← args.mapM exprToPat))
+    pure (.tuple (← args.mapM (exprToPat names)))
   | _ => throw "this constant cannot be used as a pattern"
 
 /-- What a callable's uses are to the code it is written in. -/

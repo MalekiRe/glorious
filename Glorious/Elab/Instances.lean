@@ -39,6 +39,8 @@ structure Copy where
   copied : List String
   opOf : List (String × String)
   self : String × String
+  /-- The table, by which a body's names are read. -/
+  names : Syntax.Names := {}
 
 def Copy.key (c : Copy) (off len : Nat) : String :=
   ", ".intercalate (((c.types.drop off).take len).map TypeExpr.spell)
@@ -59,8 +61,9 @@ def copyRewrite (c : Copy) : Flat.FRewrite where
   onExpr go b e :=
     let named := fun (id : Nat) (f : Flat.ExprId) (args : Array Flat.ExprId) (tail : Bool) =>
       match b.expr f with
-      | .name q (.text x) => some (do
-        let f' ← Flat.pushExprAs (.name q (.text (c.callee id x))) (b.idOf f)
+      | .name q n => (c.names.global? n).map fun x => (do
+        let callee := c.callee id x
+        let f' ← Flat.pushExprAs (.name q (if callee == x then n else c.names.ident callee)) (b.idOf f)
         let args' ← args.mapM go.ex
         Flat.pushExprAs (if tail then .tailCall id f' args' else .call id f' args') (b.idOf e))
       | _ => none
@@ -147,7 +150,7 @@ partial def instancesOf (b : Blocks) (written : List Item) : Except String Insta
     | _ => none
   let opOf := effects.flatMap fun (name, _, ops) => ops.map fun o => (o.name, name)
   let copyOf := fun (f name : String) (types : List TypeExpr) (item : Syntax.Item) =>
-    let c : Copy := ⟨tableOf f, types, several, copied, opOf, (f, name)⟩
+    let c : Copy := ⟨tableOf f, types, several, copied, opOf, (f, name), b.names⟩
     match item with
     | .fn _ ps annots ret body => Syntax.Item.fn name ps annots ret ((copyRewrite c).body body)
     | other => other

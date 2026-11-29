@@ -49,7 +49,7 @@ def oneExpr (b : Flat.Body) : Option (List Pattern × Flat.ExprId) :=
 `env` and the functions `fns`, if it is one: numbers, `int_add`, `int_sub`
 and `int_mul` of numbers, and calls of functions whose one clause takes plain
 names and is one expression. `fuel` bounds the calls followed. -/
-partial def foldInt (fns : Std.HashMap String Flat.Body) (env : List (Ident × Int)) (fuel : Nat)
+partial def foldInt (names : Syntax.Names) (fns : Std.HashMap String Flat.Body) (env : List (Ident × Int)) (fuel : Nat)
     (b : Flat.Body) (e : Flat.ExprId) : Option Int :=
   match b.expr e with
   | .int n => some n
@@ -60,45 +60,47 @@ partial def foldInt (fns : Std.HashMap String Flat.Body) (env : List (Ident × I
     -- nothing of its number.)
     if b.mark? fe == some .ascribe || b.mark? fe == some .inst then
       match args[0]? with
-      | some a => foldInt fns env (fuel - 1) b a
+      | some a => foldInt names fns env (fuel - 1) b a
       | none => none
     else
       let f ← b.bare? fe
-      let vals ← args.toList.mapM (foldInt fns env (fuel - 1) b)
+      let vals ← args.toList.mapM (foldInt names fns env (fuel - 1) b)
       let fits := fun (n : Int) =>
         if -9223372036854775808 ≤ n && n ≤ 9223372036854775807 then some n else none
-      let f ← f.text?
-      match f, vals with
-      | "int_add", [x, y] => fits (x + y)
-      | "int_sub", [x, y] => fits (x - y)
-      | "int_mul", [x, y] => fits (x * y)
-      | _, _ =>
-        match fns[f]? with
-        | some fb =>
-          match oneExpr fb with
-          | some (pats, body) =>
-            let names ← pats.mapM fun
-              | .var x => some x
-              | _ => none
-            if names.length != vals.length then none
-            else foldInt fns (names.zip vals) (fuel - 1) fb body
-          | none => none
-        | none => none
+      match vals with
+      | [x, y] =>
+        if f.is Known.intAdd then fits (x + y)
+        else if f.is Known.intSub then fits (x - y)
+        else if f.is Known.intMul then fits (x * y)
+        else called f vals
+      | _ => called f vals
   | _ => none
+where
+  /-- A call of a function whose one clause takes plain names and is one
+  expression, worked out. -/
+  called (f : Ident) (vals : List Int) : Option Int := do
+    let f ← names.global? f
+    let fb ← fns[f]?
+    let (pats, body) ← oneExpr fb
+    let params ← pats.mapM fun
+      | .var x => some x
+      | _ => none
+    if params.length != vals.length then none
+    else foldInt names fns (params.zip vals) (fuel - 1) fb body
 
 /-- Each call of a function that takes nothing and works out to a number
 (`known`) written as that number. -/
-def foldRewrite (known : Std.HashMap String Int) : Flat.FRewrite where
+def foldRewrite (names : Syntax.Names) (known : Std.HashMap String Int) : Flat.FRewrite where
   onExpr _ b e :=
     match b.expr e with
     | .call id fe args =>
-      match (b.bare? fe).bind (·.text?), args.toList with
+      match (b.bare? fe).bind names.global?, args.toList with
       | some f, [] => known[f]?.map fun n => Flat.pushExpr (.int n)
       | f, inner :: rest =>
         if f.isNone && (b.mark? fe).isNone then none else
         match b.expr inner with
         | .call _ g #[] =>
-          match (b.bare? g).bind (·.text?) >>= (known[·]?) with
+          match (b.bare? g).bind names.global? >>= (known[·]?) with
           | some n =>
             if b.mark? fe == some .inst then some (Flat.pushExpr (.int n))
             else some (do
@@ -111,14 +113,14 @@ def foldRewrite (known : Std.HashMap String Int) : Flat.FRewrite where
 
 /-- A program with every call of a function that takes nothing and works out
 to a number written as that number. -/
-def foldConstants (items : List Syntax.Item) : List Syntax.Item :=
+def foldConstants (names : Syntax.Names) (items : List Syntax.Item) : List Syntax.Item :=
   let fns : Std.HashMap String Flat.Body := items.foldl (init := {}) fun m item => match item with
     | .fn name _ _ _ b => m.insertIfNew name b
     | _ => m
   let known : Std.HashMap String Int := items.foldl (init := {}) fun m item => match item with
     | .fn name _ _ _ b =>
       match oneExpr b with
-      | some ([], body) => match foldInt fns [] 64 b body with
+      | some ([], body) => match foldInt names fns [] 64 b body with
         | some n => m.insertIfNew name n
         | none => m
       | _ => m
@@ -128,9 +130,9 @@ def foldConstants (items : List Syntax.Item) : List Syntax.Item :=
     | .fn name ps annots ret b =>
       -- (Only the functions that call one are written again.)
       let calls := fun (n : Flat.FExpr) => match n with
-        | .call _ fe #[] => ((b.bare? fe).bind (·.text?)).any known.contains
+        | .call _ fe #[] => ((b.bare? fe).bind names.global?).any known.contains
         | _ => false
-      if b.roots.any (b.anyClause calls) then .fn name ps annots ret ((foldRewrite known).body b)
+      if b.roots.any (b.anyClause calls) then .fn name ps annots ret ((foldRewrite names known).body b)
       else .fn name ps annots ret b
     | item => item
 
@@ -352,7 +354,7 @@ def heldFirst (names : Syntax.Names) (x : Ident) (at_ : Option (Nat × Nat) := n
         | 0 => false
         | fuel + 1 =>
           (match b.expr a with
-            | .call _ g _ => (((b.bare? g).bind (·.text?)).bind names.packOf?).any (·.contains (b.shown x))
+            | .call _ g _ => (((b.bare? g).bind names.global?).bind names.packOf?).any (·.contains (b.shown x))
             | _ => false) || (b.children a).any (packs fuel)
       -- (The test, `(clauses)(e)`, the clauses building what the `is`
       -- finds; or the block that is a `while`'s test, `{ e is Some(x) }`.)
@@ -619,21 +621,21 @@ def givenBody (taking : Std.HashSet Nat) (body : Flat.Body) : Flat.Body :=
 of `name` made that scalar, `u8_of(200)`, and each text where `&str` is
 wanted its bytes (`lits`, by the function and the node's identity): Core's
 types say which whole numbers are what. -/
-def scalarBody (lits : Std.HashMap (String × Nat) LitAs) (name : String) (body : Flat.Body) : Flat.Body :=
+def scalarBody (names : Syntax.Names) (lits : Std.HashMap (String × Nat) LitAs) (name : String) (body : Flat.Body) : Flat.Body :=
   let rw : Flat.FRewrite :=
     { onExpr := fun _ body e => (lits[(name, body.idOf e)]?).map fun t => do
         -- (A text where `&str` is wanted: its UTF-8 bytes, from the
         -- program's start, borrowed.)
         match t with
         | .text =>
-          let bytes := (String.ofList (((body.textCodes e).getD []).map Char.ofNat)).toUTF8.toList
-          let at_ ← Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none (.text "static_bytes")))
+          let bytes := (String.ofList (((body.textCodes names e).getD []).map Char.ofNat)).toUTF8.toList
+          let at_ ← Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none Known.staticBytes))
             (← bytes.toArray.mapM fun b => Flat.pushExpr (.int b.toNat)))
-          return ← Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none (.text "str_at")))
+          return ← Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none Known.strAt))
             #[at_, ← Flat.pushExpr (.int bytes.length)])
         | .scalar t =>
           let lit ← Flat.pushExpr (body.expr e)
-          Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none (.text s!"{t}_of"))) #[lit]) }
+          Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none (names.ident s!"{t}_of"))) #[lit]) }
   rw.body body
 
 /-- A function's body with each local the checker found to be a place

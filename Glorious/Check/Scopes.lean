@@ -31,12 +31,13 @@ partial def normPat : Pattern → M NPat
   | .tuple ps => do
     pure (.tuple (← ps.mapM normPat))
   | .var (.loc _) => pure .any
-  | .var (.text x) => do
+  | .var n => do
+    let x := ((← get).global? n).getD ""
     match ← resolveCtor x none with
     | some (name, _) => pure (.ctor name [])
     | none =>
       match (((← get).head? x).bind ((← get).aliases[·]?)) with
-      | some e => do normPat (← match Syntax.exprToPat e with | .ok p => pure p | .error m => throw m)
+      | some e => do normPat (← match Syntax.exprToPat (← get).modules.names e with | .ok p => pure p | .error m => throw m)
       | none => pure .any
   | .scalar _ n => pure (.int n)
   | .ctor x q ps => do

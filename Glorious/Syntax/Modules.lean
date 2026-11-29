@@ -814,6 +814,7 @@ partial def patternShape : Pattern → String
   | .scalar t n => s!"{n}{t}"
   | .var (.text x) => if x.startsWith "%ref" then "&" else s!"({x})"
   | .var (.loc i) => s!"({i})"
+  | .var (.glob i) => s!"(#{i})"
   | .tuple ps => "(" ++ ",".intercalate (ps.map patternShape) ++ ")"
   | .ctor name qual args =>
     s!"{qual.getD ""}::{name}(" ++ ",".intercalate (args.map patternShape) ++ ")"
@@ -844,7 +845,7 @@ def refNamesOf (ctx : Ctx) : RefNames R where
     | .text x => match lookupIn (ctx.of x) .value x with
       | some e => if e.kind == .ctor then 1 else if e.kind == .const then 2 else 0
       | none => 0
-    | .loc _ => 0
+    | _ => 0
   ctor name qual args := do
     let (_, global, entry) ← resolveValue ctx [] qual name
     -- Fields given by name are put in the declared order first.
@@ -871,8 +872,9 @@ partial def resolvePattern (ctx : Ctx) : Pattern → R (Pattern × List String)
   | .wild => pure (.wild, [])
   | .int n => pure (.int n, [])
   | .scalar t n => pure (.scalar t n, [])
-  -- (A local already: one a pass made.)
+  -- (A local already: one a pass made; or what the table numbers.)
   | .var (.loc i) => pure (.var (.loc i), [])
+  | .var (.glob i) => pure (.var (.glob i), [])
   | .var (.text x) => do
     -- A constructor or a constant, if the name is one; else a new name.
     match lookupIn (ctx.of x) .value x with
@@ -1012,7 +1014,7 @@ partial def nestedRefsF (clauses : Array ClauseId) (within : Bool := false) : RF
   for x in given do modifyThe Flat.Body (·.noteMade x .again)
   let later := Ident.text s!"%later{k}"
   let after ← nestedRefsF rest.toArray true
-  let never := fun (_ : Unit) => (do fpush (.tailCall 0 (← fpush (.name none (.text "%never"))) #[]) : RF ExprId)
+  let never := fun (_ : Unit) => (do fpush (.tailCall 0 (← fpush (.name none Known.never)) #[]) : RF ExprId)
   -- (The clauses that follow are tried only for what is left: that all of
   -- them together take every case is asked once, of all as written.)
   let after ← if after.isEmpty then pure after
@@ -1058,8 +1060,8 @@ def resolveName (ctx : Ctx) (bound : List (String × Ident)) (qual : Option Stri
     -- even where the program has a name of its own that is the same.
     let qual' := if qual == some "%prelude" && (bound.lookup name').isSome then some "%prelude" else qual'
     if let some en := entry then
-      if (en.kind == .ctor || en.kind == .const) && !(← get).values.contains name' then
-        modify fun b => { b with values := b.values.push name' }
+      if (en.kind == .ctor || en.kind == .const) && !(← get).values.contains (.text name') then
+        modify fun b => { b with values := b.values.push (.text name') }
     -- An operation, or a trait's function, named where it is not called: a
     -- callable that performs it, or calls it, with what it is given (10.8).
     if let some en := entry then

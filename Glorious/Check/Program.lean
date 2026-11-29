@@ -568,9 +568,10 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
   let names := decls.map (·.name)
   -- (A name that stands for an expression, a constant's, mentions what that
   -- does: the function that works the constant out.)
+  let gl := (← get).global?
   let aliasOf : Std.HashMap String (List String) := Elab.firstOf (items.filterMap fun
-    | .alias name b e => some (name, (b.fvExpr [] e).filterMap (·.text?))
-    | .pub _ (.alias name b e) => some (name, (b.fvExpr [] e).filterMap (·.text?))
+    | .alias name b e => some (name, (b.fvExpr [] e).filterMap gl)
+    | .pub _ (.alias name b e) => some (name, (b.fvExpr [] e).filterMap gl)
     | _ => none)
   let nameSet : Std.HashSet String := names.foldl (·.insert ·) {}
   -- (And the functions a dot call in it may turn out to be of, the types'
@@ -578,7 +579,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
   let modules := (← get).modules
   -- (What each function mentions, found once for each.)
   let mentioned : Std.HashMap String (List String) := decls.foldl (fun m d =>
-    let fvs := (d.body.fvClauses d.body.roots).filterMap (·.text?)
+    let fvs := (d.body.fvClauses d.body.roots).filterMap gl
     let alts := if modules.dotAlts.isEmpty then [] else
       (d.body.callIdsClauses d.body.roots).flatMap
         fun id => (dotAltsOf modules id).getD []
@@ -684,7 +685,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
       let bad : Std.HashSet String := .ofList (failedDecls.toList.flatMap (·.1))
       let namesOf := fun (d : FnDecl) =>
         (d.annots.filterMap id ++ d.ret.toList).flatMap typeExprNames
-          ++ (d.body.fvClauses d.body.roots).filterMap (·.text?)
+          ++ (d.body.fvClauses d.body.roots).filterMap gl
           ++ d.body.exprs.toList.flatMap fun | .type t => typeExprNames t | _ => []
       let mut blocked : Std.HashSet String := {}
       for d in decls do
@@ -757,7 +758,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     for im in ((← get).impls.toList.drop before).filter (fun im => blanket im || packed im) do
       for d in ← implFnDecls im do copies := copies.push (im.dictFn, d, packed im)
     let namesAny := fun (d : FnDecl) =>
-      (((d.body.fvClauses d.body.roots).filterMap (·.text?)).flatMap fun x => x :: aliasOf.getD x []).any nameSet.contains
+      (((d.body.fvClauses d.body.roots).filterMap gl).flatMap fun x => x :: aliasOf.getD x []).any nameSet.contains
     let earlyCopies : Array (String × FnDecl) := if coercing.isEmpty then
         (copies.filter (fun (_, d, isPack) => isPack || !namesAny d)).map fun (f, d, _) => (f, d)
       else #[]
@@ -996,7 +997,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
           -- with it, and the keys of the unit's groups it names.)
           let batch := hash (ready.toList.map fun (f, d) => (f, groupKey 0 [d]))
           let keyOfCopy := fun (d : FnDecl) (at_ : Nat) =>
-            let callees := ((d.body.fvClauses d.body.roots).filterMap fun n => n.text?.bind (groupOf[·]?)).eraseDups.mergeSort
+            let callees := ((d.body.fvClauses d.body.roots).filterMap fun n => (gl n).bind (groupOf[·]?)).eraseDups.mergeSort
             let read := callees.foldl (fun h j => mixHash h ((readKeys[j]?).getD 0)) (mixHash (groupKey declKey [d]) batch)
             mixHash read (mixHash from_ (hash at_))
           let start := copyAt
@@ -1194,7 +1195,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
     let bodies := s.decidedFns.fold (fun m n b =>
       -- (What is made from here on known apart from what the checker made.)
       let b := { b with idTop := max b.idTop Syntax.Flat.elabIdBase }
-      let b := if owners.contains n then Elab.scalarBody lits n b else b
+      let b := if owners.contains n then Elab.scalarBody s.modules.names lits n b else b
       let b := if cs.isEmpty then b else Elab.coerceFn cs n b
       match s.fn? n with
       | some f => m.insert f (Elab.givenBody taking (Elab.unfieldBody info b))

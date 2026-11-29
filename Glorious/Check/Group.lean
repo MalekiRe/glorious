@@ -676,7 +676,7 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
   if !signature then
     for d in decls do
       let called := decls.any fun e => e.body.exprs.any fun n => match n with
-        | .name _ y => y == .text d.name
+        | .name _ y => y == .glob d.fn.id || y == .text d.name
         | _ => false
       if called && signed.contains d.name then
         tryCatch (discard (checkGroupFn decls signature group d [] [] (announce := true))) fun _ => pure ()

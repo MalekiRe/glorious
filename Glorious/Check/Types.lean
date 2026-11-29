@@ -1031,7 +1031,7 @@ structure St where
   /-- The functions declared as coercions, in the order declared. -/
   coercing : List String := []
   /-- The coercions applied, each with the place it is applied at. -/
-  coercions : Array (Elab.Site × String) := #[]
+  coercions : Array (Elab.Site × Ident) := #[]
   /-- The function being checked. -/
   owner : FnName := FnName.none
   /-- The names the computation still mentions after the expression being checked. -/
@@ -1454,8 +1454,16 @@ def libraryOwner (owner : FnName) : Bool := owner.library
 /-- The function the table names `x`, if it names one (`Syntax.Names`). -/
 def St.fn? (s : St) (x : String) : Option FnName := s.modules.names.fn? x
 
-/-- How the body being read shows the name `x`. -/
-def shown (x : Ident) : M String := return (← get).body.shown x
+/-- How the body being read shows the name `x`: a declared one as the
+table has it. -/
+def shown (x : Ident) : M String := return (← get).body.shown x (← get).modules.names
+
+/-- The text of what the program declares that a body names, by the
+table: none of a local. -/
+def St.global? (s : St) (x : Ident) : Option String := s.modules.names.global? x
+
+/-- How the table names `text` in a body (`Names.ident`). -/
+def St.ident (s : St) (text : String) : Ident := s.modules.names.ident text
 
 /-- The same, in the state checked. -/
 def fnName? (x : String) : M (Option FnName) := do pure ((← get).fn? x)

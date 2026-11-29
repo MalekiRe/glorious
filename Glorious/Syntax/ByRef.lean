@@ -202,7 +202,7 @@ def Flat.byReference [MonadStateOf Flat.Body m] (rn : RefNames m) (clauses : Arr
       pure #[← pushS (.expr call)]
     else pure #[]
   if byTest then
-    let never ← push (.tailCall 0 (← push (.name none (.text "%never"))) #[])
+    let never ← push (.tailCall 0 (← push (.name none Known.never)) #[])
     inner := inner.push (← pushC ⟨List.replicate arity Pattern.wild, #[← pushS (.expr never)]⟩)
   let mut args : Array Flat.ExprId := #[]
   for (x, i) in outer.zip (List.range arity) do

@@ -434,7 +434,8 @@ partial def takesOut (b : Body) (x : Ident) (e : ExprId) : Option ExprId :=
   match b.expr e with
   | .call _ f args =>
     match b.expr f, args.toList with
-    | .name none (.text "replace"), [r, v] =>
+    | .name none g, [r, v] =>
+      if !g.is Known.replace then first args.toList else
       match b.expr r with
       | .ref true y => if y == x then some v else none
       | _ => first args.toList
@@ -473,14 +474,16 @@ partial def holdsNothing (e : Expr) : M Bool :=
   match Syntax.aliasValue e with
   | .int _ => pure true
   | .tuple es => es.allM holdsNothing
-  | .name q (.text x) => do
+  | .name q n => do
+    let some x := (← get).global? n | pure false
     match ← resolveCtor x q with
     | some (_, sig) => pure (sig.fields.isEmpty && !(← mustByDecl sig.owner))
     | none =>
       match (((← get).head? x).bind ((← get).aliases[·]?)) with
       | some e => holdsNothing e
       | none => pure false
-  | .call _ (.name q (.text x)) args => do
+  | .call _ (.name q n) args => do
+    let some x := (← get).global? n | pure false
     match ← resolveCtor x q with
     | some (_, sig) => do
       if ← mustByDecl sig.owner then return false
@@ -610,14 +613,15 @@ def resolveName (scope : Scope) (asked : Option String) (name : Ident) : M Head 
   let qual := if asked == some "%prelude" then none else asked
   if asked.isNone then
     if let some b := scope.lookup name then return .local b
-  let .text x := name | throw s!"unknown name `{(← get).body.shown name}`"
+  let some x := (← get).global? name | throw s!"unknown name `{← shown name}`"
   if asked.isNone then
     -- A name for a constructor that was written with a type is of that
     -- type where it is used as a value; a pattern looks through it.
     if let some e := (((← get).head? x).bind ((← get).aliases[·]?)) then
       if Syntax.aliasTyped e then
         match e, Syntax.aliasValue e with
-        | .call _ _ [_, ty], .name q (.text y) =>
+        | .call _ _ [_, ty], .name q yn =>
+          let y := ((← get).global? yn).getD ""
           -- (Of a constructor's own name: the constructor, at that type.)
           if let some (_, sig) ← resolveCtor y q then return .ctor sig (some ty)
           return .const e
@@ -822,33 +826,32 @@ def arityError (what : String) (expected found : Nat) : M Unit :=
 A program declares a function a coercion with `coerce name`. Where a value does
 not have the type expected of it, and exactly one declared coercion takes what
 was found to what is expected, that function is applied, as if the call had
-been written. Nothing is converted in more than one step, and a coercion is not
-applied where its name means something else.
+been written (the call names the function by its number, whatever a local
+of the body is named). Nothing is converted in more than one step.
 -/
 
 /-- The declared coercions that take what was found to what is expected. If
 there is exactly one, the types are made to fit it: it is applied. -/
-def coerceTo (scope : Scope) (amb : Row) (expected actual : Ty) : M (List String) := do
+def coerceTo (amb : Row) (expected actual : Ty) : M (List String) := do
   let s ← get
   let mut fits : List String := []
   -- A coercion applies in the module that declares it and in one that brings
   -- its function in with `use`.
   let mine := (s.modules.homes.lookup s.owner.name).bind fun home => s.modules.coercions.lookup home
   for name in s.coercing.filter fun name => (mine.map (·.contains name)).getD true do
-    if (scope.lookup (.text name)).isNone then
-      if let some scheme := ((s.fn? name).bind (s.fns[·]?)) then
-        let saved ← get
-        let ok ← try
-            (do
-              match ← find (← instantiate scheme (some name)) with
-              | .fn [a] b _ _ _ => do
-                unify a actual
-                unify b expected
-                pure true
-              | _ => pure false)
-          catch _ => pure false
-        set saved
-        if ok then fits := name :: fits
+    if let some scheme := ((s.fn? name).bind (s.fns[·]?)) then
+      let saved ← get
+      let ok ← try
+          (do
+            match ← find (← instantiate scheme (some name)) with
+            | .fn [a] b _ _ _ => do
+              unify a actual
+              unify b expected
+              pure true
+            | _ => pure false)
+        catch _ => pure false
+      set saved
+      if ok then fits := name :: fits
   match fits with
   | [name] =>
     match ((s.fn? name).bind (s.fns[·]?)) with
@@ -1099,7 +1102,7 @@ def textAt (t : Ty) (e : Flat.ExprId) : M Bool := do
   match ← find t with
   | .con name _ =>
     if name.name != "StrRef" then return false
-    if ((← get).body.textCodes e).isNone then return false
+    if ((← get).body.textCodes (← get).modules.names e).isNone then return false
     modify fun s => { s with scalarLits := (s.owner, s.body.idOf e, .text) :: s.scalarLits }
     pure true
   | _ => pure false
@@ -1189,9 +1192,9 @@ def fitAtCore (scope : Scope) (amb : Row) (what : String) (site : Option Elab.Si
     match site with
     | none => pure (some e)
     | some site =>
-      match ← coerceTo scope amb expected actual with
+      match ← coerceTo amb expected actual with
       | [name] =>
-        modify fun s => { s with coercions := s.coercions.push (site, name) }
+        modify fun s => { s with coercions := s.coercions.push (site, s.ident name) }
         pure none
       | [] => pure (some e)
       | several =>

@@ -686,7 +686,9 @@ def checkFirstPart (std drop : Bool) : Except String (Nat × Check.St) := do
     -- (Compacted, as a program's are before they are checked: what the
     -- check records of an expression is by its place in the body.)
     let all := all.map Syntax.Item.compact
-    return (all.length, ← Check.checkFirst all { resolved.info with names := namesOf all resolved.info {} } drop)
+    let names := namesOf all resolved.info {}
+    let all := all.map (Syntax.Flat.Item.numbered names)
+    return (all.length, ← Check.checkFirst all { resolved.info with names } drop)
   let (prelude, items, _, _, _) ← parseProgram "// std" []
   let resolved ← Syntax.Modules.resolve prelude items
   -- (Its modules in the order a program has them, marks and all, so that
@@ -699,7 +701,7 @@ def checkFirstPart (std drop : Bool) : Except String (Nat × Check.St) := do
     | some (.unit "") => all.dropLast
     | _ => all
   let info := { resolved.info with names := namesOf all resolved.info {} }
-  pure (all.length, ← Check.checkFirst ((withoutUnitMarksFlat all).map Syntax.Item.compact) info drop)
+  pure (all.length, ← Check.checkFirst ((withoutUnitMarksFlat all).map fun i => Syntax.Flat.Item.numbered info.names i.compact) info drop)
 
 /-- Each of those, checked once in a process. -/
 def checkedPrelude : Thunk (Except String (Nat × Check.St)) := Thunk.mk fun _ => checkFirstPart false false
@@ -844,6 +846,8 @@ def compileSource (src : String) (check : Bool := true)
     let earlier := checkKept.map (tableOf ·.2) ++ (memos.map (·.names)).toList
     namesOf all resolved.info (earlier.foldl (fun b t => if t.extends b then t else b) fromFirst)
   let resolved := { resolved with info := { resolved.info with names } }
+  -- (Each name a body names that the table has, by its number from here on.)
+  let all := Trace.timed "number names" fun _ => all.map (Syntax.Flat.Item.numbered names)
   -- (And what the prelude and library checked first count, without marks.)
   let first := first.map fun (count, st) => ((withoutUnitMarksFlat (all.take count)).length, st)
   let all := withoutUnitMarksFlat all
@@ -917,8 +921,8 @@ def compileSource (src : String) (check : Bool := true)
     | some L =>
       let st ← L.reach { L.start with kept := m.lower } roots
       -- (And the coercions applied in what they reach.)
-      pure (Elab.reachable roots (L.items st), some st)
-    | none => pure (Elab.reachable roots all, none)
+      pure (Elab.reachable st.names roots (L.items st), some st)
+    | none => pure (Elab.reachable resolved.info.names roots all, none)
   -- (Only they and what they reach: what `main` reaches is elaborated below.
   -- Taken from the first of them, as a program is from `main`; beside what
   -- follows, on a thread of its own, and what it refuses said first.)
@@ -948,7 +952,7 @@ def compileSource (src : String) (check : Bool := true)
       let st' ← L.reach st missing
 
       match Trace.timed "elaborate what main does not reach" fun _ =>
-          elaborate (Elab.reachable missing (L.items st')) blocks (names := st'.names)
+          elaborate (Elab.reachable st'.names missing (L.items st')) blocks (names := st'.names)
             (root := missing.headD "main") with
       | .error e => .error e
       | .ok _ => .ok ()
