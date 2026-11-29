@@ -519,7 +519,7 @@ def declareTrait (items : List Item) (name : String) (methods : List Syntax.Meth
       else extra := extra ++ [(a, .var id)]
       assocVars := assocVars ++ [(a, id)]
   -- (In front of what was there, which is kept as it was where it had no
-  -- shape of this trait: units checked side by side are put together.)
+  -- shape of this trait.)
   modify fun s => { s with traitShape := s.traitShape.insert (s.headOf name) (tparams.length, assocNames) }
   let mut index := 0
   for md in methods do

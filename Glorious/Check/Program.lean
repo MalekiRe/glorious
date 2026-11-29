@@ -117,11 +117,11 @@ def checkMaybe (decls : List FnDecl) : M Unit := do
       modify fun s => { s with refusals := s.refusals.push (none, e) }
   else checkWritten decls
 
-/-- How far apart the ids of the runs of groups checked side by side start. -/
+/-- How far apart the ids of jobs checked at once start. -/
 def runGap : Nat := 1 <<< 28
 
-/-- The state each run of groups checked side by side is checked from, its
-ids numbered from a place of its own: the `j`-th from `j` gaps on. -/
+/-- The state the `j`-th of jobs checked at once is checked from, its ids
+numbered from a place of its own: the `j`-th from `j` gaps on. -/
 def jumpedFor (s : St) (j : Nat) (gap : Nat := runGap) : St :=
   if j == 0 then s else
   let at_ := fun (n : Nat) => n + j * gap
@@ -133,16 +133,13 @@ def jumpedFor (s : St) (j : Nat) (gap : Nat := runGap) : St :=
     loans := s.loans.jumpTo (at_ s.loans.size), rigidKeys := s.rigidKeys.jumpTo (at_ s.rigidKeys.size)
     brands := at_ s.brands, dropAsked := at_ s.dropAsked }
 
-/-- Did the `j`-th run stay below where the next one's ids start? -/
+/-- Did the `j`-th job stay below where the next one's ids start? -/
 def stayedBelow (s from_ : St) (j : Nat) (gap : Nat := runGap) : Bool :=
   let below := fun (now start : Nat) => now ≤ start + (j + 1) * gap
   below s.tys.size from_.tys.size && below s.rows.size from_.rows.size
     && below s.caps.size from_.caps.size && below s.capEdges.size from_.capEdges.size
     && below s.loans.size from_.loans.size && below s.rigidKeys.size from_.rigidKeys.size
     && below s.brands from_.brands && below s.dropAsked from_.dropAsked
-
-/-- How many threads the groups of one level are checked on, at most. -/
-def sideThreads : Nat := 16
 
 /-- The captures of a type, in the order it has them, with those of what a
 callable performs. -/
@@ -339,50 +336,6 @@ inductive GroupRead where
 with the number of what it was. -/
 abbrev KeptGroup := JobOut × Array (GroupRead × UInt64)
 
-/-- Groups none of which uses another, checked side by side: a few runs of
-them, each on a thread of its own from the state before, its ids from a place
-of its own (`jumpedFor`), and what each added put on in their order
-(`putOut`). A run that was refused, or numbered past its room, is checked
-again after them: what is said is then the first refusal in their order, as
-one after another would say it. -/
-def checkSideBySideWith {α : Type} (groups : List α) (one : α → M (Array (UInt64 × KeptGroup)))
-    (jump : Bool := true) : M (Array (UInt64 × KeptGroup)) := do
-  if groups.length < 8 then
-    let mut made := #[]
-    for g in groups do made := made ++ (← one g)
-    return made
-  let threads := min (groups.length / 4 + 1) sideThreads
-  let size := (groups.length + threads - 1) / threads
-  let runs := (List.range threads).filterMap fun t =>
-    match (groups.drop (t * size)).take size with
-    | [] => none
-    | run => some run
-  let start ← get
-  let tasks := runs.zipIdx.map fun (run, j) =>
-    (run, j, Task.spawn (prio := .dedicated) fun _ =>
-      (run.foldlM (fun acc g => do pure (acc ++ (← one g))) #[] : M (Array (UInt64 × KeptGroup))).runE
-        (if jump then jumpedFor start j runGap else start))
-  -- (In order: a run that cannot be put with those before it, or was
-  -- refused, is checked again after them, as one after another would.)
-  let mut made := #[]
-  for (run, j, t) in tasks do
-    let here ← get
-    let got := Trace.timed "side: wait" fun _ => t.get
-    let put := match got with
-      | .ok (mine, after) =>
-        if !jump || stayedBelow after start j runGap then
-          some (mine, Trace.timed "side: put on" fun _ => putOut here (jobOut start after))
-        else none
-      | .error _ => none
-    match put with
-    | some (mine, st) =>
-      set st
-      made := made ++ mine
-    | none =>
-      let again ← timedM "side: again" (run.foldlM (fun acc g => do pure (acc ++ (← one g))) #[])
-      made := made ++ again
-  pure made
-
 /-- Groups each a job of its own, all from the state the signatures left, its
 ids from a place of its own (`jumpedFor`, where `jump`): each run as soon as
 the jobs of the groups it calls (`callees`, by place) are done, since what
@@ -429,8 +382,22 @@ def checkJobs {α : Type} (groups : List α) (callees : List (List Nat))
       made := made ++ again
   pure made
 
-def checkSideBySide (groups : List (List FnDecl)) : M Unit := do
-  let _ ← checkSideBySideWith groups fun g => do checkMaybe g; pure #[]
+/-- Some at most 16 runs of the list, one after another, of about as many
+each. -/
+def runsOf {α : Type} (xs : List α) : List (List α) :=
+  let n := min 16 (xs.length / 4 + 1)
+  let size := (xs.length + n - 1) / n
+  (List.range n).filterMap fun t => match (xs.drop (t * size)).take size with
+    | [] => none
+    | run => some run
+
+/-- Things none of which reads another, checked by `one`: a few runs of them,
+each a job (`checkJobs`). -/
+def checkEach {α : Type} (xs : List α) (one : α → M (Array (UInt64 × KeptGroup))) (jump : Bool := true) :
+    M (Array (UInt64 × KeptGroup)) := do
+  let runs := runsOf xs
+  checkJobs runs (runs.map fun _ => []) (jump := jump)
+    (fun run => run.foldlM (fun acc x => do pure (acc ++ (← one x))) #[]) (fun _ into _ => into)
 
 /-- What each of the program's own groups added, by a key of what it is
 checked from (`checkGroupKept`): kept by one compile for the next. -/
@@ -961,8 +928,8 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
           restore st []
           refreshCopies
           made := (k, st) :: made
-    -- (None uses another: all side by side.)
-    timedM "unit: impl groups" (checkSideBySide (implGroups.toList.drop implStart))
+    -- (None reads another: each a job.)
+    let _ ← timedM "unit: impl groups" (checkEach (implGroups.toList.drop implStart) fun g => do checkMaybe g; pure #[])
     if implStart < implGroups.size then
       if let some k := implKeys.getLast? then made := (k, noBodies (← get)) :: made
     if let some k := implKeys.getLast? then key := k
@@ -1008,10 +975,10 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
             let read := callees.foldl (fun h j => mixHash h ((readKeys[j]?).getD 0)) (mixHash (groupKey declKey [d]) batch)
             mixHash read (mixHash from_ (hash at_))
           let start := copyAt
-          groupDeltas := groupDeltas ++ (← checkSideBySideWith ready.toList.zipIdx (jump := false) fun ((_, d), j) =>
+          groupDeltas := groupDeltas ++ (← checkEach ready.toList.zipIdx (jump := false) fun ((_, d), j) =>
             checkGroupKept kept pre (keyOfCopy d (start + j)) (start + j) [d] [] localFns)
           copyAt := start + ready.size
-        | none => checkSideBySide (ready.toList.map fun (_, d) => [d])
+        | none => let _ ← checkEach (ready.toList.map fun (_, d) => [d]) fun g => do checkMaybe g; pure #[]
     timedM "unit: late" do
       checkDups (← get).lateDups
       checkDrops (← get).lateDrops
