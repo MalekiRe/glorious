@@ -308,7 +308,7 @@ def beyondSignature (name : String) (sig body : Scheme) : String :=
 partial def showTyCaps : Ty → String
   | .var id => s!"?{id}"
   | .rigid r => r.written.spell
-  | .con n args => if args.isEmpty then n else s!"{n}<{", ".intercalate (args.map showTyCaps)}>"
+  | .con n args => if args.isEmpty then n.name else s!"{n}<{", ".intercalate (args.map showTyCaps)}>"
   | .tuple args => s!"({", ".intercalate (args.map showTyCaps)})"
   | .fn ps r _ _ cap => s!"fn^{cap}({", ".intercalate (ps.map showTyCaps)}) -> {showTyCaps r}"
   | .ref how t cap => s!"&^{cap}[{showTyCaps how}] {showTyCaps t}"
@@ -1021,7 +1021,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
 /-- The declared types a type is made of. -/
 partial def namedIn : Ty → List String
   | .var _ | .rigid _ => []
-  | .con name args => name :: args.flatMap namedIn
+  | .con name args => name.name :: args.flatMap namedIn
   | .tuple args => args.flatMap namedIn
   | .fn params ret effs _ _ =>
     params.flatMap namedIn ++ namedIn ret ++ effs.flatMap fun (_, args) => args.flatMap namedIn
@@ -1048,24 +1048,24 @@ partial def implAssocs (im : ImplDecl) : List (String × Syntax.TypeExpr) :=
         | some i => some (.asked i)
         | none => some (.general id)
     | .con n [subject, .con tr [], .con x []] =>
-      if n == Syntax.projMark then
+      if n == .builtin Syntax.projMark then
         -- (Asked at types, `H::Got<'a>`: the type and those.)
         let (subject, asked) := match subject with
-          | .con m (s :: asked) => if m == Syntax.gatMark then (s, asked) else (subject, [])
+          | .con m (s :: asked) => if m == TyHead.builtin Syntax.gatMark then (s, asked) else (subject, [])
           | s => (s, [])
         let subject' := match subject with
           | .tuple _ => subject
           | t => .tuple [t]
-        match subjects.findIdx? fun (tr', s) => tr' == tr.name && s.same subject' with
-        | some j => do pure (.proj j x (← asked.mapM (write takes)))
+        match subjects.findIdx? fun ((tr', s) : String × Ty) => tr' == tr.name && s.same subject' with
+        | some j => do pure (.proj j x.name (← asked.mapM (write takes)))
         | none => none
-      else do pure (.name n [← write takes subject, .name tr [], .name x []])
+      else do pure (.name n.name [← write takes subject, .name tr.name [], .name x.name []])
     | .con n args =>
       if n == lifeHead then some (.lifetime "'")
-      else do pure (.name n (← args.mapM (write takes)))
+      else do pure (.name n.name (← args.mapM (write takes)))
     | .tuple args => do pure (.tuple (← args.mapM (write takes)))
     | .fn ps r effs tail _ => do
-      let effs ← effs.mapM fun (e, args) => do pure (e, ← args.mapM (fun a => a.writtenRigid))
+      let effs ← effs.mapM fun (e, args) => do pure (e.name, ← args.mapM (fun a => a.writtenRigid))
       let r ← write takes r
       pure (.fn (← ps.mapM (write takes)) (if tail.isSome then .performsOpen r effs else .performs r effs))
     | .ref how t _ => do

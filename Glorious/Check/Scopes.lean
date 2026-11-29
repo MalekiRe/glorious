@@ -105,7 +105,7 @@ partial def uncovered (tys : List Ty) (rows : List (List NPat)) : M (Option (Lis
                   | _ => pure false
                 | none => pure false : M Bool)
               let short := c
-              let isResult := name == "Result"
+              let isResult := name.name == "Result"
               let shown ← if isResult && (← unitArg 1) then
                   if ← unitArg 0 then pure (if short == "Ok" then "true" else "false")
                   else pure (if short == "Ok" then s!"Some({", ".intercalate parts})" else "None")
@@ -137,12 +137,12 @@ partial def fieldType (t : Ty) (idx : Nat) : M (Option Ty) := do
     | none => throwThe Syntax.Said { msg := s!"a tuple of {ts.length} values has no field {idx}", kinds := [.noField] }
   -- (A tuple's first and the rest, `(H, ..R)`: the first, or of the rest.)
   | .con name [h, rest] =>
-    if name == Syntax.consHead then
+    if name == .builtin Syntax.consHead then
       match idx with
       | 0 => pure (some h)
       | k + 1 => fieldType rest k
-    else fieldOfCtor name [h, rest]
-  | .con name args => fieldOfCtor name args
+    else fieldOfCtor name.name [h, rest]
+  | .con name args => fieldOfCtor name.name args
   | t => throw s!"`.{idx}` reads a field, but `{showTy (← zonk t)}` has none"
 where
   fieldOfCtor (name : String) (args : List Ty) : M (Option Ty) := do
@@ -361,7 +361,7 @@ def defaultTraitArgs (trait : Syntax.TraitKey) (subject : Ty) (keyed : List Ty :
   -- numbers, which it may then be.)
   if known then
     let scalar := fun (t : Ty) => match t with
-      | .con n [] => n == "Int" || (Syntax.scalars.lookup n.name).isSome
+      | .con n [] => n == .builtin "Int" || (Syntax.scalars.lookup n.name).isSome
       | _ => false
     let others ← (self :: places.filterMap (args[·]?)).mapM find
     unless others.any scalar do return false
@@ -407,7 +407,7 @@ partial def keyTy (t : Ty) (seen : List Nat := []) : M TypeExpr := do
     | some p => keyTy p (id :: seen)
     | none => pure (.name s!"?{id}" [])
   | .rigid r => pure r.written
-  | .con n args => do pure (.name n (← args.mapM (keyTy · seen)))
+  | .con n args => do pure (.name n.name (← args.mapM (keyTy · seen)))
   | .tuple args => do pure (.tuple (← args.mapM (keyTy · seen)))
   | .fn ps r _ _ _ => do pure (.fn (← ps.mapM (keyTy · seen)) (← keyTy r seen))
   | .ref how inner _ => do
@@ -576,7 +576,7 @@ where the type is not known enough to say which implementation is its. -/
 def assocAt (tr : String) (subject : Ty) (name : String) : M (Option Ty) := do
   -- (Asked at types, `F::Of<Int>`: those go with the type asked.)
   let (subject, asked) ← match ← find subject with
-    | .con mark (inner :: asked) => pure (if mark == Syntax.gatMark then (inner, asked) else (subject, []))
+    | .con mark (inner :: asked) => pure (if mark == .builtin Syntax.gatMark then (inner, asked) else (subject, []))
     | _ => pure (subject, [])
   let (self, args) ← subjectOf tr subject
   let known ← match ← find self with
@@ -613,7 +613,7 @@ def settleAssocs : M Unit := do
     -- (Asked at types, `F::Of<Int>`: found as any other is, once the type
     -- asked is known.)
     if let .con mark (_ :: _) ← find subject then
-      if mark == Syntax.gatMark then
+      if mark == .builtin Syntax.gatMark then
         match ← assocAt tr subject name with
         | some found =>
           fit s!"`{name}` of `{Syntax.lastSegment tr}`" found
@@ -674,7 +674,7 @@ def settleAssocs : M Unit := do
   for (tr, subject, name, a, _, _) in left do
     let .var id ← find a | continue
     let .con mark (_ :: asked) ← find subject | continue
-    unless mark == Syntax.gatMark do continue
+    unless mark == .builtin Syntax.gatMark do continue
     match answers.find? (·.1 == id) with
     | some (_, tr2, name2, asked2) =>
       if tr2 == tr && name2 == name then
@@ -901,20 +901,20 @@ partial def walkTy {α : Type} (atCon : String → M (Option α)) (atFn : List S
   | .fn _ _ _ _ cap => atFn visiting cap
   | .con name args => do
     -- (A `[T; 0]` holds no `T`.)
-    if name == "Fixed" then
+    if name == .builtin "Fixed" then
       if let [_, len] := args then
         if numberOf (← zonk len) == some 0 then return none
-    if let some a ← atCon name then return some a
-    if ← stop name then return none
+    if let some a ← atCon name.name then return some a
+    if ← stop name.name then return none
     if let some a ← args.findSomeM? (walkTy atCon atFn visiting · stop) then return some a
-    if visiting.contains name then return none
+    if visiting.contains name.name then return none
     match (← get).types[name]? with
     | none => pure none
     | some decl =>
       decl.ctors.findSomeM? fun c => do
         match (((← get).head? c).bind ((← get).ctors[·]?)) with
         | none => pure none
-        | some sig => (sig.fieldsAt args).findSomeM? (walkTy atCon atFn (name :: visiting) · stop)
+        | some sig => (sig.fieldsAt args).findSomeM? (walkTy atCon atFn (name.name :: visiting) · stop)
   | _ => pure none
 
 /-- A declared type that says its values are used once. -/
@@ -973,7 +973,7 @@ partial def tyHoldsVar (visiting : List String) (id : Nat) (t : Ty) : M Bool := 
     if numberOf (← zonk len) == some 0 then return false
     tyHoldsVar visiting id elem
   | .con name args => do
-    if visiting.contains name then return false
+    if visiting.contains name.name then return false
     match (← get).types[name]? with
     | none => args.anyM (tyHoldsVar visiting id)
     | some decl =>
@@ -984,7 +984,7 @@ partial def tyHoldsVar (visiting : List String) (id : Nat) (t : Ty) : M Bool := 
       decl.ctors.anyM fun c => do
         match ((s.head? c).bind (s.ctors[·]?)) with
         | none => args.anyM (tyHoldsVar visiting id)
-        | some sig => (sig.fieldsAt args).anyM (tyHoldsVar (name :: visiting) id)
+        | some sig => (sig.fieldsAt args).anyM (tyHoldsVar (name.name :: visiting) id)
 
 /-- Require that values of a type may be used more than once. -/
 def mustDup (t : Ty) (why : String) (kinds : List Syntax.SaidKind := []) : M Unit :=

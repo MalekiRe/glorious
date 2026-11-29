@@ -120,7 +120,7 @@ def mustDrop (t : Ty) (why : String) : M Unit := do
   match ← find t with
   | .con (.intH _) [] => pure ()
   | .tuple [] => pure ()
-  | .con name [] => unless Syntax.isScalar name do
+  | .con name [] => unless Syntax.isScalar name.name do
       modify fun s => { s with drops := s.drops.push (t, whyAt s.pos why) }
   | .ref _ _ _ => pure ()
   | _ => modify fun s => { s with drops := s.drops.push (t, whyAt s.pos why) }
@@ -135,7 +135,7 @@ def checkAparts : M Unit := do
       if s.kimpls.has Syntax.dropKey n.implHead then
         if let some here := s.modules.homes.lookup s.owner.name then
           unless s.modules.typeHomes.lookup n.name == some here do
-            throwThe Syntax.Said (whyAt pos s!"`{Syntax.lastSegment n}` has `Drop`, so only the module that declares it can take a field out of one: what `drop` does would not be done. Borrow the field, or ask the module for it")
+            throwThe Syntax.Said (whyAt pos s!"`{Syntax.lastSegment n.name}` has `Drop`, so only the module that declares it can take a field out of one: what `drop` does would not be done. Borrow the field, or ask the module for it")
 
 def checkDrops (drops : Array (Ty × Syntax.Said)) (callables : Bool := false) : M Unit := do
   if drops.isEmpty then return
@@ -1542,7 +1542,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
           | .param p _ => s.copyParams.contains p
           | .cond .. => false
         pure named
-      | .con n _ => usedAnyNumber n
+      | .con n _ => usedAnyNumber n.name
       | _ => pure false
     if free && !heldDrop && hasParam t && ownValue && s.ownItems && !library && !copied
         && (← tyMustUse roots [] t).isNone then

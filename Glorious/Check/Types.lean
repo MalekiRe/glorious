@@ -29,7 +29,6 @@ structure TyHead where
 
 instance : BEq TyHead := ⟨fun a b => a.id == b.id⟩
 instance : Hashable TyHead := ⟨fun h => hash h.id⟩
-instance : CoeOut TyHead String := ⟨(·.name)⟩
 
 /-- The head of a name every table has (`Syntax.builtinNames`). -/
 def TyHead.builtin (n : String) : TyHead := ⟨n, (Syntax.builtinId? n).getD 0⟩
@@ -84,7 +83,7 @@ inductive Ty where
   /-- A callable, with the effects it may perform: the named effects and, if the
   row is open, a variable standing for any others. `cap` identifies what the
   callable has captured, so that the scopes it depends on can be found. -/
-  | fn (params : List Ty) (ret : Ty) (effs : List (String × List Ty)) (tail : Option Nat)
+  | fn (params : List Ty) (ret : Ty) (effs : List (TyHead × List Ty)) (tail : Option Nat)
       (cap : Nat)
   /-- A reference to a mutable variable; `cap` identifies which it may refer to
   and the borrow it comes from. `how` is `Ty.uniq` for `&mut`, `Ty.shared` for
@@ -122,7 +121,7 @@ with
 
 /-- A set of effects, possibly open. -/
 structure Row where
-  effs : List (String × List Ty)
+  effs : List (TyHead × List Ty)
   tail : Option Nat
 
 def Ty.int : Ty := .con (.builtin "Int") []
@@ -278,7 +277,8 @@ structure CtorSig where
   kinds : List Bool := []
 
 structure OpSig where
-  effect : String
+  /-- The effect it is of, by its head. -/
+  effect : TyHead
   tvars : List Nat
   payload : List Ty
   /-- What the operation returns to its performer; none if it never returns. -/
@@ -1519,18 +1519,18 @@ partial def find (t : Ty) : M Ty := do
   -- (A tuple's first and a rest that is known: the tuple; all but its last
   -- known and its last, the same.)
   | .con n [first, rest] =>
-    if n == Syntax.consHead then
+    if n == .builtin Syntax.consHead then
       match ← find rest with
       | .tuple more => pure (.tuple (first :: more))
       | _ => pure t
-    else if n == Syntax.snocHead then
+    else if n == .builtin Syntax.snocHead then
       match ← find first with
       | .tuple init => pure (.tuple (init ++ [rest]))
       | _ => pure t
     else pure t
   -- (A callable's arguments as many as a tuple has, once the tuple is known.)
   | .fn [.con n [whole]] r effs tail cap =>
-    if n == Syntax.spreadParams then
+    if n == .builtin Syntax.spreadParams then
       match ← find whole with
       | .tuple ps => pure (.fn ps r effs tail cap)
       | _ => pure t
@@ -1542,11 +1542,11 @@ def headName : Nat → Ty → M (Option String)
   | fuel + 1, t => do
     match ← find t with
     | .ref _ inner _ => headName fuel inner
-    | .con n _ => pure (some n)
+    | .con n _ => pure (some n.name)
     | _ => pure none
   | 0, t => do
     match ← find t with
-    | .con n _ => pure (some n)
+    | .con n _ => pure (some n.name)
     | _ => pure none
 
 /-- Expand a row's tail as far as it is known. -/
@@ -1581,7 +1581,7 @@ def lifeHead : TyHead := .builtin "'"
 declared type, or a tuple of one or more as its first and the rest
 (`Syntax.consHead`). -/
 def TyHead.implHead (n : TyHead) : Traits.Head :=
-  if n == Syntax.consHead then .cons else .named n.name
+  if n == .builtin Syntax.consHead then .cons else .named n.name
 
 /-- A decided type as the table has it (`Ty.node`): its head's and parts'
 numbers. -/
@@ -1669,11 +1669,11 @@ given. Either way round. -/
 def Ty.listView (a b : Ty) : Option (List Ty × List Ty) :=
   let one := fun (a b : Ty) => match a, b with
     | .con n [h, r], .tuple (x :: xs) =>
-      if n == Syntax.consHead then some ([h, r], [x, .tuple xs])
-      else if n == Syntax.snocHead then some ([h, r], [.tuple (x :: xs).dropLast, (x :: xs).getLast (by simp)])
+      if n == .builtin Syntax.consHead then some ([h, r], [x, .tuple xs])
+      else if n == .builtin Syntax.snocHead then some ([h, r], [.tuple (x :: xs).dropLast, (x :: xs).getLast (by simp)])
       else none
     | .fn [.con n [p]] r _ _ _, .fn qs s _ _ _ =>
-      if n == Syntax.spreadParams then some ([p, r], [.tuple qs, s]) else none
+      if n == .builtin Syntax.spreadParams then some ([p, r], [.tuple qs, s]) else none
     | _, _ => none
   match one a b with
   | some v => some v
@@ -1807,7 +1807,7 @@ partial def Ty.written : Ty → Option Syntax.TypeExpr
   | .var _ | .rigid _ => none
   | .con n args =>
     if n == lifeHead then none
-    else (args.mapM Ty.written).map (Syntax.TypeExpr.name n)
+    else (args.mapM Ty.written).map (Syntax.TypeExpr.name n.name)
   | .tuple args => (args.mapM Ty.written).map .tuple
   | .fn ps r _ _ _ => do pure (.fn (← ps.mapM Ty.written) (← r.written))
   | .ref how t _ =>
@@ -1829,12 +1829,12 @@ partial def Ty.writtenRigid (projs : Std.HashMap Nat (Nat × String × List Ty) 
   -- (A lifetime as itself: what Core's types make of one.)
   | .con n args =>
     if n == lifeHead then some (.lifetime "'")
-    else (args.mapM (Ty.writtenRigid projs)).map (Syntax.TypeExpr.name n)
+    else (args.mapM (Ty.writtenRigid projs)).map (Syntax.TypeExpr.name n.name)
   | .tuple args => (args.mapM (Ty.writtenRigid projs)).map .tuple
   -- (With what it performs, each effect at its arguments; and where more
   -- is not known, the code around's, `performsOpen`.)
   | .fn ps r effs tail _ => do
-    let effs ← effs.mapM fun (e, args) => do pure (e, ← args.mapM (Ty.writtenRigid projs))
+    let effs ← effs.mapM fun (e, args) => do pure (e.name, ← args.mapM (Ty.writtenRigid projs))
     let r ← r.writtenRigid projs
     pure (.fn (← ps.mapM (Ty.writtenRigid projs)) (if tail.isSome then .performsOpen r effs else .performs r effs))
   | .ref how t _ =>
@@ -1843,7 +1843,7 @@ partial def Ty.writtenRigid (projs : Std.HashMap Nat (Nat × String × List Ty) 
     | _ => (t.writtenRigid projs).map (.ref false · none)
 
 /-- A row with each instance of an effect once (of types filled in). -/
-def dedupe (effs : List (String × List Ty)) : List (String × List Ty) :=
+def dedupe (effs : List (TyHead × List Ty)) : List (TyHead × List Ty) :=
   effs.foldl (fun acc e =>
     if acc.any (fun o => o.1 == e.1 && o.2.length == e.2.length && (o.2.zip e.2).all fun (x, y) => x.same y)
     then acc else acc ++ [e]) []
@@ -1887,7 +1887,7 @@ mutual
 partial def showTy : Ty → String
   | .var _ => "_"
   | .rigid r => if r.shown == Syntax.neverParam then "!" else r.shown
-  | .con n [] => if bareName n == Syntax.neverParam then "!" else if n == "Z" then "0" else bareName n
+  | .con n [] => if bareName n.name == Syntax.neverParam then "!" else if n == .builtin "Z" then "0" else bareName n.name
   | .con n args =>
     -- (A length is shown as the number, and an array with one as written.)
     match numberOf (.con n args), n.name, args with
@@ -1897,7 +1897,7 @@ partial def showTy : Ty → String
     | none, "StrRef", [_] => "&str"
     | none, "SliceRef", [_, element] => s!"&[{showTy element}]"
     | none, "SliceMut", [_, element] => s!"&mut [{showTy element}]"
-    | none, _, _ => s!"{bareName n}<{", ".intercalate (args.map showTy)}>"
+    | none, _, _ => s!"{bareName n.name}<{", ".intercalate (args.map showTy)}>"
   | .tuple [one] => s!"({showTy one},)"
   | .tuple args => s!"({", ".intercalate (args.map showTy)})"
   | .fn ps r effs _ _ =>
@@ -1907,9 +1907,9 @@ partial def showTy : Ty → String
   | .ref (.con (.lifeH _) []) _ _ => "'_"
   | .ref _ t _ => s!"&{showTy t}"
 
-partial def showEffs (effs : List (String × List Ty)) : String :=
-  let one := fun (e : String × List Ty) =>
-    if e.2.isEmpty then e.1 else s!"{e.1}<{", ".intercalate (e.2.map showTy)}>"
+partial def showEffs (effs : List (TyHead × List Ty)) : String :=
+  let one := fun (e : TyHead × List Ty) =>
+    if e.2.isEmpty then e.1.name else s!"{e.1}<{", ".intercalate (e.2.map showTy)}>"
   "{" ++ ", ".intercalate (effs.map one) ++ "}"
 
 end
@@ -1989,12 +1989,12 @@ trait for the type it names: what an implementation says one of its trait's
 types is, at one use of it. -/
 partial def unproject : Ty → M Ty
   | .con n args => do
-    if n == Syntax.projMark then
+    if n == .builtin Syntax.projMark then
       match args with
       | [self, .con tr [], .con name []] =>
         let self ← unproject self
         let a ← freshTy
-        modify fun s => { s with assocUses := s.assocUses.push (tr, self, name, a, s.owner, s.pos) }
+        modify fun s => { s with assocUses := s.assocUses.push (tr.name, self, name.name, a, s.owner, s.pos) }
         pure a
       | _ => pure (.con n args)
     else pure (.con n (← args.mapM unproject))
@@ -2087,7 +2087,7 @@ partial def openParams (seen : List (Rigid × Ty)) : Ty → M (Ty × List (Rigid
     let (ps, seen) ← openAll seen ps
     let (r, seen) ← openParams seen r
     let mut seen := seen
-    let mut effs' : Array (String × List Ty) := #[]
+    let mut effs' : Array (TyHead × List Ty) := #[]
     for (n, args) in effs do
       let (args, s) ← openAll seen args
       seen := s

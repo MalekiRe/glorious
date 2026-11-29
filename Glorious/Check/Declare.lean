@@ -189,7 +189,7 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
         let subject := Ty.tuple (self :: (← targs.mapM (resolveType params decl)))
         return ← assocOf tr name self subject
     let traits := if traits.length > 1 && !written.isEmpty then
-        traits.filter fun (tr, _, _) => written.contains tr
+        traits.filter fun (tr, _, _) => written.contains tr.name
       else traits
     match traits with
     | [(tr, _, _)] =>
@@ -201,7 +201,7 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
         | .lifetime "'_", some c => pure (Ty.life c)
         | _, _ => resolveType params decl a
       let subject := if asked.isEmpty then self else Ty.con (.builtin Syntax.gatMark) (self :: asked)
-      return ← assocOf tr name self subject
+      return ← assocOf tr.name name self subject
     | [] => throw s!"`{x}`: no trait leaves a type `{name}` to its implementations"
     | _ => throw s!"`{x}`: more than one trait leaves a type `{name}` to its implementations"
   | .tuple args => do
@@ -260,7 +260,7 @@ partial def lifetimeCap (params : List (String × Ty)) (decl : Bool) (life : Opt
 /-- A written row: its effects, and the row parameter that stands for the
 rest of it, if one is written (`e`, `{A | e}`). -/
 partial def resolveRow (params : List (String × Ty)) (decl : Bool)
-    (effects : List (String × List TypeExpr)) : M (List (String × List Ty) × Option Nat) := do
+    (effects : List (String × List TypeExpr)) : M (List (TyHead × List Ty) × Option Nat) := do
   -- (A row a trait leaves, named of a type parameter of an implementation
   -- being read, is one variable, as any row: not kept as written.)
   let projecting := (← get).projecting
@@ -270,7 +270,7 @@ partial def resolveRow (params : List (String × Ty)) (decl : Bool)
   pure r
 
 partial def resolveRowIn (params : List (String × Ty)) (decl : Bool)
-    (effects : List (String × List TypeExpr)) : M (List (String × List Ty) × Option Nat) := do
+    (effects : List (String × List TypeExpr)) : M (List (TyHead × List Ty) × Option Nat) := do
   -- What stands for the rest of the row: a row parameter by its name, or
   -- the row a trait leaves to a type's implementation.
   let restOf := fun (entry : String × List TypeExpr) =>
@@ -325,17 +325,17 @@ partial def resolveRowIn (params : List (String × Ty)) (decl : Bool)
 /-- The effects written after a callable's result. An effect's arguments may
 be left out, to be inferred. -/
 partial def resolveEffects (params : List (String × Ty)) (decl : Bool)
-    (effects : List (String × List TypeExpr)) : M (List (String × List Ty)) := do
+    (effects : List (String × List TypeExpr)) : M (List (TyHead × List Ty)) := do
   effects.mapM fun (name, args) => do
-    match (← get).effectOf? name with
-    | none => throw s!"unknown effect `{name}`"
-    | some d =>
+    match (← get).head? name, (← get).effectOf? name with
+    | some h, some d =>
       if args.isEmpty then
-        pure (name, ← d.fresh)
+        pure (h, ← d.fresh)
       else
         unless d.tvars.length == args.length do
           throw s!"effect `{name}` takes {d.tvars.length} arguments, but is given {args.length}"
-        pure (name, ← args.mapM (resolveType params decl))
+        pure (h, ← args.mapM (resolveType params decl))
+    | _, _ => throw s!"unknown effect `{name}`"
 
 end
 
@@ -478,7 +478,7 @@ def declareEffect (items : List Item) (name : String) (params : List TypeParam) 
     if must then modify fun s => { s with anyMust := true }
     modify fun s =>
       let i := (s.headOf op.name).id
-      { s with ops := s.ops.insert i ⟨name, ids, payload, result, must, lifetimes, caps⟩,
+      { s with ops := s.ops.insert i ⟨s.headOf name, ids, payload, result, must, lifetimes, caps⟩,
                runOps := s.runOps.insert i result.isSome,
                runExact := if must && result.isSome then s.runExact.insert i
                  else s.runExact.erase i }
@@ -1058,7 +1058,7 @@ def declare (items : List Item) (each : List Item → (Item → M Unit) → M Un
   -- only founded values; what is not a declared type is.
   let s ← get
   let rec heads : Ty → List String
-    | .con n _ => [n]
+    | .con n _ => [n.name]
     | .tuple ts => ts.flatMap heads
     | _ => []
   let ctorsOf := fun (n : String) => ((((s.head? n).bind (s.types[·]?))).map (·.ctors)).getD []

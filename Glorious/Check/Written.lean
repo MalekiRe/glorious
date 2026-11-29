@@ -75,17 +75,17 @@ partial def writeTy (t : Ty) : StateT Names M String := do
     pure p
   | .con n [] =>
     if n == lifeHead then
-      let p := bareName n
+      let p := bareName n.name
       unless ((← get).tys.map (·.2)).contains p do
         modify fun s => { s with tys := s.tys ++ [(0, p)] }
       pure p
-    else if bareName n == Syntax.neverParam then pure "!"
+    else if bareName n.name == Syntax.neverParam then pure "!"
     else if n.startsWith "%" then
-      modify fun s => { s with unwritable := some n }
+      modify fun s => { s with unwritable := some n.name }
       pure "_"
-    else typeName n
+    else typeName n.name
   | .con n [subject, .con tr targs, .con name gargs] =>
-    if n == Syntax.projMark then
+    if n == .builtin Syntax.projMark then
       -- (Of a trait with arguments, the subject is the type with them after
       -- it, as a tuple.)
       let arity := ((← (get : M St)).traitShape[tr]?).map (·.1) |>.getD 0
@@ -94,15 +94,15 @@ partial def writeTy (t : Ty) : StateT Names M String := do
         | _ => pure (subject, targs)
       let ta ← targs.mapM writeTy
       let ga ← gargs.mapM writeTy
-      let trait ← typeName tr
+      let trait ← typeName tr.name
       let trait := if ta.isEmpty then trait else s!"{trait}<{", ".intercalate ta}>"
       let gat := if ga.isEmpty then "" else s!"<{", ".intercalate ga}>"
       pure s!"<{← writeTy self} as {trait}>::{name}{gat}"
     else
-      let last ← typeName n
+      let last ← typeName n.name
       pure s!"{last}<{", ".intercalate (← [subject, .con tr targs, .con name gargs].mapM writeTy)}>"
   | .con n args =>
-    let last ← typeName n
+    let last ← typeName n.name
     match last, args with
     | "Result", [ok, err] =>
       match ← (find err : M Ty) with
@@ -113,7 +113,7 @@ partial def writeTy (t : Ty) : StateT Names M String := do
       | _ => pure s!"Result<{← writeTy ok}, {← writeTy err}>"
     | _, _ =>
       if n.startsWith "%" then
-        modify fun s => { s with unwritable := some n }
+        modify fun s => { s with unwritable := some n.name }
       pure s!"{last}<{", ".intercalate (← args.mapM writeTy)}>"
   | .tuple [one] => pure s!"({← writeTy one},)"
   | .tuple args => pure s!"({", ".intercalate (← args.mapM writeTy)})"
@@ -130,9 +130,9 @@ partial def writeTy (t : Ty) : StateT Names M String := do
 
 /-- What a callable performs, `{Log, Ask<Int> | e}`, or nothing where it
 performs nothing. -/
-partial def writeEffs (effs : List (String × List Ty)) (tail : Option Nat) : StateT Names M String := do
+partial def writeEffs (effs : List (TyHead × List Ty)) (tail : Option Nat) : StateT Names M String := do
   let named ← effs.mapM fun (e, args) => do
-    let n := Syntax.lastSegment e
+    let n := Syntax.lastSegment e.name
     if args.isEmpty then pure n else pure s!"{n}<{", ".intercalate (← args.mapM writeTy)}>"
   let row ← match tail with
     | some r =>

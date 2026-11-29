@@ -96,7 +96,7 @@ def conditionKeys (key : Syntax.TraitKey) (t : Ty) : M (List Nat) := do
 `where <H as Assoc>::Out: Act`, where `t` is that. -/
 def projectedCondition (key : Syntax.TraitKey) (t : Ty) : M (List Nat) := do
   match ← find t with
-  | .con n _ => if n == Syntax.projMark then conditionKeys key t else pure []
+  | .con n _ => if n == .builtin Syntax.projMark then conditionKeys key t else pure []
   | .var _ => if (← projectionOf t).isSome then conditionKeys key t else pure []
   | _ => pure []
 
@@ -297,14 +297,14 @@ where
   internTyAt : Ty → M (Option UInt64)
   | .con n args => do
     let some parts ← internAll args | return none
-    poolId ("c" ++ n) parts
+    poolId (mixHash 1 (hash n.id)) parts
   | .tuple args => do
     let some parts ← internAll args | return none
-    poolId "()" parts
+    poolId 2 parts
   | .ref how inner cap => do
     let .con h [] ← find how | return none
     let some i ← internTy (← find inner) | return none
-    poolId s!"&{h}'{← findCap cap}" [i]
+    poolId (mixHash 3 (hash (h.id, ← findCap cap))) [i]
   -- (A callable: what it takes and gives, what it performs, and what it
   -- holds, by the record of that.)
   | .fn ps r effs tail cap => do
@@ -314,12 +314,9 @@ where
     let mut said : Array UInt64 := #[]
     for (e, as) in row.effs do
       let some ss ← internAll as | return none
-      let some n ← poolId ("!" ++ e) ss | return none
+      let some n ← poolId (mixHash 4 (hash e.id)) ss | return none
       said := said.push n
-    let rest := match row.tail with
-      | some k => s!"|{k}"
-      | none => ""
-    poolId s!"fn'{← findCap cap}{rest}" (parts ++ [out] ++ said.toList)
+    poolId (mixHash 5 (hash (← findCap cap, row.tail))) (parts ++ [out] ++ said.toList)
   | _ => pure none
   internAll (ts : List Ty) : M (Option (List UInt64)) := do
     let mut out := #[]
@@ -327,8 +324,8 @@ where
       let some s ← internTy (← find t) | return none
       out := out.push s
     pure (some out.toList)
-  poolId (head : String) (parts : List UInt64) : M (Option UInt64) :=
-    pure (some (parts.foldl mixHash (hash head)))
+  poolId (head : UInt64) (parts : List UInt64) : M (Option UInt64) :=
+    pure (some (parts.foldl mixHash head))
 
 /-- The type and arguments so numbered, where each can be. -/
 def fitKey (ty : Ty) (args : List Ty) : M (Option (List UInt64)) := internTy.internAll (ty :: args)
@@ -869,7 +866,7 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
         for (tr, k, t) in inferred do
           let named := match t with
             | .rigid r => some r.shown
-            | .con n [] => some (bareName n)
+            | .con n [] => some (bareName n.name)
             | _ => none
           if let some n := named then
             -- (How a type parameter is destroyed is never written.)
@@ -923,7 +920,7 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
         -- or, asked at types, `S::Holding<Int>`, the type and those.)
         let (subject, asked) ← match ← find subject with
           | .con mark (self :: asked) =>
-            if mark == Syntax.gatMark then pure (self, asked) else pure (subject, [])
+            if mark == .builtin Syntax.gatMark then pure (self, asked) else pure (subject, [])
           | t => pure (t, [])
         let subject ← match ← find subject with
           | .tuple (self :: _) => tyKey self
@@ -984,7 +981,7 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
                 && !(← tyOwnsOnce [] ft) && (← tyHasDrop [] ft).isNone)
             | none => pure false
           unless plain do
-            throwThe Syntax.Said ((whyAt pos s!"a field that has to be destroyed is moved out of a `{bareName n}`, which has a `drop` of its own to run: say the value's type where it is taken, so that this is seen there").ofFn site.owner)
+            throwThe Syntax.Said ((whyAt pos s!"a field that has to be destroyed is moved out of a `{bareName n.name}`, which has a `drop` of its own to run: say the value's type where it is taken, so that this is seen there").ofFn site.owner)
         modify fun st => { st with dropCands := st.dropCands.push (site, t, pos) }
   modify fun s => { s with lateKeeps := #[] }
   -- A callable that lets go of what it is given whatever its type, used at
@@ -1393,7 +1390,7 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
         unless givens.contains (tr, k) do
           let named := match t with
             | .rigid r => some r.shown
-            | .con n [] => some (bareName n)
+            | .con n [] => some (bareName n.name)
             | _ => none
           match named with
           | some n =>

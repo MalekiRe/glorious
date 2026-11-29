@@ -1038,7 +1038,7 @@ partial def checkArg (scope : Scope) (amb : Row) (what : String) (p : Ty) (a : F
       let knownRet ← match ← find p with
         | .fn _ r _ _ _ => do
           match ← find r with
-          | .con n [] => pure (if n == "Int" || Syntax.isScalar n then some r else none)
+          | .con n [] => pure (if n == .builtin "Int" || Syntax.isScalar n.name then some r else none)
           | _ => pure none
         | _ => pure none
       let mut annots : List (Option Ty) := []
@@ -1630,7 +1630,7 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
   | .op sig => do
     -- (An operation declared `[1, 1]` comes back: its resumption is resumed.)
     unless sig.must && sig.result.isSome do abandons (← get).anon s!"operation `{x}`"
-    let decl := ((← get).effectOf? sig.effect).getD ⟨[], [], []⟩
+    let decl := ((← get).effectOf? sig.effect.name).getD ⟨[], [], []⟩
     let inst ← decl.fresh
     -- `operation<A>(..)`: which instance of its effect, said.
     if let some written := (← get).instWith then
@@ -1660,9 +1660,9 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
     let which := (inst.zip (decl.lifetimes ++ List.replicate inst.length false)).filterMap fun (t, life) =>
       if life then none else some t
     unless which.isEmpty do
-      modify fun s => { s with instSites := s.instSites.push (s.owner, call, .op, (s.head? sig.effect).elim 0 (·.id), which) }
+      modify fun s => { s with instSites := s.instSites.push (s.owner, call, .op, sig.effect.id, which) }
     -- What the effect's declaration asks of its parameters.
-    if let some asked := (← get).typeBoundsOf? sig.effect then
+    if let some asked := (← get).typeBoundsOf? sig.effect.name then
       if call != 0 then
         needBounds (100000000000000000 + call) (asked.filterMap fun (tr, i) => inst[i]?.map (tr, ·))
     -- The handler may run a callable it is given, there and then.
@@ -1993,7 +1993,7 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
         for i in places do
           if let some a := targs[i]? then
             if let .con n [] ← find a then
-              if n == "Int" || (Syntax.scalars.lookup n.name).isSome then
+              if n == .builtin "Int" || (Syntax.scalars.lookup n.name).isSome then
                 unify self a
                 break
     -- (What the trait leaves to the implementation, there now if the
@@ -2706,7 +2706,7 @@ partial def inferStmts (scope : Scope) (amb : Row) (stmts : List Flat.StmtId)
       -- of a type: said to the call, `match x { .. => 5 }` of a `u8`.)
       if let (.call id _ _, some (expected, _)) := (b.expr e, want) then
         if let .con n [] ← find expected then
-          if Syntax.isScalar n then
+          if Syntax.isScalar n.name then
             modify fun s => { s with wantResult := some (id, expected) }
       -- A text a body ends with, where `&str` is wanted of the body.
       if let some (expected, _) := want then
@@ -2879,7 +2879,7 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
         if !ps.isEmpty && s.kimpls.has Syntax.dropKey n.implHead then
           if let some here := s.modules.homes.lookup s.owner.name then
             unless s.modules.typeHomes.lookup n.name == some here do
-              throw s!"`{Syntax.lastSegment n}` has `Drop`, so only the module that declares it can take one apart with a pattern: what `drop` does would not be done"
+              throw s!"`{Syntax.lastSegment n.name}` has `Drop`, so only the module that declares it can take one apart with a pattern: what `drop` does would not be done"
       inferPats ps fields
     | none => throw s!"unknown constructor `{x}` in a pattern"
   | .array ps none => do
@@ -3091,15 +3091,15 @@ partial def inferHandle (scope : Scope) (amb : Row) (whole subject : Flat.ExprId
       match (s.headI? xn).bind (s.ops[·.id]?) with
       | some sig =>
         if let some owner := q then
-          unless owner == sig.effect do throw s!"`{x}` is not an operation of `{owner}`"
+          unless owner == sig.effect.name do throw s!"`{x}` is not an operation of `{owner}`"
         opArms := opArms.push (x, sig, ps, body)
       | none => completions := completions.push (.ctor xn q ps, body)
     | [p] => completions := completions.push (p, body)
     | _ => throw "a handler arm has exactly one head pattern"
   -- One instance of each handled effect.
-  let mut insts : List (String × List Ty) := []
+  let mut insts : List (TyHead × List Ty) := []
   for e in (opArms.toList.map (·.2.1.effect)).eraseDups do
-    let decl := (s.effectOf? e).getD ⟨[], [], []⟩
+    let decl := (s.effects[e]?).getD ⟨[], [], []⟩
     insts := insts ++ [(e, ← decl.fresh)]
   let ambFlat ← flattenRow amb
   -- An arm can run whenever the subject performs, and the subject goes on
@@ -3205,13 +3205,13 @@ partial def inferHandle (scope : Scope) (amb : Row) (whole subject : Flat.ExprId
         if ← ps.allM irrefutable then covered := x :: covered
       else arityError s!"an arm for the operation `{x}`" payload.length ps.length
   for (e, inst) in insts do
-    let decl := (s.effectOf? e).getD ⟨[], [], []⟩
+    let decl := (s.effects[e]?).getD ⟨[], [], []⟩
     let which := (inst.zip (decl.lifetimes ++ List.replicate inst.length false)).filterMap fun (t, life) =>
       if life then none else some t
     unless which.isEmpty do
       -- (Told by the number of the call that is the computation handled.)
       let subjectId := b.subjectCall subject
-      modify fun st => { st with instSites := st.instSites.push (st.owner, subjectId, .handle, (st.head? e).elim 0 (·.id), which) }
+      modify fun st => { st with instSites := st.instSites.push (st.owner, subjectId, .handle, e.id, which) }
     unless decl.ops.all covered.contains do
       try unifyRow amb ⟨[(e, inst)], some (← freshRowVar)⟩
       catch err =>

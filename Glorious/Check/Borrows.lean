@@ -636,7 +636,7 @@ def resolveName (scope : Scope) (asked : Option String) (name : Ident) : M Head 
   let unsafeHere := s.unsafeBlock || s.unsafeFns.contains s.owner.id
   if let some sig := s.ops[h.id]? then
     if let some q := qual then
-      unless q == sig.effect do throw s!"`{x}` is not an operation of `{q}`"
+      unless s.head? q == some sig.effect do throw s!"`{x}` is not an operation of `{q}`"
     return .op sig
   if let some sig := s.methods[h]? then
     if let some q := qual then
@@ -1083,7 +1083,7 @@ def ownDropRead (subject : Ty) : M Unit := do
     let s ← get
     if s.dropMode && s.kimpls.has Syntax.dropKey n.implHead
         && s.owner != Syntax.implFnName "Drop" n.implHead "drop" then
-      throwThe Syntax.Said (whyAt s.pos s!"a field is read of a `{bareName n}` that is in no variable, and a `{bareName n}` has a `drop` to run, which nothing then would: give the value a name first, `let value = ..; value.field`")
+      throwThe Syntax.Said (whyAt s.pos s!"a field is read of a `{bareName n.name}` that is in no variable, and a `{bareName n.name}` has a `drop` to run, which nothing then would: give the value a name first, `let value = ..; value.field`")
 
 /-- A whole number written without a type, where a value of type `t` is
 wanted: if `t` is known to be a type of whole numbers, the number is of that
@@ -1097,7 +1097,7 @@ def literalAt (t : Ty) (n : Int) (e : Option Nat := none) : M (Option (Option St
       if Glorious.fits n width then
         -- (Where it is written, `e`: made that scalar in Core.)
         if let some e := e then
-          modify fun s => { s with scalarLits := (s.owner, s.body.idOf e, .scalar name) :: s.scalarLits }
+          modify fun s => { s with scalarLits := (s.owner, s.body.idOf e, .scalar name.name) :: s.scalarLits }
         pure (some none)
       else pure (some (some s!"`{n}` does not fit in `{name}`"))
     | _ => pure none

@@ -31,11 +31,11 @@ partial def apart (a b : Ty) : M Bool := do
     if n != m || as.length != bs.length then pure true else anyApart as bs
   | .tuple as, .tuple bs => if as.length != bs.length then pure true else anyApart as bs
   | .con n [h, r], .tuple bs | .tuple bs, .con n [h, r] =>
-    if n == Syntax.consHead then
+    if n == .builtin Syntax.consHead then
       match bs with
       | [] => pure true
       | x :: xs => do pure ((← apart h x) || (← apart r (.tuple xs)))
-    else if n == Syntax.snocHead then
+    else if n == .builtin Syntax.snocHead then
       match bs.getLast? with
       | none => pure true
       | some y => do pure ((← apart h (.tuple bs.dropLast)) || (← apart r y))
@@ -65,7 +65,7 @@ where
 the one written the same; or, failing that, the one it could be. Where it
 could be either of two that are themselves apart, which is meant has to be
 said. None if every instance of the effect in the row is another. -/
-def findInstance (effs : List (String × List Ty)) (e : String × List Ty) :
+def findInstance (effs : List (TyHead × List Ty)) (e : TyHead × List Ty) :
     M (Option (Nat × List Ty)) := do
   let named := (effs.zipIdx.filter fun ((n, args), _) => n == e.1 && args.length == e.2.length)
   let mut could : List (Nat × List Ty) := []
@@ -96,16 +96,16 @@ partial def unify (a b : Ty) : M Unit := do
   | .tuple as, .tuple bs => if as.length == bs.length then unifyAll as bs else mismatch a b
   -- (A tuple's first and the rest, `(H, ..R)`, and a tuple of one or more.)
   | .con n [h, r], .tuple (x :: xs) =>
-    if n == Syntax.consHead then do unify h x; unify r (.tuple xs)
-    else if n == Syntax.snocHead then do unify h (.tuple (x :: xs).dropLast); unify r ((x :: xs).getLast (by simp))
+    if n == .builtin Syntax.consHead then do unify h x; unify r (.tuple xs)
+    else if n == .builtin Syntax.snocHead then do unify h (.tuple (x :: xs).dropLast); unify r ((x :: xs).getLast (by simp))
     else mismatch a b
   | .tuple (x :: xs), .con n [h, r] =>
-    if n == Syntax.consHead then do unify x h; unify (.tuple xs) r
-    else if n == Syntax.snocHead then do unify (.tuple (x :: xs).dropLast) h; unify ((x :: xs).getLast (by simp)) r
+    if n == .builtin Syntax.consHead then do unify x h; unify (.tuple xs) r
+    else if n == .builtin Syntax.snocHead then do unify (.tuple (x :: xs).dropLast) h; unify ((x :: xs).getLast (by simp)) r
     else mismatch a b
   -- (A callable's arguments as many as a tuple has, `Fn<(..P)>`.)
   | .fn [.con n [whole]] r e1 t1 c1, .fn qs s e2 t2 c2 =>
-    if n == Syntax.spreadParams then do
+    if n == .builtin Syntax.spreadParams then do
       match qs with
       | [.con m [other]] => if m == n then unify whole other else unify whole (.tuple qs)
       | _ => unify whole (.tuple qs)
@@ -119,7 +119,7 @@ partial def unify (a b : Ty) : M Unit := do
       unifyCap c1 c2
     else mismatch a b
   | .fn ps r e1 t1 c1, .fn [.con n [whole]] s e2 t2 c2 =>
-    if n == Syntax.spreadParams then do
+    if n == .builtin Syntax.spreadParams then do
       unify (.tuple ps) whole
       unify r s
       unifyRow ⟨e1, t1⟩ ⟨e2, t2⟩
@@ -159,7 +159,7 @@ partial def unifyRow (r1 r2 : Row) : M Unit := do
   let e2 ← collapse r2.effs
   -- Each effect of the one with the instance of it the other has, if any.
   let mut taken : List Nat := []
-  let mut only1 : List (String × List Ty) := []
+  let mut only1 : List (TyHead × List Ty) := []
   for (n, args) in e1 do
     let left := e2.zipIdx.filterMap fun (e, i) => if taken.contains i then none else some e
     match ← findInstance left (n, args) with
@@ -170,7 +170,7 @@ partial def unifyRow (r1 r2 : Row) : M Unit := do
       taken := at_ :: taken
     | none => only1 := only1 ++ [(n, args)]
   let only2 := e2.zipIdx.filterMap fun (e, i) => if taken.contains i then none else some e
-  let unhandled := fun (e : String × List Ty) =>
+  let unhandled := fun (e : TyHead × List Ty) =>
     (throwThe Syntax.Said { msg := s!"effect `{e.1}` is not handled here", kinds := [.unhandled] } : M Unit)
   match r1.tail, r2.tail with
   | none, none =>
@@ -205,8 +205,8 @@ partial def unifyRow (r1 r2 : Row) : M Unit := do
       bindRow j ⟨only1, some k⟩
 
 /-- A row names each instance of an effect once. -/
-partial def collapse (effs : List (String × List Ty)) : M (List (String × List Ty)) := do
-  let mut out : List (String × List Ty) := []
+partial def collapse (effs : List (TyHead × List Ty)) : M (List (TyHead × List Ty)) := do
+  let mut out : List (TyHead × List Ty) := []
   for (n, args) in effs do
     let again ← out.anyM fun (m, args') =>
       if m == n && args.length == args'.length then (args.zip args').allM fun (x, y) => sameTy x y
@@ -224,7 +224,7 @@ def unifyAt (what : String) (expected actual : Ty) : M Unit := do
     let (wanted, given) := (showTy expected, showTy actual)
     let headOf := fun (t : Ty) => match t with
       | .fn [] .. => Syntax.SaidHead.thunk
-      | .con n (_ :: _) => .named (bareName n)
+      | .con n (_ :: _) => .named (bareName n.name)
       | _ => .other
     throwThe Syntax.Said { msg := s!"{what}: expected `{wanted}`, found `{given}`{detail}"
                            kinds := .mismatch :: e.kinds, expected := wanted, found := given
