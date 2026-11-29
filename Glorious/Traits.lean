@@ -232,13 +232,6 @@ def solveIx (ix : ImplIndex κ) (givens : Givens κ) : Nat → κ → STy → Op
 
 /-! ## Checking the conditions -/
 
-/-- Is no implementation for the same trait and head as a later one? -/
-def noOverlap : List (Impl κ) → Bool
-  | [] => true
-  | I :: rest =>
-    rest.all (fun J => !(I.trait == J.trait && I.head == J.head && I.arity == J.arity))
-      && noOverlap rest
-
 /-- An implementation for a tuple of one or more, or a function, that one
 for every length (`J`) would be for too? -/
 def overlapsView (I J : Impl κ) : Bool :=
@@ -246,16 +239,10 @@ def overlapsView (I J : Impl κ) : Bool :=
     (decide (J.head = .cons) && decide (I.head = .tuple I.arity)
       || decide (J.head = .anyFn) && decide (I.head = .fn (I.arity - 1)))
 
-/-- Has no trait an implementation for a tuple of one or more beside one for
-its first and the rest, nor for a function of some number of arguments
-beside one for every number? -/
-def noConsOverlap (impls : List (Impl κ)) : Bool :=
-  impls.all fun J => impls.all fun I => !overlapsView I J
-
-/-- `noOverlap`, as a set of what each implementation is for: the same
-answer, in a step for each implementation rather than for each pair of
-them, which over the library's and a program's thousands made checking a
-module's declarations quadratic. -/
+/-- Is no implementation for the same trait and head as another? As a set
+of what each implementation is for: a step for each implementation rather
+than for each pair of them, which over the library's and a program's
+thousands made checking a module's declarations quadratic. -/
 def noOverlapFast (impls : List (Impl κ)) : Bool := Id.run do
   let mut seen : Std.HashSet (κ × Head × Nat) := {}
   for I in impls do
@@ -263,8 +250,11 @@ def noOverlapFast (impls : List (Impl κ)) : Bool := Id.run do
     seen := seen.insert (I.trait, I.head, I.arity)
   return true
 
-/-- `noConsOverlap`, likewise: the traits with an implementation for every
-length of tuple, and for every length of function, found first. -/
+/-- Has no trait an implementation for a tuple of one or more beside one for
+its first and the rest, nor for a function of some number of arguments
+beside one for every number (`overlapsView`)? The traits with an
+implementation for every length of tuple, and for every length of
+function, found first. -/
 def noConsOverlapFast (impls : List (Impl κ)) : Bool :=
   let cons : Std.HashSet κ := impls.foldl (fun s J => if J.head == .cons then s.insert J.trait else s) {}
   let fns : Std.HashSet κ := impls.foldl (fun s J => if J.head == .anyFn then s.insert J.trait else s) {}

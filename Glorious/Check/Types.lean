@@ -501,7 +501,6 @@ structure Bound where
   trait : Syntax.TraitKey
   ty : Ty
   call : Nat
-  slot : Nat
   owner : FnName
   pos : Option Syntax.Here
   /-- The arguments the trait is asked at, once the bound is one of an
@@ -1491,9 +1490,6 @@ def St.global? (s : St) (x : Ident) : Option String := s.modules.names.global? x
 
 /-- How the table names `text` in a body (`Names.ident`). -/
 def St.ident (s : St) (text : String) : Ident := s.modules.names.ident text
-
-/-- The same, in the state checked. -/
-def fnName? (x : String) : M (Option FnName) := do pure ((← get).fn? x)
 
 /-- The function the table names `x`: every function a program writes, and
 every implementation gives, is in it (`Driver.namesOf`). -/

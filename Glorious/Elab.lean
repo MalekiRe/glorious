@@ -1603,7 +1603,7 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
       match taken with
       | some k => if let some f := fnName then made := made.insert f k
       | none =>
-        modify fun s => { s with owner := name, ownerFn := fnName.getD Syntax.FnName.none, body := b, reads := #[] }
+        modify fun s => { s with owner := name, body := b, reads := #[] }
         let coreClauses ← b.roots.toList.mapM fun c =>
           let ⟨pats, body⟩ := b.clause c
           mkClause [] pats (fun sc => elabStmts sc true body.toList)

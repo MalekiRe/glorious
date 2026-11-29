@@ -53,12 +53,11 @@ inductive DictE where
   | impl (fn : Syntax.FnName) (subs : List DictE)
   deriving Inhabited, Hashable
 
-/-- An implementation of a trait: the function that makes it a value, how many
-conditions it has, and the function for each of the trait's, in the trait's
-order, with how many arguments it takes. -/
+/-- An implementation of a trait: the function that makes it a value, and
+the function for each of the trait's, in the trait's order, with how many
+arguments it takes. -/
 structure ImplE where
   dictFn : Syntax.FnName
-  conditions : Nat
   methods : List (Syntax.FnName × Nat)
   /-- The trait it is of, by name. -/
   trait : String := ""
@@ -276,7 +275,7 @@ def TraitInfo.index (t : TraitInfo) : TraitInfo :=
     implsAt := firstOf ((t.impls.map fun im => (im.dictFn, im)) ++ t.destroys.map fun D =>
       let dictName := Syntax.implDictName Syntax.destroyTrait D.head
       let dictFn := (t.names.fn? dictName).getD ⟨dictName, 0, false⟩
-      (dictFn, ({ dictFn, conditions := D.given,
+      (dictFn, ({ dictFn,
                   methods := ((t.names.fn? (Syntax.implFnName Syntax.destroyTrait D.head Syntax.destroyFn)).map (·, 1)).toList
                   trait := Syntax.destroyTrait } : ImplE)))
     dropsAt := firstOf t.drops
@@ -804,8 +803,6 @@ structure St where
   names : Array String
   /-- The top-level function being elaborated. -/
   owner : String
-  /-- The same, as the table names it (none where it does not). -/
-  ownerFn : Syntax.FnName := Syntax.FnName.none
   b : Builder
   /-- Of each clause made and not yet a function's, the locals made for
   expressions of the body (`Builder.nodes`). -/

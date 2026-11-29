@@ -804,7 +804,7 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
       let mut inferred := inferred
       -- (A coercion is given nothing: what it lets go of a type it is
       -- generic in, or what what it calls does, is not destroyed.)
-      if ((← get).fn? d.name).any (← get).coercing.contains then
+      if (← get).coercing.contains d.fn then
         inferred := inferred.filter (·.1 != Syntax.destroyKey)
       else if (← get).dropMode then
         -- (Last, in the order of the type parameters, whatever order the
@@ -1031,7 +1031,7 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
       if (← needsDestroying [] ty) || !(freeTys ty).isEmpty || hasParam ty then
         let id := 2000000000 + (← get).dropAsked
         modify fun s => { s with dropAsked := s.dropAsked + 1, dropSites := s.dropSites.push (site, id) }
-        pending := pending.push ⟨Syntax.destroyKey, ty, id, 0, site.owner, pos, []⟩
+        pending := pending.push ⟨Syntax.destroyKey, ty, id, site.owner, pos, []⟩
   -- What is gone through to reach each borrowed field, for the elaborator.
   let sites := (← get).fieldSites
   modify fun s => { s with fieldSites := #[] }

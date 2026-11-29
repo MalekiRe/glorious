@@ -360,10 +360,10 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
               | .var y => y == x
               | _ => false
           if must && !(← get).envMust.contains d.fn then modify fun s => { s with envMust := d.fn :: s.envMust }
-          unless (((((← get).fn? d.name).bind ((← get).fnGroups.lookup ·))).getD []).contains places do
+          unless (((← get).fnGroups.lookup d.fn).getD []).contains places do
             modify fun s =>
               { s with
-                fnGroups := (d.fn, places :: ((((s.fn? d.name).bind (s.fnGroups.lookup ·))).getD []))
+                fnGroups := (d.fn, places :: ((s.fnGroups.lookup d.fn).getD []))
                   :: s.fnGroups.filter (·.1 != d.name) }
   -- The parameters said to run in an environment, and of them those given
   -- one argument of a type parameter's type: a caller's block for one
@@ -378,7 +378,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
           | _ => false)
     | _ => none
   -- (Once: its signature's and its body's are the same.)
-  unless runsIn.isEmpty || (((← get).fn? d.name).bind ((← get).fnRunsIn.lookup ·)) == some runsIn do
+  unless runsIn.isEmpty || (← get).fnRunsIn.lookup d.fn == some runsIn do
     modify fun s => { s with fnRunsIn := (d.fn, runsIn) :: s.fnRunsIn.filter (·.1 != d.name) }
   -- `After = E2`: the environment a callable leaves, in which others run
   -- only once it has.

@@ -912,7 +912,6 @@ def declareTraits (items : List Item)
                 dictFn, [], [], [], [], [], false, [], [], [], []⟩
             kimpls := s.kimpls.push ⟨Syntax.destroyKey, head, arity, keys⟩ }
   -- What `Traits.coherent` asks of the implementations.
-  -- (As sets: the same answers as `Traits.noOverlap` and `noConsOverlap`.)
   unless Traits.noOverlapFast (← get).kimpls.impls.toList do
     throw "two implementations are for the same trait and type"
   unless Traits.noConsOverlapFast (← get).kimpls.impls.toList do

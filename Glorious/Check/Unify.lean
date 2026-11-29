@@ -227,7 +227,7 @@ def unifyAt (what : String) (expected actual : Ty) : M Unit := do
       | .con n (_ :: _) => .named (bareName n.name)
       | _ => .other
     throwThe Syntax.Said { msg := s!"{what}: expected `{wanted}`, found `{given}`{detail}"
-                           kinds := .mismatch :: e.kinds, expected := wanted, found := given
+                           kinds := .mismatch :: e.kinds
                            expectedHead := headOf expected, foundHead := headOf actual }
 
 /-! ## The effects of a callee

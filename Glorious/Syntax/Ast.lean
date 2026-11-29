@@ -150,11 +150,6 @@ def Ident.text? : Ident → Option String
   | .text s => some s
   | _ => none
 
-/-- The number of a local. -/
-def Ident.loc? : Ident → Option Nat
-  | .loc i => some i
-  | _ => none
-
 /-- The number of what the program declares. -/
 def Ident.glob? : Ident → Option Nat
   | .glob i => some i
@@ -462,24 +457,11 @@ def readOut : Ident := known "read_out"
 def transmute : Ident := known "transmute"
 def staticBytes : Ident := known "static_bytes"
 def strAt : Ident := known "str_at"
-def fixedMake : Ident := known "fixed_make"
 def fixedAt : Ident := known "fixed_at"
-def fixedLenAt : Ident := known "fixed_len_at"
 def fixedLen : Ident := known "fixed_len"
-def fixedGet : Ident := known "fixed_get"
-def fixedSet : Ident := known "fixed_set"
-def fixedFill : Ident := known "fixed_fill"
 def intAdd : Ident := known "int_add"
 def intSub : Ident := known "int_sub"
 def intMul : Ident := known "int_mul"
-def spreadSplit : Ident := known "spread_split"
-def spreadSplitAs : Ident := known "spread_split_as"
-def spreadCons : Ident := known "spread_cons"
-def spreadConsAs : Ident := known "spread_cons_as"
-def spreadSnoc : Ident := known "spread_snoc"
-def spreadSnocAs : Ident := known "spread_snoc_as"
-def spreadCall : Ident := known "spread_call"
-def spreadCallAs : Ident := known "spread_call_as"
 def eq : Ident := known "eq"
 def ne : Ident := known "ne"
 def lt : Ident := known "lt"
@@ -654,15 +636,13 @@ def ConstOf.said : ConstOf → String
 
 /-- What a compile says where it stops (the checker, names, the elaborator): why, and what it found to decide,
 where it stops for that; `result` where what does not fit is a clause's
-result; what it is of (`kinds`), and of a mismatch the types expected and
-found, as said. -/
+result; what it is of (`kinds`), and of a mismatch what the types expected
+and found are made with. -/
 structure Said where
   msg : String
   result : Bool := false
   kinds : List SaidKind := []
-  expected : String := ""
-  found : String := ""
-  /-- What the types expected and found are made with. -/
+  /-- Of a mismatch: what the types expected and found are made with. -/
   expectedHead : SaidHead := .other
   foundHead : SaidHead := .other
   /-- Where it is said (none: of no one place), and of which function's
@@ -1728,10 +1708,6 @@ def NameUse.inside (u : NameUse) : NameUse :=
   -- (A name bound again in a callable is another name there: this one is
   -- still itself after it.)
   { u with valued := false, valuedInside := u.valued || u.valuedInside, rebound := false }
-
-/-- The variable that says whether what a variable held has been given away,
-and the name the variable's cleanup is known by where it is one that asks. -/
-def movedFlag (x : String) : String := s!"%moved:{x}"
 
 /-- Added to a field read's identity among the reads through a reference
 (`derefReads`) where it is through two: a field of the element of a

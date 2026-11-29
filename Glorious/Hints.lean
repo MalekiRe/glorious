@@ -1199,7 +1199,7 @@ def typesOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (node
     e.sig.caps ++ e.sig.params ++ [e.sig.ret] ++ e.sig.eff.flatMap (·.2) ++ e.hints.flatMap (·.flatMap hintTypes)
   let rows := sigs.toList.flatMap fun e => e.sig.eff ++ e.hints.flatMap (·.flatMap hintOps)
   let (datas, ops) ← declsFor env.decls types (rows ++ mainHints.flatMap hintOps)
-  pure (Types.withIndex ⟨sigs, datas, ops, mainTy, mainHints, #[]⟩)
+  pure (Types.withIndex ⟨sigs, datas, ops, mainHints, #[]⟩)
 where
   hintTypes : Hint → List Ty
     | .ty t => [t]

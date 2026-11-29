@@ -1622,7 +1622,7 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
     checkArgs scope amb s!"constructor `{x}`" fields args call
     -- What the type's declaration asks of its parameters.
     if let .con owner targs := result then
-      if let some asked := (← get).typeBoundsOf? owner.name then
+      if let some asked := (← get).typeBounds[owner]? then
         -- (Asked, and not handed over: under a number no call has.)
         if call != 0 then
           needBounds (100000000000000000 + call) (asked.filterMap fun (tr, i) => targs[i]?.map (tr, ·))
@@ -1630,7 +1630,7 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
   | .op sig => do
     -- (An operation declared `[1, 1]` comes back: its resumption is resumed.)
     unless sig.must && sig.result.isSome do abandons (← get).anon s!"operation `{x}`"
-    let decl := ((← get).effectOf? sig.effect.name).getD ⟨[], [], []⟩
+    let decl := ((← get).effects[sig.effect]?).getD ⟨[], [], []⟩
     let inst ← decl.fresh
     -- `operation<A>(..)`: which instance of its effect, said.
     if let some written := (← get).instWith then

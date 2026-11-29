@@ -827,14 +827,12 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
       let constPlace : Std.HashMap Nat Nat := consts.zipIdx.foldl (fun m ((_, k), j) => m.insert k j) {}
       let carryConst := fun (j : Nat) (into after : St) => match consts[j]? with
         | some (g, _) => g.foldl (fun (s : St) (d : FnDecl) =>
-            let s := match after.fn? d.name with
-              | some f =>
-                let s := match after.fns[f]? with
-                  | some sc => { s with fns := s.fns.insert f sc }
-                  | none => s
-                match after.bodySchemes[f]? with
-                | some sc => { s with bodySchemes := s.bodySchemes.insert f sc }
-                | none => s
+            let f := d.fn
+            let s := match after.fns[f]? with
+              | some sc => { s with fns := s.fns.insert f sc }
+              | none => s
+            let s := match after.bodySchemes[f]? with
+              | some sc => { s with bodySchemes := s.bodySchemes.insert f sc }
               | none => s
             match after.fnCalls[d.fn]? with
             | some c => { s with fnCalls := s.fnCalls.insert d.fn c }
@@ -895,7 +893,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
           | none => s) {}
       -- (A constant's type is its value's, which no signature says.)
       let isSettled := fun (g : List FnDecl) => g.all fun d =>
-        d.body.comptime.isSome || match ((fromSt.fn? d.name).bind (fromSt.fns[·]?)), ((now.fn? d.name).bind (now.bodySchemes[·]?)) with
+        d.body.comptime.isSome || match fromSt.fns[d.fn]?, now.bodySchemes[d.fn]? with
         | some a, some b => schemeWithin (withoutLabelResults d b) (withoutLabelResults d a)
         | _, _ => false
       let firstRefused := rest.toList.find? fun (_, k) => refused.contains k
@@ -906,7 +904,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
       for (g, _) in before do
         unless skipped g || isSettled g do
           for d in g do
-            match ((fromSt.fn? d.name).bind (fromSt.fns[·]?)), ((now.fn? d.name).bind (now.bodySchemes[·]?)) with
+            match fromSt.fns[d.fn]?, now.bodySchemes[d.fn]? with
             | some a, some b =>
               unless schemeWithin (withoutLabelResults d b) (withoutLabelResults d a) do
                 beyond := beyond.push (beyondSignature d.name a b)
@@ -1131,11 +1129,11 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
     let arityBy : Std.HashMap String Nat := s.methods.fold (fun m n sig => m.insert n.name sig.params.length) {}
     let implEs := (s.impls.toList.map fun im =>
       let names := (s.traitFns? im.trait.base).getD []
-      (⟨im.dictFn, im.context.length + im.extra.length, names.map fun m =>
+      (⟨im.dictFn, names.map fun m =>
         (let f := Syntax.implFnName im.trait.spelled im.head m; (s.fn? f).getD ⟨f, 0, false⟩,
           if im.trait == Syntax.destroyKey then 1
           else arityBy.getD m 0), im.trait.base⟩ :
-        Elab.ImplE)) ++ [({ dictFn := ← fnName Syntax.markerDict, conditions := 0, methods := [] } : Elab.ImplE)]
+        Elab.ImplE)) ++ [({ dictFn := ← fnName Syntax.markerDict, methods := [] } : Elab.ImplE)]
     -- How each type is destroyed, for the elaborator to write the function:
     -- its own `Drop` first, if it has one, and then for each constructor
     -- which fields are destroyed, each by how its type is.

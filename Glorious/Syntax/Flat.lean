@@ -117,12 +117,6 @@ where it is none. -/
   | .type t => t
   | _ => .hole
 
-/-- Is the expression a call marked `m`, `%as(value, type)`? Its arguments. -/
-@[inline] def marked? (b : Body) (m : Mark) (e : ExprId) : Option (Array ExprId) :=
-  match b.expr e with
-  | .call _ f args => if b.mark? f == some m then some args else none
-  | _ => none
-
 /-- The name an expression is, if it is one. -/
 @[inline] def name? (b : Body) (e : ExprId) : Option (Option String × Ident) :=
   match b.expr e with

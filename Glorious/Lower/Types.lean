@@ -96,7 +96,6 @@ structure Types where
   sigs : Array SigEntry
   datas : List DataInst
   ops : List OpInst
-  mainTy : Ty
   mainHints : List Hint
   /-- Where in `sigs` each function's signatures are (`Types.withIndex`). -/
   byFn : Array (List Nat) := #[]

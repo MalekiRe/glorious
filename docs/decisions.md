@@ -6479,7 +6479,7 @@ length, values spread or a callable called with a tuple's parts, is
   (`Traits.consView`; in the checker `headFor`). The proved solver says so
   (`Entails.cons`), and a bound is met in at most one way (`coherent`)
   where no trait has one of those beside one for a tuple or a function of
-  one length (`NoConsOverlap`, checked by `noConsOverlap`; axioms as the
+  one length (`NoConsOverlap`, checked by `noConsOverlapFast`; axioms as the
   audit pins them). An implementation for every type leaves those to them
   (`expandBlankets`).
 - **What the checker does for them.** A condition said of a type made of

@@ -690,8 +690,8 @@ def needBounds (call : Nat) (bs : List (String × Ty)) : M Unit := do
     throw s!"a trait is needed at a call the checker has no name for ({", ".intercalate (bs.map (·.1))}); this is a compiler defect"
   let keys ← bs.mapM fun (tr, _) => plainKey tr
   let s ← get
-  let news := ((bs.zip keys).zip (List.range bs.length)).map fun (((_, ty), key), k) =>
-    (⟨key, ty, call, k, s.owner, s.pos, []⟩ : Bound)
+  let news := (bs.zip keys).map fun ((_, ty), key) =>
+    (⟨key, ty, call, s.owner, s.pos, []⟩ : Bound)
   set { s with bounds := s.bounds ++ news.toArray }
 
 /-- `x.i.name` as the name and the way to the field, if that is what this
