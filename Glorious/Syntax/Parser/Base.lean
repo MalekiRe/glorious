@@ -562,17 +562,19 @@ partial def parseType : P TypeExpr := do
     pure (.fn params ret)
   | .ident x =>
     advance
+    -- (A lifetime, where a type's argument is written: `Ref<'a, T>`.)
+    if x.startsWith "'" then return .lifetime x
     if x == "for" && (← isOp "<") then
       -- `for<'a> fn(&'a T) -> R`: a callable for every such lifetime.
       let lifetimes ← parseLifetimes
-      return .name rankedMark (lifetimes.map (.name · []) ++ [← parseType])
+      return .name rankedMark (lifetimes.map .lifetime ++ [← parseType])
     let x := "::".intercalate (← parsePathRest x)
     -- (`'_`: a lifetime left to be found, kept in its place: of what a
     -- trait leaves, `Q::Got<'_>`, it says where the lifetime goes.)
     let args ← angledList do
       if (← peek) == .ident "'_" then
         advance
-        pure (.name "'_" [])
+        pure (.lifetime "'_")
       else parseType
     pure (.name x args)
   | .int n =>
@@ -795,20 +797,20 @@ partial def parseBoundsOf (subject : String) : P (List Bound) := do
       if !(← isOp "<") then failAt "expected `<`: `Fn<(A, B), Output = R>`"
       advance
       let pack ← parsePack
-      out := out.push { subject, trait := tr, args := pack, assoc := ← parseAssoc, ranked }
+      out := out.push { subject, trait := tr, args := pack, assoc := ← parseAssoc, ranked, kind := .fn }
     else if tr == "RunsIn" then
       if !(← isOp "<") then failAt "expected `<`: `RunsIn<E, (A, B), Output = R>`"
       advance
       let access ← parseType
       expectPunct ","
       let pack ← parsePack
-      out := out.push { subject, trait := tr, args := access :: pack, assoc := ← parseAssoc, ranked }
+      out := out.push { subject, trait := tr, args := access :: pack, assoc := ← parseAssoc, ranked, kind := .runsIn }
     else if tr == "Use" then
       if !(← isOp "<") then failAt "expected `<`: `Use<[1, 1]>`"
       advance
       let quantity ← parseQuantity
       if ← isOp ">" then advance else failAt "expected `>`"
-      out := out.push { subject, trait := tr, quantity := some quantity }
+      out := out.push { subject, trait := tr, quantity := some quantity, kind := .use }
     else
       let mut args : Array TypeExpr := #[]
       let mut said : Array (String × TypeExpr) := #[]
@@ -826,7 +828,7 @@ partial def parseBoundsOf (subject : String) : P (List Bound) := do
           | _, _ => args := args.push (← parseType)
           if !(← acceptPunct ",") then break
         if ← isOp ">" then advance else failAt "expected `>`"
-      out := out.push { subject, trait := tr, args := args.toList, assoc := said.toList }
+      out := out.push { subject, trait := tr, args := args.toList, assoc := said.toList, kind := .ofWritten tr }
     if ← isOp "+" then advance else break
   pure out.toList
 
@@ -880,8 +882,8 @@ partial def parseGenericsFull :
         out := out.pop.push { name := x, kind := .row }
       else bounds := bounds ++ (← parseBoundsOf x).toArray
     if ← acceptPunct "=" then
-      let earlier := genericParams before
-      defaults := defaults.push { at_ := earlier.length, lives := (earlier.filter (·.startsWith "'")).length,
+      let earlier := generics before
+      defaults := defaults.push { at_ := earlier.length, lives := (earlier.filter (·.kind == .life)).length,
                                   earlier, ty := ← parseType }
     else unless defaults.isEmpty do
       failAt "a parameter that is always written comes before those that need not be"

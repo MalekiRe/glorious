@@ -181,7 +181,7 @@ def spreadItem (name : String) (kind : SpreadKind) (n : Nat) : Syntax.Item :=
     | .cons => .mk [.var "%first", .tuple pats] [.expr (.tuple (.name none "%first" :: vals))]
     | .call => .mk [.var "%f", .tuple pats] [.expr (.tailCall 0 (.name none "%f") vals)]
     | .snoc => .mk [.tuple pats, .var "%last"] [.expr (.tuple (vals ++ [.name none "%last"]))]
-  Item.fnOf name [] [] none [clause]
+  Item.fnOf name [] none [clause]
 
 /-- Where lowering starts: no copy asked, the implementations numbered as the
 checker numbered them. -/

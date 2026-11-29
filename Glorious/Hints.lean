@@ -38,7 +38,7 @@ structure Decls where
   typeNames : Array String := #[]
   typeIds : Std.HashMap String Nat := {}
   /-- Each declared type's parameters, and which are lifetimes. -/
-  typeParams : Array (List String) := #[]
+  typeParams : Array (List Syntax.TypeParam) := #[]
   /-- Each constructor, by its tag: its type's number, and its fields as
   written. -/
   ctors : Std.HashMap Nat (Nat × List TypeExpr) := {}
@@ -46,12 +46,12 @@ structure Decls where
   tagsOf : Std.HashMap Nat (List Nat) := {}
   /-- Each operation, by its identity: its effect's parameters, what it
   takes and what it is resumed with (none: it is not). -/
-  ops : Std.HashMap Nat (List String × List TypeExpr × Option TypeExpr) := {}
+  ops : Std.HashMap Nat (List Syntax.TypeParam × List TypeExpr × Option TypeExpr) := {}
   /-- Each effect's operations, by the effect's name. -/
   effectOps : Std.HashMap String (List Nat) := {}
   /-- Each top-level function's type parameters and the types written of
   its parameters and result, by its number. -/
-  fns : Std.HashMap Nat (List String × List (Option TypeExpr) × Option TypeExpr) := {}
+  fns : Std.HashMap Nat (List Syntax.TypeParam × List (Option TypeExpr) × Option TypeExpr) := {}
 
 /-- The declarations of `items` (each a declared one, `Elab.declaredOf`), with
 the elaborator's numbers for constructors, operations and functions. -/
@@ -67,7 +67,7 @@ partial def declsOf (items : List Item) (g : Elab.Globals) : Decls := Id.run do
     match item with
     | .enum name ps _ | .struct name ps _ =>
       d := { d with typeIds := d.typeIds.insert name d.typeNames.size, typeNames := d.typeNames.push name
-                    typeParams := d.typeParams.push (genericParams ps) }
+                    typeParams := d.typeParams.push (generics ps) }
     | _ => pure ()
   for item in items do
     let add := fun (d : Decls) (name c : String) (fields : List TypeExpr) =>
@@ -82,11 +82,11 @@ partial def declsOf (items : List Item) (g : Elab.Globals) : Decls := Id.run do
     | .effect name ps ops =>
       for op in ops do
         if let some info := g.ops.lookup op.name then
-          d := { d with ops := d.ops.insert info.id (genericParams ps, op.payload,
+          d := { d with ops := d.ops.insert info.id (generics ps, op.payload,
                           if op.terminal then none else some (op.result.getD (.tuple [])))
                         effectOps := d.effectOps.insert name (d.effectOps.getD name [] ++ [info.id]) }
     | .fn name ps annots ret _ =>
-      if let some f := g.fns[name]? then d := { d with fns := d.fns.insert f (genericParams ps, annots, ret) }
+      if let some f := g.fns[name]? then d := { d with fns := d.fns.insert f (generics ps, annots, ret) }
     | _ => pure ()
   pure d
 
@@ -130,7 +130,7 @@ inductive Var where
 abbrev Binds := List (Var × Ty)
 
 /-- Declared parameters at their arguments. -/
-def namedAt (ps : List String) (args : List Ty) : Binds := (ps.map Var.name).zip args
+def namedAt (ps : List Syntax.TypeParam) (args : List Ty) : Binds := (ps.map (Var.name ·.name)).zip args
 
 structure Env where
   decls : Decls
@@ -178,6 +178,8 @@ partial def countTy (d : Decls) : Ty → Option Nat
 effects and what it was made with are not written). -/
 partial def tyOf (d : Decls) (vars : Binds := []) : TypeExpr → Option Ty
   | .param x => vars.lookup (.param x)
+  -- (A lifetime given is a reference to nothing, whatever it is.)
+  | .lifetime _ => some (.ref .unit)
   -- (What nothing decided in a function general in nothing, the program
   -- checked whole: `()`, as of what nothing decides; `Var.settled` says it
   -- is such a one.)
@@ -189,7 +191,6 @@ partial def tyOf (d : Decls) (vars : Binds := []) : TypeExpr → Option Ty
     else if x == rankedMark then args.getLast?.bind (tyOf d vars)
     -- (What an `is` found, `%is:a,b<A, B>`: the values, a tuple.)
     else if (d.names.packOf? x).isSome then do pure (.tuple (← args.mapM (tyOf d vars)))
-    else if x.startsWith "'" then some (.ref .unit)
     -- (A tuple as an implementation for every length sees it, its first
     -- and the rest, `Traits.consHead`.)
     else if x == Syntax.consHead then match args with
@@ -217,7 +218,7 @@ partial def tyOf (d : Decls) (vars : Binds := []) : TypeExpr → Option Ty
       | _ => none
 else match d.typeIds[x]? with
       | some id => do
-        let lifetimes := ((d.typeParams[id]?).getD []).map (·.startsWith "'")
+        let lifetimes := ((d.typeParams[id]?).getD []).map (·.kind == .life)
         -- (A lifetime given is a reference to nothing, whatever it is.)
         let given ← if args.length == lifetimes.length then
             (args.zip lifetimes).mapM fun (a, l) => if l then some (.ref .unit) else tyOf d vars a
@@ -306,7 +307,7 @@ partial def matchTyOpt (d : Decls) (binds : Binds) : TypeExpr → Ty → Option 
     else match t with
     | .data n targs =>
       if d.typeIds[x]? == some n then
-        let lifetimes := ((d.typeParams[n]?).getD []).map (·.startsWith "'")
+        let lifetimes := ((d.typeParams[n]?).getD []).map (·.kind == .life)
         let typed := (lifetimes.zip targs).filterMap fun (l, t) => if l then none else some t
         -- (The lifetimes written too, or not: those are no types to learn.)
         if args.length == targs.length then
@@ -485,13 +486,13 @@ def constructOf (env : Env) (Γ : Array (Option Ty)) (binds : Binds) (said : Opt
   let (owner, fields) ← env.decls.ctors[tag]?
   let params := (env.decls.typeParams[owner]?).getD []
   let tys ← args.mapM atomTy
-  let learned := (fields.zip tys).foldl (fun b (f, t) => matchTy env.decls b (rigidOf params f) t) []
+  let learned := (fields.zip tys).foldl (fun b (f, t) => matchTy env.decls b (rigidOf (params.map (·.name)) f) t) []
   let saidArgs : List (Option TypeExpr) := match said with
     | some (.name _ as) => if as.length == params.length then as.map some else params.map fun _ => none
     | _ => params.map fun _ => none
   let targs ← (params.zip saidArgs).mapM fun (p, s) =>
-    if p.startsWith "'" then some (.ref .unit)
-    else (learned.lookup (.param p)).orElse fun _ => s.bind (tyOf env.decls binds)
+    if p.kind == .life then some (.ref .unit)
+    else (learned.lookup (.param p.name)).orElse fun _ => s.bind (tyOf env.decls binds)
   pure (.data owner targs)
 
 /-- The type of a right-hand side, where its parts or the checker say it. -/
@@ -672,7 +673,7 @@ def implBinds (env : Env) (fn : Nat) : Binds :=
     -- (`main` general in a type nothing gives it, `main<T>()`: `()`, as
     -- what nothing decides is.)
     ++ (if env.names[fn]? == some "`main`" then match env.decls.fns[fn]? with
-        | some (tparams, _, _) => tparams.filterMap fun p => if p.startsWith "'" then none else some (.param p, .unit)
+        | some (tparams, _, _) => tparams.filterMap fun p => if p.kind == .life then none else some (.param p.name, .unit)
         | none => []
       else [])
 
@@ -779,9 +780,9 @@ partial def useOf (env : Env) (depth : Nat) (f c : Nat) (w : W) (at_ : Tm) : W :
       -- (One that says nothing of it gives `()`.)
       let ret := ret.getD (.tuple [])
       let b := (annots.zip params).foldl (fun b (a, p) => match a with
-        | some te => matchTy env.decls b (rigidOf tparams te) p
+        | some te => matchTy env.decls b (rigidOf (tparams.map fun (p : Syntax.TypeParam) => p.name) te) p
         | none => b) []
-      tyOf env.decls b (rigidOf tparams ret)).orElse fun _ => do
+      tyOf env.decls b (rigidOf (tparams.map fun (p : Syntax.TypeParam) => p.name) ret)).orElse fun _ => do
       -- (Or what the checker found it to give, of what it is given.)
       let .fn ps r ← env.selfTy[g]? | none
       let b := (ps.zip params).foldl (fun b (a, p) => matchTy env.decls b a p) []
@@ -1034,7 +1035,7 @@ def envOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (nodeTy
   let settled := out.fnNodes.fold (fun s f (owner, _) =>
     let base := names.root owner
     let own := match decls.fns[f]? with
-      | some (tparams, _, _) => tparams.any (!·.startsWith "'")
+      | some (tparams, _, _) => tparams.any (·.kind != .life)
       | none => false
     if own || owner != base || implSelf.contains f then s else
     match ((names.fn? owner).bind (nodeTys[·]?) <|> (names.fn? base).bind (nodeTys[·]?)).bind (·[Flat.selfNode]?) with
@@ -1053,7 +1054,7 @@ def envOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (nodeTy
     match decls.fns[f]? with
     | some (tparams, _, _) =>
       let shown := paramsIn te
-      let ps := tparams.filter fun p => !p.startsWith "'" && !shown.contains p
+      let ps := (tparams.filter fun p => p.kind != .life && !shown.contains p.name).map (·.name)
       if ps.isEmpty then m else m.insert f ps
     | none => m) {}
   pure { decls, p := out.program, said, names := out.fnNames, selfTy, insts, implSelf, implTypes, projTypes, phantoms, settled }
@@ -1070,7 +1071,7 @@ def clauseAt (env : Env) (made called : Std.HashMap (Nat × List Ty) Binds) (fn 
   let binds := match env.decls.fns[fn]? with
     | some (tparams, annots, _) =>
       (annots.zip sig.params).foldl (fun b (a, p) => match a with
-        | some te => matchTy env.decls b (rigidOf tparams te) p
+        | some te => matchTy env.decls b (rigidOf (tparams.map fun (p : Syntax.TypeParam) => p.name) te) p
         | none => b) []
     | none => []
   -- (What its signature says of the type parameters nothing else shows,

@@ -162,6 +162,9 @@ inductive TypeExpr where
   /-- A named type applied to arguments, a generic parameter, or, in a
   declaration, a bare field name whose type is to be inferred. -/
   | name (name : String) (args : List TypeExpr)
+  /-- A lifetime where a type's argument is written, `'a` of `Ref<'a, T>`
+  (`'_` where none is named). -/
+  | lifetime (name : String)
   | tuple (args : List TypeExpr)
   /-- `fn(A, B) -> R`. Its effects are inferred, unless the result says them. -/
   | fn (params : List TypeExpr) (ret : TypeExpr)
@@ -771,10 +774,11 @@ partial def TypeExpr.withSelf (self : TypeExpr) : TypeExpr → TypeExpr
 /-- A type with each of the named parameters replaced. -/
 partial def substTypeExpr (m : List (String × TypeExpr)) : TypeExpr → TypeExpr
   | .name x [] => (m.lookup x).getD (.name x [])
+  | .lifetime x => (m.lookup x).getD (.lifetime x)
   | .ref uniq t life =>
     -- A lifetime parameter is replaced by the lifetime it is given.
     let life := match life.bind fun l => m.lookup l with
-      | some (TypeExpr.name l []) => some l
+      | some (TypeExpr.lifetime l) => some l
       | _ => life
     .ref uniq (substTypeExpr m t) life
   | t => t.mapParts (substTypeExpr m)
@@ -783,6 +787,7 @@ partial def substTypeExpr (m : List (String × TypeExpr)) : TypeExpr → TypeExp
 `From<Option<Int>>`: one spelling for one type. -/
 partial def TypeExpr.spell : TypeExpr → String
   | .name x [] => x
+  | .lifetime x => x
   | .name x args => s!"{x}<{", ".intercalate (args.map spell)}>"
   | .tuple args => s!"({", ".intercalate (args.map spell)})"
   | .fn ps r => s!"fn({", ".intercalate (ps.map spell)}) -> {spell r}"
@@ -1035,7 +1040,9 @@ def Expr.typeWritten : Expr → TypeExpr
   | .type t => t
   | _ => .hole
 
-/-- Is this name a lifetime's, `'a`, as it is written? -/
+/-- Is this name a lifetime's, `'a`, as it is written? The parser's: what
+it reads it as is said after (`TypeParam.kind`, `TypeExpr.lifetime`,
+`BoundKind.outlives`). -/
 def isLifetime (p : String) : Bool := p.startsWith "'"
 
 /-- A type parameter as it is written in a list of them. -/
@@ -1049,6 +1056,31 @@ order: what a use gives arguments for (a row's is not among them). -/
 def genericParams (ps : List TypeParam) : List String :=
   ps.filterMap fun p => if p.kind == .type || p.kind == .life then some p.name else none
 
+/-- The parameter where a type's argument is written: a lifetime as one,
+`'a`, a type by its name. -/
+def TypeParam.asType (p : TypeParam) : TypeExpr :=
+  if p.kind == .life then .lifetime p.name else .name p.name []
+
+/-- An argument of an implementation's head, one of its parameters by name,
+written as a type (`TypeParam.asType`). -/
+def argOf (ps : List TypeParam) (a : String) : TypeExpr :=
+  match ps.find? (·.name == a) with
+  | some p => p.asType
+  | none => .name a []
+
+/-- The types and lifetimes a parameter list declares, in order, each with
+what it is. -/
+def generics (ps : List TypeParam) : List TypeParam :=
+  ps.filter fun p => p.kind == .type || p.kind == .life
+
+/-- The names of the types alone a parameter list declares. -/
+def typeParamNames (ps : List TypeParam) : List String :=
+  ps.filterMap fun p => if p.kind == .type then some p.name else none
+
+/-- Of the types and lifetimes a list declares, which are lifetimes. -/
+def lifeKinds (ps : List TypeParam) : List Bool :=
+  (generics ps).map (·.kind == .life)
+
 /-- The rows a parameter list declares. -/
 def rowParams (ps : List TypeParam) : List String :=
   ps.filterMap fun p => if p.kind == .row then some p.name else none
@@ -1056,11 +1088,6 @@ def rowParams (ps : List TypeParam) : List String :=
 /-- Each lifetime said to outlive another, `'b: 'a`, as the two. -/
 def outlivesOf (ps : List TypeParam) : List (String × String) :=
   ps.flatMap fun p => p.outlives.map (p.name, ·)
-
-/-- A list of type parameters of these names, each a type or a lifetime as
-it is written. -/
-def TypeParam.named (names : List String) : List TypeParam :=
-  names.map fun n => { name := n, kind := if isLifetime n then .life else .type }
 
 /-- The list with what `where` says of its lifetimes, `'b: 'a`, said of
 each. -/
@@ -1112,6 +1139,35 @@ partial def numberType : Nat → TypeExpr
   | 0 => .name "%prelude::Z" []
   | n => .name (if n % 2 == 0 then "%prelude::B0" else "%prelude::B1") [numberType (n / 2)]
 
+/-- What a bound is, as the parser reads it: a trait asked of a type
+parameter, or one of the language's own (`Fn<..>`, `RunsIn<..>`, `Use<..>`,
+`Environment`, `Label`, `Returns`), or a lifetime it lasts as long as
+(`T: 'a`). -/
+inductive BoundKind where
+  | trait | fn | runsIn | use | environment | label | returns | outlives
+  deriving BEq, Hashable, Inhabited, Repr
+
+/-- The kind of the bound written `T: name`, as the parser reads it. -/
+def BoundKind.ofWritten (name : String) : BoundKind :=
+  match name with
+  | "Fn" => .fn
+  | "RunsIn" => .runsIn
+  | "Use" => .use
+  | "Environment" => .environment
+  | "Label" => .label
+  | "Returns" => .returns
+  | _ => if name.startsWith "'" then .outlives else .trait
+
+/-- A bound of the language's own, not a trait of the program's. -/
+def BoundKind.sealed : BoundKind → Bool
+  | .trait => false
+  | _ => true
+
+/-- A callable's bound: `Fn`, `RunsIn` or `Label`. -/
+def BoundKind.callable : BoundKind → Bool
+  | .fn | .runsIn | .label => true
+  | _ => false
+
 /-- `subject: Trait<args, Name = Type>` written of a type parameter of a
 function. The compiler's own: `F: Fn<(A, B), Output = R, Effects = {E}>`, a
 callable taking those and giving that, its arguments here taken out of their
@@ -1133,6 +1189,8 @@ structure Bound where
   /-- `for<'a>` before a callable bound: the lifetimes it is asked for at
   every one of. -/
   ranked : List String := []
+  /-- What it is (`BoundKind`), as the parser read it. -/
+  kind : BoundKind := .trait
 
 /-- `for<'a, 'b> fn(&'a T) -> &'a T`, a callable that takes any lifetimes for
 those named, is the type `%for<'a, 'b, fn(&'a T) -> &'a T>`. -/
@@ -1321,7 +1379,7 @@ structure MethodDecl where
   params : List TypeExpr
   ret : Option TypeExpr
   /-- Its own type parameters, `fn map<B>(..)`. -/
-  generics : List String := []
+  generics : List TypeParam := []
   /-- How often it uses a value of one of them, where it says:
   `B: Use<[0, *]>`. -/
   uses : List (String × Nat × Option Nat) := []
@@ -1331,7 +1389,7 @@ structure MethodDecl where
 trait's functions for every type made with `head`, on the conditions in
 `context`. (`α` is `Item`: what it gives.) -/
 structure ImplOf (α : Type) where
-  params : List String
+  params : List TypeParam
   /-- The trait, at the arguments the implementation gives it. -/
   trait : TraitKey
   head : Traits.Head
@@ -1384,7 +1442,7 @@ it may name, and the type. -/
 structure TypeDefault where
   at_ : Nat
   lives : Nat := 0
-  earlier : List String
+  earlier : List TypeParam
   ty : TypeExpr
   deriving Hashable, Inhabited
 

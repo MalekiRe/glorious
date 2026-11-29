@@ -40,6 +40,10 @@ mutual
 /-- Read a type as written. In a declaration, a bare unknown name is a field
 whose type is inferred; elsewhere it is an error. -/
 partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr → M Ty
+  | .lifetime x => do
+    match params.lookup x with
+    | some t => pure t
+    | none => Ty.life <$> lifetimeCap params decl (some x)
   | .name x args => do
     -- `<T as Trait>::Item`: the same, with the trait said.
     if x == Syntax.assocOfMark then
@@ -47,7 +51,7 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
       -- (`<R as Item>::Got<'a>`: of a lifetime, as without it; what is asked
       -- of a type is asked whatever it borrows from.)
       | [self, .name tr targs, .name name nargs] =>
-        unless nargs.all (fun | .name l [] => l.startsWith "'" | _ => false) do
+        unless nargs.all (fun | .lifetime _ => true | _ => false) do
           throw s!"`<.. as {Syntax.lastSegment tr}>::{name}<..>`: only lifetimes are written after what a trait leaves"
         let self ← resolveType params decl self
         match ((((← get).head? tr).bind ((← get).traitShape[·]?))).map (fun x => (tr, x)) with
@@ -77,13 +81,12 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
     | some t =>
       if args.isEmpty then pure t else throw s!"type parameter `{x}` takes no arguments"
     | none =>
-      if x.startsWith "'" then Ty.life <$> lifetimeCap params decl (some x)
-      else if x == Syntax.rankedMark then
+      if x == Syntax.rankedMark then
         -- `for<'a> fn(&'a T) -> R`: the callable, noted as one for every `'a`.
         let mut scope := params
         let mut lifetimes : List (Nat × String) := []
         for a in args.dropLast do
-          if let .name l [] := a then
+          if let .lifetime l := a then
             let cap ← freshCap
             scope := (l, Ty.life cap) :: scope
             lifetimes := lifetimes ++ [(cap, l)]
@@ -123,7 +126,7 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
           -- each is one left to be found, as in a reference written `&T`.)
           let args := if d.arity != args.length && (d.kinds.filter (!·)).length == args.length then
               (d.kinds.foldl (fun (acc, rest) life =>
-                if life then (acc ++ [TypeExpr.name "'_" []], rest)
+                if life then (acc ++ [TypeExpr.lifetime "'_"], rest)
                 else match rest with
                   | a :: more => (acc ++ [a], more)
                   | [] => (acc, [])) (([] : List TypeExpr), args)).1
@@ -132,7 +135,7 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
             throw s!"type `{x}` takes {d.arity} arguments, but is given {args.length}"
           for (life, a) in d.kinds.zip args do
             let written := match a with
-              | .name n [] => n.startsWith "'"
+              | .lifetime _ => true
               | _ => false
             unless life == written do
               throw (if life then s!"type `{x}` takes a lifetime where a type is written"
@@ -172,7 +175,7 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
       -- reference's.)
       let asked ← args.mapM fun a => do
         match a, (← get).projElided with
-        | .name "'_" [], some c => pure (Ty.life c)
+        | .lifetime "'_", some c => pure (Ty.life c)
         | _, _ => resolveType params decl a
       let subject := if asked.isEmpty then base else Ty.con (.builtin Syntax.gatMark) (base :: asked)
       return ← assocOf tr name self subject
@@ -195,7 +198,7 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
       -- reference's.)
       let asked ← args.mapM fun a => do
         match a, (← get).projElided with
-        | .name "'_" [], some c => pure (Ty.life c)
+        | .lifetime "'_", some c => pure (Ty.life c)
         | _, _ => resolveType params decl a
       let subject := if asked.isEmpty then self else Ty.con (.builtin Syntax.gatMark) (self :: asked)
       return ← assocOf tr name self subject
@@ -338,13 +341,14 @@ end
 
 /-- Variables for the parameters of a declaration: a type variable for each
 type parameter and a capture variable for each lifetime. -/
-def freshParams (names : List String) :
+def freshParams (params : List TypeParam) :
     M (List (String × Ty) × List Nat × List Nat) := do
   let mut pairs : Array (String × Ty) := #[]
   let mut ids : Array Nat := #[]
   let mut caps : Array Nat := #[]
-  for n in names do
-    if isLifetime n then
+  for p in generics params do
+    let n := p.name
+    if p.kind == .life then
       let cap ← freshCap
       pairs := pairs.push (n, Ty.life cap)
       caps := caps.push cap
@@ -386,7 +390,7 @@ def supersOf (k : Syntax.TraitKey) : M (List Syntax.TraitKey) := do
 /-- The lifetimes a type names, but for `'_` and `'static`. -/
 partial def lifetimesOf (t : TypeExpr) : List String :=
   (match t with
-    | .name x _ => if isLifetime x && x != "'_" && x != "'static" then [x] else []
+    | .lifetime x => if x != "'_" && x != "'static" then [x] else []
     | .ref _ _ (some l) => if l != "'_" && l != "'static" then [l] else []
     | _ => []) ++ t.parts.flatMap lifetimesOf
 
@@ -404,7 +408,7 @@ given and gives (`declare`). -/
 def declareEffect (items : List Item) (name : String) (params : List TypeParam) (ops : List OpDecl) : M Unit := do
   -- A lifetime of an effect is given where the effect is handled: what
   -- an operation gives or takes may borrow for that long.
-  let (pmap, _, _) ← freshParams (genericParams params)
+  let (pmap, _, _) ← freshParams params
   let mut ids : List Nat := []
   let mut lifetimes : List (Option Nat) := []
   for (_, t) in pmap do
@@ -489,7 +493,7 @@ def declareTrait (items : List Item) (name : String) (methods : List Syntax.Meth
       | .traitInfo n _ _ params assocs _ =>
         -- A lifetime written of a trait is a name its functions' types
         -- may use; it is no argument an implementation gives.
-        if n == name then some ((genericParams params).filter (!isLifetime ·), assocs) else none
+        if n == name then some (typeParamNames params, assocs) else none
       | _ => none with
     | some found => found
     | none => ([], [])
@@ -527,7 +531,7 @@ def declareTrait (items : List Item) (name : String) (methods : List Syntax.Meth
     -- (The type parameters of its own: a variable each.)
     let mut mparams : List (String × Nat) := []
     -- (A lifetime among them is one of its lifetimes, as any written.)
-    for g in ownNames.filter (!·.startsWith "'") do
+    for g in typeParamNames ownNames do
       if let .var id ← freshTy then mparams := mparams ++ [(g, id)]
     modify fun s => { s with gatScope := assocNames, gatOccs := #[] }
     if ((((← get).head? m).bind ((← get).methods[·]?))).isSome then
@@ -578,7 +582,7 @@ def declareTrait (items : List Item) (name : String) (methods : List Syntax.Meth
 conditions, and what it leaves to its trait said (`declareTraits`), with
 the number of its head's arguments. Whether it is one another is, or
 overlaps one, is told after (`addImpl`). -/
-def readImpl (params : List String) (tr : Syntax.TraitKey) (head : Traits.Head) (args : List String) (context : List Syntax.Cond)
+def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Head) (args : List String) (context : List Syntax.Cond)
     (methods : List Item) (uses : List (String × Nat × Option Nat)) (fixedWritten : List (Nat × Syntax.TypeExpr))
     (blanket : Option String) (askedOnly : Bool) : M (ImplDecl × Nat) := do
   -- (Its key numbered in the table, as every key the checker reads is.)
@@ -604,7 +608,7 @@ def readImpl (params : List String) (tr : Syntax.TraitKey) (head : Traits.Head) 
     throw s!"{what}: `{head}` takes {arity} type arguments, but is given {args.length}"
   -- (A type parameter that is no argument of the head is inside a type
   -- one of them has to be, or among the trait's own.)
-  unless args.eraseDups.length == args.length && args.all params.contains do
+  unless args.eraseDups.length == args.length && args.all (fun a => params.any (·.name == a)) do
     throw s!"{what}: the arguments of `{head}` must be the type parameters after `impl`, each once"
   -- A condition is a trait of one of the head's arguments; or, said
   -- with the trait's own arguments or of a type parameter inside an
@@ -626,7 +630,7 @@ def readImpl (params : List String) (tr : Syntax.TraitKey) (head : Traits.Head) 
   -- (A lifetime is no value: there is nothing to destroy of one.)
   let ctx := if (← get).dropMode then
       closed ++ ((List.range args.length).filter fun j =>
-          !closed.contains (Syntax.destroyTrait, j) && !((args[j]?).getD "").startsWith "'").map
+          !closed.contains (Syntax.destroyTrait, j) && !(params.any fun p => some p.name == args[j]? && p.kind == .life)).map
         fun j => (Syntax.destroyTrait, j)
     else closed
   let given := methods.filterMap fun
@@ -689,8 +693,8 @@ def readImpl (params : List String) (tr : Syntax.TraitKey) (head : Traits.Head) 
   -- value of those to destroy. Nor of a list of types.)
   if (← get).dropMode && !(match head with | .fn _ => true | _ => false) then
     let said := context.filterMap fun c => if c.trait.base == Syntax.destroyTrait then some c.subject else none
-    for p in params do
-      if !args.contains p && !isLifetime p && !p.startsWith ".." && !said.contains p then
+    for p in typeParamNames params do
+      if !args.contains p && !said.contains p then
         if let some subject := pmap.lookup p then
           extra := extra ++ [(Syntax.destroyTrait, [], subject)]
   -- (A value is destroyed knowing only its type's shape and how its
@@ -713,13 +717,13 @@ def readImpl (params : List String) (tr : Syntax.TraitKey) (head : Traits.Head) 
       -- (`type Of<T> = [T];`: what it takes, a variable each.)
       let mut own : List (String × Ty) := []
       let mut ids : List (Bool × Nat) := []
-      for p in genericParams takes do
-        if isLifetime p then
+      for p in generics takes do
+        if p.kind == .life then
           let cap ← freshCap
-          own := own ++ [(p, Ty.life cap)]
+          own := own ++ [(p.name, Ty.life cap)]
           ids := ids ++ [(true, cap)]
         else if let .var id ← freshTy then
-          own := own ++ [(p, .var id)]
+          own := own ++ [(p.name, .var id)]
           ids := ids ++ [(false, id)]
       unless ids.isEmpty do gatParams := gatParams ++ [(a, ids)]
       -- (`K::Got` of a type parameter: of the trait written of it here,
@@ -767,7 +771,7 @@ def readImpl (params : List String) (tr : Syntax.TraitKey) (head : Traits.Head) 
         extraEqual := extraEqual ++ [(whole, asked, name, ← resolveType pmap false body)]
   pure ({ trait := tr, head, params := args, context := ctx, methods, uses, blanket, askedOnly,
           dictFn := Elab.implDictName tr.spelled head, targs, assocs, pvars, fixed, equal, generic, extra,
-          gatParams, extraEqual }, arity)
+          gatParams, extraEqual, typeParams := params }, arity)
 
 /-- An implementation read (`readImpl`) added to those before it: not one of
 them again, and none that a type fits with neither asking more. -/
@@ -901,7 +905,7 @@ def declareTraits (items : List Item)
               ((s.implsByHead.getD (s.headOf Syntax.destroyTrait, head) #[]).push s.impls.size)
             impls := s.impls.push
               ⟨Syntax.destroyKey, head, [], none, false, (List.range arity).map (s!"T{·}"), ctx, [],
-                Elab.implDictName Syntax.destroyTrait head, [], [], [], [], [], false, [], [], []⟩
+                Elab.implDictName Syntax.destroyTrait head, [], [], [], [], [], false, [], [], [], []⟩
             kimpls := s.kimpls.push ⟨Syntax.destroyKey, head, arity, keys⟩ }
   -- What `Traits.coherent` asks of the implementations.
   -- (As sets: the same answers as `Traits.noOverlap` and `noConsOverlap`.)
@@ -935,13 +939,13 @@ def declare (items : List Item) (each : List Item → (Item → M Unit) → M Un
   for item in items do
     if let .traitInfo n _ _ params assocs pdefaults := item then
       unless (← get).traitShape.contains ((← get).headOf n) do
-        let all := genericParams params
-        let params := all.filter (!isLifetime ·)
+        let all := generics params
+        let params := typeParamNames params
         modify fun s => { s with traitShape := s.traitShape.insert (s.headOf n) (params.length, assocs) }
         -- (Those that are the trait's type where not written: by their
         -- place among the types.)
         let selfs := pdefaults.filterMap fun d =>
-          if d.ty matches .name "Self" [] then some ((all.take d.at_).filter (!isLifetime ·)).length else none
+          if d.ty matches .name "Self" [] then some ((all.take d.at_).filter (·.kind == .type)).length else none
         unless selfs.isEmpty do
           modify fun s => { s with selfDefaults := s.selfDefaults.insert (s.headOf n) selfs }
   -- Names first, so that declarations may refer to each other.
@@ -949,17 +953,17 @@ def declare (items : List Item) (each : List Item → (Item → M Unit) → M Un
     match item with
     | .enum name params ctors =>
       if ((((← get).head? name).bind ((← get).types[·]?))).isSome then throw s!"type `{name}` is declared twice"
-      let params := genericParams params
+      let kinds := lifeKinds params
       let head ← headOf name
       modify fun s =>
         { s with types :=
-            s.types.insert head ⟨params.length, ctors.map (·.1), params.map isLifetime, []⟩ }
+            s.types.insert head ⟨kinds.length, ctors.map (·.1), kinds, []⟩ }
     | .struct name params _ =>
       if ((((← get).head? name).bind ((← get).types[·]?))).isSome then throw s!"type `{name}` is declared twice"
-      let params := genericParams params
+      let kinds := lifeKinds params
       let head ← headOf name
       modify fun s =>
-        { s with types := s.types.insert head ⟨params.length, [name], params.map isLifetime, []⟩ }
+        { s with types := s.types.insert head ⟨kinds.length, [name], kinds, []⟩ }
     | .alias name b e => modify fun s =>
       let value := Flat.treeExpr b e
       { s with aliases := s.aliases.insert (s.headOf name) value, runAliases := s.runAliases.insert name value }
@@ -982,8 +986,8 @@ def declare (items : List Item) (each : List Item → (Item → M Unit) → M Un
   each ownText fun item => do
     match item with
     | .enum name params ctors =>
-      let (pmap, ids, caps) ← freshParams (genericParams params)
-      let kinds := (genericParams params).map isLifetime
+      let (pmap, ids, caps) ← freshParams params
+      let kinds := lifeKinds params
       let result := Ty.con (← headOf name) (pmap.map (·.2))
       for (c, fields) in ctors do
         match ← (tryCatchThe Syntax.Said (some <$> fields.mapM (resolveType pmap true)) fun e => do refused (name :: ctors.map (·.1)) (e.ofFn c); pure none) with
@@ -993,8 +997,8 @@ def declare (items : List Item) (each : List Item → (Item → M Unit) → M Un
                      runCtors := s.runCtors.insert c }
         | none => pure ()
     | .struct name params fields =>
-      let (pmap, ids, caps) ← freshParams (genericParams params)
-      let kinds := (genericParams params).map isLifetime
+      let (pmap, ids, caps) ← freshParams params
+      let kinds := lifeKinds params
       match ← (tryCatchThe Syntax.Said (some <$> fields.mapM (resolveType pmap true)) fun e => do refused [name] (e.ofFn name); pure none) with
       | some fields =>
         let head ← headOf name

@@ -577,7 +577,7 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
     -- (Not one said to be a callable or a label: that is its type, and
     -- the parameter's name is not in the function's type for that reason.)
     let intrinsic := d.bounds.filterMap fun b =>
-      if ["Fn", "RunsIn", "Environment", "Use", "Label", "Returns"].contains b.trait then some b.subject else none
+      if b.kind.sealed then some b.subject else none
     for p in (d.params.filter (·.kind matches .type | .row)).map (·.name) do
       let key := Rigid.param p (rigidOwner decls d)
       if !intrinsic.contains p && (seen.lookup key).isNone then
@@ -607,7 +607,7 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
   -- are held to that; the function's type says that and no more.
   let mut said : Array (Ty × Bool × Bool) := #[]
   let quantityOf := fun (p : String) =>
-    (d.bounds.find? fun b => b.trait == "Use" && b.subject == p).bind (·.quantity)
+    (d.bounds.find? fun b => b.kind == .use && b.subject == p).bind (·.quantity)
   -- (An implementation's function: of the implementation's type
   -- parameters, what the implementation says, `impl<T> .. where T:
   -- Use<[0, *]>`, as of its own.)
@@ -669,16 +669,16 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
           -- environment's rules say. Given it whole, it is called at most
           -- once, and goes unused unless the environment is to be used and
           -- it alone runs in it; lent it, `&E`, any number of times.)
-          if let some b := named.bind fun f => d.bounds.find? fun b => b.trait == "RunsIn" && b.subject == f then
+          if let some b := named.bind fun f => d.bounds.find? fun b => b.kind == .runsIn && b.subject == f then
             let (env, lent) := match b.args.head? with
               | some (.name e []) => (some e, false)
               | some (.ref _ (.name e []) _) => (some e, true)
               | _ => (none, true)
-            let members := (d.bounds.filter fun o => o.trait == "RunsIn" && match o.args.head? with
+            let members := (d.bounds.filter fun o => o.kind == .runsIn && match o.args.head? with
               | some (.name e []) => some e == env
               | _ => false).length
             let must := env.any fun e => d.bounds.any fun o =>
-              o.trait == "Use" && o.subject == e && (o.quantity.any fun (lower, _) => lower ≥ 1)
+              o.kind == .use && o.subject == e && (o.quantity.any fun (lower, _) => lower ≥ 1)
             -- (Or as its own `Use` says, `F: Use<[1, 1]>` of one always called
             -- or given on.)
             let (drops, dups) := match written with
@@ -686,7 +686,7 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
               | none => (lent || !(must && members == 1), lent)
             if dups then envNeeds := envNeeds ++ [((q, (s!"`{f}` may be called any number of times" : Syntax.Said)), true)]
             if drops then envNeeds := envNeeds ++ [((q, (s!"`{f}` runs in an environment, and may not be the one that runs" : Syntax.Said)), false)]
-            if named.any fun f => d.bounds.any fun b => b.trait == "Returns" && b.subject == f then
+            if named.any fun f => d.bounds.any fun b => b.kind == .returns && b.subject == f then
               envStays := envStays ++ [(q, ("it is said to come back when called" : Syntax.Said))]
             else if let some (_, why) ← (opened.getD 2 #[]).findM? fun (need, _) => isIt need then
               throwThe Syntax.Said ((why.map (· ++ s!", and what it is given may jump to a label and not come back: write `{f}: Returns`")).ofFn d.name)
@@ -701,7 +701,7 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
           -- (One the function calls while it holds a value that has to be
           -- used has to come back: `F: Returns`. Any other may jump to a
           -- label it was made under.)
-          let returns := named.any fun f => d.bounds.any fun b => b.trait == "Returns" && b.subject == f
+          let returns := named.any fun f => d.bounds.any fun b => b.kind == .returns && b.subject == f
           if returns then saidStays := saidStays.push (q, "it is said to come back when called")
           else if let some (_, why) ← (opened.getD 2 #[]).findM? fun (need, _) => isIt need then
             let hint := match named with
@@ -817,7 +817,7 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
         -- (Each one its type has, as Rust gives every type parameter how
         -- its values are dropped: what the body does with one is not
         -- asked.)
-        for p in (genericParams d.params).filter (!isLifetime ·) do
+        for p in typeParamNames d.params do
           let t := Ty.rigid (.param p (rigidOwner decls d))
           if (seen.lookup (Rigid.param p (rigidOwner decls d))).isSome then
             let k := (← keyOf t).getD 0
@@ -840,7 +840,7 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
       -- are all a type parameter has: what the body needs of one must be
       -- among them, or among the traits those need.
       let ordinary := d.bounds.filter fun b =>
-        !["Fn", "RunsIn", "Environment", "Use", "Returns"].contains b.trait && !b.trait.startsWith "'"
+        (!b.kind.sealed || b.kind == .label)
       if ordinary.isEmpty then pure inferred
       else
         let mut written : List (Syntax.TraitKey × Nat × Ty) := []

@@ -217,13 +217,14 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
   let mut reused := reused
   modify fun s => { s with pos := none, owner := d.fn, later := [], temps := [], anon := [], implConds := [], assocMemo := {}, nodeTys := #[], callInsts := #[],
                            copyParams := d.bounds.filterMap fun b =>
-                             if b.trait == "Use" && (b.quantity.any fun (_, hi) => hi.isNone) then some b.subject else none }
+                             if b.kind == .use && (b.quantity.any fun (_, hi) => hi.isNone) then some b.subject else none }
   -- The function's own type parameters stand for themselves while it is
   -- checked, and so do its lifetimes: each is no other.
   let mut rigid : List (String × Ty) := []
   let mut lifetimes : List (Nat × String) := []
-  for p in genericParams d.params do
-    if isLifetime p then
+  for tp in generics d.params do
+    let p := tp.name
+    if tp.kind == .life then
       let cap ← freshCap
       rigid := rigid ++ [(p, Ty.life cap)]
       -- (One an implementation's function writes is its trait's of
@@ -277,7 +278,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
              outlives := bounds }
   -- A type parameter said to be a callable is the type of that callable:
   -- `F: Fn<(A, B), Output = R, Effects = {E}>` is `fn(A, B) -> R / {E}`.
-  let callable := fun (b : Syntax.Bound) => b.trait == "Fn" || b.trait == "RunsIn" || b.trait == "Label"
+  let callable := fun (b : Syntax.Bound) => b.kind == .fn || b.kind == .runsIn || b.kind == .label
   for b in d.bounds do
     unless b.subjectTy.isSome || (genericParams d.params).contains b.subject do
       throw s!"`{b.subject}: {b.trait}`: `{b.subject}` is not a type parameter of `{d.name}`"
@@ -287,9 +288,9 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
   for b in d.bounds do
     if callable b then
       for (name, _) in b.assoc do
-        unless name == "Output" || name == "Effects" || (name == "After" && b.trait == "RunsIn") do
+        unless name == "Output" || name == "Effects" || (name == "After" && b.kind == .runsIn) do
           throw s!"`{b.subject}: {b.trait}`: `{name}` cannot be said of a callable here (`Output` and `Effects` can)"
-      let args := if b.trait == "RunsIn" then b.args.drop 1 else b.args
+      let args := if b.kind == .runsIn then b.args.drop 1 else b.args
       let out := (b.assoc.lookup "Output").getD .hole
       let result := match b.assoc.lookup "Effects" with
         | some (.performs _ effects) => TypeExpr.performs out effects
@@ -300,11 +301,11 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
       modify fun s => { s with closedRows := true }
       let said ← resolveType rigid false
         (if b.ranked.isEmpty then written
-         else .name Syntax.rankedMark (b.ranked.map (TypeExpr.name · []) ++ [written]))
+         else .name Syntax.rankedMark (b.ranked.map .lifetime ++ [written]))
       modify fun s => { s with closedRows := false }
       unifyAt s!"`{b.subject}` is said twice to be a callable" ((rigid.lookup b.subject).getD said) said
-    else if b.trait == "Environment" || b.trait == "Use" || b.trait == "Returns" then pure ()
-    else if b.trait.startsWith "'" then
+    else if b.kind == .environment || b.kind == .use || b.kind == .returns then pure ()
+    else if b.kind == .outlives then
       -- `T: 'a`: what lasts for `'a` may hold a `T`, so a `T` given here
       -- has to last as long: whatever it borrows, `'a` is taken to.
       let cap ← lifetimeCap rigid false (some b.trait)
@@ -321,14 +322,14 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
         let t ← resolveType rigid false sty
         modify fun s => { s with writtenSubjects := (d.name, b.subject, t) :: s.writtenSubjects }
   -- Callables that run in an environment the function is given whole.
-  let environments := (d.bounds.filter (·.trait == "Environment")).map (·.subject)
+  let environments := (d.bounds.filter (·.kind == .environment)).map (·.subject)
   for b in d.bounds do
-    if b.trait == "Use" then
+    if b.kind == .use then
       -- Of an environment, or of a type parameter.
       unless environments.contains b.subject || (genericParams d.params).contains b.subject do
         throw s!"`{b.subject}: Use<..>`: how often it is used is said of a type parameter or an environment of `{d.name}`"
   for env in environments do
-    let quantity := (d.bounds.find? fun b => b.trait == "Use" && b.subject == env).bind (·.quantity)
+    let quantity := (d.bounds.find? fun b => b.kind == .use && b.subject == env).bind (·.quantity)
     let (must, once) : Bool × Bool := match quantity with
       | some (lower, upper) => (decide (lower ≥ 1), upper == some 1)
       | none => (false, true)
@@ -371,7 +372,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
   let runsIn := (d.annots.zipIdx).filterMap fun (annot, i) =>
     match annot with
     | some (.name f []) =>
-      (d.bounds.find? fun b => b.trait == "RunsIn" && b.subject == f).map fun b =>
+      (d.bounds.find? fun b => b.kind == .runsIn && b.subject == f).map fun b =>
         (i, match b.args.drop 1 with
           | [.name x []] => (genericParams d.params).contains x
           | _ => false)
@@ -429,7 +430,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
       unless environments.contains e do
         throw s!"`{b.subject}: RunsIn<.., After = {e}>`: `{e}` is not said to be an environment (`{e}: Environment<'e>`)"
   for b in d.bounds do
-    if b.trait == "RunsIn" then
+    if b.kind == .runsIn then
       let env := match b.args.head? with
         | some (.name e []) => some e
         | some (.ref _ (.name e []) _) => some e
@@ -454,7 +455,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
   -- `T: Trait<Item = Type>`: the type the trait leaves to `T`'s
   -- implementation is that one, in the body and for whoever calls.
   for b in d.bounds do
-    unless ["Fn", "RunsIn", "Environment", "Use", "Label", "Returns"].contains b.trait do
+    unless b.kind.sealed do
       for (name, said) in b.assoc do
         match rigid.lookup b.subject, ((((← get).head? b.trait).bind ((← get).traitShape[·]?))).map (fun x => (b.trait, x)) with
         | some self, some (_, _, assocs) =>
@@ -690,7 +691,7 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
           else ""
         -- Functions that call each other share the type parameters they name
         -- alike, and no others.
-        let named := fun (d : FnDecl) => (genericParams d.params).filter (!isLifetime ·)
+        let named := fun (d : FnDecl) => typeParamNames d.params
         let other := decls.find? fun o => o.name != d.name && o.impl.isNone && named o != named d
         let hint := match other with
           | some o =>

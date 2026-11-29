@@ -940,9 +940,9 @@ def destroyersOf (tr : TraitInfo) (D : Destroy) (env : Array Nat) (names : Strin
     let before := Expr.call dropCallId (name "int_sub") [name "%n", .int 1]
     let length := Expr.call dropCallId (name "fixed_len") [name "%value"]
     let one ← destroyCall tr env element (.call dropCallId (name "fixed_get") [name "%value", before])
-    return [Item.fnOf (names method) [] blank none
+    return [Item.fnOf (names method) blank none
         [.mk [.var "%value"] [.expr (.call dropCallId (name (names from_)) [name "%value", length])]],
-      Item.fnOf (names from_) [] (blank ++ [none]) none
+      Item.fnOf (names from_) (blank ++ [none]) none
         [.mk [.wild, .int 0] [.expr unit],
           .mk [.var "%value", .var "%n"]
             [.expr one, .expr (.tailCall dropCallId (name (names from_)) [name "%value", before])]]]
@@ -968,13 +968,13 @@ def destroyersOf (tr : TraitInfo) (D : Destroy) (env : Array Nat) (names : Strin
       | some fn => pure fn
       | none => pure "%undestroyed"
     let fields := "%fields " ++ D.head.spell
-    pure ([Item.fnOf (names method) [] blank none
+    pure ([Item.fnOf (names method) blank none
         [.mk [.var "%value"]
           ([.letMut "%held" (name "%value"), .expr (.call dropCallId (name hook) [.ref true "%held"])]
             ++ (if inner then [.expr (.call dropCallId (name (names fields)) [name "%held"])]
                 else [.expr unit]))]]
-      ++ (if inner then [Item.fnOf (names fields) [] blank none clauses] else []))
-  | none => pure [Item.fnOf (names method) [] blank none clauses]
+      ++ (if inner then [Item.fnOf (names fields) blank none clauses] else []))
+  | none => pure [Item.fnOf (names method) blank none clauses]
 
 mutual
 
@@ -1303,7 +1303,7 @@ def untraitItem (tr : TraitInfo) : Syntax.Item → List Untraited
     methods.filterMap fun
       | .fn m _ annots ret b =>
         let name := implFnName trait.spelled head m
-        some (Untraited.fn name fun env => untraitFn tr env name (Syntax.TypeParam.named params) annots ret b)
+        some (Untraited.fn name fun env => untraitFn tr env name params annots ret b)
       | _ => none
   | .fn name params annots ret b => [.fn name fun env => untraitFn tr env name params annots ret b]
   | item => [.item item]
@@ -1326,7 +1326,7 @@ def untraitExtra (tr : TraitInfo) : List Untraited :=
       let mine := names.getD n n
       pure (match items.find? fun | .fn m .. => m == mine | _ => false with
         | some (.fn _ ps annots ret b) => .fn n ps annots ret b
-        | _ => Item.fnOf n [] [] none [])
+        | _ => Item.fnOf n [] none [])
 
 /-! ## Lifetimes
 
@@ -1343,7 +1343,7 @@ private partial def eraseLifetimesTy : TypeExpr → TypeExpr
       | none => .name x []
     else
     .name x ((args.filter fun
-      | .name n [] => !n.startsWith "'"
+      | .lifetime _ => false
       | _ => true).map eraseLifetimesTy)
   | .ref uniq t _ => .ref uniq (eraseLifetimesTy t) none
   | t => t.mapParts eraseLifetimesTy
@@ -1364,7 +1364,8 @@ partial def eraseLifetimes (items : List Syntax.Item) : List Syntax.Item :=
       (.trait name (methods.map fun md =>
         { md with params := md.params.map eraseLifetimesTy, ret := md.ret.map eraseLifetimesTy }))
     | .impl whole@{ params := ps, args := args, methods := methods, .. } =>
-      .impl { whole with params := ps.filter (!Syntax.isLifetime ·), args := args.filter (!Syntax.isLifetime ·), methods := (eraseLifetimes methods) }
+      let lives := (ps.filter (·.kind == .life)).map (·.name)
+      .impl { whole with params := ps.filter (·.kind != .life), args := args.filter (!lives.contains ·), methods := (eraseLifetimes methods) }
     | item => item
 
 /-- The items with each declared type and effect as it was written, lifetimes

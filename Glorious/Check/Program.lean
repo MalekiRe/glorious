@@ -65,17 +65,18 @@ def implFnDecls (im : ImplDecl) : M (List FnDecl) := do
         -- (How often its functions use a value of a type parameter, where the
         -- implementation says it.)
         let uses := im.uses.map fun (p, lo, hi) =>
-          ({ subject := p, trait := "Use", quantity := some (lo, hi) } : Syntax.Bound)
+          ({ subject := p, trait := "Use", quantity := some (lo, hi), kind := .use } : Syntax.Bound)
         -- (And of the trait's function's own, what the trait says.)
         let uses := uses ++ sig.uses.map fun (p, lo, hi) =>
-          ({ subject := p, trait := "Use", quantity := some (lo, hi) } : Syntax.Bound)
+          ({ subject := p, trait := "Use", quantity := some (lo, hi), kind := .use } : Syntax.Bound)
         let name := Syntax.implFnName im.trait.spelled im.head m
         let fn ← fnName name
         -- (Its body, where the declaration has none: by its name.)
         let kept := (← get).fnBodies[fn]?
         let body := if clauses.roots.isEmpty then kept.getD {} else clauses
         out := out ++ [{ name, fn,
-                         params := TypeParam.named (im.params ++ inner ++ sig.mparams.map (·.1)) ++ lifetimes, annots,
+                         params := (im.params ++ inner ++ sig.mparams.map (·.1)).map (fun n =>
+                           { name := n, kind := ((im.typeParams.find? (·.name == n)).map (·.kind)).getD .type }) ++ lifetimes, annots,
                          ret, body, impl := some (im, sig), bounds := uses }]
   pure out
 
@@ -275,7 +276,7 @@ def schemeWithin (body sig : Scheme) : Bool :=
 a jump gives nothing back, and whatever is wanted where it is made. -/
 def withoutLabelResults (d : FnDecl) (s : Scheme) : Scheme :=
   let labels := d.annots.zipIdx.filterMap fun
-    | (some (.name f []), i) => if d.bounds.any (fun b => b.trait == "Label" && b.subject == f) then some i else none
+    | (some (.name f []), i) => if d.bounds.any (fun b => b.kind == .label && b.subject == f) then some i else none
     | _ => none
   if labels.isEmpty then s else
   match s.ty with
@@ -562,7 +563,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
   modify fun s =>
     { s with typeBounds := s.typeBounds ++ asked.map fun (name, params, bounds) =>
         (name, bounds.filterMap fun b =>
-          if b.trait.startsWith "'" || !b.args.isEmpty then none
+          if b.kind == .outlives || !b.args.isEmpty then none
           else ((genericParams params).idxOf? b.subject).map (b.trait, ·)) }
   let names := decls.map (·.name)
   -- (A name that stands for an expression, a constant's, mentions what that
@@ -1054,7 +1055,7 @@ partial def implAssocs (im : ImplDecl) : List (String × Syntax.TypeExpr) :=
         | none => none
       else do pure (.name n [← write takes subject, .name tr [], .name x []])
     | .con n args =>
-      if n == lifeHead then some (.name "'" [])
+      if n == lifeHead then some (.lifetime "'")
       else do pure (.name n (← args.mapM (write takes)))
     | .tuple args => do pure (.tuple (← args.mapM (write takes)))
     | .fn ps r effs tail _ => do

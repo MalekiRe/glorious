@@ -440,6 +440,7 @@ structure ImplDecl where
   blanket : Option String := none
   /-- Checked only where something asks it (`Syntax.ImplOf.askedOnly`). -/
   askedOnly : Bool := false
+  /-- The head's arguments, each one of its type parameters by name. -/
   params : List String
   /-- The conditions: each a trait and which of the head's arguments must have it. -/
   context : List (String × Nat)
@@ -478,6 +479,8 @@ structure ImplDecl where
   the type asked of, the trait, the name and what it is, in its own type
   parameters. Met where the implementation is used, not assumed in it. -/
   extraEqual : List (Ty × String × String × Ty) := []
+  /-- Its type parameters as declared, each with what it is. -/
+  typeParams : List Syntax.TypeParam := []
 
 /-- A trait needed of a type at a call: of the type a trait's function is used
 at, or of a type parameter of the function called. -/
@@ -1769,7 +1772,7 @@ partial def Ty.writtenRigid (projs : Std.HashMap Nat (Nat × String × List Ty) 
   | .rigid _ => none
   -- (A lifetime as itself: what Core's types make of one.)
   | .con n args =>
-    if n == lifeHead then some (.name "'" [])
+    if n == lifeHead then some (.lifetime "'")
     else (args.mapM (Ty.writtenRigid projs)).map (Syntax.TypeExpr.name n)
   | .tuple args => (args.mapM (Ty.writtenRigid projs)).map .tuple
   -- (With what it performs, each effect at its arguments; and where more

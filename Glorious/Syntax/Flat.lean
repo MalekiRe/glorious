@@ -344,9 +344,9 @@ namespace Glorious.Syntax
 open Flat
 
 /-- A function written as clauses, its body flat. -/
-def Item.fnOf (name : String) (params : List String) (annots : List (Option TypeExpr))
+def Item.fnOf (name : String) (annots : List (Option TypeExpr))
     (ret : Option TypeExpr) (clauses : List Clause) : Item :=
-  .fn name (TypeParam.named params) annots ret (ofClauses clauses)
+  .fn name [] annots ret (ofClauses clauses)
 
 /-- A constant or another name of a constructor, its value flat. -/
 def Item.aliasOf (name : String) (value : Expr) : Item :=

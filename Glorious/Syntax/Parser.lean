@@ -105,8 +105,12 @@ private partial def parseItem : P Item := do
   | .ident "impl" =>
     advance
     -- (`impl<T: Show> ..`: what is asked of a parameter, as `where T: Show`.)
-    let (params, early) ← if ← isOp "<" then parseGenericsWith else pure ([], [])
-    let params := genericParams params
+    let (declared, early) ← if ← isOp "<" then parseGenericsWith else pure ([], [])
+    let params := genericParams declared
+    -- (Each with what it is, as declared; one the parser adds, a type, or
+    -- the lifetime left unwritten.)
+    let paramOf := fun (n : String) => ((declared.find? (·.name == n)).getD
+      { name := n, kind := if n == elidedLife then .life else .type } : TypeParam)
     let early := early.filter (·.trait != knownTrait)
     -- `impl !Trait for Type {}`: the type does not have the trait, and no
     -- implementation may say it does.
@@ -139,7 +143,7 @@ private partial def parseItem : P Item := do
           -- A lifetime here is only a name: nothing is given for it.
           if l.startsWith "'" then
             advance
-            selfArgs := selfArgs.push (.name l [])
+            selfArgs := selfArgs.push (.lifetime l)
           else
             let arg ← parseType
             selfArgs := selfArgs.push arg
@@ -199,8 +203,8 @@ private partial def parseItem : P Item := do
           -- as `.on::<E, P>()` does in Rust; the type's are known from what
           -- the function is given.)
           let mine := ps.filter (!params.contains ·.name)
-          let ps := if (mine.filter (·.kind matches .type | .row)).isEmpty then TypeParam.named params ++ mine
-            else mine ++ TypeParam.named params
+          let ps := if (mine.filter (·.kind matches .type | .row)).isEmpty then params.map paramOf ++ mine
+            else mine ++ params.map paramOf
           let own := s!"{tr}::{name}"
           let f := Item.fn own ps (annots.map (·.map (TypeExpr.withSelf self)))
             (ret.map (TypeExpr.withSelf self)) ((Flat.selfRewrite tr none).body body)
@@ -220,7 +224,7 @@ private partial def parseItem : P Item := do
     let target ← parseType
     -- (`impl<F: Fn<(A,), Output = R>> T for F`: what is asked of `F` is what
     -- it is, a callable, so it is not asked as a trait is.)
-    let callableBound := fun (b : Bound) => b.trait == "Fn" || b.trait == "RunsIn"
+    let callableBound := fun (b : Bound) => b.kind == .fn || b.kind == .runsIn
     let mut calls : Array Bound := (early.filter callableBound).toArray
     let early := early.filter (!callableBound ·)
     let mut context : Array Cond := #[]
@@ -293,7 +297,7 @@ private partial def parseItem : P Item := do
       for (name, _) in b.assoc do
         unless name == "Output" || name == "Effects" do
           failAt s!"`{b.subject}: {b.trait}`: `{name}` cannot be said of a callable here (`Output` and `Effects` can)"
-      let takes := if b.trait == "RunsIn" then b.args.drop 1 else b.args
+      let takes := if b.kind == .runsIn then b.args.drop 1 else b.args
       let out ← match b.assoc.lookup "Output" with
         | some t => pure t
         | none =>
@@ -327,22 +331,22 @@ private partial def parseItem : P Item := do
       -- `impl<'a, T> Tr for &'a [T]`: for slices, the prelude's `SliceRef`
       -- (as `&[T]` is wherever a type is written).
       | .ref uniq (.name x [t]) life =>
-        if x == sliceMark then pure (.named (if uniq then "SliceMut" else "SliceRef"), [.name (life.getD elidedLife) [], t])
+        if x == sliceMark then pure (.named (if uniq then "SliceMut" else "SliceRef"), [.lifetime (life.getD elidedLife), t])
         else pure (.ref uniq, [.name x [t]])
       -- `impl<'a> Tr for &'a str`: for borrowed text, the prelude's `StrRef`
       -- (as `&str` is wherever a type is written).
-      | .ref false (.name "str" []) life => pure (.named "StrRef", [.name (life.getD elidedLife) []])
+      | .ref false (.name "str" []) life => pure (.named "StrRef", [.lifetime (life.getD elidedLife)])
       | .ref uniq t _ => pure (.ref uniq, [t])
       | _ => failAt "an implementation is for a type made with a name, a tuple, a function or a reference"
     -- (A lifetime not written, `&mut [A]`: one of the implementation's own,
     -- as any lifetime.)
-    let params := if written.any (fun t => match t with | .name n [] => n == elidedLife | _ => false) then params ++ [elidedLife] else params
+    let params := if written.any (fun t => match t with | .lifetime n => n == elidedLife | _ => false) then params ++ [elidedLife] else params
     let mut names : Array String := #[]
     let mut fresh : Array String := #[]
     let mut fixed : Array (Nat × TypeExpr) := #[]
     for (t, j) in written.zipIdx do
       let plain := match t with
-        | .name p [] => if params.contains p && !names.contains p then some p else none
+        | .name p [] | .lifetime p => if params.contains p && !names.contains p then some p else none
         | _ => none
       match plain with
       | some p => names := names.push p
@@ -399,7 +403,7 @@ private partial def parseItem : P Item := do
       | _ => failAt "expected `fn`: an implementation gives the trait's functions"
     expectPunct "}"
     -- `Self` is the type the implementation is for.
-    let self := selfTypeOf head (args.map (TypeExpr.name · []))
+    let self := selfTypeOf head (args.map fun a => (paramOf a).asType)
     -- (A type parameter said to be a callable is that callable in the
     -- functions too: `<L as Fetch<F>>::fetch(..)`.)
     let called := fun (t : TypeExpr) => substTypeExpr callable t
@@ -411,9 +415,9 @@ private partial def parseItem : P Item := do
     -- (A lifetime of the implementation, `impl<'a, A> .. for &'a A`, is in
     -- its functions' types the one the type it is for has at each use, which
     -- is not named there: as `Self`'s is.)
-    let implLives := params.filter (·.startsWith "'")
+    let implLives := (params.map paramOf).filter (·.kind == .life) |>.map (·.name)
     let rec unnamed (mine : List String) : TypeExpr → TypeExpr
-      | .name x [] => if implLives.contains x && !mine.contains x then .name "'_" [] else .name x []
+      | .lifetime x => if implLives.contains x && !mine.contains x then .lifetime "'_" else .lifetime x
       | .ref uniq t (some l) => .ref uniq (unnamed mine t) (if implLives.contains l && !mine.contains l then none else some l)
       | t => t.mapParts (unnamed mine)
     let written := methods.toList.map fun
@@ -422,7 +426,7 @@ private partial def parseItem : P Item := do
         Item.fn name ps (annots.map (·.map fix)) (ret.map fix)
           ((Flat.selfRewrite head.spell (some (tr, Expr.type (.tuple [self])))).body (calledBody body))
       | other => other
-    pure (.impl { params := params, trait := (.at tr 0 (trArgs.toList.map (substTypeExpr callable))), head := head, args := args, context := context.toList, methods := written, uses := uses.toList, fixed := fixed.toList })
+    pure (.impl { params := params.map paramOf, trait := (.at tr 0 (trArgs.toList.map (substTypeExpr callable))), head := head, args := args, context := context.toList, methods := written, uses := uses.toList, fixed := fixed.toList })
   | .ident "coerce" =>
     advance
     let name ← match ← peek with
@@ -605,7 +609,7 @@ private partial def parseTrait : P (List Item) := do
           | "Use", some (lower, upper) => uses := uses.push (p, lower, upper)
           | _, _ => failAt "a trait's function says here only how often it uses a type parameter of its own: `T: Use<[0, *]>`"
         if !(← acceptPunct ",") then break
-    methods := methods.push { name := m, params := types.toList, ret, generics := genericParams own, uses := uses.toList }
+    methods := methods.push { name := m, params := types.toList, ret, generics := generics own, uses := uses.toList }
     if isUnsafe then unsafeMethods := unsafeMethods.push m
     if (← peek) == .punct "{" then
       -- A body: what an implementation gets if it does not write its own.
@@ -662,7 +666,7 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
   if name == "fallback" then
     let items ← next
     return items.map fun
-      | .impl whole@{ params := ps, .. } => .impl { whole with params := (ps ++ [fallbackMark]) }
+      | .impl whole@{ params := ps, .. } => .impl { whole with params := (ps ++ [{ name := fallbackMark }]) }
       | item => item
   let known := match name, arg with
     | "non_exhaustive", "" => true
@@ -751,11 +755,11 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
         let self := TypeExpr.name n []
         let usize := TypeExpr.name "usize" []
         made := [
-          Item.fnOf s!"{n}::c_size" [] [] (some usize) [.mk [] [.expr (call1 "usize_of" (.int size))]],
-          Item.fnOf s!"{n}::c_write" [] [some self, some usize] (some (.tuple []))
+          Item.fnOf s!"{n}::c_size" [] (some usize) [.mk [] [.expr (call1 "usize_of" (.int size))]],
+          Item.fnOf s!"{n}::c_write" [some self, some usize] (some (.tuple []))
             [.mk [taken, .var "%at"] (writes ++ [.expr (.tuple [])])],
           .unsafeFn s!"{n}::c_write",
-          Item.fnOf s!"{n}::c_read" [] [some usize] (some self) [.mk [.var "%at"] [.expr built]],
+          Item.fnOf s!"{n}::c_read" [some usize] (some self) [.mk [.var "%at"] [.expr built]],
           .unsafeFn s!"{n}::c_read"]
   match subject with
   | some _ => pure (items ++ made)
@@ -835,7 +839,7 @@ private partial def parseExtern : P (List Item) := do
       | .tuple [] => [.expr call, .expr (.tuple [])]
       | _ => [.expr (back call)]
     let pats := (List.range params.length).map fun i => Pattern.var s!"%a{i}"
-    items := items.push (Item.fnOf name [] (declared.toList.map some) (some retTy) [.mk pats body])
+    items := items.push (Item.fnOf name (declared.toList.map some) (some retTy) [.mk pats body])
     items := items.push (.unsafeFn name)
   expectPunct "}"
   pure items.toList

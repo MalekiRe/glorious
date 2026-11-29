@@ -381,7 +381,7 @@ partial def inferExprAt (scope : Scope) (amb : Row) (e0 : Flat.ExprId) : M Ty :=
   -- (Of any lifetime it is asked, as Rust's `'static` one is wherever a
   -- shorter is wanted: `["<", n.to_string().as_str()]`.)
   if ((← get).body.textCodes e0).isSome then
-    let t ← match ← resolveType [] false (.name "StrRef" [.name "'static" []]) with
+    let t ← match ← resolveType [] false (.name "StrRef" [.lifetime "'static"]) with
       | .con n [_] => pure (Ty.con n [← freshTy])
       | t => pure t
     if ← textAt t e0 then return t
@@ -2009,7 +2009,7 @@ partial def inferMarkedCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args 
       -- function called is found.
       let tys ← match b.typeAt ty with
         | .tuple tys => (tys.filter fun
-            | .name l [] => !l.startsWith "'"
+            | .lifetime _ => false
             | _ => true).mapM (resolveType (← get).rigidParams false)
         | _ => pure []
       modify fun s => { s with instWith := some tys }

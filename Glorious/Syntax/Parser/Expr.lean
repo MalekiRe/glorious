@@ -552,7 +552,7 @@ partial def parsePrimary (noBlock : Bool) : P ExprId := do
       -- (Known by the place of `const`: what it needs is given there.)
       let call ← mk (.call id (← mkName none fn) #[])
       if (genericParams types).isEmpty then pure call
-      else markOf 0 .inst #[call, ← mk (.type (TypeExpr.tuple ((genericParams types).map (TypeExpr.name · []))))]
+      else markOf 0 .inst #[call, ← mk (.type (TypeExpr.tuple ((generics types).map (·.asType))))]
     | _ => failAt "expected a block after `const`"
   | .ident "fn" =>
     -- `fn(a: A, b) -> R / {E} { body }`: a callable written out. A type may
