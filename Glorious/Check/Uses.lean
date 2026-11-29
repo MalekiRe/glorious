@@ -223,7 +223,7 @@ inductive AVal where
   /-- A constructed value; a tuple has the empty tag. -/
   | data (tag : String) (args : List AVal)
   | clo (body : Flat.Body) (clauses : Array Flat.ClauseId) (env : List (Ident × AVal))
-  | fn (name : String)
+  | fn (f : Nat)
   /-- No value: the path left for somewhere else, an operation's handler
   (named by the operation), a label's scope (`@name`), or somewhere unknown. -/
   | gone (target : Ident)
@@ -234,21 +234,21 @@ inductive AVal where
 structure ACtx where
   /-- The table, by which the names a body names are read. -/
   names : Syntax.Names := {}
-  fns : Std.HashMap String Flat.Body
+  fns : Std.HashMap Nat Flat.Body
   /-- The bodies as written, of those not checked yet (`St.declFns`). -/
-  declFns : Std.HashMap String Flat.Body := {}
-  ctors : Std.HashSet String
-  aliases : Std.HashMap String Expr
-  ops : Std.HashMap String Bool
+  declFns : Std.HashMap Nat Flat.Body := {}
+  ctors : Std.HashSet Nat
+  aliases : Std.HashMap Nat Expr
+  ops : Std.HashMap Nat Bool
   /-- Count the fewest uses along any path instead of the most. Then a call
   that cannot be followed may also not come back, a callable that leaves the
   count may never be called, and a path that leaves ends with what it has. -/
   lower : Bool := false
   /-- Names whose calls only compute: they always come back. -/
-  quiet : Std.HashSet String := {}
+  quiet : Std.HashSet Nat := {}
   /-- The operations declared `[1, 1]`: whoever handles one resumes it, so
   performing it comes back. -/
-  exact : Std.HashSet String := {}
+  exact : Std.HashSet Nat := {}
   /-- Count the binding as used where it is given to something, whatever
   that then does with it: whoever takes a value has it. -/
   handed : Bool := false
@@ -271,11 +271,13 @@ structure ACtx where
   /-- The functions being followed. One that calls itself is not followed
   again: what it is given goes where the count does not follow, which says
   of every later round what the first said. -/
-  active : List String := []
+  active : List Nat := []
 
-/-- What only computes: the machine's own operations and what builds a value. -/
-def intrinsics : Std.HashSet String :=
-  Std.HashSet.ofList (Elab.prims.map (·.1) ++ Elab.hosts.map (·.1)
+/-- What only computes, by the numbers every table gives it
+(`Syntax.builtinNames`): the machine's own operations and what builds a
+value. -/
+def quietIds : Std.HashSet Nat :=
+  Syntax.intrinsicIds (Elab.prims.map (·.1) ++ Elab.hosts.map (·.1)
     ++ ["cancel", "replace", "swap", "overwrite", "read_out", "transmute", "static_bytes", Syntax.foreignCall, "%never"])
 
 /-- Where a path that ends at a call of a `probe` is said to leave to. -/
@@ -327,7 +329,7 @@ partial def AVal.key? : AVal → Option String
   | .unknown => some "u"
   | .tracked => some "t"
   | .probe => some "p"
-  | .fn n => some s!"f{n.length}:{n}"
+  | .fn n => some s!"f{n}"
   | .gone (.text t) => some s!"g{t.length}:{t}"
   | .gone (.loc i) => some s!"l{i}"
   | .gone (.glob i) => some s!"n{i}"
@@ -339,11 +341,18 @@ partial def AVal.key? : AVal → Option String
 /-- The outcomes of a computation: its value and the uses so far, per path. -/
 abbrev Alts := List (AVal × Nat)
 
-partial def ACtx.ctorOf (ctx : ACtx) (name : String) : Option String :=
-  if ctx.ctors.contains name then some name
+/-- The number the table gives what a body names: none of a local. -/
+def ACtx.idOf (ctx : ACtx) : Ident → Option Nat
+  | .glob i => some i
+  | .text s => ctx.names.ids[s]?
+  | .loc _ => none
+
+/-- The constructor `i` is, or stands for: by its name. -/
+partial def ACtx.ctorOf (ctx : ACtx) (i : Nat) : Option String :=
+  if ctx.ctors.contains i then some (ctx.names.textOf i)
   else
-    match (ctx.aliases[name]?).map Syntax.aliasValue with
-    | some (.name _ yn) => (ctx.names.global? yn).bind ctx.ctorOf
+    match (ctx.aliases[i]?).map Syntax.aliasValue with
+    | some (.name _ yn) => (ctx.idOf yn).bind ctx.ctorOf
     | _ => none
 
 /-- The names a pattern binds, leaving out constructors and constants. -/
@@ -351,8 +360,9 @@ partial def binders (ctx : ACtx) : Pattern → List Ident
   | .wild | .int _ | .scalar .. => []
   | .var (.loc i) => [.loc i]
   | .var n =>
-    let x := (ctx.names.global? n).getD ""
-    if (ctx.ctorOf x).isSome || (ctx.aliases[x]?).isSome then [] else [n]
+    match ctx.idOf n with
+    | some i => if (ctx.ctorOf i).isSome || (ctx.aliases[i]?).isSome then [] else [n]
+    | none => [n]
   | .ctor _ _ ps | .tuple ps | .marked _ ps | .array ps _ => ps.flatMap (binders ctx)
 
 inductive Fit where
@@ -375,7 +385,7 @@ partial def fit (ctx : ACtx) : Pattern → AVal → Fit × List (Ident × AVal)
   | .int _, _ | .scalar .., _ | .marked _ _, _ => (.maybe, [])
   | .var (.loc i), v => (.yes, [(.loc i, v)])
   | .var n, v =>
-    let x := (ctx.names.global? n).getD ""
+    let x := (ctx.idOf n).getD 0
     match ctx.ctorOf x with
     | some c => fitData ctx c [] v
     | none =>
@@ -386,7 +396,7 @@ partial def fit (ctx : ACtx) : Pattern → AVal → Fit × List (Ident × AVal)
         | none => (.maybe, [])
       | none => (.yes, [(n, v)])
   | .ctor x _ ps, v =>
-    match ctx.ctorOf x with
+    match ctx.ctorOf ((ctx.names.ids[x]?).getD 0) with
     | some c => fitData ctx c ps v
     | none => (.maybe, (ps.flatMap (binders ctx)).map (·, AVal.unknown))
   | .array ps _, _ => (.maybe, (ps.flatMap (binders ctx)).map (·, AVal.unknown))
@@ -454,12 +464,12 @@ def ACtx.inside (ctx : ACtx) (env : List (Ident × AVal)) : ACtx :=
   match env.lookup activeKey with
   | some (.data _ fns) =>
     { ctx with active := fns.filterMap fun
-        | .fn name => some name
+        | .fn f => some f
         | _ => none }
   | _ => ctx
 
 /-- A function's body as the count follows it: as checked, or as written. -/
-def ACtx.bodyOf (ctx : ACtx) (f : String) : Option Flat.Body :=
+def ACtx.bodyOf (ctx : ACtx) (f : Nat) : Option Flat.Body :=
   (ctx.fns[f]?).orElse fun _ => ctx.declFns[f]?
 
 /-- May a call of a `probe` come of this value? -/
@@ -583,7 +593,7 @@ partial def callValue (ctx : ACtx) (depth : Nat) (f : AVal) (args : List AVal) :
   | .fn name =>
     match depth, ctx.bodyOf name with
     | d + 1, some fb =>
-      modify fun s => { s with followed := s.followed.push name }
+      modify fun s => { s with followed := s.followed.push (ctx.names.textOf name) }
       -- (A call of a function being followed, again: it comes back, or never
       -- does, as the first call does; that one's paths are counted there.)
       if ctx.active.contains name then unfollowed ctx depth args (quiet := true)
@@ -649,7 +659,7 @@ partial def runExpr (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident × 
     | some v, _ => pure [(v, 0)]
     | none, .loc _ => pure [(.unknown, 0)]
     | none, n =>
-      let x := (ctx.names.global? n).getD ""
+      let x := (ctx.idOf n).getD 0
       if let some c := ctx.ctorOf x then pure [(.data c [], 0)]
       else if (ctx.ops[x]?).isSome then pure [(.unknown, 0)]
       else if (ctx.bodyOf x).isSome then pure [(.fn x, 0)]
@@ -700,9 +710,10 @@ partial def runExpr (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident × 
       let ⟨pats, body⟩ := b.clause arm
       match pats with
       | [.ctor name _ ps] =>
-        match ctx.ops[name]? with
+        let op := (ctx.names.ids[name]?).getD 0
+        match ctx.ops[op]? with
         | some resumptive =>
-          handled := .text name :: handled
+          handled := .glob op :: handled
           let params := (ps.flatMap (binders ctx)).map (·, AVal.unknown)
           let alts ← runStmts ctx depth b (params ++ env) body.toList
           if resumptive then
@@ -856,7 +867,7 @@ partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident �
   | .mark .ctorIs | .mark .shapes => if ctx.lower then handedOn fun n => [(.unknown, n)] else general
   | .name _ (.loc _) => general
   | .name q n =>
-    let x := (ctx.names.global? n).getD ""
+    let x := (ctx.idOf n).getD 0
     if q.isNone && (env.lookup n).isSome then general
     else if let some c := ctx.ctorOf x then
       let alts ← runList ctx depth b env args
@@ -864,7 +875,7 @@ partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident �
         match goneOf vs with
         | some t => (.gone t, n)
         | none => (.data c vs, n))
-    else if x == "fixed_len" && (ctx.bodyOf x).isNone then
+    else if n.is Known.fixedLen && (ctx.bodyOf x).isNone then
       -- Asking how long a `[T; N]` is only looks at it: it is still
       -- whoever's it was.
       let found ← runList ctx depth b env args
@@ -878,7 +889,7 @@ partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident �
         -- The handler need not resume: the path may end here. Unless the
         -- operation is declared `[1, 1]`: then it has to.
         if resumptive && ctx.exact.contains x then handedOn fun n => [(AVal.unknown, n)]
-        else handedOn fun n => (if resumptive then [(AVal.unknown, n)] else []) ++ [(.gone (.text x), n)]
+        else handedOn fun n => (if resumptive then [(AVal.unknown, n)] else []) ++ [(.gone (.glob x), n)]
       else
         let mut worst := 0
         let found ← runList ctx depth b env args
@@ -1119,7 +1130,7 @@ partial def usedFirst (b : Body) (quiet : Ident → Bool) (x : Ident) : List Stm
 def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.StmtId) (s : St) (ctx : ACtx)
     (names : List Ident) (x : Ident) (b : Binding) : M Unit := do
   let resumptive := fun (name : String) =>
-    match s.ops.lookup name with
+    match (s.head? name).bind (s.ops[·.id]?) with
     | some sig => sig.result.isSome
     | none => false
   -- (A value clauses are given again, after one of them reached through a
@@ -1308,7 +1319,7 @@ def checkUses (code : Flat.Body) (pos : Option Syntax.Here) (outer : Scope) (bin
   -- What only computes: the machine's own operations and what builds a value.
   let ctx : ACtx :=
     { names := s.modules.names, fns := {}, declFns := s.declFns, ctors := s.runCtors, aliases := s.runAliases, ops := s.runOps,
-      quiet := intrinsics, exact := s.runExact, now := s.runNow }
+      quiet := quietIds, exact := s.runExact, now := s.runNow }
   let names := (binds ++ outer).map (·.1)
   for (x, b) in binds do
     checkUsesOf code pos body s ctx names x b
@@ -1428,7 +1439,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
       -- (An effect all of whose operations are declared `[1, 1]` is always
       -- resumed: a callable that performs nothing else comes back.)
       let resumed := effs.all fun (e, _) =>
-        let mine := s.ops.filter fun (_, sig) => sig.effect == e
+        let mine := s.ops.toList.filter fun (_, sig) => sig.effect == e
         !mine.isEmpty && mine.all fun (_, sig) => sig.must && sig.result.isSome
       let silent := silent || (resumed && match tail with
         | none => true
@@ -1444,14 +1455,14 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
     unless sure.contains id do
       modify fun st => { st with drops := st.drops.push (t, why) }
   let resumptive := fun (name : String) =>
-    match s.ops.lookup name with
+    match (s.head? name).bind (s.ops[·.id]?) with
     | some sig => sig.result.isSome
     | none => false
   let ctx : ACtx :=
     { names := s.modules.names, fns := {}, declFns := s.declFns, ctors := s.runCtors, aliases := s.runAliases, ops := s.runOps,
-      quiet := intrinsics, exact := s.runExact, lower := true, sure := sure }
-  let quiet := fun (f : Ident) => match ctx.names.global? f with
-    | some f => (ctx.ctorOf f).isSome || (intrinsics.contains f && (ctx.bodyOf f).isNone)
+      quiet := quietIds, exact := s.runExact, lower := true, sure := sure }
+  let quiet := fun (f : Ident) => match ctx.idOf f with
+    | some f => (ctx.ctorOf f).isSome || (quietIds.contains f && (ctx.bodyOf f).isNone)
     | none => false
   let roots ← mustInfo
   -- What is found here is said first: it names the binding.

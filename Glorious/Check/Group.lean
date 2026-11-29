@@ -211,8 +211,8 @@ def afterGroupFn (t : Ty) : M Unit := do
 
 /-- One function of a group checked (`checkGroup`): the types found of it
 and of the uses of its group's functions, with those before. -/
-def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String × Ty)) (d : FnDecl)
-    (defs reused : List (String × Ty)) (announce : Bool := false) : M (List (String × Ty) × List (String × Ty)) := do
+def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName × Ty)) (d : FnDecl)
+    (defs reused : List (FnName × Ty)) (announce : Bool := false) : M (List (FnName × Ty) × List (FnName × Ty)) := do
   let mut defs := defs
   let mut reused := reused
   modify fun s => { s with pos := none, owner := d.fn, later := [], temps := [], anon := [], implConds := [], assocMemo := {}, nodeTys := #[], callInsts := #[],
@@ -359,7 +359,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
             pats.findIdx? fun
               | .var y => y == x
               | _ => false
-          if must && !(← get).envMust.contains d.name then modify fun s => { s with envMust := d.name :: s.envMust }
+          if must && !(← get).envMust.contains d.fn then modify fun s => { s with envMust := d.fn :: s.envMust }
           unless (((((← get).fn? d.name).bind ((← get).fnGroups.lookup ·))).getD []).contains places do
             modify fun s =>
               { s with
@@ -533,8 +533,8 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
   -- the group's calls of it by it before any body is read, `announce`: each
   -- at lifetimes of its own, `freshSigCaps`.)
   if announce then
-    if (← get).groupSigned.contains d.name && annots.all Option.isSome && ret.isSome then
-      if let some u := group.lookup d.name then
+    if (← get).groupSigned.contains d.fn && annots.all Option.isSome && ret.isSome then
+      if let some u := group.lookup d.fn then
         if let .var _ ← find u then unify u (← signatureTy rigid annots ret)
     return (defs, reused)
   let t ← if signature then signatureTy rigid annots ret
@@ -556,7 +556,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
                                  bodyInsts := s.bodyInsts.insert d.fn calls }
         -- (The body as read, with what was written where it was found: what
         -- the count of uses follows, `placeLets`.)
-        modify fun s => { s with runFns := s.runFns.insert d.name s.body, decidedFns := s.decidedFns.insert d.name s.body }
+        modify fun s => { s with runFns := s.runFns.insert d.fn.id s.body, decidedFns := s.decidedFns.insert d.fn.id s.body }
         pure t) : M Ty).run s : M Ty)
   if let some effects := declared then
     let (effects, rest) ← resolveRow rigid false effects
@@ -565,7 +565,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
       catch e =>
         let said := if effects.isEmpty then "nothing" else showEffs effects
         throw s!"`{d.name}` says it performs {said}, and that is not what it performs: {e}"
-  modify fun s => { s with rowChecks := s.rowChecks ++ [(d.name, rowParams)] }
+  modify fun s => { s with rowChecks := s.rowChecks ++ [(d.fn, rowParams)] }
   -- A function an implementation gives is the function its trait declares,
   -- at the implementation's type.
   if let some (want, trait) := wanted then
@@ -575,13 +575,13 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
   -- A use of the function inside its group has the function's type, but
   -- what it is given there need not be what the function itself was given:
   -- the captures of the two are kept apart, and related below.
-  let used := (group.lookup d.name).getD t
+  let used := (group.lookup d.fn).getD t
   if let .var _ ← find used then unify used t
   else
     onSaid (unifyAt s!"`{d.name}` is used recursively at a different type" (← freshenCaps used) t)
       fun e => { e with kinds := .recursiveUse :: e.kinds }
-    reused := (d.name, used) :: reused
-  defs := (d.name, t) :: defs
+    reused := (d.fn, used) :: reused
+  defs := (d.fn, t) :: defs
   afterGroupFn t
   pure (defs, reused)
 
@@ -647,17 +647,17 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
   let loansAt := (← get).loans.size
   let cellsAt := (← get).cells.size
   modify fun s => { s with valReads := {}, altFound := {}, altArms := {} }
-  let mut group : List (String × Ty) := []
+  let mut group : List (FnName × Ty) := []
   for d in decls do
-    group := (d.name, ← freshTy) :: group
+    group := (d.fn, ← freshTy) :: group
   -- (Those written whole, every parameter's type and the result's: a call
   -- of one in the group is at lifetimes of its own, its signature saying
   -- how they are related, as a caller's is.)
-  let signed := (decls.filter fun d => !d.annots.isEmpty && d.annots.all Option.isSome && d.ret.isSome).map (·.name)
+  let signed := (decls.filter fun d => !d.annots.isEmpty && d.annots.all Option.isSome && d.ret.isSome).map (·.fn)
   let first := decls.filterMap fun d => d.annots.head?.bind id |>.map fun
-    | .ref true _ _ => (d.name, 2)
-    | .ref false _ _ => (d.name, 1)
-    | _ => (d.name, 0)
+    | .ref true _ _ => (d.fn, 2)
+    | .ref false _ _ => (d.fn, 1)
+    | _ => (d.fn, 0)
   modify fun s => { s with group := group, groupSigned := signed, groupFirst := first }
   -- (Of a body checked against its signature: the signature stays what
   -- callers are checked with, with the numbers of its type parameters,
@@ -671,14 +671,14 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
   modify fun s => { s with capsBase := s.caps.size, capUndo := #[] }
   let sigs := if signature then [] else decls.filterMap fun d =>
     (fns[d.fn]?).map fun sig => (d.fn, sig, params.lookup d.fn)
-  let mut defs : List (String × Ty) := []
-  let mut reused : List (String × Ty) := []
+  let mut defs : List (FnName × Ty) := []
+  let mut reused : List (FnName × Ty) := []
   if !signature then
     for d in decls do
       let called := decls.any fun e => e.body.exprs.any fun n => match n with
         | .name _ y => y == .glob d.fn.id || y == .text d.name
         | _ => false
-      if called && signed.contains d.name then
+      if called && signed.contains d.fn then
         tryCatch (discard (checkGroupFn decls signature group d [] [] (announce := true))) fun _ => pure ()
   for d in decls do
     let (defs', reused') ← onSaid (checkGroupFn decls signature group d defs reused)
@@ -756,9 +756,9 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
   -- no body.)
   let cs := Elab.firstOf (← get).coercions.toList
   unless cs.isEmpty || signature do
-    let write := fun (m : Std.HashMap String Flat.Body) (alt : Std.HashMap String Flat.Body) => decls.foldl (fun m d =>
-      match (m[d.name]?).orElse fun _ => alt[d.name]? with
-      | some fb => m.insert d.name (Elab.coerceFn cs d.name fb)
+    let write := fun (m : Std.HashMap Nat Flat.Body) (alt : Std.HashMap Nat Flat.Body) => decls.foldl (fun m d =>
+      match (m[d.fn.id]?).orElse fun _ => alt[d.fn.id]? with
+      | some fb => m.insert d.fn.id (Elab.coerceFn cs d.name fb)
       | none => m) m
     modify fun s => { s with runFns := write s.runFns s.declFns }
   -- A later function can still decide a requirement made here: of a type an

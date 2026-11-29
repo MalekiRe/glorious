@@ -476,10 +476,11 @@ def declareEffect (items : List Item) (name : String) (params : List TypeParam) 
         pure (lower == 1)
     if must then modify fun s => { s with anyMust := true }
     modify fun s =>
-      { s with ops := (op.name, ⟨name, ids, payload, result, must, lifetimes, caps⟩) :: s.ops,
-               runOps := s.runOps.insert op.name result.isSome,
-               runExact := if must && result.isSome then s.runExact.insert op.name
-                 else s.runExact.erase op.name }
+      let i := (s.headOf op.name).id
+      { s with ops := s.ops.insert i ⟨name, ids, payload, result, must, lifetimes, caps⟩,
+               runOps := s.runOps.insert i result.isSome,
+               runExact := if must && result.isSome then s.runExact.insert i
+                 else s.runExact.erase i }
 
 /-- A trait's declaration read: its functions' signatures (`declareTraits`). -/
 def declareTrait (items : List Item) (name : String) (methods : List Syntax.MethodDecl) : M Unit := do
@@ -966,9 +967,12 @@ def declare (items : List Item) (each : List Item → (Item → M Unit) → M Un
         { s with types := s.types.insert head ⟨kinds.length, [name], kinds, []⟩ }
     | .alias name b e => modify fun s =>
       let value := Flat.treeExpr b e
-      { s with aliases := s.aliases.insert (s.headOf name) value, runAliases := s.runAliases.insert name value }
+      { s with aliases := s.aliases.insert (s.headOf name) value, runAliases := s.runAliases.insert (s.headOf name).id value }
     | .coerce name => modify fun s => { s with coercing := s.coercing ++ [name] }
-    | .unsafeFn name => modify fun s => { s with unsafeFns := name :: s.unsafeFns }
+    -- (One the program left out names nothing: not in the table.)
+    | .unsafeFn name => modify fun s => match s.head? name with
+      | some h => { s with unsafeFns := s.unsafeFns.insert h.id }
+      | none => s
     | .attr .unsafeMethod [tr, m] => modify fun s => { s with unsafeMethods := (tr, m) :: s.unsafeMethods }
     | .fieldNames ctor names _ =>
       unless names.isEmpty do
@@ -994,7 +998,7 @@ def declare (items : List Item) (each : List Item → (Item → M Unit) → M Un
         | some fields =>
           modify fun s =>
             { s with ctors := s.ctors.insert (s.headOf c) ⟨name, ids, fields, result, caps, kinds⟩,
-                     runCtors := s.runCtors.insert c }
+                     runCtors := s.runCtors.insert (s.headOf c).id }
         | none => pure ()
     | .struct name params fields =>
       let (pmap, ids, caps) ← freshParams params
@@ -1004,7 +1008,7 @@ def declare (items : List Item) (each : List Item → (Item → M Unit) → M Un
         let head ← headOf name
         modify fun s =>
           { s with ctors := s.ctors.insert (s.headOf name) ⟨name, ids, fields, .con head (pmap.map (·.2)), caps, kinds⟩,
-                   runCtors := s.runCtors.insert name }
+                   runCtors := s.runCtors.insert (s.headOf name).id }
       | none => pure ()
     | .effect name params ops =>
       tryCatchThe Syntax.Said (declareEffect items name params ops) fun e => refused (name :: ops.map (·.name)) (e.ofFn name)

@@ -534,8 +534,8 @@ def checkLateReceivers : M Unit := do
       if let .ref _ inner _ ← find wanted then unify given inner
       -- (Written where it is in the body as read, and in the one the count
       -- of uses follows.)
-      let write := fun (m : Std.HashMap String Flat.Body) => match m[owner.name]? with
-        | some b => m.insert owner ((Elab.receiverCopyNode call b).getD b)
+      let write := fun (m : Std.HashMap Nat Flat.Body) => match m[owner.id]? with
+        | some b => m.insert owner.id ((Elab.receiverCopyNode call b).getD b)
         | none => m
       modify fun s => { s with runFns := write s.runFns, decidedFns := write s.decidedFns }
     | _, _ => unify given wanted
@@ -557,7 +557,7 @@ def rekey (b : Bound) : M Bound := do
 met (`settleBounds`): with the traits at arguments its bounds name, the
 conditions on types made from its implementation's parameters, and what
 it is given, each with this function's added. -/
-def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
+def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
     (instSites : Array (FnName × Nat × Elab.SiteKind × String × List Ty)) (leafs : Array (Syntax.TraitKey × Nat × Ty))
     (heldIncl : List (Ty × Ty)) (d : FnDecl) (keyed : List (Syntax.TraitKey × Syntax.TraitKey × List Ty))
     (compound : List (String × Syntax.TraitKey × TyKey × Ty)) (givensOf : List (String × Traits.Givens Syntax.TraitKey)) :
@@ -566,7 +566,7 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
   let mut keyed := keyed
   let mut compound := compound
   let mut givensOf := givensOf
-  let t0 ← zonk ((defs.lookup d.name).getD .unit)
+  let t0 ← zonk ((defs.lookup d.fn).getD .unit)
   let (t1, seen) ← openParams [] t0
   -- A type parameter the function's type does not mention is one of its
   -- parameters all the same: a call says it (`f<Read>()`), and what is
@@ -746,8 +746,8 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
       vector := vector ++ whose.toArray
   unless table.isEmpty do
     modify fun s =>
-      { s with siteTable := (d.name, table.toList) :: s.siteTable
-               siteTypes := (d.name, vector.toList.map Ty.written) :: s.siteTypes }
+      { s with siteTable := (d.fn, table.toList) :: s.siteTable
+               siteTypes := (d.fn, vector.toList.map Ty.written) :: s.siteTypes }
   let scheme := { scheme with edges := edges.toList, ranked, sites := vector.toList
                               tvars := scheme.tvars ++ unmentioned }
   -- The type parameters as written, for a call that writes types for them.
@@ -965,7 +965,7 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
 /-- Meet the bounds of the group just inferred, and give each of its functions
 its type. A bound on a type the function is generic in becomes something the
 function is given; every other is met by `Traits.solve`. -/
-def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := do
+def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := do
   modify fun s => { s with solvedFit := {}, leavesFit := {}, leavesAt := {}, tyMemo := {}, dictShared := {}, dictByShape := {}, destroyFit := {}, fitParams := {} }
   -- A name of which parts were read before its type was known, which is now:
   -- if the type has a `drop` of its own and the parts read can be used any

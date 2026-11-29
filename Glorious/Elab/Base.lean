@@ -660,21 +660,22 @@ structure Blocks where
   with type parameters, or calls one that does: the places, by the number of
   the call, with which of `op`, `handle`, `call`, `ref` each is, the effect or
   the function called, and where its types are among the function's. -/
-  sites : List (String × List (Nat × SiteKind × String × Nat × Nat)) := []
+  sites : List (Syntax.FnName × List (Nat × SiteKind × String × Nat × Nat)) := []
   /-- Those types, each where it is known without knowing who calls the
   function. -/
-  siteTypes : List (String × List (Option Syntax.TypeExpr)) := []
+  siteTypes : List (Syntax.FnName × List (Option Syntax.TypeExpr)) := []
 
 structure Globals where
   /-- The table of names (`Syntax.Names`): what a name is said to be beside
   it, a pack of what an `is` found. -/
   names : Syntax.Names := {}
-  ctors : Std.HashMap String CtorInfo := {}
-  ops : List (String × OpInfo) := []
-  fns : Std.HashMap String Nat := {}
-  aliases : Std.HashMap String Expr := {}
-  /-- The body of each top-level function, by name. -/
-  bodies : Std.HashMap String Flat.Body := {}
+  /-- Each constructor, operation, function's index, constant and body, by
+  the number the table gives its name. -/
+  ctors : Std.HashMap Nat CtorInfo := {}
+  ops : Std.HashMap Nat OpInfo := {}
+  fns : Std.HashMap Nat Nat := {}
+  aliases : Std.HashMap Nat Expr := {}
+  bodies : Std.HashMap Nat Flat.Body := {}
   /-- What the checker learnt about the program's blocks, if it was run. -/
   blocks : Option Blocks := none
 
@@ -712,7 +713,9 @@ def prims : List (String × Prim × Nat) :=
     [(t ++ "_of", .cast (Syntax.scalarBits t) true, 1), (t ++ "_bits", .cast (Syntax.scalarBits t) false, 1)]
 
 
-/-- Host operations by surface name: their identity and argument count. -/
+/-- Host operations by surface name: their identity and argument count.
+(Each name, as each of `prims`', is a builtin, `Syntax.builtinNames`: at a
+number every table has.) -/
 def hosts : List (String × Nat × Nat) :=
   [("host_write", 0, 1), ("host_read", 1, 0),
    -- Unsafe: the bits at an address, read and written, so many of them.
@@ -743,6 +746,19 @@ def hosts : List (String × Nat × Nat) :=
    ("ptr_ref_at", 17, 2), ("ptr_mut_ref_at", 18, 2),
    -- Where a `[T; N]`'s elements are, as a `*mut T`.
    ("fixed_ptr", 20, 1)]
+
+/-- The machine's operations by the numbers every table gives their names
+(`Syntax.builtinNames`). -/
+def primAt : Std.HashMap Nat (Prim × Nat) :=
+  prims.foldl (fun m (n, p, k) => match Syntax.builtinId? n with
+    | some i => m.insert i (p, k)
+    | none => m) {}
+
+/-- The same, of the host's. -/
+def hostAt : Std.HashMap Nat (Nat × Nat) :=
+  hosts.foldl (fun m (n, h, k) => match Syntax.builtinId? n with
+    | some i => m.insert i (h, k)
+    | none => m) {}
 
 /-- The host operations that are the machine's memory by address: what each
 is (`MemOp`). -/
@@ -780,7 +796,7 @@ structure Builder where
 /-- What elaborating one top-level function read that is not its own body:
 kept with what it made (`ElabKept`), and read again before that is taken. -/
 inductive ElabRead where
-  | fn (name : String) (v : Option Nat)
+  | fn (name : Nat) (v : Option Nat)
 
 structure St where
   fns : Array Core.Fn
@@ -921,7 +937,7 @@ private unsafe def sameObjImpl {α : Type} (a b : α) : Bool := ptrAddrUnsafe a 
 def noteRead (r : ElabRead) : M Unit := modify fun s => { s with reads := s.reads.push r }
 
 /-- The number of the top-level function `x`, noted. -/
-def fnAt (x : String) : M (Option Nat) := do
+def fnAt (x : Nat) : M (Option Nat) := do
   let v := (← read).fns[x]?
   noteRead (.fn x v)
   pure v
@@ -1127,7 +1143,8 @@ def coerceFn (cs : Std.HashMap Site Ident) (name : String) (b : Flat.Body) : Fla
 /-- Resolve a name to a constructor, following constructor aliases. -/
 partial def resolveCtor (name : String) (qual : Option String) : M (Option CtorInfo) := do
   let g ← read
-  match g.ctors[name]? with
+  let i := (g.names.ids[name]?).getD 0
+  match g.ctors[i]? with
   | some info =>
     match qual with
     | some q =>
@@ -1135,7 +1152,7 @@ partial def resolveCtor (name : String) (qual : Option String) : M (Option CtorI
       else throw s!"`{name}` is not a constructor of `{q}`"
     | none => pure (some info)
   | none =>
-    match (g.aliases[name]?).map Syntax.aliasValue with
+    match (g.aliases[i]?).map Syntax.aliasValue with
     | some (.name q yn) =>
       match g.names.global? yn with
       | some y => resolveCtor y q
@@ -1148,7 +1165,7 @@ def isBinder : Ident → M Bool
   | n => do
     let some x := (← read).names.global? n | return true
     if (← resolveCtor x none).isSome then return false
-    return !(← read).aliases.contains x
+    return !(((← read).names.idOf n).any (← read).aliases.contains)
 
 /-- Does this pattern match every value? Decided from its shape alone, as the
 checker decides it. -/

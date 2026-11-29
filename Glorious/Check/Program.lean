@@ -438,14 +438,14 @@ def interfaceOf (c : String) : M UInt64 := do
   let sch := match (((s.fn? c).bind (s.fnCalls[·]?))).orElse fun _ => ((s.fn? c).bind (s.fns[·]?)) with
     | some sc => s!"{schemeDetail sc} {shown sc.stays} {shown sc.statics} {sc.sites.map showTy} {sc.ranked} {shown sc.quiets} {sc.assocs.map fun ((a, t, b, u) : String × Ty × String × Ty) => (a, showTy t, b, showTy u)} {sc.incls.map fun ((t, u) : Ty × Ty) => (showTy t, showTy u)} {sc.rvars} {showTyCaps sc.ty}"
     | none => ""
-  let rows := (s.rowChecks.filter (·.1 == c)).map fun (_, ps) => ps.map fun ((n, t) : String × Ty) => (n, showTy t)
-  pure (hash (sch, ((s.fn? c).bind (s.fnRunsIn.lookup ·)), ((s.fn? c).bind (s.fnGroups.lookup ·)), s.envMust.contains c, ((s.fn? c).bind (s.typeParams.lookup ·)),
-    s.unsafeFns.contains c, rows))
+  let rows := (s.rowChecks.filter (some ·.1 == s.fn? c)).map fun (_, ps) => ps.map fun ((n, t) : String × Ty) => (n, showTy t)
+  pure (hash (sch, ((s.fn? c).bind (s.fnRunsIn.lookup ·)), ((s.fn? c).bind (s.fnGroups.lookup ·)), (s.fn? c).any s.envMust.contains, ((s.fn? c).bind (s.typeParams.lookup ·)),
+    s.unsafeFn c, rows))
 
 /-- What a function's body is, as the count of uses follows it. -/
 def bodyKey (f : String) : M UInt64 := do
   let s ← get
-  pure (hash s.declFns[f]?)
+  pure (hash ((s.head? f).bind (s.declFns[·.id]?)))
 
 /-- Is what a group read still what it was? `fn ` a name it calls, `body ` a
 body it followed; `*` a count that did not finish, never. -/
@@ -669,14 +669,14 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
           groupDeltas := groupDeltas.push (declFrom, (jobOut here (← get), #[]))
     made := (key, noBodies (← get)) :: made
     modify fun s =>
-      { s with declFns := decls.foldl (fun m d => m.insertIfNew d.name d.body) s.declFns }
+      { s with declFns := decls.foldl (fun m d => m.insertIfNew d.fn.id d.body) s.declFns }
     -- (A state kept from before has the bodies that program's later
     -- functions had: this one's are put in their place.)
     let restore := fun (st : St) (later : List FnDecl) => (do
       adopt st
       modify fun s =>
-        { s with runFns := later.foldl (fun m d => m.erase d.name) s.runFns
-                 declFns := later.foldl (fun m d => m.insert d.name d.body) s.declFns } : M Unit)
+        { s with runFns := later.foldl (fun m d => m.erase d.fn.id) s.runFns
+                 declFns := later.foldl (fun m d => m.insert d.fn.id d.body) s.declFns } : M Unit)
     -- (What names a declaration refused, or a function that does, is not
     -- checked: what it would say follows from that. Said with the rest.)
     let failedDecls := (← get).declFailed
@@ -1182,8 +1182,8 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
     -- are, as calls of them: some are found only once the bounds are met.)
     -- (And each literal found of a type made of it, `u8_of(200)`.)
     let cs := Elab.firstOf s.coercions.toList
-    let lits : Std.HashMap (String × Nat) Elab.LitAs := s.scalarLits.foldl (fun m (f, e, t) => m.insert (f, e) t) {}
-    let owners : Std.HashSet String := s.scalarLits.foldl (fun m (f, _, _) => m.insert f) {}
+    let lits : Std.HashMap (FnName × Nat) Elab.LitAs := s.scalarLits.foldl (fun m (f, e, t) => m.insert (f, e) t) {}
+    let owners : Std.HashSet FnName := s.scalarLits.foldl (fun m (f, _, _) => m.insert f) {}
     -- (And each borrow of a field and field read by name written out,
     -- `Elab.unfieldBody`.)
     let info : Elab.FieldInfo :=
@@ -1192,12 +1192,16 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
         packs := Elab.firstOf s.packs.toList
         derefs := .ofList s.derefReads.toList }
     let taking : Std.HashSet Nat := .ofList s.given.toList
-    let bodies := s.decidedFns.fold (fun m n b =>
+    let bodies := s.decidedFns.fold (fun m i b =>
+      let f := s.fnI? (.glob i)
+      let n := (f.map (·.name)).getD ""
       -- (What is made from here on known apart from what the checker made.)
       let b := { b with idTop := max b.idTop Syntax.Flat.elabIdBase }
-      let b := if owners.contains n then Elab.scalarBody s.modules.names lits n b else b
+      let b := match f with
+        | some f => if owners.contains f then Elab.scalarBody s.modules.names lits f b else b
+        | none => b
       let b := if cs.isEmpty then b else Elab.coerceFn cs n b
-      match s.fn? n with
+      match f with
       | some f => m.insert f (Elab.givenBody taking (Elab.unfieldBody info b))
       | none => m) {}
     -- (Each expression's type as the program has it once checked: what a

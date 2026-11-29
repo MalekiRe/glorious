@@ -15,7 +15,7 @@ job_part JobOut8 outPart8 putPart8 clearPart8 restorePart8 [
   rigidAt : MapO Rigid Nat,
   conditionsAt : MapLO (Syntax.TraitKey × Syntax.TypeExpr) Nat,
   dropCands : Array (Elab.DropSite × Ty × Option Syntax.Here),
-  unsafeFns : ListO String,
+  unsafeFns : Array Nat,
   dropSites : Array (Elab.DropSite × Nat),
   lateKeeps : Array (Elab.DropSite × Ty × List (Ty × Nat) × Option Syntax.Here),
   quiets : Array (Ty × Syntax.Said),

@@ -394,7 +394,21 @@ def builtinNames : Array String :=
     "int_add", "int_sub", "int_mul",
     "spread_split", "spread_split_as", "spread_cons", "spread_cons_as",
     "spread_snoc", "spread_snoc_as", "spread_call", "spread_call_as",
-    "eq", "ne", "lt", "gt", "le", "ge", "c_callback", "%unresolved", "%undestroyed"]
+    "eq", "ne", "lt", "gt", "le", "ge", "c_callback", "%unresolved", "%undestroyed", "foreign_call", "PtrMut",
+    -- (The machine's operations, `Elab.prims` and `Elab.hosts`, the
+    -- scalars' casts among them.)
+    "int_lt", "int_eq", "int_div", "int_rem", "int_fit", "f64_add", "f64_sub", "f64_mul",
+    "f64_div", "f64_lt", "f64_eq", "f64_of_int", "f64_to_int", "f64_narrow", "f64_widen",
+    "f64_of_decimal", "f64_digits", "f64_exp10", "f64_sqrt", "f64_round", "wide_add", "wide_sub",
+    "wide_mul", "int_and", "int_or", "int_xor", "int_shl", "int_shr", "uw_add", "uw_sub", "uw_mul",
+    "uw_div", "uw_rem", "uw_lt", "uw_shl", "uw_shr", "int_below", "host_write", "host_read",
+    "ptr_read", "ptr_write", "heap_new", "heap_take", "heap_put", "heap_machine_coming",
+    "host_fn_name", "host_put", "host_line", "mem_alloc", "mem_free", "mem_copy", "size_of_at",
+    "align_of_at", "ptr_ref_at", "ptr_mut_ref_at", "fixed_ptr", "i8_of", "i16_of", "i32_of",
+    "isize_of", "i128_of", "u8_of", "u16_of", "u32_of", "u64_of", "usize_of", "u128_of", "f32_of",
+    "f64_of", "bool_of", "char_of", "i8_bits", "i16_bits", "i32_bits", "isize_bits", "i128_bits",
+    "u8_bits", "u16_bits", "u32_bits", "u64_bits", "usize_bits", "u128_bits", "f32_bits",
+    "f64_bits", "bool_bits", "char_bits"]
 
 /-- A type as an entry of the table (`Names.nodes`): its head's number and
 its parts' numbers, what it performs and holds not part of it (as
@@ -473,6 +487,13 @@ structure Names where
 not one. -/
 def builtinId? (n : String) : Option Nat := builtinNames.idxOf? n
 
+/-- The numbers of the machine's operations and what else only computes
+(`Check.intrinsics`), which every table has at those numbers. -/
+def intrinsicIds (names : List String) : Std.HashSet Nat :=
+  names.foldl (fun s n => match builtinId? n with
+    | some i => s.insert i
+    | none => s) {}
+
 /-- The builtin name `n` as a body names it, numbered (`builtinNames`). -/
 def known (n : String) : Ident := .glob ((builtinId? n).getD 0)
 
@@ -523,6 +544,8 @@ def unresolved : Ident := known "%unresolved"
 def undestroyed : Ident := known "%undestroyed"
 def never : Ident := known "%never"
 def drop : Ident := known "drop"
+def ptrMut : Ident := known "PtrMut"
+def foreignCall : Ident := known "foreign_call"
 end Known
 
 /-- Is `x` the name `n`, as a body names it numbered (`Known`) or, before
@@ -542,6 +565,13 @@ def Names.ident (t : Names) (text : String) : Ident :=
 /-- The text of the name numbered `i`. -/
 def Names.textOf (t : Names) (i : Nat) : String := ((t.infos[i]?).map (·.text)).getD ""
 
+/-- The number the table gives what a body names: none of a local, or of a
+name it does not have. -/
+def Names.idOf (t : Names) : Ident → Option Nat
+  | .glob i => some i
+  | .text s => t.ids[s]?
+  | .loc _ => none
+
 /-- The text of what a body names that the program declares, numbered or
 not yet: none of a local. -/
 def Names.global? (t : Names) : Ident → Option String
@@ -558,6 +588,11 @@ def Names.intern (t : Names) (text : String) (library : Bool := false) (copyOf :
   | some i => if library && i < builtinNames.size && !((t.infos[i]?).any (·.library)) then
       { t with infos := t.infos.modify i ({ · with library := true }) } else t
   | none => { infos := t.infos.push { text, library, copyOf }, ids := t.ids.insert text t.infos.size }
+
+/-- The table with `text` in it, and its number. -/
+def Names.number (t : Names) (text : String) : Names × Nat :=
+  let t := t.intern text
+  (t, (t.ids[text]?).getD 0)
 
 /-- `text`'s entry with `f` done to it, `text` added first where it is not
 in the table. -/

@@ -11,7 +11,7 @@ open Syntax
 job_part JobOut2 outPart2 putPart2 clearPart2 restorePart2 [
   aparts : Array (Ty × Option Syntax.Here × Option Nat),
   fieldNames : MapLO TyHead String,
-  scalarLits : ListO (String × Nat × Elab.LitAs),
+  scalarLits : ListO (FnName × Nat × Elab.LitAs),
   adjust : ListO Elab.Adjust,
   traitShape : MapO TyHead (Nat × List String),
   selfDefaults : MapLO TyHead Nat,

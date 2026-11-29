@@ -19,7 +19,7 @@ job_part JobOut7 outPart7 putPart7 clearPart7 restorePart7 [
   kimpls : Array (Traits.Impl Syntax.TraitKey),
   blanketTraits : ListO (String × List String),
   instSites : Array (FnName × Nat × Elab.SiteKind × String × List Ty),
-  siteTable : ListO (String × List (Nat × Elab.SiteKind × String × Nat × Nat)),
-  siteTypes : ListO (String × List (Option Syntax.TypeExpr))]
+  siteTable : ListO (FnName × List (Nat × Elab.SiteKind × String × Nat × Nat)),
+  siteTypes : ListO (FnName × List (Option Syntax.TypeExpr))]
 
 end Glorious.Check

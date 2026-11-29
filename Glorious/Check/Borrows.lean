@@ -613,11 +613,14 @@ def resolveName (scope : Scope) (asked : Option String) (name : Ident) : M Head 
   let qual := if asked == some "%prelude" then none else asked
   if asked.isNone then
     if let some b := scope.lookup name then return .local b
-  let some x := (← get).global? name | throw s!"unknown name `{← shown name}`"
+  -- (What the program declares, by its number: its text only to be shown.)
+  let some h := (← get).headI? name | throw s!"unknown name `{← shown name}`"
+  let x := h.name
+  let f : FnName := ⟨x, h.id, (((← get).modules.names.infos[h.id]?).map (·.library)).getD false⟩
   if asked.isNone then
     -- A name for a constructor that was written with a type is of that
     -- type where it is used as a value; a pattern looks through it.
-    if let some e := (((← get).head? x).bind ((← get).aliases[·]?)) then
+    if let some e := (← get).aliases[h]? then
       if Syntax.aliasTyped e then
         match e, Syntax.aliasValue e with
         | .call _ _ [_, ty], .name q yn =>
@@ -628,32 +631,33 @@ def resolveName (scope : Scope) (asked : Option String) (name : Ident) : M Head 
         | _, _ => return .const e
   if let some (_, sig) ← resolveCtor x qual then return .ctor sig
   let s ← get
-  if let some sig := s.ops.lookup x then
+  let unsafeHere := s.unsafeBlock || s.unsafeFns.contains s.owner.id
+  if let some sig := s.ops[h.id]? then
     if let some q := qual then
       unless q == sig.effect do throw s!"`{x}` is not an operation of `{q}`"
     return .op sig
-  if let some sig := ((s.head? x).bind (s.methods[·]?)) then
+  if let some sig := s.methods[h]? then
     if let some q := qual then
       unless q == sig.trait do throw s!"`{x}` is not a function of `{q}`"
-    if s.unsafeMethods.contains (sig.trait, x) && !(s.unsafeBlock || s.unsafeFns.contains s.owner) then
+    if s.unsafeMethods.contains (sig.trait, x) && !unsafeHere then
       throw s!"`{Syntax.lastSegment x}` is unsafe: it can be called only in `unsafe \{ .. }` or in an `unsafe fn`"
     return .method sig
-  if let some t := s.group.lookup x then
+  if let some t := s.group.lookup f then
     -- (`f<A>(..)` of the function being checked, or one checked with it:
     -- its type parameters are what they are in here.)
     modify fun st => { st with instWith := none }
     -- (One whose signature is written whole: at lifetimes of its own.)
-    if s.groupSigned.contains x then return .fn (← freshSigCaps t) [] true
+    if s.groupSigned.contains f then return .fn (← freshSigCaps t) [] true
     return .fn t [] true
-  if let some scheme := (((s.fn? x).bind (s.fnCalls[·]?))).orElse fun _ => ((s.fn? x).bind (s.fns[·]?)) then
-    if s.unsafeFns.contains x && !(s.unsafeBlock || s.unsafeFns.contains s.owner) then
+  if let some scheme := (s.fnCalls[f]?).orElse fun _ => s.fns[f]? then
+    if s.unsafeFns.contains h.id && !unsafeHere then
       throw s!"`{Syntax.lastSegment x}` is unsafe: it can be named only in `unsafe \{ .. }` or in an `unsafe fn`"
     -- `x<A, B>(..)`: the first type parameters are the types written.
     let fixed ← match s.instWith with
       | none => pure []
       | some tys => do
         modify fun st => { st with instWith := none }
-        let ids := (((s.fn? x).bind (s.typeParams.lookup ·))).getD []
+        let ids := (s.typeParams.lookup f).getD []
         if tys.length > ids.length then
           throw s!"`{Syntax.lastSegment x}` has {ids.length} type parameter{if ids.length == 1 then "" else "s"}, and is given {tys.length}"
         pure ((ids.zip tys).filterMap fun
@@ -665,16 +669,16 @@ def resolveName (scope : Scope) (asked : Option String) (name : Ident) : M Head 
   -- arrays and these two of the host's.)
   if (Elab.prims.lookup x).isSome then return .prim
   if ((← get).modules.names.packOf? x).isSome then return .pack x
-  if x == "c_callback" then return .host 5
+  if name.is Known.cCallback then return .host 5
   if x == Syntax.foreignCall then return .host 2
-  if x == "static_bytes" then return .host 19
-  if x == "cancel" then return .cancel
-  if x == "replace" then return .replace
-  if x == "swap" then return .swap
-  if x == "overwrite" then return .overwrite
-  if x == "read_out" then return .readOut
-  if x == "transmute" then return .transmute
-  if let some e := ((s.head? x).bind (s.aliases[·]?)) then return .const e
+  if name.is Known.staticBytes then return .host 19
+  if name.is Known.cancel then return .cancel
+  if name.is Known.replace then return .replace
+  if name.is Known.swap then return .swap
+  if name.is Known.overwrite then return .overwrite
+  if name.is Known.readOut then return .readOut
+  if name.is Known.transmute then return .transmute
+  if let some e := s.aliases[h]? then return .const e
   throw s!"unknown name `{x}`"
 
 /-- A call needs these traits of these types: to be met when the types are known. -/

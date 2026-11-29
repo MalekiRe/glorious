@@ -68,7 +68,7 @@ partial def toCorePat : Pattern → M (Core.Pat × List Ident)
       if info.arity == 0 then pure (.ctor info.tag [], [])
       else throw s!"constructor `{x}` takes {info.arity} arguments"
     | none =>
-      match (← read).aliases[x]? with
+      match ((← read).names.idOf n).bind ((← read).aliases[·]?) with
       | some e => do toCorePat (← liftExcept (Syntax.exprToPat (← read).names e))
       | none => pure (.bind, [n])
   -- A scalar is the integer it is held as.
@@ -124,31 +124,32 @@ def resolveName (scope : Scope) (asked : Option String) (name : Ident) : M Head 
     | some (false, _, a) => return .local a
     | some (true, _, c) => return .cell c
     | none => pure ()
-  let some x := (← read).names.global? name | throw s!"unknown name `{← shown name}`"
-  if let some info ← resolveCtor x qual then return .ctor info
   let g ← read
-  if let some info := g.ops.lookup x then
+  let some i := g.names.idOf name | throw s!"unknown name `{← shown name}`"
+  let x := g.names.textOf i
+  if let some info ← resolveCtor x qual then return .ctor info
+  if let some info := g.ops[i]? then
     if let some q := qual then
       unless q == info.owner do throw s!"`{x}` is not an operation of `{q}`"
     return .op info
   -- (A spread whose length the copier did not find: its function in the
   -- prelude only stands for the one written out for a length,
   -- `spreadItem`.)
-  if (spreadKind x).isSome && (← fnAt x).isNone then
+  if (spreadKind x).isSome && (← fnAt i).isNone then
     throw s!"a list of values is spread here (`{x}`) whose length is not known when the program is compiled"
-  if let some idx ← fnAt x then return .fn idx
-  if let some (p, n) := prims.lookup x then return .prim p n
+  if let some idx ← fnAt i then return .fn idx
+  if let some (p, n) := primAt[i]? then return .prim p n
   if (g.names.packOf? x).isSome then return .pack
-  if let some (id, n) := hosts.lookup x then return .host id n
-  if x == Syntax.foreignCall then return .host 2 0
-  if x == "static_bytes" then return .host 19 0
-  if x == "cancel" then return .cancel
-  if x == "replace" then return .replace
-  if x == "swap" then return .swap
-  if x == "overwrite" then return .overwrite
-  if x == "read_out" then return .readOut
-  if x == "transmute" then return .transmute
-  if let some e := g.aliases[x]? then return .const e
+  if let some (id, n) := hostAt[i]? then return .host id n
+  if name.is Known.foreignCall then return .host 2 0
+  if name.is Known.staticBytes then return .host 19 0
+  if name.is Known.cancel then return .cancel
+  if name.is Known.replace then return .replace
+  if name.is Known.swap then return .swap
+  if name.is Known.overwrite then return .overwrite
+  if name.is Known.readOut then return .readOut
+  if name.is Known.transmute then return .transmute
+  if let some e := g.aliases[i]? then return .const e
   throw s!"unknown name `{x}`"
 
 /-! ## Expressions -/
@@ -350,7 +351,7 @@ partial def elabCall (scope : Scope) (isTail : Bool) (f : Flat.ExprId) (args : A
       let callee ← emit (.mem .load [c])
       elabApply scope isTail callee args
     | .fn idx => do
-      let gives := match (← read).bodies[x]? with
+      let gives := match ((← read).names.idOf name).bind ((← read).bodies[·]?) with
         | some fb => givesOne fb
         | none => fun _ => false
       let callee ← emit (.let_ (.closure idx []))
@@ -413,11 +414,11 @@ partial def elabCall (scope : Scope) (isTail : Bool) (f : Flat.ExprId) (args : A
         return ← emit (.mem .staticAt atoms)
       match memOfHost id with
       | some .addressOf =>
-        let tag := ((← read).ctors["PtrMut"]?).map (·.tag) |>.getD 0
+        let tag := (((← read).ctors[Known.ptrMut.glob?.getD 0]?).map (·.tag)).getD 0
         emit (.mem .addressOf (atoms ++ [.int tag]))
       | some .deref =>
         -- (With the pointer type's constructor, for the type it points to.)
-        let tag := ((← read).ctors["PtrMut"]?).map (·.tag) |>.getD 0
+        let tag := (((← read).ctors[Known.ptrMut.glob?.getD 0]?).map (·.tag)).getD 0
         emit (.mem .deref (atoms ++ [.int tag]))
       | some op => emit (.mem op atoms)
       | none => emit (.host id atoms)
@@ -719,7 +720,7 @@ partial def elabHandle (scope : Scope) (tailPos : Bool) (subject : Flat.ExprId) 
     let body := body.toList
     match pats with
     | [.ctor x q ps] =>
-      match g.ops.lookup x with
+      match (g.names.ids[x]?).bind (g.ops[·]?) with
       | some info =>
         if let some owner := q then
           unless owner == info.owner do throw s!"`{x}` is not an operation of `{owner}`"
@@ -1398,19 +1399,26 @@ def withDeclared (written items : List Item) : List Item :=
 def neverName : String := "%never"
 
 /-- Collect the global declarations. -/
-def collect (items : List Syntax.Item) :
+def collect (table : Syntax.Names) (items : List Syntax.Item) :
     Except String (Globals × List (String × Flat.Body) × Array String) := do
-  let mut g : Globals := {}
+  let mut g : Globals := { names := table }
+  -- (Each declared name's number: in the table, which has every one a
+  -- compile names, or added to it.)
+  let num := fun (g : Globals) (x : String) => let (t, i) := g.names.number x; ({ g with names := t }, i)
   let mut fns : Array (String × Flat.Body) := #[]
   let mut names : Array String := #["tuple"]
   let mut nextOp := 0
   for fitem in items do
     match fitem with
     | .fn name _ _ _ body =>
-      if g.fns.contains name then throw s!"function `{name}` is declared twice"
-      g := { g with fns := g.fns.insert name fns.size, bodies := g.bodies.insert name body }
+      let (g', i) := num g name
+      g := g'
+      if g.fns.contains i then throw s!"function `{name}` is declared twice"
+      g := { g with fns := g.fns.insert i fns.size, bodies := g.bodies.insert i body }
       fns := fns.push (name, body)
-    | .alias name b e => g := { g with aliases := g.aliases.insert name (Flat.treeExpr b e) }
+    | .alias name b e =>
+      let (g', i) := num g name
+      g := { g' with aliases := g'.aliases.insert i (Flat.treeExpr b e) }
     | .pub _ _ | .traitInfo .. | .module .. => pure ()
     | .impl { trait := tr, .. } =>
       throw s!"an implementation of `{tr}`: a program with traits is elaborated only after it is checked"
@@ -1418,20 +1426,26 @@ def collect (items : List Syntax.Item) :
     match item with
     | .enum owner _ ctors =>
       for (c, fields) in ctors do
-        if g.ctors.contains c then throw s!"constructor `{c}` is declared twice"
+        let (g', i) := num g c
+        g := g'
+        if g.ctors.contains i then throw s!"constructor `{c}` is declared twice"
         g := { g with
-          ctors := g.ctors.insert c ⟨owner, names.size, fields.length, ctors.length == 1⟩ }
+          ctors := g.ctors.insert i ⟨owner, names.size, fields.length, ctors.length == 1⟩ }
         names := names.push c
     | .struct owner _ fields =>
-      if g.ctors.contains owner then throw s!"constructor `{owner}` is declared twice"
-      g := { g with ctors := g.ctors.insert owner ⟨owner, names.size, fields.length, true⟩ }
+      let (g', i) := num g owner
+      g := g'
+      if g.ctors.contains i then throw s!"constructor `{owner}` is declared twice"
+      g := { g with ctors := g.ctors.insert i ⟨owner, names.size, fields.length, true⟩ }
       names := names.push owner
     | .effect owner _ ops =>
       for op in ops do
-        if (g.ops.lookup op.name).isSome then
+        let (g', i) := num g op.name
+        g := g'
+        if g.ops.contains i then
           throw s!"operation `{op.name}` is declared twice"
         g := { g with
-          ops := (op.name, ⟨owner, nextOp, op.payload.length, op.terminal⟩) :: g.ops }
+          ops := g.ops.insert i ⟨owner, nextOp, op.payload.length, op.terminal⟩ }
         nextOp := nextOp + 1
     | .fixity | .fn .. | .alias .. => pure ()
     | .coerce _ => pure ()
@@ -1458,8 +1472,8 @@ certificate): each function without its body. -/
 def declaredOf (items : List Syntax.Item) : List Item := items.map Item.declared
 
 /-- What items declare, for what reads declarations alone (the certificate). -/
-def collectDeclared (items : List Item) : Except String Globals := do
-  pure (← collect (declaredOf items)).1
+def collectDeclared (table : Syntax.Names) (items : List Item) : Except String Globals := do
+  pure (← collect table (declaredOf items)).1
 
 /-- A function whose body mentions its own label `@name` (a local of its
 body, `Flat.Body.label`) runs inside that label's scope, so applying the
@@ -1517,12 +1531,12 @@ without it, every block captures what it mentions for itself. -/
 def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
     (root : String := "main") (kept : Option ElabMemo := none) (table : Syntax.Names := {}) :
     Except String Output := do
-  let (g, fns, names) ← collect items
   -- (The table given, with what the lowering added, where it goes on
   -- from the checker's.)
   let checked := (blocks.map (·.names)).getD {}
-  let g := { g with blocks := blocks, names := if table.extends checked then table else checked }
-  let mainIdx ← match g.fns[root]? with
+  let (g, fns, names) ← collect (if table.extends checked then table else checked) items
+  let g := { g with blocks := blocks }
+  let mainIdx ← match (g.names.ids[root]?).bind (g.fns[·]?) with
     | some idx => pure idx
     | none => throw s!"the program has no `{root}` function"
   -- (Each function as an earlier compile elaborated it, `kept`, where it was
@@ -1600,9 +1614,9 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
       b := { ops := #[], depth := 0, done := none }, noTail := none }
   let (made, st) ← ((action.run g).run init).mapError (·.render)
   let opNames := Id.run do
-    let mut out := Array.replicate g.ops.length ""
-    for (name, info) in g.ops do
-      out := out.set! info.id name
+    let mut out := Array.replicate g.ops.size ""
+    for (i, info) in g.ops do
+      out := out.set! info.id (g.names.textOf i)
     pure out
   let consts : Std.HashMap Nat (Syntax.ConstOf × Bool) := fns.zipIdx.foldl (fun m ((name, b), i) =>
     match b.comptime with

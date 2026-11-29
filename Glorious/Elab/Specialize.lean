@@ -621,7 +621,7 @@ def givenBody (taking : Std.HashSet Nat) (body : Flat.Body) : Flat.Body :=
 of `name` made that scalar, `u8_of(200)`, and each text where `&str` is
 wanted its bytes (`lits`, by the function and the node's identity): Core's
 types say which whole numbers are what. -/
-def scalarBody (names : Syntax.Names) (lits : Std.HashMap (String × Nat) LitAs) (name : String) (body : Flat.Body) : Flat.Body :=
+def scalarBody (names : Syntax.Names) (lits : Std.HashMap (Syntax.FnName × Nat) LitAs) (name : Syntax.FnName) (body : Flat.Body) : Flat.Body :=
   let rw : Flat.FRewrite :=
     { onExpr := fun _ body e => (lits[(name, body.idOf e)]?).map fun t => do
         -- (A text where `&str` is wanted: its UTF-8 bytes, from the

@@ -71,7 +71,7 @@ partial def declsOf (items : List Item) (g : Elab.Globals) : Decls := Id.run do
     | _ => pure ()
   for item in items do
     let add := fun (d : Decls) (name c : String) (fields : List TypeExpr) =>
-      match g.ctors[c]?, d.typeIds[name]? with
+      match (g.names.ids[c]?).bind (g.ctors[·]?), d.typeIds[name]? with
       | some info, some owner =>
         { d with ctors := d.ctors.insert info.tag (owner, fields)
                  tagsOf := d.tagsOf.insert owner (d.tagsOf.getD owner [] ++ [info.tag]) }
@@ -81,12 +81,12 @@ partial def declsOf (items : List Item) (g : Elab.Globals) : Decls := Id.run do
     | .struct name _ fields => d := add d name name fields
     | .effect name ps ops =>
       for op in ops do
-        if let some info := g.ops.lookup op.name then
+        if let some info := (g.names.ids[op.name]?).bind (g.ops[·]?) then
           d := { d with ops := d.ops.insert info.id (generics ps, op.payload,
                           if op.terminal then none else some (op.result.getD (.tuple [])))
                         effectOps := d.effectOps.insert name (d.effectOps.getD name [] ++ [info.id]) }
     | .fn name ps annots ret _ =>
-      if let some f := g.fns[name]? then d := { d with fns := d.fns.insert f (generics ps, annots, ret) }
+      if let some f := (g.names.ids[name]?).bind (g.fns[·]?) then d := { d with fns := d.fns.insert f (generics ps, annots, ret) }
     | _ => pure ()
   pure d
 
@@ -997,7 +997,7 @@ def envOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (nodeTy
     (implTypes : Std.HashMap String (List (String × TypeExpr)) := {})
     (projTypes : Std.HashMap String (List ((Nat × String) × TypeExpr)) := {}) :
     Except String Env := do
-  let g ← Elab.collectDeclared items
+  let g ← Elab.collectDeclared names items
   let decls := { declsOf items g with names }
   -- (Each copy's types with what it reads of its implementations' types
   -- that take types written out, `expandProjs`.)

@@ -110,12 +110,16 @@ partial def instancesOf (b : Blocks) (written : List Item) : Except String Insta
   let rec bare : Item → Item
     | .pub _ i => bare i
     | i => i
-  let typesOf := fun (f : String) => (b.siteTypes.lookup f).getD []
-  let tableOf := fun (f : String) => (b.sites.lookup f).getD []
+  -- (The copies made are new names, by their text until the lowering
+  -- numbers them.)
+  let siteTypes := b.siteTypes.map fun (f, ts) => (f.name, ts)
+  let sites := b.sites.map fun (f, ts) => (f.name, ts)
+  let typesOf := fun (f : String) => (siteTypes.lookup f).getD []
+  let tableOf := fun (f : String) => (sites.lookup f).getD []
   -- A function is copied if some type of its places waits for a caller.
-  let copied := b.sites.filterMap fun (f, _) => if (typesOf f).any Option.isNone then some f else none
+  let copied := sites.filterMap fun (f, _) => if (typesOf f).any Option.isNone then some f else none
   -- From the functions that wait for nobody, every copy that is called.
-  let roots : List (String × String × List TypeExpr) := b.sites.filterMap fun (f, _) =>
+  let roots : List (String × String × List TypeExpr) := sites.filterMap fun (f, _) =>
     if copied.contains f then none else some (f, f, (typesOf f).filterMap id)
   let rec reach (fuel : Nat) (todo done : List (String × String × List TypeExpr)) :
       Except String (List (String × String × List TypeExpr)) :=

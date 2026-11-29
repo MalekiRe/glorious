@@ -1147,7 +1147,7 @@ partial def receiverKinds (f g : String) : M (Option Nat × Option Nat) := do
     match (((← get).fn? name).bind ((← get).fns[·]?)) with
     | none =>
       -- (One of the group being checked: as its signature writes it.)
-      if let some k := (← get).groupFirst.lookup name then return some k
+      if let some k := ((← get).fn? name).bind ((← get).groupFirst.lookup ·) then return some k
       -- (A trait's function: as its first parameter is written.)
       match (((← get).head? name).bind ((← get).methods[·]?)) with
       | some sig =>
@@ -1711,7 +1711,7 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
       checkArgs scope amb s!"`{x}`" (args.toList.map fun _ => Ty.int) args call
       return .con (.builtin "usize") []
     let s ← get
-    unless s.unsafeBlock || s.unsafeFns.contains s.owner do
+    unless s.unsafeBlock || s.unsafeFns.contains s.owner.id do
       throw s!"`{x}` is unsafe: it can be named only in `unsafe \{ .. }` or in an `unsafe fn`"
     if id == 2 then
       -- A foreign function's name, how many bits it gives, and what it is given.
@@ -1787,7 +1787,7 @@ partial def inferCallPlace (scope : Scope) (amb : Row) (args : Array Flat.ExprId
     -- given back nor destroyed. Nothing is asked of the type, which is
     -- why it is unsafe: whoever writes it says that nothing is there.
     let s ← get
-    unless s.unsafeBlock || s.unsafeFns.contains s.owner do
+    unless s.unsafeBlock || s.unsafeFns.contains s.owner.id do
       throw "`overwrite` is unsafe: what the reference pointed to is neither given back nor destroyed. It can be named only in `unsafe { .. }` or in an `unsafe fn`; `replace` gives what was there back"
     let t ← freshTy
     let cap ← freshCap
@@ -1799,7 +1799,7 @@ partial def inferCallPlace (scope : Scope) (amb : Row) (args : Array Flat.ExprId
     -- the value is then in two places, which is why it is unsafe: whoever
     -- writes it says the one left is not used again.
     let s ← get
-    unless s.unsafeBlock || s.unsafeFns.contains s.owner do
+    unless s.unsafeBlock || s.unsafeFns.contains s.owner.id do
       throw "`read_out` is unsafe: what the reference points to is read out and also left where it is. It can be named only in `unsafe { .. }` or in an `unsafe fn`"
     let t ← freshTy
     let cap ← freshCap
@@ -1812,7 +1812,7 @@ partial def inferCallPlace (scope : Scope) (amb : Row) (args : Array Flat.ExprId
     -- What the two types are is the writer's word, which is why it is
     -- unsafe.
     let s ← get
-    unless s.unsafeBlock || s.unsafeFns.contains s.owner do
+    unless s.unsafeBlock || s.unsafeFns.contains s.owner.id do
       throw "`transmute` is unsafe: a value is seen as of another type, which nothing checks. It can be named only in `unsafe { .. }` or in an `unsafe fn`"
     checkArgs scope amb "`transmute`" [← freshTy] args call
     freshTy
@@ -1850,7 +1850,7 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
     -- One of them is certainly called, and the rest let go: what has to be
     -- used must then be held by every one, and nothing but a block may
     -- hold such a thing.
-    if (← get).envMust.contains x then
+    if ((← get).fn? x).any (← get).envMust.contains then
       for group in ((((← get).fn? x).bind ((← get).fnGroups.lookup ·))).getD [] do
         let mut caps : List Nat := []
         for i in group do
@@ -3071,7 +3071,7 @@ partial def inferHandle (scope : Scope) (amb : Row) (whole subject : Flat.ExprId
     let body := body.toList
     match pats with
     | [.ctor x q ps] =>
-      match s.ops.lookup x with
+      match (s.head? x).bind (s.ops[·.id]?) with
       | some sig =>
         if let some owner := q then
           unless owner == sig.effect do throw s!"`{x}` is not an operation of `{owner}`"

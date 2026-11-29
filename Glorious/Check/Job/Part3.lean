@@ -15,10 +15,10 @@ job_part JobOut3 outPart3 putPart3 clearPart3 restorePart3 [
   bindLoans : MapO Nat Nat,
   envBlocks : Array Nat,
   inPlace : Array Nat,
-  envMust : ListO String,
+  envMust : ListO FnName,
   envHeld : Array (Option Syntax.Here × String × List Nat),
   derefReads : Array Nat,
-  rowChecks : ListO (String × List (String × Ty)),
+  rowChecks : ListO (FnName × List (String × Ty)),
   typeBounds : ListO (String × List (String × Nat)),
   typeParams : ListO (FnName × List (Option Nat)),
   typeParamNames : ListO (FnName × List String)]

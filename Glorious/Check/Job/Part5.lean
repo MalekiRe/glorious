@@ -9,20 +9,20 @@ namespace Glorious.Check
 open Syntax
 
 job_part JobOut5 outPart5 putPart5 clearPart5 restorePart5 [
-  runFns : MapO String Flat.Body,
-  declFns : MapO String Flat.Body,
-  decidedFns : MapO String Flat.Body,
+  runFns : MapO Nat Flat.Body,
+  declFns : MapO Nat Flat.Body,
+  decidedFns : MapO Nat Flat.Body,
   bodyTys : MapO FnName (Array (Nat × Ty)),
   bodyInsts : MapO FnName (Array (Nat × List (Syntax.InstKey × Option Ty))),
-  runCtors : Array String,
-  runAliases : MapO String Expr,
-  runOps : MapO String Bool,
-  runExact : Array String,
+  runCtors : Array Nat,
+  runAliases : MapO Nat Expr,
+  runOps : MapO Nat Bool,
+  runExact : Array Nat,
   runNow : Array Nat,
   rowIncl : Array (Row × Row × Syntax.Said),
   types : MapO TyHead TypeDecl,
   ctors : MapO TyHead CtorSig,
-  ops : ListO (String × OpSig),
+  ops : MapO Nat OpSig,
   effects : ListO (String × EffectDecl),
   aliases : MapO TyHead Expr]
 

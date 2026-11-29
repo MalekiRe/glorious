@@ -790,7 +790,7 @@ structure St where
   /-- Each whole number written where a scalar type is wanted, by its
   function and its node's identity there (`Flat.Body.idOf`), with the type:
   made that scalar in Core. -/
-  scalarLits : List (String × Nat × Elab.LitAs) := []
+  scalarLits : List (FnName × Nat × Elab.LitAs) := []
   /-- What it decided of how the program is read, where it found it
   (`Elab.Adjust`). -/
   adjust : List Elab.Adjust := []
@@ -891,7 +891,7 @@ structure St where
   /-- Of those, the blocks that run in the place of what they are given. -/
   inPlace : Std.HashSet Nat := {}
   /-- Of such functions, those of whose callables one is certainly called. -/
-  envMust : List String := []
+  envMust : List FnName := []
   /-- Blocks given to such a function at one call, of which one certainly
   runs: where, the function, and the capture variable of each block. What
   has to be used and is held by one has to be held by every one. -/
@@ -901,7 +901,7 @@ structure St where
   /-- The row parameters of the functions checked, each held as the row of a
   callable type: once everything is settled, each is still a row nobody
   knows, and no two of a function's are one. -/
-  rowChecks : List (String × List (String × Ty)) := []
+  rowChecks : List (FnName × List (String × Ty)) := []
   /-- What is asked of the type parameters of a declared type, where a value
   of it is built: for each such type, a trait and which parameter. -/
   typeBounds : List (String × List (String × Nat)) := []
@@ -957,25 +957,26 @@ structure St where
   the operations whoever handles must resume, and the blocks run where they
   are written. Each is what its list says, the first of a name where the
   list has two. -/
-  runFns : Std.HashMap String Flat.Body := {}
+  runFns : Std.HashMap Nat Flat.Body := {}
   /-- The bodies of a unit's functions as written, which the count of uses
   follows until one is checked and its body is in `runFns`. -/
-  declFns : Std.HashMap String Flat.Body := {}
+  declFns : Std.HashMap Nat Flat.Body := {}
   /-- Each function's body as the checker read it, with what it wrote where
   it found it, and the variables it made places: what the elaborator
   elaborates (`Elab.Blocks.bodies`). -/
-  decidedFns : Std.HashMap String Flat.Body := {}
-  runCtors : Std.HashSet String := {}
-  runAliases : Std.HashMap String Expr := {}
-  runOps : Std.HashMap String Bool := {}
-  runExact : Std.HashSet String := {}
+  decidedFns : Std.HashMap Nat Flat.Body := {}
+  runCtors : Std.HashSet Nat := {}
+  runAliases : Std.HashMap Nat Expr := {}
+  runOps : Std.HashMap Nat Bool := {}
+  runExact : Std.HashSet Nat := {}
   runNow : Std.HashSet Nat := {}
   /-- Calls whose callee has effects not yet known: the callee's row, the row
   permitted where it is called, and a description of the call. -/
   rowIncl : Array (Row × Row × Syntax.Said) := #[]
   types : Std.HashMap TyHead TypeDecl := {}
   ctors : Std.HashMap TyHead CtorSig := {}
-  ops : List (String × OpSig) := []
+  /-- Each operation, by the number the table gives its name. -/
+  ops : Std.HashMap Nat OpSig := {}
   effects : List (String × EffectDecl) := []
   aliases : Std.HashMap TyHead Expr := {}
   fns : Std.HashMap FnName Scheme := {}
@@ -992,14 +993,14 @@ structure St where
   its sites and the types it leaves to implementations (`withBodyParts`). -/
   fnCalls : Std.HashMap FnName Scheme := {}
   /-- The functions being inferred together, with their types so far. -/
-  group : List (String × Ty) := []
+  group : List (FnName × Ty) := []
   /-- The functions of the group whose signatures are written whole: each
   call of one inside the group is at lifetimes of its own. -/
-  groupSigned : List String := []
+  groupSigned : List FnName := []
   /-- How each function of the group being checked takes its first argument,
   where its signature writes it: `0` whole, `1` by a shared reference, `2` by
   a `&mut` one (`receiverKinds`, before the function has a type). -/
-  groupFirst : List (String × Nat) := []
+  groupFirst : List (FnName × Nat) := []
   /-- The type parameters of the function being checked that it says may be
   used any number of times, `T: Use<[_, *]>`: copied, so nothing of theirs
   is destroyed. -/
@@ -1168,8 +1169,8 @@ structure St where
   /-- The same once a function is done: for each, its places with where each
   one's types are among the function's `sites`; and those types, where they
   are known without knowing who calls the function. -/
-  siteTable : List (String × List (Nat × Elab.SiteKind × String × Nat × Nat)) := []
-  siteTypes : List (String × List (Option Syntax.TypeExpr)) := []
+  siteTable : List (FnName × List (Nat × Elab.SiteKind × String × Nat × Nat)) := []
+  siteTypes : List (FnName × List (Option Syntax.TypeExpr)) := []
   /-- Bounds to meet once the types of the group being inferred are known. -/
   bounds : Array Bound := #[]
   groupUses : Array GroupUse := #[]
@@ -1189,7 +1190,7 @@ structure St where
   dropCands : Array (Elab.DropSite × Ty × Option Syntax.Here) := #[]
   /-- The functions that can be named only where `unsafe` is written, and
   whether what is being checked is in a block written `unsafe { .. }`. -/
-  unsafeFns : List String := []
+  unsafeFns : Std.HashSet Nat := {}
   /-- A trait's functions declared `unsafe fn`: the trait and the function. -/
   unsafeMethods : List (String × String) := []
   unsafeBlock : Bool := false
@@ -1453,6 +1454,20 @@ def libraryOwner (owner : FnName) : Bool := owner.library
 
 /-- The function the table names `x`, if it names one (`Syntax.Names`). -/
 def St.fn? (s : St) (x : String) : Option FnName := s.modules.names.fn? x
+
+/-- What a body names, as the head the table numbers it: by its number,
+or (a name not numbered yet) its text; none of a local. -/
+def St.headI? (s : St) : Ident → Option TyHead
+  | .glob i => some ⟨s.modules.names.textOf i, i⟩
+  | .text x => s.head? x
+  | .loc _ => none
+
+/-- The same, as a function. -/
+def St.fnI? (s : St) (x : Ident) : Option FnName :=
+  (s.headI? x).map fun h => ⟨h.name, h.id, ((s.modules.names.infos[h.id]?).map (·.library)).getD false⟩
+
+/-- Is `f` unsafe (`unsafe fn`)? -/
+def St.unsafeFn (s : St) (f : String) : Bool := (s.head? f).any (s.unsafeFns.contains ·.id)
 
 /-- How the body being read shows the name `x`: a declared one as the
 table has it. -/
