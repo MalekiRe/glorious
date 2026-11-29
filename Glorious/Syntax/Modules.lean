@@ -95,6 +95,9 @@ structure Bound where
   entry : Entry
   shown : Vis
   rank : Nat
+  /-- Of what a type has of its own (`Attr.own`): the type, and its own
+  name. -/
+  own : Option (String × String) := none
 
 structure Module where
   path : List String
@@ -207,6 +210,8 @@ def qualifyShared (items : List Item) : List Item := Id.run do
       last := some (name, ctors.map (·.1))
       out := out.push (again (.enum name ps (ctors.map fun (c, fields) =>
         (if shared.contains c then s!"{name}::{c}" else c, fields))))
+      for (c, _) in ctors do
+        if shared.contains c then out := out.push (.attr .own [s!"{name}::{c}", name, c])
     | .struct name _ _ =>
       last := some (name, [])
       out := out.push item
@@ -243,7 +248,7 @@ def declared (path : List String) (items : List Item) (taken : List String := []
       | .pub parent i => (if parent then Vis.parent else Vis.pub, i)
       | i => (if everyone then Vis.pub else Vis.priv, i)
     let add := fun (out : Array Bound) (name : String) (kind : Kind) =>
-      out.push ⟨name, ⟨path, mangle path name, vis, kind, none, false⟩, vis, 0⟩
+      out.push ⟨name, ⟨path, mangle path name, vis, kind, none, false⟩, vis, 0, none⟩
     match item with
     | .fn name _ _ _ _ => out := add out name .fn
     | .enum name _ ctors =>
@@ -261,11 +266,19 @@ def declared (path : List String) (items : List Item) (taken : List String := []
       for md in methods do
         let m := md.name
         let global := if (methodNames.filter (· == m)).length > 1 then mangle path (sharedMethodName name m) else mangle path m
-        out := out.push ⟨m, ⟨path, global, vis, .method, some (mangle path name), md.constant⟩, vis, 0⟩
+        out := out.push ⟨m, ⟨path, global, vis, .method, some (mangle path name), md.constant⟩, vis, 0, none⟩
     | .typeAlias name _ _ => out := add out name .type
     | .fieldNames ctor names pubs => fields := fields.push (mangle path ctor, path, names, pubs)
     | _ => pure ()
-  (out.toList, fields.toList)
+  -- (What a type has of its own, as it says.)
+  let owns := items.filterMap fun
+    | .attr .own [n, ty, m] => some (n, (ty, m))
+    | _ => none
+  let bounds := if owns.isEmpty then out else out.map fun b =>
+    match owns.lookup b.name with
+    | some o => { b with own := some o }
+    | none => b
+  (bounds.toList, fields.toList)
 
 /-- The meaning of a name among those a module can write. -/
 def lookupIn (scope : List Bound) (space : Space) (name : String) : Option Entry :=
@@ -348,7 +361,7 @@ partial def scopeOf (p : List String) : R (List Bound) := do
   -- The modules written in this one can be named here.
   for u in (← get).units do
     if u.path.dropLast == p && !u.path.isEmpty && u.path != preludePath then
-      out := out ++ [⟨u.path.getLast!, ⟨u.path, "", .pub, .module, none, false⟩, .pub, 0⟩]
+      out := out ++ [⟨u.path.getLast!, ⟨u.path, "", .pub, .module, none, false⟩, .pub, 0, none⟩]
   for item in unit.items do
     let (shown, item) := match item with
       | .pub parent i => (if parent then Vis.parent else Vis.pub, i)
@@ -467,7 +480,7 @@ partial def imported (p : List String) (scope : List Bound) (path : List String)
   if let some m := asModule then
     if m != p then
       noteEdge p m
-      found := [⟨name, ⟨m, "", .pub, .module, none, false⟩, .priv, 0⟩]
+      found := [⟨name, ⟨m, "", .pub, .module, none, false⟩, .priv, 0, none⟩]
   if !before.isEmpty then
     if let some q ← moduleAt p (fun _ => scope) before then
       if q == p then throw s!"`use {written}`: a module does not use itself"
@@ -519,9 +532,9 @@ def byName (scope : List Bound) : Std.HashMap String (List Bound) :=
 /-- The constructors of a scope written with their type, by their own name. -/
 def ctorsByLastName (scope : List Bound) : Std.HashMap String (List Bound) :=
   scope.foldr (fun b m =>
-    match b.name.splitOn "::" with
-    | [_, last] => if b.entry.kind == .ctor then m.insert last (b :: m.getD last []) else m
-    | _ => m) {}
+    match b.own with
+    | some (_, last) => if b.entry.kind == .ctor then m.insert last (b :: m.getD last []) else m
+    | none => m) {}
 
 /-- A constructor some of whose fields are private cannot be built or taken
 apart outside its module. -/
@@ -1758,9 +1771,9 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
     | _ => false
   -- (For dot calls: see `St.typeFns`.)
   let typeFns := units.foldl (init := {}) fun (m : Std.HashMap String (Array (List String × Bound × String))) u =>
-    u.own.foldl (init := m) fun m b => match b.name.splitOn "::" with
-      | [ty, fn] => m.insert fn ((m.getD fn #[]).push (u.path, b, ty))
-      | _ => m
+    u.own.foldl (init := m) fun m b => match b.own with
+      | some (ty, fn) => m.insert fn ((m.getD fn #[]).push (u.path, b, ty))
+      | none => m
   let typesOf := units.foldl (init := {}) fun (m : Std.HashMap (List String) (Std.HashSet String)) u =>
     m.insert u.path (u.own.foldl (init := m.getD u.path {}) fun s b =>
       if b.entry.kind == .type then s.insert b.name else s)
@@ -1797,9 +1810,9 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
     if b.entry.kind == .type || b.entry.kind == .trait then some (b.entry.global, key u.path) else none
   let unitUses := (units.filter (·.path.head? != preludePath.head?)).map fun u =>
     (key u.path, ((st.edges.filter (·.1 == u.path)).map fun (_, t) => key t).eraseDups)
-  let own := units.flatMap fun u => u.own.filterMap fun b => match b.name.splitOn "::" with
-    | [ty, f] => (u.own.find? fun t => t.name == ty && t.entry.kind == .type).map fun t => (b.entry.global, t.entry.global, f)
-    | _ => none
+  let own := units.flatMap fun u => u.own.filterMap fun b => match b.own with
+    | some (ty, f) => (u.own.find? fun t => t.name == ty && t.entry.kind == .type).map fun t => (b.entry.global, t.entry.global, f)
+    | none => none
   let owners := own.map fun (g, t, _) => (g, t)
   let ownNamed := (own.foldl (fun (m : Std.HashMap String (List String)) (g, _, f) => m.insert f (m.getD f [] ++ [g])) {}).toList
   let libraryUnits := units.filterMap fun u =>

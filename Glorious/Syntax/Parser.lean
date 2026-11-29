@@ -193,6 +193,7 @@ private partial def parseItem : P Item := do
           items := items.push (match vis with
             | some parent => .pub parent c
             | none => c)
+          items := items.push (.attr .own [s!"{tr}::{name}", tr, name])
           continue
         if (← peek) != .ident "fn" then failAt "expected `fn` or `const`: an implementation gives functions and values"
         let (item, bounds) ← withReader (fun c =>
@@ -211,6 +212,7 @@ private partial def parseItem : P Item := do
           items := items.push (match vis with
             | some parent => .pub parent f
             | none => f)
+          items := items.push (.attr .own [own, tr, name])
           let bounds := bounds ++ shared
           unless bounds.isEmpty do items := items.push (.bounds own bounds)
         | other => items := items.push other

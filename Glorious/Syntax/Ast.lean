@@ -1600,6 +1600,10 @@ inductive Attr where
   /-- `#![no_std]` or `#![no_implicit_prelude]`: the text is read without
   the library's names. -/
   | bare
+  /-- What a type has of its own, said where it is declared: a function or
+  constant of `impl Type { .. }`, a constructor named with its type. The
+  name it has, the type, and its own name. -/
+  | own
   deriving Inhabited, Hashable, BEq, Repr
 
 /-- What a type parameter is where a use does not write it, `struct S<T,
