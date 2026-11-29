@@ -280,28 +280,54 @@ def projectionOf (t : Ty) : M (Option Ty) := do
       if w == v then return some (.con (.builtin Syntax.projMark) [← zonk self, .con (← headOf tr) [], .con (← headOf name) []])
   return none
 
-/-- A type's identity, what it performs and holds not part of it (one not
-known yet by its variable, or by what a trait leaves it to be, as a
-condition of that is written): a number, the same for a type made twice,
-made of its head and its parts' (as rustc's types are one interned pointer
-each). Not a pointer into a table but a hash of the structure: two compiles,
-and two checks of a program put together, give a type the same one. -/
-partial def tyKey (t : Ty) (seen : List Nat := []) : M UInt64 := do
+/-- The number of a node of the table of types (`St.tyNodes`): the one it
+has, or the next. -/
+def internNode (n : TyNode) : M Nat := do
+  let s ← get
+  if let some id := s.tyIds.map[n]? then return id
+  let id := s.tyNodes.size
+  set { s with tyNodes := s.tyNodes.push n, tyIds := { map := s.tyIds.map.insert n id } }
+  pure id
+
+/-- A type's identity, what it performs and holds not part of it: its node
+in the table of types, the same number for a type made twice (as rustc's
+types are one interned pointer each); or, where an unknown is still in it
+(by its variable, or by what a trait leaves it to be, as a condition of that
+is written), a number made of its structure. -/
+partial def tyKey (t : Ty) (seen : List Nat := []) : M TyKey := do
+  -- (Its parts' nodes, where each has one.)
+  let nodes := fun (ks : List TyKey) => ks.mapM fun | .node id => some id | .open _ => none
+  let shape := fun (tag : UInt64) (ks : List TyKey) => TyKey.open (ks.foldl (fun h k => mixHash h (hash k)) tag)
   match ← find t with
   | .var id => do
-    if seen.contains id then return mixHash 1 (hash id)
+    if seen.contains id then return .open (mixHash 1 (hash id))
     match ← projectionOf (.var id) with
     | some p => tyKey p (id :: seen)
-    | none => pure (mixHash 1 (hash id))
-  | .rigid r => pure (mixHash 2 (hash r))
-  | .con n args => do pure ((← args.mapM (tyKey · seen)).foldl mixHash (mixHash 3 (hash n)))
-  | .tuple args => do pure ((← args.mapM (tyKey · seen)).foldl mixHash (mixHash 4 (hash args.length)))
-  | .fn ps r _ _ _ => do pure ((← ps.mapM (tyKey · seen)).foldl mixHash (mixHash 5 (← tyKey r seen)))
+    | none => pure (.open (mixHash 1 (hash id)))
+  | .rigid r => pure (.node (← internNode (.rigid r)))
+  | .con n args => do
+    let ks ← args.mapM (tyKey · seen)
+    match nodes ks with
+    | some ids => pure (.node (← internNode (.con n.id ids.toArray)))
+    | none => pure (shape (mixHash 3 (hash n)) ks)
+  | .tuple args => do
+    let ks ← args.mapM (tyKey · seen)
+    match nodes ks with
+    | some ids => pure (.node (← internNode (.tuple ids.toArray)))
+    | none => pure (shape (mixHash 4 (hash args.length)) ks)
+  | .fn ps r _ _ _ => do
+    let ks ← ps.mapM (tyKey · seen)
+    let k ← tyKey r seen
+    match nodes ks, nodes [k] with
+    | some ids, some [out] => pure (.node (← internNode (.fn ids.toArray out)))
+    | _, _ => pure (shape 5 (k :: ks))
   | .ref how inner _ => do
     let uniq := match ← find how with
       | .con (.uniqH _) [] => true
       | _ => false
-    pure (mixHash (if uniq then 6 else 7) (← tyKey inner seen))
+    match ← tyKey inner seen with
+    | .node id => pure (.node (← internNode (.ref uniq id)))
+    | k => pure (shape (if uniq then 6 else 7) [k])
 
 /-- What a trait is asked of, taken apart: the type, and the trait's own
 arguments if it has some. -/
@@ -630,7 +656,7 @@ def settleAssocs : M Unit := do
       | none => left := left.push (tr, subject, name, a, owner, pos)
     | _, _ => left := left.push (tr, subject, name, a, owner, pos)
   -- Asked of the same type, the same answer.
-  let mut seen : List ((String × String × UInt64) × Ty) := []
+  let mut seen : List ((String × String × TyKey) × Ty) := []
   for (tr, subject, name, a, _, _) in left do
     let question := (tr, name, ← tyKey subject)
     match seen.lookup question with

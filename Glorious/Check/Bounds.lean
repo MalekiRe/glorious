@@ -232,7 +232,7 @@ def partsOf (t : Ty) : M (List Ty) := do
 /-- Is there anything to do when a value of this type is destroyed: is it, or
 does it hold, a value of a type with `Drop`? A type being asked about above
 holds nothing more than was seen on the way. -/
-partial def needsDestroying (seen : List UInt64) (t : Ty) : M Bool := do
+partial def needsDestroying (seen : List TyKey) (t : Ty) : M Bool := do
   match ← find t with
   | .tuple args => args.anyM (needsDestroying seen)
   | .fn _ _ _ _ cap =>
@@ -282,9 +282,11 @@ def unprojectedCondition (subject : Ty) (cargs : List Ty) : M (Ty × List Ty) :=
   if (← get).assocUses.size != before then settleAssocsAll
   pure (subject, cargs)
 
-/-- A type all known, as its identity: the same number for the same type,
-made of its head and its parts' (as `tyKey`, and what a callable performs
-and holds too). None where a part is not known yet. -/
+/-- A type all known, with the lifetimes of its references and what its
+callables perform and hold, as a number made of its structure: the same for
+the same type, as `fitKey`'s memos ask. Not a node of the table of types
+(`tyKey`): its lifetimes are capture variables, which no decided type has.
+None where a part is not known yet. -/
 partial def internTy (t : Ty) : M (Option UInt64) := do
   if let some (_, n) := (← get).tyMemo[addrOf t]? then return some n
   let r ← internTyAt t
@@ -558,8 +560,8 @@ it is given, each with this function's added. -/
 def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
     (instSites : Array (FnName × Nat × Elab.SiteKind × String × List Ty)) (leafs : Array (Syntax.TraitKey × Nat × Ty))
     (heldIncl : List (Ty × Ty)) (d : FnDecl) (keyed : List (Syntax.TraitKey × Syntax.TraitKey × List Ty))
-    (compound : List (String × Syntax.TraitKey × UInt64 × Ty)) (givensOf : List (String × Traits.Givens Syntax.TraitKey)) :
-    M (List (Syntax.TraitKey × Syntax.TraitKey × List Ty) × List (String × Syntax.TraitKey × UInt64 × Ty)
+    (compound : List (String × Syntax.TraitKey × TyKey × Ty)) (givensOf : List (String × Traits.Givens Syntax.TraitKey)) :
+    M (List (Syntax.TraitKey × Syntax.TraitKey × List Ty) × List (String × Syntax.TraitKey × TyKey × Ty)
       × List (String × Traits.Givens Syntax.TraitKey)) := do
   let mut keyed := keyed
   let mut compound := compound
@@ -1279,7 +1281,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
   -- Conditions of an implementation on a type made from its parameters,
   -- `(A, B): Apart`, by the function and the trait at its arguments: the
   -- type as written, and the number it is known by in the function.
-  let mut compound : List (String × Syntax.TraitKey × UInt64 × Ty) := []
+  let mut compound : List (String × Syntax.TraitKey × TyKey × Ty) := []
   for d in decls do
     let (k, c, g) ← settleScheme decls defs instSites leafs heldIncl d keyed compound givensOf
     keyed := k
@@ -1343,7 +1345,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
     -- (A need of the trait of a type the implementation said has it: met by
     -- what it said.)
     -- (Spelled only where it is asked: most are met before.)
-    let saidOf : M (Option (String × Syntax.TraitKey × UInt64 × Ty)) := do
+    let saidOf : M (Option (String × Syntax.TraitKey × TyKey × Ty)) := do
       if compound.isEmpty then return none
       let asked ← tyKey b.ty
       pure (compound.find? fun (owner, key, ty, _) =>

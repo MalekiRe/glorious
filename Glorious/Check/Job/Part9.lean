@@ -18,6 +18,8 @@ job_part JobOut9 outPart9 putPart9 clearPart9 restorePart9 [
   impls : Array ImplDecl,
   fnBodies : MapO FnName Flat.Body,
   followed : Array String,
-  declFailed : Array (List String × Syntax.Said)]
+  declFailed : Array (List String × Syntax.Said),
+  tyNodes : StoreO TyNode,
+  tyIds : MapO TyNode Nat]
 
 end Glorious.Check

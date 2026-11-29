@@ -176,6 +176,11 @@ instance : Out (Traits.ImplIndex Syntax.TraitKey) (Array (Traits.Impl Syntax.Tra
   out p b := if samePtr p b || b.impls.size ≤ p.impls.size then #[] else b.impls.extract p.impls.size b.impls.size
   put a d := if d.isEmpty then a else .ofArray (a.impls ++ d)
 
+/-- (A node a job before made keeps that one's number.) -/
+instance : Out TyIds (MapO TyNode Nat) where
+  out p b := Out.out p.map b.map
+  put a d := { map := d.foldl (fun m (k, v) => m.insertIfNew k v) a.map }
+
 /-- Of a map to implementations by their places, the places from `start` on. -/
 def ownImpls {κ : Type} [BEq κ] [Hashable κ] (start : Nat) (m : Std.HashMap κ (Array Nat)) : Std.HashMap κ (Array Nat) :=
   m.fold (init := {}) fun acc k is =>

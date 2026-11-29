@@ -131,6 +131,7 @@ def jumpedFor (s : St) (j : Nat) (gap : Nat := runGap) : St :=
     capEdges := s.capEdges.jumpTo (at_ s.capEdges.size)
     capEdgeNames := s.capEdgeNames.jumpTo (at_ s.capEdges.size)
     loans := s.loans.jumpTo (at_ s.loans.size), rigidKeys := s.rigidKeys.jumpTo (at_ s.rigidKeys.size)
+    tyNodes := s.tyNodes.jumpTo (at_ s.tyNodes.size)
     brands := at_ s.brands, dropAsked := at_ s.dropAsked }
 
 /-- Did the `j`-th job stay below where the next one's ids start? -/
@@ -139,6 +140,7 @@ def stayedBelow (s from_ : St) (j : Nat) (gap : Nat := runGap) : Bool :=
   below s.tys.size from_.tys.size && below s.rows.size from_.rows.size
     && below s.caps.size from_.caps.size && below s.capEdges.size from_.capEdges.size
     && below s.loans.size from_.loans.size && below s.rigidKeys.size from_.rigidKeys.size
+    && below s.tyNodes.size from_.tyNodes.size
     && below s.brands from_.brands && below s.dropAsked from_.dropAsked
 
 /-- The captures of a type, in the order it has them, with those of what a
@@ -410,7 +412,8 @@ def jumpRoom (s pre : St) (i : Nat) : Bool :=
   let room := fun (now was : Nat) => now ≤ at_ was
   room s.tys.size pre.tys.size && room s.rows.size pre.rows.size && room s.caps.size pre.caps.size
     && room s.capEdges.size pre.capEdges.size && room s.loans.size pre.loans.size
-    && room s.rigidKeys.size pre.rigidKeys.size && room s.brands pre.brands && room s.dropAsked pre.dropAsked
+    && room s.rigidKeys.size pre.rigidKeys.size && room s.tyNodes.size pre.tyNodes.size
+    && room s.brands pre.brands && room s.dropAsked pre.dropAsked
 
 /-- The state with what is made next numbered from where the `i`-th group
 of a unit that began at `pre` numbers from, `runGap` after the one before,
@@ -423,6 +426,7 @@ def jumpedTo (s pre : St) (i : Nat) : St :=
     capEdges := s.capEdges.jumpTo (at_ pre.capEdges.size)
     capEdgeNames := s.capEdgeNames.jumpTo (at_ pre.capEdges.size)
     loans := s.loans.jumpTo (at_ pre.loans.size), rigidKeys := s.rigidKeys.jumpTo (at_ pre.rigidKeys.size)
+    tyNodes := s.tyNodes.jumpTo (at_ pre.tyNodes.size)
     brands := at_ pre.brands, dropAsked := at_ pre.dropAsked }
 
 /-- What a function shows the functions that call it: its scheme written

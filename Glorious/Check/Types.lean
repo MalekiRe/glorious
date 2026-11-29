@@ -594,6 +594,34 @@ structure GroupUse where
   owner : FnName
   pos : Option Syntax.Here
 
+/-- A type as a node of the table of types (`St.tyNodes`): its head and its
+parts' numbers in the table, what it performs and holds not part of it (as
+`TypeExpr.keyed`). Only a type with no unknown in it is one: a type made
+twice is one node, and two are the same type where their numbers are. -/
+inductive TyNode where
+  | con (head : Nat) (args : Array Nat)
+  | tuple (args : Array Nat)
+  | fn (params : Array Nat) (ret : Nat)
+  | ref (uniq : Bool) (inner : Nat)
+  | rigid (r : Rigid)
+  deriving BEq, Hashable, Inhabited
+
+/-- The number of each node of the table. Put on another's in the order of
+the jobs that made them (`Check.putOut`): a node a job before made keeps
+that one's number. -/
+structure TyIds where
+  map : Std.HashMap TyNode Nat := {}
+  deriving Inhabited
+
+/-- A type as a key, what it performs and holds not part of it (`tyKey`):
+its node's number, or, where an unknown is still in it, a number made of its
+structure, the unknown by its variable (unknowns stay out of the table until
+they are decided). -/
+inductive TyKey where
+  | node (id : Nat)
+  | open (h : UInt64)
+  deriving BEq, Hashable, Inhabited
+
 structure St where
   /-- Reading a program for what can be found of it (`glorious signatures`):
   a group that is refused is let be, and the rest are checked. -/
@@ -605,6 +633,10 @@ structure St where
   when it was: one made later it does not hold (`holderOf`). -/
   bindLoans : Std.HashMap Nat Nat := {}
   tys : Store (Option Ty) := {}
+  /-- The table of types: each node by its number (`TyNode`), and each
+  number by its node. -/
+  tyNodes : Store TyNode := {}
+  tyIds : TyIds := {}
   rows : Store (Option Row) := {}
   /-- Capture variables of function types written in declarations. -/
   monoCaps : List Nat := []
@@ -1049,12 +1081,12 @@ structure St where
   /-- What the implementation whose function is being checked says of types
   made of its type parameters, `(..R): Registers<S>`: the trait at its
   arguments and the type, spelled, as this function names them. -/
-  implConds : List (Syntax.TraitKey × UInt64) := []
+  implConds : List (Syntax.TraitKey × TyKey) := []
   /-- What a trait leaves to the implementation for a type all known, by the
   trait, the name and the type spelled: found once in a function's check
   (`settleAssocs`), not again for each question that comes to it (a list of
   sixteen's each made of the rest's). -/
-  assocMemo : Std.HashMap (String × String × UInt64) Ty := {}
+  assocMemo : Std.HashMap (String × String × TyKey) Ty := {}
   /-- The number of each type object numbered already (`internTy`), kept with
   it: a type all known stays so, so the same object is the same number. -/
   tyMemo : Std.HashMap USize (Ty × UInt64) := {}
