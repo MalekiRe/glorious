@@ -30,10 +30,10 @@ structure RefNames (m : Type → Type) where
   kind : Ident → m Nat
   /-- A constructor pattern's constructor, as a step names it, and its fields'
   patterns, every one written (records in order, `..` written out). -/
-  ctor : String → Option String → List Pattern → m (String × List Pattern)
+  ctor : Ident → Option String → List Pattern → m (String × List Pattern)
   /-- The constructor a shape asks for, as it is named where it is asked, if
   this is one. -/
-  ctorTest : String → Option String → m (Option Expr)
+  ctorTest : Ident → Option String → m (Option Expr)
   /-- A number not given out before. -/
   fresh : m Nat
 
@@ -81,7 +81,7 @@ partial def shapeTests (rn : RefNames m) (path : List Nat) :
   | .var x => do
     match ← rn.kind x, x with
     | 0, _ => pure (some [])
-    | 1, .text c => pure ((← rn.ctorTest c none).map fun e => [(path, e)])
+    | 1, c => pure ((← rn.ctorTest c none).map fun e => [(path, e)])
     | _, _ => pure none
   | .tuple args => parts [] args
   | .ctor name qual args => do

@@ -273,7 +273,7 @@ def splitOf (structs : Structs) (b : Flat.Body) (e : Flat.ExprId) : Option (Spli
       match structs.lookup s with
       | some names =>
         if names.length ≥ 2 && names.length == args.size then
-          some (⟨names, fun vs => do Flat.pushExpr (.call 0 (← Flat.pushExpr (.name q (.text s))) vs), fun ps => .ctor s q ps, #[]⟩, args)
+          some (⟨names, fun vs => do Flat.pushExpr (.call 0 (← Flat.pushExpr (.name q (.text s))) vs), fun ps => .ctor (.text s) q ps, #[]⟩, args)
         else none
       | none => none
     | _ => none

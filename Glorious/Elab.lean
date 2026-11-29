@@ -73,7 +73,8 @@ partial def toCorePat : Pattern → M (Core.Pat × List Ident)
       | none => pure (.bind, [n])
   -- A scalar is the integer it is held as.
   | .scalar _ n => pure (.int n, [])
-  | .ctor x q args => do
+  | .ctor xn q args => do
+    let x := ((← read).names.global? xn).getD ""
     match ← resolveCtor x q with
     | some info =>
       if info.arity != args.length then
@@ -595,7 +596,8 @@ partial def destructure (scope : Scope) (pat : Pattern) (i : Nat) (path : List N
       pure (({ x }, a) :: scope)
     else throw s!"`{← shown x}` is a constant; a `let` pattern must not be able to fail"
   | .tuple args => destructureAll scope args i path 0
-  | .ctor x q args =>
+  | .ctor xn q args =>
+    let x := ((← read).names.global? xn).getD ""
     match ← resolveCtor x q with
     | some info =>
       if !info.single then
@@ -719,14 +721,15 @@ partial def elabHandle (scope : Scope) (tailPos : Bool) (subject : Flat.ExprId) 
     let ⟨pats, body⟩ := b.clause arm
     let body := body.toList
     match pats with
-    | [.ctor x q ps] =>
-      match (g.names.ids[x]?).bind (g.ops[·]?) with
+    | [.ctor xn q ps] =>
+      let x := (g.names.global? xn).getD ""
+      match (g.names.idOf xn).bind (g.ops[·]?) with
       | some info =>
         if let some owner := q then
           unless owner == info.owner do throw s!"`{x}` is not an operation of `{owner}`"
         opArms := opArms.push (info, ps, body)
         opNames := (info.id, x) :: opNames
-      | none => completions := completions.push (.ctor x q ps, body)
+      | none => completions := completions.push (.ctor xn q ps, body)
     | [p] => completions := completions.push (p, body)
     | _ => throw "a handler arm has exactly one head pattern"
   let identity : List Core.Clause := [⟨[.wild], .ret (.var 0)⟩]
@@ -965,7 +968,7 @@ def destroyersOf (tr : TraitInfo) (D : Destroy) (env : Array Nat) (names : Strin
     let mut calls : List Stmt := []
     for (x, part) in (xs.zip parts).reverse do
       if let some d := part then calls := calls ++ [.expr (← destroyCall tr env d (local_ x))]
-    clauses := clauses ++ [Clause.mk [if ctor.isEmpty then .tuple pats else .ctor ctor none pats] (calls ++ [.expr unit])]
+    clauses := clauses ++ [Clause.mk [if ctor.isEmpty then .tuple pats else .ctor (tr.names.ident ctor) none pats] (calls ++ [.expr unit])]
   -- A type with nothing inside it to look at: nothing to do.
   if clauses.isEmpty then clauses := [Clause.mk [.wild] [.expr unit]]
   -- A callable is destroyed by giving it up: a closure of a function that

@@ -170,7 +170,7 @@ inductive Pattern where
   | wild
   | var (name : Ident)
   | int (n : Int)
-  | ctor (name : String) (qual : Option String) (args : List Pattern)
+  | ctor (name : Ident) (qual : Option String) (args : List Pattern)
   | tuple (args : List Pattern)
   /-- A pattern the compiler marks, `%refmut(Pattern)`, until names are
   resolved (`Mark`). -/
@@ -1131,8 +1131,8 @@ def textValue (codes : List Nat) : Expr :=
 /-- The same as a pattern. -/
 def textPattern (codes : List Nat) : Pattern :=
   codes.foldr (fun (c : Nat) rest =>
-      .ctor textCharName (some "%prelude::%Text") [.scalar "char" (c : Int), rest])
-    (.ctor textEndName (some "%prelude::%Text") [])
+      .ctor (.text textCharName) (some "%prelude::%Text") [.scalar "char" (c : Int), rest])
+    (.ctor (.text textEndName) (some "%prelude::%Text") [])
 
 /-- `self_name()` in an implementation for every type: in its copy for each
 type, the type's name, as a text (what Rust's `type_name::<Self>()` names
@@ -1700,7 +1700,7 @@ partial def patternNames : Pattern → List Ident
 /-- A pattern with `Self` written out as the type an implementation is for. -/
 partial def selfPattern (self : String) : Pattern → Pattern
   | .ctor name qual args =>
-    .ctor (if name == "Self" then self else name) (if qual == some "Self" then some self else qual)
+    .ctor (if name == .text "Self" then .text self else name) (if qual == some "Self" then some self else qual)
       (args.map (selfPattern self))
   | .tuple args => .tuple (args.map (selfPattern self))
   | .marked m args => .marked m (args.map (selfPattern self))
@@ -1734,7 +1734,7 @@ def NameUse.or (a b : NameUse) : NameUse :=
 partial def exprToPat (names : Names) : Expr → Except String Pattern
   | .int n => pure (.int n)
   | .name q x => pure (match q, names.global? x with
-    | some _, some s => .ctor s q []
+    | some _, some _ => .ctor x q []
     | _, _ => .var x)
   -- A constant written with its type is its value; a path, what it names.
   | .call _ (.mark .ascribe) (value :: _) => exprToPat names value
@@ -1743,7 +1743,7 @@ partial def exprToPat (names : Names) : Expr → Except String Pattern
   | .call _ (.name q f) args => do
     let some x := names.global? f | throw "this constant cannot be used as a pattern"
     if let (some t, [.int n]) := (scalarMakers[x]?, args) then return .scalar t n
-    pure (.ctor x q (← args.mapM (exprToPat names)))
+    pure (.ctor f q (← args.mapM (exprToPat names)))
   | .tuple args => do
     pure (.tuple (← args.mapM (exprToPat names)))
   | _ => throw "this constant cannot be used as a pattern"

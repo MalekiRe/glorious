@@ -817,7 +817,7 @@ partial def patternShape : Pattern → String
   | .var (.glob i) => s!"(#{i})"
   | .tuple ps => "(" ++ ",".intercalate (ps.map patternShape) ++ ")"
   | .ctor name qual args =>
-    s!"{qual.getD ""}::{name}(" ++ ",".intercalate (args.map patternShape) ++ ")"
+    s!"{qual.getD ""}::{repr name}(" ++ ",".intercalate (args.map patternShape) ++ ")"
   | .marked m args => s!"{m.shown}(" ++ ",".intercalate (args.map patternShape) ++ ")"
   | .array args rest => s!"[{(rest.map (·.1)).getD args.length}](" ++ ",".intercalate (args.map patternShape) ++ ")"
 
@@ -846,7 +846,8 @@ def refNamesOf (ctx : Ctx) : RefNames R where
       | some e => if e.kind == .ctor then 1 else if e.kind == .const then 2 else 0
       | none => 0
     | _ => 0
-  ctor name qual args := do
+  ctor n qual args := do
+    let some name := n.text? | throw "a constructor named by number before names are resolved; this is a compiler defect"
     let (_, global, entry) ← resolveValue ctx [] qual name
     -- Fields given by name are put in the declared order first.
     let args ← match ← orderedFieldPats name entry args with
@@ -862,7 +863,8 @@ def refNamesOf (ctx : Ctx) : RefNames R where
           | none => throw s!"`{name}` is not a constructor: a pattern that binds by reference is made of constructors, tuples and names"
       | none => throw s!"`{name}` is not a constructor: a pattern that binds by reference is made of constructors, tuples and names"
     pure (global, args)
-  ctorTest name qual := do
+  ctorTest n qual := do
+    let some name := n.text? | return none
     let (_, _, entry) ← resolveValue ctx [] qual name
     pure (if (entry.map (·.kind == .ctor)).getD false then some (.name qual (.text name)) else none)
   fresh := freshId
@@ -892,13 +894,17 @@ partial def resolvePattern (ctx : Ctx) : Pattern → R (Pattern × List String)
   | .array args rest => do
     let args ← args.mapM (resolvePattern ctx)
     pure (.array (args.map (·.1)) rest, args.flatMap (·.2))
-  | .ctor name qual args => do
+  | .ctor (.text name) qual args => do
     let (qual', name', entry) ← resolveValue ctx [] qual name
     let args ← match ← orderedFieldPats name entry args " (`..` lets the rest go)" with
       | some ps => pure ps
       | none => restWritten name entry args
     let args ← args.mapM (resolvePattern ctx)
-    pure (.ctor name' qual' (args.map (·.1)), args.flatMap (·.2))
+    pure (.ctor (.text name') qual' (args.map (·.1)), args.flatMap (·.2))
+  -- (One a pass wrote by its number.)
+  | .ctor name qual args => do
+    let args ← args.mapM (resolvePattern ctx)
+    pure (.ctor name qual (args.map (·.1)), args.flatMap (·.2))
   | .marked (.byRef _) _ =>
     throw "a pattern that binds by reference, `&mut Pattern`, is written as a parameter of a clause"
   -- (`..` of a tuple: the parts it stands for, found once types are.)

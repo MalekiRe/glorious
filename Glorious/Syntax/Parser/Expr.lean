@@ -55,7 +55,7 @@ partial def parsePatternRest : P Pattern := do
     let (qual, name) := splitPath (← parsePathRest x)
     if ← acceptPunct "(" then
       let args ← parsePatternList
-      pure (.ctor name qual args)
+      pure (.ctor (.text name) qual args)
     else if (← peek) == .punct "{" && (← read).records.contains name then
       -- `Point { x, y: p }`: each field by name, `x` alone binding `x`; `..`
       -- lets the fields not named go.
@@ -73,8 +73,8 @@ partial def parsePatternRest : P Pattern := do
         given := given.push (.marked (.field field) [pat])
         if !(← acceptPunct ",") then break
       expectPunct "}"
-      pure (.ctor name qual given.toList)
-    else if qual.isSome then pure (.ctor name qual [])
+      pure (.ctor (.text name) qual given.toList)
+    else if qual.isSome then pure (.ctor (.text name) qual [])
     else pure (.var (.text name))
   | .int n =>
     let v ← plainInt false n

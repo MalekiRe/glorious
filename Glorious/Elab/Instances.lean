@@ -80,9 +80,10 @@ def copyRewrite (c : Copy) : Flat.FRewrite where
         let arms' ← arms.mapM fun arm => do
           let ⟨pats, body⟩ := (← get).clause arm
           match pats with
-          | [.ctor x q ps] =>
+          | [.ctor xn q ps] =>
+            let x := (c.names.global? xn).getD ""
             let pats' := match (c.opOf.lookup x).bind fun e => handled.lookup e with
-              | some key => [Pattern.ctor (instName x key) q ps]
+              | some key => [Pattern.ctor (c.names.ident (instName x key)) q ps]
               | none => pats
             let body' ← body.mapM go.st
             Flat.pushClause ⟨pats', body'⟩

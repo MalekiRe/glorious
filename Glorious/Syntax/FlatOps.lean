@@ -411,6 +411,7 @@ end Body
 /-- A pattern with each name it tests for that the table has numbered by it. -/
 partial def numberedPat (t : Names) : Pattern → Pattern
   | .var (.text s) => .var (t.ident s)
+  | .ctor (.text c) q ps => .ctor (t.ident c) q (ps.map (numberedPat t))
   | .ctor c q ps => .ctor c q (ps.map (numberedPat t))
   | .tuple ps => .tuple (ps.map (numberedPat t))
   | .marked m ps => .marked m (ps.map (numberedPat t))

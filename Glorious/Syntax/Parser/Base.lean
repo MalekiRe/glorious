@@ -1060,7 +1060,7 @@ partial def restClausesOf (all : List Pattern) (total : Nat) : List ClauseId →
       let cl ← mk (.closure (2 * exactBase + id) #[these, others])
       let given ← asking.toArray.mapM fun (pj : Pattern × Nat) => mkName none s!"%rest{id}:e{pj.2}"
       pure #[← mkS (.expr (← mk (.call 0 cl given)))]
-    let fits ← mkC [.ctor "RestFits" none [.var (.text (named 0))]]
+    let fits ← mkC [.ctor (.text "RestFits") none [.var (.text (named 0))]]
       (firsts ++ lasts ++ #[← located (col + 1 + count) (.let_ rest (← mkName none whole))] ++ matched)
     -- (Of exactly so many, every other length is the clauses' after it.)
     let covered ← if isExact then pure #[] else (List.range count).toArray.mapM fun j => do
@@ -1077,7 +1077,7 @@ partial def restClausesOf (all : List Pattern) (total : Nat) : List ClauseId →
       (covered.push (← mkS (.expr (← callPrelude (id + 3) "rest_unreached" #[← mkName none never]))))
     let back := s!"%rest{id}:back"
     let after ← mk (.closure (id + 2) ((← restClausesOf all total following).toArray.push unreached))
-    let short ← mkC [.ctor "RestShort" none [.var (.text back)]]
+    let short ← mkC [.ctor (.text "RestShort") none [.var (.text back)]]
       #[← mkS (.expr (← mk (.call 0 (← mkName none afterName) #[← mkName none back])))]
     let both ← mk (.closure (id + 1) #[fits, short])
     let fitsCall ← callPrelude id (if isExact then "rest_exact" else "rest_fits") #[← mkName none taken, ← mk (.int count)]

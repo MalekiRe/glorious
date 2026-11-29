@@ -967,7 +967,7 @@ partial def checkArg (scope : Scope) (amb : Row) (what : String) (p : Ty) (a : F
     let packed := (((← get).body.packed.find? (·.1 == id)).map (·.2)).getD []
     let pack := pack.map fun (name, names) => (name, names.map fun n => (packed.lookup n).getD (.text n))
     let taken ← match pack with
-      | some (name, names) => pure (Pattern.ctor name none (names.map Pattern.var))
+      | some (name, names) => pure (Pattern.ctor ((← get).ident name.name) none (names.map Pattern.var))
       | none => do pure (.var (← build (modifyGet (·.newLocal "%given"))))
     let given ← build (Flat.pushClause ⟨[taken], body⟩)
     let t ← inferCallable scope [some input] none none #[given]
@@ -1430,7 +1430,7 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
         let mut valuePats : List Nat := []
         for (c, k) in clauses.zipIdx do
           match c with
-          | .mk (.ctor n _ _ :: _) _ => if !n.startsWith "%" then valuePats := valuePats ++ [k]
+          | .mk (.ctor n _ _ :: _) _ => if !(← shown n).startsWith "%" then valuePats := valuePats ++ [k]
           | .mk [.tuple _] _ => if arity ≤ 1 then valuePats := valuePats ++ [k]
           | .mk (.tuple _ :: _) _ => valuePats := valuePats ++ [k]
           -- (Or a constant that is a constructor's other name, `None`.)
@@ -1464,12 +1464,14 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
                 return 0 : StateT Flat.Body (StateT Nat M) Nat)
               let rn : Syntax.RefNames (StateT Flat.Body (StateT Nat M)) :=
                 { kind := kindOf
-                  ctor := fun name qual args => do
+                  ctor := fun n qual args => do
+                    let name := ((← getThe St).global? n).getD ""
                     match ← (resolveCtor name qual : M _) with
                     | some (global, _) => pure (global, args)
                     | none => pure (name, args)
-                  ctorTest := fun name qual => do
+                  ctorTest := fun n qual => do
                     let s ← getThe St
+                    let name := (s.global? n).getD ""
                     pure ((← (resolveCtor name qual : M _)).map fun (global, _) => Expr.name none (s.ident global))
                   fresh := modifyGetThe Nat fun n => (n, n + 1) }
               -- (Its locals the body's, those made for it after them.)
@@ -2846,7 +2848,8 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
   | .scalar scalar _ => do
     unifyAt s!"a pattern of type `{scalar}`" (.con (← headOf scalar) []) t
     pure []
-  | .ctor x q ps => do
+  | .ctor xn q ps => do
+    let x := ((← get).global? xn).getD ""
     if ((← get).modules.names.packOf? x).isSome then
       let ts ← ps.mapM fun _ => freshTy
       unifyAt "what an `is` found" (.con (← headOf x) ts) t
@@ -3070,13 +3073,14 @@ partial def inferHandle (scope : Scope) (amb : Row) (whole subject : Flat.ExprId
     let ⟨pats, body⟩ := b.clause arm
     let body := body.toList
     match pats with
-    | [.ctor x q ps] =>
-      match (s.head? x).bind (s.ops[·.id]?) with
+    | [.ctor xn q ps] =>
+      let x := (s.global? xn).getD ""
+      match (s.headI? xn).bind (s.ops[·.id]?) with
       | some sig =>
         if let some owner := q then
           unless owner == sig.effect do throw s!"`{x}` is not an operation of `{owner}`"
         opArms := opArms.push (x, sig, ps, body)
-      | none => completions := completions.push (.ctor x q ps, body)
+      | none => completions := completions.push (.ctor xn q ps, body)
     | [p] => completions := completions.push (p, body)
     | _ => throw "a handler arm has exactly one head pattern"
   -- One instance of each handled effect.

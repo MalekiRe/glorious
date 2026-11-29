@@ -40,7 +40,8 @@ partial def normPat : Pattern → M NPat
       | some e => do normPat (← match Syntax.exprToPat (← get).modules.names e with | .ok p => pure p | .error m => throw m)
       | none => pure .any
   | .scalar _ n => pure (.int n)
-  | .ctor x q ps => do
+  | .ctor xn q ps => do
+    let x := ((← get).global? xn).getD ""
     -- What an `is` found, taken apart: its names, which nothing can fail.
     if ((← get).modules.names.packOf? x).isSome then return .any
     match ← resolveCtor x q with

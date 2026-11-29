@@ -160,7 +160,7 @@ mutual
 
 /-- How often an expression uses the binding `x`: 0, 1, or 2 for more.
 `resumptive` says which operation names have arms that may run repeatedly. -/
-partial def usesExpr (b : Body) (resumptive : String → Bool) (x : Ident) (e : ExprId) : Nat :=
+partial def usesExpr (b : Body) (resumptive : Ident → Bool) (x : Ident) (e : ExprId) : Nat :=
   match b.expr e with
   | .name q y => if q.isNone && y == x then 1 else 0
   | .closure _ clauses => (clauses.map (usesClause b resumptive x)).foldl max 0
@@ -175,11 +175,11 @@ partial def usesExpr (b : Body) (resumptive : String → Bool) (x : Ident) (e : 
   | .labelScope _ body => usesStmts b resumptive x body.toList
   | _ => b.foldDirect (fun n a => addUses n (usesExpr b resumptive x a)) 0 e
 
-partial def usesClause (b : Body) (resumptive : String → Bool) (x : Ident) (c : ClauseId) : Nat :=
+partial def usesClause (b : Body) (resumptive : Ident → Bool) (x : Ident) (c : ClauseId) : Nat :=
   let ⟨pats, body⟩ := b.clause c
   if (pats.flatMap Elab.patVars).contains x then 0 else usesStmts b resumptive x body.toList
 
-partial def usesStmts (b : Body) (resumptive : String → Bool) (x : Ident) : List StmtId → Nat
+partial def usesStmts (b : Body) (resumptive : Ident → Bool) (x : Ident) : List StmtId → Nat
   | [] => 0
   | s :: rest =>
     match b.stmt s with
@@ -396,7 +396,7 @@ partial def fit (ctx : ACtx) : Pattern → AVal → Fit × List (Ident × AVal)
         | none => (.maybe, [])
       | none => (.yes, [(n, v)])
   | .ctor x _ ps, v =>
-    match ctx.ctorOf ((ctx.names.ids[x]?).getD 0) with
+    match ctx.ctorOf ((ctx.idOf x).getD 0) with
     | some c => fitData ctx c ps v
     | none => (.maybe, (ps.flatMap (binders ctx)).map (·, AVal.unknown))
   | .array ps _, _ => (.maybe, (ps.flatMap (binders ctx)).map (·, AVal.unknown))
@@ -710,7 +710,7 @@ partial def runExpr (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident × 
       let ⟨pats, body⟩ := b.clause arm
       match pats with
       | [.ctor name _ ps] =>
-        let op := (ctx.names.ids[name]?).getD 0
+        let op := (ctx.idOf name).getD 0
         match ctx.ops[op]? with
         | some resumptive =>
           handled := .glob op :: handled
@@ -1129,8 +1129,8 @@ partial def usedFirst (b : Body) (quiet : Ident → Bool) (x : Ident) : List Stm
 `s` the state the bindings were checked from. -/
 def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.StmtId) (s : St) (ctx : ACtx)
     (names : List Ident) (x : Ident) (b : Binding) : M Unit := do
-  let resumptive := fun (name : String) =>
-    match (s.head? name).bind (s.ops[·.id]?) with
+  let resumptive := fun (name : Ident) =>
+    match (s.headI? name).bind (s.ops[·.id]?) with
     | some sig => sig.result.isSome
     | none => false
   -- (A value clauses are given again, after one of them reached through a
@@ -1454,8 +1454,8 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
   for (id, t, why) in s.abandoned do
     unless sure.contains id do
       modify fun st => { st with drops := st.drops.push (t, why) }
-  let resumptive := fun (name : String) =>
-    match (s.head? name).bind (s.ops[·.id]?) with
+  let resumptive := fun (name : Ident) =>
+    match (s.headI? name).bind (s.ops[·.id]?) with
     | some sig => sig.result.isSome
     | none => false
   let ctx : ACtx :=
