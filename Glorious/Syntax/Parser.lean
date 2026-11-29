@@ -562,7 +562,7 @@ private partial def parseTrait : P (List Item) := do
       let c ← expectIdent
       expectPunct ":"
       let ty ← parseType
-      methods := methods.push { name := c, params := [], ret := some ty }
+      methods := methods.push { name := c, params := [], ret := some ty, constant := true }
       if ← acceptPunct "=" then
         -- What an implementation has if it does not say.
         defaults := defaults.push (Item.fn c [] [] none (← valueFn))
@@ -844,35 +844,21 @@ private partial def parseExtern : P (List Item) := do
   expectPunct "}"
   pure items.toList
 
-/-- Is this a value written out, with nothing to work out: a number, a
-text, a constructor of such, a tuple of them, given a type? -/
-private partial def writtenOut : Expr → Bool
-  | .int _ => true
-  | .name none x => (x.splitOn "::").getLastD x |>.front.isUpper
-  | .tuple es => es.all writtenOut
-  | .call _ (.mark .ascribe) [value, _] => writtenOut value
-  | .call _ (.name q f) args =>
-    (q == some "%prelude" || ((f.splitOn "::").getLastD f).front.isUpper || isScalar f) && args.all writtenOut
-  | _ => false
-
-/-- Each constant, `const NAME: T = value;`, as a function that works its
-value out (`NAME$const`, run at compile time), and the name, which reads
-what that function gave. -/
+/-- Each constant, `const NAME: T = value;`, with a function that works its
+value out (`NAME$const`, run at compile time): which the name stands for,
+the value as written where it is written out (a pattern can be a name for
+one) or a call of the function, the resolver says, knowing which names are
+constructors (`Modules.resolveItemF`). -/
 private def constItems (items : List Item) : List Item :=
   let one := fun (name : String) (b : Flat.Body) (e : Flat.ExprId) (item : Item) (wrap : Item → Item) =>
     match Flat.treeExpr b e with
     | .call _ (.mark .comptime) [value] =>
-      -- (A value written out, `3`, `Some(4)`, `"text"`, is one already: it
-      -- stays a name for it, which a pattern can be.)
-      if writtenOut value then [wrap (Item.aliasOf name value)]
-      else
-        let fn := constFnName name
-        [wrap (Item.aliasOf name (.call 0 (.name none fn) [])),
-         wrap (.fn fn [] [] none { Flat.ofClauses [.mk [] [.expr value]] with comptime := some (.named name) })]
+      let fn := constFnName name
+      [wrap item, wrap (.fn fn [] [] none { Flat.ofClauses [.mk [] [.expr value]] with comptime := some (.named name) })]
     | _ => [item]
   items.flatMap fun
     | item@(.alias name b e) => one name b e item id
-    | item@(.pub parent (.alias name b e)) => one name b e item (.pub parent)
+    | .pub parent item@(.alias name b e) => one name b e item (.pub parent)
     | item => [item]
 
 /-- A declaration, and with it what was written beside it. -/

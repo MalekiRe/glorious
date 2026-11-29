@@ -591,10 +591,9 @@ partial def parsePrimary (noBlock : Bool) : P ExprId := do
       return ← mk (.call call (← mk (.closure id #[← mkC [] (#[marked] ++ body)])) #[])
     advance
     let (qual, name) := splitPath (← parsePathRest x)
-    -- `Type::NAME`, in capitals and not called: perhaps a value a trait
-    -- leaves to implementations. What it is, is found with the names.
-    let capitals := name.any Char.isUpper && name.all fun c => c.isUpper || c.isDigit || c == '_'
-    if qual.isSome && capitals && (← peek) != .punct "(" && (← peek) != .punct "{" then
+    -- `Type::NAME`, not called: perhaps a value a trait leaves to
+    -- implementations. What it is, is found with the names.
+    if qual.isSome && (← peek) != .punct "(" && (← peek) != .punct "{" && (← peek) != .op "<" then
       return ← markOf ((← read).base + (← get)) .path #[← mkName qual name]
     mkName qual name
   | .punct "@" =>

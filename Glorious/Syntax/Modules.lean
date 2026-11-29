@@ -81,6 +81,9 @@ structure Entry where
   kind : Kind
   /-- Of a trait's function: the trait's name in the whole program. -/
   trait : Option String := none
+  /-- Of a trait's function: whether it is a value each implementation
+  says, `const NAME: Type;` (`MethodDecl.constant`). -/
+  constant : Bool := false
 
 /-- A name a module can write. `shown` is who can name it as a name of this
 module: a declaration as it says, a name brought in by `use` nobody else,
@@ -240,7 +243,7 @@ def declared (path : List String) (items : List Item) (taken : List String := []
       | .pub parent i => (if parent then Vis.parent else Vis.pub, i)
       | i => (if everyone then Vis.pub else Vis.priv, i)
     let add := fun (out : Array Bound) (name : String) (kind : Kind) =>
-      out.push ⟨name, ⟨path, mangle path name, vis, kind, none⟩, vis, 0⟩
+      out.push ⟨name, ⟨path, mangle path name, vis, kind, none, false⟩, vis, 0⟩
     match item with
     | .fn name _ _ _ _ => out := add out name .fn
     | .enum name _ ctors =>
@@ -258,7 +261,7 @@ def declared (path : List String) (items : List Item) (taken : List String := []
       for md in methods do
         let m := md.name
         let global := if (methodNames.filter (· == m)).length > 1 then mangle path (sharedMethodName name m) else mangle path m
-        out := out.push ⟨m, ⟨path, global, vis, .method, some (mangle path name)⟩, vis, 0⟩
+        out := out.push ⟨m, ⟨path, global, vis, .method, some (mangle path name), md.constant⟩, vis, 0⟩
     | .typeAlias name _ _ => out := add out name .type
     | .fieldNames ctor names pubs => fields := fields.push (mangle path ctor, path, names, pubs)
     | _ => pure ()
@@ -345,7 +348,7 @@ partial def scopeOf (p : List String) : R (List Bound) := do
   -- The modules written in this one can be named here.
   for u in (← get).units do
     if u.path.dropLast == p && !u.path.isEmpty && u.path != preludePath then
-      out := out ++ [⟨u.path.getLast!, ⟨u.path, "", .pub, .module, none⟩, .pub, 0⟩]
+      out := out ++ [⟨u.path.getLast!, ⟨u.path, "", .pub, .module, none, false⟩, .pub, 0⟩]
   for item in unit.items do
     let (shown, item) := match item with
       | .pub parent i => (if parent then Vis.parent else Vis.pub, i)
@@ -464,7 +467,7 @@ partial def imported (p : List String) (scope : List Bound) (path : List String)
   if let some m := asModule then
     if m != p then
       noteEdge p m
-      found := [⟨name, ⟨m, "", .pub, .module, none⟩, .priv, 0⟩]
+      found := [⟨name, ⟨m, "", .pub, .module, none, false⟩, .priv, 0⟩]
   if !before.isEmpty then
     if let some q ← moduleAt p (fun _ => scope) before then
       if q == p then throw s!"`use {written}`: a module does not use itself"
@@ -1115,11 +1118,11 @@ partial def resolveExprF (ctx : Ctx) (bound : List String) (e : ExprId) : RF Exp
             return ← fpush (.call id (← fpush (.name none bd.entry.global)) (#[mark] ++ args))
     if let (some .path, #[a]) := (b.mark? f, args) then
       if let .name (some q) name := b.expr a then
-        -- `Owner::NAME`: a trait's function of that name called with
-        -- nothing, at the type `Owner`, if that is what `NAME` is here;
-        -- or else whatever `Owner::NAME` names.
+        -- `Owner::NAME`: a value a trait leaves to its implementations,
+        -- `const NAME: Type;`, at the type `Owner`, if that is what `NAME`
+        -- is here; or else whatever `Owner::NAME` names.
         let (_, _, entry) ← liftM (resolveValue ctx bound (some q) name)
-        let method := (lookupIn (ctx.of name) .value name).any (·.kind == .method)
+        let method := (lookupIn (ctx.of name) .value name).any fun e => e.kind == .method && e.constant
         if method && (entry.isNone || entry.any (·.kind == .method)) then
           if q == "Self" then
             return ← resolveExprF ctx bound (← fpush (.call id (← fpush (.name (some q) name)) #[]))
@@ -1415,9 +1418,33 @@ partial def resolveItemF (ctx : Ctx) : Syntax.Item → R (List Syntax.Item)
   | .fn name ps annots ret b => do
     pure [← resolveFnF ctx (ownName ctx .value name) [] name ps annots ret b]
   | .alias name b value => do
-    let (value, b) ← (resolveExprF ctx [] value).run b
-    let (value, b) := (Flat.receiverExpr value).run b
-    pure [.alias (ownName ctx .value name) b value]
+    -- (A constant's value: as written where it is written out, a number, a
+    -- text, a constructor of such, a tuple of them, given a type: a pattern
+    -- can be a name for it; else the call of the function that works it
+    -- out at compile time, `NAME$const`.)
+    let (inner, worked) := match b.expr value, b.mark? (match b.expr value with | .call _ f _ => f | _ => value) with
+      | .call _ _ #[v], some .comptime => (v, true)
+      | _, _ => (value, false)
+    let (inner, b) ← (resolveExprF ctx [] inner).run b
+    let (inner, b) := (Flat.receiverExpr inner).run b
+    let rec writtenOut (fuel : Nat) (e : Flat.ExprId) : Bool :=
+      match fuel with
+      | 0 => false
+      | fuel + 1 => match b.expr e with
+        | .int _ => true
+        | .name none x => b.isValueName x
+        | .tuple es => es.all (writtenOut fuel)
+        | .call _ f args =>
+          match b.mark? f, b.expr f with
+          | some .ascribe, _ => (args[0]?).any (writtenOut fuel)
+          | _, .name none g => (b.isValueName g || scalarMakers.contains g) && args.all (writtenOut fuel)
+          | _, _ => false
+        | _ => false
+    if !worked || writtenOut 64 inner then return [.alias (ownName ctx .value name) b inner]
+    let (call, b) ← (do
+      let f ← fpush (.name none (ownName ctx .value (constFnName name)))
+      fpush (.call 0 f #[]) : RF Flat.ExprId).run b
+    pure [.alias (ownName ctx .value name) b call]
   | .traitInfo name supers defaults params assocs pdefaults => do
     let supers ← supers.mapM fun s => (·.1) <$> resolveNamed ctx .trait [] s
     let generics := "Self" :: genericParams params ++ assocs

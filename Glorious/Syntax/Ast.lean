@@ -1011,7 +1011,7 @@ def assocOfMark : String := "%assocOf"
 /-- What a name given to a value stands for, apart from the type it was
 written with: `let yes: Bool = Ok(());` stands for `Ok(())`. -/
 partial def aliasValue : Expr → Expr
-  | .call _ (.mark .ascribe) (value :: _) => aliasValue value
+  | .call _ (.mark .ascribe) (value :: _) | .call _ (.mark .comptime) [value] => aliasValue value
   | e => e
 
 /-- Was the name given a value written with its type? -/
@@ -1378,6 +1378,9 @@ structure MethodDecl where
   /-- How often it uses a value of one of them, where it says:
   `B: Use<[0, *]>`. -/
   uses : List (String × Nat × Option Nat) := []
+  /-- Written `const NAME: Type;`: a value each implementation says, which
+  naming calls. -/
+  constant : Bool := false
   deriving Inhabited, Hashable
 
 /-- `impl<params> Trait<..> for Head<args> where context { methods }`: the
@@ -1561,8 +1564,9 @@ def NameUse.or (a b : NameUse) : NameUse :=
 partial def exprToPat : Expr → Except String Pattern
   | .int n => pure (.int n)
   | .name q x => pure (if q.isSome then .ctor x q [] else .var x)
-  -- A constant written with its type is its value.
+  -- A constant written with its type is its value; a path, what it names.
   | .call _ (.mark .ascribe) (value :: _) => exprToPat value
+  | .call _ (.mark .path) [value] => exprToPat value
   -- (A scalar's value, the prelude's `u8_of(5)`: the scalar.)
   | .call _ (.name q x) args => do
     if let (some t, [.int n]) := (scalarMakers[x]?, args) then return .scalar t n
