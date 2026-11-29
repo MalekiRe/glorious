@@ -385,6 +385,53 @@ def checkSideBySideWith {α : Type} (groups : List α) (one : α → M (Array (U
       made := made ++ again
   pure made
 
+/-- Groups each a job of its own, all from the state the signatures left, its
+ids from a place of its own (`jumpedFor`, where `jump`): each run as soon as
+the jobs of the groups it calls (`callees`, by place) are done, since what
+it counts of the uses of a value given to one of them follows into their
+bodies and reads which of their calls certainly come back (`St.sure`). What
+each added is put together in their order (`mergeStates`); one that cannot
+be, or was refused, is checked again after them, as one after another
+would. -/
+def checkJobs {α : Type} (groups : List α) (callees : List (List Nat))
+    (one : α → M (Array (UInt64 × KeptGroup))) (carry : Nat → St → St → St) (jump : Bool := true) :
+    M (Array (UInt64 × KeptGroup)) := do
+  let start ← get
+  let mut tasks : Array (Task (Except Syntax.Said (Array (UInt64 × KeptGroup) × St))) := #[]
+  for ((g, mine), p) in (groups.zip callees).zipIdx do
+    let waits := mine.filterMap (tasks[·]?)
+    let task := Task.mapList (prio := .dedicated) (fun (done : List (Except Syntax.Said (Array (UInt64 × KeptGroup) × St))) =>
+      -- (How a call of each of them is made, as its body found: `carry`.)
+      let carried := (mine.zip done).foldl (fun (acc : St) (j, r) => match r with
+        | .ok (_, after) => carry j acc after
+        | .error _ => acc) start
+      -- (Which calls of its callees come back: theirs, with the ones it
+      -- began with.)
+      let sure := done.foldl (fun (acc : Std.HashSet Nat) r => match r with
+        | .ok (_, after) => if samePtr after.sure start.sure then acc else after.sure.fold (·.insert ·) acc
+        | .error _ => acc) start.sure
+      let from_ := if jump then jumpedFor carried (p + 1) else carried
+      Trace.timed "job: group" fun _ => (one g).runE { from_ with sure }) waits
+    tasks := tasks.push task
+  let mut made := #[]
+  for (g, p) in groups.zipIdx do
+    let here ← get
+    let got := Trace.timed "job: wait" fun _ => (tasks[p]?).map Task.get
+    let put := match got with
+      | some (.ok (mine, after)) =>
+        if !jump || stayedBelow after start (p + 1) then
+          (Trace.timed "job: merge" fun _ => mergeStates start here after).map (mine, ·)
+        else none
+      | _ => none
+    match put with
+    | some (mine, st) =>
+      set st
+      made := made ++ mine
+    | none =>
+      let again ← timedM "job: again" (one g)
+      made := made ++ again
+  pure made
+
 def checkSideBySide (groups : List (List FnDecl)) : M Unit := do
   let _ ← checkSideBySideWith groups fun g => do checkMaybe g; pure #[]
 
@@ -691,28 +738,26 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
       pure (decls.filter (!blocked.contains ·.name))
     let declBy : Std.HashMap String FnDecl := decls.foldl (fun m d => if m.contains d.name then m else m.insert d.name d) {}
     let groups := Trace.timed "unit: order" fun _ => (components names deps).map fun comp => comp.filterMap fun n => declBy[n]?
-    -- Each group's level: groups of one level use none of each other, so
-    -- they are checked side by side (`checkSideBySide`), each level after
-    -- those before it.
+    -- Each group a job (`checkJobs`): those `main` reaches first, then the
+    -- rest, each callees first (the order `components` gives). What a
+    -- reached one calls is reached, so the first band waits on nothing of
+    -- the second.
     let groupOf : Std.HashMap String Nat := groups.zipIdx.foldl (fun m (g, i) =>
       g.foldl (fun m d => m.insert d.name i) m) {}
-    -- Each group's level, one more than the highest of the groups it calls
-    -- into; but one that nothing in the unit calls, as a function just added
-    -- is, is of the last level, after every other, so that adding one leaves
-    -- the rest as they were.
-    let levelOf := groups.zipIdx.foldl (fun (acc : Array Nat) (g, i) =>
-      acc.push (g.foldl (fun l d => (deps d.name).foldl (fun l n =>
-        match groupOf[n]? with
-        | some j => if j < i then max l ((acc[j]?).getD 0 + 1) else l
-        | none => l) l) 0)) #[]
-    let called := groups.zipIdx.foldl (fun (acc : Array Bool) (g, i) =>
-      g.foldl (fun acc d => (deps d.name).foldl (fun acc n =>
-        match groupOf[n]? with
-        | some j => if j < i then acc.set! j true else acc
-        | none => acc) acc) acc) (Array.replicate groups.length false)
-    let last := levelOf.foldl max 0 + 1
-    let sorted := (groups.zipIdx.map fun (g, i) =>
-        (if (called[i]?).getD false then (levelOf[i]?).getD 0 else last, i, g)).mergeSort
+    let reachedFromMain : Std.HashSet String := if !names.contains "main" then {} else Id.run do
+      let mut seen : Std.HashSet String := {}
+      let mut todo := ["main"]
+      while !todo.isEmpty do
+        match todo with
+        | n :: more =>
+          todo := more
+          unless seen.contains n do
+            seen := seen.insert n
+            todo := deps n ++ todo
+        | [] => pure ()
+      pure seen
+    let band := fun (g : List FnDecl) => if g.any (reachedFromMain.contains ·.name) then 0 else 1
+    let sorted := (groups.zipIdx.map fun (g, i) => (band g, i, g)).mergeSort
       fun a b => a.1 < b.1 || (a.1 == b.1 && a.2.1 ≤ b.2.1)
     -- (Each group's key of what it is checked from, where what each added
     -- is kept (`checkGroupKept`): the declarations, the group whole, and the
@@ -733,6 +778,11 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
         | none => false).eraseDups).toArray
     let localFns : Std.HashSet String := names.foldl (·.insert ·) {}
     let groups := sorted.map (·.2.2)
+    -- (The groups each calls, by their places.)
+    let placeOf : Std.HashMap String Nat := groups.zipIdx.foldl (fun m (g, j) =>
+      g.foldl (fun m d => m.insert d.name j) m) {}
+    let calleePlaces : Array (List Nat) := (groups.zipIdx.map fun (g, j) =>
+      (g.flatMap fun d => (deps d.name).filterMap fun n => placeOf[n]?).eraseDups.filter (· != j)).toArray
     -- The functions of the copies of an implementation for every type
     -- (`impl<T> Requires for T`, one for each type the unit declares) that
     -- name none of the unit's functions, where no coercion is: checked
@@ -784,8 +834,10 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     -- of the declarations, their bodies not in it: put on where it fits;
     -- with the types the bodies were found to have, from which the next
     -- compile's are checked first.)
+    -- (And the values of the constants, whose types are their values',
+    -- found with the signatures, below.)
     let sigKey := mixHash 2 (rest.foldl (fun h (g, _) => g.foldl (fun h d =>
-      mixHash h (hash (d.name, d.params, d.annots, d.ret, d.bounds))) h) (mixHash declKey from_))
+      mixHash h (hash (d.name, d.params, d.annots, d.ret, d.bounds, if d.body.comptime.isSome then hash d.body else 0))) h) (mixHash declKey from_))
     let mut sigsKept : Option StDelta := none
     if let some kept := deltas then
       if let some (d, _) := (kept[sigKey]?).bind (·.get) then
@@ -794,13 +846,22 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
           if let some st' := applyDelta none cur d then
             set st'
             sigsKept := some d
+    -- (A constant's type is its value's, which no signature says: its value
+    -- is checked with the signatures, a job of its own that the bodies that
+    -- name it read.)
+    let constGroup := fun (g : List FnDecl) => g.all (·.body.comptime.isSome)
+    let refusedFrom := (← get).refusals.size
     if sigsKept.isNone then
       for (g, _) in rest do
         for d in g do tryCatchThe Syntax.Said (checkGroup [d] (signature := true)) fun _ => pure ()
-    -- Then every body checked from those, side by side, none waiting for
-    -- another's: each is to need no more of its callers than its signature
-    -- says, as Rust's (`schemeWithin`). A group refused where all before it
-    -- need no more: one after another, then callees first.
+      for (g, k) in rest do
+        if constGroup g then
+          if let .error e ← attempt (checkMaybe g) then
+            modify fun s => { s with refusals := s.refusals.push (some k, e) }
+    -- Then every body checked from those, each group a job (`checkJobs`),
+    -- once: each is to need no more of its callers than its signature
+    -- says, as Rust's (`schemeWithin`), and what each refuses is said, but
+    -- of one that calls a refused one.
     -- (Each group kept as the signatures are, `checkGroupKept`: what it
     -- read of the others, held or not, says whether it is checked again.)
     -- (Where only what `main` reaches is asked, `St.reachOnly` (`watch`, to
@@ -808,24 +869,10 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     -- of the groups it reaches. The others' are checked by the compile
     -- after, and nothing of this one is kept as the unit's.)
     let reachOnly := (← get).reachOnly && names.contains "main"
-    let reached : Std.HashSet String := if !reachOnly then {} else Id.run do
-      let mut seen : Std.HashSet String := {}
-      let mut todo := ["main"]
-      while !todo.isEmpty do
-        match todo with
-        | n :: more =>
-          todo := more
-          unless seen.contains n do
-            seen := seen.insert n
-            todo := deps n ++ todo
-        | [] => pure ()
-      pure seen
-    let skipped := fun (g : List FnDecl) => reachOnly && !g.any (reached.contains ·.name)
+    let skipped := fun (g : List FnDecl) => reachOnly && band g != 0
     let fromSt ← get
     let sigFrom := mixHash 1 (hash [fromSt.tys.size, fromSt.rows.size, fromSt.caps.size, fromSt.capEdges.size,
       fromSt.loans.size, fromSt.rigidKeys.size, fromSt.brands, fromSt.dropAsked])
-    -- (A group refused leaves what it did, the state not put back, which
-    -- would hold it twice: what comes after it is checked again.)
     let one := fun ((g, k) : List FnDecl × Nat) => do
       if skipped g then return #[]
       let got : Except Syntax.Said (Array (UInt64 × KeptGroup)) ← attempt (match deltas with
@@ -837,14 +884,25 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
       | .error e =>
         modify fun s => { s with refusals := s.refusals.push (some k, e) }
         pure #[]
-    let mut settled := rest.isEmpty
-    let mut together := false
-    while !settled do
-      set fromSt
-      let checked ← if together then rest.toList.foldlM (fun acc x => do pure (acc ++ (← one x))) #[]
-        else checkSideBySideWith rest.toList (jump := deltas.isNone) one
+    let bodies := rest.filter fun (g, _) => !constGroup g
+    -- (What a group's job reads of the jobs of the groups it calls: how a
+    -- call of each of their functions is made, as its body found
+    -- (`St.fnCalls`), with the numbers of its type parameters.)
+    let carryCalls := fun (j : Nat) (into after : St) => match bodies[j]? with
+      | some (g, _) => g.foldl (fun (s : St) (d : FnDecl) =>
+          let s := match after.fnCalls[d.fn]? with
+            | some c => { s with fnCalls := s.fnCalls.insert d.fn c }
+            | none => s
+          match after.typeParams.lookup d.fn with
+          | some ids => { s with typeParams := (d.fn, ids) :: s.typeParams }
+          | none => s) into
+      | none => into
+    let bodyPlace : Std.HashMap Nat Nat := bodies.zipIdx.foldl (fun m ((_, k), j) => m.insert k j) {}
+    unless rest.isEmpty do
+      let checked ← checkJobs bodies.toList (bodies.toList.map fun (_, k) => ((calleePlaces[k]?).getD []).filterMap fun j =>
+            bodyPlace[j]?) one carryCalls (jump := deltas.isNone)
       let now ← get
-      let refused : Std.HashSet Nat := (now.refusals.extract fromSt.refusals.size now.refusals.size).foldl
+      let refused : Std.HashSet Nat := (now.refusals.extract refusedFrom now.refusals.size).foldl
         (fun s (k, _) => match k with
           | some k => s.insert k
           | none => s) {}
@@ -867,36 +925,22 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
                 beyond := beyond.push (beyondSignature d.name a b)
             | _, _ => beyond := beyond.push s!"in `{d.name}`: its signature says too little to check its callers with: write it whole"
       unless beyond.isEmpty do throw (sortedErrors (declErrors ++ beyond.toList) constOf)
-      settled := true
       if firstRefused.isSome then
-        -- A refusal where all before it are settled: from a group checked
-        -- before it that is not its callee (a field's type its body
-        -- found), so once more one after another; or the program's,
-        -- said as callees first say it, from before the signatures.
-        if !together then
-          together := true
-          settled := false
-          continue
-        -- Each group again, callees first, from before the signatures:
-        -- what each refuses is said, as callees first say it (a
-        -- function's calls of itself are at the one type it is being
-        -- found to have, and see less of what a signature says than its
-        -- callers do). One that calls a refused one is not asked: what it
-        -- would say follows from that.
-        set pre
+        -- What each refused group said, from its one check; one that calls
+        -- a refused one is not asked: what it would say follows from that.
+        let said : Std.HashMap Nat Syntax.Said := (now.refusals.extract refusedFrom now.refusals.size).foldl
+          (fun m (k, e) => match k with
+            | some k => if m.contains k then m else m.insert k e
+            | none => m) {}
         let mut errors : Array Syntax.Said := #[]
         let mut failed : Std.HashSet String := {}
         for (g, k) in rest do
           if ((calleesAt[k]?).getD []).any failed.contains then
             for d in g do failed := failed.insert d.name
             continue
-          match ← attempt (checkMaybe g) with
-          | .ok _ => pure ()
-          | .error e =>
+          if let some e := said[k]? then
             errors := errors.push e
             for d in g do failed := failed.insert d.name
-        if errors.isEmpty then
-          errors := errors.push ((now.refusals.find? (·.1.isSome)).map (·.2) |>.getD "")
         throw (sortedErrors (declErrors ++ errors.toList) constOf)
       if deltas.isSome then
         match sigsKept with
