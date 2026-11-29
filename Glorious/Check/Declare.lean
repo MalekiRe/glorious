@@ -574,11 +574,13 @@ def declareTrait (items : List Item) (name : String) (methods : List Syntax.Meth
     index := index + 1
   modify fun s => { s with traits := (name, methods.map (·.1)) :: s.traits }
 
-/-- An implementation read: what it is for, on what conditions, and what it
-leaves to its trait said (`declareTraits`). -/
-def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.Head) (args : List String) (context : List Syntax.Cond)
+/-- An implementation read from its own text: what it is for, on what
+conditions, and what it leaves to its trait said (`declareTraits`), with
+the number of its head's arguments. Whether it is one another is, or
+overlaps one, is told after (`addImpl`). -/
+def readImpl (params : List String) (tr : Syntax.TraitKey) (head : Traits.Head) (args : List String) (context : List Syntax.Cond)
     (methods : List Item) (uses : List (String × Nat × Option Nat)) (fixedWritten : List (Nat × Syntax.TypeExpr))
-    (blanket : Option String) (askedOnly : Bool) : M Unit := do
+    (blanket : Option String) (askedOnly : Bool) : M (ImplDecl × Nat) := do
   -- (Its key numbered in the table, as every key the checker reads is.)
   let tr ← numberKey tr
   let what := s!"`impl {tr.shown} for {head}`"
@@ -640,8 +642,6 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.H
   -- called: what is and is not used is then counted, as it is where a
   -- program declares something that has to be used.
   if tr == Syntax.dropKey then modify fun s => { s with anyMust := true }
-  if (← get).kimpls.has tr head then
-    throw s!"`{tr.shown}` is implemented twice for `{head}`"
   -- The arguments it gives its trait, and the types the trait leaves to it.
   let (arityOfTrait, assocNames) := ((((← get).head? base).bind ((← get).traitShape[·]?))).getD (0, [])
   let (pmap, _, _) ← freshParams params
@@ -765,6 +765,18 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.H
           cargs := cargs ++ [← zonk (← resolveType pmap false b)]
         let whole := if cargs.isEmpty then whole else Ty.tuple (whole :: cargs)
         extraEqual := extraEqual ++ [(whole, asked, name, ← resolveType pmap false body)]
+  pure ({ trait := tr, head, params := args, context := ctx, methods, uses, blanket, askedOnly,
+          dictFn := Elab.implDictName tr.spelled head, targs, assocs, pvars, fixed, equal, generic, extra,
+          gatParams, extraEqual }, arity)
+
+/-- An implementation read (`readImpl`) added to those before it: not one of
+them again, and none that a type fits with neither asking more. -/
+def addImpl (im : ImplDecl) (arity : Nat) : M Unit := do
+  let (tr, head, args, targs, fixed, pvars, extra) := (im.trait, im.head, im.params, im.targs, im.fixed, im.pvars, im.extra)
+  let base := tr.base
+  let what := s!"`impl {tr.shown} for {head}`"
+  if (← get).kimpls.has tr head then
+    throw s!"`{tr.shown}` is implemented twice for `{head}`"
   if let some other := (← get).impls.find? fun I => I.trait == tr && I.head == head then
     unless fixed.isEmpty && other.fixed.isEmpty do
       throw s!"{what}: `{head}` already has an implementation of `{base}`, under this name or another of its names; a type has one"
@@ -795,28 +807,31 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.H
         throw s!"`{other.trait.shown}` is implemented twice for `{head}`"
       if !narrower && !wider && (Ty.meetAll mine theirs []).isSome then
         throw s!"`impl {tr.shown} for {bareName head.spell}`: some type fits this and another implementation of `{other.trait.shown}` for `{bareName head.spell}` both, and neither asks more of it than the other: say which is for those, with an implementation for just them"
-  let ctxKeys ← ctx.mapM fun (c, j) => do pure (← plainKey c, j)
+  let ctxKeys ← im.context.mapM fun (c, j) => do pure (← plainKey c, j)
   modify fun s =>
     { s with
       implsByBase := s.implsByBase.insert (s.headOf base) ((s.implsByBase.getD (s.headOf base) #[]).push s.impls.size)
       implsByHead := s.implsByHead.insert (s.headOf base, head) ((s.implsByHead.getD (s.headOf base, head) #[]).push s.impls.size)
-      impls := s.impls.push
-        { trait := tr, head, params := args, context := ctx, methods, uses, blanket, askedOnly,
-          dictFn := Elab.implDictName tr.spelled head, targs, assocs, pvars, fixed, equal, generic, extra,
-          gatParams, extraEqual }
+      impls := s.impls.push im
       kimpls := s.kimpls.push ⟨tr, head, arity, ctxKeys⟩ }
 
 
-/-- An implementation declared (`declareImplIn`): a callable in what it is
-for performs what is written of it, nothing where nothing is, as in a
+/-- An implementation read (`readImpl`): a callable in what it is for
+performs what is written of it, nothing where nothing is, as in a
 function's signature. -/
-def declareImpl (i : Syntax.ImplOf Item) : M Unit := do
+def declareImpl (i : Syntax.ImplOf Item) : M (ImplDecl × Nat) := do
   modify fun s => { s with closedRows := true }
-  try declareImplIn i.params i.trait i.head i.args i.context i.methods i.uses i.fixed i.blanket i.askedOnly
+  try readImpl i.params i.trait i.head i.args i.context i.methods i.uses i.fixed i.blanket i.askedOnly
   finally modify fun s => { s with closedRows := false }
 
-/-- Read the traits and their implementations. Types are declared by now. -/
-def declareTraits (items : List Item) : M Unit := do
+/-- Read the traits and their implementations. Types are declared by now.
+Each implementation is read from its own text, a job each (`each`, the
+checker's jobs: `Check.checkEach`); then added to those before it, in
+order (`addImpl`). -/
+def declareTraits (items : List Item)
+    (each : List (Syntax.ImplOf Item) → (Syntax.ImplOf Item → M (Array (Syntax.ImplOf Item × ImplDecl × Nat))) →
+      M (Array (Syntax.ImplOf Item × ImplDecl × Nat)) :=
+      fun xs f => xs.foldlM (fun acc x => do pure (acc ++ (← f x))) #[]) : M Unit := do
   for item in items do
     if let .attr .blanketImpl (tr :: asked) := item then
       modify fun s => { s with blanketTraits := (tr, asked) :: s.blanketTraits }
@@ -844,9 +859,12 @@ def declareTraits (items : List Item) : M Unit := do
       modify fun st => { st with supers := (name, supers) :: st.supers }
   -- (One refused is said with what else is refused, `St.declFailed`; what
   -- names its type is not read.)
-  for item in items do
-    if let .impl i := item then
-      tryCatchThe Syntax.Said (declareImpl i) fun e => modify fun s => { s with declFailed := s.declFailed.push ([i.head.spell], e) }
+  let refused := fun (i : Syntax.ImplOf Item) (e : Syntax.Said) =>
+    (modify fun s => { s with declFailed := s.declFailed.push ([i.head.spell], e) } : M Unit)
+  let read ← each (items.filterMap fun | .impl i => some i | _ => none) fun i => do
+    tryCatchThe Syntax.Said (do pure #[(i, ← declareImpl i)]) fun e => do refused i e; pure #[]
+  for (i, im, arity) in read do
+    tryCatchThe Syntax.Said (addImpl im arity) (refused i)
   -- Every type can be destroyed: by nothing at all, by its own `Drop` and
   -- then its parts', or part by part. Said as an implementation for each
   -- type, on condition that each type parameter can be destroyed, and that

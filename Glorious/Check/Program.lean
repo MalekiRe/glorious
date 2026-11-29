@@ -344,14 +344,14 @@ it counts of the uses of a value given to one of them follows into their
 bodies and reads which of their calls certainly come back (`St.sure`). What
 each added (`jobOut`) is put on in their order (`putOut`); one that numbered
 past its room is checked again after them. -/
-def checkJobs {α : Type} (groups : List α) (callees : List (List Nat))
-    (one : α → M (Array (UInt64 × KeptGroup))) (carry : Nat → St → St → St) (jump : Bool := true) :
-    M (Array (UInt64 × KeptGroup)) := do
+def checkJobs {α β : Type} (groups : List α) (callees : List (List Nat))
+    (one : α → M (Array β)) (carry : Nat → St → St → St) (jump : Bool := true) :
+    M (Array β) := do
   let start ← get
-  let mut tasks : Array (Task (Except Syntax.Said (Array (UInt64 × KeptGroup) × St))) := #[]
+  let mut tasks : Array (Task (Except Syntax.Said (Array β × St))) := #[]
   for ((g, mine), p) in (groups.zip callees).zipIdx do
     let waits := mine.filterMap (tasks[·]?)
-    let task := Task.mapList (prio := .dedicated) (fun (done : List (Except Syntax.Said (Array (UInt64 × KeptGroup) × St))) =>
+    let task := Task.mapList (prio := .dedicated) (fun (done : List (Except Syntax.Said (Array β × St))) =>
       -- (How a call of each of them is made, as its body found: `carry`.)
       let carried := (mine.zip done).foldl (fun (acc : St) (j, r) => match r with
         | .ok (_, after) => carry j acc after
@@ -394,8 +394,8 @@ def runsOf {α : Type} (xs : List α) : List (List α) :=
 
 /-- Things none of which reads another, checked by `one`: a few runs of them,
 each a job (`checkJobs`). -/
-def checkEach {α : Type} (xs : List α) (one : α → M (Array (UInt64 × KeptGroup))) (jump : Bool := true) :
-    M (Array (UInt64 × KeptGroup)) := do
+def checkEach {α β : Type} (xs : List α) (one : α → M (Array β)) (jump : Bool := true) :
+    M (Array β) := do
   let runs := runsOf xs
   checkJobs runs (runs.map fun _ => []) (jump := jump)
     (fun run => run.foldlM (fun acc x => do pure (acc ++ (← one x))) #[]) (fun _ into _ => into)
@@ -658,9 +658,9 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
         timedM "unit: declare" do
           -- (`'static`, one for every body.)
           let _ ← staticLifetime
-          declare items fun xs f => do let _ ← checkEach xs fun x => do f x; pure #[]
+          declare items fun xs f => do let _ ← checkEach (β := Unit) xs fun x => do f x; pure #[]
           computeVariances
-          declareTraits items
+          declareTraits items fun xs f => checkEach xs f
           checkUseDecls
           for d in machine do checkGroup [d] (signature := true)
         if deltas.isSome then
@@ -811,7 +811,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     let refusedFrom := (← get).refusals.size
     if sigsKept.isNone then
       -- (Each from its own text, a job: none reads another's.)
-      let _ ← checkEach (rest.toList.flatMap (·.1)) fun d => do
+      let _ ← checkEach (β := Unit) (rest.toList.flatMap (·.1)) fun d => do
         tryCatchThe Syntax.Said (checkGroup [d] (signature := true)) fun _ => pure ()
         pure #[]
       -- (Each constant's value a job, run once those of the constants it
@@ -833,7 +833,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
             | some c => { s with fnCalls := s.fnCalls.insert d.fn c }
             | none => s) into
         | none => into
-      let _ ← checkJobs consts.toList (consts.toList.map fun (_, k) => ((calleePlaces[k]?).getD []).filterMap fun j =>
+      let _ ← checkJobs (β := Unit) consts.toList (consts.toList.map fun (_, k) => ((calleePlaces[k]?).getD []).filterMap fun j =>
             constPlace[j]?) (fun (g, k) => do
           if let .error e ← attempt (checkMaybe g) then
             modify fun s => { s with refusals := s.refusals.push (some k, e) }
@@ -953,7 +953,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
           refreshCopies
           made := (k, st) :: made
     -- (None reads another: each a job.)
-    let _ ← timedM "unit: impl groups" (checkEach (implGroups.toList.drop implStart) fun g => do checkMaybe g; pure #[])
+    let _ ← timedM "unit: impl groups" (checkEach (β := Unit) (implGroups.toList.drop implStart) fun g => do checkMaybe g; pure #[])
     if implStart < implGroups.size then
       if let some k := implKeys.getLast? then made := (k, noBodies (← get)) :: made
     if let some k := implKeys.getLast? then key := k
@@ -1002,7 +1002,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
           groupDeltas := groupDeltas ++ (← checkEach ready.toList.zipIdx (jump := false) fun ((_, d), j) =>
             checkGroupKept kept pre (keyOfCopy d (start + j)) (start + j) [d] [] localFns)
           copyAt := start + ready.size
-        | none => let _ ← checkEach (ready.toList.map fun (_, d) => [d]) fun g => do checkMaybe g; pure #[]
+        | none => let _ ← checkEach (β := Unit) (ready.toList.map fun (_, d) => [d]) fun g => do checkMaybe g; pure #[]
     timedM "unit: late" do
       checkDups (← get).lateDups
       checkDrops (← get).lateDrops
