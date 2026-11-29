@@ -968,7 +968,7 @@ structure St where
   elaborates (`Elab.Blocks.bodies`). -/
   decidedFns : Std.HashMap Nat Flat.Body := {}
   runCtors : Std.HashSet Nat := {}
-  runAliases : Std.HashMap Nat Expr := {}
+  runAliases : Std.HashMap Nat (Flat.Body × Flat.ExprId) := {}
   runOps : Std.HashMap Nat Bool := {}
   runExact : Std.HashSet Nat := {}
   runNow : Std.HashSet Nat := {}
@@ -980,7 +980,8 @@ structure St where
   /-- Each operation, by the number the table gives its name. -/
   ops : Std.HashMap Nat OpSig := {}
   effects : Std.HashMap TyHead EffectDecl := {}
-  aliases : Std.HashMap TyHead Expr := {}
+  /-- Each constant's value: its body and the value's place there. -/
+  aliases : Std.HashMap TyHead (Flat.Body × Flat.ExprId) := {}
   fns : Std.HashMap FnName Scheme := {}
   /-- How many captures there were when the group being checked began, and
   what each it changed of those was (`checkGroup`): what a group finds of a
@@ -1320,8 +1321,8 @@ def build {α : Type} (act : Flat.Build α) : M α :=
 open Flat in
 def pushE (n : FExpr) : M ExprId := build (pushExpr n)
 
-/-- A tree made a part of the body being checked. -/
-def flatIn (e : Expr) : M Flat.ExprId := build (Flat.flatExpr e)
+/-- What the checker writes, made a part of the body being checked. -/
+def flatIn (e : Flat.Gen.Expr) : M Flat.ExprId := build e.run
 
 /-- `act` checked with another body (a constant's), the one being checked
 after as it was. -/

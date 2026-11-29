@@ -566,7 +566,7 @@ def shiftRewrite (k : Nat) : FRewrite where
 
 /-- `Self` written out as the type an implementation is for
 (`Syntax.selfRewrite`). -/
-def selfRewrite (self : String) (trait : Option (String × Expr)) : FRewrite where
+def selfRewrite (self : String) (trait : Option (String × TypeExpr)) : FRewrite where
   onExpr go b e :=
     match b.expr e with
     | .name qual z =>
@@ -577,7 +577,7 @@ def selfRewrite (self : String) (trait : Option (String × Expr)) : FRewrite whe
       | .name (some "Self") z, some (tr, at_) => some (do
         let callee ← pushExpr (.name (some tr) z)
         let call ← pushExpr (.call id callee (← args.mapM go.ex))
-        let ty ← flatExpr at_
+        let ty ← pushExpr (.type at_)
         pushExpr (.call 0 (← pushExpr (.mark .inst)) #[call, ty]))
       | _, _ => none
     | _ => none
@@ -614,10 +614,10 @@ def mapTypes (f : TypeExpr → Except String TypeExpr) (b : Body) : Except Strin
 where
   typesRewrite (f : TypeExpr → Except String TypeExpr) (b : Body) (places : List ExprId) :
       Except String FRewrite := do
-    let mut made : Std.HashMap ExprId Expr := {}
+    let mut made : Std.HashMap ExprId TypeExpr := {}
     for ty in places do
-      made := made.insert ty (.type (← f (b.typeAt ty)))
-    pure { onExpr := fun _ _ e => (made[e]?).map fun t => flatExpr t }
+      made := made.insert ty (← f (b.typeAt ty))
+    pure { onExpr := fun _ _ e => (made[e]?).map fun t => pushExpr (.type t) }
 
 /-- An expression with each type written in it changed (`mapTypes`). -/
 def mapTypesOf (f : TypeExpr → Except String TypeExpr) (b : Body) (e : ExprId) : Except String (Body × ExprId) := do

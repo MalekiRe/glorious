@@ -7042,10 +7042,12 @@ from then to Core reads and writes flat bodies.
 
 What is where:
 - `Syntax/Ast.lean`: the body's nodes (`namespace Flat`), as items hold it.
-- `Syntax/Flat.lean`: between trees and bodies (`ofClauses`, `toClauses`,
-  `ofExpr`, `treeExpr`) and what is asked of an item's bodies
-  (`Item.declared`, `Item.bodies`, `Item.mapBodies`); check 97 says the
-  trees of the prelude's and the library's bodies come back as they were.
+- `Syntax/Flat.lean`: what the compiler writes pushed into a body as it is
+  written (`Gen`, `ofClauses`, `ofExpr`; no expression trees) and what is
+  asked of an item's bodies
+  (`Item.declared`, `Item.bodies`, `Item.mapBodies`). Check 97 (the trees
+  of the prelude's and the library's bodies coming back as they were) went
+  with the trees.
 - `Syntax/FlatOps.lean`: what is asked of a body (free names, how a name is
   used, given away, call ids, a structural hash) and `FRewrite`, a rewrite
   that copies only what changes, with hooks on expressions, statements,

@@ -37,7 +37,7 @@ partial def normPat : Pattern → M NPat
     | some (name, _) => pure (.ctor name [])
     | none =>
       match (((← get).head? x).bind ((← get).aliases[·]?)) with
-      | some e => do normPat (← match Syntax.exprToPat (← get).modules.names e with | .ok p => pure p | .error m => throw m)
+      | some (cb, e) => do normPat (← match cb.exprToPat (← get).modules.names e with | .ok p => pure p | .error m => throw m)
       | none => pure .any
   | .scalar _ n => pure (.int n)
   | .ctor xn q ps => do

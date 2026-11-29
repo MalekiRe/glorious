@@ -46,7 +46,7 @@ inductive Mark where
   | ctorIs
   /-- `let x: Type = value` leaves the parser as `let x = %as(value, type)`,
   the type written as an expression so that it can sit among expressions: see
-  `Expr.type`. The checker makes the value that type; after it the value
+  `FExpr.type`. The checker makes the value that type; after it the value
   stands alone. -/
   | ascribe
   /-- `move x`: the value of `x`, which is then not to be used again. -/
@@ -288,74 +288,6 @@ parser's text of a number). -/
 def Ident.part? : Ident → Option Nat
   | .text s => s.toNat?
   | _ => none
-
-mutual
-
-inductive Expr where
-  | int (n : Int)
-  /-- A variable, function, constructor, operation or constant, optionally qualified. -/
-  | name (qual : Option String) (name : Ident)
-  /-- The label `@name` as a value. -/
-  | label (name : Ident)
-  /-- A call. One written in the source has an identity that is not zero, by
-  which the checker can tell the elaborator about its arguments.
-
-  A value built by field names, `Point { y: 2, x: 1 }`, leaves the parser as
-  the call `Point(%record, %field:y(2), %field:x(1))`; where the program's
-  names are resolved it becomes `Point(1, 2)`, computed in the order written. -/
-  | call (id : Nat) (f : Expr) (args : List Expr)
-  /-- `tail f(args)`. -/
-  | tailCall (id : Nat) (f : Expr) (args : List Expr)
-  | tuple (args : List Expr)
-  /-- `e.N`. -/
-  | proj (e : Expr) (idx : Nat)
-  /-- A callable literal: one or more clauses. A plain block is one clause with
-  no parameters. A literal written in braces has an identity that is not zero,
-  by which the checker can tell the elaborator about it. -/
-  | closure (id : Nat) (clauses : List Clause)
-  /-- `handle subject { arms }`. -/
-  | handle (subject : Expr) (arms : List Clause)
-  /-- `@name { body }`. -/
-  | labelScope (name : Ident) (body : List Stmt)
-  /-- `&x` or `&mut x`: a shared or a unique reference to a mutable variable. -/
-  | ref (uniq : Bool) (name : Ident)
-  /-- `*e`: the value a reference points to. -/
-  | deref (e : Expr)
-  /-- `&mut *e` or `&*e`: a reference borrowed from the reference `e`. -/
-  | reborrow (uniq : Bool) (e : Expr)
-  /-- `&x.0` or `&mut x.left.0`: a reference to a field of what a mutable
-  variable holds, or of what a reference points to, the field found by going
-  through `path`, each step a field's number or its name. With `star` it was
-  written `&(*x).0`, which only a reference can be. `id` tells this borrow from
-  every other. -/
-  | refField (id : Nat) (uniq : Bool) (name : Ident) (path : List PathStep) (star : Bool)
-  /-- `e.name`: the field of that name. `id` tells this read from every other. -/
-  | fieldOf (id : Nat) (e : Expr) (name : Ident)
-  /-- A mark, the callee of the call it is said of: `%as(value, type)`. -/
-  | mark (m : Mark)
-  /-- A type among expressions, where one is written: `%as(value, type)`. -/
-  | type (t : TypeExpr)
-
-inductive Stmt where
-  | let_ (pat : Pattern) (value : Expr)
-  | expr (e : Expr)
-  /-- `defer e;`: run `e` when the rest of the block is left, by any path. -/
-  | defer (e : Expr)
-  /-- `let mut x = e;`: a variable that can be assigned and borrowed. -/
-  | letMut (name : Ident) (value : Expr)
-  /-- `x = e;` or `*p = e;`. -/
-  | assign (target : Expr) (value : Expr)
-  /-- A statement together with where it starts in the source. -/
-  | located (line col : Nat) (s : Stmt)
-
-inductive Clause where
-  | mk (pats : List Pattern) (body : List Stmt)
-
-end
-
-deriving instance Hashable for Expr, Stmt, Clause
-
-instance : Inhabited Expr := ⟨.int 0⟩
 
 /-- Where something is in the source: what a message is said at. (No text
 of its own: a message says it only as `Said.render` writes it.) -/
@@ -774,7 +706,6 @@ def Said.ofFn (s : Said) (f : String) : Said :=
 def Said.map (s : Said) (f : String → String) : Said := { s with msg := f s.msg }
 
 
-instance : Inhabited Clause := ⟨.mk [] []⟩
 
 /-- The values an `is` found, under the names it found them by: `%is:a,b` is
 the name of what builds them and of their type. A block that is given them
@@ -1162,20 +1093,6 @@ a scalar's value is written with (`scalarValue`), and read as. -/
 def scalarMakers : Std.HashMap String String :=
   scalars.foldl (fun m (t, _) => m.insert (t ++ "_of") t) {}
 
-/-- The value of a scalar type made of an integer, `5u8`: the prelude's
-`u8_of(5)` (`scalarMakers`). -/
-def scalarValue (type : String) (n : Int) : Expr := .call 0 (.name (some "%prelude") (.text (type ++ "_of"))) [.int n]
-
-/-- A text written out, `"abc"`, as the parser writes it before it is
-anything: its characters, one after another, as the constructors of a type
-no program can name (`textItem`). Where it is checked it is a `&'static
-str`, its bytes where the program has them from its start; a program that
-is not checked writes it as its characters. -/
-def textValue (codes : List Nat) : Expr :=
-  codes.foldr (fun (c : Nat) rest =>
-      .call 0 (.name (some "%prelude::%Text") (.text textCharName)) [scalarValue "char" (c : Int), rest])
-    (.name (some "%prelude::%Text") (.text textEndName))
-
 /-- The same as a pattern. -/
 def textPattern (codes : List Nat) : Pattern :=
   codes.foldr (fun (c : Nat) rest =>
@@ -1219,17 +1136,6 @@ def spreadMark : String := "%spread"
 implementation under that name, is the type `%assocOf<T, Trait, Name>`. -/
 def assocOfMark : String := "%assocOf"
 
-/-- What a name given to a value stands for, apart from the type it was
-written with: `let yes: Bool = Ok(());` stands for `Ok(())`. -/
-partial def aliasValue : Expr → Expr
-  | .call _ (.mark .ascribe) (value :: _) | .call _ (.mark .comptime) [value] => aliasValue value
-  | e => e
-
-/-- Was the name given a value written with its type? -/
-def aliasTyped : Expr → Bool
-  | .call _ (.mark .ascribe) (_ :: _) => true
-  | _ => false
-
 /-- In a written row, the row parameter that stands for the rest of it. -/
 def rowMark : String := "%row"
 
@@ -1239,12 +1145,6 @@ def neverParam : String := "%never"
 /-- What the parser wraps the functions of `impl Type { .. }` in, on their way
 to the module the implementation is written in. -/
 def inherentMark : String := "%inherent"
-
-/-- The type an expression is where a type is written among expressions
-(`Expr.type`); `_` where it is none. -/
-def Expr.typeWritten : Expr → TypeExpr
-  | .type t => t
-  | _ => .hole
 
 /-- Is this name a lifetime's, `'a`, as it is written? The parser's: what
 it reads it as is said after (`TypeParam.kind`, `TypeExpr.lifetime`,
@@ -1411,34 +1311,64 @@ abbrev ClauseId := Nat
 
 deriving instance BEq for Pattern
 
-/-- An expression, its parts by place (`Syntax.Expr`). -/
+/-- An expression, its parts by place in its body. -/
 inductive FExpr where
   | int (n : Int)
+  /-- A variable, function, constructor, operation or constant, optionally qualified. -/
   | name (qual : Option String) (name : Ident)
+  /-- The label `@name` as a value. -/
   | label (name : Ident)
+  /-- A call. One written in the source has an identity that is not zero, by
+  which the checker can tell the elaborator about its arguments.
+
+  A value built by field names, `Point { y: 2, x: 1 }`, leaves the parser as
+  the call `Point(%record, %field:y(2), %field:x(1))`; where the program's
+  names are resolved it becomes `Point(1, 2)`, computed in the order written. -/
   | call (id : Nat) (f : ExprId) (args : Array ExprId)
+  /-- `tail f(args)`. -/
   | tailCall (id : Nat) (f : ExprId) (args : Array ExprId)
   | tuple (args : Array ExprId)
+  /-- `e.N`. -/
   | proj (e : ExprId) (idx : Nat)
+  /-- A callable literal: one or more clauses. A plain block is one clause with
+  no parameters. A literal written in braces has an identity that is not zero,
+  by which the checker can tell the elaborator about it. -/
   | closure (id : Nat) (clauses : Array ClauseId)
+  /-- `handle subject { arms }`. -/
   | handle (subject : ExprId) (arms : Array ClauseId)
+  /-- `@name { body }`. -/
   | labelScope (name : Ident) (body : Array StmtId)
+  /-- `&x` or `&mut x`: a shared or a unique reference to a mutable variable. -/
   | ref (uniq : Bool) (name : Ident)
+  /-- `*e`: the value a reference points to. -/
   | deref (e : ExprId)
+  /-- `&mut *e` or `&*e`: a reference borrowed from the reference `e`. -/
   | reborrow (uniq : Bool) (e : ExprId)
+  /-- `&x.0` or `&mut x.left.0`: a reference to a field of what a mutable
+  variable holds, or of what a reference points to, the field found by going
+  through `path`, each step a field's number or its name. With `star` it was
+  written `&(*x).0`, which only a reference can be. `id` tells this borrow from
+  every other. -/
   | refField (id : Nat) (uniq : Bool) (name : Ident) (path : List PathStep) (star : Bool)
+  /-- `e.name`: the field of that name. `id` tells this read from every other. -/
   | fieldOf (id : Nat) (e : ExprId) (name : Ident)
+  /-- A mark, the callee of the call it is said of: `%as(value, type)`. -/
   | mark (m : Mark)
+  /-- A type among expressions, where one is written: `%as(value, type)`. -/
   | type (t : TypeExpr)
   deriving Inhabited, Hashable, BEq
 
-/-- A statement, its parts by place (`Syntax.Stmt`). -/
+/-- A statement, its parts by place in its body. -/
 inductive FStmt where
   | let_ (pat : Pattern) (value : ExprId)
   | expr (e : ExprId)
+  /-- `defer e;`: run `e` when the rest of the block is left, by any path. -/
   | defer (e : ExprId)
+  /-- `let mut x = e;`: a variable that can be assigned and borrowed. -/
   | letMut (name : Ident) (value : ExprId)
+  /-- `x = e;` or `*p = e;`. -/
   | assign (target : ExprId) (value : ExprId)
+  /-- A statement together with where it starts in the source. -/
   | located (line col : Nat) (s : StmtId)
   deriving Inhabited, Hashable, BEq
 
@@ -1792,24 +1722,6 @@ structure NameUse where
 def NameUse.or (a b : NameUse) : NameUse :=
   ⟨a.shared || b.shared, a.changed || b.changed, a.fielded || b.fielded, a.rebound || b.rebound,
     a.valued || b.valued, a.valuedInside || b.valuedInside, a.looked || b.looked, a.indexed || b.indexed⟩
-
-/-- A constant expression read as a pattern. -/
-partial def exprToPat (names : Names) : Expr → Except String Pattern
-  | .int n => pure (.int n)
-  | .name q x => pure (match q, names.global? x with
-    | some _, some _ => .ctor x q []
-    | _, _ => .var x)
-  -- A constant written with its type is its value; a path, what it names.
-  | .call _ (.mark .ascribe) (value :: _) => exprToPat names value
-  | .call _ (.mark .path) [value] => exprToPat names value
-  -- (A scalar's value, the prelude's `u8_of(5)`: the scalar.)
-  | .call _ (.name q f) args => do
-    let some x := names.global? f | throw "this constant cannot be used as a pattern"
-    if let (some t, [.int n]) := (scalarMakers[x]?, args) then return .scalar t n
-    pure (.ctor f q (← args.mapM (exprToPat names)))
-  | .tuple args => do
-    pure (.tuple (← args.mapM (exprToPat names)))
-  | _ => throw "this constant cannot be used as a pattern"
 
 /-- What a callable's uses are to the code it is written in. -/
 def NameUse.inside (u : NameUse) : NameUse :=

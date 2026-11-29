@@ -239,7 +239,7 @@ structure ACtx where
   /-- The bodies as written, of those not checked yet (`St.declFns`). -/
   declFns : Std.HashMap Nat Flat.Body := {}
   ctors : Std.HashSet Nat
-  aliases : Std.HashMap Nat Expr
+  aliases : Std.HashMap Nat (Flat.Body × Flat.ExprId)
   ops : Std.HashMap Nat Bool
   /-- Count the fewest uses along any path instead of the most. Then a call
   that cannot be followed may also not come back, a callable that leaves the
@@ -362,7 +362,7 @@ def ACtx.idOf (ctx : ACtx) : Ident → Option Nat
 partial def ACtx.ctorOf (ctx : ACtx) (i : Nat) : Option Nat :=
   if ctx.ctors.contains i then some i
   else
-    match (ctx.aliases[i]?).map Syntax.aliasValue with
+    match ((ctx.aliases[i]?).map fun ((b, e) : Flat.Body × Flat.ExprId) => b.expr (b.aliasValue e) : Option Flat.FExpr) with
     | some (.name _ yn) => (ctx.idOf yn).bind ctx.ctorOf
     | _ => none
 
@@ -401,8 +401,8 @@ partial def fit (ctx : ACtx) : Pattern → AVal → Fit × List (Ident × AVal)
     | some c => fitData ctx c [] v
     | none =>
       match ctx.aliases[x]? with
-      | some e =>
-        match (exprToPat ctx.names e).toOption with
+      | some (b, e) =>
+        match (b.exprToPat ctx.names e).toOption with
         | some p => fit ctx p v
         | none => (.maybe, [])
       | none => (.yes, [(n, v)])
@@ -676,9 +676,7 @@ partial def runExpr (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident × 
       else if (ctx.bodyOf x).isSome then pure [(.fn x, 0)]
       else
         match ctx.aliases[x]? with
-        | some value =>
-          let (ab, ae) := Flat.ofExpr value
-          runExpr ctx depth ab [] ae
+        | some (ab, ae) => runExpr ctx depth ab [] ae
         | none => pure [(.unknown, 0)]
   | .label _ => pure [(.unknown, 0)]
   | .tuple es => do

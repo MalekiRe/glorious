@@ -234,12 +234,12 @@ def callOf (id : Nat) (qual : Option String) (f : String) (args : Array ExprId) 
 def markOf (id : Nat) (m : Syntax.Mark) (args : Array ExprId) : P ExprId := do
   mk (.call id (← mk (.mark m)) args)
 
-/-- A value written out as a tree: a type among expressions, a scalar. -/
-def tree (e : Expr) : P ExprId := build (Flat.flatExpr e)
+/-- A value the parser writes of its own: a scalar, a text. -/
+def gen (e : Flat.Gen.Expr) : P ExprId := build e.run
 
 /-- Another copy of an expression read, for a second place it is written in:
 no node is in two places. -/
-def copy (e : ExprId) : P ExprId := do tree (Flat.treeExpr (← getThe Flat.Body) e)
+def copy (e : ExprId) : P ExprId := do build (Flat.copyExpr (← getThe Flat.Body) e)
 
 /-- A declaration's clauses read into a body of their own. -/
 def bodyOf (clauses : P (Array ClauseId)) : P Flat.Body := do
@@ -277,21 +277,21 @@ def scalarLiteral (neg : Bool) : P (Option ExprId) := do
   | .typed n suffix =>
     let (name, v) ← typedInt neg n suffix
     advance
-    some <$> tree (match name with
-      | some name => scalarValue name v
+    some <$> gen (match name with
+      | some name => Flat.Gen.scalarValue name v
       | none => .int v)
   | .float digits exp10 suffix =>
     let (name, bits) ← floatBits neg digits exp10 suffix
     advance
-    some <$> tree (scalarValue name bits)
+    some <$> gen (Flat.Gen.scalarValue name bits)
   | .char code =>
     if neg then failAt "a character has no sign"
     advance
-    some <$> tree (scalarValue "char" code)
+    some <$> gen (Flat.Gen.scalarValue "char" code)
   | .str codes =>
     if neg then failAt "a text has no sign"
     advance
-    some <$> tree (textValue codes)
+    some <$> gen (Flat.Gen.textValue codes)
   | .bytes codes =>
     if neg then failAt "bytes have no sign"
     -- (`b"hi"`: a `[u8; 2]` of them, numbered by the text's place and the
@@ -299,7 +299,7 @@ def scalarLiteral (neg : Bool) : P (Option ExprId) := do
     let at_ ← get
     let base := (← read).base
     advance
-    let bytes ← codes.mapM fun (c : Nat) => tree (scalarValue "u8" (c : Int))
+    let bytes ← codes.mapM fun (c : Nat) => gen (Flat.Gen.scalarValue "u8" (c : Int))
     let made := 850000000000000000 + (base / 1000000) * 100000000000 + at_ * 1000 + 999
     some <$> mk (.call made (← mkName none "fixed_make") bytes.toArray)
   | _ => pure none

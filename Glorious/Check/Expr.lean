@@ -513,7 +513,7 @@ partial def inferExprNamed (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :
       let (fields, result) ← instCtor sig
       unless fields.isEmpty do arityError s!"constructor `{xs}`" fields.length 0
       if let some ty := written then
-        unifyAt s!"`{xs}` is written with a type" (← resolveType [] false (ty.typeWritten)) result
+        unifyAt s!"`{xs}` is written with a type" (← resolveType [] false ty) result
       pure result
     | .op _ => throw s!"operation `{xs}` must be called"
     | .prim => throw s!"intrinsic `{xs}` must be called"
@@ -525,8 +525,11 @@ partial def inferExprNamed (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :
     | .overwrite => throw "`overwrite` must be called"
     | .readOut => throw "`read_out` must be called"
     | .transmute => throw "`transmute` must be called"
-    | .const e =>
-      let (cb, ce) := Flat.ofExpr e
+    | .const b e =>
+      -- (Each use of a constant its own nodes, written from the constant's:
+      -- what is found of a use is said by its nodes, and a constant is used
+      -- at other types in other places.)
+      let (cb, ce) := Flat.ofExpr (.copy b e)
       withBody cb (inferExpr [] amb ce)
   | .label l =>
     match scope.lookup l with
@@ -1414,7 +1417,7 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
       -- value: written where they are with those patterns `&Pattern`,
       -- binding references, as Rust's binding modes have them, and read so.
       if let .closure id clauseIds := b.expr a then
-        let clauses := clauseIds.toList.map (Flat.treeClause b)
+        let clauses := clauseIds.toList.map b.clause
         -- (What the arguments before it leave to implementations is found
         -- first where it can be: what the clauses are given is then of a
         -- type that is known, and a field read through a reference in them
@@ -1429,12 +1432,12 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
           | _ => 0
         let mut valuePats : List Nat := []
         for (c, k) in clauses.zipIdx do
-          match c with
-          | .mk (.ctor n _ _ :: _) _ => if !(← shown n).startsWith "%" then valuePats := valuePats ++ [k]
-          | .mk [.tuple _] _ => if arity ≤ 1 then valuePats := valuePats ++ [k]
-          | .mk (.tuple _ :: _) _ => valuePats := valuePats ++ [k]
+          match c.pats with
+          | .ctor n _ _ :: _ => if !(← shown n).startsWith "%" then valuePats := valuePats ++ [k]
+          | [.tuple _] => if arity ≤ 1 then valuePats := valuePats ++ [k]
+          | .tuple _ :: _ => valuePats := valuePats ++ [k]
           -- (Or a constant that is a constructor's other name, `None`.)
-          | .mk (.var xn :: _) _ =>
+          | .var xn :: _ =>
             let x := ((← get).global? xn).getD ""
             if (← resolveCtor x none).isSome || (((← get).head? x).bind ((← get).aliases[·]?)).isSome then
               valuePats := valuePats ++ [k]
@@ -1446,16 +1449,25 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
                 | .con (.uniqH _) [] => true
                 | _ => false
               let shown := if uniq then "&mut " else "&"
-              -- (Written `&Pattern` and written out as the resolver writes
-              -- out what a program writes so, its names known.)
-              let wrapped := clauses.zipIdx.map fun (c, k) => match c with
-                | .mk (p :: ps) body =>
-                  if valuePats.contains k then Clause.mk (.marked (.byRef uniq) [p] :: ps) body else c
-                | c => c
+              -- (Written `&Pattern`, in the body where they are, and written
+              -- out as the resolver writes out what a program writes so, its
+              -- names known.)
+              -- (Each clause written anew after what was there, so that every
+              -- node of it is the callable's own, `refPatsNode`.)
+              let mut body := (← get).body
+              let start := body.exprs.size
+              let mut wrapped : Array Flat.ClauseId := #[]
+              for (cid, k) in clauseIds.toList.zipIdx do
+                let (cid', body') := (Flat.copyClause body cid).run body
+                body := body'
+                wrapped := wrapped.push cid'
+                let c := body.clause cid'
+                if let p :: ps := c.pats then
+                  if valuePats.contains k then
+                    body := { body with clauses := body.clauses.set! cid' ⟨.marked (.byRef uniq) [p] :: ps, c.body⟩ }
               -- (A constant, a constructor's other name too, is a test of a
               -- value read, as the resolver has it.)
-              -- (Written out in a body of their own, as the resolver writes
-              -- them out, `Flat.byReference`.)
+              -- (Written out as the resolver writes them out, `Flat.byReference`.)
               let kindOf := fun (x : Ident) => (do
                 let s ← getThe St
                 let some x := s.global? x | return 0
@@ -1472,15 +1484,12 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
                   ctorTest := fun n qual => do
                     let s ← getThe St
                     let name := (s.global? n).getD ""
-                    pure ((← (resolveCtor name qual : M _)).map fun (global, _) => Expr.name none (s.ident global))
+                    pure ((← (resolveCtor name qual : M _)).map fun (global, _) => (none, s.ident global))
                   fresh := modifyGetThe Nat fun n => (n, n + 1) }
-              -- (Its locals the body's, those made for it after them.)
-              let own := Flat.ofClauses wrapped (← get).body.locals
-              let (ids, own) ← ((Syntax.Flat.byReference rn own.roots).run own).run' (500000000000000000 + id * 10000)
-              let lowered := ids.toList.map (Flat.treeClause own)
+              let (ids, written) ← ((Syntax.Flat.byReference rn wrapped).run body).run' (500000000000000000 + id * 10000)
               -- (Written so where it is, before it is read, `refPatsNode`.)
-              match Elab.refPatsNode id lowered (← get).body with
-              | some b' => modify fun s => { s with body := { b' with made := b'.made ++ own.made, locals := own.locals } }
+              match Elab.refPatsNode id start ids written with
+              | some b' => modify fun s => { s with body := b' }
               | none => throw s!"argument {i + 1} of {what}: what is matched is a reference: a pattern of what it points to is written `{shown}Pattern`, and binds references (`{shown}Some(x) => *x`)"
       -- (A value made where a dot call is made on it, named and borrowed for
       -- the call (`Flat.receiverExpr`), that is a reference already: the
@@ -1502,7 +1511,7 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
               | _, _ => pure false
             | _, _ => pure false
           if through then do
-            let given ← flatIn (Expr.reborrow uniq (.name none x))
+            let given ← flatIn (.reborrow uniq (.name none x))
             modify fun s => { s with body := { s.body with exprs := s.body.exprs.set! a (s.body.expr given) } }
             pure a
           else if i == 0 && call != 0 && (← get).body.madeAs? x == some (.receiver call) then do
@@ -1608,7 +1617,7 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
     let (fields, result) ← instCtor sig
     -- A name given to the constructor with a type: built at that type.
     if let some ty := written then
-      let said ← resolveType [] false (ty.typeWritten)
+      let said ← resolveType [] false ty
       unifyAt s!"`{x}` is written with a type" said (.fn fields result [] none (← freshCap))
     checkArgs scope amb s!"constructor `{x}`" fields args call
     -- What the type's declaration asks of its parameters.
@@ -1997,8 +2006,8 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
     if x == "index" && sig.trait == "Index" then
       mustDup r "`a[i]` copies the element (take it out with `pop` or `remove`, or borrow it, `&a[i]`)"
     pure r
-  | .const e => do
-    let (cb, ce) := Flat.ofExpr e
+  | .const b e => do
+    let (cb, ce) := Flat.ofExpr (.copy b e)
     applyTy scope amb s!"`{x}`" (← withBody cb (inferExpr [] amb ce)) args call
   | _ => throw "a call's callee was taken for one of another kind; this is a compiler defect"
 
@@ -2090,7 +2099,7 @@ partial def derefReceiver (scope : Scope) (amb : Row) (args : Array Flat.ExprId)
       | _ => pure false
     | none => pure false
   unless through do return none
-  let given ← flatIn (Expr.deref (.name none v))
+  let given ← flatIn (.deref (.name none v))
   chosenCall scope amb call alt (#[given] ++ args.extract 1 args.size)
 
 /-- A dot call of a field of what a name points to, where the function
@@ -2116,7 +2125,7 @@ partial def borrowFieldReceiver (scope : Scope) (amb : Row) (args : Array Flat.E
   unless ← pointee do
     unless (← get).assocUses.isEmpty do settleAssocsAll
     unless ← pointee do return none
-  let given ← flatIn (Expr.refField fid (k == 2) v path true)
+  let given ← flatIn (.refField fid (k == 2) v path true)
   chosenCall scope amb call alt (#[given] ++ args.extract 1 args.size)
 
 /-- A dot call taken as the function of the value's type: its type; none
@@ -2299,7 +2308,7 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
         modify fun s => { s with callInsts := s.callInsts.push (s.body.idOf f, inst) }
     match head with
     | .ctor .. | .op _ | .prim | .pack _ | .host _ => inferCallBuiltin scope amb args call xs head
-    | .fn .. | .method _ | .const _ => inferCallFn scope amb args call xs head
+    | .fn .. | .method _ | .const .. => inferCallFn scope amb args call xs head
     | _ => inferCallPlace scope amb args call x head
   | .label l => do
     applyTy scope amb s!"the label `{← shown l}`" (← inferExpr scope amb f) args call
@@ -2545,7 +2554,7 @@ partial def inferLetMutStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId
   let finalised ← match rest.head?.map fun s => b.stmt (b.unlocated s) with
     | some (.defer e) =>
       match takesOut b x e with
-      | some put => holdsNothing (Flat.treeExpr b put)
+      | some put => holdsNothing b put
       | none => pure false
     | _ => pure false
   let here := (← get).pos
@@ -2844,7 +2853,7 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
       pure []
     | none =>
       match (((← get).head? x).bind ((← get).aliases[·]?)) with
-      | some e => do inferPat (← match Syntax.exprToPat (← get).modules.names e with | .ok p => pure p | .error m => throw m) t
+      | some (cb, e) => do inferPat (← match cb.exprToPat (← get).modules.names e with | .ok p => pure p | .error m => throw m) t
       | none => do
         let id ← freshBrand
         modify fun s => { s with bindLoans := s.bindLoans.insert id s.loans.size }

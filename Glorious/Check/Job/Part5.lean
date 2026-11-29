@@ -15,7 +15,7 @@ job_part JobOut5 outPart5 putPart5 clearPart5 restorePart5 [
   bodyTys : MapO FnName (Array (Nat × Ty)),
   bodyInsts : MapO FnName (Array (Nat × List (Syntax.InstKey × Option Ty))),
   runCtors : Array Nat,
-  runAliases : MapO Nat Expr,
+  runAliases : MapO Nat (Flat.Body × Flat.ExprId),
   runOps : MapO Nat Bool,
   runExact : Array Nat,
   runNow : Array Nat,
@@ -24,6 +24,6 @@ job_part JobOut5 outPart5 putPart5 clearPart5 restorePart5 [
   ctors : MapO TyHead CtorSig,
   ops : MapO Nat OpSig,
   effects : MapO TyHead EffectDecl,
-  aliases : MapO TyHead Expr]
+  aliases : MapO TyHead (Flat.Body × Flat.ExprId)]
 
 end Glorious.Check

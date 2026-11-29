@@ -426,7 +426,7 @@ private partial def parseItem : P Item := do
       | .fn name ps annots ret body =>
         let fix := unnamed (genericParams ps) ∘ TypeExpr.withSelf self ∘ called
         Item.fn name ps (annots.map (·.map fix)) (ret.map fix)
-          ((Flat.selfRewrite head.spell (some (tr, Expr.type (.tuple [self])))).body (calledBody body))
+          ((Flat.selfRewrite head.spell (some (tr, .tuple [self]))).body (calledBody body))
       | other => other
     pure (.impl { params := params.map paramOf, trait := (.at tr 0 (trArgs.toList.map (substTypeExpr callable))), head := head, args := args, context := context.toList, methods := written, uses := uses.toList, fixed := fixed.toList })
   | .ident "coerce" =>
@@ -703,11 +703,11 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
       let names := (plain.findSome? fun
         | .fieldNames owner names _ => if owner == n && !names.isEmpty then some names else none
         | _ => none)
-      let call1 := fun (f : String) (x : Expr) => Expr.call 0 (.name none (.text f)) [x]
+      let call1 := fun (f : String) (x : Flat.Gen.Expr) => Flat.Gen.Expr.call 0 (.name none (.text f)) [x]
       -- How a field lies in memory: its bytes, how a value of it is made
       -- the bits there, how the bits are made a value of it, and how they
       -- are read (so many bits, without a sign if below zero).
-      let rec lies (fuel : Nat) : TypeExpr → Option (Nat × (Expr → Expr) × (Expr → Expr) × Int)
+      let rec lies (fuel : Nat) : TypeExpr → Option (Nat × (Flat.Gen.Expr → Flat.Gen.Expr) × (Flat.Gen.Expr → Flat.Gen.Expr) × Int)
         | .name "Int" [] => some (8, id, id, 64)
         | .name "i64" [] => some (8, id, id, 64)
         | .name "f64" [] => some (8, call1 "f64_bits", call1 "f64_of", 64)
@@ -730,7 +730,7 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
         -- the whole a multiple of the largest.
         let mut at_ : Nat := 0
         let mut most : Nat := 1
-        let mut places : Array (Nat × (Expr → Expr) × (Expr → Expr) × Int × Nat) := #[]
+        let mut places : Array (Nat × (Flat.Gen.Expr → Flat.Gen.Expr) × (Flat.Gen.Expr → Flat.Gen.Expr) × Int × Nat) := #[]
         for l in laid do
           if let some (size, into, back, how) := l then
             at_ := (at_ + size - 1) / size * size
@@ -745,11 +745,11 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
           | some ns =>
             .ctor (.text n) none (.marked .record [] :: (ns.zip vars).map fun (f, v) => .marked (.field f) [.var (.text v)])
           | none => .ctor (.text n) none (vars.map (Pattern.var ∘ .text))
-        let writes : List Stmt := (places.toList.zip vars).map fun ((off, into, _, _, bytes), v) =>
+        let writes : List Flat.Gen.Stmt := (places.toList.zip vars).map fun ((off, into, _, _, bytes), v) =>
           .expr (.call 0 (.name none (.text "ptr_write")) [place off, .int (8 * bytes), into (.name none (.text v))])
-        let reads : List Expr := places.toList.map fun (off, _, back, how, _) =>
+        let reads : List Flat.Gen.Expr := places.toList.map fun (off, _, back, how, _) =>
           back (.call 0 (.name none (.text "ptr_read")) [place off, .int how])
-        let built : Expr := match names with
+        let built : Flat.Gen.Expr := match names with
           | some ns =>
             .call 0 (.name none (.text n))
               (.mark .record :: (ns.zip reads).map fun (f, r) => .call 0 (.mark (.field f)) [r])
@@ -798,9 +798,9 @@ private partial def parseExtern : P (List Item) := do
     -- what C gives is made a value of it, what C gives (so many bits; 1000
     -- a double, 1001 a float), and where C takes it (0 with the whole
     -- numbers and addresses, 1 as a double, 2 as a float).
-    let call1 := fun (f : String) (x : Expr) => Expr.call 0 (.name none (.text f)) [x]
+    let call1 := fun (f : String) (x : Flat.Gen.Expr) => Flat.Gen.Expr.call 0 (.name none (.text f)) [x]
     let rec kind (site : Nat) (fuel : Nat) : TypeExpr →
-        P (TypeExpr × (Expr → Expr) × (Expr → Expr) × Int × Nat) := fun t =>
+        P (TypeExpr × (Flat.Gen.Expr → Flat.Gen.Expr) × (Flat.Gen.Expr → Flat.Gen.Expr) × Int × Nat) := fun t =>
       match t with
       | .name "Int" [] => pure (t, id, id, 64, 0)
       | .name "i64" [] => pure (t, id, id, 64, 0)
@@ -819,25 +819,25 @@ private partial def parseExtern : P (List Item) := do
         | _, some as, fuel + 1 => kind site fuel (.name as [])
         | _, _, _ => failAt s!"a foreign function takes and gives whole numbers, floats and addresses (`Int`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`), not `{name}`"
       | _ => failAt "a foreign function takes and gives whole numbers, floats and addresses (`Int`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`)"
-    let mut args : Array Expr := #[]
+    let mut args : Array Flat.Gen.Expr := #[]
     let mut declared : Array TypeExpr := #[]
     let mut classes : Nat := 0
     let mut place : Nat := 1
     for ((pid, p), i) in params.zipIdx do
       let (ty, into, _, _, cls) ← kind pid 4 p
       declared := declared.push ty
-      args := args.push (into (Expr.name none (.text s!"%a{i}")))
+      args := args.push (into (Flat.Gen.Expr.name none (.text s!"%a{i}")))
       classes := classes + cls * place
       place := place * 3
     let (retTy, back, bits) ← match ret with
-      | .tuple [] => pure (TypeExpr.tuple [], (id : Expr → Expr), (0 : Int))
+      | .tuple [] => pure (TypeExpr.tuple [], (id : Flat.Gen.Expr → Flat.Gen.Expr), (0 : Int))
       | t => do
         let (ty, _, back, bits, _) ← kind retId 4 t
         pure (ty, back, bits)
-    let symbol := name.toUTF8.toList.map fun b => Expr.int b.toNat
-    let call := Expr.call 0 (.name none (.text foreignCall))
+    let symbol := name.toUTF8.toList.map fun b => Flat.Gen.Expr.int b.toNat
+    let call := Flat.Gen.Expr.call 0 (.name none (.text foreignCall))
       (symbol ++ [.int 0, .int bits, .int classes] ++ args.toList)
-    let body : List Stmt := match ret with
+    let body : List Flat.Gen.Stmt := match ret with
       | .tuple [] => [.expr call, .expr (.tuple [])]
       | _ => [.expr (back call)]
     let pats := (List.range params.length).map fun i => Pattern.var (.text s!"%a{i}")
@@ -853,10 +853,12 @@ one) or a call of the function, the resolver says, knowing which names are
 constructors (`Modules.resolveItemF`). -/
 private def constItems (items : List Item) : List Item :=
   let one := fun (name : String) (b : Flat.Body) (e : Flat.ExprId) (item : Item) (wrap : Item → Item) =>
-    match Flat.treeExpr b e with
-    | .call _ (.mark .comptime) [value] =>
-      let fn := constFnName name
-      [wrap item, wrap (.fn fn [] [] none { Flat.ofClauses [.mk [] [.expr value]] with comptime := some (.named name) })]
+    match b.expr e with
+    | .call _ f #[value] =>
+      if b.isMark f .comptime then
+        let fn := constFnName name
+        [wrap item, wrap (.fn fn [] [] none { Flat.ofClauses [.mk [] [.expr (.copy b value)]] with comptime := some (.named name) })]
+      else [item]
     | _ => [item]
   items.flatMap fun
     | item@(.alias name b e) => one name b e item id

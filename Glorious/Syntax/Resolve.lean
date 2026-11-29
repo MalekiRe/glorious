@@ -481,7 +481,7 @@ def expandBlankets (items : List Item) : List Item := Id.run do
           | .call _ f #[] =>
             -- (Written as the resolver has written texts by now: the
             -- prelude's constructors by their own names.)
-            if b.bare? f == some (.text selfNameFn) then some (flatExpr (textValue ((lastSegment h.spell).toList.map Char.toNat)))
+            if b.bare? f == some (.text selfNameFn) then some (Gen.textValue ((lastSegment h.spell).toList.map Char.toNat)).run
             else none
           | _ => none }
         let ms' := ms.map fun
@@ -580,8 +580,8 @@ def fillDefaults (items : List Item) (memo : FrontMemo := {}) : List Item × Fro
               let texts := (List.range md.params.length).map fun i => s!"%arg{i}"
               let ps := (List.range md.params.length).map Ident.loc
               let cid := 10000000000 * (index + 1) + 7000 + k
-              let call := Expr.call cid (.name none (.text s!"%default:{tr.base}::{m}")) (ps.map (Expr.name none))
-              let at_ := Expr.call 0 (.mark .inst) [call, .type (.tuple (self :: targs))]
+              let call := Gen.Expr.call cid (.name none (.text s!"%default:{tr.base}::{m}")) (ps.map (Gen.Expr.name none))
+              let at_ := Gen.Expr.call 0 (.mark .inst) [call, .type (.tuple (self :: targs))]
               Item.fn m fps (annots.map fun _ => none) none
                 { Flat.ofClauses [.mk (ps.map Pattern.var) [.expr at_]] with locals := texts.toArray }
             | none => Item.fn m fps annots none b
@@ -612,7 +612,7 @@ def fillDefaults (items : List Item) (memo : FrontMemo := {}) : List Item × Fro
           let name := s!"%default:{tr}::{m}"
           -- (`Self::Components`: what the trait leaves, of `Self`.)
           let ofSelf := selfAssocs (.name "Self" []) tr ((generics params).map (·.asType))
-          let b := (selfRewrite "Self" (some (tr, Expr.type (.tuple [.name "Self" []])))).body b
+          let b := (selfRewrite "Self" (some (tr, .tuple [.name "Self" []]))).body b
           let b := match mapTypes (fun t => pure (ofSelf t)) b with
             | .ok b => b
             | .error _ => b

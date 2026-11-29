@@ -748,7 +748,7 @@ partial def aliased (fuel : Nat) (e : Entry) : R (Option String) := do
     match item with
     | .alias name b v =>
       -- (A name given with a type stands for the same constructor.)
-      match aliasValue (Flat.treeExpr b v) with
+      match b.expr (b.aliasValue v) with
       | .name none (.text target) =>
         if mangle e.home name == e.global || s!"prelude::{name}" == e.global then some target else none
       | _ => none
@@ -879,7 +879,7 @@ def refNamesOf (ctx : Ctx) : RefNames R where
   ctorTest n qual := do
     let some name := n.text? | return none
     let (_, _, entry) ← resolveValue ctx [] qual name
-    pure (if (entry.map (·.kind == .ctor)).getD false then some (.name qual (.text name)) else none)
+    pure (if (entry.map (·.kind == .ctor)).getD false then some (qual, .text name) else none)
   fresh := freshId
 
 /-- A pattern with its names resolved, and the names it binds. -/
@@ -941,7 +941,7 @@ def fpushC (n : FClause) : RF ClauseId := modifyGet fun b => (b.clauses.size, { 
 open Flat in
 def fbuild {α : Type} (act : Build α) : RF α := modifyGet fun b => act.run b
 open Flat in
-def fpushTree (e : Expr) : RF ExprId := fbuild (flatExpr e)
+def fgen (e : Gen.Expr) : RF ExprId := fbuild e.run
 
 open Flat in
 /-- A new local of the body, shown as `x`: what the front end noted of the
@@ -1100,8 +1100,8 @@ def resolveName (ctx : Ctx) (bound : List (String × Ident)) (qual : Option Stri
           let made := (← getThe St).made
           modifyThe St fun s => { s with made := made + 1 }
           let params ← (List.range n).mapM fun i => bindLocal s!"%arg{i}"
-          return ← fpushTree (.closure 0 [.mk (params.map Pattern.var)
-            [.expr (.call (7000000000000 + made) (.name qual' (.text name')) (params.map (Expr.name none)))]])
+          return ← fgen (.closure 0 [.mk (params.map Pattern.var)
+            [.expr (.call (7000000000000 + made) (.name qual' (.text name')) (params.map (Gen.Expr.name none)))]])
     fpush (.name qual' (.text name'))
 
 open Flat in
@@ -1234,16 +1234,16 @@ partial def resolveExprF (ctx : Ctx) (bound : List (String × Ident)) (e : ExprI
           let subject ← resolveExprF ctx bound subject
           let (pat, names) ← liftM (resolvePattern ctx pat)
           let (pats, locals) ← bindPats names [pat]
-          let result := fun (ctor : String) (payload : Expr) => (do
+          let result := fun (ctor : String) (payload : Gen.Expr) => (do
             let (qual, name, _) ← resolveValue ctx [] (some "%prelude::Result") ctor
-            pure (Expr.call 0 (.name qual (.text name)) [payload]) : R Expr)
-          let found := if names.isEmpty then Expr.tuple []
+            pure (Gen.Expr.call 0 (.name qual (.text name)) [payload]) : R Gen.Expr)
+          let found := if names.isEmpty then Gen.Expr.tuple []
             else .call 0 (.name none (.text (packName names))) (locals.map fun (_, l) => .name none l)
           unless names.isEmpty do
             modifyThe St fun s => { s with packs := (packName names, names) :: s.packs }
           let ok ← liftM (result "Ok" found)
           let err ← liftM (result "Err" (.tuple []))
-          let callable ← fpushTree (.closure 0 [.mk pats [.expr ok], .mk [.wild] [.expr err]])
+          let callable ← fgen (.closure 0 [.mk pats [.expr ok], .mk [.wild] [.expr err]])
           return ← fpush (.call id callable #[subject])
     if let .name qual (.text name) := b.expr f then
       if let some first := args[0]? then
@@ -1265,7 +1265,7 @@ partial def resolveExprF (ctx : Ctx) (bound : List (String × Ident)) (e : ExprI
           if gave.toList.map (·.1) == names then
             return ← fpush (.call id (← fpush (.name qual' (.text name'))) (gave.map (·.2)))
           let temps ← gave.toList.mapM fun (field, _) => do pure (field, ← bindLocal s!"%{field}")
-          let built ← fpushTree (.call (id + 1) (.name qual' (.text name'))
+          let built ← fgen (.call (id + 1) (.name qual' (.text name'))
             (names.map fun field => .name none ((temps.lookup field).getD (.text field))))
           let cl ← fpushC ⟨temps.map (Pattern.var ·.2), #[← fpushS (.expr built)]⟩
           return ← fpush (.call id (← fpush (.closure 0 #[cl])) (gave.map (·.2)))

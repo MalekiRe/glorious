@@ -49,17 +49,6 @@ def keptProgram (body : String) : String :=
   }
   fn main() -> Int { m::go() }"
 
-/-- A module's bodies made trees and made flat again are those trees. -/
-def sameFlat (items : List Syntax.Item) : Bool :=
-  items.all fun item => item.allBodies.all fun b => Syntax.Flat.roundTrips (Syntax.Flat.toClauses b)
-
-/-- Of the prelude and every module of the library. (Asked as it is run:
-a constant would be worked out whenever the compiler starts.) -/
-def flatRoundTrips (_ : Unit) : Bool :=
-  match readPrelude.get, readStd.get with
-  | .ok (prelude, _), .ok std => sameFlat prelude && std.parsed.all sameFlat
-  | _, _ => false
-
 /-- What a check of `tests/checks.cases` finds of its program, written as its
 `#### expect` is: what is said when it goes wrong, the cells live and the
 cleanups run at its end. -/
@@ -91,10 +80,7 @@ def all : List (Nat × (Unit → Bool)) :=
   -- program has it: an implementation's function written longer before
   -- another implementation's moves where the other's calls are.
   (95, fun _ => keptAfterEdit (keptProgram "1") (keptProgram "let z = 0; 1 + z")),
-  (96, fun _ => keptAfterEdit (keptProgram "let z = 0; 1 + z") (keptProgram "1")),
-  -- A module's items made flat and made trees again are the items: the
-  -- prelude's and every module of the library's.
-  (97, fun _ => flatRoundTrips ())
+  (96, fun _ => keptAfterEdit (keptProgram "let z = 0; 1 + z") (keptProgram "1"))
 ]
 
 end Glorious.Checks

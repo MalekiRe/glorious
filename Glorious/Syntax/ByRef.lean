@@ -33,7 +33,7 @@ structure RefNames (m : Type → Type) where
   ctor : Ident → Option String → List Pattern → m (String × List Pattern)
   /-- The constructor a shape asks for, as it is named where it is asked, if
   this is one. -/
-  ctorTest : Ident → Option String → m (Option Expr)
+  ctorTest : Ident → Option String → m (Option (Option String × Ident))
   /-- A number not given out before. -/
   fresh : m Nat
 
@@ -75,7 +75,7 @@ partial def shapeOf (rn : RefNames m) (way : List PathStep) : Pattern → m (Pat
 a constructor, that constructor. None if it asks for a number, which has to be
 read to be compared. -/
 partial def shapeTests (rn : RefNames m) (path : List Nat) :
-    Pattern → m (Option (List (List Nat × Expr)))
+    Pattern → m (Option (List (List Nat × (Option String × Ident))))
   | .wild | .marked .rest [.int _] => pure (some [])
   | .int _ | .scalar .. | .marked _ _ | .array .. => pure none
   | .var x => do
@@ -89,7 +89,8 @@ partial def shapeTests (rn : RefNames m) (path : List Nat) :
     parts [(path, named)] args
 where
   /-- Each part's tests after `out`, none where one has none. -/
-  parts (out : List (List Nat × Expr)) (args : List Pattern) : m (Option (List (List Nat × Expr))) := do
+  parts (out : List (List Nat × (Option String × Ident))) (args : List Pattern) :
+      m (Option (List (List Nat × (Option String × Ident)))) := do
     let mut out := out
     for (p, i) in args.zipIdx do
       match ← shapeTests rn (path ++ [i]) p with
@@ -116,19 +117,15 @@ def Flat.byReference [MonadStateOf Flat.Body m] (rn : RefNames m) (clauses : Arr
   let push := fun (n : Flat.FExpr) => (modifyGet fun (b : Flat.Body) => b.add n : m Flat.ExprId)
   let pushS := fun (n : Flat.FStmt) => (modifyGet fun (b : Flat.Body) => (b.stmts.size, { b with stmts := b.stmts.push n }) : m Flat.StmtId)
   let pushC := fun (n : Flat.FClause) => (modifyGet fun (b : Flat.Body) => (b.clauses.size, { b with clauses := b.clauses.push n }) : m Flat.ClauseId)
-  let pushTree := fun (e : Expr) => (modifyGet fun (b : Flat.Body) => (Flat.flatExpr e).run b : m Flat.ExprId)
   let k ← rn.fresh
   let outer ← (List.range arity).mapM fun i =>
     (modifyGet fun (b : Flat.Body) => b.newLocal s!"%given{k}_{i}" : m Ident)
   for x in outer do modify fun (b : Flat.Body) => b.noteMade x .given
   -- What the clauses ask of what each reference points to: each constructor
   -- at each place.
-  let mut asked : List (Nat × List (List Nat × Expr)) := []
+  let mut asked : List (Nat × List (List Nat × (Option String × Ident))) := []
   let mut byTest := true
-  let same := fun (a b : List Nat × Expr) =>
-    a.1 == b.1 && (match a.2, b.2 with
-      | .name q x, .name q' x' => q == q' && x == x'
-      | _, _ => false)
+  let same := fun (a b : List Nat × (Option String × Ident)) => a.1 == b.1 && a.2 == b.2
   for c in cls do
     for (p, i) in c.pats.zip (List.range arity) do
       if places.contains i then
@@ -208,9 +205,10 @@ def Flat.byReference [MonadStateOf Flat.Body m] (rn : RefNames m) (clauses : Arr
   for (x, i) in outer.zip (List.range arity) do
     if !places.contains i then args := args.push (← push (.name none x))
     else if byTest then
-      let tests ← ((asked.lookup i).getD []).mapM fun (path, ctor) =>
-        pushTree (.call 0 (.mark .ctorIs)
-          ([Expr.name none x] ++ path.map (fun (n : Nat) => Expr.int (n : Int)) ++ [ctor]))
+      let tests ← ((asked.lookup i).getD []).mapM fun (path, (q, c)) => do
+        let mark ← push (.mark .ctorIs)
+        let parts := #[← push (.name none x)] ++ (← path.toArray.mapM fun (n : Nat) => push (.int (n : Int)))
+        push (.call 0 mark (parts.push (← push (.name q c))))
       args := args.push (← push (.tuple tests.toArray))
     else args := args.push (← push (.deref (← push (.name none x))))
   let callable ← push (.closure 0 inner)

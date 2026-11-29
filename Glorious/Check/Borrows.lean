@@ -469,25 +469,26 @@ where
 
 /-- Is this a value written out that holds nothing but numbers and
 constructors: nothing, that is, that could have to be used? -/
-partial def holdsNothing (e : Expr) : M Bool :=
+partial def holdsNothing (b : Flat.Body) (e : Flat.ExprId) : M Bool := do
   -- (A value written with its type is that value.)
-  match Syntax.aliasValue e with
+  match b.expr (b.aliasValue e) with
   | .int _ => pure true
-  | .tuple es => es.allM holdsNothing
+  | .tuple es => es.allM (holdsNothing b)
   | .name q n => do
     let some x := (← get).global? n | pure false
     match ← resolveCtor x q with
     | some (_, sig) => pure (sig.fields.isEmpty && !(← mustByDecl sig.owner))
     | none =>
       match (((← get).head? x).bind ((← get).aliases[·]?)) with
-      | some e => holdsNothing e
+      | some (b, e) => holdsNothing b e
       | none => pure false
-  | .call _ (.name q n) args => do
+  | .call _ f args => do
+    let .name q n := b.expr f | pure false
     let some x := (← get).global? n | pure false
     match ← resolveCtor x q with
     | some (_, sig) => do
       if ← mustByDecl sig.owner then return false
-      args.allM holdsNothing
+      args.allM (holdsNothing b)
     | none => pure false
   | _ => pure false
 where
@@ -593,7 +594,7 @@ inductive Head where
   | method (sig : MethodSig)
   /-- A constructor, and the type its name was written with, if the name is
   one given to it with a type. -/
-  | ctor (sig : CtorSig) (written : Option Expr := none)
+  | ctor (sig : CtorSig) (written : Option TypeExpr := none)
   | op (sig : OpSig)
   | prim
   /-- What an `is` found: the values, under the names in `name`. -/
@@ -605,7 +606,8 @@ inductive Head where
   | overwrite
   | readOut
   | transmute
-  | const (e : Expr)
+  /-- A constant: its body and its value's place there. -/
+  | const (b : Flat.Body) (e : Flat.ExprId)
 
 def resolveName (scope : Scope) (asked : Option String) (name : Ident) : M Head := do
   -- (`%prelude`: what `a[i]` and the like are written with. It is the
@@ -620,15 +622,15 @@ def resolveName (scope : Scope) (asked : Option String) (name : Ident) : M Head 
   if asked.isNone then
     -- A name for a constructor that was written with a type is of that
     -- type where it is used as a value; a pattern looks through it.
-    if let some e := (← get).aliases[h]? then
-      if Syntax.aliasTyped e then
-        match e, Syntax.aliasValue e with
-        | .call _ _ [_, ty], .name q yn =>
+    if let some (b, e) := (← get).aliases[h]? then
+      if b.aliasTyped e then
+        match b.expr e, b.expr (b.aliasValue e) with
+        | .call _ _ #[_, ty], .name q yn =>
           let y := ((← get).global? yn).getD ""
           -- (Of a constructor's own name: the constructor, at that type.)
-          if let some (_, sig) ← resolveCtor y q then return .ctor sig (some ty)
-          return .const e
-        | _, _ => return .const e
+          if let some (_, sig) ← resolveCtor y q then return .ctor sig (some (b.typeWritten ty))
+          return .const b e
+        | _, _ => return .const b e
   if let some (_, sig) ← resolveCtor x qual then return .ctor sig
   let s ← get
   let unsafeHere := s.unsafeBlock || s.unsafeFns.contains s.owner.id
@@ -678,7 +680,7 @@ def resolveName (scope : Scope) (asked : Option String) (name : Ident) : M Head 
   if name.is Known.overwrite then return .overwrite
   if name.is Known.readOut then return .readOut
   if name.is Known.transmute then return .transmute
-  if let some e := s.aliases[h]? then return .const e
+  if let some (b, e) := s.aliases[h]? then return .const b e
   throw s!"unknown name `{x}`"
 
 /-- A call needs these traits of these types: to be met when the types are known. -/

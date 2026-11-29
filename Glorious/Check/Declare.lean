@@ -969,8 +969,7 @@ def declare (items : List Item) (each : List Item → (Item → M Unit) → M Un
       modify fun s =>
         { s with types := s.types.insert head ⟨kinds.length, [name], kinds, []⟩ }
     | .alias name b e => modify fun s =>
-      let value := Flat.treeExpr b e
-      { s with aliases := s.aliases.insert (s.headOf name) value, runAliases := s.runAliases.insert (s.headOf name).id value }
+      { s with aliases := s.aliases.insert (s.headOf name) (b, e), runAliases := s.runAliases.insert (s.headOf name).id (b, e) }
     | .coerce name => modify fun s => match s.fn? name with
       | some f => { s with coercing := s.coercing ++ [f] }
       | none => s
@@ -1131,7 +1130,7 @@ partial def resolveCtor (name : String) (qual : Option String) : M (Option (Stri
       else throw s!"`{name}` is not a constructor of `{q}`"
     | none => pure (some (name, sig))
   | none =>
-    match (((s.head? name).bind (s.aliases[·]?))).map Syntax.aliasValue with
+    match ((((s.head? name).bind (s.aliases[·]?))).map fun ((b, e) : Flat.Body × Flat.ExprId) => b.expr (b.aliasValue e) : Option Flat.FExpr) with
     | some (.name q yn) =>
       match s.global? yn with
       | some y => resolveCtor y q

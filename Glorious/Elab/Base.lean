@@ -620,18 +620,16 @@ def compareNode (names : Syntax.Names) (call : Nat) (refs : List Bool) (b : Flat
   let b := { b with stmts := b.stmts.push (.expr ce) }
   pure { b with exprs := b.exprs.set! e (.labelScope (.text "%block") ((ls.toList ++ rs.toList).toArray.push last)) }
 
-/-- The callable `id` with `clauses` in place of its own, where it is, as
-the checker reads it on and the elaborator writes it
-(`Check.checkArgsIn`). The nodes the clauses are made of are known in a
+/-- The callable `id` with the clauses `cs` in place of its own, where it
+is, as the checker reads it on and the elaborator writes it
+(`Check.checkArgsIn`), the nodes from `start` on made for them. Those nodes are known in a
 space of the callable's own (`Flat.Body.ids`): the same in the checker's
 body as in the elaborator's, where what the checker found of a literal in
 them is looked for. -/
-def refPatsNode (id : Nat) (clauses : List Clause) (b : Flat.Body) : Option Flat.Body := do
-  let e ← (List.range b.exprs.size).reverse.find? fun i => match b.exprs[i]! with
+def refPatsNode (id : Nat) (start : Nat) (cs : Array Flat.ClauseId) (b : Flat.Body) : Option Flat.Body := do
+  let e ← (List.range start).reverse.find? fun i => match b.exprs[i]! with
     | .closure i _ => i == id
     | _ => false
-  let start := b.exprs.size
-  let (cs, b) := (clauses.toArray.mapM Flat.flatClause).run b
   let space := (1 <<< 62) + id * 1000000
   let ids := (List.range' start (b.exprs.size - start)).foldl (fun ids k => ids.set! k (space + (k - start))) b.ids
   pure { b with exprs := b.exprs.set! e (.closure id cs), ids }
@@ -675,7 +673,8 @@ structure Globals where
   ctors : Std.HashMap Nat CtorInfo := {}
   ops : Std.HashMap Nat OpInfo := {}
   fns : Std.HashMap Nat Nat := {}
-  aliases : Std.HashMap Nat Expr := {}
+  /-- Each constant's value: its body and the value's place there. -/
+  aliases : Std.HashMap Nat (Flat.Body × Flat.ExprId) := {}
   bodies : Std.HashMap Nat Flat.Body := {}
   /-- What the checker learnt about the program's blocks, if it was run. -/
   blocks : Option Blocks := none
@@ -1153,7 +1152,7 @@ partial def resolveCtor (name : String) (qual : Option String) : M (Option CtorI
       else throw s!"`{name}` is not a constructor of `{q}`"
     | none => pure (some info)
   | none =>
-    match (g.aliases[i]?).map Syntax.aliasValue with
+    match ((g.aliases[i]?).map fun ((b, e) : Flat.Body × Flat.ExprId) => b.expr (b.aliasValue e) : Option Flat.FExpr) with
     | some (.name q yn) =>
       match g.names.global? yn with
       | some y => resolveCtor y q

@@ -574,21 +574,21 @@ def unfieldRewrite (info : FieldInfo) : Flat.FRewrite where
         -- the constructor's name.
         let stepOf := fun (n : Nat) (step : FieldStep) =>
           match step with
-          | { several := true, ctor := some c, .. } => [Expr.int (Int.ofNat n), .name none (.text c)]
-          | _ => [Expr.int (Int.ofNat n)]
+          | { several := true, ctor := some c, .. } => [Flat.Gen.Expr.int (Int.ofNat n), .name none (.text c)]
+          | _ => [Flat.Gen.Expr.int (Int.ofNat n)]
         -- Of what a reference points to, that reference; of a variable, a
         -- borrow of the variable.
-        let base := if viaRef then Expr.name none x else .ref uniq x
+        let base := if viaRef then Flat.Gen.Expr.name none x else .ref uniq x
         -- (A step past a reference the field before holds: what is focused
         -- so far is read for that reference, and focused from.)
         let (base, steps) := (path.zip (shape ++ path.map fun _ => (({} : FieldStep), 0))).foldl
-          (fun (acc : Expr × List Expr) (n, step, _) =>
+          (fun (acc : Flat.Gen.Expr × List Flat.Gen.Expr) (n, step, _) =>
             if step.derefs > 0 then
               -- (One dereference for each reference gone through.)
-              let first := Expr.deref (.call 0 (.mark .focus) (acc.1 :: acc.2))
-              ((List.range (step.derefs - 1)).foldl (fun e _ => Expr.deref e) first, stepOf n step)
+              let first := Flat.Gen.Expr.deref (.call 0 (.mark .focus) (acc.1 :: acc.2))
+              ((List.range (step.derefs - 1)).foldl (fun e _ => Flat.Gen.Expr.deref e) first, stepOf n step)
             else (acc.1, acc.2 ++ stepOf n step)) (base, [])
-        some (Flat.flatExpr (.call 0 (.mark .focus) (base :: steps)))
+        some (Flat.Gen.Expr.call 0 (.mark .focus) (base :: steps)).run
     | _ => none
 
 /-- A function's body with every borrow of a field, and every field read by

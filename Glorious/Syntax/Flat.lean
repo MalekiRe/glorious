@@ -14,11 +14,9 @@ tree. Each declaration has a body of its own, so that its places do not move
 when another declaration changes, and a body is the same value wherever the
 same text is (per-declaration caching).
 
-Patterns and types stay trees: they are small, and are read whole.
-
-`ofClauses` and `toClauses` go between the two; `toClauses (ofClauses cs)` is
-`cs` again (checked of the prelude, the library and every example,
-`Checks`).
+Patterns and types stay trees: they are small, and are read whole. There
+are no expression trees: what the compiler writes of its own it pushes into
+a body as it writes it (`Gen`).
 -/
 
 public section
@@ -185,7 +183,12 @@ end
 
 end Body
 
-/-! ## From trees -/
+/-! ## Writing a body
+
+What the compiler writes of its own is pushed into the body being built as
+it is written, as Zig's AstGen adds each node: `Gen.Expr`, `Gen.Stmt` and
+`Gen.Clause` are the writing of a node, made where they are run, not a tree
+made first and laid flat after. -/
 
 /-- The nodes made so far. -/
 abbrev Build := StateM Body
@@ -196,63 +199,72 @@ def pushExprAs (e : FExpr) (id : Nat) : Build ExprId := modifyGet fun b => b.add
 def pushStmt (s : FStmt) : Build StmtId := modifyGet fun b => (b.stmts.size, { b with stmts := b.stmts.push s })
 def pushClause (c : FClause) : Build ClauseId := modifyGet fun b => (b.clauses.size, { b with clauses := b.clauses.push c })
 
-mutual
+/-- An expression the compiler writes: pushed into the body when run. -/
+@[expose] def Gen.Expr := Build ExprId
+/-- A statement the compiler writes. -/
+@[expose] def Gen.Stmt := Build StmtId
+/-- A clause the compiler writes. -/
+@[expose] def Gen.Clause := Build ClauseId
 
-partial def flatExpr : Expr → Build ExprId
-  | .int n => pushExpr (.int n)
-  | .name q x => pushExpr (.name q x)
-  | .label x => pushExpr (.label x)
-  | .call id f args => do
-    let f ← flatExpr f
-    let args ← args.toArray.mapM flatExpr
-    pushExpr (.call id f args)
-  | .tailCall id f args => do
-    let f ← flatExpr f
-    let args ← args.toArray.mapM flatExpr
-    pushExpr (.tailCall id f args)
-  | .tuple args => do
-    let args ← args.toArray.mapM flatExpr
-    pushExpr (.tuple args)
-  | .proj e i => do pushExpr (.proj (← flatExpr e) i)
-  | .closure id clauses => do
-    let cs ← clauses.toArray.mapM flatClause
-    pushExpr (.closure id cs)
-  | .handle subject arms => do
-    let s ← flatExpr subject
-    let cs ← arms.toArray.mapM flatClause
-    pushExpr (.handle s cs)
-  | .labelScope x body => do
-    let b ← body.toArray.mapM flatStmt
-    pushExpr (.labelScope x b)
-  | .ref uniq x => pushExpr (.ref uniq x)
-  | .deref e => do pushExpr (.deref (← flatExpr e))
-  | .reborrow uniq e => do pushExpr (.reborrow uniq (← flatExpr e))
-  | .refField id uniq x path star => pushExpr (.refField id uniq x path star)
-  | .fieldOf id e x => do pushExpr (.fieldOf id (← flatExpr e) x)
-  | .mark m => pushExpr (.mark m)
-  | .type t => pushExpr (.type t)
+instance : Inhabited Gen.Expr := ⟨show Build ExprId from pushExpr (.int 0)⟩
 
-partial def flatStmt : Stmt → Build StmtId
-  | .let_ p v => do pushStmt (.let_ p (← flatExpr v))
-  | .expr e => do pushStmt (.expr (← flatExpr e))
-  | .defer e => do pushStmt (.defer (← flatExpr e))
-  | .letMut x v => do pushStmt (.letMut x (← flatExpr v))
-  | .assign t v => do
-    let t ← flatExpr t
-    let v ← flatExpr v
-    pushStmt (.assign t v)
-  | .located l c s => do pushStmt (.located l c (← flatStmt s))
+namespace Gen
 
-partial def flatClause : Clause → Build ClauseId
-  | .mk pats body => do
-    let b ← body.toArray.mapM flatStmt
-    pushClause ⟨pats, b⟩
+/-- The node pushed. -/
+@[inline] def Expr.run (e : Gen.Expr) : Build ExprId := e
+@[inline] def Stmt.run (s : Gen.Stmt) : Build StmtId := s
+@[inline] def Clause.run (c : Gen.Clause) : Build ClauseId := c
 
-end
+/-- An expression already in the body. -/
+@[inline] def Expr.at_ (e : ExprId) : Gen.Expr := (pure e : Build ExprId)
+def Expr.int (n : Int) : Gen.Expr := pushExpr (.int n)
+def Expr.name (q : Option String) (x : Ident) : Gen.Expr := pushExpr (.name q x)
+def Expr.label (x : Ident) : Gen.Expr := pushExpr (.label x)
+def Expr.call (id : Nat) (f : Gen.Expr) (args : List Gen.Expr) : Gen.Expr := show Build ExprId from do
+  let f ← f.run
+  let args ← args.toArray.mapM (·.run)
+  pushExpr (.call id f args)
+def Expr.tailCall (id : Nat) (f : Gen.Expr) (args : List Gen.Expr) : Gen.Expr := show Build ExprId from do
+  let f ← f.run
+  let args ← args.toArray.mapM (·.run)
+  pushExpr (.tailCall id f args)
+def Expr.tuple (args : List Gen.Expr) : Gen.Expr := show Build ExprId from do
+  pushExpr (.tuple (← args.toArray.mapM (·.run)))
+def Expr.proj (e : Gen.Expr) (i : Nat) : Gen.Expr := show Build ExprId from do pushExpr (.proj (← e.run) i)
+def Expr.closure (id : Nat) (cs : List Gen.Clause) : Gen.Expr := show Build ExprId from do
+  pushExpr (.closure id (← cs.toArray.mapM (·.run)))
+def Expr.handle (s : Gen.Expr) (arms : List Gen.Clause) : Gen.Expr := show Build ExprId from do
+  let s ← s.run
+  pushExpr (.handle s (← arms.toArray.mapM (·.run)))
+def Expr.labelScope (x : Ident) (body : List Gen.Stmt) : Gen.Expr := show Build ExprId from do
+  pushExpr (.labelScope x (← body.toArray.mapM (·.run)))
+def Expr.ref (uniq : Bool) (x : Ident) : Gen.Expr := pushExpr (.ref uniq x)
+def Expr.deref (e : Gen.Expr) : Gen.Expr := show Build ExprId from do pushExpr (.deref (← e.run))
+def Expr.reborrow (uniq : Bool) (e : Gen.Expr) : Gen.Expr := show Build ExprId from do pushExpr (.reborrow uniq (← e.run))
+def Expr.refField (id : Nat) (uniq : Bool) (x : Ident) (path : List PathStep) (star : Bool) : Gen.Expr :=
+  pushExpr (.refField id uniq x path star)
+def Expr.fieldOf (id : Nat) (e : Gen.Expr) (x : Ident) : Gen.Expr := show Build ExprId from do
+  pushExpr (.fieldOf id (← e.run) x)
+def Expr.mark (m : Mark) : Gen.Expr := pushExpr (.mark m)
+def Expr.type (t : TypeExpr) : Gen.Expr := pushExpr (.type t)
+
+def Stmt.let_ (p : Pattern) (v : Gen.Expr) : Gen.Stmt := show Build StmtId from do pushStmt (.let_ p (← v.run))
+def Stmt.expr (e : Gen.Expr) : Gen.Stmt := show Build StmtId from do pushStmt (.expr (← e.run))
+def Stmt.defer (e : Gen.Expr) : Gen.Stmt := show Build StmtId from do pushStmt (.defer (← e.run))
+def Stmt.letMut (x : Ident) (v : Gen.Expr) : Gen.Stmt := show Build StmtId from do pushStmt (.letMut x (← v.run))
+def Stmt.assign (t v : Gen.Expr) : Gen.Stmt := show Build StmtId from do
+  let t ← t.run
+  pushStmt (.assign t (← v.run))
+def Stmt.located (l c : Nat) (s : Gen.Stmt) : Gen.Stmt := show Build StmtId from do pushStmt (.located l c (← s.run))
+
+def Clause.mk (pats : List Pattern) (body : List Gen.Stmt) : Gen.Clause := show Build ClauseId from do
+  pushClause ⟨pats, ← body.toArray.mapM (·.run)⟩
+
+end Gen
 
 /-- The body with a text for every local it names, those it has not shown
-as their numbers: a local made after is none of them. (A tree written again
-as a body of its own, `ofClauses`, `ofExpr`, names the locals it was made
+as their numbers: a local made after is none of them. (A body the compiler
+writes of its own, `ofClauses`, `ofExpr`, names the locals it was made
 with.) -/
 def Body.padLocals (b : Body) : Body := Id.run do
   let mut top := b.locals.size
@@ -277,61 +289,105 @@ def Body.padLocals (b : Body) : Body := Id.run do
   if top == b.locals.size then return b
   pure { b with locals := b.locals ++ ((List.range' b.locals.size (top - b.locals.size)).map fun i => s!"%local{i}").toArray }
 
-/-- Clauses as a body of their own. -/
-def ofClauses (clauses : List Clause) (locals : Array String := #[]) : Body :=
-  let (roots, b) := (clauses.toArray.mapM flatClause).run { locals }
+/-- Clauses written as a body of their own. -/
+def ofClauses (clauses : List Gen.Clause) (locals : Array String := #[]) : Body :=
+  let (roots, b) := (clauses.toArray.mapM (fun (c : Gen.Clause) => c.run)).run { locals }
   { b with roots }.padLocals
 
-/-- An expression as a body of its own, and its place there. -/
-def ofExpr (e : Expr) : Body × ExprId :=
-  let (id, b) := (flatExpr e).run {}
+/-- An expression written as a body of its own, and its place there. -/
+def ofExpr (e : Gen.Expr) : Body × ExprId :=
+  let (id, b) := e.run.run {}
   (b.padLocals, id)
-
-/-! ## Back to trees -/
-
-instance : Inhabited Stmt := ⟨.expr (.int 0)⟩
-instance : Inhabited Clause := ⟨.mk [] []⟩
-instance : Inhabited Item := ⟨.fixity⟩
 
 mutual
 
-partial def treeExpr (b : Body) (e : ExprId) : Expr :=
-  match b.expr e with
-  | .int n => .int n
-  | .name q x => .name q x
-  | .label x => .label x
-  | .call id f args => .call id (treeExpr b f) (args.toList.map (treeExpr b))
-  | .tailCall id f args => .tailCall id (treeExpr b f) (args.toList.map (treeExpr b))
-  | .tuple args => .tuple (args.toList.map (treeExpr b))
-  | .proj e i => .proj (treeExpr b e) i
-  | .closure id cs => .closure id (cs.toList.map (treeClause b))
-  | .handle s cs => .handle (treeExpr b s) (cs.toList.map (treeClause b))
-  | .labelScope x body => .labelScope x (body.toList.map (treeStmt b))
-  | .ref uniq x => .ref uniq x
-  | .deref e => .deref (treeExpr b e)
-  | .reborrow uniq e => .reborrow uniq (treeExpr b e)
-  | .refField id uniq x path star => .refField id uniq x path star
-  | .fieldOf id e x => .fieldOf id (treeExpr b e) x
-  | .mark m => .mark m
-  | .type t => .type t
+/-- The expression `e` of `src` written again into the body being built,
+every node of it anew (a second place for what is read once). -/
+partial def copyExpr (src : Body) (e : ExprId) : Build ExprId := do
+  pushExpr (← (src.expr e).mapIds (copyExpr src) (copyClause src) (·.mapM (copyStmt src)))
 
-partial def treeStmt (b : Body) (s : StmtId) : Stmt :=
-  match b.stmt s with
-  | .let_ p v => .let_ p (treeExpr b v)
-  | .expr e => .expr (treeExpr b e)
-  | .defer e => .defer (treeExpr b e)
-  | .letMut x v => .letMut x (treeExpr b v)
-  | .assign t v => .assign (treeExpr b t) (treeExpr b v)
-  | .located l c s => .located l c (treeStmt b s)
+partial def copyStmt (src : Body) (s : StmtId) : Build StmtId := do
+  pushStmt (← (src.stmt s).mapIds (copyExpr src) (copyStmt src))
 
-partial def treeClause (b : Body) (c : ClauseId) : Clause :=
-  let ⟨ps, body⟩ := b.clause c
-  .mk ps (body.toList.map (treeStmt b))
+partial def copyClause (src : Body) (c : ClauseId) : Build ClauseId := do
+  let ⟨pats, body⟩ := src.clause c
+  pushClause ⟨pats, ← body.mapM (copyStmt src)⟩
 
 end
 
-/-- A body's own clauses as trees again. -/
-def toClauses (b : Body) : List Clause := b.roots.toList.map (treeClause b)
+/-- The expression `e` of `src`, written again into the body being built. -/
+def Gen.Expr.copy (src : Body) (e : ExprId) : Gen.Expr := copyExpr src e
+
+instance : Inhabited Item := ⟨.fixity⟩
+
+/-- The value of a scalar type made of an integer, `5u8`: the prelude's
+`u8_of(5)` (`scalarMakers`). -/
+def Gen.scalarValue (type : String) (n : Int) : Gen.Expr :=
+  .call 0 (.name (some "%prelude") (.text (type ++ "_of"))) [.int n]
+
+/-- A text written out, `"abc"`, as the parser writes it before it is
+anything: its characters, one after another, as the constructors of a type
+no program can name (`textItem`). Where it is checked it is a `&'static
+str`, its bytes where the program has them from its start; a program that
+is not checked writes it as its characters. -/
+def Gen.textValue (codes : List Nat) : Gen.Expr :=
+  codes.foldr (fun (c : Nat) rest =>
+      .call 0 (.name (some "%prelude::%Text") (.text textCharName)) [Gen.scalarValue "char" (c : Int), rest])
+    (.name (some "%prelude::%Text") (.text textEndName))
+
+namespace Body
+
+/-- Is `f` the mark `m`? -/
+@[inline] def isMark (b : Body) (f : ExprId) (m : Mark) : Bool :=
+  match b.expr f with
+  | .mark m' => m' == m
+  | _ => false
+
+/-- What a name given to a value stands for, apart from the type it was
+written with: `let yes: Bool = Ok(());` stands for `Ok(())`. -/
+partial def aliasValue (b : Body) (e : ExprId) : ExprId :=
+  match b.expr e with
+  | .call _ f args =>
+    if (b.isMark f .ascribe && args.size ≥ 1) || (b.isMark f .comptime && args.size == 1) then b.aliasValue args[0]!
+    else e
+  | _ => e
+
+/-- Was the name given a value written with its type? -/
+def aliasTyped (b : Body) (e : ExprId) : Bool :=
+  match b.expr e with
+  | .call _ f args => b.isMark f .ascribe && args.size ≥ 1
+  | _ => false
+
+/-- The type an expression is where a type is written among expressions
+(`FExpr.type`); `_` where it is none. -/
+def typeWritten (b : Body) (e : ExprId) : TypeExpr :=
+  match b.expr e with
+  | .type t => t
+  | _ => .hole
+
+/-- A constant expression read as a pattern. -/
+partial def exprToPat (names : Names) (b : Body) (e : ExprId) : Except String Pattern :=
+  match b.expr e with
+  | .int n => pure (.int n)
+  | .name q x => pure (match q, names.global? x with
+    | some _, some _ => .ctor x q []
+    | _, _ => .var x)
+  | .call _ f args =>
+    -- A constant written with its type is its value; a path, what it names.
+    if (b.isMark f .ascribe && args.size ≥ 1) || (b.isMark f .path && args.size == 1) then
+      b.exprToPat names args[0]!
+    else match b.expr f with
+      -- (A scalar's value, the prelude's `u8_of(5)`: the scalar.)
+      | .name q g => do
+        let some x := names.global? g | throw "this constant cannot be used as a pattern"
+        if let (some t, #[a]) := (scalarMakers[x]?, args) then
+          if let .int n := b.expr a then return .scalar t n
+        pure (.ctor g q (← args.toList.mapM (b.exprToPat names)))
+      | _ => throw "this constant cannot be used as a pattern"
+  | .tuple args => do pure (.tuple (← args.toList.mapM (b.exprToPat names)))
+  | _ => throw "this constant cannot be used as a pattern"
+
+end Body
 
 /-! ## A body without what nothing reaches
 
@@ -358,10 +414,6 @@ def Body.compact (b : Body) : Body :=
   let (roots, nb) := (b.roots.mapM (compactClause b)).run {}
   { nb with roots, idTop := max nb.idTop (max b.idTop b.exprs.size), made := b.made, comptime := b.comptime, label := b.label, values := b.values, locals := b.locals, packed := b.packed }
 
-/-- Do clauses come back as they were from their body? -/
-def roundTrips (clauses : List Clause) : Bool :=
-  hash (toClauses (ofClauses clauses)) == hash clauses
-
 end Glorious.Syntax.Flat
 
 /-! ## Items -/
@@ -370,13 +422,13 @@ namespace Glorious.Syntax
 
 open Flat
 
-/-- A function written as clauses, its body flat. -/
+/-- A function the compiler writes, its clauses pushed into its body. -/
 def Item.fnOf (name : String) (annots : List (Option TypeExpr))
-    (ret : Option TypeExpr) (clauses : List Clause) (locals : Array String := #[]) : Item :=
+    (ret : Option TypeExpr) (clauses : List Gen.Clause) (locals : Array String := #[]) : Item :=
   .fn name [] annots ret (ofClauses clauses locals)
 
-/-- A constant or another name of a constructor, its value flat. -/
-def Item.aliasOf (name : String) (value : Expr) : Item :=
+/-- A constant or another name of a constructor the compiler writes. -/
+def Item.aliasOf (name : String) (value : Gen.Expr) : Item :=
   let (b, e) := ofExpr value
   .alias name b e
 
