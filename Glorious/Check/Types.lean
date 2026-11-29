@@ -455,7 +455,8 @@ structure ImplDecl where
   /-- The conditions: each a trait and which of the head's arguments must have it. -/
   context : List (String × Nat)
   methods : List Item
-  dictFn : String
+  /-- The function that makes it a value (`Syntax.implDictName`). -/
+  dictFn : FnName
   /-- The arguments it gives its trait, `impl From<Int> for ..`. -/
   targs : List Ty := []
   /-- The types its trait leaves to it, `type Item = ..`, which may mention
@@ -1141,7 +1142,7 @@ structure St where
   /-- Each dictionary made in a group's bounds by what it is (its function
   and its parts, each one object): one object for each, however often it is
   found. -/
-  dictByShape : Std.HashMap (String × List USize) Elab.DictE := {}
+  dictByShape : Std.HashMap (FnName × List USize) Elab.DictE := {}
   /-- `leavesFit` by where the type and its arguments are, kept with them so
   that no other object comes to be there. -/
   leavesAt : PMap (FnName × Syntax.TraitKey × USize × List USize) (Ty × List Ty × List (Syntax.TraitKey × Nat × Ty × List Ty)) := {}
@@ -1166,11 +1167,11 @@ structure St where
   an effect that has type parameters, or calls a function that does: the
   function, the call's number, which of the three (`op`, `handle`, `call`),
   the effect or the function called, and the types that say which instance. -/
-  instSites : Array (FnName × Nat × Elab.SiteKind × String × List Ty) := #[]
+  instSites : Array (FnName × Nat × Elab.SiteKind × Nat × List Ty) := #[]
   /-- The same once a function is done: for each, its places with where each
   one's types are among the function's `sites`; and those types, where they
   are known without knowing who calls the function. -/
-  siteTable : List (FnName × List (Nat × Elab.SiteKind × String × Nat × Nat)) := []
+  siteTable : List (FnName × List (Nat × Elab.SiteKind × Nat × Nat × Nat)) := []
   siteTypes : List (FnName × List (Option Syntax.TypeExpr)) := []
   /-- Bounds to meet once the types of the group being inferred are known. -/
   bounds : Array Bound := #[]
@@ -1245,7 +1246,7 @@ structure St where
   /-- The functions of copies of implementations for every type not yet
   checked, by the implementation's dictionary function: checked once
   something uses the implementation (`checkItems`, at a unit's end). -/
-  pendingCopies : Array (String × FnDecl) := #[]
+  pendingCopies : Array (FnName × FnDecl) := #[]
   methodCalls : Array (Nat × Nat) := #[]
   fnBounds : List (FnName × Nat) := []
   /-- The body of the function being checked, flat: what an `ExprId` the

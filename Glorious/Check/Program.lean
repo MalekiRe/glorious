@@ -759,12 +759,12 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     let blanket := fun (im : ImplDecl) => im.blanket.isSome
     -- (And those the compiler writes that nothing may ask, `Reflect`.)
     let packed := fun (im : ImplDecl) => im.askedOnly
-    let mut copies : Array (String × FnDecl × Bool) := #[]
+    let mut copies : Array (FnName × FnDecl × Bool) := #[]
     for im in ((← get).impls.toList.drop before).filter (fun im => blanket im || packed im) do
       for d in ← implFnDecls im do copies := copies.push (im.dictFn, d, packed im)
     let namesAny := fun (d : FnDecl) =>
       (((d.body.fvClauses d.body.roots).filterMap gl).flatMap fun x => x :: aliasOf.getD x []).any nameSet.contains
-    let earlyCopies : Array (String × FnDecl) := if coercing.isEmpty then
+    let earlyCopies : Array (FnName × FnDecl) := if coercing.isEmpty then
         (copies.filter (fun (_, d, isPack) => isPack || !namesAny d)).map fun (f, d, _) => (f, d)
       else #[]
     let early := earlyCopies.toList.map (·.2)
@@ -975,7 +975,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     let mut asking := true
     -- (Each copy checked is kept as the groups are, numbered after them.)
     let mut copyAt := groups.length + 1
-    let mut used : Std.HashSet String := {}
+    let mut used : Std.HashSet FnName := {}
     let mut seen : Std.HashSet USize := {}
     let mut scanned := 0
     while asking do
@@ -1132,10 +1132,10 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
     let implEs := (s.impls.toList.map fun im =>
       let names := (s.traitFns? im.trait.base).getD []
       (⟨im.dictFn, im.context.length + im.extra.length, names.map fun m =>
-        (Syntax.implFnName im.trait.spelled im.head m,
+        (let f := Syntax.implFnName im.trait.spelled im.head m; (s.fn? f).getD ⟨f, 0, false⟩,
           if im.trait == Syntax.destroyKey then 1
           else arityBy.getD m 0), im.trait.base⟩ :
-        Elab.ImplE)) ++ [({ dictFn := Syntax.markerDict, conditions := 0, methods := [] } : Elab.ImplE)]
+        Elab.ImplE)) ++ [({ dictFn := ← fnName Syntax.markerDict, conditions := 0, methods := [] } : Elab.ImplE)]
     -- How each type is destroyed, for the elaborator to write the function:
     -- its own `Drop` first, if it has one, and then for each constructor
     -- which fields are destroyed, each by how its type is.
@@ -1172,7 +1172,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
       { names := s.modules.names
         dicts := s.dictTable.toList
         methods := s.methodCalls.toList
-        bounded := s.fnBounds.map fun (f, n) => (f.name, n)
+        bounded := s.fnBounds
         impls := implEs
         drops := s.dropSites.toList
         destroys := destroys.toList

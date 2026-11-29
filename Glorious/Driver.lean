@@ -635,6 +635,10 @@ def namesOf (items : List Syntax.Item) (info : Syntax.ModuleInfo) (base : Syntax
     | .struct n _ _ | .enum n _ _ | .trait n _ | .traitInfo n .. => if library then libraryTypes := libraryTypes.insert n
     | _ => pure ()
   let mut names := base
+  -- (What the checker and the elaborator make of implementations, first:
+  -- the value of a trait with no functions, how each type every program
+  -- has is destroyed.)
+  names := (Syntax.markerDict :: Syntax.destroyHeads.flatMap Syntax.destroyNames).foldl (fun t n => t.intern n) names
   library := false
   -- (And every name a body names that it does not bind: a pack of what an
   -- `is` found is a type of its own, `Syntax.packName`.)
@@ -643,8 +647,10 @@ def namesOf (items : List Syntax.Item) (info : Syntax.ModuleInfo) (base : Syntax
   for item in items do
     match item with
     | .unit k => library := info.libraryUnits.contains k
-    | .struct n _ _ => names := names.intern n library
-    | .enum n _ cs => names := cs.foldl (fun t (c, _) => t.intern c library) (names.intern n library)
+    | .struct n _ _ => names := (Syntax.destroyNames (.named n)).foldl (fun t d => t.intern d library) (names.intern n library)
+    | .enum n _ cs =>
+      names := (Syntax.destroyNames (.named n)).foldl (fun t d => t.intern d library)
+        (cs.foldl (fun t (c, _) => t.intern c library) (names.intern n library))
     | .trait n ms => names := ms.foldl (fun t m => t.intern m.name library) (names.intern n library)
     | .traitInfo n _ ds _ assocs _ =>
       names := assocs.foldl (fun t a => t.intern a library) (names.intern n library)
@@ -662,6 +668,7 @@ def namesOf (items : List Syntax.Item) (info : Syntax.ModuleInfo) (base : Syntax
       let forLibrary := libraryTypes.contains im.trait.base || match im.head with
         | .named n => libraryTypes.contains n
         | _ => false
+      names := names.intern (Syntax.implDictName im.trait.spelled im.head) (library || forLibrary)
       for d in im.methods do
         match d with
         | .fn m _ _ _ b => names := free (names.intern (Syntax.implFnName im.trait.spelled im.head m) (library || forLibrary)) b
@@ -932,7 +939,7 @@ def compileSource (src : String) (check : Bool := true)
   let (all, lowered) ← Trace.timed "lower what main reaches" fun _ => do
     match lowering with
     | some L =>
-      let st ← L.reach { L.start with kept := m.lower } roots
+      let st ← L.reach { L.start with kept := m.lower } (roots.filterMap L.names.fn?)
       -- (And the coercions applied in what they reach.)
       pure (Elab.reachable st.names roots (L.items st), some st)
     | none => pure (Elab.reachable resolved.info.names roots all, none)
@@ -956,13 +963,13 @@ def compileSource (src : String) (check : Bool := true)
       -- elaborated as each copy is. Not one given implementations, which is
       -- made only as copies for those it is given: checked, it is made where
       -- it is used.)
-      own.filter fun f => !reached.contains f && L.fns.contains f
-        && (L.blocks.traits.boundedAt[f]?).getD 0 == 0
+      own.filter fun f => !reached.contains f && (L.names.fn? f).any fun g =>
+        L.fns.contains g && (L.blocks.traits.boundedAt[g]?).getD 0 == 0
     | _, _ => []
   let aside : Task (Except String Unit) := Task.spawn fun _ =>
     match missing.isEmpty, lowering, lowered with
     | false, some L, some st => do
-      let st' ← L.reach st missing
+      let st' ← L.reach st (missing.filterMap L.names.fn?)
 
       match Trace.timed "elaborate what main does not reach" fun _ =>
           elaborate (Elab.reachable st'.names missing (L.items st')) blocks (names := st'.names)

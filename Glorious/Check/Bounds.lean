@@ -167,9 +167,9 @@ partial def toDictEShared (impls : Array ImplDecl) (marker : String → Bool) (d
       -- value, `()`: one, `Syntax.markerDict`, whatever its conditions are
       -- met by, which are not looked at.)
       if (impls[i]?.map fun im => marker (im.trait.base)).getD false then
-        pure (Elab.DictE.impl Syntax.markerDict [])
+        pure (Elab.DictE.impl (← fnName Syntax.markerDict) [])
       else
-      let fn := (impls[i]?.map (·.dictFn)).getD ""
+      let fn := (impls[i]?.map (·.dictFn)).getD default
       let subs ← subs.mapM (toDictEShared impls marker)
       let key := (fn, subs.map addrOf)
       match (← get).dictByShape[key]? with
@@ -197,7 +197,7 @@ partial def toDictEShared (impls : Array ImplDecl) (marker : String → Bool) (d
 
 partial def toDictE (impls : Array ImplDecl) : Traits.Dict → Elab.DictE
   | .given k => .param k
-  | .impl i subs => .impl ((impls[i]?.map (·.dictFn)).getD "") (subs.map (toDictE impls))
+  | .impl i subs => .impl ((impls[i]?.map (·.dictFn)).getD default) (subs.map (toDictE impls))
 
 instance : Inhabited Traits.STy := ⟨.var 0⟩
 
@@ -558,7 +558,7 @@ met (`settleBounds`): with the traits at arguments its bounds name, the
 conditions on types made from its implementation's parameters, and what
 it is given, each with this function's added. -/
 def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
-    (instSites : Array (FnName × Nat × Elab.SiteKind × String × List Ty)) (leafs : Array (Syntax.TraitKey × Nat × Ty))
+    (instSites : Array (FnName × Nat × Elab.SiteKind × Nat × List Ty)) (leafs : Array (Syntax.TraitKey × Nat × Ty))
     (heldIncl : List (Ty × Ty)) (d : FnDecl) (keyed : List (Syntax.TraitKey × Syntax.TraitKey × List Ty))
     (compound : List (String × Syntax.TraitKey × TyKey × Ty)) (givensOf : List (String × Traits.Givens Syntax.TraitKey)) :
     M (List (Syntax.TraitKey × Syntax.TraitKey × List Ty) × List (String × Syntax.TraitKey × TyKey × Ty)
@@ -734,9 +734,9 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
   -- Which instance of an effect each operation of the function is about,
   -- as the function's type has its type parameters.
   let mut vector : Array Ty := #[]
-  let mut table : Array (Nat × Elab.SiteKind × String × Nat × Nat) := #[]
+  let mut table : Array (Nat × Elab.SiteKind × Nat × Nat × Nat) := #[]
   for (owner, id, kind, name, tys) in instSites do
-    if owner == d.name then
+    if owner == d.fn then
       let mut whose : List Ty := []
       for ty in tys do
         let (ty, seen') ← openParams seen (← zonk ty)

@@ -30,30 +30,33 @@ def instName (x key : String) : String := s!"{x}@<{key}>"
 
 /-- What a function's text is rewritten by: its places, the types of this
 copy of it, the families with several instances, the functions that are
-copied, which effect each operation is of, and the function's own name with
-this copy's. -/
+copied, which effect each operation is of (each by its number), and the
+function with this copy. -/
 structure Copy where
-  table : List (Nat × SiteKind × String × Nat × Nat)
+  table : List (Nat × SiteKind × Nat × Nat × Nat)
   types : List TypeExpr
-  several : List String
-  copied : List String
-  opOf : List (String × String)
-  self : String × String
-  /-- The table, by which a body's names are read. -/
+  several : Std.HashSet Nat
+  copied : Std.HashSet Nat
+  opOf : Std.HashMap Nat Nat
+  self : Nat × Ident
+  /-- The table, by which a body's names are read, with every instance in
+  it (`Instances.names`). -/
   names : Syntax.Names := {}
 
 def Copy.key (c : Copy) (off len : Nat) : String :=
   ", ".intercalate (((c.types.drop off).take len).map TypeExpr.spell)
 
-/-- The name called at the call numbered `id`, as this copy has it. -/
-def Copy.callee (c : Copy) (id : Nat) (x : String) : String :=
+/-- The callee at the call numbered `id`, the function or operation
+numbered `x`, as this copy has it. -/
+def Copy.callee (c : Copy) (id : Nat) (x : Nat) : Option Ident :=
   let here := c.table.filter fun (i, _, _, _, _) => i == id && id != 0
-  match here.find? fun (_, kind, e, _, _) => kind == .op && c.opOf.lookup x == some e && c.several.contains e with
-  | some (_, _, _, off, len) => instName x (c.key off len)
+  let inst := fun (off len : Nat) => c.names.ident (instName (c.names.textOf x) (c.key off len))
+  match here.find? fun (_, kind, e, _, _) => kind == .op && c.opOf[x]? == some e && c.several.contains e with
+  | some (_, _, _, off, len) => some (inst off len)
   | none =>
     match here.find? fun (_, kind, f, _, _) => kind == .call && f == x && c.copied.contains x with
-    | some (_, _, _, off, len) => instName x (c.key off len)
-    | none => if x == c.self.1 then c.self.2 else x
+    | some (_, _, _, off, len) => some (inst off len)
+    | none => if x == c.self.1 then some c.self.2 else none
 
 /-- A function's body for one copy: each call with the instance's callee,
 each handler's arms of an effect it handles an instance of named so. -/
@@ -61,9 +64,8 @@ def copyRewrite (c : Copy) : Flat.FRewrite where
   onExpr go b e :=
     let named := fun (id : Nat) (f : Flat.ExprId) (args : Array Flat.ExprId) (tail : Bool) =>
       match b.expr f with
-      | .name q n => (c.names.global? n).map fun x => (do
-        let callee := c.callee id x
-        let f' ← Flat.pushExprAs (.name q (if callee == x then n else c.names.ident callee)) (b.idOf f)
+      | .name q n => (c.names.idOf n).map fun x => (do
+        let f' ← Flat.pushExprAs (.name q ((c.callee id x).getD n)) (b.idOf f)
         let args' ← args.mapM go.ex
         Flat.pushExprAs (if tail then .tailCall id f' args' else .call id f' args') (b.idOf e))
       | _ => none
@@ -81,9 +83,9 @@ def copyRewrite (c : Copy) : Flat.FRewrite where
           let ⟨pats, body⟩ := (← get).clause arm
           match pats with
           | [.ctor xn q ps] =>
-            let x := (c.names.global? xn).getD ""
-            let pats' := match (c.opOf.lookup x).bind fun e => handled.lookup e with
-              | some key => [Pattern.ctor (c.names.ident (instName x key)) q ps]
+            let x := (c.names.idOf xn).getD 0
+            let pats' := match (c.opOf[x]?).bind fun e => handled.lookup e with
+              | some key => [Pattern.ctor (c.names.ident (instName (c.names.textOf x) key)) q ps]
               | none => pats
             let body' ← body.mapM go.st
             Flat.pushClause ⟨pats', body'⟩
@@ -102,28 +104,30 @@ structure Instances where
   fn : Syntax.Item → List Syntax.Item
   /-- Any other item: an effect with several instances, one for each. -/
   other : Syntax.Item → List Syntax.Item
+  /-- The table of names, with each copy for an instance in it: a
+  function's as a copy of the function. -/
+  table : Syntax.Names
 
 /-- Each instance of an effect a program uses made an effect of its own, and
 each function that is about an instance of its caller's choosing written out
 for each choice. `written` has the effects with the types they declare. -/
 partial def instancesOf (b : Blocks) (written : List Item) : Except String Instances := do
-  let same : Instances := { names := fun f => [f], fn := fun i => [i], other := fun i => [i] }
+  let same : Instances := { names := fun f => [f], fn := fun i => [i], other := fun i => [i], table := b.names }
   let rec bare : Item → Item
     | .pub _ i => bare i
     | i => i
-  -- (The copies made are new names, by their text until the lowering
-  -- numbers them.)
-  let siteTypes := b.siteTypes.map fun (f, ts) => (f.name, ts)
-  let sites := b.sites.map fun (f, ts) => (f.name, ts)
-  let typesOf := fun (f : String) => (siteTypes.lookup f).getD []
-  let tableOf := fun (f : String) => (sites.lookup f).getD []
+  let siteTypes : Std.HashMap Nat (List (Option TypeExpr)) := b.siteTypes.foldl (fun m (f, ts) => m.insertIfNew f.id ts) {}
+  let sites : Std.HashMap Nat (List (Nat × SiteKind × Nat × Nat × Nat)) := b.sites.foldl (fun m (f, ts) => m.insertIfNew f.id ts) {}
+  let typesOf := fun (f : Nat) => siteTypes.getD f []
+  let tableOf := fun (f : Nat) => sites.getD f []
   -- A function is copied if some type of its places waits for a caller.
-  let copied := sites.filterMap fun (f, _) => if (typesOf f).any Option.isNone then some f else none
-  -- From the functions that wait for nobody, every copy that is called.
-  let roots : List (String × String × List TypeExpr) := sites.filterMap fun (f, _) =>
-    if copied.contains f then none else some (f, f, (typesOf f).filterMap id)
-  let rec reach (fuel : Nat) (todo done : List (String × String × List TypeExpr)) :
-      Except String (List (String × String × List TypeExpr)) :=
+  let copied : Std.HashSet Nat := b.sites.foldl (fun s (f, _) => if (typesOf f.id).any Option.isNone then s.insert f.id else s) {}
+  -- From the functions that wait for nobody, every copy that is called: each
+  -- the function, the copy's name and its types.
+  let roots : List (Nat × String × List TypeExpr) := b.sites.filterMap fun (f, _) =>
+    if copied.contains f.id then none else some (f.id, f.name, (typesOf f.id).filterMap id)
+  let rec reach (fuel : Nat) (todo done : List (Nat × String × List TypeExpr)) :
+      Except String (List (Nat × String × List TypeExpr)) :=
     match fuel, todo with
     | _, [] => pure done
     | 0, _ => throw "a function that performs an effect of its caller's choosing is used at ever more types: it calls itself at a type that holds the one it was called at"
@@ -133,59 +137,72 @@ partial def instancesOf (b : Blocks) (written : List Item) : Except String Insta
         let more := (tableOf f).filterMap fun (_, kind, g, off, len) =>
           if kind == .call && copied.contains g then
             let slice := (types.drop off).take len
-            some (g, instName g (", ".intercalate (slice.map TypeExpr.spell)), slice)
+            some (g, instName (b.names.textOf g) (", ".intercalate (slice.map TypeExpr.spell)), slice)
           else none
         reach fuel (more ++ rest) ((f, name, types) :: done)
   let all ← reach 100000 roots []
   -- The instances of each family, by how their types are written.
-  let mut found : List (String × List (String × List TypeExpr)) := []
+  let mut found : Std.HashMap Nat (List (String × List TypeExpr)) := {}
   for (f, _, types) in all do
     for (_, kind, e, off, len) in tableOf f do
       if kind == .op || kind == .handle then
         let slice := (types.drop off).take len
         let key := ", ".intercalate (slice.map TypeExpr.spell)
-        let known := (found.lookup e).getD []
+        let known := found.getD e []
         unless known.any (·.1 == key) do
-          found := (e, known ++ [(key, slice)]) :: found.filter (·.1 != e)
-  let several := found.filterMap fun (e, known) => if known.length > 1 then some e else none
+          found := found.insert e (known ++ [(key, slice)])
+  let several : Std.HashSet Nat := found.fold (fun s e known => if known.length > 1 then s.insert e else s) {}
   if several.isEmpty then return same
   let effects := written.filterMap fun i =>
     match bare i with
     | .effect name ps ops => some (name, ps, ops)
     | _ => none
-  let opOf := effects.flatMap fun (name, _, ops) => ops.map fun o => (o.name, name)
-  let copyOf := fun (f name : String) (types : List TypeExpr) (item : Syntax.Item) =>
-    let c : Copy := ⟨tableOf f, types, several, copied, opOf, (f, name), b.names⟩
+  let idOf := fun (x : String) => (b.names.ids[x]?).getD 0
+  let opOf : Std.HashMap Nat Nat := effects.foldl (fun m (name, _, ops) => ops.foldl (fun m o => m.insert (idOf o.name) (idOf name)) m) {}
+  -- (Each copy in the table: a function's as a copy of it, after it; an
+  -- instance's effect and operations.)
+  let mut table := b.names
+  for (f, name, _) in all do
+    let lib := ((b.names.infos[f]?).map (·.library)).getD false
+    table := table.intern name lib (if name == b.names.textOf f then none else some f)
+  for (name, _, ops) in effects do
+    if several.contains (idOf name) then
+      for (key, _) in found.getD (idOf name) [] do
+        table := ops.foldl (fun t o => t.intern (instName o.name key)) (table.intern (instName name key))
+  let names := table
+  let copyOf := fun (f : Nat) (name : String) (types : List TypeExpr) (item : Syntax.Item) =>
+    let c : Copy := ⟨tableOf f, types, several, copied, opOf, (f, names.ident name), names⟩
     match item with
     | .fn _ ps annots ret body => Syntax.Item.fn name ps annots ret ((copyRewrite c).body body)
     | other => other
   let rec bareF : Syntax.Item → Syntax.Item
     | .pub _ i => bareF i
     | i => i
-  let mineOf := fun (name : String) => all.filter (·.1 == name)
+  let mineOf := fun (name : String) => all.filter (·.1 == idOf name)
   pure
-    { names := fun name =>
+    { table
+      names := fun name =>
         match mineOf name with
         -- (No place of its own: as it is, unless it is one that is copied
         -- and nothing calls.)
-        | [] => if copied.contains name then [] else [name]
+        | [] => if copied.contains (idOf name) then [] else [name]
         | mine => mine.map (·.2.1)
       fn := fun item =>
         match item with
         | .fn name ps annots ret body =>
           match mineOf name with
-          | [] => if copied.contains name then [] else [item]
+          | [] => if copied.contains (idOf name) then [] else [item]
           | mine => mine.map fun (f, copy, types) => copyOf f copy types (.fn name ps annots ret body)
         | _ => [item]
       other := fun item =>
         match bareF item with
         | (.effect name ps ops) =>
-          if several.contains name then
+          if several.contains (idOf name) then
             -- One effect for each instance, with the family's types written in.
             let typed := (effects.find? (·.1 == name)).map fun (_, ps, ops) => (ps, ops)
             let (ps, ops) := typed.getD (ps, ops)
             let places := (ps.filter (·.kind matches .type | .row)).map (·.name)
-            ((found.lookup name).getD []).map fun (key, types) =>
+            (found.getD (idOf name) []).map fun (key, types) =>
               let σ := places.zip types
               (.effect (instName name key) (ps.filter (·.kind == .life)) (ops.map fun o =>
                 { o with name := instName o.name key, payload := o.payload.map (substTypeExpr σ)

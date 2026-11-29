@@ -50,16 +50,16 @@ the function being elaborated is given, or by an implementation, named by the
 function that makes it a value, given how each of its conditions is met. -/
 inductive DictE where
   | param (k : Nat)
-  | impl (fn : String) (subs : List DictE)
+  | impl (fn : Syntax.FnName) (subs : List DictE)
   deriving Inhabited, Hashable
 
 /-- An implementation of a trait: the function that makes it a value, how many
 conditions it has, and the function for each of the trait's, in the trait's
 order, with how many arguments it takes. -/
 structure ImplE where
-  dictFn : String
+  dictFn : Syntax.FnName
   conditions : Nat
-  methods : List (String × Nat)
+  methods : List (Syntax.FnName × Nat)
   /-- The trait it is of, by name. -/
   trait : String := ""
   deriving Hashable
@@ -176,7 +176,7 @@ structure TraitInfo where
   /-- The calls of a trait's function, each with which of the trait's it is. -/
   methods : List (Nat × Nat) := []
   /-- The functions that need bounds of their type parameters, and how many. -/
-  bounded : List (String × Nat) := []
+  bounded : List (Syntax.FnName × Nat) := []
   impls : List ImplE := []
   /-- Where a value is destroyed, each with the identity under which `dicts`
   says how its type is. -/
@@ -187,8 +187,8 @@ structure TraitInfo where
   looked up by (`index`): the first of each, as `lookup` finds it. -/
   dictsAt : Std.HashMap Nat (List DictE) := {}
   methodsAt : Std.HashMap Nat Nat := {}
-  boundedAt : Std.HashMap String Nat := {}
-  implsAt : Std.HashMap String ImplE := {}
+  boundedAt : Std.HashMap Syntax.FnName Nat := {}
+  implsAt : Std.HashMap Syntax.FnName ImplE := {}
   dropsAt : Std.HashMap DropSite Nat := {}
   /-- The sites of the parts of a name's value, by where the name is bound
   and the name, in the order `drops` has them. -/
@@ -200,8 +200,8 @@ structure TraitInfo where
   each set of them it is given (`Elab.untraitFn`), its calls of copies
   found by these numbers, and not by the implementations, of a size that
   grows with how deep the types are. -/
-  knownPool : Array (String × List Nat) := #[]
-  knownIds : Std.HashMap (String × List Nat) Nat := {}
+  knownPool : Array (Syntax.FnName × List Nat) := #[]
+  knownIds : Std.HashMap (Syntax.FnName × List Nat) Nat := {}
   knownOf : Std.HashMap USize Nat := {}
   /-- What the type parameters of an implementation are, by its dictionary
   object, those the checker found (`Check.St.dictTypes`); and by its
@@ -210,14 +210,14 @@ structure TraitInfo where
   knownTypes : Std.HashMap Nat (List (String × TypeExpr)) := {}
   /-- What each implementation, by the function that makes it a value,
   gives what its trait leaves to it (`Check.implAssocs`). -/
-  assocs : Std.HashMap String (List (String × TypeExpr)) := {}
+  assocs : Std.HashMap Syntax.FnName (List (String × TypeExpr)) := {}
 
 /-- Numbering the implementations with nothing left to be known: by object
 (none for one with a parameter left), by function and parts, and back. -/
 structure Numbering where
   byObject : Std.HashMap USize (DictE × Option Nat) := {}
-  ids : Std.HashMap (String × List Nat) Nat := {}
-  pool : Array (String × List Nat) := #[]
+  ids : Std.HashMap (Syntax.FnName × List Nat) Nat := {}
+  pool : Array (Syntax.FnName × List Nat) := #[]
 
 /-- A dictionary's number, and its parts', each object looked at once. -/
 partial def numberDict (d : DictE) : StateM Numbering (Option Nat) := do
@@ -247,8 +247,6 @@ partial def numberDict (d : DictE) : StateM Numbering (Option Nat) := do
 def firstOf {κ ν : Type} [BEq κ] [Hashable κ] (l : List (κ × ν)) : Std.HashMap κ ν :=
   l.foldl (fun m (k, v) => if m.contains k then m else m.insert k v) {}
 
-/-- The function that makes an implementation a value. -/
-def implDictName (trait : String) (head : Traits.Head) : String := s!"impl {trait} for {head.spell}"
 
 /-- What the elaborator looks up of a program's traits, by what it looks it
 up by. -/
@@ -272,13 +270,15 @@ def TraitInfo.index (t : TraitInfo) : TraitInfo :=
     -- those as any function for the implementations it is given.)
     boundedAt := firstOf (t.bounded ++ t.destroys.flatMap fun D =>
       if D.given == 0 then [] else
-      [(Syntax.implFnName Syntax.destroyTrait D.head Syntax.destroyFn, D.given),
-       ("%destroy from " ++ D.head.spell, D.given), ("%fields " ++ D.head.spell, D.given)])
+      ([Syntax.implFnName Syntax.destroyTrait D.head Syntax.destroyFn, Syntax.destroyFromName D.head,
+        Syntax.destroyFieldsName D.head].filterMap t.names.fn?).map (·, D.given))
     -- (And each destroyer's value: an implementation known as any other.)
     implsAt := firstOf ((t.impls.map fun im => (im.dictFn, im)) ++ t.destroys.map fun D =>
-      let dictFn := implDictName Syntax.destroyTrait D.head
+      let dictName := Syntax.implDictName Syntax.destroyTrait D.head
+      let dictFn := (t.names.fn? dictName).getD ⟨dictName, 0, false⟩
       (dictFn, ({ dictFn, conditions := D.given,
-                  methods := [(Syntax.implFnName Syntax.destroyTrait D.head Syntax.destroyFn, 1)], trait := Syntax.destroyTrait } : ImplE)))
+                  methods := ((t.names.fn? (Syntax.implFnName Syntax.destroyTrait D.head Syntax.destroyFn)).map (·, 1)).toList
+                  trait := Syntax.destroyTrait } : ImplE)))
     dropsAt := firstOf t.drops
     partsAt := t.drops.foldl (fun m (site, _) =>
       match site.name, site.assign with
@@ -659,8 +659,9 @@ structure Blocks where
   /-- For each function that performs or handles an operation of an effect
   with type parameters, or calls one that does: the places, by the number of
   the call, with which of `op`, `handle`, `call`, `ref` each is, the effect or
-  the function called, and where its types are among the function's. -/
-  sites : List (Syntax.FnName × List (Nat × SiteKind × String × Nat × Nat)) := []
+  the function called (by its number), and where its types are among the
+  function's. -/
+  sites : List (Syntax.FnName × List (Nat × SiteKind × Nat × Nat × Nat)) := []
   /-- Those types, each where it is known without knowing who calls the
   function. -/
   siteTypes : List (Syntax.FnName × List (Option Syntax.TypeExpr)) := []
@@ -1191,14 +1192,16 @@ implementation with nothing left to be known is a number here (`pool`: its
 function and its parts' numbers; `byId` back): so a copy is found, and a
 body written out, without implementations looked at again and again. -/
 structure Copies where
-  pool : Std.HashMap (String × List Nat) Nat := {}
-  byId : Array (String × List Nat) := #[]
-  byKey : Std.HashMap (String × List Nat × Bool) String := {}
-  /-- Each copy by its name: the function it is of, the implementations it
-  is for, and whether their places are dropped. -/
-  byName : Std.HashMap String (String × List Nat × Bool) := {}
+  /-- The table of names, with each copy in it as it is asked. -/
+  names : Syntax.Names := {}
+  pool : Std.HashMap (Syntax.FnName × List Nat) Nat := {}
+  byId : Array (Syntax.FnName × List Nat) := #[]
+  byKey : Std.HashMap (Syntax.FnName × List Nat × Bool) Syntax.FnName := {}
+  /-- Each copy by its number: the function it is of, the implementations
+  it is for, and whether their places are dropped. -/
+  byName : Std.HashMap Syntax.FnName (Syntax.FnName × List Nat × Bool) := {}
   /-- What `askCopy` added, in order (`LowerKept`). -/
-  asked : Array ((String × List Nat × Bool) × String) := #[]
+  asked : Array ((Syntax.FnName × List Nat × Bool) × Syntax.FnName) := #[]
   /-- The calls of the function being written out that are of a copy, by
   their numbers, each with the implementations it is for: named once the
   function's copies for effects are made (`callsCopied`), which name the
@@ -1206,13 +1209,13 @@ structure Copies where
   calls : Array (Nat × List Nat) := #[]
   /-- The spreads written out for a length (`spreadItem`), by the name each
   is called by: which, and the length. -/
-  spreads : Std.HashMap String (SpreadKind × Nat) := {}
+  spreads : Std.HashMap Syntax.FnName (SpreadKind × Nat) := {}
   /-- What the type parameters of each implementation numbered here are,
   of those made from what a function is given (`resolveDict`), where the
   checker found them (`TraitInfo.dictTypes`). -/
   types : Std.HashMap Nat (List (String × TypeExpr)) := {}
 
-def internId (f : String) (ids : List Nat) : StateM Copies Nat := do
+def internId (f : Syntax.FnName) (ids : List Nat) : StateM Copies Nat := do
   match (← get).pool[(f, ids)]? with
   | some n => pure n
   | none =>
@@ -1220,13 +1223,19 @@ def internId (f : String) (ids : List Nat) : StateM Copies Nat := do
     modify fun c => { c with pool := c.pool.insert (f, ids) n, byId := c.byId.push (f, ids) }
     pure n
 
-def askCopy (fn : String) (ids : List Nat) (drop : Bool) : StateM Copies String := do
+/-- The copy of `fn` for the implementations `ids`, in the table as a copy
+of `fn` (`NameInfo.copyOf`), the library's where `fn` is. -/
+def askCopy (fn : Syntax.FnName) (ids : List Nat) (drop : Bool) : StateM Copies Syntax.FnName := do
   let key := (fn, ids, drop)
   if let some name := (← get).byKey[key]? then return name
-  let name := s!"{fn}⟨{",".intercalate (ids.map toString)}⟩{if drop then "'" else ""}"
-  modify fun c => { c with byKey := c.byKey.insert key name, byName := c.byName.insert name key
-                           asked := c.asked.push (key, name) }
-  pure name
+  let text := s!"{fn.name}⟨{",".intercalate (ids.map toString)}⟩{if drop then "'" else ""}"
+  modifyGet fun c =>
+    -- (The table taken out first, so that it is held once and grows in place.)
+    let names := c.names
+    let c := { c with names := .taken }
+    let (names, name) := names.internFn text fn.library (some fn.id)
+    (name, { c with names, byKey := c.byKey.insert key name, byName := c.byName.insert name key
+                    asked := c.asked.push (key, name) })
 
 /-- Which of the prelude's spreads `g` is. -/
 def spreadKind (g : String) : Option SpreadKind :=
@@ -1238,10 +1247,10 @@ def spreadKind (g : String) : Option SpreadKind :=
 
 /-- How long a list is, by the implementation of `Spread` it has: one for
 `()`, or one for its first and rest given the rest's. -/
-def spreadLength (implsAt : Std.HashMap String ImplE) (byId : Array (String × List Nat)) (i : Nat) : Nat → Option Nat
+def spreadLength (implsAt : Std.HashMap Syntax.FnName ImplE) (byId : Array (Syntax.FnName × List Nat)) (i : Nat) : Nat → Option Nat
   | 0 => none
   | fuel + 1 =>
-    let spread := fun (f : String) => (implsAt[f]?).any (·.trait == "Spread")
+    let spread := fun (f : Syntax.FnName) => (implsAt[f]?).any (·.trait == "Spread")
     match byId[i]? with
     | some (f, []) => if spread f then some 0 else none
     -- (The rest's `Spread` first; after it, how what is held is destroyed,

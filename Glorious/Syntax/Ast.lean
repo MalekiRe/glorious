@@ -494,6 +494,10 @@ structure Names where
   nodes : Std.HashMap UInt64 Node := builtinKeys.foldl (fun m k => m.insert k.id k) {}
   deriving Inhabited
 
+/-- No table, not even the builtin names: what a table is left as while it is
+taken out to grow in place. -/
+def Names.taken : Names := { infos := #[], ids := {}, nodes := {} }
+
 /-- The number of the builtin name `n` (`builtinNames`), none where it is
 not one. -/
 def builtinId? (n : String) : Option Nat := builtinNames.idxOf? n
@@ -661,8 +665,24 @@ instance : Hashable FnName := ⟨fun f => hash f.id⟩
 def Names.fn? (t : Names) (text : String) : Option FnName :=
   (t.ids[text]?).map fun i => ⟨text, i, ((t.infos[i]?).map (·.library)).getD false⟩
 
+/-- The function numbered `i`. -/
+def Names.fnAt (t : Names) (i : Nat) : FnName :=
+  ⟨t.textOf i, i, ((t.infos[i]?).map (·.library)).getD false⟩
+
+/-- The function what a body names is, by its number or text: none of a
+local or of what the table does not name. -/
+def Names.fnOf? (t : Names) (x : Ident) : Option FnName := (t.idOf x).map t.fnAt
+
+/-- `text` in the table (`Names.intern`), as the function it names. -/
+def Names.internFn (t : Names) (text : String) (library : Bool := false) (copyOf : Option Nat := none) : Names × FnName :=
+  let t := t.intern text library copyOf
+  (t, (t.fn? text).getD ⟨text, 0, library⟩)
+
 /-- The one that is no function: what no body is of. -/
 def FnName.none : FnName := ⟨"", 0, false⟩
+
+/-- How a body names the function `f`. -/
+def FnName.ident (f : FnName) : Ident := .glob f.id
 
 instance : CoeOut FnName String := ⟨(·.name)⟩
 instance : ToString FnName := ⟨(·.name)⟩
@@ -905,6 +925,15 @@ def lastSegment (name : String) : String :=
 
 /-- The function of an implementation: `method` of `trait` for `head`. -/
 def implFnName (trait : String) (head : Traits.Head) (method : String) : String := s!"{trait}::{method}@{head.spell}"
+
+/-- The function that makes an implementation a value. -/
+def implDictName (trait : String) (head : Traits.Head) : String := s!"impl {trait} for {head.spell}"
+
+/-- The functions the elaborator writes of how a type's values are
+destroyed (`Elab.destroyFns`): its own `Drop` and then its parts', and its
+parts alone. -/
+def destroyFromName (head : Traits.Head) : String := "%destroy from " ++ head.spell
+def destroyFieldsName (head : Traits.Head) : String := "%fields " ++ head.spell
 
 /-- A written type with each type directly in it made by `f`. -/
 def TypeExpr.mapParts (f : TypeExpr → TypeExpr) : TypeExpr → TypeExpr
@@ -1164,6 +1193,17 @@ out for each type that is (`writeNils`). -/
 def nilTrait : String := "NilRepresented"
 
 def destroyFn : String := "%destroy"
+
+/-- The types every program can destroy that no program declares: `Int`,
+callables, references, the scalars and tuples of up to 16 (`Check.declareTraits`). -/
+def destroyHeads : List Traits.Head :=
+  [.named "Int", .callable, .reference] ++ scalars.map (fun (n, _) => .named n) ++ (List.range 17).map .tuple
+
+/-- The names of how `head`'s values are destroyed: the implementation's
+value and function, and the elaborator's functions (`destroyFromName`,
+`destroyFieldsName`). -/
+def destroyNames (head : Traits.Head) : List String :=
+  [implDictName destroyTrait head, implFnName destroyTrait head destroyFn, destroyFromName head, destroyFieldsName head]
 
 
 /-- Said of a block, as `spreadMark` is: it is written where a value that is

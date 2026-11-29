@@ -14,7 +14,7 @@ job_part JobOut1 outPart1 putPart1 clearPart1 restorePart1 [
   stays : Array (Ty × Syntax.Said),
   lateStays : Array (Ty × Syntax.Said),
   statics : Array (Ty × Syntax.Said),
-  pendingCopies : Array (String × FnDecl),
+  pendingCopies : Array (FnName × FnDecl),
   useDecls : MapO TyHead (Bool × Bool),
   movedCells : ListO Nat,
   placedVals : ListO Nat,

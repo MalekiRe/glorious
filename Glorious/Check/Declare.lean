@@ -771,8 +771,9 @@ def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Hea
           cargs := cargs ++ [← zonk (← resolveType pmap false b)]
         let whole := if cargs.isEmpty then whole else Ty.tuple (whole :: cargs)
         extraEqual := extraEqual ++ [(whole, asked, name, ← resolveType pmap false body)]
+  let dictFn ← fnName (Syntax.implDictName tr.spelled head)
   pure ({ trait := tr, head, params := args, context := ctx, methods, uses, blanket, askedOnly,
-          dictFn := Elab.implDictName tr.spelled head, targs, assocs, pvars, fixed, equal, generic, extra,
+          dictFn, targs, assocs, pvars, fixed, equal, generic, extra,
           gatParams, extraEqual, typeParams := params }, arity)
 
 /-- An implementation read (`readImpl`) added to those before it: not one of
@@ -878,9 +879,9 @@ def declareTraits (items : List Item)
   if (← get).dropMode then
     unless ((← get).traitFns? Syntax.destroyTrait).isSome do
       modify fun s => { s with traits := s.traits.insert (s.headOf Syntax.destroyTrait) [Syntax.destroyFn] }
-    let builtin : List (Traits.Head × Nat × List Nat) :=
-      [(.named "Int", 0, []), (.callable, 0, []), (.reference, 0, [])] ++ Syntax.scalars.map (fun (n, _) => (.named n, 0, []))
-      ++ (List.range 17).map fun n => (.tuple n, n, List.range n)
+    let builtin : List (Traits.Head × Nat × List Nat) := Syntax.destroyHeads.map fun
+      | .tuple n => (.tuple n, n, List.range n)
+      | h => (h, 0, [])
     let st ← get
     let declared := st.types.toList.map fun (head, decl) =>
       let name := head.name
@@ -899,6 +900,7 @@ def declareTraits (items : List Item)
         let drops := ((← get).kimpls.firstFor Syntax.dropKey head).map (·.context)
         let keys := own ++ (drops.getD []).filter (!own.contains ·)
         let ctx := keys.map fun (c, j) => (c.base, j)
+        let dictFn ← fnName (Syntax.implDictName Syntax.destroyTrait head)
         modify fun s =>
           { s with
             implsByBase := s.implsByBase.insert (s.headOf Syntax.destroyTrait)
@@ -907,7 +909,7 @@ def declareTraits (items : List Item)
               ((s.implsByHead.getD (s.headOf Syntax.destroyTrait, head) #[]).push s.impls.size)
             impls := s.impls.push
               ⟨Syntax.destroyKey, head, [], none, false, (List.range arity).map (s!"T{·}"), ctx, [],
-                Elab.implDictName Syntax.destroyTrait head, [], [], [], [], [], false, [], [], [], []⟩
+                dictFn, [], [], [], [], [], false, [], [], [], []⟩
             kimpls := s.kimpls.push ⟨Syntax.destroyKey, head, arity, keys⟩ }
   -- What `Traits.coherent` asks of the implementations.
   -- (As sets: the same answers as `Traits.noOverlap` and `noConsOverlap`.)

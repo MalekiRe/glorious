@@ -994,14 +994,14 @@ partial def expandProjs (tpl : List ((Nat × String) × TypeExpr)) : TypeExpr �
 /-- The environment of a program for the forward typing. -/
 def envOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (nodeTys : Std.HashMap Syntax.FnName (Std.HashMap Nat TypeExpr))
     (nodeInsts : Std.HashMap Syntax.FnName (Std.HashMap Nat (List (InstKey × Option TypeExpr))) := {})
-    (implTypes : Std.HashMap String (List (String × TypeExpr)) := {})
-    (projTypes : Std.HashMap String (List ((Nat × String) × TypeExpr)) := {}) :
+    (implTypes : Std.HashMap Syntax.FnName (List (String × TypeExpr)) := {})
+    (projTypes : Std.HashMap Syntax.FnName (List ((Nat × String) × TypeExpr)) := {}) :
     Except String Env := do
   let g ← Elab.collectDeclared names items
   let decls := { declsOf items g with names }
   -- (Each copy's types with what it reads of its implementations' types
   -- that take types written out, `expandProjs`.)
-  let ex := fun (owner : String) (te : TypeExpr) => expandProjs (projTypes.getD owner []) te
+  let ex := fun (owner : String) (te : TypeExpr) => expandProjs (((names.fn? owner).bind (projTypes[·]?)).getD []) te
   let said := out.fnNodes.fold (fun m f (owner, clauses) =>
     let base := names.root owner
     match (names.fn? owner).bind (nodeTys[·]?) <|> (names.fn? base).bind (nodeTys[·]?) with
@@ -1043,11 +1043,11 @@ def envOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (nodeTy
     | none => s) {}
   let implTypes := out.fnNodes.fold (fun m f (owner, _) =>
     if out.fnNames[f]? != some s!"`{owner}`" then m else
-    match implTypes[owner]? with
+    match (names.fn? owner).bind (implTypes[·]?) with
     | some ts => m.insert f ts
     | none => m) {}
   let projTypes := out.fnNodes.fold (fun m f (owner, _) =>
-    match projTypes[owner]? with
+    match (names.fn? owner).bind (projTypes[·]?) with
     | some ts => m.insert f ts
     | none => m) {}
   let phantoms := selfTy.fold (fun m f te =>
@@ -1154,8 +1154,8 @@ partial def declsFor (d : Decls) (types : List Ty) (rows : List (Nat × List Ty)
 those use. -/
 def typesOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (nodeTys : Std.HashMap Syntax.FnName (Std.HashMap Nat TypeExpr))
     (nodeInsts : Std.HashMap Syntax.FnName (Std.HashMap Nat (List (InstKey × Option TypeExpr))) := {})
-    (implTypes : Std.HashMap String (List (String × TypeExpr)) := {})
-    (projTypes : Std.HashMap String (List ((Nat × String) × TypeExpr)) := {}) :
+    (implTypes : Std.HashMap Syntax.FnName (List (String × TypeExpr)) := {})
+    (projTypes : Std.HashMap Syntax.FnName (List ((Nat × String) × TypeExpr)) := {}) :
     Except String Types := do
   let env ← envOf items out names nodeTys nodeInsts implTypes projTypes
   let p := out.program

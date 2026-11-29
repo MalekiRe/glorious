@@ -870,7 +870,7 @@ def copyAt (call : Nat) (ids : List Nat) : StateM Copies Unit :=
 what its conditions are met by: called by name, or (at the call `call`, or
 asked now where none) its copy for those. -/
 def methodOf (tr : TraitInfo) (env : Array Nat) (d : DictE) (idx : Nat) (call : Option Nat := none) :
-    StateM Copies (Option String) := do
+    StateM Copies (Option Syntax.FnName) := do
   let some n ← resolveDict tr env d | return none
   let some (dictFn, subs) := (← get).byId[n]? | return none
   let some (fn, _) := (tr.implsAt[dictFn]?).bind (·.methods[idx]?) | return none
@@ -881,7 +881,7 @@ def methodOf (tr : TraitInfo) (env : Array Nat) (d : DictE) (idx : Nat) (call : 
 
 /-- The function `g` at the call `call`, given the implementations `ds`:
 itself, or its copy for them (`copyAt`). -/
-def copyFor (tr : TraitInfo) (env : Array Nat) (call : Nat) (g : String) (ds : List DictE) : StateM Copies String := do
+def copyFor (tr : TraitInfo) (env : Array Nat) (call : Nat) (g : Syntax.FnName) (ds : List DictE) : StateM Copies Syntax.FnName := do
   let mut ids : Array Nat := #[]
   for d in ds do
     let some n ← resolveDict tr env d | return g
@@ -889,12 +889,14 @@ def copyFor (tr : TraitInfo) (env : Array Nat) (call : Nat) (g : String) (ds : L
   -- (A list of values spread, `Prelude`'s `spread_split`, `spread_cons`
   -- and `spread_snoc`: written out for its length, known from how the list
   -- has `Spread`: one implementation for each of its parts.)
-  if let some kind := spreadKind g then
+  if let some kind := spreadKind g.name then
     for i in ids do
       if let some n := spreadLength tr.implsAt (← get).byId i 4096 then
-        let name := s!"{g} of {n}"
-        modify fun c => { c with spreads := c.spreads.insert name (kind, n) }
-        return name
+        return ← modifyGet fun c =>
+          let names := c.names
+          let c := { c with names := .taken }
+          let (names, name) := names.internFn s!"{g.name} of {n}"
+          (name, { c with names, spreads := c.spreads.insert name (kind, n) })
   copyAt call ids.toList
   pure g
 
@@ -908,9 +910,9 @@ def destroyCall (tr : TraitInfo) (env : Array Nat) (d : DictE) (value : Expr) : 
   match ← methodOf tr env d 0 with
   | some fn =>
     -- (A callable is given up where it is.)
-    if fn == Syntax.implFnName Syntax.destroyTrait .callable Syntax.destroyFn then
+    if some fn == tr.names.fn? (Syntax.implFnName Syntax.destroyTrait .callable Syntax.destroyFn) then
       pure (.call dropCallId (.name none Known.cancel) [value])
-    else pure (.call dropCallId (.name none (tr.names.ident fn)) [value])
+    else pure (.call dropCallId (.name none fn.ident) [value])
   | none => pure (.call dropCallId (.name none Known.undestroyed) [value])
 
 /-- The call that destroys what the local `x` holds, if `site` is a place
@@ -937,10 +939,11 @@ each is called. The type's own `Drop` runs first, if it has one, and then
 each field that has something to destroy, the last declared first. (Each
 body's locals by their numbers: `%value` the first, `%n` or `%held` the
 second, a constructor's parts from there.) -/
-def destroyersOf (tr : TraitInfo) (D : Destroy) (env : Array Nat) (names : String → String) :
+def destroyersOf (tr : TraitInfo) (D : Destroy) (env : Array Nat) (names : String → Syntax.FnName) :
     StateM Copies (List Item) := do
   let unit := Expr.tuple []
   let name := fun (x : String) => Expr.name none (tr.names.ident x)
+  let own := fun (x : String) => Expr.name none (names x).ident
   let value : Ident := .loc 0
   let second : Ident := .loc 1
   let local_ := fun (x : Ident) => Expr.name none x
@@ -948,16 +951,16 @@ def destroyersOf (tr : TraitInfo) (D : Destroy) (env : Array Nat) (names : Strin
   let blank := [(none : Option TypeExpr)]
   -- A `[T; N]`: its elements one by one, from the last.
   if let (true, [(_, [some element])]) := (D.array, D.ctors) then
-    let from_ := "%destroy from " ++ D.head.spell
+    let from_ := Syntax.destroyFromName D.head
     let before := Expr.call dropCallId (name "int_sub") [local_ second, .int 1]
     let length := Expr.call dropCallId (name "fixed_len") [local_ value]
     let one ← destroyCall tr env element (.call dropCallId (name "fixed_get") [local_ value, before])
-    return [Item.fnOf (names method) blank none
-        [.mk [.var value] [.expr (.call dropCallId (name (names from_)) [local_ value, length])]] #["%value"],
-      Item.fnOf (names from_) (blank ++ [none]) none
+    return [Item.fnOf (names method).name blank none
+        [.mk [.var value] [.expr (.call dropCallId (own from_) [local_ value, length])]] #["%value"],
+      Item.fnOf (names from_).name (blank ++ [none]) none
         [.mk [.wild, .int 0] [.expr unit],
           .mk [.var value, .var second]
-            [.expr one, .expr (.tailCall dropCallId (name (names from_)) [local_ value, before])]] #["%value", "%n"]]
+            [.expr one, .expr (.tailCall dropCallId (own from_) [local_ value, before])]] #["%value", "%n"]]
   let mut clauses : List Clause := []
   let mut partNames : Array String := #[]
   for (ctor, parts) in D.ctors do
@@ -980,16 +983,16 @@ def destroyersOf (tr : TraitInfo) (D : Destroy) (env : Array Nat) (names : Strin
   match D.hook with
   | some d =>
     let hook ← match ← methodOf tr env d 0 with
-      | some fn => pure fn
-      | none => pure "%undestroyed"
-    let fields := "%fields " ++ D.head.spell
-    pure ([Item.fnOf (names method) blank none
+      | some fn => pure fn.ident
+      | none => pure Known.undestroyed
+    let fields := Syntax.destroyFieldsName D.head
+    pure ([Item.fnOf (names method).name blank none
         [.mk [.var value]
-          ([.letMut second (local_ value), .expr (.call dropCallId (name hook) [.ref true second])]
-            ++ (if inner then [.expr (.call dropCallId (name (names fields)) [local_ second])]
+          ([.letMut second (local_ value), .expr (.call dropCallId (.name none hook) [.ref true second])]
+            ++ (if inner then [.expr (.call dropCallId (own fields) [local_ second])]
                 else [.expr unit]))] #["%value", "%held"]]
-      ++ (if inner then [Item.fnOf (names fields) blank none clauses partNames] else []))
-  | none => pure [Item.fnOf (names method) blank none clauses partNames]
+      ++ (if inner then [Item.fnOf (names fields).name blank none clauses partNames] else []))
+  | none => pure [Item.fnOf (names method).name blank none clauses partNames]
 
 mutual
 
@@ -1106,14 +1109,14 @@ private partial def untraitCall (tr : TraitInfo) (env : Array Nat) (owner : Synt
     -- implementation's conditions are met by.
     let callee := (← get).idOf f
     match ← (methodOf tr env d idx (some id) : StateM Copies _) with
-    | some fn => mk (← pushExprAs (.name none (tr.names.ident fn)) callee) args
+    | some fn => mk (← pushExprAs (.name none fn.ident) callee) args
     | none => mk (← pushExprAs (.name none Known.unresolved) callee) args
   -- (A machine operation is given no implementation: it is no function.)
   | some ds, none =>
-    match ((← get).bare? f).bind tr.names.global? with
+    match ((← get).bare? f).bind tr.names.fnOf? with
     | some g =>
-      if isIntrinsic g then mk f args
-      else mk (← pushExprAs (.name none (tr.names.ident (← (copyFor tr env id g ds : StateM Copies _)))) ((← get).idOf f)) args
+      if isIntrinsic g.name then mk f args
+      else mk (← pushExprAs (.name none (← (copyFor tr env id g ds : StateM Copies _)).ident) ((← get).idOf f)) args
     | none => mk (← untraitExpr tr env owner f) args
   | _, _ => mk (← untraitExpr tr env owner f) args
 
@@ -1275,7 +1278,7 @@ def untraitFn (tr : TraitInfo) (env : Array Nat) (name : String) (params : List 
 /-- A function's calls of copies (`Copies.calls`) written as calls of them,
 of the function each calls as it is now named (a copy for an effect's
 instance, `name@<..>`, where it is one). -/
-def callsCopied (names : Syntax.Names) (calls : Std.HashMap Nat (List Nat)) : Syntax.Item → StateM Copies Syntax.Item
+def callsCopied (calls : Std.HashMap Nat (List Nat)) : Syntax.Item → StateM Copies Syntax.Item
   | .fn name ps annots ret b => do
     if calls.isEmpty then return .fn name ps annots ret b
     let mut b := b
@@ -1283,9 +1286,9 @@ def callsCopied (names : Syntax.Names) (calls : Std.HashMap Nat (List Nat)) : Sy
       match b.exprs[i]! with
       | .call c f args | .tailCall c f args =>
         if let some ids := calls[c]? then
-          if let some g := (b.bare? f).bind names.global? then
+          if let some g := (b.bare? f).bind (← get).names.fnOf? then
             let copy ← askCopy g ids true
-            let (fe, b') := b.add (.name none (names.ident copy)) (some (b.idOf f))
+            let (fe, b') := b.add (.name none copy.ident) (some (b.idOf f))
             b := { b' with exprs := b'.exprs.set! i (match b'.exprs[i]! with
               | .tailCall .. => .tailCall c fe args
               | _ => .call c fe args) }
@@ -1324,17 +1327,18 @@ destroyer, made for how the type's parameters are destroyed. -/
 def untraitExtra (tr : TraitInfo) : List Untraited :=
   tr.destroys.flatMap fun D =>
     let method := Syntax.implFnName Syntax.destroyTrait D.head Syntax.destroyFn
-    let own := [method, "%destroy from " ++ D.head.spell, "%fields " ++ D.head.spell]
+    let own := [method, Syntax.destroyFromName D.head, Syntax.destroyFieldsName D.head]
     own.map fun n => .fn n fun env => do
       -- (The others it calls, each for the same, as the copier names them.)
-      let mut names : Std.HashMap String String := {}
+      let fnOf := fun (o : String) => (tr.names.fn? o).getD ⟨o, 0, false⟩
+      let mut names : Std.HashMap String Syntax.FnName := {}
       for o in own do
-        let called ← if env.isEmpty then pure o else askCopy o env.toList true
+        let called ← if env.isEmpty then pure (fnOf o) else askCopy (fnOf o) env.toList true
         names := names.insert o called
-      let items ← destroyersOf tr D env (fun o => names.getD o o)
+      let items ← destroyersOf tr D env (fun o => names.getD o (fnOf o))
       -- (Under its own name, as any function is made: named as the copy it
       -- is asked by after, `renamed`.)
-      let mine := names.getD n n
+      let mine := (names.getD n (fnOf n)).name
       pure (match items.find? fun | .fn m .. => m == mine | _ => false with
         | some (.fn _ ps annots ret b) => .fn n ps annots ret b
         | _ => Item.fnOf n [] none [])
@@ -1506,19 +1510,24 @@ def reachable (names : Syntax.Names) (roots : List String) (items : List Syntax.
   let items := if wanted && !defined then
       Syntax.Item.fn neverName [] [] none (Flat.ofClauses [.mk [] [.expr (.tailCall 0 (.name none Known.never) [])]]) :: items
     else items
-  let bodies : Std.HashMap String (List String) := items.foldl (init := {}) fun acc item =>
+  -- (By the numbers the table gives them.)
+  let idOf := fun (x : String) => names.ids[x]?
+  let add := fun (acc : Std.HashMap Nat (List Nat)) (name : String) (uses : List Ident) =>
+    match idOf name with
+    | some i => acc.insert i ((acc.getD i []) ++ uses.filterMap names.idOf)
+    | none => acc
+  let bodies : Std.HashMap Nat (List Nat) := items.foldl (init := {}) fun acc item =>
     match item with
-    | .fn name _ _ _ b =>
-      acc.insert name ((acc.getD name []) ++ (b.fvClauses b.roots).filterMap names.global?)
+    | .fn name _ _ _ b => add acc name (b.fvClauses b.roots)
     -- (A name for an expression, a constant's: what the expression uses.)
-    | .alias name b e => acc.insert name ((acc.getD name []) ++ (b.fvExpr [] e).filterMap names.global?)
+    | .alias name b e => add acc name (b.fvExpr [] e)
     | _ => acc
-  let mut seen : Std.HashSet String := {}
-  let mut todo := roots
+  let mut seen : Std.HashSet Nat := {}
+  let mut todo := roots.filterMap idOf
   let mut fuel := items.length + roots.length + 1
   while fuel > 0 && !todo.isEmpty do
     fuel := fuel - 1
-    let mut next : List String := []
+    let mut next : List Nat := []
     for name in todo do
       unless seen.contains name do
         seen := seen.insert name
@@ -1526,7 +1535,7 @@ def reachable (names : Syntax.Names) (roots : List String) (items : List Syntax.
           if bodies.contains m && !seen.contains m then next := m :: next
     todo := next
   items.filter fun
-    | .fn name _ _ _ _ => seen.contains name
+    | .fn name _ _ _ _ => (idOf name).any seen.contains
     | _ => true
 
 /-- Elaborate a program. `blocks` is what the checker learnt about its blocks;
