@@ -594,23 +594,11 @@ structure GroupUse where
   owner : FnName
   pos : Option Syntax.Here
 
-/-- A type as a node of the table of types (`St.tyNodes`): its head and its
-parts' numbers in the table, what it performs and holds not part of it (as
-`TypeExpr.keyed`). Only a type with no unknown in it is one: a type made
-twice is one node, and two are the same type where their numbers are. -/
-inductive TyNode where
-  | con (head : Nat) (args : Array Nat)
-  | tuple (args : Array Nat)
-  | fn (params : Array Nat) (ret : Nat)
-  | ref (uniq : Bool) (inner : Nat)
-  | rigid (r : Rigid)
-  deriving BEq, Hashable, Inhabited
-
-/-- The number of each node of the table. Put on another's in the order of
-the jobs that made them (`Check.putOut`): a node a job before made keeps
-that one's number. -/
+/-- The number of each type of the table (`Syntax.Names.nodes`), as a job
+left it. Put on another's in the order of the jobs that made them
+(`Check.putOut`): a type a job before numbered keeps that one's number. -/
 structure TyIds where
-  map : Std.HashMap TyNode Nat := {}
+  map : Std.HashMap Syntax.Node Nat := {}
   deriving Inhabited
 
 /-- A type as a key, what it performs and holds not part of it (`tyKey`):
@@ -633,10 +621,10 @@ structure St where
   when it was: one made later it does not hold (`holderOf`). -/
   bindLoans : Std.HashMap Nat Nat := {}
   tys : Store (Option Ty) := {}
-  /-- The table of types: each node by its number (`TyNode`), and each
-  number by its node. -/
-  tyNodes : Store TyNode := {}
+  /-- The table of types (`Syntax.Names.nodes`): each type's number, and the
+  next a type is given, numbered from a place of its own in each job. -/
   tyIds : TyIds := {}
+  tyNext : Nat := 0
   rows : Store (Option Row) := {}
   /-- Capture variables of function types written in declarations. -/
   monoCaps : List Nat := []

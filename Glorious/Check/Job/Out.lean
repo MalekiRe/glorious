@@ -177,7 +177,7 @@ instance : Out (Traits.ImplIndex Syntax.TraitKey) (Array (Traits.Impl Syntax.Tra
   put a d := if d.isEmpty then a else .ofArray (a.impls ++ d)
 
 /-- (A node a job before made keeps that one's number.) -/
-instance : Out TyIds (MapO TyNode Nat) where
+instance : Out TyIds (MapO Syntax.Node Nat) where
   out p b := Out.out p.map b.map
   put a d := { map := d.foldl (fun m (k, v) => m.insertIfNew k v) a.map }
 

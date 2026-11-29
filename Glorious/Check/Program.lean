@@ -131,8 +131,7 @@ def jumpedFor (s : St) (j : Nat) (gap : Nat := runGap) : St :=
     capEdges := s.capEdges.jumpTo (at_ s.capEdges.size)
     capEdgeNames := s.capEdgeNames.jumpTo (at_ s.capEdges.size)
     loans := s.loans.jumpTo (at_ s.loans.size), rigidKeys := s.rigidKeys.jumpTo (at_ s.rigidKeys.size)
-    tyNodes := s.tyNodes.jumpTo (at_ s.tyNodes.size)
-    brands := at_ s.brands, dropAsked := at_ s.dropAsked }
+    tyNext := at_ s.tyNext, brands := at_ s.brands, dropAsked := at_ s.dropAsked }
 
 /-- Did the `j`-th job stay below where the next one's ids start? -/
 def stayedBelow (s from_ : St) (j : Nat) (gap : Nat := runGap) : Bool :=
@@ -140,7 +139,7 @@ def stayedBelow (s from_ : St) (j : Nat) (gap : Nat := runGap) : Bool :=
   below s.tys.size from_.tys.size && below s.rows.size from_.rows.size
     && below s.caps.size from_.caps.size && below s.capEdges.size from_.capEdges.size
     && below s.loans.size from_.loans.size && below s.rigidKeys.size from_.rigidKeys.size
-    && below s.tyNodes.size from_.tyNodes.size
+    && below s.tyNext from_.tyNext
     && below s.brands from_.brands && below s.dropAsked from_.dropAsked
 
 /-- The captures of a type, in the order it has them, with those of what a
@@ -412,7 +411,7 @@ def jumpRoom (s pre : St) (i : Nat) : Bool :=
   let room := fun (now was : Nat) => now ≤ at_ was
   room s.tys.size pre.tys.size && room s.rows.size pre.rows.size && room s.caps.size pre.caps.size
     && room s.capEdges.size pre.capEdges.size && room s.loans.size pre.loans.size
-    && room s.rigidKeys.size pre.rigidKeys.size && room s.tyNodes.size pre.tyNodes.size
+    && room s.rigidKeys.size pre.rigidKeys.size && room s.tyNext pre.tyNext
     && room s.brands pre.brands && room s.dropAsked pre.dropAsked
 
 /-- The state with what is made next numbered from where the `i`-th group
@@ -426,8 +425,7 @@ def jumpedTo (s pre : St) (i : Nat) : St :=
     capEdges := s.capEdges.jumpTo (at_ pre.capEdges.size)
     capEdgeNames := s.capEdgeNames.jumpTo (at_ pre.capEdges.size)
     loans := s.loans.jumpTo (at_ pre.loans.size), rigidKeys := s.rigidKeys.jumpTo (at_ pre.rigidKeys.size)
-    tyNodes := s.tyNodes.jumpTo (at_ pre.tyNodes.size)
-    brands := at_ pre.brands, dropAsked := at_ pre.dropAsked }
+    tyNext := at_ pre.tyNext, brands := at_ pre.brands, dropAsked := at_ pre.dropAsked }
 
 /-- What a function shows the functions that call it: its scheme written
 out whole, and what the checker keeps of it by its name for its callers
@@ -1200,9 +1198,17 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
           | some t => pure (p, (← zonk t).writtenRigid projAt)
           | none => pure (p, none))
       nodeInsts := nodeInsts.insert n m
-    pure { names := (← get).modules.names, bodies, places, nodeTys, nodeInsts
+    pure { names := { (← get).modules.names with nodes := (← get).tyIds.map, nodesNext := (← get).tyNext }
+           bodies, places, nodeTys, nodeInsts
            traits := traitInfo.index
            sites := s.siteTable, siteTypes := s.siteTypes }).run st
+
+/-- The state with the types of the table of names (`Syntax.Names.nodes`) it
+does not number yet: what an earlier compile went on to, which this one goes
+on from. -/
+def withTable (s : St) (modules : Syntax.ModuleInfo) : St :=
+  { s with tyIds := { map := modules.names.nodes.fold (fun m n i => m.insertIfNew n i) s.tyIds.map }
+           tyNext := max s.tyNext modules.names.nodesNext }
 
 /-- Check a whole program. Gives what the elaborator needs to know about its
 blocks: which take an argument they do not name, and for each that is handed a
@@ -1211,7 +1217,7 @@ elaborator then lets those two share what they capture. -/
 def checkProgram (items : List Syntax.Item) (modules : Syntax.ModuleInfo := {}) (drops : Bool := false) :
     Except String Elab.Blocks := do
   let action : M Elab.Blocks := do
-    modify fun s => { s with modules }
+    modify fun s => { withTable s modules with modules }
     let _ ← checkItems items
     finish
   let (blocks, _) ← (action.runE { dropMode := drops }).mapError (·.render)
@@ -1222,7 +1228,7 @@ after them, against what they declare. -/
 def checkFirst (items : List Syntax.Item) (modules : Syntax.ModuleInfo := {}) (drops : Bool := false) :
     Except String St := do
   let action : M Unit := do
-    modify fun s => { s with modules }
+    modify fun s => { withTable s modules with modules }
     let _ ← checkItems items
   let (_, st) ← (action.runE { dropMode := drops }).mapError (·.render)
   pure st
@@ -1241,7 +1247,7 @@ def checkUnitsKept (first : St) (units : List (List Syntax.Item × UInt64)) (mod
   -- the library's units are kept whole.)
   let deltasOf := fun (k : Nat) => if k ≥ library then groupsKept else none
   let action : M (Elab.Blocks × Kept × Kept × Array (UInt64 × KeptGroup)) := do
-    modify fun s => { s with modules, ownItems := own }
+    modify fun s => { withTable s modules with modules, ownItems := own }
     let mut groupsMade : Array (UInt64 × KeptGroup) := #[]
     let mut key := seed
     let mut made : Kept := []

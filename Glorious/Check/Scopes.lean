@@ -280,13 +280,13 @@ def projectionOf (t : Ty) : M (Option Ty) := do
       if w == v then return some (.con (.builtin Syntax.projMark) [← zonk self, .con (← headOf tr) [], .con (← headOf name) []])
   return none
 
-/-- The number of a node of the table of types (`St.tyNodes`): the one it
+/-- The number of a type in the table (`Syntax.Names.nodes`): the one it
 has, or the next. -/
-def internNode (n : TyNode) : M Nat := do
+def internNode (n : Syntax.Node) : M Nat := do
   let s ← get
   if let some id := s.tyIds.map[n]? then return id
-  let id := s.tyNodes.size
-  set { s with tyNodes := s.tyNodes.push n, tyIds := { map := s.tyIds.map.insert n id } }
+  let id := s.tyNext
+  set { s with tyNext := id + 1, tyIds := { map := s.tyIds.map.insert n id } }
   pure id
 
 /-- A type's identity, what it performs and holds not part of it: its node
@@ -304,7 +304,9 @@ partial def tyKey (t : Ty) (seen : List Nat := []) : M TyKey := do
     match ← projectionOf (.var id) with
     | some p => tyKey p (id :: seen)
     | none => pure (.open (mixHash 1 (hash id)))
-  | .rigid r => pure (.node (← internNode (.rigid r)))
+  | .rigid r => pure (.node (← internNode (match r with
+    | .param name owner => .param name owner.id
+    | .cond owner key ty => .cond owner.id key.id ty)))
   | .con n args => do
     let ks ← args.mapM (tyKey · seen)
     match nodes ks with

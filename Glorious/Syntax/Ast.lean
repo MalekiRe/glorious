@@ -355,13 +355,34 @@ def builtinNames : Array String :=
     "i8", "i16", "i32", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128", "f32", "f64", "bool", "char",
     "%Destroy", "%destroy", "Drop", "drop"]
 
+/-- A type as an entry of the table (`Names.nodes`): its head's number and
+its parts' numbers, what it performs and holds not part of it (as
+`TypeExpr.keyed`); a function's own type parameter by its name and the
+function's number; a type made of an implementation's type parameters that
+a condition of it is said of, by the implementation's function, the trait
+key's identity and the type as written. Only a type with no unknown in it is one (as
+Zig's `InternPool` has a type once a semantic analysis decides it). -/
+inductive Node where
+  | con (head : Nat) (args : Array Nat)
+  | tuple (args : Array Nat)
+  | fn (params : Array Nat) (ret : Nat)
+  | ref (uniq : Bool) (inner : Nat)
+  | param (name : String) (owner : Nat)
+  | cond (owner : Nat) (key : UInt64) (ty : TypeExpr)
+  deriving BEq, Hashable, Inhabited
+
 /-- The table of a compile's names: each function's, type's, constructor's,
-trait's, effect's and operation's, by its place, the number it is known by.
-Only added to, so that a number means one name in every compile that goes
+trait's, effect's and operation's, by its place, the number it is known by;
+and the types the checker decided, each by its number (`Node`). Only added
+to, so that a number means one name, or one type, in every compile that goes
 on from it (what one keeps for the next refers to the numbers). -/
 structure Names where
   infos : Array NameInfo := builtinNames.map ({ text := · })
   ids : Std.HashMap String Nat := builtinNames.zipIdx.foldl (fun m (n, i) => m.insertIfNew n i) {}
+  /-- Each type's number (`Check.internNode`), and the next a type is
+  given: the checker's, as it left the table (`Check.finish`). -/
+  nodes : Std.HashMap Node Nat := {}
+  nodesNext : Nat := 0
   deriving Inhabited
 
 /-- The number of the builtin name `n` (`builtinNames`), none where it is
