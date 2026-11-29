@@ -19,6 +19,6 @@ job_part JobOut9 outPart9 putPart9 clearPart9 restorePart9 [
   fnBodies : MapO FnName Flat.Body,
   followed : Array String,
   declFailed : Array (List String × Syntax.Said),
-  tyIds : MapO Syntax.Node Nat]
+  tyIds : MapO UInt64 Syntax.Node]
 
 end Glorious.Check

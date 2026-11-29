@@ -363,19 +363,55 @@ a condition of it is said of, by the implementation's function, the trait
 key's identity and the type as written; and a trait key, by its trait's
 number, which and its arguments' numbers. Only a type with no unknown in it
 is one (as Zig's `InternPool` has a type once a semantic analysis decides
-it). -/
+it). Its number is made of what it is (`Node.id`): a type made twice, in
+any job or compile, is the one number. -/
 inductive Node where
-  | con (head : Nat) (args : Array Nat)
-  | tuple (args : Array Nat)
-  | fn (params : Array Nat) (ret : Nat)
-  | ref (uniq : Bool) (inner : Nat)
+  | con (head : Nat) (args : Array UInt64)
+  | tuple (args : Array UInt64)
+  | fn (params : Array UInt64) (ret : UInt64)
+  | ref (uniq : Bool) (inner : UInt64)
   | param (name : String) (owner : Nat)
   | cond (owner : Nat) (key : Nat) (ty : TypeExpr)
-  | trait (base : Nat) (nth : Nat) (args : Array Nat)
+  | trait (base : Nat) (nth : Nat) (args : Array UInt64)
   deriving BEq, Hashable, Inhabited
 
-/-- The trait keys every compile's table has first, at these numbers: how a
-value is destroyed, and `Drop` (`destroyKey`, `dropKey`). -/
+/-- A number of the table from what a node is made of: never 0. -/
+@[inline] def Node.number (h : UInt64) : UInt64 :=
+  if h == 0 then 1 else h
+
+/-- The number of a named type at its arguments' numbers (`Node.id`, made so
+without the node, as `Check.Ty.node` makes it). -/
+@[inline] def Node.conId (head : Nat) (args : List UInt64) : UInt64 :=
+  Node.number (args.foldl (fun h a => mixHash h (hash a)) (mixHash 11 (hash head)))
+
+/-- The number of a tuple of these. -/
+@[inline] def Node.tupleId (args : List UInt64) : UInt64 :=
+  Node.number (args.foldl (fun h a => mixHash h (hash a)) 12)
+
+/-- The number of a callable taking these and giving that. -/
+@[inline] def Node.fnId (ps : List UInt64) (r : UInt64) : UInt64 :=
+  Node.number (mixHash (ps.foldl (fun h a => mixHash h (hash a)) 13) (hash r))
+
+/-- The number of a reference, for writing (`uniq`) or not, to that. -/
+@[inline] def Node.refId (uniq : Bool) (inner : UInt64) : UInt64 :=
+  Node.number (mixHash (if uniq then 14 else 15) (hash inner))
+
+/-- A node's number: made of what it is, its head's and its parts' numbers,
+so that it is the same wherever the type is made (side by side in jobs, or
+in another compile), and none is needed of another. Never 0, which says a
+type has an unknown in it (`Check.Ty.node`). -/
+def Node.id : Node → UInt64
+  | .con head args => Node.conId head args.toList
+  | .tuple args => Node.tupleId args.toList
+  | .fn ps r => Node.fnId ps.toList r
+  | .ref uniq inner => Node.refId uniq inner
+  | .param name owner => Node.number (mixHash (mixHash 16 (hash name)) (hash owner))
+  | .cond owner key ty => Node.number (mixHash (mixHash (mixHash 17 (hash owner)) (hash key)) (hash ty))
+  | .trait base nth args =>
+    Node.number (args.foldl (fun h a => mixHash h (hash a)) (mixHash (mixHash 18 (hash base)) (hash nth)))
+
+/-- The trait keys every compile's table has first: how a value is
+destroyed, and `Drop` (`destroyKey`, `dropKey`). -/
 def builtinKeys : Array Node :=
   #[.trait ((builtinNames.idxOf? "%Destroy").getD 0) 0 #[], .trait ((builtinNames.idxOf? "Drop").getD 0) 0 #[]]
 
@@ -387,10 +423,9 @@ on from it (what one keeps for the next refers to the numbers). -/
 structure Names where
   infos : Array NameInfo := builtinNames.map ({ text := · })
   ids : Std.HashMap String Nat := builtinNames.zipIdx.foldl (fun m (n, i) => m.insertIfNew n i) {}
-  /-- Each type's number (`Check.internNode`), and the next a type is
-  given: the checker's, as it left the table (`Check.finish`). -/
-  nodes : Std.HashMap Node Nat := builtinKeys.zipIdx.foldl (fun m (k, i) => m.insert k i) {}
-  nodesNext : Nat := builtinKeys.size
+  /-- Each type by its number (`Node.id`, `Check.internNode`): the
+  checker's, as it left the table (`Check.finish`). -/
+  nodes : Std.HashMap UInt64 Node := builtinKeys.foldl (fun m k => m.insert k.id k) {}
   deriving Inhabited
 
 /-- The number of the builtin name `n` (`builtinNames`), none where it is
@@ -839,16 +874,14 @@ def TraitKey.spelled (k : TraitKey) : String :=
 
 instance : ToString TraitKey := ⟨TraitKey.spelled⟩
 
-/-- The number of `n` in the table, given where it is new. -/
-def Names.internNode (t : Names) (n : Node) : Names × Nat :=
-  match t.nodes[n]? with
-  | some i => (t, i)
-  | none => ({ t with nodes := t.nodes.insert n t.nodesNext, nodesNext := t.nodesNext + 1 }, t.nodesNext)
+/-- The number of `n`, which the table has once this is done. -/
+def Names.internNode (t : Names) (n : Node) : Names × UInt64 :=
+  ({ t with nodes := t.nodes.insertIfNew n.id n }, n.id)
 
 /-- A type as a key's argument writes it (`TypeExpr.keyed`), as its number in
 the table; none where it names what the table does not (a type not known
 yet, `?3`, or a type parameter of what is being declared). -/
-partial def Names.typeNode (t : Names) : TypeExpr → Option (Names × Nat)
+partial def Names.typeNode (t : Names) : TypeExpr → Option (Names × UInt64)
   | .name x args => do
     let i ← t.ids[x]?
     let (t, parts) ← args.foldlM (fun (t, out) a => do
@@ -882,11 +915,11 @@ def Names.numberKey (t : Names) (k : TraitKey) : Names × TraitKey :=
   | some b =>
     let numbered := k.args.foldlM (fun (t, out) a => do
       let (t, j) ← t.typeNode a
-      pure (t, out.push j)) (t, (#[] : Array Nat))
+      pure (t, out.push j)) (t, (#[] : Array UInt64))
     match numbered with
     | some (t, args) =>
       let (t, i) := t.internNode (.trait b k.nth args)
-      (t, { k with id := i })
+      (t, { k with id := i.toNat })
     | none => (t, k)
 
 
@@ -924,10 +957,10 @@ type's, as it is given any trait's functions. -/
 def destroyTrait : String := "%Destroy"
 
 /-- The same, as a key (`TraitKey`). -/
-def destroyKey : TraitKey := { base := destroyTrait, id := 0 }
+def destroyKey : TraitKey := { base := destroyTrait, id := builtinKeys[0]!.id.toNat }
 
 /-- `Drop`'s key, as the table has it first (`builtinKeys`). -/
-def dropKey : TraitKey := { base := "Drop", id := 1 }
+def dropKey : TraitKey := { base := "Drop", id := builtinKeys[1]!.id.toNat }
 
 /-- The value of a scalar type made of an integer: the prelude's
 `u8_of(n)`. -/

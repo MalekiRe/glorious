@@ -289,6 +289,13 @@ partial def tyKey (t : Ty) (seen : List Nat := []) : M TyKey := do
   -- (Its parts' nodes, where each has one.)
   let nodes := fun (ks : List TyKey) => ks.mapM fun | .node id => some id | .open _ => none
   let shape := fun (tag : UInt64) (ks : List TyKey) => TyKey.open (ks.foldl (fun h k => mixHash h (hash k)) tag)
+  -- (Decided where it was made: its number, the table given it and its
+  -- parts.)
+  if t.node != 0 then
+    unless (← get).tyIds.map.contains t.node do
+      for p in t.parts do discard <| tyKey p seen
+      if let some n := t.asNode then discard <| internNode n
+    return .node t.node
   match ← find t with
   | .var id => do
     if seen.contains id then return .open (mixHash 1 (hash id))

@@ -70,7 +70,7 @@ def putOut (a : St) (d : JobOut) : St :=
     assocUses,
     brands := max a.brands b.brands, anyMust := a.anyMust || b.anyMust, modules := a.modules,
     shapes := a.shapes || b.shapes, patterned := a.patterned || b.patterned, dropMode := a.dropMode,
-    dropAsked := max a.dropAsked b.dropAsked, tyNext := max a.tyNext b.tyNext, implsByBase, implsByHead, at_ := a.at_,
+    dropAsked := max a.dropAsked b.dropAsked, implsByBase, implsByHead, at_ := a.at_,
     -- (Found again from the block captures put together.)
     blockRoots := {}, blockRootsAt := 0 }
 

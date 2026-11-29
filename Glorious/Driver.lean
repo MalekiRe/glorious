@@ -837,7 +837,7 @@ def compileSource (src : String) (check : Bool := true)
   -- the longest of those that go on from the first part's.)
   let names := Trace.timed "names" fun _ =>
     -- (With the types the check numbered, `Check.St.tyIds`.)
-    let tableOf := fun (st : Check.St) => { st.modules.names with nodes := st.tyIds.map, nodesNext := st.tyNext }
+    let tableOf := fun (st : Check.St) => { st.modules.names with nodes := st.tyIds.map }
     let fromFirst := match first with
       | .ok (_, st) => tableOf st
       | .error _ => {}

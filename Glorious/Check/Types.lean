@@ -92,6 +92,33 @@ inductive Ty where
   | ref (how : Ty) (t : Ty) (cap : Nat)
   /-- A type the function being checked is generic in (`Rigid`). -/
   | rigid (r : Rigid)
+with
+  /-- Its number in the table of types (`Syntax.Node.id`): its head's and
+  its parts' numbers, what it performs and holds not part of it, made with
+  it, so that a type made twice is the one number and two are told apart,
+  or hashed, by it. 0 where an unknown is in it: unknowns stay variables
+  outside the table until they are decided (`zonk`), as Zig's `InternPool`
+  has a type once it is decided. -/
+  @[computed_field] node : Ty → UInt64
+    | .var _ => 0
+    -- (As `Syntax.Node.conId` and the others make it, with no list of the
+    -- parts' numbers made: 0 where one is.)
+    | .con h args =>
+      let acc := args.foldl (fun (acc : UInt64) a => if acc == 0 || a.node == 0 then 0 else mixHash acc (hash a.node))
+        (mixHash 11 (hash h.id))
+      if acc == 0 then 0 else Syntax.Node.number acc
+    | .tuple args =>
+      let acc := args.foldl (fun (acc : UInt64) a => if acc == 0 || a.node == 0 then 0 else mixHash acc (hash a.node)) 12
+      if acc == 0 then 0 else Syntax.Node.number acc
+    | .fn ps r _ _ _ =>
+      let acc := ps.foldl (fun (acc : UInt64) a => if acc == 0 || a.node == 0 then 0 else mixHash acc (hash a.node)) 13
+      if acc == 0 || r.node == 0 then 0 else Syntax.Node.number (mixHash acc (hash r.node))
+    | .ref how t _ =>
+      if how.node == 0 || t.node == 0 then 0
+      else Syntax.Node.refId (how.node == Syntax.Node.conId 2 []) t.node
+    | .rigid r => match r with
+      | .param name owner => (Syntax.Node.param name owner.id).id
+      | .cond owner key ty => (Syntax.Node.cond owner.id key.id ty).id
 
 /-- A set of effects, possibly open. -/
 structure Row where
@@ -594,11 +621,11 @@ structure GroupUse where
   owner : FnName
   pos : Option Syntax.Here
 
-/-- The number of each type of the table (`Syntax.Names.nodes`), as a job
-left it. Put on another's in the order of the jobs that made them
-(`Check.putOut`): a type a job before numbered keeps that one's number. -/
+/-- The types of the table (`Syntax.Names.nodes`) by their numbers, as a job
+left it: put on another's (`Check.putOut`), each the same wherever it was
+made. -/
 structure TyIds where
-  map : Std.HashMap Syntax.Node Nat := {}
+  map : Std.HashMap UInt64 Syntax.Node := {}
   deriving Inhabited
 
 /-- A type as a key, what it performs and holds not part of it (`tyKey`):
@@ -606,7 +633,7 @@ its node's number, or, where an unknown is still in it, a number made of its
 structure, the unknown by its variable (unknowns stay out of the table until
 they are decided). -/
 inductive TyKey where
-  | node (id : Nat)
+  | node (id : UInt64)
   | open (h : UInt64)
   deriving BEq, Hashable, Inhabited
 
@@ -621,10 +648,8 @@ structure St where
   when it was: one made later it does not hold (`holderOf`). -/
   bindLoans : Std.HashMap Nat Nat := {}
   tys : Store (Option Ty) := {}
-  /-- The table of types (`Syntax.Names.nodes`): each type's number, and the
-  next a type is given, numbered from a place of its own in each job. -/
+  /-- The table of types (`Syntax.Names.nodes`): each by its number. -/
   tyIds : TyIds := {}
-  tyNext : Nat := 0
   rows : Store (Option Row) := {}
   /-- Capture variables of function types written in declarations. -/
   monoCaps : List Nat := []
@@ -1484,15 +1509,17 @@ partial def flattenRow (r : Row) : M Row := do
       pure ⟨r.effs ++ rest.effs, rest.tail⟩
     | _ => pure r
 
-/-- Two types written the same, once what is known of them is filled in. -/
-partial def Ty.same : Ty → Ty → Bool
+/-- Two types written the same, once what is known of them is filled in:
+by their numbers where both are decided (`Ty.node`). -/
+partial def Ty.same (a b : Ty) : Bool :=
+  if a.node != 0 && b.node != 0 then a.node == b.node else match a, b with
   | .var i, .var j => i == j
   | .rigid r, .rigid s => r == s
   | .con n as, .con m bs => n == m && as.length == bs.length && (as.zip bs).all fun (x, y) => x.same y
   | .tuple as, .tuple bs => as.length == bs.length && (as.zip bs).all fun (x, y) => x.same y
   | .fn ps r _ _ _, .fn qs s _ _ _ =>
     ps.length == qs.length && r.same s && (ps.zip qs).all fun (x, y) => x.same y
-  | .ref _ x _, .ref _ y _ => x.same y
+  | .ref h x _, .ref g y _ => h.same g && x.same y
   | _, _ => false
 
 /-- The head of a lifetime's mark, `'`: how a reference that is a lifetime
@@ -1505,13 +1532,23 @@ declared type, or a tuple of one or more as its first and the rest
 def TyHead.implHead (n : TyHead) : Traits.Head :=
   if n == Syntax.consHead then .cons else .named n.name
 
-/-- The number of a type in the table (`Syntax.Names.nodes`): the one it
-has, or the next. -/
-def internNode (n : Syntax.Node) : M Nat := do
-  let s ← get
-  if let some id := s.tyIds.map[n]? then return id
-  let id := s.tyNext
-  set { s with tyNext := id + 1, tyIds := { map := s.tyIds.map.insert n id } }
+/-- A decided type as the table has it (`Ty.node`): its head's and parts'
+numbers. -/
+def Ty.asNode : Ty → Option Syntax.Node
+  | .con h args => some (.con h.id (args.map (·.node)).toArray)
+  | .tuple args => some (.tuple (args.map (·.node)).toArray)
+  | .fn ps r _ _ _ => some (.fn (ps.map (·.node)).toArray r.node)
+  | .ref (.con h []) t _ => some (.ref (h.id == 2) t.node)
+  | .rigid (.param name owner) => some (.param name owner.id)
+  | .rigid (.cond owner key ty) => some (.cond owner.id key.id ty)
+  | _ => none
+
+/-- The number of a type (`Syntax.Node.id`), which the table
+(`Syntax.Names.nodes`) has once this is done. -/
+def internNode (n : Syntax.Node) : M UInt64 := do
+  let id := n.id
+  unless (← get).tyIds.map.contains id do
+    modify fun s => { s with tyIds := { map := s.tyIds.map.insert id n } }
   pure id
 
 /-- The key with its number in the table (`Syntax.Names.numberKey`): of the
@@ -1519,8 +1556,8 @@ trait, which and its arguments, where each has one. -/
 def numberKey (k : Syntax.TraitKey) : M Syntax.TraitKey := do
   if k.id < Syntax.TraitKey.writtenFrom then return k
   let s ← get
-  let (t, k) := ({ s.modules.names with nodes := s.tyIds.map, nodesNext := s.tyNext } : Syntax.Names).numberKey k
-  set { s with tyIds := { map := t.nodes }, tyNext := t.nodesNext }
+  let (t, k) := ({ s.modules.names with nodes := s.tyIds.map } : Syntax.Names).numberKey k
+  set { s with tyIds := { map := t.nodes } }
   pure k
 
 /-- The trait itself, at no arguments, numbered. -/
