@@ -42,13 +42,15 @@ private def nextName (taken : List String) : String :=
   | some l => l
   | none => s!"T{taken.length}"
 
-/-- A declared type's name as a program writes it: the library's and the
-prelude's by their last name, a program's by its whole path. -/
-def typeName (n : String) : String :=
+/-- A declared type's or trait's name as a program writes it: the library's
+by its last name (its module is the library's, `ModuleInfo.typeHomes`,
+`libraryUnits`), a program's by its whole path. -/
+def typeName (n : String) : M String := do
   let b := bareName n
-  if b.startsWith "std::" || b.startsWith "core::" || b.startsWith "alloc::" || b.startsWith "prelude::" then
-    Syntax.lastSegment b
-  else b
+  let m := (← get).modules
+  pure (match m.typeHomes.lookup b with
+    | some home => if m.libraryUnits.contains home then Syntax.lastSegment b else b
+    | none => b)
 
 mutual
 
@@ -78,7 +80,7 @@ partial def writeTy (t : Ty) : StateT Names M String := do
     else if n.startsWith "%" then
       modify fun s => { s with unwritable := some n }
       pure "_"
-    else pure (typeName n)
+    else typeName n
   | .con n [subject, .con tr targs, .con name gargs] =>
     if n == Syntax.projMark then
       -- (Of a trait with arguments, the subject is the type with them after
@@ -89,15 +91,15 @@ partial def writeTy (t : Ty) : StateT Names M String := do
         | _ => pure (subject, targs)
       let ta ← targs.mapM writeTy
       let ga ← gargs.mapM writeTy
-      let trait := typeName tr
+      let trait ← typeName tr
       let trait := if ta.isEmpty then trait else s!"{trait}<{", ".intercalate ta}>"
       let gat := if ga.isEmpty then "" else s!"<{", ".intercalate ga}>"
       pure s!"<{← writeTy self} as {trait}>::{name}{gat}"
     else
-      let last := typeName n
+      let last ← typeName n
       pure s!"{last}<{", ".intercalate (← [subject, .con tr targs, .con name gargs].mapM writeTy)}>"
   | .con n args =>
-    let last := typeName n
+    let last ← typeName n
     match last, args with
     | "Result", [ok, err] =>
       match ← (find err : M Ty) with
@@ -165,8 +167,8 @@ def writeSignature (s : Scheme) (named : List (Nat × String) := []) : M (Except
         unless (← get).tys.any (·.1 == r) do
           let shown ← match ← (find subject : M Ty) with
             | .tuple (self :: targs) =>
-              pure s!"<{← writeTy self} as {typeName tr}<{", ".intercalate (← targs.mapM writeTy)}>>::{name}"
-            | t => pure s!"<{← writeTy t} as {typeName tr}>::{name}"
+              pure s!"<{← writeTy self} as {← typeName tr}<{", ".intercalate (← targs.mapM writeTy)}>>::{name}"
+            | t => pure s!"<{← writeTy t} as {← typeName tr}>::{name}"
           modify fun n => { n with tys := (r, shown) :: n.tys }
     let params ← ps.mapM writeTy
     let ret ← writeTy r
@@ -186,8 +188,8 @@ def writeSignature (s : Scheme) (named : List (Nat × String) := []) : M (Except
     let asks ← s.bounds.mapM fun (tr, t) => do
       match ← (find t : M Ty) with
       | .tuple (self :: targs) =>
-        pure s!"{← writeTy self}: {typeName tr}<{", ".intercalate (← targs.mapM writeTy)}>"
-      | _ => pure s!"{← writeTy t}: {typeName tr}"
+        pure s!"{← writeTy self}: {← typeName tr}<{", ".intercalate (← targs.mapM writeTy)}>"
+      | _ => pure s!"{← writeTy t}: {← typeName tr}"
     pure (params, ret, effects, asks ++ facts)
   -- (Each named variable by what it now stands for.)
   let named ← named.filterMapM fun (v, n) => do

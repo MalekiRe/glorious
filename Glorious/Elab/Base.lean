@@ -599,7 +599,7 @@ def compareNode (call : Nat) (refs : List Bool) (b : Flat.Body) : Option Flat.Bo
     | .call _ f #[l, r] => some (f, l, r)
     | _ => none
   let fn ← (b.name? f).bind fun (_, op) => Syntax.compareOps.lookup op
-  let named := fun (a : Flat.ExprId) => (b.bare? a).filter fun x => !(Syntax.lastSegment x).front.isUpper
+  let named := fun (a : Flat.ExprId) => (b.bare? a).filter fun x => !b.isValueName x
   -- (An operand that is no name is kept in a variable of its own for the
   -- comparison, in the order written, and borrowed.)
   let operand := fun (b : Flat.Body) (a : Flat.ExprId) (k : Nat) =>

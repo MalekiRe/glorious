@@ -129,6 +129,17 @@ def namesInBody (acc : List String) (b : Syntax.Flat.Body) : List String :=
     | .fieldOf _ _ x => x :: acc
     | _ => acc) acc
 
+/-- The calls an item's bodies make, by their numbers. -/
+partial def callIdsIn : Syntax.Item → List Nat
+  | .fn _ _ _ _ b | .alias _ b _ => b.exprs.toList.filterMap fun
+    | .call id _ _ | .tailCall id _ _ => some id
+    | _ => none
+  | .impl { methods := methods, .. } => methods.flatMap callIdsIn
+  | .traitInfo _ _ defaults _ _ _ => defaults.flatMap callIdsIn
+  | .pub _ item => callIdsIn item
+  | .module _ (some body) => body.flatMap callIdsIn
+  | _ => []
+
 /-- The names written in an item that is not one of the library's functions. -/
 partial def namesInItem (acc : List String) : Syntax.Item → List String
   | .fn _ _ _ _ b => namesInBody acc b
@@ -141,33 +152,42 @@ partial def namesInItem (acc : List String) : Syntax.Item → List String
   | _ => acc
 
 /-- The library's modules read for one program, without the functions none of
-the program's text can reach: each is kept if its name, without its module, is
-written in what is kept. (They are known to be well typed: the library is
-checked whole by the tests. A function its text names but nothing calls is
-kept, and so checked, as it was.) -/
+the program's text can reach: each is kept if what is kept names it (by its
+name in the whole program, as the resolver wrote it), or names after a dot
+what it is the type's own function of (`ModuleInfo.ownNamed`), or has it
+among a dot call's alternatives (`ModuleInfo.dotAlts`). (They are known to
+be well typed: the library is checked whole by the tests. A function its
+text names but nothing calls is kept, and so checked, as it was.) -/
 partial def withoutUnreached (info : Syntax.ModuleInfo) (items : List Syntax.Item) : List Syntax.Item := Id.run do
   -- (Which are in a module of the library: by the mark before them.)
   let (inLibrary, _) := items.foldl (fun (acc : Array Bool × Bool) item => match item with
     | .unit k => (acc.1.push false, info.libraryUnits.contains k)
     | _ => (acc.1.push acc.2, acc.2)) (#[], false)
   let isLibraryFn : Syntax.Item × Nat → Option String
-    | (.fn name _ _ _ _, k) => if inLibrary.getD k false then some (Syntax.lastSegment name) else none
+    | (.fn name _ _ _ _, k) => if inLibrary.getD k false then some name else none
     | _ => none
+  -- (A type's own functions by the name written after a dot; a dot call's
+  -- alternatives by its call.)
+  let owned : Std.HashMap String (List String) := info.ownNamed.foldl (fun m (f, gs) => m.insert f gs) {}
+  let alts : Std.HashMap Nat (List String) := info.dotAlts.foldl (fun m (i, gs) => m.insert i gs) {}
+  let reads := fun (item : Syntax.Item) =>
+    let named := namesInItem [] item
+    named ++ named.flatMap (owned.getD · []) ++ (callIdsIn item).flatMap (alts.getD · [])
   let mut wanted : Std.HashSet String := {}
   let indexed := items.zipIdx
   for (item, k) in indexed do
     if (isLibraryFn (item, k)).isNone then
-      for n in namesInItem [] item do wanted := wanted.insert (Syntax.lastSegment n)
+      for n in reads item do wanted := wanted.insert n
   let mut kept : Std.HashSet Nat := {}
   let mut changed := true
   while changed do
     changed := false
     for (item, k) in indexed do
-      if let some short := isLibraryFn (item, k) then
-        if !kept.contains k && wanted.contains short then
+      if let some name := isLibraryFn (item, k) then
+        if !kept.contains k && wanted.contains name then
           kept := kept.insert k
           changed := true
-          for n in namesInItem [] item do wanted := wanted.insert (Syntax.lastSegment n)
+          for n in reads item do wanted := wanted.insert n
   pure <| indexed.filterMap fun (item, k) =>
     if (isLibraryFn (item, k)).isSome && !kept.contains k then none else some item
 

@@ -905,26 +905,43 @@ partial def parseGenerics : P (List TypeParam) := do
   unless bounds.isEmpty do failAt "what is asked of a type parameter is written on a function"
   pure params
 
-/-- `where 'b: 'a, F: Fn<(T,)>, ...` after a function's result, if present. -/
-partial def parseWhere : P (List (String × String) × List Bound) := do
-  if (← peek) != .ident "where" then return ([], [])
+/-- What `where` says after a function's result, if it is there: each
+lifetime said to outlive another (`'b: 'a`), the bounds of type parameters
+(`F: Fn<(T,)>`), and those of what a trait of a type parameter leaves to its
+implementation, with the parameter and the name (`I::Item: Ord`). -/
+structure Wheres where
+  outlives : List (String × String) := []
+  bounds : List Bound := []
+  projected : List (String × String × List Bound) := []
+
+/-- The bounds whole, each of what a trait leaves as written, `I::Item`:
+where only a declaration's are asked. -/
+def Wheres.all (w : Wheres) : List Bound :=
+  w.bounds ++ w.projected.flatMap fun (p, n, bs) => bs.map ({ · with subject := s!"{p}::{n}" })
+
+/-- `where 'b: 'a, F: Fn<(T,)>, I::Item: Ord, ...` after a function's
+result, if present. -/
+partial def parseWhere : P Wheres := do
+  if (← peek) != .ident "where" then return {}
   advance
-  let mut out : Array (String × String) := #[]
-  let mut bounds : Array Bound := #[]
+  let mut out : Wheres := {}
   repeat
-    let mut x ← expectIdent
+    let x ← expectIdent
     -- (`I::Item: Ord`: of what a trait of `I` leaves to its implementation.)
     if (← peek) == .punct "::" then
       advance
-      x := x ++ "::" ++ (← expectIdent)
-    expectPunct ":"
-    if x.startsWith "'" then
-      let y ← expectIdent
-      unless y.startsWith "'" do failAt "expected a lifetime: `where 'b: 'a`"
-      out := out.push (x, y)
-    else bounds := bounds ++ (← parseBoundsOf x).toArray
+      let name ← expectIdent
+      expectPunct ":"
+      out := { out with projected := out.projected ++ [(x, name, (← parseBoundsOf s!"{name}Of{x}"))] }
+    else
+      expectPunct ":"
+      if x.startsWith "'" then
+        let y ← expectIdent
+        unless y.startsWith "'" do failAt "expected a lifetime: `where 'b: 'a`"
+        out := { out with outlives := out.outlives ++ [(x, y)] }
+      else out := { out with bounds := out.bounds ++ (← parseBoundsOf x) }
     if !(← acceptPunct ",") then break
-  pure (out.toList, bounds.toList)
+  pure out
 
 /-- `pub`, if it is next: whether it is `pub(super)`, which lets only the
 module this one is written in see. `pub(crate)` is `pub`: there is one package. -/

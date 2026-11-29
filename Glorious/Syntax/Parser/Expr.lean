@@ -872,29 +872,24 @@ partial def parseFn : P (Item × List Bound) := do
     -- `-> R`, `-> R / {E}`, or `/ {E}` alone for a function that gives `()`.
     -- (No result written is `()`.)
     let ret ← if (← acceptPunct "->") || (← peek) == .op "/" then some <$> parseResult else pure (some (.tuple []))
-    let (lifetimes, more) ← parseWhere
+    let wheres ← parseWhere
+    let lifetimes := wheres.outlives
     -- `where I::Item: Ord`: a type parameter for `I::Item`, which `I`'s one
     -- written trait is asked to leave (`I: Iterator<Item = ItemOfI>`).
-    let mut more := more
-    let projected := more.filter fun b => (b.subject.splitOn "::").length == 2
-    for b in projected do
-      if let [p, name] := b.subject.splitOn "::" then
-        let fresh := s!"{name}Of{p}"
-        let theirs := (bounds ++ more).filter (·.subject == p)
-        match theirs with
-        | [own] =>
-          unless params.any (·.name == fresh) do params := params ++ [{ name := fresh }]
-          bounds := bounds.map fun c =>
-            if c.subject == p && c.trait == own.trait && !c.assoc.any (·.1 == name) then
-              { c with assoc := c.assoc ++ [(name, .name fresh [])] } else c
-          more := more.map fun c =>
-            if c.subject == p && c.trait == own.trait && !c.assoc.any (·.1 == name) then
-              { c with assoc := c.assoc ++ [(name, .name fresh [])] } else c
-        | _ => failAt s!"`{b.subject}`: `{p}` is asked one trait, which leaves `{name}`, to say this of"
-    more := more.map fun c =>
-      match c.subject.splitOn "::" with
-      | [p, name] => { c with subject := s!"{name}Of{p}" }
-      | _ => c
+    let mut more := wheres.bounds ++ wheres.projected.flatMap (·.2.2)
+    for (p, name, _) in wheres.projected do
+      let fresh := s!"{name}Of{p}"
+      let theirs := (bounds ++ more).filter (·.subject == p)
+      match theirs with
+      | [own] =>
+        unless params.any (·.name == fresh) do params := params ++ [{ name := fresh }]
+        bounds := bounds.map fun c =>
+          if c.subject == p && c.trait == own.trait && !c.assoc.any (·.1 == name) then
+            { c with assoc := c.assoc ++ [(name, .name fresh [])] } else c
+        more := more.map fun c =>
+          if c.subject == p && c.trait == own.trait && !c.assoc.any (·.1 == name) then
+            { c with assoc := c.assoc ++ [(name, .name fresh [])] } else c
+      | _ => failAt s!"`{p}::{name}`: `{p}` is asked one trait, which leaves `{name}`, to say this of"
     let consts := (bounds.filter (·.trait == knownTrait)).map (·.subject)
     let types := params.filter (·.kind matches .type | .row)
     -- (`#[intrinsic] fn int_add(a: Int, b: Int) -> Int;`: a machine

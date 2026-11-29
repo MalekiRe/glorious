@@ -36,7 +36,7 @@ private partial def parseItem : P Item := do
     -- What is asked of an effect's parameter is asked where one of its
     -- operations is performed.
     let (params, bounds) ← parseGenericsWith
-    let (_, more) ← parseWhere
+    let more := (← parseWhere).all
     let asked := bounds ++ more
     expectPunct "{"
     let mut ops : Array OpDecl := #[]
@@ -166,7 +166,7 @@ private partial def parseItem : P Item := do
     -- of this module named `Type::f`, and is written that way where it is
     -- called.
     -- (`impl<T> Type<T> where T: Hash { .. }`: asked of each of its functions.)
-    let (_, shared) ← if (← peek) == .ident "where" then parseWhere else pure ([], [])
+    let shared := (← parseWhere).all
     let shared := early ++ shared
     if (← peek) == .punct "{" then
       advance
@@ -938,9 +938,9 @@ private partial def parseItemGroup : P (List Item) := do
     -- What is asked of a type parameter, `struct W<T: Show>` or `where T:
     -- Show` before or after the fields, is asked where a `W` is built.
     let (params, bounds, defaults, variadic) ← parseGenericsFull
-    let (_, before) ← parseWhere
+    let before := (← parseWhere).all
     let (fields, names, pubs) ← parseFieldDecls
-    let (_, after) ← parseWhere
+    let after := (← parseWhere).all
     let _ ← acceptPunct ";"
     let asked := bounds ++ before ++ after
     pure ([.struct name params fields, .fieldNames name names pubs]
@@ -950,7 +950,7 @@ private partial def parseItemGroup : P (List Item) := do
     advance
     let name ← expectIdent
     let (params, bounds, defaults, variadic) ← parseGenericsFull
-    let (_, more) ← parseWhere
+    let more := (← parseWhere).all
     let asked := bounds ++ more
     expectPunct "{"
     let mut ctors : Array (String × List TypeExpr) := #[]

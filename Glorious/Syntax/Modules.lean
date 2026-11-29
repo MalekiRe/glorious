@@ -1027,6 +1027,9 @@ partial def resolveExprF (ctx : Ctx) (bound : List String) (e : ExprId) : RF Exp
     -- What indexing and the like are written with is the prelude's function
     -- even where the program has a name of its own that is the same.
     let qual' := if qual == some "%prelude" && bound.contains name' then some "%prelude" else qual'
+    if let some en := entry then
+      if (en.kind == .ctor || en.kind == .const) && !(← get).values.contains name' then
+        modify fun b => { b with values := b.values.push name' }
     -- An operation, or a trait's function, named where it is not called: a
     -- callable that performs it, or calls it, with what it is given (10.8).
     if let some en := entry then
@@ -1638,7 +1641,7 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
   let privTypes := mine.flatMap fun u => u.own.filterMap fun b =>
     if b.entry.kind == .type && (b.entry.vis matches .priv) then some (b.entry.global, key u.path) else none
   let typeHomes := units.flatMap fun u => u.own.filterMap fun b =>
-    if b.entry.kind == .type then some (b.entry.global, key u.path) else none
+    if b.entry.kind == .type || b.entry.kind == .trait then some (b.entry.global, key u.path) else none
   let unitUses := (units.filter (·.path.head? != preludePath.head?)).map fun u =>
     (key u.path, ((st.edges.filter (·.1 == u.path)).map fun (_, t) => key t).eraseDups)
   let own := units.flatMap fun u => u.own.filterMap fun b => match b.name.splitOn "::" with

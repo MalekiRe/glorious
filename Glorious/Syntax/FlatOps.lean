@@ -984,7 +984,7 @@ def elementRead (b : Body) (id : Nat) (a i : ExprId) : Build (Option ExprId) := 
     | _, _ => none
   let base ← match b.expr a, chain a 64 with
     | .name none x, _ =>
-      if (lastSegment x).front.isUpper then pure none else some <$> pushExpr (.ref false x)
+      if b.isValueName x then pure none else some <$> pushExpr (.ref false x)
     | _, some (x, path, fid) => if fid != 0 then some <$> pushExpr (.refField fid false x path false) else pure none
     | _, none => pure none
   match base with
@@ -1032,7 +1032,7 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
           -- whole numbers, `'c'`, `"text"`, `5u8`.)
           let named := fun (a : ExprId) => match b.expr a with
             | .int _ => true
-            | .name none x => !(lastSegment x).front.isUpper
+            | .name none x => !b.isValueName x
             | .call _ g args => ((b.bare? g).any fun n => (lastSegment n).endsWith "_of") && args.all fun a => match b.expr a with
               | .int _ => true
               | _ => false
@@ -1073,7 +1073,7 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
         -- is, `v[i]`: borrowed where the call is read, as the function in
         -- scope takes it, `Check.receiverByName`.)
         if let some x := b.bare? receiver then
-          if !(lastSegment x).front.isUpper then return ← mark receiver
+          if !b.isValueName x then return ← mark receiver
         if fieldOfName receiver 64 || isElement receiver then return ← mark receiver
         -- (A value made where it is called on, `half(4).is_ok()`, or a
         -- constructor without fields or a constant, `D.greet()`: given a
@@ -1081,7 +1081,7 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
         -- to say how the call takes it, `Mark.held`.)
         let made : Bool := match b.expr receiver with
           | .call _ g _ => (b.name? g).map (·.2) != some "element_at"
-          | .name none x => (lastSegment x).front.isUpper
+          | .name none x => b.isValueName x
           | _ => false
         if made then
           return ← mark (← pushExpr (.call (if k == 0 then id else id + 500000 * k) (← pushExpr (.mark .held)) #[receiver]))

@@ -1422,7 +1422,7 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
           | .mk (.tuple _ :: _) _ => valuePats := valuePats ++ [k]
           -- (Or a constant that is a constructor's other name, `None`.)
           | .mk (.var x :: _) _ =>
-            if (← resolveCtor x none).isSome || (Syntax.lastSegment x).front.isUpper then
+            if (← resolveCtor x none).isSome || (((← get).head? x).bind ((← get).aliases[·]?)).isSome then
               valuePats := valuePats ++ [k]
           | _ => pure ()
         if !valuePats.isEmpty then

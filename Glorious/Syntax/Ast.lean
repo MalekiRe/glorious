@@ -629,8 +629,8 @@ structure ModuleInfo where
   /-- The packs of what an `is` found, each by its name with the names it
   holds (`packName`). -/
   packs : List (String × List String) := []
-  /-- The module each declared type is written in, by its name in the whole
-  program. -/
+  /-- The module each declared type and trait is written in, by its name in
+  the whole program. -/
   typeHomes : List (String × String) := []
   /-- The table of the compile's names (`Names`). -/
   names : Names := {}
@@ -1194,10 +1194,18 @@ structure Body where
   another, `m::f`, `T::f`, or of one written in a block, a name of its
   own. -/
   label : Option String := none
+  /-- The names it names that are constructors or constants, not variables,
+  as the resolver found them: what a pass after it asks of a name
+  (`isValueName`). -/
+  values : Array String := #[]
   deriving Hashable, BEq
 
 /-- What the local `x` the front end made is for, where that is read. -/
 def Body.madeAs? (b : Body) (x : String) : Option MadeAs := (b.made.find? (·.1 == x)).map (·.2)
+
+/-- Is `x` a constructor or a constant where the body names it, as the
+resolver found? -/
+def Body.isValueName (b : Body) (x : String) : Bool := b.values.contains x
 
 /-- `x` made for `what`. -/
 def Body.noteMade (b : Body) (x : String) (what : MadeAs) : Body := { b with made := b.made.push (x, what) }
