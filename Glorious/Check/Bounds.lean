@@ -807,7 +807,7 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
       let mut inferred := inferred
       -- (A coercion is given nothing: what it lets go of a type it is
       -- generic in, or what what it calls does, is not destroyed.)
-      if (← get).coercing.contains d.name then
+      if ((← get).fn? d.name).any (← get).coercing.contains then
         inferred := inferred.filter (·.1 != Syntax.destroyKey)
       else if (← get).dropMode then
         -- (Last, in the order of the type parameters, whatever order the
@@ -877,7 +877,7 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
               -- (A trait every type has that has what is written of this
               -- one is had by it too: met where the function is used.)
               let had := fun (c : String) => written.any fun w => w.1.base == c && w.2.1 == k
-              if blankets.any (fun (b, asked) => b == tr.base && asked.all had) then
+              if blankets.any (fun (b, asked) => b.name == tr.base && asked.all (had ·.name)) then
                 written := written ++ [(tr, k, t)]
               else
               -- A need of the trait at arguments nothing has decided yet is
@@ -1290,8 +1290,8 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
     givensOf := g
   let impls := (← get).impls
   let kimpls := (← get).kimpls
-  let methodless : Std.HashSet String := (← get).traits.foldl (init := {}) fun m (t, fns) =>
-    if fns.isEmpty && t != Syntax.destroyTrait then m.insert t else m
+  let methodless : Std.HashSet String := (← get).traits.fold (init := {}) fun m t fns =>
+    if fns.isEmpty && t.name != Syntax.destroyTrait then m.insert t.name else m
   let marker := fun (t : String) => methodless.contains t
   let mut table : List (Nat × List Elab.DictE) := []
   let record := fun (table : List (Nat × List Elab.DictE)) (call : Nat) (d : Elab.DictE) =>

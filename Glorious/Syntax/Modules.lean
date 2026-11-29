@@ -1154,7 +1154,7 @@ partial def resolveExprF (ctx : Ctx) (bound : List (String × Ident)) (e : ExprI
           if let some l := bound.lookup x then return ← fpush (.ref (m == .borrowMut) l)
     -- `value.f(a)`: `f(value, a)`, where `f` is a function or a trait's
     -- function that can be named here.
-    if let .fieldOf _ receiver name := b.expr f then
+    if let .fieldOf _ receiver (.text name) := b.expr f then
       -- Types' own functions of the name, that can be named here.
       let own := fun (anywhere : Bool) => (do
         let st ← getThe St

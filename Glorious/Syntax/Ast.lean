@@ -274,14 +274,20 @@ part by its number, as written (`left`, `0`); or the `i`-th field of one of
 a type's several constructors, only where a value was just found to be made
 by that constructor (`&mut Circle(r) => ..`, `ByRef`). -/
 inductive PathStep where
-  | field (name : String)
+  | field (name : Ident)
   | ctor (ctor : String) (i : Nat)
   deriving BEq, Hashable, Repr, Inhabited
 
 /-- The name a step reads, where it reads one by its name or number. -/
-def PathStep.field? : PathStep → Option String
+def PathStep.field? : PathStep → Option Ident
   | .field x => some x
   | .ctor .. => none
+
+/-- A field written by its number, `x.0`: the number (as written: the
+parser's text of a number). -/
+def Ident.part? : Ident → Option Nat
+  | .text s => s.toNat?
+  | _ => none
 
 mutual
 
@@ -324,7 +330,7 @@ inductive Expr where
   every other. -/
   | refField (id : Nat) (uniq : Bool) (name : Ident) (path : List PathStep) (star : Bool)
   /-- `e.name`: the field of that name. `id` tells this read from every other. -/
-  | fieldOf (id : Nat) (e : Expr) (name : String)
+  | fieldOf (id : Nat) (e : Expr) (name : Ident)
   /-- A mark, the callee of the call it is said of: `%as(value, type)`. -/
   | mark (m : Mark)
   /-- A type among expressions, where one is written: `%as(value, type)`. -/
@@ -370,6 +376,11 @@ structure NameInfo where
   copyOf : Option Nat := none
   /-- Of a pack of what an `is` found (`packName`): the names it holds. -/
   pack : Option (List String) := none
+  /-- Of a name written after a dot, `v.f()`: the types' own functions of
+  that name (`ModuleInfo.ownNamed`), by their numbers. -/
+  own : List Nat := []
+  /-- Of a type's own function: the type's number (`ModuleInfo.owners`). -/
+  ownOf : Option Nat := none
   deriving Inhabited, Hashable, BEq
 
 /-- The names every compile's table has first, at these numbers: no name;
@@ -601,6 +612,14 @@ def Names.update (t : Names) (text : String) (f : NameInfo → NameInfo) : Names
   match t.ids[text]? with
   | some i => { t with infos := t.infos.modify i f }
   | none => t
+
+/-- The types' own functions named `x` after a dot, by their numbers. -/
+def Names.ownNamed (t : Names) : Ident → List Nat
+  | .glob i => (t.infos[i]?).elim [] (·.own)
+  | _ => []
+
+/-- The type whose own function `f` is, by its number. -/
+def Names.ownOf? (t : Names) (f : Nat) : Option Nat := (t.infos[f]?).bind (·.ownOf)
 
 /-- The names a pack of what an `is` found holds, if `text` is one. -/
 def Names.packOf? (t : Names) (text : String) : Option (List String) :=
@@ -1368,7 +1387,7 @@ inductive FExpr where
   | deref (e : ExprId)
   | reborrow (uniq : Bool) (e : ExprId)
   | refField (id : Nat) (uniq : Bool) (name : Ident) (path : List PathStep) (star : Bool)
-  | fieldOf (id : Nat) (e : ExprId) (name : String)
+  | fieldOf (id : Nat) (e : ExprId) (name : Ident)
   | mark (m : Mark)
   | type (t : TypeExpr)
   deriving Inhabited, Hashable, BEq

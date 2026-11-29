@@ -782,8 +782,9 @@ structure St where
   staticCap : Option Nat := none
   /-- What is known of the program's modules: see `ModuleInfo`. -/
   modules : Syntax.ModuleInfo := {}
-  /-- The names of the fields of each constructor declared with names. -/
-  fieldNames : Std.HashMap TyHead (List String) := {}
+  /-- The names of the fields of each constructor declared with names, by
+  the numbers the table gives them. -/
+  fieldNames : Std.HashMap TyHead (List Nat) := {}
   /-- The type parameters of the function being checked, each as what it
   stands for while it is. -/
   rigidParams : List (String × Ty) := []
@@ -848,7 +849,7 @@ structure St where
   where what is found of its scopes once the function is read is said. -/
   within : Option Syntax.Here := none
   /-- For each trait, the traits a type must have to have it. -/
-  supers : List (String × List String) := []
+  supers : Std.HashMap TyHead (List TyHead) := {}
   /-- Callable types that are for every lifetime: by the capture variable of
   the callable, the lifetimes it is for, each with its name. Applied, it is
   at new lifetimes each time; given, it must do for any. -/
@@ -1012,7 +1013,7 @@ structure St where
   projections : Array (Ty × Nat × Ty × Option Syntax.Here × Nat) := #[]
   /-- Fields read by name from values whose type was not known yet: the
   value's type, the name, the field's type, the read, and where. -/
-  namedReads : Array (Ty × String × Ty × Nat × Option Syntax.Here) := #[]
+  namedReads : Array (Ty × Ident × Ty × Nat × Option Syntax.Here) := #[]
   /-- Where the statement being checked starts, what messages raised only
   later are said at. -/
   pos : Option Syntax.Here := none
@@ -1030,7 +1031,7 @@ structure St where
   variable of what it is given. -/
   unrun : Array (Nat × Nat) := #[]
   /-- The functions declared as coercions, in the order declared. -/
-  coercing : List String := []
+  coercing : List FnName := []
   /-- The coercions applied, each with the place it is applied at. -/
   coercions : Array (Elab.Site × Ident) := #[]
   /-- The function being checked. -/
@@ -1080,7 +1081,7 @@ structure St where
   /-- A part of a name's value read, `x.f`: the binding, the value's type,
   which field, as it is written, and where. What it lets go of is seen once
   every part read of that name is known. -/
-  partReads : Array (Nat × Ident × Ty × Nat × String × Option Syntax.Here) := #[]
+  partReads : Array (Nat × Ident × Ty × Nat × Ident × Option Syntax.Here) := #[]
   /-- Uses to check against the borrows once the types are known. -/
   uses : Array Use := #[]
   /-- Where a callable that uses a variable's value is written: from there
@@ -1088,7 +1089,7 @@ structure St where
   look at the variable may still be callable. -/
   heldMoves : Array Use := #[]
   /-- The functions of each trait, in order. -/
-  traits : List (String × List String) := []
+  traits : Std.HashMap TyHead (List String) := {}
   methods : Std.HashMap TyHead MethodSig := {}
   impls : Array ImplDecl := #[]
   /-- The implementations of each trait, by the trait's name without its
@@ -1133,10 +1134,10 @@ structure St where
   types (`settleScheme`); written so in the body's types
   (`Syntax.projAtName`). -/
   projAt : Std.HashMap Nat (Nat × String × List Ty) := {}
-  /-- The functions whose bodies a count of uses followed (`pathUses`), in
-  the order followed, `*` where one was not finished: what a group's check
-  read of bodies besides its own. -/
-  followed : Array String := #[]
+  /-- The functions whose bodies a count of uses followed (`pathUses`), by
+  their numbers, in the order followed, `0` (no name's) where one was not
+  finished: what a group's check read of bodies besides its own. -/
+  followed : Array Nat := #[]
   /-- Each dictionary made in a group's bounds by what it is (its function
   and its parts, each one object): one object for each, however often it is
   found. -/
@@ -1158,7 +1159,7 @@ structure St where
   traits it asks of the type (`Syntax.Flat.expandBlankets`): a function whose
   type parameter is said to have those has this one too, met where the
   function is used, by the implementation for the type it is used at. -/
-  blanketTraits : List (String × List String) := []
+  blanketTraits : List (TyHead × List TyHead) := []
   /-- The same of its `sites`. -/
   lastSites : List Ty := []
   /-- Where the function being checked performs or handles an operation of
@@ -1191,8 +1192,8 @@ structure St where
   /-- The functions that can be named only where `unsafe` is written, and
   whether what is being checked is in a block written `unsafe { .. }`. -/
   unsafeFns : Std.HashSet Nat := {}
-  /-- A trait's functions declared `unsafe fn`: the trait and the function. -/
-  unsafeMethods : List (String × String) := []
+  /-- A trait's functions declared `unsafe fn`, by their names. -/
+  unsafeMethods : Std.HashSet TyHead := {}
   unsafeBlock : Bool := false
   dropSites : Array (Elab.DropSite × Nat) := #[]
   /-- Where the patterns being read are, and how many `_` they have had so
@@ -1465,6 +1466,9 @@ def St.headI? (s : St) : Ident → Option TyHead
 /-- The same, as a function. -/
 def St.fnI? (s : St) (x : Ident) : Option FnName :=
   (s.headI? x).map fun h => ⟨h.name, h.id, ((s.modules.names.infos[h.id]?).map (·.library)).getD false⟩
+
+/-- The functions of the trait `tr`, where it is one. -/
+def St.traitFns? (s : St) (tr : String) : Option (List String) := (s.head? tr).bind (s.traits[·]?)
 
 /-- Is `f` unsafe (`unsafe fn`)? -/
 def St.unsafeFn (s : St) (f : String) : Bool := (s.head? f).any (s.unsafeFns.contains ·.id)

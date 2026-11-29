@@ -388,13 +388,13 @@ partial def parsePostfix (noBlock : Bool) : P ExprId := do
         advance
         advance
         e ← match ← node e with
-          | .name none _ | .call .. => mk (.fieldOf id e (toString n))
+          | .name none _ | .call .. => mk (.fieldOf id e (.text (toString n)))
           | _ => mk (.proj e n)
       | .ident field =>
         let id := (← read).base + (← get) + 1
         advance
         advance
-        e ← mk (.fieldOf id e field)
+        e ← mk (.fieldOf id e (.text field))
       | _ => failAt "expected a field after `.`"
     | _ => break
   pure e

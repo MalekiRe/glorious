@@ -55,7 +55,7 @@ partial def shapeOf (rn : RefNames m) (way : List PathStep) : Pattern → m (Pat
     let mut pats : Array Pattern := #[]
     let mut names : List (Ident × List PathStep) := []
     for (p, i) in args.zipIdx do
-      let (p, ns) ← shapeOf rn (way ++ [.field (toString i)]) p
+      let (p, ns) ← shapeOf rn (way ++ [.field (.text (toString i))]) p
       pats := pats.push p
       names := names ++ ns
     pure (.tuple pats.toList, names)

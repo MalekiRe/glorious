@@ -125,8 +125,8 @@ never less. -/
 def namesInBody (acc : List String) (b : Syntax.Flat.Body) : List String :=
   b.exprs.foldl (fun acc n => match n with
     | .name _ x | .ref _ x => b.shown x :: acc
-    | .refField _ _ x path _ => b.shown x :: path.map (fun | .field f => f | .ctor c _ => c) ++ acc
-    | .fieldOf _ _ x => x :: acc
+    | .refField _ _ x path _ => b.shown x :: path.map (fun | .field f => b.shown f | .ctor c _ => c) ++ acc
+    | .fieldOf _ _ x => b.shown x :: acc
     | _ => acc) acc
 
 /-- The calls an item's bodies make, by their numbers. -/
@@ -651,6 +651,11 @@ def namesOf (items : List Syntax.Item) (info : Syntax.ModuleInfo) (base : Syntax
       for d in ds do
         if let .fn f _ _ _ b := d then names := free (names.intern f library) b
     | .effect n _ ops => names := ops.foldl (fun t op => t.intern op.name library) (names.intern n library)
+    -- (A field's name, and the name after a dot of a type's own function:
+    -- members a body names by their numbers. In the order written, as
+    -- every name is: a table made of more items numbers the first alike.)
+    | .fieldNames _ fs _ => names := fs.foldl (fun t f => t.intern f) names
+    | .attr .own [_, _, own] => names := names.intern own library
     | .alias n b _ => names := free (names.intern n library) b
     | .fn n _ _ _ b => names := free (names.intern n library) b
     | .impl im =>
@@ -665,6 +670,14 @@ def namesOf (items : List Syntax.Item) (info : Syntax.ModuleInfo) (base : Syntax
     | _ => pure ()
   -- (Each pack of what an `is` found, with the names it holds.)
   for (n, held) in info.packs do names := names.update n ({ · with pack := some held })
+  -- (A type's own function with its type; a name written after a dot with
+  -- the types' own functions of that name: each in the table already.)
+  for (g, ty) in info.owners do
+    if let (some i, some _) := (names.ids[ty]?, names.ids[g]?) then names := names.update g ({ · with ownOf := some i })
+  for (f, gs) in info.ownNamed do
+    if names.ids.contains f then
+      let own := gs.filterMap (names.ids[·]?)
+      names := names.update f ({ · with own })
   pure names
 
 /-- The items without the marks of units. -/

@@ -639,7 +639,7 @@ def resolveName (scope : Scope) (asked : Option String) (name : Ident) : M Head 
   if let some sig := s.methods[h]? then
     if let some q := qual then
       unless q == sig.trait do throw s!"`{x}` is not a function of `{q}`"
-    if s.unsafeMethods.contains (sig.trait, x) && !unsafeHere then
+    if s.unsafeMethods.contains h && !unsafeHere then
       throw s!"`{Syntax.lastSegment x}` is unsafe: it can be called only in `unsafe \{ .. }` or in an `unsafe fn`"
     return .method sig
   if let some t := s.group.lookup f then
@@ -696,18 +696,18 @@ def needBounds (call : Nat) (bs : List (String × Ty)) : M Unit := do
 is: each step a field's number or its name, with the identity of the read
 where it is by name. -/
 partial def fieldOfName (b : Flat.Body) (e : Flat.ExprId)
-    (root : Flat.ExprId → Option Ident := b.bare?) : Option (Ident × List (String × Option Nat)) :=
-  let step := fun (inner : Flat.ExprId) (s : String × Option Nat) =>
+    (root : Flat.ExprId → Option Ident := b.bare?) : Option (Ident × List (Ident × Option Nat)) :=
+  let step := fun (inner : Flat.ExprId) (s : Ident × Option Nat) =>
     match root inner with
     | some x => some (x, [s])
     | none => (fieldOfName b inner root).map fun (x, path) => (x, path ++ [s])
   match b.expr e with
-  | .proj inner idx => step inner (toString idx, none)
+  | .proj inner idx => step inner (.text (toString idx), none)
   | .fieldOf id inner name => step inner (name, some id)
   | _ => none
 
 /-- `(*p).i.name` likewise. -/
-def fieldOfDeref (b : Flat.Body) (e : Flat.ExprId) : Option (Ident × List (String × Option Nat)) :=
+def fieldOfDeref (b : Flat.Body) (e : Flat.ExprId) : Option (Ident × List (Ident × Option Nat)) :=
   fieldOfName b e fun inner => match b.expr inner with
     | .deref r => b.bare? r
     | _ => none
@@ -766,7 +766,7 @@ def throughBorrowed (through : List (Nat × Ty × Nat)) (uniq : Bool) (cap' : Na
     captures cap' (.loan (← freshLoan none uniq (some (cap, cap')) []))
 
 /-- Note, for each step that was a name, which field it turned out to be. -/
-def noteFieldReads (path : List (String × Option Nat)) (numbered : List Nat) (through : List (Nat × Ty × Nat) := []) :
+def noteFieldReads (path : List (Ident × Option Nat)) (numbered : List Nat) (through : List (Nat × Ty × Nat) := []) :
     M Unit := do
   for (((_, id), idx), k) in (path.zip numbered).zipIdx do
     if let some id := id then
@@ -842,8 +842,9 @@ def coerceTo (amb : Row) (expected actual : Ty) : M (List String) := do
   -- A coercion applies in the module that declares it and in one that brings
   -- its function in with `use`.
   let mine := (s.modules.homes.lookup s.owner.name).bind fun home => s.modules.coercions.lookup home
-  for name in s.coercing.filter fun name => (mine.map (·.contains name)).getD true do
-    if let some scheme := ((s.fn? name).bind (s.fns[·]?)) then
+  for f in s.coercing.filter fun f => (mine.map (·.contains f.name)).getD true do
+    let name := f.name
+    if let some scheme := s.fns[f]? then
       let saved ← get
       let ok ← try
           (do

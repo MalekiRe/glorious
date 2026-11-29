@@ -28,14 +28,14 @@ def checkUseDecls : M Unit := do
 map, not a list: on the chain of 2,000 functions the lists took 17 ms.) -/
 structure ComponentsSt where
   index : Nat := 0
-  stack : List String := []
-  onStack : Std.HashSet String := {}
-  info : Std.HashMap String (Nat × Nat) := {}
-  out : Array (List String) := #[]
+  stack : List FnName := []
+  onStack : Std.HashSet FnName := {}
+  info : Std.HashMap FnName (Nat × Nat) := {}
+  out : Array (List FnName) := #[]
 
 /-- Strongly connected components of the call graph, callees first. -/
-partial def components (names : List String) (deps : String → List String) : List (List String) :=
-  let rec visit (v : String) (st : ComponentsSt) : ComponentsSt :=
+partial def components (names : List FnName) (deps : FnName → List FnName) : List (List FnName) :=
+  let rec visit (v : FnName) (st : ComponentsSt) : ComponentsSt :=
     let st := { st with index := st.index + 1, stack := v :: st.stack, onStack := st.onStack.insert v,
                         info := st.info.insert v (st.index, st.index) }
     let st := (deps v).foldl (fun st w =>
@@ -56,7 +56,7 @@ partial def components (names : List String) (deps : String → List String) : L
     | none => st
   (names.foldl (fun st v => if st.info.contains v then st else visit v st) ({} : ComponentsSt)).out.toList
 where
-  lower (info : Std.HashMap String (Nat × Nat)) (v : String) (bound : Nat) : Std.HashMap String (Nat × Nat) :=
+  lower (info : Std.HashMap FnName (Nat × Nat)) (v : FnName) (bound : Nat) : Std.HashMap FnName (Nat × Nat) :=
     match info[v]? with
     | some (idx, low) => info.insert v (idx, min low bound)
     | none => info
@@ -311,7 +311,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
       let cap ← lifetimeCap rigid false (some b.trait)
       captures cap (.ty ((rigid.lookup b.subject).getD .unit))
     else
-      unless ((← get).traits.lookup b.trait).isSome do
+      unless ((← get).traitFns? b.trait).isSome do
         throw s!"`{b.subject}: {b.trait}`: unknown trait `{b.trait}`"
       let arity := (((((← get).head? b.trait).bind ((← get).traitShape[·]?))).map (·.1)).getD 0
       unless b.args.length == arity do

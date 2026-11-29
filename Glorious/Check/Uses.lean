@@ -310,9 +310,9 @@ followed gave: by the call, what came of it and what it cost. -/
 structure AState where
   fuel : Nat
   memo : Std.HashMap String (List (AVal × Nat) × Nat) := {}
-  /-- The functions whose bodies were followed: what the count read of the
-  program besides the body counted in. -/
-  followed : Array String := #[]
+  /-- The functions whose bodies were followed, by their numbers: what the
+  count read of the program besides the body counted in. -/
+  followed : Array Nat := #[]
 
 abbrev A := StateT AState Option
 
@@ -593,7 +593,7 @@ partial def callValue (ctx : ACtx) (depth : Nat) (f : AVal) (args : List AVal) :
   | .fn name =>
     match depth, ctx.bodyOf name with
     | d + 1, some fb =>
-      modify fun s => { s with followed := s.followed.push (ctx.names.textOf name) }
+      modify fun s => { s with followed := s.followed.push name }
       -- (A call of a function being followed, again: it comes back, or never
       -- does, as the first call does; that one's paths are counted there.)
       if ctx.active.contains name then unfollowed ctx depth args (quiet := true)
@@ -988,7 +988,7 @@ end
 fewest, if the count finishes. `outer` are the other local names in scope,
 about which nothing is known. -/
 def pathUsesWith (ctx : ACtx) (outer : List Ident) (x : Ident) (b : Flat.Body) (body : List Flat.StmtId)
-    (known : List (Ident × AVal) := []) : Option Nat × Array String :=
+    (known : List (Ident × AVal) := []) : Option Nat × Array Nat :=
   let env := known ++ (x, AVal.tracked) :: outer.map (·, AVal.unknown)
   let count : A Nat := do
     let mut ns : List Nat := []
@@ -1000,14 +1000,14 @@ def pathUsesWith (ctx : ACtx) (outer : List Ident) (x : Ident) (b : Flat.Body) (
   match count.run { fuel := 200000 } with
   | some (n, s) => (some n, s.followed)
   -- (Not finished: what it would have read is not known.)
-  | none => (none, #["*"])
+  | none => (none, #[0])
 
 /-- The most uses of `x` on any path through `body` up to a call of one of the
 `probes`, if the count finishes: none if no use comes before such a call. A
 path that leaves the body with something a probe may be called through ends
 there too, since the call may follow. -/
 def usesBeforeProbeWith (ctx : ACtx) (outer : List Ident) (x : Ident) (b : Flat.Body) (body : List Flat.StmtId)
-    (known : List (Ident × AVal)) : Option Nat × Array String :=
+    (known : List (Ident × AVal)) : Option Nat × Array Nat :=
   let ctx := { ctx with lower := false, probing := true }
   let env := known ++ (x, AVal.tracked) :: outer.map (·, AVal.unknown)
   let count : A Nat := do
@@ -1021,7 +1021,7 @@ def usesBeforeProbeWith (ctx : ACtx) (outer : List Ident) (x : Ident) (b : Flat.
     pure worst
   match count.run { fuel := 200000 } with
   | some (n, s) => (some n, s.followed)
-  | none => (none, #["*"])
+  | none => (none, #[0])
 
 /-- `pathUsesWith`, what it followed noted (`St.followed`): what a group's
 check read of other functions' bodies, which what is kept of it is keyed
@@ -1146,7 +1146,7 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
   -- Parts of the name's value read, `x.f`. Where the name is used no other
   -- way, each part is a value of its own: used as often as that part is
   -- read, and the parts never read are what is let go.
-  let mine : List (Ty × Nat × String × Option Syntax.Here) := match b with
+  let mine : List (Ty × Nat × Ident × Option Syntax.Here) := match b with
     | .val _ bid => s.partReads.toList.filterMap fun (owner, _, subject, idx, part, at_) =>
         if owner == bid then some (subject, idx, part, at_) else none
     | _ => []
@@ -1251,7 +1251,7 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
           | none =>
             modify fun st => { st with leftBehind := st.leftBehind.push (ft, whyAt firstAt "taking one field of a value lets go of the rest") }
           modify fun st => { st with pos := pos }
-    let mut seenParts : List String := []
+    let mut seenParts : List Ident := []
     for (_, idx, part, at_) in mine do
       unless seenParts.contains part do
         seenParts := part :: seenParts
@@ -1267,7 +1267,7 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
             | none => true
           if twice then
             modify fun st => { st with pos := at_ }
-            mustDup ft s!"`{code.shown x}.{part}` is used more than once"
+            mustDup ft s!"`{code.shown x}.{code.shown part s.modules.names}` is used more than once"
             modify fun st => { st with pos := pos }
         if s.anyMust && !(code.shown x).startsWith "%" then
           modify fun st =>

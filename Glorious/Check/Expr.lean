@@ -39,7 +39,7 @@ def namedVal (scope : Scope) (e : Flat.ExprId) : M (Option (Nat × Ident)) := do
 /-- A field of `subject`, written `e`, read: where `e` is a variable, the
 part read is noted (by number `idx`, or by `name` until its type says);
 otherwise, if `known`, what is not taken is let go, and if not, the whole. -/
-def readPart (scope : Scope) (e : Flat.ExprId) (subject : Ty) (idx : Nat) (name : String) (known : Bool)
+def readPart (scope : Scope) (e : Flat.ExprId) (subject : Ty) (idx : Nat) (name : Ident) (known : Bool)
     (part : Ty) (node : Flat.ExprId) : M Unit := do
   let why := "taking one field of a value lets go of the rest"
   match ← namedVal scope e with
@@ -108,7 +108,7 @@ def rankParams (t : Ty) : M Unit := do
 /-- Is the field `step` of a value of type `t` (or of what a reference of the
 type points to) one the value does not show here, its type implementing
 `Deref`? It is then of what `deref` gives. -/
-def derefsFor (t : Ty) (step : String) : M Bool := do
+def derefsFor (t : Ty) (step : Ident) : M Bool := do
   let t ← match ← find t with
     | .ref _ inner _ => find inner
     | t => pure t
@@ -127,7 +127,7 @@ def derefsFor (t : Ty) (step : String) : M Bool := do
 is one `x` does not show and `x`'s type implements `Deref`, and it was not
 written where it is (`derefHere`, `derefRefHere`: a value borrowed for
 writing), refused. -/
-def derefAt (scope : Scope) (x : Ident) (step : String) : M Unit := do
+def derefAt (scope : Scope) (x : Ident) (step : Ident) : M Unit := do
   let t := match scope.lookup x with
     | some (.val t _) => some t
     | some (.cell t _) => some t
@@ -135,7 +135,7 @@ def derefAt (scope : Scope) (x : Ident) (step : String) : M Unit := do
   if let some t := t then
     if ← derefsFor t step then
       let x ← shown x
-      throw s!"`{x}.{step}` is a field of what `{x}` stands for (`Deref`), which can be reached here only through a variable (`let mut {x}`) or a reference"
+      throw s!"`{x}.{← shown step}` is a field of what `{x}` stands for (`Deref`), which can be reached here only through a variable (`let mut {x}`) or a reference"
 
 
 /-- The field `step` read of the name `x` (the read `id`), where it is one
@@ -143,7 +143,7 @@ def derefAt (scope : Scope) (x : Ident) (step : String) : M Unit := do
 what `deref` gives (`Elab.derefNode`), the name borrowed, given as it is
 where it holds a reference. Said for the elaborator
 (`Elab.derefNode`). -/
-def derefHere (scope : Scope) (id : Nat) (x : Ident) (step : String) : M Bool := do
+def derefHere (scope : Scope) (id : Nat) (x : Ident) (step : Ident) : M Bool := do
   let t := match scope.lookup x with
     | some (.val t _) => some t
     | some (.cell t _) => some t
@@ -162,7 +162,7 @@ field `x` does not show and `x`'s type implements `Deref`: written where it
 is of what `deref` (`deref_mut`) gives (`Elab.derefRefNode`), `x` a place
 borrowed, or a name holding a reference given as it is. Said for the
 elaborator (`Elab.derefRefNode`). -/
-def derefRefHere (scope : Scope) (id : Nat) (uniq : Bool) (x : Ident) (step : String) : M Bool := do
+def derefRefHere (scope : Scope) (id : Nat) (uniq : Bool) (x : Ident) (step : Ident) : M Bool := do
   let (t, cell) ← match scope.lookup x with
     | some (.val t _) => pure (t, false)
     | some (.cell t _) => pure (t, true)
@@ -548,7 +548,7 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
   | .refField id uniq x path star => do
     -- (Of a first step by name: one into a constructor's field is no
     -- field `Deref` could give.)
-    let first := ((path.head?).bind (·.field?)).getD ""
+    let first := ((path.head?).bind (·.field?)).getD (.text "")
     if let .field first :: _ := path then
       if !star then
         if ← derefRefHere scope id uniq x first then return ← inferExprAt scope amb e0
@@ -561,7 +561,7 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
         use scope (.var brand x .read)
         return ← fieldThrough scope id uniq x path t
       if star then
-        throw s!"`{← shown x}` is a mutable variable, not a reference: its field is `{← shown x}.{first}`"
+        throw s!"`{← shown x}` is a mutable variable, not a reference: its field is `{← shown x}.{← shown first}`"
       let (field, numbered, chosen, through) ← fieldAtThrough t path
       use scope (.var brand x (if uniq then .lend else .share) numbered)
       let cap ← freshCap
@@ -612,11 +612,11 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
       -- (What it is to not known yet, as what a trait leaves to an
       -- implementation is until that is found, `a[i].f`: settled once it
       -- is, `runProjections`.)
-      if let (.var _, none) := (← find inner, name.toNat?) then
+      if let (.var _, none) := (← find inner, name.part?) then
         let t ← freshTy
         modify fun s => { s with namedReads := s.namedReads.push (subject, name, t, id, s.pos) }
         return t
-      let idx ← match name.toNat? with
+      let idx ← match name.part? with
         | some n => pure (some n)
         | none => fieldIndex inner name
       if let some idx := idx then
@@ -628,7 +628,7 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
         | none =>
           -- (Of a reference to what is not known yet, `deref(&m).0`: the
           -- field is settled once it is.)
-          if name.toNat?.isSome then
+          if name.part?.isSome then
             let t ← freshTy
             modify fun s => { s with fieldReads := s.fieldReads.push (id, idx), derefReads := s.derefReads.push id,
                                      projections := s.projections.push (inner, idx, t, s.pos, id) }
@@ -639,7 +639,7 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
     modify fun s => { s with aparts := s.aparts.push (subject, s.pos, named.map (·.1)) }
     -- A field by number of a value whose type is not known yet is settled
     -- once the rest of the function is inferred, as `e.0` of any value is.
-    if let some n := name.toNat? then
+    if let some n := name.part? then
       modify fun s => { s with fieldReads := s.fieldReads.push (id, n) }
       match ← fieldType subject n with
       | some t =>
@@ -683,14 +683,14 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
     modify fun s => { s with aparts := s.aparts.push (subject, s.pos, named.map (·.1)) }
     match ← fieldType subject idx with
     | some t =>
-      readPart scope e subject idx (toString idx) true t e0
+      readPart scope e subject idx (.text (toString idx)) true t e0
       pure t
     | none => do
       -- Not known yet: settle it once the rest of the function is inferred.
       -- (Of a name, the part read is noted as it is where the type is
       -- known: what the name's value is left with is seen once it is.)
       let t ← freshTy
-      readPart scope e subject idx (toString idx) false t e0
+      readPart scope e subject idx (.text (toString idx)) false t e0
       modify fun s => { s with projections := s.projections.push (subject, idx, t, s.pos, 0) }
       pure t
   | _ => throw "an expression was taken for one of another kind; this is a compiler defect"
@@ -902,7 +902,7 @@ partial def inferFieldOfPlace (scope : Scope) (whole : Flat.ExprId) : M (Option 
   return none
 where
   /-- A field read through a reference: copied out. -/
-  readThrough (x : Ident) (path : List (String × Option Nat)) (inner : Ty) (cap : Nat) : M Ty := do
+  readThrough (x : Ident) (path : List (Ident × Option Nat)) (inner : Ty) (cap : Nat) : M Ty := do
     let (field, numbered, _, through) ← fieldAtThrough inner (path.map fun p => .field p.1)
     noteFieldReads path numbered through
     -- (What the reference is to is a reference too, `r.0` of an `r:
@@ -2315,14 +2315,14 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
     -- type's own function: the function, known by a reading of the field
     -- that is let go, before the call is read.)
     if let .fieldOf _ recv name := b.expr f then
-      if call != 0 && !(((← get).modules.ownNamed.lookup name).getD []).isEmpty then
+      if call != 0 && !((← get).modules.names.ownNamed name).isEmpty then
         let saved ← get
         let found ← try some <$> inferExpr scope amb f catch _ => pure none
         let callable ← match found with
           | some t => do pure (match ← find t with | .fn .. | .var _ => true | _ => false)
           | none => pure false
         let recvTy ← if callable then pure none else try some <$> inferExpr scope amb recv catch _ => pure none
-        let rec headOf (fuel : Nat) (t : Ty) : M (Option String) := do
+        let rec headOf (fuel : Nat) (t : Ty) : M (Option TyHead) := do
           match fuel, ← find t with
           | fuel + 1, .ref _ inner _ => headOf fuel inner
           | _, .con n _ => pure (some n)
@@ -2332,9 +2332,11 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
           | none => pure none
         set saved
         if let some h := h then
-          let own := s!"{h}::{name}"
-          if ((((← get).fn? own).bind ((← get).fns[·]?))).isSome then
-            if let some t ← ownCall scope amb call own then return t
+          let names := (← get).modules.names
+          if let some g := (names.ownNamed name).find? (names.ownOf? · == some h.id) then
+            let own := names.textOf g
+            if ((((← get).fn? own).bind ((← get).fns[·]?))).isSome then
+              if let some t ← ownCall scope amb call own then return t
     let before ← get
     let callee ← (fun s => match inferExpr scope amb f s with
       | .ok t s => .ok (Sum.inl t) s
@@ -2344,8 +2346,10 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
       | .inr said => do
       match b.expr f with
       | .fieldOf _ _ name =>
-        let theirs := (((← get).modules.ownNamed.lookup name).getD []).mergeSort (· ≤ ·)
+        let names := (← get).modules.names
+        let theirs := ((names.ownNamed name).map names.textOf).mergeSort (· ≤ ·)
         if said.kinds.contains .noField && theirs.length > 1 then
+          let name ← shown name
           throwThe Syntax.Said (said.map (· ++ s!". More than one type has a function `{name}` of its own ({", ".intercalate (theirs.map fun fn => s!"`{bareName fn}`")}): say which, `Type::{name}(value, ..)`"))
         else throwThe Syntax.Said said
       | _ => throwThe Syntax.Said said

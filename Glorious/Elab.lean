@@ -274,9 +274,9 @@ partial def elabExprAt (scope : Scope) (tailPos : Bool) (e0 : Flat.ExprId) : M A
     throw s!"a borrow of a field of `{← shown x}` is elaborated only after the program is checked"
   | .fieldOf id e name =>
     -- A field by number needs no checker to be found.
-    match name.toNat? with
+    match name.part? with
     | some n => elabExpr scope tailPos (← epush (.proj e n))
-    | none => throw s!"the field `{name}` is found by the checker: the program is elaborated only after it (read {id})"
+    | none => throw s!"the field `{← shown name}` is found by the checker: the program is elaborated only after it (read {id})"
   | .deref e => do
     let p ← elabExpr scope false e
     emit (.mem .load [p])
@@ -1535,9 +1535,12 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
     (root : String := "main") (kept : Option ElabMemo := none) (table : Syntax.Names := {}) :
     Except String Output := do
   -- (The table given, with what the lowering added, where it goes on
-  -- from the checker's.)
-  let checked := (blocks.map (·.names)).getD {}
-  let (g, fns, names) ← collect (if table.extends checked then table else checked) items
+  -- from the checker's; without a check, the one the bodies were numbered
+  -- by.)
+  let table := match blocks with
+    | some b => if table.extends b.names then table else b.names
+    | none => table
+  let (g, fns, names) ← collect table items
   let g := { g with blocks := blocks }
   let mainIdx ← match (g.names.ids[root]?).bind (g.fns[·]?) with
     | some idx => pure idx

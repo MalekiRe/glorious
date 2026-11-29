@@ -432,28 +432,27 @@ def jumpedTo (s pre : St) (i : Nat) : St :=
 out whole, and what the checker keeps of it by its name for its callers
 (the arguments it runs in place or together, whether it must be run, its
 type parameters as written, whether it is `unsafe`, its rows). -/
-def interfaceOf (c : String) : M UInt64 := do
+def interfaceOf (c : FnName) : M UInt64 := do
   let s ← get
   let shown := fun (xs : List (Ty × Syntax.Said)) => xs.map fun (t, w) => (showTy t, w)
-  let sch := match (((s.fn? c).bind (s.fnCalls[·]?))).orElse fun _ => ((s.fn? c).bind (s.fns[·]?)) with
+  let sch := match s.fnCalls[c]?.orElse fun _ => s.fns[c]? with
     | some sc => s!"{schemeDetail sc} {shown sc.stays} {shown sc.statics} {sc.sites.map showTy} {sc.ranked} {shown sc.quiets} {sc.assocs.map fun ((a, t, b, u) : String × Ty × String × Ty) => (a, showTy t, b, showTy u)} {sc.incls.map fun ((t, u) : Ty × Ty) => (showTy t, showTy u)} {sc.rvars} {showTyCaps sc.ty}"
     | none => ""
-  let rows := (s.rowChecks.filter (some ·.1 == s.fn? c)).map fun (_, ps) => ps.map fun ((n, t) : String × Ty) => (n, showTy t)
-  pure (hash (sch, ((s.fn? c).bind (s.fnRunsIn.lookup ·)), ((s.fn? c).bind (s.fnGroups.lookup ·)), (s.fn? c).any s.envMust.contains, ((s.fn? c).bind (s.typeParams.lookup ·)),
-    s.unsafeFn c, rows))
+  let rows := (s.rowChecks.filter (·.1 == c)).map fun (_, ps) => ps.map fun ((n, t) : String × Ty) => (n, showTy t)
+  pure (hash (sch, s.fnRunsIn.lookup c, s.fnGroups.lookup c, s.envMust.contains c, s.typeParams.lookup c,
+    s.unsafeFns.contains c.id, rows))
 
 /-- What a function's body is, as the count of uses follows it. -/
-def bodyKey (f : String) : M UInt64 := do
-  let s ← get
-  pure (hash ((s.head? f).bind (s.declFns[·.id]?)))
+def bodyKey (f : FnName) : M UInt64 := do
+  pure (hash ((← get).declFns[f.id]?))
 
 /-- Is what a group read still what it was? `fn ` a name it calls, `body ` a
 body it followed; `*` a count that did not finish, never. -/
 def readsHold (reads : Array (GroupRead × UInt64)) : M Bool := do
   for (what, was) in reads do
     let now ← match what with
-      | .fn f => interfaceOf f.name
-      | .body f => bodyKey f.name
+      | .fn f => interfaceOf f
+      | .body f => bodyKey f
     unless now == was do return false
   pure true
 
@@ -467,7 +466,7 @@ uses followed. Else checked. Each group numbers from a place of its own
 it made. Gives what it added, under `key`, with what it read. `callees`:
 the unit's functions it calls; `locals`: the unit's functions. -/
 def checkGroupKept (kept : Deltas) (pre : St) (key : UInt64) (i : Nat) (g : List FnDecl)
-    (callees : List String) (locals : Std.HashSet String) : M (Array (UInt64 × KeptGroup)) := do
+    (callees : List FnName) (locals : Std.HashSet FnName) : M (Array (UInt64 × KeptGroup)) := do
   unless jumpRoom (← get) pre i do
     checkMaybe g
     return #[]
@@ -486,11 +485,12 @@ def checkGroupKept (kept : Deltas) (pre : St) (key : UInt64) (i : Nat) (g : List
   -- (One that made more than its room: what it added is not kept.)
   unless jumpRoom after pre (i + 1) do return #[]
   let followed := (after.followed.extract st.followed.size after.followed.size).toList.eraseDups
-  if followed.contains "*" then return #[]
+  if followed.contains 0 then return #[]
   let mut reads : Array (GroupRead × UInt64) := #[]
-  for c in callees do reads := reads.push (.fn (← fnName c), ← interfaceOf c)
+  for c in callees do reads := reads.push (.fn c, ← interfaceOf c)
   for f in followed do
-    if locals.contains f then reads := reads.push (.body (← fnName f), ← bodyKey f)
+    -- (Of the unit's: as the set has it, by its number.)
+    if let some f := locals.get? ⟨"", f, false⟩ then reads := reads.push (.body f, ← bodyKey f)
   pure #[(key, (Trace.timed "group: out" fun _ => jobOut st after, reads))]
 
 /-- Every name a type mentions. -/
@@ -565,32 +565,36 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
         (name, bounds.filterMap fun b =>
           if b.kind == .outlives || !b.args.isEmpty then none
           else ((genericParams params).idxOf? b.subject).map (b.trait, ·)) }
-  let names := decls.map (·.name)
+  let names := decls.map (·.fn)
   -- (A name that stands for an expression, a constant's, mentions what that
   -- does: the function that works the constant out.)
-  let gl := (← get).global?
-  let aliasOf : Std.HashMap String (List String) := Elab.firstOf (items.filterMap fun
-    | .alias name b e => some (name, (b.fvExpr [] e).filterMap gl)
-    | .pub _ (.alias name b e) => some (name, (b.fvExpr [] e).filterMap gl)
+  let st0 ← get
+  let gl := fun (x : Ident) => match x with
+    | .glob _ => st0.fnI? x
+    | _ => none
+  let aliasOf : Std.HashMap FnName (List FnName) := Elab.firstOf (items.filterMap fun
+    | .alias name b e => (st0.fn? name).map (·, (b.fvExpr [] e).filterMap gl)
+    | .pub _ (.alias name b e) => (st0.fn? name).map (·, (b.fvExpr [] e).filterMap gl)
     | _ => none)
-  let nameSet : Std.HashSet String := names.foldl (·.insert ·) {}
+  let nameSet : Std.HashSet FnName := names.foldl (·.insert ·) {}
   -- (And the functions a dot call in it may turn out to be of, the types'
   -- own of the name: one is checked before what may call it.)
   let modules := (← get).modules
   -- (What each function mentions, found once for each.)
-  let mentioned : Std.HashMap String (List String) := decls.foldl (fun m d =>
+  let mentioned : Std.HashMap FnName (List FnName) := decls.foldl (fun m d =>
     let fvs := (d.body.fvClauses d.body.roots).filterMap gl
     let alts := if modules.dotAlts.isEmpty then [] else
       (d.body.callIdsClauses d.body.roots).flatMap
-        fun id => (dotAltsOf modules id).getD []
-    if m.contains d.name then m
-    else m.insert d.name ((fvs ++ alts ++ fvs.flatMap fun x => aliasOf.getD x []).filter nameSet.contains).eraseDups) {}
-  let mentions := fun (name : String) => mentioned.getD name []
-  let coercing := items.filterMap fun
-    | .coerce name => some name
-    | _ => none
-  for c in coercing do
-    unless nameSet.contains c do throw s!"`coerce {c}`: there is no function `{c}`"
+        fun id => ((dotAltsOf modules id).getD []).filterMap st0.fn?
+    if m.contains d.fn then m
+    else m.insert d.fn ((fvs ++ alts ++ fvs.flatMap fun x => aliasOf.getD x []).filter nameSet.contains).eraseDups) {}
+  let mentions := fun (name : FnName) => mentioned.getD name []
+  let coercing ← items.filterMapM fun
+    | .coerce name => do
+      match st0.fn? name with
+      | some f => if nameSet.contains f then pure (some f) else throw s!"`coerce {name}`: there is no function `{name}`"
+      | none => throw s!"`coerce {name}`: there is no function `{name}`"
+    | _ => pure none
   -- A coercion can be applied in any function, so the coercions are checked
   -- before all the others: all, that is, but the functions the coercions are
   -- themselves built from, in which none is applied.
@@ -602,7 +606,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
         if more.length == seen.length then break
         seen := more
     pure seen
-  let deps := fun (name : String) =>
+  let deps := fun (name : FnName) =>
     if builtFrom.contains name then mentions name else (mentions name ++ coercing).eraseDups
   do
     -- (The unit whole, as an earlier compile left it: every step taken from
@@ -685,31 +689,32 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
       let bad : Std.HashSet String := .ofList (failedDecls.toList.flatMap (·.1))
       let namesOf := fun (d : FnDecl) =>
         (d.annots.filterMap id ++ d.ret.toList).flatMap typeExprNames
-          ++ (d.body.fvClauses d.body.roots).filterMap gl
+          ++ ((d.body.fvClauses d.body.roots).filterMap gl).map (·.name)
           ++ d.body.exprs.toList.flatMap fun | .type t => typeExprNames t | _ => []
-      let mut blocked : Std.HashSet String := {}
+      let mut blocked : Std.HashSet FnName := {}
       for d in decls do
-        if (namesOf d).any bad.contains then blocked := blocked.insert d.name
+        if (namesOf d).any bad.contains then blocked := blocked.insert d.fn
       let mut grew := true
       while grew do
         grew := false
         for d in decls do
-          unless blocked.contains d.name do
-            if (mentions d.name).any blocked.contains then
-              blocked := blocked.insert d.name
+          unless blocked.contains d.fn do
+            if (mentions d.fn).any blocked.contains then
+              blocked := blocked.insert d.fn
               grew := true
-      pure (decls.filter (!blocked.contains ·.name))
-    let declBy : Std.HashMap String FnDecl := decls.foldl (fun m d => if m.contains d.name then m else m.insert d.name d) {}
+      pure (decls.filter (!blocked.contains ·.fn))
+    let declBy : Std.HashMap FnName FnDecl := decls.foldl (fun m d => if m.contains d.fn then m else m.insert d.fn d) {}
     let groups := Trace.timed "unit: order" fun _ => (components names deps).map fun comp => comp.filterMap fun n => declBy[n]?
     -- Each group a job (`checkJobs`): those `main` reaches first, then the
     -- rest, each callees first (the order `components` gives). What a
     -- reached one calls is reached, so the first band waits on nothing of
     -- the second.
-    let groupOf : Std.HashMap String Nat := groups.zipIdx.foldl (fun m (g, i) =>
-      g.foldl (fun m d => m.insert d.name i) m) {}
-    let reachedFromMain : Std.HashSet String := if !names.contains "main" then {} else Id.run do
-      let mut seen : Std.HashSet String := {}
-      let mut todo := ["main"]
+    let groupOf : Std.HashMap FnName Nat := groups.zipIdx.foldl (fun m (g, i) =>
+      g.foldl (fun m d => m.insert d.fn i) m) {}
+    let main? := st0.fn? "main"
+    let reachedFromMain : Std.HashSet FnName := if !(main?.any names.contains) then {} else Id.run do
+      let mut seen : Std.HashSet FnName := {}
+      let mut todo := main?.toList
       while !todo.isEmpty do
         match todo with
         | n :: more =>
@@ -719,7 +724,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
             todo := deps n ++ todo
         | [] => pure ()
       pure seen
-    let band := fun (g : List FnDecl) => if g.any (reachedFromMain.contains ·.name) then 0 else 1
+    let band := fun (g : List FnDecl) => if g.any (reachedFromMain.contains ·.fn) then 0 else 1
     let sorted := (groups.zipIdx.map fun (g, i) => (band g, i, g)).mergeSort
       fun a b => a.1 < b.1 || (a.1 == b.1 && a.2.1 ≤ b.2.1)
     -- (Each group's key of what it is checked from, where what each added
@@ -727,7 +732,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     -- groups it calls into, each by its own such key.)
     let declKey := key
     let readKeys : Array UInt64 := groups.zipIdx.foldl (fun (acc : Array UInt64) (g, i) =>
-      let callees := (g.foldl (fun l d => (deps d.name).foldl (fun l n =>
+      let callees := (g.foldl (fun l d => (deps d.fn).foldl (fun l n =>
         match groupOf[n]? with
         | some j => if j < i then j :: l else l
         | none => l) l) []).eraseDups.mergeSort
@@ -735,17 +740,17 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     -- (Of the groups themselves: the declarations and the group whole; what
     -- each reads of the others is said with what it added, `checkGroupKept`.)
     let ownKeyAt : Array UInt64 := Trace.timed "unit: own keys" fun _ => (sorted.map fun (_, _, g) => groupKey declKey g).toArray
-    let calleesAt : Array (List String) := (sorted.map fun (_, i, g) =>
-      (g.flatMap fun d => (deps d.name).filter fun n => match groupOf[n]? with
+    let calleesAt : Array (List FnName) := (sorted.map fun (_, i, g) =>
+      (g.flatMap fun d => (deps d.fn).filter fun n => match groupOf[n]? with
         | some j => j != i
         | none => false).eraseDups).toArray
-    let localFns : Std.HashSet String := names.foldl (·.insert ·) {}
+    let localFns : Std.HashSet FnName := names.foldl (·.insert ·) {}
     let groups := sorted.map (·.2.2)
     -- (The groups each calls, by their places.)
-    let placeOf : Std.HashMap String Nat := groups.zipIdx.foldl (fun m (g, j) =>
-      g.foldl (fun m d => m.insert d.name j) m) {}
+    let placeOf : Std.HashMap FnName Nat := groups.zipIdx.foldl (fun m (g, j) =>
+      g.foldl (fun m d => m.insert d.fn j) m) {}
     let calleePlaces : Array (List Nat) := (groups.zipIdx.map fun (g, j) =>
-      (g.flatMap fun d => (deps d.name).filterMap fun n => placeOf[n]?).eraseDups.filter (· != j)).toArray
+      (g.flatMap fun d => (deps d.fn).filterMap fun n => placeOf[n]?).eraseDups.filter (· != j)).toArray
     -- The functions of the copies of an implementation for every type
     -- (`impl<T> Requires for T`, one for each type the unit declares) that
     -- name none of the unit's functions, where no coercion is: checked
@@ -850,7 +855,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     -- run before the rest is checked): of the unit `main` is in, the bodies
     -- of the groups it reaches. The others' are checked by the compile
     -- after, and nothing of this one is kept as the unit's.)
-    let reachOnly := (← get).reachOnly && names.contains "main"
+    let reachOnly := (← get).reachOnly && main?.any names.contains
     let skipped := fun (g : List FnDecl) => reachOnly && band g != 0
     let fromSt ← get
     let sigFrom := mixHash 1 (hash [fromSt.tys.size, fromSt.rows.size, fromSt.caps.size, fromSt.capEdges.size,
@@ -915,14 +920,14 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
             | some k => if m.contains k then m else m.insert k e
             | none => m) {}
         let mut errors : Array Syntax.Said := #[]
-        let mut failed : Std.HashSet String := {}
+        let mut failed : Std.HashSet FnName := {}
         for (g, k) in rest do
           if ((calleesAt[k]?).getD []).any failed.contains then
-            for d in g do failed := failed.insert d.name
+            for d in g do failed := failed.insert d.fn
             continue
           if let some e := said[k]? then
             errors := errors.push e
-            for d in g do failed := failed.insert d.name
+            for d in g do failed := failed.insert d.fn
         throw (sortedErrors (declErrors ++ errors.toList) constOf)
       if deltas.isSome then
         match sigsKept with
@@ -960,8 +965,8 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
       if let some k := implKeys.getLast? then made := (k, noBodies (← get)) :: made
     if let some k := implKeys.getLast? then key := k
     for c in coercing do
-      unless (((((← get).fn? c).bind ((← get).fnBounds.lookup ·))).getD 0) == 0 do
-        throw s!"`coerce {c}`: a coercion cannot need a trait of a type it is used at"
+      unless (((← get).fnBounds.lookup c).getD 0) == 0 do
+        throw s!"`coerce {c.name}`: a coercion cannot need a trait of a type it is used at"
     -- The copies of implementations for every type that something now
     -- uses: checked, and then those that they use, until none is left that
     -- is used.
@@ -1122,12 +1127,10 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
       unless links.contains (id, owner) do unlinked := unlinked.push (input, why)
     -- (What such a block lets go of, nothing destroys.)
     checkDrops unlinked (callables := true)
-    -- (Each trait's functions and each function's arity, the first of each
-    -- name as a lookup finds it, found once.)
-    let traitsBy := Elab.firstOf s.traits
+    -- (Each function's arity, found once.)
     let arityBy : Std.HashMap String Nat := s.methods.fold (fun m n sig => m.insert n.name sig.params.length) {}
     let implEs := (s.impls.toList.map fun im =>
-      let names := traitsBy.getD (im.trait.base) []
+      let names := (s.traitFns? im.trait.base).getD []
       (⟨im.dictFn, im.context.length + im.extra.length, names.map fun m =>
         (Syntax.implFnName im.trait.spelled im.head m,
           if im.trait == Syntax.destroyKey then 1

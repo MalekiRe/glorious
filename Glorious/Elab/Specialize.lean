@@ -163,10 +163,12 @@ structure Split where
   vars : Array Ident := #[]
 
 /-- Which field a step names: by its name, or by its number. -/
-def Split.index (sp : Split) (s : String) : Option Nat :=
-  match sp.fields.idxOf? s with
-  | some i => some i
-  | none => s.toNat?.bind fun i => if i < sp.fields.length then some i else none
+def Split.index (sp : Split) : Ident → Option Nat
+  | .text s =>
+    match sp.fields.idxOf? s with
+    | some i => some i
+    | none => s.toNat?.bind fun i => if i < sp.fields.length then some i else none
+  | _ => none
 
 /-- The variable of field `i`. -/
 def Split.var (sp : Split) (i : Nat) : Ident := sp.vars[i]!

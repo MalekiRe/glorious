@@ -163,8 +163,9 @@ where
 /-- Which field of a value of type `t` a step is: its number, or the place of
 its name among the fields of the type's one constructor. None if the type is
 not known yet and the step is a number. -/
-def fieldIndex (t : Ty) (step : String) : M (Option Nat) := do
-  if let some n := step.toNat? then return some n
+def fieldIndex (t : Ty) (stepI : Ident) : M (Option Nat) := do
+  if let some n := stepI.part? then return some n
+  let step ← shown stepI
   match ← find t with
   | .con name _ =>
     let ctor := match (← get).types[name]? with
@@ -175,7 +176,7 @@ def fieldIndex (t : Ty) (step : String) : M (Option Nat) := do
     let st ← get
     match ctor.bind fun c => st.fieldNames[st.headOf c]? with
     | some names =>
-      match names.idxOf? step with
+      match names.idxOf? ((st.modules.names.idOf stepI).getD 0) with
       | some i => pure (some i)
       | none => throwThe Syntax.Said { msg := s!"`{showTy (← zonk t)}` has no field `{step}`", kinds := [.noField] }
     | none => throwThe Syntax.Said { msg := s!"`{showTy (← zonk t)}` has no field `{step}`: its fields have no names", kinds := [.noField] }
@@ -198,7 +199,7 @@ partial def runProjections (final : Bool) : M Unit := do
   -- Fields read by name first: which field a name is depends on the type.
   let named := (← get).namedReads
   modify fun s => { s with namedReads := #[] }
-  let mut unnamed : Array (Ty × String × Ty × Nat × Option Syntax.Here) := #[]
+  let mut unnamed : Array (Ty × Ident × Ty × Nat × Option Syntax.Here) := #[]
   for (subject, name, result, id, pos) in named do
     let subject ← peelTwice id subject
     let unknown := match ← find subject with
@@ -214,7 +215,7 @@ partial def runProjections (final : Bool) : M Unit := do
       if let .con .. ← find inner then
         if let some idx ← (tryCatchThe Syntax.Said (fieldIndex inner name) fun e => throwThe Syntax.Said (e.at pos)) then
           if let some t ← (tryCatchThe Syntax.Said (fieldType inner idx) fun e => throwThe Syntax.Said (e.at pos)) then
-            tryCatchThe Syntax.Said (unifyAt s!"the field `{name}`" result t) fun e => throwThe Syntax.Said (e.at pos)
+            tryCatchThe Syntax.Said (unifyAt s!"the field `{← shown name}`" result t) fun e => throwThe Syntax.Said (e.at pos)
             modify fun s => { s with fieldReads := s.fieldReads.push (id, idx), derefReads := s.derefReads.push id,
                                      dups := s.dups.push (t, { whyAt pos "reading through a reference copies the value (`replace` takes it out instead)" with kinds := [.throughRef] }) }
             continue
@@ -225,7 +226,7 @@ partial def runProjections (final : Bool) : M Unit := do
         if let .var _ ← find inner then
           unnamed := unnamed.push (subject, name, result, id, pos)
           continue
-      throwThe Syntax.Said (whyAt pos s!"the field `{name}` is read through a reference, and where it is read the type of what it is read from is not known: say what that is")
+      throwThe Syntax.Said (whyAt pos s!"the field `{← shown name}` is read through a reference, and where it is read the type of what it is read from is not known: say what that is")
     let found ← if unknown then pure none else
       match ← (tryCatchThe Syntax.Said (fieldIndex subject name) fun e => throwThe Syntax.Said (e.at pos)) with
       | some idx => do
@@ -235,12 +236,12 @@ partial def runProjections (final : Bool) : M Unit := do
       | none => pure none
     match found with
     | some (idx, t) =>
-      tryCatchThe Syntax.Said (unifyAt s!"the field `{name}`" result t) fun e => throwThe Syntax.Said (e.at pos)
+      tryCatchThe Syntax.Said (unifyAt s!"the field `{← shown name}`" result t) fun e => throwThe Syntax.Said (e.at pos)
       modify fun s => { s with fieldReads := s.fieldReads.push (id, idx) }
     | none => unnamed := unnamed.push (subject, name, result, id, pos)
   if final then
     if let some (_, name, _, _, pos) := unnamed[0]? then
-      throwThe Syntax.Said (whyAt pos s!"the field `{name}` is read from a value whose type is not known here; annotate it")
+      throwThe Syntax.Said (whyAt pos s!"the field `{← shown name}` is read from a value whose type is not known here; annotate it")
   modify fun s => { s with namedReads := unnamed ++ s.namedReads }
   let waiting := (← get).projections
   modify fun s => { s with projections := #[] }

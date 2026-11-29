@@ -373,14 +373,15 @@ partial def closeRows : Ty → Ty
 /-- Every trait a type must have to have this one, through however many. -/
 partial def supersAll (tr : String) : M (List String) := do
   let declared := (← get).supers
-  let rec go (fuel : Nat) (seen : List String) (todo : List String) : List String :=
+  let some h := (← get).head? tr | return []
+  let rec go (fuel : Nat) (seen : List TyHead) (todo : List TyHead) : List TyHead :=
     match fuel, todo with
     | 0, _ => seen
     | _, [] => seen
     | fuel + 1, t :: rest =>
-      let more := ((declared.lookup t).getD []).filter fun s => !seen.contains s && s != tr
+      let more := (declared.getD t []).filter fun s => !seen.contains s && s != h
       go fuel (seen ++ more) (rest ++ more)
-  pure (go 64 [] [tr])
+  pure ((go 64 [] [h]).map (·.name))
 
 /-- The same of a trait at its arguments: none (`supersAll` is of a trait
 itself). -/
@@ -484,7 +485,7 @@ def declareEffect (items : List Item) (name : String) (params : List TypeParam) 
 
 /-- A trait's declaration read: its functions' signatures (`declareTraits`). -/
 def declareTrait (items : List Item) (name : String) (methods : List Syntax.MethodDecl) : M Unit := do
-  if ((← get).traits.lookup name).isSome then throw s!"trait `{name}` is declared twice"
+  if ((← get).traitFns? name).isSome then throw s!"trait `{name}` is declared twice"
   let self ← match ← freshTy with
     | .var id => pure id
     | _ => pure 0
@@ -577,7 +578,7 @@ def declareTrait (items : List Item) (name : String) (methods : List Syntax.Meth
       ⟨name, index, self, ps, r, (one, "'_") :: written, tparams, assocVars, row, rowVars, mparams, gats, uses⟩
     modify fun s => { s with methods := s.methods.insert (s.headOf m) sig }
     index := index + 1
-  modify fun s => { s with traits := (name, methods.map (·.1)) :: s.traits }
+  modify fun s => { s with traits := s.traits.insert (s.headOf name) (methods.map (·.1)) }
 
 /-- An implementation read from its own text: what it is for, on what
 conditions, and what it leaves to its trait said (`declareTraits`), with
@@ -591,7 +592,7 @@ def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Hea
   let what := s!"`impl {tr.shown} for {head}`"
   -- `tr` is the trait at the arguments the implementation gives it.
   let base := tr.base
-  let names ← match (← get).traits.lookup base with
+  let names ← match (← get).traitFns? base with
     | some ns => pure ns
     | none => throw s!"{what}: unknown trait `{base}`"
   let arity ← match head with
@@ -617,7 +618,7 @@ def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Hea
   let general := fun (c : Syntax.Cond) => !args.contains c.subject || !c.trait.written.isEmpty
   let ctx ← (context.filter (!general ·)).mapM fun c => do
     let t' := c.trait.base
-    unless ((← get).traits.lookup t').isSome do throw s!"{what}: unknown trait `{t'}`"
+    unless ((← get).traitFns? t').isSome do throw s!"{what}: unknown trait `{t'}`"
     match args.idxOf? c.subject with
     | some j => pure (t', j)
     | none => throw s!"{what}: `{c.subject}` is not one of its type parameters"
@@ -674,7 +675,7 @@ def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Hea
   for c in context do
     if general c then
       let (p, t') := (c.subject, c.trait.base)
-      unless ((← get).traits.lookup t').isSome do throw s!"{what}: unknown trait `{t'}`"
+      unless ((← get).traitFns? t').isSome do throw s!"{what}: unknown trait `{t'}`"
       let subject ← match pmap.lookup p, c.subjectTy with
         | some t, _ => pure t
         | none, some body => zonk (← resolveType pmap false body)
@@ -839,17 +840,17 @@ def declareTraits (items : List Item)
       fun xs f => xs.foldlM (fun acc x => do pure (acc ++ (← f x))) #[]) : M Unit := do
   for item in items do
     if let .attr .blanketImpl (tr :: asked) := item then
-      modify fun s => { s with blanketTraits := (tr, asked) :: s.blanketTraits }
+      modify fun s => { s with blanketTraits := (s.headOf tr, asked.map s.headOf) :: s.blanketTraits }
   -- `Drop` is the compiler's: its function is run on what a variable holds
   -- when the variable's block ends.
   let dropSelf ← match ← freshTy with
     | .var id => pure id
     | _ => pure 0
   let dropCap ← freshCap
-  unless ((← get).traits.lookup "Drop").isSome do
+  unless ((← get).traitFns? "Drop").isSome do
     modify fun s =>
       { s with
-        traits := ("Drop", ["drop"]) :: s.traits
+        traits := s.traits.insert (s.headOf "Drop") ["drop"]
         methods := s.methods.insert (s.headOf "drop") ⟨"Drop", 0, dropSelf, [.ref .uniq (.var dropSelf) dropCap], .unit, [], [], [], ⟨[], none⟩, [], [], [], []⟩ }
   for item in items do
     if let .trait name methods := item then
@@ -857,11 +858,11 @@ def declareTraits (items : List Item)
   for item in items do
     if let .traitInfo name supers .. := item then
       for s in supers do
-        unless ((← get).traits.lookup s).isSome do
+        unless ((← get).traitFns? s).isSome do
           throw s!"trait `{name}`: unknown trait `{s}`"
         if s == name || (← supersAll s).contains name then
           throw s!"trait `{name}` would need a type to have `{name}` to have it, through `{s}`"
-      modify fun st => { st with supers := (name, supers) :: st.supers }
+      modify fun st => { st with supers := st.supers.insert (st.headOf name) (supers.map st.headOf) }
   -- (One refused is said with what else is refused, `St.declFailed`; what
   -- names its type is not read.)
   let refused := fun (i : Syntax.ImplOf Item) (e : Syntax.Said) =>
@@ -875,8 +876,8 @@ def declareTraits (items : List Item)
   -- type, on condition that each type parameter can be destroyed, and that
   -- what its `Drop` asks is met.
   if (← get).dropMode then
-    unless ((← get).traits.lookup Syntax.destroyTrait).isSome do
-      modify fun s => { s with traits := (Syntax.destroyTrait, [Syntax.destroyFn]) :: s.traits }
+    unless ((← get).traitFns? Syntax.destroyTrait).isSome do
+      modify fun s => { s with traits := s.traits.insert (s.headOf Syntax.destroyTrait) [Syntax.destroyFn] }
     let builtin : List (Traits.Head × Nat × List Nat) :=
       [(.named "Int", 0, []), (.callable, 0, []), (.reference, 0, [])] ++ Syntax.scalars.map (fun (n, _) => (.named n, 0, []))
       ++ (List.range 17).map fun n => (.tuple n, n, List.range n)
@@ -921,7 +922,7 @@ def declareTraits (items : List Item)
   let kimpls := (← get).kimpls
   -- (Made side by side with the implementations, one for each: `impls`.)
   for (I, im) in kimpls.impls.toList.zip (← get).impls.toList do
-    for s in ((← get).supers.lookup im.trait.base).getD [] do
+    for s in ((((← get).head? im.trait.base).bind ((← get).supers[·]?)).getD []).map (·.name) do
       match kimpls.find (← plainKey s) I.head I.arity with
       | some (_, J) =>
         for c in J.context do
@@ -968,16 +969,18 @@ def declare (items : List Item) (each : List Item → (Item → M Unit) → M Un
     | .alias name b e => modify fun s =>
       let value := Flat.treeExpr b e
       { s with aliases := s.aliases.insert (s.headOf name) value, runAliases := s.runAliases.insert (s.headOf name).id value }
-    | .coerce name => modify fun s => { s with coercing := s.coercing ++ [name] }
+    | .coerce name => modify fun s => match s.fn? name with
+      | some f => { s with coercing := s.coercing ++ [f] }
+      | none => s
     -- (One the program left out names nothing: not in the table.)
     | .unsafeFn name => modify fun s => match s.head? name with
       | some h => { s with unsafeFns := s.unsafeFns.insert h.id }
       | none => s
-    | .attr .unsafeMethod [tr, m] => modify fun s => { s with unsafeMethods := (tr, m) :: s.unsafeMethods }
+    | .attr .unsafeMethod [_, m] => modify fun s => { s with unsafeMethods := s.unsafeMethods.insert (s.headOf m) }
     | .fieldNames ctor names _ =>
       unless names.isEmpty do
         modify fun s => match s.head? ctor with
-          | some h => { s with fieldNames := s.fieldNames.insert h names }
+          | some h => { s with fieldNames := s.fieldNames.insert h (names.map fun n => (s.headOf n).id) }
           | none => s
     | _ => pure ()
   -- (A declaration refused is said with what else is refused, and what

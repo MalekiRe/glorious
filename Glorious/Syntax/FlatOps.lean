@@ -400,10 +400,10 @@ def callIdsClauses (b : Body) (cs : Array ClauseId) : List Nat :=
   cs.foldl (fun acc c => (b.clause c).body.foldl (fun acc s => (b.stmtExprs s).foldl b.callIdsExpr acc) acc) []
 
 /-- The part of a name an expression reads. -/
-def partRead (b : Body) (x : Ident) (e : ExprId) : Option String :=
+def partRead (b : Body) (x : Ident) (e : ExprId) : Option Ident :=
   match b.expr e with
   | .fieldOf _ e' f => if b.bare? e' == some x then some f else none
-  | .proj e' i => if b.bare? e' == some x then some (toString i) else none
+  | .proj e' i => if b.bare? e' == some x then some (.text (toString i)) else none
   | _ => none
 
 end Body
@@ -428,6 +428,11 @@ def Body.numbered (t : Names) (b : Body) : Body :=
   { b with
     exprs := b.exprs.map fun n => match n with
       | .name q x => .name q (num x)
+      -- (A field by its name, as a member of the table.)
+      | .fieldOf id e x => .fieldOf id e (num x)
+      | .refField id u x path star => .refField id u x (path.map fun
+          | .field f => .field (num f)
+          | s => s) star
       | n => n
     stmts := b.stmts.map fun s => match s with
       | .let_ p v => .let_ (numberedPat t p) v
@@ -540,7 +545,7 @@ def lessPartsStmts (b : Body) (x : Ident) (ss : List StmtId) : Body × List Stmt
 
 /-- What follows a name with every read of a part of it but one left out
 . -/
-def onlyPartStmts (b : Body) (x : Ident) (part : String) (ss : List StmtId) : Body × List StmtId :=
+def onlyPartStmts (b : Body) (x : Ident) (part : Ident) (ss : List StmtId) : Body × List StmtId :=
   let r : FRewrite :=
     { onExpr := fun _ b e => (b.partRead x e).map fun p => pushExpr (if p == part then .name none x else .int 0) }
   r.stmts b ss
@@ -717,7 +722,7 @@ partial def nameBorrowsE (e : ExprId) : StateT (Array StmtId) Build ExprId := do
     modifyThe Body (·.noteMade name .through)
     let st ← (pushStmt (.let_ (.var name) base') : Build StmtId)
     modify (·.push st)
-    let path := steps.toList.filterMap fun s => ((b.bare? s).bind (·.text?)).map .field
+    let path := steps.toList.filterMap fun s => (b.bare? s).map .field
     (pushExpr (.refField id (uniq == 1) name path true) : Build ExprId)
   | .call id f #[x] =>
     match b.mark? f with
@@ -1017,8 +1022,8 @@ def elementRead (b : Body) (id : Nat) (a i : ExprId) : Build (Option ExprId) := 
       | _ => (chain inner fuel).map fun (x, path, _) => (x, path ++ [.field field], fid)
     | fuel + 1, .proj inner n =>
       match b.expr inner with
-      | .name none x => some (x, [.field (toString n)], 0)
-      | _ => (chain inner fuel).map fun (x, path, fid) => (x, path ++ [.field (toString n)], fid)
+      | .name none x => some (x, [.field (.text (toString n))], 0)
+      | _ => (chain inner fuel).map fun (x, path, fid) => (x, path ++ [.field (.text (toString n))], fid)
     | _, _ => none
   let base ← match b.expr a, chain a 64 with
     | .name none x, _ =>
@@ -1162,7 +1167,7 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
       match b.expr r with
       | .call _ g _ =>
         -- (By name: a numbered field, `.0`, is read of the element as it is.)
-        if ((b.name? g).map (·.2)).any (·.is Known.elementAt) && field.toNat?.isNone then pushExpr (.fieldOf fid r field)
+        if ((b.name? g).map (·.2)).any (·.is Known.elementAt) && field.part?.isNone then pushExpr (.fieldOf fid r field)
         else if inner' == inner then pure e else pushExpr (.fieldOf fid inner' field)
       | _ => if inner' == inner then pure e else pushExpr (.fieldOf fid inner' field)
     | _ => if inner' == inner then pure e else pushExpr (.fieldOf fid inner' field)

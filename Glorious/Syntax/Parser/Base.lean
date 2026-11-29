@@ -333,11 +333,11 @@ inductive FieldRoot where
 /-- `root.a.0` as its root and the way to the field, if it is a field. -/
 partial def fieldRoot (e : ExprId) : P (Option (FieldRoot × List PathStep)) := do
   match ← node e with
-  | .proj e idx => step e (toString idx)
+  | .proj e idx => step e (.text (toString idx))
   | .fieldOf _ e name => step e name
   | _ => pure none
 where
-  step (e : ExprId) (s : String) : P (Option (FieldRoot × List PathStep)) := do
+  step (e : ExprId) (s : Ident) : P (Option (FieldRoot × List PathStep)) := do
     match ← node e with
     | .name none x => pure (some (.named x false, [.field s]))
     | .deref inner =>
@@ -353,7 +353,7 @@ def fieldBorrow (id : Nat) (uniq : Bool) (root : FieldRoot) (path : List PathSte
   match root with
   | .named x star => mk (.refField id uniq x path star)
   | .through base =>
-    let steps ← mk (.tuple (← (path.filterMap PathStep.field?).toArray.mapM (mkName none)))
+    let steps ← mk (.tuple (← (path.filterMap PathStep.field?).toArray.mapM fun s => mk (.name none s)))
     markOf id .through #[base, steps, ← mk (.int (if uniq then 1 else 0))]
 
 /-- `&a[i]` and `&mut a[i]`: a reference to the element where it is, if `a`
@@ -410,7 +410,7 @@ partial def hoistExpr (h : Hoist) (e : ExprId) : P Hoist := do
           modifyThe Flat.Body (·.noteMade name .through)
           let path ← steps.toList.filterMapM fun s => do
             match ← node s with
-            | .name none (.text s) => pure (some (PathStep.field s))
+            | .name none (.text s) => pure (some (PathStep.field (.text s)))
             | _ => pure none
           modifyThe Flat.Body fun b => { b with exprs := b.exprs.set! e (.refField id (uniq == 1) name path true) }
           return { h with lets := h.lets.push (name, base), seen := before, bad := h.bad || before }
