@@ -1289,7 +1289,7 @@ def checkUses (code : Flat.Body) (pos : Option Syntax.Here) (outer : Scope) (bin
   let s ← get
   -- What only computes: the machine's own operations and what builds a value.
   let ctx : ACtx :=
-    { fns := s.runFns, declFns := s.declFns, ctors := s.runCtors, aliases := s.runAliases, ops := s.runOps,
+    { fns := {}, declFns := s.declFns, ctors := s.runCtors, aliases := s.runAliases, ops := s.runOps,
       quiet := intrinsics, exact := s.runExact, now := s.runNow }
   let names := (binds ++ outer).map (·.1)
   for (x, b) in binds do
@@ -1426,7 +1426,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
     | some sig => sig.result.isSome
     | none => false
   let ctx : ACtx :=
-    { fns := s.runFns, declFns := s.declFns, ctors := s.runCtors, aliases := s.runAliases, ops := s.runOps,
+    { fns := {}, declFns := s.declFns, ctors := s.runCtors, aliases := s.runAliases, ops := s.runOps,
       quiet := intrinsics, exact := s.runExact, lower := true, sure := sure }
   let quiet := fun (f : String) =>
     (ctx.ctorOf f).isSome || (intrinsics.contains f && (ctx.bodyOf f).isNone)
