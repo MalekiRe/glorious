@@ -544,15 +544,15 @@ partial def parsePrimary (noBlock : Bool) : P ExprId := do
       -- (Generic in the type parameters of the function it is in, with what
       -- is written of them: each copy of that function at known types has
       -- one at those types.)
-      let wanted := bounds.filter (types.contains ·.subject)
+      let wanted := bounds.filter fun b => types.any (·.name == b.subject)
       -- (Its clauses, out of the body they were read in.)
       let body := { { (← getThe Flat.Body) with roots := clauses }.compact with comptime := some .block }
       modifyThe (Array Item) fun made =>
         (made.push (Item.fn fn types [] none body)) ++ (if wanted.isEmpty then #[] else #[.bounds fn wanted])
       -- (Known by the place of `const`: what it needs is given there.)
       let call ← mk (.call id (← mkName none fn) #[])
-      if types.isEmpty then pure call
-      else markOf 0 .inst #[call, ← mk (.type (TypeExpr.tuple (types.map (TypeExpr.name · []))))]
+      if (genericParams types).isEmpty then pure call
+      else markOf 0 .inst #[call, ← mk (.type (TypeExpr.tuple ((genericParams types).map (TypeExpr.name · []))))]
     | _ => failAt "expected a block after `const`"
   | .ident "fn" =>
     -- `fn(a: A, b) -> R / {E} { body }`: a callable written out. A type may
@@ -860,7 +860,7 @@ partial def parseFn : P (Item × List Bound) := do
         if (← peek) == .ident "impl" then
           advance
           let p := s!"Impl{params.length}"
-          params := params ++ [p]
+          params := params ++ [{ name := p }]
           bounds := bounds ++ (← parseBoundsOf p)
           annots := annots.push (some (.name p []))
         else annots := annots.push (some (← parseType))
@@ -883,7 +883,7 @@ partial def parseFn : P (Item × List Bound) := do
         let theirs := (bounds ++ more).filter (·.subject == p)
         match theirs with
         | [own] =>
-          unless params.contains fresh do params := params ++ [fresh]
+          unless params.any (·.name == fresh) do params := params ++ [{ name := fresh }]
           bounds := bounds.map fun c =>
             if c.subject == p && c.trait == own.trait && !c.assoc.any (·.1 == name) then
               { c with assoc := c.assoc ++ [(name, .name fresh [])] } else c
@@ -896,7 +896,7 @@ partial def parseFn : P (Item × List Bound) := do
       | [p, name] => { c with subject := s!"{name}Of{p}" }
       | _ => c
     let consts := (bounds.filter (·.trait == knownTrait)).map (·.subject)
-    let types := params.filter (!·.startsWith "'")
+    let types := params.filter (·.kind matches .type | .row)
     -- (`#[intrinsic] fn int_add(a: Int, b: Int) -> Int;`: a machine
     -- operation, its type written here. It stands for itself: a call of it
     -- is the operation.)
@@ -916,11 +916,11 @@ partial def parseFn : P (Item × List Bound) := do
     -- `-> !`: a function that does not come back gives whatever is wanted
     -- of it, which only a body that does not come back can.
     let (allParams, ret) := match ret with
-      | some .never => (params ++ [neverParam], some (TypeExpr.name neverParam []))
+      | some .never => (params ++ [{ name := neverParam }], some (TypeExpr.name neverParam []))
       | some (.performs .never effects) =>
-        (params ++ [neverParam], some (TypeExpr.performs (.name neverParam []) effects))
+        (params ++ [{ name := neverParam }], some (TypeExpr.performs (.name neverParam []) effects))
       | other => (params, other)
-    pure (Item.fn name (allParams ++ lifetimes) annots.toList ret body, bounds ++ more)
+    pure (Item.fn name (TypeParam.outliving allParams lifetimes) annots.toList ret body, bounds ++ more)
   else
     failAt s!"`{name}` is written as clauses, which say no types: write `fn {name}(x: T) -> R \{ match(x) \{ .. } }`"
 

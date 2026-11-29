@@ -47,7 +47,7 @@ structure PCtx where
   /-- The type parameters of the function being read, and what is written of
   them: a `const { .. }` block in it is a function of the module generic in
   them, worked out at compile time at the types each copy is made at. -/
-  enclosing : List String × List Bound := ([], [])
+  enclosing : List TypeParam × List Bound := ([], [])
   /-- Whether the function being read is a machine intrinsic (`#[intrinsic]`),
   declared with `;` for a body. -/
   intrinsic : Bool := false
@@ -834,10 +834,10 @@ partial def parseBoundsOf (subject : String) : P (List Bound) := do
 parameters and lifetimes, a lifetime perhaps with one it lasts at least as
 long as, a type parameter perhaps with what is asked of it. -/
 partial def parseGenericsFull :
-    P (List String × List Bound × List TypeDefault × Option Nat) := do
+    P (List TypeParam × List Bound × List TypeDefault × Option Nat) := do
   if !(← isOp "<") then return ([], [], [], none)
   advance
-  let mut out : Array String := #[]
+  let mut out : Array TypeParam := #[]
   let mut bounds : Array Bound := #[]
   -- `T = Type`: what the parameter is where it is not written, with its
   -- place and the parameters before it, which the type may mention.
@@ -852,7 +852,7 @@ partial def parseGenericsFull :
       let x ← expectIdent
       expectPunct ":"
       let _ ← parseType
-      out := out.push x
+      out := out.push { name := x }
       bounds := bounds.push { subject := x, trait := knownTrait }
       if !(← acceptPunct ",") then break
       continue
@@ -862,22 +862,22 @@ partial def parseGenericsFull :
       advance
       let x ← expectIdent
       variadic := some (genericParams out.toList).length
-      out := out.push x
+      out := out.push { name := x }
       unless ← isOp ">" do failAt "`..T` takes the rest of the arguments: it is the last parameter"
       break
     let x ← expectIdent
     let before := out.toList
-    out := out.push x
+    out := out.push { name := x, kind := if isLifetime x then .life else .type }
     if (← peek) == .punct ":" then
       advance
-      if x.startsWith "'" then
+      if isLifetime x then
         let y ← expectIdent
-        unless y.startsWith "'" do failAt "expected a lifetime: `'b: 'a`"
-        out := out.push s!"{x}: {y}"
+        unless isLifetime y do failAt "expected a lifetime: `'b: 'a`"
+        out := out.pop.push { name := x, kind := .life, outlives := [y] }
       else if (← peek) == .ident "EffectRow" then
         -- `e: EffectRow`: a parameter that stands for a row of effects.
         advance
-        out := out.pop.push s!"{x}: EffectRow"
+        out := out.pop.push { name := x, kind := .row }
       else bounds := bounds ++ (← parseBoundsOf x).toArray
     if ← acceptPunct "=" then
       let earlier := genericParams before
@@ -889,7 +889,7 @@ partial def parseGenericsFull :
   expectOp ">"
   pure (out.toList, bounds.toList, defaults.toList, variadic)
 
-partial def parseGenericsWith : P (List String × List Bound) := do
+partial def parseGenericsWith : P (List TypeParam × List Bound) := do
   let (params, bounds, defaults, variadic) ← parseGenericsFull
   if variadic.isSome then
     failAt "`..T` is a declared type's: a function takes its arguments as it says"
@@ -897,7 +897,7 @@ partial def parseGenericsWith : P (List String × List Bound) := do
     failAt "what a parameter is where it is not written, `T = Type`, is said of a declared type's"
   pure (params, bounds)
 
-partial def parseGenerics : P (List String) := do
+partial def parseGenerics : P (List TypeParam) := do
   let (params, bounds) ← parseGenericsWith
   -- (That a `const N: Int` stands for a number is asked where its number
   -- is: `where N: Known` on an implementation that reads it.)
@@ -906,10 +906,10 @@ partial def parseGenerics : P (List String) := do
   pure params
 
 /-- `where 'b: 'a, F: Fn<(T,)>, ...` after a function's result, if present. -/
-partial def parseWhere : P (List String × List Bound) := do
+partial def parseWhere : P (List (String × String) × List Bound) := do
   if (← peek) != .ident "where" then return ([], [])
   advance
-  let mut out : Array String := #[]
+  let mut out : Array (String × String) := #[]
   let mut bounds : Array Bound := #[]
   repeat
     let mut x ← expectIdent
@@ -921,7 +921,7 @@ partial def parseWhere : P (List String × List Bound) := do
     if x.startsWith "'" then
       let y ← expectIdent
       unless y.startsWith "'" do failAt "expected a lifetime: `where 'b: 'a`"
-      out := out.push s!"{x}: {y}"
+      out := out.push (x, y)
     else bounds := bounds ++ (← parseBoundsOf x).toArray
     if !(← acceptPunct ",") then break
   pure (out.toList, bounds.toList)

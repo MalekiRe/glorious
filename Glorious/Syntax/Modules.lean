@@ -1369,13 +1369,13 @@ def resolveItem (ctx : Ctx) : Item → R (List Item)
     | .unsafeImpl, [tr, head] | .negativeImpl, [tr, head] => pure [.attr a [← named .trait tr, ← named .type head]]
     | _, _ => pure [.attr a names]
   | .typeDefaults type ds variadic => do
-    let ds ← ds.mapM fun d => do pure { d with ty := ← resolveType ctx (genericParams d.earlier) d.ty }
+    let ds ← ds.mapM fun d => do pure { d with ty := ← resolveType ctx d.earlier d.ty }
     pure [.typeDefaults (ownName ctx .type type) ds variadic]
   | item => pure [item]
 
 /-- A function with its names resolved, under the name it has in the
 program, its body flat. -/
-def resolveFnF (ctx : Ctx) (global : String) (generics : List String) (name : String) (ps : List String)
+def resolveFnF (ctx : Ctx) (global : String) (generics : List String) (name : String) (ps : List TypeParam)
     (annots : List (Option TypeExpr)) (ret : Option TypeExpr) (body : Flat.Body) : R Syntax.Item := do
   let generics := genericParams ps ++ generics
   let ctx := { ctx with generics }
@@ -1437,9 +1437,9 @@ partial def resolveItemF (ctx : Ctx) : Syntax.Item → R (List Syntax.Item)
         throw s!"`impl {tr.shown} for {head}` is written in {showPath ctx.here}: an implementation is written in the module of its trait or of its type"
     let context ← context.mapM fun (c : Cond) => do
       let named := (← resolveNamed ctx .trait [] c.trait.base).1
-      let c ← c.mapTypesM (resolveType ctx (genericParams ps))
+      let c ← c.mapTypesM (resolveType ctx (ps))
       pure { c with trait := .at named c.trait.nth c.trait.written }
-    let generics := "Self" :: genericParams ps
+    let generics := "Self" :: ps
     let methods ← methods.mapM fun
       | .fn m mps annots ret b => do
         -- A function of the trait has the name the trait gave it.
@@ -1457,10 +1457,10 @@ partial def resolveItemF (ctx : Ctx) : Syntax.Item → R (List Syntax.Item)
       -- A type the implementation says: an argument of its trait, or a type
       -- the trait leaves to it.
       | (.typeAlias name aps body) => do
-        pure ((.typeAlias name aps (← resolveType ctx (genericParams ps) body)))
+        pure ((.typeAlias name aps (← resolveType ctx (ps) body)))
       | item => pure item
-    let written ← tr.written.mapM (resolveType ctx (genericParams ps))
-    let fixed ← whole.fixed.mapM fun (j, t) => do pure (j, ← resolveType ctx (genericParams ps) t)
+    let written ← tr.written.mapM (resolveType ctx (ps))
+    let fixed ← whole.fixed.mapM fun (j, t) => do pure (j, ← resolveType ctx (ps) t)
     pure [.impl { whole with trait := (.at tr' tr.nth written), head := head', context, methods, fixed }]
   | item => resolveItem ctx item
 

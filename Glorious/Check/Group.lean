@@ -261,19 +261,17 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
   -- A row parameter stands for a row no one here knows: it is held as
   -- the row of a callable type that is nothing else.
   let mut rowParams : List (String × Ty) := []
-  for p in d.params do
-    if let some e := Syntax.rowParam p then
-      let carrier := Ty.fn [] (.tuple []) [] (some (← freshRowVar)) (← freshCap)
-      rowParams := rowParams ++ [(e, carrier)]
-      rigid := rigid ++ [(e, carrier)]
+  for e in Syntax.rowParams d.params do
+    let carrier := Ty.fn [] (.tuple []) [] (some (← freshRowVar)) (← freshCap)
+    rowParams := rowParams ++ [(e, carrier)]
+    rigid := rigid ++ [(e, carrier)]
   let mut bounds : List (Nat × Nat) := []
-  for p in d.params do
-    if let some (longer, shorter) := lifetimeBound p then
-      let a ← lifetimeCap rigid false (some longer)
-      let b ← lifetimeCap rigid false (some shorter)
-      bounds := (a, b) :: bounds
-      -- What lasts for the shorter may hold what lasts for the longer.
-      captures b (.ty (Ty.life a))
+  for (longer, shorter) in outlivesOf d.params do
+    let a ← lifetimeCap rigid false (some longer)
+    let b ← lifetimeCap rigid false (some shorter)
+    bounds := (a, b) :: bounds
+    -- What lasts for the shorter may hold what lasts for the longer.
+    captures b (.ty (Ty.life a))
   modify fun s =>
     { s with rigidCaps := lifetimes ++ s.rigidCaps.filter (·.2 == "'static"),
              outlives := bounds }

@@ -577,9 +577,9 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
     -- the parameter's name is not in the function's type for that reason.)
     let intrinsic := d.bounds.filterMap fun b =>
       if ["Fn", "RunsIn", "Environment", "Use", "Label", "Returns"].contains b.trait then some b.subject else none
-    for p in d.params do
+    for p in (d.params.filter (·.kind matches .type | .row)).map (·.name) do
       let key := Rigid.param p (rigidOwner decls d)
-      if !p.startsWith "'" && !intrinsic.contains p && (seen.lookup key).isNone then
+      if !intrinsic.contains p && (seen.lookup key).isNone then
         let fresh ← freshTy
         if let .var id := fresh then unmentioned := unmentioned ++ [id]
         seen := seen ++ [(key, fresh)]
@@ -607,12 +607,10 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
   let mut said : Array (Ty × Bool × Bool) := #[]
   let quantityOf := fun (p : String) =>
     (d.bounds.find? fun b => b.trait == "Use" && b.subject == p).bind (·.quantity)
-  let rowOrLife := fun (p : String) => p.startsWith "'" || (Syntax.rowParam p).isSome
   -- (An implementation's function: of the implementation's type
   -- parameters, what the implementation says, `impl<T> .. where T:
   -- Use<[0, *]>`, as of its own.)
-  for p in genericParams d.params do
-    if rowOrLife p then continue
+  for p in (d.params.filter (·.kind == .type)).map (·.name) do
     if let some param := seen.lookup (Rigid.param p (rigidOwner decls d)) then
       let written := quantityOf p
       let (lower, upper) := written.getD (0, some 1)
@@ -753,12 +751,13 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
                               tvars := scheme.tvars ++ unmentioned }
   -- The type parameters as written, for a call that writes types for them.
   let rigidAt := rigidOwner decls d
-  let written := (d.params.filter fun p => !p.startsWith "'").map fun p =>
+  let named := (d.params.filter (·.kind matches .type | .row)).map (·.name)
+  let written := named.map fun p =>
     match seen.lookup (Rigid.param p rigidAt) with
     | some (.var id) => if scheme.tvars.contains id then some id else none
     | _ => none
   modify fun s => { s with typeParams := (d.fn, written) :: s.typeParams
-                           typeParamNames := (d.fn, d.params.filter fun p => !p.startsWith "'") :: s.typeParamNames }
+                           typeParamNames := (d.fn, named) :: s.typeParamNames }
   -- A type parameter may be in the function's type only as what a trait's
   -- type is said to be, `X: Graph<Node = N>`: it is one of the function's
   -- all the same, and what is written of it holds.

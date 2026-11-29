@@ -343,7 +343,7 @@ def freshParams (names : List String) :
   let mut pairs : Array (String × Ty) := #[]
   let mut ids : Array Nat := #[]
   let mut caps : Array Nat := #[]
-  for n in genericParams names do
+  for n in names do
     if isLifetime n then
       let cap ← freshCap
       pairs := pairs.push (n, Ty.life cap)
@@ -401,10 +401,10 @@ partial def writesRef : TypeExpr → Bool
 
 /-- An effect's declaration read: its operations, each with what it is
 given and gives (`declare`). -/
-def declareEffect (items : List Item) (name : String) (params : List String) (ops : List OpDecl) : M Unit := do
+def declareEffect (items : List Item) (name : String) (params : List TypeParam) (ops : List OpDecl) : M Unit := do
   -- A lifetime of an effect is given where the effect is handled: what
   -- an operation gives or takes may borrow for that long.
-  let (pmap, _, _) ← freshParams params
+  let (pmap, _, _) ← freshParams (genericParams params)
   let mut ids : List Nat := []
   let mut lifetimes : List (Option Nat) := []
   for (_, t) in pmap do
@@ -687,8 +687,8 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.H
   -- value of those to destroy. Nor of a list of types.)
   if (← get).dropMode && !(match head with | .fn _ => true | _ => false) then
     let said := context.filterMap fun c => if c.trait.base == Syntax.destroyTrait then some c.subject else none
-    for p in genericParams params do
-      if !args.contains p && !p.startsWith "'" && !p.startsWith ".." && !said.contains p then
+    for p in params do
+      if !args.contains p && !isLifetime p && !p.startsWith ".." && !said.contains p then
         if let some subject := pmap.lookup p then
           extra := extra ++ [(Syntax.destroyTrait, [], subject)]
   -- (A value is destroyed knowing only its type's shape and how its
@@ -711,8 +711,8 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.H
       -- (`type Of<T> = [T];`: what it takes, a variable each.)
       let mut own : List (String × Ty) := []
       let mut ids : List (Bool × Nat) := []
-      for p in takes do
-        if p.startsWith "'" then
+      for p in genericParams takes do
+        if isLifetime p then
           let cap ← freshCap
           own := own ++ [(p, Ty.life cap)]
           ids := ids ++ [(true, cap)]
@@ -954,7 +954,7 @@ def declare (items : List Item) : M Unit := do
   for item in items do
     match item with
     | .enum name params ctors =>
-      let (pmap, ids, caps) ← freshParams params
+      let (pmap, ids, caps) ← freshParams (genericParams params)
       let kinds := (genericParams params).map isLifetime
       let result := Ty.con (← headOf name) (pmap.map (·.2))
       for (c, fields) in ctors do
@@ -965,7 +965,7 @@ def declare (items : List Item) : M Unit := do
                      runCtors := s.runCtors.insert c }
         | none => pure ()
     | .struct name params fields =>
-      let (pmap, ids, caps) ← freshParams params
+      let (pmap, ids, caps) ← freshParams (genericParams params)
       let kinds := (genericParams params).map isLifetime
       match ← (tryCatchThe Syntax.Said (some <$> fields.mapM (resolveType pmap true)) fun e => do refused [name] (e.ofFn name); pure none) with
       | some fields =>

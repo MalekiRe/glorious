@@ -1245,7 +1245,7 @@ partial def namesLabel (b : Flat.Body) (l : String) (e : Flat.ExprId) : Bool :=
 without traits, each call of a trait's function a call of the
 implementation's, each call of a function given implementations one of its
 copy. -/
-def untraitFn (tr : TraitInfo) (env : Array Nat) (name : String) (params : List String)
+def untraitFn (tr : TraitInfo) (env : Array Nat) (name : String) (params : List Syntax.TypeParam)
     (annots : List (Option TypeExpr)) (ret : Option TypeExpr) (b : Flat.Body) : StateM Copies Syntax.Item := do
   let owner := (tr.names.fn? name).getD Syntax.FnName.none
   let ((roots, b) : Array Flat.ClauseId × Flat.Body) ← (b.roots.mapM (untraitClause tr env owner)).run b
@@ -1303,7 +1303,7 @@ def untraitItem (tr : TraitInfo) : Syntax.Item → List Untraited
     methods.filterMap fun
       | .fn m _ annots ret b =>
         let name := implFnName trait.spelled head m
-        some (Untraited.fn name fun env => untraitFn tr env name params annots ret b)
+        some (Untraited.fn name fun env => untraitFn tr env name (Syntax.TypeParam.named params) annots ret b)
       | _ => none
   | .fn name params annots ret b => [.fn name fun env => untraitFn tr env name params annots ret b]
   | item => [.item item]
@@ -1349,7 +1349,7 @@ private partial def eraseLifetimesTy : TypeExpr → TypeExpr
   | t => t.mapParts eraseLifetimesTy
 
 partial def eraseLifetimes (items : List Syntax.Item) : List Syntax.Item :=
-  let params := fun (ps : List String) => ps.filter fun p => !p.startsWith "'"
+  let params := fun (ps : List Syntax.TypeParam) => ps.filter (·.kind matches .type | .row)
   items.map fun
     | (.enum name ps ctors) =>
       (.enum name (params ps) (ctors.map fun (c, fields) => (c, fields.map eraseLifetimesTy)))
@@ -1364,7 +1364,7 @@ partial def eraseLifetimes (items : List Syntax.Item) : List Syntax.Item :=
       (.trait name (methods.map fun md =>
         { md with params := md.params.map eraseLifetimesTy, ret := md.ret.map eraseLifetimesTy }))
     | .impl whole@{ params := ps, args := args, methods := methods, .. } =>
-      .impl { whole with params := (params ps), args := (params args), methods := (eraseLifetimes methods) }
+      .impl { whole with params := ps.filter (!Syntax.isLifetime ·), args := args.filter (!Syntax.isLifetime ·), methods := (eraseLifetimes methods) }
     | item => item
 
 /-- The items with each declared type and effect as it was written, lifetimes

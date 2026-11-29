@@ -176,10 +176,10 @@ partial def instancesOf (b : Blocks) (written : List Item) : Except String Insta
             -- One effect for each instance, with the family's types written in.
             let typed := (effects.find? (·.1 == name)).map fun (_, ps, ops) => (ps, ops)
             let (ps, ops) := typed.getD (ps, ops)
-            let places := ps.filter (!·.startsWith "'")
+            let places := (ps.filter (·.kind matches .type | .row)).map (·.name)
             ((found.lookup name).getD []).map fun (key, types) =>
               let σ := places.zip types
-              (.effect (instName name key) (ps.filter (·.startsWith "'")) (ops.map fun o =>
+              (.effect (instName name key) (ps.filter (·.kind == .life)) (ops.map fun o =>
                 { o with name := instName o.name key, payload := o.payload.map (substTypeExpr σ)
                          result := o.result.map (substTypeExpr σ) }))
           else [item]

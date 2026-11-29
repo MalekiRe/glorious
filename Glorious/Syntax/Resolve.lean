@@ -33,7 +33,7 @@ mutual
 written out already: one that stands for itself has no meaning. `defaulted`:
 the types with defaults, each with whether one is of a place among the
 types. -/
-partial def expandTypeExpr (aliases : Std.HashMap String (List String × TypeExpr))
+partial def expandTypeExpr (aliases : Std.HashMap String (List TypeParam × TypeExpr))
     (defaults : Defaults) (seen : List String) : TypeExpr → Except String TypeExpr
   | .name x args => do
     let mut args ← args.mapM (expandTypeExpr aliases defaults seen)
@@ -67,7 +67,7 @@ partial def expandTypeExpr (aliases : Std.HashMap String (List String × TypeExp
   | t => pure t
 
 /-- A named type, its arguments written out, with the alias it is written out. -/
-partial def expandNamed (aliases : Std.HashMap String (List String × TypeExpr))
+partial def expandNamed (aliases : Std.HashMap String (List TypeParam × TypeExpr))
     (defaults : Defaults) (seen : List String) (x : String) (args : List TypeExpr) :
     Except String TypeExpr := do
     match aliases[x]? with
@@ -183,7 +183,7 @@ partial def expandAliases (items : List Item) (memo : FrontMemo := {}) : Except 
     | _ => none
   if aliases.isEmpty && defaultsList.isEmpty then return (items, memo)
   let defaults : Defaults := defaultsList.foldl (fun m (x, ds, v) => m.insert x (ds, v)) {}
-  let byName : Std.HashMap String (List String × TypeExpr) :=
+  let byName : Std.HashMap String (List TypeParam × TypeExpr) :=
     aliases.foldl (fun m (name, ps, body) => if m.contains name then m else m.insert name (ps, body)) {}
   let ty := expandTypeExpr byName defaults []
   -- An argument of an implementation's type that is not one of its type
@@ -242,7 +242,7 @@ partial def expandAliases (items : List Item) (memo : FrontMemo := {}) : Except 
       -- arguments the name fixes said beside it.
       match (match head with | .named h => byName[h]? | _ => none) with
       | some (aps, .name target targs) =>
-        let given := aps.zip args
+        let given := (genericParams aps).zip args
         let mut newArgs : Array String := #[]
         let mut fresh : Array String := #[]
         let mut fixed := whole.fixed
@@ -311,8 +311,8 @@ def writeNils (items : List Item) (memo : FrontMemo := {}) : List Item × FrontM
   unless all.any (fun | (.trait n _) => n == nilTrait | _ => false) do return (items, memo)
   let fieldsOf : Std.HashMap String (List String × List (List TypeExpr)) := all.foldl (init := {}) fun m item =>
     match item with
-    | (.struct n ps fs) => m.insert n (ps, [fs])
-    | (.enum n ps cs) => m.insert n (ps, cs.map (·.2))
+    | (.struct n ps fs) => m.insert n (genericParams ps, [fs])
+    | (.enum n ps cs) => m.insert n (genericParams ps, cs.map (·.2))
     | _ => m
   let count := 0
   -- (The types a field may be of: those declared, and those with none.)
@@ -364,7 +364,7 @@ def writeNils (items : List Item) (memo : FrontMemo := {}) : List Item × FrontM
       | fuel + 1 =>
         let declared : Option (String × List String) := match item with
           | (.struct n ps _) | (.enum n ps _) | .pub _ ((.struct n ps _))
-          | .pub _ ((.enum n ps _)) => some (n, ps)
+          | .pub _ ((.enum n ps _)) => some (n, genericParams ps)
           | _ => none
         match declared with
         | some (n, ps) =>
@@ -411,7 +411,7 @@ def expandBlankets (items : List Item) : List Item := Id.run do
     | _ => true
   let declared : List (String × List String) := rest.filterMap fun
     | (.struct n ps _) | .pub _ ((.struct n ps _)) | (.enum n ps _)
-    | .pub _ ((.enum n ps _)) => some (n, ps)
+    | .pub _ ((.enum n ps _)) => some (n, genericParams ps)
     | _ => none
   let heads := builtinHeads declared
   -- (The arguments an implementation gives its trait, as written.)
@@ -603,7 +603,7 @@ def fillDefaults (items : List Item) (memo : FrontMemo := {}) : List Item × Fro
           let md ← decls.find? (·.name == m)
           let name := s!"%default:{tr}::{m}"
           -- (`Self::Components`: what the trait leaves, of `Self`.)
-          let ofSelf := selfAssocs (.name "Self" []) tr (params.map (TypeExpr.name · []))
+          let ofSelf := selfAssocs (.name "Self" []) tr ((genericParams params).map (TypeExpr.name · []))
           let b := (selfRewrite "Self" (some (tr, Expr.type (.tuple [.name "Self" []])))).body b
           let b := match mapTypes (fun t => pure (ofSelf t)) b with
             | .ok b => b
@@ -623,8 +623,8 @@ def fillDefaults (items : List Item) (memo : FrontMemo := {}) : List Item × Fro
             !(subj == .name "Self" [] && tr' == tr)
           let implied := implied.eraseDups.zipIdx.map fun ((subj, tr', targs), k) =>
             ({ subject := s!"%where{k}", subjectTy := some subj, trait := tr', args := targs } : Bound)
-          some [Item.fn name ("Self" :: params ++ md.generics) (annots.map some) ret b,
-            .bounds name ({ subject := "Self", trait := tr, args := params.map (TypeExpr.name · []) } :: implied)]
+          some [Item.fn name ({ name := "Self" } :: params ++ TypeParam.named md.generics) (annots.map some) ret b,
+            .bounds name ({ subject := "Self", trait := tr, args := (genericParams params).map (TypeExpr.name · []) } :: implied)]
         | _ => none
       (seen, (out.push item) ++ generic.flatten.toArray, memo)
     | item => (seen, out.push item, memo)

@@ -214,6 +214,29 @@ inductive InstKey where
   | method (name : String)
   deriving Inhabited, Hashable, BEq
 
+/-- What a type parameter stands for. -/
+inductive ParamKind where
+  /-- A type, `T`. -/
+  | type
+  /-- A lifetime, `'a`. -/
+  | life
+  /-- A row of effects, `e: EffectRow`. -/
+  | row
+  /-- A lifetime said of after `where` that the list does not declare (`'b`
+  of `where 'b: 'a`): only what it outlives is said, which the checker
+  refuses as of a lifetime it does not know. -/
+  | undeclared
+  deriving Inhabited, Hashable, BEq, Repr
+
+/-- A type parameter as it is declared: its name, what it stands for, and
+of a lifetime, those it is said to outlive (`'b: 'a`, among the parameters
+or after `where`). -/
+structure TypeParam where
+  name : String
+  kind : ParamKind := .type
+  outlives : List String := []
+  deriving Inhabited, Hashable, BEq, Repr
+
 /-- A step of a path to a field (`refField`): a field by its name or a
 part by its number, as written (`left`, `0`); or the `i`-th field of one of
 a type's several constructors, only where a value was just found to be made
@@ -877,10 +900,6 @@ def aliasTyped : Expr → Bool
 /-- In a written row, the row parameter that stands for the rest of it. -/
 def rowMark : String := "%row"
 
-/-- A generic parameter written `e: EffectRow`: the name of the row. -/
-def rowParam (p : String) : Option String :=
-  if p.endsWith ": EffectRow" then some (String.ofList (p.toList.take (p.length - ": EffectRow".length))) else none
-
 /-- The type parameter a function written `-> !` gives: whatever is wanted. -/
 def neverParam : String := "%never"
 
@@ -894,23 +913,39 @@ def Expr.typeWritten : Expr → TypeExpr
   | .type t => t
   | _ => .hole
 
-/-! Generic parameters are written in one list: type parameters, lifetimes
-(`'a`), and the bounds on lifetimes, each kept as `'b: 'a`, which says `'b`
-lasts at least as long as `'a`. -/
+/-- Is this name a lifetime's, `'a`, as it is written? -/
+def isLifetime (p : String) : Bool := p.startsWith "'"
 
-/-- Is this generic parameter a lifetime, or a type argument a lifetime's name? -/
-def isLifetime (p : String) : Bool := p.startsWith "'" && !p.contains ':'
+/-- A type parameter as it is written in a list of them. -/
+def TypeParam.written (p : TypeParam) : String :=
+  match p.kind with
+  | .row => s!"{p.name}: EffectRow"
+  | _ => if p.outlives.isEmpty then p.name else s!"{p.name}: {" + ".intercalate p.outlives}"
 
-/-- `'b: 'a` as its two lifetimes, if this entry is a bound. -/
-def lifetimeBound (p : String) : Option (String × String) :=
-  if p.startsWith "'" then
-    match p.splitOn ": " with
-    | [longer, shorter] => some (longer, shorter)
-    | _ => none
-  else none
+/-- The names of the types and lifetimes a parameter list declares, in
+order: what a use gives arguments for (a row's is not among them). -/
+def genericParams (ps : List TypeParam) : List String :=
+  ps.filterMap fun p => if p.kind == .type || p.kind == .life then some p.name else none
 
-/-- A parameter list without the bounds: what a use gives arguments for. -/
-def genericParams (ps : List String) : List String := ps.filter fun p => !p.contains ':'
+/-- The rows a parameter list declares. -/
+def rowParams (ps : List TypeParam) : List String :=
+  ps.filterMap fun p => if p.kind == .row then some p.name else none
+
+/-- Each lifetime said to outlive another, `'b: 'a`, as the two. -/
+def outlivesOf (ps : List TypeParam) : List (String × String) :=
+  ps.flatMap fun p => p.outlives.map (p.name, ·)
+
+/-- A list of type parameters of these names, each a type or a lifetime as
+it is written. -/
+def TypeParam.named (names : List String) : List TypeParam :=
+  names.map fun n => { name := n, kind := if isLifetime n then .life else .type }
+
+/-- The list with what `where` says of its lifetimes, `'b: 'a`, said of
+each. -/
+def TypeParam.outliving (ps : List TypeParam) (pairs : List (String × String)) : List TypeParam :=
+  ps.map (fun p => { p with outlives := p.outlives ++ (pairs.filter (·.1 == p.name)).map (·.2) })
+    ++ (pairs.filter fun (l, _) => !ps.any (·.name == l)).map fun (l, s) =>
+      { name := l, kind := .undeclared, outlives := [s] }
 
 /-- An operation of an effect. -/
 structure OpDecl where
@@ -1220,13 +1255,13 @@ structure TypeDefault where
 
 inductive Item where
   /-- An enum: its type parameters and its constructors with their fields. -/
-  | enum (name : String) (params : List String) (ctors : List (String × List TypeExpr))
+  | enum (name : String) (params : List TypeParam) (ctors : List (String × List TypeExpr))
   /-- A struct with positional fields. -/
-  | struct (name : String) (params : List String) (fields : List TypeExpr)
-  | effect (name : String) (params : List String) (ops : List OpDecl)
+  | struct (name : String) (params : List TypeParam) (fields : List TypeExpr)
+  | effect (name : String) (params : List TypeParam) (ops : List OpDecl)
   /-- A function: its type parameters, the annotation on each parameter and on
   the result where written, and its clauses, a flat body (`Flat.Body`). -/
-  | fn (name : String) (params : List String) (annots : List (Option TypeExpr))
+  | fn (name : String) (params : List TypeParam) (annots : List (Option TypeExpr))
       (ret : Option TypeExpr) (body : Flat.Body)
   /-- `let Name = expr;`: a constructor alias or a constant, its value in a
   body of its own. -/
@@ -1250,7 +1285,7 @@ inductive Item where
   for each field whether it is `pub`. Written out beside the declaration. -/
   | fieldNames (ctor : String) (names : List String) (pubs : List Bool)
   /-- `type Name<T> = Type;`: another way to write a type, not a new one. -/
-  | typeAlias (name : String) (params : List String) (body : TypeExpr)
+  | typeAlias (name : String) (params : List TypeParam) (body : TypeExpr)
   /-- What a declared type's parameters are where a use does not write
   them, and the place of a last one written `..T`, which takes the rest of
   a use's arguments as one tuple: beside the declaration. -/
@@ -1266,7 +1301,7 @@ inductive Item where
   implementation that does not give them gets, its own type parameters
   (`trait From<T>`), and the types an implementation is to say (`type Item;`). -/
   | traitInfo (name : String) (supers : List String) (defaults : List Item)
-      (params : List String) (assocs : List String) (paramDefaults : List TypeDefault)
+      (params : List TypeParam) (assocs : List String) (paramDefaults : List TypeDefault)
   /-- What is written of the type parameters of the function `fn`, beside
   the function. -/
   | bounds (fn : String) (bounds : List Bound)

@@ -60,7 +60,7 @@ def implFnDecls (im : ImplDecl) : M (List FnDecl) := do
         -- are only inside one, or among the trait's own; and the lifetimes
         -- it writes of its own, `fn at<'a>(..)`.)
         let inner := (im.pvars.map (·.1)).filter (!im.params.contains ·)
-        let lifetimes := (genericParams written).filter isLifetime
+        let lifetimes := written.filter (·.kind == .life)
         -- (How often its functions use a value of a type parameter, where the
         -- implementation says it.)
         let uses := im.uses.map fun (p, lo, hi) =>
@@ -74,7 +74,7 @@ def implFnDecls (im : ImplDecl) : M (List FnDecl) := do
         let kept := (← get).fnBodies[fn]?
         let body := if clauses.roots.isEmpty then kept.getD {} else clauses
         out := out ++ [{ name, fn,
-                         params := im.params ++ inner ++ sig.mparams.map (·.1) ++ lifetimes, annots,
+                         params := TypeParam.named (im.params ++ inner ++ sig.mparams.map (·.1)) ++ lifetimes, annots,
                          ret, body, impl := some (im, sig), bounds := uses }]
   pure out
 
@@ -560,7 +560,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     { s with typeBounds := s.typeBounds ++ asked.map fun (name, params, bounds) =>
         (name, bounds.filterMap fun b =>
           if b.trait.startsWith "'" || !b.args.isEmpty then none
-          else (params.idxOf? b.subject).map (b.trait, ·)) }
+          else ((genericParams params).idxOf? b.subject).map (b.trait, ·)) }
   let names := decls.map (·.name)
   -- (A name that stands for an expression, a constant's, mentions what that
   -- does: the function that works the constant out.)

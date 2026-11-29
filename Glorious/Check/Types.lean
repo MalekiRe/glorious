@@ -576,7 +576,7 @@ structure FnDecl where
   name : String
   /-- The same, as the table names it. -/
   fn : FnName
-  params : List String
+  params : List TypeParam
   annots : List (Option TypeExpr)
   ret : Option TypeExpr
   /-- Its clauses, flat: `body.roots`. -/

@@ -52,7 +52,7 @@ private partial def parseItem : P Item := do
         let lifetimeFirst := match ← peek 1 with
           | .ident l => l.startsWith "'"
           | _ => false
-        let names ← if lifetimeFirst then parseGenerics else pure ["T"]
+        let names ← if lifetimeFirst then genericParams <$> parseGenerics else pure ["T"]
         unless names.all (·.startsWith "'") do
           failAt s!"the operation `{op}` cannot have type parameters of its own: an operation has one type wherever its effect is handled. Give the effect the parameter, `effect {name}<T> \{ {op}(..) }`"
         own := names
@@ -106,6 +106,7 @@ private partial def parseItem : P Item := do
     advance
     -- (`impl<T: Show> ..`: what is asked of a parameter, as `where T: Show`.)
     let (params, early) ← if ← isOp "<" then parseGenericsWith else pure ([], [])
+    let params := genericParams params
     let early := early.filter (·.trait != knownTrait)
     -- `impl !Trait for Type {}`: the type does not have the trait, and no
     -- implementation may say it does.
@@ -197,8 +198,9 @@ private partial def parseItem : P Item := do
           -- (Its own type parameters first: `app.on<E, P>(..)` gives those,
           -- as `.on::<E, P>()` does in Rust; the type's are known from what
           -- the function is given.)
-          let mine := ps.filter (!params.contains ·)
-          let ps := if (mine.filter (!·.startsWith "'")).isEmpty then params ++ mine else mine ++ params
+          let mine := ps.filter (!params.contains ·.name)
+          let ps := if (mine.filter (·.kind matches .type | .row)).isEmpty then TypeParam.named params ++ mine
+            else mine ++ TypeParam.named params
           let own := s!"{tr}::{name}"
           let f := Item.fn own ps (annots.map (·.map (TypeExpr.withSelf self)))
             (ret.map (TypeExpr.withSelf self)) ((Flat.selfRewrite tr none).body body)
@@ -416,7 +418,7 @@ private partial def parseItem : P Item := do
       | t => t.mapParts (unnamed mine)
     let written := methods.toList.map fun
       | .fn name ps annots ret body =>
-        let fix := unnamed ps ∘ TypeExpr.withSelf self ∘ called
+        let fix := unnamed (genericParams ps) ∘ TypeExpr.withSelf self ∘ called
         Item.fn name ps (annots.map (·.map fix)) (ret.map fix)
           ((Flat.selfRewrite head.spell (some (tr, Expr.type (.tuple [self])))).body (calledBody body))
       | other => other
@@ -1606,17 +1608,17 @@ partial def describable (t : TypeExpr) : Bool :=
   | _ => false
 
 /-- The text of `impl Reflect for` a declared type, or nothing. -/
-def reflectText (name : String) (params : List String) (isPub : Bool)
+def reflectText (name : String) (params : List TypeParam) (isPub : Bool)
     (ctors : List (String × List TypeExpr × List String × List Bool)) (enum : Bool) : Option String := Id.run do
-  let tys := params.filter (!·.startsWith "'")
-  let head := if params.isEmpty then name else s!"{name}<{", ".intercalate params}>"
-  let generics := if params.isEmpty then "" else s!"<{", ".intercalate params}>"
+  let tys := (params.filter (·.kind == .type)).map (·.name)
+  let head := if params.isEmpty then name else s!"{name}<{", ".intercalate (params.map (·.name))}>"
+  let generics := if params.isEmpty then "" else s!"<{", ".intercalate (params.map TypeParam.written)}>"
   let bounds := if tys.isEmpty then "" else " where " ++ ", ".intercalate (tys.map (· ++ ": std::reflect::Reflect"))
   -- (A bare field name, whose type is left to be found: no description.)
   for (_, fs, _, _) in ctors do
     for f in fs do
       if let .name x [] := f then
-        if !(x.toList.headD 'a').isUpper && x != "Int" && (scalars.lookup x).isNone && !params.contains x then return none
+        if !(x.toList.headD 'a').isUpper && x != "Int" && (scalars.lookup x).isNone && !params.any (·.name == x) then return none
   let fieldInfo := fun (n : String) (t : TypeExpr) (p : Bool) =>
     s!"std::reflect::field_info({quoted n}, {quoted t.spell}, {if p then "true" else "false"})"
   let variants := ctors.map fun (c, fs, ns, ps) =>
