@@ -193,7 +193,7 @@ partial def unifyRow (r1 r2 : Row) : M Unit := do
     -- (Where one side has nothing the other lacks, its variable stands for
     -- the other's row, and the other's is let be: what a check bound of the
     -- variables it began with is what it did not make, and one that only
-    -- adds is put with another that did (`mergeStates`). Of two with
+    -- adds is put on another's (`putOut`). Of two with
     -- nothing the other lacks, the newer stands for the older.)
     else if only1.isEmpty && only2.isEmpty then
       if i < j then bindRow j ⟨[], some i⟩ else bindRow i ⟨[], some j⟩

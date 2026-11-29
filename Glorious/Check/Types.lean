@@ -497,7 +497,7 @@ end Seg
 /-- A store of entries numbered as they are made. It is in segments: what is
 made after a `jumpTo` starts one of its own, so that two checks that go on
 from one state can each number from a place of its own, and what each made
-be put together again (`Check.mergeStore`). Mostly there is one. -/
+be put on another's (`Check.putOut`). Mostly there is one. -/
 structure Store (α : Type) where
   /-- The segments before the last, in the order of where they start. -/
   older : Array (Seg α) := #[]
@@ -1359,7 +1359,7 @@ def unifyCap (a b : Nat) : M Unit := do
                  blockRoots := if s.blockRoots.contains ra then s.blockRoots.insert rb else s.blockRoots }
     -- (Of two unknown, the newer gives way: a check that only joins what it
     -- made to what it began with changes nothing it began with but what the
-    -- older captures, which only grows (`mergeStates`).)
+    -- older captures, which only grows (`Check.jobOut`).)
     | none, none =>
       let (old, new) := if ra < rb then (ra, rb) else (rb, ra)
       modify fun s =>
