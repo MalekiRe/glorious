@@ -101,8 +101,6 @@ inductive Head where
   | ctor (info : CtorInfo)
   | op (info : OpInfo)
   | prim (p : Prim) (arity : Nat)
-  /-- A scalar as the integer it is held as, or back: nothing is done. -/
-  | cast
   /-- What an `is` found: the values, together. -/
   | pack
   | host (id : Nat) (arity : Nat)
@@ -135,7 +133,6 @@ def resolveName (scope : Scope) (asked : Option String) (x : String) : M Head :=
     throw s!"a list of values is spread here (`{x}`) whose length is not known when the program is compiled"
   if let some idx ← fnAt x then return .fn idx
   if let some (p, n) := prims.lookup x then return .prim p n
-  if (Syntax.scalarCast x).isSome then return .cast
   if (g.names.packOf? x).isSome then return .pack
   if let some (id, n) := hosts.lookup x then return .host id n
   if x == Syntax.foreignCall then return .host 2 0
@@ -203,7 +200,6 @@ partial def elabExprAt (scope : Scope) (tailPos : Bool) (e0 : Flat.ExprId) : M A
       else throw s!"constructor `{x}` takes {info.arity} arguments"
     | .op _ => throw s!"operation `{x}` must be called"
     | .prim _ _ => throw s!"intrinsic `{x}` must be called"
-    | .cast => throw s!"intrinsic `{x}` must be called"
     | .pack => throw "what an `is` found is built where it is found"
     | .host _ _ => throw s!"host operation `{x}` must be called"
     | .cancel => throw "`cancel` must be applied to a resumption"
@@ -394,14 +390,6 @@ partial def elabCall (scope : Scope) (isTail : Bool) (f : Flat.ExprId) (args : A
     | .pack => do
       let atoms ← elabArgs scope args
       emit (.let_ (.construct 0 atoms))
-    | .cast => do
-      if isTail then throw s!"`tail` applies to calls, not to the intrinsic `{x}`"
-      match ← elabArgs scope args, Syntax.scalarCast x with
-      | [a], some (t, into) =>
-        -- (Of so many bits, with a sign if positive: a float or a `char`
-        -- as the bits it is held in.)
-        emit (.let_ (.prim (.cast (Syntax.scalarBits t) into) [a]))
-      | _, _ => throw s!"intrinsic `{x}` takes 1 argument, but is given {args.size}"
     | .host id n => do
       if isTail then throw s!"`tail` applies to calls, not to the host operation `{x}`"
       if n != args.size && id != 2 && id != 19 then

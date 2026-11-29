@@ -708,10 +708,12 @@ def prims : List (String × Prim × Nat) :=
    ("fixed_len_at", .fixed 4, 1),
    -- `[a, b, c]`: a `[T; 3]` of them, as many as it is given.
    ("fixed_make", .fixed 4, 0)]
+  -- A scalar as the integer it is held as, `u8_bits`, and back, `u8_of`:
+  -- nothing is done (of so many bits, with a sign if positive: a float or a
+  -- `char` as the bits it is held in).
+  ++ Syntax.scalars.flatMap fun (t, _) =>
+    [(t ++ "_of", .cast (Syntax.scalarBits t) true, 1), (t ++ "_bits", .cast (Syntax.scalarBits t) false, 1)]
 
-/-- The names that take a scalar to the integer it is held as, and back. -/
-def casts : List String :=
-  Syntax.scalars.flatMap fun (t, _) => [t ++ "_of", t ++ "_bits"]
 
 /-- Host operations by surface name: their identity and argument count. -/
 def hosts : List (String × Nat × Nat) :=
@@ -762,7 +764,7 @@ def memOfHost : Nat → Option MemOp
 /-- Is this the name of one of the machine's operations (declared
 `#[intrinsic]` in the prelude)? -/
 def isIntrinsic (x : String) : Bool :=
-  (prims.lookup x).isSome || (hosts.lookup x).isSome || (Syntax.scalarCast x).isSome
+  (prims.lookup x).isSome || (hosts.lookup x).isSome
 
 /-- The Core computation under construction: binding forms awaiting their
 continuation, the number of locals so far, and the terminator once one is known. -/

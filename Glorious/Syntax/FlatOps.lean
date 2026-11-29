@@ -348,7 +348,7 @@ partial def textCodes (b : Body) (e : ExprId) : Option (List Nat) :=
     | .name _ x, .call _ g #[n] =>
       if lastSegment x != textCharName then none else
       match b.expr g, b.expr n with
-      | .name _ y, .int code => if lastSegment y == "char_of" then (textCodes b rest).map (code.toNat :: ·) else none
+      | .name _ y, .int code => if scalarMakers[y]? == some "char" then (textCodes b rest).map (code.toNat :: ·) else none
       | _, _ => none
     | _, _ => none
   | _ => none
@@ -1033,7 +1033,7 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
           let named := fun (a : ExprId) => match b.expr a with
             | .int _ => true
             | .name none x => !b.isValueName x
-            | .call _ g args => ((b.bare? g).any fun n => (lastSegment n).endsWith "_of") && args.all fun a => match b.expr a with
+            | .call _ g args => (match b.expr g with | .name _ n => scalarMakers.contains n | _ => false) && args.all fun a => match b.expr a with
               | .int _ => true
               | _ => false
             | _ => false

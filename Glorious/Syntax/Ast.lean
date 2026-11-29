@@ -617,17 +617,6 @@ def isScalar (name : String) : Bool :=
   | 'i' | 'u' | 'f' | 'c' => (scalars.lookup name).isSome
   | _ => false
 
-/-- `i8_of` takes an `Int` to be an `i8` as it is, and `i8_bits` gives the
-`Int` an `i8` is held as; so for each scalar type. Neither does anything: they
-are how the prelude says what a scalar's operations are. The type, and
-whether the name is the one into it. -/
-def scalarCast (name : String) : Option (String × Bool) :=
-  scalars.findSome? fun (t, _) =>
-    if name == t ++ "_of" then some (t, true)
-    else if name == t ++ "_bits" then some (t, false)
-    else none
-
-
 /-- What the checker is told of a program's modules, which it otherwise does
 not see: the module each function is written in, and for each constructor with
 fields its module and which fields are `pub`. A field that is not can be read
@@ -967,8 +956,14 @@ def destroyKey : TraitKey := { base := destroyTrait, id := builtinKeys[0]!.id.to
 /-- `Drop`'s key, as the table has it first (`builtinKeys`). -/
 def dropKey : TraitKey := { base := "Drop", id := builtinKeys[1]!.id.toNat }
 
-/-- The value of a scalar type made of an integer: the prelude's
-`u8_of(n)`. -/
+/-- The prelude's intrinsics that make a whole number a scalar as it is,
+`u8_of`, each by the name it is declared with, with the type it makes: what
+a scalar's value is written with (`scalarValue`), and read as. -/
+def scalarMakers : Std.HashMap String String :=
+  scalars.foldl (fun m (t, _) => m.insert (t ++ "_of") t) {}
+
+/-- The value of a scalar type made of an integer, `5u8`: the prelude's
+`u8_of(5)` (`scalarMakers`). -/
 def scalarValue (type : String) (n : Int) : Expr := .call 0 (.name (some "%prelude") (type ++ "_of")) [.int n]
 
 /-- A text written out, `"abc"`, as the parser writes it before it is
@@ -1568,9 +1563,9 @@ partial def exprToPat : Expr → Except String Pattern
   | .name q x => pure (if q.isSome then .ctor x q [] else .var x)
   -- A constant written with its type is its value.
   | .call _ (.mark .ascribe) (value :: _) => exprToPat value
-  -- (A scalar's value, the prelude's `u8_of(n)`: the scalar.)
+  -- (A scalar's value, the prelude's `u8_of(5)`: the scalar.)
   | .call _ (.name q x) args => do
-    if let (some (t, true), [.int n]) := (scalarCast x, args) then return .scalar t n
+    if let (some t, [.int n]) := (scalarMakers[x]?, args) then return .scalar t n
     pure (.ctor x q (← args.mapM exprToPat))
   | .tuple args => do
     pure (.tuple (← args.mapM exprToPat))
