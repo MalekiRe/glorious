@@ -100,7 +100,6 @@ structure Row where
 
 def Ty.int : Ty := .con (.builtin "Int") []
 
-/-- How a trait's `unsafe fn` is known among the unsafe functions. -/
 def Ty.unit : Ty := .tuple []
 
 /-- How a reference borrows: for writing too, with nothing else using the

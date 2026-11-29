@@ -101,8 +101,8 @@ partial def uncovered (tys : List Ty) (rows : List (List NPat)) : M (Option (Lis
                   | .tuple [] => pure true
                   | _ => pure false
                 | none => pure false : M Bool)
-              let short := Syntax.lastSegment c
-              let isResult := Syntax.lastSegment name == "Result"
+              let short := c
+              let isResult := name == "Result"
               let shown ← if isResult && (← unitArg 1) then
                   if ← unitArg 0 then pure (if short == "Ok" then "true" else "false")
                   else pure (if short == "Ok" then s!"Some({", ".intercalate parts})" else "None")

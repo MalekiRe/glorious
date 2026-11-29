@@ -804,7 +804,7 @@ partial def inferExprRef (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : Fla
         -- change. And a `&mut [T]`, a `SliceMut`, written through, `xs[i] =
         -- v`, as Rust's is without `mut`.)
         let sliceMut := match ← find t with
-          | .con n _ => Syntax.lastSegment n == "SliceMut"
+          | .con n _ => n.name == "SliceMut"
           | _ => false
         unless ((← get).body.madeAs? x).any (· matches .receiver _) || sliceMut do
           throw s!"`{x}` is not a mutable variable, so it cannot be borrowed"
@@ -1282,7 +1282,7 @@ it). -/
 partial def elementBase (scope : Scope) (f : Flat.ExprId) (args : Array Flat.ExprId) : M Unit := do
   let b := (← get).body
   let some (_, g) := b.name? f | return
-  let at_ ← match Syntax.lastSegment g with
+  let at_ ← match g with
     | "element_at" => pure 0
     | "place_at" => pure 1
     | _ => return
@@ -1974,7 +1974,7 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
     modify fun s => { s with methodCalls := s.methodCalls.push (call, sig.index) }
     -- (`a[i]` copies the element out: one that cannot be copied is taken
     -- out with `pop` or `remove`, or borrowed.)
-    if x == "index" && Syntax.lastSegment sig.trait == "Index" then
+    if x == "index" && sig.trait == "Index" then
       mustDup r "`a[i]` copies the element (take it out with `pop` or `remove`, or borrow it, `&a[i]`)"
     pure r
   | .const e => do
@@ -2684,7 +2684,7 @@ partial def inferStmts (scope : Scope) (amb : Row) (stmts : List Flat.StmtId)
       if let (true, some (expected, _)) := (isIf, want) then
         match ← find expected with
         | .con n _ =>
-          unless Syntax.lastSegment n == "Result" do
+          unless n.name == "Result" do
             let t ← inferExpr scope amb e
             return ← onError (finish t true) (· ++ ". `if(c) { a }` without `else` gives `Ok(a)` or `Err(..)`: write `else { b }` for the value where the condition fails")
         | _ => pure ()

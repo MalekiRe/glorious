@@ -1094,7 +1094,7 @@ where the program has them from its start (`Elab`'s `%text`). Whether it was. -/
 def textAt (t : Ty) (e : Flat.ExprId) : M Bool := do
   match ← find t with
   | .con name _ =>
-    if Syntax.lastSegment name != "StrRef" then return false
+    if name.name != "StrRef" then return false
     if ((← get).body.textCodes e).isNone then return false
     modify fun s => { s with scalarLits := (s.owner, s.body.idOf e, .text) :: s.scalarLits }
     pure true

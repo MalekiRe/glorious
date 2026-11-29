@@ -692,7 +692,7 @@ partial def hasDrop : List Syntax.Item → Bool
   | [] => false
   | .pub _ i :: rest => hasDrop (i :: rest)
   | .module _ (some body) :: rest => hasDrop body || hasDrop rest
-  | .impl { trait := tr, .. } :: rest => Syntax.lastSegment tr.base == "Drop" || hasDrop rest
+  | .impl { trait := tr, .. } :: rest => tr.base == "Drop" || hasDrop rest
   | _ :: rest => hasDrop rest
 
 /-- Elaborate, and work out the constants at compile time (`Comptime`). -/
@@ -765,7 +765,7 @@ def compileSource (src : String) (check : Bool := true)
   -- it rejects is elaborated without that.
   -- (Or that has a cleanup, which a resumption given up runs: what destroys
   -- a resumption that is let go is then written.)
-  let drops := hasDrop items || hasText src "defer"
+  let drops := hasDrop (unitItems.flatMap (·.2)) || hasText src "defer"
   -- (The library read for this program alone is checked with it.)
   let withStd := usesStd src files && !hasText src "#![no_std]"
     && !(few && (neededStd (src :: files.map (·.2))).isSome)

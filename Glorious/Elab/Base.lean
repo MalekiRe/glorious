@@ -324,7 +324,7 @@ def reborrowNode (node : Nat) (x : String) (b : Flat.Body) : Option Flat.Body :=
 or `place_at` (`Syntax.elementRead`), which gives a reference to it? -/
 def elementCall (b : Flat.Body) (g : Flat.ExprId) : Bool :=
   match b.name? g with
-  | some (_, x) => let n := Syntax.lastSegment x; n == "element_at" || n == "place_at"
+  | some (_, x) => x == "element_at" || x == "place_at"
   | none => false
 
 /-- A receiver as written, the mark the resolver puts on one it could not

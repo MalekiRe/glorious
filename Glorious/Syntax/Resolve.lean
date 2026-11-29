@@ -318,7 +318,7 @@ def writeNils (items : List Item) (memo : FrontMemo := {}) : List Item × FrontM
   -- (The types a field may be of: those declared, and those with none.)
   let known : Std.HashSet String := Std.HashSet.ofList (fieldsOf.toList.map (·.1) ++ ["Int"] ++ scalars.map (·.1))
   let dropped := all.filterMap fun
-    | .impl { trait := tr, head := h, .. } => if lastSegment tr.base == "Drop" then some h else none
+    | .impl { trait := tr, head := h, .. } => if tr.base == "Drop" then some h else none
     | _ => none
   -- (The implementation for one head; none for a type with a field whose
   -- type is left to be found.)
