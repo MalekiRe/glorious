@@ -305,7 +305,7 @@ read by parts (`Flat.lessPartsStmts` of the name); or a clause of a
 callable as it will be elaborated, with the coercions in it. -/
 inductive UsesKind where
   | plain
-  | lessParts (x : String)
+  | lessParts (x : Ident)
   | clause (c : Flat.ClauseId) (site : Option Elab.Site)
 
 /-- What a local name stands for. -/
@@ -319,7 +319,11 @@ inductive Binding where
   /-- A local callable, usable at several types. -/
   | poly (s : Scheme)
 
-abbrev Scope := List (String × Binding)
+abbrev Scope := List (Ident × Binding)
+
+/-- What a handler's arm has the computation it resumes under, in its scope:
+no local of the program's. -/
+def resumedKey : Ident := .text "%resumed"
 
 /-- A count of uses to make once the function is read (`Check.usesLater`). -/
 structure UsesLater where
@@ -357,7 +361,7 @@ inductive Using where
 /-- Something that a borrow still in use can forbid. -/
 inductive UseKind where
   /-- A mutable variable, or with a `path` the field of it that is used. -/
-  | var (brand : Nat) (name : String) (how : Using) (path : List Nat := [])
+  | var (brand : Nat) (name : Ident) (how : Using) (path : List Nat := [])
   /-- Reading or writing through a reference, or lending it; with a `path`,
   only the field of what it points to that is reached that way. -/
   | through (cap : Nat) (name : String) (write : Bool) (path : List Nat := [])
@@ -372,17 +376,23 @@ structure Use where
   pos : Option Syntax.Here
   kind : UseKind
   scope : Scope
-  later : List String
+  later : List Ident
   temps : List (Ty × Nat)
   /-- Names whose value has a `drop` to run where their block ends, each
   with its binding's id: used there, unless the binding is found to give
   its value away (`St.givenIds`). -/
-  liveIf : List (String × Nat) := []
+  liveIf : List (Ident × Nat) := []
+  /-- The text of the locals of the body it is in, to show them
+  (`Flat.Body.locals`). -/
+  locals : Array String := #[]
+
+/-- How the use's body shows `x`. -/
+def Use.shown (u : Use) (x : Ident) : String := ({ locals := u.locals } : Flat.Body).shown x
 
 /-- The names used later where `u` happens: those the rest mentions, and
 those whose value has a `drop` to run where their block ends, but for the
 bindings `gone` that give it away. -/
-def Use.laterIn (u : Use) (gone : List Nat) : List String :=
+def Use.laterIn (u : Use) (gone : List Nat) : List Ident :=
   u.later ++ (u.liveIf.filter fun (_, id) => !gone.contains id).map (·.1)
 
 /-- A coverage check to run once the types involved are known. `what` names the
@@ -667,7 +677,7 @@ structure St where
   capOut : Store (Array Nat) := {}
   /-- For each of `capEdges`, the name captured, where a callable written in
   the program captured a name. -/
-  capEdgeNames : Store (Option (String × Nat)) := {}
+  capEdgeNames : Store (Option (Ident × Nat)) := {}
   brands : Nat := 0
   /-- Capture variables already visited by the search in progress. -/
   seen : Std.HashSet Nat := {}
@@ -718,13 +728,13 @@ structure St where
   placedVals : List Nat := []
   /-- Each `let x` that is a place (`placedVals`), by its function and where
   it is: written `let mut x` for the elaborator. -/
-  placedLets : Array (FnName × Nat × Nat × String) := #[]
+  placedLets : Array (FnName × Nat × Nat × Ident) := #[]
   /-- The brands of the bindings `placedLets` says. -/
   placedLetIds : List Nat := []
   /-- Each name made a place (`placeVal`): its function, the name and its
   binding's brand. One no `let` binds is a clause's: kept in a variable
   where the clause starts. -/
-  placedNames : Array (FnName × String × Nat) := #[]
+  placedNames : Array (FnName × Ident × Nat) := #[]
   /-- The names holding values read so far in the group, by their bindings'
   brands, with what of each was read (the whole, or a field read out of
   it) and where (`armPath`): one borrowed after, where both can run, is
@@ -852,21 +862,21 @@ structure St where
   not known in the function, so its body cannot tie it to what it borrows.) -/
   projElided : Option Nat := none
   /-- The blocks given what an `is` found, each with the names it then has. -/
-  packs : Array (Nat × List String) := #[]
+  packs : Array (Nat × List Ident) := #[]
   /-- The callables a function is given that run in one environment it is
   given whole: the environment's name, each callable with how many arguments
   it takes, whether one of them has to be called, the other names in scope,
   and the function's body. At most one of them can be called on a path. -/
-  envGroups : Array (String × List (String × Nat) × Bool × List String × Flat.Body × List Flat.StmtId) := #[]
+  envGroups : Array (String × List (Ident × Nat) × Bool × List Ident × Flat.Body × List Flat.StmtId) := #[]
   /-- Environments that are there only once a callable has run, `After = E2`:
   the environment, the callables that leave it, those that run in it, the
   other names in scope, and the function's body. None of those that run in
   it is called before one of those that leave it. -/
-  envAfter : Array (String × List (String × Nat) × List (String × Nat) × List String × Flat.Body × List Flat.StmtId) := #[]
+  envAfter : Array (String × List (Ident × Nat) × List (Ident × Nat) × List Ident × Flat.Body × List Flat.StmtId) := #[]
   /-- Environments some callables are given whole and others are lent: the
   environment, those given it, those lent it, the other names in scope, and
   the function's body. None lent it can be called once one given it has been. -/
-  envLent : Array (String × List (String × Nat) × List (String × Nat) × List String × Flat.Body × List Flat.StmtId) := #[]
+  envLent : Array (String × List (Ident × Nat) × List (Ident × Nat) × List Ident × Flat.Body × List Flat.StmtId) := #[]
   /-- For a function whose callables run in an environment given whole:
   which of its parameters they are, for each such environment. -/
   fnGroups : List (FnName × List (List Nat)) := []
@@ -922,7 +932,7 @@ structure St where
   run: the block, the capture variable and type of what it is given, the names
   it mentions, and a message. What the other block held that this one does not
   mention is let go. -/
-  unrunGiven : Array (Nat × Nat × Ty × List (String × Nat) × Syntax.Said × Nat) := #[]
+  unrunGiven : Array (Nat × Nat × Ty × List (Ident × Nat) × Syntax.Said × Nat) := #[]
   /-- Captures, by their place in `capEdges`, of a block that runs in place of
   another: what both mention is held once, by the other. -/
   sharedEdges : Std.HashSet Nat := {}
@@ -939,7 +949,7 @@ structure St where
   types of the function they are in are known: where, the name, its type (of
   the part looked at, where it is a part's), the whole's type, the other
   names in scope, and the code the name is in scope of. -/
-  lowerChecks : Array (Option Syntax.Here × String × Ty × Ty × List String × Flat.Body × List Flat.StmtId) := #[]
+  lowerChecks : Array (Option Syntax.Here × Ident × Ty × Ty × List Ident × Flat.Body × List Flat.StmtId) := #[]
 
   /-- What the count of uses reads of what is declared, kept as it is
   declared and found in one look: the bodies of functions, the names of
@@ -1025,10 +1035,10 @@ structure St where
   /-- The function being checked. -/
   owner : FnName := FnName.none
   /-- The names the computation still mentions after the expression being checked. -/
-  later : List String := []
+  later : List Ident := []
   /-- Names bound in the blocks being read whose values have a `drop` to run
   where their block ends: what they hold is held till then. -/
-  dropLive : List (String × Nat) := []
+  dropLive : List (Ident × Nat) := []
   /-- The bindings found, once their statements are read, to give their
   value away: a name of one is not used where its block ends. -/
   givenIds : List Nat := []
@@ -1040,7 +1050,7 @@ structure St where
   cellTakes : Array (Nat × Ty × Syntax.Said × Nat) := #[]
   /-- Each callable that uses an open variable's value: the variable, the
   callable's capture, the type, the name. -/
-  cellCaptures : Array (Nat × Nat × Ty × String) := #[]
+  cellCaptures : Array (Nat × Nat × Ty × Ident) := #[]
   /-- Each callable that uses an open variable's value, as the move it is
   if the variable gives its value away. -/
   cellHeld : Array (Nat × Use) := #[]
@@ -1069,7 +1079,7 @@ structure St where
   /-- A part of a name's value read, `x.f`: the binding, the value's type,
   which field, as it is written, and where. What it lets go of is seen once
   every part read of that name is known. -/
-  partReads : Array (Nat × String × Ty × Nat × String × Option Syntax.Here) := #[]
+  partReads : Array (Nat × Ident × Ty × Nat × String × Option Syntax.Here) := #[]
   /-- Uses to check against the borrows once the types are known. -/
   uses : Array Use := #[]
   /-- Where a callable that uses a variable's value is written: from there
@@ -1416,7 +1426,7 @@ def unifyCap (a b : Nat) : M Unit := do
         { s with caps := s.caps.set! new (some old), capOut := out.modify old (· ++ moved),
                  blockRoots := if s.blockRoots.contains new then s.blockRoots.insert old else s.blockRoots }
 
-def captures (cap : Nat) (what : Captured) (name : Option (String × Nat) := none) : M Unit := do
+def captures (cap : Nat) (what : Captured) (name : Option (Ident × Nat) := none) : M Unit := do
   let root ← findCap cap
   keepCap root
   modify fun s =>
@@ -1443,6 +1453,9 @@ def libraryOwner (owner : FnName) : Bool := owner.library
 
 /-- The function the table names `x`, if it names one (`Syntax.Names`). -/
 def St.fn? (s : St) (x : String) : Option FnName := s.modules.names.fn? x
+
+/-- How the body being read shows the name `x`. -/
+def shown (x : Ident) : M String := return (← get).body.shown x
 
 /-- The same, in the state checked. -/
 def fnName? (x : String) : M (Option FnName) := do pure ((← get).fn? x)

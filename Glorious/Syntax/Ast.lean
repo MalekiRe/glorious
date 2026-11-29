@@ -131,6 +131,25 @@ def Mark.shown : Mark → String
   | .destroyed => "%destroyed"
   | .inst => "%inst"
 
+/-- A name in a body. As the parser writes it, its text. Once names are
+resolved, a local is its binding's number in its body (`Flat.Body.locals`
+has its text, only to be shown) and what the program declares is still its
+text. -/
+inductive Ident where
+  | text (s : String)
+  | loc (i : Nat)
+  deriving BEq, Hashable, Inhabited, Repr
+
+/-- The text of a name that is not a local. -/
+def Ident.text? : Ident → Option String
+  | .text s => some s
+  | .loc _ => none
+
+/-- The number of a local. -/
+def Ident.loc? : Ident → Option Nat
+  | .loc i => some i
+  | .text _ => none
+
 /-- A surface pattern. A bare name is a binder unless it resolves to a
 constructor or a declared constant.
 
@@ -139,7 +158,7 @@ as `Point(%record, %field:x(x), %field:y(p), %rest)`; where the program's names
 are resolved, and the declaration known, it becomes `Point(x, p)`. -/
 inductive Pattern where
   | wild
-  | var (name : String)
+  | var (name : Ident)
   | int (n : Int)
   | ctor (name : String) (qual : Option String) (args : List Pattern)
   | tuple (args : List Pattern)
@@ -259,9 +278,9 @@ mutual
 inductive Expr where
   | int (n : Int)
   /-- A variable, function, constructor, operation or constant, optionally qualified. -/
-  | name (qual : Option String) (name : String)
+  | name (qual : Option String) (name : Ident)
   /-- The label `@name` as a value. -/
-  | label (name : String)
+  | label (name : Ident)
   /-- A call. One written in the source has an identity that is not zero, by
   which the checker can tell the elaborator about its arguments.
 
@@ -281,9 +300,9 @@ inductive Expr where
   /-- `handle subject { arms }`. -/
   | handle (subject : Expr) (arms : List Clause)
   /-- `@name { body }`. -/
-  | labelScope (name : String) (body : List Stmt)
+  | labelScope (name : Ident) (body : List Stmt)
   /-- `&x` or `&mut x`: a shared or a unique reference to a mutable variable. -/
-  | ref (uniq : Bool) (name : String)
+  | ref (uniq : Bool) (name : Ident)
   /-- `*e`: the value a reference points to. -/
   | deref (e : Expr)
   /-- `&mut *e` or `&*e`: a reference borrowed from the reference `e`. -/
@@ -293,7 +312,7 @@ inductive Expr where
   through `path`, each step a field's number or its name. With `star` it was
   written `&(*x).0`, which only a reference can be. `id` tells this borrow from
   every other. -/
-  | refField (id : Nat) (uniq : Bool) (name : String) (path : List PathStep) (star : Bool)
+  | refField (id : Nat) (uniq : Bool) (name : Ident) (path : List PathStep) (star : Bool)
   /-- `e.name`: the field of that name. `id` tells this read from every other. -/
   | fieldOf (id : Nat) (e : Expr) (name : String)
   /-- A mark, the callee of the call it is said of: `%as(value, type)`. -/
@@ -307,7 +326,7 @@ inductive Stmt where
   /-- `defer e;`: run `e` when the rest of the block is left, by any path. -/
   | defer (e : Expr)
   /-- `let mut x = e;`: a variable that can be assigned and borrowed. -/
-  | letMut (name : String) (value : Expr)
+  | letMut (name : Ident) (value : Expr)
   /-- `x = e;` or `*p = e;`. -/
   | assign (target : Expr) (value : Expr)
   /-- A statement together with where it starts in the source. -/
@@ -964,7 +983,7 @@ def scalarMakers : Std.HashMap String String :=
 
 /-- The value of a scalar type made of an integer, `5u8`: the prelude's
 `u8_of(5)` (`scalarMakers`). -/
-def scalarValue (type : String) (n : Int) : Expr := .call 0 (.name (some "%prelude") (type ++ "_of")) [.int n]
+def scalarValue (type : String) (n : Int) : Expr := .call 0 (.name (some "%prelude") (.text (type ++ "_of"))) [.int n]
 
 /-- A text written out, `"abc"`, as the parser writes it before it is
 anything: its characters, one after another, as the constructors of a type
@@ -973,8 +992,8 @@ str`, its bytes where the program has them from its start; a program that
 is not checked writes it as its characters. -/
 def textValue (codes : List Nat) : Expr :=
   codes.foldr (fun (c : Nat) rest =>
-      .call 0 (.name (some "%prelude::%Text") textCharName) [scalarValue "char" (c : Int), rest])
-    (.name (some "%prelude::%Text") textEndName)
+      .call 0 (.name (some "%prelude::%Text") (.text textCharName)) [scalarValue "char" (c : Int), rest])
+    (.name (some "%prelude::%Text") (.text textEndName))
 
 /-- The same as a pattern. -/
 def textPattern (codes : List Nat) : Pattern :=
@@ -1203,19 +1222,19 @@ deriving instance BEq for Pattern
 /-- An expression, its parts by place (`Syntax.Expr`). -/
 inductive FExpr where
   | int (n : Int)
-  | name (qual : Option String) (name : String)
-  | label (name : String)
+  | name (qual : Option String) (name : Ident)
+  | label (name : Ident)
   | call (id : Nat) (f : ExprId) (args : Array ExprId)
   | tailCall (id : Nat) (f : ExprId) (args : Array ExprId)
   | tuple (args : Array ExprId)
   | proj (e : ExprId) (idx : Nat)
   | closure (id : Nat) (clauses : Array ClauseId)
   | handle (subject : ExprId) (arms : Array ClauseId)
-  | labelScope (name : String) (body : Array StmtId)
-  | ref (uniq : Bool) (name : String)
+  | labelScope (name : Ident) (body : Array StmtId)
+  | ref (uniq : Bool) (name : Ident)
   | deref (e : ExprId)
   | reborrow (uniq : Bool) (e : ExprId)
-  | refField (id : Nat) (uniq : Bool) (name : String) (path : List PathStep) (star : Bool)
+  | refField (id : Nat) (uniq : Bool) (name : Ident) (path : List PathStep) (star : Bool)
   | fieldOf (id : Nat) (e : ExprId) (name : String)
   | mark (m : Mark)
   | type (t : TypeExpr)
@@ -1226,7 +1245,7 @@ inductive FStmt where
   | let_ (pat : Pattern) (value : ExprId)
   | expr (e : ExprId)
   | defer (e : ExprId)
-  | letMut (name : String) (value : ExprId)
+  | letMut (name : Ident) (value : ExprId)
   | assign (target : ExprId) (value : ExprId)
   | located (line col : Nat) (s : StmtId)
   deriving Inhabited, Hashable, BEq
@@ -1271,30 +1290,48 @@ structure Body where
   idTop : Nat := 0
   /-- The locals the front end made that something reads what they are
   for of, with that. -/
-  made : Array (String × MadeAs) := #[]
+  made : Array (Ident × MadeAs) := #[]
   /-- Of the function a constant or a `const { .. }` block is worked out
   by, which (said where the parser makes it). -/
   comptime : Option ConstOf := none
   /-- Of a function's body, the name it was written with, which its label
   `@f` is (said where the parser reads it): its name in the program is
   another, `m::f`, `T::f`, or of one written in a block, a name of its
-  own. -/
-  label : Option String := none
+  own. Once names are resolved, the local the label is. -/
+  label : Option Ident := none
   /-- The names it names that are constructors or constants, not variables,
   as the resolver found them: what a pass after it asks of a name
   (`isValueName`). -/
   values : Array String := #[]
+  /-- The text of each local, by its number (`Ident.loc`): only to be
+  shown. -/
+  locals : Array String := #[]
+  /-- Of each block written after an `is` among a call's arguments (by its
+  identity), the locals it has the names that `is` binds as, where it is
+  given what the `is` found (`Check.checkArg`). -/
+  packed : Array (Nat × List (String × Ident)) := #[]
   deriving Hashable, BEq
 
 /-- What the local `x` the front end made is for, where that is read. -/
-def Body.madeAs? (b : Body) (x : String) : Option MadeAs := (b.made.find? (·.1 == x)).map (·.2)
+def Body.madeAs? (b : Body) (x : Ident) : Option MadeAs := (b.made.find? (·.1 == x)).map (·.2)
 
 /-- Is `x` a constructor or a constant where the body names it, as the
 resolver found? -/
-def Body.isValueName (b : Body) (x : String) : Bool := b.values.contains x
+def Body.isValueName (b : Body) : Ident → Bool
+  | .text x => b.values.contains x
+  | .loc _ => false
 
 /-- `x` made for `what`. -/
-def Body.noteMade (b : Body) (x : String) (what : MadeAs) : Body := { b with made := b.made.push (x, what) }
+def Body.noteMade (b : Body) (x : Ident) (what : MadeAs) : Body := { b with made := b.made.push (x, what) }
+
+/-- A new local, shown as `text`. -/
+def Body.newLocal (b : Body) (text : String) : Ident × Body :=
+  (.loc b.locals.size, { b with locals := b.locals.push text })
+
+/-- How the name `x` is shown: a local's text, or the name's. -/
+def Body.shown (b : Body) : Ident → String
+  | .text s => s
+  | .loc i => b.locals.getD i s!"%local{i}"
 
 /-- Above the identities of the nodes the checker makes to read a body:
 those the elaborator makes, which the checker's types are not of, are
@@ -1521,7 +1558,7 @@ def Item.withoutIntrinsics (items : List Item) : List Item :=
     | _ => true
 
 /-- Every name a pattern could bind. -/
-partial def patternNames : Pattern → List String
+partial def patternNames : Pattern → List Ident
   | .var x => [x]
   | .ctor _ _ args | .marked _ args | .array args _ => args.flatMap patternNames
   | .tuple args => args.flatMap patternNames
@@ -1563,12 +1600,14 @@ def NameUse.or (a b : NameUse) : NameUse :=
 /-- A constant expression read as a pattern. -/
 partial def exprToPat : Expr → Except String Pattern
   | .int n => pure (.int n)
-  | .name q x => pure (if q.isSome then .ctor x q [] else .var x)
+  | .name q x => pure (match q, x with
+    | some _, .text s => .ctor s q []
+    | _, _ => .var x)
   -- A constant written with its type is its value; a path, what it names.
   | .call _ (.mark .ascribe) (value :: _) => exprToPat value
   | .call _ (.mark .path) [value] => exprToPat value
   -- (A scalar's value, the prelude's `u8_of(5)`: the scalar.)
-  | .call _ (.name q x) args => do
+  | .call _ (.name q (.text x)) args => do
     if let (some t, [.int n]) := (scalarMakers[x]?, args) then return .scalar t n
     pure (.ctor x q (← args.mapM exprToPat))
   | .tuple args => do
@@ -1596,7 +1635,7 @@ def partUnknown : Nat := 1000000000
 
 /-- The names `mut name` binds in a pattern, and the pattern with each a
 plain name. -/
-partial def unmutPat : Pattern → Pattern × List String
+partial def unmutPat : Pattern → Pattern × List Ident
   | .marked .mutBind [.var x] => (.var x, [x])
   | .marked m args =>
     let parts := args.map unmutPat

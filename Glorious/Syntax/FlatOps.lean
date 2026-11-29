@@ -19,13 +19,15 @@ namespace Glorious.Syntax.Flat
 namespace Body
 
 /-- The label `@l` as a name in scope (`Elab.labelName`). -/
-def labelName (l : String) : String := "@" ++ l
+def labelName : Ident → Ident
+  | .text l => .text ("@" ++ l)
+  | x => x
 
 mutual
 
 /-- The names free in an expression, added in front of `acc`: the same names,
 each where it is first met (`fvExpr`). -/
-partial def fvExprAcc (b : Body) (bound : List String) (e : ExprId) (acc : List String) : List String :=
+partial def fvExprAcc (b : Body) (bound : List Ident) (e : ExprId) (acc : List Ident) : List Ident :=
   match b.expr e with
   | .name qual x => if qual.isNone && !bound.contains x then x :: acc else acc
   | .label l => if bound.contains (labelName l) then acc else labelName l :: acc
@@ -35,11 +37,11 @@ partial def fvExprAcc (b : Body) (bound : List String) (e : ExprId) (acc : List 
   | .handle s cs => b.fvExprAcc bound s (cs.foldr (fun c acc => b.fvClauseAcc bound c acc) acc)
   | _ => b.foldrDirect (b.fvExprAcc bound) acc e
 
-partial def fvClauseAcc (b : Body) (bound : List String) (c : ClauseId) (acc : List String) : List String :=
+partial def fvClauseAcc (b : Body) (bound : List Ident) (c : ClauseId) (acc : List Ident) : List Ident :=
   let ⟨pats, body⟩ := b.clause c
   b.fvStmtsAcc (pats.flatMap patternNames ++ bound) body.toList acc
 
-partial def fvStmtsAcc (b : Body) (bound : List String) (ss : List StmtId) (acc : List String) : List String :=
+partial def fvStmtsAcc (b : Body) (bound : List Ident) (ss : List StmtId) (acc : List Ident) : List Ident :=
   match ss with
   | [] => acc
   | s :: rest =>
@@ -53,16 +55,16 @@ partial def fvStmtsAcc (b : Body) (bound : List String) (ss : List StmtId) (acc 
 end
 
 /-- The names free in an expression (`Elab.fvExpr`). -/
-@[inline] def fvExpr (b : Body) (bound : List String) (e : ExprId) : List String := b.fvExprAcc bound e []
-@[inline] def fvClause (b : Body) (bound : List String) (c : ClauseId) : List String := b.fvClauseAcc bound c []
-@[inline] def fvStmts (b : Body) (bound : List String) (ss : List StmtId) : List String := b.fvStmtsAcc bound ss []
+@[inline] def fvExpr (b : Body) (bound : List Ident) (e : ExprId) : List Ident := b.fvExprAcc bound e []
+@[inline] def fvClause (b : Body) (bound : List Ident) (c : ClauseId) : List Ident := b.fvClauseAcc bound c []
+@[inline] def fvStmts (b : Body) (bound : List Ident) (ss : List StmtId) : List Ident := b.fvStmtsAcc bound ss []
 
 /-- The names free in clauses. -/
-def fvClauses (b : Body) (cs : Array ClauseId) : List String := cs.toList.flatMap (b.fvClause [])
+def fvClauses (b : Body) (cs : Array ClauseId) : List Ident := cs.toList.flatMap (b.fvClause [])
 
 /-- The names an expression hands on with `move name`, wherever in it
 . -/
-partial def movedExpr (b : Body) (e : ExprId) : List String :=
+partial def movedExpr (b : Body) (e : ExprId) : List Ident :=
   let here := match b.expr e with
     | .call _ f #[a] =>
       match b.mark? f, b.bare? a with
@@ -73,7 +75,7 @@ partial def movedExpr (b : Body) (e : ExprId) : List String :=
   | some xs => xs
   | none => (b.children e).flatMap b.movedExpr
 
-def movedStmt (b : Body) (s : StmtId) : List String := (b.stmtExprs s).toList.flatMap b.movedExpr
+def movedStmt (b : Body) (s : StmtId) : List Ident := (b.stmtExprs s).toList.flatMap b.movedExpr
 
 mutual
 
@@ -161,7 +163,7 @@ partial def wrapsResult (b : Body) : List StmtId → Bool
   | _ :: rest => b.wrapsResult rest
 
 /-- The variable a place assigned to is a place of (`Syntax.placeRoot`). -/
-partial def placeRoot (b : Body) (e : ExprId) : Option String :=
+partial def placeRoot (b : Body) (e : ExprId) : Option Ident :=
   match b.expr e with
   | .name none x => some x
   | .fieldOf _ e _ | .proj e _ => b.placeRoot e
@@ -171,7 +173,7 @@ mutual
 
 /-- How an expression uses the name `x` (`Syntax.nameUseExpr`). With
 `noDefers`, a cleanup at any depth is left out. -/
-partial def nameUseExpr (b : Body) (noDefers : Bool) (x : String) (e : ExprId) : NameUse :=
+partial def nameUseExpr (b : Body) (noDefers : Bool) (x : Ident) (e : ExprId) : NameUse :=
   match b.expr e with
   | .name none y => if y == x then { valued := true } else {}
   | .ref uniq y => if y != x then {} else if uniq then { changed := true } else { shared := true }
@@ -186,7 +188,7 @@ partial def nameUseExpr (b : Body) (noDefers : Bool) (x : String) (e : ExprId) :
   -- of `x`.)
   | .call _ f #[a, i] =>
     match b.expr f with
-    | .name _ "index" =>
+    | .name _ (.text "index") =>
       if b.placeRoot a == some x then ({ indexed := true } : NameUse).or (b.nameUseExpr noDefers x i)
       else b.foldDirect (fun u e => u.or (b.nameUseExpr noDefers x e)) {} e
     | _ => b.foldDirect (fun u e => u.or (b.nameUseExpr noDefers x e)) {} e
@@ -199,26 +201,26 @@ partial def nameUseExpr (b : Body) (noDefers : Bool) (x : String) (e : ExprId) :
   | .labelScope _ body => { b.nameUseStmts noDefers x body.toList with rebound := false }
   | _ => b.foldDirect (fun u e => u.or (b.nameUseExpr noDefers x e)) {} e
 
-partial def nameUseClause (b : Body) (noDefers : Bool) (x : String) (c : ClauseId) : NameUse :=
+partial def nameUseClause (b : Body) (noDefers : Bool) (x : Ident) (c : ClauseId) : NameUse :=
   let ⟨pats, body⟩ := b.clause c
   -- (A clause whose patterns bind the name again: none of its uses are of
   -- this one.)
   if (pats.flatMap patternNames).contains x then {} else b.nameUseStmts noDefers x body.toList
 
-partial def nameUseStmts (b : Body) (noDefers : Bool) (x : String) : List StmtId → NameUse
+partial def nameUseStmts (b : Body) (noDefers : Bool) (x : Ident) : List StmtId → NameUse
   | [] => {}
   | s :: rest =>
     let u := b.nameUseStmt noDefers x s
     if b.bindsAgain x s then u else u.or (b.nameUseStmts noDefers x rest)
 
-partial def bindsAgain (b : Body) (x : String) (s : StmtId) : Bool :=
+partial def bindsAgain (b : Body) (x : Ident) (s : StmtId) : Bool :=
   match b.stmt s with
   | .let_ pat _ => (patternNames pat).contains x
   | .letMut y _ => y == x
   | .located _ _ s => b.bindsAgain x s
   | _ => false
 
-partial def nameUseStmt (b : Body) (noDefers : Bool) (x : String) (s : StmtId) : NameUse :=
+partial def nameUseStmt (b : Body) (noDefers : Bool) (x : Ident) (s : StmtId) : NameUse :=
   match b.stmt s with
   | .let_ pat e =>
     let u := b.nameUseExpr noDefers x e
@@ -236,20 +238,20 @@ partial def nameUseStmt (b : Body) (noDefers : Bool) (x : String) (s : StmtId) :
 end
 
 /-- How clauses use `x`. -/
-def nameUseClauses (b : Body) (x : String) (cs : Array ClauseId) : NameUse :=
+def nameUseClauses (b : Body) (x : Ident) (cs : Array ClauseId) : NameUse :=
   cs.foldl (fun u c => u.or (b.nameUseClause false x c)) ({} : NameUse)
 
 mutual
 
 /-- Is the name borrowed once its value has been used
 ? -/
-partial def borrowAfterValue (b : Body) (x : String) (seen : Bool) (e : ExprId) : Bool × Bool :=
+partial def borrowAfterValue (b : Body) (x : Ident) (seen : Bool) (e : ExprId) : Bool × Bool :=
   -- (`if(c) { a } else { b }`: `a` and `b` are the one or the other, each
   -- from what was seen once `c` was.)
   let branches : Option (ExprId × ExprId × ExprId) := match b.expr e with
     | .call _ f #[i, other] =>
       match (b.name? f).map (·.2), b.expr i with
-      | some "else", .call _ g #[c, first] => if (b.name? g).map (·.2) == some "if" then some (c, first, other) else none
+      | some (Ident.text "else"), .call _ g #[c, first] => if (b.name? g).map (·.2) == some (Ident.text "if") then some (c, first, other) else none
       | _, _ => none
     | _ => none
   match branches with
@@ -288,12 +290,12 @@ partial def borrowAfterValue (b : Body) (x : String) (seen : Bool) (e : ExprId) 
       let (seen', bad') := b.borrowAfterValue x seen e
       (seen', bad || bad')) (seen, false) e
 
-partial def borrowAfterValues (b : Body) (x : String) (seen : Bool) (es : List ExprId) : Bool × Bool :=
+partial def borrowAfterValues (b : Body) (x : Ident) (seen : Bool) (es : List ExprId) : Bool × Bool :=
   es.foldl (fun (seen, bad) e =>
     let (seen', bad') := b.borrowAfterValue x seen e
     (seen', bad || bad')) (seen, false)
 
-partial def borrowAfterValueStmt (b : Body) (x : String) (seen : Bool) (s : StmtId) : Bool × Bool :=
+partial def borrowAfterValueStmt (b : Body) (x : Ident) (seen : Bool) (s : StmtId) : Bool × Bool :=
   match b.stmt s with
   | .let_ _ e | .letMut _ e | .expr e => b.borrowAfterValue x seen e
   | .defer e =>
@@ -342,20 +344,20 @@ end
 ending in `StrEnd`, as the parser writes it), if it is one. -/
 partial def textCodes (b : Body) (e : ExprId) : Option (List Nat) :=
   match b.expr e with
-  | .name _ x => if lastSegment x == textEndName then some [] else none
+  | .name _ (.text x) => if lastSegment x == textEndName then some [] else none
   | .call _ f #[c, rest] =>
     match b.expr f, b.expr c with
-    | .name _ x, .call _ g #[n] =>
+    | .name _ (.text x), .call _ g #[n] =>
       if lastSegment x != textCharName then none else
       match b.expr g, b.expr n with
-      | .name _ y, .int code => if scalarMakers[y]? == some "char" then (textCodes b rest).map (code.toNat :: ·) else none
+      | .name _ (.text y), .int code => if scalarMakers[y]? == some "char" then (textCodes b rest).map (code.toNat :: ·) else none
       | _, _ => none
     | _, _ => none
   | _ => none
 
 /-- Is the value a name holds used as it is, with no borrow of the name and
 nothing written to it after? -/
-def givenAway (b : Body) (x : String) (rest : List StmtId) : Bool :=
+def givenAway (b : Body) (x : Ident) (rest : List StmtId) : Bool :=
   -- (Up to where the name is bound again, `let mut batch = ..` once more:
   -- another variable from there, and what this one held is given away
   -- before it.)
@@ -374,7 +376,7 @@ def givenAway (b : Body) (x : String) (rest : List StmtId) : Bool :=
   (u.valued || u.valuedInside) && !bad
 
 /-- Is a name used other than by reading a part of it? -/
-partial def usedWhole (b : Body) (x : String) (e : ExprId) : Bool :=
+partial def usedWhole (b : Body) (x : Ident) (e : ExprId) : Bool :=
   match b.expr e with
   | .name none y | .ref _ y | .refField _ _ y _ _ => y == x
   | .fieldOf _ e' _ | .proj e' _ =>
@@ -383,7 +385,7 @@ partial def usedWhole (b : Body) (x : String) (e : ExprId) : Bool :=
     | _ => (b.children e).any (b.usedWhole x)
   | _ => (b.children e).any (b.usedWhole x)
 
-def usedWholeStmt (b : Body) (x : String) (s : StmtId) : Bool := (b.stmtExprs s).any (b.usedWhole x)
+def usedWholeStmt (b : Body) (x : Ident) (s : StmtId) : Bool := (b.stmtExprs s).any (b.usedWhole x)
 
 /-- The identities of an expression's calls. -/
 partial def callIdsExpr (b : Body) (acc : List Nat) (e : ExprId) : List Nat :=
@@ -396,7 +398,7 @@ def callIdsClauses (b : Body) (cs : Array ClauseId) : List Nat :=
   cs.foldl (fun acc c => (b.clause c).body.foldl (fun acc s => (b.stmtExprs s).foldl b.callIdsExpr acc) acc) []
 
 /-- The part of a name an expression reads. -/
-def partRead (b : Body) (x : String) (e : ExprId) : Option String :=
+def partRead (b : Body) (x : Ident) (e : ExprId) : Option String :=
   match b.expr e with
   | .fieldOf _ e' f => if b.bare? e' == some x then some f else none
   | .proj e' i => if b.bare? e' == some x then some (toString i) else none
@@ -485,7 +487,7 @@ def FRewriteM.stmts (r : FRewrite) (b : Body) (ss : List StmtId) : Body × List 
 
 /-- What follows a variable with each read of a part of it left out
 . -/
-def lessPartsStmts (b : Body) (x : String) (ss : List StmtId) : Body × List StmtId :=
+def lessPartsStmts (b : Body) (x : Ident) (ss : List StmtId) : Body × List StmtId :=
   let r : FRewrite :=
     { onExpr := fun _ b e => match b.expr e with
         | .proj e' _ | .fieldOf _ e' _ => if b.placeRoot e' == some x then some (pushExpr (.int 0)) else none
@@ -493,7 +495,7 @@ def lessPartsStmts (b : Body) (x : String) (ss : List StmtId) : Body × List Stm
       onStmt := fun go b s => match b.stmt s with
         | .assign target e =>
           if b.placeRoot target == some x then some (do
-            let place ← pushExpr (.name none "%place")
+            let place ← pushExpr (.name none (.text "%place"))
             let e' ← go.ex e
             pushStmt (.assign place e'))
           else none
@@ -502,7 +504,7 @@ def lessPartsStmts (b : Body) (x : String) (ss : List StmtId) : Body × List Stm
 
 /-- What follows a name with every read of a part of it but one left out
 . -/
-def onlyPartStmts (b : Body) (x part : String) (ss : List StmtId) : Body × List StmtId :=
+def onlyPartStmts (b : Body) (x : Ident) (part : String) (ss : List StmtId) : Body × List StmtId :=
   let r : FRewrite :=
     { onExpr := fun _ b e => (b.partRead x e).map fun p => pushExpr (if p == part then .name none x else .int 0) }
   r.stmts b ss
@@ -528,7 +530,7 @@ def selfRewrite (self : String) (trait : Option (String × Expr)) : FRewrite whe
     match b.expr e with
     | .name qual z =>
       some (pushExpr (.name (if qual == some "Self" then some ((trait.map (·.1)).getD self) else qual)
-        (if z == "Self" then self else z)))
+        (if z == .text "Self" then .text self else z)))
     | .call id f args =>
       match b.expr f, trait with
       | .name (some "Self") z, some (tr, at_) => some (do
@@ -610,7 +612,7 @@ mutual
 
 /-- The reads of a part of `x` (`x.f`, `x.0`) in `e`, not where `x` is
 bound again, nor one written `%copied` already. -/
-partial def Body.partReadsE (b : Body) (x : String) (e : ExprId) : List ExprId :=
+partial def Body.partReadsE (b : Body) (x : Ident) (e : ExprId) : List ExprId :=
   match b.expr e with
   | .fieldOf _ r _ | .proj r _ => if b.bare? r == some x then [e] else b.partReadsE x r
   | .call _ f #[_] => if b.mark? f == some .copied then [] else (b.direct e).toList.flatMap (b.partReadsE x)
@@ -619,12 +621,12 @@ partial def Body.partReadsE (b : Body) (x : String) (e : ExprId) : List ExprId :
   | .labelScope _ body => b.partReadsS x body.toList
   | _ => (b.direct e).toList.flatMap (b.partReadsE x)
 
-partial def Body.partReadsC (b : Body) (x : String) (c : ClauseId) : List ExprId :=
+partial def Body.partReadsC (b : Body) (x : Ident) (c : ClauseId) : List ExprId :=
   let ⟨pats, body⟩ := b.clause c
   if (pats.flatMap patternNames).contains x then [] else b.partReadsS x body.toList
 
 /-- Those of statements, up to where `x` is bound again. -/
-partial def Body.partReadsS (b : Body) (x : String) : List StmtId → List ExprId
+partial def Body.partReadsS (b : Body) (x : Ident) : List StmtId → List ExprId
   | [] => []
   | s :: rest =>
     let s := b.unlocated s
@@ -639,7 +641,7 @@ end
 
 /-- Each read of a part of `x` in `stmts` written `%copied(x.f)`
 (`Check.copiedReads`): the read itself made a node of its own. -/
-def copiedReads (x : String) (stmts : List StmtId) (b : Body) : Body := Id.run do
+def copiedReads (x : Ident) (stmts : List StmtId) (b : Body) : Body := Id.run do
   let mut b := b
   for e in b.partReadsS x stmts do
     let (read, b1) := b.add (b.expr e)
@@ -675,11 +677,11 @@ partial def nameBorrowsE (e : ExprId) : StateT (Array StmtId) Build ExprId := do
     if b.mark? f != some .through then return ← nameBorrowsChildren e
     let (.tuple steps, .int uniq) := (b.expr steps, b.expr uniq) | nameBorrowsChildren e
     let base' ← nameBorrowsE base
-    let name := s!"%through{id}"
+    let name ← modifyGetThe Body (·.newLocal s!"%through{id}")
     modifyThe Body (·.noteMade name .through)
     let st ← (pushStmt (.let_ (.var name) base') : Build StmtId)
     modify (·.push st)
-    let path := steps.toList.filterMap fun s => (b.bare? s).map .field
+    let path := steps.toList.filterMap fun s => ((b.bare? s).bind (·.text?)).map .field
     (pushExpr (.refField id (uniq == 1) name path true) : Build ExprId)
   | .call id f #[x] =>
     match b.mark? f with
@@ -688,14 +690,14 @@ partial def nameBorrowsE (e : ExprId) : StateT (Array StmtId) Build ExprId := do
       -- (A value named where a dot call is made on it: the variable, given
       -- by name, `Syntax.Mark.held`.)
       if mark == .held then
-        let name := s!"borrowed%{id}"
+        let name ← modifyGetThe Body (·.newLocal s!"borrowed%{id}")
         modifyThe Body (·.noteMade name (.receiver id))
         let st ← (pushStmt (.let_ (.var name) x') : Build StmtId)
         modify (·.push st)
         return ← (pushExpr (.name none name) : Build ExprId)
       if mark != .borrow && mark != .borrowMut then
         return ← if x' == x then pure e else (pushExpr (.call id f #[x']) : Build ExprId)
-      let name := s!"borrowed%{id}"
+      let name ← modifyGetThe Body (·.newLocal s!"borrowed%{id}")
       modifyThe Body (·.noteMade name (.receiver id))
       let uniq := mark == .borrowMut
       let st ← (pushStmt (if uniq then .letMut name x' else .let_ (.var name) x') : Build StmtId)
@@ -707,7 +709,7 @@ partial def nameBorrowsE (e : ExprId) : StateT (Array StmtId) Build ExprId := do
     let (subject', before) ← ((nameBorrowsE subject).run #[] : Build _)
     let subject' ← if before.isEmpty then pure subject' else (do
       let st ← pushStmt (.expr subject')
-      pushExpr (.labelScope "%block" (before.push st)) : Build ExprId)
+      pushExpr (.labelScope (.text "%block") (before.push st)) : Build ExprId)
     let arms' ← arms.mapM fun c => (nameBorrowsClause c : Build ClauseId)
     (pushExpr (.handle subject' arms') : Build ExprId)
   | _ => nameBorrowsChildren e
@@ -723,7 +725,7 @@ partial def nameInOrder (key : Nat) (args : Array ExprId) : StateT (Array StmtId
   for (a, j) in args.zipIdx do
     if last.any (j < ·) && !b.hoists a && b.computes a then
       let a' ← nameBorrowsE a
-      let name := s!"%ordered{key}_{j}"
+      let name ← modifyGetThe Body (·.newLocal s!"%ordered{key}_{j}")
       let st ← (pushStmt (.let_ (.var name) a') : Build StmtId)
       modify (·.push st)
       out := out.push (← (pushExpr (.name none name) : Build ExprId))
@@ -757,7 +759,7 @@ partial def nameBorrowsStmt (s : StmtId) : Build (List StmtId) := do
   let ended := fun (e : ExprId) (before : Array StmtId) => do
     if before.isEmpty || (← get).borrowsNamed before e then return e
     let last ← pushStmt (.expr e)
-    pushExpr (.labelScope "%block" (before.push last))
+    pushExpr (.labelScope (.text "%block") (before.push last))
   match (← get).stmt s with
   | .let_ pat e =>
     let (e', before) ← named e
@@ -774,7 +776,7 @@ partial def nameBorrowsStmt (s : StmtId) : Build (List StmtId) := do
     if before.isEmpty then pure [← pushStmt (.expr e)]
     else
       let last ← pushStmt (.expr e)
-      pure [← pushStmt (.expr (← pushExpr (.labelScope "%block" (before.push last))))]
+      pure [← pushStmt (.expr (← pushExpr (.labelScope (.text "%block") (before.push last))))]
   | .defer e => let (e, before) ← named e; pure (before.toList ++ [← pushStmt (.defer e)])
   | .assign target e =>
     let (target, first) ← named target
@@ -791,9 +793,9 @@ partial def nameBorrowsStmt (s : StmtId) : Build (List StmtId) := do
     let placed := fun (e : ExprId) => do
       let b ← get
       match b.expr e with
-      | .labelScope "%block" body =>
+      | .labelScope (.text "%block") body =>
         let placed ← body.mapM fun s => pushStmt (.located line col s)
-        some <$> pushExpr (.labelScope "%block" placed)
+        some <$> pushExpr (.labelScope (.text "%block") placed)
       | _ => pure none
     made.mapM fun s => do
       let b ← get
@@ -816,7 +818,7 @@ mutual
 
 /-- An expression with `x` written `y` wherever it means what it means
 outside (`Syntax.renameExpr`). -/
-partial def renameExpr (x y : String) (bound : List String) (e : ExprId) : Build ExprId := do
+partial def renameExpr (x y : Ident) (bound : List Ident) (e : ExprId) : Build ExprId := do
   let b ← get
   let here := !bound.contains x
   match b.expr e with
@@ -835,11 +837,11 @@ partial def renameExpr (x y : String) (bound : List String) (e : ExprId) : Build
   | .labelScope l body => do pushExpr (.labelScope l (← renameStmts x y bound body.toList).toArray)
   | _ => pure e
 
-partial def renameClause (x y : String) (bound : List String) (c : ClauseId) : Build ClauseId := do
+partial def renameClause (x y : Ident) (bound : List Ident) (c : ClauseId) : Build ClauseId := do
   let ⟨pats, body⟩ := (← get).clause c
   pushClause ⟨pats, (← renameStmts x y (pats.flatMap patternNames ++ bound) body.toList).toArray⟩
 
-partial def renameStmts (x y : String) (bound : List String) : List StmtId → Build (List StmtId)
+partial def renameStmts (x y : Ident) (bound : List Ident) : List StmtId → Build (List StmtId)
   | [] => pure []
   | s :: rest => do
     match (← get).stmt s with
@@ -868,7 +870,7 @@ end
 
 /-- A body with each of `pairs`' first names written as its second in its
 clauses, where no pattern of the clause binds it (`renameStmts`). -/
-def renameInBody (pairs : List (String × String)) (b : Body) : Body :=
+def renameInBody (pairs : List (Ident × Ident)) (b : Body) : Body :=
   let (roots, b) := (b.roots.mapM fun (c : ClauseId) => (do
     let cl := (← get).clause c
     let body ← pairs.foldlM (fun body (x, y) => renameStmts x y (cl.pats.flatMap patternNames) body) cl.body.toList
@@ -881,7 +883,7 @@ of the block made around it where what it borrows is named first
 partial def Body.subjectCall (b : Body) (e : ExprId) (fuel : Nat := 8) : Nat :=
   match fuel, b.expr e with
   | _, .call id _ _ => id
-  | fuel + 1, .labelScope "%block" body =>
+  | fuel + 1, .labelScope (.text "%block") body =>
     let rec last (s : StmtId) (fuel : Nat) : Nat := match fuel, b.stmt s with
       | _, .expr e => b.subjectCall e fuel
       | fuel + 1, .located _ _ inner => last inner fuel
@@ -892,7 +894,7 @@ partial def Body.subjectCall (b : Body) (e : ExprId) (fuel : Nat := 8) : Nat :=
   | _, _ => 0
 
 /-- `let mut x = x` for each name, where the body starts. -/
-def heldStmts (held : List String) (body : List StmtId) : Build (List StmtId) := do
+def heldStmts (held : List Ident) (body : List StmtId) : Build (List StmtId) := do
   let b ← get
   let first := match body.head? with
     | some s => match b.stmt s with
@@ -923,7 +925,7 @@ def unmutRewrite : FRewrite where
     | s :: rest =>
       -- (Through the places it is written at, to a `let`.)
       let rec find (s : StmtId) (fuel : Nat) (locs : List (Nat × Nat)) :
-          Option (List (Nat × Nat) × Pattern × ExprId × List String) :=
+          Option (List (Nat × Nat) × Pattern × ExprId × List Ident) :=
         match fuel, b.stmt s with
         | fuel + 1, .located l c inner => find inner fuel (locs ++ [(l, c)])
         | _, .let_ pat value =>
@@ -944,11 +946,11 @@ where it is, `*element_at(&a, i)`; none where `a` is not such a place. -/
 def elementRead (b : Body) (id : Nat) (a i : ExprId) : Build (Option ExprId) := do
   -- (`a[i][j]`: the element of the element, where it is.)
   let isElement : ExprId → Bool := fun e => match b.expr e with
-    | .call _ g _ => (b.name? g).map (·.2) == some "element_at"
+    | .call _ g _ => (b.name? g).map (·.2) == some (Ident.text "element_at")
     | _ => false
   if let .deref inner := b.expr a then
     if isElement inner then
-      return some (← pushExpr (.deref (← pushExpr (.call id (← pushExpr (.name none "element_at")) #[inner, i]))))
+      return some (← pushExpr (.deref (← pushExpr (.call id (← pushExpr (.name none (.text "element_at"))) #[inner, i]))))
   -- (`a[i].f[j]`: the element of a field of the element, through the
   -- element's reference, held for it.)
   let rec fieldsOfElement (e : ExprId) (fuel : Nat) : Option (ExprId × List PathStep × Nat) :=
@@ -963,15 +965,15 @@ def elementRead (b : Body) (id : Nat) (a i : ExprId) : Build (Option ExprId) := 
     | _, _ => none
   if let some (r, path, fid) := fieldsOfElement a 64 then
     if fid != 0 then
-      let held := s!"%element{id}"
+      let held ← modifyGet (·.newLocal s!"%element{id}")
       let first ← pushStmt (.let_ (.var held) r)
       let base ← pushExpr (.refField fid false held path true)
-      let read ← pushExpr (.deref (← pushExpr (.call id (← pushExpr (.name none "element_at")) #[base, i])))
-      return some (← pushExpr (.labelScope "%block" #[first, ← pushStmt (.expr read)]))
+      let read ← pushExpr (.deref (← pushExpr (.call id (← pushExpr (.name none (.text "element_at"))) #[base, i])))
+      return some (← pushExpr (.labelScope (.text "%block") #[first, ← pushStmt (.expr read)]))
   -- (A name, or a path of fields from one, borrowed where it is, as Rust's
   -- `x[i]` is `*x.index(i)`: through the reference it holds where it holds
   -- one, `Check.elementBase`.)
-  let rec chain (e : ExprId) (fuel : Nat) : Option (String × List PathStep × Nat) :=
+  let rec chain (e : ExprId) (fuel : Nat) : Option (Ident × List PathStep × Nat) :=
     match fuel, b.expr e with
     | fuel + 1, .fieldOf fid inner field =>
       match b.expr inner with
@@ -988,7 +990,7 @@ def elementRead (b : Body) (id : Nat) (a i : ExprId) : Build (Option ExprId) := 
     | _, some (x, path, fid) => if fid != 0 then some <$> pushExpr (.refField fid false x path false) else pure none
     | _, none => pure none
   match base with
-  | some r => some <$> pushExpr (.deref (← pushExpr (.call id (← pushExpr (.name none "element_at")) #[r, i])))
+  | some r => some <$> pushExpr (.deref (← pushExpr (.call id (← pushExpr (.name none (.text "element_at"))) #[r, i])))
   | none => pure none
 
 mutual
@@ -1012,7 +1014,7 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
     -- reference points to: the element read where it is, nothing copied.
     -- (Also where a variable of the program is named `index`: the call is
     -- then still the prelude's, `%prelude::index`.)
-    | .name q "index", [a, i] =>
+    | .name q (.text "index"), [a, i] =>
       if q.isSome && q != some "%prelude" then plain () else
       -- (`v.index(i)` as `v[i]` is.)
       let a := match b.expr a with
@@ -1027,13 +1029,13 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
       -- is not copied, knows what it compares before it reads the
       -- comparison, `Check.compareByType`.)
       if let [l, r] := args0 then
-        if (compareOps.lookup name).isSome then
+        if (name.text?.bind (compareOps.lookup ·)).isSome then
           -- (A name, or a literal: a whole number, or one of a type made of
           -- whole numbers, `'c'`, `"text"`, `5u8`.)
           let named := fun (a : ExprId) => match b.expr a with
             | .int _ => true
             | .name none x => !b.isValueName x
-            | .call _ g args => (match b.expr g with | .name _ n => scalarMakers.contains n | _ => false) && args.all fun a => match b.expr a with
+            | .call _ g args => (match b.expr g with | .name _ (.text n) => scalarMakers.contains n | _ => false) && args.all fun a => match b.expr a with
               | .int _ => true
               | _ => false
             | _ => false
@@ -1045,11 +1047,11 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
           for (a, k) in [(l, 0), (r, 1)] do
             if named a then operands := operands.push a
             else
-              let x := s!"%compared{id}_{k}"
+              let x ← modifyGet (·.newLocal s!"%compared{id}_{k}")
               lets := lets.push (← pushStmt (.let_ (.var x) a))
               operands := operands.push (← pushExpr (.name none x))
           let compared ← pushStmt (.expr (← pushExpr (.call id f operands)))
-          return ← pushExpr (.labelScope "%block" (lets.push compared))
+          return ← pushExpr (.labelScope (.text "%block") (lets.push compared))
       -- (Each argument marked `%receiver(..)`: a dot call's receiver, or each
       -- of a comparison's two (`Check.compareByType`), borrowed as `name`
       -- takes it.)
@@ -1064,7 +1066,7 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
         | _, _ => false
       let isElement := fun (e : ExprId) => match b.expr e with
         | .deref inner => match b.expr inner with
-          | .call _ g _ => (b.name? g).map (·.2) == some "element_at"
+          | .call _ g _ => (b.name? g).map (·.2) == some (Ident.text "element_at")
           | _ => false
         | _ => false
       let givenOf := fun (k : Nat) (receiver : ExprId) => (do
@@ -1080,7 +1082,7 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
         -- name of its own for the statement, a variable, for the checker
         -- to say how the call takes it, `Mark.held`.)
         let made : Bool := match b.expr receiver with
-          | .call _ g _ => (b.name? g).map (·.2) != some "element_at"
+          | .call _ g _ => (b.name? g).map (·.2) != some (Ident.text "element_at")
           | .name none x => b.isValueName x
           | _ => false
         if made then
@@ -1097,7 +1099,7 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
               | .deref r => r
               | _ => inner
             let atElement : Bool := match b.expr r with
-              | .call _ g _ => (b.name? g).map (·.2) == some "element_at"
+              | .call _ g _ => (b.name? g).map (·.2) == some (Ident.text "element_at")
               | _ => false
             let inner' ← if atElement then
                 some <$> pushExpr (.call (id + 600000 + k) (← pushExpr (.mark .held)) #[r])
@@ -1124,7 +1126,7 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
       match b.expr r with
       | .call _ g _ =>
         -- (By name: a numbered field, `.0`, is read of the element as it is.)
-        if (b.name? g).map (·.2) == some "element_at" && field.toNat?.isNone then pushExpr (.fieldOf fid r field)
+        if (b.name? g).map (·.2) == some (Ident.text "element_at") && field.toNat?.isNone then pushExpr (.fieldOf fid r field)
         else if inner' == inner then pure e else pushExpr (.fieldOf fid inner' field)
       | _ => if inner' == inner then pure e else pushExpr (.fieldOf fid inner' field)
     | _ => if inner' == inner then pure e else pushExpr (.fieldOf fid inner' field)
@@ -1152,7 +1154,7 @@ partial def receiverStmts : List StmtId → Build (List StmtId)
         -- (`a[i] = v` is written where it is: what is below it is looked at.)
         let t ← match b.expr target with
           | .call id f #[a, i] =>
-            if (b.name? f).map (·.2) == some "index" then do
+            if (b.name? f).map (·.2) == some (Ident.text "index") then do
               pushExpr (.call id f #[← receiverExpr a, ← receiverExpr i])
             else receiverExpr target
           | _ => receiverExpr target

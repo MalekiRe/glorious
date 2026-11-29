@@ -15,7 +15,7 @@ job_part JobOut0 outPart0 putPart0 clearPart0 restorePart0 [
   caps : StoreO (Option Nat),
   capEdges : StoreO (Nat × Captured),
   capOut : StoreO (Array Nat),
-  capEdgeNames : StoreO (Option (String × Nat)),
+  capEdgeNames : StoreO (Option (Ident × Nat)),
   dups : Array (Ty × Syntax.Said),
   lateDups : Array (Ty × Syntax.Said),
   drops : Array (Ty × Syntax.Said)]

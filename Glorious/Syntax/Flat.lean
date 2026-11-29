@@ -126,13 +126,13 @@ where it is none. -/
   | _ => none
 
 /-- The name an expression is, if it is one. -/
-@[inline] def name? (b : Body) (e : ExprId) : Option (Option String × String) :=
+@[inline] def name? (b : Body) (e : ExprId) : Option (Option String × Ident) :=
   match b.expr e with
   | .name q x => some (q, x)
   | _ => none
 
 /-- The name an expression is, if it is one written without a path. -/
-@[inline] def bare? (b : Body) (e : ExprId) : Option String :=
+@[inline] def bare? (b : Body) (e : ExprId) : Option Ident :=
   match b.expr e with
   | .name none x => some x
   | _ => none
@@ -250,15 +250,42 @@ partial def flatClause : Clause → Build ClauseId
 
 end
 
+/-- The body with a text for every local it names, those it has not shown
+as their numbers: a local made after is none of them. (A tree written again
+as a body of its own, `ofClauses`, `ofExpr`, names the locals it was made
+with.) -/
+def Body.padLocals (b : Body) : Body := Id.run do
+  let mut top := b.locals.size
+  let see := fun (top : Nat) (x : Ident) => match x with
+    | .loc i => max top (i + 1)
+    | .text _ => top
+  let rec pat (top : Nat) : Pattern → Nat
+    | .var x => see top x
+    | .ctor _ _ ps | .tuple ps | .marked _ ps | .array ps _ => ps.foldl pat top
+    | _ => top
+  for n in b.exprs do
+    top := match n with
+      | .name _ x | .label x | .labelScope x _ | .ref _ x | .refField _ _ x _ _ => see top x
+      | _ => top
+  for s in b.stmts do
+    top := match s with
+      | .letMut x _ => see top x
+      | .let_ p _ => pat top p
+      | _ => top
+  for c in b.clauses do
+    top := c.pats.foldl pat top
+  if top == b.locals.size then return b
+  pure { b with locals := b.locals ++ ((List.range' b.locals.size (top - b.locals.size)).map fun i => s!"%local{i}").toArray }
+
 /-- Clauses as a body of their own. -/
-def ofClauses (clauses : List Clause) : Body :=
-  let (roots, b) := (clauses.toArray.mapM flatClause).run {}
-  { b with roots }
+def ofClauses (clauses : List Clause) (locals : Array String := #[]) : Body :=
+  let (roots, b) := (clauses.toArray.mapM flatClause).run { locals }
+  { b with roots }.padLocals
 
 /-- An expression as a body of its own, and its place there. -/
 def ofExpr (e : Expr) : Body × ExprId :=
   let (id, b) := (flatExpr e).run {}
-  (b, id)
+  (b.padLocals, id)
 
 /-! ## Back to trees -/
 
@@ -329,7 +356,7 @@ end
 /-- The body with only what its roots reach. -/
 def Body.compact (b : Body) : Body :=
   let (roots, nb) := (b.roots.mapM (compactClause b)).run {}
-  { nb with roots, idTop := max nb.idTop (max b.idTop b.exprs.size), made := b.made, comptime := b.comptime, label := b.label, values := b.values }
+  { nb with roots, idTop := max nb.idTop (max b.idTop b.exprs.size), made := b.made, comptime := b.comptime, label := b.label, values := b.values, locals := b.locals, packed := b.packed }
 
 /-- Do clauses come back as they were from their body? -/
 def roundTrips (clauses : List Clause) : Bool :=
@@ -345,8 +372,8 @@ open Flat
 
 /-- A function written as clauses, its body flat. -/
 def Item.fnOf (name : String) (annots : List (Option TypeExpr))
-    (ret : Option TypeExpr) (clauses : List Clause) : Item :=
-  .fn name [] annots ret (ofClauses clauses)
+    (ret : Option TypeExpr) (clauses : List Clause) (locals : Array String := #[]) : Item :=
+  .fn name [] annots ret (ofClauses clauses locals)
 
 /-- A constant or another name of a constructor, its value flat. -/
 def Item.aliasOf (name : String) (value : Expr) : Item :=

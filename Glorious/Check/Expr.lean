@@ -11,7 +11,7 @@ open Syntax
 /-- A borrow of a field of what a reference points to: borrowed from the
 reference, which is in the way only of that field meanwhile. `t` is the type
 of what holds the reference, the name `x`. -/
-def fieldThrough (scope : Scope) (id : Nat) (uniq : Bool) (x : String) (path : List Syntax.PathStep)
+def fieldThrough (scope : Scope) (id : Nat) (uniq : Bool) (x : Ident) (path : List Syntax.PathStep)
     (t : Ty) : M Ty := do
   let whole ← freshTy
   let cap ← freshCap
@@ -19,7 +19,7 @@ def fieldThrough (scope : Scope) (id : Nat) (uniq : Bool) (x : String) (path : L
   unifyAt (if uniq then "a field is borrowed for writing through a `&mut` reference"
     else "a field is borrowed through a reference") (.ref how whole cap) t
   let (field, numbered, chosen, through) ← fieldAtThrough whole path
-  use scope (.through cap s!"`{x}`" uniq numbered)
+  use scope (.through cap s!"`{← shown x}`" uniq numbered)
   let cap' ← freshCap
   captures cap' (.loan (← freshLoan none uniq (some (cap, cap')) numbered))
   captures cap' (.ty t)
@@ -29,7 +29,7 @@ def fieldThrough (scope : Scope) (id : Nat) (uniq : Bool) (x : String) (path : L
   pure (.ref (if uniq then .uniq else .shared) field cap')
 
 /-- The variable an expression is, if it is one: its binding and its name. -/
-def namedVal (scope : Scope) (e : Flat.ExprId) : M (Option (Nat × String)) := do
+def namedVal (scope : Scope) (e : Flat.ExprId) : M (Option (Nat × Ident)) := do
   match ← node e with
   | .name none x => pure (match scope.lookup x with
     | some (.val _ bid) => some (bid, x)
@@ -65,7 +65,7 @@ def readPart (scope : Scope) (e : Flat.ExprId) (subject : Ty) (idx : Nat) (name 
 call the first of `rest` to take it first), whose type has a function of
 its own of the name that takes it whole, where the function the resolver
 took borrows it? -/
-def wholeReceiver (b : Flat.Body) (x : String) (t : Ty) (rest : List Flat.StmtId) : M Bool := do
+def wholeReceiver (b : Flat.Body) (x : Ident) (t : Ty) (rest : List Flat.StmtId) : M Bool := do
   unless (b.madeAs? x).any (· matches .receiver _) do return false
   let takes := fun (e : Flat.ExprId) => match b.expr e with
     | .call call _ args | .tailCall call _ args =>
@@ -127,13 +127,14 @@ def derefsFor (t : Ty) (step : String) : M Bool := do
 is one `x` does not show and `x`'s type implements `Deref`, and it was not
 written where it is (`derefHere`, `derefRefHere`: a value borrowed for
 writing), refused. -/
-def derefAt (scope : Scope) (x step : String) : M Unit := do
+def derefAt (scope : Scope) (x : Ident) (step : String) : M Unit := do
   let t := match scope.lookup x with
     | some (.val t _) => some t
     | some (.cell t _) => some t
     | _ => none
   if let some t := t then
     if ← derefsFor t step then
+      let x ← shown x
       throw s!"`{x}.{step}` is a field of what `{x}` stands for (`Deref`), which can be reached here only through a variable (`let mut {x}`) or a reference"
 
 
@@ -142,7 +143,7 @@ def derefAt (scope : Scope) (x step : String) : M Unit := do
 what `deref` gives (`Elab.derefNode`), the name borrowed, given as it is
 where it holds a reference. Said for the elaborator
 (`Elab.derefNode`). -/
-def derefHere (scope : Scope) (id : Nat) (x step : String) : M Bool := do
+def derefHere (scope : Scope) (id : Nat) (x : Ident) (step : String) : M Bool := do
   let t := match scope.lookup x with
     | some (.val t _) => some t
     | some (.cell t _) => some t
@@ -161,7 +162,7 @@ field `x` does not show and `x`'s type implements `Deref`: written where it
 is of what `deref` (`deref_mut`) gives (`Elab.derefRefNode`), `x` a place
 borrowed, or a name holding a reference given as it is. Said for the
 elaborator (`Elab.derefRefNode`). -/
-def derefRefHere (scope : Scope) (id : Nat) (uniq : Bool) (x step : String) : M Bool := do
+def derefRefHere (scope : Scope) (id : Nat) (uniq : Bool) (x : Ident) (step : String) : M Bool := do
   let (t, cell) ← match scope.lookup x with
     | some (.val t _) => pure (t, false)
     | some (.cell t _) => pure (t, true)
@@ -209,11 +210,11 @@ def bothRun (read now : List (Nat × Nat)) : Bool :=
 
 /-- `x`, with the brand `id`, borrowed now: what was read of it before where
 the borrow can follow has to be copied. -/
-def readBefore (id : Nat) (x : String) : M Unit := do
+def readBefore (id : Nat) (x : Ident) : M Unit := do
   let s ← get
   for (t, at_) in s.valReads.getD id [] do
     if bothRun at_ s.armPath then
-      mustDup t s!"`{x}` is borrowed after its value is given away"
+      mustDup t s!"`{← shown x}` is borrowed after its value is given away"
 
 /-- `run` in the arm `arm` of a set of which one runs (`St.armPath`). -/
 def inArm {α : Type} (arm : Nat × Nat) (run : M α) : M α := do
@@ -308,7 +309,7 @@ def receiverHere (scope : Scope) (call : Nat) (node : Option Nat) (fn : Option S
         return true
       let some uniq := borrow | return false
       -- (Or of what a reference points to, `v[0].s`: through it.)
-      let rec root (e : Flat.ExprId) (fuel : Nat) : Option (Option String) :=
+      let rec root (e : Flat.ExprId) (fuel : Nat) : Option (Option Ident) :=
         match fuel, b.expr e with
         | fuel + 1, .fieldOf _ inner _ =>
           match b.bare? inner, b.expr inner with
@@ -395,7 +396,10 @@ partial def inferExprAt (scope : Scope) (amb : Row) (e0 : Flat.ExprId) : M Ty :=
     -- (A function that needs a trait of a type it is used at, named as a
     -- value: written where it is as a block that calls it, before it is
     -- read, and read so.)
-    if let some arity ← (if q.isNone && (scope.lookup x).isSome then pure none else etaArity scope q x) then
+    if let some arity ← (if q.isNone && (scope.lookup x).isSome then pure none else
+        match x with
+        | .text g => etaArity scope q g
+        | .loc _ => pure none) then
       let s ← get
       let node := s.body.idOf e0
       let id := Syntax.Flat.etaBase + (hash (s.owner, node)).toNat % 100000000000000 * 2
@@ -410,15 +414,15 @@ partial def inferExprAt (scope : Scope) (amb : Row) (e0 : Flat.ExprId) : M Ty :=
     -- arms of which one runs, `St.armPath`.)
     if let #[i, other] := args then
       let b := (← get).body
-      if let (some (_, "else"), .call _ g #[_, first]) := (b.name? f, b.expr i) then
-        if (b.name? g).map (·.2) == some "if" then
+      if let (some (_, .text "else"), .call _ g #[_, first]) := (b.name? f, b.expr i) then
+        if (b.name? g).map (·.2) == some (.text "if") then
           if let (.closure a _, .closure o _) := (b.expr first, b.expr other) then
             modify fun s => { s with altArms := (s.altArms.insert (s.owner, a) (id, 0)).insert (s.owner, o) (id, 1) }
     -- (A comparison of what is not copied, or of what is not known yet:
     -- by reference, `eq(&a, &b)`, written where it is before it is read,
     -- as Rust's operators compare. Its operands are names or literals, the
     -- rest named first by the front end, so what it compares is known.)
-    if args.size == 2 && (((← get).body.name? f).bind fun (_, op) => compareOps.lookup op).isSome then
+    if args.size == 2 && (((← get).body.name? f).bind fun (_, op) => op.text?.bind (compareOps.lookup ·)).isSome then
       if ← compareByType scope args then
         let b := (← get).body
         -- (A name that holds a reference is given as it is: `&T` compares
@@ -441,9 +445,10 @@ partial def inferExprAt (scope : Scope) (amb : Row) (e0 : Flat.ExprId) : M Ty :=
   | .labelScope l body => do
     let t ← freshTy
     let brand ← freshBrand
-    let found ← inferStmts (("@" ++ l, .label t brand) :: scope) amb body.toList
-    unifyAt s!"the result of the scope `@{l}`" t found
-    checkEscape brand (jumpsAfter l) (("it is the result of the scope", t) :: scopeRoots scope) amb
+    let found ← inferStmts ((l, .label t brand) :: scope) amb body.toList
+    let ls ← shown l
+    unifyAt s!"the result of the scope `{ls}`" t found
+    checkEscape brand (jumpsAfter ls) (("it is the result of the scope", t) :: scopeRoots (← get).body scope) amb
     pure t
   | .ref .. | .reborrow .. | .deref _ => inferExprRef scope amb e0 n
 
@@ -461,6 +466,7 @@ partial def fieldRead (scope : Scope) (e : Flat.ExprId) (read : M Ty) : M Ty := 
 partial def inferExprNamed (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty := do
   match n with
   | .name q x => do
+    let xs ← shown x
     match ← resolveName scope q x with
     | .local (.val t id) => do
       -- (Of one borrowed before: a use of the place, `placeVal`.)
@@ -471,47 +477,47 @@ partial def inferExprNamed (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :
       -- What a variable that is never changed holds can be given away:
       -- that is counted as a use of the value, as a name's is.
       if (← get).movedCells.contains brand then
-        modify fun s => { s with givenReads := s.givenReads.push (t, whyAt s.pos (readsCell x)) }
+        modify fun s => { s with givenReads := s.givenReads.push (t, whyAt s.pos (readsCell xs)) }
         use scope (.var brand x .move)
       else if (← get).openCells.contains brand then
         -- (Of one whose statements are being read: a move or a copy as it
         -- is found to give its value away or not, `closeCell`.)
-        modify fun s => { s with cellTakes := s.cellTakes.push (brand, t, whyAt s.pos (readsCell x), s.uses.size) }
+        modify fun s => { s with cellTakes := s.cellTakes.push (brand, t, whyAt s.pos (readsCell xs), s.uses.size) }
         use scope (.var brand x .read)
       else
-        mustDup t (readsCell x)
+        mustDup t (readsCell xs)
         use scope (.var brand x .read)
       pure t
     | .local (.label t brand) => labelType t brand
-    | .local (.poly s) => instantiate s (some x)
+    | .local (.poly s) => instantiate s (some xs)
     | .fn t bounds inGroup => do
-      if Elab.isIntrinsic x then throw s!"intrinsic `{x}` must be called"
+      if Elab.isIntrinsic xs then throw s!"intrinsic `{xs}` must be called"
       -- (One named where it is a block that calls it is so before it is
       -- read, `etaArity`: this one cannot be.)
       unless bounds.isEmpty do
-        throw s!"`{x}` needs a trait of a type it is used at, so it is called where it is named: write a block that calls it"
+        throw s!"`{xs}` needs a trait of a type it is used at, so it is called where it is named: write a block that calls it"
       if inGroup then
-        modify fun s => { s with groupUses := s.groupUses.push ⟨0, x, s.owner, s.pos⟩ }
+        modify fun s => { s with groupUses := s.groupUses.push ⟨0, xs, s.owner, s.pos⟩ }
       else
         let sites := (← get).lastSites
         unless sites.isEmpty do
-          modify fun s => { s with instSites := s.instSites.push (s.owner, 0, .ref, x, sites) }
+          modify fun s => { s with instSites := s.instSites.push (s.owner, 0, .ref, xs, sites) }
         -- (Named as a value, it is for every lifetime of the references it
         -- is given, as it is where it is called: it holds none of them.)
         rankParams t
       pure t
     | .method sig =>
-      throw s!"`{x}` is a function of the trait `{sig.trait}`, so it is called where it is named: write a block that calls it"
+      throw s!"`{xs}` is a function of the trait `{sig.trait}`, so it is called where it is named: write a block that calls it"
     | .ctor sig written => do
       let (fields, result) ← instCtor sig
-      unless fields.isEmpty do arityError s!"constructor `{x}`" fields.length 0
+      unless fields.isEmpty do arityError s!"constructor `{xs}`" fields.length 0
       if let some ty := written then
-        unifyAt s!"`{x}` is written with a type" (← resolveType [] false (ty.typeWritten)) result
+        unifyAt s!"`{xs}` is written with a type" (← resolveType [] false (ty.typeWritten)) result
       pure result
-    | .op _ => throw s!"operation `{x}` must be called"
-    | .prim => throw s!"intrinsic `{x}` must be called"
+    | .op _ => throw s!"operation `{xs}` must be called"
+    | .prim => throw s!"intrinsic `{xs}` must be called"
     | .pack _ => throw "what an `is` found is built where it is found"
-    | .host _ => throw s!"host operation `{x}` must be called"
+    | .host _ => throw s!"host operation `{xs}` must be called"
     | .cancel => throw "`cancel` must be applied to a resumption"
     | .replace => throw "`replace` must be called"
     | .swap => throw "`swap` must be called"
@@ -522,9 +528,9 @@ partial def inferExprNamed (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :
       let (cb, ce) := Flat.ofExpr e
       withBody cb (inferExpr [] amb ce)
   | .label l =>
-    match scope.lookup ("@" ++ l) with
+    match scope.lookup l with
     | some (.label t brand) => labelType t brand
-    | _ => throw s!"unknown label `@{l}`"
+    | _ => throw s!"unknown label `{← shown l}`"
   | .tuple es => withTemps do
     let mut ts : Array Ty := #[]
     for e in es do
@@ -554,7 +560,7 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
         use scope (.var brand x .read)
         return ← fieldThrough scope id uniq x path t
       if star then
-        throw s!"`{x}` is a mutable variable, not a reference: its field is `{x}.{first}`"
+        throw s!"`{← shown x}` is a mutable variable, not a reference: its field is `{← shown x}.{first}`"
       let (field, numbered, chosen, through) ← fieldAtThrough t path
       use scope (.var brand x (if uniq then .lend else .share) numbered)
       let cap ← freshCap
@@ -571,7 +577,7 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
       | _ =>
         -- (A field of a value a name holds, borrowed: of the place,
         -- `placeVal`, as of a variable.)
-        if !uniq && !star && !x.startsWith "%" then
+        if !uniq && !star && !(← shown x).startsWith "%" then
           readBefore bid x
           placeVal bid x t
           let (field, numbered, chosen, through) ← fieldAtThrough t path
@@ -585,13 +591,13 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
           return .ref .shared field cap
         if (← get).body.madeAs? x matches some .through | some .given then
           throw "what a field is borrowed of here is a value that nothing holds, not a reference: give it a `let mut` first"
-        throw s!"`{x}` is neither a variable nor a reference, so no field of it can be borrowed here: say what it is where it is bound (`let {x}: Type = ..`), or bind it with `let mut`"
+        throw s!"`{← shown x}` is neither a variable nor a reference, so no field of it can be borrowed here: say what it is where it is bound (`let {← shown x}: Type = ..`), or bind it with `let mut`"
       fieldThrough scope id uniq x path t
     | some _ => do
       if (← get).body.madeAs? x matches some .through | some .given then
         throw "what a field is borrowed of here is a value that nothing holds, not a reference: give it a `let mut` first"
-      throw s!"`{x}` is not a mutable variable or a reference, so no field of it can be borrowed"
-    | none => throw s!"unknown name `{x}`"
+      throw s!"`{← shown x}` is not a mutable variable or a reference, so no field of it can be borrowed"
+    | none => throw s!"unknown name `{← shown x}`"
   | .fieldOf id e name => fieldRead scope e do
     if let some x := (← get).body.bare? e then
       if ← derefHere scope id x name then return ← inferExprAt scope amb e0
@@ -700,7 +706,7 @@ it (`Elab.etaNode`): known by what the name is, before it is read. -/
 partial def etaArity (scope : Scope) (q : Option String) (x : String) : M (Option Nat) := do
   let saved ← get
   let found ← try (do
-      match ← resolveName scope q x with
+      match ← resolveName scope q (.text x) with
       | .fn t bounds inGroup =>
         if bounds.isEmpty || inGroup then pure none else
         match ← find t with
@@ -757,7 +763,7 @@ partial def inferExprCall (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :=
     withTemps (inferCall scope amb f args id)
   | .tailCall id f args => do
     -- The case that cannot be: of whatever type is wanted.
-    if (← get).body.bare? f == some "%never" then return ← freshTy
+    if (← get).body.bare? f == some (Ident.text "%never") then return ← freshTy
     withTemps (inferCall scope amb f args id)
   | .closure id clauses => do
     let t ← inferCallable scope [] none none clauses "the clauses of this callable do" id
@@ -807,7 +813,7 @@ partial def inferExprRef (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : Fla
           | .con n _ => n.name == "SliceMut"
           | _ => false
         unless ((← get).body.madeAs? x).any (· matches .receiver _) || sliceMut do
-          throw s!"`{x}` is not a mutable variable, so it cannot be borrowed"
+          throw s!"`{← shown x}` is not a mutable variable, so it cannot be borrowed"
       do
         -- A value a name holds is a place: borrowed, it is one from where
         -- it is first borrowed, its reads after uses of it (`placeVal`).
@@ -820,8 +826,8 @@ partial def inferExprRef (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : Fla
         captures cap (.brand id)
         captures cap (.loan (← freshLoan (some id) uniq none))
         pure (.ref (if uniq then .uniq else .shared) t cap)
-    | some _ => throw s!"`{x}` is not a mutable variable, so it cannot be borrowed"
-    | none => throw s!"unknown name `{x}`"
+    | some _ => throw s!"`{← shown x}` is not a mutable variable, so it cannot be borrowed"
+    | none => throw s!"unknown name `{← shown x}`"
   | .reborrow uniq e => do
     -- What is borrowed from is the reference itself, not one lent from it.
     let t ← inferPlace scope amb e
@@ -856,7 +862,7 @@ partial def inferExprRef (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : Fla
     -- (`a[i]` read where the element is, `*element_at(&a, i)`.)
     let body := (← get).body
     let element : Bool := match body.expr e with
-      | .call _ f _ => (body.name? f).map (·.2) == some "element_at"
+      | .call _ f _ => (body.name? f).map (·.2) == some (Ident.text "element_at")
       | _ => false
     if choosing then
       mustDup inner "reading through a reference copies the value to choose a clause" [.throughRef, .toChooseClause]
@@ -875,7 +881,7 @@ partial def inferFieldOfPlace (scope : Scope) (whole : Flat.ExprId) : M (Option 
     if let some (.cell t brand) := scope.lookup x then
       let (field, numbered, _, through) ← fieldAtThrough t (path.map fun p => .field p.1)
       noteFieldReads path numbered through
-      mustDup field (readsCell x)
+      mustDup field (readsCell (← shown x))
       use scope (.var brand x .read numbered)
       return some field
     -- `p.name` where `p` is a reference: the field of what it points to.
@@ -895,7 +901,7 @@ partial def inferFieldOfPlace (scope : Scope) (whole : Flat.ExprId) : M (Option 
   return none
 where
   /-- A field read through a reference: copied out. -/
-  readThrough (x : String) (path : List (String × Option Nat)) (inner : Ty) (cap : Nat) : M Ty := do
+  readThrough (x : Ident) (path : List (String × Option Nat)) (inner : Ty) (cap : Nat) : M Ty := do
     let (field, numbered, _, through) ← fieldAtThrough inner (path.map fun p => .field p.1)
     noteFieldReads path numbered through
     -- (What the reference is to is a reference too, `r.0` of an `r:
@@ -904,7 +910,7 @@ where
       if let some (_, some first) := path.head? then
         modify fun s => { s with derefReads := s.derefReads.push (first + Syntax.derefTwice) }
     mustDup field "reading through a reference copies the value (`replace` takes it out instead)" [.throughRef]
-    use scope (.through cap s!"`{x}`" false numbered)
+    use scope (.through cap s!"`{← shown x}`" false numbered)
     pure field
 
 /-- The reference that `*e` goes through. A name is the reference it stands
@@ -946,7 +952,7 @@ partial def checkArg (scope : Scope) (amb : Row) (what : String) (p : Ty) (a : F
       | _ => false
     unless callable do
       let t ← inferExpr scope amb (← pushE (.call 0 a #[]))
-      modify fun s => { s with packs := s.packs.push (id, [Syntax.nowMark]), runNow := s.runNow.insert id }
+      modify fun s => { s with packs := s.packs.push (id, [.text Syntax.nowMark]), runNow := s.runNow.insert id }
       return ← fitAt scope amb what site p t
   match b.plainBlock a, ← find p with
   | some (id, body), .fn [input] _ _ _ _ =>
@@ -956,9 +962,12 @@ partial def checkArg (scope : Scope) (amb : Row) (what : String) (p : Ty) (a : F
     let pack ← match ← find input with
       | .con name _ => pure (((← get).modules.names.packOf? name.name).map fun names => (name, names))
       | _ => pure none
-    let taken := match pack with
-      | some (name, names) => Pattern.ctor name none (names.map Pattern.var)
-      | none => .var "%given"
+    -- (Each name the local the resolver made of it for the block.)
+    let packed := (((← get).body.packed.find? (·.1 == id)).map (·.2)).getD []
+    let pack := pack.map fun (name, names) => (name, names.map fun n => (packed.lookup n).getD (.text n))
+    let taken ← match pack with
+      | some (name, names) => pure (Pattern.ctor name none (names.map Pattern.var))
+      | none => do pure (.var (← build (modifyGet (·.newLocal "%given"))))
     let given ← build (Flat.pushClause ⟨[taken], body⟩)
     let t ← inferCallable scope [some input] none none #[given]
       "the clauses of this callable do" id
@@ -1012,7 +1021,7 @@ partial def checkArg (scope : Scope) (amb : Row) (what : String) (p : Ty) (a : F
         if let .fn _ _ _ _ cap := t then
           modify fun s =>
             { s with blockCaps := s.blockCaps.push (id, cap)
-                     packs := s.packs.push (id, [Syntax.spreadMark]) }
+                     packs := s.packs.push (id, [.text Syntax.spreadMark]) }
         return ← fitAt scope amb what site p t
     -- A callable written where one is wanted whose parameters are types of
     -- whole numbers: a whole number among its patterns is of that type.
@@ -1169,7 +1178,7 @@ partial def receiverKinds (f g : String) : M (Option Nat × Option Nat) := do
 own takes by reference where the one in scope takes it whole
 (`inferDotAltCall`): each receiver's node, and whether it is borrowed for
 writing. The variable is borrowed there, not given away. -/
-partial def dotBorrows (b : Flat.Body) (x : String) (t : Ty) (rest : List Flat.StmtId) : M (List (Flat.ExprId × Bool)) := do
+partial def dotBorrows (b : Flat.Body) (x : Ident) (t : Ty) (rest : List Flat.StmtId) : M (List (Flat.ExprId × Bool)) := do
   let some h ← headName 8 t | return []
   let rec calls (fuel : Nat) (e : Flat.ExprId) : List (Flat.ExprId × Nat × String) :=
     match fuel with
@@ -1177,7 +1186,7 @@ partial def dotBorrows (b : Flat.Body) (x : String) (t : Ty) (rest : List Flat.S
     | fuel + 1 =>
       let here := match b.expr e with
         | .call id f args =>
-          match b.bare? f, args[0]? with
+          match (b.bare? f).bind (·.text?), args[0]? with
           | some name, some a => if b.bare? a == some x then [(a, id, name)] else []
           | _, _ => []
         | _ => []
@@ -1196,11 +1205,11 @@ partial def dotBorrows (b : Flat.Body) (x : String) (t : Ty) (rest : List Flat.S
 field of the element, `v[0].items.push(..)` (`Syntax.receiverExpr`): where
 the function takes the field by `&mut`, the element's place,
 `place_at(i, &mut ..)`, for writing through. -/
-partial def elementPlaceFor (x : String) (value : Flat.ExprId) (rest : List Flat.StmtId) : M Unit := do
+partial def elementPlaceFor (x : Ident) (value : Flat.ExprId) (rest : List Flat.StmtId) : M Unit := do
   let b := (← get).body
   unless (b.madeAs? x).any (· matches .receiver _) do return
   let .call cid g #[base, i] := b.expr value | return
-  unless (b.name? g).map (·.2) == some "element_at" do return
+  unless (b.name? g).map (·.2) == some (Ident.text "element_at") do return
   let rec rooted (fuel : Nat) (e : Flat.ExprId) : Bool := match fuel, b.expr e with
     | fuel + 1, .fieldOf _ inner _ => b.bare? inner == some x || rooted fuel inner
     | _, _ => false
@@ -1210,7 +1219,7 @@ partial def elementPlaceFor (x : String) (value : Flat.ExprId) (rest : List Flat
     | fuel + 1 =>
       let here := match b.expr e with
         | .call _ f args | .tailCall _ f args =>
-          match b.bare? f, args[0]?.map b.expr with
+          match (b.bare? f).bind (·.text?), args[0]?.map b.expr with
           | some fx, some (.call _ m #[r]) => if b.mark? m == some .receiver && rooted 64 r then [fx] else []
           | _, _ => []
         | _ => []
@@ -1222,18 +1231,18 @@ partial def elementPlaceFor (x : String) (value : Flat.ExprId) (rest : List Flat
         | .refField fid _ y path star => .refField fid true y path star
         | n => n
       let (be, b') := b.add base'
-      let (pe, b') := b'.add (.name none "place_at")
+      let (pe, b') := b'.add (.name none (.text "place_at"))
       modify fun s => { s with body := { b' with exprs := b'.exprs.set! value (.call cid pe #[i, be]) } }
       return
 
 /-- Each of `dotBorrows`' receivers borrowed where it is, `&x`. -/
-partial def writeDotBorrows (x : String) (borrows : List (Flat.ExprId × Bool)) : M Unit :=
+partial def writeDotBorrows (x : Ident) (borrows : List (Flat.ExprId × Bool)) : M Unit :=
   modify fun s => { s with body := borrows.foldl (fun (bb : Flat.Body) (a, uniq) =>
     { bb with exprs := bb.exprs.set! a (.ref uniq x) }) s.body }
 
 /-- `x.f.g` where `x` holds a reference: the name, the path of fields, and the
 identity of the last read. -/
-partial def fieldThroughRef (scope : Scope) (e : Flat.ExprId) : M (Option (String × List Syntax.PathStep × Nat)) := do
+partial def fieldThroughRef (scope : Scope) (e : Flat.ExprId) : M (Option (Ident × List Syntax.PathStep × Nat)) := do
   let b := (← get).body
   match b.expr e with
   | .fieldOf fid inner field =>
@@ -1269,7 +1278,7 @@ partial def writeElementReceiver (a : Flat.ExprId) (fx : String) : M Unit := do
         | .refField fid _ x path star => .refField fid true x path star
         | n => n
       let (be, b') := b.add base'
-      let (pe, b') := b'.add (.name none "place_at")
+      let (pe, b') := b'.add (.name none (.text "place_at"))
       modify fun s => { s with body := b' }
       pure (.call cid pe #[i, be])
     | _ => pure (b.expr r)
@@ -1281,13 +1290,13 @@ a name that holds a reference: through it, `element_at(x, i)`, as Rust's
 it). -/
 partial def elementBase (scope : Scope) (f : Flat.ExprId) (args : Array Flat.ExprId) : M Unit := do
   let b := (← get).body
-  let some (_, g) := b.name? f | return
+  let some (_, .text g) := b.name? f | return
   let at_ ← match g with
     | "element_at" => pure 0
     | "place_at" => pure 1
     | _ => return
   let some base := args[at_]? | return
-  let holdsRef := fun (x : String) => (do
+  let holdsRef := fun (x : Ident) => (do
     match scope.lookup x with
     | some (.val t _) | some (.cell t _) => do pure (match ← find t with | .ref .. => true | _ => false)
     | _ => pure false : M Bool)
@@ -1302,8 +1311,8 @@ partial def elementBase (scope : Scope) (f : Flat.ExprId) (args : Array Flat.Exp
 
 /-- A path of fields from a name, `x.f.g`: the name, the path, and the
 outermost field's identity. -/
-partial def fieldRoot (b : Flat.Body) (e : Flat.ExprId) : Option (String × List Syntax.PathStep × Nat) :=
-  let rec go (e : Flat.ExprId) (fuel : Nat) : Option (String × List Syntax.PathStep × Nat) :=
+partial def fieldRoot (b : Flat.Body) (e : Flat.ExprId) : Option (Ident × List Syntax.PathStep × Nat) :=
+  let rec go (e : Flat.ExprId) (fuel : Nat) : Option (Ident × List Syntax.PathStep × Nat) :=
     match fuel, b.expr e with
     | fuel + 1, .fieldOf fid inner name =>
       match b.bare? inner with
@@ -1335,7 +1344,7 @@ partial def receiverByName (scope : Scope) (f : Flat.ExprId) (args : Array Flat.
   let some a := args[0]? | return
   let .call _ m #[r] := b.expr a | return
   unless b.mark? m == some .receiver do return
-  let some fx := b.bare? f | return
+  let some fx := (b.bare? f).bind (·.text?) | return
   let some x := b.bare? r | do
     -- (An element read where it is, `v[i].len()`.)
     if let .deref _ := b.expr r then return ← writeElementReceiver a fx
@@ -1421,7 +1430,7 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
           | .mk [.tuple _] _ => if arity ≤ 1 then valuePats := valuePats ++ [k]
           | .mk (.tuple _ :: _) _ => valuePats := valuePats ++ [k]
           -- (Or a constant that is a constructor's other name, `None`.)
-          | .mk (.var x :: _) _ =>
+          | .mk (.var (.text x) :: _) _ =>
             if (← resolveCtor x none).isSome || (((← get).head? x).bind ((← get).aliases[·]?)).isSome then
               valuePats := valuePats ++ [k]
           | _ => pure ()
@@ -1442,8 +1451,9 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
               -- value read, as the resolver has it.)
               -- (Written out in a body of their own, as the resolver writes
               -- them out, `Flat.byReference`.)
-              let kindOf := fun (x : String) => (do
+              let kindOf := fun (x : Ident) => (do
                 let s ← getThe St
+                let .text x := x | return 0
                 if (((s.head? x).bind (s.ctors[·]?))).isSome then return 1
                 if (((s.head? x).bind (s.aliases[·]?))).isSome then return 2
                 return 0 : StateT Flat.Body (StateT Nat M) Nat)
@@ -1454,14 +1464,15 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
                     | some (global, _) => pure (global, args)
                     | none => pure (name, args)
                   ctorTest := fun name qual => do
-                    pure ((← (resolveCtor name qual : M _)).map fun (global, _) => Expr.name none global)
+                    pure ((← (resolveCtor name qual : M _)).map fun (global, _) => Expr.name none (.text global))
                   fresh := modifyGetThe Nat fun n => (n, n + 1) }
-              let own := Flat.ofClauses wrapped
+              -- (Its locals the body's, those made for it after them.)
+              let own := Flat.ofClauses wrapped (← get).body.locals
               let (ids, own) ← ((Syntax.Flat.byReference rn own.roots).run own).run' (500000000000000000 + id * 10000)
               let lowered := ids.toList.map (Flat.treeClause own)
               -- (Written so where it is, before it is read, `refPatsNode`.)
               match Elab.refPatsNode id lowered (← get).body with
-              | some b' => modify fun s => { s with body := { b' with made := b'.made ++ own.made } }
+              | some b' => modify fun s => { s with body := { b' with made := b'.made ++ own.made, locals := own.locals } }
               | none => throw s!"argument {i + 1} of {what}: what is matched is a reference: a pattern of what it points to is written `{shown}Pattern`, and binds references (`{shown}Some(x) => *x`)"
       -- (A value made where a dot call is made on it, named and borrowed for
       -- the call (`Flat.receiverExpr`), that is a reference already: the
@@ -1548,7 +1559,7 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
         -- (`a + if(c) { x } else { y }` is `(a + if(c) { x }) else { y }`:
         -- `else` binds loosest of all.)
         if let .call _ f _ := b.expr a then
-          if (b.name? f).map (·.2) == some "if" then
+          if (b.name? f).map (·.2) == some (Ident.text "if") then
             if e.foundHead == .named "Result" then
               return some (i, e.map (· ++ ". `else` binds more loosely than any other operator: `a + if(c) { x } else { y }` is `(a + if(c) { x }) else { y }`; write the conditional in parentheses"))
         return some (i, e)
@@ -1716,9 +1727,10 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
 
 /-- A call of what works on a place (`cancel`, `replace`, `swap`,
 `overwrite`, `transmute`) or of a local (`inferCall`). -/
-partial def inferCallPlace (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (call : Nat) (x : String)
+partial def inferCallPlace (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (call : Nat) (name : Ident)
     (head : Head) : M Ty := do
   let b := (← get).body
+  let x := b.shown name
   match head with
   | .cancel => do
     -- Giving up a callable: a resumption, or any other callable, which
@@ -1801,7 +1813,7 @@ partial def inferCallPlace (scope : Scope) (amb : Row) (args : Array Flat.ExprId
   | .local (.val t _) => applyTy scope amb s!"`{x}`" t args call
   | .local (.cell t brand) => do
     mustDup t (readsCell x)
-    use scope (.var brand x .read)
+    use scope (.var brand name .read)
     applyTy scope amb s!"`{x}`" t args call
   | .local (.label t brand) => do
     applyTy scope amb s!"the label `{x}`" (← labelType t brand) args call
@@ -1998,7 +2010,7 @@ partial def inferMarkedCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args 
     | .name none x =>
       match scope.lookup x with
       | some (.cell _ _) =>
-        throw s!"`move {x}`: `{x}` is a mutable variable, which holds a value while it is there; `replace({x}, value)` takes what it holds and leaves another"
+        throw s!"`move {← shown x}`: `{← shown x}` is a mutable variable, which holds a value while it is there; `replace({← shown x}, value)` takes what it holds and leaves another"
       | _ => return some (← inferExpr scope amb operand)
     | .deref _ =>
       throw "`move *reference` would leave the reference pointing at nothing until it is written again, and that is not followed: `replace(reference, value)` takes what is there and leaves another"
@@ -2108,7 +2120,7 @@ partial def inferDotAltCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args 
   -- type, where it takes its first argument as the one written does (so
   -- that the receiver is borrowed as it should be); the program is read
   -- again only where it does not.
-  if let some x := b.bare? f then
+  if let some x := (b.bare? f).bind (·.text?) then
     if let some alts := dotAltsOf (← get).modules call then
       -- (The only one of the name: as it is, or through the reference; or,
       -- where it borrows and the resolver could not tell to, of a field of
@@ -2229,7 +2241,7 @@ partial def applyTy (scope : Scope) (amb : Row) (what : String) (callee : Ty) (a
 written where it is (`writeCall`) and read. -/
 partial def chosenCall (scope : Scope) (amb : Row) (call : Nat) (alt : String) (args : Array Flat.ExprId) :
     M (Option Ty) := do
-  let f ← pushE (.name none alt)
+  let f ← pushE (.name none (.text alt))
   writeCall call f args
   some <$> inferCall scope amb f args call
 
@@ -2251,12 +2263,12 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
   if let some t ← inferDotAltCall scope amb f args call then return t
   -- `T::f(..)` of a type parameter `T` and a trait's function `f`: as
   -- `<T as Trait>::f(..)` is.
-  if let .name (some q) x := b.expr f then
+  if let .name (some q) (.text x) := b.expr f then
     if let some self := (← get).rigidParams.lookup q then
       if let some sig := (((← get).head? x).bind ((← get).methods[·]?)) then
         if (← get).instWith.isNone then
           modify fun s => { s with instWith := some [self] }
-          let t ← inferCall scope amb (← pushE (.name (some sig.trait) x)) args call
+          let t ← inferCall scope amb (← pushE (.name (some sig.trait) (.text x))) args call
           if (← get).instWith.isSome then modify fun s => { s with instWith := none }
           return t
   match b.expr f with
@@ -2270,17 +2282,18 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
     -- closure of it is, `applyTy`.)
     modify fun s => { s with calleeAt := some (s.body.idOf f) }
     -- (And what each of its type parameters is at this call.)
+    let xs ← shown x
     if let .fn .. := head then
       let s ← get
-      if let (some ids, some names) := (((s.fn? x).bind (s.typeParams.lookup ·)), ((s.fn? x).bind (s.typeParamNames.lookup ·))) then
+      if let (some ids, some names) := (((s.fn? xs).bind (s.typeParams.lookup ·)), ((s.fn? xs).bind (s.typeParamNames.lookup ·))) then
         let inst := (names.map Syntax.InstKey.param).zip (ids.map fun id => id.bind (s.lastInst.lookup ·))
         modify fun s => { s with callInsts := s.callInsts.push (s.body.idOf f, inst) }
     match head with
-    | .ctor .. | .op _ | .prim | .pack _ | .host _ => inferCallBuiltin scope amb args call x head
-    | .fn .. | .method _ | .const _ => inferCallFn scope amb args call x head
+    | .ctor .. | .op _ | .prim | .pack _ | .host _ => inferCallBuiltin scope amb args call xs head
+    | .fn .. | .method _ | .const _ => inferCallFn scope amb args call xs head
     | _ => inferCallPlace scope amb args call x head
   | .label l => do
-    applyTy scope amb s!"the label `@{l}`" (← inferExpr scope amb f) args call
+    applyTy scope amb s!"the label `{← shown l}`" (← inferExpr scope amb f) args call
   | _ => do
     -- (`value.name(..)` where `name` is no field: if types have a function of
     -- their own of that name, that is what was meant, and which one could
@@ -2332,10 +2345,16 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
 /-- What is said of a binding `x` that could be used after its block has
 ended: of a value made for a dot call, that it is let go where its
 statement ends. -/
-partial def endedSaid (b : Flat.Body) (x : String) : String :=
+partial def endedSaid (b : Flat.Body) (x : Ident) : String :=
   if (b.madeAs? x).any (· matches .receiver _) then
     "a value made for a dot call is let go where its statement ends, and what borrows it could be used after: name it with a `let` of its own"
-  else s!"`{x}` could be used after its block has ended"
+  else s!"`{b.shown x}` could be used after its block has ended"
+
+/-- Is `x` a constructor or a constant, as a pattern's name is read? -/
+partial def valueIdent : Ident → M Bool
+  | .loc _ => pure false
+  | .text x => do
+    pure ((← resolveCtor x none).isSome || ((((← get).head? x).bind ((← get).aliases[·]?))).isSome)
 
 /-- `let pattern = value` and the statements after it (`inferStmts`). -/
 partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
@@ -2348,7 +2367,7 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
   | some x => do
   let (at_, pos) := ((← get).at_, (← get).pos)
   let t ← withLater (b.fvStmts [x] rest) (inferExpr scope amb value)
-  if (← resolveCtor x none).isSome || ((((← get).head? x).bind ((← get).aliases[·]?))).isSome then
+  if ← valueIdent x then
     let binds ← inferPat (.var x) t
     inferStmts (binds ++ scope) amb rest want
   else
@@ -2386,7 +2405,7 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
     for held in (← get).dropCands.toList.map (·.2.1) ++ (← get).lateKeeps.toList.map (·.2.1) do
       let held ← zonk held
       if (freeTys held).any scheme.tvars.contains then
-        quiets := quiets ++ [(held, ({ msg := s!"`{x}` lets go of what it is given, whatever type that is, and is used here at a type with something to destroy, which it has no way to: say the type where `{x}` takes it, `fn(value: Type) \{ .. }`" } : Syntax.Said))]
+        quiets := quiets ++ [(held, ({ msg := s!"`{← shown x}` lets go of what it is given, whatever type that is, and is used here at a type with something to destroy, which it has no way to: say the type where `{← shown x}` takes it, `fn(value: Type) \{ .. }`" } : Syntax.Said))]
     let scheme := { scheme with quiets := quiets }
     let here := (← get).pos
     let result ← inferStmts ((x, .poly scheme) :: scope) amb rest want
@@ -2400,8 +2419,7 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
   -- A value given a name that nothing then uses is owned by the name: if it
   -- is one to destroy, that happens when the block ends.
   if let .var x := pat then
-    unless (b.fvStmts [] rest).contains x || (← resolveCtor x none).isSome
-        || ((((← get).head? x).bind ((← get).aliases[·]?))).isSome do
+    unless (b.fvStmts [] rest).contains x || (← valueIdent x) do
       modify fun s =>
         { s with dropCands := s.dropCands.push (⟨s.owner, at_.1, at_.2, .name x, false⟩, t, pos) }
   -- (A type left to an implementation is found now where it can be: what
@@ -2420,7 +2438,7 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
       for (x, bd) in binds do
         if let .val tx bid := bd then
           modify fun s => { s with bindSites := (bid, at_.1, at_.2) :: s.bindSites, letBinds := bid :: s.letBinds }
-          unless mentioned.contains x || x.startsWith "%" do
+          unless mentioned.contains x || (← shown x).startsWith "%" do
             let site : Elab.DropSite := ⟨(← get).owner, at_.1, at_.2, .letBound x, false⟩
             modify fun s => { s with dropCands := s.dropCands.push (site, tx, pos) }
       pure binds
@@ -2457,7 +2475,7 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
       if let .val _ bid := bd then
         if (← get).placedVals.contains bid then
           checkEscape bid (endedSaid (← get).body x)
-            (("something that uses it is the block's result", result) :: scopeRoots scope) amb
+            (("something that uses it is the block's result", result) :: scopeRoots (← get).body scope) amb
           -- (Only borrowed, never given away, nor a part of it read, which
           -- may give that part away: destroyed where its block ends, as a
           -- variable's value is.)
@@ -2474,7 +2492,7 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
 
 /-- `let mut x = value` and the statements after it (`inferStmts`). -/
 partial def inferLetMutStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
-    (want : Option (Ty × Option Elab.Site)) (x : String) (value : Flat.ExprId) : M Ty := do
+    (want : Option (Ty × Option Elab.Site)) (x : Ident) (value : Flat.ExprId) : M Ty := do
   let b := (← get).body
   let (at_, pos) := ((← get).at_, (← get).pos)
   let t ← withLater (b.fvStmts [x] rest) (inferRoot scope amb value)
@@ -2502,7 +2520,7 @@ partial def inferLetMutStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId
   let cand : Elab.DropSite × Ty × Option Syntax.Here := (⟨(← get).owner, at_.1, at_.2, .name x, false⟩, t, pos)
   modify fun s =>
     { s with
-      cells := s.cells.push (brand, x, t)
+      cells := s.cells.push (brand, s.body.shown x, t)
       movedCells := if whole then brand :: s.movedCells else s.movedCells
       openCells := if whole then s.openCells else brand :: s.openCells
       dropCands := if whole then s.dropCands else s.dropCands.push cand }
@@ -2520,7 +2538,7 @@ partial def inferLetMutStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId
   -- (Said here, and let be if it is found to be given away.)
   let dropAt := (← get).drops.size
   unless finalised || whole do
-    mustDrop t s!"the mutable variable `{x}` lets go of what it holds when its block ends (a `defer` straight after it can take that out with `replace`)"
+    mustDrop t s!"the mutable variable `{← shown x}` lets go of what it holds when its block ends (a `defer` straight after it can take that out with `replace`)"
   let dropSaid := (← get).drops.size > dropAt
   -- (What it holds has a `drop` to run where the block ends: what that
   -- borrows is held till then, unless it is given away.)
@@ -2540,13 +2558,13 @@ partial def inferLetMutStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId
   if gone then
     usesLater here scope [(x, .val t brand)] rest (.lessParts x)
   checkEscape brand (endedSaid (← get).body x)
-    (("something that uses it is the block's result", result) :: scopeRoots scope) amb
+    (("something that uses it is the block's result", result) :: scopeRoots (← get).body scope) amb
   pure result
 
 /-- Whether the mutable variable `x` (`brand`), its statements read, gives
 its value away (`gone`): each read of it then a move, each callable that
 uses its value holding it; else each read a copy. -/
-partial def closeCell (brand : Nat) (x : String) (gone : Bool) : M Bool := do
+partial def closeCell (brand : Nat) (x : Ident) (gone : Bool) : M Bool := do
   let s ← get
   let takes := s.cellTakes.filter (·.1 == brand)
   let caps := s.cellCaptures.filter (·.1 == brand)
@@ -2588,10 +2606,10 @@ partial def inferAssignStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId
           modify fun s =>
             { s with dropCands :=
                 s.dropCands.push (⟨s.owner, s.at_.1, s.at_.2, .name x, true⟩, t, s.pos) }
-          mustDrop t s!"assigning to `{x}` lets go of what it holds (`replace` takes it out instead)"
+          mustDrop t s!"assigning to `{← shown x}` lets go of what it holds (`replace` takes it out instead)"
           pure (t, UseKind.var brand x .write)
-        | some _ => throw s!"`{x}` is not a mutable variable: write `let mut {x}` where it is bound to change it"
-        | none => throw s!"unknown name `{x}`"
+        | some _ => throw s!"`{← shown x}` is not a mutable variable: write `let mut {← shown x}` where it is bound to change it"
+        | none => throw s!"unknown name `{← shown x}`"
       | .deref e => do
         let inner ← freshTy
         let cap ← freshCap
@@ -2643,7 +2661,7 @@ partial def inferStmts (scope : Scope) (amb : Row) (stmts : List Flat.StmtId)
     -- What `move x` hands on is not there for the statements after.
     for x in b.movedStmt s do
       if (b.fvStmts [] rest).contains x then
-        throwAt (some ⟨line, col⟩) s!"`{x}` is used after `move {x}` handed it on"
+        throwAt (some ⟨line, col⟩) s!"`{← shown x}` is used after `move {← shown x}` handed it on"
     let within := (← get).within
     modify fun st => { st with within := some ⟨line, col⟩ }
     let t ← onSaid (inferStmts scope amb (s :: rest) want) (·.at (some ⟨line, col⟩))
@@ -2679,7 +2697,7 @@ partial def inferStmts (scope : Scope) (amb : Row) (stmts : List Flat.StmtId)
       -- (`if(c) { a }` without `else` gives a `Result`: where a value is
       -- wanted, `else` is what is missing.)
       let isIf := match b.expr e with
-        | .call _ f _ => (b.name? f).map (·.2) == some "if"
+        | .call _ f _ => (b.name? f).map (·.2) == some (Ident.text "if")
         | _ => false
       if let (true, some (expected, _)) := (isIf, want) then
         match ← find expected with
@@ -2702,7 +2720,7 @@ partial def inferStmts (scope : Scope) (amb : Row) (stmts : List Flat.StmtId)
       mustDrop t "the value of a statement is let go"
       -- If it is one to destroy, that happens here.
       modify fun s =>
-        { s with dropCands := s.dropCands.push (⟨s.owner, s.at_.1, s.at_.2, .name Elab.stmtValue, false⟩, t, s.pos) }
+        { s with dropCands := s.dropCands.push (⟨s.owner, s.at_.1, s.at_.2, .stmt, false⟩, t, s.pos) }
       inferStmts scope amb rest want
   | .let_ pat value => inferLetStmt scope amb rest want pat value
   | .letMut x value => inferLetMutStmt scope amb rest want x value
@@ -2759,8 +2777,7 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
           wildCount := s.wildCount + 1
           dropCands := s.dropCands.push
             (⟨s.owner, place.1, place.2,
-              (if s.wildLet then .letBound (Elab.letWildName place.1 place.2 s.wildCount)
-               else .name (Elab.wildName s.wildCount)), false⟩, t, s.pos) }
+              (if s.wildLet then .letWild s.wildCount else .wild s.wildCount), false⟩, t, s.pos) }
     pure []
   | .int n => do
     -- A whole number is of the type wanted of it, if that is one of whole
@@ -2799,7 +2816,11 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
     let ts ← ps.mapM fun _ => freshTy
     unifyAt "a tuple pattern" (.tuple ts) t
     inferPats ps ts
-  | .var x => do
+  | .var (.loc i) => do
+    let id ← freshBrand
+    modify fun s => { s with bindLoans := s.bindLoans.insert id s.loans.size }
+    pure [(.loc i, .val t id)]
+  | .var (.text x) => do
     match ← resolveCtor x none with
     | some (_, sig) => do
       let (fields, result) ← instCtor sig
@@ -2812,7 +2833,7 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
       | none => do
         let id ← freshBrand
         modify fun s => { s with bindLoans := s.bindLoans.insert id s.loans.size }
-        pure [(x, .val t id)]
+        pure [(.text x, .val t id)]
   | .scalar scalar _ => do
     unifyAt s!"a pattern of type `{scalar}`" (.con (← headOf scalar) []) t
     pure []
@@ -2847,7 +2868,7 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
 given under a name and does not mention is the name's, and what a `_` takes is
 let go: if either is one to destroy, that happens when the clause is done. The
 place it is known by is the clause's first statement. -/
-partial def clauseGiven (body : List Flat.StmtId) (patterns : M Scope) (spared : List String := []) :
+partial def clauseGiven (body : List Flat.StmtId) (patterns : M Scope) (spared : List Ident := []) :
     M Scope := do
   let b := (← get).body
   let first := b.clausePlace body
@@ -2863,7 +2884,7 @@ partial def clauseGiven (body : List Flat.StmtId) (patterns : M Scope) (spared :
   for (x, b) in binds do
     if let .val t bid := b then
       modify fun s => { s with bindSites := (bid, first.1, first.2) :: s.bindSites }
-      unless mentioned.contains x || x.startsWith "%" || observed || spared.contains x do
+      unless mentioned.contains x || (← shown x).startsWith "%" || observed || spared.contains x do
         modify fun s =>
           { s with dropCands := s.dropCands.push (⟨s.owner, first.1, first.2, .name x, false⟩, t, s.pos) }
   pure binds
@@ -2921,7 +2942,7 @@ partial def inferCallable (scope : Scope) (annots : List (Option Ty)) (ret : Opt
       if (← get).movedCells.contains brand || open_ then
         let u := b.nameUseClauses x clauses
         if u.valued || u.valuedInside then
-          let held : Use := ⟨(← get).owner, (← get).pos, .var brand x .move [], scope, (← get).later, (← get).temps, (← get).dropLive⟩
+          let held : Use := ⟨(← get).owner, (← get).pos, .var brand x .move [], scope, (← get).later, (← get).temps, (← get).dropLive, (← get).body.locals⟩
           if open_ then modify fun s => { s with cellHeld := s.cellHeld.push (brand, held) }
           else modify fun s => { s with heldMoves := s.heldMoves.push held }
   modify fun s =>
@@ -2930,7 +2951,7 @@ partial def inferCallable (scope : Scope) (annots : List (Option Ty)) (ret : Opt
   let cap ← freshCap
   -- (A value it only borrows, `&x` of one not a reference: as a place.)
   let seen := b
-  let borrowsOnly := fun (x : String) => clauses.all fun c =>
+  let borrowsOnly := fun (x : Ident) => clauses.all fun c =>
     let u := seen.nameUseClause false x c
     !u.valued && !u.valuedInside && !u.looked
   captureAll scope cap (b.fvClauses clauses) (fun x => clauses.any (assignsClause b x))
@@ -2959,15 +2980,10 @@ partial def inferCallable (scope : Scope) (annots : List (Option Ty)) (ret : Opt
   let unsafeBefore := (← get).unsafeBlock
   modify fun s => { s with unsafeBlock := false }
   let brand ← freshBrand
-  -- (Written `@f` also for a function of a module or a type's own,
-  -- `m::f` or `T::f`.)
-  let label := (← get).body.label
-  let scope := match self with
-    | some name =>
-      let short := label.getD name
-      let scope := ("@" ++ name, Binding.label result brand) :: scope
-      if short != name then ("@" ++ short, Binding.label result brand) :: scope else scope
-    | none => scope
+  -- (Its label `@f`, a local of its body, where it is a function's.)
+  let scope := match self, (← get).body.label with
+    | some _, some l => (l, Binding.label result brand) :: scope
+    | _, _ => scope
   -- Where the result of clause `j` can be converted, if this callable is one
   -- the elaborator can be told about.
   let site := fun (j : Nat) => match self with
@@ -2983,7 +2999,7 @@ partial def inferCallable (scope : Scope) (annots : List (Option Ty)) (ret : Opt
       let binds ← clauseGiven body (inferPats pats params)
       let names := binds.map (·.1)
       if let some x := names.find? fun x => (names.filter (· == x)).length > 1 then
-        throw s!"`{x}` is bound twice by the patterns of one clause"
+        throw s!"`{← shown x}` is bound twice by the patterns of one clause"
       let here := (← get).pos
       let at_ := if b.wrapsResult body then site j else none
       -- (In an arm: the branch of an `if` it is, or the clause.)
@@ -3018,7 +3034,7 @@ partial def inferCallable (scope : Scope) (annots : List (Option Ty)) (ret : Opt
   if let some name := self then
     let roots := ("it is returned from the function", result) ::
       params.map fun p => ("the caller could hold it through a parameter", p)
-    checkEscape brand (jumpsAfter name) roots row
+    checkEscape brand (jumpsAfter ("@" ++ name)) roots row
   -- The borrows made while it runs: a computation suspended inside it holds
   -- them.
   for id in [loansBefore:(← get).loans.size] do
@@ -3153,13 +3169,13 @@ partial def inferHandle (scope : Scope) (amb : Row) (whole subject : Flat.ExprId
         -- The arm resumes with what it gives: the computation is suspended,
         -- holding its borrows, for as long as the arm runs.
         let held ← suspended false
-        let resumption := ("%resumed", Binding.val (.func [o] result amb held))
+        let resumption := (resumedKey, Binding.val (.func [o] result amb held))
         unifyAt s!"the value the arm for `{x}` resumes with" o
-          (← withLater ["%resumed"] (inferStmts (binds ++ resumption :: scope) amb body))
+          (← withLater [resumedKey] (inferStmts (binds ++ resumption :: scope) amb body))
         usesLater handlerAt scope binds body
         placedParams binds body
         if borrowed then
-          checkEscape lent s!"what the operation `{x}` was given borrows from its performer and could be used after the arm" (scopeRoots scope) amb
+          checkEscape lent s!"what the operation `{x}` was given borrows from its performer and could be used after the arm" (scopeRoots (← get).body scope) amb
         if ← ps.allM irrefutable then covered := x :: covered
       else arityError s!"an arm for the operation `{x}`" payload.length ps.length
   for (e, inst) in insts do

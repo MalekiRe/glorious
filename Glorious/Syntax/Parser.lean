@@ -614,12 +614,12 @@ private partial def parseTrait : P (List Item) := do
     if (← peek) == .punct "{" then
       -- A body: what an implementation gets if it does not write its own.
       let pats ← names.toList.mapM fun
-        | some x => pure (Pattern.var x)
+        | some x => pure (Pattern.var (.text x))
         | none => failAt s!"`{m}` has a body, so its parameters have names: `{m}(a: Self)`"
       advance
       let body ← bodyOf do pure #[← mkC pats (← parseStmts)]
       expectPunct "}"
-      defaults := defaults.push (Item.fn m [] [] none { body with label := some m })
+      defaults := defaults.push (Item.fn m [] [] none { body with label := some (.text m) })
     let _ ← acceptPunct ";"
   expectPunct "}"
   let info : List Item :=
@@ -701,7 +701,7 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
       let names := (plain.findSome? fun
         | .fieldNames owner names _ => if owner == n && !names.isEmpty then some names else none
         | _ => none)
-      let call1 := fun (f : String) (x : Expr) => Expr.call 0 (.name none f) [x]
+      let call1 := fun (f : String) (x : Expr) => Expr.call 0 (.name none (.text f)) [x]
       -- How a field lies in memory: its bytes, how a value of it is made
       -- the bits there, how the bits are made a value of it, and how they
       -- are read (so many bits, without a sign if below zero).
@@ -737,29 +737,29 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
             most := max most size
         let size := (at_ + most - 1) / most * most
         let place := fun (off : Nat) =>
-          call1 "usize_of" (.call 0 (.name none "int_add") [call1 "usize_bits" (.name none "%at"), .int off])
+          call1 "usize_of" (.call 0 (.name none (.text "int_add")) [call1 "usize_bits" (.name none (.text "%at")), .int off])
         let vars := (List.range fields.length).map fun i => s!"%f{i}"
         let taken : Pattern := match names with
           | some ns =>
-            .ctor n none (.marked .record [] :: (ns.zip vars).map fun (f, v) => .marked (.field f) [.var v])
-          | none => .ctor n none (vars.map Pattern.var)
+            .ctor n none (.marked .record [] :: (ns.zip vars).map fun (f, v) => .marked (.field f) [.var (.text v)])
+          | none => .ctor n none (vars.map (Pattern.var ∘ .text))
         let writes : List Stmt := (places.toList.zip vars).map fun ((off, into, _, _, bytes), v) =>
-          .expr (.call 0 (.name none "ptr_write") [place off, .int (8 * bytes), into (.name none v)])
+          .expr (.call 0 (.name none (.text "ptr_write")) [place off, .int (8 * bytes), into (.name none (.text v))])
         let reads : List Expr := places.toList.map fun (off, _, back, how, _) =>
-          back (.call 0 (.name none "ptr_read") [place off, .int how])
+          back (.call 0 (.name none (.text "ptr_read")) [place off, .int how])
         let built : Expr := match names with
           | some ns =>
-            .call 0 (.name none n)
+            .call 0 (.name none (.text n))
               (.mark .record :: (ns.zip reads).map fun (f, r) => .call 0 (.mark (.field f)) [r])
-          | none => .call 0 (.name none n) reads
+          | none => .call 0 (.name none (.text n)) reads
         let self := TypeExpr.name n []
         let usize := TypeExpr.name "usize" []
         made := [
           Item.fnOf s!"{n}::c_size" [] (some usize) [.mk [] [.expr (call1 "usize_of" (.int size))]],
           Item.fnOf s!"{n}::c_write" [some self, some usize] (some (.tuple []))
-            [.mk [taken, .var "%at"] (writes ++ [.expr (.tuple [])])],
+            [.mk [taken, .var (.text "%at")] (writes ++ [.expr (.tuple [])])],
           .unsafeFn s!"{n}::c_write",
-          Item.fnOf s!"{n}::c_read" [some usize] (some self) [.mk [.var "%at"] [.expr built]],
+          Item.fnOf s!"{n}::c_read" [some usize] (some self) [.mk [.var (.text "%at")] [.expr built]],
           .unsafeFn s!"{n}::c_read"]
   match subject with
   | some _ => pure (items ++ made)
@@ -796,7 +796,7 @@ private partial def parseExtern : P (List Item) := do
     -- what C gives is made a value of it, what C gives (so many bits; 1000
     -- a double, 1001 a float), and where C takes it (0 with the whole
     -- numbers and addresses, 1 as a double, 2 as a float).
-    let call1 := fun (f : String) (x : Expr) => Expr.call 0 (.name none f) [x]
+    let call1 := fun (f : String) (x : Expr) => Expr.call 0 (.name none (.text f)) [x]
     let rec kind (site : Nat) (fuel : Nat) : TypeExpr →
         P (TypeExpr × (Expr → Expr) × (Expr → Expr) × Int × Nat) := fun t =>
       match t with
@@ -805,11 +805,11 @@ private partial def parseExtern : P (List Item) := do
       | .name "f64" [] => pure (t, call1 "f64_bits", call1 "f64_of", 1000, 1)
       | .name "f32" [] => pure (t, call1 "f32_bits", call1 "f32_of", 1001, 2)
       | .name "%prelude::Ptr" [_] =>
-        pure (t, fun x => call1 "usize_bits" (.call site (.name none "ptr_address") [x]),
-          fun r => .call site (.name none "ptr_at") [call1 "usize_of" r], 64, 0)
+        pure (t, fun x => call1 "usize_bits" (.call site (.name none (.text "ptr_address")) [x]),
+          fun r => .call site (.name none (.text "ptr_at")) [call1 "usize_of" r], 64, 0)
       | .name "%prelude::PtrMut" [_] =>
-        pure (t, fun x => call1 "usize_bits" (.call site (.name none "ptr_mut_address") [x]),
-          fun r => .call site (.name none "ptr_mut_at") [call1 "usize_of" r], 64, 0)
+        pure (t, fun x => call1 "usize_bits" (.call site (.name none (.text "ptr_mut_address")) [x]),
+          fun r => .call site (.name none (.text "ptr_mut_at")) [call1 "usize_of" r], 64, 0)
       | .name name [] =>
         match scalars.lookup name, cTypes.lookup (lastSegment name), fuel with
         | some (some w), _, _ => pure (t, call1 (name ++ "_bits"), call1 (name ++ "_of"), w, 0)
@@ -824,7 +824,7 @@ private partial def parseExtern : P (List Item) := do
     for ((pid, p), i) in params.zipIdx do
       let (ty, into, _, _, cls) ← kind pid 4 p
       declared := declared.push ty
-      args := args.push (into (Expr.name none s!"%a{i}"))
+      args := args.push (into (Expr.name none (.text s!"%a{i}")))
       classes := classes + cls * place
       place := place * 3
     let (retTy, back, bits) ← match ret with
@@ -833,12 +833,12 @@ private partial def parseExtern : P (List Item) := do
         let (ty, _, back, bits, _) ← kind retId 4 t
         pure (ty, back, bits)
     let symbol := name.toUTF8.toList.map fun b => Expr.int b.toNat
-    let call := Expr.call 0 (.name none foreignCall)
+    let call := Expr.call 0 (.name none (.text foreignCall))
       (symbol ++ [.int 0, .int bits, .int classes] ++ args.toList)
     let body : List Stmt := match ret with
       | .tuple [] => [.expr call, .expr (.tuple [])]
       | _ => [.expr (back call)]
-    let pats := (List.range params.length).map fun i => Pattern.var s!"%a{i}"
+    let pats := (List.range params.length).map fun i => Pattern.var (.text s!"%a{i}")
     items := items.push (Item.fnOf name (declared.toList.map some) (some retTy) [.mk pats body])
     items := items.push (.unsafeFn name)
   expectPunct "}"

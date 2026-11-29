@@ -569,8 +569,8 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
   -- (A name that stands for an expression, a constant's, mentions what that
   -- does: the function that works the constant out.)
   let aliasOf : Std.HashMap String (List String) := Elab.firstOf (items.filterMap fun
-    | .alias name b e => some (name, b.fvExpr [] e)
-    | .pub _ (.alias name b e) => some (name, b.fvExpr [] e)
+    | .alias name b e => some (name, (b.fvExpr [] e).filterMap (·.text?))
+    | .pub _ (.alias name b e) => some (name, (b.fvExpr [] e).filterMap (·.text?))
     | _ => none)
   let nameSet : Std.HashSet String := names.foldl (·.insert ·) {}
   -- (And the functions a dot call in it may turn out to be of, the types'
@@ -578,7 +578,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
   let modules := (← get).modules
   -- (What each function mentions, found once for each.)
   let mentioned : Std.HashMap String (List String) := decls.foldl (fun m d =>
-    let fvs := d.body.fvClauses d.body.roots
+    let fvs := (d.body.fvClauses d.body.roots).filterMap (·.text?)
     let alts := if modules.dotAlts.isEmpty then [] else
       (d.body.callIdsClauses d.body.roots).flatMap
         fun id => (dotAltsOf modules id).getD []
@@ -684,7 +684,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
       let bad : Std.HashSet String := .ofList (failedDecls.toList.flatMap (·.1))
       let namesOf := fun (d : FnDecl) =>
         (d.annots.filterMap id ++ d.ret.toList).flatMap typeExprNames
-          ++ d.body.fvClauses d.body.roots
+          ++ (d.body.fvClauses d.body.roots).filterMap (·.text?)
           ++ d.body.exprs.toList.flatMap fun | .type t => typeExprNames t | _ => []
       let mut blocked : Std.HashSet String := {}
       for d in decls do
@@ -757,7 +757,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     for im in ((← get).impls.toList.drop before).filter (fun im => blanket im || packed im) do
       for d in ← implFnDecls im do copies := copies.push (im.dictFn, d, packed im)
     let namesAny := fun (d : FnDecl) =>
-      ((d.body.fvClauses d.body.roots).flatMap fun x => x :: aliasOf.getD x []).any nameSet.contains
+      (((d.body.fvClauses d.body.roots).filterMap (·.text?)).flatMap fun x => x :: aliasOf.getD x []).any nameSet.contains
     let earlyCopies : Array (String × FnDecl) := if coercing.isEmpty then
         (copies.filter (fun (_, d, isPack) => isPack || !namesAny d)).map fun (f, d, _) => (f, d)
       else #[]
@@ -996,7 +996,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
           -- with it, and the keys of the unit's groups it names.)
           let batch := hash (ready.toList.map fun (f, d) => (f, groupKey 0 [d]))
           let keyOfCopy := fun (d : FnDecl) (at_ : Nat) =>
-            let callees := ((d.body.fvClauses d.body.roots).filterMap fun n => groupOf[n]?).eraseDups.mergeSort
+            let callees := ((d.body.fvClauses d.body.roots).filterMap fun n => n.text?.bind (groupOf[·]?)).eraseDups.mergeSort
             let read := callees.foldl (fun h j => mixHash h ((readKeys[j]?).getD 0)) (mixHash (groupKey declKey [d]) batch)
             mixHash read (mixHash from_ (hash at_))
           let start := copyAt
@@ -1174,7 +1174,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
         destroys := destroys.toList
         dictTypes := s.dictTypes
         assocs := s.impls.foldl (fun m im => m.insert im.dictFn (implAssocs im)) {} }
-    let places := s.adjust.foldl (fun (m : Std.HashMap FnName (List (Nat × Nat × String))) d => match d with
+    let places := s.adjust.foldl (fun (m : Std.HashMap FnName (List (Nat × Nat × Ident))) d => match d with
       | .place owner l c x => m.insert owner ((m.getD owner []) ++ [(l, c, x)])
       | _ => m) {}
     -- (Each body with the coercions applied in it written out where they

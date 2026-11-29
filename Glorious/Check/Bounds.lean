@@ -1029,7 +1029,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
       -- giving one up is allowed only where what it performs could be.
       if let .fn _ _ effs _ _ ← find ty then
         if !effs.isEmpty && (← needsDestroying [] ty) then
-          let name := site.name.var
+          let name := site.name.shown (← get).body
           throwThe Syntax.Said ((whyAt pos s!"`{name}` is let go here, and giving it up destroys what it holds (a `drop` runs, or the cleanups of the computation it suspended); but it performs operations, and it can be given up only where they could be performed, which is not where it is let go. Call it, or give it up before with `cancel({name})`").ofFn site.owner)
       if (← needsDestroying [] ty) || !(freeTys ty).isEmpty || hasParam ty then
         let id := 2000000000 + (← get).dropAsked

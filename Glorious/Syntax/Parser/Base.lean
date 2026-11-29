@@ -224,7 +224,7 @@ def mkC (pats : List Pattern) (body : Array StmtId) : P ClauseId := build (Flat.
 /-- What an expression read is. -/
 def node (e : ExprId) : P FExpr := do pure ((← getThe Flat.Body).expr e)
 
-def mkName (qual : Option String) (x : String) : P ExprId := mk (.name qual x)
+def mkName (qual : Option String) (x : String) : P ExprId := mk (.name qual (.text x))
 
 /-- A call of the function named `f`. -/
 def callOf (id : Nat) (qual : Option String) (f : String) (args : Array ExprId) : P ExprId := do
@@ -266,7 +266,7 @@ def indexed? (e : ExprId) : P (Option (Nat × ExprId × ExprId)) := do
   match ← node e with
   | .call id f #[a, i] =>
     match ← node f with
-    | .name (some "%prelude") "index" => pure (some (id, a, i))
+    | .name (some "%prelude") (.text "index") => pure (some (id, a, i))
     | _ => pure none
   | _ => pure none
 
@@ -327,7 +327,7 @@ def literalPattern (neg : Bool) : P (Option Pattern) := do
 /-- What a field is a field of: a named variable, a named reference written
 `(*p)`, or what an expression that gives a reference points to. -/
 inductive FieldRoot where
-  | named (x : String) (star : Bool)
+  | named (x : Ident) (star : Bool)
   | through (base : ExprId)
 
 /-- `root.a.0` as its root and the way to the field, if it is a field. -/
@@ -380,7 +380,7 @@ partial def elementBorrow (uniq : Bool) (e : ExprId) : P (Option ExprId) := do
 named first, whether anything that does something has been come to, and
 whether a reference would be computed out of turn. -/
 structure Hoist where
-  lets : Array (String × ExprId) := #[]
+  lets : Array (Ident × ExprId) := #[]
   seen : Bool := false
   bad : Bool := false
 
@@ -406,11 +406,11 @@ partial def hoistExpr (h : Hoist) (e : ExprId) : P Hoist := do
         if let (.tuple steps, .int uniq) := (← node steps, ← node uniq) then
           let before := h.seen
           let h ← hoistExpr { h with seen := false } base
-          let name := s!"%through{id}"
+          let name := Ident.text s!"%through{id}"
           modifyThe Flat.Body (·.noteMade name .through)
           let path ← steps.toList.filterMapM fun s => do
             match ← node s with
-            | .name none s => pure (some (PathStep.field s))
+            | .name none (.text s) => pure (some (PathStep.field s))
             | _ => pure none
           modifyThe Flat.Body fun b => { b with exprs := b.exprs.set! e (.refField id (uniq == 1) name path true) }
           return { h with lets := h.lets.push (name, base), seen := before, bad := h.bad || before }
@@ -1036,13 +1036,13 @@ partial def restClausesOf (all : List Pattern) (total : Nat) : List ClauseId →
     let simple := fun (p : Pattern) => match p with
       | .wild | .var _ => true
       | _ => false
-    let elem := fun (p : Pattern) (j : Nat) => if simple p then p else .var s!"%rest{id}:e{j}"
+    let elem := fun (p : Pattern) (j : Nat) => if simple p then p else .var (.text s!"%rest{id}:e{j}")
     let firsts ← first.zipIdx.toArray.mapM fun (p, j) => do
-      located (col + 1 + j) (.let_ (.tuple [elem p j, .var (named (j + 1))])
+      located (col + 1 + j) (.let_ (.tuple [elem p j, .var (.text (named (j + 1)))])
         (← callPrelude (id + 4 + j) "rest_first" #[← mkName none (named j)]))
     -- (The last element comes off first.)
     let lasts ← last.reverse.zipIdx.toArray.mapM fun (p, j) => do
-      located (col + 1 + k + j) (.let_ (.tuple [.var (named (k + j + 1)), elem p (k + j)])
+      located (col + 1 + k + j) (.let_ (.tuple [.var (.text (named (k + j + 1))), elem p (k + j)])
         (← callPrelude (id + 4 + k + j) "rest_last" #[← mkName none (named (k + j))]))
     let whole := named count
     let taken := s!"%rest{id}:whole"
@@ -1060,7 +1060,7 @@ partial def restClausesOf (all : List Pattern) (total : Nat) : List ClauseId →
       let cl ← mk (.closure (2 * exactBase + id) #[these, others])
       let given ← asking.toArray.mapM fun (pj : Pattern × Nat) => mkName none s!"%rest{id}:e{pj.2}"
       pure #[← mkS (.expr (← mk (.call 0 cl given)))]
-    let fits ← mkC [.ctor "RestFits" none [.var (named 0)]]
+    let fits ← mkC [.ctor "RestFits" none [.var (.text (named 0))]]
       (firsts ++ lasts ++ #[← located (col + 1 + count) (.let_ rest (← mkName none whole))] ++ matched)
     -- (Of exactly so many, every other length is the clauses' after it.)
     let covered ← if isExact then pure #[] else (List.range count).toArray.mapM fun j => do
@@ -1073,18 +1073,18 @@ partial def restClausesOf (all : List Pattern) (total : Nat) : List ClauseId →
         else pure clauses
       mkS (.let_ .wild (← mk (.closure (id + 4 + count + j) clauses)))
     let never := s!"%rest{id}:never"
-    let unreached ← mkC [.var never]
+    let unreached ← mkC [.var (.text never)]
       (covered.push (← mkS (.expr (← callPrelude (id + 3) "rest_unreached" #[← mkName none never]))))
     let back := s!"%rest{id}:back"
     let after ← mk (.closure (id + 2) ((← restClausesOf all total following).toArray.push unreached))
-    let short ← mkC [.ctor "RestShort" none [.var back]]
+    let short ← mkC [.ctor "RestShort" none [.var (.text back)]]
       #[← mkS (.expr (← mk (.call 0 (← mkName none afterName) #[← mkName none back])))]
     let both ← mk (.closure (id + 1) #[fits, short])
     let fitsCall ← callPrelude id (if isExact then "rest_exact" else "rest_fits") #[← mkName none taken, ← mk (.int count)]
     -- (What it asks is known before the clauses are looked at: their
     -- patterns are of what it is of.)
     let asked := s!"%rest{id}:asked"
-    pure [← mkC [.var taken] #[← mkS (.let_ (.var afterName) after), ← mkS (.let_ (.var asked) fitsCall),
+    pure [← mkC [.var (.text taken)] #[← mkS (.let_ (.var (.text afterName)) after), ← mkS (.let_ (.var (.text asked)) fitsCall),
       ← mkS (.expr (← mk (.call 0 both #[← mkName none asked])))]]
 
 def restClauses (clauses : List ClauseId) : P (List ClauseId) := do

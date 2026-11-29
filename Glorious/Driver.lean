@@ -124,8 +124,8 @@ after a dot, read off its nodes where they are kept: more than it can mean,
 never less. -/
 def namesInBody (acc : List String) (b : Syntax.Flat.Body) : List String :=
   b.exprs.foldl (fun acc n => match n with
-    | .name _ x | .ref _ x => x :: acc
-    | .refField _ _ x path _ => x :: path.map (fun | .field f => f | .ctor c _ => c) ++ acc
+    | .name _ x | .ref _ x => b.shown x :: acc
+    | .refField _ _ x path _ => b.shown x :: path.map (fun | .field f => f | .ctor c _ => c) ++ acc
     | .fieldOf _ _ x => x :: acc
     | _ => acc) acc
 
@@ -639,7 +639,7 @@ def namesOf (items : List Syntax.Item) (info : Syntax.ModuleInfo) (base : Syntax
   -- (And every name a body names that it does not bind: a pack of what an
   -- `is` found is a type of its own, `Syntax.packName`.)
   let free := fun (names : Syntax.Names) (b : Syntax.Flat.Body) =>
-    (b.fvClauses b.roots).foldl (fun t x => t.intern x false) names
+    ((b.fvClauses b.roots).filterMap (·.text?)).foldl (fun t x => t.intern x false) names
   for item in items do
     match item with
     | .unit k => library := info.libraryUnits.contains k

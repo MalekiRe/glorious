@@ -160,7 +160,7 @@ mutual
 
 /-- How often an expression uses the binding `x`: 0, 1, or 2 for more.
 `resumptive` says which operation names have arms that may run repeatedly. -/
-partial def usesExpr (b : Body) (resumptive : String → Bool) (x : String) (e : ExprId) : Nat :=
+partial def usesExpr (b : Body) (resumptive : String → Bool) (x : Ident) (e : ExprId) : Nat :=
   match b.expr e with
   | .name q y => if q.isNone && y == x then 1 else 0
   | .closure _ clauses => (clauses.map (usesClause b resumptive x)).foldl max 0
@@ -175,11 +175,11 @@ partial def usesExpr (b : Body) (resumptive : String → Bool) (x : String) (e :
   | .labelScope _ body => usesStmts b resumptive x body.toList
   | _ => b.foldDirect (fun n a => addUses n (usesExpr b resumptive x a)) 0 e
 
-partial def usesClause (b : Body) (resumptive : String → Bool) (x : String) (c : ClauseId) : Nat :=
+partial def usesClause (b : Body) (resumptive : String → Bool) (x : Ident) (c : ClauseId) : Nat :=
   let ⟨pats, body⟩ := b.clause c
   if (pats.flatMap Elab.patVars).contains x then 0 else usesStmts b resumptive x body.toList
 
-partial def usesStmts (b : Body) (resumptive : String → Bool) (x : String) : List StmtId → Nat
+partial def usesStmts (b : Body) (resumptive : String → Bool) (x : Ident) : List StmtId → Nat
   | [] => 0
   | s :: rest =>
     match b.stmt s with
@@ -222,11 +222,11 @@ inductive AVal where
   | tracked
   /-- A constructed value; a tuple has the empty tag. -/
   | data (tag : String) (args : List AVal)
-  | clo (body : Flat.Body) (clauses : Array Flat.ClauseId) (env : List (String × AVal))
+  | clo (body : Flat.Body) (clauses : Array Flat.ClauseId) (env : List (Ident × AVal))
   | fn (name : String)
   /-- No value: the path left for somewhere else, an operation's handler
   (named by the operation), a label's scope (`@name`), or somewhere unknown. -/
-  | gone (target : String)
+  | gone (target : Ident)
   /-- A callable that runs in an environment it is lent, or a value one may be
   in: calling it may be the call whose place on the path is asked about. -/
   | probe
@@ -277,7 +277,10 @@ def intrinsics : Std.HashSet String :=
     ++ ["cancel", "replace", "swap", "overwrite", "read_out", "transmute", "static_bytes", Syntax.foreignCall, "%never"])
 
 /-- Where a path that ends at a call of a `probe` is said to leave to. -/
-def probeTarget : String := "%probe"
+def probeTarget : Ident := .text "%probe"
+
+/-- Where a path goes that leaves for somewhere not known. -/
+def anywhere : Ident := .text "*"
 
 def isGone : AVal → Bool
   | .gone _ => true
@@ -288,7 +291,7 @@ def isTracked : AVal → Bool
   | _ => false
 
 /-- The target of the first value that is no value, if any is. -/
-def goneOf (vs : List AVal) : Option String :=
+def goneOf (vs : List AVal) : Option Ident :=
   vs.findSome? fun
     | .gone t => some t
     | _ => none
@@ -323,7 +326,8 @@ partial def AVal.key? : AVal → Option String
   | .tracked => some "t"
   | .probe => some "p"
   | .fn n => some s!"f{n.length}:{n}"
-  | .gone t => some s!"g{t.length}:{t}"
+  | .gone (.text t) => some s!"g{t.length}:{t}"
+  | .gone (.loc i) => some s!"l{i}"
   | .data tag args => do
     let ks ← args.mapM AVal.key?
     pure s!"d{tag.length}:{tag}({args.length}:{String.join ks})"
@@ -336,14 +340,15 @@ partial def ACtx.ctorOf (ctx : ACtx) (name : String) : Option String :=
   if ctx.ctors.contains name then some name
   else
     match (ctx.aliases[name]?).map Syntax.aliasValue with
-    | some (.name _ y) => ctx.ctorOf y
+    | some (.name _ (.text y)) => ctx.ctorOf y
     | _ => none
 
 /-- The names a pattern binds, leaving out constructors and constants. -/
-partial def binders (ctx : ACtx) : Pattern → List String
+partial def binders (ctx : ACtx) : Pattern → List Ident
   | .wild | .int _ | .scalar .. => []
-  | .var x =>
-    if (ctx.ctorOf x).isSome || (ctx.aliases[x]?).isSome then [] else [x]
+  | .var (.loc i) => [.loc i]
+  | .var (.text x) =>
+    if (ctx.ctorOf x).isSome || (ctx.aliases[x]?).isSome then [] else [.text x]
   | .ctor _ _ ps | .tuple ps | .marked _ ps | .array ps _ => ps.flatMap (binders ctx)
 
 inductive Fit where
@@ -361,10 +366,11 @@ def Fit.and : Fit → Fit → Fit
 mutual
 
 /-- Does a value match a pattern, and what does the pattern bind? -/
-partial def fit (ctx : ACtx) : Pattern → AVal → Fit × List (String × AVal)
+partial def fit (ctx : ACtx) : Pattern → AVal → Fit × List (Ident × AVal)
   | .wild, _ => (.yes, [])
   | .int _, _ | .scalar .., _ | .marked _ _, _ => (.maybe, [])
-  | .var x, v =>
+  | .var (.loc i), v => (.yes, [(.loc i, v)])
+  | .var (.text x), v =>
     match ctx.ctorOf x with
     | some c => fitData ctx c [] v
     | none =>
@@ -373,7 +379,7 @@ partial def fit (ctx : ACtx) : Pattern → AVal → Fit × List (String × AVal)
         match (exprToPat e).toOption with
         | some p => fit ctx p v
         | none => (.maybe, [])
-      | none => (.yes, [(x, v)])
+      | none => (.yes, [(.text x, v)])
   | .ctor x _ ps, v =>
     match ctx.ctorOf x with
     | some c => fitData ctx c ps v
@@ -382,15 +388,15 @@ partial def fit (ctx : ACtx) : Pattern → AVal → Fit × List (String × AVal)
   | .tuple ps, v => fitData ctx "" ps v
 
 partial def fitData (ctx : ACtx) (tag : String) (ps : List Pattern) (v : AVal) :
-    Fit × List (String × AVal) :=
+    Fit × List (Ident × AVal) :=
   match v with
   | .data tag' args =>
     if tag' == tag && args.length == ps.length then fitAll ctx ps args else (.no, [])
   | _ => (.maybe, (ps.flatMap (binders ctx)).map (·, AVal.unknown))
 
 partial def fitAll (ctx : ACtx) (ps : List Pattern) (vs : List AVal) :
-    Fit × List (String × AVal) :=
-  (ps.zip vs).foldl (fun (acc : Fit × List (String × AVal)) (p, v) =>
+    Fit × List (Ident × AVal) :=
+  (ps.zip vs).foldl (fun (acc : Fit × List (Ident × AVal)) (p, v) =>
     let (f, binds) := fit ctx p v
     (acc.1.and f, binds ++ acc.2)) (.yes, [])
 
@@ -433,11 +439,14 @@ def holdsTracked : AVal → Bool := holdsVal fun | .tracked => true | _ => false
 where it was made. -/
 def activeMark : String := "%active"
 
+/-- The same, as the name a callable's environment has it under. -/
+def activeKey : Ident := .text activeMark
+
 /-- A callable runs as part of the functions it was made in, wherever it is
 called: so a function that calls itself from a block it gives away is seen to,
 and a block given to a function may call that function anew. -/
-def ACtx.inside (ctx : ACtx) (env : List (String × AVal)) : ACtx :=
-  match env.lookup activeMark with
+def ACtx.inside (ctx : ACtx) (env : List (Ident × AVal)) : ACtx :=
+  match env.lookup activeKey with
   | some (.data _ fns) =>
     { ctx with active := fns.filterMap fun
         | .fn name => some name
@@ -501,7 +510,7 @@ partial def cap (ctx : ACtx) (depth : Nat) (alts : Alts) : A Alts := do
     let merged : Alts := match on with
       | some n => [(.unknown, n)]
       | none => []
-    pure (merged ++ (if left.isEmpty then [] else [(.gone "*", ctx.fold (left.map (·.2)))]))
+    pure (merged ++ (if left.isEmpty then [] else [(.gone anywhere, ctx.fold (left.map (·.2)))]))
 
 /-- A call the count cannot follow: its arguments escape. -/
 partial def unfollowed (ctx : ACtx) (depth : Nat) (args : List AVal) (quiet : Bool := false) :
@@ -517,10 +526,10 @@ partial def unfollowed (ctx : ACtx) (depth : Nat) (args : List AVal) (quiet : Bo
   for a in args do
     n := n + (← escapes ctx depth a)
   -- What is called may not come back.
-  pure (if ctx.lower && !quiet then [(.unknown, n), (.gone "*", n)] else [(.unknown, n)])
+  pure (if ctx.lower && !quiet then [(.unknown, n), (.gone anywhere, n)] else [(.unknown, n)])
 
 partial def applyClauses (ctx : ACtx) (depth : Nat) (b : Body) (clauses : Array ClauseId)
-    (env : List (String × AVal)) (args : List AVal) : A Alts := do
+    (env : List (Ident × AVal)) (args : List AVal) : A Alts := do
   let mut out : Alts := []
   for clause in clauses do
     let ⟨pats, body⟩ := b.clause clause
@@ -597,7 +606,7 @@ partial def callValue (ctx : ACtx) (depth : Nat) (f : AVal) (args : List AVal) :
 
 /-- Evaluate expressions left to right, over every combination of paths. A
 path that left on the way has only the value that says so. -/
-partial def runList (ctx : ACtx) (depth : Nat) (b : Body) (env : List (String × AVal)) :
+partial def runList (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident × AVal)) :
     List ExprId → A (List (List AVal × Nat))
   | [] => pure [([], 0)]
   | e :: es => do
@@ -622,18 +631,19 @@ partial def runList (ctx : ACtx) (depth : Nat) (b : Body) (env : List (String ×
             total := total + (← escapes ctx depth v)
           ns := total :: ns
       let merged := if ns.isEmpty then [] else [((e :: es).map fun _ => AVal.unknown, ctx.fold ns)]
-      pure (merged ++ (if left.isEmpty then [] else [([AVal.gone "*"], ctx.fold left)]))
+      pure (merged ++ (if left.isEmpty then [] else [([AVal.gone anywhere], ctx.fold left)]))
 
-partial def runExpr (ctx : ACtx) (depth : Nat) (b : Body) (env : List (String × AVal)) (e : ExprId) : A Alts :=
+partial def runExpr (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident × AVal)) (e : ExprId) : A Alts :=
   match b.expr e with
   | .int _ | .mark _ | .type _ => pure [(.unknown, 0)]
   | .name q x => do
     tick
     -- Naming the binding is not yet a use; calling it, taking it apart, or
     -- letting it go where the count cannot follow is.
-    match (if q.isNone then env.lookup x else none) with
-    | some v => pure [(v, 0)]
-    | none =>
+    match (if q.isNone then env.lookup x else none), x with
+    | some v, _ => pure [(v, 0)]
+    | none, .loc _ => pure [(.unknown, 0)]
+    | none, .text x =>
       if let some c := ctx.ctorOf x then pure [(.data c [], 0)]
       else if (ctx.ops[x]?).isSome then pure [(.unknown, 0)]
       else if (ctx.bodyOf x).isSome then pure [(.fn x, 0)]
@@ -672,21 +682,21 @@ partial def runExpr (ctx : ACtx) (depth : Nat) (b : Body) (env : List (String ×
         else []
       let env := if captured.isEmpty then env
         else env.map fun (y, v) => if captured.any (·.1 == y) then (y, AVal.unknown) else (y, v)
-      pure [(.clo b clauses ((activeMark, .data activeMark (ctx.active.map AVal.fn)) :: env),
+      pure [(.clo b clauses ((activeKey, .data activeMark (ctx.active.map AVal.fn)) :: env),
         if captured.isEmpty then 0 else 1)]
   | .handle subject arms => do
     let subject ← runExpr ctx depth b env subject
     let mut completions : Array ClauseId := #[]
     let mut repeated := 0
     let mut terminal : Alts := []
-    let mut handled : List String := []
+    let mut handled : List Ident := []
     for arm in arms do
       let ⟨pats, body⟩ := b.clause arm
       match pats with
       | [.ctor name _ ps] =>
         match ctx.ops[name]? with
         | some resumptive =>
-          handled := name :: handled
+          handled := .text name :: handled
           let params := (ps.flatMap (binders ctx)).map (·, AVal.unknown)
           let alts ← runStmts ctx depth b (params ++ env) body.toList
           if resumptive then
@@ -724,10 +734,10 @@ partial def runExpr (ctx : ACtx) (depth : Nat) (b : Body) (env : List (String ×
       -- A path that left for this label goes on from here.
       pure (alts.map fun (v, n) =>
         match v with
-        | .gone t => if t == "@" ++ l then (AVal.unknown, n) else (v, n)
+        | .gone t => if t == l then (AVal.unknown, n) else (v, n)
         | _ => (v, n))
     -- (A block the front end makes, `%block`, is left through no label.)
-    else if l == "%block" then pure alts
+    else if l == .text "%block" then pure alts
     else
       -- Leaving through the label gives a value the count does not follow.
       pure (alts ++ [(.unknown, maxUses alts)])
@@ -751,7 +761,7 @@ partial def runExpr (ctx : ACtx) (depth : Nat) (b : Body) (env : List (String ×
       | some n => [(AVal.unknown, n)]
       | none => []) ++ left)
 
-partial def runCall (ctx : ACtx) (depth : Nat) (b : Body) (env : List (String × AVal)) (f : ExprId)
+partial def runCall (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident × AVal)) (f : ExprId)
     (args : List ExprId) (id : Nat) : A Alts := do
   tick
   let sure := ctx.lower && ctx.sure.contains id
@@ -762,7 +772,7 @@ partial def runCall (ctx : ACtx) (depth : Nat) (b : Body) (env : List (String ×
     pure (alts.map fun (v, n) => if isGone v then (AVal.unknown, n) else (v, n))
   else pure alts
 
-partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (String × AVal)) (f : ExprId)
+partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident × AVal)) (f : ExprId)
     (args : List ExprId) (sure : Bool) : A Alts := do
   let general : A Alts := do
     let mut out : Alts := []
@@ -828,7 +838,7 @@ partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (String 
   match b.expr f with
   | .label l =>
     -- Applying a label leaves for its scope.
-    if ctx.lower then handedOn fun n => [(.gone ("@" ++ l), n)] else general
+    if ctx.lower then handedOn fun n => [(.gone l, n)] else general
   -- A value written with its type is the value: nothing is called.
   | .mark .ascribe | .mark .inst | .mark .move =>
     match args with
@@ -838,8 +848,9 @@ partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (String 
   | .mark .copied => pure [(.unknown, 0)]
   -- (Asking what a reference points to was built by only looks.)
   | .mark .ctorIs | .mark .shapes => if ctx.lower then handedOn fun n => [(.unknown, n)] else general
-  | .name q x =>
-    if q.isNone && (env.lookup x).isSome then general
+  | .name _ (.loc _) => general
+  | .name q (.text x) =>
+    if q.isNone && (env.lookup (.text x)).isSome then general
     else if let some c := ctx.ctorOf x then
       let alts ← runList ctx depth b env args
       pure (alts.map fun (vs, n) =>
@@ -860,7 +871,7 @@ partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (String 
         -- The handler need not resume: the path may end here. Unless the
         -- operation is declared `[1, 1]`: then it has to.
         if resumptive && ctx.exact.contains x then handedOn fun n => [(AVal.unknown, n)]
-        else handedOn fun n => (if resumptive then [(AVal.unknown, n)] else []) ++ [(.gone x, n)]
+        else handedOn fun n => (if resumptive then [(AVal.unknown, n)] else []) ++ [(.gone (.text x), n)]
       else
         let mut worst := 0
         let found ← runList ctx depth b env args
@@ -874,7 +885,7 @@ partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (String 
     else general
   | _ => general
 
-partial def runStmts (ctx : ACtx) (depth : Nat) (b : Body) (env : List (String × AVal)) :
+partial def runStmts (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident × AVal)) :
     List StmtId → A Alts
   | [] => pure [(.data "" [], 0)]
   | s :: rest =>
@@ -958,8 +969,8 @@ end
 /-- The most uses of `x` along any path through `body`, or with `ctx.lower` the
 fewest, if the count finishes. `outer` are the other local names in scope,
 about which nothing is known. -/
-def pathUsesWith (ctx : ACtx) (outer : List String) (x : String) (b : Flat.Body) (body : List Flat.StmtId)
-    (known : List (String × AVal) := []) : Option Nat × Array String :=
+def pathUsesWith (ctx : ACtx) (outer : List Ident) (x : Ident) (b : Flat.Body) (body : List Flat.StmtId)
+    (known : List (Ident × AVal) := []) : Option Nat × Array String :=
   let env := known ++ (x, AVal.tracked) :: outer.map (·, AVal.unknown)
   let count : A Nat := do
     let mut ns : List Nat := []
@@ -977,15 +988,15 @@ def pathUsesWith (ctx : ACtx) (outer : List String) (x : String) (b : Flat.Body)
 `probes`, if the count finishes: none if no use comes before such a call. A
 path that leaves the body with something a probe may be called through ends
 there too, since the call may follow. -/
-def usesBeforeProbeWith (ctx : ACtx) (outer : List String) (x : String) (b : Flat.Body) (body : List Flat.StmtId)
-    (known : List (String × AVal)) : Option Nat × Array String :=
+def usesBeforeProbeWith (ctx : ACtx) (outer : List Ident) (x : Ident) (b : Flat.Body) (body : List Flat.StmtId)
+    (known : List (Ident × AVal)) : Option Nat × Array String :=
   let ctx := { ctx with lower := false, probing := true }
   let env := known ++ (x, AVal.tracked) :: outer.map (·, AVal.unknown)
   let count : A Nat := do
     let mut worst := 0
     for (v, n) in ← runStmts ctx 8 b env body do
       match v with
-      | .gone t => if t == probeTarget || t == "*" then worst := max worst n
+      | .gone t => if t == probeTarget || t == anywhere then worst := max worst n
       | _ =>
         if holdsProbe v then
           worst := max worst (n + (← escapes { ctx with lenient := true } 8 v))
@@ -997,14 +1008,14 @@ def usesBeforeProbeWith (ctx : ACtx) (outer : List String) (x : String) (b : Fla
 /-- `pathUsesWith`, what it followed noted (`St.followed`): what a group's
 check read of other functions' bodies, which what is kept of it is keyed
 by (`checkGroupKept`). -/
-def pathUses (ctx : ACtx) (outer : List String) (x : String) (b : Flat.Body) (body : List Flat.StmtId)
-    (known : List (String × AVal) := []) : M (Option Nat) := do
+def pathUses (ctx : ACtx) (outer : List Ident) (x : Ident) (b : Flat.Body) (body : List Flat.StmtId)
+    (known : List (Ident × AVal) := []) : M (Option Nat) := do
   let (r, f) := pathUsesWith ctx outer x b body known
   unless f.isEmpty do modify fun s => { s with followed := s.followed ++ f }
   pure r
 
-def usesBeforeProbe (ctx : ACtx) (outer : List String) (x : String) (b : Flat.Body) (body : List Flat.StmtId)
-    (known : List (String × AVal)) : M (Option Nat) := do
+def usesBeforeProbe (ctx : ACtx) (outer : List Ident) (x : Ident) (b : Flat.Body) (body : List Flat.StmtId)
+    (known : List (Ident × AVal)) : M (Option Nat) := do
   let (r, f) := usesBeforeProbeWith ctx outer x b body known
   unless f.isEmpty do modify fun s => { s with followed := s.followed ++ f }
   pure r
@@ -1018,12 +1029,12 @@ partial def stillExpr (b : Body) (quiet : String → Bool) (e : ExprId) : Bool :
   | .tuple es => es.all (stillExpr b quiet)
   | .call _ f args =>
     match b.expr f with
-    | .name _ g => quiet g && args.all (stillExpr b quiet)
+    | .name _ g => (g.text?.any quiet) && args.all (stillExpr b quiet)
     | .mark .ctorIs | .mark .shapes => args.all (stillExpr b quiet)
     | _ => false
   | _ => false
 
-def isName (b : Flat.Body) (x : String) (e : Flat.ExprId) : Bool := b.bare? e == some x
+def isName (b : Flat.Body) (x : Ident) (e : Flat.ExprId) : Bool := b.bare? e == some x
 
 open Flat in
 mutual
@@ -1031,12 +1042,12 @@ mutual
 /-- Whether `x` is used by this expression before anything in it could fail to
 come back: `some true` if so, `some false` if something that may not come back
 runs first, `none` if neither happens. -/
-partial def firstUse (b : Body) (quiet : String → Bool) (x : String) (e : ExprId) : Option Bool :=
+partial def firstUse (b : Body) (quiet : String → Bool) (x : Ident) (e : ExprId) : Option Bool :=
   match b.expr e with
   | .tuple es => firstParts b quiet x true false es.toList
   | .call _ f args | .tailCall _ f args =>
     firstParts b quiet x (match b.expr f with
-      | .name _ g => quiet g
+      | .name _ g => g.text?.any quiet
       | .mark .ctorIs | .mark .shapes => true
       | _ => false) false (f :: args.toList)
   | .proj e _ => if isName b x e then some true else firstUse b quiet x e
@@ -1048,7 +1059,7 @@ partial def firstUse (b : Body) (quiet : String → Bool) (x : String) (e : Expr
 /-- The parts of a tuple or call, in order. `x` among them is handed on once
 all are computed, so nothing after it may fail to come back. `builds` says the
 whole only builds a value; otherwise it is a call that may not come back. -/
-partial def firstParts (b : Body) (quiet : String → Bool) (x : String) (builds pending : Bool) :
+partial def firstParts (b : Body) (quiet : String → Bool) (x : Ident) (builds pending : Bool) :
     List ExprId → Option Bool
   | [] => if pending then some true else if builds then none else some false
   | e :: rest =>
@@ -1066,7 +1077,7 @@ open Flat in
 /-- Is `x` certainly used before anything in these statements could fail to
 come back? Decided from their shape, in the order they are evaluated: a quick
 yes that saves counting along paths. -/
-partial def usedFirst (b : Body) (quiet : String → Bool) (x : String) : List StmtId → Bool
+partial def usedFirst (b : Body) (quiet : String → Bool) (x : Ident) : List StmtId → Bool
   | [] => false
   | s :: rest =>
     match b.stmt s, rest with
@@ -1099,17 +1110,17 @@ partial def usedFirst (b : Body) (quiet : String → Bool) (x : String) : List S
 /-- One binding of `checkUses`: that its type allows how often it is used, with
 `s` the state the bindings were checked from. -/
 def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.StmtId) (s : St) (ctx : ACtx)
-    (names : List String) (x : String) (b : Binding) : M Unit := do
+    (names : List Ident) (x : Ident) (b : Binding) : M Unit := do
   let resumptive := fun (name : String) =>
     match s.ops.lookup name with
     | some sig => sig.result.isSome
     | none => false
   -- (A value clauses are given again, after one of them reached through a
   -- reference in it and was not for what it found: said as that.)
-  let twice := fun (x : String) =>
+  let twice := fun (x : Ident) =>
     if code.madeAs? x == some .again then
       "a clause reaches through a reference inside the value, and where it is not for what it finds the clauses after it are given the value again"
-    else s!"`{x}` is used more than once"
+    else s!"`{code.shown x}` is used more than once"
   let t := match b with
     | .val t _ => some t
     | .poly p => some p.ty
@@ -1199,7 +1210,7 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
     -- (The machine counts each read of a value that holds a resumption
     -- as a use of all of it.)
     if usesStmts code resumptive x body ≥ 2 then
-      modify fun st => { st with takenApart := st.takenApart.push (subject, whyAt pos s!"`{x}` is used more than once") }
+      modify fun st => { st with takenApart := st.takenApart.push (subject, whyAt pos s!"`{code.shown x}` is used more than once") }
     let others ← (try otherFields subject 0 catch _ => pure none)
     let count := match others with
       | some rest => rest.length + 1
@@ -1238,9 +1249,9 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
             | none => true
           if twice then
             modify fun st => { st with pos := at_ }
-            mustDup ft s!"`{x}.{part}` is used more than once"
+            mustDup ft s!"`{code.shown x}.{part}` is used more than once"
             modify fun st => { st with pos := pos }
-        if s.anyMust && !x.startsWith "%" then
+        if s.anyMust && !(code.shown x).startsWith "%" then
           modify fun st =>
             { st with lowerChecks := st.lowerChecks.push (pos, x, ft, subject, names.filter (· != x), ob, only) }
   else if !copiedParts then
@@ -1271,11 +1282,11 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
         | some n => if n ≥ 2 then mustDup t (twice x)
         -- (The count gave up: said as that, not as a second use it did not
         -- find.)
-        | none => mustDup t s!"`{x}` is used in more than one place, and the paths through the function are too many for the compiler to follow far enough to see that it is used at most once on each (give it to a function of its own where it is used, or say where it is taken with `replace`)"
+        | none => mustDup t s!"`{code.shown x}` is used in more than one place, and the paths through the function are too many for the compiler to follow far enough to see that it is used at most once on each (give it to a function of its own where it is used, or say where it is taken with `replace`)"
     -- A value that has to be used: is it, however the body goes? Looked at
     -- once the function's types are known. A name the compiler made up
     -- stands for nothing the program wrote.
-    if s.anyMust && !x.startsWith "%" then
+    if s.anyMust && !(code.shown x).startsWith "%" then
       modify fun st =>
         { st with lowerChecks := st.lowerChecks.push (pos, x, t, t, names.filter (· != x), code, body) }
 
@@ -1295,11 +1306,15 @@ def checkUses (code : Flat.Body) (pos : Option Syntax.Here) (outer : Scope) (bin
   for (x, b) in binds do
     checkUsesOf code pos body s ctx names x b
 
+/-- What the count of uses of an environment tracks it by: no local of a
+program's. -/
+def envKey : Ident := .text "%env"
+
 /-- A callable of `arity` arguments that uses the environment `%env` when it
 is called. -/
 def usesEnv (arity : Nat) : AVal :=
-  let b := Flat.ofClauses [.mk (List.replicate arity Pattern.wild) [.expr (.proj (.name none "%env") 0)]]
-  .clo b b.roots [("%env", AVal.tracked)]
+  let b := Flat.ofClauses [.mk (List.replicate arity Pattern.wild) [.expr (.proj (.name none envKey) 0)]]
+  .clo b b.roots [(envKey, AVal.tracked)]
 
 /-- Does a value of this type hold a callable that can jump to a label? -/
 partial def tyJumps (t : Ty) : M Bool := do
@@ -1349,7 +1364,7 @@ def checkStays (stays : Array (Ty × Syntax.Said)) : M Unit := do
 
 /-- The edges whose source is the capture variable `c` itself, in the order
 made: each by its number, with what it is and the name it is under. -/
-def edgesOfSource (c : Nat) : M (List (Nat × Captured × Option (String × Nat))) := do
+def edgesOfSource (c : Nat) : M (List (Nat × Captured × Option (Ident × Nat))) := do
   let s ← get
   let mine := ((s.capOut.getD (← findCap c) #[]).toList.mergeSort (· ≤ ·)).eraseDups
   pure (mine.filterMap fun i => match s.capEdges.get? i with
@@ -1362,7 +1377,7 @@ gives away and another does not: kept in a variable with a flag, set where it is
 destroys it where its block ends if it is not (the elaborator's, from the
 drop site `SiteName.given`, `Elab.flagged`), as Rust's drop flags do: it
 stays the value it was checked as. -/
-def flagPlace (owner : FnName) (line col : Nat) (x : String) (t : Ty) (pos : Option Syntax.Here)
+def flagPlace (owner : FnName) (line col : Nat) (x : Ident) (t : Ty) (pos : Option Syntax.Here)
     (b : Flat.Body) (body : List Flat.StmtId) : M Bool := do
   -- (A parameter, at no place: its variable starts where the clause's first
   -- statement is, `Elab.heldFirst`, and its flag is said there.)
@@ -1509,7 +1524,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
             | some h => (h.line, h.col)
             | none => (0, 0)
           if ← flagPlace s.owner line col x whole pos b body then continue
-          throwThe Syntax.Said (whyAt pos s!"`{x}` is used on one path and not on another, and its type may have a `drop` to run: where it is not used nothing would run it. Use it on every path, let it go there with a function that takes it, or keep it in a variable (`let mut {x}`), which is destroyed where it was not used")
+          throwThe Syntax.Said (whyAt pos s!"`{b.shown x}` is used on one path and not on another, and its type may have a `drop` to run: where it is not used nothing would run it. Use it on every path, let it go there with a function that takes it, or keep it in a variable (`let mut {b.shown x}`), which is destroyed where it was not used")
     unless (free && !heldDrop) || (← tyMustUse roots [] t).isSome do
       -- A value with a `drop` to run that is used on one path and not on
       -- another: where it is not, nothing would run its `drop`, since the
@@ -1532,9 +1547,9 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
             else pathUses { ctx with handed := true, capturesOwned := true } names x b body
           if count == some 0 then
             if heldDrop && name == "%generic" then
-              throwThe Syntax.Said (whyAt pos s!"`{x}` holds a value of a type the function is generic in, which may have a `drop` to run, and is not used on every path (a function it is given uses it only if it calls it or hands it on): where it is not used nothing would run the `drop`. Use it on every path, or give it up there with `cancel({x})`, which destroys what it holds")
+              throwThe Syntax.Said (whyAt pos s!"`{b.shown x}` holds a value of a type the function is generic in, which may have a `drop` to run, and is not used on every path (a function it is given uses it only if it calls it or hands it on): where it is not used nothing would run the `drop`. Use it on every path, or give it up there with `cancel({b.shown x})`, which destroys what it holds")
             if heldDrop then
-              throwThe Syntax.Said (whyAt pos s!"`{x}` holds a `{name}`, which has a `drop` to run, and is not used on every path (a function it is given uses it only if it calls it or hands it on): where it is not used nothing would run the `drop`. Use it on every path, or give it up there with `cancel({x})`, which destroys what it holds")
+              throwThe Syntax.Said (whyAt pos s!"`{b.shown x}` holds a `{name}`, which has a `drop` to run, and is not used on every path (a function it is given uses it only if it calls it or hands it on): where it is not used nothing would run the `drop`. Use it on every path, or give it up there with `cancel({b.shown x})`, which destroys what it holds")
             -- (Said with which `let` it is: the program is read again with
             -- the value kept in a variable, which destroys it where no path
             -- used it.)
@@ -1546,7 +1561,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
             -- (One whose part with something to destroy is taken, `eat(p.a)`,
             -- has its flag set there too, `Elab.takenSite`.)
             if ← flagPlace owner line col x whole pos b body then continue
-            throwThe Syntax.Said (whyAt pos s!"`{x}` is used on one path and not on another, and a `{name}` has a `drop` to run: where it is not used nothing would run it. Use it on every path, let it go there with a function that takes it, or keep it in a variable (`let mut {x}`), which is destroyed where it was not used")
+            throwThe Syntax.Said (whyAt pos s!"`{b.shown x}` is used on one path and not on another, and a `{name}` has a `drop` to run: where it is not used nothing would run it. Use it on every path, let it go there with a function that takes it, or keep it in a variable (`let mut {b.shown x}`), which is destroyed where it was not used")
       continue
     -- (A value whose type has nothing to destroy, its type parameters each
     -- said to be copied, `A: Use<[0, *]>`: let go on a path that does not
@@ -1575,43 +1590,46 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
           relied := true
     if unused then
       modify fun st => { st with pos := pos }
-      mustDrop t s!"`{x}` is not used on every path"
+      mustDrop t s!"`{b.shown x}` is not used on every path"
   modify fun st => { st with drops := st.drops ++ earlier }
   -- Blocks of which one certainly runs: each has to hold what has to be used.
   modify fun st => { st with envHeld := #[] }
   for (pos, callee, caps) in s.envHeld do
-    let mut held : List (List String) := []
+    let shown := (← get).body.shown
+    let mut held : List (List (Option Ident)) := []
     for cap in caps do
       let root ← findCap cap
-      let mut names : List String := []
+      let mut names : List (Option Ident) := []
       for ((_, (src, what)), (_, name)) in s.capEdges.entries.zip s.capEdgeNames.entries do
         if (← findCap src) == root then
           if let .ty t := what then
             modify fun st => { st with seen := {} }
             if (← tyMustUse roots [] t).isSome then
-              names := ((name.map (·.1)).getD "%unnamed") :: names
+              names := name.map (·.1) :: names
       held := held ++ [names]
     for names in held do
       for x in names do
-        unless x != "%unnamed" && held.all (·.contains x) do
-          let what := if x == "%unnamed" then "a value" else s!"`{x}`"
+        unless x.isSome && held.all (·.contains x) do
+          let what := match x with
+            | some x => s!"`{shown x}`"
+            | none => "a value"
           throwThe Syntax.Said (whyAt pos s!"{what} has to be used, and one of the blocks given to `{callee}` holds it but not every one: only one of them runs")
   -- Callables that run in one environment, given whole: calling one uses it
   -- up. Each is taken to use the environment when called, and the uses are
   -- counted along every path, as for any value used once.
   for (env, members, must, names, b, body) in s.envGroups do
-    let listed := ", ".intercalate (members.map fun (x, _) => s!"`{x}`")
+    let listed := ", ".intercalate (members.map fun (x, _) => s!"`{b.shown x}`")
     let known := members.map fun (x, arity) =>
       (x, usesEnv arity)
     let outer := names.filter fun n => !members.any (·.1 == n)
-    match ← pathUses { ctx with lower := false } outer "%env" b body known with
+    match ← pathUses { ctx with lower := false } outer envKey b body known with
     | some n =>
       if n ≥ 2 then
         throw s!"{listed} run in the environment `{env}`, which is used up by the first that is called: on some path more than one call is made"
     | none =>
       throw s!"{listed} run in the environment `{env}`, which is used up by the first that is called: it could not be shown that no path calls more than one"
     if must then
-      match ← pathUses ctx outer "%env" b body known with
+      match ← pathUses ctx outer envKey b body known with
       | some n =>
         if n == 0 then
           throw s!"the environment `{env}` has to be used: on some path none of {listed} is called"
@@ -1623,12 +1641,12 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
   for (env, producers, members, names, b, body) in s.envAfter do
     let known :=
       (producers.map fun (x, arity) =>
-        let left := Flat.ofClauses [.mk (List.replicate arity Pattern.wild) [.expr (.name none "%left")]]
-        (x, AVal.clo left left.roots [("%left", AVal.gone "%after")]))
+        let left := Flat.ofClauses [.mk (List.replicate arity Pattern.wild) [.expr (.name none (.text "%left"))]]
+        (x, AVal.clo left left.roots [(.text "%left", AVal.gone (.text "%after"))]))
       ++ members.map fun (x, arity) => (x, usesEnv arity)
     let outer := names.filter fun n => !known.any (·.1 == n)
-    let listed := fun (xs : List (String × Nat)) => ", ".intercalate (xs.map fun (x, _) => s!"`{x}`")
-    match ← pathUses { ctx with lower := false } outer "%env" b body known with
+    let listed := fun (xs : List (Ident × Nat)) => ", ".intercalate (xs.map fun (x, _) => s!"`{b.shown x}`")
+    match ← pathUses { ctx with lower := false } outer envKey b body known with
     | some 0 => pure ()
     | _ =>
       throw s!"{listed members} runs in the environment `{env}`, which is there only once {listed producers} has run: on some path it is called first"
@@ -1641,8 +1659,8 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
       (owners.map fun (x, arity) => (x, usesEnv arity))
       ++ borrowers.map fun (x, _) => (x, AVal.probe)
     let outer := names.filter fun n => !known.any (·.1 == n)
-    let listed := fun (xs : List (String × Nat)) => ", ".intercalate (xs.map fun (x, _) => s!"`{x}`")
-    match ← usesBeforeProbe ctx outer "%env" b body known with
+    let listed := fun (xs : List (Ident × Nat)) => ", ".intercalate (xs.map fun (x, _) => s!"`{b.shown x}`")
+    match ← usesBeforeProbe ctx outer envKey b body known with
     | some 0 => pure ()
     | some _ =>
       throw s!"{listed borrowers} runs in the environment `{env}` lent to it, and {listed owners} is given `{env}` and uses it up: on some path {listed borrowers} is called after {listed owners}"
@@ -1666,7 +1684,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
         owners := (owner, c) :: owners
     match owners with
     | [(owner, c)] =>
-      let mut theirs : List (String × Nat) := []
+      let mut theirs : List (Ident × Nat) := []
       for (i, what, name) in ← edgesOfSource c do
         do
           if let .ty held := what then
@@ -1694,7 +1712,8 @@ partial def irrefutable : Pattern → M Bool
   | .wild => pure true
   | .int _ | .scalar .. | .ctor _ _ _ | .marked _ _ | .array .. => pure false
   | .tuple ps => ps.allM irrefutable
-  | .var x => do
+  | .var (.loc _) => pure true
+  | .var (.text x) => do
     if (← resolveCtor x none).isSome then return false
     return ((((← get).head? x).bind ((← get).aliases[·]?))).isNone
 

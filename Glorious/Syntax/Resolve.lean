@@ -481,7 +481,7 @@ def expandBlankets (items : List Item) : List Item := Id.run do
           | .call _ f #[] =>
             -- (Written as the resolver has written texts by now: the
             -- prelude's constructors by their own names.)
-            if b.bare? f == some selfNameFn then some (flatExpr (textValue ((lastSegment h.spell).toList.map Char.toNat)))
+            if b.bare? f == some (.text selfNameFn) then some (flatExpr (textValue ((lastSegment h.spell).toList.map Char.toNat)))
             else none
           | _ => none }
         let ms' := ms.map fun
@@ -576,11 +576,14 @@ def fillDefaults (items : List Item) (memo : FrontMemo := {}) : List Item × Fro
           | .fn m fps annots _ b =>
             match decls.find? (fun (md : MethodDecl) => md.name == m) with
             | some md =>
-              let ps := (List.range md.params.length).map fun i => s!"%arg{i}"
+              -- (Its parameters locals of the body made here.)
+              let texts := (List.range md.params.length).map fun i => s!"%arg{i}"
+              let ps := (List.range md.params.length).map Ident.loc
               let cid := 10000000000 * (index + 1) + 7000 + k
-              let call := Expr.call cid (.name none s!"%default:{tr.base}::{m}") (ps.map (Expr.name none))
+              let call := Expr.call cid (.name none (.text s!"%default:{tr.base}::{m}")) (ps.map (Expr.name none))
               let at_ := Expr.call 0 (.mark .inst) [call, .type (.tuple (self :: targs))]
-              Item.fn m fps (annots.map fun _ => none) none (Flat.ofClauses [.mk (ps.map Pattern.var) [.expr at_]])
+              Item.fn m fps (annots.map fun _ => none) none
+                { Flat.ofClauses [.mk (ps.map Pattern.var) [.expr at_]] with locals := texts.toArray }
             | none => Item.fn m fps annots none b
           -- (A type's default is written against `Self` too.)
           | (.typeAlias n takes body) => (.typeAlias n takes (TypeExpr.withSelf self body))

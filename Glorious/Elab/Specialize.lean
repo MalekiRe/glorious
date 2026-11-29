@@ -49,7 +49,7 @@ def oneExpr (b : Flat.Body) : Option (List Pattern × Flat.ExprId) :=
 `env` and the functions `fns`, if it is one: numbers, `int_add`, `int_sub`
 and `int_mul` of numbers, and calls of functions whose one clause takes plain
 names and is one expression. `fuel` bounds the calls followed. -/
-partial def foldInt (fns : Std.HashMap String Flat.Body) (env : List (String × Int)) (fuel : Nat)
+partial def foldInt (fns : Std.HashMap String Flat.Body) (env : List (Ident × Int)) (fuel : Nat)
     (b : Flat.Body) (e : Flat.ExprId) : Option Int :=
   match b.expr e with
   | .int n => some n
@@ -67,6 +67,7 @@ partial def foldInt (fns : Std.HashMap String Flat.Body) (env : List (String × 
       let vals ← args.toList.mapM (foldInt fns env (fuel - 1) b)
       let fits := fun (n : Int) =>
         if -9223372036854775808 ≤ n && n ≤ 9223372036854775807 then some n else none
+      let f ← f.text?
       match f, vals with
       | "int_add", [x, y] => fits (x + y)
       | "int_sub", [x, y] => fits (x - y)
@@ -91,13 +92,13 @@ def foldRewrite (known : Std.HashMap String Int) : Flat.FRewrite where
   onExpr _ b e :=
     match b.expr e with
     | .call id fe args =>
-      match b.bare? fe, args.toList with
+      match (b.bare? fe).bind (·.text?), args.toList with
       | some f, [] => known[f]?.map fun n => Flat.pushExpr (.int n)
       | f, inner :: rest =>
         if f.isNone && (b.mark? fe).isNone then none else
         match b.expr inner with
         | .call _ g #[] =>
-          match b.bare? g >>= (known[·]?) with
+          match (b.bare? g).bind (·.text?) >>= (known[·]?) with
           | some n =>
             if b.mark? fe == some .inst then some (Flat.pushExpr (.int n))
             else some (do
@@ -127,7 +128,7 @@ def foldConstants (items : List Syntax.Item) : List Syntax.Item :=
     | .fn name ps annots ret b =>
       -- (Only the functions that call one are written again.)
       let calls := fun (n : Flat.FExpr) => match n with
-        | .call _ fe #[] => (b.bare? fe).any known.contains
+        | .call _ fe #[] => ((b.bare? fe).bind (·.text?)).any known.contains
         | _ => false
       if b.roots.any (b.anyClause calls) then .fn name ps annots ret ((foldRewrite known).body b)
       else .fn name ps annots ret b
@@ -156,9 +157,8 @@ structure Split where
   fields : List String
   make : Array Flat.ExprId → Flat.Build Flat.ExprId
   apart : List Pattern → Pattern
-
-/-- The variable for field `f` of `x`. -/
-def fieldVar (x : String) (f : String) : String := s!"{x}.{f}"
+  /-- The variable of each field (`Split.vars`). -/
+  vars : Array Ident := #[]
 
 /-- Which field a step names: by its name, or by its number. -/
 def Split.index (sp : Split) (s : String) : Option Nat :=
@@ -166,28 +166,35 @@ def Split.index (sp : Split) (s : String) : Option Nat :=
   | some i => some i
   | none => s.toNat?.bind fun i => if i < sp.fields.length then some i else none
 
-def Split.var (sp : Split) (x : String) (i : Nat) : String :=
-  fieldVar x ((sp.fields[i]?).getD (toString i))
+/-- The variable of field `i`. -/
+def Split.var (sp : Split) (i : Nat) : Ident := sp.vars[i]!
+
+/-- The split with a variable of its own for each field of `x`, shown as
+`x.f`. -/
+def Split.withVars (sp : Split) (x : Ident) (b : Flat.Body) : Split × Flat.Body :=
+  sp.fields.foldl (fun (sp, b) f =>
+    let (v, b) := b.newLocal s!"{b.shown x}.{f}"
+    ({ sp with vars := sp.vars.push v }, b)) ({ sp with vars := #[] }, b)
 
 /-- What follows the making of `x`, with its fields as variables of their
 own, up to where a name `x` is made again. -/
-def splitRewrite (x : String) (sp : Split) : Flat.FRewrite where
+def splitRewrite (x : Ident) (sp : Split) : Flat.FRewrite where
   onExpr _ b e :=
     match b.expr e with
     | .proj e' i =>
-      if b.bare? e' == some x && i < sp.fields.length then some (Flat.pushExpr (.name none (sp.var x i))) else none
+      if b.bare? e' == some x && i < sp.fields.length then some (Flat.pushExpr (.name none (sp.var i))) else none
     | .fieldOf _ e' s =>
       match sp.index s, b.bare? e' == some x with
-      | some i, true => some (Flat.pushExpr (.name none (sp.var x i)))
+      | some i, true => some (Flat.pushExpr (.name none (sp.var i)))
       | _, _ => none
     | .refField id uniq y (s :: path) star =>
       match (Syntax.PathStep.field? s).bind sp.index, y == x && !star with
       | some i, true =>
-        some (Flat.pushExpr (if path.isEmpty then .ref uniq (sp.var x i) else .refField id uniq (sp.var x i) path false))
+        some (Flat.pushExpr (if path.isEmpty then .ref uniq (sp.var i) else .refField id uniq (sp.var i) path false))
       | _, _ => none
     | .name none y =>
       if y == x then some (do
-        let parts ← (List.range sp.fields.length).toArray.mapM fun i => Flat.pushExpr (.name none (sp.var x i))
+        let parts ← (List.range sp.fields.length).toArray.mapM fun i => Flat.pushExpr (.name none (sp.var i))
         sp.make parts)
       else none
     | _ => none
@@ -208,11 +215,12 @@ def splitRewrite (x : String) (sp : Split) : Flat.FRewrite where
       | .assign target value =>
         if b.bare? target != some x then none else some (do
           -- (Assigning the whole: its parts, each to its variable.)
-          let parts := (List.range sp.fields.length).map fun i => s!"%{sp.var x i}"
+          let parts ← (List.range sp.fields.length).mapM fun i =>
+            modifyGet fun (b : Flat.Body) => b.newLocal s!"%{b.shown (sp.var i)}"
           let first ← Flat.pushStmt (.let_ (sp.apart (parts.map Pattern.var)) (← go.ex value))
           let mut assigns : List Flat.StmtId := []
           for (p, i) in parts.zipIdx do
-            let t ← Flat.pushExpr (.name none (sp.var x i))
+            let t ← Flat.pushExpr (.name none (sp.var i))
             let v ← Flat.pushExpr (.name none p)
             assigns := assigns ++ [← Flat.pushStmt (.assign t v)]
           pure (first :: assigns ++ (← go.stmts rest)))
@@ -221,7 +229,7 @@ def splitRewrite (x : String) (sp : Split) : Flat.FRewrite where
 
 open Flat in
 /-- Does `x` have a field borrowed in these statements, before it is made again? -/
-partial def fieldBorrowed (b : Body) (x : String) (stmts : List StmtId) : Bool :=
+partial def fieldBorrowed (b : Body) (x : Ident) (stmts : List StmtId) : Bool :=
   let rec inExpr (e : ExprId) : Bool :=
     match b.expr e with
     | .refField _ _ y (_ :: _) false => y == x
@@ -255,15 +263,15 @@ def splitOf (structs : Structs) (b : Flat.Body) (e : Flat.ExprId) : Option (Spli
   match b.expr e with
   | .tuple es =>
     if es.size ≥ 2 then
-      some (⟨(List.range es.size).map toString, fun vs => Flat.pushExpr (.tuple vs), .tuple⟩, es)
+      some (⟨(List.range es.size).map toString, fun vs => Flat.pushExpr (.tuple vs), .tuple, #[]⟩, es)
     else none
   | .call _ f args =>
     match b.expr f with
-    | .name q s =>
+    | .name q (.text s) =>
       match structs.lookup s with
       | some names =>
         if names.length ≥ 2 && names.length == args.size then
-          some (⟨names, fun vs => do Flat.pushExpr (.call 0 (← Flat.pushExpr (.name q s)) vs), fun ps => .ctor s q ps⟩, args)
+          some (⟨names, fun vs => do Flat.pushExpr (.call 0 (← Flat.pushExpr (.name q (.text s))) vs), fun ps => .ctor s q ps, #[]⟩, args)
         else none
       | none => none
     | _ => none
@@ -281,6 +289,7 @@ def splitFieldsRewrite (structs : Structs) : Flat.FRewrite where
         | .letMut x value =>
           (splitOf structs b value).bind fun (sp, es) =>
             if !fieldBorrowed b x rest then none else
+            let (sp, b) := sp.withVars x b
             let (b', split) := (splitRewrite x sp).stmts b rest
             -- (Kept as it is where it is used some other way: borrowed whole, say.)
             if (b'.fvStmts [] split).contains x then none else
@@ -288,7 +297,7 @@ def splitFieldsRewrite (structs : Structs) : Flat.FRewrite where
               set b'
               let mut lets : List Flat.StmtId := []
               for (e, i) in es.toList.zipIdx do
-                let v ← Flat.pushStmt (.letMut (sp.var x i) (← go.ex e))
+                let v ← Flat.pushStmt (.letMut (sp.var i) (← go.ex e))
                 lets := lets ++ [← Flat.pushStmt (.located l c v)]
               pure (lets ++ (← go.stmts split)))
         | _ => none
@@ -329,7 +338,7 @@ written at the place of its first statement (`letMutRewriteF`); a `let x`
 the compiler wrote at no place, as of a pattern by reference
 (`Flat.byReference`), `let mut x`, and so one at `at_` (a value the front
 end named for the statement there, in a block of the statement's own). -/
-def heldFirst (names : Syntax.Names) (x : String) (at_ : Option (Nat × Nat) := none) : Flat.FRewrite where
+def heldFirst (names : Syntax.Names) (x : Ident) (at_ : Option (Nat × Nat) := none) : Flat.FRewrite where
   -- (`if(e is Some(n)) { .. &n .. }`: the names an `is` among a call's
   -- arguments binds are the blocks' given to the call, `Blocks.packs`: kept
   -- in a variable where each starts, as a clause's are.)
@@ -343,7 +352,7 @@ def heldFirst (names : Syntax.Names) (x : String) (at_ : Option (Nat × Nat) := 
         | 0 => false
         | fuel + 1 =>
           (match b.expr a with
-            | .call _ g _ => ((b.bare? g).bind names.packOf?).any (·.contains x)
+            | .call _ g _ => (((b.bare? g).bind (·.text?)).bind names.packOf?).any (·.contains (b.shown x))
             | _ => false) || (b.children a).any (packs fuel)
       -- (The test, `(clauses)(e)`, the clauses building what the `is`
       -- finds; or the block that is a `while`'s test, `{ e is Some(x) }`.)
@@ -429,7 +438,7 @@ where a clause of the statement there that binds it starts. At place `0:0`,
 a clause that takes `x` as a parameter (or a name its patterns bind) starts
 by keeping it in a variable, written at the place of its first statement,
 and a `let x` the compiler wrote at no place is `let mut x` (`heldFirst`). -/
-def letMutRewriteF (names : Syntax.Names) (line col : Nat) (x : String) : Flat.FRewrite where
+def letMutRewriteF (names : Syntax.Names) (line col : Nat) (x : Ident) : Flat.FRewrite where
   onStmts go b ss :=
     match ss with
     | s :: rest =>
@@ -499,7 +508,7 @@ structure FieldInfo where
   shapes : Std.HashMap Nat (Bool × List Nat × List (FieldStep × Nat))
   reads : Std.HashMap Nat Nat
   /-- The blocks given what an `is` found, each with the names it then has. -/
-  packs : Std.HashMap Nat (List String) := {}
+  packs : Std.HashMap Nat (List Ident) := {}
   /-- The fields read by name of what a named reference points to. -/
   derefs : Std.HashSet Nat := {}
 
@@ -532,7 +541,7 @@ def unfieldRewrite (info : FieldInfo) : Flat.FRewrite where
         | [⟨[], body⟩] =>
           let body' ← body.mapM go.st
           -- A block that is run where it is written.
-          if names == [Syntax.nowMark] then
+          if names == [.text Syntax.nowMark] then
             let c ← Flat.pushClause ⟨[], body'⟩
             let cl ← Flat.pushExprAs (.closure id #[c]) (b.idOf e)
             Flat.pushExpr (.call 0 cl #[])
@@ -542,14 +551,14 @@ def unfieldRewrite (info : FieldInfo) : Flat.FRewrite where
         | _ =>
           -- Clauses of one tuple given several arguments: the tuple's parts are
           -- the parameters.
-          if names == [Syntax.spreadMark] then
+          if names == [.text Syntax.spreadMark] then
             let cs' ← clauses.mapM fun c => do
               match b.clause c with
               | ⟨[.tuple parts], body⟩ => Flat.pushClause ⟨parts, ← body.mapM go.st⟩
               | _ => go.clause c
             Flat.pushExprAs (.closure id cs') (b.idOf e)
           -- A block that is run where it is written.
-          else if names == [Syntax.nowMark] then
+          else if names == [.text Syntax.nowMark] then
             let cl ← Flat.pushExprAs (.closure id (← clauses.mapM go.clause)) (b.idOf e)
             Flat.pushExpr (.call 0 cl #[])
           else Flat.pushExprAs (.closure id (← clauses.mapM go.clause)) (b.idOf e))
@@ -561,7 +570,7 @@ def unfieldRewrite (info : FieldInfo) : Flat.FRewrite where
         -- the constructor's name.
         let stepOf := fun (n : Nat) (step : FieldStep) =>
           match step with
-          | { several := true, ctor := some c, .. } => [Expr.int (Int.ofNat n), .name none c]
+          | { several := true, ctor := some c, .. } => [Expr.int (Int.ofNat n), .name none (.text c)]
           | _ => [Expr.int (Int.ofNat n)]
         -- Of what a reference points to, that reference; of a variable, a
         -- borrow of the variable.
@@ -618,13 +627,13 @@ def scalarBody (lits : Std.HashMap (String × Nat) LitAs) (name : String) (body 
         match t with
         | .text =>
           let bytes := (String.ofList (((body.textCodes e).getD []).map Char.ofNat)).toUTF8.toList
-          let at_ ← Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none "static_bytes"))
+          let at_ ← Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none (.text "static_bytes")))
             (← bytes.toArray.mapM fun b => Flat.pushExpr (.int b.toNat)))
-          return ← Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none "str_at"))
+          return ← Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none (.text "str_at")))
             #[at_, ← Flat.pushExpr (.int bytes.length)])
         | .scalar t =>
           let lit ← Flat.pushExpr (body.expr e)
-          Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none s!"{t}_of")) #[lit]) }
+          Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none (.text s!"{t}_of"))) #[lit]) }
   rw.body body
 
 /-- A function's body with each local the checker found to be a place

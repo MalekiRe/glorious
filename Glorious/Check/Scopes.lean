@@ -30,7 +30,8 @@ partial def normPat : Pattern → M NPat
   | .int n => pure (.int n)
   | .tuple ps => do
     pure (.tuple (← ps.mapM normPat))
-  | .var x => do
+  | .var (.loc _) => pure .any
+  | .var (.text x) => do
     match ← resolveCtor x none with
     | some (name, _) => pure (.ctor name [])
     | none =>
@@ -853,11 +854,12 @@ def escapeSearch (brand : Nat) (what : String) (roots : List (String × Ty)) (am
         type parameter for the field"
 
 def jumpsAfter (label : String) : String :=
-  s!"a callable that jumps to `@{label}` could be called after `@{label}` has ended"
+  s!"a callable that jumps to `{label}` could be called after `{label}` has ended"
 
 /-- The types of the bindings in scope, described for an escape message. -/
-def scopeRoots (scope : Scope) : List (String × Ty) :=
-  scope.map fun (name, b) =>
+def scopeRoots (body : Flat.Body) (scope : Scope) : List (String × Ty) :=
+  scope.map fun (x, b) =>
+    let name := body.shown x
     match b with
     | .val t _ | .cell t _ => (s!"`{name}`, which outlives the scope, could hold it", t)
     | .label t _ => (s!"it can be passed out through `{name}`", t)

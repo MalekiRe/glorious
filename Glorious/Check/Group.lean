@@ -342,7 +342,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (String 
       let (pats, body) : List Pattern × List Flat.StmtId := match d.body.roots with
         | #[c] => let cl := d.body.clause c; (cl.pats, cl.body.toList)
         | _ => ([], [])
-      let mut members : List (String × Nat) := []
+      let mut members : List (Ident × Nat) := []
       for (pat, annot) in pats.zip d.annots do
         match annot with
         | some (.name f []) =>
@@ -676,7 +676,7 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
   if !signature then
     for d in decls do
       let called := decls.any fun e => e.body.exprs.any fun n => match n with
-        | .name _ y => y == d.name
+        | .name _ y => y == .text d.name
         | _ => false
       if called && signed.contains d.name then
         tryCatch (discard (checkGroupFn decls signature group d [] [] (announce := true))) fun _ => pure ()

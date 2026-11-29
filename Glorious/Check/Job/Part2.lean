@@ -19,8 +19,8 @@ job_part JobOut2 outPart2 putPart2 clearPart2 restorePart2 [
   writtenSubjects : ListO (String × String × Ty),
   supers : ListO (String × List String),
   ranked : ListO (Nat × List (Nat × String)),
-  packs : Array (Nat × List String),
-  envGroups : Array (String × List (String × Nat) × Bool × List String × Flat.Body × List Flat.StmtId),
-  envAfter : Array (String × List (String × Nat) × List (String × Nat) × List String × Flat.Body × List Flat.StmtId)]
+  packs : Array (Nat × List Ident),
+  envGroups : Array (String × List (Ident × Nat) × Bool × List Ident × Flat.Body × List Flat.StmtId),
+  envAfter : Array (String × List (Ident × Nat) × List (Ident × Nat) × List Ident × Flat.Body × List Flat.StmtId)]
 
 end Glorious.Check

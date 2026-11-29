@@ -11,7 +11,7 @@ open Syntax
 job_part JobOut7 outPart7 putPart7 clearPart7 restorePart7 [
   leftBehind : Array (Ty × Syntax.Said),
   takenApart : Array (Ty × Syntax.Said),
-  partReads : Array (Nat × String × Ty × Nat × String × Option Syntax.Here),
+  partReads : Array (Nat × Ident × Ty × Nat × String × Option Syntax.Here),
   uses : Array Use,
   heldMoves : Array Use,
   traits : ListO (String × List String),

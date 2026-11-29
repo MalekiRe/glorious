@@ -318,14 +318,14 @@ def noteUse (viewer : List String) (e : Entry) : R Unit := noteEdge viewer e.hom
 
 /-- The names a pattern says are new with `let name`. -/
 partial def forcedNames : Pattern → List String
-  | .marked .letBind [.var x] => [x]
+  | .marked .letBind [.var (.text x)] => [x]
   | .ctor _ _ args | .marked _ args | .array args _ => args.flatMap forcedNames
   | .tuple args => args.flatMap forcedNames
   | _ => []
 
 /-- A pattern with each `let name` written as the name it is told by. -/
 partial def unforce : Pattern → Pattern
-  | .marked .letBind [.var x] => .var (x ++ letSuffix)
+  | .marked .letBind [.var (.text x)] => .var (.text (x ++ letSuffix))
   | .marked m args => .marked m (args.map unforce)
   | .ctor c q args => .ctor c q (args.map unforce)
   | .tuple args => .tuple (args.map unforce)
@@ -736,7 +736,7 @@ partial def aliased (fuel : Nat) (e : Entry) : R (Option String) := do
     | .alias name b v =>
       -- (A name given with a type stands for the same constructor.)
       match aliasValue (Flat.treeExpr b v) with
-      | .name none target =>
+      | .name none (.text target) =>
         if mangle e.home name == e.global || s!"prelude::{name}" == e.global then some target else none
       | _ => none
     | _ => none
@@ -776,7 +776,7 @@ partial def liftRefs (top : Bool) : Pattern → R (Pattern × List (String × Pa
   | .marked (.byRef uniq) args => do
     if top then return (.marked (.byRef uniq) args, [])
     let x := s!"%ref{← freshId}"
-    return (.var x, [(x, .marked (.byRef uniq) args)])
+    return (.var (.text x), [(x, .marked (.byRef uniq) args)])
   | .ctor name qual args => do
     let (args, refs) ← liftRefsAll args
     pure (.ctor name qual args, refs)
@@ -812,7 +812,8 @@ partial def patternShape : Pattern → String
   | .wild => "_"
   | .int n => toString n
   | .scalar t n => s!"{n}{t}"
-  | .var x => if x.startsWith "%ref" then "&" else s!"({x})"
+  | .var (.text x) => if x.startsWith "%ref" then "&" else s!"({x})"
+  | .var (.loc i) => s!"({i})"
   | .tuple ps => "(" ++ ",".intercalate (ps.map patternShape) ++ ")"
   | .ctor name qual args =>
     s!"{qual.getD ""}::{name}(" ++ ",".intercalate (args.map patternShape) ++ ")"
@@ -839,9 +840,11 @@ def orderedFieldPats (name : String) (entry : Option Entry) (args : List Pattern
 /-- What the resolver knows of the names in a pattern it writes out by
 reference, before they are resolved. -/
 def refNamesOf (ctx : Ctx) : RefNames R where
-  kind x := pure <| match lookupIn (ctx.of x) .value x with
-    | some e => if e.kind == .ctor then 1 else if e.kind == .const then 2 else 0
-    | none => 0
+  kind x := pure <| match x with
+    | .text x => match lookupIn (ctx.of x) .value x with
+      | some e => if e.kind == .ctor then 1 else if e.kind == .const then 2 else 0
+      | none => 0
+    | .loc _ => 0
   ctor name qual args := do
     let (_, global, entry) ← resolveValue ctx [] qual name
     -- Fields given by name are put in the declared order first.
@@ -860,7 +863,7 @@ def refNamesOf (ctx : Ctx) : RefNames R where
     pure (global, args)
   ctorTest name qual := do
     let (_, _, entry) ← resolveValue ctx [] qual name
-    pure (if (entry.map (·.kind == .ctor)).getD false then some (.name qual name) else none)
+    pure (if (entry.map (·.kind == .ctor)).getD false then some (.name qual (.text name)) else none)
   fresh := freshId
 
 /-- A pattern with its names resolved, and the names it binds. -/
@@ -868,16 +871,18 @@ partial def resolvePattern (ctx : Ctx) : Pattern → R (Pattern × List String)
   | .wild => pure (.wild, [])
   | .int n => pure (.int n, [])
   | .scalar t n => pure (.scalar t n, [])
-  | .var x => do
+  -- (A local already: one a pass made.)
+  | .var (.loc i) => pure (.var (.loc i), [])
+  | .var (.text x) => do
     -- A constructor or a constant, if the name is one; else a new name.
     match lookupIn (ctx.of x) .value x with
     | some e =>
       if e.kind == .ctor || e.kind == .const then
         noteUse ctx.here e
         checkSealed ctx x e
-        pure (.var e.global, [])
-      else pure (.var x, [x])
-    | none => pure (.var x, [x])
+        pure (.var (.text e.global), [])
+      else pure (.var (.text x), [x])
+    | none => pure (.var (.text x), [x])
   | .tuple args => do
     let args ← args.mapM (resolvePattern ctx)
     pure (.tuple (args.map (·.1)), args.flatMap (·.2))
@@ -916,6 +921,32 @@ open Flat in
 def fbuild {α : Type} (act : Build α) : RF α := modifyGet fun b => act.run b
 open Flat in
 def fpushTree (e : Expr) : RF ExprId := fbuild (flatExpr e)
+
+open Flat in
+/-- A new local of the body, shown as `x`: what the front end noted of the
+name `x` (`Body.made`) is of the local from here on. -/
+def bindLocal (x : String) : RF Ident := do
+  let l ← modifyGet (·.newLocal x)
+  modify fun b => { b with made := b.made.map fun (y, w) => if y == .text x then (l, w) else (y, w) }
+  pure l
+
+/-- A pattern with each name in `bound` the local it is bound to. -/
+partial def localPat (bound : List (String × Ident)) : Pattern → Pattern
+  | .var (.text x) => .var ((bound.lookup x).getD (.text x))
+  | .tuple ps => .tuple (ps.map (localPat bound))
+  | .ctor c q ps => .ctor c q (ps.map (localPat bound))
+  | .marked m ps => .marked m (ps.map (localPat bound))
+  | .array ps r => .array (ps.map (localPat bound)) r
+  | p => p
+
+/-- Patterns whose new names (`names`, as `resolvePattern` found them) are
+each bound to a local of their own, a name written twice to the one local;
+and the locals by the names. -/
+def bindPats (names : List String) (pats : List Pattern) : RF (List Pattern × List (String × Ident)) := do
+  let mut bound : List (String × Ident) := []
+  for x in names do
+    unless bound.any (·.1 == x) do bound := bound ++ [(x, ← bindLocal x)]
+  pure (pats.map (localPat bound), bound)
 
 /-- What the resolver knows of names, in a flat body. -/
 def refNamesOfF (ctx : Ctx) : RefNames RF :=
@@ -977,16 +1008,16 @@ partial def nestedRefsF (clauses : Array ClauseId) (within : Bool := false) : RF
   -- What is tried where none of them is for what the references point to:
   -- the clauses that follow, given the value again.
   let k ← liftM freshId
-  let given := (List.range arity).map fun i => s!"%again{k}_{i}"
+  let given := (List.range arity).map fun i => Ident.text s!"%again{k}_{i}"
   for x in given do modifyThe Flat.Body (·.noteMade x .again)
-  let later := s!"%later{k}"
+  let later := Ident.text s!"%later{k}"
   let after ← nestedRefsF rest.toArray true
-  let never := fun (_ : Unit) => (do fpush (.tailCall 0 (← fpush (.name none "%never")) #[]) : RF ExprId)
+  let never := fun (_ : Unit) => (do fpush (.tailCall 0 (← fpush (.name none (.text "%never"))) #[]) : RF ExprId)
   -- (The clauses that follow are tried only for what is left: that all of
   -- them together take every case is asked once, of all as written.)
   let after ← if after.isEmpty then pure after
     else pure (after.push (← fpushC ⟨given.map fun _ => Pattern.wild, #[← fpushS (.expr (← never ()))]⟩))
-  let names := refs.map (·.1)
+  let names := refs.map (Ident.text ·.1)
   -- (Where nothing follows, what is left is nothing: the clauses as written
   -- are asked whether they take every case, not these.)
   let left := fun (_ : Unit) => (do
@@ -1012,25 +1043,20 @@ partial def nestedRefsF (clauses : Array ClauseId) (within : Bool := false) : RF
   -- (Asked after the clauses are gone through: what the value is, and so
   -- where it holds references, is known from them by then.)
   let run ← fpush (.call 0 (← fpush (.closure 0 outer)) (← given.toArray.mapM fun x => fpush (.name none x)))
-  let result := s!"%result{k}"
+  let result := Ident.text s!"%result{k}"
   let lets ← if after.isEmpty then pure [] else pure [← fpushS (.let_ (.var later) (← fpush (.closure 0 after)))]
   let tail ← if asked.isEmpty then pure [← fpushS (.expr run)]
     else pure ([← fpushS (.let_ (.var result) run)] ++ asked ++ [← fpushS (.expr (← fpush (.name none result)))])
   pure #[← fpushC ⟨given.map Pattern.var, (lets ++ tail).toArray⟩]
 
 open Flat in
-mutual
-
-partial def resolveExprF (ctx : Ctx) (bound : List String) (e : ExprId) : RF ExprId := do
-  let b ← get
-  match b.expr e with
-  | .int n => fpush (.int n)
-  | .label l => fpush (.label l)
-  | .name qual name => do
-    let (qual', name', entry) ← liftM (resolveValue ctx bound qual name)
+/-- A name that is no local, resolved: what the program declares, or an
+operation or a trait's function named where it is not called. -/
+def resolveName (ctx : Ctx) (bound : List (String × Ident)) (qual : Option String) (name : String) : RF ExprId := do
+    let (qual', name', entry) ← liftM (resolveValue ctx (bound.map (·.1)) qual name)
     -- What indexing and the like are written with is the prelude's function
     -- even where the program has a name of its own that is the same.
-    let qual' := if qual == some "%prelude" && bound.contains name' then some "%prelude" else qual'
+    let qual' := if qual == some "%prelude" && (bound.lookup name').isSome then some "%prelude" else qual'
     if let some en := entry then
       if (en.kind == .ctor || en.kind == .const) && !(← get).values.contains name' then
         modify fun b => { b with values := b.values.push name' }
@@ -1052,17 +1078,59 @@ partial def resolveExprF (ctx : Ctx) (bound : List String) (e : ExprId) : RF Exp
         if let some n := arity then
           let made := (← getThe St).made
           modifyThe St fun s => { s with made := made + 1 }
-          let params := (List.range n).map fun i => s!"%arg{i}"
+          let params ← (List.range n).mapM fun i => bindLocal s!"%arg{i}"
           return ← fpushTree (.closure 0 [.mk (params.map Pattern.var)
-            [.expr (.call (7000000000000 + made) (.name qual' name') (params.map (Expr.name none)))]])
-    fpush (.name qual' name')
+            [.expr (.call (7000000000000 + made) (.name qual' (.text name')) (params.map (Expr.name none)))]])
+    fpush (.name qual' (.text name'))
+
+open Flat in
+/-- The names of what an `is` found that the value of `e` carries, as it is
+written: an `is`'s own; a call's, what its last argument's value carries; a
+block's, what its last statement's. (So `a is Some(x) && b is Some(y)`
+carries `y`, and `if(..) { .. }` what its body's value does.) -/
+partial def isFound (ctx : Ctx) (e : ExprId) : RF (List String) := do
+  let b ← get
+  match b.expr e with
+  | .call _ f args =>
+    if let (some .is_, #[_, cl]) := (b.mark? f, args) then
+      if let .closure _ #[c] := b.expr cl then
+        if let [pat] := (b.clause c).pats then
+          return (← (liftM (resolvePattern ctx pat) : RF _)).2
+    match args.back? with
+    | some a => isFound ctx a
+    | none => pure []
+  | .closure _ #[c] =>
+    let ⟨pats, body⟩ := b.clause c
+    if !pats.isEmpty then return []
+    match body.back?.map fun s => b.stmt (b.unlocated s) with
+    | some (.expr v) => isFound ctx v
+    | _ => pure []
+  | _ => pure []
+
+open Flat in
+mutual
+
+partial def resolveExprF (ctx : Ctx) (bound : List (String × Ident)) (e : ExprId) : RF ExprId := do
+  let b ← get
+  let texts := bound.map (·.1)
+  match b.expr e with
+  | .int n => fpush (.int n)
+  -- (One not in scope: shown as written, `@l`.)
+  | .label (.text l) => fpush (.label ((bound.lookup ("@" ++ l)).getD (.text ("@" ++ l))))
+  | .label l => fpush (.label l)
+  | .name _ (.loc i) => fpush (.name none (.loc i))
+  | .name none (.text name) =>
+    match bound.lookup name with
+    | some l => fpush (.name none l)
+    | none => resolveName ctx bound none name
+  | .name qual (.text name) => resolveName ctx bound qual name
   | .call id f args => do
     -- `&x` of a variable: the variable borrowed where it is (a constructor
     -- or a constant, a value, is borrowed as any value is).
     if let (some m, #[a]) := (b.mark? f, args) then
       if m == .borrow || m == .borrowMut then
-        if let .name none x := b.expr a then
-          if bound.contains x then return ← fpush (.ref (m == .borrowMut) x)
+        if let .name none (.text x) := b.expr a then
+          if let some l := bound.lookup x then return ← fpush (.ref (m == .borrowMut) l)
     -- `value.f(a)`: `f(value, a)`, where `f` is a function or a trait's
     -- function that can be named here.
     if let .fieldOf _ receiver name := b.expr f then
@@ -1076,7 +1144,7 @@ partial def resolveExprF (ctx : Ctx) (bound : List String) (e : ExprId) : RF Exp
               else (ctx.of ty).any fun named => named.name == ty && named.entry.kind == .type
                 && named.entry.home == path)
         pure (found.map (·.2.1)) : RF (List Bound))
-      unless bound.contains name do
+      unless texts.contains name do
         -- (A function of more than one trait, `x.fmt(f)` of `Display`'s
         -- and `Debug`'s: the first, with the others for the checker to
         -- take where the value's type has their trait and not its.)
@@ -1088,7 +1156,7 @@ partial def resolveExprF (ctx : Ctx) (bound : List String) (e : ExprId) : RF Exp
             modifyThe St fun s => { s with dotAlts := (id, alts) :: s.dotAlts }
           liftM (noteUse ctx.here first)
           let mark ← fpush (.call 0 (← fpush (.mark .receiver)) #[receiver])
-          let call ← fpush (.call id (← fpush (.name none first.global)) (#[mark] ++ args))
+          let call ← fpush (.call id (← fpush (.name none (.text first.global))) (#[mark] ++ args))
           return ← resolveExprF ctx bound call
         if let some en := lookupIn (ctx.of name) .value name then
           if en.kind == .fn || en.kind == .method then
@@ -1099,7 +1167,7 @@ partial def resolveExprF (ctx : Ctx) (bound : List String) (e : ExprId) : RF Exp
             -- (Marked: whether it is borrowed for the call is decided once
             -- every function's declaration has been seen.)
             let mark ← fpush (.call 0 (← fpush (.mark .receiver)) #[receiver])
-            let call ← fpush (.call id (← fpush (.name none name)) (#[mark] ++ args))
+            let call ← fpush (.call id (← fpush (.name none (.text name))) (#[mark] ++ args))
             return ← resolveExprF ctx bound call
         -- A function of a type's own: found by its name alone, where one
         -- type that can be named here has it and no declared type has a
@@ -1115,21 +1183,21 @@ partial def resolveExprF (ctx : Ctx) (bound : List String) (e : ExprId) : RF Exp
             let receiver ← resolveExprF ctx bound receiver
             let args ← args.mapM (resolveExprF ctx bound)
             let mark ← fpush (.call 0 (← fpush (.mark .receiver)) #[receiver])
-            return ← fpush (.call id (← fpush (.name none bd.entry.global)) (#[mark] ++ args))
+            return ← fpush (.call id (← fpush (.name none (.text bd.entry.global))) (#[mark] ++ args))
     if let (some .path, #[a]) := (b.mark? f, args) then
-      if let .name (some q) name := b.expr a then
+      if let .name (some q) (.text name) := b.expr a then
         -- `Owner::NAME`: a value a trait leaves to its implementations,
         -- `const NAME: Type;`, at the type `Owner`, if that is what `NAME`
         -- is here; or else whatever `Owner::NAME` names.
-        let (_, _, entry) ← liftM (resolveValue ctx bound (some q) name)
+        let (_, _, entry) ← liftM (resolveValue ctx texts (some q) name)
         let method := (lookupIn (ctx.of name) .value name).any fun e => e.kind == .method && e.constant
         if method && (entry.isNone || entry.any (·.kind == .method)) then
           if q == "Self" then
-            return ← resolveExprF ctx bound (← fpush (.call id (← fpush (.name (some q) name)) #[]))
-          let inner ← fpush (.call id (← fpush (.name none name)) #[])
+            return ← resolveExprF ctx bound (← fpush (.call id (← fpush (.name (some q) (.text name))) #[]))
+          let inner ← fpush (.call id (← fpush (.name none (.text name))) #[])
           let ty ← fpush (.type (TypeExpr.tuple [.name q []]))
           return ← resolveExprF ctx bound (← fpush (.call 0 (← fpush (.mark .inst)) #[inner, ty]))
-        return ← resolveExprF ctx bound (← fpush (.name (some q) name))
+        return ← resolveExprF ctx bound (← fpush (.name (some q) (.text name)))
     if let (some mark, #[value, ty]) := (b.mark? f, args) then
       if mark == .ascribe || mark == .inst then
         -- `let x: Type = value`: the type's names are resolved as types.
@@ -1144,22 +1212,23 @@ partial def resolveExprF (ctx : Ctx) (bound : List String) (e : ExprId) : RF Exp
           -- which gives what the pattern's new names stand for, or fails.
           let subject ← resolveExprF ctx bound subject
           let (pat, names) ← liftM (resolvePattern ctx pat)
+          let (pats, locals) ← bindPats names [pat]
           let result := fun (ctor : String) (payload : Expr) => (do
             let (qual, name, _) ← resolveValue ctx [] (some "%prelude::Result") ctor
-            pure (Expr.call 0 (.name qual name) [payload]) : R Expr)
+            pure (Expr.call 0 (.name qual (.text name)) [payload]) : R Expr)
           let found := if names.isEmpty then Expr.tuple []
-            else .call 0 (.name none (packName names)) (names.map fun x => .name none x)
+            else .call 0 (.name none (.text (packName names))) (locals.map fun (_, l) => .name none l)
           unless names.isEmpty do
             modifyThe St fun s => { s with packs := (packName names, names) :: s.packs }
           let ok ← liftM (result "Ok" found)
           let err ← liftM (result "Err" (.tuple []))
-          let callable ← fpushTree (.closure 0 [.mk [pat] [.expr ok], .mk [.wild] [.expr err]])
+          let callable ← fpushTree (.closure 0 [.mk pats [.expr ok], .mk [.wild] [.expr err]])
           return ← fpush (.call id callable #[subject])
-    if let .name qual name := b.expr f then
+    if let .name qual (.text name) := b.expr f then
       if let some first := args[0]? then
         if b.mark? first == some .record then
           -- `Point { y: 2, x: 1 }`: computed as written, kept as declared.
-          let (qual', name', entry) ← liftM (resolveValue ctx bound qual name)
+          let (qual', name', entry) ← liftM (resolveValue ctx texts qual name)
           let names ← liftM (fieldNamesOf name entry)
           let mut gave : Array (String × ExprId) := #[]
           for g in args.extract 1 args.size do
@@ -1173,24 +1242,48 @@ partial def resolveExprF (ctx : Ctx) (bound : List String) (e : ExprId) : RF Exp
             | .ok r => pure r
             | .error err => throw err
           if gave.toList.map (·.1) == names then
-            return ← fpush (.call id (← fpush (.name qual' name')) (gave.map (·.2)))
-          let temps := gave.toList.map fun (field, _) => s!"%{field}"
-          let built ← fpushTree (.call (id + 1) (.name qual' name') (names.map fun field => .name none s!"%{field}"))
-          let cl ← fpushC ⟨temps.map Pattern.var, #[← fpushS (.expr built)]⟩
+            return ← fpush (.call id (← fpush (.name qual' (.text name'))) (gave.map (·.2)))
+          let temps ← gave.toList.mapM fun (field, _) => do pure (field, ← bindLocal s!"%{field}")
+          let built ← fpushTree (.call (id + 1) (.name qual' (.text name'))
+            (names.map fun field => .name none ((temps.lookup field).getD (.text field))))
+          let cl ← fpushC ⟨temps.map (Pattern.var ·.2), #[← fpushS (.expr built)]⟩
           return ← fpush (.call id (← fpush (.closure 0 #[cl])) (gave.map (·.2)))
     -- What is called is named as it is.
     let called ← match b.expr f with
-      | .name q x => do
-        let (q', x', _) ← liftM (resolveValue ctx bound q x)
+      | .name q (.text x) => do
+        if q.isNone then
+          if let some l := bound.lookup x then return ← fpush (.call id (← fpush (.name none l)) (← args.mapM (resolveExprF ctx bound)))
+        let (q', x', _) ← liftM (resolveValue ctx texts q x)
         -- (The prelude's function, whatever is named the same here.)
-        fpush (.name (if q == some "%prelude" && bound.contains x' then some "%prelude" else q') x')
+        fpush (.name (if q == some "%prelude" && texts.contains x' then some "%prelude" else q') (.text x'))
       | _ => resolveExprF ctx bound f
-    fpush (.call id called (← args.mapM (resolveExprF ctx bound)))
+    -- (A block written after an argument that carries what an `is` found
+    -- (`isFound`) has the names it binds, as locals of its own, where it is
+    -- given what was found: a name is not one of the code around there.)
+    let mut found : List String := []
+    let mut out : Array ExprId := #[]
+    for a in args do
+      let b ← get
+      if let (.closure cid #[c], false) := (b.expr a, found.isEmpty) then
+        if (b.clause c).pats.isEmpty then
+          let mine ← found.eraseDups.mapM fun x => do pure (x, ← bindLocal x)
+          modify fun b => { b with packed := b.packed.push (cid, mine) }
+          out := out.push (← resolveExprF ctx (mine.reverse ++ bound) a)
+          continue
+      found := found ++ (← isFound ctx a)
+      out := out.push (← resolveExprF ctx bound a)
+    fpush (.call id called out)
   | .tailCall id f args => do
     let called ← match b.expr f with
-      | .name q x => do
-        let (q, x, _) ← liftM (resolveValue ctx bound q x)
-        fpush (.name q x)
+      | .name none (.text x) =>
+        match bound.lookup x with
+        | some l => fpush (.name none l)
+        | none => do
+          let (q, x, _) ← liftM (resolveValue ctx texts none x)
+          fpush (.name q (.text x))
+      | .name (some q) (.text x) => do
+        let (q, x, _) ← liftM (resolveValue ctx texts (some q) x)
+        fpush (.name q (.text x))
       | _ => resolveExprF ctx bound f
     fpush (.tailCall id called (← args.mapM (resolveExprF ctx bound)))
   | .tuple args => do fpush (.tuple (← args.mapM (resolveExprF ctx bound)))
@@ -1203,10 +1296,15 @@ partial def resolveExprF (ctx : Ctx) (bound : List String) (e : ExprId) : RF Exp
     fpush (.closure id (← clauses.mapM (resolveClauseF ctx bound)))
   | .handle subject arms => do
     fpush (.handle (← resolveExprF ctx bound subject) (← arms.mapM (resolveClauseF ctx bound)))
+  | .labelScope (.text l) body => do
+    let l' ← bindLocal ("@" ++ l)
+    fpush (.labelScope l' (← resolveStmtsF ctx (("@" ++ l, l') :: bound) body.toList).toArray)
   | .labelScope l body => do fpush (.labelScope l (← resolveStmtsF ctx bound body.toList).toArray)
+  | .ref uniq (.text x) => fpush (.ref uniq ((bound.lookup x).getD (.text x)))
+  | .refField id uniq (.text x) path star => fpush (.refField id uniq ((bound.lookup x).getD (.text x)) path star)
   | _ => pure e
 
-partial def resolveClauseF (ctx : Ctx) (bound : List String) (c : ClauseId) : RF ClauseId := do
+partial def resolveClauseF (ctx : Ctx) (bound : List (String × Ident)) (c : ClauseId) : RF ClauseId := do
   let ⟨pats, body⟩ := (← get).clause c
   -- `let name` in a pattern: the name is told from a constant of its
   -- spelling by being written another way, in the pattern and wherever the
@@ -1215,21 +1313,27 @@ partial def resolveClauseF (ctx : Ctx) (bound : List String) (c : ClauseId) : RF
   let pats := pats.map unforce
   let mut renamed := body.toList
   for x in forced do
-    renamed ← fbuild (Flat.renameStmts x (x ++ letSuffix) [] renamed)
+    renamed ← fbuild (Flat.renameStmts (.text x) (.text (x ++ letSuffix)) [] renamed)
   let pats ← pats.mapM fun p => liftM (resolvePattern ctx p)
-  let body ← resolveStmtsF ctx (pats.flatMap (·.2) ++ bound) renamed
-  fpushC ⟨pats.map (·.1), body.toArray⟩
+  let (pats', locals) ← bindPats (pats.flatMap (·.2)) (pats.map (·.1))
+  let body ← resolveStmtsF ctx (locals.reverse ++ bound) renamed
+  fpushC ⟨pats', body.toArray⟩
 
 /-- A statement with its names resolved, and the names it binds for the rest. -/
-partial def resolveStmtF (ctx : Ctx) (bound : List String) (s : StmtId) : RF (StmtId × List String) := do
+partial def resolveStmtF (ctx : Ctx) (bound : List (String × Ident)) (s : StmtId) : RF (StmtId × List (String × Ident)) := do
   match (← get).stmt s with
   | .let_ pat value => do
     if (byRef? pat).isSome then
       throw "`let &mut Pattern = ..` is written as several statements: this is a compiler defect"
     let value ← resolveExprF ctx bound value
     let (pat, names) ← liftM (resolvePattern ctx pat)
-    pure (← fpushS (.let_ pat value), names)
-  | .letMut x value => do pure (← fpushS (.letMut x (← resolveExprF ctx bound value)), [x])
+    let (pats, locals) ← bindPats names [pat]
+    pure (← fpushS (.let_ (pats.headD pat) value), locals.reverse)
+  | .letMut (.text x) value => do
+    let value ← resolveExprF ctx bound value
+    let l ← bindLocal x
+    pure (← fpushS (.letMut l value), [(x, l)])
+  | .letMut x value => do pure (← fpushS (.letMut x (← resolveExprF ctx bound value)), [])
   | .expr e => do pure (← fpushS (.expr (← resolveExprF ctx bound e)), [])
   | .defer e => do pure (← fpushS (.defer (← resolveExprF ctx bound e)), [])
   | .assign target value => do
@@ -1240,7 +1344,7 @@ partial def resolveStmtF (ctx : Ctx) (bound : List String) (s : StmtId) : RF (St
     let (inner, names) ← tryCatchThe Said (resolveStmtF ctx bound inner) fun err => throwThe Said (err.at (some ⟨line, col⟩))
     pure (← fpushS (.located line col inner), names)
 
-partial def resolveStmtsF (ctx : Ctx) (bound : List String) : List StmtId → RF (List StmtId)
+partial def resolveStmtsF (ctx : Ctx) (bound : List (String × Ident)) : List StmtId → RF (List StmtId)
   | [] => pure []
   | s :: rest => do
     -- `let &mut (a, b) = r;`: the reference is given a name, and each name
@@ -1259,7 +1363,7 @@ partial def resolveStmtsF (ctx : Ctx) (bound : List String) : List StmtId → RF
       let wrap := fun (st : StmtId) => (places.foldr (fun (line, col) (acc : RF StmtId) => do
         fpushS (.located line col (← acc))) (pure st) : RF StmtId)
       let k ← liftM freshId
-      let holder := s!"%given{k}_0"
+      let holder := Ident.text s!"%given{k}_0"
       modifyThe Flat.Body (·.noteMade holder .given)
       let (_, names) ← liftM (shapeOf (refNamesOf ctx) [] pat)
       let mut lets : List StmtId := [← wrap (← fpushS (.let_ (.var holder) value))]
@@ -1395,8 +1499,15 @@ def resolveFnF (ctx : Ctx) (global : String) (generics : List String) (name : St
   let annots ← annots.mapM fun a => a.mapM (resolveType ctx generics)
   let ret ← ret.mapM (resolveType ctx generics)
   let run := (do
+    -- (Its label, `@f`: a local of its body.)
+    let bound ← match (← get).label with
+      | some (.text l) => do
+        let l' ← bindLocal ("@" ++ l)
+        modify fun b => { b with label := some l' }
+        pure [("@" ++ l, l')]
+      | _ => pure []
     let roots ← Flat.byReference (refNamesOfF ctx) (← nestedRefsF body.roots)
-    let roots ← roots.mapM (resolveClauseF ctx [])
+    let roots ← roots.mapM (resolveClauseF ctx bound)
     roots.mapM fun c => modifyGet fun b => (Flat.desugarClause c).run b : RF (Array Flat.ClauseId))
   match (run.run body).run (← get) with
   | .ok ((roots, body), st) =>
@@ -1437,12 +1548,12 @@ partial def resolveItemF (ctx : Ctx) : Syntax.Item → R (List Syntax.Item)
         | .call _ f args =>
           match b.mark? f, b.expr f with
           | some .ascribe, _ => (args[0]?).any (writtenOut fuel)
-          | _, .name none g => (b.isValueName g || scalarMakers.contains g) && args.all (writtenOut fuel)
+          | _, .name none (.text g) => (b.isValueName (.text g) || scalarMakers.contains g) && args.all (writtenOut fuel)
           | _, _ => false
         | _ => false
     if !worked || writtenOut 64 inner then return [.alias (ownName ctx .value name) b inner]
     let (call, b) ← (do
-      let f ← fpush (.name none (ownName ctx .value (constFnName name)))
+      let f ← fpush (.name none (.text (ownName ctx .value (constFnName name))))
       fpush (.call 0 f #[]) : RF Flat.ExprId).run b
     pure [.alias (ownName ctx .value name) b call]
   | .traitInfo name supers defaults params assocs pdefaults => do

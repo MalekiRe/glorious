@@ -147,7 +147,7 @@ def lowering (b : Blocks) (written : List Item) (items : List Syntax.Item) : Exc
     | .item item =>
       for o in inst.other item do
         others := others.push o
-        if let .alias n ab e := o then aliasUses := aliasUses.insert n (ab.fvExpr [] e)
+        if let .alias n ab e := o then aliasUses := aliasUses.insert n ((ab.fvExpr [] e).filterMap (·.text?))
     | .fn name make =>
       -- (A function and every copy made of it for effects, made together,
       -- for the implementations it is given; its calls of copies named
@@ -173,15 +173,17 @@ def lowering (b : Blocks) (written : List Item) (items : List Syntax.Item) : Exc
 rest; `spread_cons` and `spread_snoc` put one before or after a tuple of
 `n`; `spread_call` calls a callable with a tuple of `n`'s parts. -/
 def spreadItem (name : String) (kind : SpreadKind) (n : Nat) : Syntax.Item :=
-  let xs := (List.range n).map fun i => s!"%p{i}"
+  -- (The parts the locals from `0` on, the one beside them the last.)
+  let xs := (List.range n).map Ident.loc
+  let other : Ident := .loc n
   let pats := xs.map Pattern.var
   let vals := xs.map (Expr.name none ·)
-  let clause : Clause := match kind with
-    | .split => .mk [.tuple (.var "%first" :: pats)] [.expr (.tuple [.name none "%first", .tuple vals])]
-    | .cons => .mk [.var "%first", .tuple pats] [.expr (.tuple (.name none "%first" :: vals))]
-    | .call => .mk [.var "%f", .tuple pats] [.expr (.tailCall 0 (.name none "%f") vals)]
-    | .snoc => .mk [.tuple pats, .var "%last"] [.expr (.tuple (vals ++ [.name none "%last"]))]
-  Item.fnOf name [] none [clause]
+  let (clause, shown) : Clause × String := match kind with
+    | .split => (.mk [.tuple (.var other :: pats)] [.expr (.tuple [.name none other, .tuple vals])], "%first")
+    | .cons => (.mk [.var other, .tuple pats] [.expr (.tuple (.name none other :: vals))], "%first")
+    | .call => (.mk [.var other, .tuple pats] [.expr (.tailCall 0 (.name none other) vals)], "%f")
+    | .snoc => (.mk [.tuple pats, .var other] [.expr (.tuple (vals ++ [.name none other]))], "%last")
+  Item.fnOf name [] none [clause] (((List.range n).map fun i => s!"%p{i}").toArray.push shown)
 
 /-- Where lowering starts: no copy asked, the implementations numbered as the
 checker numbered them. -/
@@ -247,7 +249,7 @@ def Lowering.reachWith (L : Lowering) (st : Lowered) (roots : List String) : Opt
           st := { st with copies, made := st.made + k.made, chain, keptMade := st.keptMade.insert xName k }
           if let some (.fn name ps annots ret b) := k.item then
             st := { st with done := st.done.push (.fn name ps annots ret b) }
-            todo := todo ++ (b.fvClauses b.roots).reverse.toArray
+            todo := todo ++ ((b.fvClauses b.roots).filterMap (·.text?)).reverse.toArray
           continue
     let (pool0, asked0) := (st.copies.byId.size, st.copies.asked.size)
     let spreads0 := st.copies.spreads
@@ -282,7 +284,7 @@ def Lowering.reachWith (L : Lowering) (st : Lowered) (roots : List String) : Opt
       st := { st with keptMade := st.keptMade.insert xName { key, item := lowered, pool, asked, spreads, types, made := madeHere } }
     if let some (.fn name ps annots ret b) := lowered then
       st := { st with done := st.done.push (.fn name ps annots ret b) }
-      todo := todo ++ (b.fvClauses b.roots).reverse.toArray
+      todo := todo ++ ((b.fvClauses b.roots).filterMap (·.text?)).reverse.toArray
   some st
 
 /-- What the type parameters of the implementation each copy of an

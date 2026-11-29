@@ -92,44 +92,40 @@ inductive LitAs where
   | text
   deriving BEq, Hashable, Inhabited, Repr
 
-/-- The name a `_` has where what it takes is destroyed: its number among
-the `_` of its clause's patterns, read in order. -/
-def wildName (k : Nat) : String := s!"%wild{k}"
-
-/-- The name a `_` in the pattern of a `let` has, likewise: with the
-statement's place, as a block has many. -/
-def letWildName (line col k : Nat) : String := s!"{wildName k}@{line}:{col}"
-
-/-- The name the value of a statement has where it is destroyed. -/
-def stmtValue : String := "%stmt"
-
 /-- What at a place is destroyed (`DropSite`). -/
 inductive SiteName where
-  /-- What the name `x` holds: a variable's, a clause's name's, or a name the
-  elaborator makes (`wildName`, `stmtValue`). -/
-  | name (x : String)
+  /-- What the name `x` holds: a variable's, or a clause's name's. -/
+  | name (x : Ident)
   /-- What a name bound by the pattern of a `let` holds: the place is the
   statement's, which a clause's own names are known by too when the
   statement is its first. -/
-  | letBound (x : String)
+  | letBound (x : Ident)
+  /-- What the `k`th `_` of a clause's patterns takes, read in order (the
+  elaborator gives it a local, `nameWilds`). -/
+  | wild (k : Nat)
+  /-- The same of a `_` in the pattern of the `let` at the site's place. -/
+  | letWild (k : Nat)
+  /-- The value of the statement at the site's place. -/
+  | stmt
   /-- What a callable captured of `x`, if it is let go without being called. -/
-  | capture (x : String)
+  | capture (x : Ident)
   /-- What `x` holds, where it is not given away on every path: the flag that
-  says whether it was (`Syntax.movedFlag`). -/
-  | given (x : String)
+  says whether it was (`Elab.flagged`). -/
+  | given (x : Ident)
   /-- A part of `x` with something to destroy, taken at the node the site's
   place says (`takenSite`): `x`'s flag is set there too. -/
-  | taken (x : String)
+  | taken (x : Ident)
   /-- The part `i` of `x`'s value, where the part is never read. -/
-  | part (x : String) (i : Nat)
+  | part (x : Ident) (i : Nat)
   /-- What is written through a reference, `*r = v`: what it held. -/
   | deref
   deriving BEq, Hashable, Inhabited
 
-/-- The name of what is destroyed, for the call that destroys it and for
-messages. -/
-def SiteName.var : SiteName → String
-  | .name x | .letBound x | .capture x | .given x | .taken x | .part x _ => x
+/-- The name of what is destroyed, for messages, as `b` shows its locals. -/
+def SiteName.shown (b : Flat.Body) : SiteName → String
+  | .name x | .letBound x | .capture x | .given x | .taken x | .part x _ => b.shown x
+  | .wild _ | .letWild _ => "_"
+  | .stmt => "the statement's value"
   | .deref => "*"
 
 /-- A place where what a variable holds is destroyed: where the variable is
@@ -145,12 +141,12 @@ structure DropSite where
 /-- The site under which the checker says that the part of `x` read at the
 node `node` (its identity, `Flat.Body.ids`) has something to destroy: where
 it is taken, `x` is given away. -/
-def takenSite (owner : Syntax.FnName) (node : Nat) (x : String) : DropSite :=
+def takenSite (owner : Syntax.FnName) (node : Nat) (x : Ident) : DropSite :=
   ⟨owner, 0, node, .taken x, false⟩
 
 /-- The site under which the checker says how what `x` holds is destroyed when
 the callable written as `written` (its hash), which captured it, is let go. -/
-def captureDropSite (owner : Syntax.FnName) (written : UInt64) (x : String) : DropSite :=
+def captureDropSite (owner : Syntax.FnName) (written : UInt64) (x : Ident) : DropSite :=
   ⟨owner, written.toNat, 0, .capture x, false⟩
 
 /-- The identity given to the calls of `Drop`'s function that the compiler
@@ -196,7 +192,7 @@ structure TraitInfo where
   dropsAt : Std.HashMap DropSite Nat := {}
   /-- The sites of the parts of a name's value, by where the name is bound
   and the name, in the order `drops` has them. -/
-  partsAt : Std.HashMap (Syntax.FnName × Nat × Nat × String) (Array DropSite) := {}
+  partsAt : Std.HashMap (Syntax.FnName × Nat × Nat × Ident) (Array DropSite) := {}
   /-- The implementations with nothing left to be known, numbered once for
   the program: each its function and its parts' numbers (`knownPool`), and
   back (`knownIds`); and the number of each such dictionary object the
@@ -306,14 +302,14 @@ inductive Adjust where
   | rest (id count : Nat)
   /-- In `owner`, what the `let` of `x` at `line:col` binds (or, at `0:0`, a
   clause binds) is a place: kept in a variable (`Elab.promote`). -/
-  | place (owner : Syntax.FnName) (line col : Nat) (x : String)
+  | place (owner : Syntax.FnName) (line col : Nat) (x : Ident)
 
 /-- `&mut x` of a name that holds a `&mut`, at the node whose identity is
 `node`, written as the borrow again through it that it is, `&mut *x`, as
 the checker reads it and the elaborator writes it
 (`Check.inferExprRef`): where `x` is made a variable (borrowed
 elsewhere), `&mut x` would be of the variable. -/
-def reborrowNode (node : Nat) (x : String) (b : Flat.Body) : Option Flat.Body := do
+def reborrowNode (node : Nat) (x : Ident) (b : Flat.Body) : Option Flat.Body := do
   let e ← (List.range b.exprs.size).reverse.find? fun i => b.idOf i == node && match b.exprs[i]! with
     | .ref true y => y == x
     | _ => false
@@ -324,7 +320,7 @@ def reborrowNode (node : Nat) (x : String) (b : Flat.Body) : Option Flat.Body :=
 or `place_at` (`Syntax.elementRead`), which gives a reference to it? -/
 def elementCall (b : Flat.Body) (g : Flat.ExprId) : Bool :=
   match b.name? g with
-  | some (_, x) => x == "element_at" || x == "place_at"
+  | some (_, x) => x == .text "element_at" || x == .text "place_at"
   | none => false
 
 /-- A receiver as written, the mark the resolver puts on one it could not
@@ -355,10 +351,10 @@ def receiverNode (call : Nat) (fn : Option String) (borrow : Option Bool) (b : F
     | .tailCall _ f args => some (true, f, args)
     | _ => none
   let (callee, recv, rest) ← match b.expr f, fn with
-    | .fieldOf _ recv _, some g => some (Flat.FExpr.name none g, unmarked b recv, args)
+    | .fieldOf _ recv _, some g => some (Flat.FExpr.name none (.text g), unmarked b recv, args)
     | _, _ =>
       let callee := match fn with
-        | some g => Flat.FExpr.name none g
+        | some g => Flat.FExpr.name none (.text g)
         | none => b.expr f
       if h : 0 < args.size then some (callee, unmarked b args[0], args.extract 1 args.size) else none
   let named := match b.expr recv with
@@ -405,14 +401,15 @@ def restNode (id count : Nat) (b : Flat.Body) : Option Flat.Body := do
 written where it is as a block that calls it, `{ (a, b) => x(a, b) }`, the
 block numbered `id` and its call `id + 1`: as the checker reads it on and
 the elaborator writes it (`Check.etaArity`). -/
-def etaNode (node : Nat) (x : String) (arity : Nat) (id : Nat) (b : Flat.Body) : Option Flat.Body := do
+def etaNode (node : Nat) (x : Ident) (arity : Nat) (id : Nat) (b : Flat.Body) : Option Flat.Body := do
   let e ← (List.range b.exprs.size).reverse.find? fun i => b.idOf i == node && match b.exprs[i]! with
     | .name _ y => y == x
     | _ => false
   let q ← match b.exprs[e]! with
     | .name q _ => some q
     | _ => none
-  let ps := (List.range arity).map fun k => s!"%eta{k}"
+  let (ps, b) := (List.range arity).foldl (fun (acc : List Ident × Flat.Body) k =>
+    let (p, b) := acc.2.newLocal s!"%eta{k}"; (acc.1 ++ [p], b)) ([], b)
   let (fe, b) := b.add (.name q x)
   let (args, b) := ps.foldl (fun (acc : Array Flat.ExprId × Flat.Body) p =>
     let (a, b) := acc.2.add (.name none p); (acc.1.push a, b)) (#[], b)
@@ -436,14 +433,14 @@ def receiverCopyNode (call : Nat) (b : Flat.Body) : Option Flat.Body := do
     | .call _ f args | .tailCall _ f args => some (f, args)
     | _ => none
   let some recv := args[0]? | none
-  let held := s!"%copied{call}"
+  let (held, b) := b.newLocal s!"%copied{call}"
   let (ge, b) := b.add (.ref false held)
   let (ce, b) := b.add (.call call f (#[ge] ++ args.extract 1 args.size))
   let first := b.stmts.size
   let b := { b with stmts := b.stmts.push (.letMut held recv) }
   let last := b.stmts.size
   let b := { b with stmts := b.stmts.push (.expr ce) }
-  pure { b with exprs := b.exprs.set! e (.labelScope "%block" #[first, last]) }
+  pure { b with exprs := b.exprs.set! e (.labelScope (.text "%block") #[first, last]) }
 
 /-- The dot call `call`, its receiver a field of a name, `p.x.len()`,
 borrowed where it is, `len(&p.x)` (through the reference the name holds
@@ -460,15 +457,15 @@ def receiverFieldNode (call : Nat) (fn : Option String) (uniq star : Bool) (b : 
     | .tailCall _ f args => some (true, f, args)
     | _ => none
   let (callee, recv, rest) ← match b.expr f, fn with
-    | .fieldOf _ recv _, some g => some (Flat.FExpr.name none g, unmarked b recv, args)
+    | .fieldOf _ recv _, some g => some (Flat.FExpr.name none (.text g), unmarked b recv, args)
     | _, _ =>
       let callee := match fn with
-        | some g => Flat.FExpr.name none g
+        | some g => Flat.FExpr.name none (.text g)
         | none => b.expr f
       if h : 0 < args.size then some (callee, unmarked b args[0], args.extract 1 args.size) else none
   -- (The way from the name to the field, and the outermost field's number;
   -- or from what a reference points to, `v[0].s` of `*element_at(&v, 0)`.)
-  let rec chain (x : Flat.ExprId) (fuel : Nat) : Option (Sum String Flat.ExprId × List Syntax.PathStep × Nat) :=
+  let rec chain (x : Flat.ExprId) (fuel : Nat) : Option (Sum Ident Flat.ExprId × List Syntax.PathStep × Nat) :=
     match fuel, b.expr x with
     | fuel + 1, .fieldOf fid inner name =>
       match b.bare? inner, b.expr inner with
@@ -492,14 +489,14 @@ def receiverFieldNode (call : Nat) (fn : Option String) (uniq star : Bool) (b : 
   | .inr r =>
     -- (The reference kept for the call, the field borrowed through it:
     -- `{ let r = element_at(&v, 0); len(&(*r).s) }`.)
-    let held := s!"%through{call}"
+    let (held, b) := b.newLocal s!"%through{call}"
     let first := b.stmts.size
     let b := { b with stmts := b.stmts.push (.let_ (.var held) r) }
     let (ge, b) := b.add (.refField fid uniq held path true)
     let (ce, b) := b.add (node ge)
     let last := b.stmts.size
     let b := { b with stmts := b.stmts.push (.expr ce) }
-    pure { b with exprs := b.exprs.set! e (.labelScope "%block" #[first, last]) }
+    pure { b with exprs := b.exprs.set! e (.labelScope (.text "%block") #[first, last]) }
 
 /-- The field read `id`, `x.f` of a name, written of what `deref` gives of
 it where it is: `deref(&x).f` (`borrow` is `some false`) or `deref(x).f`
@@ -515,7 +512,7 @@ def derefNode (id : Nat) (borrow : Option Bool) (b : Flat.Body) : Option Flat.Bo
   let given : Flat.FExpr := match borrow with
     | some u => .ref u x
     | none => .name none x
-  let (fe, b) := b.add (.name none "deref")
+  let (fe, b) := b.add (.name none (.text "deref"))
   let (ge, b) := b.add given
   let (ce, b) := b.add (.call (900000000000 + id) fe #[ge])
   pure { b with exprs := b.exprs.set! e (.fieldOf id ce f) }
@@ -531,11 +528,11 @@ def derefRefNode (id : Nat) (uniq : Bool) (borrow : Option Bool) (b : Flat.Body)
   let (x, path) ← match b.exprs[e]! with
     | .refField _ _ x path _ => some (x, path)
     | _ => none
-  let held := s!"%derefb{id}"
+  let (held, b) := b.newLocal s!"%derefb{id}"
   let given : Flat.FExpr := match borrow with
     | some u => .ref u x
     | none => .name none x
-  let (fe, b) := b.add (.name none (if uniq then "deref_mut" else "deref"))
+  let (fe, b) := b.add (.name none (.text (if uniq then "deref_mut" else "deref")))
   let (ge, b) := b.add given
   let (ce, b) := b.add (.call (900000000000 + id) fe #[ge])
   let first := b.stmts.size
@@ -543,7 +540,7 @@ def derefRefNode (id : Nat) (uniq : Bool) (borrow : Option Bool) (b : Flat.Body)
   let (re, b) := b.add (.refField id uniq held path true)
   let last := b.stmts.size
   let b := { b with stmts := b.stmts.push (.expr re) }
-  pure { b with exprs := b.exprs.set! e (.labelScope "%block" #[first, last]) }
+  pure { b with exprs := b.exprs.set! e (.labelScope (.text "%block") #[first, last]) }
 
 /-- The assignment `*(&mut x.path) = v` through the field borrow `id`, of
 what `deref_mut` gives of `x`, written where it is as a block: `{ let v' =
@@ -566,15 +563,15 @@ def derefAssignNode (id : Nat) (borrow : Option Bool) (b : Flat.Body) : Option F
         | _ => none
       | _ => none
     | _ => none
-  let held := s!"%deref{id}"
-  let named := held ++ "v"
+  let (held, b) := b.newLocal s!"%deref{id}"
+  let (named, b) := b.newLocal s!"%deref{id}v"
   let given : Flat.FExpr := match borrow with
     | some u => .ref u x
     | none => .name none x
   let push := fun (b : Flat.Body) (n : Flat.FExpr) => b.add n
   let pushS := fun (b : Flat.Body) (n : Flat.FStmt) => (b.stmts.size, { b with stmts := b.stmts.push n })
   let (s1, b) := pushS b (.let_ (.var named) value)
-  let (fe, b) := push b (.name none "deref_mut")
+  let (fe, b) := push b (.name none (.text "deref_mut"))
   let (ge, b) := push b given
   let (ce, b) := push b (.call (900000000000 + id) fe #[ge])
   let (s2, b) := pushS b (.let_ (.var held) ce)
@@ -582,7 +579,7 @@ def derefAssignNode (id : Nat) (borrow : Option Bool) (b : Flat.Body) : Option F
   let (dr, b) := push b (.deref rf)
   let (ve, b) := push b (.name none named)
   let (s3, b) := pushS b (.assign dr ve)
-  let (blk, b) := push b (.labelScope "%block" #[s1, s2, s3])
+  let (blk, b) := push b (.labelScope (.text "%block") #[s1, s2, s3])
   pure { b with stmts := b.stmts.set! s (.expr blk) }
 
 /-- The comparison `call`, `a == b`, written where it is by reference:
@@ -598,7 +595,7 @@ def compareNode (call : Nat) (refs : List Bool) (b : Flat.Body) : Option Flat.Bo
   let (f, l, r) ← match b.exprs[e]! with
     | .call _ f #[l, r] => some (f, l, r)
     | _ => none
-  let fn ← (b.name? f).bind fun (_, op) => Syntax.compareOps.lookup op
+  let fn ← (b.name? f).bind fun (_, op) => op.text?.bind (Syntax.compareOps.lookup ·)
   let named := fun (a : Flat.ExprId) => (b.bare? a).filter fun x => !b.isValueName x
   -- (An operand that is no name is kept in a variable of its own for the
   -- comparison, in the order written, and borrowed.)
@@ -608,20 +605,20 @@ def compareNode (call : Nat) (refs : List Bool) (b : Flat.Body) : Option Flat.Bo
       let (r, b) := b.add (if refs.getD k false then .name none x else .ref false x)
       (r, none, b)
     | none =>
-      let held := s!"%compared{call}_{k}"
+      let (held, b) := b.newLocal s!"%compared{call}_{k}"
       let s := b.stmts.size
       let b := { b with stmts := b.stmts.push (.letMut held a) }
       let (r, b) := b.add (.ref false held)
       (r, some s, b)
   let (le, ls, b) := operand b l 0
   let (re, rs, b) := operand b r 1
-  let (fe, b) := b.add (.name none fn)
+  let (fe, b) := b.add (.name none (.text fn))
   if ls.isNone && rs.isNone then
     return { b with exprs := b.exprs.set! e (.call call fe #[le, re]) }
   let (ce, b) := b.add (.call call fe #[le, re])
   let last := b.stmts.size
   let b := { b with stmts := b.stmts.push (.expr ce) }
-  pure { b with exprs := b.exprs.set! e (.labelScope "%block" ((ls.toList ++ rs.toList).toArray.push last)) }
+  pure { b with exprs := b.exprs.set! e (.labelScope (.text "%block") ((ls.toList ++ rs.toList).toArray.push last)) }
 
 /-- The callable `id` with `clauses` in place of its own, where it is, as
 the checker reads it on and the elaborator writes it
@@ -647,7 +644,7 @@ structure Blocks where
   /-- The locals of each function the checker found to be places (borrowed
   where they are), by the `let` (`line:col`) or, at `0:0`, the clause that
   binds them: each made a cell where it is bound (`Elab.promote`). -/
-  places : Std.HashMap Syntax.FnName (List (Nat × Nat × String)) := {}
+  places : Std.HashMap Syntax.FnName (List (Nat × Nat × Ident)) := {}
   /-- Each function's body as the checker read it, with what it wrote where
   it found it (`Adjust`), by the name it is checked by: what is
   elaborated in place of the body as written. -/
@@ -844,8 +841,18 @@ instance : MonadExceptOf String M where
 
 instance {α : Type} : Inhabited (M α) := ⟨throw "elaborator: unreachable"⟩
 
+/-- How the body being elaborated shows the name `x`. -/
+def shown (x : Ident) : M String := return (← get).body.shown x
+
+/-- What a scope has a name for: the value of `x`, or (`cell`) the cell of
+the mutable variable `x`. -/
+structure Key where
+  x : Ident
+  cell : Bool := false
+  deriving BEq, Hashable, Inhabited
+
 /-- The local names in scope and where their values live. -/
-abbrev Scope := List (String × Atom)
+abbrev Scope := List (Key × Atom)
 
 /-- Append a binding form; its result is the next local. -/
 def emit (op : Core.Tm → Core.Tm) : M Atom := do
@@ -940,29 +947,25 @@ def addFn (f : Core.Fn) (name : String) : M Nat := do
                           clauseNodes := s.clauseNodes.shrink (s.clauseNodes.size - k)
                           fnNodes := s.fnNodes.insert s.fns.size (s.owner, made.toList) })
 
-def indexed (names : List String) (base : Nat) : Scope :=
+def indexed (names : List Key) (base : Nat) : Scope :=
   (names.zip (List.range names.length)).map fun (x, k) => (x, .var (base + k))
-
-def labelName (l : String) : String := "@" ++ l
-
-/-- A mutable variable `x` is in scope under this key, bound to its cell. -/
-def cellKey (x : String) : String := "&" ++ x
 
 /-- The nearest binding of `x`: whether it is a mutable variable, the key it is
 in scope under, and its value or cell. -/
-def lookupVar (scope : Scope) (x : String) : Option (Bool × String × Atom) :=
-  scope.findSome? fun (k, a) =>
-    if k == x then some (false, k, a)
-    else if k == cellKey x then some (true, k, a)
-    else none
+def lookupVar (scope : Scope) (x : Ident) : Option (Bool × Key × Atom) :=
+  scope.findSome? fun (k, a) => if k.x == x then some (k.cell, k, a) else none
 
 /-- The scope keys a callable must capture for the names free in it. -/
-def captureNames (scope : Scope) (free : List String) : List String :=
+def captureNames (scope : Scope) (free : List Ident) : List Key :=
   (free.filterMap fun x => (lookupVar scope x).map (·.2.1)).eraseDups
+
+/-- A key as the parameter a clause binds it by: a cell's as `mut x`
+(`mkClause`). -/
+def Key.pat (k : Key) : Pattern := if k.cell then .marked .mutBind [.var k.x] else .var k.x
 
 /-! ## Free names -/
 
-partial def patVars : Pattern → List String
+partial def patVars : Pattern → List Ident
   | .wild => []
   | .var x => [x]
   | .int _ | .scalar .. => []
@@ -1012,7 +1015,7 @@ mutual
 
 /-- With how many arguments the name `p` is applied, at each place it is,
 up to where a name `p` is bound again. -/
-partial def appliedExpr (b : Body) (p : String) (e : ExprId) : List Nat :=
+partial def appliedExpr (b : Body) (p : Ident) (e : ExprId) : List Nat :=
   let here := match b.expr e with
     | .call _ f args | .tailCall _ f args => if b.bare? f == some p then [args.size] else []
     | _ => []
@@ -1029,7 +1032,7 @@ partial def appliedExpr (b : Body) (p : String) (e : ExprId) : List Nat :=
   here ++ direct.flatMap (appliedExpr b p) ++ bodies.flatMap fun (pats, body) =>
     if (pats.flatMap patVars).contains p then [] else appliedStmts b p body
 
-partial def appliedStmts (b : Body) (p : String) : List StmtId → List Nat
+partial def appliedStmts (b : Body) (p : Ident) : List StmtId → List Nat
   | [] => []
   | s :: rest =>
     match b.stmt s with
@@ -1070,7 +1073,7 @@ partial def wrapResult (fn : String) : List StmtId → Build (Option (List StmtI
     | .expr e =>
       match (← get).expr e with
       | .tailCall .. => pure none
-      | _ => pure (some [← pushStmt (.expr (← pushExpr (.call 0 (← pushExpr (.name none fn)) #[e])))])
+      | _ => pure (some [← pushStmt (.expr (← pushExpr (.call 0 (← pushExpr (.name none (.text fn))) #[e])))])
     | .located line col inner =>
       match ← wrapResult fn [inner] with
       | some ss => some <$> ss.mapM fun s => pushStmt (.located line col s)
@@ -1094,7 +1097,7 @@ def coerceRewrite (cs : Std.HashMap Site String) : FRewrite where
     let args := fun (call : Nat) (as : Array ExprId) => as.toList.zipIdx.toArray.mapM fun (a, i) => (do
       let a ← go.ex a
       match cs[Site.arg call i]? with
-      | some fn => pushExpr (.call 0 (← pushExpr (.name none fn)) #[a])
+      | some fn => pushExpr (.call 0 (← pushExpr (.name none (.text fn))) #[a])
       | none => pure a : Build ExprId)
     -- (Each node made again known as it was, `Body.idOf`: what is found of
     -- a node is kept by it, `scalarLits`.)
@@ -1133,13 +1136,15 @@ partial def resolveCtor (name : String) (qual : Option String) : M (Option CtorI
     | none => pure (some info)
   | none =>
     match (g.aliases[name]?).map Syntax.aliasValue with
-    | some (.name q y) => resolveCtor y q
+    | some (.name q (.text y)) => resolveCtor y q
     | _ => pure none
 
 /-- Does a bare name in a pattern bind a variable? -/
-def isBinder (x : String) : M Bool := do
-  if (← resolveCtor x none).isSome then return false
-  return !(← read).aliases.contains x
+def isBinder : Ident → M Bool
+  | .loc _ => pure true
+  | .text x => do
+    if (← resolveCtor x none).isSome then return false
+    return !(← read).aliases.contains x
 
 /-- Does this pattern match every value? Decided from its shape alone, as the
 checker decides it. -/

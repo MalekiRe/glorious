@@ -9,7 +9,7 @@ namespace Glorious.Check
 open Syntax
 
 job_part JobOut3 outPart3 putPart3 clearPart3 restorePart3 [
-  envLent : Array (String × List (String × Nat) × List (String × Nat) × List String × Flat.Body × List Flat.StmtId),
+  envLent : Array (String × List (Ident × Nat) × List (Ident × Nat) × List Ident × Flat.Body × List Flat.StmtId),
   fnGroups : ListO (FnName × List (List Nat)),
   fnRunsIn : ListO (FnName × List (Nat × Bool)),
   bindLoans : MapO Nat Nat,

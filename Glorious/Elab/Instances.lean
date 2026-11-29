@@ -59,8 +59,8 @@ def copyRewrite (c : Copy) : Flat.FRewrite where
   onExpr go b e :=
     let named := fun (id : Nat) (f : Flat.ExprId) (args : Array Flat.ExprId) (tail : Bool) =>
       match b.expr f with
-      | .name q x => some (do
-        let f' ← Flat.pushExprAs (.name q (c.callee id x)) (b.idOf f)
+      | .name q (.text x) => some (do
+        let f' ← Flat.pushExprAs (.name q (.text (c.callee id x))) (b.idOf f)
         let args' ← args.mapM go.ex
         Flat.pushExprAs (if tail then .tailCall id f' args' else .call id f' args') (b.idOf e))
       | _ => none

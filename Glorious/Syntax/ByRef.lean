@@ -27,7 +27,7 @@ def byRef? : Pattern → Option (Bool × Pattern)
 structure RefNames (m : Type → Type) where
   /-- What a name in a pattern is: `0` a new name, `1` a constructor, `2` a
   constant. -/
-  kind : String → m Nat
+  kind : Ident → m Nat
   /-- A constructor pattern's constructor, as a step names it, and its fields'
   patterns, every one written (records in order, `..` written out). -/
   ctor : String → Option String → List Pattern → m (String × List Pattern)
@@ -42,7 +42,7 @@ variable {m : Type → Type} [Monad m] [MonadExceptOf String m]
 /-- A pattern as the test of a value's shape that it is, its names left out;
 and for each name, the way to the part it names: through tuples by number,
 through constructors by constructor and number. -/
-partial def shapeOf (rn : RefNames m) (way : List PathStep) : Pattern → m (Pattern × List (String × List PathStep))
+partial def shapeOf (rn : RefNames m) (way : List PathStep) : Pattern → m (Pattern × List (Ident × List PathStep))
   | .wild => pure (.wild, [])
   | .int n => pure (.int n, [])
   | .scalar t n => pure (.scalar t n, [])
@@ -53,7 +53,7 @@ partial def shapeOf (rn : RefNames m) (way : List PathStep) : Pattern → m (Pat
     if (← rn.kind x) != 0 then pure (.var x, []) else pure (.wild, [(x, way)])
   | .tuple args => do
     let mut pats : Array Pattern := #[]
-    let mut names : List (String × List PathStep) := []
+    let mut names : List (Ident × List PathStep) := []
     for (p, i) in args.zipIdx do
       let (p, ns) ← shapeOf rn (way ++ [.field (toString i)]) p
       pats := pats.push p
@@ -64,7 +64,7 @@ partial def shapeOf (rn : RefNames m) (way : List PathStep) : Pattern → m (Pat
   | .ctor name qual args => do
     let (global, args) ← rn.ctor name qual args
     let mut pats : Array Pattern := #[]
-    let mut names : List (String × List PathStep) := []
+    let mut names : List (Ident × List PathStep) := []
     for (p, i) in args.zipIdx do
       let (p, ns) ← shapeOf rn (way ++ [.ctor global i]) p
       pats := pats.push p
@@ -79,10 +79,10 @@ partial def shapeTests (rn : RefNames m) (path : List Nat) :
   | .wild | .marked .rest [.int _] => pure (some [])
   | .int _ | .scalar .. | .marked _ _ | .array .. => pure none
   | .var x => do
-    match ← rn.kind x with
-    | 0 => pure (some [])
-    | 1 => pure ((← rn.ctorTest x none).map fun e => [(path, e)])
-    | _ => pure none
+    match ← rn.kind x, x with
+    | 0, _ => pure (some [])
+    | 1, .text c => pure ((← rn.ctorTest c none).map fun e => [(path, e)])
+    | _, _ => pure none
   | .tuple args => parts [] args
   | .ctor name qual args => do
     let some named ← rn.ctorTest name qual | return none
@@ -118,7 +118,8 @@ def Flat.byReference [MonadStateOf Flat.Body m] (rn : RefNames m) (clauses : Arr
   let pushC := fun (n : Flat.FClause) => (modifyGet fun (b : Flat.Body) => (b.clauses.size, { b with clauses := b.clauses.push n }) : m Flat.ClauseId)
   let pushTree := fun (e : Expr) => (modifyGet fun (b : Flat.Body) => (Flat.flatExpr e).run b : m Flat.ExprId)
   let k ← rn.fresh
-  let outer := (List.range arity).map fun i => s!"%given{k}_{i}"
+  let outer ← (List.range arity).mapM fun i =>
+    (modifyGet fun (b : Flat.Body) => b.newLocal s!"%given{k}_{i}" : m Ident)
   for x in outer do modify fun (b : Flat.Body) => b.noteMade x .given
   -- What the clauses ask of what each reference points to: each constructor
   -- at each place.
@@ -160,10 +161,10 @@ def Flat.byReference [MonadStateOf Flat.Body m] (rn : RefNames m) (clauses : Arr
             let id := 900000000 + (← rn.fresh)
             if way.isEmpty then
               -- The whole of what is pointed to: the reference itself, lent.
-              let given ← push (.name none s!"%given{k}_{i}")
+              let given ← push (.name none outer[i]!)
               binds := binds.push (← pushS (.let_ (.var x) (← push (.reborrow uniq given))))
             else
-              binds := binds.push (← pushS (.let_ (.var x) (← push (.refField id uniq s!"%given{k}_{i}" way true))))
+              binds := binds.push (← pushS (.let_ (.var x) (← push (.refField id uniq outer[i]! way true))))
         | none =>
           -- A clause that takes the reference as it is, or lets it go.
           match p with
@@ -172,7 +173,7 @@ def Flat.byReference [MonadStateOf Flat.Body m] (rn : RefNames m) (clauses : Arr
             if (← rn.kind x) != 0 then
               throw "where one clause binds a parameter by reference, `&mut Pattern`, every clause does, or takes the reference whole"
             tests := tests.push .wild
-            binds := binds.push (← pushS (.let_ (.var x) (← push (.name none s!"%given{k}_{i}"))))
+            binds := binds.push (← pushS (.let_ (.var x) (← push (.name none outer[i]!))))
           | _ =>
             throw "where one clause binds a parameter by reference, `&mut Pattern`, every clause does, or takes the reference whole"
       else tests := tests.push p
@@ -201,7 +202,7 @@ def Flat.byReference [MonadStateOf Flat.Body m] (rn : RefNames m) (clauses : Arr
       pure #[← pushS (.expr call)]
     else pure #[]
   if byTest then
-    let never ← push (.tailCall 0 (← push (.name none "%never")) #[])
+    let never ← push (.tailCall 0 (← push (.name none (.text "%never"))) #[])
     inner := inner.push (← pushC ⟨List.replicate arity Pattern.wild, #[← pushS (.expr never)]⟩)
   let mut args : Array Flat.ExprId := #[]
   for (x, i) in outer.zip (List.range arity) do

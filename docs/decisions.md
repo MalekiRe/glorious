@@ -1305,6 +1305,16 @@ Limits. The test has to be written before the block in the arguments of a
 call, since the block is read knowing what it is given. A program run without
 the checker has no names from an `is`.
 
+Where names are resolved, each name in a body is a local by number
+(`Ident.loc`), so which names a block has from an `is` is said there: a block
+written without parameters after an argument that carries what an `is`
+found has those names as locals of its own (`Flat.Body.packed`), and the
+checker binds them where it gives the block what was found. What an argument
+carries is read off how its value is made (`Modules.isFound`): an `is`'s own
+names; a call's, what its last argument carries; a block's, what its last
+statement carries. So `else(if(v is Some(n)) { .. }) { n }`'s fallback has
+no `n` of the `is`, and `a is Some(x) && b is Some(y)` carries `y`.
+
 ## A type's own functions are its module's, named after it
 
 **Decision: `impl Type { fn f(..) }` declares a function of the module the

@@ -14,12 +14,12 @@ job_part JobOut4 outPart4 putPart4 clearPart4 restorePart4 [
   fieldTable : Array (Nat × Bool × List Nat × List (Elab.FieldStep × Nat)),
   calls : Array (Nat × Ty × Bool),
   instRows : ListO Nat,
-  unrunGiven : Array (Nat × Nat × Ty × List (String × Nat) × Syntax.Said × Nat),
+  unrunGiven : Array (Nat × Nat × Ty × List (Ident × Nat) × Syntax.Said × Nat),
   sharedEdges : Array Nat,
   assumedLinks : Array (Nat × Nat × Ty × Syntax.Said),
   abandoned : Array (Nat × Ty × Syntax.Said),
   sure : Array Nat,
-  lowerChecks : Array (Option Syntax.Here × String × Ty × Ty × List String × Flat.Body × List Flat.StmtId),
+  lowerChecks : Array (Option Syntax.Here × Ident × Ty × Ty × List Ident × Flat.Body × List Flat.StmtId),
   refusals : Array (Option Nat × Syntax.Said)]
 
 end Glorious.Check

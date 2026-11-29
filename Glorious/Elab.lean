@@ -34,6 +34,8 @@ def ebuild {α : Type} (act : Flat.Build α) : M α :=
 def epush (n : Flat.FExpr) : M Flat.ExprId := ebuild (Flat.pushExpr n)
 def epushS (n : Flat.FStmt) : M Flat.StmtId := ebuild (Flat.pushStmt n)
 def epushC (c : Flat.FClause) : M Flat.ClauseId := ebuild (Flat.pushClause c)
+/-- A new local of the body being elaborated, shown as `text`. -/
+def enewLocal (text : String) : M Ident := ebuild (modifyGet (·.newLocal text))
 
 /-- `act` elaborated with another body (a constant's), the one being
 elaborated after as it was. -/
@@ -51,14 +53,15 @@ def withElabBody {α : Type} (b : Flat.Body) (act : M α) : M α := do
 mutual
 
 /-- A Core pattern and the names it binds, in binder order. -/
-partial def toCorePat : Pattern → M (Core.Pat × List String)
+partial def toCorePat : Pattern → M (Core.Pat × List Ident)
   | .wild => pure (.wild, [])
   | .marked m _ => throw s!"`{m.shown}` in a pattern the checker passed; this is a compiler defect"
   | .int n => pure (.int n, [])
   | .tuple args => do
     let (ps, names) ← toCorePats args
     pure (.ctor 0 ps, names)
-  | .var x => do
+  | .var (.loc i) => pure (.bind, [.loc i])
+  | .var (.text x) => do
     match ← resolveCtor x none with
     | some info =>
       if info.arity == 0 then pure (.ctor info.tag [], [])
@@ -66,7 +69,7 @@ partial def toCorePat : Pattern → M (Core.Pat × List String)
     | none =>
       match (← read).aliases[x]? with
       | some e => do toCorePat (← liftExcept (Syntax.exprToPat e))
-      | none => pure (.bind, [x])
+      | none => pure (.bind, [.text x])
   -- A scalar is the integer it is held as.
   | .scalar _ n => pure (.int n, [])
   | .ctor x q args => do
@@ -83,7 +86,7 @@ partial def toCorePat : Pattern → M (Core.Pat × List String)
     pure (.ctor (fixedBase + args.length) ps, names)
   | .array _ (some _) => throw "an array pattern with `..` the checker passed; this is a compiler defect"
 
-partial def toCorePats : List Pattern → M (List Core.Pat × List String)
+partial def toCorePats : List Pattern → M (List Core.Pat × List Ident)
   | [] => pure ([], [])
   | p :: ps => do
     let (cp, names) ← toCorePat p
@@ -112,14 +115,15 @@ inductive Head where
   | transmute
   | const (e : Expr)
 
-def resolveName (scope : Scope) (asked : Option String) (x : String) : M Head := do
+def resolveName (scope : Scope) (asked : Option String) (name : Ident) : M Head := do
   -- (`%prelude`: the prelude's function, whatever is named the same here.)
   let qual := if asked == some "%prelude" then none else asked
   if asked.isNone then
-    match lookupVar scope x with
+    match lookupVar scope name with
     | some (false, _, a) => return .local a
     | some (true, _, c) => return .cell c
     | none => pure ()
+  let .text x := name | throw s!"unknown name `{← shown name}`"
   if let some info ← resolveCtor x qual then return .ctor info
   let g ← read
   if let some info := g.ops.lookup x then
@@ -156,18 +160,18 @@ def noteNode (a : Atom) (e : Flat.ExprId) : M Unit := do
       modify fun s => { s with b := { s.b with nodes := s.b.nodes.push (i, s.body.idOf e) } }
 
 /-- Is the expression the name `y`? -/
-def isName (y : String) : Flat.FExpr → Bool
+def isName (y : Ident) : Flat.FExpr → Bool
   | .name none x => x == y
   | _ => false
 
 /-- `useLocal` of what a callable made here captures, each by its name:
 one made anew where it is captured known by the expression it is first
 named by there (`find`), as the checker typed it. -/
-def useCaptured (scope : Scope) (captures : List String) (find : String → Option Flat.ExprId) : M (List Atom) :=
+def useCaptured (scope : Scope) (captures : List Key) (find : Ident → Option Flat.ExprId) : M (List Atom) :=
   (captures.filterMap fun y => (scope.lookup y).map (y, ·)).mapM fun (y, a) => do
     let a' ← useLocal a
     match a, a' with
-    | .var i, .var j => if i != j then if let some e := find y then noteNode a' e
+    | .var i, .var j => if i != j then if let some e := find y.x then noteNode a' e
     | _, _ => pure ()
     pure a'
 
@@ -197,11 +201,11 @@ partial def elabExprAt (scope : Scope) (tailPos : Bool) (e0 : Flat.ExprId) : M A
     | .fn idx => emit (.let_ (.closure idx []))
     | .ctor info =>
       if info.arity == 0 then emit (.let_ (.construct info.tag []))
-      else throw s!"constructor `{x}` takes {info.arity} arguments"
-    | .op _ => throw s!"operation `{x}` must be called"
-    | .prim _ _ => throw s!"intrinsic `{x}` must be called"
+      else throw s!"constructor `{← shown x}` takes {info.arity} arguments"
+    | .op _ => throw s!"operation `{← shown x}` must be called"
+    | .prim _ _ => throw s!"intrinsic `{← shown x}` must be called"
     | .pack => throw "what an `is` found is built where it is found"
-    | .host _ _ => throw s!"host operation `{x}` must be called"
+    | .host _ _ => throw s!"host operation `{← shown x}` must be called"
     | .cancel => throw "`cancel` must be applied to a resumption"
     | .replace => throw "`replace` must be called"
     | .swap => throw "`swap` must be called"
@@ -212,9 +216,9 @@ partial def elabExprAt (scope : Scope) (tailPos : Bool) (e0 : Flat.ExprId) : M A
       let (cb, ce) := Flat.ofExpr e
       withElabBody cb (elabExpr [] false ce)
   | .label l =>
-    match scope.lookup (labelName l) with
+    match scope.lookup ⟨Flat.Body.labelName l, false⟩ with
     | some a => pure a
-    | none => throw s!"unknown label `@{l}`"
+    | none => throw s!"unknown label `{← shown l}`"
   | .tuple args => do
     let atoms ← args.toList.mapM (elabExpr scope false)
     emit (.let_ (.construct 0 atoms))
@@ -247,7 +251,7 @@ partial def elabExprAt (scope : Scope) (tailPos : Bool) (e0 : Flat.ExprId) : M A
   | .mark m => throw s!"`{m.shown}` is the compiler's mark of a call, not a value"
   | .type _ => throw "a type written among expressions is no value"
   | .labelScope l body => do
-    let thunk ← elabClosure scope #[← epushC ⟨[.var (labelName l)], body⟩]
+    let thunk ← elabClosure scope #[← epushC ⟨[.var (Flat.Body.labelName l)], body⟩]
     if tailPos then
       terminate (.labelTail thunk)
       pure (.int 0)
@@ -259,12 +263,12 @@ partial def elabExprAt (scope : Scope) (tailPos : Bool) (e0 : Flat.ExprId) : M A
     -- through, it is that reference.)
     | some (false, _, _) =>
       if uniq then elabExpr scope false (← epush (.name none x))
-      else throw s!"`{x}` is not a mutable variable, so it cannot be borrowed"
-    | none => throw s!"unknown name `{x}`"
+      else throw s!"`{← shown x}` is not a mutable variable, so it cannot be borrowed"
+    | none => throw s!"unknown name `{← shown x}`"
   -- A reference borrowed from a reference is, to the machine, that reference.
   | .reborrow _ e => elabExpr scope false e
   | .refField _ _ x _ _ =>
-    throw s!"a borrow of a field of `{x}` is elaborated only after the program is checked"
+    throw s!"a borrow of a field of `{← shown x}` is elaborated only after the program is checked"
   | .fieldOf id e name =>
     -- A field by number needs no checker to be found.
     match name.toNat? with
@@ -315,7 +319,7 @@ partial def elabCall (scope : Scope) (isTail : Bool) (f : Flat.ExprId) (args : A
       for (step, next) in rest.zip (rest.drop 1 ++ [Flat.FExpr.int 0]) do
         if let .int i := step then
           match next with
-          | .name q c =>
+          | .name q (.text c) =>
             match ← resolveCtor c q with
             | some info => at_ ← emit (.mem .focus [at_, .int i, .int (info.tag : Int)])
             | none => throw s!"`{c}` is not a constructor"
@@ -327,7 +331,7 @@ partial def elabCall (scope : Scope) (isTail : Bool) (f : Flat.ExprId) (args : A
         | .int n => some (Atom.int n)
         | _ => none
       let tag ← match rest.getLast? with
-        | some (.name q c) =>
+        | some (.name q (.text c)) =>
           match ← resolveCtor c q with
           | some info => pure (info.tag : Int)
           | none => throw s!"`{c}` is not a constructor"
@@ -335,8 +339,9 @@ partial def elabCall (scope : Scope) (isTail : Bool) (f : Flat.ExprId) (args : A
       let found ← emit (.mem .tag (cell :: path))
       return ← emit (.let_ (.prim .intEq [found, .int tag]))
   match b.expr f with
-  | .name q x =>
-    match ← resolveName scope q x with
+  | .name q name =>
+    let x ← shown name
+    match ← resolveName scope q name with
     | .local a => do elabApply scope isTail (← useLocal a) args
     | .cell c => do
       let callee ← emit (.mem .load [c])
@@ -504,11 +509,12 @@ partial def elabStmts (scope : Scope) (tailPos : Bool) : List Flat.StmtId → M 
     -- released however the block is left. It is given the cell as its argument.
     -- A `tail` call written directly in it would leave the cell's scope behind
     -- on every iteration, so it is refused.
-    let why := s!"`{x}` is released after the call returns"
+    let xs ← shown x
+    let why := s!"`{xs}` is released after the call returns"
     let captures := captureNames scope (b.fvStmts [x] rest)
-    let body ← mkClause captures [.var (cellKey x)]
+    let body ← mkClause captures [Key.pat { x, cell := true }]
       (fun sc => withNoTail (some why) (elabStmts sc true rest))
-    let idx ← addFn ⟨[body]⟩ s!"the scope of `{x}` in `{(← get).owner}`"
+    let idx ← addFn ⟨[body]⟩ s!"the scope of `{xs}` in `{(← get).owner}`"
     let captured ← useCaptured scope captures fun y => rest.findSome? (b.findStmt (isName y))
     let thunk ← emit (.let_ (.closure idx captured))
     if tailPos then
@@ -525,15 +531,16 @@ partial def elabStmts (scope : Scope) (tailPos : Bool) : List Flat.StmtId → M 
         | .int _ => true
         | _ => false
       unless atomic do
-        let first ← epushS (.let_ (.var "%assigned") value)
-        let then_ ← epushS (.assign target (← epush (.name none "%assigned")))
+        let held ← enewLocal "%assigned"
+        let first ← epushS (.let_ (.var held) value)
+        let then_ ← epushS (.assign target (← epush (.name none held)))
         return ← elabStmts scope tailPos (first :: then_ :: rest)
     let cell ← match b.expr target with
       | .name none x =>
         match lookupVar scope x with
         | some (true, _, c) => pure c
-        | some (false, _, _) => throw s!"`{x}` is not a mutable variable"
-        | none => throw s!"unknown name `{x}`"
+        | some (false, _, _) => throw s!"`{← shown x}` is not a mutable variable"
+        | none => throw s!"unknown name `{← shown x}`"
       | .deref e => elabExpr scope false e
       | _ => throw "only a mutable variable or `*reference` can be assigned"
     let a ← elabExpr scope false value
@@ -565,8 +572,8 @@ partial def bindLet (scope : Scope) (pat : Pattern) (a : Atom) : M Scope := do
   match pat with
   | .wild => pure scope
   | .var x =>
-    if ← isBinder x then pure ((x, a) :: scope)
-    else throw s!"`{x}` is a constant; a `let` pattern must not be able to fail"
+    if ← isBinder x then pure (({ x }, a) :: scope)
+    else throw s!"`{← shown x}` is a constant; a `let` pattern must not be able to fail"
   | _ =>
     match a with
     | .var i => destructure scope pat i []
@@ -581,8 +588,8 @@ partial def destructure (scope : Scope) (pat : Pattern) (i : Nat) (path : List N
   | .var x =>
     if ← isBinder x then
       let a ← emit (.let_ (.place ⟨i, path⟩))
-      pure ((x, a) :: scope)
-    else throw s!"`{x}` is a constant; a `let` pattern must not be able to fail"
+      pure (({ x }, a) :: scope)
+    else throw s!"`{← shown x}` is a constant; a `let` pattern must not be able to fail"
   | .tuple args => destructureAll scope args i path 0
   | .ctor x q args =>
     match ← resolveCtor x q with
@@ -608,24 +615,29 @@ partial def destructureAll (scope : Scope) (pats : List Pattern) (i : Nat) (path
 One Core clause. Its body runs in `arguments ++ captures ++ pattern bindings`.
 A parameter that is a plain variable is the argument itself.
 -/
-partial def mkClause (captures : List String) (pats : List Pattern) (body : Scope → M Atom) :
+partial def mkClause (captures : List Key) (pats : List Pattern) (body : Scope → M Atom) :
     M Core.Clause := do
   let mut corePats : Array Core.Pat := #[]
   let mut params : Scope := []
-  let mut binders : List String := []
+  let mut binders : List Key := []
   let mut i := 0
   for p in pats do
     let simple ← match p with
       | .var x => isBinder x
+      | .marked .mutBind [.var _] => pure true
       | _ => pure false
     match p, simple with
     | .var x, true =>
       corePats := corePats.push .wild
-      params := (x, .var i) :: params
+      params := ({ x }, .var i) :: params
+    -- (The cell of a mutable variable, `Key.pat`.)
+    | .marked .mutBind [.var x], _ =>
+      corePats := corePats.push .wild
+      params := ({ x, cell := true }, .var i) :: params
     | _, _ =>
       let (cp, names) ← toCorePat p
       corePats := corePats.push cp
-      binders := binders ++ names
+      binders := binders ++ names.map ({ x := · })
     i := i + 1
   let bindBase := pats.length + captures.length
   let scope := (indexed binders bindBase).reverse ++ params ++ indexed captures pats.length
@@ -657,7 +669,7 @@ partial def elabClosure (scope : Scope) (clauses : Array Flat.ClauseId)
   -- The function that destroys a closure of it: given what the closure
   -- captured, in order, as its arguments.
   unless destroy.isEmpty do
-    let clause ← mkClause [] (captures.map Pattern.var) fun sc => elabStmts sc true destroy
+    let clause ← mkClause [] (captures.map Key.pat) fun sc => elabStmts sc true destroy
     let d ← addFn ⟨[clause]⟩ s!"what destroys a callable in `{(← get).owner}`"
     modify fun s => { s with drops := (idx, d) :: s.drops }
   -- Capturing a name is a use of it, like any other.
@@ -738,7 +750,7 @@ partial def elabHandle (scope : Scope) (tailPos : Bool) (subject : Flat.ExprId) 
           -- its cleanups run. Otherwise it would simply be forgotten.
           -- (What destroys it where the arm is done, written by the
           -- elaborator, is not a use: giving it up first does that.)
-          let hookOf := fun (k : String) (s : Flat.StmtId) =>
+          let hookOf := fun (k : Ident) (s : Flat.StmtId) =>
             let call := fun (e : Flat.ExprId) => match b.expr e with
               | .call id _ args => id == dropCallId && args.any (fun a => b.fvExpr [] a == [k])
               | _ => false
@@ -890,65 +902,73 @@ def destroyCall (tr : TraitInfo) (env : Array Nat) (d : DictE) (value : Expr) : 
   | some fn =>
     -- (A callable is given up where it is.)
     if fn == Syntax.implFnName Syntax.destroyTrait .callable Syntax.destroyFn then
-      pure (.call dropCallId (.name none "cancel") [value])
-    else pure (.call dropCallId (.name none fn) [value])
-  | none => pure (.call dropCallId (.name none "%undestroyed") [value])
+      pure (.call dropCallId (.name none (.text "cancel")) [value])
+    else pure (.call dropCallId (.name none (.text fn)) [value])
+  | none => pure (.call dropCallId (.name none (.text "%undestroyed")) [value])
 
-/-- The call that destroys what `x` holds, if this is a place where that
-happens and its type has something to destroy. -/
-def dropHook (tr : TraitInfo) (env : Array Nat) (site : DropSite) : StateM Copies (Option Expr) := do
+/-- The call that destroys what the local `x` holds, if `site` is a place
+where that happens and its type has something to destroy. -/
+def dropHook (tr : TraitInfo) (env : Array Nat) (site : DropSite) (x : Ident) : StateM Copies (Option Expr) := do
   match (tr.dropsAt[site]?).bind fun id => tr.dictsAt[id]? with
   | some [d] =>
     -- (A part of a name's value that nothing reads: that part.)
     some <$> destroyCall tr env d (match site.name with
-      | .part x i => .proj (.name none x) i
-      | n => .name none n.var)
+      | .part _ i => .proj (.name none x) i
+      | _ => .name none x)
   | _ => pure none
 
 /-- The cleanups of the parts of a name's value that are never read, where
 the name is bound at a place. -/
-def partHooks (tr : TraitInfo) (env : Array Nat) (owner : Syntax.FnName) (pos : Nat × Nat) (x : String) :
+def partHooks (tr : TraitInfo) (env : Array Nat) (owner : Syntax.FnName) (pos : Nat × Nat) (x : Ident) :
     StateM Copies (List Expr) :=
-  ((tr.partsAt[(owner, pos.1, pos.2, x)]?).getD #[]).toList.filterMapM (dropHook tr env)
+  ((tr.partsAt[(owner, pos.1, pos.2, x)]?).getD #[]).toList.filterMapM (dropHook tr env · x)
 
 /-- The functions that destroy values of one type `D`, for how its parameters
 are destroyed (`env`): the one that does it, given the value, and the ones
 it calls of its own, each called for the same (`askCopy`), as `names` says
 each is called. The type's own `Drop` runs first, if it has one, and then
-each field that has something to destroy, the last declared first. -/
+each field that has something to destroy, the last declared first. (Each
+body's locals by their numbers: `%value` the first, `%n` or `%held` the
+second, a constructor's parts from there.) -/
 def destroyersOf (tr : TraitInfo) (D : Destroy) (env : Array Nat) (names : String → String) :
     StateM Copies (List Item) := do
   let unit := Expr.tuple []
-  let name := fun (x : String) => Expr.name none x
+  let name := fun (x : String) => Expr.name none (.text x)
+  let value : Ident := .loc 0
+  let second : Ident := .loc 1
+  let local_ := fun (x : Ident) => Expr.name none x
   let method := Syntax.implFnName Syntax.destroyTrait D.head Syntax.destroyFn
   let blank := [(none : Option TypeExpr)]
   -- A `[T; N]`: its elements one by one, from the last.
   if let (true, [(_, [some element])]) := (D.array, D.ctors) then
     let from_ := "%destroy from " ++ D.head.spell
-    let before := Expr.call dropCallId (name "int_sub") [name "%n", .int 1]
-    let length := Expr.call dropCallId (name "fixed_len") [name "%value"]
-    let one ← destroyCall tr env element (.call dropCallId (name "fixed_get") [name "%value", before])
+    let before := Expr.call dropCallId (name "int_sub") [local_ second, .int 1]
+    let length := Expr.call dropCallId (name "fixed_len") [local_ value]
+    let one ← destroyCall tr env element (.call dropCallId (name "fixed_get") [local_ value, before])
     return [Item.fnOf (names method) blank none
-        [.mk [.var "%value"] [.expr (.call dropCallId (name (names from_)) [name "%value", length])]],
+        [.mk [.var value] [.expr (.call dropCallId (name (names from_)) [local_ value, length])]] #["%value"],
       Item.fnOf (names from_) (blank ++ [none]) none
         [.mk [.wild, .int 0] [.expr unit],
-          .mk [.var "%value", .var "%n"]
-            [.expr one, .expr (.tailCall dropCallId (name (names from_)) [name "%value", before])]]]
+          .mk [.var value, .var second]
+            [.expr one, .expr (.tailCall dropCallId (name (names from_)) [local_ value, before])]] #["%value", "%n"]]
   let mut clauses : List Clause := []
+  let mut partNames : Array String := #[]
   for (ctor, parts) in D.ctors do
-    let names' := (List.range parts.length).map fun k => s!"%part{k}"
-    let pats := (names'.zip parts).map fun (x, part) =>
+    let xs := (List.range parts.length).map fun k => Ident.loc (partNames.size + k)
+    partNames := partNames ++ ((List.range parts.length).map fun k => s!"%part{k}").toArray
+    let pats := (xs.zip parts).map fun (x, part) =>
       if part.isSome then Pattern.var x else Pattern.wild
     let mut calls : List Stmt := []
-    for (x, part) in (names'.zip parts).reverse do
-      if let some d := part then calls := calls ++ [.expr (← destroyCall tr env d (name x))]
+    for (x, part) in (xs.zip parts).reverse do
+      if let some d := part then calls := calls ++ [.expr (← destroyCall tr env d (local_ x))]
     clauses := clauses ++ [Clause.mk [if ctor.isEmpty then .tuple pats else .ctor ctor none pats] (calls ++ [.expr unit])]
   -- A type with nothing inside it to look at: nothing to do.
   if clauses.isEmpty then clauses := [Clause.mk [.wild] [.expr unit]]
   -- A callable is destroyed by giving it up: a closure of a function that
   -- says how it is destroyed then destroys what it captured.
   if D.head == .callable then
-    clauses := [Clause.mk [.var "%value"] [.expr (.call 0 (name "cancel") [name "%value"])]]
+    clauses := [Clause.mk [.var value] [.expr (.call 0 (name "cancel") [local_ value])]]
+    partNames := #["%value"]
   let inner := D.ctors.any fun (_, parts) => parts.any (·.isSome)
   match D.hook with
   | some d =>
@@ -957,50 +977,53 @@ def destroyersOf (tr : TraitInfo) (D : Destroy) (env : Array Nat) (names : Strin
       | none => pure "%undestroyed"
     let fields := "%fields " ++ D.head.spell
     pure ([Item.fnOf (names method) blank none
-        [.mk [.var "%value"]
-          ([.letMut "%held" (name "%value"), .expr (.call dropCallId (name hook) [.ref true "%held"])]
-            ++ (if inner then [.expr (.call dropCallId (name (names fields)) [name "%held"])]
-                else [.expr unit]))]]
-      ++ (if inner then [Item.fnOf (names fields) blank none clauses] else []))
-  | none => pure [Item.fnOf (names method) blank none clauses]
+        [.mk [.var value]
+          ([.letMut second (local_ value), .expr (.call dropCallId (name hook) [.ref true second])]
+            ++ (if inner then [.expr (.call dropCallId (name (names fields)) [local_ second])]
+                else [.expr unit]))] #["%value", "%held"]]
+      ++ (if inner then [Item.fnOf (names fields) blank none clauses partNames] else []))
+  | none => pure [Item.fnOf (names method) blank none clauses partNames]
 
 mutual
 
-/-- Patterns with each `_` whose number `named` picks written as a name,
-`name k` (`wildName`, or `letWildName` in a `let`'s pattern): the `_` are
-numbered in the order they are read, from `k`. Gives the number after the
-last. -/
-partial def nameWilds (named : Nat → Bool) (name : Nat → String) : List Pattern → Nat → List Pattern × Nat
-  | [], k => ([], k)
-  | p :: rest, k =>
-    let (p, k) := nameWild named name p k
-    let (rest, k) := nameWilds named name rest k
-    (p :: rest, k)
+/-- Patterns with each `_` whose number `named` picks given a local of its
+own: the `_` numbered in the order they are read, from `k`. Gives the
+number after the last, and each local made with its `_`'s number. -/
+partial def nameWilds (named : Nat → Bool) : List Pattern → Nat →
+    Flat.Build (List Pattern × Nat × List (Ident × Nat))
+  | [], k => pure ([], k, [])
+  | p :: rest, k => do
+    let (p, k, w) ← nameWild named p k
+    let (rest, k, w') ← nameWilds named rest k
+    pure (p :: rest, k, w ++ w')
 
-partial def nameWild (named : Nat → Bool) (name : Nat → String) : Pattern → Nat → Pattern × Nat
-  | .wild, k => (if named k then .var (name k) else .wild, k + 1)
-  | .tuple ps, k =>
-    let (ps, k) := nameWilds named name ps k
-    (.tuple ps, k)
-  | .ctor c q ps, k =>
-    let (ps, k) := nameWilds named name ps k
-    (.ctor c q ps, k)
-  | .array ps rest, k =>
-    let (ps, k) := nameWilds named name ps k
-    (.array ps rest, k)
-  | p, k => (p, k)
+partial def nameWild (named : Nat → Bool) : Pattern → Nat → Flat.Build (Pattern × Nat × List (Ident × Nat))
+  | .wild, k => do
+    if !named k then return (.wild, k + 1, [])
+    let x ← modifyGet (·.newLocal s!"%wild{k}")
+    pure (.var x, k + 1, [(x, k)])
+  | .tuple ps, k => do
+    let (ps, k, w) ← nameWilds named ps k
+    pure (.tuple ps, k, w)
+  | .ctor c q ps, k => do
+    let (ps, k, w) ← nameWilds named ps k
+    pure (.ctor c q ps, k, w)
+  | .array ps rest, k => do
+    let (ps, k, w) ← nameWilds named ps k
+    pure (.array ps rest, k, w)
+  | p, k => pure (p, k, [])
 
 end
 
 /-- Every use of a variable's value marked: the flag is set, and then the
 value read. So is each read of a part of it with something to destroy
 (`SiteName.taken`, `taken`), which takes it out and lets go of the rest. -/
-def markMoves (x : String) (taken : Nat → Bool) : Flat.FRewrite where
+def markMoves (x flag : Ident) (taken : Nat → Bool) : Flat.FRewrite where
   onExpr _ b e :=
     match b.expr e with
     | .name none y =>
-      if y == x then some (Flat.flatExpr (.labelScope "%block"
-        [.assign (.name none (Syntax.movedFlag x)) (.int 1), .expr (.name none x)]))
+      if y == x then some (Flat.flatExpr (.labelScope (.text "%block")
+        [.assign (.name none flag) (.int 1), .expr (.name none x)]))
       else none
     | .proj e' _ | .fieldOf _ e' _ =>
       if b.placeRoot e' != some x then none
@@ -1008,10 +1031,10 @@ def markMoves (x : String) (taken : Nat → Bool) : Flat.FRewrite where
       else if b.bare? e' != some x then none
       else if !taken (b.idOf e) then some (pure e)
       else some (do
-        let flag ← Flat.pushExpr (.name none (Syntax.movedFlag x))
+        let flag ← Flat.pushExpr (.name none flag)
         let set ← Flat.pushStmt (.assign flag (← Flat.pushExpr (.int 1)))
         let read ← Flat.pushStmt (.expr e)
-        Flat.pushExpr (.labelScope "%block" #[set, read]))
+        Flat.pushExpr (.labelScope (.text "%block") #[set, read]))
     | _ => none
   onStmt go b s :=
     match b.stmt s with
@@ -1023,17 +1046,17 @@ on another (`SiteName.given`, at `pos`): `rest` with a flag of its own
 before it, set wherever the value is used (`markMoves`), and what destroys
 the value where its block is left if the flag is not set, as Rust's drop
 flags do. None where it is not so. -/
-def flagged (tr : TraitInfo) (env : Array Nat) (owner : Syntax.FnName) (pos : Nat × Nat) (x : String)
+def flagged (tr : TraitInfo) (env : Array Nat) (owner : Syntax.FnName) (pos : Nat × Nat) (x : Ident)
     (rest : List Flat.StmtId) : UntraitM (Option (List Flat.StmtId)) := do
   let some [d] := (tr.dropsAt[(⟨owner, pos.1, pos.2, .given x, false⟩ : DropSite)]?).bind
       fun id => tr.dictsAt[id]? | return none
-  let flag := Syntax.movedFlag x
+  let flag ← modifyGet fun (b : Flat.Body) => b.newLocal s!"%moved:{b.shown x}"
   let destroy ← (destroyCall tr env d (.name none x) : StateM Copies _)
   let unless_moved := Expr.call 0 (.closure 0
     [.mk [.int 0] [.expr destroy],
      .mk [.wild] [.expr (.tuple [])]]) [.name none flag]
   let taken := fun (node : Nat) => tr.dropsAt.contains (takenSite owner node x)
-  let marked ← rest.mapM fun s => ((markMoves x taken).st s : Flat.Build Flat.StmtId)
+  let marked ← rest.mapM fun s => ((markMoves x flag taken).st s : Flat.Build Flat.StmtId)
   let hook ← Flat.pushStmt (.defer (← Flat.flatExpr unless_moved))
   pure (some ((← Flat.pushStmt (.letMut flag (← Flat.pushExpr (.int 0)))) :: hook :: marked))
 
@@ -1049,7 +1072,7 @@ private partial def untraitExpr (tr : TraitInfo) (env : Array Nat) (owner : Synt
     -- What the callable captures is destroyed if it is let go uncalled.
     let written := b.hashClosure id clauses
     let hooks ← (b.fvClauses clauses).eraseDups.filterMapM fun x =>
-      (dropHook tr env (captureDropSite owner written x) : StateM Copies _)
+      (dropHook tr env (captureDropSite owner written x) x : StateM Copies _)
     let c ← pushExprAs (.closure id (← clauses.mapM (untraitClause tr env owner))) (b.idOf e)
     if hooks.isEmpty then pure c
     else
@@ -1076,14 +1099,14 @@ private partial def untraitCall (tr : TraitInfo) (env : Array Nat) (owner : Synt
     -- implementation's conditions are met by.
     let callee := (← get).idOf f
     match ← (methodOf tr env d idx (some id) : StateM Copies _) with
-    | some fn => mk (← pushExprAs (.name none fn) callee) args
-    | none => mk (← pushExprAs (.name none "%unresolved") callee) args
+    | some fn => mk (← pushExprAs (.name none (.text fn)) callee) args
+    | none => mk (← pushExprAs (.name none (.text "%unresolved")) callee) args
   -- (A machine operation is given no implementation: it is no function.)
   | some ds, none =>
-    match (← get).bare? f with
+    match ((← get).bare? f).bind (·.text?) with
     | some g =>
       if isIntrinsic g then mk f args
-      else mk (← pushExprAs (.name none (← (copyFor tr env id g ds : StateM Copies _))) ((← get).idOf f)) args
+      else mk (← pushExprAs (.name none (.text (← (copyFor tr env id g ds : StateM Copies _)))) ((← get).idOf f)) args
     | none => mk (← untraitExpr tr env owner f) args
   | _, _ => mk (← untraitExpr tr env owner f) args
 
@@ -1098,7 +1121,7 @@ private partial def untraitClause (tr : TraitInfo) (env : Array Nat) (owner : Sy
   -- before it starts, which is the cleanup a `tail` call has before it.
   let first := b.clausePlace body
   let named := tr.dropsAt
-  let (pats, _) := nameWilds (fun k => named.contains ⟨owner, first.1, first.2, .name (wildName k), false⟩) wildName pats 0
+  let (pats, _, wilds) ← (nameWilds (fun k => named.contains ⟨owner, first.1, first.2, .wild k, false⟩) pats 0 : Flat.Build _)
   let early := tailsStmts b body
   -- (A name the clause straight away makes a variable of the same name,
   -- to be borrowed, is the variable's to destroy: the place and the name
@@ -1112,8 +1135,11 @@ private partial def untraitClause (tr : TraitInfo) (env : Array Nat) (owner : Sy
       | _ => none
   let mut found : List Expr := []
   for x in (pats.flatMap patVars).filter (!variables.contains ·) do
-    found := found ++ (← (dropHook tr env ⟨owner, first.1, first.2, .name x, false⟩ : StateM Copies _)).toList
-      ++ (← (partHooks tr env owner first x : StateM Copies _))
+    match wilds.lookup x with
+    | some k => found := found ++ (← (dropHook tr env ⟨owner, first.1, first.2, .wild k, false⟩ x : StateM Copies _)).toList
+    | none =>
+      found := found ++ (← (dropHook tr env ⟨owner, first.1, first.2, .name x, false⟩ x : StateM Copies _)).toList
+        ++ (← (partHooks tr env owner first x : StateM Copies _))
   let hooks ← found.mapM fun h => do
     let e ← flatExpr h
     pushStmt (if early then .expr e else .defer e)
@@ -1135,7 +1161,7 @@ private partial def untraitStmts (tr : TraitInfo) (env : Array Nat) (owner : Syn
     let hookS := fun (h : Expr) (now : Bool) => (do
       let e ← flatExpr h
       pushStmt (if now then .expr e else .defer e) : Build StmtId)
-    let hook := fun (site : DropSite) => (dropHook tr env site : StateM Copies _)
+    let hook := fun (site : DropSite) (x : Ident) => (dropHook tr env site x : StateM Copies _)
     match b.stmt s with
     | .located line col inner =>
       match ← untraitStmts tr env owner (line, col) (inner :: rest) with
@@ -1144,7 +1170,7 @@ private partial def untraitStmts (tr : TraitInfo) (env : Array Nat) (owner : Syn
     | .letMut x value =>
       let value ← untraitExpr tr env owner value
       let rest ← untraitStmts tr env owner pos rest
-      match ← hook ⟨owner, pos.1, pos.2, .name x, false⟩ with
+      match ← hook ⟨owner, pos.1, pos.2, .name x, false⟩ x with
       | some h => pure ((← pushStmt (.letMut x value)) :: (← hookS h false) :: rest)
       | none =>
         -- A variable that gives its value away where it is used: what it
@@ -1167,18 +1193,20 @@ private partial def untraitStmts (tr : TraitInfo) (env : Array Nat) (owner : Syn
       if flaggedAny then if let .var _ := pat then return (← pushStmt (.let_ pat value)) :: rest
       let (pat, hooks) ← match pat with
         | .var x => do
-          pure (pat, (← hook ⟨owner, pos.1, pos.2, .name x, false⟩).toList
+          pure (pat, (← hook ⟨owner, pos.1, pos.2, .name x, false⟩ x).toList
             ++ (← (partHooks tr env owner pos x : StateM Copies _)))
         | _ => do
           -- What the pattern takes under a name nothing uses, or under `_`
           -- (given a name for it), is destroyed likewise.
-          let site := fun (x : String) => (⟨owner, pos.1, pos.2, .letBound x, false⟩ : DropSite)
-          let (pats, _) := nameWilds (fun k => tr.dropsAt.contains (site (letWildName pos.1 pos.2 k)))
-            (letWildName pos.1 pos.2) [pat] 0
+          let site := fun (n : SiteName) => (⟨owner, pos.1, pos.2, n, false⟩ : DropSite)
+          let (pats, _, wilds) ← (nameWilds (fun k => tr.dropsAt.contains (site (.letWild k))) [pat] 0 : Flat.Build _)
           let pat := (pats.head?).getD pat
           let mut hooks : List Expr := []
           for x in patVars pat do
-            hooks := hooks ++ (← hook (site x)).toList ++ (← (partHooks tr env owner pos x : StateM Copies _))
+            match wilds.lookup x with
+            | some k => hooks := hooks ++ (← hook (site (.letWild k)) x).toList
+            | none =>
+              hooks := hooks ++ (← hook (site (.letBound x)) x).toList ++ (← (partHooks tr env owner pos x : StateM Copies _))
           pure (pat, hooks)
       -- (Before a `tail` call there is no later: see the clause's own.)
       let now := tailsStmts (← get) rest
@@ -1191,21 +1219,24 @@ private partial def untraitStmts (tr : TraitInfo) (env : Array Nat) (owner : Syn
       let b ← get
       match b.expr target with
       | .name none x =>
-        match ← hook ⟨owner, pos.1, pos.2, .name x, true⟩ with
+        match ← hook ⟨owner, pos.1, pos.2, .name x, true⟩ x with
         | some h =>
-          pure ((← pushStmt (.let_ (.var "%assigned") value)) :: (← hookS h true)
-            :: (← pushStmt (.assign target (← pushExpr (.name none "%assigned")))) :: rest)
+          let held ← modifyGet fun (b : Flat.Body) => b.newLocal "%assigned"
+          pure ((← pushStmt (.let_ (.var held) value)) :: (← hookS h true)
+            :: (← pushStmt (.assign target (← pushExpr (.name none held)))) :: rest)
         | none => pure ((← pushStmt (.assign target value)) :: rest)
       | .deref place =>
         -- What was there where the reference points is destroyed, once the new
         -- value is made and the place found.
         match (tr.dropsAt[(⟨owner, pos.1, pos.2, .deref, true⟩ : DropSite)]?).bind fun id => tr.dictsAt[id]? with
         | some [d] =>
-          let first ← pushStmt (.let_ (.var "%assigned") value)
-          let second ← pushStmt (.let_ (.var "%place") place)
-          let destroy ← hookS (← (destroyCall tr env d (.deref (.name none "%place")) : StateM Copies _)) true
-          let placeRef ← pushExpr (.deref (← pushExpr (.name none "%place")))
-          let last ← pushStmt (.assign placeRef (← pushExpr (.name none "%assigned")))
+          let held ← modifyGet fun (b : Flat.Body) => b.newLocal "%assigned"
+          let at_ ← modifyGet fun (b : Flat.Body) => b.newLocal "%place"
+          let first ← pushStmt (.let_ (.var held) value)
+          let second ← pushStmt (.let_ (.var at_) place)
+          let destroy ← hookS (← (destroyCall tr env d (.deref (.name none at_)) : StateM Copies _)) true
+          let placeRef ← pushExpr (.deref (← pushExpr (.name none at_)))
+          let last ← pushStmt (.assign placeRef (← pushExpr (.name none held)))
           pure (first :: second :: destroy :: last :: rest)
         | _ => pure ((← pushStmt (.assign target value)) :: rest)
       | _ => pure ((← pushStmt (.assign target value)) :: rest)
@@ -1213,21 +1244,15 @@ private partial def untraitStmts (tr : TraitInfo) (env : Array Nat) (owner : Syn
       let e ← untraitExpr tr env owner e
       let rest ← untraitStmts tr env owner pos rest
       -- A value nothing takes, of a type to destroy, is destroyed there.
-      match ← (if rest.isEmpty then pure none else hook ⟨owner, pos.1, pos.2, .name stmtValue, false⟩) with
-      | some h => pure ((← pushStmt (.let_ (.var stmtValue) e)) :: (← hookS h true) :: rest)
+      let value ← modifyGet fun (b : Flat.Body) => b.newLocal "%stmt"
+      match ← (if rest.isEmpty then pure none else hook ⟨owner, pos.1, pos.2, .stmt, false⟩ value) with
+      | some h => pure ((← pushStmt (.let_ (.var value) e)) :: (← hookS h true) :: rest)
       | none => pure ((← pushStmt (.expr e)) :: rest)
     | .defer e =>
       let e ← untraitExpr tr env owner e
       pure ((← pushStmt (.defer e)) :: (← untraitStmts tr env owner pos rest))
 
 end
-
-/-- Does an expression name the label `l`? -/
-partial def namesLabel (b : Flat.Body) (l : String) (e : Flat.ExprId) : Bool :=
-  match b.expr e with
-  | .label x => x == l
-  | .labelScope x body => x != l && body.any fun s => (b.stmtExprs s).any (namesLabel b l)
-  | _ => (b.children e).any (namesLabel b l)
 
 /-- A function written out for the implementations it is given (`env`):
 without traits, each call of a trait's function a call of the
@@ -1251,9 +1276,9 @@ def callsCopied (calls : Std.HashMap Nat (List Nat)) : Syntax.Item → StateM Co
       match b.exprs[i]! with
       | .call c f args | .tailCall c f args =>
         if let some ids := calls[c]? then
-          if let some g := b.bare? f then
+          if let some g := (b.bare? f).bind (·.text?) then
             let copy ← askCopy g ids true
-            let (fe, b') := b.add (.name none copy) (some (b.idOf f))
+            let (fe, b') := b.add (.name none (.text copy)) (some (b.idOf f))
             b := { b' with exprs := b'.exprs.set! i (match b'.exprs[i]! with
               | .tailCall .. => .tailCall c fe args
               | _ => .call c fe args) }
@@ -1261,19 +1286,10 @@ def callsCopied (calls : Std.HashMap Nat (List Nat)) : Syntax.Item → StateM Co
     pure (.fn name ps annots ret b)
   | item => pure item
 
-/-- A function under the name of a copy of it, `as`: a body that leaves by
-the function's label, `@find(..)`, given that label, as the copy's name is
-another. -/
+/-- A function under the name of a copy of it, `as` (its label, `@find`, a
+local of its body, is the copy's as it is). -/
 def renamed (as : String) : Syntax.Item → Syntax.Item
-  | .fn name ps annots ret b =>
-    if as == name then .fn name ps annots ret b else
-    let (roots, b) := (b.roots.mapM fun c => (do
-      let ⟨pats, body⟩ := (← get).clause c
-      let b ← get
-      if !body.any (fun s => (b.stmtExprs s).any (namesLabel b name)) then return c
-      let scope ← Flat.pushExpr (.labelScope name body)
-      Flat.pushClause ⟨pats, #[← Flat.pushStmt (.expr scope)]⟩ : Flat.Build Flat.ClauseId)).run b
-    .fn as ps annots ret { b with roots }
+  | .fn _ ps annots ret b => .fn as ps annots ret b
   | item => item
 
 /-- What an item is without traits: the functions it is made into, each by
@@ -1442,22 +1458,18 @@ def declaredOf (items : List Syntax.Item) : List Item := items.map Item.declared
 def collectDeclared (items : List Item) : Except String Globals := do
   pure (← collect (declaredOf items)).1
 
-/-- A function whose body mentions its own label `@name` runs inside that label's
-scope, so applying the label returns from the function. -/
-private def withSelfLabel (name : String) (b : Flat.Body) : Flat.Body := Id.run do
-  let short := b.label.getD name
+/-- A function whose body mentions its own label `@name` (a local of its
+body, `Flat.Body.label`) runs inside that label's scope, so applying the
+label returns from the function. -/
+private def withSelfLabel (b : Flat.Body) : Flat.Body := Id.run do
+  let some l := b.label | return b
   let (roots, b) := (b.roots.mapM fun c => (do
       let b ← get
       let ⟨pats, body⟩ := b.clause c
-      let free := b.fvStmts (pats.flatMap patVars) body.toList
-      let wrap := fun (l : String) => (do
-        let scope ← Flat.pushExpr (.labelScope l body)
-        let st ← Flat.pushStmt (.expr scope)
-        Flat.pushClause ⟨pats, #[st]⟩ : Flat.Build Flat.ClauseId)
-      if free.contains (labelName name) then wrap name
-      -- (`@f` of `m::f` or `T::f`.)
-      else if short != name && free.contains (labelName short) then wrap short
-      else pure c : Flat.Build Flat.ClauseId)).run b
+      if !(b.fvStmts (pats.flatMap patVars) body.toList).contains l then return c
+      let scope ← Flat.pushExpr (.labelScope l body)
+      let st ← Flat.pushStmt (.expr scope)
+      Flat.pushClause ⟨pats, #[st]⟩ : Flat.Build Flat.ClauseId)).run b
   pure { b with roots }
 
 /-- The program without the functions nothing reaches from `main` or from a
@@ -1469,17 +1481,17 @@ def reachable (roots : List String) (items : List Syntax.Item) : List Syntax.Ite
     | .fn name _ _ _ _ => name == neverName
     | _ => false
   let wanted := items.any fun
-    | .fn _ _ _ _ b => (b.fvClauses b.roots).contains neverName
+    | .fn _ _ _ _ b => (b.fvClauses b.roots).contains (.text neverName)
     | _ => false
   let items := if wanted && !defined then
-      Syntax.Item.fn neverName [] [] none (Flat.ofClauses [.mk [] [.expr (.tailCall 0 (.name none neverName) [])]]) :: items
+      Syntax.Item.fn neverName [] [] none (Flat.ofClauses [.mk [] [.expr (.tailCall 0 (.name none (.text neverName)) [])]]) :: items
     else items
   let bodies : Std.HashMap String (List String) := items.foldl (init := {}) fun acc item =>
     match item with
     | .fn name _ _ _ b =>
-      acc.insert name ((acc.getD name []) ++ b.fvClauses b.roots)
+      acc.insert name ((acc.getD name []) ++ (b.fvClauses b.roots).filterMap (·.text?))
     -- (A name for an expression, a constant's: what the expression uses.)
-    | .alias name b e => acc.insert name ((acc.getD name []) ++ b.fvExpr [] e)
+    | .alias name b e => acc.insert name ((acc.getD name []) ++ (b.fvExpr [] e).filterMap (·.text?))
     | _ => acc
   let mut seen : Std.HashSet String := {}
   let mut todo := roots
@@ -1529,7 +1541,7 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
       | n :: rest =>
         unless rest.all (· == n) do
           throw s!"the clauses of `{name}` take different numbers of arguments"
-      let b := withSelfLabel name b
+      let b := withSelfLabel b
       -- (Where each part stood, not the state: held, its arrays would be
       -- copied by what is added to them.)
       let (nFns, nNames, pos0, noTail0, drops0) ← do

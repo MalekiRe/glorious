@@ -29,7 +29,7 @@ Each use is recorded with what was still to be used when it happened, and
 checked once the types say what holds which borrow.
 -/
 
-def withLater {α : Type} (names : List String) (act : M α) : M α := do
+def withLater {α : Type} (names : List Ident) (act : M α) : M α := do
   let outer := (← get).later
   -- (A name whose value has a `drop` to run where its block ends is used
   -- there: what it holds is held till then.)
@@ -72,10 +72,10 @@ def pushAnon (e : Flat.ExprId) (t : Ty) : M Unit := do
 
 /-- A name that holds a value, borrowed: a place from here on, among the
 cells, whose reads give its value away (`St.placedVals`). -/
-def placeVal (id : Nat) (x : String) (t : Ty) : M Unit := do
+def placeVal (id : Nat) (x : Ident) (t : Ty) : M Unit := do
   unless (← get).placedVals.contains id do
     modify fun s =>
-      { s with placedVals := id :: s.placedVals, cells := s.cells.push (id, x, t)
+      { s with placedVals := id :: s.placedVals, cells := s.cells.push (id, s.body.shown x, t)
                placedNames := s.placedNames.push (s.owner, x, id) }
 
 /-- Something that may not come back is about to run: the values still waiting
@@ -90,7 +90,7 @@ def abandons (waiting : List Ty) (what : String) (call : Nat := 0) : M Unit := d
 
 def use (scope : Scope) (kind : UseKind) : M Unit :=
   modify fun s =>
-    { s with uses := s.uses.push ⟨s.owner, s.pos, kind, scope, s.later, s.temps, s.dropLive⟩ }
+    { s with uses := s.uses.push ⟨s.owner, s.pos, kind, scope, s.later, s.temps, s.dropLive, s.body.locals⟩ }
 
 def freshLoan (root : Option Nat) (uniq : Bool) (parent : Option (Nat × Nat))
     (path : List Nat := []) : M Nat := do
@@ -258,8 +258,8 @@ def holderOf (loan : Nat) (u : Use) (byTime : Bool := false) : M (Option String)
             | _ => pure false
         else pure true
       if kept && (← holdsLoan loan t) then
-        if name == "%resumed" then return some "the computation this arm resumes"
-        return some s!"`{name}`"
+        if name == resumedKey then return some "the computation this arm resumes"
+        return some s!"`{u.shown name}`"
   for (t, made) in u.temps do
     if ← tempHolds loan u t made then return some "a value this expression is still using"
   return none
@@ -317,11 +317,11 @@ def checkLoans (loansAt cellsAt : Nat := 0) : M Unit := do
               if let some held := (u.scope.lookup name).bind Binding.held then
                 modify fun st => { st with seen := {} }
                 if ← tyLooks brand held then
-                  fail u s!"`{x}` is given away while `{name}`, which uses it, can still be called"
+                  fail u s!"`{u.shown x}` is given away while `{u.shown name}`, which uses it, can still be called"
           for (held, _) in u.temps do
             modify fun st => { st with seen := {} }
             if ← tyLooks brand held then
-              fail u s!"`{x}` is given away while a callable this expression is still using uses it"
+              fail u s!"`{u.shown x}` is given away while a callable this expression is still using uses it"
   if loans.isEmpty then return
   for u in s.uses do
     match u.kind with
@@ -341,6 +341,7 @@ def checkLoans (loansAt cellsAt : Nat := 0) : M Unit := do
         if l.root == some brand && how.forbiddenBy l.uniq && meet then
           if let some who ← holderOf l.id u then
             let kind := if l.uniq then "`&mut` reference" else "reference"
+            let x := u.shown x
             fail u (match how with
               | .read => s!"`{x}` is read while {who} holds a {kind} to it"
               | .move => s!"`{x}` is given away while {who} holds a {kind} to it"
@@ -388,7 +389,7 @@ open Flat in
 mutual
 
 /-- Does the code assign the mutable variable `x`, or borrow it with `&mut`? -/
-partial def assignsExpr (b : Body) (x : String) (e : ExprId) : Bool :=
+partial def assignsExpr (b : Body) (x : Ident) (e : ExprId) : Bool :=
   match b.expr e with
   | .ref uniq y | .refField _ uniq y _ _ => uniq && y == x
   | .closure _ cs => cs.any fun c => assignsStmts b x (b.clause c).body
@@ -396,7 +397,7 @@ partial def assignsExpr (b : Body) (x : String) (e : ExprId) : Bool :=
   | .labelScope _ body => assignsStmts b x body
   | _ => (b.direct e).any (assignsExpr b x)
 
-partial def assignsStmts (b : Body) (x : String) (body : Array StmtId) : Bool :=
+partial def assignsStmts (b : Body) (x : Ident) (body : Array StmtId) : Bool :=
   body.any fun s =>
     match b.stmt (b.unlocated s) with
     | .assign t value =>
@@ -407,17 +408,17 @@ partial def assignsStmts (b : Body) (x : String) (body : Array StmtId) : Bool :=
 
 end
 
-def assignsClause (b : Flat.Body) (x : String) (c : Flat.ClauseId) : Bool :=
+def assignsClause (b : Flat.Body) (x : Ident) (c : Flat.ClauseId) : Bool :=
   assignsStmts b x (b.clause c).body
 
 /-- A `&mut` reference used as a value is lent: what is given is a reference
 that borrows from it. Anything else is given as it is. -/
-def lend (scope : Scope) (x : String) (t : Ty) : M Ty := do
+def lend (scope : Scope) (x : Ident) (t : Ty) : M Ty := do
   match ← find t with
   | .ref how inner cap =>
     match ← find how with
     | .con (.uniqH _) [] =>
-      use scope (.through cap s!"`{x}`" true)
+      use scope (.through cap s!"`{(← get).body.shown x}`" true)
       let cap' ← freshCap
       captures cap' (.loan (← freshLoan none true (some (cap, cap'))))
       captures cap' (.ty t)
@@ -429,11 +430,11 @@ open Flat in
 /-- Does evaluating this certainly take what the mutable variable `x` holds
 out of it, with `replace(&mut x, e)`, before anything else could happen? Then
 `e`, what is put in its place. -/
-partial def takesOut (b : Body) (x : String) (e : ExprId) : Option ExprId :=
+partial def takesOut (b : Body) (x : Ident) (e : ExprId) : Option ExprId :=
   match b.expr e with
   | .call _ f args =>
     match b.expr f, args.toList with
-    | .name none "replace", [r, v] =>
+    | .name none (.text "replace"), [r, v] =>
       match b.expr r with
       | .ref true y => if y == x then some v else none
       | _ => first args.toList
@@ -472,14 +473,14 @@ partial def holdsNothing (e : Expr) : M Bool :=
   match Syntax.aliasValue e with
   | .int _ => pure true
   | .tuple es => es.allM holdsNothing
-  | .name q x => do
+  | .name q (.text x) => do
     match ← resolveCtor x q with
     | some (_, sig) => pure (sig.fields.isEmpty && !(← mustByDecl sig.owner))
     | none =>
       match (((← get).head? x).bind ((← get).aliases[·]?)) with
       | some e => holdsNothing e
       | none => pure false
-  | .call _ (.name q x) args => do
+  | .call _ (.name q (.text x)) args => do
     match ← resolveCtor x q with
     | some (_, sig) => do
       if ← mustByDecl sig.owner then return false
@@ -603,18 +604,20 @@ inductive Head where
   | transmute
   | const (e : Expr)
 
-def resolveName (scope : Scope) (asked : Option String) (x : String) : M Head := do
+def resolveName (scope : Scope) (asked : Option String) (name : Ident) : M Head := do
   -- (`%prelude`: what `a[i]` and the like are written with. It is the
   -- prelude's function, whatever a program has given the same name.)
   let qual := if asked == some "%prelude" then none else asked
   if asked.isNone then
-    if let some b := scope.lookup x then return .local b
+    if let some b := scope.lookup name then return .local b
+  let .text x := name | throw s!"unknown name `{(← get).body.shown name}`"
+  if asked.isNone then
     -- A name for a constructor that was written with a type is of that
     -- type where it is used as a value; a pattern looks through it.
     if let some e := (((← get).head? x).bind ((← get).aliases[·]?)) then
       if Syntax.aliasTyped e then
         match e, Syntax.aliasValue e with
-        | .call _ _ [_, ty], .name q y =>
+        | .call _ _ [_, ty], .name q (.text y) =>
           -- (Of a constructor's own name: the constructor, at that type.)
           if let some (_, sig) ← resolveCtor y q then return .ctor sig (some ty)
           return .const e
@@ -685,7 +688,7 @@ def needBounds (call : Nat) (bs : List (String × Ty)) : M Unit := do
 is: each step a field's number or its name, with the identity of the read
 where it is by name. -/
 partial def fieldOfName (b : Flat.Body) (e : Flat.ExprId)
-    (root : Flat.ExprId → Option String := b.bare?) : Option (String × List (String × Option Nat)) :=
+    (root : Flat.ExprId → Option Ident := b.bare?) : Option (Ident × List (String × Option Nat)) :=
   let step := fun (inner : Flat.ExprId) (s : String × Option Nat) =>
     match root inner with
     | some x => some (x, [s])
@@ -696,7 +699,7 @@ partial def fieldOfName (b : Flat.Body) (e : Flat.ExprId)
   | _ => none
 
 /-- `(*p).i.name` likewise. -/
-def fieldOfDeref (b : Flat.Body) (e : Flat.ExprId) : Option (String × List (String × Option Nat)) :=
+def fieldOfDeref (b : Flat.Body) (e : Flat.ExprId) : Option (Ident × List (String × Option Nat)) :=
   fieldOfName b e fun inner => match b.expr inner with
     | .deref r => b.bare? r
     | _ => none
@@ -765,8 +768,8 @@ def noteFieldReads (path : List (String × Option Nat)) (numbered : List Nat) (t
 
 /-- Record that `cap` captures the named bindings: a value by its type, a label
 or a mutable variable by the brand of its scope as well. -/
-def captureAll (scope : Scope) (cap : Nat) (names : List String) (assigns : String → Bool)
-    (gives : String → Bool := fun _ => false) (borrows : String → Bool := fun _ => false) : M Unit := do
+def captureAll (scope : Scope) (cap : Nat) (names : List Ident) (assigns : Ident → Bool)
+    (gives : Ident → Bool := fun _ => false) (borrows : Ident → Bool := fun _ => false) : M Unit := do
   -- Capturing a mutable variable holds the variable, not what is in it; and
   -- the callable reads or assigns the variable when it runs.
   for name in names.eraseDups do
@@ -795,7 +798,7 @@ def captureAll (scope : Scope) (cap : Nat) (names : List String) (assigns : Stri
 
 def placeName (b : Flat.Body) (e : Flat.ExprId) : String :=
   match b.expr e with
-  | .name _ x => s!"`{x}`"
+  | .name _ x => s!"`{b.shown x}`"
   | _ => "this reference"
 
 /-- A label is a callable that never returns: it accepts the value its scope
@@ -832,7 +835,7 @@ def coerceTo (scope : Scope) (amb : Row) (expected actual : Ty) : M (List String
   -- its function in with `use`.
   let mine := (s.modules.homes.lookup s.owner.name).bind fun home => s.modules.coercions.lookup home
   for name in s.coercing.filter fun name => (mine.map (·.contains name)).getD true do
-    if (scope.lookup name).isNone then
+    if (scope.lookup (.text name)).isNone then
       if let some scheme := ((s.fn? name).bind (s.fns[·]?)) then
         let saved ← get
         let ok ← try
@@ -1215,7 +1218,7 @@ def fitAt (scope : Scope) (amb : Row) (what : String) (site : Option Elab.Site)
         let reached ← capsReached t
         for q in held do
           if reached.contains (← findCap q) then
-            return some s!"{what}: a reference this callable is given is kept in `{x}`, and the callable is wanted for references of any lifetime"
+            return some s!"{what}: a reference this callable is given is kept in `{(← get).body.shown x}`, and the callable is wanted for references of any lifetime"
     -- And what it gives for one of those lifetimes may borrow only from what
     -- it is given: whoever calls it chooses how long that lasts, and a
     -- variable or another lifetime of this function may not last as long.

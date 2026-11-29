@@ -36,7 +36,7 @@ partial def parsePatternRest : P Pattern := do
           ps := ps.push .wild
         | .ident name =>
           advance
-          ps := ps.push (.var name)
+          ps := ps.push (.var (.text name))
         | _ => ps := ps.push .wild
       else ps := ps.push (← parsePattern)
       if !(← acceptPunct ",") then break
@@ -45,11 +45,11 @@ partial def parsePatternRest : P Pattern := do
   | .ident "let" =>
     -- `let name`: a new name, whatever constant or constructor has it.
     advance
-    pure (.marked .letBind [.var (← expectIdent)])
+    pure (.marked .letBind [.var (.text (← expectIdent))])
   | .ident "mut" =>
     -- `mut name`: what it binds is a variable (`unmutItems`).
     advance
-    pure (.marked .mutBind [.var (← expectIdent)])
+    pure (.marked .mutBind [.var (.text (← expectIdent))])
   | .ident x =>
     advance
     let (qual, name) := splitPath (← parsePathRest x)
@@ -69,13 +69,13 @@ partial def parsePatternRest : P Pattern := do
           given := given.push (.marked .rest [])
           break
         let field ← expectIdent
-        let pat ← if ← acceptPunct ":" then parsePattern else pure (.var field)
+        let pat ← if ← acceptPunct ":" then parsePattern else pure (.var (.text field))
         given := given.push (.marked (.field field) [pat])
         if !(← acceptPunct ",") then break
       expectPunct "}"
       pure (.ctor name qual given.toList)
     else if qual.isSome then pure (.ctor name qual [])
-    else pure (.var name)
+    else pure (.var (.text name))
   | .int n =>
     let v ← plainInt false n
     advance
@@ -349,7 +349,7 @@ partial def parsePostfix (noBlock : Bool) : P ExprId := do
       -- `Point { x: 1, y: 2 }` builds a value of a type declared with names.
       let records := (← read).records
       let isRecord := match ← node e with
-        | .name _ x => records.contains x
+        | .name _ (.text x) => records.contains x
         | _ => false
       if isRecord then
         let id := (← read).base + (← get) + 1
@@ -448,7 +448,7 @@ partial def parsePrimary (noBlock : Bool) : P ExprId := do
       -- parameter stands for, `N` of them.
       let length ← match ← node count with
         | .int n => if n ≥ 0 then pure (numberType n.toNat) else failAt "an array's length is not below zero"
-        | .name none x => pure (TypeExpr.name x [])
+        | .name none (.text x) => pure (TypeExpr.name x [])
         | _ => failAt "`[x; n]` is an array of so many, `n` a number or a length a type parameter stands for (`const N: Int`): a list of a length found as the program runs is a `Vec`, made with `push`"
       return ← markOf 0 .inst #[← mk (.call (numbered opened 900000) (← preludeFn "fixed_repeat_of") #[first]),
         ← mk (.type (TypeExpr.tuple [length]))]
@@ -514,7 +514,7 @@ partial def parsePrimary (noBlock : Bool) : P ExprId := do
         advance
         let id := (← read).base + (← get) + 1
         let block ← parseBraces
-        let f ← mk (.closure 0 #[← mkC (names.toList.map Pattern.var) #[← mkS (.expr block)]])
+        let f ← mk (.closure 0 #[← mkC (names.toList.map (Pattern.var ∘ .text)) #[← mkS (.expr block)]])
         return ← mk (.call id f (← names.mapM (mkName none)))
       set saved
     -- `move place`: the value, handed on; the place is not used after.
@@ -606,13 +606,13 @@ partial def parsePrimary (noBlock : Bool) : P ExprId := do
       expectPunct "{"
       let body ← parseStmts
       expectPunct "}"
-      return ← markOf 0 .ascribe #[← mk (.labelScope l body), ← mk (.type ty)]
+      return ← markOf 0 .ascribe #[← mk (.labelScope (.text l) body), ← mk (.type ty)]
     if !noBlock && (← peek) == .punct "{" then
       advance
       let body ← parseStmts
       expectPunct "}"
-      mk (.labelScope l body)
-    else mk (.label l)
+      mk (.labelScope (.text l) body)
+    else mk (.label (.text l))
   | .punct "(" =>
     advance
     let args ← parseArgs
@@ -623,7 +623,7 @@ partial def parsePrimary (noBlock : Bool) : P ExprId := do
       -- name of what `s` is. (A block of its own, which a dot call is not.)
       else if (← peek) == .punct "(" then
         match ← node e with
-        | .fieldOf .. => mk (.labelScope "%paren" #[← mkS (.expr e)])
+        | .fieldOf .. => mk (.labelScope (.text "%paren") #[← mkS (.expr e)])
         | _ => pure e
       else pure e
     | _ => mk (.tuple args.toArray)
@@ -745,7 +745,7 @@ partial def parseStmts : P (Array StmtId) := do
         | none => pure value
       expectPunct ";"
       if let some name := mutName then
-        out := out ++ (← settle (.letMut name value))
+        out := out ++ (← settle (.letMut (.text name) value))
       else
         match pat with
         | .wild =>
@@ -824,11 +824,11 @@ partial def parseStmts : P (Array StmtId) := do
     made.mapIdx fun k item =>
       if k < madeBefore then item
       else match item with
-        | .fn f ps annots ret b => .fn f ps annots ret (Flat.renameInBody local_.toList b)
+        | .fn f ps annots ret b => .fn f ps annots ret (Flat.renameInBody (local_.toList.map fun (x, y) => (.text x, .text y)) b)
         | other => other
   let mut stmts := out.toList
   for (name, own) in local_ do
-    stmts ← build (Flat.renameStmts name own [] stmts)
+    stmts ← build (Flat.renameStmts (.text name) (.text own) [] stmts)
   pure stmts.toArray
 
 
@@ -913,7 +913,7 @@ partial def parseFn : P (Item × List Bound) := do
       | some (.performs .never effects) =>
         (params ++ [{ name := neverParam }], some (TypeExpr.performs (.name neverParam []) effects))
       | other => (params, other)
-    pure (Item.fn name (TypeParam.outliving allParams lifetimes) annots.toList ret { body with label := some name },
+    pure (Item.fn name (TypeParam.outliving allParams lifetimes) annots.toList ret { body with label := some (.text name) },
       bounds ++ more)
   else
     failAt s!"`{name}` is written as clauses, which say no types: write `fn {name}(x: T) -> R \{ match(x) \{ .. } }`"
