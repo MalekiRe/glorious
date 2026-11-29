@@ -1210,8 +1210,13 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
     for (n, tys) in s.bodyTys.toList do
       let mut m : Std.HashMap Nat Syntax.TypeExpr := {}
       for (e, t) in tys do
-        if let some w := (← zonk t).writtenRigid projAt then m := m.insert e w
+        let t ← zonk t
+        -- (Each decided type entered in the table, as each key's is.)
+        registerTy t
+        if let some w := t.writtenRigid projAt then m := m.insert e w
       nodeTys := nodeTys.insert n m
+    -- (And each function's type.)
+    for (_, sc) in (← get).fns.toList do registerTy (← zonk sc.ty)
     let mut nodeInsts : Std.HashMap FnName (Std.HashMap Nat (List (Syntax.InstKey × Option Syntax.TypeExpr))) := {}
     for (n, is) in s.bodyInsts.toList do
       let mut m : Std.HashMap Nat (List (Syntax.InstKey × Option Syntax.TypeExpr)) := {}

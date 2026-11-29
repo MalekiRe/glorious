@@ -1554,6 +1554,14 @@ def internNode (n : Syntax.Node) : M UInt64 := do
     modify fun s => { s with tyIds := { map := s.tyIds.map.insert id n } }
   pure id
 
+/-- A type and each part of it that is decided, entered in the table
+(`internNode`): what the checker keeps of a program refers to them. -/
+partial def registerTy (t : Ty) : M Unit := do
+  if t.node != 0 then
+    if (← get).tyIds.map.contains t.node then return
+    if let some n := t.asNode then discard <| internNode n
+  for p in t.parts do registerTy p
+
 /-- The key with its number in the table (`Syntax.Names.numberKey`): of the
 trait, which and its arguments, where each has one. -/
 def numberKey (k : Syntax.TraitKey) : M Syntax.TraitKey := do
