@@ -283,11 +283,10 @@ partial def parseBorrow (noBlock : Bool) : P ExprId := do
     -- expression gives.
     let e ← parsePostfix true
     match ← node e with
-    -- (A name written with a capital is a constructor or a constant, a
-    -- value and no variable: it is borrowed as any value is, below.)
-    | .name none x =>
-      if x.front.isUpper then markOf id mark #[e]
-      else mk (.ref uniq x)
+    -- (A name: a variable borrowed where it is, or a constructor or a
+    -- constant, a value, borrowed as any value is; which, is found with the
+    -- names, `Modules.resolveExprF`.)
+    | .name none _ => markOf id mark #[e]
     | _ =>
       if let some at_ ← elementBorrow uniq e then return at_
       match ← fieldRoot e with

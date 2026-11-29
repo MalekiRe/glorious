@@ -79,6 +79,8 @@ structure Entry where
   global : String
   vis : Vis
   kind : Kind
+  /-- Of a trait's function: the trait's name in the whole program. -/
+  trait : Option String := none
 
 /-- A name a module can write. `shown` is who can name it as a name of this
 module: a declaration as it says, a name brought in by `use` nobody else,
@@ -238,7 +240,7 @@ def declared (path : List String) (items : List Item) (taken : List String := []
       | .pub parent i => (if parent then Vis.parent else Vis.pub, i)
       | i => (if everyone then Vis.pub else Vis.priv, i)
     let add := fun (out : Array Bound) (name : String) (kind : Kind) =>
-      out.push ⟨name, ⟨path, mangle path name, vis, kind⟩, vis, 0⟩
+      out.push ⟨name, ⟨path, mangle path name, vis, kind, none⟩, vis, 0⟩
     match item with
     | .fn name _ _ _ _ => out := add out name .fn
     | .enum name _ ctors =>
@@ -255,9 +257,8 @@ def declared (path : List String) (items : List Item) (taken : List String := []
       out := add out name .trait
       for md in methods do
         let m := md.name
-        if (methodNames.filter (· == m)).length > 1 then
-          out := out.push ⟨m, ⟨path, mangle path (sharedMethodName name m), vis, .method⟩, vis, 0⟩
-        else out := add out m .method
+        let global := if (methodNames.filter (· == m)).length > 1 then mangle path (sharedMethodName name m) else mangle path m
+        out := out.push ⟨m, ⟨path, global, vis, .method, some (mangle path name)⟩, vis, 0⟩
     | .typeAlias name _ _ => out := add out name .type
     | .fieldNames ctor names pubs => fields := fields.push (mangle path ctor, path, names, pubs)
     | _ => pure ()
@@ -344,7 +345,7 @@ partial def scopeOf (p : List String) : R (List Bound) := do
   -- The modules written in this one can be named here.
   for u in (← get).units do
     if u.path.dropLast == p && !u.path.isEmpty && u.path != preludePath then
-      out := out ++ [⟨u.path.getLast!, ⟨u.path, "", .pub, .module⟩, .pub, 0⟩]
+      out := out ++ [⟨u.path.getLast!, ⟨u.path, "", .pub, .module, none⟩, .pub, 0⟩]
   for item in unit.items do
     let (shown, item) := match item with
       | .pub parent i => (if parent then Vis.parent else Vis.pub, i)
@@ -463,7 +464,7 @@ partial def imported (p : List String) (scope : List Bound) (path : List String)
   if let some m := asModule then
     if m != p then
       noteEdge p m
-      found := [⟨name, ⟨m, "", .pub, .module⟩, .priv, 0⟩]
+      found := [⟨name, ⟨m, "", .pub, .module, none⟩, .priv, 0⟩]
   if !before.isEmpty then
     if let some q ← moduleAt p (fun _ => scope) before then
       if q == p then throw s!"`use {written}`: a module does not use itself"
@@ -553,7 +554,7 @@ def resolveValue (ctx : Ctx) (bound : List String) (qual : Option String) (name 
     if let some (a, b) := clash (ctx.of name) .value name then
       -- (A function of two traits: which trait's is said with the trait.)
       if a.kind == .method && b.kind == .method then
-        let traitOf := fun (e : Entry) => ((e.global.splitOn "::").dropLast.getLast?).getD e.global
+        let traitOf := fun (e : Entry) => ((e.trait.map lastSegment).getD e.global)
         throw s!"`{name}` is a function of more than one trait here, `{traitOf a}` and `{traitOf b}`: say which, `{traitOf a}::{name}(..)` or `<T as {traitOf b}>::{name}(..)`, or call it on a value, `x.{name}(..)`"
       throw s!"`{name}` is two things here, `{a.global}` and `{b.global}`: say which with its module"
     match lookupIn (ctx.of name) .value name with
@@ -1053,6 +1054,12 @@ partial def resolveExprF (ctx : Ctx) (bound : List String) (e : ExprId) : RF Exp
             [.expr (.call (7000000000000 + made) (.name qual' name') (params.map (Expr.name none)))]])
     fpush (.name qual' name')
   | .call id f args => do
+    -- `&x` of a variable: the variable borrowed where it is (a constructor
+    -- or a constant, a value, is borrowed as any value is).
+    if let (some m, #[a]) := (b.mark? f, args) then
+      if m == .borrow || m == .borrowMut then
+        if let .name none x := b.expr a then
+          if bound.contains x then return ← fpush (.ref (m == .borrowMut) x)
     -- `value.f(a)`: `f(value, a)`, where `f` is a function or a trait's
     -- function that can be named here.
     if let .fieldOf _ receiver name := b.expr f then
@@ -1270,7 +1277,7 @@ trait's own (`sharedMethodName`). -/
 def methodName (ctx : Ctx) (trait m : String) : String :=
   let own := ctx.scope.filter fun b =>
     b.name == m && b.entry.home == ctx.here && b.entry.kind == .method && b.rank == 0
-  match own.find? fun b => b.entry.global.endsWith (sharedMethodName (lastSegment trait) m) with
+  match own.find? fun b => b.entry.trait == some (mangle ctx.here trait) with
   | some b => b.entry.global
   | none => match own.head? with
     | some b => b.entry.global
@@ -1451,7 +1458,7 @@ partial def resolveItemF (ctx : Ctx) : Syntax.Item → R (List Syntax.Item)
           | some t => (units.find? fun (u : Module) => u.path == t.home).bind fun u =>
               let named := u.own.filter fun (b : Bound) => b.name == m && b.entry.kind == Kind.method
               -- (The trait's own, where another of its module has one of the name.)
-              (named.find? fun b => b.entry.global.endsWith (sharedMethodName (lastSegment t.global) m)) <|> named.head?
+              (named.find? fun b => b.entry.trait == some t.global) <|> named.head?
           | none => none
         let m' := (member.map (·.entry.global)).getD m
         let item ← resolveFnF ctx m' generics m mps annots ret b

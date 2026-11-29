@@ -189,7 +189,7 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
         let subject := Ty.tuple (self :: (← targs.mapM (resolveType params decl)))
         return ← assocOf tr name self subject
     let traits := if traits.length > 1 && !written.isEmpty then
-        traits.filter fun (tr, _, _) => written.any fun w => w == tr || Syntax.lastSegment tr == Syntax.lastSegment w
+        traits.filter fun (tr, _, _) => written.contains tr
       else traits
     match traits with
     | [(tr, _, _)] =>

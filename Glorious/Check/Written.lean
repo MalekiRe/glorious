@@ -30,6 +30,9 @@ structure Written where
 named. -/
 structure Names where
   tys : List (Nat × String) := []
+  /-- The type variables named by what a trait leaves, `<F as Trait>::Out`:
+  no type parameter of the signature. -/
+  projected : List Nat := []
   rows : List (Nat × String) := []
   /-- Something the language cannot write was met. -/
   unwritable : Option String := none
@@ -169,7 +172,7 @@ def writeSignature (s : Scheme) (named : List (Nat × String) := []) : M (Except
             | .tuple (self :: targs) =>
               pure s!"<{← writeTy self} as {← typeName tr}<{", ".intercalate (← targs.mapM writeTy)}>>::{name}"
             | t => pure s!"<{← writeTy t} as {← typeName tr}>::{name}"
-          modify fun n => { n with tys := (r, shown) :: n.tys }
+          modify fun n => { n with tys := (r, shown) :: n.tys, projected := r :: n.projected }
     let params ← ps.mapM writeTy
     let ret ← writeTy r
     -- (A row of effects of its own that nothing it is given performs is
@@ -199,7 +202,7 @@ def writeSignature (s : Scheme) (named : List (Nat × String) := []) : M (Except
   let ((params, ret, effects, asks), names) ← act.run { tys := named }
   if let some what := names.unwritable then
     return .error s!"its type has `{what}` in it, which no program writes"
-  let own := names.tys.filter fun (v, n) => !named.any (·.1 == v) && !n.startsWith "<"
+  let own := names.tys.filter fun (v, _) => !named.any (·.1 == v) && !names.projected.contains v
   let generics := own.map (·.2) ++ names.rows.map fun (_, n) => s!"{n}: EffectRow"
   pure (.ok ⟨generics, params, ret, effects, asks⟩)
 
@@ -247,7 +250,7 @@ def writtenSignatures (st : St) (library : Bool := false) : List (String × Exce
   -- implementation's, by their names.)
   let implParams : Std.HashMap String (List (Nat × String)) := st.impls.foldl (fun m im =>
     im.methods.foldl (fun m item => match item with
-      | .fn f _ _ _ _ => m.insert (Syntax.implFnName im.trait.spelled im.head (Syntax.lastSegment f)) (im.pvars.map fun (p, v) => (v, p))
+      | .fn f _ _ _ _ => m.insert (Syntax.implFnName im.trait.spelled im.head f) (im.pvars.map fun (p, v) => (v, p))
       | _ => m) m) {}
   sorted.filterMap fun (name, scheme) =>
     match (writeSignature scheme (implParams.getD name [])).runE st with
