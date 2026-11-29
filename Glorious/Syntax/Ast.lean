@@ -1100,6 +1100,11 @@ structure Body where
   /-- Of the function a constant or a `const { .. }` block is worked out
   by, which (said where the parser makes it). -/
   comptime : Option ConstOf := none
+  /-- Of a function's body, the name it was written with, which its label
+  `@f` is (said where the parser reads it): its name in the program is
+  another, `m::f`, `T::f`, or of one written in a block, a name of its
+  own. -/
+  label : Option String := none
   deriving Hashable, BEq
 
 /-- What the local `x` the front end made is for, where that is read. -/
@@ -1368,14 +1373,6 @@ structure NameUse where
 def NameUse.or (a b : NameUse) : NameUse :=
   ⟨a.shared || b.shared, a.changed || b.changed, a.fielded || b.fielded, a.rebound || b.rebound,
     a.valued || b.valued, a.valuedInside || b.valuedInside, a.looked || b.looked, a.indexed || b.indexed⟩
-
-/-- The label `@f` a function is also known by: the last part of its name,
-`f` of `m::f` or `T::f`, and of a function written in a block, `f%12`. -/
-def labelShort (name : String) : String :=
-  let s := lastSegment name
-  match s.splitOn "%" with
-  | p :: _ :: _ => if p.isEmpty then s else p
-  | _ => s
 
 /-- A constant expression read as a pattern. -/
 partial def exprToPat : Expr → Except String Pattern

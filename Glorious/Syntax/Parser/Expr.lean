@@ -920,7 +920,8 @@ partial def parseFn : P (Item × List Bound) := do
       | some (.performs .never effects) =>
         (params ++ [{ name := neverParam }], some (TypeExpr.performs (.name neverParam []) effects))
       | other => (params, other)
-    pure (Item.fn name (TypeParam.outliving allParams lifetimes) annots.toList ret body, bounds ++ more)
+    pure (Item.fn name (TypeParam.outliving allParams lifetimes) annots.toList ret { body with label := some name },
+      bounds ++ more)
   else
     failAt s!"`{name}` is written as clauses, which say no types: write `fn {name}(x: T) -> R \{ match(x) \{ .. } }`"
 

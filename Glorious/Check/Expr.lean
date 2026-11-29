@@ -2961,9 +2961,10 @@ partial def inferCallable (scope : Scope) (annots : List (Option Ty)) (ret : Opt
   let brand ← freshBrand
   -- (Written `@f` also for a function of a module or a type's own,
   -- `m::f` or `T::f`.)
+  let label := (← get).body.label
   let scope := match self with
     | some name =>
-      let short := Syntax.labelShort name
+      let short := label.getD name
       let scope := ("@" ++ name, Binding.label result brand) :: scope
       if short != name then ("@" ++ short, Binding.label result brand) :: scope else scope
     | none => scope

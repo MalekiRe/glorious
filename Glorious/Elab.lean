@@ -1456,7 +1456,7 @@ def collectDeclared (items : List Item) : Except String Globals := do
 /-- A function whose body mentions its own label `@name` runs inside that label's
 scope, so applying the label returns from the function. -/
 private def withSelfLabel (name : String) (b : Flat.Body) : Flat.Body := Id.run do
-  let short := Syntax.labelShort name
+  let short := b.label.getD name
   let (roots, b) := (b.roots.mapM fun c => (do
       let b ← get
       let ⟨pats, body⟩ := b.clause c

@@ -474,8 +474,7 @@ partial def leavesFittingNow (pos : Option Syntax.Here) (key : Syntax.TraitKey) 
   unless ← fitConditions im at_ hargs owner pos do return ← missing
   askUses im at_ pos
   let mut out : List (Syntax.TraitKey × Nat × Ty × List Ty) := []
-  let shown := key.shown
-  let this := ((shown.takeWhile (· != '<')).toString, t)
+  let this := (key.base, t)
   for (tr, j) in im.context do
     let arg := hargs[j]?.getD .unit
     out := out ++ (← leavesFitting pos (← subKey tr arg []) arg [] owner (this :: via) asking)

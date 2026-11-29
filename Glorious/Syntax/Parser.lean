@@ -615,7 +615,7 @@ private partial def parseTrait : P (List Item) := do
       advance
       let body ← bodyOf do pure #[← mkC pats (← parseStmts)]
       expectPunct "}"
-      defaults := defaults.push (Item.fn m [] [] none body)
+      defaults := defaults.push (Item.fn m [] [] none { body with label := some m })
     let _ ← acceptPunct ";"
   expectPunct "}"
   let info : List Item :=

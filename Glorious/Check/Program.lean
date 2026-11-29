@@ -1009,13 +1009,12 @@ what a trait leaves to the implementation of one of its conditions by
 which of those it is (`TypeExpr.proj`, in the order its dictionary has
 them, `context` then `extra`). None where one is not so found. -/
 partial def implAssocs (im : ImplDecl) : List (String × Syntax.TypeExpr) :=
-  let base := fun (tr : String) => (tr.takeWhile (· != '<')).toString
   -- (A projection's subject is the type with the trait's arguments,
   -- `(L, E, S)` of `<L as Takes<E, S>>::Taken`: so each condition's.)
   let subjects : List (String × Ty) :=
-    (im.context.map fun (tr, j) => (base tr, match (im.params[j]?).bind (fun p => im.pvars.lookup p) with
+    (im.context.map fun (tr, j) => (tr, match (im.params[j]?).bind (fun p => im.pvars.lookup p) with
       | some id => Ty.tuple [Ty.var id]
-      | none => .unit)) ++ im.extra.map fun (tr, cargs, subject) => (base tr, Ty.tuple (subject :: cargs))
+      | none => .unit)) ++ im.extra.map fun (tr, cargs, subject) => (tr, Ty.tuple (subject :: cargs))
   let rec write (takes : List (Bool × Nat)) : Ty → Option Syntax.TypeExpr
     | .var id => match im.pvars.find? (·.2 == id) with
       | some (x, _) => some (.param x)
@@ -1031,7 +1030,7 @@ partial def implAssocs (im : ImplDecl) : List (String × Syntax.TypeExpr) :=
         let subject' := match subject with
           | .tuple _ => subject
           | t => .tuple [t]
-        match subjects.findIdx? fun (tr', s) => tr' == base tr && s.same subject' with
+        match subjects.findIdx? fun (tr', s) => tr' == tr.name && s.same subject' with
         | some j => do pure (.proj j x (← asked.mapM (write takes)))
         | none => none
       else do pure (.name n [← write takes subject, .name tr [], .name x []])
