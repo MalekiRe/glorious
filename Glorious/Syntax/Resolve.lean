@@ -130,7 +130,7 @@ partial def staticLayout (fields : Std.HashMap String (List TypeParam × List (L
 /-- Is a field's type said, not a bare field name whose type is left to be
 found: of a type there is, or a type parameter. -/
 partial def typedField (known : Std.HashSet String) (ps : List String) : TypeExpr → Bool
-  | .name x args => x.startsWith "%" || ((known.contains x || ps.contains x || x.contains ':' || (x.toList.headD 'a').isUpper) && args.all (typedField known ps))
+  | .name x args => x.startsWith "%" || ((known.contains x || ps.contains x || x.contains ':') && args.all (typedField known ps))
   | .tuple args => args.all (typedField known ps)
   | _ => true
 
@@ -317,7 +317,8 @@ def writeNils (items : List Item) (memo : FrontMemo := {}) : List Item × FrontM
     | _ => m
   let count := 0
   -- (The types a field may be of: those declared, and those with none.)
-  let known : Std.HashSet String := Std.HashSet.ofList (fieldsOf.toList.map (·.1) ++ ["Int"] ++ scalars.map (·.1))
+  let known : Std.HashSet String := Std.HashSet.ofList (fieldsOf.toList.map (·.1) ++ ["Int"] ++ scalars.map (·.1)
+    ++ all.filterMap fun | .typeAlias n _ _ => some n | _ => none)
   let dropped := all.filterMap fun
     | .impl { trait := tr, head := h, .. } => if tr.base == "Drop" then some h else none
     | _ => none

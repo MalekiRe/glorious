@@ -142,8 +142,8 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
                 else s!"type `{x}` takes a type where a lifetime is written")
           pure (.con (← headOf x) (← args.mapM (resolveType params decl)))
         | none =>
-          -- (A name written with a capital is a type's, not a field's: one
-          -- that is not known is a mistake, not a type to infer.)
+          -- (Of a declaration, a name written as a variable's is, small: no
+          -- type to infer. Which message is said, only: either is refused.)
           if decl && args.isEmpty && !(Syntax.lastSegment x).front.isUpper then
             throw s!"unknown type `{x}`: a declaration writes the type of each of its fields and operations' arguments, as a function's signature does (`Int`, or a type parameter it declares, `<T>`); nothing that uses it decides it"
           else if x == "Never" then throw s!"unknown type `Never`: what does not return is written `!`"

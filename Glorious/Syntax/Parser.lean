@@ -1583,7 +1583,8 @@ and read as the program's is, after the module's items: its description
 with their names, types and whether each is `pub`), and how a value is
 described and a field set from text, field by field. A field of a type the
 program describes is described by its type's; a reference or a callable is
-opaque. A type with a field whose type is left to be found has none. -/
+opaque. (A type whose declaration is refused, a field's type not known,
+is not checked, nor its `Reflect`.) -/
 
 /-- A text in Glorious, quoted. -/
 def quoted (s : String) : String :=
@@ -1593,7 +1594,7 @@ def quoted (s : String) : String :=
 callable, or a type left to be found. -/
 partial def describable (t : TypeExpr) : Bool :=
   match t with
-  | .name x args => !x.isEmpty && (x.toList.headD 'a').isUpper || x == "Int" || (scalars.lookup x).isSome || args.all describable
+  | .name _ args => args.all describable
   | .tuple _ => false
   | _ => false
 
@@ -1604,11 +1605,6 @@ def reflectText (name : String) (params : List TypeParam) (isPub : Bool)
   let head := if params.isEmpty then name else s!"{name}<{", ".intercalate (params.map (·.name))}>"
   let generics := if params.isEmpty then "" else s!"<{", ".intercalate (params.map TypeParam.written)}>"
   let bounds := if tys.isEmpty then "" else " where " ++ ", ".intercalate (tys.map (· ++ ": std::reflect::Reflect"))
-  -- (A bare field name, whose type is left to be found: no description.)
-  for (_, fs, _, _) in ctors do
-    for f in fs do
-      if let .name x [] := f then
-        if !(x.toList.headD 'a').isUpper && x != "Int" && (scalars.lookup x).isNone && !params.any (·.name == x) then return none
   let fieldInfo := fun (n : String) (t : TypeExpr) (p : Bool) =>
     s!"std::reflect::field_info({quoted n}, {quoted t.spell}, {if p then "true" else "false"})"
   let variants := ctors.map fun (c, fs, ns, ps) =>
