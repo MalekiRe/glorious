@@ -806,10 +806,6 @@ def compileSource (src : String) (check : Bool := true)
     | .ok (count, _) => (unitsOfFlat (all.drop count) resolved.info.unitUses).2
     | .error _ => []
   let units := unitList.map (fun (u : String × List Syntax.Item) => u.2)
-  -- (For each, the units before it that it uses.)
-  let unitDeps := unitList.zipIdx.map fun ((k, _), i) =>
-    let uses := (resolved.info.unitUses.lookup k).getD []
-    ((unitList.take i).zipIdx.filter fun ((k', _), _) => uses.contains k').map (·.2)
   -- (The library's modules among them, which come first, and the program's
   -- modules that are files of their own: every unit but the program's,
   -- which come before it. Kept for any program, which starts from them
@@ -841,7 +837,6 @@ def compileSource (src : String) (check : Bool := true)
     | true, false, .ok (count, first) =>
       Check.checkUnitsKept { first with lenient, reachOnly } (cut (all.drop count)) resolved.info (mixHash seed (hash count)) checkKept
         (library := if (units.map List.length).sum == (all.drop count).length then library else 0)
-        (deps := if (units.map List.length).sum == (all.drop count).length then unitDeps else [])
         (groupsKept := memos.map fun (m : Memos) => m.groups.fold (fun (d : Check.Deltas) k g => d.insert k (Thunk.pure (some g))) {})
     -- (A program that declares a name the prelude has: the prelude checked
     -- with it, as the first unit, and nothing taken as the program's own.)

@@ -117,17 +117,12 @@ def checkMaybe (decls : List FnDecl) : M Unit := do
       modify fun s => { s with refusals := s.refusals.push (none, e) }
   else checkWritten decls
 
-/-- How far apart the ids of units checked side by side start: room for the
-runs of groups each checks side by side, a level after another
-(`runGap`). -/
-def unitGap : Nat := 1 <<< 40
-
-/-- How far apart the ids of the runs of groups of one level start. -/
+/-- How far apart the ids of the runs of groups checked side by side start. -/
 def runGap : Nat := 1 <<< 28
 
-/-- The state each unit of a level is checked from, its ids numbered from a
-place of its own: the `j`-th from `j` gaps on. -/
-def jumpedFor (s : St) (j : Nat) (gap : Nat := unitGap) : St :=
+/-- The state each run of groups checked side by side is checked from, its
+ids numbered from a place of its own: the `j`-th from `j` gaps on. -/
+def jumpedFor (s : St) (j : Nat) (gap : Nat := runGap) : St :=
   if j == 0 then s else
   let at_ := fun (n : Nat) => n + j * gap
   { s with
@@ -138,8 +133,8 @@ def jumpedFor (s : St) (j : Nat) (gap : Nat := unitGap) : St :=
     loans := s.loans.jumpTo (at_ s.loans.size), rigidKeys := s.rigidKeys.jumpTo (at_ s.rigidKeys.size)
     brands := at_ s.brands, dropAsked := at_ s.dropAsked }
 
-/-- Did the `j`-th unit of a level stay below where the next one's ids start? -/
-def stayedBelow (s from_ : St) (j : Nat) (gap : Nat := unitGap) : Bool :=
+/-- Did the `j`-th run stay below where the next one's ids start? -/
+def stayedBelow (s from_ : St) (j : Nat) (gap : Nat := runGap) : Bool :=
   let below := fun (now start : Nat) => now ≤ start + (j + 1) * gap
   below s.tys.size from_.tys.size && below s.rows.size from_.rows.size
     && below s.caps.size from_.caps.size && below s.capEdges.size from_.capEdges.size
@@ -1229,27 +1224,15 @@ def checkFirst (items : List Syntax.Item) (modules : Syntax.ModuleInfo := {}) (d
   pure st
 
 /-- Check a program's units, each a module, in the order given, which has a
-module after those it uses (`deps`: for each, the units before it that it
-uses): each unit's declarations and groups are checked after the units before
-it, and keyed by what they and those were made from (and, with each unit,
-what it reads of the program's modules besides its own items), so what an
-earlier check kept of a unit is taken from there where neither it nor any
-unit before it changed. Units that do not use each other, the next ones
-whose units used are all checked, are checked side by side, each on a
-thread of its own, and what each added is put together (`mergeStates`);
-where it cannot be, or one of them is refused, they are checked one after
-another, as all were. -/
+module after those it uses: each unit's declarations and groups are checked
+after the units before it, and keyed by what they and those were made from
+(and, with each unit, what it reads of the program's modules besides its own
+items), so what an earlier check kept of a unit is taken from there where
+neither it nor any unit before it changed. -/
 def checkUnitsKept (first : St) (units : List (List Syntax.Item × UInt64)) (modules : Syntax.ModuleInfo)
     (seed : UInt64) (kept : Kept) (own : Bool := true) (library : Nat := 0)
-    (deps : List (List Nat) := []) (groupsKept : Option Deltas := none) :
+    (groupsKept : Option Deltas := none) :
     Except Syntax.Said (Elab.Blocks × Kept × Kept × Array (UInt64 × KeptGroup)) := do
-  -- (Each unit's level: one more than the highest of the units it uses.)
-  let levelOf := units.length.fold (init := (#[] : Array Nat)) fun i _ acc =>
-    acc.push (((deps[i]?).getD []).foldl (fun m d => max m ((acc[d]?).getD 0 + 1)) 0)
-  let levels := (List.range ((levelOf.foldl max 0) + 1)).map fun l =>
-    (units.zipIdx.filter fun (_, k) => levelOf[k]? == some l)
-  -- (Side by side only where each unit says what it uses.)
-  let levels := if deps.length == units.length then levels else units.zipIdx.map ([·])
   -- (What each of the program's own units' groups added, kept where asked:
   -- the library's units are kept whole.)
   let deltasOf := fun (k : Nat) => if k ≥ library then groupsKept else none
@@ -1261,75 +1244,17 @@ def checkUnitsKept (first : St) (units : List (List Syntax.Item × UInt64)) (mod
     -- (What the first `library` units made: the library's modules, which
     -- every program that begins with them can take.)
     let mut shared : Kept := []
-    for level in levels do
-      -- Side by side: each from the state before the level, under keys of
-      -- their own, its ids from a place of its own.
-      if level.length > 1 then
-        let start ← get
-        let side := mixHash key (hash "side by side")
-        -- (After the level, what follows is keyed by what the level's units
-        -- are made of, whichever way they were checked.)
-        let after := level.foldl (fun h ((u, info), _) => mixHash h (mixHash info (hash u))) key
-        -- (The level as an earlier compile put it together, where it is the
-        -- same: each unit kept whole is not what this start grew into, so
-        -- what it added could not be told.)
-        let whole := mixHash side after
-        let allLibrary := level.all fun (_, k) => k < library
-        if let some st := kept.lookup whole then
-          adopt st
-          made := (whole, st) :: made
-          if allLibrary then shared := (whole, st) :: shared
-          key := after
-          continue
-        let tasks := level.zipIdx.map fun (((u, info), k), j) =>
-          (k, j, Task.spawn fun _ => Trace.timed s!"check unit {k} (side by side)" fun _ =>
-            (checkItems u (mixHash side info) kept (deltasOf k)).runE (jumpedFor start j))
-        let mut together : Option St := none
-        let mut mines : List (Nat × Kept) := []
-        let mut deltasMine : Array (UInt64 × KeptGroup) := #[]
-        let mut ok := true
-        for (k, j, t) in tasks do
-          match t.get with
-          | .ok ((mine, ds), after) =>
-            deltasMine := deltasMine ++ ds
-            if !stayedBelow after start j then ok := false
-            together := match together with
-              | none => some after
-              | some acc => mergeStates start acc after
-            if together.isNone then ok := false
-            mines := mines ++ [(k, mine)]
-          | .error _ => ok := false
-        if ok then
-          if let some st := together then
-            set st
-            groupsMade := groupsMade ++ deltasMine
-            for (k, mine) in mines do
-              made := mine ++ made
-              if k < library then shared := mine ++ shared
-            made := (whole, st) :: made
-            if allLibrary then shared := (whole, st) :: shared
-            key := after
-            continue
-      -- One after another.
-      let levelStart := key
-      for ((u, info), k) in level do
-        let before ← get
-        let ((mine, ds), after) ← match Trace.timed s!"check unit {k}" fun _ =>
-            (checkItems u (mixHash key info) kept (deltasOf k)).runE before with
-          | .ok r => pure r
-          | .error e => throwThe Syntax.Said e
-        set after
-        groupsMade := groupsMade ++ ds
-        if let some (k, _) := mine.head? then key := k
-        made := mine ++ made
-        if k < library then shared := mine ++ shared
-      if level.length > 1 then
-        key := level.foldl (fun h ((u, info), _) => mixHash h (mixHash info (hash u))) levelStart
-        -- (Kept as the level side by side would have been: a later compile
-        -- takes it whole, and does not try them side by side again.)
-        let whole := mixHash (mixHash levelStart (hash "side by side")) key
-        made := (whole, ← get) :: made
-        if level.all (fun (_, k) => k < library) then shared := (whole, ← get) :: shared
+    for ((u, info), k) in units.zipIdx do
+      let before ← get
+      let ((mine, ds), after) ← match Trace.timed s!"check unit {k}" fun _ =>
+          (checkItems u (mixHash key info) kept (deltasOf k)).runE before with
+        | .ok r => pure r
+        | .error e => throwThe Syntax.Said e
+      set after
+      groupsMade := groupsMade ++ ds
+      if let some (k, _) := mine.head? then key := k
+      made := mine ++ made
+      if k < library then shared := mine ++ shared
     pure (← finish, made, shared, groupsMade)
   let (r, _) ← action.runE first
   pure r
