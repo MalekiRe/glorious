@@ -303,7 +303,7 @@ def splitFieldItems (all items : List Syntax.Item) : List Syntax.Item :=
     | .pub _ inner => inner
     | other => other
   let dropped := all.filterMap fun item => match unwrap item with
-    | .impl { trait := tr, head := head, .. } => if tr == .of "Drop" then some head.spell else none
+    | .impl { trait := tr, head := head, .. } => if tr == Syntax.dropKey then some head.spell else none
     | _ => none
   let structs : Structs := all.filterMap fun item => match unwrap item with
     | (.fieldNames ctor names _) => if dropped.contains ctor then none else some (ctor, names)

@@ -261,7 +261,7 @@ partial def needsDestroying (seen : List TyKey) (t : Ty) : M Bool := do
     modify fun s => { s with seen := before }
     pure held.isSome
   | .con name args =>
-    if (← get).kimpls.has (.of "Drop") name.implHead then return true
+    if (← get).kimpls.has Syntax.dropKey name.implHead then return true
     let key ← tyKey (.con name args)
     if seen.contains key then return false
     (← partsOf (.con name args)).anyM (needsDestroying (key :: seen))
@@ -271,7 +271,7 @@ partial def needsDestroying (seen : List TyKey) (t : Ty) : M Bool := do
 trait itself, or the one chosen by fitting where there is a choice. -/
 def subKey (trait : String) (ty : Ty) (args : List Ty) : M Syntax.TraitKey := do
   let several ← severalFor trait ((← headFor trait (← find ty)).map (·.1))
-  if args.isEmpty && !several then pure (.of trait) else implKey trait ty args
+  if args.isEmpty && !several then plainKey trait else implKey trait ty args
 
 /-- A condition's type and the trait's arguments with what traits leave to
 implementations in them, `<H as Touches>::List`, found where it can be. -/
@@ -503,7 +503,7 @@ def dotOwnInstead (call : Nat) (trait : Syntax.TraitKey) (ty : Ty) (said : Synta
         throwThe Syntax.Said (said.map (· ++ s!": `{h}` has a function `{Syntax.lastSegment alt}` of its own, found only after the call was read: write `{bareName alt}(receiver, ..)`"))
     if let .ref _ inner _ ← find ty then
       if let some h ← headName 8 inner then
-        if (← get).kimpls.has (.of trait.base) (.named h) then
+        if (← get).kimpls.has (← plainKey trait.base) (.named h) then
           -- (Found only once the call was read, and what it gives typed as
           -- the reference's: read through it where the call is.)
           throwThe Syntax.Said (said.map (· ++ s!": the receiver is a reference to a `{h}`, which has it, found only after the call was read: write `(*receiver).name(..)`"))
@@ -775,13 +775,13 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
       -- An implementation says what it assumes.
       let plain ← im.context.mapM fun (tr, j) => do
         let t := .rigid (.param ((im.params[j]?).getD "") d.fn)
-        pure (Syntax.TraitKey.of tr, ((← keyOf t).getD 0), t)
+        pure (← plainKey tr, ((← keyOf t).getD 0), t)
       -- Those kept apart: the trait at its arguments, of a type
       -- parameter, as this function names the implementation's.
       let own := im.pvars.map fun (p, id) => (id, Ty.rigid (.param p d.fn))
       let apart ← im.extra.mapM fun (tr, cargs, subject) => do
         let t := subst own [] [] subject
-        let key ← if cargs.isEmpty then pure (Syntax.TraitKey.of tr) else traitKey tr (cargs.map (subst own [] []))
+        let key ← if cargs.isEmpty then plainKey tr else traitKey tr (cargs.map (subst own [] []))
         match ← keyOf t with
         | some k => pure (key, k, t)
         | none =>
@@ -808,12 +808,12 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
       -- (A coercion is given nothing: what it lets go of a type it is
       -- generic in, or what what it calls does, is not destroyed.)
       if (← get).coercing.contains d.name then
-        inferred := inferred.filter (·.1 != .of Syntax.destroyTrait)
+        inferred := inferred.filter (·.1 != Syntax.destroyKey)
       else if (← get).dropMode then
         -- (Last, in the order of the type parameters, whatever order the
         -- body asked them in: as the signature alone gives them.)
-        let byBody := inferred.filter (·.1 == .of Syntax.destroyTrait)
-        inferred := inferred.filter (·.1 != .of Syntax.destroyTrait)
+        let byBody := inferred.filter (·.1 == Syntax.destroyKey)
+        inferred := inferred.filter (·.1 != Syntax.destroyKey)
         -- (Each one its type has, as Rust gives every type parameter how
         -- its values are dropped: what the body does with one is not
         -- asked.)
@@ -821,7 +821,7 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
           let t := Ty.rigid (.param p (rigidOwner decls d))
           if (seen.lookup (Rigid.param p (rigidOwner decls d))).isSome then
             let k := (← keyOf t).getD 0
-            inferred := inferred ++ [(.of Syntax.destroyTrait, k, t)]
+            inferred := inferred ++ [(Syntax.destroyKey, k, t)]
         -- (And of each type its signature says a trait leaves to an
         -- implementation, `<I as Iterator>::Item`: what the function is
         -- given values of as much as its type parameters.)
@@ -831,10 +831,10 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
             if let .var id := t then
               if scheme.tvars.contains id then
                 let k := (← keyOf t).getD 0
-                unless inferred.any (fun (tr, k', _) => tr == .of Syntax.destroyTrait && k' == k) do
-                  inferred := inferred ++ [(.of Syntax.destroyTrait, k, t)]
+                unless inferred.any (fun (tr, k', _) => tr == Syntax.destroyKey && k' == k) do
+                  inferred := inferred ++ [(Syntax.destroyKey, k, t)]
         for b in byBody do
-          unless inferred.any (fun (tr, k', _) => tr == .of Syntax.destroyTrait && k' == b.2.1) do
+          unless inferred.any (fun (tr, k', _) => tr == Syntax.destroyKey && k' == b.2.1) do
             inferred := inferred ++ [b]
       -- Where traits are written of the function's type parameters, they
       -- are all a type parameter has: what the body needs of one must be
@@ -860,8 +860,9 @@ def settleScheme (decls : List FnDecl) (defs : List (String × Ty))
               if f == d.name && subject == b.subject && tr == b.trait then some args else none
             let args := (theirs[nth]?).getD (theirs.headD [])
             let key ← traitKey b.trait args
-            unless args.isEmpty || keyed.any (·.1 == key) do keyed := (key, .of b.trait, args) :: keyed
-            for tr in key :: (← supersOf (.of b.trait)) do
+            let plain ← plainKey b.trait
+            unless args.isEmpty || keyed.any (·.1 == key) do keyed := (key, plain, args) :: keyed
+            for tr in key :: (← supersOf plain) do
               unless written.any (fun w => w.1 == tr && w.2.1 == k) do
                 written := written ++ [(tr, k, t)]
         let blankets := (← get).blanketTraits
@@ -972,7 +973,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
   -- is left. A part that has to be destroyed cannot be moved out of it.
   for (site, t, reads, pos) in (← get).lateKeeps do
     if let .con n _ ← find t then
-      if (← get).kimpls.has (.of "Drop") n.implHead
+      if (← get).kimpls.has Syntax.dropKey n.implHead
           && site.owner != Syntax.implFnName "Drop" n.implHead "drop" then
         for (subject, idx) in reads do
           let plain ← match ← (try fieldType subject idx catch _ => pure none) with
@@ -1033,7 +1034,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
       if (← needsDestroying [] ty) || !(freeTys ty).isEmpty || hasParam ty then
         let id := 2000000000 + (← get).dropAsked
         modify fun s => { s with dropAsked := s.dropAsked + 1, dropSites := s.dropSites.push (site, id) }
-        pending := pending.push ⟨.of Syntax.destroyTrait, ty, id, 0, site.owner, pos, []⟩
+        pending := pending.push ⟨Syntax.destroyKey, ty, id, 0, site.owner, pos, []⟩
   -- What is gone through to reach each borrowed field, for the elaborator.
   let sites := (← get).fieldSites
   modify fun s => { s with fieldSites := #[] }
@@ -1218,7 +1219,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
       for (tr, cargs, subject) in im.extra do
         let t := subst own [] [] subject
         if (← keyOf t).isNone then
-          let key ← if cargs.isEmpty then pure (Syntax.TraitKey.of tr) else traitKey tr (cargs.map (subst own [] []))
+          let key ← if cargs.isEmpty then plainKey tr else traitKey tr (cargs.map (subst own [] []))
           let _ ← conditionKey d.fn key t
   -- What the group's functions need of the types they are generic in.
   let mut leafs : Array (Syntax.TraitKey × Nat × Ty) := #[]
@@ -1248,7 +1249,7 @@ def settleBounds (decls : List FnDecl) (defs : List (String × Ty)) : M Unit := 
     for (tr, k, t, args) in ls do
       -- (One at arguments, `S: Get<Value>` that a condition comes down to,
       -- is said with them in the function's type, as one written is.)
-      unless args.isEmpty || keyed.any (·.1 == tr) do keyed := (tr, .of tr.base, args) :: keyed
+      unless args.isEmpty || keyed.any (·.1 == tr) do keyed := (tr, ← plainKey tr.base, args) :: keyed
       unless leafs.any (fun x => x.1 == tr && x.2.1 == k) do leafs := leafs.push (tr, k, t)
   -- What a type parameter's trait says it performs stays a row of its own:
   -- that it is among what a function performs goes with the function's type,

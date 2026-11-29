@@ -280,15 +280,6 @@ def projectionOf (t : Ty) : M (Option Ty) := do
       if w == v then return some (.con (.builtin Syntax.projMark) [← zonk self, .con (← headOf tr) [], .con (← headOf name) []])
   return none
 
-/-- The number of a type in the table (`Syntax.Names.nodes`): the one it
-has, or the next. -/
-def internNode (n : Syntax.Node) : M Nat := do
-  let s ← get
-  if let some id := s.tyIds.map[n]? then return id
-  let id := s.tyNext
-  set { s with tyNext := id + 1, tyIds := { map := s.tyIds.map.insert n id } }
-  pure id
-
 /-- A type's identity, what it performs and holds not part of it: its node
 in the table of types, the same number for a type made twice (as rustc's
 types are one interned pointer each); or, where an unknown is still in it
@@ -416,7 +407,7 @@ partial def keyTy (t : Ty) (seen : List Nat := []) : M TypeExpr := do
 
 /-- The trait at its arguments, as the key an implementation of it has. -/
 def traitKey (trait : String) (args : List Ty) : M Syntax.TraitKey := do
-  pure (.at trait 0 (← args.mapM keyTy))
+  numberKey (.at trait 0 (← args.mapM keyTy))
 
 /-- An implementation fitted to a use of it: its type parameters as the use
 has them (`hargs` the head's arguments, `args` the trait's). The
@@ -931,7 +922,7 @@ def usedAnyNumber (name : String) : M Bool := do
 
 /-- A declared type with a `drop` of its own. -/
 def dropDecl (name : String) : M (Option String) := do
-  pure (if (← get).kimpls.has (.of "Drop") (.named name) then some (bareName name) else none)
+  pure (if (← get).kimpls.has Syntax.dropKey (.named name) then some (bareName name) else none)
 
 mutual
 
@@ -1021,7 +1012,7 @@ def checkDups (dups : Array (Ty × Syntax.Said)) : M Unit := do
         let through := why.kinds.contains .throughRef
         -- (Of a `drop`: the function being checked, or the one a requirement
         -- checked again at the end was made in, which its message names.)
-        let drops := s.kimpls.impls.toList.filter (·.trait == .of "Drop")
+        let drops := s.kimpls.impls.toList.filter (·.trait == Syntax.dropKey)
         let dropFn := fun (I : Traits.Impl Syntax.TraitKey) => Syntax.implFnName "Drop" I.head "drop"
         let inDrop := drops.any fun I => s.modules.names.fn? (dropFn I) == some s.owner || why.inFn == some (dropFn I)
         let home := inDrop && drops.any fun I => bareName I.head.spell == name

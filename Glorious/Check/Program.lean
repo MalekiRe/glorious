@@ -35,7 +35,8 @@ implementations declared after the first `before` replaced by `written`
 those line up: none where they do not. -/
 def withImplBodies (st : St) (before : Nat) (written : List (Syntax.TraitKey × List Item)) : Option St :=
   let given := st.impls.toList.drop before
-  if written.length ≤ given.length && (written.zip given).all (fun (w, im) => w.1 == im.trait) then
+  if written.length ≤ given.length && (written.zip given).all (fun (w, im) =>
+      w.1.base == im.trait.base && w.1.nth == im.trait.nth && w.1.args == im.trait.args) then
     let replaced : List ImplDecl := given.zipIdx.map fun (im, k) =>
       match written[k]? with
       | some w => { im with methods := w.2 }
@@ -1106,7 +1107,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
       let names := traitsBy.getD (im.trait.base) []
       (⟨im.dictFn, im.context.length + im.extra.length, names.map fun m =>
         (Syntax.implFnName im.trait.spelled im.head m,
-          if im.trait == .of Syntax.destroyTrait then 1
+          if im.trait == Syntax.destroyKey then 1
           else arityBy.getD m 0), im.trait.base⟩ :
         Elab.ImplE)) ++ [({ dictFn := Syntax.markerDict, conditions := 0, methods := [] } : Elab.ImplE)]
     -- How each type is destroyed, for the elaborator to write the function:
@@ -1115,11 +1116,11 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
     let mut destroys : Array Elab.Destroy := #[]
     for im in s.impls do
       if im.trait == Syntax.destroyKey then
-        let givens : Traits.Givens Syntax.TraitKey := im.context.map fun (c, j) => (.of c, j)
+        let givens : Traits.Givens Syntax.TraitKey ← im.context.mapM fun (c, j) => do pure (← plainKey c, j)
         let place := fun (j : Nat) => (im.context.idxOf? (Syntax.destroyTrait, j)).map Elab.DictE.param
         let arity := im.params.length
-        let hook := if s.kimpls.has (.of "Drop") im.head then
-            (Traits.solveIx s.kimpls givens 1000 (.of "Drop")
+        let hook := if s.kimpls.has Syntax.dropKey im.head then
+            (Traits.solveIx s.kimpls givens 1000 Syntax.dropKey
               (.con im.head ((List.range arity).map Traits.STy.var))).map (toDictE s.impls)
           else none
         let mut ctors : List (String × List (Option Elab.DictE)) := []

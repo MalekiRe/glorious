@@ -1505,6 +1505,27 @@ declared type, or a tuple of one or more as its first and the rest
 def TyHead.implHead (n : TyHead) : Traits.Head :=
   if n == Syntax.consHead then .cons else .named n.name
 
+/-- The number of a type in the table (`Syntax.Names.nodes`): the one it
+has, or the next. -/
+def internNode (n : Syntax.Node) : M Nat := do
+  let s ← get
+  if let some id := s.tyIds.map[n]? then return id
+  let id := s.tyNext
+  set { s with tyNext := id + 1, tyIds := { map := s.tyIds.map.insert n id } }
+  pure id
+
+/-- The key with its number in the table (`Syntax.Names.numberKey`): of the
+trait, which and its arguments, where each has one. -/
+def numberKey (k : Syntax.TraitKey) : M Syntax.TraitKey := do
+  if k.id < Syntax.TraitKey.writtenFrom then return k
+  let s ← get
+  let (t, k) := ({ s.modules.names with nodes := s.tyIds.map, nodesNext := s.tyNext } : Syntax.Names).numberKey k
+  set { s with tyIds := { map := t.nodes }, tyNext := t.nodesNext }
+  pure k
+
+/-- The trait itself, at no arguments, numbered. -/
+def plainKey (base : String) : M Syntax.TraitKey := numberKey (.of base)
+
 /-- The named type's head an implementation's is (`TyHead.implHead`'s
 other way). -/
 def headOfImpl : Traits.Head → M TyHead

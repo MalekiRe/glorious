@@ -1126,9 +1126,9 @@ partial def dotAltReading (scope : Scope) (amb : Row) (alts : List String) (a : 
     let s ← get
     if let some own := alts.find? (s.modules.ownerOf · == some h) then return some own
     -- (Or a function of another trait, where the type has that trait.)
-    pure (alts.find? fun alt => match ((s.head? alt).bind (s.methods[·]?)) with
-      | some sig => s.kimpls.has (.of sig.trait) (.named h)
-      | none => false)
+    alts.findM? fun alt => do match ((s.head? alt).bind (s.methods[·]?)) with
+      | some sig => pure (s.kimpls.has (← plainKey sig.trait) (.named h))
+      | none => pure false
 
 /-- How two functions take their first argument: `0` whole, `1` by a shared
 reference, `2` by a `&mut` one (none where it is no function known so). -/
@@ -2830,7 +2830,7 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
       -- it: anywhere else its function would not have run.
       if let .con n _ := result then
         let s ← get
-        if !ps.isEmpty && s.kimpls.has (.of "Drop") n.implHead then
+        if !ps.isEmpty && s.kimpls.has Syntax.dropKey n.implHead then
           if let some here := s.modules.homes.lookup s.owner.name then
             unless s.modules.typeHomes.lookup n.name == some here do
               throw s!"`{Syntax.lastSegment n}` has `Drop`, so only the module that declares it can take one apart with a pattern: what `drop` does would not be done"

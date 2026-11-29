@@ -816,10 +816,12 @@ def compileSource (src : String) (check : Bool := true)
   -- (The table of names: gone on from the one what is kept was made with,
   -- the longest of those that go on from the first part's.)
   let names := Trace.timed "names" fun _ =>
+    -- (With the types the check numbered, `Check.St.tyIds`.)
+    let tableOf := fun (st : Check.St) => { st.modules.names with nodes := st.tyIds.map, nodesNext := st.tyNext }
     let fromFirst := match first with
-      | .ok (_, st) => st.modules.names
+      | .ok (_, st) => tableOf st
       | .error _ => {}
-    let earlier := checkKept.map (·.2.modules.names) ++ (memos.map (·.names)).toList
+    let earlier := checkKept.map (tableOf ·.2) ++ (memos.map (·.names)).toList
     namesOf all resolved.info (earlier.foldl (fun b t => if t.extends b then t else b) fromFirst)
   let resolved := { resolved with info := { resolved.info with names } }
   -- (And what the prelude and library checked first count, without marks.)

@@ -360,16 +360,24 @@ its parts' numbers, what it performs and holds not part of it (as
 `TypeExpr.keyed`); a function's own type parameter by its name and the
 function's number; a type made of an implementation's type parameters that
 a condition of it is said of, by the implementation's function, the trait
-key's identity and the type as written. Only a type with no unknown in it is one (as
-Zig's `InternPool` has a type once a semantic analysis decides it). -/
+key's identity and the type as written; and a trait key, by its trait's
+number, which and its arguments' numbers. Only a type with no unknown in it
+is one (as Zig's `InternPool` has a type once a semantic analysis decides
+it). -/
 inductive Node where
   | con (head : Nat) (args : Array Nat)
   | tuple (args : Array Nat)
   | fn (params : Array Nat) (ret : Nat)
   | ref (uniq : Bool) (inner : Nat)
   | param (name : String) (owner : Nat)
-  | cond (owner : Nat) (key : UInt64) (ty : TypeExpr)
+  | cond (owner : Nat) (key : Nat) (ty : TypeExpr)
+  | trait (base : Nat) (nth : Nat) (args : Array Nat)
   deriving BEq, Hashable, Inhabited
+
+/-- The trait keys every compile's table has first, at these numbers: how a
+value is destroyed, and `Drop` (`destroyKey`, `dropKey`). -/
+def builtinKeys : Array Node :=
+  #[.trait ((builtinNames.idxOf? "%Destroy").getD 0) 0 #[], .trait ((builtinNames.idxOf? "Drop").getD 0) 0 #[]]
 
 /-- The table of a compile's names: each function's, type's, constructor's,
 trait's, effect's and operation's, by its place, the number it is known by;
@@ -381,8 +389,8 @@ structure Names where
   ids : Std.HashMap String Nat := builtinNames.zipIdx.foldl (fun m (n, i) => m.insertIfNew n i) {}
   /-- Each type's number (`Check.internNode`), and the next a type is
   given: the checker's, as it left the table (`Check.finish`). -/
-  nodes : Std.HashMap Node Nat := {}
-  nodesNext : Nat := 0
+  nodes : Std.HashMap Node Nat := builtinKeys.zipIdx.foldl (fun m (k, i) => m.insert k i) {}
+  nodesNext : Nat := builtinKeys.size
   deriving Inhabited
 
 /-- The number of the builtin name `n` (`builtinNames`), none where it is
@@ -776,18 +784,25 @@ structure TraitKey where
   /-- The same as written, lifetimes and all: what an implementation gives
   its trait (not part of what the key is). -/
   written : List TypeExpr := []
-  /-- Its identity, a number of the trait, which and the arguments
-  (`TraitKey.idOf`): two keys are one where the numbers are. Made with the
-  key (`of`, `at`), so that no key is made without it. -/
-  id : UInt64
+  /-- Its identity: its number in the table of names (`Names.nodes`, the
+  trait's, which and its arguments' numbers: `Names.numberKey`), where it
+  has one; until then (as the front end writes it), or where an argument is
+  not known yet, a number from `writtenFrom` on made of the trait, which
+  and the arguments (`TraitKey.idOf`). Two keys are one where the numbers
+  are. Made with the key (`of`, `at`), so that no key is made without it. -/
+  id : Nat
   deriving Inhabited
 
-/-- The identity of the key of `base`'s `nth` at `args` (keyed). -/
-def TraitKey.idOf (base : String) (nth : Nat) (args : List TypeExpr) : UInt64 :=
-  mixHash (mixHash (hash base) (hash nth)) (hash args)
+/-- Where the numbers of keys made of what is written start: past every
+number the table gives. -/
+def TraitKey.writtenFrom : Nat := 1 <<< 64
+
+/-- The identity of the key of `base`'s `nth` at `args` (keyed), as written. -/
+def TraitKey.idOf (base : String) (nth : Nat) (args : List TypeExpr) : Nat :=
+  TraitKey.writtenFrom + (mixHash (mixHash (hash base) (hash nth)) (hash args)).toNat
 
 instance : BEq TraitKey := ⟨fun a b => a.id == b.id⟩
-instance : Hashable TraitKey := ⟨(·.id)⟩
+instance : Hashable TraitKey := ⟨(hash ·.id)⟩
 
 /-- A type as it tells one key from another: what it is written as, without
 the lifetimes of its references and what its callables perform (what
@@ -824,6 +839,56 @@ def TraitKey.spelled (k : TraitKey) : String :=
 
 instance : ToString TraitKey := ⟨TraitKey.spelled⟩
 
+/-- The number of `n` in the table, given where it is new. -/
+def Names.internNode (t : Names) (n : Node) : Names × Nat :=
+  match t.nodes[n]? with
+  | some i => (t, i)
+  | none => ({ t with nodes := t.nodes.insert n t.nodesNext, nodesNext := t.nodesNext + 1 }, t.nodesNext)
+
+/-- A type as a key's argument writes it (`TypeExpr.keyed`), as its number in
+the table; none where it names what the table does not (a type not known
+yet, `?3`, or a type parameter of what is being declared). -/
+partial def Names.typeNode (t : Names) : TypeExpr → Option (Names × Nat)
+  | .name x args => do
+    let i ← t.ids[x]?
+    let (t, parts) ← args.foldlM (fun (t, out) a => do
+      let (t, j) ← t.typeNode a
+      pure (t, out.push j)) (t, #[])
+    some (t.internNode (.con i parts))
+  | .tuple args => do
+    let (t, parts) ← args.foldlM (fun (t, out) a => do
+      let (t, j) ← t.typeNode a
+      pure (t, out.push j)) (t, #[])
+    some (t.internNode (.tuple parts))
+  | .fn ps r => do
+    let (t, parts) ← ps.foldlM (fun (t, out) a => do
+      let (t, j) ← t.typeNode a
+      pure (t, out.push j)) (t, #[])
+    let (t, out) ← t.typeNode r
+    some (t.internNode (.fn parts out))
+  | .ref uniq inner _ => do
+    let (t, j) ← t.typeNode inner
+    some (t.internNode (.ref uniq j))
+  | .rigid name owner => do
+    let o ← t.ids[owner]?
+    some (t.internNode (.param name o))
+  | _ => none
+
+/-- The key with its number in the table (`TraitKey.id`), where its trait
+and every argument have one; as it was, where not. -/
+def Names.numberKey (t : Names) (k : TraitKey) : Names × TraitKey :=
+  match t.ids[k.base]? with
+  | none => (t, k)
+  | some b =>
+    let numbered := k.args.foldlM (fun (t, out) a => do
+      let (t, j) ← t.typeNode a
+      pure (t, out.push j)) (t, (#[] : Array Nat))
+    match numbered with
+    | some (t, args) =>
+      let (t, i) := t.internNode (.trait b k.nth args)
+      (t, { k with id := i })
+    | none => (t, k)
+
 
 /-- The type a tuple of one or more is as its first and the tuple of the
 rest, `(H, ..R)` (`Traits.consHead`, the same name). -/
@@ -859,7 +924,10 @@ type's, as it is given any trait's functions. -/
 def destroyTrait : String := "%Destroy"
 
 /-- The same, as a key (`TraitKey`). -/
-def destroyKey : TraitKey := .of destroyTrait
+def destroyKey : TraitKey := { base := destroyTrait, id := 0 }
+
+/-- `Drop`'s key, as the table has it first (`builtinKeys`). -/
+def dropKey : TraitKey := { base := "Drop", id := 1 }
 
 /-- The value of a scalar type made of an integer: the prelude's
 `u8_of(n)`. -/

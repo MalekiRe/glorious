@@ -132,7 +132,7 @@ def checkAparts : M Unit := do
   modify fun st => { st with aparts := #[] }
   for (t, pos, _) in s.aparts do
     if let .con n _ ← find t then
-      if s.kimpls.has (.of "Drop") n.implHead then
+      if s.kimpls.has Syntax.dropKey n.implHead then
         if let some here := s.modules.homes.lookup s.owner.name then
           unless s.modules.typeHomes.lookup n.name == some here do
             throwThe Syntax.Said (whyAt pos s!"`{Syntax.lastSegment n}` has `Drop`, so only the module that declares it can take a field out of one: what `drop` does would not be done. Borrow the field, or ask the module for it")
@@ -1163,7 +1163,7 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
   if apart then
     if let (some t, .val _ bid) := (t, b) then
       if let .con n _ ← find t then
-        if s.kimpls.has (.of "Drop") n.implHead
+        if s.kimpls.has Syntax.dropKey n.implHead
             && s.owner != Syntax.implFnName "Drop" n.implHead "drop" then
           let mut plain := true
           for (subject, idx, _, _) in mine do

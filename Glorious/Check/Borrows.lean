@@ -43,7 +43,7 @@ that has, as far as its type's arguments say? -/
 partial def hasDropOwn (t : Ty) : M Bool := do
   match ← find t with
   | .con n args =>
-    if (← get).kimpls.has (.of "Drop") n.implHead then return true
+    if (← get).kimpls.has Syntax.dropKey n.implHead then return true
     args.anyM hasDropOwn
   | .tuple parts => parts.anyM hasDropOwn
   | _ => pure false
@@ -675,9 +675,10 @@ def needBounds (call : Nat) (bs : List (String × Ty)) : M Unit := do
   if bs.isEmpty then return
   if call == 0 then
     throw s!"a trait is needed at a call the checker has no name for ({", ".intercalate (bs.map (·.1))}); this is a compiler defect"
+  let keys ← bs.mapM fun (tr, _) => plainKey tr
   let s ← get
-  let news := (bs.zip (List.range bs.length)).map fun ((tr, ty), k) =>
-    (⟨.of tr, ty, call, k, s.owner, s.pos, []⟩ : Bound)
+  let news := ((bs.zip keys).zip (List.range bs.length)).map fun (((_, ty), key), k) =>
+    (⟨key, ty, call, k, s.owner, s.pos, []⟩ : Bound)
   set { s with bounds := s.bounds ++ news.toArray }
 
 /-- `x.i.name` as the name and the way to the field, if that is what this
@@ -1067,7 +1068,7 @@ own `drop` the value is being let go, and its fields are what is left.) -/
 def ownDropRead (subject : Ty) : M Unit := do
   if let .con n _ ← find subject then
     let s ← get
-    if s.dropMode && s.kimpls.has (.of "Drop") n.implHead
+    if s.dropMode && s.kimpls.has Syntax.dropKey n.implHead
         && s.owner != Syntax.implFnName "Drop" n.implHead "drop" then
       throwThe Syntax.Said (whyAt s.pos s!"a field is read of a `{bareName n}` that is in no variable, and a `{bareName n}` has a `drop` to run, which nothing then would: give the value a name first, `let value = ..; value.field`")
 

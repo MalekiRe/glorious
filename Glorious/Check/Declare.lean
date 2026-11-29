@@ -381,7 +381,7 @@ partial def supersAll (tr : String) : M (List String) := do
 /-- The same of a trait at its arguments: none (`supersAll` is of a trait
 itself). -/
 def supersOf (k : Syntax.TraitKey) : M (List Syntax.TraitKey) := do
-  if k.plain then pure ((← supersAll k.base).map .of) else pure []
+  if k.plain then (← supersAll k.base).mapM plainKey else pure []
 
 /-- The lifetimes a type names, but for `'_` and `'static`. -/
 partial def lifetimesOf (t : TypeExpr) : List String :=
@@ -579,6 +579,8 @@ leaves to its trait said (`declareTraits`). -/
 def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.Head) (args : List String) (context : List Syntax.Cond)
     (methods : List Item) (uses : List (String × Nat × Option Nat)) (fixedWritten : List (Nat × Syntax.TypeExpr))
     (blanket : Option String) (askedOnly : Bool) : M Unit := do
+  -- (Its key numbered in the table, as every key the checker reads is.)
+  let tr ← numberKey tr
   let what := s!"`impl {tr.shown} for {head}`"
   -- `tr` is the trait at the arguments the implementation gives it.
   let base := tr.base
@@ -637,7 +639,7 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.H
   -- A callable that takes hold of a value with a `drop` has to be
   -- called: what is and is not used is then counted, as it is where a
   -- program declares something that has to be used.
-  if tr == .of "Drop" then modify fun s => { s with anyMust := true }
+  if tr == Syntax.dropKey then modify fun s => { s with anyMust := true }
   if (← get).kimpls.has tr head then
     throw s!"`{tr.shown}` is implemented twice for `{head}`"
   -- The arguments it gives its trait, and the types the trait leaves to it.
@@ -695,7 +697,7 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.H
   -- parts are: a `Drop` may ask its type parameters for traits without
   -- arguments, which every value of the type then has to have, and no
   -- more. Rust asks the same: as the type's declaration does.)
-  if tr == .of "Drop" && extra.any (·.1 != Syntax.destroyTrait) then
+  if tr == Syntax.dropKey && extra.any (·.1 != Syntax.destroyTrait) then
     throw s!"{what}: a `Drop` may ask its type parameters only for traits without arguments; keep what it needs in the value instead (a callable made where the trait is known)"
   let mut assocs : List (String × Ty) := []
   let mut gatParams : List (String × List (Bool × Nat)) := []
@@ -793,6 +795,7 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.H
         throw s!"`{other.trait.shown}` is implemented twice for `{head}`"
       if !narrower && !wider && (Ty.meetAll mine theirs []).isSome then
         throw s!"`impl {tr.shown} for {bareName head.spell}`: some type fits this and another implementation of `{other.trait.shown}` for `{bareName head.spell}` both, and neither asks more of it than the other: say which is for those, with an implementation for just them"
+  let ctxKeys ← ctx.mapM fun (c, j) => do pure (← plainKey c, j)
   modify fun s =>
     { s with
       implsByBase := s.implsByBase.insert (s.headOf base) ((s.implsByBase.getD (s.headOf base) #[]).push s.impls.size)
@@ -801,7 +804,7 @@ def declareImplIn (params : List String) (tr : Syntax.TraitKey) (head : Traits.H
         { trait := tr, head, params := args, context := ctx, methods, uses, blanket, askedOnly,
           dictFn := Elab.implDictName tr.spelled head, targs, assocs, pvars, fixed, equal, generic, extra,
           gatParams, extraEqual }
-      kimpls := s.kimpls.push ⟨tr, head, arity, ctx.map fun (c, j) => (.of c, j)⟩ }
+      kimpls := s.kimpls.push ⟨tr, head, arity, ctxKeys⟩ }
 
 
 /-- An implementation declared (`declareImplIn`): a callable in what it is
@@ -869,7 +872,7 @@ def declareTraits (items : List Item) : M Unit := do
     for (head, arity, typeParams) in heads do
       unless (← get).kimpls.has Syntax.destroyKey head do
         let own := typeParams.map fun j => (Syntax.destroyKey, j)
-        let drops := ((← get).kimpls.firstFor (.of "Drop") head).map (·.context)
+        let drops := ((← get).kimpls.firstFor Syntax.dropKey head).map (·.context)
         let keys := own ++ (drops.getD []).filter (!own.contains ·)
         let ctx := keys.map fun (c, j) => (c.base, j)
         modify fun s =>
@@ -879,7 +882,7 @@ def declareTraits (items : List Item) : M Unit := do
             implsByHead := s.implsByHead.insert (s.headOf Syntax.destroyTrait, head)
               ((s.implsByHead.getD (s.headOf Syntax.destroyTrait, head) #[]).push s.impls.size)
             impls := s.impls.push
-              ⟨.of Syntax.destroyTrait, head, [], none, false, (List.range arity).map (s!"T{·}"), ctx, [],
+              ⟨Syntax.destroyKey, head, [], none, false, (List.range arity).map (s!"T{·}"), ctx, [],
                 Elab.implDictName Syntax.destroyTrait head, [], [], [], [], [], false, [], [], []⟩
             kimpls := s.kimpls.push ⟨Syntax.destroyKey, head, arity, keys⟩ }
   -- What `Traits.coherent` asks of the implementations.
@@ -896,7 +899,7 @@ def declareTraits (items : List Item) : M Unit := do
   -- (Made side by side with the implementations, one for each: `impls`.)
   for (I, im) in kimpls.impls.toList.zip (← get).impls.toList do
     for s in ((← get).supers.lookup im.trait.base).getD [] do
-      match kimpls.find (.of s) I.head I.arity with
+      match kimpls.find (← plainKey s) I.head I.arity with
       | some (_, J) =>
         for c in J.context do
           unless I.context.contains c do
