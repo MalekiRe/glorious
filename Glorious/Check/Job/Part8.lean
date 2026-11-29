@@ -19,7 +19,7 @@ job_part JobOut8 outPart8 putPart8 clearPart8 restorePart8 [
   dropSites : Array (Elab.DropSite × Nat),
   lateKeeps : Array (Elab.DropSite × Ty × List (Ty × Nat) × Option Syntax.Here),
   quiets : Array (Ty × Syntax.Said),
-  paramTraits : ListO (String × String × List TypeExpr),
+  paramTraits : ListO (String × TyHead × List TypeExpr),
   gatOccs : Array (String × List Ty × Nat)]
 
 end Glorious.Check

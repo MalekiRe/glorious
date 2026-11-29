@@ -304,7 +304,7 @@ def checkLoans (loansAt cellsAt : Nat := 0) : M Unit := do
   let cells := s0.cells.extract cellsAt s0.cells.size
   let s := { s0 with cells }
   modify fun st => { st with uses := #[], heldMoves := #[] }
-  let fail := fun (u : Use) (msg : String) => (throwThe Syntax.Said ((whyAt u.pos msg).ofFn u.owner) : M Unit)
+  let fail := fun (u : Use) (msg : String) => (throwThe Syntax.Said ((whyAt u.pos msg).ofFn u.owner.name) : M Unit)
   -- A variable that gives its value away is not looked at again: a callable
   -- that uses the variable, written before, must not be able to run after.
   for u in s.uses ++ s.heldMoves do
@@ -640,7 +640,7 @@ def resolveName (scope : Scope) (asked : Option String) (name : Ident) : M Head 
     return .op sig
   if let some sig := s.methods[h]? then
     if let some q := qual then
-      unless q == sig.trait do throw s!"`{x}` is not a function of `{q}`"
+      unless s.head? q == some sig.trait do throw s!"`{x}` is not a function of `{q}`"
     if s.unsafeMethods.contains h && !unsafeHere then
       throw s!"`{Syntax.lastSegment x}` is unsafe: it can be called only in `unsafe \{ .. }` or in an `unsafe fn`"
     return .method sig
@@ -1082,7 +1082,7 @@ def ownDropRead (subject : Ty) : M Unit := do
   if let .con n _ ← find subject then
     let s ← get
     if s.dropMode && s.kimpls.has Syntax.dropKey n.implHead
-        && s.owner != Syntax.implFnName "Drop" n.implHead "drop" then
+        && s.fn? (Syntax.implFnName "Drop" n.implHead "drop") != some s.owner then
       throwThe Syntax.Said (whyAt s.pos s!"a field is read of a `{bareName n.name}` that is in no variable, and a `{bareName n.name}` has a `drop` to run, which nothing then would: give the value a name first, `let value = ..; value.field`")
 
 /-- A whole number written without a type, where a value of type `t` is

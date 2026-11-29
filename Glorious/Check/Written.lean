@@ -170,8 +170,8 @@ def writeSignature (s : Scheme) (named : List (Nat × String) := []) : M (Except
         unless (← get).tys.any (·.1 == r) do
           let shown ← match ← (find subject : M Ty) with
             | .tuple (self :: targs) =>
-              pure s!"<{← writeTy self} as {← typeName tr}<{", ".intercalate (← targs.mapM writeTy)}>>::{name}"
-            | t => pure s!"<{← writeTy t} as {← typeName tr}>::{name}"
+              pure s!"<{← writeTy self} as {← typeName tr.name}<{", ".intercalate (← targs.mapM writeTy)}>>::{name}"
+            | t => pure s!"<{← writeTy t} as {← typeName tr.name}>::{name}"
           modify fun n => { n with tys := (r, shown) :: n.tys, projected := r :: n.projected }
     let params ← ps.mapM writeTy
     let ret ← writeTy r
@@ -253,8 +253,8 @@ def writtenSignatures (st : St) (library : Bool := false) : List (String × Exce
       | .fn f _ _ _ _ => m.insert (Syntax.implFnName im.trait.spelled im.head f) (im.pvars.map fun (p, v) => (v, p))
       | _ => m) m) {}
   sorted.filterMap fun (name, scheme) =>
-    match (writeSignature scheme (implParams.getD name [])).runE st with
-    | .ok (w, _) => some (name, w)
+    match (writeSignature scheme (implParams.getD name.name [])).runE st with
+    | .ok (w, _) => some (name.name, w)
     | .error _ => none
 
 end Glorious.Check

@@ -281,7 +281,7 @@ def projectionOf (t : Ty) : M (Option Ty) := do
   let .var v ← find t | return none
   for (tr, self, name, a, _, _) in (← get).assocUses do
     if let .var w ← find a then
-      if w == v then return some (.con (.builtin Syntax.projMark) [← zonk self, .con (← headOf tr) [], .con (← headOf name) []])
+      if w == v then return some (.con (.builtin Syntax.projMark) [← zonk self, .con tr [], .con name []])
   return none
 
 /-- A type's identity, what it performs and holds not part of it: its node
@@ -335,8 +335,8 @@ partial def tyKey (t : Ty) (seen : List Nat := []) : M TyKey := do
 
 /-- What a trait is asked of, taken apart: the type, and the trait's own
 arguments if it has some. -/
-def subjectOf (trait : String) (subject : Ty) : M (Ty × List Ty) := do
-  let arity := (((((← get).head? trait).bind ((← get).traitShape[·]?))).map (·.1)).getD 0
+def subjectOf (trait : TyHead) (subject : Ty) : M (Ty × List Ty) := do
+  let arity := (((← get).traitShape[trait]?).map (·.1)).getD 0
   if arity == 0 then return (subject, [])
   match ← find subject with
   | .tuple (self :: args) => pure (self, args)
@@ -345,7 +345,7 @@ def subjectOf (trait : String) (subject : Ty) : M (Ty × List Ty) := do
 /-- The same of a bound's trait: one at its arguments is asked of the type
 alone. -/
 def subjectOfKey (trait : Syntax.TraitKey) (subject : Ty) : M (Ty × List Ty) :=
-  if trait.plain then subjectOf trait.base subject else pure (subject, [])
+  if trait.plain then subjectOf trait.head subject else pure (subject, [])
 
 /-- A trait asked of a type at arguments not decided, of a trait whose
 parameters there are the type where not written (`trait Add<R = Self>`):
@@ -459,7 +459,7 @@ def argDecidedAt (v : Nat) : M Bool := do
   -- (Of the argument or a part of it: `(s, n)` of `Convert<(B, A)>`.)
   let has := fun (t : Ty) => mentionsVar v t
   for bd in (← get).bounds do
-    let base := bd.trait.base
+    let base := bd.trait.head
     let (self, args) ← if bd.args.isEmpty then subjectOf base bd.ty else pure (bd.ty, bd.args)
     let mine ← args.anyM fun a => do pure (has (← zonk a))
     unless mine do continue
@@ -491,20 +491,20 @@ def implFitsAsIs (im : ImplDecl) (hargs args : List Ty) : M Bool := do
 the type's implementation gives the trait arguments made of its own type
 parameters (`impl<T> From<T> for Wrap<T>`), the arguments asked are made
 those, and the name is that implementation's. -/
-def implKey (trait : String) (self : Ty) (args : List Ty) : M Syntax.TraitKey := do
+def implKey (trait : TyHead) (self : Ty) (args : List Ty) : M Syntax.TraitKey := do
   -- (Of a type made of the function's own type parameters that the
   -- function is said to have it of, `(H, ..R): PutEach<S>`: met so, not by
   -- the implementation for its head.)
   let zself ← zonk self
   unless (Ty.rigidNames zself).isEmpty do
-    let key ← traitKey trait args
+    let key ← traitKey trait.name args
     if (← get).implConds.contains (key, ← tyKey zself) then return key
   let head ← headFor trait (← find self)
   if let some (h, hargs) := head then
     let family := (← implsOfHead trait h).filter fun im => im.targs.length == args.length
     -- The implementation to make the arguments fit, and its name.
     let commit := fun (im : ImplDecl) => do
-      let _ ← fitHead im hargs args (said := some s!"`{bareName trait}` for `{bareName h.spell}`")
+      let _ ← fitHead im hargs args (said := some s!"`{bareName trait.name}` for `{bareName h.spell}`")
       pure im.trait
     match family with
     | [] => pure ()
@@ -539,21 +539,21 @@ def implKey (trait : String) (self : Ty) (args : List Ty) : M Syntax.TraitKey :=
           -- function is said to have it of, `(..R): Registers<S>`: met so,
           -- not by one of these.)
           if !rigids.isEmpty then
-            let key ← traitKey trait args
+            let key ← traitKey trait.name args
             if (← get).implConds.contains (key, ← tyKey (← zonk self)) then return key
-          throw s!"which implementation of `{bareName trait}` this is, is not known here: `{showTy (← zonk self)}` may turn out to be a type that another implementation of `{other.trait.shown}` is for. Say it of the type, `where .. : {bareName trait}`"
+          throw s!"which implementation of `{bareName trait.name}` this is, is not known here: `{showTy (← zonk self)}` may turn out to be a type that another implementation of `{other.trait.shown}` is for. Say it of the type, `where .. : {bareName trait.name}`"
         return ← commit im
       | none =>
         match exact, maybe with
         | [], [im] => return ← commit im
         | [], _ => pure ()
         | _, _ =>
-          throw s!"two implementations of `{bareName trait}` fit `{showTy (← zonk self)}`, and neither asks more than the other"
-  traitKey trait args
+          throw s!"two implementations of `{bareName trait.name}` fit `{showTy (← zonk self)}`, and neither asks more than the other"
+  traitKey trait.name args
 
 /-- Does the type asked have an implementation of the trait for every
 argument? Then what the arguments are need not be known to find it. -/
-def hasGenericImpl (trait : String) (self : Ty) : M Bool := do
+def hasGenericImpl (trait : TyHead) (self : Ty) : M Bool := do
   match ← find self with
   | .con h _ =>
     pure ((← implsOfHead trait h.implHead).any (·.generic))
@@ -573,7 +573,7 @@ def equalUses (im : ImplDecl) (at_ : List (Nat × Ty)) (hargs : List Ty) (owner 
 /-- The type a trait leaves to its implementations, for a type whose
 implementation is known: `Elem` of `Index` for an array of `Int`. Nothing
 where the type is not known enough to say which implementation is its. -/
-def assocAt (tr : String) (subject : Ty) (name : String) : M (Option Ty) := do
+def assocAt (tr : TyHead) (subject : Ty) (name : TyHead) : M (Option Ty) := do
   -- (Asked at types, `F::Of<Int>`: those go with the type asked.)
   let (subject, asked) ← match ← find subject with
     | .con mark (inner :: asked) => pure (if mark == .builtin Syntax.gatMark then (inner, asked) else (subject, []))
@@ -585,7 +585,7 @@ def assocAt (tr : String) (subject : Ty) (name : String) : M (Option Ty) := do
     | other => headFor tr other
   let some (head, hargs) := known | return none
   let key ← try implKey tr self args catch _ => return none
-  let some im := (← implsOfHead key.base head).find? fun im => im.trait == key | return none
+  let some im := (← implsOfHead key.head head).find? fun im => im.trait == key | return none
   let some said := im.assocs.lookup name | return none
   let some at_ ← fitHead im hargs args | return none
   equalUses im at_ hargs (← get).owner (← get).pos
@@ -597,7 +597,7 @@ and the same question asked twice has one answer. -/
 def settleAssocs : M Unit := do
   let uses := (← get).assocUses
   modify fun s => { s with assocUses := #[] }
-  let mut left : Array (String × Ty × String × Ty × FnName × Option Syntax.Here) := #[]
+  let mut left : Array (TyHead × Ty × TyHead × Ty × FnName × Option Syntax.Here) := #[]
   for (tr, subject, name, a, owner, pos) in uses do
     let fit := fun (what : String) (found : Ty) => do
       tryCatchThe Syntax.Said (unifyAt what found a) fun e => throwThe Syntax.Said (e.at pos)
@@ -606,7 +606,7 @@ def settleAssocs : M Unit := do
     let subjectKey ← tyKey zsubject
     let memoKey := if (freeTys zsubject).isEmpty then some (tr, name, subjectKey) else none
     if let some found := memoKey.bind ((← get).assocMemo[·]?) then
-      fit s!"`{name}` of `{Syntax.lastSegment tr}`" found
+      fit s!"`{name}` of `{Syntax.lastSegment tr.name}`" found
       continue
     let remember := do
       if let some k := memoKey then modify fun s => { s with assocMemo := s.assocMemo.insert k a }
@@ -616,7 +616,7 @@ def settleAssocs : M Unit := do
       if mark == .builtin Syntax.gatMark then
         match ← assocAt tr subject name with
         | some found =>
-          fit s!"`{name}` of `{Syntax.lastSegment tr}`" found
+          fit s!"`{name}` of `{Syntax.lastSegment tr.name}`" found
           remember
         | none => left := left.push (tr, subject, name, a, owner, pos)
         continue
@@ -637,7 +637,7 @@ def settleAssocs : M Unit := do
           left := left.push (tr, subject, name, a, owner, pos)
           continue
         throw e
-      let family ← implsOfHead key.base head
+      let family ← implsOfHead key.head head
       match family.find? fun im => im.trait == key with
       | some im =>
         -- (Of several for the type, the one it fits as it is: of `impl<X>
@@ -660,7 +660,7 @@ def settleAssocs : M Unit := do
       | none => left := left.push (tr, subject, name, a, owner, pos)
     | _, _ => left := left.push (tr, subject, name, a, owner, pos)
   -- Asked of the same type, the same answer.
-  let mut seen : List ((String × String × TyKey) × Ty) := []
+  let mut seen : List ((TyHead × TyHead × TyKey) × Ty) := []
   for (tr, subject, name, a, _, _) in left do
     let question := (tr, name, ← tyKey subject)
     match seen.lookup question with
@@ -670,7 +670,7 @@ def settleAssocs : M Unit := do
   -- `T::Got<'b>` that is the same type): the lifetimes are one. What a
   -- function gives of a type its parameter's trait leaves, borrowed from
   -- what it was given, is so tied to what it was given.
-  let mut answers : List (Nat × String × String × List Ty) := []
+  let mut answers : List (Nat × TyHead × TyHead × List Ty) := []
   for (tr, subject, name, a, _, _) in left do
     let .var id ← find a | continue
     let .con mark (_ :: asked) ← find subject | continue

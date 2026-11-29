@@ -25,7 +25,7 @@ def fieldThrough (scope : Scope) (id : Nat) (uniq : Bool) (x : Ident) (path : Li
   captures cap' (.ty t)
   throughBorrowed through uniq cap'
   modify fun s =>
-    { s with fieldSites := s.fieldSites.push (id, true, whole, numbered, chosen, s.owner, s.pos) }
+    { s with fieldSites := s.fieldSites.push (id, true, whole, numbered, chosen, s.owner.name, s.pos) }
   pure (.ref (if uniq then .uniq else .shared) field cap')
 
 /-- The variable an expression is, if it is one: its binding and its name. -/
@@ -113,7 +113,8 @@ def derefsFor (t : Ty) (step : Ident) : M Bool := do
     | .ref _ inner _ => find inner
     | t => pure t
   let .con n _ := t | return false
-  if (← implsOfHead "Deref" n.implHead).isEmpty then return false
+  let some deref := (← get).head? "Deref" | return false
+  if (← implsOfHead deref n.implHead).isEmpty then return false
   let saved ← get
   let shown ← try
       match ← fieldIndex t step with
@@ -417,7 +418,7 @@ partial def inferExprAt (scope : Scope) (amb : Row) (e0 : Flat.ExprId) : M Ty :=
       if let (some (_, el), .call _ g #[_, first]) := (b.name? f, b.expr i) then
         if el.is Known.else_ && ((b.name? g).map (·.2)).any (·.is Known.if_) then
           if let (.closure a _, .closure o _) := (b.expr first, b.expr other) then
-            modify fun s => { s with altArms := (s.altArms.insert (s.owner, a) (id, 0)).insert (s.owner, o) (id, 1) }
+            modify fun s => { s with altArms := (s.altArms.insert (s.owner.name, a) (id, 0)).insert (s.owner.name, o) (id, 1) }
     -- (A comparison of what is not copied, or of what is not known yet:
     -- by reference, `eq(&a, &b)`, written where it is before it is read,
     -- as Rust's operators compare. Its operands are names or literals, the
@@ -498,7 +499,7 @@ partial def inferExprNamed (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :
       unless bounds.isEmpty do
         throw s!"`{xs}` needs a trait of a type it is used at, so it is called where it is named: write a block that calls it"
       if inGroup then
-        modify fun s => { s with groupUses := s.groupUses.push ⟨0, xs, s.owner, s.pos⟩ }
+        modify fun s => { s with groupUses := s.groupUses.push ⟨0, (s.fn? xs).getD ⟨xs, 0, false⟩, s.owner, s.pos⟩ }
       else
         let sites := (← get).lastSites
         unless sites.isEmpty do
@@ -572,7 +573,7 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
       captures cap (.loan (← freshLoan (some brand) uniq none numbered))
       throughBorrowed through uniq cap
       modify fun s =>
-        { s with fieldSites := s.fieldSites.push (id, false, t, numbered, chosen, s.owner, s.pos) }
+        { s with fieldSites := s.fieldSites.push (id, false, t, numbered, chosen, s.owner.name, s.pos) }
       pure (.ref (if uniq then .uniq else .shared) field cap)
     | some (.val t bid) => do
       match ← find t with
@@ -591,7 +592,7 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
           captures cap (.loan (← freshLoan (some bid) false none numbered))
           throughBorrowed through false cap
           modify fun s =>
-            { s with fieldSites := s.fieldSites.push (id, false, t, numbered, chosen, s.owner, s.pos) }
+            { s with fieldSites := s.fieldSites.push (id, false, t, numbered, chosen, s.owner.name, s.pos) }
           return .ref .shared field cap
         if (← get).body.madeAs? x matches some .through | some .given then
           throw "what a field is borrowed of here is a value that nothing holds, not a reference: give it a `let mut` first"
@@ -1140,7 +1141,7 @@ partial def dotAltReading (scope : Scope) (amb : Row) (alts : List String) (a : 
     if let some own := alts.find? (s.modules.ownerOf · == some h) then return some own
     -- (Or a function of another trait, where the type has that trait.)
     alts.findM? fun alt => do match ((s.head? alt).bind (s.methods[·]?)) with
-      | some sig => pure (s.kimpls.has (← plainKey sig.trait) (.named h))
+      | some sig => pure (s.kimpls.has (← plainKey sig.trait.name) (.named h))
       | none => pure false
 
 /-- How two functions take their first argument: `0` whole, `1` by a shared
@@ -1625,7 +1626,7 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
       if let some asked := (← get).typeBounds[owner]? then
         -- (Asked, and not handed over: under a number no call has.)
         if call != 0 then
-          needBounds (100000000000000000 + call) (asked.filterMap fun (tr, i) => targs[i]?.map (tr, ·))
+          needBounds (100000000000000000 + call) (asked.filterMap fun (tr, i) => targs[i]?.map (tr.name, ·))
     pure result
   | .op sig => do
     -- (An operation declared `[1, 1]` comes back: its resumption is resumed.)
@@ -1664,7 +1665,7 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
     -- What the effect's declaration asks of its parameters.
     if let some asked := (← get).typeBoundsOf? sig.effect.name then
       if call != 0 then
-        needBounds (100000000000000000 + call) (asked.filterMap fun (tr, i) => inst[i]?.map (tr, ·))
+        needBounds (100000000000000000 + call) (asked.filterMap fun (tr, i) => inst[i]?.map (tr.name, ·))
     -- The handler may run a callable it is given, there and then.
     use scope (.call s!"operation `{x}`" payload)
     match result with
@@ -1879,10 +1880,10 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
         modify fun s => { s with envHeld := s.envHeld.push (s.pos, x, caps) }
     needBounds call bounds
     if inGroup then
-      modify fun s => { s with groupUses := s.groupUses.push ⟨call, x, s.owner, s.pos⟩ }
+      modify fun s => { s with groupUses := s.groupUses.push ⟨call, (s.fn? x).getD ⟨x, 0, false⟩, s.owner, s.pos⟩ }
     pure r
   | .method sig => do
-    if sig.trait == "Drop" then
+    if sig.trait == .builtin "Drop" then
       throw s!"`{x}` is run when what holds a value ends; a program does not call it"
     -- A trait's function at the type it is used at, which must have the trait.
     let self ← freshTy
@@ -1895,7 +1896,7 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
     if let some written := (← get).instWith then
       modify fun s => { s with instWith := none }
       if written.length > 1 + targs.length then
-        throw s!"`{x}` is a function of `{Syntax.lastSegment sig.trait}`, which takes {targs.length} argument{if targs.length == 1 then "" else "s"}"
+        throw s!"`{x}` is a function of `{Syntax.lastSegment sig.trait.name}`, which takes {targs.length} argument{if targs.length == 1 then "" else "s"}"
       for (w, t) in written.zip (self :: targs) do
         unifyAt s!"the type written for `{x}`" t w
     -- (A row it leaves to an implementation is asked for as the type of a
@@ -1977,9 +1978,9 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
     -- ends with: of a trait whose other arguments are its type where not
     -- written, the type it is asked of is that one.)
     if let some (id, wanted) := (← get).wantResult then
-      if id == call && (← get).selfDefaults.contains ((← get).headOf sig.trait) then
+      if id == call && (← get).selfDefaults.contains sig.trait then
         if let .var _ ← find self then unify self wanted
-    needBounds call [(sig.trait, subject)]
+    needBounds call [(sig.trait.name, subject)]
     let r ← applyTy scope amb s!"`{x}`" callee args call
     modify fun s =>
       match s.bounds[at_]? with
@@ -1988,7 +1989,7 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
     -- (Of a type not decided at an argument that is a type of whole numbers
     -- where the trait's argument is its type where not written, `n + 1`:
     -- of that type, as an implementation that does not write it is.)
-    if let some places := (((← get).head? sig.trait).bind ((← get).selfDefaults[·]?)) then
+    if let some places := (← get).selfDefaults[sig.trait]? then
       if let .var _ ← find self then
         for i in places do
           if let some a := targs[i]? then
@@ -2003,7 +2004,7 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
     modify fun s => { s with methodCalls := s.methodCalls.push (call, sig.index) }
     -- (`a[i]` copies the element out: one that cannot be copied is taken
     -- out with `pop` or `remove`, or borrowed.)
-    if x == "index" && sig.trait == "Index" then
+    if x == "index" && sig.trait.name == "Index" then
       mustDup r "`a[i]` copies the element (take it out with `pop` or `remove`, or borrow it, `&a[i]`)"
     pure r
   | .const b e => do
@@ -2286,7 +2287,7 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
       if let some sig := (((← get).head? x).bind ((← get).methods[·]?)) then
         if (← get).instWith.isNone then
           modify fun s => { s with instWith := some [self] }
-          let t ← inferCall scope amb (← pushE (.name (some sig.trait) ((← get).ident x))) args call
+          let t ← inferCall scope amb (← pushE (.name (some sig.trait.name) ((← get).ident x))) args call
           if (← get).instWith.isSome then modify fun s => { s with instWith := none }
           return t
   match b.expr f with

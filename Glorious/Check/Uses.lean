@@ -1202,7 +1202,7 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
     if let (some t, .val _ bid) := (t, b) then
       if let .con n _ ← find t then
         if s.kimpls.has Syntax.dropKey n.implHead
-            && s.owner != Syntax.implFnName "Drop" n.implHead "drop" then
+            && s.fn? (Syntax.implFnName "Drop" n.implHead "drop") != some s.owner then
           let mut plain := true
           for (subject, idx, _, _) in mine do
             match ← (try fieldType subject idx catch _ => pure none) with

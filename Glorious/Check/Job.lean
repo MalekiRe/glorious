@@ -24,7 +24,7 @@ structure JobOut where
   rest : St
   /-- Where the implementations the job declared start. -/
   implsStart : Nat
-  assocUses : Array (String × Ty × String × Ty × FnName × Option Syntax.Here)
+  assocUses : Array (TyHead × Ty × TyHead × Ty × FnName × Option Syntax.Here)
   part0 : JobOut0
   part1 : JobOut1
   part2 : JobOut2

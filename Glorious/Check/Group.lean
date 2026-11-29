@@ -156,7 +156,7 @@ def implWanted (d : FnDecl) (rigid : List (String × Ty)) : M (Option (Ty × Syn
         if let some l := sig.lifetimes.lookup old then
           if let some written := rigid.lookup l then
             unify written (Ty.life new)
-      pure (some (want, sig.trait))
+      pure (some (want, sig.trait.name))
 
 /-- A function's type as its signature says it (`checkGroupFn`). -/
 def signatureTy (rigid : List (String × Ty)) (annots : List (Option Ty)) (ret : Option Ty) : M Ty := do
@@ -249,7 +249,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
     -- them: met by that, where an implementation would be chosen.)
     let mine := im.pvars.filterMap fun (p, id) => (rigid.lookup p).map fun t => (id, t)
     let conds ← im.extra.mapM fun (tr, cargs, subject) => do
-      let key ← traitKey tr (cargs.map (subst mine [] []))
+      let key ← traitKey tr.name (cargs.map (subst mine [] []))
       pure (key, ← tyKey (subst mine [] [] subject))
     modify fun s => { s with implConds := conds }
     for (j, asked, name, said) in im.equal do
@@ -364,7 +364,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
             modify fun s =>
               { s with
                 fnGroups := (d.fn, places :: ((s.fnGroups.lookup d.fn).getD []))
-                  :: s.fnGroups.filter (·.1 != d.name) }
+                  :: s.fnGroups.filter (·.1 != d.fn) }
   -- The parameters said to run in an environment, and of them those given
   -- one argument of a type parameter's type: a caller's block for one
   -- of those runs in the place of what it is given, where that is a
@@ -379,7 +379,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
     | _ => none
   -- (Once: its signature's and its body's are the same.)
   unless runsIn.isEmpty || (← get).fnRunsIn.lookup d.fn == some runsIn do
-    modify fun s => { s with fnRunsIn := (d.fn, runsIn) :: s.fnRunsIn.filter (·.1 != d.name) }
+    modify fun s => { s with fnRunsIn := (d.fn, runsIn) :: s.fnRunsIn.filter (·.1 != d.fn) }
   -- `After = E2`: the environment a callable leaves, in which others run
   -- only once it has.
   let (pats', body') : List Pattern × List Flat.StmtId := match d.body.roots with
@@ -451,7 +451,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
         throw "it gives back a reference and is given more than one: say which the result lasts as long as, `fn f<'a>(x: &'a T, y: &U) -> &'a T`"
   -- (What is written of its type parameters, from here on: `I::Item` in
   -- `J: Iterator<Item = I::Item>` is of the trait written of `I`.)
-  modify fun s => { s with rigidParams := rigid, paramTraits := d.bounds.map fun b => (b.subject, b.trait, b.args) }
+  modify fun s => { s with rigidParams := rigid, paramTraits := d.bounds.filterMap fun b => (s.head? b.trait).map (b.subject, ·, b.args) }
   -- `T: Trait<Item = Type>`: the type the trait leaves to `T`'s
   -- implementation is that one, in the body and for whoever calls.
   for b in d.bounds do
@@ -459,19 +459,20 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
       for (name, said) in b.assoc do
         match rigid.lookup b.subject, ((((← get).head? b.trait).bind ((← get).traitShape[·]?))).map (fun x => (b.trait, x)) with
         | some self, some (_, _, assocs) =>
-          unless assocs.contains name do
+          let some nameH := (← get).head? name | throw s!"`{b.subject}: {Syntax.lastSegment b.trait}<{name} = ..>`: `{Syntax.lastSegment b.trait}` leaves no type `{name}` to its implementations"
+          unless assocs.contains nameH do
             throw s!"`{b.subject}: {Syntax.lastSegment b.trait}<{name} = ..>`: `{Syntax.lastSegment b.trait}` leaves no type `{name}` to its implementations"
           let a ← resolveType rigid false said
           -- (Of the trait at the arguments written: `F: Family<Int, Of
           -- = A>` and `F: Family<String, Of = B>` are two questions.)
           let targs ← b.args.mapM (resolveType rigid false)
           let subject := if targs.isEmpty then self else Ty.tuple (self :: targs)
-          modify fun s => { s with assocUses := s.assocUses.push (b.trait, subject, name, a, d.fn, none) }
+          modify fun s => { s with assocUses := s.assocUses.push (s.headOf b.trait, subject, nameH, a, d.fn, none) }
         | _, _ => throw s!"`{b.subject}: {Syntax.lastSegment b.trait}<{name} = ..>`: `{b.subject}` is not a type parameter of `{d.name}`, or `{Syntax.lastSegment b.trait}` is not a trait"
   let rankedBefore := (← get).ranked.length
   -- (What is written of its type parameters: `B::Had` of `B: Bundle<S>`
   -- is found by it.)
-  modify fun s => { s with paramTraits := d.bounds.map fun b => (b.subject, b.trait, b.args) }
+  modify fun s => { s with paramTraits := d.bounds.filterMap fun b => (s.head? b.trait).map (b.subject, ·, b.args) }
   modify fun s => { s with closedRows := true }
   let annots ← d.annots.mapM fun
     | some t => some <$> resolveType rigid false t
@@ -706,8 +707,8 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
   -- with captures of its own, which capture what the function's do.
   for (name, used) in reused do
     if let some t := defs.lookup name then
-      try unify (← instantiate (← generalize t) (some name)) used
-      catch e => throwThe Syntax.Said ({ msg := s!"`{name}` is used recursively at a different type: {e}", inFn := some name } : Syntax.Said)
+      try unify (← instantiate (← generalize t) (some name.name)) used
+      catch e => throwThe Syntax.Said ({ msg := s!"`{name}` is used recursively at a different type: {e}", inFn := some name.name } : Syntax.Said)
   (fun s => Glorious.Trace.said "loans" fun _ => (timedM "group: loans" (checkLoans loansAt cellsAt) : M Unit).run s : M Unit)
   (fun s => Glorious.Trace.said "bounds" fun _ => (timedM "group: bounds" (settleBounds decls defs) : M Unit).run s : M Unit)
   modify fun s => { s with assocUses := #[] }

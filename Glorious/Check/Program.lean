@@ -436,7 +436,7 @@ def interfaceOf (c : FnName) : M UInt64 := do
   let s ← get
   let shown := fun (xs : List (Ty × Syntax.Said)) => xs.map fun (t, w) => (showTy t, w)
   let sch := match s.fnCalls[c]?.orElse fun _ => s.fns[c]? with
-    | some sc => s!"{schemeDetail sc} {shown sc.stays} {shown sc.statics} {sc.sites.map showTy} {sc.ranked} {shown sc.quiets} {sc.assocs.map fun ((a, t, b, u) : String × Ty × String × Ty) => (a, showTy t, b, showTy u)} {sc.incls.map fun ((t, u) : Ty × Ty) => (showTy t, showTy u)} {sc.rvars} {showTyCaps sc.ty}"
+    | some sc => s!"{schemeDetail sc} {shown sc.stays} {shown sc.statics} {sc.sites.map showTy} {sc.ranked} {shown sc.quiets} {sc.assocs.map fun ((a, t, b, u) : TyHead × Ty × TyHead × Ty) => (a.id, showTy t, b.id, showTy u)} {sc.incls.map fun ((t, u) : Ty × Ty) => (showTy t, showTy u)} {sc.rvars} {showTyCaps sc.ty}"
     | none => ""
   let rows := (s.rowChecks.filter (·.1 == c)).map fun (_, ps) => ps.map fun ((n, t) : String × Ty) => (n, showTy t)
   pure (hash (sch, s.fnRunsIn.lookup c, s.fnGroups.lookup c, s.envMust.contains c, s.typeParams.lookup c,
@@ -564,7 +564,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     { s with typeBounds := asked.foldl (init := s.typeBounds) fun m (name, params, bounds) =>
         m.insertIfNew (s.headOf name) (bounds.filterMap fun b =>
           if b.kind == .outlives || !b.args.isEmpty then none
-          else ((genericParams params).idxOf? b.subject).map (b.trait, ·)) }
+          else ((genericParams params).idxOf? b.subject).map (s.headOf b.trait, ·)) }
   let names := decls.map (·.fn)
   -- (A name that stands for an expression, a constant's, mentions what that
   -- does: the function that works the constant out.)
@@ -1036,9 +1036,9 @@ partial def implAssocs (im : ImplDecl) : List (String × Syntax.TypeExpr) :=
   -- (A projection's subject is the type with the trait's arguments,
   -- `(L, E, S)` of `<L as Takes<E, S>>::Taken`: so each condition's.)
   let subjects : List (String × Ty) :=
-    (im.context.map fun (tr, j) => (tr, match (im.params[j]?).bind (fun p => im.pvars.lookup p) with
+    (im.context.map fun (tr, j) => (tr.name, match (im.params[j]?).bind (fun p => im.pvars.lookup p) with
       | some id => Ty.tuple [Ty.var id]
-      | none => .unit)) ++ im.extra.map fun (tr, cargs, subject) => (tr, Ty.tuple (subject :: cargs))
+      | none => .unit)) ++ im.extra.map fun (tr, cargs, subject) => (tr.name, Ty.tuple (subject :: cargs))
   let rec write (takes : List (Bool × Nat)) : Ty → Option Syntax.TypeExpr
     | .var id => match im.pvars.find? (·.2 == id) with
       | some (x, _) => some (.param x)
@@ -1073,7 +1073,7 @@ partial def implAssocs (im : ImplDecl) : List (String × Syntax.TypeExpr) :=
       pure (.ref uniq (← write takes t) none)
     | .rigid (.param name _) => some (.param name)
     | .rigid _ => none
-  im.assocs.filterMap fun (x, t) => (write ((im.gatParams.lookup x).getD []) t).map (x, ·)
+  im.assocs.filterMap fun (x, t) => (write ((im.gatParams.lookup x).getD []) t).map (x.name, ·)
 
 /-- What the checker tells the elaborator, once every item is checked. -/
 def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (show M Elab.Blocks from do
@@ -1140,8 +1140,8 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
     let mut destroys : Array Elab.Destroy := #[]
     for im in s.impls do
       if im.trait == Syntax.destroyKey then
-        let givens : Traits.Givens Syntax.TraitKey ← im.context.mapM fun (c, j) => do pure (← plainKey c, j)
-        let place := fun (j : Nat) => (im.context.idxOf? (Syntax.destroyTrait, j)).map Elab.DictE.param
+        let givens : Traits.Givens Syntax.TraitKey ← im.context.mapM fun (c, j) => do pure (← plainKey c.name, j)
+        let place := fun (j : Nat) => (im.context.idxOf? (.builtin Syntax.destroyTrait, j)).map Elab.DictE.param
         let arity := im.params.length
         let hook := if s.kimpls.has Syntax.dropKey im.head then
             (Traits.solveIx s.kimpls givens 1000 Syntax.dropKey

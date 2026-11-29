@@ -598,7 +598,6 @@ def FnName.none : FnName := ⟨"", 0, false⟩
 /-- How a body names the function `f`. -/
 def FnName.ident (f : FnName) : Ident := .glob f.id
 
-instance : CoeOut FnName String := ⟨(·.name)⟩
 instance : ToString FnName := ⟨(·.name)⟩
 @[inline] def FnName.startsWith (f : FnName) (s : String) : Bool := f.name.startsWith s
 @[inline] def FnName.endsWith (f : FnName) (s : String) : Bool := f.name.endsWith s
@@ -931,6 +930,9 @@ structure TraitKey where
   and the arguments (`TraitKey.idOf`). Two keys are one where the numbers
   are. Made with the key (`of`, `at`), so that no key is made without it. -/
   id : Nat
+  /-- The number the table gives the trait's name, once the key is
+  numbered (`Names.numberKey`); 0 until then. -/
+  trait : Nat := 0
   deriving Inhabited
 
 /-- Where the numbers of keys made of what is written start: past every
@@ -1018,6 +1020,7 @@ def Names.numberKey (t : Names) (k : TraitKey) : Names × TraitKey :=
   match t.ids[k.base]? with
   | none => (t, k)
   | some b =>
+    let k := { k with trait := b }
     let numbered := k.args.foldlM (fun (t, out) a => do
       let (t, j) ← t.typeNode a
       pure (t, out.push j)) (t, (#[] : Array UInt64))
@@ -1062,10 +1065,10 @@ type's, as it is given any trait's functions. -/
 def destroyTrait : String := "%Destroy"
 
 /-- The same, as a key (`TraitKey`). -/
-def destroyKey : TraitKey := { base := destroyTrait, id := builtinKeys[0]!.id.toNat }
+def destroyKey : TraitKey := { base := destroyTrait, id := builtinKeys[0]!.id.toNat, trait := (builtinId? destroyTrait).getD 0 }
 
 /-- `Drop`'s key, as the table has it first (`builtinKeys`). -/
-def dropKey : TraitKey := { base := "Drop", id := builtinKeys[1]!.id.toNat }
+def dropKey : TraitKey := { base := "Drop", id := builtinKeys[1]!.id.toNat, trait := (builtinId? "Drop").getD 0 }
 
 /-- The prelude's intrinsics that make a whole number a scalar as it is,
 `u8_of`, each by the name it is declared with, with the type it makes: what

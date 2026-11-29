@@ -206,7 +206,8 @@ structure Scheme where
   function has them at its own types. -/
   sites : List Ty := []
   /-- The traits the function needs of its type parameters, in the order it is
-  given the evidence: each a trait and one of `tvars`. -/
+  given the evidence: each a trait (at its arguments, as spelled) and one of
+  `tvars`. -/
   bounds : List (String × Ty) := []
   /-- The callables in the type that are for every lifetime: see `St.ranked`. -/
   ranked : List (Nat × List (Nat × String)) := []
@@ -214,7 +215,7 @@ structure Scheme where
   one with nothing to destroy. With what to say where it is not. -/
   quiets : List (Ty × Syntax.Said) := []
   /-- Types left to implementations that the type mentions: see `St.assocUses`. -/
-  assocs : List (String × Ty × String × Ty) := []
+  assocs : List (TyHead × Ty × TyHead × Ty) := []
   /-- Rows of effects the function performs that are left to implementations:
   each, as the type of a callable that performs it, with the row it is
   performed in. A function over two streams performs what both do, and what
@@ -407,7 +408,8 @@ structure Pending where
 /-- A trait's function: which trait, which of its functions, and its type with
 a variable standing for the type that has the trait. -/
 structure MethodSig where
-  trait : String
+  /-- The trait, by its head. -/
+  trait : TyHead
   index : Nat
   self : Nat
   params : List Ty
@@ -418,21 +420,21 @@ structure MethodSig where
   /-- The variables that stand in its types for the trait's own type
   parameters, and for the types the trait leaves to an implementation. -/
   tparams : List Nat := []
-  assocs : List (String × Nat) := []
+  assocs : List (TyHead × Nat) := []
   /-- What the function may perform: nothing, unless the trait says. -/
   row : Row := ⟨[], none⟩
   /-- The rows the trait leaves to an implementation, `type Effects:
   EffectRow;`: each by name, as the row variable that stands for it. Such a
   row is also among `assocs`, as the type of a callable that takes nothing,
   gives nothing and performs the row. -/
-  rowAssocs : List (String × Nat) := []
+  rowAssocs : List (TyHead × Nat) := []
   /-- The type parameters of its own, `fn single<T>(..)`: each by name, as
   the variable that stands for it. A use has each anew. -/
   mparams : List (String × Nat) := []
   /-- Where its types ask a type the trait leaves to implementations at
   types, `Of<T>`: the name, what it is asked at, and the variable that
   stands for the answer there. -/
-  gats : List (String × List Ty × Nat) := []
+  gats : List (TyHead × List Ty × Nat) := []
   /-- How often it uses a value of a type parameter of its own, where it
   says, `fn twice<T>(Self, T) -> (T, T) where T: Use<[0, *]>`. -/
   uses : List (String × Nat × Option Nat) := []
@@ -452,8 +454,9 @@ structure ImplDecl where
   askedOnly : Bool := false
   /-- The head's arguments, each one of its type parameters by name. -/
   params : List String
-  /-- The conditions: each a trait and which of the head's arguments must have it. -/
-  context : List (String × Nat)
+  /-- The conditions: each a trait, by its head, and which of the head's
+  arguments must have it. -/
+  context : List (TyHead × Nat)
   methods : List Item
   /-- The function that makes it a value (`Syntax.implDictName`). -/
   dictFn : FnName
@@ -461,7 +464,7 @@ structure ImplDecl where
   targs : List Ty := []
   /-- The types its trait leaves to it, `type Item = ..`, which may mention
   its type parameters: each of those by name, as the variable in `pvars`. -/
-  assocs : List (String × Ty) := []
+  assocs : List (TyHead × Ty) := []
   /-- The arguments of the head that are fixed, where the implementation was
   written for another name of the type: `impl T for Option<A>` is for
   `Result<A, ()>`. -/
@@ -469,7 +472,7 @@ structure ImplDecl where
   /-- What its conditions say of types left to the implementations of a
   trait, `where I: Iterator<Item = A>`: which of the head's arguments, the
   trait, the type's name, and what it is. -/
-  equal : List (Nat × String × String × Ty) := []
+  equal : List (Nat × TyHead × TyHead × Ty) := []
   pvars : List (String × Nat) := []
   /-- Whether the arguments it gives its trait mention its own type
   parameters, `impl<T> From<T> for Wrap<T>`: it is then the one
@@ -480,16 +483,16 @@ structure ImplDecl where
   alone: a trait at arguments, or of a type parameter inside an argument
   (`where R: Get<T>`, `where H: Same<T>`). Each the trait, its arguments and
   the type it is asked of, in the implementation's own type parameters. -/
-  extra : List (String × List Ty × Ty) := []
+  extra : List (TyHead × List Ty × Ty) := []
   /-- For a type it says that takes types, `type Of<T> = [T];`: what stands
   in `assocs` for what it takes, each a variable, or for a lifetime
   (`type Item<'a> = &'a T;`, marked `true`) a capture variable. -/
-  gatParams : List (String × List (Bool × Nat)) := []
+  gatParams : List (TyHead × List (Bool × Nat)) := []
   /-- What its conditions say of a type left to an implementation of a type
   that is not one of the head's arguments, `(A, B): Tuple<Nested = L>`:
   the type asked of, the trait, the name and what it is, in its own type
   parameters. Met where the implementation is used, not assumed in it. -/
-  extraEqual : List (Ty × String × String × Ty) := []
+  extraEqual : List (Ty × TyHead × TyHead × Ty) := []
   /-- Its type parameters as declared, each with what it is. -/
   typeParams : List Syntax.TypeParam := []
 
@@ -630,7 +633,7 @@ structure FnDecl where
 not known until the group is done. `call` is zero where it is not called. -/
 structure GroupUse where
   call : Nat
-  callee : String
+  callee : FnName
   owner : FnName
   pos : Option Syntax.Here
 
@@ -799,7 +802,7 @@ structure St where
   wantResult : Option (Nat × Ty) := none
   /-- For each trait, how many type parameters it has and the names of the
   types it leaves to implementations. -/
-  traitShape : Std.HashMap TyHead (Nat × List String) := {}
+  traitShape : Std.HashMap TyHead (Nat × List TyHead) := {}
   /-- For each trait, which of its type parameters (by place among them) are
   the type it is of where a use does not write them: `R` of
   `trait Add<R = Self>`. -/
@@ -809,7 +812,7 @@ structure St where
   some), which type, the variable that stands for it, the function this is in,
   and where. Once the type asked of is known, the variable is the type its
   implementation says; until then the same question has the same answer. -/
-  assocUses : Array (String × Ty × String × Ty × FnName × Option Syntax.Here) := #[]
+  assocUses : Array (TyHead × Ty × TyHead × Ty × FnName × Option Syntax.Here) := #[]
   /-- What is written of each function's type parameters by way of ordinary
   traits, with the trait's arguments as types: the function, the type
   parameter, the trait, the arguments. -/
@@ -905,7 +908,7 @@ structure St where
   rowChecks : List (FnName × List (String × Ty)) := []
   /-- What is asked of the type parameters of a declared type, where a value
   of it is built: for each such type, a trait and which parameter. -/
-  typeBounds : Std.HashMap TyHead (List (String × Nat)) := {}
+  typeBounds : Std.HashMap TyHead (List (TyHead × Nat)) := {}
   /-- The type parameters each function of a module declares, in the order
   written, as its type has them; none for one its type does not mention. -/
   typeParams : List (FnName × List (Option Nat)) := []
@@ -1115,7 +1118,7 @@ structure St where
   trait, the name and the type spelled: found once in a function's check
   (`settleAssocs`), not again for each question that comes to it (a list of
   sixteen's each made of the rest's). -/
-  assocMemo : Std.HashMap (String × String × TyKey) Ty := {}
+  assocMemo : Std.HashMap (TyHead × TyHead × TyKey) Ty := {}
   /-- The number of each type object numbered already (`internTy`), kept with
   it: a type all known stays so, so the same object is the same number. -/
   tyMemo : Std.HashMap USize (Ty × UInt64) := {}
@@ -1226,7 +1229,7 @@ structure St where
   /-- While an effect's operations are read: the traits written of each of its
   type parameters, by which `S::Out` is told apart where several traits leave
   an `Out`. -/
-  paramTraits : List (String × String × List TypeExpr) := []
+  paramTraits : List (String × TyHead × List TypeExpr) := []
   gatOccs : Array (String × List Ty × Nat) := #[]
   /-- A type a trait leaves at a lifetime, not yet known (`L::Item<'a>` where
   `L` is a type parameter): by its variable, the lifetimes it was asked at.
@@ -1346,18 +1349,18 @@ def St.headOf (s : St) (x : String) : TyHead :=
   | none => dbgTrace s!"compiler defect: `{x}` is not in the table of names" fun _ => ⟨x, 0⟩
 
 /-- The implementations of a trait, by its name without arguments. -/
-def implsOfBase (base : String) : M (List ImplDecl) := do
+def implsOfBase (tr : TyHead) : M (List ImplDecl) := do
   let s ← get
-  pure ((s.implsByBase.getD (s.headOf base) #[]).toList.filterMap fun i => s.impls[i]?)
+  pure ((s.implsByBase.getD tr #[]).toList.filterMap fun i => s.impls[i]?)
 
 /-- Those for types of this head. -/
-def implsOfHead (base : String) (head : Traits.Head) : M (List ImplDecl) := do
+def implsOfHead (tr : TyHead) (head : Traits.Head) : M (List ImplDecl) := do
   let s ← get
-  pure ((s.implsByHead.getD (s.headOf base, head) #[]).toList.filterMap fun i => s.impls[i]?)
+  pure ((s.implsByHead.getD (tr, head) #[]).toList.filterMap fun i => s.impls[i]?)
 
 /-- Has a trait more than one implementation for types of this head? -/
-def severalFor (base : String) : Option Traits.Head → M Bool
-  | some head => do pure (((← get).implsByHead.getD ((← get).headOf base, head) #[]).size > 1)
+def severalFor (tr : TyHead) : Option Traits.Head → M Bool
+  | some head => do pure (((← get).implsByHead.getD (tr, head) #[]).size > 1)
   | none => pure false
 
 instance {α : Type} : Inhabited (M α) := ⟨throw "checker: unreachable"⟩
@@ -1468,11 +1471,14 @@ def St.headI? (s : St) : Ident → Option TyHead
 def St.fnI? (s : St) (x : Ident) : Option FnName :=
   (s.headI? x).map fun h => ⟨h.name, h.id, ((s.modules.names.infos[h.id]?).map (·.library)).getD false⟩
 
+/-- A numbered key's trait, by its head (`TraitKey.trait`). -/
+def _root_.Glorious.Syntax.TraitKey.head (k : Syntax.TraitKey) : TyHead := ⟨k.base, k.trait⟩
+
 /-- The effect `e`, where it is one. -/
 def St.effectOf? (s : St) (e : String) : Option EffectDecl := (s.head? e).bind (s.effects[·]?)
 
 /-- What is asked of the parameters of the type or effect `t`. -/
-def St.typeBoundsOf? (s : St) (t : String) : Option (List (String × Nat)) := (s.head? t).bind (s.typeBounds[·]?)
+def St.typeBoundsOf? (s : St) (t : String) : Option (List (TyHead × Nat)) := (s.head? t).bind (s.typeBounds[·]?)
 
 /-- The functions of the trait `tr`, where it is one. -/
 def St.traitFns? (s : St) (tr : String) : Option (List String) := (s.head? tr).bind (s.traits[·]?)
@@ -1641,9 +1647,9 @@ def Ty.head : Ty → Option (Traits.Head × List Ty)
 arguments: `Ty.head`, but a tuple of one or more that has none of the
 trait for its length is its first and the tuple of the rest
 (`Traits.consHead`), where the trait has one for `(H, ..R)`. -/
-def headFor (base : String) (t : Ty) : M (Option (Traits.Head × List Ty)) := do
+def headFor (tr : TyHead) (t : Ty) : M (Option (Traits.Head × List Ty)) := do
   let s ← get
-  let none_ := fun (h : Traits.Head) => (s.implsByHead.getD (s.headOf base, h) #[]).isEmpty
+  let none_ := fun (h : Traits.Head) => (s.implsByHead.getD (tr, h) #[]).isEmpty
   match t with
   | .tuple (first :: rest) =>
     if none_ (.tuple (rest.length + 1)) && !none_ .cons then
@@ -1990,7 +1996,7 @@ partial def unproject : Ty → M Ty
       | [self, .con tr [], .con name []] =>
         let self ← unproject self
         let a ← freshTy
-        modify fun s => { s with assocUses := s.assocUses.push (tr.name, self, name.name, a, s.owner, s.pos) }
+        modify fun s => { s with assocUses := s.assocUses.push (tr, self, name, a, s.owner, s.pos) }
         pure a
       | _ => pure (.con n args)
     else pure (.con n (← args.mapM unproject))

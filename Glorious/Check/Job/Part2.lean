@@ -13,7 +13,7 @@ job_part JobOut2 outPart2 putPart2 clearPart2 restorePart2 [
   fieldNames : MapLO TyHead Nat,
   scalarLits : ListO (FnName × Nat × Elab.LitAs),
   adjust : ListO Elab.Adjust,
-  traitShape : MapO TyHead (Nat × List String),
+  traitShape : MapO TyHead (Nat × List TyHead),
   selfDefaults : MapLO TyHead Nat,
   writtenArgs : ListO (String × String × String × List Ty),
   writtenSubjects : ListO (String × String × Ty),
