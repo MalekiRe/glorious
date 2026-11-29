@@ -815,10 +815,30 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
       let _ ← checkEach (rest.toList.flatMap (·.1)) fun d => do
         tryCatchThe Syntax.Said (checkGroup [d] (signature := true)) fun _ => pure ()
         pure #[]
-      for (g, k) in rest do
-        if constGroup g then
+      -- (Each constant's value a job, run once those of the constants it
+      -- names are done: their types are what it reads of them.)
+      let consts := rest.filter fun (g, _) => constGroup g
+      let constPlace : Std.HashMap Nat Nat := consts.zipIdx.foldl (fun m ((_, k), j) => m.insert k j) {}
+      let carryConst := fun (j : Nat) (into after : St) => match consts[j]? with
+        | some (g, _) => g.foldl (fun (s : St) (d : FnDecl) =>
+            let s := match after.fn? d.name with
+              | some f =>
+                let s := match after.fns[f]? with
+                  | some sc => { s with fns := s.fns.insert f sc }
+                  | none => s
+                match after.bodySchemes[f]? with
+                | some sc => { s with bodySchemes := s.bodySchemes.insert f sc }
+                | none => s
+              | none => s
+            match after.fnCalls[d.fn]? with
+            | some c => { s with fnCalls := s.fnCalls.insert d.fn c }
+            | none => s) into
+        | none => into
+      let _ ← checkJobs consts.toList (consts.toList.map fun (_, k) => ((calleePlaces[k]?).getD []).filterMap fun j =>
+            constPlace[j]?) (fun (g, k) => do
           if let .error e ← attempt (checkMaybe g) then
             modify fun s => { s with refusals := s.refusals.push (some k, e) }
+          pure #[]) carryConst
     -- Then every body checked from those, each group a job (`checkJobs`),
     -- once: each is to need no more of its callers than its signature
     -- says, as Rust's (`schemeWithin`), and what each refuses is said, but
