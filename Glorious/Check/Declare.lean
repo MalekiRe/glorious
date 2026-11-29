@@ -907,7 +907,11 @@ def declareTraits (items : List Item) : M Unit := do
       | none =>
         throw s!"`impl {I.trait} for {bareName I.head.spell}`: a type that has `{I.trait}` has `{s}`, and there is no `impl {s} for {bareName I.head.spell}`"
 
-def declare (items : List Item) : M Unit := do
+/-- The declarations of `items`: names first, then each type's fields and
+each effect's operations, from its own text, a job each (`each`, the
+checker's jobs: `Check.checkEach`), then what is said of how often a type
+is used. -/
+def declare (items : List Item) (each : List Item → (Item → M Unit) → M Unit := fun xs f => xs.forM f) : M Unit := do
   -- What each trait leaves to its implementations, first: an effect's
   -- operation may name it of the effect's type parameters (`S::Out`).
   for item in items do
@@ -954,7 +958,10 @@ def declare (items : List Item) : M Unit := do
   -- names it is not checked: `St.declFailed`.)
   let refused := fun (names : List String) (e : Syntax.Said) =>
     (modify fun s => { s with declFailed := s.declFailed.push (names, e) } : M Unit)
-  for item in items do
+  let ownText := items.filter fun
+    | .enum .. | .struct .. | .effect .. => true
+    | _ => false
+  each ownText fun item => do
     match item with
     | .enum name params ctors =>
       let (pmap, ids, caps) ← freshParams (genericParams params)
@@ -979,6 +986,9 @@ def declare (items : List Item) : M Unit := do
       | none => pure ()
     | .effect name params ops =>
       tryCatchThe Syntax.Said (declareEffect items name params ops) fun e => refused (name :: ops.map (·.name)) (e.ofFn name)
+    | _ => pure ()
+  for item in items do
+    match item with
     | .use head lower upper =>
       unless ((((← get).head? head).bind ((← get).types[·]?))).isSome do
         throw s!"`impl Use` for `{head}`: there is no such declared type"

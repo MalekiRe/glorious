@@ -659,7 +659,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
         timedM "unit: declare" do
           -- (`'static`, one for every body.)
           let _ ← staticLifetime
-          declare items
+          declare items fun xs f => do let _ ← checkEach xs fun x => do f x; pure #[]
           computeVariances
           declareTraits items
           checkUseDecls
@@ -811,8 +811,10 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     let constGroup := fun (g : List FnDecl) => g.all (·.body.comptime.isSome)
     let refusedFrom := (← get).refusals.size
     if sigsKept.isNone then
-      for (g, _) in rest do
-        for d in g do tryCatchThe Syntax.Said (checkGroup [d] (signature := true)) fun _ => pure ()
+      -- (Each from its own text, a job: none reads another's.)
+      let _ ← checkEach (rest.toList.flatMap (·.1)) fun d => do
+        tryCatchThe Syntax.Said (checkGroup [d] (signature := true)) fun _ => pure ()
+        pure #[]
       for (g, k) in rest do
         if constGroup g then
           if let .error e ← attempt (checkMaybe g) then
