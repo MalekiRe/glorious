@@ -243,8 +243,12 @@ def Program.sids (p : Program) : Array UInt64 := Id.run do
 
 /-- A computation as another compile of the program knows it: each function
 it names by `sids` (`Program.sids`), each block of bytes by its bytes. -/
-def Program.keyed (p : Program) (sids : Array UInt64) (t : Tm) : Tm :=
-  let statics := p.statics.toArray
-  (t.mapFns fun g => ((sids[g]?).getD (hash g)).toNat).mapStatics fun i => (hash (statics[i.toNat]?)).toNat
+def Program.keyed (sids : Array UInt64) (statics : Array Int) (t : Tm) : Tm :=
+  (t.mapFns fun g => ((sids[g]?).getD (hash g)).toNat).mapStatics fun i =>
+    (statics[i.toNat]?).getD (hash (none : Option (List Nat))).toNat
+
+/-- Each block of bytes the program has, by its bytes (`Program.keyed`). -/
+def Program.staticKeys (p : Program) : Array Int :=
+  p.statics.toArray.map fun bytes => ((hash (some bytes)).toNat : Int)
 
 end Glorious.Core

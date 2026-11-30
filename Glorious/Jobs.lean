@@ -72,6 +72,8 @@ def lowerAfter : Nat := 108
 def typedWith : Nat := 109
 /-- Where a group of the checker begins: the state it is checked from. -/
 def checkFrom : Nat := 110
+/-- What the program declares, as finding Core's types reads it (`Hints`). -/
+def hintsWith : Nat := 113
 /-- What a function shows the functions that call it (`Check.interfaceOf`). -/
 def interface : Nat := 111
 /-- A function's body, as the count of uses follows it (`Check.bodyKey`). -/

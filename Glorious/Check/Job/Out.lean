@@ -62,13 +62,21 @@ def out (p b : Store α) : StoreO α := Id.run do
   if samePtr p b then return {}
   let ps := p.segs
   let mut d : StoreO α := {}
+  -- (Both in the order of where their segments start: gone through side by
+  -- side, not each looked for among all of the other's.)
+  let mut j := 0
   for sb in b.segs do
-    match ps.find? (·.base == sb.base) with
+    while j < ps.size && (ps[j]?.map (·.base)).getD 0 < sb.base do j := j + 1
+    match ps[j]? with
     | some sp =>
-      if samePtr sb sp then continue
-      if sb.count > sp.count then
-        let pushed := ((List.range (sb.count - sp.count)).filterMap fun i => sb.get? (sp.count + i)).toArray
-        d := { d with grown := d.grown.push (sp.base, sp.count, pushed) }
+      if sp.base == sb.base then
+        if samePtr sb sp then continue
+        if sb.count > sp.count then
+          let mut pushed : Array α := Array.mkEmpty (sb.count - sp.count)
+          for i in [sp.count:sb.count] do
+            if let some x := sb.get? i then pushed := pushed.push x
+          d := { d with grown := d.grown.push (sp.base, sp.count, pushed) }
+      else if sb.count != 0 then d := { d with segs := d.segs.push sb }
     | none => if sb.count != 0 then d := { d with segs := d.segs.push sb }
   pure d
 

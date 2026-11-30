@@ -296,7 +296,7 @@ def compileFile (path : String) (checkKept : Check.Kept := {})
       items := ← loadJobs fresh dir "items", units := ← loadJobs fresh dir "resolved"
       front := ← loadJobs fresh dir "front", groups := ← loadJobs fresh dir "groups"
       lower := ← loadJobs fresh dir "lower", elaborated := ← loadJobs fresh dir "elab"
-      typed := ← loadJobs fresh dir "typed"
+      typed := ← loadJobs fresh dir "typed", hints := ← loadJobs fresh dir "hints"
       names := ← keptIn fresh (dir / "names") "names" ({} : Syntax.Names) }
   let text ← IO.FS.readFile path
   let files ← moduleFiles path
@@ -330,6 +330,7 @@ def compileFile (path : String) (checkKept : Check.Kept := {})
     saveJobs dir "lower" made.lower stages.lower
     saveJobs dir "elab" made.elaborated stages.elaborated
     saveJobs dir "typed" made.typed stages.typed
+    saveJobs dir "hints" made.hints stages.hints
     -- (And the table of names the results kept number by, where it went on.)
     unless stages.names.extends made.names do
       keep <| Trace.timedIO "save: names" (Store.save (dir / "names") "names" made.names)

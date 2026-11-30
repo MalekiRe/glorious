@@ -8871,4 +8871,24 @@ reported is the compiler's alone: the program then runs for about 1.9 s.
   (`implsByHead`), not in every implementation. Each function's typed
   lowering at its signatures runs side by side with the others' (0.46 s to
   0.33 s fresh).
+- **Hints is kept** (`Hints.HintsJobs`), a job per function at each
+  signature. Its own input is what its callers learned of its type
+  parameters. It reads the program's declarations, and a hash of
+  what it reads of the program (`deepKeys`): its body, what the checker
+  said of it, and the same for every function it names, and for those they
+  name, as deep as what a function gives is looked for through bodies
+  (`fnRetDepth`, 40): one round of hashing for each step. What it found is
+  kept with each function by its stable number (`Program.sids`). The work
+  stays one function at a time, in the order it always was: done in waves
+  side by side, what the callers learned came in another order, and one
+  program's hints came out wrong. Hints on a kept compile went from 1.1 s
+  to 0.29 s.
+- What a job of the checker added is found from the store's segments
+  gone through side by side with those it began with, not each looked
+  for among all of them (`StoreO.out`). The blocks of bytes are keyed
+  once per compile (`Program.staticKeys`), not once per function body,
+  which made the list of them into an array each time.
+
+A kept compile of fleet after adding a function went from 3.0 s at the
+start of this work to 1.2 s; a fresh compile from 7.6 s to about 6 s.
 

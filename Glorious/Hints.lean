@@ -677,6 +677,10 @@ def implBinds (env : Env) (fn : Nat) : Binds :=
         | none => []
       else [])
 
+/-- How deep what a function gives is looked for through the bodies of
+those it names (`fnRet`). -/
+def fnRetDepth : Nat := 40
+
 mutual
 
 /-- The type of a closure that waited, at its first use as a callable, `at_`
@@ -957,7 +961,7 @@ partial def labelRet (env : Env) (depth : Nat) (g : Nat) (binds : Binds) (caps :
 that says. -/
 partial def fnRet (env : Env) (depth : Nat) (g : Nat) (binds : Binds) (params caps : List Ty)
     (stack : List Nat := []) : Option Ty := do
-  if depth > 40 then none
+  if depth > fnRetDepth then none
   -- (Reached again while what it gives is being found: going on from here
   -- it does not return.)
   if stack.contains g then return .never
@@ -1156,14 +1160,50 @@ partial def declsFor (d : Decls) (types : List Ty) (rows : List (Nat × List Ty)
       | [] => pure ()
   pure (datas.toList, ops.toList)
 
-/-- Core's types, found forward from the checker's: each function at each signature a closure of it is made at, from
-`main`, with each clause's hints, and the declared types and operations
-those use. -/
+/-- What finding the hints of a function at a signature made (`clauseAt`,
+each of its clauses), kept for the next compile: its hints, each function at
+each signature its closures are made at, and what it learned of the type
+parameters of those it makes and calls; each function by its stable number
+(`Program.sids`). -/
+structure HintsKept where
+  hints : List (List Hint)
+  uses : Array (UInt64 × FnSig)
+  made : Array ((UInt64 × List Ty) × Binds)
+  called : Array ((UInt64 × List Ty) × Binds)
+
+/-- Each function's hints at each signature as kept (`Jobs.Table`): a job
+of the function (its stable number) at the signature, whose own input is
+what its callers learned of its type parameters and what it reads of the
+program, as a hash: its body, what the checker said of it, and the same of
+every function it names, through them (`deepKeys`); reading what the
+program declares. -/
+abbrev HintsJobs := Jobs.Table HintsKept
+
+/-- For each function, a hash of what finding its hints reads of the
+program: what it reads of itself (`own`: its body, as another compile knows
+it, `Program.keyed`, and what the checker said of it), and the same of each
+function it names, and of those they name, as far as what it gives is
+looked for through them (`fnRet`, at most `fnRetDepth` deep): each round
+one step further. -/
+def deepKeys (refs : Array (Array Nat)) (own : Array UInt64) : Array UInt64 := Id.run do
+  let mut deep := own
+  for _ in [0:fnRetDepth + 2] do
+    let before := deep
+    deep := own.mapIdx fun f h =>
+      ((refs[f]?).getD #[]).foldl (fun acc g => acc + mixHash 7 ((before[g]?).getD 0)) h
+  pure deep
+
+/-- Core's types, found forward from the checker's: each function at each
+signature a closure of it is made at, from `main`, with each clause's hints,
+and the declared types and operations those use. What each function at
+each signature found is taken from `kept` where it reads the same (none:
+nothing is kept); with what this compile found, for the next. -/
 def typesOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (nodeTys : Std.HashMap Syntax.FnName (Std.HashMap Nat TypeExpr))
     (nodeInsts : Std.HashMap Syntax.FnName (Std.HashMap Nat (List (InstKey × Option TypeExpr))) := {})
     (implTypes : Std.HashMap Syntax.FnName (List (String × TypeExpr)) := {})
-    (projTypes : Std.HashMap Syntax.FnName (List ((Nat × String) × TypeExpr)) := {}) :
-    Except String Types := do
+    (projTypes : Std.HashMap Syntax.FnName (List ((Nat × String) × TypeExpr)) := {})
+    (kept : Option HintsJobs := none) :
+    Except String (Types × HintsJobs) := do
   let env ← Trace.timed "types: env" fun _ => envOf items out names nodeTys nodeInsts implTypes projTypes
   let p := out.program
   -- (`main`: run with nothing, performing nothing.)
@@ -1173,6 +1213,29 @@ def typesOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (node
   let mainHints ← w.hints.toList.zipIdx.mapM fun (h, k) => match h with
     | some h => pure h
     | none => throw s!"a hint of `main` not found ({(localOf[k]?.bind (w.why[·]?)).getD "?"})"
+  -- (What finding each function's hints reads of the program, where
+  -- what is found is kept: `deepKeys`; and what every one reads, what the
+  -- program declares.)
+  let sids := if kept.isSome then p.sids else #[]
+  let bySid : Std.HashMap UInt64 Nat := sids.zipIdx.foldl (fun m (k, f) => m.insert k f) {}
+  let sidOf := fun (f : Nat) => (sids[f]?).getD (hash f)
+  let fnOf := fun (s : UInt64) => bySid.getD s s.toNat
+  let deep : Array UInt64 := if kept.isNone then #[] else Trace.timed "types: keys" fun _ =>
+    let said := env.said.fold (fun (m : Std.HashMap Nat UInt64) (f, c, i) te => m.insert f (m.getD f 0 + hash (c, i, te))) {}
+    let insts := env.insts.fold (fun (m : Std.HashMap Nat UInt64) (f, c, i) ts => m.insert f (m.getD f 0 + hash (c, i, ts))) {}
+    let bodies := let staticKeys := p.staticKeys
+      p.fns.map fun F => hash (F.clauses.map fun c => { c with body := Program.keyed sids staticKeys c.body })
+    let own := p.fns.mapIdx fun f _ => hash ((bodies[f]?).getD 0,
+      said.getD f 0, insts.getD f 0, env.decls.fns[f]?, env.selfTy[f]?, env.implSelf[f]?, env.implTypes[f]?,
+      env.phantoms[f]?, env.projTypes[f]?, env.settled.contains f, env.names[f]?)
+    let refs := p.fns.map fun F => (F.clauses.flatMap (·.body.fnRefs)).toArray
+    deepKeys refs own
+  let sum := fun {κ ν : Type} [Hashable κ] [Hashable ν] [BEq κ] (m : Std.HashMap κ ν) => m.fold (fun h k v => h + hash (k, v)) (0 : UInt64)
+  let declared := if kept.isNone then 0 else
+    hash (env.decls.typeNames, env.decls.typeParams, sum env.decls.ctors, sum env.decls.tagsOf, sum env.decls.ops,
+      sum env.decls.effectOps)
+  let reads : Array (Jobs.Id × UInt64) := #[(⟨Jobs.Stage.hintsWith, 0⟩, declared)]
+  let mut jobs : HintsJobs := {}
   let mut todo : List (Nat × FnSig) := w.uses.toList
   let mut made : Std.HashMap (Nat × List Ty) Binds := w.made.foldl (fun m (k, b) => m.insert k b) {}
   let mut called : Std.HashMap (Nat × List Ty) Binds := w.called.foldl (fun m (k, b) => m.insert k b) {}
@@ -1188,14 +1251,38 @@ def typesOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (node
       if (emitted.getD fn []).contains key then continue
       emitted := emitted.insert fn (key :: emitted.getD fn [])
       let some f := p.fns[fn]? | throw s!"function {fn} does not exist"
+      -- (Kept where what it reads is as it was: what its callers learned of
+      -- its type parameters too.)
+      let (jobKey, own) := if kept.isNone then (0, 0) else
+        (mixHash (sidOf fn) (hash sig),
+          mixHash ((deep[fn]?).getD 0) (hash (made.getD (fn, sig.caps) [], called.getD (fn, sig.params) [])))
+      let taken := kept.bind fun t => (t[jobKey]?).bind (·.find? fun k => k.own == own && k.reads == reads)
       let mut hints : List (List Hint) := []
       let mut uses : Array (Nat × FnSig) := #[]
-      for (cl, ci) in f.clauses.zipIdx do
-        let (hs, us, ms, cs) ← clauseAt env made called fn ci cl sig
-        hints := hints ++ [hs]
-        uses := uses ++ us
-        made := ms.foldl (fun m (k, b) => m.insert k b) made
-        called := cs.foldl (fun m (k, b) => m.insert k b) called
+      if let some k := taken then
+        jobs := jobs.put jobKey k
+        hints := k.out.hints
+        uses := k.out.uses.map fun (g, s) => (fnOf g, s)
+        made := k.out.made.foldl (fun m ((g, ts), b) => m.insert (fnOf g, ts) b) made
+        called := k.out.called.foldl (fun m ((g, ts), b) => m.insert (fnOf g, ts) b) called
+      else
+        let mut ms : Array ((Nat × List Ty) × Binds) := #[]
+        let mut cs : Array ((Nat × List Ty) × Binds) := #[]
+        for (cl, ci) in f.clauses.zipIdx do
+          let (hs, us, m1, c1) ← clauseAt env made called fn ci cl sig
+          hints := hints ++ [hs]
+          uses := uses ++ us
+          made := m1.foldl (fun m (k, b) => m.insert k b) made
+          called := c1.foldl (fun m (k, b) => m.insert k b) called
+          if kept.isSome then
+            ms := ms ++ m1
+            cs := cs ++ c1
+        if kept.isSome then
+          let out : HintsKept :=
+            { hints, uses := uses.map fun (g, s) => (sidOf g, s),
+              made := ms.map fun ((g, ts), b) => ((sidOf g, ts), b),
+              called := cs.map fun ((g, ts), b) => ((sidOf g, ts), b) }
+          jobs := jobs.put jobKey { own, reads, hash := mixHash own declared, out }
       sigs := sigs.push ⟨fn, sig, hints⟩
       todo := uses.toList ++ todo
       -- (What destroys a closure of it, at what destroys one of these.)
@@ -1206,7 +1293,7 @@ def typesOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (node
     e.sig.caps ++ e.sig.params ++ [e.sig.ret] ++ e.sig.eff.flatMap (·.2) ++ e.hints.flatMap (·.flatMap hintTypes)
   let rows := sigs.toList.flatMap fun e => e.sig.eff ++ e.hints.flatMap (·.flatMap hintOps)
   let (datas, ops) ← Trace.timed "types: decls" fun _ => declsFor env.decls types (rows ++ mainHints.flatMap hintOps)
-  pure (Types.withIndex ⟨sigs, datas, ops, mainHints, #[]⟩)
+  pure (Types.withIndex ⟨sigs, datas, ops, mainHints, #[]⟩, jobs)
 where
   hintTypes : Hint → List Ty
     | .ty t => [t]

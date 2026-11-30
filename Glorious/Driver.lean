@@ -66,6 +66,8 @@ structure Stages where
   lower : Elab.LowerJobs := {}
   /-- What elaborating each top-level function made (`Elab.ElabOut`). -/
   elaborated : Elab.ElabJobs := {}
+  /-- Each function's hints at each signature (`Hints.HintsJobs`). -/
+  hints : Hints.HintsJobs := {}
   /-- Each function as lowered by its types at each signature
   (`Lower.TypedJobs`). -/
   typed : Lower.TypedJobs := {}
@@ -982,13 +984,13 @@ def compileSource (src : String) (check : Bool := true)
     | _, _, _ => .ok ()
   let declared := Trace.timed "what is declared" fun _ => Elab.withDeclared written (Elab.declaredOf all)
   -- (What a compile gives, from what was elaborated, with Core's types.)
-  let compiled := fun (out : Elab.Output) (types : Option Lower.Types) =>
+  let compiled := fun (out : Elab.Output) (types : Option Lower.Types) (hints : Hints.HintsJobs) =>
     ({ core := out.program, ctorNames := out.ctorNames.map shownName, fnNames := out.fnNames
        opNames := out.opNames, types := Thunk.pure types, checkKept := Jobs.Table.ofMade checkMade
        firstMade, libraryKept := Jobs.Table.ofMade libraryMade
        made := { texts := Jobs.Table.ofMade textsMade, parsed := Jobs.Table.ofMade parsedMade, items := itemsMade
                  units := Jobs.Table.ofMade resolved.unitsMade, front := Jobs.Table.ofMade front.made.toList
-                 groups := Jobs.Table.ofMade groupsMade.toList, elaborated := out.made
+                 groups := Jobs.Table.ofMade groupsMade.toList, elaborated := out.made, hints
                  lower := match lowered with
                    | some st => st.keptMade
                    | none => {}
@@ -1013,10 +1015,14 @@ def compileSource (src : String) (check : Bool := true)
     let (implTypes, projTypes) := match lowering, lowered with
       | some L, some st => (st.implTypes L.blocks.traits, st.projTypes L.blocks.traits)
       | _, _ => ({}, {})
-    let found : Except String Lower.Types :=
+    let found : Except String (Lower.Types × Hints.HintsJobs) :=
       Trace.timed "types" fun _ => Hints.typesOf declared out names nodeTys nodeInsts implTypes projTypes
+        (kept := stages.map Stages.hints)
+    let hintsMade := match found with
+      | .ok (_, made) => made
+      | .error _ => {}
     let types : Except String (Option Lower.Types) := if !check then .ok none else
-      match found with
+      match found.map (·.1) with
       | .ok types =>
         if Trace.typesTraced then dbgTrace (Core.showCore out.fnNames out.program ++ "\n" ++ Hints.showSigs types) fun _ => .ok (some types)
         else .ok (some types)
@@ -1024,7 +1030,7 @@ def compileSource (src : String) (check : Bool := true)
         -- (`GLORIOUS_TRACE`: why there are none.)
         if Trace.enabled then dbgTrace s!"no types: {e}" fun _ => .ok none
         else .ok none
-    pure (compiled out (← types))
+    pure (compiled out (← types) hintsMade)
   build blocks
 
 /-- The characters of a text, if the value is one: a text written out in a

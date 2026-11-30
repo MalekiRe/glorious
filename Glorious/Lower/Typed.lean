@@ -330,6 +330,7 @@ def lowered (C : Types) (p : Program) (kept : Option TypedJobs := none) : L (Pro
   -- compile knows it, `Program.keyed`, and what every one is lowered with:
   -- the declared types and operations the types use.)
   let sids := p.sids
+  let staticKeys := p.staticKeys
   let bySid : Std.HashMap UInt64 Nat := sids.zipIdx.foldl (fun m (k, f) => m.insert k f) {}
   let staticAt : Std.HashMap Int Int := p.statics.zipIdx.foldl (fun m (bytes, i) =>
     m.insert (hash (some bytes)).toNat i) {}
@@ -346,7 +347,7 @@ def lowered (C : Types) (p : Program) (kept : Option TypedJobs := none) : L (Pro
       let mut atSigs : Array (List Clause) := #[]
       let mut made : Array (UInt64 × Jobs.Kept TypedKept) := #[]
       -- (What it is made of, hashed once for all its signatures.)
-      let madeOf := if es.isEmpty || kept.isNone then 0 else hash (F.clauses.map fun c => { c with body := p.keyed sids c.body })
+      let madeOf := if es.isEmpty || kept.isNone then 0 else hash (F.clauses.map fun c => { c with body := Program.keyed sids staticKeys c.body })
       for e in es do
         let (key, own) := if kept.isNone then (0, 0) else
           (mixHash ((sids[fn]?).getD (hash fn)) (hash e.sig), mixHash madeOf (hash e.hints))
