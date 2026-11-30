@@ -31,7 +31,6 @@ public import Glorious.Target
 public import Glorious.Store
 public import Glorious.Bytecode.Encode
 public import Glorious.Cases
-public import Glorious.Bytecode.Decode
 public import Glorious.Traits
 public import Glorious.Check
 

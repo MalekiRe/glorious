@@ -8,14 +8,16 @@ pub struct Set<T>(Map<T, ()>)
 
 pub fn new<T>() -> Set<T> where T: Use<[1, 1]> { Set(map::new()) }
 
+impl<T> Clone for Set<T> where T: Use<[0, *]> { fn clone(s: &Set<T>) -> Set<T> { Set(s.0.clone()) } }
+
 pub fn insert<T>(s: Set<T>, x: T) -> Set<T> where T: Ord, T: Use<[0, *]> { match(s) { Set(m) => Set(map::insert(m, x, ())) } }
 pub fn remove<T>(s: Set<T>, x: T) -> Set<T> where T: Ord, T: Use<[0, *]> { match(s) { Set(m) => Set(map::remove(m, x)) } }
-pub fn contains<T>(s: Set<T>, x: T) -> Bool where T: Ord, T: Use<[0, *]> { match(s) { Set(m) => map::contains_key(m, x) } }
-pub fn len<T>(s: Set<T>) -> Int { match(s) { Set(m) => map::len(m) } }
-pub fn is_empty<T>(s: Set<T>) -> Bool { match(s) { Set(m) => map::is_empty(m) } }
+pub fn contains<T>(s: &Set<T>, x: T) -> Bool where T: Ord, T: Use<[0, *]> { map::contains_key(&s.0, x) }
+pub fn len<T>(s: &Set<T>) -> Int { map::len(&s.0) }
+pub fn is_empty<T>(s: &Set<T>) -> Bool { map::is_empty(&s.0) }
 
 // The values, in order.
-pub fn to_vec<T>(s: Set<T>) -> Vec<T> { match(s) { Set(m) => map::keys(m) } }
+pub fn to_vec<T>(s: &Set<T>) -> Vec<T> where T: Use<[0, *]> { map::keys(&s.0) }
 
 // The set of values one after another.
 pub fn from<A, T>(a: A) -> Set<T> where A: Indexed<Element = T>, T: Ord, T: Use<[0, *]> { fold(a, new(), fn(s, x) { insert(s, x) }) }
@@ -24,6 +26,6 @@ pub fn fold_set<T, U, e: EffectRow>(s: Set<T>, init: U, f: fn(U, T) -> U / {| e}
 
 // What is in either, in both, and in the first but not the second.
 pub fn union<T>(a: Set<T>, b: Set<T>) -> Set<T> where T: Ord, T: Use<[0, *]> { fold_set(b, a, fn(s, x) { insert(s, x) }) }
-pub fn intersection<T>(a: Set<T>, b: Set<T>) -> Set<T> where T: Ord, T: Use<[0, *]> { fold_set(a, new(), fn(s, x) { if(contains(b, x)) { insert(s, x) } else { s } }) }
+pub fn intersection<T>(a: Set<T>, b: Set<T>) -> Set<T> where T: Ord, T: Use<[0, *]> { fold_set(a, new(), fn(s, x) { if(contains(&b, x)) { insert(s, x) } else { s } }) }
 pub fn difference<T>(a: Set<T>, b: Set<T>) -> Set<T> where T: Ord, T: Use<[0, *]> { fold_set(b, a, fn(s, x) { remove(s, x) }) }
-pub fn is_subset<T>(a: Set<T>, b: Set<T>) -> Bool where T: Ord, T: Use<[0, *]> { fold_set(a, true, fn(ok, x) { ok and { contains(b, x) } }) }
+pub fn is_subset<T>(a: Set<T>, b: Set<T>) -> Bool where T: Ord, T: Use<[0, *]> { fold_set(a, true, fn(ok, x) { ok and { contains(&b, x) } }) }

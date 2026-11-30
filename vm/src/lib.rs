@@ -178,6 +178,19 @@ pub enum Lay {
     Addr,
     Held,
     Nothing,
+    /// A value of a type that holds itself: a pointer to what box `n` of the
+    /// program's holds (`Program::boxes`).
+    Boxed(usize),
+    /// A callable: its code and what it captured, two words.
+    Callable,
+}
+
+impl Lay {
+    /// Whether this machine holds a value of the layout by an id in memory,
+    /// as it does for boxes and callables until frames are laid out.
+    fn is_held(&self) -> bool {
+        matches!(self, Lay::Held | Lay::Boxed(_) | Lay::Callable)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -485,6 +498,8 @@ impl Reader<'_> {
             3 => Ok(Lay::Addr),
             4 => Ok(Lay::Held),
             5 => Ok(Lay::Nothing),
+            6 => Ok(Lay::Boxed(self.nat()? as usize)),
+            7 => Ok(Lay::Callable),
             t => Err(format!("unknown layout {t}")),
         }
     }
@@ -594,6 +609,17 @@ impl Reader<'_> {
 
     fn code(&mut self) -> Decoded<Vec<Instr>> {
         self.list(Self::instr)
+    }
+
+    /// A function's code and, after it, where each of its clauses starts with
+    /// its locals' layouts (format 10).
+    fn function(&mut self) -> Decoded<(Vec<Instr>, Vec<ClauseLays>)> {
+        let code = self.code()?;
+        let lays = self.list(|r: &mut Reader| {
+            let at = r.nat()? as usize;
+            Ok((at, r.list(Reader::laid)?))
+        })?;
+        Ok((code, lays))
     }
 
     fn string(&mut self) -> Decoded<String> {
@@ -846,6 +872,9 @@ fn mark_takes(code: &mut [Instr], start: Option<usize>) {
     }
 }
 
+/// Where a clause's code starts, with its locals' layouts by their numbers.
+type ClauseLays = (usize, Vec<Laid>);
+
 struct Program {
     names: Vec<String>,
     /// The functions, followed by the main code.
@@ -864,6 +893,14 @@ struct Program {
     /// each was put in memory when the program was read.
     statics: Vec<Vec<u8>>,
     static_at: Vec<usize>,
+    /// Each function's clauses' layouts, and the main code's locals' (one
+    /// clause at 0), as the file has them; none for functions made when the
+    /// program is loaded. Not read yet: what generation 3 lays frames out by.
+    #[allow(dead_code)]
+    lays: Vec<Vec<ClauseLays>>,
+    /// What each box holds (`Lay::Boxed`), as the file has them.
+    #[allow(dead_code)]
+    boxes: Vec<Laid>,
 }
 
 /// The program's static blocks put in memory, each in a block of its own
@@ -887,7 +924,7 @@ fn decode(bytes: &[u8], rewrite: bool) -> Decoded<Program> {
     if bytes.len() < 5 || &bytes[..4] != b"GLBC" {
         return Err("not a Glorious bytecode file".into());
     }
-    if bytes[4] != 9 {
+    if bytes[4] != 10 {
         return Err(format!("unsupported bytecode version {}", bytes[4]));
     }
     let mut r = Reader { bytes, pos: 5, lays: None };
@@ -895,7 +932,8 @@ fn decode(bytes: &[u8], rewrite: bool) -> Decoded<Program> {
     let fn_names = r.list(Reader::string)?;
     // The layouts, each once, before what names them.
     r.lays = Some(r.list(Reader::lay)?.into_iter().map(Rc::new).collect());
-    let mut codes = r.list(Reader::code)?;
+    let boxes = r.list(Reader::laid)?;
+    let (mut codes, mut lays): (Vec<_>, Vec<_>) = r.list(Reader::function)?.into_iter().unzip();
     codes.push(r.code()?);
     let mut drops = HashMap::new();
     for _ in 0..r.nat()? {
@@ -909,6 +947,7 @@ fn decode(bytes: &[u8], rewrite: bool) -> Decoded<Program> {
     }
     let statics: Vec<Vec<u8>> = r.list(|r: &mut Reader| r.list(|r: &mut Reader| Ok(r.nat()? as u8)))?;
     let static_at = place_statics(&statics);
+    lays.push(vec![(0, r.list(Reader::laid)?)]);
     for code in &mut codes {
         mark_takes(code, None);
     }
@@ -928,7 +967,7 @@ fn decode(bytes: &[u8], rewrite: bool) -> Decoded<Program> {
         return Err("trailing bytes after the program".into());
     }
     let main = codes.len() - 1;
-    let mut program = Program { names, fn_names, codes, starts, main, drops, statics, static_at };
+    let mut program = Program { names, fn_names, codes, starts, main, drops, statics, static_at, lays, boxes };
     if rewrite {
         opt::optimise(&mut program);
     }
@@ -1595,7 +1634,7 @@ impl Vm {
                 self.held.insert(id, v);
                 write_at(at, 8, (HELD_REF | id) as u128);
             }
-            (Lay::Held, v) => {
+            (l, v) if l.is_held() => {
                 let id = self.held_next;
                 self.held_next += 1;
                 self.held.insert(id, v);
@@ -1627,7 +1666,7 @@ impl Vm {
                     Value::Ref(a as usize, None)
                 }
             }
-            Lay::Held => self.held.get(&(read_at(at, 8) as u64)).cloned().ok_or(Stop::Wrong)?,
+            Lay::Held | Lay::Boxed(_) | Lay::Callable => self.held.get(&(read_at(at, 8) as u64)).cloned().ok_or(Stop::Wrong)?,
             Lay::Nothing => return wrong(),
         })
     }
@@ -1636,7 +1675,7 @@ impl Vm {
     /// at what the machine holds, the rest of the path.
     fn lay_path<'a, 'p>(&self, mut at: usize, mut l: &'a Lay, path: &'p [Value]) -> Step<(usize, &'a Lay, &'p [Value])> {
         for (k, step) in path.iter().enumerate() {
-            if let Lay::Held = l {
+            if l.is_held() {
                 return Ok((at, l, &path[k..]));
             }
             let Value::Int(i) = step else { return wrong() };
@@ -1759,7 +1798,7 @@ impl Vm {
                 Ok(tag_at(part(v, steps(p))?, path))
             }
             (MemOp::FocusL(l), [Value::Ref(a, p), rest @ ..])
-                if !steps(p).is_empty() || matches!(&*l, Lay::Held) =>
+                if !steps(p).is_empty() || l.is_held() =>
             {
                 let step = match rest {
                     [Value::Int(i)] if *i >= 0 => (0, usize::try_from(*i).unwrap_or(usize::MAX)),
@@ -1786,7 +1825,7 @@ impl Vm {
             }
             (MemOp::TagL(l), [Value::Ref(a, _), path @ ..]) => {
                 let (at, l2, rest) = self.lay_path(*a, &l, path)?;
-                if let Lay::Held = l2 {
+                if l2.is_held() {
                     let v = self.held.get(&(read_at(at, 8) as u64)).ok_or(Stop::Wrong)?;
                     return Ok(tag_at(v, rest));
                 }
@@ -2692,23 +2731,24 @@ fn ahead(program: &Program) -> Vec<u8> {
 
 /// A program built ahead of time, read back: the program, and its machine
 /// code with no address yet.
-fn read_ahead(bytes: &[u8]) -> Option<(Program, x86::Image)> {
+fn read_ahead(bytes: &[u8]) -> Decoded<(Program, x86::Image)> {
+    let short = || "the bundle ends early".to_string();
     let mut at = AHEAD.len();
-    let get = |at: &mut usize| -> Option<usize> {
-        let n = u64::from_le_bytes(bytes.get(*at..*at + 8)?.try_into().ok()?) as usize;
+    let get = |at: &mut usize| -> Decoded<usize> {
+        let n = u64::from_le_bytes(bytes.get(*at..*at + 8).ok_or_else(short)?.try_into().map_err(|_| short())?) as usize;
         *at += 8;
-        Some(n)
+        Ok(n)
     };
     let n = get(&mut at)?;
-    let program = image::read(bytes.get(at..at + n)?).ok()?;
+    let program = image::read(bytes.get(at..at + n).ok_or_else(short)?)?;
     at += n;
     let n = get(&mut at)?;
-    let code = bytes.get(at..at + n)?.to_vec();
+    let code = bytes.get(at..at + n).ok_or_else(short)?.to_vec();
     at += n;
     let mut relocs = Vec::new();
     for _ in 0..get(&mut at)? {
         let place = get(&mut at)?;
-        let k = *bytes.get(at)?;
+        let k = *bytes.get(at).ok_or_else(short)?;
         at += 1;
         relocs.push((place, k));
     }
@@ -2722,7 +2762,7 @@ fn read_ahead(bytes: &[u8]) -> Option<(Program, x86::Image)> {
         let e = get(&mut at)?;
         entries.push((e != usize::MAX).then_some(e));
     }
-    Some((program, x86::Image { code, relocs, tables, entries }))
+    Ok((program, x86::Image { code, relocs, tables, entries }))
 }
 
 /// Write an executable that is this one with a program at its end: run, it
@@ -2755,9 +2795,12 @@ pub fn cli_main() -> ExitCode {
         // (Built ahead of time: loaded and compiled already, and its code
         // given addresses here.)
         if bytes.starts_with(AHEAD) {
-            let Some((program, code)) = read_ahead(&bytes) else {
-                eprintln!("the program at the end of this executable cannot be read");
-                return ExitCode::from(1);
+            let (program, code) = match read_ahead(&bytes) {
+                Ok(read) => read,
+                Err(e) => {
+                    eprintln!("the program at the end of this executable cannot be read: {e}");
+                    return ExitCode::from(1);
+                }
             };
             let bodies = match std::env::var("GLORIOUS_BACKEND").as_deref() {
                 Ok("interp") => Vec::new(),

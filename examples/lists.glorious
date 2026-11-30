@@ -6,6 +6,11 @@
 
 enum List { Nil, Cons(Int, List) }
 
+// A list holds a list, so one is used once; a copy is made, link by link.
+impl Clone for List {
+    fn clone(list: &List) -> List { match(list) { &Nil => Nil, &Cons(head, rest) => Cons(*head, rest.clone()) } }
+}
+
 fn append(a: List, b: List) -> List {
     match(a) {
         Nil => b,
@@ -47,7 +52,7 @@ fn sort(list: List) -> List {
     match(list) {
         Nil => Nil,
         Cons(pivot, rest) =>
-            let smaller = sort(filter(rest, { x => x < pivot }));
+            let smaller = sort(filter(rest.clone(), { x => x < pivot }));
             let larger = sort(filter(rest, { x => x >= pivot }));
             append(smaller, Cons(pivot, larger))
     }
@@ -55,7 +60,7 @@ fn sort(list: List) -> List {
 
 fn main() -> Int {
     let numbers = Cons(5, Cons(3, Cons(9, Cons(1, Cons(7, Nil)))));
-    print(sort(numbers));
+    print(sort(numbers.clone()));
     print(map(range(1, 6), { x => x * x }));
     fold(sort(numbers), 0, fn(total, x) { total * 10 + x })
 }

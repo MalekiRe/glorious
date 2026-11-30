@@ -49,6 +49,11 @@ fn layout(out: &mut Vec<u8>, l: &Lay) {
         Lay::Addr => out.push(3),
         Lay::Held => out.push(4),
         Lay::Nothing => out.push(5),
+        Lay::Boxed(n) => {
+            out.push(6);
+            nat(out, *n as u64);
+        }
+        Lay::Callable => out.push(7),
     }
 }
 
@@ -266,24 +271,24 @@ fn instr(out: &mut Vec<u8>, i: &Instr) {
             atoms(out, post);
         }
         Instr::CallFn(f, xs) | Instr::TailFn(f, xs) => {
-            out.push(if matches!(i, Instr::CallFn(..)) { 20 } else { 21 });
+            out.push(if matches!(i, Instr::CallFn(..)) { 30 } else { 31 });
             nat(out, *f as u64);
             atoms(out, xs);
         }
         Instr::Jump(t) => {
-            out.push(22);
+            out.push(32);
             nat(out, *t as u64);
         }
-        Instr::Stuck => out.push(23),
+        Instr::Stuck => out.push(33),
         Instr::Enter { ret, ops: o, caps } => {
-            out.push(24);
+            out.push(34);
             nat(out, *ret as u64);
             ops(out, o);
             atoms(out, caps);
         }
-        Instr::Leave => out.push(25),
+        Instr::Leave => out.push(35),
         Instr::Again(to, keep) => {
-            out.push(26);
+            out.push(36);
             nat(out, *to as u64);
             nat(out, *keep as u64);
         }
@@ -341,22 +346,23 @@ impl Reader<'_> {
     fn loaded_instr(&mut self) -> Decoded<Instr> {
         let at = self.pos;
         match self.byte()? {
-            20 | 21 => {
-                let call = self.bytes[at] == 20;
+            // (After the file's own instructions: a cell at a layout is 20 and 21.)
+            30 | 31 => {
+                let call = self.bytes[at] == 30;
                 let f = self.index()?;
                 let xs = self.atoms()?;
                 Ok(if call { Instr::CallFn(f, xs) } else { Instr::TailFn(f, xs) })
             }
-            22 => Ok(Instr::Jump(self.index()?)),
-            23 => Ok(Instr::Stuck),
-            24 => {
+            32 => Ok(Instr::Jump(self.index()?)),
+            33 => Ok(Instr::Stuck),
+            34 => {
                 let ret = self.index()?;
                 let ops = self.list(|r| Ok((r.nat()?, r.index()?)))?;
                 let caps = self.atoms()?;
                 Ok(Instr::Enter { ret, ops, caps })
             }
-            25 => Ok(Instr::Leave),
-            26 => {
+            35 => Ok(Instr::Leave),
+            36 => {
                 let to = self.index()?;
                 Ok(Instr::Again(to, self.index()?))
             }
@@ -390,5 +396,5 @@ pub(crate) fn read(bytes: &[u8]) -> Decoded<Program> {
     }
     let statics: Vec<Vec<u8>> = r.list(|r| r.list(|r| Ok(r.nat()? as u8)))?;
     let static_at = place_statics(&statics);
-    Ok(Program { names, fn_names, codes, starts, main, drops, statics, static_at })
+    Ok(Program { names, fn_names, codes, starts, main, drops, statics, static_at, lays: Vec::new(), boxes: Vec::new() })
 }

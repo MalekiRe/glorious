@@ -37,7 +37,7 @@ fn totals(orders: &Vec<Order>, i: Int, so_far: Map<&'static str, Int>) -> Map<&'
     match(element(orders, i)) {
         None => so_far,
         Some(order) =>
-            let before = match(std::map::get(so_far, order.customer)) { Some(n) => n, None => 0 };
+            let before = match(std::map::get(&so_far, order.customer)) { Some(n) => n, None => 0 };
             totals(orders, i + 1, std::map::insert(so_far, order.customer, before + total(order)))
     }
 }
@@ -54,10 +54,10 @@ fn main() -> Int {
     ]);
     let mut ledger = Ledger { name: "march", lines: 0 };
     let by_customer = totals(&orders, 0, std::map::new());
-    let names = std::map::keys(by_customer);
+    let names = std::map::keys(&by_customer);
     let mut it = std::vec::Vec::into_iter(names);
     let written = fold(&mut it, 0, { (n, name) =>
-        let cents = match(std::map::get(by_customer, name)) { Some(c) => c, None => 0 };
+        let cents = match(std::map::get(&by_customer, name)) { Some(c) => c, None => 0 };
         record(&mut ledger, String::from(name) + ": " + shown(Money(cents)).as_str());
         n + 1 });
     let big = collect(&mut map(filter(into_iter(Vec::from_array([120 * 3, 450, 275 * 2])), { (c) => *c >= 400 }), { (c) => shown(Money(c)) }));

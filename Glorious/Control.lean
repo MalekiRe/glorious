@@ -257,6 +257,8 @@ def MemOp.evalBytes (m : Memory) : MemOp → List Value → Option (Value × Mem
 through a value of several constructors by the one its tag says. At what the
 machine holds, the rest of the path is in the value it holds. -/
 partial def Lay.path (m : Memory) (addr : Nat) : Lay → List Value → Option (Nat × Lay × List Value)
+  | .boxed k, rest => some (addr, .boxed k, rest)
+  | .callable, rest => some (addr, .callable, rest)
   | .held, rest => some (addr, .held, rest)
   | l, [] => some (addr, l, [])
   | .fields _ fs, .int i :: rest => do
@@ -313,9 +315,9 @@ def MemOp.evalLaid (m : Memory) (held : Held) : MemOp → List Value → Option 
     pure (old, m, held)
   | .tagL l, .ref a _ [] :: path => do
     match Lay.path m a l path with
-    | some (a', .held, rest) => do
-      pure (.int (tagAt (← heldAt m held a').2 rest), m, held)
-    | some (a', l', _) => pure (.int ((l'.tagAt m a').map Int.ofNat |>.getD (-1)), m, held)
+    | some (a', l', rest) =>
+      if l'.isHeld then do pure (.int (tagAt (← heldAt m held a').2 rest), m, held)
+      else pure (.int ((l'.tagAt m a').map Int.ofNat |>.getD (-1)), m, held)
     | none => pure (.int (-1), m, held)
   | .focusL (.fields _ fs), [.ref a b [], .int i, .int (-1)] => do
     let (at_, _) ← fs[i.toNat]?

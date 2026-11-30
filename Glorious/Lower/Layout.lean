@@ -17,8 +17,10 @@ at each copy (`FnSig.targs`).
   each at its alignment; a type of several constructors is a tag byte and
   then the fields of the one it is, from after the tag.
 - A reference is an address.
-- What is not bytes yet is held by the machine (`Lay.held`): a callable (16
-  bytes, as `Layout` says), and a type that holds itself where it does (8).
+- A callable is two words (`Lay.callable`, 16 bytes). A type that holds
+  itself is a box (`Lay.boxed`, 8 bytes): a pointer to its own layout on the
+  heap, the box's key its type. What nothing decided (`anyName`) is held by
+  the machine (`Lay.held`, 8).
 -/
 
 @[expose] public section
@@ -49,6 +51,8 @@ and whether a declared type at its arguments holds itself. -/
 structure LayCache where
   lays : Std.HashMap Ty Laid := {}
   holds : Std.HashMap (Nat × List Ty) Bool := {}
+  /-- What each box found so far holds (`Lay.boxed`), by its key. -/
+  boxes : Std.HashMap String Laid := {}
 
 /-- Why a program is not lowered, or what it is lowered to; with what was
 worked out of types on the way. -/
@@ -82,22 +86,47 @@ partial def layOf (C : Types) (t : Ty) : L Laid := do
           let (at_, size, align) := placeFields 0 (List.replicate n e)
           pure ⟨.fields (fixedBase + n) at_, alignUp size align, align⟩
         | _ => pure ⟨.held, 8, 8⟩
-      else if name == anyName || (← holdsM C name args) then pure ⟨.held, 8, 8⟩
-      else
-        match C.findData name args with
-        | some [(tag, fs)] =>
-          let (at_, size, align) := placeFields 0 (← fs.mapM (layOf C))
-          pure ⟨.fields tag at_, alignUp size align, align⟩
-        | some ctors =>
-          let each ← ctors.mapM fun (tag, fs) => do pure (tag, placeFields 1 (← fs.mapM (layOf C)))
-          let size := each.foldl (fun s (_, (_, sz, _)) => max s sz) 1
-          let align := each.foldl (fun a (_, (_, _, al)) => max a al) 1
-          pure ⟨.tagged (each.map fun (tag, (at_, _, _)) => (tag, at_)), alignUp size align, align⟩
-        | none => pure ⟨.held, 8, 8⟩
-    | .fn .. => pure ⟨.held, 16, 8⟩
+      else if name == anyName then pure ⟨.held, 8, 8⟩
+      else if ← holdsM C name args then
+        -- (A box, named before what it holds is laid out: that names it.)
+        let key := (repr t).pretty 1000000
+        let boxed : Laid := ⟨.boxed key, 8, 8⟩
+        modify fun c => { c with lays := c.lays.insert t boxed }
+        let inner ← declared name args
+        modify fun c => { c with boxes := c.boxes.insert key inner }
+        pure boxed
+      else declared name args
+    | .fn .. => pure ⟨.callable, 16, 8⟩
     | .ref _ => pure ⟨.addr, 8, 8⟩
     | .never => pure ⟨.nothing, 0, 1⟩
   modify fun c => { c with lays := c.lays.insert t l }
   pure l
+where
+  /-- A declared type's own layout, its constructors' fields in place. -/
+  declared (name : Nat) (args : List Ty) : L Laid := do
+    match C.findData name args with
+    | some [(tag, fs)] =>
+      let (at_, size, align) := placeFields 0 (← fs.mapM (layOf C))
+      pure ⟨.fields tag at_, alignUp size align, align⟩
+    | some ctors =>
+      let each ← ctors.mapM fun (tag, fs) => do pure (tag, placeFields 1 (← fs.mapM (layOf C)))
+      let size := each.foldl (fun s (_, (_, sz, _)) => max s sz) 1
+      let align := each.foldl (fun a (_, (_, _, al)) => max a al) 1
+      pure ⟨.tagged (each.map fun (tag, (at_, _, _)) => (tag, at_)), alignUp size align, align⟩
+    | none => pure ⟨.held, 8, 8⟩
+
+/-- The boxes the layouts name, and each box those name, with what each
+holds: each once, by key, in the order first named. -/
+partial def boxesOf (ls : List Lay) : L (List (String × Laid)) := do
+  let boxes := (← get).boxes
+  let rec go (todo : List String) (seen : List (String × Laid)) : List (String × Laid) :=
+    match todo with
+    | [] => seen.reverse
+    | k :: rest =>
+      if seen.any (·.1 == k) then go rest seen
+      else match boxes[k]? with
+        | some l => go (l.lay.boxes ++ rest) ((k, l) :: seen)
+        | none => go rest seen
+  pure (go (ls.flatMap Lay.boxes) [])
 
 end Glorious.Lower

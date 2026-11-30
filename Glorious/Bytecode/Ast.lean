@@ -67,6 +67,9 @@ abbrev Code := List Instr
 
 structure Fn where
   code : Code
+  /-- Where each clause's code starts, with its locals' layouts by their
+  numbers (`Core.Clause.lays`): what a frame is laid out by from there. -/
+  lays : List (Nat × Array Laid) := []
 
 structure Program where
   fns : Array Fn
@@ -78,5 +81,9 @@ structure Program where
   names : Array String := #[]
   /-- As Core's: the bytes it has from its start. -/
   statics : List (List Nat) := []
+  /-- `main`'s locals' layouts (`Core.Program.mainLays`). -/
+  mainLays : Array Laid := #[]
+  /-- What each box holds (`Core.Program.boxes`). -/
+  boxes : Array (String × Laid) := #[]
 
 end Glorious.Bytecode

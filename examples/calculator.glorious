@@ -134,7 +134,7 @@ fn unary<'a>(c: &mut Cursor<'a, Spot<'a>>, end: Int) -> Expr<'a> / {Fail} {
     }
 }
 
-fn eval<'a>(e: Expr<'a>, names: Map<&'a str, Int>) -> Int / {Fail} {
+fn eval<'a>(e: Expr<'a>, names: &Map<&'a str, Int>) -> Int / {Fail} {
     match(e) {
         Expr::Num(n) => n,
         Expr::Name(n, at) => match(std::map::get(names, n)) { Some(v) => v, None => fail(String::from("no value for `") + n + "`", at) },
@@ -146,7 +146,7 @@ fn eval<'a>(e: Expr<'a>, names: Map<&'a str, Int>) -> Int / {Fail} {
                 Op::Plus => a + b, Op::Minus => a - b, Op::Star => a * b,
                 Op::Slash => if(b == 0) { fail(String::from("division by nothing"), at) } else { a / b }
             },
-        Expr::Let(name, value, body) => let v = eval(value, names); eval(body, std::map::insert(names, name, v))
+        Expr::Let(name, value, body) => let v = eval(value, names); eval(body, &std::map::insert(names.clone(), name, v))
     }
 }
 
@@ -166,7 +166,7 @@ fn worked_out(text: &str, sources: &SourceMap, id: SourceId) -> String {
         let spots = tokens(text, &chars, 0, Vec::new());
         let mut c = Cursor::new(spots.as_slice());
         let tree = expr(&mut c, end);
-        if(not Cursor::is_done(&c)) { fail(String::from("nothing more"), here(&c, end)) } else { eval(tree, std::map::new()).to_string() }
+        if(not Cursor::is_done(&c)) { fail(String::from("nothing more"), here(&c, end)) } else { eval(tree, &std::map::new()).to_string() }
     }() {
         fail(message, at) => match(SourceMap::locate(sources, id, at)) {
             Ok(place) => (place.line + 1).to_string() + ":" + (place.column_bytes + 1).to_string().as_str() + ": expected " + message.as_str(),

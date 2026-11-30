@@ -895,9 +895,10 @@ then its arguments, then each constructor's fields (once for each type,
 being gone through. Nothing in a reference, which is another's value, or in a
 type not yet known. -/
 partial def walkTy {α : Type} (atCon : String → M (Option α)) (atFn : List String → Nat → M (Option α))
-    (visiting : List String) (t : Ty) (stop : String → M Bool := fun _ => pure false) : M (Option α) := do
+    (visiting : List String) (t : Ty) (stop : String → M Bool := fun _ => pure false)
+    (atData : TyHead → List Ty → M (Option α) := fun _ _ => pure none) : M (Option α) := do
   match ← find t with
-  | .tuple args => args.findSomeM? (walkTy atCon atFn visiting · stop)
+  | .tuple args => args.findSomeM? (walkTy atCon atFn visiting · stop atData)
   | .fn _ _ _ _ cap => atFn visiting cap
   | .con name args => do
     -- (A `[T; 0]` holds no `T`.)
@@ -905,8 +906,9 @@ partial def walkTy {α : Type} (atCon : String → M (Option α)) (atFn : List S
       if let [_, len] := args then
         if numberOf (← zonk len) == some 0 then return none
     if let some a ← atCon name.name then return some a
+    if let some a ← atData name args then return some a
     if ← stop name.name then return none
-    if let some a ← args.findSomeM? (walkTy atCon atFn visiting · stop) then return some a
+    if let some a ← args.findSomeM? (walkTy atCon atFn visiting · stop atData) then return some a
     if visiting.contains name.name then return none
     match (← get).types[name]? with
     | none => pure none
@@ -914,8 +916,41 @@ partial def walkTy {α : Type} (atCon : String → M (Option α)) (atFn : List S
       decl.ctors.findSomeM? fun c => do
         match (((← get).head? c).bind ((← get).ctors[·]?)) with
         | none => pure none
-        | some sig => (sig.fieldsAt args).findSomeM? (walkTy atCon atFn (name.name :: visiting) · stop)
+        | some sig => (sig.fieldsAt args).findSomeM? (walkTy atCon atFn (name.name :: visiting) · stop atData)
   | _ => pure none
+
+/-- Whether a value of the declared type `h` at `args` holds one of itself
+in its own fields: through tuples and declared types' fields, not through a
+reference, a callable or what a raw pointer points to. Laid out, such a
+value is a box (`Lay.boxed`), so it is used at most once (`tyOwnsOnce`): a
+copy would be a second owner of the box. (Where an argument is not known
+yet, any of the type's name is taken to be it.) -/
+partial def holdsItself (h : TyHead) (args : List Ty) : M Bool := do
+  let args ← args.mapM zonk
+  let same := fun (h' : TyHead) (args' : List Ty) =>
+    h' == h && args'.length == args.length
+      && (args'.zip args).all fun (a, b) => a.node == 0 || b.node == 0 || a.node == b.node
+  let rec within (seen : List (TyHead × List UInt64)) (t : Ty) : M Bool := do
+    match ← find t with
+    | .tuple fs => fs.anyM (within seen)
+    | .con h' args' => do
+      let args' ← args'.mapM zonk
+      if same h' args' then return true
+      let key := (h', args'.map (·.node))
+      if seen.contains key then return false
+      fieldsOf h' args' >>= (·.anyM (within (key :: seen)))
+    | _ => pure false
+  (← fieldsOf h args).anyM (within [(h, args.map (·.node))])
+where
+  /-- Every field of every constructor of the declared type at `args`. -/
+  fieldsOf (h : TyHead) (args : List Ty) : M (List Ty) := do
+    let s ← get
+    match s.types[h]? with
+    | none => pure []
+    | some decl => pure (decl.ctors.flatMap fun c =>
+        match (s.head? c).bind (s.ctors[·]?) with
+        | some sig => sig.fieldsAt args
+        | none => [])
 
 /-- A declared type that says its values are used once. -/
 def usedOnceDecl (name : String) : M (Option String) := do
@@ -931,6 +966,11 @@ def usedAnyNumber (name : String) : M Bool := do
   pure (match (((← get).head? name).bind ((← get).useDecls[·]?)) with
     | some (_, false) => true
     | _ => false)
+
+/-- The first declared type in a type that holds itself (`holdsItself`). -/
+def selfHolding (visiting : List String) (t : Ty) : M (Option String) :=
+  walkTy (fun _ => pure none) (fun _ _ => pure none) visiting t usedAnyNumber
+    (atData := fun h args => do pure (if ← holdsItself h args then some (bareName h.name) else none))
 
 /-- A declared type with a `drop` of its own. -/
 def dropDecl (name : String) : M (Option String) := do
@@ -955,7 +995,8 @@ partial def tyOwnsOnce (visiting : List String) (t : Ty) : M Bool := do
   let atCon := fun (name : String) => do
     pure ((← usedOnceDecl name) <|> (← dropDecl name))
   let atFn := fun (_ : List String) (cap : Nat) => do pure (if ← capOwnsOnce cap then some "" else none)
-  pure (← walkTy atCon atFn visiting t usedAnyNumber).isSome
+  let atData := fun (h : TyHead) (args : List Ty) => do pure (if ← holdsItself h args then some "" else none)
+  pure (← walkTy atCon atFn visiting t usedAnyNumber atData).isSome
 
 end
 
@@ -1015,6 +1056,8 @@ def checkDups (dups : Array (Ty × Syntax.Said)) : M Unit := do
     if ← tyOwnsOnce [] t then
       if let some name ← onceBy [] t then
         throwThe Syntax.Said (why.map (· ++ s!", but a `{name}` can be used only once"))
+      if let some name ← selfHolding [] t then
+        throwThe Syntax.Said (why.map (· ++ s!", but a `{name}` holds a `{name}` of its own, so it can be used only once: `clone` it to use it again"))
       -- A value with a `drop` to run is not copied: each copy would run it.
       -- (Its `drop` may read one through a reference, as it takes one apart,
       -- to see what to do; nothing else may.)
@@ -1063,7 +1106,7 @@ def checkGivenReads : M Unit := do
   for (t, why) in reads do
     modify fun s => { s with seen := {} }
     if ← tyOwnsOnce [] t then
-      if (← onceBy [] t).isNone then
+      if (← onceBy [] t).isNone && (← selfHolding [] t).isNone then
         modify fun s => { s with seen := {} }
         if (← tyHasDrop [] t).isNone then
           throwThe Syntax.Said (why.map (· ++ s!", but a value that holds a resumption can be used only once"))

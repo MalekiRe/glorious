@@ -4863,7 +4863,7 @@ llo
 Err(())
 #### case
 use std::map;
-fn main() -> Int { let m = map::from([(3, "three"), (1, "one"), (2, "two")]); say_debug(map::get(m, 2)); say_debug(map::get(m, 5)); say_debug(map::keys(m)); say_debug(map::values(map::insert(m, 1, "uno"))); say(map::len(m)); say_debug(map::entries(map::remove(m, 2))); say(map::contains_key(m, 3)); let big = fold(std::vec::range(0, 40), map::new(), fn(acc, i) { map::insert(acc, (i * 7) % 40, i) }); say(map::len(big)); say_debug(map::least(big)); say_debug(map::greatest(big)); let counts = fold(std::vec::collect(&mut "mississippi".chars()), map::new(), fn(acc, c) { map::update(acc, c, { old => (old else { 0 }) + 1 }) }); say_debug(map::entries(counts)); map::len(map::remove(big, 7)) }
+fn main() -> Int { let m = map::from([(3, "three"), (1, "one"), (2, "two")]); say_debug(map::get(&m, 2)); say_debug(map::get(&m, 5)); say_debug(map::keys(&m)); say_debug(map::values(&map::insert(m.clone(), 1, "uno"))); say(map::len(&m)); say_debug(map::entries(&map::remove(m.clone(), 2))); say(map::contains_key(&m, 3)); let big = fold(std::vec::range(0, 40), map::new(), fn(acc, i) { map::insert(acc, (i * 7) % 40, i) }); say(map::len(&big)); say_debug(map::least(&big)); say_debug(map::greatest(&big)); let counts = fold(std::vec::collect(&mut "mississippi".chars()), map::new(), fn(acc, c) { map::update(acc, c, { old => (old else { 0 }) + 1 }) }); say_debug(map::entries(&counts)); map::len(&map::remove(big, 7)) }
 #### expect
 Some("two")
 None
@@ -4879,7 +4879,7 @@ Some((39, 17))
 39
 #### case
 use std::set;
-fn main() -> Int { let a = set::from([3, 1, 2, 3]); let b = set::from([2, 3, 4]); say_debug(set::to_vec(a)); say_debug(set::to_vec(set::union(a, b))); say_debug(set::to_vec(set::intersection(a, b))); say_debug(set::to_vec(set::difference(a, b))); say(set::contains(a, 2)); say(set::is_subset(set::from([1, 2]), a)); set::len(a) }
+fn main() -> Int { let a = set::from([3, 1, 2, 3]); let b = set::from([2, 3, 4]); say_debug(set::to_vec(&a)); say_debug(set::to_vec(&set::union(a.clone(), b.clone()))); say_debug(set::to_vec(&set::intersection(a.clone(), b.clone()))); say_debug(set::to_vec(&set::difference(a.clone(), b))); say(set::contains(&a, 2)); say(set::is_subset(set::from([1, 2]), a.clone())); set::len(&a) }
 #### expect
 [1, 2, 3]
 [1, 2, 3, 4]
@@ -6885,7 +6885,7 @@ use core::option::{is_some, unwrap_or};
 use alloc::vec::{sort, reverse};
 use alloc::collections::{VecDeque};
 use alloc::collections::map;
-fn main() -> Int { let mut q = VecDeque::new(); VecDeque::push_back(&mut q, 3); say_debug(sort([3, 1, 2])); say(unwrap_or(VecDeque::pop_front(&mut q), 0)); let m = map::insert(map::new(), 1, 2); say(map::len(m)); 0 }
+fn main() -> Int { let mut q = VecDeque::new(); VecDeque::push_back(&mut q, 3); say_debug(sort([3, 1, 2])); say(unwrap_or(VecDeque::pop_front(&mut q), 0)); let m = map::insert(map::new(), 1, 2); say(map::len(&m)); 0 }
 #### expect
 [1, 2, 3]
 3
@@ -12968,12 +12968,45 @@ fn main() -> Int { let evens = collect(&mut take(filter(range(1, 100), { (x) => 
 14
 #### case
 use std::map;
-fn main() -> Int { let m = map::from([(3, "c"), (1, "a"), (2, "b")]); say_debug(map::keys(m)); say_debug(map::get(m, 2)); say_debug(map::get(m, 9)); map::len(m) }
+fn main() -> Int { let m = map::from([(3, "c"), (1, "a"), (2, "b")]); say_debug(map::keys(&m)); say_debug(map::get(&m, 2)); say_debug(map::get(&m, 9)); map::len(&m) }
 #### expect
 [1, 2, 3]
 Some("b")
 None
 3
+#### case
+#### A type that holds itself is used once (spec 7.3): its value is a box,
+#### and a copy would be a second owner of it. `clone` makes another.
+enum List { Nil, Cons(Int, List) }
+fn len(l: List) -> Int { match(l) { Nil => 0, Cons(_, rest) => 1 + len(rest) } }
+fn main() -> Int { let l = Cons(1, Cons(2, Nil)); len(l) + len(l) }
+#### expect
+error: 3:20: in `main`: `l` is used more than once, but a `List` holds a `List` of its own, so it can be used only once: `clone` it to use it again
+#### case
+enum List { Nil, Cons(Int, List) }
+impl Clone for List { fn clone(l: &List) -> List { match(l) { &Nil => Nil, &Cons(x, rest) => Cons(*x, rest.clone()) } } }
+fn len(l: List) -> Int { match(l) { Nil => 0, Cons(_, rest) => 1 + len(rest) } }
+struct Pair { a: Option<List>, n: Int }
+fn main() -> Int { let l = Cons(1, Cons(2, Nil)); let p = Pair { a: Some(l.clone()), n: 1 }; let q = p; len(l.clone()) + len(l) + q.n }
+#### expect
+5
+#### case
+#### Held through another type, and put in a tuple twice: two owners too.
+enum Tree { Leaf(Int), Node(Option<Tree>, Int) }
+fn f(p: (Tree, Tree)) -> Int { 0 }
+fn main() -> Int { let t = Node(None, 1); f((t, t)) }
+#### expect
+error: 3:20: in `main`: `t` is used more than once, but a `Tree` holds a `Tree` of its own, so it can be used only once: `clone` it to use it again
+#### case
+#### A value with a `drop`, given away inside a struct twice: its `drop`
+#### would run once for each.
+struct D { n: Int }
+impl Drop for D { fn drop(d: &mut D) { say(d.n) } }
+struct W { d: D }
+fn g(w: W) -> Int { 0 }
+fn main() -> Int { let t = D { n: 7 }; g(W { d: t }) + g(W { d: t }) }
+#### expect
+error: 5:20: in `main`: `t` is used more than once, but a `D` has a `drop`, which would then run once for each
 #### case
 use std::generator::{Yield, yield, generator, iterate};
 use std::iterator::{take};
@@ -12990,7 +13023,7 @@ fn main() -> Int { let mut q = VecDeque::new(); VecDeque::push_back(&mut q, 1); 
 21
 #### case
 use std::set;
-fn main() -> Int { let a = set::from([3, 1, 2, 3]); let b = set::from([2, 3, 4]); say_debug(set::to_vec(set::union(a, b))); say_debug(set::to_vec(set::intersection(a, b))); set::len(a) }
+fn main() -> Int { let a = set::from([3, 1, 2, 3]); let b = set::from([2, 3, 4]); say_debug(set::to_vec(&set::union(a.clone(), b.clone()))); say_debug(set::to_vec(&set::intersection(a.clone(), b))); set::len(&a) }
 #### expect
 [1, 2, 3, 4]
 [2, 3]

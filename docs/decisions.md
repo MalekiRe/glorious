@@ -8964,3 +8964,44 @@ unlowered is only a program compiled without the check (`diagnose`), on the
 Core machine. The wrong unlowered run of fleet can no longer happen.
 `GLORIOUS_UNTYPED=1` makes the selftest list any program that is not typed.
 
+## A type that holds itself is used once
+
+Generation 3 lays every value out by its type (`docs/abi-3.md`). A type that
+holds itself, such as `enum List { Nil, Cons(Int, List) }`, has to be a
+pointer to its bytes on the heap: a box. Before this, the language made such
+a type duplicable whenever its fields were (spec §7.3), so a copy of a
+`List` was a second owner of its box. That needs a count of holders at run
+time or a deep copy. The user chose to change the language instead: a type
+that holds itself through its owned fields (directly, or through other
+declared types, at the same arguments) is at most affine, as in Rust, where
+`Box` is not `Copy`. A second owned use calls `Clone`. The checker says so
+where a copy is made (`holdsItself` and `selfHolding` in `Check/Scopes`).
+
+The persistent map and set (`std::map`, `std::set`) now read through
+references (`get(&m, k)`, `keys(&m)`, `len(&m)`, `contains(&s, x)`). They
+consume where they change, and have `Clone`. Their trees' rotations and
+`put`/`cut` are each in a function of its own, or arms of one match on
+`Side`. The use count follows calls only so far, and a node moved on
+several paths of one function was otherwise counted as moved on all of
+them. `examples/lists.glorious` clones its list where it sorts it twice.
+
+Found on the way: the use count (`Check/Uses`, counted along paths) did not
+count a value moved into a struct or a constructor that a function then
+dropped. `g(W { d: t }) + g(W { d: t })` ran `D`'s `drop` twice. Now a
+tuple or constructor that holds the binding twice counts as two uses. Where
+whoever is given a value owns it ("handed"), the count includes the binding
+held inside what is given or let go, as often as it is held there. A value
+of a type that holds itself is counted as handed, as a value with a `drop`
+already was.
+
+Bytecode format 10 carries layouts. Each clause has its locals' layouts, by
+number, in the order its code makes them (`Core.Clause.lays`, gathered by the
+typed lowering at each clause's end). `main` has its own layouts, and the
+program has a table of what each box holds (`Program.boxes`, by the boxed
+type). `Lay` has `boxed key` and `callable` (16 bytes); the Lean machines
+still hold such values by id (`Lay.isHeld`). The Lean decoder is gone,
+because nothing used it. The VM reads the new format, and its loaded-program
+images give their own instructions tags of their own (30 to 36): `20`/`21`
+were also laid-out cells, so a program built ahead of time with a cell could
+not be read back.
+

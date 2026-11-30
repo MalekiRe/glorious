@@ -7,6 +7,12 @@
 // A list of lists appears below, so the element type is a parameter.
 enum List<T> { Nil, Cons(T, List<T>) }
 
+// A list holds a list, so one is used once; the search copies what both of
+// its alternatives go on with.
+impl<T> Clone for List<T> where T: Use<[0, *]> {
+    fn clone(list: &List<T>) -> List<T> { match(list) { &Nil => Nil, &Cons(head, rest) => Cons(*head, rest.clone()) } }
+}
+
 // `[1, 1]`: whoever handles `found` has to resume the search.
 effect Search<T> { [1, 1] found(T) }
 
@@ -16,15 +22,15 @@ fn subsets<T>(items: List<T>, picked: List<T>) -> () / {Search<List<T>>} where T
     match(items) {
         Nil => found(picked),
         Cons(head, rest) =>
-            subsets(rest, Cons(head, picked));
+            subsets(rest.clone(), Cons(head, picked.clone()));
             subsets(rest, picked)
     }
 }
 
-fn sum(list: List<Int>) -> Int {
+fn sum(list: &List<Int>) -> Int {
     match(list) {
-        Nil => 0,
-        Cons(head, rest) => head + sum(rest)
+        &Nil => 0,
+        &Cons(head, rest) => *head + sum(rest)
     }
 }
 
@@ -32,9 +38,10 @@ fn sum(list: List<Int>) -> Int {
 fn main() -> List<List<Int>> {
     let mut solutions = Nil;
     handle subsets(Cons(3, Cons(5, Cons(8, Cons(2, Nil)))), Nil) {
+        // (What `solutions` held is taken out, to be put in the new list.)
         found(picked) =>
-            if(sum(picked) == 10) { solutions = Cons(picked, solutions) };
+            if(sum(&picked) == 10) { solutions = Cons(picked, replace(&mut solutions, Nil)) };
             ()
     };
-    solutions
+    replace(&mut solutions, Nil)
 }

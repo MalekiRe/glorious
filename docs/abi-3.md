@@ -40,7 +40,7 @@ object unless its type says so.
 | an enum | an unsigned tag of the fewest bytes the variants need, then the active variant's fields, at the payload offset (the largest alignment of any variant); no niche optimizations in this generation |
 | `[T; N]` | `N` elements at the padded element size |
 | `&T`, `&mut T`, a raw pointer | an address |
-| a type that holds itself (`List<T>` holding a `List<T>`) | the recursive field is an owned pointer to a heap allocation of the type (Rust's `Box`) |
+| a type that holds itself (`List<T>` holding a `List<T>`) | an owned pointer to a heap allocation of the type's own layout (`Lay.boxed`, its contents in the program's table of boxes). Such a type is at most affine (spec §7.3), so a box has one owner and no count |
 | a closure | two words: the code pointer, and a pointer to its captures (null where it captures nothing); the captures laid out as a tuple in a heap allocation owned by the closure |
 | a resumption | a pointer to its suspended fiber (§5) |
 | a label | the identity of its scope: its fiber and its depth (§6) |

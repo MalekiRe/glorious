@@ -92,17 +92,19 @@ def pair (p : Nat × Nat) : Bytes := nat p.1 ++ nat p.2
 
 mutual
 
-/-- A layout (`Lay`). -/
-partial def lay : Lay → Bytes
+/-- A layout (`Lay`); a box by its place in the file's boxes (`bx`). -/
+partial def lay (bx : String → Nat) : Lay → Bytes
   | .int n signed => 0 :: nat n ++ [if signed then 1 else 0]
-  | .fields tag fs => 1 :: nat tag ++ laidFields fs
-  | .tagged cs => 2 :: nat cs.length ++ cs.flatMap fun (tag, fs) => nat tag ++ laidFields fs
+  | .fields tag fs => 1 :: nat tag ++ laidFields bx fs
+  | .tagged cs => 2 :: nat cs.length ++ cs.flatMap fun (tag, fs) => nat tag ++ laidFields bx fs
   | .addr => [3]
   | .held => [4]
   | .nothing => [5]
+  | .boxed k => 6 :: nat (bx k)
+  | .callable => [7]
 
-partial def laidFields (fs : List (Nat × Lay)) : Bytes :=
-  nat fs.length ++ fs.flatMap fun (at_, l) => nat at_ ++ lay l
+partial def laidFields (bx : String → Nat) (fs : List (Nat × Lay)) : Bytes :=
+  nat fs.length ++ fs.flatMap fun (at_, l) => nat at_ ++ lay bx l
 
 end
 
@@ -168,6 +170,13 @@ place, as one may be large and named by many. -/
 def layTable (p : Program) : Array Lay × Std.HashMap Lay Nat := Id.run do
   let mut out : Array Lay := #[]
   let mut at_ : Std.HashMap Lay Nat := {}
+  -- (And the layouts of the locals of each clause, and of `main`'s.)
+  let locals := p.fns.toList.flatMap (·.lays.flatMap fun (_, ls) => ls.toList) ++ p.mainLays.toList
+    ++ p.boxes.toList.map (·.2)
+  for l in locals do
+    unless at_.contains l.lay do
+      at_ := at_.insert l.lay out.size
+      out := out.push l.lay
   for c in p.fns.toList.map (·.code) ++ [p.main] do
     for i in c do
       let l? := match i with
@@ -181,11 +190,18 @@ def layTable (p : Program) : Array Lay × Std.HashMap Lay Nat := Id.run do
           out := out.push l
   pure (out, at_)
 
+/-- A program (format 10): the layout table; what each box holds; each
+function's code, then where each of its clauses starts with its locals'
+layouts; `main`'s code; the destructors; the static blocks; and `main`'s
+locals' layouts. -/
 def program (p : Program) : Bytes :=
   let (table, at_) := layTable p
   let ix := fun (l : Lay) => at_.getD l 0
-  list lay table.toList ++ list (fun (f : Fn) => code ix f.code) p.fns.toList ++ code ix p.main
-    ++ list pair p.drops ++ list (list nat) p.statics
+  let lays := fun (ls : Array Laid) => list (laid ix) ls.toList
+  let bx : Std.HashMap String Nat := p.boxes.zipIdx.foldl (fun m ((k, _), i) => m.insert k i) {}
+  list (lay fun k => bx.getD k 0) table.toList ++ list (fun (_, l) => laid ix l) p.boxes.toList
+    ++ list (fun (f : Fn) => code ix f.code ++ list (fun (at_, ls) => nat at_ ++ lays ls) f.lays) p.fns.toList
+    ++ code ix p.main ++ list pair p.drops ++ list (list nat) p.statics ++ lays p.mainLays
 
 def string (s : String) : Bytes := list (fun b => [b.toNat]) s.toUTF8.toList
 
@@ -193,6 +209,6 @@ def string (s : String) : Bytes := list (fun b => [b.toNat]) s.toUTF8.toList
 used to print values, the functions' names (what `host_fn_name` gives),
 and the program. -/
 def file (ctorNames : List String) (p : Program) : Bytes :=
-  [0x47, 0x4C, 0x42, 0x43, 9] ++ list string ctorNames ++ list string p.names.toList ++ program p
+  [0x47, 0x4C, 0x42, 0x43, 10] ++ list string ctorNames ++ list string p.names.toList ++ program p
 
 end Glorious.Bytecode.Encode

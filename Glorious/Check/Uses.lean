@@ -461,6 +461,12 @@ partial def holdsVal (leaf : AVal → Bool) : AVal → Bool
 /-- Can a use of the binding come of this value? -/
 def holdsTracked : AVal → Bool := holdsVal fun | .tracked => true | _ => false
 
+/-- How many times a value holds the binding itself, in its parts. -/
+partial def trackedIn : AVal → Nat
+  | .tracked => 1
+  | .data _ args => (args.map trackedIn).sum
+  | _ => 0
+
 /-- The name under which a callable keeps which functions were being followed
 where it was made. -/
 def activeMark : String := "%active"
@@ -684,7 +690,11 @@ partial def runExpr (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident × 
     pure (alts.map fun (vs, n) =>
       match goneOf vs with
       | some t => (.gone t, n)
-      | none => (.data 0 vs, n))
+      -- (A tuple that holds the binding twice holds two owners of it,
+      -- whatever is done with the tuple: each is a use.)
+      | none =>
+        let k := (vs.map trackedIn).sum
+        (.data 0 vs, if k ≥ 2 && !ctx.lower then n + k else n))
   | .proj e idx => do
     let alts ← runExpr ctx depth b env e
     pure (alts.map fun (v, n) =>
@@ -811,14 +821,10 @@ partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident �
           match goneOf vs with
           | some t => out := (.gone t, n + m) :: out
           | none =>
-            if ctx.handed && vs.any (fun v => match v with
-                | .tracked => true
-                | _ => false) then
-              -- Given away: it is whoever takes it that has it now. (As
-              -- often as it is given.)
-              let given := (vs.filter fun v => match v with
-                | .tracked => true
-                | _ => false).length
+            if ctx.handed && vs.any (trackedIn · > 0) then
+              -- Given away, itself or in what holds it: it is whoever takes
+              -- it that has it now. (As often as it is given.)
+              let given := (vs.map trackedIn).sum
               out := (.unknown, n + m + given) :: out
             else
             -- A call that comes back and is given nothing a use could come
@@ -883,7 +889,10 @@ partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident �
       pure (alts.map fun (vs, n) =>
         match goneOf vs with
         | some t => (.gone t, n)
-        | none => (.data c vs, n))
+        -- (As a tuple: holding the binding twice is two owners of it.)
+        | none =>
+          let k := (vs.map trackedIn).sum
+          (.data c vs, if k ≥ 2 && !ctx.lower then n + k else n))
     else if n.is Known.fixedLen && (ctx.bodyOf x).isNone then
       -- Asking how long a `[T; N]` is only looks at it: it is still
       -- whoever's it was.
@@ -924,7 +933,8 @@ partial def runStmts (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident ×
       let found ← runExpr ctx depth b env e
       -- (Where being let go is a use, as it is of a value with a `drop` to
       -- run, which the statement then runs: the value itself, let go here.)
-      let letGo := if ctx.handed && !found.isEmpty && found.all (fun (v, _) => isTracked v) then 1 else 0
+      let letGo := if ctx.handed && !found.isEmpty && found.all (fun (v, _) => trackedIn v > 0)
+        then (found.map (trackedIn ·.1)).foldl min 2 else 0
       let (on, left) ← settle ctx depth found (leaves := false)
       match on with
       | none => pure left
@@ -954,7 +964,7 @@ partial def runStmts (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident ×
           let taken := takenApart ctx pat v
           -- (`let _ = x` lets `x` go, as `x;` does.)
           let taken := match pat with
-            | .wild => if ctx.handed && isTracked v then taken + 1 else taken
+            | .wild => if ctx.handed then taken + trackedIn v else taken
             | _ => taken
           let found ← runStmts ctx depth b (binds ++ others ++ env) rest
           for (v', n') in found do
@@ -1270,6 +1280,9 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
           let ft ← zonk ft
           modify fun st => { st with seen := {} }
           let dropped := (← tyHasDrop [] ft).isSome
+          modify fun st => { st with seen := {} }
+          -- (A box, as a value with a `drop`: whoever is given it owns it.)
+          let dropped := dropped || (← selfHolding [] ft).isSome
           let twice : Bool := match ← pathUses (if dropped then { ctx with handed := true } else ctx)
               (names.filter (· != x)) x ob only with
             | some n => decide (n ≥ 2)
@@ -1301,6 +1314,8 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
       -- (A value with a `drop` to run is used where it is given away,
       -- whatever takes it does: giving it away twice would run it twice.)
       let dropped := (← tyHasDrop [] t).isSome
+      modify fun st => { st with seen := {} }
+      let dropped := dropped || (← selfHolding [] t).isSome
       let settled := (freeTys t).isEmpty && (freeCaps t).isEmpty && !hasParam t
         && !(← tyOwnsOnce [] t) && !dropped
       unless settled do

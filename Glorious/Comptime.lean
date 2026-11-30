@@ -120,7 +120,7 @@ def evaluate (out : Elab.Output) (display : Value → String := shown out.ctorNa
       | .ok v => pure v
       | .error e => throw s!"{name} could not be worked out at compile time: {e}"
     match literal v arity with
-    | some body => fns := fns.set! i { clauses := [⟨(List.range arity).map fun _ => .wild, body⟩] }
+    | some body => fns := fns.set! i { clauses := [{ pats := (List.range arity).map fun _ => .wild, body }] }
     | none =>
       throw s!"{name} gives a value that is there only while a program runs (a callable, a reference): it cannot be worked out at compile time"
   pure { out with program := { out.program with fns := fns } }

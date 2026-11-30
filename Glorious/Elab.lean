@@ -655,7 +655,7 @@ partial def mkClause (captures : List Key) (pats : List Pattern) (body : Scope �
     let tm ← finish r
     modify fun s => { s with clauseNodes := s.clauseNodes.push s.b.nodes }
     pure tm
-  pure ⟨corePats.toList, tm⟩
+  pure { pats := corePats.toList, body := tm }
 
 /-- A callable literal: a new closed function and a closure over its captures. -/
 partial def elabClosure (scope : Scope) (clauses : Array Flat.ClauseId)
@@ -734,7 +734,7 @@ partial def elabHandle (scope : Scope) (tailPos : Bool) (subject : Flat.ExprId) 
       | none => completions := completions.push (.ctor xn q ps, body)
     | [p] => completions := completions.push (p, body)
     | _ => throw "a handler arm has exactly one head pattern"
-  let identity : List Core.Clause := [⟨[.wild], .ret (.var 0)⟩]
+  let identity : List Core.Clause := [{ pats := [.wild], body := .ret (.var 0) }]
   let retClauses ←
     if completions.isEmpty then pure identity
     else completions.toList.mapM fun (p, body) =>
@@ -786,10 +786,9 @@ partial def elabHandle (scope : Scope) (tailPos : Bool) (subject : Flat.ExprId) 
           throw s!"an arm for an operation with {n} arguments has {ps.length} patterns"
       let payload := (List.range n).map Atom.var
       let forward : Core.Clause :=
-        if info.terminal then ⟨List.replicate n .wild, .raise info.id payload⟩
-        else ⟨List.replicate (n + 1) .wild,
-          .perform info.id payload
-            (.tail (.var n) [.var (n + 1 + captures.length)])⟩
+        if info.terminal then { pats := List.replicate n .wild, body := .raise info.id payload }
+        else { pats := List.replicate (n + 1) .wild
+               body := .perform info.id payload (.tail (.var n) [.var (n + 1 + captures.length)]) }
       let opName := (opNames.lookup id).getD "an operation"
       -- With an arm that cannot fail the forwarding clause would never run, and
       -- it would still make the function need the operation from outside.
@@ -1653,7 +1652,9 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
       let copy := ((g.names.ids[name]?).bind (g.names.infos[·]?)).any (·.copyOf.isSome)
       m.insert i (c, copy)
     | none => m) {}
-  pure ⟨⟨st.fns, .let_ (.closure mainIdx []) (.tail (.var 0) []), st.drops.reverse, fns.toArray.map (·.1), []⟩, names, st.names,
+  let main : Core.Tm := .let_ (.closure mainIdx []) (.tail (.var 0) [])
+  let program : Core.Program := { fns := st.fns, main, drops := st.drops.reverse, names := fns.toArray.map (·.1) }
+  pure ⟨program, names, st.names,
     opNames, made, st.fnNodes, consts⟩
 
 end Glorious.Elab

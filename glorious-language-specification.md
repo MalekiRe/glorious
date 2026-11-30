@@ -336,6 +336,8 @@ Unit, scalar integers/floats/characters, raw pointers, and shared references are
 
 A struct's available class is the intersection of its owned fields' allowed intervals. An enum's class must be safe for every possible variant. A fieldless variant contributes unrestricted capability but does not make `Option<Linear>` globally affine. Fixed arrays propagate resident constraints, including zero-length and zero-sized-resident distinctions; an explicitly empty instantiation may be proved resident-free through its concrete type.
 
+A type that holds itself through its owned fields, directly or through other declared types (`enum List { Nil, Cons(Int, List) }`), is at most affine, `Use<[0,1]>`, whatever its fields are. Its representation is an owned heap allocation (§17.2), and a structural copy would make a second owner of that allocation. A second owned use calls `Clone`. A reference, a callable, or a raw pointer's target is not held, so a type that reaches itself only through those is not self-holding.
+
 References derive their own handle class instead of inheriting their referent's class. Private pointer-owning library representations must use compiler-checked ownership markers and unsafe invariant contracts so that residents not syntactically stored by value still determine owner behavior.
 
 A source-defined quantity-only `PhantomData<T>` marker can forward T's principal class through one constrained quantity parameter, ranging over the three admitted classes. It has no resident T and does not independently establish pointer provenance, initialization, lifetime/variance evidence, or safe destruction. This is a checked generic principal restriction, not three overlapping selectable Use implementations.
@@ -791,6 +793,8 @@ The ABI is identified by an explicit descriptor containing at least generation, 
 For the default Glorious representation, fields retain declaration order. Each field starts at the next offset aligned to its target alignment; aggregate alignment is the maximum required alignment and aggregate size is rounded up accordingly. A zero-sized field has no bytes but retains its identity and lifetime/ownership role. Fixed arrays have a stride equal to the padded element size and N logical residents, including zero-sized residents.
 
 The initial intended ABI uses explicit tagged enums: an unsigned tag sufficient for the declared variants, followed by suitably aligned storage for the active variant's payload. The ABI descriptor records tag width, payload offset, and all variant layouts. Niche optimizations that change an exported layout require the same declared ABI identity on both engines; they are not an unrecorded backend preference.
+
+A value of a type that holds itself (§7.3) is an owned pointer to its own layout in a heap allocation, freed when its one owner destroys it.
 
 Scalar alignment is a target-profile fact. In particular, i128, vector extensions, and foreign types cannot inherit an arbitrary host compiler's defaults. `repr(C)` uses the selected C target layout instead of these default record rules. Reordering private fields across an externally shared concrete type also requires an ABI-compatible descriptor decision.
 

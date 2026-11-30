@@ -73,7 +73,8 @@ def laidOp (C : Types) (Γ : Env) (op : MemOp) (args : List Atom) : L MemOp := d
   | .tag =>
     -- The constructor of something within: every step is to a field there.
     let rec steps : Lay → List Atom → Bool
-      | _, [] | .held, _ => true
+      | _, [] => true
+      | .boxed _, _ | .held, _ | .callable, _ => true
       | .fields _ fs, .int i :: rest => match fs[i.toNat]? with
         | some (_, l) => 0 ≤ i && steps l rest
         | none => false
@@ -129,11 +130,21 @@ def Ask.target (C : Types) (U : Uses) : Ask → Nat
     | none => U.total + fn
   | .whole fn => U.total + fn
 
+/-- What lowering a clause gathers: each use of a function asked (`Ask`), and
+the types of the clause's locals, in order, as its end has them (a clause's
+code is one path: its locals are those at its end). -/
+structure LS where
+  asks : Array Ask := #[]
+  locals : Env := #[]
+
 /-- A function's lowering, with the uses it asked for, each named in it by
 its place among them. -/
-abbrev LT := StateT (Array Ask) L
+abbrev LT := StateT LS L
 
-def ask (a : Ask) : LT Nat := modifyGet fun as => (as.size, as.push a)
+def ask (a : Ask) : LT Nat := modifyGet fun s => (s.asks.size, { s with asks := s.asks.push a })
+
+/-- The clause ends here, with these locals. -/
+def ended (Γ : Env) : LT Unit := modify fun s => { s with locals := Γ }
 
 /-- The functions of a handler, each the one it is where it is lowered as more
 than one: the one for a result at the thunk's result, each arm at its
@@ -156,7 +167,7 @@ def handlerFns (C : Types) (Γ : Env) (ret : Nat) (ops : List (Nat × Nat))
 /-- The computation lowered: `ε` the operations it may perform, the hints
 the types have for it; each use of a function asked (`Ask`). -/
 partial def lowerTm (C : Types) (ε : Row) : Env → Tm → List Hint → LT Tm
-  | _, .ret a, _ => pure (.ret a)
+  | Γ, .ret a, _ => do ended Γ; pure (.ret a)
   | Γ, .let_ rhs body, h :: hs => do
     let (σ, ts) ← match h with
       | .ty σ => pure (σ, [])
@@ -176,7 +187,7 @@ partial def lowerTm (C : Types) (ε : Row) : Env → Tm → List Hint → LT Tm
       let .ty σ' :: hs := hs | throw "a call that does not return without its type"
       pure (.call f args (← lowerTm C ε (Γ.push (σ')) body hs))
     else pure (.call f args (← lowerTm C ε (Γ.push σ) body hs))
-  | _, .tail f args, _ => pure (.tail f args)
+  | Γ, .tail f args, _ => do ended Γ; pure (.tail f args)
   | Γ, .handle ret ops captures thunk body, hs => do
     let .handler ρ H :: hs := hs | throw "a handler without its type"
     let (ret, ops) ← handlerFns C Γ ret ops captures thunk ρ H
@@ -185,8 +196,9 @@ partial def lowerTm (C : Types) (ε : Row) : Env → Tm → List Hint → LT Tm
     let .handler _ H :: _ := hs | throw "a handler without its type"
     -- (What it yields is what the activation does: not known here.)
     let (ret, ops) ← handlerFns C Γ ret ops captures thunk none H
+    ended Γ
     pure (.handleTail ret ops captures thunk)
-  | _, .raise op args, _ => pure (.raise op args)
+  | Γ, .raise op args, _ => do ended Γ; pure (.raise op args)
   | Γ, .perform op args body, hs => do
     let targs ← need (ε.lookup op) "an operation performed where it may not be"
     let some (_, some σ) := C.findOp op targs | throw "an operation without its type"
@@ -194,17 +206,18 @@ partial def lowerTm (C : Types) (ε : Row) : Env → Tm → List Hint → LT Tm
   | Γ, .label thunk body, hs => do
     let some (.fn _ σ ..) := aTy Γ thunk | throw "a label's scope not callable"
     pure (.label thunk (← lowerTm C ε (Γ.push σ) body hs))
-  | _, .labelTail thunk, _ => pure (.labelTail thunk)
+  | Γ, .labelTail thunk, _ => do ended Γ; pure (.labelTail thunk)
   | Γ, .guard cleanup thunk body, hs => do
     let some (.fn _ σ ..) := aTy Γ thunk | throw "a guard's scope not callable"
     pure (.guard cleanup thunk (← lowerTm C ε (Γ.push σ) body hs))
-  | _, .guardTail cleanup thunk, _ => pure (.guardTail cleanup thunk)
+  | Γ, .guardTail cleanup thunk, _ => do ended Γ; pure (.guardTail cleanup thunk)
   | Γ, .cancel k body, hs => do pure (.cancel k (← lowerTm C ε (Γ.push (.unit)) body hs))
   | Γ, .cell init thunk body, hs => do
     let σ ← need (aTy Γ init) "a cell of what has no type"
     let some (.fn _ ρ ..) := aTy Γ thunk | throw "a cell's scope not callable"
     pure (.cellL (← layOf C σ) init thunk (← lowerTm C ε (Γ.push (ρ)) body hs))
   | Γ, .cellTail init thunk, _ => do
+    ended Γ
     pure (.cellTailL (← layOf C (← need (aTy Γ init) "a cell of what has no type")) init thunk)
   | _, .cellL .., _ | _, .cellTailL .., _ => throw "lowered already"
   | Γ, .lend uniq r thunk pre post body, hs => do
@@ -261,12 +274,32 @@ where
       | _, _ => throw "a memory operation not of a reference"
     pure (.mem (← laidOp C Γ op args) args (← lowerTm C ε (Γ.push σ) body hs))
 
+/-- The layouts a lowered computation names (its cells' and its memory
+operations'). -/
+partial def tmLays : Tm → List Lay
+  | .let_ _ b | .call _ _ b | .handle _ _ _ _ b | .perform _ _ b | .label _ b | .guard _ _ b
+  | .cancel _ b | .cell _ _ b | .lend _ _ _ _ _ b | .host _ _ b => tmLays b
+  | .cellL l _ _ b => l.lay :: tmLays b
+  | .cellTailL l _ _ => [l.lay]
+  | .mem op _ b =>
+    (match op with
+      | .loadL l | .storeL l | .swapL l | .tagL l | .focusL l => [l]
+      | _ => []) ++ tmLays b
+  | _ => []
+
+/-- The boxes a function's lowered clauses name, each with what it holds. -/
+def clauseBoxes (cs : List Clause) : L (List (String × Laid)) :=
+  boxesOf (cs.flatMap fun c => c.lays.toList.map (·.lay) ++ tmLays c.body)
+
 /-- A function's clauses lowered at a signature, with their hints there. -/
 def lowerClauses (C : Types) (e : SigEntry) (cs : List Clause) : LT (List Clause) :=
   let sig := e.sig
   (cs.zip e.hints).mapM fun (c, hs) => do
     let Bs ← need (patsTys C c.pats sig.params) "patterns not of their types"
-    pure { c with body := ← lowerTm C sig.eff (sig.params ++ sig.caps ++ Bs).toArray c.body hs }
+    let body ← lowerTm C sig.eff (sig.params ++ sig.caps ++ Bs).toArray c.body hs
+    -- (Each local's layout, for what lays the frame out.)
+    let lays ← (← get).locals.mapM fun t => (layOf C t : L Laid)
+    pure { c with body, lays }
 
 /-- Which function each of a function's signatures is lowered as: itself, or a
 copy of it (`ids`, by function and by the place of the signature in
@@ -307,6 +340,8 @@ function by `Program.sids`. -/
 structure TypedKept where
   clauses : List Clause
   asks : Array Ask
+  /-- The boxes the clauses name (`clauseBoxes`). -/
+  boxes : List (String × Laid)
 
 /-- What each function's lowering at a signature made: a job (`Jobs`) of
 the function (`Program.sids`) at the signature, whose own input is what it
@@ -341,11 +376,12 @@ def lowered (C : Types) (p : Program) (kept : Option TypedJobs := none) : L (Pro
   -- Each function at each of its signatures, on its own: none reads
   -- another's, so they are lowered side by side, a run of them a task, each
   -- with the layouts found so far.
-  let one : Core.Fn × List SigEntry × Nat → Except String (List (List Clause) × Array (UInt64 × Jobs.Kept TypedKept)) := fun x =>
+  let one : Core.Fn × List SigEntry × Nat → Except String (List (List Clause) × Array (UInt64 × Jobs.Kept TypedKept) × List (String × Laid)) := fun x =>
     let (F, es, fn) := (x.1, x.2.1, x.2.2)
     (do
       let mut atSigs : Array (List Clause) := #[]
       let mut made : Array (UInt64 × Jobs.Kept TypedKept) := #[]
+      let mut boxes : List (String × Laid) := []
       -- (What it is made of, hashed once for all its signatures.)
       let madeOf := if es.isEmpty || kept.isNone then 0 else hash (F.clauses.map fun c => { c with body := Program.keyed sids staticKeys c.body })
       for e in es do
@@ -353,22 +389,25 @@ def lowered (C : Types) (p : Program) (kept : Option TypedJobs := none) : L (Pro
           (mixHash ((sids[fn]?).getD (hash fn)) (hash e.sig), mixHash madeOf (hash e.hints))
         let reads := #[(⟨Jobs.Stage.typedWith, 0⟩, global)]
         let taken := kept.bind (·.take? key own reads)
-        let (cs, asks) ← match taken with
+        let (cs, asks, bs) ← match taken with
           | some k =>
             -- (Kept as it was, the same object: written again, it points
             -- into what was read.)
             made := made.push (key, k)
             pure (k.out.clauses.map (fun c => { c with body := c.body.mapStatics fun h => staticAt.getD h h }),
-              k.out.asks.map (·.mapFn fun s => bySid.getD s.toUInt64 s))
+              k.out.asks.map (·.mapFn fun s => bySid.getD s.toUInt64 s), k.out.boxes)
           | none => do
-            let (cs, asks) ← tryCatch ((lowerClauses C e F.clauses).run #[]) fun err => throw s!"{err} (in function {fn}, {(p.names[fn]?).getD "?"})"
+            let (cs, st) ← tryCatch ((lowerClauses C e F.clauses).run {}) fun err => throw s!"{err} (in function {fn}, {(p.names[fn]?).getD "?"})"
+            let asks := st.asks
+            let bs ← clauseBoxes cs
             if kept.isSome then
               let out : TypedKept := ⟨cs.map (fun c => { c with body := c.body.mapStatics bytesOf }),
-                asks.map (·.mapFn fun g => ((sids[g]?).getD (hash g)).toNat)⟩
+                asks.map (·.mapFn fun g => ((sids[g]?).getD (hash g)).toNat), bs⟩
               made := made.push (key, { own, reads, hash := mixHash own global, out })
-            pure (cs, asks)
+            pure (cs, asks, bs)
+        boxes := boxes ++ bs
         atSigs := atSigs.push (cs.map fun c => { c with body := c.body.mapFns fun k => (asks[k]?).map (·.target C U) |>.getD k })
-      pure (atSigs.toList, made) : L (List (List Clause) × Array (UInt64 × Jobs.Kept TypedKept))).run' cache
+      pure (atSigs.toList, made, boxes) : L (List (List Clause) × Array (UInt64 × Jobs.Kept TypedKept) × List (String × Laid))).run' cache
   let work := (p.fns.toList.zip sigs.toList).zipIdx.map fun ((F, es), fn) => (F, es, fn)
   let runs := (List.range 32).filterMap fun r =>
     let size := (work.length + 31) / 32
@@ -378,15 +417,28 @@ def lowered (C : Types) (p : Program) (kept : Option TypedJobs := none) : L (Pro
   let tasks := runs.map fun run => Task.spawn fun _ => run.mapM one
   let mut lowers : Array (List (List Clause)) := #[]
   let mut made : TypedJobs := {}
+  -- (Each box once, by key: a type's box holds the same wherever found.)
+  let mut boxes : Std.HashMap String Laid := {}
+  let mut boxOrder : Array String := #[]
   for task in tasks do
     let done ← match task.get with
       | .ok done => pure done
       | .error e => throw e
-    for (atSigs, mine) in done do
+    for (atSigs, mine, bs) in done do
       lowers := lowers.push atSigs
       made := mine.foldl (fun t (key, k) => t.put key k) made
+      for (k, l) in bs do
+        unless boxes.contains k do
+          boxes := boxes.insert k l
+          boxOrder := boxOrder.push k
   let all := lowers.toList
-  let (main, asks) ← (lowerTm C [] #[] p.main C.mainHints).run #[]
+  let (main, st) ← (lowerTm C [] #[] p.main C.mainHints).run {}
+  let asks := st.asks
+  let mainLays ← st.locals.mapM (layOf C)
+  for (k, l) in ← boxesOf (mainLays.toList.map (·.lay) ++ tmLays main) do
+    unless boxes.contains k do
+      boxes := boxes.insert k l
+      boxOrder := boxOrder.push k
   let main := main.mapFns fun k => (asks[k]?).map (·.target C U) |>.getD k
   -- Each signature of a function its own copy, as rustc's instance is.
   let (T, copies) := targetsOf p.fns.size (sigs.map (·.length))
@@ -419,6 +471,7 @@ def lowered (C : Types) (p : Program) (kept : Option TypedJobs := none) : L (Pro
       let j := ((sigs[d]?).getD []).findIdx? (·.sig == dropSig e.sig)
       (id, (j.map (T.at d)).getD d)
   let names := p.names ++ (copies.map fun fn => (p.names[fn]?).getD "").toArray
-  pure ({ p with fns := fns.toArray, main := main.mapFns resolve, drops, names }, copies, made)
+  let found := boxOrder.filterMap fun k => (boxes[k]?).map fun l => (k, l)
+  pure ({ p with fns := fns.toArray, main := main.mapFns resolve, drops, names, mainLays, boxes := found }, copies, made)
 
 end Glorious.Lower

@@ -106,8 +106,15 @@ def compileClauses (base : Nat) : List Core.Clause → Code
   | c :: cs =>
     compileClause (base + clauseLen c) c ++ compileClauses (base + clauseLen c) cs
 
-def compileFn (f : Core.Fn) : Bytecode.Fn := ⟨compileClauses 0 f.clauses⟩
+/-- Where each clause's code starts, from `base`, with its locals' layouts. -/
+def clauseLays (base : Nat) : List Core.Clause → List (Nat × Array Laid)
+  | [] => []
+  | c :: cs => (base, c.lays) :: clauseLays (base + clauseLen c) cs
 
-def compile (p : Core.Program) : Bytecode.Program := ⟨p.fns.map compileFn, compileTm p.main, p.drops, p.names, p.statics⟩
+def compileFn (f : Core.Fn) : Bytecode.Fn := { code := compileClauses 0 f.clauses, lays := clauseLays 0 f.clauses }
+
+def compile (p : Core.Program) : Bytecode.Program :=
+  { fns := p.fns.map compileFn, main := compileTm p.main, drops := p.drops, names := p.names, statics := p.statics
+    mainLays := p.mainLays, boxes := p.boxes }
 
 end Glorious

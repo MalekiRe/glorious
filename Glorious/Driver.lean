@@ -916,7 +916,7 @@ def compileSource (src : String) (check : Bool := true)
       if check then throw (e.withConsts (consts[·]?)).render else pure (none, [], [], #[])
   -- (Where only what the checker found is asked, that is all.)
   if lenient then
-    return { core := ⟨#[], .ret (.int 0), [], #[], []⟩, ctorNames := #[], fnNames := #[], opNames := #[], checkKept := Jobs.Table.ofMade checkMade }
+    return { core := { fns := #[], main := .ret (.int 0) }, ctorNames := #[], fnNames := #[], opNames := #[], checkKept := Jobs.Table.ofMade checkMade }
   -- (A call of an intrinsic is the machine's operation: its declaration was
   -- the checker's alone.)
   let first := first.map fun (count, st) => ((Syntax.Item.withoutIntrinsics (all.take count)).length, st)

@@ -99,6 +99,10 @@ runs in the environment `arguments ++ captures ++ pattern bindings`. -/
 structure Clause where
   pats : List Pat
   body : Tm
+  /-- Each local's layout, by its number (the arguments, the captures, what
+  the patterns bind, then each binding form in order), where the typed
+  lowering has laid the clause out: what the frame is laid out by. -/
+  lays : Array Laid := #[]
   deriving Hashable, BEq
 
 /-- A callable: ordered clauses, the first matching one runs. -/
@@ -118,6 +122,10 @@ structure Program where
   /-- Bytes the program has from its start, each in a block of its own that
   is never freed (`MemOp.staticAt`): its text literals. -/
   statics : List (List Nat) := []
+  /-- `main`'s locals' layouts, as each clause's (`Clause.lays`). -/
+  mainLays : Array Laid := #[]
+  /-- What each box the layouts name holds (`Lay.boxed`), by its key. -/
+  boxes : Array (String × Laid) := #[]
 
 /-- Each static operation that has its bytes written out (`MemOp.staticAt`,
 as the elaborator writes it) made one of a block of the program's, the same

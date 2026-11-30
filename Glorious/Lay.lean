@@ -8,10 +8,9 @@ public import Glorious.Host
 What the machines read and write where a cell is: a value's bytes, laid out
 as Rust lays out a type (each field at its alignment, in order; a type of
 several constructors a tag byte first, then the one it is's fields), and
-read back. A value that is not bytes yet (a callable, a resumption, a label,
-an array, a value of a type that holds itself) is held by the machine, and
-memory has an id for it: what replaces that is the next stage's
-(`docs/decisions.md`, "A systems language").
+read back. The Lean machines hold a value that is not bytes to them (a
+callable, a value of a type that holds itself: `Lay.isHeld`), and memory has
+an id for it; the generation-3 machine lays those out too (`docs/abi-3.md`).
 -/
 
 @[expose] public section
@@ -30,7 +29,14 @@ inductive Lay where
   | tagged (ctors : List (Nat × List (Nat × Lay)))
   /-- An address: a reference. -/
   | addr
-  /-- What is not bytes yet, held by the machine: an id for it. -/
+  /-- A value of a type that holds itself: an owned pointer to its bytes on
+  the heap, laid out as the program's box `key` says (`Program.boxes`). -/
+  | boxed (key : String)
+  /-- A callable (a function, a resumption, a label): its code and what it
+  captured, two words. -/
+  | callable
+  /-- A value of a type nothing decided (`anyName`): held by the machine,
+  an id for it. -/
   | held
   /-- Nothing: a type with no values. -/
   | nothing
@@ -42,8 +48,24 @@ partial def Lay.show : Lay → String
   | .fields tag fs => s!"#{tag}(" ++ ", ".intercalate (fs.map fun (o, l) => s!"{o}:{l.show}") ++ ")"
   | .tagged cs => "<" ++ " | ".intercalate (cs.map fun (t, fs) => (Lay.fields t fs).show) ++ ">"
   | .addr => "&"
+  | .boxed k => s!"box {k}"
+  | .callable => "fn"
   | .held => "held"
   | .nothing => "!"
+
+/-- Whether the Lean machines hold a value of this layout (an id for it in
+memory) rather than its bytes: what they leave to the generation-3 machine
+to lay out (a box, a callable), and what is not laid out at all. -/
+def Lay.isHeld : Lay → Bool
+  | .boxed _ | .callable | .held => true
+  | _ => false
+
+/-- The boxes a layout names, outermost first. -/
+partial def Lay.boxes : Lay → List String
+  | .boxed k => [k]
+  | .fields _ fs => fs.flatMap (·.2.boxes)
+  | .tagged cs => cs.flatMap (·.2.flatMap (·.2.boxes))
+  | _ => []
 
 /-- A layout, with the size and alignment it has. -/
 structure Laid where
@@ -93,7 +115,7 @@ partial def write (mem : Memory) (held : Held) (addr : Nat) : Lay → Value → 
   | .addr, v@(.ref _ _ (_ :: _)) => do
     let mem ← mem.write addr 8 (heldRefBit + held.next)
     pure (mem, { values := held.values.insert held.next v, next := held.next + 1 })
-  | .held, v => do
+  | .boxed _, v | .callable, v | .held, v => do
     let mem ← mem.write addr 8 held.next
     pure (mem, { values := held.values.insert held.next v, next := held.next + 1 })
   | .nothing, _ => some (mem, held)
@@ -121,7 +143,7 @@ partial def read (mem : Memory) (held : Held) (addr : Nat) : Lay → Option Valu
   | .addr => do
     let a ← mem.read addr 8
     if heldRefBit ≤ a then held.values[a - heldRefBit]? else pure (.ref a 0 [])
-  | .held => do held.values[← mem.read addr 8]?
+  | .boxed _ | .callable | .held => do held.values[← mem.read addr 8]?
   | .nothing => none
 
 end Lay
