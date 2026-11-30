@@ -105,6 +105,14 @@ structure Clause where
   lays : Array Laid := #[]
   deriving Hashable, BEq
 
+/-- The layouts of what a function lowered at its signature is made with,
+given, and gives: what code for it is called with. -/
+structure FnLays where
+  params : Array Laid
+  caps : Array Laid
+  ret : Laid
+  deriving Inhabited
+
 /-- A callable: ordered clauses, the first matching one runs. -/
 structure Fn where
   clauses : List Clause
@@ -126,6 +134,9 @@ structure Program where
   mainLays : Array Laid := #[]
   /-- What each box the layouts name holds (`Lay.boxed`), by its key. -/
   boxes : Array (String × Laid) := #[]
+  /-- Each function's signature's layouts, by its index, where the typed
+  lowering lowered it at one. -/
+  sigs : Array (Option FnLays) := #[]
 
 /-- Each static operation that has its bytes written out (`MemOp.staticAt`,
 as the elaborator writes it) made one of a block of the program's, the same

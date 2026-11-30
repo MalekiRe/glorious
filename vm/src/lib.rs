@@ -2934,4 +2934,5 @@ mod llvm;
 mod native;
 mod image;
 mod opt;
+mod rt3;
 mod x86;

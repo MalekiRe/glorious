@@ -30,6 +30,7 @@ public import Glorious.Driver
 public import Glorious.Target
 public import Glorious.Store
 public import Glorious.Bytecode.Encode
+public import Glorious.Native
 public import Glorious.Cases
 public import Glorious.Traits
 public import Glorious.Check

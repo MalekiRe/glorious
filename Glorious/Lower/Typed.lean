@@ -457,8 +457,23 @@ def lowered (C : Types) (p : Program) (kept : Option TypedJobs := none) : L (Pro
     match ((T.ids[fn]?).getD #[]).toList.idxOf? id with
     | some i => ((all[fn]?).bind (·[i]?)).getD ((p.fns[fn]?).map (·.clauses) |>.getD [])
     | none => (p.fns[fn]?).map (·.clauses) |>.getD []
+  -- (And the layouts of the signature each is at.)
+  let mut sigOf : Std.HashMap Nat FnSig := {}
+  for (es, fn) in sigs.toList.zipIdx do
+    for (e, i) in es.zipIdx do
+      let id := T.at fn i
+      unless sigOf.contains id do sigOf := sigOf.insert id e.sig
+  let laysOf := fun (id : Nat) => do
+    match sigOf[id]? with
+    | some s =>
+      let params := (← s.params.mapM (layOf C)).toArray
+      let caps := (← s.caps.mapM (layOf C)).toArray
+      let ret ← layOf C s.ret
+      pure (some ({ params, caps, ret } : FnLays))
+    | none => pure none
   let fns := (p.fns.toList.zipIdx.map fun (F, fn) => { F with clauses := lowerOf fn fn })
     ++ (copies.zipIdx.map fun (fn, k) => ({ clauses := lowerOf (p.fns.size + k) fn } : Fn))
+  let fnSigs ← (List.range fns.length).mapM laysOf
   -- How a closure of each is destroyed: by the copy of its destroyer at the
   -- signature that destroys one at its own.
   let drops := p.drops.flatMap fun (f, d) =>
@@ -472,6 +487,6 @@ def lowered (C : Types) (p : Program) (kept : Option TypedJobs := none) : L (Pro
       (id, (j.map (T.at d)).getD d)
   let names := p.names ++ (copies.map fun fn => (p.names[fn]?).getD "").toArray
   let found := boxOrder.filterMap fun k => (boxes[k]?).map fun l => (k, l)
-  pure ({ p with fns := fns.toArray, main := main.mapFns resolve, drops, names, mainLays, boxes := found }, copies, made)
+  pure ({ p with fns := fns.toArray, sigs := fnSigs.toArray, main := main.mapFns resolve, drops, names, mainLays, boxes := found }, copies, made)
 
 end Glorious.Lower

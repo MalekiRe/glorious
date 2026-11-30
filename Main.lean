@@ -8,6 +8,7 @@ public import Std.Async.TCP
 public import Glorious.Cases
 public import Glorious.Checks
 public import Glorious.Bytecode.Encode
+public import Glorious.Native
 
 /-!
 # Command line
@@ -24,10 +25,11 @@ public import Glorious.Bytecode.Encode
   other tool: the VM with the program at its end, loaded and compiled to
   x86-64 ahead of time (its code is given addresses when it starts). Needs
   the VM built.
-* `glorious native FILE OUT` builds it as a program of its own: bytecode, a
-  body for each function made by LLVM, and the runtime, linked with wild where
-  it is installed. Needs `clang`, and the VM built (`cargo build --release` in
-  `vm`).
+* `glorious native FILE OUT` builds it as a program of its own: its lowered
+  Core as LLVM IR (`Glorious/Native.lean`, `docs/abi-3.md`), compiled by clang
+  and linked with the runtime (`vm/src/rt3.rs`), with wild where it is
+  installed; `OUT.ll` is the IR. Needs `clang`, and the VM built (`cargo
+  build --release` in `vm`).
 * `glorious cases DIR` writes every test program, with its bytecode where it
   compiles, for what runs them from outside.
 * `glorious selftest [VM]` runs the test programs on the Core machine and the
@@ -849,19 +851,17 @@ where
       IO.eprintln (errorLines s!"{path}: " e)
       pure 1
   | ["native", path, out] =>
-    -- A program of its own: the bytecode, a body for every function made by
-    -- LLVM, and the runtime, linked (`vmDir`).
+    -- A program of its own: its lowered Core made LLVM IR (`Native`),
+    -- compiled and linked with the runtime (`vmDir`).
     match ← compileFile path with
     | .ok c => do
+      let ir ← match Native.module c.core c.ctorNames with
+        | .ok ir => pure ir
+        | .error e =>
+          IO.eprintln s!"{path}: {e}"
+          return 1
+      IO.FS.writeFile (out ++ ".ll") ir
       let dir ← vmDir
-      let gbc := out ++ ".gbc"
-      writeBytecode c gbc
-      let ir ← IO.Process.output
-        { cmd := (dir / "glorious-vm").toString, args := #["--emit-llvm", gbc] }
-      if ir.exitCode != 0 then
-        IO.eprintln s!"glorious-vm: {ir.stderr}"
-        return 1
-      IO.FS.writeFile (out ++ ".ll") ir.stdout
       -- Linked with wild where it is installed (much faster than the
       -- system's linker), else with clang's own.
       let wild ← try
