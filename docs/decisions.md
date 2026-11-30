@@ -8793,3 +8793,33 @@ compile of the same text gives. The edits were: one function added, its
 body changed, `main`'s text changed, `refuel`'s body changed, a signature
 changed, and all of it taken back (`/tmp/e3bench2.sh`).
 
+## The compiler's size after the redesign: measured, not cut to 20k
+
+docs/redesign.md ("Expected size") estimated that its steps would together
+remove about 7–8k lines, leaving the compiler under 20k. Measured at
+`2cbaaee6`, with every step done but F2: 26,407 lines of code. That counts
+every `.lean` file under `Glorious/` and `Main.lean`, without
+`Glorious/Core/` and `Glorious/Bytecode/`, blank lines and comments, the
+same measure that gives the redesign's 27.6k at `a275089e`.
+
+| Part | Lines |
+|---|---|
+| `Check/` | 11,205 |
+| `Syntax/` | 7,331 |
+| top-level `Glorious/*.lean` (Elab 1,295, Hints 940, Driver 913, the machines' runtime files) | 5,034 |
+| `Elab/` | 1,634 |
+| `Main.lean` | 729 |
+| `Lower/` | 474 |
+| all | 26,407 |
+
+What the estimate counted as removed is removed: `Infer`, `Check/Merge`
+and the levels, the decisions and their rewrites, the separate caches.
+What replaced them adds code back: adjustments recorded by node, jobs and
+their deltas, the table of ids, jobs by id. The net drop is about 1.2k.
+Nothing left is dead: every definition is named outside comments. Going
+under 20k would take either rewrites of the checker and front end that
+share their traversals, which may not reach 20k, or removing features
+(debug commands, the compile server, the unlowered fallback, the no-check
+mode). Neither is taken now. 20k stays an estimate, and this is its
+measurement.
+
