@@ -213,9 +213,9 @@ partial def runProjections (final : Bool) : M Unit := do
     -- through it, which copies it, as where it is known at once.)
     if let .ref _ inner _ ← find subject then
       if let .con .. ← find inner then
-        if let some idx ← (tryCatchThe Syntax.Said (fieldIndex inner name) fun e => throwThe Syntax.Said (e.at pos)) then
-          if let some t ← (tryCatchThe Syntax.Said (fieldType inner idx) fun e => throwThe Syntax.Said (e.at pos)) then
-            tryCatchThe Syntax.Said (unifyAt s!"the field `{← shown name}`" result t) fun e => throwThe Syntax.Said (e.at pos)
+        if let some idx ← (tryKeep (fieldIndex inner name) fun e => throwThe Syntax.Said (e.at pos)) then
+          if let some t ← (tryKeep (fieldType inner idx) fun e => throwThe Syntax.Said (e.at pos)) then
+            tryKeep (unifyAt s!"the field `{← shown name}`" result t) fun e => throwThe Syntax.Said (e.at pos)
             modify fun s => { s with fieldReads := s.fieldReads.push (id, idx), derefReads := s.derefReads.push id,
                                      dups := s.dups.push (t, { whyAt pos "reading through a reference copies the value (`replace` takes it out instead)" with kinds := [.throughRef] }) }
             continue
@@ -228,7 +228,7 @@ partial def runProjections (final : Bool) : M Unit := do
           continue
       throwThe Syntax.Said (whyAt pos s!"the field `{← shown name}` is read through a reference, and where it is read the type of what it is read from is not known: say what that is")
     let found ← if unknown then pure none else
-      match ← (tryCatchThe Syntax.Said (fieldIndex subject name) fun e => throwThe Syntax.Said (e.at pos)) with
+      match ← (tryKeep (fieldIndex subject name) fun e => throwThe Syntax.Said (e.at pos)) with
       | some idx => do
         match ← fieldType subject idx with
         | some t => pure (some (idx, t))
@@ -236,7 +236,7 @@ partial def runProjections (final : Bool) : M Unit := do
       | none => pure none
     match found with
     | some (idx, t) =>
-      tryCatchThe Syntax.Said (unifyAt s!"the field `{← shown name}`" result t) fun e => throwThe Syntax.Said (e.at pos)
+      tryKeep (unifyAt s!"the field `{← shown name}`" result t) fun e => throwThe Syntax.Said (e.at pos)
       modify fun s => { s with fieldReads := s.fieldReads.push (id, idx) }
     | none => unnamed := unnamed.push (subject, name, result, id, pos)
   if final then
@@ -253,9 +253,9 @@ partial def runProjections (final : Bool) : M Unit := do
     let (subject, through) ← match ← find subject with
       | .ref _ inner _ => pure (if id != 0 then (inner, true) else (subject, false))
       | _ => pure (subject, false)
-    match ← (tryCatchThe Syntax.Said (fieldType subject idx) fun e => throwThe Syntax.Said (e.at pos)) with
+    match ← (tryKeep (fieldType subject idx) fun e => throwThe Syntax.Said (e.at pos)) with
     | some t =>
-      tryCatchThe Syntax.Said (unifyAt s!"the field `.{idx}`" result t) fun e => throwThe Syntax.Said (e.at pos)
+      tryKeep (unifyAt s!"the field `.{idx}`" result t) fun e => throwThe Syntax.Said (e.at pos)
       if through then
         modify fun s =>
           { s with derefReads := s.derefReads.push id,
@@ -600,7 +600,7 @@ def settleAssocs : M Unit := do
   let mut left : Array (TyHead × Ty × TyHead × Ty × FnName × Option Syntax.Here) := #[]
   for (tr, subject, name, a, owner, pos) in uses do
     let fit := fun (what : String) (found : Ty) => do
-      tryCatchThe Syntax.Said (unifyAt what found a) fun e => throwThe Syntax.Said (e.at pos)
+      tryKeep (unifyAt what found a) fun e => throwThe Syntax.Said (e.at pos)
     -- (Asked before of the same type, all known: the same answer.)
     let zsubject ← zonk subject
     let subjectKey ← tyKey zsubject

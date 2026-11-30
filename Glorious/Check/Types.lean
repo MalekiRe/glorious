@@ -1283,6 +1283,15 @@ def timedM {α : Type} (label : String) (act : M α) : M α := fun s =>
   let (t0, s) := Trace.clock s
   Trace.span label t0 (act.run s)
 
+/-- `act`, or where it stops, `handle` with why, from the state it stopped
+at: unlike `tryCatch`, the state it began with is not held while it runs
+(`EStateM.Backtrackable`), so it is changed in place. For an action that
+changes nothing before it can stop, the same. -/
+@[inline] def tryKeep {α : Type} (act : M α) (handle : Syntax.Said → M α) : M α := fun s =>
+  match act s with
+  | .ok a s => .ok a s
+  | .error e s => handle e s
+
 /-- A message is what stops the checker, with nothing found. -/
 instance : MonadExceptOf String M where
   throw msg := throwThe Syntax.Said { msg }
@@ -1331,7 +1340,7 @@ after as it was. -/
 def withBody {α : Type} (b : Flat.Body) (act : M α) : M α := do
   let before := (← get).body
   modify fun s => { s with body := b }
-  tryCatchThe Syntax.Said (do
+  tryKeep (do
       let r ← act
       modify fun s => { s with body := before }
       pure r) fun e => do

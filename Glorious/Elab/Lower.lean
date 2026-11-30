@@ -114,6 +114,38 @@ shared, and hashed as trees they took half a second on covey/states2). -/
 @[implemented_by dictsKeyImpl] def dictsKey (ds : List (Nat × List DictE)) : UInt64 :=
   ds.foldl (fun h x => h + hash x) 0
 
+private unsafe def dictFactsU (tr : TraitInfo) (d : DictE) : StateM (Std.HashMap USize UInt64) UInt64 := do
+  let a := ptrAddrUnsafe d
+  if let some h := (← get)[a]? then return h
+  let known := (tr.knownOf[a]?).map fun n => (n, tr.knownPool[n]?)
+  let own := hash (known, tr.dictTypes[a]?)
+  let h ← match d with
+    | .param k => pure (mixHash own (hash (0, k)))
+    | .impl fn subs =>
+      let start := mixHash own (hash (1, fn, tr.implsAt[fn]?))
+      subs.foldlM (fun (h : UInt64) s => do pure (mixHash h (← dictFactsU tr s))) start
+  modify (·.insert a h)
+  pure h
+
+private unsafe def factsOfImpl (tr : TraitInfo) (drops : List (DropSite × Nat)) (b : Flat.Body) : UInt64 :=
+  let dicts := fun (id : Nat) => (tr.dictsAt.getD id []).mapM (dictFactsU tr)
+  (do
+    let mut h : UInt64 := 0
+    for id in b.callIdsClauses b.roots do
+      h := h + hash (id, tr.methodsAt[id]?, ← dicts id)
+    for (site, id) in drops do
+      h := h + hash (site, id, ← dicts id)
+    pure h : StateM (Std.HashMap USize UInt64) UInt64).run' {}
+
+/-- What lowering a function whose body is `b` reads of what the checker
+said (`TraitInfo`), as a hash whatever order it is in: for each call in it,
+the implementations it is given (each as what it is made of, which number
+the checker gave it, what its type parameters are, and what functions it
+gives) and the trait's function chosen; and each place in it where
+something is destroyed (`drops`, the function's own), with how. -/
+@[implemented_by factsOfImpl] def factsOf (tr : TraitInfo) (drops : List (DropSite × Nat)) (b : Flat.Body) : UInt64 :=
+  hash (drops, b.callIdsClauses b.roots, tr.knownPool.size)
+
 /-- A checked program to lower, with `written` its declarations (the
 effects with the types they declare). -/
 def lowering (b : Blocks) (written : List Item) (items : List Syntax.Item) : Except String Lowering := do
@@ -128,21 +160,30 @@ def lowering (b : Blocks) (written : List Item) (items : List Syntax.Item) : Exc
   let mut aliasUses : Std.HashMap FnName (List FnName) := {}
   -- (Each function by the item it is written in; an implementation's by the
   -- implementation and its name.)
+  -- (With what lowering it reads of what the checker said, `factsOf`.)
+  let dropsBy : Std.HashMap FnName (List (DropSite × Nat)) := tr.drops.foldl (fun m (site, id) =>
+    m.insert site.owner ((site, id) :: m.getD site.owner [])) {}
   let mut srcKeys : Std.HashMap FnName UInt64 := {}
   for item in items do
     let h := hash item
     match item with
-    | .fn name .. => srcKeys := srcKeys.insert (fnOf names name) h
+    | .fn name _ _ _ body =>
+      let f := fnOf names name
+      srcKeys := srcKeys.insert f (mixHash h (factsOf tr (dropsBy.getD f []) body))
     | .impl { trait := trait, head := head, methods := methods, .. } =>
       srcKeys := srcKeys.insert (fnOf names (Syntax.implDictName trait.spelled head)) h
       for m in methods do
-        if let .fn mname .. := m then srcKeys := srcKeys.insert (fnOf names (implFnName trait.spelled head mname)) (mixHash h (hash mname))
+        if let .fn mname _ _ _ body := m then
+          let f := fnOf names (implFnName trait.spelled head mname)
+          srcKeys := srcKeys.insert f (mixHash (mixHash h (hash mname)) (factsOf tr (dropsBy.getD f []) body))
     | _ => pure ()
-  -- (Of what the checker said, each part summed entry by entry: the same
-  -- whatever order it was gathered in.)
+  -- (What every function is lowered with, each part summed entry by entry:
+  -- the same whatever order it was gathered in. The effects declared, the
+  -- instances of effects the checker found at each site, and how many
+  -- implementations it numbered, after which the lowering numbers its own.)
   let sum := fun {α : Type} [Hashable α] (xs : List α) => xs.foldl (fun h x => h + hash x) (0 : UInt64)
-  let globalKey := hash [dictsKey tr.dicts, sum tr.methods, sum tr.bounded, sum tr.impls, sum tr.drops,
-    sum tr.destroys, hash tr.knownPool, sum b.sites, sum b.siteTypes, hash written]
+  let effects := written.filter fun | .effect .. => true | _ => false
+  let globalKey := hash [tr.knownPool.size.toUInt64, sum b.sites, sum b.siteTypes, hash effects]
   for part in items.flatMap (untraitItem tr) ++ untraitExtra tr do
     match part with
     | .item item =>

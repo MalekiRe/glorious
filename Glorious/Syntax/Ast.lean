@@ -514,8 +514,14 @@ instance : Hashable Names := ⟨fun t => hash t.infos⟩
 def Names.intern (t : Names) (text : String) (library : Bool := false) (copyOf : Option Nat := none) : Names :=
   match t.ids[text]? with
   -- (A builtin name the library declares: the library's.)
-  | some i => if library && i < builtinNames.size && !((t.infos[i]?).any (·.library)) then
-      { t with infos := t.infos.modify i ({ · with library := true }) } else t
+  -- (And a name a table kept from before has, as this one says it: the
+  -- library's, a copy of another, `Names.rebase`.)
+  | some i =>
+    let had := (t.infos[i]?).getD { text }
+    if (library && !had.library) || (copyOf.isSome && had.copyOf.isNone) then
+      { t with infos := t.infos.modify i fun info =>
+          { info with library := info.library || library, copyOf := info.copyOf <|> copyOf } }
+    else t
   | none => { infos := t.infos.push { text, library, copyOf }, ids := t.ids.insert text t.infos.size }
 
 /-- The table with `text` in it, and its number. -/
@@ -558,9 +564,17 @@ def Names.root (t : Names) (text : String) : String := Id.run do
     | none => break
   pure out
 
-/-- Does `t` begin with every name of `s`, at the same numbers? -/
+/-- Does `t` begin with every name of `s`, at the same numbers? (By their
+texts: what else a table says of a name is the compile's, `Names.rebase`.) -/
 def Names.extends (t s : Names) : Bool :=
-  s.infos.size ≤ t.infos.size && (s.infos.zip t.infos).all fun (a, b) => a == b
+  s.infos.size ≤ t.infos.size && (s.infos.zip t.infos).all fun (a, b) => a.text == b.text
+
+/-- The table with each name at its number, and nothing else said of it:
+what a compile goes on from, saying of each name again what its program
+does (`Driver.namesOf`), so that a name keeps its number from one compile
+to the next. -/
+def Names.rebase (t : Names) : Names :=
+  { t with infos := t.infos.map fun info => { text := info.text } }
 
 /-- A function as a compile names it (a body's owner, what a stage keeps of
 it between compiles): its name, for what is said, and its number in the

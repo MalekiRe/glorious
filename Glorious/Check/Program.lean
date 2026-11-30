@@ -114,7 +114,7 @@ follow (`placeLets`). Nothing is checked again. -/
 def checkWritten (decls : List FnDecl) : M Unit := do
   -- (Refused, said from the state the group began from: what it had
   -- recorded is not another's to meet.)
-  tryCatchThe Syntax.Said (do checkGroup decls; placeLets decls) fun e => throwThe Syntax.Said e
+  tryKeep (do checkGroup decls; placeLets decls) fun e => throwThe Syntax.Said e
 
 /-- `x`, or its refusal: what it did kept, the state not put
 back (which would hold it twice, and copy what it changes). -/
@@ -409,10 +409,25 @@ is checked from and what it read of the rest of its unit
 (`checkGroupKept`). -/
 abbrev Deltas := Jobs.Table JobOut
 
+/-- Where the regions of a unit's groups are counted from, for a count that
+stood at `n` when they began: `n` rounded up to a multiple of 2^24, so that
+a few more made before them (a function added, a signature changed) leave
+where each group numbers from as it was, and what an earlier compile kept of
+the group still fits. -/
+def regionBase (n : Nat) : Nat :=
+  let q := 1 <<< 24
+  (n + q - 1) / q * q
+
+/-- Where each count stood for a unit's groups, as they number from it
+(`regionBase`): what a group's job reads of where it is checked from. -/
+def regionsFrom (s : St) : UInt64 :=
+  hash ([s.tys.size, s.rows.size, s.caps.size, s.capEdges.size, s.loans.size, s.rigidKeys.size, s.brands,
+    s.dropAsked].map regionBase)
+
 /-- Is there room for the `i`-th group of a unit that began at `pre` to
 number from where it does (`jumpedTo`): no more made already? -/
 def jumpRoom (s pre : St) (i : Nat) : Bool :=
-  let at_ := fun (n : Nat) => n + (i + 1) * runGap
+  let at_ := fun (n : Nat) => regionBase n + (i + 1) * runGap
   let room := fun (now was : Nat) => now ≤ at_ was
   room s.tys.size pre.tys.size && room s.rows.size pre.rows.size && room s.caps.size pre.caps.size
     && room s.capEdges.size pre.capEdges.size && room s.loans.size pre.loans.size
@@ -423,7 +438,7 @@ def jumpRoom (s pre : St) (i : Nat) : Bool :=
 of a unit that began at `pre` numbers from, `runGap` after the one before,
 where there is room (`jumpRoom`). -/
 def jumpedTo (s pre : St) (i : Nat) : St :=
-  let at_ := fun (n : Nat) => n + (i + 1) * runGap
+  let at_ := fun (n : Nat) => regionBase n + (i + 1) * runGap
   { s with
     tys := s.tys.jumpTo (at_ pre.tys.size), rows := s.rows.jumpTo (at_ pre.rows.size)
     caps := s.caps.jumpTo (at_ pre.caps.size), capOut := s.capOut.jumpTo (at_ pre.caps.size)
@@ -871,8 +886,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     let reachOnly := (← get).reachOnly && main?.any names.contains
     let skipped := fun (g : List FnDecl) => reachOnly && band g != 0
     let fromSt ← get
-    let sigFrom := mixHash 1 (hash [fromSt.tys.size, fromSt.rows.size, fromSt.caps.size, fromSt.capEdges.size,
-      fromSt.loans.size, fromSt.rigidKeys.size, fromSt.brands, fromSt.dropAsked])
+    let sigFrom := mixHash 1 (regionsFrom fromSt)
     let one := fun ((g, k) : List FnDecl × Nat) => do
       if skipped g then return #[]
       let got : Except Syntax.Said (Array (UInt64 × Jobs.Kept JobOut)) ← attempt (match deltas with
@@ -1017,7 +1031,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
           let keyOfCopy := fun (d : FnDecl) (at_ : Nat) =>
             let callees := ((d.body.fvClauses d.body.roots).filterMap fun n => (gl n).bind (groupOf[·]?)).eraseDups.mergeSort
             let read := callees.foldl (fun h j => mixHash h ((readKeys[j]?).getD 0)) (mixHash (groupKey declKey [d]) batch)
-            mixHash read (mixHash from_ (hash at_))
+            mixHash read (mixHash (regionsFrom pre) (hash at_))
           let start := copyAt
           groupDeltas := groupDeltas ++ (← checkEach ready.toList.zipIdx (jump := false) fun ((_, d), j) =>
             checkGroupKept kept pre (mixHash unit (hash d.name)) (groupKey 0 [d]) (keyOfCopy d (start + j)) (start + j) [d] [] localFns)

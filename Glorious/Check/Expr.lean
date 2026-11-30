@@ -221,7 +221,7 @@ def readBefore (id : Nat) (x : Ident) : M Unit := do
 def inArm {α : Type} (arm : Nat × Nat) (run : M α) : M α := do
   let outer := (← get).armPath
   modify fun s => { s with armPath := s.armPath ++ [arm] }
-  tryCatchThe Syntax.Said (do let r ← run; modify fun s => { s with armPath := outer }; pure r)
+  tryKeep (do let r ← run; modify fun s => { s with armPath := outer }; pure r)
     fun e => do modify fun s => { s with armPath := outer }; throwThe Syntax.Said e
 
 /-- Whether a comparison of `args` is of what is not copied, or of what is

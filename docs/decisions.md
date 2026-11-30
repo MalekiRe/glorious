@@ -8823,3 +8823,52 @@ share their traversals, which may not reach 20k, or removing features
 mode). Neither is taken now. 20k stays an estimate, and this is its
 measurement.
 
+## Faster compiles: what was found and changed
+
+Measured on `covey/fleet` (a Ryzen 9 5900X, 24 threads). The compile time
+reported is the compiler's alone: the program then runs for about 1.9 s.
+
+- **The state is not held across a catch.** `tryCatch` in the checker's
+  monad keeps the state it began with (`EStateM.Backtrackable`, whose save
+  is the state itself), so every array and map the action changes is copied
+  first. A catch that only says the error again, or whose action changes
+  nothing before it can stop, is now `tryKeep`, which goes on from the
+  state where the action stopped. That covers adding an implementation,
+  `unifyAt`, a match arm (`inArm`), a constant's body (`withBody`), a
+  field's type, and a bound's leaves. Declaring fleet's implementations went
+  from 0.92 s to 0.18 s. A catch that has to put the state back, such as a
+  speculative unification, still holds it.
+- **Groups number from rounded counts.** A unit's groups number from where
+  the counts stood after its signatures, rounded up to a multiple of 2^24
+  (`regionBase`). A group's job reads those rounded counts, so a function
+  added, which makes a few more types in the signatures, no longer changes
+  where every group numbers from. A kept compile after adding a function
+  now checks in 0.28 s; before, it took 1.7 s and every group was checked
+  again.
+- **A name keeps its number.** A table kept from an earlier compile is gone
+  on from where it numbers the names it has as this compile would. It is
+  compared by the names' texts only (`Names.extends`); what else it says of
+  each name (`own`, `ownOf`, `pack`, and whether it is the library's or a
+  copy) is said again by this compile (`Names.rebase`, `Names.intern`).
+  The library's names are numbered first, for any program the same way:
+  every unit but the program's own, from the first part's table. Then the
+  program's names go on from the table its last compile kept, where that
+  numbered the library alike. Before this, a kept table never went on from
+  the first part's, so names were numbered again on every compile, and a
+  function added shifted the numbers of the implementations' functions
+  written out after it.
+- **A function's lowering reads its own facts** (`Elab.factsOf`): for each
+  call, the implementations it is given and the trait's function chosen;
+  each place in it where something is destroyed. What every function is
+  lowered with is now only the effects declared, the instances found at
+  each site, and how many implementations the checker numbered. Before, it
+  was a hash of everything the checker said of the whole program, which
+  every edit changed, so no function's lowering was ever taken: 0 of 7,230
+  after adding a function. Lowering took 0.78 s on that kept compile and
+  now takes 0.09 s.
+- Hints walks each type of its declarations once (0.30 s to 0.11 s). A type
+  written twice is found among those of its trait for its type
+  (`implsByHead`), not in every implementation. Each function's typed
+  lowering at its signatures runs side by side with the others' (0.46 s to
+  0.33 s fresh).
+

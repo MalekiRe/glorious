@@ -852,8 +852,21 @@ def compileSource (src : String) (check : Bool := true)
     let fromFirst := match first with
       | .ok (_, st) => tableOf st
       | .error _ => {}
-    let earlier := checkKept.toList.flatMap (fun (_, vs) => vs.toList.map (tableOf ·.out)) ++ (stages.map (·.names)).toList
-    namesOf all resolved.info (earlier.foldl (fun b t => if t.extends b then t else b) fromFirst)
+    -- (The library's names first, numbered as for any program: every unit's
+    -- but the program's own, which what is kept of the library's units
+    -- numbers by. Then the program's, gone on from the table the last
+    -- compile of it kept, where that numbered the library's alike: a name
+    -- keeps its number from one compile to the next, and one added is a
+    -- number of its own.)
+    let own := (unitList.getLast?.map (·.1)).getD ""
+    let libraryItems := (all.foldl (fun (acc : Array Syntax.Item × Bool) item => match item with
+      | .unit k => (acc.1.push item, k == own)
+      | _ => if acc.2 then acc else (acc.1.push item, acc.2)) (#[], false)).1.toList
+    let fromLibrary := namesOf libraryItems resolved.info fromFirst.rebase
+    let base := match stages with
+      | some m => if m.names.extends fromLibrary then m.names.rebase else fromLibrary
+      | none => fromLibrary
+    namesOf all resolved.info base
   let resolved := { resolved with info := { resolved.info with names } }
   -- (Each name a body names that the table has, by its number from here on.)
   let all := Trace.timed "number names" fun _ => all.map (Syntax.Flat.Item.numbered names)
@@ -928,9 +941,10 @@ def compileSource (src : String) (check : Bool := true)
   let (all, lowered) ← Trace.timed "lower what main reaches" fun _ => do
     match lowering with
     | some L =>
-      let st ← L.reach { L.start with kept := m.lower } (roots.filterMap L.names.fn?)
+      let st ← Trace.timed "lower: reach" fun _ => L.reach { L.start with kept := m.lower } (roots.filterMap L.names.fn?)
       -- (And the coercions applied in what they reach.)
-      pure (Elab.reachable st.names roots (L.items st), some st)
+      let items := Trace.timed "lower: items" fun _ => L.items st
+      pure (Trace.timed "lower: reachable" fun _ => Elab.reachable st.names roots items, some st)
     | none => pure (Elab.reachable resolved.info.names roots all, none)
   -- (Only they and what they reach: what `main` reaches is elaborated below.
   -- Taken from the first of them, as a program is from `main`; beside what

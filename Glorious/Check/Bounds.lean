@@ -1202,7 +1202,7 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
       pure ((← get).patterned && (← severalFor b.trait.head ((← headFor b.trait.head (← find self)).map (·.1))))
     if args.isEmpty && !several then split := split.push b
     else
-      let key ← tryCatchThe Syntax.Said (implKey b.trait.head self args) fun e =>
+      let key ← tryKeep (implKey b.trait.head self args) fun e =>
         throwThe Syntax.Said ((e.at b.pos).ofFn b.owner.name)
       unless keyed.any (·.1 == key) do keyed := (key, b.trait, args) :: keyed
       split := split.push { b with trait := key, ty := self, args := args }
@@ -1239,7 +1239,7 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
     let patterned := (← get).patterned
     let leavesOf := fun (ty : Ty) => (if patterned && b.trait != Syntax.destroyKey then leavesFitting b.pos b.trait ty b.args b.owner
         else (·.map fun (tr, k, t) => (tr, k, t, [])) <$> leaves b.pos b.trait ty : M _)
-    let ls ← tryCatchThe Syntax.Said (timedM "bounds: leaves" (leavesOf b.ty)) fun e =>
+    let ls ← tryKeep (timedM "bounds: leaves" (leavesOf b.ty)) fun e =>
       if b.trait == Syntax.destroyKey then pure [] else do
         dotOwnInstead b.call b.trait b.ty e
         throwThe Syntax.Said (e.ofFn b.owner.name)

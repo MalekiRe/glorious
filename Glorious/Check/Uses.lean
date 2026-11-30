@@ -1758,7 +1758,7 @@ def countUsesNow : M Unit := do
   modify fun s => { s with escapesLater := #[] }
   for (brand, what, roots, amb, pos) in escapes do
     modify fun s => { s with pos := pos }
-    tryCatchThe Syntax.Said (escapeSearch brand what roots amb) fun e => throwThe Syntax.Said (e.at pos)
+    tryKeep (escapeSearch brand what roots amb) fun e => throwThe Syntax.Said (e.at pos)
   let later := (← get).usesLater
   modify fun s => { s with usesLater := #[] }
   for u in later do

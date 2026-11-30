@@ -336,34 +336,54 @@ def lowered (C : Types) (p : Program) (kept : Option TypedJobs := none) : L (Pro
   let statics := p.statics.toArray
   let bytesOf := fun (i : Int) => ((hash (statics[i.toNat]?)).toNat : Int)
   let global := hash (C.datas.foldl (fun h d => h + hash d) (0 : UInt64), C.ops.foldl (fun h o => h + hash o) (0 : UInt64))
+  let cache ← get
+  -- Each function at each of its signatures, on its own: none reads
+  -- another's, so they are lowered side by side, a run of them a task, each
+  -- with the layouts found so far.
+  let one : Core.Fn × List SigEntry × Nat → Except String (List (List Clause) × Array (UInt64 × Jobs.Kept TypedKept)) := fun x =>
+    let (F, es, fn) := (x.1, x.2.1, x.2.2)
+    (do
+      let mut atSigs : Array (List Clause) := #[]
+      let mut made : Array (UInt64 × Jobs.Kept TypedKept) := #[]
+      -- (What it is made of, hashed once for all its signatures.)
+      let madeOf := if es.isEmpty || kept.isNone then 0 else hash (F.clauses.map fun c => { c with body := p.keyed sids c.body })
+      for e in es do
+        let (key, own) := if kept.isNone then (0, 0) else
+          (mixHash ((sids[fn]?).getD (hash fn)) (hash e.sig), mixHash madeOf (hash e.hints))
+        let reads := #[(⟨Jobs.Stage.typedWith, 0⟩, global)]
+        let taken := kept.bind fun t => (t[key]?).bind (·.find? fun k => k.own == own && k.reads == reads)
+        let (cs, asks) ← match taken with
+          | some k =>
+            -- (Kept as it was, the same object: written again, it points
+            -- into what was read.)
+            made := made.push (key, k)
+            pure (k.out.clauses.map (fun c => { c with body := c.body.mapStatics fun h => staticAt.getD h h }),
+              k.out.asks.map (·.mapFn fun s => bySid.getD s.toUInt64 s))
+          | none => do
+            let (cs, asks) ← tryCatch ((lowerClauses C e F.clauses).run #[]) fun err => throw s!"{err} (in function {fn}, {(p.names[fn]?).getD "?"})"
+            if kept.isSome then
+              let out : TypedKept := ⟨cs.map (fun c => { c with body := c.body.mapStatics bytesOf }),
+                asks.map (·.mapFn fun g => ((sids[g]?).getD (hash g)).toNat)⟩
+              made := made.push (key, { own, reads, hash := mixHash own global, out })
+            pure (cs, asks)
+        atSigs := atSigs.push (cs.map fun c => { c with body := c.body.mapFns fun k => (asks[k]?).map (·.target C U) |>.getD k })
+      pure (atSigs.toList, made) : L (List (List Clause) × Array (UInt64 × Jobs.Kept TypedKept))).run' cache
+  let work := (p.fns.toList.zip sigs.toList).zipIdx.map fun ((F, es), fn) => (F, es, fn)
+  let runs := (List.range 32).filterMap fun r =>
+    let size := (work.length + 31) / 32
+    match (work.drop (r * size)).take size with
+    | [] => none
+    | run => some run
+  let tasks := runs.map fun run => Task.spawn fun _ => run.mapM one
   let mut lowers : Array (List (List Clause)) := #[]
   let mut made : TypedJobs := {}
-  for ((F, es), fn) in (p.fns.toList.zip sigs.toList).zipIdx do
-    let mut atSigs : Array (List Clause) := #[]
-    -- (What it is made of, hashed once for all its signatures.)
-    let madeOf := if es.isEmpty || kept.isNone then 0 else hash (F.clauses.map fun c => { c with body := p.keyed sids c.body })
-    for e in es do
-      let (key, own) := if kept.isNone then (0, 0) else
-        (mixHash ((sids[fn]?).getD (hash fn)) (hash e.sig), mixHash madeOf (hash e.hints))
-      let reads := #[(⟨Jobs.Stage.typedWith, 0⟩, global)]
-      let taken := kept.bind fun t => (t[key]?).bind (·.find? fun k => k.own == own && k.reads == reads)
-      let (cs, asks) ← match taken with
-        | some k =>
-          -- (Kept as it was, the same object: written again, it points into
-          -- what was read.)
-          made := made.put key k
-          pure (k.out.clauses.map (fun c => { c with body := c.body.mapStatics fun h => staticAt.getD h h }),
-            k.out.asks.map (·.mapFn fun s => bySid.getD s.toUInt64 s))
-        | none => do
-          let (cs, asks) ← tryCatch ((lowerClauses C e F.clauses).run #[]) fun err => throw s!"{err} (in function {fn}, {(p.names[fn]?).getD "?"})"
-          if kept.isSome then
-            let out : TypedKept := ⟨cs.map (fun c => { c with body := c.body.mapStatics bytesOf }),
-              asks.map (·.mapFn fun g => ((sids[g]?).getD (hash g)).toNat)⟩
-            let job : Jobs.Kept TypedKept := { own, reads, hash := mixHash own global, out }
-            made := made.put key job
-          pure (cs, asks)
-      atSigs := atSigs.push (cs.map fun c => { c with body := c.body.mapFns fun k => (asks[k]?).map (·.target C U) |>.getD k })
-    lowers := lowers.push atSigs.toList
+  for task in tasks do
+    let done ← match task.get with
+      | .ok done => pure done
+      | .error e => throw e
+    for (atSigs, mine) in done do
+      lowers := lowers.push atSigs
+      made := mine.foldl (fun t (key, k) => t.put key k) made
   let all := lowers.toList
   let (main, asks) ← (lowerTm C [] #[] p.main C.mainHints).run #[]
   let main := main.mapFns fun k => (asks[k]?).map (·.target C U) |>.getD k

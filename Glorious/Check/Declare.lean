@@ -790,7 +790,11 @@ def addImpl (im : ImplDecl) (arity : Nat) : M Unit := do
   let what := s!"`impl {tr.shown} for {head}`"
   if (← get).kimpls.has tr head then
     throw s!"`{tr.shown}` is implemented twice for `{head}`"
-  if let some other := (← get).impls.find? fun I => I.trait == tr && I.head == head then
+  -- (Among those of its trait's name for its type: `implsByHead`.)
+  let st ← get
+  let same := ((st.implsByHead.getD (st.headOf base, head) #[]).filterMap (st.impls[·]?)).find? fun I =>
+    I.trait == tr && I.head == head
+  if let some other := same then
     unless fixed.isEmpty && other.fixed.isEmpty do
       throw s!"{what}: `{head}` already has an implementation of `{base}`, under this name or another of its names; a type has one"
 
@@ -811,7 +815,8 @@ def addImpl (im : ImplDecl) (arity : Nat) : M Unit := do
       | some t => t
       | none => (((params[j]?).bind fun p => pvars.lookup p).map Ty.var).getD (.var 0)
   let mine := patternOf targs fixed args pvars
-  for other in ← implsOfHead tr.head head do
+  let others ← implsOfHead tr.head head
+  for other in others do
     if other.targs.length == targs.length then
       let theirs := patternOf other.targs other.fixed other.params other.pvars
       let narrower := (Ty.fitsAll (other.pvars.map (·.2)) theirs mine []).isSome
@@ -876,8 +881,9 @@ def declareTraits (items : List Item)
     (modify fun s => { s with declFailed := s.declFailed.push ([i.head.spell], e) } : M Unit)
   let read ← each (items.filterMap fun | .impl i => some i | _ => none) fun i => do
     tryCatchThe Syntax.Said (do pure #[(i, ← declareImpl i)]) fun e => do refused i e; pure #[]
+  -- (Not put back where one is refused: it changes nothing before it is.)
   for (i, im, arity) in read do
-    tryCatchThe Syntax.Said (addImpl im arity) (refused i)
+    tryKeep (addImpl im arity) (refused i)
   -- Every type can be destroyed: by nothing at all, by its own `Drop` and
   -- then its parts', or part by part. Said as an implementation for each
   -- type, on condition that each type parameter can be destroyed, and that

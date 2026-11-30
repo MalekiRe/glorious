@@ -218,7 +218,7 @@ end
 
 /-- Unify, reporting a failure as a mismatch between what was expected and found. -/
 def unifyAt (what : String) (expected actual : Ty) : M Unit := do
-  tryCatchThe Syntax.Said (unify expected actual) fun e => do
+  tryKeep (unify expected actual) fun e => do
     let detail := if e.kinds.any ([.occurs, .unhandled, .lifetime].contains ·) then s!" ({e.msg})" else ""
     let (expected, actual) := (← zonk expected, ← zonk actual)
     let (wanted, given) := (showTy expected, showTy actual)

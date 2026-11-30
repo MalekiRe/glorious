@@ -1107,6 +1107,10 @@ partial def declsFor (d : Decls) (types : List Ty) (rows : List (Nat × List Ty)
   let mut seenOps : Std.HashSet (Nat × List Ty) := {}
   let mut todo := types
   let mut opsTodo := rows
+  -- (Each type gone through once however often it is named: the same
+  -- object is seen by where it is, each held so that no other is made there.)
+  let mut walked : Std.HashSet USize := {}
+  let mut held : Array Ty := #[]
   let written := fun (vars : Binds) (w : TypeExpr) =>
     match tyOf d vars w with
     | some t => Except.ok t
@@ -1127,6 +1131,9 @@ partial def declsFor (d : Decls) (types : List Ty) (rows : List (Nat × List Ty)
       match todo with
       | t :: rest =>
         todo := rest
+        if walked.contains (addrOf t) then continue
+        walked := walked.insert (addrOf t)
+        held := held.push t
         match t with
         | .data name args =>
           todo := args ++ todo
@@ -1157,10 +1164,10 @@ def typesOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (node
     (implTypes : Std.HashMap Syntax.FnName (List (String × TypeExpr)) := {})
     (projTypes : Std.HashMap Syntax.FnName (List ((Nat × String) × TypeExpr)) := {}) :
     Except String Types := do
-  let env ← envOf items out names nodeTys nodeInsts implTypes projTypes
+  let env ← Trace.timed "types: env" fun _ => envOf items out names nodeTys nodeInsts implTypes projTypes
   let p := out.program
   -- (`main`: run with nothing, performing nothing.)
-  let (w, mainTy) := go env 0 p.fns.size 0 { binds := [(.settled, .unit)] } p.main
+  let (w, mainTy) := Trace.timed "types: main" fun _ => go env 0 p.fns.size 0 { binds := [(.settled, .unit)] } p.main
   let some mainTy := mainTy | throw "what `main` gives is not found"
   let localOf : Std.HashMap Nat Nat := w.hintAt.fold (fun m i h => m.insert h i) {}
   let mainHints ← w.hints.toList.zipIdx.mapM fun (h, k) => match h with
@@ -1195,10 +1202,10 @@ def typesOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (node
       if let some d := p.drops.lookup fn then
         todo := todo ++ [(d, dropSig sig)]
     | [] => pure ()
-  let types := mainTy :: mainHints.flatMap hintTypes ++ sigs.toList.flatMap fun e =>
+  let types := Trace.timed "types: all" fun _ => mainTy :: mainHints.flatMap hintTypes ++ sigs.toList.flatMap fun e =>
     e.sig.caps ++ e.sig.params ++ [e.sig.ret] ++ e.sig.eff.flatMap (·.2) ++ e.hints.flatMap (·.flatMap hintTypes)
   let rows := sigs.toList.flatMap fun e => e.sig.eff ++ e.hints.flatMap (·.flatMap hintOps)
-  let (datas, ops) ← declsFor env.decls types (rows ++ mainHints.flatMap hintOps)
+  let (datas, ops) ← Trace.timed "types: decls" fun _ => declsFor env.decls types (rows ++ mainHints.flatMap hintOps)
   pure (Types.withIndex ⟨sigs, datas, ops, mainHints, #[]⟩)
 where
   hintTypes : Hint → List Ty
