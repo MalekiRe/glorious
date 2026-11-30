@@ -8892,3 +8892,30 @@ reported is the compiler's alone: the program then runs for about 1.9 s.
 A kept compile of fleet after adding a function went from 3.0 s at the
 start of this work to 1.2 s; a fresh compile from 7.6 s to about 6 s.
 
+## The checker keeps a unit whole, and its jobs
+
+Now that each of a unit's jobs is kept on its own, with what it read
+(`Check.Deltas`: the declarations, the signatures, each group, each copy),
+the checker keeps of a unit only its state after all of it (`Check.Kept`,
+taken where the unit and those before it are as they were). The states it
+also kept were taken where a prefix of the unit was the same: after the
+declarations, after the groups up to one, and after the implementations'
+functions up to one. Those states, and the code that took them and put the
+later functions' bodies back (`look`, `restore`, `forKeeping`), are gone.
+Every unit's jobs are kept, not only the program's own unit's, so a
+program's module that is a file of its own (covey's `ecs`) is checked again
+only in the jobs an edit of it reaches. The implementations' functions are
+checked on each compile of a unit that is not kept whole (fleet's take
+5 ms).
+
+What a compile keeps is read from the build directory alone: the checker's
+states are no longer also handed from one compile to the next in the same
+process (`compileFile`'s `checkKept`, the server's and `watch`'s copies).
+
+Each group's record of the bodies its count of uses followed
+(`St.followed`) is its own: it was put on the state after each job and grew
+to 68,000 entries over fleet, each job's first push copying it.
+A declared type's constructors, and an operation's types, at their
+arguments are found by index (`Types.findData`, `Types.findOp`), not by
+going through the list of them.
+

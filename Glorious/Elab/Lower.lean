@@ -252,7 +252,7 @@ def Lowering.reachWith (L : Lowering) (st : Lowered) (roots : List FnName) : Opt
       | none => (L.srcKeys[x]?).map fun h => hash h
     let reads : Array (Jobs.Id × UInt64) := #[(⟨Jobs.Stage.lowerWith, 0⟩, L.globalKey), (⟨Jobs.Stage.lowerAfter, 0⟩, st.chain)]
     if let some own := src then
-      if let some job := (st.kept[x.id.toUInt64]?).bind (·.find? fun k => k.own == own && k.reads == reads) then
+      if let some job := st.kept.take? x.id.toUInt64 own reads then
           let k := job.out
           let copies0 := st.copies
           st := { st with copies := {} }

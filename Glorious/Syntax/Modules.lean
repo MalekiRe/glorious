@@ -1730,7 +1730,7 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
       let (key, own) := (hash u.path, hash fitems)
       let reads : Array (Jobs.Id × UInt64) :=
         #[(⟨Jobs.Stage.modulesDeclare, 0⟩, declaredKey), (⟨Jobs.Stage.resolveAt, 0⟩, hash (before.fresh, before.made))]
-      match kept.bind fun t => (t[key]?).bind (·.find? fun k => k.own == own && k.reads == reads) with
+      match kept.bind (·.take? key own reads) with
       | some k =>
         let (items, m) := k.out
         modify fun s => { s with edges := m.edges ++ s.edges, homes := m.homes ++ s.homes,

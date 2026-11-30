@@ -38,7 +38,7 @@ partial def undecided (C : Types) : Ty → L Bool
         | [t, .data len []] => if len != lenBase then undecided C t else pure false
         | _ => (args.take 1).anyM (undecided C)
     if ← holdsM C name args then return false
-    match findData C.datas name args with
+    match C.findData name args with
     | some ctors => ctors.anyM fun (_, fs) => fs.anyM (undecided C)
     | none => pure false
   | _ => pure false
@@ -147,7 +147,7 @@ def handlerFns (C : Types) (Γ : Env) (ret : Nat) (ops : List (Nat × Nat))
     | _ => []
   let ret ← ask (.at ret Cs σ ρ)
   let ops ← (ops.zip H).mapM fun ((op, arm), (_, targs)) => do
-    let Ps := match findOp C.ops op targs with
+    let Ps := match C.findOp op targs with
       | some (Ps, _) => Ps
       | none => []
     pure (op, ← ask (.at arm Cs Ps ρ))
@@ -189,7 +189,7 @@ partial def lowerTm (C : Types) (ε : Row) : Env → Tm → List Hint → LT Tm
   | _, .raise op args, _ => pure (.raise op args)
   | Γ, .perform op args body, hs => do
     let targs ← need (ε.lookup op) "an operation performed where it may not be"
-    let some (_, some σ) := findOp C.ops op targs | throw "an operation without its type"
+    let some (_, some σ) := C.findOp op targs | throw "an operation without its type"
     pure (.perform op args (← lowerTm C ε (Γ.push σ) body hs))
   | Γ, .label thunk body, hs => do
     let some (.fn _ σ ..) := aTy Γ thunk | throw "a label's scope not callable"
@@ -352,7 +352,7 @@ def lowered (C : Types) (p : Program) (kept : Option TypedJobs := none) : L (Pro
         let (key, own) := if kept.isNone then (0, 0) else
           (mixHash ((sids[fn]?).getD (hash fn)) (hash e.sig), mixHash madeOf (hash e.hints))
         let reads := #[(⟨Jobs.Stage.typedWith, 0⟩, global)]
-        let taken := kept.bind fun t => (t[key]?).bind (·.find? fun k => k.own == own && k.reads == reads)
+        let taken := kept.bind (·.take? key own reads)
         let (cs, asks) ← match taken with
           | some k =>
             -- (Kept as it was, the same object: written again, it points

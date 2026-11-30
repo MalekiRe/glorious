@@ -17,7 +17,6 @@ job_part JobOut9 outPart9 putPart9 clearPart9 restorePart9 [
   fnBounds : ListO (FnName × Nat),
   impls : Array ImplDecl,
   fnBodies : MapO FnName Flat.Body,
-  followed : Array Nat,
   declFailed : Array (List String × Syntax.Said),
   tyIds : MapO UInt64 Syntax.Node]
 

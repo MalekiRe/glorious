@@ -112,13 +112,18 @@ def Table.findM? {α : Type} {m : Type → Type} [Monad m] (t : Table α) (key o
       if ← k.reads.allM fun (id, h) => do pure ((← now id) == some h) then return some k
   pure none
 
+/-- The job of `key` as kept, where its own input is `own` and it read what
+`reads` says it reads now: all known before it runs. -/
+def Table.take? {α : Type} (t : Table α) (key own : UInt64) (reads : Array (Id × UInt64)) : Option (Kept α) :=
+  (t[key]?).bind (·.find? fun k => k.own == own && k.reads == reads)
+
 /-- The job of `key` whose own input is `own` and whose reads are all known
 before it runs (`reads`, with what each is now): what `t` kept of it, else
 what `make` makes; with the job, for the next compile. Its result's hash is
 what it was made from (`hashOf`, where a job reads it). -/
 def Table.run {α : Type} (t : Table α) (key own : UInt64) (reads : Array (Id × UInt64)) (make : Unit → α)
     (hashOf : α → UInt64 := fun _ => mixHash own (hash reads)) : α × Kept α :=
-  match (t[key]?).bind (·.find? fun k => k.own == own && k.reads == reads) with
+  match t.take? key own reads with
   | some k => (k.out, k)
   | none => let out := make (); (out, { own, reads, hash := hashOf out, out })
 
@@ -126,7 +131,7 @@ def Table.run {α : Type} (t : Table α) (key own : UInt64) (reads : Array (Id �
 def Table.runE {α ε : Type} (t : Table α) (key own : UInt64) (reads : Array (Id × UInt64))
     (make : Unit → Except ε α) (hashOf : α → UInt64 := fun _ => mixHash own (hash reads)) :
     Except ε (α × Kept α) :=
-  match (t[key]?).bind (·.find? fun k => k.own == own && k.reads == reads) with
+  match t.take? key own reads with
   | some k => .ok (k.out, k)
   | none => do let out ← make (); pure (out, { own, reads, hash := hashOf out, out })
 

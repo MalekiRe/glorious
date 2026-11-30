@@ -99,13 +99,19 @@ structure Types where
   mainHints : List Hint
   /-- Where in `sigs` each function's signatures are (`Types.withIndex`). -/
   byFn : Array (List Nat) := #[]
+  /-- Each declared type's constructors at its arguments, and each
+  operation's payload and result at its effect's (`Types.withIndex`). -/
+  dataAt : Std.HashMap (Nat × List Ty) (List (Nat × List Ty)) := {}
+  opAt : Std.HashMap (Nat × List Ty) (List Ty × Option Ty) := {}
 
 /-- Each function's signatures, where they are in `sigs`. -/
 def Types.withIndex (C : Types) : Types :=
   let n := C.sigs.foldl (fun m e => max m (e.fn + 1)) 0
   let byFn := (C.sigs.toList.zipIdx.foldr (fun (e, i) (acc : Array (List Nat)) =>
     acc.modify e.fn (i :: ·)) (Array.replicate n []))
-  { C with byFn }
+  let dataAt := C.datas.foldl (fun m d => m.insertIfNew (d.name, d.args) d.ctors) {}
+  let opAt := C.ops.foldl (fun m o => m.insertIfNew (o.op, o.args) (o.payload, o.result)) {}
+  { C with byFn, dataAt, opAt }
 
 /-- The signatures of `fn`. -/
 def Types.sigsOf (C : Types) (fn : Nat) : List SigEntry :=
@@ -113,12 +119,14 @@ def Types.sigsOf (C : Types) (fn : Nat) : List SigEntry :=
   else ((C.byFn[fn]?).getD []).filterMap fun i => C.sigs[i]?
 
 /-- A declared type's constructors at these arguments. -/
-def findData (ds : List DataInst) (name : Nat) (args : List Ty) : Option (List (Nat × List Ty)) :=
-  (ds.find? fun d => d.name == name && d.args == args).map (·.ctors)
+def Types.findData (C : Types) (name : Nat) (args : List Ty) : Option (List (Nat × List Ty)) :=
+  if C.dataAt.isEmpty then (C.datas.find? fun d => d.name == name && d.args == args).map (·.ctors)
+  else C.dataAt[(name, args)]?
 
 /-- An operation's payload and result at its effect's arguments. -/
-def findOp (os : List OpInst) (op : Nat) (args : List Ty) : Option (List Ty × Option Ty) :=
-  (os.find? fun o => o.op == op && o.args == args).map fun o => (o.payload, o.result)
+def Types.findOp (C : Types) (op : Nat) (args : List Ty) : Option (List Ty × Option Ty) :=
+  if C.opAt.isEmpty then (C.ops.find? fun o => o.op == op && o.args == args).map fun o => (o.payload, o.result)
+  else C.opAt[(op, args)]?
 
 /-- The fields of the `[T; N]` constructor `tag` builds, if it is that of these
 arguments. -/
@@ -130,7 +138,7 @@ def fixedFields (tag : Nat) : List Ty → Option (List Ty)
 /-- The field types of a constructor of a declared type, or of a `[T; N]`. -/
 def Types.fields (C : Types) (tag name : Nat) (args : List Ty) : Option (List Ty) :=
   if name = fixedName then fixedFields tag args
-  else (findData C.datas name args).bind (·.lookup tag)
+  else (C.findData name args).bind (·.lookup tag)
 
 /-- The field types of constructor `tag` at a type, if it is a constructor of
 that type. -/
@@ -149,7 +157,7 @@ def fieldsOf (C : Types) : Ty → Option (List Ty)
       | [_, .data len []] => fixedFields (fixedBase + (len - lenBase)) args
       | _ => none
     else
-      match findData C.datas name args with
+      match C.findData name args with
       | some ((_, Fs) :: rest) => if rest.all (fun c => c.2 == Fs) then some Fs else none
       | _ => none
   | _ => none

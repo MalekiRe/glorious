@@ -1140,7 +1140,8 @@ structure St where
   projAt : Std.HashMap Nat (Nat × String × List Ty) := {}
   /-- The functions whose bodies a count of uses followed (`pathUses`), by
   their numbers, in the order followed, `0` (no name's) where one was not
-  finished: what a group's check read of bodies besides its own. -/
+  finished: what a group's check read of bodies besides its own. Each
+  group's own (`checkGroupKept`): not put on the state after it. -/
   followed : Array Nat := #[]
   /-- Each dictionary made in a group's bounds by what it is (its function
   and its parts, each one object): one object for each, however often it is

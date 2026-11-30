@@ -31,7 +31,7 @@ partial def heldWithin (C : Types) (seen : List (Nat × List Ty)) : Ty → List 
   | .tuple fs => fs.foldl (heldWithin C) seen
   | .data name args =>
     if seen.contains (name, args) then seen
-    else match findData C.datas name args with
+    else match C.findData name args with
       | some ctors => ctors.foldl (fun s (_, fs) => fs.foldl (heldWithin C) s) ((name, args) :: seen)
       | none => seen
   | _ => seen
@@ -40,7 +40,7 @@ partial def heldWithin (C : Types) (seen : List (Nat × List Ty)) : Ty → List 
 held by the machine wherever it is, so that a reference to one is to the same
 bytes whatever it is reached through. -/
 def holdsItself (C : Types) (name : Nat) (args : List Ty) : Bool :=
-  match findData C.datas name args with
+  match C.findData name args with
   | some ctors => (ctors.foldl (fun s (_, fs) => fs.foldl (heldWithin C) s) []).contains (name, args)
   | none => false
 
@@ -84,7 +84,7 @@ partial def layOf (C : Types) (t : Ty) : L Laid := do
         | _ => pure ⟨.held, 8, 8⟩
       else if name == anyName || (← holdsM C name args) then pure ⟨.held, 8, 8⟩
       else
-        match findData C.datas name args with
+        match C.findData name args with
         | some [(tag, fs)] =>
           let (at_, size, align) := placeFields 0 (← fs.mapM (layOf C))
           pure ⟨.fields tag at_, alignUp size align, align⟩

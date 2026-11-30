@@ -274,14 +274,12 @@ def keptIn {α : Type} [Nonempty α] (fresh : Bool) (file : System.FilePath) (ke
 
 /-- Compile the program at `path`, with the modules it has in other files,
 taking what earlier compiles kept (`GLORIOUS_FRESH` set: nothing is read). -/
-def compileFile (path : String) (checkKept : Check.Kept := {})
-    (reachOnly : Bool := false) : IO (Except String Compiled) := do
+def compileFile (path : String) (reachOnly : Bool := false) : IO (Except String Compiled) := do
   let fresh := (← IO.getEnv "GLORIOUS_FRESH").isSome
   let dir ← Target.dirOf path
   let library ← Target.libraryDir
   -- (And what any program kept of the library's modules, checked first.)
   let libraryKept ← keptIn fresh (library / "units") "units" ({} : Check.Kept)
-  let checkKept := Jobs.Table.merge libraryKept checkKept
   -- (The prelude and library as checked, by an earlier process of this
   -- compiler, for any program.)
   let firsts ← [(true, false), (true, true), (false, false), (false, true)].filterMapM fun (std, drop) => do
@@ -301,7 +299,7 @@ def compileFile (path : String) (checkKept : Check.Kept := {})
   let text ← IO.FS.readFile path
   let files ← moduleFiles path
   let result ← Trace.timedIO "compile" (IO.lazyPure fun _ =>
-    compileSource text true files (few := true) checkKept firsts preludeKept (reachOnly := reachOnly)
+    compileSource text true files (few := true) libraryKept firsts preludeKept (reachOnly := reachOnly)
       (stages := some stages))
   -- (Of a compile of what `main` reaches alone, nothing is kept: the one
   -- after it, of everything, keeps what it makes.)
@@ -370,20 +368,14 @@ def compileFile (path : String) (checkKept : Check.Kept := {})
 /-- The program at `path` built: what the last compile kept in the build
 directory, if it was made from the same texts by the same compiler, and
 otherwise compiled and kept (`GLORIOUS_FRESH` set: compiled whatever is kept). -/
-def buildFile (path : String) (checkKept : Option (IO.Ref (List (String × Check.Kept))) := none) :
-    IO (Except String Target.Built) := do
+def buildFile (path : String) : IO (Except String Target.Built) := do
   let dir ← Target.dirOf path
   let key ← Trace.timedIO "key of the texts" do Target.keyOf (← IO.FS.readFile path) (← moduleFiles path)
   if (← IO.getEnv "GLORIOUS_FRESH").isNone then
     if let some b ← Trace.timedIO "read the program" (Target.read dir key) then return .ok b
-  let kept ← match checkKept with
-    | some ref => pure (((← ref.get).lookup path).getD {})
-    | none => pure {}
-  match ← Trace.timedIO "compile file" (compileFile path kept) with
+  match ← Trace.timedIO "compile file" (compileFile path) with
   | .error e => pure (.error e)
   | .ok c =>
-    if let some ref := checkKept then
-      ref.modify fun ks => (path, c.checkKept) :: ks.filter (·.1 != path)
     let b := Trace.timed "bytecode" fun _ => Target.Built.of c (startLocals c)
     -- (Written while it runs.)
     keep <| Trace.timedIO "write the program" (Target.write dir key b)
@@ -444,8 +436,6 @@ partial def serve : IO UInt32 := do
   IO.FS.writeFile file s!"{port}\n{← compilerIdentity}"
   IO.println s!"glorious: serving compiles on port {port}"
   (← IO.getStdout).flush
-  -- (What the checker kept of each program, for its next compile.)
-  let kept ← IO.mkRef ([] : List (String × Check.Kept))
   repeat
     let client ← server.accept.block
     try
@@ -453,7 +443,7 @@ partial def serve : IO UInt32 := do
       let reply : ByteArray ← match String.fromUTF8? request with
         | none => pure (frame (bytesOf [1] ++ "an unreadable request".toUTF8))
         | some path =>
-          match ← buildFile path (some kept) with
+          match ← buildFile path with
           -- (Written where the asker reads it.)
           | .ok _ => do waitKept; pure (frame (bytesOf [0]))
           | .error e => pure (frame (bytesOf [1] ++ e.toUTF8))
@@ -762,7 +752,6 @@ changes, and run it, each compile as `compileFile` makes one: from what the
 build directory keeps. -/
 partial def watch (path : String) (input : List Int) : IO UInt32 := do
   let mut last : List String := []
-  let mut kept : Check.Kept := {}
   repeat
     let texts ← try
         let src ← IO.FS.readFile path
@@ -776,7 +765,7 @@ partial def watch (path : String) (input : List Int) : IO UInt32 := do
         let start ← IO.monoMsNow
         -- (What `main` reaches checked first, and run; then the rest, and
         -- what it refuses said after.)
-        match ← compileFile path kept (reachOnly := true) with
+        match ← compileFile path (reachOnly := true) with
         | .error e => IO.eprintln (errorLines s!"{path}: " e)
         | .ok c =>
           let compiled ← IO.monoMsNow
@@ -792,9 +781,7 @@ partial def watch (path : String) (input : List Int) : IO UInt32 := do
             | .halt r => IO.println (showValue c.ctorNames r.value)
             | _ => wrong ()
           (← IO.getStdout).flush
-          match ← compileFile path kept with
-          | .error e => IO.eprintln (errorLines s!"{path}: " e)
-          | .ok c => kept := c.checkKept
+          if let .error e ← compileFile path then IO.eprintln (errorLines s!"{path}: " e)
         (← IO.getStdout).flush
     IO.sleep 100
   pure 0

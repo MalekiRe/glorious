@@ -1256,7 +1256,7 @@ def typesOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (node
       let (jobKey, own) := if kept.isNone then (0, 0) else
         (mixHash (sidOf fn) (hash sig),
           mixHash ((deep[fn]?).getD 0) (hash (made.getD (fn, sig.caps) [], called.getD (fn, sig.params) [])))
-      let taken := kept.bind fun t => (t[jobKey]?).bind (·.find? fun k => k.own == own && k.reads == reads)
+      let taken := kept.bind (·.take? jobKey own reads)
       let mut hints : List (List Hint) := []
       let mut uses : Array (Nat × FnSig) := #[]
       if let some k := taken then
@@ -1293,7 +1293,7 @@ def typesOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (node
     e.sig.caps ++ e.sig.params ++ [e.sig.ret] ++ e.sig.eff.flatMap (·.2) ++ e.hints.flatMap (·.flatMap hintTypes)
   let rows := sigs.toList.flatMap fun e => e.sig.eff ++ e.hints.flatMap (·.flatMap hintOps)
   let (datas, ops) ← Trace.timed "types: decls" fun _ => declsFor env.decls types (rows ++ mainHints.flatMap hintOps)
-  pure (Types.withIndex ⟨sigs, datas, ops, mainHints, #[]⟩, jobs)
+  pure (Types.withIndex { sigs, datas, ops, mainHints }, jobs)
 where
   hintTypes : Hint → List Ty
     | .ty t => [t]
