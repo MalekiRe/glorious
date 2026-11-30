@@ -135,10 +135,13 @@ def firstPlace (b : Body) (body : List StmtId) : Nat × Nat :=
 
 /-- The place a clause's names and `_` are known by, for what destroys them:
 its first statement's, or, where that has none, the clause's body as written
-(its hash), so that two such clauses of one function are not taken for one. -/
+(its hash) and its statements' numbers, so that two such clauses of one
+function are not taken for one: two written alike (`_ => never()`, which
+the patterns read by reference write in each callable they make) are two
+places. -/
 def clausePlace (b : Body) (body : List StmtId) : Nat × Nat :=
   match b.firstPlace body with
-  | (0, 0) => ((b.hashStmts body).toNat, 0)
+  | (0, 0) => ((mixHash (b.hashStmts body) (hash body)).toNat, 0)
   | place => place
 
 /-- A block written in braces, without parameters. -/
