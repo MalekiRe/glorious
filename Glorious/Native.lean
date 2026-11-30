@@ -45,6 +45,11 @@ structure St where
   /-- Slots the function's entry makes besides its locals' (captures of
   closures that do not outlive the frame). -/
   entry : Array String := #[]
+  /-- Definitions the module needs besides its functions (labels' functions,
+  tables of operations). -/
+  extra : Array String := #[]
+  /-- The C functions the program calls, declared. -/
+  cdecls : Array String := #[]
 
 abbrev E := StateT St (Except String)
 
@@ -79,12 +84,17 @@ def scalarTy : Lay → Option String
 
 def isNothing (l : Laid) : Bool := match l.lay with | .nothing => true | _ => false
 
-/-- What a function gives, as LLVM's return type: `void` where it gives an
-aggregate (into a slot it is given), nothing, or no bytes. -/
+/-- What a function gives, as LLVM's return type: its value where that is a
+whole number or an address (an aggregate goes into a slot it is given),
+with whether it is unwinding (`docs/abi-3.md` §4: a label applied, an
+operation raised) first: `{i1, T}`, or `i1` alone. Whether it is unwinding
+is then in the same register whatever the function gives, and the slot an
+aggregate is given into is the last argument: so a label's function, which
+gives nothing but unwinding, can stand for any callable. -/
 def retTy (l : Laid) : String :=
   match scalarTy l.lay with
-  | some t => t
-  | none => "void"
+  | some t => s!"\{i1, {t}}"
+  | none => "i1"
 
 def sret (l : Laid) : Bool := (scalarTy l.lay).isNone && !isNothing l && l.size > 0
 
@@ -167,6 +177,8 @@ structure Frame where
 /-- What the module's functions are: each's signature's layouts. -/
 structure Prog where
   sigs : Array (Option FnLays)
+  /-- How a closure of each function that says so is destroyed. -/
+  drops : List (Nat × Nat) := []
   /-- The parameters, and then captures, that may outlive their call
   (`escapingParams`). -/
   esc : Std.HashSet (Nat × Nat) := {}
@@ -201,40 +213,63 @@ def boxLaid (P : Prog) (k : String) : E Laid :=
   | some (_, l) => pure l
   | none => throw s!"no box {k}"
 
+/-- A step to a field: of the constructor the value was tested to be built
+by, where that is known, and the field's number. -/
+abbrev Step := Option Nat × Nat
+
+def steps (path : List Nat) : List Step := path.map (none, ·)
+
 /-- The address and layout of the field `path` leads to in what is at `p`
 laid out as `l` (through boxes; in a value of several constructors, the
-field of the one its tag says, the clause having tested which). -/
-partial def follow (P : Prog) (p : String) (l : Lay) : List Nat → E (String × Lay)
+field of the one the step says, or that its tag says). -/
+partial def follow (P : Prog) (p : String) (l : Lay) : List Step → E (String × Lay)
   | [] => pure (p, l)
-  | i :: rest => do
+  | (built, i) :: rest => do
     match l with
-    | .boxed k => follow P (← unbox p) (← boxLaid P k).lay (i :: rest)
+    | .boxed k => follow P (← unbox p) (← boxLaid P k).lay ((built, i) :: rest)
     | .fields _ fs =>
       let some (off, fl) := fs[i]? | throw s!"no field {i} in {l.show}"
       follow P (← at_ p off) fl rest
     | .tagged cs =>
-      -- (The offset of field `i` in each constructor that has one, chosen
-      -- by the tag; a constructor without it cannot be what was tested.)
-      let has := cs.filterMap fun (_, fs) => fs[i]?
-      match has with
-      | [] => throw s!"no field {i} in {l.show}"
-      | (off, fl) :: others =>
-        if others.all (·.1 == off) then follow P (← at_ p off) fl rest
-        else
-          let tag ← fresh
-          emit s!"{tag} = load i8, ptr {p}, align 1"
-          let mut offv := s!"{off}"
-          for ((_, fs), k) in cs.zipIdx do
-            if let some (o, _) := fs[i]? then
-              let c ← fresh
-              emit s!"{c} = icmp eq i8 {tag}, {k}"
-              let s ← fresh
-              emit s!"{s} = select i1 {c}, i64 {o}, i64 {offv}"
-              offv := s
-          let q ← fresh
-          emit s!"{q} = getelementptr inbounds i8, ptr {p}, i64 {offv}"
-          follow P q fl rest
+      match built with
+      | some tag =>
+        let some (off, fl) := (cs.lookup tag).bind (·[i]?) | throw s!"no field {i} of {tag} in {l.show}"
+        follow P (← at_ p off) fl rest
+      | none =>
+        -- (The offset of field `i` in each constructor that has one, chosen
+        -- by the tag; their fields have to be laid out alike.)
+        let has := cs.filterMap fun (_, fs) => fs[i]?
+        match has with
+        | [] => throw s!"no field {i} in {l.show}"
+        | (off, fl) :: others =>
+          unless others.all (·.2 == fl) do
+            unsupported s!"a field of one of several constructors not tested ({l.show})"
+          if others.all (·.1 == off) then follow P (← at_ p off) fl rest
+          else
+            let tag ← fresh
+            emit s!"{tag} = load i8, ptr {p}, align 1"
+            let mut offv := s!"{off}"
+            for ((_, fs), k) in cs.zipIdx do
+              if let some (o, _) := fs[i]? then
+                let c ← fresh
+                emit s!"{c} = icmp eq i8 {tag}, {k}"
+                let s ← fresh
+                emit s!"{s} = select i1 {c}, i64 {o}, i64 {offv}"
+                offv := s
+            let q ← fresh
+            emit s!"{q} = getelementptr inbounds i8, ptr {p}, i64 {offv}"
+            follow P q fl rest
     | _ => throw s!"a field of what is not data ({l.show})"
+
+/-- Local `i` written at `p` as layout `dl`: its bytes, or where both are
+whole numbers of other widths, its value in `dl`'s. -/
+def moveInto (F : Frame) (p : String) (dl : Lay) (i : Nat) : E Unit := do
+  let sl ← F.lay i
+  match sl.lay, dl with
+  | .int n _, .int m _ =>
+    if n == m then copyBytes p (← F.slot i) n
+    else storeInt p dl (← loadInt (← F.slot i) sl.lay "i128") "i128"
+  | _, _ => copyBytes p (← F.slot i) sl.size
 
 /-- Write an operand of layout `l` (an int literal, or a local whose slot is
 copied) at `p`. -/
@@ -245,7 +280,16 @@ def put (F : Frame) (p : String) (l : Laid) (a : Atom) : E Unit := do
     | .int _ _ => storeInt p l.lay s!"{n}" (valTy l.lay)
     | .addr | .boxed _ | .held => emit s!"store ptr inttoptr (i64 {n} to ptr), ptr {p}, align 1"
     | _ => throw s!"the number {n} written as {l.lay.show}"
-  | .var i => copyBytes p (← F.slot i) l.size
+  | .var i => moveInto F p l.lay i
+
+/-- An operand written at `p` as a field of layout `fl`. -/
+def putField (F : Frame) (p : String) (fl : Lay) (a : Atom) : E Unit := do
+  match a with
+  | .int n =>
+    match fl with
+    | .int _ _ => storeInt p fl s!"{n}" (valTy fl)
+    | _ => emit s!"store ptr inttoptr (i64 {n} to ptr), ptr {p}, align 1"
+  | .var i => moveInto F p fl i
 
 /-- A value built by constructor `tag` of `args`, written at `p` laid out as
 `l` (into a new block, where `l` is a box). -/
@@ -259,24 +303,15 @@ partial def build (P : Prog) (F : Frame) (p : String) (l : Lay) (tag : Nat) (arg
     emit s!"store ptr {b}, ptr {p}, align 1"
   | .fields _ fs =>
     for ((off, fl), a) in fs.zip args do
-      putLay (← at_ p off) fl a
+      putField F (← at_ p off) fl a
   | .tagged cs =>
     let some k := (cs.map (·.1)).idxOf? tag | throw s!"constructor {tag} is not one of {l.show}"
     emit s!"store i8 {k}, ptr {p}, align 1"
     let some (_, fs) := cs[k]? | throw "no constructor"
     for ((off, fl), a) in fs.zip args do
-      putLay (← at_ p off) fl a
+      putField F (← at_ p off) fl a
   | .nothing => pure ()
   | _ => throw s!"a constructor's value laid out as {l.show}"
-where
-  /-- An operand written at `p` as a field of layout `fl`. -/
-  putLay (p : String) (fl : Lay) (a : Atom) : E Unit := do
-    match a with
-    | .int n =>
-      match fl with
-      | .int _ _ => storeInt p fl s!"{n}" (valTy fl)
-      | _ => emit s!"store ptr inttoptr (i64 {n} to ptr), ptr {p}, align 1"
-    | .var i => copyBytes p (← F.slot i) (← F.lay i).size
 
 /-! ## Primitives -/
 
@@ -536,13 +571,17 @@ def prim (F : Frame) (p : Prim) (args : List Atom) : E (String × String) := do
 
 /-- Go on if the value at `pl` was built by constructor `tag` (it has
 `arity` fields), else to `fail`. -/
-def testCtor (P : Prog) (F : Frame) (pl : Place) (tag : Nat) (fail : String) : E Unit := do
-  let (p, l) ← follow P (← F.slot pl.var) (← F.lay pl.var).lay pl.path
+def testCtor (P : Prog) (F : Frame) (v : Nat) (path : List Step) (tag : Nat) (fail : String) : E Unit := do
+  let (p, l) ← follow P (← F.slot v) (← F.lay v).lay path
   let (p, l) ← match l with
     | .boxed k => do pure (← unbox p, (← boxLaid P k).lay)
     | l => pure (p, l)
   match l with
-  | .fields t _ => if t != tag then emit s!"br label %{fail}" ; let ok ← freshLabel "dead"; label ok
+  | .fields t _ =>
+    if t != tag then
+      emit s!"br label %{fail}"
+      let ok ← freshLabel "dead"
+      label ok
   | .tagged cs =>
     match (cs.map (·.1)).idxOf? tag with
     | some k =>
@@ -559,8 +598,8 @@ def testCtor (P : Prog) (F : Frame) (pl : Place) (tag : Nat) (fail : String) : E
       label ok
   | _ => throw s!"a constructor asked of {l.show}"
 
-def testInt (P : Prog) (F : Frame) (pl : Place) (n : Int) (fail : String) : E Unit := do
-  let (p, l) ← follow P (← F.slot pl.var) (← F.lay pl.var).lay pl.path
+def testInt (P : Prog) (F : Frame) (v : Nat) (path : List Step) (n : Int) (fail : String) : E Unit := do
+  let (p, l) ← follow P (← F.slot v) (← F.lay v).lay path
   let ty := valTy l
   let v ← loadInt p l ty
   let c ← fresh
@@ -571,21 +610,27 @@ def testInt (P : Prog) (F : Frame) (pl : Place) (n : Int) (fail : String) : E Un
 
 mutual
 
-partial def patTests (P : Prog) (F : Frame) (fail : String) (pl : Place) : Pat → E Unit
+partial def patTests (P : Prog) (F : Frame) (fail : String) (v : Nat) (path : List Step) : Pat → E Unit
   | .wild | .bind => pure ()
-  | .int n => testInt P F pl n fail
+  | .int n => testInt P F v path n fail
   | .ctor tag ps => do
-    testCtor P F pl tag fail
+    testCtor P F v path tag fail
     for (q, j) in ps.zipIdx do
-      patTests P F fail { pl with path := pl.path ++ [j] } q
+      patTests P F fail v (path ++ [(some tag, j)]) q
 
 end
 
-/-- The places a clause's patterns bind, in order. -/
-partial def patBinds (pl : Place) : Pat → List Place
-  | .bind => [pl]
-  | .ctor _ ps => (ps.zipIdx.map fun (q, j) => patBinds { pl with path := pl.path ++ [j] } q).flatten
+/-- The places a clause's patterns bind, in order: each argument's number,
+and the steps into it. -/
+partial def patBinds (v : Nat) (path : List Step) : Pat → List (Nat × List Step)
+  | .bind => [(v, path)]
+  | .ctor tag ps => (ps.zipIdx.map fun (q, j) => patBinds v (path ++ [(some tag, j)]) q).flatten
   | _ => []
+
+/-- The layouts of a tuple of `ls`, each field's offset with it. -/
+def tupleOf (ls : Array Laid) : List (Nat × Laid) × Nat × Nat :=
+  let (at_, size, align) := placeFields 0 ls.toList
+  ((at_.zip ls.toList).map fun ((o, _), l) => (o, l), alignUp size align, align)
 
 /-! ## Which closures outlive their frame -/
 
@@ -596,7 +641,11 @@ may. Only a callable's captures care: a closure that does not outlive its
 frame has them in a slot of the frame, not a block. -/
 partial def escaping (esc : Std.HashSet (Nat × Nat)) (arity : Nat → Nat) (start : Nat) (body : Tm) : Std.HashSet Nat :=
   let (out, held) := go start {} {} [] body
-  -- (What a closure captured outlives the frame where the closure does.)
+  -- (What a closure captured outlives the frame where the closure does, or
+  -- where it is called in the frame's place: its captures go on in the
+  -- callee's.)
+  let tailed := lastCalled body start
+  let out := held.foldl (fun o (c, i) => if tailed.contains c then o.insert i else o) out
   close held out
 where
   vars (as : List Atom) : List Nat := as.filterMap fun a => match a with | .var i => some i | _ => none
@@ -605,6 +654,13 @@ where
     args.zipIdx.foldl (fun out (a, j) => match a with
       | .var i => if fn?.all (fun fn => esc.contains (fn, j)) then out.insert i else out
       | _ => out) out
+  /-- The local called in the activation's last place, if any. -/
+  lastCalled : Tm → Nat → List Nat
+    | .tail (.var c) _, _ => [c]
+    | .let_ _ b, n | .call _ _ b, n | .host _ _ b, n | .mem _ _ b, n | .perform _ _ b, n
+    | .handle _ _ _ _ b, n | .label _ b, n | .guard _ _ b, n | .cancel _ b, n | .cell _ _ b, n
+    | .cellL _ _ _ b, n | .lend _ _ _ _ _ b, n => lastCalled b (n + 1)
+    | _, _ => []
   close (held : List (Nat × Nat)) (out : Std.HashSet Nat) : Std.HashSet Nat :=
     let more := held.foldl (fun o (c, i) => if o.contains c then o.insert i else o) out
     if more.size == out.size then out else close held more
@@ -629,15 +685,14 @@ where
     | .tail f args => (given known out f args, held)
     | .host _ args body | .mem _ args body | .perform _ args body => go (n + 1) known (out.insertMany (vars args)) held body
     | .raise _ args => (out.insertMany (vars args), held)
-    | .handle _ _ caps th body => go (n + 1) known (out.insertMany (vars (th :: caps))) held body
-    | .handleTail _ _ caps th => (out.insertMany (vars (th :: caps)), held)
-    | .label th body | .cancel th body => go (n + 1) known (out.insertMany (vars [th])) held body
-    | .labelTail th => (out.insertMany (vars [th]), held)
-    | .guard c th body => go (n + 1) known (out.insertMany (vars [c, th])) held body
-    | .guardTail c th => (out.insertMany (vars [c, th]), held)
+    -- (A handler's captures are in a slot of this frame, and what a scope
+    -- runs is called in it.)
+    | .handle _ _ _ _ body | .label _ body | .guard _ _ body => go (n + 1) known out held body
+    | .handleTail .. | .labelTail _ | .guardTail .. => (out, held)
+    | .cancel th body => go (n + 1) known (out.insertMany (vars [th])) held body
     | .cell i th body | .cellL _ i th body => go (n + 1) known (out.insertMany (vars [i, th])) held body
     | .cellTail i th | .cellTailL _ i th => (out.insertMany (vars [i, th]), held)
-    | .lend _ r th pre post body => go (n + 1) known (out.insertMany (vars (r :: th :: pre ++ post))) held body
+    | .lend _ r _ pre post body => go (n + 1) known (out.insertMany (vars (r :: pre ++ post))) held body
 
 /-- The parameters that may outlive the call they are given to, of every
 function: worked out until nothing more is found. -/
@@ -653,7 +708,7 @@ partial def escapingParams (p : Core.Program) : Std.HashSet (Nat × Nat) := Id.r
       let some s := (p.sigs[fi]?).join | continue
       let np := s.params.size
       for c in F.clauses do
-        let binds := (c.pats.zipIdx.map fun (q, j) => patBinds ⟨j, []⟩ q).flatten.length
+        let binds := (c.pats.zipIdx.map fun (q, j) => patBinds j [] q).flatten.length
         let start := np + s.caps.size + binds
         let out := escaping esc arity start c.body
         -- (Its arguments, then its captures.)
@@ -671,6 +726,16 @@ def arg (F : Frame) (l : Laid) (a : Atom) : E String := do
   | some "ptr", .int n => pure s!"ptr inttoptr (i64 {n} to ptr)"
   | some ty, .int n => pure s!"{ty} {n}"
   | some ty, .var i => do
+    let sl ← F.lay i
+    match sl.lay, l.lay with
+    | .int n _, .int m _ =>
+      if n != m then
+        -- (A whole number of another width: its value in the callee's.)
+        let v ← loadInt (← F.slot i) sl.lay "i128"
+        let r ← fresh
+        emit s!"{r} = trunc i128 {v} to {ty}"
+        return s!"{ty} {r}"
+    | _, _ => pure ()
     let r ← fresh
     emit s!"{r} = load {ty}, ptr {← F.slot i}, align 1"
     pure s!"{ty} {r}"
@@ -701,30 +766,104 @@ def callee (F : Frame) (f : Atom) : E (Option Nat × String × String) := do
       pure (none, code, env)
   | .int _ => throw "a number called"
 
-/-- A call of `f` with `args`, its result of layout `res` given as `ret` or
-into `out` (an aggregate's slot). With `tail`, it is the activation's last. -/
-def call (P : Prog) (F : Frame) (f : Atom) (args : List Atom) (res : Laid) (out : String) (tail : Bool) : E (Option String) := do
-  let (fn?, code, env) ← callee F f
+/-- A call of the code `code` with captures `env` (of function `fn?`, where
+known) with arguments made by `args` (given the layouts the callee takes them
+at), its result of layout `res` into `out` where it is an aggregate: the
+call's raw result (`retTy`). With `tail`, it is the activation's last;
+`fromFrame` says an argument is the address of a slot of this frame. -/
+def callCode (P : Prog) (fn? : Option Nat) (code env : String) (lays : List Laid) (args : List Laid → E (List String))
+    (res : Laid) (out : String) (tail fromFrame : Bool) : E String := do
   let (ps, r) ← match fn?.bind fun fn => (P.sigs[fn]?).join with
     | some s => pure (s.params.toList, s.ret)
-    | none => pure (← argLays F args, res)
-  let as ← (ps.zip args).mapM fun (l, a) => arg F l a
-  let rt := retTy r
-  let pre := if sret r then [s!"ptr {out}"] else []
-  let all := ", ".intercalate (pre ++ [s!"ptr {env}"] ++ as)
-  -- (A call given the address of a slot of this frame cannot be in its
-  -- place: the callee reads the slot.)
-  let fromFrame := (ps.zip args).any fun (l, a) => (scalarTy l.lay).isNone && a matches .var _
+    | none => pure (lays, res)
+  let as ← args ps
+  let post := if sret r then [s!"ptr {out}"] else []
+  let all := ", ".intercalate ([s!"ptr {env}"] ++ as ++ post)
   let kw := if tail && !fromFrame then "tail call" else "call"
-  if rt == "void" then
-    emit s!"{kw} fastcc void {code}({all})"
-    if isNothing r then
-      emit "unreachable"
-    pure none
-  else
+  let raw ← fresh
+  emit s!"{raw} = {kw} fastcc {retTy r} {code}({all})"
+  pure raw
+
+def callWith (P : Prog) (F : Frame) (f : Atom) (lays : List Laid) (args : List Laid → E (List String))
+    (res : Laid) (out : String) (tail fromFrame : Bool) : E String := do
+  let (fn?, code, env) ← callee F f
+  callCode P fn? code env lays args res out tail fromFrame
+
+/-- Whether a call's raw result says it is unwinding. -/
+def statusOf (r : Laid) (res : String) : E String := do
+  if (scalarTy r.lay).isNone then return res
+  let s ← fresh
+  emit s!"{s} = extractvalue {retTy r} {res}, 0"
+  pure s
+
+/-- The value of a call's raw result, where it gives one. -/
+def valueOf (r : Laid) (res : String) : E (Option String) := do
+  match scalarTy r.lay with
+  | none => pure none
+  | some _ =>
     let v ← fresh
-    emit s!"{v} = {kw} fastcc {rt} {code}({all})"
+    emit s!"{v} = extractvalue {retTy r} {res}, 1"
     pure (some v)
+
+/-- Go on where the call is not unwinding; where it is, this activation
+unwinds too (`%unwind`). -/
+def unwindIf (s : String) : E Unit := do
+  let ok ← freshLabel "on"
+  emit s!"br i1 {s}, label %unwind, label %{ok}"
+  label ok
+
+/-- The layout a callee gives where it is known; else `res`. -/
+def givesOf (P : Prog) (F : Frame) (f : Atom) (res : Laid) : Laid :=
+  match f with
+  | .var i => match (F.known[i]?).bind fun (fn, _) => (P.sigs[fn]?).join with
+    | some s => s.ret
+    | none => res
+  | _ => res
+
+/-- How many bytes a call in the activation's last place may hand on
+through the scratch block (`@glo3_scratch`). -/
+def scratchSize : Nat := 65536
+
+/-- A call of `f` with `args`. In the activation's last place, what the
+callee is given from this frame (its captures, an aggregate argument) is
+copied to the scratch block first, which the callee copies into its own
+slots before it does anything else: the call can then be in this
+activation's place. -/
+def call (P : Prog) (F : Frame) (f : Atom) (args : List Atom) (res : Laid) (out : String) (tail : Bool) : E String := do
+  let lays ← argLays F args
+  let (fn?, code, env) ← callee F f
+  -- (The captures, where they are in a slot of this frame.)
+  let envSize := match f with
+    | .var c => match F.known[c]? with
+      | some (fn, e) => if e != "null" && !F.outlive.contains c then
+          ((P.sigs[fn]?).join.map fun s => (tupleOf s.caps).2.1) else none
+      | none => none
+    | _ => none
+  let aggs := (lays.zip args).filter fun (l, a) => (scalarTy l.lay).isNone && l.size > 0 && a matches .var _
+  let total := (envSize.getD 0) + aggs.foldl (fun n (l, _) => n + alignUp l.size 16 + 16) 0
+  if !tail || total == 0 then
+    let fromFrame := !aggs.isEmpty || envSize.isSome
+    return ← callCode P fn? code env lays (fun ps => (ps.zip args).mapM fun (l, a) => arg F l a) res out tail fromFrame
+  if total > scratchSize then
+    return ← callCode P fn? code env lays (fun ps => (ps.zip args).mapM fun (l, a) => arg F l a) res out false true
+  let mut pos := 0
+  let env ← match envSize with
+    | some n => do copyBytes "@glo3_scratch" env n; pos := alignUp n 16; pure "@glo3_scratch"
+    | none => pure env
+  let mut moved : Std.HashMap Nat String := {}
+  for (l, a) in aggs do
+    if let .var i := a then
+      let q ← at_ "@glo3_scratch" pos
+      copyBytes q (← F.slot i) l.size
+      moved := moved.insert i q
+      pos := pos + alignUp l.size 16
+  let copied := moved
+  callCode P fn? code env lays (fun ps => (ps.zip args).mapM fun (l, a) => do
+      match a, scalarTy l.lay with
+      | .var i, none => match copied[i]? with
+        | some q => pure s!"ptr {q}"
+        | none => arg F l a
+      | _, _ => arg F l a) res out true false
 
 /-- Write a given value `v` (as LLVM gave it, of layout `l`) to slot `p`. -/
 def storeGiven (p : String) (l : Laid) (v : String) : E Unit := do
@@ -732,12 +871,282 @@ def storeGiven (p : String) (l : Laid) (v : String) : E Unit := do
   | some ty => emit s!"store {ty} {v}, ptr {p}, align 1"
   | none => pure ()
 
-/-! ## A clause's computation -/
+/-! ## Arrays (`[T; N]`): their elements one after another -/
 
-/-- The layouts of a tuple of `ls`, each field's offset with it. -/
-def tupleOf (ls : Array Laid) : List (Nat × Laid) × Nat × Nat :=
-  let (at_, size, align) := placeFields 0 ls.toList
-  ((at_.zip ls.toList).map fun ((o, _), l) => (o, l), alignUp size align, align)
+/-- The elements of an array laid out as `l`: how many, how far apart, and
+each one's layout. -/
+def elemsOf (l : Lay) (size : Nat) : E (Nat × Nat × Lay) :=
+  match l with
+  | .fields _ fs =>
+    let n := fs.length
+    let stride := match fs with
+      | (o0, _) :: (o1, _) :: _ => o1 - o0
+      | _ => size
+    let el := (fs.head?.map (·.2)).getD (.fields 0 [])
+    pure (n, stride, el)
+  | _ => throw s!"an array laid out as {l.show}"
+
+/-- The address of element `i` (checked to be a place in it) of the array at
+`base`. -/
+def elemAt (F : Frame) (base : String) (n stride : Nat) (i : Atom) : E String := do
+  let j ← intAtom F i "i64"
+  let c ← fresh
+  emit s!"{c} = icmp ult i64 {j}, {n}"
+  check c
+  let off ← fresh
+  emit s!"{off} = mul i64 {j}, {stride}"
+  let q ← fresh
+  emit s!"{q} = getelementptr inbounds i8, ptr {base}, i64 {off}"
+  pure q
+
+/-- Array primitive `k` (`Prim.fixed`), its result in slot `p` of layout `l`. -/
+def fixedOp (F : Frame) (k : Nat) (args : List Atom) (p : String) (l : Laid) : E Unit := do
+  match k, args with
+  | 0, [x, _] =>
+    -- (`[x; n]`: each element a copy of `x`, as many as the type says.)
+    let (n, stride, el) ← elemsOf l.lay l.size
+    if n ≤ 16 then
+      for j in List.range n do
+        putField F (← at_ p (j * stride)) el x
+    else
+      let i ← fresh "i"
+      let top ← freshLabel "fill"
+      let body ← freshLabel "filling"
+      let done ← freshLabel "filled"
+      let pre ← freshLabel "fillfrom"
+      emit s!"br label %{pre}"
+      label pre
+      emit s!"br label %{top}"
+      label top
+      let next ← fresh
+      emit s!"{i} = phi i64 [0, %{pre}], [{next}, %{body}]"
+      let c ← fresh
+      emit s!"{c} = icmp ult i64 {i}, {n}"
+      emit s!"br i1 {c}, label %{body}, label %{done}"
+      label body
+      let off ← fresh
+      emit s!"{off} = mul i64 {i}, {stride}"
+      let q ← fresh
+      emit s!"{q} = getelementptr inbounds i8, ptr {p}, i64 {off}"
+      putField F q el x
+      emit s!"{next} = add i64 {i}, 1"
+      emit s!"br label %{top}"
+      label done
+  | 2, [.var a, i] =>
+    let al ← F.lay a
+    let (n, stride, _) ← elemsOf al.lay al.size
+    copyBytes p (← elemAt F (← F.slot a) n stride i) l.size
+  | 3, [.var a, i, v] =>
+    let al ← F.lay a
+    let (n, stride, el) ← elemsOf al.lay al.size
+    copyBytes p (← F.slot a) al.size
+    putField F (← elemAt F p n stride i) el v
+  | 4, [.var a] =>
+    let al ← F.lay a
+    let (n, _, _) ← elemsOf al.lay al.size
+    storeInt p l.lay s!"{n}" "i64"
+  | k, _ => unsupported s!"array primitive {k}"
+
+/-! ## Memory -/
+
+/-- The address a reference operand holds. -/
+def refOf (F : Frame) (a : Atom) : E String := do
+  match a with
+  | .var i =>
+    let q ← fresh
+    emit s!"{q} = load ptr, ptr {← F.slot i}, align 1"
+    pure q
+  | .int n => pure s!"inttoptr (i64 {n} to ptr)"
+
+/-- An address held as a whole number. -/
+def addrOf (F : Frame) (a : Atom) : E String := do
+  let v ← intAtom F a "i64"
+  let q ← fresh
+  emit s!"{q} = inttoptr i64 {v} to ptr"
+  pure q
+
+def addrInt (p : String) : E String := do
+  let q ← fresh
+  emit s!"{q} = ptrtoint ptr {p} to i64"
+  pure q
+
+/-- The constructor of what is laid out as `l` at `p`. -/
+def tagOf (P : Prog) (p : String) (l : Lay) : E String := do
+  match l with
+  | .boxed k => tagOf' (← unbox p) (← boxLaid P k).lay
+  | l => tagOf' p l
+where
+  tagOf' (p : String) : Lay → E String
+    | .fields t _ => pure s!"{t}"
+    | .tagged cs => do
+      let b ← fresh
+      emit s!"{b} = load i8, ptr {p}, align 1"
+      let mut v := "-1"
+      for ((tag, _), k) in cs.zipIdx do
+        let c ← fresh
+        emit s!"{c} = icmp eq i8 {b}, {k}"
+        let s ← fresh
+        emit s!"{s} = select i1 {c}, i64 {tag}, i64 {v}"
+        v := s
+      pure v
+    | _ => pure "-1"
+
+/-- A memory operation, its result written to slot `p` of layout `l`. -/
+def memOp (P : Prog) (F : Frame) (op : MemOp) (args : List Atom) (p : String) (l : Laid) : E Unit := do
+  match op, args with
+  | .loadL _, [r] => copyBytes p (← refOf F r) l.size
+  | .storeL fl, [r, v] =>
+    let q ← refOf F r
+    match v with
+    | .var i => copyBytes q (← F.slot i) (← F.lay i).size
+    | .int n => putField F q fl (.int n)
+  | .swapL fl, [r, v] =>
+    let q ← refOf F r
+    copyBytes p q l.size
+    match v with
+    | .var i => copyBytes q (← F.slot i) (← F.lay i).size
+    | .int n => putField F q fl (.int n)
+  | .tagL fl, r :: path =>
+    let path ← path.mapM fun a => match a with
+      | .int i => pure i.toNat
+      | .var _ => unsupported "a tag asked through a place not written"
+    let (q, ql) ← follow P (← refOf F r) fl (steps path)
+    storeInt p l.lay (← tagOf P q ql) "i64"
+  | .focusL fl, r :: i :: rest =>
+    let base ← refOf F r
+    let (base, fl) ← match fl with
+      | .boxed k => do pure (← unbox base, (← boxLaid P k).lay)
+      | fl => pure (base, fl)
+    let q ← match fl, i, rest with
+      | .fields _ fs, .int j, _ =>
+        match fs[j.toNat]? with
+        | some (off, _) => at_ base off
+        | none => throw s!"no field {j} in {fl.show}"
+      -- (A place in a `[T; N]` found when the program runs.)
+      | .fields _ fs, .var _, _ =>
+        let stride := match fs with
+          | (o0, _) :: (o1, _) :: _ => o1 - o0
+          | _ => l.size
+        let j ← intAtom F i "i64"
+        let n ← fresh
+        emit s!"{n} = icmp ult i64 {j}, {fs.length}"
+        check n
+        let off ← fresh
+        emit s!"{off} = mul i64 {j}, {stride}"
+        let q ← fresh
+        emit s!"{q} = getelementptr inbounds i8, ptr {base}, i64 {off}"
+        pure q
+      | .tagged cs, .int j, [.int built] =>
+        match (cs.lookup built.toNat).bind (·[j.toNat]?) with
+        | some (off, _) => at_ base off
+        | none => throw s!"no field {j} of constructor {built} in {fl.show}"
+      | _, _, _ => unsupported s!"a place in {fl.show}"
+    emit s!"store ptr {q}, ptr {p}, align 1"
+  | .alloc, [size, align] =>
+    let b ← fresh
+    emit s!"{b} = call ptr @glo3_alloc(i64 {← intAtom F size "i64"}, i64 {← intAtom F align "i64"})"
+    storeInt p l.lay (← addrInt b) "i64"
+  | .free, [a] => emit s!"call void @glo3_free(ptr {← addrOf F a})"
+  | .readBits, [a, .int w] =>
+    let q ← addrOf F a
+    let bits := w.natAbs
+    let v ← fresh
+    emit s!"{v} = load i{bits}, ptr {q}, align 1"
+    let x ← fresh
+    emit s!"{x} = {if w > 0 then "sext" else "zext"} i{bits} {v} to i128"
+    storeInt p l.lay x "i128"
+  | .writeBits, [a, .int w, v] =>
+    let q ← addrOf F a
+    let bits := w.natAbs
+    let x ← intAtom F v "i128"
+    let t ← fresh
+    emit s!"{t} = trunc i128 {x} to i{bits}"
+    emit s!"store i{bits} {t}, ptr {q}, align 1"
+  | .copy, [to, src, n] =>
+    emit s!"call void @llvm.memmove.p0.p0.i64(ptr align 1 {← addrOf F to}, ptr align 1 {← addrOf F src}, i64 {← intAtom F n "i64"}, i1 false)"
+  | .staticAt, [.int i] => storeInt p l.lay (← addrInt s!"@static{i}") "i64"
+  | .addressOf, [r, .int _] =>
+    -- (A pointer: its one field the address.)
+    let q ← refOf F r
+    match l.lay with
+    | .fields _ ((off, fl) :: _) => storeInt (← at_ p off) fl (← addrInt q) "i64"
+    | _ => throw s!"an address laid out as {l.lay.show}"
+  | op, _ => unsupported s!"memory operation {op.name}"
+
+/-! ## C -/
+
+/-- A call of a C function (host operation 2): its name's characters up to
+a 0, the width of what it gives (0 nothing, 1000 a double, 1001 a float, else
+a whole number's bits, with a sign if positive), in base three how each
+argument is taken (0 a whole number or an address, 1 a double, 2 a float),
+then the arguments; what it gives into slot `p` of layout `l`. -/
+def foreign (F : Frame) (args : List Atom) (p : String) (l : Laid) : E Unit := do
+  let lits := args.map fun a => match a with | .int n => some n | _ => none
+  let some end_ := lits.findIdx? (· == some 0) | unsupported "a C function whose name is not written"
+  let name ← (lits.take end_).mapM fun c => match c with
+    | some c => pure (Char.ofNat c.toNat)
+    | none => unsupported "a C function whose name is not written"
+  let name := String.ofList name
+  let (some width, some classes) := (lits[end_ + 1]?.join, lits[end_ + 2]?.join)
+    | unsupported "a C call whose types are not written"
+  let given := args.drop (end_ + 3)
+  let mut cls := classes.toNat
+  let mut tys : Array String := #[]
+  let mut vals : Array String := #[]
+  for a in given do
+    let k := cls % 3
+    cls := cls / 3
+    if k == 0 then
+      tys := tys.push "i64"
+      vals := vals.push s!"i64 {← intAtom F a "i64"}"
+    else if k == 1 then
+      let d ← toF64 (← intAtom F a "i64")
+      tys := tys.push "double"
+      vals := vals.push s!"double {d}"
+    else
+      let w ← intAtom F a "i64"
+      let t32 ← fresh
+      emit s!"{t32} = trunc i64 {w} to i32"
+      let f ← fresh
+      emit s!"{f} = bitcast i32 {t32} to float"
+      tys := tys.push "float"
+      vals := vals.push s!"float {f}"
+  let rt := if width == 0 then "void" else if width == 1000 then "double" else if width == 1001 then "float" else "i64"
+  -- (Declared as this call takes it; a name is declared once.)
+  let decl := s!"declare {rt} @{name}({", ".intercalate tys.toList})"
+  modify fun st => if st.cdecls.any (·.startsWith s!"declare {rt} @{name}(") || st.cdecls.contains decl then st
+    else { st with cdecls := st.cdecls.push decl }
+  -- (What was written here comes before what C writes, and C's before what
+  -- is written here next.)
+  emit "call void @glo3_flush()"
+  let args := ", ".intercalate vals.toList
+  if rt == "void" then
+    emit s!"call void @{name}({args})"
+  else
+    let r ← fresh
+    emit s!"{r} = call {rt} @{name}({args})"
+    let v ← match rt with
+      | "double" => ofF64 r
+      | "float" => do
+        let i ← fresh
+        emit s!"{i} = bitcast float {r} to i32"
+        let z ← fresh
+        emit s!"{z} = zext i32 {i} to i64"
+        pure z
+      | _ =>
+        let bits := width.natAbs
+        if bits ≥ 64 || bits == 0 then pure r
+        else do
+          let t ← fresh
+          emit s!"{t} = trunc i64 {r} to i{bits}"
+          let x ← fresh
+          emit s!"{x} = {if width > 0 then "sext" else "zext"} i{bits} {t} to i64"
+          pure x
+    if let .int _ _ := l.lay then
+      storeInt p l.lay v "i64"
+  emit "call i32 @fflush(ptr null)"
+
+/-! ## A clause's computation -/
 
 /-- A closure of `fn` with `caps`, made as local `n`: its captures' block,
 or slot where it does not outlive the frame. -/
@@ -756,36 +1165,71 @@ def closure (P : Prog) (F : Frame) (n fn : Nat) (caps : List Atom) : E String :=
     put F (← at_ env off) l a
   pure env
 
+/-- Give back the operand `a` as the function's result (of layout `ret`,
+into `out` where it is an aggregate), not unwinding. -/
+def giveBack (F : Frame) (ret : Laid) (out : String) (a : Atom) : E Unit := do
+  match scalarTy ret.lay with
+  | some ty =>
+    let v ← match a with
+      | .int k => pure (if ty == "ptr" then s!"inttoptr (i64 {k} to ptr)" else s!"{k}")
+      | .var i => do
+        let r ← fresh
+        emit s!"{r} = load {ty}, ptr {← F.slot i}, align 1"
+        pure r
+    let r1 ← fresh
+    emit s!"{r1} = insertvalue {retTy ret} poison, i1 false, 0"
+    let r2 ← fresh
+    emit s!"{r2} = insertvalue {retTy ret} {r1}, {ty} {v}, 1"
+    emit s!"ret {retTy ret} {r2}"
+  | none =>
+    if sret ret then
+      match a with
+      | .var i => copyBytes out (← F.slot i) ret.size
+      | .int _ => throw "a number given as an aggregate"
+    emit "ret i1 false"
+
+/-- A slot of the frame, made at its entry. -/
+def entrySlot (l : Laid) (pre : String := "tmp") : E String := do
+  let s ← fresh pre
+  modify fun st => { st with entry := st.entry.push s!"  {s} = alloca [{max l.size 1} x i8], align {max l.align 1}" }
+  pure s
+
+/-- A call's raw result `raw` (of the callee's layout `r`) into slot `p` of
+layout `l`: unwinding goes on unwinding; one that gives nothing does not
+come back. Whether the computation goes on. -/
+def settleCall (r : Laid) (raw p : String) (l : Laid) : E Bool := do
+  unwindIf (← statusOf r raw)
+  if isNothing r || isNothing l then
+    emit "unreachable"
+    return false
+  if let some v ← valueOf r raw then storeGiven p l v
+  pure true
+
+/-- What a call of `f` gives, where its layout is known; else `res`. -/
+def gives (P : Prog) (F : Frame) (f : Atom) (res : Laid) : Laid := givesOf P F f res
+
+/-- A module-level definition a clause asks for (a label's function, a
+table of operations). -/
+def define (lines : Array String) : E Unit :=
+  modify fun st => { st with extra := st.extra ++ lines ++ #[""] }
+
 /-- The computation of a clause, its locals from `n` on. `ret` is what the
 function gives, into `out` where it is an aggregate. -/
 partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm → E Unit
-  | .ret a => do
-    match scalarTy ret.lay with
-    | some ty =>
-      match a with
-      | .int k => emit s!"ret {ty} {if ty == "ptr" then s!"inttoptr (i64 {k} to ptr)" else s!"{k}"}"
-      | .var i =>
-        let r ← fresh
-        emit s!"{r} = load {ty}, ptr {← F.slot i}, align 1"
-        emit s!"ret {ty} {r}"
-    | none =>
-      if sret ret then
-        match a with
-        | .var i => copyBytes out (← F.slot i) ret.size
-        | .int _ => throw "a number given as an aggregate"
-      emit "ret void"
+  | .ret a => giveBack F ret out a
   | .let_ rhs body => do
     let p ← F.slot n
     let l ← F.lay n
     let mut F := F
     match rhs with
     | .atom a => put F p l a
+    | .prim (.fixed k) args => fixedOp F k args p l
     | .prim pr args =>
       let (v, ty) ← prim F pr args
       storeInt p l.lay v ty
     | .construct tag args => build P F p l.lay tag args
     | .place pl =>
-      let (q, _) ← follow P (← F.slot pl.var) (← F.lay pl.var).lay pl.path
+      let (q, _) ← follow P (← F.slot pl.var) (← F.lay pl.var).lay (steps pl.path)
       copyBytes p q l.size
     | .closure fn caps =>
       let env ← closure P F n fn caps
@@ -796,13 +1240,17 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
   | .call f args body => do
     let p ← F.slot n
     let l ← F.lay n
-    match ← call P F f args l p false with
-    | some v => storeGiven p l v; tm P F (n + 1) ret out body
-    | none => if isNothing l then pure () else tm P F (n + 1) ret out body
+    let raw ← call P F f args l p false
+    if ← settleCall (gives P F f l) raw p l then tm P F (n + 1) ret out body
   | .tail f args => do
-    match ← call P F f args ret out true with
-    | some v => emit s!"ret {retTy ret} {v}"
-    | none => if isNothing ret then pure () else emit "ret void"
+    -- (What it gives, unwinding or not, is what this gives.)
+    let raw ← call P F f args ret out true
+    emit s!"ret {retTy ret} {raw}"
+  | .lend _ r thunk pre post body => do
+    let p ← F.slot n
+    let l ← F.lay n
+    let raw ← call P F thunk (pre ++ [r] ++ post) l p false
+    if ← settleCall (gives P F thunk l) raw p l then tm P F (n + 1) ret out body
   | .host id args body => do
     let p ← F.slot n
     let l ← F.lay n
@@ -810,19 +1258,306 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
     | 0, [.var i] =>
       let d ← descOf P.boxIx (← F.lay i).lay
       emit s!"call void @glo3_write(ptr {← F.slot i}, ptr {d})"
+    | 0, [.int k] =>
+      let il : Laid := ⟨.int 8 true, 8, 8⟩
+      let q ← entrySlot il
+      storeInt q il.lay s!"{k}" "i64"
+      emit s!"call void @glo3_write(ptr {q}, ptr {← descOf P.boxIx il.lay})"
     | 1, [] => emit s!"call void @glo3_read(ptr {p})"
+    | 2, args => foreign F args p l
     | 14, [a] => put F p l a
     | 21, [a] => emit s!"call void @glo3_char(i64 {← intAtom F a "i64"})"
     | 22, [] => emit "call void @glo3_line()"
     | _, _ => unsupported s!"host operation {id}"
     tm P F (n + 1) ret out body
-  | .handle .. | .handleTail .. | .raise .. | .perform .. => unsupported "handlers"
-  | .label .. | .labelTail .. => unsupported "labels"
-  | .guard .. | .guardTail .. => unsupported "cleanups"
-  | .cancel .. => unsupported "cancel"
-  | .cell .. | .cellTail .. | .cellL .. | .cellTailL .. => unsupported "cells"
-  | .lend .. => unsupported "borrows"
-  | .mem .. => unsupported "memory operations"
+  | .mem op args body => do
+    memOp P F op args (← F.slot n) (← F.lay n)
+    tm P F (n + 1) ret out body
+  | .cellL cl init thunk body => do
+    let p ← F.slot n
+    let l ← F.lay n
+    if ← intoSlot (fun dest dl => cellCall F cl init thunk dest dl) p l then tm P F (n + 1) ret out body
+  | .cellTailL cl init thunk => tailScoped (fun dest dl => cellCall F cl init thunk dest dl)
+  | .label thunk body => do
+    let p ← F.slot n
+    let l ← F.lay n
+    if ← labelScope F thunk p l then tm P F (n + 1) ret out body
+  | .labelTail thunk => tailScoped (fun dest dl => labelScope F thunk dest dl)
+  | .guard cleanup thunk body => do
+    let p ← F.slot n
+    let l ← F.lay n
+    if ← guarded F cleanup thunk p l then tm P F (n + 1) ret out body
+  | .guardTail cleanup thunk => tailScoped (fun dest dl => guarded F cleanup thunk dest dl)
+  | .handle hret ops caps thunk body => do
+    let p ← F.slot n
+    let l ← F.lay n
+    if ← handled F hret ops caps thunk p l none then tm P F (n + 1) ret out body
+  | .handleTail hret ops caps thunk => do
+    -- (The completion, or the arm, is this activation's last call.)
+    let p ← entrySlot ret
+    let _ ← handled F hret ops caps thunk p ret (some out)
+  | .raise op args => do
+    -- The operation's arguments, as a tuple, for the arm that serves it.
+    let ls ← argLays F args
+    let (fields, size, align) := tupleOf ls.toArray
+    let pay ← fresh
+    emit s!"{pay} = call ptr @glo3_alloc(i64 {max size 1}, i64 {align})"
+    for ((off, fl), a) in fields.zip args do
+      put F (← at_ pay off) fl a
+    emit s!"call void @glo3_raise(i64 {op}, ptr {pay})"
+    emit "br label %unwind"
+  | .perform .. => unsupported "resumptions"
+  | .cancel k body => do
+    -- Giving up a callable: what a closure of a function that says how it
+    -- is destroyed captured is given to that function (`Program.drops`).
+    match k with
+    | .var c =>
+      match F.known[c]? with
+      | some (fn, env) =>
+        if let some d := P.drops.lookup fn then
+          let caps := ((P.sigs[fn]?).join.map (·.caps)).getD #[]
+          let (cf, _, _) := tupleOf caps
+          let u : Laid := ⟨.fields 0 [], 0, 1⟩
+          let unit ← entrySlot u
+          let raw ← callCode P (some d) s!"@f{d}" "null" caps.toList (fun ps => (ps.zip cf).mapM fun (pl, (off, _)) => do
+              let q ← at_ env off
+              match scalarTy pl.lay with
+              | some ty =>
+                let x ← fresh
+                emit s!"{x} = load {ty}, ptr {q}, align 1"
+                pure s!"{ty} {x}"
+              | none => pure s!"ptr {q}") u unit false false
+          unwindIf (← statusOf (((P.sigs[d]?).join.map (·.ret)).getD u) raw)
+      | none =>
+        unless P.drops.isEmpty do unsupported "cancel of a callable not known here"
+    | .int _ => pure ()
+    tm P F (n + 1) ret out body
+  | .cell .. | .cellTail .. => unsupported "a cell not laid out"
+where
+  /-- A scope's value into slot `p`: whether the computation goes on. -/
+  intoSlot (body : String → Laid → E Bool) (p : String) (l : Laid) : E Bool := body p l
+  /-- A scope that is the activation's last: its value given back. -/
+  tailScoped (body : String → Laid → E Bool) : E Unit := do
+    let p ← entrySlot ret
+    if ← body p ret then
+      match scalarTy ret.lay with
+      | some ty =>
+        let v ← fresh
+        emit s!"{v} = load {ty}, ptr {p}, align 1"
+        let r1 ← fresh
+        emit s!"{r1} = insertvalue {retTy ret} poison, i1 false, 0"
+        let r2 ← fresh
+        emit s!"{r2} = insertvalue {retTy ret} {r1}, {ty} {v}, 1"
+        emit s!"ret {retTy ret} {r2}"
+      | none =>
+        if sret ret then copyBytes out p ret.size
+        emit "ret i1 false"
+  /-- The scope of a new cell of layout `cl` holding `init`: `thunk` called
+  with its address. (A slot of the frame, that never moves.) -/
+  cellCall (F : Frame) (cl : Laid) (init thunk : Atom) (p : String) (l : Laid) : E Bool := do
+    let c ← entrySlot cl "cell"
+    put F c cl init
+    let raw ← callWith P F thunk [⟨.addr, 8, 8⟩] (fun _ => pure [s!"ptr {c}"]) l p false true
+    settleCall (gives P F thunk l) raw p l
+  /-- A label's scope: `thunk` given the label, a callable that when applied
+  writes its argument into the scope's slot and unwinds to the scope. -/
+  labelScope (F : Frame) (thunk : Atom) (p : String) (l : Laid) : E Bool := do
+    let id ← fresh "scope"
+    emit s!"{id} = call i64 @glo3_scope()"
+    let rec_ ← entrySlot ⟨.nothing, 16, 8⟩ "label"
+    emit s!"store i64 {id}, ptr {rec_}, align 8"
+    emit s!"store ptr {p}, ptr {← at_ rec_ 8}, align 8"
+    -- (What applying the label is: a function of the scope's layout.)
+    let k ← modifyGet fun st => (st.extra.size, st)
+    let name := s!"@label{k}_{(← get).fresh}"
+    let argT := argTy l
+    let write := match scalarTy l.lay with
+      | some ty => #[s!"  store {ty} %a0, ptr %slot, align 1"]
+      | none => if l.size > 0 then #[s!"  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %slot, ptr align 1 %a0, i64 {l.size}, i1 false)"] else #[]
+    define (#[s!"define internal fastcc i1 {name}(ptr %env, {argT} %a0) \{",
+      "  %at = getelementptr inbounds i8, ptr %env, i64 8",
+      "  %slot = load ptr, ptr %at, align 8"] ++ write ++ #[
+      "  %id = load i64, ptr %env, align 8",
+      "  call void @glo3_unwind_to(i64 %id)",
+      "  ret i1 true", "}"])
+    let lab ← entrySlot ⟨.callable, 16, 8⟩ "labelfn"
+    emit s!"store ptr {name}, ptr {lab}, align 8"
+    emit s!"store ptr {rec_}, ptr {← at_ lab 8}, align 8"
+    let r := gives P F thunk l
+    let raw ← callWith P F thunk [⟨.callable, 16, 8⟩] (fun _ => pure [s!"ptr {lab}"]) l p false true
+    let s ← statusOf r raw
+    let mine ← freshLabel "mine"
+    let other ← freshLabel "other"
+    let normal ← freshLabel "given"
+    let done ← freshLabel "scoped"
+    emit s!"br i1 {s}, label %{other}, label %{normal}"
+    label other
+    let tg ← fresh
+    emit s!"{tg} = call i64 @glo3_target()"
+    let c ← fresh
+    emit s!"{c} = icmp eq i64 {tg}, {id}"
+    emit s!"br i1 {c}, label %{mine}, label %unwind"
+    label mine
+    emit "call void @glo3_clear()"
+    emit s!"br label %{done}"
+    label normal
+    if isNothing r then emit "unreachable"
+    else
+      if let some v ← valueOf r raw then storeGiven p l v
+      emit s!"br label %{done}"
+    label done
+    pure !(isNothing l)
+  /-- `thunk`'s value into `p`, then `cleanup` run, however `thunk` is left. -/
+  guarded (F : Frame) (cleanup thunk : Atom) (p : String) (l : Laid) : E Bool := do
+    let r := gives P F thunk l
+    let raw ← call P F thunk [] l p false
+    let s ← statusOf r raw
+    let leaving ← freshLabel "leaving"
+    let normal ← freshLabel "left"
+    emit s!"br i1 {s}, label %{leaving}, label %{normal}"
+    label leaving
+    -- (What is unwinding is kept while the cleanup runs.)
+    let kept ← fresh
+    emit s!"{kept} = call ptr @glo3_save()"
+    let unit ← entrySlot ⟨.fields 0 [], 0, 1⟩
+    let u : Laid := ⟨.fields 0 [], 0, 1⟩
+    let craw ← call P F cleanup [] u unit false
+    unwindIf (← statusOf (gives P F cleanup u) craw)
+    emit s!"call void @glo3_restore(ptr {kept})"
+    emit "br label %unwind"
+    label normal
+    if isNothing r then
+      emit "unreachable"
+      return false
+    if let some v ← valueOf r raw then storeGiven p l v
+    let craw ← call P F cleanup [] u unit false
+    unwindIf (← statusOf (gives P F cleanup u) craw)
+    pure !(isNothing l)
+  /-- `thunk` run under a handler of the operations `ops` (terminal ones):
+  its value given to `hret`, or an operation's arguments to its arm. -/
+  handled (F : Frame) (hret : Nat) (ops : List (Nat × Nat)) (caps : List Atom) (thunk : Atom) (p : String) (l : Laid)
+      (tailOut : Option String) : E Bool := do
+    -- (In the activation's last place, what the arm or completion gives is
+    -- what this gives: `ret` its result, `l` this function's.)
+    let finish := fun (r : Laid) (raw : String) => do
+      match tailOut with
+      | some _ => emit s!"ret {retTy l} {raw}"; pure false
+      | none => settleCall r raw p l
+    let dest := tailOut.getD p
+    -- (In the last place, the captures go on from the scratch block, as
+    -- `call` hands them on.)
+    let tailEnv := fun (env : String) (size : Nat) => do
+      if tailOut.isSome && env != "null" then
+        copyBytes "@glo3_scratch" env size
+        pure "@glo3_scratch"
+      else pure env
+    -- The arms' and the completion's captures, one block for all.
+    let capLays ← argLays F caps
+    let (fields, size, align) := tupleOf capLays.toArray
+    let env ← if caps.isEmpty then pure "null" else do
+      let e ← entrySlot ⟨.nothing, size, align⟩ "caps"
+      for ((off, fl), a) in fields.zip caps do
+        put F (← at_ e off) fl a
+      pure e
+    let k ← modifyGet fun st => (st.fresh, { st with fresh := st.fresh + 1 })
+    let table := s!"@ops{k}_{(← get).extra.size}"
+    define #[s!"{table} = private constant [{max ops.length 1} x i64] [{", ".intercalate (if ops.isEmpty then ["i64 0"] else ops.map fun (op, _) => s!"i64 {op}")}]"]
+    let id ← fresh "handler"
+    emit s!"{id} = call i64 @glo3_push(ptr {table}, i64 {ops.length})"
+    -- (What the thunk gives, as the completion takes it.)
+    let given := match (P.sigs[hret]?).join with
+      | some s => s.params[0]?.getD l
+      | none => l
+    let v ← entrySlot given "given"
+    let r := gives P F thunk given
+    let raw ← call P F thunk [] given v false
+    emit s!"call void @glo3_pop(i64 {id})"
+    let s ← statusOf r raw
+    let leaving ← freshLabel "raised"
+    let normal ← freshLabel "completed"
+    let done ← freshLabel "handled"
+    emit s!"br i1 {s}, label %{leaving}, label %{normal}"
+    label leaving
+    let tg ← fresh
+    emit s!"{tg} = call i64 @glo3_target()"
+    let c ← fresh
+    emit s!"{c} = icmp eq i64 {tg}, {id}"
+    let mine ← freshLabel "mine"
+    emit s!"br i1 {c}, label %{mine}, label %unwind"
+    label mine
+    let op ← fresh
+    emit s!"{op} = call i64 @glo3_op()"
+    let pay ← fresh
+    emit s!"{pay} = call ptr @glo3_payload()"
+    emit "call void @glo3_clear()"
+    let arms ← ops.mapM fun (o, arm) => do pure (o, arm, ← freshLabel "arm")
+    let none_ ← freshLabel "unhandled"
+    emit s!"switch i64 {op}, label %{none_} [{" ".intercalate (arms.map fun (o, _, lbl) => s!"i64 {o}, label %{lbl}")}]"
+    label none_
+    wrong
+    for (_, arm, lbl) in arms do
+      label lbl
+      let ps := match (P.sigs[arm]?).join with
+        | some s => s.params
+        | none => #[]
+      let (pf, _, _) := tupleOf ps
+      let armEnv ← tailEnv env size
+      let raw ← callCode P (some arm) s!"@f{arm}" armEnv ps.toList (fun ps => (ps.zip pf).mapM fun (pl, (off, _)) => do
+          let q ← at_ pay off
+          match scalarTy pl.lay with
+          | some ty =>
+            let x ← fresh
+            emit s!"{x} = load {ty}, ptr {q}, align 1"
+            pure s!"{ty} {x}"
+          | none => pure s!"ptr {q}") l dest tailOut.isSome false
+      if ← finish (((P.sigs[arm]?).join.map (·.ret)).getD l) raw then
+        emit s!"br label %{done}"
+    label normal
+    if isNothing r then
+      emit "unreachable"
+    else
+      if let some x ← valueOf r raw then storeGiven v given x
+      let retEnv ← tailEnv env size
+      -- (What the thunk gave, from the scratch block after the captures.)
+      let v ← if tailOut.isSome && given.size > 0 && (scalarTy given.lay).isNone then do
+          let q ← at_ "@glo3_scratch" (alignUp size 16)
+          copyBytes q v given.size
+          pure q
+        else pure v
+      let raw ← callCode P (some hret) s!"@f{hret}" retEnv [given] (fun ps => (ps.zip [v]).mapM fun (pl, q) => do
+          match scalarTy pl.lay with
+          | some ty =>
+            let x ← fresh
+            emit s!"{x} = load {ty}, ptr {q}, align 1"
+            pure s!"{ty} {x}"
+          | none => pure s!"ptr {q}") l dest tailOut.isSome false
+      if ← finish (((P.sigs[hret]?).join.map (·.ret)).getD l) raw then
+        emit s!"br label %{done}"
+    label done
+    if tailOut.isSome then emit "unreachable"
+    pure !(isNothing l)
+
+/-- A clause's locals' layouts, each whole number a primitive makes that may
+not fit in 64 bits (a 128-bit result, an unsigned 64, a scalar seen as the
+whole number it holds) held in 128 bits: Core's whole numbers are what they
+are, whatever the type says. -/
+partial def widened (start : Nat) (lays : Array Laid) (body : Tm) : Array Laid :=
+  go start lays body
+where
+  wideOf : Prim → Bool
+    | .wideAdd | .wideSub | .wideMul | .uwAdd | .uwSub | .uwMul | .uwDiv | .uwRem | .uwShl | .uwShr
+    | .intShl | .intShr | .intAnd | .intOr | .intXor | .cast _ _ | .intFit | .intDiv | .intBelow => true
+    | _ => false
+  go (n : Nat) (ls : Array Laid) : Tm → Array Laid
+    | .let_ (.prim p _) b =>
+      let ls := match ls[n]? with
+        | some ⟨.int k _, _, _⟩ => if wideOf p && k < 16 then ls.set! n ⟨.int 16 true, 16, 16⟩ else ls
+        | _ => ls
+      go (n + 1) ls b
+    | .let_ _ b | .call _ _ b | .host _ _ b | .mem _ _ b | .perform _ _ b | .handle _ _ _ _ b
+    | .label _ b | .guard _ _ b | .cancel _ b | .cell _ _ b | .cellL _ _ _ b | .lend _ _ _ _ _ b =>
+      go (n + 1) ls b
+    | _ => ls
 
 /-! ## Functions and the module -/
 
@@ -838,8 +1573,8 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) : E (Array String) := d
   let np := s.params.size
   let nc := s.caps.size
   let ps := s.params.toList.zipIdx.map fun (l, j) => s!"{argTy l} %a{j}"
-  let pre := if sret s.ret then ["ptr %out"] else []
-  let head := s!"define internal fastcc {retTy s.ret} @f{fi}({", ".intercalate (pre ++ ["ptr %env"] ++ ps)}) \{"
+  let post := if sret s.ret then ["ptr %out"] else []
+  let head := s!"define internal fastcc {retTy s.ret} @f{fi}({", ".intercalate (["ptr %env"] ++ ps ++ post)}) \{"
   label "entry"
   -- The arguments and captures, in slots every clause reads.
   let shared ← slotsFor "s" (s.params ++ s.caps)
@@ -854,23 +1589,29 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) : E (Array String) := d
   -- Each clause's own locals.
   let mut frames : Array Frame := #[]
   for (c, k) in F.clauses.zipIdx do
-    let own ← slotsFor s!"c{k}l" (c.lays.extract (np + nc) c.lays.size)
-    let binds := (c.pats.zipIdx.map fun (q, j) => patBinds ⟨j, []⟩ q).flatten.length
-    frames := frames.push { slots := shared ++ own, lays := c.lays, outlive := escaping P.esc P.arity (np + nc + binds) c.body }
+    let binds := (c.pats.zipIdx.map fun (q, j) => patBinds j [] q).flatten.length
+    let lays := widened (np + nc + binds) c.lays c.body
+    let own ← slotsFor s!"c{k}l" (lays.extract (np + nc) lays.size)
+    frames := frames.push { slots := shared ++ own, lays, outlive := escaping P.esc P.arity (np + nc + binds) c.body }
   emit "br label %clause0"
   for ((c, k), Fr) in F.clauses.zipIdx.zip frames.toList do
     label s!"clause{k}"
     let fail := s!"clause{k + 1}"
     for (q, j) in c.pats.zipIdx do
-      patTests P Fr fail ⟨j, []⟩ q
-    let binds := (c.pats.zipIdx.map fun (q, j) => patBinds ⟨j, []⟩ q).flatten
-    for (pl, b) in binds.zipIdx do
+      patTests P Fr fail j [] q
+    let binds := (c.pats.zipIdx.map fun (q, j) => patBinds j [] q).flatten
+    for ((v, path), b) in binds.zipIdx do
       let at_ := np + nc + b
-      let (q, _) ← follow P (← Fr.slot pl.var) (← Fr.lay pl.var).lay pl.path
+      let (q, _) ← follow P (← Fr.slot v) (← Fr.lay v).lay path
       copyBytes (← Fr.slot at_) q (← Fr.lay at_).size
     tm P Fr (np + nc + binds.length) s.ret "%out" c.body
   label s!"clause{F.clauses.length}"
   wrong
+  -- Unwinding: this activation is left, saying so.
+  label "unwind"
+  match scalarTy s.ret.lay with
+  | some ty => emit s!"ret {retTy s.ret} \{ i1 true, {ty} poison }"
+  | none => emit "ret i1 true"
   let st ← get
   -- (The captures' slots, made at the entry with the rest.)
   let body := st.lines.take 1 ++ st.entry ++ st.lines.drop 1
@@ -889,7 +1630,7 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
   let arity := fun (fn : Nat) => match (p.sigs[fn]?).join with
     | some s => s.params.size
     | none => 0
-  let P : Prog := { sigs := p.sigs, esc := escapingParams p, arity, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
+  let P : Prog := { sigs := p.sigs, drops := p.drops, esc := escapingParams p, arity, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
   -- (`main` calls its function: what it gives is the program's.)
   let entry ← match p.main with
     | .let_ (.closure f []) (.tail (.var 0) []) => pure f
@@ -904,24 +1645,35 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     modify fun st => { st with lines := #[], fresh := 0 }
     label "entry"
     emit s!"%v = alloca [{max s.ret.size 1} x i8], align {max s.ret.align 1}"
-    match ← call P { slots := #[], lays := #[], known := ({} : Std.HashMap Nat (Nat × String)).insert 0 (entry, "null") } (.var 0) [] s.ret "%v" false with
-    | some v => storeGiven "%v" s.ret v
-    | none => pure ()
+    let raw ← callCode P (some entry) s!"@f{entry}" "null" [] (fun _ => pure []) s.ret "%v" false false
+    -- (Unwinding out of `main`: what no handler or label took.)
+    let st ← statusOf s.ret raw
+    emit s!"br i1 {st}, label %unwind, label %given"
+    label "unwind"
+    wrong
+    label "given"
+    if let some v ← valueOf s.ret raw then storeGiven "%v" s.ret v
     let d ← descOf P.boxIx s.ret.lay
     emit s!"call void @glo3_result(ptr %v, ptr {d})"
     emit "ret void"
     out := out ++ #["define void @glo3_entry() {"] ++ (← get).lines ++ #["}", ""]
-    pure out
+    pure (out ++ (← get).extra)
   let (fns, st) ← go.run {}
   let names := Bytecode.Encode.list Bytecode.Encode.string ctorNames.toList
   let boxes := Bytecode.Encode.list (fun ((_, l) : String × Laid) =>
     Bytecode.Encode.nat l.size ++ Bytecode.Encode.nat l.align ++ Bytecode.Encode.lay P.boxIx l.lay) p.boxes.toList
   let globals := #[
+    s!"@glo3_scratch = private global [{scratchSize} x i8] zeroinitializer, align 16",
     s!"@names = private constant [{names.length} x i8] {bytesLit names}",
     s!"@boxes = private constant [{boxes.length} x i8] {bytesLit boxes}"]
-    ++ st.descs.zipIdx.map fun (d, i) => s!"@desc{i} = private constant [{d.length} x i8] {bytesLit d}"
+    ++ st.descs.zipIdx.map (fun (d, i) => s!"@desc{i} = private constant [{d.length} x i8] {bytesLit d}")
+    ++ p.statics.toArray.zipIdx.map fun (bs, i) => s!"@static{i} = private global [{max bs.length 1} x i8] {bytesLit (if bs.isEmpty then [0] else bs)}"
   let decls := #[
     "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
+    "declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)",
+    "declare void @glo3_free(ptr)",
+    "declare void @glo3_flush()",
+    "declare i32 @fflush(ptr)",
     "declare double @llvm.sqrt.f64(double)",
     "declare void @glo3_wrong() noreturn cold",
     -- (An allocation LLVM knows as one: one nothing reads is not made.)
@@ -932,12 +1684,25 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     "declare void @glo3_char(i64)",
     "declare void @glo3_line()",
     "declare void @glo3_result(ptr, ptr)",
+    "declare i64 @glo3_scope()",
+    "declare void @glo3_unwind_to(i64)",
+    "declare i64 @glo3_target()",
+    "declare void @glo3_clear()",
+    "declare ptr @glo3_save()",
+    "declare void @glo3_restore(ptr)",
+    "declare i64 @glo3_push(ptr, i64)",
+    "declare void @glo3_pop(i64)",
+    "declare void @glo3_raise(i64, ptr)",
+    "declare i64 @glo3_op()",
+    "declare ptr @glo3_payload()",
     "declare i32 @glo3_start(ptr, i64, ptr, i64, ptr, i32, ptr)"]
     ++ (["sadd", "ssub", "smul", "uadd", "usub", "umul"].flatMap fun op =>
       ["i64", "i128"].map fun ty => s!"declare \{{ty}, i1} @llvm.{op}.with.overflow.{ty}({ty}, {ty})")
   let main := #["define i32 @main(i32 %argc, ptr %argv) {",
     s!"  %r = call i32 @glo3_start(ptr @names, i64 {names.length}, ptr @boxes, i64 {boxes.length}, ptr @glo3_entry, i32 %argc, ptr %argv)",
     "  ret i32 %r", "}"]
-  pure ("\n".intercalate (globals ++ #[""] ++ decls ++ #[""] ++ fns ++ main).toList ++ "\n")
+  -- (A C function the runtime declares too is not declared again.)
+  let cdecls := st.cdecls.filter fun d => !decls.any fun d' => (d'.splitOn "(").head? == (d.splitOn "(").head?
+  pure ("\n".intercalate (globals ++ #[""] ++ decls ++ cdecls ++ #[""] ++ fns ++ main).toList ++ "\n")
 
 end Glorious.Native
