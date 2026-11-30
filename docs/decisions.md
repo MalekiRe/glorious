@@ -8919,3 +8919,30 @@ A declared type's constructors, and an operation's types, at their
 arguments are found by index (`Types.findData`, `Types.findOp`), not by
 going through the list of them.
 
+## One typed ABI for the VM, compiled code and the outside (generation 3)
+
+**Decision (user).** The VM and native code share one ABI, the one
+specification §17 describes, and it is the stable ABI at the boundary too:
+values laid out by their types, a native calling convention, fibers for
+handlers. Generation 2 (`docs/abi.md`) did the reverse: compiled code kept
+the interpreter's values (32-byte tagged objects) and went through the
+runtime for every call. That made engines interchangeable and compiled code
+no faster than the interpreter. Measured before the change: `fib(30)` 2.35 s
+through LLVM, 2.46 s on the x86-64 backend, 4.2 s interpreted, against 3 ms
+for Rust `-O`; a 20-million-step integer loop 16.5 s through LLVM against
+18 ms. Fleet runs in 28 ms built ahead of time (`glorious exe`), but `glorious
+run` took 1.8 s, 1.4 s of it rewriting the bytecode when it is loaded
+(`vm/src/opt.rs`), on every run.
+
+The design is `docs/abi-3.md`; with it:
+
+- no multi-shot resumptions in this work (the compiler has none);
+- no niche layouts in this generation;
+- every scalar its named width (`i32` four bytes, `i64` eight, and so on;
+  `Int` eight);
+- the x86-64 template backend retired: LLVM ahead of time, the interpreter
+  for what is not built.
+
+The goal past the ABI: compiled code that meets or beats Rust (`rustc -O`)
+on most equivalent programs built through LLVM.
+
