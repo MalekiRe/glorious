@@ -421,10 +421,4 @@ def lowered (C : Types) (p : Program) (kept : Option TypedJobs := none) : L (Pro
   let names := p.names ++ (copies.map fun fn => (p.names[fn]?).getD "").toArray
   pure ({ p with fns := fns.toArray, main := main.mapFns resolve, drops, names }, copies, made)
 
-/-- The program lowered, if it can be (`lowered`). -/
-def program (C : Types) (p : Program) (kept : Option TypedJobs := none) : Option (Program × List Nat × TypedJobs) :=
-  match (lowered C p kept).run' {} with
-  | .ok r => some r
-  | .error e => if Trace.enabled then dbgTrace s!"not lowered: {e}" fun _ => none else none
-
 end Glorious.Lower

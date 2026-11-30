@@ -76,7 +76,7 @@ structure Stages where
   names : Syntax.Names := {}
 
 structure Compiled where
-  /-- What the machines run: `checked` lowered by its types (`Lower.program`),
+  /-- What the machines run: `checked` lowered by its types (`Lower.lowered`),
   where it can be; otherwise `checked` itself. -/
   core : Core.Program
   /-- The Core as elaborated, before it is lowered. -/
@@ -734,20 +734,20 @@ def elaborate (items : List Syntax.Item) (blocks : Option Elab.Blocks)
     Except String Elab.Output := do
   Comptime.evaluate (← Elab.elabProgram items blocks root kept names)
 
-/-- (`GLORIOUS_UNLOWERED`: no program is lowered, for trying how one runs
-that is not.) -/
-initialize unlowered : Bool ← do pure (← IO.getEnv "GLORIOUS_UNLOWERED").isSome
-
-/-- The program lowered by its types, where it can be: what the machines run;
-taking what an earlier compile kept of each function's lowering (`kept`). -/
-def Compiled.lower (kept : Option Lower.TypedJobs) (c : Compiled) : Compiled :=
+/-- The program lowered by its types: what the machines run; taking what an
+earlier compile kept of each function's lowering (`kept`). A checked program
+always has its types; one that is not lowered by them is refused. -/
+def Compiled.lower (kept : Option Lower.TypedJobs) (c : Compiled) : Except String Compiled := do
   -- (The static blocks gathered first: the same for the program lowered.)
   let c := { c with core := c.core.internStatics }
-  match Trace.timed "lower by types" fun _ => if unlowered then none else c.types.get.bind (Lower.program · c.core kept) with
-  | some (core, copies, typedMade) =>
-    { c with core, checked := c.core, lowered := true, made := { c.made with typed := typedMade }
-             fnNames := c.fnNames ++ (copies.map fun fn => (c.fnNames[fn]?).getD "").toArray }
-  | none => { c with checked := c.core }
+  -- (A program not checked has no types, and runs on the Core machine as
+  -- it is: what `diagnose` shows going wrong.)
+  let some C := c.types.get | return { c with checked := c.core }
+  match Trace.timed "lower by types" fun _ => (Lower.lowered C c.core kept).run' {} with
+  | .ok (core, copies, typedMade) =>
+    pure { c with core, checked := c.core, lowered := true, made := { c.made with typed := typedMade }
+                  fnNames := c.fnNames ++ (copies.map fun fn => (c.fnNames[fn]?).getD "").toArray }
+  | .error e => throw s!"the program is not lowered by its types ({e}); this is a compiler defect"
 
 /-- Parse, check and elaborate a program together with the prelude, find its
 Core's types and lower it by them. With `check := false` the check is
@@ -759,7 +759,7 @@ def compileSource (src : String) (check : Bool := true)
     (firsts : List ((Bool × Bool) × (Nat × Check.St)) := [])
     (preludeKept : Option (List Syntax.Item × Syntax.Fixities) := none)
     (lenient : Bool := false) (reachOnly : Bool := false) (stages : Option Stages := none) :
-    Except String Compiled := Compiled.lower (stages.map (·.typed)) <$> do
+    Except String Compiled := (Compiled.lower (stages.map (·.typed)) =<< do
   let m := stages.getD {}
   let texts := m.texts
   -- (Each text lexed, once: each that an earlier compile read as it is,
@@ -1029,12 +1029,11 @@ def compileSource (src : String) (check : Bool := true)
       | .ok types =>
         if Trace.typesTraced then dbgTrace (Core.showCore out.fnNames out.program ++ "\n" ++ Hints.showSigs types) fun _ => .ok (some types)
         else .ok (some types)
-      | .error e =>
-        -- (`GLORIOUS_TRACE`: why there are none.)
-        if Trace.enabled then dbgTrace s!"no types: {e}" fun _ => .ok none
-        else .ok none
+      -- (A checked program has its Core's types: what runs is laid out by
+      -- them. One whose are not found is the compiler's defect, said.)
+      | .error e => .error s!"the types of the program's Core are not found ({e}); this is a compiler defect"
     pure (compiled out (← types) hintsMade)
-  build blocks
+  build blocks)
 
 /-- The characters of a text, if the value is one: a text written out in a
 program that is not checked (`Syntax.textItem`), or a line written; whose

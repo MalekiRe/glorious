@@ -8946,3 +8946,21 @@ The design is `docs/abi-3.md`; with it:
 The goal past the ABI: compiled code that meets or beats Rust (`rustc -O`)
 on most equivalent programs built through LLVM.
 
+## Every checked program is typed and lowered
+
+The first step towards the generation-3 ABI (`docs/abi-3.md`), which lays
+every value out by its type. Hints now finds types for every program the
+suite compiles: 1471 of 1471, against 1468 before. That took two fixes.
+An effect's operations written with a type parameter's associated type
+(`S::Out`) are written, in each instance of the effect, as the type's own,
+and Hints reads associated types from the implementations. Clauses with no
+place of their own, written alike, are no longer one place for what
+destroys their `_`.
+
+A checked program whose types are not found, or that is not lowered by
+them, is now refused as a compiler defect, with why. It no longer runs
+unlowered. `GLORIOUS_UNLOWERED` and `Lower.program` are gone. What runs
+unlowered is only a program compiled without the check (`diagnose`), on the
+Core machine. The wrong unlowered run of fleet can no longer happen.
+`GLORIOUS_UNTYPED=1` makes the selftest list any program that is not typed.
+

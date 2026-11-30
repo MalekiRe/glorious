@@ -114,7 +114,7 @@ structure Outcome where
   /-- Its bytecode file. -/
   bytes : Option ByteArray := none
   /-- Whether its Core's types were found (`Hints`), and whether it is
-  lowered by them (`Lower.program`). -/
+  lowered by them (`Lower.lowered`). -/
   typed : Bool := false
   lowered : Bool := false
   /-- Run on the Core machine: the cleanups installed, those started, and those
