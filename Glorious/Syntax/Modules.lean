@@ -5,6 +5,7 @@ public import Std.Data.HashSet
 public import Glorious.Syntax.Ast
 public import Glorious.Syntax.ByRef
 public import Glorious.Syntax.FlatOps
+public import Glorious.Jobs
 
 /-!
 # Modules
@@ -1674,10 +1675,10 @@ structure UnitMade where
   fresh : Nat
   made : Nat
 
-/-- Each module's items as resolution made them, with what it added, under
-a key of what they were made from (`resolve`): kept by one compile for the
-next. -/
-abbrev UnitsKept := Std.HashMap UInt64 (List Syntax.Item × UnitMade)
+/-- Each module's items as resolution made them, with what it added: each a
+job (`Jobs`) of the module's path, whose own input is its items, reading
+what every module declares and where the counts stood (`resolve`). -/
+abbrev UnitsKept := Jobs.Table (List Syntax.Item × UnitMade)
 
 /-- What the checker is told of the modules of a program. -/
 structure Resolved where
@@ -1685,7 +1686,7 @@ structure Resolved where
   info : ModuleInfo
   /-- Each module's items resolved, under its key, where `resolve` was given
   modules to keep. -/
-  unitsMade : List (UInt64 × List Syntax.Item × UnitMade) := []
+  unitsMade : List (UInt64 × Jobs.Kept (List Syntax.Item × UnitMade)) := []
 
 /-- A program of modules as one list of items, each name meaning one thing:
 see above. `prelude` is a module every other can name without `use`. -/
@@ -1718,22 +1719,25 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
   -- their own: with both as they were, and the counters where they were,
   -- what an earlier compile made of them is taken.)
   let declaredKey := hash (units.map fun u => (u.path, u.items))
-  let run : R (List Syntax.Item × List (String × List String) × List (UInt64 × List Syntax.Item × UnitMade)) := do
+  let run : R (List Syntax.Item × List (String × List String) × List (UInt64 × Jobs.Kept (List Syntax.Item × UnitMade))) := do
     let mut out : Array Syntax.Item := #[]
-    let mut unitsMade : List (UInt64 × List Syntax.Item × UnitMade) := []
+    let mut unitsMade : List (UInt64 × Jobs.Kept (List Syntax.Item × UnitMade)) := []
     for (u, (_, fitems)) in units.zip mods do
       let scope ← scopeOf u.path
       let ctx : Ctx := { here := u.path, scope := scope, named := byName scope, ctorsByLast := ctorsByLastName scope }
       unless u.path.head? == preludePath.head? do out := out.push (.unit (key u.path))
       let before ← get
-      let unitKey := mixHash declaredKey (hash (u.path, fitems, before.fresh, before.made))
-      match kept.bind (·[unitKey]?) with
-      | some (items, m) =>
+      let (key, own) := (hash u.path, hash fitems)
+      let reads : Array (Jobs.Id × UInt64) :=
+        #[(⟨Jobs.Stage.modulesDeclare, 0⟩, declaredKey), (⟨Jobs.Stage.resolveAt, 0⟩, hash (before.fresh, before.made))]
+      match kept.bind fun t => (t[key]?).bind (·.find? fun k => k.own == own && k.reads == reads) with
+      | some k =>
+        let (items, m) := k.out
         modify fun s => { s with edges := m.edges ++ s.edges, homes := m.homes ++ s.homes,
                                  coerced := s.coerced ++ m.coerced, dotAlts := m.dotAlts ++ s.dotAlts, packs := m.packs ++ s.packs,
                                  fresh := m.fresh, made := m.made }
         out := out ++ items.toArray
-        unitsMade := (unitKey, items, m) :: unitsMade
+        unitsMade := (key, k) :: unitsMade
       | none =>
         let start := out.size
         for item in fitems do
@@ -1746,7 +1750,7 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
               coerced := after.coerced.drop before.coerced.length, dotAlts := grown after.dotAlts before.dotAlts,
               packs := grown after.packs before.packs,
               fresh := after.fresh, made := after.made }
-          unitsMade := (unitKey, (out.extract start out.size).toList, m) :: unitsMade
+          unitsMade := (key, { own, reads, hash := mixHash own (hash reads), out := ((out.extract start out.size).toList, m) }) :: unitsMade
     -- Where each coercion applies: in the module that declares it, in one
     -- that brings its function in with `use`, and in one that brings in
     -- anything of a library module that declares one: `&Vec<T>` is a

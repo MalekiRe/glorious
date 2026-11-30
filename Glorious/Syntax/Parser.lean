@@ -2,6 +2,7 @@ module
 
 public import Glorious.Syntax.Parser.Expr
 public import Glorious.Syntax.Resolve
+public import Glorious.Jobs
 
 public section
 
@@ -990,11 +991,11 @@ private partial def parseItems : P (List Item) := do
     out := out ++ (← parseItemGroup).toArray
   pure out.toList
 
-/-- What an earlier parse of a text made of each group of its items, by the
-token the group began at: where it ended; a hash of its tokens, of the one
-after, and of what it was read with; its items; and the functions written in
-its blocks. -/
-abbrev ItemsKept := Std.HashMap Nat (Nat × UInt64 × List Item × Array Item)
+/-- What earlier parses of a text made of each group of its items, each a
+job (`Jobs`) of the token the group began at, whose own input is its tokens
+and the one after, read with what the text declares: where it ended, its
+items, and the functions written in its blocks. -/
+abbrev ItemsKept := Jobs.Table (Nat × List Item × Array Item)
 
 /-- The tokens from `i` to `j`, and the one after, with `seed`. -/
 def tokensHash (toks : Array Token) (i j : Nat) (seed : UInt64) : UInt64 := Id.run do
@@ -1018,26 +1019,29 @@ item by item; the functions written in blocks as parsed. Gives
 each group, for the next. -/
 private partial def parseItemsKept (kept : ItemsKept) : P (List Item × ItemsKept) := do
   let ctx ← read
-  let seed := hash (ctx.records, ctx.base, ctx.path, ctx.fixed, fixKey ctx.fix,
-    ctx.tables.map fun (p, f) => (p, fixKey f))
+  let reads : Array (Jobs.Id × UInt64) := #[(⟨Jobs.Stage.textsDeclare, 0⟩, hash (ctx.records, ctx.base, ctx.path,
+    ctx.fixed, fixKey ctx.fix, ctx.tables.map fun (p, f) => (p, fixKey f)))]
   let mut out : Array Item := #[]
   let mut made : ItemsKept := {}
   repeat
     if (← peek) == .eof then break
     let i ← getThe Nat
-    if let some (j, h, items, locals) := kept[i]? then
-      if j ≤ ctx.toks.size && tokensHash ctx.toks i j seed == h then
-        set (σ := Nat) j
-        modifyThe (Array Item) (· ++ locals)
-        out := out ++ items.toArray
-        made := made.insert i (j, h, items, locals)
-        continue
+    let taken := (kept[i.toUInt64]?).bind (·.find? fun k =>
+      k.out.1 ≤ ctx.toks.size && k.reads == reads && tokensHash ctx.toks i k.out.1 0 == k.own)
+    if let some k := taken then
+      let (j, items, locals) := k.out
+      set (σ := Nat) j
+      modifyThe (Array Item) (· ++ locals)
+      out := out ++ items.toArray
+      made := made.put i.toUInt64 k
+      continue
     let before := (← getThe (Array Item)).size
     let group := unmutItems (← parseItemGroup)
     let j ← getThe Nat
     let m ← getThe (Array Item)
     out := out ++ group.toArray
-    made := made.insert i (j, tokensHash ctx.toks i j seed, group, m.extract before m.size)
+    let own := tokensHash ctx.toks i j 0
+    made := made.put i.toUInt64 { own, reads, hash := mixHash own (hash reads), out := (j, group, m.extract before m.size) }
   pure (out.toList, made)
 
 /-- The constructors a token stream declares with named fields: `struct Name

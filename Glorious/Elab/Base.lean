@@ -6,6 +6,7 @@ public import Glorious.Syntax.Ast
 public import Glorious.Syntax.FlatOps
 public import Glorious.Core.Ast
 public import Glorious.Addr
+public import Glorious.Jobs
 
 /-!
 # What the elaborator and the checker share
@@ -792,11 +793,6 @@ structure Builder where
   /-- Those of them no name has referred to yet. -/
   unused : List Nat := []
 
-/-- What elaborating one top-level function read that is not its own body:
-kept with what it made (`ElabKept`), and read again before that is taken. -/
-inductive ElabRead where
-  | fn (name : Nat) (v : Option Nat)
-
 structure St where
   fns : Array Core.Fn
   /-- A description of each function, for diagnostics. -/
@@ -825,24 +821,25 @@ structure St where
   statement) is added to it. -/
   body : Flat.Body := {}
   /-- What the top-level function being elaborated read that is not its own,
-  in order (`ElabRead`). -/
-  reads : Array ElabRead := #[]
+  in order: each job, with what it was (`Jobs.Kept.reads`). -/
+  reads : Array (Jobs.Id × UInt64) := #[]
 
-/-- What elaborating a top-level function made, kept for the next compile: by
-the key of what it was elaborated from (its body, what the program declares,
-and where each count stood), what else it read, and what it added to each
-part of the state. Taken where the key is the same and each read is. -/
-structure ElabKept where
-  key : UInt64
-  reads : Array ElabRead
+/-- What elaborating a top-level function made (its job, `Jobs`): its
+clauses, the functions it made after them (its closures) with their
+descriptions, what it added to the drops, where the last statement it read
+started, and the nodes of each function it made (`St.fnNodes`), by number. -/
+structure ElabOut where
   clauses : List Core.Clause
   fns : Array Core.Fn
   names : Array String
   drops : List (Nat × Nat)
   pos : Nat × Nat
+  nodes : List (Nat × String × List (Array (Nat × Nat)))
+  deriving Inhabited
 
-/-- Each top-level function's `ElabKept`, by its name. -/
-abbrev ElabMemo := Std.HashMap Syntax.FnName ElabKept
+/-- The elaborated functions as kept (`Jobs.Table`), by the number of each
+top-level function's name. -/
+abbrev ElabJobs := Jobs.Table ElabOut
 
 abbrev M := ReaderT Globals (StateT St (Except Syntax.Said))
 
@@ -931,17 +928,11 @@ private unsafe def sameObjImpl {α : Type} (a b : α) : Bool := ptrAddrUnsafe a 
 /-- Are two values the same object (never, as the logic sees it). -/
 @[implemented_by sameObjImpl] def sameObj {α : Type} (_ _ : α) : Bool := false
 
-def noteRead (r : ElabRead) : M Unit := modify fun s => { s with reads := s.reads.push r }
-
-/-- The number of the top-level function `x`, noted. -/
+/-- The number of the top-level function `x`, noted as read (`St.reads`). -/
 def fnAt (x : Nat) : M (Option Nat) := do
   let v := (← read).fns[x]?
-  noteRead (.fn x v)
+  modify fun s => { s with reads := s.reads.push (⟨Jobs.Stage.fnPlace, x.toUInt64⟩, hash v) }
   pure v
-
-/-- Is what `r` read still what it is? -/
-def readHolds : ElabRead → M Bool
-  | .fn x v => do pure ((← read).fns[x]? == v)
 
 /-- What `after` has in front of `before`, where it is `before` with more in
 front of it (the same object after them); none where it is not. -/

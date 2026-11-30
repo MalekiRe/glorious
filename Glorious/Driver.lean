@@ -35,21 +35,18 @@ namespace Glorious
 structure TextRead where
   said : Syntax.TextSyntax
 
-/-- Texts as an earlier compile read them, under each text and its path
-(`textKey`): one that is the same is not lexed again for this. -/
-abbrev Texts := Std.HashMap UInt64 TextRead
+/-- Texts as earlier compiles read them, each a job (`Jobs`) of its path
+whose own input is its text: one that is the same is not lexed again. -/
+abbrev Texts := Jobs.Table TextRead
 
-def textKey (path : List String) (text : String) : UInt64 := mixHash (hash text) (hash path)
+/-- Modules' items as earlier compiles parsed them, each a job of its path
+(`parseRead`). -/
+abbrev Parsed := Jobs.Table (List Syntax.Item)
 
-/-- Modules' items as an earlier compile parsed them, under what each was
-parsed from (`parseKey`). -/
-abbrev Parsed := Std.HashMap UInt64 (List Syntax.Item)
-
-/-- Each stage's results by a key that stays the same from one compile of a
-program to the next, for as long as what the result is made from does: what
-a compile takes from the one before (`compileSource`'s `memos`), and makes
-for the next (`Compiled.made`). -/
-structure Memos where
+/-- Each stage's jobs (`Jobs.Table`), as compiles of a program kept them:
+what a compile takes from the ones before (`compileSource`'s `stages`), and
+makes for the next (`Compiled.made`). -/
+structure Stages where
   /-- Each text as read (`Texts`). -/
   texts : Texts := {}
   /-- Each module's items, as parsed (`Parsed`). -/
@@ -60,18 +57,18 @@ structure Memos where
   /-- Each module's items, as name resolution made them
   (`Syntax.Modules.UnitsKept`). -/
   units : Syntax.Modules.UnitsKept := {}
-  /-- What the front end's passes made of each item (`Syntax.Flat.FrontMemo`). -/
-  front : Std.HashMap UInt64 (List Syntax.Item) := {}
-  /-- What each of the program's own groups added, as checked
-  (`Check.checkGroupKept`). -/
-  groups : Std.HashMap UInt64 Check.KeptGroup := {}
-  /-- Each function as lowered (`Elab.LowerKept`), by name. -/
-  lower : Elab.LowerMemo := {}
-  /-- What elaborating each top-level function made (`Elab.ElabKept`), by
-  name. -/
-  elaborated : Elab.ElabMemo := {}
-  /-- Each function as lowered by its types (`Lower.TypedMemo`). -/
-  typed : Lower.TypedMemo := {}
+  /-- What the front end's passes made of each item (`Syntax.Flat.FrontJobs`). -/
+  front : Jobs.Table (List Syntax.Item) := {}
+  /-- What the checker's jobs of the program's own units added
+  (`Check.Deltas`). -/
+  groups : Check.Deltas := {}
+  /-- Each function as lowered (`Elab.LowerKept`). -/
+  lower : Elab.LowerJobs := {}
+  /-- What elaborating each top-level function made (`Elab.ElabOut`). -/
+  elaborated : Elab.ElabJobs := {}
+  /-- Each function as lowered by its types at each signature
+  (`Lower.TypedJobs`). -/
+  typed : Lower.TypedJobs := {}
   /-- The table of names the compile went on from (`Syntax.Names`): the
   next goes on from it, so that what is kept means what it did. -/
   names : Syntax.Names := {}
@@ -92,16 +89,16 @@ structure Compiled where
   types : Thunk (Option Lower.Types) := Thunk.pure none
   /-- What the checker kept, for a later compile of the program in the same
   process (`Check.Kept`). -/
-  checkKept : Check.Kept := []
+  checkKept : Check.Kept := {}
   /-- The prelude (and library) as checked, where this compile checked it:
   for a later process, by whether the library is in and whether `Drop` is. -/
   firstMade : Option ((Bool × Bool) × (Nat × Check.St)) := none
   /-- What the checker kept of the library's modules, for any program that
   begins with them. -/
-  libraryKept : Check.Kept := []
-  /-- Each stage's results, where `memos` was given: for the next compile of
+  libraryKept : Check.Kept := {}
+  /-- Each stage's results, where `stages` was given: for the next compile of
   the program. -/
-  made : Memos := {}
+  made : Stages := {}
 
 /-- What of a program's modules a unit's check reads besides its own items:
 the coercions that apply in it, the dot calls among its calls the resolver
@@ -428,29 +425,23 @@ def lexTexts (src : String) (files : List (List String × String)) :
 
 /-- A text read so: as `kept` has it, or from its tokens. -/
 def readText (fix : Syntax.Fixities) (kept : Texts) (path : List String) (text : String)
-    (toks : Option (Array Syntax.Token)) : Except String (UInt64 × TextRead) := do
-  let key := textKey path text
-  if let some r := kept[key]? then return (key, r)
-  let toks ← match toks with
-    | some t => pure t
-    | none => Syntax.lex text
-  let _ ← Syntax.declaredSyntax fix text toks
-  pure (key, ⟨← Syntax.textSyntax path text toks⟩)
+    (toks : Option (Array Syntax.Token)) : Except String (UInt64 × Jobs.Kept TextRead) := do
+  let (_, k) ← kept.runE (hash path) (hash text) #[] fun _ => do
+    let toks ← match toks with
+      | some t => pure t
+      | none => Syntax.lex text
+    let _ ← Syntax.declaredSyntax fix text toks
+    pure ⟨← Syntax.textSyntax path text toks⟩
+  pure (hash path, k)
 
-/-- What a module's items are parsed from: its text, where its callables are
-numbered from, the constructors with named fields, its operators, its path,
-and whether arrays have lengths. (The prelude's operators are this
-compiler's, as is what keeps it.) -/
-def parseKey (text : String) (base : Nat) (records : List String)
-    (tables : List (List String × Syntax.Fixities)) (path : List String) (fixed : Bool)
-    (reflect : Bool := false) :
-    UInt64 :=
-  let fix := (tables.lookup path).map fun f =>
-    (f.infixes.map (fun (o, p, a) => (o, p, match a with
-      | .left => (0 : Nat)
-      | .right => 1
-      | .non => 2)), f.prefixes, f.bound)
-  mixHash (hash text) (hash (base, records, fix, path, fixed, reflect))
+/-- What parsing a module reads of the other texts: the constructors with
+named fields, and its module's operators. (Its own input is its text, where
+its callables are numbered from, whether arrays have lengths, and whether
+reflection is written; the prelude's operators are this compiler's, as is
+what keeps it.) -/
+def parseRead (records : List String) (tables : List (List String × Syntax.Fixities))
+    (path : List String) : Jobs.Id × UInt64 :=
+  (⟨Jobs.Stage.textsDeclare, 0⟩, hash (records, (tables.lookup path).map Syntax.fixKey))
 
 /-- Does a text name reflection, `std::reflect`, through which alone
 anything asks a type's `Reflect`. -/
@@ -463,8 +454,8 @@ def parseProgram (src : String) (files : List (List String × String)) (check : 
     (few : Bool := false) (lexed : List (List String × Array Syntax.Token) := [])
     (parsedKept : Parsed := {}) (preludeKept : Option (List Syntax.Item × Syntax.Fixities) := none)
     (texts : Texts := {}) (itemsKept : Option Syntax.ItemsKept := none) :
-    Except String (List Syntax.Item × List Syntax.Item × List (UInt64 × List Syntax.Item) × List (UInt64 × TextRead)
-      × Syntax.ItemsKept) := do
+    Except String (List Syntax.Item × List Syntax.Item × List (UInt64 × Jobs.Kept (List Syntax.Item))
+      × List (UInt64 × Jobs.Kept TextRead) × Syntax.ItemsKept) := do
   -- (The program's own texts lexed once, where they were not already.)
   let lexed ← if !lexed.isEmpty then pure lexed else lexTexts src files
   let tokensOf := fun (path : List String) => lexed.lookup path
@@ -492,13 +483,13 @@ def parseProgram (src : String) (files : List (List String × String)) (check : 
   -- text, whichever declares them.
   let ownRead ← Trace.timed "parse: what each text declares" fun _ => (([], src) :: own).mapM fun (path, text) =>
     readText fix texts path text (tokensOf path)
-  let said := ownRead.map (·.2.said)
+  let said := ownRead.map (·.2.out.said)
   let unread ← Trace.timed "parse: what the library declares" fun _ => match read with
     | some _ => pure []
     | none => (if std then library else []).mapM fun (path, text) => readText fix texts path text (stdTokens path text)
   let librarySaid := match read with
     | some r => r.said
-    | none => unread.map (·.2.said)
+    | none => unread.map (·.2.out.said)
   let ordered := said.take 1 ++ librarySaid ++ said.drop 1
   let records := ordered.flatMap (·.records)
   -- An operator's fixity is its module's.
@@ -533,7 +524,7 @@ def parseProgram (src : String) (files : List (List String × String)) (check : 
   -- (A module's items as an earlier compile parsed them from the same, where
   -- one did, `parsedKept`; and each module's items, for the next.)
   let rec fill (fuel : Nat) (path : List String) (items : List Syntax.Item) :
-      StateT (List (UInt64 × List Syntax.Item)) (Except String) (List Syntax.Item) :=
+      StateT (List (UInt64 × Jobs.Kept (List Syntax.Item))) (Except String) (List Syntax.Item) :=
     items.mapM fun item => do
       let (wrap, inner) : (Syntax.Item → Syntax.Item) × Syntax.Item := match item with
         | .pub parent i => (Syntax.Item.pub parent, i)
@@ -558,16 +549,14 @@ def parseProgram (src : String) (files : List (List String × String)) (check : 
               let base := 1000000 * (k + 2)
               -- (Every module's arrays are of a length their type says.)
               let fixed := true
-              let key := parseKey text base records tables here fixed reflect
-              let items ← match parsedKept[key]? with
-                | some items => pure items
-                | none =>
-                  match Trace.timed s!"parse: module {shown}" fun _ => Syntax.parse fix text (base := base) (records := records)
-                      (tables := tables) (path := here) (fixed := fixed)
-                      (lexed := if k < library.length then stdTokens here text else tokensOf here) (reflect := reflect) with
-                  | .ok (items, _) => pure items
-                  | .error e => throw s!"module `{shown}`: {e}"
-              modify ((key, items) :: ·)
+              let (items, job) ← parsedKept.runE (hash here) (hash (text, base, fixed, reflect))
+                  #[parseRead records tables here] fun _ =>
+                match Trace.timed s!"parse: module {shown}" fun _ => Syntax.parse fix text (base := base) (records := records)
+                    (tables := tables) (path := here) (fixed := fixed)
+                    (lexed := if k < library.length then stdTokens here text else tokensOf here) (reflect := reflect) with
+                | .ok (items, _) => pure items
+                | .error e => throw s!"module `{shown}`: {e}"
+              modify ((hash here, job) :: ·)
               pure items
           pure (wrap (.module name (some (← fill fuel here parsed))))
         | none => throw s!"module `{shown}` has no file"
@@ -739,7 +728,7 @@ partial def hasDrop : List Syntax.Item → Bool
 
 /-- Elaborate, and work out the constants at compile time (`Comptime`). -/
 def elaborate (items : List Syntax.Item) (blocks : Option Elab.Blocks)
-    (root : String := "main") (kept : Option Elab.ElabMemo := none) (names : Syntax.Names := {}) :
+    (root : String := "main") (kept : Option Elab.ElabJobs := none) (names : Syntax.Names := {}) :
     Except String Elab.Output := do
   Comptime.evaluate (← Elab.elabProgram items blocks root kept names)
 
@@ -749,7 +738,7 @@ initialize unlowered : Bool ← do pure (← IO.getEnv "GLORIOUS_UNLOWERED").isS
 
 /-- The program lowered by its types, where it can be: what the machines run;
 taking what an earlier compile kept of each function's lowering (`kept`). -/
-def Compiled.lower (kept : Option Lower.TypedMemo) (c : Compiled) : Compiled :=
+def Compiled.lower (kept : Option Lower.TypedJobs) (c : Compiled) : Compiled :=
   -- (The static blocks gathered first: the same for the program lowered.)
   let c := { c with core := c.core.internStatics }
   match Trace.timed "lower by types" fun _ => if unlowered then none else c.types.get.bind (Lower.program · c.core kept) with
@@ -764,27 +753,27 @@ skipped, so that programs which go wrong can still be run, and it is not
 lowered. -/
 def compileSource (src : String) (check : Bool := true)
     (files : List (List String × String) := []) (few : Bool := false)
-    (checkKept : Check.Kept := [])
+    (checkKept : Check.Kept := {})
     (firsts : List ((Bool × Bool) × (Nat × Check.St)) := [])
     (preludeKept : Option (List Syntax.Item × Syntax.Fixities) := none)
-    (lenient : Bool := false) (reachOnly : Bool := false) (memos : Option Memos := none) :
-    Except String Compiled := Compiled.lower (memos.map (·.typed)) <$> do
-  let m := memos.getD {}
+    (lenient : Bool := false) (reachOnly : Bool := false) (stages : Option Stages := none) :
+    Except String Compiled := Compiled.lower (stages.map (·.typed)) <$> do
+  let m := stages.getD {}
   let texts := m.texts
   -- (Each text lexed, once: each that an earlier compile read as it is,
   -- `texts`, not.)
   let lexed ← Trace.timed "lex" fun _ =>
-    ((([], src) :: files).filter fun (path, text) => !texts.contains (textKey path text)).mapM fun (path, text) => do
+    ((([], src) :: files).filter fun (path, text) => (texts.find? (hash path) (hash text) fun _ => none).isNone).mapM fun (path, text) => do
       pure (path, ← Syntax.lex text)
   let (prelude, items, parsedMade, textsMade, itemsMade) ← Trace.timed "parse" fun _ =>
-    parseProgram src files check few lexed m.parsed preludeKept texts (memos.map (·.items))
+    parseProgram src files check few lexed m.parsed preludeKept texts (stages.map (·.items))
   -- Every name is given its meaning: the modules become one list of items,
   -- each module a unit, after those it uses.
   -- (Resolved, and all that follows, from flat bodies.)
   -- (Each item as an earlier compile made it, where what it was made from is
-  -- the same: `Syntax.Flat.FrontMemo`.)
-  let front : Syntax.Flat.FrontMemo := { kept := m.front, keep := memos.isSome }
-  let resolved ← Trace.timed "resolve names" fun _ => Syntax.Modules.resolve prelude items (memos.map (·.units))
+  -- the same: `Syntax.Flat.FrontJobs`.)
+  let front : Syntax.Flat.FrontJobs := { kept := m.front, keep := stages.isSome }
+  let resolved ← Trace.timed "resolve names" fun _ => Syntax.Modules.resolve prelude items (stages.map (·.units))
   checkUnsafeImpls resolved.items
   let (firstItems, unitItems) := unitsOfFlat resolved.items resolved.info.unitUses
   let resolved := { resolved with items :=
@@ -854,7 +843,7 @@ def compileSource (src : String) (check : Bool := true)
   -- where it begins with the same.)
   let library := unitList.length - 1
   let infoKeys := Trace.timed "units' keys" fun _ => unitList.zipIdx.map fun ((k, is), i) =>
-    unitInfoKey resolved.info ((unitList.take i).map (·.1)) k is
+    (unitInfoKey resolved.info ((unitList.take i).map (·.1)) k is, hash k)
   -- (The table of names: gone on from the one what is kept was made with,
   -- the longest of those that go on from the first part's.)
   let names := Trace.timed "names" fun _ =>
@@ -863,7 +852,7 @@ def compileSource (src : String) (check : Bool := true)
     let fromFirst := match first with
       | .ok (_, st) => tableOf st
       | .error _ => {}
-    let earlier := checkKept.map (tableOf ·.2) ++ (memos.map (·.names)).toList
+    let earlier := checkKept.toList.flatMap (fun (_, vs) => vs.toList.map (tableOf ·.out)) ++ (stages.map (·.names)).toList
     namesOf all resolved.info (earlier.foldl (fun b t => if t.extends b then t else b) fromFirst)
   let resolved := { resolved with info := { resolved.info with names } }
   -- (Each name a body names that the table has, by its number from here on.)
@@ -877,17 +866,17 @@ def compileSource (src : String) (check : Bool := true)
     if (units.map List.length).sum == rest.length then
       ((units.foldl (fun (acc : List (List Syntax.Item) × List Syntax.Item) (u : List Syntax.Item) =>
         (acc.1 ++ [acc.2.take u.length], acc.2.drop u.length)) ([], rest)).1).zip infoKeys
-    else [(rest, hash resolved.info)]
+    else [(rest, hash resolved.info, hash "program")]
   let checkOnce := fun (all : List Syntax.Item) =>
     match check, resolved.info.shadowed, first with
     | true, false, .ok (count, first) =>
       Check.checkUnitsKept { first with lenient, reachOnly } (cut (all.drop count)) resolved.info (mixHash seed (hash count)) checkKept
         (library := if (units.map List.length).sum == (all.drop count).length then library else 0)
-        (groupsKept := memos.map fun (m : Memos) => m.groups.fold (fun (d : Check.Deltas) k g => d.insert k (Thunk.pure (some g))) {})
+        (groupsKept := stages.map Stages.groups)
     -- (A program that declares a name the prelude has: the prelude checked
     -- with it, as the first unit, and nothing taken as the program's own.)
     | true, true, .ok (count, _) =>
-      Check.checkUnitsKept { dropMode := drops } ((all.take count, hash resolved.info.text) :: cut (all.drop count))
+      Check.checkUnitsKept { dropMode := drops } ((all.take count, hash resolved.info.text, hash "prelude") :: cut (all.drop count))
         resolved.info (mixHash seed 77) checkKept (own := false)
     | _, _, _ => ((Check.checkProgram all resolved.info drops).map (·, [], [], #[])).mapError (fun e => ({ msg := e } : Syntax.Said))
   -- (What the checker finds of how the program is read once it knows
@@ -912,7 +901,7 @@ def compileSource (src : String) (check : Bool := true)
       if check then throw (e.withConsts (consts[·]?)).render else pure (none, [], [], #[])
   -- (Where only what the checker found is asked, that is all.)
   if lenient then
-    return { core := ⟨#[], .ret (.int 0), [], #[], []⟩, ctorNames := #[], fnNames := #[], opNames := #[], checkKept := checkMade }
+    return { core := ⟨#[], .ret (.int 0), [], #[], []⟩, ctorNames := #[], fnNames := #[], opNames := #[], checkKept := Jobs.Table.ofMade checkMade }
   -- (A call of an intrinsic is the machine's operation: its declaration was
   -- the checker's alone.)
   let first := first.map fun (count, st) => ((Syntax.Item.withoutIntrinsics (all.take count)).length, st)
@@ -981,11 +970,11 @@ def compileSource (src : String) (check : Bool := true)
   -- (What a compile gives, from what was elaborated, with Core's types.)
   let compiled := fun (out : Elab.Output) (types : Option Lower.Types) =>
     ({ core := out.program, ctorNames := out.ctorNames.map shownName, fnNames := out.fnNames
-       opNames := out.opNames, types := Thunk.pure types, checkKept := checkMade
-       firstMade, libraryKept := libraryMade
-       made := { texts := .ofList textsMade, parsed := .ofList parsedMade, items := itemsMade
-                 units := .ofList resolved.unitsMade, front := .ofList front.made.toList
-                 groups := .ofList groupsMade.toList, elaborated := out.made
+       opNames := out.opNames, types := Thunk.pure types, checkKept := Jobs.Table.ofMade checkMade
+       firstMade, libraryKept := Jobs.Table.ofMade libraryMade
+       made := { texts := Jobs.Table.ofMade textsMade, parsed := Jobs.Table.ofMade parsedMade, items := itemsMade
+                 units := Jobs.Table.ofMade resolved.unitsMade, front := Jobs.Table.ofMade front.made.toList
+                 groups := Jobs.Table.ofMade groupsMade.toList, elaborated := out.made
                  lower := match lowered with
                    | some st => st.keptMade
                    | none => {}
@@ -993,7 +982,7 @@ def compileSource (src : String) (check : Bool := true)
                    | some st => st.names
                    | none => resolved.info.names } } : Compiled)
   let build := fun (blocks : Option Elab.Blocks) => do
-    let out ← match Trace.timed "elaborate" fun _ => elaborate all blocks (kept := memos.map Memos.elaborated)
+    let out ← match Trace.timed "elaborate" fun _ => elaborate all blocks (kept := stages.map Stages.elaborated)
         (names := match lowered with
           | some st => st.names
           | none => resolved.info.names) with

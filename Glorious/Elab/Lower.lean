@@ -55,14 +55,13 @@ structure Lowering where
   program's traits, fields and effects, and the declarations (`LowerKept`). -/
   globalKey : UInt64 := 0
 
-/-- What lowering one function made, kept for the next compile: by a key of
-what it is lowered from (`Lowering.srcKeys`), of what every function is
-lowered with (`Lowering.globalKey`), and of the copies asked before it in
-order (`Lowered.chain`): the function as lowered, the implementations
+/-- What lowering one function made, a job (`Jobs`) of its name, whose own
+input is what it is lowered from (`Lowering.srcKeys`), reading what every
+function is lowered with (`Lowering.globalKey`) and the copies asked before
+it in order (`Lowered.chain`): the function as lowered, the implementations
 numbered and the copies asked by it, in order, and whether it was a copy
-made. Taken where the key is the same. -/
+made. -/
 structure LowerKept where
-  key : UInt64
   item : Option Syntax.Item
   pool : Array (Syntax.FnName × List Nat)
   asked : Array ((FnName × List Nat × Bool) × FnName)
@@ -73,8 +72,8 @@ structure LowerKept where
   types : Array (Nat × List (String × TypeExpr)) := #[]
   made : Nat
 
-/-- Each function's `LowerKept`, by its name once lowered. -/
-abbrev LowerMemo := Std.HashMap Syntax.FnName LowerKept
+/-- Each function's `LowerKept`, by the number of its name once lowered. -/
+abbrev LowerJobs := Jobs.Table LowerKept
 
 /-- A program as it is lowered: what is lowered, and the copies asked. -/
 structure Lowered where
@@ -89,9 +88,9 @@ structure Lowered where
   as a hash (`LowerKept`). -/
   chain : UInt64 := 0
   /-- What an earlier compile kept of lowering each function. -/
-  kept : LowerMemo := {}
+  kept : LowerJobs := {}
   /-- What this one made, for the next. -/
-  keptMade : LowerMemo := {}
+  keptMade : LowerJobs := {}
 
 /-- How many copies are made at most. -/
 def copyFuel : Nat := 50000
@@ -210,12 +209,10 @@ def Lowering.reachWith (L : Lowering) (st : Lowered) (roots : List FnName) : Opt
     let src := match st.copies.byName[x]? with
       | some (fn, ids, drop) => (L.srcKeys[fn]?).map fun h => hash (h, ids, drop, "copy")
       | none => (L.srcKeys[x]?).map fun h => hash h
-    let key := match src with
-      | some h => mixHash h (mixHash L.globalKey st.chain)
-      | none => 0
-    if key != 0 then
-      if let some k := st.kept[x]? then
-        if k.key == key then
+    let reads : Array (Jobs.Id × UInt64) := #[(⟨Jobs.Stage.lowerWith, 0⟩, L.globalKey), (⟨Jobs.Stage.lowerAfter, 0⟩, st.chain)]
+    if let some own := src then
+      if let some job := (st.kept[x.id.toUInt64]?).bind (·.find? fun k => k.own == own && k.reads == reads) then
+          let k := job.out
           let copies0 := st.copies
           st := { st with copies := {} }
           let copies := k.pool.foldl (fun c e =>
@@ -237,7 +234,7 @@ def Lowering.reachWith (L : Lowering) (st : Lowered) (roots : List FnName) : Opt
             { c with names, spreads := c.spreads.insert name (kind, n) }) copies
           let copies := k.types.foldl (fun c (n, ts) => { c with types := c.types.insert n ts }) copies
           let chain := k.asked.foldl (fun h e => mixHash h (hash e)) (k.pool.foldl (fun h e => mixHash h (hash e)) st.chain)
-          st := { st with copies, made := st.made + k.made, chain, keptMade := st.keptMade.insert x k }
+          st := { st with copies, made := st.made + k.made, chain, keptMade := st.keptMade.put x.id.toUInt64 job }
           if let some (.fn name ps annots ret b) := k.item then
             st := { st with done := st.done.push (.fn name ps annots ret b) }
             todo := todo ++ ((b.fvClauses b.roots).filterMap st.names.fnOf?).reverse.toArray
@@ -273,10 +270,12 @@ def Lowering.reachWith (L : Lowering) (st : Lowered) (roots : List FnName) : Opt
     let lowered := match item with
       | some (.fn name ps annots ret b) => some (Syntax.Item.fn name ps annots ret b)
       | _ => none
-    if key != 0 then
+    if let some own := src then
       let spreads := copies.spreads.fold (fun acc name v => if spreads0.contains name then acc else acc.push (name, v.1, v.2)) #[]
       let types := copies.types.fold (fun acc n ts => if n ≥ pool0 then acc.push (n, ts) else acc) #[]
-      st := { st with keptMade := st.keptMade.insert x { key, item := lowered, pool, asked, spreads, types, made := madeHere } }
+      let out : LowerKept := { item := lowered, pool, asked, spreads, types, made := madeHere }
+      let job : Jobs.Kept LowerKept := { own, reads, hash := mixHash own (hash reads), out }
+      st := { st with keptMade := st.keptMade.put x.id.toUInt64 job }
     if let some (.fn name ps annots ret b) := lowered then
       st := { st with done := st.done.push (.fn name ps annots ret b) }
       todo := todo ++ ((b.fvClauses b.roots).filterMap st.names.fnOf?).reverse.toArray

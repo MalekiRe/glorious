@@ -29,16 +29,18 @@ def notTail (n : Nat) : String :=
   "fn count(i: Int, n: Int) -> Int { match(i == n) { Ok(_) => i, Err(_) => count(i + 1, n) } }
    fn main() -> Int { count(0, " ++ toString n ++ ") }"
 
-/-- Whether a program compiled with what the checker kept of another, which
-differs from it in the body of a function, gives what it gives compiled
-afresh. -/
+/-- Whether a program compiled with what the checker and every stage kept of
+another (`Stages`), which differs from it in the body of a function, gives
+what it gives compiled afresh, lowered as that is. -/
 def keptAfterEdit (before after : String) : Bool :=
-  match compileSource before true [] (few := true) with
+  match compileSource before true [] (few := true) (stages := some {}) with
   | .error _ => false
   | .ok c =>
-    match compileSource after true [] (few := true) (checkKept := c.checkKept) with
-    | .error _ => false
-    | .ok c' => !c.checkKept.isEmpty && evalCompiled c' [] 200000 == evalSource after
+    match compileSource after true [] (few := true) (checkKept := c.checkKept) (stages := some c.made),
+        compileSource after true [] (few := true) with
+    | .ok c', .ok fresh => !c.checkKept.isEmpty && c'.lowered == fresh.lowered
+        && evalCompiled c' [] 200000 == evalSource after
+    | _, _ => false
 
 def keptProgram (body : String) : String :=
   "mod m {
@@ -48,6 +50,12 @@ def keptProgram (body : String) : String :=
     pub fn go() -> Int { d(&(2, (3, ()))) }
   }
   fn main() -> Int { m::go() }"
+
+/-- A program whose `main` makes a closure: what its types are found from
+(`Hints`) is the nodes elaborating it made, kept with it. -/
+def closureProgram : String :=
+  "fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }
+  fn main() -> Int { let k = 3; apply(fn(y: Int) { y + k }, 4) }"
 
 /-- What a check of `tests/checks.cases` finds of its program, written as its
 `#### expect` is: what is said when it goes wrong, the cells live and the
@@ -80,7 +88,8 @@ def all : List (Nat × (Unit → Bool)) :=
   -- program has it: an implementation's function written longer before
   -- another implementation's moves where the other's calls are.
   (95, fun _ => keptAfterEdit (keptProgram "1") (keptProgram "let z = 0; 1 + z")),
-  (96, fun _ => keptAfterEdit (keptProgram "let z = 0; 1 + z") (keptProgram "1"))
+  (96, fun _ => keptAfterEdit (keptProgram "let z = 0; 1 + z") (keptProgram "1")),
+  (98, fun _ => keptAfterEdit closureProgram (closureProgram ++ "\nfn added(x: Int) -> Int { x + 1 }"))
 ]
 
 end Glorious.Checks

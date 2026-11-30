@@ -8736,3 +8736,60 @@ the unlowered machine has no types (`size_of_at` there is 8).
 `NilRepresented` stays a trait, written out for each type that is nothing
 (`writeNils`), as a bound a program can ask.
 
+## Keeping work between compiles: jobs by id
+
+docs/redesign.md, section 7. What one compile keeps for the next is no
+longer ten caches each keyed its own way, by hashes of what a result was
+made from. Each stage's work is jobs (`Glorious/Jobs.lean`), each known
+by an id: what the thing is, not what it holds.
+
+| Stage | A job's id | Its own input | What it reads |
+|---|---|---|---|
+| texts read (`Driver.Texts`) | the text's path | the text | — |
+| modules parsed (`Driver.Parsed`) | the module's path | its text, where its callables are numbered from, how it is read | what every text declares (`parseRead`) |
+| the program's item groups (`Syntax.ItemsKept`) | the token the group begins at | its tokens and the one after | what the text declares |
+| modules resolved (`Syntax.Modules.UnitsKept`) | the module's path | its items | what every module declares; where resolution's counts stood |
+| front passes (`Syntax.Flat.FrontJobs`) | the pass and what the item declares | the item | what the pass reads of the program |
+| a unit's steps checked (`Check.Kept`) | the unit, and the step | what the step was made from, in order | — |
+| a unit's declarations, signatures, groups, copies checked (`Check.Deltas`) | the unit, and what the step declares (a group's functions) | its text | where it is checked from; what each function it calls shows it (`interfaceOf`); the bodies its count of uses followed |
+| functions lowered (`Elab.LowerJobs`) | the function's number | what it is lowered from | what every function is lowered with; the copies asked before it |
+| functions elaborated (`Elab.ElabJobs`) | the function's number | its body | what the program declares; where the counts stood; the place of each function it names |
+| functions lowered by their types (`Lower.TypedJobs`) | the function (`Program.sids`) at a signature | what it is made of, and its hints | the types declared |
+
+A job is kept with its own input as a hash, and with each job it read:
+that job's id and the hash its result had then. The next compile takes it
+where its own input hashes the same and every result it read hashes as it
+did; else it is done again, and so is every job that read a result that
+changed. Each id keeps its four newest versions, so an edit taken back
+finds what was made before it. Every stage is kept in this one way
+(`Jobs.Table`), and saved and loaded in this one way (`Main.saveJobs`,
+`Main.loadJobs`). A compile whose inputs all hash the same still takes the
+program built.
+
+What is kept is read again by another process, so it holds no address and
+no number that only one compile means:
+
+- The table of names that kept results number by is kept with them, in the
+  build's directory (`names`). The next compile goes on from it, so an
+  added function is a new number and every other number stays. Before
+  this, a new process numbered the names again. A function added to a copy
+  of `covey/fleet` then shifted the numbers that the kept checker results
+  meant, and the program went wrong.
+- The types the checker found for an implementation's dictionary
+  (`St.dictTypes`) are keyed by the dictionary's address. A group's kept
+  result (`JobOut.dictTypes`) now has them by the dictionary's place among
+  those the group made (`dictPlaces`), and they are put back by where that
+  dictionary is once the result is taken. Read from a file, the addresses
+  meant nothing, so a kept `main` lost the types of its systems' copies.
+  Hints then found no types, and the program ran unlowered.
+- An elaborated function's job keeps the nodes of every function it made
+  (`St.fnNodes`), which Hints reads. A function taken from what was kept
+  used to have none. Check 98 compiles a program whose `main` makes a
+  closure, adds a function, and compiles again with every stage kept: the
+  result must be lowered as a fresh compile is, and give what it gives.
+
+Checked: each edit of a copy of `covey/fleet` gives exactly what a fresh
+compile of the same text gives. The edits were: one function added, its
+body changed, `main`'s text changed, `refuel`'s body changed, a signature
+changed, and all of it taken back (`/tmp/e3bench2.sh`).
+

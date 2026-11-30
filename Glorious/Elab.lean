@@ -817,7 +817,7 @@ structure Output where
   opNames : Array String
   /-- What elaborating each top-level function made, where `kept` was given:
   for the next compile (`ElabKept`). -/
-  made : ElabMemo := {}
+  made : ElabJobs := {}
   /-- Of each function, the top-level function whose body its expressions
   are of, and of each clause the locals made for them. -/
   fnNodes : Std.HashMap Nat (String × List (Array (Nat × Nat))) := {}
@@ -1543,7 +1543,7 @@ def reachable (names : Syntax.Names) (roots : List String) (items : List Syntax.
 /-- Elaborate a program. `blocks` is what the checker learnt about its blocks;
 without it, every block captures what it mentions for itself. -/
 def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
-    (root : String := "main") (kept : Option ElabMemo := none) (table : Syntax.Names := {}) :
+    (root : String := "main") (kept : Option ElabJobs := none) (table : Syntax.Names := {}) :
     Except String Output := do
   -- (The table given, with what the lowering added, where it goes on
   -- from the checker's; without a check, the one the bodies were numbered
@@ -1565,9 +1565,16 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
   let declKey := if memo.isSome then hash (items.filter fun
       | .fn .. => false
       | _ => true) else 0
-  let action : M ElabMemo := do
+  -- (What a function's job reads besides its body: what the program
+  -- declares, where each count stood when it began, the place of each
+  -- function it names.)
+  let now := fun (id : Jobs.Id) => (do
+    if id.stage == Jobs.Stage.fnPlace then pure (some (hash ((← read).fns[id.key.toNat]?)))
+    else if id.stage == Jobs.Stage.declared then pure (some declKey)
+    else pure none : M (Option UInt64))
+  let action : M ElabJobs := do
     let mut idx := 0
-    let mut made : ElabMemo := {}
+    let mut made : ElabJobs := {}
     for (name, b) in fns do
       let arities := b.roots.toList.map fun c => (b.clause c).pats.length
       match arities with
@@ -1581,27 +1588,26 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
       let (nFns, nNames, pos0, noTail0, drops0) ← do
         let s ← get
         pure (s.fns.size, s.names.size, s.pos, s.noTail, s.drops)
-      let key := if memo.isNone then 0 else
-        mixHash (hash (name, b, declKey)) (hash (nFns, nNames, pos0, noTail0))
+      let own := hash (name, b)
+      let at_ : Jobs.Id × UInt64 := (⟨Jobs.Stage.elabAt, 0⟩, hash (nFns, nNames, pos0, noTail0))
       let fnName := table.fn? name
-      let taken ← match fnName.bind ((memo.getD {})[·]?) with
-        | some k =>
-          if k.key == key && key != 0 then do
-            if ← k.reads.allM readHolds then
-              -- (Each array taken out of the state before it grows: held by
-              -- the state too, it would be copied.)
-              modify fun s =>
-                let (fns, names) := (s.fns, s.names)
-                let s := { s with fns := #[], names := #[] }
-                { s with
-                  fns := (fns.set! idx ⟨k.clauses⟩) ++ k.fns, names := names ++ k.names
-                  drops := k.drops ++ s.drops, pos := k.pos }
-              pure (some k)
-            else pure none
-          else pure none
-        | none => pure none
+      let taken ← match memo, fnName with
+        | some memo, some f =>
+          memo.findM? f.id.toUInt64 own fun id =>
+            if id == at_.1 then pure (some at_.2) else now id
+        | _, _ => pure none
       match taken with
-      | some k => if let some f := fnName then made := made.insert f k
+      | some k =>
+        -- (Each array taken out of the state before it grows: held by the
+        -- state too, it would be copied.)
+        modify fun s =>
+          let (fns, names) := (s.fns, s.names)
+          let s := { s with fns := #[], names := #[] }
+          { s with
+            fns := (fns.set! idx ⟨k.out.clauses⟩) ++ k.out.fns, names := names ++ k.out.names
+            drops := k.out.drops ++ s.drops, pos := k.out.pos
+            fnNodes := k.out.nodes.foldl (fun m (i, n) => m.insert i n) s.fnNodes }
+        if let some f := fnName then made := made.put f.id.toUInt64 k
       | none =>
         modify fun s => { s with owner := name, body := b, reads := #[] }
         let coreClauses ← b.roots.toList.mapM fun c =>
@@ -1618,10 +1624,16 @@ def elabProgram (items : List Syntax.Item) (blocks : Option Blocks := none)
           if let some drops := prefixTo s.drops drops0 then
             if s.noTail == noTail0 then
               if let some f := fnName then
-                made := made.insert f
-                  { key, reads := s.reads, clauses := coreClauses
-                    fns := s.fns.extract nFns s.fns.size, names := s.names.extract nNames s.names.size
-                    drops, pos := s.pos }
+                -- (The nodes of what it made: its own, and its closures'.)
+                let nodes := (idx :: (List.range' nFns (s.fns.size - nFns))).filterMap fun i =>
+                  (s.fnNodes[i]?).map (i, ·)
+                let out : ElabOut :=
+                  { clauses := coreClauses, fns := s.fns.extract nFns s.fns.size
+                    names := s.names.extract nNames s.names.size, drops, pos := s.pos, nodes }
+                -- (No job reads another's elaboration: its hash is what it
+                -- was made from.)
+                let reads := #[at_, (⟨Jobs.Stage.declared, 0⟩, declKey)] ++ s.reads
+                made := made.put f.id.toUInt64 { own, reads, hash := mixHash own (hash reads), out }
       idx := idx + 1
     pure made
   let fnNames := (fns.map fun (name, _) => s!"`{name}`").toArray

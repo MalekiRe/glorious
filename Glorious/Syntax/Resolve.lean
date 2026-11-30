@@ -3,6 +3,7 @@ module
 public import Glorious.Syntax.Ast
 public import Glorious.Syntax.FlatOps
 public import Glorious.Trace
+public import Glorious.Jobs
 public import Std.Data.HashMap
 public import Std.Data.HashSet
 
@@ -144,27 +145,27 @@ namespace Flat
 
 
 /-- What the front end's passes made of items before (`kept`), and what
-they make now (`made`, where `keep`): each pass's result for one item, under
-a key of the pass, what it reads of the program besides the item, and the
-item. A compile that changed one function's body makes that one anew. -/
-structure FrontMemo where
-  kept : Std.HashMap UInt64 (List Item) := {}
-  made : Array (UInt64 × List Item) := #[]
+they make now (`made`, where `keep`): each pass's result for one item, a
+job (`Jobs`) of the pass and what the item declares, whose own input is the
+item, reading what the pass reads of the program besides it. A compile that
+changed one function's body makes that one anew. -/
+structure FrontJobs where
+  kept : Jobs.Table (List Item) := {}
+  made : Array (UInt64 × Jobs.Kept (List Item)) := #[]
   keep : Bool := false
 
 /-- A hash of a map's entries, whatever their order. -/
 def unorderedHash {κ ν : Type} [BEq κ] [Hashable κ] [Hashable ν] (m : Std.HashMap κ ν) : UInt64 :=
   m.fold (init := 7) fun h k v => h + hash (k, v)
 
-/-- What `make` gives, or what was made under `key` before. -/
-def FrontMemo.take (m : FrontMemo) (key : UInt64) (make : Unit → List Item) : List Item × FrontMemo :=
-  let v := match m.kept[key]? with
-    | some v => v
-    | none => make ()
-  (v, if m.keep then { m with made := m.made.push (key, v) } else m)
+/-- What `make` gives, or what the job of `key` made before from `own`,
+reading the program as `read` says. -/
+def FrontJobs.take (m : FrontJobs) (key own read : UInt64) (make : Unit → List Item) : List Item × FrontJobs :=
+  let (v, k) := m.kept.run key own #[(⟨Jobs.Stage.frontReads, 0⟩, read)] make
+  (v, if m.keep then { m with made := m.made.push (key, k) } else m)
 
 /-- A program without its type aliases: each use is what the alias stands for. -/
-partial def expandAliases (items : List Item) (memo : FrontMemo := {}) : Except String (List Item × FrontMemo) := do
+partial def expandAliases (items : List Item) (memo : FrontJobs := {}) : Except String (List Item × FrontJobs) := do
   let aliases := items.filterMap fun
     | (.typeAlias name params body) => some (name, params, body)
     | _ => none
@@ -274,15 +275,12 @@ partial def expandAliases (items : List Item) (memo : FrontMemo := {}) : Except 
   let mut out : Array Item := #[]
   let mut memo := memo
   for i in rest do
-    let key := mixHash ctx (hash i)
-    match memo.kept[key]? with
-    | some v =>
-      out := out ++ v.toArray
-      if memo.keep then memo := { memo with made := memo.made.push (key, v) }
-    | none =>
-      let v ← item i
-      out := out.push v
-      if memo.keep then memo := { memo with made := memo.made.push (key, [v]) }
+    -- (The job of what the item declares: its own input the item whole.)
+    let (key, own) := (mixHash (hash "aliases") (hash i.declared), hash i)
+    let reads := #[(⟨Jobs.Stage.frontReads, 0⟩, ctx)]
+    let (v, k) ← memo.kept.runE key own reads fun _ => do pure [← item i]
+    out := out ++ v.toArray
+    if memo.keep then memo := { memo with made := memo.made.push (key, k) }
   pure (out.toList, memo)
 
 /-- The heads a type can have without being declared, with type parameters
@@ -302,7 +300,7 @@ declaration, and the tuples' right after the trait's. In place, so that the
 prelude's are the same, item for item, in a program as where the prelude is
 checked alone. (What a type takes in memory is its layout, from its type:
 `Lower.Layout`.) -/
-def writeNils (items : List Item) (memo : FrontMemo := {}) : List Item × FrontMemo := Id.run do
+def writeNils (items : List Item) (memo : FrontJobs := {}) : List Item × FrontJobs := Id.run do
   let rec flatAll : List Item → List Item
     | [] => []
     | .module _ (some body) :: rest => flatAll body ++ flatAll rest
@@ -357,10 +355,10 @@ def writeNils (items : List Item) (memo : FrontMemo := {}) : List Item × FrontM
     | rest => ([], rest)
   -- (Each type's made from the type and what the types declared are.)
   let ctx := mixHash (hash "nils") (hash (unorderedHash fieldsOf, dropped))
-  let implKept := fun (memo : FrontMemo) (h : Traits.Head) (ps : List TypeParam) =>
-    memo.take (mixHash ctx (hash (h, ps))) fun _ => implFor h ps
+  let implKept := fun (memo : FrontJobs) (h : Traits.Head) (ps : List TypeParam) =>
+    memo.take (mixHash (hash "nils") (hash h)) (hash ps) ctx fun _ => implFor h ps
   -- (`fuel`: one for each item.)
-  let rec go (fuel : Nat) (memo : FrontMemo) : List Item → (List Item × FrontMemo)
+  let rec go (fuel : Nat) (memo : FrontJobs) : List Item → (List Item × FrontJobs)
     | [] => ([], memo)
     | item :: rest =>
       match fuel with
@@ -377,10 +375,10 @@ def writeNils (items : List Item) (memo : FrontMemo := {}) : List Item × FrontM
           let (more, memo) := go fuel memo rest
           (item :: names ++ mine ++ more, memo)
         | none =>
-          let (mine, memo) : List Item × FrontMemo := match item with
+          let (mine, memo) : List Item × FrontJobs := match item with
             | (.trait n _) =>
               if n == nilTrait then
-                let (out, memo) := (builtinHeads.filter fun (h, _) => match h with | .tuple _ => true | _ => false).foldl (fun (acc : List Item × FrontMemo) (h, ps) =>
+                let (out, memo) := (builtinHeads.filter fun (h, _) => match h with | .tuple _ => true | _ => false).foldl (fun (acc : List Item × FrontJobs) (h, ps) =>
                   let (made, m) := implKept acc.2 h ps
                   (acc.1 ++ made, m)) ([], memo)
                 (item :: out, memo)
@@ -536,7 +534,7 @@ def traitArgDefaults (items : List Item) : List Item := Id.run do
 does not write itself; and, where it gives its trait arguments, `impl
 From<Int> for u8`, as an implementation of the trait at those: `From<Int>` is
 the name of what it implements from here on. -/
-def fillDefaults (items : List Item) (memo : FrontMemo := {}) : List Item × FrontMemo :=
+def fillDefaults (items : List Item) (memo : FrontJobs := {}) : List Item × FrontJobs :=
   let items := traitArgDefaults items
   -- (Implementations for every type written out for each.)
   let (items, memo) := Trace.timed "fill: nils" fun _ => writeNils items memo
@@ -556,8 +554,10 @@ def fillDefaults (items : List Item) (memo : FrontMemo := {}) : List Item × Fro
       let targs := tr.written
       let given := targs.map (·.spell)
       let before := seen.getD (tr.base, head, given) 0
-      let key := mixHash (hash "defaults") (hash (defaultKeys.getD tr.base 0, index, before, item))
-      let (made, memo) := memo.take key fun _ =>
+      -- (The job of which of its trait's implementations for its type at its
+      -- arguments it is, reading the trait's defaults.)
+      let key := mixHash (hash "defaults") (hash (tr.base, head, given, before))
+      let (made, memo) := memo.take key (hash (index, item)) (defaultKeys.getD tr.base 0) fun _ =>
         let written := methods.filterMap fun
           | .fn m _ _ _ _ => some m
           | _ => none

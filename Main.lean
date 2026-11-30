@@ -243,31 +243,28 @@ def keep (act : IO Unit) : IO Unit := do
   let t ← IO.asTask act
   keeping.modify (·.push t)
 
-/-- A stage's results by key (`Memos`), as `saveStage` kept them in `dir`:
-none where `fresh` (`GLORIOUS_FRESH`) is set. -/
-def loadStage {κ α : Type} [BEq κ] [Hashable κ] (fresh : Bool) (dir : System.FilePath) (name : String) :
-    IO (Std.HashMap κ α) := do
+/-- A stage's jobs (`Jobs.Table`), as `saveJobs` kept them in `dir`: none
+where `fresh` (`GLORIOUS_FRESH`) is set. -/
+def loadJobs {α : Type} (fresh : Bool) (dir : System.FilePath) (name : String) : IO (Jobs.Table α) := do
   if fresh then return {}
   Trace.timedIO s!"load: {name}" do
-    let mut all : Std.HashMap κ α := {}
+    let mut all : Jobs.Table α := {}
     for i in [0:keptShards] do
-      if let some part ← Store.load (α := List (κ × α)) (dir / s!"{name}.{i}") name then
+      if let some part ← Store.load (α := List (UInt64 × Array (Jobs.Kept α))) (dir / s!"{name}.{i}") name then
         all := part.foldl (fun m (k, v) => m.insert k v) all
     pure all
 
-/-- A stage's results by key kept as `keptShards` files `name.i`, each
-result in the one its key falls to (`shardOf`): a file written again, on a
-thread of its own and pointing into what was read, only where a result
-made falls to it that is not the one `kept` (`same`). With `older`, as many
-of those kept that this compile did not make, after its own: for an edit
-taken back. -/
-def saveStage {κ α : Type} [BEq κ] [Hashable κ] (dir : System.FilePath) (name : String)
-    (made kept : Std.HashMap κ α) (same : α → α → Bool := fun _ _ => true) (older : Nat := 0) : IO Unit := do
+/-- A stage's jobs (`Jobs.Table`) kept as `keptShards` files `name.i`, each
+job in the one its id falls to: a file written again, on a thread of its
+own, only where a job made falls to it that is not kept, with those kept
+after the ones made (`Jobs.Table.merge`). -/
+def saveJobs {α : Type} (dir : System.FilePath) (name : String) (made kept : Jobs.Table α) : IO Unit := do
   for i in [0:keptShards] do
-    let mine := made.toList.filter fun (k, _) => shardOf (hash k) == i
-    if mine.any fun (k, v) => !((kept[k]?).any (same v)) then
-      let old := (kept.toList.filter fun (k, _) => shardOf (hash k) == i && !made.contains k).take older
-      keep <| Trace.timedIO s!"save: {name}" (Store.save (dir / s!"{name}.{i}") name (mine ++ old) (chain := 64))
+    let mine := made.filter fun k _ => shardOf (hash k) == i
+    if mine.toList.any fun (k, vs) => vs.any fun v =>
+        !((kept[k]?).any (·.any fun w => w.own == v.own && w.reads == v.reads)) then
+      let all := Jobs.Table.merge (kept.filter fun k _ => shardOf (hash k) == i) mine
+      keep <| Trace.timedIO s!"save: {name}" (Store.save (dir / s!"{name}.{i}") name all.toList (chain := 64))
 
 /-- What `file` keeps, if this compiler wrote it from `key` and `fresh`
 (`GLORIOUS_FRESH`) is not set; `none_` otherwise. -/
@@ -277,14 +274,14 @@ def keptIn {α : Type} [Nonempty α] (fresh : Bool) (file : System.FilePath) (ke
 
 /-- Compile the program at `path`, with the modules it has in other files,
 taking what earlier compiles kept (`GLORIOUS_FRESH` set: nothing is read). -/
-def compileFile (path : String) (checkKept : Check.Kept := [])
+def compileFile (path : String) (checkKept : Check.Kept := {})
     (reachOnly : Bool := false) : IO (Except String Compiled) := do
   let fresh := (← IO.getEnv "GLORIOUS_FRESH").isSome
   let dir ← Target.dirOf path
   let library ← Target.libraryDir
   -- (And what any program kept of the library's modules, checked first.)
-  let libraryKept ← keptIn fresh (library / "units") "units" ([] : Check.Kept)
-  let checkKept := checkKept ++ libraryKept
+  let libraryKept ← keptIn fresh (library / "units") "units" ({} : Check.Kept)
+  let checkKept := Jobs.Table.merge libraryKept checkKept
   -- (The prelude and library as checked, by an earlier process of this
   -- compiler, for any program.)
   let firsts ← [(true, false), (true, true), (false, false), (false, true)].filterMapM fun (std, drop) => do
@@ -294,17 +291,18 @@ def compileFile (path : String) (checkKept : Check.Kept := [])
   let preludeKept ← if fresh then pure none else
     Store.load (α := List Syntax.Item × Syntax.Fixities) (library / "prelude") "prelude"
   -- (Each stage's results as the last compiles of the program made them.)
-  let memos : Memos :=
-    { texts := ← loadStage fresh dir "texts", parsed := ← loadStage fresh dir "parsed"
-      items := ← loadStage fresh dir "items", units := ← loadStage fresh dir "resolved"
-      front := ← loadStage fresh dir "front", groups := ← loadStage fresh dir "groups"
-      lower := ← loadStage fresh dir "lower", elaborated := ← loadStage fresh dir "elab"
-      typed := ← loadStage fresh dir "typed" }
+  let stages : Stages :=
+    { texts := ← loadJobs fresh dir "texts", parsed := ← loadJobs fresh dir "parsed"
+      items := ← loadJobs fresh dir "items", units := ← loadJobs fresh dir "resolved"
+      front := ← loadJobs fresh dir "front", groups := ← loadJobs fresh dir "groups"
+      lower := ← loadJobs fresh dir "lower", elaborated := ← loadJobs fresh dir "elab"
+      typed := ← loadJobs fresh dir "typed"
+      names := ← keptIn fresh (dir / "names") "names" ({} : Syntax.Names) }
   let text ← IO.FS.readFile path
   let files ← moduleFiles path
   let result ← Trace.timedIO "compile" (IO.lazyPure fun _ =>
     compileSource text true files (few := true) checkKept firsts preludeKept (reachOnly := reachOnly)
-      (memos := some memos))
+      (stages := some stages))
   -- (Of a compile of what `main` reaches alone, nothing is kept: the one
   -- after it, of everything, keeps what it makes.)
   if let .ok c := result then unless reachOnly do keep <| Trace.timedIO "save what is kept" do
@@ -316,25 +314,25 @@ def compileFile (path : String) (checkKept : Check.Kept := [])
     if let some ((std, drop), first) := c.firstMade then
       Store.save (library / s!"first-{std}-{drop}") "first" [first]
     -- (The library's modules, and the program's modules that are files, as
-    -- this compile checked them, with those kept before, newest first and
-    -- no more than 96.)
-    let newKeys := c.libraryKept.map (·.1)
-    unless c.libraryKept.isEmpty || newKeys.all (fun k => libraryKept.any (·.1 == k)) do
-      Store.save (library / "units") "units"
-        ((c.libraryKept ++ libraryKept.filter fun (k, _) => !newKeys.contains k).take 96)
+    -- this compile checked them, with those kept before: where one is new.)
+    unless c.libraryKept.toList.all (fun (k, vs) => vs.all fun v => (libraryKept[k]?).any (·.any (·.own == v.own))) do
+      Store.save (library / "units") "units" (Jobs.Table.merge libraryKept c.libraryKept)
     -- (Each stage's results, where something was made anew. The groups of
     -- earlier versions of the program are kept too, for an edit taken back:
     -- up to 4096.)
     let made := c.made
-    saveStage dir "texts" made.texts memos.texts
-    saveStage dir "parsed" made.parsed memos.parsed
-    saveStage dir "items" made.items memos.items (·.2.1 == ·.2.1)
-    saveStage dir "resolved" made.units memos.units
-    saveStage dir "front" made.front memos.front
-    saveStage dir "groups" made.groups memos.groups (older := 4096 / keptShards)
-    saveStage dir "lower" made.lower memos.lower (·.key == ·.key)
-    saveStage dir "elab" made.elaborated memos.elaborated (·.key == ·.key)
-    saveStage dir "typed" made.typed memos.typed
+    saveJobs dir "texts" made.texts stages.texts
+    saveJobs dir "parsed" made.parsed stages.parsed
+    saveJobs dir "items" made.items stages.items
+    saveJobs dir "resolved" made.units stages.units
+    saveJobs dir "front" made.front stages.front
+    saveJobs dir "groups" made.groups stages.groups
+    saveJobs dir "lower" made.lower stages.lower
+    saveJobs dir "elab" made.elaborated stages.elaborated
+    saveJobs dir "typed" made.typed stages.typed
+    -- (And the table of names the results kept number by, where it went on.)
+    unless stages.names.extends made.names do
+      keep <| Trace.timedIO "save: names" (Store.save (dir / "names") "names" made.names)
     -- (The builds of other programs, the oldest written first, taken away
     -- past `GLORIOUS_CACHE_MB`, 4096 where it is not said.)
     let cap := (((← IO.getEnv "GLORIOUS_CACHE_MB").bind String.toNat?).getD 4096) * (1 <<< 20)
@@ -378,8 +376,8 @@ def buildFile (path : String) (checkKept : Option (IO.Ref (List (String × Check
   if (← IO.getEnv "GLORIOUS_FRESH").isNone then
     if let some b ← Trace.timedIO "read the program" (Target.read dir key) then return .ok b
   let kept ← match checkKept with
-    | some ref => pure (((← ref.get).lookup path).getD [])
-    | none => pure []
+    | some ref => pure (((← ref.get).lookup path).getD {})
+    | none => pure {}
   match ← Trace.timedIO "compile file" (compileFile path kept) with
   | .error e => pure (.error e)
   | .ok c =>
@@ -703,7 +701,7 @@ functions as declared; with `library`, the prelude's and library's too. -/
 def signatures (path : String) (library : Bool) : IO UInt32 := do
   match compileSource (← IO.FS.readFile path) true (← moduleFiles path) (lenient := true) with
     | .ok c =>
-      let st := c.checkKept.foldl (fun (best : Option Check.St) (_, s) =>
+      let st := (c.checkKept.toList.flatMap fun (_, vs) => vs.toList.map (·.out)).foldl (fun (best : Option Check.St) s =>
         match best with
         | some b => if s.fns.size > b.fns.size then some s else some b
         | none => some s) none
@@ -763,7 +761,7 @@ changes, and run it, each compile as `compileFile` makes one: from what the
 build directory keeps. -/
 partial def watch (path : String) (input : List Int) : IO UInt32 := do
   let mut last : List String := []
-  let mut kept : Check.Kept := []
+  let mut kept : Check.Kept := {}
   repeat
     let texts ← try
         let src ← IO.FS.readFile path

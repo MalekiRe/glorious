@@ -17,6 +17,37 @@ namespace Glorious.Check
 
 open Syntax
 
+/-- Each dictionary of the entries of a dictionary table, once, by its place:
+the entry, its place in the entry, and its place down the dictionaries it is
+made of. -/
+partial def dictPlaces (table : Array (Nat × List Elab.DictE)) : Array (List Nat × Elab.DictE) := Id.run do
+  let mut seen : Std.HashSet USize := {}
+  let mut out : Array (List Nat × Elab.DictE) := #[]
+  let mut todo : List (List Nat × Elab.DictE) := []
+  for ((_, ds), i) in table.zipIdx do
+    for (d, j) in ds.zipIdx do todo := ([i, j], d) :: todo
+  todo := todo.reverse
+  while !todo.isEmpty do
+    match todo with
+    | (place, d) :: more =>
+      todo := more
+      unless seen.contains (addrOf d) do
+        seen := seen.insert (addrOf d)
+        out := out.push (place, d)
+        if let .impl _ subs := d then
+          todo := (subs.zipIdx.map fun (s, k) => (place ++ [k], s)) ++ todo
+    | [] => pure ()
+  pure out
+
+/-- The dictionary of a table at a place (`dictPlaces`). -/
+def dictAt (table : Array (Nat × List Elab.DictE)) : List Nat → Option Elab.DictE
+  | i :: j :: down => do
+    let (_, ds) ← table[i]?
+    down.foldlM (fun d k => match d with
+      | .impl _ subs => subs[k]?
+      | .param _ => none) (← ds[j]?)
+  | _ => none
+
 /-- What a job added to the state it began with (`jobOut`): each part, and
 the rest as the job left it. -/
 structure JobOut where
@@ -35,6 +66,10 @@ structure JobOut where
   part7 : JobOut7
   part8 : JobOut8
   part9 : JobOut9
+  /-- The types of the implementations of the dictionaries it made, each by
+  its place among them (`dictPlaces`), not where it is in memory
+  (`St.dictTypes`): what is kept is read again by another process. -/
+  dictTypes : Array (List Nat × List (String × Syntax.TypeExpr))
 
 /-- What a job that began with `p` and left `b` added. -/
 def jobOut (p b : St) : JobOut :=
@@ -48,7 +83,10 @@ def jobOut (p b : St) : JobOut :=
     assocUses := Out.out p.assocUses b.assocUses
     part0 := outPart0 p b, part1 := outPart1 p b, part2 := outPart2 p b, part3 := outPart3 p b
     part4 := outPart4 p b, part5 := outPart5 p b, part6 := outPart6 p b, part7 := outPart7 p b
-    part8 := outPart8 p b, part9 := outPart9 p b }
+    part8 := outPart8 p b
+    part9 := { outPart9 p b with dictTypes := #[] }
+    dictTypes := (dictPlaces (b.dictTable.extract p.dictTable.size b.dictTable.size)).filterMap fun (place, e) =>
+      (b.dictTypes[addrOf e]?).map (place, ·) }
 
 /-- `d` put on `a`: the state after the job that made `d`, after what made
 `a`. -/
@@ -72,6 +110,13 @@ def putOut (a : St) (d : JobOut) : St :=
     shapes := a.shapes || b.shapes, patterned := a.patterned || b.patterned, dropMode := a.dropMode,
     dropAsked := max a.dropAsked b.dropAsked, implsByBase, implsByHead, at_ := a.at_,
     -- (Found again from the block captures put together.)
-    blockRoots := {}, blockRootsAt := 0 }
+    blockRoots := {}, blockRootsAt := 0
+    -- (The types of the dictionaries it made, by where they are now.)
+    dictTypes := Id.run do
+      let made := s.dictTable.extract (s.dictTable.size - d.part9.dictTable.size) s.dictTable.size
+      let mut m := s.dictTypes
+      for (place, ts) in d.dictTypes do
+        if let some e := dictAt made place then m := m.insert (addrOf e) ts
+      pure m }
 
 end Glorious.Check

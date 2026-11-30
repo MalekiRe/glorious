@@ -2,6 +2,7 @@ module
 
 public import Glorious.Lower.Layout
 public import Glorious.Trace
+public import Glorious.Jobs
 
 /-!
 # The typed lowering
@@ -307,9 +308,10 @@ structure TypedKept where
   clauses : List Clause
   asks : Array Ask
 
-/-- What each function's lowering at a signature made, by a key of what it
-is made of, the signature and its hints, and the types'. -/
-abbrev TypedMemo := Std.HashMap UInt64 TypedKept
+/-- What each function's lowering at a signature made: a job (`Jobs`) of
+the function (`Program.sids`) at the signature, whose own input is what it
+is made of and its hints, reading the types declared. -/
+abbrev TypedJobs := Jobs.Table TypedKept
 
 /-- The program lowered, if its types type all of it; or why not. A
 function is copied for each of its signatures, each use of it made of the
@@ -317,7 +319,7 @@ copy for its signature; one with no signature is never
 called, and stays as it is. What each copy is a copy of comes with it; and
 what was lowered, for the next compile, which takes what `kept` has (none:
 nothing is kept, and nothing keyed). -/
-def lowered (C : Types) (p : Program) (kept : Option TypedMemo := none) : L (Program × List Nat × TypedMemo) := do
+def lowered (C : Types) (p : Program) (kept : Option TypedJobs := none) : L (Program × List Nat × TypedJobs) := do
   let C := C.withIndex
   let sigs := (List.range p.fns.size).toArray.map C.sigsOf
   let base := sigs.foldl (fun (acc : Array Nat × Nat) es => (acc.1.push acc.2, acc.2 + es.length)) (#[], 0)
@@ -335,24 +337,30 @@ def lowered (C : Types) (p : Program) (kept : Option TypedMemo := none) : L (Pro
   let bytesOf := fun (i : Int) => ((hash (statics[i.toNat]?)).toNat : Int)
   let global := hash (C.datas.foldl (fun h d => h + hash d) (0 : UInt64), C.ops.foldl (fun h o => h + hash o) (0 : UInt64))
   let mut lowers : Array (List (List Clause)) := #[]
-  let mut made : TypedMemo := {}
+  let mut made : TypedJobs := {}
   for ((F, es), fn) in (p.fns.toList.zip sigs.toList).zipIdx do
     let mut atSigs : Array (List Clause) := #[]
     -- (What it is made of, hashed once for all its signatures.)
     let madeOf := if es.isEmpty || kept.isNone then 0 else hash (F.clauses.map fun c => { c with body := p.keyed sids c.body })
     for e in es do
-      let key := if kept.isNone then 0 else mixHash global (mixHash madeOf (hash (e.sig, e.hints)))
-      let (cs, asks) ← match kept.bind (·[key]?) with
+      let (key, own) := if kept.isNone then (0, 0) else
+        (mixHash ((sids[fn]?).getD (hash fn)) (hash e.sig), mixHash madeOf (hash e.hints))
+      let reads := #[(⟨Jobs.Stage.typedWith, 0⟩, global)]
+      let taken := kept.bind fun t => (t[key]?).bind (·.find? fun k => k.own == own && k.reads == reads)
+      let (cs, asks) ← match taken with
         | some k =>
           -- (Kept as it was, the same object: written again, it points into
           -- what was read.)
-          made := made.insert key k
-          pure (k.clauses.map (fun c => { c with body := c.body.mapStatics fun h => staticAt.getD h h }),
-            k.asks.map (·.mapFn fun s => bySid.getD s.toUInt64 s))
+          made := made.put key k
+          pure (k.out.clauses.map (fun c => { c with body := c.body.mapStatics fun h => staticAt.getD h h }),
+            k.out.asks.map (·.mapFn fun s => bySid.getD s.toUInt64 s))
         | none => do
           let (cs, asks) ← tryCatch ((lowerClauses C e F.clauses).run #[]) fun err => throw s!"{err} (in function {fn}, {(p.names[fn]?).getD "?"})"
-          if kept.isSome then made := made.insert key ⟨cs.map (fun c => { c with body := c.body.mapStatics bytesOf }),
-            asks.map (·.mapFn fun g => ((sids[g]?).getD (hash g)).toNat)⟩
+          if kept.isSome then
+            let out : TypedKept := ⟨cs.map (fun c => { c with body := c.body.mapStatics bytesOf }),
+              asks.map (·.mapFn fun g => ((sids[g]?).getD (hash g)).toNat)⟩
+            let job : Jobs.Kept TypedKept := { own, reads, hash := mixHash own global, out }
+            made := made.put key job
           pure (cs, asks)
       atSigs := atSigs.push (cs.map fun c => { c with body := c.body.mapFns fun k => (asks[k]?).map (·.target C U) |>.getD k })
     lowers := lowers.push atSigs.toList
@@ -393,7 +401,7 @@ def lowered (C : Types) (p : Program) (kept : Option TypedMemo := none) : L (Pro
   pure ({ p with fns := fns.toArray, main := main.mapFns resolve, drops, names }, copies, made)
 
 /-- The program lowered, if it can be (`lowered`). -/
-def program (C : Types) (p : Program) (kept : Option TypedMemo := none) : Option (Program × List Nat × TypedMemo) :=
+def program (C : Types) (p : Program) (kept : Option TypedJobs := none) : Option (Program × List Nat × TypedJobs) :=
   match (lowered C p kept).run' {} with
   | .ok r => some r
   | .error e => if Trace.enabled then dbgTrace s!"not lowered: {e}" fun _ => none else none
