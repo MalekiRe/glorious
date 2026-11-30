@@ -28,6 +28,15 @@ open Glorious.Syntax
 
 def instName (x key : String) : String := s!"{x}@<{key}>"
 
+/-- A type with each associated type of a parameter `σ` gives, `S::Out`,
+written as that of the type given, `<Seven as _>::Out` (`assocOfMark`): an
+instance's operations have no parameters left to ask it of. -/
+partial def assocsAt (σ : List (String × TypeExpr)) : TypeExpr → TypeExpr
+  | .paramAssoc p x [] => match σ.lookup p with
+    | some t => .name assocOfMark [t, .name "" [], .name x []]
+    | none => .paramAssoc p x []
+  | t => t.mapParts (assocsAt σ)
+
 /-- What a function's text is rewritten by: its places, the types of this
 copy of it, the families with several instances, the functions that are
 copied, which effect each operation is of (each by its number), and the
@@ -204,9 +213,10 @@ partial def instancesOf (b : Blocks) (written : List Item) : Except String Insta
             let places := (ps.filter (·.kind matches .type | .row)).map (·.name)
             (found.getD (idOf name) []).map fun (key, types) =>
               let σ := places.zip types
+              let written := fun (te : TypeExpr) => substTypeExpr σ (assocsAt σ te)
               (.effect (instName name key) (ps.filter (·.kind == .life)) (ops.map fun o =>
-                { o with name := instName o.name key, payload := o.payload.map (substTypeExpr σ)
-                         result := o.result.map (substTypeExpr σ) }))
+                { o with name := instName o.name key, payload := o.payload.map written
+                         result := o.result.map written }))
           else [item]
         | _ => [item] }
 

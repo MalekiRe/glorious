@@ -982,7 +982,10 @@ def compileSource (src : String) (check : Bool := true)
       | .error e => .error e
       | .ok _ => .ok ()
     | _, _, _ => .ok ()
+  -- (With the implementations as written, for what they say a type's
+  -- associated types are: lowered, they are functions.)
   let declared := Trace.timed "what is declared" fun _ => Elab.withDeclared written (Elab.declaredOf all)
+    ++ written.filter fun | .impl _ => true | _ => false
   -- (What a compile gives, from what was elaborated, with Core's types.)
   let compiled := fun (out : Elab.Output) (types : Option Lower.Types) (hints : Hints.HintsJobs) =>
     ({ core := out.program, ctorNames := out.ctorNames.map shownName, fnNames := out.fnNames

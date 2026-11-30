@@ -677,6 +677,9 @@ def selftest (vm : Option String) : IO UInt32 := do
   IO.println s!"{ran} programs ({examples.length} examples) on {machines}, and {Checks.all.length} checks: {failures.size} failures"
   let count := fun (f : Outcome → Bool) => (found.filter f).size
   IO.println s!"{count (·.bytes.isSome)} compile; {count (·.typed)} typed; {count (·.lowered)} lowered"
+  if (← IO.getEnv "GLORIOUS_UNTYPED").isSome then
+    for (o, (c, _)) in found.toList.zip all do
+      if o.bytes.isSome && !o.typed then IO.eprintln s!"UNTYPED\n{c.src}\nEND"
   let installs := count fun o => match o.cleanups with
     | some (n, _, _) => decide (n > 0)
     | none => false

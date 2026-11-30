@@ -52,6 +52,11 @@ structure Decls where
   /-- Each top-level function's type parameters and the types written of
   its parameters and result, by its number. -/
   fns : Std.HashMap Nat (List Syntax.TypeParam × List (Option TypeExpr) × Option TypeExpr) := {}
+  /-- What implementations say a type's associated types are, by the
+  associated type's name and the type's: the implementation's type
+  parameters its type's arguments are, and the type it says, of those.
+  Several where the name is said for the type by more than one trait. -/
+  assocs : Std.HashMap (String × String) (List (List String × TypeExpr)) := {}
 
 /-- The declarations of `items` (each a declared one, `Elab.declaredOf`), with
 the elaborator's numbers for constructors, operations and functions. -/
@@ -87,6 +92,12 @@ partial def declsOf (items : List Item) (g : Elab.Globals) : Decls := Id.run do
                         effectOps := d.effectOps.insert name (d.effectOps.getD name [] ++ [info.id]) }
     | .fn name ps annots ret _ =>
       if let some f := (g.names.ids[name]?).bind (g.fns[·]?) then d := { d with fns := d.fns.insert f (generics ps, annots, ret) }
+    -- (An implementation's associated types, `type Out = Int`, for a type
+    -- its arguments are written as its type parameters of.)
+    | .impl { head := .named n, args, fixed := [], methods, .. } =>
+      for m in methods do
+        if let .typeAlias a [] body := m then
+          d := { d with assocs := d.assocs.insert (a, n) ((d.assocs.getD (a, n) []) ++ [(args, body)]) }
     | _ => pure ()
   pure d
 
@@ -185,6 +196,14 @@ partial def tyOf (d : Decls) (vars : Binds := []) : TypeExpr → Option Ty
   -- is such a one.)
   | .general n => (vars.lookup (.general n)).orElse fun _ => if (vars.lookup .settled).isSome then some .unit else none
   | .proj j x args => vars.lookup (.proj j x args)
+  -- (A type parameter's associated type, `S::Out`: what the one
+  -- implementation that says it for the parameter's type says.)
+  | .paramAssoc p x [] => do
+    let .data id targs ← (vars.lookup (.name p)).orElse fun _ => vars.lookup (.param p) | none
+    let name ← d.typeNames[id]?
+    let [(args, body)] := d.assocs.getD (x, name) [] | none
+    if args.length != targs.length then none
+    tyOf d ((args.map Var.name).zip targs) body
   | .name x args =>
     if let (some t, []) := (vars.lookup (.name x), args) then some t
     -- (A callable for every lifetime, `%for<'a, fn(..)>`: the callable.)
@@ -198,6 +217,16 @@ partial def tyOf (d : Decls) (vars : Binds := []) : TypeExpr → Option Ty
         match ← tyOf d vars r with
         | .tuple ts => pure (.tuple ((← tyOf d vars h) :: ts))
         | _ => none
+      | _ => none
+    -- (An associated type of a type given, `<Seven as _>::Out`: what the
+    -- one implementation that says it for the type says.)
+    else if x == Syntax.assocOfMark then match args with
+      | [self, _, .name a []] => do
+        let .data id targs ← tyOf d vars self | none
+        let name ← d.typeNames[id]?
+        let [(params, body)] := d.assocs.getD (a, name) [] | none
+        if params.length != targs.length then none
+        tyOf d ((params.map Var.name).zip targs) body
       | _ => none
     else if x == "Int" then some .int
     else if isScalar x then some (.scalar (scalarBits x))
@@ -1001,7 +1030,9 @@ def envOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (nodeTy
     (implTypes : Std.HashMap Syntax.FnName (List (String × TypeExpr)) := {})
     (projTypes : Std.HashMap Syntax.FnName (List ((Nat × String) × TypeExpr)) := {}) :
     Except String Env := do
-  let g ← Elab.collectDeclared names items
+  -- (The implementations among them say only associated types: the
+  -- program's functions are lowered, without traits.)
+  let g ← Elab.collectDeclared names (items.filter fun | .impl _ => false | _ => true)
   let decls := { declsOf items g with names }
   -- (Each copy's types with what it reads of its implementations' types
   -- that take types written out, `expandProjs`.)
