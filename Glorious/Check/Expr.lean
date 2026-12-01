@@ -390,7 +390,12 @@ partial def inferExprAt (scope : Scope) (amb : Row) (e0 : Flat.ExprId) : M Ty :=
   -- (Its parts are read as what they are.)
   let n ← node e0
   match n with
-  | .int _ => pure .int
+  | .int v => do
+    -- (Of a type of whole numbers the program decides: `i32` where nothing
+    -- does, `settleIntLits`.)
+    let t ← freshIntLit
+    modify fun s => { s with intLits := s.intLits.push (s.owner, some (s.body.idOf e0), t, v, s.pos) }
+    pure t
   | .mark m => throw s!"`{m.shown}` is the compiler's mark of a call, not a value; this is a compiler defect"
   | .type _ => throw "a type written among expressions is no value; this is a compiler defect"
   | .name q x =>
@@ -645,6 +650,11 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
     -- once the rest of the function is inferred, as `e.0` of any value is.
     if let some n := name.part? then
       modify fun s => { s with fieldReads := s.fieldReads.push (id, n) }
+      -- (Of what a whole number's type decides, decided now where one
+      -- implementation does, `make(7).0`, as Rust's is.)
+      if let .var _ ← find subject then
+        unless (← get).litVars.isEmpty do
+          if ← decideIntLits (← get).bounds.toList (default := false) then settleAssocsAll
       match ← fieldType subject n with
       | some t =>
         readPart scope e subject n name true t e0
@@ -941,6 +951,17 @@ partial def checkArg (scope : Scope) (amb : Row) (what : String) (p : Ty) (a : F
       for bd in (← get).bounds do
         if ← defaultTraitArgs bd.trait bd.ty bd.args (known := true) (only := some v) then break
     if let some fits ← literalAt p n a then return fits.map fun e => (s!"{what}: {e}" : Syntax.Said)
+    -- (Where a type that is no type of whole numbers is wanted: of the one a
+    -- coercion to it takes, if one does, `coerce meters` of an `i64`.)
+    if let some site := site then
+      match ← find p with
+      | .var _ => pure ()
+      | _ =>
+        let t ← inferExpr scope amb a
+        if let [name] ← coerceTo amb p t then
+          modify fun s => { s with coercions := s.coercions.push (site, s.ident name) }
+          return none
+        return (← fitAt scope amb what (some site) p t)
   -- (Wanted where a trait's argument is, of a known type that has one
   -- implementation of the trait: that implementation's, `owned + "more"`.)
   if let .var v ← find p then
@@ -2392,6 +2413,7 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
   match closure with
   | some x => do
   let (at_, pos) := ((← get).at_, (← get).pos)
+  let boundsBefore := (← get).bounds.size
   let t ← withLater (b.fvStmts [x] rest) (inferExpr scope amb value)
   if ← valueIdent x then
     let binds ← inferPat (.var x) t
@@ -2422,6 +2444,17 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
     settleRows (some fun ρ => !fixedRows.contains ρ) false
     for (callee, permitted, _) in (← get).rowIncl do
       keep := .func [] .unit callee (← freshCap) :: .func [] .unit permitted (← freshCap) :: keep
+    -- (A whole number's type is the one the function decides, not one the
+    -- callable is general in; nor what a trait is asked of with one:
+    -- `{ x => x + 1 }` is of one type of whole numbers, as Rust's is.)
+    for v in (← get).litVars do keep := .var v :: keep
+    for bd in (← get).bounds.extract boundsBefore (← get).bounds.size do
+      let mut vars := (← zonk bd.ty).vars
+      for a in bd.args do vars := vars ++ (← zonk a).vars
+      if ← vars.anyM fun v => intLitVar (.var v) then keep := bd.ty :: bd.args ++ keep
+    -- (And what such a trait leaves to its implementation, `x + 1`'s.)
+    for (_, subject, _, answer, _, _) in (← get).assocUses do
+      if ← (← zonk subject).vars.anyM fun v => intLitVar (.var v) then keep := subject :: answer :: keep
     let scheme ← generalize t keep (top := false)
     -- What it lets go of, or reads a part of, where that is of a type it
     -- is general in: a callable is given nothing by which it could be
@@ -2735,9 +2768,12 @@ partial def inferStmts (scope : Scope) (amb : Row) (stmts : List Flat.StmtId)
       -- (A block a clause ends with is a callable, `{ .. }` as anywhere: one
       -- wanted to be run there is written without its braces.)
       if let (some _, some (expected, _)) := (b.plainBlock e, want) then
-        match ← find expected with
-        | .fn _ _ _ _ _ | .var _ => pure ()
-        | _ =>
+        -- (A whole number's type not decided yet is no callable either.)
+        let open_ ← match ← find expected with
+          | .fn _ _ _ _ _ => pure true
+          | .var _ => do pure !(← intLitVar expected)
+          | _ => pure false
+        if !open_ then
           let t ← inferExpr scope amb e
           return ← onError (finish t true) (· ++ ". A block `{ .. }` a clause ends with is a callable; to run its statements there, write them without the braces: `pattern => a; b`")
       finish (← inferRoot scope amb e) true
@@ -2807,12 +2843,14 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
     pure []
   | .int n => do
     -- A whole number is of the type wanted of it, if that is one of whole
-    -- numbers; else an `i64`.
+    -- numbers; else of one the program decides (`settleIntLits`).
     match ← literalAt t n with
     | some none => pure []
     | some (some e) => throw e
     | none =>
-      unifyAt "an integer pattern" .int t
+      let v ← freshIntLit
+      modify fun s => { s with intLits := s.intLits.push (s.owner, none, v, n, s.pos) }
+      unifyAt "an integer pattern" v t
       pure []
   | .tuple ps => do
     -- `(first, ..)`: how many parts `..` stands for is what the tuple has

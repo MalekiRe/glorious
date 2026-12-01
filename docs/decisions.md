@@ -9028,3 +9028,17 @@ scalar they work on. Existing programs move from `Int` to `i64`
 mechanically (the same checked 64 bits), then are fixed where the `i32`
 default or `usize` lengths change them.
 
+A literal's type is inferred as Rust's `{integer}` is: an unknown that can
+only become a type of whole numbers (a mismatch says `found {integer}`).
+The checker decides it, once a group's bounds are stuck on it, by, in
+order: what an arithmetic operation of it gives where that is known (an
+integer operation's operands and result are of one type, `1 + 2` where an
+`i64` is wanted); the one whole-number type that meets a bound on it
+(`show(41)` with `Show` for `i64` alone); else `i32`. A field read of a
+value whose type waits on one decides it first, as Rust's does. A callable
+bound by `let` is not general in a literal's type, nor in what a trait is
+asked of with one (`{ x => x + 1 }` is of one type). Programs written for
+`i64` literals where nothing says so, and where no single implementation
+decides it (overlapping implementations, `Wrap<i64>` beside `Wrap<T>`),
+write `5i64`.
+

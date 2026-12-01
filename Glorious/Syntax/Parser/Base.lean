@@ -279,7 +279,8 @@ def scalarLiteral (neg : Bool) : P (Option ExprId) := do
     advance
     some <$> gen (match name with
       | some name => Flat.Gen.scalarValue name v
-      | none => .int v)
+      -- (`5i64`: the number, of the type written.)
+      | none => Flat.Gen.Expr.call 0 (Flat.pushExpr (.mark .ascribe)) [.int v, Flat.pushExpr (.type (.name "i64" []))])
   | .float digits exp10 suffix =>
     let (name, bits) ← floatBits neg digits exp10 suffix
     advance

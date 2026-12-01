@@ -10,10 +10,33 @@ open Syntax
 
 /-! ## Unification -/
 
+/-- Is this the name of a type of whole numbers? -/
+def wholeName (n : TyHead) : Bool :=
+  n == .builtin "i64" || (Syntax.scalars.lookup n.name).any Option.isSome
+
 def bindTy (id : Nat) (t : Ty) : M Unit := do
   if (freeTys (← zonk t)).contains id then
     throwThe Syntax.Said { msg := "this would need a type that contains itself", kinds := [.occurs] }
+  -- (A whole number's type is one of whole numbers, as Rust's `{integer}`.)
+  if (← get).litVars.contains id then
+    match ← find t with
+    | .var w => modify fun s => { s with litVars := s.litVars.insert w }
+    | .con n [] => unless wholeName n do throw s!"`{"{integer}"}` is not `{showTy (← zonk t)}`"
+    | _ => throw s!"`{"{integer}"}` is not `{showTy (← zonk t)}`"
   modify fun s => { s with tys := s.tys.set! id (some t) }
+
+/-- An unknown that is the type of a whole number written where nothing
+says its type (`St.intLits`). -/
+def freshIntLit : M Ty := do
+  let t ← freshTy
+  if let .var id := t then modify fun s => { s with litVars := s.litVars.insert id }
+  pure t
+
+/-- Whether a type is a whole number's written where nothing said its type
+that is still unknown. -/
+def intLitVar (t : Ty) : M Bool := do
+  let .var v ← find t | return false
+  pure ((← get).litVars.contains v)
 
 def bindRow (id : Nat) (r : Row) : M Unit :=
   modify fun s => { s with rows := s.rows.set! id (some r) }
@@ -216,11 +239,27 @@ partial def collapse (effs : List (TyHead × List Ty)) : M (List (TyHead × List
 
 end
 
+/-- Each unknown a type mentions made what `f` makes of it. -/
+partial def Ty.mapVars (f : Nat → Ty) : Ty → Ty
+  | .var v => f v
+  | .rigid r => .rigid r
+  | .con n args => .con n (args.map (Ty.mapVars f))
+  | .tuple args => .tuple (args.map (Ty.mapVars f))
+  | .fn ps r e t o => .fn (ps.map (Ty.mapVars f)) (Ty.mapVars f r) (e.map fun (h, xs) => (h, xs.map (Ty.mapVars f))) t o
+  | .ref h x c => .ref (Ty.mapVars f h) (Ty.mapVars f x) c
+
+/-- A type as a message shows it: a whole number's unknown (`St.intLits`)
+as Rust shows one, `{integer}`. -/
+def zonkShown (t : Ty) : M Ty := do
+  let t ← zonk t
+  let lits := (← get).litVars
+  pure (t.mapVars fun v => if lits.contains v then .con (.builtin "{integer}") [] else .var v)
+
 /-- Unify, reporting a failure as a mismatch between what was expected and found. -/
 def unifyAt (what : String) (expected actual : Ty) : M Unit := do
   tryKeep (unify expected actual) fun e => do
     let detail := if e.kinds.any ([.occurs, .unhandled, .lifetime].contains ·) then s!" ({e.msg})" else ""
-    let (expected, actual) := (← zonk expected, ← zonk actual)
+    let (expected, actual) := (← zonkShown expected, ← zonkShown actual)
     let (wanted, given) := (showTy expected, showTy actual)
     let headOf := fun (t : Ty) => match t with
       | .fn [] .. => Syntax.SaidHead.thunk

@@ -85,6 +85,12 @@ partial def hashExpr (b : Body) (e : ExprId) : UInt64 :=
   let many := fun (tag : UInt64) (es : Array ExprId) => es.foldl (fun h e => mixHash h (b.hashExpr e)) tag
   match b.expr e with
   | .int n => mixHash 1 (hash n)
+  -- (A whole number the checker made a scalar, `i32_of(5)`, as it was
+  -- written, `5`: `Elab.scalarBody` writes it so after the checker hashed.)
+  | .call 0 f #[a] =>
+    match b.expr f, b.expr a with
+    | .name none _, .int n => mixHash 1 (hash n)
+    | _, _ => many (mixHash 4 (mixHash (hash 0) (b.hashExpr f))) #[a]
   | .name q x => mixHash 2 (hash (q, x))
   | .label x => mixHash 3 (hash x)
   | .call id f args => many (mixHash 4 (mixHash (hash id) (b.hashExpr f))) args

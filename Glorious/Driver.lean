@@ -1031,7 +1031,11 @@ def compileSource (src : String) (check : Bool := true)
         else .ok (some types)
       -- (A checked program has its Core's types: what runs is laid out by
       -- them. One whose are not found is the compiler's defect, said.)
-      | .error e => .error s!"the types of the program's Core are not found ({e}); this is a compiler defect"
+      | .error e =>
+        let why := s!"the types of the program's Core are not found ({e}); this is a compiler defect"
+        -- (`GLORIOUS_TRACE=types`: the Core whose types were not found.)
+        if Trace.typesTraced then dbgTrace (Core.showCore out.fnNames out.program) fun _ => .error why
+        else .error why
     pure (compiled out (← types) hintsMade)
   build blocks)
 

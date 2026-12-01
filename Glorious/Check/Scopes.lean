@@ -366,17 +366,23 @@ def defaultTraitArgs (trait : Syntax.TraitKey) (subject : Ty) (keyed : List Ty :
     let others ← (self :: places.filterMap (args[·]?)).mapM find
     unless others.any scalar do return false
   let mut moved := false
+  -- (Where they cannot be one, a whole number's and a tuple, `1 + (2, 3)`:
+  -- left as they are, for the bound to be refused.)
+  let made := fun (a : Ty) => do
+    let saved ← get
+    try unify a self; pure true catch _ => do set saved; pure false
   for i in places do
     if let some a := args[i]? then
       match ← find a, ← find self with
+      -- (Already the one type.)
+      | .var v, .var w => if v != w && only.all (· == v) then
+          if ← made a then moved := true
       | .var v, _ =>
         if only.all (· == v) then
-          unify a self
-          moved := true
+          if ← made a then moved := true
       | _, .var w =>
         if only.all (· == w) then
-          unify a self
-          moved := true
+          if ← made a then moved := true
       | _, _ => pure ()
   pure moved
 
@@ -487,11 +493,21 @@ def implFitsAsIs (im : ImplDecl) (hargs args : List Ty) : M Bool := do
   let goal ← (args ++ hargs).mapM zonk
   pure (Ty.fitsAll (im.pvars.map (·.2)) (implPattern im hargs.length) goal []).isSome
 
+/-- Each whole number's unknown (`St.intLits`) a type mentions made `i32`:
+whether there was one. -/
+def defaultIntLitsIn (t : Ty) : M Bool := do
+  let mut any := false
+  for v in t.vars do
+    if ← intLitVar (.var v) then
+      unify (.var v) (.con (.builtin "i32") [])
+      any := true
+  pure any
+
 /-- The name of an implementation of a trait at arguments for a type. Where
 the type's implementation gives the trait arguments made of its own type
 parameters (`impl<T> From<T> for Wrap<T>`), the arguments asked are made
 those, and the name is that implementation's. -/
-def implKey (trait : TyHead) (self : Ty) (args : List Ty) : M Syntax.TraitKey := do
+partial def implKey (trait : TyHead) (self : Ty) (args : List Ty) : M Syntax.TraitKey := do
   -- (Of a type made of the function's own type parameters that the
   -- function is said to have it of, `(H, ..R): PutEach<S>`: met so, not by
   -- the implementation for its head.)
@@ -541,6 +557,9 @@ def implKey (trait : TyHead) (self : Ty) (args : List Ty) : M Syntax.TraitKey :=
           if !rigids.isEmpty then
             let key ← traitKey trait.name args
             if (← get).implConds.contains (key, ← tyKey (← zonk self)) then return key
+          -- (Of a whole number nothing said the type of yet: an `i32`, as
+          -- Rust's is where a method of it is called.)
+          if ← defaultIntLitsIn (← zonk self) then return ← implKey trait self args
           throw s!"which implementation of `{bareName trait.name}` this is, is not known here: `{showTy (← zonk self)}` may turn out to be a type that another implementation of `{other.trait.shown}` is for. Say it of the type, `where .. : {bareName trait.name}`"
         return ← commit im
       | none =>
@@ -625,7 +644,9 @@ def settleAssocs : M Unit := do
       | .rigid _ => pure none
       | .con n hargs => pure (if n == lifeHead then none else some (n.implHead, hargs))
       | other => headFor tr other
-    let ground ← args.allM fun x => do pure (freeTys (← zonk x)).isEmpty
+    -- (A whole number's type not decided yet is one of whole numbers: what
+    -- an implementation for any type leaves is found of it all the same.)
+    let ground ← args.allM fun x => do (freeTys (← zonk x)).allM fun v => intLitVar (.var v)
     let ground := ground || (← hasGenericImpl tr self)
     match known, ground with
     | some (head, hargs), true =>
@@ -658,7 +679,24 @@ def settleAssocs : M Unit := do
           remember
         | none => left := left.push (tr, subject, name, a, owner, pos)
       | none => left := left.push (tr, subject, name, a, owner, pos)
-    | _, _ => left := left.push (tr, subject, name, a, owner, pos)
+    | _, _ =>
+      -- (An operation of whole numbers whose type is not decided yet gives
+      -- one of their type, as each implementation for one says: `x + 1`
+      -- is of `x`'s type, whatever that turns out to be.)
+      if name.name == "Output" && ["Add", "Sub", "Mul", "Div", "Rem", "Neg"].contains (bareName tr.name)
+          && (← intLitVar self) then
+        let mut fits := true
+        for x in args do
+          match ← find x with
+          | .var _ => if !(← intLitVar x) then fits := false
+          | .con n [] => if !wholeName n then fits := false
+          | _ => fits := false
+        -- (And its operands are of the one type, as Rust's are.)
+        if fits then
+          for x in args do unify self x
+          unify a self
+          continue
+      left := left.push (tr, subject, name, a, owner, pos)
   -- Asked of the same type, the same answer.
   let mut seen : List ((TyHead × TyHead × TyKey) × Ty) := []
   for (tr, subject, name, a, _, _) in left do
@@ -723,11 +761,117 @@ def fitConditions (im : ImplDecl) (at_ : List (Nat × Ty)) (hargs : List Ty) (ow
   unless im.equal.isEmpty && im.extraEqual.isEmpty do settleAssocsAll
   pure true
 
+/-- The number `Traits.solve` knows a type by, if it is one a function is
+generic in: a type nothing has decided, or one of the function's own type
+parameters. -/
+def keyOf (t : Ty) : M (Option Nat) := do
+  let numbered := fun (r : Rigid) => do
+    let s ← get
+    match s.rigidAt[r]? with
+    | some i => pure (some (2 * i + 1))
+    | none =>
+      let i := s.rigidKeys.size
+      modify fun s => { s with rigidKeys := s.rigidKeys.push r, rigidAt := s.rigidAt.insert r i }
+      pure (some (2 * i + 1))
+  match ← find t with
+  | .var id => pure (some (2 * id))
+  | .rigid r => numbered r
+  -- (A lifetime's mark, `'`, as a type of its own.)
+  | .con n [] => if n == lifeHead then numbered (.param n.name FnName.none) else pure none
+  | _ => pure none
+
+partial def toSTy (t : Ty) : M Traits.STy := do
+  let t ← find t
+  match ← keyOf t with
+  | some k => pure (.var k)
+  | none =>
+    match t with
+    -- (What an `is` found is a tuple of it, `Elab`'s `.pack`.)
+    | .con n args =>
+      if ((← get).modules.names.packOf? n.name).isSome then pure (.con (.tuple args.length) (← args.mapM toSTy))
+      else pure (.con n.implHead (← args.mapM toSTy))
+    | .tuple args => pure (.con (.tuple args.length) (← args.mapM toSTy))
+    | .fn _ _ _ _ _ => pure (.con .callable [])
+    | .ref _ _ _ => pure (.con .reference [])
+    | .rigid _ => pure (.con .opaque [])
+    | .var _ => pure (.var 0)
+
+/-- Decide what a whole number nothing said the type of is: what an
+operation of it gives where that is said (`1 + 2` where an `i64` is wanted:
+an operation of whole numbers gives its operands' type, as Rust's own
+arithmetic does); or the one type of whole numbers that meets a bound on
+it; or else `i32`, as Rust's (of those `within` mentions, where it is said).
+Whether any was decided. -/
+def decideIntLits (waiting : List Bound := []) (within : Option (List Nat) := none)
+    (default : Bool := true) (meets : Option (Syntax.TraitKey → Ty → List Ty → M Bool) := none) : M Bool := do
+  let numeric := ["Add", "Sub", "Mul", "Div", "Rem", "Neg", "Bits"]
+  let mut moved := false
+  for (tr, self, _, a, _, _) in (← get).assocUses do
+    if numeric.contains (bareName tr.name) then
+      let subject ← match ← find self with
+        | .tuple (s :: _) => pure s
+        | s => pure s
+      if ← intLitVar subject then
+        match ← find a with
+        | t@(.con name []) =>
+          if wholeName name then
+            unify subject t
+            moved := true
+        | _ => pure ()
+  if moved then return true
+  -- (Or, where a bound waits on one, the one type of whole numbers that
+  -- meets it, `show(41)` with `Show` for `i64` alone, as Rust's.)
+  let wholes := (.builtin "i64") :: Syntax.scalars.filterMap fun (n, w) => w.map fun _ => .builtin n
+  for b in waiting do
+    let mut vars := (← zonk b.ty).vars
+    for a in b.args do vars := vars ++ (← zonk a).vars
+    let lits ← vars.eraseDups.filterM fun v => intLitVar (.var v)
+    if lits.isEmpty then continue
+    -- (Each of them that type, `(1, 2)` of `impl Size for (A, B)`; the
+    -- trait spelled at its arguments then, `From<u8>`.)
+    let mut fit := []
+    for w in wholes do
+      let saved ← get
+      for v in lits do unify (.var v) (.con w [])
+      let key ← if b.args.isEmpty then pure b.trait else traitKey b.trait.head.name b.args
+      let ok ← match meets with
+        | some f => f key b.ty b.args
+        | none => do pure (Traits.solveIx saved.kimpls [] 100000 key (← toSTy b.ty)).isSome
+      set saved
+      if ok then fit := w :: fit
+    if let [w] := fit then
+      for v in lits do unify (.var v) (.con w [])
+      moved := true
+  if moved || !default then return moved
+  for (_, _, t, _, _) in (← get).intLits do
+    if let .var v ← find t then
+      if within.all (·.contains v) then
+        unify t (.con (.builtin "i32") [])
+        moved := true
+  pure moved
+
 def runPending : M Unit := do
   -- (Until it settles: a field read of what a trait leaves to an
   -- implementation of what another leaves, `K::Got` of `R`'s `Kind`, is
   -- known once both are.)
   settleAssocsAll
+  -- (A field read of what is of a whole number's type not decided yet, or
+  -- what a trait leaves to its implementation for one: that type decided
+  -- first, `make(7).0`.)
+  runProjections false
+  let mut going := true
+  while going && !((← get).projections.isEmpty && (← get).namedReads.isEmpty) do
+    let mut subjects : List Nat := []
+    for (subject, _, _, _, _) in (← get).projections do subjects := subjects ++ (← zonk subject).vars
+    for (subject, _, _, _, _) in (← get).namedReads do subjects := subjects ++ (← zonk subject).vars
+    let lits ← subjects.filterM fun v => intLitVar (.var v)
+    going ← decideIntLits (← get).bounds.toList (within := some lits)
+    -- (Or, where none of those is one, each: what is read is of a type
+    -- made of them, `join((1, "x"), (3, 4)).0`.)
+    unless going do going ← decideIntLits (← get).bounds.toList
+    if going then
+      settleAssocsAll
+      runProjections false
   runProjections true
   settleRows (some fun _ => true) true
   -- (Each `..` of a tuple pattern written as the parts it stands for, as
@@ -927,9 +1071,17 @@ copy would be a second owner of the box. (Where an argument is not known
 yet, any of the type's name is taken to be it.) -/
 partial def holdsItself (h : TyHead) (args : List Ty) : M Bool := do
   let args ← args.mapM zonk
+  -- (What is not known yet may be anything, but a whole number's is one,
+  -- `St.litVars`.)
+  let lits := (← get).litVars
+  let never := fun (x y : Ty) => match x, y with
+    | .var v, .con n _ => lits.contains v && !wholeName n
+    | .var v, .tuple _ | .var v, .fn .. | .var v, .ref .. => lits.contains v
+    | _, _ => false
   let same := fun (h' : TyHead) (args' : List Ty) =>
     h' == h && args'.length == args.length
-      && (args'.zip args).all fun (a, b) => a.node == 0 || b.node == 0 || a.node == b.node
+      && (args'.zip args).all fun (a, b) =>
+        !(never a b || never b a) && (a.node == 0 || b.node == 0 || a.node == b.node)
   let rec within (seen : List (TyHead × List UInt64)) (t : Ty) : M Bool := do
     match ← find t with
     | .tuple fs => fs.anyM (within seen)

@@ -320,7 +320,7 @@ struct Meters(i64)  struct Feet(i64)
     fn show(f: Feet) -> i64 { match(f) { Feet(n) => n } }
     fn main() -> i64 { show(2) }
 #### expect
-error: 5:24: in `main`: argument 1 of `show`: expected `Feet`, found `i64`
+error: 5:24: in `main`: argument 1 of `show`: expected `Feet`, found `{integer}`
 #### case
 struct Meters(i64)
     coerce a  fn a(n: i64) -> Meters { Meters(n) }
@@ -328,11 +328,11 @@ struct Meters(i64)
     fn show(m: Meters) -> i64 { match(m) { Meters(n) => n } }
     fn main() -> i64 { show(5) }
 #### expect
-error: 5:24: in `main`: argument 1 of `show`: expected `Meters`, found `i64` (the coercions `a`, `b` all apply here, so none is chosen)
+error: 5:24: in `main`: argument 1 of `show`: expected `Meters`, found `{integer}` (the coercions `a`, `b` all apply here, so none is chosen)
 #### case
 fn main() { let option = 5; match(if(1 < 2) { 10 }) { Some(n) => n, None => 0 } }
 #### expect
-error: 1:29: in `main`: a tuple pattern: expected `()`, found `fn(()) -> i64`
+error: 1:29: in `main`: a tuple pattern: expected `()`, found `fn(()) -> {integer}`
 #### case
 coerce nope  fn main() { 1 }
 #### expect
@@ -735,7 +735,7 @@ error: in `Choice`: operation `choose`: a resumption is used at most once, so wr
 #### ran are now reported before it does.
 fn main() { 1 + (2, 3) }
 #### expect
-error: 1:13: in `main`: `i64` does not implement `Add<(i64, i64)>`
+error: 1:13: in `main`: `i32` does not implement `Add<(i32, i32)>`
 #### case
 fn f<T, U>(a: T, b: U) -> T { a }  fn main() { f(1) }
 #### expect
@@ -743,7 +743,7 @@ error: 1:48: in `main`: `f` takes 2 arguments, but is given 1
 #### case
 fn main() { let x = 5; x(1) }
 #### expect
-error: 1:24: in `main`: `x` is called with 1 argument: expected `fn(i64) -> _`, found `i64`
+error: 1:24: in `main`: `x` is called with 1 argument: expected `fn({integer}) -> _`, found `{integer}`
 #### case
 fn main() { (1, 2).5 }
 #### expect
@@ -759,11 +759,11 @@ error: 1:23: in `f`: the clauses of this callable do not cover every case
 #### case
 fn main() { let (a, b) = (1, 2, 3); a }
 #### expect
-error: 1:13: in `main`: a tuple pattern: expected `(_, _)`, found `(i64, i64, i64)`
+error: 1:13: in `main`: a tuple pattern: expected `(_, _)`, found `({integer}, {integer}, {integer})`
 #### case
 fn main() { if(1) { 2 } }
 #### expect
-error: 1:13: in `main`: argument 1 of `if`: expected `Result<_, _>`, found `i64`
+error: 1:13: in `main`: argument 1 of `if`: expected `Result<_, _>`, found `{integer}`
 #### case
 effect Fail { fail(i64) -> ! }  fn risky() / {Fail} { fail(1) }  fn main() / {Fail} { risky() }
 #### expect
@@ -775,11 +775,11 @@ error: `main` performs effects that nothing handles: {Ask}
 #### case
 fn main() { let mut x = 1; x = (1, 2); x }
 #### expect
-error: 1:28: in `main`: the assigned value: expected `i64`, found `(i64, i64)`
+error: 1:28: in `main`: the assigned value: expected `{integer}`, found `({integer}, {integer})`
 #### case
 fn incr(p: &mut i64) { *p = *p + 1 }  fn main() { incr(5) }
 #### expect
-error: 1:51: in `main`: argument 1 of `incr`: expected `&mut i64`, found `i64`
+error: 1:51: in `main`: argument 1 of `incr`: expected `&mut i64`, found `{integer}`
 #### case
 #### A declaration writes its fields' types, as a signature does: nothing that
 #### uses it decides them, so what a program finds does not depend on the order
@@ -942,7 +942,7 @@ error: in `f`: `f` says it performs nothing, and that is not what it performs: e
 fn two() { 2 }
 fn main() -> i64 { two() }
 #### expect
-error: 1:12: in `two`: the result of a clause: expected `()`, found `i64`
+error: 1:12: in `two`: the result of a clause: expected `()`, found `{integer}`
 #### case
 fn f { 0 => 1, _ => 2 }
 fn main() -> i64 { f(0) }
@@ -961,7 +961,7 @@ fn double(x: i64) -> i64 { x * 2 }  fn main() -> i64 { double(21) }
 #### case
 fn double(x: i64) -> i64 { x * 2 }  fn main() { double((1, 2)) }
 #### expect
-error: 1:49: in `main`: argument 1 of `double`: expected `i64`, found `(i64, i64)`
+error: 1:49: in `main`: argument 1 of `double`: expected `i64`, found `({integer}, {integer})`
 #### case
 fn double(x: i64) -> (i64, i64) { x * 2 }  fn main() { double(1) }
 #### expect
@@ -973,7 +973,7 @@ fn id<T>(x: T) -> T { x }  fn main() -> (i64, (i64, i64)) { (id(1), id((1, 2))) 
 #### case
 fn bad<T>(x: T) -> T { 1 }  fn main() { bad(2) }
 #### expect
-error: 1:24: in `bad`: the result of a clause: expected `T`, found `i64`
+error: 1:24: in `bad`: the result of a clause: expected `T`, found `{integer}`
 #### case
 fn swap<A, B>(pair: (A, B)) -> (B, A) { (pair.1, pair.0) }  fn main() -> ((i64, i64), i64) { swap((1, (2, 3))) }
 #### expect
@@ -989,7 +989,7 @@ fn twice(f: fn(i64) -> i64, x: i64) -> i64 { f(f(x)) }  fn main() -> i64 { twice
 #### case
 fn main() -> i64 { (1, 2) }
 #### expect
-error: 1:20: in `main`: the result of a clause: expected `i64`, found `(i64, i64)`
+error: 1:20: in `main`: the result of a clause: expected `i64`, found `({integer}, {integer})`
 #### case
 fn f(x: Nope) { x }  fn main() { f(1) }
 #### expect
@@ -1059,7 +1059,7 @@ fn main() -> i64 { let first = { p => p.0 }; first((1, 2)) }
 #### case
 fn main() { let mut slot = None; let put = { v => slot = Some(v) }; put(1); put((1, 2)); 0 }
 #### expect
-error: 1:77: in `main`: argument 1 of `put`: expected `i64`, found `(i64, i64)`
+error: 1:77: in `main`: argument 1 of `put`: expected `{integer}`, found `({integer}, {integer})`
 #### case
 effect Ask { ask() -> i64 }
   fn main() -> i64 { let call = { f => f() }; call({ 1 }) + handle call({ ask() }) { ask() => 2 } }
@@ -1544,11 +1544,11 @@ error: 3:15: in `work`: a `defer` cannot perform effects: operation `tick` canno
 #### anything to clean up.
 fn main() { cancel(5); 0 }
 #### expect
-error: 1:13: in `main`: argument 1 of `cancel`: expected `fn(_) -> _`, found `i64`
+error: 1:13: in `main`: argument 1 of `cancel`: expected `fn(_) -> _`, found `{integer}`
 #### case
 fn main() { cancel(fn() { 1 }); 0 }
 #### expect
-error: 1:13: in `main`: argument 1 of `cancel`: expected `fn(_) -> _`, found `fn() -> i64`
+error: 1:13: in `main`: argument 1 of `cancel`: expected `fn(_) -> _`, found `fn() -> {integer}`
 #### case
 fn main() -> i64 { cancel({ x => x + 1 }); 0 }
 #### expect
@@ -1729,7 +1729,7 @@ error: 1:62: in `main`: `p` is used while `q`, which borrows from it, is still i
 #### case
 fn main() { let mut x = 1; let r = &x; *r = 5; x }
 #### expect
-error: 1:40: in `main`: `*` assigns through a reference: expected `&mut _`, found `&i64`
+error: 1:40: in `main`: `*` assigns through a reference: expected `&mut _`, found `&{integer}`
 #### case
 fn id(p: &mut i64) -> &mut i64 { p }
   fn main() -> i64 { let mut x = 1; let q = id(&mut x); x = 2; *q }
@@ -1747,7 +1747,7 @@ error: 1:68: in `main`: calling `get` may read `x` while `p` holds a `&mut` refe
 fn incr(p: &mut i64) { *p = *p + 1 }
   fn main() { let mut x = 1; let r = &x; incr(r); x }
 #### expect
-error: 2:42: in `main`: argument 1 of `incr`: expected `&mut i64`, found `&i64`
+error: 2:42: in `main`: argument 1 of `incr`: expected `&mut i64`, found `&{integer}`
 #### case
 #### Errors are reported, not guessed around.
 fn main() { nope }
@@ -1859,7 +1859,7 @@ trait Show { fn show(Self) -> i64 }
 impl Show for i64 { fn show(x: i64) -> i64 { x } }
 fn main() -> i64 { show(Just(1)) }
 #### expect
-error: 4:20: in `main`: `Maybe<i64>` does not implement `Show`
+error: 4:20: in `main`: `Maybe<i32>` does not implement `Show`
 #### case
 enum Maybe<T> { Nothing, Just(T) }
 trait Show { fn show(Self) -> i64 }
@@ -1867,7 +1867,7 @@ impl Show for i64 { fn show(x: i64) -> i64 { x } }
 impl<T> Show for Maybe<T> where T: Show { fn show(o: Maybe<T>) -> i64 { match(o) { Just(v) => show(v) + 100, Nothing => 0 } } }
 fn main() -> i64 { show(Just(Just({ 1 }))) }
 #### expect
-error: 5:20: in `main`: `fn() -> i64` does not implement `Show`, which `Show` of `Maybe<fn() -> i64>` needs, which `Show` of `Maybe<Maybe<fn() -> i64>>` needs
+error: 5:20: in `main`: `fn() -> i32` does not implement `Show`, which `Show` of `Maybe<fn() -> i32>` needs, which `Show` of `Maybe<Maybe<fn() -> i32>>` needs
 #### case
 enum Maybe<T> { Nothing, Just(T) }
 trait Show { fn show(Self) -> i64 }
@@ -2567,7 +2567,7 @@ fn main() -> i64 { let mut x = 0; let p = &mut x; let q = &mut *p; *q = 2; *p = 
 #### case
 fn main() { let mut x = 0; let p = &x; let q = &mut *p; 0 }
 #### expect
-error: 1:40: in `main`: `&mut *` borrows from a `&mut` reference: expected `&mut i64`, found `&i64`
+error: 1:40: in `main`: `&mut *` borrows from a `&mut` reference: expected `&mut {integer}`, found `&{integer}`
 #### case
 fn main() -> i64 { let mut x = 0; let p = &mut x; let a = &*p; let b = &*p; *a + *b }
 #### expect
@@ -2579,7 +2579,7 @@ error: 1:64: in `main`: `p` is used while `a`, which borrows from it, is still i
 #### case
 fn main() { let y = 5; let q = &*y; 0 }
 #### expect
-error: 1:24: in `main`: `&*` borrows from a reference: expected `&_`, found `i64`
+error: 1:24: in `main`: `&*` borrows from a reference: expected `&_`, found `{integer}`
 #### case
 #### Alternatives chain: `or` gives what failed to its right operand, as `else`
 #### does, and both group to the left.
@@ -2959,7 +2959,7 @@ fn narrow<'a, 'b: 'a>(s: Sink<'b>) -> Sink<'a> { s }
 fn main() { 0 }
 #### expect
 error: 2:50: in `narrow`: the result of a clause: lifetime `'a` is not known to last as long as `'b`: say `'a: 'b`
-error: 3:13: in `main`: the result of a clause: expected `()`, found `i64`
+error: 3:13: in `main`: the result of a clause: expected `()`, found `{integer}`
 #### case
 #### A field of what a reference points to can be borrowed too, written
 #### `&mut (*p).0` or `&mut p.0`, and read without copying the rest. A field can
@@ -3750,7 +3750,7 @@ error: 1:68: in `apply`: `f` takes 1 argument, but is given 2
 fn apply<F, A, R>(f: F, x: A) -> R where F: Fn<(A,), Output = R> { f(x) }
 fn main() { apply(3, 4) }
 #### expect
-error: 2:13: in `main`: argument 1 of `apply`: expected `fn(_) -> _`, found `i64`
+error: 2:13: in `main`: argument 1 of `apply`: expected `fn(_) -> _`, found `{integer}`
 #### case
 #### Callables that run in one environment, given whole, use it up: at
 #### most one is called, and if the environment has to be used, one. Blocks
@@ -4187,7 +4187,7 @@ true
 0
 #### case
 #### The bits of whole numbers; square root and rounding.
-fn main() -> i64 { say(bit_and(12, 10)); say(bit_or(12, 10)); say(bit_xor(-1, 5)); say(shl(1, 62)); say(shr(-9, 1)); say(shl(1u8, 7)); say(bit_xor(255u8, 15u8)); say(shr(340282366920938463463374607431768211455u128, 127)); say(shl(3u128, 126)); 0 }
+fn main() -> i64 { say(bit_and(12, 10)); say(bit_or(12, 10)); say(bit_xor(-1, 5)); say(shl(1i64, 62)); say(shr(-9, 1)); say(shl(1u8, 7)); say(bit_xor(255u8, 15u8)); say(shr(340282366920938463463374607431768211455u128, 127)); say(shl(3u128, 126)); 0 }
 #### expect
 8
 14
@@ -4219,7 +4219,7 @@ NaN
 inf
 9223372036854775807
 #### case
-fn main() -> i64 { say(usize(18446744073709551) * 1000usize); say(-9223372036854775808 / 1); (0 - 9223372036854775807 - 1) / -1 }
+fn main() -> i64 { say(usize(18446744073709551) * 1000usize); say(-9223372036854775808i64 / 1); (0 - 9223372036854775807 - 1) / -1 }
 #### expect
 went wrong
 #### case
@@ -4243,7 +4243,7 @@ error: 1:23: in `inc`: argument 2 of `+`: `300` does not fit in `u8`
 fn half(x: f64) -> f64 { x / 2 }
 fn main() -> i64 { 0 }
 #### expect
-error: 1:26: in `half`: argument 2 of `/`: expected `f64`, found `i64`
+error: 1:26: in `half`: argument 2 of `/`: expected `f64`, found `{integer}`
 #### case
 fn kind(a: u8) -> i64 { match(a) { 0 => 10, 255 => 20, _ => 30 } }
 fn main() -> i64 { kind(0) + kind(255u8) + kind(7) }
@@ -4274,7 +4274,7 @@ true
 struct P(i64)
 fn main() -> i64 { say_debug((1, P(2))); 0 }
 #### expect
-error: 2:20: in `main`: `P` does not implement `Debug`, which `Debug` of `(i64, P)` needs
+error: 2:20: in `main`: `P` does not implement `Debug`, which `Debug` of `(i32, P)` needs
 #### case
 #### A trait can give a function a body, and can need another trait; what is
 #### written of a type parameter is then all it has.
@@ -4350,7 +4350,7 @@ error: 1:13: in `main`: `300` does not fit in `u8`
 #### case
 fn main() { let x: f64 = (1, 2); 0 }
 #### expect
-error: 1:13: in `main`: the value of a `let` with a type: expected `f64`, found `(i64, i64)`
+error: 1:13: in `main`: the value of a `let` with a type: expected `f64`, found `({integer}, {integer})`
 #### case
 fn f<T>(v: T) -> T { let w: T = v; w }
 fn main() -> i64 { let mut n: i16 = 5; n = n + 1; int(f(n)) }
@@ -4719,7 +4719,7 @@ error: `mk` is `pub`, but its type, `fn() -> a::S`, has `S` in it, which is priv
 mod a { pub struct W(pub i64) pub fn w(n: i64) -> W { W(n) } coerce w; pub fn take(x: W) -> i64 { x.0 } pub fn inside() -> i64 { take(3) } }
 fn main() { a::inside() + a::take(4) }
 #### expect
-error: 2:13: in `main`: argument 1 of `a::take`: expected `a::W`, found `i64`
+error: 2:13: in `main`: argument 1 of `a::take`: expected `a::W`, found `{integer}`
 #### case
 pub mod a { pub struct W(pub i64) pub fn w(n: i64) -> W { W(n) } coerce w; pub fn take(x: W) -> i64 { x.0 } pub fn inside() -> i64 { take(3) } }
 use a::w;
@@ -5571,7 +5571,7 @@ fn main() -> i64 { f((9,)) }
 fn f(t: (i64,)) -> i64 { 1 }
 fn main() { f(4) }
 #### expect
-error: 2:13: in `main`: argument 1 of `f`: expected `(i64,)`, found `i64`
+error: 2:13: in `main`: argument 1 of `f`: expected `(i64,)`, found `{integer}`
 #### case
 fn main() -> i64 { let x = (4); x + 1 }
 #### expect
@@ -5599,7 +5599,7 @@ fn main() -> i64 { handle { let x: i64 = if(1 < 2) { die() } else { 3 }; x }() {
 fn bad() -> ! { 5 }
 fn main() -> i64 { 0 }
 #### expect
-error: 1:17: in `bad`: the result of a clause: expected `!`, found `i64`
+error: 1:17: in `bad`: the result of a clause: expected `!`, found `{integer}`
 #### case
 fn main() -> i64 { @out: i64 { if(1 < 2) { @out(5) }; 0 } }
 #### expect
@@ -5789,7 +5789,7 @@ fn main() -> i64 { id<i64>(4) }
 fn id<T>(x: T) -> T { x }
 fn main() { id<Bool>(4) }
 #### expect
-error: 2:13: in `main`: argument 1 of `id`: expected `Result<(), ()>`, found `i64`
+error: 2:13: in `main`: argument 1 of `id`: expected `Result<(), ()>`, found `{integer}`
 #### case
 struct M(i64)
 impl From<i64> for M { fn from(n: i64) -> M { M(n) } }
@@ -6911,7 +6911,7 @@ error: 2:7: parameter 1 of `f` has no type: write it, `f(x: T)`, found `)`
 #### case
 fn main() -> i64 { let a = [1]; a[0].nope }
 #### expect
-error: 1:33: in `main`: `i64` has no field `nope`: its fields have no names
+error: 1:33: in `main`: `i32` has no field `nope`: its fields have no names
 #### case
 #### An implementation for another name of a type: `Option<A>` is `Result<A, ()>`, and it is for that.
 trait Count { fn count(Self) -> i64; }
@@ -7590,7 +7590,7 @@ error: 1:66: in `main`: `r` is not a mutable variable: write `let mut r` where i
 fn f(p: (i64,)) -> i64 { p.0 }
 fn main() -> i64 { f(7) }
 #### expect
-error: 2:20: in `main`: argument 1 of `f`: expected `(i64,)`, found `i64`
+error: 2:20: in `main`: argument 1 of `f`: expected `(i64,)`, found `{integer}`
 #### case
 #### Conformance L04c: nested.
 fn f(p: ((i64, i64),)) -> i64 { (p.0).0 + (p.0).1 }
@@ -8181,7 +8181,7 @@ error: 1:35: in `main`: `a` is borrowed with `&mut` while a value this expressio
 #### case
 fn main() -> i64 { let mut a = 1; let mut b = "x"; swap(&mut a, &mut b); a }
 #### expect
-error: 1:52: in `main`: argument 2 of `swap`: expected `&mut i64`, found `&mut &str`
+error: 1:52: in `main`: argument 2 of `swap`: expected `&mut {integer}`, found `&mut &str`
 #### case
 #### The specification's small things: `take`, `Default`, `Either`, `identity`.
 use core::value::{take, Default, Either, identity};
@@ -11224,12 +11224,12 @@ error: 1:44: in `main`: `xs` is borrowed with `&mut` while a value this expressi
 #### A braced block a clause ends with is a callable; the refusal says so.
 fn main() -> i64 { match(Some(2)) { Some(n) => n, None => { say(1); 0 } } }
 #### expect
-error: 1:59: in `main`: the result of a clause: expected `i64`, found `fn() -> i64`. A block `{ .. }` a clause ends with is a callable; to run its statements there, write them without the braces: `pattern => a; b`
+error: 1:59: in `main`: the result of a clause: expected `{integer}`, found `fn() -> {integer}`. A block `{ .. }` a clause ends with is a callable; to run its statements there, write them without the braces: `pattern => a; b`
 #### case
 fn size(x: Option<i64>) -> i64 { match(x) { Some(n) => n + 1, None => { say(1); 0 } } }
 fn main() -> i64 { size(None) }
 #### expect
-error: 1:71: in `size`: the result of a clause: expected `i64`, found `fn() -> i64`. A block `{ .. }` a clause ends with is a callable; to run its statements there, write them without the braces: `pattern => a; b`
+error: 1:71: in `size`: the result of a clause: expected `i64`, found `fn() -> {integer}`. A block `{ .. }` a clause ends with is a callable; to run its statements there, write them without the braces: `pattern => a; b`
 #### case
 #### `**r` and `&**r`, which the lexer reads as one symbol each.
 fn get(r: &&i64) -> i64 { **r }
@@ -11256,7 +11256,7 @@ enum Shape { Dot, Line(i64) }
 fn size(s: &Shape) -> i64 { match(s) { Dot => 0, Line(n) => n } }
 fn main() -> i64 { size(&Line(3)) }
 #### expect
-error: 2:61: in `size`: the result of a clause: expected `i64`, found `&i64`
+error: 2:61: in `size`: the result of a clause: expected `{integer}`, found `&i64`
 #### case
 #### A dot call whose function in scope does not fit the value, of a type
 #### with a function of that name of its own: that one.
@@ -11514,7 +11514,7 @@ error: 2:21: in `f`: the clauses of this callable do not cover every case: not `
 fn f(c: Bool) -> i64 { if(c) { 1 } }
 fn main() -> i64 { f(true) }
 #### expect
-error: 1:24: in `f`: the result of a clause: expected `i64`, found `Result<i64, fn(()) -> i64>`. `if(c) { a }` without `else` gives `Ok(a)` or `Err(..)`: write `else { b }` for the value where the condition fails
+error: 1:24: in `f`: the result of a clause: expected `i64`, found `Result<{integer}, fn(()) -> {integer}>`. `if(c) { a }` without `else` gives `Ok(a)` or `Err(..)`: write `else { b }` for the value where the condition fails
 #### case
 #### More of the specification's `Vec` functions.
 use std::vec::{Vec};
@@ -12020,7 +12020,7 @@ fn main() -> i64 { name(&5) + name(&(1, 2)) + name(&Q { a: 1 }) + name(&Some(3))
 trait Into2<U> { fn into2(Self) -> U }
 impl<T> Into2<T> for T { fn into2(x: T) -> T { x } }
 impl Into2<i64> for u8 { fn into2(x: u8) -> i64 { int(x) } }
-fn main() -> i64 { into2(5) + into2(u8(3)) }
+fn main() -> i64 { into2(5i64) + into2(u8(3)) }
 #### expect
 8
 #### case
@@ -12152,7 +12152,7 @@ impl<E, X, Y> Into2<E> for (X, Y) where X: Into2<E>, Y: Into2<E> { type Out = (<
 impl<E> Into2<E> for i64 { type Out = W<i64>; fn into2(f: i64) -> W<i64> { W { f: f, n: 7 } } }
 fn mk<T: Into2<String>>(t: T) -> <T as Into2<String>>::Out { <T as Into2<String>>::into2(t) }
 fn one() -> i64 { 1 }
-fn main() -> i64 { let w = mk((1, one)); w.0.n + w.1.n + (w.1.f)() }
+fn main() -> i64 { let w = mk((1i64, one)); w.0.n + w.1.n + (w.1.f)() }
 #### expect
 13
 #### case
@@ -13765,7 +13765,7 @@ fn store<C, R, e: EffectRow>(first: Vec<C>, app: fn() -> R / {Store<C> | e}) -> 
 }
 fn main() -> i64 / {Store<String>} { store(Vec::from_array([1]), { let b = take<String>(); b.len() }) }
 #### expect
-error: `main` performs effects that nothing handles: {Store<String>}
+error: 7:38: in `main`: argument 2 of `store`: expected `fn() -> i64 / {Store<{integer}>}`, found `fn() -> i64 / {Store<String>}`
 #### case
 use std::vec::{Vec};
 effect Store<C> { take() -> Vec<C>, put(Vec<C>) }
@@ -14036,7 +14036,7 @@ struct Wrap<T>(T)
 impl<T> Tag for Wrap<Option<T>> { fn tag(w: Wrap<Option<T>>) -> i64 { 7 } }
 fn main() -> i64 { tag(Wrap(3)) }
 #### expect
-error: 4:20: in `main`: `Tag` is implemented for `Wrap<Result<_, ()>>`, not for `Wrap<i64>`
+error: 4:20: in `main`: `Tag` is implemented for `Wrap<Result<_, ()>>`, not for `Wrap<{integer}>`
 #### case
 trait Tag { fn tag(Self) -> i64 }
 struct Pair<A, B>(A, B)
@@ -14086,14 +14086,14 @@ trait Twin { fn twin(Self) -> i64 }
 impl<A> Twin for (A, A) { fn twin(p: (A, A)) -> i64 { 1 } }
 fn main() -> i64 { twin((1, "b")) }
 #### expect
-error: 3:20: in `main`: `Twin` is implemented for `(i64, i64)`, not for `(i64, &str)`
+error: 3:20: in `main`: `Twin` is implemented for `({integer}, {integer})`, not for `({integer}, &str)`
 #### case
 #### Two implementations of a trait for one type: the one that asks more of the type is the one for the types it fits. A condition may be a trait at arguments, of any of the implementation's type parameters.
 trait Kind { fn kind(Self) -> i64 }
 struct Wrap<T>(T)
 impl<T> Kind for Wrap<T> { fn kind(w: Wrap<T>) -> i64 { 0 } }
 impl Kind for Wrap<i64> { fn kind(w: Wrap<i64>) -> i64 { 1 } }
-fn main() -> i64 { kind(Wrap(5)) * 10 + kind(Wrap("s")) }
+fn main() -> i64 { kind(Wrap(5i64)) * 10 + kind(Wrap("s")) }
 #### expect
 10
 #### case
@@ -14202,7 +14202,7 @@ struct Wrap<T>(T)
 impl<T> Kind for Wrap<T> { fn kind(w: Wrap<T>) -> i64 { 0 } }
 impl Kind for Wrap<i64> { fn kind(w: Wrap<i64>) -> i64 { 1 } }
 fn of<W: Kind>(x: W) -> i64 { kind(x) }
-fn main() -> i64 { of(Wrap(5)) * 10 + of(Wrap("s")) }
+fn main() -> i64 { of(Wrap(5i64)) * 10 + of(Wrap("s")) }
 #### expect
 10
 #### case
@@ -14329,7 +14329,7 @@ struct Two<A, B>(A, B)
 impl<A, B> Pairing for Two<A, B> where (A, B): Apart { fn weight(t: Two<A, B>) -> i64 { 1 } }
 fn main() -> i64 { weight(Two(1, 2)) }
 #### expect
-error: 8:20: in `main`: `i64` does not implement `Never`, which `Apart` of `(i64, i64)` needs, which `Pairing` of `Two<i64, i64>` needs
+error: 8:20: in `main`: `i32` does not implement `Never`, which `Apart` of `(i32, i32)` needs, which `Pairing` of `Two<i32, i32>` needs
 #### case
 use std::vec::{Vec};
 struct Bag<T> { items: Vec<T> }
@@ -15583,7 +15583,7 @@ impl<G, ..P, O> CallWith<G, O> for fn(..P) -> O where G: Gathered<Flat = (..P)> 
     fn call_with(f: &fn(..P) -> O, g: G) -> O { let (..p) = flatten(g); (*f)(..p) }
 }
 fn add(a: i64, b: i64) -> i64 { a + b }
-fn main() -> i64 { let t: (i64, i64) = flatten((((), 1), 2)); t.0 + t.1 }
+fn main() -> i64 { let t: (i64, i64) = flatten((((), 1i64), 2i64)); t.0 + t.1 }
 #### expect
 3
 #### case
@@ -15601,7 +15601,7 @@ impl<G, ..P, O> CallWith<G, O> for fn(..P) -> O where G: Gathered<Flat = (..P)> 
     fn call_with(f: &fn(..P) -> O, g: G) -> O { let (..p) = flatten(g); (*f)(..p) }
 }
 fn add(a: i64, b: i64) -> i64 { a + b }
-fn main() -> i64 { let f = add; call_with(&f, (((), 1), 2)) }
+fn main() -> i64 { let f = add; call_with(&f, (((), 1i64), 2i64)) }
 #### expect
 3
 #### case
@@ -15620,7 +15620,7 @@ impl<G, ..P, O> CallWith<G, O> for fn(..P) -> O where G: Gathered<Flat = (..P)> 
 }
 fn add(a: i64, b: i64) -> i64 { a + b }
 fn go<G, F>(f: F, g: G) -> i64 where F: CallWith<G, i64> { call_with(&f, g) }
-fn main() -> i64 { go(add, (((), 1), 2)) }
+fn main() -> i64 { go(add, (((), 1i64), 2i64)) }
 #### expect
 3
 #### case

@@ -691,7 +691,7 @@ def needBounds (call : Nat) (bs : List (String × Ty)) : M Unit := do
   let keys ← bs.mapM fun (tr, _) => plainKey tr
   let s ← get
   let news := (bs.zip keys).map fun ((_, ty), key) =>
-    (⟨key, ty, call, s.owner, s.pos, []⟩ : Bound)
+    ({ trait := key, ty, call, owner := s.owner, pos := s.pos } : Bound)
   set { s with bounds := s.bounds ++ news.toArray }
 
 /-- `x.i.name` as the name and the way to the field, if that is what this
@@ -837,7 +837,9 @@ of the body is named). Nothing is converted in more than one step.
 -/
 
 /-- The declared coercions that take what was found to what is expected. If
-there is exactly one, the types are made to fit it: it is applied. -/
+there is exactly one, the types are made to fit it: it is applied. (Of a
+whole number nothing said the type of, one that takes a type of whole
+numbers, `bindTy`.) -/
 def coerceTo (amb : Row) (expected actual : Ty) : M (List String) := do
   let s ← get
   let mut fits : List String := []

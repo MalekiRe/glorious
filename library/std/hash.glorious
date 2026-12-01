@@ -17,6 +17,19 @@ fn mix(h: i64) -> i64 {
 pub fn combine(a: i64, b: i64) -> i64 { mix(int_xor(mix(a), int_add(int_and(b, 4611686018427387903), 1))) }
 
 impl Hash for i64 { fn hash(n: i64) -> i64 { mix(int_and(n, 9223372036854775807)) } }
+// The other whole numbers: by the value, an `i64` where it is one; else
+// by the two parts of it below and above `i64::MAX`.
+impl Hash for i8 { fn hash(n: i8) -> i64 { hash(n as i64) } }
+impl Hash for i16 { fn hash(n: i16) -> i64 { hash(n as i64) } }
+impl Hash for i32 { fn hash(n: i32) -> i64 { hash(n as i64) } }
+impl Hash for u8 { fn hash(n: u8) -> i64 { hash(n as i64) } }
+impl Hash for u16 { fn hash(n: u16) -> i64 { hash(n as i64) } }
+impl Hash for u32 { fn hash(n: u32) -> i64 { hash(n as i64) } }
+impl Hash for isize { fn hash(n: isize) -> i64 { hash(n as i64) } }
+impl Hash for u64 { fn hash(n: u64) -> i64 { combine(int_rem(n, 9223372036854775807u64) as i64, int_rem(int_div(n, 9223372036854775807u64), 9223372036854775807u64) as i64) } }
+impl Hash for usize { fn hash(n: usize) -> i64 { combine(int_rem(n, 9223372036854775807usize) as i64, int_rem(int_div(n, 9223372036854775807usize), 9223372036854775807usize) as i64) } }
+impl Hash for i128 { fn hash(n: i128) -> i64 { combine(int_rem(n, 9223372036854775807i128) as i64, int_rem(int_div(n, 9223372036854775807i128), 9223372036854775807i128) as i64) } }
+impl Hash for u128 { fn hash(n: u128) -> i64 { combine(int_rem(n, 9223372036854775807u128) as i64, int_rem(int_div(n, 9223372036854775807u128), 9223372036854775807u128) as i64) } }
 impl Hash for char { fn hash(c: char) -> i64 { mix(int(c)) } }
 impl Hash for () { fn hash(u: ()) -> i64 { 7 } }
 // Text by its characters.

@@ -28,25 +28,6 @@ def rigidOwner (decls : List FnDecl) (d : FnDecl) : FnName :=
   | first :: _ :: _ => first.fn
   | _ => d.fn
 
-/-- The number `Traits.solve` knows a type by, if it is one a function is
-generic in: a type nothing has decided, or one of the function's own type
-parameters. -/
-def keyOf (t : Ty) : M (Option Nat) := do
-  let numbered := fun (r : Rigid) => do
-    let s ← get
-    match s.rigidAt[r]? with
-    | some i => pure (some (2 * i + 1))
-    | none =>
-      let i := s.rigidKeys.size
-      modify fun s => { s with rigidKeys := s.rigidKeys.push r, rigidAt := s.rigidAt.insert r i }
-      pure (some (2 * i + 1))
-  match ← find t with
-  | .var id => pure (some (2 * id))
-  | .rigid r => numbered r
-  -- (A lifetime's mark, `'`, as a type of its own.)
-  | .con n [] => if n == lifeHead then numbered (.param n.name FnName.none) else pure none
-  | _ => pure none
-
 /-- The number a condition said in `owner` of a type made from type
 parameters is known by, `'%condition:owner:key:type`, kept also under
 `key:type` (`conditionKeys`). -/
@@ -61,22 +42,6 @@ def conditionKey (owner : FnName) (key : Syntax.TraitKey) (t : Ty) : M (Option N
         | some is => some (i :: is)
         | none => some [i] }
   pure k
-
-partial def toSTy (t : Ty) : M Traits.STy := do
-  let t ← find t
-  match ← keyOf t with
-  | some k => pure (.var k)
-  | none =>
-    match t with
-    -- (What an `is` found is a tuple of it, `Elab`'s `.pack`.)
-    | .con n args =>
-      if ((← get).modules.names.packOf? n.name).isSome then pure (.con (.tuple args.length) (← args.mapM toSTy))
-      else pure (.con n.implHead (← args.mapM toSTy))
-    | .tuple args => pure (.con (.tuple args.length) (← args.mapM toSTy))
-    | .fn _ _ _ _ _ => pure (.con .callable [])
-    | .ref _ _ _ => pure (.con .reference [])
-    | .rigid _ => pure (.con .opaque [])
-    | .var _ => pure (.var 0)
 
 /-- The numbers under which a condition of an implementation on a type made
 from its type parameters, `where (A, (B, ())): Fetch<W>`, is known in the
@@ -123,6 +88,36 @@ def askUses (im : ImplDecl) (at_ : List (Nat × Ty)) (pos : Option Syntax.Here) 
         if upper.isNone then
           modify fun s => { s with dups := s.dups.push (t, whose.map (· ++ s!" may use a `{p}` more than once")) }
 
+/-- A trait at its arguments as they are now known: one written while one
+was not, `Add<?3>`, spelled with what it was found to be. -/
+partial def keyIds : TypeExpr → List Nat
+  | .name n args =>
+    let here := match n.toList with
+      | '?' :: digits => (String.ofList digits).toNat?.toList
+      | _ => []
+    here ++ args.flatMap keyIds
+  | .tuple args => args.flatMap keyIds
+  | .fn ps r => (r :: ps).flatMap keyIds
+  | .ref _ t _ => keyIds t
+  | _ => []
+
+partial def respelled (k : Syntax.TraitKey) : M Syntax.TraitKey := do
+  let rec go : TypeExpr → M TypeExpr
+    | .name n [] =>
+      match n.toList with
+      | '?' :: digits => match (String.ofList digits).toNat? with
+        | some id => do
+          let t ← zonk (.var id)
+          if let .var _ := t then pure (.name n []) else keyTy t
+        | none => pure (.name n [])
+      | _ => pure (.name n [])
+    | .name n args => do pure (.name n (← args.mapM go))
+    | .tuple args => do pure (.tuple (← args.mapM go))
+    | .fn ps r => do pure (.fn (← ps.mapM go) (← go r))
+    | .ref u t l => do pure (.ref u (← go t) l)
+    | t => pure t
+  pure { k with args := ← k.args.mapM go }
+
 /-- The bounds on types a function is generic in that a bound comes down to,
 each with the number of its type. This is only to say what a function needs
 and to explain a failure: the evidence itself is `Traits.solve`'s. -/
@@ -135,7 +130,7 @@ partial def leaves (pos : Option Syntax.Here) (trait : Syntax.TraitKey) (t : Ty)
   | some k => pure [(trait, k, t)]
   | none =>
     let missing : M (List (Syntax.TraitKey × Nat × Ty)) := do
-      throwThe Syntax.Said (whyAt pos s!"`{showTy (← zonk t)}` does not implement `{trait}`")
+      throwThe Syntax.Said (whyAt pos s!"`{showTy (← zonk t)}` does not implement `{← respelled trait}`")
     -- (Its head's: a name, a tuple, a callable, a reference; of how a
     -- value is destroyed, one for every callable and every reference.)
     let head ← match t with
@@ -462,7 +457,7 @@ partial def leavesFittingNow (pos : Option Syntax.Here) (key : Syntax.TraitKey) 
     let because := match ws with
       | [] => ""
       | ws => s!", which {", which ".intercalate (ws.map (· ++ " needs"))}"
-    throwThe Syntax.Said (whyAt pos s!"`{showTy (← zonk t)}` does not implement `{key.shown}`{because}")
+    throwThe Syntax.Said (whyAt pos s!"`{showTy (← zonk t)}` does not implement `{(← respelled key).shown}`{because}")
   if let .fn _ _ effs tail _ := t then
     try unifyRow ⟨effs, tail⟩ ⟨[], none⟩
     catch _ => throwThe Syntax.Said (whyAt pos s!"`{showTy (← zonk t)}` performs effects, and `{key.shown}` is implemented for functions that perform none")
@@ -544,6 +539,17 @@ implementations for that type's head. (One whose name says the trait's
 arguments, `Get<Value>`, and that does not have them apart, is found by its
 name.) -/
 def rekey (b : Bound) : M Bound := do
+  -- (One spelled with what was not decided when it was asked, a whole
+  -- number's, `Add<?3>` of `x + 1`: spelled again once it is. One spelled
+  -- otherwise, as its implementation is, `Add<StrRef<'a>>`, stays so.)
+  let b ← if (b.trait.shown.splitOn "?").length > 1 then
+      if !b.args.isEmpty then
+        if ← b.args.allM fun a => do pure (← zonk a).ground then
+          pure { b with trait := ← traitKey b.trait.head.name b.args }
+        else pure b
+      else if (← zonk b.ty).ground then pure { b with trait := ← implKey b.trait.head b.ty b.args }
+      else pure b
+    else pure b
   let several ← severalFor b.trait.head ((← headFor b.trait.head (← find b.ty)).map (·.1))
   if (← get).patterned && several && b.trait.nth == 0
       && (!b.args.isEmpty || b.trait.plain) then
@@ -959,6 +965,31 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
       fnBounds := (d.fn, mine.length) :: s.fnBounds }
   pure (keyed, compound, givensOf)
 
+/-- Each whole number written where nothing said its type (`St.intLits`):
+of the type the program decided, which has to be one of whole numbers the
+number fits, or else `i32`. Where it is written it is made that type in
+Core (`scalarLits`). -/
+def settleIntLits : M Unit := do
+  discard decideIntLits
+  let lits := (← get).intLits
+  modify fun s => { s with intLits := #[], litVars := {} }
+  for (owner, e, t, n, pos) in lits do
+    let t ← find t
+    let fail := fun (why : String) =>
+      throwThe Syntax.Said ((whyAt pos why).ofFn owner.name)
+    match t with
+    | .con name [] =>
+      -- (Of `i64`, what the parser read fits already: one written with
+      -- another type, `5u128`, is made it from the number it reads.)
+      if name == .builtin "i64" then pure ()
+      else match Syntax.scalars.lookup name.name with
+        | some (some width) =>
+          unless Glorious.fits n width do fail s!"`{n}` does not fit in `{name.name}`"
+          if let some e := e then
+            modify fun s => { s with scalarLits := (owner, e, .scalar name.name) :: s.scalarLits }
+        | _ => fail s!"a whole number is written where a `{showTy (← zonk t)}` is wanted"
+    | _ => fail s!"a whole number is written where a `{showTy (← zonk t)}` is wanted"
+
 /-- Meet the bounds of the group just inferred, and give each of its functions
 its type. A bound on a type the function is generic in becomes something the
 function is given; every other is met by `Traits.solve`. -/
@@ -1031,7 +1062,7 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
       if (← needsDestroying [] ty) || !(freeTys ty).isEmpty || hasParam ty then
         let id := 2000000000 + (← get).dropAsked
         modify fun s => { s with dropAsked := s.dropAsked + 1, dropSites := s.dropSites.push (site, id) }
-        pending := pending.push ⟨Syntax.destroyKey, ty, id, site.owner, pos, []⟩
+        pending := pending.push { trait := Syntax.destroyKey, ty, call := id, owner := site.owner, pos }
   -- What is gone through to reach each borrowed field, for the elaborator.
   let sites := (← get).fieldSites
   modify fun s => { s with fieldSites := #[] }
@@ -1177,7 +1208,7 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
                   let whole ← match goal with
                     | .tuple _ => pure (Ty.tuple (args.set j fits))
                     | _ => do pure (.con (← headOfImpl h) (args.set j fits))
-                  throwThe Syntax.Said ((whyAt b.pos s!"`{b.trait}` is implemented for `{showTy whole}`, not for `{showTy goal}`").ofFn b.owner.name)
+                  throwThe Syntax.Said ((whyAt b.pos s!"`{b.trait}` is implemented for `{showTy (← zonkShown whole)}`, not for `{showTy (← zonkShown goal)}`").ofFn b.owner.name)
             -- What the implementation's conditions say of a type left to
             -- another trait's implementations is asked of the arguments.
             for (j, asked, name, said) in im.equal do
@@ -1234,6 +1265,11 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
   for b in known ++ #[none] ++ unknown do
     -- (Between: what those of known types decided of receivers.)
     let some b := b | checkLateReceivers; continue
+    -- (Of a whole number's type not decided yet: met in the rounds, once
+    -- it is; such a type is never one the function is generic in.)
+    let mut vars := (← zonk b.ty).vars
+    for a in b.args ++ (b.trait.args.flatMap keyIds).map Ty.var do vars := vars ++ (← zonk a).vars
+    if ← vars.anyM fun v => intLitVar (.var v) then continue
     let b ← rekey b
     -- (How to destroy a type that nothing decides is not asked for.)
     let patterned := (← get).patterned
@@ -1290,14 +1326,14 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
   let methodless : Std.HashSet String := (← get).traits.fold (init := {}) fun m t fns =>
     if fns.isEmpty && t.name != Syntax.destroyTrait then m.insert t.name else m
   let marker := fun (t : String) => methodless.contains t
-  let mut table : List (Nat × List Elab.DictE) := []
-  let record := fun (table : List (Nat × List Elab.DictE)) (call : Nat) (d : Elab.DictE) =>
+  let mut table : List (Nat × List (Nat × Elab.DictE)) := []
+  let record := fun (table : List (Nat × List (Nat × Elab.DictE))) (call : Nat) (ord : Nat) (d : Elab.DictE) =>
     match table.lookup call with
-    | some ds => (call, ds ++ [d]) :: table.filter (·.1 != call)
-    | none => (call, [d]) :: table
+    | some ds => (call, ds ++ [(ord, d)]) :: table.filter (·.1 != call)
+    | none => (call, [(ord, d)]) :: table
   -- (A bound of a type not all decided waits for the others: meeting them
   -- may decide it. In the last round, what is left is refused.)
-  let mut waiting := pending.toList
+  let mut waiting := pending.toList.zipIdx.map fun (b, i) => { b with ord := i }
   let mut round := 0
   -- (Rounds go on while one meets any: a type left to an implementation of
   -- a type left to another, as deep as it is written, is found one level a
@@ -1313,6 +1349,11 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
      let mut moved := false
      for b in waiting do
        if ← defaultTraitArgs b.trait b.ty b.args then moved := true
+     -- (Then a whole number nothing said the type of: `decideIntLits`.)
+     if !moved then
+       moved ← decideIntLits waiting (meets := some fun key ty args => do
+         if (← get).patterned then pure (← solveFitting [] 4000 key ty args).isSome
+         else pure (Traits.solveIx (← get).kimpls [] 100000 key (← toSTy ty)).isSome)
      if moved && round <= 100 then
        before := waiting.length + 1
        settleAssocsAll
@@ -1327,11 +1368,12 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
     -- (A need at arguments decided since, by a written bound, `T: Unlinks<?>`
     -- with `T: Unlinks<T>` written: that bound's, its key spelled again.)
     let b ← if b.args.isEmpty || givens.any (·.1 == b.trait) then pure b else do
+      let again ← traitKey b.trait.head.name b.args
       match ← keyOf b.ty with
-      | some k =>
-        let again ← traitKey b.trait.head.name b.args
-        pure (if givens.contains (again, k) then { b with trait := again } else b)
+      | some k => pure (if givens.contains (again, k) then { b with trait := again } else b)
       | none => pure b
+    -- (Of one keyed by the implementation for its type while what it is at
+    -- was not decided, `Add<?3>` of `x + 1`: keyed again once it is.)
     let b ← timedM "bounds: rekey" (rekey b)
     -- What `Traits.coherent` asks of the assumptions.
     unless Traits.distinct givens do
@@ -1365,7 +1407,7 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
         | some (_, key, _, cond) => solve key cond (← toSTy cond)
         | none => pure none
     match solved with
-    | some d => table := record table b.call (← timedM "bounds: dict" (toDictEShared impls marker d))
+    | some d => table := record table b.call b.ord (← timedM "bounds: dict" (toDictEShared impls marker d))
     | none =>
       -- (How a value of a type nothing here decides is destroyed: as one
       -- with nothing to destroy, as a part nothing decides is. Its place
@@ -1377,16 +1419,25 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
           | _ => pure false
         unless callable do
           if let some d := Traits.solveIx kimpls givens 100000 b.trait (.con .reference []) then
-            table := record table b.call (← toDictEShared impls marker d)
+            table := record table b.call b.ord (← toDictEShared impls marker d)
         continue
-      if !last && !(← zonk b.ty).ground then
+      -- (Or what it is at: `Add<(?1, ?2)>` of `1 + (2, 3)`.)
+      let mut decided := (← zonk b.ty).ground
+      for a in b.args ++ (b.trait.args.flatMap keyIds).map Ty.var do
+        decided := decided && (← zonk a).ground
+      if !last && !decided then
         waiting := waiting ++ [b]
         continue
       -- (A dot call of a trait's function, of a value whose type does not
       -- implement the trait but has a function of the name of its own:
       -- refused, saying so.)
       dotOwnInstead b.call b.trait b.ty (whyAt b.pos s!"`{b.trait}` is not implemented")
-      for (tr, k, t) in ← leaves b.pos b.trait b.ty do
+      -- (Said with the conditions that come down to what is missing, as of
+      -- a bound met before the rounds: `which `Show` of `Maybe<..>` needs`.)
+      if (← get).patterned && b.trait != Syntax.destroyKey then
+        let _ ← tryKeep (leavesFitting b.pos b.trait b.ty b.args b.owner) fun e => throwThe Syntax.Said (e.ofFn b.owner.name)
+      let ls ← tryKeep (leaves b.pos b.trait b.ty) fun e => throwThe Syntax.Said (e.ofFn b.owner.name)
+      for (tr, k, t) in ls do
         unless givens.contains (tr, k) do
           let named := match t with
             | .rigid r => some r.shown
@@ -1402,6 +1453,8 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
       let shownArgs ← b.args.mapM fun a => do pure (showTy (← zonk a))
       let at_ := if shownArgs.isEmpty then "" else s!" at {", ".intercalate shownArgs}"
       throwThe Syntax.Said ((whyAt b.pos s!"no implementation of `{b.trait}` was found for `{showTy (← zonk b.ty)}`{at_}; this is a compiler defect").ofFn b.owner.name)
+  -- (Each whole number nothing decided the type of: `i32`, and made that.)
+  settleIntLits
   -- A use of one of the group's functions inside the group passes on what the
   -- function it is in was given.
   for u in uses do
@@ -1412,9 +1465,10 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
       let mine := (givensOf.lookup u.owner).getD []
       for g in theirs do
         match mine.idxOf? g with
-        | some i => table := record table u.call (.param i)
+        | some i => table := record table u.call (pending.size + i) (.param i)
         | none =>
           throwThe Syntax.Said ((whyAt u.pos s!"`{u.callee}` needs `{g.1}` of a type that `{u.owner}` is not given").ofFn u.owner.name)
-  modify fun s => { s with dictTable := s.dictTable ++ table.toArray, solvedFit := {}, leavesFit := {} }
+  let sorted := table.map fun (call, ds) => (call, ((ds.toArray.qsort (·.1 < ·.1)).map (·.2)).toList)
+  modify fun s => { s with dictTable := s.dictTable ++ sorted.toArray, solvedFit := {}, leavesFit := {} }
 
 end Glorious.Check

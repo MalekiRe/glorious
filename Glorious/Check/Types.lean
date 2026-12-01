@@ -509,6 +509,9 @@ structure Bound where
   /-- The arguments the trait is asked at, once the bound is one of an
   implementation's own name (`Get<T>` at `i64`). -/
   args : List Ty := []
+  /-- Where it is among the bounds met together: a call's evidence is in
+  the order its bounds were asked, whichever is met first. -/
+  ord : Nat := 0
 
 /-- Entries numbered from `base` on, in pieces of 64. Where the checker tries
 something it may have to take back, it keeps what it knew; a write to a
@@ -795,6 +798,15 @@ structure St where
   function and its node's identity there (`Flat.Body.idOf`), with the type:
   made that scalar in Core. -/
   scalarLits : List (FnName × Nat × Elab.LitAs) := []
+  /-- Each whole number written where nothing said its type yet: its function,
+  its node (none of a pattern's), the unknown its type is, the number and
+  where it is written. Its type is what the program decides, or `i32` where
+  nothing does (`settleIntLits`). -/
+  intLits : Array (FnName × Option Nat × Ty × Int × Option Syntax.Here) := #[]
+  /-- The unknowns that are such a number's type: one made one of them is
+  made of the set too, and none is made a type that is not one of whole
+  numbers (`bindTy`). -/
+  litVars : Std.HashSet Nat := {}
   /-- What it decided of how the program is read, where it found it
   (`Elab.Adjust`). -/
   adjust : List Elab.Adjust := []
@@ -1772,6 +1784,14 @@ partial def Ty.ground : Ty → Bool
   | .tuple args => args.all Ty.ground
   | .fn ps r _ _ _ => r.ground && ps.all Ty.ground
   | .ref _ t _ => t.ground
+
+/-- The unknowns a type mentions. -/
+partial def Ty.vars : Ty → List Nat
+  | .con _ args | .tuple args => args.flatMap Ty.vars
+  | .fn ps r _ _ _ => (r :: ps).flatMap Ty.vars
+  | .ref h x _ => h.vars ++ x.vars
+  | .rigid _ => []
+  | .var v => [v]
 
 /-- The type parameters of a function a type mentions, by name. -/
 partial def Ty.rigidNames : Ty → List Rigid
