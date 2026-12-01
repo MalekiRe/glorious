@@ -264,9 +264,6 @@ thread_local! {
     static UNWINDING: std::cell::Cell<Unwinding> =
         const { std::cell::Cell::new(Unwinding { target: 0, op: 0, payload: std::ptr::null_mut() }) };
     static SCOPES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// The handlers installed, innermost last: each's identity and the
-    /// operations it handles.
-    static HANDLERS: std::cell::RefCell<Vec<(u64, Vec<u64>)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// A new scope's identity (a label's or a handler's); never 0.
@@ -320,40 +317,12 @@ pub unsafe extern "C" fn glo3_restore(kept: *mut Unwinding) {
     UNWINDING.with(|u| u.set(*kept));
 }
 
-/// A handler installed, of the `n` operations at `ops`: its identity.
-///
-/// # Safety
-/// `ops` has `n` operations.
-#[no_mangle]
-pub unsafe extern "C" fn glo3_push(ops: *const u64, n: i64) -> u64 {
-    let id = glo3_scope();
-    // SAFETY: as the caller says.
-    let ops = if n <= 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(ops, n as usize) }.to_vec() };
-    HANDLERS.with(|h| h.borrow_mut().push((id, ops)));
-    id
-}
-
-/// The handler `id`, the innermost, no longer installed.
-#[no_mangle]
-pub extern "C" fn glo3_pop(id: u64) {
-    HANDLERS.with(|h| {
-        let mut h = h.borrow_mut();
-        if h.last().map(|(i, _)| *i) == Some(id) {
-            h.pop();
-        }
-    });
-}
-
-/// A terminal operation raised with its arguments: unwinding to the nearest
-/// handler of it, which is no longer installed once the unwinding is there
-/// (each handler is removed as it is passed: `glo3_pop`).
+/// A terminal operation raised with its arguments: unwinding, frame by
+/// frame, to the nearest handler of it (target `u64::MAX`, the operation's
+/// mark: each handler frame looks at the operation).
 #[no_mangle]
 pub extern "C" fn glo3_raise(op: u64, payload: *mut u8) {
-    let target = HANDLERS.with(|h| h.borrow().iter().rev().find(|(_, ops)| ops.contains(&op)).map(|(id, _)| *id));
-    match target {
-        Some(target) => UNWINDING.with(|u| u.set(Unwinding { target, op, payload })),
-        None => glo3_wrong(),
-    }
+    UNWINDING.with(|u| u.set(Unwinding { target: u64::MAX, op, payload }));
 }
 
 /// What was written so far, out: before C writes.

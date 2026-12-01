@@ -1387,11 +1387,6 @@ where
       for ((off, fl), a) in fields.zip caps do
         put F (← at_ e off) fl a
       pure e
-    let k ← modifyGet fun st => (st.fresh, { st with fresh := st.fresh + 1 })
-    let table := s!"@ops{k}_{(← get).extra.size}"
-    define #[s!"{table} = private constant [{max ops.length 1} x i64] [{", ".intercalate (if ops.isEmpty then ["i64 0"] else ops.map fun (op, _) => s!"i64 {op}")}]"]
-    let id ← fresh "handler"
-    emit s!"{id} = call i64 @glo3_push(ptr {table}, i64 {ops.length})"
     -- (What the thunk gives, as the completion takes it.)
     let given := match (P.sigs[hret]?).join with
       | some s => s.params[0]?.getD l
@@ -1399,22 +1394,27 @@ where
     let v ← entrySlot given "given"
     let r := gives P F thunk given
     let raw ← call P F thunk [] given v false
-    emit s!"call void @glo3_pop(i64 {id})"
     let s ← statusOf r raw
     let leaving ← freshLabel "raised"
     let normal ← freshLabel "completed"
     let done ← freshLabel "handled"
     emit s!"br i1 {s}, label %{leaving}, label %{normal}"
     label leaving
+    -- (An operation unwinds to the nearest handler of it, frame by frame:
+    -- this one, if it is one of its operations. No list of the handlers
+    -- installed is kept.)
     let tg ← fresh
     emit s!"{tg} = call i64 @glo3_target()"
     let c ← fresh
-    emit s!"{c} = icmp eq i64 {tg}, {id}"
-    let mine ← freshLabel "mine"
-    emit s!"br i1 {c}, label %{mine}, label %unwind"
-    label mine
+    emit s!"{c} = icmp eq i64 {tg}, -1"
+    let raised ← freshLabel "operation"
+    emit s!"br i1 {c}, label %{raised}, label %unwind"
+    label raised
     let op ← fresh
     emit s!"{op} = call i64 @glo3_op()"
+    let mine ← freshLabel "mine"
+    emit s!"switch i64 {op}, label %unwind [{" ".intercalate (ops.map fun (o, _) => s!"i64 {o}, label %{mine}")}]"
+    label mine
     let pay ← fresh
     emit s!"{pay} = call ptr @glo3_payload()"
     emit "call void @glo3_clear()"
@@ -1596,8 +1596,6 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     "declare void @glo3_clear()",
     "declare ptr @glo3_save()",
     "declare void @glo3_restore(ptr)",
-    "declare i64 @glo3_push(ptr, i64)",
-    "declare void @glo3_pop(i64)",
     "declare void @glo3_raise(i64, ptr)",
     "declare i64 @glo3_op()",
     "declare ptr @glo3_payload()",
