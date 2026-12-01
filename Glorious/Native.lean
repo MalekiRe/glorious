@@ -50,6 +50,14 @@ structure St where
   extra : Array String := #[]
   /-- The C functions the program calls, declared. -/
   cdecls : Array String := #[]
+  /-- Copies of functions written for where some of their parameters and
+  captures are closures of known code (`Frame.keyOf`): each's function and,
+  by local, the code known there (each one of these too); and how deep that
+  goes. A copy calls the code it knows directly, which LLVM can then write
+  in place. -/
+  keys : Array (Nat × List (Nat × Nat)) := #[]
+  keyIx : Std.HashMap (Nat × List (Nat × Nat)) Nat := {}
+  keyDepth : Array Nat := #[]
 
 abbrev E := StateT St (Except String)
 
@@ -171,6 +179,8 @@ structure Frame where
   slots : Array String
   lays : Array Laid
   known : Std.HashMap Nat (Nat × String) := {}
+  /-- Of those, the copy of the code each is known to run (`St.keys`). -/
+  keyOf : Std.HashMap Nat Nat := {}
   /-- The locals that may outlive the frame (`escaping`). -/
   outlive : Std.HashSet Nat := {}
 
@@ -195,6 +205,33 @@ def Frame.slot (F : Frame) (i : Nat) : E String :=
   match F.slots[i]? with
   | some s => pure s
   | none => throw s!"local {i} has no slot"
+
+/-- The copy of `fn` for code known at some of its locals, numbered:
+`fn` itself where none is, or where they nest too deep to be worth it. -/
+def internKey (fn : Nat) (spec : List (Nat × Nat)) : E Nat := do
+  let spec := (spec.toArray.qsort (fun a b => a.1 < b.1)).toList
+  let st ← get
+  let depth : Nat := spec.foldl (fun d (_, k) => max d ((st.keyDepth[k]?).getD 0 + 1)) 0
+  let spec := if depth > 3 then [] else spec
+  if let some k := st.keyIx[(fn, spec)]? then return k
+  let k := st.keys.size
+  modify fun st => { st with keys := st.keys.push (fn, spec), keyIx := st.keyIx.insert (fn, spec) k,
+                             keyDepth := st.keyDepth.push (if spec.isEmpty then 0 else depth) }
+  pure k
+
+/-- The code of a copy (`St.keys`). -/
+def keyName (k : Nat) : E String := do
+  match (← get).keys[k]? with
+  | some (fn, []) => pure s!"@f{fn}"
+  | some _ => pure s!"@c{k}"
+  | none => throw s!"no copy {k}"
+
+/-- The copies known of the operands, by the place each is at among the
+locals of the callee (from `base` on). -/
+def knownSpec (F : Frame) (base : Nat) (as : List Atom) : List (Nat × Nat) :=
+  as.zipIdx.filterMap fun (a, i) => match a with
+    | .var v => (F.keyOf[v]?).map (base + i, ·)
+    | .int _ => none
 
 /-- An operand as a whole number, held as `want`. -/
 def intAtom (F : Frame) (a : Atom) (want : String) : E String := do
@@ -683,7 +720,10 @@ def callee (F : Frame) (f : Atom) : E (Option Nat × String × String) := do
   match f with
   | .var i =>
     match F.known[i]? with
-    | some (fn, env) => pure (some fn, s!"@f{fn}", env)
+    | some (fn, env) =>
+      match F.keyOf[i]? with
+      | some k => pure (some fn, ← keyName k, env)
+      | none => pure (some fn, s!"@f{fn}", env)
     | none =>
       let s ← F.slot i
       let code ← fresh
@@ -760,6 +800,18 @@ activation's place. -/
 def call (P : Prog) (F : Frame) (f : Atom) (args : List Atom) (res : Laid) (out : String) (tail : Bool) : E String := do
   let lays ← argLays F args
   let (fn?, code, env) ← callee F f
+  -- (Of a known function given closures of known code: the copy that
+  -- knows them too.)
+  let code ← match fn?, knownSpec F 0 args with
+    | some fn, argSpec@(_ :: _) => do
+      let keys := (← get).keys
+      let own := match f with
+        | .var c => match F.keyOf[c]? with
+          | some k => ((keys[k]?).map (·.2)).getD []
+          | none => []
+        | _ => []
+      keyName (← internKey fn (own ++ argSpec))
+    | _, _ => pure code
   -- (The captures, where they are in a slot of this frame.)
   let envSize := match f with
     | .var c => match F.known[c]? with
@@ -1161,9 +1213,11 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
       copyBytes p q l.size
     | .closure fn caps =>
       let env ← closure P F n fn caps
-      emit s!"store ptr @f{fn}, ptr {p}, align 8"
+      -- (Of captures whose code is known: a copy that knows it.)
+      let k ← internKey fn (knownSpec F (P.arity fn) caps)
+      emit s!"store ptr {← keyName k}, ptr {p}, align 8"
       emit s!"store ptr {env}, ptr {← at_ p 8}, align 8"
-      F := { F with known := F.known.insert n (fn, env) }
+      F := { F with known := F.known.insert n (fn, env), keyOf := F.keyOf.insert n k }
     tm P F (n + 1) ret out body
   | .call f args body => do
     let p ← F.slot n
@@ -1474,13 +1528,14 @@ def slotsFor (pre : String) (ls : Array Laid) : E (Array String) :=
     pure s
 
 /-- One function lowered at its signature. -/
-def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) : E (Array String) := do
+def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f{fi}")
+    (spec : List (Nat × Nat) := []) : E (Array String) := do
   modify fun st => { st with lines := #[], fresh := 0, entry := #[] }
   let np := s.params.size
   let nc := s.caps.size
   let ps := s.params.toList.zipIdx.map fun (l, j) => s!"{argTy l} %a{j}"
   let post := if sret s.ret then ["ptr %out"] else []
-  let head := s!"define internal fastcc {retTy s.ret} @f{fi}({", ".intercalate (["ptr %env"] ++ ps ++ post)}) \{"
+  let head := s!"define internal fastcc {retTy s.ret} {name}({", ".intercalate (["ptr %env"] ++ ps ++ post)}) \{"
   label "entry"
   -- The arguments and captures, in slots every clause reads.
   let shared ← slotsFor "s" (s.params ++ s.caps)
@@ -1492,13 +1547,22 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) : E (Array String) := d
   let (fields, _, _) := tupleOf s.caps
   for ((off, l), j) in fields.zipIdx do
     copyBytes shared[np + j]! (← at_ "%env" off) l.size
+  -- (Of a copy: the captures of each closure whose code it knows.)
+  let mut known : Std.HashMap Nat (Nat × String) := {}
+  let mut keyOf : Std.HashMap Nat Nat := {}
+  for (j, k) in spec do
+    if let (some slot, some (kf, _)) := (shared[j]?, (← get).keys[k]?) then
+      let e ← fresh "kenv"
+      emit s!"{e} = load ptr, ptr {← at_ slot 8}, align 8"
+      known := known.insert j (kf, e)
+      keyOf := keyOf.insert j k
   -- Each clause's own locals.
   let mut frames : Array Frame := #[]
   for (c, k) in F.clauses.zipIdx do
     let binds := (c.pats.zipIdx.map fun (q, j) => patBinds j [] q).flatten.length
     let lays := c.lays
     let own ← slotsFor s!"c{k}l" (lays.extract (np + nc) lays.size)
-    frames := frames.push { slots := shared ++ own, lays, outlive := escaping P.esc P.arity (np + nc + binds) c.body }
+    frames := frames.push { slots := shared ++ own, lays, known, keyOf, outlive := escaping P.esc P.arity (np + nc + binds) c.body }
   emit "br label %clause0"
   for ((c, k), Fr) in F.clauses.zipIdx.zip frames.toList do
     label s!"clause{k}"
@@ -1546,6 +1610,13 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     for (F, fi) in p.fns.toList.zipIdx do
       if let some s := (p.sigs[fi]?).join then
         out := out ++ (← function P fi F s) ++ #[""]
+    -- (The copies asked for, and those they ask for in turn.)
+    let mut k := 0
+    while k < (← get).keys.size do
+      if let some (fi, spec@(_ :: _)) := (← get).keys[k]? then
+        if let (some F, some s) := (p.fns[fi]?, (p.sigs[fi]?).join) then
+          out := out ++ (← function P fi F s s!"@c{k}" spec) ++ #[""]
+      k := k + 1
     -- The entry: the program's function called, what it gives shown.
     let some s := (p.sigs[entry]?).join | throw "main has no signature"
     modify fun st => { st with lines := #[], fresh := 0 }
