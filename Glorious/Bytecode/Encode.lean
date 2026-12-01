@@ -37,15 +37,12 @@ def atom : Atom → Bytes
 
 def place (pl : Place) : Bytes := nat pl.var ++ list nat pl.path
 
+/-- An operation on whole numbers, by its number. -/
+def intOp : IntOp → Nat
+  | .add => 0 | .sub => 1 | .mul => 2 | .div => 3 | .rem => 4 | .lt => 5 | .eq => 6
+  | .and => 7 | .or => 8 | .xor => 9 | .shl => 10 | .shr => 11 | .below => 12
+
 def prim : Prim → Bytes
-  | .intAdd => [0]
-  | .intSub => [1]
-  | .intMul => [2]
-  | .intLt => [3]
-  | .intEq => [4]
-  | .intDiv => [5]
-  | .intRem => [6]
-  | .intFit => [7]
   | .f64Add => [8]
   | .f64Sub => [9]
   | .f64Mul => [10]
@@ -61,25 +58,10 @@ def prim : Prim → Bytes
   | .f64Exp10 => [20]
   | .f64Sqrt => [21]
   | .f64Round => [22]
-  | .wideAdd => [23]
-  | .wideSub => [24]
-  | .wideMul => [25]
-  | .intAnd => [26]
-  | .intOr => [27]
-  | .intXor => [28]
-  | .intShl => [29]
-  | .intShr => [30]
-  | .uwAdd => [31]
-  | .uwSub => [32]
-  | .uwMul => [33]
-  | .uwDiv => [34]
-  | .uwRem => [35]
-  | .uwLt => [36]
-  | .uwShl => [37]
-  | .uwShr => [38]
-  | .intBelow => [39]
   | .cast b into => 45 :: int b ++ [if into then 1 else 0]
   | .fixed op => 46 :: nat op
+  | .int op w => 47 :: intOp op :: int w
+  | .conv src dst => 48 :: int src ++ int dst
 
 def rhs : Rhs → Bytes
   | .atom a => 0 :: atom a
@@ -209,6 +191,6 @@ def string (s : String) : Bytes := list (fun b => [b.toNat]) s.toUTF8.toList
 used to print values, the functions' names (what `host_fn_name` gives),
 and the program. -/
 def file (ctorNames : List String) (p : Program) : Bytes :=
-  [0x47, 0x4C, 0x42, 0x43, 10] ++ list string ctorNames ++ list string p.names.toList ++ program p
+  [0x47, 0x4C, 0x42, 0x43, 11] ++ list string ctorNames ++ list string p.names.toList ++ program p
 
 end Glorious.Bytecode.Encode

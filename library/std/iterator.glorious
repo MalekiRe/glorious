@@ -23,9 +23,9 @@ impl<T, N> IntoIterator for [T; N] where T: Use<[1, 1]> {
     fn into_iter(a: [T; N]) -> ArrayIntoIter<T> {
         let n = fixed_len_at(&a);
         let base = unsafe { fixed_ptr(&a) };
-        let size = usize_bits(size_of_at(base));
+        let size = (size_of_at(base) as i64);
         if(n == 0) { unsafe { let _: () = transmute(a); }; ArrayIntoIter { at: base, len: 0, next: 0 } } else {
-            let at = ptr_mut_at(unsafe { mem_alloc(usize_of(n * size), align_of_at(base)) });
+            let at = ptr_mut_at(unsafe { mem_alloc(((n * size) as usize), align_of_at(base)) });
             let mut i = 0;
             while({ i < n }) { unsafe { overwrite(ptr_mut_ref_at(at, array_slot(at, i)), read_out(fixed_at(&a, i))) }; i = i + 1 };
             unsafe { let _: () = transmute(a); };
@@ -33,7 +33,7 @@ impl<T, N> IntoIterator for [T; N] where T: Use<[1, 1]> {
         }
     }
 }
-fn array_slot<T>(at: *mut T, i: i64) -> usize { usize_of(usize_bits(ptr_mut_address(at)) + i * usize_bits(size_of_at(at))) }
+fn array_slot<T>(at: *mut T, i: i64) -> usize { (((ptr_mut_address(at) as i64) + i * (size_of_at(at) as i64)) as usize) }
 impl<T> Iterator for ArrayIntoIter<T> {
     type Item = T;
     fn next(it: &mut ArrayIntoIter<T>) -> Option<T> {

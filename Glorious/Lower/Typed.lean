@@ -43,6 +43,13 @@ partial def undecided (C : Types) : Ty → L Bool
     | none => pure false
   | _ => pure false
 
+/-- How many bits a whole number of the type is, with a sign if positive (as
+`Prim.int`'s width); 0 of what is not one. -/
+def intWidth : Ty → Int
+  | .int => 64
+  | .scalar b => b
+  | _ => 0
+
 /-- The types of the locals where the lowering is, oldest first: as the
 checker's `TEnv`, an array, each found and each added at once. -/
 abbrev Env := Array Ty
@@ -177,6 +184,14 @@ partial def lowerTm (C : Types) (ε : Row) : Env → Tm → List Hint → LT Tm
       | .closure fn captures, .fn Ps ρ .. => do
         let Cs ← need (asTy Γ captures) "a closure of what has no type"
         pure (.closure (← ask (.at fn Cs Ps (some ρ) ts)) captures)
+      -- (An operation on whole numbers at its operands' width; `as` from
+      -- its operand's to what it gives.)
+      | .prim (.int op _) args, _ =>
+        let w := (args.findSome? fun a => match a with
+          | .var _ => aTy Γ a
+          | .int _ => none).map intWidth |>.getD 64
+        pure (.prim (.int op w) args)
+      | .prim (.conv _ _) [a], _ => pure (.prim (.conv (((aTy Γ a).map intWidth).getD 64) (intWidth σ)) [a])
       -- (Made with what `a` was made with: its type says so.)
       | _, _ => pure rhs
     pure (.let_ rhs (← lowerTm C ε (Γ.push σ) body hs))

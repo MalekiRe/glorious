@@ -114,14 +114,11 @@ struct Place {
 
 #[derive(Debug, Clone, Copy)]
 enum Prim {
-    Add,
-    Sub,
-    Mul,
-    Lt,
-    Eq,
-    Div,
-    Rem,
-    Fit,
+    /// An operation on whole numbers of a type `w` bits wide (with a sign if
+    /// positive; 0, not said: 64 with one), checked to it (`Glorious.Prim`).
+    Int(IntOp, i128),
+    /// A whole number of one width as one of another, if it fits.
+    Conv(i128, i128),
     FAdd,
     FSub,
     FMul,
@@ -137,32 +134,32 @@ enum Prim {
     FExp10,
     FSqrt,
     FRound,
-    WAdd,
-    WSub,
-    WMul,
+    /// A `[T; N]`'s element at a place, and the array with another there.
+    FixedGet,
+    FixedSet,
+    /// A scalar's value as it is, of another type.
+    Cast,
+    /// `[x; n]`: `n` of one value; and how many elements a `[T; N]` has.
+    FixedOf,
+    FixedLen,
+}
+
+/// `Prim::Int`'s operations, by the numbers the file writes them with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum IntOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Lt,
+    Eq,
     And,
     Or,
     Xor,
     Shl,
     Shr,
-    UAdd,
-    USub,
-    UMul,
-    UDiv,
-    URem,
-    ULt,
-    UShl,
-    UShr,
     Below,
-    /// A `[T; N]`'s element at a place, and the array with another there.
-    /// (Their numbers are what a bundle writes them as.)
-    FixedGet = 40,
-    FixedSet = 41,
-    /// A whole number seen as a scalar, or back: the value as it is.
-    Cast = 45,
-    /// `[x; n]`: `n` of one value; and how many elements a `[T; N]` has.
-    FixedOf,
-    FixedLen,
 }
 
 /// Where the constructors of `[T; N]` start (`Glorious.fixedBase`).
@@ -373,14 +370,6 @@ impl Reader<'_> {
 
     fn prim(&mut self) -> Decoded<Prim> {
         match self.byte()? {
-            0 => Ok(Prim::Add),
-            1 => Ok(Prim::Sub),
-            2 => Ok(Prim::Mul),
-            3 => Ok(Prim::Lt),
-            4 => Ok(Prim::Eq),
-            5 => Ok(Prim::Div),
-            6 => Ok(Prim::Rem),
-            7 => Ok(Prim::Fit),
             8 => Ok(Prim::FAdd),
             9 => Ok(Prim::FSub),
             10 => Ok(Prim::FMul),
@@ -396,23 +385,29 @@ impl Reader<'_> {
             20 => Ok(Prim::FExp10),
             21 => Ok(Prim::FSqrt),
             22 => Ok(Prim::FRound),
-            23 => Ok(Prim::WAdd),
-            24 => Ok(Prim::WSub),
-            25 => Ok(Prim::WMul),
-            26 => Ok(Prim::And),
-            27 => Ok(Prim::Or),
-            28 => Ok(Prim::Xor),
-            29 => Ok(Prim::Shl),
-            30 => Ok(Prim::Shr),
-            31 => Ok(Prim::UAdd),
-            32 => Ok(Prim::USub),
-            33 => Ok(Prim::UMul),
-            34 => Ok(Prim::UDiv),
-            35 => Ok(Prim::URem),
-            36 => Ok(Prim::ULt),
-            37 => Ok(Prim::UShl),
-            38 => Ok(Prim::UShr),
-            39 => Ok(Prim::Below),
+            47 => {
+                let op = match self.byte()? {
+                    0 => IntOp::Add,
+                    1 => IntOp::Sub,
+                    2 => IntOp::Mul,
+                    3 => IntOp::Div,
+                    4 => IntOp::Rem,
+                    5 => IntOp::Lt,
+                    6 => IntOp::Eq,
+                    7 => IntOp::And,
+                    8 => IntOp::Or,
+                    9 => IntOp::Xor,
+                    10 => IntOp::Shl,
+                    11 => IntOp::Shr,
+                    12 => IntOp::Below,
+                    op => return Err(format!("unknown operation on whole numbers {op}")),
+                };
+                Ok(Prim::Int(op, self.int()?))
+            }
+            48 => {
+                let src = self.int()?;
+                Ok(Prim::Conv(src, self.int()?))
+            }
             // (A bundle's: as the intrinsics of `[T; N]` below.)
             40 => Ok(Prim::FixedGet),
             41 => Ok(Prim::FixedSet),
@@ -923,7 +918,7 @@ fn decode(bytes: &[u8], rewrite: bool) -> Decoded<Program> {
     if bytes.len() < 5 || &bytes[..4] != b"GLBC" {
         return Err("not a Glorious bytecode file".into());
     }
-    if bytes[4] != 10 {
+    if bytes[4] != 11 {
         return Err(format!("unsupported bytecode version {}", bytes[4]));
     }
     let mut r = Reader { bytes, pos: 5, lays: None };
@@ -1480,6 +1475,10 @@ impl Vm {
                         _ => wrong(),
                     },
                     Prim::Cast => args.into_iter().next().ok_or(Stop::Wrong),
+                    Prim::Conv(src, dst) => match args.as_slice() {
+                        [Value::Int(a)] => conv(*a, *src, *dst).map(Value::Int).ok_or(Stop::Wrong),
+                        _ => wrong(),
+                    },
                     _ => prim(*p, &args),
                 }
             }
@@ -2298,35 +2297,121 @@ fn fixed_prim(p: Prim, args: Vec<Value>) -> Step<Value> {
     }
 }
 
+/// A whole number of a type `w` bits wide (with a sign if positive) that
+/// `r` is, if it fits.
+fn fit_to(r: i128, w: i128) -> Option<i128> {
+    if w == 128 {
+        Some(r)
+    } else if w == 0 {
+        // (Not said: a program not checked, whose whole numbers are `i64`s.)
+        fits(r, 64).then_some(r)
+    } else if w == -128 {
+        // (Held as the same bits with a sign: any bits fit.)
+        Some(r)
+    } else {
+        fits(r, w).then_some(r)
+    }
+}
+
+/// `a`, of a type `src` bits wide, as one `dst` wide, if it fits.
+fn conv(a: i128, src: i128, dst: i128) -> Option<i128> {
+    if src == -128 {
+        let u = a as u128;
+        if dst == -128 {
+            Some(a)
+        } else if u > i128::MAX as u128 {
+            None
+        } else {
+            fit_to(u as i128, dst)
+        }
+    } else if dst == -128 {
+        (a >= 0).then_some(a)
+    } else {
+        fit_to(a, dst)
+    }
+}
+
+/// An operation on whole numbers of a type `w` bits wide (`Prim::Int`).
+fn int_op(op: IntOp, w: i128, a: i128, b: i128) -> Option<i128> {
+    let bits = if w == 0 { 64 } else { w.unsigned_abs() };
+    if w == -128 {
+        let (x, y) = (a as u128, b as u128);
+        let r: Option<u128> = match op {
+            IntOp::Add => x.checked_add(y),
+            IntOp::Sub => x.checked_sub(y),
+            IntOp::Mul => x.checked_mul(y),
+            IntOp::Div => x.checked_div(y),
+            IntOp::Rem => x.checked_rem(y),
+            IntOp::Lt => Some(u128::from(x < y)),
+            IntOp::Eq => Some(u128::from(x == y)),
+            IntOp::And => Some(x & y),
+            IntOp::Or => Some(x | y),
+            IntOp::Xor => Some(x ^ y),
+            IntOp::Shl => (y < 128).then(|| x << y).filter(|r| r >> y == x),
+            IntOp::Shr => Some(if y >= 128 { 0 } else { x >> y }),
+            IntOp::Below => (x < y).then_some(x),
+        };
+        return r.map(|r| r as i128);
+    }
+    let r = match op {
+        IntOp::Add => a.checked_add(b)?,
+        IntOp::Sub => a.checked_sub(b)?,
+        IntOp::Mul => a.checked_mul(b)?,
+        // Towards zero. The least integer divided by -1 does not fit; what is
+        // left of that division is zero.
+        IntOp::Div => {
+            if b == 0 {
+                return None;
+            }
+            a.checked_div(b)?
+        }
+        IntOp::Rem => match b {
+            0 => return None,
+            -1 => 0,
+            _ => a.checked_rem(b)?,
+        },
+        IntOp::Lt => return Some(i128::from(a < b)),
+        IntOp::Eq => return Some(i128::from(a == b)),
+        // (Of two values of the type, each of these is one of it.)
+        IntOp::And => return Some(a & b),
+        IntOp::Or => return Some(a | b),
+        IntOp::Xor => return Some(a ^ b),
+        // Moved up and back down, an integer is itself only if nothing of
+        // it was lost.
+        IntOp::Shl => {
+            if !(0..bits as i128).contains(&b) {
+                return None;
+            }
+            let r = a.checked_shl(b as u32)?;
+            if r >> b != a {
+                return None;
+            }
+            r
+        }
+        IntOp::Shr => {
+            if b < 0 {
+                return None;
+            }
+            return Some(if b >= 127 { if a < 0 { -1 } else { 0 } } else { a >> b });
+        }
+        IntOp::Below => {
+            if !(0 <= a && a < b) {
+                return None;
+            }
+            a
+        }
+    };
+    fit_to(r, w)
+}
+
 fn prim(p: Prim, args: &[Value]) -> Step<Value> {
     let [Value::Int(a), Value::Int(b)] = args else {
         return wrong();
     };
     let (a, b) = (*a, *b);
-    let narrow = |r: Option<i128>| r.filter(|r| i64::try_from(*r).is_ok());
-    let unsigned = |r: Option<u128>| r.map(|r| r as i128);
-    let (ua, ub) = (a as u128, b as u128);
+    let ua = a as u128;
     let result = match p {
-        Prim::Add => narrow(a.checked_add(b)),
-        Prim::Sub => narrow(a.checked_sub(b)),
-        Prim::Mul => narrow(a.checked_mul(b)),
-        Prim::Lt => Some(i128::from(a < b)),
-        Prim::Eq => Some(i128::from(a == b)),
-        // Towards zero. The least integer divided by -1 does not fit; what is
-        // left of that division is zero.
-        Prim::Div => {
-            if b == 0 {
-                None
-            } else {
-                a.checked_div(b)
-            }
-        }
-        Prim::Rem => match b {
-            0 => None,
-            -1 => Some(0),
-            _ => a.checked_rem(b),
-        },
-        Prim::Fit => fits(a, b).then_some(a),
+        Prim::Int(op, w) => int_op(op, w, a, b),
         Prim::FAdd => float2(a, b, |x, y| x + y),
         Prim::FSub => float2(a, b, |x, y| x - y),
         Prim::FMul => float2(a, b, |x, y| x * y),
@@ -2361,43 +2446,8 @@ fn prim(p: Prim, args: &[Value]) -> Step<Value> {
             3 => Some(bits(float(a).round_ties_even())),
             _ => None,
         },
-        Prim::WAdd => a.checked_add(b),
-        Prim::WSub => a.checked_sub(b),
-        Prim::WMul => a.checked_mul(b),
-        Prim::And => Some(a & b),
-        Prim::Or => Some(a | b),
-        Prim::Xor => Some(a ^ b),
-        // Moved up and back down, an integer is itself only if nothing of
-        // it was lost.
-        Prim::Shl => (0..128).contains(&b).then(|| a << b).filter(|r| r >> b == a),
-        Prim::Shr => {
-            if b < 0 {
-                None
-            } else if b >= 127 {
-                Some(if a < 0 { -1 } else { 0 })
-            } else {
-                Some(a >> b)
-            }
-        }
-        Prim::UAdd => unsigned(ua.checked_add(ub)),
-        Prim::USub => unsigned(ua.checked_sub(ub)),
-        Prim::UMul => unsigned(ua.checked_mul(ub)),
-        Prim::UDiv => unsigned(ua.checked_div(ub)),
-        Prim::URem => unsigned(ua.checked_rem(ub)),
-        Prim::ULt => Some(i128::from(ua < ub)),
-        Prim::UShl => unsigned((0..128).contains(&b).then(|| ua << b).filter(|r| r >> b == ua)),
-        Prim::UShr => {
-            if b < 0 {
-                None
-            } else if b >= 128 {
-                Some(0)
-            } else {
-                unsigned(Some(ua >> b))
-            }
-        }
-        Prim::Below => (0 <= a && a < b).then_some(a),
         // Of two integers these have no meaning.
-        Prim::FixedGet | Prim::FixedSet | Prim::Cast | Prim::FixedOf | Prim::FixedLen => None,
+        Prim::FixedGet | Prim::FixedSet | Prim::Cast | Prim::Conv(..) | Prim::FixedOf | Prim::FixedLen => None,
     };
     result.map(Value::Int).ok_or(Stop::Wrong)
 }

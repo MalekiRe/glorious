@@ -14,10 +14,10 @@ fn negate(a: i64) -> i64 { int_sub(0, a) }
 fn bit_and(a: i64, b: i64) -> i64 { int_and(a, b) }
 fn bit_or(a: i64, b: i64) -> i64 { int_or(a, b) }
 fn bit_xor(a: i64, b: i64) -> i64 { int_xor(a, b) }
-fn shl(a: i64, n: i64) -> i64 { int_fit(int_shl(a, n), 64) }
+fn shl(a: i64, n: i64) -> i64 { int_shl(a, n) }
 fn shr(a: i64, n: i64) -> i64 { int_shr(a, n) }
 
-fn bool(n: i64) -> Bool {
+fn bool(n: i32) -> Bool {
     match(n) { 0 => false, _ => true }
 }
 

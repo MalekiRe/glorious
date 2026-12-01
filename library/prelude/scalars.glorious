@@ -1,6 +1,6 @@
 
-// Every scalar type is held as an `i64`: `i8_bits(x)` is that `i64` and
-// `i8_of(n)` the `i8` an `i64` is, neither doing anything. What follows says
+// Every scalar type is held as an `i64`: `(x as i64)` is that `i64` and
+// `(n as i8)` the `i8` an `i64` is, neither doing anything. What follows says
 // what each type's operations are. A result that does not fit its type has no
 // meaning: the program stops.
 
@@ -17,12 +17,12 @@ trait Whole {
     fn of_whole(i128) -> Self
 }
 impl Whole for i64 {
-    fn whole(x: i64) -> i128 { i128_of(x) }
-    fn of_whole(n: i128) -> i64 { int_fit(i128_bits(n), 64) }
+    fn whole(x: i64) -> i128 { (x as i128) }
+    fn of_whole(n: i128) -> i64 { n as i64 }
 }
 impl Whole for char {
-    fn whole(c: char) -> i128 { i128_of(char_bits(c)) }
-    fn of_whole(n: i128) -> char { char(int_fit(i128_bits(n), 64)) else { '\u{FFFD}' } }
+    fn whole(c: char) -> i128 { (char_bits(c) as i128) }
+    fn of_whole(n: i128) -> char { char(n as i64) else { '\u{FFFD}' } }
 }
 fn to<T, U>(x: T) -> U where T: Whole, U: Whole, T: Use<[1, 1]>, U: Use<[1, 1]> { of_whole(whole(x)) }
 
@@ -32,9 +32,9 @@ trait From<T> { fn from(T) -> Self }
 // How numbers are written as text: their characters put after a `String`'s.
 mod number_text {
     // The digits of a number that is not positive, the first first.
-    pub fn push_nonpositive(out: &mut String, n: i64) {
-        match(int_div(n, 10)) { 0 => (), more => push_nonpositive(out, more) };
-        String::push(out, char_of(int_sub(48, int_rem(n, 10))))
+    pub fn push_nonpositive(out: &mut String, n: i128) {
+        match(int_div(n, 10i128)) { 0 => (), more => push_nonpositive(out, more) };
+        String::push(out, char_of(int_sub(48i128, int_rem(n, 10i128)) as i64))
     }
     // The digits of a number that is not positive, as characters.
     fn digit_chars(out: &mut Vec<char>, n: i64) {
@@ -42,9 +42,9 @@ mod number_text {
         Vec::push(out, char_of(int_sub(48, int_rem(n, 10))))
     }
     // The digits of 128 bits read without a sign.
-    pub fn push_unsigned(out: &mut String, n: i64) {
-        match(uw_div(n, 10)) { 0 => (), more => push_unsigned(out, more) };
-        String::push(out, char_of(int_add(48, uw_rem(n, 10))))
+    pub fn push_unsigned(out: &mut String, n: u128) {
+        match(int_div(n, 10u128)) { 0 => (), more => push_unsigned(out, more) };
+        String::push(out, char_of(int_add(48u128, int_rem(n, 10u128)) as i64))
     }
 
     // A floating point number as text: the fewest digits that give it back.
@@ -99,12 +99,12 @@ mod number_text {
                     while({ int_lt(i, n) == 1 }) { String::push(out, *Vec::index(digits, i)); i = int_add(i, 1) }
                 } else { () };
                 String::push(out, 'e');
-                push_whole(out, first)
+                push_whole(out, first as i128)
         }
     }
-    pub fn push_whole(out: &mut String, n: i64) {
-        match(int_lt(n, 0)) {
-            0 => push_nonpositive(out, wide_sub(0, n)),
+    pub fn push_whole(out: &mut String, n: i128) {
+        match(int_lt(n, 0i128)) {
+            0 => push_nonpositive(out, int_sub(0i128, n)),
             _ => String::push(out, '-'); push_nonpositive(out, n)
         }
     }
@@ -246,7 +246,7 @@ impl<'a, T> SliceIter<'a, T> {
     fn as_slice(it: &Self) -> &'a [T] { it.rest }
 }
 // The address of the element at a place, from the first's.
-fn slice_place<T>(at: *mut T, i: i64) -> usize { usize_of(int_add(usize_bits(ptr_mut_address(at)), int_mul(i, usize_bits(size_of_at(at))))) }
+fn slice_place<T>(at: *mut T, i: i64) -> usize { ((int_add((ptr_mut_address(at) as i64), int_mul(i, (size_of_at(at) as i64)))) as usize) }
 impl<'a, T> Indexed for SliceRef<'a, T> {
     type Element = T;
     fn element_at(s: &SliceRef<'a, T>, i: i64) -> &T {
@@ -304,11 +304,11 @@ impl<'a> StrRef<'a> {
     fn len(s: Self) -> i64 { s.len }
     fn is_empty(s: Self) -> Bool { int_eq(s.len, 0) == 1 }
     // The byte at a place, which is there.
-    fn byte(s: Self, i: i64) -> u8 { u8_of(unsafe { ptr_read(usize_of(int_add(usize_bits(s.at), i)), -8) }) }
+    fn byte(s: Self, i: i64) -> u8 { unsafe { ptr_read<u8>((int_add(s.at as i64, i)) as usize, -8) } }
     // Where its bytes are.
     fn address(s: Self) -> usize { s.at }
 }
-fn str_char_at(s: &StrRef, i: i64) -> char { char_of(u8_bits(StrRef::byte(*s, i))) }
+fn str_char_at(s: &StrRef, i: i64) -> char { char_of((StrRef::byte(*s, i) as i64)) }
 // Two texts are equal where their bytes are.
 impl<'a> Eq for StrRef<'a> {
     fn ==(a: StrRef<'a>, b: StrRef<'a>) -> Bool {
@@ -318,7 +318,7 @@ impl<'a> Eq for StrRef<'a> {
 fn str_same(a: &StrRef, b: &StrRef, i: i64) -> Bool {
     match(int_lt(i, a.len)) {
         0 => true,
-        _ => match(int_eq(u8_bits(StrRef::byte(*a, i)), u8_bits(StrRef::byte(*b, i)))) { 0 => false, _ => tail str_same(a, b, int_add(i, 1)) }
+        _ => match(int_eq((StrRef::byte(*a, i) as i64), (StrRef::byte(*b, i) as i64))) { 0 => false, _ => tail str_same(a, b, int_add(i, 1)) }
     }
 }
 #[intrinsic] fn size_of_at<T>(p: *mut T) -> usize;
@@ -339,7 +339,7 @@ fn ptr_address<T>(p: *const T) -> usize { p.0 }
 fn ptr_mut_address<T>(p: *mut T) -> usize { p.0 }
 fn ptr_const<T>(p: *mut T) -> *const T { Ptr(p.0) }
 // The address so many `T`s on.
-fn ptr_offset<T>(p: *mut T, n: i64) -> *mut T { PtrMut(usize_of(int_add(usize_bits(p.0), int_mul(n, size_of<T>())))) }
+fn ptr_offset<T>(p: *mut T, n: i64) -> *mut T { PtrMut(((int_add((p.0 as i64), int_mul(n, size_of<T>()))) as usize)) }
 // What is at the address, copied out; and what is put there, moved in, what
 // was there neither given back nor destroyed. The address is a `T`'s.
 unsafe fn ptr_load<T>(p: *const T) -> T { repr_load(p.0) }
@@ -347,12 +347,12 @@ unsafe fn ptr_store<T>(p: *mut T, value: T) where T: Use<[1, 1]> { repr_store(p.
 // Memory for so many `T`s, zeroed; and memory freed. Each is the memory's
 // owner's to get right.
 unsafe fn alloc_of<T>(count: i64) -> *mut T {
-    PtrMut(mem_alloc(usize_of(int_mul(count, size_of<T>())), usize_of(align_of<T>())))
+    PtrMut(mem_alloc(((int_mul(count, size_of<T>())) as usize), ((align_of<T>()) as usize)))
 }
 unsafe fn free_of<T>(p: *mut T) { mem_free(p.0) }
 // So many `T`s copied from one place to another.
 unsafe fn copy_of<T>(to: *mut T, from: *const T, count: i64) {
-    mem_copy(to.0, from.0, usize_of(int_mul(count, size_of<T>())))
+    mem_copy(to.0, from.0, ((int_mul(count, size_of<T>())) as usize))
 }
 
 // `a[i]` is `index(a, i)`, and `a[i] = v` makes `a` be `index_set(a, i, v)`.

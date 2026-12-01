@@ -62,14 +62,14 @@ fn vec_sort_range<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, lo: i64, hi: 
         let mut k = 0;
         while({ i < mid and { j < hi } }) {
             let from = if(before(vec_at_ref(&*v, j), vec_at_ref(&*v, i))) { j = j + 1; j - 1 } else { i = i + 1; i - 1 };
-            unsafe { mem_copy(usize_of(usize_bits(scratch) + k * size), vec_slot(&*v, from), usize_of(size)) };
+            unsafe { mem_copy((((scratch as i64) + k * size) as usize), vec_slot(&*v, from), (size as usize)) };
             k = k + 1
         };
         // (What is left of the first half goes before the second's rest,
         // which is in its place already.)
-        unsafe { mem_copy(usize_of(usize_bits(scratch) + k * size), vec_slot(&*v, i), usize_of((mid - i) * size)) };
+        unsafe { mem_copy((((scratch as i64) + k * size) as usize), vec_slot(&*v, i), (((mid - i) * size) as usize)) };
         let placed = k + mid - i;
-        unsafe { mem_copy(vec_slot(&*v, lo), scratch, usize_of(placed * size)) }
+        unsafe { mem_copy(vec_slot(&*v, lo), scratch, ((placed * size) as usize)) }
     } else { () }
 }
 
@@ -108,9 +108,9 @@ fn vec_parts_of<T>(value: Vec<T>) -> VecParts<T> { let parts = vec_parts_at(&val
 fn vec_parts_at<T>(v: &Vec<T>) -> VecParts<T> { VecParts { at: v.at, cap: v.cap, len: v.len } }
 
 // How many bytes one element takes.
-fn vec_elem_size<T>(v: &Vec<T>) -> i64 { usize_bits(size_of_at(v.at)) }
+fn vec_elem_size<T>(v: &Vec<T>) -> i64 { (size_of_at(v.at) as i64) }
 // The address of the element at a place.
-fn vec_slot<T>(v: &Vec<T>, i: i64) -> usize { usize_of(usize_bits(ptr_mut_address(v.at)) + i * vec_elem_size(v)) }
+fn vec_slot<T>(v: &Vec<T>, i: i64) -> usize { (((ptr_mut_address(v.at) as i64) + i * vec_elem_size(v)) as usize) }
 // The element at a place, which is there, by reference.
 fn vec_at_ref<'a, T>(v: &'a Vec<T>, i: i64) -> &'a T { unsafe { ptr_ref_at(v.at, vec_slot(v, i)) } }
 fn vec_at_mut<'a, T>(v: &'a mut Vec<T>, i: i64) -> &'a mut T { let s = vec_slot(&*v, i); let base = v.at; unsafe { ptr_mut_ref_at(base, s) } }
@@ -122,7 +122,7 @@ unsafe fn vec_put_at<T>(v: &mut Vec<T>, i: i64, item: T) where T: Use<[1, 1]> { 
 fn vec_place<T>(v: &mut Vec<T>, i: i64, item: T) where T: Use<[1, 1]> { unsafe { vec_put_at(v, i, item) } }
 // So many elements moved, from one place to another, as if through a buffer.
 unsafe fn vec_move_within<T>(v: &mut Vec<T>, from: i64, to: i64, count: i64) {
-    if(count > 0) { mem_copy(vec_slot(&*v, to), vec_slot(&*v, from), usize_of(count * vec_elem_size(&*v))) } else { () }
+    if(count > 0) { mem_copy(vec_slot(&*v, to), vec_slot(&*v, from), ((count * vec_elem_size(&*v)) as usize)) } else { () }
 }
 // Room for at least so many in all: more memory, what is there moved to it.
 fn vec_reserve_total<T>(v: &mut Vec<T>, want: i64) {
@@ -130,9 +130,9 @@ fn vec_reserve_total<T>(v: &mut Vec<T>, want: i64) {
         let size = vec_elem_size(&*v);
         let doubled = if(v.cap == 0) { 4 } else { v.cap * 2 };
         let cap = if(doubled < want) { want } else { doubled };
-        let fresh = unsafe { mem_alloc(usize_of(cap * size), align_of_at(v.at)) };
+        let fresh = unsafe { mem_alloc(((cap * size) as usize), align_of_at(v.at)) };
         if(v.cap > 0) {
-            unsafe { mem_copy(fresh, ptr_mut_address(v.at), usize_of(v.len * size)); mem_free(ptr_mut_address(v.at)) }
+            unsafe { mem_copy(fresh, ptr_mut_address(v.at), ((v.len * size) as usize)); mem_free(ptr_mut_address(v.at)) }
         } else { () };
         v.at = ptr_mut_at(fresh);
         v.cap = cap
@@ -281,7 +281,7 @@ impl<T> Vec<T> {
         // element moved as its bytes: stable, n log n.)
         let n = value.len;
         if(n > 1) {
-            let scratch = unsafe { mem_alloc(usize_of(n * vec_elem_size(&*value)), align_of_at(value.at)) };
+            let scratch = unsafe { mem_alloc(((n * vec_elem_size(&*value)) as usize), align_of_at(value.at)) };
             vec_sort_range(value, scratch, 0, n, before);
             unsafe { mem_free(scratch) }
         } else { () }

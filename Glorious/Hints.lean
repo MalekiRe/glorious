@@ -530,6 +530,13 @@ def rhsTy (env : Env) (binds : Binds) (Γ : Array (Option Ty)) (said : Option Ty
   | .prim p args =>
     match p, args with
     | .cast b into, _ => some (if into then .scalar b else .int)
+    -- (A comparison gives 1 or 0, an `i32`; any other operation on whole
+    -- numbers one of its operands' type; `as` what the checker says.)
+    | .int .lt _, _ | .int .eq _, _ => some (.scalar 32)
+    | .int _ _, args => (args.findSome? fun a => match a with
+        | .var i => Γ[i]?.join
+        | .int _ => none).orElse fun _ => some .int
+    | .conv _ _, _ => said.bind (tyOf env.decls binds)
     | .fixed 0, [a, .int n] => do pure (.data fixedName [← atomTy Γ a, .data (lenBase + n.toNat) []])
     | .fixed 2, a :: _ => do fixedElem (← atomTy Γ a)
     | .fixed 3, a :: _ => atomTy Γ a

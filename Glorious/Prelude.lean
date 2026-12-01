@@ -40,86 +40,52 @@ private def collections : String := include_str "../library/prelude/vec.glorious
 /-- `String`, and writing values as text: `Display`, `Debug`, `Formatter`. -/
 private def strings : String := include_str "../library/prelude/string.glorious"
 
-/-- What a type of whole numbers has: `i64`'s operations, each result asked to
-fit the type's width; and the way in from an `i64`, which asks the same. A
-type of 64 bits or more computes within 128, so that a result too large for
-it is seen to be. -/
+/-- What a type of whole numbers has: the machine's operations at the
+type, each result one of it (the operation checks). A literal of the type
+written for the operations that need one (`0{t}`). -/
 private def wholeNumber (t : String) (width : Int) : String :=
-  let wide := width.natAbs ≥ 64
-  let op := fun (prim : String) =>
-    "{ " ++ s!"{t}_of(int_fit({prim}({t}_bits(a), {t}_bits(b)), {width}))" ++ " }"
-  let add := if wide then "wide_add" else "int_add"
-  let sub := if wide then "wide_sub" else "int_sub"
-  let mul := if wide then "wide_mul" else "int_mul"
+  let op := fun (prim : String) => "{ " ++ s!"{prim}(a, b)" ++ " }"
   let test := fun (e : String) => "{ " ++ e ++ " }"
+  let neg := if width > 0 then s!"impl Neg for {t} \{ fn negate(a: {t}) -> {t} {test s!"int_sub(0{t}, a)"} }\n" else ""
+  -- (Written as text through the widest type of its sign.)
+  let shown := if width == -128 then "write_unsigned(out, *x)" else "write_whole(out, *x as i128)"
   s!"
-impl Add for {t} \{ type Output = {t}; fn +(a: {t}, b: {t}) -> {t} {op add} }
-impl Sub for {t} \{ fn -(a: {t}, b: {t}) -> {t} {op sub} }
-impl Mul for {t} \{ fn *(a: {t}, b: {t}) -> {t} {op mul} }
+impl Add for {t} \{ type Output = {t}; fn +(a: {t}, b: {t}) -> {t} {op "int_add"} }
+impl Sub for {t} \{ fn -(a: {t}, b: {t}) -> {t} {op "int_sub"} }
+impl Mul for {t} \{ fn *(a: {t}, b: {t}) -> {t} {op "int_mul"} }
 impl Div for {t} \{ fn /(a: {t}, b: {t}) -> {t} {op "int_div"} }
 impl Rem for {t} \{ fn %(a: {t}, b: {t}) -> {t} {op "int_rem"} }
-impl Neg for {t} \{ fn negate(a: {t}) -> {t} {test s!"{t}_of(int_fit(wide_sub(0, {t}_bits(a)), {width}))"} }
-impl Eq for {t} \{ fn ==(a: {t}, b: {t}) -> Bool {test s!"bool(int_eq({t}_bits(a), {t}_bits(b)))"} }
-impl Ord for {t} \{ fn <(a: {t}, b: {t}) -> Bool {test s!"bool(int_lt({t}_bits(a), {t}_bits(b)))"} }
-impl Bits for {t} \{
-    fn bit_and(a: {t}, b: {t}) -> {t} {test s!"{t}_of(int_and({t}_bits(a), {t}_bits(b)))"}
-    fn bit_or(a: {t}, b: {t}) -> {t} {test s!"{t}_of(int_or({t}_bits(a), {t}_bits(b)))"}
-    fn bit_xor(a: {t}, b: {t}) -> {t} {test s!"{t}_of(int_xor({t}_bits(a), {t}_bits(b)))"}
-    fn shl(a: {t}, n: i64) -> {t} {test s!"{t}_of(int_fit(int_shl({t}_bits(a), n), {width}))"}
-    fn shr(a: {t}, n: i64) -> {t} {test s!"{t}_of(int_shr({t}_bits(a), n))"}
-}
-impl ToInt for {t} \{ fn int(x: {t}) -> i64 {test s!"int_fit({t}_bits(x), 64)"} }
-impl Whole for {t} \{
-    fn whole(x: {t}) -> i128 {test s!"i128_of({t}_bits(x))"}
-    fn of_whole(n: i128) -> {t} {test s!"{t}_of(int_fit(i128_bits(n), {width}))"}
-}
-impl Display for {t} \{ fn fmt(x: &{t}, out: &mut Formatter) \{ write_whole(out, {t}_bits(*x)) } }
-impl Debug for {t} \{ fn fmt(x: &{t}, out: &mut Formatter) \{ write_whole(out, {t}_bits(*x)) } }
-impl Clone for {t} \{ fn clone(v: &{t}) -> {t} \{ *v } }
-fn {t}(n: i64) -> {t} {test s!"{t}_of(int_fit(n, {width}))"}
-"
-
-/-- 128 bits without a sign: held as the same bits with one, so its
-arithmetic and its order are the machine's operations that read them so. -/
-private def unsigned128 : String :=
-  let t := "u128"
-  let op := fun (prim : String) => "{ " ++ s!"{t}_of({prim}({t}_bits(a), {t}_bits(b)))" ++ " }"
-  let test := fun (e : String) => "{ " ++ e ++ " }"
-  s!"
-impl Add for {t} \{ type Output = {t}; fn +(a: {t}, b: {t}) -> {t} {op "uw_add"} }
-impl Sub for {t} \{ fn -(a: {t}, b: {t}) -> {t} {op "uw_sub"} }
-impl Mul for {t} \{ fn *(a: {t}, b: {t}) -> {t} {op "uw_mul"} }
-impl Div for {t} \{ fn /(a: {t}, b: {t}) -> {t} {op "uw_div"} }
-impl Rem for {t} \{ fn %(a: {t}, b: {t}) -> {t} {op "uw_rem"} }
-impl Eq for {t} \{ fn ==(a: {t}, b: {t}) -> Bool {test s!"bool(int_eq({t}_bits(a), {t}_bits(b)))"} }
-impl Ord for {t} \{ fn <(a: {t}, b: {t}) -> Bool {test s!"bool(uw_lt({t}_bits(a), {t}_bits(b)))"} }
+{neg}impl Eq for {t} \{ fn ==(a: {t}, b: {t}) -> Bool {test "bool(int_eq(a, b))"} }
+impl Ord for {t} \{ fn <(a: {t}, b: {t}) -> Bool {test "bool(int_lt(a, b))"} }
 impl Bits for {t} \{
     fn bit_and(a: {t}, b: {t}) -> {t} {op "int_and"}
     fn bit_or(a: {t}, b: {t}) -> {t} {op "int_or"}
     fn bit_xor(a: {t}, b: {t}) -> {t} {op "int_xor"}
-    fn shl(a: {t}, n: i64) -> {t} {test s!"{t}_of(uw_shl({t}_bits(a), n))"}
-    fn shr(a: {t}, n: i64) -> {t} {test s!"{t}_of(uw_shr({t}_bits(a), n))"}
+    fn shl(a: {t}, n: i64) -> {t} {test s!"int_shl(a, n as {t})"}
+    fn shr(a: {t}, n: i64) -> {t} {test s!"int_shr(a, n as {t})"}
 }
-impl ToInt for {t} \{ fn int(x: {t}) -> i64 {test s!"int_fit({t}_bits(x), -63)"} }
+impl ToInt for {t} \{ fn int(x: {t}) -> i64 {test "x as i64"} }
 impl Whole for {t} \{
-    fn whole(x: {t}) -> i128 {test s!"i128_of(int_fit({t}_bits(x), -127))"}
-    fn of_whole(n: i128) -> {t} {test s!"{t}_of(int_fit(i128_bits(n), -127))"}
+    fn whole(x: {t}) -> i128 {test "x as i128"}
+    fn of_whole(n: i128) -> {t} {test s!"n as {t}"}
 }
-impl Display for {t} \{ fn fmt(x: &{t}, out: &mut Formatter) \{ write_unsigned(out, {t}_bits(*x)) } }
-impl Debug for {t} \{ fn fmt(x: &{t}, out: &mut Formatter) \{ write_unsigned(out, {t}_bits(*x)) } }
+impl Display for {t} \{ fn fmt(x: &{t}, out: &mut Formatter) \{ {shown} } }
+impl Debug for {t} \{ fn fmt(x: &{t}, out: &mut Formatter) \{ {shown} } }
 impl Clone for {t} \{ fn clone(v: &{t}) -> {t} \{ *v } }
-fn {t}(n: i64) -> {t} {test s!"{t}_of(int_fit(n, -63))"}
+fn {t}(n: i64) -> {t} {test s!"n as {t}"}
 "
 
-/-- Each scalar type's way in from the `i64` it is held as, and out. -/
+/-- Each scalar type's value written as a whole number (what the elaborator
+makes a literal of the type with, `Syntax.scalarMakers`); a float's and a
+character's bits, and back. -/
 private def casts : String :=
-  String.join (Syntax.scalars.map fun (t, _) =>
-    s!"#[intrinsic] fn {t}_of(n: i64) -> {t};\n#[intrinsic] fn {t}_bits(x: {t}) -> i64;\n")
+  String.join (Syntax.scalars.map fun (t, _) => s!"#[intrinsic] fn {t}_of(n: i64) -> {t};\n")
+    ++ String.join (["f64", "f32", "char"].map fun t => s!"#[intrinsic] fn {t}_bits(x: {t}) -> i64;\n")
 
 /-- The scalar types: what each has. -/
 private def scalars : String :=
   (include_str "../library/prelude/scalars.glorious") ++ String.join ((Syntax.scalars.filterMap fun (t, width) => width.map fun w =>
-    if w == -128 then unsigned128 else wholeNumber t w))
+    wholeNumber t w))
 
 /-- A `[T; N]` as a tuple of its elements, for each length up to eight: what
 `let [a, b, c] = xs` takes `xs` apart with. Written out for each length,

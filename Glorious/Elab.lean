@@ -344,7 +344,7 @@ partial def elabCall (scope : Scope) (isTail : Bool) (f : Flat.ExprId) (args : A
           | none => throw s!"`{c}` is not a constructor"
         | _ => throw "a test of a constructor names the constructor"
       let found ← emit (.mem .tag (cell :: path))
-      return ← emit (.let_ (.prim .intEq [found, .int tag]))
+      return ← emit (.let_ (.prim (.int .eq 64) [found, .int tag]))
   match b.expr f with
   | .name q name =>
     let x ← shown name
@@ -397,7 +397,7 @@ partial def elabCall (scope : Scope) (isTail : Bool) (f : Flat.ExprId) (args : A
         -- (The constructor that builds a `[T; N]` is the first of them and
         -- `N`.)
         let built ← emit (.mem .tag atoms)
-        emit (.let_ (.prim .intSub [built, .int fixedBase]))
+        emit (.let_ (.prim (.int .sub 64) [built, .int fixedBase]))
       else emit (.let_ (.prim p atoms))
     | .pack => do
       let atoms ← elabArgs scope args

@@ -28,7 +28,7 @@ pub extern "C" {
 }
 
 // One byte at an address, read and written.
-pub unsafe fn read_byte(at: usize) -> u8 { u8(ptr_read(at, -8)) }
+pub unsafe fn read_byte(at: usize) -> u8 { ptr_read<u8>(at, -8) }
 pub unsafe fn write_byte(at: usize, b: u8) { ptr_write(at, 8, int(b)) }
 
 // Bytes one after another (an array, a `[u8; N]`, a `Vec<u8>`, a slice)

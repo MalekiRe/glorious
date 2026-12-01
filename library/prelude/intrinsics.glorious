@@ -1,42 +1,32 @@
 // The machine's own operations, each with its type. A call of one is the
-// operation: nothing is called. Whole numbers and the bits of floats are
-// `i64`; a test gives 1 for yes and 0 for no.
+// operation: nothing is called. The bits of floats are `i64`s; a test gives 1
+// for yes and 0 for no.
 
-#[intrinsic] fn int_add(a: i64, b: i64) -> i64;
-#[intrinsic] fn int_sub(a: i64, b: i64) -> i64;
-#[intrinsic] fn int_mul(a: i64, b: i64) -> i64;
-#[intrinsic] fn int_div(a: i64, b: i64) -> i64;
-#[intrinsic] fn int_rem(a: i64, b: i64) -> i64;
-#[intrinsic] fn int_lt(a: i64, b: i64) -> i64;
-#[intrinsic] fn int_eq(a: i64, b: i64) -> i64;
-// `a` if it fits in so many bits (with a sign if `width` is positive).
-#[intrinsic] fn int_fit(a: i64, width: i64) -> i64;
-#[intrinsic] fn int_below(a: i64, b: i64) -> i64;
-#[intrinsic] fn int_and(a: i64, b: i64) -> i64;
-#[intrinsic] fn int_or(a: i64, b: i64) -> i64;
-#[intrinsic] fn int_xor(a: i64, b: i64) -> i64;
-#[intrinsic] fn int_shl(a: i64, n: i64) -> i64;
-#[intrinsic] fn int_shr(a: i64, n: i64) -> i64;
-// Within 128 bits, for the types of 64 bits and more.
-#[intrinsic] fn wide_add(a: i64, b: i64) -> i64;
-#[intrinsic] fn wide_sub(a: i64, b: i64) -> i64;
-#[intrinsic] fn wide_mul(a: i64, b: i64) -> i64;
-// 128 bits read without a sign.
-#[intrinsic] fn uw_add(a: i64, b: i64) -> i64;
-#[intrinsic] fn uw_sub(a: i64, b: i64) -> i64;
-#[intrinsic] fn uw_mul(a: i64, b: i64) -> i64;
-#[intrinsic] fn uw_div(a: i64, b: i64) -> i64;
-#[intrinsic] fn uw_rem(a: i64, b: i64) -> i64;
-#[intrinsic] fn uw_lt(a: i64, b: i64) -> i64;
-#[intrinsic] fn uw_shl(a: i64, n: i64) -> i64;
-#[intrinsic] fn uw_shr(a: i64, n: i64) -> i64;
+// Of whole numbers of one type, any: each result one of the type, checked
+// (a result that does not fit is wrong). A comparison gives 1 or 0.
+#[intrinsic] fn int_add<T>(a: T, b: T) -> T;
+#[intrinsic] fn int_sub<T>(a: T, b: T) -> T;
+#[intrinsic] fn int_mul<T>(a: T, b: T) -> T;
+#[intrinsic] fn int_div<T>(a: T, b: T) -> T;
+#[intrinsic] fn int_rem<T>(a: T, b: T) -> T;
+#[intrinsic] fn int_lt<T>(a: T, b: T) -> i32;
+#[intrinsic] fn int_eq<T>(a: T, b: T) -> i32;
+// `a`, if it is at least zero and below `b`.
+#[intrinsic] fn int_below<T>(a: T, b: T) -> T;
+#[intrinsic] fn int_and<T>(a: T, b: T) -> T;
+#[intrinsic] fn int_or<T>(a: T, b: T) -> T;
+#[intrinsic] fn int_xor<T>(a: T, b: T) -> T;
+#[intrinsic] fn int_shl<T>(a: T, n: T) -> T;
+#[intrinsic] fn int_shr<T>(a: T, n: T) -> T;
+// `x as U`: a number of one type as one of another, if it fits.
+#[intrinsic] fn int_as<T, U>(a: T) -> U;
 // Floats, by their bits; the second argument of those of one is not read.
 #[intrinsic] fn f64_add(a: i64, b: i64) -> i64;
 #[intrinsic] fn f64_sub(a: i64, b: i64) -> i64;
 #[intrinsic] fn f64_mul(a: i64, b: i64) -> i64;
 #[intrinsic] fn f64_div(a: i64, b: i64) -> i64;
-#[intrinsic] fn f64_lt(a: i64, b: i64) -> i64;
-#[intrinsic] fn f64_eq(a: i64, b: i64) -> i64;
+#[intrinsic] fn f64_lt(a: i64, b: i64) -> i32;
+#[intrinsic] fn f64_eq(a: i64, b: i64) -> i32;
 #[intrinsic] fn f64_of_int(a: i64, unused: i64) -> i64;
 #[intrinsic] fn f64_to_int(a: i64, unused: i64) -> i64;
 #[intrinsic] fn f64_narrow(a: i64, unused: i64) -> i64;
@@ -57,8 +47,8 @@
 #[intrinsic] fn host_line();
 // The bits at an address, so many of them (without a sign if negative), read
 // and written.
-#[intrinsic] unsafe fn ptr_read(at: usize, bits: i64) -> i64;
-#[intrinsic] unsafe fn ptr_write(at: usize, bits: i64, value: i64);
+#[intrinsic] unsafe fn ptr_read<T>(at: usize, bits: i64) -> T;
+#[intrinsic] unsafe fn ptr_write<T>(at: usize, bits: i64, value: T);
 // A machine is to start for a thread of the system's that C is about to start.
 #[intrinsic] unsafe fn heap_machine_coming() -> (i64, i64);
 // Memory, by address: a new block of so many bytes at a multiple of an

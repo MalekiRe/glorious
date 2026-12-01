@@ -27,9 +27,9 @@ private def reflectWhole (t : String) (width : Int) : String :=
   let range := if bits >= 64 then "reflect_whole_any(text)" else s!"reflect_whole(text, {lit lo}, {lit hi})"
   s!"impl Reflect for {t} \{
     const INFO: TypeInfo = TypeInfo \{ name: \"{t}\", kind: KindWhole, public: true, variants: Vec::new() };
-    fn describe_as(v: &{t}, all: Bool, token: Unchecked) -> Described \{ WholeValue({t}_bits(*v)) }
+    fn describe_as(v: &{t}, all: Bool, token: Unchecked) -> Described \{ WholeValue(*v as i64) }
     fn set_from(v: &mut {t}, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> \{
-        match({range}) \{ Ok(n) => *v = {t}_of(n); Ok(WholeValue(n)), Err(e) => Err(String::from(e)) }
+        match({range}) \{ Ok(n) => *v = n as {t}; Ok(WholeValue(n)), Err(e) => Err(String::from(e)) }
     }
 }
 "

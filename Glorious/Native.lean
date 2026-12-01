@@ -128,7 +128,7 @@ def loadInt (p : String) (l : Lay) (want : String) : E String := do
   conv raw (8 * n) s want
 where
   conv (v : String) (bits : Nat) (signed : Bool) (want : String) : E String := do
-    let w := if want == "i128" then 128 else 64
+    let w := (want.drop 1).toNat!
     if bits == w then return v
     let r ← fresh
     if bits < w then emit s!"{r} = {if signed then "sext" else "zext"} i{bits} {v} to {want}"
@@ -138,7 +138,7 @@ where
 /-- A whole number `v` (held as `ty`) written to `p` in layout `l`'s width. -/
 def storeInt (p : String) (l : Lay) (v ty : String) : E Unit := do
   let .int n _ := l | throw s!"a whole number written as {l.show}"
-  let w := if ty == "i128" then 128 else 64
+  let w := (ty.drop 1).toNat!
   if 8 * n == w then emit s!"store {ty} {v}, ptr {p}, align 1"
   else
     let r ← fresh
@@ -315,12 +315,6 @@ partial def build (P : Prog) (F : Frame) (p : String) (l : Lay) (tag : Nat) (arg
 
 /-! ## Primitives -/
 
-/-- Whether both operands are held as `i64`s. -/
-def narrow (F : Frame) (as : List Atom) : E Bool :=
-  as.allM fun a => match a with
-    | .int n => pure (-9223372036854775808 ≤ n && n ≤ 9223372036854775807)
-    | .var i => do pure !(wide (← F.lay i).lay)
-
 /-- `a op b` with LLVM's overflow check, as `ty`: the program goes wrong on
 overflow. -/
 def checkedOp (op ty a b : String) : E String := do
@@ -334,16 +328,6 @@ def checkedOp (op ty a b : String) : E String := do
   emit s!"{ok} = xor i1 {o}, true"
   check ok
   pure v
-
-/-- Whether `v` (an `i128`) fits in 64 bits with a sign. -/
-def fits64 (v : String) : E String := do
-  let t ← fresh
-  emit s!"{t} = trunc i128 {v} to i64"
-  let s ← fresh
-  emit s!"{s} = sext i64 {t} to i128"
-  let c ← fresh
-  emit s!"{c} = icmp eq i128 {s}, {v}"
-  pure c
 
 def bool (c ty : String) : E String := do
   let r ← fresh
@@ -360,6 +344,9 @@ def ofF64 (v : String) : E String := do
   emit s!"{r} = bitcast double {v} to i64"
   pure r
 
+/-- The LLVM type of a whole number `w` bits wide (`Prim.int`'s widths). -/
+def widthTy (w : Int) : String := s!"i{if w == 0 then 64 else w.natAbs}"
+
 /-- A primitive's value, and what it is held as. -/
 def prim (F : Frame) (p : Prim) (args : List Atom) : E (String × String) := do
   let two := fun (ty : String) => do
@@ -367,153 +354,94 @@ def prim (F : Frame) (p : Prim) (args : List Atom) : E (String × String) := do
     | [a, b] => pure (← intAtom F a ty, ← intAtom F b ty)
     | _ => throw "a primitive of two given another number"
   match p with
-  | .intAdd | .intSub | .intMul =>
-    let op := match p with | .intAdd => "sadd" | .intSub => "ssub" | _ => "smul"
-    if ← narrow F args then
-      let (a, b) ← two "i64"
-      pure (← checkedOp op "i64" a b, "i64")
-    else
-      let (a, b) ← two "i128"
-      let v ← checkedOp op "i128" a b
-      check (← fits64 v)
-      let r ← fresh
-      emit s!"{r} = trunc i128 {v} to i64"
-      pure (r, "i64")
-  | .intLt | .intEq =>
-    let ty := if ← narrow F args then "i64" else "i128"
+  | .int op w =>
+    -- In the type's own width: each result one of the type.
+    let ty := widthTy w
+    let signed := w ≥ 0
     let (a, b) ← two ty
+    let cmp := fun (pred : String) (x y : String) => do
+      let c ← fresh
+      emit s!"{c} = icmp {pred} {ty} {x}, {y}"
+      pure c
+    match op with
+    | .add | .sub | .mul =>
+      let name := (if signed then "s" else "u") ++ (match op with | .add => "add" | .sub => "sub" | _ => "mul")
+      pure (← checkedOp name ty a b, ty)
+    | .div | .rem =>
+      check (← cmp "ne" b "0")
+      if signed then
+        -- (By -1: the negation, which does not fit for the least; what is
+        -- left, nothing. LLVM's division by -1 of the least has no meaning.)
+        let m1 ← cmp "eq" b "-1"
+        let safe ← fresh
+        emit s!"{safe} = select i1 {m1}, {ty} 1, {ty} {b}"
+        let q ← fresh
+        emit s!"{q} = {if op == .div then "sdiv" else "srem"} {ty} {a}, {safe}"
+        if op == .div then
+          let neg ← checkedOp "ssub" ty "0" a
+          let r ← fresh
+          emit s!"{r} = select i1 {m1}, {ty} {neg}, {ty} {q}"
+          pure (r, ty)
+        else
+          let r ← fresh
+          emit s!"{r} = select i1 {m1}, {ty} 0, {ty} {q}"
+          pure (r, ty)
+      else
+        let r ← fresh
+        emit s!"{r} = {if op == .div then "udiv" else "urem"} {ty} {a}, {b}"
+        pure (r, ty)
+    | .lt | .eq =>
+      let c ← cmp (if op == .eq then "eq" else if signed then "slt" else "ult") a b
+      pure (← bool c "i32", "i32")
+    | .and | .or | .xor =>
+      let r ← fresh
+      emit s!"{r} = {match op with | .and => "and" | .or => "or" | _ => "xor"} {ty} {a}, {b}"
+      pure (r, ty)
+    | .shl =>
+      let n := if w == 0 then 64 else w.natAbs
+      check (← cmp "ult" b s!"{n}")
+      let r ← fresh
+      emit s!"{r} = shl {ty} {a}, {b}"
+      let back ← fresh
+      emit s!"{back} = {if signed then "ashr" else "lshr"} {ty} {r}, {b}"
+      check (← cmp "eq" back a)
+      pure (r, ty)
+    | .shr =>
+      let n := if w == 0 then 64 else w.natAbs
+      if signed then check (← cmp "sge" b "0")
+      let big ← cmp "uge" b s!"{n}"
+      let s ← fresh
+      emit s!"{s} = select i1 {big}, {ty} {n - 1}, {ty} {b}"
+      let r0 ← fresh
+      emit s!"{r0} = {if signed then "ashr" else "lshr"} {ty} {a}, {s}"
+      if signed then pure (r0, ty)
+      else
+        let r ← fresh
+        emit s!"{r} = select i1 {big}, {ty} 0, {ty} {r0}"
+        pure (r, ty)
+    | .below =>
+      if signed then check (← cmp "sge" a "0")
+      check (← cmp (if signed then "slt" else "ult") a b)
+      pure (a, ty)
+  | .conv src dst =>
+    -- (Through 129 bits, which hold every value of every type: back where
+    -- it came from only if it fits.)
+    let [a] := args | throw "`as` of other than one"
+    let x ← intAtom F a (widthTy src)
+    let wide ← fresh
+    emit s!"{wide} = {if src ≥ 0 then "sext" else "zext"} {widthTy src} {x} to i129"
+    let t ← fresh
+    emit s!"{t} = trunc i129 {wide} to {widthTy dst}"
+    let back ← fresh
+    emit s!"{back} = {if dst ≥ 0 then "sext" else "zext"} {widthTy dst} {t} to i129"
     let c ← fresh
-    emit s!"{c} = icmp {if p == .intLt then "slt" else "eq"} {ty} {a}, {b}"
-    pure (← bool c "i64", "i64")
-  | .intDiv | .intRem =>
-    let (a, b) ← two "i128"
-    let z ← fresh
-    emit s!"{z} = icmp ne i128 {b}, 0"
-    check z
-    -- (The one quotient that does not fit in 128 bits.)
-    let m ← fresh
-    emit s!"{m} = icmp eq i128 {a}, -170141183460469231731687303715884105728"
-    let n ← fresh
-    emit s!"{n} = icmp eq i128 {b}, -1"
-    let both ← fresh
-    emit s!"{both} = and i1 {m}, {n}"
-    let ok ← fresh
-    emit s!"{ok} = xor i1 {both}, true"
-    check ok
-    let r ← fresh
-    emit s!"{r} = {if p == .intDiv then "sdiv" else "srem"} i128 {a}, {b}"
-    pure (r, "i128")
-  | .intFit =>
-    match args with
-    | [a, .int w] =>
-      let v ← intAtom F a "i128"
-      let bits := w.natAbs
-      if w > 0 then
-        if bits ≥ 128 then return (v, "i128")
-        let t ← fresh
-        emit s!"{t} = trunc i128 {v} to i{bits}"
-        let s ← fresh
-        emit s!"{s} = sext i{bits} {t} to i128"
-        let c ← fresh
-        emit s!"{c} = icmp eq i128 {s}, {v}"
-        check c
-      else if w < 0 then
-        let lo ← fresh
-        emit s!"{lo} = icmp sge i128 {v}, 0"
-        check lo
-        if bits < 128 then
-          let hi ← fresh
-          emit s!"{hi} = icmp ult i128 {v}, {2 ^ bits}"
-          check hi
-      else wrong
-      pure (v, "i128")
-    | _ => unsupported "a fit to a width not written"
-  | .intBelow =>
-    let (a, b) ← two "i128"
-    let lo ← fresh
-    emit s!"{lo} = icmp sge i128 {a}, 0"
-    check lo
-    let hi ← fresh
-    emit s!"{hi} = icmp slt i128 {a}, {b}"
-    check hi
-    pure (a, "i128")
+    emit s!"{c} = icmp eq i129 {back}, {wide}"
+    check c
+    pure (t, widthTy dst)
   | .cast _ _ =>
     match args with
     | [a] => pure (← intAtom F a "i128", "i128")
     | _ => throw "a cast of other than one"
-  | .wideAdd | .wideSub | .wideMul =>
-    let op := match p with | .wideAdd => "sadd" | .wideSub => "ssub" | _ => "smul"
-    let (a, b) ← two "i128"
-    pure (← checkedOp op "i128" a b, "i128")
-  | .intAnd | .intOr | .intXor =>
-    let (a, b) ← two "i128"
-    let r ← fresh
-    emit s!"{r} = {match p with | .intAnd => "and" | .intOr => "or" | _ => "xor"} i128 {a}, {b}"
-    pure (r, "i128")
-  | .intShl =>
-    let (a, b) ← two "i128"
-    let lo ← fresh
-    emit s!"{lo} = icmp ult i128 {b}, 128"
-    check lo
-    let r ← fresh
-    emit s!"{r} = shl i128 {a}, {b}"
-    let back ← fresh
-    emit s!"{back} = ashr i128 {r}, {b}"
-    let c ← fresh
-    emit s!"{c} = icmp eq i128 {back}, {a}"
-    check c
-    pure (r, "i128")
-  | .intShr =>
-    let (a, b) ← two "i128"
-    let lo ← fresh
-    emit s!"{lo} = icmp sge i128 {b}, 0"
-    check lo
-    let big ← fresh
-    emit s!"{big} = icmp ugt i128 {b}, 127"
-    let s ← fresh
-    emit s!"{s} = select i1 {big}, i128 127, i128 {b}"
-    let r ← fresh
-    emit s!"{r} = ashr i128 {a}, {s}"
-    pure (r, "i128")
-  | .uwAdd | .uwSub | .uwMul =>
-    let op := match p with | .uwAdd => "uadd" | .uwSub => "usub" | _ => "umul"
-    let (a, b) ← two "i128"
-    pure (← checkedOp op "i128" a b, "i128")
-  | .uwDiv | .uwRem =>
-    let (a, b) ← two "i128"
-    let z ← fresh
-    emit s!"{z} = icmp ne i128 {b}, 0"
-    check z
-    let r ← fresh
-    emit s!"{r} = {if p == .uwDiv then "udiv" else "urem"} i128 {a}, {b}"
-    pure (r, "i128")
-  | .uwLt =>
-    let (a, b) ← two "i128"
-    let c ← fresh
-    emit s!"{c} = icmp ult i128 {a}, {b}"
-    pure (← bool c "i64", "i64")
-  | .uwShl | .uwShr =>
-    let (a, b) ← two "i128"
-    let lo ← fresh
-    emit s!"{lo} = icmp ult i128 {b}, 128"
-    if p == .uwShl then
-      check lo
-      let r ← fresh
-      emit s!"{r} = shl i128 {a}, {b}"
-      let back ← fresh
-      emit s!"{back} = lshr i128 {r}, {b}"
-      let c ← fresh
-      emit s!"{c} = icmp eq i128 {back}, {a}"
-      check c
-      pure (r, "i128")
-    else
-      let s ← fresh
-      emit s!"{s} = select i1 {lo}, i128 {b}, i128 0"
-      let r0 ← fresh
-      emit s!"{r0} = lshr i128 {a}, {s}"
-      let r ← fresh
-      emit s!"{r} = select i1 {lo}, i128 {r0}, i128 0"
-      pure (r, "i128")
   | .f64Add | .f64Sub | .f64Mul | .f64Div =>
     let (a, b) ← two "i64"
     let fa ← toF64 a
@@ -1537,28 +1465,6 @@ where
     if tailOut.isSome then emit "unreachable"
     pure !(isNothing l)
 
-/-- A clause's locals' layouts, each whole number a primitive makes that may
-not fit in 64 bits (a 128-bit result, an unsigned 64, a scalar seen as the
-whole number it holds) held in 128 bits: Core's whole numbers are what they
-are, whatever the type says. -/
-partial def widened (start : Nat) (lays : Array Laid) (body : Tm) : Array Laid :=
-  go start lays body
-where
-  wideOf : Prim → Bool
-    | .wideAdd | .wideSub | .wideMul | .uwAdd | .uwSub | .uwMul | .uwDiv | .uwRem | .uwShl | .uwShr
-    | .intShl | .intShr | .intAnd | .intOr | .intXor | .cast _ _ | .intFit | .intDiv | .intBelow => true
-    | _ => false
-  go (n : Nat) (ls : Array Laid) : Tm → Array Laid
-    | .let_ (.prim p _) b =>
-      let ls := match ls[n]? with
-        | some ⟨.int k _, _, _⟩ => if wideOf p && k < 16 then ls.set! n ⟨.int 16 true, 16, 16⟩ else ls
-        | _ => ls
-      go (n + 1) ls b
-    | .let_ _ b | .call _ _ b | .host _ _ b | .mem _ _ b | .perform _ _ b | .handle _ _ _ _ b
-    | .label _ b | .guard _ _ b | .cancel _ b | .cell _ _ b | .cellL _ _ _ b | .lend _ _ _ _ _ b =>
-      go (n + 1) ls b
-    | _ => ls
-
 /-! ## Functions and the module -/
 
 def slotsFor (pre : String) (ls : Array Laid) : E (Array String) :=
@@ -1590,7 +1496,7 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) : E (Array String) := d
   let mut frames : Array Frame := #[]
   for (c, k) in F.clauses.zipIdx do
     let binds := (c.pats.zipIdx.map fun (q, j) => patBinds j [] q).flatten.length
-    let lays := widened (np + nc + binds) c.lays c.body
+    let lays := c.lays
     let own ← slotsFor s!"c{k}l" (lays.extract (np + nc) lays.size)
     frames := frames.push { slots := shared ++ own, lays, outlive := escaping P.esc P.arity (np + nc + binds) c.body }
   emit "br label %clause0"
@@ -1697,7 +1603,7 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     "declare ptr @glo3_payload()",
     "declare i32 @glo3_start(ptr, i64, ptr, i64, ptr, i32, ptr)"]
     ++ (["sadd", "ssub", "smul", "uadd", "usub", "umul"].flatMap fun op =>
-      ["i64", "i128"].map fun ty => s!"declare \{{ty}, i1} @llvm.{op}.with.overflow.{ty}({ty}, {ty})")
+      ["i8", "i16", "i32", "i64", "i128"].map fun ty => s!"declare \{{ty}, i1} @llvm.{op}.with.overflow.{ty}({ty}, {ty})")
   let main := #["define i32 @main(i32 %argc, ptr %argv) {",
     s!"  %r = call i32 @glo3_start(ptr @names, i64 {names.length}, ptr @boxes, i64 {boxes.length}, ptr @glo3_entry, i32 %argc, ptr %argv)",
     "  ret i32 %r", "}"]

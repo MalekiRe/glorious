@@ -106,7 +106,7 @@ impl<'a> StrRef<'a> {
     // The bytes from `from` up to `to`, which must be there.
     pub fn slice(s: Self, from: i64, to: i64) -> &'a str {
         if(from < 0 or { to > s.len } or { from > to }) { abort("a part of a text that is not there") } else { () };
-        unsafe { str_at(usize_of(usize_bits(s.at) + from), to - from) }
+        unsafe { str_at((((s.at as i64) + from) as usize), to - from) }
     }
     pub fn starts_with(s: Self, start: &str) -> Bool { start.len() <= s.len and { str_same_at(&s, &start, 0) } }
     pub fn ends_with(s: Self, end: &str) -> Bool { end.len() <= s.len and { str_same_at(&s, &end, s.len - end.len()) } }
@@ -398,10 +398,10 @@ impl<'a, T> Debug for &'a mut T where T: Debug { fn fmt(r: &&'a mut T, out: &mut
 
 // A whole number of any width, and one of 128 bits read without a sign, as
 // its digits.
-fn write_whole(out: &mut Formatter, n: i64) { let mut s = String::new(); push_whole(&mut s, n); Formatter::write_string(out, &s) }
-fn write_unsigned(out: &mut Formatter, n: i64) { let mut s = String::new(); push_unsigned(&mut s, n); Formatter::write_string(out, &s) }
-impl Display for i64 { fn fmt(n: &i64, out: &mut Formatter) { write_whole(out, *n) } }
-impl Debug for i64 { fn fmt(n: &i64, out: &mut Formatter) { write_whole(out, *n) } }
+fn write_whole(out: &mut Formatter, n: i128) { let mut s = String::new(); push_whole(&mut s, n); Formatter::write_string(out, &s) }
+fn write_unsigned(out: &mut Formatter, n: u128) { let mut s = String::new(); push_unsigned(&mut s, n); Formatter::write_string(out, &s) }
+impl Display for i64 { fn fmt(n: &i64, out: &mut Formatter) { write_whole(out, *n as i128) } }
+impl Debug for i64 { fn fmt(n: &i64, out: &mut Formatter) { write_whole(out, *n as i128) } }
 impl Display for char { fn fmt(c: &char, out: &mut Formatter) { Formatter::write_char(out, *c) } }
 impl Debug for char {
     fn fmt(c: &char, out: &mut Formatter) {

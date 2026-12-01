@@ -4959,7 +4959,7 @@ fn main() -> i64 { safe(1) }
 #### expect
 2
 #### case
-fn main() { ptr_read(0usize, 8) }
+fn main() { ptr_read<i64>(0usize, 8) }
 #### expect
 error: 1:13: in `main`: `ptr_read` is unsafe: it can be named only in `unsafe { .. }` or in an `unsafe fn`
 #### case
@@ -5881,7 +5881,7 @@ fn main() -> i64 { let f = fn(a: i64, b: i64) -> i64 / E { a + b + e() }; handle
 #### expect
 13
 #### case
-fn main() -> i64 { let f = fn(a: u8, b) { u8_bits(a) + b }; f(3, 4) }
+fn main() -> i64 { let f = fn(a: u8, b) { (a as i64) + b }; f(3, 4) }
 #### expect
 7
 #### case
@@ -6577,21 +6577,21 @@ fn main() -> i64 { sink(D(5)); 0 }
 #### case
 #### `*const T` and `*mut T`: an address with what is said to be there; the prelude makes them.
 fn addr(p: *mut i64) -> usize { ptr_mut_address(p) }
-fn main() -> i64 { let p: *mut i64 = ptr_mut_at(usize_of(64)); usize_bits(addr(p)) }
+fn main() -> i64 { let p: *mut i64 = ptr_mut_at((64 as usize)); (addr(p) as i64) }
 #### expect
 64
 #### case
 fn f(p: *const i64) -> i64 { 0 }
-fn main() { let q: *mut i64 = ptr_mut_at(usize_of(8)); f(q) }
+fn main() { let q: *mut i64 = ptr_mut_at((8 as usize)); f(q) }
 #### expect
-error: 2:56: in `main`: argument 1 of `f`: expected `Ptr<i64>`, found `PtrMut<i64>`
+error: 2:57: in `main`: argument 1 of `f`: expected `Ptr<i64>`, found `PtrMut<i64>`
 #### case
 fn f(p: *const i64) -> usize { ptr_address(p) }
-fn main() -> i64 { let q: *mut i64 = ptr_mut_at(usize_of(8)); usize_bits(f(ptr_const(q))) }
+fn main() -> i64 { let q: *mut i64 = ptr_mut_at((8 as usize)); ((f(ptr_const(q))) as i64) }
 #### expect
 8
 #### case
-fn main() { let q: *mut i64 = PtrMut(usize_of(8)); 0 }
+fn main() { let q: *mut i64 = PtrMut((8 as usize)); 0 }
 #### expect
 error: 1:13: in `main`: `PtrMut` has private fields: only the prelude can build one or take one apart
 #### case
@@ -11799,9 +11799,14 @@ fn main() -> i64 { f(7) }
 #### expect
 error: 1:36: a pattern has no guard: test in the clause, `x => if(c) { .. } else { .. }`, or match again, found `if`
 #### case
+#### `x as T` converts, checked: a value that does not fit the type is wrong.
 fn main() -> i64 { let a: u8 = 200; let b = a as i64; b + 1 }
 #### expect
-error: 1:47: `as` is not read: `int(x)` is an `i64` of a number or a character, `f64(n)` an `f64` of an `i64`, and `T::from(x)` what `From` gives, found `as`
+201
+#### case
+fn main() -> i64 { let a: i64 = 300; let b = a as u8; 0 }
+#### expect
+went wrong
 #### case
 fn f(x: i64) -> i64 { match(x) { 1 | 2 => 10, _ => 0 } }
 fn main() -> i64 { f(2) }
@@ -15966,9 +15971,9 @@ fn main() -> i64 {
         ptr_write(p + 8usize, 8, 255);
         let q = mem_alloc(16usize, 8usize);
         mem_copy(q, p, 16usize);
-        let a = ptr_read(q, 64);
-        let b = ptr_read(q + 8usize, -8);
-        let c = ptr_read(q + 8usize, 8);
+        let a = ptr_read<i64>(q, 64);
+        let b = ptr_read<i64>(q + 8usize, -8);
+        let c = ptr_read<i64>(q + 8usize, 8);
         mem_free(p);
         mem_free(q);
         print(a);
@@ -15984,26 +15989,26 @@ fn main() -> i64 {
 1234821
 #### case
 #### A block read after it is freed: the machines say the program went wrong.
-fn main() -> i64 { unsafe { let p = mem_alloc(8usize, 8usize); mem_free(p); ptr_read(p, 64) } }
+fn main() -> i64 { unsafe { let p = mem_alloc(8usize, 8usize); mem_free(p); ptr_read<i64>(p, 64) } }
 #### expect
 went wrong
 #### case
 #### A trait's `unsafe fn`: an implementation's body may name what is unsafe,
 #### and a call of it is written in `unsafe { .. }`.
 trait W { unsafe fn put(at: usize, v: Self); }
-impl W for u8 { unsafe fn put(at: usize, v: u8) { ptr_write(at, 8, u8_bits(v)) } }
+impl W for u8 { unsafe fn put(at: usize, v: u8) { ptr_write(at, 8, (v as i64)) } }
 fn main() -> i64 {
     unsafe {
         let p = mem_alloc(8usize, 8usize);
         <u8 as W>::put(p, 7u8);
-        ptr_read(p, -8)
+        ptr_read<i64>(p, -8)
     }
 }
 #### expect
 7
 #### case
 trait W { unsafe fn put(at: usize, v: Self); }
-impl W for u8 { unsafe fn put(at: usize, v: u8) { ptr_write(at, 8, u8_bits(v)) } }
+impl W for u8 { unsafe fn put(at: usize, v: u8) { ptr_write(at, 8, (v as i64)) } }
 fn main() -> i64 {
     let p = unsafe { mem_alloc(8usize, 8usize) };
     <u8 as W>::put(p, 7u8);
@@ -16074,7 +16079,7 @@ fn main() -> i64 {
         let p = mem_alloc(16usize, 8usize);
         repr_store(p, a);
         let b: [u16; 3] = repr_load(p);
-        print(ptr_read(repr_at(p, 2), -16));
+        print(ptr_read<i64>(repr_at(p, 2), -16));
         mem_free(p);
         int(b[0]) + int(b[1]) + int(b[2])
     }

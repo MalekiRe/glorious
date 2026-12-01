@@ -152,11 +152,24 @@ partial def parseArgs : P (List ExprId) := do
   expectPunct ")"
   pure out
 
+/-- `x as T`, after an operand: the intrinsic `int_as` of `x`, of the type
+written; checked (a value that does not fit `T` is wrong, as overflow is).
+It binds tighter than any operator between two operands and looser than
+one before an operand, as Rust's does: `*x as i128`. -/
+partial def withAs (e : ExprId) : P ExprId := do
+  let mut e := e
+  while (← peek) == .ident "as" do
+    let id := (← read).base + (← get) + 1
+    advance
+    let ty ← parseType
+    e ← markOf 0 .ascribe #[← mk (.call id (← mkName none "int_as") #[e]), ← mk (.type ty)]
+  pure e
+
 /-- Binary operators by precedence climbing. With `noBlock`, a `{` after a call
 is not taken as a trailing block. -/
 partial def parseBinary (minPrec : Nat) (noBlock : Bool)
     (before : Option (Nat × Assoc) := none) : P ExprId := do
-  let mut lhs ← parseUnary noBlock
+  let mut lhs ← withAs (← parseUnary noBlock)
   -- The operator this operand follows, at its precedence.
   let mut last := before
   repeat
@@ -305,8 +318,6 @@ partial def parsePostfix (noBlock : Bool) : P ExprId := do
   let mut e ← parsePrimary noBlock
   repeat
     match ← peek with
-    | .ident "as" =>
-      failAt "`as` is not read: `int(x)` is an `i64` of a number or a character, `f64(n)` an `f64` of an `i64`, and `T::from(x)` what `From` gives"
     | .op "<" =>
       -- `f<A, B>(args)`: types written for the function's type parameters.
       -- It is that, and not a comparison, if what follows reads as types

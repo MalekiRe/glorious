@@ -713,14 +713,13 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
         | .name "f64" [] => some (8, call1 "f64_bits", call1 "f64_of", 64)
         | .name "f32" [] => some (4, call1 "f32_bits", call1 "f32_of", -32)
         | .name "%prelude::Ptr" [_] =>
-          some (8, fun x => call1 "usize_bits" (.proj x 0),
-            fun r => call1 "Ptr" (call1 "usize_of" r), -64)
+          some (8, fun x => .proj x 0, fun r => call1 "Ptr" r, -64)
         | .name "%prelude::PtrMut" [_] =>
-          some (8, fun x => call1 "usize_bits" (.proj x 0),
-            fun r => call1 "PtrMut" (call1 "usize_of" r), -64)
+          some (8, fun x => .proj x 0, fun r => call1 "PtrMut" r, -64)
         | .name t [] =>
           match scalars.lookup t, cTypes.lookup (lastSegment t), fuel with
-          | some (some w), _, _ => some (w.natAbs / 8, call1 (t ++ "_bits"), call1 (t ++ "_of"), w)
+          -- (A whole number's bits are itself, of its type.)
+          | some (some w), _, _ => some (w.natAbs / 8, id, id, w)
           | _, some as, fuel + 1 => lies fuel (.name as [])
           | _, _, _ => none
         | _ => none
@@ -739,7 +738,7 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
             most := max most size
         let size := (at_ + most - 1) / most * most
         let place := fun (off : Nat) =>
-          call1 "usize_of" (.call 0 (.name none (.text "int_add")) [call1 "usize_bits" (.name none (.text "%at")), .int off])
+          .call 0 (.name none (.text "int_add")) [.name none (.text "%at"), call1 "usize_of" (.int off)]
         let vars := (List.range fields.length).map fun i => s!"%f{i}"
         let taken : Pattern := match names with
           | some ns =>
@@ -806,14 +805,15 @@ private partial def parseExtern : P (List Item) := do
       | .name "f64" [] => pure (t, call1 "f64_bits", call1 "f64_of", 1000, 1)
       | .name "f32" [] => pure (t, call1 "f32_bits", call1 "f32_of", 1001, 2)
       | .name "%prelude::Ptr" [_] =>
-        pure (t, fun x => call1 "usize_bits" (.call site (.name none (.text "ptr_address")) [x]),
-          fun r => .call site (.name none (.text "ptr_at")) [call1 "usize_of" r], 64, 0)
+        pure (t, fun x => .call site (.name none (.text "ptr_address")) [x],
+          fun r => .call site (.name none (.text "ptr_at")) [r], 64, 0)
       | .name "%prelude::PtrMut" [_] =>
-        pure (t, fun x => call1 "usize_bits" (.call site (.name none (.text "ptr_mut_address")) [x]),
-          fun r => .call site (.name none (.text "ptr_mut_at")) [call1 "usize_of" r], 64, 0)
+        pure (t, fun x => .call site (.name none (.text "ptr_mut_address")) [x],
+          fun r => .call site (.name none (.text "ptr_mut_at")) [r], 64, 0)
       | .name name [] =>
         match scalars.lookup name, cTypes.lookup (lastSegment name), fuel with
-        | some (some w), _, _ => pure (t, call1 (name ++ "_bits"), call1 (name ++ "_of"), w, 0)
+        -- (A whole number is given as it is, of its type.)
+        | some (some w), _, _ => pure (t, id, id, w, 0)
         -- C's own names for its types are the types they are here.
         | _, some as, fuel + 1 => kind site fuel (.name as [])
         | _, _, _ => failAt s!"a foreign function takes and gives whole numbers, floats and addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`), not `{name}`"

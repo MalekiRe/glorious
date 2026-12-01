@@ -181,7 +181,7 @@ unsafe fn arguments() -> Result<Vec<String>, IoError> {
 unsafe fn clock(which: i32) -> i64 {
     let at = malloc(16usize);
     clock_gettime(which, at);
-    let nanos = ptr_read(at, 64) * 1000000000 + ptr_read(at + 8usize, 64);
+    let nanos = ptr_read<i64>(at, 64) * 1000000000 + ptr_read<i64>(at + 8usize, 64);
     free(at);
     nanos
 }

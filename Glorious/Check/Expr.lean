@@ -1726,9 +1726,11 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
     unless s.unsafeBlock || s.unsafeFns.contains s.owner.id do
       throw s!"`{x}` is unsafe: it can be named only in `unsafe \{ .. }` or in an `unsafe fn`"
     if id == 2 then
-      -- A foreign function's name, how many bits it gives, and what it is given.
-      checkArgs scope amb s!"`{x}`" (args.toList.map fun _ => Ty.int) args call
-      pure .int
+      -- A foreign function's name, how many bits it gives, and what it is
+      -- given: whole numbers of their own types, and what it gives one of
+      -- the type it is said to give.
+      checkArgs scope amb s!"`{x}`" (← args.toList.mapM fun _ => freshTy) args call
+      freshTy
     else
       -- The callable is given to C for as long as the program runs. What
       -- it takes and gives is C's to get right: whole numbers and

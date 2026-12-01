@@ -166,7 +166,41 @@ fn rhs(out: &mut Vec<u8>, r: &Rhs) {
                     out.push(46);
                     nat(out, 4);
                 }
-                p => out.push(*p as u8),
+                Prim::FixedGet => {
+                    out.push(46);
+                    nat(out, 2);
+                }
+                Prim::FixedSet => {
+                    out.push(46);
+                    nat(out, 3);
+                }
+                Prim::Int(op, w) => {
+                    out.push(47);
+                    out.push(*op as u8);
+                    int(out, *w);
+                }
+                Prim::Conv(src, dst) => {
+                    out.push(48);
+                    int(out, *src);
+                    int(out, *dst);
+                }
+                p => out.push(match p {
+                    Prim::FAdd => 8,
+                    Prim::FSub => 9,
+                    Prim::FMul => 10,
+                    Prim::FDiv => 11,
+                    Prim::FLt => 12,
+                    Prim::FEq => 13,
+                    Prim::FOfInt => 14,
+                    Prim::FToInt => 15,
+                    Prim::FNarrow => 16,
+                    Prim::FWiden => 17,
+                    Prim::FOfDecimal => 18,
+                    Prim::FDigits => 19,
+                    Prim::FExp10 => 20,
+                    Prim::FSqrt => 21,
+                    _ => 22,
+                }),
             }
             atoms(out, xs);
         }

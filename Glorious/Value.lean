@@ -83,22 +83,35 @@ structure Place where
   path : List Nat
   deriving Hashable, BEq
 
+/-- An operation on whole numbers of one type (`Prim.int`). -/
+inductive IntOp where
+  | add | sub | mul
+  /-- Towards zero; and what is left. Wrong of a divisor of zero. -/
+  | div | rem
+  /-- `1` if the first is smaller (or the two equal), else `0`. -/
+  | lt | eq
+  /-- Bit by bit, on the type's bits. -/
+  | and | or | xor
+  /-- Moved up by the second, wrong if a bit that is set is lost; moved down
+  (with its sign, for a type with one). -/
+  | shl | shr
+  /-- The first, if it is at least zero and below the second: a place in
+  something of that many places. -/
+  | below
+  deriving Hashable, BEq, Repr, Inhabited
+
 /-- Machine intrinsics. Their meaning is shared by both machines. -/
 inductive Prim where
-  | intAdd
-  | intSub
-  | intMul
-  /-- `1` if the first integer is smaller, else `0`. -/
-  | intLt
-  /-- `1` if the integers are equal, else `0`. -/
-  | intEq
-  /-- The quotient, towards zero. No meaning if the divisor is zero. -/
-  | intDiv
-  /-- What is left of that division. No meaning if the divisor is zero. -/
-  | intRem
-  /-- The first integer, if it fits in the width the second says: so many
-  bits with a sign if positive, without one if negative. Else no meaning. -/
-  | intFit
+  /-- An operation on whole numbers of a type `w` bits wide, with a sign if
+  `w` is positive (`Syntax.scalars`' widths), each operand and the result
+  one of the type: a result that does not fit is wrong. The typed lowering
+  says `w` from the operands' type; 0 is "not said" (a program not checked,
+  whose whole numbers are `i64`s), taken as 64 bits with a sign. A `u128` is held as the integer with the same bits read with a
+  sign (`decodeW`). -/
+  | int (op : IntOp) (w : Int)
+  /-- A whole number of a type `src` bits wide as one of `dst` bits (`x as
+  T`): wrong if it does not fit. Widths as `int`'s. -/
+  | conv (src dst : Int)
   /-- Floating point: an integer is the bits of a 64-bit IEEE 754 number, and
   the result of each is the true result rounded to nearest, ties to even. -/
   | f64Add
@@ -130,35 +143,8 @@ inductive Prim where
   /-- The number without what is after its point, the way the second integer
   says: 0 down, 1 up, 2 towards zero, 3 to the nearest. -/
   | f64Round
-  /-- Arithmetic kept within 128 bits rather than 64. -/
-  | wideAdd
-  | wideSub
-  | wideMul
-  /-- Bit by bit, on the two's complement of the integers. -/
-  | intAnd
-  | intOr
-  | intXor
-  /-- The first integer with its bits moved up by the second, from 0 to 127;
-  no meaning if the result does not fit in 128 bits. -/
-  | intShl
-  /-- The first integer with its bits moved down by the second, its sign kept. -/
-  | intShr
-  /-- Arithmetic on integers read as 128 bits without a sign. A result that
-  does not fit, or would be below zero, has no meaning. -/
-  | uwAdd
-  | uwSub
-  | uwMul
-  | uwDiv
-  | uwRem
-  /-- `1` if the first is smaller, read so, else `0`. -/
-  | uwLt
-  | uwShl
-  | uwShr
-  /-- The first integer, if it is at least zero and below the second: a place
-  in something of that many places. Else no meaning. -/
-  | intBelow
-  /-- A whole number seen as a scalar of so many bits (`into`), or a scalar
-  as the whole number it is held as: the value as it is, of another type. -/
+  /-- A float or a character as the bits it is held in (`into`: the bits as
+  it), or the bits as it: the value as it is, of another type. -/
   | cast (bits : Int) (into : Bool)
   /-- Of `[T; N]`: `0` one made of an array of exactly the length given,
   `1` an array made of one, `2` the element at a place, `3` one with
@@ -284,16 +270,49 @@ def checkedOpt : Option Int → Option Value
   | some n => checked n
   | none => none
 
+/-- The value a whole number of a type `w` bits wide is: a `u128`'s bits
+read without a sign. (`w` 0, not said: 64 with a sign.) -/
+def decodeW (w : Int) (a : Int) : Int := if w == -128 then (unsigned a : Int) else a
+
+/-- A whole number as one of a type `w` bits wide, if it fits. -/
+def encodeW (w : Int) (r : Int) : Option Value :=
+  let w := if w == 0 then 64 else w
+  if fits r w then
+    some (.int (if w == -128 && 170141183460469231731687303715884105728 ≤ r
+      then r - 340282366920938463463374607431768211456 else r))
+  else none
+
+/-- Bit by bit on a type `w` bits wide. -/
+def bitwise (w : Int) (f : Nat → Nat → Nat) (a b : Int) : Option Value :=
+  let n := if w == 0 then 64 else w.natAbs
+  let m : Int := 2 ^ n
+  let ub := fun (x : Int) => (x % m).toNat
+  let r : Int := f (ub a) (ub b)
+  -- (Read back with a sign where the type has one.)
+  encodeW w (if w ≥ 0 && 2 ^ (n - 1) ≤ r then r - m else r)
+
+def IntOp.eval (w : Int) (op : IntOp) (a b : Int) : Option Value :=
+  let x := decodeW w a
+  let y := decodeW w b
+  match op with
+  | .add => encodeW w (x + y)
+  | .sub => encodeW w (x - y)
+  | .mul => encodeW w (x * y)
+  | .div => if y = 0 then none else encodeW w (Int.tdiv x y)
+  | .rem => if y = 0 then none else encodeW w (Int.tmod x y)
+  | .lt => some (.int (if x < y then 1 else 0))
+  | .eq => some (.int (if x = y then 1 else 0))
+  | .and => bitwise w (· &&& ·) a b
+  | .or => bitwise w (· ||| ·) a b
+  | .xor => bitwise w (· ^^^ ·) a b
+  | .shl => if 0 ≤ y ∧ y < (if w == 0 then 64 else w.natAbs) then encodeW w (x * 2 ^ y.toNat) else none
+  | .shr => if 0 ≤ y then encodeW w (x >>> y.toNat) else none
+  | .below => if 0 ≤ x ∧ x < y then encodeW w x else none
+
 def Prim.eval : Prim → List Value → Option Value
   | .cast _ _, [.int a] => some (.int a)
-  | .intAdd, [.int a, .int b] => checked (a + b)
-  | .intSub, [.int a, .int b] => checked (a - b)
-  | .intMul, [.int a, .int b] => checked (a * b)
-  | .intLt, [.int a, .int b] => some (.int (if a < b then 1 else 0))
-  | .intEq, [.int a, .int b] => some (.int (if a = b then 1 else 0))
-  | .intDiv, [.int a, .int b] => if b = 0 then none else checkedWide (Int.tdiv a b)
-  | .intRem, [.int a, .int b] => if b = 0 then none else checkedWide (Int.tmod a b)
-  | .intFit, [.int a, .int b] => if fits a b then checkedWide a else none
+  | .int op w, [.int a, .int b] => op.eval w a b
+  | .conv src dst, [.int a] => encodeW dst (decodeW src a)
   | .f64Add, [.int a, .int b] => checked (Ieee.f64Add a b)
   | .f64Sub, [.int a, .int b] => checked (Ieee.f64Sub a b)
   | .f64Mul, [.int a, .int b] => checked (Ieee.f64Mul a b)
@@ -309,28 +328,6 @@ def Prim.eval : Prim → List Value → Option Value
   | .f64Exp10, [.int a, .int b] => checkedOpt (Ieee.f64Exp10 a b)
   | .f64Sqrt, [.int a, .int _] => checked (Ieee.f64Sqrt a)
   | .f64Round, [.int a, .int b] => checkedOpt (Ieee.f64Round a b)
-  | .wideAdd, [.int a, .int b] => checkedWide (a + b)
-  | .wideSub, [.int a, .int b] => checkedWide (a - b)
-  | .wideMul, [.int a, .int b] => checkedWide (a * b)
-  | .intAnd, [.int a, .int b] => ofUnsigned (unsigned a &&& unsigned b)
-  | .intOr, [.int a, .int b] => ofUnsigned (unsigned a ||| unsigned b)
-  | .intXor, [.int a, .int b] => ofUnsigned (unsigned a ^^^ unsigned b)
-  | .intShl, [.int a, .int b] =>
-    if 0 ≤ b ∧ b < 128 then checkedWide (a * 2 ^ b.toNat) else none
-  | .intShr, [.int a, .int b] => if 0 ≤ b then checkedWide (a >>> b.toNat) else none
-  | .uwAdd, [.int a, .int b] => ofUnsigned (unsigned a + unsigned b)
-  | .uwSub, [.int a, .int b] =>
-    if unsigned b ≤ unsigned a then ofUnsigned (unsigned a - unsigned b) else none
-  | .uwMul, [.int a, .int b] => ofUnsigned (unsigned a * unsigned b)
-  | .uwDiv, [.int a, .int b] =>
-    if unsigned b = 0 then none else ofUnsigned (unsigned a / unsigned b)
-  | .uwRem, [.int a, .int b] =>
-    if unsigned b = 0 then none else ofUnsigned (unsigned a % unsigned b)
-  | .uwLt, [.int a, .int b] => some (.int (if unsigned a < unsigned b then 1 else 0))
-  | .uwShl, [.int a, .int b] =>
-    if 0 ≤ b ∧ b < 128 then ofUnsigned (unsigned a * 2 ^ b.toNat) else none
-  | .uwShr, [.int a, .int b] => if 0 ≤ b then ofUnsigned (unsigned a / 2 ^ b.toNat) else none
-  | .intBelow, [.int a, .int b] => if 0 ≤ a ∧ a < b then checkedWide a else none
   -- (`[x; n]`: `n` of one value.)
   | .fixed 0, [x, .int n] => if 0 ≤ n then some (.data (fixedBase + n.toNat) (List.replicate n.toNat x)) else none
   | .fixed 2, [.data _ fields, .int i] => if 0 ≤ i then fields[i.toNat]? else none

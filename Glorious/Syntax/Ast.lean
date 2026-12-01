@@ -346,7 +346,7 @@ def builtinNames : Array String :=
     "isize_of", "i128_of", "u8_of", "u16_of", "u32_of", "u64_of", "usize_of", "u128_of", "f32_of",
     "f64_of", "bool_of", "char_of", "i8_bits", "i16_bits", "i32_bits", "isize_bits", "i128_bits",
     "u8_bits", "u16_bits", "u32_bits", "u64_bits", "usize_bits", "u128_bits", "f32_bits",
-    "f64_bits", "bool_bits", "char_bits"]
+    "f64_bits", "bool_bits", "char_bits", "int_as"]
 
 /-- A type as an entry of the table (`Names.nodes`): its head's number and
 its parts' numbers, what it performs and holds not part of it (as

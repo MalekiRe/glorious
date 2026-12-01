@@ -6,7 +6,7 @@ fn main() -> Bool { unsafe { say(abs(0 - 5i32)); getpid() > 0i32 } }
 Ok(())
 #### case
 extern "C" { fn malloc(n: usize) -> usize; fn free(p: usize); fn strlen(s: usize) -> usize; fn puts(s: usize) -> i32; }
-fn main() -> i64 { unsafe { let p = malloc(6usize); ptr_write(p, 8, 72); ptr_write(p + 1usize, 8, 105); ptr_write(p + 2usize, 8, 0); puts(p); say(strlen(p)); say(ptr_read(p + 1usize, 8)); ptr_write(p, 32, 0 - 2); say(ptr_read(p, 32)); say(ptr_read(p, -32)); free(p); 0 } }
+fn main() -> i64 { unsafe { let p = malloc(6usize); ptr_write(p, 8, 72); ptr_write(p + 1usize, 8, 105); ptr_write(p + 2usize, 8, 0); puts(p); say(strlen(p)); say(ptr_read<i64>(p + 1usize, 8)); ptr_write(p, 32, 0 - 2); say(ptr_read<i64>(p, 32)); say(ptr_read<i64>(p, -32)); free(p); 0 } }
 #### expect
 Hi
 2
@@ -49,7 +49,7 @@ fn main() -> i64 { unsafe { let p = malloc(8usize); ptr_write(ptr_mut_address(p)
 0
 #### case
 extern "C" { fn memset(p: *mut u8, c: i32, n: usize) -> *mut u8; fn malloc(n: usize) -> *mut u8; fn free(p: *mut u8); }
-fn main() -> i64 { unsafe { let p = malloc(4usize); let q = memset(p, 7i32, 4usize); say(ptr_read(ptr_mut_address(q) + 3usize, 8)); free(p); 0 } }
+fn main() -> i64 { unsafe { let p = malloc(4usize); let q = memset(p, 7i32, 4usize); say(ptr_read<i64>(ptr_mut_address(q) + 3usize, 8)); free(p); 0 } }
 #### expect
 7
 0
@@ -82,13 +82,13 @@ fn main() -> i64 { unsafe { say(ldexp(1.5, 4i32)); let buf = malloc(64usize); le
 #### case
 #### C calls back: a function, and a block that holds a value.
 extern "C" { fn qsort(base: usize, n: usize, size: usize, cmp: usize); fn malloc(n: usize) -> usize; fn free(p: usize); }
-fn order(a: usize, b: usize) -> i64 { unsafe { let x = ptr_read(a, 64); let y = ptr_read(b, 64); if(x < y) { 0 - 1 } else { if(x > y) { 1 } else { 0 } } } }
+fn order(a: usize, b: usize) -> i64 { unsafe { let x = ptr_read<i64>(a, 64); let y = ptr_read<i64>(b, 64); if(x < y) { 0 - 1 } else { if(x > y) { 1 } else { 0 } } } }
 fn main() -> i64 { unsafe {
     let p = malloc(40usize);
     ptr_write(p, 64, 30); ptr_write(p + 8usize, 64, 10); ptr_write(p + 16usize, 64, 50); ptr_write(p + 24usize, 64, 20); ptr_write(p + 32usize, 64, 40);
     let cmp = c_callback(order, 2);
     qsort(p, 5usize, 8usize, cmp);
-    say(ptr_read(p, 64)); say(ptr_read(p + 8usize, 64)); say(ptr_read(p + 32usize, 64));
+    say(ptr_read<i64>(p, 64)); say(ptr_read<i64>(p + 8usize, 64)); say(ptr_read<i64>(p + 32usize, 64));
     free(p); 0 } }
 #### expect
 10
@@ -101,9 +101,9 @@ fn main() -> i64 { unsafe {
     let p = malloc(24usize);
     ptr_write(p, 64, 3); ptr_write(p + 8usize, 64, 1); ptr_write(p + 16usize, 64, 2);
     let sign = 0 - 1;
-    let cmp = c_callback({ (a, b) => unsafe { sign * (ptr_read(a, 64) - ptr_read(b, 64)) } }, 2);
+    let cmp = c_callback({ (a, b) => unsafe { sign * (ptr_read<i64>(a, 64) - ptr_read<i64>(b, 64)) } }, 2);
     qsort(p, 3usize, 8usize, cmp);
-    say(ptr_read(p, 64)); say(ptr_read(p + 16usize, 64));
+    say(ptr_read<i64>(p, 64)); say(ptr_read<i64>(p + 16usize, 64));
     free(p); 0 } }
 #### expect
 3
@@ -191,7 +191,7 @@ fn main() -> i64 { unsafe {
     say(Mixed::c_size());
     let p = malloc(Mixed::c_size());
     Mixed::c_write(Mixed { a: 7u8, b: 0i32 - 5i32, c: 2.5, d: 65535u16 }, p);
-    say(ptr_read(p + 4usize, 32));
+    say(ptr_read<i64>(p + 4usize, 32));
     let m = Mixed::c_read(p);
     say(m.a); say(m.b); say(m.c); say(m.d);
     free(p);

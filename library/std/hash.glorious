@@ -11,7 +11,7 @@ pub trait Hash { fn hash(Self) -> i64 }
 // Mixing, kept within what `i64` holds: a multiply and a fold of the high
 // bits into the low ones.
 fn mix(h: i64) -> i64 {
-    let m = int_and(wide_mul(int_and(h, 4294967295), 2654435761), 9223372036854775807);
+    let m = int_and(int_mul(int_and(h, 4294967295) as i128, 2654435761i128), 9223372036854775807i128) as i64;
     int_xor(m, int_shr(m, 29))
 }
 pub fn combine(a: i64, b: i64) -> i64 { mix(int_xor(mix(a), int_add(int_and(b, 4611686018427387903), 1))) }

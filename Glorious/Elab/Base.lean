@@ -681,21 +681,22 @@ structure Globals where
 
 /-- Machine intrinsics by surface name, with their argument counts. -/
 def prims : List (String × Prim × Nat) :=
-  [("int_add", .intAdd, 2), ("int_sub", .intSub, 2), ("int_mul", .intMul, 2),
-   ("int_lt", .intLt, 2), ("int_eq", .intEq, 2),
-   ("int_div", .intDiv, 2), ("int_rem", .intRem, 2), ("int_fit", .intFit, 2),
+  -- (Of whole numbers of any one type: its width is said by the typed
+  -- lowering, from the operands' type.)
+  [("int_add", .int .add 0, 2), ("int_sub", .int .sub 0, 2), ("int_mul", .int .mul 0, 2),
+   ("int_lt", .int .lt 0, 2), ("int_eq", .int .eq 0, 2),
+   ("int_div", .int .div 0, 2), ("int_rem", .int .rem 0, 2),
+   ("int_and", .int .and 0, 2), ("int_or", .int .or 0, 2), ("int_xor", .int .xor 0, 2),
+   ("int_shl", .int .shl 0, 2), ("int_shr", .int .shr 0, 2), ("int_below", .int .below 0, 2),
+   -- (`x as T`: both widths said by the typed lowering.)
+   ("int_as", .conv 0 0, 1),
    ("f64_add", .f64Add, 2), ("f64_sub", .f64Sub, 2), ("f64_mul", .f64Mul, 2),
    ("f64_div", .f64Div, 2), ("f64_lt", .f64Lt, 2), ("f64_eq", .f64Eq, 2),
    ("f64_of_int", .f64OfInt, 2), ("f64_to_int", .f64ToInt, 2),
    ("f64_narrow", .f64Narrow, 2), ("f64_widen", .f64Widen, 2),
    ("f64_of_decimal", .f64OfDecimal, 2), ("f64_digits", .f64Digits, 2),
    ("f64_exp10", .f64Exp10, 2), ("f64_sqrt", .f64Sqrt, 2), ("f64_round", .f64Round, 2),
-   ("wide_add", .wideAdd, 2), ("wide_sub", .wideSub, 2), ("wide_mul", .wideMul, 2),
-   ("int_and", .intAnd, 2), ("int_or", .intOr, 2), ("int_xor", .intXor, 2),
-   ("int_shl", .intShl, 2), ("int_shr", .intShr, 2),
-   ("uw_add", .uwAdd, 2), ("uw_sub", .uwSub, 2), ("uw_mul", .uwMul, 2),
-   ("uw_div", .uwDiv, 2), ("uw_rem", .uwRem, 2), ("uw_lt", .uwLt, 2),
-   ("uw_shl", .uwShl, 2), ("uw_shr", .uwShr, 2), ("int_below", .intBelow, 2),
+
    -- Of `[T; N]`: `N` of one value, the element at a place, one with another
    -- there, the reference to a place from a reference to it (an operation
    -- on memory, not of the machines), and its length.
@@ -706,11 +707,12 @@ def prims : List (String × Prim × Nat) :=
    ("fixed_len_at", .fixed 4, 1),
    -- `[a, b, c]`: a `[T; 3]` of them, as many as it is given.
    ("fixed_make", .fixed 4, 0)]
-  -- A scalar as the integer it is held as, `u8_bits`, and back, `u8_of`:
-  -- nothing is done (of so many bits, with a sign if positive: a float or a
-  -- `char` as the bits it is held in).
-  ++ Syntax.scalars.flatMap fun (t, _) =>
-    [(t ++ "_of", .cast (Syntax.scalarBits t) true, 1), (t ++ "_bits", .cast (Syntax.scalarBits t) false, 1)]
+  -- A scalar's value written as a whole number, `u8_of(200)` (what the
+  -- elaborator makes a literal of a scalar type, `Syntax.scalarMakers`); a
+  -- float or a character as the bits it is held in, `f64_bits`, and back:
+  -- nothing is done. (Whole numbers are converted with `as`.)
+  ++ Syntax.scalars.map (fun (t, _) => (t ++ "_of", .cast (Syntax.scalarBits t) true, 1))
+  ++ ["f64", "f32", "char"].map fun t => (t ++ "_bits", .cast (Syntax.scalarBits t) false, 1)
 
 
 /-- Host operations by surface name: their identity and argument count.
