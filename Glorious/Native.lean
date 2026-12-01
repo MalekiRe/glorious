@@ -39,6 +39,12 @@ open Core
 structure St where
   lines : Array String := #[]
   fresh : Nat := 0
+  /-- Where an activation that unwinds goes: the function's `%unwind`, or,
+  in a function written in place of its call, what that call does. -/
+  unwindTo : String := "unwind"
+  /-- The function being written, and those written in place in it, the
+  innermost first: none is written in place in itself. -/
+  inlining : List Nat := []
   /-- Each layout written out (`Bytecode.Encode.lay`) for the runtime, which
   reads a value by it: the bytes of each, by its number. -/
   descs : Array (List Nat) := #[]
@@ -186,6 +192,10 @@ structure Frame where
   keyOf : Std.HashMap Nat Nat := {}
   /-- The locals that may outlive the frame (`escaping`). -/
   outlive : Std.HashSet Nat := {}
+  /-- Of a function written in place of a call (`tm`'s `inlined`): where
+  what it gives goes, the label after it and the slot (a scalar's; an
+  aggregate's is the call's own). -/
+  leave : Option (String × String) := none
 
 /-- What the module's functions are: each's signature's layouts. -/
 structure Prog where
@@ -198,6 +208,7 @@ structure Prog where
   /-- Those that may only in what it gives back (`escapingParams`). -/
   back : Std.HashSet (Nat × Nat) := {}
   arity : Nat → Nat := fun _ => 0
+  fns : Array Fn := #[]
   boxes : Array (String × Laid)
   boxIx : String → Nat
 
@@ -778,6 +789,19 @@ def callee (F : Frame) (f : Atom) : E (Option Nat × String × String) := do
       pure (none, code, env)
   | .int _ => throw "a number called"
 
+/-- Of a known function given closures of known code: the copy that knows
+them too, and what it is a copy of. -/
+def calledKey (F : Frame) (f : Atom) (args : List Atom) : E (Option Nat) := do
+  let .var c := f | return none
+  let some (fn, _) := F.known[c]? | return none
+  let keys := (← get).keys
+  let own := match F.keyOf[c]? with
+    | some k => ((keys[k]?).map (·.2)).getD []
+    | none => []
+  match knownSpec F 0 args with
+  | [] => pure F.keyOf[c]?
+  | argSpec => some <$> internKey fn (own ++ argSpec)
+
 /-- A call of the code `code` with captures `env` (of function `fn?`, where
 known) with arguments made by `args` (given the layouts the callee takes them
 at), its result of layout `res` into `out` where it is an aggregate: the
@@ -821,7 +845,7 @@ def valueOf (r : Laid) (res : String) : E (Option String) := do
 unwinds too (`%unwind`). -/
 def unwindIf (s : String) : E Unit := do
   let ok ← freshLabel "on"
-  emit s!"br i1 {s}, label %unwind, label %{ok}"
+  emit s!"br i1 {s}, label %{(← get).unwindTo}, label %{ok}"
   label ok
 
 /-- The layout a callee gives where it is known; else `res`. -/
@@ -844,18 +868,9 @@ activation's place. -/
 def call (P : Prog) (F : Frame) (f : Atom) (args : List Atom) (res : Laid) (out : String) (tail : Bool) : E String := do
   let lays ← argLays F args
   let (fn?, code, env) ← callee F f
-  -- (Of a known function given closures of known code: the copy that
-  -- knows them too.)
-  let code ← match fn?, knownSpec F 0 args with
-    | some fn, argSpec@(_ :: _) => do
-      let keys := (← get).keys
-      let own := match f with
-        | .var c => match F.keyOf[c]? with
-          | some k => ((keys[k]?).map (·.2)).getD []
-          | none => []
-        | _ => []
-      keyName (← internKey fn (own ++ argSpec))
-    | _, _ => pure code
+  let code ← match ← calledKey F f args with
+    | some k => keyName k
+    | none => pure code
   -- (The captures, where they are in a slot of this frame.)
   let envSize := match f with
     | .var c => match F.known[c]? with
@@ -1237,10 +1252,23 @@ table of operations). -/
 def define (lines : Array String) : E Unit :=
   modify fun st => { st with extra := st.extra ++ lines ++ #[""] }
 
+/-- How big a term is: its nodes. -/
+def tmSize : Tm → Nat
+  | .let_ _ b | .call _ _ b | .host _ _ b | .mem _ _ b | .perform _ _ b | .handle _ _ _ _ b | .label _ b
+  | .guard _ _ b | .cancel _ b | .cell _ _ b | .cellL _ _ _ b | .lend _ _ _ _ _ b => 1 + tmSize b
+  | _ => 1
+
+/-- How big a function is: its clauses' terms. -/
+def fnSize (F : Fn) : Nat := F.clauses.foldl (fun n c => n + tmSize c.body) 0
+
 /-- The computation of a clause, its locals from `n` on. `ret` is what the
 function gives, into `out` where it is an aggregate. -/
 partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm → E Unit
-  | .ret a => giveBack F ret out a
+  | .ret a => match F.leave with
+    | some (join, slot) => do
+      unless isNothing ret do put F slot ret a
+      emit s!"br label %{join}"
+    | none => giveBack F ret out a
   | .let_ rhs body => do
     let p ← F.slot n
     let l ← F.lay n
@@ -1266,12 +1294,24 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
   | .call f args body => do
     let p ← F.slot n
     let l ← F.lay n
-    let raw ← call P F f args l p false
+    let raw ← match ← inlined F f args l p with
+      | some raw => pure raw
+      | none => call P F f args l p false
     if ← settleCall (gives P F f l) raw p l then tm P F (n + 1) ret out body
   | .tail f args => do
-    -- (What it gives, unwinding or not, is what this gives.)
-    let raw ← call P F f args ret out true
-    emit s!"ret {retTy ret} {raw}"
+    match F.leave with
+    | some (join, slot) => do
+      -- (In a function written in place, the last call is a call.)
+      let raw ← match ← inlined F f args ret slot with
+        | some raw => pure raw
+        | none => call P F f args ret slot false
+      if ← settleCall (gives P F f ret) raw slot ret then emit s!"br label %{join}"
+    | none => do
+      -- (What it gives, unwinding or not, is what this gives. Not written
+      -- in place: what that one calls last would no longer be in this
+      -- activation's place.)
+      let raw ← call P F f args ret out true
+      emit s!"ret {retTy ret} {raw}"
   | .lend _ r thunk pre post body => do
     let p ← F.slot n
     let l ← F.lay n
@@ -1319,19 +1359,26 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
     let l ← F.lay n
     if ← handled F hret ops caps thunk p l none then tm P F (n + 1) ret out body
   | .handleTail hret ops caps thunk => do
-    -- (The completion, or the arm, is this activation's last call.)
-    let p ← entrySlot ret
-    let _ ← handled F hret ops caps thunk p ret (some out)
+    match F.leave with
+    | some (join, slot) => do
+      if ← handled F hret ops caps thunk slot ret none then emit s!"br label %{join}"
+    | none => do
+      -- (The completion, or the arm, is this activation's last call.)
+      let p ← entrySlot ret
+      let _ ← handled F hret ops caps thunk p ret (some out)
   | .raise op args => do
     -- The operation's arguments, as a tuple, for the arm that serves it.
     let ls ← argLays F args
     let (fields, size, align) := tupleOf ls.toArray
-    let pay ← fresh
-    emit s!"{pay} = call ptr @glo3_alloc(i64 {max size 1}, i64 {align})"
+    -- (Of nothing: no block. The arm reads none of it.)
+    let pay ← if size == 0 then pure "null" else do
+      let pay ← fresh
+      emit s!"{pay} = call ptr @glo3_alloc(i64 {size}, i64 {align})"
+      pure pay
     for ((off, fl), a) in fields.zip args do
-      put F (← at_ pay off) fl a
+      if fl.size > 0 then put F (← at_ pay off) fl a
     emit s!"call void @glo3_raise(i64 {op}, ptr {pay})"
-    emit "br label %unwind"
+    emit s!"br label %{(← get).unwindTo}"
   | .perform .. => unsupported "resumptions"
   | .cancel k body => do
     -- Giving up a callable: what a closure of a function that says how it
@@ -1362,8 +1409,124 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
 where
   /-- A scope's value into slot `p`: whether the computation goes on. -/
   intoSlot (body : String → Laid → E Bool) (p : String) (l : Laid) : E Bool := body p l
+  /-- The known function a call of `f` with `args` runs, where it is
+  small enough to write in place of the call and is not being written
+  already: it, the copy of it, and its captures. -/
+  inlinable (F : Frame) (f : Atom) (args : List Atom) : E (Option (Nat × Nat × String)) := do
+    let .var c := f | return none
+    let some (g, env) := F.known[c]? | return none
+    let st ← get
+    if st.inlining.contains g || st.inlining.length > 6 then return none
+    let (some s, some G) := ((P.sigs[g]?).join, P.fns[g]?) | return none
+    if fnSize G > 6 || s.params.size != args.length then return none
+    if s.caps.size > 0 && env == "null" then return none
+    -- (Each argument as the callee takes it, a local of the same layout.)
+    for (a, l) in args.zip s.params.toList do
+      match a with
+      | .var v => if (← F.lay v) != l then return none
+      | .int _ => if (scalarTy l.lay).isNone then return none
+    let k ← match ← calledKey F f args with
+      | some k => pure k
+      | none => internKey g []
+    pure (some (g, k, env))
+  /-- A call written in place, where it can be (`inlinable`): its raw
+  result, as the call's would be. -/
+  inlined (F : Frame) (f : Atom) (args : List Atom) (l : Laid) (p : String) : E (Option String) := do
+    let some (g, k, env) ← inlinable F f args | return none
+    let some s := (P.sigs[g]?).join | return none
+    let r := s.ret
+    let slot ← if sret r then pure p else entrySlot r "given"
+    let status ← entrySlot ⟨.int 1 false, 1, 1⟩ "status"
+    emit s!"store i1 false, ptr {status}, align 1"
+    let join ← freshLabel "joined"
+    let unw ← freshLabel "unwound"
+    let before := (← get).unwindTo
+    modify fun st => { st with unwindTo := unw }
+    inlineBody F g k env args r slot (some (join, slot))
+    modify fun st => { st with unwindTo := before }
+    label unw
+    emit s!"store i1 true, ptr {status}, align 1"
+    emit s!"br label %{join}"
+    label join
+    let st ← fresh "st"
+    emit s!"{st} = load i1, ptr {status}, align 1"
+    let _ := l
+    match scalarTy r.lay with
+    | some ty =>
+      let v ← fresh
+      emit s!"{v} = load {ty}, ptr {slot}, align 1"
+      let r1 ← fresh
+      emit s!"{r1} = insertvalue {retTy r} poison, i1 {st}, 0"
+      let r2 ← fresh
+      emit s!"{r2} = insertvalue {retTy r} {r1}, {ty} {v}, 1"
+      pure (some r2)
+    | none => pure (some st)
+  /-- The clauses of `g` (the copy `k`, its captures at `env`) given
+  `args`, written here: what it gives as `ret` into `out`, or to `leave`. -/
+  inlineBody (F : Frame) (g k : Nat) (env : String) (args : List Atom) (ret : Laid) (out : String)
+      (leave : Option (String × String)) : E Unit := do
+    let some s := (P.sigs[g]?).join | throw s!"no signature of {g}"
+    let some G := P.fns[g]? | throw s!"no function {g}"
+    let np := s.params.size
+    let nc := s.caps.size
+    modify fun st => { st with inlining := g :: st.inlining }
+    -- (Its arguments where they are; a number in a slot of its own.)
+    let mut shared : Array String := #[]
+    for (a, l) in args.zip s.params.toList do
+      match a with
+      | .var v => shared := shared.push (← F.slot v)
+      | .int _ =>
+        let q ← entrySlot l "arg"
+        put F q l a
+        shared := shared.push q
+    let (fields, _, _) := tupleOf s.caps
+    for (off, _) in fields do
+      shared := shared.push (← at_ env off)
+    -- (What it knows of the closures it is given or captured.)
+    let mut known : Std.HashMap Nat (Nat × String) := {}
+    let mut keyOf : Std.HashMap Nat Nat := {}
+    let spec := (((← get).keys[k]?).map (·.2)).getD []
+    for (j, kk) in spec do
+      if let (some slot, some (kf, _)) := (shared[j]?, (← get).keys[kk]?) then
+        let e ← fresh "kenv"
+        emit s!"{e} = load ptr, ptr {← at_ slot 8}, align 8"
+        known := known.insert j (kf, e)
+        keyOf := keyOf.insert j kk
+    for (a, j) in args.zipIdx do
+      if let .var v := a then
+        if !known.contains j then
+          if let some kn := F.known[v]? then
+            known := known.insert j kn
+            if let some kk := F.keyOf[v]? then keyOf := keyOf.insert j kk
+    let pre ← freshLabel "in"
+    let mut frames : Array Frame := #[]
+    for c in G.clauses do
+      let binds := (c.pats.zipIdx.map fun (q, j) => patBinds j [] q).flatten.length
+      let mut own : Array String := #[]
+      for l in c.lays.extract (np + nc) c.lays.size do
+        own := own.push (← entrySlot l "l")
+      let outlive := escaping P.esc P.back P.arity (np + nc + binds) (aliasesOf c (np + nc)) c.body
+      frames := frames.push { slots := shared ++ own, lays := c.lays, known, keyOf, leave, outlive }
+    emit s!"br label %{pre}c0"
+    for ((c, i), Fr) in G.clauses.zipIdx.zip frames.toList do
+      label s!"{pre}c{i}"
+      let fail := s!"{pre}c{i + 1}"
+      for (q, j) in c.pats.zipIdx do
+        patTests P Fr fail j [] q
+      let binds := (c.pats.zipIdx.map fun (q, j) => patBinds j [] q).flatten
+      for ((v, path), b) in binds.zipIdx do
+        let at_ := np + nc + b
+        let (q, _) ← follow P (← Fr.slot v) (← Fr.lay v).lay path
+        copyBytes (← Fr.slot at_) q (← Fr.lay at_).size
+      tm P Fr (np + nc + binds.length) ret out c.body
+    label s!"{pre}c{G.clauses.length}"
+    wrong
+    modify fun st => { st with inlining := st.inlining.drop 1 }
   /-- A scope that is the activation's last: its value given back. -/
   tailScoped (body : String → Laid → E Bool) : E Unit := do
+    if let some (join, slot) := F.leave then
+      if ← body slot ret then emit s!"br label %{join}"
+      return
     let p ← entrySlot ret
     if ← body p ret then
       match scalarTy ret.lay with
@@ -1429,7 +1592,7 @@ where
     emit s!"{tg} = call i64 @glo3_target()"
     let c ← fresh
     emit s!"{c} = icmp eq i64 {tg}, {id}"
-    emit s!"br i1 {c}, label %{mine}, label %unwind"
+    emit s!"br i1 {c}, label %{mine}, label %{(← get).unwindTo}"
     label mine
     emit "call void @glo3_clear()"
     emit s!"br label %{done}"
@@ -1457,7 +1620,7 @@ where
     let craw ← call P F cleanup [] u unit false
     unwindIf (← statusOf (gives P F cleanup u) craw)
     emit s!"call void @glo3_restore(ptr {kept})"
-    emit "br label %unwind"
+    emit s!"br label %{(← get).unwindTo}"
     label normal
     if isNothing r then
       emit "unreachable"
@@ -1513,12 +1676,12 @@ where
     let c ← fresh
     emit s!"{c} = icmp eq i64 {tg}, -1"
     let raised ← freshLabel "operation"
-    emit s!"br i1 {c}, label %{raised}, label %unwind"
+    emit s!"br i1 {c}, label %{raised}, label %{(← get).unwindTo}"
     label raised
     let op ← fresh
     emit s!"{op} = call i64 @glo3_op()"
     let mine ← freshLabel "mine"
-    emit s!"switch i64 {op}, label %unwind [{" ".intercalate (ops.map fun (o, _) => s!"i64 {o}, label %{mine}")}]"
+    emit s!"switch i64 {op}, label %{(← get).unwindTo} [{" ".intercalate (ops.map fun (o, _) => s!"i64 {o}, label %{mine}")}]"
     label mine
     let pay ← fresh
     emit s!"{pay} = call ptr @glo3_payload()"
@@ -1581,7 +1744,7 @@ def slotsFor (pre : String) (ls : Array Laid) : E (Array String) :=
 /-- One function lowered at its signature. -/
 def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f{fi}")
     (spec : List (Nat × Nat) := []) : E (Array String) := do
-  modify fun st => { st with lines := #[], fresh := 0, entry := #[] }
+  modify fun st => { st with lines := #[], fresh := 0, entry := #[], inlining := [fi], unwindTo := "unwind" }
   let np := s.params.size
   let nc := s.caps.size
   let ps := s.params.toList.zipIdx.map fun (l, j) => s!"{argTy l} %a{j}"
@@ -1652,7 +1815,7 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     | some s => s.params.size
     | none => 0
   let (esc, back) := escapingParams p
-  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, back, arity, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
+  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, back, arity, fns := p.fns, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
   -- (`main` calls its function: what it gives is the program's.)
   let entry ← match p.main with
     | .let_ (.closure f []) (.tail (.var 0) []) => pure f
