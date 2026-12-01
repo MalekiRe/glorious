@@ -790,6 +790,10 @@ partial def watch (path : String) (input : List Int) : IO UInt32 := do
     IO.sleep 100
   pure 0
 
+/-- How big a function LLVM's inliner takes in native builds (clang's
+usual is 225). -/
+def inlineThreshold : Nat := 3000
+
 def main (args : List String) : IO UInt32 := do
   let code ← Trace.timedIO "glorious" (command args)
   -- (What a compile keeps is written while the program it made runs.)
@@ -868,9 +872,12 @@ where
           pure (if w.exitCode == 0 && !w.stdout.trimAscii.isEmpty then
             #[s!"--ld-path={w.stdout.trimAscii}"] else #[])
         catch _ => pure #[]
+      -- (LLVM's inliner told to take bigger functions than C's usual: each
+      -- block of a Glorious program is a function of its own, and a loop's
+      -- body is one only writing it in place makes plain.)
       let cc ← IO.Process.output
         { cmd := "clang",
-          args := #["-O2", "-Wno-override-module"] ++ wild ++ #[out ++ ".ll",
+          args := #["-O2", "-mllvm", s!"-inline-threshold={inlineThreshold}", "-Wno-override-module"] ++ wild ++ #[out ++ ".ll",
             (dir / "libglorious_vm.a").toString, "-o", out, "-lpthread", "-ldl", "-lm"] }
       if cc.exitCode != 0 then
         IO.eprintln s!"clang: {cc.stderr}"

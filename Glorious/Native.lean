@@ -42,6 +42,9 @@ structure St where
   /-- Where an activation that unwinds goes: the function's `%unwind`, or,
   in a function written in place of its call, what that call does. -/
   unwindTo : String := "unwind"
+  /-- The function being written, where it has no captures: its code, and
+  its parameters' slots and layouts (`tm`'s `selfCall`). -/
+  self : Option (String × Array String × Array Laid) := none
   /-- The function being written, and those written in place in it, the
   innermost first: none is written in place in itself. -/
   inlining : List Nat := []
@@ -209,6 +212,8 @@ structure Prog where
   back : Std.HashSet (Nat × Nat) := {}
   arity : Nat → Nat := fun _ => 0
   fns : Array Fn := #[]
+  /-- Those that never give back a value (`divergingFns`). -/
+  cold : Std.HashSet Nat := {}
   boxes : Array (String × Laid)
   boxIx : String → Nat
 
@@ -708,6 +713,41 @@ def escaping (esc back : Std.HashSet (Nat × Nat)) (arity : Nat → Nat) (start 
 /-- The locals a clause's patterns bind, each with the argument it is in. -/
 def aliasesOf (c : Clause) (from_ : Nat) : List (Nat × Nat) :=
   ((c.pats.zipIdx.map fun (q, j) => patBinds j [] q).flatten.zipIdx.map fun ((v, _), b) => (from_ + b, v))
+
+/-- The functions that never give back a value: each clause comes to an
+element of an array of none (`abort`'s end), or calls one of these. Their
+code is cold, and not written in place. -/
+partial def divergingFns (p : Core.Program) : Std.HashSet Nat := Id.run do
+  let mut out : Std.HashSet Nat := {}
+  let mut more := true
+  while more do
+    more := false
+    for (F, fi) in p.fns.toList.zipIdx do
+      if out.contains fi || F.clauses.isEmpty then continue
+      let some s := (p.sigs[fi]?).join | continue
+      let np := s.params.size + s.caps.size
+      if F.clauses.all fun c =>
+          let binds := (c.pats.zipIdx.map fun (q, j) => patBinds j [] q).flatten.length
+          ends out c.lays (np + binds) {} {} c.body then
+        out := out.insert fi
+        more := true
+  pure out
+where
+  /-- Whether `body` (its locals from `n` on) never comes back: `known` are
+  the closures made in it, `empties` the elements of arrays of none. -/
+  ends (out : Std.HashSet Nat) (lays : Array Laid) (n : Nat) (known : Std.HashMap Nat Nat) (empties : Std.HashSet Nat) : Tm → Bool
+    | .ret (.var v) => empties.contains v
+    | .let_ (.closure fn _) b => ends out lays (n + 1) (known.insert n fn) empties b
+    | .let_ (.prim (.fixed 2) [.var a, _]) b =>
+      let empty := match lays[a]? with | some l => l.size == 0 | _ => false
+      ends out lays (n + 1) known (if empty then empties.insert n else empties) b
+    | .call (.var c) _ b => (known[c]?).any out.contains || ends out lays (n + 1) known empties b
+    | .tail (.var c) _ => (known[c]?).any out.contains
+    -- (A cell's scope is its thunk called.)
+    | .cellL _ _ (.var c) b | .cell _ (.var c) b => (known[c]?).any out.contains || ends out lays (n + 1) known empties b
+    | .cellTailL _ _ (.var c) | .cellTail _ (.var c) => (known[c]?).any out.contains
+    | .let_ _ b | .host _ _ b | .mem _ _ b => ends out lays (n + 1) known empties b
+    | _ => false
 
 /-- The parameters, then captures, that may outlive the call they are
 given to, of every function; and those that may only in what it gives
@@ -1252,6 +1292,31 @@ table of operations). -/
 def define (lines : Array String) : E Unit :=
   modify fun st => { st with extra := st.extra ++ lines ++ #[""] }
 
+/-- Whether local `j` is read anywhere in a term. -/
+def tmUses (j : Nat) : Tm → Bool
+  | .ret a => at_ a
+  | .let_ rhs b => rhsUses rhs || tmUses j b
+  | .call f as b | .perform _ (f :: as) b => at_ f || as.any at_ || tmUses j b
+  | .perform _ [] b => tmUses j b
+  | .tail f as => at_ f || as.any at_
+  | .handle _ _ cs th b => cs.any at_ || at_ th || tmUses j b
+  | .raise _ as => as.any at_
+  | .label th b | .cancel th b => at_ th || tmUses j b
+  | .handleTail _ _ cs th => cs.any at_ || at_ th
+  | .labelTail th => at_ th
+  | .guard c th b | .cell c th b | .cellL _ c th b => at_ c || at_ th || tmUses j b
+  | .guardTail c th | .cellTail c th | .cellTailL _ c th => at_ c || at_ th
+  | .lend _ r th pre post b => at_ r || at_ th || pre.any at_ || post.any at_ || tmUses j b
+  | .mem _ as b | .host _ as b => as.any at_ || tmUses j b
+where
+  at_ : Atom → Bool
+    | .var i => i == j
+    | .int _ => false
+  rhsUses : Rhs → Bool
+    | .atom a => at_ a
+    | .prim _ as | .construct _ as | .closure _ as => as.any at_
+    | .place pl => pl.var == j
+
 /-- How big a term is: its nodes. -/
 def tmSize : Tm → Nat
   | .let_ _ b | .call _ _ b | .host _ _ b | .mem _ _ b | .perform _ _ b | .handle _ _ _ _ b | .label _ b
@@ -1307,9 +1372,16 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
         | none => call P F f args ret slot false
       if ← settleCall (gives P F f ret) raw slot ret then emit s!"br label %{join}"
     | none => do
-      -- (What it gives, unwinding or not, is what this gives. Not written
-      -- in place: what that one calls last would no longer be in this
-      -- activation's place.)
+      match ← inlinable F f args with
+      | some (g, k, env) =>
+        if ((P.sigs[g]?).join.map (·.ret)) == some ret then
+          -- (Written in place, in this one's: what it gives is what this
+          -- gives, and what it calls last is in this activation's place.)
+          inlineBody F g k env args ret out none
+          return
+      | none => pure ()
+      if ← selfCall F f args then return
+      -- (What it gives, unwinding or not, is what this gives.)
       let raw ← call P F f args ret out true
       emit s!"ret {retTy ret} {raw}"
   | .lend _ r thunk pre post body => do
@@ -1415,10 +1487,9 @@ where
   inlinable (F : Frame) (f : Atom) (args : List Atom) : E (Option (Nat × Nat × String)) := do
     let .var c := f | return none
     let some (g, env) := F.known[c]? | return none
-    let st ← get
-    if st.inlining.contains g || st.inlining.length > 6 then return none
-    let (some s, some G) := ((P.sigs[g]?).join, P.fns[g]?) | return none
-    if fnSize G > 6 || s.params.size != args.length then return none
+    unless ← smallFn g do return none
+    let some s := (P.sigs[g]?).join | return none
+    if s.params.size != args.length then return none
     if s.caps.size > 0 && env == "null" then return none
     -- (Each argument as the callee takes it, a local of the same layout.)
     for (a, l) in args.zip s.params.toList do
@@ -1434,7 +1505,12 @@ where
   inlined (F : Frame) (f : Atom) (args : List Atom) (l : Laid) (p : String) : E (Option String) := do
     let some (g, k, env) ← inlinable F f args | return none
     let some s := (P.sigs[g]?).join | return none
-    let r := s.ret
+    let _ := l
+    some <$> joined s.ret p fun slot leave => inlineBody F g k env args s.ret slot leave
+  /-- A function written in place that gives `r` (an aggregate into `p`),
+  by `body` given where its value goes and the label after it: the raw
+  result a call of it would give. -/
+  joined (r : Laid) (p : String) (body : String → Option (String × String) → E Unit) : E String := do
     let slot ← if sret r then pure p else entrySlot r "given"
     let status ← entrySlot ⟨.int 1 false, 1, 1⟩ "status"
     emit s!"store i1 false, ptr {status}, align 1"
@@ -1442,7 +1518,7 @@ where
     let unw ← freshLabel "unwound"
     let before := (← get).unwindTo
     modify fun st => { st with unwindTo := unw }
-    inlineBody F g k env args r slot (some (join, slot))
+    body slot (some (join, slot))
     modify fun st => { st with unwindTo := before }
     label unw
     emit s!"store i1 true, ptr {status}, align 1"
@@ -1450,7 +1526,6 @@ where
     label join
     let st ← fresh "st"
     emit s!"{st} = load i1, ptr {status}, align 1"
-    let _ := l
     match scalarTy r.lay with
     | some ty =>
       let v ← fresh
@@ -1459,32 +1534,103 @@ where
       emit s!"{r1} = insertvalue {retTy r} poison, i1 {st}, 0"
       let r2 ← fresh
       emit s!"{r2} = insertvalue {retTy r} {r1}, {ty} {v}, 1"
-      pure (some r2)
-    | none => pure (some st)
+      pure r2
+    | none => pure st
   /-- The clauses of `g` (the copy `k`, its captures at `env`) given
   `args`, written here: what it gives as `ret` into `out`, or to `leave`. -/
   inlineBody (F : Frame) (g k : Nat) (env : String) (args : List Atom) (ret : Laid) (out : String)
       (leave : Option (String × String)) : E Unit := do
     let some s := (P.sigs[g]?).join | throw s!"no signature of {g}"
+    -- (Its arguments where they are; a number in a slot of its own.)
+    let mut params : Array String := #[]
+    for (a, l) in args.zip s.params.toList do
+      match a with
+      | .var v => params := params.push (← F.slot v)
+      | .int _ =>
+        let q ← entrySlot l "arg"
+        put F q l a
+        params := params.push q
+    -- (What it knows of the closures it is given.)
+    let mut known : Std.HashMap Nat (Nat × String) := {}
+    let mut keyOf : Std.HashMap Nat Nat := {}
+    for (a, j) in args.zipIdx do
+      if let .var v := a then
+        if let some kn := F.known[v]? then
+          known := known.insert j kn
+          if let some kk := F.keyOf[v]? then keyOf := keyOf.insert j kk
+    inlineAt g k env params known keyOf ret out leave
+  /-- An arm or completion `g` of a handler, of captures `caps` at `env`,
+  written in place given its arguments in `slots`: in the activation's last
+  place, giving back what it gives; else its value into `p` of layout `l`.
+  Whether the computation goes on. -/
+  placed (F : Frame) (tailOut : Option String) (p : String) (g : Nat) (caps : List Atom) (env : String)
+      (slots : Array String) (l : Laid) : E Bool := do
+    let some s := (P.sigs[g]?).join | throw s!"no signature of {g}"
+    let k ← internKey g (knownSpec F s.params.size caps)
+    match tailOut with
+    | some out =>
+      inlineAt g k env slots {} {} l out F.leave
+      pure false
+    | none =>
+      let raw ← joined s.ret p fun slot leave => inlineAt g k env slots {} {} s.ret slot leave
+      settleCall s.ret raw p l
+  /-- Whether the arm or completion `g` can be written in place: small, and
+  in the activation's last place giving what it gives. -/
+  placeable (tailOut : Option String) (g : Nat) (l : Laid) : E Bool := do
+    unless ← smallFn g do return false
+    match tailOut, (P.sigs[g]?).join with
+    | some _, some s => pure (s.ret == l)
+    | none, some _ => pure true
+    | _, none => pure false
+  /-- A last call of the function being written itself, with no captures:
+  its arguments into its parameters' slots and back to its start, a loop.
+  Whether it was one. -/
+  selfCall (F : Frame) (f : Atom) (args : List Atom) : E Bool := do
+    let some (name, slots, lays) := (← get).self | return false
+    let .var c := f | return false
+    let some (fn, _) := F.known[c]? | return false
+    let code ← keyName (← match ← calledKey F f args with
+      | some k => pure k
+      | none => internKey fn [])
+    if code != name || args.length != slots.size then return false
+    for (a, l) in args.zip lays.toList do
+      match a with
+      | .var v => if (← F.lay v) != l then return false
+      | .int _ => if (scalarTy l.lay).isNone then return false
+    -- (Each first into a slot of its own: one may be another's parameter.)
+    let mut next : Array String := #[]
+    for (a, l) in args.zip lays.toList do
+      let q ← entrySlot l "next"
+      put F q l a
+      next := next.push q
+    for ((q, slot), l) in (next.zip slots).zip lays do
+      copyBytes slot q l.size
+    emit "br label %top"
+    pure true
+  /-- Whether `g` is small enough to write in place, and is not being
+  written already. -/
+  smallFn (g : Nat) : E Bool := do
+    let st ← get
+    if st.inlining.contains g || st.inlining.length > 6 || P.cold.contains g then return false
+    match P.fns[g]? with
+    | some G => pure (fnSize G ≤ 6)
+    | none => pure false
+  /-- The clauses of `g` (the copy `k`, its captures at `env`), its
+  arguments in slots `params`, written here (`inlineBody`). -/
+  inlineAt (g k : Nat) (env : String) (params : Array String) (known0 : Std.HashMap Nat (Nat × String))
+      (keyOf0 : Std.HashMap Nat Nat) (ret : Laid) (out : String) (leave : Option (String × String)) : E Unit := do
+    let some s := (P.sigs[g]?).join | throw s!"no signature of {g}"
     let some G := P.fns[g]? | throw s!"no function {g}"
     let np := s.params.size
     let nc := s.caps.size
     modify fun st => { st with inlining := g :: st.inlining }
-    -- (Its arguments where they are; a number in a slot of its own.)
-    let mut shared : Array String := #[]
-    for (a, l) in args.zip s.params.toList do
-      match a with
-      | .var v => shared := shared.push (← F.slot v)
-      | .int _ =>
-        let q ← entrySlot l "arg"
-        put F q l a
-        shared := shared.push q
+    let mut shared := params
     let (fields, _, _) := tupleOf s.caps
     for (off, _) in fields do
       shared := shared.push (← at_ env off)
     -- (What it knows of the closures it is given or captured.)
-    let mut known : Std.HashMap Nat (Nat × String) := {}
-    let mut keyOf : Std.HashMap Nat Nat := {}
+    let mut known := known0
+    let mut keyOf := keyOf0
     let spec := (((← get).keys[k]?).map (·.2)).getD []
     for (j, kk) in spec do
       if let (some slot, some (kf, _)) := (shared[j]?, (← get).keys[kk]?) then
@@ -1492,12 +1638,6 @@ where
         emit s!"{e} = load ptr, ptr {← at_ slot 8}, align 8"
         known := known.insert j (kf, e)
         keyOf := keyOf.insert j kk
-    for (a, j) in args.zipIdx do
-      if let .var v := a then
-        if !known.contains j then
-          if let some kn := F.known[v]? then
-            known := known.insert j kn
-            if let some kk := F.keyOf[v]? then keyOf := keyOf.insert j kk
     let pre ← freshLabel "in"
     let mut frames : Array Frame := #[]
     for c in G.clauses do
@@ -1551,6 +1691,22 @@ where
   /-- A label's scope: `thunk` given the label, a callable that when applied
   writes its argument into the scope's slot and unwinds to the scope. -/
   labelScope (F : Frame) (thunk : Atom) (p : String) (l : Laid) : E Bool := do
+    -- (A thunk that never reads its label: no scope to unwind to, the
+    -- thunk run, in place where it can be.)
+    if let .var c := thunk then
+      if let some (g, env) := F.known[c]? then
+        if let (some G, some s) := (P.fns[g]?, (P.sigs[g]?).join) then
+          if G.clauses.all (fun cl => (match cl.pats with | .bind :: _ => false | _ => true) && !tmUses 0 cl.body) then
+            let r := gives P F thunk l
+            let raw ← if ← smallFn g then do
+                let dummy ← entrySlot ⟨.callable, 16, 8⟩ "nolabel"
+                let k ← match ← calledKey F thunk [] with
+                  | some k => pure k
+                  | none => internKey g []
+                joined s.ret p fun slot leave => inlineAt g k env #[dummy] {} {} s.ret slot leave
+              else
+                callWith P F thunk [⟨.callable, 16, 8⟩] (fun _ => pure ["{ptr, ptr} zeroinitializer"]) l p false true
+            return ← settleCall r raw p l
     -- (Its identity: the next of this thread's scopes, counted in the
     -- module, never 0, and never the operations' mark.)
     let before ← fresh "scopes"
@@ -1661,7 +1817,9 @@ where
       | none => l
     let v ← entrySlot given "given"
     let r := gives P F thunk given
-    let raw ← call P F thunk [] given v false
+    let raw ← match ← inlined F thunk [] given v with
+      | some raw => pure raw
+      | none => call P F thunk [] given v false
     let s ← statusOf r raw
     let leaving ← freshLabel "raised"
     let normal ← freshLabel "completed"
@@ -1697,6 +1855,16 @@ where
         | some s => s.params
         | none => #[]
       let (pf, paySize, _) := tupleOf ps
+      if ← placeable tailOut arm l then
+        -- (Written in place: its arguments in slots of their own first.)
+        let mut slots : Array String := #[]
+        for (pl, (off, _)) in ps.toList.zip pf do
+          let q ← entrySlot pl "payload"
+          copyBytes q (← at_ pay off) pl.size
+          slots := slots.push q
+        if paySize > 0 then emit s!"call void @glo3_free(ptr {pay})"
+        if ← placed F tailOut p arm caps env slots l then emit s!"br label %{done}"
+        continue
       let armEnv ← tailEnv env size
       let given ← (ps.toList.zip pf).mapM fun (pl, (off, _)) => do
           let q ← at_ pay off
@@ -1720,6 +1888,11 @@ where
       emit "unreachable"
     else
       if let some x ← valueOf r raw then storeGiven v given x
+      if ← placeable tailOut hret l then
+        if ← placed F tailOut p hret caps env #[v] l then emit s!"br label %{done}"
+        label done
+        if tailOut.isSome then emit "unreachable"
+        return !(isNothing l)
       let retEnv ← tailEnv env size
       -- (What the thunk gave, from the scratch block after the captures.)
       let v ← if tailOut.isSome && given.size > 0 && (scalarTy given.lay).isNone then do
@@ -1756,7 +1929,7 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
   let nc := s.caps.size
   let ps := s.params.toList.zipIdx.map fun (l, j) => s!"{argTy l} %a{j}"
   let post := if sret s.ret then ["ptr %out"] else []
-  let head := s!"define internal fastcc {retTy s.ret} {name}({", ".intercalate (["ptr %env"] ++ ps ++ post)}){if spec.isEmpty then "" else " inlinehint"} \{"
+  let head := s!"define internal fastcc {retTy s.ret} {name}({", ".intercalate (["ptr %env"] ++ ps ++ post)}){if P.cold.contains fi then " cold noinline" else if spec.isEmpty then "" else " inlinehint"} \{"
   label "entry"
   -- The arguments and captures, in slots every clause reads.
   let shared ← slotsFor "s" (s.params ++ s.caps)
@@ -1768,6 +1941,10 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
   let (fields, _, _) := tupleOf s.caps
   for ((off, l), j) in fields.zipIdx do
     copyBytes shared[np + j]! (← at_ "%env" off) l.size
+  -- (Where a last call of itself goes back to.)
+  emit "br label %top"
+  label "top"
+  modify fun st => { st with self := if nc == 0 then some (name, shared.extract 0 np, s.params) else none }
   -- (Of a copy: the captures of each closure whose code it knows.)
   let mut known : Std.HashMap Nat (Nat × String) := {}
   let mut keyOf : Std.HashMap Nat Nat := {}
@@ -1822,7 +1999,7 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     | some s => s.params.size
     | none => 0
   let (esc, back) := escapingParams p
-  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, back, arity, fns := p.fns, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
+  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, back, arity, fns := p.fns, cold := divergingFns p, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
   -- (`main` calls its function: what it gives is the program's.)
   let entry ← match p.main with
     | .let_ (.closure f []) (.tail (.var 0) []) => pure f
