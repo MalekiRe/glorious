@@ -500,7 +500,9 @@ def lowered (C : Types) (p : Program) (kept : Option TypedJobs := none) : L (Pro
     else ofF.map fun (id, e) =>
       let j := ((sigs[d]?).getD []).findIdx? (·.sig == dropSig e.sig)
       (id, (j.map (T.at d)).getD d)
-  let names := p.names ++ (copies.map fun fn => (p.names[fn]?).getD "").toArray
+  -- (A copy is numbered after every function, callables' too, which may
+  -- have no name: its name is put after theirs.)
+  let names := p.names ++ Array.replicate (p.fns.size - p.names.size) "" ++ (copies.map fun fn => (p.names[fn]?).getD "").toArray
   let found := boxOrder.filterMap fun k => (boxes[k]?).map fun l => (k, l)
   pure ({ p with fns := fns.toArray, sigs := fnSigs.toArray, main := main.mapFns resolve, drops, names, mainLays, boxes := found }, copies, made)
 

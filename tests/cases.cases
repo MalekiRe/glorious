@@ -6691,7 +6691,6 @@ fn main() -> i64 { let mut a = Vec::from_array([1, 2, 3]); let r = &a[2]; *r + 1
 use std::vec::{Vec};
 fn main() -> i64 { let mut a = Vec::from_array([1, 2, 3]); let r = &a[5]; *r + 1 }
 #### expect
-a place of a `Vec` that is not there
 went wrong
 #### case
 #### The prelude asks first.

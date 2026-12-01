@@ -746,7 +746,11 @@ def Compiled.lower (kept : Option Lower.TypedJobs) (c : Compiled) : Except Strin
   match Trace.timed "lower by types" fun _ => (Lower.lowered C c.core kept).run' {} with
   | .ok (core, copies, typedMade) =>
     pure { c with core, checked := c.core, lowered := true, made := { c.made with typed := typedMade }
-                  fnNames := c.fnNames ++ (copies.map fun fn => (c.fnNames[fn]?).getD "").toArray }
+                  -- (A copy is numbered after every function of the program,
+                  -- its callables' too, which have no names: its name is
+                  -- put after theirs.)
+                  fnNames := c.fnNames ++ Array.replicate (c.core.fns.size - c.fnNames.size) ""
+                    ++ (copies.map fun fn => (c.fnNames[fn]?).getD "").toArray }
   | .error e => throw s!"the program is not lowered by its types ({e}); this is a compiler defect"
 
 /-- Parse, check and elaborate a program together with the prelude, find its
