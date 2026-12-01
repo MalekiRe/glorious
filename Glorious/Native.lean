@@ -674,7 +674,9 @@ where
     | .call f args body =>
       let (out, held) := given known out held n f args
       go result (n + 1) known out held body
-    | .tail f args => given known out held result f args
+    -- (What is given to the call in the activation's place outlives the
+    -- frame: the callee goes on in its stead.)
+    | .tail _ args => (out.insertMany (vars args), held)
     | .host _ args body | .mem _ args body | .perform _ args body => go result (n + 1) known (out.insertMany (vars args)) held body
     | .raise _ args => (out.insertMany (vars args), held)
     -- (A handler's captures are in a slot of this frame, and what a scope
