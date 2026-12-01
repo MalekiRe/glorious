@@ -64,32 +64,10 @@ trait Ord: Eq {
 impl<'a, T> Eq for &'a T where T: Eq { fn ==(a: &'a T, b: &'a T) -> Bool { eq(a, b) } }
 impl<'a, T> Ord for &'a T where T: Ord { fn <(a: &'a T, b: &'a T) -> Bool { lt(a, b) } }
 
-impl Add for i64 { type Output = i64; fn +(a: i64, b: i64) -> i64 { int_add(a, b) } }
-impl Sub for i64 { fn -(a: i64, b: i64) -> i64 { int_sub(a, b) } }
-impl Mul for i64 { fn *(a: i64, b: i64) -> i64 { int_mul(a, b) } }
-impl Div for i64 { fn /(a: i64, b: i64) -> i64 { int_div(a, b) } }
-impl Rem for i64 { fn %(a: i64, b: i64) -> i64 { int_rem(a, b) } }
-impl Neg for i64 { fn negate(a: i64) -> i64 { int_sub(0, a) } }
-impl Bits for i64 {
-    fn bit_and(a: i64, b: i64) -> i64 { int_and(a, b) }
-    fn bit_or(a: i64, b: i64) -> i64 { int_or(a, b) }
-    fn bit_xor(a: i64, b: i64) -> i64 { int_xor(a, b) }
-    fn shl(a: i64, n: i64) -> i64 { int_shl(a, n) }
-    fn shr(a: i64, n: i64) -> i64 { int_shr(a, n) }
-}
-// The next whole number: what a range counts by.
+// The next whole number: what a range counts by. (`i64`'s operations, as
+// every other type of whole numbers', are written out for it in
+// `Prelude.wholeNumber`.)
 trait Step { fn step_up(Self) -> Self }
-impl Step for i64 { fn step_up(a: i64) -> i64 { int_add(a, 1) } }
-impl Eq for i64 {
-    fn ==(a: i64, b: i64) -> Bool { bool(int_eq(a, b)) }
-    fn !=(a: i64, b: i64) -> Bool { not bool(int_eq(a, b)) }
-}
-impl Ord for i64 {
-    fn <(a: i64, b: i64) -> Bool { bool(int_lt(a, b)) }
-    fn >(a: i64, b: i64) -> Bool { bool(int_lt(b, a)) }
-    fn <=(a: i64, b: i64) -> Bool { not bool(int_lt(b, a)) }
-    fn >=(a: i64, b: i64) -> Bool { not bool(int_lt(a, b)) }
-}
 
 // A tuple, by its length: the first of it and the rest, or none. What an
 // implementation for every length spreads of a list of values, `let (h,

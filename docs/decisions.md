@@ -9054,3 +9054,10 @@ entity is an `Option<usize>`, a node's running thread an `Option`), and its
 entity indices are `usize`. `Entity::PLACEHOLDER` is an entity no world has
 (Bevy's), not a marker the ECS tests for.
 
+`i64` is a scalar like the rest in the prelude: its operations, `Step`,
+`ToInt`, `Whole`, `Clone`, `Display` and `Debug` come from the one
+template every whole-number type's do (`Prelude.wholeNumber`), and the
+machine's tests (`ctorIs`, `int_lt`, `int_eq`) give an `i32` everywhere,
+the checker's type included. Core keeps a 64-bit signed word (`Ty.int`) as
+`i64`'s representation; it names no language type of its own.
+

@@ -73,8 +73,7 @@ impl Whole for {t} \{
 impl Display for {t} \{ fn fmt(x: &{t}, out: &mut Formatter) \{ {shown} } }
 impl Debug for {t} \{ fn fmt(x: &{t}, out: &mut Formatter) \{ {shown} } }
 impl Clone for {t} \{ fn clone(v: &{t}) -> {t} \{ *v } }
-fn {t}(n: i64) -> {t} {test s!"n as {t}"}
-"
+{if t == "i64" then "" else s!"fn {t}(n: i64) -> {t} {test s!"n as {t}"}\n"}"
 
 /-- Each scalar type's value written as a whole number (what the elaborator
 makes a literal of the type with, `Syntax.scalarMakers`); a float's and a
@@ -85,8 +84,8 @@ private def casts : String :=
 
 /-- The scalar types: what each has. -/
 private def scalars : String :=
-  (include_str "../library/prelude/scalars.glorious") ++ String.join ((Syntax.scalars.filterMap fun (t, width) => width.map fun w =>
-    wholeNumber t w))
+  (include_str "../library/prelude/scalars.glorious") ++ String.join ((("i64", some 64) :: Syntax.scalars).filterMap fun (t, width) => width.map fun w =>
+    wholeNumber t w)
 
 /-- A `[T; N]` as a tuple of its elements, for each length up to eight: what
 `let [a, b, c] = xs` takes `xs` apart with. Written out for each length,

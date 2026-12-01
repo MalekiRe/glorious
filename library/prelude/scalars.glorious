@@ -7,7 +7,6 @@
 // The `i64` a whole number or a character is; of a floating point number,
 // what is before its point.
 trait ToInt { fn int(Self) -> i64 }
-impl ToInt for i64 { fn int(x: i64) -> i64 { x } }
 
 // A whole number of one type as one of another, `let b: u8 = to(n)`, if it
 // fits: through the widest type, which holds every value but the upper half
@@ -15,10 +14,6 @@ impl ToInt for i64 { fn int(x: i64) -> i64 { x } }
 trait Whole {
     fn whole(Self) -> i128
     fn of_whole(i128) -> Self
-}
-impl Whole for i64 {
-    fn whole(x: i64) -> i128 { (x as i128) }
-    fn of_whole(n: i128) -> i64 { n as i64 }
 }
 impl Whole for char {
     fn whole(c: char) -> i128 { (char_bits(c) as i128) }
@@ -540,7 +535,6 @@ trait Clone { fn clone(value: &Self) -> Self }
 // is written or borrowed `&mut` (a `Mut<T>` as its `T`).
 trait Deref { type Target; fn deref(value: &Self) -> &Target }
 trait DerefMut { type Target; fn deref_mut(value: &mut Self) -> &mut Target }
-impl Clone for i64 { fn clone(v: &i64) -> i64 { *v } }
 impl Clone for char { fn clone(v: &char) -> char { *v } }
 impl Clone for f64 { fn clone(v: &f64) -> f64 { *v } }
 impl Clone for f32 { fn clone(v: &f32) -> f32 { *v } }

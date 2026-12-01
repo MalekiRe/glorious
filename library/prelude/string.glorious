@@ -400,8 +400,6 @@ impl<'a, T> Debug for &'a mut T where T: Debug { fn fmt(r: &&'a mut T, out: &mut
 // its digits.
 fn write_whole(out: &mut Formatter, n: i128) { let mut s = String::new(); push_whole(&mut s, n); Formatter::write_string(out, &s) }
 fn write_unsigned(out: &mut Formatter, n: u128) { let mut s = String::new(); push_unsigned(&mut s, n); Formatter::write_string(out, &s) }
-impl Display for i64 { fn fmt(n: &i64, out: &mut Formatter) { write_whole(out, *n as i128) } }
-impl Debug for i64 { fn fmt(n: &i64, out: &mut Formatter) { write_whole(out, *n as i128) } }
 impl Display for char { fn fmt(c: &char, out: &mut Formatter) { Formatter::write_char(out, *c) } }
 impl Debug for char {
     fn fmt(c: &char, out: &mut Formatter) {

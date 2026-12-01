@@ -746,7 +746,8 @@ partial def inferExprCall (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :=
       let inner ← freshTy
       unifyAt "a pattern that binds by reference" (.ref (← freshTy) inner (← freshCap))
         (← inferPlace scope amb r)
-      return .int
+      -- (1 or 0, as every test of the machine's gives: an `i32`.)
+      return .con (.builtin "i32") []
     -- What the clauses of such a callable ask of the values they are given,
     -- as patterns: these have to cover every case, and say what the types
     -- are. A value written `*r` is what the reference points to.
