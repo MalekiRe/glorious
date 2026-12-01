@@ -98,14 +98,32 @@ pub extern "C" fn glo3_wrong() -> ! {
     std::process::exit(2)
 }
 
-/// A block of `size` bytes at a multiple of `align`, never freed (yet).
+extern "C" {
+    fn malloc(size: usize) -> *mut std::ffi::c_void;
+    fn posix_memalign(at: *mut *mut std::ffi::c_void, align: usize, size: usize) -> i32;
+    fn free(at: *mut std::ffi::c_void);
+}
+
+/// A block of `size` bytes at a multiple of `align`, from C's allocator:
+/// `glo3_free` gives it back knowing only where it is.
 #[no_mangle]
 pub extern "C" fn glo3_alloc(size: i64, align: i64) -> *mut u8 {
-    let layout = std::alloc::Layout::from_size_align(size.max(1) as usize, align.max(1) as usize).expect("a block");
-    // SAFETY: the layout's size is not zero.
-    let p = unsafe { std::alloc::alloc(layout) };
+    let size = size.max(1) as usize;
+    let align = align.max(1) as usize;
+    let p = if align <= 16 {
+        // SAFETY: C's allocator, of a size that is not zero; its blocks are
+        // at a multiple of 16.
+        unsafe { malloc(size) }.cast::<u8>()
+    } else {
+        let mut p = std::ptr::null_mut();
+        // SAFETY: `align` is a power of two at least a pointer's size.
+        if unsafe { posix_memalign(&mut p, align, size) } != 0 {
+            p = std::ptr::null_mut();
+        }
+        p.cast::<u8>()
+    };
     if p.is_null() {
-        std::alloc::handle_alloc_error(layout)
+        std::alloc::handle_alloc_error(std::alloc::Layout::from_size_align(size, align).expect("a block"))
     }
     p
 }
@@ -244,10 +262,13 @@ pub extern "C" fn glo3_float(op: i64, a: i128, b: i128) -> i128 {
     }
 }
 
-/// A block given back (`MemOp::Free`): left alone, as the blocks the code
-/// makes are (yet).
+/// A block given back (`MemOp::Free`, an operation's arguments once its arm
+/// has them): to C's allocator, which made it (`glo3_alloc`).
 #[no_mangle]
-pub extern "C" fn glo3_free(_at: *mut u8) {}
+pub extern "C" fn glo3_free(at: *mut u8) {
+    // SAFETY: `at` is null or a block `glo3_alloc` made, given back once.
+    unsafe { free(at.cast()) }
+}
 
 // ---------------------------------------------------------------- unwinding
 

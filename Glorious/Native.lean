@@ -1696,16 +1696,23 @@ where
       let ps := match (P.sigs[arm]?).join with
         | some s => s.params
         | none => #[]
-      let (pf, _, _) := tupleOf ps
+      let (pf, paySize, _) := tupleOf ps
       let armEnv ← tailEnv env size
-      let raw ← callCode P (some arm) s!"@f{arm}" armEnv ps.toList (fun ps => (ps.zip pf).mapM fun (pl, (off, _)) => do
+      let given ← (ps.toList.zip pf).mapM fun (pl, (off, _)) => do
           let q ← at_ pay off
           match scalarTy pl.lay with
           | some ty =>
             let x ← fresh
             emit s!"{x} = load {ty}, ptr {q}, align 1"
             pure s!"{ty} {x}"
-          | none => pure s!"ptr {q}") l dest tailOut.isSome false
+          | none => pure s!"ptr {q}"
+      -- (The arguments' block given back once the arm has them: before the
+      -- call where they are all read; after it, where it is not the last.)
+      -- (Of nothing, there is no block: `raise`.)
+      let read := ps.all fun pl => (scalarTy pl.lay).isSome
+      if read && paySize > 0 then emit s!"call void @glo3_free(ptr {pay})"
+      let raw ← callCode P (some arm) s!"@f{arm}" armEnv ps.toList (fun _ => pure given) l dest tailOut.isSome false
+      if !read && paySize > 0 && tailOut.isNone then emit s!"call void @glo3_free(ptr {pay})"
       if ← finish (((P.sigs[arm]?).join.map (·.ret)).getD l) raw then
         emit s!"br label %{done}"
     label normal
@@ -1749,7 +1756,7 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
   let nc := s.caps.size
   let ps := s.params.toList.zipIdx.map fun (l, j) => s!"{argTy l} %a{j}"
   let post := if sret s.ret then ["ptr %out"] else []
-  let head := s!"define internal fastcc {retTy s.ret} {name}({", ".intercalate (["ptr %env"] ++ ps ++ post)}) \{"
+  let head := s!"define internal fastcc {retTy s.ret} {name}({", ".intercalate (["ptr %env"] ++ ps ++ post)}){if spec.isEmpty then "" else " inlinehint"} \{"
   label "entry"
   -- The arguments and captures, in slots every clause reads.
   let shared ← slotsFor "s" (s.params ++ s.caps)
@@ -1863,7 +1870,7 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
   let decls := #[
     "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
     "declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)",
-    "declare void @glo3_free(ptr)",
+    "declare void @glo3_free(ptr allocptr nocapture) allockind(\"free\") \"alloc-family\"=\"glo3\"",
     "declare void @glo3_flush()",
     "declare i32 @fflush(ptr)",
     "declare double @llvm.sqrt.f64(double)",
