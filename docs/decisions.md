@@ -9042,3 +9042,15 @@ asked of with one (`{ x => x + 1 }` is of one type). Programs written for
 decides it (overlapping implementations, `Wrap<i64>` beside `Wrap<T>`),
 write `5i64`.
 
+Lengths, indices and ranges are `usize` throughout the library, as Rust's
+are: `len`, `v[i]`, `get`, `insert`, `remove`, `with_capacity`, slices'
+and texts' places, `count`, `position`, `enumerate`, I/O byte counts.
+`range(a, b)` is of any whole-number type (`Step`, the next number), so
+`range(0, v.len())` counts in `usize` and `range(0, 10)` in `i32`. A `[T; N]`'s
+`N::VALUE` stays an `i64` constant, made a `usize` where it is a length. A
+library function that has to give back "no place" gives an `Option`, not
+`-1`; covey's ECS keeps no sentinel values either (a column's slot of an
+entity is an `Option<usize>`, a node's running thread an `Option`), and its
+entity indices are `usize`. `Entity::PLACEHOLDER` is an entity no world has
+(Bevy's), not a marker the ECS tests for.
+

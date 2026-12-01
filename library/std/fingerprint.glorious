@@ -16,10 +16,10 @@ fn byte(n: i64) -> u8 { to(bit_and(n, 255)) }
 fn le_onto(out: &mut Vec<u8>, n: i64, count: i64) {
     if(count == 0) { () } else { Vec::push(out, byte(n)); tail le_onto(out, shr(n, 8), count - 1) }
 }
-fn all_onto<'a>(out: &mut Vec<u8>, bytes: &'a [u8], i: i64) {
+fn all_onto<'a>(out: &mut Vec<u8>, bytes: &'a [u8], i: usize) {
     match(bytes.get(i)) { Some(b) => Vec::push(out, *b); tail all_onto(out, bytes, i + 1), None => () }
 }
-fn each_onto<A>(out: &mut Vec<u8>, bytes: &A, i: i64) where A: Indexed<Element = u8> {
+fn each_onto<A>(out: &mut Vec<u8>, bytes: &A, i: usize) where A: Indexed<Element = u8> {
     match(element(bytes, i)) { Some(b) => Vec::push(out, *b); tail each_onto(out, bytes, i + 1), None => () }
 }
 
@@ -47,7 +47,7 @@ impl Hasher {
         high * 4294967296u64 + low
     }
 }
-fn write_from<'a>(h: &mut Hasher, bytes: &'a [u8], i: i64) {
+fn write_from<'a>(h: &mut Hasher, bytes: &'a [u8], i: usize) {
     match(bytes.get(i)) { Some(b) => Hasher::write_u8(h, *b); write_from(h, bytes, i + 1), None => () }
 }
 fn write_le(h: &mut Hasher, n: i64, count: i64) {
@@ -58,7 +58,7 @@ fn write_le(h: &mut Hasher, n: i64, count: i64) {
 
 fn iv() -> [i64; 8] { [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225] }
 
-fn g(state: [i64; 16], a: i64, b: i64, c: i64, d: i64, mx: i64, my: i64) -> [i64; 16] {
+fn g(state: [i64; 16], a: usize, b: usize, c: usize, d: usize, mx: i64, my: i64) -> [i64; 16] {
     let mut s = state;
     s[a] = low32(s[a] + s[b] + mx);
     s[d] = rotr(bit_xor(s[d], s[a]), 16);
@@ -100,14 +100,14 @@ fn compress(cv: [i64; 8], block: [i64; 16], counter: i64, length: i64, flags: i6
 }
 fn first8(s: [i64; 16]) -> [i64; 8] { [s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]] }
 
-fn byte_at(bytes: &Vec<u8>, i: i64, end: i64) -> i64 { if(i < end) { int(bytes[i]) } else { 0 } }
-fn word_at(bytes: &Vec<u8>, at: i64, end: i64) -> i64 {
+fn byte_at(bytes: &Vec<u8>, i: usize, end: usize) -> i64 { if(i < end) { int(bytes[i]) } else { 0 } }
+fn word_at(bytes: &Vec<u8>, at: usize, end: usize) -> i64 {
     byte_at(bytes, at, end) + shl(byte_at(bytes, at + 1, end), 8) + shl(byte_at(bytes, at + 2, end), 16)
         + shl(byte_at(bytes, at + 3, end), 24)
 }
 // The sixteen words of the block at a place, with nothing past the end.
-fn words_from(bytes: &Vec<u8>, at: i64, end: i64) -> [i64; 16] {
-    let w = fn(i: i64) -> i64 { word_at(bytes, at + 4 * i, end) };
+fn words_from(bytes: &Vec<u8>, at: usize, end: usize) -> [i64; 16] {
+    let w = fn(i: usize) -> i64 { word_at(bytes, at + 4 * i, end) };
     [w(0), w(1), w(2), w(3), w(4), w(5), w(6), w(7), w(8), w(9), w(10), w(11), w(12), w(13), w(14), w(15)]
 }
 
@@ -118,12 +118,12 @@ struct Out { cv: [i64; 8], block: [i64; 16], counter: i64, length: i64, flags: i
 fn chaining(o: &Out) -> [i64; 8] { first8(compress(o.cv, o.block, o.counter, o.length, o.flags)) }
 
 // A chunk of up to 1024 bytes, block by block; `first` is 1 until one is done.
-fn chunk_out(bytes: &Vec<u8>, at: i64, end: i64, counter: i64, cv: [i64; 8], first: i64) -> Out {
+fn chunk_out(bytes: &Vec<u8>, at: usize, end: usize, counter: i64, cv: [i64; 8], first: i64) -> Out {
     if(end - at > 64) {
         let next = first8(compress(cv, words_from(bytes, at, end), counter, 64, first));
         chunk_out(bytes, at + 64, end, counter, next, 0)
     } else {
-        Out { cv: cv, block: words_from(bytes, at, end), counter: counter, length: end - at, flags: first + 2 }
+        Out { cv: cv, block: words_from(bytes, at, end), counter: counter, length: (end - at) as i64, flags: first + 2 }
     }
 }
 
@@ -151,7 +151,7 @@ fn fold_up(stack: Stack, out: Out) -> Out {
     match(stack) { Bottom => out, On(left, rest) => fold_up(rest, joined(left, chaining(&out))) }
 }
 
-fn chunks(bytes: &Vec<u8>, at: i64, end: i64, counter: i64, stack: Stack) -> Out {
+fn chunks(bytes: &Vec<u8>, at: usize, end: usize, counter: i64, stack: Stack) -> Out {
     if(end - at > 1024) {
         let cv = chaining(&chunk_out(bytes, at, at + 1024, counter, iv(), 1));
         chunks(bytes, at + 1024, end, counter + 1, add_chunk(stack, cv, counter + 1))
@@ -175,7 +175,7 @@ pub struct Digest256 { bytes: [u8; 32] }
 
 // The first thirty-two bytes, as a digest's.
 fn digest_bytes<A>(bytes: &A) -> [u8; 32] where A: Indexed<Element = u8> {
-    let b = fn(i: i64) -> u8 { *element_at(bytes, i) };
+    let b = fn(i: usize) -> u8 { *element_at(bytes, i) };
     [b(0), b(1), b(2), b(3), b(4), b(5), b(6), b(7), b(8), b(9), b(10), b(11), b(12), b(13), b(14), b(15),
      b(16), b(17), b(18), b(19), b(20), b(21), b(22), b(23), b(24), b(25), b(26), b(27), b(28), b(29), b(30), b(31)]
 }
@@ -224,7 +224,7 @@ impl FingerprintWriter {
         let mut bytes = start.as_bytes().to_vec();
         Vec::push(&mut bytes, 0u8);
         le_onto(&mut bytes, int(schema), 4);
-        le_onto(&mut bytes, Vec::len(&name), 8);
+        le_onto(&mut bytes, Vec::len(&name) as i64, 8);
         each_onto(&mut bytes, &name, 0);
         Self { bytes: bytes }
     }
@@ -232,12 +232,12 @@ impl FingerprintWriter {
     pub fn u32(value: &mut Self, input: u32) { le_onto(&mut value.bytes, int(input), 4) }
     pub fn u64(value: &mut Self, input: u64) { le_onto(&mut value.bytes, int(input), 8) }
     pub fn bytes<'a>(value: &mut Self, bytes: &'a [u8]) {
-        le_onto(&mut value.bytes, bytes.len(), 8);
+        le_onto(&mut value.bytes, bytes.len() as i64, 8);
         all_onto(&mut value.bytes, bytes, 0)
     }
     pub fn text(value: &mut Self, text: &str) {
         let written = text.as_bytes().to_vec();
-        le_onto(&mut value.bytes, Vec::len(&written), 8);
+        le_onto(&mut value.bytes, Vec::len(&written) as i64, 8);
         each_onto(&mut value.bytes, &written, 0)
     }
     pub fn digest(value: &mut Self, digest: &Digest256) { each_onto(&mut value.bytes, &digest.bytes, 0) }

@@ -1,6 +1,6 @@
 // Texts by number, and places in them by line, as the library specification
 // has them (25.1). Places are bytes of the text as UTF-8, counted from
-// nothing, as lines and columns are; they are `i64`.
+// nothing, as lines and columns are; they are `usize`.
 
 use std::value::{Rejected};
 use std::text::{from_utf8};
@@ -13,21 +13,21 @@ impl SourceId {
     pub fn to_u32(value: Self) -> u32 { value.0 }
 }
 // A stretch of a text: from one place up to, not including, another.
-pub struct SourceSpan { pub source: SourceId, pub start: i64, pub end: i64 }
-pub struct SourceLocation { pub source: SourceId, pub line: i64, pub column_bytes: i64 }
+pub struct SourceSpan { pub source: SourceId, pub start: usize, pub end: usize }
+pub struct SourceLocation { pub source: SourceId, pub line: usize, pub column_bytes: usize }
 // A place as editors count it: the column in units of UTF-16.
-pub struct Utf16Location { pub line: i64, pub column_units: i64 }
+pub struct Utf16Location { pub line: usize, pub column_units: usize }
 pub enum SourceError { UnknownSource, InvalidRange, InvalidBoundary, IndexOverflow }
 
-struct Source { name: String, bytes: Vec<u8>, lines: Vec<i64> }
+struct Source { name: String, bytes: Vec<u8>, lines: Vec<usize> }
 
 // Texts, each given a number when it is put in. It reads no files.
 pub struct SourceMap { sources: Vec<Source> }
 
-fn byte_at(bytes: &Vec<u8>, i: i64) -> i64 { match(element(bytes, i)) { Some(b) => int(*b), None => 0 } }
+fn byte_at(bytes: &Vec<u8>, i: usize) -> i64 { match(element(bytes, i)) { Some(b) => int(*b), None => 0 } }
 
 // Where each line starts: after each end of line, and at the start.
-fn line_starts(bytes: &Vec<u8>, i: i64, out: &mut Vec<i64>) {
+fn line_starts(bytes: &Vec<u8>, i: usize, out: &mut Vec<usize>) {
     if(i >= len_at(bytes)) { () } else {
         if(byte_at(bytes, i) == 10) { Vec::push(out, i + 1) } else { () };
         tail line_starts(bytes, i + 1, out)
@@ -37,12 +37,12 @@ fn line_starts(bytes: &Vec<u8>, i: i64, out: &mut Vec<i64>) {
 
 // Is a place between two characters, and not inside one? A byte that goes
 // on a character begun before it is `10` and six bits.
-fn on_boundary(bytes: &Vec<u8>, at: i64) -> Bool {
+fn on_boundary(bytes: &Vec<u8>, at: usize) -> Bool {
     if(at == len_at(bytes)) { true } else { let b = byte_at(bytes, at); b < 128 or { b >= 192 } }
 }
 
 // The last line that starts at or before a place.
-fn line_of(lines: &Vec<i64>, at: i64, low: i64, high: i64) -> i64 {
+fn line_of(lines: &Vec<usize>, at: usize, low: usize, high: usize) -> usize {
     if(low + 1 >= high) { low } else {
         let mid = (low + high) / 2;
         match(element(lines, mid)) {
@@ -52,11 +52,11 @@ fn line_of(lines: &Vec<i64>, at: i64, low: i64, high: i64) -> i64 {
     }
 }
 
-fn int_at(items: &Vec<i64>, i: i64) -> i64 { match(element(items, i)) { Some(n) => *n, None => 0 } }
+fn int_at(items: &Vec<usize>, i: usize) -> usize { match(element(items, i)) { Some(n) => *n, None => 0 } }
 
 // How many units of UTF-16 the characters from one place to another are: a
 // character of four bytes is two, any other one.
-fn units_between(bytes: &Vec<u8>, at: i64, end: i64, units: i64) -> i64 {
+fn units_between(bytes: &Vec<u8>, at: usize, end: usize, units: usize) -> usize {
     if(at >= end) { units } else {
         let b = byte_at(bytes, at);
         if(b < 128) { tail units_between(bytes, at + 1, end, units + 1) } else {
@@ -70,14 +70,14 @@ fn units_between(bytes: &Vec<u8>, at: i64, end: i64, units: i64) -> i64 {
 
 // The place so many units of UTF-16 on from another, if that is between
 // two characters and before a limit.
-fn after_units(bytes: &Vec<u8>, at: i64, limit: i64, units: i64) -> Option<i64> {
+fn after_units(bytes: &Vec<u8>, at: usize, limit: usize, units: usize) -> Option<usize> {
     if(units == 0) { Some(at) } else {
         if(units < 0 or { at >= limit }) { None } else {
             let b = byte_at(bytes, at);
             if(b < 128) { tail after_units(bytes, at + 1, limit, units - 1) } else {
                 if(b < 224) { tail after_units(bytes, at + 2, limit, units - 1) } else {
                     if(b < 240) { tail after_units(bytes, at + 3, limit, units - 1) }
-                    else { tail after_units(bytes, at + 4, limit, units - 2) }
+                    else { if(units < 2) { None } else { tail after_units(bytes, at + 4, limit, units - 2) } }
                 }
             }
         }
@@ -86,7 +86,7 @@ fn after_units(bytes: &Vec<u8>, at: i64, limit: i64, units: i64) -> Option<i64> 
 
 impl SourceMap {
     pub fn new() -> Self { Self { sources: Vec::new() } }
-    pub fn len(m: &Self) -> i64 { len_at(&m.sources) }
+    pub fn len(m: &Self) -> usize { len_at(&m.sources) }
     pub fn insert(m: &mut Self, name: &str, text: &str) -> Result<SourceId, Rejected<(String, String), SourceError>> {
         let n = len_at(&m.sources);
         if(n > 4294967295) { Err(Rejected { value: (String::from(name), String::from(text)), error: SourceError::IndexOverflow }) } else {
@@ -98,7 +98,7 @@ impl SourceMap {
             Ok(SourceId(to(n)))
         }
     }
-    fn source<'a>(m: &'a Self, id: SourceId) -> Option<&'a Source> { element(&m.sources, int(id.0)) }
+    fn source<'a>(m: &'a Self, id: SourceId) -> Option<&'a Source> { element(&m.sources, to(id.0)) }
     pub fn name<'a>(m: &'a Self, id: SourceId) -> Option<&'a str> {
         match(SourceMap::source(m, id)) { Some(s) => Some(String::as_str(&s.name)), None => None }
     }
@@ -121,7 +121,7 @@ impl SourceMap {
         }
     }
     // The line a place is on, and how many bytes into it.
-    pub fn locate(m: &Self, id: SourceId, offset: i64) -> Result<SourceLocation, SourceError> {
+    pub fn locate(m: &Self, id: SourceId, offset: usize) -> Result<SourceLocation, SourceError> {
         match(SourceMap::source(m, id)) {
             None => Err(SourceError::UnknownSource),
             Some(s) =>
@@ -133,7 +133,7 @@ impl SourceMap {
                 }
         }
     }
-    pub fn to_utf16(m: &Self, id: SourceId, offset: i64) -> Result<Utf16Location, SourceError> {
+    pub fn to_utf16(m: &Self, id: SourceId, offset: usize) -> Result<Utf16Location, SourceError> {
         match(SourceMap::locate(m, id, offset)) {
             Err(e) => Err(e),
             Ok(at) => match(SourceMap::source(m, id)) {
@@ -144,7 +144,7 @@ impl SourceMap {
     }
     // The place a line and a column of UTF-16 are: not one inside a
     // character that is two units, nor past the line's end.
-    pub fn from_utf16(m: &Self, id: SourceId, location: Utf16Location) -> Result<i64, SourceError> {
+    pub fn from_utf16(m: &Self, id: SourceId, location: Utf16Location) -> Result<usize, SourceError> {
         match(SourceMap::line_range(m, id, location.line)) {
             Err(e) => Err(e),
             Ok((start, end)) => match(SourceMap::source(m, id)) {
@@ -157,7 +157,7 @@ impl SourceMap {
         }
     }
     // Where a line starts and where it ends, its end of line not counted.
-    pub fn line_range(m: &Self, id: SourceId, line: i64) -> Result<(i64, i64), SourceError> {
+    pub fn line_range(m: &Self, id: SourceId, line: usize) -> Result<(usize, usize), SourceError> {
         match(SourceMap::source(m, id)) {
             None => Err(SourceError::UnknownSource),
             Some(s) =>

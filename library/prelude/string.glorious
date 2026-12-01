@@ -5,7 +5,7 @@ struct String { bytes: Vec<u8> }
 
 impl String {
     pub fn new() -> Self { Self { bytes: Vec::new() } }
-    pub fn with_capacity(capacity: i64) -> Self { Self { bytes: Vec::with_capacity(capacity) } }
+    pub fn with_capacity(capacity: usize) -> Self { Self { bytes: Vec::with_capacity(capacity) } }
     // Of borrowed text, its bytes copied: `String::from("abc")`.
     pub fn from(text: &str) -> Self { let mut s = String::new(); String::push_str(&mut s, text); s }
     pub fn from_str(text: &str) -> Self { String::from(text) }
@@ -24,9 +24,9 @@ impl String {
         while({ i < Vec::len(&other.bytes) }) { Vec::push(&mut value.bytes, *Vec::index(&other.bytes, i)); i = i + 1 }
     }
     // How many bytes.
-    pub fn len(value: &Self) -> i64 { Vec::len(&value.bytes) }
+    pub fn len(value: &Self) -> usize { Vec::len(&value.bytes) }
     pub fn is_empty(value: &Self) -> Bool { Vec::len(&value.bytes) == 0 }
-    pub fn capacity(value: &Self) -> i64 { Vec::capacity(&value.bytes) }
+    pub fn capacity(value: &Self) -> usize { Vec::capacity(&value.bytes) }
     // Borrowed text's bytes put after these.
     pub fn push_str(value: &mut Self, text: &str) {
         let mut i = 0;
@@ -35,7 +35,7 @@ impl String {
     // A character, as UTF-8, put after these.
     pub fn push(value: &mut Self, c: char) { string_encode(char_bits(c), &mut value.bytes) }
     pub fn clear(value: &mut Self) { Vec::clear(&mut value.bytes) }
-    pub fn truncate(value: &mut Self, length: i64) { Vec::truncate(&mut value.bytes, length) }
+    pub fn truncate(value: &mut Self, length: usize) { Vec::truncate(&mut value.bytes, length) }
     // The text, borrowed where it is.
     pub fn as_str<'a>(value: &'a Self) -> &'a str {
         unsafe { str_at(ptr_mut_address(Vec::as_mut_ptr(&value.bytes)), Vec::len(&value.bytes)) }
@@ -72,17 +72,17 @@ fn string_encode(code: i64, out: &mut Vec<u8>) {
     }
 }
 // Are the bytes from a place on UTF-8?
-fn string_utf8_from(bytes: &&[u8], i: i64) -> Bool {
+fn string_utf8_from(bytes: &&[u8], i: usize) -> Bool {
     let n = bytes.len();
     if(i >= n) { true } else {
         let b0 = int(*element_at(bytes, i));
         let more = if(b0 < 128) { 0 } else { if(b0 < 192) { -1 } else { if(b0 < 224) { 1 } else { if(b0 < 240) { 2 } else { if(b0 < 248) { 3 } else { -1 } } } } };
-        if(more < 0 or { i + more >= n }) { false } else {
-            if(string_continued(bytes, i + 1, more)) { tail string_utf8_from(bytes, i + more + 1) } else { false }
+        if(more < 0 or { i + (more as usize) >= n }) { false } else {
+            if(string_continued(bytes, i + 1, more)) { tail string_utf8_from(bytes, i + (more as usize) + 1) } else { false }
         }
     }
 }
-fn string_continued(bytes: &&[u8], i: i64, left: i64) -> Bool {
+fn string_continued(bytes: &&[u8], i: usize, left: i64) -> Bool {
     if(left == 0) { true } else {
         let b = int(*element_at(bytes, i));
         if(b >= 128 and { b < 192 }) { tail string_continued(bytes, i + 1, left - 1) } else { false }
@@ -104,14 +104,14 @@ impl AsStr for String { fn as_str(s: &String) -> &str { String::as_str(s) } }
 impl<'a> StrRef<'a> {
     pub fn as_bytes(s: Self) -> &'a [u8] { unsafe { slice_at(ptr_mut_at(s.at), s.len) } }
     // The bytes from `from` up to `to`, which must be there.
-    pub fn slice(s: Self, from: i64, to: i64) -> &'a str {
-        if(from < 0 or { to > s.len } or { from > to }) { abort("a part of a text that is not there") } else { () };
-        unsafe { str_at((((s.at as i64) + from) as usize), to - from) }
+    pub fn slice(s: Self, from: usize, to: usize) -> &'a str {
+        if(to > s.len or { from > to }) { abort("a part of a text that is not there") } else { () };
+        unsafe { str_at(s.at + from, to - from) }
     }
     pub fn starts_with(s: Self, start: &str) -> Bool { start.len() <= s.len and { str_same_at(&s, &start, 0) } }
     pub fn ends_with(s: Self, end: &str) -> Bool { end.len() <= s.len and { str_same_at(&s, &end, s.len - end.len()) } }
     // Where another first is in it.
-    pub fn find(s: Self, part: &str) -> Option<i64> {
+    pub fn find(s: Self, part: &str) -> Option<usize> {
         let mut at = 0;
         let mut found = None;
         while({ found.is_none() and { at + part.len() <= s.len } }) {
@@ -171,7 +171,7 @@ impl<'a> StrRef<'a> {
     pub fn chars(s: Self) -> Chars<'a> { Chars { text: s, at: 0 } }
     pub fn to_uppercase(s: Self) -> String { str_mapped(&s, 97, 122, -32) }
     pub fn to_lowercase(s: Self) -> String { str_mapped(&s, 65, 90, 32) }
-    pub fn repeat(s: Self, n: i64) -> String {
+    pub fn repeat(s: Self, n: usize) -> String {
         let mut out = String::new();
         let mut i = 0;
         while({ i < n }) { String::push_str(&mut out, s); i = i + 1 };
@@ -196,7 +196,7 @@ impl<'a> StrRef<'a> {
     }
 }
 // Is another text there, from a place on?
-fn str_same_at(s: &StrRef, part: &StrRef, at: i64) -> Bool {
+fn str_same_at(s: &StrRef, part: &StrRef, at: usize) -> Bool {
     let mut i = 0;
     let mut same = true;
     while({ same and { i < part.len() } }) { same = s.byte(at + i) == part.byte(i); i = i + 1 };
@@ -216,7 +216,7 @@ fn str_mapped(s: &StrRef, low: i64, high: i64, by: i64) -> String {
 }
 
 // A text's characters, decoded from UTF-8 one at a time.
-struct Chars<'a> { text: &'a str, at: i64 }
+struct Chars<'a> { text: &'a str, at: usize }
 impl<'a> Chars<'a> {
     // The next character of bytes held in a `Vec`, read as its elements.
     fn next_typed(it: &mut Chars<'a>, bytes: &Vec<u8>) -> Option<char> {

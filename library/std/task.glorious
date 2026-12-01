@@ -42,7 +42,7 @@ pub fn yield_now() / {Yield<(), ()>} { yield(()) }
 
 // One step of each task still going, the first given first; then again
 // with those that gave way, until none is left.
-fn turns<T>(waiting: &mut VecDeque<(i64, Coroutine<(), (), T>)>, done: &mut Vec<(i64, T)>) where T: Use<[1, 1]> {
+fn turns<T>(waiting: &mut VecDeque<(usize, Coroutine<(), (), T>)>, done: &mut Vec<(usize, T)>) where T: Use<[1, 1]> {
     match(VecDeque::pop_front(waiting)) {
         Some((i, task)) => match(resume(task, ())) {
             GeneratorStep::Yielded { value: _, rest: more } => VecDeque::push_back(waiting, (i, more)); tail turns(waiting, done),
@@ -52,7 +52,7 @@ fn turns<T>(waiting: &mut VecDeque<(i64, Coroutine<(), (), T>)>, done: &mut Vec<
     }
 }
 
-fn numbered<T>(tasks: &mut IntoIter<Coroutine<(), (), T>>, waiting: &mut VecDeque<(i64, Coroutine<(), (), T>)>, done: &mut Vec<(i64, T)>, i: i64) where T: Use<[1, 1]> {
+fn numbered<T>(tasks: &mut IntoIter<Coroutine<(), (), T>>, waiting: &mut VecDeque<(usize, Coroutine<(), (), T>)>, done: &mut Vec<(usize, T)>, i: usize) where T: Use<[1, 1]> {
     match(next(tasks)) {
         Some(task) => VecDeque::push_back(waiting, (i, task)); tail numbered(tasks, waiting, done, i + 1),
         None => ()
@@ -60,10 +60,10 @@ fn numbered<T>(tasks: &mut IntoIter<Coroutine<(), (), T>>, waiting: &mut VecDequ
 }
 
 // What the task numbered `k` made taken out of what was made, as they ended.
-fn numbered_at<T>(done: &Vec<(i64, T)>, k: i64, j: i64) -> i64 {
+fn numbered_at<T>(done: &Vec<(usize, T)>, k: usize, j: usize) -> usize {
     if(j >= Vec::len(done)) { j } else { match(Vec::get(done, j)) { Some(pair) => if((*pair).0 == k) { j } else { tail numbered_at(done, k, j + 1) }, None => j } }
 }
-fn made<T>(done: &mut Vec<(i64, T)>, k: i64, n: i64, out: &mut Vec<T>) where T: Use<[1, 1]> {
+fn made<T>(done: &mut Vec<(usize, T)>, k: usize, n: usize, out: &mut Vec<T>) where T: Use<[1, 1]> {
     if(k >= n) { () } else {
         let at = numbered_at(&*done, k, 0);
         match(Vec::swap_remove(done, at)) {

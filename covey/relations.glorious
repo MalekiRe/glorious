@@ -146,5 +146,5 @@ fn main() -> i64 {
     fleet.world.relate(mite, ChildOf, drone);
     say(fleet.world.count<Hull>());
     fleet.world.despawn_linked<ChildOf>(carrier);
-    fleet.world.count<Hull>()
+    fleet.world.count<Hull>() as i64
 }

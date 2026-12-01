@@ -46,7 +46,7 @@ fn main() -> i64 {
     say_debug(names(&world, world.sources<InSquad>(beta)));
     say_debug(names(&world, world.sources<InSquad>(alpha)));
 
-    let mut first = 0 - 1;
+    let mut first = None;
     let mut grew = 0;
     let mut round = 0;
     let mut shown = false;
@@ -62,7 +62,7 @@ fn main() -> i64 {
         while({ d < 3 }) { discard(world.despawn(members[d])); d = d + 1 };
         discard(world.despawn(squad));
         let tables = world.archetype_count();
-        if(first < 0) { first = tables } else if(tables != first) { grew = grew + 1 } else { () };
+        if(first is Some(f)) { if(tables != f) { grew = grew + 1 } else { () } } else { first = Some(tables) };
         round = round + 1
     };
     say(grew);

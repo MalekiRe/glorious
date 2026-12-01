@@ -77,6 +77,9 @@ impl Bits for i64 {
     fn shl(a: i64, n: i64) -> i64 { int_shl(a, n) }
     fn shr(a: i64, n: i64) -> i64 { int_shr(a, n) }
 }
+// The next whole number: what a range counts by.
+trait Step { fn step_up(Self) -> Self }
+impl Step for i64 { fn step_up(a: i64) -> i64 { int_add(a, 1) } }
 impl Eq for i64 {
     fn ==(a: i64, b: i64) -> Bool { bool(int_eq(a, b)) }
     fn !=(a: i64, b: i64) -> Bool { not bool(int_eq(a, b)) }

@@ -22,9 +22,9 @@ fn chars_of(text: &str) -> Vec<char> {
     while({ more }) { match(it.next()) { Some(c) => Vec::push(&mut out, c), None => more = false } };
     out
 }
-fn jat(cs: &Vec<char>, i: i64) -> char { if(i < len_at(cs)) { cs[i] } else { '\u{0}' } }
-fn jskip(cs: &Vec<char>, i: i64) -> i64 { if(std::char::is_space(jat(cs, i))) { jskip(cs, i + 1) } else { i } }
-fn jstring(cs: &Vec<char>, i: i64) -> (String, i64) {
+fn jat(cs: &Vec<char>, i: usize) -> char { if(i < len_at(cs)) { cs[i] } else { '\u{0}' } }
+fn jskip(cs: &Vec<char>, i: usize) -> usize { if(std::char::is_space(jat(cs, i))) { jskip(cs, i + 1) } else { i } }
+fn jstring(cs: &Vec<char>, i: usize) -> (String, usize) {
     let mut out = String::new();
     let mut j = i + 1;
     while({ if(j < len_at(cs)) { jat(cs, j) != '"' } else { false } }) {
@@ -38,7 +38,7 @@ fn jstring(cs: &Vec<char>, i: i64) -> (String, i64) {
 }
 // A JSON value from `i`, and where it ends. (One function: what an array or
 // an object holds is read by it again.)
-fn jvalue(cs: &Vec<char>, i: i64) -> (Json, i64) {
+fn jvalue(cs: &Vec<char>, i: usize) -> (Json, usize) {
     let i = jskip(cs, i);
     let c = jat(cs, i);
     if(if(c == '[') { true } else { c == '{' }) {
@@ -229,22 +229,22 @@ fn reply_to(id: Json, result: Json) -> String { written(&object(Vec::from_array(
 fn tool_reply(id: Json, text: String, error: Bool) -> String {
     reply_to(id, object(Vec::from_array([("content", JArr(Vec::from_array([object(Vec::from_array([("type", jstr("text")), ("text", JStr(text))]))]))), ("isError", JBool(error))])))
 }
-fn place_of(labels: &Vec<&'static str>, name: &str) -> i64 {
-    let mut at = 0 - 1;
+fn place_of(labels: &Vec<&'static str>, name: &str) -> Option<usize> {
+    let mut at = None;
     let mut i = 0;
-    while({ i < len_at(labels) }) { let label = labels[i]; if(label == name) { at = i } else { () }; i = i + 1 };
+    while({ i < len_at(labels) }) { let label = labels[i]; if(label == name) { at = Some(i) } else { () }; i = i + 1 };
     at
 }
 fn entity_named<S>(world: &World<S>, text: &str) -> Option<Entity> {
     let parts = text.split("v");
     if(len_at(&parts) != 2) { None } else {
         match((parts[0].parse_int(), parts[1].parse_int())) {
-            (Some(index), Some(generation)) =>
+            (Some(index), Some(generation)) => if(index < 0) { None } else {
                 let all = world.entities();
                 let mut found = None;
                 let mut i = 0;
-                while({ i < len_at(&all) }) { if(if(all[i].index == index) { all[i].generation == generation } else { false }) { found = Some(all[i]) } else { () }; i = i + 1 };
-                found,
+                while({ i < len_at(&all) }) { if(if(all[i].index == index as usize) { all[i].generation == generation } else { false }) { found = Some(all[i]) } else { () }; i = i + 1 };
+                found },
             _ => None
         }
     }
@@ -304,7 +304,7 @@ impl<S, L> Session<S, L> {
                 }
         }
     }
-    fn emit_frames(session: &mut Self, app: &mut App<S, L>, at: i64, count: i64) where S: Edits<S> {
+    fn emit_frames(session: &mut Self, app: &mut App<S, L>, at: usize, count: i64) where S: Edits<S> {
         let mut k = 0;
         while({ k < count }) {
             let f = session.emits[at];
@@ -327,20 +327,20 @@ impl<S, L> Session<S, L> {
             let label = text_of(field(&args, "label"));
             let count = num_of(field(&args, "count"), 1);
             let at = place_of(&session.labels, label.as_str());
-            if(at < 0) { Err(String::from("no label `") + label.as_str() + "`: the labels are " + join(clone(&session.labels), ", ").as_str()) } else {
+            if(at is Some(at)) {
                 Session::emit_frames(session, app, at, count);
                 Ok(String::from("emitted `") + label.as_str() + "` " + count.to_string().as_str() + "x; now frame " + session.frame.to_string().as_str())
-            }
+            } else { Err(String::from("no label `") + label.as_str() + "`: the labels are " + join(clone(&session.labels), ", ").as_str()) }
         }
         else if(name == "step") {
             let label = text_of(field(&args, "label"));
             let at = place_of(&session.labels, label.as_str());
-            if(at < 0) { Err(String::from("no label `") + label.as_str() + "`") } else {
+            if(at is Some(at)) {
                 let f = session.steps[at];
                 let report = f(app);
                 let what = if(report.finished) { String::from("the pass finished") } else if(report.kind == 1) { String::from("system #") + report.index.to_string().as_str() } else { String::from("condition #") + report.index.to_string().as_str() };
                 Ok(String::from("step ") + report.index.to_string().as_str() + ": " + what.as_str())
-            }
+            } else { Err(String::from("no label `") + label.as_str() + "`") }
         }
         else if(name == "entity") {
             let id = text_of(field(&args, "id"));
@@ -401,7 +401,7 @@ impl<S, L> Session<S, L> {
             let label = text_of(field(&args, "label"));
             let frames = num_of(field(&args, "frames"), 1);
             let at = place_of(&session.labels, label.as_str());
-            if(at < 0) { Err(String::from("no label `") + label.as_str() + "`") } else {
+            if(at is Some(at)) {
                 // (A copy of the world to go back to; the edits made, the
                 // frames run, what came of it said, and the world put back.)
                 let saved = app.world.snapshot();
@@ -442,7 +442,7 @@ impl<S, L> Session<S, L> {
                 };
                 app.world = saved;
                 Ok(join(lines, "\n"))
-            }
+            } else { Err(String::from("no label `") + label.as_str() + "`") }
         }
         else if(name == "why_not") {
             let system = text_of(field(&args, "system"));

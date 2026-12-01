@@ -51,5 +51,5 @@ fn main() -> i64 {
     // Again: the value it had comes back, and nothing else goes.
     match(app.world.insert(e, Running(4))) { Some(r) => say(r.0), None => say(9) };
     say(has<Dead, _>(&app.world, e));
-    app.world.count<Running>()
+    app.world.count<Running>() as i64
 }

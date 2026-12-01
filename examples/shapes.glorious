@@ -30,7 +30,7 @@ impl<T> Stack<T> {
     fn new() -> Self { Self { items: Vec::new() } }
     fn push(s: &mut Self, item: T) { Vec::push(&mut s.items, item); }
     fn pop(s: &mut Self) -> T / {Empty} { match(Vec::pop(&mut s.items)) { Some(item) => item, None => empty() } }
-    fn len(s: &Self) -> i64 { Vec::len(&s.items) }
+    fn len(s: &Self) -> usize { Vec::len(&s.items) }
 }
 
 effect Log { log(String) }

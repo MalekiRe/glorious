@@ -31,8 +31,8 @@ fn component(name: &str) -> PathComponent {
 
 // The place of the last `.` in a name, if it has one after its first
 // byte: a name that only begins with one has no extension.
-fn last_dot(name: &str) -> Option<i64> {
-    let mut i = name.len() - 1;
+fn last_dot(name: &str) -> Option<usize> {
+    let mut i = if(name.len() == 0) { 0 } else { name.len() - 1 };
     let mut found = None;
     while({ found.is_none() and { i > 0 } }) { if(int(name.byte(i)) == 46) { found = Some(i) } else { () }; i = i - 1 };
     found

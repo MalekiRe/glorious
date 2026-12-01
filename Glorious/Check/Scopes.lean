@@ -796,6 +796,37 @@ partial def toSTy (t : Ty) : M Traits.STy := do
     | .rigid _ => pure (.con .opaque [])
     | .var _ => pure (.var 0)
 
+/-- The unknowns a trait's key names, `?3`. -/
+partial def keyIds : TypeExpr → List Nat
+  | .name n args =>
+    let here := match n.toList with
+      | '?' :: digits => (String.ofList digits).toNat?.toList
+      | _ => []
+    here ++ args.flatMap keyIds
+  | .tuple args => args.flatMap keyIds
+  | .fn ps r => (r :: ps).flatMap keyIds
+  | .ref _ t _ => keyIds t
+  | _ => []
+
+/-- A trait at its arguments as they are now known: one written while one
+was not, `Add<?3>`, spelled with what it was found to be. -/
+partial def respelled (k : Syntax.TraitKey) : M Syntax.TraitKey := do
+  let rec go : TypeExpr → M TypeExpr
+    | .name n [] =>
+      match n.toList with
+      | '?' :: digits => match (String.ofList digits).toNat? with
+        | some id => do
+          let t ← zonk (.var id)
+          if let .var _ := t then pure (.name n []) else keyTy t
+        | none => pure (.name n [])
+      | _ => pure (.name n [])
+    | .name n args => do pure (.name n (← args.mapM go))
+    | .tuple args => do pure (.tuple (← args.mapM go))
+    | .fn ps r => do pure (.fn (← ps.mapM go) (← go r))
+    | .ref u t l => do pure (.ref u (← go t) l)
+    | t => pure t
+  pure { k with args := ← k.args.mapM go }
+
 /-- Decide what a whole number nothing said the type of is: what an
 operation of it gives where that is said (`1 + 2` where an `i64` is wanted:
 an operation of whole numbers gives its operands' type, as Rust's own
@@ -822,10 +853,15 @@ def decideIntLits (waiting : List Bound := []) (within : Option (List Nat) := no
   -- (Or, where a bound waits on one, the one type of whole numbers that
   -- meets it, `show(41)` with `Show` for `i64` alone, as Rust's.)
   let wholes := (.builtin "i64") :: Syntax.scalars.filterMap fun (n, w) => w.map fun _ => .builtin n
+  -- (Of each, the types that meet every bound waiting on it.)
+  let mut fits : Std.HashMap Nat (List TyHead) := {}
   for b in waiting do
     let mut vars := (← zonk b.ty).vars
-    for a in b.args do vars := vars ++ (← zonk a).vars
-    let lits ← vars.eraseDups.filterM fun v => intLitVar (.var v)
+    for a in b.args ++ (b.trait.args.flatMap keyIds).map Ty.var do vars := vars ++ (← zonk a).vars
+    let lits ← (← vars.eraseDups.mapM fun v => do
+      match ← find (.var v) with
+      | .var w => pure [w]
+      | _ => pure []).flatten.eraseDups.filterM fun v => intLitVar (.var v)
     if lits.isEmpty then continue
     -- (Each of them that type, `(1, 2)` of `impl Size for (A, B)`; the
     -- trait spelled at its arguments then, `From<u8>`.)
@@ -833,15 +869,24 @@ def decideIntLits (waiting : List Bound := []) (within : Option (List Nat) := no
     for w in wholes do
       let saved ← get
       for v in lits do unify (.var v) (.con w [])
-      let key ← if b.args.isEmpty then pure b.trait else traitKey b.trait.head.name b.args
-      let ok ← match meets with
-        | some f => f key b.ty b.args
-        | none => do pure (Traits.solveIx saved.kimpls [] 100000 key (← toSTy b.ty)).isSome
+      -- (Keyed as its implementation for that type is, as a bound met is.)
+      let ok ← try
+          let key ← implKey b.trait.head b.ty b.args
+          match meets with
+          | some f => f key b.ty b.args
+          | none => do pure (Traits.solveIx saved.kimpls [] 100000 key (← toSTy b.ty)).isSome
+        catch _ => pure false
       set saved
       if ok then fit := w :: fit
+    for v in lits do
+      fits := fits.insert v (match fits[v]? with
+        | some before => before.filter fit.contains
+        | none => fit)
+  for (v, fit) in fits.toList do
     if let [w] := fit then
-      for v in lits do unify (.var v) (.con w [])
-      moved := true
+      if ← intLitVar (.var v) then
+        unify (.var v) (.con w [])
+        moved := true
   if moved || !default then return moved
   for (_, _, t, _, _) in (← get).intLits do
     if let .var v ← find t then

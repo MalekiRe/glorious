@@ -88,36 +88,6 @@ def askUses (im : ImplDecl) (at_ : List (Nat × Ty)) (pos : Option Syntax.Here) 
         if upper.isNone then
           modify fun s => { s with dups := s.dups.push (t, whose.map (· ++ s!" may use a `{p}` more than once")) }
 
-/-- A trait at its arguments as they are now known: one written while one
-was not, `Add<?3>`, spelled with what it was found to be. -/
-partial def keyIds : TypeExpr → List Nat
-  | .name n args =>
-    let here := match n.toList with
-      | '?' :: digits => (String.ofList digits).toNat?.toList
-      | _ => []
-    here ++ args.flatMap keyIds
-  | .tuple args => args.flatMap keyIds
-  | .fn ps r => (r :: ps).flatMap keyIds
-  | .ref _ t _ => keyIds t
-  | _ => []
-
-partial def respelled (k : Syntax.TraitKey) : M Syntax.TraitKey := do
-  let rec go : TypeExpr → M TypeExpr
-    | .name n [] =>
-      match n.toList with
-      | '?' :: digits => match (String.ofList digits).toNat? with
-        | some id => do
-          let t ← zonk (.var id)
-          if let .var _ := t then pure (.name n []) else keyTy t
-        | none => pure (.name n [])
-      | _ => pure (.name n [])
-    | .name n args => do pure (.name n (← args.mapM go))
-    | .tuple args => do pure (.tuple (← args.mapM go))
-    | .fn ps r => do pure (.fn (← ps.mapM go) (← go r))
-    | .ref u t l => do pure (.ref u (← go t) l)
-    | t => pure t
-  pure { k with args := ← k.args.mapM go }
-
 /-- The bounds on types a function is generic in that a bound comes down to,
 each with the number of its type. This is only to say what a function needs
 and to explain a failure: the evidence itself is `Traits.solve`'s. -/
@@ -1405,7 +1375,13 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
       | none =>
         match ← saidOf with
         | some (_, key, _, cond) => solve key cond (← toSTy cond)
-        | none => pure none
+        | none =>
+          -- (Asked of a whole number's type before it was decided, `x.insert(e, 10)`:
+          -- keyed as the implementation for the type it was decided to be is.)
+          if !(← zonk b.ty).ground then pure none else
+          match ← (try (some <$> implKey b.trait.head b.ty b.args) catch _ => pure none) with
+          | some key => if key == b.trait then pure none else solve key b.ty sty
+          | none => pure none
     match solved with
     | some d => table := record table b.call b.ord (← timedM "bounds: dict" (toDictEShared impls marker d))
     | none =>

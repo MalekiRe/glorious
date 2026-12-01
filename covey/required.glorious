@@ -46,5 +46,5 @@ fn main() -> i64 {
     match(app.world.get<Mass>(placed)) { Some(m) => say(m.0), None => say(9) };
     match(app.world.get<Pos>(placed)) { Some(p) => say(p.0), None => say(9) };
     match(app.world.get<Vel>(placed)) { Some(v) => say(v.0), None => say(9) };
-    app.world.count<Mass>() + 1
+    (app.world.count<Mass>() as i64) + 1
 }

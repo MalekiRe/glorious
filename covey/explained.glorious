@@ -31,11 +31,11 @@ fn ramp(q: &mut Query<(&mut Damage,), ()>) { q.for_each() { (mut d,) => d.0 = d.
 fn apply_damage(q: &mut Query<(&Damage, &mut Hp), ()>) { q.for_each() { d, mut hp => hp.0 = hp.0 - d.0; } }
 fn birds(q: &mut Query<(&Bird,), ()>) { () }
 
-fn id_of(infos: &Vec<SystemInfo>, name: &str) -> i64 {
+fn id_of(infos: &Vec<SystemInfo>, name: &str) -> usize {
     let mut i = 0;
-    let mut found = 0 - 1;
-    while({ i < len_at(infos) }) { let info = &infos[i]; if(info.name.as_str() == name) { found = info.id } else { () }; i = i + 1 };
-    found
+    let mut found = None;
+    while({ i < len_at(infos) }) { let info = &infos[i]; if(info.name.as_str() == name) { found = Some(info.id) } else { () }; i = i + 1 };
+    found.expect("a system of that name")
 }
 // Whether one of the reasons has a text in it.
 fn any_says(reasons: &Option<std::vec::Vec<String>>, part: &str) -> Bool {

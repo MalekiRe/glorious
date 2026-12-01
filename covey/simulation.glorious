@@ -58,7 +58,7 @@ fn main() -> i64 {
     while({ k < 10 }) { app.emit(&Update); k = k + 1 };
     let mut i = 0;
     while({ i < len_at(&entities) }) {
-        if(get_int(&app.world, entities[i], 0) == 10 * (i + 1)) { () } else { abort("position") };
+        if(get_int(&app.world, entities[i], 0) == 10 * ((i as i64) + 1)) { () } else { abort("position") };
         if(get_int(&app.world, entities[i], 1) == 90) { () } else { abort("health") };
         i = i + 1
     };

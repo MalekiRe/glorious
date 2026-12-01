@@ -171,7 +171,7 @@ fn walk_ref<T, U, V, e: EffectRow>(n: &Node<T, U>, init: V, f: fn(V, &T, &U) -> 
     }
 }
 
-pub fn len<T, U>(m: &Map<T, U>) -> i64 { walk_ref(&m.0, 0, fn(n, k, v) { n + 1 }) }
+pub fn len<T, U>(m: &Map<T, U>) -> usize { walk_ref(&m.0, 0, fn(n, k, v) { n + 1 }) }
 pub fn is_empty<T, U>(m: &Map<T, U>) -> Bool { match(&m.0) { &Leaf => true, _ => false } }
 
 // The keys, what they stand for, and both, in order.
@@ -185,7 +185,7 @@ pub fn from<A, T, U>(pairs: A) -> Map<T, U> where A: Indexed<Element = (T, U)>, 
     let held = pairs;
     from_at(&held, size_at(&held), 0, new())
 }
-fn from_at<A, T, U>(pairs: &A, n: i64, i: i64, m: Map<T, U>) -> Map<T, U> where A: Indexed<Element = (T, U)>, T: Ord, T: Use<[0, *]>, U: Use<[0, *]> {
+fn from_at<A, T, U>(pairs: &A, n: usize, i: usize, m: Map<T, U>) -> Map<T, U> where A: Indexed<Element = (T, U)>, T: Ord, T: Use<[0, *]>, U: Use<[0, *]> {
     if(i < n) { match(*element_at(pairs, i)) { (k, v) => tail from_at(pairs, n, i + 1, insert(m, k, v)) } } else { m }
 }
 

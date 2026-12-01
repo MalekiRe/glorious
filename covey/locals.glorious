@@ -33,7 +33,7 @@ fn main() -> i64 {
         Some(log) =>
             let mut i = 0;
             while({ i < len_at(&log.0) }) { say(log.0[i]); i = i + 1 };
-            len_at(&log.0),
+            len_at(&log.0) as i64,
         None => 0
     }
 }

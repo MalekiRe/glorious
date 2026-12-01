@@ -1,43 +1,43 @@
 // Bytes read and written a number at a time, as the library specification
-// has them (23). Places and lengths are `i64`.
+// has them (23). Places and lengths are `usize`.
 
 use std::vec::{Vec};
 use std::text::{from_utf8};
 
 pub enum DecodeErrorKind { Truncated, Overflow, NonCanonical, InvalidTag, InvalidUtf8, LimitExceeded }
-pub struct DecodeError { pub offset: i64, pub kind: DecodeErrorKind }
+pub struct DecodeError { pub offset: usize, pub kind: DecodeErrorKind }
 pub use std::error::{MarkError, RangeError, ReserveError};
 pub enum ByteWriteError { Range(RangeError), Reserve(ReserveError), InvalidAlignment }
 
 // A place in some bytes, read from front to back. A read that fails leaves
 // the place where it was.
-pub struct ByteReader<'a> { bytes: &'a [u8], at: i64 }
+pub struct ByteReader<'a> { bytes: &'a [u8], at: usize }
 
 // Where a reader was, to go back to.
-pub struct ReaderMark { at: i64, length: i64 }
+pub struct ReaderMark { at: usize, length: usize }
 
-fn fails<T>(at: i64, kind: DecodeErrorKind) -> Result<T, DecodeError> where T: Use<[1, 1]> { Err(DecodeError { offset: at, kind: kind }) }
+fn fails<T>(at: usize, kind: DecodeErrorKind) -> Result<T, DecodeError> where T: Use<[1, 1]> { Err(DecodeError { offset: at, kind: kind }) }
 
-fn byte_at<'a>(bytes: &'a [u8], i: i64) -> i64 {
+fn byte_at<'a>(bytes: &'a [u8], i: usize) -> i64 {
     match(bytes.get(i)) { Some(b) => int(*b), None => 0 }
 }
 
 fn wide(n: i64) -> u128 { to(n) }
 
 // The number so many bytes from a place are, the first the least.
-fn le_from<'a>(bytes: &'a [u8], at: i64, width: i64) -> u128 {
+fn le_from<'a>(bytes: &'a [u8], at: usize, width: usize) -> u128 {
     if(width <= 0) { 0u128 } else { wide(byte_at(bytes, at)) + 256u128 * le_from(bytes, at + 1, width - 1) }
 }
 
 // And the first the greatest.
-fn be_from<'a>(bytes: &'a [u8], at: i64, width: i64, so_far: u128) -> u128 {
+fn be_from<'a>(bytes: &'a [u8], at: usize, width: usize, so_far: u128) -> u128 {
     if(width <= 0) { so_far } else { tail be_from(bytes, at + 1, width - 1, so_far * 256u128 + wide(byte_at(bytes, at))) }
 }
 
 impl<'a> ByteReader<'a> {
     pub fn new(bytes: &'a [u8]) -> Self { Self { bytes: bytes, at: 0 } }
-    pub fn position(r: &Self) -> i64 { r.at }
-    pub fn remaining_len(r: &Self) -> i64 { r.bytes.len() - r.at }
+    pub fn position(r: &Self) -> usize { r.at }
+    pub fn remaining_len(r: &Self) -> usize { r.bytes.len() - r.at }
     pub fn remaining(r: &Self) -> &'a [u8] {
         match(r.bytes.sub(r.at, r.bytes.len())) { Some(rest) => rest, None => r.bytes }
     }
@@ -48,7 +48,7 @@ impl<'a> ByteReader<'a> {
         }
     }
     // So many bytes on, if there are that many.
-    fn step(r: &mut Self, width: i64) -> Result<i64, DecodeError> {
+    fn step(r: &mut Self, width: usize) -> Result<usize, DecodeError> {
         let at = r.at;
         if(width < 0) { fails(at, DecodeErrorKind::Overflow) } else {
             if(at + width > r.bytes.len()) { fails(at, DecodeErrorKind::Truncated) } else { r.at = at + width; Ok(at) }
@@ -97,14 +97,14 @@ impl<'a> ByteReader<'a> {
             Err(kind) => fails(start, kind)
         }
     }
-    pub fn read_exact(r: &mut Self, length: i64) -> Result<&'a [u8], DecodeError> {
+    pub fn read_exact(r: &mut Self, length: usize) -> Result<&'a [u8], DecodeError> {
         match(ByteReader::step(r, length)) {
             Ok(at) => match(r.bytes.sub(at, at + length)) { Some(found) => Ok(found), None => fails(at, DecodeErrorKind::Truncated) },
             Err(e) => Err(e)
         }
     }
     // So many bytes as the text they are in UTF-8.
-    pub fn read_str(r: &mut Self, length: i64) -> Result<&'a str, DecodeError> {
+    pub fn read_str(r: &mut Self, length: usize) -> Result<&'a str, DecodeError> {
         let start = r.at;
         match(ByteReader::step(r, length)) {
             Ok(at) => match(r.bytes.sub(at, at + length)) {
@@ -117,11 +117,11 @@ impl<'a> ByteReader<'a> {
             Err(e) => Err(e)
         }
     }
-    pub fn skip(r: &mut Self, length: i64) -> Result<(), DecodeError> {
+    pub fn skip(r: &mut Self, length: usize) -> Result<(), DecodeError> {
         match(ByteReader::step(r, length)) { Ok(_) => Ok(()), Err(e) => Err(e) }
     }
     // A reader of the next so many bytes alone; this one goes on after them.
-    pub fn subreader(r: &mut Self, length: i64) -> Result<ByteReader<'a>, DecodeError> {
+    pub fn subreader(r: &mut Self, length: usize) -> Result<ByteReader<'a>, DecodeError> {
         match(ByteReader::read_exact(r, length)) { Ok(part) => Ok(ByteReader { bytes: part, at: 0 }), Err(e) => Err(e) }
     }
     // Done, with nothing left unread.
@@ -130,7 +130,7 @@ impl<'a> ByteReader<'a> {
     }
 }
 
-fn var_from<'a>(bytes: &'a [u8], at: i64, value: u128, scale: u128, width: i64) -> Result<(u128, i64), DecodeErrorKind> {
+fn var_from<'a>(bytes: &'a [u8], at: usize, value: u128, scale: u128, width: usize) -> Result<(u128, usize), DecodeErrorKind> {
     if(at >= bytes.len()) { Err(DecodeErrorKind::Truncated) } else {
         if(width >= 10) { Err(DecodeErrorKind::Overflow) } else {
             let b = byte_at(bytes, at);
@@ -150,15 +150,15 @@ fn var_from<'a>(bytes: &'a [u8], at: i64, value: u128, scale: u128, width: i64) 
 pub struct ByteBuf { bytes: Vec<u8> }
 
 // How long a buffer was, to cut it back to.
-pub struct BufferMark { length: i64 }
+pub struct BufferMark { length: usize }
 
 fn low(value: u128, modulus: u128) -> u8 { to(value % modulus) }
 
-fn le_onto(out: &mut Vec<u8>, value: u128, width: i64) {
+fn le_onto(out: &mut Vec<u8>, value: u128, width: usize) {
     if(width <= 0) { () } else { Vec::push(out, low(value, 256u128)); tail le_onto(out, value / 256u128, width - 1) }
 }
 
-fn be_onto(out: &mut Vec<u8>, value: u128, width: i64) {
+fn be_onto(out: &mut Vec<u8>, value: u128, width: usize) {
     if(width <= 0) { () } else { be_onto(out, value / 256u128, width - 1); Vec::push(out, low(value, 256u128)) }
 }
 
@@ -167,32 +167,32 @@ fn var_onto(out: &mut Vec<u8>, value: u128) {
     else { Vec::push(out, u8(128 + int(low(value, 128u128)))); tail var_onto(out, value / 128u128) }
 }
 
-fn zeros_onto(out: &mut Vec<u8>, count: i64) {
+fn zeros_onto(out: &mut Vec<u8>, count: usize) {
     if(count <= 0) { () } else { Vec::push(out, 0u8); tail zeros_onto(out, count - 1) }
 }
 
-fn slice_onto<'a>(out: &mut Vec<u8>, bytes: &'a [u8], at: i64) {
+fn slice_onto<'a>(out: &mut Vec<u8>, bytes: &'a [u8], at: usize) {
     if(at >= bytes.len()) { () } else { Vec::push(out, u8(byte_at(bytes, at))); tail slice_onto(out, bytes, at + 1) }
 }
 
 // The bytes from a place on written over by a number's, the least first.
-fn patched(bytes: &mut Vec<u8>, at: i64, value: u128, width: i64) {
+fn patched(bytes: &mut Vec<u8>, at: usize, value: u128, width: usize) {
     if(width <= 0) { () } else {
         match(Vec::get_mut(bytes, at)) { Some(b) => *b = low(value, 256u128), None => () };
         tail patched(bytes, at + 1, value / 256u128, width - 1)
     }
 }
 
-fn is_power_of_two(n: i64) -> Bool { if(n <= 0) { false } else { if(n == 1) { true } else { if(n % 2 == 0) { is_power_of_two(n / 2) } else { false } } } }
+fn is_power_of_two(n: usize) -> Bool { if(n <= 0) { false } else { if(n == 1) { true } else { if(n % 2 == 0) { is_power_of_two(n / 2) } else { false } } } }
 
 impl ByteBuf {
     pub fn new() -> Self { Self { bytes: Vec::new() } }
-    pub fn with_capacity(capacity: i64) -> Result<Self, ReserveError> {
+    pub fn with_capacity(capacity: usize) -> Result<Self, ReserveError> {
         if(capacity < 0) { Err(ReserveError::CapacityOverflow) } else { Ok(Self { bytes: Vec::with_capacity(capacity) }) }
     }
-    pub fn len(b: &Self) -> i64 { Vec::len(&b.bytes) }
+    pub fn len(b: &Self) -> usize { Vec::len(&b.bytes) }
     pub fn as_slice<'a>(b: &'a Self) -> &'a [u8] { Vec::as_slice(&b.bytes) }
-    pub fn reserve(b: &mut Self, additional: i64) -> Result<(), ReserveError> {
+    pub fn reserve(b: &mut Self, additional: usize) -> Result<(), ReserveError> {
         if(additional < 0) { Err(ReserveError::CapacityOverflow) } else { Ok(()) }
     }
     pub fn push(b: &mut Self, byte: u8) -> Result<(), ReserveError> { Vec::push(&mut b.bytes, byte); Ok(()) }
@@ -206,15 +206,15 @@ impl ByteBuf {
     pub fn write_u64_be(b: &mut Self, input: u64) -> Result<(), ReserveError> { be_onto(&mut b.bytes, to(input), 8); Ok(()) }
     pub fn write_var_u64(b: &mut Self, input: u64) -> Result<(), ReserveError> { var_onto(&mut b.bytes, to(input)); Ok(()) }
     // A number written over bytes already there; all of them, or none.
-    fn patch(b: &mut Self, offset: i64, value: u128, width: i64) -> Result<(), RangeError> {
+    fn patch(b: &mut Self, offset: usize, value: u128, width: usize) -> Result<(), RangeError> {
         if(offset < 0 or { offset + width > Vec::len(&b.bytes) }) { Err(RangeError { offset: offset, length: width }) }
         else { patched(&mut b.bytes, offset, value, width); Ok(()) }
     }
-    pub fn patch_u16_le(b: &mut Self, offset: i64, input: u16) -> Result<(), RangeError> { ByteBuf::patch(b, offset, to(input), 2) }
-    pub fn patch_u32_le(b: &mut Self, offset: i64, input: u32) -> Result<(), RangeError> { ByteBuf::patch(b, offset, to(input), 4) }
-    pub fn patch_u64_le(b: &mut Self, offset: i64, input: u64) -> Result<(), RangeError> { ByteBuf::patch(b, offset, to(input), 8) }
+    pub fn patch_u16_le(b: &mut Self, offset: usize, input: u16) -> Result<(), RangeError> { ByteBuf::patch(b, offset, to(input), 2) }
+    pub fn patch_u32_le(b: &mut Self, offset: usize, input: u32) -> Result<(), RangeError> { ByteBuf::patch(b, offset, to(input), 4) }
+    pub fn patch_u64_le(b: &mut Self, offset: usize, input: u64) -> Result<(), RangeError> { ByteBuf::patch(b, offset, to(input), 8) }
     // Zeros up to the next multiple of a power of two.
-    pub fn align_zeroed(b: &mut Self, alignment: i64) -> Result<(), ByteWriteError> {
+    pub fn align_zeroed(b: &mut Self, alignment: usize) -> Result<(), ByteWriteError> {
         if(is_power_of_two(alignment)) {
             let over = Vec::len(&b.bytes) % alignment;
             zeros_onto(&mut b.bytes, (alignment - over) % alignment);
@@ -222,7 +222,7 @@ impl ByteBuf {
         } else { Err(ByteWriteError::InvalidAlignment) }
     }
     // Made so long: with zeros added, or cut short.
-    pub fn resize_zeroed(b: &mut Self, length: i64) -> Result<(), ReserveError> {
+    pub fn resize_zeroed(b: &mut Self, length: usize) -> Result<(), ReserveError> {
         if(length < 0) { Err(ReserveError::CapacityOverflow) } else { Vec::resize(&mut b.bytes, length, 0u8); Ok(()) }
     }
     pub fn mark(b: &Self) -> BufferMark { BufferMark { length: Vec::len(&b.bytes) } }
@@ -233,7 +233,7 @@ impl ByteBuf {
 }
 
 pub enum HexErrorKind { InvalidDigit, OddLength, IncorrectLength }
-pub struct HexError { pub offset: i64, pub kind: HexErrorKind }
+pub struct HexError { pub offset: usize, pub kind: HexErrorKind }
 
 fn hex_digit(n: i64) -> char { match(char(if(n < 10) { 48 + n } else { 87 + n })) { Some(c) => c, None => '0' } }
 
@@ -260,7 +260,7 @@ fn hex_value(c: char) -> Option<i64> {
 }
 
 // The character a text's byte at a place is, as ASCII has it.
-fn char_at_byte(text: &str, at: i64) -> char { char_of(int(text.byte(at))) }
+fn char_at_byte(text: &str, at: usize) -> char { char_of(int(text.byte(at))) }
 
 // The bytes a text of hexadecimal digits says, or where it stops being one
 // (a place of a byte).
@@ -289,7 +289,7 @@ pub enum Base64Alphabet { Standard, UrlSafe }
 pub enum Padding { Required, Optional, Forbidden }
 pub struct Base64Options { pub alphabet: Base64Alphabet, pub padding: Padding }
 pub enum Base64ErrorKind { InvalidDigit, InvalidPadding, NonCanonicalTail, IncorrectLength }
-pub struct Base64Error { pub offset: i64, pub kind: Base64ErrorKind }
+pub struct Base64Error { pub offset: usize, pub kind: Base64ErrorKind }
 
 fn is_url(options: &Base64Options) -> Bool { match(options.alphabet) { Base64Alphabet::UrlSafe => true, Base64Alphabet::Standard => false } }
 
@@ -320,7 +320,7 @@ fn value64(c: char, url: Bool) -> Option<i64> {
 
 // The digits of the bytes from a place on, three bytes to four digits; the
 // last one or two bytes to two or three.
-fn digits64<'a>(bytes: &'a [u8], at: i64, out: &mut Vec<i64>) {
+fn digits64<'a>(bytes: &'a [u8], at: usize, out: &mut Vec<i64>) {
     let left = bytes.len() - at;
     if(left <= 0) { () } else {
         let a = byte_at(bytes, at);
@@ -350,7 +350,7 @@ pub fn base64_encode<'a>(bytes: &'a [u8], options: Base64Options) -> String {
 
 // The digits a text has before its padding, and how many `=` follow them:
 // or the place of a character that is neither.
-fn read64(text: &str, at: i64, url: Bool, digits: &mut Vec<i64>, pads: i64) -> Result<i64, Base64Error> {
+fn read64(text: &str, at: usize, url: Bool, digits: &mut Vec<i64>, pads: usize) -> Result<usize, Base64Error> {
     if(at >= text.len()) { Ok(pads) } else {
         let c = char_at_byte(text, at);
         if(c == '=') { tail read64(text, at + 1, url, digits, pads + 1) } else {
@@ -365,9 +365,9 @@ fn read64(text: &str, at: i64, url: Bool, digits: &mut Vec<i64>, pads: i64) -> R
     }
 }
 
-fn bytes64(digits: &Vec<i64>, at: i64, out: &mut Vec<u8>) -> Result<(), Base64Error> {
+fn bytes64(digits: &Vec<i64>, at: usize, out: &mut Vec<u8>) -> Result<(), Base64Error> {
     let left = Vec::len(digits) - at;
-    let d = fn(i: i64) -> i64 { match(Vec::get(digits, at + i)) { Some(v) => *v, None => 0 } };
+    let d = fn(i: usize) -> i64 { match(Vec::get(digits, at + i)) { Some(v) => *v, None => 0 } };
     if(left <= 0) { Ok(()) } else {
         if(left == 1) { Err(Base64Error { offset: at, kind: Base64ErrorKind::IncorrectLength }) } else {
             let first = u8(d(0) * 4 + d(1) / 16);

@@ -37,7 +37,7 @@ fn new_cell<T>(value: T) -> Held<T> where T: Use<[1, 1]> {
 // A cell by its number alone, holding what its caller says (`spawn_unchecked`).
 fn held_at<T>(cell: i64) -> Held<T> { Held { cell: cell, of: no_elements() } }
 
-fn waiting_count(queue: Held<Waiting>) -> i64 {
+fn waiting_count(queue: Held<Waiting>) -> usize {
     let w = take_cell(queue);
     let n = Vec::len(&w.rest);
     put_cell(queue, w);
@@ -53,8 +53,8 @@ fn push_waiting<R>(queue: Held<Waiting>, ready: fn() -> Bool, rest: R) where R: 
 // Where the first wait that is over is, or -1.
 fn first_ready(ready: &Vec<fn() -> Bool>) -> i64 { first_ready_from(ready, 0) }
 fn first_ready_from(ready: &Vec<fn() -> Bool>, i: i64) -> i64 {
-    if(i >= Vec::len(ready)) { 0 - 1 } else {
-        let f = ready[i];
+    if(i >= Vec::len(ready) as i64) { 0 - 1 } else {
+        let f = ready[i as usize];
         if(f()) { i } else { first_ready_from(ready, i + 1) }
     }
 }
@@ -63,7 +63,7 @@ fn first_ready_from(ready: &Vec<fn() -> Bool>, i: i64) -> i64 {
 fn run_next(queue: Held<Waiting>) {
     let mut w = take_cell(queue);
     let at = first_ready(&w.ready);
-    let next = if(at < 0) { None } else { discard(Vec::remove(&mut w.ready, at)); Vec::remove(&mut w.rest, at) };
+    let next = if(at < 0) { None } else { discard(Vec::remove(&mut w.ready, at as usize)); Vec::remove(&mut w.rest, at as usize) };
     let empty = Vec::len(&w.rest) == 0;
     put_cell(queue, w);
     match(next) {

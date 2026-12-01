@@ -15,10 +15,10 @@ use std::text::{join};
 
 enum Json { Null, Bool(Bool), Num(i64), Text(String), List(Vec<Json>), Object(Vec<(String, Json)>) }
 
-struct ParseError { at: i64, wanted: &'static str }
+struct ParseError { at: usize, wanted: &'static str }
 
 // Where reading has got to in the text.
-struct Reader { chars: Vec<char>, at: i64 }
+struct Reader { chars: Vec<char>, at: usize }
 
 fn peek(r: &Reader) -> Option<char> { match(element(&r.chars, r.at)) { Some(c) => Some(*c), None => None } }
 
@@ -36,7 +36,7 @@ fn word(r: &mut Reader, text: &str, value: Json) -> Result<Json, ParseError> {
     if(matches(&*r, &letters, 0)) { r.at = r.at + len(letters); Ok(value) } else { Err(ParseError { at: r.at, wanted: "a value" }) }
 }
 
-fn matches(r: &Reader, letters: &Vec<char>, i: i64) -> Bool {
+fn matches(r: &Reader, letters: &Vec<char>, i: usize) -> Bool {
     match(element(letters, i)) {
         None => true,
         Some(c) => match(element(&r.chars, r.at + i)) { Some(d) => if(*c == *d) { matches(r, letters, i + 1) } else { false }, None => false }
@@ -133,10 +133,10 @@ fn written(j: &Json) -> String {
         &Json::Object(pairs) => String::from("{") + join(each_field(pairs, 0, Vec::new()), ", ").as_str() + "}"
     }
 }
-fn each(items: &Vec<Json>, i: i64, out: Vec<String>) -> Vec<String> {
+fn each(items: &Vec<Json>, i: usize, out: Vec<String>) -> Vec<String> {
     match(element(items, i)) { Some(item) => each(items, i + 1, pushed(out, written(item))), None => out }
 }
-fn each_field(pairs: &Vec<(String, Json)>, i: i64, out: Vec<String>) -> Vec<String> {
+fn each_field(pairs: &Vec<(String, Json)>, i: usize, out: Vec<String>) -> Vec<String> {
     match(element(pairs, i)) {
         Some(pair) => each_field(pairs, i + 1, pushed(out, String::from("\"") + pair.0.as_str() + "\": " + written(&pair.1).as_str())),
         None => out
@@ -147,7 +147,7 @@ fn each_field(pairs: &Vec<(String, Json)>, i: i64, out: Vec<String>) -> Vec<Stri
 fn get<'a>(j: &'a Json, name: &str) -> Option<&'a Json> {
     match(j) { &Json::Object(pairs) => find(pairs, name, 0), _ => None }
 }
-fn find<'a>(pairs: &'a Vec<(String, Json)>, name: &str, i: i64) -> Option<&'a Json> {
+fn find<'a>(pairs: &'a Vec<(String, Json)>, name: &str, i: usize) -> Option<&'a Json> {
     match(element(pairs, i)) {
         Some(pair) => if(pair.0.as_str() == name) { Some(&pair.1) } else { find(pairs, name, i + 1) },
         None => None

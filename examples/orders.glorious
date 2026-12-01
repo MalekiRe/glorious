@@ -33,7 +33,7 @@ impl Drop for Ledger { fn drop(l: &mut Ledger) { say(String::from("closed ") + l
 
 fn record(ledger: &mut Ledger, text: String) { say(text); ledger.lines = ledger.lines + 1; }
 
-fn totals(orders: &Vec<Order>, i: i64, so_far: Map<&'static str, i64>) -> Map<&'static str, i64> {
+fn totals(orders: &Vec<Order>, i: usize, so_far: Map<&'static str, i64>) -> Map<&'static str, i64> {
     match(element(orders, i)) {
         None => so_far,
         Some(order) =>
@@ -42,7 +42,7 @@ fn totals(orders: &Vec<Order>, i: i64, so_far: Map<&'static str, i64>) -> Map<&'
     }
 }
 
-fn largest<T: Priced>(items: &Vec<T>, i: i64, best: i64) -> i64 {
+fn largest<T: Priced>(items: &Vec<T>, i: usize, best: i64) -> i64 {
     match(element(items, i)) { Some(item) => largest(items, i + 1, if(total(item) > best) { total(item) } else { best }), None => best }
 }
 

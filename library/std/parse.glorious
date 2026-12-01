@@ -1,13 +1,13 @@
 // A place in a row of things, and parsers tried from it, as the library
-// specification has them (26.1). Places are `i64`.
+// specification has them (26.1). Places are `usize`.
 
 use std::budget::{BudgetExceeded, BudgetKind};
 use std::vec::{Vec};
 pub use std::error::{MarkError};
 
 // A row of things read from front to back.
-pub struct Cursor<'a, T> { input: &'a [T], at: i64 }
-pub struct CursorMark { at: i64, length: i64 }
+pub struct Cursor<'a, T> { input: &'a [T], at: usize }
+pub struct CursorMark { at: usize, length: usize }
 
 // What a parser found: something, nothing here (and it may be tried
 // elsewhere), or something wrong.
@@ -16,7 +16,7 @@ pub enum ParseError<E> { User(E), NoProgress, Limit(BudgetExceeded) }
 
 impl<'a, T> Cursor<'a, T> {
     pub fn new(input: &'a [T]) -> Self where T: Use<[1, 1]> { Self { input: input, at: 0 } }
-    pub fn position(c: &Self) -> i64 { c.at }
+    pub fn position(c: &Self) -> usize { c.at }
     pub fn is_done(c: &Self) -> Bool { c.at >= c.input.len() }
     pub fn remaining(c: &Self) -> &'a [T] where T: Use<[1, 1]> {
         match(c.input.sub(c.at, c.input.len())) { Some(rest) => rest, None => c.input }
@@ -44,12 +44,12 @@ pub fn attempt<'a, T, U, E, e: EffectRow>(cursor: &mut Cursor<'a, T>, parse: fn(
     }
 }
 
-fn many_onto<'a, T, U, E, e: EffectRow>(cursor: &mut Cursor<'a, T>, limit: i64,
-    parse: fn(&mut Cursor<'a, T>) -> ParseStep<U, E> / e, out: Vec<U>, count: i64)
+fn many_onto<'a, T, U, E, e: EffectRow>(cursor: &mut Cursor<'a, T>, limit: usize,
+    parse: fn(&mut Cursor<'a, T>) -> ParseStep<U, E> / e, out: Vec<U>, count: usize)
     -> Result<Vec<U>, (Vec<U>, ParseError<E>)> / { | e } where E: Use<[1, 1]>, T: Use<[1, 1]> {
     if(Cursor::is_done(cursor)) { Ok(out) } else {
         if(count >= limit) {
-            Err((out, ParseError::Limit(BudgetExceeded { kind: BudgetKind::Items, requested: count + 1, remaining: 0 })))
+            Err((out, ParseError::Limit(BudgetExceeded { kind: BudgetKind::Items, requested: (count + 1) as i64, remaining: 0 })))
         } else {
             let before = cursor.at;
             match(attempt(cursor, parse)) {
@@ -69,7 +69,7 @@ fn many_onto<'a, T, U, E, e: EffectRow>(cursor: &mut Cursor<'a, T>, limit: i64,
 
 // A parser as many times as it finds something, up to so many: what it
 // found each time. What was found is given back with what went wrong, too.
-pub fn many<'a, T, U, E, e: EffectRow>(cursor: &mut Cursor<'a, T>, limit: i64,
+pub fn many<'a, T, U, E, e: EffectRow>(cursor: &mut Cursor<'a, T>, limit: usize,
     parse: fn(&mut Cursor<'a, T>) -> ParseStep<U, E> / e)
     -> Result<Vec<U>, (Vec<U>, ParseError<E>)> / { | e } where E: Use<[1, 1]>, T: Use<[1, 1]> {
     many_onto(cursor, limit, parse, Vec::new(), 0)

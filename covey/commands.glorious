@@ -17,7 +17,7 @@ struct Update
 struct Spawner
 struct Value(i64)
 struct Link(Entity)
-struct Seen(Vec<i64>)
+struct Seen(Vec<usize>)
 
 fn spawn_pair<S>(spawners: &Column<Spawner>, commands: &mut Commands<S>) where S: ecs::Get<Value>, S: ecs::Get<Link> {
     let child = commands.spawn((Value(1),));
@@ -59,7 +59,7 @@ fn main() -> i64 {
     app.emit(&Update);
     // What `look` saw at each emit: nothing the first time, both the second.
     match(app.world.resource<Seen>()) {
-        Some(seen) => print(seen.0[0]); seen.0[1],
+        Some(seen) => print(seen.0[0]); seen.0[1] as i64,
         None => 99
     }
 }

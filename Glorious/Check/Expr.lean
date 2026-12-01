@@ -1695,8 +1695,9 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
   | .prim => do
     -- The intrinsics of `[T; N]`, of whatever their elements are. Reading a
     -- place and putting another value at one let go of what is not given
-    -- back.
+    -- back. Places and lengths are `usize`.
     let t ← freshTy
+    let usize := Ty.con (.builtin "usize") []
     match x with
     | "fixed_make" =>
       checkArgs scope amb "the array" (List.replicate args.size t) args call
@@ -1709,25 +1710,25 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
       mustDup t "`[x; n]` is `n` of one value, copied"
       pure (.con (.builtin "Fixed") [t, n])
     | "fixed_get" =>
-      checkArgs scope amb s!"intrinsic `{x}`" [.con (.builtin "Fixed") [t, ← freshTy], .int] args call
+      checkArgs scope amb s!"intrinsic `{x}`" [.con (.builtin "Fixed") [t, ← freshTy], usize] args call
       mustDrop t "reading a place of a `[T; N]` lets go of the rest of it"
       pure t
     | "fixed_set" =>
       let n ← freshTy
-      checkArgs scope amb s!"intrinsic `{x}`" [.con (.builtin "Fixed") [t, n], .int, t] args call
+      checkArgs scope amb s!"intrinsic `{x}`" [.con (.builtin "Fixed") [t, n], usize, t] args call
       mustDrop t "putting a value at a place of a `[T; N]` lets go of what was there"
       pure (.con (.builtin "Fixed") [t, n])
     | "fixed_len" =>
       checkArgs scope amb s!"intrinsic `{x}`" [.con (.builtin "Fixed") [t, ← freshTy]] args call
       mustDrop t "measuring a `[T; N]` lets go of it"
-      pure .int
+      pure usize
     | "fixed_len_at" =>
       checkArgs scope amb s!"intrinsic `{x}`" [.ref (← freshTy) (.con (.builtin "Fixed") [t, ← freshTy]) (← freshCap)] args call
-      pure .int
+      pure usize
     | "fixed_at" =>
       let how ← freshTy
       let cap ← freshCap
-      checkArgs scope amb s!"intrinsic `{x}`" [.ref how (.con (.builtin "Fixed") [t, ← freshTy]) cap, .int] args call
+      checkArgs scope amb s!"intrinsic `{x}`" [.ref how (.con (.builtin "Fixed") [t, ← freshTy]) cap, usize] args call
       pure (.ref how t cap)
     | _ => throw s!"`{x}`: an intrinsic not declared; this is a compiler defect"
   | .pack name => do

@@ -59,7 +59,7 @@ fn reply_text(r: Receiver<String>) -> String {
 }
 fn is_error(r: Receiver<String>) -> Bool { match(try_recv(&r)) { Some(t) => t.as_str().contains("\"isError\":true"), None => false } }
 // The first `n` bytes of a text, or all of it.
-fn leading(text: &str, n: i64) -> &str { if(text.len() <= n) { text } else { text.slice(0, n) } }
+fn leading(text: &str, n: usize) -> &str { if(text.len() <= n) { text } else { text.slice(0, n) } }
 fn args(pairs: Vec<(&str, &str)>) -> Json {
     let mut out = Vec::new();
     let mut each = pairs.into_iter();

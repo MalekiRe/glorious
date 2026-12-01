@@ -64,6 +64,7 @@ impl Bits for {t} \{
     fn shl(a: {t}, n: i64) -> {t} {test s!"int_shl(a, n as {t})"}
     fn shr(a: {t}, n: i64) -> {t} {test s!"int_shr(a, n as {t})"}
 }
+impl Step for {t} \{ fn step_up(a: {t}) -> {t} {test s!"int_add(a, 1{t})"} }
 impl ToInt for {t} \{ fn int(x: {t}) -> i64 {test "x as i64"} }
 impl Whole for {t} \{
     fn whole(x: {t}) -> i128 {test "x as i128"}

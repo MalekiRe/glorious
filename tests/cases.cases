@@ -100,17 +100,17 @@ fn main() -> i64 { let mut w = W { n: 1 }; let c = f(&mut w); say(w.n); c }
 1
 #### case
 #### And a reference into it is refused, as Rust refuses it.
-fn pair(what: &str, n: i64) -> i64 { let parts = [what, n.to_string().as_str()]; parts[0].len() + parts[1].len() }
-fn main() -> i64 { pair("x", 345) }
+fn pair(what: &str, n: i64) -> usize { let parts = [what, n.to_string().as_str()]; parts[0].len() + parts[1].len() }
+fn main() -> usize { pair("x", 345) }
 #### expect
-error: 1:38: in `pair`: a value made for a dot call is let go where its statement ends, and what borrows it could be used after: name it with a `let` of its own: something that uses it is the block's result
+error: 1:40: in `pair`: a value made for a dot call is let go where its statement ends, and what borrows it could be used after: name it with a `let` of its own: something that uses it is the block's result
 #### case
 #### Shared references of several lifetimes where one type is wanted, an
 #### array's elements, a branch's results: of a lifetime each outlives.
 #### (`[what, n.to_string().as_str()]` is refused: the text made for the
 #### `let` is let go where the statement ends, as Rust's temporary is.)
-fn pair(what: &str, n: i64) -> i64 { let s = n.to_string(); let parts = [what, s.as_str()]; parts[0].len() + parts[1].len() }
-fn pick(what: &str, n: i64) -> i64 { let s = n.to_string(); let p = if(n > 2) { what } else { s.as_str() }; p.len() }
+fn pair(what: &str, n: i64) -> usize { let s = n.to_string(); let parts = [what, s.as_str()]; parts[0].len() + parts[1].len() }
+fn pick(what: &str, n: i64) -> usize { let s = n.to_string(); let p = if(n > 2) { what } else { s.as_str() }; p.len() }
 fn main() -> i64 { say(pair("x", 345)); say(pick("xy", 3)); say(pick("xy", 1)); 0 }
 #### expect
 4
@@ -4549,7 +4549,7 @@ None
 #### case
 use std::vec::{Vec};
 fn fill(n: i64, a: &mut Vec<i64>) { if(n == 0) { () } else { a.push(n * n); fill(n - 1, a) } }
-fn main() -> i64 { let mut a = Vec::new(); fill(100, &mut a); each([1, 2], { x => print(x) }); a[0] + a[99] + a.len() }
+fn main() -> i64 { let mut a = Vec::new(); fill(100, &mut a); each([1, 2], { x => print(x) }); a[0] + a[99] + (a.len() as i64) }
 #### expect
 1
 2
@@ -4560,13 +4560,13 @@ fn main() -> i64 { let mut p = P { xs: [1, 2], n: 0 }; p.xs[1] = 9; p.xs[0] + p.
 #### expect
 10
 #### case
-fn main() -> i64 { let s = "héllo"; s.len() + len([s, s]) }
+fn main() -> usize { let s = "héllo"; s.len() + len([s, s]) }
 #### expect
 8
 #### case
 use std::vec::{collect};
 fn text(cs: &[char]) -> String { let mut out = String::new(); let mut i = 0; while({ i < cs.len() }) { out.push(cs[i]); i = i + 1 }; out }
-fn main() -> i64 { let a = [1, 2, 3, 4, 5]; say_debug(a.as_slice().sub(1, 4).unwrap()); let cs = collect(&mut "hello".chars()); say(cs[1]); let mut up = cs.clone(); up[0] = 'J'; say(text(up.as_slice())); say(text(up.as_slice().sub(1, 3).unwrap())); len_at(&cs) }
+fn main() -> usize { let a = [1, 2, 3, 4, 5]; say_debug(a.as_slice().sub(1, 4).unwrap()); let cs = collect(&mut "hello".chars()); say(cs[1]); let mut up = cs.clone(); up[0] = 'J'; say(text(up.as_slice())); say(text(up.as_slice().sub(1, 3).unwrap())); len_at(&cs) }
 #### expect
 [2, 3, 4]
 e
@@ -4819,7 +4819,7 @@ q
 65
 #### case
 use std::vec::*;
-fn main() -> i64 { let a = [5, 3, 9, 1, 3]; say_debug(sort(a)); say_debug(map(a, { x => x * 2 })); say_debug(filter(a, { x => x > 3 })); say_debug(reverse(a)); say_debug(range(2, 6)); say(sum(a)); say_debug(maximum(a)); say_debug(zip(a, [true, false])); say_debug(enumerate([7, 8])); say_debug(binary_search(sort(a), 5)); say_debug(binary_search(sort(a), 4)); say_debug(dedup(sort(a))); say_debug(take(a, 2)); say_debug(drop(a, 3)); say(contains(a, 9)); say_debug(position(a, { x => x == 9 })); say_debug(concat([Vec::from_array([1]), Vec::from_array([2, 3]), Vec::new()])); say_debug(swap(a, 0, 4)); say_debug(sort_by(["pear", "fig", "apple"], fn(x, y) { x.len() < y.len() })); count(a, { x => x == 3 }) }
+fn main() -> usize { let a = [5, 3, 9, 1, 3]; say_debug(sort(a)); say_debug(map(a, { x => x * 2 })); say_debug(filter(a, { x => x > 3 })); say_debug(reverse(a)); say_debug(range(2, 6)); say(sum(a)); say_debug(maximum(a)); say_debug(zip(a, [true, false])); say_debug(enumerate([7, 8])); say_debug(binary_search(sort(a), 5)); say_debug(binary_search(sort(a), 4)); say_debug(dedup(sort(a))); say_debug(take(a, 2)); say_debug(drop(a, 3)); say(contains(a, 9)); say_debug(position(a, { x => x == 9 })); say_debug(concat([Vec::from_array([1]), Vec::from_array([2, 3]), Vec::new()])); say_debug(swap(a, 0, 4)); say_debug(sort_by(["pear", "fig", "apple"], fn(x, y) { x.len() < y.len() })); count(a, { x => x == 3 }) }
 #### expect
 [1, 3, 3, 5, 9]
 [10, 6, 18, 2, 6]
@@ -4863,7 +4863,7 @@ llo
 Err(())
 #### case
 use std::map;
-fn main() -> i64 { let m = map::from([(3, "three"), (1, "one"), (2, "two")]); say_debug(map::get(&m, 2)); say_debug(map::get(&m, 5)); say_debug(map::keys(&m)); say_debug(map::values(&map::insert(m.clone(), 1, "uno"))); say(map::len(&m)); say_debug(map::entries(&map::remove(m.clone(), 2))); say(map::contains_key(&m, 3)); let big = fold(std::vec::range(0, 40), map::new(), fn(acc, i) { map::insert(acc, (i * 7) % 40, i) }); say(map::len(&big)); say_debug(map::least(&big)); say_debug(map::greatest(&big)); let counts = fold(std::vec::collect(&mut "mississippi".chars()), map::new(), fn(acc, c) { map::update(acc, c, { old => (old else { 0 }) + 1 }) }); say_debug(map::entries(&counts)); map::len(&map::remove(big, 7)) }
+fn main() -> usize { let m = map::from([(3, "three"), (1, "one"), (2, "two")]); say_debug(map::get(&m, 2)); say_debug(map::get(&m, 5)); say_debug(map::keys(&m)); say_debug(map::values(&map::insert(m.clone(), 1, "uno"))); say(map::len(&m)); say_debug(map::entries(&map::remove(m.clone(), 2))); say(map::contains_key(&m, 3)); let big = fold(std::vec::range(0, 40), map::new(), fn(acc, i) { map::insert(acc, (i * 7) % 40, i) }); say(map::len(&big)); say_debug(map::least(&big)); say_debug(map::greatest(&big)); let counts = fold(std::vec::collect(&mut "mississippi".chars()), map::new(), fn(acc, c) { map::update(acc, c, { old => (old else { 0 }) + 1 }) }); say_debug(map::entries(&counts)); map::len(&map::remove(big, 7)) }
 #### expect
 Some("two")
 None
@@ -4879,7 +4879,7 @@ Some((39, 17))
 39
 #### case
 use std::set;
-fn main() -> i64 { let a = set::from([3, 1, 2, 3]); let b = set::from([2, 3, 4]); say_debug(set::to_vec(&a)); say_debug(set::to_vec(&set::union(a.clone(), b.clone()))); say_debug(set::to_vec(&set::intersection(a.clone(), b.clone()))); say_debug(set::to_vec(&set::difference(a.clone(), b))); say(set::contains(&a, 2)); say(set::is_subset(set::from([1, 2]), a.clone())); set::len(&a) }
+fn main() -> usize { let a = set::from([3, 1, 2, 3]); let b = set::from([2, 3, 4]); say_debug(set::to_vec(&a)); say_debug(set::to_vec(&set::union(a.clone(), b.clone()))); say_debug(set::to_vec(&set::intersection(a.clone(), b.clone()))); say_debug(set::to_vec(&set::difference(a.clone(), b))); say(set::contains(&a, 2)); say(set::is_subset(set::from([1, 2]), a.clone())); set::len(&a) }
 #### expect
 [1, 2, 3]
 [1, 2, 3, 4]
@@ -4890,7 +4890,7 @@ true
 3
 #### case
 use std::iter;
-fn main() -> i64 { say_debug(iter::collect(iter::take(iter::map(iter::filter(iter::iterate(1, { n => n + 1 }), { n => n % 3 == 0 }), { n => n * n }), 4))); say(iter::sum(iter::range(1, 101))); say_debug(iter::collect(iter::zip(iter::of(['a', 'b']), iter::repeat(0)))); say_debug(iter::collect(iter::chain(iter::range(0, 2), iter::of([9])))); say_debug(iter::find(iter::iterate(1, { n => n * 2 }), { n => n > 1000 })); say_debug(iter::collect(iter::enumerate(iter::of(["x", "y"])))); say_debug(iter::collect(iter::take_while(iter::range(0, 10), { n => n < 3 }))); say_debug(iter::collect(iter::skip(iter::range(0, 5), 3))); iter::count(iter::range(0, 7)) }
+fn main() -> usize { say_debug(iter::collect(iter::take(iter::map(iter::filter(iter::iterate(1, { n => n + 1 }), { n => n % 3 == 0 }), { n => n * n }), 4))); say(iter::sum(iter::range(1, 101))); say_debug(iter::collect(iter::zip(iter::of(['a', 'b']), iter::repeat(0)))); say_debug(iter::collect(iter::chain(iter::range(0, 2), iter::of([9])))); say_debug(iter::find(iter::iterate(1, { n => n * 2 }), { n => n > 1000 })); say_debug(iter::collect(iter::enumerate(iter::of(["x", "y"])))); say_debug(iter::collect(iter::take_while(iter::range(0, 10), { n => n < 3 }))); say_debug(iter::collect(iter::skip(iter::range(0, 5), 3))); iter::count(iter::range(0, 7)) }
 #### expect
 [9, 36, 81, 144]
 5050
@@ -4985,7 +4985,7 @@ fn main() -> i64 { let mut a = Vec::new(); let mut i = 0; while({ i < 50 }) { a.
 #### case
 use std::vec::{Vec};
 fn fill(n: i64, out: &mut Vec<i64>) { if(n == 0) { () } else { out.push(n); tail fill(n - 1, out) } }
-fn main() -> i64 { let mut a = Vec::new(); fill(30, &mut a); let mut b = clone(&a); b[0] = 0; say(a[0]); say(b[0]); let mut g = Vec::new(); g.push(Vec::from_array([1, 2])); g.push(Vec::from_array([3, 4])); g[1][1] = 9; g[0].push(5); say_debug(&g); match(b.pop()) { Some(last) => b.len() * 100 + last, None => 0 } }
+fn main() -> i64 { let mut a = Vec::new(); fill(30, &mut a); let mut b = clone(&a); b[0] = 0; say(a[0]); say(b[0]); let mut g = Vec::new(); g.push(Vec::from_array([1, 2])); g.push(Vec::from_array([3, 4])); g[1][1] = 9; g[0].push(5); say_debug(&g); match(b.pop()) { Some(last) => (b.len() as i64) * 100 + last, None => 0 } }
 #### expect
 30
 0
@@ -5038,8 +5038,8 @@ fn main() -> i64 { let mut n = 1; twice({ p => *p = *p * 3 }, &mut n); n }
 #### the name that takes the value whole (`len`): the type's own borrows it,
 #### and the value is given away after.
 use std::vec::{Vec};
-fn eat(v: Vec<i64>) -> i64 { v.len() * 10 }
-fn main() -> i64 { let v = Vec::from_array([1, 2]); say(v.len()); eat(v) }
+fn eat(v: Vec<i64>) -> usize { v.len() * 10 }
+fn main() -> usize { let v = Vec::from_array([1, 2]); say(v.len()); eat(v) }
 #### expect
 2
 20
@@ -5068,7 +5068,7 @@ fn pick(o: Option<&mut P>) -> i64 {
     match(o) { Some(q) => q.reach(0); if(q.v[0]) { 1 } else { 0 }, None => 0 }
 }
 fn held(q: &mut P) -> i64 { let mut q = q; q.reach(5); q.n }
-fn at(xs: &Vec<i64>, index: i64) -> i64 { xs[index] }
+fn at(xs: &Vec<i64>, index: usize) -> i64 { xs[index] }
 fn main() -> i64 {
     let a = Name(4);
     let mut names = Vec::new(); Vec::push(&mut names, &a);
@@ -5118,7 +5118,7 @@ fn main() -> i64 {
 #### Dotted calls on a variable whose type's own functions borrow it, where
 #### the prelude has a function of the name that takes a value whole
 #### (`push`, `len`, `get`): each borrows it, none gives it away.
-fn main() -> i64 {
+fn main() -> usize {
     let mut v = std::vec::Vec::new();
     v.push(1); v.push(2);
     say(v.len());
@@ -5405,7 +5405,7 @@ fn main() { let a = b'é'; 0 }
 #### expect
 error: 1:21: a byte is a character below 128, or `\xNN`
 #### case
-fn main() -> i64 { let s = b"h\xe9"; len(s) }
+fn main() -> usize { let s = b"h\xe9"; len(s) }
 #### expect
 2
 #### case
@@ -5520,7 +5520,7 @@ fn main() -> i64 { P::get(P(4)) }
 #### case
 pub struct W<T>(T)
 impl<T> W<T> { pub fn shown(w: &Self) -> String where T: Display { w.0.to_string() } }
-fn main() -> i64 { let mut w = W(5); W::shown(&w).len() }
+fn main() -> usize { let mut w = W(5); W::shown(&w).len() }
 #### expect
 1
 #### case
@@ -6217,7 +6217,7 @@ fn main() -> i64 { ap(dbl) }
 #### case
 #### What a declared type asks of its parameters is asked where one is built.
 struct W<T: Display>(T)
-fn main() -> i64 { let w = W(5); format(&w.0).len() }
+fn main() -> usize { let w = W(5); format(&w.0).len() }
 #### expect
 1
 #### case
@@ -6418,7 +6418,7 @@ fn main() -> i64 { f(m::W(6)) }
 #### case
 #### What is asked of an effect's parameter is asked where an operation is performed; operations need no separator.
 effect Out<T> where T: Display { put(T) }
-fn main() -> i64 { handle { put(5); 0 }() { put(v, k) => format(&v).len() } }
+fn main() -> usize { handle { put(5); 0 }() { put(v, k) => format(&v).len() } }
 #### expect
 1
 #### case
@@ -6676,7 +6676,7 @@ Circle(5)
 #### case
 #### A reference to a place of an array, from a reference to the array.
 use std::vec::{Vec};
-fn at<T>(a: &mut Vec<T>, i: i64) -> &mut T { &mut a[i] }
+fn at<T>(a: &mut Vec<T>, i: usize) -> &mut T { &mut a[i] }
 fn main() -> i64 { let mut a = Vec::from_array([1, 2, 3]); let r = at(&mut a, 1); *r = 20; say_debug(&a); 0 }
 #### expect
 [1, 20, 3]
@@ -6691,6 +6691,7 @@ fn main() -> i64 { let mut a = Vec::from_array([1, 2, 3]); let r = &a[2]; *r + 1
 use std::vec::{Vec};
 fn main() -> i64 { let mut a = Vec::from_array([1, 2, 3]); let r = &a[5]; *r + 1 }
 #### expect
+a place of a `Vec` that is not there
 went wrong
 #### case
 #### The prelude asks first.
@@ -6708,7 +6709,7 @@ fn main() -> i64 { let mut a = Vec::from_array([10, 20, 30]); match(element_mut(
 [10, 20, 35]
 0
 #### case
-fn main() -> i64 { let mut a = [10, 20, 30]; len_at(&a) }
+fn main() -> usize { let mut a = [10, 20, 30]; len_at(&a) }
 #### expect
 3
 #### case
@@ -7096,9 +7097,9 @@ fn main() -> i64 { let p = P { x: 3, y: 4 }; sum(&p) + sum(&p) }
 14
 #### case
 use std::vec::{Vec};
-fn total(a: &Vec<i64>) -> i64 { len_at(a) }
-fn f(a: Vec<i64>) -> i64 { total(&a) + total(&a) }
-fn main() -> i64 { f(Vec::from_array([1, 2, 3])) }
+fn total(a: &Vec<i64>) -> usize { len_at(a) }
+fn f(a: Vec<i64>) -> usize { total(&a) + total(&a) }
+fn main() -> usize { f(Vec::from_array([1, 2, 3])) }
 #### expect
 6
 #### case
@@ -7121,9 +7122,9 @@ error: 2:31: in `main`: `x` is not a mutable variable, so it cannot be borrowed
 use std::vec::{Vec};
 struct Slice<'a, T> { items: &'a Vec<T>, from: i64, to: i64 }
 impl<'a, T> Slice<'a, T> {
-    fn of(items: &'a Vec<T>) -> Self { Self { items: items, from: 0, to: len_at(items) } }
+    fn of(items: &'a Vec<T>) -> Self { Self { items: items, from: 0, to: len_at(items) as i64 } }
     fn len(s: &Self) -> i64 { s.to - s.from }
-    fn get(s: &Self, i: i64) -> Option<&'a T> { if(i < 0) { None } else { if(s.from + i < s.to) { element(s.items, s.from + i) } else { None } } }
+    fn get(s: &Self, i: i64) -> Option<&'a T> { if(i < 0) { None } else { if(s.from + i < s.to) { element(s.items, (s.from + i) as usize) } else { None } } }
 }
 fn main() -> i64 { let a = Vec::from_array([10, 20, 30]); let s = Slice::of(&a); Slice::len(&s) + match(Slice::get(&s, 1)) { Some(r) => *r, None => 0 } }
 #### expect
@@ -7144,7 +7145,7 @@ struct A { n: i64 }
 struct B { s: &'static str }
 impl Iterator for A { type Item = i64; fn next(a: &mut A) -> Option<i64> { Some(a.n) } }
 impl Iterator for B { type Item = &'static str; fn next(b: &mut B) -> Option<&'static str> { Some(b.s) } }
-fn main() -> i64 { let mut a = A { n: 4 }; let mut b = B { s: "x" }; let x = match(next(&mut a)) { Some(n) => n, None => 0 }; let y = match(next(&mut b)) { Some(s) => s.len(), None => 0 }; x + y }
+fn main() -> i64 { let mut a = A { n: 4 }; let mut b = B { s: "x" }; let x = match(next(&mut a)) { Some(n) => n, None => 0 }; let y = match(next(&mut b)) { Some(s) => s.len() as i64, None => 0 }; x + y }
 #### expect
 5
 #### case
@@ -7152,7 +7153,7 @@ use std::vec::{Vec};
 trait Iterator { type Item; fn next(&mut Self) -> Option<Self::Item>; }
 struct It<T> { items: Vec<T> }
 impl<T> Iterator for It<T> { type Item = T; fn next(it: &mut It<T>) -> Option<T> { it.items.remove(0) } }
-fn main() -> i64 { let mut it = It { items: Vec::from_array([5, 6]) }; let mut st = It { items: Vec::from_array(["a"]) }; let x = match(next(&mut it)) { Some(x) => x, None => 0 }; let y = match(next(&mut st)) { Some(s) => s.len(), None => 0 }; x + y }
+fn main() -> usize { let mut it = It { items: Vec::from_array([5, 6]) }; let mut st = It { items: Vec::from_array(["a"]) }; let x = match(next(&mut it)) { Some(x) => x, None => 0 }; let y = match(next(&mut st)) { Some(s) => s.len(), None => 0 }; x + y }
 #### expect
 6
 #### case
@@ -7209,12 +7210,12 @@ trait Iterator { type Item; fn next(&mut Self) -> Option<Self::Item>; }
 struct Slice<'a, T> { items: &'a Vec<T>, from: i64, to: i64 }
 struct SliceIter<'a, T> { items: &'a Vec<T>, at: i64, end: i64 }
 impl<'a, T> Slice<'a, T> {
-    fn of(items: &'a Vec<T>) -> Self { Self { items: items, from: 0, to: len_at(items) } }
+    fn of(items: &'a Vec<T>) -> Self { Self { items: items, from: 0, to: len_at(items) as i64 } }
     fn iter(s: &Self) -> SliceIter<'a, T> { SliceIter { items: s.items, at: s.from, end: s.to } }
 }
 impl<'a, T> Iterator for SliceIter<'a, T> {
     type Item = &'a T;
-    fn next(it: &mut SliceIter<'a, T>) -> Option<&'a T> { if(it.at < it.end) { let i = it.at; it.at = i + 1; element(it.items, i) } else { None } }
+    fn next(it: &mut SliceIter<'a, T>) -> Option<&'a T> { if(it.at < it.end) { let i = it.at; it.at = i + 1; element(it.items, i as usize) } else { None } }
 }
 fn total<'a, I: Iterator<Item = &'a i64>>(it: &mut I, acc: i64) -> i64 { match(next(it)) { Some(r) => tail total(it, acc + *r), None => acc } }
 fn main() -> i64 { let a = Vec::from_array([1, 2, 3, 4]); let s = Slice::of(&a); let mut it = Slice::iter(&s); total(&mut it, 0) }
@@ -7263,21 +7264,21 @@ fn main() -> i64 { let n = 5; let mut out = 0; g(&n, &mut out); out }
 #### case
 #### `&` of a value that has no name: it is named where the statement starts, and lasts to the end of its block.
 use std::vec::{Vec};
-fn total(a: &Vec<i64>) -> i64 { len_at(a) }
+fn total(a: &Vec<i64>) -> usize { len_at(a) }
 fn make() -> Vec<i64> { Vec::from_array([1, 2, 3]) }
-fn main() -> i64 { total(&make()) + total(&Vec::from_array([4, 5])) }
+fn main() -> usize { total(&make()) + total(&Vec::from_array([4, 5])) }
 #### expect
 5
 #### case
 use std::vec::{Vec};
-fn fill(a: &mut Vec<i64>) -> i64 { a.push(9); a.len() }
-fn main() -> i64 { fill(&mut Vec::from_array([1, 2])) }
+fn fill(a: &mut Vec<i64>) -> usize { a.push(9); a.len() }
+fn main() -> usize { fill(&mut Vec::from_array([1, 2])) }
 #### expect
 3
 #### case
 use std::vec::{Vec};
-fn total(a: &Vec<i64>) -> i64 { len_at(a) }
-fn main() -> i64 { if(1 < 2) { total(&Vec::from_array([1, 2, 3])) } else { 0 } }
+fn total(a: &Vec<i64>) -> usize { len_at(a) }
+fn main() -> usize { if(1 < 2) { total(&Vec::from_array([1, 2, 3])) } else { 0 } }
 #### expect
 3
 #### case
@@ -7291,7 +7292,7 @@ fn main() -> i64 {
 14
 #### case
 fn inner<T>(o: &Option<T>) -> Option<&T> { match(o) { &Some(x) => Some(x), &None => None } }
-fn main() -> i64 {
+fn main() -> usize {
     let a = Some([1, 2, 3]);
     match(inner(&a)) { Some(r) => len_at(r), None => 0 } }
 #### expect
@@ -7370,7 +7371,7 @@ use std::thread::{scope, Scope, Threads, join};
 fn main() -> i64 {
     scope(fn(s: &Scope) -> i64 / {Threads} {
         let v = Vec::from_array([1, 2]);
-        let h = s.spawn({ let mut w = v; w.push(3); w.len() });
+        let h = s.spawn({ let mut w = v; w.push(3); w.len() as i64 });
         join(h)
     })
 }
@@ -7533,7 +7534,7 @@ struct Pass<I, A> { inner: I, extra: A }
 impl<I, A> Iterator for Pass<I, A> where I: Iterator<Item = A> { type Item = A; fn next(it: &mut Pass<I, A>) -> Option<A> { next(&mut it.inner) } }
 fn main() -> i64 { let mut p = Pass { inner: range(0, 3), extra: "text" }; say(collect(&mut p)); 0 }
 #### expect
-error: 4:76: in `main`: `Item` of `Iterator` for `std::iterator::Range`: expected `i64`, found `&str`
+error: 4:76: in `main`: `Item` of `Iterator` for `std::iterator::Range`: expected `{integer}`, found `&str`
 #### case
 use core::iter::{Iterator, range, next};
 struct Pass<I, A> { inner: I, extra: A }
@@ -7893,7 +7894,7 @@ error: 2:48: in `main`: `f64` does not implement `std::hash::Hash`
 #### case
 #### Library conformance S36: utf8 bad.
 use alloc::string::{String};
-fn main() -> i64 { let bad = std::vec::Vec::from_array([u8(255), u8(65)]); match(String::from_utf8(bad)) { Ok(_) => 0, Err(bytes) => len_at(&bytes) } }
+fn main() -> usize { let bad = std::vec::Vec::from_array([u8(255), u8(65)]); match(String::from_utf8(bad)) { Ok(_) => 0, Err(bytes) => len_at(&bytes) } }
 #### expect
 2
 #### case
@@ -7972,7 +7973,7 @@ use std::vec::{Vec};
 struct Ticket(i64);
 impl Use<[1, 1]> for Ticket {}
 fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
-fn eat(items: Vec<Ticket>) -> i64 { let mut items = items; let n = match(items.pop()) { Some(t) => redeem(t), None => 0 }; let left = items.len(); finish(items); n + left }
+fn eat(items: Vec<Ticket>) -> i64 { let mut items = items; let n = match(items.pop()) { Some(t) => redeem(t), None => 0 }; let left = items.len(); finish(items); n + (left as i64) }
 fn finish(v: Vec<Ticket>) { let mut v = v; match(v.pop()) { Some(t) => discard(redeem(t)); finish(v), None => match(v.finish_empty()) { Ok(_) => (), Err(rest) => finish(rest) } } }
 fn main() -> i64 { eat(Vec::from_array([Ticket(1)])) }
 #### expect
@@ -8144,7 +8145,7 @@ error: 13:5: in `main`: `Effects` of `Sink` for `Total`: expected `i64`, found `
 #### Streams: bytes written to memory and read back, performing nothing.
 use std::stream::{Read, Write, MemoryCursor, write_all, write_str, read_to_end, read};
 use alloc::string::{String};
-fn main() -> i64 {
+fn main() -> usize {
     let mut c = MemoryCursor::new([]);
     write_str(&mut c, "hello, ");
     write_str(&mut c, "streams");
@@ -8171,7 +8172,7 @@ fn main() -> i64 { let mut a = Some(Ticket(1)); defer { match(replace(&mut a, No
 use std::vec::{Vec};
 struct P { x: Vec<i64>, y: Vec<i64> }
 fn flip(p: &mut P) { swap(&mut p.x, &mut p.y) }
-fn main() -> i64 { let mut p = P { x: Vec::from_array([1]), y: Vec::from_array([2, 3]) }; flip(&mut p); p.x.len() * 10 + p.y.len() }
+fn main() -> usize { let mut p = P { x: Vec::from_array([1]), y: Vec::from_array([2, 3]) }; flip(&mut p); p.x.len() * 10 + p.y.len() }
 #### expect
 21
 #### case
@@ -9018,14 +9019,14 @@ error: 5:20: in `main`: `_` lets go of a value, but a `Ticket` has to be used
 #### An implementation may give its trait arguments made of its own type parameters: it is then the trait's one implementation for the type.
 struct Wrap<T>(T)
 impl<T> From<T> for Wrap<T> { fn from(x: T) -> Wrap<T> { Wrap(x) } }
-fn main() -> i64 { let w: Wrap<i64> = from(5); let s: Wrap<&str> = from("ab"); match(w) { Wrap(n) => n } + match(s) { Wrap(t) => t.len() } }
+fn main() -> i64 { let w: Wrap<i64> = from(5); let s: Wrap<&str> = from("ab"); match(w) { Wrap(n) => n } + match(s) { Wrap(t) => t.len() as i64 } }
 #### expect
 7
 #### case
 trait Convert<A> { fn convert(Self) -> A }
 struct Both<A, B>(A, B)
 impl<A, B> Convert<(B, A)> for Both<A, B> { fn convert(p: Both<A, B>) -> (B, A) { match(p) { Both(a, b) => (b, a) } } }
-fn main() -> i64 { match(convert(Both(1, "xy"))) { (s, n) => s.len() * 10 + n } }
+fn main() -> usize { match(convert(Both(1, "xy"))) { (s, n) => s.len() * 10 + n } }
 #### expect
 21
 #### case
@@ -9087,8 +9088,8 @@ use std::host::{IoError};
 fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: i64) -> Result<i64, IoError> {
     match(read(reader, 4)) {
         Ok(got) =>
-            if(len_at(&got) == 0) { Ok(done) }
-            else { match(write(writer, got)) { Ok(n) => copy(reader, writer, done + n), Err(e) => Err(e) } },
+            if(len_at(&got) as i64 == 0) { Ok(done) }
+            else { match(write(writer, got)) { Ok(n) => copy(reader, writer, done + (n as i64)), Err(e) => Err(e) } },
         Err(e) => Err(e)
     }
 }
@@ -9096,7 +9097,7 @@ fn main() -> i64 {
     let mut from = MemoryCursor::new([]);
     write_str(&mut from, "0123456789");
     let mut to = MemoryCursor::new([]);
-    match(copy(&mut from, &mut to, 0)) { Ok(n) => n * 100 + len(MemoryCursor::into_inner(to)), Err(_) => 0 - 1 } }
+    match(copy(&mut from, &mut to, 0)) { Ok(n) => n * 100 + len(MemoryCursor::into_inner(to)) as i64, Err(_) => 0 - 1 } }
 #### expect
 1010
 #### case
@@ -9105,8 +9106,8 @@ use std::host::{IoError};
 fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: i64) -> Result<i64, IoError> / { | <R as Read>::Effects, <W as Write>::Effects } {
     match(read(reader, 4)) {
         Ok(got) =>
-            if(len_at(&got) == 0) { Ok(done) }
-            else { match(write(writer, got)) { Ok(n) => copy(reader, writer, done + n), Err(e) => Err(e) } },
+            if(len_at(&got) as i64 == 0) { Ok(done) }
+            else { match(write(writer, got)) { Ok(n) => copy(reader, writer, done + (n as i64)), Err(e) => Err(e) } },
         Err(e) => Err(e)
     }
 }
@@ -9114,7 +9115,7 @@ fn main() -> i64 {
     let mut from = MemoryCursor::new([]);
     write_str(&mut from, "0123456789");
     let mut to = MemoryCursor::new([]);
-    match(copy(&mut from, &mut to, 0)) { Ok(n) => n * 100 + len(MemoryCursor::into_inner(to)), Err(_) => 0 - 1 } }
+    match(copy(&mut from, &mut to, 0)) { Ok(n) => n * 100 + len(MemoryCursor::into_inner(to)) as i64, Err(_) => 0 - 1 } }
 #### expect
 1010
 #### case
@@ -9125,7 +9126,7 @@ fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: i64) -> Result<
     match(read(reader, 4)) {
         Ok(got) =>
             if(len_at(&got) == 0) { Ok(done) }
-            else { match(write(writer, got)) { Ok(n) => copy(reader, writer, done + n), Err(e) => Err(e) } },
+            else { match(write(writer, got)) { Ok(n) => copy(reader, writer, done + (n as i64)), Err(e) => Err(e) } },
         Err(e) => Err(e)
     }
 }
@@ -9142,7 +9143,7 @@ fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: i64) -> Result<
     match(read(reader, 4)) {
         Ok(got) =>
             if(len_at(&got) == 0) { Ok(done) }
-            else { match(write(writer, got)) { Ok(n) => copy(reader, writer, done + n), Err(e) => Err(e) } },
+            else { match(write(writer, got)) { Ok(n) => copy(reader, writer, done + (n as i64)), Err(e) => Err(e) } },
         Err(e) => Err(e)
     }
 }
@@ -9162,7 +9163,7 @@ fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: i64) -> Result<
     match(read(reader, 4)) {
         Ok(got) =>
             if(len_at(&got) == 0) { Ok(done) }
-            else { match(write(writer, got)) { Ok(n) => copy(reader, writer, done + n), Err(e) => Err(e) } },
+            else { match(write(writer, got)) { Ok(n) => copy(reader, writer, done + (n as i64)), Err(e) => Err(e) } },
         Err(e) => Err(e)
     }
 }
@@ -9177,7 +9178,7 @@ fn main() -> i64 {
 1004
 #### case
 use std::stream::{Read, read, MemoryCursor};
-fn with<R: Read, e: EffectRow>(r: &mut R, f: fn(i64) -> i64 / e) -> i64 / { | e, <R as Read>::Effects } { match(read(r, 8)) { Ok(got) => f(len(got)), Err(_) => 0 } }
+fn with<R: Read, e: EffectRow>(r: &mut R, f: fn(i64) -> i64 / e) -> i64 / { | e, <R as Read>::Effects } { match(read(r, 8)) { Ok(got) => f(len(got) as i64), Err(_) => 0 } }
 effect Log { log(i64) }
 fn main() -> i64 { let mut c = MemoryCursor::new([1u8, 2u8, 3u8]); let mut seen = 0; let n = handle with(&mut c, { n => log(n); n * 2 }) { log(n) => seen = n }; n * 10 + seen }
 #### expect
@@ -9216,21 +9217,21 @@ error: 1:54: `g` performs the row `e`, which is whatever the caller chooses, and
 #### case
 #### A row written closed, for a function over a type parameter whose trait performs: it is for types that perform nothing.
 use std::stream::{Read, read, MemoryCursor};
-fn quiet<R: Read>(r: &mut R) -> i64 / {} { match(read(r, 1)) { Ok(got) => len(got), Err(_) => 0 } }
-fn main() -> i64 { let mut c = MemoryCursor::new([1u8, 2u8]); quiet(&mut c) }
+fn quiet<R: Read>(r: &mut R) -> usize / {} { match(read(r, 1)) { Ok(got) => len(got), Err(_) => 0 } }
+fn main() -> usize { let mut c = MemoryCursor::new([1u8, 2u8]); quiet(&mut c) }
 #### expect
 1
 #### case
 use std::stream::{Read, read, Stdin};
 use std::host::{run_host};
-fn quiet<R: Read>(r: &mut R) -> i64 / {} { match(read(r, 1)) { Ok(got) => len(got), Err(_) => 0 } }
+fn quiet<R: Read>(r: &mut R) -> i64 / {} { match(read(r, 1)) { Ok(got) => len(got) as i64, Err(_) => 0 } }
 fn main() -> i64 { run_host({ let mut c = Stdin; quiet(&mut c) }) }
 #### expect
 error: 4:50: in `main`: `quiet` cannot be called here: effect `std::host::Console` is not handled here
 #### case
 use std::stream::{MemoryCursor, Stdout, write_str, copy_stream};
 use std::host::{run_host};
-fn main() -> i64 / {std::host::Console} {
+fn main() -> usize / {std::host::Console} {
     let mut from = MemoryCursor::new([]);
     write_str(&mut from, "copied across\n");
     let mut to = MemoryCursor::new([]);
@@ -9306,8 +9307,8 @@ use std::index::{Id, IndexVec, Arena, GenArena, StringInterner, BitSet, SparseSe
 
 struct Function;
 struct Name;
-fn ids<Tag>(found: std::vec::Vec<Id<Tag>>, i: i64, out: Vec<i64>) -> Vec<i64> { if(i >= len_at(&found)) { out } else { let n = Id::index(found[i]); let mut out = out; out.push(n); ids(found, i + 1, out) } }
-fn id<Tag>(n: i64) -> Id<Tag> { match(Id::at(n)) { Ok(found) => found, Err(_) => Id::from_u32(0u32) } }
+fn ids<Tag>(found: std::vec::Vec<Id<Tag>>, i: usize, out: Vec<usize>) -> Vec<usize> { if(i >= len_at(&found)) { out } else { let n = Id::index(found[i]); let mut out = out; out.push(n); ids(found, i + 1, out) } }
+fn id<Tag>(n: usize) -> Id<Tag> { match(Id::at(n)) { Ok(found) => found, Err(_) => Id::from_u32(0u32) } }
 fn main() -> i64 {
     let mut names: IndexVec<Function, &'static str> = IndexVec::new();
     let a = match(IndexVec::push(&mut names, "main")) { Ok(found) => found, Err(_) => id(99) };
@@ -9504,7 +9505,7 @@ struct Ticket(i64);
 impl Use<[1, 1]> for Ticket {}
 fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
 fn both<T>(x: &mut Vec<T>, a: T, b: T) where T: Use<[0, 1]> { x.push(a); x.push(b) }
-fn main() -> i64 { let mut xs = Vec::from_array([1]); both(&mut xs, 2, 3); xs.len() }
+fn main() -> usize { let mut xs = Vec::from_array([1]); both(&mut xs, 2, 3); xs.len() }
 #### expect
 3
 #### case
@@ -10103,7 +10104,7 @@ fn main() -> i64 {
     UndoLog::push(&mut log, "b");
     UndoLog::push(&mut log, "c");
     say_debug(match(UndoLog::rollback_take(&mut log, mark)) { Ok(records) => records, Err(_) => std::vec::Vec::new() });
-    UndoLog::len(&log)
+    UndoLog::len(&log) as i64
 }
 
 #### expect
@@ -10127,7 +10128,7 @@ fn give_back(b: &mut MemoryBudget, charge: MemoryCharge) -> i64 {
 fn out(b: &mut DepthBudget, permit: DepthPermit) -> i64 {
     match(DepthBudget::leave(b, permit)) { Ok(_) => 1, Err(Rejected { value, error: _ }) => out(b, value) }
 }
-fn main() -> i64 {
+fn main() -> usize {
     let mut steps = StepBudget::new(10);
     say(StepBudget::charge(&mut steps, 4) is Ok(_));
     say(match(StepBudget::charge(&mut steps, 7)) { Ok(_) => 0 - 1, Err(e) => e.remaining });
@@ -10186,9 +10187,9 @@ fn stuck<'a>(c: &mut Cursor<'a, char>) -> ParseStep<i64, &'static str> { ParseSt
 fn run(text: &str, limit: i64) -> i64 {
     let input = std::vec::collect(&mut text.chars());
     let mut c = Cursor::new(std::vec::Vec::as_slice(&input));
-    match(many(&mut c, limit, digit)) {
-        Ok(found) => say_debug(found); Cursor::position(&c),
-        Err((found, ParseError::User(e))) => say_debug(found); say(e); 0 - Cursor::position(&c),
+    match(many(&mut c, limit as usize, digit)) {
+        Ok(found) => say_debug(found); Cursor::position(&c) as i64,
+        Err((found, ParseError::User(e))) => say_debug(found); say(e); 0 - (Cursor::position(&c) as i64),
         Err((found, ParseError::NoProgress)) => say_debug(found); 0 - 100,
         Err((found, ParseError::Limit(_))) => say_debug(found); 0 - 200
     }
@@ -10199,9 +10200,9 @@ fn main() -> i64 {
     say(run("12345", 3));
     let input = std::vec::collect(&mut "ab".chars());
     let mut c = Cursor::new(std::vec::Vec::as_slice(&input));
-    say(match(many(&mut c, 5, stuck)) { Err((found, ParseError::NoProgress)) => found.len(), _ => 0 - 1 });
+    say(match(many(&mut c, 5, stuck)) { Err((found, ParseError::NoProgress)) => found.len() as i64, _ => 0 - 1 });
     // What a parser that finds nothing read is given back.
-    say(match(attempt(&mut c, digit)) { ParseStep::NoMatch => Cursor::position(&c), _ => 0 - 1 });
+    say(match(attempt(&mut c, digit)) { ParseStep::NoMatch => Cursor::position(&c) as i64, _ => 0 - 1 });
     0
 }
 
@@ -10226,7 +10227,7 @@ use std::budget::{StepBudget};
 struct Edges { to: Vec<Vec<i64>> }
 impl Graph for Edges {
     type Node = i64;
-    fn successors(g: &Edges, node: i64) -> Vec<i64> { match(element(&g.to, node)) { Some(next) => clone(next), None => Vec::new() } }
+    fn successors(g: &Edges, node: i64) -> Vec<i64> { match(element(&g.to, node as usize)) { Some(next) => clone(next), None => Vec::new() } }
 }
 fn main() -> i64 {
     // 0 -> 1 -> 2 -> 0 is a circle; 2 -> 3 -> 4; 5 is apart.
@@ -10267,13 +10268,13 @@ fn main() -> i64 {
             say(match(SourceMap::slice(&map, SourceSpan { source: id, start: 11, end: 14 })) { Ok(text) => text, Err(_) => "?" });
             // `é` is two bytes and one unit; the face is four bytes and two units.
             say_debug(match(SourceMap::to_utf16(&map, id, 24)) { Ok(at) => (at.line, at.column_units), Err(_) => (0 - 1, 0) });
-            say(match(SourceMap::from_utf16(&map, id, Utf16Location { line: 1, column_units: 9 })) { Ok(at) => at, Err(_) => 0 - 1 });
+            say(match(SourceMap::from_utf16(&map, id, Utf16Location { line: 1, column_units: 9 })) { Ok(at) => at as i64, Err(_) => 0 - 1 });
             // Inside the face: a place between its two units, or among its bytes.
-            say(match(SourceMap::from_utf16(&map, id, Utf16Location { line: 1, column_units: 8 })) { Ok(at) => at, Err(SourceError::InvalidBoundary) => 0 - 2, Err(_) => 0 - 1 });
+            say(match(SourceMap::from_utf16(&map, id, Utf16Location { line: 1, column_units: 8 })) { Ok(at) => at as i64, Err(SourceError::InvalidBoundary) => 0 - 2, Err(_) => 0 - 1 });
             say(match(SourceMap::locate(&map, id, 20)) { Ok(_) => 0, Err(SourceError::InvalidBoundary) => 0 - 2, Err(_) => 0 - 1 });
             say(match(SourceMap::locate(&map, id, 999)) { Ok(_) => 0, Err(SourceError::InvalidRange) => 0 - 3, Err(_) => 0 - 1 });
             say_debug(match(SourceMap::line_range(&map, id, 2)) { Ok(range) => range, Err(_) => (0 - 1, 0) });
-            SourceMap::len(&map)
+            SourceMap::len(&map) as i64
     }
 }
 
@@ -10463,15 +10464,15 @@ error: 4:44: in `main`: taking one field of a value lets go of the rest, but a `
 #### case
 #### Functions that call each other share the type parameters they name alike.
 use std::vec::{Vec};
-fn count_even<T>(xs: &Vec<T>, i: i64) -> i64 where T: Use<[0, *]> { if(i >= xs.len()) { 0 } else { 1 + count_odd(xs, i + 1) } }
-fn count_odd<T>(xs: &Vec<T>, i: i64) -> i64 where T: Use<[0, *]> { if(i >= xs.len()) { 0 } else { count_even(xs, i + 1) } }
+fn count_even<T>(xs: &Vec<T>, i: usize) -> i64 where T: Use<[0, *]> { if(i >= xs.len()) { 0 } else { 1 + count_odd(xs, i + 1) } }
+fn count_odd<T>(xs: &Vec<T>, i: usize) -> i64 where T: Use<[0, *]> { if(i >= xs.len()) { 0 } else { count_even(xs, i + 1) } }
 fn main() -> i64 { count_even(&Vec::from_array(["a", "b", "c", "d", "e"]), 0) * 10 + count_even(&Vec::from_array([1, 2]), 0) }
 #### expect
 31
 #### case
 use std::vec::{Vec};
-fn all_eq<T: Eq>(xs: &Vec<T>, x: T, i: i64) -> Bool where T: Use<[0, *]> { if(i >= xs.len()) { true } else { if(xs[i] == x) { rest_eq(xs, x, i + 1) } else { false } } }
-fn rest_eq<T: Eq>(xs: &Vec<T>, x: T, i: i64) -> Bool where T: Use<[0, *]> { all_eq(xs, x, i) }
+fn all_eq<T: Eq>(xs: &Vec<T>, x: T, i: usize) -> Bool where T: Use<[0, *]> { if(i >= xs.len()) { true } else { if(xs[i] == x) { rest_eq(xs, x, i + 1) } else { false } } }
+fn rest_eq<T: Eq>(xs: &Vec<T>, x: T, i: usize) -> Bool where T: Use<[0, *]> { all_eq(xs, x, i) }
 fn main() -> i64 { if(all_eq(&Vec::from_array([3, 3, 3]), 3, 0)) { 1 } else { 0 } }
 #### expect
 1
@@ -10479,7 +10480,7 @@ fn main() -> i64 { if(all_eq(&Vec::from_array([3, 3, 3]), 3, 0)) { 1 } else { 0 
 use std::vec::{Vec};
 enum Tree<T> { Node(T, Vec<Tree<T>>) }
 fn size<T>(t: &Tree<T>) -> i64 { match(t) { &Tree::Node(_, kids) => 1 + sizes(kids, 0) } }
-fn sizes<T>(kids: &Vec<Tree<T>>, i: i64) -> i64 { match(element(kids, i)) { Some(kid) => size(kid) + sizes(kids, i + 1), None => 0 } }
+fn sizes<T>(kids: &Vec<Tree<T>>, i: usize) -> i64 { match(element(kids, i)) { Some(kid) => size(kid) + sizes(kids, i + 1), None => 0 } }
 fn main() -> i64 { let t = Tree::Node(1, Vec::from_array([Tree::Node(2, Vec::new()), Tree::Node(3, Vec::from_array([Tree::Node(4, Vec::new())]))])); size(&t) }
 #### expect
 4
@@ -10649,7 +10650,7 @@ fn main() -> i64 { match(op_of(Token::Minus)) { Some(o) => apply(o, 9, 4), None 
 use std::vec::{Vec};
 struct Cycle { nodes: Vec<i64> }
 enum GraphError { Cycle(Cycle), Limit(i64) }
-fn main() -> i64 { match(GraphError::Cycle(Cycle { nodes: Vec::from_array([1, 2]) })) { GraphError::Cycle(c) => len(c.nodes), GraphError::Limit(n) => n } }
+fn main() -> i64 { match(GraphError::Cycle(Cycle { nodes: Vec::from_array([1, 2]) })) { GraphError::Cycle(c) => len(c.nodes) as i64, GraphError::Limit(n) => n } }
 #### expect
 2
 #### case
@@ -10679,7 +10680,7 @@ fn worker(name: &'static str, steps: i64) -> Coroutine<(), (), i64> {
     generator({ count(name, steps, 0) })
 }
 fn count(name: &'static str, steps: i64, i: i64) -> i64 / {Yield<(), ()>} {
-    if(i >= steps) { name.len() * 100 + steps } else { say(String::from(name) + i.to_string().as_str()); yield_now(); count(name, steps, i + 1) }
+    if(i >= steps) { name.len() as i64 * 100 + steps } else { say(String::from(name) + i.to_string().as_str()); yield_now(); count(name, steps, i + 1) }
 }
 fn main() -> i64 {
     // Work spawned and joined.
@@ -10714,7 +10715,7 @@ fn worker(name: &'static str, steps: i64) -> Coroutine<(), (), i64> {
     generator({ count(name, steps, 0) })
 }
 fn count(name: &'static str, steps: i64, i: i64) -> i64 / {Yield<(), ()>} {
-    if(i >= steps) { name.len() * 100 + steps } else { say(String::from(name) + i.to_string().as_str()); yield_now(); count(name, steps, i + 1) }
+    if(i >= steps) { name.len() as i64 * 100 + steps } else { say(String::from(name) + i.to_string().as_str()); yield_now(); count(name, steps, i + 1) }
 }
 fn main() -> i64 {
     // Work spawned and joined.
@@ -10793,7 +10794,7 @@ impl Source for Seven { type Out = i64; fn get(s: &Seven) -> i64 { 7 } }
 struct Hi
 impl Source for Hi { type Out = &'static str; fn get(s: &Hi) -> &'static str { "hi" } }
 effect Fetch<S: Source> { fetch(S) -> S::Out }
-fn main() -> i64 { let a = handle fetch(Seven) + 1 { fetch(s, k) => k(get(&s)) }; let b = handle fetch(Hi).len() { fetch(s, k) => k(get(&s)) }; a * 10 + b }
+fn main() -> i64 { let a = handle fetch(Seven) + 1 { fetch(s, k) => k(get(&s)) }; let b = handle fetch(Hi).len() { fetch(s, k) => k(get(&s)) }; a * 10 + (b as i64) }
 #### expect
 82
 #### case
@@ -10843,7 +10844,7 @@ impl Future for Countdown {
 }
 fn main() -> i64 {
     let a = block_on({ await(Countdown { left: 2, value: 40 }) + await(Countdown { left: 1, value: 2 }) });
-    let b = block_on({ await(ready("done")).len() });
+    let b = block_on({ await(ready("done")).len() as i64 });
     a * 10 + b
 }
 
@@ -10906,10 +10907,10 @@ error at 0 length
 use std::stream::{Read, Write, MemoryCursor, read, write, flush, write_str, BufferWriter, BufferReader, FinishWriteFailure};
 use std::host::{IoError};
 // A writer that takes so many bytes and then fails.
-struct Full { taken: std::vec::Vec<u8>, room: i64 }
+struct Full { taken: std::vec::Vec<u8>, room: usize }
 impl Write for Full {
     type Effects = {};
-    fn write(w: &mut Full, bytes: std::vec::Vec<u8>) -> Result<i64, IoError> {
+    fn write(w: &mut Full, bytes: std::vec::Vec<u8>) -> Result<usize, IoError> {
         if(w.room <= 0) { Err(IoError { code: 28 }) } else {
             let n = if(len_at(&bytes) > w.room) { w.room } else { len_at(&bytes) };
             w.room = w.room - n;
@@ -10936,7 +10937,7 @@ fn main() -> i64 {
     let mut reader = BufferReader::new(source, 5);
     say_debug(match(read(&mut reader, 2)) { Ok(got) => got, Err(_) => std::vec::Vec::new() });
     say_debug(match(read(&mut reader, 2)) { Ok(got) => got, Err(_) => std::vec::Vec::new() });
-    match(BufferReader::into_parts(reader)) { (inner, kept) => MemoryCursor::position(&inner) * 10 + len_at(&kept) }
+    match(BufferReader::into_parts(reader)) { (inner, kept) => (MemoryCursor::position(&inner) * 10 + len_at(&kept)) as i64 }
 }
 
 #### expect
@@ -10990,7 +10991,7 @@ fn main() -> i64 { let a = A(3); let b = B(4); get(Some(&a)) + get(Some(&b)) + g
 #### case
 use std::vec::{Vec};
 enum E { A(i64), B(i64) }
-fn total(xs: &Vec<&E>, i: i64) -> i64 { if(i >= xs.len()) { 0 } else { match(xs[i]) { &A(x) => *x, &B(y) => *y * 100 } + total(xs, i + 1) } }
+fn total(xs: &Vec<&E>, i: usize) -> i64 { if(i >= xs.len()) { 0 } else { match(xs[i]) { &A(x) => *x, &B(y) => *y * 100 } + total(xs, i + 1) } }
 fn main() -> i64 { let a = A(3); let b = B(4); total(&Vec::from_array([&a, &b, &a]), 0) }
 #### expect
 406
@@ -11139,7 +11140,7 @@ fn main() -> i64 { let mut c = C { n: 0, m: 10 }; let mut lines = 5; handle (lin
 #### case
 use std::vec::{Vec};
 struct S { items: Vec<i64>, n: i64 }
-fn main() -> i64 { let mut s = S { items: Vec::new(), n: 0 }; Vec::push(&mut s.items, 3); Vec::push(&mut s.items, 4); let l = Vec::len(&s.items); s.n = l; match(Vec::pop(&mut s.items)) { Some(x) => x * 100 + Vec::len(&s.items) * 10 + s.n, None => 0 - 1 } }
+fn main() -> usize { let mut s = S { items: Vec::new(), n: 0 }; Vec::push(&mut s.items, 3); Vec::push(&mut s.items, 4); let l = Vec::len(&s.items); s.n = l; match(Vec::pop(&mut s.items)) { Some(x) => x * 100 + Vec::len(&s.items) * 10 + s.n, None => 0 - 1 } }
 #### expect
 412
 #### case
@@ -11177,14 +11178,14 @@ fn main() -> i64 { let mut xs = [1, 2, 3]; let x = bump(&mut xs[0]) + xs[0] * 10
 #### case
 struct S { xs: [i64; 3], n: i64 }
 fn bump(r: &mut i64) -> i64 { *r = *r + 1; *r }
-fn main() -> i64 { let mut s = S { xs: [1, 2, 3], n: 0 }; let x = bump(&mut s.xs[1]) + s.xs[1] * 10; x + s.xs[1] * 100 + len(s.xs) * 1000 }
+fn main() -> i64 { let mut s = S { xs: [1, 2, 3], n: 0 }; let x = bump(&mut s.xs[1]) + s.xs[1] * 10; x + s.xs[1] * 100 + len(s.xs) as i64 * 1000 }
 #### expect
 3333
 #### case
 use std::vec::{Vec};
 struct S { xs: Vec<i64>, n: i64 }
-fn add(r: &mut Vec<i64>, v: i64) -> i64 { r.push(v); r.len() }
-fn main() -> i64 { let mut s = S { xs: Vec::from_array([1]), n: 0 }; let a = add(&mut s.xs, 5) + s.xs.len() * 10; a + add(&mut s.xs, 6) * 100 + s.xs[2] * 1000 }
+fn add(r: &mut Vec<i64>, v: i64) -> i64 { r.push(v); r.len() as i64 }
+fn main() -> i64 { let mut s = S { xs: Vec::from_array([1]), n: 0 }; let a = add(&mut s.xs, 5) + s.xs.len() as i64 * 10; a + add(&mut s.xs, 6) * 100 + s.xs[2] * 1000 }
 #### expect
 6322
 #### case
@@ -11197,7 +11198,7 @@ use std::vec::{Vec};
 struct Counter { n: i64, log: Vec<i64> }
 impl Counter { fn tick(c: &mut Self) -> i64 { c.n = c.n + 1; Vec::push(&mut c.log, c.n); c.n } }
 struct App { counter: Counter, name: &'static str }
-fn main() -> i64 { let mut app = App { counter: Counter { n: 0, log: Vec::new() }, name: "x" }; let a = Counter::tick(&mut app.counter); let b = Counter::tick(&mut app.counter); a + b * 10 + app.counter.n * 100 + app.counter.log.len() * 1000 }
+fn main() -> i64 { let mut app = App { counter: Counter { n: 0, log: Vec::new() }, name: "x" }; let a = Counter::tick(&mut app.counter); let b = Counter::tick(&mut app.counter); a + b * 10 + app.counter.n * 100 + app.counter.log.len() as i64 * 1000 }
 #### expect
 2221
 #### case
@@ -11207,7 +11208,7 @@ fn main() -> i64 { let xs = [1, 2, 3]; get(&xs[1]) * 10 + get(&xs[2]) }
 23
 #### case
 use std::vec::{Vec};
-fn at(r: &mut Vec<i64>, i: i64) -> &mut i64 { &mut (*r)[i] }
+fn at(r: &mut Vec<i64>, i: usize) -> &mut i64 { &mut (*r)[i] }
 fn main() -> i64 { let mut xs = Vec::from_array([1, 2, 3]); *at(&mut xs, 1) = 40; xs[0] + xs[1] + xs[2] }
 #### expect
 44
@@ -11261,7 +11262,7 @@ error: 2:61: in `size`: the result of a clause: expected `{integer}`, found `&i6
 #### A dot call whose function in scope does not fit the value, of a type
 #### with a function of that name of its own: that one.
 use std::vec::{Vec};
-fn main() -> i64 { let mut v = Vec::new(); v.push(3); v.push(4); v.len() * 10 + v[1] }
+fn main() -> usize { let mut v = Vec::new(); v.push(3); v.push(4); v.len() * 10 + v[1] }
 #### expect
 24
 #### case
@@ -11314,7 +11315,7 @@ negative
 use std::vec::{Vec};
 struct P { x: i64 }
 impl Clone for P { fn clone(p: &P) -> P { P { x: p.x + 1 } } }
-fn main() -> i64 { let a = Vec::from_array([1, 2, 3]); let b = clone(&a); let p = P { x: 3 }; let q = p.clone(); let mut v = Vec::new(); v.push(1); let w = v.clone(); v.push(2); len(b) + q.x * 10 + v.len() * 100 + w.len() * 1000 + match(clone(&Some(5))) { Some(n) => n, None => 0 } }
+fn main() -> i64 { let a = Vec::from_array([1, 2, 3]); let b = clone(&a); let p = P { x: 3 }; let q = p.clone(); let mut v = Vec::new(); v.push(1); let w = v.clone(); v.push(2); len(b) as i64 + q.x * 10 + v.len() as i64 * 100 + w.len() as i64 * 1000 + match(clone(&Some(5))) { Some(n) => n, None => 0 } }
 #### expect
 1248
 #### case
@@ -11490,7 +11491,7 @@ false
 #### not; a function of a type that cannot be named here, called through a
 #### value of it.
 use std::hash::{HashMap};
-fn main() -> i64 {
+fn main() -> usize {
     let mut counts = HashMap::new();
     let ws = "a b a c b a".split_whitespace();
     let mut i = 0;
@@ -11693,7 +11694,7 @@ impl Student {
             let mut total = 0;
             let mut i = 0;
             while({ i < s.scores.len() }) { total = total + s.scores[i]; i = i + 1 };
-            total / s.scores.len()
+            total / (s.scores.len() as i64)
         }
     }
     fn grade(s: &Self) -> &'static str {
@@ -11735,7 +11736,7 @@ fn main() -> i64 {
     };
     say(join(lines, "; "));
     match(class.top()) { Some(n) => say(n), None => () };
-    class.students.len()
+    class.students.len() as i64
 }
 #### expect
 ann: 91 A; bob: 68 F
@@ -11782,7 +11783,7 @@ Some(3)
 0
 #### case
 #### A text's functions, brought in, called with a dot.
-fn main() -> i64 { let s = "  Hello "; say(s.trim().to_uppercase()); say("42".parse_int().unwrap_or(0) + 1); say("abc".starts_with("ab")); len("a b c".split_whitespace()) }
+fn main() -> usize { let s = "  Hello "; say(s.trim().to_uppercase()); say("42".parse_int().unwrap_or(0) + 1); say("abc".starts_with("ab")); len("a b c".split_whitespace()) }
 #### expect
 HELLO
 43
@@ -11838,17 +11839,17 @@ fn main() -> i64 { let mut v = Vec::new(); v.push(4); let a = Some(3).map({ x =>
 8
 #### case
 use std::iterator::{filter, count};
-fn main() -> i64 { std::iterator::range(0, 10).filter({ x => *x % 2 == 0 }).count() }
+fn main() -> usize { std::iterator::range(0, 10).filter({ x => *x % 2 == 0 }).count() }
 #### expect
 5
 #### case
 #### `String` without a `use`; `split` and `contains`, brought in, called with a dot.
-fn main() -> i64 { let mut s = String::new(); s.push_str("ab"); s.push('c'); say(s.as_str()); s.len() }
+fn main() -> usize { let mut s = String::new(); s.push_str("ab"); s.push('c'); say(s.as_str()); s.len() }
 #### expect
 abc
 3
 #### case
-fn main() -> i64 { let parts = "a,b,c".split(","); len(parts) }
+fn main() -> usize { let parts = "a,b,c".split(","); len(parts) }
 #### expect
 3
 #### case
@@ -11858,12 +11859,12 @@ fn main() -> i64 { let v = Vec::from_array([1, 2]); let a = if(v.contains(&2)) {
 #### case
 #### Dot calls on what a call gives; names an `is` binds, borrowed.
 fn id<T>(x: T) -> T { x }
-fn main() -> i64 { let mut a = Vec::new(); id(&mut a).push(2); a.len() }
+fn main() -> usize { let mut a = Vec::new(); id(&mut a).push(2); a.len() }
 #### expect
 1
 #### case
 use std::hash::{HashMap};
-fn main() -> i64 { let mut m: HashMap<i64, Vec<i64>> = HashMap::new(); m.insert(1, Vec::new()); m.get_mut(&1).unwrap().push(2); m.get(&1).unwrap().len() }
+fn main() -> usize { let mut m: HashMap<i64, Vec<i64>> = HashMap::new(); m.insert(1, Vec::new()); m.get_mut(&1).unwrap().push(2); m.get(&1).unwrap().len() }
 #### expect
 1
 #### case
@@ -12084,9 +12085,9 @@ use std::vec::{Vec};
 struct P { a: Vec<i64>, b: i64 }
 fn main() -> i64 {
     let P { a, b } = P { a: Vec::from_array([1, 2]), b: 3 };
-    let n = len_at(&a);
-    let k = if(n == 2) { let a = Vec::from_array([5]); len_at(&a) } else { 0 };
-    let m = len_at(&a);
+    let n = len_at(&a) as i64;
+    let k = if(n == 2) { let a = Vec::from_array([5]); len_at(&a) as i64 } else { 0 };
+    let m = len_at(&a) as i64;
     let a = 9;
     n * 1000 + k * 100 + m * 10 + a + b
 }
@@ -12244,7 +12245,7 @@ fn main() -> i64 {
     let mut c = Commands { queue: Vec::new(), next: 0, made: 2 };
     c.queue(fn(w: &mut World<i64>) { w.columns = w.columns + 1 });
     apply(c, &mut w);
-    w.columns + len_at(&w.generations)
+    w.columns + len_at(&w.generations) as i64
 }
 #### expect
 8
@@ -12441,7 +12442,7 @@ fn main() -> i64 { first(&Vec::from_array([7, 8])) }
 #### case
 use std::vec::{Vec};
 fn bump(a: &mut Vec<i64>) { a[0] = a[0] + 1 }
-fn main() -> i64 { let mut v = Vec::from_array([1, 2]); bump(&mut v); bump(&mut v); v[0] + len(&v) }
+fn main() -> i64 { let mut v = Vec::from_array([1, 2]); bump(&mut v); bump(&mut v); v[0] + len(&v) as i64 }
 #### expect
 5
 #### case
@@ -12454,7 +12455,7 @@ fn main() -> i64 { let mut v = Vec::from_array([Item { qty: 1 }, Item { qty: 2 }
 #### case
 use std::vec::{Vec};
 struct Item { qty: i64 }
-fn bump(items: &mut Vec<Item>) { items[0].qty = items[0].qty + len(items) }
+fn bump(items: &mut Vec<Item>) { items[0].qty = items[0].qty + (len(items) as i64) }
 fn total(items: &Vec<Item>) -> i64 { let mut i = 0; let mut s = 0; while({ i < len(items) }) { s = s + items[i].qty; i = i + 1 }; s }
 fn main() -> i64 { let mut v = Vec::new(); Vec::push(&mut v, Item { qty: 1 }); Vec::push(&mut v, Item { qty: 5 }); bump(&mut v); v[1].qty = 7; total(&v) }
 #### expect
@@ -12552,14 +12553,14 @@ fn main() -> i64 { let b = Box2 { v: 5, tag: 7 }; b.tag + b.v }
 #### case
 use std::vec::{Vec};
 mod a { pub struct Holder(pub Vec<i64>); impl Drop for Holder { fn drop(h: &mut Holder) { say(0) } } pub fn mk() -> Holder { Holder(Vec::from_array([1, 2])) } }
-fn main() -> i64 { let h = a::mk(); let n = len_at(&h.0); n }
+fn main() -> usize { let h = a::mk(); let n = len_at(&h.0); n }
 #### expect
 0
 2
 #### case
 use std::vec::{Vec};
 mod a { pub struct Holder { pub items: Vec<i64> } impl Drop for Holder { fn drop(h: &mut Holder) { say(0) } } pub fn mk() -> Holder { Holder { items: Vec::from_array([1, 2]) } } }
-fn main() -> i64 { let h = a::mk(); let n = len_at(&h.items); n }
+fn main() -> usize { let h = a::mk(); let n = len_at(&h.items); n }
 #### expect
 0
 2
@@ -12719,14 +12720,14 @@ fn main() -> i64 { let xs = fold(Vec::from_array([1, 2]), Vec::new(), { (acc, x)
 2
 #### case
 fn wrap<T>(x: T) -> Option<T> { Some(x) }
-fn main() -> i64 { match(wrap("a")) { Some(s) => s.len(), None => 0 } + match(Some(2)) { Some(n) => n, None => 0 } }
+fn main() -> usize { match(wrap("a")) { Some(s) => s.len(), None => 0 } + match(Some(2)) { Some(n) => n, None => 0 } }
 #### expect
 3
 #### case
 #### Hand-checked: parts of a value taken one at a time, and what is left let go.
 use std::vec::{Vec};
 struct P { a: Vec<i64>, b: Vec<i64> }
-fn main() -> i64 { let p = P { a: Vec::from_array([1, 2]), b: Vec::from_array([3]) }; let x = p.a; let y = p.b; len(x) * 10 + len(y) }
+fn main() -> usize { let p = P { a: Vec::from_array([1, 2]), b: Vec::from_array([3]) }; let x = p.a; let y = p.b; len(x) * 10 + len(y) }
 #### expect
 21
 #### case
@@ -12840,7 +12841,7 @@ fn main() -> i64 { let mut n = 0; handle f() { ask(k) => n = n + 1; let r = k(n)
 2012
 #### case
 use std::vec::{Vec};
-fn find(xs: &Vec<i64>, want: i64) -> i64 { @out { let mut i = 0; while({ i < xs.len() }) { if(xs[i] == want) { @out(i) }; i = i + 1; }; 0 - 1 } }
+fn find(xs: &Vec<i64>, want: i64) -> i64 { @out { let mut i = 0; while({ i < xs.len() }) { if(xs[i] == want) { @out(i as i64) }; i = i + 1; }; 0 - 1 } }
 fn main() -> i64 { find(&Vec::from_array([5, 6, 7]), 7) * 10 + find(&Vec::from_array([5]), 9) }
 #### expect
 19
@@ -12961,7 +12962,7 @@ fn main() -> i64 { f(Some(5)) * 100 + f(Some(1)) + f(None) }
 error: 1:64: in `f`: unknown name `x`
 #### case
 use std::vec::{Vec};
-fn main() -> i64 { let mut v = Vec::new(); Vec::push(&mut v, 3); Vec::push(&mut v, 1); Vec::push(&mut v, 2); let top = match(Vec::pop(&mut v)) { Some(x) => x, None => 0 }; let first = match(Vec::get(&v, 0)) { Some(r) => *r, None => 0 }; top * 100 + first * 10 + Vec::len(&v) }
+fn main() -> usize { let mut v = Vec::new(); Vec::push(&mut v, 3); Vec::push(&mut v, 1); Vec::push(&mut v, 2); let top = match(Vec::pop(&mut v)) { Some(x) => x, None => 0 }; let first = match(Vec::get(&v, 0)) { Some(r) => *r, None => 0 }; top * 100 + first * 10 + Vec::len(&v) }
 #### expect
 232
 #### case
@@ -12973,7 +12974,7 @@ fn main() -> i64 { let evens = collect(&mut take(filter(range(1, 100), { (x) => 
 14
 #### case
 use std::map;
-fn main() -> i64 { let m = map::from([(3, "c"), (1, "a"), (2, "b")]); say_debug(map::keys(&m)); say_debug(map::get(&m, 2)); say_debug(map::get(&m, 9)); map::len(&m) }
+fn main() -> usize { let m = map::from([(3, "c"), (1, "a"), (2, "b")]); say_debug(map::keys(&m)); say_debug(map::get(&m, 2)); say_debug(map::get(&m, 9)); map::len(&m) }
 #### expect
 [1, 2, 3]
 Some("b")
@@ -13023,12 +13024,12 @@ fn main() -> i64 { say_debug(collect(&mut take(iterate(generator({ fib(0, 1) }))
 0
 #### case
 use std::collections::{VecDeque};
-fn main() -> i64 { let mut q = VecDeque::new(); VecDeque::push_back(&mut q, 1); VecDeque::push_back(&mut q, 2); VecDeque::push_front(&mut q, 0); let a = match(VecDeque::pop_front(&mut q)) { Some(x) => x, None => 9 }; let b = match(VecDeque::pop_back(&mut q)) { Some(x) => x, None => 9 }; a * 100 + b * 10 + VecDeque::len(&q) }
+fn main() -> usize { let mut q = VecDeque::new(); VecDeque::push_back(&mut q, 1); VecDeque::push_back(&mut q, 2); VecDeque::push_front(&mut q, 0); let a = match(VecDeque::pop_front(&mut q)) { Some(x) => x, None => 9 }; let b = match(VecDeque::pop_back(&mut q)) { Some(x) => x, None => 9 }; a * 100 + b * 10 + VecDeque::len(&q) }
 #### expect
 21
 #### case
 use std::set;
-fn main() -> i64 { let a = set::from([3, 1, 2, 3]); let b = set::from([2, 3, 4]); say_debug(set::to_vec(&set::union(a.clone(), b.clone()))); say_debug(set::to_vec(&set::intersection(a.clone(), b))); set::len(&a) }
+fn main() -> usize { let a = set::from([3, 1, 2, 3]); let b = set::from([2, 3, 4]); say_debug(set::to_vec(&set::union(a.clone(), b.clone()))); say_debug(set::to_vec(&set::intersection(a.clone(), b))); set::len(&a) }
 #### expect
 [1, 2, 3, 4]
 [2, 3]
@@ -13039,7 +13040,7 @@ use std::vec::{Vec};
 struct T { name: &'static str }
 impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
 fn put(xs: &mut Vec<T>) { (*xs)[1] = T { name: "new" }; }
-fn main() -> i64 { let mut xs = Vec::from_array([T { name: "a" }, T { name: "b" }]); put(&mut xs); say("set"); len_at(&xs) }
+fn main() -> usize { let mut xs = Vec::from_array([T { name: "a" }, T { name: "b" }]); put(&mut xs); say("set"); len_at(&xs) }
 #### expect
 drop b
 set
@@ -13069,7 +13070,7 @@ fn main() -> i64 { let mut xs = [1, 2, 3]; let t = xs[0]; xs[0] = xs[2]; xs[2] =
 #### expect
 321
 #### case
-fn main() -> i64 { let mut xs = [0, 0, 0, 0]; let mut i = 0; while({ i < 4 }) { xs[i] = i * i; i = i + 1; }; xs[1] + xs[2] * 10 + xs[3] * 100 }
+fn main() -> i64 { let mut xs = [0, 0, 0, 0]; let mut i = 0; while({ i < 4 }) { xs[i] = (i * i) as i64; i = i + 1; }; xs[1] + xs[2] * 10 + xs[3] * 100 }
 #### expect
 941
 #### case
@@ -13112,7 +13113,7 @@ not thirty-two bytes
 use std::diagnostic::{Severity, Diagnostic, DiagnosticBag, DiagnosticCode, RenderOptions, render_diagnostic};
 use std::source::{SourceMap, SourceSpan, SourceId};
 
-fn shown(d: &Diagnostic, sources: &SourceMap, most_notes: i64, most_bytes: i64) -> String {
+fn shown(d: &Diagnostic, sources: &SourceMap, most_notes: usize, most_bytes: usize) -> String {
     match(render_diagnostic(d, sources, RenderOptions { maximum_notes: most_notes, maximum_bytes: most_bytes })) {
         Ok(text) => text,
         Err(_) => String::from("(too long)\n")
@@ -13144,7 +13145,7 @@ fn report(sources: &SourceMap, id: SourceId, elsewhere: SourceId) -> i64 {
     let all = DiagnosticBag::into_vec(bag);
     say(Diagnostic::code(&all[0]));
     say(Diagnostic::code(&all[1]));
-    n
+    n as i64
 }
 
 fn main() -> i64 {
@@ -13190,10 +13191,10 @@ true
 mod a { pub struct Id(u32); pub fn mk() -> Id { Id(3u32) } }
 struct S { source: a::Id, start: i64 }
 struct L { span: S, primary: Bool }
-fn f(xs: &[L], i: i64) -> (i64, i64) { match(element(xs, i)) { None => (9, 0), Some(l) => if(l.primary) { (int(l.span.source.0), l.span.start) } else { f(xs, i + 1) } } }
+fn f(xs: &[L], i: usize) -> (i64, i64) { match(element(xs, i)) { None => (9, 0), Some(l) => if(l.primary) { (int(l.span.source.0), l.span.start) } else { f(xs, i + 1) } } }
 fn main() -> i64 { let xs = [L { span: S { source: a::mk(), start: 2 }, primary: true }]; f(&xs, 0).1 }
 #### expect
-error: 4:107: in `f`: this field of `Id` is not `pub`: only the module that declares `Id` can read or borrow it
+error: 4:109: in `f`: this field of `Id` is not `pub`: only the module that declares `Id` can read or borrow it
 #### case
 struct L { n: i64 }
 fn apply<e: EffectRow>(f: fn(&L) -> i64 / {| e}, x: &L) -> i64 / {| e} { f(x) }
@@ -13218,7 +13219,7 @@ fn main() -> i64 {
     say(shown(random_below(&mut again, 7u64)));
     say(shown(random_below(&mut again, 9223372036854775813u64)));
     say(shown(random_below(&mut again, 0u64)));
-    let bytes = match(fill(&mut again, 11)) { Ok(b) => b.len(), Err(_) => 0 - 1 };
+    let bytes = match(fill(&mut again, 11)) { Ok(b) => b.len() as i64, Err(_) => 0 - 1 };
     say(SeededRng::algorithm_version());
     bytes
 }
@@ -13308,13 +13309,13 @@ error: 2:71: in `main`: `c.n` is read while `slot` holds a `&mut` reference to i
 #### case
 #### A field of a value that is not a variable, borrowed with `&`: where the name is bound to what is plainly a value, it is kept where a reference can point.
 struct C { n: i64, xs: [i64; 2] }
-fn main() -> i64 { let c = C { n: 1, xs: [4, 5] }; len_at(&c.xs) + c.n }
+fn main() -> i64 { let c = C { n: 1, xs: [4, 5] }; len_at(&c.xs) as i64 + c.n }
 #### expect
 3
 #### case
 use std::vec::{Vec};
 struct C { n: i64, xs: Vec<i64> }
-fn f(c: C) -> i64 { len_at(&c.xs) + c.n }
+fn f(c: C) -> i64 { len_at(&c.xs) as i64 + c.n }
 fn main() -> i64 { f(C { n: 1, xs: Vec::from_array([4, 5]) }) }
 #### expect
 3
@@ -13322,26 +13323,26 @@ fn main() -> i64 { f(C { n: 1, xs: Vec::from_array([4, 5]) }) }
 use std::vec::{Vec};
 struct C { n: i64, xs: Vec<i64> }
 fn make() -> C { C { n: 1, xs: Vec::from_array([4, 5]) } }
-fn main() -> i64 { let c: C = make(); len_at(&c.xs) + c.n }
+fn main() -> i64 { let c: C = make(); len_at(&c.xs) as i64 + c.n }
 #### expect
 3
 #### case
 use std::vec::{Vec};
 struct C { n: i64, xs: Vec<i64> }
-fn main() -> i64 { let mut c = C { n: 1, xs: Vec::from_array([4, 5]) }; let r = &c; len_at(&r.xs) + r.n }
+fn main() -> i64 { let mut c = C { n: 1, xs: Vec::from_array([4, 5]) }; let r = &c; len_at(&r.xs) as i64 + r.n }
 #### expect
 3
 #### case
 use std::vec::{Vec};
 struct C { n: i64, xs: Vec<i64> }
-fn main() -> i64 { match(Some(C { n: 1, xs: Vec::from_array([4, 5]) })) { Some(c) => len_at(&c.xs) + c.n, None => 0 } }
+fn main() -> i64 { match(Some(C { n: 1, xs: Vec::from_array([4, 5]) })) { Some(c) => len_at(&c.xs) as i64 + c.n, None => 0 } }
 #### expect
 3
 #### case
 use std::vec::{Vec};
 struct C { n: i64, xs: Vec<i64> }
 fn make() -> C { C { n: 1, xs: Vec::from_array([4, 5]) } }
-fn main() -> i64 { let c = make(); len_at(&c.xs) + c.n }
+fn main() -> i64 { let c = make(); len_at(&c.xs) as i64 + c.n }
 #### expect
 3
 #### case
@@ -13364,9 +13365,9 @@ use std::vec::{Vec};
 struct T { name: &'static str }
 impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
 struct H { t: T, xs: Vec<i64> }
-fn size(h: &H) -> i64 { len_at(&h.xs) }
-fn f(h: H) -> i64 { size(&h) }
-fn main() -> i64 { let n = f(H { t: T { name: "t" }, xs: Vec::from_array([1, 2]) }); say("after"); n }
+fn size(h: &H) -> usize { len_at(&h.xs) }
+fn f(h: H) -> usize { size(&h) }
+fn main() -> usize { let n = f(H { t: T { name: "t" }, xs: Vec::from_array([1, 2]) }); say("after"); n }
 #### expect
 drop t
 after
@@ -13376,8 +13377,8 @@ use std::vec::{Vec};
 struct T { name: &'static str }
 impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
 struct H { t: T, xs: Vec<i64> }
-fn f(h: H) -> i64 { len_at(&h.xs) }
-fn main() -> i64 { let n = f(H { t: T { name: "t" }, xs: Vec::from_array([1, 2]) }); say("after"); n }
+fn f(h: H) -> usize { len_at(&h.xs) }
+fn main() -> usize { let n = f(H { t: T { name: "t" }, xs: Vec::from_array([1, 2]) }); say("after"); n }
 #### expect
 drop t
 after
@@ -13385,7 +13386,7 @@ after
 #### case
 struct T { name: &'static str }
 impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-fn look(t: &T) -> i64 { t.name.len() }
+fn look(t: &T) -> i64 { t.name.len() as i64 }
 fn eat(t: T) -> i64 { 1 }
 fn f(t: T) -> i64 { let n = look(&t); n + eat(t) }
 fn main() -> i64 { let n = f(T { name: "abc" }); say("after"); n }
@@ -13396,9 +13397,9 @@ after
 #### case
 struct T { name: &'static str }
 impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-fn look(t: &T) -> i64 { t.name.len() }
-fn f(a: T, b: T) -> i64 { look(&a) * 10 + look(&b) }
-fn main() -> i64 { let n = f(T { name: "a" }, T { name: "bb" }); say("after"); n }
+fn look(t: &T) -> usize { t.name.len() }
+fn f(a: T, b: T) -> usize { look(&a) * 10 + look(&b) }
+fn main() -> usize { let n = f(T { name: "a" }, T { name: "bb" }); say("after"); n }
 #### expect
 drop bb
 drop a
@@ -13407,8 +13408,8 @@ after
 #### case
 struct T { name: &'static str }
 impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-fn look(t: &T) -> i64 { t.name.len() }
-fn main() -> i64 { let (a, n) = (T { name: "ab" }, 5); let k = look(&a); say("after"); k + n }
+fn look(t: &T) -> usize { t.name.len() }
+fn main() -> usize { let (a, n) = (T { name: "ab" }, 5); let k = look(&a); say("after"); k + n }
 #### expect
 after
 drop ab
@@ -13418,7 +13419,7 @@ struct T { name: &'static str }
 impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
 fn eat(t: T) -> i64 { 1 }
 fn look(t: &T) -> &&'static str { &t.name }
-fn main() -> i64 { let t = T { name: "t" }; let r = look(&t); let n = eat(t); r.len() + n }
+fn main() -> i64 { let t = T { name: "t" }; let r = look(&t); let n = eat(t); r.len() as i64 + n }
 #### expect
 error: 5:63: in `main`: `t` is given away while `r` holds a reference to it
 #### case
@@ -13553,7 +13554,7 @@ after
 #### case
 struct T { name: &'static str }
 impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-fn look(t: &T) -> i64 { t.name.len() }
+fn look(t: &T) -> i64 { t.name.len() as i64 }
 fn main() -> i64 { let f = fn(t: T) -> i64 { look(&t) }; let n = f(T { name: "ab" }); say("after"); n }
 #### expect
 drop ab
@@ -13562,7 +13563,7 @@ after
 #### case
 struct T { name: &'static str }
 impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-fn look(t: &T) -> i64 { t.name.len() }
+fn look(t: &T) -> i64 { t.name.len() as i64 }
 fn apply(f: fn(T) -> i64, t: T) -> i64 { f(t) }
 fn main() -> i64 { let n = apply({ t => look(&t) }, T { name: "abc" }); say("after"); n }
 #### expect
@@ -13572,9 +13573,9 @@ after
 #### case
 struct T { name: &'static str }
 impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-fn look(t: &T) -> i64 { t.name.len() }
-fn f(o: Option<T>) -> i64 { match(o) { Some(t) => look(&t), None => 0 } }
-fn main() -> i64 { let n = f(Some(T { name: "abcd" })); say("after"); n }
+fn look(t: &T) -> usize { t.name.len() }
+fn f(o: Option<T>) -> usize { match(o) { Some(t) => look(&t), None => 0 } }
+fn main() -> usize { let n = f(Some(T { name: "abcd" })); say("after"); n }
 #### expect
 drop abcd
 after
@@ -13582,7 +13583,7 @@ after
 #### case
 struct T { name: &'static str }
 impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-fn look(t: &T) -> i64 { t.name.len() }
+fn look(t: &T) -> i64 { t.name.len() as i64 }
 effect Give { give(T) -> i64 }
 fn work() -> i64 / {Give} { give(T { name: "pq" }) }
 fn main() -> i64 { let n = handle work() { give(t, k) => k(look(&t)) }; say("after"); n }
@@ -13592,7 +13593,7 @@ after
 2
 #### case
 #### Hand-checked: what a statement with borrows in it works out, and in what order. What is assigned is computed before the place it goes.
-fn idx() -> i64 { say("index"); 1 }
+fn idx() -> usize { say("index"); 1 }
 fn val() -> i64 { say("value"); 7 }
 fn main() -> i64 { let mut a = [1, 2, 3]; a[idx()] = val(); a[1] }
 #### expect
@@ -13655,8 +13656,8 @@ fn main() -> i64 { let mut xs = [1, 2, 3]; xs[len(xs) - 1] = 9; xs[0] * 100 + xs
 #### case
 use std::vec::{Vec};
 fn note(s: &'static str, n: i64) -> i64 { say(s); n }
-fn set(i: i64, r: &mut Vec<i64>, v: i64) -> i64 { (*r)[i] = v; v }
-fn main() -> i64 { let mut xs = Vec::from_array([1, 2, 3]); let n = note("a", 1) + set(note("b", 0), &mut xs, note("c", 7)) + note("d", xs[0]); n }
+fn set(i: usize, r: &mut Vec<i64>, v: i64) -> i64 { (*r)[i] = v; v }
+fn main() -> i64 { let mut xs = Vec::from_array([1, 2, 3]); let n = note("a", 1) + set(note("b", 0) as usize, &mut xs, note("c", 7)) + note("d", xs[0]); n }
 #### expect
 a
 b
@@ -13705,7 +13706,7 @@ fn store<C, R, e: EffectRow>(first: Vec<C>, app: fn() -> R / {Store<C> | e}) -> 
     handle app() { take(k) => k(replace(&mut column, Vec::new())), put(c, k) => column = c; k(()) }
 }
 fn main() -> i64 {
-    store(Vec::from_array([1, 2]), { store(Vec::from_array(["a"]), { let mut ps = take<i64>(); let mut ns = take<&str>(); let n = ps[0] + ns.len(); put(ps); put(ns); n }) })
+    store(Vec::from_array([1, 2]), { store(Vec::from_array(["a"]), { let mut ps = take<i64>(); let mut ns = take<&str>(); let n = ps[0] + ns.len() as i64; put(ps); put(ns); n }) })
 }
 #### expect
 2
@@ -13741,7 +13742,7 @@ fn store<C, R, e: EffectRow>(first: Vec<C>, app: fn() -> R / {Store<C> | e}) -> 
     let mut column = first;
     handle app() { take(k) => k(replace(&mut column, Vec::new())), put(c, k) => column = c; k(()) }
 }
-fn main() -> i64 {
+fn main() -> usize {
     store(Vec::from_array([1]), { store(Vec::from_array(["a"]), { let p: Vec<i64> = Vec::from_array([7, 8]); put(p); let q: Vec<&str> = Vec::from_array(["x", "y", "z"]); put(q); let a = take<i64>(); let b = take<&str>(); a.len() * 10 + b.len() }) })
 }
 #### expect
@@ -13763,7 +13764,7 @@ fn store<C, R, e: EffectRow>(first: Vec<C>, app: fn() -> R / {Store<C> | e}) -> 
     let mut column = first;
     handle app() { take(k) => k(replace(&mut column, Vec::new())), put(c, k) => column = c; k(()) }
 }
-fn main() -> i64 / {Store<String>} { store(Vec::from_array([1]), { let b = take<String>(); b.len() }) }
+fn main() -> i64 / {Store<String>} { store(Vec::from_array([1]), { let b = take<String>(); b.len() as i64 }) }
 #### expect
 error: 7:38: in `main`: argument 2 of `store`: expected `fn() -> i64 / {Store<{integer}>}`, found `fn() -> i64 / {Store<String>}`
 #### case
@@ -13773,7 +13774,7 @@ fn store<C, R, e: EffectRow>(first: Vec<C>, app: fn() -> R / {Store<C> | e}) -> 
     let mut column = first;
     handle app() { take(k) => k(replace(&mut column, Vec::new())), put(c, k) => column = c; k(()) }
 }
-fn main() -> i64 { store(Vec::from_array([1]), { store(Vec::from_array([5, 6]), { let inner = take<i64>(); len(inner) }) }) }
+fn main() -> usize { store(Vec::from_array([1]), { store(Vec::from_array([5, 6]), { let inner = take<i64>(); len(inner) }) }) }
 #### expect
 2
 #### case
@@ -13783,8 +13784,8 @@ fn store<C, R, e: EffectRow>(first: Vec<C>, app: fn() -> R / {Store<C> | e}) -> 
     let mut column = first;
     handle app() { take(k) => k(replace(&mut column, Vec::new())), put(c, k) => column = c; k(()) }
 }
-fn sizes<A, B>() -> i64 / {Store<A>, Store<B>} { let a = take<A>(); let b = take<B>(); let n = len_at(&a) * 10 + len_at(&b); put(a); put(b); n }
-fn main() -> i64 { store(Vec::from_array([1, 2]), { store(Vec::from_array(["a"]), { sizes<i64, &str>() * 100 + sizes<&str, i64>() }) }) }
+fn sizes<A, B>() -> usize / {Store<A>, Store<B>} { let a = take<A>(); let b = take<B>(); let n = len_at(&a) * 10 + len_at(&b); put(a); put(b); n }
+fn main() -> usize { store(Vec::from_array([1, 2]), { store(Vec::from_array(["a"]), { sizes<i64, &str>() * 100 + sizes<&str, i64>() }) }) }
 #### expect
 2112
 #### case
@@ -13794,7 +13795,7 @@ fn store<C, R, e: EffectRow>(first: Vec<C>, app: fn() -> R / {Store<C> | e}) -> 
     let mut column = first;
     handle app() { take(k) => k(replace(&mut column, Vec::new())), put(c, k) => column = c; k(()) }
 }
-fn drain<C>(n: i64) -> i64 / {Store<C>} { let c = take<C>(); let k = len_at(&c); put(c); if(n == 0) { k } else { drain<C>(n - 1) } }
+fn drain<C>(n: i64) -> i64 / {Store<C>} { let c = take<C>(); let k = len_at(&c) as i64; put(c); if(n == 0) { k } else { drain<C>(n - 1) } }
 fn main() -> i64 { store(Vec::from_array([1, 2]), { store(Vec::from_array(["a"]), { drain<i64>(3) * 10 + drain<&'static str>(2) }) }) }
 #### expect
 21
@@ -14007,8 +14008,8 @@ use std::vec::{Vec};
 struct App { systems: Vec<i64> }
 fn new_app() -> App { App { systems: Vec::new() } }
 fn add_system(app: App, s: i64) -> App { let mut app = app; app.systems.push(s); app }
-fn build(app: App) -> i64 { app.systems.len() }
-fn main() -> i64 { new_app().add_system(1).add_system(2).add_system(3).build() }
+fn build(app: App) -> usize { app.systems.len() }
+fn main() -> usize { new_app().add_system(1).add_system(2).add_system(3).build() }
 #### expect
 3
 #### case
@@ -14072,7 +14073,7 @@ fn main() -> i64 { pick((3, 4), false) }
 #### case
 trait Twin { type Item; fn second(Self) -> Self::Item }
 impl<A> Twin for (A, A) { type Item = A; fn second(p: (A, A)) -> A { p.1 } }
-fn main() -> i64 { second((3, 4)) + second(("a", "bcd")).len() }
+fn main() -> usize { second((3, 4)) + second(("a", "bcd")).len() }
 #### expect
 7
 #### case
@@ -14107,7 +14108,7 @@ fn main() -> i64 { <(i64, i64) as SameTy>::VALUE * 100 + <(i64, String) as SameT
 use std::vec::{Vec};
 struct Column<T> { items: Vec<T> }
 trait Get<T> { fn size(&Self) -> i64 }
-impl<T, R> Get<T> for (Column<T>, R) { fn size(w: &(Column<T>, R)) -> i64 { len_at(&w.0.items) } }
+impl<T, R> Get<T> for (Column<T>, R) { fn size(w: &(Column<T>, R)) -> i64 { len_at(&w.0.items) as i64 } }
 impl<T, H, R> Get<T> for (Column<H>, R) where R: Get<T> { fn size(w: &(Column<H>, R)) -> i64 { <R as Get<T>>::size(&w.1) } }
 fn main() -> i64 {
     let world = (Column { items: Vec::from_array([1, 2, 3]) }, (Column { items: Vec::from_array(["a"]) }, ()));
@@ -14123,7 +14124,7 @@ impl<T, R> Get<T> for (Column<T>, R) { fn column(w: &(Column<T>, R)) -> &Column<
 impl<T, H, R> Get<T> for (Column<H>, R) where R: Get<T> { fn column(w: &(Column<H>, R)) -> &Column<T> { <R as Get<T>>::column(&w.1) } fn column_mut(w: &mut (Column<H>, R)) -> &mut Column<T> { <R as Get<T>>::column_mut(&mut w.1) } }
 struct Position(i64)
 struct Velocity(i64)
-fn main() -> i64 {
+fn main() -> usize {
     let mut world = (Column { items: Vec::from_array([Position(1), Position(2)]) }, (Column { items: Vec::from_array([Velocity(10)]) }, ()));
     let vs = <(Column<Position>, (Column<Velocity>, ())) as Get<Velocity>>::column_mut(&mut world);
     Vec::push(&mut vs.items, Velocity(20));
@@ -14142,8 +14143,8 @@ impl<T, R> Get<T> for (Column<T>, R) { fn column(w: &(Column<T>, R)) -> &Column<
 impl<T, H, R> Get<T> for (Column<H>, R) where R: Get<T> { fn column(w: &(Column<H>, R)) -> &Column<T> { <R as Get<T>>::column(&w.1) } fn column_mut(w: &mut (Column<H>, R)) -> &mut Column<T> { <R as Get<T>>::column_mut(&mut w.1) } }
 struct Position(i64)
 struct Velocity(i64)
-fn count<T, W>(world: &W) -> i64 where W: Get<T> { let c = <W as Get<T>>::column(world); len_at(&c.items) }
-fn main() -> i64 {
+fn count<T, W>(world: &W) -> usize where W: Get<T> { let c = <W as Get<T>>::column(world); len_at(&c.items) }
+fn main() -> usize {
     let world = (Column { items: Vec::from_array([Position(1), Position(2)]) }, (Column { items: Vec::from_array([Velocity(10)]) }, ()));
     count<Position, (Column<Position>, (Column<Velocity>, ()))>(&world) * 10 + count<Velocity, (Column<Position>, (Column<Velocity>, ()))>(&world)
 }
@@ -14158,7 +14159,7 @@ impl<T, H, R> Get<T> for (Column<H>, R) where R: Get<T> { fn column(w: &(Column<
 struct Position(i64)
 struct Velocity(i64)
 struct Health(i64)
-fn main() -> i64 {
+fn main() -> usize {
     let world = (Column { items: Vec::from_array([Position(1)]) }, ());
     let c = <(Column<Position>, ()) as Get<Health>>::column(&world);
     len_at(&c.items)
@@ -14232,7 +14233,7 @@ fn main() -> i64 { let x = 5; depth(&x) + depth(x) }
 #### case
 use std::vec::{Vec};
 struct Column<T> { items: Vec<T> }
-fn run1<A>(f: for<'a> fn(&'a mut Column<A>) -> (), start: Vec<A>) -> i64 { let mut a = Column { items: start }; f(&mut a); len_at(&a.items) }
+fn run1<A>(f: for<'a> fn(&'a mut Column<A>) -> (), start: Vec<A>) -> i64 { let mut a = Column { items: start }; f(&mut a); len_at(&a.items) as i64 }
 fn grow(c: &mut Column<i64>) { Vec::push(&mut c.items, 1) }
 fn main() -> i64 { run1(grow, Vec::from_array([5])) }
 #### expect
@@ -14250,7 +14251,7 @@ fn main() -> i64 { go(grow) }
 use std::vec::{Vec};
 struct Column<T> { items: Vec<T> }
 trait Sys { fn go(Self) -> i64 }
-impl Sys for fn(&mut Column<i64>) -> () { fn go(f: fn(&mut Column<i64>) -> ()) -> i64 { let mut a = Column { items: Vec::from_array([5]) }; f(&mut a); len_at(&a.items) } }
+impl Sys for fn(&mut Column<i64>) -> () { fn go(f: fn(&mut Column<i64>) -> ()) -> i64 { let mut a = Column { items: Vec::from_array([5]) }; f(&mut a); len_at(&a.items) as i64 } }
 fn grow(c: &mut Column<i64>) { Vec::push(&mut c.items, 1) }
 fn main() -> i64 { go(grow) }
 #### expect
@@ -14334,8 +14335,8 @@ error: 8:20: in `main`: `i32` does not implement `Never`, which `Apart` of `(i32
 use std::vec::{Vec};
 struct Bag<T> { items: Vec<T> }
 fn empty<T>(seed: i64) -> Bag<T> { Bag { items: Vec::new() } }
-fn widen<T, U>(bag: Bag<T>) -> i64 { len(bag.items) }
-fn main() -> i64 { let b: Bag<i64> = empty(0); b.widen<i64, String>() + 3 }
+fn widen<T, U>(bag: Bag<T>) -> usize { len(bag.items) }
+fn main() -> usize { let b: Bag<i64> = empty(0); b.widen<i64, String>() + 3 }
 #### expect
 3
 #### case
@@ -14377,7 +14378,7 @@ fn main() -> i64 { let c = Counter { n: 9 }; c.finish() }
 use std::vec::{Vec};
 trait Size { fn size(&Self) -> i64 }
 struct Bag { items: Vec<i64> }
-impl Size for Bag { fn size(b: &Bag) -> i64 { len_at(&b.items) } }
+impl Size for Bag { fn size(b: &Bag) -> i64 { len_at(&b.items) as i64 } }
 fn main() -> i64 { let b = Bag { items: Vec::from_array([1, 2, 3]) }; b.size() }
 #### expect
 3
@@ -14472,7 +14473,7 @@ fn main() -> i64 { last(&[1, 2, 3]) * 10 + last(&[]) }
 #### expect
 29
 #### case
-fn ends(xs: &[i64]) -> i64 { match(xs) { [a, ..middle, z] => *a * 100 + *z * 10 + middle.len(), [only] => *only, _ => 0 } }
+fn ends(xs: &[i64]) -> i64 { match(xs) { [a, ..middle, z] => *a * 100 + *z * 10 + middle.len() as i64, [only] => *only, _ => 0 } }
 fn main() -> i64 { ends(&[1, 2, 3, 4]) + ends(&[7]) + ends(&[]) }
 #### expect
 149
@@ -14482,8 +14483,8 @@ fn main() -> i64 { f(&[1, 2, 3, 4]) * 100 + f(&[1, 2]) * 10 + f(&[]) }
 #### expect
 310
 #### case
-fn f(xs: &[i64]) -> i64 { match(xs) { [..all] => all.len() } }
-fn main() -> i64 { f(&[1, 2, 3]) }
+fn f(xs: &[i64]) -> usize { match(xs) { [..all] => all.len() } }
+fn main() -> usize { f(&[1, 2, 3]) }
 #### expect
 3
 #### case
@@ -14498,7 +14499,7 @@ fn main() -> i64 { head(&[5, 6]) }
 #### expect
 error: 1:30: in `head`: the clauses of this callable do not cover every case
 #### case
-fn main() -> i64 { let a = [4, 1, 1]; let f = { [x, ..rest] => *x + rest.len(), [] => 0 }; f(a.as_slice()) }
+fn main() -> usize { let a = [4, 1, 1]; let f = { [x, ..rest] => *x + rest.len(), [] => 0 }; f(a.as_slice()) }
 #### expect
 6
 #### case
@@ -14546,8 +14547,8 @@ fn main() -> i64 { f(&[Loud(7), Loud(8), Loud(9)]) }
 #### case
 struct Loud(i64)
 impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
-fn f(xs: &[Loud]) -> i64 { match(xs) { [a, ..rest] => 100 + rest.len(), [] => 0 } }
-fn main() -> i64 { f(&[Loud(7), Loud(8), Loud(9)]) }
+fn f(xs: &[Loud]) -> usize { match(xs) { [a, ..rest] => 100 + rest.len(), [] => 0 } }
+fn main() -> usize { f(&[Loud(7), Loud(8), Loud(9)]) }
 #### expect
 9
 8
@@ -14587,7 +14588,7 @@ use std::vec::{Vec};
 struct Loud(i64)
 impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
 fn split<T>(a: Vec<T>) -> (Vec<T>, T) { let mut a = a; match(a.pop()) { Some(x) => (a, x), None => abort("empty") } }
-fn main() -> i64 { let (a, b) = split(Vec::from_array([Loud(1), Loud(2)])); len_at(&a) }
+fn main() -> usize { let (a, b) = split(Vec::from_array([Loud(1), Loud(2)])); len_at(&a) }
 #### expect
 1
 2
@@ -14631,12 +14632,12 @@ fn main() -> i64 { count([7, 8, 9]) + count([1, 2, 3, 4, 5]) }
 #### expect
 8
 #### case
-fn main() -> i64 { let xs: [i64; 4] = [1, 2, 3, 4]; len(xs) }
+fn main() -> usize { let xs: [i64; 4] = [1, 2, 3, 4]; len(xs) }
 #### expect
 4
 #### case
 fn first(xs: [i64; 2]) -> i64 { xs[0] }
-fn main() -> i64 { let ys = [5, 6, 7]; first([1, 2]) + len(ys) + ys[2] }
+fn main() -> i64 { let ys = [5, 6, 7]; first([1, 2]) + len(ys) as i64 + ys[2] }
 #### expect
 11
 #### case
@@ -14645,14 +14646,14 @@ fn main() -> i64 { let g: Grid<2> = Grid { cells: [1, 2] }; g.cells[1] }
 #### expect
 2
 #### case
-fn main() -> i64 { let xs: [i64; 5] = fixed_repeat(7); xs[4] + len(xs) }
+fn main() -> i64 { let xs: [i64; 5] = fixed_repeat(7); xs[4] + len(xs) as i64 }
 #### expect
 12
 #### case
 fn total<const N: i64>(xs: [i64; N]) -> i64 {
     let mut sum = 0;
     let mut i = 0;
-    while({ i < N }) { sum = sum + xs[i]; i = i + 1 };
+    while({ i < N }) { sum = sum + xs[i as usize]; i = i + 1 };
     sum
 }
 fn main() -> i64 { total([1, 2, 3]) + total([10, 20]) }
@@ -14662,7 +14663,7 @@ fn main() -> i64 { total([1, 2, 3]) + total([10, 20]) }
 fn dot<const N: i64>(a: [i64; N], b: [i64; N]) -> i64 {
     let mut sum = 0;
     let mut i = 0;
-    while({ i < N }) { sum = sum + a[i] * b[i]; i = i + 1 };
+    while({ i < N }) { sum = sum + a[i as usize] * b[i as usize]; i = i + 1 };
     sum
 }
 fn main() -> i64 { dot([1, 2, 3], [4, 5, 6]) }
@@ -14675,7 +14676,7 @@ fn main() -> i64 { dot([1, 2, 3], [4, 5]) }
 error: 2:20: in `main`: argument 2 of `dot`: expected `[i64; 3]`, found `[i64; 2]`
 #### case
 use std::vec::{Vec};
-fn main() -> i64 { let xs = [0; 4]; let mut ys = Vec::from_array([1, 2]); ys.push(3); len(xs) + ys.len() }
+fn main() -> usize { let xs = [0; 4]; let mut ys = Vec::from_array([1, 2]); ys.push(3); len(xs) + ys.len() }
 #### expect
 7
 #### case
@@ -14686,22 +14687,22 @@ error: 2:47: in `main`: argument 1 of `sum`: expected `[i64; 3]`, found `[i64; 2
 #### case
 trait Total { fn total(Self) -> i64 }
 impl<const N: i64> Total for [i64; N] where N: Known {
-    fn total(xs: [i64; N]) -> i64 { let mut sum = 0; let mut i = 0; while({ i < N::VALUE }) { sum = sum + xs[i]; i = i + 1 }; sum }
+    fn total(xs: [i64; N]) -> i64 { let mut sum = 0; let mut i = 0; while({ i < N::VALUE }) { sum = sum + xs[i as usize]; i = i + 1 }; sum }
 }
 fn main() -> i64 { total([1, 2, 3, 4]) }
 #### expect
 10
 #### case
-fn main() -> i64 { let m: [[i64; 2]; 3] = [[1, 2], [3, 4], [5, 6]]; m[2][1] + len(m) + len(m[0]) }
+fn main() -> i64 { let m: [[i64; 2]; 3] = [[1, 2], [3, 4], [5, 6]]; m[2][1] + len(m) as i64 + len(m[0]) as i64 }
 #### expect
 11
 #### case
-fn main() -> i64 { let m = [[1, 2], [3, 4], [5, 6]]; m[2][1] + len(m) + len(m[0]) }
+fn main() -> usize { let m = [[1, 2], [3, 4], [5, 6]]; m[2][1] + len(m) + len(m[0]) }
 #### expect
 11
 #### case
 use std::vec::{Vec};
-fn main() -> i64 { let rows: [[i64; 2]; 2] = [[1, 2], [3, 4]]; let m = Vec::from_array(rows); m.len() + len(m[0]) }
+fn main() -> usize { let rows: [[i64; 2]; 2] = [[1, 2], [3, 4]]; let m = Vec::from_array(rows); m.len() + len(m[0]) }
 #### expect
 4
 #### case
@@ -14711,7 +14712,7 @@ fn main() -> i64 { let p = pair(3, 4); p[0] * p[1] }
 12
 #### case
 fn none() -> [i64; 0] { [] }
-fn main() -> i64 { len(none()) }
+fn main() -> usize { len(none()) }
 #### expect
 0
 #### case
@@ -14725,7 +14726,7 @@ fn main() -> i64 { let inner: [i64; 2] = [1, 2]; let m: [[i64; 2]; 1] = [inner];
 2
 #### case
 use std::vec::{Vec};
-fn main() -> i64 { let mut m: Vec<[i64; 2]> = Vec::new(); m.push([1, 2]); m.len() }
+fn main() -> usize { let mut m: Vec<[i64; 2]> = Vec::new(); m.push([1, 2]); m.len() }
 #### expect
 1
 #### case
@@ -14842,14 +14843,14 @@ impl<W, P, Q, MP, MQ> System<W> for fn(P, Q) -> () where P: Kind<Marker = MP>, Q
 }
 
 fn grow(ints: &mut Col<i64>) { Vec::push(&mut ints.items, 7) }
-fn both(ints: &mut Col<i64>, words: &Col<&'static str>) { Vec::push(&mut ints.items, len_at(&words.items)) }
+fn both(ints: &mut Col<i64>, words: &Col<&'static str>) { Vec::push(&mut ints.items, len_at(&words.items) as i64) }
 fn main() -> i64 {
     let mut world = World { a: Col { items: Vec::from_array([1]) }, b: Col { items: Vec::from_array(["x", "y"]) } };
     let g = grow;
     run(&g, &mut world);
     let h = both;
     run(&h, &mut world);
-    len_at(&world.a.items) * 10 + world.a.items[2]
+    len_at(&world.a.items) as i64 * 10 + world.a.items[2]
 }
 
 #### expect
@@ -14863,7 +14864,7 @@ struct Options
 impl<T> Family<T> for Arrays { type Of = Vec<T>; fn single(x: T) -> Vec<T> { Vec::from_array([x]) } }
 impl<T> Family<T> for Options { type Of = Option<T>; fn single(x: T) -> Option<T> { Some(x) } }
 fn twice<F, A, B>(a: i64, b: &'static str) -> (A, B) where F: Family<i64, Of = A>, F: Family<&'static str, Of = B> { (<F as Family<i64>>::single(a), <F as Family<&'static str>>::single(b)) }
-fn main() -> i64 { let p: (Vec<i64>, Vec<&'static str>) = twice<Arrays>(3, "x"); let q: (Option<i64>, Option<&'static str>) = twice<Options>(4, "y"); len(p.0) + len(p.1) + match(q.0) { Some(n) => n, None => 0 } }
+fn main() -> i64 { let p: (Vec<i64>, Vec<&'static str>) = twice<Arrays>(3, "x"); let q: (Option<i64>, Option<&'static str>) = twice<Options>(4, "y"); len(p.0) as i64 + len(p.1) as i64 + match(q.0) { Some(n) => n, None => 0 } }
 #### expect
 6
 #### case
@@ -14885,7 +14886,7 @@ struct Options
 impl<T> Family<T> for Arrays { type Of = Vec<T>; fn single(x: T) -> Vec<T> { Vec::from_array([x]) } }
 impl<T> Family<T> for Options { type Of = Option<T>; fn single(x: T) -> Option<T> { Some(x) } }
 fn make<F, T, A>(a: T) -> A where F: Family<T, Of = A> { <F as Family<T>>::single(a) }
-fn main() -> i64 { let p: Vec<i64> = make<Arrays>(3); let q: Option<&'static str> = make<Options>("s"); len(p) }
+fn main() -> usize { let p: Vec<i64> = make<Arrays>(3); let q: Option<&'static str> = make<Options>("s"); len(p) }
 #### expect
 1
 #### case
@@ -14896,7 +14897,7 @@ struct Options
 impl<T> Family<T> for Arrays { type Of = Vec<T>; fn single(x: T) -> Vec<T> { Vec::from_array([x]) } }
 impl<T> Family<T> for Options { type Of = Option<T>; fn single(x: T) -> Option<T> { Some(x) } }
 fn once<F, A>(a: i64) -> A where F: Family<i64, Of = A> { <F as Family<i64>>::single(a) }
-fn main() -> i64 { let p: Vec<i64> = once<Arrays>(3); len(p) }
+fn main() -> usize { let p: Vec<i64> = once<Arrays>(3); len(p) }
 #### expect
 1
 #### case
@@ -14907,7 +14908,7 @@ struct Arrays
 struct Options
 impl Family for Arrays { type Of<T> = Vec<T>; fn single<T>(x: T) -> Vec<T> { Vec::from_array([x]) } }
 impl Family for Options { type Of<T> = Option<T>; fn single<T>(x: T) -> Option<T> { Some(x) } }
-fn main() -> i64 { let a: Vec<i64> = <Arrays as Family>::single(3); let o: Option<i64> = <Options as Family>::single(4); len(a) + match(o) { Some(n) => n, None => 0 } }
+fn main() -> i64 { let a: Vec<i64> = <Arrays as Family>::single(3); let o: Option<i64> = <Options as Family>::single(4); len(a) as i64 + match(o) { Some(n) => n, None => 0 } }
 #### expect
 5
 #### case
@@ -15189,7 +15190,7 @@ fn main() -> i64 { let f = { (a, b) => a.0 }; f(pair()) }
 #### expect
 error: 10:47: `f` lets go of what it is given, whatever type that is, and is used here at a type with something to destroy, which it has no way to: say the type where `f` takes it, `fn(value: Type) { .. }`
 #### case
-fn main() -> i64 { let first = { (a, b) => a }; first((1, 2)) + first(("x", "y")).len() }
+fn main() -> usize { let first = { (a, b) => a }; first((1, 2)) + first(("x", "y")).len() }
 #### expect
 2
 #### case
@@ -15322,7 +15323,7 @@ fn main() -> i64 { Counter { n: 0 }.bump().bump().total() }
 #### A trait's function with type parameters of its own, `fn twice<T>(Self, T)`.
 trait Pairing { fn twice<T>(Self, T) -> (T, T) where T: Use<[0, *]> }
 impl Pairing for i64 { fn twice<T>(n: i64, x: T) -> (T, T) { (x, x) } }
-fn main() -> i64 { let p = twice(1, "a"); let q = twice(2, 5); q.0 + q.1 + p.0.len() }
+fn main() -> usize { let p = twice(1, "a"); let q = twice(2, 5); q.0 + q.1 + p.0.len() }
 #### expect
 11
 #### case
@@ -15334,7 +15335,7 @@ struct Options
 impl Family for Arrays { type Of<T> = Vec<T>; fn single<T>(x: T) -> Vec<T> { Vec::from_array([x]) } }
 impl Family for Options { type Of<T> = Option<T>; fn single<T>(x: T) -> Option<T> { Some(x) } }
 fn both<F: Family>() -> (F::Of<i64>, F::Of<&'static str>) { (<F as Family>::single(1), <F as Family>::single("a")) }
-fn main() -> i64 { let p = both<Arrays>(); let q = both<Options>(); len(p.0) + len(p.1) + match(q.0) { Some(n) => n, None => 0 } }
+fn main() -> i64 { let p = both<Arrays>(); let q = both<Options>(); len(p.0) as i64 + len(p.1) as i64 + match(q.0) { Some(n) => n, None => 0 } }
 #### expect
 3
 #### case
@@ -15347,7 +15348,7 @@ fn main() -> i64 { match(<Opt as Functor>::map(Some(3), { n => n + 1 })) { Some(
 #### case
 use std::vec::{Vec};
 trait Lending { type Item<'a>; fn next<'a>(&'a mut Self) -> Option<Item<'a>> }
-struct Windows { data: Vec<i64>, at: i64 }
+struct Windows { data: Vec<i64>, at: usize }
 impl Lending for Windows { type Item<'a> = &'a i64; fn next(w: &mut Windows) -> Option<&i64> { if(w.at < len_at(&w.data)) { w.at = w.at + 1; Some(&w.data[w.at - 1]) } else { None } } }
 fn main() -> i64 { let mut w = Windows { data: Vec::from_array([5, 6]), at: 0 }; match(next(&mut w)) { Some(x) => *x, None => 0 } }
 #### expect
@@ -15363,7 +15364,7 @@ error: 3:78: in `Family::single@Arrays`: the result of a clause: expected `[T; 1
 use std::vec::{Vec};
 trait Shelf { type Holding<T>; fn empty<T>() -> Holding<T>; fn put<T>(Holding<T>, T) -> Holding<T>; fn count<T>(&Holding<T>) -> i64 }
 struct Rows
-impl Shelf for Rows { type Holding<T> = Vec<T>; fn empty<T>() -> Vec<T> { Vec::new() } fn put<T>(h: Vec<T>, x: T) -> Vec<T> { let mut h = h; h.push(x); h } fn count<T>(h: &Vec<T>) -> i64 { len_at(h) } }
+impl Shelf for Rows { type Holding<T> = Vec<T>; fn empty<T>() -> Vec<T> { Vec::new() } fn put<T>(h: Vec<T>, x: T) -> Vec<T> { let mut h = h; h.push(x); h } fn count<T>(h: &Vec<T>) -> i64 { len_at(h) as i64 } }
 fn fill<S: Shelf>() -> i64 { let a = <S as Shelf>::put(<S as Shelf>::put(<S as Shelf>::empty(), 1), 2); let b = <S as Shelf>::put(<S as Shelf>::empty(), "x"); <S as Shelf>::count(&a) * 10 + <S as Shelf>::count(&b) }
 fn main() -> i64 { fill<Rows>() }
 #### expect
@@ -15404,7 +15405,7 @@ error: 4:63: in `main`: `c` is borrowed with `&mut` while `a` holds a `&mut` ref
 trait View { type Part<'a>; fn part<'a>(&'a Self) -> Part<'a> }
 struct Pair(i64, String)
 impl View for Pair { type Part<'a> = &'a String; fn part(p: &Pair) -> &String { &(*p).1 } }
-fn main() -> i64 { let p = Pair(1, String::from("abc")); let s = part(&p); s.len() }
+fn main() -> usize { let p = Pair(1, String::from("abc")); let s = part(&p); s.len() }
 #### expect
 3
 #### case
@@ -15434,8 +15435,8 @@ fn main() -> i64 { let mut c = Cell(2); match(leak(&mut c)) { Some(r) => *r = 9,
 use std::vec::{Vec};
 trait Lend { type Item<'a>; fn next<'a>(&'a mut Self) -> Option<Item<'a>> }
 struct Words(Vec<&'static str>)
-impl Lend for Words { type Item<'a> = (i64, &'a &'static str); fn next(w: &mut Words) -> Option<(i64, &&'static str)> { Some((len_at(&(*w).0), &(*w).0[0])) } }
-fn main() -> i64 { let mut w = Words(Vec::from_array(["hey"])); match(next(&mut w)) { Some(p) => p.0 + (*(p.1)).len(), None => 0 } }
+impl Lend for Words { type Item<'a> = (i64, &'a &'static str); fn next(w: &mut Words) -> Option<(i64, &&'static str)> { Some((len_at(&(*w).0) as i64, &(*w).0[0])) } }
+fn main() -> i64 { let mut w = Words(Vec::from_array(["hey"])); match(next(&mut w)) { Some(p) => p.0 + (*(p.1)).len() as i64, None => 0 } }
 #### expect
 4
 #### case
@@ -15545,7 +15546,7 @@ impl<H, ..R> Texts for (H, ..R) where H: Display, (..R): Texts {
         out
     }
 }
-fn main() -> i64 { let xs = texts((1, "b", 3)); say(&xs[1]); xs.len() }
+fn main() -> usize { let xs = texts((1, "b", 3)); say(&xs[1]); xs.len() }
 #### expect
 b
 3
@@ -15695,7 +15696,7 @@ fn find<T>(c: &Col<T>, e: i64) -> i64 { 0 }
 trait Item { type Store; type Got<'a>; fn at<'a>(&'a mut Store, i64) -> Option<Got<'a>> }
 struct W<T>(T)
 impl<T> Item for W<T> { type Store = Col<T>; type Got<'a> = &'a mut T;
-    fn at<'a>(store: &'a mut Col<T>, e: i64) -> Option<&'a mut T> { let i = find(&*store, e); if(i >= 0) { Some(&mut store.dense[i]) } else { None } } }
+    fn at<'a>(store: &'a mut Col<T>, e: i64) -> Option<&'a mut T> { let i = find(&*store, e); if(i >= 0) { Some(&mut store.dense[i as usize]) } else { None } } }
 fn main() -> i64 { let mut a = Col { dense: Vec::from_array([1, 2]), owners: Vec::from_array([0, 1]) }; match(<W<i64> as Item>::at(&mut a, 1)) { Some(x) => *x = 7, None => () }; a.dense[0] }
 
 #### expect
@@ -15709,7 +15710,7 @@ struct Col<T> { dense: Vec<T>, owners: Vec<i64> }
 fn find<T>(c: &Col<T>, e: i64) -> i64 {
     let mut i = 0;
     let mut found = 0 - 1;
-    while({ i < len_at(&c.owners) }) { if(c.owners[i] == e) { found = i } else { () }; i = i + 1 };
+    while({ i < len_at(&c.owners) }) { if(c.owners[i] == e) { found = i as i64 } else { () }; i = i + 1 };
     found
 }
 
@@ -15717,9 +15718,9 @@ trait Item { type Store; type Got<'a>; fn at<'a>(&'a mut Store, i64) -> Option<G
 struct W<T>(T)
 struct R<T>(T)
 impl<T> Item for W<T> { type Store = Col<T>; type Got<'a> = &'a mut T;
-    fn at<'a>(store: &'a mut Col<T>, e: i64) -> Option<&'a mut T> { let i = find(&*store, e); if(i >= 0) { Some(&mut store.dense[i]) } else { None } } }
+    fn at<'a>(store: &'a mut Col<T>, e: i64) -> Option<&'a mut T> { let i = find(&*store, e); if(i >= 0) { Some(&mut store.dense[i as usize]) } else { None } } }
 impl<T> Item for R<T> { type Store = Col<T>; type Got<'a> = &'a T;
-    fn at<'a>(store: &'a mut Col<T>, e: i64) -> Option<&'a T> { let i = find(&*store, e); if(i >= 0) { Some(&store.dense[i]) } else { None } } }
+    fn at<'a>(store: &'a mut Col<T>, e: i64) -> Option<&'a T> { let i = find(&*store, e); if(i >= 0) { Some(&store.dense[i as usize]) } else { None } } }
 
 fn main() -> i64 {
     let mut a = Col { dense: Vec::from_array([1, 2, 3]), owners: Vec::from_array([0, 1, 2]) };
@@ -15763,17 +15764,17 @@ use std::vec::{Vec};
 struct Entity { index: i64, generation: i64 }
 struct Column<T> { dense: Vec<T>, owners: Vec<Entity>, slots: Vec<i64> }
 fn slot_of<T>(column: &Column<T>, entity: Entity) -> i64 {
-    if(entity.index < len_at(&column.slots)) {
-        let at = column.slots[entity.index];
-        if(at >= 0) { if(column.owners[at].generation == entity.generation) { at } else { 0 - 1 } } else { 0 - 1 }
+    if(entity.index < len_at(&column.slots) as i64) {
+        let at = column.slots[entity.index as usize];
+        if(at >= 0) { if(column.owners[at as usize].generation == entity.generation) { at } else { 0 - 1 } } else { 0 - 1 }
     } else { 0 - 1 }
 }
 
 trait Item { type Store; type Got<'a>; fn item_at<'a>(&'a mut Store, Entity) -> Option<Got<'a>> }
 impl<A> Item for &mut A { type Store = Column<A>; type Got<'a> = &'a mut A;
-    fn item_at<'a>(store: &'a mut Column<A>, entity: Entity) -> Option<&'a mut A> { let i = slot_of(&*store, entity); if(i >= 0) { Some(&mut store.dense[i]) } else { None } } }
+    fn item_at<'a>(store: &'a mut Column<A>, entity: Entity) -> Option<&'a mut A> { let i = slot_of(&*store, entity); if(i >= 0) { Some(&mut store.dense[i as usize]) } else { None } } }
 impl<A> Item for &A { type Store = Column<A>; type Got<'a> = &'a A;
-    fn item_at<'a>(store: &'a mut Column<A>, entity: Entity) -> Option<&'a A> { let i = slot_of(&*store, entity); if(i >= 0) { Some(&store.dense[i]) } else { None } } }
+    fn item_at<'a>(store: &'a mut Column<A>, entity: Entity) -> Option<&'a A> { let i = slot_of(&*store, entity); if(i >= 0) { Some(&store.dense[i as usize]) } else { None } } }
 
 
 trait AllSome { type Out; fn all_some(Self) -> Option<Out> }
@@ -15860,7 +15861,7 @@ fn find<T>(c: &Col<T>, e: i64) -> i64 { 0 }
 trait Item { type Store; type Got<'a>; fn at<'a>(&'a mut Store, i64) -> Option<Got<'a>> }
 struct W<T>(T)
 impl<T> Item for W<T> { type Store = Col<T>; type Got<'a> = &'a mut T;
-    fn at<'a>(store: &'a mut Col<T>, e: i64) -> Option<&'a mut T> { let i = find(&*store, e); if(i >= 0) { Some(&mut store.dense[i]) } else { None } } }
+    fn at<'a>(store: &'a mut Col<T>, e: i64) -> Option<&'a mut T> { let i = find(&*store, e); if(i >= 0) { Some(&mut store.dense[i as usize]) } else { None } } }
 fn main() -> i64 { let mut a = Col { dense: Vec::from_array([1, 2]), owners: Vec::from_array([0, 1]) }; match(<W<i64> as Item>::at(&mut a, 1)) { Some(x) => *x = 7, None => () }; a.dense[0] }
 
 #### expect
@@ -16044,7 +16045,7 @@ fn main() -> i64 {
 #### case
 #### A growable buffer of plain data over memory the program allocates and
 #### frees: grown by allocating twice as much, copying, and freeing.
-struct Buf<T> { at: *mut T, cap: i64, len: i64 }
+struct Buf<T> { at: *mut T, cap: usize, len: usize }
 fn new_buf<T>() -> Buf<T> { Buf { at: unsafe { alloc_of(1) }, cap: 1, len: 0 } }
 fn push_buf<T>(b: Buf<T>, v: T) -> Buf<T> {
     let b = if(b.len == b.cap) {
@@ -16055,7 +16056,7 @@ fn push_buf<T>(b: Buf<T>, v: T) -> Buf<T> {
     unsafe { ptr_store(ptr_offset(b.at, b.len), v) };
     Buf { at: b.at, cap: b.cap, len: b.len + 1 }
 }
-fn get_buf<T>(b: &Buf<T>, i: i64) -> T { unsafe { ptr_load(ptr_const(ptr_offset(b.at, i))) } }
+fn get_buf<T>(b: &Buf<T>, i: usize) -> T { unsafe { ptr_load(ptr_const(ptr_offset(b.at, i))) } }
 fn fill(b: Buf<(i64, u16)>, i: i64) -> Buf<(i64, u16)> {
     if(i < 10) { tail fill(push_buf(b, (i * i, u16(i))), i + 1) } else { b }
 }
@@ -16111,8 +16112,8 @@ fn main() -> i64 { let o = Some(4); if(o is Some(x)) { x } else { 0 } }
 #### program's start; a `String`'s bytes are in memory it owns, borrowed as
 #### `&str`, and grown by another's.
 use std::text::{String};
-fn greet(s: &str) -> i64 { say(s); s.len() }
-fn main() -> i64 {
+fn greet(s: &str) -> usize { say(s); s.len() }
+fn main() -> usize {
     let t: &str = "héllo";
     let mut owned = String::from_str("ab");
     String::push_str(&mut owned, "cdé");
@@ -16197,7 +16198,7 @@ fn main() -> i64 { let v = std::vec::range(0, 5); say(v[2]); say(v[4]); say(len_
 #### back through a call of itself still holds what it was given.
 use std::vec::{Vec};
 fn kids(n: i64) -> Vec<i64> { if(n > 0) { std::vec::range(0, n) } else { Vec::new() } }
-fn walk(nodes: &Vec<i64>, i: i64, acc: i64) -> i64 {
+fn walk(nodes: &Vec<i64>, i: usize, acc: i64) -> i64 {
     if(i >= Vec::len(nodes)) { acc } else {
         let n = nodes[i];
         match(n % 2) {
@@ -16207,7 +16208,7 @@ fn walk(nodes: &Vec<i64>, i: i64, acc: i64) -> i64 {
     }
 }
 // A reference given back through a call of itself: still borrowed from its argument.
-fn last<'a>(v: &'a Vec<i64>, i: i64) -> &'a i64 { if(i + 1 >= Vec::len(v)) { Vec::index(v, i) } else { last(v, i + 1) } }
+fn last<'a>(v: &'a Vec<i64>, i: usize) -> &'a i64 { if(i + 1 >= Vec::len(v)) { Vec::index(v, i) } else { last(v, i + 1) } }
 fn main() -> i64 { let v = std::vec::range(0, 6); say(*last(&v, 0)); walk(&v, 0, 0) }
 #### expect
 5

@@ -13,7 +13,7 @@ impl<T> Clone for Set<T> where T: Use<[0, *]> { fn clone(s: &Set<T>) -> Set<T> {
 pub fn insert<T>(s: Set<T>, x: T) -> Set<T> where T: Ord, T: Use<[0, *]> { match(s) { Set(m) => Set(map::insert(m, x, ())) } }
 pub fn remove<T>(s: Set<T>, x: T) -> Set<T> where T: Ord, T: Use<[0, *]> { match(s) { Set(m) => Set(map::remove(m, x)) } }
 pub fn contains<T>(s: &Set<T>, x: T) -> Bool where T: Ord, T: Use<[0, *]> { map::contains_key(&s.0, x) }
-pub fn len<T>(s: &Set<T>) -> i64 { map::len(&s.0) }
+pub fn len<T>(s: &Set<T>) -> usize { map::len(&s.0) }
 pub fn is_empty<T>(s: &Set<T>) -> Bool { map::is_empty(&s.0) }
 
 // The values, in order.

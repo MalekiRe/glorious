@@ -20,9 +20,9 @@ struct Ordered
 impl Relation for Ordered { type Kind = ManyToMany; }
 impl Use<[0, *]> for Ordered {}
 
-fn has(list: &Vec<i64>, x: i64) -> Bool { let mut i = 0; let mut found = false; while({ i < len_at(list) }) { if(list[i] == x) { found = true } else { () }; i = i + 1 }; found }
-fn without_one(list: &Vec<i64>, x: i64) -> Vec<i64> { fold(clone(list), Vec::new(), fn(out: Vec<i64>, y: i64) -> Vec<i64> { if(y == x) { out } else { pushed(out, y) } }) }
-fn insert_at(list: Vec<i64>, at: i64, x: i64) -> Vec<i64> {
+fn has(list: &Vec<usize>, x: usize) -> Bool { let mut i = 0; let mut found = false; while({ i < len_at(list) }) { if(list[i] == x) { found = true } else { () }; i = i + 1 }; found }
+fn without_one(list: &Vec<usize>, x: usize) -> Vec<usize> { fold(clone(list), Vec::new(), fn(out: Vec<usize>, y: usize) -> Vec<usize> { if(y == x) { out } else { pushed(out, y) } }) }
+fn insert_at(list: Vec<usize>, at: usize, x: usize) -> Vec<usize> {
     let mut out = Vec::new();
     let mut i = 0;
     let mut put = false;
@@ -38,15 +38,15 @@ fn main() -> i64 {
     let mut targets = Vec::new();
     let mut sources = Vec::new();
     let mut i = 0;
-    while({ i < 24 }) { Vec::push(&mut es, world.spawn_bundle((Name(i),))); Vec::push(&mut alive, i); Vec::push(&mut targets, Vec::new()); Vec::push(&mut sources, Vec::new()); i = i + 1 };
-    let mut seed = 88172645;
+    while({ i < 24 }) { Vec::push(&mut es, world.spawn_bundle((Name(i),))); Vec::push(&mut alive, i as usize); Vec::push(&mut targets, Vec::new()); Vec::push(&mut sources, Vec::new()); i = i + 1 };
+    let mut seed: i64 = 88172645;
     let mut wrong = 0;
     let mut step = 0;
     while({ step < 250 }) {
         seed = (seed * 1103515245 + 12345) % 2147483648;
-        let a = alive[(seed / 7) % len_at(&alive)];
+        let a = alive[((seed / 7) as usize) % len_at(&alive)];
         seed = (seed * 1103515245 + 12345) % 2147483648;
-        let b = alive[(seed / 7) % len_at(&alive)];
+        let b = alive[((seed / 7) as usize) % len_at(&alive)];
         seed = (seed * 1103515245 + 12345) % 2147483648;
         let what = (seed / 7) % 12;
         if(what <= 3) {
@@ -54,7 +54,7 @@ fn main() -> i64 {
             if(has(&targets[a], b)) { () } else { targets[a] = pushed(clone(&targets[a]), b); sources[b] = pushed(clone(&sources[b]), a) }
         } else if(what <= 6) {
             seed = (seed * 1103515245 + 12345) % 2147483648;
-            let position = (seed / 7) % 6;
+            let position = ((seed / 7) % 6) as usize;
             discard(world.relate_at(es[a], Ordered, es[b], position));
             if(has(&targets[a], b)) { () } else { targets[a] = pushed(clone(&targets[a]), b) };
             sources[b] = insert_at(without_one(&sources[b], a), position, a)
@@ -74,11 +74,11 @@ fn main() -> i64 {
         let mut k = 0;
         while({ k < len_at(&alive) }) {
             let e = alive[k];
-            let got = fold(world.targets<Ordered>(es[e]), Vec::new(), fn(out: Vec<i64>, t: Entity) -> Vec<i64> { pushed(out, t.index) });
-            let want = fold(clone(&targets[e]), Vec::new(), fn(out: Vec<i64>, t: i64) -> Vec<i64> { pushed(out, es[t].index) });
+            let got = fold(world.targets<Ordered>(es[e]), Vec::new(), fn(out: Vec<usize>, t: Entity) -> Vec<usize> { pushed(out, t.index) });
+            let want = fold(clone(&targets[e]), Vec::new(), fn(out: Vec<usize>, t: usize) -> Vec<usize> { pushed(out, es[t].index) });
             if(got == want) { () } else { wrong = wrong + 1 };
-            let got_s = fold(world.sources<Ordered>(es[e]), Vec::new(), fn(out: Vec<i64>, t: Entity) -> Vec<i64> { pushed(out, t.index) });
-            let want_s = fold(clone(&sources[e]), Vec::new(), fn(out: Vec<i64>, t: i64) -> Vec<i64> { pushed(out, es[t].index) });
+            let got_s = fold(world.sources<Ordered>(es[e]), Vec::new(), fn(out: Vec<usize>, t: Entity) -> Vec<usize> { pushed(out, t.index) });
+            let want_s = fold(clone(&sources[e]), Vec::new(), fn(out: Vec<usize>, t: usize) -> Vec<usize> { pushed(out, es[t].index) });
             if(got_s == want_s) { () } else { wrong = wrong + 1 };
             k = k + 1
         };

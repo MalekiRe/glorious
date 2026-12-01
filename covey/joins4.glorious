@@ -47,7 +47,7 @@ struct Tagged
 impl Relation for Tagged { type Kind = ManyToMany; }
 impl ecs::Fragmenting for Tagged {}
 impl Use<[0, *]> for Tagged {}
-struct Log(Vec<(i64, i64)>, i64)
+struct Log(Vec<(i64, i64)>, usize)
 
 fn fill_squads(members: &mut Query<(&Name, To<InSquad, (&mut Fuel,)>)>) {
     members.for_each() { name, squad => match(squad) { Some((mut fuel,)) => fuel.0 = fuel.0 + name.0;, None => () }; }

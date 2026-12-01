@@ -90,7 +90,7 @@ fn before(q: &mut Query<(&A,), ()>) { say(String::from("before ") + q.count().to
 fn after(q: &mut Query<(&A,), (With<Player>,)>) { say(String::from("after ") + q.count().to_string().as_str()) }
 fn spawn_a<S>(commands: &mut Commands<S>) -> Entity where S: ecs::Get<A>, S: ecs::Get<Player>, S: ecs::Columns, S: ecs::Unlinks<S> { commands.spawn((A(5), Player)) }
 fn spawn_a3<S>(commands: &mut Commands<S>) where S: ecs::Get<A>, S: ecs::Columns, S: ecs::Unlinks<S> { discard(commands.spawn((A(3),))) }
-fn wait_for<S>(remote: &Remote<S>, n: i64) / {Threads} { while({ remote.waiting() < n }) { yield_now() } }
+fn wait_for<S>(remote: &Remote<S>, n: usize) / {Threads} { while({ remote.waiting() < n }) { yield_now() } }
 // A barrier of two: each arrives, and goes on once both have.
 fn meet(at: &AtomicInt) / {Threads} {
     let round = load(at) / 2;

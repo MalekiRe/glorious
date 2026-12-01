@@ -29,7 +29,7 @@ impl<T> VecDeque<T> {
             Vec::append(&mut out, back);
             out }
     }
-    pub fn len(value: &Self) -> i64 { Vec::len(&value.front) + Vec::len(&value.back) }
+    pub fn len(value: &Self) -> usize { Vec::len(&value.front) + Vec::len(&value.back) }
     pub fn is_empty(value: &Self) -> Bool { VecDeque::len(value) == 0 }
     pub fn push_back(value: &mut Self, item: T) where T: Use<[1, 1]> { Vec::push(&mut value.back, item) }
     pub fn push_front(value: &mut Self, item: T) where T: Use<[1, 1]> { Vec::push(&mut value.front, item) }
@@ -44,22 +44,22 @@ impl<T> VecDeque<T> {
         Vec::pop(&mut value.back)
     }
     // The element so far from the front, by reference.
-    pub fn get<'a>(value: &'a Self, index: i64) -> Option<&'a T> where T: Use<[1, 1]> {
+    pub fn get<'a>(value: &'a Self, index: usize) -> Option<&'a T> where T: Use<[1, 1]> {
         let ahead = Vec::len(&value.front);
         if(index < ahead) { Vec::get(&value.front, ahead - 1 - index) } else { Vec::get(&value.back, index - ahead) }
     }
     pub fn front<'a>(value: &'a Self) -> Option<&'a T> where T: Use<[1, 1]> { VecDeque::get(value, 0) }
-    pub fn back<'a>(value: &'a Self) -> Option<&'a T> where T: Use<[1, 1]> { VecDeque::get(value, VecDeque::len(value) - 1) }
+    pub fn back<'a>(value: &'a Self) -> Option<&'a T> where T: Use<[1, 1]> { let n = VecDeque::len(value); if(n == 0) { None } else { VecDeque::get(value, n - 1) } }
 }
 
 // A heap: the greatest element is the one taken. Its elements are compared
 // by copying, so they are of a type used any number of times.
 pub struct BinaryHeap<T> { items: Vec<T> }
 
-fn at<T>(a: &Vec<T>, i: i64) -> T where T: Use<[0, *]> { *Vec::index(a, i) }
+fn at<T>(a: &Vec<T>, i: usize) -> T where T: Use<[0, *]> { *Vec::index(a, i) }
 
 // The element at `i` moved up to where nothing above it is smaller.
-fn rise<T>(a: &mut Vec<T>, i: i64) where T: Ord, T: Use<[0, *]> {
+fn rise<T>(a: &mut Vec<T>, i: usize) where T: Ord, T: Use<[0, *]> {
     if(i == 0) { () } else {
         let parent = (i - 1) / 2;
         if(at(&*a, parent) < at(&*a, i)) { std::value::discard(Vec::swap(a, parent, i)); tail rise(a, parent) } else { () }
@@ -67,7 +67,7 @@ fn rise<T>(a: &mut Vec<T>, i: i64) where T: Ord, T: Use<[0, *]> {
 }
 
 // The element at `i` moved down to where nothing below it is greater.
-fn sink<T>(a: &mut Vec<T>, i: i64, n: i64) where T: Ord, T: Use<[0, *]> {
+fn sink<T>(a: &mut Vec<T>, i: usize, n: usize) where T: Ord, T: Use<[0, *]> {
     let left = 2 * i + 1;
     let right = left + 1;
     let over_left = if(left < n) { if(at(&*a, i) < at(&*a, left)) { left } else { i } } else { i };
@@ -75,8 +75,8 @@ fn sink<T>(a: &mut Vec<T>, i: i64, n: i64) where T: Ord, T: Use<[0, *]> {
     if(most == i) { () } else { std::value::discard(Vec::swap(a, i, most)); tail sink(a, most, n) }
 }
 
-fn heapify<T>(a: &mut Vec<T>, i: i64) where T: Ord, T: Use<[0, *]> {
-    if(i < 0) { () } else { let n = Vec::len(&*a); sink(a, i, n); tail heapify(a, i - 1) }
+fn heapify<T>(a: &mut Vec<T>, i: usize) where T: Ord, T: Use<[0, *]> {
+    let n = Vec::len(&*a); sink(a, i, n); if(i == 0) { () } else { tail heapify(a, i - 1) }
 }
 
 impl<T> BinaryHeap<T> {
@@ -95,7 +95,7 @@ impl<T> BinaryHeap<T> {
         while({ BinaryHeap::len(&heap) > 0 }, { match(BinaryHeap::pop(&mut heap)) { Some(top) => Vec::push(&mut out, top), None => () } });
         out
     }
-    pub fn len(value: &Self) -> i64 { Vec::len(&value.items) }
+    pub fn len(value: &Self) -> usize { Vec::len(&value.items) }
     pub fn is_empty(value: &Self) -> Bool { Vec::len(&value.items) == 0 }
     pub fn peek<'a>(value: &'a Self) -> Option<&'a T> where T: Use<[1, 1]> { Vec::get(&value.items, 0) }
     pub fn push(value: &mut Self, item: T) where T: Ord, T: Use<[0, *]> {

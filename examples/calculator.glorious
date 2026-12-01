@@ -23,25 +23,25 @@ fn pushed<T>(v: Vec<T>, x: T) -> Vec<T> { let mut v = v; v.push(x); v }
 enum Token<'a> { Num(i64), Name(&'a str), Plus, Minus, Star, Slash, Open, Close, Let, Equals }
 
 // A token and where it starts.
-struct Spot<'a> { token: Token<'a>, at: i64 }
+struct Spot<'a> { token: Token<'a>, at: usize }
 
 enum Expr<'a> {
     Num(i64),
-    Name(&'a str, i64),
+    Name(&'a str, usize),
     Neg(Expr<'a>),
-    Binary(Op, Expr<'a>, Expr<'a>, i64),
+    Binary(Op, Expr<'a>, Expr<'a>, usize),
     Let(&'a str, Expr<'a>, Expr<'a>)
 }
 enum Op { Plus, Minus, Star, Slash }
 
 // What can go wrong, with where.
-effect Fail { fail(message: String, at: i64) -> ! }
+effect Fail { fail(message: String, at: usize) -> ! }
 
 fn is_digit(c: char) -> Bool { '0' <= c and { c <= '9' } }
 fn is_letter(c: char) -> Bool { ('a' <= c and { c <= 'z' }) or { c == '_' } }
 
 // The digits at the front of some characters as a number, and how many.
-fn number(chars: &Vec<char>, at: i64, value: i64) -> (i64, i64) {
+fn number(chars: &Vec<char>, at: usize, value: i64) -> (i64, usize) {
     match(element(chars, at)) {
         Some(c) => if(is_digit(*c)) { tail number(chars, at + 1, value * 10 + (int(*c) - int('0'))) } else { (value, at) },
         None => (value, at)
@@ -49,14 +49,14 @@ fn number(chars: &Vec<char>, at: i64, value: i64) -> (i64, i64) {
 }
 
 // Where the letters at the front of some characters end.
-fn word_end(chars: &Vec<char>, at: i64) -> i64 {
+fn word_end(chars: &Vec<char>, at: usize) -> usize {
     match(element(chars, at)) {
         Some(c) => if(is_letter(*c)) { tail word_end(chars, at + 1) } else { at },
         None => at
     }
 }
 
-fn tokens<'a>(text: &'a str, chars: &Vec<char>, at: i64, out: Vec<Spot<'a>>) -> Vec<Spot<'a>> / {Fail} {
+fn tokens<'a>(text: &'a str, chars: &Vec<char>, at: usize, out: Vec<Spot<'a>>) -> Vec<Spot<'a>> / {Fail} {
     match(element(chars, at)) {
         None => out,
         Some(c) =>
@@ -81,14 +81,14 @@ fn tokens<'a>(text: &'a str, chars: &Vec<char>, at: i64, out: Vec<Spot<'a>>) -> 
 }
 
 // Where the next token is, or the end.
-fn here<'a>(c: &Cursor<'a, Spot<'a>>, end: i64) -> i64 { match(Cursor::peek(c)) { Some(spot) => spot.at, None => end } }
+fn here<'a>(c: &Cursor<'a, Spot<'a>>, end: usize) -> usize { match(Cursor::peek(c)) { Some(spot) => spot.at, None => end } }
 
 // The next token and where it is, without going past it; and going past it.
-fn look<'a>(c: &Cursor<'a, Spot<'a>>) -> Option<(Token<'a>, i64)> { match(Cursor::peek(c)) { Some(spot) => Some((spot.token, spot.at)), None => None } }
-fn take<'a>(c: &mut Cursor<'a, Spot<'a>>) -> Option<(Token<'a>, i64)> { match(Cursor::next(c)) { Some(spot) => Some((spot.token, spot.at)), None => None } }
+fn look<'a>(c: &Cursor<'a, Spot<'a>>) -> Option<(Token<'a>, usize)> { match(Cursor::peek(c)) { Some(spot) => Some((spot.token, spot.at)), None => None } }
+fn take<'a>(c: &mut Cursor<'a, Spot<'a>>) -> Option<(Token<'a>, usize)> { match(Cursor::next(c)) { Some(spot) => Some((spot.token, spot.at)), None => None } }
 
 // expr := `let` name `=` expr expr | sum
-fn expr<'a>(c: &mut Cursor<'a, Spot<'a>>, end: i64) -> Expr<'a> / {Fail} {
+fn expr<'a>(c: &mut Cursor<'a, Spot<'a>>, end: usize) -> Expr<'a> / {Fail} {
     match(look(&*c)) {
         Some((Token::Let, _)) =>
             take(c);
@@ -101,8 +101,8 @@ fn expr<'a>(c: &mut Cursor<'a, Spot<'a>>, end: i64) -> Expr<'a> / {Fail} {
 }
 
 // sum := product ((`+` | `-`) product)*
-fn sum<'a>(c: &mut Cursor<'a, Spot<'a>>, end: i64) -> Expr<'a> / {Fail} { let first = product(c, end); more_sum(c, end, first) }
-fn more_sum<'a>(c: &mut Cursor<'a, Spot<'a>>, end: i64, left: Expr<'a>) -> Expr<'a> / {Fail} {
+fn sum<'a>(c: &mut Cursor<'a, Spot<'a>>, end: usize) -> Expr<'a> / {Fail} { let first = product(c, end); more_sum(c, end, first) }
+fn more_sum<'a>(c: &mut Cursor<'a, Spot<'a>>, end: usize, left: Expr<'a>) -> Expr<'a> / {Fail} {
     match(look(&*c)) {
         Some((Token::Plus, at)) => take(c); let right = product(c, end); more_sum(c, end, Expr::Binary(Op::Plus, left, right, at)),
         Some((Token::Minus, at)) => take(c); let right = product(c, end); more_sum(c, end, Expr::Binary(Op::Minus, left, right, at)),
@@ -111,8 +111,8 @@ fn more_sum<'a>(c: &mut Cursor<'a, Spot<'a>>, end: i64, left: Expr<'a>) -> Expr<
 }
 
 // product := unary ((`*` | `/`) unary)*
-fn product<'a>(c: &mut Cursor<'a, Spot<'a>>, end: i64) -> Expr<'a> / {Fail} { let first = unary(c, end); more_product(c, end, first) }
-fn more_product<'a>(c: &mut Cursor<'a, Spot<'a>>, end: i64, left: Expr<'a>) -> Expr<'a> / {Fail} {
+fn product<'a>(c: &mut Cursor<'a, Spot<'a>>, end: usize) -> Expr<'a> / {Fail} { let first = unary(c, end); more_product(c, end, first) }
+fn more_product<'a>(c: &mut Cursor<'a, Spot<'a>>, end: usize, left: Expr<'a>) -> Expr<'a> / {Fail} {
     match(look(&*c)) {
         Some((Token::Star, at)) => take(c); let right = unary(c, end); more_product(c, end, Expr::Binary(Op::Star, left, right, at)),
         Some((Token::Slash, at)) => take(c); let right = unary(c, end); more_product(c, end, Expr::Binary(Op::Slash, left, right, at)),
@@ -121,7 +121,7 @@ fn more_product<'a>(c: &mut Cursor<'a, Spot<'a>>, end: i64, left: Expr<'a>) -> E
 }
 
 // unary := `-` unary | number | name | `(` expr `)`
-fn unary<'a>(c: &mut Cursor<'a, Spot<'a>>, end: i64) -> Expr<'a> / {Fail} {
+fn unary<'a>(c: &mut Cursor<'a, Spot<'a>>, end: usize) -> Expr<'a> / {Fail} {
     let at = here(&*c, end);
     match(take(c)) {
         Some((Token::Minus, _)) => Expr::Neg(unary(c, end)),

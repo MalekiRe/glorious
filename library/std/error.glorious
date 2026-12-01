@@ -4,7 +4,7 @@
 // A mark used on what it was not taken from, or after that was cut back.
 pub enum MarkError { WrongOwner, Stale, OutOfRange, NotTop }
 // A stretch that is not within what it is a stretch of.
-pub struct RangeError { pub offset: i64, pub length: i64 }
+pub struct RangeError { pub offset: usize, pub length: usize }
 // Room that could not be made.
 pub enum ReserveError { CapacityOverflow }
 // More things than a place can number.

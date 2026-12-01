@@ -42,29 +42,30 @@ use std::ptr::{Ptr, PtrMut, ptr, ptr_mut, as_const, dangling, dangling_mut};
 // An entity: a place in the columns, and which of the entities that have had
 // that place this one is.
 // (And which world it is of: one world's entity is none of another's.)
-pub struct Entity { pub index: i64, pub generation: i64, pub world: i64 }
+pub struct Entity { pub index: usize, pub generation: i64, pub world: i64 }
 impl Eq for Entity { fn ==(a: Entity, b: Entity) -> Bool { if(a.index == b.index) { if(a.generation == b.generation) { a.world == b.world } else { false } } else { false } } }
 impl Clone for Entity { fn clone(e: &Entity) -> Entity { *e } }
 impl Entity {
     // An entity no world has, to start with where one is needed.
-    pub const PLACEHOLDER: Entity = Entity { index: -1, generation: -1, world: -1 };
+    pub const PLACEHOLDER: Entity = Entity { index: 18446744073709551615usize, generation: 0, world: 0 };
 }
 
 // One component's values: packed, each with the entity it belongs to, and
 // for each entity's place where its value is among them. With each value,
 // when it was put in and when it was last changed (`now`: the time a write
 // through the column is now).
-pub struct Column<T> { pub dense: Vec<T>, pub owners: Vec<Entity>, pub slots: Vec<i64>, added: Vec<i64>, changed: Vec<i64>, now: i64, sparse: Bool, summary: Bool }
+pub struct Column<T> { pub dense: Vec<T>, pub owners: Vec<Entity>, pub slots: Vec<Option<usize>>, added: Vec<i64>, changed: Vec<i64>, now: i64, sparse: Bool, summary: Bool }
 
 pub fn empty_column<T>() -> Column<T> { Column { dense: Vec::new(), owners: Vec::new(), slots: Vec::new(), added: Vec::new(), changed: Vec::new(), now: 0, sparse: false, summary: false } }
 
-// Where an entity's value is in a column, or -1.
-pub fn slot_of<T>(column: &Column<T>, entity: Entity) -> i64 {
-    if(entity.index < 0) { -1 }
-    else if(entity.index >= len_at(&column.slots)) { -1 }
-    else {
-        let at = column.slots[entity.index];
-        if(at < 0) { -1 } else if(column.owners[at].generation == entity.generation) { at } else { -1 }
+// Where an entity's value is in a column, if it has one there.
+pub fn slot_of<T>(column: &Column<T>, entity: Entity) -> Option<usize> {
+    match(element(&column.slots, entity.index)) {
+        Some(slot) => match(*slot) {
+            Some(at) => if(column.owners[at].generation == entity.generation) { Some(at) } else { None },
+            None => None
+        },
+        None => None
     }
 }
 
@@ -72,25 +73,24 @@ pub fn slot_of<T>(column: &Column<T>, entity: Entity) -> i64 {
 pub fn give<T>(column: &mut Column<T>, entity: Entity, value: T) { column_insert(column, entity, value) }
 
 fn column_insert<T>(column: &mut Column<T>, entity: Entity, value: T) {
-    while({ len_at(&column.slots) <= entity.index }) { Vec::push(&mut column.slots, 0 - 1) };
-    let at = column.slots[entity.index];
-    if(at >= 0) {
+    while({ len_at(&column.slots) <= entity.index }) { Vec::push(&mut column.slots, None) };
+    match(column.slots[entity.index]) {
+      Some(at) =>
         column.dense[at] = value;
         column.owners[at] = entity;
-        column.changed[at] = column.now;
-    } else {
-        column.slots[entity.index] = len_at(&column.dense);
+        column.changed[at] = column.now,
+      None =>
+        column.slots[entity.index] = Some(len_at(&column.dense));
         Vec::push(&mut column.dense, value);
         Vec::push(&mut column.owners, entity);
         Vec::push(&mut column.added, column.now);
-        Vec::push(&mut column.changed, column.now);
+        Vec::push(&mut column.changed, column.now)
     }
 }
 
 // Take an entity's value out: the last value moves into its place.
 fn column_remove<T>(column: &mut Column<T>, entity: Entity) -> Option<T> {
-    let at = slot_of(&*column, entity);
-    if(at < 0) { None } else {
+    match(slot_of(&*column, entity)) { None => None, Some(at) =>
         let last = len_at(&column.dense) - 1;
         let moved = column.owners[last];
         let _ = Vec::pop(&mut column.owners);
@@ -99,10 +99,10 @@ fn column_remove<T>(column: &mut Column<T>, entity: Entity) -> Option<T> {
         match(Vec::pop(&mut column.dense)) {
             None => None,
             Some(final) =>
-                column.slots[entity.index] = 0 - 1;
+                column.slots[entity.index] = None;
                 if(at == last) { Some(final) } else {
                     column.owners[at] = moved;
-                    column.slots[moved.index] = at;
+                    column.slots[moved.index] = Some(at);
                     Some(replace(&mut column.dense[at], final))
                 }
         }
@@ -123,7 +123,7 @@ pub trait Get<T> {
 impl<T, R> Get<T> for (Column<T>, R) {
     fn take(columns: &mut (Column<T>, R)) -> Column<T> { replace(&mut columns.0, empty_column()) }
     fn put(columns: &mut (Column<T>, R), column: Column<T>) { columns.0 = column; }
-    fn has(columns: &(Column<T>, R), entity: Entity) -> Bool { slot_of(&columns.0, entity) >= 0 }
+    fn has(columns: &(Column<T>, R), entity: Entity) -> Bool { slot_of(&columns.0, entity).is_some() }
     fn column(columns: &(Column<T>, R)) -> &Column<T> { &columns.0 }
     fn column_mut(columns: &mut (Column<T>, R)) -> &mut Column<T> { &mut columns.0 }
 }
@@ -228,11 +228,11 @@ impl Columns for () {
 impl<H, R> Columns for (Column<H>, R) where R: Columns, H: Cloner, H: Schedule, H: PairKey {
     fn held(columns: &(Column<H>, R), entity: Entity, names: Vec<&'static str>) -> Vec<&'static str> {
         let rest = <R as Columns>::held(&columns.1, entity, names);
-        if(slot_of(&columns.0, entity) < 0) { rest } else { pushed(rest, <H as Schedule>::NAME) }
+        if(slot_of(&columns.0, entity).is_none()) { rest } else { pushed(rest, <H as Schedule>::NAME) }
     }
     fn kind_of(columns: &(Column<H>, R), entity: Entity, kind: String) -> String {
         let at = slot_of(&columns.0, entity);
-        let mine = if(at < 0) { kind } else { kind + "," + <H as Schedule>::NAME + <H as PairKey>::pair_key(&columns.0.dense[at]).as_str() };
+        let mine = if(at is Some(at)) { kind + "," + <H as Schedule>::NAME + <H as PairKey>::pair_key(&columns.0.dense[at]).as_str() } else { kind };
         <R as Columns>::kind_of(&columns.1, entity, mine)
     }
     fn forget(columns: &mut (Column<H>, R), entity: Entity) {
@@ -246,7 +246,7 @@ impl<H, R> Columns for (Column<H>, R) where R: Columns, H: Cloner, H: Schedule, 
         match(<H as Cloner>::CLONER) {
             Some(copy) =>
                 let at = slot_of(&columns.0, from);
-                if(at >= 0) {
+                if(at is Some(at)) {
                     let value = copy(&columns.0.dense[at]);
                     column_insert(&mut columns.0, to, value)
                 } else { () },
@@ -328,7 +328,7 @@ impl<T> Cloner for T where T: Clone { const CLONER: Option<fn(&T) -> T> = Some(c
 impl<T> Cloner for T { const CLONER: Option<fn(&T) -> T> = None; }
 
 // The columns, and which entities there are.
-pub struct World<S> { pub columns: S, generations: Vec<i64>, free: Vec<i64>, tick: i64, since: i64, remotes: std::thread::Mutex<Vec<Request<S>>>, id: i64,
+pub struct World<S> { pub columns: S, generations: Vec<i64>, free: Vec<usize>, tick: i64, since: i64, remotes: std::thread::Mutex<Vec<Request<S>>>, id: i64,
     bring_names: Vec<&'static str>, bring_fns: Vec<fn(&mut World<S>, Entity) -> ()>,
     // (What was brought since the app last looked: the entity and the component's name.)
     brought_entities: Vec<Entity>, brought_names: Vec<&'static str>,
@@ -354,8 +354,7 @@ pub fn spawn<S>(world: &mut World<S>) -> Entity {
 }
 
 pub fn alive<S>(world: &World<S>, entity: Entity) -> Bool {
-    if(entity.index < 0) { false }
-    else if(entity.world != world.id) { false }
+    if(entity.world != world.id) { false }
     else if(entity.index < len_at(&world.generations)) { world.generations[entity.index] == entity.generation }
     else { false }
 }
@@ -498,10 +497,10 @@ fn replace_link<R>(list: Vec<Relates<R>>, target: Entity, value: Relates<R>) -> 
     (out, had)
 }
 // (`source` moved to `position` among those that relate to `target`, as far as there are.)
-fn move_source<R, S>(columns: &mut S, target: Entity, source: Entity, position: i64) where S: Get<Sources<R>> {
+fn move_source<R, S>(columns: &mut S, target: Entity, source: Entity, position: usize) where S: Get<Sources<R>> {
     let column = <S as Get<Sources<R>>>::column_mut(columns);
     let at = slot_of(&*column, target);
-    if(at >= 0) {
+    if(at is Some(at)) {
         let rest = without(&column.dense[at].list, source);
         let mut out = Vec::new();
         let mut i = 0;
@@ -523,7 +522,7 @@ fn link<R, S>(world: &mut World<S>, source: Entity, relation: R, target: Entity)
     } else { () };
     let mut column = take_at<Links<R>, S>(world);
     let at = slot_of(&column, source);
-    let before = if(at >= 0) {
+    let before = if(at is Some(at)) {
         // (A link there already keeps its place among the source's, its
         // value put in its place.)
         let list = replace(&mut column.dense[at].list, Vec::new());
@@ -538,7 +537,7 @@ fn link<R, S>(world: &mut World<S>, source: Entity, relation: R, target: Entity)
         None =>
             let mut sources = take_at<Sources<R>, S>(world);
             let at = slot_of(&sources, target);
-            if(at >= 0) { Vec::push(&mut sources.dense[at].list, source); sources.changed[at] = sources.now }
+            if(at is Some(at)) { Vec::push(&mut sources.dense[at].list, source); sources.changed[at] = sources.now }
             else { column_insert(&mut sources, target, Sources { list: Vec::from_array([source]) }) };
             <S as Get<Sources<R>>>::put(&mut world.columns, sources)
     };
@@ -549,7 +548,7 @@ fn link<R, S>(world: &mut World<S>, source: Entity, relation: R, target: Entity)
 pub fn unlink_from<R, S>(world: &mut World<S>, source: Entity, target: Entity) -> Option<R> where S: Get<Links<R>>, S: Get<Sources<R>> {
     let column = <S as Get<Links<R>>>::column_mut(&mut world.columns);
     let at = slot_of(&*column, source);
-    let had = if(at >= 0) { take_link(&mut column.dense[at], target) } else { None };
+    let had = if(at is Some(at)) { take_link(&mut column.dense[at], target) } else { None };
     match(had) {
         Some(r) => drop_source<R, S>(&mut world.columns, target, source); Some(r),
         None => None
@@ -561,7 +560,7 @@ fn targets_in<R, S>(columns: &S, source: Entity) -> Vec<Entity> where S: Get<Lin
     let links = <S as Get<Links<R>>>::column(columns);
     let at = slot_of(links, source);
     let mut out = Vec::new();
-    if(at >= 0) {
+    if(at is Some(at)) {
         let list = &links.dense[at].list;
         let mut i = 0;
         while({ i < len_at(list) }) { Vec::push(&mut out, list[i].target); i = i + 1 }
@@ -625,7 +624,7 @@ fn drop_source<R, S>(columns: &mut S, target: Entity, source: Entity) where S: G
     let column = <S as Get<Sources<R>>>::column_mut(columns);
     let at = slot_of(&*column, target);
     // (A target nothing relates to any more has no `Sources`, as upstream's.)
-    let empty = if(at >= 0) {
+    let empty = if(at is Some(at)) {
         let kept = without(&column.dense[at].list, source);
         let none = len_at(&kept) == 0;
         column.dense[at].list = kept;
@@ -659,11 +658,11 @@ fn reaches_one<R, S>(columns: &S, from: Entity, to: Entity) -> Bool where S: Get
     let mut steps = 0;
     while({ if(found) { false } else { steps <= len_at(&column.dense) } }) {
         let slot = slot_of(column, at);
-        if(slot < 0) { steps = len_at(&column.dense) + 1 } else {
+        if(slot is Some(slot)) {
             at = column.dense[slot].target;
             if(same_entity(at, to)) { found = true } else { () };
             steps = steps + 1
-        }
+        } else { steps = len_at(&column.dense) + 1 }
     };
     found
 }
@@ -696,7 +695,7 @@ pub fn relate<R, S>(world: &mut World<S>, source: Entity, relation: R, target: E
     // its value is not the same.)
     let column = <S as Get<Relates<R>>>::column(&world.columns);
     let at = slot_of(column, source);
-    let same_target = if(at >= 0) { same_entity(target_of(&column.dense[at]), target) } else { false };
+    let same_target = if(at is Some(at)) { same_entity(target_of(&column.dense[at]), target) } else { false };
     match(same_target) { true => relink_in_place<R, S>(world, source, relation), false => relink<R, S>(world, source, relation, target) }
 }
 fn target_of<R>(link: &Relates<R>) -> Entity { link.target }
@@ -704,12 +703,16 @@ fn swap_relation<R>(link: &mut Relates<R>, relation: R) -> R { replace(&mut link
 fn same_relation<R>(old: &R, link: &Relates<R>) -> Bool where R: SameLink { <R as SameLink>::same_link(old, &link.relation) }
 fn relink_in_place<R, S>(world: &mut World<S>, source: Entity, relation: R) -> Option<R> where S: Get<Relates<R>>, R: SameLink {
     let mut column = take_at<Relates<R>, S>(world);
-    let at = slot_of(&column, source);
-    let old = swap_relation(&mut column.dense[at], relation);
-    let same = same_relation(&old, &column.dense[at]);
-    if(same) { () } else { column.changed[at] = column.now };
+    let old = match(slot_of(&column, source)) {
+        Some(at) =>
+            let old = swap_relation(&mut column.dense[at], relation);
+            let same = same_relation(&old, &column.dense[at]);
+            if(same) { () } else { column.changed[at] = column.now };
+            Some(old),
+        None => None
+    };
     <S as Get<Relates<R>>>::put(&mut world.columns, column);
-    Some(old)
+    old
 }
 fn relink<R, S>(world: &mut World<S>, source: Entity, relation: R, target: Entity) -> Option<R>
     where S: Get<Relates<R>>, S: Get<Sources<R>> {
@@ -717,7 +720,7 @@ fn relink<R, S>(world: &mut World<S>, source: Entity, relation: R, target: Entit
     let _ = insert(world, source, Relates { relation: relation, target: target });
     let mut column = take_at<Sources<R>, S>(world);
     let at = slot_of(&column, target);
-    if(at >= 0) { Vec::push(&mut column.dense[at].list, source); column.changed[at] = column.now }
+    if(at is Some(at)) { Vec::push(&mut column.dense[at].list, source); column.changed[at] = column.now }
     else { column_insert(&mut column, target, Sources { list: Vec::from_array([source]) }) };
     <S as Get<Sources<R>>>::put(&mut world.columns, column);
     before
@@ -738,7 +741,7 @@ pub fn unrelate<R, S>(world: &mut World<S>, source: Entity) -> Option<R> where S
 fn target_in<R, S>(columns: &S, source: Entity) -> Option<Entity> where S: Get<Relates<R>> {
     let links = <S as Get<Relates<R>>>::column(columns);
     let at = slot_of(links, source);
-    if(at >= 0) { Some(links.dense[at].target) } else { None }
+    if(at is Some(at)) { Some(links.dense[at].target) } else { None }
 }
 
 // What an entity relates to by `R`, by the relation's kind.
@@ -751,7 +754,7 @@ impl<R, S> TargetsBy<R, S> for ManyToMany where S: Get<Links<R>> { fn targets_by
 fn sources_in<R, S>(columns: &S, target: Entity) -> Vec<Entity> where S: Get<Sources<R>> {
     let sources = <S as Get<Sources<R>>>::column(columns);
     let at = slot_of(sources, target);
-    if(at >= 0) { copied(&sources.dense[at].list) } else { Vec::new() }
+    if(at is Some(at)) { copied(&sources.dense[at].list) } else { Vec::new() }
 }
 
 // What despawning an entity undoes of the relations it is in: of each
@@ -814,7 +817,7 @@ impl<X, S> UnlinksSources<X, S> for ManyToMany where S: Get<Links<X>> {
         let mut i = 0;
         while({ i < len_at(&list) }) {
             let at = slot_of(&*column, list[i]);
-            if(at >= 0) { discard(take_link(&mut column.dense[at], entity)) };
+            if(at is Some(at)) { discard(take_link(&mut column.dense[at], entity)) };
             i = i + 1
         }
     }
@@ -837,7 +840,7 @@ fn copy_children<R, S>(world: &mut World<S>, from: Entity, to: Entity)
         let child = children[i];
         let links = <S as Get<Relates<R>>>::column(&world.columns);
         let at = slot_of(links, child);
-        let link = if(at >= 0) { Some(clone(&links.dense[at].relation)) } else { None };
+        let link = if(at is Some(at)) { Some(clone(&links.dense[at].relation)) } else { None };
         match(world.clone_entity(child)) {
             Some(copy) =>
                 match(link) {
@@ -864,7 +867,7 @@ pub fn insert<T, S>(world: &mut World<S>, entity: Entity, value: T) -> Option<T>
     let mut column = take_at<T, S>(world);
     // (Another value of one it has is a change, and not an addition.)
     let at = slot_of(&column, entity);
-    let had = if(at >= 0) {
+    let had = if(at is Some(at)) {
         column.changed[at] = column.now;
         Some(replace(&mut column.dense[at], value))
     } else { column_insert(&mut column, entity, value); None };
@@ -1195,7 +1198,7 @@ pub fn spawn_with<B, S>(world: &mut World<S>, bundle: B) -> Entity where B: Bund
 }
 
 // How many entities have the component.
-pub fn count<T, S>(world: &mut World<S>) -> i64 where S: Get<T> {
+pub fn count<T, S>(world: &mut World<S>) -> usize where S: Get<T> {
     let column = take_at<T, S>(world);
     let n = len_at(&column.dense);
     <S as Get<T>>::put(&mut world.columns, column);
@@ -1293,7 +1296,7 @@ impl<S> World<S> {
     // Undo an entity's link to a target by a relation of any number each way.
     // Relate, `source` put at `position` among those that relate to
     // `target` (upstream's `relate_at`; past the end is at the end).
-    pub fn relate_at<R>(world: &mut Self, source: Entity, relation: R, target: Entity, position: i64) -> Option<R>
+    pub fn relate_at<R>(world: &mut Self, source: Entity, relation: R, target: Entity, position: usize) -> Option<R>
         where R: RelateBy<S>, S: Get<Sources<R>> {
         if(if(alive(&*world, source)) { alive(&*world, target) } else { false }) {
             let had = <R as RelateBy<S>>::relate_as(world, source, relation, target);
@@ -1407,7 +1410,7 @@ impl<S> World<S> {
     // relation, are of one. (covey keeps components in columns, not tables:
     // this counts the kinds of the entities there are, so a kind no entity
     // is of any more is none, as a table upstream uses again.)
-    pub fn archetype_count(world: &Self) -> i64 where S: Columns {
+    pub fn archetype_count(world: &Self) -> usize where S: Columns {
         let all = entities(world);
         let mut kinds: Vec<String> = Vec::new();
         let mut i = 0;
@@ -1427,8 +1430,8 @@ impl<S> World<S> {
         let column = <S as Get<T>>::column(&world.columns);
         // (Of another world, or gone: none of this world's. A fragmenting
         // relation's link is not a component.)
-        let at = if(if(alive(world, entity)) { <T as Visible>::visible() } else { false }) { slot_of(column, entity) } else { 0 - 1 };
-        if(at < 0) { None } else { Some(&column.dense[at]) }
+        let at = if(if(alive(world, entity)) { <T as Visible>::visible() } else { false }) { slot_of(column, entity) } else { None };
+        if(at is Some(at)) { Some(&column.dense[at]) } else { None }
     }
 
     // An entity's component, to change: a change once `get_mut` is asked of it.
@@ -1437,12 +1440,12 @@ impl<S> World<S> {
         let here = if(alive(&*world, entity)) { <T as Visible>::visible() } else { false };
         let column = <S as Get<T>>::column_mut(&mut world.columns);
         column.now = now;
-        let at = if(here) { slot_of(&*column, entity) } else { 0 - 1 };
-        if(at < 0) { None } else { Some(mut_at(column, at)) }
+        let at = if(here) { slot_of(&*column, entity) } else { None };
+        if(at is Some(at)) { Some(mut_at(column, at)) } else { None }
     }
 
     // How many entities have the component.
-    pub fn count<T>(world: &mut Self) -> i64 where S: Get<T> { count<T, S>(world) }
+    pub fn count<T>(world: &mut Self) -> usize where S: Get<T> { count<T, S>(world) }
 
     // Every entity there is.
     pub fn entities(world: &Self) -> Vec<Entity> { entities(world) }
@@ -1521,7 +1524,7 @@ pub fn each2<A, B>(first: &mut Column<A>, second: &Column<B>, f: for<'a, 'b> fn(
     while({ i < len_at(&first.dense) }) {
         let entity = first.owners[i];
         let at = slot_of(second, entity);
-        if(at >= 0) { f(entity, &mut first.dense[i], &second.dense[at]) };
+        if(at is Some(at)) { f(entity, &mut first.dense[i], &second.dense[at]) };
         i = i + 1
     }
 }
@@ -1545,7 +1548,7 @@ impl<'a, T> Mut<'a, T> {
 // written or borrowed `&mut`, the component is marked changed.
 impl<'a, T> Deref for Mut<'a, T> { type Target = T; fn deref(m: &Mut<'a, T>) -> &T { &*m.value } }
 impl<'a, T> DerefMut for Mut<'a, T> { type Target = T; fn deref_mut(m: &mut Mut<'a, T>) -> &mut T { *m.tick = m.now; &mut *m.value } }
-fn mut_at<'a, A>(column: &'a mut Column<A>, at: i64) -> Mut<'a, A> {
+fn mut_at<'a, A>(column: &'a mut Column<A>, at: usize) -> Mut<'a, A> {
     Mut { value: &mut column.dense[at], tick: &mut column.changed[at], now: column.now }
 }
 
@@ -1555,7 +1558,7 @@ impl<A> Item for &mut A {
     fn item_at<'a>(store: &'a mut PtrMut<Column<A>>, entity: Entity) -> Option<Mut<'a, A>> {
         let column: &'a mut Column<A> = unsafe { lent_mut(*store) };
         let at = slot_of(&*column, entity);
-        if(at >= 0) { Some(mut_at(column, at)) } else { None }
+        if(at is Some(at)) { Some(mut_at(column, at)) } else { None }
     }
 }
 impl<A> Item for &A {
@@ -1564,7 +1567,7 @@ impl<A> Item for &A {
     fn item_at<'a>(store: &'a mut Ptr<Column<A>>, entity: Entity) -> Option<&'a A> {
         let column: &'a Column<A> = unsafe { lent(*store) };
         let at = slot_of(column, entity);
-        if(at >= 0) { Some(&column.dense[at]) } else { None }
+        if(at is Some(at)) { Some(&column.dense[at]) } else { None }
     }
 }
 impl Item for () {
@@ -1583,7 +1586,7 @@ pub struct Has<A>(A)
 impl<A> Item for Has<A> {
     type Store = Ptr<Column<A>>;
     type Got<'a> = Bool;
-    fn item_at<'a>(store: &'a mut Ptr<Column<A>>, entity: Entity) -> Option<Bool> { let column: &Column<A> = unsafe { lent(*store) }; Some(slot_of(column, entity) >= 0) }
+    fn item_at<'a>(store: &'a mut Ptr<Column<A>>, entity: Entity) -> Option<Bool> { let column: &Column<A> = unsafe { lent(*store) }; Some(slot_of(column, entity).is_some()) }
 }
 // Its `A` if it has one: every entity is found, with it or not.
 impl<A> Item for Option<&mut A> {
@@ -1618,11 +1621,11 @@ pub trait ToKind<R, Q> {
 fn one_target<'a, R, Q>(store: &'a mut (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)), entity: Entity) -> Option<Option<Q::Got<'a>>> where Q: Item {
     let links: &Column<Relates<R>> = unsafe { lent(store.0) };
     let at = slot_of(links, entity);
-    if(at < 0) { Some(None) } else {
+    if(at is Some(at)) {
         let target = links.dense[at].target;
         if(has_entity(&store.1.1, target)) { Some(None) }
         else { Some(<Q as Item>::item_at(&mut store.1.0, target)) }
-    }
+    } else { Some(None) }
 }
 impl<R, Q> ToKind<R, Q> for OneToMany where Q: Item {
     type Store = (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>));
@@ -1643,7 +1646,7 @@ impl<R, Q> ToKind<R, Q> for ManyToMany where Q: Item {
         let inner = ptr_mut(&mut store.1.0);
         let mut out = Vec::new();
         let at = slot_of(links, entity);
-        if(at >= 0) {
+        if(at is Some(at)) {
             let targets = targets_at<R>(links, at);
             let mut i = 0;
             while({ i < len_at(&targets) }) {
@@ -1658,7 +1661,7 @@ impl<R, Q> ToKind<R, Q> for ManyToMany where Q: Item {
         Some(out)
     }
 }
-fn targets_at<R>(links: &Column<Links<R>>, at: i64) -> Vec<Entity> { let l: &Links<R> = &links.dense[at]; clone_targets(&l.list) }
+fn targets_at<R>(links: &Column<Links<R>>, at: usize) -> Vec<Entity> { let l: &Links<R> = &links.dense[at]; clone_targets(&l.list) }
 fn clone_targets<R>(list: &Vec<Relates<R>>) -> Vec<Entity> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -1679,7 +1682,7 @@ impl<R, Q> Item for From<R, Q> where Q: Item {
         let inner = ptr_mut(&mut store.1.0);
         let mut out = Vec::new();
         let at = slot_of(sources, entity);
-        if(at >= 0) {
+        if(at is Some(at)) {
             let list = copied(&sources.dense[at].list);
             let mut i = 0;
             while({ i < len_at(&list) }) {
@@ -2212,14 +2215,14 @@ impl<T, S> Only<S> for Added<T> where S: Get<T> {
     fn lets(columns: &S, entity: Entity, since: i64) -> Bool {
         let column = <S as Get<T>>::column(columns);
         let at = slot_of(column, entity);
-        if(at < 0) { false } else { column.added[at] > since }
+        if(at is Some(at)) { column.added[at] > since } else { false }
     }
 }
 impl<T, S> Only<S> for Changed<T> where S: Get<T> {
     fn lets(columns: &S, entity: Entity, since: i64) -> Bool {
         let column = <S as Get<T>>::column(columns);
         let at = slot_of(column, entity);
-        if(at < 0) { false } else { column.changed[at] > since }
+        if(at is Some(at)) { column.changed[at] > since } else { false }
     }
 }
 impl<H, ..R, S> Only<S> for (H, ..R) where H: Only<S>, (..R): Only<S> {
@@ -2292,7 +2295,7 @@ impl<T, R, Q, N> Hidden<Q, N> for (Column<T>, R) where T: Disabling, Q: Mentions
         let here = if(<T as Disabling>::DISABLES) {
             if(<Q as Mentions<T>>::mentions()) { false }
             else if(<N as Mentions<T>>::mentions()) { false }
-            else { slot_of(&columns.0, entity) >= 0 }
+            else { slot_of(&columns.0, entity).is_some() }
         } else { false };
         if(here) { true } else { <R as Hidden<Q, N>>::hidden(&columns.1, entity) }
     }
@@ -2319,7 +2322,7 @@ impl<Q, N, St> Query<Q, N, St> {
     // have a first.)
     pub fn cascade(query: &mut Self, f: for<'a> fn(Q::Got<'a>)) where Q: Item<Store = St>, St: Cascading {
         let rows = copied(&query.entities);
-        let mut placed = std::vec::from_fn(len_at(&rows), fn(_i: i64) -> Bool { false });
+        let mut placed = std::vec::from_fn(len_at(&rows), fn(_i: usize) -> Bool { false });
         let mut order = Vec::new();
         let mut grew = true;
         while({ grew }) {
@@ -2387,7 +2390,7 @@ impl<R, Inner, Rest> Cascading for ((Ptr<Column<Relates<R>>>, Inner), Rest) wher
     fn parent_in(store: &((Ptr<Column<Relates<R>>>, Inner), Rest), entity: Entity) -> Option<Entity> {
         let links: &Column<Relates<R>> = unsafe { lent(store.0.0) };
         let at = slot_of(links, entity);
-        if(at >= 0) { Some(links.dense[at].target) } else { None }
+        if(at is Some(at)) { Some(links.dense[at].target) } else { None }
     }
 }
 fn has_entity(entities: &Vec<Entity>, entity: Entity) -> Bool {
@@ -2462,7 +2465,7 @@ pub fn entities<S>(world: &World<S>) -> Vec<Entity> {
 // callable given the world when the emit is done.
 // (`made`: how many entities were reserved, counted where every set of
 // commands made beside these, for systems that run at once, counts too.)
-pub struct Commands<S> { queue: Vec<fn(&mut World<S>) -> ()>, next: i64, made: std::thread::AtomicInt, world: i64 }
+pub struct Commands<S> { queue: Vec<fn(&mut World<S>) -> ()>, next: usize, made: std::thread::AtomicInt, world: i64 }
 
 impl<S> Commands<S> {
     // Do something to the world once the systems have run.
@@ -2531,7 +2534,7 @@ pub fn end<S>(commands: &mut Commands<S>, entity: Entity) where S: Columns, S: U
 // A new entity, there once the systems have run: give it components through
 // the columns the system has.
 pub fn reserve<S>(commands: &mut Commands<S>) -> Entity {
-    let entity = Entity { index: commands.next + std::thread::fetch_add(&commands.made, 1), generation: 0, world: commands.world };
+    let entity = Entity { index: commands.next + (std::thread::fetch_add(&commands.made, 1) as usize), generation: 0, world: commands.world };
     entity
 }
 
@@ -2539,7 +2542,7 @@ pub fn reserve<S>(commands: &mut Commands<S>) -> Entity {
 fn apply<S>(commands: Commands<S>, world: &mut World<S>) {
     let Commands { queue, next: base, made, world: _ } = commands;
     // (Places for what was reserved, by these or beside them, not yet made.)
-    let wanted = base + std::thread::load(&made);
+    let wanted = base + (std::thread::load(&made) as usize);
     while({ len_at(&world.generations) < wanted }) { Vec::push(&mut world.generations, 0) };
     let mut each = into_iter(queue);
     while({ match(next(&mut each)) { Some(f) => f(world); true, None => false } }) { () }
@@ -3423,7 +3426,7 @@ pub trait System<E, S> {
 }
 // A system as the app lists it (`app.system_infos()`): its function's name,
 // where it is (`parallel[0] > chain[1]`), and what it reads and writes.
-pub struct SystemInfo { pub id: i64, pub name: String, pub path: String, pub places: Vec<String>, pub touches: Vec<Touch> }
+pub struct SystemInfo { pub id: usize, pub name: String, pub path: String, pub places: Vec<String>, pub touches: Vec<Touch> }
 impl SystemInfo {
     // The names of what it writes; of what it reads.
     pub fn writes(info: &Self) -> Vec<&'static str> { touched(&info.touches, true) }
@@ -3554,11 +3557,10 @@ impl<T, S> WhyOnly<S> for Without<T> where S: Get<T>, T: Schedule {
 fn why_since<T, S>(columns: &S, entity: Entity, since: i64, why: Vec<String>, what: &'static str, added: Bool) -> Vec<String> where S: Get<T>, T: Schedule {
     let column = <S as Get<T>>::column(columns);
     let at = slot_of(column, entity);
-    if(at < 0) { pushed(why, String::from(what) + "<" + <T as Schedule>::NAME + ">: lacks `" + <T as Schedule>::NAME + "`") }
-    else {
+    if(at is Some(at)) {
         let tick = if(added) { column.added[at] } else { column.changed[at] };
         if(tick > since) { why } else { pushed(why, String::from(what) + "<" + <T as Schedule>::NAME + ">: " + (if(added) { "added" } else { "changed" }) + " at " + tick.to_string().as_str() + ", not after " + since.to_string().as_str()) }
-    }
+    } else { pushed(why, String::from(what) + "<" + <T as Schedule>::NAME + ">: lacks `" + <T as Schedule>::NAME + "`") }
 }
 impl<T, S> WhyOnly<S> for Added<T> where S: Get<T>, T: Schedule { fn why_only(columns: &S, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { why_since<T, S>(columns, entity, since, why, "Added", true) } }
 impl<R, S> WhyOnly<S> for Relinked<R> where S: Get<Relates<R>>, Relates<R>: Schedule { fn why_only(columns: &S, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { why_since<Relates<R>, S>(columns, entity, since, why, "Relinked", false) } }
@@ -3901,21 +3903,21 @@ impl<E, S, X, R> Branches<E, S> for (X, R) where X: System<E, S>, R: Branches<E,
 // dependencies): what each commands is joined to the group's in the order
 // of the branches. (`kept`: each branch's commands, once it has finished.)
 pub trait StartBranches<E, S> {
-    fn start_branches(&mut Self, &E, &mut World<S>, &Commands<S>, &std::thread::Scope, &mut Vec<Bool>, &mut Vec<i64>, &mut Vec<Vec<Touch>>, &mut Vec<Commands<S>>, i64) -> Bool
-    fn any_branch_finished(&Self, &Vec<i64>, i64) -> Bool
-    fn finish_branches(&mut Self, &mut World<S>, &mut Vec<Bool>, &mut Vec<i64>, &mut Vec<Vec<Touch>>, &mut Vec<Commands<S>>, i64)
-    fn count_branches() -> i64
+    fn start_branches(&mut Self, &E, &mut World<S>, &Commands<S>, &std::thread::Scope, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, &mut Vec<Commands<S>>, usize) -> Bool
+    fn any_branch_finished(&Self, &Vec<Option<i64>>, usize) -> Bool
+    fn finish_branches(&mut Self, &mut World<S>, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, &mut Vec<Commands<S>>, usize)
+    fn count_branches() -> usize
 }
 impl<E, S> StartBranches<E, S> for () {
-    fn start_branches(none: &mut (), event: &E, world: &mut World<S>, commands: &Commands<S>, s: &std::thread::Scope, done: &mut Vec<Bool>, running: &mut Vec<i64>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: i64) -> Bool { false }
-    fn any_branch_finished(none: &(), running: &Vec<i64>, at: i64) -> Bool { false }
-    fn finish_branches(none: &mut (), world: &mut World<S>, done: &mut Vec<Bool>, running: &mut Vec<i64>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: i64) { () }
-    fn count_branches() -> i64 { 0 }
+    fn start_branches(none: &mut (), event: &E, world: &mut World<S>, commands: &Commands<S>, s: &std::thread::Scope, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: usize) -> Bool { false }
+    fn any_branch_finished(none: &(), running: &Vec<Option<i64>>, at: usize) -> Bool { false }
+    fn finish_branches(none: &mut (), world: &mut World<S>, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: usize) { () }
+    fn count_branches() -> usize { 0 }
 }
 impl<E, S, X, R> StartBranches<E, S> for (X, R) where X: System<E, S>, R: StartBranches<E, S> {
     fn start_branches(list: &mut (X, R), event: &E, world: &mut World<S>, commands: &Commands<S>, s: &std::thread::Scope,
-                      done: &mut Vec<Bool>, running: &mut Vec<i64>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: i64) -> Bool {
-        let can = if(done[at]) { false } else { running[at] < 0 };
+                      done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: usize) -> Bool {
+        let can = if(done[at]) { false } else { running[at].is_none() };
         let started = if(can) {
             let mine = <X as System<E, S>>::touches(&list.0);
             if(apart_from_running(&mine, &*running, &*touching)) {
@@ -3929,7 +3931,7 @@ impl<E, S, X, R> StartBranches<E, S> for (X, R) where X: System<E, S>, R: StartB
                             <X as System<E, S>>::run_prepared(sys, event, &mut taken, &mut theirs);
                             (taken, theirs)
                         }) };
-                        running[at] = cell;
+                        running[at] = Some(cell);
                         touching[at] = mine;
                         true,
                     None =>
@@ -3946,25 +3948,24 @@ impl<E, S, X, R> StartBranches<E, S> for (X, R) where X: System<E, S>, R: StartB
         let rest = <R as StartBranches<E, S>>::start_branches(&mut list.1, event, world, commands, s, done, running, touching, kept, at + 1);
         if(started) { true } else { rest }
     }
-    fn any_branch_finished(list: &(X, R), running: &Vec<i64>, at: i64) -> Bool {
-        let here = if(running[at] >= 0) { unsafe { std::thread::cell_finished<(<X as System<E, S>>::Prepared, Commands<S>)>(running[at]) } } else { false };
+    fn any_branch_finished(list: &(X, R), running: &Vec<Option<i64>>, at: usize) -> Bool {
+        let here = match(running[at]) { Some(cell) => unsafe { std::thread::cell_finished<(<X as System<E, S>>::Prepared, Commands<S>)>(cell) }, None => false };
         if(here) { true } else { <R as StartBranches<E, S>>::any_branch_finished(&list.1, running, at + 1) }
     }
-    fn finish_branches(list: &mut (X, R), world: &mut World<S>, done: &mut Vec<Bool>, running: &mut Vec<i64>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: i64) {
-        if(running[at] >= 0) {
-            let cell = running[at];
+    fn finish_branches(list: &mut (X, R), world: &mut World<S>, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: usize) {
+        if(running[at] is Some(cell)) {
             if(unsafe { std::thread::cell_finished<(<X as System<E, S>>::Prepared, Commands<S>)>(cell) }) {
                 let (taken, theirs) = unsafe { std::thread::take_finished<(<X as System<E, S>>::Prepared, Commands<S>)>(cell) };
                 <X as System<E, S>>::finish(&mut list.0, world, taken);
                 kept[at] = theirs;
                 done[at] = true;
-                running[at] = 0 - 1;
+                running[at] = None;
                 touching[at] = Vec::new()
             } else { () }
         } else { () };
         <R as StartBranches<E, S>>::finish_branches(&mut list.1, world, done, running, touching, kept, at + 1)
     }
-    fn count_branches() -> i64 { 1 + <R as StartBranches<E, S>>::count_branches() }
+    fn count_branches() -> usize { 1 + <R as StartBranches<E, S>>::count_branches() }
 }
 
 impl<E, S, P> System<E, S> for Parallel<P> where P: Branches<E, S>, P: StartBranches<E, S> {
@@ -3985,7 +3986,7 @@ impl<E, S, P> System<E, S> for Parallel<P> where P: Branches<E, S>, P: StartBran
         let mut touching = Vec::new();
         let mut kept = Vec::new();
         let mut i = 0;
-        while({ i < n }) { Vec::push(&mut done, false); Vec::push(&mut running, 0 - 1); Vec::push(&mut touching, Vec::new()); Vec::push(&mut kept, commands_beside(&*commands)); i = i + 1 };
+        while({ i < n }) { Vec::push(&mut done, false); Vec::push(&mut running, None); Vec::push(&mut touching, Vec::new()); Vec::push(&mut kept, commands_beside(&*commands)); i = i + 1 };
         std::thread::scope(fn(s: &std::thread::Scope) / {std::thread::Threads} {
             let mut going = true;
             while({ going }) {
@@ -4030,18 +4031,17 @@ pub struct Graph<Ns> { nodes: Ns }
 pub fn ready<T, Ns>(nodes: T) -> Graph<Ns> where T: Tuple<Nested = Ns> { Graph { nodes: nest(nodes) } }
 
 // Where the node named `M` is among the nodes.
-pub trait IndexOf<M> { fn index_of(i64) -> i64 }
-impl<M> IndexOf<M> for () { fn index_of(at: i64) -> i64 { 0 - 1 } }
+pub trait IndexOf<M> { fn index_of(usize) -> Option<usize> }
+impl<M> IndexOf<M> for () { fn index_of(at: usize) -> Option<usize> { None } }
 impl<M, N, P, D, R> IndexOf<M> for (Node<N, P, D>, R) where N: Same<M>, R: IndexOf<M> {
-    fn index_of(at: i64) -> i64 { if(<N as Same<M>>::same()) { at } else { <R as IndexOf<M>>::index_of(at + 1) } }
+    fn index_of(at: usize) -> Option<usize> { if(<N as Same<M>>::same()) { Some(at) } else { <R as IndexOf<M>>::index_of(at + 1) } }
 }
 // Whether every node a node follows has run.
 pub trait DepsDone<Ns> { fn deps_done(&Vec<Bool>) -> Bool }
 impl<Ns> DepsDone<Ns> for () { fn deps_done(done: &Vec<Bool>) -> Bool { true } }
 impl<M, R, Ns> DepsDone<Ns> for (M, R) where Ns: IndexOf<M>, R: DepsDone<Ns> {
     fn deps_done(done: &Vec<Bool>) -> Bool {
-        let at = <Ns as IndexOf<M>>::index_of(0);
-        let here = if(at < 0) { true } else { done[at] };
+        let here = match(<Ns as IndexOf<M>>::index_of(0)) { Some(at) => done[at], None => true };
         if(here) { <R as DepsDone<Ns>>::deps_done(done) } else { false }
     }
 }
@@ -4052,31 +4052,31 @@ impl<M, R, Ns> DepsDone<Ns> for (M, R) where Ns: IndexOf<M>, R: DepsDone<Ns> {
 // commanded joins the graph's commands, and the nodes that can now run are
 // started. A node that cannot run this way (not a function's system, or
 // what it asks for not there) runs alone, with the world lent.
-// (`running`: the cell of each node's thread, or -1; `touching`: what it touches.)
+// (`running`: the cell of each node's thread, if one runs; `touching`: what it touches.)
 pub trait StartNodes<E, S, Ns> {
-    fn start_nodes(&mut Self, &E, &mut World<S>, &mut Commands<S>, &std::thread::Scope, &mut Vec<Bool>, &mut Vec<i64>, &mut Vec<Vec<Touch>>, i64) -> Bool
-    fn any_finished(&Self, &Vec<i64>, i64) -> Bool
-    fn finish_nodes(&mut Self, &mut World<S>, &mut Commands<S>, &mut Vec<Bool>, &mut Vec<i64>, &mut Vec<Vec<Touch>>, i64)
+    fn start_nodes(&mut Self, &E, &mut World<S>, &mut Commands<S>, &std::thread::Scope, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, usize) -> Bool
+    fn any_finished(&Self, &Vec<Option<i64>>, usize) -> Bool
+    fn finish_nodes(&mut Self, &mut World<S>, &mut Commands<S>, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, usize)
 }
 impl<E, S, Ns> StartNodes<E, S, Ns> for () {
-    fn start_nodes(none: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>, s: &std::thread::Scope, done: &mut Vec<Bool>, running: &mut Vec<i64>, touching: &mut Vec<Vec<Touch>>, at: i64) -> Bool { false }
-    fn any_finished(none: &(), running: &Vec<i64>, at: i64) -> Bool { false }
-    fn finish_nodes(none: &mut (), world: &mut World<S>, commands: &mut Commands<S>, done: &mut Vec<Bool>, running: &mut Vec<i64>, touching: &mut Vec<Vec<Touch>>, at: i64) { () }
+    fn start_nodes(none: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>, s: &std::thread::Scope, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, at: usize) -> Bool { false }
+    fn any_finished(none: &(), running: &Vec<Option<i64>>, at: usize) -> Bool { false }
+    fn finish_nodes(none: &mut (), world: &mut World<S>, commands: &mut Commands<S>, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, at: usize) { () }
 }
-fn none_running(running: &Vec<i64>) -> Bool { let mut i = 0; let mut none = true; while({ i < len_at(running) }) { if(running[i] >= 0) { none = false } else { () }; i = i + 1 }; none }
-fn apart_from_running(mine: &Vec<Touch>, running: &Vec<i64>, touching: &Vec<Vec<Touch>>) -> Bool {
+fn none_running(running: &Vec<Option<i64>>) -> Bool { let mut i = 0; let mut none = true; while({ i < len_at(running) }) { if(running[i].is_some()) { none = false } else { () }; i = i + 1 }; none }
+fn apart_from_running(mine: &Vec<Touch>, running: &Vec<Option<i64>>, touching: &Vec<Vec<Touch>>) -> Bool {
     let mut i = 0;
     let mut apart = true;
     while({ i < len_at(running) }) {
-        if(running[i] >= 0) { if(touches_apart(mine, &touching[i])) { () } else { apart = false } } else { () };
+        if(running[i].is_some()) { if(touches_apart(mine, &touching[i])) { () } else { apart = false } } else { () };
         i = i + 1
     };
     apart
 }
 impl<E, S, Ns, N, P, D, R> StartNodes<E, S, Ns> for (Node<N, P, D>, R) where P: System<E, S>, D: DepsDone<Ns>, R: StartNodes<E, S, Ns> {
     fn start_nodes(list: &mut (Node<N, P, D>, R), event: &E, world: &mut World<S>, commands: &mut Commands<S>, s: &std::thread::Scope,
-                   done: &mut Vec<Bool>, running: &mut Vec<i64>, touching: &mut Vec<Vec<Touch>>, at: i64) -> Bool {
-        let can = if(done[at]) { false } else { if(running[at] >= 0) { false } else { <D as DepsDone<Ns>>::deps_done(&*done) } };
+                   done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, at: usize) -> Bool {
+        let can = if(done[at]) { false } else { if(running[at].is_some()) { false } else { <D as DepsDone<Ns>>::deps_done(&*done) } };
         let started = if(can) {
             let mine = <P as System<E, S>>::touches(&list.0.systems);
             if(apart_from_running(&mine, &*running, &*touching)) {
@@ -4090,7 +4090,7 @@ impl<E, S, Ns, N, P, D, R> StartNodes<E, S, Ns> for (Node<N, P, D>, R) where P: 
                             <P as System<E, S>>::run_prepared(sys, event, &mut taken, &mut mine);
                             (taken, mine)
                         }) };
-                        running[at] = cell;
+                        running[at] = Some(cell);
                         touching[at] = mine;
                         true,
                     None =>
@@ -4105,19 +4105,18 @@ impl<E, S, Ns, N, P, D, R> StartNodes<E, S, Ns> for (Node<N, P, D>, R) where P: 
         let rest = <R as StartNodes<E, S, Ns>>::start_nodes(&mut list.1, event, world, commands, s, done, running, touching, at + 1);
         if(started) { true } else { rest }
     }
-    fn any_finished(list: &(Node<N, P, D>, R), running: &Vec<i64>, at: i64) -> Bool {
-        let here = if(running[at] >= 0) { unsafe { std::thread::cell_finished<(<P as System<E, S>>::Prepared, Commands<S>)>(running[at]) } } else { false };
+    fn any_finished(list: &(Node<N, P, D>, R), running: &Vec<Option<i64>>, at: usize) -> Bool {
+        let here = match(running[at]) { Some(cell) => unsafe { std::thread::cell_finished<(<P as System<E, S>>::Prepared, Commands<S>)>(cell) }, None => false };
         if(here) { true } else { <R as StartNodes<E, S, Ns>>::any_finished(&list.1, running, at + 1) }
     }
-    fn finish_nodes(list: &mut (Node<N, P, D>, R), world: &mut World<S>, commands: &mut Commands<S>, done: &mut Vec<Bool>, running: &mut Vec<i64>, touching: &mut Vec<Vec<Touch>>, at: i64) {
-        if(running[at] >= 0) {
-            let cell = running[at];
+    fn finish_nodes(list: &mut (Node<N, P, D>, R), world: &mut World<S>, commands: &mut Commands<S>, done: &mut Vec<Bool>, running: &mut Vec<Option<i64>>, touching: &mut Vec<Vec<Touch>>, at: usize) {
+        if(running[at] is Some(cell)) {
             if(unsafe { std::thread::cell_finished<(<P as System<E, S>>::Prepared, Commands<S>)>(cell) }) {
                 let (taken, theirs) = unsafe { std::thread::take_finished<(<P as System<E, S>>::Prepared, Commands<S>)>(cell) };
                 <P as System<E, S>>::finish(&mut list.0.systems, world, taken);
                 join_commands(commands, theirs);
                 done[at] = true;
-                running[at] = 0 - 1;
+                running[at] = None;
                 touching[at] = Vec::new()
             } else { () }
         } else { () };
@@ -4125,9 +4124,9 @@ impl<E, S, Ns, N, P, D, R> StartNodes<E, S, Ns> for (Node<N, P, D>, R) where P: 
     }
 }
 
-pub trait CountNodes { fn count_nodes() -> i64 }
-impl CountNodes for () { fn count_nodes() -> i64 { 0 } }
-impl<N, P, D, R> CountNodes for (Node<N, P, D>, R) where R: CountNodes { fn count_nodes() -> i64 { 1 + <R as CountNodes>::count_nodes() } }
+pub trait CountNodes { fn count_nodes() -> usize }
+impl CountNodes for () { fn count_nodes() -> usize { 0 } }
+impl<N, P, D, R> CountNodes for (Node<N, P, D>, R) where R: CountNodes { fn count_nodes() -> usize { 1 + <R as CountNodes>::count_nodes() } }
 impl<E, S, Ns> System<E, S> for Graph<Ns> where Ns: StartNodes<E, S, Ns>, Ns: CountNodes {
     fn explain(graph: &Graph<Ns>, places: Vec<String>, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(names, places, writes_all(), out) }
     fn explain_chain(graph: &Graph<Ns>, places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(names, pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), writes_all(), out) }
@@ -4150,7 +4149,7 @@ impl<E, S, Ns> System<E, S> for Graph<Ns> where Ns: StartNodes<E, S, Ns>, Ns: Co
         let mut running = Vec::new();
         let mut touching = Vec::new();
         let mut i = 0;
-        while({ i < <Ns as CountNodes>::count_nodes() }) { Vec::push(&mut done, false); Vec::push(&mut running, 0 - 1); Vec::push(&mut touching, Vec::new()); i = i + 1 };
+        while({ i < <Ns as CountNodes>::count_nodes() }) { Vec::push(&mut done, false); Vec::push(&mut running, None); Vec::push(&mut touching, Vec::new()); i = i + 1 };
         std::thread::scope(fn(s: &std::thread::Scope) / {std::thread::Threads} {
             let mut going = true;
             while({ going }) {
@@ -4804,16 +4803,16 @@ impl<H, R, S, L> Requests<S, L> for (Column<H>, R) where R: Requests<S, L> {
 // (Read off where each column's entities end: what was taken out while they
 // were done may hide what came in.)
 pub trait Fires<S, L> {
-    fn lengths(&Self) -> Vec<i64>
-    fn fire(&mut App<S, L>, &Vec<i64>, i64, &mut Commands<S>) -> Bool
+    fn lengths(&Self) -> Vec<usize>
+    fn fire(&mut App<S, L>, &Vec<usize>, usize, &mut Commands<S>) -> Bool
 }
 impl<S, L> Fires<S, L> for () {
-    fn lengths(columns: &()) -> Vec<i64> { Vec::new() }
-    fn fire(app: &mut App<S, L>, before: &Vec<i64>, depth: i64, commands: &mut Commands<S>) -> Bool { false }
+    fn lengths(columns: &()) -> Vec<usize> { Vec::new() }
+    fn fire(app: &mut App<S, L>, before: &Vec<usize>, depth: usize, commands: &mut Commands<S>) -> Bool { false }
 }
 impl<H, R, S, L> Fires<S, L> for (Column<H>, R) where S: Get<H>, L: Dispatch<OnAdd<H>, S>, L: Dispatch<OnInsert<H>, S>, R: Fires<S, L> {
-    fn lengths(columns: &(Column<H>, R)) -> Vec<i64> { pushed(<R as Fires<S, L>>::lengths(&columns.1), len_at(&columns.0.owners)) }
-    fn fire(app: &mut App<S, L>, before: &Vec<i64>, depth: i64, commands: &mut Commands<S>) -> Bool {
+    fn lengths(columns: &(Column<H>, R)) -> Vec<usize> { pushed(<R as Fires<S, L>>::lengths(&columns.1), len_at(&columns.0.owners)) }
+    fn fire(app: &mut App<S, L>, before: &Vec<usize>, depth: usize, commands: &mut Commands<S>) -> Bool {
         let old = before[len_at(before) - 1 - depth];
         let came = owners_from(<S as Get<H>>::column(&app.world.columns), old);
         let here = if(len_at(&came) > 0) {
@@ -4826,8 +4825,8 @@ impl<H, R, S, L> Fires<S, L> for (Column<H>, R) where S: Get<H>, L: Dispatch<OnA
     }
 }
 impl<H, R, S, L> Fires<S, L> for (Resource<H>, R) where R: Fires<S, L> {
-    fn lengths(columns: &(Resource<H>, R)) -> Vec<i64> { <R as Fires<S, L>>::lengths(&columns.1) }
-    fn fire(app: &mut App<S, L>, before: &Vec<i64>, depth: i64, commands: &mut Commands<S>) -> Bool { <R as Fires<S, L>>::fire(app, before, depth, commands) }
+    fn lengths(columns: &(Resource<H>, R)) -> Vec<usize> { <R as Fires<S, L>>::lengths(&columns.1) }
+    fn fire(app: &mut App<S, L>, before: &Vec<usize>, depth: usize, commands: &mut Commands<S>) -> Bool { <R as Fires<S, L>>::fire(app, before, depth, commands) }
 }
 
 // Commands done, and then what they fire and ask, until nothing more is.
@@ -5077,10 +5076,10 @@ pub trait Behavior<S> { fn behave(Entity, Cx<S>) -> Cx<S> / {Bridge<S>} }
 
 // What a behavior has while it runs: its entity's world, as a task has it,
 // and which instance it is.
-pub struct Cx<S> { world: AsyncWorld<S>, me: Entity, id: i64 }
+pub struct Cx<S> { world: AsyncWorld<S>, me: Entity, id: usize }
 
 // The running instances, by entity, and the next one's number.
-pub struct Instances { running: Vec<(Entity, i64)>, next: i64 }
+pub struct Instances { running: Vec<(Entity, usize)>, next: usize }
 // Events of one type, for each instance of a behavior of the entity they were
 // delivered to; and which instances wait for them, or have: each by the
 // instance's number, which instances are given one after another.
@@ -5088,7 +5087,7 @@ pub struct Inbox<E> { queues: Vec<Vec<E>>, listening: Vec<Bool>, waiting: Vec<Bo
 impl<E> Inbox<E> {
     pub fn new() -> Inbox<E> { Inbox { queues: Vec::new(), listening: Vec::new(), waiting: Vec::new() } }
     // (Room for the instance numbered `id`.)
-    fn reach_id(inbox: &mut Self, id: i64) {
+    fn reach_id(inbox: &mut Self, id: usize) {
         while({ len_at(&inbox.queues) <= id }) {
             Vec::push(&mut inbox.queues, Vec::new());
             Vec::push(&mut inbox.listening, false);
@@ -5096,7 +5095,7 @@ impl<E> Inbox<E> {
         }
     }
     // How many instances of behaviors of `entity` wait for one now.
-    pub fn waiters<S>(inbox: &Self, instances: &Instances, entity: Entity) -> i64 {
+    pub fn waiters<S>(inbox: &Self, instances: &Instances, entity: Entity) -> usize {
         let mut n = 0;
         let mut i = 0;
         while({ i < len_at(&instances.running) }) {
@@ -5113,7 +5112,7 @@ impl<S> World<S> {
     // Whether one of them waits for events of this type.
     pub fn deliver<E>(world: &mut Self, entity: Entity, event: E) -> Bool where S: Holds<Inbox<E>>, S: Holds<Instances>, E: Use<[0, *]> {
         let ids = match(world.resource<Instances>()) {
-            Some(instances) => fold(clone(&instances.running), Vec::new(), fn(out: Vec<i64>, pair: (Entity, i64)) -> Vec<i64> { if(pair.0 == entity) { pushed(out, pair.1) } else { out } }),
+            Some(instances) => fold(clone(&instances.running), Vec::new(), fn(out: Vec<usize>, pair: (Entity, usize)) -> Vec<usize> { if(pair.0 == entity) { pushed(out, pair.1) } else { out } }),
             None => Vec::new()
         };
         match(world.resource_mut<Inbox<E>>()) {
@@ -5135,7 +5134,7 @@ impl<S> World<S> {
 }
 fn not_b(b: Bool) -> Bool { if(b) { false } else { true } }
 // The entities of a column from a place on.
-fn owners_from<T>(column: &Column<T>, from: i64) -> Vec<Entity> {
+fn owners_from<T>(column: &Column<T>, from: usize) -> Vec<Entity> {
     let mut out = Vec::new();
     let mut i = from;
     while({ i < len_at(&column.owners) }) { Vec::push(&mut out, column.owners[i]); i = i + 1 };
@@ -5155,7 +5154,7 @@ pub fn none_at<T>(o: &Option<T>) -> Bool { match(o) { &Some(_) => false, &None =
 fn not_seen(list: &Vec<Entity>, e: Entity) -> Bool { let mut i = 0; let mut fresh = true; while({ i < len_at(list) }) { if(list[i] == e) { fresh = false }; i = i + 1 }; fresh }
 
 // The next event of type `E` for this instance, if one is kept.
-fn take_event<E, S>(world: &mut World<S>, id: i64) -> Option<E> where S: Holds<Inbox<E>> {
+fn take_event<E, S>(world: &mut World<S>, id: usize) -> Option<E> where S: Holds<Inbox<E>> {
     match(world.resource_mut<Inbox<E>>()) {
         Some(inbox) =>
             if(id < len_at(&inbox.queues)) {
@@ -5165,13 +5164,13 @@ fn take_event<E, S>(world: &mut World<S>, id: i64) -> Option<E> where S: Holds<I
         None => None
     }
 }
-fn has_event<E, S>(world: &World<S>, id: i64) -> Bool where S: Holds<Inbox<E>> {
+fn has_event<E, S>(world: &World<S>, id: usize) -> Bool where S: Holds<Inbox<E>> {
     match(world.resource<Inbox<E>>()) {
         Some(inbox) => if(id < len_at(&inbox.queues)) { len_at(&inbox.queues[id]) > 0 } else { false },
         None => false
     }
 }
-fn mark<E, S>(world: &mut World<S>, id: i64, waiting: Bool) where S: Holds<Inbox<E>> {
+fn mark<E, S>(world: &mut World<S>, id: usize, waiting: Bool) where S: Holds<Inbox<E>> {
     match(world.resource_mut<Inbox<E>>()) {
         Some(inbox) =>
             inbox.reach_id(id);
@@ -5248,14 +5247,14 @@ pub trait Hides { fn hides(&Self, Entity) -> Bool }
 impl Hides for () { fn hides(columns: &(), entity: Entity) -> Bool { false } }
 impl<H, R> Hides for (Column<H>, R) where H: Disabling, R: Hides {
     fn hides(columns: &(Column<H>, R), entity: Entity) -> Bool {
-        if(if(<H as Disabling>::DISABLES) { slot_of(&columns.0, entity) >= 0 } else { false }) { true } else { <R as Hides>::hides(&columns.1, entity) }
+        if(if(<H as Disabling>::DISABLES) { slot_of(&columns.0, entity).is_some() } else { false }) { true } else { <R as Hides>::hides(&columns.1, entity) }
     }
 }
 impl<H, R> Hides for (Resource<H>, R) where R: Hides { fn hides(columns: &(Resource<H>, R), entity: Entity) -> Bool { <R as Hides>::hides(&columns.1, entity) } }
 
 // The instances of the behavior `B`, run at the label named `label`.
-pub struct BehaviorsOf<B, S> { label: &'static str, entities: Vec<Entity>, ids: Vec<i64>, states: Vec<TaskState<S>>, none: [B; 0] }
-pub fn start_behavior<B, S>(me: Entity, id: i64) -> fn(AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where B: Behavior<S> {
+pub struct BehaviorsOf<B, S> { label: &'static str, entities: Vec<Entity>, ids: Vec<usize>, states: Vec<TaskState<S>>, none: [B; 0] }
+pub fn start_behavior<B, S>(me: Entity, id: usize) -> fn(AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where B: Behavior<S> {
     fn(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} {
         let cx = <B as Behavior<S>>::behave(me, Cx { world: world, me: me, id: id });
         cx.world
@@ -5291,20 +5290,23 @@ fn run_behaviors<B, S>(behaviors: &mut BehaviorsOf<B, S>, world: &mut World<S>) 
     // Those whose entity has the marker and none running: started. (Which
     // run, marked by the entity's place: one look each.)
     let owners = clone(&<S as Get<B>>::column(&world.columns).owners);
-    let mut running = std::vec::from_fn(len_at(&world.generations), fn(_i: i64) -> Bool { false });
+    let mut running = std::vec::from_fn(len_at(&world.generations), fn(_i: usize) -> Bool { false });
     let mut r = 0;
     while({ r < len_at(&behaviors.entities) }) { running[behaviors.entities[r].index] = true; r = r + 1 };
     let mut i = 0;
     while({ i < len_at(&owners) }) {
         let e = owners[i];
         if(not_b(running[e.index])) {
+            // (Numbered by the world's `Instances`: where it keeps none, none starts.)
             let id = match(world.resource_mut<Instances>()) {
-                Some(instances) => let id = instances.next; instances.next = id + 1; Vec::push(&mut instances.running, (e, id)); id,
-                None => 0 - 1
+                Some(instances) => let id = instances.next; instances.next = id + 1; Vec::push(&mut instances.running, (e, id)); Some(id),
+                None => None
             };
-            Vec::push(&mut behaviors.entities, e);
-            Vec::push(&mut behaviors.ids, id);
-            Vec::push(&mut behaviors.states, TaskState::Fresh(start_behavior<B, S>(e, id)))
+            if(id is Some(id)) {
+                Vec::push(&mut behaviors.entities, e);
+                Vec::push(&mut behaviors.ids, id);
+                Vec::push(&mut behaviors.states, TaskState::Fresh(start_behavior<B, S>(e, id)))
+            }
         };
         i = i + 1
     };
@@ -5323,9 +5325,9 @@ fn run_behaviors<B, S>(behaviors: &mut BehaviorsOf<B, S>, world: &mut World<S>) 
         k = k + 1
     }
 }
-fn forget_instance<S>(world: &mut World<S>, id: i64) where S: Holds<Instances> {
+fn forget_instance<S>(world: &mut World<S>, id: usize) where S: Holds<Instances> {
     match(world.resource_mut<Instances>()) {
-        Some(instances) => instances.running = fold(replace(&mut instances.running, Vec::new()), Vec::new(), fn(out: Vec<(Entity, i64)>, p: (Entity, i64)) -> Vec<(Entity, i64)> { if(p.1 == id) { out } else { pushed(out, p) } }),
+        Some(instances) => instances.running = fold(replace(&mut instances.running, Vec::new()), Vec::new(), fn(out: Vec<(Entity, usize)>, p: (Entity, usize)) -> Vec<(Entity, usize)> { if(p.1 == id) { out } else { pushed(out, p) } }),
         None => ()
     }
 }
@@ -5416,7 +5418,7 @@ impl<S> Remote<S> {
         match(recv(&rx)) { Some(out) => out, None => abort("the app ended before the sync point ran") }
     }
     // How many requests wait.
-    pub fn waiting(remote: &Self) -> i64 { lock(&remote.queue, fn(queue: &mut Vec<Request<S>>) -> i64 { len_at(&*queue) }) }
+    pub fn waiting(remote: &Self) -> usize { lock(&remote.queue, fn(queue: &mut Vec<Request<S>>) -> usize { len_at(&*queue) }) }
 }
 // What is asked of a sync point: run `f` there, and send back what it gave.
 fn bridge_request<S, F, O>(point: &'static str, f: F, tx: std::thread::Sender<Result<O, BridgeError>>) -> Request<S> where F: RunsRemote<S, O>, F: Use<[0, *]>, O: Use<[0, *]> {
@@ -5695,10 +5697,10 @@ impl<S> World<S> {
         WorldDiff { spawned: spawned, changed: changed }
     }
 }
-fn place_in(es: &Vec<Entity>, entity: Entity) -> i64 {
-    let mut at = 0 - 1;
+fn place_in(es: &Vec<Entity>, entity: Entity) -> Option<usize> {
+    let mut at = None;
     let mut i = 0;
-    while({ i < len_at(es) }) { if(es[i] == entity) { at = i }; i = i + 1 };
+    while({ i < len_at(es) }) { if(es[i] == entity) { at = Some(i) }; i = i + 1 };
     at
 }
 pub struct WorldDiff { pub spawned: Vec<Entity>, pub changed: Vec<Entity> }
@@ -5707,36 +5709,36 @@ pub struct WorldDiff { pub spawned: Vec<Entity>, pub changed: Vec<Entity> }
 pub struct History<T> { pub entities: Vec<Vec<Entity>>, pub values: Vec<Vec<T>> }
 impl<T> History<T> {
     pub fn new() -> History<T> { History { entities: Vec::new(), values: Vec::new() } }
-    pub fn frames(h: &Self) -> i64 { len_at(&h.entities) }
+    pub fn frames(h: &Self) -> usize { len_at(&h.entities) }
     // The value an entity had at a frame.
-    pub fn value_at(h: &Self, entity: Entity, frame: i64) -> Option<&T> {
+    pub fn value_at(h: &Self, entity: Entity, frame: usize) -> Option<&T> {
         if(frame < len_at(&h.entities)) {
-            let at = place_in(&h.entities[frame], entity);
-            if(at >= 0) { Some(&h.values[frame][at]) } else { None }
+            match(place_in(&h.entities[frame], entity)) { Some(at) => Some(&h.values[frame][at]), None => None }
         } else { None }
     }
     // The first frame at which `holds` held of an entity's value.
-    pub fn first(h: &Self, entity: Entity, holds: fn(&T) -> Bool) -> Option<i64> { h.first_from(entity, holds, 0) }
-    fn first_from(h: &Self, entity: Entity, holds: fn(&T) -> Bool, f: i64) -> Option<i64> {
+    pub fn first(h: &Self, entity: Entity, holds: fn(&T) -> Bool) -> Option<usize> { h.first_from(entity, holds, 0) }
+    fn first_from(h: &Self, entity: Entity, holds: fn(&T) -> Bool, f: usize) -> Option<usize> {
         if(f >= len_at(&h.entities)) { None } else {
             let now = match(h.value_at(entity, f)) { Some(v) => holds(v), None => false };
             if(now) { Some(f) } else { h.first_from(entity, holds, f + 1) }
         }
     }
     // The runs of frames, first and last, over which `holds` held.
-    pub fn when(h: &Self, entity: Entity, holds: fn(&T) -> Bool) -> Vec<(i64, i64)> {
+    pub fn when(h: &Self, entity: Entity, holds: fn(&T) -> Bool) -> Vec<(usize, usize)> {
         let held = h.held_at(entity, holds, 0, Vec::new());
         let mut out = Vec::new();
-        let mut start = 0 - 1;
+        // (Where the run being gone through started, if one is.)
+        let mut start = None;
         let mut f = 0;
         while({ f < len_at(&held) }) {
-            if(held[f]) { if(start < 0) { start = f } else { () } } else { if(start >= 0) { Vec::push(&mut out, (start, f - 1)); start = 0 - 1 } else { () } };
+            if(held[f]) { if(start.is_none()) { start = Some(f) } else { () } } else { if(start is Some(s)) { Vec::push(&mut out, (s, f - 1)); start = None } else { () } };
             f = f + 1
         };
-        if(start >= 0) { Vec::push(&mut out, (start, len_at(&held) - 1)) };
+        if(start is Some(s)) { Vec::push(&mut out, (s, len_at(&held) - 1)) };
         out
     }
-    fn held_at(h: &Self, entity: Entity, holds: fn(&T) -> Bool, f: i64, acc: Vec<Bool>) -> Vec<Bool> {
+    fn held_at(h: &Self, entity: Entity, holds: fn(&T) -> Bool, f: usize, acc: Vec<Bool>) -> Vec<Bool> {
         if(f >= len_at(&h.entities)) { acc } else {
             let now = match(h.value_at(entity, f)) { Some(v) => holds(v), None => false };
             h.held_at(entity, holds, f + 1, pushed(acc, now))
@@ -5910,9 +5912,9 @@ impl<S, L> App<S, L> {
     pub fn system_infos(app: &Self) -> Vec<SystemInfo> where L: Listed<S> { <L as Listed<S>>::explained(&app.systems, Vec::new()) }
     // Why the system `a` runs before `b`, or that nothing orders them
     // (upstream's `why_order`); none if either is not one of the app's.
-    pub fn why_order(app: &Self, a: i64, b: i64) -> Option<String> where L: Listed<S> {
+    pub fn why_order(app: &Self, a: usize, b: usize) -> Option<String> where L: Listed<S> {
         let infos = app.system_infos();
-        if(if(a < 0) { true } else if(b < 0) { true } else if(a >= len_at(&infos)) { true } else { b >= len_at(&infos) }) { None } else {
+        if(if(a >= len_at(&infos)) { true } else { b >= len_at(&infos) }) { None } else {
             let pa = clone(&infos[a].places);
             let pb = clone(&infos[b].places);
             let mut k = 0;

@@ -174,8 +174,8 @@ fn count_of<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Count> { ma
 fn polls<S>(world: &mut World<S>) -> i64 where S: ecs::Holds<Polls> {
     match(world.resource_mut<Polls>()) { Some(p) => let n = p.0; p.0 = 0; n, None => 0 - 1 }
 }
-fn waiting_of<E, S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Holds<Inbox<E>>, S: ecs::Holds<Instances> {
-    match((world.resource<Inbox<E>>(), world.resource<Instances>())) { (Some(inbox), Some(instances)) => inbox.waiters<S>(instances, e), _ => 0 - 1 }
+fn waiting_of<E, S>(world: &World<S>, e: Entity) -> usize where S: ecs::Holds<Inbox<E>>, S: ecs::Holds<Instances> {
+    match((world.resource<Inbox<E>>(), world.resource<Instances>())) { (Some(inbox), Some(instances)) => inbox.waiters<S>(instances, e), _ => abort("the app keeps no inbox or instances") }
 }
 
 fn main() -> i64 {

@@ -89,7 +89,7 @@ fn quiet() -> i64 {
     match(app.world.get_mut<Value>(a)) { Some(mut m) => m.0 = 2;, None => () };
     app.emit(&Update);
     match(app.world.resource<Seen>()) {
-        Some(seen) => say(String::from("single: ") + (seen.0[0]).to_string().as_str() + " " + (seen.0[1]).to_string().as_str()); len_at(&seen.0) - 2,
+        Some(seen) => say(String::from("single: ") + (seen.0[0]).to_string().as_str() + " " + (seen.0[1]).to_string().as_str()); (len_at(&seen.0) as i64) - 2,
         None => 9
     }
 }

@@ -192,10 +192,10 @@ fn main() -> i64 {
     while({ i < len_at(&links) }) { let (child, parent) = links[i]; discard(world.relate(ns[child], ChildOf, ns[parent])); i = i + 1 };
     let order = world.descendants<ChildOf>(ns[0]);
     say(len_at(&order));
-    let at = fn(e: Entity) -> i64 { let mut k = 0 - 1; let mut j = 0; while({ j < len_at(&order) }) { if(order[j] == e) { k = j }; j = j + 1 }; k };
+    let at = fn(e: Entity) -> Option<usize> { let mut k = None; let mut j = 0; while({ j < len_at(&order) }) { if(order[j] == e) { k = Some(j) }; j = j + 1 }; k };
     let mut parents_first = true;
     let mut i = 0;
-    while({ i < len_at(&links) }) { let (child, parent) = links[i]; if(parent != 0) { if(at(ns[parent]) > at(ns[child])) { parents_first = false } else { () } }; i = i + 1 };
+    while({ i < len_at(&links) }) { let (child, parent) = links[i]; if(parent != 0) { if(at(ns[parent]).expect("a parent among them") > at(ns[child]).expect("a child among them")) { parents_first = false } else { () } }; i = i + 1 };
     flag(parents_first);
     say("--");
 
