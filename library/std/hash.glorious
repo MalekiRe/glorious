@@ -1,5 +1,5 @@
 // Hashing, and a map and a set that find a key in a step or two: a `Vec` of
-// buckets, each the keys whose hash falls there, doubled when it fills. A
+// slots, a key in the first from where its hash falls, doubled when it fills. A
 // map is changed where it is, as Rust's is; one whose earlier versions are
 // kept is `std::map`'s.
 
@@ -50,111 +50,135 @@ impl<T, N> Hash for [T; N] where T: Hash, T: Use<[0, *]>, N: Known {
     fn hash(a: [T; N]) -> i64 { fold(a, 17, fn(h, x) { combine(h, hash(x)) }) }
 }
 
-// A map: its buckets, and how many keys it has. A key is hashed and
-// compared as a value, so it is one that is copied (a number, a text); what
-// a key stands for may be anything.
-pub struct HashMap<K, V> { buckets: Vec<Vec<(K, V)>>, count: usize }
+// A map: a power of two of slots, each a key and what it stands for or
+// nothing, and how many keys it has. A key is in the first slot from the
+// one its hash falls in on (wrapping around) that has it, with no empty one
+// between: open addressing, as Rust's is. Fewer than seven eighths of the
+// slots are ever full, so a search comes to an empty one. A key is hashed
+// and compared as a value, so it is one that is copied (a number, a text);
+// what a key stands for may be anything.
+pub struct HashMap<K, V> { slots: Vec<Option<(K, V)>>, count: usize }
 
-// So many empty buckets.
-fn empty_buckets<K, V>(n: usize) -> Vec<Vec<(K, V)>> where K: Use<[1, 1]>, V: Use<[1, 1]> {
+// So many empty slots.
+fn empty_slots<K, V>(n: usize) -> Vec<Option<(K, V)>> where K: Use<[1, 1]>, V: Use<[1, 1]> {
     let mut out = Vec::with_capacity(n);
-    fill_empty(&mut out, n);
+    let mut i = 0;
+    while({ i < n }) { Vec::push(&mut out, None); i = i + 1 };
     out
 }
-fn fill_empty<K, V>(out: &mut Vec<Vec<(K, V)>>, n: usize) where K: Use<[1, 1]>, V: Use<[1, 1]> {
-    if(n <= 0) { () } else { Vec::push(out, Vec::new()); tail fill_empty(out, n - 1) }
+
+// The slot a hash falls in, of so many (a power of two).
+fn home(h: i64, n: usize) -> usize { int_and(int_and(h, 9223372036854775807) as usize, n - 1) }
+
+// Where a key is, from slot `i` on: `Ok` its slot, `Err` the empty one
+// where it would go.
+fn probe<K: Eq, V>(slots: &Vec<Option<(K, V)>>, key: K, i: usize) -> Result<usize, usize> where K: Use<[0, *]> {
+    match(Vec::get(slots, i)) {
+        Some(s) => match(s) {
+            &Ok(p) => match(p) { &(k, _) => if(*k == key) { Ok(i) } else { tail probe(slots, key, int_and(i + 1, Vec::len(slots) - 1)) } },
+            &Err(_) => Err(i)
+        },
+        // (Not past the end: `i` is masked.)
+        None => Err(i)
+    }
 }
 
-// Where a key is in a bucket. (Each pair is looked at where it is: what
-// the key stands for may be no value that is copied.)
-fn slot_in<K: Eq, V>(bucket: &Vec<(K, V)>, key: K, i: usize) -> Option<usize> where K: Use<[0, *]>, V: Use<[1, 1]> {
-    match(Vec::get(bucket, i)) {
-        Some(p) => match(p) { &(k, _) => if(*k == key) { Some(i) } else { tail slot_in(bucket, key, i + 1) } },
+// The pairs of the slots, onto a `Vec`; the slots, emptied, given back.
+fn pairs_onto<K, V>(slots: Vec<Option<(K, V)>>, out: &mut Vec<(K, V)>) where K: Use<[1, 1]>, V: Use<[1, 1]> {
+    let mut slots = slots;
+    match(Vec::pop(&mut slots)) {
+        Some(Some(pair)) => Vec::push(out, pair); tail pairs_onto(slots, out),
+        Some(Err(_)) => tail pairs_onto(slots, out),
+        None => match(Vec::finish_empty(slots)) { Ok(_) => (), Err(rest) => tail pairs_onto(rest, out) }
+    }
+}
+// The keys of the slots from one on.
+fn keys_onto<K, V>(slots: &Vec<Option<(K, V)>>, i: usize, out: &mut Vec<K>) where K: Use<[0, *]> {
+    match(Vec::get(slots, i)) {
+        Some(s) => match(s) {
+            &Ok((k, _)) => Vec::push(out, *k); tail keys_onto(slots, i + 1, out),
+            &Err(_) => tail keys_onto(slots, i + 1, out)
+        },
+        None => ()
+    }
+}
+// Each pair put in a map that is known not to have its key, with room.
+fn moved_into<K, V>(pairs: Vec<(K, V)>, to: &mut HashMap<K, V>) where K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
+    let mut pairs = pairs;
+    match(Vec::pop(&mut pairs)) {
+        Some((k, v)) => HashMap::put_new(to, k, v); tail moved_into(pairs, to),
+        None => match(Vec::finish_empty(pairs)) { Ok(_) => (), Err(rest) => tail moved_into(rest, to) }
+    }
+}
+// After the slot `hole` is emptied: each key after it that would be found
+// sooner there moved back into it, up to an empty slot.
+fn close_up<K, V>(slots: &mut Vec<Option<(K, V)>>, hole: usize, i: usize) where K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
+    let mask = Vec::len(&*slots) - 1;
+    let found = match(Vec::get(&*slots, i)) {
+        Some(s) => match(s) { &Ok((k, _)) => Some(home(hash(*k), mask + 1)), &Err(_) => None },
         None => None
-    }
-}
-
-// Each pair of a bucket put in a map that is known not to have its key; the
-// bucket, emptied, given back.
-fn moved_into<K, V>(bucket: Vec<(K, V)>, to: &mut HashMap<K, V>) where K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
-    let mut bucket = bucket;
-    match(Vec::pop(&mut bucket)) {
-        Some((k, v)) => HashMap::put_new(to, k, v); tail moved_into(bucket, to),
-        None => match(Vec::finish_empty(bucket)) { Ok(_) => (), Err(rest) => tail moved_into(rest, to) }
-    }
-}
-// Each bucket's pairs onto a `Vec`; the buckets, emptied, given back.
-fn pairs_onto<K, V>(buckets: Vec<Vec<(K, V)>>, out: &mut Vec<(K, V)>) where K: Use<[1, 1]>, V: Use<[1, 1]> {
-    let mut buckets = buckets;
-    match(Vec::pop(&mut buckets)) {
-        Some(bucket) => bucket_onto(bucket, out); tail pairs_onto(buckets, out),
-        None => match(Vec::finish_empty(buckets)) { Ok(_) => (), Err(rest) => tail pairs_onto(rest, out) }
-    }
-}
-fn bucket_onto<K, V>(bucket: Vec<(K, V)>, out: &mut Vec<(K, V)>) where K: Use<[1, 1]>, V: Use<[1, 1]> {
-    let mut bucket = bucket;
-    match(Vec::pop(&mut bucket)) {
-        Some(pair) => Vec::push(out, pair); tail bucket_onto(bucket, out),
-        None => match(Vec::finish_empty(bucket)) { Ok(_) => (), Err(rest) => tail bucket_onto(rest, out) }
-    }
-}
-// The keys of the buckets from one on.
-fn keys_onto<K, V>(buckets: &Vec<Vec<(K, V)>>, b: usize, i: usize, out: &mut Vec<K>) where K: Use<[0, *]>, V: Use<[1, 1]> {
-    match(Vec::get(buckets, b)) {
-        Some(bucket) =>
-            match(Vec::get(bucket, i)) {
-                Some(p) => match(p) { &(k, _) => Vec::push(out, *k); tail keys_onto(buckets, b, i + 1, out) },
-                None => tail keys_onto(buckets, b + 1, 0, out)
-            },
+    };
+    match(found) {
+        Some(h) =>
+            // (It may fill the hole if the hole is no further from where it
+            // belongs than it is.)
+            if(int_and(i + mask + 1 - h, mask) >= int_and(i + mask + 1 - hole, mask)) {
+                let moved = replace(&mut slots[i], None);
+                unsafe { vec_put_at(slots, hole, moved) };
+                tail close_up(slots, i, int_and(i + 1, mask))
+            } else { tail close_up(slots, hole, int_and(i + 1, mask)) },
         None => ()
     }
 }
 
 impl<K, V> HashMap<K, V> {
-    pub fn new() -> Self where K: Use<[1, 1]>, V: Use<[1, 1]> { Self { buckets: empty_buckets(8), count: 0 } }
+    pub fn new() -> Self where K: Use<[1, 1]>, V: Use<[1, 1]> { Self { slots: empty_slots(8), count: 0 } }
     pub fn len(value: &Self) -> usize { value.count }
     pub fn is_empty(value: &Self) -> Bool { value.count == 0 }
-    // The bucket a key falls in.
-    fn bucket_of(value: &Self, key: K) -> usize where K: Hash, K: Use<[0, *]> { int_rem(hash(key) as usize, Vec::len(&value.buckets)) }
+    // Where a key is, or the empty slot where it would go.
+    fn place_of(value: &Self, key: K) -> Result<usize, usize> where K: Eq, K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
+        probe(&value.slots, key, home(hash(key), Vec::len(&value.slots)))
+    }
     pub fn contains_key(value: &Self, key: &K) -> Bool where K: Eq, K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
-        match(HashMap::get(value, key)) { Some(_) => true, None => false }
+        match(HashMap::place_of(value, *key)) { Ok(_) => true, Err(_) => false }
     }
     pub fn get<'a>(value: &'a Self, key: &K) -> Option<&'a V> where K: Eq, K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
-        let at = HashMap::bucket_of(value, *key);
-        match(slot_in(&value.buckets[at], *key, 0)) {
-            Some(i) => Some(&value.buckets[at][i].1),
-            None => None
+        match(HashMap::place_of(value, *key)) {
+            Ok(i) => match(Vec::get(&value.slots, i)) { Some(s) => match(s) { &Ok((k, v)) => if(*k == *key) { Some(v) } else { None }, &Err(_) => None }, None => None },
+            Err(_) => None
         }
     }
     pub fn get_mut<'a>(value: &'a mut Self, key: &K) -> Option<&'a mut V> where K: Eq, K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
-        let at = HashMap::bucket_of(&*value, *key);
-        match(slot_in(&value.buckets[at], *key, 0)) {
-            Some(i) => Some(&mut value.buckets[at][i].1),
-            None => None
+        match(HashMap::place_of(&*value, *key)) {
+            Ok(i) => Some(HashMap::value_at(value, i)),
+            Err(_) => None
         }
     }
     // What the key stood for before, if anything.
     pub fn insert(value: &mut Self, key: K, item: V) -> Option<V> where K: Eq, K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
-        let at = HashMap::bucket_of(&*value, key);
-        match(slot_in(&value.buckets[at], key, 0)) {
-            Some(i) => Some(replace(&mut value.buckets[at][i].1, item)),
-            None => std::value::discard(HashMap::insert_new(value, key, item)); None
+        match(HashMap::place_of(&*value, key)) {
+            Ok(i) => Some(replace(HashMap::value_at(value, i), item)),
+            Err(_) => std::value::discard(HashMap::insert_new(value, key, item)); None
         }
     }
     // What the key stood for, taken out.
     pub fn remove(value: &mut Self, key: &K) -> Option<V> where K: Eq, K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
-        let at = HashMap::bucket_of(&*value, *key);
-        match(slot_in(&value.buckets[at], *key, 0)) {
-            // (The last of the bucket takes its place.)
-            Some(i) => match(Vec::swap_remove(&mut value.buckets[at], i)) {
-                Some((_, v)) => value.count = value.count - 1; Some(v),
-                None => None
-            },
-            None => None
+        match(HashMap::place_of(&*value, *key)) {
+            Ok(i) =>
+                let taken = replace(&mut value.slots[i], None);
+                match(taken) {
+                    Some((_, v)) =>
+                        value.count = value.count - 1;
+                        let next = int_and(i + 1, Vec::len(&value.slots) - 1);
+                        close_up(&mut value.slots, i, next);
+                        Some(v),
+                    None => None
+                },
+            Err(_) => None
         }
     }
     pub fn clear(value: &mut Self) where K: Use<[1, 1]>, V: Use<[1, 1]> {
-        value.buckets = empty_buckets(8);
+        value.slots = empty_slots(8);
         value.count = 0
     }
     // The place of a key: what it stands for, or where it would.
@@ -166,27 +190,38 @@ impl<K, V> HashMap<K, V> {
     // A key known not to be there, standing for the item from now on: where
     // the item now is.
     fn insert_new<'a>(value: &'a mut Self, key: K, item: V) -> &'a mut V where K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
-        if(value.count + 1 > Vec::len(&value.buckets)) { HashMap::regrow(value) } else { () };
+        if((value.count + 1) * 8 > Vec::len(&value.slots) * 7) { HashMap::regrow(value) } else { () };
         HashMap::put_new(value, key, item)
     }
-    // The same, with room enough.
+    // The same, with room enough: in the first empty slot from its own on.
     fn put_new<'a>(value: &'a mut Self, key: K, item: V) -> &'a mut V where K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
-        let at = HashMap::bucket_of(&*value, key);
-        Vec::push(&mut value.buckets[at], (key, item));
+        let i = HashMap::empty_from(&*value, home(hash(key), Vec::len(&value.slots)));
+        // (Over the empty slot: nothing there to destroy.)
+        unsafe { vec_put_at(&mut value.slots, i, Some((key, item))) };
         value.count = value.count + 1;
-        let last = Vec::len(&value.buckets[at]) - 1;
-        &mut value.buckets[at][last].1
+        HashMap::value_at(value, i)
+    }
+    // What the key in a full slot stands for.
+    fn value_at<'a>(value: &'a mut Self, i: usize) -> &'a mut V where K: Use<[0, *]>, V: Use<[1, 1]> {
+        match(&mut value.slots[i]) { &mut Ok((_, v)) => v, &mut Err(_) => unreachable("a slot that is full") }
+    }
+    // The first empty slot from one on.
+    fn empty_from(value: &Self, i: usize) -> usize {
+        match(Vec::get(&value.slots, i)) {
+            Some(s) => if(Result::is_some(s)) { tail HashMap::empty_from(value, int_and(i + 1, Vec::len(&value.slots) - 1)) } else { i },
+            None => unreachable("a slot past the end")
+        }
     }
     // Its keys and what they stand for, in no order one can rely on.
     pub fn into_entries(value: Self) -> Vec<(K, V)> where K: Use<[1, 1]>, V: Use<[1, 1]> {
         let mut out = Vec::with_capacity(value.count);
-        pairs_onto(value.buckets, &mut out);
+        match(value) { HashMap { slots, count: _ } => pairs_onto(slots, &mut out) };
         out
     }
     // Its keys, in no order one can rely on.
     pub fn keys(value: &Self) -> Vec<K> where K: Use<[0, *]>, V: Use<[1, 1]> {
         let mut out = Vec::with_capacity(value.count);
-        keys_onto(&value.buckets, 0, 0, &mut out);
+        keys_onto(&value.slots, 0, &mut out);
         out
     }
     // A map of the pairs (an array, a `[(K, V); N]`, a `Vec`); a key given
@@ -205,10 +240,10 @@ impl<K, V> HashMap<K, V> {
             None => match(Vec::finish_empty(pairs)) { Ok(_) => (), Err(rest) => tail HashMap::insert_all(value, rest) }
         }
     }
-    // With twice the buckets: each key moved to where it now falls.
+    // With twice the slots: each key moved to where it now falls.
     fn regrow(value: &mut Self) where K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
-        let size = Vec::len(&value.buckets) * 2;
-        let old = replace(&mut value.buckets, empty_buckets(size));
+        let size = Vec::len(&value.slots) * 2;
+        let old = replace(&mut value.slots, empty_slots(size));
         value.count = 0;
         let mut pairs = Vec::new();
         pairs_onto(old, &mut pairs);

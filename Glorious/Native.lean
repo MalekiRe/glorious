@@ -2018,7 +2018,7 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     while k < (← get).keys.size do
       if let some (fi, spec@(_ :: _)) := (← get).keys[k]? then
         if let (some F, some s) := (p.fns[fi]?, (p.sigs[fi]?).join) then
-          out := out ++ (← function P fi F s s!"@c{k}" spec) ++ #[""]
+          out := out ++ #[s!"; @c{k}: a copy of @f{fi}"] ++ (← function P fi F s s!"@c{k}" spec) ++ #[""]
       k := k + 1
     -- The entry: the program's function called, what it gives shown.
     let some s := (p.sigs[entry]?).join | throw "main has no signature"
