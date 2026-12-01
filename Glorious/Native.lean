@@ -108,6 +108,17 @@ def scalarTy : Lay → Option String
   | .callable => some "{ptr, ptr}"
   | _ => none
 
+/-- The alignment a scalar of LLVM type `ty` has where the program keeps
+one (a slot, a field, an element): its size, as the layouts say
+(`Lower.Layout`); a callable's two words, a word's. -/
+def alignOf (ty : String) : Nat :=
+  match ty with
+  | "i1" | "i8" => 1
+  | "i16" => 2
+  | "i32" => 4
+  | "i128" => 16
+  | _ => 8
+
 def isNothing (l : Laid) : Bool := match l.lay with | .nothing => true | _ => false
 
 /-- What a function gives, as LLVM's return type: its value where that is a
@@ -150,7 +161,7 @@ def at_ (base : String) (off : Nat) : E String := do
 def loadInt (p : String) (l : Lay) (want : String) : E String := do
   let .int n s := l | throw s!"a whole number read as {l.show}"
   let raw ← fresh
-  emit s!"{raw} = load i{8 * n}, ptr {p}, align 1"
+  emit s!"{raw} = load i{8 * n}, ptr {p}, align {n}"
   conv raw (8 * n) s want
 where
   conv (v : String) (bits : Nat) (signed : Bool) (want : String) : E String := do
@@ -165,15 +176,17 @@ where
 def storeInt (p : String) (l : Lay) (v ty : String) : E Unit := do
   let .int n _ := l | throw s!"a whole number written as {l.show}"
   let w := (ty.drop 1).toNat!
-  if 8 * n == w then emit s!"store {ty} {v}, ptr {p}, align 1"
+  if 8 * n == w then emit s!"store {ty} {v}, ptr {p}, align {alignOf ty}"
   else
     let r ← fresh
     if 8 * n < w then emit s!"{r} = trunc {ty} {v} to i{8 * n}"
     else emit s!"{r} = sext {ty} {v} to i{8 * n}"
-    emit s!"store i{8 * n} {r}, ptr {p}, align 1"
+    emit s!"store i{8 * n} {r}, ptr {p}, align {n}"
 
-def copyBytes (to src : String) (n : Nat) : E Unit := do
-  if n > 0 then emit s!"call void @llvm.memcpy.p0.p0.i64(ptr align 1 {to}, ptr align 1 {src}, i64 {n}, i1 false)"
+/-- `n` bytes copied, from and to places at a multiple of `align` (a
+layout's, where the bytes are a value of it): LLVM then moves words. -/
+def copyBytes (to src : String) (n : Nat) (align : Nat := 1) : E Unit := do
+  if n > 0 then emit s!"call void @llvm.memcpy.p0.p0.i64(ptr align {align} {to}, ptr align {align} {src}, i64 {n}, i1 false)"
 
 /-- What the program cannot go on from. -/
 def wrong : E Unit := do
@@ -205,6 +218,9 @@ structure Frame where
   what it gives goes, the label after it and the slot (a scalar's; an
   aggregate's is the call's own). -/
   leave : Option (String × String) := none
+  /-- Whether what is given to `leave` is what the activation gives, as it
+  is: a call of the function itself there may then go back to its start. -/
+  retLike : Bool := false
 
 /-- What the module's functions are: each's signature's layouts. -/
 structure Prog where
@@ -269,7 +285,7 @@ def intAtom (F : Frame) (a : Atom) (want : String) : E String := do
 /-- The address of what a box at `p` holds. -/
 def unbox (p : String) : E String := do
   let q ← fresh
-  emit s!"{q} = load ptr, ptr {p}, align 1"
+  emit s!"{q} = load ptr, ptr {p}, align 8"
   pure q
 
 def boxLaid (P : Prog) (k : String) : E Laid :=
@@ -333,7 +349,7 @@ def moveInto (F : Frame) (p : String) (dl : Lay) (i : Nat) : E Unit := do
   | .int n _, .int m _ =>
     if n == m then copyBytes p (← F.slot i) n
     else storeInt p dl (← loadInt (← F.slot i) sl.lay "i128") "i128"
-  | _, _ => copyBytes p (← F.slot i) sl.size
+  | _, _ => copyBytes p (← F.slot i) sl.size sl.align
 
 /-- Write an operand of layout `l` (an int literal, or a local whose slot is
 copied) at `p`. -/
@@ -342,7 +358,7 @@ def put (F : Frame) (p : String) (l : Laid) (a : Atom) : E Unit := do
   | .int n =>
     match l.lay with
     | .int _ _ => storeInt p l.lay s!"{n}" (valTy l.lay)
-    | .addr | .boxed _ | .held => emit s!"store ptr inttoptr (i64 {n} to ptr), ptr {p}, align 1"
+    | .addr | .boxed _ | .held => emit s!"store ptr inttoptr (i64 {n} to ptr), ptr {p}, align 8"
     | _ => throw s!"the number {n} written as {l.lay.show}"
   | .var i => moveInto F p l.lay i
 
@@ -352,7 +368,7 @@ def putField (F : Frame) (p : String) (fl : Lay) (a : Atom) : E Unit := do
   | .int n =>
     match fl with
     | .int _ _ => storeInt p fl s!"{n}" (valTy fl)
-    | _ => emit s!"store ptr inttoptr (i64 {n} to ptr), ptr {p}, align 1"
+    | _ => emit s!"store ptr inttoptr (i64 {n} to ptr), ptr {p}, align 8"
   | .var i => moveInto F p fl i
 
 /-- A value built by constructor `tag` of `args`, written at `p` laid out as
@@ -364,7 +380,7 @@ partial def build (P : Prog) (F : Frame) (p : String) (l : Lay) (tag : Nat) (arg
     let b ← fresh
     emit s!"{b} = call ptr @glo3_alloc(i64 {max inner.size 1}, i64 {inner.align})"
     build P F b inner.lay tag args
-    emit s!"store ptr {b}, ptr {p}, align 1"
+    emit s!"store ptr {b}, ptr {p}, align 8"
   | .fields _ fs =>
     for ((off, fl), a) in fs.zip args do
       putField F (← at_ p off) fl a
@@ -807,7 +823,7 @@ def arg (F : Frame) (l : Laid) (a : Atom) : E String := do
         return s!"{ty} {r}"
     | _, _ => pure ()
     let r ← fresh
-    emit s!"{r} = load {ty}, ptr {← F.slot i}, align 1"
+    emit s!"{r} = load {ty}, ptr {← F.slot i}, align {alignOf ty}"
     pure s!"{ty} {r}"
   | none, .var i => do pure s!"ptr {← F.slot i}"
   | none, .int _ => pure "ptr null"
@@ -943,7 +959,7 @@ def call (P : Prog) (F : Frame) (f : Atom) (args : List Atom) (res : Laid) (out 
   for (l, a) in aggs do
     if let .var i := a then
       let q ← at_ "@glo3_scratch" pos
-      copyBytes q (← F.slot i) l.size
+      copyBytes q (← F.slot i) l.size l.align
       moved := moved.insert i q
       pos := pos + alignUp l.size 16
   let copied := moved
@@ -957,7 +973,7 @@ def call (P : Prog) (F : Frame) (f : Atom) (args : List Atom) (res : Laid) (out 
 /-- Write a given value `v` (as LLVM gave it, of layout `l`) to slot `p`. -/
 def storeGiven (p : String) (l : Laid) (v : String) : E Unit := do
   match scalarTy l.lay with
-  | some ty => emit s!"store {ty} {v}, ptr {p}, align 1"
+  | some ty => emit s!"store {ty} {v}, ptr {p}, align {alignOf ty}"
   | none => pure ()
 
 /-! ## Arrays (`[T; N]`): their elements one after another -/
@@ -1024,11 +1040,11 @@ def fixedOp (F : Frame) (k : Nat) (args : List Atom) (p : String) (l : Laid) : E
   | 2, [.var a, i] =>
     let al ← F.lay a
     let (n, stride, _) ← elemsOf al.lay al.size
-    copyBytes p (← elemAt F (← F.slot a) n stride i) l.size
+    copyBytes p (← elemAt F (← F.slot a) n stride i) l.size l.align
   | 3, [.var a, i, v] =>
     let al ← F.lay a
     let (n, stride, el) ← elemsOf al.lay al.size
-    copyBytes p (← F.slot a) al.size
+    copyBytes p (← F.slot a) al.size al.align
     putField F (← elemAt F p n stride i) el v
   | 4, [.var a] =>
     let al ← F.lay a
@@ -1043,7 +1059,7 @@ def refOf (F : Frame) (a : Atom) : E String := do
   match a with
   | .var i =>
     let q ← fresh
-    emit s!"{q} = load ptr, ptr {← F.slot i}, align 1"
+    emit s!"{q} = load ptr, ptr {← F.slot i}, align 8"
     pure q
   | .int n => pure s!"inttoptr (i64 {n} to ptr)"
 
@@ -1083,7 +1099,7 @@ where
 /-- A memory operation, its result written to slot `p` of layout `l`. -/
 def memOp (P : Prog) (F : Frame) (op : MemOp) (args : List Atom) (p : String) (l : Laid) : E Unit := do
   match op, args with
-  | .loadL _, [r] => copyBytes p (← refOf F r) l.size
+  | .loadL _, [r] => copyBytes p (← refOf F r) l.size l.align
   | .storeL fl, [r, v] =>
     let q ← refOf F r
     match v with
@@ -1091,7 +1107,7 @@ def memOp (P : Prog) (F : Frame) (op : MemOp) (args : List Atom) (p : String) (l
     | .int n => putField F q fl (.int n)
   | .swapL fl, [r, v] =>
     let q ← refOf F r
-    copyBytes p q l.size
+    copyBytes p q l.size l.align
     match v with
     | .var i => copyBytes q (← F.slot i) (← F.lay i).size
     | .int n => putField F q fl (.int n)
@@ -1130,7 +1146,7 @@ def memOp (P : Prog) (F : Frame) (op : MemOp) (args : List Atom) (p : String) (l
         | some (off, _) => at_ base off
         | none => throw s!"no field {j} of constructor {built} in {fl.show}"
       | _, _, _ => unsupported s!"a place in {fl.show}"
-    emit s!"store ptr {q}, ptr {p}, align 1"
+    emit s!"store ptr {q}, ptr {p}, align 8"
   | .alloc, [size, align] =>
     let b ← fresh
     emit s!"{b} = call ptr @glo3_alloc(i64 {← intAtom F size "i64"}, i64 {← intAtom F align "i64"})"
@@ -1263,7 +1279,7 @@ def giveBack (F : Frame) (ret : Laid) (out : String) (a : Atom) : E Unit := do
       | .int k => pure (if ty == "ptr" then s!"inttoptr (i64 {k} to ptr)" else s!"{k}")
       | .var i => do
         let r ← fresh
-        emit s!"{r} = load {ty}, ptr {← F.slot i}, align 1"
+        emit s!"{r} = load {ty}, ptr {← F.slot i}, align {alignOf ty}"
         pure r
     let r1 ← fresh
     emit s!"{r1} = insertvalue {retTy ret} poison, i1 false, 0"
@@ -1273,7 +1289,7 @@ def giveBack (F : Frame) (ret : Laid) (out : String) (a : Atom) : E Unit := do
   | none =>
     if sret ret then
       match a with
-      | .var i => copyBytes out (← F.slot i) ret.size
+      | .var i => copyBytes out (← F.slot i) ret.size ret.align
       | .int _ => throw "a number given as an aggregate"
     emit "ret i1 false"
 
@@ -1357,7 +1373,7 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
     | .construct tag args => build P F p l.lay tag args
     | .place pl =>
       let (q, _) ← follow P (← F.slot pl.var) (← F.lay pl.var).lay (steps pl.path)
-      copyBytes p q l.size
+      copyBytes p q l.size l.align
     | .closure fn caps =>
       let env ← closure P F n fn caps
       -- (Of captures whose code is known: a copy that knows it.)
@@ -1369,7 +1385,12 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
   | .call f args body => do
     let p ← F.slot n
     let l ← F.lay n
-    let raw ← match ← inlined F f args l p with
+    -- (A call whose value is what this gives: written in place, what it
+    -- gives is given on as it is.)
+    let retLike := match body with
+      | .ret (.var m) => m == n && (F.leave.isNone || F.retLike)
+      | _ => false
+    let raw ← match ← inlined F f args l p retLike with
       | some raw => pure raw
       | none => call P F f args l p false
     if ← settleCall (gives P F f l) raw p l then tm P F (n + 1) ret out body
@@ -1377,7 +1398,9 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
     match F.leave with
     | some (join, slot) => do
       -- (In a function written in place, the last call is a call.)
-      let raw ← match ← inlined F f args ret slot with
+      if F.retLike then
+        if ← selfCall F f args then return
+      let raw ← match ← inlined F f args ret slot F.retLike with
         | some raw => pure raw
         | none => call P F f args ret slot false
       if ← settleCall (gives P F f ret) raw slot ret then emit s!"br label %{join}"
@@ -1492,7 +1515,7 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
               match scalarTy pl.lay with
               | some ty =>
                 let x ← fresh
-                emit s!"{x} = load {ty}, ptr {q}, align 1"
+                emit s!"{x} = load {ty}, ptr {q}, align {alignOf ty}"
                 pure s!"{ty} {x}"
               | none => pure s!"ptr {q}") u unit false false
           unwindIf (← statusOf (((P.sigs[d]?).join.map (·.ret)).getD u) raw)
@@ -1525,11 +1548,11 @@ where
     pure (some (g, k, env))
   /-- A call written in place, where it can be (`inlinable`): its raw
   result, as the call's would be. -/
-  inlined (F : Frame) (f : Atom) (args : List Atom) (l : Laid) (p : String) : E (Option String) := do
+  inlined (F : Frame) (f : Atom) (args : List Atom) (l : Laid) (p : String) (retLike : Bool := false) : E (Option String) := do
     let some (g, k, env) ← inlinable F f args | return none
     let some s := (P.sigs[g]?).join | return none
     let _ := l
-    some <$> joined s.ret p fun slot leave => inlineBody F g k env args s.ret slot leave
+    some <$> joined s.ret p fun slot leave => inlineBody F g k env args s.ret slot leave retLike
   /-- A function written in place that gives `r` (an aggregate into `p`),
   by `body` given where its value goes and the label after it: the raw
   result a call of it would give. -/
@@ -1552,7 +1575,7 @@ where
     match scalarTy r.lay with
     | some ty =>
       let v ← fresh
-      emit s!"{v} = load {ty}, ptr {slot}, align 1"
+      emit s!"{v} = load {ty}, ptr {slot}, align {alignOf ty}"
       let r1 ← fresh
       emit s!"{r1} = insertvalue {retTy r} poison, i1 {st}, 0"
       let r2 ← fresh
@@ -1562,7 +1585,7 @@ where
   /-- The clauses of `g` (the copy `k`, its captures at `env`) given
   `args`, written here: what it gives as `ret` into `out`, or to `leave`. -/
   inlineBody (F : Frame) (g k : Nat) (env : String) (args : List Atom) (ret : Laid) (out : String)
-      (leave : Option (String × String)) : E Unit := do
+      (leave : Option (String × String)) (retLike : Bool := false) : E Unit := do
     let some s := (P.sigs[g]?).join | throw s!"no signature of {g}"
     -- (Its arguments where they are; a number in a slot of its own.)
     let mut params : Array String := #[]
@@ -1581,7 +1604,7 @@ where
         if let some kn := F.known[v]? then
           known := known.insert j kn
           if let some kk := F.keyOf[v]? then keyOf := keyOf.insert j kk
-    inlineAt g k env params known keyOf ret out leave
+    inlineAt g k env params known keyOf ret out leave retLike
   /-- An arm or completion `g` of a handler, of captures `caps` at `env`,
   written in place given its arguments in `slots`: in the activation's last
   place, giving back what it gives; else its value into `p` of layout `l`.
@@ -1627,7 +1650,7 @@ where
       put F q l a
       next := next.push q
     for ((q, slot), l) in (next.zip slots).zip lays do
-      copyBytes slot q l.size
+      copyBytes slot q l.size l.align
     emit "br label %top"
     pure true
   /-- Whether `g` is small enough to write in place, and is not being
@@ -1641,7 +1664,8 @@ where
   /-- The clauses of `g` (the copy `k`, its captures at `env`), its
   arguments in slots `params`, written here (`inlineBody`). -/
   inlineAt (g k : Nat) (env : String) (params : Array String) (known0 : Std.HashMap Nat (Nat × String))
-      (keyOf0 : Std.HashMap Nat Nat) (ret : Laid) (out : String) (leave : Option (String × String)) : E Unit := do
+      (keyOf0 : Std.HashMap Nat Nat) (ret : Laid) (out : String) (leave : Option (String × String))
+      (retLike : Bool := false) : E Unit := do
     let some s := (P.sigs[g]?).join | throw s!"no signature of {g}"
     let some G := P.fns[g]? | throw s!"no function {g}"
     let np := s.params.size
@@ -1669,7 +1693,7 @@ where
       for l in c.lays.extract (np + nc) c.lays.size do
         own := own.push (← entrySlot l "l")
       let outlive := escaping P.esc P.back P.arity (np + nc + binds) (aliasesOf c (np + nc)) c.body
-      frames := frames.push { slots := shared ++ own, lays := c.lays, known, keyOf, leave, outlive }
+      frames := frames.push { slots := shared ++ own, lays := c.lays, known, keyOf, leave, retLike, outlive }
     emit s!"br label %{pre}c0"
     for ((c, i), Fr) in G.clauses.zipIdx.zip frames.toList do
       label s!"{pre}c{i}"
@@ -1695,14 +1719,14 @@ where
       match scalarTy ret.lay with
       | some ty =>
         let v ← fresh
-        emit s!"{v} = load {ty}, ptr {p}, align 1"
+        emit s!"{v} = load {ty}, ptr {p}, align {alignOf ty}"
         let r1 ← fresh
         emit s!"{r1} = insertvalue {retTy ret} poison, i1 false, 0"
         let r2 ← fresh
         emit s!"{r2} = insertvalue {retTy ret} {r1}, {ty} {v}, 1"
         emit s!"ret {retTy ret} {r2}"
       | none =>
-        if sret ret then copyBytes out p ret.size
+        if sret ret then copyBytes out p ret.size ret.align
         emit "ret i1 false"
   /-- The scope of a new cell of layout `cl` holding `init`: `thunk` called
   with its address. (A slot of the frame, that never moves.) -/
@@ -1745,7 +1769,7 @@ where
     let name := s!"@label{k}_{(← get).fresh}"
     let argT := argTy l
     let write := match scalarTy l.lay with
-      | some ty => #[s!"  store {ty} %a0, ptr %slot, align 1"]
+      | some ty => #[s!"  store {ty} %a0, ptr %slot, align {alignOf ty}"]
       | none => if l.size > 0 then #[s!"  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %slot, ptr align 1 %a0, i64 {l.size}, i1 false)"] else #[]
     define (#[s!"define internal fastcc i1 {name}(ptr %env, {argT} %a0) \{",
       "  %at = getelementptr inbounds i8, ptr %env, i64 8",
@@ -1909,7 +1933,7 @@ where
           match scalarTy pl.lay with
           | some ty =>
             let x ← fresh
-            emit s!"{x} = load {ty}, ptr {q}, align 1"
+            emit s!"{x} = load {ty}, ptr {q}, align {alignOf ty}"
             pure s!"{ty} {x}"
           | none => pure s!"ptr {q}"
       -- (In the last place, an aggregate argument goes on from the scratch
@@ -1919,7 +1943,7 @@ where
           | some _ => pure g
           | none => do
             let q ← at_ "@glo3_scratch" (alignUp size 16 + off)
-            copyBytes q (← at_ pay off) pl.size
+            copyBytes q (← at_ pay off) pl.size pl.align
             pure s!"ptr {q}"
         else pure given
       let raw ← callCode P (some arm) s!"@f{arm}" armEnv ps.toList (fun _ => pure given) l dest tailOut.isSome false
@@ -1939,14 +1963,14 @@ where
       -- (What the thunk gave, from the scratch block after the captures.)
       let v ← if tailOut.isSome && given.size > 0 && (scalarTy given.lay).isNone then do
           let q ← at_ "@glo3_scratch" (alignUp size 16)
-          copyBytes q v given.size
+          copyBytes q v given.size given.align
           pure q
         else pure v
       let raw ← callCode P (some hret) s!"@f{hret}" retEnv [given] (fun ps => (ps.zip [v]).mapM fun (pl, q) => do
           match scalarTy pl.lay with
           | some ty =>
             let x ← fresh
-            emit s!"{x} = load {ty}, ptr {q}, align 1"
+            emit s!"{x} = load {ty}, ptr {q}, align {alignOf ty}"
             pure s!"{ty} {x}"
           | none => pure s!"ptr {q}") l dest tailOut.isSome false
       if ← finish (((P.sigs[hret]?).join.map (·.ret)).getD l) raw then
@@ -1978,11 +2002,11 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
   for (l, j) in s.params.toList.zipIdx do
     let slot := shared[j]!
     match scalarTy l.lay with
-    | some ty => emit s!"store {ty} %a{j}, ptr {slot}, align 1"
-    | none => copyBytes slot s!"%a{j}" l.size
+    | some ty => emit s!"store {ty} %a{j}, ptr {slot}, align {alignOf ty}"
+    | none => copyBytes slot s!"%a{j}" l.size l.align
   let (fields, _, _) := tupleOf s.caps
   for ((off, l), j) in fields.zipIdx do
-    copyBytes shared[np + j]! (← at_ "%env" off) l.size
+    copyBytes shared[np + j]! (← at_ "%env" off) l.size l.align
   -- (Where a last call of itself goes back to.)
   emit "br label %top"
   label "top"
@@ -2050,7 +2074,7 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     let mut out : Array String := #[]
     for (F, fi) in p.fns.toList.zipIdx do
       if let some s := (p.sigs[fi]?).join then
-        out := out ++ (← function P fi F s) ++ #[""]
+        out := out ++ #[s!"; @f{fi}: {(p.names[fi]?).getD ""}"] ++ (← function P fi F s) ++ #[""]
     -- (The copies asked for, and those they ask for in turn.)
     let mut k := 0
     while k < (← get).keys.size do

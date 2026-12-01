@@ -52,12 +52,12 @@ pub struct Vec<T> { at: *mut T, cap: usize, len: usize }
 // Sorting, bottom up: each run of 16 elements put in order by moving each
 // back among those before it (`vec_sort_runs`), then runs twice as long
 // made of each two, until one is all (`vec_merge_passes`). Stable: of two
-// equal, the earlier goes first. (Each of these hands `before` on to one
-// other function only: the checker takes a callable for references of any
-// lifetime that is given on twice as kept.)
+// equal, the earlier goes first. (Each hands `before` on to one other
+// function only: the checker takes a callable for references of any
+// lifetime that is handed on to two as kept.)
 fn vec_sort_runs<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, lo: usize, n: usize, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
     if(lo < n) {
-        let hi = if(lo + 16 < n) { lo + 16 } else { n };
+        let hi = if(lo + 8 < n) { lo + 8 } else { n };
         let size = vec_elem_size(&*v);
         // (An `if`, so that its cells are gone before the last call.)
         if(lo + 1 < hi) {
@@ -76,39 +76,81 @@ fn vec_sort_runs<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, lo: usize, n: 
             }
         } else { () };
         tail vec_sort_runs(v, scratch, hi, n, before)
-    } else { tail vec_merge_passes(v, scratch, 16, n, before) }
+    } else { tail vec_merge_passes(v, scratch, 8, 0, n, before) }
 }
-fn vec_merge_passes<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize, n: usize, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
-    if(width < n) {
-        vec_merge_row(v, scratch, 0, width, n, before);
-        tail vec_merge_passes(v, scratch, width * 2, n, before)
-    } else { () }
+// The runs of `width` from `lo` on merged two by two, then the next pass.
+// Two merges at once, one step of each in turn: each step waits on its
+// comparison, and the two do not wait on each other. Each merge: unless the
+// two runs are in order already, the first moved to `scratch` (at the same
+// places), then the first of each's next taken, the first run's of two
+// equal, as a number and not a branch (what is sorted is seldom foreseen).
+fn vec_merge_passes<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize, lo: usize, n: usize, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
+    if(width >= n) { () } else { if(lo + width >= n) { tail vec_merge_passes(v, scratch, width * 2, 0, n, before) } else {
+        let next = vec_merge_two(v, scratch, width, lo, n, before);
+        tail vec_merge_passes(v, scratch, width, next, n, before)
+    } }
 }
-// Each two runs of `width` from `lo` on merged into one, unless they are in
-// order already: the first moved to `scratch`, then the first of each's
-// next back, the first run's of two equal. (`k`, where the next goes, is
-// never past `j`.)
-fn vec_merge_row<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, lo: usize, width: usize, n: usize, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
-    if(lo + width < n) {
-        let mid = lo + width;
-        let hi = if(mid + width < n) { mid + width } else { n };
-        if(before(vec_at_ref(&*v, mid), vec_at_ref(&*v, mid - 1))) {
-            let size = vec_elem_size(&*v);
-            unsafe { mem_copy(scratch, vec_slot(&*v, lo), width * size) };
-            let mut i = 0;
-            let mut j = mid;
-            let mut k = lo;
-            while({ i < width and { j < hi } }) {
-                let from = if(before(vec_at_ref(&*v, j), vec_scratch_ref(&*v, scratch + i * size))) { j = j + 1; vec_slot(&*v, j - 1) } else { i = i + 1; scratch + (i - 1) * size };
-                unsafe { mem_copy(vec_slot(&*v, k), from, size) };
-                k = k + 1
-            };
-            // (What is left of the first run goes before the second's rest,
-            // which is in its place already.)
-            unsafe { mem_copy(vec_slot(&*v, k), scratch + i * size, (width - i) * size) }
-        } else { () };
-        tail vec_merge_row(v, scratch, hi, width, n, before)
-    } else { () }
+// The two merges from `lo` (`vec_merge_passes`); where the next begin.
+fn vec_merge_two<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize, lo: usize, n: usize, before: fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+        let size = vec_elem_size(&*v);
+        // (The first merge, and the second where there is one: an empty
+        // one, from `n` to `n`, where not.)
+        let mid_a = lo + width;
+        let hi_a = if(mid_a + width < n) { mid_a + width } else { n };
+        let lo_b = if(hi_a + width < n) { hi_a } else { n };
+        let mid_b = if(lo_b < n) { lo_b + width } else { n };
+        let hi_b = if(mid_b + width < n) { mid_b + width } else { n };
+        let mut ia = if(before(vec_at_ref(&*v, mid_a), vec_at_ref(&*v, mid_a - 1))) { lo } else { mid_a };
+        let mut ib = if(lo_b < n and { before(vec_at_ref(&*v, mid_b), vec_at_ref(&*v, mid_b - 1)) }) { lo_b } else { mid_b };
+        unsafe { mem_copy(int_wrapping_add(scratch, int_wrapping_mul(ia, size)), vec_slot(&*v, ia), (mid_a - ia) * size) };
+        unsafe { mem_copy(int_wrapping_add(scratch, int_wrapping_mul(ib, size)), vec_slot(&*v, ib), (mid_b - ib) * size) };
+        let mut ja = mid_a;
+        let mut ka = ia;
+        let mut jb = mid_b;
+        let mut kb = ib;
+        while({ ia < mid_a and { ja < hi_a } and { ib < mid_b } and { jb < hi_b } }) {
+            let left_a = int_wrapping_add(scratch, int_wrapping_mul(ia, size));
+            let right_a = vec_slot(&*v, ja);
+            let left_b = int_wrapping_add(scratch, int_wrapping_mul(ib, size));
+            let right_b = vec_slot(&*v, jb);
+            let first_a = before(vec_at_ref(&*v, ja), vec_scratch_ref(&*v, left_a));
+            let first_b = before(vec_at_ref(&*v, jb), vec_scratch_ref(&*v, left_b));
+            let sa: usize = match(first_a) { Ok(_) => 1, Err(_) => 0 };
+            let sb: usize = match(first_b) { Ok(_) => 1, Err(_) => 0 };
+            unsafe { mem_copy(vec_slot(&*v, ka), match(first_a) { Ok(_) => right_a, Err(_) => left_a }, size) };
+            unsafe { mem_copy(vec_slot(&*v, kb), match(first_b) { Ok(_) => right_b, Err(_) => left_b }, size) };
+            ja = ja + sa;
+            ia = ia + 1 - sa;
+            ka = ka + 1;
+            jb = jb + sb;
+            ib = ib + 1 - sb;
+            kb = kb + 1
+        };
+        while({ ia < mid_a and { ja < hi_a } }) {
+            let left_a = int_wrapping_add(scratch, int_wrapping_mul(ia, size));
+            let right_a = vec_slot(&*v, ja);
+            let first_a = before(vec_at_ref(&*v, ja), vec_scratch_ref(&*v, left_a));
+            let sa: usize = match(first_a) { Ok(_) => 1, Err(_) => 0 };
+            unsafe { mem_copy(vec_slot(&*v, ka), match(first_a) { Ok(_) => right_a, Err(_) => left_a }, size) };
+            ja = ja + sa;
+            ia = ia + 1 - sa;
+            ka = ka + 1
+        };
+        while({ ib < mid_b and { jb < hi_b } }) {
+            let left_b = int_wrapping_add(scratch, int_wrapping_mul(ib, size));
+            let right_b = vec_slot(&*v, jb);
+            let first_b = before(vec_at_ref(&*v, jb), vec_scratch_ref(&*v, left_b));
+            let sb: usize = match(first_b) { Ok(_) => 1, Err(_) => 0 };
+            unsafe { mem_copy(vec_slot(&*v, kb), match(first_b) { Ok(_) => right_b, Err(_) => left_b }, size) };
+            jb = jb + sb;
+            ib = ib + 1 - sb;
+            kb = kb + 1
+        };
+        // (What is left of each first run goes before its second's rest,
+        // which is in its place already.)
+        unsafe { mem_copy(vec_slot(&*v, ka), int_wrapping_add(scratch, int_wrapping_mul(ia, size)), (mid_a - ia) * size) };
+        unsafe { mem_copy(vec_slot(&*v, kb), int_wrapping_add(scratch, int_wrapping_mul(ib, size)), (mid_b - ib) * size) };
+        hi_b
 }
 // An element of `v`'s type in the sort's scratch memory, at `at`.
 fn vec_scratch_ref<'a, T>(v: &'a Vec<T>, at: usize) -> &'a T { unsafe { ptr_ref_at(v.at, at) } }
@@ -157,6 +199,9 @@ fn vec_at_mut<'a, T>(v: &'a mut Vec<T>, i: usize) -> &'a mut T { let s = vec_slo
 // The element at a place moved out, what is left there not to be used again.
 unsafe fn vec_take_at<T>(v: &Vec<T>, i: usize) -> T { read_out(vec_at_ref(v, i)) }
 // An element moved to a place where none is.
+// As if it held only so many: those after not destroyed, as Rust's
+// `Vec::set_len`. The caller's to get right.
+unsafe fn vec_set_len<T>(v: &mut Vec<T>, length: usize) { v.len = length }
 unsafe fn vec_put_at<T>(v: &mut Vec<T>, i: usize, item: T) where T: Use<[1, 1]> { overwrite(vec_at_mut(v, i), item) }
 // The same, where the place is one an element was taken out of.
 fn vec_place<T>(v: &mut Vec<T>, i: usize, item: T) where T: Use<[1, 1]> { unsafe { vec_put_at(v, i, item) } }
@@ -317,8 +362,8 @@ impl<T> Vec<T> {
     // order `before` gives.
     pub fn sort(value: &mut Self) where T: Ord { Vec::sort_by(value, fn(a, b) { lt(a, b) }) }
     pub fn sort_by<e: EffectRow>(value: &mut Self, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
-        // (Runs merged through memory of the same size, each element moved
-        // as its bytes: stable, n log n.)
+        // (Merged a half at a time through memory of the same size, each
+        // element moved as its bytes: stable, n log n.)
         let n = value.len;
         if(n > 1) {
             let scratch = unsafe { mem_alloc(n * vec_elem_size(&*value), align_of_at(value.at)) };

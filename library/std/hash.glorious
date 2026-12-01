@@ -61,9 +61,11 @@ pub struct HashMap<K, V> { slots: Vec<Option<(K, V)>>, count: usize }
 
 // So many empty slots.
 fn empty_slots<K, V>(n: usize) -> Vec<Option<(K, V)>> where K: Use<[1, 1]>, V: Use<[1, 1]> {
+    // (Each written where it goes in room made first, then all there.)
     let mut out = Vec::with_capacity(n);
     let mut i = 0;
-    while({ i < n }) { Vec::push(&mut out, None); i = i + 1 };
+    while({ i < n }) { unsafe { vec_put_at(&mut out, i, None) }; i = i + 1 };
+    unsafe { vec_set_len(&mut out, n) };
     out
 }
 
@@ -100,14 +102,6 @@ fn keys_onto<K, V>(slots: &Vec<Option<(K, V)>>, i: usize, out: &mut Vec<K>) wher
             &Err(_) => tail keys_onto(slots, i + 1, out)
         },
         None => ()
-    }
-}
-// Each pair put in a map that is known not to have its key, with room.
-fn moved_into<K, V>(pairs: Vec<(K, V)>, to: &mut HashMap<K, V>) where K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
-    let mut pairs = pairs;
-    match(Vec::pop(&mut pairs)) {
-        Some((k, v)) => HashMap::put_new(to, k, v); tail moved_into(pairs, to),
-        None => match(Vec::finish_empty(pairs)) { Ok(_) => (), Err(rest) => tail moved_into(rest, to) }
     }
 }
 // After the slot `hole` is emptied: each key after it that would be found
@@ -190,7 +184,7 @@ impl<K, V> HashMap<K, V> {
     // A key known not to be there, standing for the item from now on: where
     // the item now is.
     fn insert_new<'a>(value: &'a mut Self, key: K, item: V) -> &'a mut V where K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
-        if((value.count + 1) * 8 > Vec::len(&value.slots) * 7) { HashMap::regrow(value) } else { () };
+        if((value.count + 1) * 2 > Vec::len(&value.slots)) { HashMap::regrow(value) } else { () };
         HashMap::put_new(value, key, item)
     }
     // The same, with room enough: in the first empty slot from its own on.
@@ -245,9 +239,21 @@ impl<K, V> HashMap<K, V> {
         let size = Vec::len(&value.slots) * 2;
         let old = replace(&mut value.slots, empty_slots(size));
         value.count = 0;
-        let mut pairs = Vec::new();
-        pairs_onto(old, &mut pairs);
-        moved_into(pairs, value)
+        let mut old = old;
+        HashMap::refill(value, &old, 0);
+        // (Each slot taken out: only the memory is left to give back.)
+        unsafe { vec_set_len(&mut old, 0) }
+    }
+    // Each pair the old slots have from `i` on taken out and put in its new
+    // one.
+    fn refill(value: &mut Self, old: &Vec<Option<(K, V)>>, i: usize) where K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
+        if(i < Vec::len(old)) {
+            match(unsafe { vec_take_at(old, i) }) {
+                Some((k, v)) => std::value::discard(HashMap::put_new(value, k, v)),
+                Err(_) => ()
+            };
+            tail HashMap::refill(value, old, i + 1)
+        } else { () }
     }
 }
 
