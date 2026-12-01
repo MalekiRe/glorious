@@ -45,6 +45,12 @@ structure St where
   /-- The function being written, where it has no captures: its code, and
   its parameters' slots and layouts (`tm`'s `selfCall`). -/
   self : Option (String × Array String × Array Laid) := none
+  /-- The handlers whose thunk is being written in this function, the
+  innermost first: for each operation, the label of its arm and the slot of
+  its arguments (each field's place and layout). An operation raised in
+  their thunk goes straight there. `none` is a scope an operation may not
+  leave so (a guard, whose cleanup unwinding runs). -/
+  statics : List (Option (List (Nat × String × String × List (Nat × Laid)))) := []
   /-- The function being written, and those written in place in it, the
   innermost first: none is written in place in itself. -/
   inlining : List Nat := []
@@ -1443,6 +1449,19 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
       let p ← entrySlot ret
       let _ ← handled F hret ops caps thunk p ret (some out)
   | .raise op args => do
+    -- (Raised in the thunk of a handler of it written here: straight to its
+    -- arm, its arguments in the arm's slot.)
+    let rec nearest : List (Option (List (Nat × String × String × List (Nat × Laid)))) → Option (String × String × List (Nat × Laid))
+      | [] => none
+      | none :: _ => none
+      | some hs :: rest => match hs.find? (·.1 == op) with
+        | some (_, lbl, slot, fs) => some (lbl, slot, fs)
+        | none => nearest rest
+    if let some (lbl, slot, fs) := nearest (← get).statics then
+      for ((off, fl), a) in fs.zip args do
+        if fl.size > 0 then put F (← at_ slot off) fl a
+      emit s!"br label %{lbl}"
+      return
     -- The operation's arguments, as a tuple, for the arm that serves it.
     let ls ← argLays F args
     let (fields, size, align) := tupleOf ls.toArray
@@ -1766,7 +1785,9 @@ where
   /-- `thunk`'s value into `p`, then `cleanup` run, however `thunk` is left. -/
   guarded (F : Frame) (cleanup thunk : Atom) (p : String) (l : Laid) : E Bool := do
     let r := gives P F thunk l
+    modify fun st => { st with statics := none :: st.statics }
     let raw ← call P F thunk [] l p false
+    modify fun st => { st with statics := st.statics.drop 1 }
     let s ← statusOf r raw
     let leaving ← freshLabel "leaving"
     let normal ← freshLabel "left"
@@ -1821,9 +1842,19 @@ where
       | none => l
     let v ← entrySlot given "given"
     let r := gives P F thunk given
+    -- (Each arm's label, and a slot of its arguments.)
+    let arms ← ops.mapM fun (o, arm) => do
+      let ps := match (P.sigs[arm]?).join with
+        | some s => s.params
+        | none => #[]
+      let (pf, paySize, payAlign) := tupleOf ps
+      let slot ← if paySize > 0 then entrySlot ⟨.nothing, paySize, payAlign⟩ "pay" else pure "null"
+      pure (o, arm, ← freshLabel "arm", slot, pf, paySize)
+    modify fun st => { st with statics := some (arms.map fun (o, _, lbl, slot, pf, _) => (o, lbl, slot, pf)) :: st.statics }
     let raw ← match ← inlined F thunk [] given v with
       | some raw => pure raw
       | none => call P F thunk [] given v false
+    modify fun st => { st with statics := st.statics.drop 1 }
     let s ← statusOf r raw
     let leaving ← freshLabel "raised"
     let normal ← freshLabel "completed"
@@ -1845,28 +1876,31 @@ where
     let mine ← freshLabel "mine"
     emit s!"switch i64 {op}, label %{(← get).unwindTo} [{" ".intercalate (ops.map fun (o, _) => s!"i64 {o}, label %{mine}")}]"
     label mine
-    let pay ← fresh
-    emit s!"{pay} = call ptr @glo3_payload()"
+    let dynPay ← fresh
+    emit s!"{dynPay} = call ptr @glo3_payload()"
     emit "call void @glo3_clear()"
-    let arms ← ops.mapM fun (o, arm) => do pure (o, arm, ← freshLabel "arm")
+    let dyns ← arms.mapM fun _ => freshLabel "raisedhere"
     let none_ ← freshLabel "unhandled"
-    emit s!"switch i64 {op}, label %{none_} [{" ".intercalate (arms.map fun (o, _, lbl) => s!"i64 {o}, label %{lbl}")}]"
+    emit s!"switch i64 {op}, label %{none_} [{" ".intercalate ((arms.zip dyns).map fun ((o, _), d) => s!"i64 {o}, label %{d}")}]"
     label none_
     wrong
-    for (_, arm, lbl) in arms do
+    -- (Unwound to: the arguments' block into the arm's slot, and given back.)
+    for ((_, _, lbl, slot, _, paySize), d) in arms.zip dyns do
+      label d
+      if paySize > 0 then
+        copyBytes slot dynPay paySize
+        emit s!"call void @glo3_free(ptr {dynPay})"
+      emit s!"br label %{lbl}"
+    for (_, arm, lbl, pay, pf, _) in arms do
       label lbl
       let ps := match (P.sigs[arm]?).join with
         | some s => s.params
         | none => #[]
-      let (pf, paySize, _) := tupleOf ps
       if ← placeable tailOut arm l then
-        -- (Written in place: its arguments in slots of their own first.)
+        -- (Written in place: its arguments where they are in the slot.)
         let mut slots : Array String := #[]
-        for (pl, (off, _)) in ps.toList.zip pf do
-          let q ← entrySlot pl "payload"
-          copyBytes q (← at_ pay off) pl.size
-          slots := slots.push q
-        if paySize > 0 then emit s!"call void @glo3_free(ptr {pay})"
+        for (_, (off, _)) in ps.toList.zip pf do
+          slots := slots.push (← at_ pay off)
         if ← placed F tailOut p arm caps env slots l then emit s!"br label %{done}"
         continue
       let armEnv ← tailEnv env size
@@ -1878,13 +1912,17 @@ where
             emit s!"{x} = load {ty}, ptr {q}, align 1"
             pure s!"{ty} {x}"
           | none => pure s!"ptr {q}"
-      -- (The arguments' block given back once the arm has them: before the
-      -- call where they are all read; after it, where it is not the last.)
-      -- (Of nothing, there is no block: `raise`.)
-      let read := ps.all fun pl => (scalarTy pl.lay).isSome
-      if read && paySize > 0 then emit s!"call void @glo3_free(ptr {pay})"
+      -- (In the last place, an aggregate argument goes on from the scratch
+      -- block: the slot is this frame's.)
+      let given ← if tailOut.isSome then (ps.toList.zip (given.zip pf)).mapM fun (pl, (g, (off, _))) => do
+          match scalarTy pl.lay with
+          | some _ => pure g
+          | none => do
+            let q ← at_ "@glo3_scratch" (alignUp size 16 + off)
+            copyBytes q (← at_ pay off) pl.size
+            pure s!"ptr {q}"
+        else pure given
       let raw ← callCode P (some arm) s!"@f{arm}" armEnv ps.toList (fun _ => pure given) l dest tailOut.isSome false
-      if !read && paySize > 0 && tailOut.isNone then emit s!"call void @glo3_free(ptr {pay})"
       if ← finish (((P.sigs[arm]?).join.map (·.ret)).getD l) raw then
         emit s!"br label %{done}"
     label normal
@@ -1928,7 +1966,7 @@ def slotsFor (pre : String) (ls : Array Laid) : E (Array String) :=
 /-- One function lowered at its signature. -/
 def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f{fi}")
     (spec : List (Nat × Nat) := []) : E (Array String) := do
-  modify fun st => { st with lines := #[], fresh := 0, entry := #[], inlining := [fi], unwindTo := "unwind" }
+  modify fun st => { st with lines := #[], fresh := 0, entry := #[], inlining := [fi], unwindTo := "unwind", statics := [] }
   let np := s.params.size
   let nc := s.caps.size
   let ps := s.params.toList.zipIdx.map fun (l, j) => s!"{argTy l} %a{j}"
