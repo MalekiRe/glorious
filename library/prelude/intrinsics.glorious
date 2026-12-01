@@ -13,6 +13,9 @@
 #[intrinsic] fn int_eq<T>(a: T, b: T) -> i32;
 // `a`, if it is at least zero and below `b`.
 #[intrinsic] fn int_below<T>(a: T, b: T) -> T;
+// Added, multiplied: what does not fit the type's bits wraps around.
+#[intrinsic] fn int_wrapping_add<T>(a: T, b: T) -> T;
+#[intrinsic] fn int_wrapping_mul<T>(a: T, b: T) -> T;
 #[intrinsic] fn int_and<T>(a: T, b: T) -> T;
 #[intrinsic] fn int_or<T>(a: T, b: T) -> T;
 #[intrinsic] fn int_xor<T>(a: T, b: T) -> T;

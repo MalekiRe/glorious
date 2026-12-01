@@ -160,6 +160,9 @@ enum IntOp {
     Shl,
     Shr,
     Below,
+    /// Added, multiplied, wrapping around at the type's bits.
+    WAdd,
+    WMul,
 }
 
 /// Where the constructors of `[T; N]` start (`Glorious.fixedBase`).
@@ -400,6 +403,8 @@ impl Reader<'_> {
                     10 => IntOp::Shl,
                     11 => IntOp::Shr,
                     12 => IntOp::Below,
+                    13 => IntOp::WAdd,
+                    14 => IntOp::WMul,
                     op => return Err(format!("unknown operation on whole numbers {op}")),
                 };
                 Ok(Prim::Int(op, self.int()?))
@@ -2331,6 +2336,21 @@ fn conv(a: i128, src: i128, dst: i128) -> Option<i128> {
     }
 }
 
+/// A whole number kept to the bits of a type `w` bits wide (64 where `w`
+/// is 0), read back with a sign where the type has one.
+fn wrap_to(r: i128, w: i128) -> i128 {
+    let bits = if w == 0 { 64 } else { w.unsigned_abs() as u32 };
+    if bits >= 128 {
+        return r;
+    }
+    let shift = 128 - bits;
+    if w >= 0 {
+        (r << shift) >> shift
+    } else {
+        ((r as u128) << shift >> shift) as i128
+    }
+}
+
 /// An operation on whole numbers of a type `w` bits wide (`Prim::Int`).
 fn int_op(op: IntOp, w: i128, a: i128, b: i128) -> Option<i128> {
     let bits = if w == 0 { 64 } else { w.unsigned_abs() };
@@ -2350,6 +2370,8 @@ fn int_op(op: IntOp, w: i128, a: i128, b: i128) -> Option<i128> {
             IntOp::Shl => (y < 128).then(|| x << y).filter(|r| r >> y == x),
             IntOp::Shr => Some(if y >= 128 { 0 } else { x >> y }),
             IntOp::Below => (x < y).then_some(x),
+            IntOp::WAdd => Some(x.wrapping_add(y)),
+            IntOp::WMul => Some(x.wrapping_mul(y)),
         };
         return r.map(|r| r as i128);
     }
@@ -2400,6 +2422,8 @@ fn int_op(op: IntOp, w: i128, a: i128, b: i128) -> Option<i128> {
             }
             a
         }
+        IntOp::WAdd => return Some(wrap_to(a.wrapping_add(b), w)),
+        IntOp::WMul => return Some(wrap_to(a.wrapping_mul(b), w)),
     };
     fit_to(r, w)
 }

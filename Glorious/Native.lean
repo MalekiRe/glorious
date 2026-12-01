@@ -477,6 +477,10 @@ def prim (F : Frame) (p : Prim) (args : List Atom) : E (String × String) := do
         let r ← fresh
         emit s!"{r} = select i1 {big}, {ty} 0, {ty} {r0}"
         pure (r, ty)
+    | .wadd | .wmul =>
+      let r ← fresh
+      emit s!"{r} = {if op == .wadd then "add" else "mul"} {ty} {a}, {b}"
+      pure (r, ty)
     | .below =>
       if signed then check (← cmp "sge" a "0")
       check (← cmp (if signed then "slt" else "ult") a b)

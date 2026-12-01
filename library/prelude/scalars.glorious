@@ -241,7 +241,7 @@ impl<'a, T> SliceIter<'a, T> {
     fn as_slice(it: &Self) -> &'a [T] { it.rest }
 }
 // The address of the element at a place, from the first's.
-fn slice_place<T>(at: *mut T, i: usize) -> usize { int_add(ptr_mut_address(at), int_mul(i, size_of_at(at))) }
+fn slice_place<T>(at: *mut T, i: usize) -> usize { int_wrapping_add(ptr_mut_address(at), int_wrapping_mul(i, size_of_at(at))) }
 impl<'a, T> Indexed for SliceRef<'a, T> {
     type Element = T;
     fn element_at(s: &SliceRef<'a, T>, i: usize) -> &T {

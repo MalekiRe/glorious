@@ -688,6 +688,7 @@ def prims : List (String × Prim × Nat) :=
    ("int_div", .int .div 0, 2), ("int_rem", .int .rem 0, 2),
    ("int_and", .int .and 0, 2), ("int_or", .int .or 0, 2), ("int_xor", .int .xor 0, 2),
    ("int_shl", .int .shl 0, 2), ("int_shr", .int .shr 0, 2), ("int_below", .int .below 0, 2),
+   ("int_wrapping_add", .int .wadd 0, 2), ("int_wrapping_mul", .int .wmul 0, 2),
    -- (`x as T`: both widths said by the typed lowering.)
    ("int_as", .conv 0 0, 1),
    ("f64_add", .f64Add, 2), ("f64_sub", .f64Sub, 2), ("f64_mul", .f64Mul, 2),

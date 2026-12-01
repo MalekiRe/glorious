@@ -40,7 +40,7 @@ def place (pl : Place) : Bytes := nat pl.var ++ list nat pl.path
 /-- An operation on whole numbers, by its number. -/
 def intOp : IntOp → Nat
   | .add => 0 | .sub => 1 | .mul => 2 | .div => 3 | .rem => 4 | .lt => 5 | .eq => 6
-  | .and => 7 | .or => 8 | .xor => 9 | .shl => 10 | .shr => 11 | .below => 12
+  | .and => 7 | .or => 8 | .xor => 9 | .shl => 10 | .shr => 11 | .below => 12 | .wadd => 13 | .wmul => 14
 
 def prim : Prim → Bytes
   | .f64Add => [8]

@@ -98,6 +98,9 @@ inductive IntOp where
   /-- The first, if it is at least zero and below the second: a place in
   something of that many places. -/
   | below
+  /-- Added, and multiplied, kept to the type's bits: what does not fit
+  wraps around, as Rust's `wrapping_add` and `wrapping_mul` do. -/
+  | wadd | wmul
   deriving Hashable, BEq, Repr, Inhabited
 
 /-- Machine intrinsics. Their meaning is shared by both machines. -/
@@ -291,6 +294,14 @@ def bitwise (w : Int) (f : Nat → Nat → Nat) (a b : Int) : Option Value :=
   -- (Read back with a sign where the type has one.)
   encodeW w (if w ≥ 0 && 2 ^ (n - 1) ≤ r then r - m else r)
 
+/-- A whole number kept to the bits of a type `w` bits wide, read back with
+a sign where the type has one. -/
+def wrapped (w : Int) (r : Int) : Option Value :=
+  let n := if w == 0 then 64 else w.natAbs
+  let m : Int := 2 ^ n
+  let u := r % m
+  encodeW w (if w ≥ 0 && 2 ^ (n - 1) ≤ u then u - m else u)
+
 def IntOp.eval (w : Int) (op : IntOp) (a b : Int) : Option Value :=
   let x := decodeW w a
   let y := decodeW w b
@@ -308,6 +319,8 @@ def IntOp.eval (w : Int) (op : IntOp) (a b : Int) : Option Value :=
   | .shl => if 0 ≤ y ∧ y < (if w == 0 then 64 else w.natAbs) then encodeW w (x * 2 ^ y.toNat) else none
   | .shr => if 0 ≤ y then encodeW w (x >>> y.toNat) else none
   | .below => if 0 ≤ x ∧ x < y then encodeW w x else none
+  | .wadd => wrapped w (x + y)
+  | .wmul => wrapped w (x * y)
 
 def Prim.eval : Prim → List Value → Option Value
   | .cast _ _, [.int a] => some (.int a)

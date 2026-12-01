@@ -110,7 +110,8 @@ fn vec_parts_at<T>(v: &Vec<T>) -> VecParts<T> { VecParts { at: v.at, cap: v.cap,
 // How many bytes one element takes.
 fn vec_elem_size<T>(v: &Vec<T>) -> usize { size_of_at(v.at) }
 // The address of the element at a place.
-fn vec_slot<T>(v: &Vec<T>, i: usize) -> usize { ptr_mut_address(v.at) + i * vec_elem_size(v) }
+// (Wrapping: a place of a block the program has, which no address passes.)
+fn vec_slot<T>(v: &Vec<T>, i: usize) -> usize { int_wrapping_add(ptr_mut_address(v.at), int_wrapping_mul(i, vec_elem_size(v))) }
 // The element at a place, which is there, by reference.
 fn vec_at_ref<'a, T>(v: &'a Vec<T>, i: usize) -> &'a T { unsafe { ptr_ref_at(v.at, vec_slot(v, i)) } }
 fn vec_at_mut<'a, T>(v: &'a mut Vec<T>, i: usize) -> &'a mut T { let s = vec_slot(&*v, i); let base = v.at; unsafe { ptr_mut_ref_at(base, s) } }
