@@ -36,8 +36,8 @@ use std::vec::sort;
 use std::vec::{Vec};
 
 struct Update
-struct Name(Int)
-struct Fuel(Int)
+struct Name(i64)
+struct Fuel(i64)
 struct InSquad
 impl Relation for InSquad { type Kind = OneToMany; }
 impl ecs::Fragmenting for InSquad {}
@@ -47,7 +47,7 @@ struct Tagged
 impl Relation for Tagged { type Kind = ManyToMany; }
 impl ecs::Fragmenting for Tagged {}
 impl Use<[0, *]> for Tagged {}
-struct Log(Vec<(Int, Int)>, Int)
+struct Log(Vec<(i64, i64)>, i64)
 
 fn fill_squads(members: &mut Query<(&Name, To<InSquad, (&mut Fuel,)>)>) {
     members.for_each() { name, squad => match(squad) { Some((mut fuel,)) => fuel.0 = fuel.0 + name.0;, None => () }; }
@@ -59,7 +59,7 @@ fn fill_members(squads: &mut Query<(From<InSquad, &mut Fuel>,), (ecs::With<Name>
     }
 }
 
-fn lines(all: Vec<(Int, String)>) -> Vec<String> {
+fn lines(all: Vec<(i64, String)>) -> Vec<String> {
     let mut keys = Vec::new();
     let mut i = 0;
     while({ i < len_at(&all) }) { let entry = &all[i]; Vec::push(&mut keys, entry.0); i = i + 1 };
@@ -74,7 +74,7 @@ fn lines(all: Vec<(Int, String)>) -> Vec<String> {
     out
 }
 fn say_all(xs: Vec<String>) { let mut i = 0; while({ i < len_at(&xs) }) { say(&xs[i]); i = i + 1 } }
-fn fuel<S>(world: &World<S>, e: Entity) -> Int where S: ecs::Get<Fuel> { match(world.get<Fuel>(e)) { Some(f) => f.0, None => 0 - 1 } }
+fn fuel<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Fuel> { match(world.get<Fuel>(e)) { Some(f) => f.0, None => 0 - 1 } }
 
 fn watch(members: &mut Query<(&Name, To<InSquad, (&Name,)>), (Related<InSquad>,)>, trees: &mut Query<(&Name, From<InSquad, From<InSquad, Entity>>)>, log: &mut Single<(&mut Log,), ()>) {
     let mut seen = Vec::new();
@@ -89,7 +89,7 @@ fn watch(members: &mut Query<(&Name, To<InSquad, (&Name,)>), (Related<InSquad>,)
     match(log.get_mut()) { Some((mut l,)) => l.0 = seen; l.1 = below;, None => () }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().relation<InSquad>().relation<Tagged>().register<Name>().register<Fuel>()
         .add_systems(Update, fill_squads).add_systems(Update, fill_members).build();
     let alpha = app.world.spawn_bundle((Name(10), Fuel(0)));

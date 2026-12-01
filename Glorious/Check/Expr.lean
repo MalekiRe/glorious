@@ -1039,7 +1039,7 @@ partial def checkArg (scope : Scope) (amb : Row) (what : String) (p : Ty) (a : F
       let knownRet ← match ← find p with
         | .fn _ r _ _ _ => do
           match ← find r with
-          | .con n [] => pure (if n == .builtin "Int" || Syntax.isScalar n.name then some r else none)
+          | .con n [] => pure (if n == .builtin "i64" || Syntax.isScalar n.name then some r else none)
           | _ => pure none
         | _ => pure none
       let mut annots : List (Option Ty) := []
@@ -1994,7 +1994,7 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
         for i in places do
           if let some a := targs[i]? then
             if let .con n [] ← find a then
-              if n == .builtin "Int" || (Syntax.scalars.lookup n.name).isSome then
+              if n == .builtin "i64" || (Syntax.scalars.lookup n.name).isSome then
                 unify self a
                 break
     -- (What the trait leaves to the implementation, there now if the
@@ -2805,7 +2805,7 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
     pure []
   | .int n => do
     -- A whole number is of the type wanted of it, if that is one of whole
-    -- numbers; else an `Int`.
+    -- numbers; else an `i64`.
     match ← literalAt t n with
     | some none => pure []
     | some (some e) => throw e

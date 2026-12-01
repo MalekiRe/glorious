@@ -20,9 +20,9 @@ use core::value::{Default, discard};
 use std::vec::{Vec};
 
 struct Update
-struct Value(Int)
+struct Value(i64)
 struct Tag
-struct Log { added: Vec<Int>, changed: Vec<Int> }
+struct Log { added: Vec<i64>, changed: Vec<i64> }
 impl Default for Log { fn default() -> Log { Log { added: Vec::new(), changed: Vec::new() } } }
 
 fn added(query: &mut Query<(&Value,), (Added<Value>,)>, log: ResMut<Log>) {
@@ -34,7 +34,7 @@ fn changed(query: &mut Query<(&Value,), (Changed<Value>,)>, log: ResMut<Log>) {
     Vec::push(&mut log.changed, -1)
 }
 
-fn shown(name: &str, xs: &Vec<Int>) -> String {
+fn shown(name: &str, xs: &Vec<i64>) -> String {
     let mut out = String::from(name) + ":";
     let mut empty = true;
     let mut i = 0;
@@ -75,13 +75,13 @@ fn semantics() {
     }
 }
 
-struct Seen(Vec<Int>)
+struct Seen(Vec<i64>)
 impl Default for Seen { fn default() -> Seen { Seen(Vec::new()) } }
 fn watch(single: &mut Single<(&Value,), (Changed<Value>,)>, seen: ResMut<Seen>) {
     match(single.get_mut()) { Some(got) => let (v,) = got; Vec::push(&mut seen.0, v.0), None => () }
 }
 
-fn quiet() -> Int {
+fn quiet() -> i64 {
     let mut app = App::new().register<Value>().init_resource<Seen>().add_systems(Update, watch).build();
     let a = app.world.spawn_bundle((Value(1),));
     app.emit(&Update);
@@ -94,7 +94,7 @@ fn quiet() -> Int {
     }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     semantics();
     quiet()
 }

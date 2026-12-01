@@ -92,8 +92,8 @@ fn transitions() {
 }
 
 // `the_placeholder_entity_is_in_no_world`
-struct Hp(Int)
-fn placeholder() -> Int {
+struct Hp(i64)
+fn placeholder() -> i64 {
     let mut world = World::new<(Column<Hp>, ())>();
     let real = world.spawn_bundle((Hp(1),));
     flag(world.contains(Entity::PLACEHOLDER));
@@ -101,7 +101,7 @@ fn placeholder() -> Int {
     if(world.contains(real)) { 1 } else { 0 }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     orders();
     transitions();
     placeholder()

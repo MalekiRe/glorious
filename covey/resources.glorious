@@ -32,15 +32,15 @@ use ecs::{App, Entity, Query, Commands, Res, ResMut, chain};
 use core::value::{Default, discard};
 
 struct Update
-struct Score(Int)
-struct Speed(Int)
-struct Tally { ran: Int, saw: Int }
+struct Score(i64)
+struct Speed(i64)
+struct Tally { ran: i64, saw: i64 }
 
 impl Default for Score { fn default() -> Score { Score(0) } }
 impl Default for Tally { fn default() -> Tally { Tally { ran: 0, saw: 0 } } }
 
-fn shown(score: Option<&Score>) -> Int { match(score) { Some(s) => s.0, None => -1 } }
-fn had(score: Option<Score>) -> Int { match(score) { Some(s) => s.0, None => -1 } }
+fn shown(score: Option<&Score>) -> i64 { match(score) { Some(s) => s.0, None => -1 } }
+fn had(score: Option<Score>) -> i64 { match(score) { Some(s) => s.0, None => -1 } }
 
 // `world_resources_insert_replace_read_write_and_remove`
 fn by_hand() {
@@ -108,7 +108,7 @@ fn toggle<S>(commands: &mut Commands<S>, score: Option<Res<Score>>, speed: Optio
         (Some(_), Some(_)) => commands.remove_resource<Score>()
     }
 }
-fn commanded() -> Int {
+fn commanded() -> i64 {
     let mut app = App::new()
         .register_resource<Score>()
         .register_resource<Speed>()
@@ -123,7 +123,7 @@ fn commanded() -> Int {
     match(app.world.resource<Speed>()) { Some(s) => s.0, None => -1 }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     by_hand();
     unseen();
     skipping();

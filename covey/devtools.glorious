@@ -62,10 +62,10 @@ use ecs::{App, World, Entity, Query, History, TaskStatus, AsyncWorld, Bridge, Sc
 struct Update
 struct Later
 
-struct Hp(Int)
+struct Hp(i64)
 impl Clone for Hp { fn clone(h: &Hp) -> Hp { Hp(h.0) } }
 impl Eq for Hp { fn ==(a: Hp, b: Hp) -> Bool { a.0 == b.0 } }
-struct Damage(Int)
+struct Damage(i64)
 impl Clone for Damage { fn clone(d: &Damage) -> Damage { Damage(d.0) } }
 
 fn ramp(q: &mut Query<(&mut Damage,), ()>) { q.for_each() { (mut d,) => d.0 = d.0 + 1; } }
@@ -101,9 +101,9 @@ fn status(s: &TaskStatus) -> String {
         &TaskStatus::Finished => String::from("finished")
     }
 }
-fn hp_of<S>(world: &World<S>, e: Entity) -> Int where S: ecs::Get<Hp> { match(world.get<Hp>(e)) { Some(h) => h.0, None => 0 - 1 } }
+fn hp_of<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Hp> { match(world.get<Hp>(e)) { Some(h) => h.0, None => 0 - 1 } }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().register<Hp>().register<Damage>().add_systems(Update, (ramp, apply_damage).chain()).build();
     say(std::text::join(app.systems(), ", "));
     let e = app.world.spawn_bundle((Hp(3), Damage(1)));

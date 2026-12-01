@@ -47,8 +47,8 @@ use std::vec::sort;
 use std::vec::{Vec};
 
 struct Update
-struct Tag(Int)
-struct Number(Int)
+struct Tag(i64)
+struct Number(i64)
 struct Label(&'static str)
 
 fn flag(b: Bool) { if(b) { say(1) } else { say(0) } }
@@ -60,7 +60,7 @@ fn changed_numbers(q: &mut Query<(&Number,), (Changed<Number>,)>) {
 }
 fn tagged_or_changed(q: &mut Query<(&Number,), (Or<(With<Tag>, Changed<Number>)>,)>) { say(q.count()) }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().register<Number>().register<Tag>().build().into_world();
     let mut batch = Vec::new();
     let mut i = 0;

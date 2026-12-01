@@ -9,7 +9,7 @@ mod account;
 
 mod report {
     // `pub` here, so that `main` can call it.
-    pub fn show(amount: Int) -> Int {
+    pub fn show(amount: i64) -> i64 {
         print(amount);
         amount
     }
@@ -17,7 +17,7 @@ mod report {
 
 use account::{open, deposit, withdraw, close};
 
-fn main() -> Int {
+fn main() -> i64 {
     let a = deposit(open(100), 20);
     let a = withdraw(a, 50);
     // An account has to be closed, and only `account` can take one apart:

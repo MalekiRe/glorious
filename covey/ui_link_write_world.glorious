@@ -6,14 +6,14 @@ mod ecs;
 use ecs::{App, World, Entity, Query, Relation, OneToMany, OneToOne, ManyToMany, Relates, Sources, To, From, parallel};
 
 struct Update
-struct Value(Int)
+struct Value(i64)
 struct Docked
 impl Relation for Docked { type Kind = OneToMany; }
 struct Partner
 impl Relation for Partner { type Kind = OneToOne; }
 struct Likes
 impl Relation for Likes { type Kind = ManyToMany; }
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().relation<Docked>().build().into_world();
     let ship = world.spawn_bundle(());
     let station = world.spawn_bundle(());

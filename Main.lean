@@ -22,9 +22,8 @@ public import Glorious.Native
   between compiles; `run` and `build` ask it where it runs.
 * `glorious watch FILE [INPUT...]` compiles and runs it again on every change.
 * `glorious exe FILE OUT` writes an executable of the program's own with no
-  other tool: the VM with the program at its end, loaded and compiled to
-  x86-64 ahead of time (its code is given addresses when it starts). Needs
-  the VM built.
+  other tool: the VM with the program at its end, loaded ahead of time (it
+  is interpreted). Needs the VM built.
 * `glorious native FILE OUT` builds it as a program of its own: its lowered
   Core as LLVM IR (`Glorious/Native.lean`, `docs/abi-3.md`), compiled by clang
   and linked with the runtime (`vm/src/rt3.rs`), with wild where it is
@@ -882,7 +881,7 @@ where
       pure 1
   | ["exe", path, out] =>
     -- An executable of the program's own with no other tool: the VM with
-    -- the program at its end, loaded and compiled to machine code by it.
+    -- the program at its end, loaded by it.
     match ← compileFile path with
     | .ok c => do
       let dir ← vmDir

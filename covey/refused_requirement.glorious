@@ -11,9 +11,9 @@ use core::value::Default;
 
 struct Locomotion
 struct Life
-struct Walking(Int)
+struct Walking(i64)
 impl Default for Walking { fn default() -> Walking { Walking(0) } }
-struct Running(Int)
+struct Running(i64)
 struct Dead
 struct Rider
 impl OneOf for Walking { type Groups = (Locomotion, Life); }
@@ -21,7 +21,7 @@ impl OneOf for Running { type Groups = (Locomotion,); }
 impl OneOf for Dead { type Groups = (Life,); }
 impl Requires for Rider { type Required = (Walking,); }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().register<Rider>().register<Running>().register<Dead>().register<Walking>().build().into_world();
     discard(world.spawn_bundle((Rider, Running(1))));
     say("not refused");

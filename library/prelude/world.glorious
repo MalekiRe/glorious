@@ -2,7 +2,7 @@
 // The outside world.
 fn print<T>(value: T) where T: Use<[1, 1]> { host_write(value) }
 
-fn read() -> Option<Int> {
+fn read() -> Option<i64> {
     match(host_read()) {
         (1, value) => Some(value),
         _ => None
@@ -46,7 +46,7 @@ fn loop_state<T, U, e: EffectRow>(initial: T, body: fn(T) -> LoopStep<T, U> / {|
 }
 
 // The body so many times.
-fn repeat_n<T, e: EffectRow>(count: Int, body: fn() -> T / {| e}) -> () / {| e} {
+fn repeat_n<T, e: EffectRow>(count: i64, body: fn() -> T / {| e}) -> () / {| e} {
     match(int_lt(0, count)) {
         0 => (),
         _ => body(); tail repeat_n(int_sub(count, 1), body)

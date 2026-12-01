@@ -9005,3 +9005,26 @@ images give their own instructions tags of their own (30 to 36): `20`/`21`
 were also laid-out cells, so a program built ahead of time with a cell could
 not be read back.
 
+## No `Int`: integers are sized
+
+The language has no `Int`. Its integers are `i8`, `i16`, `i32`, `i64`,
+`i128`, `u8`, `u16`, `u32`, `u64`, `u128`, `isize` and `usize`, as the
+specification already said (§4.1). An integer literal that nothing else
+types is an `i32`, as in Rust (spec §3.2, changed from `i64`). Lengths,
+indices and ranges are `usize`. `value as T` converts between numeric types
+and is checked: a value that does not fit `T` is a fault, as overflowing
+arithmetic is (spec §5, changed from a library `as<T>`).
+
+Why (the user's choice): the implementation had `Int` as the machine's
+whole number, and the prelude used it to carry the bits of `u64`, `i128`
+and `u128`. With values laid out by their types (`docs/abi-3.md`, `Int` 8
+bytes) such a value lost its high bits in native code. The user rejected
+both an honest-carrier prelude and 128-bit registers for `Int`, in favour
+of removing it. Every value then holds no more than its type says.
+
+How: Core's integer primitives are checked to the width of their operands'
+type, which the typed lowering knows. The intrinsics are generic over the
+scalar they work on. Existing programs move from `Int` to `i64`
+mechanically (the same checked 64 bits), then are fixed where the `i32`
+default or `usize` lengths change them.
+

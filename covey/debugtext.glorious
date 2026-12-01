@@ -14,7 +14,7 @@ mod debugtext;
 
 use debugtext::{Value, VTuple, VStr, VFloat, parse_debug, get, shown};
 
-fn main() -> Int {
+fn main() -> i64 {
     let parsed = parse_debug("(Some([1.5, -2.0]), \"a\\\"b\", 'x', [(\"k\", 3)], {1: \"one\"})");
     match(&parsed) {
         VTuple(_, items) => say(shown(&items[0])); say(shown(&items[1])); say(shown(&items[2])); say(shown(&items[4]));

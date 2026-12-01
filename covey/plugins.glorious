@@ -38,14 +38,14 @@ use std::vec::{Vec};
 struct Update
 struct Never
 
-struct Pos(Int)
-struct Vel(Int)
-struct Spawned(Int)
+struct Pos(i64)
+struct Vel(i64)
+struct Spawned(i64)
 struct Hp
 
 // Moves things; spawns one mover a frame through commands.
 fn mover(q: &mut Query<(&mut Pos, &Vel), ()>) { q.for_each() { mut p, v => p.0 = p.0 + v.0; } }
-fn spawner<S>(spawned: &mut Local<Int>, commands: &mut Commands<S>) where S: ecs::Get<Pos>, S: ecs::Get<Vel>, S: ecs::Columns, S: ecs::Unlinks<S> {
+fn spawner<S>(spawned: &mut Local<i64>, commands: &mut Commands<S>) where S: ecs::Get<Pos>, S: ecs::Get<Vel>, S: ecs::Columns, S: ecs::Unlinks<S> {
     spawned.0 = spawned.0 + 1;
     discard(commands.spawn((Pos(0), Vel(spawned.0))))
 }
@@ -59,7 +59,7 @@ fn linked<S>(world: &mut World<S>) where S: ecs::Get<Hp>, S: ecs::Columns, S: ec
     world.despawn_linked<ChildOf>(parent);
     say(String::from("child alive: ") + (if(world.contains(child)) { "1" } else { "0" }))
 }
-fn count_up(q: &mut Query<(&mut Spawned,), ()>) -> Int {
+fn count_up(q: &mut Query<(&mut Spawned,), ()>) -> i64 {
     q.for_each() { (mut s,) => s.0 = s.0 + 1; };
     q.count()
 }
@@ -73,7 +73,7 @@ fn ticking<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where S: ecs:
 
 fn game<S, L>(app: App<S, L>) -> App<S, (ecs::TaskOf<S>, (ecs::On<Update, ecs::Exclusive<fn(&mut World<S>) -> ()>>, (ecs::On<OnAdd<Hp>, ecs::SharedSystem<<fn(&OnAdd<Hp>) -> () as ecs::IntoSystem<OnAdd<Hp>, S>>::Out>>,
         (ecs::On<Update, <fn(&mut Query<(&Pos,), ()>, &mut Commands<S>) -> () as ecs::IntoSystem<Update, S>>::Out>,
-        (ecs::On<Update, <ecs::Parallel<(fn(&mut Query<(&mut Pos, &Vel), ()>) -> (), (fn(&mut Local<Int>, &mut Commands<S>) -> (), ()))> as ecs::IntoSystem<Update, S>>::Out>, L)))))>
+        (ecs::On<Update, <ecs::Parallel<(fn(&mut Query<(&mut Pos, &Vel), ()>) -> (), (fn(&mut Local<i64>, &mut Commands<S>) -> (), ()))> as ecs::IntoSystem<Update, S>>::Out>, L)))))>
     where S: ecs::Get<Pos>, S: ecs::Get<Vel>, S: ecs::Get<Hp>, S: ecs::Get<Spawned>, S: ecs::Columns, S: ecs::Unlinks<S>,
           S: ecs::Get<ecs::Relates<ChildOf>>, S: ecs::Get<ecs::Sources<ChildOf>>, S: ecs::Hidden<(&mut Pos, &Vel), ()>,
           S: ecs::Hidden<(&Pos,), ()>, S: ecs::Hidden<(&mut Spawned,), ()> {
@@ -85,8 +85,8 @@ fn game<S, L>(app: App<S, L>) -> App<S, (ecs::TaskOf<S>, (ecs::On<Update, ecs::E
 }
 
 // `plugins_choose_storage_for_their_components`
-struct Hot(Int)
-struct Cold(Int)
+struct Hot(i64)
+struct Cold(i64)
 struct Flag
 fn heat(q: &mut Query<(&mut Hot,), (Changed<Cold>,)>) { q.for_each() { (mut h,) => h.0 = h.0 + 1; } }
 struct Tuned
@@ -98,7 +98,7 @@ impl<S, L> Plugin<S, L> for Tuned {
 
 // `a_plugin_may_only_declare_components`
 struct Marker
-struct Count(Int)
+struct Count(i64)
 struct Vocabulary
 impl<S, L> Plugin<S, L> for Vocabulary {
     type Components = (Sparse<Marker>, Count);
@@ -108,11 +108,11 @@ impl<S, L> Plugin<S, L> for Vocabulary {
 fn count_marked(q: &mut Query<(&mut Count,), (With<Marker>,)>) { q.for_each() { (mut c,) => c.0 = c.0 + 1; } }
 
 // `payload_labels_with_named_fields_are_named_by_type`
-struct Hit { target: Entity, amount: Int }
-struct Health(Int)
+struct Hit { target: Entity, amount: i64 }
+struct Health(i64)
 fn hurt(hit: &Hit, q: &mut Query<(Entity, &mut Health), ()>) { match(q.get_mut(hit.target)) { Some((_, mut h)) => h.0 = h.0 - hit.amount;, None => () } }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().register<Pos>().register<Vel>().register<Spawned>().register<Hp>().relation<ChildOf>()
         .add_plugins(game).build();
     let counter = app.world.spawn_bundle((Spawned(0),));

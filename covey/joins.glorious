@@ -17,11 +17,11 @@ use std::vec::{Vec};
 // A `Vec` with one more at its end.
 fn pushed<T>(v: Vec<T>, x: T) -> Vec<T> { let mut v = v; v.push(x); v }
 
-struct Hp(Int)
+struct Hp(i64)
 struct InSquad
 impl Relation for InSquad { type Kind = OneToMany; }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().relation<ChildOf>().relation<InSquad>().register<Hp>().register<Disabled>().build();
     let hidden = app.world.spawn_bundle((Hp(10), Disabled));
     let shown = app.world.spawn_bundle((Hp(20),));
@@ -38,7 +38,7 @@ fn main() -> Int {
     say(match(app.world.query<(To<ChildOf, (&Hp, Has<Disabled>)>,)>().get_mut(a)) { Some((Some((h, _)),)) => h.0, _ => 0 - 1 });
     say(match(app.world.query<(To<InSquad, (&Hp,)>,)>().get_mut(a)) { Some((Some((h,)),)) => h.0, _ => 0 - 1 });
     say(match(app.world.query<(To<InSquad, (&Hp, Has<Disabled>)>,)>().get_mut(a)) { Some((Some((h, _)),)) => h.0, _ => 0 - 1 });
-    let children = match(app.world.query<(From<ChildOf, &Hp>,)>().get_mut(shown)) { Some((hs,)) => fold(hs, Vec::new(), fn(out: Vec<Int>, h: &Hp) -> Vec<Int> { pushed(out, h.0) }), None => Vec::new() };
+    let children = match(app.world.query<(From<ChildOf, &Hp>,)>().get_mut(shown)) { Some((hs,)) => fold(hs, Vec::new(), fn(out: Vec<i64>, h: &Hp) -> Vec<i64> { pushed(out, h.0) }), None => Vec::new() };
     say_debug(children);
     0
 }

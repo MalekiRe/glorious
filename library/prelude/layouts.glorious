@@ -7,8 +7,8 @@
 // lowering lays it out from the type (`Lower.Layout`), as Rust's
 // `size_of::<T>()` is the compiler's, `T` known at each copy of what asks
 // (`FnSig.targs`).
-fn size_of<T>() -> Int { let p: *mut T = PtrMut(usize_of(0)); usize_bits(size_of_at(p)) }
-fn align_of<T>() -> Int { let p: *mut T = PtrMut(usize_of(0)); usize_bits(align_of_at(p)) }
+fn size_of<T>() -> i64 { let p: *mut T = PtrMut(usize_of(0)); usize_bits(size_of_at(p)) }
+fn align_of<T>() -> i64 { let p: *mut T = PtrMut(usize_of(0)); usize_bits(align_of_at(p)) }
 // A type with one value, which is nothing: no payload, no finalizer (the
 // specification's `nil_represented`, 4): `()`, a struct with no fields, a
 // tuple or struct of such. Each that is has it, and no other.
@@ -22,4 +22,4 @@ trait NilRepresented {}
 unsafe fn repr_store<T>(at: usize, value: T) where T: Use<[1, 1]> { let p: *mut T = PtrMut(at); overwrite(ptr_mut_ref_at(p, at), value) }
 unsafe fn repr_load<T>(at: usize) -> T { let p: *mut T = PtrMut(at); read_out(ptr_ref_at(p, at)) }
 // (An address so many bytes on.)
-fn repr_at(at: usize, offset: Int) -> usize { usize_of(int_add(usize_bits(at), offset)) }
+fn repr_at(at: usize, offset: i64) -> usize { usize_of(int_add(usize_bits(at), offset)) }

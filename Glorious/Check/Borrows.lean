@@ -1088,7 +1088,7 @@ def ownDropRead (subject : Ty) : M Unit := do
 /-- A whole number written without a type, where a value of type `t` is
 wanted: if `t` is known to be a type of whole numbers, the number is of that
 type, and this is whether it fits. None if `t` is not such a type: then the
-number is an `Int`. -/
+number is an `i64`. -/
 def literalAt (t : Ty) (n : Int) (e : Option Nat := none) : M (Option (Option String)) := do
   match ← find t with
   | .con name [] =>

@@ -15,14 +15,14 @@ use std::vec::{Vec};
 // A `Vec` with one more at its end.
 fn pushed<T>(v: Vec<T>, x: T) -> Vec<T> { let mut v = v; v.push(x); v }
 
-struct Name(Int)
+struct Name(i64)
 struct Ordered
 impl Relation for Ordered { type Kind = ManyToMany; }
 impl Use<[0, *]> for Ordered {}
 
-fn has(list: &Vec<Int>, x: Int) -> Bool { let mut i = 0; let mut found = false; while({ i < len_at(list) }) { if(list[i] == x) { found = true } else { () }; i = i + 1 }; found }
-fn without_one(list: &Vec<Int>, x: Int) -> Vec<Int> { fold(clone(list), Vec::new(), fn(out: Vec<Int>, y: Int) -> Vec<Int> { if(y == x) { out } else { pushed(out, y) } }) }
-fn insert_at(list: Vec<Int>, at: Int, x: Int) -> Vec<Int> {
+fn has(list: &Vec<i64>, x: i64) -> Bool { let mut i = 0; let mut found = false; while({ i < len_at(list) }) { if(list[i] == x) { found = true } else { () }; i = i + 1 }; found }
+fn without_one(list: &Vec<i64>, x: i64) -> Vec<i64> { fold(clone(list), Vec::new(), fn(out: Vec<i64>, y: i64) -> Vec<i64> { if(y == x) { out } else { pushed(out, y) } }) }
+fn insert_at(list: Vec<i64>, at: i64, x: i64) -> Vec<i64> {
     let mut out = Vec::new();
     let mut i = 0;
     let mut put = false;
@@ -31,7 +31,7 @@ fn insert_at(list: Vec<Int>, at: Int, x: Int) -> Vec<Int> {
     out
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().register<Name>().relation<Ordered>().build().into_world();
     let mut es = Vec::new();
     let mut alive = Vec::new();
@@ -74,11 +74,11 @@ fn main() -> Int {
         let mut k = 0;
         while({ k < len_at(&alive) }) {
             let e = alive[k];
-            let got = fold(world.targets<Ordered>(es[e]), Vec::new(), fn(out: Vec<Int>, t: Entity) -> Vec<Int> { pushed(out, t.index) });
-            let want = fold(clone(&targets[e]), Vec::new(), fn(out: Vec<Int>, t: Int) -> Vec<Int> { pushed(out, es[t].index) });
+            let got = fold(world.targets<Ordered>(es[e]), Vec::new(), fn(out: Vec<i64>, t: Entity) -> Vec<i64> { pushed(out, t.index) });
+            let want = fold(clone(&targets[e]), Vec::new(), fn(out: Vec<i64>, t: i64) -> Vec<i64> { pushed(out, es[t].index) });
             if(got == want) { () } else { wrong = wrong + 1 };
-            let got_s = fold(world.sources<Ordered>(es[e]), Vec::new(), fn(out: Vec<Int>, t: Entity) -> Vec<Int> { pushed(out, t.index) });
-            let want_s = fold(clone(&sources[e]), Vec::new(), fn(out: Vec<Int>, t: Int) -> Vec<Int> { pushed(out, es[t].index) });
+            let got_s = fold(world.sources<Ordered>(es[e]), Vec::new(), fn(out: Vec<i64>, t: Entity) -> Vec<i64> { pushed(out, t.index) });
+            let want_s = fold(clone(&sources[e]), Vec::new(), fn(out: Vec<i64>, t: i64) -> Vec<i64> { pushed(out, es[t].index) });
             if(got_s == want_s) { () } else { wrong = wrong + 1 };
             k = k + 1
         };

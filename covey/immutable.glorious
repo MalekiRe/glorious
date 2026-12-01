@@ -13,11 +13,11 @@ mod ecs;
 
 use ecs::{App, Entity, Query, Mutability, Immutable};
 
-struct Level(Int)
+struct Level(i64)
 impl Mutability for Level { type Writes = Immutable; }
-struct Hp(Int)
+struct Hp(i64)
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().register<Level>().register<Hp>().build().into_world();
     let e = world.spawn_bundle((Level(1), Hp(3)));
     say(match(world.get<Level>(e)) { Some(l) => l.0, None => 0 });

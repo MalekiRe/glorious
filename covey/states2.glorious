@@ -76,7 +76,7 @@ use ecs::{App, World, Commands, State, OnEnter, OnExit, OnTransition, Next, Clea
 struct Update
 struct Game
 struct Menu
-struct Playing { level: Int }
+struct Playing { level: i64 }
 impl State for Menu { type Group = Game; }
 impl State for Playing { type Group = Game; }
 // The group that follows `Playing`.
@@ -117,7 +117,7 @@ fn step<S>(commands: &mut Commands<S>, playing: &Playing) where S: ecs::Holds<Ne
     if(playing.level == 2) { commands.clear_state<Game>() } else { commands.set_state(Playing { level: 2 }) }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new()
         .add_state<Menu>().add_state<Playing>().add_state<Running>().add_state<Paused>().add_state<Hard>()
         .add_state_group<Game>()

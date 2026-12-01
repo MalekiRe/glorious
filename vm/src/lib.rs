@@ -19,9 +19,8 @@ use std::sync::{Condvar, Mutex};
 
 // ---------------------------------------------------------------- values
 
-/// The layout is part of the ABI (`docs/abi.md`): a tag byte at 0, and what the
-/// value holds from byte 8 or, for an integer, from byte 16. Compiled code
-/// reads and writes integers in place and leaves the rest to the runtime.
+/// A value as the interpreter holds it (its own: native code lays values out
+/// by their types, `docs/abi-3.md`).
 #[derive(Clone)]
 #[repr(u8)]
 pub enum Value {
@@ -1397,9 +1396,6 @@ pub struct Vm {
     input: VecDeque<i64>,
     out: BufWriter<io::Stdout>,
     names: Vec<String>,
-    /// Why the machine stopped, when compiled code was running: it is told
-    /// to return, and whoever called it reads this.
-    stop: Option<Stop>,
     /// Lists of values no longer in use, emptied, to be used again.
     pool: Vec<Vec<Value>>,
     /// For each function whose closures say how they are destroyed, the
@@ -2567,14 +2563,15 @@ fn show_inner(names: &[String], v: &Value) -> String {
     }
 }
 
-/// How a function is run: by the interpreter, or by code compiled for it.
-#[derive(Clone, Copy, PartialEq)]
-enum Backend {
-    Interp,
-    X86,
-    /// Every third function interpreted, the rest compiled: what shows that
-    /// the two call each other.
-    Mix,
+impl Vm {
+    /// Run to the end.
+    fn run(&mut self) -> Stop {
+        loop {
+            if let Err(stop) = self.step() {
+                return stop;
+            }
+        }
+    }
 }
 
 fn machine(program: Program, input: VecDeque<i64>) -> Vm {
@@ -2596,7 +2593,6 @@ fn machine(program: Program, input: VecDeque<i64>) -> Vm {
         shared_names: Rc::new(program.fn_names),
         line: String::new(),
         names: program.names,
-        stop: None,
         pool: Vec::new(),
         drops: Rc::new(program.drops),
         static_at: Rc::new(program.static_at),
@@ -2622,7 +2618,6 @@ fn sibling(vm: &Vm) -> Vm {
         input: VecDeque::new(),
         out: BufWriter::new(io::stdout()),
         names: vm.names.clone(),
-        stop: None,
         pool: Vec::new(),
         drops: Rc::clone(&vm.drops),
         static_at: Rc::clone(&vm.static_at),
@@ -2633,12 +2628,12 @@ fn sibling(vm: &Vm) -> Vm {
 }
 
 /// Run to the end and say how it ended, as the process's exit code.
-fn finish(vm: &mut Vm, bodies: &[Option<native::Body>]) -> u8 {
+fn finish(vm: &mut Vm) -> u8 {
     // Run for `glorious run` (`GLORIOUS_RUN`): a `main` that gives nothing
     // shows nothing, and what went wrong is said by the compiler, which
     // finds where.
     let for_run = std::env::var_os("GLORIOUS_RUN").is_some();
-    match vm.run(bodies) {
+    match vm.run() {
         Stop::Halt(v) => {
             let line = show(&vm.names, &v);
             if !(for_run && line == "()") {
@@ -2698,71 +2693,16 @@ fn bundled() -> Option<(Vec<u8>, u64)> {
 /// executable: then the program loaded (`image.rs`), and its machine code.
 const AHEAD: &[u8; 8] = b"GLAHEAD1";
 
-fn put(out: &mut Vec<u8>, n: usize) {
-    out.extend_from_slice(&(n as u64).to_le_bytes());
-}
-
-/// A program built ahead of time: loaded, rewritten, and compiled to x86-64,
-/// written out, with the places in its code a running program fills in.
+/// A program built ahead of time: loaded and rewritten, written out.
 fn ahead(program: &Program) -> Vec<u8> {
     let mut out = AHEAD.to_vec();
-    let loaded = image::write(program);
-    put(&mut out, loaded.len());
-    out.extend_from_slice(&loaded);
-    let code = x86::image(&program.codes, |_| true);
-    put(&mut out, code.code.len());
-    out.extend_from_slice(&code.code);
-    put(&mut out, code.relocs.len());
-    for (at, k) in &code.relocs {
-        put(&mut out, *at);
-        out.push(*k);
-    }
-    put(&mut out, code.tables.len());
-    for (at, count) in &code.tables {
-        put(&mut out, *at);
-        put(&mut out, *count);
-    }
-    put(&mut out, code.entries.len());
-    for e in &code.entries {
-        put(&mut out, e.map_or(usize::MAX, |e| e));
-    }
+    out.extend_from_slice(&image::write(program));
     out
 }
 
-/// A program built ahead of time, read back: the program, and its machine
-/// code with no address yet.
-fn read_ahead(bytes: &[u8]) -> Decoded<(Program, x86::Image)> {
-    let short = || "the bundle ends early".to_string();
-    let mut at = AHEAD.len();
-    let get = |at: &mut usize| -> Decoded<usize> {
-        let n = u64::from_le_bytes(bytes.get(*at..*at + 8).ok_or_else(short)?.try_into().map_err(|_| short())?) as usize;
-        *at += 8;
-        Ok(n)
-    };
-    let n = get(&mut at)?;
-    let program = image::read(bytes.get(at..at + n).ok_or_else(short)?)?;
-    at += n;
-    let n = get(&mut at)?;
-    let code = bytes.get(at..at + n).ok_or_else(short)?.to_vec();
-    at += n;
-    let mut relocs = Vec::new();
-    for _ in 0..get(&mut at)? {
-        let place = get(&mut at)?;
-        let k = *bytes.get(at).ok_or_else(short)?;
-        at += 1;
-        relocs.push((place, k));
-    }
-    let mut tables = Vec::new();
-    for _ in 0..get(&mut at)? {
-        let place = get(&mut at)?;
-        tables.push((place, get(&mut at)?));
-    }
-    let mut entries = Vec::new();
-    for _ in 0..get(&mut at)? {
-        let e = get(&mut at)?;
-        entries.push((e != usize::MAX).then_some(e));
-    }
-    Ok((program, x86::Image { code, relocs, tables, entries }))
+/// A program built ahead of time, read back.
+fn read_ahead(bytes: &[u8]) -> Decoded<Program> {
+    image::read(&bytes[AHEAD.len()..])
 }
 
 /// Write an executable that is this one with a program at its end: run, it
@@ -2792,23 +2732,17 @@ pub fn cli_main() -> ExitCode {
                 return ExitCode::from(64);
             }
         };
-        // (Built ahead of time: loaded and compiled already, and its code
-        // given addresses here.)
+        // (Built ahead of time: loaded already.)
         if bytes.starts_with(AHEAD) {
-            let (program, code) = match read_ahead(&bytes) {
+            let program = match read_ahead(&bytes) {
                 Ok(read) => read,
                 Err(e) => {
                     eprintln!("the program at the end of this executable cannot be read: {e}");
                     return ExitCode::from(1);
                 }
             };
-            let bodies = match std::env::var("GLORIOUS_BACKEND").as_deref() {
-                Ok("interp") => Vec::new(),
-                Ok("mix") => x86::compile(&program.codes, |f| f % 3 != 1),
-                _ => x86::load(code),
-            };
             let mut vm = machine(program, input);
-            return ExitCode::from(finish(&mut vm, &bodies));
+            return ExitCode::from(finish(&mut vm));
         }
         let rewrite = std::env::var("GLORIOUS_OPT").as_deref() != Ok("0");
         let program = match decode(&bytes, rewrite) {
@@ -2818,32 +2752,17 @@ pub fn cli_main() -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        let bodies = match std::env::var("GLORIOUS_BACKEND").as_deref() {
-            Ok("interp") => Vec::new(),
-            Ok("mix") => x86::compile(&program.codes, |f| f % 3 != 1),
-            _ => x86::compile(&program.codes, |_| true),
-        };
         let mut vm = machine(program, input);
-        return ExitCode::from(finish(&mut vm, &bodies));
+        return ExitCode::from(finish(&mut vm));
     }
-    // Compiled where there is a backend for the machine, unless told otherwise.
-    let mut backend = match std::env::var("GLORIOUS_BACKEND").as_deref() {
-        Ok("x86") => Backend::X86,
-        Ok("mix") => Backend::Mix,
-        Ok("interp") => Backend::Interp,
-        _ if cfg!(all(target_arch = "x86_64", target_os = "linux")) => Backend::X86,
-        _ => Backend::Interp,
-    };
-    let mut emit = false;
     let mut bundling = false;
     let mut dump = false;
     let mut rewrite = std::env::var("GLORIOUS_OPT").as_deref() != Ok("0");
     while let Some(first) = args.first() {
         match first.as_str() {
-            "--backend=interp" => backend = Backend::Interp,
-            "--backend=x86" => backend = Backend::X86,
-            "--backend=mix" => backend = Backend::Mix,
-            "--emit-llvm" => emit = true,
+            // (The interpreter is the one engine here: native code is built by
+            // `glorious native`.)
+            "--backend=interp" => {}
             "--bundle" => bundling = true,
             "--dump" => dump = true,
             "--no-opt" => rewrite = false,
@@ -2852,7 +2771,7 @@ pub fn cli_main() -> ExitCode {
         args.remove(0);
     }
     let Some((path, rest)) = args.split_first() else {
-        eprintln!("usage: glorious-vm [--backend=interp|x86|mix] [--no-opt] [--emit-llvm] [--dump] FILE [INPUT...]\n       glorious-vm --bundle FILE OUT");
+        eprintln!("usage: glorious-vm [--no-opt] [--dump] FILE [INPUT...]\n       glorious-vm --bundle FILE OUT");
         return ExitCode::from(64);
     };
     // (What follows the file is the program's input, or where to write.)
@@ -2877,9 +2796,7 @@ pub fn cli_main() -> ExitCode {
             eprintln!("usage: glorious-vm --bundle FILE OUT");
             return ExitCode::from(64);
         };
-        // Loaded and compiled here, once, not each time it starts (where
-        // there is a backend for the machine; elsewhere it is interpreted,
-        // and so loaded when it starts).
+        // Loaded here, once, not each time it starts.
         let program = match decode(&bytes, rewrite) {
             Ok(program) => program,
             Err(e) => {
@@ -2887,12 +2804,7 @@ pub fn cli_main() -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        let payload = if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
-            ahead(&program)
-        } else {
-            bytes
-        };
-        return match bundle(&payload, out) {
+        return match bundle(&ahead(&program), out) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{out}: {e}");
@@ -2917,22 +2829,10 @@ pub fn cli_main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    if emit {
-        print!("{}", llvm::emit(&program, &bytes, rewrite));
-        return ExitCode::SUCCESS;
-    }
-    let bodies: Vec<Option<native::Body>> = match backend {
-        Backend::Interp => Vec::new(),
-        Backend::X86 => x86::compile(&program.codes, |_| true),
-        Backend::Mix => x86::compile(&program.codes, |f| f % 3 != 1),
-    };
     let mut vm = machine(program, input);
-    ExitCode::from(finish(&mut vm, &bodies))
+    ExitCode::from(finish(&mut vm))
 }
 
-mod llvm;
-mod native;
 mod image;
 mod opt;
 mod rt3;
-mod x86;

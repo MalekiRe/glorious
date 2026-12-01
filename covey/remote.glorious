@@ -82,15 +82,15 @@ struct Reads
 impl ecs::Enveloped for Reads { type Env = Query<(&A,), ()>; }
 struct Writes
 impl ecs::Enveloped for Writes { type Env = Query<(&mut A,), ()>; }
-struct A(Int)
-struct B(Int)
+struct A(i64)
+struct B(i64)
 struct Player
 
 fn before(q: &mut Query<(&A,), ()>) { say(String::from("before ") + q.count().to_string().as_str()) }
 fn after(q: &mut Query<(&A,), (With<Player>,)>) { say(String::from("after ") + q.count().to_string().as_str()) }
 fn spawn_a<S>(commands: &mut Commands<S>) -> Entity where S: ecs::Get<A>, S: ecs::Get<Player>, S: ecs::Columns, S: ecs::Unlinks<S> { commands.spawn((A(5), Player)) }
 fn spawn_a3<S>(commands: &mut Commands<S>) where S: ecs::Get<A>, S: ecs::Columns, S: ecs::Unlinks<S> { discard(commands.spawn((A(3),))) }
-fn wait_for<S>(remote: &Remote<S>, n: Int) / {Threads} { while({ remote.waiting() < n }) { yield_now() } }
+fn wait_for<S>(remote: &Remote<S>, n: i64) / {Threads} { while({ remote.waiting() < n }) { yield_now() } }
 // A barrier of two: each arrives, and goes on once both have.
 fn meet(at: &AtomicInt) / {Threads} {
     let round = load(at) / 2;
@@ -112,9 +112,9 @@ fn enter(flight: &Flight) {
 }
 
 fn needs_player(a: &mut Single<(&A,), (With<Player>,)>) { () }
-fn player_a(a: &mut Single<(&A,), (With<Player>,)>) -> Int { match(a.get_mut()) { Some((x,)) => x.0, None => 0 } }
+fn player_a(a: &mut Single<(&A,), (With<Player>,)>) -> i64 { match(a.get_mut()) { Some((x,)) => x.0, None => 0 } }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().register<A>().register<Player>()
         .add_systems(Update, before)
         .add_systems(Update, sync_point(Net))
@@ -223,9 +223,9 @@ fn main() -> Int {
     let mut app = App::new().register<A>().add_systems(Update, sync_point(Net)).build();
     let remote = app.world.remote();
     discard(app.world.spawn_bundle((A(1),)));
-    let got = scope(fn(s: &Scope) -> Int / {Threads} {
+    let got = scope(fn(s: &Scope) -> i64 / {Threads} {
         let mine = remote.share();
-        let worker = s.spawn({ let mut m = mine; match(m.bridge(Net, fn(q: &mut Query<(&mut A,), ()>) -> Int { q.for_each() { (mut a,) => a.0 = a.0 + 2; }; 3 })) { Ok(n) => n, Err(_) => 0 } });
+        let worker = s.spawn({ let mut m = mine; match(m.bridge(Net, fn(q: &mut Query<(&mut A,), ()>) -> i64 { q.for_each() { (mut a,) => a.0 = a.0 + 2; }; 3 })) { Ok(n) => n, Err(_) => 0 } });
         wait_for(&remote, 1);
         app.emit(&Update);
         join(worker)
@@ -344,7 +344,7 @@ fn main() -> Int {
                 let rr = r;
                 let mut n = 0;
                 while({ n < 5 }) {
-                    match(m.bridge(Reads, fn(q: &mut Query<(&A,), ()>) -> Int { let mut sum = 0; q.for_each() { (a,) => sum = sum + a.0; }; sum })) {
+                    match(m.bridge(Reads, fn(q: &mut Query<(&A,), ()>) -> i64 { let mut sum = 0; q.for_each() { (a,) => sum = sum + a.0; }; sum })) {
                         Ok(1) => discard(fetch_add(&rr, 1)),
                         _ => ()
                     };

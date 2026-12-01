@@ -743,7 +743,7 @@ def arg (F : Frame) (l : Laid) (a : Atom) : E String := do
   | none, .int _ => pure "ptr null"
 
 /-- The layouts a call's arguments have where nothing better is known: each
-local's own, an integer an `Int`. -/
+local's own, an integer an `i64`. -/
 def argLays (F : Frame) (args : List Atom) : E (List Laid) :=
   args.mapM fun a => match a with
     | .var i => F.lay i

@@ -6,10 +6,10 @@ pub use prelude::{Iterator, IntoIterator, next, into_iter};
 // From one value up to, not including, another (the library
 // specification's §3); of whole numbers, what is iterated.
 pub struct Range<T> { pub start: T, pub end: T }
-pub fn range(from: Int, to: Int) -> Range<Int> { Range { start: from, end: to } }
-impl Iterator for Range<Int> {
-    type Item = Int;
-    fn next(r: &mut Range<Int>) -> Option<Int> { if(r.start < r.end) { let v = r.start; r.start = v + 1; Some(v) } else { None } }
+pub fn range(from: i64, to: i64) -> Range<i64> { Range { start: from, end: to } }
+impl Iterator for Range<i64> {
+    type Item = i64;
+    fn next(r: &mut Range<i64>) -> Option<i64> { if(r.start < r.end) { let v = r.start; r.start = v + 1; Some(v) } else { None } }
 }
 
 
@@ -17,7 +17,7 @@ impl Iterator for Range<Int> {
 // An array's elements given away, first to last: their bytes moved to memory
 // of their own, the array let go of without being destroyed, each element
 // read out as it comes and the rest destroyed with the iterator.
-pub struct ArrayIntoIter<T> { at: *mut T, len: Int, next: Int }
+pub struct ArrayIntoIter<T> { at: *mut T, len: i64, next: i64 }
 impl<T, N> IntoIterator for [T; N] where T: Use<[1, 1]> {
     type Iter = ArrayIntoIter<T>;
     fn into_iter(a: [T; N]) -> ArrayIntoIter<T> {
@@ -33,7 +33,7 @@ impl<T, N> IntoIterator for [T; N] where T: Use<[1, 1]> {
         }
     }
 }
-fn array_slot<T>(at: *mut T, i: Int) -> usize { usize_of(usize_bits(ptr_mut_address(at)) + i * usize_bits(size_of_at(at))) }
+fn array_slot<T>(at: *mut T, i: i64) -> usize { usize_of(usize_bits(ptr_mut_address(at)) + i * usize_bits(size_of_at(at))) }
 impl<T> Iterator for ArrayIntoIter<T> {
     type Item = T;
     fn next(it: &mut ArrayIntoIter<T>) -> Option<T> {
@@ -65,8 +65,8 @@ pub fn for_each<I: Iterator, e: EffectRow>(it: &mut I, f: fn(I::Item) -> () / {|
 }
 
 // How many values are left; they are let go.
-pub fn count<I: Iterator>(it: &mut I) -> Int where I: Use<[1, 1]> { count_from(it, 0) }
-fn count_from<I: Iterator>(it: &mut I, n: Int) -> Int where I: Use<[1, 1]> {
+pub fn count<I: Iterator>(it: &mut I) -> i64 where I: Use<[1, 1]> { count_from(it, 0) }
+fn count_from<I: Iterator>(it: &mut I, n: i64) -> i64 where I: Use<[1, 1]> {
     match(next(it)) {
         Some(_) => tail count_from(it, n + 1),
         None => n
@@ -109,7 +109,7 @@ pub fn filter<I: Iterator>(it: I, keep: for<'a> fn(&'a I::Item) -> Bool) -> Filt
 }
 
 // The first so many values.
-pub struct Take<I, A> { inner: I, left: Int }
+pub struct Take<I, A> { inner: I, left: i64 }
 impl<I, A> Iterator for Take<I, A> where I: Iterator<Item = A> {
     type Item = A;
     fn next(it: &mut Take<I, A>) -> Option<A> {
@@ -119,12 +119,12 @@ impl<I, A> Iterator for Take<I, A> where I: Iterator<Item = A> {
         }
     }
 }
-pub fn take<I: Iterator>(it: I, n: Int) -> Take<I, I::Item> where I: Use<[1, 1]> {
+pub fn take<I: Iterator>(it: I, n: i64) -> Take<I, I::Item> where I: Use<[1, 1]> {
     Take { inner: it, left: n }
 }
 
 // All but the first so many values.
-pub struct Skip<I, A> { inner: I, left: Int }
+pub struct Skip<I, A> { inner: I, left: i64 }
 impl<I, A> Iterator for Skip<I, A> where I: Iterator<Item = A> {
     type Item = A;
     fn next(it: &mut Skip<I, A>) -> Option<A> {
@@ -137,15 +137,15 @@ impl<I, A> Iterator for Skip<I, A> where I: Iterator<Item = A> {
         }
     }
 }
-pub fn skip<I: Iterator>(it: I, n: Int) -> Skip<I, I::Item> where I: Use<[1, 1]> {
+pub fn skip<I: Iterator>(it: I, n: i64) -> Skip<I, I::Item> where I: Use<[1, 1]> {
     Skip { inner: it, left: n }
 }
 
 // Each value with its place, counted from zero.
-pub struct Enumerate<I, A> { inner: I, at: Int }
+pub struct Enumerate<I, A> { inner: I, at: i64 }
 impl<I, A> Iterator for Enumerate<I, A> where I: Iterator<Item = A> {
-    type Item = (Int, A);
-    fn next(it: &mut Enumerate<I, A>) -> Option<(Int, A)> {
+    type Item = (i64, A);
+    fn next(it: &mut Enumerate<I, A>) -> Option<(i64, A)> {
         match(next(&mut it.inner)) {
             Some(x) =>
                 let i = it.at;
@@ -213,7 +213,7 @@ pub fn find_map<I: Iterator, B, e: EffectRow>(it: &mut I, f: fn(I::Item) -> Opti
 }
 
 // The value so many further on.
-pub fn nth<I: Iterator>(it: &mut I, n: Int) -> Option<I::Item> where I: Use<[1, 1]> {
+pub fn nth<I: Iterator>(it: &mut I, n: i64) -> Option<I::Item> where I: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => if(n <= 0) { Some(x) } else { tail nth(it, n - 1) },
         None => None
@@ -221,8 +221,8 @@ pub fn nth<I: Iterator>(it: &mut I, n: Int) -> Option<I::Item> where I: Use<[1, 
 }
 
 // The whole numbers left, added up, and multiplied.
-pub fn sum<I: Iterator<Item = Int>>(it: &mut I) -> Int { fold(it, 0, { (a, x) => a + x }) }
-pub fn product<I: Iterator<Item = Int>>(it: &mut I) -> Int { fold(it, 1, { (a, x) => a * x }) }
+pub fn sum<I: Iterator<Item = i64>>(it: &mut I) -> i64 { fold(it, 0, { (a, x) => a + x }) }
+pub fn product<I: Iterator<Item = i64>>(it: &mut I) -> i64 { fold(it, 1, { (a, x) => a * x }) }
 
 // Whether some value left passes a test, and whether every one does: each
 // stops at the first that settles it.
@@ -240,8 +240,8 @@ pub fn all<I: Iterator, e: EffectRow>(it: &mut I, test: fn(I::Item) -> Bool / {|
 }
 
 // Where the first value left that passes a test is, counting from here.
-pub fn position<I: Iterator, e: EffectRow>(it: &mut I, test: fn(I::Item) -> Bool / {| e}) -> Option<Int> / {| e} where I: Use<[1, 1]> { position_from(it, test, 0) }
-fn position_from<I: Iterator, e: EffectRow>(it: &mut I, test: fn(I::Item) -> Bool / {| e}, at: Int) -> Option<Int> / {| e} where I: Use<[1, 1]> {
+pub fn position<I: Iterator, e: EffectRow>(it: &mut I, test: fn(I::Item) -> Bool / {| e}) -> Option<i64> / {| e} where I: Use<[1, 1]> { position_from(it, test, 0) }
+fn position_from<I: Iterator, e: EffectRow>(it: &mut I, test: fn(I::Item) -> Bool / {| e}, at: i64) -> Option<i64> / {| e} where I: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => if(test(x)) { Some(at) } else { tail position_from(it, test, at + 1) },
         None => None

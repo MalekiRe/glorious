@@ -34,13 +34,13 @@ use core::option::{is_some, is_none};
 use ecs::{App, World, Entity, Commands, Query, Disabled, HiddenBy, ChildOf, With, MayHave};
 
 struct Update
-struct Hp(Int)
-struct Seen(Int)
+struct Hp(i64)
+struct Seen(i64)
 
 fn count_hp(q: &mut Query<(&Hp,), ()>, seen: &mut Seen) { seen.0 = q.count() }
-fn count_all<S>(world: &mut World<S>) -> Int where S: ecs::Get<Hp>, S: ecs::Get<Disabled>, S: ecs::Hidden<(&Hp,), (MayHave<Disabled>,)> { world.query_filtered<(&Hp,), (MayHave<Disabled>,)>().count() }
-fn count_seen<S>(world: &mut World<S>) -> Int where S: ecs::Get<Hp>, S: ecs::Hidden<(&Hp,), ()> { world.query<(&Hp,)>().count() }
-fn seen_of<S>(world: &World<S>) -> Int where S: ecs::Holds<Seen> { match(world.resource<Seen>()) { Some(s) => s.0, None => 0 - 1 } }
+fn count_all<S>(world: &mut World<S>) -> i64 where S: ecs::Get<Hp>, S: ecs::Get<Disabled>, S: ecs::Hidden<(&Hp,), (MayHave<Disabled>,)> { world.query_filtered<(&Hp,), (MayHave<Disabled>,)>().count() }
+fn count_seen<S>(world: &mut World<S>) -> i64 where S: ecs::Get<Hp>, S: ecs::Hidden<(&Hp,), ()> { world.query<(&Hp,)>().count() }
+fn seen_of<S>(world: &World<S>) -> i64 where S: ecs::Holds<Seen> { match(world.resource<Seen>()) { Some(s) => s.0, None => 0 - 1 } }
 
 fn hide_root<S>(commands: &mut Commands<S>, q: &mut Query<(Entity, &Hp), ()>) where S: ecs::Get<ecs::Sources<ChildOf>>, S: ecs::Get<Disabled>, S: ecs::Get<HiddenBy> {
     q.for_each() { e, h => if(h.0 == 0) { commands.disable_subtree<ChildOf>(e) } else { () }; }
@@ -52,7 +52,7 @@ struct Tally(std::thread::AtomicInt)
 fn visible(q: &mut Query<(&Hp,), ()>, tally: &Tally) { discard(std::thread::fetch_add(&tally.0, q.count())) }
 fn hidden(q: &mut Query<(&Hp,), (With<Disabled>,)>, tally: &Tally) { discard(std::thread::fetch_add(&tally.0, 10 * q.count())) }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().register<Hp>().register<Disabled>().insert_resource(Seen(0)).add_systems(Update, count_hp).build();
     let a = app.world.spawn_bundle((Hp(1),));
     discard(app.world.spawn_bundle((Hp(2),)));

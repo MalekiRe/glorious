@@ -1,7 +1,9 @@
 # The ABI, generation 3 (decided, being built)
 
-The design decided for the next ABI; when it is built it replaces
-`docs/abi.md` (generation 2).
+The design decided for the next ABI. Generation 2 (the interpreter's
+32-byte values shared with compiled code, and the x86-64 and LLVM back ends
+built on them) is retired; native code is built from the typed Core
+(`Glorious/Native.lean`), and the interpreter keeps its values to itself.
 It is the ABI of specification §17 taken whole: one layout and one calling
 convention for every engine (the interpreter, the LLVM backend, the x86-64
 backend if it stays) and for the outside (C, other languages, separately
@@ -174,7 +176,7 @@ Few, and none on the path of an ordinary instruction or call:
    status, adapters.
 4. The LLVM backend from typed bytecode, with SSA locals and the
    convention above. The x86-64 backend is updated or retired.
-5. `docs/abi.md` and `docs/bytecode.md` replaced; spec §17.6 conformance
+5. `docs/bytecode.md` replaced; spec §17.6 conformance
    tests (cross-engine calls through shared memory, mutation seen both
    ways, borrowed and owned returns, callbacks, destructor identity,
    zero-sized residents, an incompatible descriptor refused).

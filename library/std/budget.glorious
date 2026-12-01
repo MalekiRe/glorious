@@ -1,22 +1,22 @@
 // What a piece of work may use, counted: steps, memory, depth; and a log of
 // what to undo, as the library specification has them (25.2, 25.3). Amounts
-// are `Int`.
+// are `i64`.
 
 use std::vec::{Vec};
 use std::value::{Rejected};
 pub use std::error::{MarkError};
 
 pub enum BudgetKind { Steps, Depth, Memory, Diagnostics, Items }
-pub struct BudgetExceeded { pub kind: BudgetKind, pub requested: Int, pub remaining: Int }
+pub struct BudgetExceeded { pub kind: BudgetKind, pub requested: i64, pub remaining: i64 }
 
 // Steps that may still be taken.
-pub struct StepBudget { left: Int }
+pub struct StepBudget { left: i64 }
 
 impl StepBudget {
-    pub fn new(limit: Int) -> Self { Self { left: if(limit < 0) { 0 } else { limit } } }
-    pub fn remaining(b: &Self) -> Int { b.left }
+    pub fn new(limit: i64) -> Self { Self { left: if(limit < 0) { 0 } else { limit } } }
+    pub fn remaining(b: &Self) -> i64 { b.left }
     // So many taken, or none of them if that is more than are left.
-    pub fn charge(b: &mut Self, steps: Int) -> Result<(), BudgetExceeded> {
+    pub fn charge(b: &mut Self, steps: i64) -> Result<(), BudgetExceeded> {
         if(steps < 0 or { steps > b.left }) { Err(BudgetExceeded { kind: BudgetKind::Steps, requested: steps, remaining: b.left }) }
         else { b.left = b.left - steps; Ok(()) }
     }
@@ -24,16 +24,16 @@ impl StepBudget {
 
 // Memory that may still be asked for. What is asked for is held as a
 // charge, which has to be given back to the budget it came from.
-pub struct MemoryBudget { left: Int, out: Int, id: Int }
-pub struct MemoryCharge { bytes: Int, of: Int }
+pub struct MemoryBudget { left: i64, out: i64, id: i64 }
+pub struct MemoryCharge { bytes: i64, of: i64 }
 impl Use<[1, 1]> for MemoryCharge {}
 
 impl MemoryBudget {
     // (`id` tells this budget's charges from another's: a release checks it.)
-    pub fn new(limit: Int) -> Self { Self { left: if(limit < 0) { 0 } else { limit }, out: 0, id: 0 } }
-    pub fn named(limit: Int, id: Int) -> Self { Self { left: if(limit < 0) { 0 } else { limit }, out: 0, id: id } }
-    pub fn remaining(b: &Self) -> Int { b.left }
-    pub fn charge(b: &mut Self, bytes: Int) -> Result<MemoryCharge, BudgetExceeded> {
+    pub fn new(limit: i64) -> Self { Self { left: if(limit < 0) { 0 } else { limit }, out: 0, id: 0 } }
+    pub fn named(limit: i64, id: i64) -> Self { Self { left: if(limit < 0) { 0 } else { limit }, out: 0, id: id } }
+    pub fn remaining(b: &Self) -> i64 { b.left }
+    pub fn charge(b: &mut Self, bytes: i64) -> Result<MemoryCharge, BudgetExceeded> {
         if(bytes < 0 or { bytes > b.left }) { Err(BudgetExceeded { kind: BudgetKind::Memory, requested: bytes, remaining: b.left }) }
         else { b.left = b.left - bytes; b.out = b.out + bytes; Ok(MemoryCharge { bytes: bytes, of: b.id }) }
     }
@@ -49,14 +49,14 @@ impl MemoryBudget {
 
 // How deep work may still go. Going in gives a permit, which has to be
 // given back on the way out, the last given first.
-pub struct DepthBudget { limit: Int, depth: Int, id: Int }
-pub struct DepthPermit { level: Int, of: Int }
+pub struct DepthBudget { limit: i64, depth: i64, id: i64 }
+pub struct DepthPermit { level: i64, of: i64 }
 impl Use<[1, 1]> for DepthPermit {}
 
 impl DepthBudget {
-    pub fn new(limit: Int) -> Self { Self { limit: if(limit < 0) { 0 } else { limit }, depth: 0, id: 0 } }
-    pub fn named(limit: Int, id: Int) -> Self { Self { limit: if(limit < 0) { 0 } else { limit }, depth: 0, id: id } }
-    pub fn depth(b: &Self) -> Int { b.depth }
+    pub fn new(limit: i64) -> Self { Self { limit: if(limit < 0) { 0 } else { limit }, depth: 0, id: 0 } }
+    pub fn named(limit: i64, id: i64) -> Self { Self { limit: if(limit < 0) { 0 } else { limit }, depth: 0, id: id } }
+    pub fn depth(b: &Self) -> i64 { b.depth }
     pub fn enter(b: &mut Self) -> Result<DepthPermit, BudgetExceeded> {
         if(b.depth >= b.limit) { Err(BudgetExceeded { kind: BudgetKind::Depth, requested: 1, remaining: 0 }) }
         else { b.depth = b.depth + 1; Ok(DepthPermit { level: b.depth, of: b.id }) }
@@ -79,10 +79,10 @@ pub effect RequestControl { poll() -> ControlSignal }
 // Records of what was done, to undo back to a mark. It does not know what
 // undoing one is: it gives the records back, the last made first.
 pub struct UndoLog<T> { records: Vec<T> }
-pub struct UndoMark { length: Int }
+pub struct UndoMark { length: i64 }
 
 // So many of the last records taken off, the last made first.
-fn last_onto<T>(items: &mut Vec<T>, count: Int, taken: &mut Vec<T>) where T: Use<[1, 1]> {
+fn last_onto<T>(items: &mut Vec<T>, count: i64, taken: &mut Vec<T>) where T: Use<[1, 1]> {
     if(count <= 0) { () } else {
         match(Vec::pop(items)) {
             Some(last) => Vec::push(taken, last); tail last_onto(items, count - 1, taken),
@@ -93,7 +93,7 @@ fn last_onto<T>(items: &mut Vec<T>, count: Int, taken: &mut Vec<T>) where T: Use
 
 impl<T> UndoLog<T> {
     pub fn new() -> Self { Self { records: Vec::new() } }
-    pub fn len(log: &Self) -> Int { Vec::len(&log.records) }
+    pub fn len(log: &Self) -> i64 { Vec::len(&log.records) }
     pub fn mark(log: &Self) -> UndoMark { UndoMark { length: Vec::len(&log.records) } }
     pub fn push(log: &mut Self, item: T) where T: Use<[1, 1]> { Vec::push(&mut log.records, item) }
     // The records since a mark, the last made first, for undoing.

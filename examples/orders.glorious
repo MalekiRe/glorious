@@ -14,13 +14,13 @@ use std::vec::{collect};
 use std::map::{Map};
 use std::fmt::{Display, format};
 
-struct Order { customer: &'static str, item: &'static str, cents: Int, count: Int }
+struct Order { customer: &'static str, item: &'static str, cents: i64, count: i64 }
 
-trait Priced { fn total(&Self) -> Int }
-impl Priced for Order { fn total(o: &Order) -> Int { o.cents * o.count } }
+trait Priced { fn total(&Self) -> i64 }
+impl Priced for Order { fn total(o: &Order) -> i64 { o.cents * o.count } }
 
 // A sum of money, written with its pence.
-struct Money(Int)
+struct Money(i64)
 impl Add for Money { type Output = Money; fn +(a: Money, b: Money) -> Money { Money(a.0 + b.0) } }
 fn shown(m: Money) -> String {
     let pence = m.0 % 100;
@@ -28,12 +28,12 @@ fn shown(m: Money) -> String {
 }
 
 // A ledger: closing it is said, once, however it is let go.
-struct Ledger { name: &'static str, lines: Int }
+struct Ledger { name: &'static str, lines: i64 }
 impl Drop for Ledger { fn drop(l: &mut Ledger) { say(String::from("closed ") + l.name + " after " + l.lines.to_string().as_str() + " lines") } }
 
 fn record(ledger: &mut Ledger, text: String) { say(text); ledger.lines = ledger.lines + 1; }
 
-fn totals(orders: &Vec<Order>, i: Int, so_far: Map<&'static str, Int>) -> Map<&'static str, Int> {
+fn totals(orders: &Vec<Order>, i: i64, so_far: Map<&'static str, i64>) -> Map<&'static str, i64> {
     match(element(orders, i)) {
         None => so_far,
         Some(order) =>
@@ -42,11 +42,11 @@ fn totals(orders: &Vec<Order>, i: Int, so_far: Map<&'static str, Int>) -> Map<&'
     }
 }
 
-fn largest<T: Priced>(items: &Vec<T>, i: Int, best: Int) -> Int {
+fn largest<T: Priced>(items: &Vec<T>, i: i64, best: i64) -> i64 {
     match(element(items, i)) { Some(item) => largest(items, i + 1, if(total(item) > best) { total(item) } else { best }), None => best }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let orders = Vec::from_array([
         Order { customer: "ada", item: "pen", cents: 120, count: 3 },
         Order { customer: "bo", item: "ink", cents: 450, count: 1 },

@@ -13,8 +13,8 @@ mod ecs;
 use ecs::{App, World, Entity, Query, Relation, OneToMany, Acyclic, To};
 
 struct Update
-struct Local(Int)
-struct Global(Int)
+struct Local(i64)
+struct Global(i64)
 struct Attached
 impl Relation for Attached { type Kind = OneToMany; }
 // (A query cascades only through a relation without cycles, upstream's
@@ -29,9 +29,9 @@ fn propagate(tree: &mut Query<(To<Attached, (&Global,)>, (&Local, &mut Global))>
     }
 }
 
-fn global<S>(world: &World<S>, e: Entity) -> Int where S: ecs::Get<Global> { match(world.get<Global>(e)) { Some(g) => g.0, None => 0 - 1 } }
+fn global<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Global> { match(world.get<Global>(e)) { Some(g) => g.0, None => 0 - 1 } }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().relation<Attached>().register<Local>().register<Global>().add_systems(Update, propagate).build();
     // (Children spawned before their parents: plain iteration would see
     // stale parents.)

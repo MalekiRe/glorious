@@ -63,7 +63,7 @@ fn run<F>(main_task: F) where F: Fn<(), Output = (), Effects = {Task}>, F: Retur
     run_task(&mut queue, main_task)
 }
 
-fn worker<T>(name: T, steps: Int) -> () / {Task} {
+fn worker<T>(name: T, steps: i64) -> () / {Task} {
     let mut i = 0;
     while({ i < steps }) {
         print((name, i));

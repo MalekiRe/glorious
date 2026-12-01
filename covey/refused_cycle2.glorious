@@ -13,7 +13,7 @@ impl Use<[0, *]> for Carried {}
 impl Acyclic for Carried {}
 impl Fragmenting for Carried {}
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().relation<Carried>().build().into_world();
     let a = world.spawn_bundle(());
     let b = world.spawn_bundle((Carried.to(a),));

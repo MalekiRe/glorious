@@ -6,7 +6,7 @@ fn main() -> Bool { unsafe { say(abs(0 - 5i32)); getpid() > 0i32 } }
 Ok(())
 #### case
 extern "C" { fn malloc(n: usize) -> usize; fn free(p: usize); fn strlen(s: usize) -> usize; fn puts(s: usize) -> i32; }
-fn main() -> Int { unsafe { let p = malloc(6usize); ptr_write(p, 8, 72); ptr_write(p + 1usize, 8, 105); ptr_write(p + 2usize, 8, 0); puts(p); say(strlen(p)); say(ptr_read(p + 1usize, 8)); ptr_write(p, 32, 0 - 2); say(ptr_read(p, 32)); say(ptr_read(p, -32)); free(p); 0 } }
+fn main() -> i64 { unsafe { let p = malloc(6usize); ptr_write(p, 8, 72); ptr_write(p + 1usize, 8, 105); ptr_write(p + 2usize, 8, 0); puts(p); say(strlen(p)); say(ptr_read(p + 1usize, 8)); ptr_write(p, 32, 0 - 2); say(ptr_read(p, 32)); say(ptr_read(p, -32)); free(p); 0 } }
 #### expect
 Hi
 2
@@ -29,34 +29,34 @@ true
 #### case
 #### Floats are given to C and taken from it where C keeps floats.
 extern "C" { fn sqrt(x: f64) -> f64; fn pow(x: f64, y: f64) -> f64; }
-fn main() -> Int { unsafe { say(sqrt(2.0)); say(pow(2.0, 10.0)); 0 } }
+fn main() -> i64 { unsafe { say(sqrt(2.0)); say(pow(2.0, 10.0)); 0 } }
 #### expect
 1.4142135623730951
 1024.0
 0
 #### case
 extern "C" { fn sqrtf(x: f32) -> f32; }
-fn main() -> Int { unsafe { say(sqrtf(9.0f32)); 0 } }
+fn main() -> i64 { unsafe { say(sqrtf(9.0f32)); 0 } }
 #### expect
 3.0
 0
 #### case
 #### Addresses: `*const T` and `*mut T`.
 extern "C" { fn strlen(s: *const u8) -> usize; fn malloc(n: usize) -> *mut u8; fn free(p: *mut u8); }
-fn main() -> Int { unsafe { let p = malloc(8usize); ptr_write(ptr_mut_address(p), 8, 65); ptr_write(ptr_mut_address(p) + 1usize, 8, 0); let n = strlen(ptr_const(p)); free(p); say(n); 0 } }
+fn main() -> i64 { unsafe { let p = malloc(8usize); ptr_write(ptr_mut_address(p), 8, 65); ptr_write(ptr_mut_address(p) + 1usize, 8, 0); let n = strlen(ptr_const(p)); free(p); say(n); 0 } }
 #### expect
 1
 0
 #### case
 extern "C" { fn memset(p: *mut u8, c: i32, n: usize) -> *mut u8; fn malloc(n: usize) -> *mut u8; fn free(p: *mut u8); }
-fn main() -> Int { unsafe { let p = malloc(4usize); let q = memset(p, 7i32, 4usize); say(ptr_read(ptr_mut_address(q) + 3usize, 8)); free(p); 0 } }
+fn main() -> i64 { unsafe { let p = malloc(4usize); let q = memset(p, 7i32, 4usize); say(ptr_read(ptr_mut_address(q) + 3usize, 8)); free(p); 0 } }
 #### expect
 7
 0
 #### case
 #### C's names for its types.
 extern "C" { fn abs(n: c_int) -> c_int; }
-fn main() -> Int { unsafe { say(abs(0i32 - 7i32)); 0 } }
+fn main() -> i64 { unsafe { say(abs(0i32 - 7i32)); 0 } }
 #### expect
 7
 0
@@ -64,7 +64,7 @@ fn main() -> Int { unsafe { say(abs(0i32 - 7i32)); 0 } }
 use std::c::{c_int, c_long};
 extern "C" { fn labs(n: c_long) -> c_long; fn abs(n: c_int) -> c_int; }
 fn twice(n: c_int) -> c_int { n + n }
-fn main() -> Int { unsafe { say(labs(0 - 9)); say(twice(abs(0i32 - 4i32))); 0 } }
+fn main() -> i64 { unsafe { say(labs(0 - 9)); say(twice(abs(0i32 - 4i32))); 0 } }
 #### expect
 9
 8
@@ -73,7 +73,7 @@ fn main() -> Int { unsafe { say(labs(0 - 9)); say(twice(abs(0i32 - 4i32))); 0 } 
 #### Whole numbers and floats together, to a function that takes any number of them.
 extern "C" { fn ldexp(x: f64, e: i32) -> f64; fn snprintf(buf: *mut u8, n: usize, fmt: *const u8, x: f64, k: i32) -> i32; fn malloc(n: usize) -> *mut u8; fn free(p: *mut u8); fn puts(s: *const u8) -> i32; }
 use std::c::{c_string};
-fn main() -> Int { unsafe { say(ldexp(1.5, 4i32)); let buf = malloc(64usize); let fmt = c_string("%.3f and %d"); let n = snprintf(buf, 64usize, ptr_at(fmt), 3.14159, 42i32); puts(ptr_const(buf)); free(buf); say(n); 0 } }
+fn main() -> i64 { unsafe { say(ldexp(1.5, 4i32)); let buf = malloc(64usize); let fmt = c_string("%.3f and %d"); let n = snprintf(buf, 64usize, ptr_at(fmt), 3.14159, 42i32); puts(ptr_const(buf)); free(buf); say(n); 0 } }
 #### expect
 24.0
 3.142 and 42
@@ -82,8 +82,8 @@ fn main() -> Int { unsafe { say(ldexp(1.5, 4i32)); let buf = malloc(64usize); le
 #### case
 #### C calls back: a function, and a block that holds a value.
 extern "C" { fn qsort(base: usize, n: usize, size: usize, cmp: usize); fn malloc(n: usize) -> usize; fn free(p: usize); }
-fn order(a: usize, b: usize) -> Int { unsafe { let x = ptr_read(a, 64); let y = ptr_read(b, 64); if(x < y) { 0 - 1 } else { if(x > y) { 1 } else { 0 } } } }
-fn main() -> Int { unsafe {
+fn order(a: usize, b: usize) -> i64 { unsafe { let x = ptr_read(a, 64); let y = ptr_read(b, 64); if(x < y) { 0 - 1 } else { if(x > y) { 1 } else { 0 } } } }
+fn main() -> i64 { unsafe {
     let p = malloc(40usize);
     ptr_write(p, 64, 30); ptr_write(p + 8usize, 64, 10); ptr_write(p + 16usize, 64, 50); ptr_write(p + 24usize, 64, 20); ptr_write(p + 32usize, 64, 40);
     let cmp = c_callback(order, 2);
@@ -97,7 +97,7 @@ fn main() -> Int { unsafe {
 0
 #### case
 extern "C" { fn qsort(base: usize, n: usize, size: usize, cmp: usize); fn malloc(n: usize) -> usize; fn free(p: usize); }
-fn main() -> Int { unsafe {
+fn main() -> i64 { unsafe {
     let p = malloc(24usize);
     ptr_write(p, 64, 3); ptr_write(p + 8usize, 64, 1); ptr_write(p + 16usize, 64, 2);
     let sign = 0 - 1;
@@ -115,8 +115,8 @@ fn main() -> Int { unsafe {
 #### seen, and what each gave is joined.
 use std::thread::{spawn_os, join_os, AtomicInt, fetch_add, load, Mutex, lock, share};
 use std::vec::{Vec};
-fn sum_range(from: Int, to: Int) -> Int { let mut s = 0; let mut i = from; while({ i < to }) { s = s + i; i = i + 1 }; s }
-fn main() -> Int {
+fn sum_range(from: i64, to: i64) -> i64 { let mut s = 0; let mut i = from; while({ i < to }) { s = s + i; i = i + 1 }; s }
+fn main() -> i64 {
     let counter = AtomicInt::new(0);
     let total = Mutex::new(0);
     let mut threads = Vec::new();
@@ -125,7 +125,7 @@ fn main() -> Int {
         let c = share(&counter);
         let m = share(&total);
         let from = k * 1000;
-        threads.push(spawn_os(fn() -> Int { let c2 = c; let m2 = m; let mut i = 0; while({ i < 500 }) { lock(&m2, fn(n: &mut Int) { *n = *n + 1 }); i = i + 1 }; discard(fetch_add(&c2, 1)); sum_range(from, from + 1000) }));
+        threads.push(spawn_os(fn() -> i64 { let c2 = c; let m2 = m; let mut i = 0; while({ i < 500 }) { lock(&m2, fn(n: &mut i64) { *n = *n + 1 }); i = i + 1 }; discard(fetch_add(&c2, 1)); sum_range(from, from + 1000) }));
         k = k + 1
     };
     let mut sum = 0;
@@ -133,7 +133,7 @@ fn main() -> Int {
     while({ ts.len() > 0 }) { sum = sum + join_os(ts.remove(0).unwrap()) };
     say(sum);
     say(load(&counter));
-    say(lock(&total, fn(n: &mut Int) -> Int { *n }));
+    say(lock(&total, fn(n: &mut i64) -> i64 { *n }));
     0
 }
 #### expect
@@ -144,7 +144,7 @@ fn main() -> Int {
 #### case
 #### What a program asks of the machine it runs on is effects, which `run_host` answers with the operating system.
 use std::host::{run_host, println, read_text, write_text, env, now, monotonic, random_bytes, current_dir, args};
-fn main() -> Int { run_host({
+fn main() -> i64 { run_host({
     println("hello, host");
     let wrote = write_text("/tmp/glorious-host-test.txt", "one\ntwo\n");
     let back = read_text("/tmp/glorious-host-test.txt");
@@ -176,7 +176,7 @@ started
 use std::io::{println};
 use std::fs::{read_text, write_text};
 use std::host::{run_host};
-fn main() -> Int { run_host({ write_text("/tmp/glorious-ns-test.txt", "names"); match(read_text("/tmp/glorious-ns-test.txt")) { Ok(t) => println(t.as_str()), Err(_) => println("?") }; 0 }) }
+fn main() -> i64 { run_host({ write_text("/tmp/glorious-ns-test.txt", "names"); match(read_text("/tmp/glorious-ns-test.txt")) { Ok(t) => println(t.as_str()), Err(_) => println("?") }; 0 }) }
 #### expect
 names
 0
@@ -187,7 +187,7 @@ struct Timespec { sec: i64, nsec: i64 }
 #[repr(C)]
 struct Mixed { a: u8, b: i32, c: f64, d: u16 }
 extern "C" { fn malloc(n: usize) -> usize; fn free(p: usize); fn clock_gettime(clock: i32, at: usize) -> i32; }
-fn main() -> Int { unsafe {
+fn main() -> i64 { unsafe {
     say(Mixed::c_size());
     let p = malloc(Mixed::c_size());
     Mixed::c_write(Mixed { a: 7u8, b: 0i32 - 5i32, c: 2.5, d: 65535u16 }, p);
@@ -213,17 +213,17 @@ true
 #### case
 #### Memory that has to be given back: an `Allocation` is borrowed for its address and then released.
 use std::ffi::{Layout, Allocation, allocate, write_bytes, read_bytes};
-fn sum_at(at: usize) -> Int {
+fn sum_at(at: usize) -> i64 {
     unsafe { write_bytes(at, &[1u8, 2u8, 3u8]) };
     let back = unsafe { read_bytes(at, 3) };
     int(*element_at(&back, 0)) + int(*element_at(&back, 1)) + int(*element_at(&back, 2))
 }
-fn work(memory: Allocation) -> Int {
+fn work(memory: Allocation) -> i64 {
     let n = sum_at(Allocation::as_ptr(&memory));
     Allocation::release(memory);
     n
 }
-fn main() -> Int {
+fn main() -> i64 {
     match(Layout::from_size_align(16, 8)) {
         Ok(layout) => match(allocate(layout)) { Ok(memory) => work(memory), Err(_) => 0 - 1 },
         Err(_) => 0 - 2
@@ -236,7 +236,7 @@ fn main() -> Int {
 use std::stream::{Write, Stdout, MemoryCursor, write_str};
 use std::host::{run_host};
 fn greet<W: Write>(w: &mut W) / { | <W as Write>::Effects } { write_str(w, "hi from a stream\n"); () }
-fn main() -> Int {
+fn main() -> i64 {
     let mut memory = MemoryCursor::new([]);
     greet(&mut memory);
     let n = len(MemoryCursor::into_inner(memory));
@@ -247,16 +247,16 @@ hi from a stream
 #### case
 #### The same with the release written as a cleanup, before the memory is used.
 use std::ffi::{Layout, Allocation, allocate, write_bytes, read_bytes};
-fn sum_at(at: usize) -> Int {
+fn sum_at(at: usize) -> i64 {
     unsafe { write_bytes(at, &[1u8, 2u8, 3u8]) };
     let back = unsafe { read_bytes(at, 3) };
     int(*element_at(&back, 0)) + int(*element_at(&back, 1)) + int(*element_at(&back, 2))
 }
-fn work(memory: Allocation) -> Int {
+fn work(memory: Allocation) -> i64 {
     defer { Allocation::release(memory); }
     sum_at(Allocation::as_ptr(&memory))
 }
-fn main() -> Int {
+fn main() -> i64 {
     match(Layout::from_size_align(16, 8)) {
         Ok(layout) => match(allocate(layout)) { Ok(memory) => work(memory), Err(_) => 0 - 1 },
         Err(_) => 0 - 2
@@ -269,7 +269,7 @@ fn main() -> Int {
 use std::stream::{Read, Write, MemoryCursor, read, write, write_str, read_to_end};
 use std::host::{IoError, run_host};
 use std::stream::{Stdout};
-fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: Int) -> Result<Int, IoError>
+fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: i64) -> Result<i64, IoError>
     / { | <R as Read>::Effects, <W as Write>::Effects } {
     match(read(reader, 4)) {
         Ok(got) =>
@@ -278,7 +278,7 @@ fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: Int) -> Result<
         Err(e) => Err(e)
     }
 }
-fn main() -> Int {
+fn main() -> i64 {
     let mut from = MemoryCursor::new([]);
     write_str(&mut from, "0123456789");
     run_host({ let mut to = Stdout; match(copy(&mut from, &mut to, 0)) { Ok(n) => n, Err(_) => 0 - 1 } }) }
@@ -288,7 +288,7 @@ fn main() -> Int {
 #### `copy_stream`, up to a limit, and then onto the host's output.
 use std::stream::{MemoryCursor, Stdout, write_str, copy_stream};
 use std::host::{run_host};
-fn main() -> Int {
+fn main() -> i64 {
     let mut from = MemoryCursor::new([]);
     write_str(&mut from, "copied across\n");
     let mut to = MemoryCursor::new([]);
@@ -302,7 +302,7 @@ copied606
 use std::stream::{Read, Write, MemoryCursor, read, write, write_str, read_to_end};
 use std::host::{IoError, run_host};
 use std::stream::{Stdout};
-fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: Int) -> Result<Int, IoError>
+fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: i64) -> Result<i64, IoError>
     / { | <R as Read>::Effects, <W as Write>::Effects } {
     match(read(reader, 4)) {
         Ok(got) =>
@@ -311,8 +311,8 @@ fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: Int) -> Result<
         Err(e) => Err(e)
     }
 }
-fn twice<A: Read, B: Write>(a: &mut A, b: &mut B) -> Int / { | <A as Read>::Effects, <B as Write>::Effects } { match(copy(a, b, 0)) { Ok(n) => n * 2, Err(_) => 0 } }
-fn main() -> Int {
+fn twice<A: Read, B: Write>(a: &mut A, b: &mut B) -> i64 / { | <A as Read>::Effects, <B as Write>::Effects } { match(copy(a, b, 0)) { Ok(n) => n * 2, Err(_) => 0 } }
+fn main() -> i64 {
     let mut from = MemoryCursor::new([]);
     write_str(&mut from, "0123456789");
     run_host({ let mut to = Stdout; twice(&mut from, &mut to) }) }
@@ -323,7 +323,7 @@ fn main() -> Int {
 use std::ffi::{CString, CStr, CStrError, NulError, c_bool_from_bool, bool_from_c_bool, null, ptr_is_null, ptr_add, ptr_write_bytes, ptr_copy, read_bytes, bytes_at, Layout, allocate, Allocation};
 use std::value::{Rejected};
 extern "C" { fn strlen(s: usize) -> usize; fn toupper(c: i32) -> i32; }
-fn main() -> Int {
+fn main() -> i64 {
     // A text given to C, and its bytes taken back.
     match(CString::from_str("hello")) {
         Err(_) => 0 - 1,

@@ -53,13 +53,13 @@ use std::vec::{map, sort};
 use std::vec::{Vec};
 
 struct Update
-struct Value(Int)
+struct Value(i64)
 struct Tag
 struct Gate
-struct Count(Int)
-struct Other(Int)
+struct Count(i64)
+struct Other(i64)
 
-fn values(q: &mut Query<(&Value,), (Changed<Value>,)>) -> Vec<Int> {
+fn values(q: &mut Query<(&Value,), (Changed<Value>,)>) -> Vec<i64> {
     let mut out = Vec::new();
     q.for_each() { (v,) => Vec::push(&mut out, v.0); };
     (sort(out))
@@ -167,7 +167,7 @@ fn cursors() {
 }
 
 // `parallel_writers_are_seen_exactly_once_by_readers_before_and_after_the_join`
-struct Seen { before: Int, after: Int }
+struct Seen { before: i64, after: i64 }
 fn count_before(q: &mut Query<(&Count,), (Changed<Count>,)>, seen: &mut Seen) { seen.before = seen.before + q.count() }
 fn add_a(a: &mut Single<(&mut Count,), ()>) { match(a.get_mut()) { Some((mut c,)) => c.0 = c.0 + 1;, None => () } }
 fn add_b(b: &mut Single<(&mut Other,), ()>) { match(b.get_mut()) { Some((mut o,)) => o.0 = o.0 + 1;, None => () } }
@@ -188,7 +188,7 @@ fn joined() {
     match(app.world.resource<Seen>()) { Some(seen) => say(seen.before); say(seen.after), None => () }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     skipped();
     say("--");
     composed();

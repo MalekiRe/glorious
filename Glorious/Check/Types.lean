@@ -33,7 +33,7 @@ instance : Hashable TyHead := ⟨fun h => hash h.id⟩
 /-- The head of a name every table has (`Syntax.builtinNames`). -/
 def TyHead.builtin (n : String) : TyHead := ⟨n, (Syntax.builtinId? n).getD 0⟩
 
-/-- The builtin heads, matched by their numbers alone: `Int`, how a
+/-- The builtin heads, matched by their numbers alone: `i64`, how a
 reference borrows (`&mut`, `&`), a lifetime's mark and that of what a
 function gives back at one, an array of so many, the prelude's numbers. -/
 @[expose, match_pattern] def TyHead.intH (n : String) : TyHead := ⟨n, 1⟩
@@ -76,7 +76,7 @@ def Rigid.shown : Rigid → String
 inductive Ty where
   /-- A type not yet known. -/
   | var (id : Nat)
-  /-- A named type: `Int`, a declared type applied to arguments, or a function's
+  /-- A named type: `i64`, a declared type applied to arguments, or a function's
   own type parameter. -/
   | con (name : TyHead) (args : List Ty)
   | tuple (args : List Ty)
@@ -124,7 +124,7 @@ structure Row where
   effs : List (TyHead × List Ty)
   tail : Option Nat
 
-def Ty.int : Ty := .con (.builtin "Int") []
+def Ty.int : Ty := .con (.builtin "i64") []
 
 def Ty.unit : Ty := .tuple []
 
@@ -290,7 +290,7 @@ structure OpSig where
   in the types above if it is a lifetime, none if it is a type. -/
   lifetimes : List (Option Nat) := []
   /-- The lifetimes of its own, written or not (`read<'a>(&'a Path)`,
-  `size(&Int)`): each performance and each arm has its own. -/
+  `size(&i64)`): each performance and each arm has its own. -/
   caps : List Nat := []
 
 /-- An effect: a variable for each of its parameters, a lifetime's standing
@@ -460,7 +460,7 @@ structure ImplDecl where
   methods : List Item
   /-- The function that makes it a value (`Syntax.implDictName`). -/
   dictFn : FnName
-  /-- The arguments it gives its trait, `impl From<Int> for ..`. -/
+  /-- The arguments it gives its trait, `impl From<i64> for ..`. -/
   targs : List Ty := []
   /-- The types its trait leaves to it, `type Item = ..`, which may mention
   its type parameters: each of those by name, as the variable in `pvars`. -/
@@ -507,7 +507,7 @@ structure Bound where
   owner : FnName
   pos : Option Syntax.Here
   /-- The arguments the trait is asked at, once the bound is one of an
-  implementation's own name (`Get<T>` at `Int`). -/
+  implementation's own name (`Get<T>` at `i64`). -/
   args : List Ty := []
 
 /-- Entries numbered from `base` on, in pieces of 64. Where the checker tries

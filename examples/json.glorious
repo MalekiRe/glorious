@@ -13,12 +13,12 @@ use std::vec::{Vec};
 fn pushed<T>(v: Vec<T>, x: T) -> Vec<T> { let mut v = v; v.push(x); v }
 use std::text::{join};
 
-enum Json { Null, Bool(Bool), Num(Int), Text(String), List(Vec<Json>), Object(Vec<(String, Json)>) }
+enum Json { Null, Bool(Bool), Num(i64), Text(String), List(Vec<Json>), Object(Vec<(String, Json)>) }
 
-struct ParseError { at: Int, wanted: &'static str }
+struct ParseError { at: i64, wanted: &'static str }
 
 // Where reading has got to in the text.
-struct Reader { chars: Vec<char>, at: Int }
+struct Reader { chars: Vec<char>, at: i64 }
 
 fn peek(r: &Reader) -> Option<char> { match(element(&r.chars, r.at)) { Some(c) => Some(*c), None => None } }
 
@@ -36,14 +36,14 @@ fn word(r: &mut Reader, text: &str, value: Json) -> Result<Json, ParseError> {
     if(matches(&*r, &letters, 0)) { r.at = r.at + len(letters); Ok(value) } else { Err(ParseError { at: r.at, wanted: "a value" }) }
 }
 
-fn matches(r: &Reader, letters: &Vec<char>, i: Int) -> Bool {
+fn matches(r: &Reader, letters: &Vec<char>, i: i64) -> Bool {
     match(element(letters, i)) {
         None => true,
         Some(c) => match(element(&r.chars, r.at + i)) { Some(d) => if(*c == *d) { matches(r, letters, i + 1) } else { false }, None => false }
     }
 }
 
-fn digits(r: &mut Reader, value: Int) -> Int {
+fn digits(r: &mut Reader, value: i64) -> i64 {
     match(peek(&*r)) {
         Some(c) => if('0' <= c and { c <= '9' }) { r.at = r.at + 1; digits(r, value * 10 + (int(c) - int('0'))) } else { value },
         None => value
@@ -133,10 +133,10 @@ fn written(j: &Json) -> String {
         &Json::Object(pairs) => String::from("{") + join(each_field(pairs, 0, Vec::new()), ", ").as_str() + "}"
     }
 }
-fn each(items: &Vec<Json>, i: Int, out: Vec<String>) -> Vec<String> {
+fn each(items: &Vec<Json>, i: i64, out: Vec<String>) -> Vec<String> {
     match(element(items, i)) { Some(item) => each(items, i + 1, pushed(out, written(item))), None => out }
 }
-fn each_field(pairs: &Vec<(String, Json)>, i: Int, out: Vec<String>) -> Vec<String> {
+fn each_field(pairs: &Vec<(String, Json)>, i: i64, out: Vec<String>) -> Vec<String> {
     match(element(pairs, i)) {
         Some(pair) => each_field(pairs, i + 1, pushed(out, String::from("\"") + pair.0.as_str() + "\": " + written(&pair.1).as_str())),
         None => out
@@ -147,7 +147,7 @@ fn each_field(pairs: &Vec<(String, Json)>, i: Int, out: Vec<String>) -> Vec<Stri
 fn get<'a>(j: &'a Json, name: &str) -> Option<&'a Json> {
     match(j) { &Json::Object(pairs) => find(pairs, name, 0), _ => None }
 }
-fn find<'a>(pairs: &'a Vec<(String, Json)>, name: &str, i: Int) -> Option<&'a Json> {
+fn find<'a>(pairs: &'a Vec<(String, Json)>, name: &str, i: i64) -> Option<&'a Json> {
     match(element(pairs, i)) {
         Some(pair) => if(pair.0.as_str() == name) { Some(&pair.1) } else { find(pairs, name, i + 1) },
         None => None
@@ -158,7 +158,7 @@ fn report(text: &str) -> String {
     match(parse(text)) { Ok(_) => String::from("fine"), Err(e) => String::from("1:") + (e.at + 1).to_string().as_str() + ": " + e.wanted }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     match(parse("{\"name\": \"glorious\", \"tags\": [\"a\", \"b\"], \"size\": 42, \"ok\": true, \"none\": null}")) {
         Err(e) => say(e.wanted); 0 - 1,
         Ok(doc) =>

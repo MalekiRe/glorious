@@ -23,7 +23,7 @@ private def reflectWhole (t : String) (width : Int) : String :=
   let bits := width.natAbs
   let (lo, hi) : Int × Int := if width < 0 then (0, (2 : Int) ^ bits - 1) else (-((2 : Int) ^ (bits - 1)), (2 : Int) ^ (bits - 1) - 1)
   let lit := fun (n : Int) => if n < 0 then s!"(0 - {-n})" else toString n
-  -- (Of one as wide as `Int` or wider: any whole number `Int` holds.)
+  -- (Of one as wide as `i64` or wider: any whole number `i64` holds.)
   let range := if bits >= 64 then "reflect_whole_any(text)" else s!"reflect_whole(text, {lit lo}, {lit hi})"
   s!"impl Reflect for {t} \{
     const INFO: TypeInfo = TypeInfo \{ name: \"{t}\", kind: KindWhole, public: true, variants: Vec::new() };

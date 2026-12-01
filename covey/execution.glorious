@@ -61,12 +61,12 @@ struct Prefix
 struct Fork
 struct Join
 
-struct Value(Int)
-struct Wide(Int)
-struct Calls(Int)
+struct Value(i64)
+struct Wide(i64)
+struct Calls(i64)
 
-fn bump(v: &mut Single<(&mut Value,), ()>, by: Int) { match(v.get_mut()) { Some((mut x,)) => x.0 = x.0 + by;, None => () } }
-fn value_of<S>(world: &World<S>) -> Int where S: ecs::Get<Value> {
+fn bump(v: &mut Single<(&mut Value,), ()>, by: i64) { match(v.get_mut()) { Some((mut x,)) => x.0 = x.0 + by;, None => () } }
+fn value_of<S>(world: &World<S>) -> i64 where S: ecs::Get<Value> {
     let mut out = 0 - 1;
     let es = ecs::entities(world);
     let mut i = 0;
@@ -102,7 +102,7 @@ fn not_(b: Bool) -> Bool { if(b) { false } else { true } }
 // resource, so they are apart.)
 struct Visits(std::thread::AtomicInt)
 fn visit(visits: &Visits) { discard(std::thread::fetch_add(&visits.0, 1)) }
-fn visits_of<S>(world: &World<S>) -> Int where S: ecs::Holds<Visits> { match(world.resource<Visits>()) { Some(v) => std::thread::load(&v.0), None => 0 } }
+fn visits_of<S>(world: &World<S>) -> i64 where S: ecs::Holds<Visits> { match(world.resource<Visits>()) { Some(v) => std::thread::load(&v.0), None => 0 } }
 fn always() -> Bool { true }
 
 // `later_registrations_observe_every_branch_of_earlier_parallel_ones`
@@ -112,14 +112,14 @@ fn same(a: &mut Single<(&Value,), ()>, b: &mut Single<(&Wide,), ()>) {
 }
 
 // `non_send_systems_and_listeners_still_run_parallel_groups`
-struct Seen(Int)
+struct Seen(i64)
 fn listen<S>(world: &mut World<S>) where S: ecs::Get<Value>, S: ecs::Holds<Seen> {
     let v = value_of(&*world);
     match(world.resource_mut<Seen>()) { Some(seen) => seen.0 = seen.0 + v, None => () }
 }
 fn local_count(calls: &mut Calls) { calls.0 = calls.0 + 1 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let pool = WorkerPool::new(3);
     let mut app = App::new().register<Value>()
         .add_systems(Update, ready((node(A, plus_one), node(B, plus_two)))).build();

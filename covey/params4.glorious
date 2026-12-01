@@ -36,25 +36,25 @@ use std::thread::{AtomicInt, load, fetch_add};
 use std::vec::{Vec};
 
 struct Update
-struct Position(Int)
-struct Velocity(Int)
-struct Log(Vec<Int>)
+struct Position(i64)
+struct Velocity(i64)
+struct Log(Vec<i64>)
 struct Enabled(Bool)
 struct Tag
 
-fn update(calls: &mut Local<Int>, p: &mut Single<(&mut Position,), ()>, v: &mut Single<(&Velocity,), ()>, log: &mut Single<(&mut Log,), ()>) {
+fn update(calls: &mut Local<i64>, p: &mut Single<(&mut Position,), ()>, v: &mut Single<(&Velocity,), ()>, log: &mut Single<(&mut Log,), ()>) {
     calls.0 = calls.0 + 1;
     let by = match(v.get_mut()) { Some((v,)) => v.0, None => 0 };
     match(p.get_mut()) { Some((mut p,)) => p.0 = p.0 + by;, None => () };
     let n = calls.0;
     match(log.get_mut()) { Some((mut l,)) => Vec::push(&mut l.0, n);, None => () }
 }
-fn condition(calls: &mut Local<Int>, enabled: &mut Single<(&Enabled,), (With<Tag>,)>) -> Bool {
+fn condition(calls: &mut Local<i64>, enabled: &mut Single<(&Enabled,), (With<Tag>,)>) -> Bool {
     calls.0 = calls.0 + 1;
     let on = match(enabled.get_mut()) { Some((e,)) => e.0, None => false };
     if(on) { calls.0 % 2 == 1 } else { false }
 }
-fn record(calls: &mut Local<Int>, log: &mut Single<(&mut Log,), ()>) {
+fn record(calls: &mut Local<i64>, log: &mut Single<(&mut Log,), ()>) {
     calls.0 = calls.0 + 1;
     let n = calls.0;
     match(log.get_mut()) { Some((mut l,)) => Vec::push(&mut l.0, n);, None => () }
@@ -62,13 +62,13 @@ fn record(calls: &mut Local<Int>, log: &mut Single<(&mut Log,), ()>) {
 fn bump(p: &mut Single<(&mut Position,), ()>) { match(p.get_mut()) { Some((mut p,)) => p.0 = p.0 + 10;, None => () } }
 fn faster(q: &mut Query<(&mut Velocity,), ()>) { q.for_each() { (mut v,) => v.0 = v.0 + 1; } }
 
-fn pos<S>(world: &World<S>, e: Entity) -> Int where S: ecs::Get<Position> { match(world.get<Position>(e)) { Some(p) => p.0, None => 0 - 1 } }
-fn vel<S>(world: &World<S>, e: Entity) -> Int where S: ecs::Get<Velocity> { match(world.get<Velocity>(e)) { Some(v) => v.0, None => 0 - 1 } }
+fn pos<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Position> { match(world.get<Position>(e)) { Some(p) => p.0, None => 0 - 1 } }
+fn vel<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Velocity> { match(world.get<Velocity>(e)) { Some(v) => v.0, None => 0 - 1 } }
 fn logged<S>(world: &World<S>, e: Entity) -> String where S: ecs::Get<Log> {
     match(world.get<Log>(e)) { Some(l) => std::text::join(clone(&l.0), " "), None => String::new() }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let siblings = AtomicInt::new(0);
     let seen = std::thread::share(&siblings);
     let mut app = App::new().register<Position>().register<Velocity>().register<Log>()

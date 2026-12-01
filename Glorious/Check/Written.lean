@@ -128,7 +128,7 @@ partial def writeTy (t : Ty) : StateT Names M String := do
     | .con (.uniqH _) [] => pure s!"&mut {← writeTy t}"
     | _ => pure s!"&{← writeTy t}"
 
-/-- What a callable performs, `{Log, Ask<Int> | e}`, or nothing where it
+/-- What a callable performs, `{Log, Ask<i64> | e}`, or nothing where it
 performs nothing. -/
 partial def writeEffs (effs : List (TyHead × List Ty)) (tail : Option Nat) : StateT Names M String := do
   let named ← effs.mapM fun (e, args) => do

@@ -2,9 +2,9 @@
 // `(A, B, C)` as the pairs `(A, (B, (C, ())))`. What is written for `()` and
 // for a pair `(First, Rest)` is then written for every length:
 //
-//     trait Total { fn total(Self) -> Int }
+//     trait Total { fn total(Self) -> i64 }
 //     impl Total for () { fn total(nothing) { 0 } }
-//     impl<Rest> Total for (Int, Rest) where Rest: Total { fn total(p) { p.0 + total(p.1) } }
+//     impl<Rest> Total for (i64, Rest) where Rest: Total { fn total(p) { p.0 + total(p.1) } }
 //     total(nest((1, 2, 3)))
 //
 // Up to sixteen.
@@ -64,7 +64,7 @@ impl<First, Rest, Other, J> Concat<Other> for (First, Rest) where Rest: Concat<O
 }
 
 // How many a list of pairs has.
-pub trait Count { const COUNT: Int; }
-impl Count for () { const COUNT: Int = 0; }
-impl<First, Rest> Count for (First, Rest) where Rest: Count { const COUNT: Int = 1 + Rest::COUNT; }
+pub trait Count { const COUNT: i64; }
+impl Count for () { const COUNT: i64 = 0; }
+impl<First, Rest> Count for (First, Rest) where Rest: Count { const COUNT: i64 = 1 + Rest::COUNT; }
 

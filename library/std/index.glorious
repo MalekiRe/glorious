@@ -1,6 +1,6 @@
 // Tables whose places cannot be mixed up with another table's, and the sets
 // and queues of such places a compiler is built from, as the library
-// specification has them (24). Places and lengths are `Int`.
+// specification has them (24). Places and lengths are `i64`.
 
 use std::value::{Rejected};
 use std::hash::{Hash, HashMap, hash};
@@ -11,16 +11,16 @@ pub use std::error::{MarkError, IndexOverflow};
 // name: an `Id<Function>` is not an `Id<Block>`.
 pub struct Id<Tag>(u32);
 
-fn numbered<Tag>(n: Int) -> Id<Tag> where Tag: Use<[1, 1]> { Id(to(n)) }
+fn numbered<Tag>(n: i64) -> Id<Tag> where Tag: Use<[1, 1]> { Id(to(n)) }
 
 impl<Tag> Id<Tag> {
     pub fn from_u32(value: u32) -> Self { Id(value) }
     pub fn to_u32(id: Self) -> u32 { id.0 }
     pub fn from_usize(value: usize) -> Result<Self, IndexOverflow> { Id::at(int(value)) }
     pub fn to_usize(id: Self) -> usize { to(id.0) }
-    // As a place counted in `Int`, which is what this library counts in.
-    pub fn index(id: Self) -> Int { int(id.0) }
-    pub fn at(index: Int) -> Result<Self, IndexOverflow> {
+    // As a place counted in `i64`, which is what this library counts in.
+    pub fn index(id: Self) -> i64 { int(id.0) }
+    pub fn at(index: i64) -> Result<Self, IndexOverflow> {
         if(index < 0 or { index > 4294967295 }) { Err(IndexOverflow) } else { Ok(numbered(index)) }
     }
 }
@@ -30,7 +30,7 @@ pub struct IndexVec<Tag, T> { items: Vec<T> }
 
 impl<Tag, T> IndexVec<Tag, T> {
     pub fn new() -> Self { Self { items: Vec::new() } }
-    pub fn len(v: &Self) -> Int { Vec::len(&v.items) }
+    pub fn len(v: &Self) -> i64 { Vec::len(&v.items) }
     pub fn push(v: &mut Self, item: T) -> Result<Id<Tag>, Rejected<T, IndexOverflow>> where Tag: Use<[1, 1]>, T: Use<[1, 1]> {
         let n = Vec::len(&v.items);
         if(n > 4294967295) { Err(Rejected { value: item, error: IndexOverflow }) } else {
@@ -45,7 +45,7 @@ impl<Tag, T> IndexVec<Tag, T> {
 }
 
 // The last so many of some things taken off, the last taken first.
-fn taken_from<T>(items: &mut Vec<T>, count: Int, taken: &mut Vec<T>) where T: Use<[1, 1]> {
+fn taken_from<T>(items: &mut Vec<T>, count: i64, taken: &mut Vec<T>) where T: Use<[1, 1]> {
     if(count <= 0) { () } else {
         match(Vec::pop(items)) {
             Some(last) => Vec::push(taken, last); tail taken_from(items, count - 1, taken),
@@ -59,11 +59,11 @@ fn taken_from<T>(items: &mut Vec<T>, count: Int, taken: &mut Vec<T>) where T: Us
 pub struct Arena<Tag, T> { items: Vec<T> }
 
 // How many things an arena had.
-pub struct ArenaMark<Tag> { length: Int }
+pub struct ArenaMark<Tag> { length: i64 }
 
 impl<Tag, T> Arena<Tag, T> {
     pub fn new() -> Self { Self { items: Vec::new() } }
-    pub fn len(a: &Self) -> Int { Vec::len(&a.items) }
+    pub fn len(a: &Self) -> i64 { Vec::len(&a.items) }
     pub fn insert(a: &mut Self, item: T) -> Result<Id<Tag>, Rejected<T, IndexOverflow>> where Tag: Use<[1, 1]>, T: Use<[1, 1]> {
         let n = Vec::len(&a.items);
         if(n > 4294967295) { Err(Rejected { value: item, error: IndexOverflow }) } else {
@@ -95,12 +95,12 @@ impl<Tag, T> Arena<Tag, T> {
 // the place it was given for, and is refused once that thing is gone.
 pub struct GenId<Tag> { index: u32, generation: u32 }
 
-enum Slot<T> { Full(Int, T), Empty(Int) }
+enum Slot<T> { Full(i64, T), Empty(i64) }
 
 // Things that can be taken out again, their places used for others.
-pub struct GenArena<Tag, T> { slots: Vec<Slot<T>>, free: Vec<Int> }
+pub struct GenArena<Tag, T> { slots: Vec<Slot<T>>, free: Vec<i64> }
 
-fn slot_generation<T>(slot: &Slot<T>) -> Int where T: Use<[1, 1]> {
+fn slot_generation<T>(slot: &Slot<T>) -> i64 where T: Use<[1, 1]> {
     match(slot) { &Slot::Full(g, _) => *g, &Slot::Empty(g) => *g }
 }
 
@@ -200,11 +200,11 @@ impl<Tag, T> GenArena<Tag, T> {
 pub enum InternOutcome<Tag, T> { Inserted(Id<Tag>), Existing { id: Id<Tag>, unused: T } }
 
 // Equal things kept once, each with a place.
-pub struct Interner<Tag, T> { values: Vec<T>, places: HashMap<T, Int> }
+pub struct Interner<Tag, T> { values: Vec<T>, places: HashMap<T, i64> }
 
 impl<Tag, T> Interner<Tag, T> where T: Eq + Hash {
     pub fn new() -> Self where T: Use<[0, *]> { Self { values: Vec::new(), places: HashMap::new() } }
-    pub fn len(i: &Self) -> Int { Vec::len(&i.values) }
+    pub fn len(i: &Self) -> i64 { Vec::len(&i.values) }
     pub fn find(i: &Self, item: T) -> Option<Id<Tag>> where T: Use<[0, *]>, Tag: Use<[1, 1]> {
         match(HashMap::get(&i.places, &item)) { Some(n) => Some(numbered(*n)), None => None }
     }
@@ -234,11 +234,11 @@ impl<Tag, T> Interner<Tag, T> where T: Eq + Hash {
 // Texts kept once each.
 // (By the hash of each, the places of those with it: a `String` is not
 // copied to be a key.)
-pub struct StringInterner<Tag> { texts: Vec<String>, places: HashMap<Int, Vec<Int>> }
+pub struct StringInterner<Tag> { texts: Vec<String>, places: HashMap<i64, Vec<i64>> }
 
 impl<Tag> StringInterner<Tag> {
     pub fn new() -> Self { Self { texts: Vec::new(), places: HashMap::new() } }
-    pub fn len(i: &Self) -> Int { Vec::len(&i.texts) }
+    pub fn len(i: &Self) -> i64 { Vec::len(&i.texts) }
     pub fn intern(i: &mut Self, text: &str) -> Result<Id<Tag>, IndexOverflow> where Tag: Use<[1, 1]> {
         match(StringInterner::find(&*i, text)) {
             Some(found) => Ok(found),
@@ -274,17 +274,17 @@ impl<Tag> StringInterner<Tag> {
 }
 
 // Whether a place of so many is in: one flag each.
-pub struct BitSet<Tag> { flags: Vec<Bool>, count: Int }
+pub struct BitSet<Tag> { flags: Vec<Bool>, count: i64 }
 
-fn flag_at(flags: &Vec<Bool>, i: Int) -> Bool { match(Vec::get(flags, i)) { Some(f) => *f, None => false } }
+fn flag_at(flags: &Vec<Bool>, i: i64) -> Bool { match(Vec::get(flags, i)) { Some(f) => *f, None => false } }
 
 // The flag at a place set, the flags grown to have it.
-fn set_flag(flags: &mut Vec<Bool>, i: Int, flag: Bool) {
+fn set_flag(flags: &mut Vec<Bool>, i: i64, flag: Bool) {
     if(Vec::len(&*flags) <= i) { Vec::resize(flags, i + 1, false) } else { () };
     match(Vec::get_mut(flags, i)) { Some(f) => *f = flag, None => () }
 }
 
-fn places_of<Tag>(flags: &Vec<Bool>, i: Int, out: &mut Vec<Id<Tag>>) where Tag: Use<[1, 1]> {
+fn places_of<Tag>(flags: &Vec<Bool>, i: i64, out: &mut Vec<Id<Tag>>) where Tag: Use<[1, 1]> {
     if(i >= Vec::len(flags)) { () } else {
         if(flag_at(flags, i)) { Vec::push(out, numbered(i)) } else { () };
         tail places_of(flags, i + 1, out)
@@ -293,7 +293,7 @@ fn places_of<Tag>(flags: &Vec<Bool>, i: Int, out: &mut Vec<Id<Tag>>) where Tag: 
 
 // One set changed by another, a place at a time: `keep(mine, theirs)` is
 // whether a place is in afterwards. How many places changed.
-fn merged<e: EffectRow>(mine: &mut Vec<Bool>, theirs: &Vec<Bool>, i: Int, changed: Int, keep: fn(Bool, Bool) -> Bool / {| e}) -> Int / {| e} {
+fn merged<e: EffectRow>(mine: &mut Vec<Bool>, theirs: &Vec<Bool>, i: i64, changed: i64, keep: fn(Bool, Bool) -> Bool / {| e}) -> i64 / {| e} {
     if(i >= Vec::len(&*mine) and { i >= Vec::len(theirs) }) { changed } else {
         let was = flag_at(&*mine, i);
         let now = keep(was, flag_at(theirs, i));
@@ -302,13 +302,13 @@ fn merged<e: EffectRow>(mine: &mut Vec<Bool>, theirs: &Vec<Bool>, i: Int, change
     }
 }
 
-fn counted(flags: &Vec<Bool>, i: Int, n: Int) -> Int {
+fn counted(flags: &Vec<Bool>, i: i64, n: i64) -> i64 {
     if(i >= Vec::len(flags)) { n } else { tail counted(flags, i + 1, if(flag_at(flags, i)) { n + 1 } else { n }) }
 }
 
 impl<Tag> BitSet<Tag> {
     pub fn new() -> Self { Self { flags: Vec::new(), count: 0 } }
-    pub fn len(s: &Self) -> Int { s.count }
+    pub fn len(s: &Self) -> i64 { s.count }
     pub fn contains(s: &Self, id: Id<Tag>) -> Bool where Tag: Use<[1, 1]> { flag_at(&s.flags, int(id.0)) }
     // Put in: whether it was not in before.
     pub fn insert(s: &mut Self, id: Id<Tag>) -> Bool where Tag: Use<[1, 1]> {
@@ -333,7 +333,7 @@ impl<Tag> BitSet<Tag> {
     pub fn to_vec(s: &Self) -> Vec<Id<Tag>> where Tag: Use<[1, 1]> { let mut out = Vec::new(); places_of(&s.flags, 0, &mut out); out }
 }
 
-fn subset_from(mine: &Vec<Bool>, theirs: &Vec<Bool>, i: Int) -> Bool {
+fn subset_from(mine: &Vec<Bool>, theirs: &Vec<Bool>, i: i64) -> Bool {
     if(i >= Vec::len(mine)) { true } else {
         if(flag_at(mine, i) and { not flag_at(theirs, i) }) { false } else { tail subset_from(mine, theirs, i + 1) }
     }
@@ -341,23 +341,23 @@ fn subset_from(mine: &Vec<Bool>, theirs: &Vec<Bool>, i: Int) -> Bool {
 
 // A set of places that is gone through and emptied quickly: the places in
 // it side by side, and for each place where it is among them.
-pub struct SparseSet<Tag> { dense: Vec<Int>, sparse: Vec<Int> }
+pub struct SparseSet<Tag> { dense: Vec<i64>, sparse: Vec<i64> }
 
-fn int_at(items: &Vec<Int>, i: Int) -> Int { match(Vec::get(items, i)) { Some(n) => *n, None => 0 - 1 } }
+fn int_at(items: &Vec<i64>, i: i64) -> i64 { match(Vec::get(items, i)) { Some(n) => *n, None => 0 - 1 } }
 
 // The number at a place set, the numbers grown with -1 to have it.
-fn set_int(items: &mut Vec<Int>, i: Int, n: Int) {
+fn set_int(items: &mut Vec<i64>, i: i64, n: i64) {
     if(Vec::len(&*items) <= i) { Vec::resize(items, i + 1, 0 - 1) } else { () };
     match(Vec::get_mut(items, i)) { Some(x) => *x = n, None => () }
 }
 
-fn ids_of<Tag>(items: &Vec<Int>, i: Int, out: &mut Vec<Id<Tag>>) where Tag: Use<[1, 1]> {
+fn ids_of<Tag>(items: &Vec<i64>, i: i64, out: &mut Vec<Id<Tag>>) where Tag: Use<[1, 1]> {
     if(i >= Vec::len(items)) { () } else { Vec::push(out, numbered(int_at(items, i))); tail ids_of(items, i + 1, out) }
 }
 
 impl<Tag> SparseSet<Tag> {
     pub fn new() -> Self { Self { dense: Vec::new(), sparse: Vec::new() } }
-    pub fn len(s: &Self) -> Int { Vec::len(&s.dense) }
+    pub fn len(s: &Self) -> i64 { Vec::len(&s.dense) }
     pub fn contains(s: &Self, id: Id<Tag>) -> Bool where Tag: Use<[1, 1]> {
         let at = int_at(&s.sparse, int(id.0));
         if(at < 0) { false } else { int_at(&s.dense, at) == int(id.0) }
@@ -389,7 +389,7 @@ impl<Tag> SparseSet<Tag> {
 }
 
 // Places waiting to be seen to, first in first out, each waiting once.
-pub struct WorkQueue<Tag> { waiting: Vec<Int>, next: Int, pending: Vec<Bool> }
+pub struct WorkQueue<Tag> { waiting: Vec<i64>, next: i64, pending: Vec<Bool> }
 
 impl<Tag> WorkQueue<Tag> {
     pub fn new() -> Self { Self { waiting: Vec::new(), next: 0, pending: Vec::new() } }

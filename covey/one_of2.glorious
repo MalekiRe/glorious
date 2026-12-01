@@ -32,18 +32,18 @@ use core::value::Default;
 struct Update
 struct Locomotion
 struct Life
-struct Walking(Int)
+struct Walking(i64)
 impl Default for Walking { fn default() -> Walking { Walking(0) } }
-struct Running(Int)
+struct Running(i64)
 struct Dead
-struct Pos(Int)
+struct Pos(i64)
 impl OneOf for Walking { type Groups = (Locomotion, Life); }
 impl OneOf for Running { type Groups = (Locomotion,); }
 impl OneOf for Dead { type Groups = (Life,); }
 struct Rider
 impl Requires for Rider { type Required = (Walking,); }
 
-fn has<T, S>(world: &World<S>, e: Entity) -> Int where S: ecs::Get<T>, T: ecs::Visible { match(world.get<T>(e)) { Some(_) => 1, None => 0 } }
+fn has<T, S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<T>, T: ecs::Visible { match(world.get<T>(e)) { Some(_) => 1, None => 0 } }
 
 fn replaced(t: &OnReplace<Running>, q: &mut Query<(Entity, &Running), ()>) { match(q.get_mut(t.entities[0])) { Some((_, r)) => say(String::from("replace running ") + r.0.to_string().as_str()), None => () } }
 fn removed(t: &OnRemove<Running>, q: &mut Query<(Entity, &Running), ()>) { match(q.get_mut(t.entities[0])) { Some((_, r)) => say(String::from("remove running ") + r.0.to_string().as_str()), None => () } }
@@ -56,7 +56,7 @@ fn inserted_walking(t: &OnInsert<Walking>) { say("insert walking") }
 fn walkers(q: &mut Query<(&mut Walking,), (Without<Running>,)>) { q.for_each() { (mut w,) => w.0 = w.0 + 1; } }
 fn runners(q: &mut Query<(&mut Running,), (Without<Walking>,)>) { q.for_each() { (mut r,) => r.0 = r.0 + 1; } }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().register<Walking>().register<Running>().register<Dead>().register<Pos>().build().into_world();
     let e = world.spawn_bundle((Running(1), Dead));
     discard(world.insert_bundle(e, (Walking(2), Pos(1))));

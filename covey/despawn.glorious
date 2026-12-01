@@ -13,11 +13,11 @@ mod ecs;
 use ecs::{App, Entity, Column, Commands, end};
 
 // A handle to something outside, closed when it is destroyed.
-struct Handle(Int)
+struct Handle(i64)
 impl Drop for Handle { fn drop(h: &mut Handle) { say(h.0) } }
 
 // How many ticks an entity has left.
-struct Life(Int)
+struct Life(i64)
 
 struct Tick
 
@@ -31,7 +31,7 @@ fn age<S>(lives: &mut Column<Life>, commands: &mut Commands<S>) where S: ecs::Co
     }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut game = App::new().register<Handle>().register<Life>().add_systems(Tick, age).build();
     let a = game.world.spawn_bundle((Handle(7), Life(5)));
     game.world.spawn_bundle((Handle(8), Life(1)));

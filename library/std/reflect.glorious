@@ -11,7 +11,7 @@ pub enum TypeKind { KindWhole, KindFloat, KindFlag, KindChar, KindText, KindStru
 pub struct FieldInfo { pub name: &'static str, pub type_name: &'static str, pub public: Bool }
 pub struct VariantInfo { pub name: &'static str, pub fields: Vec<FieldInfo> }
 pub struct TypeInfo { pub name: &'static str, pub kind: TypeKind, pub public: Bool, pub variants: Vec<VariantInfo> }
-pub enum Described { NoValue, FlagValue(Bool), WholeValue(Int), FloatValue(f64), CharValue(char), TextValue(String), StructValue(&'static str, Vec<(&'static str, Described)>), ListValue(Vec<Described>), OpaqueValue(&'static str) }
+pub enum Described { NoValue, FlagValue(Bool), WholeValue(i64), FloatValue(f64), CharValue(char), TextValue(String), StructValue(&'static str, Vec<(&'static str, Described)>), ListValue(Vec<Described>), OpaqueValue(&'static str) }
 // (What says a description may see what is not `pub`: made only here, by
 // the unsafe ones, and by the safe ones, which then do not.)
 pub struct Unchecked { none: () }
@@ -65,19 +65,19 @@ pub unsafe fn describe_unchecked<T>(v: &T) -> Described where T: Reflect { <T as
 pub fn set_field<T>(v: &mut T, field: &str, text: &str) -> Result<Described, String> where T: Reflect { <T as Reflect>::set_from(v, field, text, false, Unchecked { none: () }) }
 pub unsafe fn set_field_unchecked<T>(v: &mut T, field: &str, text: &str) -> Result<Described, String> where T: Reflect { <T as Reflect>::set_from(v, field, text, true, Unchecked { none: () }) }
 // (A whole number written in a text, with a sign or none.)
-pub fn reflect_int(text: &str) -> Option<Int> { text.parse_int() }
-pub fn reflect_whole_any(text: &str) -> Result<Int, &'static str> { match(reflect_int(text)) { Some(n) => Ok(n), None => Err("not a whole number") } }
+pub fn reflect_int(text: &str) -> Option<i64> { text.parse_int() }
+pub fn reflect_whole_any(text: &str) -> Result<i64, &'static str> { match(reflect_int(text)) { Some(n) => Ok(n), None => Err("not a whole number") } }
 pub fn reflect_bool(text: &str) -> Option<Bool> { if(text == "true") { Some(true) } else if(text == "false") { Some(false) } else { None } }
-pub fn reflect_whole(text: &str, low: Int, high: Int) -> Result<Int, &'static str> {
+pub fn reflect_whole(text: &str, low: i64, high: i64) -> Result<i64, &'static str> {
     match(reflect_int(text)) {
         Some(n) => if(n < low) { Err("out of range") } else if(n > high) { Err("out of range") } else { Ok(n) },
         None => Err("not a whole number")
     }
 }
-impl Reflect for Int {
-    const INFO: TypeInfo = TypeInfo { name: "Int", kind: KindWhole, public: true, variants: Vec::new() };
-    fn describe_as(v: &Int, all: Bool, token: Unchecked) -> Described { WholeValue(*v) }
-    fn set_from(v: &mut Int, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
+impl Reflect for i64 {
+    const INFO: TypeInfo = TypeInfo { name: "i64", kind: KindWhole, public: true, variants: Vec::new() };
+    fn describe_as(v: &i64, all: Bool, token: Unchecked) -> Described { WholeValue(*v) }
+    fn set_from(v: &mut i64, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
         match(reflect_int(text)) { Some(n) => *v = n; Ok(WholeValue(n)), None => Err(String::from("not a whole number")) }
     }
 }

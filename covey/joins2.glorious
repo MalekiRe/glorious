@@ -14,8 +14,8 @@ mod ecs;
 
 use ecs::{App, World, Entity, Relation, OneToMany, Relates, To, From, to};
 
-struct Name(Int)
-struct DockedAt { berth: Int }
+struct Name(i64)
+struct DockedAt { berth: i64 }
 impl Relation for DockedAt { type Kind = OneToMany; }
 struct InSquad
 impl Relation for InSquad { type Kind = OneToMany; }
@@ -42,7 +42,7 @@ fn crew<S>(world: &mut World<S>, e: Entity) -> String
     }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().relation<DockedAt>().relation<InSquad>().register<Name>().build().into_world();
     let a = world.spawn_bundle((Name(10),));
     let b = world.spawn_bundle((Name(11),));

@@ -50,11 +50,11 @@ use core::value::Default;
 use std::vec::{Vec};
 
 struct Update
-struct Pos(Int)
+struct Pos(i64)
 impl Default for Pos { fn default() -> Pos { Pos(0) } }
-struct Vel(Int)
+struct Vel(i64)
 impl Default for Vel { fn default() -> Vel { Vel(0) } }
-struct Mass(Int)
+struct Mass(i64)
 impl Default for Mass { fn default() -> Mass { Mass(0) } }
 struct Bird
 impl Requires for Bird { type Required = (Pos, Vel); }
@@ -68,7 +68,7 @@ impl Requires for Left { type Required = (Right,); }
 impl Requires for Right { type Required = (Left,); }
 
 fn flag(b: Bool) { if(b) { say(1) } else { say(0) } }
-fn pos_of(o: Option<&Pos>) -> Int { match(o) { Some(p) => p.0, None => 0 - 1 } }
+fn pos_of(o: Option<&Pos>) -> i64 { match(o) { Some(p) => p.0, None => 0 - 1 } }
 
 fn add_bird(t: &OnAdd<Bird>) { say("add bird") }
 fn add_pos(t: &OnAdd<Pos>) { say("add pos") }
@@ -93,7 +93,7 @@ impl<S, L> Plugin<S, L> for Flock {
     fn build(flock: Flock, app: ecs::App<<(Bird, Pos, Vel, Mass) as ecs::Registers<S>>::Out, L>) -> ecs::App<<(Bird, Pos, Vel, Mass) as ecs::Registers<S>>::Out, L> { app }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().register<Bird>().register<Pos>().register<Vel>().register<Mass>().build().into_world();
     let fresh = world.spawn_bundle((Mass(1),));
     let moving = world.spawn_bundle((Mass(2), Pos(7)));

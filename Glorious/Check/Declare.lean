@@ -100,8 +100,8 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
             pure (.fn ps r effs tail cap)
           | _ => throw "`for<..>` is written before the type of a callable: `for<'a> fn(&'a T) -> R`"
         | none => throw "`for<..>` is written before the type of a callable"
-      else if x == "Int" then
-        if args.isEmpty then pure .int else throw "`Int` takes no arguments"
+      else if x == "i64" then
+        if args.isEmpty then pure .int else throw "`i64` takes no arguments"
       else if x == Syntax.consHead then
         -- (A tuple's first and the rest, `(H, ..R)`; a tuple once the rest is.)
         match ← args.mapM (resolveType params decl) with
@@ -147,7 +147,7 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
           -- (Of a declaration, a name written as a variable's is, small: no
           -- type to infer. Which message is said, only: either is refused.)
           if decl && args.isEmpty && !(Syntax.lastSegment x).front.isUpper then
-            throw s!"unknown type `{x}`: a declaration writes the type of each of its fields and operations' arguments, as a function's signature does (`Int`, or a type parameter it declares, `<T>`); nothing that uses it decides it"
+            throw s!"unknown type `{x}`: a declaration writes the type of each of its fields and operations' arguments, as a function's signature does (`i64`, or a type parameter it declares, `<T>`); nothing that uses it decides it"
           else if x == "Never" then throw s!"unknown type `Never`: what does not return is written `!`"
           else throw s!"unknown type `{x}`"
   -- `T::Item`: the type a trait of `T` leaves to its implementation.
@@ -197,7 +197,7 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
       else traits
     match traits with
     | [(tr, _, _)] =>
-      -- (`F::Of<Int>`: asked at types, which go with the type asked. An
+      -- (`F::Of<i64>`: asked at types, which go with the type asked. An
       -- unwritten lifetime in a function's result is its first
       -- reference's.)
       let asked ← args.mapM fun a => do
@@ -607,7 +607,7 @@ def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Hea
     -- reference's, with what it is to.)
     | .fn _ => pure args.length
     | .ref _ => pure 1
-    | .named n => if n == "Int" || Syntax.isScalar n then pure 0 else match (((← get).head? n).bind ((← get).types[·]?)) with
+    | .named n => if n == "i64" || Syntax.isScalar n then pure 0 else match (((← get).head? n).bind ((← get).types[·]?)) with
       | some d => pure d.arity
       | none => throw s!"{what}: unknown type `{head}`"
     | _ => throw s!"{what}: unknown type `{head}`"
@@ -804,8 +804,8 @@ def addImpl (im : ImplDecl) (arity : Nat) : M Unit := do
   if !extra.isEmpty || shared || (match head with | .fn _ | .ref _ => true | _ => false) then
     modify fun s => { s with patterned := true }
   -- Two implementations of a trait for one type: no type is both's
-  -- (`From<Int>`, `From<String>`), or one asks more of the type than the
-  -- other (`Wrap<Int>`, `Wrap<T>`), and is then the one for the types it
+  -- (`From<i64>`, `From<String>`), or one asks more of the type than the
+  -- other (`Wrap<i64>`, `Wrap<T>`), and is then the one for the types it
   -- fits. Not the same twice, and not two that some type fits with
   -- neither asking more.
   let patternOf := fun (targs : List Ty) (fixed : List (Nat × Ty)) (params : List String)

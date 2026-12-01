@@ -45,26 +45,26 @@ use core::option::{is_some, is_none};
 
 use ecs::{App, World, Entity, Query, Single, Local, With, Without, Plugin, Sparse, exclusive, exclusive_with, chain};
 
-mod first { pub struct Event(pub Int) }
-mod second { pub struct Event(pub Int) }
+mod first { pub struct Event(pub i64) }
+mod second { pub struct Event(pub i64) }
 use std::vec::{Vec};
 
 struct Unhandled
 
 // `specialization_filters_types_preserving_order_and_captures`
-fn first_seen(e: &first::Event, count: &mut Local<Int>) { count.0 = count.0 + 1; say(String::from("first ") + (e.0 * count.0).to_string().as_str()) }
+fn first_seen(e: &first::Event, count: &mut Local<i64>) { count.0 = count.0 + 1; say(String::from("first ") + (e.0 * count.0).to_string().as_str()) }
 fn other_seen(e: &second::Event) { say(String::from("other ") + e.0.to_string().as_str()) }
 fn last_seen(e: &first::Event) { say(String::from("last ") + e.0.to_string().as_str()) }
 fn events<S, L>(app: App<S, L>) -> App<S, (ecs::On<first::Event, ecs::SharedSystem<<fn(&first::Event) -> () as ecs::IntoSystem<first::Event, S>>::Out>>,
         (ecs::On<second::Event, ecs::SharedSystem<<fn(&second::Event) -> () as ecs::IntoSystem<second::Event, S>>::Out>>,
-        (ecs::On<first::Event, ecs::SharedSystem<<fn(&first::Event, &mut Local<Int>) -> () as ecs::IntoSystem<first::Event, S>>::Out>>, L)))> {
+        (ecs::On<first::Event, ecs::SharedSystem<<fn(&first::Event, &mut Local<i64>) -> () as ecs::IntoSystem<first::Event, S>>::Out>>, L)))> {
     app.on<first::Event, _, _>(first_seen).on<second::Event, _, _>(other_seen).on<first::Event, _, _>(last_seen)
 }
 
 // `schedule_labels_and_event_payloads_select_only_matching_systems`
 struct Update
-struct Set(Int)
-struct Number(Int)
+struct Set(i64)
+struct Number(i64)
 fn plus_one(n: &mut Single<(&mut Number,), ()>) { match(n.get_mut()) { Some((mut x,)) => x.0 = x.0 + 1;, None => () } }
 fn doubled(n: &mut Single<(&mut Number,), ()>) { match(n.get_mut()) { Some((mut x,)) => x.0 = x.0 * 2;, None => () } }
 fn set_all<S>(event: &Set, world: &mut World<S>) where S: ecs::Get<Number>, S: ecs::Hidden<(&mut Number,), ()> {
@@ -72,8 +72,8 @@ fn set_all<S>(event: &Set, world: &mut World<S>) where S: ecs::Get<Number>, S: e
 }
 
 // `the_world_stores_every_component_any_registration_uses_once`
-struct Wide(Int)
-struct Total(Int)
+struct Wide(i64)
+struct Total(i64)
 struct Tag
 struct Marker
 fn bump_wide(q: &mut Query<(&mut Wide,), ()>) { q.for_each() { (mut v,) => v.0 = v.0 + 1; } }
@@ -96,7 +96,7 @@ fn between() { say("between") }
 fn app_last() { say("app last") }
 fn push_named(name: &'static str) -> fn() -> () { fn() { say(name) } }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().add_plugins(events).build();
     app.emit(&first::Event(3));
     app.emit(&Unhandled);

@@ -4,7 +4,7 @@
 mod ecs;
 use ecs::{App, Query, Mutability, Immutable};
 struct Update
-struct Level(Int)
+struct Level(i64)
 impl Mutability for Level { type Writes = Immutable; }
 fn system(q: &mut Query<(&mut Level,), ()>) { q.for_each() { (mut l,) => l.0 = l.0 + 1; } }
-fn main() -> Int { let mut app = App::new().register<Level>().add_systems(Update, system).build(); app.emit(&Update); 0 }
+fn main() -> i64 { let mut app = App::new().register<Level>().add_systems(Update, system).build(); app.emit(&Update); 0 }

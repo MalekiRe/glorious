@@ -4,7 +4,7 @@
 // Cons(1, Cons(4, Cons(9, Cons(16, Cons(25, Nil)))))
 // 13579
 
-enum List { Nil, Cons(Int, List) }
+enum List { Nil, Cons(i64, List) }
 
 // A list holds a list, so one is used once; a copy is made, link by link.
 impl Clone for List {
@@ -18,21 +18,21 @@ fn append(a: List, b: List) -> List {
     }
 }
 
-fn range(from: Int, to: Int) -> List {
+fn range(from: i64, to: i64) -> List {
     match(from < to) {
         Ok(_) => Cons(from, range(from + 1, to)),
         Err(_) => Nil
     }
 }
 
-fn map<e: EffectRow>(list: List, f: fn(Int) -> Int / {| e}) -> List / {| e} {
+fn map<e: EffectRow>(list: List, f: fn(i64) -> i64 / {| e}) -> List / {| e} {
     match(list) {
         Nil => Nil,
         Cons(head, rest) => Cons(f(head), map(rest, f))
     }
 }
 
-fn filter<T, U, e: EffectRow>(list: List, keep: fn(Int) -> Result<T, U> / {| e}) -> List / {| e} {
+fn filter<T, U, e: EffectRow>(list: List, keep: fn(i64) -> Result<T, U> / {| e}) -> List / {| e} {
     match(list) {
         Nil => Nil,
         Cons(head, others) =>
@@ -41,7 +41,7 @@ fn filter<T, U, e: EffectRow>(list: List, keep: fn(Int) -> Result<T, U> / {| e})
     }
 }
 
-fn fold<T, e: EffectRow>(list: List, initial: T, step: fn(T, Int) -> T / {| e}) -> T / {| e} {
+fn fold<T, e: EffectRow>(list: List, initial: T, step: fn(T, i64) -> T / {| e}) -> T / {| e} {
     tail match(list) {
         Nil => initial,
         Cons(head, rest) => tail fold(rest, step(initial, head), step)
@@ -58,7 +58,7 @@ fn sort(list: List) -> List {
     }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let numbers = Cons(5, Cons(3, Cons(9, Cons(1, Cons(7, Nil)))));
     print(sort(numbers.clone()));
     print(map(range(1, 6), { x => x * x }));

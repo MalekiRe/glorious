@@ -96,7 +96,7 @@ partial def staticLayout (fields : Std.HashMap String (List TypeParam × List (L
     (seen : List String) : TypeExpr → Option (Nat × Nat)
   | .name x args =>
     if x == rankedMark then some (16, 8)
-    else if x == "Int" then some (8, 8)
+    else if x == "i64" then some (8, 8)
     else if let some w := scalars.lookup x then
       let b := match w with
         | some bits => bits.natAbs / 8
@@ -189,7 +189,7 @@ partial def expandAliases (items : List Item) (memo : FrontJobs := {}) : Except 
     aliases.foldl (fun m (name, ps, body) => if m.contains name then m else m.insert name (ps, body)) {}
   let ty := expandTypeExpr byName defaults []
   -- An argument of an implementation's type that is not one of its type
-  -- parameters is a type: `impl T for Option<Int>`. It is fixed, as an
+  -- parameters is a type: `impl T for Option<i64>`. It is fixed, as an
   -- argument another name of the type fixes is.
   let concrete := fun (whole : ImplOf Item) => do
     let mut newArgs : Array String := #[]
@@ -204,7 +204,7 @@ partial def expandAliases (items : List Item) (memo : FrontJobs := {}) : Except 
         fixed := fixed ++ [(j, ← ty (.name a []))]
     pure (Item.impl { whole with params := whole.params ++ fresh.toList, args := newArgs.toList, fixed })
   let rec item : Item → Except String Item
-    -- (What is said of a type parameter: `F: Fn<(Int,), Output = Bool>`.)
+    -- (What is said of a type parameter: `F: Fn<(i64,), Output = Bool>`.)
     | .bounds f bs => do
       pure (.bounds f (← bs.mapM fun b => do
         pure { b with args := ← b.args.mapM ty, assoc := ← b.assoc.mapM fun (n, t) => do pure (n, ← ty t) }))
@@ -284,11 +284,11 @@ partial def expandAliases (items : List Item) (memo : FrontJobs := {}) : Except 
   pure (out.toList, memo)
 
 /-- The heads a type can have without being declared, with type parameters
-for their parts: `Int` and the scalars, then `declared`, then tuples,
+for their parts: `i64` and the scalars, then `declared`, then tuples,
 callables and references. -/
 def builtinHeads (declared : List (String × List TypeParam) := []) : List (Traits.Head × List TypeParam) :=
   let params := fun (n : Nat) => (List.range n).map fun i => ({ name := s!"T{i}" } : TypeParam)
-  [(.named "Int", [])] ++ scalars.map (fun (n, _) => (.named n, [])) ++ declared.map (fun (n, ps) => (.named n, ps))
+  [(.named "i64", [])] ++ scalars.map (fun (n, _) => (.named n, [])) ++ declared.map (fun (n, ps) => (.named n, ps))
     ++ (List.range 9).map (fun n => (.tuple n, params n))
     ++ (List.range 7).map (fun n => (.fn n, params (n + 1)))
     ++ [(.ref false, [{ name := "T" }]), (.ref true, [{ name := "T" }])]
@@ -315,7 +315,7 @@ def writeNils (items : List Item) (memo : FrontJobs := {}) : List Item × FrontJ
     | _ => m
   let count := 0
   -- (The types a field may be of: those declared, and those with none.)
-  let known : Std.HashSet String := Std.HashSet.ofList (fieldsOf.toList.map (·.1) ++ ["Int"] ++ scalars.map (·.1)
+  let known : Std.HashSet String := Std.HashSet.ofList (fieldsOf.toList.map (·.1) ++ ["i64"] ++ scalars.map (·.1)
     ++ all.filterMap fun | .typeAlias n _ _ => some n | _ => none)
   let dropped := all.filterMap fun
     | .impl { trait := tr, head := h, .. } => if tr.base == "Drop" then some h else none
@@ -399,7 +399,7 @@ parts, and each reference, that has an implementation of every trait it asks
 of `T` (or every such type, if it asks none): `impl<A> Print for Option<A>
 where Option<A>: Show`. Not for a type that has an implementation of the
 trait for all its arguments: that one is the type's. A type with one for some
-of its arguments (`impl Print for Option<Int>`) has both, and the one that
+of its arguments (`impl Print for Option<i64>`) has both, and the one that
 asks more of the type is the one for those (as for any two). In each copy
 `T` is the type it is for, and its calls are told apart from the other
 copies'. The copies come after everything else. -/
@@ -498,7 +498,7 @@ def expandBlankets (items : List Item) : List Item := Id.run do
 
 /-- A trait's type parameters that a use does not write, written out as the
 trait says (`trait Add<R = Self>`): of a function's bounds, `T: Add` is
-`T: Add<T>`; of an implementation, `impl Add for Int` is for `Add<Int>`;
+`T: Add<T>`; of an implementation, `impl Add for i64` is for `Add<i64>`;
 of what an implementation asks, the same of its subject. `Self` is the type
 the trait is of there. -/
 def traitArgDefaults (items : List Item) : List Item := Id.run do

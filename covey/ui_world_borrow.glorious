@@ -6,12 +6,12 @@ mod ecs;
 use ecs::{App, World, Entity, Query, Single, With, Without, Changed, Or, MayHave, parallel, run_if, exclusive, node, ready};
 
 struct Update
-struct Value(Int)
-struct Other(Int)
+struct Value(i64)
+struct Other(i64)
 struct Tag
 struct A
 struct B
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().register<Value>().build().into_world();
     let e = world.spawn_bundle((Value(1),));
     let mut query = world.query<(&mut Value,)>();

@@ -6,8 +6,8 @@ mod ecs;
 use ecs::{App, World, Entity, Query, Single, With, Without, Changed, Or, MayHave, parallel, run_if, exclusive, node, ready};
 
 struct Update
-struct Value(Int)
-struct Other(Int)
+struct Value(i64)
+struct Other(i64)
 struct Tag
 struct A
 struct B
@@ -20,4 +20,4 @@ impl OneOf for Running { type Groups = (Locomotion,); }
 impl OneOf for Dead { type Groups = (Life,); }
 fn a(q: &mut Query<(&mut Value,), (With<Running>,)>) { () }
 fn b(q: &mut Query<(&mut Value,), (With<Dead>,)>) { () }
-fn main() -> Int { let app = App::new().register<Value>().register<Running>().register<Dead>().add_systems(Update, parallel((a, b))).build(); discard(app); 0 }
+fn main() -> i64 { let app = App::new().register<Value>().register<Running>().register<Dead>().add_systems(Update, parallel((a, b))).build(); discard(app); 0 }

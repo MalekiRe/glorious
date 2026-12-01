@@ -19,8 +19,8 @@ use std::vec::sort;
 use std::vec::{Vec};
 
 struct Update
-struct Name(Int)
-struct DockedAt { berth: Int }
+struct Name(i64)
+struct DockedAt { berth: i64 }
 impl Relation for DockedAt { type Kind = OneToMany; }
 struct InSquad
 impl Relation for InSquad { type Kind = OneToMany; }
@@ -36,7 +36,7 @@ fn watch(docked: &mut Query<(&Name,), (Relinked<DockedAt>,)>, squads: &mut Query
     match(seen.get_mut()) { Some((mut s,)) => Vec::push(&mut s.0, line);, None => () }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().register<Name>().register<Seen>().relation<DockedAt>().relation<InSquad>().add_systems(Update, watch).build();
     let seen = app.world.spawn_bundle((Seen(Vec::new()),));
     let a = app.world.spawn_bundle((Name(10),));

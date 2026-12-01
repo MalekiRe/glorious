@@ -354,14 +354,14 @@ those arguments the type, as a use that does not write them has. With
 def defaultTraitArgs (trait : Syntax.TraitKey) (subject : Ty) (keyed : List Ty := []) (known : Bool := false)
     (only : Option Nat := none) : M Bool := do
   let some places := (((← get).head? trait.base).bind ((← get).selfDefaults[·]?)) | return false
-  -- (Of a bound keyed by its arguments, `Add<Int>`, they are `keyed`.)
+  -- (Of a bound keyed by its arguments, `Add<i64>`, they are `keyed`.)
   let (self, args) ← if keyed.isEmpty then subjectOfKey trait subject else pure (subject, keyed)
   if known && only.isNone then if let .var _ ← find self then return false
   -- (For a whole number written: only where the other is a type of whole
   -- numbers, which it may then be.)
   if known then
     let scalar := fun (t : Ty) => match t with
-      | .con n [] => n == .builtin "Int" || (Syntax.scalars.lookup n.name).isSome
+      | .con n [] => n == .builtin "i64" || (Syntax.scalars.lookup n.name).isSome
       | _ => false
     let others ← (self :: places.filterMap (args[·]?)).mapM find
     unless others.any scalar do return false
@@ -571,10 +571,10 @@ def equalUses (im : ImplDecl) (at_ : List (Nat × Ty)) (hargs : List Ty) (owner 
     modify fun s => { s with assocUses := s.assocUses.push (asked, subst at_ [] [] whole, name, subst at_ [] [] said, owner, pos) }
 
 /-- The type a trait leaves to its implementations, for a type whose
-implementation is known: `Elem` of `Index` for an array of `Int`. Nothing
+implementation is known: `Elem` of `Index` for an array of `i64`. Nothing
 where the type is not known enough to say which implementation is its. -/
 def assocAt (tr : TyHead) (subject : Ty) (name : TyHead) : M (Option Ty) := do
-  -- (Asked at types, `F::Of<Int>`: those go with the type asked.)
+  -- (Asked at types, `F::Of<i64>`: those go with the type asked.)
   let (subject, asked) ← match ← find subject with
     | .con mark (inner :: asked) => pure (if mark == .builtin Syntax.gatMark then (inner, asked) else (subject, []))
     | _ => pure (subject, [])
@@ -610,7 +610,7 @@ def settleAssocs : M Unit := do
       continue
     let remember := do
       if let some k := memoKey then modify fun s => { s with assocMemo := s.assocMemo.insert k a }
-    -- (Asked at types, `F::Of<Int>`: found as any other is, once the type
+    -- (Asked at types, `F::Of<i64>`: found as any other is, once the type
     -- asked is known.)
     if let .con mark (_ :: _) ← find subject then
       if mark == .builtin Syntax.gatMark then

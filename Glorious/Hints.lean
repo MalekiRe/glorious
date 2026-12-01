@@ -92,7 +92,7 @@ partial def declsOf (items : List Item) (g : Elab.Globals) : Decls := Id.run do
                         effectOps := d.effectOps.insert name (d.effectOps.getD name [] ++ [info.id]) }
     | .fn name ps annots ret _ =>
       if let some f := (g.names.ids[name]?).bind (g.fns[·]?) then d := { d with fns := d.fns.insert f (generics ps, annots, ret) }
-    -- (An implementation's associated types, `type Out = Int`, for a type
+    -- (An implementation's associated types, `type Out = i64`, for a type
     -- its arguments are written as its type parameters of.)
     | .impl { head := .named n, args, fixed := [], methods, .. } =>
       for m in methods do
@@ -103,7 +103,7 @@ partial def declsOf (items : List Item) (g : Elab.Globals) : Decls := Id.run do
 
 /-- A type of the certificate, as messages show it. -/
 partial def showTy : Ty → String
-  | .int => "Int"
+  | .int => "i64"
   | .scalar b => s!"s{b}"
   | .tuple fs => "(" ++ ", ".intercalate (fs.map showTy) ++ ")"
   | .data n args => (if n == anyName then "?" else s!"#{n}") ++ "<" ++ ", ".intercalate (args.map showTy) ++ ">"
@@ -228,7 +228,7 @@ partial def tyOf (d : Decls) (vars : Binds := []) : TypeExpr → Option Ty
         if params.length != targs.length then none
         tyOf d ((params.map Var.name).zip targs) body
       | _ => none
-    else if x == "Int" then some .int
+    else if x == "i64" then some .int
     else if isScalar x then some (.scalar (scalarBits x))
     else if x == "Fixed" then
       match args with
@@ -281,7 +281,7 @@ else match d.typeIds[x]? with
         pure (ops.map (·, targs))
       | none =>
         -- (An effect of several instances is one effect for each, named by
-        -- its types, `Store@<Int>`: its operations take only lifetimes.)
+        -- its types, `Store@<i64>`: its operations take only lifetimes.)
         let key := ", ".intercalate (args.map (·.spell))
         match d.effectOps[s!"{e}@<{key}>"]? with
         | some ops => pure (ops.map fun op =>
@@ -349,7 +349,7 @@ partial def matchTyOpt (d : Decls) (binds : Binds) : TypeExpr → Ty → Option 
         | a :: _, t :: _ => matchTyOpt d binds a t
         | _, _ => some binds
       else none
-    | .int => if x == "Int" then some binds else none
+    | .int => if x == "i64" then some binds else none
     | .scalar _ => if isScalar x then some binds else none
     | _ => none
   | .tuple ps, .tuple ts =>

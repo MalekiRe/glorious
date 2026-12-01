@@ -36,9 +36,9 @@ use std::thread::{Receiver, try_recv};
 
 pub struct Update
 impl Use<[0, *]> for Update {}
-pub struct Hp(pub Int)
+pub struct Hp(pub i64)
 impl Clone for Hp { fn clone(h: &Hp) -> Hp { Hp(h.0) } }
-pub struct Damage(pub Int)
+pub struct Damage(pub i64)
 impl Clone for Damage { fn clone(d: &Damage) -> Damage { Damage(d.0) } }
 
 fn ramp(q: &mut Query<(&mut Damage,), ()>) { q.for_each() { (mut d,) => d.0 = d.0 + 1; } }
@@ -59,7 +59,7 @@ fn reply_text(r: Receiver<String>) -> String {
 }
 fn is_error(r: Receiver<String>) -> Bool { match(try_recv(&r)) { Some(t) => t.as_str().contains("\"isError\":true"), None => false } }
 // The first `n` bytes of a text, or all of it.
-fn leading(text: &str, n: Int) -> &str { if(text.len() <= n) { text } else { text.slice(0, n) } }
+fn leading(text: &str, n: i64) -> &str { if(text.len() <= n) { text } else { text.slice(0, n) } }
 fn args(pairs: Vec<(&str, &str)>) -> Json {
     let mut out = Vec::new();
     let mut each = pairs.into_iter();
@@ -68,7 +68,7 @@ fn args(pairs: Vec<(&str, &str)>) -> Json {
     object(out)
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().register<Hp>().register<Damage>().add_systems(Update, (ramp, apply_damage).chain()).build();
     let e = app.world.spawn_bundle((Hp(50), Damage(0)));
     let (mut session, mut client) = session_channel();

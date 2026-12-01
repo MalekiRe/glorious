@@ -25,7 +25,7 @@ use ecs::{App, World, Entity, Commands, Query, OnAdd};
 use std::vec::{Vec};
 
 struct Update
-struct Health(Int)
+struct Health(i64)
 struct Marker
 
 fn mark<S>(trigger: &OnAdd<Health>, commands: &mut Commands<S>) where S: ecs::Get<Marker>, S: ecs::Columns, S: ecs::Unlinks<S> {
@@ -37,7 +37,7 @@ fn spawner<S>(commands: &mut Commands<S>) where S: ecs::Get<Health>, S: ecs::Col
 
 fn flag(b: Bool) { if(b) { say(1) } else { say(0) } }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new()
         .register<Health>()
         .register<Marker>()

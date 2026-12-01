@@ -9,12 +9,12 @@ use std::c::{malloc, free, c_string, text_at, write_bytes, read_byte};
 use std::vec::{Vec};
 
 // Why the operating system refused: its number for the reason.
-pub struct IoError { pub code: Int }
+pub struct IoError { pub code: i64 }
 
 pub effect Console {
-    write_stdout(bytes: Vec<u8>) -> Result<Int, IoError>
-    write_stderr(bytes: Vec<u8>) -> Result<Int, IoError>
-    read_stdin(most: Int) -> Result<Vec<u8>, IoError>
+    write_stdout(bytes: Vec<u8>) -> Result<i64, IoError>
+    write_stderr(bytes: Vec<u8>) -> Result<i64, IoError>
+    read_stdin(most: i64) -> Result<Vec<u8>, IoError>
 }
 pub effect FileRead {
     read_file(path: String) -> Result<Vec<u8>, IoError>
@@ -34,11 +34,11 @@ pub effect ProcessArgs {
     args() -> Result<Vec<String>, IoError>
 }
 pub effect Clock {
-    now() -> Int
-    monotonic() -> Int
+    now() -> i64
+    monotonic() -> i64
 }
 pub effect Entropy {
-    random_bytes(n: Int) -> Result<Vec<u8>, IoError>
+    random_bytes(n: i64) -> Result<Vec<u8>, IoError>
 }
 
 extern "C" {
@@ -57,24 +57,24 @@ extern "C" {
 unsafe fn refused() -> IoError { IoError { code: ptr_read(__errno_location(), 32) } }
 
 // Every byte written, or why not.
-unsafe fn write_all(fd: i32, bytes: Vec<u8>) -> Result<Int, IoError> {
+unsafe fn write_all(fd: i32, bytes: Vec<u8>) -> Result<i64, IoError> {
     // (From where the `Vec` has them.)
     let n = Vec::len(&bytes);
     write_on(fd, ptr_mut_address(Vec::as_mut_ptr(&bytes)), n, 0)
 }
-unsafe fn write_on(fd: i32, at: usize, n: Int, sent: Int) -> Result<Int, IoError> {
+unsafe fn write_on(fd: i32, at: usize, n: i64, sent: i64) -> Result<i64, IoError> {
     if(sent >= n) { Ok(n) } else {
         let k = int(write(fd, at + usize(sent), usize(n - sent)));
         if(k < 0) { Err(refused()) } else { tail write_on(fd, at, n, sent + k) }
     }
 }
 
-unsafe fn bytes_at(out: &mut Vec<u8>, at: usize, n: Int) {
+unsafe fn bytes_at(out: &mut Vec<u8>, at: usize, n: i64) {
     if(n <= 0) { () } else { Vec::push(out, read_byte(at)); tail bytes_at(out, at + 1usize, n - 1) }
 }
 
 // What can be read now, at most so many bytes: none at the end.
-unsafe fn read_some(fd: i32, most: Int) -> Result<Vec<u8>, IoError> {
+unsafe fn read_some(fd: i32, most: i64) -> Result<Vec<u8>, IoError> {
     let room = if(most < 1) { 1 } else { most };
     let buf = malloc(usize(room));
     let k = int(read(fd, buf, usize(room)));
@@ -158,7 +158,7 @@ unsafe fn where_now() -> Result<String, IoError> {
 fn pushed(bytes: Vec<u8>, b: u8) -> Vec<u8> { let mut out = bytes; Vec::push(&mut out, b); out }
 
 // The texts between zeros.
-fn between_zeros(bytes: &Vec<u8>, i: Int, word: Vec<u8>, out: &mut Vec<String>) {
+fn between_zeros(bytes: &Vec<u8>, i: i64, word: Vec<u8>, out: &mut Vec<String>) {
     if(i >= Vec::len(bytes)) { () } else {
         let b = *Vec::index(bytes, i);
         if(int(b) == 0) {
@@ -178,7 +178,7 @@ unsafe fn arguments() -> Result<Vec<String>, IoError> {
 }
 
 // Nanoseconds on one of the operating system's clocks.
-unsafe fn clock(which: i32) -> Int {
+unsafe fn clock(which: i32) -> i64 {
     let at = malloc(16usize);
     clock_gettime(which, at);
     let nanos = ptr_read(at, 64) * 1000000000 + ptr_read(at + 8usize, 64);
@@ -186,7 +186,7 @@ unsafe fn clock(which: i32) -> Int {
     nanos
 }
 
-unsafe fn chance(n: Int) -> Result<Vec<u8>, IoError> {
+unsafe fn chance(n: i64) -> Result<Vec<u8>, IoError> {
     let room = if(n < 1) { 1 } else { n };
     let buf = malloc(usize(room));
     let k = int(getrandom(buf, usize(n), 0u32));

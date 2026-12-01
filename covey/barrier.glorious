@@ -20,7 +20,7 @@ struct A
 struct B
 struct C
 struct D
-struct Value(Int)
+struct Value(i64)
 
 // A barrier of two: each arrives, and goes on once both have.
 fn meet(at: &AtomicInt) / {Threads} {
@@ -29,9 +29,9 @@ fn meet(at: &AtomicInt) / {Threads} {
     while({ load(at) < (round + 1) * 2 }) { yield_now() }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let barrier = AtomicInt::new(0);
-    let (tx, rx) = channel<Int>();
+    let (tx, rx) = channel<i64>();
     let mut app = App::new().register<Value>()
         .add_systems(Update, ready((
             node(A, waits(fn(value: &mut Single<(&mut Value,), ()>) / {Threads} {

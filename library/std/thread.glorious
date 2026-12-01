@@ -24,20 +24,20 @@ pub struct Scope { queue: Held<Waiting> }
 // A cell more than one holder reaches: its number, and a `[T; 0]` of what it
 // holds (none of it), by which the certificate's inference knows what that
 // is.
-struct Held<T> { cell: Int, of: [T; 0] }
+struct Held<T> { cell: i64, of: [T; 0] }
 impl<T> Use<[0, *]> for Held<T> {}
 fn take_cell<T>(h: Held<T>) -> T where T: Use<[1, 1]> { unsafe { heap_take(h.cell, h.of) } }
 fn put_cell<T>(h: Held<T>, value: T) where T: Use<[1, 1]> { unsafe { heap_put(h.cell, value, h.of) } }
 // A number no other call of this gives in the run: a new cell's place.
-pub fn fresh_number() -> Int { new_cell(0).cell }
+pub fn fresh_number() -> i64 { new_cell(0).cell }
 fn new_cell<T>(value: T) -> Held<T> where T: Use<[1, 1]> {
     let of: [T; 0] = no_elements();
     Held { cell: unsafe { heap_new(value, of) }, of: of }
 }
 // A cell by its number alone, holding what its caller says (`spawn_unchecked`).
-fn held_at<T>(cell: Int) -> Held<T> { Held { cell: cell, of: no_elements() } }
+fn held_at<T>(cell: i64) -> Held<T> { Held { cell: cell, of: no_elements() } }
 
-fn waiting_count(queue: Held<Waiting>) -> Int {
+fn waiting_count(queue: Held<Waiting>) -> i64 {
     let w = take_cell(queue);
     let n = Vec::len(&w.rest);
     put_cell(queue, w);
@@ -51,8 +51,8 @@ fn push_waiting<R>(queue: Held<Waiting>, ready: fn() -> Bool, rest: R) where R: 
 }
 
 // Where the first wait that is over is, or -1.
-fn first_ready(ready: &Vec<fn() -> Bool>) -> Int { first_ready_from(ready, 0) }
-fn first_ready_from(ready: &Vec<fn() -> Bool>, i: Int) -> Int {
+fn first_ready(ready: &Vec<fn() -> Bool>) -> i64 { first_ready_from(ready, 0) }
+fn first_ready_from(ready: &Vec<fn() -> Bool>, i: i64) -> i64 {
     if(i >= Vec::len(ready)) { 0 - 1 } else {
         let f = ready[i];
         if(f()) { i } else { first_ready_from(ready, i + 1) }
@@ -154,7 +154,7 @@ pub fn wait_until(ready: fn() -> Bool) / {Threads} { block_until(ready) }
 // joins every thread it spawns before what they borrow ends: covey's graph
 // of systems.) Its handle as the number of the cell its result goes in.
 // (`f` is run once: it may give away what it holds.)
-pub unsafe fn spawn_unchecked<T, F>(s: &Scope, f: F) -> Int where F: Fn<(), Output = T, Effects = {Threads}>, F: Use<[1, 1]> {
+pub unsafe fn spawn_unchecked<T, F>(s: &Scope, f: F) -> i64 where F: Fn<(), Output = T, Effects = {Threads}>, F: Use<[1, 1]> {
     let cell = new_cell<Option<T>>(None);
     let queue = s.queue;
     push_waiting(queue, always, { run_thread(queue, fn() / {Threads} { let r = f(); put_cell(cell, Some(r)) }) });
@@ -162,14 +162,14 @@ pub unsafe fn spawn_unchecked<T, F>(s: &Scope, f: F) -> Int where F: Fn<(), Outp
 }
 // Whether the thread of a cell `spawn_unchecked` gave has finished: what it
 // gives is a `T`, as its caller says.
-pub unsafe fn cell_finished<T>(cell: Int) -> Bool { filled(held_at<Option<T>>(cell)) }
+pub unsafe fn cell_finished<T>(cell: i64) -> Bool { filled(held_at<Option<T>>(cell)) }
 // What the thread of such a cell gave, where it has finished
 // (`cell_finished`): not waited for.
-pub unsafe fn take_finished<T>(cell: Int) -> T {
+pub unsafe fn take_finished<T>(cell: i64) -> T {
     match(take_cell(held_at<Option<T>>(cell))) { Some(r) => r, None => abort("the thread has not finished") }
 }
 // What the thread of such a cell gave, once it has: waited for.
-pub unsafe fn join_cell<T>(cell: Int) -> T / {Threads} {
+pub unsafe fn join_cell<T>(cell: i64) -> T / {Threads} {
     block_until(fn() -> Bool { filled(held_at<Option<T>>(cell)) });
     match(take_cell(held_at<Option<T>>(cell))) { Some(r) => r, None => abort("join") }
 }
@@ -198,7 +198,7 @@ pub struct OsThread<T> { id: usize, cell: Held<Option<T>> }
 pub fn spawn_os<T, F>(f: F) -> OsThread<T> where F: Fn<(), Output = T>, F: 'static {
     let cell = new_cell<Option<T>>(None);
     unsafe {
-        let entry = c_callback(fn(arg: usize) -> Int { let r = f(); put_cell(cell, Some(r)); 0 }, 1);
+        let entry = c_callback(fn(arg: usize) -> i64 { let r = f(); put_cell(cell, Some(r)); 0 }, 1);
         let place = malloc(8usize);
         heap_machine_coming();
         if(pthread_create(place, 0usize, entry, 0usize) != 0i32) { abort("a thread could not be started") } else { () };
@@ -249,18 +249,18 @@ pub fn with_shared<T, R, F>(s: &Shared<T>, f: F) -> R where F: for<'a> Fn<(&'a T
 pub fn share<T>(s: &T) -> T where T: Share { <T as Share>::share(s) }
 
 // A whole number threads share.
-pub struct AtomicInt { cell: Held<Int> }
+pub struct AtomicInt { cell: Held<i64> }
 impl Use<[0, *]> for AtomicInt {}
 impl AtomicInt {
-    pub fn new(value: Int) -> AtomicInt { AtomicInt { cell: new_cell(value) } }
+    pub fn new(value: i64) -> AtomicInt { AtomicInt { cell: new_cell(value) } }
 }
 impl Share for AtomicInt { fn share(a: &AtomicInt) -> AtomicInt { AtomicInt { cell: a.cell } } }
-pub fn load(a: &AtomicInt) -> Int { let v = take_cell(a.cell); put_cell(a.cell, v); v }
-pub fn store(a: &AtomicInt, value: Int) { discard(take_cell(a.cell)); put_cell(a.cell, value) }
+pub fn load(a: &AtomicInt) -> i64 { let v = take_cell(a.cell); put_cell(a.cell, v); v }
+pub fn store(a: &AtomicInt, value: i64) { discard(take_cell(a.cell)); put_cell(a.cell, value) }
 // Add to it; what it was.
-pub fn fetch_add(a: &AtomicInt, by: Int) -> Int { let v = take_cell(a.cell); put_cell(a.cell, v + by); v }
+pub fn fetch_add(a: &AtomicInt, by: i64) -> i64 { let v = take_cell(a.cell); put_cell(a.cell, v + by); v }
 // Put `new` in if it holds `old`; what it held.
-pub fn compare_exchange(a: &AtomicInt, old: Int, new: Int) -> Int {
+pub fn compare_exchange(a: &AtomicInt, old: i64, new: i64) -> i64 {
     let v = take_cell(a.cell);
     put_cell(a.cell, if(v == old) { new } else { v });
     v
@@ -302,4 +302,4 @@ pub fn try_recv<T>(r: &Receiver<T>) -> Option<T> {
 }
 
 // How many threads can run at the same moment: one, here.
-pub fn available_parallelism() -> Int { 1 }
+pub fn available_parallelism() -> i64 { 1 }

@@ -181,10 +181,10 @@ def plainInt (neg : Bool) (n : Nat) : P Int := do
   pure v
 
 /-- A whole number written with a type, `5u8`: it has to fit, and is then a
-value of that type. The type (none of an `Int`) and the number. -/
+value of that type. The type (none of an `i64`) and the number. -/
 def typedInt (neg : Bool) (n : Nat) (suffix : String) : P (Option String × Int) := do
   let v : Int := if neg then -(n : Int) else n
-  if suffix == "i64" || suffix == "Int" then return (none, ← plainInt neg n)
+  if suffix == "i64" then return (none, ← plainInt neg n)
   match scalars.lookup suffix with
   | some (some width) =>
     unless Glorious.fits v width do failAt s!"`{v}` does not fit in `{suffix}`"
@@ -847,7 +847,7 @@ partial def parseGenericsFull :
   let mut variadic : Option Nat := none
   repeat
     if ← isOp ">" then break
-    -- `const N: Int`: a parameter that stands for a whole number. It is a
+    -- `const N: i64`: a parameter that stands for a whole number. It is a
     -- type parameter whose type is known to stand for one.
     if (← peek) == .ident "const" then
       advance
@@ -901,7 +901,7 @@ partial def parseGenericsWith : P (List TypeParam × List Bound) := do
 
 partial def parseGenerics : P (List TypeParam) := do
   let (params, bounds) ← parseGenericsWith
-  -- (That a `const N: Int` stands for a number is asked where its number
+  -- (That a `const N: i64` stands for a number is asked where its number
   -- is: `where N: Known` on an implementation that reads it.)
   let bounds := bounds.filter (·.trait != knownTrait)
   unless bounds.isEmpty do failAt "what is asked of a type parameter is written on a function"

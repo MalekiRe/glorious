@@ -25,7 +25,7 @@ fn waits_remotely<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where 
     world
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().register<A>().add_systems(Update, sync_point(Net)).add_task(waits_remotely).build();
     app.emit(&Update);
     0

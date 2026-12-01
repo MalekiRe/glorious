@@ -12,7 +12,7 @@ use reflected::{Edits, describe_component, set_field};
 use std::vec::{Vec};
 
 // JSON: what requests and replies are written in.
-pub enum Json { JNull, JBool(Bool), JNum(Int), JStr(String), JArr(Vec<Json>), JObj(Vec<(String, Json)>) }
+pub enum Json { JNull, JBool(Bool), JNum(i64), JStr(String), JArr(Vec<Json>), JObj(Vec<(String, Json)>) }
 
 // A text's characters, one after another.
 fn chars_of(text: &str) -> Vec<char> {
@@ -22,9 +22,9 @@ fn chars_of(text: &str) -> Vec<char> {
     while({ more }) { match(it.next()) { Some(c) => Vec::push(&mut out, c), None => more = false } };
     out
 }
-fn jat(cs: &Vec<char>, i: Int) -> char { if(i < len_at(cs)) { cs[i] } else { '\u{0}' } }
-fn jskip(cs: &Vec<char>, i: Int) -> Int { if(std::char::is_space(jat(cs, i))) { jskip(cs, i + 1) } else { i } }
-fn jstring(cs: &Vec<char>, i: Int) -> (String, Int) {
+fn jat(cs: &Vec<char>, i: i64) -> char { if(i < len_at(cs)) { cs[i] } else { '\u{0}' } }
+fn jskip(cs: &Vec<char>, i: i64) -> i64 { if(std::char::is_space(jat(cs, i))) { jskip(cs, i + 1) } else { i } }
+fn jstring(cs: &Vec<char>, i: i64) -> (String, i64) {
     let mut out = String::new();
     let mut j = i + 1;
     while({ if(j < len_at(cs)) { jat(cs, j) != '"' } else { false } }) {
@@ -38,7 +38,7 @@ fn jstring(cs: &Vec<char>, i: Int) -> (String, Int) {
 }
 // A JSON value from `i`, and where it ends. (One function: what an array or
 // an object holds is read by it again.)
-fn jvalue(cs: &Vec<char>, i: Int) -> (Json, Int) {
+fn jvalue(cs: &Vec<char>, i: i64) -> (Json, i64) {
     let i = jskip(cs, i);
     let c = jat(cs, i);
     if(if(c == '[') { true } else { c == '{' }) {
@@ -115,7 +115,7 @@ fn field_in<'a>(fs: &'a Vec<(String, Json)>, name: &str) -> Option<&'a Json> {
     found
 }
 fn text_of(v: Option<&Json>) -> String { match(v) { Some(j) => match(j) { JStr(t) => t.clone(), JNum(n) => n.to_string(), _ => String::new() }, None => String::new() } }
-fn num_of(v: Option<&Json>, otherwise: Int) -> Int { match(v) { Some(j) => match(j) { JNum(n) => *n, JStr(t) => match(t.as_str().parse_int()) { Some(n) => n, None => otherwise }, _ => otherwise }, None => otherwise } }
+fn num_of(v: Option<&Json>, otherwise: i64) -> i64 { match(v) { Some(j) => match(j) { JNum(n) => *n, JStr(t) => match(t.as_str().parse_int()) { Some(n) => n, None => otherwise }, _ => otherwise }, None => otherwise } }
 // An object of fields named as written.
 pub fn object(fields: Vec<(&str, Json)>) -> Json {
     let mut out = Vec::new();
@@ -164,7 +164,7 @@ pub fn value_text(d: &Described) -> String {
     }
 }
 // The first whole number in a described value.
-fn number_in(d: &Described) -> Option<Int> {
+fn number_in(d: &Described) -> Option<i64> {
     match(d) {
         WholeValue(n) => Some(*n),
         StructValue(_, fs) => if(len_at(fs) > 0) { let pair = &fs[0]; number_in(&pair.1) } else { None },
@@ -172,7 +172,7 @@ fn number_in(d: &Described) -> Option<Int> {
     }
 }
 // Whether `n` meets a condition written `< 48`, `>= 3`, `== 1`.
-fn meets(n: Int, condition: &str) -> Bool {
+fn meets(n: i64, condition: &str) -> Bool {
     let parts = condition.split_whitespace();
     if(len_at(&parts) < 2) { false } else {
         match(parts[1].parse_int()) {
@@ -188,7 +188,7 @@ fn entity_text(e: Entity) -> String { e.index.to_string() + "v" + e.generation.t
 
 // The other end of the session: requests sent, each with where its reply
 // goes.
-pub struct Client { requests: Sender<(String, Sender<String>)>, next: Int }
+pub struct Client { requests: Sender<(String, Sender<String>)>, next: i64 }
 impl Client {
     // A request as written; the reply, once the session is pumped.
     pub fn send(client: &mut Self, text: &str) -> Receiver<String> {
@@ -210,8 +210,8 @@ impl Client {
 pub struct Session<S, L> {
     requests: Receiver<(String, Sender<String>)>,
     labels: Vec<&'static str>, emits: Vec<fn(&mut App<S, L>) -> ()>, steps: Vec<fn(&mut App<S, L>) -> StepReport>,
-    frame: Int, paused: Bool,
-    recorded: Vec<(Int, Entity, &'static str, Described)>
+    frame: i64, paused: Bool,
+    recorded: Vec<(i64, Entity, &'static str, Described)>
 }
 // The names of systems, in order.
 fn system_names(infos: &std::vec::Vec<SystemInfo>) -> std::vec::Vec<String> {
@@ -229,7 +229,7 @@ fn reply_to(id: Json, result: Json) -> String { written(&object(Vec::from_array(
 fn tool_reply(id: Json, text: String, error: Bool) -> String {
     reply_to(id, object(Vec::from_array([("content", JArr(Vec::from_array([object(Vec::from_array([("type", jstr("text")), ("text", JStr(text))]))]))), ("isError", JBool(error))])))
 }
-fn place_of(labels: &Vec<&'static str>, name: &str) -> Int {
+fn place_of(labels: &Vec<&'static str>, name: &str) -> i64 {
     let mut at = 0 - 1;
     let mut i = 0;
     while({ i < len_at(labels) }) { let label = labels[i]; if(label == name) { at = i } else { () }; i = i + 1 };
@@ -304,7 +304,7 @@ impl<S, L> Session<S, L> {
                 }
         }
     }
-    fn emit_frames(session: &mut Self, app: &mut App<S, L>, at: Int, count: Int) where S: Edits<S> {
+    fn emit_frames(session: &mut Self, app: &mut App<S, L>, at: i64, count: i64) where S: Edits<S> {
         let mut k = 0;
         while({ k < count }) {
             let f = session.emits[at];

@@ -20,20 +20,20 @@ use ecs::{App, Entity, OneOf};
 
 struct Locomotion
 struct Life
-struct Walking(Int)
-struct Running(Int)
+struct Walking(i64)
+struct Running(i64)
 struct Dead
-struct Pos(Int)
+struct Pos(i64)
 
 impl OneOf for Walking { type Groups = (Locomotion, Life); }
 impl OneOf for Running { type Groups = (Locomotion,); }
 impl OneOf for Dead { type Groups = (Life,); }
 
-fn has<T, S>(world: &ecs::World<S>, e: Entity) -> Int where S: ecs::Get<T>, T: ecs::Visible {
+fn has<T, S>(world: &ecs::World<S>, e: Entity) -> i64 where S: ecs::Get<T>, T: ecs::Visible {
     match(world.get<T>(e)) { Some(_) => 1, None => 0 }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().register<Walking>().register<Running>().register<Dead>().register<Pos>().build();
     // Running and dead share no group: they stay together.
     let e = app.world.spawn_bundle((Running(1), Dead, Pos(7)));

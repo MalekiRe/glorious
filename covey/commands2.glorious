@@ -25,7 +25,7 @@ use ecs::{App, World, Entity, Commands, Query, parallel};
 use std::vec::{Vec};
 
 struct Update
-struct Value(Int)
+struct Value(i64)
 struct Link(Entity)
 
 fn first<S>(commands: &mut Commands<S>) where S: ecs::Get<Value>, S: ecs::Columns, S: ecs::Unlinks<S> {
@@ -50,7 +50,7 @@ fn undo<S>(commands: &mut Commands<S>, query: &mut Query<(Entity, &Value), ()>)
 
 fn flag(b: Bool) { if(b) { say(1) } else { say(0) } }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().register<Value>().add_systems(Update, parallel((first, second))).build();
     app.emit(&Update);
     let mut values = Vec::new();
@@ -58,7 +58,7 @@ fn main() -> Int {
     app.world.query<(&Value,)>().for_each() { (v,) => Vec::push(&mut values, v.0); if(v.0 < lowest) { lowest = v.0 }; };
     say(len_at(&values));
     say(lowest);
-    say(fold(values, 0, fn(sum: Int, v: Int) -> Int { sum + v }));
+    say(fold(values, 0, fn(sum: i64, v: i64) -> i64 { sum + v }));
     let direct = app.world.spawn_bundle((Value(999),));
     say(match(app.world.get<Value>(direct)) { Some(v) => v.0, None => 0 });
     say("--");

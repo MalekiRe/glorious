@@ -306,7 +306,7 @@ partial def parsePostfix (noBlock : Bool) : P ExprId := do
   repeat
     match ← peek with
     | .ident "as" =>
-      failAt "`as` is not read: `int(x)` is an `Int` of a number or a character, `f64(n)` an `f64` of an `Int`, and `T::from(x)` what `From` gives"
+      failAt "`as` is not read: `int(x)` is an `i64` of a number or a character, `f64(n)` an `f64` of an `i64`, and `T::from(x)` what `From` gives"
     | .op "<" =>
       -- `f<A, B>(args)`: types written for the function's type parameters.
       -- It is that, and not a comparison, if what follows reads as types
@@ -449,7 +449,7 @@ partial def parsePrimary (noBlock : Bool) : P ExprId := do
       let length ← match ← node count with
         | .int n => if n ≥ 0 then pure (numberType n.toNat) else failAt "an array's length is not below zero"
         | .name none (.text x) => pure (TypeExpr.name x [])
-        | _ => failAt "`[x; n]` is an array of so many, `n` a number or a length a type parameter stands for (`const N: Int`): a list of a length found as the program runs is a `Vec`, made with `push`"
+        | _ => failAt "`[x; n]` is an array of so many, `n` a number or a length a type parameter stands for (`const N: i64`): a list of a length found as the program runs is a `Vec`, made with `push`"
       return ← markOf 0 .inst #[← mk (.call (numbered opened 900000) (← preludeFn "fixed_repeat_of") #[first]),
         ← mk (.type (TypeExpr.tuple [length]))]
     let mut elements : Array ExprId := #[first]
@@ -890,7 +890,7 @@ partial def parseFn : P (Item × List Bound) := do
       | _ => failAt s!"`{p}::{name}`: `{p}` is asked one trait, which leaves `{name}`, to say this of"
     let consts := (bounds.filter (·.trait == knownTrait)).map (·.subject)
     let types := params.filter (·.kind matches .type | .row)
-    -- (`#[intrinsic] fn int_add(a: Int, b: Int) -> Int;`: a machine
+    -- (`#[intrinsic] fn int_add(a: i64, b: i64) -> i64;`: a machine
     -- operation, its type written here. It stands for itself: a call of it
     -- is the operation.)
     let body ← if (← read).intrinsic && (← acceptPunct ";") then

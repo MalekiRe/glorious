@@ -3,7 +3,7 @@ use std::vec::{Vec};
 // balanced, so finding, adding and taking away go through as many keys as the
 // number of keys has bits. A key is a type with `<`.
 
-enum Node<K, V> { Leaf, Branch(Node<K, V>, K, V, Node<K, V>, Int) }
+enum Node<K, V> { Leaf, Branch(Node<K, V>, K, V, Node<K, V>, i64) }
 
 pub struct Map<K, V>(Node<K, V>)
 
@@ -16,7 +16,7 @@ fn copy_node<T, U>(n: &Node<T, U>) -> Node<T, U> where T: Use<[0, *]>, U: Use<[0
 }
 impl<K, V> Clone for Map<K, V> where K: Use<[0, *]>, V: Use<[0, *]> { fn clone(m: &Map<K, V>) -> Map<K, V> { Map(copy_node(&m.0)) } }
 
-fn height<T, U>(n: &Node<T, U>) -> Int { match(n) { &Leaf => 0, &Branch(_, _, _, _, h) => *h } }
+fn height<T, U>(n: &Node<T, U>) -> i64 { match(n) { &Leaf => 0, &Branch(_, _, _, _, h) => *h } }
 
 fn branch<T, U>(l: Node<T, U>, k: T, v: U, r: Node<T, U>) -> Node<T, U> where T: Use<[0, *]>, U: Use<[0, *]> {
     let hl = height(&l);
@@ -171,7 +171,7 @@ fn walk_ref<T, U, V, e: EffectRow>(n: &Node<T, U>, init: V, f: fn(V, &T, &U) -> 
     }
 }
 
-pub fn len<T, U>(m: &Map<T, U>) -> Int { walk_ref(&m.0, 0, fn(n, k, v) { n + 1 }) }
+pub fn len<T, U>(m: &Map<T, U>) -> i64 { walk_ref(&m.0, 0, fn(n, k, v) { n + 1 }) }
 pub fn is_empty<T, U>(m: &Map<T, U>) -> Bool { match(&m.0) { &Leaf => true, _ => false } }
 
 // The keys, what they stand for, and both, in order.
@@ -185,7 +185,7 @@ pub fn from<A, T, U>(pairs: A) -> Map<T, U> where A: Indexed<Element = (T, U)>, 
     let held = pairs;
     from_at(&held, size_at(&held), 0, new())
 }
-fn from_at<A, T, U>(pairs: &A, n: Int, i: Int, m: Map<T, U>) -> Map<T, U> where A: Indexed<Element = (T, U)>, T: Ord, T: Use<[0, *]>, U: Use<[0, *]> {
+fn from_at<A, T, U>(pairs: &A, n: i64, i: i64, m: Map<T, U>) -> Map<T, U> where A: Indexed<Element = (T, U)>, T: Ord, T: Use<[0, *]>, U: Use<[0, *]> {
     if(i < n) { match(*element_at(pairs, i)) { (k, v) => tail from_at(pairs, n, i + 1, insert(m, k, v)) } } else { m }
 }
 

@@ -34,16 +34,16 @@ mod ecs;
 use ecs::{App, Entity, Mut, Query, To, From, Relates, ChildOf, Relation, OneToMany, OneToOne, ManyToMany};
 use std::cmp::min;
 
-struct DockedAt { berth: Int }
+struct DockedAt { berth: i64 }
 impl Relation for DockedAt { type Kind = OneToMany; }
 struct Piloting
 impl Relation for Piloting { type Kind = OneToOne; }
 struct Allied
 impl Relation for Allied { type Kind = ManyToMany; }
-struct Skill(Int)
-struct Hull(Int)
-struct Cargo(Int)
-struct Hold(Int)
+struct Skill(i64)
+struct Hull(i64)
+struct Cargo(i64)
+struct Hold(i64)
 struct Update
 
 // Each pilot patches the ship it pilots, up to 100.
@@ -88,7 +88,7 @@ fn census(stations: &mut Query<(&Hold, From<DockedAt, Entity>)>) {
     }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut fleet = App::new()
         .register<Skill>().register<Hull>().register<Cargo>().register<Hold>()
         .relation<DockedAt>().relation<Piloting>().relation<ChildOf>().relation<Allied>()

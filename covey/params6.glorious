@@ -25,13 +25,13 @@ use core::option::is_none;
 use std::vec::{Vec};
 
 struct Update
-struct Position(Int)
-struct Velocity(Int)
+struct Position(i64)
+struct Velocity(i64)
 struct Tag
 struct Other
-struct Watch(Entity, Vec<Int>)
+struct Watch(Entity, Vec<i64>)
 struct Stunned
-struct Count(Int)
+struct Count(i64)
 
 fn flag(b: Bool) { say(if(b) { 1 } else { 0 }) }
 
@@ -63,7 +63,7 @@ fn untagged<S>(world: &mut World<S>, moving: Entity, tagged: Entity) where S: ec
     flag(is_none(untagged.get_mut(tagged)) == false)
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().register<Position>().register<Velocity>().register<Tag>().register<Other>().storage<ecs::Sparse<Tag>>().build().into_world();
     let moving = world.spawn_bundle((Position(1), Velocity(2)));
     let tagged = world.spawn_bundle((Position(3), Velocity(4), Tag));

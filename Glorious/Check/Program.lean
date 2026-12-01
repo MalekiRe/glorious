@@ -229,7 +229,7 @@ def shapeOf (s : Scheme) : Shape :=
         -- borrow made in the body, of what the type's lifetimes borrow.)
         | .ty t => match capsOf t with
           -- (A value of a type with no variable and no lifetime holds
-          -- nothing of the caller's: an `Int` a callable keeps.)
+          -- nothing of the caller's: an `i64` a callable keeps.)
           | [] => if (freeTys t).isEmpty then [] else [.ty t]
           | cs => if cs.all (fun c' => (place c').isSome) then cs.filterMap fun c' => (place c').map .life
             else cs.flatMap fun c' => match place c' with

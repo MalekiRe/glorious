@@ -14,7 +14,7 @@ functions over the kernel.
 
 Arithmetic and comparison are traits, which the checker resolves. A program
 run without the checker has no traits, so for it there is a second prelude in
-which the operators are `Int`'s alone.
+which the operators are `i64`'s alone.
 -/
 
 public section
@@ -26,10 +26,10 @@ private def core : String := include_str "../library/prelude/core.glorious"
 /-- The machine's operations, each with its type. -/
 private def intrinsics : String := include_str "../library/prelude/intrinsics.glorious"
 
-/-- The operators as traits, with what `Int` has of them. -/
+/-- The operators as traits, with what `i64` has of them. -/
 private def operators : String := include_str "../library/prelude/operators.glorious"
 
-/-- The operators of `Int` alone: for a program that is not checked. -/
+/-- The operators of `i64` alone: for a program that is not checked. -/
 private def intOperators : String := include_str "../library/prelude/int_operators.glorious"
 
 private def world : String := include_str "../library/prelude/world.glorious"
@@ -40,8 +40,8 @@ private def collections : String := include_str "../library/prelude/vec.glorious
 /-- `String`, and writing values as text: `Display`, `Debug`, `Formatter`. -/
 private def strings : String := include_str "../library/prelude/string.glorious"
 
-/-- What a type of whole numbers has: `Int`'s operations, each result asked to
-fit the type's width; and the way in from an `Int`, which asks the same. A
+/-- What a type of whole numbers has: `i64`'s operations, each result asked to
+fit the type's width; and the way in from an `i64`, which asks the same. A
 type of 64 bits or more computes within 128, so that a result too large for
 it is seen to be. -/
 private def wholeNumber (t : String) (width : Int) : String :=
@@ -65,10 +65,10 @@ impl Bits for {t} \{
     fn bit_and(a: {t}, b: {t}) -> {t} {test s!"{t}_of(int_and({t}_bits(a), {t}_bits(b)))"}
     fn bit_or(a: {t}, b: {t}) -> {t} {test s!"{t}_of(int_or({t}_bits(a), {t}_bits(b)))"}
     fn bit_xor(a: {t}, b: {t}) -> {t} {test s!"{t}_of(int_xor({t}_bits(a), {t}_bits(b)))"}
-    fn shl(a: {t}, n: Int) -> {t} {test s!"{t}_of(int_fit(int_shl({t}_bits(a), n), {width}))"}
-    fn shr(a: {t}, n: Int) -> {t} {test s!"{t}_of(int_shr({t}_bits(a), n))"}
+    fn shl(a: {t}, n: i64) -> {t} {test s!"{t}_of(int_fit(int_shl({t}_bits(a), n), {width}))"}
+    fn shr(a: {t}, n: i64) -> {t} {test s!"{t}_of(int_shr({t}_bits(a), n))"}
 }
-impl ToInt for {t} \{ fn int(x: {t}) -> Int {test s!"int_fit({t}_bits(x), 64)"} }
+impl ToInt for {t} \{ fn int(x: {t}) -> i64 {test s!"int_fit({t}_bits(x), 64)"} }
 impl Whole for {t} \{
     fn whole(x: {t}) -> i128 {test s!"i128_of({t}_bits(x))"}
     fn of_whole(n: i128) -> {t} {test s!"{t}_of(int_fit(i128_bits(n), {width}))"}
@@ -76,7 +76,7 @@ impl Whole for {t} \{
 impl Display for {t} \{ fn fmt(x: &{t}, out: &mut Formatter) \{ write_whole(out, {t}_bits(*x)) } }
 impl Debug for {t} \{ fn fmt(x: &{t}, out: &mut Formatter) \{ write_whole(out, {t}_bits(*x)) } }
 impl Clone for {t} \{ fn clone(v: &{t}) -> {t} \{ *v } }
-fn {t}(n: Int) -> {t} {test s!"{t}_of(int_fit(n, {width}))"}
+fn {t}(n: i64) -> {t} {test s!"{t}_of(int_fit(n, {width}))"}
 "
 
 /-- 128 bits without a sign: held as the same bits with one, so its
@@ -97,10 +97,10 @@ impl Bits for {t} \{
     fn bit_and(a: {t}, b: {t}) -> {t} {op "int_and"}
     fn bit_or(a: {t}, b: {t}) -> {t} {op "int_or"}
     fn bit_xor(a: {t}, b: {t}) -> {t} {op "int_xor"}
-    fn shl(a: {t}, n: Int) -> {t} {test s!"{t}_of(uw_shl({t}_bits(a), n))"}
-    fn shr(a: {t}, n: Int) -> {t} {test s!"{t}_of(uw_shr({t}_bits(a), n))"}
+    fn shl(a: {t}, n: i64) -> {t} {test s!"{t}_of(uw_shl({t}_bits(a), n))"}
+    fn shr(a: {t}, n: i64) -> {t} {test s!"{t}_of(uw_shr({t}_bits(a), n))"}
 }
-impl ToInt for {t} \{ fn int(x: {t}) -> Int {test s!"int_fit({t}_bits(x), -63)"} }
+impl ToInt for {t} \{ fn int(x: {t}) -> i64 {test s!"int_fit({t}_bits(x), -63)"} }
 impl Whole for {t} \{
     fn whole(x: {t}) -> i128 {test s!"i128_of(int_fit({t}_bits(x), -127))"}
     fn of_whole(n: i128) -> {t} {test s!"{t}_of(int_fit(i128_bits(n), -127))"}
@@ -108,13 +108,13 @@ impl Whole for {t} \{
 impl Display for {t} \{ fn fmt(x: &{t}, out: &mut Formatter) \{ write_unsigned(out, {t}_bits(*x)) } }
 impl Debug for {t} \{ fn fmt(x: &{t}, out: &mut Formatter) \{ write_unsigned(out, {t}_bits(*x)) } }
 impl Clone for {t} \{ fn clone(v: &{t}) -> {t} \{ *v } }
-fn {t}(n: Int) -> {t} {test s!"{t}_of(int_fit(n, -63))"}
+fn {t}(n: i64) -> {t} {test s!"{t}_of(int_fit(n, -63))"}
 "
 
-/-- Each scalar type's way in from the `Int` it is held as, and out. -/
+/-- Each scalar type's way in from the `i64` it is held as, and out. -/
 private def casts : String :=
   String.join (Syntax.scalars.map fun (t, _) =>
-    s!"#[intrinsic] fn {t}_of(n: Int) -> {t};\n#[intrinsic] fn {t}_bits(x: {t}) -> Int;\n")
+    s!"#[intrinsic] fn {t}_of(n: i64) -> {t};\n#[intrinsic] fn {t}_bits(x: {t}) -> i64;\n")
 
 /-- The scalar types: what each has. -/
 private def scalars : String :=

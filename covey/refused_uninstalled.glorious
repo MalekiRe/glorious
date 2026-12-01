@@ -12,7 +12,7 @@ use ecs::{App, Relation, ManyToMany, Relates, Sources};
 struct Likes
 impl Relation for Likes { type Kind = ManyToMany; }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().register<Relates<Likes>>().register<Sources<Likes>>().build().into_world();
     let a = world.spawn_bundle(());
     let b = world.spawn_bundle(());

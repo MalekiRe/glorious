@@ -9,12 +9,12 @@ use std::text::{join};
 
 // What to collect: a function by path, matched by its last segment; or the
 // lines `first` to `last` of a file (a closure's body).
-pub enum Target { Function(String), Lines(String, Int, Int) }
+pub enum Target { Function(String), Lines(String, i64, i64) }
 
 pub struct Code { pub instructions: Vec<String>, pub symbols: Vec<String> }
 
 // One source location of an instruction's inline chain.
-struct Frame { file: String, line: Int, function: Option<String> }
+struct Frame { file: String, line: i64, function: Option<String> }
 
 // The last segment of a path, `game::apply_damage` to `apply_damage`, its
 // type arguments left out.
@@ -160,7 +160,7 @@ pub fn scan(lines: Vec<&str>, target: Target) -> (Code, Bool) {
 }
 
 // How many of the instructions pass a test.
-fn count_of<'a>(code: &'a Code, test: fn(&'a str) -> Bool) -> Int {
+fn count_of<'a>(code: &'a Code, test: fn(&'a str) -> Bool) -> i64 {
     let mut n = 0;
     let mut k = 0;
     while({ k < code.instructions.len() }) { if(test(code.instructions[k].as_str())) { n = n + 1 } else { () }; k = k + 1 };

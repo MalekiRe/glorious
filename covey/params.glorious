@@ -22,11 +22,11 @@ use core::value::{Default, discard};
 use std::vec::{Vec};
 
 struct Update
-struct Position(Int)
-struct Shield(Int)
+struct Position(i64)
+struct Shield(i64)
 struct Stunned
 struct Tag
-struct Seen { singles: Int, at: Vec<Int> }
+struct Seen { singles: i64, at: Vec<i64> }
 
 impl Default for Seen { fn default() -> Seen { Seen { singles: 0, at: Vec::new() } } }
 
@@ -46,11 +46,11 @@ fn lone(single: &mut Single<(Entity, &Position), (ecs::With<Tag>,)>, seen: ResMu
     match(single.get_mut()) { Some(got) => let (_, p) = got; Vec::push(&mut seen.at, p.0), None => () }
 }
 
-fn shield_of<S, L>(app: &App<S, L>, entity: Entity) -> Int where S: ecs::Get<Shield> {
+fn shield_of<S, L>(app: &App<S, L>, entity: Entity) -> i64 where S: ecs::Get<Shield> {
     match(app.world.get<Shield>(entity)) { Some(s) => s.0, None => -1 }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new()
         .register<Position>()
         .register<Shield>()

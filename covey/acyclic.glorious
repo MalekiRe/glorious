@@ -16,7 +16,7 @@ impl Relation for Precedes { type Kind = ManyToMany; }
 impl Use<[0, *]> for Precedes {}
 impl Acyclic for Precedes {}
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().relation<Precedes>().build().into_world();
     let top = world.spawn_bundle(());
     let left = world.spawn_bundle(());

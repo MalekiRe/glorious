@@ -851,7 +851,7 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
             let k := (← keyOf t).getD 0
             -- The trait at the arguments written, if it takes some: this
             -- bound's, where the trait is asked of the type more than
-            -- once (`F: Family<Int>, F: Family<String>`).
+            -- once (`F: Family<i64>, F: Family<String>`).
             let nth := ((ordinary.take at_).filter fun o => o.subject == b.subject && o.trait == b.trait).length
             let theirs := (← get).writtenArgs.filterMap fun (f, subject, tr, args) =>
               if f == d.name && subject == b.subject && tr == b.trait then some args else none
@@ -917,7 +917,7 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
     if owner == d.fn then
       if let .var v ← find a then
         -- (Its subject is the type with the trait's arguments, `(X, E, S)`;
-        -- or, asked at types, `S::Holding<Int>`, the type and those.)
+        -- or, asked at types, `S::Holding<i64>`, the type and those.)
         let (subject, asked) ← match ← find subject with
           | .con mark (self :: asked) =>
             if mark == .builtin Syntax.gatMark then pure (self, asked) else pure (subject, [])
@@ -929,7 +929,7 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
         for ((key, _, ty), j) in mine.zipIdx do
           if key.trait == tr.id && (← tyKey ty) == subject then at_ := at_ ++ [j]
         -- (Of two questions with one answer, `S::Holding<T1>` given where
-        -- `S::Holding<Int>` is wanted, the one asked at what is known.)
+        -- `S::Holding<i64>` is wanted, the one asked at what is known.)
         if let [j] := at_ then
           let asked ← asked.mapM zonk
           let free := fun (ts : List Ty) => (ts.flatMap freeTys).length

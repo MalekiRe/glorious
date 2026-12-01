@@ -20,7 +20,7 @@ use ecs::{App, State, OnEnter, OnExit, OnTransition};
 
 struct Game
 struct Menu
-struct Playing { level: Int }
+struct Playing { level: i64 }
 impl State for Menu { type Group = Game; }
 impl State for Playing { type Group = Game; }
 
@@ -31,7 +31,7 @@ fn exit_playing(e: &OnExit<Playing>, playing: &Playing) { say(String::from("exit
 fn menu_to_playing(e: &OnTransition<Menu, Playing>) { say("menu -> playing") }
 fn playing_to_playing(e: &OnTransition<Playing, Playing>) { say("playing -> playing") }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new()
         .register_resource<Menu>()
         .register_resource<Playing>()

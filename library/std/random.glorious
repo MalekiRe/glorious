@@ -14,7 +14,7 @@ pub enum RandomError { Exhausted, InvalidRange, Unsupported, Host(IoError) }
 pub trait RandomSource {
     type Effects: EffectRow;
     // So many bytes, all of them, or why not.
-    fn fill(&mut Self, Int) -> Result<Vec<u8>, RandomError> / { | Self::Effects };
+    fn fill(&mut Self, i64) -> Result<Vec<u8>, RandomError> / { | Self::Effects };
 }
 
 // The machine's own chance, where the program has been given `Entropy`.
@@ -22,7 +22,7 @@ pub struct HostEntropy;
 
 impl RandomSource for HostEntropy {
     type Effects = {Entropy};
-    fn fill(source: &mut HostEntropy, count: Int) -> Result<Vec<u8>, RandomError> / {Entropy} {
+    fn fill(source: &mut HostEntropy, count: i64) -> Result<Vec<u8>, RandomError> / {Entropy} {
         match(random_bytes(count)) { Ok(bytes) => Ok(bytes), Err(e) => Err(RandomError::Host(e)) }
     }
 }
@@ -37,9 +37,9 @@ fn wide(n: u64) -> u128 { to(n) }
 fn times(x: u64, k: u64) -> u64 { to(wide(x) * wide(k) % 18446744073709551616u128) }
 // (A shift that would lose bits goes wrong, as other arithmetic does: the
 // bits that would be lost are taken off first.)
-fn shl_wrap(x: u64, k: Int) -> u64 { shl(bit_and(x, shr(18446744073709551615u64, k)), k) }
-fn rotl(x: u64, k: Int) -> u64 { bit_or(shl_wrap(x, k), shr(x, 64 - k)) }
-fn word<A>(bytes: &A, at: Int, i: Int, sofar: u64) -> u64 where A: Indexed<Element = u8> {
+fn shl_wrap(x: u64, k: i64) -> u64 { shl(bit_and(x, shr(18446744073709551615u64, k)), k) }
+fn rotl(x: u64, k: i64) -> u64 { bit_or(shl_wrap(x, k), shr(x, 64 - k)) }
+fn word<A>(bytes: &A, at: i64, i: i64, sofar: u64) -> u64 where A: Indexed<Element = u8> {
     if(i < 0) { sofar } else {
         let b: u64 = match(element(bytes, at + i)) { Some(b) => to(*b), None => 0u64 };
         word(bytes, at, i - 1, bit_or(shl(sofar, 8), b))
@@ -75,10 +75,10 @@ impl SeededRng {
     }
 }
 
-fn le_bytes(n: u64, count: Int, out: &mut Vec<u8>) {
+fn le_bytes(n: u64, count: i64, out: &mut Vec<u8>) {
     if(count == 0) { () } else { Vec::push(out, to(bit_and(n, 255u64))); tail le_bytes(shr(n, 8), count - 1, out) }
 }
-fn seeded_bytes(rng: &mut SeededRng, count: Int, out: &mut Vec<u8>) {
+fn seeded_bytes(rng: &mut SeededRng, count: i64, out: &mut Vec<u8>) {
     if(count <= 0) { () } else {
         let most = if(count < 8) { count } else { 8 };
         let next = SeededRng::next_u64(rng);
@@ -89,7 +89,7 @@ fn seeded_bytes(rng: &mut SeededRng, count: Int, out: &mut Vec<u8>) {
 
 impl RandomSource for SeededRng {
     type Effects = {};
-    fn fill(source: &mut SeededRng, count: Int) -> Result<Vec<u8>, RandomError> { let mut out = Vec::new(); seeded_bytes(source, count, &mut out); Ok(out) }
+    fn fill(source: &mut SeededRng, count: i64) -> Result<Vec<u8>, RandomError> { let mut out = Vec::new(); seeded_bytes(source, count, &mut out); Ok(out) }
 }
 
 // Sixty-four bits: eight bytes of the source, the least first.

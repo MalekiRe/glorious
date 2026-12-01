@@ -12,11 +12,11 @@ use ecs::{App, World, Entity, Query, Single, Local, With, parallel, chain, run_i
 
 use std::vec::{Vec};
 
-struct Position(Int)
-struct Velocity(Int)
-struct Health(Int)
-struct Time(Int)
-struct Ticks(Int)
+struct Position(i64)
+struct Velocity(i64)
+struct Health(i64)
+struct Time(i64)
+struct Ticks(i64)
 struct Running(Bool)
 struct Active
 struct Global
@@ -26,7 +26,7 @@ fn integrate(query: &mut Query<(&mut Position, &Velocity), (With<Active>,)>, tim
     let dt = match(time.get_mut()) { Some((t,)) => t.0, None => 0 };
     query.for_each() { mut position, velocity => position.0 = position.0 + velocity.0 * dt; }
 }
-fn decay(query: &mut Query<(&mut Health,), (With<Active>,)>, ticks: &mut Single<(&mut Ticks,), (With<Global>,)>, local: &mut Local<Int>) {
+fn decay(query: &mut Query<(&mut Health,), (With<Active>,)>, ticks: &mut Single<(&mut Ticks,), (With<Global>,)>, local: &mut Local<i64>) {
     query.for_each() { (mut health,) => health.0 = if(health.0 > 0) { health.0 - 1 } else { 0 }; };
     local.0 = local.0 + 1;
     let n = local.0;
@@ -38,13 +38,13 @@ fn validate(query: &mut Query<(&Position, &Velocity), (With<Active>,)>, ticks: &
 }
 fn running(state: &mut Single<(&Running,), (With<Global>,)>) -> Bool { match(state.get_mut()) { Some((r,)) => r.0, None => false } }
 
-fn get_int<S>(world: &World<S>, e: Entity, which: Int) -> Int where S: ecs::Get<Position>, S: ecs::Get<Health>, S: ecs::Get<Ticks> {
+fn get_int<S>(world: &World<S>, e: Entity, which: i64) -> i64 where S: ecs::Get<Position>, S: ecs::Get<Health>, S: ecs::Get<Ticks> {
     if(which == 0) { match(world.get<Position>(e)) { Some(p) => p.0, None => 0 - 1 } }
     else if(which == 1) { match(world.get<Health>(e)) { Some(h) => h.0, None => 0 - 1 } }
     else { match(world.get<Ticks>(e)) { Some(t) => t.0, None => 0 - 1 } }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().register<Position>().register<Velocity>().register<Health>().register<Time>().register<Ticks>()
         .register<Running>().register<Active>().register<Global>()
         .add_systems(Update, run_if((parallel((integrate, decay)), validate).chain(), running))

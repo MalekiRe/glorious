@@ -22,7 +22,7 @@ use reflected::{describe_component, editable_fields, set_field};
 use std::reflect::{Described, NoValue, FlagValue, WholeValue, FloatValue, CharValue, TextValue, StructValue, ListValue, OpaqueValue};
 
 pub struct Armor { pub value: u8, tough: Bool }
-pub struct Hp(pub Int)
+pub struct Hp(pub i64)
 
 fn shown(d: Described) -> String {
     match(d) {
@@ -44,7 +44,7 @@ fn shown(d: Described) -> String {
 }
 fn said(r: Result<Described, String>) -> String { match(r) { Ok(d) => shown(d), Err(e) => e } }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().register<Armor>().register<Hp>().build();
     let e = app.world.spawn_bundle((Armor { value: 3, tough: false }, Hp(1)));
     say(match(app.world.describe_component(e, "Armor")) { Some(d) => shown(d), None => String::from("none") });

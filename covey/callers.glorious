@@ -12,13 +12,13 @@ use ecs::{App, Single, parallel};
 use std::thread::{scope, Scope, Threads, join};
 
 struct Update
-struct Small(Int)
-struct Big(Int)
+struct Small(i64)
+struct Big(i64)
 
 fn add_one(value: &mut Single<(&mut Small,), ()>) { match(value.get_mut()) { Some((mut v,)) => v.0 = v.0 + 1;, None => () } }
 fn add_two(value: &mut Single<(&mut Big,), ()>) { match(value.get_mut()) { Some((mut v,)) => v.0 = v.0 + 2;, None => () } }
 
-fn caller(seed: Int) -> String {
+fn caller(seed: i64) -> String {
     let mut app = App::new().register<Small>().register<Big>().add_systems(Update, parallel((add_one, add_two))).build();
     let entity = app.world.spawn_bundle((Small(seed), Big(0)));
     let mut i = 0;
@@ -28,7 +28,7 @@ fn caller(seed: Int) -> String {
     small.to_string() + " " + big.to_string().as_str()
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let (a, b) = scope(fn(s: &Scope) -> (String, String) / {Threads} {
         let first = s.spawn({ caller(10) });
         let second = s.spawn({ caller(1000) });

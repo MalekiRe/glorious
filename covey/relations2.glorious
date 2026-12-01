@@ -65,7 +65,7 @@ use std::vec::{Vec};
 fn pushed<T>(v: Vec<T>, x: T) -> Vec<T> { let mut v = v; v.push(x); v }
 
 struct Update
-struct Name(Int)
+struct Name(i64)
 struct Likes
 impl Relation for Likes { type Kind = ManyToMany; }
 struct Partner
@@ -77,8 +77,8 @@ impl Relation for Tagged { type Kind = ManyToMany; }
 struct Mount
 impl Relation for Mount { type Kind = OneToMany; }
 
-fn names<S>(world: &World<S>, es: Vec<Entity>) -> Vec<Int> where S: ecs::Get<Name> {
-    (sort(fold(es, Vec::new(), fn(out: Vec<Int>, e: Entity) -> Vec<Int> { match(world.get<Name>(e)) { Some(n) => pushed(out, n.0), None => out } })))
+fn names<S>(world: &World<S>, es: Vec<Entity>) -> Vec<i64> where S: ecs::Get<Name> {
+    (sort(fold(es, Vec::new(), fn(out: Vec<i64>, e: Entity) -> Vec<i64> { match(world.get<Name>(e)) { Some(n) => pushed(out, n.0), None => out } })))
 }
 fn flag(b: Bool) { if(b) { say(1) } else { say(0) } }
 
@@ -88,7 +88,7 @@ fn family<S>(commands: &mut Commands<S>) where S: ecs::Get<Name>, S: ecs::Column
     while({ i <= 3 }) { let child = commands.spawn((Name(i),)); commands.relate(child, ChildOf, parent); i = i + 1 }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().register<Name>().relation<Likes>().build().into_world();
     let a = world.spawn_bundle((Name(0),));
     let b = world.spawn_bundle((Name(1),));
@@ -192,7 +192,7 @@ fn main() -> Int {
     while({ i < len_at(&links) }) { let (child, parent) = links[i]; discard(world.relate(ns[child], ChildOf, ns[parent])); i = i + 1 };
     let order = world.descendants<ChildOf>(ns[0]);
     say(len_at(&order));
-    let at = fn(e: Entity) -> Int { let mut k = 0 - 1; let mut j = 0; while({ j < len_at(&order) }) { if(order[j] == e) { k = j }; j = j + 1 }; k };
+    let at = fn(e: Entity) -> i64 { let mut k = 0 - 1; let mut j = 0; while({ j < len_at(&order) }) { if(order[j] == e) { k = j }; j = j + 1 }; k };
     let mut parents_first = true;
     let mut i = 0;
     while({ i < len_at(&links) }) { let (child, parent) = links[i]; if(parent != 0) { if(at(ns[parent]) > at(ns[child])) { parents_first = false } else { () } }; i = i + 1 };

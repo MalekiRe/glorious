@@ -257,7 +257,7 @@ def checked (n : Int) : Option Value :=
   if -9223372036854775808 ≤ n ∧ n ≤ 9223372036854775807 then some (.int n) else none
 
 /-- An integer within 128 bits. What holds an integer on either machine holds
-this much; `checked` is what the integers of `Int` are kept to. -/
+this much; `checked` is what the integers of `i64` are kept to. -/
 def checkedWide (n : Int) : Option Value :=
   if -170141183460469231731687303715884105728 ≤ n ∧ n ≤ 170141183460469231731687303715884105727
   then some (.int n) else none

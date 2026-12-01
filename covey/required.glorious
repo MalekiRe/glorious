@@ -18,18 +18,18 @@ mod ecs;
 use ecs::{App, Entity, Requires};
 use core::value::Default;
 
-struct Pos(Int)
+struct Pos(i64)
 impl Default for Pos { fn default() -> Pos { Pos(0) } }
-struct Vel(Int)
+struct Vel(i64)
 impl Default for Vel { fn default() -> Vel { Vel(0) } }
-struct Mass(Int)
+struct Mass(i64)
 impl Default for Mass { fn default() -> Mass { Mass(0) } }
 struct Bird
 
 impl Requires for Bird { type Required = (Pos, Vel); }
 impl Requires for Vel { type Required = (Mass,); }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().register<Bird>().register<Pos>().register<Vel>().register<Mass>().build();
     // Spawned alone: what it requires, at its start.
     let plain = app.world.spawn_bundle((Bird,));

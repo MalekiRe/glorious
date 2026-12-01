@@ -19,15 +19,15 @@ public section
 namespace Glorious.Checks
 
 def counting (n : Nat) : String :=
-  "fn count(i: Int, n: Int) -> Int { tail match(i == n) { Ok(_) => i, Err(_) => tail count(i + 1, n) } }
-   fn main() -> Int { count(0, " ++ toString n ++ ") }"
+  "fn count(i: i64, n: i64) -> i64 { tail match(i == n) { Ok(_) => i, Err(_) => tail count(i + 1, n) } }
+   fn main() -> i64 { count(0, " ++ toString n ++ ") }"
 
 def echoLoop : String :=
-  "fn main() -> Int { loop { match(read()) { Some(x) => print(x), None => break(0) } } }"
+  "fn main() -> i64 { loop { match(read()) { Some(x) => print(x), None => break(0) } } }"
 
 def notTail (n : Nat) : String :=
-  "fn count(i: Int, n: Int) -> Int { match(i == n) { Ok(_) => i, Err(_) => count(i + 1, n) } }
-   fn main() -> Int { count(0, " ++ toString n ++ ") }"
+  "fn count(i: i64, n: i64) -> i64 { match(i == n) { Ok(_) => i, Err(_) => count(i + 1, n) } }
+   fn main() -> i64 { count(0, " ++ toString n ++ ") }"
 
 /-- Whether a program compiled with what the checker and every stage kept of
 another (`Stages`), which differs from it in the body of a function, gives
@@ -44,18 +44,18 @@ def keptAfterEdit (before after : String) : Bool :=
 
 def keptProgram (body : String) : String :=
   "mod m {
-    pub trait D { fn d(&Self) -> Int }
-    impl D for () { fn d(x: &()) -> Int { " ++ body ++ " } }
-    impl<T> D for (Int, T) where T: D { fn d(p: &(Int, T)) -> Int { <T as D>::d(&p.1) + p.0 } }
-    pub fn go() -> Int { d(&(2, (3, ()))) }
+    pub trait D { fn d(&Self) -> i64 }
+    impl D for () { fn d(x: &()) -> i64 { " ++ body ++ " } }
+    impl<T> D for (i64, T) where T: D { fn d(p: &(i64, T)) -> i64 { <T as D>::d(&p.1) + p.0 } }
+    pub fn go() -> i64 { d(&(2, (3, ()))) }
   }
-  fn main() -> Int { m::go() }"
+  fn main() -> i64 { m::go() }"
 
 /-- A program whose `main` makes a closure: what its types are found from
 (`Hints`) is the nodes elaborating it made, kept with it. -/
 def closureProgram : String :=
-  "fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }
-  fn main() -> Int { let k = 3; apply(fn(y: Int) { y + k }, 4) }"
+  "fn apply(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }
+  fn main() -> i64 { let k = 3; apply(fn(y: i64) { y + k }, 4) }"
 
 /-- What a check of `tests/checks.cases` finds of its program, written as its
 `#### expect` is: what is said when it goes wrong, the cells live and the
@@ -89,7 +89,7 @@ def all : List (Nat × (Unit → Bool)) :=
   -- another implementation's moves where the other's calls are.
   (95, fun _ => keptAfterEdit (keptProgram "1") (keptProgram "let z = 0; 1 + z")),
   (96, fun _ => keptAfterEdit (keptProgram "let z = 0; 1 + z") (keptProgram "1")),
-  (98, fun _ => keptAfterEdit closureProgram (closureProgram ++ "\nfn added(x: Int) -> Int { x + 1 }"))
+  (98, fun _ => keptAfterEdit closureProgram (closureProgram ++ "\nfn added(x: i64) -> i64 { x + 1 }"))
 ]
 
 end Glorious.Checks

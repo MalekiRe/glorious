@@ -27,7 +27,7 @@ fn subsets<T>(items: List<T>, picked: List<T>) -> () / {Search<List<T>>} where T
     }
 }
 
-fn sum(list: &List<Int>) -> Int {
+fn sum(list: &List<i64>) -> i64 {
     match(list) {
         &Nil => 0,
         &Cons(head, rest) => *head + sum(rest)
@@ -35,7 +35,7 @@ fn sum(list: &List<Int>) -> Int {
 }
 
 // The subsets of 3, 5, 8, 2 that add up to 10.
-fn main() -> List<List<Int>> {
+fn main() -> List<List<i64>> {
     let mut solutions = Nil;
     handle subsets(Cons(3, Cons(5, Cons(8, Cons(2, Nil)))), Nil) {
         // (What `solutions` held is taken out, to be put in the new list.)

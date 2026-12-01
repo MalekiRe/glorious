@@ -38,8 +38,8 @@ use std::vec::{Vec};
 fn pushed<T>(v: Vec<T>, x: T) -> Vec<T> { let mut v = v; v.push(x); v }
 
 struct Update
-struct Name(Int)
-struct DockedAt { berth: Int }
+struct Name(i64)
+struct DockedAt { berth: i64 }
 impl Relation for DockedAt { type Kind = OneToMany; }
 struct InSquad
 impl Relation for InSquad { type Kind = OneToMany; }
@@ -48,8 +48,8 @@ struct Likes
 impl Relation for Likes { type Kind = ManyToMany; }
 impl Use<[0, *]> for Likes {}
 
-fn names<S>(world: &World<S>, es: Vec<Entity>) -> Vec<Int> where S: ecs::Get<Name> {
-    (sort(fold(es, Vec::new(), fn(out: Vec<Int>, e: Entity) -> Vec<Int> { match(world.get<Name>(e)) { Some(n) => pushed(out, n.0), None => out } })))
+fn names<S>(world: &World<S>, es: Vec<Entity>) -> Vec<i64> where S: ecs::Get<Name> {
+    (sort(fold(es, Vec::new(), fn(out: Vec<i64>, e: Entity) -> Vec<i64> { match(world.get<Name>(e)) { Some(n) => pushed(out, n.0), None => out } })))
 }
 fn flag(b: Bool) { say(if(b) { 1 } else { 0 }) }
 fn docked<S>(world: &World<S>, ship: Entity) -> String where S: ecs::Get<Relates<DockedAt>>, S: ecs::Get<Name> {
@@ -77,7 +77,7 @@ fn docking<S>(s: &mut Single<(&Station,), ()>, commands: &mut Commands<S>)
     match(s.get_mut()) { Some((station,)) => let target = station.0; discard(commands.spawn((Name(20), DockedAt { berth: 7 }.to(target))));, None => () }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().register<Name>().relation<DockedAt>().build().into_world();
     let kestrel = world.spawn_bundle((Name(1),));
     let osprey = world.spawn_bundle((Name(2),));

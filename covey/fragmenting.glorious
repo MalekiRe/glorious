@@ -20,21 +20,21 @@ use ecs::{App, World, Entity, Relation, OneToMany, Fragmenting, Relates, to};
 
 use std::vec::{Vec};
 
-struct Name(Int)
+struct Name(i64)
 struct InSquad
 impl Relation for InSquad { type Kind = OneToMany; }
 impl Fragmenting for InSquad {}
 impl Eq for InSquad { fn ==(a: InSquad, b: InSquad) -> Bool { true } }
 impl Clone for InSquad { fn clone(s: &InSquad) -> InSquad { InSquad } }
 
-fn names<S>(world: &World<S>, es: Vec<Entity>) -> Vec<Int> where S: ecs::Get<Name> {
+fn names<S>(world: &World<S>, es: Vec<Entity>) -> Vec<i64> where S: ecs::Get<Name> {
     let mut out = Vec::new();
     let mut i = 0;
     while({ i < len_at(&es) }) { Vec::push(&mut out, match(world.get<Name>(es[i])) { Some(n) => n.0, None => 0 - 1 }); i = i + 1 };
     (std::vec::sort(out))
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().relation<InSquad>().register<Name>().build().into_world();
     let alpha = world.spawn_bundle((Name(1),));
     let beta = world.spawn_bundle((Name(2),));

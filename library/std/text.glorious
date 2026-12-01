@@ -30,20 +30,20 @@ pub fn from_utf8<'a>(bytes: &'a [u8]) -> Result<&'a str, Utf8Error> {
 
 // A text put to a width, in characters, with a character before it, or
 // after it.
-pub fn pad_start(text: &str, width: Int, with: char) -> String {
+pub fn pad_start(text: &str, width: i64, with: char) -> String {
     let mut out = String::new();
     let mut n = char_count(text);
     while({ n < width }) { String::push(&mut out, with); n = n + 1 };
     String::push_str(&mut out, text);
     out
 }
-pub fn pad_end(text: &str, width: Int, with: char) -> String {
+pub fn pad_end(text: &str, width: i64, with: char) -> String {
     let mut out = String::from(text);
     let mut n = char_count(text);
     while({ n < width }) { String::push(&mut out, with); n = n + 1 };
     out
 }
-fn char_count(text: &str) -> Int {
+fn char_count(text: &str) -> i64 {
     let mut it = StrRef::chars(text);
     let mut n = 0;
     while({ it.next().is_some() }) { n = n + 1 };

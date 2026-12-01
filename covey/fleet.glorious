@@ -51,7 +51,7 @@ use std::vec::{Vec};
 
 // ---- Relations
 // Ship to station, with the berth as edge data. Many ships per station.
-struct DockedAt { berth: Int }
+struct DockedAt { berth: i64 }
 impl Relation for DockedAt { type Kind = OneToMany; }
 // Pilot and ship: one each way. Relating again displaces the old partner.
 struct Piloting
@@ -79,13 +79,13 @@ impl Linked for Aboard { const LINKED: Bool = true; }
 
 // ---- Components
 struct Name(&'static str)
-struct Cargo(Int)
-struct Fuel(Int)
-struct Hull(Int)
-struct Skill(Int)
-struct Pos(Int)
-struct Gap(Int)
-struct Speed(Int)
+struct Cargo(i64)
+struct Fuel(i64)
+struct Hull(i64)
+struct Skill(i64)
+struct Pos(i64)
+struct Gap(i64)
+struct Speed(i64)
 struct Carrier
 struct Update
 
@@ -171,7 +171,7 @@ fn status(ships: &mut Query<(&Name, (&Fuel, &Hull, &Pos), To<InFleet, (&Name,)>)
     say_all(lines)
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new()
         .register<Name>().register<Cargo>().register<Fuel>().register<Hull>().register<Skill>().register<Pos>().register<Gap>().register<Speed>()
         .relation<DockedAt>().relation<Piloting>().relation<InFleet>().relation<Allied>().relation<Hunting>().relation<Follows>().relation<Aboard>()

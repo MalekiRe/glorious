@@ -20,8 +20,8 @@ use ecs::{App, Query, Requires, SystemInfo, parallel, chain};
 use core::value::Default;
 
 struct Update
-struct Damage(Int)
-struct Hp(Int)
+struct Damage(i64)
+struct Hp(i64)
 struct Wings
 impl Default for Wings { fn default() -> Wings { Wings } }
 struct Bird
@@ -31,7 +31,7 @@ fn ramp(q: &mut Query<(&mut Damage,), ()>) { q.for_each() { (mut d,) => d.0 = d.
 fn apply_damage(q: &mut Query<(&Damage, &mut Hp), ()>) { q.for_each() { d, mut hp => hp.0 = hp.0 - d.0; } }
 fn birds(q: &mut Query<(&Bird,), ()>) { () }
 
-fn id_of(infos: &Vec<SystemInfo>, name: &str) -> Int {
+fn id_of(infos: &Vec<SystemInfo>, name: &str) -> i64 {
     let mut i = 0;
     let mut found = 0 - 1;
     while({ i < len_at(infos) }) { let info = &infos[i]; if(info.name.as_str() == name) { found = info.id } else { () }; i = i + 1 };
@@ -60,7 +60,7 @@ fn any_begins(reasons: &Option<std::vec::Vec<String>>, start: &str) -> Bool {
     }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let app = App::new().register<Damage>().register<Hp>().register<Wings>().register<Bird>()
         .add_systems(Update, parallel(((ramp, apply_damage).chain(), birds)))
         .build();

@@ -298,7 +298,7 @@ structure NameInfo where
   text : String
   library : Bool := false
   /-- Of a copy the elaborator makes of a function (for the implementations
-  it is given, `f⟨2,3⟩'`, or for an effect's instance, `take@<Int>`): the
+  it is given, `f⟨2,3⟩'`, or for an effect's instance, `take@<i64>`): the
   number of the function it is a copy of. -/
   copyOf : Option Nat := none
   /-- Of a pack of what an `is` found (`packName`): the names it holds. -/
@@ -311,7 +311,7 @@ structure NameInfo where
   deriving Inhabited, Hashable, BEq
 
 /-- The names every compile's table has first, at these numbers: no name;
-the types the language has (`Int`, the marks of how a reference borrows,
+the types the language has (`i64`, the marks of how a reference borrows,
 `&mut` and `&`, and of a lifetime, `'`, and of what a function gives back at
 one, `'given`; a tuple seen as its first and the rest and as all but its last
 and its last; a callable's arguments as a tuple's; what a trait leaves to an
@@ -320,7 +320,7 @@ type of what does not return) and the scalars (`Syntax.scalars`); and the
 traits the checker declares itself, how a value is destroyed and `Drop`,
 with their functions. -/
 def builtinNames : Array String :=
-  #["", "Int", "&mut", "&", "'", "'given", "%Cons", "%Snoc", "%Spread", "%proj", "%gat", "Fixed",
+  #["", "i64", "&mut", "&", "'", "'given", "%Cons", "%Snoc", "%Spread", "%proj", "%gat", "Fixed",
     "Z", "B0", "B1", "%never",
     "i8", "i16", "i32", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128", "f32", "f64", "bool", "char",
     "%Destroy", "%destroy", "Drop", "drop",
@@ -707,7 +707,7 @@ table (`NameInfo.pack`), not read back from it. -/
 def packName (names : List String) : String := "%is:" ++ ",".intercalate names
 
 
-/-- The scalar types beside `Int`. A value of each is held as an integer: an
+/-- The scalar types beside `i64`. A value of each is held as an integer: an
 integer type's own value, the code of a character, the bits of a floating
 point number. With an integer type is the width `int_fit` is asked whether a
 value fits: so many bits with a sign if positive, without one if negative.
@@ -809,7 +809,7 @@ def fallbackMark : String := "%fallback"
 
 
 /-- The type under which a type left to implementations is asked at types,
-`F::Of<Int>`: the type it is asked of, and then those. -/
+`F::Of<i64>`: the type it is asked of, and then those. -/
 def gatMark : String := "%gat"
 
 /-- `<T as Trait>::Name` kept as written in what an implementation says one of
@@ -897,7 +897,7 @@ partial def substTypeExpr (m : List (String × TypeExpr)) : TypeExpr → TypeExp
   | t => t.mapParts (substTypeExpr m)
 
 /-- A type as it is written in the name of a trait at its arguments,
-`From<Option<Int>>`: one spelling for one type. -/
+`From<Option<i64>>`: one spelling for one type. -/
 partial def TypeExpr.spell : TypeExpr → String
   | .name x [] => x
   | .lifetime x => x
@@ -922,7 +922,7 @@ partial def TypeExpr.spell : TypeExpr → String
   | .asked i => s!"#{i}"
 
 /-- A trait at its arguments, as an implementation of it is known, and a
-bound that asks for one: `From<Int>`, or the second of two implementations
+bound that asks for one: `From<i64>`, or the second of two implementations
 of `Get` written alike for one type, `Get#1<T>` (`fillDefaults`). Without
 arguments and number it is the trait itself. -/
 structure TraitKey where
@@ -983,7 +983,7 @@ def TraitKey.mapWritten (k : TraitKey) (f : TypeExpr → TypeExpr) : TraitKey :=
 /-- Is it the trait itself, at no arguments? -/
 def TraitKey.plain (k : TraitKey) : Bool := k.nth == 0 && k.args.isEmpty
 
-/-- As it is written: `From<Int>`. -/
+/-- As it is written: `From<i64>`. -/
 def TraitKey.shown (k : TraitKey) : String :=
   if k.args.isEmpty then k.base else s!"{k.base}<{", ".intercalate (k.args.map (·.spell))}>"
 
@@ -1108,10 +1108,10 @@ def nilTrait : String := "NilRepresented"
 
 def destroyFn : String := "%destroy"
 
-/-- The types every program can destroy that no program declares: `Int`,
+/-- The types every program can destroy that no program declares: `i64`,
 callables, references, the scalars and tuples of up to 16 (`Check.declareTraits`). -/
 def destroyHeads : List Traits.Head :=
-  [.named "Int", .callable, .reference] ++ scalars.map (fun (n, _) => .named n) ++ (List.range 17).map .tuple
+  [.named "i64", .callable, .reference] ++ scalars.map (fun (n, _) => .named n) ++ (List.range 17).map .tuple
 
 /-- The names of how `head`'s values are destroyed: the implementation's
 value and function, and the elaborator's functions (`destroyFromName`,

@@ -16,9 +16,9 @@ use core::value::Default;
 
 use std::vec::{Vec};
 
-struct Score(Int)
+struct Score(i64)
 impl Default for Score { fn default() -> Score { Score(0) } }
-struct Speed(Int)
+struct Speed(i64)
 struct Log { lines: Vec<String> }
 impl Default for Log { fn default() -> Log { Log { lines: Vec::new() } } }
 
@@ -28,7 +28,7 @@ fn note(trigger: &OnInsert<Score>, score: Res<Score>, log: Option<ResMut<Log>>) 
 
 fn say_all(lines: &Vec<String>) { let mut i = 0; while({ i < len_at(lines) }) { say(&lines[i]); i = i + 1 } }
 
-fn main() -> Int {
+fn main() -> i64 {
     let app = App::new()
         .init_resource<Log>()
         .insert_resource(Score(4))

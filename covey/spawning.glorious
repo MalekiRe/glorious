@@ -8,8 +8,8 @@ mod ecs;
 
 use ecs::{App, Entity, Column, Commands, reserve, give, fold_all};
 
-struct Seed(Int)
-struct Sprout(Int)
+struct Seed(i64)
+struct Sprout(i64)
 struct Grow
 
 // Each seed puts out a sprout as tall as the seed is old.
@@ -22,7 +22,7 @@ fn sprout<S>(seeds: &Column<Seed>, sprouts: &mut Column<Sprout>, commands: &mut 
     }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut garden = App::new()
         .register<Seed>()
         .register<Sprout>()
@@ -32,5 +32,5 @@ fn main() -> Int {
     garden.emit(&Grow);
     garden.emit(&Grow);
     print(garden.world.count<Sprout>() + garden.world.count<Seed>());
-    garden.world.fold_all(1, fn(sum: Int, s: &Sprout) -> Int { sum + s.0 })
+    garden.world.fold_all(1, fn(sum: i64, s: &Sprout) -> i64 { sum + s.0 })
 }

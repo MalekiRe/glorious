@@ -127,13 +127,13 @@ private partial def parseItem : P Item := do
       expectPunct "}"
       return .attr .negativeImpl [tr, head]
     let tr ← expectPath
-    -- `impl From<Int> for u8`: the trait's own arguments, kept among what
+    -- `impl From<i64> for u8`: the trait's own arguments, kept among what
     -- the implementation declares.
     let mut given : Array Item := #[]
     -- (All that is written between the brackets, lifetimes too: what `Self`
     -- is where the functions are the type's own.)
     let mut selfArgs : Array TypeExpr := #[]
-    -- (The trait's own arguments, `From<Int>`: its key's.)
+    -- (The trait's own arguments, `From<i64>`: its key's.)
     let mut trArgs : Array TypeExpr := #[]
     if tr != "Use" && (← isOp "<") then
       advance
@@ -378,7 +378,7 @@ private partial def parseItem : P Item := do
         | .fn name ps annots ret b => methods := methods.push (.fn name ps annots ret b.unsafeBody)
         | _ => failAt "`unsafe` in an implementation is written before `fn`"
       | .ident "type" =>
-        -- `type Item = Int;`: a type the trait leaves to the implementation.
+        -- `type Item = i64;`: a type the trait leaves to the implementation.
         advance
         let name ← expectIdent
         -- `type Of<T> = [T];`: what it is at each type it is asked at.
@@ -709,7 +709,6 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
       -- the bits there, how the bits are made a value of it, and how they
       -- are read (so many bits, without a sign if below zero).
       let rec lies (fuel : Nat) : TypeExpr → Option (Nat × (Flat.Gen.Expr → Flat.Gen.Expr) × (Flat.Gen.Expr → Flat.Gen.Expr) × Int)
-        | .name "Int" [] => some (8, id, id, 64)
         | .name "i64" [] => some (8, id, id, 64)
         | .name "f64" [] => some (8, call1 "f64_bits", call1 "f64_of", 64)
         | .name "f32" [] => some (4, call1 "f32_bits", call1 "f32_of", -32)
@@ -803,7 +802,6 @@ private partial def parseExtern : P (List Item) := do
     let rec kind (site : Nat) (fuel : Nat) : TypeExpr →
         P (TypeExpr × (Flat.Gen.Expr → Flat.Gen.Expr) × (Flat.Gen.Expr → Flat.Gen.Expr) × Int × Nat) := fun t =>
       match t with
-      | .name "Int" [] => pure (t, id, id, 64, 0)
       | .name "i64" [] => pure (t, id, id, 64, 0)
       | .name "f64" [] => pure (t, call1 "f64_bits", call1 "f64_of", 1000, 1)
       | .name "f32" [] => pure (t, call1 "f32_bits", call1 "f32_of", 1001, 2)
@@ -818,8 +816,8 @@ private partial def parseExtern : P (List Item) := do
         | some (some w), _, _ => pure (t, call1 (name ++ "_bits"), call1 (name ++ "_of"), w, 0)
         -- C's own names for its types are the types they are here.
         | _, some as, fuel + 1 => kind site fuel (.name as [])
-        | _, _, _ => failAt s!"a foreign function takes and gives whole numbers, floats and addresses (`Int`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`), not `{name}`"
-      | _ => failAt "a foreign function takes and gives whole numbers, floats and addresses (`Int`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`)"
+        | _, _, _ => failAt s!"a foreign function takes and gives whole numbers, floats and addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`), not `{name}`"
+      | _ => failAt "a foreign function takes and gives whole numbers, floats and addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`)"
     let mut args : Array Flat.Gen.Expr := #[]
     let mut declared : Array TypeExpr := #[]
     let mut classes : Nat := 0

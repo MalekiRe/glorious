@@ -19,7 +19,7 @@ impl Duration {
     pub fn from_parts(seconds: u64, nanos: u32) -> Result<Self, TimeError> {
         if(nanos < 1000000000u32) { Ok(Self { seconds: seconds, nanos: nanos }) } else { Err(TimeError::Overflow) }
     }
-    pub fn from_nanos(nanos: Int) -> Result<Self, TimeError> {
+    pub fn from_nanos(nanos: i64) -> Result<Self, TimeError> {
         if(nanos < 0) { Err(TimeError::BeforeOrigin) }
         else { Ok(Self { seconds: to(nanos / 1000000000), nanos: to(nanos % 1000000000) }) }
     }

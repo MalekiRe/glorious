@@ -12,7 +12,7 @@ alignment (`size_of<T>()`, `align_of<T>()`) and what it writes to memory
 and reads back (`repr_store`, `repr_load`) are this layout, of the type
 at each copy (`FnSig.targs`).
 
-- `Int` is 8 bytes with a sign, a scalar its bits' bytes (`Ty.scalar`).
+- `i64` is 8 bytes with a sign, a scalar its bits' bytes (`Ty.scalar`).
 - A tuple, or a type of one constructor, is its fields one after another,
   each at its alignment; a type of several constructors is a tag byte and
   then the fields of the one it is, from after the tag.

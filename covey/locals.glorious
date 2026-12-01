@@ -16,14 +16,14 @@ use ecs::{App, Local, Single, chain};
 use std::vec::{Vec};
 
 struct Update
-struct Log(Vec<Int>)
+struct Log(Vec<i64>)
 
-fn record(local: &mut Local<Int>, log: &mut Single<(&mut Log,)>) {
+fn record(local: &mut Local<i64>, log: &mut Single<(&mut Log,)>) {
     local.0 = local.0 + 1;
     match(log.get_mut()) { Some((mut log,)) => Vec::push(&mut log.0, local.0), None => () }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().register<Log>().add_systems(Update, (record, record).chain()).build();
     let log = app.world.spawn_bundle((Log(Vec::new()),));
     app.emit(&Update);

@@ -30,7 +30,7 @@ struct Join
 struct A
 struct B
 struct Gate(Bool)
-struct Value(Int)
+struct Value(i64)
 
 fn meet(at: &AtomicInt) / {Threads} {
     let round = load(at) / 2;
@@ -39,7 +39,7 @@ fn meet(at: &AtomicInt) / {Threads} {
 }
 fn gate_open(gate: &mut Single<(&Gate,), ()>) -> Bool { match(gate.get_mut()) { Some((g,)) => g.0, None => false } }
 
-fn main() -> Int {
+fn main() -> i64 {
     let rendezvous = AtomicInt::new(0);
     let count = AtomicInt::new(0);
     let wrong = AtomicInt::new(0);
@@ -50,7 +50,7 @@ fn main() -> Int {
                 waits(fn() / {Threads} { let r = rendezvous; let c = count; meet(&r); discard(fetch_add(&c, 1)) }),
                 waits(fn() / {Threads} { let r = rendezvous; let c = count; meet(&r); discard(fetch_add(&c, 1)) })
             ))).after(Prefix),
-            node(Join, fn(invocation: &mut Local<Int>) {
+            node(Join, fn(invocation: &mut Local<i64>) {
                 let c = count;
                 let w = wrong;
                 invocation.0 = invocation.0 + 1;
@@ -65,14 +65,14 @@ fn main() -> Int {
     say("--");
 
     let total = AtomicInt::new(0);
-    let visits: Mutex<Vec<Int>> = Mutex::new(Vec::new());
+    let visits: Mutex<Vec<i64>> = Mutex::new(Vec::new());
     let mut app = App::new().register<Gate>()
         .add_systems(Update, ready((
             node(Fork, parallel((
-                fn(local: &mut Local<Int>) { let t = total; local.0 = local.0 + 1; discard(fetch_add(&t, local.0)) },
-                fn(local: &mut Local<Int>) { let t = total; local.0 = local.0 + 1; discard(fetch_add(&t, local.0)) }
+                fn(local: &mut Local<i64>) { let t = total; local.0 = local.0 + 1; discard(fetch_add(&t, local.0)) },
+                fn(local: &mut Local<i64>) { let t = total; local.0 = local.0 + 1; discard(fetch_add(&t, local.0)) }
             )).run_if(gate_open)),
-            node(Join, fn() { let t = total; let v = visits; let n = load(&t); lock(&v, fn(list: &mut Vec<Int>) { Vec::push(list, n) }) }).after(Fork)
+            node(Join, fn() { let t = total; let v = visits; let n = load(&t); lock(&v, fn(list: &mut Vec<i64>) { Vec::push(list, n) }) }).after(Fork)
         )))
         .build();
     let gate = app.world.spawn_bundle((Gate(true),));
@@ -83,7 +83,7 @@ fn main() -> Int {
         app.emit(&Update);
         k = k + 1
     };
-    say(lock(&visits, fn(list: &mut Vec<Int>) -> String { std::text::join(clone(&*list), " ") }));
+    say(lock(&visits, fn(list: &mut Vec<i64>) -> String { std::text::join(clone(&*list), " ") }));
     say("--");
 
     let active = AtomicInt::new(0);

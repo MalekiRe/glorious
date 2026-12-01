@@ -140,7 +140,7 @@ Reserved structural words are `fn`, `let`, `mut`, `const`, `struct`, `enum`, `ty
 
 ### 3.2 Numeric literals
 
-Integer literals support decimal, `0b`, `0o`, and `0x` bases, with underscores between digits but not an empty digit run or an invalid digit. Explicit suffixes name a scalar integer type. Magnitude checking occurs after expected-type selection, not in the lexer. Unsuffixed integer literals default to `i64` only after other ordinary constraints have been solved. Out-of-range magnitudes are errors; there is no implicit wrap of a literal.
+Integer literals support decimal, `0b`, `0o`, and `0x` bases, with underscores between digits but not an empty digit run or an invalid digit. Explicit suffixes name a scalar integer type. Magnitude checking occurs after expected-type selection, not in the lexer. Unsuffixed integer literals default to `i32` only after other ordinary constraints have been solved. Out-of-range magnitudes are errors; there is no implicit wrap of a literal.
 
 Floating literals support decimal digits, an optional fractional part, and an optional `e`/`E` exponent with signed exponent digits. A suffix can select `f32` or `f64`; otherwise the default is `f64`. Decimal-to-binary conversion rounds directly at the selected width using round-to-nearest, ties-to-even, without an intermediate wider parse that could double-round. Finite source-literal overflow is an error; subnormal values and underflow follow the target floating contract. NaN and infinities are library constants, not identifier-like numeric tokens.
 
@@ -336,7 +336,7 @@ Unit, scalar integers/floats/characters, raw pointers, and shared references are
 
 A struct's available class is the intersection of its owned fields' allowed intervals. An enum's class must be safe for every possible variant. A fieldless variant contributes unrestricted capability but does not make `Option<Linear>` globally affine. Fixed arrays propagate resident constraints, including zero-length and zero-sized-resident distinctions; an explicitly empty instantiation may be proved resident-free through its concrete type.
 
-A type that holds itself through its owned fields, directly or through other declared types (`enum List { Nil, Cons(Int, List) }`), is at most affine, `Use<[0,1]>`, whatever its fields are. Its representation is an owned heap allocation (§17.2), and a structural copy would make a second owner of that allocation. A second owned use calls `Clone`. A reference, a callable, or a raw pointer's target is not held, so a type that reaches itself only through those is not self-holding.
+A type that holds itself through its owned fields, directly or through other declared types (`enum List { Nil, Cons(i32, List) }`), is at most affine, `Use<[0,1]>`, whatever its fields are. Its representation is an owned heap allocation (§17.2), and a structural copy would make a second owner of that allocation. A second owned use calls `Clone`. A reference, a callable, or a raw pointer's target is not held, so a type that reaches itself only through those is not self-holding.
 
 References derive their own handle class instead of inheriting their referent's class. Private pointer-owning library representations must use compiler-checked ownership markers and unsafe invariant contracts so that residents not syntactically stored by value still determine owner behavior.
 
@@ -709,7 +709,7 @@ A fixity declaration does not supply implicit borrowing that its target function
 
 `&`, `&mut`, dereference `*`, `=`, `->`, `=>`, `::`, and the label/lifetime sigils have structural grammatical roles. They are not blanket-overloadable. Bitwise operations use ordinary named library functions in this revision to avoid changing structural punctuation rules.
 
-Numeric conversion is explicit through library `as<T>(value)` or checked APIs. There is no implicit numeric promotion, Bool truthiness conversion, multi-step conversion search, or arbitrary coercion based on equal size. Transparent aliases require no conversion. Reborrowing, lifetime shortening, bottom coercion, and manifest-defined literal materialization are the limited structural coercions.
+Numeric conversion is explicit: `value as T` between numeric types is checked (a value that does not fit `T` is a runtime fault, as checked arithmetic is), and library APIs name truncating or wrapping conversions. There is no implicit numeric promotion, Bool truthiness conversion, multi-step conversion search, or arbitrary coercion based on equal size. Transparent aliases require no conversion. Reborrowing, lifetime shortening, bottom coercion, and manifest-defined literal materialization are the limited structural coercions.
 
 ## 15. Unsafe code and memory
 

@@ -1,6 +1,6 @@
 
 // Arithmetic and comparison are traits, so that every type of number has
-// them; `Int` and the scalar types do, below.
+// them; `i64` and the scalar types do, below.
 infixl 6 +
 infixl 6 -
 infixl 7 *
@@ -25,11 +25,11 @@ trait Bits {
     fn bit_and(Self, Self) -> Self
     fn bit_or(Self, Self) -> Self
     fn bit_xor(Self, Self) -> Self
-    fn shl(Self, Int) -> Self
-    fn shr(Self, Int) -> Self
+    fn shl(Self, i64) -> Self
+    fn shr(Self, i64) -> Self
 }
 
-fn bool(n: Int) -> Bool {
+fn bool(n: i64) -> Bool {
     match(n) { 0 => false, _ => true }
 }
 
@@ -59,32 +59,32 @@ trait Ord: Eq {
     fn le(a: &Self, b: &Self) -> Bool { not lt(b, a) }
     fn ge(a: &Self, b: &Self) -> Bool { not lt(a, b) }
 }
-// What references are to, compared: `a > b` of two `&Int`s.
+// What references are to, compared: `a > b` of two `&i64`s.
 impl<'a, T> Eq for &'a T where T: Eq { fn ==(a: &'a T, b: &'a T) -> Bool { eq(a, b) } }
 impl<'a, T> Ord for &'a T where T: Ord { fn <(a: &'a T, b: &'a T) -> Bool { lt(a, b) } }
 
-impl Add for Int { type Output = Int; fn +(a: Int, b: Int) -> Int { int_add(a, b) } }
-impl Sub for Int { fn -(a: Int, b: Int) -> Int { int_sub(a, b) } }
-impl Mul for Int { fn *(a: Int, b: Int) -> Int { int_mul(a, b) } }
-impl Div for Int { fn /(a: Int, b: Int) -> Int { int_fit(int_div(a, b), 64) } }
-impl Rem for Int { fn %(a: Int, b: Int) -> Int { int_rem(a, b) } }
-impl Neg for Int { fn negate(a: Int) -> Int { int_sub(0, a) } }
-impl Bits for Int {
-    fn bit_and(a: Int, b: Int) -> Int { int_and(a, b) }
-    fn bit_or(a: Int, b: Int) -> Int { int_or(a, b) }
-    fn bit_xor(a: Int, b: Int) -> Int { int_xor(a, b) }
-    fn shl(a: Int, n: Int) -> Int { int_fit(int_shl(a, n), 64) }
-    fn shr(a: Int, n: Int) -> Int { int_shr(a, n) }
+impl Add for i64 { type Output = i64; fn +(a: i64, b: i64) -> i64 { int_add(a, b) } }
+impl Sub for i64 { fn -(a: i64, b: i64) -> i64 { int_sub(a, b) } }
+impl Mul for i64 { fn *(a: i64, b: i64) -> i64 { int_mul(a, b) } }
+impl Div for i64 { fn /(a: i64, b: i64) -> i64 { int_fit(int_div(a, b), 64) } }
+impl Rem for i64 { fn %(a: i64, b: i64) -> i64 { int_rem(a, b) } }
+impl Neg for i64 { fn negate(a: i64) -> i64 { int_sub(0, a) } }
+impl Bits for i64 {
+    fn bit_and(a: i64, b: i64) -> i64 { int_and(a, b) }
+    fn bit_or(a: i64, b: i64) -> i64 { int_or(a, b) }
+    fn bit_xor(a: i64, b: i64) -> i64 { int_xor(a, b) }
+    fn shl(a: i64, n: i64) -> i64 { int_fit(int_shl(a, n), 64) }
+    fn shr(a: i64, n: i64) -> i64 { int_shr(a, n) }
 }
-impl Eq for Int {
-    fn ==(a: Int, b: Int) -> Bool { bool(int_eq(a, b)) }
-    fn !=(a: Int, b: Int) -> Bool { not bool(int_eq(a, b)) }
+impl Eq for i64 {
+    fn ==(a: i64, b: i64) -> Bool { bool(int_eq(a, b)) }
+    fn !=(a: i64, b: i64) -> Bool { not bool(int_eq(a, b)) }
 }
-impl Ord for Int {
-    fn <(a: Int, b: Int) -> Bool { bool(int_lt(a, b)) }
-    fn >(a: Int, b: Int) -> Bool { bool(int_lt(b, a)) }
-    fn <=(a: Int, b: Int) -> Bool { not bool(int_lt(b, a)) }
-    fn >=(a: Int, b: Int) -> Bool { not bool(int_lt(a, b)) }
+impl Ord for i64 {
+    fn <(a: i64, b: i64) -> Bool { bool(int_lt(a, b)) }
+    fn >(a: i64, b: i64) -> Bool { bool(int_lt(b, a)) }
+    fn <=(a: i64, b: i64) -> Bool { not bool(int_lt(b, a)) }
+    fn >=(a: i64, b: i64) -> Bool { not bool(int_lt(a, b)) }
 }
 
 // A tuple, by its length: the first of it and the rest, or none. What an
@@ -93,9 +93,9 @@ impl Ord for Int {
 // of what is spread where the implementations are known (`Elab.Specialize`),
 // that of `B` or, `.._as`, of `L`, the implementation's list (what `..`
 // written in it is: what it spreads is as long as that).
-trait Spread { fn spread_length() -> Int }
-impl Spread for () { fn spread_length() -> Int { 0 } }
-impl<H, ..R> Spread for (H, ..R) where R: Spread { fn spread_length() -> Int { 1 + <R as Spread>::spread_length() } }
+trait Spread { fn spread_length() -> i64 }
+impl Spread for () { fn spread_length() -> i64 { 0 } }
+impl<H, ..R> Spread for (H, ..R) where R: Spread { fn spread_length() -> i64 { 1 + <R as Spread>::spread_length() } }
 fn spread_split<A, B>(t: (A, ..B)) -> (A, B) where B: Spread { spread_split(t) }
 fn spread_cons<A, B>(first: A, rest: B) -> (A, ..B) where B: Spread { spread_cons(first, rest) }
 fn spread_snoc<B, X>(rest: B, last: X) -> (..B, X) where B: Spread { spread_snoc(rest, last) }

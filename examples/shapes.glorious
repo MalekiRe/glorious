@@ -15,11 +15,11 @@ use std::iterator::{Iterator, take, next};
 use std::vec::{collect};
 use std::vec::{Vec};
 
-trait Shape { fn area(&Self) -> Int; fn name(s: &Self) -> &'static str { "shape" } }
-struct Square(Int)
-struct Rect { w: Int, h: Int }
-impl Shape for Square { fn area(s: &Square) -> Int { s.0 * s.0 } fn name(s: &Square) -> &'static str { "square" } }
-impl Shape for Rect { fn area(r: &Rect) -> Int { r.w * r.h } }
+trait Shape { fn area(&Self) -> i64; fn name(s: &Self) -> &'static str { "shape" } }
+struct Square(i64)
+struct Rect { w: i64, h: i64 }
+impl Shape for Square { fn area(s: &Square) -> i64 { s.0 * s.0 } fn name(s: &Square) -> &'static str { "square" } }
+impl Shape for Rect { fn area(r: &Rect) -> i64 { r.w * r.h } }
 
 fn describe<S: Shape>(s: &S) -> String { String::from(name(s)) + " of " + area(s).to_string().as_str() }
 
@@ -30,12 +30,12 @@ impl<T> Stack<T> {
     fn new() -> Self { Self { items: Vec::new() } }
     fn push(s: &mut Self, item: T) { Vec::push(&mut s.items, item); }
     fn pop(s: &mut Self) -> T / {Empty} { match(Vec::pop(&mut s.items)) { Some(item) => item, None => empty() } }
-    fn len(s: &Self) -> Int { Vec::len(&s.items) }
+    fn len(s: &Self) -> i64 { Vec::len(&s.items) }
 }
 
 effect Log { log(String) }
 
-fn sum_all(s: &mut Stack<Int>, total: Int) -> Int / {Empty, Log} {
+fn sum_all(s: &mut Stack<i64>, total: i64) -> i64 / {Empty, Log} {
     if(Stack::len(&*s) == 0) { total } else {
         let top = Stack::pop(s);
         log(String::from("took ") + top.to_string().as_str());
@@ -43,10 +43,10 @@ fn sum_all(s: &mut Stack<Int>, total: Int) -> Int / {Empty, Log} {
     }
 }
 
-fn is_prime(n: Int, d: Int) -> Bool { if(d * d > n) { true } else { if(n % d == 0) { false } else { is_prime(n, d + 1) } } }
-fn primes_from(n: Int) -> () / {Yield<Int, ()>} { if(is_prime(n, 2)) { yield(n); } else { }; primes_from(n + 1) }
+fn is_prime(n: i64, d: i64) -> Bool { if(d * d > n) { true } else { if(n % d == 0) { false } else { is_prime(n, d + 1) } } }
+fn primes_from(n: i64) -> () / {Yield<i64, ()>} { if(is_prime(n, 2)) { yield(n); } else { }; primes_from(n + 1) }
 
-fn main() -> Int {
+fn main() -> i64 {
     say(describe(&Square(4)));
     say(describe(&Rect { w: 2, h: 5 }));
     let mut stack = Stack::new();

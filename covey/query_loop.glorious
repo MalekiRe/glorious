@@ -12,19 +12,19 @@ use ecs::{App, World, Entity, Query};
 
 use std::vec::{Vec};
 
-struct Position(Int)
-struct Velocity(Int)
+struct Position(i64)
+struct Velocity(i64)
 struct Update
 
 fn integrate(query: &mut Query<(&mut Position, &Velocity), ()>) { query.for_each() { mut position, velocity => position.0 = position.0 + velocity.0; } }
 
 // What the loop means: add, and say when each was changed.
-fn ideal(positions: &mut Vec<Int>, velocities: &Vec<Int>, changed: &mut Vec<Int>, tick: Int) {
+fn ideal(positions: &mut Vec<i64>, velocities: &Vec<i64>, changed: &mut Vec<i64>, tick: i64) {
     let mut i = 0;
     while({ i < len_at(positions) }) { positions[i] = positions[i] + velocities[i]; changed[i] = tick; i = i + 1 }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let n = 256;
     let mut positions = Vec::new();
     let mut velocities = Vec::new();

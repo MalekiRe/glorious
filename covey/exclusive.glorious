@@ -13,8 +13,8 @@ mod ecs;
 use ecs::{App, World, Entity, Query, ChildOf, exclusive};
 
 struct Update
-struct Hp(Int)
-struct Left(Int)
+struct Hp(i64)
+struct Left(i64)
 
 fn grow(query: &mut Query<(&mut Hp,)>) {
     query.for_each() { (mut h,) => h.0 = h.0 + 1; }
@@ -30,7 +30,7 @@ fn churn<S>(world: &mut World<S>) where S: ecs::Get<Hp>, S: ecs::Get<ecs::Relate
     discard(world.insert_resource(Left(left)))
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new().relation<ChildOf>().register<Hp>().register_resource<Left>()
         .add_systems(Update, (grow, exclusive(churn))).build();
     let e = app.world.spawn_bundle((Hp(0),));

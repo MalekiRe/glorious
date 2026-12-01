@@ -14,7 +14,7 @@ impl Relation for Attached { type Kind = OneToMany; }
 impl Use<[0, *]> for Attached {}
 impl Acyclic for Attached {}
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().relation<Attached>().build().into_world();
     let a = world.spawn_bundle(());
     let b = world.spawn_bundle(());

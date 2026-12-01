@@ -9,8 +9,8 @@ mod ecs;
 
 use ecs::{App, Entity, Mut, Query, With, Without, fold_all};
 
-struct Position(Int)
-struct Velocity(Int)
+struct Position(i64)
+struct Velocity(i64)
 struct Tick
 struct Look
 
@@ -23,7 +23,7 @@ fn still(query: &mut Query<(&Position,), Without<Velocity>>) {
     query.for_each() { (_,) => print(1) }
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut game = App::new()
         .register<Position>()
         .register<Velocity>()
@@ -35,6 +35,6 @@ fn main() -> Int {
     game.emit(&Tick);
     game.emit(&Tick);
     game.emit(&Look);
-    print(game.world.fold_all(0, fn(sum: Int, p: &Position) -> Int { if(p.0 > 50) { sum + p.0 } else { sum } }));
-    game.world.fold_all(0, fn(sum: Int, p: &Position) -> Int { if(p.0 < 50) { sum + p.0 } else { sum } })
+    print(game.world.fold_all(0, fn(sum: i64, p: &Position) -> i64 { if(p.0 > 50) { sum + p.0 } else { sum } }));
+    game.world.fold_all(0, fn(sum: i64, p: &Position) -> i64 { if(p.0 < 50) { sum + p.0 } else { sum } })
 }

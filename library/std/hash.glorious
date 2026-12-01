@@ -6,22 +6,22 @@
 use std::vec::{Vec};
 
 // A whole number for a value: equal values have equal numbers.
-pub trait Hash { fn hash(Self) -> Int }
+pub trait Hash { fn hash(Self) -> i64 }
 
-// Mixing, kept within what `Int` holds: a multiply and a fold of the high
+// Mixing, kept within what `i64` holds: a multiply and a fold of the high
 // bits into the low ones.
-fn mix(h: Int) -> Int {
+fn mix(h: i64) -> i64 {
     let m = int_and(wide_mul(int_and(h, 4294967295), 2654435761), 9223372036854775807);
     int_xor(m, int_shr(m, 29))
 }
-pub fn combine(a: Int, b: Int) -> Int { mix(int_xor(mix(a), int_add(int_and(b, 4611686018427387903), 1))) }
+pub fn combine(a: i64, b: i64) -> i64 { mix(int_xor(mix(a), int_add(int_and(b, 4611686018427387903), 1))) }
 
-impl Hash for Int { fn hash(n: Int) -> Int { mix(int_and(n, 9223372036854775807)) } }
-impl Hash for char { fn hash(c: char) -> Int { mix(int(c)) } }
-impl Hash for () { fn hash(u: ()) -> Int { 7 } }
+impl Hash for i64 { fn hash(n: i64) -> i64 { mix(int_and(n, 9223372036854775807)) } }
+impl Hash for char { fn hash(c: char) -> i64 { mix(int(c)) } }
+impl Hash for () { fn hash(u: ()) -> i64 { 7 } }
 // Text by its characters.
 impl<'a> Hash for StrRef<'a> {
-    fn hash(text: StrRef<'a>) -> Int {
+    fn hash(text: StrRef<'a>) -> i64 {
         let mut it = text.chars();
         let mut h = 5381;
         let mut going = true;
@@ -29,32 +29,32 @@ impl<'a> Hash for StrRef<'a> {
         h
     }
 }
-impl Hash for String { fn hash(text: String) -> Int { hash(String::as_str(&text)) } }
+impl Hash for String { fn hash(text: String) -> i64 { hash(String::as_str(&text)) } }
 impl<A, B> Hash for (A, B) where A: Hash, B: Hash {
-    fn hash(p: (A, B)) -> Int { match(p) { (a, b) => combine(hash(a), hash(b)) } }
+    fn hash(p: (A, B)) -> i64 { match(p) { (a, b) => combine(hash(a), hash(b)) } }
 }
 impl<T, N> Hash for [T; N] where T: Hash, T: Use<[0, *]>, N: Known {
-    fn hash(a: [T; N]) -> Int { fold(a, 17, fn(h, x) { combine(h, hash(x)) }) }
+    fn hash(a: [T; N]) -> i64 { fold(a, 17, fn(h, x) { combine(h, hash(x)) }) }
 }
 
 // A map: its buckets, and how many keys it has. A key is hashed and
 // compared as a value, so it is one that is copied (a number, a text); what
 // a key stands for may be anything.
-pub struct HashMap<K, V> { buckets: Vec<Vec<(K, V)>>, count: Int }
+pub struct HashMap<K, V> { buckets: Vec<Vec<(K, V)>>, count: i64 }
 
 // So many empty buckets.
-fn empty_buckets<K, V>(n: Int) -> Vec<Vec<(K, V)>> where K: Use<[1, 1]>, V: Use<[1, 1]> {
+fn empty_buckets<K, V>(n: i64) -> Vec<Vec<(K, V)>> where K: Use<[1, 1]>, V: Use<[1, 1]> {
     let mut out = Vec::with_capacity(n);
     fill_empty(&mut out, n);
     out
 }
-fn fill_empty<K, V>(out: &mut Vec<Vec<(K, V)>>, n: Int) where K: Use<[1, 1]>, V: Use<[1, 1]> {
+fn fill_empty<K, V>(out: &mut Vec<Vec<(K, V)>>, n: i64) where K: Use<[1, 1]>, V: Use<[1, 1]> {
     if(n <= 0) { () } else { Vec::push(out, Vec::new()); tail fill_empty(out, n - 1) }
 }
 
 // Where a key is in a bucket. (Each pair is looked at where it is: what
 // the key stands for may be no value that is copied.)
-fn slot_in<K: Eq, V>(bucket: &Vec<(K, V)>, key: K, i: Int) -> Option<Int> where K: Use<[0, *]>, V: Use<[1, 1]> {
+fn slot_in<K: Eq, V>(bucket: &Vec<(K, V)>, key: K, i: i64) -> Option<i64> where K: Use<[0, *]>, V: Use<[1, 1]> {
     match(Vec::get(bucket, i)) {
         Some(p) => match(p) { &(k, _) => if(*k == key) { Some(i) } else { tail slot_in(bucket, key, i + 1) } },
         None => None
@@ -86,7 +86,7 @@ fn bucket_onto<K, V>(bucket: Vec<(K, V)>, out: &mut Vec<(K, V)>) where K: Use<[1
     }
 }
 // The keys of the buckets from one on.
-fn keys_onto<K, V>(buckets: &Vec<Vec<(K, V)>>, b: Int, i: Int, out: &mut Vec<K>) where K: Use<[0, *]>, V: Use<[1, 1]> {
+fn keys_onto<K, V>(buckets: &Vec<Vec<(K, V)>>, b: i64, i: i64, out: &mut Vec<K>) where K: Use<[0, *]>, V: Use<[1, 1]> {
     match(Vec::get(buckets, b)) {
         Some(bucket) =>
             match(Vec::get(bucket, i)) {
@@ -99,10 +99,10 @@ fn keys_onto<K, V>(buckets: &Vec<Vec<(K, V)>>, b: Int, i: Int, out: &mut Vec<K>)
 
 impl<K, V> HashMap<K, V> {
     pub fn new() -> Self where K: Use<[1, 1]>, V: Use<[1, 1]> { Self { buckets: empty_buckets(8), count: 0 } }
-    pub fn len(value: &Self) -> Int { value.count }
+    pub fn len(value: &Self) -> i64 { value.count }
     pub fn is_empty(value: &Self) -> Bool { value.count == 0 }
     // The bucket a key falls in.
-    fn bucket_of(value: &Self, key: K) -> Int where K: Hash, K: Use<[0, *]> { int_rem(hash(key), Vec::len(&value.buckets)) }
+    fn bucket_of(value: &Self, key: K) -> i64 where K: Hash, K: Use<[0, *]> { int_rem(hash(key), Vec::len(&value.buckets)) }
     pub fn contains_key(value: &Self, key: &K) -> Bool where K: Eq, K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
         match(HashMap::get(value, key)) { Some(_) => true, None => false }
     }
@@ -224,7 +224,7 @@ pub struct HashSet<T>(HashMap<T, ()>)
 
 impl<T> HashSet<T> {
     pub fn new() -> Self where T: Use<[1, 1]> { HashSet(HashMap::new()) }
-    pub fn len(value: &Self) -> Int { HashMap::len(&value.0) }
+    pub fn len(value: &Self) -> i64 { HashMap::len(&value.0) }
     pub fn is_empty(value: &Self) -> Bool { HashMap::len(&value.0) == 0 }
     pub fn contains(value: &Self, item: &T) -> Bool where T: Eq, T: Hash, T: Use<[0, *]> {
         HashMap::contains_key(&value.0, item)

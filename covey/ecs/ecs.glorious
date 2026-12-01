@@ -42,7 +42,7 @@ use std::ptr::{Ptr, PtrMut, ptr, ptr_mut, as_const, dangling, dangling_mut};
 // An entity: a place in the columns, and which of the entities that have had
 // that place this one is.
 // (And which world it is of: one world's entity is none of another's.)
-pub struct Entity { pub index: Int, pub generation: Int, pub world: Int }
+pub struct Entity { pub index: i64, pub generation: i64, pub world: i64 }
 impl Eq for Entity { fn ==(a: Entity, b: Entity) -> Bool { if(a.index == b.index) { if(a.generation == b.generation) { a.world == b.world } else { false } } else { false } } }
 impl Clone for Entity { fn clone(e: &Entity) -> Entity { *e } }
 impl Entity {
@@ -54,12 +54,12 @@ impl Entity {
 // for each entity's place where its value is among them. With each value,
 // when it was put in and when it was last changed (`now`: the time a write
 // through the column is now).
-pub struct Column<T> { pub dense: Vec<T>, pub owners: Vec<Entity>, pub slots: Vec<Int>, added: Vec<Int>, changed: Vec<Int>, now: Int, sparse: Bool, summary: Bool }
+pub struct Column<T> { pub dense: Vec<T>, pub owners: Vec<Entity>, pub slots: Vec<i64>, added: Vec<i64>, changed: Vec<i64>, now: i64, sparse: Bool, summary: Bool }
 
 pub fn empty_column<T>() -> Column<T> { Column { dense: Vec::new(), owners: Vec::new(), slots: Vec::new(), added: Vec::new(), changed: Vec::new(), now: 0, sparse: false, summary: false } }
 
 // Where an entity's value is in a column, or -1.
-pub fn slot_of<T>(column: &Column<T>, entity: Entity) -> Int {
+pub fn slot_of<T>(column: &Column<T>, entity: Entity) -> i64 {
     if(entity.index < 0) { -1 }
     else if(entity.index >= len_at(&column.slots)) { -1 }
     else {
@@ -328,7 +328,7 @@ impl<T> Cloner for T where T: Clone { const CLONER: Option<fn(&T) -> T> = Some(c
 impl<T> Cloner for T { const CLONER: Option<fn(&T) -> T> = None; }
 
 // The columns, and which entities there are.
-pub struct World<S> { pub columns: S, generations: Vec<Int>, free: Vec<Int>, tick: Int, since: Int, remotes: std::thread::Mutex<Vec<Request<S>>>, id: Int,
+pub struct World<S> { pub columns: S, generations: Vec<i64>, free: Vec<i64>, tick: i64, since: i64, remotes: std::thread::Mutex<Vec<Request<S>>>, id: i64,
     bring_names: Vec<&'static str>, bring_fns: Vec<fn(&mut World<S>, Entity) -> ()>,
     // (What was brought since the app last looked: the entity and the component's name.)
     brought_entities: Vec<Entity>, brought_names: Vec<&'static str>,
@@ -336,7 +336,7 @@ pub struct World<S> { pub columns: S, generations: Vec<Int>, free: Vec<Int>, tic
     // system has it, when its own structural operations run them.)
     hooks: Vec<WorldHook<S>>, direct: Bool,
     // (Where `app.step` is in the pass it is stepping through.)
-    stepping: Int }
+    stepping: i64 }
 use std::thread::{Mutex, Threads, lock, channel, send, recv};
 use std::vec::{Vec};
 
@@ -498,7 +498,7 @@ fn replace_link<R>(list: Vec<Relates<R>>, target: Entity, value: Relates<R>) -> 
     (out, had)
 }
 // (`source` moved to `position` among those that relate to `target`, as far as there are.)
-fn move_source<R, S>(columns: &mut S, target: Entity, source: Entity, position: Int) where S: Get<Sources<R>> {
+fn move_source<R, S>(columns: &mut S, target: Entity, source: Entity, position: i64) where S: Get<Sources<R>> {
     let column = <S as Get<Sources<R>>>::column_mut(columns);
     let at = slot_of(&*column, target);
     if(at >= 0) {
@@ -1195,7 +1195,7 @@ pub fn spawn_with<B, S>(world: &mut World<S>, bundle: B) -> Entity where B: Bund
 }
 
 // How many entities have the component.
-pub fn count<T, S>(world: &mut World<S>) -> Int where S: Get<T> {
+pub fn count<T, S>(world: &mut World<S>) -> i64 where S: Get<T> {
     let column = take_at<T, S>(world);
     let n = len_at(&column.dense);
     <S as Get<T>>::put(&mut world.columns, column);
@@ -1293,7 +1293,7 @@ impl<S> World<S> {
     // Undo an entity's link to a target by a relation of any number each way.
     // Relate, `source` put at `position` among those that relate to
     // `target` (upstream's `relate_at`; past the end is at the end).
-    pub fn relate_at<R>(world: &mut Self, source: Entity, relation: R, target: Entity, position: Int) -> Option<R>
+    pub fn relate_at<R>(world: &mut Self, source: Entity, relation: R, target: Entity, position: i64) -> Option<R>
         where R: RelateBy<S>, S: Get<Sources<R>> {
         if(if(alive(&*world, source)) { alive(&*world, target) } else { false }) {
             let had = <R as RelateBy<S>>::relate_as(world, source, relation, target);
@@ -1407,7 +1407,7 @@ impl<S> World<S> {
     // relation, are of one. (covey keeps components in columns, not tables:
     // this counts the kinds of the entities there are, so a kind no entity
     // is of any more is none, as a table upstream uses again.)
-    pub fn archetype_count(world: &Self) -> Int where S: Columns {
+    pub fn archetype_count(world: &Self) -> i64 where S: Columns {
         let all = entities(world);
         let mut kinds: Vec<String> = Vec::new();
         let mut i = 0;
@@ -1442,7 +1442,7 @@ impl<S> World<S> {
     }
 
     // How many entities have the component.
-    pub fn count<T>(world: &mut Self) -> Int where S: Get<T> { count<T, S>(world) }
+    pub fn count<T>(world: &mut Self) -> i64 where S: Get<T> { count<T, S>(world) }
 
     // Every entity there is.
     pub fn entities(world: &Self) -> Vec<Entity> { entities(world) }
@@ -1536,7 +1536,7 @@ pub trait Item {
 }
 // A component that may be changed: what is read of it through `get` is not
 // a change; what is had of it through `get_mut` is, at the time it is had.
-pub struct Mut<'a, T> { value: &'a mut T, tick: &'a mut Int, now: Int }
+pub struct Mut<'a, T> { value: &'a mut T, tick: &'a mut i64, now: i64 }
 impl<'a, T> Mut<'a, T> {
     pub fn get(m: &Self) -> &T { &*m.value }
     pub fn get_mut(m: &mut Self) -> &mut T { *m.tick = m.now; &mut *m.value }
@@ -1545,7 +1545,7 @@ impl<'a, T> Mut<'a, T> {
 // written or borrowed `&mut`, the component is marked changed.
 impl<'a, T> Deref for Mut<'a, T> { type Target = T; fn deref(m: &Mut<'a, T>) -> &T { &*m.value } }
 impl<'a, T> DerefMut for Mut<'a, T> { type Target = T; fn deref_mut(m: &mut Mut<'a, T>) -> &mut T { *m.tick = m.now; &mut *m.value } }
-fn mut_at<'a, A>(column: &'a mut Column<A>, at: Int) -> Mut<'a, A> {
+fn mut_at<'a, A>(column: &'a mut Column<A>, at: i64) -> Mut<'a, A> {
     Mut { value: &mut column.dense[at], tick: &mut column.changed[at], now: column.now }
 }
 
@@ -1658,7 +1658,7 @@ impl<R, Q> ToKind<R, Q> for ManyToMany where Q: Item {
         Some(out)
     }
 }
-fn targets_at<R>(links: &Column<Links<R>>, at: Int) -> Vec<Entity> { let l: &Links<R> = &links.dense[at]; clone_targets(&l.list) }
+fn targets_at<R>(links: &Column<Links<R>>, at: i64) -> Vec<Entity> { let l: &Links<R> = &links.dense[at]; clone_targets(&l.list) }
 fn clone_targets<R>(list: &Vec<Relates<R>>) -> Vec<Entity> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -1918,64 +1918,64 @@ impl<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15> Item 
 // column, or two queries of one system be, is said of their types
 // (`AllApart`): a column read by two, or written by two that two filters
 // keep apart. (Nothing is taken out, so nothing is put back.)
-fn lend_now<A, S>(columns: &mut S, now: Int) -> PtrMut<Column<A>> where S: Get<A> {
+fn lend_now<A, S>(columns: &mut S, now: i64) -> PtrMut<Column<A>> where S: Get<A> {
     let column = <S as Get<A>>::column_mut(columns);
     column.now = now;
     ptr_mut(column)
 }
-fn lend_read<A, S>(columns: &mut S, now: Int) -> Ptr<Column<A>> where S: Get<A> { as_const(lend_now<A, S>(columns, now)) }
+fn lend_read<A, S>(columns: &mut S, now: i64) -> Ptr<Column<A>> where S: Get<A> { as_const(lend_now<A, S>(columns, now)) }
 unsafe fn lent_mut<'a, A>(p: PtrMut<Column<A>>) -> &'a mut Column<A> { std::ptr::as_mut(p) }
 unsafe fn lent<'a, A>(p: Ptr<Column<A>>) -> &'a Column<A> { std::ptr::as_ref(p) }
 
 pub trait Fill<S>: Item {
-    fn fill(&mut S, Int) -> Self::Store
+    fn fill(&mut S, i64) -> Self::Store
     fn unfill(&mut S, Self::Store)
     // What stands in the query's place once its columns are back.
     fn hollow() -> Self::Store
 }
 impl<A, S> Fill<S> for &mut A where S: Get<A>, A: Writable {
-    fn fill(columns: &mut S, now: Int) -> <&mut A as Item>::Store { lend_now<A, S>(columns, now) }
+    fn fill(columns: &mut S, now: i64) -> <&mut A as Item>::Store { lend_now<A, S>(columns, now) }
     fn unfill(columns: &mut S, column: <&mut A as Item>::Store) { () }
     fn hollow() -> <&mut A as Item>::Store { dangling_mut() }
 }
 impl<A, S> Fill<S> for &A where S: Get<A> {
-    fn fill(columns: &mut S, now: Int) -> <&A as Item>::Store { lend_read<A, S>(columns, now) }
+    fn fill(columns: &mut S, now: i64) -> <&A as Item>::Store { lend_read<A, S>(columns, now) }
     fn unfill(columns: &mut S, column: <&A as Item>::Store) { () }
     fn hollow() -> <&A as Item>::Store { dangling() }
 }
 impl<S> Fill<S> for () {
-    fn fill(columns: &mut S, now: Int) -> <() as Item>::Store { () }
+    fn fill(columns: &mut S, now: i64) -> <() as Item>::Store { () }
     fn unfill(columns: &mut S, store: <() as Item>::Store) { () }
     fn hollow() -> <() as Item>::Store { () }
 }
 impl<S> Fill<S> for Entity {
-    fn fill(columns: &mut S, now: Int) -> <Entity as Item>::Store { () }
+    fn fill(columns: &mut S, now: i64) -> <Entity as Item>::Store { () }
     fn unfill(columns: &mut S, store: <Entity as Item>::Store) { () }
     fn hollow() -> <Entity as Item>::Store { () }
 }
 impl<A, S> Fill<S> for Has<A> where S: Get<A> {
-    fn fill(columns: &mut S, now: Int) -> <Has<A> as Item>::Store { lend_read<A, S>(columns, now) }
+    fn fill(columns: &mut S, now: i64) -> <Has<A> as Item>::Store { lend_read<A, S>(columns, now) }
     fn unfill(columns: &mut S, column: <Has<A> as Item>::Store) { () }
     fn hollow() -> <Has<A> as Item>::Store { dangling() }
 }
 impl<A, S> Fill<S> for Option<&mut A> where S: Get<A>, A: Writable {
-    fn fill(columns: &mut S, now: Int) -> <Option<&mut A> as Item>::Store { lend_now<A, S>(columns, now) }
+    fn fill(columns: &mut S, now: i64) -> <Option<&mut A> as Item>::Store { lend_now<A, S>(columns, now) }
     fn unfill(columns: &mut S, column: <Option<&mut A> as Item>::Store) { () }
     fn hollow() -> <Option<&mut A> as Item>::Store { dangling_mut() }
 }
 impl<A, S> Fill<S> for Option<&A> where S: Get<A> {
-    fn fill(columns: &mut S, now: Int) -> <Option<&A> as Item>::Store { lend_read<A, S>(columns, now) }
+    fn fill(columns: &mut S, now: i64) -> <Option<&A> as Item>::Store { lend_read<A, S>(columns, now) }
     fn unfill(columns: &mut S, column: <Option<&A> as Item>::Store) { () }
     fn hollow() -> <Option<&A> as Item>::Store { dangling() }
 }
 impl<R, Q, S, K> Fill<S> for To<R, Q> where R: Relation<Kind = K>, K: ToKind<R, Q>, K: ToFill<R, Q, S>, Q: Item {
-    fn fill(columns: &mut S, now: Int) -> K::Store { <K as ToFill<R, Q, S>>::to_fill(columns, now) }
+    fn fill(columns: &mut S, now: i64) -> K::Store { <K as ToFill<R, Q, S>>::to_fill(columns, now) }
     fn unfill(columns: &mut S, store: K::Store) { <K as ToFill<R, Q, S>>::to_unfill(columns, store) }
     fn hollow() -> K::Store { <K as ToFill<R, Q, S>>::to_hollow() }
 }
 pub trait ToFill<R, Q, S> {
     type Store;
-    fn to_fill(&mut S, Int) -> Store
+    fn to_fill(&mut S, i64) -> Store
     fn to_unfill(&mut S, Store)
     fn to_hollow() -> Store
 }
@@ -1990,7 +1990,7 @@ fn hidden_targets<Q, S>(columns: &S, targets: Vec<Entity>) -> Vec<Entity> where 
     };
     hidden
 }
-fn fill_one<R, Q, S>(columns: &mut S, now: Int) -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) where S: Get<Relates<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
+fn fill_one<R, Q, S>(columns: &mut S, now: i64) -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) where S: Get<Relates<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
     let lent_links = lend_read<Relates<R>, S>(columns, now);
     let links: &Column<Relates<R>> = unsafe { lent(lent_links) };
     let targets = clone_targets(&links.dense);
@@ -1999,19 +1999,19 @@ fn fill_one<R, Q, S>(columns: &mut S, now: Int) -> (Ptr<Column<Relates<R>>>, (Q:
 }
 impl<R, Q, S> ToFill<R, Q, S> for OneToMany where S: Get<Relates<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
     type Store = (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>));
-    fn to_fill(columns: &mut S, now: Int) -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) { fill_one<R, Q, S>(columns, now) }
+    fn to_fill(columns: &mut S, now: i64) -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) { fill_one<R, Q, S>(columns, now) }
     fn to_unfill(columns: &mut S, store: (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>))) { let (_, rest) = store; let (inner, _) = rest; <Q as Fill<S>>::unfill(columns, inner) }
     fn to_hollow() -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) { (dangling(), (<Q as Fill<S>>::hollow(), Vec::new())) }
 }
 impl<R, Q, S> ToFill<R, Q, S> for OneToOne where S: Get<Relates<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
     type Store = (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>));
-    fn to_fill(columns: &mut S, now: Int) -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) { fill_one<R, Q, S>(columns, now) }
+    fn to_fill(columns: &mut S, now: i64) -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) { fill_one<R, Q, S>(columns, now) }
     fn to_unfill(columns: &mut S, store: (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>))) { let (_, rest) = store; let (inner, _) = rest; <Q as Fill<S>>::unfill(columns, inner) }
     fn to_hollow() -> (Ptr<Column<Relates<R>>>, (Q::Store, Vec<Entity>)) { (dangling(), (<Q as Fill<S>>::hollow(), Vec::new())) }
 }
 impl<R, Q, S> ToFill<R, Q, S> for ManyToMany where S: Get<Links<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
     type Store = (Ptr<Column<Links<R>>>, (Q::Store, Vec<Entity>));
-    fn to_fill(columns: &mut S, now: Int) -> (Ptr<Column<Links<R>>>, (Q::Store, Vec<Entity>)) {
+    fn to_fill(columns: &mut S, now: i64) -> (Ptr<Column<Links<R>>>, (Q::Store, Vec<Entity>)) {
         let lent_links = lend_read<Links<R>, S>(columns, now);
         let links: &Column<Links<R>> = unsafe { lent(lent_links) };
         let mut targets = Vec::new();
@@ -2024,7 +2024,7 @@ impl<R, Q, S> ToFill<R, Q, S> for ManyToMany where S: Get<Links<R>>, Q: Fill<S>,
     fn to_hollow() -> (Ptr<Column<Links<R>>>, (Q::Store, Vec<Entity>)) { (dangling(), (<Q as Fill<S>>::hollow(), Vec::new())) }
 }
 impl<R, Q, S> Fill<S> for From<R, Q> where S: Get<Sources<R>>, Q: Fill<S>, Q: Item, S: Hidden<Q, ()> {
-    fn fill(columns: &mut S, now: Int) -> <From<R, Q> as Item>::Store {
+    fn fill(columns: &mut S, now: i64) -> <From<R, Q> as Item>::Store {
         let lent_sources = lend_read<Sources<R>, S>(columns, now);
         let sources: &Column<Sources<R>> = unsafe { lent(lent_sources) };
         let mut hidden = Vec::new();
@@ -2049,7 +2049,7 @@ impl<R, Q, S> Fill<S> for From<R, Q> where S: Get<Sources<R>>, Q: Fill<S>, Q: It
 }
 // (Each length to sixteen, as `Item`.)
 impl<T0, S> Fill<S> for (T0,) where T0: Fill<S>, (): Fill<S>, T0: Item, (): Item {
-    fn fill(columns: &mut S, now: Int) -> <(T0,) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <() as Fill<S>>::fill(columns, now)) }
+    fn fill(columns: &mut S, now: i64) -> <(T0,) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <() as Fill<S>>::fill(columns, now)) }
     fn unfill(columns: &mut S, store: <(T0,) as Item>::Store) {
         let (h, rest) = store;
         <T0 as Fill<S>>::unfill(columns, h);
@@ -2058,7 +2058,7 @@ impl<T0, S> Fill<S> for (T0,) where T0: Fill<S>, (): Fill<S>, T0: Item, (): Item
     fn hollow() -> <(T0,) as Item>::Store { (<T0 as Fill<S>>::hollow(), <() as Fill<S>>::hollow()) }
 }
 impl<T0, T1, S> Fill<S> for (T0, T1) where T0: Fill<S>, (T1,): Fill<S>, T0: Item, (T1,): Item, T1: Item {
-    fn fill(columns: &mut S, now: Int) -> <(T0, T1) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1,) as Fill<S>>::fill(columns, now)) }
+    fn fill(columns: &mut S, now: i64) -> <(T0, T1) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1,) as Fill<S>>::fill(columns, now)) }
     fn unfill(columns: &mut S, store: <(T0, T1) as Item>::Store) {
         let (h, rest) = store;
         <T0 as Fill<S>>::unfill(columns, h);
@@ -2067,7 +2067,7 @@ impl<T0, T1, S> Fill<S> for (T0, T1) where T0: Fill<S>, (T1,): Fill<S>, T0: Item
     fn hollow() -> <(T0, T1) as Item>::Store { (<T0 as Fill<S>>::hollow(), <(T1,) as Fill<S>>::hollow()) }
 }
 impl<T0, T1, T2, S> Fill<S> for (T0, T1, T2) where T0: Fill<S>, (T1, T2): Fill<S>, T0: Item, (T1, T2): Item, T1: Item, T2: Item {
-    fn fill(columns: &mut S, now: Int) -> <(T0, T1, T2) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2) as Fill<S>>::fill(columns, now)) }
+    fn fill(columns: &mut S, now: i64) -> <(T0, T1, T2) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2) as Fill<S>>::fill(columns, now)) }
     fn unfill(columns: &mut S, store: <(T0, T1, T2) as Item>::Store) {
         let (h, rest) = store;
         <T0 as Fill<S>>::unfill(columns, h);
@@ -2076,7 +2076,7 @@ impl<T0, T1, T2, S> Fill<S> for (T0, T1, T2) where T0: Fill<S>, (T1, T2): Fill<S
     fn hollow() -> <(T0, T1, T2) as Item>::Store { (<T0 as Fill<S>>::hollow(), <(T1, T2) as Fill<S>>::hollow()) }
 }
 impl<T0, T1, T2, T3, S> Fill<S> for (T0, T1, T2, T3) where T0: Fill<S>, (T1, T2, T3): Fill<S>, T0: Item, (T1, T2, T3): Item, T1: Item, T2: Item, T3: Item {
-    fn fill(columns: &mut S, now: Int) -> <(T0, T1, T2, T3) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3) as Fill<S>>::fill(columns, now)) }
+    fn fill(columns: &mut S, now: i64) -> <(T0, T1, T2, T3) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3) as Fill<S>>::fill(columns, now)) }
     fn unfill(columns: &mut S, store: <(T0, T1, T2, T3) as Item>::Store) {
         let (h, rest) = store;
         <T0 as Fill<S>>::unfill(columns, h);
@@ -2085,7 +2085,7 @@ impl<T0, T1, T2, T3, S> Fill<S> for (T0, T1, T2, T3) where T0: Fill<S>, (T1, T2,
     fn hollow() -> <(T0, T1, T2, T3) as Item>::Store { (<T0 as Fill<S>>::hollow(), <(T1, T2, T3) as Fill<S>>::hollow()) }
 }
 impl<T0, T1, T2, T3, T4, S> Fill<S> for (T0, T1, T2, T3, T4) where T0: Fill<S>, (T1, T2, T3, T4): Fill<S>, T0: Item, (T1, T2, T3, T4): Item, T1: Item, T2: Item, T3: Item, T4: Item {
-    fn fill(columns: &mut S, now: Int) -> <(T0, T1, T2, T3, T4) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4) as Fill<S>>::fill(columns, now)) }
+    fn fill(columns: &mut S, now: i64) -> <(T0, T1, T2, T3, T4) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4) as Fill<S>>::fill(columns, now)) }
     fn unfill(columns: &mut S, store: <(T0, T1, T2, T3, T4) as Item>::Store) {
         let (h, rest) = store;
         <T0 as Fill<S>>::unfill(columns, h);
@@ -2094,7 +2094,7 @@ impl<T0, T1, T2, T3, T4, S> Fill<S> for (T0, T1, T2, T3, T4) where T0: Fill<S>, 
     fn hollow() -> <(T0, T1, T2, T3, T4) as Item>::Store { (<T0 as Fill<S>>::hollow(), <(T1, T2, T3, T4) as Fill<S>>::hollow()) }
 }
 impl<T0, T1, T2, T3, T4, T5, S> Fill<S> for (T0, T1, T2, T3, T4, T5) where T0: Fill<S>, (T1, T2, T3, T4, T5): Fill<S>, T0: Item, (T1, T2, T3, T4, T5): Item, T1: Item, T2: Item, T3: Item, T4: Item, T5: Item {
-    fn fill(columns: &mut S, now: Int) -> <(T0, T1, T2, T3, T4, T5) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5) as Fill<S>>::fill(columns, now)) }
+    fn fill(columns: &mut S, now: i64) -> <(T0, T1, T2, T3, T4, T5) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5) as Fill<S>>::fill(columns, now)) }
     fn unfill(columns: &mut S, store: <(T0, T1, T2, T3, T4, T5) as Item>::Store) {
         let (h, rest) = store;
         <T0 as Fill<S>>::unfill(columns, h);
@@ -2103,7 +2103,7 @@ impl<T0, T1, T2, T3, T4, T5, S> Fill<S> for (T0, T1, T2, T3, T4, T5) where T0: F
     fn hollow() -> <(T0, T1, T2, T3, T4, T5) as Item>::Store { (<T0 as Fill<S>>::hollow(), <(T1, T2, T3, T4, T5) as Fill<S>>::hollow()) }
 }
 impl<T0, T1, T2, T3, T4, T5, T6, S> Fill<S> for (T0, T1, T2, T3, T4, T5, T6) where T0: Fill<S>, (T1, T2, T3, T4, T5, T6): Fill<S>, T0: Item, (T1, T2, T3, T4, T5, T6): Item, T1: Item, T2: Item, T3: Item, T4: Item, T5: Item, T6: Item {
-    fn fill(columns: &mut S, now: Int) -> <(T0, T1, T2, T3, T4, T5, T6) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6) as Fill<S>>::fill(columns, now)) }
+    fn fill(columns: &mut S, now: i64) -> <(T0, T1, T2, T3, T4, T5, T6) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6) as Fill<S>>::fill(columns, now)) }
     fn unfill(columns: &mut S, store: <(T0, T1, T2, T3, T4, T5, T6) as Item>::Store) {
         let (h, rest) = store;
         <T0 as Fill<S>>::unfill(columns, h);
@@ -2112,7 +2112,7 @@ impl<T0, T1, T2, T3, T4, T5, T6, S> Fill<S> for (T0, T1, T2, T3, T4, T5, T6) whe
     fn hollow() -> <(T0, T1, T2, T3, T4, T5, T6) as Item>::Store { (<T0 as Fill<S>>::hollow(), <(T1, T2, T3, T4, T5, T6) as Fill<S>>::hollow()) }
 }
 impl<T0, T1, T2, T3, T4, T5, T6, T7, S> Fill<S> for (T0, T1, T2, T3, T4, T5, T6, T7) where T0: Fill<S>, (T1, T2, T3, T4, T5, T6, T7): Fill<S>, T0: Item, (T1, T2, T3, T4, T5, T6, T7): Item, T1: Item, T2: Item, T3: Item, T4: Item, T5: Item, T6: Item, T7: Item {
-    fn fill(columns: &mut S, now: Int) -> <(T0, T1, T2, T3, T4, T5, T6, T7) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7) as Fill<S>>::fill(columns, now)) }
+    fn fill(columns: &mut S, now: i64) -> <(T0, T1, T2, T3, T4, T5, T6, T7) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7) as Fill<S>>::fill(columns, now)) }
     fn unfill(columns: &mut S, store: <(T0, T1, T2, T3, T4, T5, T6, T7) as Item>::Store) {
         let (h, rest) = store;
         <T0 as Fill<S>>::unfill(columns, h);
@@ -2121,7 +2121,7 @@ impl<T0, T1, T2, T3, T4, T5, T6, T7, S> Fill<S> for (T0, T1, T2, T3, T4, T5, T6,
     fn hollow() -> <(T0, T1, T2, T3, T4, T5, T6, T7) as Item>::Store { (<T0 as Fill<S>>::hollow(), <(T1, T2, T3, T4, T5, T6, T7) as Fill<S>>::hollow()) }
 }
 impl<T0, T1, T2, T3, T4, T5, T6, T7, T8, S> Fill<S> for (T0, T1, T2, T3, T4, T5, T6, T7, T8) where T0: Fill<S>, (T1, T2, T3, T4, T5, T6, T7, T8): Fill<S>, T0: Item, (T1, T2, T3, T4, T5, T6, T7, T8): Item, T1: Item, T2: Item, T3: Item, T4: Item, T5: Item, T6: Item, T7: Item, T8: Item {
-    fn fill(columns: &mut S, now: Int) -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7, T8) as Fill<S>>::fill(columns, now)) }
+    fn fill(columns: &mut S, now: i64) -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7, T8) as Fill<S>>::fill(columns, now)) }
     fn unfill(columns: &mut S, store: <(T0, T1, T2, T3, T4, T5, T6, T7, T8) as Item>::Store) {
         let (h, rest) = store;
         <T0 as Fill<S>>::unfill(columns, h);
@@ -2130,7 +2130,7 @@ impl<T0, T1, T2, T3, T4, T5, T6, T7, T8, S> Fill<S> for (T0, T1, T2, T3, T4, T5,
     fn hollow() -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8) as Item>::Store { (<T0 as Fill<S>>::hollow(), <(T1, T2, T3, T4, T5, T6, T7, T8) as Fill<S>>::hollow()) }
 }
 impl<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, S> Fill<S> for (T0, T1, T2, T3, T4, T5, T6, T7, T8, T9) where T0: Fill<S>, (T1, T2, T3, T4, T5, T6, T7, T8, T9): Fill<S>, T0: Item, (T1, T2, T3, T4, T5, T6, T7, T8, T9): Item, T1: Item, T2: Item, T3: Item, T4: Item, T5: Item, T6: Item, T7: Item, T8: Item, T9: Item {
-    fn fill(columns: &mut S, now: Int) -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7, T8, T9) as Fill<S>>::fill(columns, now)) }
+    fn fill(columns: &mut S, now: i64) -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7, T8, T9) as Fill<S>>::fill(columns, now)) }
     fn unfill(columns: &mut S, store: <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9) as Item>::Store) {
         let (h, rest) = store;
         <T0 as Fill<S>>::unfill(columns, h);
@@ -2139,7 +2139,7 @@ impl<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, S> Fill<S> for (T0, T1, T2, T3, T4,
     fn hollow() -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9) as Item>::Store { (<T0 as Fill<S>>::hollow(), <(T1, T2, T3, T4, T5, T6, T7, T8, T9) as Fill<S>>::hollow()) }
 }
 impl<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, S> Fill<S> for (T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10) where T0: Fill<S>, (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10): Fill<S>, T0: Item, (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10): Item, T1: Item, T2: Item, T3: Item, T4: Item, T5: Item, T6: Item, T7: Item, T8: Item, T9: Item, T10: Item {
-    fn fill(columns: &mut S, now: Int) -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10) as Fill<S>>::fill(columns, now)) }
+    fn fill(columns: &mut S, now: i64) -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10) as Fill<S>>::fill(columns, now)) }
     fn unfill(columns: &mut S, store: <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10) as Item>::Store) {
         let (h, rest) = store;
         <T0 as Fill<S>>::unfill(columns, h);
@@ -2148,7 +2148,7 @@ impl<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, S> Fill<S> for (T0, T1, T2, T3
     fn hollow() -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10) as Item>::Store { (<T0 as Fill<S>>::hollow(), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10) as Fill<S>>::hollow()) }
 }
 impl<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, S> Fill<S> for (T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11) where T0: Fill<S>, (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11): Fill<S>, T0: Item, (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11): Item, T1: Item, T2: Item, T3: Item, T4: Item, T5: Item, T6: Item, T7: Item, T8: Item, T9: Item, T10: Item, T11: Item {
-    fn fill(columns: &mut S, now: Int) -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11) as Fill<S>>::fill(columns, now)) }
+    fn fill(columns: &mut S, now: i64) -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11) as Fill<S>>::fill(columns, now)) }
     fn unfill(columns: &mut S, store: <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11) as Item>::Store) {
         let (h, rest) = store;
         <T0 as Fill<S>>::unfill(columns, h);
@@ -2157,7 +2157,7 @@ impl<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, S> Fill<S> for (T0, T1, T
     fn hollow() -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11) as Item>::Store { (<T0 as Fill<S>>::hollow(), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11) as Fill<S>>::hollow()) }
 }
 impl<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, S> Fill<S> for (T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12) where T0: Fill<S>, (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12): Fill<S>, T0: Item, (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12): Item, T1: Item, T2: Item, T3: Item, T4: Item, T5: Item, T6: Item, T7: Item, T8: Item, T9: Item, T10: Item, T11: Item, T12: Item {
-    fn fill(columns: &mut S, now: Int) -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12) as Fill<S>>::fill(columns, now)) }
+    fn fill(columns: &mut S, now: i64) -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12) as Fill<S>>::fill(columns, now)) }
     fn unfill(columns: &mut S, store: <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12) as Item>::Store) {
         let (h, rest) = store;
         <T0 as Fill<S>>::unfill(columns, h);
@@ -2166,7 +2166,7 @@ impl<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, S> Fill<S> for (T0, 
     fn hollow() -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12) as Item>::Store { (<T0 as Fill<S>>::hollow(), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12) as Fill<S>>::hollow()) }
 }
 impl<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, S> Fill<S> for (T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13) where T0: Fill<S>, (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13): Fill<S>, T0: Item, (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13): Item, T1: Item, T2: Item, T3: Item, T4: Item, T5: Item, T6: Item, T7: Item, T8: Item, T9: Item, T10: Item, T11: Item, T12: Item, T13: Item {
-    fn fill(columns: &mut S, now: Int) -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13) as Fill<S>>::fill(columns, now)) }
+    fn fill(columns: &mut S, now: i64) -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13) as Fill<S>>::fill(columns, now)) }
     fn unfill(columns: &mut S, store: <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13) as Item>::Store) {
         let (h, rest) = store;
         <T0 as Fill<S>>::unfill(columns, h);
@@ -2175,7 +2175,7 @@ impl<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, S> Fill<S> for 
     fn hollow() -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13) as Item>::Store { (<T0 as Fill<S>>::hollow(), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13) as Fill<S>>::hollow()) }
 }
 impl<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, S> Fill<S> for (T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14) where T0: Fill<S>, (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14): Fill<S>, T0: Item, (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14): Item, T1: Item, T2: Item, T3: Item, T4: Item, T5: Item, T6: Item, T7: Item, T8: Item, T9: Item, T10: Item, T11: Item, T12: Item, T13: Item, T14: Item {
-    fn fill(columns: &mut S, now: Int) -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14) as Fill<S>>::fill(columns, now)) }
+    fn fill(columns: &mut S, now: i64) -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14) as Fill<S>>::fill(columns, now)) }
     fn unfill(columns: &mut S, store: <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14) as Item>::Store) {
         let (h, rest) = store;
         <T0 as Fill<S>>::unfill(columns, h);
@@ -2184,7 +2184,7 @@ impl<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, S> Fill<S>
     fn hollow() -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14) as Item>::Store { (<T0 as Fill<S>>::hollow(), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14) as Fill<S>>::hollow()) }
 }
 impl<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, S> Fill<S> for (T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15) where T0: Fill<S>, (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15): Fill<S>, T0: Item, (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15): Item, T1: Item, T2: Item, T3: Item, T4: Item, T5: Item, T6: Item, T7: Item, T8: Item, T9: Item, T10: Item, T11: Item, T12: Item, T13: Item, T14: Item, T15: Item {
-    fn fill(columns: &mut S, now: Int) -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15) as Fill<S>>::fill(columns, now)) }
+    fn fill(columns: &mut S, now: i64) -> <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15) as Item>::Store { (<T0 as Fill<S>>::fill(columns, now), <(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15) as Fill<S>>::fill(columns, now)) }
     fn unfill(columns: &mut S, store: <(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15) as Item>::Store) {
         let (h, rest) = store;
         <T0 as Fill<S>>::unfill(columns, h);
@@ -2200,30 +2200,30 @@ pub struct Query<Q, Only = (), St = <Q as Item>::Store> { store: St, entities: V
 // lets through.
 pub struct With<T>(T)
 pub struct Without<T>(T)
-pub trait Only<S> { fn lets(&S, Entity, Int) -> Bool }
-impl<S> Only<S> for () { fn lets(columns: &S, entity: Entity, since: Int) -> Bool { true } }
-impl<T, S> Only<S> for With<T> where S: Get<T> { fn lets(columns: &S, entity: Entity, since: Int) -> Bool { <S as Get<T>>::has(columns, entity) } }
-impl<T, S> Only<S> for Without<T> where S: Get<T> { fn lets(columns: &S, entity: Entity, since: Int) -> Bool { not(<S as Get<T>>::has(columns, entity)) } }
+pub trait Only<S> { fn lets(&S, Entity, i64) -> Bool }
+impl<S> Only<S> for () { fn lets(columns: &S, entity: Entity, since: i64) -> Bool { true } }
+impl<T, S> Only<S> for With<T> where S: Get<T> { fn lets(columns: &S, entity: Entity, since: i64) -> Bool { <S as Get<T>>::has(columns, entity) } }
+impl<T, S> Only<S> for Without<T> where S: Get<T> { fn lets(columns: &S, entity: Entity, since: i64) -> Bool { not(<S as Get<T>>::has(columns, entity)) } }
 // Those whose `T` was put in, or changed, since the system last ran (since
 // the world began, outside a system).
 pub struct Added<T>(T)
 pub struct Changed<T>(T)
 impl<T, S> Only<S> for Added<T> where S: Get<T> {
-    fn lets(columns: &S, entity: Entity, since: Int) -> Bool {
+    fn lets(columns: &S, entity: Entity, since: i64) -> Bool {
         let column = <S as Get<T>>::column(columns);
         let at = slot_of(column, entity);
         if(at < 0) { false } else { column.added[at] > since }
     }
 }
 impl<T, S> Only<S> for Changed<T> where S: Get<T> {
-    fn lets(columns: &S, entity: Entity, since: Int) -> Bool {
+    fn lets(columns: &S, entity: Entity, since: i64) -> Bool {
         let column = <S as Get<T>>::column(columns);
         let at = slot_of(column, entity);
         if(at < 0) { false } else { column.changed[at] > since }
     }
 }
 impl<H, ..R, S> Only<S> for (H, ..R) where H: Only<S>, (..R): Only<S> {
-    fn lets(columns: &S, entity: Entity, since: Int) -> Bool {
+    fn lets(columns: &S, entity: Entity, since: i64) -> Bool {
         if(<H as Only<S>>::lets(columns, entity, since)) { <(..R) as Only<S>>::lets(columns, entity, since) } else { false }
     }
 }
@@ -2241,15 +2241,15 @@ impl<T> Disabling for T { const DISABLES: Bool = false; }
 impl Disabling for Disabled { const DISABLES: Bool = true; }
 // Those any of the filters lets through: `Or<(With<A>, With<B>)>`.
 pub struct Or<T>(T)
-pub trait AnyOnly<S> { fn any_lets(&S, Entity, Int) -> Bool }
-impl<S> AnyOnly<S> for () { fn any_lets(columns: &S, entity: Entity, since: Int) -> Bool { false } }
+pub trait AnyOnly<S> { fn any_lets(&S, Entity, i64) -> Bool }
+impl<S> AnyOnly<S> for () { fn any_lets(columns: &S, entity: Entity, since: i64) -> Bool { false } }
 impl<H, ..R, S> AnyOnly<S> for (H, ..R) where H: Only<S>, (..R): AnyOnly<S> {
-    fn any_lets(columns: &S, entity: Entity, since: Int) -> Bool {
+    fn any_lets(columns: &S, entity: Entity, since: i64) -> Bool {
         if(<H as Only<S>>::lets(columns, entity, since)) { true } else { <(..R) as AnyOnly<S>>::any_lets(columns, entity, since) }
     }
 }
 impl<T, S> Only<S> for Or<T> where T: AnyOnly<S> {
-    fn lets(columns: &S, entity: Entity, since: Int) -> Bool { <T as AnyOnly<S>>::any_lets(columns, entity, since) }
+    fn lets(columns: &S, entity: Entity, since: i64) -> Bool { <T as AnyOnly<S>>::any_lets(columns, entity, since) }
 }
 // Those that relate to something by `R` (one target each, `Relates<R>`).
 pub type Related<R> = With<Relates<R>>;
@@ -2258,11 +2258,11 @@ pub type Related<R> = With<Relates<R>>;
 // the same value to the same target, is no change: `SameLink`).
 pub struct Relinked<R>(R)
 impl<R, S> Only<S> for Relinked<R> where S: Get<Relates<R>> {
-    fn lets(columns: &S, entity: Entity, since: Int) -> Bool { <Changed<Relates<R>> as Only<S>>::lets(columns, entity, since) }
+    fn lets(columns: &S, entity: Entity, since: i64) -> Bool { <Changed<Relates<R>> as Only<S>>::lets(columns, entity, since) }
 }
 // Every entity, with it or not: a filter that mentions `T` and lets all through.
 pub struct MayHave<T>(T)
-impl<T, S> Only<S> for MayHave<T> { fn lets(columns: &S, entity: Entity, since: Int) -> Bool { true } }
+impl<T, S> Only<S> for MayHave<T> { fn lets(columns: &S, entity: Entity, since: i64) -> Bool { true } }
 // Does what a query asks for, or its filter, mention `D`?
 pub trait Mentions<D> { fn mentions() -> Bool }
 impl<D> Mentions<D> for () { fn mentions() -> Bool { false } }
@@ -2319,7 +2319,7 @@ impl<Q, N, St> Query<Q, N, St> {
     // have a first.)
     pub fn cascade(query: &mut Self, f: for<'a> fn(Q::Got<'a>)) where Q: Item<Store = St>, St: Cascading {
         let rows = copied(&query.entities);
-        let mut placed = std::vec::from_fn(len_at(&rows), fn(_i: Int) -> Bool { false });
+        let mut placed = std::vec::from_fn(len_at(&rows), fn(_i: i64) -> Bool { false });
         let mut order = Vec::new();
         let mut grew = true;
         while({ grew }) {
@@ -2351,7 +2351,7 @@ impl<Q, N, St> Query<Q, N, St> {
     }
 
     // How many entities it is of.
-    pub fn count(query: &mut Self) -> Int where Q: Item<Store = St> {
+    pub fn count(query: &mut Self) -> i64 where Q: Item<Store = St> {
         let mut n = 0;
         let mut i = 0;
         while({ i < len_at(&query.entities) }) {
@@ -2420,7 +2420,7 @@ impl<'w, Q, N, S, St> Drop for WorldQuery<'w, Q, N, S, St> {
 impl<'w, Q, N, S, St> WorldQuery<'w, Q, N, S, St> {
     pub fn for_each(q: &mut Self, f: for<'a> fn(Q::Got<'a>)) where Q: Item<Store = St> { q.query.for_each(f) }
     pub fn get_mut(q: &mut Self, entity: Entity) -> Option<Q::Got<'_>> where Q: Item<Store = St> { q.query.get_mut(entity) }
-    pub fn count(q: &mut Self) -> Int where Q: Item<Store = St> { q.query.count() }
+    pub fn count(q: &mut Self) -> i64 where Q: Item<Store = St> { q.query.count() }
     // What it asks for of the one entity it is of, if exactly one (upstream's
     // `world.single`).
     pub fn single(q: &mut Self) -> Option<Q::Got<'_>> where Q: Item<Store = St> {
@@ -2462,7 +2462,7 @@ pub fn entities<S>(world: &World<S>) -> Vec<Entity> {
 // callable given the world when the emit is done.
 // (`made`: how many entities were reserved, counted where every set of
 // commands made beside these, for systems that run at once, counts too.)
-pub struct Commands<S> { queue: Vec<fn(&mut World<S>) -> ()>, next: Int, made: std::thread::AtomicInt, world: Int }
+pub struct Commands<S> { queue: Vec<fn(&mut World<S>) -> ()>, next: i64, made: std::thread::AtomicInt, world: i64 }
 
 impl<S> Commands<S> {
     // Do something to the world once the systems have run.
@@ -3103,7 +3103,7 @@ impl<E, S, ..G, F, O, Lc, Rest> Fetch<E, S, (..G), F, O, Lc> for (Asking, Rest) 
 }
 
 // A system's own state, kept from one run to the next of the registration
-// it is of: `count: &mut Local<Int>`, at its type's start the first time.
+// it is of: `count: &mut Local<i64>`, at its type's start the first time.
 pub struct Local<T>(pub T)
 pub struct Localing<T>(T)
 impl<T> Parameter for &mut Local<T> { type Asks = Localing<T>; }
@@ -3391,8 +3391,8 @@ impl<X, R> Locals for (X, R) where R: Locals {
 // Where a step of a pass is: the units gone past (`at`), the one to run
 // (`target`), and what ran there: `kind` 1 a system (`flag`: whether it
 // ran), 2 a condition (`flag`: what it said), 0 none yet.
-pub struct Stepper { at: Int, target: Int, kind: Int, flag: Bool }
-pub struct StepReport { pub index: Int, pub kind: Int, pub flag: Bool, pub finished: Bool }
+pub struct Stepper { at: i64, target: i64, kind: i64, flag: Bool }
+pub struct StepReport { pub index: i64, pub kind: i64, pub flag: Bool, pub finished: Bool }
 
 pub trait System<E, S> {
     // (Each of its functions with where it is among the app's systems,
@@ -3400,7 +3400,7 @@ pub trait System<E, S> {
     // `app.systems()` with each one's place. `places`: where this is.)
     fn explain(&Self, Vec<String>, Vec<SystemInfo>) -> Vec<SystemInfo>
     // (As the element `at` of a chain.)
-    fn explain_chain(&Self, Vec<String>, Int, Vec<SystemInfo>) -> Vec<SystemInfo>
+    fn explain_chain(&Self, Vec<String>, i64, Vec<SystemInfo>) -> Vec<SystemInfo>
     fn run(&mut Self, &E, &mut World<S>, &mut Commands<S>)
     // (The names of its functions, after those given: upstream's
     // `app.systems()`.)
@@ -3423,7 +3423,7 @@ pub trait System<E, S> {
 }
 // A system as the app lists it (`app.system_infos()`): its function's name,
 // where it is (`parallel[0] > chain[1]`), and what it reads and writes.
-pub struct SystemInfo { pub id: Int, pub name: String, pub path: String, pub places: Vec<String>, pub touches: Vec<Touch> }
+pub struct SystemInfo { pub id: i64, pub name: String, pub path: String, pub places: Vec<String>, pub touches: Vec<Touch> }
 impl SystemInfo {
     // The names of what it writes; of what it reads.
     pub fn writes(info: &Self) -> Vec<&'static str> { touched(&info.touches, true) }
@@ -3454,7 +3454,7 @@ fn explain_leaf(names: Vec<String>, places: Vec<String>, touches: Vec<Touch>, ou
 }
 impl<E, S> System<E, S> for () {
     fn explain(nothing: &(), places: Vec<String>, out: Vec<SystemInfo>) -> Vec<SystemInfo> { out }
-    fn explain_chain(nothing: &(), places: Vec<String>, at: Int, out: Vec<SystemInfo>) -> Vec<SystemInfo> { out }
+    fn explain_chain(nothing: &(), places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { out }
     fn step(nothing: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper { at }
     type Prepared = ();
     fn touches(system: &()) -> Vec<Touch> { writes_all() }
@@ -3471,7 +3471,7 @@ impl<E, S> System<E, S> for () {
 // may wait waiting among the threads it is beside.)
 impl<E, S, X, Y> System<E, S> for (X, Y) where X: System<E, S>, Y: System<E, S> {
     fn explain(pair: &(X, Y), places: Vec<String>, out: Vec<SystemInfo>) -> Vec<SystemInfo> { <(X, Y) as System<E, S>>::explain_chain(pair, places, 0, out) }
-    fn explain_chain(pair: &(X, Y), places: Vec<String>, at: Int, out: Vec<SystemInfo>) -> Vec<SystemInfo> {
+    fn explain_chain(pair: &(X, Y), places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> {
         let out = <X as System<E, S>>::explain(&pair.0, pushed(clone(&places), String::from("chain[") + at.to_string().as_str() + "]"), out);
         <Y as System<E, S>>::explain_chain(&pair.1, places, at + 1, out)
     }
@@ -3539,19 +3539,19 @@ impl<R, Q, S> WhyFill<S> for From<R, Q> where S: Get<Sources<R>>, R: Schedule {
 impl<H, ..R, S> WhyFill<S> for (H, ..R) where H: WhyFill<S>, (..R): WhyFill<S> {
     fn why_fill(columns: &S, entity: Entity, why: Vec<String>) -> Vec<String> { <(..R) as WhyFill<S>>::why_fill(columns, entity, <H as WhyFill<S>>::why_fill(columns, entity, why)) }
 }
-pub trait WhyOnly<S> { fn why_only(&S, Entity, Int, Vec<String>) -> Vec<String> }
-impl<S> WhyOnly<S> for () { fn why_only(columns: &S, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { why } }
+pub trait WhyOnly<S> { fn why_only(&S, Entity, i64, Vec<String>) -> Vec<String> }
+impl<S> WhyOnly<S> for () { fn why_only(columns: &S, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { why } }
 impl<T, S> WhyOnly<S> for With<T> where S: Get<T>, T: Schedule {
-    fn why_only(columns: &S, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> {
+    fn why_only(columns: &S, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> {
         if(<S as Get<T>>::has(columns, entity)) { why } else { pushed(why, String::from("With<") + <T as Schedule>::NAME + ">: lacks `" + <T as Schedule>::NAME + "`") }
     }
 }
 impl<T, S> WhyOnly<S> for Without<T> where S: Get<T>, T: Schedule {
-    fn why_only(columns: &S, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> {
+    fn why_only(columns: &S, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> {
         if(<S as Get<T>>::has(columns, entity)) { pushed(why, String::from("Without<") + <T as Schedule>::NAME + ">: has `" + <T as Schedule>::NAME + "`") } else { why }
     }
 }
-fn why_since<T, S>(columns: &S, entity: Entity, since: Int, why: Vec<String>, what: &'static str, added: Bool) -> Vec<String> where S: Get<T>, T: Schedule {
+fn why_since<T, S>(columns: &S, entity: Entity, since: i64, why: Vec<String>, what: &'static str, added: Bool) -> Vec<String> where S: Get<T>, T: Schedule {
     let column = <S as Get<T>>::column(columns);
     let at = slot_of(column, entity);
     if(at < 0) { pushed(why, String::from(what) + "<" + <T as Schedule>::NAME + ">: lacks `" + <T as Schedule>::NAME + "`") }
@@ -3560,22 +3560,22 @@ fn why_since<T, S>(columns: &S, entity: Entity, since: Int, why: Vec<String>, wh
         if(tick > since) { why } else { pushed(why, String::from(what) + "<" + <T as Schedule>::NAME + ">: " + (if(added) { "added" } else { "changed" }) + " at " + tick.to_string().as_str() + ", not after " + since.to_string().as_str()) }
     }
 }
-impl<T, S> WhyOnly<S> for Added<T> where S: Get<T>, T: Schedule { fn why_only(columns: &S, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { why_since<T, S>(columns, entity, since, why, "Added", true) } }
-impl<R, S> WhyOnly<S> for Relinked<R> where S: Get<Relates<R>>, Relates<R>: Schedule { fn why_only(columns: &S, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { why_since<Relates<R>, S>(columns, entity, since, why, "Relinked", false) } }
-impl<T, S> WhyOnly<S> for Changed<T> where S: Get<T>, T: Schedule { fn why_only(columns: &S, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { why_since<T, S>(columns, entity, since, why, "Changed", false) } }
+impl<T, S> WhyOnly<S> for Added<T> where S: Get<T>, T: Schedule { fn why_only(columns: &S, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { why_since<T, S>(columns, entity, since, why, "Added", true) } }
+impl<R, S> WhyOnly<S> for Relinked<R> where S: Get<Relates<R>>, Relates<R>: Schedule { fn why_only(columns: &S, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { why_since<Relates<R>, S>(columns, entity, since, why, "Relinked", false) } }
+impl<T, S> WhyOnly<S> for Changed<T> where S: Get<T>, T: Schedule { fn why_only(columns: &S, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { why_since<T, S>(columns, entity, since, why, "Changed", false) } }
 impl<T, S> WhyOnly<S> for Or<T> where T: AnyOnly<S> {
-    fn why_only(columns: &S, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> {
+    fn why_only(columns: &S, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> {
         if(<T as AnyOnly<S>>::any_lets(columns, entity, since)) { why } else { pushed(why, String::from("Or<..>: none of it lets it through")) }
     }
 }
-impl<T, S> WhyOnly<S> for MayHave<T> { fn why_only(columns: &S, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { why } }
+impl<T, S> WhyOnly<S> for MayHave<T> { fn why_only(columns: &S, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { why } }
 impl<H, ..R, S> WhyOnly<S> for (H, ..R) where H: WhyOnly<S>, (..R): WhyOnly<S> {
-    fn why_only(columns: &S, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { <(..R) as WhyOnly<S>>::why_only(columns, entity, since, <H as WhyOnly<S>>::why_only(columns, entity, since, why)) }
+    fn why_only(columns: &S, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { <(..R) as WhyOnly<S>>::why_only(columns, entity, since, <H as WhyOnly<S>>::why_only(columns, entity, since, why)) }
 }
 // What a system's parameters say: each query's reasons, of what it asks.
-pub trait WhyAll<S> { fn why_all(&World<S>, Entity, Int, Vec<String>) -> Vec<String> }
-impl<S> WhyAll<S> for () { fn why_all(world: &World<S>, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { why } }
-fn why_query<Q, N, S>(world: &World<S>, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> where Q: WhyFill<S>, N: WhyOnly<S>, S: Hidden<Q, N> {
+pub trait WhyAll<S> { fn why_all(&World<S>, Entity, i64, Vec<String>) -> Vec<String> }
+impl<S> WhyAll<S> for () { fn why_all(world: &World<S>, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { why } }
+fn why_query<Q, N, S>(world: &World<S>, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> where Q: WhyFill<S>, N: WhyOnly<S>, S: Hidden<Q, N> {
     // (One for each query: the first it has to say.)
     let asked = <Q as WhyFill<S>>::why_fill(&world.columns, entity, Vec::new());
     let filtered = <N as WhyOnly<S>>::why_only(&world.columns, entity, since, asked);
@@ -3585,21 +3585,21 @@ fn why_query<Q, N, S>(world: &World<S>, entity: Entity, since: Int, why: Vec<Str
     match(all.into_iter().next()) { Some(first) => pushed(why, first), None => why }
 }
 impl<Q, N, St, Rest, S> WhyAll<S> for (Querying<Q, N, St>, Rest) where Q: WhyFill<S>, N: WhyOnly<S>, S: Hidden<Q, N>, Rest: WhyAll<S> {
-    fn why_all(world: &World<S>, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why_query<Q, N, S>(world, entity, since, why)) }
+    fn why_all(world: &World<S>, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why_query<Q, N, S>(world, entity, since, why)) }
 }
 impl<Q, N, St, Rest, S> WhyAll<S> for (Singling<Q, N, St>, Rest) where Q: WhyFill<S>, N: WhyOnly<S>, S: Hidden<Q, N>, Rest: WhyAll<S> {
-    fn why_all(world: &World<S>, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why_query<Q, N, S>(world, entity, since, why)) }
+    fn why_all(world: &World<S>, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why_query<Q, N, S>(world, entity, since, why)) }
 }
-impl<A, Rest, S> WhyAll<S> for (Writes<A>, Rest) where Rest: WhyAll<S> { fn why_all(world: &World<S>, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why) } }
-impl<A, Rest, S> WhyAll<S> for (Read<A>, Rest) where Rest: WhyAll<S> { fn why_all(world: &World<S>, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why) } }
-impl<Rest, S> WhyAll<S> for (Asking, Rest) where Rest: WhyAll<S> { fn why_all(world: &World<S>, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why) } }
-impl<X, Rest, S> WhyAll<S> for (Shared<X>, Rest) where Rest: WhyAll<S> { fn why_all(world: &World<S>, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why) } }
-impl<X, Rest, S> WhyAll<S> for (Owned<X>, Rest) where Rest: WhyAll<S> { fn why_all(world: &World<S>, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why) } }
-impl<X, Rest, S> WhyAll<S> for (Maybe<X>, Rest) where Rest: WhyAll<S> { fn why_all(world: &World<S>, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why) } }
-impl<X, Rest, S> WhyAll<S> for (MaybeOwned<X>, Rest) where Rest: WhyAll<S> { fn why_all(world: &World<S>, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why) } }
-impl<T, Rest, S> WhyAll<S> for (Localing<T>, Rest) where Rest: WhyAll<S> { fn why_all(world: &World<S>, entity: Entity, since: Int, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why) } }
+impl<A, Rest, S> WhyAll<S> for (Writes<A>, Rest) where Rest: WhyAll<S> { fn why_all(world: &World<S>, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why) } }
+impl<A, Rest, S> WhyAll<S> for (Read<A>, Rest) where Rest: WhyAll<S> { fn why_all(world: &World<S>, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why) } }
+impl<Rest, S> WhyAll<S> for (Asking, Rest) where Rest: WhyAll<S> { fn why_all(world: &World<S>, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why) } }
+impl<X, Rest, S> WhyAll<S> for (Shared<X>, Rest) where Rest: WhyAll<S> { fn why_all(world: &World<S>, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why) } }
+impl<X, Rest, S> WhyAll<S> for (Owned<X>, Rest) where Rest: WhyAll<S> { fn why_all(world: &World<S>, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why) } }
+impl<X, Rest, S> WhyAll<S> for (Maybe<X>, Rest) where Rest: WhyAll<S> { fn why_all(world: &World<S>, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why) } }
+impl<X, Rest, S> WhyAll<S> for (MaybeOwned<X>, Rest) where Rest: WhyAll<S> { fn why_all(world: &World<S>, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why) } }
+impl<T, Rest, S> WhyAll<S> for (Localing<T>, Rest) where Rest: WhyAll<S> { fn why_all(world: &World<S>, entity: Entity, since: i64, why: Vec<String>) -> Vec<String> { <Rest as WhyAll<S>>::why_all(world, entity, since, why) } }
 
-pub struct Sys<F, Lc> { f: F, locals: Lc, last: Int, name: String }
+pub struct Sys<F, Lc> { f: F, locals: Lc, last: i64, name: String }
 impl<E, S, ..P, L, Ts, F, Lc> System<E, S> for Sys<F, Lc>
     where F: Fn<(..P), Output = ()>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart, L: Fetch<E, S, (), F, (), Lc>, L: WhyAll<S>,
           L: Takes<E, S>, L: CallTaken<E, S, (), F, (), Lc>, L: TouchNames {
@@ -3621,7 +3621,7 @@ impl<E, S, ..P, L, Ts, F, Lc> System<E, S> for Sys<F, Lc>
     }
     fn system_names(sys: &Sys<F, Lc>, names: Vec<String>) -> Vec<String> { pushed(names, sys.name.clone()) }
     fn explain(sys: &Sys<F, Lc>, places: Vec<String>, out: Vec<SystemInfo>) -> Vec<SystemInfo> { explain_leaf(Vec::from_array([sys.name.clone()]), places, <L as TouchNames>::touch_names(Vec::new()), out) }
-    fn explain_chain(sys: &Sys<F, Lc>, places: Vec<String>, at: Int, out: Vec<SystemInfo>) -> Vec<SystemInfo> { explain_leaf(Vec::from_array([sys.name.clone()]), pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), <L as TouchNames>::touch_names(Vec::new()), out) }
+    fn explain_chain(sys: &Sys<F, Lc>, places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { explain_leaf(Vec::from_array([sys.name.clone()]), pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), <L as TouchNames>::touch_names(Vec::new()), out) }
     fn why_not(sys: &Sys<F, Lc>, name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> {
         if(sys.name.as_str() == name) { Some(<L as WhyAll<S>>::why_all(world, entity, sys.last, Vec::new())) } else { None }
     }
@@ -3723,7 +3723,7 @@ impl<E, S, ..P, L, Ts, F, Lc> System<E, S> for Sys<Waits<F>, Lc>
     }
     fn system_names(sys: &Sys<Waits<F>, Lc>, names: Vec<String>) -> Vec<String> { pushed(names, sys.name.clone()) }
     fn explain(sys: &Sys<Waits<F>, Lc>, places: Vec<String>, out: Vec<SystemInfo>) -> Vec<SystemInfo> { explain_leaf(Vec::from_array([sys.name.clone()]), places, <L as TouchNames>::touch_names(Vec::new()), out) }
-    fn explain_chain(sys: &Sys<Waits<F>, Lc>, places: Vec<String>, at: Int, out: Vec<SystemInfo>) -> Vec<SystemInfo> { explain_leaf(Vec::from_array([sys.name.clone()]), pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), <L as TouchNames>::touch_names(Vec::new()), out) }
+    fn explain_chain(sys: &Sys<Waits<F>, Lc>, places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { explain_leaf(Vec::from_array([sys.name.clone()]), pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), <L as TouchNames>::touch_names(Vec::new()), out) }
     fn why_not(sys: &Sys<Waits<F>, Lc>, name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { None }
     fn step(sys: &mut Sys<Waits<F>, Lc>, event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper {
         if(at.at == at.target) {
@@ -3767,7 +3767,7 @@ impl<E, S, ..P, L, Ts, Lc> IntoCondition<E, S> for fn(..P) -> Bool
 pub struct RunIf<P, C> { systems: P, condition: C, held: Bool }
 pub fn run_if<P, C>(systems: P, condition: C) -> RunIf<P, C> { RunIf { systems: systems, condition: condition, held: false } }
 impl<E, S, P, C> System<E, S> for RunIf<P, C> where P: System<E, S>, C: Condition<E, S> {
-    fn explain_chain(sys: &RunIf<P, C>, places: Vec<String>, at: Int, out: Vec<SystemInfo>) -> Vec<SystemInfo> { <RunIf<P, C> as System<E, S>>::explain(sys, pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), out) }
+    fn explain_chain(sys: &RunIf<P, C>, places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { <RunIf<P, C> as System<E, S>>::explain(sys, pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), out) }
     fn explain(guarded: &RunIf<P, C>, places: Vec<String>, out: Vec<SystemInfo>) -> Vec<SystemInfo> { <P as System<E, S>>::explain(&guarded.systems, places, out) }
     fn system_names(guarded: &RunIf<P, C>, names: Vec<String>) -> Vec<String> { <P as System<E, S>>::system_names(&guarded.systems, names) }
     type Prepared = ();
@@ -3807,7 +3807,7 @@ pub fn exclusive<F>(f: F) -> Exclusive<F> { let (name, f) = std::any::fn_name(f)
 // system makes its own.)
 impl<E, S, F> System<E, S> for Exclusive<F> where F: Fn<(&mut World<S>,), Output = ()> {
     fn explain(system: &Exclusive<F>, places: Vec<String>, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(pushed(names, system.name.clone()), places, writes_all(), out) }
-    fn explain_chain(system: &Exclusive<F>, places: Vec<String>, at: Int, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(pushed(names, system.name.clone()), pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), writes_all(), out) }
+    fn explain_chain(system: &Exclusive<F>, places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(pushed(names, system.name.clone()), pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), writes_all(), out) }
     fn system_names(system: &Exclusive<F>, names: Vec<String>) -> Vec<String> { pushed(names, system.name.clone()) }
     type Prepared = ();
     fn touches(system: &Exclusive<F>) -> Vec<Touch> { writes_all() }
@@ -3835,7 +3835,7 @@ pub struct ExclusiveWith<F> { f: F, name: String }
 pub fn exclusive_with<F>(f: F) -> ExclusiveWith<F> { let (name, f) = std::any::fn_name(f); ExclusiveWith { f: f, name: name } }
 impl<E, S, F> System<E, S> for ExclusiveWith<F> where F: Fn<(&E, &mut World<S>), Output = ()> {
     fn explain(system: &ExclusiveWith<F>, places: Vec<String>, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(pushed(names, system.name.clone()), places, writes_all(), out) }
-    fn explain_chain(system: &ExclusiveWith<F>, places: Vec<String>, at: Int, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(pushed(names, system.name.clone()), pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), writes_all(), out) }
+    fn explain_chain(system: &ExclusiveWith<F>, places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(pushed(names, system.name.clone()), pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), writes_all(), out) }
     fn system_names(system: &ExclusiveWith<F>, names: Vec<String>) -> Vec<String> { pushed(names, system.name.clone()) }
     type Prepared = ();
     fn touches(system: &ExclusiveWith<F>) -> Vec<Touch> { writes_all() }
@@ -3875,10 +3875,10 @@ impl<E, S, F> IntoSystem<E, S> for Exclusive<F> where F: Fn<(&mut World<S>,), Ou
 // take of the world apart is not yet given to each apart.)
 pub struct Parallel<P> { branches: P }
 pub fn parallel<T, P>(systems: T) -> Parallel<P> where T: Tuple<Nested = P> { Parallel { branches: nest(systems) } }
-pub trait Branches<E, S> { fn explain_branches(&Self, Vec<String>, Int, Vec<SystemInfo>) -> Vec<SystemInfo> fn run_branches(&mut Self, &E, &mut World<S>, &mut Commands<S>) fn branch_names(&Self, Vec<String>) -> Vec<String> fn step_branches(&mut Self, &E, &mut World<S>, &mut Commands<S>, Stepper) -> Stepper fn why_not_branches(&Self, &str, &World<S>, Entity) -> Option<Vec<String>> }
-impl<E, S> Branches<E, S> for () { fn explain_branches(none: &(), places: Vec<String>, at: Int, out: Vec<SystemInfo>) -> Vec<SystemInfo> { out } fn run_branches(none: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>) { () } fn branch_names(none: &(), names: Vec<String>) -> Vec<String> { names } fn step_branches(none: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper { at } fn why_not_branches(none: &(), name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { None } }
+pub trait Branches<E, S> { fn explain_branches(&Self, Vec<String>, i64, Vec<SystemInfo>) -> Vec<SystemInfo> fn run_branches(&mut Self, &E, &mut World<S>, &mut Commands<S>) fn branch_names(&Self, Vec<String>) -> Vec<String> fn step_branches(&mut Self, &E, &mut World<S>, &mut Commands<S>, Stepper) -> Stepper fn why_not_branches(&Self, &str, &World<S>, Entity) -> Option<Vec<String>> }
+impl<E, S> Branches<E, S> for () { fn explain_branches(none: &(), places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { out } fn run_branches(none: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>) { () } fn branch_names(none: &(), names: Vec<String>) -> Vec<String> { names } fn step_branches(none: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper { at } fn why_not_branches(none: &(), name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { None } }
 impl<E, S, X, R> Branches<E, S> for (X, R) where X: System<E, S>, R: Branches<E, S> {
-    fn explain_branches(list: &(X, R), places: Vec<String>, at: Int, out: Vec<SystemInfo>) -> Vec<SystemInfo> {
+    fn explain_branches(list: &(X, R), places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> {
         let out = <X as System<E, S>>::explain(&list.0, pushed(clone(&places), String::from("parallel[") + at.to_string().as_str() + "]"), out);
         <R as Branches<E, S>>::explain_branches(&list.1, places, at + 1, out)
     }
@@ -3901,20 +3901,20 @@ impl<E, S, X, R> Branches<E, S> for (X, R) where X: System<E, S>, R: Branches<E,
 // dependencies): what each commands is joined to the group's in the order
 // of the branches. (`kept`: each branch's commands, once it has finished.)
 pub trait StartBranches<E, S> {
-    fn start_branches(&mut Self, &E, &mut World<S>, &Commands<S>, &std::thread::Scope, &mut Vec<Bool>, &mut Vec<Int>, &mut Vec<Vec<Touch>>, &mut Vec<Commands<S>>, Int) -> Bool
-    fn any_branch_finished(&Self, &Vec<Int>, Int) -> Bool
-    fn finish_branches(&mut Self, &mut World<S>, &mut Vec<Bool>, &mut Vec<Int>, &mut Vec<Vec<Touch>>, &mut Vec<Commands<S>>, Int)
-    fn count_branches() -> Int
+    fn start_branches(&mut Self, &E, &mut World<S>, &Commands<S>, &std::thread::Scope, &mut Vec<Bool>, &mut Vec<i64>, &mut Vec<Vec<Touch>>, &mut Vec<Commands<S>>, i64) -> Bool
+    fn any_branch_finished(&Self, &Vec<i64>, i64) -> Bool
+    fn finish_branches(&mut Self, &mut World<S>, &mut Vec<Bool>, &mut Vec<i64>, &mut Vec<Vec<Touch>>, &mut Vec<Commands<S>>, i64)
+    fn count_branches() -> i64
 }
 impl<E, S> StartBranches<E, S> for () {
-    fn start_branches(none: &mut (), event: &E, world: &mut World<S>, commands: &Commands<S>, s: &std::thread::Scope, done: &mut Vec<Bool>, running: &mut Vec<Int>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: Int) -> Bool { false }
-    fn any_branch_finished(none: &(), running: &Vec<Int>, at: Int) -> Bool { false }
-    fn finish_branches(none: &mut (), world: &mut World<S>, done: &mut Vec<Bool>, running: &mut Vec<Int>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: Int) { () }
-    fn count_branches() -> Int { 0 }
+    fn start_branches(none: &mut (), event: &E, world: &mut World<S>, commands: &Commands<S>, s: &std::thread::Scope, done: &mut Vec<Bool>, running: &mut Vec<i64>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: i64) -> Bool { false }
+    fn any_branch_finished(none: &(), running: &Vec<i64>, at: i64) -> Bool { false }
+    fn finish_branches(none: &mut (), world: &mut World<S>, done: &mut Vec<Bool>, running: &mut Vec<i64>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: i64) { () }
+    fn count_branches() -> i64 { 0 }
 }
 impl<E, S, X, R> StartBranches<E, S> for (X, R) where X: System<E, S>, R: StartBranches<E, S> {
     fn start_branches(list: &mut (X, R), event: &E, world: &mut World<S>, commands: &Commands<S>, s: &std::thread::Scope,
-                      done: &mut Vec<Bool>, running: &mut Vec<Int>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: Int) -> Bool {
+                      done: &mut Vec<Bool>, running: &mut Vec<i64>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: i64) -> Bool {
         let can = if(done[at]) { false } else { running[at] < 0 };
         let started = if(can) {
             let mine = <X as System<E, S>>::touches(&list.0);
@@ -3946,11 +3946,11 @@ impl<E, S, X, R> StartBranches<E, S> for (X, R) where X: System<E, S>, R: StartB
         let rest = <R as StartBranches<E, S>>::start_branches(&mut list.1, event, world, commands, s, done, running, touching, kept, at + 1);
         if(started) { true } else { rest }
     }
-    fn any_branch_finished(list: &(X, R), running: &Vec<Int>, at: Int) -> Bool {
+    fn any_branch_finished(list: &(X, R), running: &Vec<i64>, at: i64) -> Bool {
         let here = if(running[at] >= 0) { unsafe { std::thread::cell_finished<(<X as System<E, S>>::Prepared, Commands<S>)>(running[at]) } } else { false };
         if(here) { true } else { <R as StartBranches<E, S>>::any_branch_finished(&list.1, running, at + 1) }
     }
-    fn finish_branches(list: &mut (X, R), world: &mut World<S>, done: &mut Vec<Bool>, running: &mut Vec<Int>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: Int) {
+    fn finish_branches(list: &mut (X, R), world: &mut World<S>, done: &mut Vec<Bool>, running: &mut Vec<i64>, touching: &mut Vec<Vec<Touch>>, kept: &mut Vec<Commands<S>>, at: i64) {
         if(running[at] >= 0) {
             let cell = running[at];
             if(unsafe { std::thread::cell_finished<(<X as System<E, S>>::Prepared, Commands<S>)>(cell) }) {
@@ -3964,11 +3964,11 @@ impl<E, S, X, R> StartBranches<E, S> for (X, R) where X: System<E, S>, R: StartB
         } else { () };
         <R as StartBranches<E, S>>::finish_branches(&mut list.1, world, done, running, touching, kept, at + 1)
     }
-    fn count_branches() -> Int { 1 + <R as StartBranches<E, S>>::count_branches() }
+    fn count_branches() -> i64 { 1 + <R as StartBranches<E, S>>::count_branches() }
 }
 
 impl<E, S, P> System<E, S> for Parallel<P> where P: Branches<E, S>, P: StartBranches<E, S> {
-    fn explain_chain(sys: &Parallel<P>, places: Vec<String>, at: Int, out: Vec<SystemInfo>) -> Vec<SystemInfo> { <Parallel<P> as System<E, S>>::explain(sys, pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), out) }
+    fn explain_chain(sys: &Parallel<P>, places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { <Parallel<P> as System<E, S>>::explain(sys, pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), out) }
     fn explain(group: &Parallel<P>, places: Vec<String>, out: Vec<SystemInfo>) -> Vec<SystemInfo> { <P as Branches<E, S>>::explain_branches(&group.branches, places, 0, out) }
     fn system_names(group: &Parallel<P>, names: Vec<String>) -> Vec<String> { <P as Branches<E, S>>::branch_names(&group.branches, names) }
     type Prepared = ();
@@ -4030,10 +4030,10 @@ pub struct Graph<Ns> { nodes: Ns }
 pub fn ready<T, Ns>(nodes: T) -> Graph<Ns> where T: Tuple<Nested = Ns> { Graph { nodes: nest(nodes) } }
 
 // Where the node named `M` is among the nodes.
-pub trait IndexOf<M> { fn index_of(Int) -> Int }
-impl<M> IndexOf<M> for () { fn index_of(at: Int) -> Int { 0 - 1 } }
+pub trait IndexOf<M> { fn index_of(i64) -> i64 }
+impl<M> IndexOf<M> for () { fn index_of(at: i64) -> i64 { 0 - 1 } }
 impl<M, N, P, D, R> IndexOf<M> for (Node<N, P, D>, R) where N: Same<M>, R: IndexOf<M> {
-    fn index_of(at: Int) -> Int { if(<N as Same<M>>::same()) { at } else { <R as IndexOf<M>>::index_of(at + 1) } }
+    fn index_of(at: i64) -> i64 { if(<N as Same<M>>::same()) { at } else { <R as IndexOf<M>>::index_of(at + 1) } }
 }
 // Whether every node a node follows has run.
 pub trait DepsDone<Ns> { fn deps_done(&Vec<Bool>) -> Bool }
@@ -4054,17 +4054,17 @@ impl<M, R, Ns> DepsDone<Ns> for (M, R) where Ns: IndexOf<M>, R: DepsDone<Ns> {
 // what it asks for not there) runs alone, with the world lent.
 // (`running`: the cell of each node's thread, or -1; `touching`: what it touches.)
 pub trait StartNodes<E, S, Ns> {
-    fn start_nodes(&mut Self, &E, &mut World<S>, &mut Commands<S>, &std::thread::Scope, &mut Vec<Bool>, &mut Vec<Int>, &mut Vec<Vec<Touch>>, Int) -> Bool
-    fn any_finished(&Self, &Vec<Int>, Int) -> Bool
-    fn finish_nodes(&mut Self, &mut World<S>, &mut Commands<S>, &mut Vec<Bool>, &mut Vec<Int>, &mut Vec<Vec<Touch>>, Int)
+    fn start_nodes(&mut Self, &E, &mut World<S>, &mut Commands<S>, &std::thread::Scope, &mut Vec<Bool>, &mut Vec<i64>, &mut Vec<Vec<Touch>>, i64) -> Bool
+    fn any_finished(&Self, &Vec<i64>, i64) -> Bool
+    fn finish_nodes(&mut Self, &mut World<S>, &mut Commands<S>, &mut Vec<Bool>, &mut Vec<i64>, &mut Vec<Vec<Touch>>, i64)
 }
 impl<E, S, Ns> StartNodes<E, S, Ns> for () {
-    fn start_nodes(none: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>, s: &std::thread::Scope, done: &mut Vec<Bool>, running: &mut Vec<Int>, touching: &mut Vec<Vec<Touch>>, at: Int) -> Bool { false }
-    fn any_finished(none: &(), running: &Vec<Int>, at: Int) -> Bool { false }
-    fn finish_nodes(none: &mut (), world: &mut World<S>, commands: &mut Commands<S>, done: &mut Vec<Bool>, running: &mut Vec<Int>, touching: &mut Vec<Vec<Touch>>, at: Int) { () }
+    fn start_nodes(none: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>, s: &std::thread::Scope, done: &mut Vec<Bool>, running: &mut Vec<i64>, touching: &mut Vec<Vec<Touch>>, at: i64) -> Bool { false }
+    fn any_finished(none: &(), running: &Vec<i64>, at: i64) -> Bool { false }
+    fn finish_nodes(none: &mut (), world: &mut World<S>, commands: &mut Commands<S>, done: &mut Vec<Bool>, running: &mut Vec<i64>, touching: &mut Vec<Vec<Touch>>, at: i64) { () }
 }
-fn none_running(running: &Vec<Int>) -> Bool { let mut i = 0; let mut none = true; while({ i < len_at(running) }) { if(running[i] >= 0) { none = false } else { () }; i = i + 1 }; none }
-fn apart_from_running(mine: &Vec<Touch>, running: &Vec<Int>, touching: &Vec<Vec<Touch>>) -> Bool {
+fn none_running(running: &Vec<i64>) -> Bool { let mut i = 0; let mut none = true; while({ i < len_at(running) }) { if(running[i] >= 0) { none = false } else { () }; i = i + 1 }; none }
+fn apart_from_running(mine: &Vec<Touch>, running: &Vec<i64>, touching: &Vec<Vec<Touch>>) -> Bool {
     let mut i = 0;
     let mut apart = true;
     while({ i < len_at(running) }) {
@@ -4075,7 +4075,7 @@ fn apart_from_running(mine: &Vec<Touch>, running: &Vec<Int>, touching: &Vec<Vec<
 }
 impl<E, S, Ns, N, P, D, R> StartNodes<E, S, Ns> for (Node<N, P, D>, R) where P: System<E, S>, D: DepsDone<Ns>, R: StartNodes<E, S, Ns> {
     fn start_nodes(list: &mut (Node<N, P, D>, R), event: &E, world: &mut World<S>, commands: &mut Commands<S>, s: &std::thread::Scope,
-                   done: &mut Vec<Bool>, running: &mut Vec<Int>, touching: &mut Vec<Vec<Touch>>, at: Int) -> Bool {
+                   done: &mut Vec<Bool>, running: &mut Vec<i64>, touching: &mut Vec<Vec<Touch>>, at: i64) -> Bool {
         let can = if(done[at]) { false } else { if(running[at] >= 0) { false } else { <D as DepsDone<Ns>>::deps_done(&*done) } };
         let started = if(can) {
             let mine = <P as System<E, S>>::touches(&list.0.systems);
@@ -4105,11 +4105,11 @@ impl<E, S, Ns, N, P, D, R> StartNodes<E, S, Ns> for (Node<N, P, D>, R) where P: 
         let rest = <R as StartNodes<E, S, Ns>>::start_nodes(&mut list.1, event, world, commands, s, done, running, touching, at + 1);
         if(started) { true } else { rest }
     }
-    fn any_finished(list: &(Node<N, P, D>, R), running: &Vec<Int>, at: Int) -> Bool {
+    fn any_finished(list: &(Node<N, P, D>, R), running: &Vec<i64>, at: i64) -> Bool {
         let here = if(running[at] >= 0) { unsafe { std::thread::cell_finished<(<P as System<E, S>>::Prepared, Commands<S>)>(running[at]) } } else { false };
         if(here) { true } else { <R as StartNodes<E, S, Ns>>::any_finished(&list.1, running, at + 1) }
     }
-    fn finish_nodes(list: &mut (Node<N, P, D>, R), world: &mut World<S>, commands: &mut Commands<S>, done: &mut Vec<Bool>, running: &mut Vec<Int>, touching: &mut Vec<Vec<Touch>>, at: Int) {
+    fn finish_nodes(list: &mut (Node<N, P, D>, R), world: &mut World<S>, commands: &mut Commands<S>, done: &mut Vec<Bool>, running: &mut Vec<i64>, touching: &mut Vec<Vec<Touch>>, at: i64) {
         if(running[at] >= 0) {
             let cell = running[at];
             if(unsafe { std::thread::cell_finished<(<P as System<E, S>>::Prepared, Commands<S>)>(cell) }) {
@@ -4125,12 +4125,12 @@ impl<E, S, Ns, N, P, D, R> StartNodes<E, S, Ns> for (Node<N, P, D>, R) where P: 
     }
 }
 
-pub trait CountNodes { fn count_nodes() -> Int }
-impl CountNodes for () { fn count_nodes() -> Int { 0 } }
-impl<N, P, D, R> CountNodes for (Node<N, P, D>, R) where R: CountNodes { fn count_nodes() -> Int { 1 + <R as CountNodes>::count_nodes() } }
+pub trait CountNodes { fn count_nodes() -> i64 }
+impl CountNodes for () { fn count_nodes() -> i64 { 0 } }
+impl<N, P, D, R> CountNodes for (Node<N, P, D>, R) where R: CountNodes { fn count_nodes() -> i64 { 1 + <R as CountNodes>::count_nodes() } }
 impl<E, S, Ns> System<E, S> for Graph<Ns> where Ns: StartNodes<E, S, Ns>, Ns: CountNodes {
     fn explain(graph: &Graph<Ns>, places: Vec<String>, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(names, places, writes_all(), out) }
-    fn explain_chain(graph: &Graph<Ns>, places: Vec<String>, at: Int, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(names, pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), writes_all(), out) }
+    fn explain_chain(graph: &Graph<Ns>, places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(names, pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), writes_all(), out) }
     // (Its nodes' names are not said.)
     fn system_names(graph: &Graph<Ns>, names: Vec<String>) -> Vec<String> { names }
     type Prepared = ();
@@ -4210,10 +4210,10 @@ impl<E, S, Ns> IntoSystem<E, S> for Graph<Ns> where Ns: IntoNodes<E, S>, Ns: Nod
 // (upstream's `WorkerPool`), with how much work a group needs before it is
 // worth giving to them.
 pub enum ExecutionMode { Parallel, Serial }
-pub struct WorkerPool { threads: Int, least: Int }
+pub struct WorkerPool { threads: i64, least: i64 }
 impl WorkerPool {
-    pub fn new(threads: Int) -> WorkerPool { WorkerPool { threads: threads, least: 2 } }
-    pub fn with_min_parallel_work(pool: Self, least: Int) -> WorkerPool { WorkerPool { threads: pool.threads, least: least } }
+    pub fn new(threads: i64) -> WorkerPool { WorkerPool { threads: threads, least: 2 } }
+    pub fn with_min_parallel_work(pool: Self, least: i64) -> WorkerPool { WorkerPool { threads: pool.threads, least: least } }
     pub fn install<R>(pool: &Self, f: fn() -> R) -> R { f() }
 }
 
@@ -4232,24 +4232,24 @@ pub struct On<E, P> { label: fn(E) -> (), systems: P }
 // itself everywhere else, as it did. (A hook's commands are done before the
 // operation that ran it returns, and fire hooks in turn; one whose own
 // commands would run it again stops the program, its handle being taken.)
-pub struct WorldHook<S> { kind: Int, name: &'static str, run: Mutex<fn(&Vec<Entity>, &mut World<S>) -> ()> }
+pub struct WorldHook<S> { kind: i64, name: &'static str, run: Mutex<fn(&Vec<Entity>, &mut World<S>) -> ()> }
 // (A handle: the table is gone through as a copy, so what a hook's commands
 // do runs the world's hooks too.)
 impl<S> Use<[0, *]> for WorldHook<S> {}
 impl<S> Clone for WorldHook<S> { fn clone(h: &WorldHook<S>) -> WorldHook<S> { *h } }
 
-pub trait LifecycleEvent { const KIND: Int; fn component() -> &'static str; fn of(Vec<Entity>) -> Self }
-impl<T> LifecycleEvent for OnAdd<T> where T: Schedule { const KIND: Int = 0; fn component() -> &'static str { <T as Schedule>::NAME } fn of(entities: Vec<Entity>) -> OnAdd<T> { OnAdd { entities: entities, none: no_elements() } } }
-impl<T> LifecycleEvent for OnInsert<T> where T: Schedule { const KIND: Int = 1; fn component() -> &'static str { <T as Schedule>::NAME } fn of(entities: Vec<Entity>) -> OnInsert<T> { OnInsert { entities: entities, none: no_elements() } } }
-impl<T> LifecycleEvent for OnReplace<T> where T: Schedule { const KIND: Int = 2; fn component() -> &'static str { <T as Schedule>::NAME } fn of(entities: Vec<Entity>) -> OnReplace<T> { OnReplace { entities: entities, none: no_elements() } } }
-impl<T> LifecycleEvent for OnRemove<T> where T: Schedule { const KIND: Int = 3; fn component() -> &'static str { <T as Schedule>::NAME } fn of(entities: Vec<Entity>) -> OnRemove<T> { OnRemove { entities: entities, none: no_elements() } } }
+pub trait LifecycleEvent { const KIND: i64; fn component() -> &'static str; fn of(Vec<Entity>) -> Self }
+impl<T> LifecycleEvent for OnAdd<T> where T: Schedule { const KIND: i64 = 0; fn component() -> &'static str { <T as Schedule>::NAME } fn of(entities: Vec<Entity>) -> OnAdd<T> { OnAdd { entities: entities, none: no_elements() } } }
+impl<T> LifecycleEvent for OnInsert<T> where T: Schedule { const KIND: i64 = 1; fn component() -> &'static str { <T as Schedule>::NAME } fn of(entities: Vec<Entity>) -> OnInsert<T> { OnInsert { entities: entities, none: no_elements() } } }
+impl<T> LifecycleEvent for OnReplace<T> where T: Schedule { const KIND: i64 = 2; fn component() -> &'static str { <T as Schedule>::NAME } fn of(entities: Vec<Entity>) -> OnReplace<T> { OnReplace { entities: entities, none: no_elements() } } }
+impl<T> LifecycleEvent for OnRemove<T> where T: Schedule { const KIND: i64 = 3; fn component() -> &'static str { <T as Schedule>::NAME } fn of(entities: Vec<Entity>) -> OnRemove<T> { OnRemove { entities: entities, none: no_elements() } } }
 
 // A hook's system, where both the app and the world's table reach it.
 pub struct SharedSystem<Q> { shared: Mutex<Q> }
 impl<Q> Use<[0, *]> for SharedSystem<Q> {}
 impl<E, S, Q> System<E, S> for SharedSystem<Q> where Q: System<E, S> {
     fn explain(system: &SharedSystem<Q>, places: Vec<String>, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(lock(&system.shared, fn(q: &mut Q) -> Vec<String> { <Q as System<E, S>>::system_names(&*q, names) }), places, writes_all(), out) }
-    fn explain_chain(system: &SharedSystem<Q>, places: Vec<String>, at: Int, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(lock(&system.shared, fn(q: &mut Q) -> Vec<String> { <Q as System<E, S>>::system_names(&*q, names) }), pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), writes_all(), out) }
+    fn explain_chain(system: &SharedSystem<Q>, places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(lock(&system.shared, fn(q: &mut Q) -> Vec<String> { <Q as System<E, S>>::system_names(&*q, names) }), pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), writes_all(), out) }
     fn system_names(system: &SharedSystem<Q>, names: Vec<String>) -> Vec<String> { lock(&system.shared, fn(q: &mut Q) -> Vec<String> { <Q as System<E, S>>::system_names(&*q, names) }) }
     type Prepared = ();
     fn touches(system: &SharedSystem<Q>) -> Vec<Touch> { writes_all() }
@@ -4327,7 +4327,7 @@ fn named_in(names: &Vec<&'static str>, name: &str) -> Bool {
     found
 }
 // Run the world's hooks of `kind` for a resource named: it is no entity's.
-fn run_hooks<S>(world: &mut World<S>, kind: Int, name: &str, none: &Vec<Entity>) {
+fn run_hooks<S>(world: &mut World<S>, kind: i64, name: &str, none: &Vec<Entity>) {
     let hooks: Vec<WorldHook<S>> = clone(&world.hooks);
     let mut i = 0;
     while({ i < len_at(&hooks) }) {
@@ -4338,7 +4338,7 @@ fn run_hooks<S>(world: &mut World<S>, kind: Int, name: &str, none: &Vec<Entity>)
 }
 // Run the world's hooks of `kind` for the components named, where an
 // exclusive system has the world.
-fn fire_world<S>(world: &mut World<S>, kind: Int, names: &Vec<&'static str>, entities: &Vec<Entity>) {
+fn fire_world<S>(world: &mut World<S>, kind: i64, names: &Vec<&'static str>, entities: &Vec<Entity>) {
     if(world.direct) {
         let hooks: Vec<WorldHook<S>> = clone(&world.hooks);
         let mut i = 0;
@@ -4451,11 +4451,11 @@ pub struct OnRemove<T> { pub entities: Vec<Entity>, none: [T; 0] }
 // then all the `OnInsert`s, as upstream fires them.)
 // A component's hook, by the component's name: `kind` 0 its `OnAdd`, 1 its
 // `OnInsert` (what a required component brought fires).
-pub trait ByName<S, L> { fn fire_by_name(&mut App<S, L>, Int, &'static str, Vec<Entity>) }
-impl<S, L> ByName<S, L> for () { fn fire_by_name(app: &mut App<S, L>, kind: Int, name: &'static str, entities: Vec<Entity>) { discard(entities) } }
+pub trait ByName<S, L> { fn fire_by_name(&mut App<S, L>, i64, &'static str, Vec<Entity>) }
+impl<S, L> ByName<S, L> for () { fn fire_by_name(app: &mut App<S, L>, kind: i64, name: &'static str, entities: Vec<Entity>) { discard(entities) } }
 impl<H, R, S, L> ByName<S, L> for (Column<H>, R)
     where H: Schedule, L: Dispatch<OnAdd<H>, S>, L: Dispatch<OnInsert<H>, S>, S: Fires<S, L>, S: Requests<S, L>, R: ByName<S, L> {
-    fn fire_by_name(app: &mut App<S, L>, kind: Int, name: &'static str, entities: Vec<Entity>) {
+    fn fire_by_name(app: &mut App<S, L>, kind: i64, name: &'static str, entities: Vec<Entity>) {
         if(<H as Schedule>::NAME == name) {
             if(kind == 0) { app.emit<OnAdd<H>>(&OnAdd { entities: entities, none: no_elements() }) }
             else { app.emit<OnInsert<H>>(&OnInsert { entities: entities, none: no_elements() }) }
@@ -4463,12 +4463,12 @@ impl<H, R, S, L> ByName<S, L> for (Column<H>, R)
     }
 }
 impl<H, R, S, L> ByName<S, L> for (Resource<H>, R) where R: ByName<S, L> {
-    fn fire_by_name(app: &mut App<S, L>, kind: Int, name: &'static str, entities: Vec<Entity>) { <R as ByName<S, L>>::fire_by_name(app, kind, name, entities) }
+    fn fire_by_name(app: &mut App<S, L>, kind: i64, name: &'static str, entities: Vec<Entity>) { <R as ByName<S, L>>::fire_by_name(app, kind, name, entities) }
 }
 // The hooks of what was brought since the app last looked, of `kind`: each
 // component's once, with every entity it was brought to, in the order they
 // were first brought.
-fn fire_brought<S, L>(app: &mut App<S, L>, entities: &Vec<Entity>, names: &Vec<&'static str>, kind: Int) where S: ByName<S, L> {
+fn fire_brought<S, L>(app: &mut App<S, L>, entities: &Vec<Entity>, names: &Vec<&'static str>, kind: i64) where S: ByName<S, L> {
     let mut order = Vec::new();
     let mut i = 0;
     while({ i < len_at(names) }) {
@@ -4804,16 +4804,16 @@ impl<H, R, S, L> Requests<S, L> for (Column<H>, R) where R: Requests<S, L> {
 // (Read off where each column's entities end: what was taken out while they
 // were done may hide what came in.)
 pub trait Fires<S, L> {
-    fn lengths(&Self) -> Vec<Int>
-    fn fire(&mut App<S, L>, &Vec<Int>, Int, &mut Commands<S>) -> Bool
+    fn lengths(&Self) -> Vec<i64>
+    fn fire(&mut App<S, L>, &Vec<i64>, i64, &mut Commands<S>) -> Bool
 }
 impl<S, L> Fires<S, L> for () {
-    fn lengths(columns: &()) -> Vec<Int> { Vec::new() }
-    fn fire(app: &mut App<S, L>, before: &Vec<Int>, depth: Int, commands: &mut Commands<S>) -> Bool { false }
+    fn lengths(columns: &()) -> Vec<i64> { Vec::new() }
+    fn fire(app: &mut App<S, L>, before: &Vec<i64>, depth: i64, commands: &mut Commands<S>) -> Bool { false }
 }
 impl<H, R, S, L> Fires<S, L> for (Column<H>, R) where S: Get<H>, L: Dispatch<OnAdd<H>, S>, L: Dispatch<OnInsert<H>, S>, R: Fires<S, L> {
-    fn lengths(columns: &(Column<H>, R)) -> Vec<Int> { pushed(<R as Fires<S, L>>::lengths(&columns.1), len_at(&columns.0.owners)) }
-    fn fire(app: &mut App<S, L>, before: &Vec<Int>, depth: Int, commands: &mut Commands<S>) -> Bool {
+    fn lengths(columns: &(Column<H>, R)) -> Vec<i64> { pushed(<R as Fires<S, L>>::lengths(&columns.1), len_at(&columns.0.owners)) }
+    fn fire(app: &mut App<S, L>, before: &Vec<i64>, depth: i64, commands: &mut Commands<S>) -> Bool {
         let old = before[len_at(before) - 1 - depth];
         let came = owners_from(<S as Get<H>>::column(&app.world.columns), old);
         let here = if(len_at(&came) > 0) {
@@ -4826,8 +4826,8 @@ impl<H, R, S, L> Fires<S, L> for (Column<H>, R) where S: Get<H>, L: Dispatch<OnA
     }
 }
 impl<H, R, S, L> Fires<S, L> for (Resource<H>, R) where R: Fires<S, L> {
-    fn lengths(columns: &(Resource<H>, R)) -> Vec<Int> { <R as Fires<S, L>>::lengths(&columns.1) }
-    fn fire(app: &mut App<S, L>, before: &Vec<Int>, depth: Int, commands: &mut Commands<S>) -> Bool { <R as Fires<S, L>>::fire(app, before, depth, commands) }
+    fn lengths(columns: &(Resource<H>, R)) -> Vec<i64> { <R as Fires<S, L>>::lengths(&columns.1) }
+    fn fire(app: &mut App<S, L>, before: &Vec<i64>, depth: i64, commands: &mut Commands<S>) -> Bool { <R as Fires<S, L>>::fire(app, before, depth, commands) }
 }
 
 // Commands done, and then what they fire and ask, until nothing more is.
@@ -5010,7 +5010,7 @@ pub fn bridge_world<L, O, S, F>(world: &mut AsyncWorld<S>, label: L, f: F) -> O 
 
 // A system a task keeps from one bridge to the next: its locals, and what
 // it has seen changed (upstream's `world.state()`).
-pub struct Kept<F, Lc> { f: F, locals: Lc, last: Int }
+pub struct Kept<F, Lc> { f: F, locals: Lc, last: i64 }
 pub trait StartLocals<Lc> { fn start_locals() -> Lc }
 impl<..P, L, Lc, F> StartLocals<Lc> for F where F: Fn<(..P)>, (..P): Parameters<Nested = L>, L: Locals<State = Lc> {
     fn start_locals() -> Lc { <L as Locals>::start() }
@@ -5077,10 +5077,10 @@ pub trait Behavior<S> { fn behave(Entity, Cx<S>) -> Cx<S> / {Bridge<S>} }
 
 // What a behavior has while it runs: its entity's world, as a task has it,
 // and which instance it is.
-pub struct Cx<S> { world: AsyncWorld<S>, me: Entity, id: Int }
+pub struct Cx<S> { world: AsyncWorld<S>, me: Entity, id: i64 }
 
 // The running instances, by entity, and the next one's number.
-pub struct Instances { running: Vec<(Entity, Int)>, next: Int }
+pub struct Instances { running: Vec<(Entity, i64)>, next: i64 }
 // Events of one type, for each instance of a behavior of the entity they were
 // delivered to; and which instances wait for them, or have: each by the
 // instance's number, which instances are given one after another.
@@ -5088,7 +5088,7 @@ pub struct Inbox<E> { queues: Vec<Vec<E>>, listening: Vec<Bool>, waiting: Vec<Bo
 impl<E> Inbox<E> {
     pub fn new() -> Inbox<E> { Inbox { queues: Vec::new(), listening: Vec::new(), waiting: Vec::new() } }
     // (Room for the instance numbered `id`.)
-    fn reach_id(inbox: &mut Self, id: Int) {
+    fn reach_id(inbox: &mut Self, id: i64) {
         while({ len_at(&inbox.queues) <= id }) {
             Vec::push(&mut inbox.queues, Vec::new());
             Vec::push(&mut inbox.listening, false);
@@ -5096,7 +5096,7 @@ impl<E> Inbox<E> {
         }
     }
     // How many instances of behaviors of `entity` wait for one now.
-    pub fn waiters<S>(inbox: &Self, instances: &Instances, entity: Entity) -> Int {
+    pub fn waiters<S>(inbox: &Self, instances: &Instances, entity: Entity) -> i64 {
         let mut n = 0;
         let mut i = 0;
         while({ i < len_at(&instances.running) }) {
@@ -5113,7 +5113,7 @@ impl<S> World<S> {
     // Whether one of them waits for events of this type.
     pub fn deliver<E>(world: &mut Self, entity: Entity, event: E) -> Bool where S: Holds<Inbox<E>>, S: Holds<Instances>, E: Use<[0, *]> {
         let ids = match(world.resource<Instances>()) {
-            Some(instances) => fold(clone(&instances.running), Vec::new(), fn(out: Vec<Int>, pair: (Entity, Int)) -> Vec<Int> { if(pair.0 == entity) { pushed(out, pair.1) } else { out } }),
+            Some(instances) => fold(clone(&instances.running), Vec::new(), fn(out: Vec<i64>, pair: (Entity, i64)) -> Vec<i64> { if(pair.0 == entity) { pushed(out, pair.1) } else { out } }),
             None => Vec::new()
         };
         match(world.resource_mut<Inbox<E>>()) {
@@ -5135,7 +5135,7 @@ impl<S> World<S> {
 }
 fn not_b(b: Bool) -> Bool { if(b) { false } else { true } }
 // The entities of a column from a place on.
-fn owners_from<T>(column: &Column<T>, from: Int) -> Vec<Entity> {
+fn owners_from<T>(column: &Column<T>, from: i64) -> Vec<Entity> {
     let mut out = Vec::new();
     let mut i = from;
     while({ i < len_at(&column.owners) }) { Vec::push(&mut out, column.owners[i]); i = i + 1 };
@@ -5155,7 +5155,7 @@ pub fn none_at<T>(o: &Option<T>) -> Bool { match(o) { &Some(_) => false, &None =
 fn not_seen(list: &Vec<Entity>, e: Entity) -> Bool { let mut i = 0; let mut fresh = true; while({ i < len_at(list) }) { if(list[i] == e) { fresh = false }; i = i + 1 }; fresh }
 
 // The next event of type `E` for this instance, if one is kept.
-fn take_event<E, S>(world: &mut World<S>, id: Int) -> Option<E> where S: Holds<Inbox<E>> {
+fn take_event<E, S>(world: &mut World<S>, id: i64) -> Option<E> where S: Holds<Inbox<E>> {
     match(world.resource_mut<Inbox<E>>()) {
         Some(inbox) =>
             if(id < len_at(&inbox.queues)) {
@@ -5165,13 +5165,13 @@ fn take_event<E, S>(world: &mut World<S>, id: Int) -> Option<E> where S: Holds<I
         None => None
     }
 }
-fn has_event<E, S>(world: &World<S>, id: Int) -> Bool where S: Holds<Inbox<E>> {
+fn has_event<E, S>(world: &World<S>, id: i64) -> Bool where S: Holds<Inbox<E>> {
     match(world.resource<Inbox<E>>()) {
         Some(inbox) => if(id < len_at(&inbox.queues)) { len_at(&inbox.queues[id]) > 0 } else { false },
         None => false
     }
 }
-fn mark<E, S>(world: &mut World<S>, id: Int, waiting: Bool) where S: Holds<Inbox<E>> {
+fn mark<E, S>(world: &mut World<S>, id: i64, waiting: Bool) where S: Holds<Inbox<E>> {
     match(world.resource_mut<Inbox<E>>()) {
         Some(inbox) =>
             inbox.reach_id(id);
@@ -5254,8 +5254,8 @@ impl<H, R> Hides for (Column<H>, R) where H: Disabling, R: Hides {
 impl<H, R> Hides for (Resource<H>, R) where R: Hides { fn hides(columns: &(Resource<H>, R), entity: Entity) -> Bool { <R as Hides>::hides(&columns.1, entity) } }
 
 // The instances of the behavior `B`, run at the label named `label`.
-pub struct BehaviorsOf<B, S> { label: &'static str, entities: Vec<Entity>, ids: Vec<Int>, states: Vec<TaskState<S>>, none: [B; 0] }
-pub fn start_behavior<B, S>(me: Entity, id: Int) -> fn(AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where B: Behavior<S> {
+pub struct BehaviorsOf<B, S> { label: &'static str, entities: Vec<Entity>, ids: Vec<i64>, states: Vec<TaskState<S>>, none: [B; 0] }
+pub fn start_behavior<B, S>(me: Entity, id: i64) -> fn(AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where B: Behavior<S> {
     fn(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} {
         let cx = <B as Behavior<S>>::behave(me, Cx { world: world, me: me, id: id });
         cx.world
@@ -5291,7 +5291,7 @@ fn run_behaviors<B, S>(behaviors: &mut BehaviorsOf<B, S>, world: &mut World<S>) 
     // Those whose entity has the marker and none running: started. (Which
     // run, marked by the entity's place: one look each.)
     let owners = clone(&<S as Get<B>>::column(&world.columns).owners);
-    let mut running = std::vec::from_fn(len_at(&world.generations), fn(_i: Int) -> Bool { false });
+    let mut running = std::vec::from_fn(len_at(&world.generations), fn(_i: i64) -> Bool { false });
     let mut r = 0;
     while({ r < len_at(&behaviors.entities) }) { running[behaviors.entities[r].index] = true; r = r + 1 };
     let mut i = 0;
@@ -5323,9 +5323,9 @@ fn run_behaviors<B, S>(behaviors: &mut BehaviorsOf<B, S>, world: &mut World<S>) 
         k = k + 1
     }
 }
-fn forget_instance<S>(world: &mut World<S>, id: Int) where S: Holds<Instances> {
+fn forget_instance<S>(world: &mut World<S>, id: i64) where S: Holds<Instances> {
     match(world.resource_mut<Instances>()) {
-        Some(instances) => instances.running = fold(replace(&mut instances.running, Vec::new()), Vec::new(), fn(out: Vec<(Entity, Int)>, p: (Entity, Int)) -> Vec<(Entity, Int)> { if(p.1 == id) { out } else { pushed(out, p) } }),
+        Some(instances) => instances.running = fold(replace(&mut instances.running, Vec::new()), Vec::new(), fn(out: Vec<(Entity, i64)>, p: (Entity, i64)) -> Vec<(Entity, i64)> { if(p.1 == id) { out } else { pushed(out, p) } }),
         None => ()
     }
 }
@@ -5416,7 +5416,7 @@ impl<S> Remote<S> {
         match(recv(&rx)) { Some(out) => out, None => abort("the app ended before the sync point ran") }
     }
     // How many requests wait.
-    pub fn waiting(remote: &Self) -> Int { lock(&remote.queue, fn(queue: &mut Vec<Request<S>>) -> Int { len_at(&*queue) }) }
+    pub fn waiting(remote: &Self) -> i64 { lock(&remote.queue, fn(queue: &mut Vec<Request<S>>) -> i64 { len_at(&*queue) }) }
 }
 // What is asked of a sync point: run `f` there, and send back what it gave.
 fn bridge_request<S, F, O>(point: &'static str, f: F, tx: std::thread::Sender<Result<O, BridgeError>>) -> Request<S> where F: RunsRemote<S, O>, F: Use<[0, *]>, O: Use<[0, *]> {
@@ -5483,7 +5483,7 @@ fn within(mine: &Vec<Touch>, allowed: &Vec<Touch>) -> Bool {
 }
 impl<E, S, P> System<E, S> for SyncPointOf<P> where P: Schedule, P: PointKind, P: PointTouches {
     fn explain(system: &SyncPointOf<P>, places: Vec<String>, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(names, places, <P as PointTouches>::point_touches(), out) }
-    fn explain_chain(system: &SyncPointOf<P>, places: Vec<String>, at: Int, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(names, pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), <P as PointTouches>::point_touches(), out) }
+    fn explain_chain(system: &SyncPointOf<P>, places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(names, pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), <P as PointTouches>::point_touches(), out) }
     fn system_names(system: &SyncPointOf<P>, names: Vec<String>) -> Vec<String> { names }
     // (An envelope's: the world, lent to the point's thread, and the
     // requests within its envelope, run there beside the systems apart from
@@ -5656,9 +5656,9 @@ impl<S> World<S> {
     // The world's clock: each system's run is a tick.
     // The time of the last change that can have been made: what a change
     // made after now is later than (`changes_since`).
-    pub fn tick(world: &Self) -> Int { world.tick - 1 }
+    pub fn tick(world: &Self) -> i64 { world.tick - 1 }
     // The entities whose `T` was put in or changed after `since`: whether added.
-    pub fn changes_since<T>(world: &Self, since: Int) -> Vec<(Entity, Bool)> where S: Get<T> {
+    pub fn changes_since<T>(world: &Self, since: i64) -> Vec<(Entity, Bool)> where S: Get<T> {
         let column = <S as Get<T>>::column(&world.columns);
         let mut out = Vec::new();
         let mut i = 0;
@@ -5695,7 +5695,7 @@ impl<S> World<S> {
         WorldDiff { spawned: spawned, changed: changed }
     }
 }
-fn place_in(es: &Vec<Entity>, entity: Entity) -> Int {
+fn place_in(es: &Vec<Entity>, entity: Entity) -> i64 {
     let mut at = 0 - 1;
     let mut i = 0;
     while({ i < len_at(es) }) { if(es[i] == entity) { at = i }; i = i + 1 };
@@ -5707,24 +5707,24 @@ pub struct WorldDiff { pub spawned: Vec<Entity>, pub changed: Vec<Entity> }
 pub struct History<T> { pub entities: Vec<Vec<Entity>>, pub values: Vec<Vec<T>> }
 impl<T> History<T> {
     pub fn new() -> History<T> { History { entities: Vec::new(), values: Vec::new() } }
-    pub fn frames(h: &Self) -> Int { len_at(&h.entities) }
+    pub fn frames(h: &Self) -> i64 { len_at(&h.entities) }
     // The value an entity had at a frame.
-    pub fn value_at(h: &Self, entity: Entity, frame: Int) -> Option<&T> {
+    pub fn value_at(h: &Self, entity: Entity, frame: i64) -> Option<&T> {
         if(frame < len_at(&h.entities)) {
             let at = place_in(&h.entities[frame], entity);
             if(at >= 0) { Some(&h.values[frame][at]) } else { None }
         } else { None }
     }
     // The first frame at which `holds` held of an entity's value.
-    pub fn first(h: &Self, entity: Entity, holds: fn(&T) -> Bool) -> Option<Int> { h.first_from(entity, holds, 0) }
-    fn first_from(h: &Self, entity: Entity, holds: fn(&T) -> Bool, f: Int) -> Option<Int> {
+    pub fn first(h: &Self, entity: Entity, holds: fn(&T) -> Bool) -> Option<i64> { h.first_from(entity, holds, 0) }
+    fn first_from(h: &Self, entity: Entity, holds: fn(&T) -> Bool, f: i64) -> Option<i64> {
         if(f >= len_at(&h.entities)) { None } else {
             let now = match(h.value_at(entity, f)) { Some(v) => holds(v), None => false };
             if(now) { Some(f) } else { h.first_from(entity, holds, f + 1) }
         }
     }
     // The runs of frames, first and last, over which `holds` held.
-    pub fn when(h: &Self, entity: Entity, holds: fn(&T) -> Bool) -> Vec<(Int, Int)> {
+    pub fn when(h: &Self, entity: Entity, holds: fn(&T) -> Bool) -> Vec<(i64, i64)> {
         let held = h.held_at(entity, holds, 0, Vec::new());
         let mut out = Vec::new();
         let mut start = 0 - 1;
@@ -5736,7 +5736,7 @@ impl<T> History<T> {
         if(start >= 0) { Vec::push(&mut out, (start, len_at(&held) - 1)) };
         out
     }
-    fn held_at(h: &Self, entity: Entity, holds: fn(&T) -> Bool, f: Int, acc: Vec<Bool>) -> Vec<Bool> {
+    fn held_at(h: &Self, entity: Entity, holds: fn(&T) -> Bool, f: i64, acc: Vec<Bool>) -> Vec<Bool> {
         if(f >= len_at(&h.entities)) { acc } else {
             let now = match(h.value_at(entity, f)) { Some(v) => holds(v), None => false };
             h.held_at(entity, holds, f + 1, pushed(acc, now))
@@ -5910,7 +5910,7 @@ impl<S, L> App<S, L> {
     pub fn system_infos(app: &Self) -> Vec<SystemInfo> where L: Listed<S> { <L as Listed<S>>::explained(&app.systems, Vec::new()) }
     // Why the system `a` runs before `b`, or that nothing orders them
     // (upstream's `why_order`); none if either is not one of the app's.
-    pub fn why_order(app: &Self, a: Int, b: Int) -> Option<String> where L: Listed<S> {
+    pub fn why_order(app: &Self, a: i64, b: i64) -> Option<String> where L: Listed<S> {
         let infos = app.system_infos();
         if(if(a < 0) { true } else if(b < 0) { true } else if(a >= len_at(&infos)) { true } else { b >= len_at(&infos) }) { None } else {
             let pa = clone(&infos[a].places);

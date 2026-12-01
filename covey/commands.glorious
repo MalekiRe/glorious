@@ -15,9 +15,9 @@ use std::vec::{Vec};
 
 struct Update
 struct Spawner
-struct Value(Int)
+struct Value(i64)
 struct Link(Entity)
-struct Seen(Vec<Int>)
+struct Seen(Vec<i64>)
 
 fn spawn_pair<S>(spawners: &Column<Spawner>, commands: &mut Commands<S>) where S: ecs::Get<Value>, S: ecs::Get<Link> {
     let child = commands.spawn((Value(1),));
@@ -30,7 +30,7 @@ fn look(values: &Column<Value>, seen: &mut Seen) {
     Vec::push(&mut seen.0, len_at(&values.dense))
 }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut app = App::new()
         .register<Value>()
         .register<Link>()

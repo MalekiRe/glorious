@@ -26,21 +26,21 @@ mod ecs;
 use ecs::{App, Entity, Query, With, ChildOf, Relation, ManyToMany, Disabling, Cloner};
 use std::vec::map;
 
-struct Label(Int)
+struct Label(i64)
 impl Clone for Label { fn clone(l: &Label) -> Label { Label(l.0) } }
-struct Size(Int)
+struct Size(i64)
 impl Clone for Size { fn clone(s: &Size) -> Size { Size(s.0) } }
 // Not copied: prototypes keep it, copies do not.
 struct Template
 impl Disabling for Template { const DISABLES: Bool = true; }
 // Not copied either.
-struct Handle(Int)
+struct Handle(i64)
 struct Likes
 impl Relation for Likes { type Kind = ManyToMany; }
 
 fn flag(b: Bool) { if(b) { say(1) } else { say(0) } }
 
-fn main() -> Int {
+fn main() -> i64 {
     let mut world = App::new().relation<ChildOf>().relation<Likes>()
         .register<Label>().register<Size>().register<Template>().register<Handle>().build().into_world();
     let other = world.spawn_bundle((Label(0),));

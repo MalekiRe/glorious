@@ -6,13 +6,13 @@
 // 12
 // 12
 // 12
-fn main() -> Int {
+fn main() -> i64 {
     let total = running(0);
     print(total);
     total
 }
 
-fn running(total: Int) -> Int {
+fn running(total: i64) -> i64 {
     match(read()) {
         Some(n) => print(total + n); tail running(total + n),
         None => total
