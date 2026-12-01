@@ -436,7 +436,7 @@ def memTy (env : Env) (Γ : Array (Option Ty)) (op : MemOp) (args : List Atom) :
   | .store, _ | .free, _ | .writeBits, _ | .copy, _ => some .unit
   | .swap, [_, v] => atomTy v
   | .tag, _ | .readBits, _ => some .int
-  | .alloc, _ | .sizeOf, _ | .alignOf, _ | .staticAt, _ => some (.scalar (-64))
+  | .alloc, _ | .realloc, _ | .sizeOf, _ | .alignOf, _ | .staticAt, _ => some (.scalar (-64))
   | .focus, [r, .int i] => match atomTy r with
     | some (.ref t) => (fieldOf env.decls t i.toNat).map .ref
     | _ => none

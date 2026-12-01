@@ -60,3 +60,6 @@
 #[intrinsic] unsafe fn mem_alloc(size: usize, align: usize) -> usize;
 #[intrinsic] unsafe fn mem_free(at: usize);
 #[intrinsic] unsafe fn mem_copy(to: usize, from: usize, count: usize);
+// A block as one of `size` bytes at a multiple of `align`, what fits of it
+// kept, the rest zeroed: its address, where it may now be.
+#[intrinsic] unsafe fn mem_realloc(at: usize, size: usize, align: usize) -> usize;

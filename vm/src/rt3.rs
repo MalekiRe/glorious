@@ -102,6 +102,8 @@ extern "C" {
     fn malloc(size: usize) -> *mut std::ffi::c_void;
     fn posix_memalign(at: *mut *mut std::ffi::c_void, align: usize, size: usize) -> i32;
     fn free(at: *mut std::ffi::c_void);
+    fn realloc(at: *mut std::ffi::c_void, size: usize) -> *mut std::ffi::c_void;
+    fn malloc_usable_size(at: *mut std::ffi::c_void) -> usize;
 }
 
 /// A block of `size` bytes at a multiple of `align`, from C's allocator:
@@ -260,6 +262,31 @@ pub extern "C" fn glo3_float(op: i64, a: i128, b: i128) -> i128 {
         Ok(Value::Int(r)) => r,
         _ => glo3_wrong(),
     }
+}
+
+/// A block (`glo3_alloc`'s) as one of `size` bytes at a multiple of
+/// `align`, what fits of it kept (`MemOp::Realloc`): C's `realloc`, which
+/// may grow it where it is.
+#[no_mangle]
+pub extern "C" fn glo3_realloc(at: *mut u8, size: i64, align: i64) -> *mut u8 {
+    let size = size.max(1) as usize;
+    if align as usize <= 16 {
+        // SAFETY: `at` is a block C's allocator made, given up here.
+        let p = unsafe { realloc(at.cast(), size) }.cast::<u8>();
+        if p.is_null() {
+            std::alloc::handle_alloc_error(std::alloc::Layout::from_size_align(size, 16).expect("a block"))
+        }
+        return p;
+    }
+    let to = glo3_alloc(size as i64, align);
+    // SAFETY: `at` is a live block of at least its usable size; `to` a new
+    // one of `size`; the two do not overlap.
+    unsafe {
+        let old = malloc_usable_size(at.cast());
+        std::ptr::copy_nonoverlapping(at, to, old.min(size));
+    }
+    glo3_free(at);
+    to
 }
 
 /// A block given back (`MemOp::Free`, an operation's arguments once its arm

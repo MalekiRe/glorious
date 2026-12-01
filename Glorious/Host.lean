@@ -83,6 +83,14 @@ def free (m : Memory) (addr : Nat) : Option Memory := do
   let bytes := (List.range size).foldl (fun b i => b.erase (addr + i)) bytes
   pure ⟨bytes, blocks.erase addr, next, statics⟩
 
+/-- The block that starts at `addr` as one of `size` bytes: what fits of its
+bytes copied to a new one, the old freed; none if no live block starts there. -/
+def realloc (m : Memory) (addr size align : Nat) : Option (Nat × Memory) := do
+  let old ← m.blocks[addr]?
+  let (to, m) := m.alloc size align
+  let m ← m.copy to addr (min old size)
+  pure (to, ← m.free addr)
+
 end Memory
 
 /-- A whole number of `bits` (with a sign if positive) as the `|bits| / 8`

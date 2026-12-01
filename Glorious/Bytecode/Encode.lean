@@ -111,6 +111,7 @@ def memOp (ix : Lay → Nat) : MemOp → Bytes
   | .deref => [17]
   | .staticAt => [18]
   | .addressOf => [19]
+  | .realloc => [20]
   | .loadL l => 10 :: nat (ix l)
   | .storeL l => 11 :: nat (ix l)
   | .swapL l => 12 :: nat (ix l)

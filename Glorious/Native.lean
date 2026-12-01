@@ -1152,6 +1152,10 @@ def memOp (P : Prog) (F : Frame) (op : MemOp) (args : List Atom) (p : String) (l
     emit s!"{b} = call ptr @glo3_alloc(i64 {← intAtom F size "i64"}, i64 {← intAtom F align "i64"})"
     storeInt p l.lay (← addrInt b) "i64"
   | .free, [a] => emit s!"call void @glo3_free(ptr {← addrOf F a})"
+  | .realloc, [a, size, align] =>
+    let b ← fresh
+    emit s!"{b} = call ptr @glo3_realloc(ptr {← addrOf F a}, i64 {← intAtom F size "i64"}, i64 {← intAtom F align "i64"})"
+    storeInt p l.lay (← addrInt b) "i64"
   | .readBits, [a, .int w] =>
     let q ← addrOf F a
     let bits := w.natAbs
@@ -2114,6 +2118,7 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
     "declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)",
     "declare void @glo3_free(ptr allocptr nocapture) allockind(\"free\") \"alloc-family\"=\"glo3\"",
+    "declare noalias ptr @glo3_realloc(ptr allocptr, i64, i64 allocalign) allockind(\"realloc\") allocsize(1) \"alloc-family\"=\"glo3\"",
     "declare void @glo3_flush()",
     "declare i32 @fflush(ptr)",
     "declare double @llvm.sqrt.f64(double)",

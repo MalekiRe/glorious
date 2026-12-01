@@ -279,10 +279,9 @@ fn vec_reserve_total<T>(v: &mut Vec<T>, want: usize) {
         let size = vec_elem_size(&*v);
         let doubled = if(v.cap == 0) { 4 } else { v.cap * 2 };
         let cap = if(doubled < want) { want } else { doubled };
-        let fresh = unsafe { mem_alloc(cap * size, align_of_at(v.at)) };
-        if(v.cap > 0) {
-            unsafe { mem_copy(fresh, ptr_mut_address(v.at), v.len * size); mem_free(ptr_mut_address(v.at)) }
-        } else { () };
+        // (Grown where it is, where it can be.)
+        let fresh = if(v.cap > 0) { unsafe { mem_realloc(ptr_mut_address(v.at), cap * size, align_of_at(v.at)) } }
+            else { unsafe { mem_alloc(cap * size, align_of_at(v.at)) } };
         v.at = ptr_mut_at(fresh);
         v.cap = cap
     } else { () }

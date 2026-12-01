@@ -742,6 +742,8 @@ def hosts : List (String × Nat × Nat) :=
    -- Unsafe: memory, by address. A new block of so many bytes at a multiple
    -- of an alignment; a block freed; bytes copied.
    ("mem_alloc", 11, 2), ("mem_free", 12, 1), ("mem_copy", 13, 3),
+   -- A block as one of another size, what fits of it kept: its address.
+   ("mem_realloc", 23, 3),
    -- How many bytes a value of what a pointer is to takes, and at what
    -- alignment.
    ("size_of_at", 15, 1), ("align_of_at", 16, 1),
@@ -770,6 +772,7 @@ def memOfHost : Nat → Option MemOp
   | 4 => some .writeBits
   | 11 => some .alloc
   | 12 => some .free
+  | 23 => some .realloc
   | 13 => some .copy
   | 15 => some .sizeOf
   | 16 => some .alignOf

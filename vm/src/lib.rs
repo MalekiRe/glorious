@@ -209,6 +209,7 @@ enum MemOp {
     /// Memory by address.
     Alloc,
     Free,
+    Realloc,
     ReadBits,
     WriteBits,
     Copy,
@@ -577,6 +578,7 @@ impl Reader<'_> {
                     17 => MemOp::Deref,
                     18 => MemOp::StaticAt,
                     19 => MemOp::AddressOf,
+                    20 => MemOp::Realloc,
                     10 => MemOp::LoadL(self.lay_at()?),
                     11 => MemOp::StoreL(self.lay_at()?),
                     12 => MemOp::SwapL(self.lay_at()?),
@@ -1907,6 +1909,17 @@ impl Vm {
                 live(*at as usize, n)?;
                 write_at(*at as usize, n, *v as u128);
                 Ok(unit())
+            }
+            // (Another block, what fits copied, the old freed.)
+            (MemOp::Realloc, [Value::Int(at), Value::Int(size), Value::Int(align)]) => {
+                let (at, size, align) = (*at, *size, *align);
+                let old = blocks().get(&(at as usize)).ok_or(Stop::Wrong)?.size();
+                let to = self.mem(MemOp::Alloc, vec![Value::Int(size), Value::Int(align)])?;
+                let Value::Int(t) = to else { return wrong() };
+                let n = (old as i128).min(size);
+                self.mem(MemOp::Copy, vec![Value::Int(t), Value::Int(at), Value::Int(n)])?;
+                self.mem(MemOp::Free, vec![Value::Int(at)])?;
+                Ok(Value::Int(t))
             }
             (MemOp::Copy, [Value::Int(to), Value::Int(from), Value::Int(n)]) => {
                 live(*to as usize, *n as usize)?;
