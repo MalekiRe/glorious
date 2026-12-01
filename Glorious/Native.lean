@@ -1344,8 +1344,13 @@ where
   /-- A label's scope: `thunk` given the label, a callable that when applied
   writes its argument into the scope's slot and unwinds to the scope. -/
   labelScope (F : Frame) (thunk : Atom) (p : String) (l : Laid) : E Bool := do
+    -- (Its identity: the next of this thread's scopes, counted in the
+    -- module, never 0, and never the operations' mark.)
+    let before ← fresh "scopes"
+    emit s!"{before} = load i64, ptr @glo3_scopes, align 8"
     let id ← fresh "scope"
-    emit s!"{id} = call i64 @glo3_scope()"
+    emit s!"{id} = add i64 {before}, 1"
+    emit s!"store i64 {id}, ptr @glo3_scopes, align 8"
     let rec_ ← entrySlot ⟨.nothing, 16, 8⟩ "label"
     emit s!"store i64 {id}, ptr {rec_}, align 8"
     emit s!"store ptr {p}, ptr {← at_ rec_ 8}, align 8"
@@ -1661,7 +1666,7 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     "declare void @glo3_char(i64)",
     "declare void @glo3_line()",
     "declare void @glo3_result(ptr, ptr)",
-    "declare i64 @glo3_scope()",
+    "@glo3_scopes = internal thread_local(localexec) global i64 0, align 8",
     "declare void @glo3_unwind_to(i64)",
     "declare i64 @glo3_target()",
     "declare void @glo3_clear()",
