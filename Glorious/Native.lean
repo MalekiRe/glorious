@@ -88,6 +88,9 @@ address, or (none) the address of a slot it is in. -/
 def scalarTy : Lay → Option String
   | .int n _ => some s!"i{8 * n}"
   | .addr | .boxed _ | .held => some "ptr"
+  -- (A callable's two words, its code and its captures, by value: what
+  -- calls it can then be seen through.)
+  | .callable => some "{ptr, ptr}"
   | _ => none
 
 def isNothing (l : Laid) : Bool := match l.lay with | .nothing => true | _ => false
@@ -192,6 +195,8 @@ structure Prog where
   /-- The parameters, and then captures, that may outlive their call
   (`escapingParams`). -/
   esc : Std.HashSet (Nat × Nat) := {}
+  /-- Those that may only in what it gives back (`escapingParams`). -/
+  back : Std.HashSet (Nat × Nat) := {}
   arity : Nat → Nat := fun _ => 0
   boxes : Array (String × Laid)
   boxIx : String → Nat
@@ -600,25 +605,44 @@ def tupleOf (ls : Array Laid) : List (Nat × Laid) × Nat × Nat :=
 /-! ## Which closures outlive their frame -/
 
 /-- The locals of a clause that may outlive its frame, given which
-parameters of which functions may (`esc`): a local given back, kept in a
-value or a closure, given to what is not known, or to a parameter that
-may. Only a callable's captures care: a closure that does not outlive its
-frame has them in a slot of the frame, not a block. -/
-partial def escaping (esc : Std.HashSet (Nat × Nat)) (arity : Nat → Nat) (start : Nat) (body : Tm) : Std.HashSet Nat :=
-  let (out, held) := go start {} {} [] body
+parameters of which functions may (`esc`) and which only in what they give
+back (`back`): a local kept somewhere not known, given to what is not
+known, or to a parameter that may outlive its call (`out`); and a local
+given back, or held by one that is, which outlives the frame but no more
+than what it is given back to (`given`). A value made of locals, a field
+of one, a local a pattern binds in one and a closure each hold those
+locals: they outlive the frame where it does. `aliases` are the locals the
+clause's patterns bind, each with the argument it is in. Only a
+callable's captures care: a closure that does not outlive its frame has
+them in a slot of the frame, not a block. -/
+partial def escapes (esc back : Std.HashSet (Nat × Nat)) (arity : Nat → Nat) (start : Nat)
+    (aliases : List (Nat × Nat)) (body : Tm) : Std.HashSet Nat × Std.HashSet Nat :=
+  -- (`result` stands for what the activation gives back.)
+  let result := start + 1000000000
+  let (out, held) := go result start {} {} aliases body
   -- (What a closure captured outlives the frame where the closure does, or
   -- where it is called in the frame's place: its captures go on in the
   -- callee's.)
   let tailed := lastCalled body start
   let out := held.foldl (fun o (c, i) => if tailed.contains c then o.insert i else o) out
-  close held out
+  let out := close held out
+  (out, (close held (({} : Std.HashSet Nat).insert result)).erase result)
 where
   vars (as : List Atom) : List Nat := as.filterMap fun a => match a with | .var i => some i | _ => none
-  given (known : Std.HashMap Nat Nat) (out : Std.HashSet Nat) (f : Atom) (args : List Atom) : Std.HashSet Nat :=
+  /-- What giving `args` to `f` does: those given to a parameter that may
+  outlive the call outlive this frame; those given to one given back are
+  held by `into`, where what is given back goes. -/
+  given (known : Std.HashMap Nat Nat) (out : Std.HashSet Nat) (held : List (Nat × Nat)) (into : Nat)
+      (f : Atom) (args : List Atom) : Std.HashSet Nat × List (Nat × Nat) :=
     let fn? := match f with | .var i => known[i]? | _ => none
-    args.zipIdx.foldl (fun out (a, j) => match a with
-      | .var i => if fn?.all (fun fn => esc.contains (fn, j)) then out.insert i else out
-      | _ => out) out
+    args.zipIdx.foldl (fun (out, held) (a, j) => match a with
+      | .var i => match fn? with
+        | none => (out.insert i, held)
+        | some fn =>
+          if esc.contains (fn, j) then (out.insert i, held)
+          else if back.contains (fn, j) then (out, held ++ [(into, i)])
+          else (out, held)
+      | _ => (out, held)) (out, held)
   /-- The local called in the activation's last place, if any. -/
   lastCalled : Tm → Nat → List Nat
     | .tail (.var c) _, _ => [c]
@@ -629,10 +653,10 @@ where
   close (held : List (Nat × Nat)) (out : Std.HashSet Nat) : Std.HashSet Nat :=
     let more := held.foldl (fun o (c, i) => if o.contains c then o.insert i else o) out
     if more.size == out.size then out else close held more
-  /-- The locals that outlive the frame, and which closure holds which local. -/
-  go (n : Nat) (known : Std.HashMap Nat Nat) (out : Std.HashSet Nat) (held : List (Nat × Nat)) :
+  /-- The locals that outlive the frame, and which local holds which. -/
+  go (result n : Nat) (known : Std.HashMap Nat Nat) (out : Std.HashSet Nat) (held : List (Nat × Nat)) :
       Tm → Std.HashSet Nat × List (Nat × Nat)
-    | .ret (.var i) => (out.insert i, held)
+    | .ret (.var i) => (out, held ++ [(result, i)])
     | .ret _ => (out, held)
     | .let_ rhs body =>
       match rhs with
@@ -642,30 +666,45 @@ where
         let out := caps.zipIdx.foldl (fun o (a, k) => match a with
           | .var i => if esc.contains (fn, np + k) then o.insert i else o
           | _ => o) out
-        go (n + 1) (known.insert n fn) out (held ++ (vars caps).map (n, ·)) body
-      | .construct _ args => go (n + 1) known (out.insertMany (vars args)) held body
-      | .atom (.var i) => go (n + 1) known out (held ++ [(n, i)]) body
-      | _ => go (n + 1) known out held body
-    | .call f args body => go (n + 1) known (given known out f args) held body
-    | .tail f args => (given known out f args, held)
-    | .host _ args body | .mem _ args body | .perform _ args body => go (n + 1) known (out.insertMany (vars args)) held body
+        go result (n + 1) (known.insert n fn) out (held ++ (vars caps).map (n, ·)) body
+      | .construct _ args => go result (n + 1) known out (held ++ (vars args).map (n, ·)) body
+      | .atom (.var i) => go result (n + 1) known out (held ++ [(n, i)]) body
+      | .place pl => go result (n + 1) known out (held ++ [(n, pl.var)]) body
+      | _ => go result (n + 1) known out held body
+    | .call f args body =>
+      let (out, held) := given known out held n f args
+      go result (n + 1) known out held body
+    | .tail f args => given known out held result f args
+    | .host _ args body | .mem _ args body | .perform _ args body => go result (n + 1) known (out.insertMany (vars args)) held body
     | .raise _ args => (out.insertMany (vars args), held)
     -- (A handler's captures are in a slot of this frame, and what a scope
     -- runs is called in it.)
-    | .handle _ _ _ _ body | .label _ body | .guard _ _ body => go (n + 1) known out held body
+    | .handle _ _ _ _ body | .label _ body | .guard _ _ body => go result (n + 1) known out held body
     | .handleTail .. | .labelTail _ | .guardTail .. => (out, held)
-    | .cancel th body => go (n + 1) known (out.insertMany (vars [th])) held body
-    | .cell i th body | .cellL _ i th body => go (n + 1) known (out.insertMany (vars [i, th])) held body
+    | .cancel th body => go result (n + 1) known (out.insertMany (vars [th])) held body
+    | .cell i th body | .cellL _ i th body => go result (n + 1) known (out.insertMany (vars [i, th])) held body
     | .cellTail i th | .cellTailL _ i th => (out.insertMany (vars [i, th]), held)
-    | .lend _ r _ pre post body => go (n + 1) known (out.insertMany (vars (r :: pre ++ post))) held body
+    | .lend _ r _ pre post body => go result (n + 1) known (out.insertMany (vars (r :: pre ++ post))) held body
 
-/-- The parameters that may outlive the call they are given to, of every
-function: worked out until nothing more is found. -/
-partial def escapingParams (p : Core.Program) : Std.HashSet (Nat × Nat) := Id.run do
+/-- The locals of a clause that may outlive its frame (`escapes`). -/
+def escaping (esc back : Std.HashSet (Nat × Nat)) (arity : Nat → Nat) (start : Nat)
+    (aliases : List (Nat × Nat)) (body : Tm) : Std.HashSet Nat :=
+  let (out, given) := escapes esc back arity start aliases body
+  out.insertMany given.toList
+
+/-- The locals a clause's patterns bind, each with the argument it is in. -/
+def aliasesOf (c : Clause) (from_ : Nat) : List (Nat × Nat) :=
+  ((c.pats.zipIdx.map fun (q, j) => patBinds j [] q).flatten.zipIdx.map fun ((v, _), b) => (from_ + b, v))
+
+/-- The parameters, then captures, that may outlive the call they are
+given to, of every function; and those that may only in what it gives
+back: worked out until nothing more is found. -/
+partial def escapingParams (p : Core.Program) : Std.HashSet (Nat × Nat) × Std.HashSet (Nat × Nat) := Id.run do
   let arity := fun (fn : Nat) => match (p.sigs[fn]?).join with
     | some s => s.params.size
     | none => 0
   let mut esc : Std.HashSet (Nat × Nat) := {}
+  let mut back : Std.HashSet (Nat × Nat) := {}
   let mut more := true
   while more do
     more := false
@@ -675,13 +714,16 @@ partial def escapingParams (p : Core.Program) : Std.HashSet (Nat × Nat) := Id.r
       for c in F.clauses do
         let binds := (c.pats.zipIdx.map fun (q, j) => patBinds j [] q).flatten.length
         let start := np + s.caps.size + binds
-        let out := escaping esc arity start c.body
+        let (out, given) := escapes esc back arity start (aliasesOf c (np + s.caps.size)) c.body
         -- (Its arguments, then its captures.)
         for j in List.range (np + s.caps.size) do
           if out.contains j && !esc.contains (fi, j) then
             esc := esc.insert (fi, j)
             more := true
-  pure esc
+          if given.contains j && !back.contains (fi, j) then
+            back := back.insert (fi, j)
+            more := true
+  pure (esc, back)
 
 /-! ## Calls -/
 
@@ -1371,7 +1413,9 @@ where
     emit s!"store ptr {name}, ptr {lab}, align 8"
     emit s!"store ptr {rec_}, ptr {← at_ lab 8}, align 8"
     let r := gives P F thunk l
-    let raw ← callWith P F thunk [⟨.callable, 16, 8⟩] (fun _ => pure [s!"ptr {lab}"]) l p false true
+    let lv ← fresh "label"
+    emit s!"{lv} = load \{ptr, ptr}, ptr {lab}, align 8"
+    let raw ← callWith P F thunk [⟨.callable, 16, 8⟩] (fun _ => pure [s!"\{ptr, ptr} {lv}"]) l p false true
     let s ← statusOf r raw
     let mine ← freshLabel "mine"
     let other ← freshLabel "other"
@@ -1567,7 +1611,7 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
     let binds := (c.pats.zipIdx.map fun (q, j) => patBinds j [] q).flatten.length
     let lays := c.lays
     let own ← slotsFor s!"c{k}l" (lays.extract (np + nc) lays.size)
-    frames := frames.push { slots := shared ++ own, lays, known, keyOf, outlive := escaping P.esc P.arity (np + nc + binds) c.body }
+    frames := frames.push { slots := shared ++ own, lays, known, keyOf, outlive := escaping P.esc P.back P.arity (np + nc + binds) (aliasesOf c (np + nc)) c.body }
   emit "br label %clause0"
   for ((c, k), Fr) in F.clauses.zipIdx.zip frames.toList do
     label s!"clause{k}"
@@ -1605,7 +1649,8 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
   let arity := fun (fn : Nat) => match (p.sigs[fn]?).join with
     | some s => s.params.size
     | none => 0
-  let P : Prog := { sigs := p.sigs, drops := p.drops, esc := escapingParams p, arity, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
+  let (esc, back) := escapingParams p
+  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, back, arity, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
   -- (`main` calls its function: what it gives is the program's.)
   let entry ← match p.main with
     | .let_ (.closure f []) (.tail (.var 0) []) => pure f
