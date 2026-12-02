@@ -921,6 +921,33 @@ def copyFor (tr : TraitInfo) (env : Array Nat) (call : Nat) (g : Syntax.FnName) 
 def tailsStmts (b : Flat.Body) (body : List Flat.StmtId) : Bool :=
   body.any (b.anyStmt fun | .tailCall .. => true | _ => false)
 
+/-- Does the implementation of destroying numbered `n` do nothing: no
+`Drop` of its own and no part that has something to destroy, nor a callable
+(given up by `cancel`)? (A type met again within itself is kept in a box,
+which is freed.) -/
+partial def destroysNothing (tr : TraitInfo) (n : Nat) (visiting : List Nat := []) : StateM Copies Bool := do
+  if visiting.contains n then return false
+  if let some b := (← get).nothing[n]? then return b
+  let some (dictFn, subs) := (← get).byId[n]? | return false
+  let some D := tr.destroysAt[dictFn]? | return false
+  let mut nothing := D.hook.isNone && D.head != .callable
+  if nothing then
+    for (_, parts) in D.ctors do
+      for part in parts do
+        if let some d := part then
+          if nothing then
+            nothing ← match ← resolveDict tr subs.toArray d with
+              | some m => destroysNothing tr m (n :: visiting)
+              | none => pure false
+  if visiting.isEmpty then modify fun c => { c with nothing := c.nothing.insert n nothing }
+  pure nothing
+
+/-- Does destroying a value of a type so destroyed do nothing? -/
+def nothingToDestroy (tr : TraitInfo) (env : Array Nat) (d : DictE) : StateM Copies Bool := do
+  match ← resolveDict tr env d with
+  | some n => destroysNothing tr n
+  | none => pure false
+
 /-- The call that destroys a value, given how its type is destroyed: the
 type's function, for how its parameters are destroyed. -/
 def destroyCall (tr : TraitInfo) (env : Array Nat) (d : DictE) (value : Flat.Gen.Expr) : StateM Copies Flat.Gen.Expr := do
@@ -937,6 +964,7 @@ where that happens and its type has something to destroy. -/
 def dropHook (tr : TraitInfo) (env : Array Nat) (site : DropSite) (x : Ident) : StateM Copies (Option Flat.Gen.Expr) := do
   match (tr.dropsAt[site]?).bind fun id => tr.dictsAt[id]? with
   | some [d] =>
+    if ← nothingToDestroy tr env d then return none
     -- (A part of a name's value that nothing reads: that part.)
     some <$> destroyCall tr env d (match site.name with
       | .part _ i => .proj (.name none x) i
@@ -987,7 +1015,8 @@ def destroyersOf (tr : TraitInfo) (D : Destroy) (env : Array Nat) (names : Strin
       if part.isSome then Pattern.var x else Pattern.wild
     let mut calls : List Flat.Gen.Stmt := []
     for (x, part) in (xs.zip parts).reverse do
-      if let some d := part then calls := calls ++ [.expr (← destroyCall tr env d (local_ x))]
+      if let some d := part then
+        unless ← nothingToDestroy tr env d do calls := calls ++ [.expr (← destroyCall tr env d (local_ x))]
     clauses := clauses ++ [Flat.Gen.Clause.mk [if ctor.isEmpty then .tuple pats else .ctor (tr.names.ident ctor) none pats] (calls ++ [.expr unit])]
   -- A type with nothing inside it to look at: nothing to do.
   if clauses.isEmpty then clauses := [Flat.Gen.Clause.mk [.wild] [.expr unit]]
@@ -1077,6 +1106,7 @@ def flagged (tr : TraitInfo) (env : Array Nat) (owner : Syntax.FnName) (pos : Na
     (rest : List Flat.StmtId) : UntraitM (Option (List Flat.StmtId)) := do
   let some [d] := (tr.dropsAt[(⟨owner, pos.1, pos.2, .given x, false⟩ : DropSite)]?).bind
       fun id => tr.dictsAt[id]? | return none
+  if ← (nothingToDestroy tr env d : StateM Copies _) then return none
   let flag ← modifyGet fun (b : Flat.Body) => b.newLocal s!"%moved:{b.shown x}"
   let destroy ← (destroyCall tr env d (.name none x) : StateM Copies _)
   let unless_moved := Flat.Gen.Expr.call 0 (.closure 0
@@ -1257,6 +1287,8 @@ private partial def untraitStmts (tr : TraitInfo) (env : Array Nat) (owner : Syn
         -- value is made and the place found.
         match (tr.dropsAt[(⟨owner, pos.1, pos.2, .deref, true⟩ : DropSite)]?).bind fun id => tr.dictsAt[id]? with
         | some [d] =>
+          if ← (nothingToDestroy tr env d : StateM Copies _) then
+            return (← pushStmt (.assign target value)) :: rest
           let held ← modifyGet fun (b : Flat.Body) => b.newLocal "%assigned"
           let at_ ← modifyGet fun (b : Flat.Body) => b.newLocal "%place"
           let first ← pushStmt (.let_ (.var held) value)

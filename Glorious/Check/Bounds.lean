@@ -227,6 +227,8 @@ partial def needsDestroying (seen : List TyKey) (t : Ty) : M Bool := do
     pure held.isSome
   | .con name args =>
     if (← get).kimpls.has Syntax.dropKey name.implHead then return true
+    -- (A type that holds itself: its box is freed.)
+    if ← holdsItself name args then return true
     let key ← tyKey (.con name args)
     if seen.contains key then return false
     (← partsOf (.con name args)).anyM (needsDestroying (key :: seen))
@@ -782,15 +784,17 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
       -- generic in, or what what it calls does, is not destroyed.)
       if (← get).coercing.contains d.fn then
         inferred := inferred.filter (·.1 != Syntax.destroyKey)
-      else if (← get).dropMode then
+      else
         -- (Last, in the order of the type parameters, whatever order the
         -- body asked them in: as the signature alone gives them.)
         let byBody := inferred.filter (·.1 == Syntax.destroyKey)
         inferred := inferred.filter (·.1 != Syntax.destroyKey)
         -- (Each one its type has, as Rust gives every type parameter how
         -- its values are dropped: what the body does with one is not
-        -- asked.)
-        for p in typeParamNames d.params do
+        -- asked. Not `main`'s: nothing calls it to give them, and what
+        -- nothing decides of its types is `()`.)
+        let isMain := (← get).fn? "main" == some d.fn
+        for p in (if isMain then [] else typeParamNames d.params) do
           let t := Ty.rigid (.param p (rigidOwner decls d))
           if (seen.lookup (Rigid.param p (rigidOwner decls d))).isSome then
             let k := (← keyOf t).getD 0
@@ -1006,36 +1010,39 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
   -- A value that is let go is destroyed by its type's function, if its type
   -- is one that has something to destroy, or is not yet known: then the
   -- function it is let go in is given how.
-  if (← get).dropMode then
-    for (site, ty, pos) in cands do
-      -- (A coercion is given nothing: what it lets go of a type it is
-      -- generic in is not destroyed.)
-      let ty ← zonk ty
-      if (← get).coercing.contains site.owner && !(← needsDestroying [] ty) then continue
-      -- (What a callable captures is destroyed by it only where its type is
-      -- known to need that: a function is not asked how to destroy what
-      -- its callables capture of a type it is generic in.)
-      if let .capture _ := site.name then
-        -- (Or of a type the program's own function is generic in, not a
-        -- reference or a callable: the function is then given how to
-        -- destroy it, and the callable captures that.)
-        let generic := (← get).ownItems && hasParam ty && !libraryOwner site.owner
-          && (match ← find ty with
-            | .ref .. => false
-            | .fn .. => false
-            | _ => true)
-        unless generic || ((freeTys ty).isEmpty && !hasParam ty && (← needsDestroying [] ty)) do continue
-      -- A callable is destroyed by giving it up, which is done where nothing
-      -- may be performed (a cleanup, or what destroys another callable); and
-      -- giving one up is allowed only where what it performs could be.
-      if let .fn _ _ effs _ _ ← find ty then
-        if !effs.isEmpty && (← needsDestroying [] ty) then
-          let name := site.name.shown (← get).body
-          throwThe Syntax.Said ((whyAt pos s!"`{name}` is let go here, and giving it up destroys what it holds (a `drop` runs, or the cleanups of the computation it suspended); but it performs operations, and it can be given up only where they could be performed, which is not where it is let go. Call it, or give it up before with `cancel({name})`").ofFn site.owner.name)
-      if (← needsDestroying [] ty) || !(freeTys ty).isEmpty || hasParam ty then
-        let id := 2000000000 + (← get).dropAsked
-        modify fun s => { s with dropAsked := s.dropAsked + 1, dropSites := s.dropSites.push (site, id) }
-        pending := pending.push { trait := Syntax.destroyKey, ty, call := id, owner := site.owner, pos }
+  for (site, ty, pos) in cands do
+    -- (A coercion is given nothing: what it lets go of a type it is
+    -- generic in is not destroyed.)
+    let ty ← zonk ty
+    if (← get).coercing.contains site.owner && !(← needsDestroying [] ty) then continue
+    -- (A statement's value of a type nothing decides, as a jump's: nothing
+    -- looks at it, and there is none to destroy.)
+    if site.name == .stmt then
+      if let .var _ ← find ty then continue
+    -- (What a callable captures is destroyed by it only where its type is
+    -- known to need that: a function is not asked how to destroy what
+    -- its callables capture of a type it is generic in.)
+    if let .capture _ := site.name then
+      -- (Or of a type the program's own function is generic in, not a
+      -- reference or a callable: the function is then given how to
+      -- destroy it, and the callable captures that.)
+      let generic := (← get).ownItems && hasParam ty && !libraryOwner site.owner
+        && (match ← find ty with
+          | .ref .. => false
+          | .fn .. => false
+          | _ => true)
+      unless generic || ((freeTys ty).isEmpty && !hasParam ty && (← needsDestroying [] ty)) do continue
+    -- A callable is destroyed by giving it up, which is done where nothing
+    -- may be performed (a cleanup, or what destroys another callable); and
+    -- giving one up is allowed only where what it performs could be.
+    if let .fn _ _ effs _ _ ← find ty then
+      if !effs.isEmpty && (← needsDestroying [] ty) then
+        let name := site.name.shown (← get).body
+        throwThe Syntax.Said ((whyAt pos s!"`{name}` is let go here, and giving it up destroys what it holds (a `drop` runs, or the cleanups of the computation it suspended); but it performs operations, and it can be given up only where they could be performed, which is not where it is let go. Call it, or give it up before with `cancel({name})`").ofFn site.owner.name)
+    if (← needsDestroying [] ty) || !(freeTys ty).isEmpty || hasParam ty then
+      let id := 2000000000 + (← get).dropAsked
+      modify fun s => { s with dropAsked := s.dropAsked + 1, dropSites := s.dropSites.push (site, id) }
+      pending := pending.push { trait := Syntax.destroyKey, ty, call := id, owner := site.owner, pos }
   -- What is gone through to reach each borrowed field, for the elaborator.
   let sites := (← get).fieldSites
   modify fun s => { s with fieldSites := #[] }

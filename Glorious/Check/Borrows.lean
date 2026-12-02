@@ -1083,7 +1083,7 @@ own `drop` the value is being let go, and its fields are what is left.) -/
 def ownDropRead (subject : Ty) : M Unit := do
   if let .con n _ ← find subject then
     let s ← get
-    if s.dropMode && s.kimpls.has Syntax.dropKey n.implHead
+    if s.kimpls.has Syntax.dropKey n.implHead
         && s.fn? (Syntax.implFnName "Drop" n.implHead "drop") != some s.owner then
       throwThe Syntax.Said (whyAt s.pos s!"a field is read of a `{bareName n.name}` that is in no variable, and a `{bareName n.name}` has a `drop` to run, which nothing then would: give the value a name first, `let value = ..; value.field`")
 

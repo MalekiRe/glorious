@@ -2782,9 +2782,12 @@ partial def inferStmts (scope : Scope) (amb : Row) (stmts : List Flat.StmtId)
     else do
       let t ← withLater (b.fvStmts [] rest) (inferRoot scope amb e)
       mustDrop t "the value of a statement is let go"
-      -- If it is one to destroy, that happens here.
-      modify fun s =>
-        { s with dropCands := s.dropCands.push (⟨s.owner, s.at_.1, s.at_.2, .stmt, false⟩, t, s.pos) }
+      -- If it is one to destroy, that happens here. (Not a callable's that
+      -- a name holds: reading one as a statement uses nothing of it.)
+      let named := match b.expr e with | .name none _ => true | _ => false
+      unless named && (match ← find t with | .fn .. => true | _ => false) do
+        modify fun s =>
+          { s with dropCands := s.dropCands.push (⟨s.owner, s.at_.1, s.at_.2, .stmt, false⟩, t, s.pos) }
       inferStmts scope amb rest want
   | .let_ pat value => inferLetStmt scope amb rest want pat value
   | .letMut x value => inferLetMutStmt scope amb rest want x value

@@ -93,8 +93,8 @@ structure Compiled where
   process (`Check.Kept`). -/
   checkKept : Check.Kept := {}
   /-- The prelude (and library) as checked, where this compile checked it:
-  for a later process, by whether the library is in and whether `Drop` is. -/
-  firstMade : Option ((Bool × Bool) × (Nat × Check.St)) := none
+  for a later process, by whether the library is in. -/
+  firstMade : Option (Bool × (Nat × Check.St)) := none
   /-- What the checker kept of the library's modules, for any program that
   begins with them. -/
   libraryKept : Check.Kept := {}
@@ -686,10 +686,8 @@ def withoutUnitMarksFlat (items : List Syntax.Item) : List Syntax.Item :=
 
 /-- The prelude, with the standard library if `std`, checked: how many items
 it is, and what the checker knows after it. A program that declares no name
-the prelude has is checked from there, against what the prelude declares.
-`drop`: for a program in which some type has `Drop`, checked so that a
-function is given how to destroy the types it is generic in. -/
-def checkFirstPart (std drop : Bool) : Except String (Nat × Check.St) := do
+the prelude has is checked from there, against what the prelude declares. -/
+def checkFirstPart (std : Bool) : Except String (Nat × Check.St) := do
   if !std then
     let (prelude, _) ← readPrelude.get
     let resolved ← Syntax.Modules.resolve prelude []
@@ -699,7 +697,7 @@ def checkFirstPart (std drop : Bool) : Except String (Nat × Check.St) := do
     let all := all.map Syntax.Item.compact
     let names := namesOf all resolved.info {}
     let all := all.map (Syntax.Flat.Item.numbered names)
-    return (all.length, ← Check.checkFirst all { resolved.info with names } drop)
+    return (all.length, ← Check.checkFirst all { resolved.info with names })
   let (prelude, items, _, _, _) ← parseProgram "// std" []
   let resolved ← Syntax.Modules.resolve prelude items
   -- (Its modules in the order a program has them, marks and all, so that
@@ -712,21 +710,11 @@ def checkFirstPart (std drop : Bool) : Except String (Nat × Check.St) := do
     | some (.unit "") => all.dropLast
     | _ => all
   let info := { resolved.info with names := namesOf all resolved.info {} }
-  pure (all.length, ← Check.checkFirst ((withoutUnitMarksFlat all).map fun i => Syntax.Flat.Item.numbered info.names i.compact) info drop)
+  pure (all.length, ← Check.checkFirst ((withoutUnitMarksFlat all).map fun i => Syntax.Flat.Item.numbered info.names i.compact) info)
 
 /-- Each of those, checked once in a process. -/
-def checkedPrelude : Thunk (Except String (Nat × Check.St)) := Thunk.mk fun _ => checkFirstPart false false
-def checkedStd : Thunk (Except String (Nat × Check.St)) := Thunk.mk fun _ => checkFirstPart true false
-def checkedPreludeDrop : Thunk (Except String (Nat × Check.St)) := Thunk.mk fun _ => checkFirstPart false true
-def checkedStdDrop : Thunk (Except String (Nat × Check.St)) := Thunk.mk fun _ => checkFirstPart true true
-
-/-- Does some type of a program have `Drop`? -/
-partial def hasDrop : List Syntax.Item → Bool
-  | [] => false
-  | .pub _ i :: rest => hasDrop (i :: rest)
-  | .module _ (some body) :: rest => hasDrop body || hasDrop rest
-  | .impl { trait := tr, .. } :: rest => tr.base == "Drop" || hasDrop rest
-  | _ :: rest => hasDrop rest
+def checkedPrelude : Thunk (Except String (Nat × Check.St)) := Thunk.mk fun _ => checkFirstPart false
+def checkedStd : Thunk (Except String (Nat × Check.St)) := Thunk.mk fun _ => checkFirstPart true
 
 /-- Elaborate, and work out the constants at compile time (`Comptime`). -/
 def elaborate (items : List Syntax.Item) (blocks : Option Elab.Blocks)
@@ -760,7 +748,7 @@ lowered. -/
 def compileSource (src : String) (check : Bool := true)
     (files : List (List String × String) := []) (few : Bool := false)
     (checkKept : Check.Kept := {})
-    (firsts : List ((Bool × Bool) × (Nat × Check.St)) := [])
+    (firsts : List (Bool × (Nat × Check.St)) := [])
     (preludeKept : Option (List Syntax.Item × Syntax.Fixities) := none)
     (lenient : Bool := false) (reachOnly : Bool := false) (stages : Option Stages := none) :
     Except String Compiled := (Compiled.lower (stages.map (·.typed)) =<< do
@@ -798,11 +786,6 @@ def compileSource (src : String) (check : Bool := true)
   -- An implementation that does not write a function its trait gives a body
   -- has that body.
   let (all, front) := Trace.timed "fill defaults, write out blankets" fun _ => Syntax.Flat.fillDefaults all front
-  -- What the checker learnt about blocks that share an environment. A program
-  -- it rejects is elaborated without that.
-  -- (Or that has a cleanup, which a resumption given up runs: what destroys
-  -- a resumption that is let go is then written.)
-  let drops := hasDrop (unitItems.flatMap (·.2)) || hasText src "defer"
   -- (The library read for this program alone is checked with it.)
   let withStd := usesStd src files && !hasText src "#![no_std]"
     && !(few && (neededStd (src :: files.map (·.2))).isSome)
@@ -810,16 +793,14 @@ def compileSource (src : String) (check : Bool := true)
     -- `Reflect`, which the library checked once has not.)
     && !((src :: files.map (·.2)).any mentionsReflection)
   -- (Taken from what an earlier process kept, where it is given.)
-  let keptFirst := firsts.lookup (withStd, drops)
-  let first : Except String (Nat × Check.St) := match keptFirst, withStd, drops with
-    | some f, _, _ => .ok f
-    | none, true, false => checkedStd.get
-    | none, true, true => checkedStdDrop.get
-    | none, false, false => checkedPrelude.get
-    | none, false, true => checkedPreludeDrop.get
+  let keptFirst := firsts.lookup withStd
+  let first : Except String (Nat × Check.St) := match keptFirst, withStd with
+    | some f, _ => .ok f
+    | none, true => checkedStd.get
+    | none, false => checkedPrelude.get
   -- (What a later process can take instead of checking it again.)
   let firstMade := match keptFirst, first with
-    | none, .ok f => some ((withStd, drops), f)
+    | none, .ok f => some (withStd, f)
     | _, _ => none
   -- (The library's modules read for this program alone: without what it
   -- cannot reach.)
@@ -837,7 +818,7 @@ def compileSource (src : String) (check : Bool := true)
   let all := Trace.timed "compact" fun _ => all.map Syntax.Item.compact
   -- (`kept`: what an earlier check of the same program kept, in the same
   -- process: the steps whose inputs did not change are not checked again.)
-  let seed := mixHash (hash withStd) (mixHash (hash drops) (hash few))
+  let seed := mixHash (hash withStd) (hash few)
   -- (Each unit's items, in order, for the checker; and the items whole.)
   let unitList := match first with
     | .ok (count, _) => (unitsOfFlat (all.drop count) resolved.info.unitUses).2
@@ -895,9 +876,9 @@ def compileSource (src : String) (check : Bool := true)
     -- (A program that declares a name the prelude has: the prelude checked
     -- with it, as the first unit, and nothing taken as the program's own.)
     | true, true, .ok (count, _) =>
-      Check.checkUnitsKept { dropMode := drops } ((all.take count, hash resolved.info.text, hash "prelude") :: cut (all.drop count))
+      Check.checkUnitsKept {} ((all.take count, hash resolved.info.text, hash "prelude") :: cut (all.drop count))
         resolved.info (mixHash seed 77) checkKept (own := false)
-    | _, _, _ => ((Check.checkProgram all resolved.info drops).map (·, [], [], #[])).mapError (fun e => ({ msg := e } : Syntax.Said))
+    | _, _, _ => ((Check.checkProgram all resolved.info).map (·, [], [], #[])).mapError (fun e => ({ msg := e } : Syntax.Said))
   -- (What the checker finds of how the program is read once it knows
   -- types it writes where it finds it, and the elaborator alike
   -- (`Elab.decidedProgram`).)

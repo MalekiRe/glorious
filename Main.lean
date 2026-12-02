@@ -144,7 +144,7 @@ def warm : IO Unit := do
     Task.spawn fun _ => match t.get with
       | .ok _ => true
       | .error _ => false
-  for t in [ok checkedPrelude, ok checkedStd, ok checkedPreludeDrop, ok checkedStdDrop] do
+  for t in [ok checkedPrelude, ok checkedStd] do
     let _ ← IO.wait t
 
 /-- The same thing found for each of a list, side by side: the runtime runs
@@ -283,9 +283,9 @@ def compileFile (path : String) (reachOnly : Bool := false) : IO (Except String 
   let libraryKept ← keptIn fresh (library / "units") "units" ({} : Check.Kept)
   -- (The prelude and library as checked, by an earlier process of this
   -- compiler, for any program.)
-  let firsts ← [(true, false), (true, true), (false, false), (false, true)].filterMapM fun (std, drop) => do
-    pure (((← keptIn fresh (library / s!"first-{std}-{drop}") "first" ([] : List (Nat × Check.St))).head?).map
-      ((std, drop), ·))
+  let firsts ← [true, false].filterMapM fun std => do
+    pure (((← keptIn fresh (library / s!"first-{std}") "first" ([] : List (Nat × Check.St))).head?).map
+      (std, ·))
   -- (The prelude as any earlier process of this compiler parsed it.)
   let preludeKept ← if fresh then pure none else
     Store.load (α := List Syntax.Item × Syntax.Fixities) (library / "prelude") "prelude"
@@ -310,8 +310,8 @@ def compileFile (path : String) (reachOnly : Bool := false) : IO (Except String 
     -- The states before it are kept with the library, for any program.)
     if preludeKept.isNone then
       if let .ok parsed := readPrelude.get then Store.save (library / "prelude") "prelude" parsed
-    if let some ((std, drop), first) := c.firstMade then
-      Store.save (library / s!"first-{std}-{drop}") "first" [first]
+    if let some (std, first) := c.firstMade then
+      Store.save (library / s!"first-{std}") "first" [first]
     -- (The library's modules, and the program's modules that are files, as
     -- this compile checked them, with those kept before: where one is new.)
     unless c.libraryKept.toList.all (fun (k, vs) => vs.all fun v => (libraryKept[k]?).any (·.any (·.own == v.own))) do
@@ -875,9 +875,15 @@ where
       -- (LLVM's inliner told to take bigger functions than C's usual: each
       -- block of a Glorious program is a function of its own, and a loop's
       -- body is one only writing it in place makes plain.)
+      -- (`GLORIOUS_SANITIZE=address`: with clang's AddressSanitizer, for
+      -- `vm/check-memory.sh`.)
+      let sanitize := match ← IO.getEnv "GLORIOUS_SANITIZE" with
+        | some k => #[s!"-fsanitize={k}", "-g"]
+        | none => #[]
       let cc ← IO.Process.output
         { cmd := "clang",
-          args := #["-O2", "-mllvm", s!"-inline-threshold={inlineThreshold}", "-Wno-override-module"] ++ wild ++ #[out ++ ".ll",
+          args := #["-O2", "-mllvm", s!"-inline-threshold={inlineThreshold}", "-Wno-override-module"] ++ sanitize
+            ++ (if sanitize.isEmpty then wild else #[]) ++ #[out ++ ".ll",
             (dir / "libglorious_vm.a").toString, "-o", out, "-lpthread", "-ldl", "-lm"] }
       if cc.exitCode != 0 then
         IO.eprintln s!"clang: {cc.stderr}"

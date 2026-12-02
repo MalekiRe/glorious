@@ -9113,3 +9113,48 @@ gives.
   thread C started") and exits 2, on the VM and natively alike. A C
   function the program calls returns to it; what C does with `longjmp` or
   its own unwinding is outside the language.
+
+## Every program destroys what it lets go; a box is freed with its value
+
+**Decision (the user's choice of ownership over counting references):
+values are destroyed where they are let go in every program, and a type
+that holds itself has something to destroy: its box.** Before, a program in
+which no type had `Drop` (nor the word `defer`) was checked and elaborated
+without destruction at all (`dropMode`): the library's own `drop`s, of
+`Vec`, `HashMap` and the iterators, never ran, so their memory was never
+freed; and a value of a type that holds itself, kept natively in a block of
+its own (`Lay.boxed`), was never freed in any program. The switch is gone:
+the prelude and library are checked once, for every program (`first-{std}`).
+
+- **A type that holds itself has a `drop`**, as Rust's `Box` has one: the
+  checker counts it as a type with something to destroy (`tyHasDrop`,
+  `needsDestroying`), so where a value of one is let go it is destroyed,
+  part by part (its parts that hold one of its own among them), and what
+  is given away on one path and not another has a flag. It was already
+  used once and not copied out through a reference.
+- **Natively, a clause that takes such a value apart frees its box**, once
+  what its patterns bind is copied out (`Native.freeTaken`), and a box
+  within it the patterns take apart too; not where the clause's body reads
+  the value whole. The destroyer of such a type takes its value apart, so
+  destroying it frees the box the same way. The machines and the VM keep
+  no boxes and do nothing.
+- **What destroys nothing is not written** (`Elab.destroysNothing`): a
+  value whose type's destroyer, at the types the copy is for, has no `drop`
+  to run, no part with one and no callable, has no call where it is let go,
+  and no guard around what follows. Without it, every `if` destroyed what
+  its condition failed with under a guard, and the guard kept a jump out
+  of it from being a branch: sort 29 ms went to 68.
+- **Smaller changes it asked for.** A statement's value of a type nothing
+  decides (a jump's) is not destroyed: there is none. A callable a name
+  holds, read as a statement (`k;`), is not given up there. `main`'s type
+  parameters are given no destroyer: nothing calls `main` to give one, and
+  what nothing decides of them is `()`. The `#[repr(C)]` functions' calls
+  have identities of their own (`ptr_write<T>` is given how to destroy its
+  `T`). Tuples of up to 64 can be destroyed (16 before).
+- **Checked natively for memory errors**: `vm/check-memory.sh` builds
+  each suite program with clang's AddressSanitizer (`GLORIOUS_SANITIZE=address`
+  to `glorious native`) and runs it. Of 1415 programs none reads or writes
+  memory it should not; 215 leave memory that nothing reaches at their end
+  (those looked at are closures' environments put on the heap, which
+  nothing frees yet).
+  The benchmarks leave none.

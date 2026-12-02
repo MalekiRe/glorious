@@ -636,11 +636,9 @@ def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Hea
   -- A function of the implementation may let go of a value of one of
   -- its type parameters: it is given how each is destroyed.
   -- (A lifetime is no value: there is nothing to destroy of one.)
-  let ctx := if (← get).dropMode then
-      closed ++ ((List.range args.length).filter fun j =>
-          !closed.contains (.builtin Syntax.destroyTrait, j) && !(params.any fun p => some p.name == args[j]? && p.kind == .life)).map
-        fun j => (.builtin Syntax.destroyTrait, j)
-    else closed
+  let ctx := closed ++ ((List.range args.length).filter fun j =>
+      !closed.contains (.builtin Syntax.destroyTrait, j) && !(params.any fun p => some p.name == args[j]? && p.kind == .life)).map
+    fun j => (.builtin Syntax.destroyTrait, j)
   let given := methods.filterMap fun
     | .fn m _ _ _ _ => some m
     | _ => none
@@ -699,7 +697,7 @@ def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Hea
   -- it is given how that is destroyed, as a head's argument is.
   -- (Not of a callable's parameters and result: a callable holds no
   -- value of those to destroy. Nor of a list of types.)
-  if (← get).dropMode && !(match head with | .fn _ => true | _ => false) then
+  if !(match head with | .fn _ => true | _ => false) then
     let said := context.filterMap fun c => if c.trait.base == Syntax.destroyTrait then some c.subject else none
     for p in typeParamNames params do
       if !args.contains p && !said.contains p then
@@ -901,41 +899,40 @@ def declareTraits (items : List Item)
   -- then its parts', or part by part. Said as an implementation for each
   -- type, on condition that each type parameter can be destroyed, and that
   -- what its `Drop` asks is met.
-  if (← get).dropMode then
-    unless ((← get).traitFns? Syntax.destroyTrait).isSome do
-      modify fun s => { s with traits := s.traits.insert (s.headOf Syntax.destroyTrait) [Syntax.destroyFn] }
-    let builtin : List (Traits.Head × Nat × List Nat) := Syntax.destroyHeads.map fun
-      | .tuple n => (.tuple n, n, List.range n)
-      | h => (h, 0, [])
-    let st ← get
-    let declared := st.types.toList.map fun (head, decl) =>
-      let name := head.name
-      -- (which of its parameters are types, and in a field: one in none,
-      -- `PtrMut<T>`'s `T`, has nothing of its own to destroy)
-      let sigs := decl.ctors.filterMap fun c => (st.head? c).bind (st.ctors[·]?)
-      let inField := fun (j : Nat) => sigs.isEmpty || sigs.any fun sig =>
-        match sig.tvars[j]? with
-        | some v => sig.fields.any fun f => (freeTys f).contains v
-        | none => true
-      (Traits.Head.named name, decl.arity, (List.range decl.arity).filter fun j => decl.kinds[j]? != some true && inField j)
-    let heads := builtin ++ declared
-    for (head, arity, typeParams) in heads do
-      unless (← get).kimpls.has Syntax.destroyKey head do
-        let own := typeParams.map fun j => (Syntax.destroyKey, j)
-        let drops := ((← get).kimpls.firstFor Syntax.dropKey head).map (·.context)
-        let keys := own ++ (drops.getD []).filter (!own.contains ·)
-        let ctx ← keys.mapM fun (c, j) => do pure (← headOf c.base, j)
-        let dictFn ← fnName (Syntax.implDictName Syntax.destroyTrait head)
-        modify fun s =>
-          { s with
-            implsByBase := s.implsByBase.insert (s.headOf Syntax.destroyTrait)
-              ((s.implsByBase.getD (s.headOf Syntax.destroyTrait) #[]).push s.impls.size)
-            implsByHead := s.implsByHead.insert (s.headOf Syntax.destroyTrait, head)
-              ((s.implsByHead.getD (s.headOf Syntax.destroyTrait, head) #[]).push s.impls.size)
-            impls := s.impls.push
-              ⟨Syntax.destroyKey, head, [], none, false, (List.range arity).map (s!"T{·}"), ctx, [],
-                dictFn, [], [], [], [], [], false, [], [], [], []⟩
-            kimpls := s.kimpls.push ⟨Syntax.destroyKey, head, arity, keys⟩ }
+  unless ((← get).traitFns? Syntax.destroyTrait).isSome do
+    modify fun s => { s with traits := s.traits.insert (s.headOf Syntax.destroyTrait) [Syntax.destroyFn] }
+  let builtin : List (Traits.Head × Nat × List Nat) := Syntax.destroyHeads.map fun
+    | .tuple n => (.tuple n, n, List.range n)
+    | h => (h, 0, [])
+  let st ← get
+  let declared := st.types.toList.map fun (head, decl) =>
+    let name := head.name
+    -- (which of its parameters are types, and in a field: one in none,
+    -- `PtrMut<T>`'s `T`, has nothing of its own to destroy)
+    let sigs := decl.ctors.filterMap fun c => (st.head? c).bind (st.ctors[·]?)
+    let inField := fun (j : Nat) => sigs.isEmpty || sigs.any fun sig =>
+      match sig.tvars[j]? with
+      | some v => sig.fields.any fun f => (freeTys f).contains v
+      | none => true
+    (Traits.Head.named name, decl.arity, (List.range decl.arity).filter fun j => decl.kinds[j]? != some true && inField j)
+  let heads := builtin ++ declared
+  for (head, arity, typeParams) in heads do
+    unless (← get).kimpls.has Syntax.destroyKey head do
+      let own := typeParams.map fun j => (Syntax.destroyKey, j)
+      let drops := ((← get).kimpls.firstFor Syntax.dropKey head).map (·.context)
+      let keys := own ++ (drops.getD []).filter (!own.contains ·)
+      let ctx ← keys.mapM fun (c, j) => do pure (← headOf c.base, j)
+      let dictFn ← fnName (Syntax.implDictName Syntax.destroyTrait head)
+      modify fun s =>
+        { s with
+          implsByBase := s.implsByBase.insert (s.headOf Syntax.destroyTrait)
+            ((s.implsByBase.getD (s.headOf Syntax.destroyTrait) #[]).push s.impls.size)
+          implsByHead := s.implsByHead.insert (s.headOf Syntax.destroyTrait, head)
+            ((s.implsByHead.getD (s.headOf Syntax.destroyTrait, head) #[]).push s.impls.size)
+          impls := s.impls.push
+            ⟨Syntax.destroyKey, head, [], none, false, (List.range arity).map (s!"T{·}"), ctx, [],
+              dictFn, [], [], [], [], [], false, [], [], [], []⟩
+          kimpls := s.kimpls.push ⟨Syntax.destroyKey, head, arity, keys⟩ }
   -- What `Traits.coherent` asks of the implementations.
   unless Traits.noOverlapFast (← get).kimpls.impls.toList do
     throw "two implementations are for the same trait and type"

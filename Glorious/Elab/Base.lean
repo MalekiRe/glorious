@@ -189,6 +189,9 @@ structure TraitInfo where
   methodsAt : Std.HashMap Nat Nat := {}
   boundedAt : Std.HashMap Syntax.FnName Nat := {}
   implsAt : Std.HashMap Syntax.FnName ImplE := {}
+  /-- How each type is destroyed (`destroys`), by the function that makes
+  its destroyer a value. -/
+  destroysAt : Std.HashMap Syntax.FnName Destroy := {}
   dropsAt : Std.HashMap DropSite Nat := {}
   /-- The sites of the parts of a name's value, by where the name is bound
   and the name, in the order `drops` has them. -/
@@ -279,6 +282,9 @@ def TraitInfo.index (t : TraitInfo) : TraitInfo :=
       (dictFn, ({ dictFn,
                   methods := ((t.names.fn? (Syntax.implFnName Syntax.destroyTrait D.head Syntax.destroyFn)).map (·, 1)).toList
                   trait := Syntax.destroyTrait } : ImplE)))
+    destroysAt := firstOf (t.destroys.map fun D =>
+      let dictName := Syntax.implDictName Syntax.destroyTrait D.head
+      ((t.names.fn? dictName).getD ⟨dictName, 0, false⟩, D))
     dropsAt := firstOf t.drops
     partsAt := t.drops.foldl (fun m (site, _) =>
       match site.name, site.assign with
@@ -1210,6 +1216,9 @@ structure Copies where
   of those made from what a function is given (`resolveDict`), where the
   checker found them (`TraitInfo.dictTypes`). -/
   types : Std.HashMap Nat (List (String × TypeExpr)) := {}
+  /-- Of the implementations of destroying numbered here, whether each does
+  nothing (`destroysNothing`). -/
+  nothing : Std.HashMap Nat Bool := {}
 
 def internId (f : Syntax.FnName) (ids : List Nat) : StateM Copies Nat := do
   match (← get).pool[(f, ids)]? with

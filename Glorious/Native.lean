@@ -1576,6 +1576,31 @@ where
 /-- How big a function is: its clauses' terms. -/
 def fnSize (F : Fn) : Nat := F.clauses.foldl (fun n c => n + tmSize c.body) 0
 
+
+/-- Where a pattern tests a constructor: the steps to each. -/
+partial def ctorNodes (path : List Step) : Pat → List (List Step)
+  | .ctor tag ps => path :: (ps.zipIdx.map fun (q, k) => ctorNodes (path ++ [(some tag, k)]) q).flatten
+  | _ => []
+
+/-- What a clause's patterns take apart that is in a box of its own (a value
+of a type that holds itself, `Lay.boxed`), freed once what they bind is
+copied out: the clause owns what it is given (the checker lets a value of
+such a type be used once, and not be copied out through a reference), and
+having taken it apart keeps nothing of the box. Not where the body reads
+the argument whole. -/
+def freeTaken (P : Prog) (F : Frame) (c : Clause) : E Unit := do
+  let mut boxes : Array String := #[]
+  for (q, j) in c.pats.zipIdx do
+    if tmUses j c.body then continue
+    for path in ctorNodes [] q do
+      let (p, l) ← follow P (← F.slot j) (← F.lay j).lay path
+      if let .boxed _ := l then
+        let b ← fresh
+        emit s!"{b} = load ptr, ptr {p}, align 8"
+        boxes := boxes.push b
+  for b in boxes do
+    emit s!"call void @glo3_free(ptr {b})"
+
 /-- The computation of a clause, its locals from `n` on. `ret` is what the
 function gives, into `out` where it is an aggregate. -/
 partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm → E Unit
@@ -2216,6 +2241,7 @@ where
         let at_ := np + nc + b
         let (q, _) ← follow P (← Fr.slot v) (← Fr.lay v).lay path
         copyBytes (← Fr.slot at_) q (← Fr.lay at_).size
+      freeTaken P Fr c
       tm P Fr (np + nc + binds.length) ret out c.body
     label s!"{pre}c{G.clauses.length}"
     wrong
@@ -2555,6 +2581,7 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
       let at_ := np + nc + b
       let (q, _) ← follow P (← Fr.slot v) (← Fr.lay v).lay path
       copyBytes (← Fr.slot at_) q (← Fr.lay at_).size
+    freeTaken P Fr c
     tm P Fr (np + nc + binds.length) s.ret "%out" c.body
   label s!"clause{F.clauses.length}"
   wrong

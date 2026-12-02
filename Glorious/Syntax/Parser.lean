@@ -679,6 +679,14 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
     | _, _ => false
   unless known do
     failAt s!"`#[{name}]` is not known: `#[non_exhaustive]`, `#[repr(C)]`, `#[repr(transparent)]` and `#[export_name = \"..\"]` are"
+  -- (The calls written for it are numbered from where it is, as a
+  -- literal's are, apart from the numbers of what is written: a generic
+  -- one is given how to destroy what it is generic in.)
+  let base := (← read).base
+  let opened ← get
+  let numbered := fun (offset : Nat) =>
+    if opened < 100000 then base + opened + 700000 + offset
+    else 900000000000000000 + (base / 1000000) * 10000000000 + opened * 100 + offset
   let items ← next
   let subject := items.findSome? fun item =>
     let item := match item with
@@ -704,22 +712,23 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
       let names := (plain.findSome? fun
         | .fieldNames owner names _ => if owner == n && !names.isEmpty then some names else none
         | _ => none)
-      let call1 := fun (f : String) (x : Flat.Gen.Expr) => Flat.Gen.Expr.call 0 (.name none (.text f)) [x]
+      let call1 := fun (f : String) (id : Nat) (x : Flat.Gen.Expr) => Flat.Gen.Expr.call id (.name none (.text f)) [x]
       -- How a field lies in memory: its bytes, how a value of it is made
       -- the bits there, how the bits are made a value of it, and how they
       -- are read (so many bits, without a sign if below zero).
-      let rec lies (fuel : Nat) : TypeExpr → Option (Nat × (Flat.Gen.Expr → Flat.Gen.Expr) × (Flat.Gen.Expr → Flat.Gen.Expr) × Int)
-        | .name "i64" [] => some (8, id, id, 64)
+      -- (Each made into a call numbered as it is given.)
+      let rec lies (fuel : Nat) : TypeExpr → Option (Nat × (Nat → Flat.Gen.Expr → Flat.Gen.Expr) × (Nat → Flat.Gen.Expr → Flat.Gen.Expr) × Int)
+        | .name "i64" [] => some (8, fun _ x => x, fun _ x => x, 64)
         | .name "f64" [] => some (8, call1 "f64_bits", call1 "f64_of", 64)
         | .name "f32" [] => some (4, call1 "f32_bits", call1 "f32_of", -32)
         | .name "%prelude::Ptr" [_] =>
-          some (8, fun x => .proj x 0, fun r => call1 "Ptr" r, -64)
+          some (8, fun _ x => .proj x 0, call1 "Ptr", -64)
         | .name "%prelude::PtrMut" [_] =>
-          some (8, fun x => .proj x 0, fun r => call1 "PtrMut" r, -64)
+          some (8, fun _ x => .proj x 0, call1 "PtrMut", -64)
         | .name t [] =>
           match scalars.lookup t, cTypes.lookup (lastSegment t), fuel with
           -- (A whole number's bits are itself, of its type.)
-          | some (some w), _, _ => some (w.natAbs / 8, id, id, w)
+          | some (some w), _, _ => some (w.natAbs / 8, fun _ x => x, fun _ x => x, w)
           | _, some as, fuel + 1 => lies fuel (.name as [])
           | _, _, _ => none
         | _ => none
@@ -729,7 +738,7 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
         -- the whole a multiple of the largest.
         let mut at_ : Nat := 0
         let mut most : Nat := 1
-        let mut places : Array (Nat × (Flat.Gen.Expr → Flat.Gen.Expr) × (Flat.Gen.Expr → Flat.Gen.Expr) × Int × Nat) := #[]
+        let mut places : Array (Nat × (Nat → Flat.Gen.Expr → Flat.Gen.Expr) × (Nat → Flat.Gen.Expr → Flat.Gen.Expr) × Int × Nat) := #[]
         for l in laid do
           if let some (size, into, back, how) := l then
             at_ := (at_ + size - 1) / size * size
@@ -737,17 +746,20 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
             at_ := at_ + size
             most := max most size
         let size := (at_ + most - 1) / most * most
-        let place := fun (off : Nat) =>
-          .call 0 (.name none (.text "int_add")) [.name none (.text "%at"), call1 "usize_of" (.int off)]
+        -- (The calls of field `k`'s write numbered from `8 * k`, of its read
+        -- from `8 * k + 4`.)
+        let place := fun (off first : Nat) =>
+          .call (numbered first) (.name none (.text "int_add")) [.name none (.text "%at"), call1 "usize_of" (numbered (first + 1)) (.int off)]
         let vars := (List.range fields.length).map fun i => s!"%f{i}"
         let taken : Pattern := match names with
           | some ns =>
             .ctor (.text n) none (.marked .record [] :: (ns.zip vars).map fun (f, v) => .marked (.field f) [.var (.text v)])
           | none => .ctor (.text n) none (vars.map (Pattern.var ∘ .text))
-        let writes : List Flat.Gen.Stmt := (places.toList.zip vars).map fun ((off, into, _, _, bytes), v) =>
-          .expr (.call 0 (.name none (.text "ptr_write")) [place off, .int (8 * bytes), into (.name none (.text v))])
-        let reads : List Flat.Gen.Expr := places.toList.map fun (off, _, back, how, _) =>
-          back (.call 0 (.name none (.text "ptr_read")) [place off, .int how])
+        let writes : List Flat.Gen.Stmt := ((places.toList.zip vars).zipIdx).map fun (((off, into, _, _, bytes), v), k) =>
+          .expr (.call (numbered (8 * k + 2)) (.name none (.text "ptr_write"))
+            [place off (8 * k), .int (8 * bytes), into (numbered (8 * k + 3)) (.name none (.text v))])
+        let reads : List Flat.Gen.Expr := (places.toList.zipIdx).map fun ((off, _, back, how, _), k) =>
+          back (numbered (8 * k + 7)) (.call (numbered (8 * k + 6)) (.name none (.text "ptr_read")) [place off (8 * k + 4), .int how])
         let built : Flat.Gen.Expr := match names with
           | some ns =>
             .call 0 (.name none (.text n))
@@ -756,7 +768,7 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
         let self := TypeExpr.name n []
         let usize := TypeExpr.name "usize" []
         made := [
-          Item.fnOf s!"{n}::c_size" [] (some usize) [.mk [] [.expr (call1 "usize_of" (.int size))]],
+          Item.fnOf s!"{n}::c_size" [] (some usize) [.mk [] [.expr (call1 "usize_of" (numbered (8 * fields.length)) (.int size))]],
           Item.fnOf s!"{n}::c_write" [some self, some usize] (some (.tuple []))
             [.mk [taken, .var (.text "%at")] (writes ++ [.expr (.tuple [])])],
           .unsafeFn s!"{n}::c_write",

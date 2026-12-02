@@ -1109,9 +1109,9 @@ def nilTrait : String := "NilRepresented"
 def destroyFn : String := "%destroy"
 
 /-- The types every program can destroy that no program declares: `i64`,
-callables, references, the scalars and tuples of up to 16 (`Check.declareTraits`). -/
+callables, references, the scalars and tuples of up to 64 (`Check.declareTraits`). -/
 def destroyHeads : List Traits.Head :=
-  [.named "i64", .callable, .reference] ++ scalars.map (fun (n, _) => .named n) ++ (List.range 17).map .tuple
+  [.named "i64", .callable, .reference] ++ scalars.map (fun (n, _) => .named n) ++ (List.range 65).map .tuple
 
 /-- The names of how `head`'s values are destroyed: the implementation's
 value and function, and the elaborator's functions (`destroyFromName`,

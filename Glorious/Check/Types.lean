@@ -1248,11 +1248,6 @@ structure St where
   `L` is a type parameter): by its variable, the lifetimes it was asked at.
   It may hold whatever they borrow. -/
   gatHolds : Array (Nat × List Nat) := #[]
-  /-- A program in which some type has `Drop`: values are destroyed where
-  they are let go, each type by its own function, and a function is given
-  how to destroy the types it is generic in. Without `Drop` anywhere there
-  is nothing to do and none of it is there. -/
-  dropMode : Bool := false
   /-- How many `Drop`s have been asked for, to name each. -/
   dropAsked : Nat := 0
   /-- What was refused, where only what can be found is asked (`lenient`). -/

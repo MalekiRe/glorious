@@ -1227,23 +1227,23 @@ def withTable (s : St) (modules : Syntax.ModuleInfo) : St :=
 blocks: which take an argument they do not name, and for each that is handed a
 block which was not run, the identity of that block if it can only be one. The
 elaborator then lets those two share what they capture. -/
-def checkProgram (items : List Syntax.Item) (modules : Syntax.ModuleInfo := {}) (drops : Bool := false) :
+def checkProgram (items : List Syntax.Item) (modules : Syntax.ModuleInfo := {}) :
     Except String Elab.Blocks := do
   let action : M Elab.Blocks := do
     modify fun s => { withTable s modules with modules }
     let _ ← checkItems items
     finish
-  let (blocks, _) ← (action.runE { dropMode := drops }).mapError (·.render)
+  let (blocks, _) ← (action.runE {}).mapError (·.render)
   pure blocks
 
 /-- What is known once some items are checked: for a program that is checked
 after them, against what they declare. -/
-def checkFirst (items : List Syntax.Item) (modules : Syntax.ModuleInfo := {}) (drops : Bool := false) :
+def checkFirst (items : List Syntax.Item) (modules : Syntax.ModuleInfo := {}) :
     Except String St := do
   let action : M Unit := do
     modify fun s => { withTable s modules with modules }
     let _ ← checkItems items
-  let (_, st) ← (action.runE { dropMode := drops }).mapError (·.render)
+  let (_, st) ← (action.runE {}).mapError (·.render)
   pure st
 
 /-- Check a program's units, each a module, in the order given, which has a

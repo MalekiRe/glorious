@@ -1242,7 +1242,8 @@ def onceBy (visiting : List String) (t : Ty) : M (Option String) :=
 
 /-- A type whose values have a `drop` of their own to run, or hold one that
 has: the name of the first such type found. A callable holds what it has
-taken hold of. -/
+taken hold of. A type that holds itself is kept in a box of its own, which
+destroying a value of it frees, as Rust's `Box` has a `drop`. -/
 partial def tyHasDrop (visiting : List String) (t : Ty) : M (Option String) :=
   walkTy dropDecl (fun visiting cap => do
     let some edges ← unseenEdges cap | return none
@@ -1253,6 +1254,7 @@ partial def tyHasDrop (visiting : List String) (t : Ty) : M (Option String) :=
     -- (A handle, said to be used any number of times, is never destroyed:
     -- what it names is not looked into.)
     (stop := usedAnyNumber)
+    (atData := fun h args => do pure (if ← holdsItself h args then some (bareName h.name) else none))
 
 def checkDups (dups : Array (Ty × Syntax.Said)) : M Unit := do
   for (t, why) in dups do

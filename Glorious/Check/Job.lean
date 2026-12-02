@@ -107,7 +107,7 @@ def putOut (a : St) (d : JobOut) : St :=
   { restorePart9 (restorePart8 (restorePart7 (restorePart6 (restorePart5 (restorePart4 (restorePart3 (restorePart2 (restorePart1 (restorePart0 b s) s) s) s) s) s) s) s) s) s with
     assocUses,
     brands := max a.brands b.brands, anyMust := a.anyMust || b.anyMust, modules := a.modules,
-    shapes := a.shapes || b.shapes, patterned := a.patterned || b.patterned, dropMode := a.dropMode,
+    shapes := a.shapes || b.shapes, patterned := a.patterned || b.patterned,
     dropAsked := max a.dropAsked b.dropAsked, implsByBase, implsByHead, at_ := a.at_,
     -- (Found again from the block captures put together.)
     blockRoots := {}, blockRootsAt := 0
