@@ -19,7 +19,11 @@ static TABLES: OnceLock<Tables> = OnceLock::new();
 struct Io {
     input: VecDeque<i64>,
     out: BufWriter<io::Stdout>,
-    line: String,
+}
+
+thread_local! {
+    /// The line being written, by each thread: written out whole.
+    static LINE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
 static IO: Mutex<Option<Io>> = Mutex::new(None);
@@ -77,7 +81,7 @@ pub unsafe extern "C" fn glo3_start(
             return 64;
         }
     };
-    *IO.lock().expect("the runtime's output") = Some(Io { input, out: BufWriter::new(io::stdout()), line: String::new() });
+    *IO.lock().expect("the runtime's output") = Some(Io { input, out: BufWriter::new(io::stdout()) });
     let run = std::thread::Builder::new().stack_size(1 << 30).spawn(move || entry());
     match run.map(|t| t.join()) {
         Ok(Ok(())) => {
@@ -234,16 +238,14 @@ pub unsafe extern "C" fn glo3_read(out: *mut i64) {
 #[no_mangle]
 pub extern "C" fn glo3_char(code: i64) {
     let c = u32::try_from(code).ok().and_then(char::from_u32).unwrap_or('\u{FFFD}');
-    with_io(|io| io.line.push(c));
+    LINE.with(|l| l.borrow_mut().push(c));
 }
 
 /// Host operation 22: the line being written, ended.
 #[no_mangle]
 pub extern "C" fn glo3_line() {
-    with_io(|io| {
-        let line = std::mem::take(&mut io.line);
-        writeln!(io.out, "{line}").expect("cannot write to standard output");
-    });
+    let line = LINE.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    with_io(|io| writeln!(io.out, "{line}").expect("cannot write to standard output"));
 }
 
 /// The floating-point operations the code leaves to the runtime, as the
@@ -623,4 +625,164 @@ pub extern "C" fn glo3_cancel_callable(env: *mut u8) -> bool {
 #[no_mangle]
 pub extern "C" fn glo3_flush() {
     with_io(|io| io.out.flush().expect("cannot write to standard output"));
+}
+
+/// Cells more than one holder reaches (host operations 6, 7, 8): the bytes
+/// of what each holds, by number. Taking from an empty one waits while a
+/// thread that may fill it runs, and goes wrong when none can (as the VM's
+/// `Heap`).
+struct Cells {
+    cells: Vec<Option<Box<[u8]>>>,
+    /// How many threads run the program, and how many of them wait.
+    threads: usize,
+    waiting: usize,
+}
+
+static CELLS: Mutex<Cells> = Mutex::new(Cells { cells: Vec::new(), threads: 1, waiting: 0 });
+static FILLED: std::sync::Condvar = std::sync::Condvar::new();
+
+fn cells() -> std::sync::MutexGuard<'static, Cells> {
+    CELLS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Host operation 6: a new cell holding the `size` bytes at `at`; its number.
+///
+/// # Safety
+/// `at` holds `size` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn glo3_heap_new(at: *const u8, size: i64) -> i64 {
+    // SAFETY: as the caller says.
+    let held = unsafe { bytes(at, size) }.into();
+    let mut c = cells();
+    c.cells.push(Some(held));
+    (c.cells.len() - 1) as i64
+}
+
+/// Host operation 7: what cell `at` holds, moved to `out` (`size` bytes); the
+/// cell empty until it is put back.
+///
+/// # Safety
+/// `out` has room for `size` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn glo3_heap_take(at: i64, out: *mut u8, size: i64) {
+    let mut c = cells();
+    loop {
+        let Some(slot) = usize::try_from(at).ok().and_then(|i| c.cells.get_mut(i)) else { glo3_wrong() };
+        if let Some(held) = slot.take() {
+            drop(c);
+            FILLED.notify_all();
+            let n = held.len().min(size.max(0) as usize);
+            // SAFETY: as the caller says.
+            unsafe { std::ptr::copy_nonoverlapping(held.as_ptr(), out, n) };
+            return;
+        }
+        // (Empty: another thread may fill it, unless every other one waits
+        // too.)
+        if c.waiting + 1 >= c.threads {
+            drop(c);
+            glo3_wrong()
+        }
+        c.waiting += 1;
+        c = FILLED.wait(c).unwrap_or_else(|e| e.into_inner());
+        c.waiting -= 1;
+    }
+}
+
+/// Host operation 8: cell `at` made to hold the `size` bytes at `from`.
+///
+/// # Safety
+/// `from` holds `size` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn glo3_heap_put(at: i64, from: *const u8, size: i64) {
+    // SAFETY: as the caller says.
+    let held = unsafe { bytes(from, size) }.into();
+    let mut c = cells();
+    let Some(slot) = usize::try_from(at).ok().and_then(|i| c.cells.get_mut(i)) else { glo3_wrong() };
+    *slot = Some(held);
+    drop(c);
+    FILLED.notify_all();
+}
+
+/// Host operation 10: a thread is to start that C is about to start: counted
+/// from now, so that one waiting for what it will fill waits for it.
+#[no_mangle]
+pub extern "C" fn glo3_heap_coming() {
+    cells().threads += 1;
+}
+
+/// What C calls when it calls a callable of the program's: the module's
+/// adapter for the callable's arity (`Native`: `@glo3_adapt{n}`, which calls
+/// the code with the captures and gives back what it gives, or -1 where it
+/// unwound), the callable, and the thread that made it.
+struct Callback {
+    adapt: unsafe extern "C" fn(*const u8, *const u8, u64, u64, u64, u64, u64, *mut bool) -> u64,
+    code: *const u8,
+    env: *const u8,
+    owner: std::thread::ThreadId,
+}
+
+/// # Safety
+/// Called by the code `glo3_callback` writes.
+unsafe extern "C" fn called_back(ctx: *const Callback, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
+    // SAFETY: the code is given the callback it was written for.
+    let cb = unsafe { &*ctx };
+    let mut unwound = false;
+    // SAFETY: the adapter is the module's, for the callable's arity.
+    let r = unsafe { (cb.adapt)(cb.code, cb.env, a, b, c, d, e, &mut unwound) };
+    let other = std::thread::current().id() != cb.owner;
+    if other {
+        // (A thread C started: it ran, counted, from `glo3_heap_coming`.)
+        glo3_flush();
+        cells().threads -= 1;
+        FILLED.notify_all();
+    }
+    if unwound {
+        // C cannot be told: there is nowhere to go on from.
+        glo3_flush();
+        if other {
+            eprintln!("the program went wrong in a thread C started");
+        } else {
+            eprintln!("the program went wrong in a function C called");
+        }
+        std::process::exit(2);
+    }
+    r
+}
+
+/// Host operation 5: the address of code C can call with up to five whole
+/// numbers, which runs the callable (`code`, `env`) with them through
+/// `adapt` and gives back the whole number it gives. Neither the code nor the
+/// callable is ever let go of.
+///
+/// # Safety
+/// `adapt` is the module's adapter for the callable's arity.
+#[no_mangle]
+pub unsafe extern "C" fn glo3_callback(
+    adapt: unsafe extern "C" fn(*const u8, *const u8, u64, u64, u64, u64, u64, *mut bool) -> u64,
+    code: *const u8,
+    env: *const u8,
+) -> u64 {
+    extern "C" {
+        fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+    }
+    let ctx = Box::into_raw(Box::new(Callback { adapt, code, env, owner: std::thread::current().id() }));
+    // The values C gives move over by one, the first becomes `ctx`, and
+    // `called_back` is jumped to: mov r9, r8; mov r8, rcx; mov rcx, rdx;
+    // mov rdx, rsi; mov rsi, rdi; mov rdi, ctx; mov rax, called_back; jmp rax.
+    let mut code: Vec<u8> = vec![
+        0x4D, 0x89, 0xC1, 0x49, 0x89, 0xC8, 0x48, 0x89, 0xD1, 0x48, 0x89, 0xF2, 0x48, 0x89, 0xFE, 0x48, 0xBF,
+    ];
+    code.extend_from_slice(&(ctx as u64).to_le_bytes());
+    code.extend_from_slice(&[0x48, 0xB8]);
+    code.extend_from_slice(&(called_back as *const () as u64).to_le_bytes());
+    code.extend_from_slice(&[0xFF, 0xE0]);
+    // SAFETY: a page of its own, readable, writable and executable.
+    unsafe {
+        let page = mmap(std::ptr::null_mut(), 4096, 7, 0x22, -1, 0);
+        if page as isize == -1 {
+            glo3_wrong()
+        }
+        std::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len());
+        page as u64
+    }
 }

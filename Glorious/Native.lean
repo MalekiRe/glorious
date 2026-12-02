@@ -336,6 +336,24 @@ abbrev Step := Option Nat × Nat
 
 def steps (path : List Nat) : List Step := path.map (none, ·)
 
+/-- The layout the steps lead to from one of `l`, where some value of it has
+the fields (in a value of several constructors, by any of those that have
+each field, which have to lead to the same). -/
+partial def stepsLay (P : Prog) (l : Lay) : List Step → Option Lay
+  | [] => some l
+  | (built, i) :: rest =>
+    match l with
+    | .boxed k => (P.boxes.find? (·.1 == k)).bind fun (_, bl) => stepsLay P bl.lay ((built, i) :: rest)
+    | .fields _ fs => (fs[i]?).bind fun (_, fl) => stepsLay P fl rest
+    | .tagged cs =>
+      match built with
+      | some tag => ((cs.lookup tag).bind (·[i]?)).bind fun (_, fl) => stepsLay P fl rest
+      | none =>
+        match (cs.filterMap fun (_, fs) => (fs[i]?).bind fun (_, fl) => stepsLay P fl rest).eraseDups with
+        | [one] => some one
+        | _ => none
+    | _ => none
+
 /-- The address and layout of the field `path` leads to in what is at `p`
 laid out as `l` (through boxes; in a value of several constructors, the
 field of the one the step says, or that its tag says). -/
@@ -360,7 +378,35 @@ partial def follow (P : Prog) (p : String) (l : Lay) : List Step → E (String �
         | [] => throw s!"no field {i} in {l.show}"
         | (off, fl) :: others =>
           unless others.all (·.2 == fl) do
-            unsupported s!"a field of one of several constructors not tested ({l.show})"
+            -- (Fields laid out otherwise: the rest followed in each
+            -- constructor's, where it leads somewhere, to where they all
+            -- lead; by its tag, the address kept in a slot; in another
+            -- constructor, wrong.)
+            let some final := stepsLay P l ((none, i) :: rest)
+              | unsupported s!"a field of one of several constructors not tested ({l.show})"
+            let at_slot ← fresh "field"
+            modify fun st => { st with entry := st.entry.push s!"  {at_slot} = alloca [8 x i8], align 8" }
+            let tag ← fresh
+            emit s!"{tag} = load i8, ptr {p}, align 1"
+            let done ← freshLabel "reached"
+            let none_ ← freshLabel "notthere"
+            let mut arms : List (Nat × Nat × Lay × String) := []
+            for ((_, fs), k) in cs.zipIdx do
+              if let some (o, cfl) := fs[i]? then
+                if stepsLay P cfl rest == some final then
+                  arms := arms ++ [(k, o, cfl, ← freshLabel "ctor")]
+            emit s!"switch i8 {tag}, label %{none_} [{" ".intercalate (arms.map fun (k, _, _, lbl) => s!"i8 {k}, label %{lbl}")}]"
+            label none_
+            wrong
+            for (_, o, cfl, lbl) in arms do
+              label lbl
+              let (q, _) ← follow P (← at_ p o) cfl rest
+              emit s!"store ptr {q}, ptr {at_slot}, align 8"
+              emit s!"br label %{done}"
+            label done
+            let q ← fresh
+            emit s!"{q} = load ptr, ptr {at_slot}, align 8"
+            return (q, final)
           if others.all (·.1 == off) then follow P (← at_ p off) fl rest
           else
             let tag ← fresh
@@ -1184,6 +1230,63 @@ where
       pure v
     | _ => pure "-1"
 
+/-- The constructor of what the steps lead to from `p` laid out as `l`; at
+a step into one of several constructors not said, of the one the value's
+tag says, each followed on its own way (where the rest does not lead
+anywhere in one, -1: tests of a pattern are all asked before any is
+looked at). -/
+partial def tagAt (P : Prog) (p : String) (l : Lay) : List Step → E String
+  | [] => tagOf P p l
+  | (built, i) :: rest => do
+    match l with
+    | .boxed k => tagAt P (← unbox p) (← boxLaid P k).lay ((built, i) :: rest)
+    | .fields _ fs =>
+      let some (off, fl) := fs[i]? | throw s!"no field {i} in {l.show}"
+      tagAt P (← at_ p off) fl rest
+    | .tagged cs =>
+      match built with
+      | some tag =>
+        let some (off, fl) := (cs.lookup tag).bind (·[i]?) | throw s!"no field {i} of {tag} in {l.show}"
+        tagAt P (← at_ p off) fl rest
+      | none =>
+        let arms := cs.zipIdx.filterMap fun ((_, fs), k) => (fs[i]?).bind fun (o, fl) =>
+          (stepsLay P fl rest).map fun _ => (k, o, fl)
+        let slot ← fresh "tag"
+        modify fun st => { st with entry := st.entry.push s!"  {slot} = alloca [8 x i8], align 8" }
+        let b ← fresh
+        emit s!"{b} = load i8, ptr {p}, align 1"
+        let done ← freshLabel "tagged"
+        let none_ ← freshLabel "notthere"
+        let labels ← arms.mapM fun _ => freshLabel "ctor"
+        emit s!"switch i8 {b}, label %{none_} [{" ".intercalate ((arms.zip labels).map fun ((k, _, _), lbl) => s!"i8 {k}, label %{lbl}")}]"
+        -- (Not there: no constructor's, as asked of a value that is not
+        -- data.)
+        label none_
+        emit s!"store i64 -1, ptr {slot}, align 8"
+        emit s!"br label %{done}"
+        for ((_, o, fl), lbl) in arms.zip labels do
+          label lbl
+          let v ← tagAt P (← at_ p o) fl rest
+          emit s!"store i64 {v}, ptr {slot}, align 8"
+          emit s!"br label %{done}"
+        label done
+        let v ← fresh
+        emit s!"{v} = load i64, ptr {slot}, align 8"
+        pure v
+    | _ => throw s!"a field of what is not data ({l.show})"
+
+/-- Where what a cell is to hold is, and its size: a local's slot, or a
+number's (of 8 bytes, as a cell of numbers is read). -/
+def heldAt (F : Frame) (a : Atom) : E (String × Nat) := do
+  match a with
+  | .var v => pure (← F.slot v, (← F.lay v).size)
+  | .int k =>
+    let il : Laid := ⟨.int 8 true, 8, 8⟩
+    let q ← fresh "held"
+    modify fun st => { st with entry := st.entry.push s!"  {q} = alloca [8 x i8], align 8" }
+    storeInt q il.lay s!"{k}" "i64"
+    pure (q, 8)
+
 /-- A memory operation, its result written to slot `p` of layout `l`. -/
 def memOp (P : Prog) (F : Frame) (op : MemOp) (args : List Atom) (p : String) (l : Laid) : E Unit := do
   match op, args with
@@ -1203,8 +1306,7 @@ def memOp (P : Prog) (F : Frame) (op : MemOp) (args : List Atom) (p : String) (l
     let path ← path.mapM fun a => match a with
       | .int i => pure i.toNat
       | .var _ => unsupported "a tag asked through a place not written"
-    let (q, ql) ← follow P (← refOf F r) fl (steps path)
-    storeInt p l.lay (← tagOf P q ql) "i64"
+    storeInt p l.lay (← tagAt P (← refOf F r) fl (steps path)) "i64"
   | .focusL fl, r :: i :: rest =>
     let base ← refOf F r
     let (base, fl) ← match fl with
@@ -1564,6 +1666,39 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
     | 14, [a] => put F p l a
     | 21, [a] => emit s!"call void @glo3_char(i64 {← intAtom F a "i64"})"
     | 22, [] => emit "call void @glo3_line()"
+    | 5, [.var f, .int n] =>
+      -- (Code C calls, written when the program runs, `glo3_callback`: the
+      -- callable called through the adapter for its arity.)
+      let s ← F.slot f
+      let code ← fresh
+      emit s!"{code} = load ptr, ptr {s}, align 8"
+      let env ← loadEnv s
+      let a ← fresh
+      emit s!"{a} = call i64 @glo3_callback(ptr @glo3_adapt{n}, ptr {code}, ptr {env})"
+      storeInt p l.lay a "i64"
+    | 6, [v, _] =>
+      let (q, size) ← heldAt F v
+      let c ← fresh
+      emit s!"{c} = call i64 @glo3_heap_new(ptr {q}, i64 {size})"
+      storeInt p l.lay c "i64"
+    | 7, [cell, _] => emit s!"call void @glo3_heap_take(i64 {← intAtom F cell "i64"}, ptr {p}, i64 {l.size})"
+    | 8, [cell, v, _] =>
+      let (q, size) ← heldAt F v
+      emit s!"call void @glo3_heap_put(i64 {← intAtom F cell "i64"}, ptr {q}, i64 {size})"
+    | 10, [] => emit "call void @glo3_heap_coming()"
+    | 9, [.var f, i] =>
+      -- (Character `i` of the name of the function a callable is of, by its
+      -- code, `@glo3_fn_name_at`; the callable back.)
+      match l.lay with
+      | .fields _ [(o0, cl), (o1, _)] =>
+        let s ← F.slot f
+        let code ← fresh
+        emit s!"{code} = load ptr, ptr {s}, align 8"
+        let c ← fresh
+        emit s!"{c} = call i64 @glo3_fn_name_at(ptr {code}, i64 {← intAtom F i "i64"})"
+        storeInt (← at_ p o0) cl c "i64"
+        copyBytes (← at_ p o1) s (← F.lay f).size
+      | _ => throw s!"a function's name laid out as {l.lay.show}"
     | _, _ => unsupported s!"host operation {id}"
     tm P F (n + 1) ret out body
   | .mem op args body => do
@@ -2503,6 +2638,35 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
       emit s!"ret i1 {u}"
       let st ← get
       out := out ++ #["define internal fastcc i1 @glo3_drop_callable(ptr %code, ptr %env) {"] ++ st.lines.take 1 ++ st.entry ++ st.lines.drop 1 ++ #["}", ""]
+    -- (How C calls a callable of so many whole numbers that gives one,
+    -- `glo3_callback`: told where it unwound.)
+    for n in List.range 6 do
+      let ps := (List.range n).map (s!"i64 %a{·}")
+      out := out ++ #[s!"define internal i64 @glo3_adapt{n}(ptr %code, ptr %env, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, ptr %unwound) \{",
+        s!"  %r = call fastcc \{i1, i64} %code({", ".intercalate ("ptr %env" :: ps)})",
+        "  %u = extractvalue {i1, i64} %r, 0", "  %b = zext i1 %u to i8", "  store i8 %b, ptr %unwound, align 1",
+        "  %v = extractvalue {i1, i64} %r, 1", "  ret i64 %v", "}", ""]
+    -- (Character `i` of the name of the function code is of, each copy its
+    -- function's; -1 past its end, and for code of no function named.)
+    let named := (p.fns.toList.zipIdx.filterMap fun (_, fi) =>
+        let n := (p.names[fi]?).getD ""
+        if n.isEmpty || (p.sigs[fi]?).join.isNone then none else some (s!"@f{fi}", n)) ++
+      ((← get).keys.toList.zipIdx.filterMap fun ((fi, spec), k) =>
+        let n := (p.names[fi]?).getD ""
+        if n.isEmpty || spec.isEmpty then none else some (s!"@c{k}", n))
+    out := out.push "define internal i64 @glo3_fn_name_at(ptr %code, i64 %i) {"
+    out := out.push "entry:"
+    for ((code, n), j) in named.zipIdx do
+      let cs := n.toList.map (·.toNat)
+      out := out ++ #[s!"  %is{j} = icmp eq ptr %code, {code}", s!"  br i1 %is{j}, label %name{j}, label %next{j}", s!"name{j}:",
+        s!"  %in{j} = icmp ult i64 %i, {cs.length}", s!"  br i1 %in{j}, label %char{j}, label %past", s!"char{j}:",
+        s!"  %at{j} = getelementptr inbounds [{cs.length} x i32], ptr @fn_name{j}, i64 0, i64 %i",
+        s!"  %c{j} = load i32, ptr %at{j}, align 4", s!"  %w{j} = zext i32 %c{j} to i64", s!"  ret i64 %w{j}", s!"next{j}:"]
+    out := out ++ #["  br label %past", "past:", "  ret i64 -1", "}"]
+    for ((_, n), j) in named.zipIdx do
+      let cs := n.toList.map (·.toNat)
+      out := out.push s!"@fn_name{j} = private unnamed_addr constant [{cs.length} x i32] [{", ".intercalate (cs.map (s!"i32 {·}"))}]"
+    out := out.push ""
     -- The entry: the program's function called, what it gives shown.
     let some s := (p.sigs[entry]?).join | throw "main has no signature"
     modify fun st => { st with lines := #[], fresh := 0 }
@@ -2558,6 +2722,11 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     "declare i64 @glo3_op()",
     "declare ptr @glo3_payload()",
     "declare ptr @glo3_fiber_new(ptr, ptr)",
+    "declare i64 @glo3_callback(ptr, ptr, ptr)",
+    "declare i64 @glo3_heap_new(ptr, i64)",
+    "declare void @glo3_heap_take(i64, ptr, i64)",
+    "declare void @glo3_heap_put(i64, ptr, i64)",
+    "declare void @glo3_heap_coming()",
     "declare ptr @glo3_fiber_data(ptr)",
     "declare i64 @glo3_fiber_run(ptr, ptr)",
     "declare void @glo3_fiber_finish(ptr, i1) noreturn",
