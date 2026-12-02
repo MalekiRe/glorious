@@ -16248,13 +16248,41 @@ fn main() -> i64 { let v = std::vec::range(0, 6); *bad(&v, 2) }
 #### expect
 error: 2:79: in `bad`: `w` could be used after its block has ended: something that uses it is the block's result
 #### case
-#### A callable for references of any lifetime handed on twice: each time
-#### fitted apart from what it is, so neither keeps what the other gives it.
-fn a(f: fn(&i64) -> Bool) -> Bool { f(&1) }
-fn both(f: fn(&i64) -> Bool) -> i64 { let p = a(f); let q = a(f); if(p and { q }) { 1 } else { 0 } }
+#### A callable for references of any lifetime lent twice: each time fitted
+#### apart from what it is, so neither keeps what the other gives it.
+fn a(f: &fn(&i64) -> Bool) -> Bool { (*f)(&1) }
+fn both(f: fn(&i64) -> Bool) -> i64 { let p = a(&f); let q = a(&f); if(p and { q }) { 1 } else { 0 } }
 fn main() -> i64 { both(fn(u) { *u == 1 }) + both(fn(u) { *u == 2 }) }
 #### expect
 1
+#### case
+#### A callable is moved, not copied: given away twice is refused.
+fn a(f: fn(&i64) -> Bool) -> Bool { f(&1) }
+fn both(f: fn(&i64) -> Bool) -> i64 { let p = a(f); let q = a(f); if(p and { q }) { 1 } else { 0 } }
+fn main() -> i64 { both(fn(u) { *u == 1 }) }
+#### expect
+error: in `both`: `f` is given away more than once, but a callable is moved, not copied (what takes it destroys what it captured): give it to one place, and lend it, `&f`, where it is only called
+#### case
+#### A callable called after it is given away is refused; called before, it is
+#### not.
+fn adder(n: i64) -> fn(i64) -> i64 { { x => x + n } }
+fn keep(f: fn(i64) -> i64) -> i64 { f(0) }
+fn main() -> i64 { let f = adder(3); let a = f(1); keep(f) + a }
+#### expect
+7
+#### case
+fn adder(n: i64) -> fn(i64) -> i64 { { x => x + n } }
+fn keep(f: fn(i64) -> i64) -> i64 { f(0) }
+fn main() -> i64 { let f = adder(3); let g = keep(f); f(1) + g }
+#### expect
+error: 3:20: in `main`: `f` is called after it is given away (a callable is moved, not copied): call it before, or lend it, `&f`
+#### case
+#### Closures that outlive their frame, made one for each element (`std::iter`'s
+#### streams), each freed where it is given up.
+use std::iter;
+fn main() -> i64 { iter::sum(iter::take(iter::map(iter::iterate(1, { n => n + 1 }), { n => n * n }), 50)) }
+#### expect
+42925
 #### case
 #### What nothing decides, in a function general in something, where a
 #### callable literal made at several types is called with it: `()`.
@@ -16324,3 +16352,17 @@ fn noise(k: i64) -> i64 { let a = [k, k, k, k, k, k, k, k, k, k, k, k]; a[0] + a
 fn main() -> i64 { let f = make(3, 3); let z = noise(5); f() + z }
 #### expect
 63
+#### case
+#### An operand of a comparison the front end names, in an `if`'s condition:
+#### destroyed when the comparison is done (natively its `Vec`'s memory was
+#### never freed).
+use std::vec::{Vec};
+fn mk(n: i64) -> Vec<i64> { let mut v = Vec::new(); let mut i = 0; while({ i < n }) { v.push(i); i = i + 1 }; v }
+fn main() -> i64 {
+    let a = mk(500);
+    let mut t = 0;
+    if(a == mk(500)) { t = t + 1 } else { () };
+    t
+}
+#### expect
+1

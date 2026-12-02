@@ -334,6 +334,59 @@ end
 
 mutual
 
+/-- Is the callable `x` called after its value is given away (`seen`: it
+was, before)? A call of it gives nothing of it away; a callable that
+mentions it, or anything else that takes it, does. -/
+partial def callAfterValue (b : Body) (x : Ident) (seen : Bool) (e : ExprId) : Bool × Bool :=
+  let branches : Option (ExprId × ExprId × ExprId) := match b.expr e with
+    | .call _ f #[i, other] =>
+      match (b.name? f).map (·.2), b.expr i with
+      | some el, .call _ g #[c, first] => if !el.is Known.else_ then none else if ((b.name? g).map (·.2)).any (·.is Known.if_) then some (c, first, other) else none
+      | _, _ => none
+    | _ => none
+  match branches with
+  | some (c, first, other) =>
+    let (seen, bad) := b.callAfterValue x seen c
+    let (s1, b1) := b.callAfterValue x seen first
+    let (s2, b2) := b.callAfterValue x seen other
+    (s1 || s2, bad || b1 || b2)
+  | none =>
+  match b.expr e with
+  | .name none y => (seen || y == x, false)
+  | .call _ f args | .tailCall _ f args =>
+    match b.expr f with
+    | .name none y =>
+      if y == x then
+        let (seen', bad) := b.callAfterValues x seen args.toList
+        (seen', bad || seen)
+      else b.callAfterValues x seen (f :: args.toList)
+    | _ => b.callAfterValues x seen (f :: args.toList)
+  | .closure _ _ =>
+    let u := b.nameUseExpr false x e
+    (seen || u.valuedInside, false)
+  | .labelScope _ body =>
+    body.foldl (fun (seen, bad) s =>
+      let (seen', bad') := b.callAfterValueStmt x seen s
+      (seen', bad || bad')) (seen, false)
+  | _ => b.foldDirect (fun (seen, bad) e =>
+      let (seen', bad') := b.callAfterValue x seen e
+      (seen', bad || bad')) (seen, false) e
+
+partial def callAfterValues (b : Body) (x : Ident) (seen : Bool) (es : List ExprId) : Bool × Bool :=
+  es.foldl (fun (seen, bad) e =>
+    let (seen', bad') := b.callAfterValue x seen e
+    (seen', bad || bad')) (seen, false)
+
+partial def callAfterValueStmt (b : Body) (x : Ident) (seen : Bool) (s : StmtId) : Bool × Bool :=
+  match b.stmt s with
+  | .let_ _ e | .letMut _ e | .expr e | .defer e => b.callAfterValue x seen e
+  | .located _ _ s => b.callAfterValueStmt x seen s
+  | .assign target e => b.callAfterValues x seen [e, target]
+
+end
+
+mutual
+
 /-- The cleanups written in an expression, at any depth. -/
 partial def defersExpr (b : Body) (e : ExprId) : List StmtId :=
   match b.expr e with

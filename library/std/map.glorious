@@ -153,31 +153,31 @@ fn cut<T, U>(n: Node<T, U>, key: T) -> Node<T, U> where T: Ord, T: Use<[0, *]>, 
 // The map without `key`.
 pub fn remove<T, U>(m: Map<T, U>, key: T) -> Map<T, U> where T: Ord, T: Use<[0, *]>, U: Use<[0, *]> { match(m) { Map(n) => Map(cut(n, key)) } }
 
-fn walk<T, U, V, e: EffectRow>(n: Node<T, U>, init: V, f: fn(V, T, U) -> V / {| e}) -> V / {| e} where V: Use<[1, 1]> {
+fn walk<T, U, V, e: EffectRow>(n: Node<T, U>, init: V, f: &fn(V, T, U) -> V / {| e}) -> V / {| e} where V: Use<[1, 1]> {
     match(n) {
         Leaf => init,
-        Branch(l, k, v, r, _) => walk(r, f(walk(l, init, f), k, v), f)
+        Branch(l, k, v, r, _) => walk(r, (*f)(walk(l, init, f), k, v), f)
     }
 }
 
 // `f(f(init, k0, v0), k1, v1)` and so on, the keys in order: the map given up.
-pub fn fold<T, U, V, e: EffectRow>(m: Map<T, U>, init: V, f: fn(V, T, U) -> V / {| e}) -> V / {| e} where V: Use<[1, 1]> { match(m) { Map(n) => walk(n, init, f) } }
+pub fn fold<T, U, V, e: EffectRow>(m: Map<T, U>, init: V, f: fn(V, T, U) -> V / {| e}) -> V / {| e} where V: Use<[1, 1]> { match(m) { Map(n) => walk(n, init, &f) } }
 
 // As `walk`, each key and what it stands for read where it is.
-fn walk_ref<T, U, V, e: EffectRow>(n: &Node<T, U>, init: V, f: fn(V, &T, &U) -> V / {| e}) -> V / {| e} where V: Use<[1, 1]> {
+fn walk_ref<T, U, V, e: EffectRow>(n: &Node<T, U>, init: V, f: &fn(V, &T, &U) -> V / {| e}) -> V / {| e} where V: Use<[1, 1]> {
     match(n) {
-        &Branch(l, k, v, r, _) => walk_ref(r, f(walk_ref(l, init, f), k, v), f),
+        &Branch(l, k, v, r, _) => walk_ref(r, (*f)(walk_ref(l, init, f), k, v), f),
         _ => init
     }
 }
 
-pub fn len<T, U>(m: &Map<T, U>) -> usize { walk_ref(&m.0, 0, fn(n, k, v) { n + 1 }) }
+pub fn len<T, U>(m: &Map<T, U>) -> usize { let mut count = fn(n, k, v) { n + 1 }; walk_ref(&m.0, 0, &count) }
 pub fn is_empty<T, U>(m: &Map<T, U>) -> Bool { match(&m.0) { &Leaf => true, _ => false } }
 
 // The keys, what they stand for, and both, in order.
-pub fn keys<T, U>(m: &Map<T, U>) -> Vec<T> where T: Use<[0, *]> { walk_ref(&m.0, Vec::new(), fn(out, k, v) { let mut o = out; Vec::push(&mut o, *k); o }) }
-pub fn values<T, U>(m: &Map<T, U>) -> Vec<U> where U: Use<[0, *]> { walk_ref(&m.0, Vec::new(), fn(out, k, v) { let mut o = out; Vec::push(&mut o, *v); o }) }
-pub fn entries<T, U>(m: &Map<T, U>) -> Vec<(T, U)> where T: Use<[0, *]>, U: Use<[0, *]> { walk_ref(&m.0, Vec::new(), fn(out, k, v) { let mut o = out; Vec::push(&mut o, (*k, *v)); o }) }
+pub fn keys<T, U>(m: &Map<T, U>) -> Vec<T> where T: Use<[0, *]> { let mut add = fn(out, k, v) { let mut o = out; Vec::push(&mut o, *k); o }; walk_ref(&m.0, Vec::new(), &add) }
+pub fn values<T, U>(m: &Map<T, U>) -> Vec<U> where U: Use<[0, *]> { let mut add = fn(out, k, v) { let mut o = out; Vec::push(&mut o, *v); o }; walk_ref(&m.0, Vec::new(), &add) }
+pub fn entries<T, U>(m: &Map<T, U>) -> Vec<(T, U)> where T: Use<[0, *]>, U: Use<[0, *]> { let mut add = fn(out, k, v) { let mut o = out; Vec::push(&mut o, (*k, *v)); o }; walk_ref(&m.0, Vec::new(), &add) }
 
 // The map of keys with what each stands for, one after another; a later
 // one wins.

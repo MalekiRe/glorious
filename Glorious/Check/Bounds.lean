@@ -197,10 +197,14 @@ def partsOf (t : Ty) : M (List Ty) := do
 /-- Is there anything to do when a value of this type is destroyed: is it, or
 does it hold, a value of a type with `Drop`? A type being asked about above
 holds nothing more than was seen on the way. -/
-partial def needsDestroying (seen : List TyKey) (t : Ty) : M Bool := do
+partial def needsDestroying (seen : List TyKey) (t : Ty) (callables : Bool := false) : M Bool := do
   match ← find t with
-  | .tuple args => args.anyM (needsDestroying seen)
+  | .tuple args => args.anyM (needsDestroying seen · callables)
   | .fn _ _ _ _ cap =>
+    -- (With `callables`: any, whatever it holds. A callable is moved, not
+    -- copied, and whoever has it last destroys it: its captures, where they
+    -- are in a block of the heap, are freed then.)
+    if callables then return true
     -- A callable that holds something with a `drop` to run: giving it up
     -- runs them. And a resumption: giving it up runs the cleanups of the
     -- computation it suspended.
@@ -231,7 +235,7 @@ partial def needsDestroying (seen : List TyKey) (t : Ty) : M Bool := do
     if ← holdsItself name args then return true
     let key ← tyKey (.con name args)
     if seen.contains key then return false
-    (← partsOf (.con name args)).anyM (needsDestroying (key :: seen))
+    (← partsOf (.con name args)).anyM (needsDestroying (key :: seen) · callables)
   | _ => pure false
 
 /-- The name of the implementation a condition of another comes down to: the
@@ -1031,7 +1035,7 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
           | .ref .. => false
           | .fn .. => false
           | _ => true)
-      unless generic || ((freeTys ty).isEmpty && !hasParam ty && (← needsDestroying [] ty)) do continue
+      unless generic || ((freeTys ty).isEmpty && !hasParam ty && (← needsDestroying [] ty (callables := true))) do continue
     -- A callable is destroyed by giving it up, which is done where nothing
     -- may be performed (a cleanup, or what destroys another callable); and
     -- giving one up is allowed only where what it performs could be.
@@ -1039,7 +1043,7 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
       if !effs.isEmpty && (← needsDestroying [] ty) then
         let name := site.name.shown (← get).body
         throwThe Syntax.Said ((whyAt pos s!"`{name}` is let go here, and giving it up destroys what it holds (a `drop` runs, or the cleanups of the computation it suspended); but it performs operations, and it can be given up only where they could be performed, which is not where it is let go. Call it, or give it up before with `cancel({name})`").ofFn site.owner.name)
-    if (← needsDestroying [] ty) || !(freeTys ty).isEmpty || hasParam ty then
+    if (← needsDestroying [] ty (callables := true)) || !(freeTys ty).isEmpty || hasParam ty then
       let id := 2000000000 + (← get).dropAsked
       modify fun s => { s with dropAsked := s.dropAsked + 1, dropSites := s.dropSites.push (site, id) }
       pending := pending.push { trait := Syntax.destroyKey, ty, call := id, owner := site.owner, pos }

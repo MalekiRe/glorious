@@ -9208,3 +9208,58 @@ map test's 287 KB to 12 KB (two blocks of a `Vec`'s). The places a tree
 insert's program makes a block of the heap for a closure 13 to 1. What is
 left is closures that do outlive their frame: given back (`std::iter`'s
 iterators), kept in a value, given to what is not known.
+
+## A callable is moved, not copied; calling it borrows it
+
+**Decision (user, adding to "A callable's signature says how it is used,
+as Rust's `Fn` traits do").** What `Use` counts of a callable stays as
+recorded: its calls (`Fn` `Use<[0, *]>`, `FnOnce` `Use<[0, 1]>`). Added is
+what that entry listed as Rust's and not ours, calling through a
+reference, and with it that a callable is moved, not copied, as Rust's
+`Box<dyn Fn>` is. Before, a callable could be copied freely, so the block
+of the heap its captures were in when it outlived its frame had no one
+owner and was never freed (`std::iter`'s streams make one for each
+element).
+
+- **Given away at most once on any path, and not called once it has
+  been** (`Check.checkUsesOf`: the count of uses along the paths with its
+  own calls counted as none and with what is given counted as had,
+  `ACtx.callsFree`, `handed`; and `Flat.callAfterValue`). A call of it
+  gives nothing of it away; one given up by its call (a resumption, one
+  that gives away what it captured: `tyOwnsOnce`) is counted as before.
+  Refused: "`f` is given away more than once, but a callable is moved, not
+  copied ... lend it, `&f`, where it is only called", and "`f` is called
+  after it is given away".
+- **Lent: `&fn(..)`, called through, `(*f)(x)`**, as Rust calls `&F`;
+  nothing is copied out (the callee of a call read through a reference is
+  no read of it). A callable lent so is for every lifetime of the
+  references it takes, as one given is (`Group`: `&fn(&T)`).
+- **Where it is let go it is destroyed** (`needsDestroying` with
+  `callables`: of drop sites, captures and a value's parts; not of what a
+  coercion lets go, nor of whether giving one up may perform). Natively a
+  closure's captures that outlive its frame are in a block noted by the
+  runtime (`glo3_env_alloc`), which giving it up frees
+  (`glo3_env_release`, before a fiber is looked for); captures in a slot
+  of a frame are not noted, so are not freed.
+- **Natively, a closure read through a reference is still known**: a
+  cell that holds one of a known copy, which no function writes through
+  (`writtenParams`), is given to its scope's copy that knows it
+  (`refBase` in what a copy knows, `Frame.refKeyOf`), and a read through
+  the reference is of that copy. Without it the library's sort, which now
+  lends its comparator, took 171 ms (29 before); with it 34.
+- The library lends where it used a callable it was given twice:
+  `Vec::sort_by`'s passes, `std::map`'s walks, `std::parse::many`. Measured
+  before deciding: the suite's own programs give away a callable twice in
+  none; the whole library in those five functions.
+- **A comparison's operand the front end names** (`%compared..`, in a
+  block of its own where the comparison is) is destroyed there: its drop
+  site is known by its name alone (which has the call's identity), since
+  the elaborator reads such a block from no statement and the checker
+  from the one it is in. In an `if`'s condition it never was
+  (`if(a == mk())` left `mk`'s `Vec` unfreed; `let r = (a == mk())` did
+  not).
+- **Giving up a callable looks for its captures among the runtime's
+  blocks only where there is any** (`glo3_env_count`, read in place), and
+  not at all of a closure whose captures are in a slot of the function
+  being written (`stackEnvs`): with neither, the strings benchmark took 11
+  ms (5).

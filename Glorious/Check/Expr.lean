@@ -880,7 +880,9 @@ partial def inferExprRef (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : Fla
     let element : Bool := match body.expr e with
       | .call _ f _ => ((body.name? f).map (·.2)).any (·.is Known.elementAt)
       | _ => false
-    if choosing then
+    let called := (← get).calleeAt == some ((← get).body.idOf e0)
+    if called then pure ()
+    else if choosing then
       mustDup inner "reading through a reference copies the value to choose a clause" [.throughRef, .toChooseClause]
     else if element then
       mustDup inner "`a[i]` copies the element (take it out with `pop` or `remove`, or borrow it, `&a[i]`)"
@@ -2372,6 +2374,10 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
             let own := names.textOf g
             if ((((← get).fn? own).bind ((← get).fns[·]?))).isSome then
               if let some t ← ownCall scope amb call own then return t
+    -- (A callable called through a reference, `(*r)(..)`: called where it
+    -- is, as Rust's `Fn` is through `&F`; nothing is copied out.)
+    if let .deref _ := b.expr f then
+      modify fun s => { s with calleeAt := some (s.body.idOf f) }
     let before ← get
     let callee ← (fun s => match inferExpr scope amb f s with
       | .ok t s => .ok (Sum.inl t) s
@@ -2474,6 +2480,13 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
     pure result
   | none => do
   let (at_, pos) := ((← get).at_, (← get).pos)
+  -- (Where it is destroyed. An operand of a comparison the front end
+  -- named, in a block of its own in an expression: known by its name
+  -- alone, which has the call's, as the elaborator finds it, which reads
+  -- such a block from no statement.)
+  let dropAt := match pat with
+    | .var x => if (b.shown x).startsWith "%compared" then (0, 0) else at_
+    | _ => at_
   if let .var x := pat then elementPlaceFor x value rest
   let b := (← get).body
   let t ← withLater (b.fvStmts (Elab.patVars pat) rest) (inferRoot scope amb value)
@@ -2482,7 +2495,7 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
   if let .var x := pat then
     unless (b.fvStmts [] rest).contains x || (← valueIdent x) do
       modify fun s =>
-        { s with dropCands := s.dropCands.push (⟨s.owner, at_.1, at_.2, .name x, false⟩, t, pos) }
+        { s with dropCands := s.dropCands.push (⟨s.owner, dropAt.1, dropAt.2, .name x, false⟩, t, pos) }
   -- (A type left to an implementation is found now where it can be: what
   -- the pattern takes, and what is read of it after, is then of a type
   -- that is known, and what has a `drop` to run is seen to have one.)
@@ -2548,7 +2561,7 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
             { s with placedLets := s.placedLets.push (s.owner, at_.1, at_.2, x)
                      placedLetIds := bid :: s.placedLetIds
                      dropCands := if u.valued || u.valuedInside || u.looked then s.dropCands
-                       else s.dropCands.push (⟨s.owner, at_.1, at_.2, .name x, false⟩, tx, pos) }
+                       else s.dropCands.push (⟨s.owner, dropAt.1, dropAt.2, .name x, false⟩, tx, pos) }
   pure result
 
 /-- `let mut x = value` and the statements after it (`inferStmts`). -/

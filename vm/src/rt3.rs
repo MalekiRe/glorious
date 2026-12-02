@@ -114,6 +114,39 @@ extern "C" {
     fn malloc_usable_size(at: *mut std::ffi::c_void) -> usize;
 }
 
+/// The blocks that hold the captures of closures that outlive the frame that
+/// made them (`glo3_env_alloc`), by address: a callable given up frees its
+/// captures where they are one of these, and not where they are in a frame.
+static ENVS: Mutex<Option<std::collections::HashSet<usize>>> = Mutex::new(None);
+/// How many there are: none, and a callable given up is not looked for.
+#[no_mangle]
+pub static glo3_env_count: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A block for a closure's captures that outlive its frame, noted so.
+#[no_mangle]
+pub extern "C" fn glo3_env_alloc(size: i64, align: i64) -> *mut u8 {
+    let p = glo3_alloc(size, align);
+    ENVS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(p as usize);
+    glo3_env_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    p
+}
+
+/// A callable's captures given up: freed where they are a block of
+/// `glo3_env_alloc`'s; whether they were.
+#[no_mangle]
+pub extern "C" fn glo3_env_release(env: *mut u8) -> bool {
+    if env.is_null() || glo3_env_count.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        return false;
+    }
+    let mine = ENVS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(|s| s.remove(&(env as usize)));
+    if mine {
+        glo3_env_count.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        // SAFETY: a block of `glo3_alloc`'s, given up once: it is no longer noted.
+        unsafe { free(env.cast()) };
+    }
+    mine
+}
+
 /// A block of `size` bytes at a multiple of `align`, from C's allocator:
 /// `glo3_free` gives it back knowing only where it is.
 #[no_mangle]

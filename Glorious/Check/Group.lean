@@ -489,7 +489,15 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
   -- A callable parameter whose references are written without a
   -- lifetime is for every lifetime of them, as `fn(&mut T)` is in Rust:
   -- the lifetimes are each call's to choose.
-  for (written, t) in d.annots.zip annots do
+  -- (And one lent, `&fn(&T) -> R`, called through the reference.)
+  let lent ← (d.annots.zip annots).mapM fun (written, t) => do
+    match written, t with
+    | some (.ref _ inner _), some ty =>
+      match ← find ty with
+      | .ref _ it _ => pure (some inner, some (← find it))
+      | _ => pure (written, t)
+    | _, _ => pure (written, t)
+  for (written, t) in lent do
     if let (some (.fn ps _), some (.fn tps _ _ _ cap)) := (written, t) then
       unless (← get).ranked.any (·.1 == cap) do
         let lives ← ((ps.zip tps).filterMapM fun

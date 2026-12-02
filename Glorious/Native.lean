@@ -60,6 +60,9 @@ structure St where
   /-- Slots the function's entry makes besides its locals' (captures of
   closures that do not outlive the frame). -/
   entry : Array String := #[]
+  /-- The captures' blocks in slots of the function being written (closures
+  that do not outlive their frame): nothing to free where one is given up. -/
+  stackEnvs : Std.HashSet String := {}
   /-- Definitions the module needs besides its functions (labels' functions,
   tables of operations). -/
   extra : Array String := #[]
@@ -228,6 +231,10 @@ structure Frame where
   slots : Array String
   lays : Array Laid
   known : Std.HashMap Nat (Nat × String) := {}
+  /-- The locals that are references to a slot that holds a closure of a
+  known copy (`refBase`), which nothing writes while they are: a closure
+  read through one is of that copy. -/
+  refKeyOf : Std.HashMap Nat Nat := {}
   /-- Of those, the copy of the code each is known to run (`St.keys`). -/
   keyOf : Std.HashMap Nat Nat := {}
   /-- The locals that may outlive the frame (`escaping`). -/
@@ -293,6 +300,9 @@ structure Prog where
   drops : List (Nat × Nat) := []
   /-- What may outlive the call of each function (`escapingParams`). -/
   esc : Escapes := {}
+  /-- The parameters, and then captures, of each function that may be
+  written through, by it or what it gives them to (`writtenParams`). -/
+  written : Std.HashSet (Nat × Nat) := {}
   arity : Nat → Nat := fun _ => 0
   fns : Array Fn := #[]
   /-- Those that never give back a value (`divergingFns`). -/
@@ -315,12 +325,17 @@ def Frame.slot (F : Frame) (i : Nat) : E String :=
   | some s => pure s
   | none => throw s!"local {i} has no slot"
 
+/-- Of a copy's place in what a copy knows: a reference to a slot that
+holds a closure of the copy `k - refBase` (`Frame.refKeyOf`), not a
+closure of copy `k`. -/
+def refBase : Nat := 1000000000
+
 /-- The copy of `fn` for code known at some of its locals, numbered:
 `fn` itself where none is, or where they nest too deep to be worth it. -/
 def internKey (fn : Nat) (spec : List (Nat × Nat)) : E Nat := do
   let spec := (spec.toArray.qsort (fun a b => a.1 < b.1)).toList
   let st ← get
-  let depth : Nat := spec.foldl (fun d (_, k) => max d ((st.keyDepth[k]?).getD 0 + 1)) 0
+  let depth : Nat := spec.foldl (fun d (_, k) => max d ((st.keyDepth[k % refBase]?).getD 0 + 1)) 0
   let spec := if depth > 3 then [] else spec
   if let some k := st.keyIx[(fn, spec)]? then return k
   let k := st.keys.size
@@ -339,7 +354,9 @@ def keyName (k : Nat) : E String := do
 locals of the callee (from `base` on). -/
 def knownSpec (F : Frame) (base : Nat) (as : List Atom) : List (Nat × Nat) :=
   as.zipIdx.filterMap fun (a, i) => match a with
-    | .var v => (F.keyOf[v]?).map (base + i, ·)
+    | .var v => match F.keyOf[v]? with
+      | some k => some (base + i, k)
+      | none => (F.refKeyOf[v]?).map fun k => (base + i, refBase + k)
     | .int _ => none
 
 /-- An operand as a whole number, held as `want`. -/
@@ -1175,6 +1192,99 @@ partial def escapingParams (p : Core.Program) : Escapes := Id.run do
               more := true
   pure E
 
+/-- The parameters, and then captures, of each function that may be written
+through: a reference given to it that it writes what it is to through
+(`MemOp` other than a read), or gives to what may (a function that does, a
+callable not known, the host), keeps in a value, a cell or what it gives
+back. Worked out until nothing more is found. A closure read through a
+reference no function writes through is the one it was (`Frame.refKeyOf`). -/
+partial def writtenParams (p : Core.Program) : Std.HashSet (Nat × Nat) := Id.run do
+  let arity := fun (fn : Nat) => match (p.sigs[fn]?).join with
+    | some s => s.params.size
+    | none => 0
+  let mut W : Std.HashSet (Nat × Nat) := {}
+  let mut more := true
+  while more do
+    more := false
+    for (F, fi) in p.fns.toList.zipIdx do
+      let some s := (p.sigs[fi]?).join | continue
+      let np := s.params.size
+      let nc := s.caps.size
+      for c in F.clauses do
+        let binds := (c.pats.zipIdx.map fun (q, j) => patBinds j [] q).flatten.length
+        let start := np + nc + binds
+        let (direct, alias) := go W arity start {} [] (aliasesOf c (np + nc)) c.body
+        -- (What an alias of a local is written through, it is.)
+        let mut ws := direct
+        let mut grew := true
+        while grew do
+          grew := false
+          for (a, i) in alias do
+            if ws.contains a && !ws.contains i then
+              ws := ws.insert i
+              grew := true
+        for j in List.range (np + nc) do
+          if ws.contains j && !W.contains (fi, j) then
+            W := W.insert (fi, j)
+            more := true
+  pure W
+where
+  vars (as : List Atom) : List Nat := as.filterMap fun a => match a with | .var i => some i | _ => none
+  /-- What giving `args` to `f` writes, of what this clause has. -/
+  given (W : Std.HashSet (Nat × Nat)) (known : Std.HashMap Nat Nat) (ws : Std.HashSet Nat) (f : Atom) (args : List Atom) :
+      Std.HashSet Nat :=
+    let fn? := match f with | .var i => known[i]? | _ => none
+    args.zipIdx.foldl (fun ws (a, j) => match a with
+      | .var i => match fn? with
+        | some fn => if W.contains (fn, j) then ws.insert i else ws
+        | none => ws.insert i
+      | _ => ws) ws
+  /-- The locals written through, and which local is another's alias. -/
+  go (W : Std.HashSet (Nat × Nat)) (arity : Nat → Nat) (n : Nat) (known : Std.HashMap Nat Nat)
+      (ws : List Nat) (alias : List (Nat × Nat)) : Tm → Std.HashSet Nat × List (Nat × Nat)
+    | t => Id.run do
+      let mut ws : Std.HashSet Nat := ws.foldl (·.insert ·) {}
+      let mut alias := alias
+      let mut known := known
+      let mut n := n
+      let mut t := t
+      let mut fuel := 1000000
+      while fuel > 0 do
+        fuel := fuel - 1
+        match t with
+        | .ret (.var i) => ws := ws.insert i; break
+        | .ret _ => break
+        | .let_ rhs body =>
+          match rhs with
+          | .closure fn caps =>
+            let np' := arity fn
+            ws := caps.zipIdx.foldl (fun ws (a, k) => match a with
+              | .var i => if W.contains (fn, np' + k) then ws.insert i else ws
+              | _ => ws) ws
+            known := known.insert n fn
+          | .construct _ args => ws := ws.insertMany (vars args)
+          | .atom (.var i) => alias := (n, i) :: alias
+          | .place pl => alias := (n, pl.var) :: alias
+          | _ => pure ()
+          n := n + 1; t := body
+        | .call f args body => ws := given W known ws f args; n := n + 1; t := body
+        | .tail f args => ws := given W known ws f args; break
+        | .mem op args body =>
+          match op, args with
+          | .loadL _, _ | .tagL _, _ => pure ()
+          | _, _ => ws := ws.insertMany (vars args)
+          n := n + 1; t := body
+        | .host _ args body | .perform _ args body => ws := ws.insertMany (vars args); n := n + 1; t := body
+        | .raise _ args => ws := ws.insertMany (vars args); break
+        | .handle _ _ caps _ body => ws := ws.insertMany (vars caps); n := n + 1; t := body
+        | .handleTail _ _ caps _ => ws := ws.insertMany (vars caps); break
+        | .label _ body | .guard _ _ body | .cancel _ body => n := n + 1; t := body
+        | .labelTail _ | .guardTail .. => break
+        | .cell i _ body | .cellL _ i _ body => ws := ws.insertMany (vars [i]); n := n + 1; t := body
+        | .cellTail i _ | .cellTailL _ i _ => ws := ws.insertMany (vars [i]); break
+        | .lend _ r th pre post body => ws := given W known ws th (pre ++ [r] ++ post); n := n + 1; t := body
+      pure (ws, alias)
+
 /-! ## Calls -/
 
 /-- An argument as the callee takes it, of layout `l`. -/
@@ -1697,6 +1807,29 @@ def foreign (F : Frame) (args : List Atom) (p : String) (l : Laid) : E Unit := d
       storeInt p l.lay v "i64"
   emit "call i32 @fflush(ptr null)"
 
+/-- The captures at `env` freed where they are a block of the heap
+(`glo3_env_release`), looked for only where there is any such block
+(`glo3_env_count`): whether they were. -/
+def releaseEnv (env : String) : E String := do
+  let n ← fresh
+  emit s!"{n} = load atomic i64, ptr @glo3_env_count monotonic, align 8"
+  let any ← fresh
+  emit s!"{any} = icmp ne i64 {n}, 0"
+  let look ← freshLabel "envs"
+  let none_ ← freshLabel "noenvs"
+  let done ← freshLabel "released"
+  emit s!"br i1 {any}, label %{look}, label %{none_}"
+  label look
+  let r ← fresh
+  emit s!"{r} = call i1 @glo3_env_release(ptr {env})"
+  emit s!"br label %{done}"
+  label none_
+  emit s!"br label %{done}"
+  label done
+  let freed ← fresh
+  emit s!"{freed} = phi i1 [ {r}, %{look} ], [ false, %{none_} ]"
+  pure freed
+
 /-! ## A clause's computation -/
 
 /-- A closure of `fn` with `caps`, made as local `n`: its captures' block,
@@ -1709,9 +1842,10 @@ def closure (P : Prog) (F : Frame) (n fn : Nat) (caps : List Atom) : E String :=
   let (fields, size, align) := tupleOf ls
   let env ← fresh "env"
   if F.outlive.contains n then
-    emit s!"{env} = call ptr @glo3_alloc(i64 {max size 1}, i64 {align})"
+    emit s!"{env} = call ptr @glo3_env_alloc(i64 {max size 1}, i64 {align})"
   else
-    modify fun st => { st with entry := st.entry.push s!"  {env} = alloca [{max size 1} x i8], align {max align 1}" }
+    modify fun st => { st with entry := st.entry.push s!"  {env} = alloca [{max size 1} x i8], align {max align 1}",
+                               stackEnvs := st.stackEnvs.insert env }
   for ((off, l), a) in fields.zip caps do
     put F (← at_ env off) l a
   pure env
@@ -1971,6 +2105,13 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
     tm P F (n + 1) ret out body
   | .mem op args body => do
     memOp P F op args (← F.slot n) (← F.lay n)
+    -- (A closure read through a reference to one of a known copy: of it.)
+    let mut F := F
+    if let (.loadL _, [.var r]) := (op, args) then
+      if let some k := F.refKeyOf[r]? then
+        if let (some (fn, _), .callable) := ((← get).keys[k]?, (← F.lay n).lay) then
+          let env ← loadEnv (← F.slot n)
+          F := { F with known := F.known.insert n (fn, env), keyOf := F.keyOf.insert n k }
     tm P F (n + 1) ret out body
   | .cellL cl init thunk body => do
     let p ← F.slot n
@@ -2068,14 +2209,29 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
                 pure s!"{ty} {x}"
               | none => pure s!"ptr {q}") u unit false false
           unwindIf (← statusOf (((P.sigs[d]?).join.map (·.ret)).getD u) raw)
+        -- (And its captures freed, where they are in a block of the heap:
+        -- one made here that outlives the frame, or one given, which the
+        -- runtime tells.)
+        if env != "null" && !(← get).stackEnvs.contains env then
+          let _ ← releaseEnv env
       | none =>
         if F.resumptions.contains c || P.drops.isEmpty then
           -- (A resumption given up: its fiber's cleanups run. Of another
           -- callable, nothing: the runtime tells them apart.)
+          -- (Its captures freed first, where they are a block of the heap:
+          -- then it is no resumption.)
+          let env ← loadEnv (← F.slot c)
+          let freed ← releaseEnv env
           if !P.effects.resumedAt.isEmpty then
+            let fib ← freshLabel "fiber"
+            let done ← freshLabel "given"
+            emit s!"br i1 {freed}, label %{done}, label %{fib}"
+            label fib
             let u ← fresh
-            emit s!"{u} = call i1 @glo3_cancel_callable(ptr {← loadEnv (← F.slot c)})"
+            emit s!"{u} = call i1 @glo3_cancel_callable(ptr {env})"
             unwindIf u
+            emit s!"br label %{done}"
+            label done
         else
           -- (Not known here: told by its code, `@glo3_drop_callable`.)
           let s ← F.slot c
@@ -2174,7 +2330,7 @@ where
   `body`, which gives its lines. -/
   aside (body : E (Array String)) : E Unit := do
     let saved ← get
-    modify fun st => { st with lines := #[], fresh := 0, entry := #[], statics := [], unwindTo := "unwind", self := none }
+    modify fun st => { st with lines := #[], fresh := 0, entry := #[], stackEnvs := {}, statics := [], unwindTo := "unwind", self := none }
     let lines ← body
     modify fun st => { st with lines := saved.lines, fresh := saved.fresh, entry := saved.entry, statics := saved.statics,
                                unwindTo := saved.unwindTo, self := saved.self }
@@ -2457,8 +2613,10 @@ where
     let mut known := known0
     let mut keyOf := keyOf0
     let spec := (((← get).keys[k]?).map (·.2)).getD []
+    let mut refKeyOf : Std.HashMap Nat Nat := {}
     for (j, kk) in spec do
-      if let (some slot, some (kf, _)) := (shared[j]?, (← get).keys[kk]?) then
+      if kk ≥ refBase then refKeyOf := refKeyOf.insert j (kk - refBase)
+      else if let (some slot, some (kf, _)) := (shared[j]?, (← get).keys[kk]?) then
         let e ← fresh "kenv"
         emit s!"{e} = load ptr, ptr {← at_ slot 8}, align 8"
         known := known.insert j (kf, e)
@@ -2472,7 +2630,7 @@ where
         own := own.push (← entrySlot l "l")
       let outlive := escaping P.esc P.arity (fun fn => (P.drops.lookup fn).isSome) c.lays s.ret np nc (np + nc + binds) (aliasesOf c (np + nc)) c.body
       let resumptions : Std.HashSet Nat := if np > 0 && P.effects.resumptions.contains (g, np - 1) then ({} : Std.HashSet Nat).insert (np - 1) else {}
-      frames := frames.push { slots := shared ++ own, lays := c.lays, known, keyOf, leave, retLike, resumptions, outlive }
+      frames := frames.push { slots := shared ++ own, lays := c.lays, known, keyOf, refKeyOf, leave, retLike, resumptions, outlive }
     emit s!"br label %{pre}c0"
     for ((c, i), Fr) in G.clauses.zipIdx.zip frames.toList do
       label s!"{pre}c{i}"
@@ -2513,6 +2671,18 @@ where
   cellCall (F : Frame) (cl : Laid) (init thunk : Atom) (p : String) (l : Laid) : E Bool := do
     let c ← entrySlot cl "cell"
     put F c cl init
+    -- (A cell that holds a closure of a known copy, which the scope never
+    -- writes: the scope's copy that knows it reads that one through it.)
+    if let (.var v, .var t, .callable) := (init, thunk, cl.lay) then
+      if let (some k, some (g, env)) := (F.keyOf[v]?, F.known[t]?) then
+        if !P.written.contains (g, 0) then
+          let keys := (← get).keys
+          let own := match F.keyOf[t]? with
+            | some kt => ((keys[kt]?).map (·.2)).getD []
+            | none => []
+          let key ← internKey g (own ++ [(0, refBase + k)])
+          let raw ← callCode P (some g) (← keyName key) env [⟨.addr, 8, 8⟩] (fun _ => pure [s!"ptr {c}"]) l p false true
+          return ← settleCall (gives P F thunk l) raw p l
     let raw ← callWith P F thunk [⟨.addr, 8, 8⟩] (fun _ => pure [s!"ptr {c}"]) l p false true
     settleCall (gives P F thunk l) raw p l
   /-- A label's scope: `thunk` given the label, a callable that when applied
@@ -2775,7 +2945,7 @@ def slotsFor (pre : String) (ls : Array Laid) : E (Array String) :=
 /-- One function lowered at its signature. -/
 def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f{fi}")
     (spec : List (Nat × Nat) := []) : E (Array String) := do
-  modify fun st => { st with lines := #[], fresh := 0, entry := #[], inlining := [fi], unwindTo := "unwind", statics := [] }
+  modify fun st => { st with lines := #[], fresh := 0, entry := #[], stackEnvs := {}, inlining := [fi], unwindTo := "unwind", statics := [] }
   let np := s.params.size
   let nc := s.caps.size
   let ps := s.params.toList.zipIdx.map fun (l, j) => s!"{argTy l} %a{j}"
@@ -2799,8 +2969,10 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
   -- (Of a copy: the captures of each closure whose code it knows.)
   let mut known : Std.HashMap Nat (Nat × String) := {}
   let mut keyOf : Std.HashMap Nat Nat := {}
+  let mut refKeyOf : Std.HashMap Nat Nat := {}
   for (j, k) in spec do
-    if let (some slot, some (kf, _)) := (shared[j]?, (← get).keys[k]?) then
+    if k ≥ refBase then refKeyOf := refKeyOf.insert j (k - refBase)
+    else if let (some slot, some (kf, _)) := (shared[j]?, (← get).keys[k]?) then
       let e ← fresh "kenv"
       emit s!"{e} = load ptr, ptr {← at_ slot 8}, align 8"
       known := known.insert j (kf, e)
@@ -2812,7 +2984,7 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
     let lays := c.lays
     let own ← slotsFor s!"c{k}l" (lays.extract (np + nc) lays.size)
     let resumptions : Std.HashSet Nat := if P.effects.resumptions.contains (fi, np - 1) && np > 0 then ({} : Std.HashSet Nat).insert (np - 1) else {}
-    frames := frames.push { slots := shared ++ own, lays, known, keyOf, resumptions, outlive := escaping P.esc P.arity (fun fn => (P.drops.lookup fn).isSome) c.lays s.ret np nc (np + nc + binds) (aliasesOf c (np + nc)) c.body }
+    frames := frames.push { slots := shared ++ own, lays, known, keyOf, refKeyOf, resumptions, outlive := escaping P.esc P.arity (fun fn => (P.drops.lookup fn).isSome) c.lays s.ret np nc (np + nc + binds) (aliasesOf c (np + nc)) c.body }
   emit "br label %clause0"
   for ((c, k), Fr) in F.clauses.zipIdx.zip frames.toList do
     label s!"clause{k}"
@@ -2852,8 +3024,9 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     | some s => s.params.size
     | none => 0
   let esc := escapingParams p
+  let written := writtenParams p
   let once := (namedAt p).fold (fun s f k => if k == 1 then s.insert f else s) {}
-  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, arity, fns := p.fns, cold := divergingFns p, once, effects := effectsOf p, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
+  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, written, arity, fns := p.fns, cold := divergingFns p, once, effects := effectsOf p, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
   -- (`main` calls its function: what it gives is the program's.)
   let entry ← match p.main with
     | .let_ (.closure f []) (.tail (.var 0) []) => pure f
@@ -2874,7 +3047,7 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     -- function's drop given what it captured; else, a resumption, its
     -- fiber's cleanups run. Each copy of a function is its function.)
     unless P.drops.isEmpty do
-      modify fun st => { st with lines := #[], fresh := 0, entry := #[] }
+      modify fun st => { st with lines := #[], fresh := 0, entry := #[], stackEnvs := {} }
       label "entry"
       let mut codes : List (String × Nat) := []
       for (fn, _) in P.drops do
@@ -2901,8 +3074,17 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
                 pure s!"{ty} {x}"
               | none => pure s!"ptr {q}") u unit false false
           let st ← statusOf (((P.sigs[d]?).join.map (·.ret)).getD u) raw
+          emit "call i1 @glo3_env_release(ptr %env)"
           emit s!"ret i1 {st}"
         label s!"next{i}"
+      -- (Captures in a block of the heap freed; else, of a resumption, its
+      -- fiber's cleanups run.)
+      let freed ← fresh
+      emit s!"{freed} = call i1 @glo3_env_release(ptr %env)"
+      emit s!"br i1 {freed}, label %released, label %fiber"
+      label "released"
+      emit "ret i1 false"
+      label "fiber"
       let u ← fresh
       emit s!"{u} = call i1 @glo3_cancel_callable(ptr %env)"
       emit s!"ret i1 {u}"
@@ -3005,6 +3187,9 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     "declare ptr @glo3_fiber_payload(ptr)",
     "declare void @glo3_fiber_free(ptr)",
     "declare i1 @glo3_cancel_callable(ptr)",
+    "declare ptr @glo3_env_alloc(i64, i64)",
+    "declare i1 @glo3_env_release(ptr)",
+    "@glo3_env_count = external global i64",
     "declare void @glo3_unwind_cancel()",
     "declare i32 @glo3_start(ptr, i64, ptr, i64, ptr, i32, ptr)"]
     ++ (["sadd", "ssub", "smul", "uadd", "usub", "umul"].flatMap fun op =>

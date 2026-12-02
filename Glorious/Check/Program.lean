@@ -1141,7 +1141,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
               let sty := fieldSTy sig.tvars places
               let mut parts : List (Option Elab.DictE) := []
               for f in sig.fields do
-                let plain := (freeTys f).isEmpty && !(← needsDestroying [] f)
+                let plain := (freeTys f).isEmpty && !(← needsDestroying [] f (callables := true))
                 parts := parts ++ [if plain then none
                   else (Traits.solveIx s.kimpls givens 1000 Syntax.destroyKey (sty f)).map (toDictE s.impls)]
               ctors := ctors ++ [(c, parts)]

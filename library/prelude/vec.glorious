@@ -53,7 +53,7 @@ pub struct Vec<T> { at: *mut T, cap: usize, len: usize }
 // back among those before it (`vec_sort_runs`), then runs twice as long
 // made of each two, until one is all (`vec_merge_passes`). Stable: of two
 // equal, the earlier goes first.
-fn vec_sort_runs<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, lo: usize, n: usize, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
+fn vec_sort_runs<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, lo: usize, n: usize, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
     if(lo < n) {
         let hi = if(lo + 8 < n) { lo + 8 } else { n };
         let size = vec_elem_size(&*v);
@@ -61,10 +61,10 @@ fn vec_sort_runs<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, lo: usize, n: 
         if(lo + 1 < hi) {
             let mut i = lo + 1;
             while({ i < hi }) {
-                if(before(vec_at_ref(&*v, i), vec_at_ref(&*v, i - 1))) {
+                if((*before)(vec_at_ref(&*v, i), vec_at_ref(&*v, i - 1))) {
                     unsafe { mem_copy(scratch, vec_slot(&*v, i), size) };
                     let mut j = i;
-                    while({ j > lo and { before(vec_scratch_ref(&*v, scratch), vec_at_ref(&*v, j - 1)) } }) {
+                    while({ j > lo and { (*before)(vec_scratch_ref(&*v, scratch), vec_at_ref(&*v, j - 1)) } }) {
                         unsafe { mem_copy(vec_slot(&*v, j), vec_slot(&*v, j - 1), size) };
                         j = j - 1
                     };
@@ -81,12 +81,12 @@ fn vec_sort_runs<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, lo: usize, n: 
 // comparison, and they do not wait on each other.
 fn vec_merge_passes<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize, lo: usize, n: usize, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
     if(width >= n) { () } else { if(lo + width >= n) { tail vec_merge_passes(v, scratch, width * 2, 0, n, before) } else {
-        let next = vec_merge_many(v, scratch, width, lo, n, before);
+        let next = vec_merge_many(v, scratch, width, lo, n, &before);
         tail vec_merge_passes(v, scratch, width, next, n, before)
     } }
 }
 // The merges from `lo` (`vec_merge_passes`), 4 at once; where the next begin.
-fn vec_merge_many<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize, lo: usize, n: usize, before: fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+fn vec_merge_many<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize, lo: usize, n: usize, before: &fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
     let size = vec_elem_size(&*v);
     // (Each element reached from where they start, read once, and the
     // scratch memory's, as pointers; each step's counting wrapping:
@@ -98,28 +98,28 @@ fn vec_merge_many<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize,
     let lo_a = lo;
     let mid_a = if(lo_a < n) { lo_a + width } else { n };
     let hi_a = if(mid_a + width < n) { mid_a + width } else { n };
-    let mut ia = if(lo_a < n and { before(vec_at_ref(&*v, mid_a), vec_at_ref(&*v, mid_a - 1)) }) { lo_a } else { mid_a };
+    let mut ia = if(lo_a < n and { (*before)(vec_at_ref(&*v, mid_a), vec_at_ref(&*v, mid_a - 1)) }) { lo_a } else { mid_a };
     unsafe { mem_copy(ptr_mut_address(ptr_elem(kept, ia)), ptr_mut_address(ptr_elem(base, ia)), (mid_a - ia) * size) };
     let mut ja = mid_a;
     let mut ka = ia;
     let lo_b = if(hi_a + width < n) { hi_a } else { n };
     let mid_b = if(lo_b < n) { lo_b + width } else { n };
     let hi_b = if(mid_b + width < n) { mid_b + width } else { n };
-    let mut ib = if(lo_b < n and { before(vec_at_ref(&*v, mid_b), vec_at_ref(&*v, mid_b - 1)) }) { lo_b } else { mid_b };
+    let mut ib = if(lo_b < n and { (*before)(vec_at_ref(&*v, mid_b), vec_at_ref(&*v, mid_b - 1)) }) { lo_b } else { mid_b };
     unsafe { mem_copy(ptr_mut_address(ptr_elem(kept, ib)), ptr_mut_address(ptr_elem(base, ib)), (mid_b - ib) * size) };
     let mut jb = mid_b;
     let mut kb = ib;
     let lo_c = if(hi_b + width < n) { hi_b } else { n };
     let mid_c = if(lo_c < n) { lo_c + width } else { n };
     let hi_c = if(mid_c + width < n) { mid_c + width } else { n };
-    let mut ic = if(lo_c < n and { before(vec_at_ref(&*v, mid_c), vec_at_ref(&*v, mid_c - 1)) }) { lo_c } else { mid_c };
+    let mut ic = if(lo_c < n and { (*before)(vec_at_ref(&*v, mid_c), vec_at_ref(&*v, mid_c - 1)) }) { lo_c } else { mid_c };
     unsafe { mem_copy(ptr_mut_address(ptr_elem(kept, ic)), ptr_mut_address(ptr_elem(base, ic)), (mid_c - ic) * size) };
     let mut jc = mid_c;
     let mut kc = ic;
     let lo_d = if(hi_c + width < n) { hi_c } else { n };
     let mid_d = if(lo_d < n) { lo_d + width } else { n };
     let hi_d = if(mid_d + width < n) { mid_d + width } else { n };
-    let mut id = if(lo_d < n and { before(vec_at_ref(&*v, mid_d), vec_at_ref(&*v, mid_d - 1)) }) { lo_d } else { mid_d };
+    let mut id = if(lo_d < n and { (*before)(vec_at_ref(&*v, mid_d), vec_at_ref(&*v, mid_d - 1)) }) { lo_d } else { mid_d };
     unsafe { mem_copy(ptr_mut_address(ptr_elem(kept, id)), ptr_mut_address(ptr_elem(base, id)), (mid_d - id) * size) };
     let mut jd = mid_d;
     let mut kd = id;
@@ -132,7 +132,7 @@ fn vec_merge_many<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize,
         while({ step < steps }) {
             let left_a = ptr_elem(kept, ia);
             let right_a = ptr_elem(base, ja);
-            let first_a = before(unsafe { ptr_ref(right_a) }, unsafe { ptr_ref(left_a) });
+            let first_a = (*before)(unsafe { ptr_ref(right_a) }, unsafe { ptr_ref(left_a) });
             let sa: usize = match(first_a) { Ok(_) => 1, Err(_) => 0 };
             unsafe { mem_copy(ptr_mut_address(ptr_elem(base, ka)), ptr_mut_address(match(first_a) { Ok(_) => right_a, Err(_) => left_a }), size) };
             ja = int_wrapping_add(ja, sa);
@@ -140,7 +140,7 @@ fn vec_merge_many<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize,
             ka = int_wrapping_add(ka, 1);
             let left_b = ptr_elem(kept, ib);
             let right_b = ptr_elem(base, jb);
-            let first_b = before(unsafe { ptr_ref(right_b) }, unsafe { ptr_ref(left_b) });
+            let first_b = (*before)(unsafe { ptr_ref(right_b) }, unsafe { ptr_ref(left_b) });
             let sb: usize = match(first_b) { Ok(_) => 1, Err(_) => 0 };
             unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kb)), ptr_mut_address(match(first_b) { Ok(_) => right_b, Err(_) => left_b }), size) };
             jb = int_wrapping_add(jb, sb);
@@ -148,7 +148,7 @@ fn vec_merge_many<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize,
             kb = int_wrapping_add(kb, 1);
             let left_c = ptr_elem(kept, ic);
             let right_c = ptr_elem(base, jc);
-            let first_c = before(unsafe { ptr_ref(right_c) }, unsafe { ptr_ref(left_c) });
+            let first_c = (*before)(unsafe { ptr_ref(right_c) }, unsafe { ptr_ref(left_c) });
             let sc: usize = match(first_c) { Ok(_) => 1, Err(_) => 0 };
             unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kc)), ptr_mut_address(match(first_c) { Ok(_) => right_c, Err(_) => left_c }), size) };
             jc = int_wrapping_add(jc, sc);
@@ -156,7 +156,7 @@ fn vec_merge_many<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize,
             kc = int_wrapping_add(kc, 1);
             let left_d = ptr_elem(kept, id);
             let right_d = ptr_elem(base, jd);
-            let first_d = before(unsafe { ptr_ref(right_d) }, unsafe { ptr_ref(left_d) });
+            let first_d = (*before)(unsafe { ptr_ref(right_d) }, unsafe { ptr_ref(left_d) });
             let sd: usize = match(first_d) { Ok(_) => 1, Err(_) => 0 };
             unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kd)), ptr_mut_address(match(first_d) { Ok(_) => right_d, Err(_) => left_d }), size) };
             jd = int_wrapping_add(jd, sd);
@@ -169,7 +169,7 @@ fn vec_merge_many<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize,
     while({ ia < mid_a and { ja < hi_a } }) {
         let left_a = ptr_elem(kept, ia);
         let right_a = ptr_elem(base, ja);
-        let first_a = before(unsafe { ptr_ref(right_a) }, unsafe { ptr_ref(left_a) });
+        let first_a = (*before)(unsafe { ptr_ref(right_a) }, unsafe { ptr_ref(left_a) });
         let sa: usize = match(first_a) { Ok(_) => 1, Err(_) => 0 };
         unsafe { mem_copy(ptr_mut_address(ptr_elem(base, ka)), ptr_mut_address(match(first_a) { Ok(_) => right_a, Err(_) => left_a }), size) };
         ja = int_wrapping_add(ja, sa);
@@ -179,7 +179,7 @@ fn vec_merge_many<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize,
     while({ ib < mid_b and { jb < hi_b } }) {
         let left_b = ptr_elem(kept, ib);
         let right_b = ptr_elem(base, jb);
-        let first_b = before(unsafe { ptr_ref(right_b) }, unsafe { ptr_ref(left_b) });
+        let first_b = (*before)(unsafe { ptr_ref(right_b) }, unsafe { ptr_ref(left_b) });
         let sb: usize = match(first_b) { Ok(_) => 1, Err(_) => 0 };
         unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kb)), ptr_mut_address(match(first_b) { Ok(_) => right_b, Err(_) => left_b }), size) };
         jb = int_wrapping_add(jb, sb);
@@ -189,7 +189,7 @@ fn vec_merge_many<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize,
     while({ ic < mid_c and { jc < hi_c } }) {
         let left_c = ptr_elem(kept, ic);
         let right_c = ptr_elem(base, jc);
-        let first_c = before(unsafe { ptr_ref(right_c) }, unsafe { ptr_ref(left_c) });
+        let first_c = (*before)(unsafe { ptr_ref(right_c) }, unsafe { ptr_ref(left_c) });
         let sc: usize = match(first_c) { Ok(_) => 1, Err(_) => 0 };
         unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kc)), ptr_mut_address(match(first_c) { Ok(_) => right_c, Err(_) => left_c }), size) };
         jc = int_wrapping_add(jc, sc);
@@ -199,7 +199,7 @@ fn vec_merge_many<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize,
     while({ id < mid_d and { jd < hi_d } }) {
         let left_d = ptr_elem(kept, id);
         let right_d = ptr_elem(base, jd);
-        let first_d = before(unsafe { ptr_ref(right_d) }, unsafe { ptr_ref(left_d) });
+        let first_d = (*before)(unsafe { ptr_ref(right_d) }, unsafe { ptr_ref(left_d) });
         let sd: usize = match(first_d) { Ok(_) => 1, Err(_) => 0 };
         unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kd)), ptr_mut_address(match(first_d) { Ok(_) => right_d, Err(_) => left_d }), size) };
         jd = int_wrapping_add(jd, sd);
@@ -430,7 +430,7 @@ impl<T> Vec<T> {
         let n = value.len;
         if(n > 1) {
             let scratch = unsafe { mem_alloc(n * vec_elem_size(&*value), align_of_at(value.at)) };
-            vec_sort_runs(value, scratch, 0, n, before);
+            vec_sort_runs(value, scratch, 0, n, &before);
             vec_merge_passes(value, scratch, 8, 0, n, before);
             unsafe { mem_free(scratch) }
         } else { () }

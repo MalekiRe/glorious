@@ -269,6 +269,9 @@ structure ACtx where
   capturesOwned : Bool := false
   /-- The blocks that are run where they are written, by their numbers. -/
   now : Std.HashSet Nat := {}
+  /-- A call of the binding is no use of it: a callable's own calls borrow
+  it, where they do not give it up. -/
+  callsFree : Bool := false
   /-- The functions being followed. One that calls itself is not followed
   again: what it is given goes where the count does not follow, which says
   of every later round what the first said. -/
@@ -598,9 +601,9 @@ partial def callValue (ctx : ACtx) (depth : Nat) (f : AVal) (args : List AVal) :
   tick
   match f with
   | .tracked => do
-    -- Calling the binding uses it.
+    -- Calling the binding uses it (but where its calls borrow it).
     let alts ← unfollowed ctx depth args
-    pure (alts.map fun (v, n) => (v, n + 1))
+    pure (alts.map fun (v, n) => (v, if ctx.callsFree then n else n + 1))
   | .probe => do
     let mut n := 0
     for a in args do
@@ -1331,6 +1334,23 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
     if s.anyMust && !(code.shown x).startsWith "%" then
       modify fun st =>
         { st with lowerChecks := st.lowerChecks.push (pos, x, t, t, names.filter (· != x), code, body) }
+    -- A callable is moved, not copied, as Rust's `Box<dyn Fn>` is: whoever
+    -- takes it destroys it, and what it captured with it. So it is given
+    -- away at most once on any path, and not called once it has been. A
+    -- call of it gives nothing of it away (where a call does not give it
+    -- up: one used once, a resumption's, is counted as any value is).
+    let t ← zonk t
+    if let .fn .. ← find t then
+      modify fun st => { st with seen := {} }
+      unless ← tyOwnsOnce [] t do
+        let moves ← pathUses { ctx with handed := true, callsFree := true } (names.filter (· != x)) x code body
+        if moves.any (· ≥ 2) then
+          throwThe Syntax.Said (whyAt pos s!"`{code.shown x}` is given away more than once, but a callable is moved, not copied (what takes it destroys what it captured): give it to one place, and lend it, `&{code.shown x}`, where it is only called")
+        let after := (body.foldl (fun (seen, bad) st =>
+          let (seen', bad') := code.callAfterValueStmt x seen st
+          (seen', bad || bad')) (false, false)).2
+        if after then
+          throwThe Syntax.Said (whyAt pos s!"`{code.shown x}` is called after it is given away (a callable is moved, not copied): call it before, or lend it, `&{code.shown x}`")
 
 /-- Record, for each binding used more than once in `body`, that its type must
 allow that. `outer` is the scope the bindings are added to. A binding whose
