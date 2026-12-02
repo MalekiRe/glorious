@@ -9288,3 +9288,17 @@ What was left after closures were freed, and what became of it:
   call it at any time.
 - The foreign case that made a C string with `std::c::c_string` frees it,
   as that function's contract says.
+
+## Drop flags and moves natively: measured, nothing to do
+
+A drop flag (`Elab.flagged`) is written only where the checker finds a
+value given away on one path and not on another (`SiteName.given`); where
+every path gives it away, or none does, there is none. Measured: the
+benchmarks have none; covey/fleet 51 among 21,775 functions (`std::vec`'s
+`sort_by`, `std::thread::lock`, ECS branches, each where it is so). After
+LLVM a flag is a register: a value given away on one branch of a loop's
+body (`/tmp` test, `pick(c)` giving its `Vec` to `eat` on one path) keeps a
+slot for the `Vec` only, none for its flag. A value moved is not copied
+where it is given to a call: an aggregate is given as the address of the
+slot it is in, which the callee reads in place (a tail call copies it to
+the scratch block first, as it has to). Left as it is.
