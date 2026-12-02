@@ -1665,7 +1665,14 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
             let u ← fresh
             emit s!"{u} = call i1 @glo3_cancel_callable(ptr {← loadEnv (← F.slot c)})"
             unwindIf u
-        else unsupported "cancel of a callable not known here"
+        else
+          -- (Not known here: told by its code, `@glo3_drop_callable`.)
+          let s ← F.slot c
+          let code ← fresh
+          emit s!"{code} = load ptr, ptr {s}, align 8"
+          let u ← fresh
+          emit s!"{u} = call fastcc i1 @glo3_drop_callable(ptr {code}, ptr {← loadEnv s})"
+          unwindIf u
     | .int _ => pure ()
     tm P F (n + 1) ret out body
   | .cell .. | .cellTail .. => unsupported "a cell not laid out"
@@ -2450,6 +2457,44 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
         if let (some F, some s) := (p.fns[fi]?, (p.sigs[fi]?).join) then
           out := out ++ #[s!"; @c{k}: a copy of @f{fi}"] ++ (← function P fi F s s!"@c{k}" spec) ++ #[""]
       k := k + 1
+    -- (A callable given up where it is not known: by its code, its
+    -- function's drop given what it captured; else, a resumption, its
+    -- fiber's cleanups run. Each copy of a function is its function.)
+    unless P.drops.isEmpty do
+      modify fun st => { st with lines := #[], fresh := 0, entry := #[] }
+      label "entry"
+      let mut codes : List (String × Nat) := []
+      for (fn, _) in P.drops do
+        codes := codes ++ [(s!"@f{fn}", fn)]
+      let keys := (← get).keys
+      for ((fi, spec), ck) in keys.toList.zipIdx do
+        if !spec.isEmpty && (P.drops.lookup fi).isSome then codes := codes ++ [(s!"@c{ck}", fi)]
+      for ((name, fn), i) in codes.zipIdx do
+        let c ← fresh
+        emit s!"{c} = icmp eq ptr %code, {name}"
+        emit s!"br i1 {c}, label %drop{i}, label %next{i}"
+        label s!"drop{i}"
+        if let some d := P.drops.lookup fn then
+          let caps := ((P.sigs[fn]?).join.map (·.caps)).getD #[]
+          let (cf, _, _) := tupleOf caps
+          let u : Laid := ⟨.fields 0 [], 0, 1⟩
+          let unit ← entrySlot u
+          let raw ← callCode P (some d) s!"@f{d}" "null" caps.toList (fun ps => (ps.zip cf).mapM fun (pl, (off, _)) => do
+              let q ← at_ "%env" off
+              match scalarTy pl.lay with
+              | some ty =>
+                let x ← fresh
+                emit s!"{x} = load {ty}, ptr {q}, align {alignOf ty}"
+                pure s!"{ty} {x}"
+              | none => pure s!"ptr {q}") u unit false false
+          let st ← statusOf (((P.sigs[d]?).join.map (·.ret)).getD u) raw
+          emit s!"ret i1 {st}"
+        label s!"next{i}"
+      let u ← fresh
+      emit s!"{u} = call i1 @glo3_cancel_callable(ptr %env)"
+      emit s!"ret i1 {u}"
+      let st ← get
+      out := out ++ #["define internal fastcc i1 @glo3_drop_callable(ptr %code, ptr %env) {"] ++ st.lines.take 1 ++ st.entry ++ st.lines.drop 1 ++ #["}", ""]
     -- The entry: the program's function called, what it gives shown.
     let some s := (p.sigs[entry]?).join | throw "main has no signature"
     modify fun st => { st with lines := #[], fresh := 0 }
