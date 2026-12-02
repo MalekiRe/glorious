@@ -9082,3 +9082,34 @@ may change; an element's address from its buffer's pointer is a pointer
 LLVM knows the origin of, as Rust's are. A reference's address read as a
 number and made a reference again (`ptr_ref`) is `inttoptr` of `ptrtoint`,
 which LLVM folds back to the pointer.
+
+## Handlers natively: fibers, threads and C
+
+A handler of resumptive operations runs what it handles on a fiber, a stack
+of its own (`vm/src/rt3.rs`, `Native.fiberHandled`); an operation it does
+not serve is performed outside it, and the fiber resumed with what that
+gives.
+
+- **A fiber's stack is 256 MiB of address space**, taken a page at a time as
+  it is touched, with the page below it kept from use. Running out of it,
+  or of a thread's own stack, is a stop: what was written is written, "the
+  program went wrong: its stack is exhausted" is said, and the program
+  exits 2, as it does going wrong (a SIGSEGV handler on a stack of its own
+  tells the page below a stack from any other fault, which stays a
+  fault). The machines keep frames on the heap and have no such limit;
+  they run out of memory instead. A stack is not grown past its reserve
+  or moved: frames hold pointers into it.
+- **Resumptions stay one-shot** ("Resumptions are one-shot"): a fiber is
+  resumed once, and a second use is refused by the checker
+  (`k(x) + k(x)`), so there is never a fiber to copy.
+- **Each thread has its own running fiber and unwinding**
+  (`thread_local`). A thread a program starts (`spawn_os`) runs a callable
+  that performs nothing (`F: 'static`, `fn() -> T`), so no operation of
+  one thread is served by a handler of another; what threads share is
+  cells, taken whole and put back (`glo3_heap_*`, as the VM's `Heap`).
+- **Nothing unwinds into C.** A callable C calls (`c_callback`) that goes
+  wrong, or leaves for a label or handler outside it, cannot tell C: the
+  program says "the program went wrong in a function C called" (or "in a
+  thread C started") and exits 2, on the VM and natively alike. A C
+  function the program calls returns to it; what C does with `longjmp` or
+  its own unwinding is outside the language.
