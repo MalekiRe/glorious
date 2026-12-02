@@ -174,7 +174,7 @@ impl<'a, T> SliceRef<'a, T> {
     fn get(s: Self, i: usize) -> Option<&'a T> {
         match(int_lt(i, s.len)) {
             0 => None,
-            _ => Some(unsafe { ptr_ref_at(s.at, slice_place(s.at, i)) })
+            _ => Some(unsafe { ptr_ref(ptr_elem(s.at, i)) })
         }
     }
     fn first(s: Self) -> Option<&'a T> { SliceRef::get(s, 0) }
@@ -184,7 +184,7 @@ impl<'a, T> SliceRef<'a, T> {
     fn sub(s: Self, from: usize, to: usize) -> Option<&'a [T]> {
         match(int_mul(int_eq(int_lt(to, from), 0), int_eq(int_lt(s.len, to), 0))) {
             0 => None,
-            _ => Some(unsafe { slice_at(ptr_mut_beside(s.at, slice_place(s.at, from)), int_sub(to, from)) })
+            _ => Some(unsafe { slice_at(ptr_elem(s.at, from), int_sub(to, from)) })
         }
     }
     // What is before a place, and what is from it on; the program stops
@@ -192,14 +192,14 @@ impl<'a, T> SliceRef<'a, T> {
     fn split_at(s: Self, mid: usize) -> (&'a [T], &'a [T]) {
         match(int_eq(int_lt(s.len, mid), 0)) {
             0 => abort("`split_at` of a place past a slice's end"),
-            _ => unsafe { (slice_at(s.at, mid), slice_at(ptr_mut_beside(s.at, slice_place(s.at, mid)), int_sub(s.len, mid))) }
+            _ => unsafe { (slice_at(s.at, mid), slice_at(ptr_elem(s.at, mid), int_sub(s.len, mid))) }
         }
     }
     // The first element and the rest, if there is one.
     fn split_first(s: Self) -> Option<(&'a T, &'a [T])> {
         match(int_lt(0, s.len)) {
             0 => None,
-            _ => Some(unsafe { (ptr_ref_at(s.at, ptr_mut_address(s.at)), slice_at(ptr_mut_beside(s.at, slice_place(s.at, 1)), int_sub(s.len, 1))) })
+            _ => Some(unsafe { (ptr_ref_at(s.at, ptr_mut_address(s.at)), slice_at(ptr_elem(s.at, 1), int_sub(s.len, 1))) })
         }
     }
     // Its elements by reference, first to last.
@@ -213,13 +213,13 @@ impl<'a, T> SliceMut<'a, T> {
     fn get(s: &Self, i: usize) -> Option<&T> {
         match(int_lt(i, s.len)) {
             0 => None,
-            _ => Some(unsafe { ptr_ref_at(s.at, slice_place(s.at, i)) })
+            _ => Some(unsafe { ptr_ref(ptr_elem(s.at, i)) })
         }
     }
     fn get_mut(s: &mut Self, i: usize) -> Option<&mut T> {
         match(int_lt(i, s.len)) {
             0 => None,
-            _ => Some(unsafe { ptr_mut_ref_at(s.at, slice_place(s.at, i)) })
+            _ => Some(unsafe { ptr_mut_ref(ptr_elem(s.at, i)) })
         }
     }
     // The same elements, to read.
@@ -241,13 +241,13 @@ impl<'a, T> SliceIter<'a, T> {
     fn as_slice(it: &Self) -> &'a [T] { it.rest }
 }
 // The address of the element at a place, from the first's.
-fn slice_place<T>(at: *mut T, i: usize) -> usize { int_wrapping_add(ptr_mut_address(at), int_wrapping_mul(i, size_of_at(at))) }
+fn slice_place<T>(at: *mut T, i: usize) -> usize { ptr_mut_address(ptr_elem(at, i)) }
 impl<'a, T> Indexed for SliceRef<'a, T> {
     type Element = T;
     fn element_at(s: &SliceRef<'a, T>, i: usize) -> &T {
         match(int_lt(i, s.len)) {
             0 => abort("a place of a slice that is not there"),
-            _ => unsafe { ptr_ref_at(s.at, slice_place(s.at, i)) }
+            _ => unsafe { ptr_ref(ptr_elem(s.at, i)) }
         }
     }
     fn size_at(s: &SliceRef<'a, T>) -> usize { s.len }
@@ -257,7 +257,7 @@ impl<'a, T> Indexed for SliceMut<'a, T> {
     fn element_at(s: &SliceMut<'a, T>, i: usize) -> &T {
         match(int_lt(i, s.len)) {
             0 => abort("a place of a slice that is not there"),
-            _ => unsafe { ptr_ref_at(s.at, slice_place(s.at, i)) }
+            _ => unsafe { ptr_ref(ptr_elem(s.at, i)) }
         }
     }
     fn size_at(s: &SliceMut<'a, T>) -> usize { s.len }
@@ -266,7 +266,7 @@ impl<'a, T> IndexedMut for SliceMut<'a, T> {
     fn place_at(i: usize, s: &mut SliceMut<'a, T>) -> &mut T {
         match(int_lt(i, s.len)) {
             0 => abort("a place of a slice that is not there"),
-            _ => unsafe { ptr_mut_ref_at(s.at, slice_place(s.at, i)) }
+            _ => unsafe { ptr_mut_ref(ptr_elem(s.at, i)) }
         }
     }
 }
@@ -321,6 +321,13 @@ fn str_same(a: &StrRef, b: &StrRef, i: usize) -> Bool {
 // A `T` at an address, as a reference for as long as the caller says, for a
 // pointer to `T`s (`base`, for its type): the caller's to get right.
 #[intrinsic] unsafe fn ptr_ref_at<'a, T>(base: *mut T, at: usize) -> &'a T;
+// The element so many places on from a pointer to one (wrapping: a place
+// in a block the program has, which no address passes); what a pointer
+// points to, as a reference. (A pointer from a pointer: what it reaches
+// stays known natively.)
+fn ptr_elem<T>(at: *mut T, i: usize) -> *mut T { ptr_offset_bytes(at, int_wrapping_mul(i, size_of_at(at))) }
+unsafe fn ptr_ref<'a, T>(p: *mut T) -> &'a T { ptr_ref_at(p, ptr_mut_address(p)) }
+unsafe fn ptr_mut_ref<'a, T>(p: *mut T) -> &'a mut T { ptr_mut_ref_at(p, ptr_mut_address(p)) }
 #[intrinsic] unsafe fn ptr_mut_ref_at<'a, T>(base: *mut T, at: usize) -> &'a mut T;
 // Where a `[T; N]`'s elements are, one after another, in memory.
 #[intrinsic] unsafe fn fixed_ptr<T, N>(a: &[T; N]) -> *mut T;
@@ -418,7 +425,7 @@ impl<'a, T> RestOf for SliceRef<'a, T> {
     type Part = &'a T;
     fn rest_len(s: &SliceRef<'a, T>) -> usize { s.len }
     fn rest_first(s: SliceRef<'a, T>) -> (&'a T, SliceRef<'a, T>) {
-        unsafe { (ptr_ref_at(s.at, ptr_mut_address(s.at)), slice_at(ptr_mut_beside(s.at, slice_place(s.at, 1)), int_sub(s.len, 1))) }
+        unsafe { (ptr_ref_at(s.at, ptr_mut_address(s.at)), slice_at(ptr_elem(s.at, 1), int_sub(s.len, 1))) }
     }
     fn rest_last(s: SliceRef<'a, T>) -> (SliceRef<'a, T>, &'a T) {
         unsafe { (slice_at(s.at, int_sub(s.len, 1)), ptr_ref_at(s.at, slice_place(s.at, int_sub(s.len, 1)))) }
@@ -428,7 +435,7 @@ impl<'a, T> RestOf for SliceMut<'a, T> {
     type Part = &'a mut T;
     fn rest_len(s: &SliceMut<'a, T>) -> usize { s.len }
     fn rest_first(s: SliceMut<'a, T>) -> (&'a mut T, SliceMut<'a, T>) {
-        unsafe { (ptr_mut_ref_at(s.at, ptr_mut_address(s.at)), slice_mut_at(ptr_mut_beside(s.at, slice_place(s.at, 1)), int_sub(s.len, 1))) }
+        unsafe { (ptr_mut_ref_at(s.at, ptr_mut_address(s.at)), slice_mut_at(ptr_elem(s.at, 1), int_sub(s.len, 1))) }
     }
     fn rest_last(s: SliceMut<'a, T>) -> (SliceMut<'a, T>, &'a mut T) {
         unsafe { (slice_mut_at(s.at, int_sub(s.len, 1)), ptr_mut_ref_at(s.at, slice_place(s.at, int_sub(s.len, 1)))) }

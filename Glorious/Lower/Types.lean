@@ -95,6 +95,9 @@ declared types and operations those use, and `main`'s. -/
 structure Types where
   sigs : Array SigEntry
   datas : List DataInst
+  /-- The raw pointer types' numbers (the prelude's `PtrMut` and `Ptr`),
+  whose address is laid out as a pointer (`Lay.pointer`). -/
+  pointers : List Nat := []
   ops : List OpInst
   mainHints : List Hint
   /-- Where in `sigs` each function's signatures are (`Types.withIndex`). -/

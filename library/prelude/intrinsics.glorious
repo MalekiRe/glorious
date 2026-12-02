@@ -63,3 +63,7 @@
 // A block as one of `size` bytes at a multiple of `align`, what fits of it
 // kept, the rest zeroed: its address, where it may now be.
 #[intrinsic] unsafe fn mem_realloc(at: usize, size: usize, align: usize) -> usize;
+// A raw pointer (`*const T`, `*mut T`) so many bytes on, wrapping. What it
+// reaches is what the pointer it came from reached: natively, a pointer
+// from a pointer, not from a number.
+#[intrinsic] fn ptr_offset_bytes<P>(p: P, bytes: usize) -> P;

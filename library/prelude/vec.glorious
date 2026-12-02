@@ -90,37 +90,39 @@ fn vec_merge_passes<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usiz
 // The merges from `lo` (`vec_merge_passes`), 4 at once; where the next begin.
 fn vec_merge_many<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize, lo: usize, n: usize, before: fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
     let size = vec_elem_size(&*v);
-    // (Each element's address from where they start, read once; each
-    // step's counting wrapping: none passes `n`.)
-    let base = ptr_mut_address(v.at);
+    // (Each element reached from where they start, read once, and the
+    // scratch memory's, as pointers; each step's counting wrapping:
+    // none passes `n`.)
+    let base = v.at;
+    let kept = ptr_mut_beside(v.at, scratch);
     // (Each merge after the first an empty one, from `n` to `n`, where
     // there is no pair of runs for it.)
     let lo_a = lo;
     let mid_a = if(lo_a < n) { lo_a + width } else { n };
     let hi_a = if(mid_a + width < n) { mid_a + width } else { n };
     let mut ia = if(lo_a < n and { before(vec_at_ref(&*v, mid_a), vec_at_ref(&*v, mid_a - 1)) }) { lo_a } else { mid_a };
-    unsafe { mem_copy(int_wrapping_add(scratch, int_wrapping_mul(ia, size)), vec_slot(&*v, ia), (mid_a - ia) * size) };
+    unsafe { mem_copy(ptr_mut_address(ptr_elem(kept, ia)), ptr_mut_address(ptr_elem(base, ia)), (mid_a - ia) * size) };
     let mut ja = mid_a;
     let mut ka = ia;
     let lo_b = if(hi_a + width < n) { hi_a } else { n };
     let mid_b = if(lo_b < n) { lo_b + width } else { n };
     let hi_b = if(mid_b + width < n) { mid_b + width } else { n };
     let mut ib = if(lo_b < n and { before(vec_at_ref(&*v, mid_b), vec_at_ref(&*v, mid_b - 1)) }) { lo_b } else { mid_b };
-    unsafe { mem_copy(int_wrapping_add(scratch, int_wrapping_mul(ib, size)), vec_slot(&*v, ib), (mid_b - ib) * size) };
+    unsafe { mem_copy(ptr_mut_address(ptr_elem(kept, ib)), ptr_mut_address(ptr_elem(base, ib)), (mid_b - ib) * size) };
     let mut jb = mid_b;
     let mut kb = ib;
     let lo_c = if(hi_b + width < n) { hi_b } else { n };
     let mid_c = if(lo_c < n) { lo_c + width } else { n };
     let hi_c = if(mid_c + width < n) { mid_c + width } else { n };
     let mut ic = if(lo_c < n and { before(vec_at_ref(&*v, mid_c), vec_at_ref(&*v, mid_c - 1)) }) { lo_c } else { mid_c };
-    unsafe { mem_copy(int_wrapping_add(scratch, int_wrapping_mul(ic, size)), vec_slot(&*v, ic), (mid_c - ic) * size) };
+    unsafe { mem_copy(ptr_mut_address(ptr_elem(kept, ic)), ptr_mut_address(ptr_elem(base, ic)), (mid_c - ic) * size) };
     let mut jc = mid_c;
     let mut kc = ic;
     let lo_d = if(hi_c + width < n) { hi_c } else { n };
     let mid_d = if(lo_d < n) { lo_d + width } else { n };
     let hi_d = if(mid_d + width < n) { mid_d + width } else { n };
     let mut id = if(lo_d < n and { before(vec_at_ref(&*v, mid_d), vec_at_ref(&*v, mid_d - 1)) }) { lo_d } else { mid_d };
-    unsafe { mem_copy(int_wrapping_add(scratch, int_wrapping_mul(id, size)), vec_slot(&*v, id), (mid_d - id) * size) };
+    unsafe { mem_copy(ptr_mut_address(ptr_elem(kept, id)), ptr_mut_address(ptr_elem(base, id)), (mid_d - id) * size) };
     let mut jd = mid_d;
     let mut kd = id;
     // (In runs of as many steps as none of them can run out in, each
@@ -130,35 +132,35 @@ fn vec_merge_many<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize,
         let steps = vec_least(vec_least(vec_least(vec_least(mid_a - ia, hi_a - ja), vec_least(mid_b - ib, hi_b - jb)), vec_least(mid_c - ic, hi_c - jc)), vec_least(mid_d - id, hi_d - jd));
         let mut step = 0;
         while({ step < steps }) {
-            let left_a = int_wrapping_add(scratch, int_wrapping_mul(ia, size));
-            let right_a = int_wrapping_add(base, int_wrapping_mul(ja, size));
-            let first_a = before(vec_scratch_ref(&*v, right_a), vec_scratch_ref(&*v, left_a));
+            let left_a = ptr_elem(kept, ia);
+            let right_a = ptr_elem(base, ja);
+            let first_a = before(unsafe { ptr_ref(right_a) }, unsafe { ptr_ref(left_a) });
             let sa: usize = match(first_a) { Ok(_) => 1, Err(_) => 0 };
-            unsafe { mem_copy(int_wrapping_add(base, int_wrapping_mul(ka, size)), match(first_a) { Ok(_) => right_a, Err(_) => left_a }, size) };
+            unsafe { mem_copy(ptr_mut_address(ptr_elem(base, ka)), ptr_mut_address(match(first_a) { Ok(_) => right_a, Err(_) => left_a }), size) };
             ja = int_wrapping_add(ja, sa);
             ia = int_wrapping_add(ia, int_xor(sa, 1));
             ka = int_wrapping_add(ka, 1);
-            let left_b = int_wrapping_add(scratch, int_wrapping_mul(ib, size));
-            let right_b = int_wrapping_add(base, int_wrapping_mul(jb, size));
-            let first_b = before(vec_scratch_ref(&*v, right_b), vec_scratch_ref(&*v, left_b));
+            let left_b = ptr_elem(kept, ib);
+            let right_b = ptr_elem(base, jb);
+            let first_b = before(unsafe { ptr_ref(right_b) }, unsafe { ptr_ref(left_b) });
             let sb: usize = match(first_b) { Ok(_) => 1, Err(_) => 0 };
-            unsafe { mem_copy(int_wrapping_add(base, int_wrapping_mul(kb, size)), match(first_b) { Ok(_) => right_b, Err(_) => left_b }, size) };
+            unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kb)), ptr_mut_address(match(first_b) { Ok(_) => right_b, Err(_) => left_b }), size) };
             jb = int_wrapping_add(jb, sb);
             ib = int_wrapping_add(ib, int_xor(sb, 1));
             kb = int_wrapping_add(kb, 1);
-            let left_c = int_wrapping_add(scratch, int_wrapping_mul(ic, size));
-            let right_c = int_wrapping_add(base, int_wrapping_mul(jc, size));
-            let first_c = before(vec_scratch_ref(&*v, right_c), vec_scratch_ref(&*v, left_c));
+            let left_c = ptr_elem(kept, ic);
+            let right_c = ptr_elem(base, jc);
+            let first_c = before(unsafe { ptr_ref(right_c) }, unsafe { ptr_ref(left_c) });
             let sc: usize = match(first_c) { Ok(_) => 1, Err(_) => 0 };
-            unsafe { mem_copy(int_wrapping_add(base, int_wrapping_mul(kc, size)), match(first_c) { Ok(_) => right_c, Err(_) => left_c }, size) };
+            unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kc)), ptr_mut_address(match(first_c) { Ok(_) => right_c, Err(_) => left_c }), size) };
             jc = int_wrapping_add(jc, sc);
             ic = int_wrapping_add(ic, int_xor(sc, 1));
             kc = int_wrapping_add(kc, 1);
-            let left_d = int_wrapping_add(scratch, int_wrapping_mul(id, size));
-            let right_d = int_wrapping_add(base, int_wrapping_mul(jd, size));
-            let first_d = before(vec_scratch_ref(&*v, right_d), vec_scratch_ref(&*v, left_d));
+            let left_d = ptr_elem(kept, id);
+            let right_d = ptr_elem(base, jd);
+            let first_d = before(unsafe { ptr_ref(right_d) }, unsafe { ptr_ref(left_d) });
             let sd: usize = match(first_d) { Ok(_) => 1, Err(_) => 0 };
-            unsafe { mem_copy(int_wrapping_add(base, int_wrapping_mul(kd, size)), match(first_d) { Ok(_) => right_d, Err(_) => left_d }, size) };
+            unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kd)), ptr_mut_address(match(first_d) { Ok(_) => right_d, Err(_) => left_d }), size) };
             jd = int_wrapping_add(jd, sd);
             id = int_wrapping_add(id, int_xor(sd, 1));
             kd = int_wrapping_add(kd, 1);
@@ -167,51 +169,51 @@ fn vec_merge_many<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize,
     };
     // (Then each to its end alone.)
     while({ ia < mid_a and { ja < hi_a } }) {
-        let left_a = int_wrapping_add(scratch, int_wrapping_mul(ia, size));
-        let right_a = int_wrapping_add(base, int_wrapping_mul(ja, size));
-        let first_a = before(vec_scratch_ref(&*v, right_a), vec_scratch_ref(&*v, left_a));
+        let left_a = ptr_elem(kept, ia);
+        let right_a = ptr_elem(base, ja);
+        let first_a = before(unsafe { ptr_ref(right_a) }, unsafe { ptr_ref(left_a) });
         let sa: usize = match(first_a) { Ok(_) => 1, Err(_) => 0 };
-        unsafe { mem_copy(int_wrapping_add(base, int_wrapping_mul(ka, size)), match(first_a) { Ok(_) => right_a, Err(_) => left_a }, size) };
+        unsafe { mem_copy(ptr_mut_address(ptr_elem(base, ka)), ptr_mut_address(match(first_a) { Ok(_) => right_a, Err(_) => left_a }), size) };
         ja = int_wrapping_add(ja, sa);
         ia = int_wrapping_add(ia, int_xor(sa, 1));
         ka = int_wrapping_add(ka, 1)
     };
     while({ ib < mid_b and { jb < hi_b } }) {
-        let left_b = int_wrapping_add(scratch, int_wrapping_mul(ib, size));
-        let right_b = int_wrapping_add(base, int_wrapping_mul(jb, size));
-        let first_b = before(vec_scratch_ref(&*v, right_b), vec_scratch_ref(&*v, left_b));
+        let left_b = ptr_elem(kept, ib);
+        let right_b = ptr_elem(base, jb);
+        let first_b = before(unsafe { ptr_ref(right_b) }, unsafe { ptr_ref(left_b) });
         let sb: usize = match(first_b) { Ok(_) => 1, Err(_) => 0 };
-        unsafe { mem_copy(int_wrapping_add(base, int_wrapping_mul(kb, size)), match(first_b) { Ok(_) => right_b, Err(_) => left_b }, size) };
+        unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kb)), ptr_mut_address(match(first_b) { Ok(_) => right_b, Err(_) => left_b }), size) };
         jb = int_wrapping_add(jb, sb);
         ib = int_wrapping_add(ib, int_xor(sb, 1));
         kb = int_wrapping_add(kb, 1)
     };
     while({ ic < mid_c and { jc < hi_c } }) {
-        let left_c = int_wrapping_add(scratch, int_wrapping_mul(ic, size));
-        let right_c = int_wrapping_add(base, int_wrapping_mul(jc, size));
-        let first_c = before(vec_scratch_ref(&*v, right_c), vec_scratch_ref(&*v, left_c));
+        let left_c = ptr_elem(kept, ic);
+        let right_c = ptr_elem(base, jc);
+        let first_c = before(unsafe { ptr_ref(right_c) }, unsafe { ptr_ref(left_c) });
         let sc: usize = match(first_c) { Ok(_) => 1, Err(_) => 0 };
-        unsafe { mem_copy(int_wrapping_add(base, int_wrapping_mul(kc, size)), match(first_c) { Ok(_) => right_c, Err(_) => left_c }, size) };
+        unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kc)), ptr_mut_address(match(first_c) { Ok(_) => right_c, Err(_) => left_c }), size) };
         jc = int_wrapping_add(jc, sc);
         ic = int_wrapping_add(ic, int_xor(sc, 1));
         kc = int_wrapping_add(kc, 1)
     };
     while({ id < mid_d and { jd < hi_d } }) {
-        let left_d = int_wrapping_add(scratch, int_wrapping_mul(id, size));
-        let right_d = int_wrapping_add(base, int_wrapping_mul(jd, size));
-        let first_d = before(vec_scratch_ref(&*v, right_d), vec_scratch_ref(&*v, left_d));
+        let left_d = ptr_elem(kept, id);
+        let right_d = ptr_elem(base, jd);
+        let first_d = before(unsafe { ptr_ref(right_d) }, unsafe { ptr_ref(left_d) });
         let sd: usize = match(first_d) { Ok(_) => 1, Err(_) => 0 };
-        unsafe { mem_copy(int_wrapping_add(base, int_wrapping_mul(kd, size)), match(first_d) { Ok(_) => right_d, Err(_) => left_d }, size) };
+        unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kd)), ptr_mut_address(match(first_d) { Ok(_) => right_d, Err(_) => left_d }), size) };
         jd = int_wrapping_add(jd, sd);
         id = int_wrapping_add(id, int_xor(sd, 1));
         kd = int_wrapping_add(kd, 1)
     };
     // (What is left of each first run goes before its second's rest,
     // which is in its place already.)
-    unsafe { mem_copy(vec_slot(&*v, ka), int_wrapping_add(scratch, int_wrapping_mul(ia, size)), (mid_a - ia) * size) };
-    unsafe { mem_copy(vec_slot(&*v, kb), int_wrapping_add(scratch, int_wrapping_mul(ib, size)), (mid_b - ib) * size) };
-    unsafe { mem_copy(vec_slot(&*v, kc), int_wrapping_add(scratch, int_wrapping_mul(ic, size)), (mid_c - ic) * size) };
-    unsafe { mem_copy(vec_slot(&*v, kd), int_wrapping_add(scratch, int_wrapping_mul(id, size)), (mid_d - id) * size) };
+    unsafe { mem_copy(ptr_mut_address(ptr_elem(base, ka)), ptr_mut_address(ptr_elem(kept, ia)), (mid_a - ia) * size) };
+    unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kb)), ptr_mut_address(ptr_elem(kept, ib)), (mid_b - ib) * size) };
+    unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kc)), ptr_mut_address(ptr_elem(kept, ic)), (mid_c - ic) * size) };
+    unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kd)), ptr_mut_address(ptr_elem(kept, id)), (mid_d - id) * size) };
     hi_d
 }
 // The smaller of two places.
@@ -256,10 +258,10 @@ fn vec_parts_at<T>(v: &Vec<T>) -> VecParts<T> { VecParts { at: v.at, cap: v.cap,
 fn vec_elem_size<T>(v: &Vec<T>) -> usize { size_of_at(v.at) }
 // The address of the element at a place.
 // (Wrapping: a place of a block the program has, which no address passes.)
-fn vec_slot<T>(v: &Vec<T>, i: usize) -> usize { int_wrapping_add(ptr_mut_address(v.at), int_wrapping_mul(i, vec_elem_size(v))) }
+fn vec_slot<T>(v: &Vec<T>, i: usize) -> usize { ptr_mut_address(ptr_elem(v.at, i)) }
 // The element at a place, which is there, by reference.
-fn vec_at_ref<'a, T>(v: &'a Vec<T>, i: usize) -> &'a T { unsafe { ptr_ref_at(v.at, vec_slot(v, i)) } }
-fn vec_at_mut<'a, T>(v: &'a mut Vec<T>, i: usize) -> &'a mut T { let s = vec_slot(&*v, i); let base = v.at; unsafe { ptr_mut_ref_at(base, s) } }
+fn vec_at_ref<'a, T>(v: &'a Vec<T>, i: usize) -> &'a T { unsafe { ptr_ref(ptr_elem(v.at, i)) } }
+fn vec_at_mut<'a, T>(v: &'a mut Vec<T>, i: usize) -> &'a mut T { let p = ptr_elem(v.at, i); unsafe { ptr_mut_ref(p) } }
 // The element at a place moved out, what is left there not to be used again.
 unsafe fn vec_take_at<T>(v: &Vec<T>, i: usize) -> T { read_out(vec_at_ref(v, i)) }
 // An element moved to a place where none is.

@@ -9061,3 +9061,24 @@ machine's tests (`ctorIs`, `int_lt`, `int_eq`) give an `i32` everywhere,
 the checker's type included. Core keeps a 64-bit signed word (`Ty.int`) as
 `i64`'s representation; it names no language type of its own.
 
+
+## Raw pointers are pointers natively
+
+A raw pointer (`*const T`, `*mut T`, the prelude's `Ptr<T>` and
+`PtrMut<T>`) still holds its address as a `usize` field to the language and
+to the Lean machines and the VM, which read and write it as one. Its field
+is laid out as `Lay.pointer`, which `Encode.lay` writes as an unsigned
+8-byte whole number (so the machines see no new layout), and which native
+code holds as an LLVM `ptr`. `ptr_offset_bytes(p, n)` (MemOp `offset`,
+bytecode 21) gives the pointer `n` bytes on, wrapping: to the machines the
+address moved, natively a `getelementptr` from the pointer. `ptr_elem(p,
+i)` (the element `i` places on), `ptr_ref(p)` and `ptr_mut_ref(p)` (what it
+points to, as a reference) are built on it, and `Vec` and slices reach
+their elements through them.
+
+Why (the user's choice): addresses computed as whole numbers reach LLVM as
+`inttoptr` of arithmetic, from which it can tell nothing about what a store
+may change; an element's address from its buffer's pointer is a pointer
+LLVM knows the origin of, as Rust's are. A reference's address read as a
+number and made a reference again (`ptr_ref`) is `inttoptr` of `ptrtoint`,
+which LLVM folds back to the pointer.

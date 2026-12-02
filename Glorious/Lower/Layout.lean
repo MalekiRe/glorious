@@ -95,6 +95,11 @@ partial def layOf (C : Types) (t : Ty) : L Laid := do
         let inner ← declared name args
         modify fun c => { c with boxes := c.boxes.insert key inner }
         pure boxed
+      -- (A raw pointer: the address it holds laid out as one, `.pointer`.)
+      else if C.pointers.contains name then
+        match C.findData name args with
+        | some [(tag, [_])] => pure ⟨.fields tag [(0, .pointer)], 8, 8⟩
+        | _ => declared name args
       else declared name args
     | .fn .. => pure ⟨.callable, 16, 8⟩
     | .ref _ => pure ⟨.addr, 8, 8⟩

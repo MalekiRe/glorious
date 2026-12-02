@@ -29,6 +29,11 @@ inductive Lay where
   | tagged (ctors : List (Nat × List (Nat × Lay)))
   /-- An address: a reference. -/
   | addr
+  /-- The address a raw pointer (`*const T`, `*mut T`) holds: a whole
+  number of 8 bytes without a sign to the machines, which read and write it
+  as one (`Encode.lay` writes it so), an LLVM pointer natively, so that
+  what is reached from it is known to be. -/
+  | pointer
   /-- A value of a type that holds itself: an owned pointer to its bytes on
   the heap, laid out as the program's box `key` says (`Program.boxes`). -/
   | boxed (key : String)
@@ -48,6 +53,7 @@ partial def Lay.show : Lay → String
   | .fields tag fs => s!"#{tag}(" ++ ", ".intercalate (fs.map fun (o, l) => s!"{o}:{l.show}") ++ ")"
   | .tagged cs => "<" ++ " | ".intercalate (cs.map fun (t, fs) => (Lay.fields t fs).show) ++ ">"
   | .addr => "&"
+  | .pointer => "ptr"
   | .boxed k => s!"box {k}"
   | .callable => "fn"
   | .held => "held"
@@ -98,6 +104,7 @@ namespace Lay
 /-- The value written at `addr` in `mem`, with what is held for it; none if
 a byte is in no live block, or the value is not of the layout. -/
 partial def write (mem : Memory) (held : Held) (addr : Nat) : Lay → Value → Option (Memory × Held)
+  | .pointer, v => write mem held addr (.int 8 false) v
   | .int n _, .int v => do pure (← mem.write addr n (bitsOf v n), held)
   -- (A reference seen as a whole number, `transmute`: its address.)
   | .int n _, .ref a _ [] => do pure (← mem.write addr n a, held)
@@ -132,6 +139,7 @@ where
 value of the layout is. `ctors` is what a constructor is told by: for a
 reference, the borrow it is given. -/
 partial def read (mem : Memory) (held : Held) (addr : Nat) : Lay → Option Value
+  | .pointer => read mem held addr (.int 8 false)
   | .int n signed => do
     let raw ← mem.read addr n
     pure (.int (ofBits raw (if signed then (8 * n : Nat) else -(8 * n : Nat))))

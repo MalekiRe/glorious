@@ -80,6 +80,8 @@ partial def lay (bx : String → Nat) : Lay → Bytes
   | .fields tag fs => 1 :: nat tag ++ laidFields bx fs
   | .tagged cs => 2 :: nat cs.length ++ cs.flatMap fun (tag, fs) => nat tag ++ laidFields bx fs
   | .addr => [3]
+  -- (To the machines, a whole number of a word.)
+  | .pointer => 0 :: nat 8 ++ [0]
   | .held => [4]
   | .nothing => [5]
   | .boxed k => 6 :: nat (bx k)
@@ -112,6 +114,7 @@ def memOp (ix : Lay → Nat) : MemOp → Bytes
   | .staticAt => [18]
   | .addressOf => [19]
   | .realloc => [20]
+  | .offset => [21]
   | .loadL l => 10 :: nat (ix l)
   | .storeL l => 11 :: nat (ix l)
   | .swapL l => 12 :: nat (ix l)

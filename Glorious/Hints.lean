@@ -435,6 +435,7 @@ def memTy (env : Env) (Γ : Array (Option Ty)) (op : MemOp) (args : List Atom) :
   | .load, [r] => match atomTy r with | some (.ref t) => some t | _ => none
   | .store, _ | .free, _ | .writeBits, _ | .copy, _ => some .unit
   | .swap, [_, v] => atomTy v
+  | .offset, [p, _] => atomTy p
   | .tag, _ | .readBits, _ => some .int
   | .alloc, _ | .realloc, _ | .sizeOf, _ | .alignOf, _ | .staticAt, _ => some (.scalar (-64))
   | .focus, [r, .int i] => match atomTy r with
@@ -1331,7 +1332,8 @@ def typesOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (node
     e.sig.caps ++ e.sig.params ++ [e.sig.ret] ++ e.sig.eff.flatMap (·.2) ++ e.hints.flatMap (·.flatMap hintTypes)
   let rows := sigs.toList.flatMap fun e => e.sig.eff ++ e.hints.flatMap (·.flatMap hintOps)
   let (datas, ops) ← Trace.timed "types: decls" fun _ => declsFor env.decls types (rows ++ mainHints.flatMap hintOps)
-  pure (Types.withIndex { sigs, datas, ops, mainHints }, jobs)
+  let pointers := ["PtrMut", "Ptr"].filterMap fun n => env.decls.typeIds[n]?
+  pure (Types.withIndex { sigs, datas, pointers, ops, mainHints }, jobs)
 where
   hintTypes : Hint → List Ty
     | .ty t => [t]

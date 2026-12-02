@@ -67,6 +67,7 @@ fn mem_op(out: &mut Vec<u8>, op: &MemOp) {
         MemOp::Alloc => (5, None),
         MemOp::Free => (6, None),
         MemOp::Realloc => (20, None),
+        MemOp::Offset => (21, None),
         MemOp::ReadBits => (7, None),
         MemOp::WriteBits => (8, None),
         MemOp::Copy => (9, None),

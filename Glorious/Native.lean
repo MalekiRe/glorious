@@ -102,7 +102,7 @@ def valTy (l : Lay) : String := if wide l then "i128" else "i64"
 address, or (none) the address of a slot it is in. -/
 def scalarTy : Lay → Option String
   | .int n _ => some s!"i{8 * n}"
-  | .addr | .boxed _ | .held => some "ptr"
+  | .addr | .pointer | .boxed _ | .held => some "ptr"
   -- (A callable's two words, its code and its captures, by value: what
   -- calls it can then be seen through.)
   | .callable => some "{ptr, ptr}"
@@ -159,6 +159,13 @@ def at_ (base : String) (off : Nat) : E String := do
 
 /-- A whole number of layout `l` read from `p`, as `want`. -/
 def loadInt (p : String) (l : Lay) (want : String) : E String := do
+  if l == .pointer then
+    -- (A pointer's address, as a number.)
+    let q ← fresh
+    emit s!"{q} = load ptr, ptr {p}, align 8"
+    let raw ← fresh
+    emit s!"{raw} = ptrtoint ptr {q} to i64"
+    return ← conv raw 64 false want
   let .int n s := l | throw s!"a whole number read as {l.show}"
   let raw ← fresh
   emit s!"{raw} = load i{8 * n}, ptr {p}, align {n}"
@@ -174,6 +181,17 @@ where
 
 /-- A whole number `v` (held as `ty`) written to `p` in layout `l`'s width. -/
 def storeInt (p : String) (l : Lay) (v ty : String) : E Unit := do
+  if l == .pointer then
+    -- (A number made a pointer's address.)
+    let w := (ty.drop 1).toNat!
+    let x ← if w == 64 then pure v else do
+      let r ← fresh
+      emit s!"{r} = {if w < 64 then "zext" else "trunc"} {ty} {v} to i64"
+      pure r
+    let q ← fresh
+    emit s!"{q} = inttoptr i64 {x} to ptr"
+    emit s!"store ptr {q}, ptr {p}, align 8"
+    return
   let .int n _ := l | throw s!"a whole number written as {l.show}"
   let w := (ty.drop 1).toNat!
   if 8 * n == w then emit s!"store {ty} {v}, ptr {p}, align {alignOf ty}"
@@ -358,7 +376,7 @@ def put (F : Frame) (p : String) (l : Laid) (a : Atom) : E Unit := do
   | .int n =>
     match l.lay with
     | .int _ _ => storeInt p l.lay s!"{n}" (valTy l.lay)
-    | .addr | .boxed _ | .held => emit s!"store ptr inttoptr (i64 {n} to ptr), ptr {p}, align 8"
+    | .addr | .pointer | .boxed _ | .held => emit s!"store ptr inttoptr (i64 {n} to ptr), ptr {p}, align 8"
     | _ => throw s!"the number {n} written as {l.lay.show}"
   | .var i => moveInto F p l.lay i
 
@@ -1152,6 +1170,13 @@ def memOp (P : Prog) (F : Frame) (op : MemOp) (args : List Atom) (p : String) (l
     emit s!"{b} = call ptr @glo3_alloc(i64 {← intAtom F size "i64"}, i64 {← intAtom F align "i64"})"
     storeInt p l.lay (← addrInt b) "i64"
   | .free, [a] => emit s!"call void @glo3_free(ptr {← addrOf F a})"
+  | .offset, [.var q, n] =>
+    -- (A pointer on from a pointer: what it reaches stays known to LLVM.)
+    let b ← fresh
+    emit s!"{b} = load ptr, ptr {← F.slot q}, align 8"
+    let c ← fresh
+    emit s!"{c} = getelementptr i8, ptr {b}, i64 {← intAtom F n "i64"}"
+    emit s!"store ptr {c}, ptr {p}, align 8"
   | .realloc, [a, size, align] =>
     let b ← fresh
     emit s!"{b} = call ptr @glo3_realloc(ptr {← addrOf F a}, i64 {← intAtom F size "i64"}, i64 {← intAtom F align "i64"})"
@@ -1562,20 +1587,22 @@ where
   result a call of it would give. -/
   joined (r : Laid) (p : String) (body : String → Option (String × String) → E Unit) : E String := do
     let slot ← if sret r then pure p else entrySlot r "given"
-    let status ← entrySlot ⟨.int 1 false, 1, 1⟩ "status"
-    emit s!"store i1 false, ptr {status}, align 1"
-    let join ← freshLabel "joined"
+    -- (Whether it unwinds, as which way it came: each way's own block, so
+    -- that a phi says it.)
+    let ok ← freshLabel "gave"
     let unw ← freshLabel "unwound"
+    let join ← freshLabel "joined"
     let before := (← get).unwindTo
     modify fun st => { st with unwindTo := unw }
-    body slot (some (join, slot))
+    body slot (some (ok, slot))
     modify fun st => { st with unwindTo := before }
+    label ok
+    emit s!"br label %{join}"
     label unw
-    emit s!"store i1 true, ptr {status}, align 1"
     emit s!"br label %{join}"
     label join
     let st ← fresh "st"
-    emit s!"{st} = load i1, ptr {status}, align 1"
+    emit s!"{st} = phi i1 [false, %{ok}], [true, %{unw}]"
     match scalarTy r.lay with
     | some ty =>
       let v ← fresh
@@ -1985,10 +2012,13 @@ where
 
 /-! ## Functions and the module -/
 
+/-- Slots of the frame, made at its entry with the rest (allocas there,
+which LLVM keeps in registers; not after `%top`, which a call of the
+function itself goes back to). -/
 def slotsFor (pre : String) (ls : Array Laid) : E (Array String) :=
   ls.zipIdx.mapM fun (l, i) => do
     let s := s!"%{pre}{i}"
-    emit s!"{s} = alloca [{max l.size 1} x i8], align {max l.align 1}"
+    modify fun st => { st with entry := st.entry.push s!"  {s} = alloca [{max l.size 1} x i8], align {max l.align 1}" }
     pure s
 
 /-- One function lowered at its signature. -/

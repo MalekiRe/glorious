@@ -744,6 +744,8 @@ def hosts : List (String × Nat × Nat) :=
    ("mem_alloc", 11, 2), ("mem_free", 12, 1), ("mem_copy", 13, 3),
    -- A block as one of another size, what fits of it kept: its address.
    ("mem_realloc", 23, 3),
+   -- A raw pointer so many bytes on.
+   ("ptr_offset_bytes", 24, 2),
    -- How many bytes a value of what a pointer is to takes, and at what
    -- alignment.
    ("size_of_at", 15, 1), ("align_of_at", 16, 1),
@@ -773,6 +775,7 @@ def memOfHost : Nat → Option MemOp
   | 11 => some .alloc
   | 12 => some .free
   | 23 => some .realloc
+  | 24 => some .offset
   | 13 => some .copy
   | 15 => some .sizeOf
   | 16 => some .alignOf

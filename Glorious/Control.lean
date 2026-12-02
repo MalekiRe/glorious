@@ -185,6 +185,9 @@ inductive MemOp where
   | alloc
   /-- The block that starts at an address, freed. -/
   | free
+  /-- A raw pointer so many bytes on: the address it holds moved, wrapping
+  at 2^64, the pointer otherwise as it was. -/
+  | offset
   /-- The block that starts at an address, of another size: what fits of its
   bytes in a new block (at a multiple of the alignment, the rest zeroed),
   the old freed; its address. -/
@@ -246,6 +249,7 @@ def MemOp.evalBytes (m : Memory) : MemOp → List Value → Option (Value × Mem
   | .free, [.int addr] => do
     if addr < 0 then none
     pure (.unit, ← m.free addr.toNat)
+  | .offset, [.data c [.int a], .int n] => some (.data c [.int ((a + n) % 18446744073709551616)], m)
   | .realloc, [.int addr, .int size, .int align] => do
     unless 0 ≤ addr ∧ 0 ≤ size ∧ 0 < align do none
     let (to, m) ← m.realloc addr.toNat size.toNat align.toNat
@@ -289,7 +293,7 @@ def Lay.tagAt (m : Memory) (addr : Nat) : Lay → Option Nat
 /-- A memory operation's name, for saying what went wrong. -/
 def MemOp.name : MemOp → String
   | .load => "load" | .store => "store" | .swap => "swap" | .tag => "tag" | .focus => "focus"
-  | .alloc => "alloc" | .free => "free" | .realloc => "realloc" | .readBits => "read" | .writeBits => "write"
+  | .alloc => "alloc" | .free => "free" | .realloc => "realloc" | .offset => "offset" | .readBits => "read" | .writeBits => "write"
   | .copy => "copy" | .sizeOf => "size" | .alignOf => "align" | .deref => "deref" | .staticAt => "static" | .addressOf => "address"
   | .loadL l => s!"load as {l.show}" | .storeL l => s!"store as {l.show}"
   | .swapL l => s!"swap as {l.show}" | .tagL l => s!"tag as {l.show}" | .focusL l => s!"focus as {l.show}"
@@ -425,7 +429,7 @@ def Store.memOp {φ : Type} (store : Store φ) (op : MemOp) (vs : List Value) : 
   | some (r, cells) => some (r, ⟨conts, labels, cells, mem, held⟩)
   | none =>
     match op with
-    | .staticAt | .alloc | .free | .realloc | .readBits | .writeBits | .copy =>
+    | .staticAt | .alloc | .free | .realloc | .offset | .readBits | .writeBits | .copy =>
       (op.evalBytes mem vs).map fun (r, mem) => (r, ⟨conts, labels, cells, mem, held⟩)
     | _ =>
       -- (An address seen as a whole number, `transmute`, is the reference.)

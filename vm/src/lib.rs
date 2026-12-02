@@ -210,6 +210,8 @@ enum MemOp {
     Alloc,
     Free,
     Realloc,
+    /// A raw pointer so many bytes on.
+    Offset,
     ReadBits,
     WriteBits,
     Copy,
@@ -579,6 +581,7 @@ impl Reader<'_> {
                     18 => MemOp::StaticAt,
                     19 => MemOp::AddressOf,
                     20 => MemOp::Realloc,
+                    21 => MemOp::Offset,
                     10 => MemOp::LoadL(self.lay_at()?),
                     11 => MemOp::StoreL(self.lay_at()?),
                     12 => MemOp::SwapL(self.lay_at()?),
@@ -1910,6 +1913,11 @@ impl Vm {
                 write_at(*at as usize, n, *v as u128);
                 Ok(unit())
             }
+            // (The address the pointer holds moved, wrapping.)
+            (MemOp::Offset, [Value::Data(d), Value::Int(n)]) => match d.fields.as_slice() {
+                [Value::Int(a)] => Ok(data(d.tag, vec![Value::Int((*a as u64).wrapping_add(*n as u64) as i128)])),
+                _ => wrong(),
+            },
             // (Another block, what fits copied, the old freed.)
             (MemOp::Realloc, [Value::Int(at), Value::Int(size), Value::Int(align)]) => {
                 let (at, size, align) = (*at, *size, *align);
