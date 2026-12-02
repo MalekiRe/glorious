@@ -234,6 +234,9 @@ structure Frame where
   outlive : Std.HashSet Nat := {}
   /-- The locals that are resumptions (an arm's last parameter). -/
   resumptions : Std.HashSet Nat := {}
+  /-- The locals bound to a number written in the program (a literal of a
+  type, `prim(conv)` of it): what a C call's name and kinds are read from. -/
+  consts : Std.HashMap Nat Int := {}
   /-- Of a function written in place of a call (`tm`'s `inlined`): where
   what it gives goes, the label after it and the slot (a scalar's; an
   aggregate's is the call's own). -/
@@ -1282,7 +1285,9 @@ a whole number's bits, with a sign if positive), in base three how each
 argument is taken (0 a whole number or an address, 1 a double, 2 a float),
 then the arguments; what it gives into slot `p` of layout `l`. -/
 def foreign (F : Frame) (args : List Atom) (p : String) (l : Laid) : E Unit := do
-  let lits := args.map fun a => match a with | .int n => some n | _ => none
+  let lits := args.map fun a => match a with
+    | .int n => some n
+    | .var v => F.consts[v]?
   let some end_ := lits.findIdx? (· == some 0) | unsupported "a C function whose name is not written"
   let name ← (lits.take end_).mapM fun c => match c with
     | some c => pure (Char.ofNat c.toNat)
@@ -1481,6 +1486,9 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
     let p ← F.slot n
     let l ← F.lay n
     let mut F := F
+    match rhs with
+    | .atom (.int k) | .prim (.conv _ _) [.int k] | .prim (.cast _ _) [.int k] => F := { F with consts := F.consts.insert n k }
+    | _ => pure ()
     match rhs with
     | .atom a => put F p l a
     | .prim (.fixed k) args => fixedOp F k args p l
