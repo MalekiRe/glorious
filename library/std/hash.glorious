@@ -61,15 +61,32 @@ impl<T, N> Hash for [T; N] where T: Hash, T: Use<[0, *]>, N: Known {
 // copied (a number, a text); what a key stands for may be anything.
 pub struct HashMap<K, V> { tags: Vec<u8>, pairs: Vec<(K, V)>, count: usize }
 
-// So many empty tags.
+// The tags of so many empty slots, and 8 more after: the first 8 again,
+// so that the 8 tags from any slot on are one after another (a group).
 fn empty_tags(n: usize) -> Vec<u8> {
     // (Each written where it goes in room made first, then all there.)
-    let mut out = Vec::with_capacity(n);
+    let mut out = Vec::with_capacity(n + 8);
     let mut i = 0;
-    while({ i < n }) { unsafe { vec_put_at(&mut out, i, 0u8) }; i = i + 1 };
-    unsafe { vec_set_len(&mut out, n) };
+    while({ i < n + 8 }) { unsafe { vec_put_at(&mut out, i, 0u8) }; i = i + 1 };
+    unsafe { vec_set_len(&mut out, n + 8) };
     out
 }
+
+// A group's 8 tags as one number, a tag a byte (the first lowest), and
+// which bytes of it hold a tag (or an empty slot's 0): their top bits.
+fn tag_ones() -> u64 { 72340172838076673u64 }
+fn tag_tops() -> u64 { 9259542123273814144u64 }
+fn all_ones() -> u64 { 18446744073709551615u64 }
+fn empties_in(group: u64) -> u64 { int_and(int_xor(group, all_ones()), tag_tops()) }
+fn matches_in(group: u64, t: u8) -> u64 {
+    // (A byte of `x` is 0 where the tag is `t`: one less with its top bit
+    // clear is that.)
+    let x = int_xor(group, int_wrapping_mul(t as u64, tag_ones()));
+    int_and(int_and(int_wrapping_add(x, int_wrapping_mul(tag_ones(), all_ones())), int_xor(x, all_ones())), tag_tops())
+}
+// The lowest of the top bits set, and which byte it is in.
+fn lowest_bit(m: u64) -> u64 { int_and(m, int_wrapping_add(int_xor(m, all_ones()), 1u64)) }
+fn lowest_byte(m: u64) -> usize { int_shr(int_wrapping_mul(int_shr(lowest_bit(m), 7u64), 283686952306183u64), 56u64) as usize }
 
 // The slot a hash falls in, of so many (a power of two); and its tag.
 fn home(h: i64, n: usize) -> usize { int_and(int_and(h, 9223372036854775807) as usize, n - 1) }
@@ -78,7 +95,7 @@ fn tag_of(h: i64) -> u8 { int_or(int_and(int_shr(h, 57), 127), 128) as u8 }
 impl<K, V> Drop for HashMap<K, V> {
     // (What the full slots hold destroyed; the room, with the `Vec`s.)
     fn drop(m: &mut HashMap<K, V>) {
-        let n = Vec::len(&m.tags);
+        let n = HashMap::slots(&*m);
         let mut i = 0;
         while({ i < n }) {
             if(m.tags[i] != 0u8) { discard(unsafe { vec_take_at(&m.pairs, i) }) } else { () };
@@ -90,22 +107,44 @@ impl<K, V> Drop for HashMap<K, V> {
 
 impl<K, V> HashMap<K, V> {
     pub fn new() -> Self where K: Use<[1, 1]>, V: Use<[1, 1]> { Self { tags: empty_tags(8), pairs: Vec::with_capacity(8), count: 0 } }
+    // How many slots it has (a power of two).
+    fn slots(value: &Self) -> usize { Vec::len(&value.tags) - 8 }
+    // A slot's tag written, and again after the last where it is one of
+    // the first 8.
+    fn set_tag(value: &mut Self, i: usize, t: u8) {
+        value.tags[i] = t;
+        if(i < 8) { let n = HashMap::slots(&*value); value.tags[n + i] = t } else { () }
+    }
+    // The 8 tags from slot `i` on.
+    fn group(value: &Self, i: usize) -> u64 { unsafe { ptr_read<u64>(ptr_mut_address(ptr_elem(Vec::as_mut_ptr(&value.tags), i)), -64) } }
     pub fn len(value: &Self) -> usize { value.count }
     pub fn is_empty(value: &Self) -> Bool { value.count == 0 }
     // The key in a full slot.
     fn key_at<'a>(value: &'a Self, i: usize) -> &'a K { &vec_at_ref(&value.pairs, i).0 }
     // Where a key is, from slot `i` on (its tag `t`): `Ok` its slot, `Err`
     // the empty one where it would go.
+    // A group at a time: the slots before its first empty one whose tag is
+    // `t` looked at, then that empty one, or the next group.
     fn find(value: &Self, key: K, t: u8, i: usize) -> Result<usize, usize> where K: Eq, K: Use<[0, *]> {
-        let tag = value.tags[i];
-        if(tag == 0u8) { Err(i) } else {
-            if(tag == t and { *HashMap::key_at(value, i) == key }) { Ok(i) }
-            else { tail HashMap::find(value, key, t, int_and(i + 1, Vec::len(&value.tags) - 1)) }
+        let mask = HashMap::slots(value) - 1;
+        let g = HashMap::group(value, i);
+        let e = empties_in(g);
+        let before = if(e == 0u64) { all_ones() } else { int_wrapping_add(lowest_bit(e), all_ones()) };
+        match(HashMap::among(value, key, i, int_and(matches_in(g, t), before))) {
+            Some(at) => Ok(at),
+            None => if(e != 0u64) { Err(int_and(i + lowest_byte(e), mask)) } else { tail HashMap::find(value, key, t, int_and(i + 8, mask)) }
+        }
+    }
+    // Of the slots from `i` on that `m` says, the one with the key.
+    fn among(value: &Self, key: K, i: usize, m: u64) -> Option<usize> where K: Eq, K: Use<[0, *]> {
+        if(m == 0u64) { None } else {
+            let at = int_and(i + lowest_byte(m), HashMap::slots(value) - 1);
+            if(*HashMap::key_at(value, at) == key) { Some(at) } else { tail HashMap::among(value, key, i, int_and(m, int_wrapping_add(m, all_ones()))) }
         }
     }
     fn place_of(value: &Self, key: K) -> Result<usize, usize> where K: Eq, K: Hash, K: Use<[0, *]> {
         let h = hash(key);
-        HashMap::find(value, key, tag_of(h), home(h, Vec::len(&value.tags)))
+        HashMap::find(value, key, tag_of(h), home(h, HashMap::slots(value)))
     }
     pub fn contains_key(value: &Self, key: &K) -> Bool where K: Eq, K: Hash, K: Use<[0, *]> {
         match(HashMap::place_of(value, *key)) { Ok(_) => true, Err(_) => false }
@@ -135,9 +174,9 @@ impl<K, V> HashMap<K, V> {
         match(HashMap::place_of(&*value, *key)) {
             Ok(i) =>
                 let taken = unsafe { vec_take_at(&value.pairs, i) };
-                value.tags[i] = 0u8;
+                HashMap::set_tag(value, i, 0u8);
                 value.count = value.count - 1;
-                let next = int_and(i + 1, Vec::len(&value.tags) - 1);
+                let next = int_and(i + 1, HashMap::slots(&*value) - 1);
                 HashMap::close_up(value, i, next);
                 match(taken) { (_, v) => Some(v) },
             Err(_) => None
@@ -147,13 +186,14 @@ impl<K, V> HashMap<K, V> {
     // found sooner there moved back into it, up to an empty slot.
     fn close_up(value: &mut Self, hole: usize, i: usize) where K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
         if(value.tags[i] != 0u8) {
-            let mask = Vec::len(&value.tags) - 1;
+            let mask = HashMap::slots(&*value) - 1;
             let h = home(hash(*HashMap::key_at(&*value, i)), mask + 1);
             // (It may fill the hole if the hole is no further from where it
             // belongs than it is.)
             if(int_and(i + mask + 1 - h, mask) >= int_and(i + mask + 1 - hole, mask)) {
-                value.tags[hole] = value.tags[i];
-                value.tags[i] = 0u8;
+                let t = value.tags[i];
+                HashMap::set_tag(value, hole, t);
+                HashMap::set_tag(value, i, 0u8);
                 let moved = unsafe { vec_take_at(&value.pairs, i) };
                 unsafe { vec_put_at(&mut value.pairs, hole, moved) };
                 tail HashMap::close_up(value, i, int_and(i + 1, mask))
@@ -173,14 +213,14 @@ impl<K, V> HashMap<K, V> {
     // A key known not to be there, standing for the item from now on: where
     // the item now is.
     fn insert_new<'a>(value: &'a mut Self, key: K, item: V) -> &'a mut V where K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
-        if((value.count + 1) * 8 > Vec::len(&value.tags) * 7) { HashMap::regrow(value) } else { () };
+        if((value.count + 1) * 8 > HashMap::slots(&*value) * 7) { HashMap::regrow(value) } else { () };
         HashMap::put_new(value, key, item)
     }
     // The same, with room enough: in the first empty slot from its own on.
     fn put_new<'a>(value: &'a mut Self, key: K, item: V) -> &'a mut V where K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
         let h = hash(key);
-        let i = HashMap::empty_from(&*value, home(h, Vec::len(&value.tags)));
-        value.tags[i] = tag_of(h);
+        let i = HashMap::empty_from(&*value, home(h, HashMap::slots(&*value)));
+        HashMap::set_tag(value, i, tag_of(h));
         // (Over an empty slot: nothing there to destroy.)
         unsafe { vec_put_at(&mut value.pairs, i, (key, item)) };
         value.count = value.count + 1;
@@ -188,17 +228,19 @@ impl<K, V> HashMap<K, V> {
     }
     // The first empty slot from one on.
     fn empty_from(value: &Self, i: usize) -> usize {
-        if(value.tags[i] == 0u8) { i } else { tail HashMap::empty_from(value, int_and(i + 1, Vec::len(&value.tags) - 1)) }
+        let e = empties_in(HashMap::group(value, i));
+        let mask = HashMap::slots(value) - 1;
+        if(e != 0u64) { int_and(i + lowest_byte(e), mask) } else { tail HashMap::empty_from(value, int_and(i + 8, mask)) }
     }
     // Its keys and what they stand for, in no order one can rely on.
     pub fn into_entries(value: Self) -> Vec<(K, V)> where K: Use<[1, 1]>, V: Use<[1, 1]> {
         let mut m = value;
         let mut out = Vec::with_capacity(m.count);
-        let n = Vec::len(&m.tags);
+        let n = HashMap::slots(&m);
         let mut i = 0;
         // (Each taken out, its slot then empty: nothing left to destroy.)
         while({ i < n }) {
-            if(m.tags[i] != 0u8) { Vec::push(&mut out, unsafe { vec_take_at(&m.pairs, i) }); m.tags[i] = 0u8 } else { () };
+            if(m.tags[i] != 0u8) { Vec::push(&mut out, unsafe { vec_take_at(&m.pairs, i) }); HashMap::set_tag(&mut m, i, 0u8) } else { () };
             i = i + 1
         };
         m.count = 0;
@@ -207,7 +249,7 @@ impl<K, V> HashMap<K, V> {
     // Its keys, in no order one can rely on.
     pub fn keys(value: &Self) -> Vec<K> where K: Use<[0, *]> {
         let mut out = Vec::with_capacity(value.count);
-        let n = Vec::len(&value.tags);
+        let n = HashMap::slots(value);
         let mut i = 0;
         while({ i < n }) {
             if(value.tags[i] != 0u8) { Vec::push(&mut out, *HashMap::key_at(value, i)) } else { () };
@@ -234,11 +276,11 @@ impl<K, V> HashMap<K, V> {
     // With twice the slots: each key moved to where it now falls, taken out
     // of its old slot.
     fn regrow(value: &mut Self) where K: Hash, K: Use<[0, *]>, V: Use<[1, 1]> {
-        let size = Vec::len(&value.tags) * 2;
+        let size = HashMap::slots(&*value) * 2;
         let old_tags = replace(&mut value.tags, empty_tags(size));
         let old_pairs = replace(&mut value.pairs, Vec::with_capacity(size));
         value.count = 0;
-        let n = Vec::len(&old_tags);
+        let n = Vec::len(&old_tags) - 8;
         let mut i = 0;
         while({ i < n }) {
             if(old_tags[i] != 0u8) {

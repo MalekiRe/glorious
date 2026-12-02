@@ -44,7 +44,7 @@ structure St where
   unwindTo : String := "unwind"
   /-- The function being written, where it has no captures: its code, and
   its parameters' slots and layouts (`tm`'s `selfCall`). -/
-  self : Option (String × Array String × Array Laid) := none
+  self : Option (String × Array String × Array Laid × Array String × List (Nat × Laid)) := none
   /-- The handlers whose thunk is being written in this function, the
   innermost first: for each operation, the label of its arm and the slot of
   its arguments (each field's place and layout). An operation raised in
@@ -254,6 +254,9 @@ structure Prog where
   fns : Array Fn := #[]
   /-- Those that never give back a value (`divergingFns`). -/
   cold : Std.HashSet Nat := {}
+  /-- Those named at one place only (`namedAt`): a block, an arm, written
+  in place where it is called at a larger size than the rest. -/
+  once : Std.HashSet Nat := {}
   boxes : Array (String × Laid)
   boxIx : String → Nat
 
@@ -1378,6 +1381,27 @@ def tmSize : Tm → Nat
   | .guard _ _ b | .cancel _ b | .cell _ _ b | .cellL _ _ _ b | .lend _ _ _ _ _ b => 1 + tmSize b
   | _ => 1
 
+/-- How big a block named at one place may be to be written in place. -/
+def onceSize : Nat := 12
+
+/-- How many places of the program name each function: as a closure made,
+a handler's completion or arm. -/
+partial def namedAt (p : Core.Program) : Std.HashMap Nat Nat := Id.run do
+  let mut out : Std.HashMap Nat Nat := {}
+  for F in p.fns do
+    for c in F.clauses do
+      out := go out c.body
+  go out p.main
+where
+  bump (m : Std.HashMap Nat Nat) (f : Nat) : Std.HashMap Nat Nat := m.insert f (m.getD f 0 + 1)
+  go (m : Std.HashMap Nat Nat) : Tm → Std.HashMap Nat Nat
+    | .let_ (.closure f _) b => go (bump m f) b
+    | .handle r ops _ _ b => go (ops.foldl (fun m (_, a) => bump m a) (bump m r)) b
+    | .handleTail r ops _ _ => ops.foldl (fun m (_, a) => bump m a) (bump m r)
+    | .let_ _ b | .call _ _ b | .host _ _ b | .mem _ _ b | .perform _ _ b | .label _ b | .guard _ _ b
+    | .cancel _ b | .cell _ _ b | .cellL _ _ _ b | .lend _ _ _ _ _ b => go m b
+    | _ => m
+
 /-- How big a function is: its clauses' terms. -/
 def fnSize (F : Fn) : Nat := F.clauses.foldl (fun n c => n + tmSize c.body) 0
 
@@ -1663,9 +1687,10 @@ where
   its arguments into its parameters' slots and back to its start, a loop.
   Whether it was one. -/
   selfCall (F : Frame) (f : Atom) (args : List Atom) : E Bool := do
-    let some (name, slots, lays) := (← get).self | return false
+    let some (name, slots, lays, capSlots, capFields) := (← get).self | return false
     let .var c := f | return false
-    let some (fn, _) := F.known[c]? | return false
+    let some (fn, env) := F.known[c]? | return false
+    if !capSlots.isEmpty && env == "null" then return false
     let code ← keyName (← match ← calledKey F f args with
       | some k => pure k
       | none => internKey fn [])
@@ -1682,15 +1707,19 @@ where
       next := next.push q
     for ((q, slot), l) in (next.zip slots).zip lays do
       copyBytes slot q l.size l.align
+    -- (And its captures, those of the closure called: in its block, not
+    -- in this frame's slots.)
+    for (slot, (off, l)) in capSlots.zip capFields.toArray do
+      copyBytes slot (← at_ env off) l.size l.align
     emit "br label %top"
     pure true
   /-- Whether `g` is small enough to write in place, and is not being
   written already. -/
   smallFn (g : Nat) : E Bool := do
     let st ← get
-    if st.inlining.contains g || st.inlining.length > 6 || P.cold.contains g then return false
+    if st.inlining.contains g || st.inlining.length > 30 || P.cold.contains g then return false
     match P.fns[g]? with
-    | some G => pure (fnSize G ≤ 6)
+    | some G => pure (fnSize G ≤ 6 || (P.once.contains g && fnSize G ≤ onceSize))
     | none => pure false
   /-- The clauses of `g` (the copy `k`, its captures at `env`), its
   arguments in slots `params`, written here (`inlineBody`). -/
@@ -2044,7 +2073,7 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
   -- (Where a last call of itself goes back to.)
   emit "br label %top"
   label "top"
-  modify fun st => { st with self := if nc == 0 then some (name, shared.extract 0 np, s.params) else none }
+  modify fun st => { st with self := some (name, shared.extract 0 np, s.params, shared.extract np (np + nc), fields) }
   -- (Of a copy: the captures of each closure whose code it knows.)
   let mut known : Std.HashMap Nat (Nat × String) := {}
   let mut keyOf : Std.HashMap Nat Nat := {}
@@ -2099,7 +2128,8 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     | some s => s.params.size
     | none => 0
   let (esc, back) := escapingParams p
-  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, back, arity, fns := p.fns, cold := divergingFns p, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
+  let once := (namedAt p).fold (fun s f k => if k == 1 then s.insert f else s) {}
+  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, back, arity, fns := p.fns, cold := divergingFns p, once, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
   -- (`main` calls its function: what it gives is the program's.)
   let entry ← match p.main with
     | .let_ (.closure f []) (.tail (.var 0) []) => pure f
