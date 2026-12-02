@@ -89,7 +89,10 @@ def all : List (Nat × (Unit → Bool)) :=
   -- another implementation's moves where the other's calls are.
   (95, fun _ => keptAfterEdit (keptProgram "1") (keptProgram "let z = 0; 1 + z")),
   (96, fun _ => keptAfterEdit (keptProgram "let z = 0; 1 + z") (keptProgram "1")),
-  (98, fun _ => keptAfterEdit closureProgram (closureProgram ++ "\nfn added(x: i64) -> i64 { x + 1 }"))
+  (98, fun _ => keptAfterEdit closureProgram (closureProgram ++ "\nfn added(x: i64) -> i64 { x + 1 }")),
+  -- The whole library checked, what no program calls too: a program
+  -- compiled as one is, rather than with only what it reaches of it.
+  (99, fun _ => (compileSource "use std::vec::{Vec};\nfn main() -> i64 { 0 }" true [] (few := false)).toBool)
 ]
 
 end Glorious.Checks
