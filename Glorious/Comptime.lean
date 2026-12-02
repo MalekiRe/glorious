@@ -104,6 +104,7 @@ here. -/
 def evaluate (out : Elab.Output) (display : Value → String := shown out.ctorNames) (fuel : Nat := 1000000) :
     Except String Elab.Output := do
   let mut fns := out.program.fns
+  let mut fnNodes := out.fnNodes
   for (i, (const, copy)) in out.consts.toList.mergeSort (fun a b => a.1 ≤ b.1) do
     let name := constName const
     -- (One generic in types, given how they have what it asks of them, is
@@ -120,9 +121,14 @@ def evaluate (out : Elab.Output) (display : Value → String := shown out.ctorNa
       | .ok v => pure v
       | .error e => throw s!"{name} could not be worked out at compile time: {e}"
     match literal v arity with
-    | some body => fns := fns.set! i { clauses := [{ pats := (List.range arity).map fun _ => .wild, body }] }
+    | some body =>
+      fns := fns.set! i { clauses := [{ pats := (List.range arity).map fun _ => .wild, body }] }
+      -- (Its locals are other ones now: what was made for the body's
+      -- expressions is of none of them. The typed lowering finds each from
+      -- its parts and the signature.)
+      fnNodes := fnNodes.erase i
     | none =>
       throw s!"{name} gives a value that is there only while a program runs (a callable, a reference): it cannot be worked out at compile time"
-  pure { out with program := { out.program with fns := fns } }
+  pure { out with program := { out.program with fns := fns }, fnNodes }
 
 end Glorious.Comptime

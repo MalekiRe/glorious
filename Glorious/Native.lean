@@ -300,6 +300,11 @@ structure Prog where
   drops : List (Nat × Nat) := []
   /-- What may outlive the call of each function (`escapingParams`). -/
   esc : Escapes := {}
+  /-- Whether the program asks a callable's name (host operation 9): each
+  function's then before its code (`namePrefix`). -/
+  asksNames : Bool := false
+  /-- Each function's name, as the program names it. -/
+  fnName : Nat → String := fun _ => ""
   /-- The parameters, and then captures, of each function that may be
   written through, by it or what it gives them to (`writtenParams`). -/
   written : Std.HashSet (Nat × Nat) := {}
@@ -324,6 +329,15 @@ def Frame.slot (F : Frame) (i : Nat) : E String :=
   match F.slots[i]? with
   | some s => pure s
   | none => throw s!"local {i} has no slot"
+
+/-- A function's name, before its code (LLVM's prefix data): its characters,
+then how many, so that `glo3_fn_name_at` finds them back from the code
+alone, and nothing names the function to keep it. -/
+def namePrefix (n : String) : String :=
+  let cs := n.toList.map (·.toNat)
+  let arr := if cs.isEmpty then s!"[0 x i32] zeroinitializer"
+    else s!"[{cs.length} x i32] [{", ".intercalate (cs.map (s!"i32 {·}"))}]"
+  s!" prefix <\{ [{cs.length} x i32], i64 }> <\{ {arr}, i64 {cs.length} }>"
 
 /-- Of a copy's place in what a copy knows: a reference to a slot that
 holds a closure of the copy `k - refBase` (`Frame.refKeyOf`), not a
@@ -520,7 +534,7 @@ partial def build (P : Prog) (F : Frame) (p : String) (l : Lay) (tag : Nat) (arg
     for ((off, fl), a) in fs.zip args do
       putField F (← at_ p off) fl a
   | .nothing => pure ()
-  | _ => throw s!"a constructor's value laid out as {l.show}"
+  | _ => throw s!"a constructor's value laid out as {l.show} (constructor {tag}, {args.length} fields, in {(← get).inlining})"
 
 /-! ## Primitives -/
 
@@ -1830,6 +1844,13 @@ def releaseEnv (env : String) : E String := do
   emit s!"{freed} = phi i1 [ {r}, %{look} ], [ false, %{none_} ]"
   pure freed
 
+/-- Whether a term asks the host for operation `id`. -/
+partial def asks (id : Nat) : Tm → Bool
+  | .host h _ b => h == id || asks id b
+  | .let_ _ b | .call _ _ b | .mem _ _ b | .perform _ _ b | .label _ b | .guard _ _ b
+  | .handle _ _ _ _ b | .cancel _ b | .cell _ _ b | .cellL _ _ _ b | .lend _ _ _ _ _ b => asks id b
+  | _ => false
+
 /-! ## A clause's computation -/
 
 /-- A closure of `fn` with `caps`, made as local `n`: its captures' block,
@@ -2428,7 +2449,7 @@ where
           let raw ← fresh
           emit s!"{raw} = call fastcc {retTy l} {drive}(ptr %env, i64 {st}{post})"
           emit s!"ret {retTy l} {raw}"
-          asideLines s!"define internal fastcc {retTy l} @resume{id}_{o}(ptr %env, {argTy vl} %a0{post}) \{"
+          asideLines s!"define internal fastcc {retTy l} @resume{id}_{o}(ptr %env, {argTy vl} %a0{post}){if P.asksNames then namePrefix "" else ""} \{"
     -- The driver.
     aside do
       label "entry"
@@ -2736,7 +2757,7 @@ where
     let write := match scalarTy l.lay with
       | some ty => #[s!"  store {ty} %a0, ptr %slot, align {alignOf ty}"]
       | none => if l.size > 0 then #[s!"  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %slot, ptr align 1 %a0, i64 {l.size}, i1 false)"] else #[]
-    define (#[s!"define internal fastcc i1 {name}(ptr %env, {argT} %a0) \{",
+    define (#[s!"define internal fastcc i1 {name}(ptr %env, {argT} %a0){if P.asksNames then namePrefix "" else ""} \{",
       "  %at = getelementptr inbounds i8, ptr %env, i64 8",
       "  %slot = load ptr, ptr %at, align 8"] ++ write ++ #[
       "  %id = load i64, ptr %env, align 8",
@@ -2974,7 +2995,8 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
   let nc := s.caps.size
   let ps := s.params.toList.zipIdx.map fun (l, j) => s!"{argTy l} %a{j}"
   let post := if sret s.ret then ["ptr %out"] else []
-  let head := s!"define internal fastcc {retTy s.ret} {name}({", ".intercalate (["ptr %env"] ++ ps ++ post)}){if P.cold.contains fi then " cold noinline" else if spec.isEmpty then "" else " inlinehint"} \{"
+  let named := if P.asksNames then namePrefix (P.fnName fi) else ""
+  let head := s!"define internal fastcc {retTy s.ret} {name}({", ".intercalate (["ptr %env"] ++ ps ++ post)}){if P.cold.contains fi then " cold noinline" else if spec.isEmpty then "" else " inlinehint"}{named} \{"
   label "entry"
   -- The arguments and captures, in slots every clause reads.
   let shared ← slotsFor "s" (s.params ++ s.caps)
@@ -3040,8 +3062,34 @@ def bytesLit (bs : List Nat) : String :=
     let h := "0123456789ABCDEF".toList
     s!"\\{h[b / 16]!}{h[b % 16]!}") ++ "\""
 
-/-- The module of a lowered program: every function with a signature, and
-an entry that runs `main` and shows what it gives. -/
+/-- The functions a program's `main` (the function `entry`) reaches: of
+closures made, of handlers' completions and arms, and what destroys a
+closure of one reached. -/
+partial def reachedFns (p : Core.Program) (entry : Nat) : Std.HashSet Nat := Id.run do
+  let mut seen : Std.HashSet Nat := ({} : Std.HashSet Nat).insert entry
+  let mut todo : List Nat := [entry]
+  while !todo.isEmpty do
+    let f := todo.head!
+    todo := todo.tail!
+    let mut next : List Nat := (p.drops.lookup f).toList
+    if let some F := p.fns[f]? then
+      for c in F.clauses do next := next ++ refs c.body
+    for g in next do
+      unless seen.contains g do
+        seen := seen.insert g
+        todo := g :: todo
+  pure seen
+where
+  refs : Tm → List Nat
+    | .let_ (.closure f _) b => f :: refs b
+    | .handle r ops _ _ b => r :: ops.map (·.2) ++ refs b
+    | .handleTail r ops _ _ => r :: ops.map (·.2)
+    | .let_ _ b | .call _ _ b | .host _ _ b | .mem _ _ b | .perform _ _ b | .label _ b | .guard _ _ b
+    | .cancel _ b | .cell _ _ b | .cellL _ _ _ b | .lend _ _ _ _ _ b => refs b
+    | _ => []
+
+/-- The module of a lowered program: every function with a signature that
+`main` reaches, and an entry that runs `main` and shows what it gives. -/
 def module (p : Core.Program) (ctorNames : Array String) : Except String String := do
   let bx : Std.HashMap String Nat := p.boxes.zipIdx.foldl (fun m ((k, _), i) => m.insert k i) {}
   let arity := fun (fn : Nat) => match (p.sigs[fn]?).join with
@@ -3050,16 +3098,23 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
   let esc := escapingParams p
   let written := writtenParams p
   let once := (namedAt p).fold (fun s f k => if k == 1 then s.insert f else s) {}
-  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, written, arity, fns := p.fns, cold := divergingFns p, once, effects := effectsOf p, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
+  let asksNames := p.fns.any (·.clauses.any (asks 9 ·.body)) || asks 9 p.main
+  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, written, asksNames, fnName := fun fi => (p.names[fi]?).getD "", arity, fns := p.fns, cold := divergingFns p, once, effects := effectsOf p, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
   -- (`main` calls its function: what it gives is the program's.)
   let entry ← match p.main with
     | .let_ (.closure f []) (.tail (.var 0) []) => pure f
     | _ => throw "not built natively yet: a `main` that is not a call of its function"
+  -- (Only the functions `main` reaches are written: LLVM would drop the
+  -- rest, after reading them.)
+  let reach := reachedFns p entry
   let go : E (Array String) := do
     let mut out : Array String := #[]
     for (F, fi) in p.fns.toList.zipIdx do
+      unless reach.contains fi do continue
       if let some s := (p.sigs[fi]?).join then
-        out := out ++ #[s!"; @f{fi}: {(p.names[fi]?).getD ""}"] ++ (← function P fi F s) ++ #[""]
+        let body ← try function P fi F s
+          catch e => throw s!"{e} (in `{(p.names[fi]?).getD s!"function {fi}"}`)"
+        out := out ++ #[s!"; @f{fi}: {(p.names[fi]?).getD ""}"] ++ body ++ #[""]
     -- (The copies asked for, and those they ask for in turn.)
     let mut k := 0
     while k < (← get).keys.size do
@@ -3075,7 +3130,7 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
       label "entry"
       let mut codes : List (String × Nat) := []
       for (fn, _) in P.drops do
-        codes := codes ++ [(s!"@f{fn}", fn)]
+        if reach.contains fn then codes := codes ++ [(s!"@f{fn}", fn)]
       let keys := (← get).keys
       for ((fi, spec), ck) in keys.toList.zipIdx do
         if !spec.isEmpty && (P.drops.lookup fi).isSome then codes := codes ++ [(s!"@c{ck}", fi)]
@@ -3123,25 +3178,31 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
         "  %u = extractvalue {i1, i64} %r, 0", "  %b = zext i1 %u to i8", "  store i8 %b, ptr %unwound, align 1",
         "  %v = extractvalue {i1, i64} %r, 1", "  ret i64 %v", "}", ""]
     -- (Character `i` of the name of the function code is of, each copy its
-    -- function's; -1 past its end, and for code of no function named.)
-    let named := (p.fns.toList.zipIdx.filterMap fun (_, fi) =>
-        let n := (p.names[fi]?).getD ""
-        if n.isEmpty || (p.sigs[fi]?).join.isNone then none else some (s!"@f{fi}", n)) ++
-      ((← get).keys.toList.zipIdx.filterMap fun ((fi, spec), k) =>
-        let n := (p.names[fi]?).getD ""
-        if n.isEmpty || spec.isEmpty then none else some (s!"@c{k}", n))
-    out := out.push "define internal i64 @glo3_fn_name_at(ptr %code, i64 %i) {"
-    out := out.push "entry:"
-    for ((code, n), j) in named.zipIdx do
-      let cs := n.toList.map (·.toNat)
-      out := out ++ #[s!"  %is{j} = icmp eq ptr %code, {code}", s!"  br i1 %is{j}, label %name{j}, label %next{j}", s!"name{j}:",
-        s!"  %in{j} = icmp ult i64 %i, {cs.length}", s!"  br i1 %in{j}, label %char{j}, label %past", s!"char{j}:",
-        s!"  %at{j} = getelementptr inbounds [{cs.length} x i32], ptr @fn_name{j}, i64 0, i64 %i",
-        s!"  %c{j} = load i32, ptr %at{j}, align 4", s!"  %w{j} = zext i32 %c{j} to i64", s!"  ret i64 %w{j}", s!"next{j}:"]
-    out := out ++ #["  br label %past", "past:", "  ret i64 -1", "}"]
-    for ((_, n), j) in named.zipIdx do
-      let cs := n.toList.map (·.toNat)
-      out := out.push s!"@fn_name{j} = private unnamed_addr constant [{cs.length} x i32] [{", ".intercalate (cs.map (s!"i32 {·}"))}]"
+    -- function's; -1 past its end, and for code of no function named. Only
+    -- where the program asks a callable's name, host operation 9: the
+    -- table names every function, which keeps each in the module.)
+    -- (Read from before the code, where every callable's code has its
+    -- name, `namePrefix`; -1 past its end, and of no code.)
+    out := out ++ (if !P.asksNames then #["define internal i64 @glo3_fn_name_at(ptr %code, i64 %i) {", "entry:", "  ret i64 -1", "}"] else #[
+      "define internal i64 @glo3_fn_name_at(ptr %code, i64 %i) {",
+      "entry:",
+      "  %none = icmp eq ptr %code, null",
+      "  br i1 %none, label %past, label %named",
+      "named:",
+      "  %lenat = getelementptr inbounds i8, ptr %code, i64 -8",
+      "  %len = load i64, ptr %lenat, align 1",
+      "  %in = icmp ult i64 %i, %len",
+      "  br i1 %in, label %char, label %past",
+      "char:",
+      "  %back = sub i64 %len, %i",
+      "  %off = mul i64 %back, -4",
+      "  %at = getelementptr inbounds i8, ptr %lenat, i64 %off",
+      "  %c = load i32, ptr %at, align 1",
+      "  %w = zext i32 %c to i64",
+      "  ret i64 %w",
+      "past:",
+      "  ret i64 -1",
+      "}"])
     out := out.push ""
     -- The entry: the program's function called, what it gives shown.
     let some s := (p.sigs[entry]?).join | throw "main has no signature"

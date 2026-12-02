@@ -16366,3 +16366,14 @@ fn main() -> i64 {
 }
 #### expect
 1
+#### case
+#### A constant of a declared type with a field of a scalar type written with
+#### its suffix: its value worked out at compile time, whose locals are other
+#### ones than its body's (natively it was laid out as the field's type).
+pub struct E { pub index: usize, pub generation: i64, pub world: i64 }
+impl E { pub const P: E = E { index: 18446744073709551615usize, generation: 0, world: 0 }; }
+const Q: E = E { index: 5usize, generation: 3, world: 0 };
+fn pick(o: Option<E>) -> E { match(o) { Some(t) => t, None => E::P } }
+fn main() -> i64 { let e = pick(None); e.generation + Q.generation + 7 }
+#### expect
+10

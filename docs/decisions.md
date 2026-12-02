@@ -9302,3 +9302,28 @@ slot for the `Vec` only, none for its flag. A value moved is not copied
 where it is given to a call: an aggregate is given as the address of the
 slot it is in, which the callee reads in place (a tail call copies it to
 the scratch block first, as it has to). Left as it is.
+
+## covey/fleet natively; a native build that names no function it need not
+
+`glorious native covey/fleet.glorious` did not build (it failed at once, so
+an earlier measure of its "native build" timed the failure): a constant of
+a declared type with a field written `18446744073709551615usize` was laid
+out as that field's type. Its value is worked out at compile time and
+written back as a body of its own (`Comptime.evaluate`), whose locals are
+other ones than the body it replaces; the types the elaborator noted of
+that body's locals (`Output.fnNodes`) were kept, and the first was the
+suffixed literal's. They are dropped with the body. Fleet now builds and
+runs natively, its output the VM's.
+
+Its build then took 4 minutes, nearly all of it clang, of 288 MB of LLVM
+for 45,913 functions: the table of every function's name that a callable's
+name is read from (`glo3_fn_name_at`, host operation 9, which covey's ECS
+asks of each system) named every function, so none could be dropped. Each
+function's name is now before its code (LLVM's prefix data, `namePrefix`:
+its characters, then how many), read back from the code alone, written
+only where the program asks a name: 4 minutes to 50 s, the program 12.5 MB
+to 5.4 MB. Only the functions `main` reaches are written (`reachedFns`),
+which in fleet is nearly all of them. What is left is LLVM on 281 MB; with
+the native writer's own inlining cut to the smallest functions it is 83 MB
+and still 50 s, and the benchmarks slower (sort 58 ms, strings 25), so that
+is left for the cost model.
