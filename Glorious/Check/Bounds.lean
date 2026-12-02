@@ -1140,7 +1140,9 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
           let byBase := st.implsByBase
           let impls := st.impls
           let fitsAll := fun (head : Traits.Head) => asked.all fun tr =>
-            (byBase.getD (st.headOf tr) #[]).any fun i => (impls[i]?.map (·.head)) == some head
+            -- (A trait no one declares has no implementation: what asks it is
+            -- refused where it is met.)
+            ((st.head? tr).map fun h => (byBase.getD h #[]).any fun i => (impls[i]?.map (·.head)) == some head).getD false
           match (first ++ others).find? (fun im => fitsAll im.head) with
           | some { head := .named n, params, .. } => unify self (.con (← headOf n) (← params.mapM fun _ => freshTy))
           | _ => pure ()
@@ -1176,9 +1178,14 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
                 catch _ =>
                   let fits ← zonk want
                   let whole ← match goal with
-                    | .tuple _ => pure (Ty.tuple (args.set j fits))
-                    | _ => do pure (.con (← headOfImpl h) (args.set j fits))
-                  throwThe Syntax.Said ((whyAt b.pos s!"`{b.trait}` is implemented for `{showTy (← zonkShown whole)}`, not for `{showTy (← zonkShown goal)}`").ofFn b.owner.name)
+                    | .tuple _ => pure (some (Ty.tuple (args.set j fits)))
+                    | .con .. => do pure (some (.con (← headOfImpl h) (args.set j fits)))
+                    -- (A callable's or a reference's, not made of a name.)
+                    | _ => pure none
+                  let why ← match whole with
+                    | some whole => pure s!"`{b.trait}` is implemented for `{showTy (← zonkShown whole)}`, not for `{showTy (← zonkShown goal)}`"
+                    | none => pure s!"`{b.trait}` is not implemented for `{showTy (← zonkShown goal)}`: its implementation for such a type asks `{showTy (← zonkShown fits)}` where it has `{showTy (← zonkShown got)}`"
+                  throwThe Syntax.Said ((whyAt b.pos why).ofFn b.owner.name)
             -- What the implementation's conditions say of a type left to
             -- another trait's implementations is asked of the arguments.
             for (j, asked, name, said, cargs) in im.equal do

@@ -860,7 +860,11 @@ def declareTraits (items : List Item)
       fun xs f => xs.foldlM (fun acc x => do pure (acc ++ (← f x))) #[]) : M Unit := do
   for item in items do
     if let .attr .blanketImpl (tr :: asked) := item then
-      modify fun s => { s with blanketTraits := (s.headOf tr, asked.map s.headOf) :: s.blanketTraits }
+      -- (A trait no one declares, asked: none's; the implementation is
+      -- refused for it where it is read.)
+      modify fun s => match s.head? tr with
+        | some h => { s with blanketTraits := (h, asked.filterMap s.head?) :: s.blanketTraits }
+        | none => s
   -- `Drop` is the compiler's: its function is run on what a variable holds
   -- when the variable's block ends.
   let dropSelf ← match ← freshTy with

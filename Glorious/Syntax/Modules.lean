@@ -1348,8 +1348,12 @@ partial def resolveStmtF (ctx : Ctx) (bound : List (String × Ident)) (s : StmtI
     if (byRef? pat).isSome then
       throw "`let &mut Pattern = ..` is written as several statements: this is a compiler defect"
     let value ← resolveExprF ctx bound value
+    -- (`let name` in it: a new name, whatever constant has it, as in a
+    -- clause's pattern; the statements after mean it by its spelling.)
+    let pat := unforce pat
     let (pat, names) ← liftM (resolvePattern ctx pat)
     let (pats, locals) ← bindPats names [pat]
+    let locals := locals.map fun (x, l) => ((x.dropSuffix letSuffix).toString, l)
     pure (← fpushS (.let_ (pats.headD pat) value), locals.reverse)
   | .letMut (.text x) value => do
     let value ← resolveExprF ctx bound value

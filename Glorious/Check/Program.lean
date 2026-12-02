@@ -574,7 +574,8 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     { s with typeBounds := asked.foldl (init := s.typeBounds) fun m (name, params, bounds) =>
         m.insertIfNew (s.headOf name) (bounds.filterMap fun b =>
           if b.kind == .outlives || !b.args.isEmpty then none
-          else ((genericParams params).idxOf? b.subject).map (s.headOf b.trait, ·)) }
+          -- (A trait not declared: none's, refused below.)
+          else (s.head? b.trait).bind fun h => ((genericParams params).idxOf? b.subject).map (h, ·)) }
   let names := decls.map (·.fn)
   -- (A name that stands for an expression, a constant's, mentions what that
   -- does: the function that works the constant out.)
@@ -680,6 +681,14 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
         for d in machine do checkGroup [d] (signature := true)
       if deltas.isSome then
         groupDeltas := groupDeltas.push (declJob, declKept (jobOut here (← get)))
+    -- (Each trait what is said of a declared type's parameters names is
+    -- declared, as a function's have to be.)
+    for (name, _, bounds) in asked do
+      for b in bounds do
+        let plain := b.kind != .outlives && b.kind != .environment && b.kind != .use && b.kind != .returns && !b.kind.sealed
+        let st ← get
+        if plain && !((st.head? b.trait).any st.traitShape.contains) then
+          throw s!"`{Syntax.lastSegment name}`: `{b.subject}: {b.trait}`: unknown trait `{b.trait}`"
     modify fun s =>
       { s with declFns := decls.foldl (fun m d => m.insertIfNew d.fn.id d.body) s.declFns }
     -- (What names a declaration refused, or a function that does, is not

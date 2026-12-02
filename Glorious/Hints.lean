@@ -749,7 +749,10 @@ partial def useOf (env : Env) (depth : Nat) (f c : Nat) (w : W) (at_ : Tm) : W :
                 w := w.found k σ
                 w := { w with uses := w.uses.push (ga, { caps := gcaps, params := qs, ret := r, eff := w.eff }) }
                 b := matchTy env.decls b p σ
-        if let some (.fn qs r eff once _) := tyOf env.decls b te then
+        -- (What nothing decides, at this use of a callable literal made at
+        -- several types, `g((None, 2))`: `()`, as of what nothing decides
+        -- in a function general in nothing.)
+        if let some (.fn qs r eff once _) := (tyOf env.decls b te).orElse fun _ => tyOf env.decls (b ++ [(.settled, .unit)]) te then
           w := { w.found i (.fn qs r eff once (some caps)) with binds := b }
           w := w.useAt env f c i g { caps, params := qs, ret := r, eff }
   | _ => pure ()
@@ -880,7 +883,12 @@ partial def go (env : Env) (depth : Nat) (f c : Nat) (w : W) (tm : Tm) : W × Op
     (w, none)
   | .let_ rhs body =>
     let i := w.Γ.size
-    let mine := rhsTy env w.binds w.Γ (said i) rhs
+    -- (What nothing decides in what is not a callable, in a function general
+    -- in something too: `()`, `None` given where a callable literal made at
+    -- several types is called. A callable's waits for its use.)
+    let mine := (rhsTy env w.binds w.Γ (said i) rhs).orElse fun _ => match rhs with
+      | .closure .. => none
+      | _ => rhsTy env (w.binds ++ [(.settled, .unit)]) w.Γ (said i) rhs
     -- (A callable of which the checker leaves the rest of what it performs
     -- to the code around: performing what that does too, one row.)
     let mine : Option Ty := match mine, said i with

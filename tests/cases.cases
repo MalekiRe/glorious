@@ -16255,3 +16255,31 @@ fn both(f: fn(&i64) -> Bool) -> i64 { let p = a(f); let q = a(f); if(p and { q }
 fn main() -> i64 { both(fn(u) { *u == 1 }) + both(fn(u) { *u == 2 }) }
 #### expect
 1
+#### case
+#### What nothing decides, in a function general in something, where a
+#### callable literal made at several types is called with it: `()`.
+fn konst<T>(x: T) -> T { let g = { y => x }; g(1); g((None, 2)) }
+fn main() -> i64 { konst(5) }
+#### expect
+5
+#### case
+#### `let name` in a `let` statement's pattern: a new name, whatever
+#### constant or constructor has it, as in a clause's.
+fn main() -> i64 { let let None = 5; None + 1 }
+#### expect
+6
+#### case
+#### A callable whose type no implementation for callables fits: said so.
+trait System { fn arity(Self) -> i64 }
+impl<P> System for fn(P) -> i64 { fn arity(f: fn(P) -> i64) -> i64 { 2 } }
+fn both(a: i64) -> Bool { true }
+fn main() -> i64 { arity(both) }
+#### expect
+error: 4:20: in `main`: `System` is not implemented for `fn(i64) -> Result<(), ()>`: its implementation for such a type asks `i64` where it has `Result<(), ()>`
+#### case
+#### What a type's parameters are said to have names a trait that is
+#### declared, as a function's has to.
+struct W<T>(T) where T: Nope
+fn main() -> i64 { 0 }
+#### expect
+error: `W`: `T: Nope`: unknown trait `Nope`
