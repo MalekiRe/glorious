@@ -472,7 +472,7 @@ structure ImplDecl where
   /-- What its conditions say of types left to the implementations of a
   trait, `where I: Iterator<Item = A>`: which of the head's arguments, the
   trait, the type's name, and what it is. -/
-  equal : List (Nat × TyHead × TyHead × Ty) := []
+  equal : List (Nat × TyHead × TyHead × Ty × List Ty) := []
   pvars : List (String × Nat) := []
   /-- Whether the arguments it gives its trait mention its own type
   parameters, `impl<T> From<T> for Wrap<T>`: it is then the one

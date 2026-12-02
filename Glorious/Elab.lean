@@ -349,7 +349,13 @@ partial def elabCall (scope : Scope) (isTail : Bool) (f : Flat.ExprId) (args : A
   | .name q name =>
     let x ← shown name
     match ← resolveName scope q name with
-    | .local a => do elabApply scope isTail (← useLocal a) args
+    | .local a => do
+      let callee ← useLocal a
+      -- (A callable literal called by its name: of the type the name has
+      -- there, which the checker may have found at one of several.)
+      if let .var i := a then
+        if ((← get).b.literals.lookup i).isSome then noteNode callee f
+      elabApply scope isTail callee args
     | .cell c => do
       let callee ← emit (.mem .load [c])
       elabApply scope isTail callee args
@@ -520,7 +526,7 @@ partial def elabStmts (scope : Scope) (tailPos : Bool) : List Flat.StmtId → M 
     let why := s!"`{xs}` is released after the call returns"
     let captures := captureNames scope (b.fvStmts [x] rest)
     let body ← mkClause captures [Key.pat { x, cell := true }]
-      (fun sc => withNoTail (some why) (elabStmts sc true rest))
+      (fun sc => withNoTail (some why) (elabStmts sc true rest)) scope
     let idx ← addFn ⟨[body]⟩ s!"the scope of `{xs}` in `{(← get).owner}`"
     let captured ← useCaptured scope captures fun y => rest.findSome? (b.findStmt (isName y))
     let thunk ← emit (.let_ (.closure idx captured))
@@ -564,7 +570,7 @@ that rest would leave the guard behind on every iteration, so it is refused. -/
 partial def elabGuarded (scope : Scope) (tailPos : Bool) (cleanup : Atom) (rest : List Flat.StmtId)
     (why : String) : M Atom := do
   let captures := captureNames scope ((← get).body.fvStmts [] rest)
-  let body ← mkClause captures [] (fun sc => withNoTail (some why) (elabStmts sc true rest))
+  let body ← mkClause captures [] (fun sc => withNoTail (some why) (elabStmts sc true rest)) scope
   let idx ← addFn ⟨[body]⟩ s!"a guarded block in `{(← get).owner}`"
   let b := (← get).body
   let captured ← useCaptured scope captures fun y => rest.findSome? (b.findStmt (isName y))
@@ -623,8 +629,17 @@ partial def destructureAll (scope : Scope) (pats : List Pattern) (i : Nat) (path
 One Core clause. Its body runs in `arguments ++ captures ++ pattern bindings`.
 A parameter that is a plain variable is the argument itself.
 -/
-partial def mkClause (captures : List Key) (pats : List Pattern) (body : Scope → M Atom) :
-    M Core.Clause := do
+partial def mkClause (captures : List Key) (pats : List Pattern) (body : Scope → M Atom)
+    (outer : Scope := []) : M Core.Clause := do
+  -- (A capture that is a callable literal capturing nothing, in `outer`:
+  -- a literal in the body too, built again where its name is used, so that
+  -- it can be used at several types there as well.)
+  let outerLits := (← get).b.literals
+  let lits := captures.zipIdx.filterMap fun (y, k) => match outer.lookup y with
+    | some (.var i) => match outerLits.lookup i with
+      | some (idx, []) => some (pats.length + k, idx, ([] : List Atom))
+      | _ => none
+    | _ => none
   let mut corePats : Array Core.Pat := #[]
   let mut params : Scope := []
   let mut binders : List Key := []
@@ -650,6 +665,7 @@ partial def mkClause (captures : List Key) (pats : List Pattern) (body : Scope �
   let bindBase := pats.length + captures.length
   let scope := (indexed binders bindBase).reverse ++ params ++ indexed captures pats.length
   let tm ← withBuilder (bindBase + binders.length) do
+    modify fun s => { s with b := { s.b with literals := lits } }
     -- A callable's own body may end in a `tail` call, whatever surrounds it.
     let r ← withNoTail none (body scope)
     let tm ← finish r
@@ -672,7 +688,7 @@ partial def elabClosure (scope : Scope) (clauses : Array Flat.ClauseId)
   let captures := captureNames scope (b.fvClauses clauses ++ b.fvStmts [] destroy)
   let coreClauses ← clauses.toList.mapM fun c =>
     let ⟨pats, body⟩ := b.clause c
-    mkClause captures pats (fun sc => elabStmts sc true body.toList)
+    mkClause captures pats (fun sc => elabStmts sc true body.toList) scope
   let idx ← addFn ⟨coreClauses⟩ s!"a callable in `{(← get).owner}`"
   -- The function that destroys a closure of it: given what the closure
   -- captured, in order, as its arguments.
@@ -738,7 +754,7 @@ partial def elabHandle (scope : Scope) (tailPos : Bool) (subject : Flat.ExprId) 
   let retClauses ←
     if completions.isEmpty then pure identity
     else completions.toList.mapM fun (p, body) =>
-      mkClause captures [p] (fun sc => elabStmts sc true body)
+      mkClause captures [p] (fun sc => elabStmts sc true body) scope
   let owner := (← get).owner
   let retIdx ← addFn ⟨retClauses⟩ s!"the completion clauses of a handler in `{owner}`"
   let mut table : Array (Nat × Nat) := #[]
@@ -752,7 +768,7 @@ partial def elabHandle (scope : Scope) (tailPos : Bool) (subject : Flat.ExprId) 
         if info.terminal then
           unless ps.length == n do
             throw s!"an arm for a terminal operation with {n} arguments has {ps.length} patterns"
-          mkClause captures ps (fun sc => elabStmts sc true body)
+          mkClause captures ps (fun sc => elabStmts sc true body) scope
         else if ps.length == n + 1 then
           -- An arm that does not use its resumption gives it up first: the
           -- computation it suspended is left as an exit would leave it, and
@@ -776,7 +792,7 @@ partial def elabHandle (scope : Scope) (tailPos : Bool) (subject : Flat.ExprId) 
             mkClause captures ps (fun sc => do
               let _ ← emit (.cancel (.var n))
               elabStmts sc true body)
-          else mkClause captures ps (fun sc => elabStmts sc true body)
+          else mkClause captures ps (fun sc => elabStmts sc true body) scope
         else if ps.length == n then
           mkClause captures (ps ++ [.wild]) (fun sc => do
             let r ← elabStmts sc false body

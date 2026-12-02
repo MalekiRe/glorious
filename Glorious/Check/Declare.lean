@@ -754,7 +754,7 @@ def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Hea
   for (j, body) in fixedWritten do
     if j < arity then fixed := fixed ++ [(j, ← resolveType pmap false body)]
   -- What its conditions say of types left to implementations.
-  let mut equal : List (Nat × TyHead × TyHead × Ty) := []
+  let mut equal : List (Nat × TyHead × TyHead × Ty × List Ty) := []
   let mut extraEqual : List (Ty × TyHead × TyHead × Ty) := []
   for c in context do
     for (name, body) in c.equal do
@@ -763,7 +763,15 @@ def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Hea
       unless left.any (some · == (← get).head? name) do
         throw s!"{what}: `{Syntax.lastSegment asked}` leaves no type `{name}` to its implementations"
       match args.idxOf? subject with
-      | some j => equal := equal ++ [(j, ← headOf asked, ← headOf name, ← resolveType pmap false body)]
+      | some j =>
+        -- (The trait's own arguments go with the type asked of, as
+        -- below: `Rest: Concat<Other, Joined = J>` is asked of `Rest` at
+        -- `Other`.)
+        let arity := (((((← get).head? asked).bind ((← get).traitShape[·]?))).map (·.1)).getD 0
+        let mut cargs : List Ty := []
+        for b in c.trait.written.take arity do
+          cargs := cargs ++ [← zonk (← resolveType pmap false b)]
+        equal := equal ++ [(j, ← headOf asked, ← headOf name, ← resolveType pmap false body, cargs)]
       | none =>
         -- (Of another type parameter, or of a type made of them.)
         let whole ← match pmap.lookup subject, c.subjectTy with

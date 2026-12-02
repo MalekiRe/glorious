@@ -14763,6 +14763,25 @@ fn main() -> i64 { let t: (i64, &'static str, i64, i64) = joined((1, "two"), (3,
 #### expect
 8
 #### case
+#### What an implementation's condition says of a type left to a trait at
+#### arguments, `Rest: Concat<Other, Joined = J>`, holds of it at those
+#### arguments: a join said to be of other types is refused.
+use std::tuple::{Concat, concat};
+fn main() -> i64 { let t: (i64, (i64, ())) = concat((1i64, ()), (3u8, ())); t.0 }
+#### expect
+error: 2:20: in `main`: `Joined` of `std::tuple::Concat<Other>` for `(tuple0)`: expected `(u8, ())`, found `(i64, ())`
+#### case
+#### A whole number given where a family's type is asked at one type and
+#### wanted at another, `F::Of<i64>`: of that type.
+use std::vec::{Vec};
+trait Family { type Of<T>; fn single<T>(T) -> Of<T> }
+struct Arrays
+impl Family for Arrays { type Of<T> = Vec<T>; fn single<T>(x: T) -> Vec<T> { Vec::from_array([x]) } }
+fn one<F: Family>() -> F::Of<i64> { <F as Family>::single(5000000000) }
+fn main() -> i64 { let v = one<Arrays>(); v[0] }
+#### expect
+5000000000
+#### case
 use std::tuple::{Tuple, Count};
 fn size<T, L>(t: &T) -> i64 where T: Tuple<Nested = L>, L: Count { <L as Count>::COUNT }
 fn main() -> i64 { size(&(1, "a", 2)) * 10 + size(&()) }

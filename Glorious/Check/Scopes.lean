@@ -583,8 +583,9 @@ to implementations (`H: Parameter<Asks = HA>`), asked: its own type
 parameters that only those decide are answered as each is
 (`settleAssocs`). -/
 def equalUses (im : ImplDecl) (at_ : List (Nat × Ty)) (hargs : List Ty) (owner : FnName) (pos : Option Syntax.Here) : M Unit := do
-  for (j, asked, name, said) in im.equal do
+  for (j, asked, name, said, cargs) in im.equal do
     if let some subject := hargs[j]? then
+      let subject := if cargs.isEmpty then subject else Ty.tuple (subject :: cargs.map (subst at_ [] []))
       modify fun s => { s with assocUses := s.assocUses.push (asked, subject, name, subst at_ [] [] said, owner, pos) }
   for (whole, asked, name, said) in im.extraEqual do
     modify fun s => { s with assocUses := s.assocUses.push (asked, subst at_ [] [] whole, name, subst at_ [] [] said, owner, pos) }
@@ -718,6 +719,11 @@ def settleAssocs : M Unit := do
       if tr2 == tr && name2 == name then
         for (x, y) in asked.zip asked2 do
           if let (.ref (.con (.lifeH _) []) _ _, .ref (.con (.lifeH _) []) _ _) := (← find x, ← find y) then unify x y
+          -- (A whole number's type nothing else decides, asked at where the
+          -- other is asked at a type: that type, `F::Of<i64>` wanted of
+          -- `F::single(1)`, rather than the `i32` it would be.)
+          else if (← intLitVar x) || (← intLitVar y) then
+            try unify x y catch _ => pure ()
     | none => answers := (id, tr, name, asked) :: answers
   modify fun s => { s with assocUses := left ++ s.assocUses }
 
@@ -747,8 +753,9 @@ implementations (`where I: Iterator<Item = A>`), said of a use of it at
 found once what it is asked of is. -/
 def fitConditions (im : ImplDecl) (at_ : List (Nat × Ty)) (hargs : List Ty) (owner : FnName) (pos : Option Syntax.Here) :
     M Bool := do
-  for (j, asked, name, said) in im.equal do
+  for (j, asked, name, said, cargs) in im.equal do
     if let some subject := hargs[j]? then
+      let subject := if cargs.isEmpty then subject else Ty.tuple (subject :: cargs.map (subst at_ [] []))
       if let some found ← assocAt asked subject name then
         try unify (subst at_ [] [] said) found catch _ => return false
   for (whole, asked, name, said) in im.extraEqual do

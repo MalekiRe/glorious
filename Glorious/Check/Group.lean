@@ -252,10 +252,11 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
       let key ← traitKey tr.name (cargs.map (subst mine [] []))
       pure (key, ← tyKey (subst mine [] [] subject))
     modify fun s => { s with implConds := conds }
-    for (j, asked, name, said) in im.equal do
+    for (j, asked, name, said, cargs) in im.equal do
       match (im.params[j]?).bind fun p => rigid.lookup p with
       | some subject =>
         let mine := im.pvars.filterMap fun (p, id) => (rigid.lookup p).map fun t => (id, t)
+        let subject := if cargs.isEmpty then subject else Ty.tuple (subject :: cargs.map (subst mine [] []))
         let use := (asked, subject, name, subst mine [] [] said, d.fn, (none : Option Syntax.Here))
         modify fun s => { s with assocUses := s.assocUses.push use }
       | none => pure ()
