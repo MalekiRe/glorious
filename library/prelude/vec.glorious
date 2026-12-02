@@ -49,12 +49,10 @@ impl<T, N> ToVec for [T; N] where T: Use<[1, 1]> {
 
 pub struct Vec<T> { at: *mut T, cap: usize, len: usize }
 
-// Sorting, bottom up: each run of 16 elements put in order by moving each
+// Sorting, bottom up: each run of 8 elements put in order by moving each
 // back among those before it (`vec_sort_runs`), then runs twice as long
 // made of each two, until one is all (`vec_merge_passes`). Stable: of two
-// equal, the earlier goes first. (Each hands `before` on to one other
-// function only: the checker takes a callable for references of any
-// lifetime that is handed on to two as kept.)
+// equal, the earlier goes first.
 fn vec_sort_runs<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, lo: usize, n: usize, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
     if(lo < n) {
         let hi = if(lo + 8 < n) { lo + 8 } else { n };
@@ -76,7 +74,7 @@ fn vec_sort_runs<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, lo: usize, n: 
             }
         } else { () };
         tail vec_sort_runs(v, scratch, hi, n, before)
-    } else { tail vec_merge_passes(v, scratch, 8, 0, n, before) }
+    } else { () }
 }
 // The runs of `width` from `lo` on merged two by two, then the next pass.
 // Four merges at once, one step of each in turn: each step waits on its
@@ -433,6 +431,7 @@ impl<T> Vec<T> {
         if(n > 1) {
             let scratch = unsafe { mem_alloc(n * vec_elem_size(&*value), align_of_at(value.at)) };
             vec_sort_runs(value, scratch, 0, n, before);
+            vec_merge_passes(value, scratch, 8, 0, n, before);
             unsafe { mem_free(scratch) }
         } else { () }
     }

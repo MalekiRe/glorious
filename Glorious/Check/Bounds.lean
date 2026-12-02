@@ -940,29 +940,6 @@ of the type the program decided, which has to be one of whole numbers the
 number fits, or else `i32`. Where it is written it is made that type in
 Core (`scalarLits`). -/
 def settleIntLits : M Unit := do
-  -- (A whole number that a type left to an implementation waits on: of the
-  -- one type of whole numbers with which each such type is found as it is
-  -- said, `(3, 4)` of the tuple a joined tuple is said to be.)
-  let uses := (← get).assocUses
-  unless uses.isEmpty do
-    let wholes := (.builtin "i64") :: Syntax.scalars.filterMap fun (n, w) => w.map fun _ => .builtin n
-    let mut vs : List Nat := []
-    for (_, subject, _, a, _, _) in uses do
-      for v in (← zonk subject).vars ++ (← zonk a).vars do
-        if ← intLitVar (.var v) then vs := vs ++ [v]
-    for v in vs.eraseDups do
-      unless ← intLitVar (.var v) do continue
-      let mut fit : List TyHead := []
-      for w in wholes do
-        let saved ← get
-        let ok ← try
-            unify (.var v) (.con w [])
-            settleAssocsAll
-            pure true
-          catch _ => pure false
-        set saved
-        if ok then fit := fit ++ [w]
-      if let [w] := fit then unify (.var v) (.con w [])
   discard decideIntLits
   let lits := (← get).intLits
   modify fun s => { s with intLits := #[], litVars := {} }

@@ -16247,3 +16247,11 @@ fn bad(v: &Vec<i64>, n: i64) -> &i64 { if(n == 0) { Vec::index(v, 0) } else { le
 fn main() -> i64 { let v = std::vec::range(0, 6); *bad(&v, 2) }
 #### expect
 error: 2:79: in `bad`: `w` could be used after its block has ended: something that uses it is the block's result
+#### case
+#### A callable for references of any lifetime handed on twice: each time
+#### fitted apart from what it is, so neither keeps what the other gives it.
+fn a(f: fn(&i64) -> Bool) -> Bool { f(&1) }
+fn both(f: fn(&i64) -> Bool) -> i64 { let p = a(f); let q = a(f); if(p and { q }) { 1 } else { 0 } }
+fn main() -> i64 { both(fn(u) { *u == 1 }) + both(fn(u) { *u == 2 }) }
+#### expect
+1

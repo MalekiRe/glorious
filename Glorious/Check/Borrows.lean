@@ -1129,7 +1129,7 @@ ones, each holding what every one of them was said to hold. With `rigid` the
 new ones are each itself and no other, as a function's own lifetimes are:
 that is how a callable given where such a type is wanted is held to it. Gives
 the type and the new lifetimes. -/
-def openRanked (t : Ty) (rigid : Bool := false) : M (Ty × List Nat) := do
+def openRanked (t : Ty) (rigid : Bool := false) (apart : Bool := false) : M (Ty × List Nat) := do
   match ← find t with
   | .fn ps r effs tail cap =>
     let lifetimes ← rankedOf cap
@@ -1145,6 +1145,16 @@ def openRanked (t : Ty) (rigid : Bool := false) : M (Ty × List Nat) := do
         modify fun s => { s with rigidCaps := (fresh, name) :: s.rigidCaps }
     match ← zonk (.fn ps r effs tail cap) with
     | .fn ps r effs tail cap =>
+      -- (With `apart`, the callable's own capture variable too: one that
+      -- holds what it holds, so that the type it is fitted to is not made
+      -- its, with the lifetimes that one is for every one of.)
+      let cap ← if apart then do
+          let root ← findCap cap
+          let fresh ← freshCap
+          for (_, what) in ← edgesFrom root do
+            captures fresh what
+          pure fresh
+        else pure cap
       pure (.fn (ps.map (subst [] [] cm)) (subst [] [] cm r) effs tail cap, cm.map (·.2))
     | t => pure (t, [])
   | t => pure (t, [])
@@ -1218,7 +1228,7 @@ every lifetime that is given is given at lifetimes of its own. -/
 def fitAt (scope : Scope) (amb : Row) (what : String) (site : Option Elab.Site)
     (expected actual : Ty) : M (Option Syntax.Said) := do
   let (expected, held) ← openRanked expected true
-  let (actual, _) ← openRanked actual
+  let (actual, _) ← openRanked actual (apart := true)
   let found ← fitAtCore scope amb what site expected actual
   if found.isNone && !held.isEmpty then
     for (x, b) in scope do
