@@ -9263,3 +9263,28 @@ element).
   not at all of a closure whose captures are in a slot of the function
   being written (`stackEnvs`): with neither, the strings benchmark took 11
   ms (5).
+
+## The suite natively with nothing left unfreed
+
+`vm/check-memory.sh` (AddressSanitizer, reads of frames gone too) finds no
+memory error and no memory left unreached in any of the suite's programs.
+What was left after closures were freed, and what became of it:
+
+- **An operation's arguments' block** (`glo3_perform`'s), read by the arm
+  that serves it, is given back after the arm: of a resumptive arm, of a
+  terminal one, of one that takes no resumption.
+- **A handler's captures** are in its fiber's block, freed with it, and
+  each driver of the fiber copies them to its own activation first: an arm
+  may resume the fiber, which may end, while the arm still runs. The
+  fiber is freed after the completion or terminal arm, not before.
+- **What was unwinding while a cleanup ran, where the cleanup leaves
+  itself** (`defer @out(2)` in a scope being left for `@out(1)`) is given
+  up with its arguments' block (`glo3_discard`).
+- **What `main` gives** is in a block kept to the end
+  (`@glo3_main_result`): nothing is destroyed after `main`, and what it
+  holds is reachable till the program ends.
+- **A C callback** (`c_callback`) and the callable it runs are kept for
+  as long as the program (`CALLBACKS`), as before, now reachable: C may
+  call it at any time.
+- The foreign case that made a C string with `std::c::c_string` frees it,
+  as that function's contract says.

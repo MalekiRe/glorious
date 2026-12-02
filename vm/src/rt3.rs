@@ -404,6 +404,20 @@ pub unsafe extern "C" fn glo3_restore(kept: *mut Unwinding) {
     UNWINDING.with(|u| u.set(*kept));
 }
 
+/// What `glo3_save` kept, given up: another unwinding took its place (a
+/// cleanup left itself), and the arguments' block it had is freed.
+///
+/// # Safety
+/// `kept` is what `glo3_save` gave, given back once.
+#[no_mangle]
+pub unsafe extern "C" fn glo3_discard(kept: *mut Unwinding) {
+    // SAFETY: as the caller says.
+    let kept = unsafe { Box::from_raw(kept) };
+    if !kept.payload.is_null() {
+        glo3_free(kept.payload);
+    }
+}
+
 /// A terminal operation raised with its arguments: unwinding, frame by
 /// frame, to the nearest handler of it (target `u64::MAX`, the operation's
 /// mark: each handler frame looks at the operation).
@@ -759,6 +773,9 @@ struct Callback {
     owner: std::thread::ThreadId,
 }
 
+/// Every callback made (`glo3_callback`): none is ever given up.
+static CALLBACKS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
 /// # Safety
 /// Called by the code `glo3_callback` writes.
 unsafe extern "C" fn called_back(ctx: *const Callback, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
@@ -808,6 +825,9 @@ pub unsafe extern "C" fn glo3_callback(
         fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
     }
     let ctx = Box::into_raw(Box::new(Callback { adapt, code, env, owner: std::thread::current().id() }));
+    // (Kept, with what it runs, for as long as the program: C may call it
+    // at any time.)
+    CALLBACKS.lock().unwrap_or_else(|e| e.into_inner()).push(ctx as usize);
     // The values C gives move over by one, the first becomes `ctx`, and
     // `called_back` is jumped to: mov r9, r8; mov r8, rcx; mov rcx, rdx;
     // mov rdx, rsi; mov rsi, rdi; mov rdi, ctx; mov rax, called_back; jmp rax.

@@ -2373,18 +2373,20 @@ where
   fiberHandled (F : Frame) (hret : Nat) (ops : List (Nat × Nat)) (caps : List Atom) (thunk : Atom) (p : String) (l : Laid)
       (tailOut : Option String) : E Bool := do
     let capLays ← argLays F caps
-    let (fields, size, align) := tupleOf capLays.toArray
-    let env ← if caps.isEmpty then pure "null" else do
-      let e ← fresh "caps"
-      emit s!"{e} = call ptr @glo3_alloc(i64 {max size 1}, i64 {max align 1})"
-      for ((off, fl), a) in fields.zip caps do
-        put F (← at_ e off) fl a
-      pure e
+    let (fields, size, _) := tupleOf capLays.toArray
     let given := match (P.sigs[hret]?).join with
       | some s => s.params[0]?.getD l
       | none => l
+    -- (The captures in the fiber's block, after what it gives: freed with
+    -- the fiber, once the handler is done with it.)
+    let capsAt := alignUp (24 + max given.size 1) 16
     let data ← fresh "data"
-    emit s!"{data} = call ptr @glo3_alloc(i64 {24 + max given.size 1}, i64 16)"
+    emit s!"{data} = call ptr @glo3_alloc(i64 {capsAt + size}, i64 16)"
+    let env ← if caps.isEmpty then pure "null" else do
+      let e ← at_ data capsAt
+      for ((off, fl), a) in fields.zip caps do
+        put F (← at_ e off) fl a
+      pure e
     let (_, code, tenv) ← callee F thunk
     emit s!"store ptr {code}, ptr {data}, align 8"
     emit s!"store ptr {tenv}, ptr {← at_ data 8}, align 8"
@@ -2432,8 +2434,14 @@ where
       label "entry"
       let d ← fresh "data"
       emit s!"{d} = call ptr @glo3_fiber_data(ptr %f)"
-      let cp ← fresh "caps"
-      emit s!"{cp} = load ptr, ptr {← at_ d 16}, align 8"
+      let inData ← fresh "caps"
+      emit s!"{inData} = load ptr, ptr {← at_ d 16}, align 8"
+      -- (Copied to this activation: an arm may resume the fiber, which may
+      -- end and be freed, captures and all, while the arm still runs.)
+      let cp ← if caps.isEmpty then pure inData else do
+        let c ← entrySlot ⟨.nothing, max size 1, 16⟩ "caps"
+        copyBytes c inData size 16
+        pure c
       let unw := match scalarTy l.lay with
         | some ty => s!"ret {retTy l} \{ i1 true, {ty} poison }"
         | none => "ret i1 true"
@@ -2444,18 +2452,18 @@ where
       label "done"
       let gv ← entrySlot given "given"
       copyBytes gv (← at_ d 24) given.size given.align
-      emit "call void @glo3_fiber_free(ptr %f)"
       let raw ← callFrom hret cp gv [] l "%out"
+      emit "call void @glo3_fiber_free(ptr %f)"
       emit s!"ret {retTy l} {raw}"
       -- (Unwound: to a terminal arm of this handler, or on.)
       label "unwound"
-      emit "call void @glo3_fiber_free(ptr %f)"
       let tg ← fresh
       emit s!"{tg} = call i64 @glo3_target()"
       let isOp ← fresh
       emit s!"{isOp} = icmp eq i64 {tg}, -1"
       emit s!"br i1 {isOp}, label %raised, label %on"
       label "on"
+      emit "call void @glo3_fiber_free(ptr %f)"
       emit unw
       label "raised"
       let op ← fresh
@@ -2468,6 +2476,10 @@ where
         emit s!"{pay} = call ptr @glo3_payload()"
         emit "call void @glo3_clear()"
         let raw ← callFrom arm cp pay [] l "%out"
+        -- (Its arguments' block, read by the arm, given back; and the
+        -- fiber, the arm done with its captures.)
+        emit s!"call void @glo3_free(ptr {pay})"
+        emit "call void @glo3_fiber_free(ptr %f)"
         emit s!"ret {retTy l} {raw}"
       -- (Performed: to its arm with the resumption, or on to the handler
       -- outside, and the fiber resumed with what that gives.)
@@ -2487,6 +2499,8 @@ where
           let k2 ← fresh
           emit s!"{k2} = insertvalue \{ptr, ptr} {k1}, ptr %f, 1"
           let raw ← callFrom arm cp pay [s!"\{ptr, ptr} {k2}"] l "%out"
+          -- (The arguments' block, read by the arm, given back.)
+          emit s!"call void @glo3_free(ptr {pay})"
           emit s!"ret {retTy l} {raw}"
         else
           -- (An arm that takes no resumption: the fiber given up, its
@@ -2495,6 +2509,7 @@ where
           let (pf, psize, palign) := tupleOf ps
           let kept ← entrySlot ⟨.nothing, max psize 1, max palign 1⟩ "args"
           copyBytes kept pay psize
+          emit s!"call void @glo3_free(ptr {pay})"
           let u ← fresh
           emit s!"{u} = call i1 @glo3_cancel_callable(ptr %f)"
           let gave ← freshLabel "cancelled"
@@ -2773,7 +2788,16 @@ where
     let unit ← entrySlot ⟨.fields 0 [], 0, 1⟩
     let u : Laid := ⟨.fields 0 [], 0, 1⟩
     let craw ← call P F cleanup [] u unit false
-    unwindIf (← statusOf (gives P F cleanup u) craw)
+    -- (A cleanup that leaves itself, `defer @out(2)`: what was unwinding
+    -- is given up, its arguments' block with it.)
+    let cs ← statusOf (gives P F cleanup u) craw
+    let superseded ← freshLabel "superseded"
+    let cleaned ← freshLabel "cleaned"
+    emit s!"br i1 {cs}, label %{superseded}, label %{cleaned}"
+    label superseded
+    emit s!"call void @glo3_discard(ptr {kept})"
+    emit s!"br label %{(← get).unwindTo}"
+    label cleaned
     emit s!"call void @glo3_restore(ptr {kept})"
     emit s!"br label %{(← get).unwindTo}"
     label normal
@@ -3123,7 +3147,10 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     let some s := (p.sigs[entry]?).join | throw "main has no signature"
     modify fun st => { st with lines := #[], fresh := 0 }
     label "entry"
-    emit s!"%v = alloca [{max s.ret.size 1} x i8], align {max s.ret.align 1}"
+    -- (What `main` gives is kept till the program ends, what it holds
+    -- with it, `@glo3_main_result`: nothing is destroyed after `main`.)
+    emit s!"%v = call ptr @glo3_alloc(i64 {max s.ret.size 1}, i64 {max s.ret.align 1})"
+    emit "store ptr %v, ptr @glo3_main_result, align 8"
     let raw ← callCode P (some entry) s!"@f{entry}" "null" [] (fun _ => pure []) s.ret "%v" false false
     -- (Unwinding out of `main`: what no handler or label took.)
     let st ← statusOf s.ret raw
@@ -3143,6 +3170,7 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     Bytecode.Encode.nat l.size ++ Bytecode.Encode.nat l.align ++ Bytecode.Encode.lay P.boxIx l.lay) p.boxes.toList
   let globals := #[
     s!"@glo3_scratch = private global [{scratchSize} x i8] zeroinitializer, align 16",
+    "@glo3_main_result = global ptr null, align 8",
     s!"@names = private constant [{names.length} x i8] {bytesLit names}",
     s!"@boxes = private constant [{boxes.length} x i8] {bytesLit boxes}"]
     ++ st.descs.zipIdx.map (fun (d, i) => s!"@desc{i} = private constant [{d.length} x i8] {bytesLit d}")
@@ -3170,6 +3198,7 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     "declare void @glo3_clear()",
     "declare ptr @glo3_save()",
     "declare void @glo3_restore(ptr)",
+    "declare void @glo3_discard(ptr)",
     "declare void @glo3_raise(i64, ptr)",
     "declare i64 @glo3_op()",
     "declare ptr @glo3_payload()",
