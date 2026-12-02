@@ -54,7 +54,8 @@ class Gen:
     def int_expr(self, env, d, performs=False):
         r = self.r
         ints = env["int"]
-        choices = ["lit", "var", "bin", "bin", "if", "match", "len", "call", "closure", "index"]
+        choices = ["lit", "var", "bin", "bin", "if", "match", "len", "call", "closure", "index",
+                   "byte", "text", "rec", "result", "loop"]
         if performs:
             choices += ["ask", "ask"]
         if d <= 0:
@@ -94,6 +95,25 @@ class Gen:
             return f"apply({{ {x} => {body} }}, {self.int_expr(env, d - 1, performs)})"
         if c == "ask":
             return f"ask({self.int_expr(env, d - 1, False) if d > 0 else self.lit()})"
+        if c == "byte":
+            # (Bytes, wrapping and not: one past 255 goes wrong on every engine.)
+            a, b = r.randint(0, 255), r.randint(0, 255)
+            if r.random() < 0.5:
+                return f"(int_wrapping_add({a}u8, {b}u8) as i64)"
+            return f"(({a}u8 / {max(b, 1)}u8 + {r.randint(0, 50)}u8) as i64)"
+        if c == "text":
+            return f'("{"ab" * r.randint(0, 3)}x".len() as i64)'
+        if c == "rec":
+            return f"tri(int_abs({self.int_expr(env, d - 1, performs)}) % 20)"
+        if c == "result":
+            x = self.name("e")
+            inner = dict(env, int=ints + [x])
+            mk = r.choice(["Ok", "Err"])
+            return (f"match(make_result({self.bool_expr(env, d - 1, performs)}, {self.int_expr(env, d - 1, performs)})) "
+                    f"{{ Ok({x}) => {self.int_expr(inner, d - 1, performs)}, Err({x}) => {self.int_expr(inner, d - 1, performs)} }}")
+        if c == "loop":
+            i = self.name("j")
+            return (f"{{ let mut {i} = 0; loop {{ {i} = {i} + 1; if({i} > {r.randint(0, 5)}) {{ break({i} * 3) }} else {{ () }} }} }}()")
         return self.lit()
 
     def bool_expr(self, env, d, performs=False):
@@ -116,7 +136,7 @@ class Gen:
         out = []
         env = dict(env)
         for _ in range(n):
-            c = r.choice(["let", "let", "opt", "vec", "say", "loop", "mut"])
+            c = r.choice(["let", "let", "opt", "vec", "say", "loop", "mut", "drop", "bump"])
             if c == "let":
                 x = self.name("a")
                 out.append(f"let {x} = {self.int_expr(env, d, performs)};")
@@ -143,6 +163,16 @@ class Gen:
                 out.append(f"let mut {i} = 0; let mut {acc} = 0; "
                            f"while({{ {i} < {r.randint(0, 6)} }}) {{ {acc} = {acc} + {self.int_expr(body_env, d - 1)}; {i} = {i} + 1 }};")
                 env["int"] = env["int"] + [acc]
+            elif c == "drop":
+                # (Each says its number when it is let go: the order compared.)
+                x = self.name("d")
+                out.append(f"let {x} = Noisy {{ n: {self.int_expr(env, d - 1, performs)} }};")
+            elif c == "bump":
+                x = self.name("b")
+                out.append(f"let mut {x} = {self.int_expr(env, d - 1, performs)};")
+                # (What it is bumped by does not read it: it is borrowed for the call.)
+                out.append(f"bump(&mut {x}, {self.int_expr(env, d - 1, performs)});")
+                env["int"] = env["int"] + [x]
             elif c == "mut":
                 x = self.name("m")
                 out.append(f"let mut {x} = {self.int_expr(env, d - 1, performs)};")
@@ -169,6 +199,13 @@ class Gen:
             "effect Ask { ask(i64) -> i64 }",
             "fn apply(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }",
             "fn int_abs(x: i64) -> i64 { if(x < 0) { 0 - x } else { x } }",
+            "struct Noisy { n: i64 }",
+            "impl Drop for Noisy { fn drop(d: &mut Noisy) { say(d.n + 1000) } }",
+            "effect Tell { tell(i64) -> () }",
+            "fn bump(p: &mut i64, k: i64) { *p = *p + k }",
+            "fn tri(n: i64) -> i64 { if(n <= 0) { 0 } else { n + tri(n - 1) } }",
+            "fn make_result(b: Bool, x: i64) -> Result<i64, i64> { if(b) { Ok(x) } else { Err(x) } }",
+            "fn told(x: i64) -> i64 / {Ask, Tell} { tell(x); ask(x + 1) * 2 }",
         ]
         for _ in range(self.r.randint(1, 4)):
             parts.append(self.function(self.r.random() < 0.3))
@@ -184,6 +221,13 @@ class Gen:
                 body.append(f"let {h} = handle {f}({args}) {{ {arm} }};")
                 body.append(f"say({h});")
                 env["int"] = env["int"] + [h]
+        if self.r.random() < 0.5:
+            h = self.name("h")
+            # (An arm without the resumption resumes with what it gives.)
+            inner = self.r.choice(["tell(v, k) => k(())", "tell(v) => ()"])
+            outer = self.r.choice(["ask(x, k) => k(x * 2)", "ask(x) => x + 500", "r => r + 1, ask(x, k) => k(x) - 1"])
+            body.append(f"let {h} = handle (handle told({self.lit()}) {{ {inner} }}) {{ {outer} }};")
+            body.append(f"say({h});")
         parts.append(f"fn main() -> i64 {{ {' '.join(body)} {self.int_expr(env, 2)} }}")
         return "\n".join(parts) + "\n"
 
@@ -192,8 +236,11 @@ class Gen:
 # Running.
 
 def run(cmd, cwd):
+    # (What a compile keeps, in the program's own directory, gone with it:
+    # the user's cache is not filled with thousands of programs'.)
+    env = dict(os.environ, XDG_CACHE_HOME=os.path.join(cwd, "cache"))
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT)
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT, env=env)
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
         return "timeout", "", ""
@@ -209,7 +256,6 @@ def engines(src):
         path = os.path.join(d, "p.glorious")
         with open(path, "w") as f:
             f.write(src)
-        env = dict(os.environ, GLORIOUS_FRESH="1")
         rc, out, err = run([GLORIOUS, "eval", path], d)
         if rc != 0:
             return {"refused": (rc, err.strip())}

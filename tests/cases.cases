@@ -16283,3 +16283,18 @@ struct W<T>(T) where T: Nope
 fn main() -> i64 { 0 }
 #### expect
 error: `W`: `T: Nope`: unknown trait `Nope`
+#### case
+#### `main`, which no one calls, with a place whose effect's type nothing
+#### decides there while the effect is used at another type elsewhere (a
+#### `loop` breaking with a number in what it handles, and with `()` in a
+#### function nothing calls): still the program's, not a copy made for
+#### callers (it was "the program has no `main` function").
+effect Ask { ask(i64) -> i64 }
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }
+fn int_abs(x: i64) -> i64 { if(x < 0) { 0 - x } else { x } }
+fn tri(n: i64) -> i64 { if(n <= 0) { 0 } else { n + tri(n - 1) } }
+fn f1() -> i64 / {Ask} { let mut i2 = 0; let mut s3 = 0; while({ i2 < 2 }) { s3 = s3 + { let mut j4 = 0; loop { j4 = j4 + 1; if(j4 > 0) { break(j4 * 3) } else { () } } }(); i2 = i2 + 1 }; tri(int_abs({ let mut j5 = 0; loop { j5 = j5 + 1; if(j5 > 3) { break(j5 * 3) } else { () } } }()) % 20) }
+fn f6() -> i64 / {Ask} { say(apply({ x7 => 7 }, { let mut j8 = 0; loop { j8 = j8 + 1; if(j8 > 5) { break(j8 * 3) } else { () } } }())); 3 }
+fn main() -> i64 { let a10 = 5; let h28 = handle f1() { ask(x) => x - 7 }; (((228u8 / 158u8 + 47u8) as i64) - (a10 + 7)) }
+#### expect
+36

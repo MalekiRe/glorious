@@ -720,7 +720,7 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
   unless table.isEmpty do
     modify fun s =>
       { s with siteTable := (d.fn, table.toList) :: s.siteTable
-               siteTypes := (d.fn, vector.toList.map Ty.written) :: s.siteTypes }
+               siteTys := (d.fn, vector.toList) :: s.siteTys }
   let scheme := { scheme with edges := edges.toList, ranked, sites := vector.toList
                               tvars := scheme.tvars ++ unmentioned }
   -- The type parameters as written, for a call that writes types for them.
@@ -1439,6 +1439,13 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
       throwThe Syntax.Said ((whyAt b.pos s!"no implementation of `{b.trait}` was found for `{showTy (← zonk b.ty)}`{at_}; this is a compiler defect").ofFn b.owner.name)
   -- (Each whole number nothing decided the type of: `i32`, and made that.)
   settleIntLits
+  -- (The types of each place of the group's functions written now: a
+  -- whole number's among them is decided, not one its callers decide.)
+  let placed := (← get).siteTys
+  modify fun s => { s with siteTys := [] }
+  for (f, ts) in placed.reverse do
+    let written ← ts.mapM fun t => do pure (← zonk t).written
+    modify fun s => { s with siteTypes := (f, written) :: s.siteTypes }
   -- A use of one of the group's functions inside the group passes on what the
   -- function it is in was given.
   for u in uses do

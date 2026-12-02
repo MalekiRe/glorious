@@ -130,11 +130,14 @@ partial def instancesOf (b : Blocks) (written : List Item) : Except String Insta
   let typesOf := fun (f : Nat) => siteTypes.getD f []
   let tableOf := fun (f : Nat) => sites.getD f []
   -- A function is copied if some type of its places waits for a caller.
-  let copied : Std.HashSet Nat := b.sites.foldl (fun s (f, _) => if (typesOf f.id).any Option.isNone then s.insert f.id else s) {}
+  -- (Not `main`, which no one calls: a type of its places nothing decides
+  -- is `()`, as what nothing decides is.)
+  let copied : Std.HashSet Nat := b.sites.foldl (fun s (f, _) =>
+    if f.name != "main" && (typesOf f.id).any Option.isNone then s.insert f.id else s) {}
   -- From the functions that wait for nobody, every copy that is called: each
   -- the function, the copy's name and its types.
   let roots : List (Nat × String × List TypeExpr) := b.sites.filterMap fun (f, _) =>
-    if copied.contains f.id then none else some (f.id, f.name, (typesOf f.id).filterMap id)
+    if copied.contains f.id then none else some (f.id, f.name, (typesOf f.id).map (·.getD (.tuple [])))
   let rec reach (fuel : Nat) (todo done : List (Nat × String × List TypeExpr)) :
       Except String (List (Nat × String × List TypeExpr)) :=
     match fuel, todo with

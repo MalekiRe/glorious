@@ -1189,6 +1189,9 @@ structure St where
   are known without knowing who calls the function. -/
   siteTable : List (FnName × List (Nat × Elab.SiteKind × Nat × Nat × Nat)) := []
   siteTypes : List (FnName × List (Option Syntax.TypeExpr)) := []
+  /-- Those of the group being settled, as types: written once its whole
+  numbers are (`settleIntLits`), whose types they may be. -/
+  siteTys : List (FnName × List Ty) := []
   /-- Bounds to meet once the types of the group being inferred are known. -/
   bounds : Array Bound := #[]
   groupUses : Array GroupUse := #[]
