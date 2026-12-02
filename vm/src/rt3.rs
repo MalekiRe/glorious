@@ -373,6 +373,252 @@ pub extern "C" fn glo3_raise(op: u64, payload: *mut u8) {
     UNWINDING.with(|u| u.set(Unwinding { target: u64::MAX, op, payload }));
 }
 
+// ---------------------------------------------------------------- fibers
+
+/// A handler's thunk on a stack of its own (`docs/abi-3.md` §5): where it
+/// was left, and who switched to it; what it did last (`state`: 1 it gave
+/// its value, 3 it unwound, 2 it performed `op` with `payload`, and waits
+/// to be resumed with the block `resume` holds, none to be cancelled); the
+/// handler's own block (`data`: its thunk, its captures, where its value
+/// goes), and `body`, the code that runs the thunk there.
+#[repr(C)]
+pub struct Fiber {
+    magic: u64,
+    sp: *mut u8,
+    back: *mut u8,
+    stack: *mut u8,
+    body: extern "C" fn(*mut Fiber),
+    data: *mut u8,
+    state: u64,
+    op: u64,
+    payload: *mut u8,
+    resume: *mut u8,
+    parent: *mut Fiber,
+}
+
+/// What a fiber's first word is: a resumption is told from a closure by it
+/// (`glo3_cancel_callable`).
+const FIBER_MAGIC: u64 = 0x6669_6265_725f_676c;
+/// How much a fiber's stack may grow to (reserved, not taken until used).
+const FIBER_STACK: usize = 8 << 20;
+/// What unwinds a cancelled fiber: its cleanups run, to its base.
+const CANCEL_TARGET: u64 = u64::MAX - 1;
+
+thread_local! {
+    static CURRENT: std::cell::Cell<*mut Fiber> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+    static STACKS: std::cell::RefCell<Vec<*mut u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+extern "C" {
+    fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+    fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
+    fn glo3_switch(save: *mut *mut u8, to: *mut u8);
+}
+
+// The switch: the callee-saved registers and the stack pointer saved where
+// `save` says, those of `to` taken up. A new fiber's stack holds the
+// registers it starts with (`r12` the fiber) and `glo3_fiber_start` to
+// return to.
+std::arch::global_asm!(
+    ".globl glo3_switch",
+    "glo3_switch:",
+    "push rbp", "push rbx", "push r12", "push r13", "push r14", "push r15",
+    "mov [rdi], rsp",
+    "mov rsp, rsi",
+    "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp",
+    "ret",
+    ".globl glo3_fiber_start",
+    "glo3_fiber_start:",
+    "mov rdi, r12",
+    "call glo3_fiber_main",
+    "ud2",
+);
+
+extern "C" {
+    fn glo3_fiber_start();
+}
+
+/// Where a fiber begins: its body, which ends it (`glo3_fiber_finish`).
+#[no_mangle]
+pub extern "C" fn glo3_fiber_main(f: *mut Fiber) {
+    // SAFETY: `f` is the fiber `glo3_fiber_new` made, running.
+    unsafe { ((*f).body)(f) };
+    glo3_wrong()
+}
+
+/// A fiber that will run `body` with the handler's block `data`, not
+/// started.
+#[no_mangle]
+pub extern "C" fn glo3_fiber_new(body: extern "C" fn(*mut Fiber), data: *mut u8) -> *mut Fiber {
+    let stack = STACKS.with(|s| s.borrow_mut().pop()).unwrap_or_else(|| {
+        // SAFETY: a new private mapping, the lowest page kept from use.
+        unsafe {
+            let p = mmap(std::ptr::null_mut(), FIBER_STACK, 3, 0x22 | 0x4000, -1, 0);
+            if p as isize == -1 {
+                glo3_wrong()
+            }
+            mprotect(p, 4096, 0);
+            p
+        }
+    });
+    let f = Box::into_raw(Box::new(Fiber {
+        magic: FIBER_MAGIC,
+        sp: std::ptr::null_mut(),
+        back: std::ptr::null_mut(),
+        stack,
+        body,
+        data,
+        state: 0,
+        op: 0,
+        payload: std::ptr::null_mut(),
+        resume: std::ptr::null_mut(),
+        parent: std::ptr::null_mut(),
+    }));
+    // (Its first switch to it returns to `glo3_fiber_start` with the
+    // registers below: `r12` the fiber. The stack is then at a multiple of
+    // 16, as a call wants it before it is made.)
+    // SAFETY: the top of the new stack, written within it.
+    unsafe {
+        let top = stack.add(FIBER_STACK).cast::<u64>();
+        let frame = top.sub(9);
+        *frame.add(6) = glo3_fiber_start as *const () as usize as u64;
+        *frame.add(7) = 0;
+        *frame.add(8) = 0;
+        *frame.add(0) = 0; // r15
+        *frame.add(1) = 0; // r14
+        *frame.add(2) = 0; // r13
+        *frame.add(3) = f as u64; // r12
+        *frame.add(4) = 0; // rbx
+        *frame.add(5) = 0; // rbp
+        (*f).sp = frame.cast::<u8>();
+    }
+    f
+}
+
+/// The handler's block of a fiber.
+#[no_mangle]
+pub extern "C" fn glo3_fiber_data(f: *mut Fiber) -> *mut u8 {
+    // SAFETY: `f` is a live fiber.
+    unsafe { (*f).data }
+}
+
+/// Run a fiber, with `resume` the block it is resumed with (none the first
+/// time, or to cancel it), until it gives its value, unwinds or performs:
+/// which (`Fiber::state`).
+#[no_mangle]
+pub extern "C" fn glo3_fiber_run(f: *mut Fiber, resume: *mut u8) -> u64 {
+    // SAFETY: `f` is a live fiber, not running.
+    unsafe {
+        (*f).resume = resume;
+        (*f).parent = CURRENT.with(std::cell::Cell::get);
+        CURRENT.with(|c| c.set(f));
+        glo3_switch(&mut (*f).back, (*f).sp);
+        CURRENT.with(|c| c.set((*f).parent));
+        (*f).state
+    }
+}
+
+/// The running fiber's thunk is done (`unwound`: by unwinding): back to
+/// whoever ran it, for good.
+#[no_mangle]
+pub extern "C" fn glo3_fiber_finish(f: *mut Fiber, unwound: bool) {
+    // SAFETY: `f` is the running fiber.
+    unsafe {
+        (*f).state = if unwound { 3 } else { 1 };
+        let mut dead = std::ptr::null_mut();
+        glo3_switch(&mut dead, (*f).back);
+    }
+    glo3_wrong()
+}
+
+/// A resumptive operation performed: the running fiber suspended for its
+/// handler, and the block it is resumed with, or none if it is cancelled
+/// (then it unwinds, running its cleanups).
+#[no_mangle]
+pub extern "C" fn glo3_perform(op: u64, payload: *mut u8) -> *mut u8 {
+    let f = CURRENT.with(std::cell::Cell::get);
+    if f.is_null() {
+        glo3_wrong()
+    }
+    // SAFETY: `f` is the running fiber.
+    unsafe {
+        (*f).state = 2;
+        (*f).op = op;
+        (*f).payload = payload;
+        glo3_switch(&mut (*f).sp, (*f).back);
+        let r = (*f).resume;
+        if r.is_null() {
+            glo3_unwind_to(CANCEL_TARGET);
+        }
+        r
+    }
+}
+
+/// Unwinding from a resumption cancelled outside (`@drive`).
+#[no_mangle]
+pub extern "C" fn glo3_unwind_cancel() {
+    glo3_unwind_to(CANCEL_TARGET);
+}
+
+/// What the fiber performed, and its arguments.
+#[no_mangle]
+pub extern "C" fn glo3_fiber_op(f: *mut Fiber) -> u64 {
+    // SAFETY: `f` is a live fiber.
+    unsafe { (*f).op }
+}
+#[no_mangle]
+pub extern "C" fn glo3_fiber_payload(f: *mut Fiber) -> *mut u8 {
+    // SAFETY: `f` is a live fiber.
+    unsafe { (*f).payload }
+}
+
+/// A fiber that is done given back: its stack kept for the next.
+#[no_mangle]
+pub extern "C" fn glo3_fiber_free(f: *mut Fiber) {
+    // SAFETY: `f` is a fiber that is done, freed once.
+    unsafe {
+        let f = Box::from_raw(f);
+        glo3_free(f.data);
+        STACKS.with(|s| s.borrow_mut().push(f.stack));
+    }
+}
+
+/// A resumption given up (`cancel`): its fiber resumed unwinding, each
+/// cleanup in it run, then freed. A cleanup may leave for a label in the
+/// fiber, which then goes on to its end: what it gives is let go of. One
+/// that leaves it for a scope or handler outside goes on unwinding there:
+/// whether it does. Of a callable that is not a resumption (its captures'
+/// first word is not a fiber's), nothing.
+#[no_mangle]
+pub extern "C" fn glo3_cancel_callable(env: *mut u8) -> bool {
+    if env.is_null() {
+        return false;
+    }
+    let f = env.cast::<Fiber>();
+    // SAFETY: a callable's captures are at least a word, or none.
+    if unsafe { (*f).magic } != FIBER_MAGIC {
+        return false;
+    }
+    // (What it performs on the way, where a cleanup left for a label in it
+    // and it went on, is performed on outside, and it is resumed with what
+    // that gives.)
+    let mut resume = std::ptr::null_mut();
+    let unwinding = loop {
+        match glo3_fiber_run(f, resume) {
+            1 => break false,
+            3 if glo3_target() == CANCEL_TARGET => {
+                glo3_clear();
+                break false;
+            }
+            3 => break true,
+            // SAFETY: `f` performed and waits.
+            _ => resume = unsafe { glo3_perform((*f).op, (*f).payload) },
+        }
+    };
+    glo3_fiber_free(f);
+    unwinding
+}
+
 /// What was written so far, out: before C writes.
 #[no_mangle]
 pub extern "C" fn glo3_flush() {

@@ -232,6 +232,8 @@ structure Frame where
   keyOf : Std.HashMap Nat Nat := {}
   /-- The locals that may outlive the frame (`escaping`). -/
   outlive : Std.HashSet Nat := {}
+  /-- The locals that are resumptions (an arm's last parameter). -/
+  resumptions : Std.HashSet Nat := {}
   /-- Of a function written in place of a call (`tm`'s `inlined`): where
   what it gives goes, the label after it and the slot (a scalar's; an
   aggregate's is the call's own). -/
@@ -239,6 +241,15 @@ structure Frame where
   /-- Whether what is given to `leave` is what the activation gives, as it
   is: a call of the function itself there may then go back to its start. -/
   retLike : Bool := false
+
+/-- What the program's resumptive operations are: each performed, with the
+layout of what it is resumed with; and each arm that serves one, with the
+place of its resumption among its parameters (its last). -/
+structure Effects where
+  resumedAt : Std.HashMap Nat Laid := {}
+  /-- How many arguments each is performed with. -/
+  arity : Std.HashMap Nat Nat := {}
+  resumptions : Std.HashSet (Nat × Nat) := {}
 
 /-- What the module's functions are: each's signature's layouts. -/
 structure Prog where
@@ -254,6 +265,8 @@ structure Prog where
   fns : Array Fn := #[]
   /-- Those that never give back a value (`divergingFns`). -/
   cold : Std.HashSet Nat := {}
+  /-- The resumptive operations, and the arms' resumptions (`effectsOf`). -/
+  effects : Effects := {}
   /-- Those named at one place only (`namedAt`): a block, an arm, written
   in place where it is called at a larger size than the rest. -/
   once : Std.HashSet Nat := {}
@@ -479,7 +492,18 @@ def prim (F : Frame) (p : Prim) (args : List Atom) : E (String × String) := do
         let q ← fresh
         emit s!"{q} = {if op == .div then "sdiv" else "srem"} {ty} {a}, {safe}"
         if op == .div then
-          let neg ← checkedOp "ssub" ty "0" a
+          -- (The negation's overflow is wrong only where it is the result.)
+          let o ← fresh
+          emit s!"{o} = call \{{ty}, i1} @llvm.ssub.with.overflow.{ty}({ty} 0, {ty} {a})"
+          let neg ← fresh
+          emit s!"{neg} = extractvalue \{{ty}, i1} {o}, 0"
+          let over ← fresh
+          emit s!"{over} = extractvalue \{{ty}, i1} {o}, 1"
+          let bad ← fresh
+          emit s!"{bad} = and i1 {m1}, {over}"
+          let fine ← fresh
+          emit s!"{fine} = xor i1 {bad}, true"
+          check fine
           let r ← fresh
           emit s!"{r} = select i1 {m1}, {ty} {neg}, {ty} {q}"
           pure (r, ty)
@@ -764,6 +788,40 @@ def aliasesOf (c : Clause) (from_ : Nat) : List (Nat × Nat) :=
 /-- The functions that never give back a value: each clause comes to an
 element of an array of none (`abort`'s end), or calls one of these. Their
 code is cold, and not written in place. -/
+partial def effectsOf (p : Core.Program) : Effects := Id.run do
+  let mut resumedAt : Std.HashMap Nat Laid := {}
+  let mut arity : Std.HashMap Nat Nat := {}
+  let mut arms : List (Nat × Nat) := []
+  for (F, fi) in p.fns.toList.zipIdx do
+    let some s := (p.sigs[fi]?).join | continue
+    for c in F.clauses do
+      let binds := (c.pats.zipIdx.map fun (q, j) => patBinds j [] q).flatten.length
+      let (r, a) := go c.lays (s.params.size + s.caps.size + binds) resumedAt arms c.body
+      resumedAt := r
+      arms := a
+      arity := counts arity c.body
+  let mut resumptions : Std.HashSet (Nat × Nat) := {}
+  for (op, arm) in arms do
+    if resumedAt.contains op then
+      if let some s := (p.sigs[arm]?).join then
+        if s.params.size > 0 then resumptions := resumptions.insert (arm, s.params.size - 1)
+  pure { resumedAt, arity, resumptions }
+where
+  counts (m : Std.HashMap Nat Nat) : Tm → Std.HashMap Nat Nat
+    | .perform op args b => counts (m.insert op args.length) b
+    | .let_ _ b | .call _ _ b | .host _ _ b | .mem _ _ b | .label _ b | .guard _ _ b | .handle _ _ _ _ b
+    | .cancel _ b | .cell _ _ b | .cellL _ _ _ b | .lend _ _ _ _ _ b => counts m b
+    | _ => m
+  go (lays : Array Laid) (n : Nat) (r : Std.HashMap Nat Laid) (arms : List (Nat × Nat)) : Tm → Std.HashMap Nat Laid × List (Nat × Nat)
+    | .perform op _ b =>
+      let r := match lays[n]? with | some l => r.insert op l | none => r
+      go lays (n + 1) r arms b
+    | .handle _ ops _ _ b => go lays (n + 1) r (arms ++ ops) b
+    | .handleTail _ ops _ _ => (r, arms ++ ops)
+    | .let_ _ b | .call _ _ b | .host _ _ b | .mem _ _ b | .label _ b | .guard _ _ b
+    | .cancel _ b | .cell _ _ b | .cellL _ _ _ b | .lend _ _ _ _ _ b => go lays (n + 1) r arms b
+    | _ => (r, arms)
+
 partial def divergingFns (p : Core.Program) : Std.HashSet Nat := Id.run do
   let mut out : Std.HashSet Nat := {}
   let mut more := true
@@ -946,6 +1004,12 @@ def givesOf (P : Prog) (F : Frame) (f : Atom) (res : Laid) : Laid :=
 /-- How many bytes a call in the activation's last place may hand on
 through the scratch block (`@glo3_scratch`). -/
 def scratchSize : Nat := 65536
+
+/-- A callable's captures, from its slot. -/
+def loadEnv (s : String) : E String := do
+  let e ← fresh
+  emit s!"{e} = load ptr, ptr {← at_ s 8}, align 8"
+  pure e
 
 /-- A call of `f` with `args`. In the activation's last place, what the
 callee is given from this frame (its captures, an aggregate argument) is
@@ -1550,7 +1614,28 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
       if fl.size > 0 then put F (← at_ pay off) fl a
     emit s!"call void @glo3_raise(i64 {op}, ptr {pay})"
     emit s!"br label %{(← get).unwindTo}"
-  | .perform .. => unsupported "resumptions"
+  | .perform op args body => do
+    -- (Its arguments in a block, the fiber suspended for its handler; what
+    -- it is resumed with, a block, into its slot; none: it is cancelled,
+    -- and unwinds.)
+    let p ← F.slot n
+    let l ← F.lay n
+    let ls ← argLays F args
+    let (fields, size, align) := tupleOf ls.toArray
+    let pay ← if size == 0 then pure "null" else do
+      let pay ← fresh
+      emit s!"{pay} = call ptr @glo3_alloc(i64 {size}, i64 {align})"
+      pure pay
+    for ((off, fl), a) in fields.zip args do
+      if fl.size > 0 then put F (← at_ pay off) fl a
+    let r ← fresh
+    emit s!"{r} = call ptr @glo3_perform(i64 {op}, ptr {pay})"
+    let gone ← fresh
+    emit s!"{gone} = icmp eq ptr {r}, null"
+    unwindIf gone
+    copyBytes p r l.size l.align
+    emit s!"call void @glo3_free(ptr {r})"
+    tm P F (n + 1) ret out body
   | .cancel k body => do
     -- Giving up a callable: what a closure of a function that says how it
     -- is destroyed captured is given to that function (`Program.drops`).
@@ -1573,7 +1658,14 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
               | none => pure s!"ptr {q}") u unit false false
           unwindIf (← statusOf (((P.sigs[d]?).join.map (·.ret)).getD u) raw)
       | none =>
-        unless P.drops.isEmpty do unsupported "cancel of a callable not known here"
+        if F.resumptions.contains c || P.drops.isEmpty then
+          -- (A resumption given up: its fiber's cleanups run. Of another
+          -- callable, nothing: the runtime tells them apart.)
+          if !P.effects.resumedAt.isEmpty then
+            let u ← fresh
+            emit s!"{u} = call i1 @glo3_cancel_callable(ptr {← loadEnv (← F.slot c)})"
+            unwindIf u
+        else unsupported "cancel of a callable not known here"
     | .int _ => pure ()
     tm P F (n + 1) ret out body
   | .cell .. | .cellTail .. => unsupported "a cell not laid out"
@@ -1660,6 +1752,214 @@ where
           known := known.insert j kn
           if let some kk := F.keyOf[v]? then keyOf := keyOf.insert j kk
     inlineAt g k env params known keyOf ret out leave retLike
+  /-- A function written beside the one being written (`define`), by
+  `body`, which gives its lines. -/
+  aside (body : E (Array String)) : E Unit := do
+    let saved ← get
+    modify fun st => { st with lines := #[], fresh := 0, entry := #[], statics := [], unwindTo := "unwind", self := none }
+    let lines ← body
+    modify fun st => { st with lines := saved.lines, fresh := saved.fresh, entry := saved.entry, statics := saved.statics,
+                               unwindTo := saved.unwindTo, self := saved.self }
+    define lines
+  /-- The lines of a function being written aside: its head, its entry's
+  slots after its first label, its body, its end. -/
+  asideLines (head : String) : E (Array String) := do
+    let st ← get
+    pure (#[head] ++ st.lines.take 1 ++ st.entry ++ st.lines.drop 1 ++ #["}"])
+  /-- An arm or completion `g` called with its captures at `caps` and its
+  arguments the fields of the block `at_` (each by its parameter's
+  layout), and, after, `extra` (a value as LLVM takes it): its raw result. -/
+  callFrom (g : Nat) (caps blk : String) (extra : List String) (l : Laid) (out : String) : E String := do
+    let ps := match (P.sigs[g]?).join with | some s => s.params | none => #[]
+    let n := ps.size - extra.length
+    let (pf, _, _) := tupleOf (ps.extract 0 n)
+    let mut given : Array String := #[]
+    for (pl, (off, _)) in (ps.toList.take n).zip pf do
+      let q ← at_ blk off
+      match scalarTy pl.lay with
+      | some ty =>
+        let x ← fresh
+        emit s!"{x} = load {ty}, ptr {q}, align {alignOf ty}"
+        given := given.push s!"{ty} {x}"
+      | none =>
+        -- (An aggregate copied out first: the block is given back.)
+        let c ← entrySlot pl "arg"
+        copyBytes c q pl.size pl.align
+        given := given.push s!"ptr {c}"
+    let all := given.toList ++ extra
+    callCode P (some g) s!"@f{g}" caps ps.toList (fun _ => pure all) l out false false
+  /-- `handle` of resumptive operations: its thunk run on a fiber of its own
+  (`docs/abi-3.md` §5), driven by a function written for it (`@drive`):
+  the fiber's value given to the completion, an operation it performed to
+  its arm with a resumption (`@resume`, the fiber), one it unwound with to
+  its arm where it is a terminal one of this handler's, and one this
+  handler does not serve performed on, the fiber resumed with what that
+  gives. Its captures, its thunk and where its value goes are in a block of
+  its own: a resumption may be used after the handler's frame is gone. -/
+  fiberHandled (F : Frame) (hret : Nat) (ops : List (Nat × Nat)) (caps : List Atom) (thunk : Atom) (p : String) (l : Laid)
+      (tailOut : Option String) : E Bool := do
+    let capLays ← argLays F caps
+    let (fields, size, align) := tupleOf capLays.toArray
+    let env ← if caps.isEmpty then pure "null" else do
+      let e ← fresh "caps"
+      emit s!"{e} = call ptr @glo3_alloc(i64 {max size 1}, i64 {max align 1})"
+      for ((off, fl), a) in fields.zip caps do
+        put F (← at_ e off) fl a
+      pure e
+    let given := match (P.sigs[hret]?).join with
+      | some s => s.params[0]?.getD l
+      | none => l
+    let data ← fresh "data"
+    emit s!"{data} = call ptr @glo3_alloc(i64 {24 + max given.size 1}, i64 16)"
+    let (_, code, tenv) ← callee F thunk
+    emit s!"store ptr {code}, ptr {data}, align 8"
+    emit s!"store ptr {tenv}, ptr {← at_ data 8}, align 8"
+    emit s!"store ptr {env}, ptr {← at_ data 16}, align 8"
+    let k ← modifyGet fun st => (st.extra.size, st)
+    let id := s!"{k}_{(← get).fresh}"
+    let body := s!"@fbody{id}"
+    let drive := s!"@drive{id}"
+    let post := if sret l then ", ptr %out" else ""
+    -- The fiber's body: the thunk called, what it gives kept.
+    aside do
+      label "entry"
+      let d ← fresh "data"
+      emit s!"{d} = call ptr @glo3_fiber_data(ptr %f)"
+      let c ← fresh
+      emit s!"{c} = load ptr, ptr {d}, align 8"
+      let e ← fresh
+      emit s!"{e} = load ptr, ptr {← at_ d 8}, align 8"
+      let res ← at_ d 24
+      let raw ← callCode P none c e [] (fun _ => pure []) given res false false
+      let s ← statusOf given raw
+      if let some v ← valueOf given raw then storeGiven res given v
+      emit s!"call void @glo3_fiber_finish(ptr %f, i1 {s})"
+      emit "unreachable"
+      asideLines s!"define internal void {body}(ptr %f) \{"
+    -- A resumption of each operation it serves: what it is resumed with
+    -- in a block, the fiber run, and driven again.
+    for (o, _) in ops do
+      if let some vl := P.effects.resumedAt[o]? then
+        aside do
+          label "entry"
+          let blk ← fresh "resumed"
+          emit s!"{blk} = call ptr @glo3_alloc(i64 {max vl.size 1}, i64 {max vl.align 1})"
+          match scalarTy vl.lay with
+          | some ty => emit s!"store {ty} %a0, ptr {blk}, align {alignOf ty}"
+          | none => copyBytes blk "%a0" vl.size vl.align
+          let st ← fresh
+          emit s!"{st} = call i64 @glo3_fiber_run(ptr %env, ptr {blk})"
+          let raw ← fresh
+          emit s!"{raw} = call fastcc {retTy l} {drive}(ptr %env, i64 {st}{post})"
+          emit s!"ret {retTy l} {raw}"
+          asideLines s!"define internal fastcc {retTy l} @resume{id}_{o}(ptr %env, {argTy vl} %a0{post}) \{"
+    -- The driver.
+    aside do
+      label "entry"
+      let d ← fresh "data"
+      emit s!"{d} = call ptr @glo3_fiber_data(ptr %f)"
+      let cp ← fresh "caps"
+      emit s!"{cp} = load ptr, ptr {← at_ d 16}, align 8"
+      let unw := match scalarTy l.lay with
+        | some ty => s!"ret {retTy l} \{ i1 true, {ty} poison }"
+        | none => "ret i1 true"
+      emit s!"switch i64 %st, label %gone [i64 1, label %done i64 3, label %unwound i64 2, label %performed]"
+      label "gone"
+      wrong
+      -- (Its value, to the completion.)
+      label "done"
+      let gv ← entrySlot given "given"
+      copyBytes gv (← at_ d 24) given.size given.align
+      emit "call void @glo3_fiber_free(ptr %f)"
+      let raw ← callFrom hret cp gv [] l "%out"
+      emit s!"ret {retTy l} {raw}"
+      -- (Unwound: to a terminal arm of this handler, or on.)
+      label "unwound"
+      emit "call void @glo3_fiber_free(ptr %f)"
+      let tg ← fresh
+      emit s!"{tg} = call i64 @glo3_target()"
+      let isOp ← fresh
+      emit s!"{isOp} = icmp eq i64 {tg}, -1"
+      emit s!"br i1 {isOp}, label %raised, label %on"
+      label "on"
+      emit unw
+      label "raised"
+      let op ← fresh
+      emit s!"{op} = call i64 @glo3_op()"
+      let terminal := ops.filter fun (o, _) => !P.effects.resumedAt.contains o
+      emit s!"switch i64 {op}, label %on [{" ".intercalate (terminal.map fun (o, _) => s!"i64 {o}, label %terminal{o}")}]"
+      for (o, arm) in terminal do
+        label s!"terminal{o}"
+        let pay ← fresh
+        emit s!"{pay} = call ptr @glo3_payload()"
+        emit "call void @glo3_clear()"
+        let raw ← callFrom arm cp pay [] l "%out"
+        emit s!"ret {retTy l} {raw}"
+      -- (Performed: to its arm with the resumption, or on to the handler
+      -- outside, and the fiber resumed with what that gives.)
+      label "performed"
+      let pop ← fresh
+      emit s!"{pop} = call i64 @glo3_fiber_op(ptr %f)"
+      let pay ← fresh
+      emit s!"{pay} = call ptr @glo3_fiber_payload(ptr %f)"
+      let served := ops.filter fun (o, _) => P.effects.resumedAt.contains o
+      emit s!"switch i64 {pop}, label %forward [{" ".intercalate (served.map fun (o, _) => s!"i64 {o}, label %resumptive{o}")}]"
+      for (o, arm) in served do
+        label s!"resumptive{o}"
+        let takes := ((P.sigs[arm]?).join.map (·.params.size)).getD 0
+        if takes > (P.effects.arity[o]?).getD 0 then
+          let k1 ← fresh
+          emit s!"{k1} = insertvalue \{ptr, ptr} poison, ptr @resume{id}_{o}, 0"
+          let k2 ← fresh
+          emit s!"{k2} = insertvalue \{ptr, ptr} {k1}, ptr %f, 1"
+          let raw ← callFrom arm cp pay [s!"\{ptr, ptr} {k2}"] l "%out"
+          emit s!"ret {retTy l} {raw}"
+        else
+          -- (An arm that takes no resumption: the fiber given up, its
+          -- cleanups run, first. Its arguments read before.)
+          let ps := ((P.sigs[arm]?).join.map (·.params)).getD #[]
+          let (pf, psize, palign) := tupleOf ps
+          let kept ← entrySlot ⟨.nothing, max psize 1, max palign 1⟩ "args"
+          copyBytes kept pay psize
+          let u ← fresh
+          emit s!"{u} = call i1 @glo3_cancel_callable(ptr %f)"
+          let gave ← freshLabel "cancelled"
+          emit s!"br i1 {u}, label %on, label %{gave}"
+          label gave
+          let _ := pf
+          let raw ← callFrom arm cp kept [] l "%out"
+          emit s!"ret {retTy l} {raw}"
+      label "forward"
+      let r ← fresh
+      emit s!"{r} = call ptr @glo3_perform(i64 {pop}, ptr {pay})"
+      let gone ← fresh
+      emit s!"{gone} = icmp eq ptr {r}, null"
+      emit s!"br i1 {gone}, label %cancelled, label %resumed"
+      label "cancelled"
+      -- (Cancelled outside: this fiber cancelled too, then on unwinding.)
+      let u ← fresh
+      emit s!"{u} = call i1 @glo3_cancel_callable(ptr %f)"
+      emit "call void @glo3_unwind_cancel()"
+      emit unw
+      label "resumed"
+      let st2 ← fresh
+      emit s!"{st2} = call i64 @glo3_fiber_run(ptr %f, ptr {r})"
+      let raw ← fresh
+      emit s!"{raw} = tail call fastcc {retTy l} {drive}(ptr %f, i64 {st2}{post})"
+      emit s!"ret {retTy l} {raw}"
+      asideLines s!"define internal fastcc {retTy l} {drive}(ptr %f, i64 %st{post}) \{"
+    -- Here: the fiber made, run, and driven.
+    let f ← fresh "fiber"
+    emit s!"{f} = call ptr @glo3_fiber_new(ptr {body}, ptr {data})"
+    let st ← fresh
+    emit s!"{st} = call i64 @glo3_fiber_run(ptr {f}, ptr null)"
+    let dest := tailOut.getD p
+    let raw ← fresh
+    let outArg := if sret l then s!", ptr {dest}" else ""
+    emit s!"{raw} = call fastcc {retTy l} {drive}(ptr {f}, i64 {st}{outArg})"
+    match tailOut with
+    | some _ => emit s!"ret {retTy l} {raw}"; pure false
+    | none => settleCall l raw p l
   /-- An arm or completion `g` of a handler, of captures `caps` at `env`,
   written in place given its arguments in `slots`: in the activation's last
   place, giving back what it gives; else its value into `p` of layout `l`.
@@ -1753,7 +2053,8 @@ where
       for l in c.lays.extract (np + nc) c.lays.size do
         own := own.push (← entrySlot l "l")
       let outlive := escaping P.esc P.back P.arity (np + nc + binds) (aliasesOf c (np + nc)) c.body
-      frames := frames.push { slots := shared ++ own, lays := c.lays, known, keyOf, leave, retLike, outlive }
+      let resumptions : Std.HashSet Nat := if np > 0 && P.effects.resumptions.contains (g, np - 1) then ({} : Std.HashSet Nat).insert (np - 1) else {}
+      frames := frames.push { slots := shared ++ own, lays := c.lays, known, keyOf, leave, retLike, resumptions, outlive }
     emit s!"br label %{pre}c0"
     for ((c, i), Fr) in G.clauses.zipIdx.zip frames.toList do
       label s!"{pre}c{i}"
@@ -1898,6 +2199,8 @@ where
   its value given to `hret`, or an operation's arguments to its arm. -/
   handled (F : Frame) (hret : Nat) (ops : List (Nat × Nat)) (caps : List Atom) (thunk : Atom) (p : String) (l : Laid)
       (tailOut : Option String) : E Bool := do
+    if ops.any (fun (o, _) => P.effects.resumedAt.contains o) then
+      return ← fiberHandled F hret ops caps thunk p l tailOut
     -- (In the activation's last place, what the arm or completion gives is
     -- what this gives: `ret` its result, `l` this function's.)
     let finish := fun (r : Laid) (raw : String) => do
@@ -2089,7 +2392,8 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
     let binds := (c.pats.zipIdx.map fun (q, j) => patBinds j [] q).flatten.length
     let lays := c.lays
     let own ← slotsFor s!"c{k}l" (lays.extract (np + nc) lays.size)
-    frames := frames.push { slots := shared ++ own, lays, known, keyOf, outlive := escaping P.esc P.back P.arity (np + nc + binds) (aliasesOf c (np + nc)) c.body }
+    let resumptions : Std.HashSet Nat := if P.effects.resumptions.contains (fi, np - 1) && np > 0 then ({} : Std.HashSet Nat).insert (np - 1) else {}
+    frames := frames.push { slots := shared ++ own, lays, known, keyOf, resumptions, outlive := escaping P.esc P.back P.arity (np + nc + binds) (aliasesOf c (np + nc)) c.body }
   emit "br label %clause0"
   for ((c, k), Fr) in F.clauses.zipIdx.zip frames.toList do
     label s!"clause{k}"
@@ -2129,7 +2433,7 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     | none => 0
   let (esc, back) := escapingParams p
   let once := (namedAt p).fold (fun s f k => if k == 1 then s.insert f else s) {}
-  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, back, arity, fns := p.fns, cold := divergingFns p, once, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
+  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, back, arity, fns := p.fns, cold := divergingFns p, once, effects := effectsOf p, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
   -- (`main` calls its function: what it gives is the program's.)
   let entry ← match p.main with
     | .let_ (.closure f []) (.tail (.var 0) []) => pure f
@@ -2200,6 +2504,16 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
     "declare void @glo3_raise(i64, ptr)",
     "declare i64 @glo3_op()",
     "declare ptr @glo3_payload()",
+    "declare ptr @glo3_fiber_new(ptr, ptr)",
+    "declare ptr @glo3_fiber_data(ptr)",
+    "declare i64 @glo3_fiber_run(ptr, ptr)",
+    "declare void @glo3_fiber_finish(ptr, i1) noreturn",
+    "declare ptr @glo3_perform(i64, ptr)",
+    "declare i64 @glo3_fiber_op(ptr)",
+    "declare ptr @glo3_fiber_payload(ptr)",
+    "declare void @glo3_fiber_free(ptr)",
+    "declare i1 @glo3_cancel_callable(ptr)",
+    "declare void @glo3_unwind_cancel()",
     "declare i32 @glo3_start(ptr, i64, ptr, i64, ptr, i32, ptr)"]
     ++ (["sadd", "ssub", "smul", "uadd", "usub", "umul"].flatMap fun op =>
       ["i8", "i16", "i32", "i64", "i128"].map fun ty => s!"declare \{{ty}, i1} @llvm.{op}.with.overflow.{ty}({ty}, {ty})")
