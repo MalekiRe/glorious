@@ -16307,3 +16307,20 @@ impl T for i64 { type L = <() as T>::A; }
 fn main() -> i64 { 0 }
 #### expect
 error: `T` leaves no `A` to its implementations
+#### case
+#### A closure captured by one given to a function that calls it and gives
+#### back what it gives: given back, so it outlives the frame it was made in
+#### (natively it was left on that frame's stack).
+fn wrap<F, G>(p: F) -> G where F: Fn<(), Output = G> { p() }
+fn make(n: i64, d: i64) -> fn() -> i64 {
+    if(d > 0) { make(n, d - 1) } else {
+        let a = [n, n, n, n, n, n, n, n];
+        let m = a[0] + a[1] + a[2] + a[3] + a[4] + a[5] + a[6] + a[7];
+        let c2 = { m * 2 };
+        wrap({ c2 })
+    }
+}
+fn noise(k: i64) -> i64 { let a = [k, k, k, k, k, k, k, k, k, k, k, k]; a[0] + a[7] + a[11] }
+fn main() -> i64 { let f = make(3, 3); let z = noise(5); f() + z }
+#### expect
+63

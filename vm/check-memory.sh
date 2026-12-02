@@ -16,7 +16,7 @@ if [ "${1:-}" = "--one" ]; then
     input=$(cat "$stem.in")
     if GLORIOUS_SANITIZE=address "$glorious" native "$stem.glorious" "$stem.asan.nat" > /dev/null 2>&1; then
         # shellcheck disable=SC2086
-        (set +e; ASAN_OPTIONS=detect_leaks=1:fast_unwind_on_malloc=0:malloc_context_size=6 \
+        (set +e; ASAN_OPTIONS=detect_leaks=1:detect_stack_use_after_return=1:fast_unwind_on_malloc=0:malloc_context_size=6 \
             timeout 300 "$stem.asan.nat" $input > /dev/null 2> "$stem.asan"; true)
         if grep -q "ERROR: AddressSanitizer" "$stem.asan"; then
             echo "errors: $stem $(grep -o 'ERROR: AddressSanitizer: [a-z-]*' "$stem.asan" | head -1 | cut -d' ' -f3)"

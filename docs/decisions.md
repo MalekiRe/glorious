@@ -9158,3 +9158,53 @@ the prelude and library are checked once, for every program (`first-{std}`).
   (those looked at are closures' environments put on the heap, which
   nothing frees yet).
   The benchmarks leave none.
+
+## A closure's captures where its frame can hold them: conditions on callables given
+
+Natively a closure's captures are in a slot of the frame that makes it, or
+in a block of the heap where they may outlive the frame (`Native.escaping`),
+which nothing frees yet. What a function lets outlive its call, of its
+parameters and captures, was worked out once for every function (`escapes`,
+`escapingParams`) without knowing the callables it is given: what it gives
+one of them to, or to a call in its last place, it let outlive the call. So
+every value given to `match` (whose arms are a callable it is given,
+called last) outlived its call, and with it every block an `if` or `else`
+held: a block of the heap for each `if` whose block captured something, in
+most programs. And it was wrong the other way: what a callable it was given
+gave back was taken to hold none of what the callable held, so a closure
+captured by one given to `fn wrap(p) { p() }` and given back through it was
+left on the stack of a frame that was gone (natively 15, not 63: now a case
+of the suite).
+
+**Decision: what a function lets outlive its call, and what it gives back,
+may be on a condition on a callable it is given** (by its place among the
+parameters and captures): that it lets its own parameter outlive its call
+(`Escapes.calls`), gives it back (`Returns.param`), or gives back what it
+holds itself (`Returns.held`). Where it is called with a closure whose code
+is known, the condition is decided of that closure's function (and, of a
+condition on what that closure captured, of its captures); with a callable
+it was given itself, it becomes its own condition; with any other, it holds.
+Two conditions on a way to a value are taken to be the first, and two
+ways are kept apart: never less than may happen. And:
+
+- What the function was given and gives to a call in its last place
+  outlives its frame but not its call: it is the caller's, and outlives the
+  call as far as the callee lets it. (What the frame made still outlives
+  the frame: the callee goes on in its stead.)
+- A value of a layout that cannot reach a callable's captures (`mayHold`:
+  no callable, address, box or held value in it) holds none: a whole number
+  given back keeps no block alive.
+- Giving up a callable (`cancel`) reads its captures where they are; of a
+  closure whose function says how it is destroyed (`Program.drops`), the
+  captures outlive the frame, since what destroys them is not looked into.
+- What a cell's scope, or a lent reference's, runs is called in the frame.
+
+Measured: of the suite built with AddressSanitizer (`vm/check-memory.sh`,
+now also asking it to find a read of a frame that is gone,
+`detect_stack_use_after_return`), 114 programs leave memory nothing reaches
+at their end, from 215, none more than 4 KB, and none reads or writes what
+it should not; what `std::fingerprint`'s test leaves 338 KB to 1.8 KB, the
+map test's 287 KB to 12 KB (two blocks of a `Vec`'s). The places a tree
+insert's program makes a block of the heap for a closure 13 to 1. What is
+left is closures that do outlive their frame: given back (`std::iter`'s
+iterators), kept in a value, given to what is not known.
