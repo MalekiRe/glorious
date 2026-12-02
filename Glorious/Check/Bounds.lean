@@ -720,7 +720,7 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
   unless table.isEmpty do
     modify fun s =>
       { s with siteTable := (d.fn, table.toList) :: s.siteTable
-               siteTys := (d.fn, vector.toList) :: s.siteTys }
+               siteTypes := (d.fn, vector.toList.map Ty.written) :: s.siteTypes }
   let scheme := { scheme with edges := edges.toList, ranked, sites := vector.toList
                               tvars := scheme.tvars ++ unmentioned }
   -- The type parameters as written, for a call that writes types for them.
@@ -940,7 +940,10 @@ of the type the program decided, which has to be one of whole numbers the
 number fits, or else `i32`. Where it is written it is made that type in
 Core (`scalarLits`). -/
 def settleIntLits : M Unit := do
-  discard decideIntLits
+  -- (Until none moves: a pass that decides one by what meets a bound stops
+  -- there, and those left are made `i32` by the next.)
+  let mut going := true
+  while going do going ← decideIntLits
   let lits := (← get).intLits
   modify fun s => { s with intLits := #[], litVars := {} }
   for (owner, e, t, n, pos) in lits do
@@ -1439,13 +1442,12 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
       throwThe Syntax.Said ((whyAt b.pos s!"no implementation of `{b.trait}` was found for `{showTy (← zonk b.ty)}`{at_}; this is a compiler defect").ofFn b.owner.name)
   -- (Each whole number nothing decided the type of: `i32`, and made that.)
   settleIntLits
-  -- (The types of each place of the group's functions written now: a
-  -- whole number's among them is decided, not one its callers decide.)
-  let placed := (← get).siteTys
-  modify fun s => { s with siteTys := [] }
-  for (f, ts) in placed.reverse do
-    let written ← ts.mapM fun t => do pure (← zonk t).written
-    modify fun s => { s with siteTypes := (f, written) :: s.siteTypes }
+  -- (And the types of the places of each function as its uses see them:
+  -- a whole number's among them decided, not one its callers decide.)
+  for d in decls do
+    if let some sc := (← get).fns[d.fn]? then
+      let sites ← sc.sites.mapM zonk
+      modify fun s => { s with fns := s.fns.insert d.fn { sc with sites } }
   -- A use of one of the group's functions inside the group passes on what the
   -- function it is in was given.
   for u in uses do
