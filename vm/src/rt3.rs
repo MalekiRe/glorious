@@ -82,7 +82,11 @@ pub unsafe extern "C" fn glo3_start(
         }
     };
     *IO.lock().expect("the runtime's output") = Some(Io { input, out: BufWriter::new(io::stdout()) });
-    let run = std::thread::Builder::new().stack_size(1 << 30).spawn(move || entry());
+    on_overflow();
+    let run = std::thread::Builder::new().stack_size(1 << 30).spawn(move || {
+        note_stack();
+        entry()
+    });
     match run.map(|t| t.join()) {
         Ok(Ok(())) => {
             with_io(|io| io.out.flush().expect("cannot write to standard output"));
@@ -401,8 +405,9 @@ pub struct Fiber {
 /// What a fiber's first word is: a resumption is told from a closure by it
 /// (`glo3_cancel_callable`).
 const FIBER_MAGIC: u64 = 0x6669_6265_725f_676c;
-/// How much a fiber's stack may grow to (reserved, not taken until used).
-const FIBER_STACK: usize = 8 << 20;
+/// How much a fiber's stack may grow to (reserved, not taken until used: a
+/// page of it is memory once it is touched).
+const FIBER_STACK: usize = 256 << 20;
 /// What unwinds a cancelled fiber: its cleanups run, to its base.
 const CANCEL_TARGET: u64 = u64::MAX - 1;
 
@@ -727,6 +732,10 @@ unsafe extern "C" fn called_back(ctx: *const Callback, a: u64, b: u64, c: u64, d
     // SAFETY: the code is given the callback it was written for.
     let cb = unsafe { &*ctx };
     let mut unwound = false;
+    // (A thread C started: its stack noted, as the program's first is.)
+    if THREAD_LOW.with(std::cell::Cell::get) == 0 {
+        note_stack();
+    }
     // SAFETY: the adapter is the module's, for the callable's arity.
     let r = unsafe { (cb.adapt)(cb.code, cb.env, a, b, c, d, e, &mut unwound) };
     let other = std::thread::current().id() != cb.owner;
@@ -784,5 +793,119 @@ pub unsafe extern "C" fn glo3_callback(
         }
         std::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len());
         page as u64
+    }
+}
+
+// A stack run out of: the page below it touched (a fiber's, `FIBER_STACK`;
+// a thread's, below where its stack is) is told from any other fault, and
+// the program stops as one that went wrong, saying why, what it wrote so
+// far written. (The handler runs on a stack of its own, the thread's
+// `sigaltstack`.)
+
+#[repr(C)]
+struct SigAction {
+    handler: usize,
+    mask: [u64; 16],
+    flags: i32,
+    restorer: usize,
+}
+
+#[repr(C)]
+struct AltStack {
+    sp: *mut u8,
+    flags: i32,
+    size: usize,
+}
+
+extern "C" {
+    fn sigaction(sig: i32, act: *const SigAction, old: *mut SigAction) -> i32;
+    fn sigaltstack(ss: *const AltStack, old: *mut AltStack) -> i32;
+    fn pthread_self() -> usize;
+    fn pthread_getattr_np(thread: usize, attr: *mut [u64; 8]) -> i32;
+    fn pthread_attr_getstack(attr: *const [u64; 8], addr: *mut *mut u8, size: *mut usize) -> i32;
+    fn pthread_attr_destroy(attr: *mut [u64; 8]) -> i32;
+    fn write(fd: i32, buf: *const std::ffi::c_void, n: usize) -> isize;
+    fn _exit(code: i32) -> !;
+}
+
+thread_local! {
+    /// The lowest address of the running thread's own stack (not a fiber's).
+    static THREAD_LOW: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+const SIGBUS: i32 = 7;
+const SIGSEGV: i32 = 11;
+
+/// The handler of the faults a stack run out of makes, for every thread.
+fn on_overflow() {
+    let act = SigAction {
+        handler: overflowed as *const () as usize,
+        mask: [0; 16],
+        // (SA_SIGINFO, SA_ONSTACK.)
+        flags: 4 | 0x0800_0000,
+        restorer: 0,
+    };
+    // SAFETY: a handler as the C library's `sigaction` takes it.
+    unsafe {
+        sigaction(SIGSEGV, &act, std::ptr::null_mut());
+        sigaction(SIGBUS, &act, std::ptr::null_mut());
+    }
+}
+
+/// The running thread's stack noted, and a stack for the handler.
+pub(crate) fn note_stack() {
+    // SAFETY: the C library's calls on this thread, each given what it fills.
+    unsafe {
+        let mut attr = [0u64; 8];
+        if pthread_getattr_np(pthread_self(), &mut attr) == 0 {
+            let mut addr = std::ptr::null_mut();
+            let mut size = 0;
+            if pthread_attr_getstack(&attr, &mut addr, &mut size) == 0 {
+                THREAD_LOW.with(|l| l.set(addr as usize));
+            }
+            pthread_attr_destroy(&mut attr);
+        }
+        const ALT: usize = 64 << 10;
+        let sp = mmap(std::ptr::null_mut(), ALT, 3, 0x22, -1, 0);
+        if sp as isize != -1 {
+            sigaltstack(&AltStack { sp, flags: 0, size: ALT }, std::ptr::null_mut());
+        }
+    }
+}
+
+/// # Safety
+/// Called by the system for SIGSEGV or SIGBUS, with what faulted.
+unsafe extern "C" fn overflowed(sig: i32, info: *const u8, _ctx: *mut u8) {
+    // (The address that faulted, `si_addr`.)
+    // SAFETY: the system's `siginfo_t` for this fault.
+    let at = unsafe { *(info.add(16) as *const usize) };
+    let fiber = CURRENT.with(std::cell::Cell::get);
+    let low = THREAD_LOW.with(std::cell::Cell::get);
+    let page = 4096;
+    let exhausted = if fiber.is_null() {
+        low != 0 && at + (1 << 20) >= low && at < low + 16 * page
+    } else {
+        // SAFETY: the running fiber, alive.
+        let base = unsafe { (*fiber).stack } as usize;
+        at >= base && at < base + 16 * page
+    };
+    if !exhausted {
+        // (Any other fault: as it would have been.)
+        let act = SigAction { handler: 0, mask: [0; 16], flags: 0, restorer: 0 };
+        // SAFETY: the default action back; the fault happens again.
+        unsafe { sigaction(sig, &act, std::ptr::null_mut()) };
+        return;
+    }
+    // (What was written so far, where the output is not held now.)
+    if let Ok(mut io) = IO.try_lock() {
+        if let Some(io) = io.as_mut() {
+            let _ = io.out.flush();
+        }
+    }
+    let msg = b"the program went wrong: its stack is exhausted\n";
+    // SAFETY: a write and an exit, as a signal handler may make them.
+    unsafe {
+        write(2, msg.as_ptr().cast(), msg.len());
+        _exit(2)
     }
 }
