@@ -16298,3 +16298,12 @@ fn f6() -> i64 / {Ask} { say(apply({ x7 => 7 }, { let mut j8 = 0; loop { j8 = j8
 fn main() -> i64 { let a10 = 5; let h28 = handle f1() { ask(x) => x - 7 }; (((228u8 / 158u8 + 47u8) as i64) - (a10 + 7)) }
 #### expect
 36
+#### case
+#### A type a trait is said to leave that it does not: said so, for a name
+#### nothing declares too.
+trait T { type L; }
+impl T for () { type L = (); }
+impl T for i64 { type L = <() as T>::A; }
+fn main() -> i64 { 0 }
+#### expect
+error: `T` leaves no `A` to its implementations

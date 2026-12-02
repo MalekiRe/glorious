@@ -60,7 +60,8 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
         | some (trH, arity, assocs) =>
           unless arity == targs.length do
             throw s!"`<.. as {Syntax.lastSegment tr}>::{name}`: `{Syntax.lastSegment tr}` takes {arity} arguments, and is given {targs.length}"
-          unless assocs.contains (← headOf name) do
+          -- (A name nothing declares is no type a trait leaves.)
+          unless ((← get).head? name).any assocs.contains do
             throw s!"`{Syntax.lastSegment tr}` leaves no `{name}` to its implementations"
           -- (Of a trait with arguments, it is asked of the type together
           -- with them, as the trait is.)

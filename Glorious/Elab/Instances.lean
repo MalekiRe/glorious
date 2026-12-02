@@ -130,14 +130,11 @@ partial def instancesOf (b : Blocks) (written : List Item) : Except String Insta
   let typesOf := fun (f : Nat) => siteTypes.getD f []
   let tableOf := fun (f : Nat) => sites.getD f []
   -- A function is copied if some type of its places waits for a caller.
-  -- (Not `main`, which no one calls: a type of its places nothing decides
-  -- is `()`, as what nothing decides is.)
-  let copied : Std.HashSet Nat := b.sites.foldl (fun s (f, _) =>
-    if f.name != "main" && (typesOf f.id).any Option.isNone then s.insert f.id else s) {}
+  let copied : Std.HashSet Nat := b.sites.foldl (fun s (f, _) => if (typesOf f.id).any Option.isNone then s.insert f.id else s) {}
   -- From the functions that wait for nobody, every copy that is called: each
   -- the function, the copy's name and its types.
   let roots : List (Nat × String × List TypeExpr) := b.sites.filterMap fun (f, _) =>
-    if copied.contains f.id then none else some (f.id, f.name, (typesOf f.id).map (·.getD (.tuple [])))
+    if copied.contains f.id then none else some (f.id, f.name, (typesOf f.id).filterMap id)
   let rec reach (fuel : Nat) (todo done : List (Nat × String × List TypeExpr)) :
       Except String (List (Nat × String × List TypeExpr)) :=
     match fuel, todo with
@@ -153,18 +150,30 @@ partial def instancesOf (b : Blocks) (written : List Item) : Except String Insta
           else none
         reach fuel (more ++ rest) ((f, name, types) :: done)
   let all ← reach 100000 roots []
+  -- (`main`, where nothing reaches a copy of it, which no one calls: a root
+  -- too, a type of its places nothing decides `()`, as what nothing decides
+  -- is; else it would be no function at all. Its instances are not counted
+  -- as the program's: they are of nothing that decides them.)
+  let mainRoot := (b.sites.find? (·.1.name == "main")).bind fun (f, _) =>
+    if copied.contains f.id && !all.any (·.1 == f.id) then some (f.id, f.name, (typesOf f.id).map (·.getD (.tuple []))) else none
   -- The instances of each family, by how their types are written.
-  let mut found : Std.HashMap Nat (List (String × List TypeExpr)) := {}
-  for (f, _, types) in all do
-    for (_, kind, e, off, len) in tableOf f do
-      if kind == .op || kind == .handle then
-        let slice := (types.drop off).take len
-        let key := ", ".intercalate (slice.map TypeExpr.spell)
-        let known := found.getD e []
-        unless known.any (·.1 == key) do
-          found := found.insert e (known ++ [(key, slice)])
-  let several : Std.HashSet Nat := found.fold (fun s e known => if known.length > 1 then s.insert e else s) {}
+  let foundIn := fun (all : List (Nat × String × List TypeExpr)) => Id.run do
+    let mut found : Std.HashMap Nat (List (String × List TypeExpr)) := {}
+    for (f, _, types) in all do
+      for (_, kind, e, off, len) in tableOf f do
+        if kind == .op || kind == .handle then
+          let slice := (types.drop off).take len
+          let key := ", ".intercalate (slice.map TypeExpr.spell)
+          let known := found.getD e []
+          unless known.any (·.1 == key) do
+            found := found.insert e (known ++ [(key, slice)])
+    found
+  let several : Std.HashSet Nat := (foundIn all).fold (fun s e known => if known.length > 1 then s.insert e else s) {}
   if several.isEmpty then return same
+  let all ← match mainRoot with
+    | some r => reach 100000 [r] all
+    | none => pure all
+  let found := foundIn all
   let effects := written.filterMap fun i =>
     match bare i with
     | .effect name ps ops => some (name, ps, ops)
