@@ -818,7 +818,7 @@ the callee lets them. `aliases` are the locals the clause's patterns bind,
 each with the argument it is in. Only a callable's captures care: a
 closure that does not outlive its frame has them in a slot of the frame,
 not a block. -/
-partial def escapes (E : Escapes) (arity : Nat → Nat) (destroyed : Nat → Bool) (lays : Array Laid) (retHolds : Bool)
+partial def escapes (E : Escapes) (arity : Nat → Nat) (destroyed : Nat → Bool) (lays : Array Laid) (plain : Array Bool) (retHolds : Bool)
     (np nc start : Nat) (aliases : List (Nat × Nat)) (body : Tm) :
     Std.HashSet Nat × Std.HashSet Nat × List (Nat × Nat × Nat) × Std.HashMap Nat (List Returns) :=
   -- (`result` stands for what the activation gives back.)
@@ -839,7 +839,8 @@ partial def escapes (E : Escapes) (arity : Nat → Nat) (destroyed : Nat → Boo
 where
   vars (as : List Atom) : List Nat := as.filterMap fun a => match a with | .var i => some i | _ => none
   /-- Whether local `n` may hold a callable's captures. -/
-  holds (n : Nat) : Bool := n ≥ start + 1000000000 && retHolds || n < start + 1000000000 && ((lays[n]?).map (mayHold ·.lay)).getD true
+  holds (n : Nat) : Bool := n ≥ start + 1000000000 && retHolds ||
+    n < start + 1000000000 && !(plain[n]?).getD false && ((lays[n]?).map (mayHold ·.lay)).getD true
   /-- The callable at `a`, where its code is known: its function and
   captures. -/
   callee (known : Std.HashMap Nat (Nat × List Atom)) (a : Atom) : Option (Nat × List Atom) :=
@@ -1088,9 +1089,9 @@ where
 
 /-- The locals of a clause that may outlive its frame (`escapes`): what a
 condition is on is not known here. -/
-def escaping (E : Escapes) (arity : Nat → Nat) (destroyed : Nat → Bool) (lays : Array Laid) (ret : Laid) (np nc start : Nat)
-    (aliases : List (Nat × Nat)) (body : Tm) : Std.HashSet Nat :=
-  let (out, given, conds, _) := escapes E arity destroyed lays (mayHold ret.lay) np nc start aliases body
+def escaping (E : Escapes) (arity : Nat → Nat) (destroyed : Nat → Bool) (lays : Array Laid) (plain : Array Bool) (ret : Laid)
+    (retPlain : Bool) (np nc start : Nat) (aliases : List (Nat × Nat)) (body : Tm) : Std.HashSet Nat :=
+  let (out, given, conds, _) := escapes E arity destroyed lays plain (mayHold ret.lay && !retPlain) np nc start aliases body
   (out.insertMany given.toList).insertMany (conds.map (·.1))
 
 /-- The locals a clause's patterns bind, each with the argument it is in. -/
@@ -1185,7 +1186,7 @@ partial def escapingParams (p : Core.Program) : Escapes := Id.run do
       for c in F.clauses do
         let binds := (c.pats.zipIdx.map fun (q, j) => patBinds j [] q).flatten.length
         let start := np + nc + binds
-        let (out, given, conds, givenIf) := escapes E arity destroyed c.lays (mayHold s.ret.lay) np nc start (aliasesOf c (np + nc)) c.body
+        let (out, given, conds, givenIf) := escapes E arity destroyed c.lays c.plain (mayHold s.ret.lay && !s.retPlain) np nc start (aliasesOf c (np + nc)) c.body
         -- (Its arguments, then its captures.)
         for j in List.range (np + nc) do
           if out.contains j && !E.always.contains (fi, j) then
@@ -2664,7 +2665,7 @@ where
       let mut own : Array String := #[]
       for l in c.lays.extract (np + nc) c.lays.size do
         own := own.push (← entrySlot l "l")
-      let outlive := escaping P.esc P.arity (fun fn => (P.drops.lookup fn).isSome) c.lays s.ret np nc (np + nc + binds) (aliasesOf c (np + nc)) c.body
+      let outlive := escaping P.esc P.arity (fun fn => (P.drops.lookup fn).isSome) c.lays c.plain s.ret s.retPlain np nc (np + nc + binds) (aliasesOf c (np + nc)) c.body
       let resumptions : Std.HashSet Nat := if np > 0 && P.effects.resumptions.contains (g, np - 1) then ({} : Std.HashSet Nat).insert (np - 1) else {}
       frames := frames.push { slots := shared ++ own, lays := c.lays, known, keyOf, refKeyOf, leave, retLike, resumptions, outlive }
     emit s!"br label %{pre}c0"
@@ -3030,7 +3031,7 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
     let lays := c.lays
     let own ← slotsFor s!"c{k}l" (lays.extract (np + nc) lays.size)
     let resumptions : Std.HashSet Nat := if P.effects.resumptions.contains (fi, np - 1) && np > 0 then ({} : Std.HashSet Nat).insert (np - 1) else {}
-    frames := frames.push { slots := shared ++ own, lays, known, keyOf, refKeyOf, resumptions, outlive := escaping P.esc P.arity (fun fn => (P.drops.lookup fn).isSome) c.lays s.ret np nc (np + nc + binds) (aliasesOf c (np + nc)) c.body }
+    frames := frames.push { slots := shared ++ own, lays, known, keyOf, refKeyOf, resumptions, outlive := escaping P.esc P.arity (fun fn => (P.drops.lookup fn).isSome) c.lays c.plain s.ret s.retPlain np nc (np + nc + binds) (aliasesOf c (np + nc)) c.body }
   emit "br label %clause0"
   for ((c, k), Fr) in F.clauses.zipIdx.zip frames.toList do
     label s!"clause{k}"

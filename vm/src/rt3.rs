@@ -117,7 +117,19 @@ extern "C" {
 /// The blocks that hold the captures of closures that outlive the frame that
 /// made them (`glo3_env_alloc`), by address: a callable given up frees its
 /// captures where they are one of these, and not where they are in a frame.
-static ENVS: Mutex<Option<std::collections::HashSet<usize>>> = Mutex::new(None);
+static ENVS: Mutex<Option<std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddrHasher>>>> = Mutex::new(None);
+
+/// An address hashed by one multiply: the registry is asked of each
+/// callable given up, and addresses need no defence against collisions.
+#[derive(Default)]
+struct AddrHasher(u64);
+impl std::hash::Hasher for AddrHasher {
+    fn finish(&self) -> u64 { self.0 }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes { self.0 = (self.0.rotate_left(8) ^ u64::from(b)).wrapping_mul(0x9E37_79B9_7F4A_7C15) }
+    }
+    fn write_usize(&mut self, n: usize) { self.0 = (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(26) }
+}
 /// How many there are: none, and a callable given up is not looked for.
 #[no_mangle]
 pub static glo3_env_count: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

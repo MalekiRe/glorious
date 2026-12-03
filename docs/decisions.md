@@ -9327,3 +9327,22 @@ which in fleet is nearly all of them. What is left is LLVM on 281 MB; with
 the native writer's own inlining cut to the smallest functions it is 83 MB
 and still 50 s, and the benchmarks slower (sort 58 ms, strings 25), so that
 is left for the cost model.
+
+## What a local's type says of the callables it can hold
+
+The escape analysis (`Native.escapes`) asks of each local whether it may
+hold a callable's captures, and had only its layout to go by: an address,
+a raw pointer or a box may reach one. `HashMap::entry` gives an `Entry`,
+which holds a reference; the `if` in it gives its body back when its
+condition fails, and that went into the `else`, whose result is the
+`Entry`: so the body's closure was taken to outlive `entry`, and its
+captures were put on the heap, a million times in the word count, and each
+looked up in the registry of such blocks when given up. Each local now
+says whether its type reaches a callable at all (`Clause.plain`,
+`FnLays.retPlain`, `Lower.reachesCallable`): through any constructor's
+fields, references, raw pointers to what their type says, and boxes; what
+nothing decided may. One that cannot holds nothing the analysis follows.
+(A raw pointer is taken at its type: a callable written to memory through
+one is given to the host or a memory operation, which it outlives anyway.)
+The word count: 241 ms to 119 (Rust 76). The registry hashes an address by
+one multiply now, not SipHash.

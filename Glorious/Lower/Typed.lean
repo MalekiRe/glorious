@@ -315,7 +315,8 @@ def lowerClauses (C : Types) (e : SigEntry) (cs : List Clause) : LT (List Clause
     let body ← lowerTm C sig.eff (sig.params ++ sig.caps ++ Bs).toArray c.body hs
     -- (Each local's layout, for what lays the frame out.)
     let lays ← (← get).locals.mapM fun t => (layOf C t : L Laid)
-    pure { c with body, lays }
+    let plain ← (← get).locals.mapM fun t => do pure !(← (reachesM C t : L Bool))
+    pure { c with body, lays, plain }
 
 /-- Which function each of a function's signatures is lowered as: itself, or a
 copy of it (`ids`, by function and by the place of the signature in
@@ -485,7 +486,8 @@ def lowered (C : Types) (p : Program) (kept : Option TypedJobs := none) : L (Pro
       let params := (← s.params.mapM (layOf C)).toArray
       let caps := (← s.caps.mapM (layOf C)).toArray
       let ret ← layOf C s.ret
-      pure (some ({ params, caps, ret } : FnLays))
+      let retPlain := !(← reachesM C s.ret)
+      pure (some ({ params, caps, ret, retPlain } : FnLays))
     | none => pure none
   let fns := (p.fns.toList.zipIdx.map fun (F, fn) => { F with clauses := lowerOf fn fn })
     ++ (copies.zipIdx.map fun (fn, k) => ({ clauses := lowerOf (p.fns.size + k) fn } : Fn))

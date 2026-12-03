@@ -1,0 +1,38 @@
+use std::vec::{Vec};
+fn main() -> i64 {
+    let n = 5;
+    let mut x = Vec::from_array([0.0, 4.84, 8.34, 12.89, 15.37]);
+    let mut y = Vec::from_array([0.0, -1.16, 4.12, -15.11, -25.91]);
+    let mut z = Vec::from_array([0.0, -0.10, -0.40, -0.22, 0.17]);
+    let mut vx = Vec::from_array([0.0, 0.60, -1.01, 1.08, 0.97]);
+    let mut vy = Vec::from_array([0.0, 2.81, 1.82, 0.86, 0.59]);
+    let mut vz = Vec::from_array([0.0, -0.02, 0.008, -0.01, -0.03]);
+    let m = Vec::from_array([39.47, 0.037, 0.011, 0.0017, 0.002]);
+    let dt = 0.01;
+    let mut step = 0;
+    while({ step < 1000000 }) {
+        let mut i = 0;
+        while({ i < n }) {
+            let mut j = i + 1;
+            while({ j < n }) {
+                let dx = x[i] - x[j];
+                let dy = y[i] - y[j];
+                let dz = z[i] - z[j];
+                let d2 = dx * dx + dy * dy + dz * dz;
+                let mag = dt / (d2 * sqrt(d2));
+                vx[i] = vx[i] - dx * m[j] * mag;
+                vy[i] = vy[i] - dy * m[j] * mag;
+                vz[i] = vz[i] - dz * m[j] * mag;
+                vx[j] = vx[j] + dx * m[i] * mag;
+                vy[j] = vy[j] + dy * m[i] * mag;
+                vz[j] = vz[j] + dz * m[i] * mag;
+                j = j + 1
+            };
+            i = i + 1
+        };
+        let mut k = 0;
+        while({ k < n }) { x[k] = x[k] + dt * vx[k]; y[k] = y[k] + dt * vy[k]; z[k] = z[k] + dt * vz[k]; k = k + 1 };
+        step = step + 1
+    };
+    int((x[0] + y[1] + z[2] + vx[3] + vy[4]) * 1000000.0)
+}

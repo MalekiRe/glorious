@@ -103,6 +103,9 @@ structure Clause where
   the patterns bind, then each binding form in order), where the typed
   lowering has laid the clause out: what the frame is laid out by. -/
   lays : Array Laid := #[]
+  /-- Of each local, whether its type reaches no callable: through no field,
+  reference or box can a value of it hold one (`Lower.reachesCallable`). -/
+  plain : Array Bool := #[]
   deriving Hashable, BEq
 
 /-- The layouts of what a function lowered at its signature is made with,
@@ -111,6 +114,8 @@ structure FnLays where
   params : Array Laid
   caps : Array Laid
   ret : Laid
+  /-- Whether what it gives reaches no callable (`Clause.plain`). -/
+  retPlain : Bool := false
   deriving Inhabited
 
 /-- A callable: ordered clauses, the first matching one runs. -/

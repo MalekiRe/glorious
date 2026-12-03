@@ -53,6 +53,8 @@ structure LayCache where
   holds : Std.HashMap (Nat × List Ty) Bool := {}
   /-- What each box found so far holds (`Lay.boxed`), by its key. -/
   boxes : Std.HashMap String Laid := {}
+  /-- Whether a type reaches a callable (`reachesCallable`). -/
+  reach : Std.HashMap Ty Bool := {}
 
 /-- Why a program is not lowered, or what it is lowered to; with what was
 worked out of types on the way. -/
@@ -119,6 +121,30 @@ where
       let align := each.foldl (fun a (_, (_, _, al)) => max a al) 1
       pure ⟨.tagged (each.map fun (tag, (at_, _, _)) => (tag, at_)), alignUp size align, align⟩
     | none => pure ⟨.held, 8, 8⟩
+
+/-- Whether a value of a type may hold a callable, or reach one: in a field
+of any of its constructors, through a reference, a raw pointer (to what its
+type says) or a box; what nothing decided may. `seen` are the declared
+types being looked into: one met again adds nothing. -/
+partial def reachesCallable (C : Types) (seen : List (Nat × List Ty)) : Ty → Bool
+  | .int | .scalar _ | .never => false
+  | .fn .. => true
+  | .ref t => reachesCallable C seen t
+  | .tuple fs => fs.any (reachesCallable C seen)
+  | .data name args =>
+    if name == anyName then true
+    else if C.pointers.contains name then args.any (reachesCallable C seen)
+    else if seen.contains (name, args) then false
+    else match C.findData name args with
+      | some ctors => ctors.any (·.2.any (reachesCallable C ((name, args) :: seen)))
+      | none => true
+
+/-- `reachesCallable`, worked out once for each type. -/
+def reachesM (C : Types) (t : Ty) : L Bool := do
+  if let some r := (← get).reach[t]? then return r
+  let r := reachesCallable C [] t
+  modify fun c => { c with reach := c.reach.insert t r }
+  pure r
 
 /-- The boxes the layouts name, and each box those name, with what each
 holds: each once, by key, in the order first named. -/
