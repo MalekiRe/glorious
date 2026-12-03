@@ -317,6 +317,9 @@ structure Prog where
   /-- Those named at one place only (`namedAt`): a block, an arm, written
   in place where it is called at a larger size than the rest. -/
   once : Std.HashSet Nat := {}
+  /-- Those that name themselves (`selfNamed`): a loop, which written in
+  place would be its first round only, the rest still called. -/
+  loops : Std.HashSet Nat := {}
   boxes : Array (String × Laid)
   boxIx : String → Nat
 
@@ -1972,6 +1975,14 @@ where
     | .cancel _ b | .cell _ _ b | .cellL _ _ _ b | .lend _ _ _ _ _ b => go m b
     | _ => m
 
+/-- The functions that make a closure of themselves: each a loop, or one
+round of recursion. -/
+def selfNamed (p : Core.Program) : Std.HashSet Nat := Id.run do
+  let mut out : Std.HashSet Nat := {}
+  for (F, fi) in p.fns.toList.zipIdx do
+    if F.clauses.any (fun c => (namedAt.go {} c.body).contains fi) then out := out.insert fi
+  pure out
+
 /-- How big a function is: its clauses' terms. -/
 def fnSize (F : Fn) : Nat := F.clauses.foldl (fun n c => n + tmSize c.body) 0
 
@@ -2628,7 +2639,7 @@ where
   written already. -/
   smallFn (g : Nat) : E Bool := do
     let st ← get
-    if st.inlining.contains g || st.inlining.length > 30 || P.cold.contains g then return false
+    if st.inlining.contains g || st.inlining.length > 30 || P.cold.contains g || P.loops.contains g then return false
     match P.fns[g]? with
     | some G => pure (fnSize G ≤ 6 || (P.once.contains g && fnSize G ≤ onceSize))
     | none => pure false
@@ -2997,7 +3008,7 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
   let ps := s.params.toList.zipIdx.map fun (l, j) => s!"{argTy l} %a{j}"
   let post := if sret s.ret then ["ptr %out"] else []
   let named := if P.asksNames then namePrefix (P.fnName fi) else ""
-  let head := s!"define internal fastcc {retTy s.ret} {name}({", ".intercalate (["ptr %env"] ++ ps ++ post)}){if P.cold.contains fi then " cold noinline" else if spec.isEmpty then "" else " inlinehint"}{named} \{"
+  let head := s!"define internal fastcc {retTy s.ret} {name}({", ".intercalate (["ptr %env"] ++ ps ++ post)}){if P.cold.contains fi then " cold noinline" else if P.once.contains fi then " inlinehint" else ""}{named} \{"
   label "entry"
   -- The arguments and captures, in slots every clause reads.
   let shared ← slotsFor "s" (s.params ++ s.caps)
@@ -3100,7 +3111,7 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
   let written := writtenParams p
   let once := (namedAt p).fold (fun s f k => if k == 1 then s.insert f else s) {}
   let asksNames := p.fns.any (·.clauses.any (asks 9 ·.body)) || asks 9 p.main
-  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, written, asksNames, fnName := fun fi => (p.names[fi]?).getD "", arity, fns := p.fns, cold := divergingFns p, once, effects := effectsOf p, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
+  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, written, asksNames, fnName := fun fi => (p.names[fi]?).getD "", arity, fns := p.fns, cold := divergingFns p, once, loops := selfNamed p, effects := effectsOf p, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
   -- (`main` calls its function: what it gives is the program's.)
   let entry ← match p.main with
     | .let_ (.closure f []) (.tail (.var 0) []) => pure f

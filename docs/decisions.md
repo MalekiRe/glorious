@@ -9346,3 +9346,25 @@ nothing decided may. One that cannot holds nothing the analysis follows.
 one is given to the host or a memory operation, which it outlives anyway.)
 The word count: 241 ms to 119 (Rust 76). The registry hashes an address by
 one multiply now, not SipHash.
+
+## A block is written back in place: LLVM's budget for what is named once
+
+nbody took twice Rust's time: the loops' variables and the `Vec`s' headers
+were read from memory again after every store of a coordinate. A `let
+mut` is a cell whose scope is a function of its own, and a loop's body
+another; LLVM only keeps the cells in registers where every function that
+is given their addresses is written into the one that made them, and it
+cannot tell that a store through a `Vec`'s buffer is not to a cell whose
+address went elsewhere. At its budget of 3000 the scope of the inner loop
+stayed out of line. A function named at one place only
+(`Native.namedAt`: an arm, a loop's body, a scope) is a block of the one
+it is named in, split out by how Glorious is written; it is marked
+`inlinehint`, and LLVM given a budget of 20000 for those
+(`-inlinehint-threshold`, `onceThreshold`), the rest kept at 3000 (copies
+for known closures no longer marked: the hint did nothing at LLVM's own
+hint budget, and at this one it would take every copy). Raising the budget
+for all functions to 20000 also gave nbody 64 ms, and fleet's native
+build 118 s instead of 50. A function that makes a closure of itself, a
+loop, is no longer written in place by the native writer itself
+(`selfNamed`): that wrote its first round in place and called the rest.
+nbody: 105 ms to 48 (Rust 51); fleet's native build 50 s to 55.

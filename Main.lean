@@ -793,6 +793,12 @@ partial def watch (path : String) (input : List Int) : IO UInt32 := do
 /-- How big a function LLVM's inliner takes in native builds (clang's
 usual is 225). -/
 def inlineThreshold : Nat := 3000
+/-- LLVM's inliner's budget for a function named at one place only
+(`Native.namedAt`, marked `inlinehint`): a block of the function it is
+named in, an arm, a loop's body, the scope of a `let mut`, made a function
+of its own by how Glorious is written. Written back in place, its loop's
+variables are the frame's again, which LLVM keeps in registers. -/
+def onceThreshold : Nat := 20000
 
 def main (args : List String) : IO UInt32 := do
   let code ← Trace.timedIO "glorious" (command args)
@@ -882,7 +888,8 @@ where
         | none => #[]
       let cc ← IO.Process.output
         { cmd := "clang",
-          args := #["-O2", "-mllvm", s!"-inline-threshold={inlineThreshold}", "-Wno-override-module"] ++ sanitize
+          args := #["-O2", "-mllvm", s!"-inline-threshold={inlineThreshold}", "-mllvm", s!"-inlinehint-threshold={onceThreshold}",
+            "-Wno-override-module"] ++ sanitize
             ++ (if sanitize.isEmpty then wild else #[]) ++ #[out ++ ".ll",
             (dir / "libglorious_vm.a").toString, "-o", out, "-lpthread", "-ldl", "-lm"] }
       if cc.exitCode != 0 then
