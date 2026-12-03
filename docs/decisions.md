@@ -9411,3 +9411,11 @@ million to 303; Rust 242), as many branch misses. Runs of 16 by insertion:
 32. Merging from runs of one, no insertion (no branch on the order
 anywhere): 37. What Rust has that this has not is its small sort, stable
 networks of 4 and 8 merged both ways at once.
+
+Kept: each whole run of 8 is now two stable networks of 4 into the
+scratch memory (`vec_sort4`, Rust's `sort4_stable`) merged back from both
+ends at once (`vec_merge8`, its `bidirectional_merge`), no branch on the
+order; insertion only for a last run shorter than 8. Every read is of one
+of the 8, and where the order is not one (the two ends do not meet), the 8
+are moved back as they are: none lost or copied twice (a case sorts
+elements that own memory by an order made from a count). 32 ms to 29.

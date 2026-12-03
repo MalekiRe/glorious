@@ -59,6 +59,15 @@ fn vec_sort_runs<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, lo: usize, n: 
     if(lo < n) {
         let hi = if(lo + 8 < n) { lo + 8 } else { n };
         let size = vec_elem_size(&*v);
+        // (A whole run: two of 4 put in order into the scratch memory, and
+        // merged back; else by insertion.)
+        if(hi - lo == 8) {
+            let base = v.at;
+            let kept = ptr_mut_beside(v.at, scratch);
+            vec_sort4(ptr_elem(base, lo), ptr_elem(kept, lo), before);
+            vec_sort4(ptr_elem(base, lo + 4), ptr_elem(kept, lo + 4), before);
+            vec_merge8(ptr_elem(kept, lo), ptr_elem(base, lo), before)
+        } else {
         // (An `if`, so that its cells are gone before the last call.)
         if(lo + 1 < hi) {
             let mut i = lo + 1;
@@ -74,8 +83,70 @@ fn vec_sort_runs<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, lo: usize, n: 
                 } else { () };
                 i = i + 1
             }
-        } else { () };
+        } else { () } };
         tail vec_sort_runs(v, scratch, hi, n, before)
+    } else { () }
+}
+// Of two places, the first where the order holds, else the second.
+fn vec_pick<T>(c: Bool, x: *mut T, y: *mut T) -> *mut T { match(c) { Ok(_) => x, Err(_) => y } }
+// Four elements from `at` put in order at `to`, stably, with no branch on
+// the order: two pairs, their least and greatest, the two between (Rust's
+// `sort4_stable`).
+fn vec_sort4<T, e: EffectRow>(at: *mut T, to: *mut T, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
+    let size = size_of_at(at);
+    let p0 = at;
+    let p1 = ptr_elem(at, 1);
+    let p2 = ptr_elem(at, 2);
+    let p3 = ptr_elem(at, 3);
+    let c1 = (*before)(unsafe { ptr_ref(p1) }, unsafe { ptr_ref(p0) });
+    let c2 = (*before)(unsafe { ptr_ref(p3) }, unsafe { ptr_ref(p2) });
+    let a = vec_pick(c1, p1, p0);
+    let b = vec_pick(c1, p0, p1);
+    let c = vec_pick(c2, p3, p2);
+    let d = vec_pick(c2, p2, p3);
+    let c3 = (*before)(unsafe { ptr_ref(c) }, unsafe { ptr_ref(a) });
+    let c4 = (*before)(unsafe { ptr_ref(d) }, unsafe { ptr_ref(b) });
+    let least = vec_pick(c3, c, a);
+    let most = vec_pick(c4, b, d);
+    let left = vec_pick(c3, a, vec_pick(c4, c, b));
+    let right = vec_pick(c4, d, vec_pick(c3, b, c));
+    let c5 = (*before)(unsafe { ptr_ref(right) }, unsafe { ptr_ref(left) });
+    let second = vec_pick(c5, right, left);
+    let third = vec_pick(c5, left, right);
+    unsafe {
+        mem_copy(ptr_mut_address(to), ptr_mut_address(least), size);
+        mem_copy(ptr_mut_address(ptr_elem(to, 1)), ptr_mut_address(second), size);
+        mem_copy(ptr_mut_address(ptr_elem(to, 2)), ptr_mut_address(third), size);
+        mem_copy(ptr_mut_address(ptr_elem(to, 3)), ptr_mut_address(most), size)
+    }
+}
+// The two runs of 4 at `from` merged at `to`, from both ends at once, with
+// no branch on the order (Rust's `bidirectional_merge`). Every read is of
+// one of the 8; where the order is not one (each taken once from each end
+// only where it is), they are put at `to` as they are: moved, never copied
+// twice or lost.
+fn vec_merge8<T, e: EffectRow>(from: *mut T, to: *mut T, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
+    let size = size_of_at(from);
+    let mut l: usize = 0;
+    let mut r: usize = 4;
+    let mut lb: usize = 3;
+    let mut rb: usize = 7;
+    let mut k: usize = 0;
+    while({ k < 4 }) {
+        let up = not((*before)(unsafe { ptr_ref(ptr_elem(from, r)) }, unsafe { ptr_ref(ptr_elem(from, l)) }));
+        let su: usize = match(up) { Ok(_) => 1, Err(_) => 0 };
+        unsafe { mem_copy(ptr_mut_address(ptr_elem(to, k)), ptr_mut_address(vec_pick(up, ptr_elem(from, l), ptr_elem(from, r))), size) };
+        l = int_wrapping_add(l, su);
+        r = int_wrapping_add(r, int_xor(su, 1));
+        let down = (*before)(unsafe { ptr_ref(ptr_elem(from, rb)) }, unsafe { ptr_ref(ptr_elem(from, lb)) });
+        let sd: usize = match(down) { Ok(_) => 1, Err(_) => 0 };
+        unsafe { mem_copy(ptr_mut_address(ptr_elem(to, int_xor(k, 7))), ptr_mut_address(vec_pick(down, ptr_elem(from, lb), ptr_elem(from, rb))), size) };
+        lb = int_wrapping_add(lb, int_wrapping_mul(sd, 18446744073709551615usize));
+        rb = int_wrapping_add(rb, int_wrapping_mul(int_xor(sd, 1), 18446744073709551615usize));
+        k = int_wrapping_add(k, 1)
+    };
+    if(int_wrapping_add(lb, 1) != l or { int_wrapping_add(rb, 1) != r }) {
+        unsafe { mem_copy(ptr_mut_address(to), ptr_mut_address(from), 8 * size) }
     } else { () }
 }
 // The runs of `width` from `lo` on merged two by two, up to `end`; then the

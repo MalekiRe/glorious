@@ -16377,3 +16377,29 @@ fn pick(o: Option<E>) -> E { match(o) { Some(t) => t, None => E::P } }
 fn main() -> i64 { let e = pick(None); e.generation + Q.generation + 7 }
 #### expect
 10
+#### case
+#### Sorting by an order that is not one (each answer from a count) moves
+#### every element once: none lost or copied twice, which elements that
+#### own memory would show natively; and a real order still sorts.
+fn main() -> i64 {
+    let mut v: Vec<Vec<i64>> = Vec::new();
+    let mut i = 0;
+    while({ i < 100 }) { let mut w = Vec::new(); w.push(i); v.push(w); i = i + 1 };
+    let mut calls = 0;
+    v.sort_by(fn(a, b) { calls = calls + 1; calls % 3 == 0 });
+    let mut total = 0;
+    let mut j = 0;
+    while({ j < v.len() }) { total = total + v[j][0]; j = j + 1 };
+    let mut u: Vec<Vec<i64>> = Vec::new();
+    let mut k = 0;
+    while({ k < 50 }) { let mut w = Vec::new(); w.push(k * 7 % 50); u.push(w); k = k + 1 };
+    u.sort_by(fn(a, b) { a[0] < b[0] });
+    let mut sorted = true;
+    let mut m = 1;
+    while({ m < u.len() }) { if(u[m - 1][0] > u[m][0]) { sorted = false } else { () }; m = m + 1 };
+    say(sorted);
+    total * 1000 + (v.len() as i64)
+}
+#### expect
+true
+4950100
