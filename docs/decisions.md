@@ -9388,3 +9388,17 @@ a measured miss, not a size tuned:
 
 Words: 113 ms to 92 (Rust 75). Fleet's native build 55 s to 60, its LLVM
 281 MB to 329.
+
+## Sorting merges within blocks first; compile-time budgets
+
+`Vec::sort_by` merged runs bottom up, every pass over the whole array. It
+now first merges each block of as many elements as take 128 KiB with their
+scratch memory into one run (`vec_merge_blocks`), then the blocks
+(`vec_merge_passes` given where a pass starts and ends, and the order lent,
+not moved). The bench's sort of a million: 36 ms to 31 (Rust 22). The size
+hardly matters (32 KiB to 2 MiB: 31 to 32 ms).
+
+`bench/compile.sh` times compiling against a budget for each, set over
+what it takes now: covey/fleet from nothing for the VM (9.2 s; 15 s), with
+what that kept (0.2 s; 2 s), natively (54 s; 75 s), and nbody natively
+(0.8 s; 3 s); it exits 1 where one is over.

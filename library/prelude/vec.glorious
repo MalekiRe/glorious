@@ -51,8 +51,10 @@ pub struct Vec<T> { at: *mut T, cap: usize, len: usize }
 
 // Sorting, bottom up: each run of 8 elements put in order by moving each
 // back among those before it (`vec_sort_runs`), then runs twice as long
-// made of each two, until one is all (`vec_merge_passes`). Stable: of two
-// equal, the earlier goes first.
+// made of each two, until one is all (`vec_merge_passes`): first within
+// each block small enough to stay in the processor's cache while it is
+// merged (`vec_merge_blocks`), then the blocks. Stable: of two equal, the
+// earlier goes first.
 fn vec_sort_runs<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, lo: usize, n: usize, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
     if(lo < n) {
         let hi = if(lo + 8 < n) { lo + 8 } else { n };
@@ -76,14 +78,28 @@ fn vec_sort_runs<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, lo: usize, n: 
         tail vec_sort_runs(v, scratch, hi, n, before)
     } else { () }
 }
-// The runs of `width` from `lo` on merged two by two, then the next pass.
+// The runs of `width` from `lo` on merged two by two, up to `end`; then the
+// next pass, from `start`, until one run is all from `start` to `end`.
 // Four merges at once, one step of each in turn: each step waits on its
 // comparison, and they do not wait on each other.
-fn vec_merge_passes<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize, lo: usize, n: usize, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
-    if(width >= n) { () } else { if(lo + width >= n) { tail vec_merge_passes(v, scratch, width * 2, 0, n, before) } else {
-        let next = vec_merge_many(v, scratch, width, lo, n, &before);
-        tail vec_merge_passes(v, scratch, width, next, n, before)
+fn vec_merge_passes<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize, start: usize, lo: usize, end: usize, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
+    if(width >= end - start) { () } else { if(lo + width >= end) { tail vec_merge_passes(v, scratch, width * 2, start, start, end, before) } else {
+        let next = vec_merge_many(v, scratch, width, lo, end, before);
+        tail vec_merge_passes(v, scratch, width, start, next, end, before)
     } }
+}
+// Each block of `block` elements from `lo` on merged into one run.
+fn vec_merge_blocks<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, block: usize, lo: usize, n: usize, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
+    if(lo < n) {
+        let end = if(lo + block < n) { lo + block } else { n };
+        vec_merge_passes(v, scratch, 8, lo, lo, end, before);
+        tail vec_merge_blocks(v, scratch, block, end, n, before)
+    } else { () }
+}
+// The most elements, 8 times a power of two and fewer than `n` twice over,
+// that take no more than 128 KiB with the scratch memory for them.
+fn vec_block_of(b: usize, size: usize, n: usize) -> usize {
+    if(b < n and { b * 2 * size <= 131072 }) { tail vec_block_of(b * 2, size, n) } else { b }
 }
 // The merges from `lo` (`vec_merge_passes`), 4 at once; where the next begin.
 fn vec_merge_many<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize, lo: usize, n: usize, before: &fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
@@ -430,8 +446,10 @@ impl<T> Vec<T> {
         let n = value.len;
         if(n > 1) {
             let scratch = unsafe { mem_alloc(n * vec_elem_size(&*value), align_of_at(value.at)) };
+            let block = vec_block_of(8, vec_elem_size(&*value), n);
             vec_sort_runs(value, scratch, 0, n, &before);
-            vec_merge_passes(value, scratch, 8, 0, n, before);
+            vec_merge_blocks(value, scratch, block, 0, n, &before);
+            vec_merge_passes(value, scratch, block, 0, 0, n, &before);
             unsafe { mem_free(scratch) }
         } else { () }
     }
