@@ -320,6 +320,8 @@ structure Prog where
   /-- Those that name themselves (`selfNamed`): a loop, which written in
   place would be its first round only, the rest still called. -/
   loops : Std.HashSet Nat := {}
+  /-- Those on a cycle of naming (`cyclicFns`). -/
+  cyclic : Std.HashSet Nat := {}
   boxes : Array (String × Laid)
   boxIx : String → Nat
 
@@ -1983,6 +1985,70 @@ def selfNamed (p : Core.Program) : Std.HashSet Nat := Id.run do
     if F.clauses.any (fun c => (namedAt.go {} c.body).contains fi) then out := out.insert fi
   pure out
 
+/-- The functions on a cycle of naming (one makes a closure of the next):
+those whose writing in place could go on without end. Strongly connected
+components (Tarjan's, without recursion), each of more than one, or one
+that names itself. -/
+def cyclicFns (p : Core.Program) : Std.HashSet Nat := Id.run do
+  let n := p.fns.size
+  let edges : Array (Array Nat) := p.fns.map fun F =>
+    (F.clauses.foldl (fun m c => namedAt.go m c.body) {}).fold (fun a h _ => if h < n then a.push h else a) #[]
+  let mut index : Array (Option Nat) := Array.replicate n none
+  let mut low : Array Nat := Array.replicate n 0
+  let mut onStack : Array Bool := Array.replicate n false
+  let mut stack : Array Nat := #[]
+  let mut next := 0
+  let mut out : Std.HashSet Nat := {}
+  for root in List.range n do
+    if index[root]!.isSome then continue
+    -- (Each frame: a function and how many of its edges are gone through.)
+    let mut work : Array (Nat × Nat) := #[(root, 0)]
+    index := index.set! root (some next)
+    low := low.set! root next
+    next := next + 1
+    stack := stack.push root
+    onStack := onStack.set! root true
+    while !work.isEmpty do
+      let (v, i) := work.back!
+      let es := edges[v]!
+      if h : i < es.size then
+        work := work.set! (work.size - 1) (v, i + 1)
+        let w := es[i]
+        match index[w]! with
+        | none =>
+          index := index.set! w (some next)
+          low := low.set! w next
+          next := next + 1
+          stack := stack.push w
+          onStack := onStack.set! w true
+          work := work.push (w, 0)
+        | some iw => if onStack[w]! then low := low.set! v (min low[v]! iw)
+      else
+        work := work.pop
+        if let some (u, _) := work.back? then low := low.set! u (min low[u]! low[v]!)
+        if low[v]! == index[v]!.getD 0 then
+          let mut comp : Array Nat := #[]
+          let mut going := true
+          while going do
+            let w := stack.back!
+            stack := stack.pop
+            onStack := onStack.set! w false
+            comp := comp.push w
+            going := w != v
+          if comp.size > 1 || edges[v]!.contains v then
+            out := out.insertMany comp
+  pure out
+
+/-- Whether function `g` names `root`, itself or through a block named
+once in it, so many deep. -/
+partial def namesThrough (P : Prog) (root g : Nat) : Nat → Bool
+  | 0 => false
+  | d + 1 => match P.fns[g]? with
+    | some G => G.clauses.any fun c =>
+      let named := namedAt.go {} c.body
+      named.contains root || named.fold (fun b h _ => b || (P.once.contains h && namesThrough P root h d)) false
+    | none => false
+
 /-- How big a function is: its clauses' terms. -/
 def fnSize (F : Fn) : Nat := F.clauses.foldl (fun n c => n + tmSize c.body) 0
 
@@ -2639,9 +2705,17 @@ where
   written already. -/
   smallFn (g : Nat) : E Bool := do
     let st ← get
-    if st.inlining.contains g || st.inlining.length > 30 || P.cold.contains g || P.loops.contains g then return false
+    -- (One written in place already may be again, in what it was given,
+    -- where it is on no cycle of naming: that goes on only as far as the
+    -- program's text.)
+    if (st.inlining.contains g && P.cyclic.contains g) || st.inlining.length > 30 || P.cold.contains g || P.loops.contains g then return false
     match P.fns[g]? with
-    | some G => pure (fnSize G ≤ 6 || (P.once.contains g && fnSize G ≤ onceSize))
+    | some G =>
+      -- (A block that goes on to the function being written, a loop's
+      -- next round, at any size: written in place, that call is a jump
+      -- back to its start, `selfCall`.)
+      let root := st.inlining.getLastD g
+      pure (fnSize G ≤ 6 || (P.once.contains g && (fnSize G ≤ onceSize || namesThrough P root g 4)))
     | none => pure false
   /-- The clauses of `g` (the copy `k`, its captures at `env`), its
   arguments in slots `params`, written here (`inlineBody`). -/
@@ -3111,7 +3185,7 @@ def module (p : Core.Program) (ctorNames : Array String) : Except String String 
   let written := writtenParams p
   let once := (namedAt p).fold (fun s f k => if k == 1 then s.insert f else s) {}
   let asksNames := p.fns.any (·.clauses.any (asks 9 ·.body)) || asks 9 p.main
-  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, written, asksNames, fnName := fun fi => (p.names[fi]?).getD "", arity, fns := p.fns, cold := divergingFns p, once, loops := selfNamed p, effects := effectsOf p, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
+  let P : Prog := { sigs := p.sigs, drops := p.drops, esc, written, asksNames, fnName := fun fi => (p.names[fi]?).getD "", arity, fns := p.fns, cold := divergingFns p, once, loops := selfNamed p, cyclic := cyclicFns p, effects := effectsOf p, boxes := p.boxes, boxIx := fun k => bx.getD k 0 }
   -- (`main` calls its function: what it gives is the program's.)
   let entry ← match p.main with
     | .let_ (.closure f []) (.tail (.var 0) []) => pure f

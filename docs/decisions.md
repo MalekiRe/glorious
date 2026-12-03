@@ -9368,3 +9368,23 @@ build 118 s instead of 50. A function that makes a closure of itself, a
 loop, is no longer written in place by the native writer itself
 (`selfNamed`): that wrote its first round in place and called the rest.
 nbody: 105 ms to 48 (Rust 51); fleet's native build 50 s to 55.
+
+## The native writer's own inlining: blocks that loop, and nested small ones
+
+Two rules of what the native writer writes in place (`smallFn`), each from
+a measured miss, not a size tuned:
+
+- A block named once that goes on to the function being written (through
+  blocks named once in it, `namesThrough`) is written in place at any
+  size: its last call of that function is then a jump back to its start
+  (`selfCall`). `HashMap::among`'s next round was in its `else`'s block
+  (18 terms, over the 12 a block is otherwise written in place at), so it
+  called itself, not as a loop.
+- A function written in place already may be written in place again
+  inside it, where it is on no cycle of naming (`cyclicFns`: one makes a
+  closure of the next): an `else` in an `else`'s fallback. Only a cycle can
+  go on without end; the rest go on as far as the program's text. (Before,
+  any function already being written in place was called instead.)
+
+Words: 113 ms to 92 (Rust 75). Fleet's native build 55 s to 60, its LLVM
+281 MB to 329.
