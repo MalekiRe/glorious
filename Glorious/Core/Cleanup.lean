@@ -34,6 +34,7 @@ def guards : List Frame → Nat
   | .lend _ _ _ :: stack => guards stack
   | .yield _ :: stack => guards stack
   | .exit _ _ :: stack => guards stack
+  | .loop .. :: stack => guards stack
 
 /-- The guards inside resumptions that have not been taken. -/
 def held : Conts Frame → Nat
@@ -49,6 +50,7 @@ def deliverStarts : List Frame → Nat
   | [] => 0
   | .call _ _ :: _ => 0
   | .handler _ _ :: _ => 0
+  | .loop .. :: _ => 0
   | .label _ :: stack => deliverStarts stack
   | .guard _ _ :: _ => 1
   | .cell _ :: stack => deliverStarts stack
@@ -88,6 +90,8 @@ def starts (s : State) : Nat :=
   match s.tm with
   | .ret _ => deliverStarts s.stack
   | .let_ _ _ => 0
+  -- (A block only goes into its clause; a loop only installs its handler.)
+  | .case .. | .caseTail .. | .repeat .. => 0
   | .call f args body =>
     match evalCall s.env f args with
     | some c => applyStarts c (.call s.env body :: s.stack) s.store

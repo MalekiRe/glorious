@@ -25,6 +25,18 @@ def showRhs : Rhs → String
   | .place pl => s!"v{pl.var}.{pl.path}"
   | .closure fn caps => s!"fn{fn}[{showAtoms caps}]"
 
+partial def showPat : Core.Pat → String
+  | .wild => "_"
+  | .bind => "x"
+  | .int n => s!"{n}"
+  | .ctor tag ps => s!"#{tag}(" ++ ", ".intercalate (ps.map showPat) ++ ")"
+
+/-- How many locals a pattern binds. -/
+partial def Pat.binds : Core.Pat → Nat
+  | .bind => 1
+  | .ctor _ ps => (ps.map Pat.binds).sum
+  | _ => 0
+
 partial def showTm (n : Nat) : Core.Tm → String
   | .ret a => s!"ret {showAtom a}"
   | .let_ rhs body => s!"let v{n} = {showRhs rhs}\n" ++ showTm (n + 1) body
@@ -49,19 +61,17 @@ partial def showTm (n : Nat) : Core.Tm → String
       ++ showTm (n + 1) body
   | .mem _ args body => s!"let v{n} = mem({showAtoms args})\n" ++ showTm (n + 1) body
   | .host id args body => s!"let v{n} = host{id}({showAtoms args})\n" ++ showTm (n + 1) body
+  | .case args cs body => s!"let v{n} = case({showAtoms args})\n" ++ arms n cs ++ showTm (n + 1) body
+  | .caseTail args cs => s!"case({showAtoms args})\n" ++ arms n cs
+  | .repeat _ _ caps body =>
+    s!"repeat [{showAtoms caps}]\n" ++ String.join (((showTm n body).splitOn "\n").map (s!"    {·}\n"))
+where
+  /-- A block's clauses, each under its patterns, indented. -/
+  arms (n : Nat) (cs : List Core.Clause) : String :=
+    String.join (cs.map fun c =>
+      s!"  | ({", ".intercalate (c.pats.map showPat)}) =>\n" ++
+        String.join (((showTm (n + (c.pats.map Pat.binds).sum) c.body).splitOn "\n").map (s!"      {·}\n")))
 
-
-partial def showPat : Core.Pat → String
-  | .wild => "_"
-  | .bind => "x"
-  | .int n => s!"{n}"
-  | .ctor tag ps => s!"#{tag}(" ++ ", ".intercalate (ps.map showPat) ++ ")"
-
-/-- How many locals a pattern binds. -/
-partial def Pat.binds : Core.Pat → Nat
-  | .bind => 1
-  | .ctor _ ps => (ps.map Pat.binds).sum
-  | _ => 0
 
 /-- How many values each function is made with, where it is made. -/
 partial def capsAt : Core.Tm → List (Nat × Nat)

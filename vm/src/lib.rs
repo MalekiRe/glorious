@@ -258,25 +258,28 @@ enum Instr {
     Mem(MemOp, Vec<Atom>),
     Cell { init: Atom, thunk: Atom, tail: bool, lay: Option<Rc<Laid>> },
     Lend { r: Atom, thunk: Atom, pre: Vec<Atom>, post: Vec<Atom> },
-    // No file has the three below: they are written when a program is
-    // loaded (`opt.rs`).
-    /// A call of a function that is known: its locals are these values.
+    /// A call of a function that is known (`Compile.compileTm`'s `callFn`):
+    /// its locals are these values.
     CallFn(usize, Vec<Atom>),
     /// The same as the last thing the activation does.
     TailFn(usize, Vec<Atom>),
-    /// Go on from another instruction of the function.
-    Jump(usize),
-    /// Where a test that fails in a function's last clause goes: the program
+    /// Where a test that fails in a block's last clause goes: the program
     /// has gone wrong.
     Stuck,
-    /// Install a handler around what this activation does next.
-    Enter { ret: usize, ops: Vec<(u64, usize)>, caps: Vec<Atom> },
-    /// Remove the handler this activation installed.
-    Leave,
-    /// Go back to an instruction with only so many locals: the rest are
-    /// let go of. What a function that calls itself last, with what it was
-    /// given, comes to.
-    Again(usize, usize),
+    /// A block (`Core.Tm.case`): its clauses follow, in these locals; what
+    /// it gives goes on after the next so many instructions, the locals
+    /// back to as many as there are now. Nothing in its clauses ends the
+    /// activation (`Core.Blocks` makes them so).
+    Block(usize),
+    /// The function's own last call of itself, with the captures it has
+    /// (`Compile.compileTm`): its locals these and then its so many
+    /// captures, and back to its start.
+    Restart(Vec<Atom>, usize),
+    /// A loop under a handler (`Core.Tm.repeat`): a return frame that goes
+    /// on after the next so many instructions, then the handler, which runs
+    /// the instructions after this again, the locals back to as many as
+    /// now, each time they give a value.
+    Repeat { ret: usize, ops: Vec<(u64, usize)>, caps: Vec<Atom>, skip: usize },
 }
 
 // ---------------------------------------------------------------- decoding
@@ -607,6 +610,26 @@ impl Reader<'_> {
                 let post = self.atoms()?;
                 Ok(Instr::Lend { r, thunk, pre, post })
             }
+            22 => Ok(Instr::Block(self.index()?)),
+            23 => Ok(Instr::Stuck),
+            27 => {
+                let ret = self.index()?;
+                let ops = self.list(|r| Ok((r.nat()?, r.index()?)))?;
+                let caps = self.atoms()?;
+                let skip = self.index()?;
+                Ok(Instr::Repeat { ret, ops, caps, skip })
+            }
+            26 => {
+                let args = self.atoms()?;
+                let caps = self.index()?;
+                Ok(Instr::Restart(args, caps))
+            }
+            24 | 25 => {
+                let call = self.bytes[self.pos - 1] == 24;
+                let f = self.index()?;
+                let xs = self.atoms()?;
+                Ok(if call { Instr::CallFn(f, xs) } else { Instr::TailFn(f, xs) })
+            }
             t => Err(format!("unknown instruction {t}")),
         }
     }
@@ -655,9 +678,10 @@ impl Instr {
             | Instr::Host(_, xs)
             | Instr::Mem(_, xs)
             | Instr::CallFn(_, xs)
-            | Instr::TailFn(_, xs) => xs.iter_mut().collect(),
-            Instr::Jump(_) | Instr::Stuck | Instr::Leave | Instr::Again(..) => vec![],
-            Instr::Enter { caps, .. } => caps.iter_mut().collect(),
+            | Instr::TailFn(_, xs)
+            | Instr::Restart(xs, _) => xs.iter_mut().collect(),
+            Instr::Stuck | Instr::Block(_) => vec![],
+            Instr::Repeat { caps, .. } => caps.iter_mut().collect(),
             Instr::Label { thunk, .. } => vec![thunk],
             Instr::Guard { cleanup, thunk, .. } => vec![cleanup, thunk],
             Instr::TestCtor(..) | Instr::TestInt(..) => vec![],
@@ -689,7 +713,7 @@ impl Instr {
     /// Does the activation end here, with nothing of it run afterwards?
     fn last(&self) -> bool {
         match self {
-            Instr::Tail(..) | Instr::TailFn(..) | Instr::Ret(_) | Instr::Raise(..) | Instr::Stuck => true,
+            Instr::Tail(..) | Instr::TailFn(..) | Instr::Ret(_) | Instr::Raise(..) | Instr::Stuck | Instr::Restart(..) => true,
             Instr::Handle { tail, .. }
             | Instr::Label { tail, .. }
             | Instr::Guard { tail, .. }
@@ -699,11 +723,52 @@ impl Instr {
     }
 }
 
+/// Of each instruction in a block's clauses (`Instr::Block`), where what the
+/// innermost block gives goes on. What a block's clauses run is what is
+/// reached from its first, by any way on but into a block within (whose
+/// clauses are its own), wherever it is in the code: the optimizer writes
+/// code in place of calls at the end, and jumps there.
+fn block_conts(code: &[Instr]) -> Vec<Option<usize>> {
+    let n = code.len();
+    let mut conts = vec![None; n];
+    for (pc, instr) in code.iter().enumerate() {
+        // (A loop's body gives back to its start.)
+        let cont = match instr {
+            Instr::Block(skip) => pc + 1 + skip,
+            Instr::Repeat { .. } => pc + 1,
+            _ => continue,
+        };
+        let mut seen = vec![false; n];
+        let mut todo = vec![pc + 1];
+        while let Some(q) = todo.pop() {
+            if q >= n || seen[q] {
+                continue;
+            }
+            seen[q] = true;
+            match &code[q] {
+                Instr::Ret(_) => conts[q] = Some(cont),
+                Instr::Block(inner) | Instr::Repeat { skip: inner, .. } => todo.push(q + 1 + inner),
+                i => {
+                    if !i.last() {
+                        todo.push(q + 1);
+                    }
+                    todo.extend(i.fail());
+                }
+            }
+        }
+    }
+    conts
+}
+
 /// Where an instruction may be followed from: the next, where its test
-/// fails, where it jumps.
-fn follows(code: &[Instr], pc: usize) -> Vec<usize> {
+/// fails, where it jumps; a block, its clauses and where it goes on; what a
+/// block's clause gives back, where the block goes on.
+fn follows(code: &[Instr], conts: &[Option<usize>], pc: usize) -> Vec<usize> {
     match &code[pc] {
-        Instr::Jump(t) | Instr::Again(t, _) => vec![*t],
+        Instr::Block(skip) => vec![pc + 1, pc + 1 + skip],
+        Instr::Restart(..) => vec![0],
+        Instr::Repeat { skip, .. } => vec![pc + 1, pc + 1 + skip],
+        Instr::Ret(_) => conts[pc].into_iter().collect(),
         instr => {
             let mut out = Vec::new();
             if !instr.last() {
@@ -719,7 +784,7 @@ fn follows(code: &[Instr], pc: usize) -> Vec<usize> {
 fn pushes(instr: &Instr) -> bool {
     !instr.last()
         && instr.fail().is_none()
-        && !matches!(instr, Instr::Jump(_) | Instr::Enter { .. } | Instr::Leave | Instr::Again(..))
+        && !matches!(instr, Instr::Block(_) | Instr::Repeat { .. })
 }
 
 /// How many locals there are before each instruction, if the code agrees
@@ -741,8 +806,9 @@ fn heights(code: &[Instr], start: usize) -> Option<Vec<usize>> {
         let Some(here) = h[pc] else { continue };
         let instr = &code[pc];
         let ok = match instr {
-            Instr::Jump(t) => *t <= n && set(&mut h, *t, here),
-            Instr::Again(t, keep) => *t <= n && *keep <= here && set(&mut h, *t, *keep),
+            Instr::Block(skip) => pc + 1 + skip <= n && set(&mut h, pc + 1, here) && set(&mut h, pc + 1 + skip, here + 1),
+            Instr::Restart(args, caps) => set(&mut h, 0, args.len() + caps),
+            Instr::Repeat { skip, .. } => pc + 1 + skip <= n && set(&mut h, pc + 1, here) && set(&mut h, pc + 1 + skip, here + 1),
             _ => {
                 let through = instr.last() || set(&mut h, pc + 1, here + usize::from(pushes(instr)));
                 through && instr.fail().is_none_or(|t| t <= n && set(&mut h, t, here))
@@ -778,14 +844,6 @@ impl Locals {
 /// number of locals the code starts with is known, so is the local each
 /// instruction makes, and a local is not read before it is made.
 fn read_from(code: &mut [Instr], start: Option<usize>) -> Vec<Locals> {
-    read_from_but(code, start, |_| false)
-}
-
-/// The same, where an instruction `idle` says gives what nothing needs
-/// reads nothing if nothing reads what it gives: what such instructions read
-/// only for each other is not read. (So what a sweep takes away is found in
-/// one go, not one layer of them at a time.)
-fn read_from_but(code: &mut [Instr], start: Option<usize>, idle: impl Fn(&Instr) -> bool) -> Vec<Locals> {
     let n = code.len();
     let made: Vec<Option<usize>> = match start.and_then(|s| heights(code, s)) {
         Some(h) => (0..n).map(|pc| (pushes(&code[pc]) && h[pc] != usize::MAX).then_some(h[pc])).collect(),
@@ -804,7 +862,8 @@ fn read_from_but(code: &mut [Instr], start: Option<usize>, idle: impl Fn(&Instr)
         .collect();
     let most = reads.iter().flatten().copied().max().unwrap_or(0);
     let words = most / 64 + 1;
-    let nexts: Vec<Vec<usize>> = (0..n).map(|pc| follows(code, pc).into_iter().filter(|&x| x <= n).collect()).collect();
+    let conts = block_conts(code);
+    let nexts: Vec<Vec<usize>> = (0..n).map(|pc| follows(code, &conts, pc).into_iter().filter(|&x| x <= n).collect()).collect();
     let mut from: Vec<Locals> = vec![Locals::new(words); n + 1];
     // (One set worked in, swapped in where it differs: no allocation per
     // instruction.)
@@ -819,16 +878,13 @@ fn read_from_but(code: &mut [Instr], start: Option<usize>, idle: impl Fn(&Instr)
                 }
             }
             // (What this instruction makes is not read before it.)
-            let needed = made[pc].is_none_or(|m| here.contains(m));
             if let Some(m) = made[pc] {
                 if let Some(w) = here.0.get_mut(m / 64) {
                     *w &= !(1 << (m % 64));
                 }
             }
-            if needed || !idle(&code[pc]) {
-                for &i in &reads[pc] {
-                    here.insert(i);
-                }
+            for &i in &reads[pc] {
+                here.insert(i);
             }
             if here != from[pc] {
                 std::mem::swap(&mut here, &mut from[pc]);
@@ -846,9 +902,10 @@ fn mark_takes(code: &mut [Instr], start: Option<usize>) {
     let from = read_from(code, start);
     let n = code.len();
     let words = from.first().map_or(1, |l| l.0.len());
+    let conts = block_conts(code);
     for pc in 0..n {
         let mut after = Locals::new(words);
-        for next in follows(code, pc) {
+        for next in follows(code, &conts, pc) {
             if next <= n {
                 for (w, o) in after.0.iter_mut().zip(from[next].0.iter()) {
                     *w |= *o;
@@ -924,11 +981,11 @@ fn place_statics(statics: &[Vec<u8>]) -> Vec<usize> {
         .collect()
 }
 
-fn decode(bytes: &[u8], rewrite: bool) -> Decoded<Program> {
+fn decode(bytes: &[u8]) -> Decoded<Program> {
     if bytes.len() < 5 || &bytes[..4] != b"GLBC" {
         return Err("not a Glorious bytecode file".into());
     }
-    if bytes[4] != 11 {
+    if bytes[4] != 12 {
         return Err(format!("unsupported bytecode version {}", bytes[4]));
     }
     let mut r = Reader { bytes, pos: 5, lays: None };
@@ -952,9 +1009,6 @@ fn decode(bytes: &[u8], rewrite: bool) -> Decoded<Program> {
     let statics: Vec<Vec<u8>> = r.list(|r: &mut Reader| r.list(|r: &mut Reader| Ok(r.nat()? as u8)))?;
     let static_at = place_statics(&statics);
     lays.push(vec![(0, r.list(Reader::laid)?)]);
-    for code in &mut codes {
-        mark_takes(code, None);
-    }
     // What follows the program, if anything does: how many locals each
     // function starts with, and one more, or zero where that is not known.
     let mut starts = vec![None; codes.len()];
@@ -970,12 +1024,14 @@ fn decode(bytes: &[u8], rewrite: bool) -> Decoded<Program> {
     if r.pos != bytes.len() {
         return Err("trailing bytes after the program".into());
     }
-    let main = codes.len() - 1;
-    let mut program = Program { names, fn_names, codes, starts, main, drops, statics, static_at, lays, boxes };
-    if rewrite {
-        opt::optimise(&mut program);
+    // (Each reading of a local nothing reads afterwards a move: where how
+    // many locals a function starts with is known, each one made is known
+    // too, and is not read before it is.)
+    for (code, start) in codes.iter_mut().zip(&starts) {
+        mark_takes(code, *start);
     }
-    Ok(program)
+    let main = codes.len() - 1;
+    Ok(Program { names, fn_names, codes, starts, main, drops, statics, static_at, lays, boxes })
 }
 
 // ---------------------------------------------------------------- machine
@@ -1018,13 +1074,19 @@ enum Frame {
     /// Below this, a foreign function is waiting for what it called to give
     /// a value. Nothing passes it but that value: no effect, no exit.
     Boundary,
+    /// Where a block's value goes (`Instr::Block`): on at `pc` of the same
+    /// code, the locals back to `keep` and the value after them.
+    Block { pc: usize, keep: usize },
+    /// An installed handler a loop runs under (`Instr::Repeat`): what is
+    /// delivered to it runs `code` from `pc` again, the locals back to `keep`.
+    Loop { id: u64, handler: Rc<Handler>, code: usize, pc: usize, keep: usize },
 }
 
 impl Frame {
     fn is_target(&self, target: Target) -> bool {
         match (self, target) {
             (Frame::Label(id), Target::Label(wanted)) => *id == wanted,
-            (Frame::Handler { id, .. }, Target::Handler(wanted)) => *id == wanted,
+            (Frame::Handler { id, .. } | Frame::Loop { id, .. }, Target::Handler(wanted)) => *id == wanted,
             _ => false,
         }
     }
@@ -1538,6 +1600,21 @@ impl Vm {
                 Some(Frame::Yield(w)) => v = w,
                 Some(Frame::Exit { target, after }) => return self.leave(target, after),
                 Some(Frame::Boundary) => return Err(Stop::Back(v)),
+                Some(Frame::Block { pc, keep }) => {
+                    self.locals.truncate(keep);
+                    self.locals.push(v);
+                    self.pc = pc;
+                    return Ok(());
+                }
+                Some(Frame::Loop { id, handler, code, pc, keep }) => {
+                    // (A round given back: the next, under the same handler.)
+                    drop(v);
+                    self.frames.push(Frame::Loop { id, handler, code, pc, keep });
+                    self.locals.truncate(keep);
+                    self.code = code;
+                    self.pc = pc;
+                    return Ok(());
+                }
             }
         }
     }
@@ -1729,7 +1806,7 @@ impl Vm {
             if matches!(frame, Frame::Boundary) {
                 break;
             }
-            if let Frame::Handler { id, handler } = frame {
+            if let Frame::Handler { id, handler } | Frame::Loop { id, handler, .. } = frame {
                 if let Some(&(_, arm)) = handler.ops.iter().find(|(o, _)| *o == op) {
                     return Ok((at, *id, Rc::clone(handler), arm));
                 }
@@ -2025,32 +2102,36 @@ impl Vm {
                 let given = self.atoms(given)?;
                 self.call_fn(*f, &[], given)
             }
-            Instr::Jump(t) => {
-                self.pc = *t;
+            Instr::Stuck => wrong(),
+            Instr::Block(skip) => {
+                self.frames.push(Frame::Block { pc: self.pc + 1 + skip, keep: self.locals.len() });
+                self.pc += 1;
                 Ok(())
             }
-            Instr::Stuck => wrong(),
-            Instr::Enter { ret, ops, caps } => {
+            Instr::Repeat { ret, ops, caps, skip } => {
                 let caps = self.atoms(caps)?;
                 let handler = Rc::new(Handler { ret: *ret, ops: ops.clone(), caps });
                 let id = self.labels;
                 self.labels += 1;
-                self.frames.push(Frame::Handler { id, handler });
+                // (Where what an arm gives is given back from: these locals
+                // as they are, kept.)
+                self.frames.push(Frame::Ret { code: self.code, pc: self.pc + 1 + skip, locals: self.locals.clone() });
+                self.frames.push(Frame::Loop { id, handler, code: self.code, pc: self.pc + 1, keep: self.locals.len() });
                 self.pc += 1;
                 Ok(())
             }
-            Instr::Again(to, keep) => {
-                self.locals.truncate(*keep);
-                self.pc = *to;
+            Instr::Restart(args, caps) => {
+                let vals = self.atoms(args)?;
+                let n = vals.len();
+                let keep = n + caps;
+                // (The captures stay where they are, after what it is given.)
+                for (i, v) in vals.into_iter().enumerate() {
+                    self.locals[i] = v;
+                }
+                self.locals.truncate(keep);
+                self.pc = 0;
                 Ok(())
             }
-            Instr::Leave => match self.frames.pop() {
-                Some(Frame::Handler { .. }) => {
-                    self.pc += 1;
-                    Ok(())
-                }
-                _ => wrong(),
-            },
             Instr::Ret(a) => {
                 let v = self.atom(a)?;
                 self.deliver(v)
@@ -2839,8 +2920,7 @@ pub fn cli_main() -> ExitCode {
             let mut vm = machine(program, input);
             return ExitCode::from(finish(&mut vm));
         }
-        let rewrite = std::env::var("GLORIOUS_OPT").as_deref() != Ok("0");
-        let program = match decode(&bytes, rewrite) {
+        let program = match decode(&bytes) {
             Ok(program) => program,
             Err(e) => {
                 eprintln!("{e}");
@@ -2852,7 +2932,6 @@ pub fn cli_main() -> ExitCode {
     }
     let mut bundling = false;
     let mut dump = false;
-    let mut rewrite = std::env::var("GLORIOUS_OPT").as_deref() != Ok("0");
     while let Some(first) = args.first() {
         match first.as_str() {
             // (The interpreter is the one engine here: native code is built by
@@ -2860,13 +2939,12 @@ pub fn cli_main() -> ExitCode {
             "--backend=interp" => {}
             "--bundle" => bundling = true,
             "--dump" => dump = true,
-            "--no-opt" => rewrite = false,
             _ => break,
         }
         args.remove(0);
     }
     let Some((path, rest)) = args.split_first() else {
-        eprintln!("usage: glorious-vm [--no-opt] [--dump] FILE [INPUT...]\n       glorious-vm --bundle FILE OUT");
+        eprintln!("usage: glorious-vm [--dump] FILE [INPUT...]\n       glorious-vm --bundle FILE OUT");
         return ExitCode::from(64);
     };
     // (What follows the file is the program's input, or where to write.)
@@ -2892,7 +2970,7 @@ pub fn cli_main() -> ExitCode {
             return ExitCode::from(64);
         };
         // Loaded here, once, not each time it starts.
-        let program = match decode(&bytes, rewrite) {
+        let program = match decode(&bytes) {
             Ok(program) => program,
             Err(e) => {
                 eprintln!("{path}: {e}");
@@ -2907,7 +2985,7 @@ pub fn cli_main() -> ExitCode {
             }
         };
     }
-    let program = match decode(&bytes, rewrite) {
+    let program = match decode(&bytes) {
         Ok(program) => program,
         Err(e) => {
             eprintln!("{path}: {e}");
@@ -2929,5 +3007,4 @@ pub fn cli_main() -> ExitCode {
 }
 
 mod image;
-mod opt;
 mod rt3;

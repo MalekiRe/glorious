@@ -566,6 +566,7 @@ partial def firstRef (i : Nat) (tm : Tm) : String :=
   let some_ := fun (as : List Atom) => as.any is
   match tm with
   | .ret a => if is a then "returned" else "unused"
+  | .case .. | .caseTail .. | .repeat .. => "in a block"
   | .let_ rhs b => match rhs with
     | .atom a => if is a then "copied" else firstRef i b
     | .construct _ as => if some_ as then "stored" else firstRef i b
@@ -863,6 +864,8 @@ partial def go (env : Env) (depth : Nat) (f c : Nat) (w : W) (tm : Tm) : W × Op
     | _ => w.atomTy a)
   | .tail g _ => (w, (w.atomTy g).bind retOf)
   | .raise .. => (w, some .never)
+  -- (Blocks are made after the types are found, `Core.Blocks`.)
+  | .case .. | .caseTail .. | .repeat .. => (w, none)
   | .labelTail thunk | .guardTail _ thunk | .cellTail _ thunk | .cellTailL _ _ thunk => (w, (w.atomTy thunk).bind retOf)
   | .handleTail ret ops caps thunk =>
     let w := match caps.mapM w.atomTy with

@@ -31,6 +31,8 @@ inductive Pat where
   | ctor (tag : Nat) (args : List Pat)
   deriving Hashable, BEq
 
+mutual
+
 /-- A Core computation. Each binding form appends its result to the environment. -/
 inductive Tm where
   /-- Return a value to the caller. -/
@@ -92,10 +94,24 @@ inductive Tm where
   | mem (op : MemOp) (args : List Atom) (body : Tm)
   /-- Ask the host to perform operation `id` and bind its result. -/
   | host (id : Nat) (args : List Atom) (body : Tm)
+  /-- A block: the first of `clauses` whose patterns match `args` runs in
+  this environment, what its patterns bind after it, and what it gives back
+  is bound. A function named at one place only, written where it is called
+  (`Core.Blocks`): no closure made, no activation of its own. -/
+  | case (args : List Atom) (clauses : List Clause) (body : Tm)
+  /-- `case` whose result is the result of the current activation. -/
+  | caseTail (args : List Atom) (clauses : List Clause)
+  /-- A loop under a handler, as the activation's last: the handler
+  installed (`ret`, `ops`, `captures`, as `handleTail`'s), then `body` run
+  in this environment, and run again each time it gives a value, the
+  handler kept. Made only where `ret` would install the same handler around
+  the same computation (`Core.Program.loops`): what runs is what would. -/
+  | repeat (ret : Nat) (ops : List (Nat × Nat)) (captures : List Atom) (body : Tm)
   deriving Hashable, BEq
 
 /-- One clause of a callable: one pattern per argument, and a body. The body
-runs in the environment `arguments ++ captures ++ pattern bindings`. -/
+runs in the environment `arguments ++ captures ++ pattern bindings`; a
+block's (`Tm.case`), in the environment it is in `++ pattern bindings`. -/
 structure Clause where
   pats : List Pat
   body : Tm
@@ -107,6 +123,8 @@ structure Clause where
   reference or box can a value of it hold one (`Lower.reachesCallable`). -/
   plain : Array Bool := #[]
   deriving Hashable, BEq
+
+end
 
 /-- The layouts of what a function lowered at its signature is made with,
 given, and gives: what code for it is called with. -/
@@ -169,6 +187,18 @@ partial def Program.internStatics (p : Program) : Program := Id.run do
     | .lend u r thunk pre post body => let (b, t) := go table body; (.lend u r thunk pre post b, t)
     | .mem op args body => let (b, t) := go table body; (.mem op args b, t)
     | .host id args body => let (b, t) := go table body; (.host id args b, t)
+    | .case args cs body =>
+      let (cs, table) := cs.foldl (fun (acc, table) c =>
+        let (b, t) := go table c.body
+        (acc ++ [{ c with body := b }], t)) ([], table)
+      let (b, t) := go table body
+      (.case args cs b, t)
+    | .caseTail args cs =>
+      let (cs, table) := cs.foldl (fun (acc, table) c =>
+        let (b, t) := go table c.body
+        (acc ++ [{ c with body := b }], t)) ([], table)
+      (.caseTail args cs, table)
+    | .repeat r ops cs body => let (b, t) := go table body; (.repeat r ops cs b, t)
     | tm => (tm, table)
   let mut fns : Array Fn := #[]
   for F in p.fns do
@@ -182,7 +212,7 @@ partial def Program.internStatics (p : Program) : Program := Id.run do
   pure { p with fns, main, statics := t }
 
 /-- The functions a computation uses, each made `f` of itself. -/
-def Tm.mapFns (f : Nat → Nat) : Tm → Tm
+partial def Tm.mapFns (f : Nat → Nat) : Tm → Tm
   | .let_ (.closure fn cs) b => .let_ (.closure (f fn) cs) (b.mapFns f)
   | .let_ r b => .let_ r (b.mapFns f)
   | .handle back ops cs t b => .handle (f back) (ops.map fun (o, g) => (o, f g)) cs t (b.mapFns f)
@@ -197,11 +227,14 @@ def Tm.mapFns (f : Nat → Nat) : Tm → Tm
   | .lend u r t pre post b => .lend u r t pre post (b.mapFns f)
   | .mem op as b => .mem op as (b.mapFns f)
   | .host id as b => .host id as (b.mapFns f)
+  | .case as cs b => .case as (cs.map fun c => { c with body := c.body.mapFns f }) (b.mapFns f)
+  | .caseTail as cs => .caseTail as (cs.map fun c => { c with body := c.body.mapFns f })
+  | .repeat back ops cs b => .repeat (f back) (ops.map fun (o, g) => (o, f g)) cs (b.mapFns f)
   | t => t
 
 /-- The blocks of bytes a computation names (`MemOp.staticAt`), each made
 `f` of itself. -/
-def Tm.mapStatics (f : Int → Int) : Tm → Tm
+partial def Tm.mapStatics (f : Int → Int) : Tm → Tm
   | .mem .staticAt [.int i] b => .mem .staticAt [.int (f i)] (b.mapStatics f)
   | .let_ r b => .let_ r (b.mapStatics f)
   | .handle back ops cs t b => .handle back ops cs t (b.mapStatics f)
@@ -215,6 +248,9 @@ def Tm.mapStatics (f : Int → Int) : Tm → Tm
   | .lend u r t pre post b => .lend u r t pre post (b.mapStatics f)
   | .mem op as b => .mem op as (b.mapStatics f)
   | .host id as b => .host id as (b.mapStatics f)
+  | .case as cs b => .case as (cs.map fun c => { c with body := c.body.mapStatics f }) (b.mapStatics f)
+  | .caseTail as cs => .caseTail as (cs.map fun c => { c with body := c.body.mapStatics f })
+  | .repeat back ops cs b => .repeat back ops cs (b.mapStatics f)
   | t => t
 
 /-- The functions a computation names, in order. -/
@@ -236,6 +272,9 @@ partial def Tm.fnRefs : Tm → List Nat
   | .guard _ _ body => body.fnRefs
   | .guardTail _ _ => []
   | .cancel _ body | .mem _ _ body | .host _ _ body => body.fnRefs
+  | .case _ cs body => cs.flatMap (·.body.fnRefs) ++ body.fnRefs
+  | .caseTail _ cs => cs.flatMap (·.body.fnRefs)
+  | .repeat back ops _ body => back :: ops.map (·.2) ++ body.fnRefs
 
 /-- Each function as another compile of the program knows it, wherever it
 stands there: by its name and which of those of the name it is; a closure,

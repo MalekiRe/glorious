@@ -76,19 +76,25 @@ inductive Frame where
   /-- An exit in progress. A cleanup was running above this frame; whatever it
   delivers is discarded and the exit continues towards its target. -/
   | exit (target : Target) (after : After)
+  /-- An installed handler that a loop runs under (`Tm.repeat`): what is
+  delivered to it runs `body` again in `env`, the handler kept. A
+  continuation that captured it puts back the handler it is. -/
+  | loop (id : Nat) (h : Handler) (env : Env) (body : Tm)
 
 def Frame.asHandler : Frame → Option (Nat × Handler)
   | .handler id h => some (id, h)
+  | .loop id h _ _ => some (id, h)
   | .call _ _ | .label _ | .guard _ _ | .cell _ | .lend _ _ _ | .yield _ | .exit _ _ => none
 
 def Frame.asLabel : Frame → Option Nat
   | .label id => some id
-  | .call _ _ | .handler _ _ | .guard _ _ | .cell _ | .lend _ _ _ | .yield _ | .exit _ _ => none
+  | .call _ _ | .handler _ _ | .guard _ _ | .cell _ | .lend _ _ _ | .yield _ | .exit _ _ | .loop .. => none
 
 /-- Is this frame what an exit is heading for? -/
 def Frame.isTarget : Frame → Target → Bool
   | .label id, .label id' => id == id'
   | .handler id _, .handler id' => id == id'
+  | .loop id _ _ _, .handler id' => id == id'
   | _, _ => false
 
 structure State where
@@ -131,6 +137,8 @@ def deliver (p : Program) : Value → List Frame → Store Frame → Step State 
   | v, .lend _ _ _ :: stack, store => deliver p v stack store
   | _, .yield w :: stack, store => deliver p w stack store
   | _, .exit target after :: stack, store => leave p target after stack store
+  -- (A loop's round given back: the next, under the same handler.)
+  | _, .loop id h env body :: stack, store => .next ⟨body, env, .loop id h env body :: stack, store⟩
 
 /--
 Leave for `target`, abandoning the frames on the way. Each cleanup among them
@@ -318,6 +326,28 @@ def step (p : Program) (s : State) : Step State Value :=
       | some (r, store) => .next ⟨body, env ++ [r], stack, store⟩
   -- A host operation is a step of the program in its world; see `stepIO`.
   | .host _ _ _ => .stuck
+  | .repeat ret ops captures body =>
+    match evalAtoms s.env captures with
+    | none => .stuck
+    | some caps =>
+      .next ⟨body, s.env, .loop s.store.labels ⟨ret, ops, caps⟩ s.env body :: s.stack,
+        { s.store with labels := s.store.labels + 1 }⟩
+  -- A block runs in this environment, what its clause's patterns bind after
+  -- it; what it gives is bound as a call's result is.
+  | .case args clauses body =>
+    match evalAtoms s.env args with
+    | none => .stuck
+    | some vs =>
+      match selectClause clauses vs with
+      | some (cb, bs) => .next ⟨cb, s.env ++ bs, .call s.env body :: s.stack, s.store⟩
+      | none => .stuck
+  | .caseTail args clauses =>
+    match evalAtoms s.env args with
+    | none => .stuck
+    | some vs =>
+      match selectClause clauses vs with
+      | some (cb, bs) => .next ⟨cb, s.env ++ bs, s.stack, s.store⟩
+      | none => .stuck
 
 def init (p : Program) : State := ⟨p.main, [], [], { conts := [], labels := 0, cells := #[], mem := .withStatics p.statics }⟩
 

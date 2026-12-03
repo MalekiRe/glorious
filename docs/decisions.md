@@ -9460,3 +9460,67 @@ its LLVM 283 MB to 327: functions given blocks are bigger in place than
 their copies are, where a function they are in has several copies; its
 budget in `bench/compile.sh` is 90 s. (Without the rule and with the 6
 dropped, sort took 41 ms and words 105.)
+
+## Blocks, direct calls and loops on Core; the VM's optimizer gone
+
+Core has a block now: `Tm.case args clauses body` runs the first clause
+whose patterns match `args` in this environment (what its patterns bind
+after it) and binds what it gives, as a call's result is; `Tm.caseTail`
+gives it as the activation's (`Core.Semantics.step`). And a loop under a
+handler: `Tm.repeat ret ops caps body` installs the handler and runs `body`
+in this environment, again each time it gives a value, the handler kept
+(`Frame.loop`; a continuation that captured it puts back the plain handler,
+whose completion does the same the slow way).
+
+What the machines run is made by passes on lowered Core
+(`Program.forMachines`; the native writer does its own, by the same rule):
+
+- `Program.loops`: a function that is a handler around a computation as
+  its last, whose completion calls the function again with what it was
+  given, so installs the same handler around the same computation, is that
+  loop: the computation written in place under `repeat`. Nothing knows a
+  function by name; the library's `loop` is one such.
+- `Program.blocks`: each call of a known closure written in place where the
+  native writer writes one (a block, a function given one, where all it is
+  in is written once; nothing on a cycle of naming twice, nor deeper than
+  30), and a function of at most 12 terms, not within another so written
+  (it could go on doubling): the machines have no LLVM after them. Numbers
+  it is given made locals first (`numbered`). Its clauses renumbered into
+  this environment (`Tm.rename`), their layouts after its. A block whose
+  clause tests nothing is straight code (`Tm.flat`); a closure nothing reads
+  is not made (`Tm.unmade`). In a block whose value is gone on with nothing
+  ends the activation (`untail`). A call whose value is given back at once
+  is not made a last call: `tail` is explicit (check 7).
+- `Tm.simplify`: a block given what was built here goes to the clause that
+  matches, taking apart what it tests (then straight code); a block whose
+  value a block takes apart at once, each of its clauses giving back what
+  it builds, has the second at the end of each of its clauses (where it is
+  then known); a copy is what it copies; a value made that nothing reads is
+  not made (each taken out, the locals after one lower).
+- The bytecode compiler: a call of a closure known where it is called is a
+  call of its function (`callFn`, `tailFn`; a closure only called is not
+  made), and a function's last call of itself with the captures it has goes
+  back to its start (`again`).
+
+Bytecode format 12: `enter` (a block; VM `Instr::Block`, which keeps the
+activation's locals, so nothing in its clauses may end the activation),
+`wrong`, `callFn`, `tailFn`, `again` (VM `Restart`), `repeat` (a return
+frame for what an arm gives, then the handler; VM `Frame::Loop`). The VM's
+control flow knows blocks and loops (`block_conts`); which readings are
+moves is worked out knowing how many locals each function starts with.
+
+The VM's optimizer (`opt.rs`, unproven, checked only by running with and
+without it) is gone, with its own instructions (`Jump`, `Enter`, `Leave`,
+`Again`) and `--no-opt`: what the machines run is made on Core, where the
+Core machine and the Lean bytecode machine are checked against each other
+on every test program, and against Core as written (`glorious check`).
+
+Tried and not kept: copies of functions for the closures they are given,
+on Core (loop 96 s to 140: each copy makes its closures again each time it
+is entered, every round of a loop); `loop` in the library running its body
+again by a tail call under one handler (natively 45 ms to 440, the VM no
+faster).
+
+The VM, ms, with the optimizer before all this, then without it now: fib
+8,402 to 7,289, loop 69,831 to 45,991, sort 107,101 to 65,559. Fleet's
+build for the VM from nothing 9.2 s to 11.7 (the passes), kept 0.2 to 0.8.

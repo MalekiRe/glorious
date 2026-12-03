@@ -175,6 +175,7 @@ def handlerFns (C : Types) (Γ : Env) (ret : Nat) (ops : List (Nat × Nat))
 the types have for it; each use of a function asked (`Ask`). -/
 partial def lowerTm (C : Types) (ε : Row) : Env → Tm → List Hint → LT Tm
   | Γ, .ret a, _ => do ended Γ; pure (.ret a)
+  | _, .case .., _ | _, .caseTail .., _ | _, .repeat .., _ => throw "a block before blocks are made (`Core.Blocks`)"
   | Γ, .let_ rhs body, h :: hs => do
     let (σ, ts) ← match h with
       | .ty σ => pure (σ, [])

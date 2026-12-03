@@ -1085,8 +1085,10 @@ def showOutcome {σ : Type} (names : Array String) : Step σ Result → String
 wrote followed by its value, or what went wrong; both, if they disagree. -/
 def evalCompiled (c : Compiled) (input : List Int := []) (fuel : Nat := 200000) (vmScale : Nat := 20) : String :=
   let bytecode := compile c.core
+  -- (Core run with its blocks written in place, as the bytecode is.)
+  let core := c.core.forMachines
   let onCore := showOutcome c.ctorNames
-    (Machine.exec (Core.stepIO c.core) fuel (Core.initIO c.core input))
+    (Machine.exec (Core.stepIO core) fuel (Core.initIO core input))
   let onVm := showOutcome c.ctorNames
     (Machine.exec (Bytecode.stepIO bytecode) (fuel * vmScale) (Bytecode.initIO bytecode input))
   -- (A program the Core machine does not finish in its steps, and bytecode
@@ -1110,6 +1112,9 @@ partial def tmHas (t sub : Core.Tm) : Bool :=
   t == sub || match t with
     | .let_ _ b | .call _ _ b | .handle _ _ _ _ b | .perform _ _ b | .label _ b | .guard _ _ b
     | .cancel _ b | .cell _ _ b | .cellL _ _ _ b | .lend _ _ _ _ _ b | .mem _ _ b | .host _ _ b => tmHas b sub
+    | .case _ cs b => cs.any (tmHas ·.body sub) || tmHas b sub
+    | .caseTail _ cs => cs.any (tmHas ·.body sub)
+    | .repeat _ _ _ b => tmHas b sub
     | _ => false
 
 /-- Why a Core configuration has no next step, in the program's own terms. This
@@ -1194,6 +1199,11 @@ def explainStuck (c : Compiled) (cfg : Core.Config) : String :=
   | .guard _ thunk _ | .guardTail _ thunk => applied thunk (some [])
   | .raise op _ | .perform op _ _ => performed op
   | .cancel _ _ => "`cancel` is applied to something that is not a usable resumption"
+  | .case args _ _ | .caseTail args _ =>
+    match evalAtoms s.env args with
+    | some vs => s!"no clause of a block matches ({shown vs})"
+    | none => unbound
+  | .repeat .. => unbound
   | .cell _ thunk _ | .cellTail _ thunk => applied thunk (some [.ref s.store.cells.size 0 []])
   | .cellL l init _ _ | .cellTailL l init _ =>
     let v := (init.eval s.env).map (showValue c.ctorNames) |>.getD "?"

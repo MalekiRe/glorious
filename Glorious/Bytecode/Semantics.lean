@@ -33,19 +33,24 @@ inductive Frame where
   /-- An exit in progress. A cleanup was running above this frame; whatever it
   delivers is discarded and the exit continues towards its target. -/
   | exit (target : Target) (after : After)
+  /-- An installed handler a loop runs under (`Instr.repeat`): what is
+  delivered to it runs the loop's code from `pc` again with `locals`. -/
+  | loop (id : Nat) (h : Handler) (code : Code) (pc : Nat) (locals : Env)
 
 def Frame.asHandler : Frame → Option (Nat × Handler)
   | .handler id h => some (id, h)
+  | .loop id h _ _ _ => some (id, h)
   | .ret _ _ _ | .label _ | .guard _ _ | .cell _ | .yield _ | .exit _ _ => none
 
 def Frame.asLabel : Frame → Option Nat
   | .label id => some id
-  | .ret _ _ _ | .handler _ _ | .guard _ _ | .cell _ | .yield _ | .exit _ _ => none
+  | .ret _ _ _ | .handler _ _ | .guard _ _ | .cell _ | .yield _ | .exit _ _ | .loop .. => none
 
 /-- Is this frame what an exit is heading for? -/
 def Frame.isTarget : Frame → Target → Bool
   | .label id, .label id' => id == id'
   | .handler id _, .handler id' => id == id'
+  | .loop id .., .handler id' => id == id'
   | _, _ => false
 
 structure State where
@@ -84,6 +89,9 @@ def deliver (p : Program) : Value → List Frame → Store Frame → Step State 
   | v, .cell a :: frames, store => deliver p v frames (store.release a)
   | _, .yield w :: frames, store => deliver p w frames store
   | _, .exit target after :: frames, store => leave p target after frames store
+  -- (A loop's round given back: the next, under the same handler.)
+  | _, .loop id h code pc locals :: frames, store =>
+    .next ⟨code, pc, locals, .loop id h code pc locals :: frames, store⟩
 
 /--
 Leave for `target`, abandoning the frames on the way. Each cleanup among them
@@ -186,6 +194,30 @@ def step (p : Program) (s : State) : Step State Value :=
     | none => .stuck
     | some v =>
       .next ⟨s.code, if v.isInt n then s.pc + 1 else fail, s.locals, s.frames, s.store⟩
+  -- A block's clauses run in these locals; what it gives goes on after them.
+  | some (.enter skip) =>
+    .next ⟨s.code, s.pc + 1, s.locals, .ret s.code (s.pc + 1 + skip) s.locals :: s.frames, s.store⟩
+  | some .wrong => .stuck
+  | some (.repeat ret ops captures skip) =>
+    match evalAtoms s.locals captures with
+    | none => .stuck
+    | some caps =>
+      .next ⟨s.code, s.pc + 1, s.locals,
+        .loop s.store.labels ⟨ret, ops, caps⟩ s.code (s.pc + 1) s.locals
+          :: .ret s.code (s.pc + 1 + skip) s.locals :: s.frames,
+        { s.store with labels := s.store.labels + 1 }⟩
+  | some (.callFn fn args) =>
+    match evalAtoms s.locals args with
+    | none => .stuck
+    | some vs => callFn p fn [] vs (.ret s.code (s.pc + 1) s.locals :: s.frames) s.store
+  | some (.again args caps) =>
+    match evalAtoms s.locals args with
+    | none => .stuck
+    | some vs => .next ⟨s.code, 0, vs ++ (s.locals.drop args.length).take caps, s.frames, s.store⟩
+  | some (.tailFn fn args) =>
+    match evalAtoms s.locals args with
+    | none => .stuck
+    | some vs => callFn p fn [] vs s.frames s.store
   | some (.handleTail ret ops captures thunk) =>
     match evalAtoms s.locals captures, evalCall s.locals thunk [] with
     | some caps, some c =>

@@ -1,8 +1,7 @@
 #!/bin/sh
-# Run every test program on the VM, rewritten when it is loaded and built
-# ahead of time (`--bundle`), and say which differ from the interpreter
-# running the bytecode as it was written. (Native code is checked by
-# `check-native.sh`.) Run from the repository's root after `lake build
+# Run every test program on the VM, and built ahead of time (`--bundle`),
+# and say which differ. (Native code is checked by `check-native.sh`; the
+# machines against each other and Core by `glorious selftest`.) Run from the repository's root after `lake build
 # glorious` and `cargo build --release` in `vm`.
 set -eu
 root=$(pwd)
@@ -36,10 +35,7 @@ one_run() {
     stem=$2
     input=$3
     # shellcheck disable=SC2086
-    want=$("$vm" --no-opt "$gbc" $input 2>&1; echo "exit $?")
-    # shellcheck disable=SC2086
-    got=$("$vm" "$gbc" $input 2>&1; echo "exit $?")
-    [ "$got" = "$want" ] || echo "$gbc: rewritten when loaded, differs"
+    want=$("$vm" "$gbc" $input 2>&1; echo "exit $?")
     # Built ahead of time: loaded once, into an executable.
     if "$vm" --bundle "$gbc" "$stem.aot" 2> "$stem.err"; then
         # shellcheck disable=SC2086
@@ -59,4 +55,4 @@ for gbc in "$dir"/*.gbc; do
     [ $((count % 16)) -eq 0 ] && wait
 done
 wait
-echo "$count programs on the interpreter, rewritten when loaded and ahead of time"
+echo "$count programs on the interpreter and built ahead of time"

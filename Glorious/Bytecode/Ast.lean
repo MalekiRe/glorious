@@ -62,6 +62,25 @@ inductive Instr where
   | testCtor (pl : Place) (tag arity : Nat) (fail : Nat)
   /-- Fall through if the place holds the integer `n`; otherwise jump to `fail`. -/
   | testInt (pl : Place) (n : Int) (fail : Nat)
+  /-- A block (`Core.Tm.case`): push a return frame that goes on after the
+  next `skip` instructions, with these locals, and go on with the next: the
+  block's clauses, laid out as a function's are. -/
+  | enter (skip : Nat)
+  /-- Where a test fails in a block's last clause: no clause matched. -/
+  | wrong
+  /-- A call of a closure known where it is called (`Compile.compileTm`):
+  its function, given the arguments and then the captures. -/
+  | callFn (fn : Nat) (args : List Atom)
+  /-- `callFn` in the last place. -/
+  | tailFn (fn : Nat) (args : List Atom)
+  /-- The function's own last call of itself, with the captures it has: its
+  locals these and its `caps` captures, and back to its start. -/
+  | again (args : List Atom) (caps : Nat)
+  /-- A loop under a handler (`Core.Tm.repeat`): push a return frame that
+  goes on after the next `skip` instructions (where what an arm gives is
+  given back), then the handler, which runs the next `skip` again with these
+  locals each time they give a value. -/
+  | repeat (ret : Nat) (ops : List (Nat × Nat)) (captures : List Atom) (skip : Nat)
 
 abbrev Code := List Instr
 

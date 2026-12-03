@@ -147,6 +147,12 @@ def instr (ix : Lay → Nat) : Instr → Bytes
   | .cellTailL l init thunk => 21 :: laid ix l ++ atom init ++ atom thunk
   | .lend uniq r thunk pre post =>
     19 :: (if uniq then 1 else 0) :: atom r ++ atom thunk ++ list atom pre ++ list atom post
+  | .enter skip => 22 :: nat skip
+  | .wrong => [23]
+  | .callFn fn args => 24 :: nat fn ++ list atom args
+  | .tailFn fn args => 25 :: nat fn ++ list atom args
+  | .again args caps => 26 :: list atom args ++ nat caps
+  | .repeat ret ops captures skip => 27 :: nat ret ++ list pair ops ++ list atom captures ++ nat skip
 
 def code (ix : Lay → Nat) (c : Code) : Bytes := list (instr ix) c
 
@@ -195,6 +201,6 @@ def string (s : String) : Bytes := list (fun b => [b.toNat]) s.toUTF8.toList
 used to print values, the functions' names (what `host_fn_name` gives),
 and the program. -/
 def file (ctorNames : List String) (p : Program) : Bytes :=
-  [0x47, 0x4C, 0x42, 0x43, 11] ++ list string ctorNames ++ list string p.names.toList ++ program p
+  [0x47, 0x4C, 0x42, 0x43, 12] ++ list string ctorNames ++ list string p.names.toList ++ program p
 
 end Glorious.Bytecode.Encode

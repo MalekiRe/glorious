@@ -1,6 +1,7 @@
 module
 
 public import Glorious.Core.Ast
+public import Glorious.Core.Blocks
 public import Glorious.Bytecode.Encode
 
 /-!
@@ -1095,6 +1096,9 @@ where
     | .lend _ r th pre post body =>
       let (out, held, heldIf, conds) := given known out held heldIf conds n th (pre ++ [r] ++ post)
       go result (n + 1) known out held heldIf conds body
+    -- (Blocks are made for the machines only, `Core.Blocks`; the native
+    -- writer refuses one, `tm`.)
+    | .case args _ _ | .caseTail args _ | .repeat _ _ args _ => (out.insertMany (vars args), held, heldIf, conds)
 
 /-- The locals of a clause that may outlive its frame (`escapes`): what a
 condition is on is not known here. -/
@@ -1307,6 +1311,7 @@ where
         | .cell i _ body | .cellL _ i _ body => ws := ws.insertMany (vars [i]); n := n + 1; t := body
         | .cellTail i _ | .cellTailL _ i _ => ws := ws.insertMany (vars [i]); break
         | .lend _ r th pre post body => ws := given W known ws th (pre ++ [r] ++ post); n := n + 1; t := body
+        | .case args _ _ | .caseTail args _ | .repeat _ _ args _ => ws := ws.insertMany (vars args); break
       pure (ws, alias)
 
 /-! ## Calls -/
@@ -1930,7 +1935,7 @@ def define (lines : Array String) : E Unit :=
   modify fun st => { st with extra := st.extra ++ lines ++ #[""] }
 
 /-- Whether local `j` is read anywhere in a term. -/
-def tmUses (j : Nat) : Tm → Bool
+partial def tmUses (j : Nat) : Tm → Bool
   | .ret a => at_ a
   | .let_ rhs b => rhsUses rhs || tmUses j b
   | .call f as b | .perform _ (f :: as) b => at_ f || as.any at_ || tmUses j b
@@ -1945,6 +1950,9 @@ def tmUses (j : Nat) : Tm → Bool
   | .guardTail c th | .cellTail c th | .cellTailL _ c th => at_ c || at_ th
   | .lend _ r th pre post b => at_ r || at_ th || pre.any at_ || post.any at_ || tmUses j b
   | .mem _ as b | .host _ as b => as.any at_ || tmUses j b
+  | .case as cs b => as.any at_ || cs.any (tmUses j ·.body) || tmUses j b
+  | .caseTail as cs => as.any at_ || cs.any (tmUses j ·.body)
+  | .repeat _ _ cs b => cs.any at_ || tmUses j b
 where
   at_ : Atom → Bool
     | .var i => i == j
@@ -1960,24 +1968,6 @@ def tmSize : Tm → Nat
   | .guard _ _ b | .cancel _ b | .cell _ _ b | .cellL _ _ _ b | .lend _ _ _ _ _ b => 1 + tmSize b
   | _ => 1
 
-/-- How many places of the program name each function: as a closure made,
-a handler's completion or arm. -/
-partial def namedAt (p : Core.Program) : Std.HashMap Nat Nat := Id.run do
-  let mut out : Std.HashMap Nat Nat := {}
-  for F in p.fns do
-    for c in F.clauses do
-      out := go out c.body
-  go out p.main
-where
-  bump (m : Std.HashMap Nat Nat) (f : Nat) : Std.HashMap Nat Nat := m.insert f (m.getD f 0 + 1)
-  go (m : Std.HashMap Nat Nat) : Tm → Std.HashMap Nat Nat
-    | .let_ (.closure f _) b => go (bump m f) b
-    | .handle r ops _ _ b => go (ops.foldl (fun m (_, a) => bump m a) (bump m r)) b
-    | .handleTail r ops _ _ => ops.foldl (fun m (_, a) => bump m a) (bump m r)
-    | .let_ _ b | .call _ _ b | .host _ _ b | .mem _ _ b | .perform _ _ b | .label _ b | .guard _ _ b
-    | .cancel _ b | .cell _ _ b | .cellL _ _ _ b | .lend _ _ _ _ _ b => go m b
-    | _ => m
-
 /-- The functions that make a closure of themselves: each a loop, or one
 round of recursion. -/
 def selfNamed (p : Core.Program) : Std.HashSet Nat := Id.run do
@@ -1986,59 +1976,6 @@ def selfNamed (p : Core.Program) : Std.HashSet Nat := Id.run do
     if F.clauses.any (fun c => (namedAt.go {} c.body).contains fi) then out := out.insert fi
   pure out
 
-/-- The functions on a cycle of naming (one makes a closure of the next):
-those whose writing in place could go on without end. Strongly connected
-components (Tarjan's, without recursion), each of more than one, or one
-that names itself. -/
-def cyclicFns (p : Core.Program) : Std.HashSet Nat := Id.run do
-  let n := p.fns.size
-  let edges : Array (Array Nat) := p.fns.map fun F =>
-    (F.clauses.foldl (fun m c => namedAt.go m c.body) {}).fold (fun a h _ => if h < n then a.push h else a) #[]
-  let mut index : Array (Option Nat) := Array.replicate n none
-  let mut low : Array Nat := Array.replicate n 0
-  let mut onStack : Array Bool := Array.replicate n false
-  let mut stack : Array Nat := #[]
-  let mut next := 0
-  let mut out : Std.HashSet Nat := {}
-  for root in List.range n do
-    if index[root]!.isSome then continue
-    -- (Each frame: a function and how many of its edges are gone through.)
-    let mut work : Array (Nat × Nat) := #[(root, 0)]
-    index := index.set! root (some next)
-    low := low.set! root next
-    next := next + 1
-    stack := stack.push root
-    onStack := onStack.set! root true
-    while !work.isEmpty do
-      let (v, i) := work.back!
-      let es := edges[v]!
-      if h : i < es.size then
-        work := work.set! (work.size - 1) (v, i + 1)
-        let w := es[i]
-        match index[w]! with
-        | none =>
-          index := index.set! w (some next)
-          low := low.set! w next
-          next := next + 1
-          stack := stack.push w
-          onStack := onStack.set! w true
-          work := work.push (w, 0)
-        | some iw => if onStack[w]! then low := low.set! v (min low[v]! iw)
-      else
-        work := work.pop
-        if let some (u, _) := work.back? then low := low.set! u (min low[u]! low[v]!)
-        if low[v]! == index[v]!.getD 0 then
-          let mut comp : Array Nat := #[]
-          let mut going := true
-          while going do
-            let w := stack.back!
-            stack := stack.pop
-            onStack := onStack.set! w false
-            comp := comp.push w
-            going := w != v
-          if comp.size > 1 || edges[v]!.contains v then
-            out := out.insertMany comp
-  pure out
 
 /-- Whether function `g` names `root`, itself or through a block named
 once in it, so many deep. -/
@@ -2343,6 +2280,7 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) : Tm
     | .int _ => pure ()
     tm P F (n + 1) ret out body
   | .cell .. | .cellTail .. => unsupported "a cell not laid out"
+  | .case .. | .caseTail .. | .repeat .. => unsupported "a block (made for the machines only)"
 where
   /-- A scope's value into slot `p`: whether the computation goes on. -/
   intoSlot (body : String → Laid → E Bool) (p : String) (l : Laid) : E Bool := body p l

@@ -1,8 +1,7 @@
-//! A program as it is once loaded: its bytecode rewritten (`opt.rs`), with
-//! which readings are moves, written out so that a program built ahead of
-//! time starts without rewriting it again. The form is the bytecode file's,
-//! with what only a loaded program has: a move (`Atom::Take`, operand tag 2)
-//! and the instructions the rewriting writes (tags from 20).
+//! A program as it is once loaded, with which readings are moves, written
+//! out so that a program built ahead of time starts without working that
+//! out again. The form is the bytecode file's, with what only a loaded
+//! program has: a move (`Atom::Take`, operand tag 2).
 
 use super::*;
 
@@ -307,26 +306,26 @@ fn instr(out: &mut Vec<u8>, i: &Instr) {
             atoms(out, post);
         }
         Instr::CallFn(f, xs) | Instr::TailFn(f, xs) => {
-            out.push(if matches!(i, Instr::CallFn(..)) { 30 } else { 31 });
+            out.push(if matches!(i, Instr::CallFn(..)) { 24 } else { 25 });
             nat(out, *f as u64);
             atoms(out, xs);
         }
-        Instr::Jump(t) => {
-            out.push(32);
-            nat(out, *t as u64);
+        Instr::Stuck => out.push(23),
+        Instr::Block(skip) => {
+            out.push(22);
+            nat(out, *skip as u64);
         }
-        Instr::Stuck => out.push(33),
-        Instr::Enter { ret, ops: o, caps } => {
-            out.push(34);
+        Instr::Repeat { ret, ops: o, caps, skip } => {
+            out.push(27);
             nat(out, *ret as u64);
             ops(out, o);
             atoms(out, caps);
+            nat(out, *skip as u64);
         }
-        Instr::Leave => out.push(35),
-        Instr::Again(to, keep) => {
-            out.push(36);
-            nat(out, *to as u64);
-            nat(out, *keep as u64);
+        Instr::Restart(xs, caps) => {
+            out.push(26);
+            atoms(out, xs);
+            nat(out, *caps as u64);
         }
     }
 }
@@ -378,38 +377,6 @@ pub(crate) fn write(p: &Program) -> Vec<u8> {
     out
 }
 
-impl Reader<'_> {
-    fn loaded_instr(&mut self) -> Decoded<Instr> {
-        let at = self.pos;
-        match self.byte()? {
-            // (After the file's own instructions: a cell at a layout is 20 and 21.)
-            30 | 31 => {
-                let call = self.bytes[at] == 30;
-                let f = self.index()?;
-                let xs = self.atoms()?;
-                Ok(if call { Instr::CallFn(f, xs) } else { Instr::TailFn(f, xs) })
-            }
-            32 => Ok(Instr::Jump(self.index()?)),
-            33 => Ok(Instr::Stuck),
-            34 => {
-                let ret = self.index()?;
-                let ops = self.list(|r| Ok((r.nat()?, r.index()?)))?;
-                let caps = self.atoms()?;
-                Ok(Instr::Enter { ret, ops, caps })
-            }
-            35 => Ok(Instr::Leave),
-            36 => {
-                let to = self.index()?;
-                Ok(Instr::Again(to, self.index()?))
-            }
-            _ => {
-                self.pos = at;
-                self.instr()
-            }
-        }
-    }
-}
-
 /// A loaded program read back.
 pub(crate) fn read(bytes: &[u8]) -> Decoded<Program> {
     if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
@@ -418,7 +385,7 @@ pub(crate) fn read(bytes: &[u8]) -> Decoded<Program> {
     let mut r = Reader { bytes, pos: MAGIC.len(), lays: None };
     let names = r.list(Reader::string)?;
     let fn_names = r.list(Reader::string)?;
-    let codes = r.list(|r| r.list(Reader::loaded_instr))?;
+    let codes = r.list(|r| r.list(Reader::instr))?;
     let mut starts = Vec::with_capacity(codes.len());
     for _ in 0..codes.len() {
         let s = r.index()?;

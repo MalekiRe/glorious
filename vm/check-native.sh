@@ -18,7 +18,7 @@ if [ "${1:-}" = "--one" ]; then
     input=$(cat "$stem.in")
     if "$glorious" native "$stem.glorious" "$stem.nat" > /dev/null 2> "$stem.nerr"; then
         # shellcheck disable=SC2086
-        want=$(set +e; "$vm" --no-opt --backend=interp "$gbc" $input 2>&1; echo "exit $?")
+        want=$(set +e; "$vm" --backend=interp "$gbc" $input 2>&1; echo "exit $?")
         # shellcheck disable=SC2086
         got=$(set +e; timeout 60 "$stem.nat" $input 2>&1; echo "exit $?")
         if [ "$got" = "$want" ]; then
