@@ -17,6 +17,6 @@ check() { # name, ms, budget
 }
 check "fleet, from nothing (VM)" "$(cd covey && GLORIOUS_FRESH=1 best "$g" build fleet.glorious "$dir/f.gbc")" 15000
 check "fleet, kept (VM)" "$(cd covey && best "$g" build fleet.glorious "$dir/f.gbc")" 2000
-check "fleet, natively" "$(cd covey && best "$g" native fleet.glorious "$dir/f.nat")" 75000
+check "fleet, natively" "$(cd covey && best "$g" native fleet.glorious "$dir/f.nat")" 90000
 check "nbody, natively" "$(best "$g" native bench/nbody.glorious "$dir/n.nat")" 3000
 exit $over

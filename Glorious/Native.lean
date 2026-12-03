@@ -54,6 +54,10 @@ structure St where
   /-- The function being written, and those written in place in it, the
   innermost first: none is written in place in itself. -/
   inlining : List Nat := []
+  /-- How many of those were written in place for being small, not for
+  being written here only (`smallFn`): what is in place in them is
+  written wherever they are. -/
+  shared : Nat := 0
   /-- Each layout written out (`Bytecode.Encode.lay`) for the runtime, which
   reads a value by it: the bytes of each, by its number. -/
   descs : Array (List Nat) := #[]
@@ -1956,9 +1960,6 @@ def tmSize : Tm → Nat
   | .guard _ _ b | .cancel _ b | .cell _ _ b | .cellL _ _ _ b | .lend _ _ _ _ _ b => 1 + tmSize b
   | _ => 1
 
-/-- How big a block named at one place may be to be written in place. -/
-def onceSize : Nat := 12
-
 /-- How many places of the program name each function: as a closure made,
 a handler's completion or arm. -/
 partial def namedAt (p : Core.Program) : Std.HashMap Nat Nat := Id.run do
@@ -2351,7 +2352,11 @@ where
   inlinable (F : Frame) (f : Atom) (args : List Atom) : E (Option (Nat × Nat × String)) := do
     let .var c := f | return none
     let some (g, env) := F.known[c]? | return none
-    unless ← smallFn g do return none
+    let keys := (← get).keys
+    let own := match F.keyOf[c]? with
+      | some k => ((keys[k]?).map (·.2)).getD []
+      | none => []
+    unless ← smallFn g (own ++ knownSpec F 0 args) do return none
     let some s := (P.sigs[g]?).join | return none
     if s.params.size != args.length then return none
     if s.caps.size > 0 && env == "null" then return none
@@ -2701,9 +2706,23 @@ where
       copyBytes slot (← at_ env off) l.size l.align
     emit "br label %top"
     pure true
-  /-- Whether `g` is small enough to write in place, and is not being
-  written already. -/
-  smallFn (g : Nat) : E Bool := do
+  /-- Whether a copy's known closure (its key, `knownSpec`) is of a block:
+  a function named at one place only. -/
+  blockKey (k : Nat) : E Bool := do
+    let k := if k ≥ refBase then k - refBase else k
+    pure (((← get).keys[k]?).any (P.once.contains ·.1))
+  /-- Whether the copy `k` of `g` is written for this place only: `g` a
+  block, or given one (`knownSpec`, a block named here). -/
+  writtenOnce (g k : Nat) : E Bool := do
+    if P.once.contains g then return true
+    let spec := (((← get).keys[k]?).map (·.2)).getD []
+    spec.anyM fun (_, kk) => blockKey kk
+  /-- Whether `g`, given the known closures `spec`, is written in place: not
+  a loop, not on its way to no end, and either small (no larger than a
+  call), or written for this place only where all it is in is too (a
+  block, or a function given one: its copy would be this place's alone,
+  `writtenOnce`), or a block that goes on to the function being written. -/
+  smallFn (g : Nat) (spec : List (Nat × Nat) := []) : E Bool := do
     let st ← get
     -- (One written in place already may be again, in what it was given,
     -- where it is on no cycle of naming: that goes on only as far as the
@@ -2711,11 +2730,14 @@ where
     if (st.inlining.contains g && P.cyclic.contains g) || st.inlining.length > 30 || P.cold.contains g || P.loops.contains g then return false
     match P.fns[g]? with
     | some G =>
+      let givenBlock ← spec.anyM fun (_, k) => blockKey k
+      let only := P.once.contains g || givenBlock
       -- (A block that goes on to the function being written, a loop's
       -- next round, at any size: written in place, that call is a jump
       -- back to its start, `selfCall`.)
       let root := st.inlining.getLastD g
-      pure (fnSize G ≤ 6 || (P.once.contains g && (fnSize G ≤ onceSize || namesThrough P root g 4)))
+      -- (One term, a call handed on, is no larger than the call of it.)
+      pure (fnSize G ≤ 1 || (only && st.shared == 0) || (P.once.contains g && namesThrough P root g 4))
     | none => pure false
   /-- The clauses of `g` (the copy `k`, its captures at `env`), its
   arguments in slots `params`, written here (`inlineBody`). -/
@@ -2726,7 +2748,9 @@ where
     let some G := P.fns[g]? | throw s!"no function {g}"
     let np := s.params.size
     let nc := s.caps.size
-    modify fun st => { st with inlining := g :: st.inlining }
+    let wasShared := (← get).shared
+    let only ← writtenOnce g k
+    modify fun st => { st with inlining := g :: st.inlining, shared := wasShared + (if only then 0 else 1) }
     let mut shared := params
     let (fields, _, _) := tupleOf s.caps
     for (off, _) in fields do
@@ -2768,7 +2792,7 @@ where
       tm P Fr (np + nc + binds.length) ret out c.body
     label s!"{pre}c{G.clauses.length}"
     wrong
-    modify fun st => { st with inlining := st.inlining.drop 1 }
+    modify fun st => { st with inlining := st.inlining.drop 1, shared := wasShared }
   /-- A scope that is the activation's last: its value given back. -/
   tailScoped (body : String → Laid → E Bool) : E Unit := do
     if let some (join, slot) := F.leave then
@@ -3076,7 +3100,7 @@ def slotsFor (pre : String) (ls : Array Laid) : E (Array String) :=
 /-- One function lowered at its signature. -/
 def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f{fi}")
     (spec : List (Nat × Nat) := []) : E (Array String) := do
-  modify fun st => { st with lines := #[], fresh := 0, entry := #[], stackEnvs := {}, inlining := [fi], unwindTo := "unwind", statics := [] }
+  modify fun st => { st with lines := #[], fresh := 0, entry := #[], stackEnvs := {}, inlining := [fi], shared := 0, unwindTo := "unwind", statics := [] }
   let np := s.params.size
   let nc := s.caps.size
   let ps := s.params.toList.zipIdx.map fun (l, j) => s!"{argTy l} %a{j}"

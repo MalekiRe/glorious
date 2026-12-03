@@ -9436,3 +9436,27 @@ words 95/97, vec_sum 26/28, structs 37/37, shapes 30/29, binary_trees
 844/824, hashmap 11/11; the same outputs). nbody's loads after its
 stores, which `noalias` was for, went when its blocks were written back
 in place. Neither is done until a program is found where it would pay.
+
+## What the native writer writes in place: one rule, no size
+
+The native writer wrote a function in place where it had 6 terms or fewer,
+or was a block of 12 or fewer; both numbers were tuned. Now (`smallFn`):
+
+- a function given a block (a closure of a function named at one place
+  only, `blockKey`), or a block itself, is written in place, at any size,
+  where all it is written in place in was too (`writtenOnce`, `shared`):
+  its copy for what it is given would be this place's alone, so in place
+  it is written no more often. One written in place for any other reason
+  is written wherever that is, and what is in it is as any call.
+- a function of one term, a call handed on, is: it is no larger than the
+  call of it.
+- a block that goes on to the function being written (`namesThrough`).
+
+Loops, cold functions and what is on a cycle of naming are not; the
+depth of 30 stays as a bound, not a tuning. A library function that grows
+past 6 terms is no longer called instead. Benchmarks as before (sort 28,
+words 94, binary_trees 795, nbody 47). Fleet's native build 56 s to 70,
+its LLVM 283 MB to 327: functions given blocks are bigger in place than
+their copies are, where a function they are in has several copies; its
+budget in `bench/compile.sh` is 90 s. (Without the rule and with the 6
+dropped, sort took 41 ms and words 105.)
