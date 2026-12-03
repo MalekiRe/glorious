@@ -9536,3 +9536,7 @@ fewer, branch misses 1.08 million to 0.18. The bench's sort 31 ms to 26
 (Timing note: in the agent's shell, a program started by `sh` or `bash`
 took 370 ms more to start than one started by Python, the same program
 alike; `bench/run.sh` measured that. The numbers here are from Python.)
+
+Tried and not kept after that: every merge pass from both ends, the passes
+going back and forth between the array and the scratch memory (no run
+copied aside): 26.7 ms, as before (26.8).
