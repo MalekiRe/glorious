@@ -9402,3 +9402,12 @@ hardly matters (32 KiB to 2 MiB: 31 to 32 ms).
 what it takes now: covey/fleet from nothing for the VM (9.2 s; 15 s), with
 what that kept (0.2 s; 2 s), natively (54 s; 75 s), and nbody natively
 (0.8 s; 3 s); it exits 1 where one is over.
+
+Tried and not kept, the bench's sort (merge with blocks: 32 ms; Rust 22):
+a stable quicksort of Rust's shape (partition through the scratch memory,
+branchless, no checks in its loops; median of three; down to 16, 32 or 64
+then the merge sort): 33-34 ms, more instructions than the merge (347
+million to 303; Rust 242), as many branch misses. Runs of 16 by insertion:
+32. Merging from runs of one, no insertion (no branch on the order
+anywhere): 37. What Rust has that this has not is its small sort, stable
+networks of 4 and 8 merged both ways at once.
