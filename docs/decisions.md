@@ -9491,7 +9491,9 @@ What the machines run is made by passes on lowered Core
   is not made (`Tm.unmade`). In a block whose value is gone on with nothing
   ends the activation (`untail`). A call whose value is given back at once
   is not made a last call: `tail` is explicit (check 7).
-- `Tm.simplify`: a block given what was built here goes to the clause that
+- `Tm.simplify`: a computation of numbers only is its value, worked out as
+  the machines would (what goes wrong, an overflow, stays to go wrong when
+  run); a block given what was built here goes to the clause that
   matches, taking apart what it tests (then straight code); a block whose
   value a block takes apart at once, each of its clauses giving back what
   it builds, has the second at the end of each of its clauses (where it is

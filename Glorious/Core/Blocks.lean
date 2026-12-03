@@ -440,6 +440,12 @@ partial def Tm.simplify (n : Nat) (lays : Array Laid) (plain : Array Bool) (ctor
   | .let_ (.atom (.int k)) b =>
     if b.uses n then step (.let_ (.atom (.int k))) b
     else gone n lays plain ctors b
+  -- (A computation of numbers only: its value, worked out here, as the
+  -- machines would; where it goes wrong, an overflow, it stays.)
+  | .let_ (.prim p args) b =>
+    match (if args.all (fun a => match a with | .int _ => true | .var _ => false) then Rhs.eval [] (.prim p args) else none) with
+    | some (.int k) => Tm.simplify n lays plain ctors (.let_ (.atom (.int k)) b)
+    | _ => step (.let_ (.prim p args)) b
   | .let_ (.construct t args) b =>
     if b.uses n then
       let (b, lays, plain) := Tm.simplify (n + 1) lays plain (ctors.insert n (t, args)) b
