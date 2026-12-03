@@ -49,24 +49,31 @@ impl<T, N> ToVec for [T; N] where T: Use<[1, 1]> {
 
 pub struct Vec<T> { at: *mut T, cap: usize, len: usize }
 
-// Sorting, bottom up: each run of 8 elements put in order by moving each
-// back among those before it (`vec_sort_runs`), then runs twice as long
+// Sorting, bottom up: each run of 16 elements put in order (`vec_sort_runs`:
+// networks of 4 merged from both ends; a shorter last one by moving each
+// back among those before it), then runs twice as long
 // made of each two, until one is all (`vec_merge_passes`): first within
 // each block small enough to stay in the processor's cache while it is
 // merged (`vec_merge_blocks`), then the blocks. Stable: of two equal, the
 // earlier goes first.
 fn vec_sort_runs<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, lo: usize, n: usize, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
     if(lo < n) {
-        let hi = if(lo + 8 < n) { lo + 8 } else { n };
+        let hi = if(lo + 16 < n) { lo + 16 } else { n };
         let size = vec_elem_size(&*v);
-        // (A whole run: two of 4 put in order into the scratch memory, and
-        // merged back; else by insertion.)
-        if(hi - lo == 8) {
+        // (A whole run: four of 4 put in order into the scratch memory,
+        // merged back into two of 8, those into the scratch memory as one,
+        // and that back; else by insertion.)
+        if(hi - lo == 16) {
             let base = v.at;
             let kept = ptr_mut_beside(v.at, scratch);
             vec_sort4(ptr_elem(base, lo), ptr_elem(kept, lo), before);
             vec_sort4(ptr_elem(base, lo + 4), ptr_elem(kept, lo + 4), before);
-            vec_merge8(ptr_elem(kept, lo), ptr_elem(base, lo), before)
+            vec_sort4(ptr_elem(base, lo + 8), ptr_elem(kept, lo + 8), before);
+            vec_sort4(ptr_elem(base, lo + 12), ptr_elem(kept, lo + 12), before);
+            vec_merge_both(ptr_elem(kept, lo), ptr_elem(base, lo), 4, before);
+            vec_merge_both(ptr_elem(kept, lo + 8), ptr_elem(base, lo + 8), 4, before);
+            vec_merge_both(ptr_elem(base, lo), ptr_elem(kept, lo), 8, before);
+            unsafe { mem_copy(ptr_mut_address(ptr_elem(base, lo)), ptr_mut_address(ptr_elem(kept, lo)), 16 * size) }
         } else {
         // (An `if`, so that its cells are gone before the last call.)
         if(lo + 1 < hi) {
@@ -120,19 +127,20 @@ fn vec_sort4<T, e: EffectRow>(at: *mut T, to: *mut T, before: &fn(&T, &T) -> Boo
         mem_copy(ptr_mut_address(ptr_elem(to, 3)), ptr_mut_address(most), size)
     }
 }
-// The two runs of 4 at `from` merged at `to`, from both ends at once, with
-// no branch on the order (Rust's `bidirectional_merge`). Every read is of
-// one of the 8; where the order is not one (each taken once from each end
+// The two runs of `half` at `from` merged at `to`, from both ends at once,
+// with no branch on the order (Rust's `bidirectional_merge`). Every read is
+// of one of them; where the order is not one (each taken once from each end
 // only where it is), they are put at `to` as they are: moved, never copied
 // twice or lost.
-fn vec_merge8<T, e: EffectRow>(from: *mut T, to: *mut T, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
+fn vec_merge_both<T, e: EffectRow>(from: *mut T, to: *mut T, half: usize, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
     let size = size_of_at(from);
+    let all = half * 2;
     let mut l: usize = 0;
-    let mut r: usize = 4;
-    let mut lb: usize = 3;
-    let mut rb: usize = 7;
+    let mut r: usize = half;
+    let mut lb: usize = half - 1;
+    let mut rb: usize = all - 1;
     let mut k: usize = 0;
-    while({ k < 4 }) {
+    while({ k < half }) {
         let up = not((*before)(unsafe { ptr_ref(ptr_elem(from, r)) }, unsafe { ptr_ref(ptr_elem(from, l)) }));
         let su: usize = match(up) { Ok(_) => 1, Err(_) => 0 };
         unsafe { mem_copy(ptr_mut_address(ptr_elem(to, k)), ptr_mut_address(vec_pick(up, ptr_elem(from, l), ptr_elem(from, r))), size) };
@@ -140,13 +148,13 @@ fn vec_merge8<T, e: EffectRow>(from: *mut T, to: *mut T, before: &fn(&T, &T) -> 
         r = int_wrapping_add(r, int_xor(su, 1));
         let down = (*before)(unsafe { ptr_ref(ptr_elem(from, rb)) }, unsafe { ptr_ref(ptr_elem(from, lb)) });
         let sd: usize = match(down) { Ok(_) => 1, Err(_) => 0 };
-        unsafe { mem_copy(ptr_mut_address(ptr_elem(to, int_xor(k, 7))), ptr_mut_address(vec_pick(down, ptr_elem(from, lb), ptr_elem(from, rb))), size) };
+        unsafe { mem_copy(ptr_mut_address(ptr_elem(to, all - 1 - k)), ptr_mut_address(vec_pick(down, ptr_elem(from, lb), ptr_elem(from, rb))), size) };
         lb = int_wrapping_add(lb, int_wrapping_mul(sd, 18446744073709551615usize));
         rb = int_wrapping_add(rb, int_wrapping_mul(int_xor(sd, 1), 18446744073709551615usize));
         k = int_wrapping_add(k, 1)
     };
     if(int_wrapping_add(lb, 1) != l or { int_wrapping_add(rb, 1) != r }) {
-        unsafe { mem_copy(ptr_mut_address(to), ptr_mut_address(from), 8 * size) }
+        unsafe { mem_copy(ptr_mut_address(to), ptr_mut_address(from), all * size) }
     } else { () }
 }
 // The runs of `width` from `lo` on merged two by two, up to `end`; then the
@@ -163,7 +171,7 @@ fn vec_merge_passes<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usiz
 fn vec_merge_blocks<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, block: usize, lo: usize, n: usize, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
     if(lo < n) {
         let end = if(lo + block < n) { lo + block } else { n };
-        vec_merge_passes(v, scratch, 8, lo, lo, end, before);
+        vec_merge_passes(v, scratch, 16, lo, lo, end, before);
         tail vec_merge_blocks(v, scratch, block, end, n, before)
     } else { () }
 }
@@ -517,7 +525,7 @@ impl<T> Vec<T> {
         let n = value.len;
         if(n > 1) {
             let scratch = unsafe { mem_alloc(n * vec_elem_size(&*value), align_of_at(value.at)) };
-            let block = vec_block_of(8, vec_elem_size(&*value), n);
+            let block = vec_block_of(16, vec_elem_size(&*value), n);
             vec_sort_runs(value, scratch, 0, n, &before);
             vec_merge_blocks(value, scratch, block, 0, n, &before);
             vec_merge_passes(value, scratch, block, 0, 0, n, &before);

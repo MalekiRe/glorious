@@ -9526,3 +9526,13 @@ faster).
 The VM, ms, with the optimizer before all this, then without it now: fib
 8,402 to 7,289, loop 69,831 to 45,991, sort 107,101 to 65,559. Fleet's
 build for the VM from nothing 9.2 s to 11.7 (the passes), kept 0.2 to 0.8.
+
+Then runs of 16: four networks of 4 into the scratch memory, merged back
+from both ends into two of 8 (`vec_merge_both`, the same merge for any
+half), those into the scratch memory as one, and that back; one merge pass
+fewer, branch misses 1.08 million to 0.18. The bench's sort 31 ms to 26
+(task clock; Rust 21).
+
+(Timing note: in the agent's shell, a program started by `sh` or `bash`
+took 370 ms more to start than one started by Python, the same program
+alike; `bench/run.sh` measured that. The numbers here are from Python.)
