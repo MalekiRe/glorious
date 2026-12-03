@@ -9419,3 +9419,20 @@ order; insertion only for a last run shorter than 8. Every read is of one
 of the 8, and where the order is not one (the two ends do not meet), the 8
 are moved back as they are: none lost or copied twice (a case sorts
 elements that own memory by an order made from a count). 32 ms to 29.
+
+## Bounds checks and `noalias`: measured, neither pays now
+
+Each `Vec` index is checked (`vec_must_be_at`). With the check made
+nothing, the benchmarks did not change past their noise (ms, checked then
+not: nbody 48/56, sort 29/28, vec_sum 26/27, words 93/111 in a noisier
+run, the rest within 2): LLVM keeps a loop's length in a register and the
+check is a compare and a branch never taken. Glorious has no length types
+an index could be proved below; nothing is removed.
+
+`noalias` on parameters: every pointer parameter of every function marked
+`noalias` (unsound; an upper bound on what any sound subset could give)
+changed nothing either (as is, then all marked: nbody 48/48, sort 29/29,
+words 95/97, vec_sum 26/28, structs 37/37, shapes 30/29, binary_trees
+844/824, hashmap 11/11; the same outputs). nbody's loads after its
+stores, which `noalias` was for, went when its blocks were written back
+in place. Neither is done until a program is found where it would pay.
