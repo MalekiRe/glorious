@@ -1,0 +1,111 @@
+// A sudoku solver: backtracking search over the cell with the fewest
+// candidates, with the digits used in each row, column and box kept as bit
+// sets. Puzzles are made by blanking cells of shuffled solved grids.
+
+struct Rng { state: i64 }
+impl Rng {
+    fn next(r: &mut Rng) -> i64 { r.state = int_and(r.state * 1103515245 + 12345, 2147483647); r.state / 16 }
+}
+
+struct Board { cells: [i64; 81], rows: [i64; 9], cols: [i64; 9], boxes: [i64; 9] }
+
+fn box_of(i: usize) -> usize { i / 27 * 3 + i % 9 / 3 }
+
+fn count_bits(x: i64) -> i64 { let mut n = 0; let mut y = x; while({ y != 0 }) { y = int_and(y, y - 1); n = n + 1 }; n }
+
+impl Board {
+    fn new(cells: [i64; 81]) -> Board {
+        let mut b = Board { cells: [0; 81], rows: [0; 9], cols: [0; 9], boxes: [0; 9] };
+        let mut i = 0;
+        while({ i < 81 }) { if(cells[i] != 0) { b.place(i, cells[i]) }; i = i + 1 };
+        b
+    }
+    fn place(b: &mut Board, i: usize, d: i64) {
+        let bit = int_shl(1, d);
+        b.cells[i] = d;
+        b.rows[i / 9] = int_or(b.rows[i / 9], bit);
+        b.cols[i % 9] = int_or(b.cols[i % 9], bit);
+        b.boxes[box_of(i)] = int_or(b.boxes[box_of(i)], bit)
+    }
+    fn clear(b: &mut Board, i: usize) {
+        let bit = int_shl(1, b.cells[i]);
+        b.cells[i] = 0;
+        b.rows[i / 9] = int_xor(b.rows[i / 9], bit);
+        b.cols[i % 9] = int_xor(b.cols[i % 9], bit);
+        b.boxes[box_of(i)] = int_xor(b.boxes[box_of(i)], bit)
+    }
+    // The digits the cell can still take, as bits 1 to 9.
+    fn candidates(b: &Board, i: usize) -> i64 { int_and(int_xor(int_or(int_or(b.rows[i / 9], b.cols[i % 9]), b.boxes[box_of(i)]), 1022), 1022) }
+
+    fn solve(b: &mut Board, nodes: &mut i64) -> Bool {
+        *nodes = *nodes + 1;
+        let mut best = 81;
+        let mut best_count = 10;
+        let mut i = 0;
+        while({ i < 81 and { best_count > 1 } }) {
+            if(b.cells[i] == 0) {
+                let n = count_bits(b.candidates(i));
+                if(n < best_count) { best = i; best_count = n }
+            };
+            i = i + 1
+        };
+        if(best == 81) { true } else {
+            let options = b.candidates(best);
+            let mut solved = false;
+            let mut d = 1;
+            while({ not solved and { d <= 9 } }) {
+                if(int_and(options, int_shl(1, d)) != 0) {
+                    b.place(best, d);
+                    if(b.solve(nodes)) { solved = true } else { b.clear(best) }
+                };
+                d = d + 1
+            };
+            solved
+        }
+    }
+}
+
+// A solved grid, its digits and rows shuffled, with all but `clues` cells
+// blanked.
+fn puzzle(rng: &mut Rng, clues: i64) -> [i64; 81] {
+    let mut digits = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let mut k = 8;
+    while({ k > 0 }) { let j = (rng.next() % (k as i64 + 1)) as usize; let t = digits[k]; digits[k] = digits[j]; digits[j] = t; k = k - 1 };
+    let mut cells = [0; 81];
+    let mut shift = 0;
+    let mut r = 0;
+    while({ r < 9 }) {
+        // The rows of each band of three are turned round by a shift.
+        if(r % 3 == 0) { shift = (rng.next() % 3) as usize };
+        let row = r / 3 * 3 + (r % 3 + shift) % 3;
+        let mut c = 0;
+        while({ c < 9 }) { cells[r * 9 + c] = digits[(row % 3 * 3 + row / 3 + c) % 9]; c = c + 1 };
+        r = r + 1
+    };
+    let mut blank = 81 - clues;
+    while({ blank > 0 }) {
+        let i = (rng.next() % 81) as usize;
+        if(cells[i] != 0) { cells[i] = 0; blank = blank - 1 } else { () }
+    };
+    cells
+}
+
+fn main() -> i64 {
+    let mut rng = Rng { state: 31337 };
+    let mut nodes = 0;
+    let mut solved = 0;
+    let mut checksum = 0;
+    let mut p = 0;
+    while({ p < 400 }) {
+        let mut board = Board::new(puzzle(&mut rng, 21));
+        if(board.solve(&mut nodes)) {
+            solved = solved + 1;
+            let mut c = 0;
+            while({ c < 9 }) { checksum = (checksum * 10 + board.cells[c]) % 1000000007; c = c + 1 }
+        };
+        p = p + 1
+    };
+    say(solved);
+    say(nodes);
+    checksum
+}

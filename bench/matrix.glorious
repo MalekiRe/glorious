@@ -1,0 +1,135 @@
+// Dense linear algebra in f64: two generated matrices multiplied, the
+// product factored as LU with partial pivoting, and a system solved with the
+// factors; checksums of the product and of the solution's error.
+
+struct Matrix { n: usize, data: Vec<f64> }
+
+impl Matrix {
+    fn zero(n: usize) -> Matrix { let mut data = Vec::new(); data.resize(n * n, 0.0); Matrix { n: n, data: data } }
+    fn get(m: &Matrix, i: usize, j: usize) -> f64 { m.data[i * m.n + j] }
+    fn set(m: &mut Matrix, i: usize, j: usize, x: f64) { let n = m.n; m.data[i * n + j] = x }
+}
+
+struct Rng { state: i64 }
+impl Rng {
+    // A number between -1 and 1.
+    fn unit(r: &mut Rng) -> f64 {
+        r.state = int_and(r.state * 1103515245 + 12345, 2147483647);
+        f64(r.state / 64 % 2001 - 1000) / 1000.0
+    }
+}
+
+fn random_matrix(n: usize, rng: &mut Rng) -> Matrix {
+    let mut m = Matrix::zero(n);
+    let mut i = 0;
+    while({ i < n * n }) { m.data[i] = rng.unit(); i = i + 1 };
+    m
+}
+
+fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
+    let n = a.n;
+    let mut c = Matrix::zero(n);
+    let mut i = 0;
+    while({ i < n }) {
+        let mut k = 0;
+        while({ k < n }) {
+            let aik = a.get(i, k);
+            let mut j = 0;
+            while({ j < n }) { c.data[i * n + j] = c.data[i * n + j] + aik * b.data[k * n + j]; j = j + 1 };
+            k = k + 1
+        };
+        i = i + 1
+    };
+    c
+}
+
+// The factors, in place: L below the diagonal (its own diagonal ones), U on
+// and above it; and the row each row came from.
+fn lu(m: &mut Matrix) -> Vec<usize> {
+    let n = m.n;
+    let mut perm = Vec::with_capacity(n);
+    let mut i = 0;
+    while({ i < n }) { perm.push(i); i = i + 1 };
+    let mut k = 0;
+    while({ k < n }) {
+        let mut p = k;
+        let mut best = abs(m.get(k, k));
+        let mut r = k + 1;
+        while({ r < n }) { let x = abs(m.get(r, k)); if(x > best) { best = x; p = r }; r = r + 1 };
+        if(p != k) {
+            let mut j = 0;
+            while({ j < n }) { m.data.swap(k * n + j, p * n + j); j = j + 1 };
+            perm.swap(k, p)
+        };
+        let pivot = m.get(k, k);
+        let mut r = k + 1;
+        while({ r < n }) {
+            let f = m.get(r, k) / pivot;
+            m.set(r, k, f);
+            let mut j = k + 1;
+            while({ j < n }) { m.data[r * n + j] = m.data[r * n + j] - f * m.data[k * n + j]; j = j + 1 };
+            r = r + 1
+        };
+        k = k + 1
+    };
+    perm
+}
+
+fn solve(f: &Matrix, perm: &Vec<usize>, b: &Vec<f64>) -> Vec<f64> {
+    let n = f.n;
+    let mut x: Vec<f64> = Vec::with_capacity(n);
+    let mut i = 0;
+    while({ i < n }) {
+        let mut s = b[perm[i]];
+        let mut j = 0;
+        while({ j < i }) { s = s - f.get(i, j) * x[j]; j = j + 1 };
+        x.push(s);
+        i = i + 1
+    };
+    let mut i = n;
+    while({ i > 0 }) {
+        i = i - 1;
+        let mut s = x[i];
+        let mut j = i + 1;
+        while({ j < n }) { s = s - f.get(i, j) * x[j]; j = j + 1 };
+        x[i] = s / f.get(i, i)
+    };
+    x
+}
+
+fn main() -> i64 {
+    let n = 800;
+    let mut rng = Rng { state: 1 };
+    let a = random_matrix(n, &mut rng);
+    let b = random_matrix(n, &mut rng);
+    let mut c = multiply(&a, &b);
+
+    let mut trace = 0.0;
+    let mut i = 0;
+    while({ i < n }) { trace = trace + c.get(i, i); i = i + 1 };
+
+    // The right-hand side whose solution is all ones.
+    let mut rhs = Vec::with_capacity(n);
+    let mut i = 0;
+    while({ i < n }) {
+        let mut s = 0.0;
+        let mut j = 0;
+        while({ j < n }) { s = s + c.get(i, j); j = j + 1 };
+        rhs.push(s);
+        i = i + 1
+    };
+
+    let perm = lu(&mut c);
+    let x = solve(&c, &perm, &rhs);
+    let mut error = 0.0;
+    let mut i = 0;
+    while({ i < n }) { error = error + abs(x[i] - 1.0); i = i + 1 };
+    let mut moved = 0;
+    let mut i = 0;
+    while({ i < n }) { if(perm[i] != i) { moved = moved + 1 }; i = i + 1 };
+
+    say(int(trace * 1000000.0));
+    say(moved);
+    say(error < 0.000001);
+    int(error * 1000000000000000.0)
+}

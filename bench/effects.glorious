@@ -1,0 +1,84 @@
+// Effect handlers at work: a binary tree's keys walked by a generator,
+// consumed by a handler that sums them and as iterators compared pairwise
+// (same fringe); and a counter kept by a state effect in a loop.
+use std::generator::{Yield, yield, generator, iterate};
+use std::iterator::{next};
+
+enum Tree { Leaf, Node(Tree, i64, Tree) }
+
+fn insert(t: Tree, key: i64) -> Tree {
+    match(t) {
+        Tree::Leaf => Tree::Node(Tree::Leaf, key, Tree::Leaf),
+        Tree::Node(l, v, r) => if(key < v) { Tree::Node(insert(l, key), v, r) } else { Tree::Node(l, v, insert(r, key)) }
+    }
+}
+
+// The keys in order, yielded one at a time.
+fn walk(t: &Tree) -> () / {Yield<i64, ()>} {
+    match(t) {
+        &Tree::Leaf => (),
+        &Tree::Node(l, v, r) => walk(l); yield(*v); walk(r)
+    }
+}
+
+// The keys inserted from `from` on, `step` apart, round and round.
+fn build(keys: &Vec<i64>, from: usize, step: usize) -> Tree { build_onto(Tree::Leaf, keys, from, step, 0) }
+fn build_onto(t: Tree, keys: &Vec<i64>, from: usize, step: usize, i: usize) -> Tree {
+    let n = keys.len();
+    if(i < n) { tail build_onto(insert(t, keys[(from + i * step) % n]), keys, from, step, i + 1) } else { t }
+}
+
+// How many keys the two trees have the same, place by place.
+fn same_fringe(a: &Tree, b: &Tree) -> i64 {
+    let mut left = iterate(generator({ walk(a) }));
+    let mut right = iterate(generator({ walk(b) }));
+    let mut same = 0;
+    let mut going = true;
+    while({ going }) {
+        match((next(&mut left), next(&mut right))) {
+            (Some(x), Some(y)) => if(x == y) { same = same + 1 } else { () },
+            _ => going = false
+        }
+    };
+    same
+}
+
+effect State { get() -> i64, put(i64) }
+
+// Collatz steps of every number below `limit`, the running count kept in
+// the state.
+fn collatz_steps(limit: i64) -> i64 / {State} {
+    let mut n = 1;
+    while({ n < limit }) {
+        let mut x = n;
+        while({ x != 1 }) {
+            x = if(x % 2 == 0) { x / 2 } else { 3 * x + 1 };
+            put(get() + 1)
+        };
+        n = n + 1
+    };
+    get()
+}
+
+fn main() -> i64 {
+    let mut keys = Vec::new();
+    let mut seed: i64 = 5;
+    let mut i = 0;
+    while({ i < 100000 }) { seed = int_and(seed * 1103515245 + 12345, 2147483647); keys.push(seed / 16 % 1000000); i = i + 1 };
+    // 100000 and 7 have no factor in common: every key is inserted once.
+    let a = build(&keys, 0, 1);
+    let b = build(&keys, 3, 7);
+
+    let mut total = 0;
+    let mut round = 0;
+    while({ round < 10 }) {
+        handle walk(&a) { yield(v) => total = total + v };
+        round = round + 1
+    };
+    say(total);
+    say(same_fringe(&a, &b));
+
+    let mut count = 0;
+    let steps = handle collatz_steps(100000) { get() => count, put(v) => count = v };
+    steps
+}

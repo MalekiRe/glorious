@@ -1,0 +1,66 @@
+// A JSON round trip: a generated document of user records is written as
+// text, read back, summarised and written again; the two texts must agree.
+use std::json::{Json};
+
+fn record(i: i64) -> Json {
+    let tags = if(i % 3 == 0) { Vec::from_array([Json::from_str("admin"), Json::from_str("ops")]) }
+        else { if(i % 3 == 1) { Vec::from_array([Json::from_str("dev")]) } else { Vec::new() } };
+    let note = if(i % 7 == 0) { String::from("said \"hi\"\n\tand left\\") } else { String::from("plain note ") + i.to_string().as_str() };
+    let address = Json::Object(Vec::from_array([
+        (String::from("city"), Json::from_str(if(i % 2 == 0) { "Zürich" } else { "Lyon" })),
+        (String::from("zip"), Json::from_str((10000 + i * 7 % 90000).to_string().as_str()))
+    ]));
+    Json::Object(Vec::from_array([
+        (String::from("id"), Json::from_i64(i)),
+        (String::from("name"), Json::Text(String::from("user") + i.to_string().as_str())),
+        (String::from("active"), Json::Bool(i % 5 != 0)),
+        (String::from("score"), Json::Number((i * 37 % 1000).to_string() + "." + (i % 10).to_string().as_str())),
+        (String::from("manager"), if(i % 11 == 0) { Json::Null } else { Json::from_i64(i / 11) }),
+        (String::from("tags"), Json::Array(tags)),
+        (String::from("address"), address),
+        (String::from("note"), Json::Text(note))
+    ]))
+}
+
+struct Summary { ids: i64, active: i64, tags: i64, name_bytes: i64, nulls: i64 }
+
+fn summarise(doc: &Json) -> Summary {
+    let mut s = Summary { ids: 0, active: 0, tags: 0, name_bytes: 0, nulls: 0 };
+    match(doc.as_array()) {
+        Some(records) =>
+            let mut i = 0;
+            while({ i < records.len() }) {
+                let r = &records[i];
+                match(r.get("id")) { Some(v) => s.ids = s.ids + v.as_i64().unwrap(), None => () };
+                match(r.get("active")) { Some(v) => if(v.as_bool().unwrap()) { s.active = s.active + 1 } else { () }, None => () };
+                match(r.get("tags")) { Some(v) => s.tags = s.tags + v.as_array().unwrap().len() as i64, None => () };
+                match(r.get("name")) { Some(v) => s.name_bytes = s.name_bytes + v.as_str().unwrap().len() as i64, None => () };
+                match(r.get("manager")) { Some(&Json::Null) => s.nulls = s.nulls + 1, _ => () };
+                i = i + 1
+            },
+        None => ()
+    };
+    s
+}
+
+fn main() -> i64 {
+    let mut records = Vec::new();
+    let mut i = 0;
+    while({ i < 40000 }) { records.push(record(i)); i = i + 1 };
+    let text = Json::Array(records).write();
+    let mut same = 0;
+    let mut round = 0;
+    while({ round < 3 }) {
+        match(Json::parse(text.as_str())) {
+            Ok(doc) =>
+                let s = summarise(&doc);
+                say(s.ids + s.active + s.tags + s.name_bytes + s.nulls);
+                let again = doc.write();
+                if(again.as_str() == text.as_str()) { same = same + 1 } else { () },
+            Err(e) => say(e.at.to_string() + ": " + e.what)
+        };
+        round = round + 1
+    };
+    say(same);
+    text.len() as i64
+}

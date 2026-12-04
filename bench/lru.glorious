@@ -1,0 +1,94 @@
+// A least-recently-used cache in front of a slow store: a hash map from key
+// to a node of a doubly linked list kept in recency order, the nodes in a
+// `Vec` linked by index. A skewed stream of requests; hits, misses and a
+// checksum of what was read.
+use std::hash::{HashMap};
+
+struct Node { key: i64, value: i64, prev: usize, next: usize }
+
+// Node 0 is the list's sentinel: its `next` is the most recently used.
+struct Lru { map: HashMap<i64, usize>, nodes: Vec<Node>, capacity: usize, free: Vec<usize> }
+
+impl Lru {
+    fn new(capacity: usize) -> Lru {
+        let mut nodes = Vec::with_capacity(capacity + 1);
+        nodes.push(Node { key: 0, value: 0, prev: 0, next: 0 });
+        Lru { map: HashMap::new(), nodes: nodes, capacity: capacity, free: Vec::new() }
+    }
+
+    fn unlink(c: &mut Lru, i: usize) {
+        let p = c.nodes[i].prev;
+        let n = c.nodes[i].next;
+        c.nodes[p].next = n;
+        c.nodes[n].prev = p
+    }
+
+    fn push_front(c: &mut Lru, i: usize) {
+        let first = c.nodes[0].next;
+        c.nodes[i].prev = 0;
+        c.nodes[i].next = first;
+        c.nodes[first].prev = i;
+        c.nodes[0].next = i
+    }
+
+    fn get(c: &mut Lru, key: i64) -> Option<i64> {
+        match(c.map.get(&key)) {
+            Some(i) =>
+                let i = *i;
+                c.unlink(i);
+                c.push_front(i);
+                Some(c.nodes[i].value),
+            None => None
+        }
+    }
+
+    fn put(c: &mut Lru, key: i64, value: i64) {
+        match(c.map.get(&key)) {
+            Some(i) =>
+                let i = *i;
+                c.nodes[i].value = value;
+                c.unlink(i);
+                c.push_front(i),
+            None =>
+                if(c.map.len() >= c.capacity) {
+                    let last = c.nodes[0].prev;
+                    c.unlink(last);
+                    let old = c.nodes[last].key;
+                    c.map.remove(&old);
+                    c.free.push(last)
+                };
+                let i = match(c.free.pop()) {
+                    Some(i) => c.nodes[i] = Node { key: key, value: value, prev: 0, next: 0 }; i,
+                    None => c.nodes.push(Node { key: key, value: value, prev: 0, next: 0 }); c.nodes.len() - 1
+                };
+                c.map.insert(key, i);
+                c.push_front(i)
+        }
+    }
+}
+
+// What the slow store holds for a key.
+fn load(key: i64) -> i64 { int_and(key * 2654435761, 1048575) }
+
+fn main() -> i64 {
+    let mut cache = Lru::new(40000);
+    let mut seed: i64 = 7;
+    let mut hits = 0;
+    let mut misses = 0;
+    let mut checksum = 0;
+    let mut i = 0;
+    while({ i < 3000000 }) {
+        seed = int_and(seed * 1103515245 + 12345, 2147483647);
+        // Most requests are for a small set of keys, some for any.
+        let key = if(seed % 10 < 8) { seed / 10 % 50000 } else { seed / 10 % 1000000 };
+        let value = match(cache.get(key)) {
+            Some(v) => hits = hits + 1; v,
+            None => misses = misses + 1; let v = load(key); cache.put(key, v); v
+        };
+        checksum = int_and(checksum * 31 + value, 72057594037927935);
+        i = i + 1
+    };
+    say(hits);
+    say(misses);
+    checksum
+}
