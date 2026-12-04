@@ -1,0 +1,10 @@
+use std::host::{run_host, println, exit};
+
+fn main() {
+    run_host({
+        println((String::from("left: ") + left::describe().as_str()).as_str());
+        println((String::from("right: ") + right::total(4).to_string().as_str()).as_str());
+        println((String::from("base: ") + base::count::up(41).to_string().as_str()).as_str());
+        exit(0i32)
+    })
+}

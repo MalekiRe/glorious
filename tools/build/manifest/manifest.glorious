@@ -1,0 +1,230 @@
+// A package's manifest, `Glorious.toml`:
+//
+//     [package]
+//     name = "app"                  # the name its users write: `app::f()`
+//     version = "0.1.0"
+//     entry = "src/main.glorious"   # by default `src/main.glorious`, else `src/lib.glorious`
+//
+//     [dependencies]
+//     util = { path = "../util" }               # a package on this machine
+//     json = { path = "../json", version = "1.2" }  # and the versions it may be
+//     http = { git = "https://...", tag = "v1" }    # (not fetched yet)
+//     log = "0.3"                                    # from a registry (not yet)
+//
+// A dependency is named as its package names itself; its source is where
+// it comes from, which a lock file records.
+
+use std::vec::{Vec};
+use toml::{Value, TomlError};
+
+pub enum Source {
+    Path(String),
+    // Where, and which commit: `rev`, `tag` or `branch` as written (`rev:...`).
+    Git(String, String),
+    Registry(String)
+}
+
+pub struct Dependency { pub name: String, pub source: Source, pub version: Option<String> }
+
+pub struct Manifest {
+    pub name: String,
+    pub version: String,
+    pub entry: Option<String>,
+    pub deps: Vec<Dependency>
+}
+
+fn text(s: &str) -> String { String::from(s) }
+fn tick(s: &str) -> String { text("`") + s + "`" }
+
+// The manifest a text is, or what is wrong with it (`line:col: why` where
+// it is not TOML).
+pub fn read_manifest(source: &str) -> Result<Manifest, String> {
+    let doc = match(toml::parse(source)) {
+        Ok(d) => d,
+        Err(e) => @read_manifest(Err(e.line.to_string() + ":" + e.col.to_string().as_str() + ": " + e.what.as_str()))
+    };
+    let top = match(doc.as_table()) { Some(t) => t, None => @read_manifest(Err(text("not a table"))) };
+    let mut i = 0;
+    while({ i < top.len() }) {
+        let k = top[i].0.as_str();
+        if(k != "package" and { k != "dependencies" }) { @read_manifest(Err(text("unknown section ") + tick(k).as_str())) } else { () };
+        i = i + 1
+    };
+    let package = match(doc.get("package")) {
+        Some(p) => match(p.as_table()) { Some(t) => t, None => @read_manifest(Err(text("`package` is not a table"))) },
+        None => @read_manifest(Err(text("no [package] section")))
+    };
+    let known = ["name", "version", "entry", "description", "authors", "license"];
+    let mut j = 0;
+    while({ j < package.len() }) {
+        let k = package[j].0.as_str();
+        let mut found = false;
+        let mut n = 0;
+        while({ n < known.len() }) { if(known[n] == k) { found = true } else { () }; n = n + 1 };
+        if(not(found)) { @read_manifest(Err(text("unknown key ") + tick(k).as_str() + " in [package]")) } else { () };
+        j = j + 1
+    };
+    let name = match(string_in(package, "name", "[package]")) {
+        Ok(Some(n)) => n, Ok(None) => @read_manifest(Err(text("[package] has no `name`"))), Err(e) => @read_manifest(Err(e))
+    };
+    match(check_name(name.as_str())) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) };
+    let version = match(string_in(package, "version", "[package]")) {
+        Ok(Some(v)) => v, Ok(None) => @read_manifest(Err(text("[package] has no `version`"))), Err(e) => @read_manifest(Err(e))
+    };
+    if(not(is_version(version.as_str()))) {
+        @read_manifest(Err(text("the version ") + tick(version.as_str()).as_str() + " is not MAJOR.MINOR.PATCH"))
+    } else { () };
+    let entry = match(string_in(package, "entry", "[package]")) { Ok(e) => e, Err(e) => @read_manifest(Err(e)) };
+    match(&entry) {
+        Some(e) => if(not(e.as_str().ends_with(".glorious")) or { e.as_str().starts_with("/") }) {
+            @read_manifest(Err(text("the entry ") + tick(e.as_str()).as_str() + " is not a relative path to a `.glorious` file"))
+        } else { () },
+        None => ()
+    };
+    match(package_string_list(package)) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) };
+    let mut deps = Vec::new();
+    match(doc.get("dependencies")) {
+        None => (),
+        Some(d) => match(d.as_table()) {
+            None => @read_manifest(Err(text("`dependencies` is not a table"))),
+            Some(members) =>
+                let mut k = 0;
+                while({ k < members.len() }) {
+                    let m = &members[k];
+                    match(dependency(m.0.as_str(), &m.1)) { Ok(dep) => deps.push(dep), Err(e) => @read_manifest(Err(e)) };
+                    k = k + 1
+                }
+        }
+    };
+    if(dep_named(&deps, name.as_str())) { @read_manifest(Err(text("the package ") + tick(name.as_str()).as_str() + " depends on itself")) } else { () };
+    Ok(Manifest { name: name, version: version, entry: entry, deps: deps })
+}
+
+fn dep_named(deps: &Vec<Dependency>, name: &str) -> Bool {
+    let mut i = 0;
+    while({ i < deps.len() }) { if(deps[i].name.as_str() == name) { @dep_named(true) } else { () }; i = i + 1 };
+    false
+}
+
+// `authors`, if there, is an array of strings.
+fn package_string_list(package: &Vec<(String, Value)>) -> Result<(), String> {
+    match(toml::member(package, "authors")) {
+        None => Ok(()),
+        Some(v) => match(v.as_array()) {
+            None => Err(text("`authors` in [package] is not an array")),
+            Some(items) =>
+                let mut i = 0;
+                while({ i < items.len() }) { if(items[i].as_str().is_none()) { @package_string_list(Err(text("`authors` in [package] is not an array of strings"))) } else { () }; i = i + 1 };
+                Ok(())
+        }
+    }
+}
+
+// A string member of a table, if there.
+fn string_in(t: &Vec<(String, Value)>, key: &str, where_: &str) -> Result<Option<String>, String> {
+    match(toml::member(t, key)) {
+        None => Ok(None),
+        Some(v) => match(v.as_str()) {
+            Some(s) => Ok(Some(text(s))),
+            None => Err(tick(key) + " in " + where_ + " is " + v.kind() + ", not a string")
+        }
+    }
+}
+
+fn dependency(name: &str, v: &Value) -> Result<Dependency, String> {
+    match(check_name(name)) { Ok(_) => (), Err(e) => @dependency(Err(text("dependency: ") + e.as_str())) };
+    let place = text("the dependency ") + tick(name).as_str();
+    match(v.as_str()) {
+        Some(req) => @dependency(Ok(Dependency { name: text(name), source: Source::Registry(text(req)), version: Some(text(req)) })),
+        None => ()
+    };
+    let t = match(v.as_table()) { Some(t) => t, None => @dependency(Err(place.clone() + " is " + v.kind() + ", not a version or a table")) };
+    let keys = ["path", "git", "rev", "tag", "branch", "version"];
+    let mut i = 0;
+    while({ i < t.len() }) {
+        let k = t[i].0.as_str();
+        let mut found = false;
+        let mut n = 0;
+        while({ n < keys.len() }) { if(keys[n] == k) { found = true } else { () }; n = n + 1 };
+        if(not(found)) { @dependency(Err(text("unknown key ") + tick(k).as_str() + " in " + place.as_str())) } else { () };
+        i = i + 1
+    };
+    let field = fn(k: &str) -> Result<Option<String>, String> { string_in(t, k, place.as_str()) };
+    let path = match(field("path")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
+    let git = match(field("git")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
+    let version = match(field("version")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
+    let rev = match(field("rev")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
+    let tag = match(field("tag")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
+    let branch = match(field("branch")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
+    let pinned = count(&rev) + count(&tag) + count(&branch);
+    match(git) {
+        Some(url) =>
+            if(path.is_some()) { @dependency(Err(place.clone() + " has both `path` and `git`")) } else { () };
+            if(pinned > 1) { @dependency(Err(place.clone() + " has more than one of `rev`, `tag` and `branch`")) } else { () };
+            let which = match(rev) { Some(r) => text("rev:") + r.as_str(), None => match(tag) { Some(g) => text("tag:") + g.as_str(), None => match(branch) { Some(b) => text("branch:") + b.as_str(), None => text("branch:") } } };
+            Ok(Dependency { name: text(name), source: Source::Git(url, which), version: version }),
+        None =>
+            if(pinned > 0) { @dependency(Err(place.clone() + ": `rev`, `tag` and `branch` go with `git`")) } else { () };
+            match(path) {
+                Some(p) => Ok(Dependency { name: text(name), source: Source::Path(p), version: version }),
+                None => match(version) {
+                    Some(req) => Ok(Dependency { name: text(name), source: Source::Registry(req.clone()), version: Some(req) }),
+                    None => Err(place.clone() + " says neither `path`, `git` nor `version`")
+                }
+            }
+    }
+}
+
+fn count(o: &Option<String>) -> i64 { match(o) { Some(_) => 1, None => 0 } }
+
+fn is_lower(b: i64) -> Bool { b >= 97 and { b <= 122 } }
+fn is_digit(b: i64) -> Bool { b >= 48 and { b <= 57 } }
+
+// A package's name is what its users write before `::`: a lower-case
+// identifier, not a word of the language nor a module of the library.
+pub fn check_name(name: &str) -> Result<(), String> {
+    let s = name.as_bytes();
+    let mut ok = s.len() > 0 and { is_lower(int(s[0])) or { int(s[0]) == 95 } };
+    let mut i = 0;
+    while({ i < s.len() }) { let b = int(s[i]); if(not(is_lower(b) or { is_digit(b) } or { b == 95 })) { ok = false } else { () }; i = i + 1 };
+    if(not(ok)) { @check_name(Err(text("the name ") + tick(name).as_str() + " is not a lower-case identifier (`a-z`, `0-9`, `_`)")) } else { () };
+    let reserved = ["std", "core", "alloc", "prelude", "crate", "self", "super", "fn", "let", "mut", "if", "else", "match", "while",
+        "mod", "pub", "use", "struct", "enum", "impl", "trait", "type", "effect", "handle", "tail", "true", "false", "unsafe",
+        "extern", "where", "for", "in", "as", "loop", "static", "const", "dyn", "ref", "move", "return", "break", "continue", "main"];
+    let mut k = 0;
+    while({ k < reserved.len() }) {
+        if(reserved[k] == name) { @check_name(Err(text("the name ") + tick(name).as_str() + " is reserved")) } else { () };
+        k = k + 1
+    };
+    Ok(())
+}
+
+// `MAJOR.MINOR.PATCH`, each digits, and perhaps `-something` after.
+pub fn is_version(v: &str) -> Bool {
+    let core = match(v.find("-")) { Some(i) => v.slice(0, i), None => v };
+    let parts = core.split(".");
+    if(parts.len() != 3) { @is_version(false) } else { () };
+    let mut i = 0;
+    while({ i < 3 }) { if(not(all_digits(parts[i]))) { @is_version(false) } else { () }; i = i + 1 };
+    true
+}
+
+fn all_digits(s: &str) -> Bool {
+    let b = s.as_bytes();
+    let mut ok = b.len() > 0;
+    let mut i = 0;
+    while({ i < b.len() }) { if(not(is_digit(int(b[i])))) { ok = false } else { () }; i = i + 1 };
+    ok
+}
+
+// Whether a version is one a requirement allows: each number the
+// requirement gives (after a `^` or `=`) the version's own.
+pub fn allows(req: &str, version: &str) -> Bool {
+    let r = if(req.starts_with("^") or { req.starts_with("=") }) { req.slice(1, req.len()) } else { req };
+    let want = r.trim().split(".");
+    let have = version.split(".");
+    if(want.len() > have.len()) { @allows(false) } else { () };
+    let mut i = 0;
+    while({ i < want.len() }) { if(want[i] != have[i]) { @allows(false) } else { () }; i = i + 1 };
+    true
+}

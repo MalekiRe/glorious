@@ -1,0 +1,20 @@
+// Greets each argument it is given, or the world; given `fail`, ends with
+// the exit code 3.
+use std::host::{run_host, println, args, exit};
+
+mod greet;
+
+fn main() {
+    run_host({
+        let a = match(args()) { Ok(a) => a, Err(_) => Vec::new() };
+        let mut code = 0i32;
+        if(a.len() < 2) { println(greet::hello("world").as_str()) } else {
+            let mut i = 1;
+            while({ i < a.len() }) {
+                if(a[i].as_str() == "fail") { code = 3i32 } else { println(greet::hello(a[i].as_str()).as_str()) };
+                i = i + 1
+            }
+        };
+        exit(code)
+    })
+}

@@ -1,0 +1,4 @@
+// Louder.
+pub fn shout(s: &str) -> String {
+    String::from(s) + loudness
+}

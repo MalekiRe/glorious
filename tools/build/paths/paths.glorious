@@ -1,0 +1,64 @@
+// Paths as text, `/` between their parts: put together, made plain (no `.`,
+// no `..` but at the start, no doubled `/`), and said from somewhere else.
+// Nothing here asks the file system.
+
+use std::vec::{Vec};
+
+fn parts(p: &str) -> Vec<String> {
+    let pieces = p.split("/");
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while({ i < pieces.len() }) {
+        let piece = pieces[i];
+        if(piece == "" or { piece == "." }) { () }
+        else { if(piece == "..") {
+            let up = match(out.last()) { Some(last) => last.as_str() != "..", None => false };
+            if(up) { out.pop(); () } else { if(p.starts_with("/")) { () } else { out.push(String::from("..")) } }
+        } else { out.push(String::from(piece)) } };
+        i = i + 1
+    };
+    out
+}
+
+fn joined(absolute: Bool, ps: &Vec<String>, from: usize) -> String {
+    let mut out = if(absolute) { String::from("/") } else { String::new() };
+    let mut i = from;
+    while({ i < ps.len() }) {
+        if(i > from) { out.push_str("/") } else { () };
+        out.push_str(ps[i].as_str());
+        i = i + 1
+    };
+    if(out.len() == 0) { String::from(".") } else { out }
+}
+
+// The path made plain: `a/./b/../c//d` is `a/c/d`, `` is `.`.
+pub fn normalize(p: &str) -> String { let ps = parts(p); joined(p.starts_with("/"), &ps, 0) }
+
+// `rel` from `base`: itself where it starts with `/`.
+pub fn join(base: &str, rel: &str) -> String {
+    if(rel.starts_with("/")) { normalize(rel) } else { normalize((String::from(base) + "/" + rel).as_str()) }
+}
+
+// The directory a path is in.
+pub fn parent(p: &str) -> String { join(p, "..") }
+
+// The last part of a path.
+pub fn file_name(p: &str) -> String {
+    let ps = parts(p);
+    match(ps.last()) { Some(last) => last.clone(), None => String::new() }
+}
+
+// `path` as said from `base`, both plain and starting with `/`: `../x/y`
+// from `/a/b` for `/a/x/y`; `.` for `base` itself.
+pub fn relative(path: &str, base: &str) -> String {
+    let to = parts(path);
+    let from = parts(base);
+    let mut same = 0;
+    while({ same < to.len() and { same < from.len() } and { to[same].as_str() == from[same].as_str() } }) { same = same + 1 };
+    let mut out: Vec<String> = Vec::new();
+    let mut i = same;
+    while({ i < from.len() }) { out.push(String::from("..")); i = i + 1 };
+    let mut j = same;
+    while({ j < to.len() }) { out.push(to[j].clone()); j = j + 1 };
+    joined(false, &out, 0)
+}

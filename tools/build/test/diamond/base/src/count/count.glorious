@@ -1,0 +1,3 @@
+// One more: a module of `base`, which names the rest of it as `super::`.
+pub fn up(n: i64) -> i64 { n + step() }
+fn step() -> i64 { super::name().len() as i64 - 3 }

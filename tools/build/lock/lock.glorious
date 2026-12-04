@@ -1,0 +1,89 @@
+// The lock file, `Glorious.lock`: each package of the build, where it came
+// from and the hash of its sources, in the order of their names; and what
+// changed since the one written before.
+
+use std::vec::{Vec};
+use graph::{Package, find};
+use toml::{Value, quote};
+
+pub fn lock_file() -> &'static str { "Glorious.lock" }
+
+fn text(s: &str) -> String { String::from(s) }
+
+fn sorted_names(pkgs: &Vec<Package>) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut i = 0;
+    while({ i < pkgs.len() }) { names.push(pkgs[i].name.clone()); i = i + 1 };
+    names.sort();
+    names
+}
+
+// The lock file's text, its sources' paths said from the root's directory.
+pub fn lock_text(pkgs: &Vec<Package>, root: &str) -> String {
+    let mut out = text("# Written by glorious-build: each package of the build and the hash of its\n# sources. Not to be edited by hand.\nversion = 1\n");
+    let names = sorted_names(pkgs);
+    let mut i = 0;
+    while({ i < names.len() }) {
+        match(find(pkgs, names[i].as_str())) {
+            Some(p) =>
+                out.push_str("\n[[package]]\nname = "); out.push_str(quote(p.name.as_str()).as_str());
+                out.push_str("\nversion = "); out.push_str(quote(p.version.as_str()).as_str());
+                out.push_str("\nsource = "); out.push_str(quote((text("path+") + paths::relative(p.dir.as_str(), root).as_str()).as_str()).as_str());
+                out.push_str("\nhash = "); out.push_str(quote(p.hash.as_str()).as_str());
+                out.push_str("\n");
+                let deps = &p.deps;
+                if(deps.len() > 0) {
+                    let mut sorted = deps.clone();
+                    sorted.sort();
+                    out.push_str("dependencies = [");
+                    let mut k = 0;
+                    while({ k < sorted.len() }) { if(k > 0) { out.push_str(", ") } else { () }; out.push_str(quote(sorted[k].as_str()).as_str()); k = k + 1 };
+                    out.push_str("]\n")
+                } else { () },
+            None => ()
+        };
+        i = i + 1
+    };
+    out
+}
+
+fn field(t: &Value, key: &str) -> String { match(t.get(key)) { Some(v) => match(v.as_str()) { Some(s) => text(s), None => String::new() }, None => String::new() } }
+
+fn old_entry<'a>(entries: &'a Vec<Value>, name: &str) -> Option<&'a Value> {
+    let mut i = 0;
+    while({ i < entries.len() }) { let n = field(&entries[i], "name"); if(n.as_str() == name) { @old_entry(Some(&entries[i])) } else { () }; i = i + 1 };
+    None
+}
+
+// What changed from the lock file `old` (its text) to these packages, a
+// line for each package added, removed or changed.
+pub fn changes(old: &str, pkgs: &Vec<Package>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let doc = match(toml::parse(old)) { Ok(d) => d, Err(_) => @changes(Vec::new()) };
+    let none: Vec<Value> = Vec::new();
+    let entries = match(doc.get("package")) { Some(v) => match(v.as_array()) { Some(a) => a, None => &none }, None => &none };
+    let names = sorted_names(pkgs);
+    let mut i = 0;
+    while({ i < names.len() }) {
+        match(find(pkgs, names[i].as_str())) {
+            Some(p) =>
+                let v = text(" v") + p.version.as_str();
+                match(old_entry(entries, p.name.as_str())) {
+                    None => out.push(text("Adding ") + p.name.as_str() + v.as_str()),
+                    Some(e) =>
+                        let was = field(e, "version");
+                        if(was.as_str() != p.version.as_str()) { out.push(text("Updating ") + p.name.as_str() + " v" + was.as_str() + " -> v" + p.version.as_str()) }
+                        else { let h = field(e, "hash"); if(h.as_str() != p.hash.as_str()) { out.push(text("Updating ") + p.name.as_str() + v.as_str() + " (its sources changed)") } else { () } }
+                },
+            None => ()
+        };
+        i = i + 1
+    };
+    let mut j = 0;
+    while({ j < entries.len() }) {
+        let name = field(&entries[j], "name");
+        match(find(pkgs, name.as_str())) { Some(_) => (), None => out.push(text("Removing ") + name.as_str() + " v" + field(&entries[j], "version").as_str()) };
+        j = j + 1
+    };
+    out
+}

@@ -1,0 +1,9 @@
+# Two path dependencies that share a third: `base` is built once.
+[package]
+name = "app"
+version = "1.0.0"
+
+[dependencies]
+left = { path = "../left" }
+right = { path = "../right", version = "0.2" }
+base = { path = "../base" }

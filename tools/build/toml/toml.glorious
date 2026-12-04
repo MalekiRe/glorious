@@ -1,0 +1,434 @@
+// TOML, the part of it a manifest and a lock file need: tables (`[a.b]`),
+// arrays of tables (`[[a]]`), keys bare, quoted and dotted, strings (basic
+// and literal, on one line or several), integers, booleans, arrays and
+// inline tables; comments. Floats and dates are refused, with why.
+//
+// A document is a `Value::Table`, its members in the order written.
+
+use std::vec::{Vec};
+
+pub enum Value { Str(String), Int(i64), Bool(Bool), Array(Vec<Value>), Table(Vec<(String, Value)>) }
+
+// Where the text stopped being TOML (line and column, from 1), and why.
+pub struct TomlError { pub line: i64, pub col: i64, pub what: String }
+
+impl Value {
+    // A member of a table.
+    pub fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+        match(v) { Table(members) => member(members, key), _ => None }
+    }
+    pub fn as_str<'a>(v: &'a Value) -> Option<&'a str> { match(v) { Str(s) => Some(s.as_str()), _ => None } }
+    pub fn as_int(v: &Value) -> Option<i64> { match(v) { Int(n) => Some(*n), _ => None } }
+    pub fn as_bool(v: &Value) -> Option<Bool> { match(v) { Bool(b) => Some(*b), _ => None } }
+    pub fn as_array<'a>(v: &'a Value) -> Option<&'a Vec<Value>> { match(v) { Array(items) => Some(items), _ => None } }
+    pub fn as_table<'a>(v: &'a Value) -> Option<&'a Vec<(String, Value)>> { match(v) { Table(members) => Some(members), _ => None } }
+    // What it is, as a message says it.
+    pub fn kind(v: &Value) -> &'static str {
+        match(v) { Str(_) => "a string", Int(_) => "an integer", Bool(_) => "a boolean", Array(_) => "an array", Table(_) => "a table" }
+    }
+}
+
+pub fn member<'a>(members: &'a Vec<(String, Value)>, key: &str) -> Option<&'a Value> {
+    match(index_of(members, key)) { Some(i) => let m = &members[i]; Some(&m.1), None => None }
+}
+
+fn index_of(t: &Vec<(String, Value)>, key: &str) -> Option<usize> {
+    let mut i = 0;
+    while({ i < t.len() }) { if(t[i].0.as_str() == key) { @index_of(Some(i)) } else { () }; i = i + 1 };
+    None
+}
+
+// A string as TOML writes it: quoted, with what must be escaped escaped.
+pub fn quote(text: &str) -> String {
+    let s = text.as_bytes();
+    let mut out = Vec::with_capacity(s.len() + 2);
+    out.push(34u8);
+    let mut i = 0;
+    while({ i < s.len() }) {
+        let b = int(s[i]);
+        if(b == 34 or { b == 92 }) { out.push(92u8); out.push(s[i]) }
+        else { if(b == 10) { out.push(92u8); out.push(110u8) }
+        else { if(b == 9) { out.push(92u8); out.push(116u8) }
+        else { if(b == 13) { out.push(92u8); out.push(114u8) }
+        else { if(b < 32 or { b == 127 }) {
+            let hex = "0123456789ABCDEF".as_bytes();
+            out.push(92u8); out.push(117u8); out.push(48u8); out.push(48u8);
+            out.push(hex[(b / 16) as usize]); out.push(hex[(b % 16) as usize])
+        } else { out.push(s[i]) } } } } };
+        i = i + 1
+    };
+    out.push(34u8);
+    text_of(out)
+}
+
+// A key as TOML writes it: bare where it can be.
+pub fn key(text: &str) -> String {
+    let s = text.as_bytes();
+    let mut bare = s.len() > 0;
+    let mut i = 0;
+    while({ i < s.len() }) { if(not(is_bare(int(s[i])))) { bare = false } else { () }; i = i + 1 };
+    if(bare) { String::from(text) } else { quote(text) }
+}
+
+fn text_of(bytes: Vec<u8>) -> String { match(String::from_utf8(bytes)) { Ok(t) => t, Err(_) => String::new() } }
+
+fn is_bare(b: i64) -> Bool {
+    (b >= 97 and { b <= 122 }) or { b >= 65 and { b <= 90 } } or { b >= 48 and { b <= 57 } } or { b == 95 } or { b == 45 }
+}
+// The bytes from `from` to `to` as text.
+fn piece(s: &[u8], from: usize, to: usize) -> String {
+    let mut out = Vec::with_capacity(to - from);
+    let mut i = from;
+    while({ i < to }) { out.push(s[i]); i = i + 1 };
+    text_of(out)
+}
+fn is_digit(b: i64) -> Bool { b >= 48 and { b <= 57 } }
+fn at_byte(s: &[u8], i: usize) -> i64 { if(i < s.len()) { int(s[i]) } else { 0 - 1 } }
+
+fn fail<T>(s: &[u8], at: usize, what: String) -> Result<T, TomlError> {
+    let mut line = 1;
+    let mut col = 1;
+    let mut i = 0;
+    while({ i < at and { i < s.len() } }) {
+        let b = int(s[i]);
+        if(b == 10) { line = line + 1; col = 1 } else { if(b < 128 or { b >= 192 }) { col = col + 1 } else { () } };
+        i = i + 1
+    };
+    Err(TomlError { line: line, col: col, what: what })
+}
+
+// Past spaces and tabs.
+fn skip_blank(s: &[u8], at: &mut usize) {
+    while({ at_byte(s, *at) == 32 or { at_byte(s, *at) == 9 } }) { *at = *at + 1 }
+}
+// Past a comment, if one starts here, to the line's end.
+fn skip_comment(s: &[u8], at: &mut usize) {
+    if(at_byte(s, *at) == 35) { while({ *at < s.len() and { int(s[*at]) != 10 } }) { *at = *at + 1 } } else { () }
+}
+// Past white space, line ends and comments.
+fn skip_all(s: &[u8], at: &mut usize) {
+    let mut going = true;
+    while({ going }) {
+        let b = at_byte(s, *at);
+        if(b == 32 or { b == 9 } or { b == 10 } or { b == 13 }) { *at = *at + 1 }
+        else { if(b == 35) { skip_comment(s, at) } else { going = false } }
+    }
+}
+// The rest of the line: blank, perhaps a comment, then its end.
+fn end_of_line(s: &[u8], at: &mut usize) -> Result<(), TomlError> {
+    skip_blank(s, at);
+    skip_comment(s, at);
+    let b = at_byte(s, *at);
+    if(b < 0) { Ok(()) }
+    else { if(b == 10) { *at = *at + 1; Ok(()) }
+    else { if(b == 13 and { at_byte(s, *at + 1) == 10 }) { *at = *at + 2; Ok(()) }
+    else { fail(s, *at, String::from("expected the end of the line")) } } }
+}
+
+fn expect(s: &[u8], at: &mut usize, b: i64, what: &str) -> Result<(), TomlError> {
+    if(at_byte(s, *at) == b) { *at = *at + 1; Ok(()) } else { fail(s, *at, String::from("expected ") + what) }
+}
+
+// The whole text as a table.
+pub fn parse(text: &str) -> Result<Value, TomlError> {
+    let s = text.as_bytes();
+    let mut root: Vec<(String, Value)> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+    // (The tables a `[header]` has made: one made twice is refused.)
+    let mut defined: Vec<String> = Vec::new();
+    let mut at = 0;
+    skip_all(s, &mut at);
+    while({ at < s.len() }) {
+        let start = at;
+        if(int(s[at]) == 91) {
+            let many = at_byte(s, at + 1) == 91;
+            at = at + (if(many) { 2 } else { 1 });
+            skip_blank(s, &mut at);
+            let path = match(key_path(s, &mut at)) { Ok(p) => p, Err(e) => @parse(Err(e)) };
+            skip_blank(s, &mut at);
+            match(expect(s, &mut at, 93, if(many) { "`]]`" } else { "`]`" })) { Ok(_) => (), Err(e) => @parse(Err(e)) };
+            if(many) { match(expect(s, &mut at, 93, "`]]`")) { Ok(_) => (), Err(e) => @parse(Err(e)) } } else { () };
+            match(end_of_line(s, &mut at)) { Ok(_) => (), Err(e) => @parse(Err(e)) };
+            let name = dotted(&path);
+            if(not(many)) {
+                if(defined.contains(&name)) { @parse(fail(s, start, String::from("the table `") + name.as_str() + "` is defined twice")) } else { () };
+                defined.push(name)
+            } else { () };
+            match(put(&mut root, &path, 0, None, if(many) { 2 } else { 1 })) { Ok(_) => (), Err(e) => @parse(fail(s, start, e)) };
+            current = path
+        } else {
+            let keys = match(key_path(s, &mut at)) { Ok(p) => p, Err(e) => @parse(Err(e)) };
+            skip_blank(s, &mut at);
+            match(expect(s, &mut at, 61, "`=` after a key")) { Ok(_) => (), Err(e) => @parse(Err(e)) };
+            skip_blank(s, &mut at);
+            let v = match(value(s, &mut at)) { Ok(v) => v, Err(e) => @parse(Err(e)) };
+            match(end_of_line(s, &mut at)) { Ok(_) => (), Err(e) => @parse(Err(e)) };
+            let mut full = current.clone();
+            let mut i = 0;
+            while({ i < keys.len() }) { full.push(keys[i].clone()); i = i + 1 };
+            match(put(&mut root, &full, 0, Some(v), 0)) { Ok(_) => (), Err(e) => @parse(fail(s, start, e)) }
+        };
+        skip_all(s, &mut at)
+    };
+    Ok(Table(root))
+}
+
+fn dotted(path: &Vec<String>) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while({ i < path.len() }) { if(i > 0) { out.push_str(".") } else { () }; out.push_str(key(path[i].as_str()).as_str()); i = i + 1 };
+    out
+}
+
+// A value put at a path of keys below a table, the keys before `i` already
+// gone down. `mode`: 0 a value at a key not there before, 1 a table there
+// (or the one there), 2 one more table in the array of tables there.
+fn put(t: &mut Vec<(String, Value)>, path: &Vec<String>, i: usize, v: Option<Value>, mode: i64) -> Result<(), String> {
+    let name = path[i].as_str();
+    let last = i + 1 == path.len();
+    match(index_of(t, name)) {
+        None =>
+            if(last) {
+                match(v) {
+                    Some(v) => t.push((String::from(name), v)),
+                    None =>
+                        if(mode == 2) { let mut items = Vec::new(); items.push(Table(Vec::new())); t.push((String::from(name), Array(items))) }
+                        else { t.push((String::from(name), Table(Vec::new()))) }
+                };
+                Ok(())
+            } else {
+                let mut sub = Vec::new();
+                match(put(&mut sub, path, i + 1, v, mode)) { Err(e) => Err(e), Ok(_) => t.push((String::from(name), Table(sub))); Ok(()) }
+            },
+        Some(j) =>
+            if(last and { mode == 0 }) { Err(String::from("the key `") + dotted(path).as_str() + "` is given twice") } else {
+                match(&mut t.index_mut(j).1) {
+                    Table(sub) => if(last) { if(mode == 1) { Ok(()) } else { Err(String::from("`") + dotted(path).as_str() + "` is a table, not an array of tables") } } else { put(sub, path, i + 1, v, mode) },
+                    Array(items) =>
+                        if(last) {
+                            if(mode == 2) { items.push(Table(Vec::new())); Ok(()) } else { Err(String::from("`") + dotted(path).as_str() + "` is an array, not a table") }
+                        } else {
+                            match(items.last_mut()) {
+                                Some(item) => match(item) {
+                                    Table(sub) => put(sub, path, i + 1, v, mode),
+                                    _ => Err(String::from("`") + name + "` is not an array of tables")
+                                },
+                                None => Err(String::from("`") + name + "` is an empty array")
+                            }
+                        },
+                    _ => Err(String::from("`") + name + "` is already a value, not a table")
+                }
+            }
+    }
+}
+
+// Keys with dots between: `a.b."c d"`.
+fn key_path(s: &[u8], at: &mut usize) -> Result<Vec<String>, TomlError> {
+    let mut out = Vec::new();
+    let mut going = true;
+    while({ going }) {
+        match(one_key(s, at)) { Ok(k) => out.push(k), Err(e) => @key_path(Err(e)) };
+        let back = *at;
+        skip_blank(s, at);
+        if(at_byte(s, *at) == 46) { *at = *at + 1; skip_blank(s, at) } else { *at = back; going = false }
+    };
+    Ok(out)
+}
+
+fn one_key(s: &[u8], at: &mut usize) -> Result<String, TomlError> {
+    let b = at_byte(s, *at);
+    if(b == 34) { basic_string(s, at) }
+    else { if(b == 39) { literal_string(s, at) }
+    else {
+        let start = *at;
+        while({ *at < s.len() and { is_bare(int(s[*at])) } }) { *at = *at + 1 };
+        if(*at == start) { fail(s, start, String::from("expected a key")) } else { Ok(piece(s, start, *at)) }
+    } }
+}
+
+fn value(s: &[u8], at: &mut usize) -> Result<Value, TomlError> {
+    let b = at_byte(s, *at);
+    if(b == 34) { match(basic_string(s, at)) { Ok(t) => Ok(Str(t)), Err(e) => Err(e) } }
+    else { if(b == 39) { match(literal_string(s, at)) { Ok(t) => Ok(Str(t)), Err(e) => Err(e) } }
+    else { if(b == 91) { array(s, at) }
+    else { if(b == 123) { inline_table(s, at) }
+    else { if(word(s, at, "true")) { Ok(Bool(true)) }
+    else { if(word(s, at, "false")) { Ok(Bool(false)) }
+    else { if(is_digit(b) or { b == 43 } or { b == 45 }) { integer(s, at) }
+    else { if(word(s, at, "inf") or { word(s, at, "nan") }) { fail(s, *at, String::from("floats are not supported")) }
+    else { fail(s, *at, String::from("expected a value")) } } } } } } } }
+}
+
+// The word written at `at`, not followed by more of a key, and past it.
+fn word(s: &[u8], at: &mut usize, w: &str) -> Bool {
+    let ws = w.as_bytes();
+    let n = ws.len();
+    let mut same = *at + n <= s.len();
+    let mut i = 0;
+    while({ same and { i < n } }) { same = s[*at + i] == ws[i]; i = i + 1 };
+    if(same and { not(is_bare(at_byte(s, *at + n))) }) { *at = *at + n; true } else { false }
+}
+
+fn integer(s: &[u8], at: &mut usize) -> Result<Value, TomlError> {
+    let start = *at;
+    let mut i = start;
+    let negative = at_byte(s, i) == 45;
+    if(at_byte(s, i) == 45 or { at_byte(s, i) == 43 }) { i = i + 1 } else { () };
+    if(not(is_digit(at_byte(s, i)))) { @integer(fail(s, start, String::from("expected a value"))) } else { () };
+    let first = i;
+    let mut n = 0;
+    let mut going = true;
+    while({ going }) {
+        let b = at_byte(s, i);
+        if(is_digit(b)) {
+            if(n > 922337203685477579) { @integer(fail(s, start, String::from("the integer is too large"))) } else { () };
+            n = n * 10 + (b - 48); i = i + 1
+        }
+        else { if(b == 95 and { is_digit(at_byte(s, i + 1)) } and { i > first }) { i = i + 1 } else { going = false } }
+    };
+    let b = at_byte(s, i);
+    if(b == 46 or { b == 101 } or { b == 69 }) { @integer(fail(s, start, String::from("floats are not supported"))) } else { () };
+    if(b == 58 or { b == 45 }) { @integer(fail(s, start, String::from("dates and times are not supported"))) } else { () };
+    if(is_bare(b)) { @integer(fail(s, start, String::from("not a number"))) } else { () };
+    if(at_byte(s, first) == 48 and { i > first + 1 }) { @integer(fail(s, start, String::from("an integer does not start with 0"))) } else { () };
+    *at = i;
+    Ok(Int(if(negative) { 0 - n } else { n }))
+}
+
+fn array(s: &[u8], at: &mut usize) -> Result<Value, TomlError> {
+    *at = *at + 1;
+    let mut items = Vec::new();
+    let mut going = true;
+    while({ going }) {
+        skip_all(s, at);
+        if(at_byte(s, *at) == 93) { *at = *at + 1; going = false } else {
+            match(value(s, at)) { Ok(v) => items.push(v), Err(e) => @array(Err(e)) };
+            skip_all(s, at);
+            let b = at_byte(s, *at);
+            if(b == 44) { *at = *at + 1 }
+            else { if(b == 93) { *at = *at + 1; going = false }
+            else { @array(fail(s, *at, String::from("expected `,` or `]` in an array"))) } }
+        }
+    };
+    Ok(Array(items))
+}
+
+fn inline_table(s: &[u8], at: &mut usize) -> Result<Value, TomlError> {
+    *at = *at + 1;
+    let mut members: Vec<(String, Value)> = Vec::new();
+    skip_blank(s, at);
+    if(at_byte(s, *at) == 125) { *at = *at + 1; @inline_table(Ok(Table(Vec::new()))) } else { () };
+    let mut going = true;
+    while({ going }) {
+        skip_blank(s, at);
+        let start = *at;
+        let keys = match(key_path(s, at)) { Ok(k) => k, Err(e) => @inline_table(Err(e)) };
+        skip_blank(s, at);
+        match(expect(s, at, 61, "`=` after a key")) { Ok(_) => (), Err(e) => @inline_table(Err(e)) };
+        skip_blank(s, at);
+        let v = match(value(s, at)) { Ok(v) => v, Err(e) => @inline_table(Err(e)) };
+        match(put(&mut members, &keys, 0, Some(v), 0)) { Ok(_) => (), Err(e) => @inline_table(fail(s, start, e)) };
+        skip_blank(s, at);
+        let b = at_byte(s, *at);
+        if(b == 44) { *at = *at + 1 }
+        else { if(b == 125) { *at = *at + 1; going = false }
+        else { @inline_table(fail(s, *at, String::from("expected `,` or `}` in an inline table"))) } }
+    };
+    Ok(Table(members))
+}
+
+// The bytes of a character, UTF-8.
+fn encode(c: i64, out: &mut Vec<u8>) {
+    if(c < 128) { out.push(u8(c)) }
+    else { if(c < 2048) { out.push(u8(192 + c / 64)); out.push(u8(128 + c % 64)) }
+    else { if(c < 65536) { out.push(u8(224 + c / 4096)); out.push(u8(128 + (c / 64) % 64)); out.push(u8(128 + c % 64)) }
+    else { out.push(u8(240 + c / 262144)); out.push(u8(128 + (c / 4096) % 64)); out.push(u8(128 + (c / 64) % 64)); out.push(u8(128 + c % 64)) } } }
+}
+
+fn hex_digits(s: &[u8], i: usize, n: usize) -> Option<i64> {
+    let mut v = 0;
+    let mut k = 0;
+    while({ k < n }) {
+        let b = at_byte(s, i + k);
+        let d = if(is_digit(b)) { b - 48 } else { if(b >= 97 and { b <= 102 }) { b - 87 } else { if(b >= 65 and { b <= 70 }) { b - 55 } else { @hex_digits(None) } } };
+        v = v * 16 + d;
+        k = k + 1
+    };
+    Some(v)
+}
+
+// A starting line end, which a string of several lines leaves out.
+fn skip_first_newline(s: &[u8], at: &mut usize) {
+    if(at_byte(s, *at) == 10) { *at = *at + 1 }
+    else { if(at_byte(s, *at) == 13 and { at_byte(s, *at + 1) == 10 }) { *at = *at + 2 } else { () } }
+}
+
+// `"..."` or `"""..."""`, with its escapes read.
+fn basic_string(s: &[u8], at: &mut usize) -> Result<String, TomlError> {
+    let start = *at;
+    let multi = at_byte(s, *at + 1) == 34 and { at_byte(s, *at + 2) == 34 };
+    *at = *at + (if(multi) { 3 } else { 1 });
+    if(multi) { skip_first_newline(s, at) } else { () };
+    let mut out = Vec::new();
+    let mut going = true;
+    while({ going }) {
+        let b = at_byte(s, *at);
+        if(b < 0 or { b == 10 and { not(multi) } }) { @basic_string(fail(s, start, String::from("the string has no end"))) } else { () };
+        if(b == 34) {
+            if(not(multi)) { *at = *at + 1; going = false }
+            else { if(at_byte(s, *at + 1) == 34 and { at_byte(s, *at + 2) == 34 }) {
+                // (Up to two quotes just before the end are the string's.)
+                let mut extra = 0;
+                while({ extra < 2 and { at_byte(s, *at + 3) == 34 } }) { out.push(34u8); *at = *at + 1; extra = extra + 1 };
+                *at = *at + 3;
+                going = false
+            } else { out.push(34u8); *at = *at + 1 } }
+        } else { if(b == 92) {
+            let e = at_byte(s, *at + 1);
+            if(e == 34) { out.push(34u8); *at = *at + 2 }
+            else { if(e == 92) { out.push(92u8); *at = *at + 2 }
+            else { if(e == 110) { out.push(10u8); *at = *at + 2 }
+            else { if(e == 116) { out.push(9u8); *at = *at + 2 }
+            else { if(e == 114) { out.push(13u8); *at = *at + 2 }
+            else { if(e == 98) { out.push(8u8); *at = *at + 2 }
+            else { if(e == 102) { out.push(12u8); *at = *at + 2 }
+            else { if(e == 117 or { e == 85 }) {
+                let n = if(e == 117) { 4 } else { 8 };
+                match(hex_digits(s, *at + 2, n)) {
+                    Some(c) => if(c > 1114111 or { c >= 55296 and { c < 57344 } }) { @basic_string(fail(s, *at, String::from("not a character"))) } else { encode(c, &mut out); *at = *at + 2 + n },
+                    None => @basic_string(fail(s, *at, String::from("expected hex digits after `\\u`")))
+                }
+            }
+            else { if(multi and { e == 32 or { e == 9 } or { e == 10 } or { e == 13 } }) {
+                // (A backslash ending a line: the line's end and the blank after it left out.)
+                *at = *at + 1;
+                while({ let c = at_byte(s, *at); c == 32 or { c == 9 } or { c == 10 } or { c == 13 } }) { *at = *at + 1 }
+            }
+            else { @basic_string(fail(s, *at, String::from("not an escape"))) } } } } } } } } }
+        } else { out.push(s[*at]); *at = *at + 1 } }
+    };
+    Ok(text_of(out))
+}
+
+// `'...'` or `'''...'''`, as written.
+fn literal_string(s: &[u8], at: &mut usize) -> Result<String, TomlError> {
+    let start = *at;
+    let multi = at_byte(s, *at + 1) == 39 and { at_byte(s, *at + 2) == 39 };
+    *at = *at + (if(multi) { 3 } else { 1 });
+    if(multi) { skip_first_newline(s, at) } else { () };
+    let from = *at;
+    let mut close = 0;
+    let mut going = true;
+    while({ going }) {
+        let b = at_byte(s, *at);
+        if(b < 0 or { b == 10 and { not(multi) } }) { @literal_string(fail(s, start, String::from("the string has no end"))) } else { () };
+        if(b == 39 and { not(multi) or { at_byte(s, *at + 1) == 39 and { at_byte(s, *at + 2) == 39 } } }) {
+            let mut end = *at;
+            if(multi) { while({ end - *at < 2 and { at_byte(s, end + 3) == 39 } }) { end = end + 1 } } else { () };
+            close = end;
+            *at = end + (if(multi) { 3 } else { 1 });
+            going = false
+        } else { *at = *at + 1 }
+    };
+    Ok(piece(s, from, close))
+}

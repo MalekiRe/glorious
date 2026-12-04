@@ -1,0 +1,5 @@
+# A program alone: no dependencies, a module of its own.
+[package]
+name = "alone"
+version = "0.1.0"
+entry = "src/main.glorious"

@@ -1,0 +1,1 @@
+pub fn hello(name: &str) -> String { String::from("Hello, ") + name + "!" }
