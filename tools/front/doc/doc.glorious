@@ -1,0 +1,238 @@
+// The layout engine of the formatter: documents built from text, line
+// breaks, indentation and groups, laid out to a width the way Wadler's
+// "prettier printer" does. A group is on one line if all of it, and what
+// follows it up to the next place a line may break, fits in what is left of
+// the line; else its line breaks are newlines (and its inner groups are
+// tried again, each on its own).
+//
+// A document is a number into a `Docs`, which holds the nodes of all the
+// documents built with it: build with `Docs::text`, `Docs::line`,
+// `Docs::cat`, `Docs::nest`, `Docs::group` and the rest, then
+// `Docs::render`. Rendering takes time linear in the size of the document
+// (a group's flat width is known when it is built; to see whether a group
+// fits, the renderer looks past it only as far as the next possible break,
+// and never further than the width).
+
+use std::vec::{Vec};
+
+// A document: a node of a `Docs`.
+pub struct Doc { pub at: usize }
+impl Use<[0, *]> for Doc {}
+
+enum Node {
+    Nil,
+    // The bytes `start..end` of the texts.
+    Text(usize, usize),
+    // A space when its group is flat, else a newline.
+    Line,
+    // Nothing when its group is flat, else a newline.
+    Soft,
+    // Always a newline: its groups are never flat.
+    Hard,
+    Cat(Doc, Doc),
+    Nest(i64, Doc),
+    Group(Doc),
+    // The first when its group is broken, the second when flat.
+    IfBreak(Doc, Doc)
+}
+impl Use<[0, *]> for Node {}
+
+// The nodes of documents; for each, its width on one line (`-1` if it holds
+// a hard line break, so it can never be on one line); and the texts of all
+// its text nodes, one after another.
+pub struct Docs { nodes: Vec<Node>, widths: Vec<i64>, texts: String }
+
+// What the renderer has yet to lay out: a node, at an indentation, flat or
+// broken.
+struct Item { indent: i64, flat: Bool, doc: Doc }
+impl Use<[0, *]> for Item {}
+
+fn sum(a: i64, b: i64) -> i64 { if(a < 0 or { b < 0 }) { -1 } else { a + b } }
+
+impl Docs {
+    pub fn new() -> Docs { Docs { nodes: Vec::new(), widths: Vec::new(), texts: String::new() } }
+
+    fn add(d: &mut Docs, node: Node, width: i64) -> Doc {
+        let at = d.nodes.len();
+        Vec::push(&mut d.nodes, node);
+        Vec::push(&mut d.widths, width);
+        Doc { at: at }
+    }
+    // How many nodes it holds.
+    pub fn size(d: &Docs) -> usize { d.nodes.len() }
+    fn width(d: &Docs, x: Doc) -> i64 { d.widths[x.at] }
+
+    // Nothing.
+    pub fn nil(d: &mut Docs) -> Doc { Docs::add(d, Node::Nil, 0) }
+    // A text, without newlines; its width is its count of characters.
+    pub fn text(d: &mut Docs, s: &str) -> Doc {
+        let bytes = s.as_bytes();
+        let mut chars = 0;
+        let mut i = 0;
+        while({ i < bytes.len() }) {
+            let b = int(bytes[i]);
+            if(b == 10) { abort("a text of a document has no newline") } else { () };
+            if(b < 128 or { b >= 192 }) { chars = chars + 1 } else { () };
+            i = i + 1
+        };
+        let start = d.texts.len();
+        d.texts.push_str(s);
+        let end = d.texts.len();
+        Docs::add(d, Node::Text(start, end), chars)
+    }
+    // A space when its group is flat, else a newline.
+    pub fn line(d: &mut Docs) -> Doc { Docs::add(d, Node::Line, 1) }
+    // Nothing when its group is flat, else a newline.
+    pub fn softline(d: &mut Docs) -> Doc { Docs::add(d, Node::Soft, 0) }
+    // Always a newline; the groups around it are broken.
+    pub fn hardline(d: &mut Docs) -> Doc { Docs::add(d, Node::Hard, -1) }
+    // One and then the other.
+    pub fn cat(d: &mut Docs, a: Doc, b: Doc) -> Doc {
+        let w = sum(Docs::width(d, a), Docs::width(d, b));
+        Docs::add(d, Node::Cat(a, b), w)
+    }
+    // All of them, in order.
+    pub fn cats(d: &mut Docs, parts: &Vec<Doc>) -> Doc {
+        if(parts.len() == 0) { Docs::nil(d) } else {
+            // (Balanced, so that nothing is deeper than it needs to be.)
+            Docs::cat_range(d, parts, 0, parts.len())
+        }
+    }
+    fn cat_range(d: &mut Docs, parts: &Vec<Doc>, from: usize, to: usize) -> Doc {
+        if(to - from == 1) { parts[from] } else {
+            let mid = from + (to - from) / 2;
+            let a = Docs::cat_range(d, parts, from, mid);
+            let b = Docs::cat_range(d, parts, mid, to);
+            Docs::cat(d, a, b)
+        }
+    }
+    // The lines that break in it indented `n` more.
+    pub fn nest(d: &mut Docs, n: i64, x: Doc) -> Doc { let w = Docs::width(d, x); Docs::add(d, Node::Nest(n, x), w) }
+    // On one line if it fits, else its lines broken.
+    pub fn group(d: &mut Docs, x: Doc) -> Doc { let w = Docs::width(d, x); Docs::add(d, Node::Group(x), w) }
+    // `broken` when the group around it is broken, `flat` when it is flat.
+    pub fn if_break(d: &mut Docs, broken: Doc, flat: Doc) -> Doc {
+        let w = Docs::width(d, flat);
+        Docs::add(d, Node::IfBreak(broken, flat), w)
+    }
+
+    // The parts with `sep` between each two.
+    pub fn join(d: &mut Docs, parts: &Vec<Doc>, sep: Doc) -> Doc {
+        let mut all = Vec::with_capacity(parts.len() * 2);
+        let mut i = 0;
+        while({ i < parts.len() }) {
+            if(i > 0) { Vec::push(&mut all, sep) } else { () };
+            Vec::push(&mut all, parts[i]);
+            i = i + 1
+        };
+        Docs::cats(d, &all)
+    }
+    // The items between `open` and `close`, as rustfmt lays out arguments:
+    // `(a, b, c)` on one line, or else each on its own line, indented four,
+    // with a comma after the last too:
+    //     (
+    //         a,
+    //         b,
+    //     )
+    pub fn list(d: &mut Docs, open: &str, items: &Vec<Doc>, close: &str) -> Doc {
+        let o = Docs::text(d, open);
+        let c = Docs::text(d, close);
+        if(items.len() == 0) { Docs::cat(d, o, c) } else {
+            let comma = Docs::text(d, ",");
+            let l = Docs::line(d);
+            let sep = Docs::cat(d, comma, l);
+            let body = Docs::join(d, items, sep);
+            let s1 = Docs::softline(d);
+            let trailing = Docs::text(d, ",");
+            let none = Docs::nil(d);
+            let last = Docs::if_break(d, trailing, none);
+            let inner = Docs::cats(d, &Vec::from_array([s1, body, last]));
+            let nested = Docs::nest(d, 4, inner);
+            let s2 = Docs::softline(d);
+            let all = Docs::cats(d, &Vec::from_array([o, nested, s2, c]));
+            Docs::group(d, all)
+        }
+    }
+
+    // The document laid out in lines of at most `width` characters where
+    // it can be.
+    pub fn render(d: &Docs, root: Doc, width: i64) -> String {
+        let texts = d.texts.as_str();
+        let mut out = String::new();
+        let mut stack: Vec<Item> = Vec::new();
+        // (Places in `stack` that `fits` looks through; kept to be reused.)
+        let mut look: Vec<Doc> = Vec::new();
+        Vec::push(&mut stack, Item { indent: 0, flat: false, doc: root });
+        let mut col = 0;
+        // (The indentation of a new line is written when text comes on it,
+        // so a line is never left with spaces at its end.)
+        let mut pending = -1;
+        while({ stack.len() > 0 }) {
+            let it = match(Vec::pop(&mut stack)) { Some(it) => it, None => abort("the stack is not empty") };
+            match(d.nodes[it.doc.at]) {
+                Node::Nil => (),
+                Node::Text(start, end) =>
+                    if(end > start) {
+                        if(pending >= 0) { push_spaces(&mut out, pending); pending = -1 } else { () };
+                        out.push_str(texts.slice(start, end));
+                        col = col + d.widths[it.doc.at]
+                    } else { () },
+                Node::Line =>
+                    if(it.flat) {
+                        if(pending >= 0) { push_spaces(&mut out, pending); pending = -1 } else { () };
+                        out.push(' '); col = col + 1
+                    } else { out.push('\n'); pending = it.indent; col = it.indent },
+                Node::Soft => if(it.flat) { () } else { out.push('\n'); pending = it.indent; col = it.indent },
+                Node::Hard => out.push('\n'); pending = it.indent; col = it.indent,
+                Node::Cat(a, b) =>
+                    Vec::push(&mut stack, Item { indent: it.indent, flat: it.flat, doc: b });
+                    Vec::push(&mut stack, Item { indent: it.indent, flat: it.flat, doc: a }),
+                Node::Nest(n, x) => Vec::push(&mut stack, Item { indent: it.indent + n, flat: it.flat, doc: x }),
+                Node::Group(x) =>
+                    let flat = it.flat or {
+                        let w = d.widths[x.at];
+                        w >= 0 and { w <= width - col } and { rest_fits(d, &stack, &mut look, width - col - w) }
+                    };
+                    Vec::push(&mut stack, Item { indent: it.indent, flat: flat, doc: x }),
+                Node::IfBreak(broken, flat) =>
+                    Vec::push(&mut stack, Item { indent: it.indent, flat: it.flat, doc: if(it.flat) { flat } else { broken } })
+            }
+        };
+        out
+    }
+}
+
+fn push_spaces(out: &mut String, n: i64) {
+    let mut i = 0;
+    while({ i < n }) { out.push(' '); i = i + 1 }
+}
+
+// Whether what is yet to be laid out after a group, up to the first place
+// it may break, takes at most `left` characters. (All of it is in broken
+// groups: the stack under a group the renderer meets is.)
+fn rest_fits(d: &Docs, stack: &Vec<Item>, look: &mut Vec<Doc>, left: i64) -> Bool {
+    let mut left = left;
+    let mut k = stack.len();
+    let mut done = false;
+    let mut fits = true;
+    while({ not(done) and { k > 0 } }) {
+        k = k - 1;
+        Vec::clear(look);
+        Vec::push(look, stack[k].doc);
+        while({ not(done) and { look.len() > 0 } }) {
+            let x = match(Vec::pop(look)) { Some(x) => x, None => abort("the stack is not empty") };
+            match(d.nodes[x.at]) {
+                Node::Nil => (),
+                Node::Text(_, _) => left = left - d.widths[x.at]; if(left < 0) { done = true; fits = false } else { () },
+                Node::Line => done = true,
+                Node::Soft => done = true,
+                Node::Hard => done = true,
+                Node::Cat(a, b) => Vec::push(look, b); Vec::push(look, a),
+                Node::Nest(_, y) => Vec::push(look, y),
+                Node::Group(y) => Vec::push(look, y),
+                Node::IfBreak(broken, _) => Vec::push(look, broken)
+            }
+        }
+    };
+    fits
+}

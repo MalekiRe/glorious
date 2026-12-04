@@ -1,3 +1,4 @@
 // The front end the tools written in Glorious share: the formatter, the
 // language server, the compiler of stage 2.
 pub mod lex;
+pub mod doc;

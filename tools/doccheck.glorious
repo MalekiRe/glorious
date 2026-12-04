@@ -1,0 +1,275 @@
+// Checks of the layout engine `front::doc`: a few documents laid out at
+// widths 20, 40 and 100 (what each should give is written above it), and a
+// document of some 50,000 nodes laid out at 20 and 100 (its size and a check
+// sum of each layout printed; `time` on the native program shows how long
+// it takes).
+mod front;
+
+use front::doc::{Doc, Docs};
+
+fn call(d: &mut Docs, name: &str, args: Vec<Doc>) -> Doc {
+    let n = Docs::text(d, name);
+    let l = Docs::list(d, "(", &args, ")");
+    Docs::cat(d, n, l)
+}
+
+// `{ a; b }` on one line, or else one statement a line, indented.
+fn block(d: &mut Docs, stmts: Vec<Doc>) -> Doc {
+    let o = Docs::text(d, "{");
+    let semi = Docs::text(d, ";");
+    let l = Docs::line(d);
+    let sep = Docs::cat(d, semi, l);
+    let body = Docs::join(d, &stmts, sep);
+    let l1 = Docs::line(d);
+    let inner = Docs::cat(d, l1, body);
+    let nested = Docs::nest(d, 4, inner);
+    let l2 = Docs::line(d);
+    let c = Docs::text(d, "}");
+    let all = Docs::cats(d, &Vec::from_array([o, nested, l2, c]));
+    Docs::group(d, all)
+}
+
+// A block always broken: one statement a line, then `}` on its own.
+fn body(d: &mut Docs, stmts: Vec<Doc>) -> Doc {
+    let o = Docs::text(d, "{");
+    let semi = Docs::text(d, ";");
+    let h = Docs::hardline(d);
+    let sep = Docs::cat(d, semi, h);
+    let all = Docs::join(d, &stmts, sep);
+    let h1 = Docs::hardline(d);
+    let inner = Docs::cat(d, h1, all);
+    let nested = Docs::nest(d, 4, inner);
+    let h2 = Docs::hardline(d);
+    let c = Docs::text(d, "}");
+    Docs::cats(d, &Vec::from_array([o, nested, h2, c]))
+}
+
+fn texts(d: &mut Docs, parts: Vec<&str>) -> Doc {
+    let mut ds = Vec::new();
+    let mut i = 0;
+    while({ i < parts.len() }) { let x = Docs::text(d, parts[i]); Vec::push(&mut ds, x); i = i + 1 };
+    Docs::cats(d, &ds)
+}
+
+// 1. A nested call with long arguments.
+// At 20:
+//     outer_function(
+//         first_argument,
+//         inner_call(
+//             alpha_value,
+//             beta_value,
+//         ),
+//         "a long string",
+//     )
+// At 40:
+//     outer_function(
+//         first_argument,
+//         inner_call(alpha_value, beta_value),
+//         "a long string",
+//     )
+// At 100:
+//     outer_function(first_argument, inner_call(alpha_value, beta_value), "a long string")
+fn nested_call(d: &mut Docs) -> Doc {
+    let a = Docs::text(d, "first_argument");
+    let x = Docs::text(d, "alpha_value");
+    let y = Docs::text(d, "beta_value");
+    let inner = call(d, "inner_call", Vec::from_array([x, y]));
+    let s = Docs::text(d, "\"a long string\"");
+    call(d, "outer_function", Vec::from_array([a, inner, s]))
+}
+
+// 2. A nested block: a function's body, always broken, with an `if` whose
+// block is on one line where it fits.
+// At 20:
+//     fn main() {
+//         let x = 1;
+//         if ready {
+//             go(fast);
+//             stop()
+//         };
+//         done()
+//     }
+// At 40 and 100:
+//     fn main() {
+//         let x = 1;
+//         if ready { go(fast); stop() };
+//         done()
+//     }
+fn nested_block(d: &mut Docs) -> Doc {
+    let head = Docs::text(d, "fn main() ");
+    let s1 = Docs::text(d, "let x = 1");
+    let fast = Docs::text(d, "fast");
+    let go = call(d, "go", Vec::from_array([fast]));
+    let stop = call(d, "stop", Vec::new());
+    let inner = block(d, Vec::from_array([go, stop]));
+    let cond = Docs::text(d, "if ready ");
+    let s2 = Docs::cat(d, cond, inner);
+    let s3 = call(d, "done", Vec::new());
+    let b = body(d, Vec::from_array([s1, s2, s3]));
+    Docs::cat(d, head, b)
+}
+
+// An arm: `pat => expr,`, the expression on the next line, indented, if
+// it does not fit on the arm's.
+fn arm(d: &mut Docs, pat: &str, expr: Doc) -> Doc {
+    let p = texts(d, Vec::from_array([pat, " =>"]));
+    let l = Docs::line(d);
+    let e = Docs::cat(d, l, expr);
+    let n = Docs::nest(d, 4, e);
+    let comma = Docs::text(d, ",");
+    let all = Docs::cats(d, &Vec::from_array([p, n, comma]));
+    Docs::group(d, all)
+}
+
+// 3. A match: one arm a line.
+// At 20:
+//     match value {
+//         Some(x) =>
+//             compute(
+//                 x,
+//                 other_value,
+//             ),
+//         None => 0,
+//         Err(reason) =>
+//             report(
+//                 reason,
+//                 "went wrong",
+//             ),
+//     }
+// At 40:
+//     match value {
+//         Some(x) => compute(x, other_value),
+//         None => 0,
+//         Err(reason) =>
+//             report(reason, "went wrong"),
+//     }
+// At 100:
+//     match value {
+//         Some(x) => compute(x, other_value),
+//         None => 0,
+//         Err(reason) => report(reason, "went wrong"),
+//     }
+fn match_arms(d: &mut Docs) -> Doc {
+    let x = Docs::text(d, "x");
+    let o = Docs::text(d, "other_value");
+    let c = call(d, "compute", Vec::from_array([x, o]));
+    let a1 = arm(d, "Some(x)", c);
+    let zero = Docs::text(d, "0");
+    let a2 = arm(d, "None", zero);
+    let r = Docs::text(d, "reason");
+    let w = Docs::text(d, "\"went wrong\"");
+    let rep = call(d, "report", Vec::from_array([r, w]));
+    let a3 = arm(d, "Err(reason)", rep);
+    let h = Docs::hardline(d);
+    let arms = Docs::join(d, &Vec::from_array([a1, a2, a3]), h);
+    let h1 = Docs::hardline(d);
+    let inner = Docs::cat(d, h1, arms);
+    let nested = Docs::nest(d, 4, inner);
+    let head = Docs::text(d, "match value {");
+    let h2 = Docs::hardline(d);
+    let close = Docs::text(d, "}");
+    Docs::cats(d, &Vec::from_array([head, nested, h2, close]))
+}
+
+// 4. A statement that is too long for one line but fits once an inner
+// group breaks; the text after a group, up to where the line may next
+// break (`.then(`), counts when deciding whether the group fits.
+// At 20:
+//     let result = compute(
+//         alpha,
+//         beta,
+//     ).then(
+//         gamma,
+//         delta,
+//     );
+// At 40:
+//     let result = compute(alpha, beta).then(
+//         gamma,
+//         delta,
+//     );
+// At 100:
+//     let result = compute(alpha, beta).then(gamma, delta);
+fn inner_breaks(d: &mut Docs) -> Doc {
+    let head = Docs::text(d, "let result = ");
+    let a = Docs::text(d, "alpha");
+    let b = Docs::text(d, "beta");
+    let c1 = call(d, "compute", Vec::from_array([a, b]));
+    let g = Docs::text(d, "gamma");
+    let e = Docs::text(d, "delta");
+    let c2 = call(d, ".then", Vec::from_array([g, e]));
+    let semi = Docs::text(d, ";");
+    Docs::cats(d, &Vec::from_array([head, c1, c2, semi]))
+}
+
+fn show(d: &Docs, name: &str, x: Doc) {
+    let widths = [20, 40, 100];
+    let mut i = 0;
+    while({ i < 3 }) {
+        let w = widths[i];
+        let mut out = String::from("--- ");
+        out.push_str(name); out.push_str(" at "); out.push_str(w.to_string().as_str()); out.push_str("\n");
+        out.push_str(Docs::render(d, x, w).as_str());
+        say(out);
+        i = i + 1
+    }
+}
+
+// A big document: a function of `n` statements, each a call with a call in
+// it, every call broken at width 20 and flat at 100.
+fn big(d: &mut Docs, n: i64) -> Doc {
+    let mut stmts = Vec::new();
+    let mut i = 0;
+    while({ i < n }) {
+        let item = Docs::text(d, "item");
+        let num = Docs::text(d, i.to_string().as_str());
+        let a = Docs::text(d, "left_value");
+        let b = Docs::text(d, "right_value");
+        let inner = call(d, "combine", Vec::from_array([a, b]));
+        let c = call(d, "process", Vec::from_array([item, num, inner]));
+        let s = block(d, Vec::from_array([c]));
+        Vec::push(&mut stmts, s);
+        i = i + 1
+    };
+    let head = Docs::text(d, "fn big() ");
+    let b = body(d, stmts);
+    Docs::cat(d, head, b)
+}
+
+// A check sum of a text, so that the big one need not be printed.
+fn digest(s: &str) -> i64 {
+    let bytes = s.as_bytes();
+    let mut h = 0;
+    let mut i = 0;
+    while({ i < bytes.len() }) { h = (h * 31 + int(bytes[i])) % 1000000007; i = i + 1 };
+    h
+}
+
+fn main() -> i64 {
+    let mut d = Docs::new();
+    let x1 = nested_call(&mut d);
+    let x2 = nested_block(&mut d);
+    let x3 = match_arms(&mut d);
+    let x4 = inner_breaks(&mut d);
+    show(&d, "nested call", x1);
+    show(&d, "nested block", x2);
+    show(&d, "match", x3);
+    show(&d, "inner group breaks", x4);
+
+    // (Timed from outside: `time` on the native program. It is all but
+    // this.)
+    let mut g = Docs::new();
+    let root = big(&mut g, 800);
+    let mut lines = String::from("big: ");
+    lines.push_str(Docs::size(&g).to_string().as_str()); lines.push_str(" nodes");
+    let ws = [20, 100];
+    let mut i = 0;
+    while({ i < 2 }) {
+        let out = Docs::render(&g, root, ws[i]);
+        lines.push_str("; at "); lines.push_str(ws[i].to_string().as_str());
+        lines.push_str(": "); lines.push_str(out.len().to_string().as_str());
+        lines.push_str(" bytes, digest "); lines.push_str(digest(out.as_str()).to_string().as_str());
+        i = i + 1
+    };
+    say(lines);
+    0
+}
