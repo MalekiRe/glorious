@@ -592,14 +592,18 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
   -- own of the name: one is checked before what may call it.)
   let modules := (← get).modules
   -- (What each function mentions, found once for each.)
-  let mentioned : Std.HashMap FnName (List FnName) := decls.foldl (fun m d =>
+  -- (What it names, and apart, the types' own of the name of each dot call
+  -- in it: those order the groups, and do not make one, `groups` below.)
+  let mentionedBoth : Std.HashMap FnName (List FnName × List FnName) := decls.foldl (fun m d =>
     let fvs := (d.body.fvClauses d.body.roots).filterMap gl
     let alts := if modules.dotAlts.isEmpty then [] else
       (d.body.callIdsClauses d.body.roots).flatMap
         fun id => ((dotAltsOf modules id).getD []).filterMap st0.fn?
+    let named := ((fvs ++ fvs.flatMap fun x => aliasOf.getD x []).filter nameSet.contains).eraseDups
     if m.contains d.fn then m
-    else m.insert d.fn ((fvs ++ alts ++ fvs.flatMap fun x => aliasOf.getD x []).filter nameSet.contains).eraseDups) {}
-  let mentions := fun (name : FnName) => mentioned.getD name []
+    else m.insert d.fn (named, (named ++ alts.filter nameSet.contains).eraseDups)) {}
+  let named := fun (name : FnName) => ((mentionedBoth.get? name).map (·.1)).getD []
+  let mentions := fun (name : FnName) => ((mentionedBoth.get? name).map (·.2)).getD []
   let coercing ← items.filterMapM fun
     | .coerce name => do
       match st0.fn? name with
@@ -619,6 +623,8 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     pure seen
   let deps := fun (name : FnName) =>
     if builtFrom.contains name then mentions name else (mentions name ++ coercing).eraseDups
+  let namedDeps := fun (name : FnName) =>
+    if builtFrom.contains name then named name else (named name ++ coercing).eraseDups
   do
     -- (The unit whole, as an earlier compile left it: every step taken from
     -- there at once. A unit that is the same keeps only this; what each of
@@ -714,7 +720,26 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
               grew := true
       pure (decls.filter (!blocked.contains ·.fn))
     let declBy : Std.HashMap FnName FnDecl := decls.foldl (fun m d => if m.contains d.fn then m else m.insert d.fn d) {}
-    let groups := Trace.timed "unit: order" fun _ => (components names deps).map fun comp => comp.filterMap fun n => declBy[n]?
+    -- The groups are the functions that call each other by name; a dot call
+    -- may be of any type's function of its name, and those are checked
+    -- first, where they can be: they order the groups, they do not join
+    -- two in one (in which each would be used at one type), as a dot call
+    -- of `next` made `abort` and every `get` one.
+    let groups := Trace.timed "unit: order" fun _ => Id.run do
+      let comps := (components names namedDeps).toArray
+      let compOf : Std.HashMap FnName Nat := comps.zipIdx.foldl (fun m (c, i) =>
+        c.foldl (fun m n => m.insert n i) m) {}
+      let rep := fun (i : Nat) => ((comps[i]?).bind List.head?).getD default
+      let repIdx : Std.HashMap FnName Nat := comps.zipIdx.foldl (fun m (_, i) => m.insert (rep i) i) {}
+      let after := fun (r : FnName) =>
+        let i := repIdx.getD r 0
+        ((((comps[i]?).getD []).flatMap deps).filterMap fun n => (compOf[n]?).bind fun j =>
+          if j == i then none else some (rep j)).eraseDups
+      let ordered := components ((List.range comps.size).map rep) after
+      -- (Groups ordered only through a dot call into a cycle: in the order
+      -- the calls by name give.)
+      ordered.flatMap (fun reps => (reps.filterMap repIdx.get?).mergeSort (· ≤ ·)) |>.map fun i =>
+        ((comps[i]?).getD []).filterMap fun n => declBy[n]?
     -- Each group a job (`checkJobs`): those `main` reaches first, then the
     -- rest, each callees first (the order `components` gives). What a
     -- reached one calls is reached, so the first band waits on nothing of

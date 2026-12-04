@@ -11504,8 +11504,8 @@ fn main() -> i64 {
     show("[1] x");
     match(Json::parse("{\"id\": 42, \"method\": \"initialize\"}")) {
         Ok(v) =>
-            match(Json::member(&v, "id")) { Some(id) => say_debug(Json::as_i64(id)), None => say("no id") };
-            match(Json::member(&v, "method")) { Some(m) => say_debug(Json::as_str(m).map(fn(s) { s.len() })), None => say("no method") },
+            match(Json::get(&v, "id")) { Some(id) => say_debug(Json::as_i64(id)), None => say("no id") };
+            match(Json::get(&v, "method")) { Some(m) => say_debug(Json::as_str(m).map(fn(s) { s.len() })), None => say("no method") },
         Err(_) => say("bad")
     };
     0

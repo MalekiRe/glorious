@@ -9612,3 +9612,13 @@ reading and writing again.
   tried and not kept: the count of uses gives up through recursion and
   calls that may not come back, and refused functions that use the value
   on every path that returns (`map::update`, `iter::filter_next`).
+
+**The groups of functions checked together are those that call each other
+by name.** A dot call may be of any type's function of its name, and those
+were counted as called, to check them first: that made groups of functions
+that never call each other, in which each is used at one type. A
+`Json::get` in the library joined the prelude's `abort` (through a dot call
+of `next`, one of whose functions calls a `get`) with `vec_must_be_at`,
+which then used `abort` at its own `T`. Now a dot call's candidates only
+order the groups (`components` of the groups by every edge, a cycle made
+only through dot calls in the order the calls by name give).
