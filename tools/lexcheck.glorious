@@ -1,0 +1,64 @@
+// The tokens of each file named, not white space or comments, one a line:
+// the line and column it starts at (counted in characters, from 1) and its
+// kind as the compiler's lexer has it; and whether the tokens' texts one
+// after another are the file again. (`tools/lexcheck.sh` compares these
+// with the compiler's own.)
+mod front;
+
+use front::lex::{Kind, Token, lex, is_trivia};
+use std::host::{run_host, println, read_text, args};
+
+fn class(k: Kind) -> &'static str {
+    match(k) {
+        Kind::Ident => "ident", Kind::Lifetime => "ident", Kind::Int => "int", Kind::Byte => "int", Kind::Float => "float",
+        Kind::Char => "char", Kind::Text => "str", Kind::Bytes => "bytes", Kind::Op => "op", Kind::Punct => "punct",
+        Kind::Bad => "bad", Kind::Space => "space", Kind::Comment => "comment"
+    }
+}
+
+fn dump(path: &str) / {std::host::Console, std::host::FileRead} {
+    match(read_text(path)) {
+        Err(e) => println((String::from("unreadable: ") + path).as_str()),
+        Ok(text) =>
+            let tokens = lex(text.as_str());
+            let src = text.as_bytes();
+            let mut whole = String::with_capacity(text.len());
+            let mut line = 1;
+            let mut col = 1;
+            let mut at = 0;
+            let mut out = String::new();
+            let mut i = 0;
+            while({ i < tokens.len() }) {
+                let t = tokens[i];
+                // (Line and column of its start: characters counted, a
+                // continuation byte not.)
+                while({ at < t.start }) {
+                    let b = int(src[at]);
+                    if(b == 10) { line = line + 1; col = 1 } else { if(b < 128 or { b >= 192 }) { col = col + 1 } else { () } };
+                    at = at + 1
+                };
+                whole.push_str(text.as_str().slice(t.start, t.end));
+                if(not(is_trivia(t.kind))) {
+                    out.push_str(line.to_string().as_str()); out.push_str(":"); out.push_str(col.to_string().as_str());
+                    out.push_str(" "); out.push_str(class(t.kind));
+                    if(t.kind == Kind::Bad) { out.push_str(" "); out.push_str(t.why) } else { () };
+                    out.push_str("\n")
+                } else { () };
+                i = i + 1
+            };
+            out.push_str(if(whole == text) { "whole\n" } else { "NOT WHOLE\n" });
+            std::host::print(out.as_str())
+    }
+}
+
+fn main() -> i64 {
+    run_host({
+        match(args()) {
+            // (Those that name a source: the program's own name, or the
+            // machine's and the program's, are not.)
+            Ok(a) => let mut k = 1; while({ k < a.len() }) { if(a[k].as_str().ends_with(".glorious")) { dump(a[k].as_str()) } else { () }; k = k + 1 },
+            Err(_) => println("no arguments")
+        };
+        0
+    })
+}
