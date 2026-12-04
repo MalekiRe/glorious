@@ -1,0 +1,8 @@
+# Modules: a mistake in a module's own file, said at its `mod`; a module
+# with no file.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/modules.glorious","languageId":"glorious","version":1,"text":"mod m;\nmod nope;\n\nfn main() -> i64 { m::f() }\n"}}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/main.glorious","languageId":"glorious","version":1,"text":"mod m;\n\nfn main() -> i64 { m::f() }\n"}}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

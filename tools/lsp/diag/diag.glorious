@@ -1,0 +1,212 @@
+// Diagnostics from what stage 1 writes when it refuses a program: one line
+// for each thing wrong, `FILE: LINE:COL: message` (line and column counted
+// in characters from 1), or `FILE: message` where it has no place. Each
+// made a diagnostic of the protocol, its range in UTF-16 positions: from
+// the place to the end of the token there.
+
+use std::vec::{Vec};
+use std::json::{Json};
+use crate::front::lex::{Kind, Token, lex, is_trivia};
+use crate::text::{line_starts, position, byte_at, char_width, line_end};
+use crate::rpc::{member};
+
+// One thing wrong: where (line and column from 1; 0 where it says no
+// place), and what.
+pub struct Found { pub line: i64, pub col: i64, pub message: String }
+
+// The digits at the start of a text, and what is after them.
+fn number_at(text: &str) -> Option<(i64, usize)> {
+    let mut i = 0;
+    let mut n = 0;
+    while({ i < text.len() and { int(text.byte(i)) >= 48 } and { int(text.byte(i)) <= 57 } }) {
+        n = n * 10 + (int(text.byte(i)) - 48);
+        i = i + 1
+    };
+    if(i == 0) { None } else { Some((n, i)) }
+}
+
+// `LINE:COL: message`, read.
+fn placed(text: &str) -> Option<Found> {
+    match(number_at(text)) {
+        None => None,
+        Some((line, i)) =>
+            if(i >= text.len() or { int(text.byte(i)) != 58 }) { None } else {
+                let rest = text.slice(i + 1, text.len());
+                match(number_at(rest)) {
+                    None => None,
+                    Some((col, j)) =>
+                        if(j + 1 < rest.len() and { int(rest.byte(j)) == 58 } and { int(rest.byte(j + 1)) == 32 }) {
+                            Some(Found { line: line, col: col, message: String::from(rest.slice(j + 2, rest.len())) })
+                        } else { None }
+                }
+            }
+    }
+}
+
+// The things wrong in what the compiler wrote, each of its lines starting
+// with `prefix` (the file's name and `: `). A line with no place after one
+// with a place goes on with that one's message.
+pub fn parse_output(output: &str, prefix: &str) -> Vec<Found> {
+    let lines = output.split("\n");
+    let mut out: Vec<Found> = Vec::new();
+    let mut i = 0;
+    while({ i < lines.len() }) {
+        let whole = lines[i].trim_end();
+        let line = if(whole.starts_with(prefix)) { whole.slice(prefix.len(), whole.len()) } else { whole };
+        if(line.len() > 0) {
+            match(placed(line)) {
+                Some(f) => Vec::push(&mut out, f),
+                None =>
+                    let goes_on = match(Vec::last_mut(&mut out)) {
+                        Some(last) => if(last.line > 0) { last.message.push_str("\n"); last.message.push_str(line); true } else { false },
+                        None => false
+                    };
+                    if(not(goes_on)) { Vec::push(&mut out, Found { line: 0, col: 0, message: String::from(line) }) } else { () }
+            }
+        } else { () };
+        i = i + 1
+    };
+    out
+}
+
+// The modules a source has in files of their own, `mod name;`: each name
+// and the bytes of its name.
+fn file_modules(src: &str, tokens: &Vec<Token>) -> Vec<(String, Token)> {
+    let mut out = Vec::new();
+    let mut words: Vec<Token> = Vec::new();
+    let mut i = 0;
+    while({ i < Vec::len(tokens) }) {
+        let t = *Vec::index(tokens, i);
+        if(not(is_trivia(t.kind))) { Vec::push(&mut words, t) } else { () };
+        i = i + 1
+    };
+    let mut k = 0;
+    while({ k + 2 < Vec::len(&words) }) {
+        let a = *Vec::index(&words, k);
+        let b = *Vec::index(&words, k + 1);
+        let c = *Vec::index(&words, k + 2);
+        if(a.kind == Kind::Ident and { src.slice(a.start, a.end) == "mod" } and { b.kind == Kind::Ident }
+            and { c.kind == Kind::Punct } and { src.slice(c.start, c.end) == ";" }) {
+            Vec::push(&mut out, (String::from(src.slice(b.start, b.end)), b))
+        } else { () };
+        k = k + 1
+    };
+    out
+}
+
+// The module named first in `in `a::b::f`: ..` or `module `a::b`..`, where
+// it is one with a file of its own: the bytes of its name in `mod a;`.
+fn module_named(message: &str, modules: &Vec<(String, Token)>) -> Option<Token> {
+    let after = if(message.starts_with("in `")) { Some(4) } else { if(message.starts_with("module `")) { Some(8) } else { None } };
+    match(after) {
+        None => None,
+        Some(from) =>
+            let rest = message.slice(from, message.len());
+            let mut i = 0;
+            while({ i < rest.len() and { int(rest.byte(i)) != 58 } and { int(rest.byte(i)) != 96 } }) { i = i + 1 };
+            // (A name before `::`, for a function; any, for a module.)
+            let first = rest.slice(0, i);
+            let qualified = i < rest.len() and { int(rest.byte(i)) == 58 };
+            if(not(qualified) and { from == 4 }) { None } else {
+                let mut found: Option<Token> = None;
+                let mut k = 0;
+                while({ k < Vec::len(modules) }) {
+                    let m = Vec::index(modules, k);
+                    if(m.0.as_str() == first and { found.is_none() }) { found = Some(m.1) } else { () };
+                    k = k + 1
+                };
+                found
+            }
+    }
+}
+
+fn pos_json(p: (usize, usize)) -> Json {
+    Json::Object(Vec::from_array([member("line", Json::from_i64(p.0 as i64)), member("character", Json::from_i64(p.1 as i64))]))
+}
+
+pub fn range_json(src: &[u8], starts: &Vec<usize>, from: usize, to: usize) -> Json {
+    Json::Object(Vec::from_array([member("start", pos_json(position(src, starts, from))), member("end", pos_json(position(src, starts, to)))]))
+}
+
+// The token a byte is in.
+fn token_at(tokens: &Vec<Token>, at: usize) -> Option<Token> {
+    let mut lo = 0;
+    let mut hi = Vec::len(tokens);
+    while({ lo < hi }) {
+        let mid = (lo + hi) / 2;
+        let t = *Vec::index(tokens, mid);
+        if(t.end <= at) { lo = mid + 1 } else { if(t.start > at) { hi = mid } else { lo = mid; hi = mid } }
+    };
+    if(lo < Vec::len(tokens) and { Vec::index(tokens, lo).start <= at } and { at < Vec::index(tokens, lo).end }) { Some(*Vec::index(tokens, lo)) } else { None }
+}
+
+// A message with the names the compiler gives nested functions,
+// `inner%1000007`, as written: `inner`.
+fn shown(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut i = 0;
+    let mut kept = 0;
+    while({ i < message.len() }) {
+        if(int(message.byte(i)) == 37) {
+            let mut j = i + 1;
+            while({ j < message.len() and { int(message.byte(j)) >= 48 } and { int(message.byte(j)) <= 57 } }) { j = j + 1 };
+            if(j > i + 1 and { j < message.len() } and { int(message.byte(j)) == 96 }) {
+                out.push_str(message.slice(kept, i));
+                kept = j
+            } else { () };
+            i = j
+        } else { i = i + 1 }
+    };
+    out.push_str(message.slice(kept, message.len()));
+    out
+}
+
+// The diagnostics of the protocol for what the compiler wrote of a source.
+// (That it has no `main`: what a module's file has, information.)
+pub fn diagnostics(text: &str, found: &Vec<Found>) -> Json {
+    let src = text.as_bytes();
+    let starts = line_starts(src);
+    let tokens = lex(text);
+    let modules = file_modules(text, &tokens);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while({ i < Vec::len(found) }) {
+        let f = Vec::index(found, i);
+        let (from, to, message) = match(module_named(f.message.as_str(), &modules)) {
+            // (Wrong in a module of its own file: said at its `mod`, with
+            // the place in that file.)
+            Some(m) =>
+                let said = if(f.message.as_str().starts_with("module `")) { f.message.clone() } else {
+                    let mut said = String::from("module `") + text.slice(m.start, m.end) + "`";
+                    if(f.line > 0) { said.push_str(", "); said.push_str(f.line.to_string().as_str()); said.push_str(":"); said.push_str(f.col.to_string().as_str()) } else { () };
+                    said.push_str(": ");
+                    said.push_str(f.message.as_str());
+                    said
+                };
+                (m.start, m.end, said),
+            None =>
+                if(f.line > 0) {
+                    let at = byte_at(src, &starts, f.line, f.col);
+                    // (To the end of the token there; one character of white
+                    // space, none of a line's end.)
+                    let le = line_end(src, &starts, crate::text::line_of(&starts, at));
+                    let end = match(token_at(&tokens, at)) {
+                        Some(t) => if(t.kind != Kind::Space) { t.end } else { if(at < le) { at + char_width(src, at) } else { at } },
+                        None => at
+                    };
+                    (at, end, f.message.clone())
+                } else {
+                    (0, line_end(src, &starts, 0), f.message.clone())
+                }
+        };
+        let severity = if(f.line == 0 and { message.as_str() == "the program has no `main` function" }) { 3 } else { 1 };
+        Vec::push(&mut out, Json::Object(Vec::from_array([
+            member("range", range_json(src, &starts, from, to)),
+            member("severity", Json::from_i64(severity)),
+            member("source", Json::from_str("glorious")),
+            member("message", Json::Text(shown(message.as_str())))
+        ])));
+        i = i + 1
+    };
+    Json::Array(out)
+}

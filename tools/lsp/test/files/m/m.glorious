@@ -1,0 +1,4 @@
+// A module with a mistake in it.
+pub fn f() -> i64 {
+    true
+}

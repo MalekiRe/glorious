@@ -1,0 +1,10 @@
+# Unknown methods: a request is answered "method not found"; notifications
+# not known are let be; a request about a document not open: invalid params.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/x.glorious"},"position":{"line":0,"character":0}}}
+{"jsonrpc":"2.0","method":"$/setTrace","params":{"value":"off"}}
+{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":2}}
+{"jsonrpc":"2.0","id":"three","method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/x.glorious"}}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

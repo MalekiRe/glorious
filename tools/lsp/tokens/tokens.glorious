@@ -1,0 +1,102 @@
+// Semantic tokens (the protocol's, full) from the lexer's tokens: each a
+// type of `legend()`, a word one of the language's own a keyword, a name
+// before `(` or after `fn` a function, one with a capital first a type.
+// Each written as the protocol has it: five numbers, the line and the start
+// from the last one's, its length, its type, no modifiers; one that goes
+// over lines once for each line.
+
+use std::vec::{Vec};
+use std::json::{Json};
+use crate::front::lex::{Kind, Token, lex, is_trivia};
+use crate::text::{line_starts, position, line_end};
+
+pub fn legend() -> Json {
+    let names = ["keyword", "comment", "string", "number", "operator", "variable", "function", "type", "namespace", "typeParameter"];
+    let mut out = Vec::new();
+    let mut i = 0;
+    while({ i < 10 }) { Vec::push(&mut out, Json::from_str(names[i])); i = i + 1 };
+    Json::Array(out)
+}
+
+fn is_keyword(word: &str) -> Bool {
+    let words = ["fn", "let", "mut", "if", "else", "while", "match", "handle", "effect", "struct", "enum", "impl", "trait",
+        "mod", "pub", "use", "const", "type", "where", "for", "in", "as", "unsafe", "extern", "return", "tail", "true",
+        "false", "self", "Self", "super", "crate", "dyn", "static", "coerce", "infixl", "infixr", "prefix", "loop", "break", "continue"];
+    let mut found = false;
+    let mut i = 0;
+    while({ not(found) and { i < 41 } }) { found = words[i] == word; i = i + 1 };
+    found
+}
+
+fn is_primitive(word: &str) -> Bool {
+    let words = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize", "f32", "f64", "char", "str"];
+    let mut found = false;
+    let mut i = 0;
+    while({ not(found) and { i < 14 } }) { found = words[i] == word; i = i + 1 };
+    found
+}
+
+// The type of each token, -1 for none.
+fn kind_of(text: &str, tokens: &Vec<Token>, i: usize, prev: Option<Token>, next: Option<Token>) -> i64 {
+    let t = *Vec::index(tokens, i);
+    match(t.kind) {
+        Kind::Comment => 1,
+        Kind::Text => 2, Kind::Char => 2, Kind::Bytes => 2,
+        Kind::Int => 3, Kind::Float => 3, Kind::Byte => 3,
+        Kind::Op => 4,
+        Kind::Lifetime => 9,
+        Kind::Ident =>
+            let word = text.slice(t.start, t.end);
+            let after = fn(p: &str) { match(next) { Some(n) => text.slice(n.start, n.end) == p, None => false } };
+            if(is_keyword(word)) { 0 }
+            else { if(is_primitive(word) or { int(text.byte(t.start)) >= 65 and { int(text.byte(t.start)) <= 90 } }) { 7 }
+            else { if(after("(") or { match(prev) { Some(p) => text.slice(p.start, p.end) == "fn", None => false } }) { 6 }
+            else { if(after("::")) { 8 } else { 5 } } } },
+        _ => 0 - 1
+    }
+}
+
+// The protocol's `data` for a source.
+pub fn semantic_tokens(text: &str) -> Json {
+    let src = text.as_bytes();
+    let starts = line_starts(src);
+    let tokens = lex(text);
+    let mut data = Vec::new();
+    let mut last_line = 0;
+    let mut last_col = 0;
+    let mut prev: Option<Token> = None;
+    let mut i = 0;
+    while({ i < Vec::len(&tokens) }) {
+        let t = *Vec::index(&tokens, i);
+        if(t.kind == Kind::Space) { () } else {
+            // (The next token that is not trivia.)
+            let mut j = i + 1;
+            while({ j < Vec::len(&tokens) and { is_trivia(Vec::index(&tokens, j).kind) } }) { j = j + 1 };
+            let next = if(j < Vec::len(&tokens)) { Some(*Vec::index(&tokens, j)) } else { None };
+            let kind = kind_of(text, &tokens, i, prev, next);
+            if(kind >= 0) {
+                // (A piece for each line it is on.)
+                let mut from = t.start;
+                while({ from < t.end }) {
+                    let (line, col) = position(src, &starts, from);
+                    let le = line_end(src, &starts, line);
+                    let to = if(t.end < le) { t.end } else { le };
+                    let (_, end_col) = position(src, &starts, to);
+                    if(end_col > col) {
+                        Vec::push(&mut data, Json::from_i64((line - last_line) as i64));
+                        Vec::push(&mut data, Json::from_i64(if(line == last_line) { (col - last_col) as i64 } else { col as i64 }));
+                        Vec::push(&mut data, Json::from_i64((end_col - col) as i64));
+                        Vec::push(&mut data, Json::from_i64(kind));
+                        Vec::push(&mut data, Json::from_i64(0));
+                        last_line = line;
+                        last_col = col
+                    } else { () };
+                    from = if(line + 1 < Vec::len(&starts)) { *Vec::index(&starts, line + 1) } else { t.end }
+                }
+            } else { () };
+            if(not(is_trivia(t.kind))) { prev = Some(t) } else { () }
+        };
+        i = i + 1
+    };
+    Json::Object(Vec::from_array([(String::from("data"), Json::Array(data))]))
+}

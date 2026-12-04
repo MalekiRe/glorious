@@ -1,0 +1,12 @@
+# Malformed messages: JSON cut short; JSON not an object; a message with
+# an id and no method; a length that is not a number; no length at all.
+# Each answered with an error, and the server goes on.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":
+[1,2,3]
+{"jsonrpc":"2.0","id":3}
+!Content-Length: abc\r\n\r\n
+!X-Other: 1\r\n\r\n
+{"jsonrpc":"2.0","id":4,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

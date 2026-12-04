@@ -1,0 +1,10 @@
+Content-Length: 90
+
+{"jsonrpc":"2.0","id":0,"error":{"code":-32002,"message":"the server is not initialized"}}Content-Length: 419
+
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","comment","string","number","operator","variable","function","type","namespace","typeParameter"],"tokenModifiers":[]},"full":true,"range":false},"documentSymbolProvider":true},"serverInfo":{"name":"glorious-lsp","version":"0.1.0"}}}Content-Length: 38
+
+{"jsonrpc":"2.0","id":2,"result":null}Content-Length: 84
+
+{"jsonrpc":"2.0","id":3,"error":{"code":-32600,"message":"the server is shut down"}}
+-- exit 0

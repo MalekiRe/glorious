@@ -1,0 +1,12 @@
+# A broken file: a type error after characters of two UTF-16 units each;
+# changed to a text not closed; changed to fixed: no diagnostics; closed.
+# And a document with no file (untitled), a mistake in a nested function.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/broken.glorious","languageId":"glorious","version":1,"text":"fn main() -> i64 {\n    let t = \"😀😀\"; let n: i64 = t;\n    n\n}\n"}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/broken.glorious","version":2},"contentChanges":[{"text":"fn main() -> i64 {\n    let t = \"😀😀; let n: i64 = 1;\n    n\n}\n"}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/broken.glorious","version":3},"contentChanges":[{"text":"fn main() -> i64 {\n    let t = \"😀😀\"; let n: i64 = 1;\n    n\n}\n"}]}}
+{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/broken.glorious"}}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"untitled:Untitled-1","languageId":"glorious","version":1,"text":"fn main() -> i64 {\n    fn inner() -> i64 { nope }\n    inner()\n}\n"}}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

@@ -1,0 +1,15 @@
+Content-Length: 107
+
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}Content-Length: 52
+
+{"jsonrpc":"2.0","method":"initialized","params":{}}Content-Length: 669
+
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/correct.glorious","languageId":"glorious","version":1,"text":"// A comment: ünïcödé 😀.\nuse std::vec::{Vec};\n\nstruct Point { pub x: i64, y: i64 }\n\nenum Shape { Dot, Line(i64) }\n\neffect Ask { ask(n: i64) -> i64 }\n\nimpl Point {\n    fn sum(p: &Point) -> i64 { p.x + p.y }\n}\n\n/* A block comment\n   over two lines. */\nfn area(s: Shape) -> i64 {\n    match(s) { Shape::Dot => 0, Shape::Line(n) => n * 2 }\n}\n\nfn main() -> i64 {\n    let p = Point { x: 1, y: 2 };\n    let t = \"😀 é\";\n    Point::sum(&p) + area(Shape::Line(3))\n}\n"}}}Content-Length: 151
+
+{"jsonrpc":"2.0","id":2,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/correct.glorious"}}}Content-Length: 146
+
+{"jsonrpc":"2.0","id":3,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/correct.glorious"}}}Content-Length: 45
+
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}Content-Length: 33
+
+{"jsonrpc":"2.0","method":"exit"}

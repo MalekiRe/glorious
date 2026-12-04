@@ -1,0 +1,16 @@
+Content-Length: 419
+
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","comment","string","number","operator","variable","function","type","namespace","typeParameter"],"tokenModifiers":[]},"full":true,"range":false},"documentSymbolProvider":true},"serverInfo":{"name":"glorious-lsp","version":"0.1.0"}}}Content-Length: 108
+
+{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error at byte 33: a value was expected"}}Content-Length: 88
+
+{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"a message with no method"}}Content-Length: 85
+
+{"jsonrpc":"2.0","id":3,"error":{"code":-32600,"message":"a message with no method"}}Content-Length: 128
+
+{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"bad headers: Content-Length is not a number: Content-Length: abc"}}Content-Length: 101
+
+{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"bad headers: no Content-Length header"}}Content-Length: 38
+
+{"jsonrpc":"2.0","id":4,"result":null}
+-- exit 0

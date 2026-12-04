@@ -1,0 +1,306 @@
+// The language server of Glorious: the language server protocol over
+// standard input and output. Documents are kept whole (full text sync); on
+// each opened or changed one stage 1 is run (`GLORIOUS` names it, else
+// `glorious` on `PATH`) on the document's text, written beside it so that
+// its modules are found, and what it refuses is published as diagnostics.
+// Semantic tokens come from the lexer of `front`, and document symbols from
+// its tokens too.
+
+pub mod front;
+pub mod text;
+pub mod rpc;
+pub mod diag;
+pub mod tokens;
+pub mod symbols;
+
+use std::vec::{Vec};
+use std::json::{Json};
+use std::host::{run_host, Console, FileWrite, FileChange, Process, ProcessEnvironment, Entropy,
+    write_text, remove_file, run_process, env, random_bytes, exit};
+use rpc::{Incoming, reader, read_message, respond, respond_error, notify, member, copy};
+use diag::{Found, parse_output, diagnostics};
+
+// An open document: its URI, its text, the version the client gave it.
+struct Doc { uri: String, text: String, version: i64 }
+
+struct Server {
+    docs: Vec<Doc>,
+    initialized: Bool,
+    shut_down: Bool,
+    // (The compiler's name or path, and where a document with no file is
+    // written to be compiled.)
+    compiler: String,
+    scratch: String
+}
+
+fn find(docs: &Vec<Doc>, uri: &str) -> Option<usize> {
+    let mut i = 0;
+    let mut found: Option<usize> = None;
+    while({ found.is_none() and { i < Vec::len(docs) } }) {
+        let d = Vec::index(docs, i);
+        if(d.uri.as_str() == uri) { found = Some(i) } else { i = i + 1 }
+    };
+    found
+}
+
+fn get2<'a>(v: &'a Json, a: &str, b: &str) -> Option<&'a Json> {
+    match(Json::get(v, a)) { Some(x) => Json::get(x, b), None => None }
+}
+fn get_str<'a>(v: Option<&'a Json>) -> Option<&'a str> { match(v) { Some(x) => Json::as_str(x), None => None } }
+fn get_int(v: Option<&Json>) -> i64 { match(v) { Some(x) => match(Json::as_i64(x)) { Some(n) => n, None => 0 }, None => 0 } }
+
+fn object(members: Vec<(String, Json)>) -> Json { Json::Object(members) }
+
+fn capabilities() -> Json {
+    let sync = object(Vec::from_array([member("openClose", Json::Bool(true)), member("change", Json::from_i64(1))]));
+    let legend = object(Vec::from_array([member("tokenTypes", tokens::legend()), member("tokenModifiers", Json::Array(Vec::new()))]));
+    let semantic = object(Vec::from_array([member("legend", legend), member("full", Json::Bool(true)), member("range", Json::Bool(false))]));
+    object(Vec::from_array([
+        member("positionEncoding", Json::from_str("utf-16")),
+        member("textDocumentSync", sync),
+        member("semanticTokensProvider", semantic),
+        member("documentSymbolProvider", Json::Bool(true))
+    ]))
+}
+
+fn initialize_result() -> Json {
+    let info = object(Vec::from_array([member("name", Json::from_str("glorious-lsp")), member("version", Json::from_str("0.1.0"))]));
+    object(Vec::from_array([member("capabilities", capabilities()), member("serverInfo", info)]))
+}
+
+fn log(text: &str) / {Console} {
+    notify("window/logMessage", object(Vec::from_array([member("type", Json::from_i64(1)), member("message", Json::from_str(text))])))
+}
+
+// Where a document is written to be compiled: beside its file, so that the
+// modules it names are found, or else in the scratch place.
+fn compile_path(s: &Server, uri: &str) -> String {
+    match(text::uri_path(uri)) {
+        None => s.scratch.clone(),
+        Some(path) =>
+            let p = path.as_str();
+            let mut slash = p.len();
+            let mut i = 0;
+            while({ i < p.len() }) { if(int(p.byte(i)) == 47) { slash = i } else { () }; i = i + 1 };
+            if(slash == p.len()) { s.scratch.clone() } else {
+                let base = p.slice(slash + 1, p.len());
+                let mut out = String::from(p.slice(0, slash + 1)) + ".glorious-lsp-" + base;
+                if(not(base.ends_with(".glorious"))) { out.push_str(".glorious") } else { () };
+                out
+            }
+    }
+}
+
+fn text_of(bytes: Vec<u8>) -> String { match(String::from_utf8(bytes)) { Ok(t) => t, Err(_) => String::new() } }
+
+// What stage 1 refuses in a document, or why it could not be asked.
+fn compile(s: &Server, uri: &str, source: &str) -> Result<Vec<Found>, String> / {FileWrite, FileChange, Process} {
+    let beside = compile_path(s, uri);
+    // (Where the document's directory cannot be written, the scratch place.)
+    let path = match(write_text(beside.as_str(), source)) {
+        Ok(_) => Ok(beside),
+        Err(_) => match(write_text(s.scratch.as_str(), source)) { Ok(_) => Ok(s.scratch.clone()), Err(e) => Err(e) }
+    };
+    match(path) {
+        Err(e) => Err(String::from("could not write the document to compile it: error ") + e.code.to_string().as_str()),
+        Ok(path) =>
+            let args = Vec::from_array([String::from("build"), path.clone(), String::from("/dev/null")]);
+            let ran = run_process(s.compiler.clone(), args, Vec::new());
+            remove_file(path.clone());
+            match(ran) {
+                Err(e) => Err(String::from("could not run `") + s.compiler.as_str() + "`: error " + e.code.to_string().as_str()),
+                Ok(done) =>
+                    let code = done.code as i64;
+                    let err = text_of(done.stderr);
+                    if(code == 0) { Ok(Vec::new()) }
+                    else { if(code == 127 and { err.len() == 0 }) { Err(String::from("could not run `") + s.compiler.as_str() + "`") }
+                    else {
+                        let found = parse_output(err.as_str(), (path + ": ").as_str());
+                        if(Vec::len(&found) == 0) {
+                            Ok(Vec::from_array([Found { line: 0, col: 0, message: String::from("the compiler failed, exit code ") + code.to_string().as_str() }]))
+                        } else { Ok(found) }
+                    } }
+            }
+    }
+}
+
+fn publish_diagnostics(uri: &str, version: Option<i64>, diags: Json) / {Console} {
+    let mut params = Vec::from_array([member("uri", Json::from_str(uri))]);
+    match(version) { Some(v) => Vec::push(&mut params, member("version", Json::from_i64(v))), None => () };
+    Vec::push(&mut params, member("diagnostics", diags));
+    notify("textDocument/publishDiagnostics", object(params))
+}
+
+// The document's diagnostics, published.
+fn check(s: &Server, k: usize) / {Console, FileWrite, FileChange, Process} {
+    let d = Vec::index(&s.docs, k);
+    match(compile(s, d.uri.as_str(), d.text.as_str())) {
+        Err(why) => log(why.as_str()),
+        Ok(found) => publish_diagnostics(d.uri.as_str(), Some(d.version), diagnostics(d.text.as_str(), &found))
+    }
+}
+
+// A request or notification's parameters' `textDocument.uri`.
+fn doc_uri(params: Option<&Json>) -> Option<String> {
+    match(params) { Some(p) => match(get_str(get2(p, "textDocument", "uri"))) { Some(u) => Some(String::from(u)), None => None }, None => None }
+}
+
+// The open document a request is about, or why none.
+fn requested(s: &Server, params: Option<&Json>) -> Result<usize, String> {
+    match(doc_uri(params)) {
+        None => Err(String::from("no textDocument.uri")),
+        Some(uri) => match(find(&s.docs, uri.as_str())) {
+            None => Err(String::from("not an open document: ") + uri.as_str()),
+            Some(k) => Ok(k)
+        }
+    }
+}
+
+// What a message is answered with: nothing (a notification's), a result,
+// or an error. (A notification's result or error is not sent.)
+enum Reply { Nothing, Answer(Json), Fail(i64, String) }
+
+fn fail(code: i64, why: &str) -> Reply { Reply::Fail(code, String::from(why)) }
+
+// A request about an open document: its symbols, or its semantic tokens.
+fn about_document(s: &Server, params: Option<&Json>, symbols: Bool) -> Reply {
+    match(requested(s, params)) {
+        Ok(k) =>
+            let d = Vec::index(&s.docs, k);
+            Reply::Answer(if(symbols) { symbols::document_symbols(d.text.as_str()) } else { tokens::semantic_tokens(d.text.as_str()) }),
+        Err(why) => Reply::Fail(rpc::invalid_params(), why)
+    }
+}
+
+fn did_open(s: &mut Server, p: &Json) -> Reply / {Console, FileWrite, FileChange, Process} {
+    match(get_str(get2(p, "textDocument", "uri"))) {
+        Some(uri) =>
+            let text = match(get_str(get2(p, "textDocument", "text"))) { Some(t) => String::from(t), None => String::new() };
+            let version = get_int(get2(p, "textDocument", "version"));
+            let k = match(find(&s.docs, uri)) {
+                Some(k) => let d = Vec::index_mut(&mut s.docs, k); d.text = text; d.version = version; k,
+                None => Vec::push(&mut s.docs, Doc { uri: String::from(uri), text: text, version: version }); Vec::len(&s.docs) - 1
+            };
+            check(&*s, k);
+            Reply::Nothing,
+        None => fail(rpc::invalid_params(), "didOpen with no textDocument.uri")
+    }
+}
+
+fn did_change(s: &mut Server, p: &Json) -> Reply / {Console, FileWrite, FileChange, Process} {
+    match(get_str(get2(p, "textDocument", "uri"))) {
+        None => fail(rpc::invalid_params(), "didChange with no textDocument.uri"),
+        Some(uri) => match(find(&s.docs, uri)) {
+            None => Reply::Fail(rpc::invalid_params(), String::from("didChange of a document not open: ") + uri),
+            Some(k) =>
+                // (Full sync: the last change's text is the whole.)
+                let changes = match(Json::get(p, "contentChanges")) { Some(c) => Json::as_array(c), None => None };
+                let last = match(changes) { Some(cs) => Vec::last(cs), None => None };
+                match(get_str(match(last) { Some(c) => Json::get(c, "text"), None => None })) {
+                    None => fail(rpc::invalid_params(), "didChange with no text"),
+                    Some(t) =>
+                        let version = get_int(get2(p, "textDocument", "version"));
+                        let d = Vec::index_mut(&mut s.docs, k);
+                        d.text = String::from(t);
+                        d.version = version;
+                        check(&*s, k);
+                        Reply::Nothing
+                }
+        }
+    }
+}
+
+fn did_close(s: &mut Server, params: Option<&Json>) -> Reply / {Console} {
+    match(doc_uri(params)) {
+        None => fail(rpc::invalid_params(), "didClose with no textDocument.uri"),
+        Some(uri) =>
+            match(find(&s.docs, uri.as_str())) { Some(k) => Vec::remove(&mut s.docs, k); (), None => () };
+            publish_diagnostics(uri.as_str(), None, Json::Array(Vec::new()));
+            Reply::Nothing
+    }
+}
+
+// What a request or a notification asks done, done.
+fn dispatch(s: &mut Server, method: &str, params: Option<&Json>) -> Reply / {Console, FileWrite, FileChange, Process} {
+    if(method == "exit") { exit(if(s.shut_down) { 0i32 } else { 1i32 }) }
+    else { if(not(s.initialized) and { method != "initialize" }) { fail(rpc::server_not_initialized(), "the server is not initialized") }
+    else { if(s.shut_down) { fail(rpc::invalid_request(), "the server is shut down") }
+    else { if(method == "initialize") { s.initialized = true; Reply::Answer(initialize_result()) }
+    else { if(method == "initialized") { Reply::Nothing }
+    else { if(method == "shutdown") { s.shut_down = true; Reply::Answer(Json::Null) }
+    else { if(method == "textDocument/didOpen" or { method == "textDocument/didChange" }) {
+        match(params) {
+            Some(p) => if(method == "textDocument/didOpen") { did_open(s, p) } else { did_change(s, p) },
+            None => fail(rpc::invalid_params(), "no params")
+        }
+    }
+    else { if(method == "textDocument/didClose") { did_close(s, params) }
+    else { if(method == "textDocument/semanticTokens/full") { about_document(&*s, params, false) }
+    else { if(method == "textDocument/documentSymbol") { about_document(&*s, params, true) }
+    else { Reply::Fail(rpc::method_not_found(), String::from("method not found: ") + method) } } } } } } } } } }
+}
+
+fn on_message(s: &mut Server, body: &str) / {Console, FileWrite, FileChange, Process} {
+    match(Json::parse(body)) {
+        Err(e) => respond_error(Json::Null, rpc::parse_error(), (String::from("parse error at byte ") + e.at.to_string().as_str() + ": " + e.what).as_str()),
+        Ok(msg) =>
+            let id = match(Json::get(&msg, "id")) { Some(i) => Some(copy(i)), None => None };
+            match(get_str(Json::get(&msg, "method"))) {
+                None =>
+                    // (A response, to no request of the server's, is let be;
+                    // what is neither that nor a request, refused.)
+                    if(Json::get(&msg, "result").is_some() or { Json::get(&msg, "error").is_some() }) { () }
+                    else { respond_error(match(id) { Some(i) => i, None => Json::Null }, rpc::invalid_request(), "a message with no method") },
+                Some(method) =>
+                    let reply = dispatch(s, method, Json::get(&msg, "params"));
+                    match(id) {
+                        // (A notification's: one not known is let be, as the
+                        // protocol asks; what went wrong in another, logged.)
+                        None => match(reply) {
+                            Reply::Fail(code, why) => if(code != rpc::method_not_found()) { log(why.as_str()) } else { () },
+                            _ => ()
+                        },
+                        Some(i) => match(reply) {
+                            Reply::Nothing => respond(i, Json::Null),
+                            Reply::Answer(v) => respond(i, v),
+                            Reply::Fail(code, why) => respond_error(i, code, why.as_str())
+                        }
+                    }
+            }
+    }
+}
+
+fn hex_of(bytes: &Vec<u8>) -> String {
+    let digits = "0123456789abcdef";
+    let mut out = String::new();
+    let mut i = 0;
+    while({ i < Vec::len(bytes) }) {
+        let b = int(*Vec::index(bytes, i));
+        out.push_str(digits.slice((b / 16) as usize, (b / 16 + 1) as usize));
+        out.push_str(digits.slice((b % 16) as usize, (b % 16 + 1) as usize));
+        i = i + 1
+    };
+    out
+}
+
+fn serve() -> i64 / {Console, FileWrite, FileChange, Process, ProcessEnvironment, Entropy} {
+    let compiler = match(env(String::from("GLORIOUS"))) { Ok(Some(c)) => c, _ => String::from("glorious") };
+    let tag = match(random_bytes(8)) { Ok(b) => hex_of(&b), Err(_) => String::from("0") };
+    let scratch = String::from("/tmp/glorious-lsp-") + tag.as_str() + ".glorious";
+    let mut s = Server { docs: Vec::new(), initialized: false, shut_down: false, compiler: compiler, scratch: scratch };
+    let mut r = reader();
+    let mut going = true;
+    while({ going }) {
+        match(read_message(&mut r)) {
+            Incoming::End => going = false,
+            Incoming::BadHeader(why) => respond_error(Json::Null, rpc::parse_error(), (String::from("bad headers: ") + why.as_str()).as_str()),
+            Incoming::Body(body) => on_message(&mut s, body.as_str())
+        }
+    };
+    // (The input ended with no `exit`.)
+    if(s.shut_down) { 0 } else { 1 }
+}
+
+fn main() -> i64 {
+    run_host({ let code = serve(); exit(code as i32) })
+}

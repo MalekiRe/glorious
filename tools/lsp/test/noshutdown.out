@@ -1,0 +1,4 @@
+Content-Length: 419
+
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","comment","string","number","operator","variable","function","type","namespace","typeParameter"],"tokenModifiers":[]},"full":true,"range":false},"documentSymbolProvider":true},"serverInfo":{"name":"glorious-lsp","version":"0.1.0"}}}
+-- exit 1

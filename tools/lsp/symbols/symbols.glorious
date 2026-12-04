@@ -1,0 +1,164 @@
+// Document symbols from the lexer's tokens alone: each item (`fn`,
+// `struct`, `enum`, `trait`, `effect`, `mod`, `impl`, `const`, `type`)
+// from its keyword to the end of its body, the `}` that closes its first
+// `{` (not an effect row's, after `/`) or its `;`; the items in a `mod`, an
+// `impl` or a `trait` its children, and so an enum's variants, a struct's
+// fields, an effect's operations. What is in a function's body is not
+// looked at.
+
+use std::vec::{Vec};
+use std::json::{Json};
+use crate::front::lex::{Kind, Token, lex, is_trivia};
+use crate::text::{line_starts};
+use crate::diag::{range_json};
+use crate::rpc::{member};
+
+// The protocol's numbers for kinds of symbols.
+fn kind_number(word: &str, in_impl: Bool) -> i64 {
+    if(word == "fn") { if(in_impl) { 6 } else { 12 } }
+    else { if(word == "struct") { 23 } else { if(word == "enum") { 10 } else { if(word == "trait") { 11 }
+    else { if(word == "effect") { 11 } else { if(word == "mod") { 2 } else { if(word == "impl") { 5 }
+    else { if(word == "const") { 14 } else { if(word == "type") { 26 } else { 0 } } } } } } } } }
+}
+
+// A source, its tokens not trivia, and where its lines start.
+struct Src<'a> { text: &'a str, words: Vec<Token>, starts: Vec<usize> }
+
+fn is(s: &Src, k: usize, p: &str) -> Bool {
+    k < Vec::len(&s.words) and { let t = *Vec::index(&s.words, k); s.text.slice(t.start, t.end) == p }
+}
+fn is_ident(s: &Src, k: usize) -> Bool { k < Vec::len(&s.words) and { Vec::index(&s.words, k).kind == Kind::Ident } }
+
+// The word that closes the bracket opened at `k`, or the last.
+fn close_of(s: &Src, k: usize, to: usize) -> usize {
+    let mut depth = 0;
+    let mut i = k;
+    let mut found: Option<usize> = None;
+    while({ found.is_none() and { i < to } }) {
+        if(is(s, i, "{") or { is(s, i, "(") } or { is(s, i, "[") }) { depth = depth + 1 }
+        else { if(is(s, i, "}") or { is(s, i, ")") } or { is(s, i, "]") }) { depth = depth - 1; if(depth == 0) { found = Some(i) } else { () } } else { () } };
+        i = i + 1
+    };
+    match(found) { Some(j) => j, None => if(to > 0) { to - 1 } else { 0 } }
+}
+
+// Where an item from `k` ends, and its body's `{` if it has one. (A `const`
+// or `type` at its `;`, `{` in its value or not.)
+fn item_end(s: &Src, k: usize, to: usize, to_semicolon: Bool) -> (usize, Option<usize>) {
+    let mut i = k + 1;
+    let mut out: Option<(usize, Option<usize>)> = None;
+    while({ out.is_none() and { i < to } }) {
+        if(is(s, i, ";")) { out = Some((i, None)) }
+        else { if(is(s, i, "(") or { is(s, i, "[") } or { is(s, i, "{") and { to_semicolon or { is(s, i - 1, "/") } } }) { i = close_of(s, i, to) + 1 }
+        else { if(is(s, i, "{")) { out = Some((close_of(s, i, to), Some(i))) }
+        else { if(is(s, i, "}")) { out = Some((i - 1, None)) } else { i = i + 1 } } } }
+    };
+    match(out) { Some(r) => r, None => (if(to > 0) { to - 1 } else { 0 }, None) }
+}
+
+fn symbol(s: &Src, name: String, kind: i64, from: usize, to: usize, name_at: usize, children: Vec<Json>) -> Json {
+    let a = *Vec::index(&s.words, from);
+    let b = *Vec::index(&s.words, to);
+    let n = *Vec::index(&s.words, name_at);
+    let text: &str = s.text;
+    let src = text.as_bytes();
+    Json::Object(Vec::from_array([
+        member("name", Json::Text(name)),
+        member("kind", Json::from_i64(kind)),
+        member("range", range_json(src, &s.starts, a.start, b.end)),
+        member("selectionRange", range_json(src, &s.starts, n.start, n.end)),
+        member("children", Json::Array(children))
+    ]))
+}
+
+// A text with each run of white space one space.
+fn squeezed(text: &str) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    let mut i = 0;
+    while({ i < text.len() }) {
+        let b = int(text.byte(i));
+        if(b == 32 or { b == 9 } or { b == 10 } or { b == 13 }) { space = true } else {
+            if(space and { out.len() > 0 }) { out.push_str(" ") } else { () };
+            space = false;
+            out.push_str(text.slice(i, i + 1))
+        };
+        i = i + 1
+    };
+    out
+}
+
+// The members of an enum's, a struct's or an effect's body `from..to`: a
+// name after `{`, `,` (or `pub`) and before `:` for a field (8), a variant
+// (22), an operation, before `(` in an effect (12).
+fn members(s: &Src, from: usize, to: usize, word: &str) -> Vec<Json> {
+    let mut out = Vec::new();
+    let mut i = from + 1;
+    while({ i < to }) {
+        if(is(s, i, "(") or { is(s, i, "[") } or { is(s, i, "{") }) { i = close_of(s, i, to) + 1 } else {
+            let starts_one = is(s, i - 1, "{") or { is(s, i - 1, ",") } or { is(s, i - 1, "pub") } or { word == "effect" and { i > from + 1 } };
+            let take = is_ident(s, i) and { starts_one } and { not(is(s, i, "pub")) } and {
+                if(word == "struct") { is(s, i + 1, ":") } else { if(word == "effect") { is(s, i + 1, "(") } else { true } }
+            };
+            if(take) {
+                let t = *Vec::index(&s.words, i);
+                let kind = if(word == "struct") { 8 } else { if(word == "effect") { 12 } else { 22 } };
+                Vec::push(&mut out, symbol(s, String::from(s.text.slice(t.start, t.end)), kind, i, i, i, Vec::new()))
+            } else { () };
+            i = i + 1
+        }
+    };
+    out
+}
+
+// The items among the words `from..to`.
+fn items(s: &Src, from: usize, to: usize, in_impl: Bool) -> Vec<Json> {
+    let mut out = Vec::new();
+    let mut k = from;
+    while({ k < to }) {
+        let t = *Vec::index(&s.words, k);
+        let word = s.text.slice(t.start, t.end);
+        let kind = if(t.kind == Kind::Ident) { kind_number(word, in_impl) } else { 0 };
+        let named = word == "impl" or { is_ident(s, k + 1) };
+        if(kind > 0 and { named }) {
+            let (end, body) = item_end(s, k, to, word == "const" or { word == "type" });
+            let first = if(k > from and { is(s, k - 1, "pub") }) { k - 1 } else { k };
+            let (name, name_at) = if(word == "impl") {
+                let head_end = match(body) { Some(b) => b, None => end };
+                let last = if(head_end > k + 1) { head_end - 1 } else { k };
+                let from_at = *Vec::index(&s.words, k);
+                let to_at = *Vec::index(&s.words, last);
+                (squeezed(s.text.slice(from_at.start, to_at.end)), k)
+            } else {
+                let n = *Vec::index(&s.words, k + 1);
+                (String::from(s.text.slice(n.start, n.end)), k + 1)
+            };
+            let children = match(body) {
+                Some(b) =>
+                    if(word == "mod" or { word == "impl" } or { word == "trait" }) { items(s, b + 1, end, word != "mod") }
+                    else { if(word == "enum" or { word == "struct" } or { word == "effect" }) { members(s, b, end, word) } else { Vec::new() } },
+                None => Vec::new()
+            };
+            Vec::push(&mut out, symbol(s, name, kind, first, end, name_at, children));
+            k = end + 1
+        } else {
+            // (Past what is in brackets that is not an item's.)
+            if(is(s, k, "{") or { is(s, k, "(") } or { is(s, k, "[") }) { k = close_of(s, k, to) + 1 } else { k = k + 1 }
+        }
+    };
+    out
+}
+
+pub fn document_symbols(text: &str) -> Json {
+    let tokens = lex(text);
+    let mut words = Vec::new();
+    let mut i = 0;
+    while({ i < Vec::len(&tokens) }) {
+        let t = *Vec::index(&tokens, i);
+        if(not(is_trivia(t.kind))) { Vec::push(&mut words, t) } else { () };
+        i = i + 1
+    };
+    let n = Vec::len(&words);
+    let s = Src { text: text, words: words, starts: line_starts(text.as_bytes()) };
+    Json::Array(items(&s, 0, n, false))
+}

@@ -1,0 +1,10 @@
+Content-Length: 419
+
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","comment","string","number","operator","variable","function","type","namespace","typeParameter"],"tokenModifiers":[]},"full":true,"range":false},"documentSymbolProvider":true},"serverInfo":{"name":"glorious-lsp","version":"0.1.0"}}}Content-Length: 97
+
+{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"method not found: textDocument/hover"}}Content-Length: 129
+
+{"jsonrpc":"2.0","id":"three","error":{"code":-32602,"message":"not an open document: file:///tmp/glorious-lsp-test/x.glorious"}}Content-Length: 39
+
+{"jsonrpc":"2.0","id":99,"result":null}
+-- exit 0
