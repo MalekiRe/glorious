@@ -38,6 +38,9 @@ pub mod diagnostic;
 pub mod io;
 pub mod fs;
 pub mod env;
+pub mod process;
+pub mod json;
+
 pub mod time;
 pub mod random;
 pub mod tuple;

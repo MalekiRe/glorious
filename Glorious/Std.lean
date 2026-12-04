@@ -127,6 +127,8 @@ def texts : List (List String × String) :=
    (["std", "io"], include_str "../library/std/io.glorious"),
    (["std", "fs"], include_str "../library/std/fs.glorious"),
    (["std", "env"], include_str "../library/std/env.glorious"),
+   (["std", "process"], include_str "../library/std/process.glorious"),
+   (["std", "json"], include_str "../library/std/json.glorious"),
    (["std", "time"], include_str "../library/std/time.glorious"),
    (["std", "random"], include_str "../library/std/random.glorious"),
    (["std", "tuple"], tupleText),

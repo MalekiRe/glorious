@@ -348,8 +348,16 @@ partial def settleRows (bind : Option (Nat → Bool)) (final : Bool) : M Unit :=
   | none => restore
   | some ok =>
     let held ← assocTails
+    -- (What a function of the group performs, called before its body is
+    -- checked, is what its body performs: not decided by where it is
+    -- called. Called inside a loop, it would be given the loop's effect,
+    -- which its body does not perform.)
+    let s ← get
+    let mut unchecked : List Nat := []
+    for (f, t) in s.group do
+      unless s.groupChecked.contains f do unchecked := unchecked ++ freeRows (← zonk t)
     let candidates := ((left.toList.map (·.2.2.2)).eraseDups.filter fun ρ =>
-      ok ρ && !held.contains ρ).mergeSort (· ≥ ·)
+      ok ρ && !held.contains ρ && !unchecked.contains ρ).mergeSort (· ≥ ·)
     -- (One called only where nothing named is performed but another
     -- unknown's effects first: that it is that unknown decides least. A
     -- function called inside a loop of its own, `while({ .. }) { f(..) }`,

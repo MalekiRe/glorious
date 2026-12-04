@@ -45,7 +45,7 @@ pub fn reachable<N: Eq + Hash, G: Graph<Node = N>>(graph: &G, start: N, budget: 
     Vec::push(&mut stack, start);
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    match(reach(graph, &mut stack, &mut seen, &mut out, budget)) { Ok(_) => Ok(out), Err(e) => Err(e) }
+    match(reach(graph, &mut stack, &mut seen, &mut out, budget)) { Ok(_) => Ok(out), Err(e) => discard(out); Err(e) }
 }
 
 // The nodes on the way from one of them to the end of the way.
@@ -105,7 +105,7 @@ pub fn topological_order<'a, N: Eq + Hash, G: Graph<Node = N>>(graph: &G, nodes:
     let mut state = HashMap::new();
     match(visit_each(graph, &given, 0, &mut state, &mut done, &mut way, budget)) {
         Ok(_) => Vec::reverse(&mut done); Ok(done),
-        Err(e) => Err(e)
+        Err(e) => discard(done); Err(e)
     }
 }
 
@@ -188,6 +188,6 @@ pub fn strongly_connected_components<'a, N: Eq + Hash, G: Graph<Node = N>>(graph
     copied(nodes, 0, &mut given);
     match(search_each(graph, None, &given, 0, &mut s, budget)) {
         Ok(_) => match(s) { Search { seen: _, low: _, open: _, stack: _, next: _, groups } => Ok(groups) },
-        Err(e) => Err(e)
+        Err(e) => discard(s); Err(e)
     }
 }

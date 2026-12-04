@@ -358,7 +358,7 @@ def checkLoans (loansAt cellsAt : Nat := 0) : M Unit := do
           if (l.uniq || write) && meet && (← findCap parent) == root && (← findCap own) != root then
             if let some who ← holderOf l.id u (byTime := true) then
               fail u s!"{name} is used while {who}, which borrows from it, is still in use"
-    | .call what tys =>
+    | .call what tys handed =>
       -- The values of the call are the last of the values computed: the
       -- callee and its arguments, each of which may hold callables.
       let mine := (u.temps.take tys.length).reverse
@@ -377,7 +377,10 @@ def checkLoans (loansAt cellsAt : Nat := 0) : M Unit := do
                     -- resuming it is that computation going on.
                     modify fun st => { st with seen := {} }
                     let own ← if i == j then tyHoldsLoan l.id t' false true else pure true
-                    if i != j || (own && (← bothAtOnce l.id brand write t')) then
+                    -- (Given on to the callable that uses the variable: held
+                    -- there by what its clause binds, checked in it.)
+                    if handed.contains (j, i) then pure ()
+                    else if i != j || (own && (← bothAtOnce l.id brand write t')) then
                       found := some "a value this expression is still using"
               if let some who := found then
                 let x := ((s.cells.toList.find? (·.1 == brand)).map (·.2.1)).getD "a variable"
@@ -1021,8 +1024,14 @@ partial def computeVariances : M Unit := do
         keys := keysOf sig
         for field in sig.fields do
           found := found ++ occurrences s .co field
+      -- (A lifetime no field mentions is one the type borrows for, as if it
+      -- held a `&'a ()`: covariant, as Rust's `PhantomData<&'a ()>` is. A
+      -- type that names a lifetime holds what is borrowed for it, whatever
+      -- its fields are.)
       let variances := keys.map fun k =>
-        (found.filter (·.1 == k)).foldl (fun acc x => acc.both x.2) Variance.bi
+        let mine := found.filter (·.1 == k)
+        if mine.isEmpty && k.1 then Variance.co
+        else mine.foldl (fun acc x => acc.both x.2) Variance.bi
       unless variances == decl.variances || keys.isEmpty do
         changed := true
         modify fun st =>

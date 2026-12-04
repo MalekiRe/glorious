@@ -366,8 +366,11 @@ inductive UseKind where
   /-- Reading or writing through a reference, or lending it; with a `path`,
   only the field of what it points to that is reached that way. -/
   | through (cap : Nat) (name : String) (write : Bool) (path : List Nat := [])
-  /-- A call, which may run any callable that these types hold. -/
-  | call (what : String) (tys : List Ty)
+  /-- A call, which may run any callable that these types hold. `handed`:
+  pairs `(j, i)` of the types' places (the callee's first) where what is
+  given at `j` is given on to the callable at `i` and is nowhere else while
+  it runs (`handedOver`). -/
+  | call (what : String) (tys : List Ty) (handed : List (Nat × Nat) := [])
 
 /-- A use, with what was still to be used when it happened: the names the rest
 of the computation mentions, and the values the expression around it had
@@ -965,7 +968,7 @@ structure St where
   types of the function they are in are known: where, the name, its type (of
   the part looked at, where it is a part's), the whole's type, the other
   names in scope, and the code the name is in scope of. -/
-  lowerChecks : Array (Option Syntax.Here × Ident × Ty × Ty × List Ident × Flat.Body × List Flat.StmtId) := #[]
+  lowerChecks : Array (Option Syntax.Here × Ident × Ty × Ty × List Ident × Flat.Body × List Flat.StmtId × Option (Nat × Nat)) := #[]
 
   /-- What the count of uses reads of what is declared, kept as it is
   declared and found in one look: the bodies of functions, the names of
@@ -1018,6 +1021,10 @@ structure St where
   where its signature writes it: `0` whole, `1` by a shared reference, `2` by
   a `&mut` one (`receiverKinds`, before the function has a type). -/
   groupFirst : List (FnName × Nat) := []
+  /-- The functions of the group whose bodies are checked so far: what
+  another performs where it calls one not yet checked is that one's body's
+  to say (`settleRows`). -/
+  groupChecked : List FnName := []
   /-- The type parameters of the function being checked that it says may be
   used any number of times, `T: Use<[_, *]>`: copied, so nothing of theirs
   is destroyed. -/
@@ -1787,6 +1794,30 @@ partial def Ty.vars : Ty → List Nat
   | .ref h x _ => h.vars ++ x.vars
   | .rigid _ => []
   | .var v => [v]
+
+/-- Of a function's type, the parameters whose value it can only give on,
+whole, to a callable it is given, and that callable: the place of each, the
+callee's first, `(j, i)`. The parameter is of a type `S` the function is
+generic in that it may not copy (`dups`), mentioned only there and as the one
+parameter of that callable, `match(subject: S, arms: fn(S) -> R)`: it has no
+other value of `S` to give the callable, and nothing else to put it in, so
+the callable runs with the value given and nothing else holds it. What the
+value borrows is then held, while the callable runs, by what the callable's
+clause binds of it, and by nothing outside. -/
+def handedOver (sch : Scheme) : List (Nat × Nat) :=
+  match sch.ty with
+  | .fn ps r _ _ _ =>
+    let all := sch.ty.vars
+    ps.zipIdx.filterMap fun (p, j) => match p with
+      | .var v =>
+        if sch.tvars.contains v && (all.filter (· == v)).length == 2 && !(r.vars.contains v)
+            && !(sch.dups.any fun (t, _) => t.vars.contains v) then
+          ps.zipIdx.findSome? fun (q, i) => match q with
+            | .fn [.var w] _ _ _ _ => if w == v && i != j then some (j + 1, i + 1) else none
+            | _ => none
+        else none
+      | _ => none
+  | _ => []
 
 /-- The type parameters of a function a type mentions, by name. -/
 partial def Ty.rigidNames : Ty → List Rigid

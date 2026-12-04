@@ -172,6 +172,49 @@ somewhere
 started
 0
 #### case
+#### Directories, files, programs run to their end: made, listed, told apart,
+#### taken away; a program's exit code and what it wrote; one not found, 127.
+use std::host::{run_host, println, Finished};
+use std::fs::{list_dir, file_kind, make_dir, remove_file, remove_dir, write_text, read_text, FileKind};
+use std::process::{run_process, exit};
+fn main() -> i64 { run_host({
+    let d = "/tmp/glorious-io-test";
+    discard(remove_file(String::from("/tmp/glorious-io-test/a.txt")));
+    discard(remove_dir(String::from(d)));
+    say_debug(make_dir(String::from(d)).is_ok());
+    say_debug(write_text("/tmp/glorious-io-test/a.txt", "hi").is_ok());
+    match(list_dir(String::from(d))) { Ok(names) => say(names.len()), Err(e) => say(e.code) };
+    match(file_kind(String::from(d))) { Ok(FileKind::Dir) => println("dir"), Ok(FileKind::File) => println("file"), Err(_) => println("none") };
+    match(file_kind(String::from("/tmp/glorious-io-test/a.txt"))) { Ok(FileKind::Dir) => println("dir"), Ok(FileKind::File) => println("file"), Err(_) => println("none") };
+    match(file_kind(String::from("/tmp/glorious-io-test/b.txt"))) { Ok(_) => println("some"), Err(e) => say(e.code) };
+    let mut args = Vec::new();
+    Vec::push(&mut args, String::from("-c"));
+    Vec::push(&mut args, String::from("cat; echo err >&2; exit 3"));
+    match(run_process(String::from("sh"), args, String::into_bytes(String::from("piped in\n")))) {
+        Ok(f) => say(f.code); say(String::from_utf8(f.stdout).unwrap()); say(String::from_utf8(f.stderr).unwrap()),
+        Err(e) => say(e.code)
+    };
+    match(run_process(String::from("/no/such/program"), Vec::new(), Vec::new())) { Ok(f) => say(f.code), Err(e) => say(e.code) };
+    discard(remove_file(String::from("/tmp/glorious-io-test/a.txt")));
+    say_debug(remove_dir(String::from(d)).is_ok());
+    0
+}) }
+#### expect
+true
+true
+1
+dir
+file
+2
+3
+piped in
+
+err
+
+127
+true
+0
+#### case
 #### The same under the names the specification gives the modules.
 use std::io::{println};
 use std::fs::{read_text, write_text};

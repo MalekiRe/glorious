@@ -35,7 +35,7 @@ fn filter_next<T, U, V, F>(it: Iter<T>, keep: F) -> Option<(T, Iter<T>)> where T
 
 // The first `n`, and what is after them.
 pub fn take<T>(it: Iter<T>, n: usize) -> Iter<T> where T: Use<[1, 1]> {
-    Iter({ if(n <= 0) { None } else { match(next(it)) { Some((x, rest)) => Some((x, take(rest, n - 1))), None => None } } })
+    Iter({ if(n <= 0) { discard(it); None } else { match(next(it)) { Some((x, rest)) => Some((x, take(rest, n - 1))), None => None } } })
 }
 pub fn skip<T>(it: Iter<T>, n: usize) -> Iter<T> {
     if(n <= 0) { it } else { match(next(it)) { Some((_, rest)) => tail skip(rest, n - 1), None => empty() } }
@@ -44,7 +44,7 @@ pub fn skip<T>(it: Iter<T>, n: usize) -> Iter<T> {
 // The values while `keep` says yes.
 pub fn take_while<T, U, V>(it: Iter<T>, keep: fn(T) -> Result<U, V> / {}) -> Iter<T> where T: Use<[0, *]> {
     Iter({ match(next(it)) {
-        Some((x, rest)) => if(keep(x)) { Some((x, take_while(rest, keep))) } else { None },
+        Some((x, rest)) => if(keep(x)) { Some((x, take_while(rest, keep))) } else { discard(rest); None },
         None => None
     } })
 }
@@ -57,8 +57,8 @@ pub fn chain<T>(a: Iter<T>, b: Iter<T>) -> Iter<T> where T: Use<[1, 1]> {
 // Pairs, as many as the shorter gives.
 pub fn zip<T, U>(a: Iter<T>, b: Iter<U>) -> Iter<(T, U)> {
     Iter({ match(next(a)) {
-        Some((x, ra)) => match(next(b)) { Some((y, rb)) => Some(((x, y), zip(ra, rb))), None => None },
-        None => None
+        Some((x, ra)) => match(next(b)) { Some((y, rb)) => Some(((x, y), zip(ra, rb))), None => discard(x); discard(ra); None },
+        None => discard(b); None
     } })
 }
 
@@ -78,7 +78,7 @@ pub fn each<T, e: EffectRow>(it: Iter<T>, f: fn(T) -> () / {| e}) -> () / {| e} 
 // The first value `wanted` says yes to.
 pub fn find<T, U, V, e: EffectRow>(it: Iter<T>, wanted: fn(T) -> Result<U, V> / {| e}) -> Option<T> / {| e} where T: Use<[0, *]> {
     match(next(it)) {
-        Some((x, rest)) => if(wanted(x)) { Some(x) } else { tail find(rest, wanted) },
+        Some((x, rest)) => if(wanted(x)) { discard(rest); Some(x) } else { tail find(rest, wanted) },
         None => None
     }
 }

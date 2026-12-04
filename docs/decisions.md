@@ -87,6 +87,19 @@ very incremental: a change to a program costs what the change touches, not
 the whole program. The specification of an incremental self-hosted
 compiler (`GSC-2-…`) is not followed on this branch.
 
+**Superseded (user, 2026-12-03): Glorious in Glorious.** The tools are to
+be written in Glorious on one shared codebase: a lossless front end
+(lexer and parser that keep every byte), the checker (names, types,
+effects, uses, borrows) with its answers queryable by position and
+recomputed per change, and on them a formatter, a language server that
+uses the checker's facts and not only the syntax (types, effects and
+borrows on hover, completion by type, fixes from refusals), a build tool,
+a documentation generator, and a stage 2 compiler. The Lean compiler stays
+stage 1 and the reference: stage 2 is held to giving what stage 1 gives on
+every test program, then compiles itself. First what that needs of the
+language: maps keyed by values that hold memory, the standard library's
+I/O (arguments, stdin, files, processes), JSON, string building at speed.
+
 ### The build directory, and the plan towards an incremental compiler
 
 **Decision (user): restructure the compiler towards one that is incremental,
@@ -9540,3 +9553,62 @@ alike; `bench/run.sh` measured that. The numbers here are from Python.)
 Tried and not kept after that: every merge pass from both ends, the passes
 going back and forth between the array and the scratch memory (no run
 copied aside): 26.7 ms, as before (26.8).
+
+## Keys that hold memory; the library's I/O; gaps fixed on the way
+
+**Maps keyed by `String`.** `Hash` hashes what a reference is to,
+`fn hash(&Self) -> i64`, as Rust's does: a key is moved into the map once
+and hashed and compared where it is (`eq`), never copied, so a key may
+hold memory. A key looked up by what equals one without being one, a
+`&str` for a `String` key, is `get_by`, `contains_key_by`, `remove_by`,
+through `Query<K>`; `get` takes a key. (`impl<K> Query<K> for K` would let
+`get` take either, as Rust's `Borrow` does, but an implementation for every
+type does not yet meet a bound in generic code: on the list.) What `insert`
+and `entry` are given and do not keep, a key already there, an item not
+put, is let go.
+
+**`&str` and `&[T]` are two words**, an address and a length, as Rust's. The
+field that held their lifetime (`life: &'a ()`) is gone: a lifetime
+parameter no field of a type mentions is now covariant, as if the type held
+a `&'a ()` (Rust asks for `PhantomData<&'a ()>`), where it was bivariant,
+which tied nothing together: without the field, a `&str` put in an array, a
+struct or a `Vec` no longer held the `String` it borrowed. A `&mut [T]`,
+whose field `&'a mut ()` was what kept it from being copied, says
+`impl Use<[0, 1]>`, as a `&mut` is used. The words bench, 90 ms to 78 (Rust
+74).
+
+**The library's I/O.** `std::fs`: `list_dir`, `file_kind`, `make_dir`,
+`remove_file`, `remove_dir` (effects `FileList`, `FileChange`).
+`std::process`: `run_process(program, args, input)`, run to its end, its
+exit code and what it wrote (through files in memory, `memfd_create`, so
+nothing waits on a pipe), and `exit(code)`. Bytes read from the system are
+copied as a block (`vec_append_raw`), not one at a time. `std::json`: read
+and written; a number is kept as the text it was, so nothing is changed by
+reading and writing again.
+
+**Gaps fixed in the compiler**, each found writing the above:
+
+- A function of a group of functions that call each other, called inside a
+  loop before its own body is checked, was given the loop's effect: what it
+  performs is its body's to say (`St.groupChecked`, `settleRows`).
+- `match(m.get_mut(&k)) { Some(v) => .., None => m.insert(..) }` was
+  refused: the `&mut` borrow is held by what the arm binds, and `None`
+  binds nothing. A function whose parameter of a type it is generic in and
+  may not copy appears only there and as the one parameter of a callable it
+  is given (`match`'s subject and arms) can only give the value on to that
+  callable (`handedOver`): what it borrows is held there, by the clause's
+  names, checked in the clause, and by nothing outside. Using `m` in the
+  `Some` arm while `v` lives is still refused.
+- A value an arm binds that one path of the arm uses and another does not
+  was never destroyed on the other: the checker said where its flag goes
+  by the place of the statement the `match` is in, and the elaborator
+  looked it up by the arm's own place (`clausePlace`). The checker now says
+  the arm's.
+- The library's functions are checked once for every program and get no
+  such flags; those that let go of what they are given on one path
+  (`unwrap_or`, `ok_or`, `option::zip`, `iter::take`/`find`/`take_while`/
+  `zip`, `iterator::Filter`/`Zip`, the graph searches on failure) now let
+  go of it with `discard`. A check that refuses this in the library was
+  tried and not kept: the count of uses gives up through recursion and
+  calls that may not come back, and refused functions that use the value
+  on every path that returns (`map::update`, `iter::filter_next`).

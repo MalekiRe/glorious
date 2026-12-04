@@ -1202,9 +1202,13 @@ private partial def untraitClause (tr : TraitInfo) (env : Array Nat) (owner : Sy
     pushStmt (if early then .expr e else .defer e)
   let mut rest ← untraitStmts tr env owner (0, 0) body
   -- (A name the clause binds that one path gives away and another does
-  -- not: its flag where the clause starts.)
-  for x in (pats.flatMap patVars).reverse do
-    if let some flagged ← flagged tr env owner first x rest then rest := flagged
+  -- not: its flag where the clause starts. Not of a clause that hands its
+  -- place on with `tail`, after which nothing runs: there what is given to
+  -- the call is given on, and a value lost because an argument computed
+  -- before it does not come back is not destroyed.)
+  unless early do
+    for x in (pats.flatMap patVars).reverse do
+      if let some flagged ← flagged tr env owner first x rest then rest := flagged
   pushClause ⟨pats, (hooks ++ rest).toArray⟩
 
 /-- The statements of a block. A variable whose value is to be destroyed is

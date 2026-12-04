@@ -99,7 +99,7 @@ impl<I, A> Iterator for Filter<I, A> where I: Iterator<Item = A> {
     type Item = A;
     fn next(it: &mut Filter<I, A>) -> Option<A> {
         match(next(&mut it.inner)) {
-            Some(x) => if((it.keep)(&x)) { Some(x) } else { next(it) },
+            Some(x) => if((it.keep)(&x)) { Some(x) } else { discard(x); next(it) },
             None => None
         }
     }
@@ -167,7 +167,7 @@ impl<I, J, A, B> Iterator for Zip<I, J, A, B> where I: Iterator<Item = A>, J: It
         match(next(&mut it.left)) {
             Some(a) => match(next(&mut it.right)) {
                 Some(b) => Some((a, b)),
-                None => None
+                None => discard(a); None
             },
             None => None
         }

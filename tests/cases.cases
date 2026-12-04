@@ -11447,6 +11447,160 @@ fn main() -> i64 { let s = String::from("a") + if(1 < 2) { "b" } else { "c" }; s
 #### expect
 error: 1:20: in `main`: argument 2 of `+`: expected `&str`, found `Result<&str, fn(()) -> &str>`. `else` binds more loosely than any other operator: `a + if(c) { x } else { y }` is `(a + if(c) { x }) else { y }`; write the conditional in parentheses
 #### case
+#### A value an arm binds that one path of the arm uses and another does not is
+#### destroyed on the other: its flag is where the arm starts, as the
+#### elaborator finds it, not where the `match` is.
+fn mk(n: usize, acc: String) -> Result<String, i64> { if(n == 0) { Ok(acc) } else { let mut a = acc; a.push('x'); mk(n - 1, a) } }
+fn parse(n: usize) -> Result<String, i64> {
+    match(mk(n, String::new())) {
+        Err(e) => Err(e),
+        Ok(v) => if(n > 5) { Err(2) } else { Ok(v) }
+    }
+}
+fn main() -> i64 { discard(parse(9)); discard(parse(3)); 0 }
+#### expect
+0
+#### case
+#### What the library's functions are given and do not keep is destroyed:
+#### `unwrap_or`, `ok_or` and `zip` let go of what they do not give back.
+use std::option::{unwrap_or, ok_or, zip};
+use std::result::{};
+fn s(t: &str) -> String { String::from(t) }
+fn main() -> usize {
+    let a = unwrap_or(Some(s("kept")), s("dropped"));
+    let b = match(ok_or(Some(s("ok")), s("dropped"))) { Ok(t) => t.len(), Err(t) => t.len() };
+    let none1: Option<String> = None;
+    let none2: Option<String> = None;
+    let c = match(zip(Some(s("x")), none1)) { Some(_) => 1, None => 0 };
+    let d = match(zip(none2, Some(s("y")))) { Some(_) => 1, None => 0 };
+    let r: Result<String, String> = Ok(s("r"));
+    let e = std::result::unwrap_or(r, s("dropped")).len();
+    let r2: Result<String, String> = Err(s("error"));
+    let f = std::result::unwrap_or(r2, s("other")).len();
+    say(a.len() + b + c + d + e + f);
+    0
+}
+#### expect
+12
+0
+#### case
+#### `std::json`: read and written again; where the text stops being JSON,
+#### and why; a member and a whole number read.
+use std::json::{Json, JsonError};
+fn show(text: &str) {
+    match(Json::parse(text)) {
+        Ok(v) => say(Json::write(&v)),
+        Err(e) => say(String::from("error at ") + e.at.to_string().as_str() + ": " + e.what)
+    }
+}
+fn main() -> i64 {
+    show("{\"jsonrpc\": \"2.0\", \"id\": 12, \"params\": {\"x\": [1, -2.5e+3, true, false, null, \"a\\\"b\\\\c\\n\\u00e9\\ud83d\\ude00\"]}}");
+    show("  [ ]  ");
+    show("{}");
+    show("[1, 2,]");
+    show("{\"a\" 1}");
+    show("01");
+    show("\"unterminated");
+    show("[1] x");
+    match(Json::parse("{\"id\": 42, \"method\": \"initialize\"}")) {
+        Ok(v) =>
+            match(Json::member(&v, "id")) { Some(id) => say_debug(Json::as_i64(id)), None => say("no id") };
+            match(Json::member(&v, "method")) { Some(m) => say_debug(Json::as_str(m).map(fn(s) { s.len() })), None => say("no method") },
+        Err(_) => say("bad")
+    };
+    0
+}
+#### expect
+{"jsonrpc":"2.0","id":12,"params":{"x":[1,-2.5e+3,true,false,null,"a\"b\\c\né😀"]}}
+[]
+{}
+error at 6: not a value
+error at 5: `:` was expected
+error at 0: not a value
+error at 13: the string has no end
+error at 4: more after the value
+Some(42)
+Some(10)
+0
+#### case
+#### A `&str` is two words, and holds what it borrows by its type's lifetime,
+#### no field: put in an array, the `String` it borrows is not given away while
+#### the array is used.
+fn main() -> usize { let s = String::from("ab"); let r = s.as_str(); let arr = [r, "x"]; discard(s); arr[0].len() }
+#### expect
+error: 1:90: in `main`: `s` is given away while `arr` holds a reference to it
+#### case
+#### The same of a slice.
+fn main() -> usize { let mut v = Vec::new(); v.push(1); let s = v.as_slice(); let arr = [s]; discard(v); arr[0].len() }
+#### expect
+error: 1:94: in `main`: `v` is given away while `arr` holds a reference to it
+#### case
+#### A `&mut [T]` is used at most once, as a `&mut` is: never two of it.
+fn main() -> i64 { let mut v = Vec::new(); v.push(1); let s = v.as_mut_slice(); let t = s; s[0] = 2; t[0] }
+#### expect
+error: 1:92: in `main`: `s` is borrowed after its value is given away, but a `SliceMut` can be used only once
+#### case
+#### Each `&str` and slice is two words.
+fn main() -> usize {
+    let mut w: Vec<&str> = Vec::new(); w.push("a");
+    let mut v: Vec<i64> = Vec::new(); v.push(1);
+    let mut s: Vec<&[i64]> = Vec::new(); s.push(v.as_slice());
+    say(size_of_at(Vec::as_mut_ptr(&w)));
+    size_of_at(Vec::as_mut_ptr(&s))
+}
+#### expect
+16
+16
+#### case
+#### A map and a set keyed by `String`: each key hashed and compared where it
+#### is, moved in once and never copied; looked up by a `String` (`get`) or by
+#### a `&str` (`get_by`, no `String` made); a set's values taken out.
+use std::hash::{HashMap, HashSet};
+fn main() -> i64 {
+    let mut m: HashMap<String, Vec<i64>> = HashMap::new();
+    let mut i = 0;
+    while({ i < 50 }) {
+        let k = String::from("k") + (i % 7).to_string().as_str();
+        Vec::push(m.entry(k).or_insert(Vec::new()), i);
+        i = i + 1
+    };
+    say(m.len());
+    match(m.get(&String::from("k3"))) { Some(v) => say(v.len()), None => say(0) };
+    say_debug(m.remove(&String::from("k0")).map(fn(v) { v.len() }));
+    say(m.contains_key(&String::from("k0")));
+    let mut s = HashSet::new();
+    say(s.insert(String::from("a")));
+    say(s.insert(String::from("a")));
+    say(s.contains(&String::from("a")));
+    say(HashSet::into_vec(s).len());
+    std::value::discard(by_text());
+    0
+}
+fn by_text() -> i64 {
+    let mut m: HashMap<String, i64> = HashMap::new();
+    std::value::discard(m.insert(String::from("one"), 1));
+    std::value::discard(m.insert(String::from("two"), 2));
+    match(m.get_by(&"two")) { Some(v) => say(*v), None => say(0) };
+    say(m.contains_key_by(&"three"));
+    say_debug(m.remove_by(&"one"));
+    say(m.len());
+    0
+}
+#### expect
+7
+7
+Some(8)
+false
+true
+false
+true
+1
+2
+false
+Some(1)
+1
+0
+#### case
 #### The map changed where it is, as the specification has it: what a key
 #### stands for may have a `drop`, and what `insert` replaces is given back.
 use std::hash::{HashMap};

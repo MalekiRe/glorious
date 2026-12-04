@@ -39,10 +39,7 @@ unsafe fn write_from<A>(at: usize, bytes: &A, i: usize) where A: Indexed<Element
 }
 
 // So many bytes from an address.
-pub unsafe fn read_bytes(at: usize, n: usize) -> Vec<u8> { let mut out = Vec::new(); read_onto(at, n, &mut out); out }
-unsafe fn read_onto(at: usize, n: usize, out: &mut Vec<u8>) {
-    if(n <= 0) { () } else { Vec::push(out, read_byte(at)); tail read_onto(at + 1usize, n - 1, out) }
-}
+pub unsafe fn read_bytes(at: usize, n: usize) -> Vec<u8> { let mut out = Vec::with_capacity(n); vec_append_raw(&mut out, at, n); out }
 
 // A text as C has it: its bytes and a zero after them, in memory that is the
 // caller's to `free`.

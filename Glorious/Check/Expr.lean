@@ -1885,7 +1885,11 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
           { s with envBlocks := s.envBlocks.insert id
                    inPlace := if inPlace then s.inPlace.insert id else s.inPlace }
     let before := (← get).blockCaps.size
-    let r ← applyTy scope amb s!"`{x}`" t args call
+    let st ← get
+    let handed := match (st.fn? x).bind fun f => (st.fnCalls[f]?).orElse fun _ => st.fns[f]? with
+      | some sch => if inGroup then [] else handedOver sch
+      | none => []
+    let r ← applyTy scope amb s!"`{x}`" t args call handed
     -- One of them is certainly called, and the rest let go: what has to be
     -- used must then be held by every one, and nothing but a block may
     -- hold such a thing.
@@ -2236,7 +2240,7 @@ partial def inferDotAltCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args 
 
 /-- Apply a callee of a given type in the ambient effects. -/
 partial def applyTy (scope : Scope) (amb : Row) (what : String) (callee : Ty) (args : Array Flat.ExprId)
-    (call : Nat := 0) : M Ty := do
+    (call : Nat := 0) (handed : List (Nat × Nat) := []) : M Ty := do
   if let some n := (← get).calleeAt then
     modify fun s => { s with nodeTys := s.nodeTys.push (n, callee), calleeAt := none }
   abandons (← get).anon what call
@@ -2265,7 +2269,7 @@ partial def applyTy (scope : Scope) (amb : Row) (what : String) (callee : Ty) (a
           else pure false
         | false, _ => pure false
       modify fun s => { s with calls := s.calls.push (call, callee, silent) }
-    use scope (.call what (callee :: ps))
+    use scope (.call what (callee :: ps) handed)
     includeRow ⟨effs, tail⟩ amb what
     pure r
   | t => do

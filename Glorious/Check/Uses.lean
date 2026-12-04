@@ -1150,7 +1150,7 @@ partial def usedFirst (b : Body) (quiet : Ident → Bool) (x : Ident) : List Stm
 /-- One binding of `checkUses`: that its type allows how often it is used, with
 `s` the state the bindings were checked from. -/
 def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.StmtId) (s : St) (ctx : ACtx)
-    (names : List Ident) (x : Ident) (b : Binding) : M Unit := do
+    (names : List Ident) (x : Ident) (b : Binding) (place : Option (Nat × Nat) := none) : M Unit := do
   let resumptive := fun (name : Ident) =>
     match (s.headI? name).bind (s.ops[·.id]?) with
     | some sig => sig.result.isSome
@@ -1296,7 +1296,7 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
             modify fun st => { st with pos := pos }
         if s.anyMust && !(code.shown x).startsWith "%" then
           modify fun st =>
-            { st with lowerChecks := st.lowerChecks.push (pos, x, ft, subject, names.filter (· != x), ob, only) }
+            { st with lowerChecks := st.lowerChecks.push (pos, x, ft, subject, names.filter (· != x), ob, only, place) }
   else if !copiedParts then
     -- Used as a whole too: each part read lets go of the rest of it.
     for (subject, idx, _, at_) in mine do
@@ -1333,7 +1333,7 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
     -- stands for nothing the program wrote.
     if s.anyMust && !(code.shown x).startsWith "%" then
       modify fun st =>
-        { st with lowerChecks := st.lowerChecks.push (pos, x, t, t, names.filter (· != x), code, body) }
+        { st with lowerChecks := st.lowerChecks.push (pos, x, t, t, names.filter (· != x), code, body, place) }
     -- A callable is moved, not copied, as Rust's `Box<dyn Fn>` is: whoever
     -- takes it destroys it, and what it captured with it. So it is given
     -- away at most once on any path, and not called once it has been. A
@@ -1356,7 +1356,8 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
 allow that. `outer` is the scope the bindings are added to. A binding whose
 type is already known to allow it needs no count; one that fails the coarse
 count is counted again along the paths the program can take. -/
-def checkUses (code : Flat.Body) (pos : Option Syntax.Here) (outer : Scope) (binds : Scope) (body : List Flat.StmtId) : M Unit := do
+def checkUses (code : Flat.Body) (pos : Option Syntax.Here) (outer : Scope) (binds : Scope) (body : List Flat.StmtId)
+    (place : Option (Nat × Nat) := none) : M Unit := do
   -- Report at the statement the bindings belong to, not the last one checked.
   modify fun st => { st with pos := pos }
   let s ← get
@@ -1366,7 +1367,7 @@ def checkUses (code : Flat.Body) (pos : Option Syntax.Here) (outer : Scope) (bin
       quiet := quietIds, exact := s.runExact, now := s.runNow }
   let names := (binds ++ outer).map (·.1)
   for (x, b) in binds do
-    checkUsesOf code pos body s ctx names x b
+    checkUsesOf code pos body s ctx names x b place
 
 /-- What the count of uses of an environment tracks it by: no local of a
 program's. -/
@@ -1517,7 +1518,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
   -- the others are then let go is no loss. Whoever gives them is asked that
   -- each holds what has to be used.
   let certain := (s.envGroups.toList.filter (·.2.2.1)).flatMap fun g => g.2.1.map (·.1)
-  for (pos, x, t, whole, names, b, body) in s.lowerChecks do
+  for (pos, x, t, whole, names, b, body, place) in s.lowerChecks do
     -- A variable that gives its value away: if some path does not use the
     -- value, the variable is given a cleanup that destroys it there.
     if let some (site, held, at_) := s.givenSites.lookup pos then
@@ -1583,9 +1584,10 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
         && (← tyMustUse roots [] t).isNone then
       unless s.flagged.contains (s.owner, pos) || usesStmts b resumptive x body == 0 || usedFirst b quiet x body do
         if (← pathUses { ctx with handed := true, capturesOwned := true } names x b body) == some 0 then
-          let (line, col) := match pos with
-            | some h => (h.line, h.col)
-            | none => (0, 0)
+          let (line, col) := match place, pos with
+            | some p, _ => p
+            | none, some h => (h.line, h.col)
+            | none, none => (0, 0)
           if ← flagPlace s.owner line col x whole pos b body then continue
           throwThe Syntax.Said (whyAt pos s!"`{b.shown x}` is used on one path and not on another, and its type may have a `drop` to run: where it is not used nothing would run it. Use it on every path, let it go there with a function that takes it, or keep it in a variable (`let mut {b.shown x}`), which is destroyed where it was not used")
     unless (free && !heldDrop) || (← tyMustUse roots [] t).isSome do
@@ -1618,9 +1620,10 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
             -- used it.)
             let owner := (← get).owner
             -- (No place: a parameter.)
-            let (line, col) := match pos with
-              | some h => (h.line, h.col)
-              | none => (0, 0)
+            let (line, col) := match place, pos with
+              | some p, _ => p
+              | none, some h => (h.line, h.col)
+              | none, none => (0, 0)
             -- (One whose part with something to destroy is taken, `eat(p.a)`,
             -- has its flag set there too, `Elab.takenSite`.)
             if ← flagPlace owner line col x whole pos b body then continue
@@ -1804,10 +1807,16 @@ def countUsesNow : M Unit := do
       let (lb, less) := Syntax.Flat.lessPartsStmts b x u.body
       checkUses lb u.pos u.outer u.binds less
     | .clause c site =>
+      -- (A name the clause binds is kept, where it is flagged, at the
+      -- clause's place as the elaborator finds it, `untraitClause`: its
+      -- first statement's, not the place of the statement it is in.)
+      let placeOf := fun (code : Syntax.Flat.Body) (body : List Syntax.Flat.StmtId) =>
+        some (code.clausePlace body)
       let cs := Elab.firstOf (← get).coercions.toList
-      if cs.isEmpty then checkUses b u.pos u.outer u.binds u.body
+      if cs.isEmpty then checkUses b u.pos u.outer u.binds u.body (placeOf b u.body)
       else
         let (c, coerced) := (Elab.coerceClause cs (site.bind (cs[·]?)) c).run b
-        checkUses coerced u.pos u.outer u.binds (coerced.clause c).body.toList
+        let body := (coerced.clause c).body.toList
+        checkUses coerced u.pos u.outer u.binds body (placeOf coerced body)
 
 end Glorious.Check

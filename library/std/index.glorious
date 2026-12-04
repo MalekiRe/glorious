@@ -246,7 +246,7 @@ impl<Tag> StringInterner<Tag> {
                 let n = Vec::len(&i.texts);
                 if(n > 4294967295) { Err(IndexOverflow) } else {
                     Vec::push(&mut i.texts, String::from(text));
-                    let key = hash(text);
+                    let key = hash(&text);
                     let mut at = match(HashMap::get(&i.places, &key)) { Some(places) => clone(places), None => Vec::new() };
                     Vec::push(&mut at, n);
                     HashMap::insert(&mut i.places, key, at);
@@ -255,7 +255,7 @@ impl<Tag> StringInterner<Tag> {
         }
     }
     pub fn find(i: &Self, text: &str) -> Option<Id<Tag>> where Tag: Use<[1, 1]> {
-        match(HashMap::get(&i.places, &hash(text))) {
+        match(HashMap::get(&i.places, &hash(&text))) {
             None => None,
             Some(places) =>
                 let mut found = None;

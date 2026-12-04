@@ -368,6 +368,16 @@ fn vec_place<T>(v: &mut Vec<T>, i: usize, item: T) where T: Use<[1, 1]> { unsafe
 unsafe fn vec_move_within<T>(v: &mut Vec<T>, from: usize, to: usize, count: usize) {
     if(count > 0) { mem_copy(vec_slot(&*v, to), vec_slot(&*v, from), count * vec_elem_size(&*v)) } else { () }
 }
+// So many elements put after the last, copied as their bytes from an
+// address.
+unsafe fn vec_append_raw<T>(v: &mut Vec<T>, from: usize, count: usize) {
+    if(count > 0) {
+        let want = v.len + count;
+        vec_reserve_total(v, want);
+        mem_copy(vec_slot(&*v, v.len), from, count * vec_elem_size(&*v));
+        v.len = v.len + count
+    } else { () }
+}
 // Room for at least so many in all: more memory, what is there moved to it.
 fn vec_reserve_total<T>(v: &mut Vec<T>, want: usize) {
     if(want > v.cap) {

@@ -143,23 +143,26 @@ fn ptr_at<T>(address: usize) -> *const T { Ptr(address) }
 // A slice, `&'a [T]`: so many `T`s one after another from an address,
 // borrowed for as long as `'a`. `&'a mut [T]` is a `SliceMut`, the same to
 // change them through.
-struct SliceRef<'a, T> { at: *mut T, len: usize, life: &'a () }
-struct SliceMut<'a, T> { at: *mut T, len: usize, life: &'a mut () }
+// (Two words each, as Rust's: what they borrow is their type's `'a`, held by
+// no field. A `SliceMut` is used at most once, as a `&mut` is: never two.)
+struct SliceRef<'a, T> { at: *mut T, len: usize }
+struct SliceMut<'a, T> { at: *mut T, len: usize }
+impl<'a, T> Use<[0, 1]> for SliceMut<'a, T> {}
 // So many `T`s from where a pointer points, borrowed for as long as the
 // caller says: the caller's to get right.
-unsafe fn slice_at<'a, T>(at: *mut T, len: usize) -> &'a [T] { SliceRef { at: at, len: len, life: transmute(ptr_mut_address(at)) } }
-unsafe fn slice_mut_at<'a, T>(at: *mut T, len: usize) -> &'a mut [T] { SliceMut { at: at, len: len, life: transmute(ptr_mut_address(at)) } }
+unsafe fn slice_at<'a, T>(at: *mut T, len: usize) -> &'a [T] { SliceRef { at: at, len: len } }
+unsafe fn slice_mut_at<'a, T>(at: *mut T, len: usize) -> &'a mut [T] { SliceMut { at: at, len: len } }
 // All of a `[T; N]`'s elements, borrowed: a `&[T; N]` is a `&[T]` wherever
 // one is wanted, as in Rust.
 // (Its length from the array, not from `N`: a coercion is given no
 // trait.)
 coerce fixed_slice
 fn fixed_slice<'a, T, N>(a: &'a [T; N]) -> &'a [T] {
-    unsafe { SliceRef { at: fixed_ptr(a), len: fixed_len_at(a), life: transmute(a) } }
+    unsafe { SliceRef { at: fixed_ptr(a), len: fixed_len_at(a) } }
 }
 coerce fixed_slice_mut
 fn fixed_slice_mut<'a, T, N>(a: &'a mut [T; N]) -> &'a mut [T] {
-    unsafe { SliceMut { at: fixed_ptr(&*a), len: fixed_len_at(&*a), life: transmute(a) } }
+    unsafe { SliceMut { at: fixed_ptr(&*a), len: fixed_len_at(&*a) } }
 }
 // An array's elements as a slice, and by reference, as Rust's arrays have.
 impl<T, N> Fixed<T, N> {
@@ -290,10 +293,12 @@ impl<'a, T> Len for SliceMut<'a, T> { fn len(s: SliceMut<'a, T>) -> usize { s.le
 
 // Text borrowed, `&'a str`: so many bytes of UTF-8 at an address, there for
 // as long as `'a`.
-struct StrRef<'a> { at: usize, len: usize, life: &'a () }
+// (Two words, as Rust's: what it borrows is its type's `'a`, held by no
+// field.)
+struct StrRef<'a> { at: usize, len: usize }
 // So many bytes of text at an address, borrowed for as long as the caller
 // says: the caller's to get right.
-unsafe fn str_at<'a>(at: usize, len: usize) -> &'a str { StrRef { at: at, len: len, life: transmute(at) } }
+unsafe fn str_at<'a>(at: usize, len: usize) -> &'a str { StrRef { at: at, len: len } }
 impl<'a> StrRef<'a> {
     // How many bytes.
     fn len(s: Self) -> usize { s.len }

@@ -592,6 +592,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
       fun e => { e with kinds := .recursiveUse :: e.kinds }
     reused := (d.fn, used) :: reused
   defs := (d.fn, t) :: defs
+  modify fun s => { s with groupChecked := d.fn :: s.groupChecked }
   afterGroupFn t
   pure (defs, reused)
 
@@ -668,7 +669,7 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
     | .ref true _ _ => (d.fn, 2)
     | .ref false _ _ => (d.fn, 1)
     | _ => (d.fn, 0)
-  modify fun s => { s with group := group, groupSigned := signed, groupFirst := first }
+  modify fun s => { s with group := group, groupSigned := signed, groupFirst := first, groupChecked := [] }
   -- (Of a body checked against its signature: the signature stays what
   -- callers are checked with, with the numbers of its type parameters,
   -- `f<T>(..)`; what the body needs is kept beside it, `schemeWithin`.)
@@ -792,7 +793,7 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
   let lateDrops ← once (← get).drops
   let lateStays ← once (← get).stays
   modify fun s =>
-    { s with group := [], groupSigned := [], groupFirst := [], dups := #[], lateDups := s.lateDups ++ late, drops := #[],
+    { s with group := [], groupSigned := [], groupFirst := [], groupChecked := [], dups := #[], lateDups := s.lateDups ++ late, drops := #[],
              lateDrops := s.lateDrops ++ lateDrops, stays := #[],
              lateStays := s.lateStays ++ lateStays }
 
