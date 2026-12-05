@@ -148,6 +148,8 @@ for the compiler; the case still states what the specification requires.
 | `output-is-an-effect` | §1.3 | decided, not yet implemented (Q5; Δ28) |
 | `match-custom-drop-no-deconstruct` | §6.3 | Δ24 |
 | `clauses-each-must-consume-constant` | §6.4 | gap: a clause a constant subject cannot select is not checked |
+| `alternatives-need-one-environment` | §8.4 | gap: a selector's exclusion is taken from its body, so blocks for plain `Fn` bounds may both move one value (Q14 rule 6: accepts more) |
+| `chained-callee-drops-unrun` | §8.5 | gap: a written `Use` of a `RunsIn` callable is not checked against the callee's body (`Glorious/Check/Bounds.lean` `settleScheme`; Q14 rules 5, 7) |
 | `loop-break-lexical-loop` | §11 | Δ23 |
 | `continue-at-label` | §11 | Δ23 |
 | `const-generic-length` | §13.1 | Δ18 |
@@ -156,14 +158,16 @@ for the compiler; the case still states what the specification requires.
 | `unsafe-fn-body-needs-scope` | §15.1 | Δ27 |
 | `raw-pointer-deref` | §15.2 | Δ12 |
 | `global-let-no-effects` | §20 | decided, not yet implemented (Q5; Δ28) |
+| `l18-unrun-returned-as-fn` | §21 | gap: a callable holding an exact-linear value is returned as a written `fn(..)` type, which the caller may let go (Q14 rule 9) |
 | `l23-field-move-from-drop` | §21 | Δ24 |
 | `l27-label-brands-invariant` | §21 | gap: two labels of one result type are one type (Δ23: no generative label identity) |
 
 ## Results against stage 1
 
 `conformance/run.sh` with the compiler of the batch committed after
-`docs/spec-freeze.md` §5 (`glorious run`, 5 December 2026): 797 cases,
-784 passed, 0 failed, 13 known failures.
+`docs/spec-freeze.md` §5 (`glorious run`, 5 December 2026), `08-callables`
+and `21-required` again after Q14 (the binary of 5 December 2026 09:15):
+830 cases, 814 passed, 0 failed, 16 known failures.
 
 | chapter | cases | passed | known failures |
 |---|---|---|---|
@@ -174,7 +178,7 @@ for the compiler; the case still states what the specification requires.
 | 05-functions | 76 | 76 | 0 |
 | 06-patterns | 50 | 48 | 2 |
 | 07-ownership | 50 | 50 | 0 |
-| 08-callables | 36 | 36 | 0 |
+| 08-callables | 60 | 58 | 2 |
 | 09-borrowing | 35 | 35 | 0 |
 | 10-effects | 56 | 56 | 0 |
 | 11-labels | 24 | 22 | 2 |
@@ -187,6 +191,6 @@ for the compiler; the case still states what the specification requires.
 | 18-failure | 18 | 18 | 0 |
 | 19-core | 9 | 9 | 0 |
 | 20-grammar | 18 | 17 | 1 |
-| 21-required | 58 | 56 | 2 |
+| 21-required | 67 | 64 | 3 |
 | 22-decisions | 16 | 16 | 0 |
 | 23-threads | 21 | 21 | 0 |

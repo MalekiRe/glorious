@@ -174,7 +174,7 @@ difference is at the end ("Differences from the specification").
 | Borrows: exclusive `&mut`, shared `&`, NLL-like, field borrows, lifetimes written and elided | stable | `docs/soundness.md` F5, F6; DEC "Lifetimes, finished", "Field borrows, finished" | §9.1, §9.2 |
 | Variance rules, drop check | not checked here | — | §9.2 |
 | Scoped brands for labels and mutable variables | stable | `docs/soundness.md` F4, F5 | §11, §9 |
-| Control contracts, `Available`, guarded post-environments | not implemented as named in the spec; `Environment`/`RunsIn` exist as bounds | `Glorious/Syntax/Ast.lean` 1256-1261; `core.glorious` (`if`, `else`) | **Δ25** §8.4, §8.5 |
+| Control combinators: callables of one environment (`E: Environment<'e>`, `RunsIn<E \| &E \| &mut E, ..>`, `After = E2`, `E: Use<[1, 1]>`), the unrun callable given back (`if`'s `Result<B, F>`, `F: Use<[1, 1]>`) and taken over by a parameterless `RunsIn<E, (X,)>` block; no control contracts, no `Available` | stable (spec-freeze §5 Q14); three departures: a written `Use` of a `RunsIn` callable unchecked against the callee's body, exclusion also taken from a selector's body, a callable holding an exact-linear value returnable as a written `fn(..)` type | `Glorious/Check/Group.lean` `checkGroupFn`, `Uses.lean` `runLowerChecks`, `Bounds.lean` `settleScheme`, `Expr.lean` `inferCallFn`/`checkArg`, `Program.lean` `finish`; `core.glorious` (`if`, `else`, `or`); KF `chained-callee-drops-unrun`, `alternatives-need-one-environment`, `l18-unrun-returned-as-fn` | **Δ25** §8.3–§8.5, resolved by Q14 |
 
 ## 9. Modules and visibility
 
@@ -310,8 +310,9 @@ spec. The others are for a decision before freezing.
     `continue_at` (spec §11).
 24. **A non-copy field may be moved out of a `Drop` type** in its own module,
     and its `drop` then does not run (spec §6.3, §7.6, L23).
-25. **No control contracts or `Available`** (spec §8.4, §8.5); `RunsIn` and
-    `Environment` exist as bounds only.
+25. **No control contracts or `Available`** (spec §8.4, §8.5). Decided:
+    spec-freeze §5 Q14 replaces §8.4–§8.5 by `Environment`/`RunsIn` bounds
+    and the unrun callable given back, as stage 1 has them.
 26. **Module cycles are refused**, re-exports included (spec §2.3 allows
     benign re-export cycles). Decided.
 27. **An `unsafe fn` body is an unsafe scope throughout** (spec §15.1).

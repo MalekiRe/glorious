@@ -272,14 +272,308 @@ fn main() {
 #### expect
 1
 2
-#### case available-if-without-else §8.5
-#### An unfinished conditional cannot seal its linear state.
+#### case runsin-alternatives-share-move §8.4
+#### Q14 single-call combinators (spec-freeze.md §5 Q14, Δ25): callables
+#### given one environment whole, `A: RunsIn<E, ..>`, `B: RunsIn<E, ..>`,
+#### are called at most once between them, so the blocks given for them
+#### may each move one value; the one not run does not own it, and it is
+#### destroyed once.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn sink(n: N) -> i64 { say(0); 5 }
+fn choose<'e, E, A, B>(c: Bool, a: A, b: B) -> i64
+where E: Environment<'e>, A: RunsIn<E, (), Output = i64>, B: RunsIn<E, (), Output = i64>
+{ match(c) { Ok(_) => a(), Err(_) => b() } }
+fn main() {
+    let n = N(1);
+    say(choose(1 < 2, { sink(n) }, { sink(n) + 1 }));
+    let m = N(2);
+    say(choose(2 < 1, { sink(m) }, { sink(m) + 1 }))
+}
+#### expect
+0
+1
+5
+0
+2
+6
+#### case runsin-alternatives-both-called §8.4
+#### Q14: a function that calls two callables of one environment given
+#### whole on one path is refused, whoever calls it.
+fn both<'e, E, A, B>(a: A, b: B) -> i64
+where E: Environment<'e>, A: RunsIn<E, (), Output = i64>, B: RunsIn<E, (), Output = i64>
+{ a() + b() }
+fn main() { say(1) }
+#### refuse
+#### case runsin-must-be-used §8.4
+#### Q14: `E: Use<[1, 1]>` says one of E's callables runs: a path that
+#### calls none is refused.
+fn locked<'e, E, F>(c: Bool, f: F) -> i64
+where E: Environment<'e> + Use<[1, 1]>, F: RunsIn<E, (), Output = i64>
+{ match(c) { Ok(_) => f(), Err(_) => 0 } }
+fn main() { say(1) }
+#### refuse
+#### case runsin-must-lone-callable §8.4
+#### Q14: the one callable of an environment that has to be used runs
+#### exactly once, so its block may consume an exact-linear value (a
+#### `with_lock`).
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn locked<'e, E, F>(f: F) -> i64
+where E: Environment<'e> + Use<[1, 1]>, F: RunsIn<E, (), Output = i64>
+{ say(0); let r = f(); say(1); r }
+fn main() { let t = Ticket(4); say(locked({ redeem(t) })) }
+#### expect
+0
+1
+4
+#### case runsin-may-be-unused-linear §8.4
+#### Q14: ... without `E: Use<[1, 1]>` (or `F: Use<[1, 1]>`) the callable
+#### may go unused, and a block holding an exact-linear value is refused.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn locked<'e, E, F>(f: F) -> i64
+where E: Environment<'e>, F: RunsIn<E, (), Output = i64>
+{ say(0); let r = f(); say(1); r }
+fn main() { let t = Ticket(4); say(locked({ redeem(t) })) }
+#### refuse 7
+#### case runsin-hand-over-linear §8.4
+#### Q14: alternatives share an exact-linear value when the selector says
+#### so: `A: Use<[1, 1]>` (it runs `a` or hands it on) and `B: RunsIn<E,
+#### (A,)>` given `a`, whose parameterless block takes over `a`'s captures.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn pick<'e, E, A, B>(c: Bool, a: A, b: B) -> i64
+where E: Environment<'e>, A: RunsIn<E, (), Output = i64>, B: RunsIn<E, (A,), Output = i64>, A: Use<[1, 1]>
+{ match(c) { Ok(_) => a(), Err(_) => b(a) } }
+fn main() {
+    let t = Ticket(4);
+    say(pick(1 < 2, { redeem(t) }, { redeem(t) + 1 }));
+    let u = Ticket(5);
+    say(pick(2 < 1, { redeem(u) }, { redeem(u) + 1 }))
+}
+#### expect
+4
+6
+#### case runsin-independent-linear §8.4
+#### Q14: independent alternatives, each a callable that may go unused, do
+#### not share an exact-linear value, `E: Use<[1, 1]>` or not: the one not
+#### run would lose it. (Hand it over, as above.)
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn choose<'e, E, A, B>(c: Bool, a: A, b: B) -> i64
+where E: Environment<'e> + Use<[1, 1]>, A: RunsIn<E, (), Output = i64>, B: RunsIn<E, (), Output = i64>
+{ match(c) { Ok(_) => a(), Err(_) => b() } }
+fn main() { let t = Ticket(4); say(choose(1 < 2, { redeem(t) }, { redeem(t) + 1 })) }
+#### refuse 7
+#### case runsin-must-every-block-holds §8.4
+#### Q14: where one of the blocks certainly runs, a value that has to be
+#### used and is held by one of them must be held by every one.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn pick<'e, E, A, B>(c: Bool, a: A, b: B) -> i64
+where E: Environment<'e> + Use<[1, 1]>, A: RunsIn<E, (), Output = i64>, B: RunsIn<E, (A,), Output = i64>, A: Use<[1, 1]>
+{ match(c) { Ok(_) => a(), Err(_) => b(a) } }
+fn main() { let t = Ticket(3); let g = Ticket(4); say(pick(2 < 1, { redeem(t) }, { redeem(t) + redeem(g) })) }
+#### refuse 7
+#### case runsin-after-sequence §8.4
+#### Q14 sequencing: `A: RunsIn<E, .., After = E2>` leaves `E2`, in which
+#### `B` runs after it.
+fn seq<'e, E, E2, A, B>(a: A, b: B) -> i64
+where E: Environment<'e>, E2: Environment<'e>, A: RunsIn<E, (), Output = i64, After = E2>, B: RunsIn<E2, (), Output = i64>
+{ let x = a(); x + b() }
+fn main() { let mut n = 1; say(seq({ n = n + 1; n }, { n * 10 })) }
+#### expect
+22
+#### case runsin-after-called-first §8.4
+#### Q14: a callable of `E2` called on a path before the one that leaves
+#### `E2` is refused.
+fn seq<'e, E, E2, A, B>(c: Bool, a: A, b: B) -> i64
+where E: Environment<'e>, E2: Environment<'e>, A: RunsIn<E, (), Output = i64, After = E2>, B: RunsIn<E2, (), Output = i64>
+{ match(c) { Ok(_) => a() + b(), Err(_) => b() } }
+fn main() { say(1) }
+#### refuse
+#### case runsin-after-both-consume §8.4
+#### Q14: sequenced callables both run: they cannot both consume one
+#### exact-linear value.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn seq<'e, E, E2, A, B>(a: A, b: B) -> i64
+where E: Environment<'e>, E2: Environment<'e>, A: RunsIn<E, (), Output = i64, After = E2>, B: RunsIn<E2, (), Output = i64>
+{ let x = a(); x + b() }
+fn main() { let t = Ticket(4); say(seq({ redeem(t) }, { redeem(t) })) }
+#### refuse 7
+#### case alternatives-need-one-environment §8.4
+#### Q14: blocks are alternatives only as callables of one environment the
+#### signature names; a selector with plain `Fn` bounds may call both, so
+#### its blocks cannot both move one value, whatever its body does.
+fn take(s: String) -> i64 { 1 }
+fn pickf<A, B>(c: Bool, a: A, b: B) -> i64
+where A: Fn<(), Output = i64>, B: Fn<(), Output = i64>, A: Use<[0, 1]>, B: Use<[0, 1]>
+{ match(c) { Ok(_) => a(), Err(_) => b() } }
+fn main() { let s = String::from("a"); say(pickf(1 < 2, { take(s) }, { take(s) })) }
+#### refuse 5
+#### case runsin-lent-then-given §8.4
+#### Q14 borrow-then-consume: `A: RunsIn<&E, ..>` is lent the environment
+#### and runs any number of times; `B: RunsIn<E, ..>` is given it, after.
+fn take(s: String) -> usize { String::len(&s) }
+fn look_then_take<'e, E, A, B>(a: A, b: B) -> usize
+where E: Environment<'e>, A: RunsIn<&E, (), Output = usize>, B: RunsIn<E, (), Output = usize>
+{ let x = a() + a(); x + b() }
+fn main() { let s = String::from("abc"); say(look_then_take({ String::len(&s) }, { take(s) })) }
+#### expect
+9
+#### case runsin-lent-after-given §8.4
+#### Q14: a callable lent the environment is not called on a path after the
+#### one given it.
+fn look_then_take<'e, E, A, B>(a: A, b: B) -> usize
+where E: Environment<'e>, A: RunsIn<&E, (), Output = usize>, B: RunsIn<E, (), Output = usize>
+{ let x = b(); x + a() }
+fn main() { say(1) }
+#### refuse
+#### case chained-user-if-else §8.5
+#### Q14 chained combinators: a program's own `if`/`else`, written as the
+#### prelude's. `when` gives back its body unrun, `F: Use<[1, 1]>`; the
+#### parameterless block given to `otherwise`'s `G: RunsIn<E, (X,)>` takes
+#### over its captures, so both consume one ticket.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn refund(t: Ticket) -> i64 { match(t) { Ticket(n) => 0 - n } }
+fn when<'e, E, A, X, B, F>(condition: Result<A, X>, body: F) -> Result<B, F>
+where E: Environment<'e>, F: RunsIn<E, (A,), Output = B>, F: Use<[1, 1]>, A: Use<[1, 1]>, B: Use<[1, 1]>
+{ match(condition) { Ok(found) => Ok(body(found)), Err(_) => Err(body) } }
+infixr 1 otherwise
+fn otherwise<'e, E, B, X, G>(value: Result<B, X>, fallback: G) -> B
+where E: Environment<'e>, G: RunsIn<E, (X,), Output = B>, X: Use<[1, 1]>, B: Use<[1, 1]>
+{ match(value) { Ok(result) => result, Err(failure) => fallback(failure) } }
+fn f(c: Bool) -> i64 { let t = Ticket(4); when(c) { redeem(t) } otherwise { refund(t) } }
+fn main() {
+    say(f(true));
+    say(f(false))
+}
+#### expect
+4
+-4
+#### case chained-or-chain §8.5
+#### Q14: `or` takes over as `else` does, so a chain of alternatives
+#### consumes one ticket once.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn f(n: i64) -> i64 {
+    let t = Ticket(n);
+    if(n > 10) { redeem(t) * 2 } or { if(n > 5) { redeem(t) * 3 } } else { redeem(t) }
+}
+fn main() {
+    say(f(11));
+    say(f(6));
+    say(f(1))
+}
+#### expect
+22
+18
+1
+#### case chained-fallback-runs-unrun §8.5
+#### Q14: the unrun body is an ordinary value: a fallback that names it
+#### can run it.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn f(c: Bool) -> i64 { let t = Ticket(4); if(c) { redeem(t) * 2 } else { body => body(()) + 1 } }
+fn main() {
+    say(f(true));
+    say(f(false))
+}
+#### expect
+8
+9
+#### case chained-callee-runs-and-returns §8.5
+#### Q14: a callee cannot both run the body and give it back.
+fn when<'e, E, F>(c: Bool, body: F) -> Result<i64, F>
+where E: Environment<'e>, F: RunsIn<E, (), Output = i64>, F: Use<[1, 1]>
+{ match(c) { Ok(_) => { let r = body(); say(r); Err(body) }, Err(_) => Err(body) } }
+fn main() { say(1) }
+#### refuse
+#### case chained-callee-drops-unrun §8.5
+#### Q14: `F: Use<[1, 1]>` is checked against the callee: one that lets the
+#### body go unrun and does not give it back is refused.
+fn when<'e, E, F>(c: Bool, body: F) -> Option<i64>
+where E: Environment<'e>, F: RunsIn<E, (), Output = i64>, F: Use<[1, 1]>
+{ match(c) { Ok(_) => Some(body()), Err(_) => None } }
+fn main() { say(1) }
+#### refuse
+#### case chained-may-drop-linear §8.5
+#### Q14: a callee that says it may let the body go, `F: Use<[0, 1]>`,
+#### cannot be given a block holding an exact-linear value ...
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn when<'e, E, B, F>(c: Bool, body: F) -> Option<B>
+where E: Environment<'e>, F: RunsIn<E, (), Output = B>, F: Use<[0, 1]>, B: Use<[1, 1]>
+{ match(c) { Ok(_) => Some(body()), Err(_) => None } }
+fn main() { let t = Ticket(1); say(match(when(1 < 2) { redeem(t) }) { Some(n) => n, None => 0 }) }
+#### refuse 7
+#### case chained-may-drop-affine §8.5
+#### ... and can be given one holding a value that may go unused.
+fn take(s: String) -> usize { String::len(&s) }
+fn when<'e, E, B, F>(c: Bool, body: F) -> Option<B>
+where E: Environment<'e>, F: RunsIn<E, (), Output = B>, F: Use<[0, 1]>, B: Use<[1, 1]>
+{ match(c) { Ok(_) => Some(body()), Err(_) => None } }
+fn main() { let s = String::from("ab"); say(match(when(2 < 1) { take(s) }) { Some(n) => n, None => 0 }) }
+#### expect
+0
+#### case chained-fallback-lets-go §8.5
+#### Q14: what the unrun body holds and the fallback does not mention is let
+#### go, which an exact-linear value cannot be.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn f(c: Bool) -> i64 { let t = Ticket(4); if(c) { redeem(t) } else { 0 } }
+fn main() { say(f(true)) }
+#### refuse 4
+#### case chained-takeover-needs-runsin §8.5
+#### Q14: a block takes over only a block given to run in an environment:
+#### a body taken by a plain `Fn` bound is not one, and both blocks then
+#### hold the ticket.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn refund(t: Ticket) -> i64 { match(t) { Ticket(n) => 0 - n } }
+fn when<A, X, B, F>(condition: Result<A, X>, body: F) -> Result<B, F>
+where F: Fn<(A,), Output = B>, F: Use<[1, 1]>, A: Use<[1, 1]>, B: Use<[1, 1]>
+{ match(condition) { Ok(found) => Ok(body(found)), Err(_) => Err(body) } }
+fn f(c: Bool) -> i64 { let t = Ticket(4); when(c) { redeem(t) } else { refund(t) } }
+fn main() { say(f(true)) }
+#### refuse 8
+#### case chained-payload-preserving-linear §8.5
+#### Q14: a payload-preserving combinator (`map_ok`) drops its unrun body
+#### on `Err`, so it cannot be given an exact-linear capture in 1.0 (the
+#### explicit `Unrun<E, F>` carrier is the path after 1.0).
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn refund(t: Ticket) -> i64 { match(t) { Ticket(n) => 0 - n } }
+fn map_ok<'e, E, A, X, B, F>(r: Result<A, X>, f: F) -> Result<B, X>
+where E: Environment<'e>, F: RunsIn<E, (A,), Output = B>, A: Use<[1, 1]>, X: Use<[1, 1]>, B: Use<[1, 1]>
+{ match(r) { Ok(a) => Ok(f(a)), Err(x) => Err(x) } }
+fn main() { let t = Ticket(1); let r: Result<i64, i64> = Err(3); say(map_ok(r) { redeem(t) } else { err => refund(t) + err }) }
+#### refuse 8
+#### case unrun-if-without-else §8.5
+#### Q14: `if` without `else` gives back its body unrun, holding the
+#### ticket: dropping it is refused by ordinary `Use` checking.
 struct Ticket(i64);
 impl Use<[1, 1]> for Ticket {}
 fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
 fn main() { let t = Ticket(1); let c = 1 < 2; let unfinished = if(c) { redeem(t) }; say(0) }
 #### refuse 4
-#### case available-err-keeps-post-state §8.5
+#### case err-keeps-post-state §8.5
 #### A callback that ran and returned `Err` keeps its post-state: no rollback.
 fn step(n: &mut i64) -> Result<i64, i64> { *n = *n + 1; Err(0) }
 fn main() {
@@ -288,7 +582,7 @@ fn main() {
 }
 #### expect
 1
-#### case available-if-err-then-else §8.5
+#### case unrun-if-err-then-else §8.5
 #### After `if` fails, `else` runs over what the body would have captured.
 fn take(s: String) -> usize { String::len(&s) }
 fn f(c: Bool) -> usize {

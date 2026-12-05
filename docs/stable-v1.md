@@ -20,8 +20,8 @@ edited here, and every claim names the file and section it rests on.
 | `NN-x n/m` | `conformance/NN-x.cases`: n of the section's m cases pass |
 
 **Counts.** The results are `conformance/README.md` "Results against stage
-1": 797 cases run with `glorious run` (the Rust VM) on 5 December 2026,
-784 passed, 0 unexpected failures, 13 known failures. Per-section totals are
+1": 830 cases run with `glorious run` (the Rust VM) on 5 December 2026,
+814 passed, 0 unexpected failures, 16 known failures. Per-section totals are
 the `#### case NAME §SECTION` headers of `conformance/*.cases`; a section's
 passes are its total less its known failures in the README's table.
 `docs/spec-freeze.md` §1 counts an earlier run (746 cases, 58 known
@@ -110,14 +110,14 @@ differ, this document follows the README, and where `docs/stability.md`
 | 7.6 | frozen, fix owed | `07-ownership` 8/8 | Δ24 (its cases are in §6.3 and §21: KF `l23-field-move-from-drop`); a `mut` clause name never dropped (G22) fixed (DEC "Clause names under `mut`, values lost to a raise, ...") |
 | 7.7 | stable as amended: `defer e;` (Δ2, Q1) | `07-ownership` 6/6 | spec-freeze Δ2 |
 
-### Chapter 8. Callable evidence (`08-callables`, 36 of 36)
+### Chapter 8. Callable evidence (`08-callables`, 58 of 60)
 
 | § | in version 1 | cases | rests on |
 |---|---|---|---|
-| 8.1 | stable as amended: no `unsafe Fn` bounds (Δ29, Q1); `RunsIn`, `Environment` as bounds only | `08-callables` 9/9 | DEC "What is unsafe"; Δ25 |
+| 8.1 | stable as amended: no `unsafe Fn` bounds (Δ29, Q1); `RunsIn`, `Environment` as Q14 uses them | `08-callables` 9/9 | DEC "What is unsafe"; spec-freeze §5 Q14 |
 | 8.2 | stable as amended (Q3): a callable that mentions a mutable variable holds no loan of it; each call is checked against the loans live at it | `08-callables` 15/15 | spec-freeze §5 Q3; DEC "References are exclusive" |
-| 8.3 | stable | `08-callables` 5/5 | spec-freeze §1.2 (built otherwise, DEC "Blocks that share an environment") |
-| 8.4, 8.5 | unstable | none; 3/3 | Δ25 (§3 below) |
+| 8.3 | stable as refined by Q14: mutual exclusion is what a signature says (one environment's callables, or the unrun callable handed on) | `08-callables` 5/5 | spec-freeze §5 Q14; DEC "An environment is shared where signatures say so" |
+| 8.4, 8.5 | stable as replaced by Q14 (Δ25 resolved): single-call combinators over one `E: Environment<'e>` (at most once, `E: Use<[1, 1]>`, `After = E2`, `&E` then `E`); chained combinators giving back the unrun callable, `F: Use<[1, 1]>`, taken over by a parameterless `RunsIn<E, (X,)>` block; no control contracts, no `Available`, no sealing; frozen, fix owed (§2) | `08-callables` 13/14, 12/13 | spec-freeze §5 Q14; KF `alternatives-need-one-environment`, `chained-callee-drops-unrun` |
 | 8.6, 8.7 | stable | `08-callables` 2/2, 2/2 | spec-freeze §1.2 |
 
 ### Chapter 9. Lifetimes, borrowing (`09-borrowing`, 35 of 35)
@@ -177,14 +177,14 @@ differ, this document follows the README, and where `docs/stability.md`
 | 17.2 | stable, with a one-byte tag | `17-abi` 13/13 | `docs/stability.md` §3 (Layout row); spec-freeze §1.2 |
 | 17.1, 17.3-17.6 | unstable | `17-abi` 3/3 | Δ31, Δ22, Q9 |
 
-### Chapters 18-22 (`18-failure` 18/18, `19-core` 9/9, `20-grammar` 17/18, `21-required` 56/58, `22-decisions` 16/16)
+### Chapters 18-22 (`18-failure` 18/18, `19-core` 9/9, `20-grammar` 17/18, `21-required` 64/67, `22-decisions` 16/16)
 
 | § | in version 1 | cases | rests on |
 |---|---|---|---|
 | 18 | stable, NaN and signed zero included | `18-failure` 18/18; `21-required` `l48-float-contracts` | spec-freeze §4 listed the float rules unchecked; the L48 case now exists and passes |
 | 19 | stable | `19-core` 9/9 | Δ16 fixed (Q4, DEC above) |
 | 20 | stable as amended by `defer` (Δ2); globals stable; a global's initializer that writes frozen, fix owed; `const { }`, library attributes and variadic tuples not in the version 1 grammar | `20-grammar` 17/18 | KF `global-let-no-effects` (Q5, Δ28); G20 fixed (DEC "A top-level `let` computed by a function of its own; every constant worked out"); Δ6, Δ9, Δ10 |
-| 21 | follows the sections above | `21-required` 56/58 | KF `l23-field-move-from-drop` (Δ24), `l27-label-brands-invariant` (Δ23); no case for L18, L34, L43, L46 (case names of `21-required.cases`) |
+| 21 | follows the sections above; L15-L18 as restated by Q14 | `21-required` 64/67 | KF `l18-unrun-returned-as-fn` (Q14 rule 9), `l23-field-move-from-drop` (Δ24), `l27-label-brands-invariant` (Δ23); no case for L34, L43, L46 (case names of `21-required.cases`) |
 | 22 | stable, with the rows the amendments rewrite: D07, D10, D17, D24, D27, D37, D39 | `22-decisions` 16/16 | spec-freeze §1.1 (row 22); D40 with §1.2's policy (decision 11) |
 
 ### Threads (`docs/concurrency.md`; `23-threads`, 21 of 21)
@@ -206,13 +206,14 @@ parameters), §13.2 (without GATs, orphan rules), §13.3-§13.5, §14, §15.3,
 §15.4, §16.1-§16.2 (declarations, scalars), §16.4, §17.2, §18, §19, §20
 (as amended), §22, threads (`docs/concurrency.md` §1-§10).
 
-Frozen, fix owed: §1.3, §6.3, §6.4, §7.6, §11, §12.1 (native), §13.1
-(const no-I/O position), §13.2 (dot-call ambiguity), §15.1, §20 (global
-initializers that write), §21 (L23, L27). Section 2 lists each.
+Frozen, fix owed: §1.3, §6.3, §6.4, §7.6, §8.4, §8.5 (Q14), §11, §12.1
+(native), §13.1 (const no-I/O position), §13.2 (dot-call ambiguity), §15.1,
+§20 (global initializers that write), §21 (L18, L23, L27). Section 2 lists
+each.
 
 ## 2. Frozen, fix owed
 
-The 13 known failures (`conformance/README.md`) and the recorded defects
+The 16 known failures (`conformance/README.md`) and the recorded defects
 with no case. "Changes acceptance" says whether the fix refuses, or changes
 the meaning of, a program stage 1 accepts today; `docs/versioning.md` §3
 allows, within an edition, only accepting more, soundness fixes and new
@@ -227,6 +228,7 @@ sections leave it (decision 2).
 | Generative loop identity; `loop_at`/`continue_at` | `loop-break-lexical-loop`, `continue-at-label`, `l27-label-brands-invariant` | 11, L27 | Δ23 (spec-freeze: `world.glorious`'s loop signatures change; programs keep their source) | yes (which loop a `break` in a callback leaves) |
 | Ambiguous dot calls refused | `trait-dot-call-ambiguous` | 13.2 | Q1, Δ14 | yes |
 | An `unsafe fn` body needs `unsafe { }` | `unsafe-fn-body-needs-scope` | 15.1 | Δ27 | yes |
+| Q14's rules checked as written: a written `Use` of a `RunsIn` callable checked against the callee's body; exclusion taken from signatures only; a callable holding an exact-linear value not returned as a written `fn(..)` type | `chained-callee-drops-unrun`, `alternatives-need-one-environment`, `l18-unrun-returned-as-fn` | 8.4, 8.5, L18 | spec-freeze §5 Q14 ("Stage 1") | yes (the last is a soundness fix) |
 | A constant that writes refused at its position | `const-no-io` | 13.1 | Δ5 | no (diagnostic position) |
 | Native non-self `tail` a guaranteed transfer | none | 12.1, 17.4 | Δ22 | no |
 | A function nothing calls is checked | none | 18 ¶1 | G22; no fix recorded in `docs/decisions.md` | yes |
@@ -254,7 +256,6 @@ are unstable (§3), so they do not hold version 1 back.
 | Variadic tuples `(H, ..R)`, `f(..t)` | not in the spec; the library uses them | Δ10; spec-freeze Δ10 ("Unstable") |
 | `#[intrinsic]`, `#[fallback]`, `#[lang]`, `#[prelude]` | the library's own; a program's `#[lang]` is refused | Δ9; DEC "What the compiler knows of the library ..." ("Only the library may mark"); decision 5 |
 | `coerce f` in a program | refused (Q6) | DEC "Spec-freeze decisions Q2, Q6, Q11, Q12" |
-| Control contracts, `Available`, `RunsIn` as relations (§8.4, §8.5) | not built as specified; behaviour reached otherwise | Δ25; decision 6 |
 | Variance, drop check (§9.2) | not examined | `docs/stability.md` §8, "Open questions" |
 | Direct label jumps without search (§11 ¶3) | labels unwind at run time | Δ21 |
 | Const generics (§13.1) | lengths are type-level binary numbers | Δ18 |
@@ -296,7 +297,7 @@ are unstable (§3), so they do not hold version 1 back.
 | 22 native `tail` | fix owed | spec-freeze Δ22 |
 | 23 `LoopControl<B>` | fix owed | KFs of §2 |
 | 24 field moved out of `Drop` | fix owed | KFs of §2 |
-| 25 control contracts | unstable; open | decision 6 |
+| 25 control contracts | replaced by Q14 (Δ25 resolved); fix owed | spec-freeze §5 Q14; KFs of §2 |
 | 26 modules as units | stable, spec amended | Q1 |
 | 27 `unsafe fn` body | fix owed | KF `unsafe-fn-body-needs-scope` |
 | 28 output | decided an effect (Q5); fix owed | KFs `output-is-an-effect`, `global-let-no-effects` |
@@ -308,8 +309,9 @@ are unstable (§3), so they do not hold version 1 back.
 
 ## 5. Decisions left to the user
 
-spec-freeze §5 answered Q1-Q13. These are what it left open, or what
-follows from it. Each: the question, the options, the recommended one first.
+spec-freeze §5 answered Q1-Q13, and Q14 answered decision 6 below. These
+are what it left open, or what follows from it. Each: the question, the
+options, the recommended one first.
 
 **1. What is the version 1 text?** spec-freeze §5 amends the spec without
 editing it, until "a new edition is written from it". (a) **Write the
@@ -345,12 +347,13 @@ in the distribution's library**, as spec-freeze Δ9 recommends for the first
 two; a program's `#[lang]` is already refused. (b) Leave them outside the
 spec as the library's internals.
 
-**6. §8.4-§8.5, control contracts and `Available` (Δ25).** Q3 lets loops be
-library callables without them (spec-freeze §3 Q3). (a) **Keep the text,
-unstable**, as spec-freeze Δ25 says ("the stage 2 checker's design
-question"), with L18 waiting on it. (b) Remove §8.4-§8.5 and L15-L18 from the
-version 1 text in favour of environments carried in values (DEC "Blocks no
-longer share an environment at run time").
+**6. §8.4-§8.5, control contracts and `Available` (Δ25).** Answered by
+spec-freeze §5 Q14: §8.4-§8.5 are replaced by the explicit mechanisms stage
+1 has (callables of one `E: Environment<'e>`; the unrun callable given back
+linearly and taken over by a parameterless `RunsIn<E, (X,)>` block), §8.3 is
+refined, and contracts inferred from bodies and attached to plain `Result`
+values are ruled out in principle. L15-L18 are restated in
+`21-required.cases`; an explicit `Unrun<E, F>` carrier is the path after 1.0.
 
 **7. A program's inherent `impl` of a library type** (DEC "A program's `impl`
 of a type it does not declare": accepted, and a program's function of a
@@ -408,8 +411,8 @@ that uses `Vec` or `String` needs `unstable = true`.
 
 - The fixes of §2 that change acceptance (decision 2).
 - The method-call section of §13.2 that Q1's Δ14 needs (spec-freeze Δ14).
-- Required cases: L18 (Δ25), L34 (to go with Δ20's amendment, spec-freeze
-  Δ20), L43 (Δ31) and L46 (decision 8) have no case in
+- Required cases: L34 (to go with Δ20's amendment, spec-freeze Δ20), L43
+  (Δ31) and L46 (decision 8) have no case in
   `conformance/21-required.cases`.
 - The stale documents of spec-freeze §4: `docs/bytecode.md` (Generation 1),
   `docs/abi-3.md` (`Int`, `glo_*`), `docs/soundness.md`; and

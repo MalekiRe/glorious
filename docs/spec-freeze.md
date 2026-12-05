@@ -785,3 +785,148 @@ them.
 | Q11 | A float literal's width is taken from the type expected of it, `f64` where nothing decides | accepts more |
 | Q12 | `pub(crate)` and `pub(super)` defined for modules as units, and checked | — |
 | Q13 | Float → integer `as` saturates, NaN gives 0 (Rust's); §14 amended | LangGaps' conversion stands |
+| Q14 | Control combinators by explicit evidence only (decided 2026-12-05): §8.4 and §8.5 replaced, §8.3 refined, by the two mechanisms stage 1 has: single-call combinators whose callables run in one `E: Environment<'e>`, and chained combinators that give back the unrun callable linearly for a parameterless `RunsIn<E, (X,)>` block to take over. Inferring hidden control contracts from bodies and attaching them to plain `Result` values is ruled out in principle, not only for 1.0. Note Q14 | Δ25 resolved; L15–L18 restated (`21-required`), §8.3–§8.5 cases (`08-callables`); KF `chained-callee-drops-unrun`, `alternatives-need-one-environment`, `l18-unrun-returned-as-fn` |
+
+**Q14. Control combinators: explicit evidence only** (§8.3–§8.5, Δ25,
+D04, D05, D23, L15–L18). §8.4 and §8.5 are replaced by this note, and §8.3
+is refined by it; §8.1, §8.2, §8.6 and §8.7 stand. There is no control
+contract beyond a function's signature, no `Available<'env, E>`, no
+`available_to_unit`, no guarded post-environment and no sealing rule. What a
+combinator does with the callables it is given is said by the ordinary
+types and bounds of its signature (`Environment`, `RunsIn`, `Use`), its body
+is checked against them, and its callers rely on the signature alone.
+
+*Terms.* An *environment* of a function `f` is a type parameter `E` with
+`E: Environment<'e>`; its quantity is its `E: Use<[l, h]>`, `[0, 1]` where
+none is written. A *callable of `E`* is a parameter `x: F` of `f` with
+`F: RunsIn<A, Args, ..>`: *given* `E` when `A` is `E`, *lent* it when `A` is
+`&E` or `&mut E`. `E`'s *group* is the callables given `E`. A callable of
+the group *uses* `E` where it is called, and where it is handed on
+(returned, stored, given to a call), except as the argument of a call of
+another callable of the group, where it runs in that one's place (rule 8).
+
+*Single-call combinators* (`select`, `map_or_else`, `with_lock`, `retry`):
+the callables run in environments the function is given, and the return
+type does not change.
+
+1. *At most once.* Where `E`'s quantity has upper bound 1, no path through
+   `f`'s body uses `E` twice: of its group at most one callable is called,
+   once, or handed on (cases `runsin-alternatives-both-called`,
+   `l16-environment-used-up`, `chained-callee-runs-and-returns`).
+2. *Has to run.* Where `E`'s lower bound is 1 or more (`E: Use<[1, 1]>`),
+   every path uses `E` (`runsin-must-be-used`).
+3. *Sequencing.* `F: RunsIn<E, .., After = E2>`, `E2` another environment of
+   `f`: on no path is a callable of `E2` called before a call of `F`
+   (`runsin-after-called-first`). `E2`'s group is held to rules 1 and 2.
+4. *Borrow, then consume.* A callable lent `E` may be called any number of
+   times, and on no path after a callable given `E` has used it (a `retry`:
+   attempts lent `&mut E`, the last resort given `E`;
+   `runsin-lent-then-given`, `runsin-lent-after-given`).
+5. *What callers rely on.* The quantity of a callable `x: F` of `E` is `F`'s
+   own `Use` bound where one is written, checked against `f`'s body as any
+   type parameter's is; otherwise `[0, *]` when it is lent, `[1, 1]` when it
+   is the only callable given `E` and `E` has to be used (a `with_lock`,
+   `runsin-must-lone-callable`), and `[0, 1]` otherwise.
+6. *The caller's ledger* (§8.3). The blocks written at one call for the
+   callables of one group are alternatives over one environment: they are
+   checked against one ledger of the caller, and a place several of them
+   mention or move is counted once (`runsin-alternatives-share-move`). Each
+   block is held to its callable's quantity (rule 5): one that holds an
+   exact-linear value, given for a callable that may go unused, is refused
+   (`runsin-may-be-unused-linear`, `runsin-independent-linear`,
+   `l15-independent-alternatives`); to share such a value, the selector says
+   it runs the first or hands it on (`A: Use<[1, 1]>`, `B: RunsIn<E, (A,)>`,
+   `b(a)`; rule 8; `runsin-hand-over-linear`, `l15-selector-hands-over`).
+   Where `E` has to be used, each block of its group holds every value that
+   has to be used any of them holds (`runsin-must-every-block-holds`).
+   Blocks given for callables of different environments, or for plain `Fn`
+   bounds, are not alternatives: each captures for itself (§8.2), whatever
+   the callee's body does (`runsin-after-both-consume`,
+   `l16-sequence-reuses-consumed`, `alternatives-need-one-environment`).
+
+*Chained combinators* (`if`, `else`, `or`): the choice is left to a later
+call, and what passes between the calls is a value of a written type.
+
+7. *The unrun callable is returned linearly.* `fn if<'e, E, A, X, B, F>
+   (condition: Result<A, X>, body: F) -> Result<B, F> where E:
+   Environment<'e>, F: RunsIn<E, (A,), Output = B>, F: Use<[1, 1]>` gives
+   back on failure the body it did not run. `F`'s `Use` bound is the
+   evidence, by parametricity: with `F: Use<[1, 1]>` the callee uses `body`
+   exactly once on every path, so it either ran it or gave it back, never
+   both (`chained-callee-runs-and-returns`) and never neither
+   (`chained-callee-drops-unrun`); with `F: Use<[0, 1]>` it may let it go,
+   and its callers cannot give it a block that holds an exact-linear value
+   (`chained-may-drop-linear`, `chained-may-drop-affine`). This replaces
+   `Available<'env, E>`: the evidence that the environment is unspent is the
+   unrun callable itself.
+8. *Taking over.* A block written without parameters, given at a call for a
+   callable `G: RunsIn<E, (X,)>` where `X` is a type parameter of the
+   callee, is given the `X` value. Where `X` is, at that call, the type of
+   exactly one block of the program given for a `RunsIn` callable (a block
+   that is the value given, so not run), the block runs in that one's place:
+   the captures it mentions by name are taken over, held once, and the
+   rest of the unrun block's captures are let go, which an exact-linear
+   value cannot be (`chained-fallback-lets-go`). Where `X` is no such
+   block, or may be more than one, the block takes nothing over and lets
+   go of what it is given (`chained-takeover-needs-runsin`). A block that
+   names its parameter is given the unrun callable as a value
+   (`chained-fallback-runs-unrun`). So `if(c) { redeem(t) } else {
+   refund(t) }` holds `t` once (`l15-inline-alternatives`,
+   `chained-user-if-else`, `chained-or-chain`).
+9. *No seal.* A `Result<B, F>` holding an unrun `F` that holds an
+   exact-linear value is itself one. Dropping it, turning it into a type
+   that drops `F` (`option`), or returning `F` as a written `fn(..)` type,
+   which may go unused, is refused by ordinary `Use` checking; kept in a
+   variable, its type unchanged, it is finished later like any value
+   (`l18-unrun-dropped`, `l18-unrun-to-option`,
+   `l18-unrun-returned-as-fn`, `l18-unrun-stored-then-finished`).
+10. *No rollback.* A callable that ran has run: an `Err` it returned comes
+    after its effects on what it captured, and `Err(F)` is given only for a
+    callable that did not run (`l17-err-post-state`,
+    `l17-chained-err-post-state`).
+
+§8.3's "structurally proven mutual exclusion" is rule 1 over one group, or
+rules 7 and 8 over an unrun callable handed on; no name, `choose` or `if`,
+has more. Two closures stored independently capture each for itself (§8.2).
+
+*Why inferred contracts are ruled out in principle.* §8.4's contracts would
+be derived from a function's body and attach to a plain `Result<B, E>` a
+hidden typestate keyed on its constructor (`Ok`: the callable ran; `Err`:
+its environment is unspent). The type would not say what the value is: two
+values of one `Result` type would differ in what may be done with them,
+and a caller would rely on a body it does not see, against "a function's
+body is checked against its signature, and every use of it against the
+signature alone" (DEC "Every function's signature is written"). And every
+nominal type that could carry such a value (aggregates, returns, opaque
+calls, serialized interfaces) would need sealing and escape rules of its
+own (§8.5 ¶4), which ordinary `Use` checking gives once the unrun callable
+is a value of a written type. Rules 1–10 are parametric: a caller relies on
+the callee's signature only.
+
+*After 1.0.* Payload-preserving chained combinators over exact-linear
+captures, `map_ok(r, { redeem(t) }) else { err => refund(t); handle(err) }`,
+are refused in 1.0: `map_ok` lets its unrun body go on `Err`
+(`chained-payload-preserving-linear`). If real code needs them, the
+extension stays explicit and parametric: a carrier `Unrun<E, F>` of the
+failure `E` and the unrun `F`, a `coerce` that strips `F` to give
+`Result<B, E>` where `F: Use<[0, 1]>`, and a fallback that unpacks `E` in
+place while taking over `F`'s captures (rule 8). No checker work for 1.0.
+
+*Stage 1.* Rules 1–4 and 6's "every block holds" are checked in
+`Glorious/Check/Uses.lean:runLowerChecks` (`envGroups`, `envAfter`,
+`envLent`, `envHeld`), from what `Glorious/Check/Group.lean:checkGroupFn`
+records of the signature; rule 5 is `Glorious/Check/Bounds.lean:settleScheme`;
+rule 8 is `Glorious/Check/Expr.lean:inferCallFn` (`envBlocks`, `inPlace`)
+and `checkArg` (`unrun`, `unrunGiven`), `Glorious/Check/Program.lean:finish`
+(exactly one block) and the end of `runLowerChecks` (what is let go); rule
+7 is the prelude's `if`, `else`, `or` (`library/prelude/core.glorious`).
+Three departures, each a known failure: `settleScheme` does not check a
+written `Use` of a `RunsIn` callable against the body
+(`chained-callee-drops-unrun`; lent, `F: RunsIn<&E, ..>, F: Use<[1, 1]>`
+run and given back is accepted too), though its callers are still refused
+a block holding an exact-linear value; a selector's exclusion is also
+taken from its body, so blocks for plain `Fn` bounds may share a moved
+value (`alternatives-need-one-environment`, accepts more); and a callable
+holding an exact-linear value returned as a written `fn(..)` type is
+accepted and its caller may let it go (`l18-unrun-returned-as-fn`; with a
+closure too, `fn make() -> fn() -> i64`).

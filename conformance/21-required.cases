@@ -168,7 +168,9 @@ impl T for Bool { fn f(s: &Bool) -> i64 { 2 } }
 fn main() { say(1) }
 #### refuse
 #### case l15-inline-alternatives §21
-#### L15: two inline alternatives can each consume one ticket.
+#### L15: two inline alternatives can each consume one ticket (spec-freeze.md
+#### §5 Q14: `if` gives back its body unrun and the `else` block takes over
+#### its captures).
 struct Ticket(i64);
 impl Use<[1, 1]> for Ticket {}
 fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
@@ -180,6 +182,25 @@ fn main() {
 #### expect
 4
 5
+#### case l15-selector-hands-over §21
+#### L15: ... and so can two alternatives given to one selector that says
+#### it runs the first or hands it to the second (Q14: `A: Use<[1, 1]>`,
+#### `B: RunsIn<E, (A,)>`).
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn pick<'e, E, A, B>(c: Bool, a: A, b: B) -> i64
+where E: Environment<'e>, A: RunsIn<E, (), Output = i64>, B: RunsIn<E, (A,), Output = i64>, A: Use<[1, 1]>
+{ match(c) { Ok(_) => a(), Err(_) => b(a) } }
+fn main() {
+    let t = Ticket(4);
+    say(pick(1 < 2, { redeem(t) }, { redeem(t) + 1 }));
+    let u = Ticket(5);
+    say(pick(2 < 1, { redeem(u) }, { redeem(u) + 1 }))
+}
+#### expect
+4
+6
 #### case l15-two-owning-closures §21
 #### L15: two separate owning closures cannot.
 struct Ticket(i64);
@@ -187,6 +208,17 @@ impl Use<[1, 1]> for Ticket {}
 fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
 fn main() { let t = Ticket(4); let a = { => redeem(t) }; let b = { => redeem(t) }; say(a() + b()) }
 #### refuse 4
+#### case l15-independent-alternatives §21
+#### L15: ... nor two alternatives each of which the selector may leave
+#### unused (Q14: the evidence is in the signature, not the selector's body).
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn choose<'e, E, A, B>(c: Bool, a: A, b: B) -> i64
+where E: Environment<'e>, A: RunsIn<E, (), Output = i64>, B: RunsIn<E, (), Output = i64>
+{ match(c) { Ok(_) => a(), Err(_) => b() } }
+fn main() { let t = Ticket(4); say(choose(1 < 2, { redeem(t) }, { redeem(t) + 1 })) }
+#### refuse 7
 #### case l16-consumed-environment-reused §21
 #### L16: a callback whose environment is consumed by one call cannot be
 #### called again.
@@ -203,6 +235,23 @@ fn main() {
 fn twice<F>(f: F) -> i64 where F: Fn<(), Output = i64>, F: Use<[1, 1]> { f() + f() }
 fn main() { say(1) }
 #### refuse
+#### case l16-environment-used-up §21
+#### L16: ... nor by one that is given its environment whole (Q14:
+#### `RunsIn<E, ..>`, not `&E`).
+fn again<'e, E, A>(a: A) -> i64 where E: Environment<'e>, A: RunsIn<E, (), Output = i64> { a() + a() }
+fn main() { say(1) }
+#### refuse
+#### case l16-sequence-reuses-consumed §21
+#### L16: sequenced callbacks (Q14: `After = E2`) both run: what the first
+#### consumed the second cannot.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn seq<'e, E, E2, A, B>(a: A, b: B) -> i64
+where E: Environment<'e>, E2: Environment<'e>, A: RunsIn<E, (), Output = i64, After = E2>, B: RunsIn<E2, (), Output = i64>
+{ let x = a(); x + b() }
+fn main() { let t = Ticket(4); say(seq({ redeem(t) }, { redeem(t) })) }
+#### refuse 7
 #### case l17-err-post-state §21
 #### L17: a callback that ran and returned Err keeps its post-state.
 fn attempt(f: fn() -> Result<i64, i64>) -> Result<i64, i64> { f() }
@@ -215,6 +264,61 @@ fn main() {
 #### expect
 1
 7
+#### case l17-chained-err-post-state §21
+#### L17: in a chain, the block after one that ran and failed sees what that
+#### one did (Q14: no witness restores an environment; `Err(F)` is given
+#### only for a body that did not run).
+fn main() {
+    let mut count = 0;
+    let left: Result<i64, i64> = Err(1);
+    say(left or { x => count = count + 1; Err(x + 1) } else { e => e * 100 + count });
+    say(count)
+}
+#### expect
+201
+1
+#### case l18-unrun-dropped §21
+#### L18: no witness exists (Q14): the unrun body is a linear value in the
+#### `Result` `if` gives, and dropping it is refused.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn main() { let t = Ticket(1); let unfinished = if(1 < 2) { redeem(t) }; say(0) }
+#### refuse 4
+#### case l18-unrun-to-option §21
+#### L18: ... nor can the `Result` be turned into one that drops it
+#### (`option`).
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn main() { let t = Ticket(1); let o = option(if(1 < 2) { redeem(t) }); say(match(o) { Some(n) => n, None => 0 }) }
+#### refuse 4
+#### case l18-unrun-returned-as-fn §21
+#### L18: ... nor be returned as a written `fn(..)` type, which a caller may
+#### let go.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn half(c: Bool) -> Result<i64, fn(()) -> i64> { let t = Ticket(1); if(c) { redeem(t) } }
+fn main() { say(match(half(2 < 1)) { Ok(n) => n, Err(f) => 0 }) }
+#### refuse 4
+#### case l18-unrun-stored-then-finished §21
+#### L18: stored in a variable, its type unchanged, it is an ordinary value:
+#### a later `else` takes it over (no seal, no escape).
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn refund(t: Ticket) -> i64 { match(t) { Ticket(n) => 0 - n } }
+fn f(c: Bool) -> i64 { let t = Ticket(4); let r = if(c) { redeem(t) }; say(0); r else { refund(t) } }
+fn main() {
+    say(f(true));
+    say(f(false))
+}
+#### expect
+0
+4
+0
+-4
 #### case l19-affine-conditional-cleanup §21
 #### L19: affine conditional movement retains conditional cleanup.
 struct N(i64);
