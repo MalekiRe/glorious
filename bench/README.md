@@ -3,11 +3,16 @@
 Each benchmark is a pair: `NAME.glorious` and `NAME.rs`, the same program
 written twice. Both print the same text: the Glorious program's `main` gives
 the last line, and the Rust program prints it. `run.sh` (run from the
-repository's root) builds each Glorious program natively (`glorious native`)
-and each Rust program with `rustc -O`, once without overflow checks and once
-with them (Glorious arithmetic is always checked). It reports each one's best
-time of three, and whether the last lines agree. The Rust programs use std
-only, with no `unsafe`.
+repository's root) takes a directory, `bench` by default or
+`bench/workloads`. It builds each Glorious program there natively
+(`glorious native`) and each Rust program with `rustc --edition 2021 -O`,
+once without overflow checks and once with them (Glorious arithmetic is
+always checked). It reports each one's best time of three in ms, the
+user-space instructions of one run in millions (`perf stat -e
+instructions:u`, or `-` where perf cannot count them), Glorious's time and
+instructions over Rust's without overflow checks, and whether the two
+outputs are the same, all of their lines. The Rust programs use std only,
+with no `unsafe`.
 
 ## Micro benchmarks
 
@@ -53,3 +58,25 @@ The floating-point benchmarks (`matrix`, `raytrace`) perform the same
 operations in the same order in both languages, and they print only whole
 numbers derived from the results. Their outputs are therefore exact and
 match between the two languages.
+
+## Workloads
+
+`bench/workloads` holds larger programs, 150 to 700 lines each, shaped
+like real work: a real text format, an interpreter, a big graph, a log
+pipeline, a simulation, tasks on effect handlers, a game's ECS loop, and
+a compressor. They follow the application benchmarks' rules: idiomatic
+code in both languages, input generated from the same seed, the same
+output. The floating-point one (`particles`) performs the same operations
+in the same order in both languages, and prints whole numbers. In Rust
+each takes 0.2 to 1 s. Run them with `sh bench/run.sh bench/workloads`.
+
+| name | the program | prints |
+|---|---|---|
+| `toml` | A TOML reader and writer. It generates an 8 MB lock file of 30,000 `[[package]]` tables with a workspace's settings: comments, basic strings with escapes and `\u` codes, literal strings, numbers with `_`, floats, booleans, multi-line arrays, inline tables, dotted keys. It parses that into a document (nodes in a `Vec`, tables and arrays referring to them by number), resolves the dependencies by name in a `HashMap<&str, usize>`, and writes the document back in canonical form, twice over, the second time from what was written. | the text's length, a summary of the packages, the written text's length, and whether the two writings agree |
+| `vm` | A bytecode interpreter. It assembles a stack machine's assembly text (labels and calls resolved in two passes, `HashMap`s of names) into a `Vec` of instruction enums, and runs it: naive recursive Fibonacci of 30, a sieve of the primes below two million in an array, a 70×70 matrix product, and the longest Collatz chain below 30,000. | the code's length, the four results, and the number of instructions run (173 million) |
+| `scc` | A graph of a million nodes and four million edges in compressed sparse rows. Tarjan's algorithm (with an explicit stack) finds its strongly connected components, the heaviest chain of components is found on their graph, and a breadth-first search runs from node 0. | the edges, the components, the largest, the single nodes, the heaviest chain, and what the search reached |
+| `logs` | A 55 MB access log of 300,000 lines in the Combined Log Format, a few of them cut short. Each line is split into its fields, its path normalised to a route (`GET /api/v1/users/:id`), and the requests counted by route (`HashMap<String, _>`), client (`HashMap<&str, _>`), status, hour and browser. | the busiest routes and clients, the routes with the most errors, the status and browser shares, the peak hour, and the response sizes' percentiles |
+| `particles` | 20,000 particles as structs in a `Vec` fall under gravity in a box for 200 steps, bouncing off its walls and pushing apart those nearer than a cell. The neighbours are found through a uniform grid (`Vec<Vec<usize>>`) rebuilt every step. | the energy, the mean height and the contacts every 50 steps, and a checksum of the positions |
+| `tasks` | Tasks that take turns over bounded channels. Glorious: each task is a generator (`std::generator`), and the scheduler is the handler of its operations (send, receive, open a channel, spawn). Rust: `async fn`s on a small executor with `Waker`s. It runs the concurrent prime sieve to 2,000 primes (a chain of filter tasks that grows with each prime), a token passed two million times round a ring of 503 tasks, and a pool of 8 workers fed 300,000 jobs. | each program's result |
+| `ecs` | An entity-component-system game loop like covey's fleet: two fleets of 2,500 ships fight for 1,000 ticks. Entities are generational, every component is in a sparse set, systems walk one component's dense array and look up the others, and spawns and despawns wait in a command buffer. Ships steer, pick the nearest enemy through a grid, fire shots, take damage, die and are replaced. | the state every 250 ticks and a checksum of the positions |
+| `deflate` | A compressor in the manner of DEFLATE for 3 MB of generated text: LZ77 with hash chains over a 32 KB window, Huffman codes built with a `BinaryHeap` and made canonical, packed most significant bit first. It then decompresses bit by bit and compares. | the size and Adler-32 of the input, the matches, the compressed size, and whether the round trip is exact |

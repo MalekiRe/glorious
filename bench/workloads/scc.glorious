@@ -1,0 +1,224 @@
+// A dependency graph's analysis: a generated graph of a million nodes and
+// about four million edges, in compressed sparse rows. Its strongly
+// connected components are found by Tarjan's algorithm (without recursion),
+// the components' graph is walked for the heaviest chain of dependencies,
+// and the nodes are visited breadth first from node 0.
+use std::collections::{VecDeque};
+
+struct Rng { state: i64 }
+impl Rng {
+    fn next(r: &mut Rng) -> i64 { r.state = int_and(r.state * 1103515245 + 12345, 2147483647); r.state / 16 }
+}
+
+// Edges by their source: those of `u` are `targets[starts[u]..starts[u + 1]]`.
+struct Graph { starts: Vec<usize>, targets: Vec<usize> }
+
+impl Graph {
+    fn nodes(g: &Graph) -> usize { g.starts.len() - 1 }
+
+    fn from_edges(n: usize, from: &Vec<usize>, to: &Vec<usize>) -> Graph {
+        let mut starts: Vec<usize> = Vec::new();
+        starts.resize(n + 1, 0);
+        let mut e = 0;
+        while({ e < from.len() }) { starts[from[e] + 1] = starts[from[e] + 1] + 1; e = e + 1 };
+        let mut u = 0;
+        while({ u < n }) { starts[u + 1] = starts[u + 1] + starts[u]; u = u + 1 };
+        let mut fill = starts.clone();
+        let mut targets: Vec<usize> = Vec::new();
+        targets.resize(to.len(), 0);
+        let mut k = 0;
+        while({ k < from.len() }) {
+            let at = fill[from[k]];
+            targets[at] = to[k];
+            fill[from[k]] = at + 1;
+            k = k + 1
+        };
+        Graph { starts: starts, targets: targets }
+    }
+}
+
+// Nodes in blocks of 100: inside a block, edges anywhere; between blocks,
+// only to a later one, near or far.
+fn generate(rng: &mut Rng, n: usize, degree: usize) -> Graph {
+    let mut from = Vec::with_capacity(n * degree);
+    let mut to = Vec::with_capacity(n * degree);
+    let mut u = 0;
+    while({ u < n }) {
+        let block = u / 100;
+        let mut k = 0;
+        while({ k < degree }) {
+            let r = rng.next();
+            let v = if(r % 8 < 5) { block * 100 + (rng.next() as usize) % 100 }
+                else { if(r % 8 < 7) { u + 1 + (rng.next() as usize) % 300 } else { u + (rng.next() as usize) % (n - u) } };
+            if(v < n) { from.push(u); to.push(v) };
+            k = k + 1
+        };
+        u = u + 1
+    };
+    Graph::from_edges(n, &from, &to)
+}
+
+struct Frame { node: usize, edge: usize }
+
+struct Components { of: Vec<usize>, sizes: Vec<usize> }
+
+const NONE: usize = 18446744073709551615usize;
+
+// Tarjan's algorithm. Components are numbered as they are completed: each
+// one's edges lead only to components numbered before it.
+fn components(g: &Graph) -> Components {
+    let n = g.nodes();
+    let mut index: Vec<usize> = Vec::new();
+    index.resize(n, NONE);
+    let mut low: Vec<usize> = Vec::new();
+    low.resize(n, 0);
+    let mut on_stack: Vec<Bool> = Vec::new();
+    on_stack.resize(n, false);
+    let mut of: Vec<usize> = Vec::new();
+    of.resize(n, NONE);
+    let mut sizes = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut calls: Vec<Frame> = Vec::new();
+    let mut next_index = 0;
+    let mut root = 0;
+    while({ root < n }) {
+        if(index[root] == NONE) {
+            index[root] = next_index;
+            low[root] = next_index;
+            next_index = next_index + 1;
+            stack.push(root);
+            on_stack[root] = true;
+            calls.push(Frame { node: root, edge: g.starts[root] });
+            while({ not calls.is_empty() }) {
+                let top = calls.len() - 1;
+                let u = calls[top].node;
+                let e = calls[top].edge;
+                if(e < g.starts[u + 1]) {
+                    calls[top].edge = e + 1;
+                    let v = g.targets[e];
+                    if(index[v] == NONE) {
+                        index[v] = next_index;
+                        low[v] = next_index;
+                        next_index = next_index + 1;
+                        stack.push(v);
+                        on_stack[v] = true;
+                        calls.push(Frame { node: v, edge: g.starts[v] })
+                    } else { if(on_stack[v] and { index[v] < low[u] }) { low[u] = index[v] } else { () } }
+                } else {
+                    calls.pop();
+                    if(low[u] == index[u]) {
+                        let c = sizes.len();
+                        let mut size = 0;
+                        let mut going = true;
+                        while({ going }) {
+                            match(stack.pop()) {
+                                Some(w) =>
+                                    on_stack[w] = false;
+                                    of[w] = c;
+                                    size = size + 1;
+                                    going = w != u,
+                                None => going = false
+                            }
+                        };
+                        sizes.push(size)
+                    };
+                    if(not calls.is_empty()) {
+                        let parent = calls[calls.len() - 1].node;
+                        if(low[u] < low[parent]) { low[parent] = low[u] } else { () }
+                    } else { () }
+                }
+            }
+        };
+        root = root + 1
+    };
+    Components { of: of, sizes: sizes }
+}
+
+// The heaviest chain of components, each weighing its size.
+fn heaviest_chain(g: &Graph, comps: &Components) -> usize {
+    let c = comps.sizes.len();
+    let mut from = Vec::new();
+    let mut to = Vec::new();
+    let mut u = 0;
+    while({ u < g.nodes() }) {
+        let mut e = g.starts[u];
+        while({ e < g.starts[u + 1] }) {
+            let a = comps.of[u];
+            let b = comps.of[g.targets[e]];
+            if(a != b) { from.push(a); to.push(b) };
+            e = e + 1
+        };
+        u = u + 1
+    };
+    let dag = Graph::from_edges(c, &from, &to);
+    let mut weight: Vec<usize> = Vec::new();
+    weight.resize(c, 0);
+    let mut best = 0;
+    let mut k = 0;
+    while({ k < c }) {
+        let mut most = 0;
+        let mut e = dag.starts[k];
+        while({ e < dag.starts[k + 1] }) {
+            let w = weight[dag.targets[e]];
+            if(w > most) { most = w };
+            e = e + 1
+        };
+        weight[k] = most + comps.sizes[k];
+        if(weight[k] > best) { best = weight[k] };
+        k = k + 1
+    };
+    best
+}
+
+// How many nodes are reached from `source`, the sum of their depths and the
+// greatest depth.
+fn breadth_first(g: &Graph, source: usize) -> (usize, usize, usize) {
+    let mut depth: Vec<usize> = Vec::new();
+    depth.resize(g.nodes(), NONE);
+    let mut queue = VecDeque::new();
+    depth[source] = 0;
+    queue.push_back(source);
+    let mut reached = 0;
+    let mut total = 0;
+    let mut deepest = 0;
+    while({ not queue.is_empty() }) {
+        match(queue.pop_front()) {
+            Some(u) =>
+                reached = reached + 1;
+                let d = depth[u];
+                total = total + d;
+                if(d > deepest) { deepest = d };
+                let mut e = g.starts[u];
+                while({ e < g.starts[u + 1] }) {
+                    let v = g.targets[e];
+                    if(depth[v] == NONE) { depth[v] = d + 1; queue.push_back(v) };
+                    e = e + 1
+                },
+            None => ()
+        }
+    };
+    (reached, total, deepest)
+}
+
+fn main() -> i64 {
+    let mut rng = Rng { state: 2024 };
+    let g = generate(&mut rng, 1000000, 4);
+    say(g.targets.len());
+    let comps = components(&g);
+    let mut largest = 0;
+    let mut single = 0;
+    let mut k = 0;
+    while({ k < comps.sizes.len() }) {
+        if(comps.sizes[k] > largest) { largest = comps.sizes[k] };
+        if(comps.sizes[k] == 1) { single = single + 1 };
+        k = k + 1
+    };
+    say(comps.sizes.len());
+    say(largest);
+    say(single);
+    say(heaviest_chain(&g, &comps));
+    let (reached, total, deepest) = breadth_first(&g, 0);
+    say(reached);
+    say(total);
+    deepest as i64
+}

@@ -1,23 +1,36 @@
 #!/bin/sh
-# Each benchmark built natively (`glorious native`) and with rustc -O, the
-# Rust one twice: as it is in release (no overflow checks) and with them on,
-# as Glorious's arithmetic always is. Each run's time, best of three, in ms;
-# and whether the two give the same number. Run from the repository's root.
+# The benchmarks of a directory (`bench`, the default, or `bench/workloads`),
+# each built natively (`glorious native`) and with rustc -O, the Rust one
+# twice: as it is in release (no overflow checks) and with them on, as
+# Glorious's arithmetic always is. For each: its run's time, best of three,
+# in ms; the user-space instructions of one run in millions (`perf stat -e
+# instructions:u`; `-` where perf cannot count them); Glorious's time and
+# instructions over Rust's (without overflow checks); and whether the two
+# print the same. Run from the repository's root.
 set -eu
 root=$(pwd)
 g="$root/.lake/build/bin/glorious"
+set=${1:-bench}
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 best() { b=999999; for _ in 1 2 3; do s=$(date +%s%N); "$@" > "$dir/out" 2>&1; e=$(date +%s%N); t=$(( (e - s) / 1000000 )); [ $t -lt $b ] && b=$t; done; echo $b; }
-printf '%-10s %10s %10s %10s  %s\n' program glorious rust rust+ovf same
-for src in "$root"/bench/*.glorious; do
+count() {
+    if perf stat -x, -e instructions:u -o "$dir/perf" "$@" > /dev/null 2>&1; then
+        awk -F, '$3 ~ /^instructions/ { if ($1 ~ /^[0-9]+$/) printf "%.0f", $1 / 1000000; else printf "-"; n = 1 } END { if (!n) printf "-" }' "$dir/perf"
+    else printf -- -; fi
+}
+ratio() { awk -v a="$1" -v b="$2" 'BEGIN { if (a == "-" || b == "-" || b == 0) print "-"; else printf "%.2f\n", a / b }'; }
+printf '%-12s %9s %9s %9s %6s %10s %10s %6s  %s\n' program glorious rust rust+ovf 't g/r' 'g Minstr' 'r Minstr' 'i g/r' same
+for src in "$root/$set"/*.glorious; do
     n=$(basename "$src" .glorious)
     "$g" native "$src" "$dir/$n.g" > /dev/null
-    rustc -O -o "$dir/$n.r" "$root/bench/$n.rs" 2> /dev/null
-    rustc -O -C overflow-checks=on -o "$dir/$n.ro" "$root/bench/$n.rs" 2> /dev/null
-    tg=$(best "$dir/$n.g"); og=$(tail -1 "$dir/out")
-    tr=$(best "$dir/$n.r"); or=$(tail -1 "$dir/out")
+    rustc --edition 2021 -O -o "$dir/$n.r" "$root/$set/$n.rs" 2> /dev/null
+    rustc --edition 2021 -O -C overflow-checks=on -o "$dir/$n.ro" "$root/$set/$n.rs" 2> /dev/null
+    tg=$(best "$dir/$n.g"); mv "$dir/out" "$dir/$n.out.g"
+    tr=$(best "$dir/$n.r"); mv "$dir/out" "$dir/$n.out.r"
     to=$(best "$dir/$n.ro")
-    same=no; [ "$og" = "$or" ] && same=yes
-    printf '%-10s %10s %10s %10s  %s\n' "$n" "$tg" "$tr" "$to" "$same"
+    ig=$(count "$dir/$n.g")
+    ir=$(count "$dir/$n.r")
+    same=no; cmp -s "$dir/$n.out.g" "$dir/$n.out.r" && same=yes
+    printf '%-12s %9s %9s %9s %6s %10s %10s %6s  %s\n' "$n" "$tg" "$tr" "$to" "$(ratio "$tg" "$tr")" "$ig" "$ir" "$(ratio "$ig" "$ir")" "$same"
 done

@@ -1,0 +1,156 @@
+// A particle simulation: 20,000 particles in a box fall under gravity,
+// bounce off the walls and push each other apart when they come close. The
+// neighbours are found through a uniform grid rebuilt every step; 200
+// steps. The particles are structs in a `Vec`, and so are the grid's cells.
+
+struct Rng { state: i64 }
+impl Rng {
+    fn next(r: &mut Rng) -> i64 { r.state = int_and(r.state * 1103515245 + 12345, 2147483647); r.state / 16 }
+    fn below(r: &mut Rng, n: i64) -> i64 { r.next() % n }
+}
+
+struct Particle { x: f64, y: f64, vx: f64, vy: f64, fx: f64, fy: f64 }
+
+const WIDTH: f64 = 1000.0;
+const HEIGHT: f64 = 1000.0;
+// Particles nearer than this push each other apart; the grid's cells are
+// as wide.
+const REACH: f64 = 4.0;
+const COLUMNS: i64 = 250;
+const ROWS: i64 = 250;
+const STIFFNESS: f64 = 20.0;
+const GRAVITY: f64 = -0.5;
+const DT: f64 = 0.05;
+const BOUNCE: f64 = 0.9;
+
+struct World { particles: Vec<Particle>, cells: Vec<Vec<usize>>, contacts: i64 }
+
+fn cell_of(x: f64, columns: i64) -> i64 {
+    let c = int(x / REACH);
+    if(c < 0) { 0 } else { if(c >= columns) { columns - 1 } else { c } }
+}
+
+impl World {
+    fn new(rng: &mut Rng, n: i64) -> World {
+        let mut particles = Vec::with_capacity(n as usize);
+        let mut i = 0;
+        while({ i < n }) {
+            let x = f64(rng.below(1000000)) / 1000.0;
+            let y = f64(rng.below(1000000)) / 1000.0;
+            let vx = f64(rng.below(2001) - 1000) / 100.0;
+            let vy = f64(rng.below(2001) - 1000) / 100.0;
+            particles.push(Particle { x: x, y: y, vx: vx, vy: vy, fx: 0.0, fy: 0.0 });
+            i = i + 1
+        };
+        let mut cells = Vec::with_capacity((COLUMNS * ROWS) as usize);
+        let mut c = 0;
+        while({ c < COLUMNS * ROWS }) { cells.push(Vec::new()); c = c + 1 };
+        World { particles: particles, cells: cells, contacts: 0 }
+    }
+
+    fn fill_grid(w: &mut World) {
+        let mut c = 0;
+        while({ c < w.cells.len() }) { w.cells[c].clear(); c = c + 1 };
+        let mut i = 0;
+        while({ i < w.particles.len() }) {
+            let p = &w.particles[i];
+            let cell = cell_of(p.y, ROWS) * COLUMNS + cell_of(p.x, COLUMNS);
+            w.cells[cell as usize].push(i);
+            i = i + 1
+        };
+    }
+
+    // The push between `i` and every later particle in cell `cell`.
+    fn push_apart(w: &mut World, i: usize, cell: usize) {
+        let mut k = 0;
+        while({ k < Vec::len(&w.cells[cell]) }) {
+            let j = w.cells[cell][k];
+            if(j > i) {
+                let dx = w.particles[j].x - w.particles[i].x;
+                let dy = w.particles[j].y - w.particles[i].y;
+                let d2 = dx * dx + dy * dy;
+                if(d2 < REACH * REACH and { d2 > 0.0 }) {
+                    let d = sqrt(d2);
+                    let f = STIFFNESS * (REACH - d) / d;
+                    w.particles[i].fx = w.particles[i].fx - f * dx;
+                    w.particles[i].fy = w.particles[i].fy - f * dy;
+                    w.particles[j].fx = w.particles[j].fx + f * dx;
+                    w.particles[j].fy = w.particles[j].fy + f * dy;
+                    w.contacts = w.contacts + 1
+                } else { () }
+            } else { () };
+            k = k + 1
+        }
+    }
+
+    fn forces(w: &mut World) {
+        let mut i = 0;
+        while({ i < w.particles.len() }) { w.particles[i].fx = 0.0; w.particles[i].fy = 0.0; i = i + 1 };
+        i = 0;
+        while({ i < w.particles.len() }) {
+            let cx = cell_of(w.particles[i].x, COLUMNS);
+            let cy = cell_of(w.particles[i].y, ROWS);
+            let mut y = cy - 1;
+            while({ y <= cy + 1 }) {
+                if(y >= 0 and { y < ROWS }) {
+                    let mut x = cx - 1;
+                    while({ x <= cx + 1 }) {
+                        if(x >= 0 and { x < COLUMNS }) { w.push_apart(i, (y * COLUMNS + x) as usize) } else { () };
+                        x = x + 1
+                    }
+                } else { () };
+                y = y + 1
+            };
+            i = i + 1
+        }
+    }
+
+    fn integrate(w: &mut World) {
+        let mut i = 0;
+        while({ i < w.particles.len() }) {
+            let p = &mut w.particles[i];
+            p.vx = p.vx + p.fx * DT;
+            p.vy = p.vy + (p.fy + GRAVITY) * DT;
+            p.x = p.x + p.vx * DT;
+            p.y = p.y + p.vy * DT;
+            if(p.x < 0.0) { p.x = -p.x; p.vx = -p.vx * BOUNCE } else { () };
+            if(p.x > WIDTH) { p.x = 2.0 * WIDTH - p.x; p.vx = -p.vx * BOUNCE } else { () };
+            if(p.y < 0.0) { p.y = -p.y; p.vy = -p.vy * BOUNCE } else { () };
+            if(p.y > HEIGHT) { p.y = 2.0 * HEIGHT - p.y; p.vy = -p.vy * BOUNCE } else { () };
+            i = i + 1
+        }
+    }
+
+    fn step(w: &mut World) { w.fill_grid(); w.forces(); w.integrate() }
+}
+
+fn main() -> i64 {
+    let mut rng = Rng { state: 7 };
+    let mut world = World::new(&mut rng, 20000);
+    let mut s = 0;
+    while({ s < 200 }) {
+        world.step();
+        if(s % 50 == 49) {
+            let mut energy = 0.0;
+            let mut height = 0.0;
+            let mut i = 0;
+            while({ i < world.particles.len() }) {
+                let p = &world.particles[i];
+                energy = energy + 0.5 * (p.vx * p.vx + p.vy * p.vy);
+                height = height + p.y;
+                i = i + 1
+            };
+            say(String::from("step ") + (s + 1).to_string().as_str() + ": energy " + int(energy).to_string().as_str()
+                + ", mean height " + int(height / 20.0).to_string().as_str() + ", contacts " + world.contacts.to_string().as_str())
+        } else { () };
+        s = s + 1
+    };
+    let mut checksum = 0;
+    let mut i = 0;
+    while({ i < world.particles.len() }) {
+        let p = &world.particles[i];
+        checksum = (checksum * 31 + int(p.x * 100.0) + int(p.y * 100.0) * 7) % 1000000007;
+        i = i + 1
+    };
+    checksum
+}

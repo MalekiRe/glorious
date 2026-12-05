@@ -1,0 +1,192 @@
+// Tasks that take turns, talking through bounded channels: a scheduler is
+// the handler of their one effect (`yield` of an `Op`, from
+// `std::generator`), and each task is a generator it resumes. Three
+// programs run on it: the concurrent prime sieve (a chain of filter tasks
+// that grows by one for each prime found), a token passed round a ring of
+// 503 tasks, and a pool of workers fed jobs by a producer, their results
+// gathered by a collector.
+use std::generator::{Yield, yield, Coroutine, GeneratorStep, generator, resume};
+use std::collections::{VecDeque};
+
+// What a task asks of the scheduler.
+enum Op { Send(usize, i64), Recv(usize), Open(usize), Spawn(Coroutine<Op, Reply, i64>) }
+// What it is answered: a received value or a new channel's number in `Got`.
+enum Reply { Done, Got(i64) }
+
+type Task = Coroutine<Op, Reply, i64>;
+
+fn send(ch: usize, v: i64) / {Yield<Op, Reply>} { match(yield(Op::Send(ch, v))) { _ => () } }
+fn recv(ch: usize) -> i64 / {Yield<Op, Reply>} { match(yield(Op::Recv(ch))) { Reply::Got(v) => v, Reply::Done => abort("nothing received") } }
+fn open(capacity: usize) -> usize / {Yield<Op, Reply>} { match(yield(Op::Open(capacity))) { Reply::Got(c) => c as usize, Reply::Done => abort("no channel") } }
+fn spawn(task: Task) / {Yield<Op, Reply>} { match(yield(Op::Spawn(task))) { _ => () } }
+
+// A bounded queue, and the tasks waiting to receive from it (when it is
+// empty) or to send to it (when it is full).
+struct Channel { items: VecDeque<i64>, capacity: usize, receivers: VecDeque<Task>, senders: VecDeque<(Task, i64)> }
+
+struct Scheduler { ready: VecDeque<(Task, Reply)>, channels: Vec<Channel>, finished: i64 }
+
+impl Scheduler {
+    fn new() -> Scheduler { Scheduler { ready: VecDeque::new(), channels: Vec::new(), finished: 0 } }
+
+    // The task resumed with `reply`, and on until it has to wait or ends.
+    fn step(s: &mut Scheduler, task: Task, reply: Reply) {
+        match(resume(task, reply)) {
+            GeneratorStep::Complete(result) => s.finished = s.finished + result,
+            GeneratorStep::Yielded { value: op, rest: k } => match(op) {
+                Op::Send(c, v) =>
+                    if(s.channels[c].items.len() < s.channels[c].capacity) {
+                        match(s.channels[c].receivers.pop_front()) {
+                            Some(r) => s.ready.push_back((r, Reply::Got(v))),
+                            None => s.channels[c].items.push_back(v)
+                        };
+                        tail s.step(k, Reply::Done)
+                    } else { s.channels[c].senders.push_back((k, v)) },
+                Op::Recv(c) =>
+                    match(s.channels[c].items.pop_front()) {
+                        Some(v) =>
+                            match(s.channels[c].senders.pop_front()) {
+                                Some((w, x)) => s.channels[c].items.push_back(x); s.ready.push_back((w, Reply::Done)),
+                                None => ()
+                            };
+                            tail s.step(k, Reply::Got(v)),
+                        None => s.channels[c].receivers.push_back(k)
+                    },
+                Op::Open(capacity) =>
+                    let c = s.channels.len();
+                    s.channels.push(Channel { items: VecDeque::new(), capacity: capacity, receivers: VecDeque::new(), senders: VecDeque::new() });
+                    tail s.step(k, Reply::Got(c as i64)),
+                Op::Spawn(t) => s.ready.push_back((t, Reply::Done)); tail s.step(k, Reply::Done)
+            }
+        }
+    }
+
+    // The tasks run until none can go on; the sum of what those that ended
+    // made.
+    fn run(first: Task) -> i64 {
+        let mut s = Scheduler::new();
+        s.ready.push_back((first, Reply::Done));
+        let mut going = true;
+        while({ going }) {
+            match(s.ready.pop_front()) {
+                Some((t, r)) => s.step(t, r),
+                None => going = false
+            }
+        };
+        s.finished
+    }
+}
+
+// ---- The prime sieve.
+
+fn counter(out: usize, from: i64) -> i64 / {Yield<Op, Reply>} {
+    let mut n = from;
+    while({ true }) { send(out, n); n = n + 1 };
+    0
+}
+
+fn filter(input: usize, output: usize, p: i64) -> i64 / {Yield<Op, Reply>} {
+    while({ true }) {
+        let v = recv(input);
+        if(v % p != 0) { send(output, v) } else { () }
+    };
+    0
+}
+
+// The first `count` primes: the sum of them, and the last.
+fn sieve(count: i64) -> i64 / {Yield<Op, Reply>} {
+    let mut ch = open(8);
+    spawn(generator({ counter(ch, 2) }));
+    let mut sum = 0;
+    let mut last = 0;
+    let mut i = 0;
+    while({ i < count }) {
+        let p = recv(ch);
+        sum = sum + p;
+        last = p;
+        let next = open(8);
+        // (A closure sees a mutable local itself, not its value now.)
+        let input = ch;
+        spawn(generator({ filter(input, next, p) }));
+        ch = next;
+        i = i + 1
+    };
+    sum * 100000 + last
+}
+
+// ---- The ring: each takes the token, and passes it on less one; whoever
+// is given 0 ends, with its number.
+
+fn link(id: i64, input: usize, output: usize) -> i64 / {Yield<Op, Reply>} {
+    let mut going = true;
+    let mut result = 0;
+    while({ going }) {
+        let token = recv(input);
+        if(token == 0) { result = id; going = false } else { send(output, token - 1) }
+    };
+    result
+}
+
+fn ring(size: i64, token: i64) -> i64 / {Yield<Op, Reply>} {
+    let first = open(1);
+    let mut input = first;
+    let mut id = 1;
+    while({ id <= size }) {
+        let output = if(id == size) { first } else { open(1) };
+        let (me, from) = (id, input);
+        spawn(generator({ link(me, from, output) }));
+        input = output;
+        id = id + 1
+    };
+    send(first, token);
+    0
+}
+
+// ---- The pool: a job is a number; its result the steps it takes to reach
+// 1 by Collatz's rule. -1 tells a worker to stop.
+
+fn collatz(n: i64) -> i64 {
+    let mut x = n;
+    let mut steps = 0;
+    while({ x != 1 }) { x = if(x % 2 == 0) { x / 2 } else { 3 * x + 1 }; steps = steps + 1 };
+    steps
+}
+
+fn producer(jobs: usize, count: i64, workers: i64) -> i64 / {Yield<Op, Reply>} {
+    let mut j = 1;
+    while({ j <= count }) { send(jobs, j); j = j + 1 };
+    let mut w = 0;
+    while({ w < workers }) { send(jobs, -1); w = w + 1 };
+    0
+}
+
+fn worker(jobs: usize, results: usize) -> i64 / {Yield<Op, Reply>} {
+    let mut going = true;
+    while({ going }) {
+        let j = recv(jobs);
+        if(j < 0) { send(results, -1); going = false } else { send(results, collatz(j)) }
+    };
+    0
+}
+
+fn pool(count: i64, workers: i64) -> i64 / {Yield<Op, Reply>} {
+    let jobs = open(64);
+    let results = open(64);
+    spawn(generator({ producer(jobs, count, workers) }));
+    let mut w = 0;
+    while({ w < workers }) { spawn(generator({ worker(jobs, results) })); w = w + 1 };
+    let mut stopped = 0;
+    let mut total = 0;
+    let mut most = 0;
+    while({ stopped < workers }) {
+        let r = recv(results);
+        if(r < 0) { stopped = stopped + 1 } else { total = total + r; if(r > most) { most = r } else { () } }
+    };
+    total * 1000 + most
+}
+
+fn main() -> i64 {
+    say(Scheduler::run(generator({ sieve(2000) })));
+    say(Scheduler::run(generator({ ring(503, 2000000) })));
+    Scheduler::run(generator({ pool(300000, 8) }))
+}
