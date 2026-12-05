@@ -1,4 +1,0 @@
-use std::vec::{Vec};
-effect Tell { tell(i64) }
-fn f() -> i64 / {Tell} { tell(1); tell(2); 3 }
-fn main() -> i64 { let mut log = Vec::new(); let r = handle f() { tell(v, k) => Vec::push(&mut log, v); k(()) }; r * 100 + log[0] * 10 + log[1] }

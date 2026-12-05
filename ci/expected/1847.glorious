@@ -1,1 +1,0 @@
-fn main() -> i64 { let xs: [i64; 3] = [1, 2, 3]; let [a, b] = xs; a + b }

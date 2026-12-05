@@ -1,6 +1,0 @@
-enum Maybe<T> { Nothing, Just(T) }
-trait Show { fn show(Self) -> i64 }
-impl Show for i64 { fn show(x: i64) -> i64 { x } }
-impl<T> Show for Maybe<T> where T: Show { fn show(o: Maybe<T>) -> i64 { match(o) { Just(v) => show(v) + 100, Nothing => 0 } } }
-fn twice<T>(x: T) -> i64 where T: Show, T: Use<[0, *]> { show(x) + show(x) }
-fn main() -> i64 { twice(1) + twice(Just(2)) + twice(Just(Just(3))) }

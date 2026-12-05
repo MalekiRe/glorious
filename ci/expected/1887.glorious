@@ -1,5 +1,0 @@
-struct A { n: i64 }
-struct B { n: i64 }
-impl A { fn size(a: &A) -> i64 { a.n } }
-impl B { fn size(b: &B) -> i64 { b.n * 2 } }
-fn main() -> i64 { let a = A { n: 3 }; let b = B { n: 5 }; a.size() * 100 + b.size() }

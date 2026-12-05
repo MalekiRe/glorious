@@ -1,4 +1,0 @@
-fn inc(a: u8) -> u8 { a + 1 }
-fn dec(a: u8) -> u8 { 1 + a - 2 }
-fn zero() -> i128 { 0 }
-fn main() -> i64 { say(inc(41)); say(dec(5u8)); say(zero()); let mut x = 7u16; x = 9; int(x) }

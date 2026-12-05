@@ -1,5 +1,0 @@
-trait Num { fn num(&Self) -> i64 }
-impl Num for i64 { fn num(x: &i64) -> i64 { *x } }
-fn twice<T: Num>(x: T) -> i64 { num(&x) * 2 }
-fn apply(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }
-fn main() -> i64 { apply(twice, 21) }

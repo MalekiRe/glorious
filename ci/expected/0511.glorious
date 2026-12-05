@@ -1,8 +1,0 @@
-mod files {
-  pub struct File(i64)
-  impl Use<[1, 1]> for File {}
-  pub fn open(n: i64) -> File { File(n) }
-  pub fn close(File(fd): files::File) { host_write(fd) }
-}
-use files::{File, open, close};
-fn main() -> i64 { let f = open(3); close(f); 0 }

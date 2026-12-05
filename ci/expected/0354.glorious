@@ -1,3 +1,0 @@
-struct Ticket(i64)
-impl Use<[2, 3]> for Ticket {}
-fn main() { 5 }

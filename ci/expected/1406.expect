@@ -1,1 +1,0 @@
-error: 1:15: `impl Trait` is a parameter's type, standing for a type parameter of its own with the trait; a result's is not built: write the type, found `impl`

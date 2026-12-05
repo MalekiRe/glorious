@@ -1,3 +1,0 @@
-fn shout(text: &str) -> String { String::from(text) + "!" }
-fn greet(s: &str) -> i64 { if(s == "hi") { 1 } else if(s == "") { 2 } else { 0 } }
-fn main() -> i64 { say(shout("hey")); say(std::iterator::count(&mut "h\u{e9}llo".chars())); say("caf\u{e9} \"x\""); if(String::from("ab") + "c" == String::from("abc")) { greet("hi") + greet("") } else { 0 } }

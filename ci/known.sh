@@ -4,7 +4,7 @@
 #
 #   sh ci/known.sh CHECK KEY
 #
-# KEY is a path from the repository's root (`ci/expected/0123.glorious`), or
+# KEY is a path from the repository's root (`ci/errcases/e12.glorious`), or
 # `case:HASH` for a test program of `glorious cases` (the first 16 digits of
 # the sha256 of its text).
 awk -v check="$1" -v key="$2" '

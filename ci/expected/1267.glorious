@@ -1,5 +1,0 @@
-struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
-fn eat(n: Noisy) -> i64 { 5 }
-fn go(n: Noisy, i: i64) -> i64 { if(i == 0) { 0 } else { tail go(Noisy(i), i - 1) } }
-fn main() -> i64 { go(Noisy(9), 2) }

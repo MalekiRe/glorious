@@ -1,2 +1,0 @@
-struct P { a: i64, s: &'static str }
-fn main() -> i64 { let p = P { a: 2, s: "hi" }; say(p.s); say(p.s); p.a + p.a }

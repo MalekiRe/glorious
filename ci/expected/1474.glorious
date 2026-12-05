@@ -1,2 +1,0 @@
-effect A { boom(&'static str) -> Never }
-fn main() -> i64 { handle { boom("x"); 1 }() { boom(m, k) => 0 } }

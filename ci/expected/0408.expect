@@ -1,1 +1,0 @@
-error: 1:24: in `main`: `&*` borrows from a reference: expected `&_`, found `{integer}`

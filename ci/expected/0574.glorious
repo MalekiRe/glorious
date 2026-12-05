@@ -1,2 +1,0 @@
-effect Ask { ask() -> i64 }
-fn main() -> i64 { handle ask() + 1 { ask(k) => let v = Some(2); if(v is Some(n)) { k(n) } else { k(0) } } }

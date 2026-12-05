@@ -1,3 +1,0 @@
-effect Reader<'a> { ask() -> &'a i64 }
-fn leak<'a>() -> &'a i64 / {Reader<'a>} { ask() }
-fn main() -> i64 { let mut x = 20; let r = handle leak() { ask(k) => k(&x) }; x = 5; *r }

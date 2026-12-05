@@ -1,3 +1,0 @@
-use std::vec::{Vec};
-fn first(r: &Vec<i64>) -> i64 { let e = &r[0]; *e }
-fn main() -> i64 { first(&Vec::from_array([7, 8])) }

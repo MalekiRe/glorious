@@ -1,5 +1,0 @@
-use std::vec::{Vec};
-struct Item { qty: i64 }
-fn bump(items: &mut Vec<Item>) { items[0].qty = items[0].qty + (len(items) as i64) }
-fn total(items: &Vec<Item>) -> i64 { let mut i = 0; let mut s = 0; while({ i < len(items) }) { s = s + items[i].qty; i = i + 1 }; s }
-fn main() -> i64 { let mut v = Vec::new(); Vec::push(&mut v, Item { qty: 1 }); Vec::push(&mut v, Item { qty: 5 }); bump(&mut v); v[1].qty = 7; total(&v) }

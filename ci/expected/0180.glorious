@@ -1,2 +1,0 @@
-fn f(cell: &mut fn() -> i64) -> i64 { *cell = { @f(1) }; 0 }
-  fn main() -> i64 { let mut c = { 0 }; f(&mut c); c() }

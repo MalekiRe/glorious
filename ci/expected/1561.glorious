@@ -1,3 +1,0 @@
-use std::vec::{Vec};
-fn bump(a: &mut Vec<i64>) { a[0] = a[0] + 1 }
-fn main() -> i64 { let mut v = Vec::from_array([1, 2]); bump(&mut v); bump(&mut v); v[0] + len(&v) as i64 }

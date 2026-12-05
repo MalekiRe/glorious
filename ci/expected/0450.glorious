@@ -1,2 +1,0 @@
-fn bad<'a>(x: &'a i64) -> &'a i64 { let mut local = 5; &local }
-fn main() -> i64 { 0 }

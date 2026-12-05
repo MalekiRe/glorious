@@ -1,1 +1,0 @@
-error: in `find`: a callable that jumps to `@find` could be called after `@find` has ended: the caller could hold it through a parameter

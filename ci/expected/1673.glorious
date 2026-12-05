@@ -1,5 +1,0 @@
-struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-effect Give { give(T) }
-fn work() -> i64 / {Give} { give(T { name: "p" }); 1 }
-fn main() -> i64 { let n = handle work() { give(t, k) => k(()) }; say("after"); n }

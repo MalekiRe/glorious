@@ -1,9 +1,0 @@
-use std::vec::{Vec};
-struct Column<T> { items: Vec<T> }
-trait Get<T> { fn size(&Self) -> i64 }
-impl<T, R> Get<T> for (Column<T>, R) { fn size(w: &(Column<T>, R)) -> i64 { len_at(&w.0.items) as i64 } }
-impl<T, H, R> Get<T> for (Column<H>, R) where R: Get<T> { fn size(w: &(Column<H>, R)) -> i64 { <R as Get<T>>::size(&w.1) } }
-fn main() -> i64 {
-    let world = (Column { items: Vec::from_array([1, 2, 3]) }, (Column { items: Vec::from_array(["a"]) }, ()));
-    <(Column<i64>, (Column<&'static str>, ())) as Get<i64>>::size(&world) * 10 + <(Column<i64>, (Column<&'static str>, ())) as Get<&'static str>>::size(&world)
-}

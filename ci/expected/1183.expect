@@ -1,1 +1,0 @@
-error: 13:5: in `main`: `Effects` of `Sink` for `Total`: expected `i64`, found `fn() -> ()`

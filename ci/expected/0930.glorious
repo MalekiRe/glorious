@@ -1,5 +1,0 @@
-trait It { type Item; fn first(x: Self) -> Self::Item }
-struct Two(i64, i64)
-impl It for Two { type Item = i64; fn first(x: Two) -> i64 { x.0 } }
-fn go<T: It<Item = i64>>(t: T) -> i64 { first(t) + 1 }
-fn main() -> i64 { go(Two(4, 5)) }

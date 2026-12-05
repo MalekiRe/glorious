@@ -1,9 +1,0 @@
-struct On<E, P>(E, P)
-struct Up
-struct Hit
-trait Run<E> { fn run(&Self) -> i64 }
-impl<E> Run<E> for () { fn run(x: &()) -> i64 { 0 } }
-impl<E, P, T> Run<E> for (On<E, P>, T) where T: Run<E> { fn run(l: &(On<E, P>, T)) -> i64 { 1 + <T as Run<E>>::run(&l.1) } }
-impl<E, F, P, T> Run<E> for (On<F, P>, T) where T: Run<E> { fn run(l: &(On<F, P>, T)) -> i64 { 10 + <T as Run<E>>::run(&l.1) } }
-fn up<L: Run<Up>>(l: &L) -> i64 { <L as Run<Up>>::run(l) }
-fn main() -> i64 { let l = (On(Hit, []), (On(Up, 3), ())); up(&l) }

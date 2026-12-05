@@ -1,1 +1,0 @@
-error: 1:20: in `main`: the pattern of this `let` does not cover every case: not `None`

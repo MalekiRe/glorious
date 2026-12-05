@@ -1,3 +1,0 @@
-effect A { a() -> i64 }
-fn f() -> i64 / A { a() }
-fn main() -> i64 { handle { f() }() { a(k) => k(1) } }

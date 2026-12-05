@@ -1,5 +1,0 @@
-trait Container { type Item; fn first(Self) -> Item }
-struct Ints(i64, i64)
-impl Container for Ints { type Item = i64; fn first(c: Ints) -> i64 { c.0 } }
-fn head<C>(c: C) -> C::Item where C: Container { first(c) }
-fn main() -> i64 { head(Ints(7, 8)) + 1 }

@@ -1,1 +1,0 @@
-fn main() -> i64 { say(100u8 + 27u8); say(int(300i16 * 100i16)); say(7 / 2); say(-7 % 3); say(5u32 / 2u32); say(0xFFu8); say(1_000_000 + 0b101 + 0o17); int(u8(255)) + int(-128i8) }

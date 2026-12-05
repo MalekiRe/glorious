@@ -1,2 +1,0 @@
-struct Point { x: i64, y: i64 }
-fn main() -> i64 { let x = 7; let y = 8; let p = Point { x, y }; p.x + p.y }

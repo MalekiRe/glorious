@@ -1,2 +1,0 @@
-fn apply(f: for<'a> fn(&'a i64) -> i64) -> i64 { let mut x = 1; f(&x) }
-fn main() { let mut keep = None; let mut z = 0; let n = apply({ r => keep = Some(r); 0 }); n }

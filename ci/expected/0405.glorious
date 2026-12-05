@@ -1,1 +1,0 @@
-fn main() { let mut x = 0; let p = &x; let q = &mut *p; 0 }

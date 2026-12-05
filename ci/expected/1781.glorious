@@ -1,4 +1,0 @@
-struct Count { n: i64 }
-fn nxt(c: &mut Count) -> Option<i64> { c.n = c.n + 1; if(c.n > 3) { None } else { Some(c.n) } }
-fn sum2(it: &mut Count) -> i64 { match(nxt(it)) { Some(n) => n + sum2(it), None => 0 } }
-fn main() -> i64 { let mut c = Count { n: 0 }; sum2(&mut c) }

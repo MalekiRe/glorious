@@ -1,4 +1,0 @@
-fn pick<'e, E, A, B>(c: Bool, a: A, b: B) -> i64 where E: Environment<'e>, A: RunsIn<E, (), Output = i64>, B: RunsIn<E, (A,), Output = i64> { match(c) { Ok(_) => a(), Err(_) => b(a) } }
-fn one() -> i64 { 1 }
-fn two() -> i64 { 2 }
-fn main() -> i64 { pick(1 < 2, one, { two() }) + pick(2 < 1, { 10 }, { two() }) }

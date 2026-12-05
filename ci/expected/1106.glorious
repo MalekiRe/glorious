@@ -1,8 +1,0 @@
-use core::iter::{Iterator, range, into_iter, find, find_map};
-fn main() -> i64 {
-    let mut r = range(0, 50);
-    say_debug(find(&mut r, { (n) => *n * *n > 200 }));
-    let mut words = into_iter(["a", "bb", "ccc"]);
-    say_debug(find(&mut words, { (w) => w.len() == 2 }));
-    say_debug(find(&mut words, { (w) => w.len() == 9 }));
-    0 }

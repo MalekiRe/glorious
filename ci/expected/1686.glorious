@@ -1,4 +1,0 @@
-struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-fn look(t: &T) -> i64 { t.name.len() as i64 }
-fn main() -> i64 { let f = fn(t: T) -> i64 { look(&t) }; let n = f(T { name: "ab" }); say("after"); n }

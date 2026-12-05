@@ -1,2 +1,0 @@
-mod a { infixl 6 +++ = cat pub fn cat(x: i64, y: i64) -> i64 { x * 10 + y } }
-fn main() { 3 +++ 4 }

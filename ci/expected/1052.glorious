@@ -1,3 +1,0 @@
-trait Count { fn count(Self) -> i64; }
-impl<A> Count for Option<A> { fn count(o: Option<A>) -> i64 { match(o) { Some(_) => 1, None => 0 } } }
-fn main() -> i64 { let r: Result<i64, i64> = Err(3); count(r) }

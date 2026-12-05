@@ -1,4 +1,0 @@
-trait Count { fn count(Self) -> i64 }
-impl Count for () { fn count(t: ()) -> i64 { 0 } }
-impl<H, ..R> Count for (H, ..R) where (..R): Count { fn count(t: (H, ..R)) -> i64 { let (h, ..r) = t; 1 + count((..r)) } }
-fn main() -> i64 { let t = (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30); count(t) }

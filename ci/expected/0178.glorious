@@ -1,2 +1,0 @@
-enum Box<T> { Box(T) }
-  fn main() -> i64 { let mut kept = None; @out { kept = Some(Box({ @out(1) })); 0 }; 0 }

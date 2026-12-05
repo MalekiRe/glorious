@@ -1,1 +1,0 @@
-error: 1:70: in `contra`: the result of a clause: lifetime `'a` is not known to last as long as `'b`: say `'a: 'b`

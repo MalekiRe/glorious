@@ -1,2 +1,0 @@
-fn g(o: Option<&(i64, &'static str)>) -> &'static str { match(o) { Some(p) => match(p) { (n, w) => *w }, None => "" } }
-fn main() -> i64 { let t = (1, "x"); say(g(Some(&t))); 0 }

@@ -1,5 +1,0 @@
-struct Ticket(i64);
-impl Use<[1, 1]> for Ticket {}
-fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
-fn two<'a, T>(s: &'a [T]) -> (&'a [T], &'a [T]) where T: Use<[0, 1]> { (s, s) }
-fn main() -> i64 { 0 }

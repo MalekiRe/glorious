@@ -1,3 +1,0 @@
-enum Shape { Circle(i64), Square(i64) }
-fn area(s: Option<&Shape>) -> i64 { match(s) { Some(&Circle(r)) => *r * *r * 3, Some(&Square(w)) => *w * *w, None => 0 } }
-fn main() -> i64 { let c = Circle(2); let q = Square(5); area(Some(&c)) + area(Some(&q)) + area(None) }

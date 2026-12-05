@@ -1,2 +1,0 @@
-fn f<T>(x: T) -> { print(x) }
-fn main() { f(3) }

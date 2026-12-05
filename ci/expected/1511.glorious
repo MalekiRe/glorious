@@ -1,2 +1,0 @@
-fn id<T>(x: T) -> T { x }
-fn main() -> usize { let mut a = Vec::new(); id(&mut a).push(2); a.len() }

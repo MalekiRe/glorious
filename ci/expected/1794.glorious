@@ -1,2 +1,0 @@
-fn join(words: &[&str]) -> String { match(words) { [] => String::new(), [w] => String::from(*w), [w, ..more] => String::from(*w) + " " + &join(more) } }
-fn main() -> i64 { say(join(&["a", "b", "c"])); 0 }

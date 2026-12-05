@@ -1,3 +1,0 @@
-struct C { n: i64, m: i64 }
-fn bump(r: &mut i64) -> i64 { *r = *r + 1; *r }
-fn main() -> i64 { let mut c = C { n: 0, m: 10 }; let a = bump(&mut c.n); let b = bump(&mut c.n); a * 10 + b + c.n * 100 }

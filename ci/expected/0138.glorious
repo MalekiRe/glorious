@@ -1,2 +1,0 @@
-fn twice<T>(x: T) -> (T, T) where T: Use<[0, *]> { (x, x) }
-fn main() -> i64 { let p = twice(1); p.0 + p.1 }

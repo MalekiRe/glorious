@@ -1,1 +1,0 @@
-error: 2:21: in `f`: the clauses of this callable do not cover every case: not `D`

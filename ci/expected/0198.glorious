@@ -1,2 +1,0 @@
-effect Tick { tick() }
-  fn main() { let mut saved = None; @out { handle { tick(); @out(1) }() { tick(k) => saved = Some(k); 0 } }; match(saved) { Some(k) => k(()), None => 0 }; }

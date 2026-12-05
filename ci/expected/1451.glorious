@@ -1,3 +1,0 @@
-use std::vec::{Vec};
-fn at(r: &mut Vec<i64>, i: usize) -> &mut i64 { &mut (*r)[i] }
-fn main() -> i64 { let mut xs = Vec::from_array([1, 2, 3]); *at(&mut xs, 1) = 40; xs[0] + xs[1] + xs[2] }

@@ -1,4 +1,0 @@
-trait From<T> { fn from(T) -> Self }
-impl From<i64> for u8 { fn from(n: i64) -> u8 { u8(n) } }
-impl From<i64> for u8 { fn from(n: i64) -> u8 { u8(n) } }
-fn main() -> i64 { 0 }

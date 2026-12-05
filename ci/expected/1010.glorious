@@ -1,3 +1,0 @@
-struct P { x: i64, y: i64 }
-fn both(p: &mut P) -> (&mut i64, &mut i64) { (&mut p.y, &mut p.y) }
-fn main() -> i64 { let mut p = P { x: 3, y: 4 }; let (a, b) = both(&mut p); *a = 1; *b = 2; p.y }

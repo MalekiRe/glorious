@@ -1,3 +1,0 @@
-effect Emit<T> { emit(T) }
-  fn work() { @out { emit({ @out(1) }); 2 }; }
-  fn main() { handle work() { emit(f, k) => f() } }

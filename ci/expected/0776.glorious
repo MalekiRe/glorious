@@ -1,5 +1,0 @@
-struct File(i64)
-impl Use<[0, 1]> for File {}
-enum Slot { Empty, Full(File, i64) }
-fn count(s: &mut Slot) -> i64 { match(s) { &mut Full(_, n) => *n = *n + 1; *n, &mut Empty => 0 } }
-fn main() -> i64 { let mut a = Full(File(3), 1); let mut b = Empty; count(&mut a) + count(&mut a) + count(&mut b) }

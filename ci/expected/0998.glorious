@@ -1,4 +1,0 @@
-struct D(i64)
-impl Drop for D { fn drop(d: &mut D) { host_write(d.0) } }
-fn sink<T>(t: T) { }
-fn main() -> i64 { sink(D(5)); 0 }

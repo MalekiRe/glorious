@@ -1,8 +1,0 @@
-use std::vec::{Vec};
-trait Family { type Of<T>; fn single<T>(T) -> Of<T> }
-struct Arrays
-struct Options
-impl Family for Arrays { type Of<T> = Vec<T>; fn single<T>(x: T) -> Vec<T> { Vec::from_array([x]) } }
-impl Family for Options { type Of<T> = Option<T>; fn single<T>(x: T) -> Option<T> { Some(x) } }
-fn both<F: Family>() -> (F::Of<i64>, F::Of<&'static str>) { (<F as Family>::single(1), <F as Family>::single("a")) }
-fn main() -> i64 { let p = both<Arrays>(); let q = both<Options>(); len(p.0) as i64 + len(p.1) as i64 + match(q.0) { Some(n) => n, None => 0 } }

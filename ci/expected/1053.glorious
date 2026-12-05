@@ -1,4 +1,0 @@
-trait Count { fn count(Self) -> i64; }
-impl<A> Count for Option<A> { fn count(o: Option<A>) -> i64 { 1 } }
-impl<A, E> Count for Result<A, E> { fn count(o: Result<A, E>) -> i64 { 2 } }
-fn main() -> i64 { 0 }

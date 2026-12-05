@@ -1,2 +1,0 @@
-extern "C" { fn f(x: String) -> i64; }
-fn main() { 0 }

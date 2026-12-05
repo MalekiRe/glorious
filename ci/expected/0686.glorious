@@ -1,6 +1,0 @@
-trait Container { type Item; fn first(Self) -> Item }
-struct Ints(i64, i64)
-struct Flags(Bool)
-impl Container for Ints { type Item = i64; fn first(c: Ints) -> i64 { c.0 } }
-impl Container for Flags { type Item = Bool; fn first(c: Flags) -> Bool { c.0 } }
-fn main() -> i64 { let n = first(Ints(4, 5)) + 1; if(first(Flags(1 < 2))) { n } else { 0 } }

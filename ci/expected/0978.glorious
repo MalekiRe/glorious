@@ -1,5 +1,0 @@
-effect Console {
-    read() -> i64
-    write(i64)
-}
-fn main() -> i64 { handle { write(read() + 1); 0 }() { read(k) => k(4), write(v, k) => v } }

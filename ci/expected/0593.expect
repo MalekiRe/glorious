@@ -1,1 +1,0 @@
-error: 5:54: in `main`: `g` has to be used, and one of the blocks given to `pick` holds it but not every one: only one of them runs

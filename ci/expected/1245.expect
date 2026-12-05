@@ -1,1 +1,0 @@
-error: 6:20: in `main`: `n` is used more than once, but a `Noisy` has a `drop`, which would then run once for each

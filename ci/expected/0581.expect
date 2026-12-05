@@ -1,1 +1,0 @@
-error: 1:50: a callable of one argument is written `Fn<(T,)>`: without the comma `(T)` is `T` in brackets, found `)`

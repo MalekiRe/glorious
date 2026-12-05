@@ -1,3 +1,0 @@
-struct P(i64)
-fn total(ps: &[&P]) -> i64 { let mut s = 0; let mut i = 0; while({ i < ps.len() }) { s = s + ps[i].0; i = i + 1 }; s }
-fn main() -> i64 { let a = P(2); let b = P(3); total(&[&a, &b]) }

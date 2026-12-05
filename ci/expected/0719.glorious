@@ -1,2 +1,0 @@
-fn jump<L>(out: L) -> i64 where L: Label<i64> { out(5); 0 }
-fn main() -> i64 { @done { jump(@done) + 1 } }

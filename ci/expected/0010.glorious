@@ -1,3 +1,0 @@
-fn pair(what: &str, n: i64) -> usize { let s = n.to_string(); let parts = [what, s.as_str()]; parts[0].len() + parts[1].len() }
-fn pick(what: &str, n: i64) -> usize { let s = n.to_string(); let p = if(n > 2) { what } else { s.as_str() }; p.len() }
-fn main() -> i64 { say(pair("x", 345)); say(pick("xy", 3)); say(pick("xy", 1)); 0 }

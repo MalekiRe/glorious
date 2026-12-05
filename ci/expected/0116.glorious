@@ -1,1 +1,0 @@
-fn incr(p: &mut i64) { *p = *p + 1 }  fn main() { incr(5) }

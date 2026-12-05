@@ -1,3 +1,0 @@
-use std::iterator::{Iterator, next, into_iter, map, filter, fold, take, range};
-use std::vec::{collect};
-fn main() -> i64 { let evens = collect(&mut take(filter(range(1, 100), { (x) => *x % 2 == 0 }), 3)); say_debug(evens); fold(&mut map(into_iter([1, 2, 3]), { (x) => x * x }), 0, { (a, x) => a + x }) }

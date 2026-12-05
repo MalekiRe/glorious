@@ -1,1 +1,0 @@
-error: 1:13: in `main`: the value of a `let` with a type: expected `f64`, found `({integer}, {integer})`

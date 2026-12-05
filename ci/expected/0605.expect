@@ -1,1 +1,0 @@
-error: 2:75: in `Pick::first@i64`: the result of a clause: lifetime `the trait's 'b` is not known to last as long as `the trait's 'a`: say `the trait's 'b: the trait's 'a`

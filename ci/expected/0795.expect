@@ -1,1 +1,0 @@
-error: in `bad3`: `a` runs in the environment `E` lent to it, and `b` is given `E` and uses it up: on some path `a` is called after `b`

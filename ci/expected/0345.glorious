@@ -1,5 +1,0 @@
-struct File(i64)
-impl Use<[1, 1]> for File {}
-fn close(File(fd): File) { host_write(fd) }
-fn each<F, e: EffectRow>(f: F, n: i64) -> i64 / {| e} where F: Fn<(i64,), Effects = {| e}> { if(n < 1) { 0 } else { f(n); each(f, n - 1) } }
-fn main() -> i64 { @out { let t = File(7); each({ x => @out(x) }, 3); close(t); 0 } }

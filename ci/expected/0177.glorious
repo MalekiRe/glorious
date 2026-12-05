@@ -1,1 +1,0 @@
-fn main() { let mut cell = { v => 0 }; @out { let g = { v => @out(v) }; cell = g; 1 }; cell(2); }

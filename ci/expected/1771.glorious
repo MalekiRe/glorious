@@ -1,4 +1,0 @@
-struct Counter { n: i64 }
-fn bump(c: &mut Counter) { c.n = c.n + 1; }
-fn value(c: &Counter) -> i64 { c.n }
-fn main() -> i64 { let mut c = Counter { n: 0 }; c.bump(); c.bump(); c.value() }

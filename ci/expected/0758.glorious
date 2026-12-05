@@ -1,3 +1,0 @@
-use std::vec::{Vec};
-fn fill(n: i64, out: &mut Vec<i64>) { if(n == 0) { () } else { out.push(n); tail fill(n - 1, out) } }
-fn main() -> i64 { let mut a = Vec::new(); fill(30, &mut a); let mut b = clone(&a); b[0] = 0; say(a[0]); say(b[0]); let mut g = Vec::new(); g.push(Vec::from_array([1, 2])); g.push(Vec::from_array([3, 4])); g[1][1] = 9; g[0].push(5); say_debug(&g); match(b.pop()) { Some(last) => (b.len() as i64) * 100 + last, None => 0 } }

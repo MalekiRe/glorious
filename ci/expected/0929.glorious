@@ -1,3 +1,0 @@
-trait It { type Item; fn first(x: Self) -> Self::Item }
-fn go<T>(t: T) -> i64 where T: It<Nope = i64> { 0 }
-fn main() -> i64 { 0 }

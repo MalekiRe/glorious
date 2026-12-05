@@ -1,0 +1,14 @@
+// What `glorious run` shows of a program that goes wrong: what it wrote
+// before, its message, and that it went wrong (the selftest's examples
+// write down only `went wrong`). `ci/examples.sh` runs it.
+// expect:
+// value 7
+// 7 is not less than 1
+// went wrong
+fn val() -> i64 { say("value 7"); 7 }
+
+fn main() -> i64 {
+    let x = val();
+    assert_message(x < 1, "7 is not less than 1");
+    x
+}

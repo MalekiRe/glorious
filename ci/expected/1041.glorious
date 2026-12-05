@@ -1,3 +1,0 @@
-struct E { code: i64 }
-fn f(r: Result<i64, E>) -> i64 { match(r) { Ok(n) => n, Err(e) => e.code } }
-fn main() -> i64 { f(Err(E { code: 7 })) + f(Ok(1)) }

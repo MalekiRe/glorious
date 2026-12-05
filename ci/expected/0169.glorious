@@ -1,1 +1,0 @@
-fn main() -> i64 { let apply = { f => f() }; @out { apply({ @out(5) }); 0 } }

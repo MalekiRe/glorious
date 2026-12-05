@@ -1,1 +1,0 @@
-error: 1:11: parameter 1 of `first` has no type: write it, `first(x: T)`, found `)`

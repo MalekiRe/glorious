@@ -1,1 +1,0 @@
-fn main() -> i64 { let a: u8 = 200; let b = a as i64; b + 1 }

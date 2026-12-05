@@ -1,4 +1,0 @@
-effect Fail { fail(i64) -> ! }
-  fn inner() / {Fail} { defer print(1); fail(7); print(99) }
-  fn outer() -> i64 / {Fail} { defer print(2); inner(); print(98); 0 }
-  fn main() -> i64 { handle outer() { fail(e) => print(e); 0 } }

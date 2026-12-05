@@ -1,3 +1,0 @@
-use std::cmp::{compare, min, max, clamp, reverse, Ordering};
-fn show_o(o: Ordering) -> i64 { match(o) { Ordering::Less => 0 - 1, Ordering::Equal => 0, Ordering::Greater => 1 } }
-fn main() -> i64 { say(show_o(compare(1, 2))); say(show_o(reverse(compare('a', 'b')))); say(min(3, 2)); say(max(1.5, 2.5)); clamp(15, 0, 10) }

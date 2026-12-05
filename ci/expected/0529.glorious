@@ -1,2 +1,0 @@
-mod a { pub(super) fn f() -> i64 { 1 } pub mod deep { pub(super) fn g() -> i64 { 2 } } pub fn h() -> i64 { deep::g() } }
-fn main() -> i64 { a::f() + a::h() }

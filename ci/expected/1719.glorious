@@ -1,8 +1,0 @@
-use std::vec::{Vec};
-effect Positions { take_p() -> Vec<i64>, put_p(Vec<i64>) }
-fn with_positions(app: fn() -> i64 / {Positions}) -> i64 {
-    let mut column = Vec::from_array([1, 2, 3]);
-    handle app() { take_p(k) => k(replace(&mut column, Vec::new())), put_p(c, k) => column = c; k(()) }
-}
-fn bump() / {Positions} { let mut ps = take_p(); ps[0] = ps[0] + 10; put_p(ps) }
-fn main() -> i64 { with_positions({ bump(); bump(); let mut ps = take_p(); let n = ps[0]; put_p(ps); n }) }

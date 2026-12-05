@@ -1,3 +1,0 @@
-mod p { pub effect Io { read() -> i64, write(i64) } }
-use p::Io;
-fn main() -> i64 { handle { write(read() + 1); 0 }() { read(k) => k(41), write(v, k) => v } }

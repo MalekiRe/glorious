@@ -1,2 +1,0 @@
-fn sum(n: i64, acc: i64) -> i64 { match(n) { 0 => acc, _ => tail sum(n - 1, acc + n) } }
-  fn main() -> i64 { sum(100, 0) }

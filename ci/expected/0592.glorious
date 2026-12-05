@@ -1,3 +1,0 @@
-fn three<'e, E, A, B, C>(n: i64, a: A, b: B, c: C) -> i64 where E: Environment<'e>, A: RunsIn<E, (), Output = i64>, B: RunsIn<E, (A,), Output = i64>, C: RunsIn<E, (A,), Output = i64> { match(n) { 0 => a(), 1 => b(a), _ => c(a) } }
-effect Ask { ask() -> i64 }
-fn main() -> i64 { handle ask() + 1 { ask(k) => let m = 5; three(1, { k(m) }, { k(m + 1) }, { k(m + 2) }) } }

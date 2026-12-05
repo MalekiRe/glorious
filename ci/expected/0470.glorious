@@ -1,2 +1,0 @@
-fn contra<'a, 'b: 'a>(f: fn(&'b i64) -> i64) -> fn(&'a i64) -> i64 { f }
-fn main() -> i64 { 0 }

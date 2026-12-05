@@ -1,7 +1,0 @@
-trait Valid { const VALID: Bool; }
-struct A
-struct B
-impl Valid for A { const VALID: Bool = true; }
-impl Valid for B { const VALID: Bool = false; }
-fn run<F>() -> i64 where F: Valid { const { assert_message(<F as Valid>::VALID, "this access is not valid") }; 1 }
-fn main() -> i64 { run<A>() + run<B>() }

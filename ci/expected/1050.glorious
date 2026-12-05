@@ -1,3 +1,0 @@
-trait Describe { fn describe(Self) -> i64; }
-impl Describe for Option<i64> { fn describe(o: Option<i64>) -> i64 { match(o) { Some(n) => n, None => 0 } } }
-fn main() -> i64 { describe(Some(4)) + describe(None) }

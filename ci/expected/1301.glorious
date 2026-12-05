@@ -1,9 +1,0 @@
-use std::stream::{MemoryCursor, Stdout, write_str, copy_stream};
-use std::host::{run_host};
-fn main() -> usize / {std::host::Console} {
-    let mut from = MemoryCursor::new([]);
-    write_str(&mut from, "copied across\n");
-    let mut to = MemoryCursor::new([]);
-    let a = match(copy_stream(&mut from, &mut to, 6)) { Ok(n) => n, Err(_) => 0 - 1 };
-    let mut again = MemoryCursor::new(MemoryCursor::into_inner(to));
-    let mut out = Stdout; match(copy_stream(&mut again, &mut out, 100)) { Ok(n) => a * 100 + n, Err(_) => 0 - 1 } }

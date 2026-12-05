@@ -1,1 +1,0 @@
-error: 4:27: in `main`: `tally` holds a value that has to be used while it calls what it is given, but what it is given here can jump to a label and not come back

@@ -1,1 +1,0 @@
-error: 1:55: in `first`: the result of a clause: lifetime `'b` is not known to last as long as `'a`: say `'b: 'a`

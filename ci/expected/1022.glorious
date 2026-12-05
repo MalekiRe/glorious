@@ -1,2 +1,0 @@
-use std::vec::{Vec};
-fn main() -> i64 { let mut a = Vec::from_array([10, 20, 30]); let r = element_mut(&mut a, 2); Vec::push(&mut a, 4); match(r) { Some(x) => *x, None => 0 } }

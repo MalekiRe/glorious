@@ -1,4 +1,0 @@
-use std::vec::{Vec};
-struct Cycle { nodes: Vec<i64> }
-enum GraphError { Cycle(Cycle), Limit(i64) }
-fn main() -> i64 { match(GraphError::Cycle(Cycle { nodes: Vec::from_array([1, 2]) })) { GraphError::Cycle(c) => len(c.nodes) as i64, GraphError::Limit(n) => n } }

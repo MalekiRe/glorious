@@ -1,4 +1,0 @@
-struct N(i64)
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
-fn hold<T>(x: T) -> i64 { let f = { let _ = x; 1 }; 0 }
-fn main() -> i64 { hold(N(92)) }

@@ -1,3 +1,0 @@
-enum Shape { Circle(i64), Rect(i64, i64), Dot }
-fn f(s: &Shape) -> i64 { match(s) { &Circle(r) => *r, &Rect(w, _) => *w } }
-fn main() -> i64 { 0 }

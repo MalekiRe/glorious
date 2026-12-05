@@ -1,2 +1,0 @@
-fn bad2<'e, E, A, B>(a: A, b: B) -> i64 where E: Environment<'e>, A: RunsIn<&mut E, (), Output = i64>, B: RunsIn<E, (), Output = i64> { let x = b(); let mut i = 0; while({ i < 3 }) { i = i + a() }; x }
-fn main() { let mut n = 1; bad2({ n = n + 1; n }, { n * 10 }) }

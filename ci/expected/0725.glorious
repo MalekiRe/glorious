@@ -1,3 +1,0 @@
-mod fs { pub struct File(pub i64) impl Drop for File { fn drop(f: &mut File) { print((*f).0) } } pub fn open(n: i64) -> File { File(n) } pub fn close(f: File) -> i64 { let File(n) = f; n } }
-use fs::{File, open, close};
-fn main() -> i64 { let f = open(3); let g = open(4); close(open(5)) }

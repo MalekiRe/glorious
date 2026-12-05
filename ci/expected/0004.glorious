@@ -1,4 +1,0 @@
-struct A { n: i64 }
-fn first(a: &A) -> i64 { a.get<i64>(3) + a.n }
-impl A { fn get<T>(a: &Self, x: T) -> T { x } }
-fn main() -> i64 { let a = A { n: 1 }; first(&a) }

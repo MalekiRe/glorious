@@ -1,2 +1,0 @@
-fn f(p: &Option<i64>) -> i64 { match(p) { &Some(5) => 1, &Some(n) => *n, &None => 0 } }
-fn main() -> i64 { let mut a = Some(5); let mut b = Some(9); f(&a) + f(&b) }

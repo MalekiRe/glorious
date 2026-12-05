@@ -1,2 +1,0 @@
-fn first<'a>(a: &'a mut i64, b: &mut i64) -> &'a mut i64 { a }
-  fn main() -> i64 { let mut x = 1; let mut y = 2; let q = first(&mut x, &mut y); *q = 9; x + y }

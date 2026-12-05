@@ -1,2 +1,0 @@
-use std::iterator::{Iterator, range, sum, product, any, all, position, last, min, max};
-fn main() -> i64 { let mut a = range(1, 5); say(sum(&mut a)); let mut b = range(1, 5); say(product(&mut b)); let mut c = range(0, 10); say(any(&mut c, { x => x > 8 })); let mut d = range(0, 10); say(all(&mut d, { x => x < 5 })); let mut e = range(3, 9); say_debug(position(&mut e, { x => x == 6 })); let mut f = range(3, 9); say_debug(last(&mut f)); let mut g = range(3, 9); say_debug(min(&mut g)); let mut h = range(3, 9); say_debug(max(&mut h)); 0 }

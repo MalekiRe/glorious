@@ -1,1 +1,0 @@
-error: 1:33: in `main`: `x` is a mutable variable, not a reference: its field is `x.0`

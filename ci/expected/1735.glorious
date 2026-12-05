@@ -1,4 +1,0 @@
-trait Shape { fn area(Self) -> i64 }
-struct Sq(i64)
-impl Shape for Sq { fn area(s: Sq) -> i64 { match(s) { Sq(n) => n * n } } }
-fn main() -> i64 { Sq(3).area() }

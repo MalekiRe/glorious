@@ -1,6 +1,0 @@
-struct File(i64)
-impl Use<[1, 1]> for File {}
-fn open() -> File { File(1) }
-fn close(f: File) -> i64 { match(f) { File(n) => n } }
-fn twice<T>(t: T) -> (T, T) where T: Use<[0, *]> { (t, t) }
-fn main() -> i64 { let p = twice(open()); match(p) { (a, b) => close(a) + close(b) } }

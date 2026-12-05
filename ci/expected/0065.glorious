@@ -1,1 +1,0 @@
-effect Ask { ask(i64) }  fn main() / {Ask} { ask(1) }

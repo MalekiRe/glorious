@@ -1,8 +1,0 @@
-trait Into2<E> { type Out; fn into2(Self) -> Self::Out; }
-struct W<F> { f: F, n: i64 }
-impl<E, ..P, F> Into2<E> for F where F: Fn<(..P), Output = i64> { type Out = W<F>; fn into2(f: F) -> W<F> { W { f: f, n: 5 } } }
-impl<E, X, Y> Into2<E> for (X, Y) where X: Into2<E>, Y: Into2<E> { type Out = (<X as Into2<E>>::Out, <Y as Into2<E>>::Out); fn into2(p: (X, Y)) -> (<X as Into2<E>>::Out, <Y as Into2<E>>::Out) { let (x, y) = p; (<X as Into2<E>>::into2(x), <Y as Into2<E>>::into2(y)) } }
-impl<E> Into2<E> for i64 { type Out = W<i64>; fn into2(f: i64) -> W<i64> { W { f: f, n: 7 } } }
-fn mk<T: Into2<String>>(t: T) -> <T as Into2<String>>::Out { <T as Into2<String>>::into2(t) }
-fn one() -> i64 { 1 }
-fn main() -> i64 { let w = mk((1i64, one)); w.0.n + w.1.n + (w.1.f)() }

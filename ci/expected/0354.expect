@@ -1,1 +1,0 @@
-error: `impl Use` for `Ticket`: a type is used any number of times (`[0, infinity]`), at most once (`[0, 1]`) or exactly once (`[1, 1]`); the language has no other count

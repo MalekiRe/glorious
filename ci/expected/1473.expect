@@ -1,1 +1,0 @@
-error: 3:46: in `main`: reading through a reference copies the value (`replace` takes it out instead), but a `H` has a `drop`, which would then run once for each

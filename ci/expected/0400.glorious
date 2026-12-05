@@ -1,2 +1,0 @@
-effect Give<F> { give(F) }
-fn main() -> i64 { let mut x = 0; handle { give({ x = 5; }); 0 }() { give(f, k) => f(); k(()) }; x }

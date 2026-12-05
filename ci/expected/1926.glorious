@@ -1,3 +1,0 @@
-effect Files { size(&i64) -> i64 }
-fn ask_size(n: i64) -> i64 / Files { let y = n; size(&y) }
-fn main() -> i64 { handle ask_size(41) { size(r, k) => k(*r + 1) } }

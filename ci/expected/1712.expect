@@ -1,1 +1,0 @@
-error: 7:38: in `main`: argument 2 of `store`: expected `fn() -> i64 / {Store<{integer}>}`, found `fn() -> i64 / {Store<String>}`

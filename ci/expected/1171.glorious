@@ -1,7 +1,0 @@
-use std::vec::{Vec};
-struct Ticket(i64);
-impl Use<[1, 1]> for Ticket {}
-fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
-fn eat(items: Vec<Ticket>) -> i64 { let mut items = items; let n = match(items.pop()) { Some(t) => redeem(t), None => 0 }; let left = items.len(); finish(items); n + (left as i64) }
-fn finish(v: Vec<Ticket>) { let mut v = v; match(v.pop()) { Some(t) => discard(redeem(t)); finish(v), None => match(v.finish_empty()) { Ok(_) => (), Err(rest) => finish(rest) } } }
-fn main() -> i64 { eat(Vec::from_array([Ticket(1)])) }

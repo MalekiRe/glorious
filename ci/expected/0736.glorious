@@ -1,5 +1,0 @@
-pub mod ops { infixl 6 <> = cat pub fn cat(x: i64, y: i64) -> i64 { x * 10 + y } }
-pub mod other { infixl 2 <> = sub pub fn sub(x: i64, y: i64) -> i64 { x - y } }
-use ops::cat;
-use other::sub;
-fn main() { 1 <> 2 }

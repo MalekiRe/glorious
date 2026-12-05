@@ -1,2 +1,0 @@
-use std::collections::{VecDeque};
-fn main() -> i64 { let mut q = VecDeque::new(); q.push_back(3); q.push_back(4); match(q.pop_front()) { Some(x) => x, None => 0 } }

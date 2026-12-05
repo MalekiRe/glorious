@@ -1,3 +1,0 @@
-enum Shape { Circle(i64), Rect(i64, i64) }
-fn f(s: &mut Shape) -> i64 { match(s) { &mut Circle(r) => *r, &mut Rect(w, h) => let big = if(*w < *h) { h } else { w }; *big = 0; 1 } }
-fn main() -> Shape { let mut b = Rect(2, 3); f(&mut b); b }

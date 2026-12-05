@@ -1,7 +1,0 @@
-trait Access { const WEIGHT: i64; }
-struct Read
-struct Write
-impl Access for Read { const WEIGHT: i64 = 1; }
-impl Access for Write { const WEIGHT: i64 = 10; }
-impl<X, Y> Access for (X, Y) where X: Access, Y: Access { const WEIGHT: i64 = X::WEIGHT + Y::WEIGHT; }
-fn main() -> i64 { <(Read, (Write, Write)) as Access>::WEIGHT }

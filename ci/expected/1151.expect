@@ -1,1 +1,0 @@
-error: 2:20: in `main`: argument 1 of `f`: expected `Result<(), String>`, found `Result<(), ()>`

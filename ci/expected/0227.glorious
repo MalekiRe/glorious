@@ -1,2 +1,0 @@
-effect Ask { ask() -> i64 }
-  fn main() -> i64 { handle ask() + 1 { ask(k) => let box = Some(k); match(box) { Some(j) => j(1) + k(2), None => 0 } } }

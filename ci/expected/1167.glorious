@@ -1,5 +1,0 @@
-struct Ticket(i64);
-impl Use<[1, 1]> for Ticket {}
-fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
-effect Stop { [1, 1] stop() -> i64 }
-fn main() -> i64 { let t = Ticket(1); handle { let x = stop(); redeem(t) + x }() { stop(k) => k(5) } }

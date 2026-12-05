@@ -1,3 +1,0 @@
-use alloc::fmt::{Formatter, Display, format};
-use alloc::string::{String};
-fn main() -> i64 { let n = 5; let written = format(&n); say(&written); 0 }

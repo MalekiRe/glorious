@@ -1,5 +1,0 @@
-enum Maybe<T> { Nothing, Just(T) }
-trait Show { fn show(Self) -> i64 }
-impl Show for i64 { fn show(x: i64) -> i64 { x } }
-impl<T> Show for Maybe<T> { fn show(o: Maybe<T>) -> i64 { match(o) { Just(v) => show(v), Nothing => 0 } } }
-fn main() -> i64 { 0 }

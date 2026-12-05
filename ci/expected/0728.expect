@@ -1,1 +1,0 @@
-error: `mk` is `pub`, but its type, `fn() -> a::S`, has `S` in it, which is private to its module: one who calls `mk` could not write that type (`pub struct` with fields that are not `pub` keeps what is inside private)

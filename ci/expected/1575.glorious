@@ -1,3 +1,0 @@
-struct Box2<T> { v: T, tag: i64 }
-impl<T> Drop for Box2<T> { fn drop(b: &mut Box2<T>) { say(b.tag) } }
-fn main() -> i64 { let b = Box2 { v: 5, tag: 7 }; b.tag + b.v }

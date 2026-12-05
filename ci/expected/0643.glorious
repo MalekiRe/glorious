@@ -1,4 +1,0 @@
-struct Acc { total: i64, count: i64 }
-enum Cmd { Add(i64), Reset }
-fn run(a: &mut Acc, c: &Cmd) { match(c) { &Add(n) => a.total = a.total + *n; a.count = a.count + 1, &Reset => a.total = 0 } }
-fn main() -> (i64, i64) { let mut a = Acc { total: 0, count: 0 }; let mut c = Add(5); run(&mut a, &c); run(&mut a, &c); c = Reset; run(&mut a, &c); (a.total, a.count) }

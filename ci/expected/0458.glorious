@@ -1,3 +1,0 @@
-enum Maybe<'a, T> { Nothing, Just(&'a T) }
-fn get<'a, T>(m: Maybe<'a, T>, d: &'a T) -> &'a T { match(m) { Nothing => d, Just(r) => r } }
-fn main() -> i64 { let mut x = 4; let mut d = 0; *get(Just(&x), &d) }

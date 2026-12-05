@@ -1,3 +1,0 @@
-type Pair<T> = (T, T)
-fn f(x: Pair<i64, i64>) { x }
-fn main() { 0 }

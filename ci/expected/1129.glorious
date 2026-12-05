@@ -1,4 +1,0 @@
-struct Token;
-impl Use<[1, 1]> for Token {}
-fn spend(t: Token) -> i64 { match(t) { Token => 1 } }
-fn main() -> i64 { let t = Token; 0 }

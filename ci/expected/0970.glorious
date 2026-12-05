@@ -1,2 +1,0 @@
-struct W<T = i64>(T)
-fn main() -> i64 { let w: W<Bool> = W(true); if(w.0) { 1 } else { 0 } }

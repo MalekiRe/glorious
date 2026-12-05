@@ -1,8 +1,0 @@
-trait Access { fn weight() -> i64 }
-struct Read
-struct Write
-impl Access for Read { fn weight() -> i64 { 1 } }
-impl Access for Write { fn weight() -> i64 { 10 } }
-fn one<A: Access>() -> i64 { <A as Access>::weight() }
-fn two<A: Access, B: Access>() -> i64 { one<A>() + one<B>() * 2 }
-fn main() -> i64 { two<Read, Write>() + two<Write, Read>() }

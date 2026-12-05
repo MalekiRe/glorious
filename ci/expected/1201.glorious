@@ -1,4 +1,0 @@
-struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
-fn take(n: Noisy, k: i64) -> i64 { k }
-fn main() -> i64 { let a = Noisy(1); let b = Noisy(2); let f = fn(k: i64) { take(a, k) + take(b, k) }; 9 }

@@ -1,1 +1,0 @@
-error: 3:30: in `main`: `File` has `Drop`, so only the module that declares it can take one apart with a pattern: what `drop` does would not be done

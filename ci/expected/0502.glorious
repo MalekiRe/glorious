@@ -1,5 +1,0 @@
-type Pair = (i64, i64)
-type Maybe<T> = Result<T, ()>
-fn first(p: Pair) -> i64 { p.0 }
-fn get(m: Maybe<i64>) -> i64 { m else { 0 } }
-fn main() -> i64 { first((3, 4)) + get(Some(5)) }

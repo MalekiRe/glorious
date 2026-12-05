@@ -1,7 +1,0 @@
-struct W { n: i64 }
-struct Q<'w> { w: &'w mut W }
-impl<'w> Drop for Q<'w> { fn drop(q: &mut Q<'w>) { q.w.n = q.w.n + 100; } }
-impl W { fn query(w: &mut W) -> Q<'_> { Q { w } } }
-impl<'w> Q<'w> { fn count(q: &mut Self) -> i64 { q.w.n } }
-fn f(w: &mut W) -> i64 { let c = w.query().count(); say(w.n); c }
-fn main() -> i64 { let mut w = W { n: 1 }; let c = f(&mut w); say(w.n); c }

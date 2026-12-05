@@ -1,3 +1,0 @@
-trait Zero { fn zero() -> Self; fn two() -> Self; }
-impl Zero for i64 { fn zero() -> i64 { 0 } fn two() -> i64 { Self::zero() + 2 } }
-fn main() -> i64 { <i64 as Zero>::two() }

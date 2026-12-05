@@ -1,1 +1,0 @@
-fn main<e: EffectRow>() -> Result<i64, fn(()) -> i64 / {| e}> / {| e} { if(1 == 1) { 10 } }

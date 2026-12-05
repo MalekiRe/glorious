@@ -1,1 +1,0 @@
-error: 1:24: in `main`: `x` is called with 1 argument: expected `fn({integer}) -> _`, found `{integer}`

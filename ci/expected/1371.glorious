@@ -1,6 +1,0 @@
-struct Ticket(i64);
-impl Use<[1, 1]> for Ticket {}
-fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
-struct File { fd: Ticket, written: i64 }
-fn size(f: File) -> i64 { f.written }
-fn main() -> i64 { size(File { fd: Ticket(3), written: 0 }) }

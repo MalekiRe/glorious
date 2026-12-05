@@ -1,3 +1,0 @@
-trait Same { fn same(&Self) -> &Self }
-impl Same for i64 { fn same(r: &i64) -> &i64 { r } }
-fn main() -> i64 { let mut x = 1; let r = same(&x); *r }

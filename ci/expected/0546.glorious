@@ -1,2 +1,0 @@
-fn twice<T>(x: T) -> T where T: Add, T: Use<[0, *]> { x + x }
-fn main() -> i64 { say(twice(3)); say(twice(3u8)); say(twice(1.5)); 0 }

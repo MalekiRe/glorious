@@ -1,3 +1,0 @@
-effect Ask { ask() -> i64 }
-  fn mk() -> fn() -> i64 / {Ask} { { ask() } }
-  fn main() -> i64 / {Ask} { let f = handle mk() { ask() => 1 }; f() }

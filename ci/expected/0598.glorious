@@ -1,2 +1,0 @@
-fn f<T>(x: T) -> i64 where T: Nope { 0 }
-fn main() { f(3) }

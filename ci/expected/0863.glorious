@@ -1,2 +1,0 @@
-#![no_implicit_prelude]
-fn main() { 1 + 1 }

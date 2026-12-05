@@ -1,1 +1,0 @@
-fn main() -> i64 { let a = 2; let f = fn(x, y) { x * a + y }; f(10, 1) }

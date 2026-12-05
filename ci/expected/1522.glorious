@@ -1,3 +1,0 @@
-trait T { fn t(&Self) -> i64 }
-impl<F: Fn<(i64,)>> T for G { fn t(f: &G) -> i64 { 1 } }
-fn main() -> i64 { 0 }

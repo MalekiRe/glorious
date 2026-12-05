@@ -1,1 +1,0 @@
-error: 2:20: in `main`: argument 2 of `dot`: expected `[i64; 3]`, found `[i64; 2]`

@@ -1,1 +1,0 @@
-fn main() -> i64 { unsafe { let p = mem_alloc(8usize, 8usize); mem_free(p); ptr_read<i64>(p, 64) } }

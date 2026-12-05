@@ -1,1 +1,0 @@
-error: modules use each other in a circle (b -> a -> b); which module uses which must have no cycle

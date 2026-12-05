@@ -1,1 +1,0 @@
-error: 1:26: in `mk`: `n` could be used after its block has ended: something that uses it is the block's result

@@ -1,4 +1,0 @@
-use std::c::{c_int, c_long};
-extern "C" { fn labs(n: c_long) -> c_long; fn abs(n: c_int) -> c_int; }
-fn twice(n: c_int) -> c_int { n + n }
-fn main() -> i64 { unsafe { say(labs(0 - 9)); say(twice(abs(0i32 - 4i32))); 0 } }

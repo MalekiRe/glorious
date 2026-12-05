@@ -1,4 +1,0 @@
-use std::vec::{Vec};
-fn note(s: &'static str, n: i64) -> i64 { say(s); n }
-fn set(i: usize, r: &mut Vec<i64>, v: i64) -> i64 { (*r)[i] = v; v }
-fn main() -> i64 { let mut xs = Vec::from_array([1, 2, 3]); let n = note("a", 1) + set(note("b", 0) as usize, &mut xs, note("c", 7)) + note("d", xs[0]); n }

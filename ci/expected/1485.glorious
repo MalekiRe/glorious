@@ -1,1 +1,0 @@
-fn main() -> i64 { let x = 0.0 - 2.5; say(x.abs()); let n = 0 - 4; n.abs() }

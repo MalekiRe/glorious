@@ -1,5 +1,0 @@
-use std::vec::{Vec};
-enum Tree<T> { Node(T, Vec<Tree<T>>) }
-fn size<T>(t: &Tree<T>) -> i64 { match(t) { &Tree::Node(_, kids) => 1 + sizes(kids, 0) } }
-fn sizes<T>(kids: &Vec<Tree<T>>, i: usize) -> i64 { match(element(kids, i)) { Some(kid) => size(kid) + sizes(kids, i + 1), None => 0 } }
-fn main() -> i64 { let t = Tree::Node(1, Vec::from_array([Tree::Node(2, Vec::new()), Tree::Node(3, Vec::from_array([Tree::Node(4, Vec::new())]))])); size(&t) }

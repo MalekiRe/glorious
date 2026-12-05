@@ -1,1 +1,0 @@
-fn main() { let v = Some(4); if(v is Some(n)) { 1 } else { n } }

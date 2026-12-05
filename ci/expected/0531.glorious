@@ -1,4 +1,0 @@
-mod shapes { pub struct Sq { pub side: i64 } pub enum Shape { Circle { r: i64 }, Rect { w: i64, h: i64 } } }
-use shapes::{Sq, Shape, Circle, Rect};
-fn area(s: Shape) -> i64 { match(s) { Circle { r } => 3 * r * r, Rect { w, h } => w * h } }
-fn main() -> i64 { area(Rect { h: 2, w: 5 }) + area(shapes::Circle { r: 1 }) + Sq { side: 4 }.side }

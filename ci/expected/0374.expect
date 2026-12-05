@@ -1,1 +1,0 @@
-error: the result of `main` is let go when the program ends, but a `File` has to be used

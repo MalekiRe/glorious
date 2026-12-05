@@ -1,2 +1,0 @@
-fn go(r: &mut i64, n: i64) -> i64 { let mut y = n; if(0 < n) { go(&mut y, n - 1) + *r } else { *r } }
-  fn main() -> i64 { let mut t = 5; go(&mut t, 3) }

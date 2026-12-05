@@ -1,3 +1,0 @@
-struct Acc { sum: i64 }
-impl Acc { fn add(a: &mut Acc, n: i64, times: i64) { a.sum = a.sum + n * times } fn done(a: Acc) -> i64 { a.sum } }
-fn main() -> i64 { let mut a = Acc { sum: 1 }; a.add(2, 3); a.done() }

@@ -1,4 +1,0 @@
-struct Meters(i64);
-struct Feet(i64);
-fn m(x: Meters) -> i64 { x.0 }
-fn main() -> i64 { m(Feet(3)) }

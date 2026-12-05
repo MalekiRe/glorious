@@ -1,7 +1,0 @@
-effect Fail { fail(i64) -> ! }
-  fn with_resource<T, e: EffectRow>(id: i64, use: fn(i64) -> T / {| e}) -> T / {| e} { print(id); defer print(0 - id); use(id) }
-  fn main() -> i64 {
-      handle (with_resource(1) { a => with_resource(2) { b => fail(a + b) } }) {
-          fail(e) => e * 100
-      }
-  }

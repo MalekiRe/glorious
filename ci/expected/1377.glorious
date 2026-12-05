@@ -1,3 +1,0 @@
-fn ping<A>(x: A, n: i64) -> A { if(n <= 0) { x } else { pong(x, n - 1) } }
-fn pong<B>(x: B, n: i64) -> B { ping(x, n) }
-fn main() -> i64 { ping(7, 3) }

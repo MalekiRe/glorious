@@ -1,2 +1,0 @@
-fn f<'a>(x: &'a i64) -> &'a i64 where 'b: 'a { x }
-fn main() -> i64 { 0 }

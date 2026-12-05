@@ -1,4 +1,0 @@
-use std::c::{c_string, text_at, free};
-use std::text::{from_utf8};
-extern "C" { fn puts(s: usize) -> i32; fn toupper(c: i32) -> i32; fn getenv(name: usize) -> usize; }
-fn main() -> i32 { say_debug("h\u{e9}\u{20ac}".as_bytes().to_vec()); say(match(from_utf8("h\u{e9}llo \u{1F600}".as_bytes())) { Ok(text) => text == "h\u{e9}llo \u{1F600}", Err(_) => false }); unsafe { let s = c_string("hello from C"); puts(s); say_debug(text_at(s)); free(s); let name = c_string("GLORIOUS_TEST"); say(getenv(name) == 0usize); free(name); toupper(97i32) } }

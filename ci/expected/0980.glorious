@@ -1,1 +1,0 @@
-fn main() -> i64 { let o: Option<i64> = Some(1); match(o) { _ => 0, Some(x) => x } }

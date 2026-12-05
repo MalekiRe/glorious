@@ -1,2 +1,0 @@
-effect Fail { fail(i64) -> ! }
-  fn main() -> i64 { handle 1 + fail(7) { fail(e) => e * 2 } }

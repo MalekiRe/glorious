@@ -1,1 +1,0 @@
-fn main() -> Bool { not (1 < 2) }

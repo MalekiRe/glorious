@@ -1,6 +1,0 @@
-struct File(i64)
-impl Use<[1, 1]> for File {}
-fn close(File(fd): File) { host_write(fd) }
-effect Fail { fail() -> ! }
-fn work() -> i64 / {Fail} { let f = File(7); fail(); close(f); 0 }
-fn main() { handle work() { fail() => 1 } }

@@ -1,5 +1,0 @@
-use std::vec::{Vec};
-trait Size { fn size(&Self) -> i64 }
-struct Bag { items: Vec<i64> }
-impl Size for Bag { fn size(b: &Bag) -> i64 { len_at(&b.items) as i64 } }
-fn main() -> i64 { let b = Bag { items: Vec::from_array([1, 2, 3]) }; b.size() }

@@ -1,1 +1,0 @@
-error: `unsafe impl Plain for i64`: `Plain` is not an `unsafe trait`

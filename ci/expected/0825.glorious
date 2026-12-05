@@ -1,5 +1,0 @@
-pub struct P(i64)
-impl P { pub fn new(n: i64) -> Self { P(n) }
- pub fn get(p: &Self) -> i64 { p.0 }
- pub fn bump(p: &mut Self) { p.0 = p.0 + 1 } }
-fn main() -> i64 { let mut p = P::new(4); P::bump(&mut p); P::get(&p) }

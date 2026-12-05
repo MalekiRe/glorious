@@ -1,6 +1,0 @@
-struct File(i64)
-impl Use<[1, 1]> for File {}
-fn close(File(fd): File) { host_write(fd) }
-effect Log { log(i64) }
-fn work() -> i64 / {Log} { let f = File(7); log(1); close(f); 0 }
-fn main() { handle work() { log(x) => print(x) } }

@@ -1,1 +1,0 @@
-error: 3:13: in `main`: `P::hidden` is private to module `m`: only what is `pub` can be named from outside

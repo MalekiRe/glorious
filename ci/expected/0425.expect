@@ -1,1 +1,0 @@
-error: 1:58: in `main`: `x.0` is read while `p` holds a `&mut` reference to it

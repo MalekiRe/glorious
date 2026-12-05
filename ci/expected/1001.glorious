@@ -1,2 +1,0 @@
-fn f(p: *const i64) -> usize { ptr_address(p) }
-fn main() -> i64 { let q: *mut i64 = ptr_mut_at((8 as usize)); ((f(ptr_const(q))) as i64) }

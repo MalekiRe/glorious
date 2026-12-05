@@ -1,8 +1,0 @@
-use std::generator::*;
-fn noisy() -> i64 / {Yield<i64, ()>} { defer { say(77); } yield(1); yield(2); 0 }
-fn main() -> i64 {
-    let g = generator({ noisy() });
-    match(resume(g, ())) {
-        Yielded { value, rest } => close_generator(rest); value,
-        Complete(_) => 0
-    } }

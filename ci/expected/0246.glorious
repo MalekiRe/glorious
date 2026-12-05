@@ -1,5 +1,0 @@
-effect Tick { tick() }
-  effect Stop { stop(i64) -> ! }
-  effect Ask { ask() -> i64 }
-  fn work() { defer tick(); ask() }
-  fn main() { let mut n = 0; handle (handle work() { tick() => n = n + 1 }) { ask(k) => cancel(k); n } }

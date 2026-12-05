@@ -1,4 +1,0 @@
-trait Pairs { type Both<A, B>; fn make<A, B>(A, B) -> Both<A, B> }
-struct Tuples
-impl Pairs for Tuples { type Both<A, B> = (A, B); fn make<A, B>(a: A, b: B) -> (A, B) { (a, b) } }
-fn main() -> i64 { let p: (i64, &'static str) = <Tuples as Pairs>::make(4, "s"); p.0 }

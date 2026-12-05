@@ -1,2 +1,0 @@
-fn f(c: i64) -> u8 { match(c) { 1 => 5, _ => 10 } }
-fn main() -> i64 { int(f(1)) }

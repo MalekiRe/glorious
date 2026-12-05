@@ -1,2 +1,0 @@
-effect Ask { [1, 1] ask() -> i64 }
-fn main() -> i64 { handle ask() + 1 { ask(k) => if(2 < 1) { k(1) } or { if(1 < 2) { k(2) } } else { k(3) } } }

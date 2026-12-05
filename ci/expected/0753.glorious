@@ -1,3 +1,0 @@
-unsafe fn risky(n: i64) -> i64 { n + 1 }
-fn safe(n: i64) -> i64 { unsafe { risky(n) } }
-fn main() -> i64 { safe(1) }

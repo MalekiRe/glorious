@@ -1,3 +1,0 @@
-struct Holder<'a>(&'a i64)
-fn grow<'a, 'b: 'a>(h: Holder<'a>) -> Holder<'b> { h }
-fn main() -> i64 { 0 }

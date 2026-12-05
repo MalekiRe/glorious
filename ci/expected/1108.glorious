@@ -1,8 +1,0 @@
-use core::iter::{Iterator, range, into_iter, map, filter, take, skip, enumerate, zip, chain, collect, fold};
-fn main() -> i64 {
-    say_debug(collect(&mut take(map(filter(range(0, 100), { (n) => *n % 2 == 0 }), { (n) => n * n }), 5)));
-    say_debug(collect(&mut skip(range(0, 6), 4)));
-    say_debug(collect(&mut enumerate(into_iter(["a", "b"]))));
-    say_debug(collect(&mut zip(range(0, 10), into_iter(["x", "y", "z"]))));
-    say_debug(collect(&mut chain(range(0, 2), range(7, 9))));
-    fold(&mut map(range(1, 4), { (n) => n * 10 }), 0, { (acc, x) => acc + x }) }

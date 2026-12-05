@@ -1,2 +1,0 @@
-use std::vec::{Vec};
-fn main() -> usize { let mut v = Vec::new(); Vec::push(&mut v, 3); Vec::push(&mut v, 1); Vec::push(&mut v, 2); let top = match(Vec::pop(&mut v)) { Some(x) => x, None => 0 }; let first = match(Vec::get(&v, 0)) { Some(r) => *r, None => 0 }; top * 100 + first * 10 + Vec::len(&v) }

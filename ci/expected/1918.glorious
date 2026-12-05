@@ -1,7 +1,0 @@
-trait Asks { type Out; }
-impl Asks for i64 { type Out = &'static str; }
-impl<'a> Asks for &'a str { type Out = i64; }
-trait Flip { type Out; fn flip(Self) -> i64 }
-impl Flip for () { type Out = (); fn flip(t: ()) -> i64 { 7 } }
-impl<H, ..R> Flip for (H, ..R) where H: Asks, (..R): Flip { type Out = (<H as Asks>::Out, ..<(..R) as Flip>::Out); fn flip(t: (H, ..R)) -> i64 { 7 } }
-fn main() -> i64 { flip((1, "a")) }

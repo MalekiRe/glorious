@@ -1,2 +1,0 @@
-fn both(f: for<'a, 'b> fn(&'a i64, &'b i64) -> i64) -> i64 { let mut x = 3; let mut y = 4; f(&x, &y) }
-fn main() -> i64 { both(fn(a, b) { *a * 10 + *b }) }

@@ -1,4 +1,0 @@
-struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-use std::vec::{Vec};
-fn main() -> i64 { let mut v = Vec::new(); Vec::push(&mut v, T { name: "a" }); Vec::push(&mut v, T { name: "b" }); say(Vec::len(&v)); 0 }

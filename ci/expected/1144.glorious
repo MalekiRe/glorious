@@ -1,1 +1,0 @@
-fn main() -> i64 { let z = 0.0; let n = z / z; say(n == n); say(n); say(0.0 - 0.0); say(1.0 / (0.0 - 0.0)); 0 }

@@ -1,7 +1,0 @@
-trait Describe { fn describe(&Self) -> i64 }
-impl<F, R> Describe for F where F: Fn<(i64,), Output = R> { fn describe(f: &F) -> i64 { 1 } }
-impl<F> Describe for F where F: Fn<(i64, i64)> { fn describe(f: &F) -> i64 { 2 } }
-impl Describe for i64 { fn describe(n: &i64) -> i64 { 100 } }
-fn add(x: i64, y: i64) -> i64 { x + y }
-fn neg(x: i64) -> Bool { x < 0 }
-fn main() -> i64 { let a = add; let n = neg; describe(&a) + describe(&n) + describe(&5) }

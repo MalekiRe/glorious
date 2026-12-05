@@ -1,2 +1,0 @@
-fn clash(pair: &mut (i64, i64)) { let a = &mut pair.0; let b = &mut pair.0; *a = 1; *b = 2 }
-fn main() -> i64 { 0 }

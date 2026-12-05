@@ -1,2 +1,0 @@
-fn get<'a, T>(r: &'a T) -> &'a T { r }
-fn main() -> i64 { let mut x = 5; *get<'_, i64>(&x) }

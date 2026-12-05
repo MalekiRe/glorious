@@ -1,1 +1,0 @@
-error: 2:55: in `main`: `x` is assigned while `h` holds a reference to it

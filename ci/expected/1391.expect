@@ -1,1 +1,0 @@
-error: 6:20: in `main`: taking one field of a value lets go of the rest, and here nothing would run the `drop` of a `Noisy` in it: take the value apart with a pattern, which destroys what it does not name

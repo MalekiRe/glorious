@@ -1,4 +1,0 @@
-struct M(i64)
-impl From<i64> for M { fn from(n: i64) -> M { M(n) } }
-fn as<T, S>(v: S) -> T where T: From<S> { from(v) }
-fn main() -> i64 { as<M>(5).0 + as<M, i64>(6).0 }

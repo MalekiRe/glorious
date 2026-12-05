@@ -1,3 +1,0 @@
-fn double(n: i64) -> i64 { n * 2 }
-struct Holder { double: fn(i64) -> i64 }
-fn main() -> i64 { let h = Holder { double: { n => n + 100 } }; let double = 1; h.double(4) }

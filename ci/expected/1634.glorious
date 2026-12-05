@@ -1,3 +1,0 @@
-enum Tree { Leaf(i64), Node(Option<Tree>, i64) }
-fn f(p: (Tree, Tree)) -> i64 { 0 }
-fn main() -> i64 { let t = Node(None, 1); f((t, t)) }

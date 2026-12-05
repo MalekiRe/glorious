@@ -1,1 +1,0 @@
-error: 2:28: in `main`: argument 1 of `run`: what this callable gives back borrows a variable, and the callable is wanted for references of any lifetime: it can give back only what borrows from what it is given

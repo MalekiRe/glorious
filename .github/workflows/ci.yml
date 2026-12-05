@@ -92,9 +92,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: logs-selftest, path: '${{ runner.temp }}/logs' }
 
-  # The error cases (ci/errcases) and the test programs with what each
-  # writes (ci/expected); what is known to differ is in ci/known.txt.
-  fixtures:
+  # The error cases (ci/errcases); what is known to differ is in
+  # ci/known.txt.
+  errors:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -106,13 +106,37 @@ jobs:
       - name: Error cases (ci/errcases)
         run: sh ci/verify.sh errors
         env: { LOGS: '${{ runner.temp }}/logs' }
-      - name: Programs and what each writes (ci/expected)
-        if: success() || failure()
-        run: sh ci/verify.sh expect
-        env: { LOGS: '${{ runner.temp }}/logs' }
       - if: failure()
         uses: actions/upload-artifact@v4
-        with: { name: logs-fixtures, path: '${{ runner.temp }}/logs' }
+        with: { name: logs-errors, path: '${{ runner.temp }}/logs' }
+
+  # The conformance suite, its chapters split over four runners (every
+  # fourth chapter each); its known failures are listed in its README.
+  conformance:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: stage1 }
+      - run: tar -xf stage1.tar
+      - name: gawk (conformance/run.sh's report needs it)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq gawk
+      - name: conformance/run.sh (shard ${{ matrix.shard }} of 4)
+        run: sh ci/verify.sh conformance
+        env:
+          SHARD: '${{ matrix.shard }}/4'
+          LOGS: '${{ runner.temp }}/logs'
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: 'logs-conformance-${{ matrix.shard }}', path: '${{ runner.temp }}/logs' }
 
   native:
     needs: build
@@ -243,7 +267,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, selftest, fixtures, native, memory, programs, tools]
+    needs: [build, selftest, errors, conformance, native, memory, programs, tools]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:

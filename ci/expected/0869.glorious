@@ -1,3 +1,0 @@
-#![no_std]
-use std::option::unwrap_or;
-fn main() { 1 }

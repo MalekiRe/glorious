@@ -1,7 +1,0 @@
-trait A { fn a(&Self) -> i64 }
-trait B { fn b(&Self) -> i64 }
-trait C { fn c(&Self) -> i64 }
-impl A for i64 { fn a(x: &i64) -> i64 { 1 } }
-impl<T: A> B for T { fn b(x: &T) -> i64 { a(x) + 10 } }
-impl<T: B> C for T { fn c(x: &T) -> i64 { b(x) + 100 } }
-fn main() -> i64 { c(&0) }

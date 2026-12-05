@@ -1,2 +1,0 @@
-fn step(n: &mut i64) -> Result<i64, &'static str> { *n = *n + 1; Err("no") }
-fn main() -> i64 { let mut n = 0; match(step(&mut n)) { Ok(v) => v, Err(_) => n } }

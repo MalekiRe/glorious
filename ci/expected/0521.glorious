@@ -1,5 +1,0 @@
-mod outer {
-  pub mod inner { pub fn f() -> i64 { 7 } }
-  pub fn g() -> i64 { inner::f() + 1 }
-}
-fn main() -> i64 { outer::g() + outer::inner::f() }

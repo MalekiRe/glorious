@@ -1,1 +1,0 @@
-fn main() -> i64 { let a: u8 = to(200u16); let b: i128 = to(a); let c: u64 = to(b + 1i128); let d: char = to(97); say(a); say(b); say(c); say(d); 0 }

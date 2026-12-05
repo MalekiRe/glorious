@@ -1,3 +1,0 @@
-enum Shape { Circle(i64), Rect(i64, i64, i64) }
-fn first(s: Shape) -> i64 { match(s) { Circle(r) => r, Rect(w, ..) => w } }
-fn main() -> i64 { first(Rect(4, 5, 6)) + first(Circle(1)) }

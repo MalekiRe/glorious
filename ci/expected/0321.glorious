@@ -1,4 +1,0 @@
-struct File(i64)
-impl Drop for File { fn drop(p: &mut File) { match(replace(p, File(0))) { File(fd) => host_write(fd) } } }
-fn keep(f: File) { let mut mine = f; host_write(5); }
-fn main() -> i64 { let f = File(7); keep(f); host_write(1); 2 }

@@ -1,3 +1,0 @@
-struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
-fn main() -> i64 { let a = Noisy(1); let b = Noisy(2); 0 }

@@ -1,4 +1,0 @@
-struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
-fn f(xs: &[Loud]) -> usize { match(xs) { [a, ..rest] => 100 + rest.len(), [] => 0 } }
-fn main() -> usize { f(&[Loud(7), Loud(8), Loud(9)]) }

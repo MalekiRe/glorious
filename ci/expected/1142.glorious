@@ -1,2 +1,0 @@
-extern "C" { fn abs(x: c_int) -> c_int; }
-fn main() -> i64 { let c = unsafe { { abs(0 - 3) } }; c() }

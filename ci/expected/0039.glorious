@@ -1,5 +1,0 @@
-struct Meters(i64)
-    coerce a  fn a(n: i64) -> Meters { Meters(n) }
-    coerce b  fn b(n: i64) -> Meters { Meters(n + 1) }
-    fn show(m: Meters) -> i64 { match(m) { Meters(n) => n } }
-    fn main() -> i64 { show(5) }

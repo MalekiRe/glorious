@@ -1,1 +1,0 @@
-error: 5:20: in `main`: `t` is used more than once, but a `D` has a `drop`, which would then run once for each

@@ -1,1 +1,0 @@
-error: in `f`: unknown lifetime `'b`: a lifetime is declared with the type parameters, `<'b>`

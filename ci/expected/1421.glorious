@@ -1,6 +1,0 @@
-struct Ticket(i64);
-impl Use<[1, 1]> for Ticket {}
-fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
-enum E { A(i64), B(i64) }
-fn f(p: (Ticket, &E)) -> i64 { match(p) { (t, &A(x)) => redeem(t) + *x, (t, _) => redeem(t) } }
-fn main() -> i64 { let e = A(4); f((Ticket(1), &e)) }

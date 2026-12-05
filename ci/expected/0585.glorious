@@ -1,2 +1,0 @@
-fn both<'e, E, A, B>(a: A, b: B) -> i64 where E: Environment<'e>, A: RunsIn<E, (), Output = i64>, B: RunsIn<E, (), Output = i64> { a() + b() }
-fn main() { both({ 1 }, { 2 }) }

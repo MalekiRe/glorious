@@ -1,3 +1,0 @@
-enum Shape { Circle(i64), Rect { w: i64, h: i64 } }
-fn grow(s: &mut Shape) { match(s) { &mut Rect { w, .. } => *w = *w * 2, _ => () } }
-fn main() -> (Shape, Shape) { let mut a = Circle(1); let mut b = Rect { w: 2, h: 3 }; grow(&mut a); grow(&mut b); (a, b) }

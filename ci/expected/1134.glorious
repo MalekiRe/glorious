@@ -1,4 +1,0 @@
-effect A { a() -> i64 }
-effect B { b() -> i64 }
-fn both(f: fn() -> i64 / {A}, g: fn() -> i64 / {B}) -> i64 / {A, B} { f() + g() }
-fn main() -> i64 { handle (handle both({ a() }, { b() }) { a(k) => k(1) }) { b(k) => k(2) } }

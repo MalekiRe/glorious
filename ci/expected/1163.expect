@@ -1,1 +1,0 @@
-error: 5:20: in `main`: `throw_away` may leave what it is given unused, but a `Ticket` has to be used

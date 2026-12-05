@@ -1,1 +1,0 @@
-error: 2:93: in `main`: `x` is read while `k` holds a `&mut` reference to it

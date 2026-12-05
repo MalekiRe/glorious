@@ -1,1 +1,0 @@
-error: 6:65: in `main`: `F: 'static` says it borrows nothing, as a thread's does, which runs after the block a borrow would be of may have ended: give it what it uses (`let m = mine;` in its block)

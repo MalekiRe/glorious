@@ -1,1 +1,0 @@
-error: 2:1: `#![feature]` is not known: `#![no_std]` and `#![no_implicit_prelude]` are, found `fn`

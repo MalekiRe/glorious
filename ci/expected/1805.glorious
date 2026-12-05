@@ -1,5 +1,0 @@
-use std::vec::{Vec};
-struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
-fn split<T>(a: Vec<T>) -> (Vec<T>, T) { let mut a = a; match(a.pop()) { Some(x) => (a, x), None => abort("empty") } }
-fn main() -> usize { let (a, b) = split(Vec::from_array([Loud(1), Loud(2)])); len_at(&a) }

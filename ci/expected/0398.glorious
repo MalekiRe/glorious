@@ -1,3 +1,0 @@
-effect Ask { ask() }
-fn bump(p: &mut i64) -> () / {Ask} { ask(); *p = *p + 1 }
-fn main() -> i64 { let mut x = 0; let mut y = 0; handle bump(&mut x) { ask(k) => y = 5; k(()) }; x + y }

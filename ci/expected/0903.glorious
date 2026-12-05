@@ -1,5 +1,0 @@
-mod n { pub fn sub(x: i64, y: i64) -> i64 { x - y }
- pub fn neg(x: i64) -> i64 { 0 - x } }
-infixl 30 <-> = n::sub;
-prefix 50 ~~ = n::neg;
-fn main() -> i64 { ~~ 3 <-> 4 }

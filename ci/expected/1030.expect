@@ -1,1 +1,0 @@
-error: type `S` holds a value of itself in every constructor, so no value of it can be built: give it a constructor that does not, or hold the value in an `Array` or behind a reference

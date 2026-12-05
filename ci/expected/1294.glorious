@@ -1,4 +1,0 @@
-use std::stream::{Read, read, MemoryCursor};
-fn with<R: Read, e: EffectRow>(r: &mut R, f: fn(i64) -> i64 / e) -> i64 / { | e, <R as Read>::Effects } { match(read(r, 8)) { Ok(got) => f(len(got) as i64), Err(_) => 0 } }
-effect Log { log(i64) }
-fn main() -> i64 { let mut c = MemoryCursor::new([1u8, 2u8, 3u8]); let mut seen = 0; let n = handle with(&mut c, { n => log(n); n * 2 }) { log(n) => seen = n }; n * 10 + seen }

@@ -1,1 +1,0 @@
-fn main() { let q: *mut i64 = PtrMut((8 as usize)); 0 }

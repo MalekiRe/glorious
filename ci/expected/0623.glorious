@@ -1,2 +1,0 @@
-effect Reader { ask() -> &i64 }
-fn main() -> i64 { let mut x = 41; let mut y = 1; let a = handle *ask() { ask(k) => k(&x) }; let b = handle *ask() { ask(k) => k(&y) }; x = 2; a + b }

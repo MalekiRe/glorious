@@ -1,2 +1,0 @@
-fn sum_input(total: i64) -> i64 { match(read()) { Some(n) => tail sum_input(total + n), None => total } }
-  fn main() -> i64 { let total = sum_input(0); print(total); total * 2 }

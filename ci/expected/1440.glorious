@@ -1,3 +1,0 @@
-use std::vec::{Vec};
-struct S { items: Vec<i64>, n: i64 }
-fn main() -> usize { let mut s = S { items: Vec::new(), n: 0 }; Vec::push(&mut s.items, 3); Vec::push(&mut s.items, 4); let l = Vec::len(&s.items); s.n = l; match(Vec::pop(&mut s.items)) { Some(x) => x * 100 + Vec::len(&s.items) * 10 + s.n, None => 0 - 1 } }

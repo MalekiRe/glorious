@@ -1,2 +1,0 @@
-use std::vec::{Vec};
-fn main() -> usize { let mut m: Vec<[i64; 2]> = Vec::new(); m.push([1, 2]); m.len() }

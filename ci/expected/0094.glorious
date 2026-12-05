@@ -1,1 +1,0 @@
-fn main() -> (i64, i64) { let mut n = 0; let bump = { n = n + 1; n }; bump(); bump(); (bump(), n) }

@@ -1,1 +1,0 @@
-error: 2:13: in `main`: `abs` is unsafe: it can be named only in `unsafe { .. }` or in an `unsafe fn`

@@ -1,5 +1,0 @@
-trait Named { fn name(Self) -> i64 }
-trait Pet: Named { fn legs(Self) -> i64 }
-struct Dog(i64)
-impl Pet for Dog { fn legs(d: Dog) -> i64 { 4 } }
-fn main() { 0 }

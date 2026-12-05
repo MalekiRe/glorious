@@ -1,2 +1,0 @@
-fn mk() -> &mut i64 { let mut n = 0; &mut n }
-  fn main() { *mk() }

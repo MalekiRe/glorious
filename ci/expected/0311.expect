@@ -1,1 +1,0 @@
-error: `impl Show for i64` lacks the function `show`

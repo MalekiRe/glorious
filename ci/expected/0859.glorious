@@ -1,3 +1,0 @@
-mod p { pub effect Io { read() -> i64 } }
-use p::Io::nope;
-fn main() { 0 }

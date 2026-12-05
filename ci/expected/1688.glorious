@@ -1,5 +1,0 @@
-struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-fn look(t: &T) -> usize { t.name.len() }
-fn f(o: Option<T>) -> usize { match(o) { Some(t) => look(&t), None => 0 } }
-fn main() -> usize { let n = f(Some(T { name: "abcd" })); say("after"); n }

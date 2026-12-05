@@ -1,3 +1,0 @@
-pub mod a { pub fn f(n: i64) -> i64 { crate::b::g(n) } }
-pub mod b { pub fn g(n: i64) -> i64 { crate::a::f(n) } }
-fn main() -> i64 { a::f(1) }

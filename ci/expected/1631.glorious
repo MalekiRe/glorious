@@ -1,2 +1,0 @@
-use std::map;
-fn main() -> usize { let m = map::from([(3, "c"), (1, "a"), (2, "b")]); say_debug(map::keys(&m)); say_debug(map::get(&m, 2)); say_debug(map::get(&m, 9)); map::len(&m) }

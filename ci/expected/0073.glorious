@@ -1,1 +1,0 @@
-fn main() -> (Option<i64>, Option<i64>, Option<i64>) { (read(), read(), read()) }

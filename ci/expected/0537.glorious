@@ -1,3 +1,0 @@
-mod a { pub fn f() { 1 } }
-use a::nothing;
-fn main() { 0 }

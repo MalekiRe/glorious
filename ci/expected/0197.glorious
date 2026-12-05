@@ -1,3 +1,0 @@
-effect Tick { tick() }
-  fn work() -> i64 / {Tick} { tick(); tick(); 0 }
-  fn main() { let mut saved = None; { let mut count = 0; handle work() { tick(k) => count = count + 1; saved = Some(k); 0 } }(); match(saved) { Some(k) => k(()), None => 0 }; }

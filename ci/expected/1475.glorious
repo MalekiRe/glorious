@@ -1,1 +1,0 @@
-fn main() -> i64 { let s = String::from("a") + if(1 < 2) { "b" } else { "c" }; s.len() }

@@ -1,3 +1,0 @@
-effect Ask { ask() }
-  fn work() -> i64 / {Ask} { defer print(1); defer print(2); ask(); print(99); 0 }
-  fn main() -> i64 { handle work() { ask(k) => cancel(k); 7 } }

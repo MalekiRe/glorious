@@ -1,2 +1,0 @@
-struct W<T: Display>(T)
-fn main() -> usize { let w = W(5); format(&w.0).len() }

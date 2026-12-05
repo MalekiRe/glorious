@@ -1,4 +1,0 @@
-struct A(i64)
-impl Use<[0, 1]> for A {}
-fn keep<T>(t: T) -> T where T: Use<[0, *]> { t }
-fn main() -> i64 { keep(A(1)); 0 }

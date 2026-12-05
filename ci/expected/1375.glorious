@@ -1,4 +1,0 @@
-use std::vec::{Vec};
-fn all_eq<T: Eq>(xs: &Vec<T>, x: T, i: usize) -> Bool where T: Use<[0, *]> { if(i >= xs.len()) { true } else { if(xs[i] == x) { rest_eq(xs, x, i + 1) } else { false } } }
-fn rest_eq<T: Eq>(xs: &Vec<T>, x: T, i: usize) -> Bool where T: Use<[0, *]> { all_eq(xs, x, i) }
-fn main() -> i64 { if(all_eq(&Vec::from_array([3, 3, 3]), 3, 0)) { 1 } else { 0 } }

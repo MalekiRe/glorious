@@ -1,4 +1,0 @@
-use std::io::{println};
-use std::fs::{read_text, write_text};
-use std::host::{run_host};
-fn main() -> i64 { run_host({ write_text("/tmp/glorious-ns-test.txt", "names"); match(read_text("/tmp/glorious-ns-test.txt")) { Ok(t) => println(t.as_str()), Err(_) => println("?") }; 0 }) }

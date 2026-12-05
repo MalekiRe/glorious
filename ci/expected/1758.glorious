@@ -1,4 +1,0 @@
-trait Side { fn side(Self) -> i64 }
-impl<A> Side for (i64, A) { fn side(p: (i64, A)) -> i64 { 1 } }
-impl<A> Side for (A, i64) { fn side(p: (A, i64)) -> i64 { 2 } }
-fn main() -> i64 { 0 }

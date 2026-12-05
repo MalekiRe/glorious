@@ -1,2 +1,0 @@
-fn snd(p: &mut (i64, i64)) -> &mut i64 { &mut p.1 }
-fn main() -> i64 { let mut p = (1, 2); let r = snd(&mut p); *r = 9; p.0 * 10 + p.1 }

@@ -1,1 +1,0 @@
-error: 5:63: in `main`: `n` is borrowed after its value is given away, but a `Noisy` has a `drop`, which would then run once for each

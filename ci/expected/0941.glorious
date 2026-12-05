@@ -1,3 +1,0 @@
-struct NoDisplay(i64)
-struct W<T: Display>(T)
-fn main() -> i64 { let w = W(NoDisplay(1)); 0 }

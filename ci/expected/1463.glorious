@@ -1,5 +1,0 @@
-fn g(n: i64) -> Result<i64, i64> { if(n > 0) { Ok(n) } else { Err(n) } }
-fn f(n: i64) -> Result<i64, i64> { let x = try(g(n), @f); Ok(x + 1) }
-fn h(n: i64) -> Result<i64, &'static str> { ensure(n > 0, @h, { "not positive" }); Ok(n * 2) }
-fn k(o: Option<i64>) -> i64 { let x = some_or_leave(o, @k, { 0 - 1 }); x * 2 }
-fn main() -> i64 { assert_eq(&f(4), &Ok(5)); assert(k(None) == 0 - 1); match(h(0)) { Ok(_) => 0, Err(e) => say(e); 1 } + match(f(0 - 2)) { Ok(n) => n, Err(e) => e * 10 } + k(Some(4)) }

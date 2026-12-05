@@ -1,5 +1,0 @@
-trait Named { fn name(Self) -> i64 }
-impl Named for i64 { fn name(n: i64) -> i64 { n } }
-fn f<T: Named>(x: T) -> i64 { name(x) }
-fn g<T>(x: T) -> i64 where T: Named { name(x) }
-fn main() -> i64 { f(1) + g(2) }

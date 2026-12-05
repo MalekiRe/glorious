@@ -1,4 +1,0 @@
-trait Lend { type Item<'a>; fn next<'a>(&'a mut Self) -> Option<Item<'a>> }
-struct Cell(i64)
-impl Lend for Cell { type Item<'a> = &'a mut i64; fn next<'a>(c: &'a mut Cell) -> Option<&'a mut i64> { let mut x = 1; Some(&mut x) } }
-fn main() -> i64 { 1 }

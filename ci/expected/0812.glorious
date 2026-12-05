@@ -1,2 +1,0 @@
-fn bump(r: &mut i64) { *r = *r + 1 }
-fn main() -> i64 { let mut p = (1, 2); if(1 < 2) { bump(&mut p.0) }; p.0 }

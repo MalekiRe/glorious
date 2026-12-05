@@ -1,4 +1,0 @@
-mod m { pub struct P(pub i64)
- impl P { pub fn get(p: P) -> i64 { p.0 } } }
-use m::P;
-fn main() -> i64 { P::get(P(4)) }

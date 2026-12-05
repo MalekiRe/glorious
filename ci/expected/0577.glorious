@@ -1,2 +1,0 @@
-fn apply<F, A, R>(f: F, x: A) -> R where F: Fn<(A,), Output = R> { f(x) }
-fn main() -> i64 { apply({ n => n + 1 }, 4) }

@@ -1,4 +1,0 @@
-#![no_implicit_prelude]
-use prelude::{Bool, true, false, <};
-fn if<T>(c: Bool, a: fn() -> T, b: fn() -> T) -> T { { true => a(), false => b() }(c) }
-fn main() -> i64 { if(1 < 2, { 5 }, { 6 }) }

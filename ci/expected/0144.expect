@@ -1,1 +1,0 @@
-error: 1:49: in `main`: argument 1 of `double`: expected `i64`, found `({integer}, {integer})`

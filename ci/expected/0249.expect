@@ -1,1 +1,0 @@
-error: 1:13: in `main`: argument 1 of `cancel`: expected `fn(_) -> _`, found `fn() -> {integer}`

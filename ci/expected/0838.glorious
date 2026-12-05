@@ -1,2 +1,0 @@
-const B: u8 = 7;
-fn main() -> i64 { let x: u8 = 7; match(x) { B => 1, _ => 0 } }

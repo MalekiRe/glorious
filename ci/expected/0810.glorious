@@ -1,1 +1,0 @@
-fn main() -> i64 { let mut x = (4, 5); let mut y = 1; let mut keep = &y; let f = { keep = &x.0; 0 }; f(); *keep }

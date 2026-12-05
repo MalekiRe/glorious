@@ -1,1 +1,0 @@
-error: `impl Drop for T`: a `T` has to be used, so one is never destroyed, and `drop` would never run

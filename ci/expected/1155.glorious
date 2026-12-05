@@ -1,2 +1,0 @@
-fn pick(o: Option<i64>, f: fn(Option<i64>) -> i64) -> i64 { f(o) }
-fn main() -> i64 { pick(Some(3), { Some(n) => n, None => 0 }) }

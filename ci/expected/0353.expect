@@ -1,1 +1,0 @@
-error: `impl Use` for `Box`: it holds a value that can be used only once, so the most uses of a `Box` cannot be `infinity`

@@ -1,2 +1,0 @@
-effect Yield { yield(i64) -> i64 }
-  fn main() -> i64 { let mut saved = None; handle (yield(1) + 1) { yield(v, k) => saved = Some(k); 0 }; match(saved) { Some(k) => k(41), None => 0 } }

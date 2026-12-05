@@ -1,1 +1,0 @@
-error: 4:22: in `main`: `outer` is used more than once, but a value that holds a resumption can be used only once

@@ -1,1 +1,0 @@
-error: 5:63: in `main`: `t` is given away while `r` holds a reference to it

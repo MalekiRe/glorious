@@ -1,3 +1,0 @@
-use std::vec::{Vec};
-fn describe(a: Vec<i64>) -> i64 { match(a.len()) { 0 => 0, 1 => a[0], 2 => a[0] * 10 + a[1], _ => 0 - 1 } }
-fn main() -> i64 { describe(Vec::new()) + describe(Vec::from_array([7])) * 100 + describe(Vec::from_array([4, 2])) * 1000 + describe(Vec::from_array([1, 2, 3])) }

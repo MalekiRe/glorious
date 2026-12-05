@@ -1,4 +1,0 @@
-trait Tr<S> { fn f(Self) -> i64 }
-struct G<Q, S> { q: Q, s: Option<S> }
-impl<Q, S> Drop for G<Q, S> where Q: Tr<S> { fn drop(g: G<Q, S>) { () } }
-fn main() -> i64 { 0 }

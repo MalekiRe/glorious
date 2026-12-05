@@ -1,2 +1,0 @@
-use std::collections::{VecDeque};
-fn main() -> usize { let mut q = VecDeque::new(); VecDeque::push_back(&mut q, 1); VecDeque::push_back(&mut q, 2); VecDeque::push_front(&mut q, 0); let a = match(VecDeque::pop_front(&mut q)) { Some(x) => x, None => 9 }; let b = match(VecDeque::pop_back(&mut q)) { Some(x) => x, None => 9 }; a * 100 + b * 10 + VecDeque::len(&q) }

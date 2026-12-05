@@ -1,3 +1,0 @@
-use std::vec::{Vec};
-struct S { next: Vec<S>, v: i64 }
-fn main() -> i64 { let s = S { next: Vec::new(), v: 3 }; s.v }

@@ -1,1 +1,0 @@
-error: 2:31: in `main`: `x` is not a mutable variable, so it cannot be borrowed

@@ -1,3 +1,0 @@
-struct P { x: i64, y: i64 }
-fn pick<'a>(p: &'a mut P, c: Bool) -> &'a mut i64 { if(c) { let x = &mut p.x; x } else { &mut p.y } }
-fn main() -> i64 { let mut p = P { x: 1, y: 2 }; let r = pick(&mut p, true); *r = 7; p.x }

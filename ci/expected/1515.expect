@@ -1,1 +1,0 @@
-error: 1:49: `println!` is not read: there are no macros; call a function, `say(value)`, `assert(condition)`, `abort(message)`, found `println`

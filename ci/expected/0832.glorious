@@ -1,3 +1,0 @@
-pub struct W<T>(T)
-impl<T> W<T> { pub fn shown(w: &Self) -> String where T: Display { w.0.to_string() } }
-fn main() -> usize { let mut w = W(5); W::shown(&w).len() }

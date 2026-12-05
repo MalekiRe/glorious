@@ -1,1 +1,0 @@
-error: 8:106: in `main`: `f` is given away while `w`, which uses it, can still be called

@@ -1,3 +1,0 @@
-use std::vec::{Vec};
-fn find_first(xs: Vec<i64>, want: i64) -> i64 { @out { each(xs, { (x) => if(x == want) { @out(x) } else { () } }); 0 - 1 } }
-fn main() -> i64 { find_first(Vec::from_array([3, 5, 7]), 5) }

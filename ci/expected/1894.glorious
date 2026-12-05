@@ -1,4 +1,0 @@
-trait Family { type Of<T>; fn single<T>(T) -> Of<T> }
-struct Arrays
-impl Family for Arrays { type Of<T> = [T; 1]; fn single<T>(x: T) -> [T; 1] { Some(x) } }
-fn main() -> i64 { 1 }

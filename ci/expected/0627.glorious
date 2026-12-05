@@ -1,3 +1,0 @@
-effect Slot<'a> { slot() -> &'a mut i64 }
-fn bump() / {Slot} { let p = slot(); *p = *p + 1 }
-fn main() -> i64 { let mut x = 1; handle bump() { slot(k) => k(&mut x) }; x }

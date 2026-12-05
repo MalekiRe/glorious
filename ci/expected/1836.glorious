@@ -1,3 +1,0 @@
-use std::tuple::{Tuple, Count};
-fn size<T, L>(t: &T) -> i64 where T: Tuple<Nested = L>, L: Count { <L as Count>::COUNT }
-fn main() -> i64 { size(&(1, "a", 2)) * 10 + size(&()) }

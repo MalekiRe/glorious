@@ -1,1 +1,0 @@
-error: 3:22: in `main`: `k` is used more than once, but a value that holds a resumption can be used only once

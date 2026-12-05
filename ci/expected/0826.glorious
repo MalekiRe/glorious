@@ -1,4 +1,0 @@
-pub struct W<T>(T)
-impl<T> W<T> { pub fn wrap(t: T) -> Self { W(t) }
- pub fn take(w: Self) -> T { w.0 } }
-fn main() -> i64 { W::take(W::wrap(7)) }

@@ -1,1 +1,0 @@
-error: 7:20: in `main`: `v` is used more than once, but a `Ticket` can be used only once

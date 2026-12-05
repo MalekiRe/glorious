@@ -1,2 +1,0 @@
-fn first(p: &(i64, i64)) -> i64 { match(p) { (a, b) => *a * 10 + *b } }
-fn main() -> i64 { first(&(4, 2)) }

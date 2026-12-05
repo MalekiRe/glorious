@@ -1,3 +1,0 @@
-struct File(i64)
-impl Drop for File { fn drop(f: &mut File) { say(f.0) } }
-fn main() -> i64 { let mut x = Some(File(4)); let k = match(&x) { &Some(f) => f.0, &None => 0 }; k }

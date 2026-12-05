@@ -1,1 +1,0 @@
-error: 1:13: in `main`: `PtrMut` has private fields: only the prelude can build one or take one apart

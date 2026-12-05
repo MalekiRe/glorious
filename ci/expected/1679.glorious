@@ -1,4 +1,0 @@
-struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-fn make(n: &'static str) -> T { let t = T { name: n }; t }
-fn main() -> i64 { let t = make("r"); say("have"); 0 }

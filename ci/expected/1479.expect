@@ -1,1 +1,0 @@
-error: 1:24: in `f`: the result of a clause: expected `i64`, found `Result<{integer}, fn(()) -> {integer}>`. `if(c) { a }` without `else` gives `Ok(a)` or `Err(..)`: write `else { b }` for the value where the condition fails

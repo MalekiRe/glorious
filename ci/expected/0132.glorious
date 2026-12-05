@@ -1,5 +1,0 @@
-struct File(i64)
-impl Use<[1, 1]> for File {}
-fn close(File(fd): File) { host_write(fd) }
-fn run(h: fn() -> i64, f: File) -> i64 { h(); close(f); 0 }
-fn main() -> i64 { run({ 1 }, File(7)) }

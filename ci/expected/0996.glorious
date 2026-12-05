@@ -1,4 +1,0 @@
-struct D(i64)
-impl Drop for D { fn drop(d: &mut D) { host_write(d.0) } }
-effect E { give(D) }
-fn main() -> i64 { handle { give(D(4)); 1 }() { give(d, k) => k(()) } }

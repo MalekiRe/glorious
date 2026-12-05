@@ -1,1 +1,0 @@
-error: 1:64: in `main`: `p` is used while `a`, which borrows from it, is still in use

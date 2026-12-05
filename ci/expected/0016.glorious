@@ -1,9 +1,0 @@
-trait Assoc { type Out; }
-trait Act { fn act() -> i64 }
-struct A
-struct B
-impl Assoc for A { type Out = B; }
-impl Act for B { fn act() -> i64 { 7 } }
-trait Go { fn go() -> i64 }
-impl<H> Go for (H,) where H: Assoc, <H as Assoc>::Out: Act { fn go() -> i64 { <<H as Assoc>::Out as Act>::act() } }
-fn main() -> i64 { <(A,) as Go>::go() }

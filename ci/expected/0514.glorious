@@ -1,5 +1,0 @@
-mod files {
-  pub struct File(i64)
-  pub fn open(n: i64) -> File { File(n) }
-}
-fn main() { files::open(3).0 }

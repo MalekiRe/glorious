@@ -1,4 +1,0 @@
-struct Deferred(fn() -> ())
-impl Drop for Deferred { fn drop(d: &mut Deferred) { match(replace(d, Deferred({ () }))) { Deferred(f) => f() } } }
-fn deferred(f: fn() -> ()) -> Deferred { Deferred(f) }
-fn main() -> i64 { let g = deferred({ host_write(9); }); host_write(1); 2 }

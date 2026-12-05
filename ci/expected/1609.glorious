@@ -1,3 +1,0 @@
-effect Ask { ask() -> i64 }
-fn f() -> i64 / {Ask} { let a = ask(); let b = ask(); a * 10 + b }
-fn main() -> i64 { let mut n = 0; handle f() { ask(k) => n = n + 1; let r = k(n); r + 1000 } }

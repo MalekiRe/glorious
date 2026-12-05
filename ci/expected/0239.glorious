@@ -1,3 +1,0 @@
-effect Log { log(i64) }
-  fn g<e: EffectRow>(f: fn(i64) -> () / {Log | e}) / {Log | e} { f(0); handle f(1) { log(x) => print(x) } }
-  fn main() / {Log} { g({ x => log(x); }) }

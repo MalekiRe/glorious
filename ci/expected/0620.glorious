@@ -1,2 +1,0 @@
-fn f() -> for<'a> fn(&'a i64) -> i64 { { r => *r } }
-fn main() -> i64 { let mut x = 6; f()(&x) }

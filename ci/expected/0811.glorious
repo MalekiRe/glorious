@@ -1,1 +1,0 @@
-fn main() -> i64 { let mut p = (1, 2); let r = if(1 < 2) { &mut p.0 } else { &mut p.1 }; *r = 5; p.0 }

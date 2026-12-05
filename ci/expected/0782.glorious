@@ -1,3 +1,0 @@
-enum E { A(i64), B(i64) }
-fn f(e: &E, n: i64) -> i64 { match((n, 0)) { (0, _) => 0, _ => match(e) { &A(x) => *x, &B(y) => *y + 100 } } }
-fn main() -> i64 { let mut e = B(2); f(&e, 0) + f(&e, 1) }

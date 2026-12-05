@@ -1,7 +1,0 @@
-trait Access { fn writes() -> Bool }
-struct Read
-struct Write
-impl Access for Read { fn writes() -> Bool { false } }
-impl Access for Write { fn writes() -> Bool { true } }
-fn both<A: Access, B: Access>() -> Bool { if(<A as Access>::writes()) { true } else { <B as Access>::writes() } }
-fn main() -> Bool { both<Read, Write>() }

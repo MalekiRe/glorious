@@ -1,2 +1,0 @@
-fn size(x: Option<i64>) -> i64 { match(x) { Some(n) => n + 1, None => { say(1); 0 } } }
-fn main() -> i64 { size(None) }

@@ -1,1 +1,0 @@
-error: `impl Iterator for Pass`: `Iterator` leaves no type `Thing` to its implementations

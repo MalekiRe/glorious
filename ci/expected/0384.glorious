@@ -1,3 +1,0 @@
-effect St<T> { get() -> T }
-fn run<T>(g: fn() -> i64 / {St}) -> i64 / {St<T>} { g() }
-fn main() -> i64 { handle run({ get() + 1 }) { get(k) => k(4) } }

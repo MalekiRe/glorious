@@ -1,2 +1,0 @@
-fn keep<'a, T>(r: &'a i64, v: T) -> &'a i64 where T: 'a { r }
-fn main() -> i64 { let mut x = 1; let q = keep(&x, 7); *q }

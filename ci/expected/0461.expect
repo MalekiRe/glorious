@@ -1,1 +1,0 @@
-error: 2:45: in `snd`: the result of a clause: lifetime `'b` is not known to last as long as `'a`: say `'b: 'a`

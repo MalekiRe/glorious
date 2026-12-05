@@ -1,6 +1,0 @@
-Ok(3)
-Err(3)
-Ok(2)
-None
-Some("odd")
-Ok(())

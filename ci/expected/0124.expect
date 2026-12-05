@@ -1,1 +1,0 @@
-error: 8:20: in `main`: the implementation of `Twice` for `W<T>` may use a `T` more than once, but a `Ticket` can be used only once

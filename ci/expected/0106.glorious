@@ -1,1 +1,0 @@
-fn f<T, U>(a: T, b: U) -> T { a }  fn main() { f(1) }

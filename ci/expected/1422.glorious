@@ -1,4 +1,0 @@
-struct J { n: i64 }
-fn w(j: &J) -> String { to_string(&j.n) }
-fn f(pair: &(&str, J)) -> String { let n = w(&pair.1); String::from("<") + pair.0 + ">" + &n }
-fn main() -> i64 { let p = ("ab", J { n: 7 }); say(f(&p)); 0 }

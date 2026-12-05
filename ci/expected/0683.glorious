@@ -1,4 +1,0 @@
-trait From<T> { fn from(T) -> Self }
-impl From<i64> for u8 { fn from(n: i64) -> u8 { u8(n) } }
-fn conv<T, U>(x: T) -> U where U: From<T> { from(x) }
-fn main() -> i64 { let a: u8 = conv(9); int(a) }

@@ -1,6 +1,0 @@
-struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-struct I { t: T, n: i64 }
-struct O { i: I, k: i64 }
-fn eat(t: T) -> i64 { 1 }
-fn main() -> i64 { let o = O { i: I { t: T { name: "t" }, n: 4 }, k: 9 }; let a = o.k; let b = eat(o.i.t); say("mid"); a + b }

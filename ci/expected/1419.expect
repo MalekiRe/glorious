@@ -1,1 +1,0 @@
-error: 2:37: in `area`: the clauses of this callable do not cover every case: not `Some(Square(_))`

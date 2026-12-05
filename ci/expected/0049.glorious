@@ -1,1 +1,0 @@
-fn main() -> i64 { match(None) { Some(x) => x + 1, None => 0 } }

@@ -1,1 +1,0 @@
-error: 4:43: in `main`: `overwrite` is unsafe: what the reference pointed to is neither given back nor destroyed. It can be named only in `unsafe { .. }` or in an `unsafe fn`; `replace` gives what was there back

@@ -1,2 +1,0 @@
-struct W<T = i64, U>(T, U)
-fn main() { 0 }

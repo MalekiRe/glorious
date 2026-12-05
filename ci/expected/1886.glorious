@@ -1,4 +1,0 @@
-struct Button { press: fn(i64) -> i64 }
-struct Other { n: i64 }
-impl Other { fn press(o: &Other, k: i64) -> i64 { o.n + k } }
-fn main() -> i64 { let b = Button { press: { n => n + 1 } }; b.press(4) }

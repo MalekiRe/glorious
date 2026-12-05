@@ -1,3 +1,0 @@
-pub mod a { pub struct W(pub i64) pub fn w(n: i64) -> W { W(n) } coerce w; pub fn take(x: W) -> i64 { x.0 } pub fn inside() -> i64 { take(3) } }
-use a::w;
-fn main() -> i64 { a::inside() + a::take(4) }

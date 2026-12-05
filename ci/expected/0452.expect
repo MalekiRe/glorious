@@ -1,1 +1,0 @@
-error: 2:20: in `main`: `a` could be used after its block has ended: it is borrowed for `'static`, and no variable lasts that long

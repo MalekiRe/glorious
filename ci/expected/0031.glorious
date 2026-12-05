@@ -1,7 +1,0 @@
-fn zero<T>(_: T) -> i64 { 0 }
-    fn main() -> i64 {
-      let n = 3;
-      let r = if(2 < 1) { n };
-      let r2 = match(2 < 1) { Ok(_) => r, Err(_) => Err(zero) };
-      r2 else { n + 1 }
-    }

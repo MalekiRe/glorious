@@ -1,1 +1,0 @@
-error: `main` performs effects that nothing handles: {B, A}

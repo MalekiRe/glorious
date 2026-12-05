@@ -1,3 +1,0 @@
-trait Plain {}
-unsafe impl Plain for i64 {}
-fn main() { 0 }

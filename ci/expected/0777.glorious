@@ -1,4 +1,0 @@
-effect Ask { ask() -> i64 }
-enum Job { Idle, Waiting(fn(i64) -> i64, i64) }
-fn peek(j: &Job) -> i64 { match(j) { &Waiting(_, n) => *n, &Idle => 0 } }
-fn main() -> i64 { let mut j = Idle; let a = peek(&j); j = Waiting({ x => x + 1 }, 7); a + peek(&j) }

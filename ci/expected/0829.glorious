@@ -1,5 +1,0 @@
-mod m { pub struct P(pub i64)
- impl P { pub fn get(p: P) -> i64 { p.0 }
- fn hidden(p: P) -> i64 { 0 } }
- pub fn inside() -> i64 { P::hidden(P(1)) } }
-fn main() -> i64 { m::P::get(m::P(4)) + m::inside() }

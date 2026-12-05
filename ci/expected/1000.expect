@@ -1,1 +1,0 @@
-error: 2:57: in `main`: argument 1 of `f`: expected `Ptr<i64>`, found `PtrMut<i64>`

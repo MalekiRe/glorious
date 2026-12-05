@@ -1,1 +1,0 @@
-error: 5:25: in `of`: which implementation of `Kind` this is, is not known here: `Wrap<T>` may turn out to be a type that another implementation of `Kind` is for. Say it of the type, `where .. : Kind`

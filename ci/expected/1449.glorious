@@ -1,5 +1,0 @@
-use std::vec::{Vec};
-struct Counter { n: i64, log: Vec<i64> }
-impl Counter { fn tick(c: &mut Self) -> i64 { c.n = c.n + 1; Vec::push(&mut c.log, c.n); c.n } }
-struct App { counter: Counter, name: &'static str }
-fn main() -> i64 { let mut app = App { counter: Counter { n: 0, log: Vec::new() }, name: "x" }; let a = Counter::tick(&mut app.counter); let b = Counter::tick(&mut app.counter); a + b * 10 + app.counter.n * 100 + app.counter.log.len() as i64 * 1000 }

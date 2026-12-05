@@ -1,4 +1,0 @@
-trait Shape { fn sides() -> i64; fn twice() -> i64 { Self::sides() * 2 } }
-struct Tri
-impl Shape for Tri { fn sides() -> i64 { 3 } }
-fn main() -> i64 { <Tri as Shape>::twice() }

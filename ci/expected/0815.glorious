@@ -1,3 +1,0 @@
-fn eqq(a: i64, b: i64) -> i64 { a - b }
-infix 4 eqq;
-fn main() { 1 eqq 2 eqq 3 }

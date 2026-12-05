@@ -1,2 +1,0 @@
-use std::set;
-fn main() -> usize { let a = set::from([3, 1, 2, 3]); let b = set::from([2, 3, 4]); say_debug(set::to_vec(&set::union(a.clone(), b.clone()))); say_debug(set::to_vec(&set::intersection(a.clone(), b))); set::len(&a) }

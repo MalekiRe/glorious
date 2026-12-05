@@ -1,1 +1,0 @@
-fn main() -> i64 { say(bit_and(12, 10)); say(bit_or(12, 10)); say(bit_xor(-1, 5)); say(shl(1i64, 62)); say(shr(-9, 1)); say(shl(1u8, 7)); say(bit_xor(255u8, 15u8)); say(shr(340282366920938463463374607431768211455u128, 127)); say(shl(3u128, 126)); 0 }

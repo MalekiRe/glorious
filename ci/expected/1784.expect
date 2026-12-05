@@ -1,1 +1,0 @@
-error: 4:20: in `main`: `f` is a function of more than one trait here, `A` and `B`: say which, `A::f(..)` or `<T as B>::f(..)`, or call it on a value, `x.f(..)`

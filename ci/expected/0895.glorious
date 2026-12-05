@@ -1,1 +1,0 @@
-fn main() { let f = fn(a: i64) -> Bool { a + 1 }; 0 }

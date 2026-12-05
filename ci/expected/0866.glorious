@@ -1,2 +1,0 @@
-use prelude::if as when;
-fn main() -> i64 { when(1 < 2) { 5 } else { 6 } }

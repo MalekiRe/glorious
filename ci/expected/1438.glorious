@@ -1,4 +1,0 @@
-struct I { n: i64, m: i64 }
-struct O { inner: I, k: i64 }
-fn bump(r: &mut i64) -> i64 { *r = *r + 1; *r }
-fn main() -> i64 { let mut o = O { inner: I { n: 0, m: 5 }, k: 7 }; let x = bump(&mut o.inner.n) + o.inner.n * 10 + o.inner.m * 100 + o.k * 1000; x + o.inner.n * 10000 }

@@ -1,1 +1,0 @@
-error: 1:50: in `main`: `b` could be used after its block has ended: `p`, which outlives the scope, could hold it

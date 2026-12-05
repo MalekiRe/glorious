@@ -1,6 +1,0 @@
-use std::vec::{Vec};
-struct App { systems: Vec<i64> }
-fn new_app() -> App { App { systems: Vec::new() } }
-fn add_system(app: App, s: i64) -> App { let mut app = app; app.systems.push(s); app }
-fn build(app: App) -> usize { app.systems.len() }
-fn main() -> usize { new_app().add_system(1).add_system(2).add_system(3).build() }

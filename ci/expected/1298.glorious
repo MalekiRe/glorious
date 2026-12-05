@@ -1,2 +1,0 @@
-fn f<e: EffectRow>(g: fn() -> i64 / e) -> i64 / {} { g() }
-fn main() -> i64 { f({ 1 }) }

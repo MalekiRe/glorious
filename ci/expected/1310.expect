@@ -1,1 +1,0 @@
-error: 6:20: in `main`: `Opaque` does not implement `Ord`

@@ -1,1 +1,0 @@
-enum Wrap<T> { Wrap(T) }  fn main() -> (Wrap<i64>, Wrap<(i64, i64)>) { (Wrap(1), Wrap((1, 2))) }

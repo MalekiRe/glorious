@@ -1,2 +1,0 @@
-enum E { A(i64), B(i64) }
-fn main() { let mut e = A(1); let p = &mut e.0; *p }

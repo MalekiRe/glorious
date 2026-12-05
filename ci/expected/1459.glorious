@@ -1,3 +1,0 @@
-enum Shape { Dot, Line(i64) }
-fn size(s: &Shape) -> i64 { match(s) { Dot => 0, Line(n) => n } }
-fn main() -> i64 { size(&Line(3)) }

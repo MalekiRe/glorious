@@ -1,5 +1,0 @@
-mod a { pub fn f() -> i64 { 1 } }
-use a::f;
-use a::*;
-use a::f;
-fn main() -> i64 { f() }

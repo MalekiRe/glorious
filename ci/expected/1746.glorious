@@ -1,3 +1,0 @@
-trait Twin { fn pick(Self, Bool) -> i64 }
-impl Twin for (i64, i64) { fn pick(p: (i64, i64), first: Bool) -> i64 { if(first) { p.0 } else { p.1 } } }
-fn main() -> i64 { pick((3, 4), false) }

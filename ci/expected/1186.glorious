@@ -1,4 +1,0 @@
-struct Ticket(i64);
-impl Use<[1, 1]> for Ticket {}
-fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
-fn main() -> i64 { let mut a = Some(Ticket(1)); defer { match(replace(&mut a, None)) { Some(t) => redeem(t), None => 0 }; } let mut b = Some(Ticket(20)); defer { match(replace(&mut b, None)) { Some(t) => redeem(t), None => 0 }; } swap(&mut a, &mut b); match(replace(&mut a, None)) { Some(t) => redeem(t), None => 0 } }

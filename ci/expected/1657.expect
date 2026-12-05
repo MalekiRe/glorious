@@ -1,1 +1,0 @@
-error: 2:71: in `main`: `c.n` is read while `slot` holds a `&mut` reference to it

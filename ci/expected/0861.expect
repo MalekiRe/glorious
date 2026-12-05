@@ -1,1 +1,0 @@
-error: 5:22: in `main`: `get` is two things here, `p::get` and `q::get`: say which with its module

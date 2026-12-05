@@ -1,2 +1,0 @@
-fn pick(n: i64) -> i64 { if(n == 1) { 10 } or { if(n == 2) { 20 } } or { if(n == 3) { 30 } } else { 40 } }
-fn main() -> i64 { pick(1) + pick(2) + pick(3) + pick(4) }

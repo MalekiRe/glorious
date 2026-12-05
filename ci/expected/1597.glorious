@@ -1,3 +1,0 @@
-use std::vec::{Vec};
-struct P { a: Vec<i64>, b: Vec<i64> }
-fn main() -> usize { let p = P { a: Vec::from_array([1, 2]), b: Vec::from_array([3]) }; let x = p.a; let y = p.b; len(x) * 10 + len(y) }

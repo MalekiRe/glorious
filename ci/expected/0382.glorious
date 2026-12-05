@@ -1,3 +1,0 @@
-effect Log { log(i64) }
-fn run(g: fn() -> i64 / {Log}) -> i64 / {Log} { g() }
-fn main() -> i64 { handle run({ log(1); 5 }) { log(v) => print(v) } }

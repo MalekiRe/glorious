@@ -1,3 +1,0 @@
-struct P { x: i64, y: i64 }
-fn gx(p: &mut P) -> &mut i64 { match(p) { &mut P { x, y } => x } }
-fn main() -> i64 { let mut p = P { x: 1, y: 2 }; let r = gx(&mut p); *r = 7; p.x }

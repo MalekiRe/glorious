@@ -1,3 +1,0 @@
-struct P { x: i64, y: i64 }
-fn f(g) -> i64 { g().x }
-fn main() -> i64 { f({ P { x: 5, y: 6 } }) }

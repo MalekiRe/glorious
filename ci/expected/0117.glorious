@@ -1,1 +1,0 @@
-enum Wrap { Wrap(v) }  fn main() { (Wrap(1), Wrap((1, 2))) }

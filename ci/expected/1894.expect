@@ -1,1 +1,0 @@
-error: 3:78: in `Family::single@Arrays`: the result of a clause: expected `[T; 1]`, found `Result<T, ()>`

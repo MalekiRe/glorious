@@ -1,5 +1,0 @@
-trait Iter { type Item; fn next(&mut Self) -> Option<Item> }
-struct Count(i64)
-impl Iter for Count { type Item = i64; fn next(c: &mut Count) -> Option<i64> { let n = (*c).0; match(n < 3) { Ok(_) => (*c).0 = n + 1; Some(n), Err(_) => None } } }
-fn total<T, U>(it: &mut T, acc: U) -> U where T: Iter, U: Add { match(next(it)) { Some(n) => total(it, acc + n), None => acc } }
-fn main() -> i64 { let mut c = Count(0); total(&mut c, 10) }

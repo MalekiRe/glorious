@@ -1,2 +1,0 @@
-struct Point(i64, i64)
-fn main() -> i64 { let mut p = Point(1, 2); p.1 = 8; match(p) { Point(a, b) => a + b } }

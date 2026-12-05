@@ -1,4 +1,0 @@
-trait View { type Part<'a>; fn part<'a>(&'a Self) -> Part<'a> }
-struct Pair(i64, String)
-impl View for Pair { type Part<'a> = &'a String; fn part<'a>(p: &'a Pair) -> &'a String { (*p).0 } }
-fn main() -> i64 { 1 }

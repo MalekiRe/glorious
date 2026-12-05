@@ -1,3 +1,0 @@
-struct C { n: i64, m: i64 }
-fn bad() -> &mut i64 { let mut c = C { n: 1, m: 2 }; &mut c.n }
-fn main() -> i64 { *bad() }

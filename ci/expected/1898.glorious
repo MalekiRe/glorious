@@ -1,4 +1,0 @@
-trait Lend { type Item<'a>; fn next<'a>(&'a mut Self) -> Option<Item<'a>> }
-struct Cell(i64)
-impl Lend for Cell { type Item<'a> = &'a mut i64; fn next(c: &mut Cell) -> Option<&mut i64> { Some(&mut (*c).0) } }
-fn main() -> i64 { let mut c = Cell(1); match(next(&mut c)) { Some(r) => *r = 5, None => () }; c.0 }

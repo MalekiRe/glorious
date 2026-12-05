@@ -1,9 +1,0 @@
-use std::vec::{Vec};
-use std::thread::{scope, Scope, Threads, join};
-fn main() -> i64 {
-    scope(fn(s: &Scope) -> i64 / {Threads} {
-        let v = Vec::from_array([1, 2]);
-        let h = s.spawn({ let mut w = v; w.push(3); w.len() as i64 });
-        join(h)
-    })
-}

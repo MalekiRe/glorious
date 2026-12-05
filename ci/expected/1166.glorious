@@ -1,4 +1,0 @@
-effect Yield { yield(i64) }
-fn gen() / {Yield} { yield(1); yield(2); () }
-fn find<T, U, V, e: EffectRow>(generator: fn() -> T / {Yield | e}, wanted: fn(i64) -> Result<U, V> / {| e}) -> Option<i64> / {| e} { handle generator() { _ => None, yield(value, k) => if(wanted(value)) { cancel(k); Some(value) } else { k(()) } } }
-fn main() -> Option<i64> { find({ gen() }, { x => x > 1 }) }

@@ -1,8 +1,0 @@
-use alloc::vec::{Vec};
-use core::iter::{fold};
-fn main() -> i64 {
-    let mut v = Vec::new();
-    Vec::push(&mut v, 3); Vec::push(&mut v, 4); Vec::push(&mut v, 5);
-    let s = Vec::as_slice(&v);
-    let mut it = s.iter();
-    fold(&mut it, 0, { (acc, r) => acc + *r }) }

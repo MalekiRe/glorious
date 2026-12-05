@@ -1,7 +1,0 @@
-use std::vec::{Vec};
-struct Ticket(i64);
-impl Use<[1, 1]> for Ticket {}
-fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
-fn finish(v: Vec<Ticket>) { let mut v = v; match(v.pop()) { Some(t) => discard(redeem(t)); finish(v), None => match(v.finish_empty()) { Ok(_) => (), Err(rest) => finish(rest) } } }
-fn take_all(v: Vec<Ticket>) -> i64 { finish(v); 0 }
-fn main() -> i64 { let v = Vec::from_array([Ticket(1)]); take_all(v) + take_all(v) }

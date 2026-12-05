@@ -1,2 +1,0 @@
-use std::vec::{Vec};
-fn main() -> i64 { let mut a = Vec::from_array([10, 20, 30]); say_debug(&a); say(a.len()); say(a[1]); let mut b = clone(&a); b.push(40); say_debug(&b); say_debug(&a); say_debug([1.5; 3]); say_debug(b"hi"); a[0] + b[3] }

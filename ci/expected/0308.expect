@@ -1,1 +1,0 @@
-error: 4:81: in `Show::show@Maybe`: `T` is not known to implement `Show`: add `where T: Show` to the implementation

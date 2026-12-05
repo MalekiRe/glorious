@@ -1,1 +1,0 @@
-error: 8:20: in `main`: `f` is used more than once, but a `Ticket` can be used only once

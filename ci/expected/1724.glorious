@@ -1,5 +1,0 @@
-trait Access { fn writes() -> Bool }
-struct Read
-impl Access for Read { fn writes() -> Bool { false } }
-fn one<A: Access>() -> Bool { <A as Access>::writes() }
-fn main() -> Bool { one() }

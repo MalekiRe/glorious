@@ -1,1 +1,0 @@
-error: `impl Container for Ints` does not say what `Item` is: write `type Item = ..;`

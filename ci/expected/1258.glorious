@@ -1,6 +1,0 @@
-struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
-fn eat(n: Noisy) -> i64 { 5 }
-struct Pair(Noisy, i64);
-fn take(p: Pair) -> i64 { match(p) { Pair(n, v) => eat(n) + v } }
-fn main() -> i64 { let mut p = Pair(Noisy(1), 2); if(2 < 1) { take(p) } else { 0 } }

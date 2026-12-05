@@ -1,1 +1,0 @@
-effect Fail { fail(i64) -> ! }  fn risky() / {Fail} { fail(1) }  fn main() / {Fail} { risky() }

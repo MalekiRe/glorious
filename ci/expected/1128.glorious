@@ -1,5 +1,0 @@
-struct Ticket(i64);
-impl Use<[1, 1]> for Ticket {}
-fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
-fn f(t: Ticket, c: Bool) -> i64 { @out { if(c) { @out(0) } else { () }; redeem(t) } }
-fn main() -> i64 { f(Ticket(1), true) }

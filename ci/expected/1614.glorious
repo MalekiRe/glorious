@@ -1,1 +1,0 @@
-fn main() -> i64 { let mut i = 0; let mut s = 0; while({ i < 5 }) { i = i + 1; if(i % 2 == 0) { s = s + i * 10 } else { s = s + i } }; s }

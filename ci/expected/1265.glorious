@@ -1,4 +1,0 @@
-use std::generator::*;
-use core::iter::{collect, take};
-fn count_from(n: i64) -> i64 / {Yield<i64, ()>} { yield(n); tail count_from(n + 1) }
-fn main() -> i64 { say_debug(collect(&mut take(iterate(generator({ count_from(10) })), 4))); 0 }

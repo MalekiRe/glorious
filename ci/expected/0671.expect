@@ -1,1 +1,0 @@
-error: in `describe`: `T` is not said to have `Named`: write `T: Named`

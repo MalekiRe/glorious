@@ -1,1 +1,0 @@
-error: 2:60: in `main`: calling operation `give` may assign or borrow `x` while `p` holds a `&mut` reference to it

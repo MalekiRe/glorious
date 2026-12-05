@@ -1,2 +1,0 @@
-struct W<T = i64>(T)
-fn main() -> i64 { let w: W = W(3); w.0 }

@@ -1,3 +1,0 @@
-struct P<A, B = A>(A, B)
-fn f(p: P<i64>) -> i64 { p.0 + p.1 }
-fn main() -> i64 { f(P(1, 2)) }

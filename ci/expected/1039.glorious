@@ -1,2 +1,0 @@
-fn pure_only<e: EffectRow>(g: fn() -> i64 / e) -> i64 { 3 }
-fn main() -> i64 { pure_only({ 4 }) }

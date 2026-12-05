@@ -1,3 +1,0 @@
-struct V(for<'a> fn(&'a i64) -> i64)
-fn run(v: V) -> i64 { match(v) { V(f) => let mut x = 4; let mut y = 6; f(&x) + f(&y) } }
-fn main() -> i64 { run(V({ r => *r + 1 })) }

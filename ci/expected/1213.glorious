@@ -1,4 +1,0 @@
-struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
-fn eat(n: Noisy) -> i64 { 5 }
-fn main() -> i64 { let (a, k) = (Noisy(3), 4); if(k > 9) { eat(a) } else { k } }

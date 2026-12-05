@@ -1,3 +1,0 @@
-fn run<F>(f: F) -> i64 where F: Fn<(), Output = i64, Effects = {}> { f() }
-effect Ask { ask() -> i64 }
-fn main() { handle run({ ask() }) { ask(k) => k(1) } }

@@ -1,2 +1,0 @@
-fn with<F>(body: F) -> i64 where F: Fn<(&mut i64,)> { let mut n = 0; body(&mut n); n }
-  fn main() -> i64 { with({ p => *p = 5; }) }

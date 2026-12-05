@@ -1,1 +1,0 @@
-fn main() -> i64 { match((Ok(1), Err(2))) { (Ok(a), Ok(b)) => a + b, (Ok(a), Err(b)) => a - b, _ => 0 } }

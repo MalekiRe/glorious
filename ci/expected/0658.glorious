@@ -1,1 +1,0 @@
-fn main() -> i64 { say(sqrt(2.0)); say(sqrt(16.0)); say(floor(-2.5)); say(ceil(-2.5)); say(trunc(-2.5)); say(round(2.5)); say(round(3.5)); say(abs(-1.25)); say(sqrt(2.0f32)); say(sqrt(-1.0)); say(1e30 * 1e30 * 1e30 * 1e300); int(9223372036854775807i128) + int(0u64) }

@@ -1,1 +1,0 @@
-fn main() -> i64 { let mut x = 1; let p = &mut x; let mut y = *p; y = y + 1; *p = y; x + 0 }

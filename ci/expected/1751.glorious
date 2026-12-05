@@ -1,4 +1,0 @@
-trait SameTy { const VALUE: i64; }
-impl<A, B> SameTy for (A, B) { const VALUE: i64 = 0; }
-impl<A> SameTy for (A, A) { const VALUE: i64 = 1; }
-fn main() -> i64 { <(i64, i64) as SameTy>::VALUE * 100 + <(i64, String) as SameTy>::VALUE * 10 + <(String, String) as SameTy>::VALUE }

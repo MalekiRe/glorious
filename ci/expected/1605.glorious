@@ -1,3 +1,0 @@
-effect State { get() -> i64, put(i64) }
-fn count(n: i64) -> i64 / {State} { if(n == 0) { get() } else { put(get() + n); count(n - 1) } }
-fn main() -> i64 { let mut s = 100; handle count(4) { get(k) => k(s), put(v, k) => s = v; k(()) } }

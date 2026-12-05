@@ -1,2 +1,0 @@
-fn compose<T, U, V, e: EffectRow>(f: fn(T) -> U / {| e}, g: fn(V) -> T / {| e}) -> fn(V) -> U / {| e} { { x => f(g(x)) } }
-  fn main() -> i64 { @out { let h = compose({ v => @out(v + 1) }, { v => v * 2 }); h(5); 0 } }

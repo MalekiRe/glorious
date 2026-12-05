@@ -1,2 +1,0 @@
-struct W<T>(T) where T: Display;
-fn main() -> i64 { W(3).0 }

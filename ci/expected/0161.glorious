@@ -1,3 +1,0 @@
-struct Pair<A, B>(first: A, second: B)
-  fn swap<T, U>(p: Pair<T, U>) -> Pair<U, T> { let Pair(a, b) = p; Pair(b, a) }
-  fn main() -> Pair<(i64, i64), i64> { swap(Pair(1, (2, 3))) }

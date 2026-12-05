@@ -1,1 +1,0 @@
-error: 1:28: in `f`: argument 2 of `+`: expected `i8`, found `u8`

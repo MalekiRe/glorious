@@ -14,25 +14,27 @@
 #             checks of `Glorious/Checks.lean`
 #   errors    the error cases, `ci/errcases` (`ci/expect.sh`, each compiled
 #             from nothing; `ERRCASES` names another directory)
-#   expect    programs and what each writes, `ci/expected` (`ci/expect.sh`;
-#             `EXPECTCASES` names another directory)
+#   conformance  the conformance suite (`conformance/run.sh`): every case
+#             passes or is a known failure its README lists; `CHAPTERS`
+#             names chapters (`01-authority.cases ...`) to run alone
 #   native    every test program built natively gives what the interpreter
 #             gives (`vm/check-native.sh --one` on each)
 #   memory    under AddressSanitizer, no program reads or writes memory it
 #             should not, and none leaves any unreached (`vm/check-memory.sh
 #             --one` on each)
 #   backends  `vm/check-backends.sh`: the VM, and built ahead of time
-#   examples  `ci/examples.sh`: the examples and covey's programs that say
-#             what they give
+#   examples  `ci/examples.sh`: the examples, covey's programs and
+#             `ci/examples`'s that say what they give, by `glorious run`
 #   fleet     `covey/fleet.glorious` compiled from nothing and run: ends `0`
 #   tools     the language server's and glorious-build's tests, and the
 #             layout engine's (`ci/doccheck.sh`)
 #   bench     `bench/run.sh` and `bench/compile.sh` (its budgets): reported,
 #             never failing
 #
-# What is known to differ, and why, is in `ci/known.txt`: errors, expect,
-# native and memory report it and do not fail for it (`ci/known.sh`).
-# `SHARD=K/N` (native, memory): only every Nth test program from the Kth,
+# What is known to differ, and why, is in `ci/known.txt`: errors, native
+# and memory report it and do not fail for it (`ci/known.sh`).
+# `SHARD=K/N` (native, memory; conformance by chapter): only every Nth test
+# program (chapter) from the Kth,
 # for running one step on several machines; `CASES=DIR`: the test programs
 # a `glorious cases DIR` wrote before, not written again. `JOBS`: programs at a time
 # (default: as many as there are cores). Needs Lean's `lake` (build), Rust's
@@ -46,7 +48,7 @@ G=$root/.lake/build/bin/glorious
 VM=$root/vm/target/release/glorious-vm
 LOGS=${LOGS:-$(mktemp -d "${TMPDIR:-/tmp}/glorious-verify.XXXXXX")}
 mkdir -p "$LOGS"
-all="build selftest errors expect native memory backends examples fleet tools bench"
+all="build selftest errors conformance native memory backends examples fleet tools bench"
 
 # What a step says goes to the terminal (descriptor 3); the rest to its log.
 say() { echo "$*" >&3; }
@@ -101,20 +103,34 @@ step_selftest() {
     [ "$rc" -eq 0 ]
 }
 
-# `cases DIR`: `ci/expect.sh` on DIR.
-cases() {
-    sh ci/expect.sh "$1"
+step_errors() {
+    built || return 1
+    GLORIOUS_FRESH=1 sh ci/expect.sh "${ERRCASES:-ci/errcases}"
     rc=$?
     say "$(grep -m 1 '^[0-9]* cases, ' "$log" || echo "no summary (exit $rc)")"
     [ "$rc" -eq 0 ]
 }
-step_errors() {
+
+step_conformance() {
     built || return 1
-    GLORIOUS_FRESH=1 cases "${ERRCASES:-ci/errcases}"
-}
-step_expect() {
-    built || return 1
-    cases "${EXPECTCASES:-ci/expected}"
+    if [ -n "${CHAPTERS:-}" ]; then
+        # shellcheck disable=SC2086
+        set -- $CHAPTERS
+    else
+        # (A shard: every Nth chapter from the Kth.)
+        k=${SHARD:-1/1}
+        n=${k#*/}
+        k=${k%/*}
+        # shellcheck disable=SC2046
+        set -- $(printf '%s\n' conformance/*.cases | awk -v k="$k" -v n="$n" '(NR - 1) % n == k - 1')
+    fi
+    [ $# -gt 0 ] || { say "no chapters"; return 1; }
+    bash conformance/run.sh -P "${JOBS:-$(nproc)}" "$@"
+    rc=$?
+    # (`total CASES PASSED FAILED KNOWN`.)
+    line=$(awk '$1 == "total" { printf "%d cases: %d passed, %d failed, %d known failures", $2, $3, $4, $5 }' "$log")
+    say "${line:-no summary (exit $rc)} in $# chapters${SHARD:+ (shard $SHARD)}"
+    [ "$rc" -eq 0 ]
 }
 
 # `key FILE`: how `ci/known.txt` names a test program: by its text.

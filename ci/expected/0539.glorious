@@ -1,2 +1,0 @@
-mod a { pub fn print(n: i64) -> i64 { n + 1 } pub fn g() -> i64 { print(1) } }
-fn main() -> i64 { a::g() }

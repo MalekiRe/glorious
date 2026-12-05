@@ -1,1 +1,0 @@
-fn main() -> usize { let mut s = String::new(); s.push_str("ab"); s.push('c'); say(s.as_str()); s.len() }

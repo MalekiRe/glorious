@@ -1,3 +1,0 @@
-effect Diag { say(i64) }
-fn log(x: i64) / Diag { say(x); }
-fn main() -> i64 { handle { log(3); 0 }() { say(v, k) => v } }

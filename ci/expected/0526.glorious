@@ -1,8 +1,0 @@
-mod show {
-  pub trait Show { fn show(Self) -> i64 }
-}
-mod pt {
-  pub struct P(pub i64)
-}
-impl show::Show for pt::P { fn show(pt::P(n): pt::P) -> i64 { n } }
-fn main() -> i64 { show::show(pt::P(2)) }

@@ -1,4 +1,0 @@
-use std::vec::{Vec};
-struct Item { qty: i64 }
-fn bump(items: &mut Vec<Item>) { items[1].qty = items[1].qty + 4 }
-fn main() -> i64 { let mut v = Vec::from_array([Item { qty: 1 }, Item { qty: 2 }]); bump(&mut v); v[0].qty = 10; v[0].qty + v[1].qty }

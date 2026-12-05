@@ -1,1 +1,0 @@
-error: 2:31: in `main`: the operation `stop` does not return, so its performer is gone before an arm runs: what it is given cannot borrow

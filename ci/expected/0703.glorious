@@ -1,3 +1,0 @@
-use std::vec::{Vec};
-fn sum(a: Vec<i64>) -> i64 { fold(a, 0, fn(acc, x) { acc + x }) }
-fn main() -> i64 { let mut a: Vec<i64> = Vec::new(); a.push(4); a.push(5); say_debug(match(a.get(1)) { Some(x) => Some(*x), None => None }); say_debug(match(a.get(2)) { Some(x) => Some(*x), None => None }); match(a.pop()) { Some(last) => sum(a) * 10 + last, None => 0 } }

@@ -1,5 +1,0 @@
-use std::vec::{Vec};
-struct Bag<T> { items: Vec<T> }
-fn empty<T>(seed: i64) -> Bag<T> { Bag { items: Vec::new() } }
-fn widen<T, U>(bag: Bag<T>) -> usize { len(bag.items) }
-fn main() -> usize { let b: Bag<i64> = empty(0); b.widen<i64, String>() + 3 }

@@ -1,2 +1,0 @@
-extern "C" { fn strlen(s: *const u8) -> usize; fn malloc(n: usize) -> *mut u8; fn free(p: *mut u8); }
-fn main() -> i64 { unsafe { let p = malloc(8usize); ptr_write(ptr_mut_address(p), 8, 65); ptr_write(ptr_mut_address(p) + 1usize, 8, 0); let n = strlen(ptr_const(p)); free(p); say(n); 0 } }

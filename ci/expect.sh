@@ -1,8 +1,7 @@
 #!/bin/sh
 # Programs and what running each should give: every `NAME.glorious` in DIR
-# with a `NAME.expect` beside it is run (`glorious run`, from DIR, given the
-# numbers in `NAME.in` if there is one, nothing on its standard input,
-# `TIMEOUT` seconds, default 60) and what it writes compared
+# with a `NAME.expect` beside it is run (`glorious run`, from DIR, nothing on
+# its input, `TIMEOUT` seconds, default 60) and what it writes compared
 # with the expected text. Both are read the same way first: lines starting
 # `Wall` dropped, the program's path before a message (`NAME.glorious: `)
 # and an `error: ` at the start of a line taken away, `the program went
@@ -44,10 +43,7 @@ if [ "${1:-}" = "--one" ]; then
     f=$2
     dir=$(dirname "$f")
     name=$(basename "$f")
-    input=
-    if [ -e "${f%.glorious}.in" ]; then input=$(cat "${f%.glorious}.in"); fi
-    # shellcheck disable=SC2086
-    got=$(cd "$dir" && timeout "${TIMEOUT:-60}" "$G" run "$name" $input < /dev/null 2>&1 | normalize "$f" "$name")
+    got=$(cd "$dir" && timeout "${TIMEOUT:-60}" "$G" run "$name" < /dev/null 2>&1 | normalize "$f" "$name")
     want=$(normalize "$f" "$name" < "${f%.glorious}.expect")
     rel=${f#"$root"/}
     if [ "$got" != "$want" ]; then

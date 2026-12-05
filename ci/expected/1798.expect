@@ -1,1 +1,0 @@
-error: in `f`: an array pattern with `..` is a whole clause's pattern, `[first, ..rest] => ..`: it is not read inside another pattern, nor where a function's parameters are

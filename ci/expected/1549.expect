@@ -1,3 +1,0 @@
-error: `impl Make for A`: `type Out = _;`: an implementation says what each type it gives is: write it, `type Out = ..;`
-error: `impl Wrap<S> for B`: `type Out = _;`: an implementation says what each type it gives is: write it, `type Out = ..;`
-error: `impl Shout<S> for C`: `type Out = _;`: an implementation says what each type it gives is: write it, `type Out = ..;`

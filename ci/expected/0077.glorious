@@ -1,1 +1,0 @@
-fn main() -> i64 { loop { let x = read() else { break(0) }; print(x * x) } }

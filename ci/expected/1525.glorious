@@ -1,9 +1,0 @@
-trait Describe { fn describe(&Self) -> i64 }
-trait Num { fn num(&Self) -> i64 }
-struct P { a: i64 }
-impl Num for i64 { fn num(x: &i64) -> i64 { *x } }
-impl Num for P { fn num(x: &P) -> i64 { x.a } }
-impl<T: Num> Describe for T { fn describe(x: &T) -> i64 { num(x) } }
-impl Describe for i64 { fn describe(x: &i64) -> i64 { 1000 } }
-fn via<T: Num>(t: &T) -> i64 where T: Describe { describe(t) }
-fn main() -> i64 { describe(&5) + describe(&P { a: 7 }) + via(&5) * 10000 + via(&P { a: 3 }) * 100000 }

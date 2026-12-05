@@ -1,2 +1,0 @@
-fn maybe<'e, E, A, B>(c: Bool, a: A, b: B) -> i64 where E: Environment<'e>, A: RunsIn<E, (), Output = i64>, B: RunsIn<E, (), Output = i64> { match(c) { Ok(_) => a(), Err(_) => 0 } }
-fn main() -> i64 { maybe(1 < 2, { 1 }, { 2 }) }

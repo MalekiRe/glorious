@@ -1,1 +1,0 @@
-error: in `Twice`: operation `both`: a resumption is used at most once, so write `[0, 1]` or `[1, 1]`

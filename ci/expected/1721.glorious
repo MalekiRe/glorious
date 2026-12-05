@@ -1,4 +1,0 @@
-struct P(i64)
-struct V(i64)
-fn apply(f: for<'a, 'b> fn(&'a mut P, &'b V)) -> i64 { let mut p = P(1); let v = V(4); f(&mut p, &v); p.0 }
-fn main() -> i64 { apply(fn(p: &mut P, v: &V) { p.0 = p.0 + v.0; }) }

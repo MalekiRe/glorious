@@ -1,3 +1,0 @@
-effect Ask { ask() -> i64 }
-  fn both<T, U, F0, F1, e: EffectRow>(a: F0, b: F1) -> U / {| e} where F0: Fn<(), Output = T, Effects = {| e}>, F0: Use<[0, 1]>, F1: Fn<(), Output = U, Effects = {| e}>, F1: Use<[0, 1]> { a(); b() }
-  fn main() -> i64 { handle ask() + 1 { ask(k) => both({ k(1) }, { k(2) }) } }

@@ -1,1 +1,0 @@
-error: 2:25: in `bad`: where one clause binds a parameter by reference, `&mut Pattern`, every clause does, or takes the reference whole

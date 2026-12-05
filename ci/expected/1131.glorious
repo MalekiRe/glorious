@@ -1,2 +1,0 @@
-mod a { pub struct Inner(pub i64); impl Drop for Inner { fn drop(i: &mut Inner) { say(1) } } pub struct Holder(pub Inner); impl Drop for Holder { fn drop(h: &mut Holder) { say(0) } } pub fn mk() -> Holder { Holder(Inner(5)) } pub fn done(i: Inner) -> i64 { 9 } }
-fn main() -> i64 { let h = a::mk(); let v = h.0; a::done(v) }

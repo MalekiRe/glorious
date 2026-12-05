@@ -1,3 +1,0 @@
-fn bump(r: &mut i64) -> i64 { *r = *r + 1; *r }
-fn sum(p: (i64, i64)) -> i64 { p.0 + p.1 }
-fn main() -> i64 { let mut p = (1, 2); let a = bump(&mut p.0); let s = sum(p); let b = bump(&mut p.1); a + s * 10 + b * 100 + sum(p) * 1000 }

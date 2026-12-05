@@ -1,7 +1,0 @@
-use std::vec::{Vec};
-struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-struct H { t: T, xs: Vec<i64> }
-fn size(h: &H) -> usize { len_at(&h.xs) }
-fn f(h: H) -> usize { size(&h) }
-fn main() -> usize { let n = f(H { t: T { name: "t" }, xs: Vec::from_array([1, 2]) }); say("after"); n }

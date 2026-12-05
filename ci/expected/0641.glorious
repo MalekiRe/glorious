@@ -1,2 +1,0 @@
-fn whole(s: &mut i64) { match(s) { &mut n => *n = *n + 1 } }
-fn main() -> i64 { let mut x = 1; whole(&mut x); x }

@@ -1,1 +1,0 @@
-error: 5:35: in `main`: `f` holds a `N`, which has a `drop` to run, and is not used on every path (a function it is given uses it only if it calls it or hands it on): where it is not used nothing would run the `drop`. Use it on every path, or give it up there with `cancel(f)`, which destroys what it holds

@@ -1,5 +1,0 @@
-struct N(i64)
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
-fn eat(n: N) -> i64 { 0 }
-fn ignore(f: fn() -> i64) -> i64 { 0 }
-fn main() -> i64 { let a = N(47); let f = { eat(a) }; ignore(f) }

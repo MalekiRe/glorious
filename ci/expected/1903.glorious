@@ -1,5 +1,0 @@
-trait Lend { type Item<'a>; fn next<'a>(&'a mut Self) -> Option<Item<'a>> }
-struct Cell(i64)
-impl Lend for Cell { type Item<'a> = &'a mut i64; fn next(c: &mut Cell) -> Option<&mut i64> { Some(&mut (*c).0) } }
-fn leak<'b, L: Lend>(l: &'b mut L) -> Option<L::Item<'b>> { next(l) }
-fn main() -> i64 { let mut c = Cell(2); match(leak(&mut c)) { Some(r) => *r = 9, None => () }; c.0 }

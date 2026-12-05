@@ -1,9 +1,0 @@
-use std::text::{String};
-fn greet(s: &str) -> usize { say(s); s.len() }
-fn main() -> usize {
-    let t: &str = "héllo";
-    let mut owned = String::from_str("ab");
-    String::push_str(&mut owned, "cdé");
-    let n = greet(String::as_str(&owned));
-    greet(t) * 100 + greet("abc") * 10 + n + (if(t == "héllo") { 1000 } else { 0 })
-}

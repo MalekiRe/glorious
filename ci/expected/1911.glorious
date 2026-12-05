@@ -1,4 +1,0 @@
-trait Size { const SIZE: i64; }
-impl Size for () { const SIZE: i64 = 0; }
-impl<H, ..R> Size for (H, ..R) where (..R): Size { const SIZE: i64 = 1 + <(..R) as Size>::SIZE; }
-fn main() -> i64 { <(i64, String, i64) as Size>::SIZE * 10 + <(i64,) as Size>::SIZE }

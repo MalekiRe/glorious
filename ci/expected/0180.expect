@@ -1,1 +1,0 @@
-error: in `f`: a callable that jumps to `@f` could be called after `@f` has ended: the caller could hold it through a parameter

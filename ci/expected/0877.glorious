@@ -1,4 +1,0 @@
-struct M(i64)
-impl From<i64> for M { fn from(n: i64) -> M { M(n) } }
-fn conv<T, S>(v: S) -> T where T: From<S> { from(v) }
-fn main() -> i64 { conv<M>(5).0 }

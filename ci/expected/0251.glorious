@@ -1,3 +1,0 @@
-effect Ask { ask() -> i64 }
-  fn work() -> i64 / {Ask} { @inner { defer @inner(5); ask() } }
-  fn main() -> (i64, i64) { handle work() { r => (r, r), ask(k) => match(cancel(k)) { () => (0, 0) } } }

@@ -1,4 +1,0 @@
-type A = B
-type B = A
-fn f(x: A) { x }
-fn main() { 0 }

@@ -1,3 +1,0 @@
-effect Fail { fail(i64) -> ! }
-fn work() -> i64 / {Fail} { defer say("cleanup"); say("before"); fail(7); 0 }
-fn main() -> i64 { handle work() { fail(e) => say("caught"); e } }

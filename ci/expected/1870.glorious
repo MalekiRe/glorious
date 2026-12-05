@@ -1,1 +1,0 @@
-fn main() -> usize { let first = { (a, b) => a }; first((1, 2)) + first(("x", "y")).len() }

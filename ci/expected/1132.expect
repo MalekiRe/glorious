@@ -1,1 +1,0 @@
-error: 2:37: in `main`: `Holder` has `Drop`, so only the module that declares it can take a field out of one: what `drop` does would not be done. Borrow the field, or ask the module for it

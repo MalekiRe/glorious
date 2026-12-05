@@ -1,3 +1,0 @@
-enum Tree { Leaf(i64), Node(Tree, Tree) }
-fn left(t: &mut Tree) { match(t) { &mut Node(Leaf(n), _) => *n = 0, &mut _ => () } }
-fn main() -> Tree { let mut t = Node(Leaf(5), Leaf(6)); left(&mut t); t }

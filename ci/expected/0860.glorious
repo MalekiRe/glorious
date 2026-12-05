@@ -1,3 +1,0 @@
-mod p { pub effect Io { read() -> i64 } }
-use p::Io as E;
-fn main() -> i64 { handle { read() + E::read() }() { read(k) => k(5) } }

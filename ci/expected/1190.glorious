@@ -1,2 +1,0 @@
-use core::value::{take, Default, Either, identity};
-fn main() -> i64 { let mut n = 7; let was = take(&mut n); let mut o = Some(3); let had = take(&mut o); let e: Either<i64, String> = Either::Left(identity(1)); was * 100 + n * 10 + match(had) { Some(v) => v, None => 0 } + match(o) { Some(_) => 50, None => 0 } }

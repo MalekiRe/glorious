@@ -1,6 +1,0 @@
-use std::vec::{Vec};
-struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
-fn eat(n: Noisy) -> i64 { 5 }
-fn count(xs: &mut Vec<Noisy>, n: i64) -> i64 { match(xs.pop()) { Some(x) => tail count(xs, n + 1), None => n } }
-fn main() -> i64 { let mut v = Vec::from_array([Noisy(1), Noisy(2)]); count(&mut v, 0) }

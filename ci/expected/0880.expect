@@ -1,1 +1,0 @@
-error: 1:33: in `main`: types are written, `f<A, B>(..)`, for a function of a module that has type parameters; what is called here is not one

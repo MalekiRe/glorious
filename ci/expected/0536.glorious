@@ -1,3 +1,0 @@
-mod a { pub fn f() { 1 } }
-mod a { pub fn g() { 2 } }
-fn main() { 0 }

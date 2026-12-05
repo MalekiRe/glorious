@@ -1,5 +1,0 @@
-struct File(i64)
-impl Use<[0, 1]> for File {}
-enum Slot { Empty, Full(File, i64) }
-fn id_of(s: &Slot) -> i64 { match(s) { &Full(f, _) => (*f).0, &Empty => 0 } }
-fn main() -> i64 { let mut a = Full(File(3), 1); id_of(&a) + id_of(&a) }

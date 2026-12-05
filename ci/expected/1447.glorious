@@ -1,4 +1,0 @@
-use std::vec::{Vec};
-struct S { xs: Vec<i64>, n: i64 }
-fn add(r: &mut Vec<i64>, v: i64) -> i64 { r.push(v); r.len() as i64 }
-fn main() -> i64 { let mut s = S { xs: Vec::from_array([1]), n: 0 }; let a = add(&mut s.xs, 5) + s.xs.len() as i64 * 10; a + add(&mut s.xs, 6) * 100 + s.xs[2] * 1000 }

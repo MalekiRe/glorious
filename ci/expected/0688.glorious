@@ -1,5 +1,0 @@
-trait Container { type Item; fn first(Self) -> Item }
-struct Wrap<T>(T)
-impl<T> Container for Wrap<T> { type Item = T; fn first(w: Wrap<T>) -> T { match(w) { Wrap(x) => x } } }
-fn twice<T, U>(c: T) -> U where T: Container { let a = first(c); a }
-fn main() -> i64 { twice(Wrap(21)) * 2 }

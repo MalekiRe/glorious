@@ -1,2 +1,0 @@
-fn f([x, ..rest]: &[i64]) -> i64 { *x + rest.len() }
-fn main() -> i64 { f(&[4, 5]) }

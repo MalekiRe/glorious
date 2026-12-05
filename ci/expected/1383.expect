@@ -1,1 +1,0 @@
-error: 5:65: in `main`: `t.a` is used more than once, but a `Ticket` can be used only once

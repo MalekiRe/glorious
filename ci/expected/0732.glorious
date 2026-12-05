@@ -1,3 +1,0 @@
-mod a { pub enum E { X, Y } pub fn pick(e: E) -> i64 { match(e) { X => 1, Y => 2 } } }
-mod c { use a::E; pub fn go() -> i64 { a::pick(E::Y) } }
-fn main() { c::go() }

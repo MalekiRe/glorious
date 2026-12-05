@@ -1,1 +1,0 @@
-error: `impl Pet for Dog`: a type that has `Pet` has `Named`, and there is no `impl Named for Dog`

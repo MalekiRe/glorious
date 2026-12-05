@@ -1,2 +1,0 @@
-fn bump(r: &mut i64) -> i64 { *r = *r + 1; *r }
-fn main() -> i64 { let mut m = [[1, 2], [3, 4]]; let x = bump(&mut m[1][0]); x * 100 + m[1][0] * 10 + m[0][1] }

@@ -1,3 +1,0 @@
-use std::vec::{Vec};
-fn bad(v: &Vec<i64>, n: i64) -> &i64 { if(n == 0) { Vec::index(v, 0) } else { let w = std::vec::range(0, 3); bad(&w, n - 1) } }
-fn main() -> i64 { let v = std::vec::range(0, 6); *bad(&v, 2) }

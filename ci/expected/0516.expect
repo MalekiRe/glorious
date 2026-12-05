@@ -1,1 +1,0 @@
-error: `impl Use for files::File` is written in the first module: how often a type is used is said in its module, module `files`

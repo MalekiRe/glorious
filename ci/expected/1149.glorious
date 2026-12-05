@@ -1,3 +1,0 @@
-fn f(b: Bool) -> Option<()> { b }
-fn g(o: Option<()>) -> Result<(), ()> { o }
-fn main() -> Bool { g(f(1 < 2)) }

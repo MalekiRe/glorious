@@ -1,2 +1,0 @@
-effect Ask { [1, 1] ask() -> i64 }
-fn main() -> i64 { let mut saved = None; handle (ask() + 1) { ask(k) => saved = Some(k); 0 }; match(replace(&mut saved, None)) { Some(k) => k(41), None => 0 } }

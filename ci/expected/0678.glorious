@@ -1,2 +1,0 @@
-fn f<T>(v: T) -> T { let w: T = v; w }
-fn main() -> i64 { let mut n: i16 = 5; n = n + 1; int(f(n)) }

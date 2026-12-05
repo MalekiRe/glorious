@@ -1,7 +1,0 @@
-use alloc::collections::map::{Map, new, insert};
-fn main() -> i64 {
-    let mut m = insert(insert(insert(new(), 5, 50), 2, 20), 9, 90);
-    match(Map::get_mut(&mut m, 9)) { Some(v) => *v = *v + 1;, None => () };
-    let a = match(Map::get_ref(&m, 9)) { Some(v) => *v, None => 0 };
-    let b = match(Map::get_ref(&m, 7)) { Some(v) => *v, None => 0 - 1 };
-    a * 10 + b }

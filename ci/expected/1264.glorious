@@ -1,4 +1,0 @@
-use std::generator::*;
-use core::iter::{collect, take};
-fn three() -> i64 / {Yield<i64, ()>} { yield(1); yield(2); yield(3); 0 }
-fn main() -> i64 { say_debug(collect(&mut iterate(generator({ three() })))); 0 }

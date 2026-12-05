@@ -1,1 +1,0 @@
-error: `impl Use` for `Box`: it holds a `Ticket`, which has to be used, so the fewest uses of a `Box` cannot be 0

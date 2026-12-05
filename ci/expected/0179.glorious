@@ -1,2 +1,0 @@
-struct Callback(run: fn() -> i64)
-  fn main() { @out { let c = Callback({ @out(1) }); 0 }; }

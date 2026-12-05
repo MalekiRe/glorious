@@ -1,4 +1,0 @@
-trait Shout { fn shout(Self) }
-impl Shout for () { fn shout(t: ()) { () } }
-impl<H, ..R> Shout for (H, ..R) where H: Display, (..R): Shout { fn shout(t: (H, ..R)) { let (h, ..rest) = t; say(h); shout((..rest)) } }
-fn main() -> i64 { shout((1, "two", 3)); 0 }

@@ -1,7 +1,0 @@
-use std::tuple::{Tuple, nest};
-trait Bar { fn bar() -> i64 }
-impl Bar for () { fn bar() -> i64 { 0 } }
-impl<H, R> Bar for (H, R) where R: Bar { fn bar() -> i64 { 1 + <R as Bar>::bar() } }
-trait Foo { fn foo(Self) -> i64 }
-impl<..A, L> Foo for (..A) where (..A): Tuple<Nested = L>, L: Bar { fn foo(t: (..A)) -> i64 { <L as Bar>::bar() } }
-fn main() -> i64 { foo((1, 2, 3)) * 10 + foo(()) }

@@ -1,6 +1,0 @@
-use core::result::{as_mut};
-fn main() -> i64 {
-    let mut r: Result<i64, &'static str> = Err("no");
-    match(as_mut(&mut r)) { Ok(n) => *n = 1;, Err(e) => *e = "changed"; };
-    say_debug(r);
-    0 }

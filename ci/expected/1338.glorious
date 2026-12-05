@@ -1,5 +1,0 @@
-struct Noisy { id: i64, hits: i64 }
-impl Drop for Noisy { fn drop(p: &mut Noisy) { say(p.id * 100 + p.hits) } }
-fn poke(n: &mut Noisy) { n.hits = n.hits + 1; }
-fn eat(n: Noisy) -> i64 { say(0 - n.id); 7 }
-fn main() -> i64 { let mut f = Noisy { id: 6, hits: 0 }; poke(&mut f); say(55); f.hits }

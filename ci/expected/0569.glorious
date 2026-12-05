@@ -1,1 +1,0 @@
-fn main() -> i64 { let c = 'x'; if(c is 'x') { 1 } else { 0 } }

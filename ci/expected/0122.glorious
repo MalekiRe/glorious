@@ -1,1 +1,0 @@
-fn apply<T, U, e: EffectRow>(f: fn(T) -> U / {| e}, x: T) -> U / {| e} { f(x) }  fn main() -> (i64, i64) { (apply({ x => x + 1 }, 1), apply({ p => p.0 }, (7, 8))) }

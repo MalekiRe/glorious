@@ -1,4 +1,0 @@
-effect Out { out(i64) }
-trait Emit { fn emit(Self) / {Out}; }
-impl Emit for i64 { fn emit(n: i64) -> () / {Out} { () } }
-fn main() -> i64 { handle { emit(3); 7 }() { out(v, k) => v + k(()) } }

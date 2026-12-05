@@ -1,4 +1,0 @@
-struct In { a: i64, b: i64 }
-struct Out { i: In, k: i64 }
-fn deep(o: &mut Out) -> &mut i64 { &mut o.i.b }
-fn main() -> i64 { let mut o = Out { i: In { a: 1, b: 2 }, k: 3 }; let r = deep(&mut o); *r = *r + 100; o.i.b }

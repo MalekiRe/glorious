@@ -1,2 +1,0 @@
-use std::text::{from_utf8};
-fn main() -> Bool { say_debug("h\u{e9}\u{20ac}".as_bytes().to_vec()); say_debug(match(from_utf8(&[104u8, 105u8])) { Ok(text) => Some(text), Err(_) => None }); match(from_utf8("h\u{e9}llo \u{1F600}".as_bytes())) { Ok(text) => text == "h\u{e9}llo \u{1F600}", Err(_) => false } }

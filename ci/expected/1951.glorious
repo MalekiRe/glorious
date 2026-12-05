@@ -1,7 +1,0 @@
-trait W { unsafe fn put(at: usize, v: Self); }
-impl W for u8 { unsafe fn put(at: usize, v: u8) { ptr_write(at, 8, (v as i64)) } }
-fn main() -> i64 {
-    let p = unsafe { mem_alloc(8usize, 8usize) };
-    <u8 as W>::put(p, 7u8);
-    0
-}

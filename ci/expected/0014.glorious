@@ -1,2 +1,0 @@
-fn get(r: &i64) -> i64 { *r }
-fn main() -> i64 { let f = get; let x = 7; let a = f(&x); let y = 8; a + f(&y) }

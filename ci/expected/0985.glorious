@@ -1,2 +1,0 @@
-fn first(p: &(i64, i64), n: i64) -> &(i64, i64) { p }
-fn main() -> i64 { let mut p = (4, 5); (*first(&p, 1)).0 }

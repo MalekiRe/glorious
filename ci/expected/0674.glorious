@@ -1,8 +1,0 @@
-trait Named { fn name(Self) -> i64 }
-trait Pet: Named { fn legs(Self) -> i64 }
-struct Box<T>(T)
-impl<T> Named for Box<T> where T: Named { fn name(b: Box<T>) -> i64 { match(b) { Box(x) => name(x) } } }
-impl<T> Pet for Box<T> where T: Pet, T: Use<[0, *]> { fn legs(b: Box<T>) -> i64 { match(b) { Box(x) => legs(x) + name(x) } } }
-impl Named for i64 { fn name(n: i64) -> i64 { n } }
-impl Pet for i64 { fn legs(n: i64) -> i64 { 2 } }
-fn main() -> i64 { legs(Box(5)) + name(Box(1)) }

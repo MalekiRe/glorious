@@ -1,9 +1,0 @@
-use std::vec::{Vec};
-effect Store<C> { take() -> Vec<C>, put(Vec<C>) }
-fn store<C, R, e: EffectRow>(first: Vec<C>, app: fn() -> R / {Store<C> | e}) -> R / e {
-    let mut column = first;
-    handle app() { take(k) => k(replace(&mut column, Vec::new())), put(c, k) => column = c; k(()) }
-}
-fn main() -> usize {
-    store(Vec::from_array([1]), { store(Vec::from_array(["a"]), { let p: Vec<i64> = Vec::from_array([7, 8]); put(p); let q: Vec<&str> = Vec::from_array(["x", "y", "z"]); put(q); let a = take<i64>(); let b = take<&str>(); a.len() * 10 + b.len() }) })
-}

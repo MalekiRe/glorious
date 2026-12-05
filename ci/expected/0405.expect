@@ -1,1 +1,0 @@
-error: 1:40: in `main`: `&mut *` borrows from a `&mut` reference: expected `&mut {integer}`, found `&{integer}`

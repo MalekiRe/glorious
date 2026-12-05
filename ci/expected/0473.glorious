@@ -1,3 +1,0 @@
-fn incr(p: &mut i64) { *p = *p + 1 }
-fn both(pair: &mut (i64, i64)) { incr(&mut (*pair).0); incr(&mut pair.1) }
-fn main() -> (i64, i64) { let mut x = (1, 10); both(&mut x); x }

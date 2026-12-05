@@ -1,2 +1,0 @@
-fn f(g: fn() -> i64) -> i64 { g() + 1 }
-fn main() -> i64 { f({ let a = 2; a * 3 }) }

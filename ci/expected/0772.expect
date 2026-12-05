@@ -1,1 +1,0 @@
-error: 4:40: in `main`: argument 2 of `+`: expected `i64`, found `Result<(), ()>`

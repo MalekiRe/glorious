@@ -1,4 +1,0 @@
-struct D(i64)
-impl Drop for D { fn drop(d: &mut D) { host_write(d.0) } }
-fn eat(_: D, n: i64) -> i64 { n }
-fn main() -> i64 { eat(D(4), 9) }

@@ -1,1 +1,0 @@
-error: 5:38: in `work`: `f` is let go here, and giving it up destroys what it holds (a `drop` runs, or the cleanups of the computation it suspended); but it performs operations, and it can be given up only where they could be performed, which is not where it is let go. Call it, or give it up before with `cancel(f)`

@@ -1,4 +1,0 @@
-struct Wrap<T>(T)
-impl<T> From<T> for Wrap<T> { fn from(x: T) -> Wrap<T> { Wrap(x) } }
-fn make<W: From<i64>>(n: i64) -> W { from(n) }
-fn main() -> i64 { let w: Wrap<i64> = make(8); match(w) { Wrap(n) => n } }

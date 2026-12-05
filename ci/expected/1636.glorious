@@ -1,5 +1,0 @@
-use std::generator::{Yield, yield, generator, iterate};
-use std::iterator::{take};
-use std::vec::{collect};
-fn fib(a: i64, b: i64) -> () / {Yield<i64, ()>} { yield(a); fib(b, a + b) }
-fn main() -> i64 { say_debug(collect(&mut take(iterate(generator({ fib(0, 1) })), 8))); 0 }

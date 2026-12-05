@@ -1,5 +1,0 @@
-trait Size { fn size() -> i64 }
-impl Size for i64 { fn size() -> i64 { 8 } }
-trait Twice { fn twice(&Self) -> i64 }
-impl<T: Size> Twice for T { fn twice(x: &T) -> i64 { 2 * <T as Size>::size() } }
-fn main() -> i64 { twice(&3) }

@@ -1,2 +1,0 @@
-fn ok2<'e, E, A, B>(a: A, b: B) -> i64 where E: Environment<'e>, A: RunsIn<&mut E, (), Output = i64>, B: RunsIn<E, (), Output = i64> { let mut i = 0; let mut s = 0; while({ i < 3 }) { s = s + a(); i = i + 1 }; s + b() }
-fn main() -> i64 { let mut n = 1; ok2({ n = n + 1; n }, { n * 10 }) }

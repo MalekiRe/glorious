@@ -1,2 +1,0 @@
-use std::vec::{Vec};
-fn main() -> i64 { let mut a = Vec::from_array([1, 2, 3]); let r = &a[2]; *r + 1 }

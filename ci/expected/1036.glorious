@@ -1,3 +1,0 @@
-effect Log { log(n: i64) -> () }
-fn f<e: EffectRow>(g: fn() -> i64 / e) -> i64 / e { log(1); g() }
-fn main() -> i64 { 0 }

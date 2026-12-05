@@ -1,3 +1,0 @@
-struct Point { x: i64, y: i64 }
-fn shift(p: &mut Point) { (*p).x = (*p).x + 10; p.y = 0 }
-fn main() -> i64 { let mut p = Point { x: 1, y: 2 }; shift(&mut p); p.x + p.y }

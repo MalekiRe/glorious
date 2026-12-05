@@ -1,1 +1,0 @@
-error: in `Choice`: operation `choose`: a resumption is used at most once, so write `[0, 1]` or `[1, 1]`

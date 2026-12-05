@@ -1,1 +1,0 @@
-error: 3:65: in `main`: `fold` may use what it is given more than once, but a `T` has a `drop`, which would then run once for each

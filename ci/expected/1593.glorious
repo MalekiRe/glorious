@@ -1,2 +1,0 @@
-let Just: fn(i64) -> Option<i64> = Ok;
-fn main() -> i64 { say_debug(Just(3)); match(Just(4)) { Just(x) => x, None => 0 } }

@@ -1,1 +1,0 @@
-error: 1:44: in `main`: `xs` is borrowed with `&mut` while a value this expression is still using holds a `&mut` reference to it

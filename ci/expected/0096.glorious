@@ -1,2 +1,0 @@
-fn swap<T>(a: &mut T, b: &mut T) { let t = *a; *a = *b; *b = t }
-  fn main() -> (i64, i64) { let mut x = 1; let mut y = 2; swap(&mut x, &mut y); (x, y) }

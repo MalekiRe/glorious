@@ -1,3 +1,0 @@
-struct NoDisplay(i64)
-effect Out<T: Display> { put(T) }
-fn main() -> i64 { handle { put(NoDisplay(1)); 0 }() { put(v, k) => 1 } }

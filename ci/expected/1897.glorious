@@ -1,6 +1,0 @@
-struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
-trait Family { type Of<T>; fn single<T>(T) -> Of<T> }
-struct Options
-impl Family for Options { type Of<T> = Option<T>; fn single<T>(x: T) -> Option<T> { Some(x) } }
-fn main() -> i64 { let o = <Options as Family>::single(Loud(7)); 1 }

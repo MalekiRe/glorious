@@ -1,1 +1,0 @@
-fn main() -> i64 { let f = fn(a: u8, b) { (a as i64) + b }; f(3, 4) }

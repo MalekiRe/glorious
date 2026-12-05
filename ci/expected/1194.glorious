@@ -1,5 +1,0 @@
-struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
-fn eat(n: Noisy) -> i64 { 5 }
-fn run<F0>(f: F0) -> i64 where F0: Fn<(), Output = i64>, F0: Use<[0, 1]> { f() }
-fn main() -> i64 { let n = Noisy(1); run({ eat(n) }) }

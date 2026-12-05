@@ -1,1 +1,0 @@
-error: 4:56: a field is borrowed of what an expression points to, after something else in the statement is computed: give the reference a `let` of its own first

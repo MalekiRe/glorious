@@ -1,4 +1,0 @@
-struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-struct Pair { x: T, y: T }
-fn main() -> i64 { let p = Pair { x: T { name: "x" }, y: T { name: "y" } }; say("body"); 0 }

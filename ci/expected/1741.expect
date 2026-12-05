@@ -1,1 +1,0 @@
-error: 4:20: in `main`: `Tag` is implemented for `Wrap<Result<_, ()>>`, not for `Wrap<{integer}>`

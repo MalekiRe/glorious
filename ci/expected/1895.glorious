@@ -1,6 +1,0 @@
-use std::vec::{Vec};
-trait Shelf { type Holding<T>; fn empty<T>() -> Holding<T>; fn put<T>(Holding<T>, T) -> Holding<T>; fn count<T>(&Holding<T>) -> i64 }
-struct Rows
-impl Shelf for Rows { type Holding<T> = Vec<T>; fn empty<T>() -> Vec<T> { Vec::new() } fn put<T>(h: Vec<T>, x: T) -> Vec<T> { let mut h = h; h.push(x); h } fn count<T>(h: &Vec<T>) -> i64 { len_at(h) as i64 } }
-fn fill<S: Shelf>() -> i64 { let a = <S as Shelf>::put(<S as Shelf>::put(<S as Shelf>::empty(), 1), 2); let b = <S as Shelf>::put(<S as Shelf>::empty(), "x"); <S as Shelf>::count(&a) * 10 + <S as Shelf>::count(&b) }
-fn main() -> i64 { fill<Rows>() }

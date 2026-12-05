@@ -1,1 +1,0 @@
-error: 1:66: in `main`: `r` is not a mutable variable: write `let mut r` where it is bound to change it

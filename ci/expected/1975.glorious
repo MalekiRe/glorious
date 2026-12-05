@@ -1,3 +1,0 @@
-extern "C" { fn ldexp(x: f64, e: i32) -> f64; fn snprintf(buf: *mut u8, n: usize, fmt: *const u8, x: f64, k: i32) -> i32; fn malloc(n: usize) -> *mut u8; fn free(p: *mut u8); fn puts(s: *const u8) -> i32; }
-use std::c::{c_string};
-fn main() -> i64 { unsafe { say(ldexp(1.5, 4i32)); let buf = malloc(64usize); let fmt = c_string("%.3f and %d"); let n = snprintf(buf, 64usize, ptr_at(fmt), 3.14159, 42i32); puts(ptr_const(buf)); free(buf); say(n); 0 } }

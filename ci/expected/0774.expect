@@ -1,1 +1,0 @@
-error: 2:90: in `main`: calling `k` may assign or borrow `x` while a value this expression is still using holds a `&mut` reference to it

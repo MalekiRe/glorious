@@ -1,1 +1,0 @@
-error: 1:23: in `inc`: argument 2 of `+`: `300` does not fit in `u8`

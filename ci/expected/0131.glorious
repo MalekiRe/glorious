@@ -1,6 +1,0 @@
-struct Ticket(i64);
-impl Use<[1, 1]> for Ticket {}
-trait Sink { fn sink(Self) -> i64 }
-struct W<T>(T)
-impl<T> Sink for W<T> { fn sink(w: W<T>) -> i64 { match(w) { W(_) => 0 } } }
-fn main() -> i64 { W(Ticket(1)).sink() }

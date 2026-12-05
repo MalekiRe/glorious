@@ -1,4 +1,0 @@
-struct Point(i64, i64)
-trait Norm { fn norm(Self) -> i64 }
-impl Norm for Point { fn norm(p: Point) -> i64 { match(p) { Point(x, y) => x * x + y * y } } }
-fn main() -> i64 { norm(Point(3, 4)) }

@@ -1,2 +1,0 @@
-fn count<T, U>(xs: Result<T, U>, n: T) -> T where T: Add { if(xs is Some(rest)) { n + rest } else { n } }
-fn main() -> i64 { count(Some(5), 1) + count(None, 1) }

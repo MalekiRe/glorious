@@ -1,1 +1,0 @@
-error: 8:20: in `main`: `Secret` does not implement `Show`

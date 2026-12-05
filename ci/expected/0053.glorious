@@ -1,1 +1,0 @@
-fn adder<T, e: EffectRow>(n: T) -> fn(T) -> T / {| e} where T: Add { { x => x + n } }  fn main() -> i64 { let add5 = adder(5); add5(add5(1)) }

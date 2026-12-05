@@ -1,2 +1,0 @@
-fn pick<'a, 'b>(x: &'a mut i64, y: &'b mut i64) -> &'a mut i64 { y }
-fn main() -> i64 { 0 }

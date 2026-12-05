@@ -1,1 +1,0 @@
-error: 5:50: in `main`: `n` is given away while `r` holds a reference to it

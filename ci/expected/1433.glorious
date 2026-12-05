@@ -1,4 +1,0 @@
-struct C { n: i64, m: i64 }
-fn bump(r: &mut i64) -> i64 { *r = *r + 1; *r }
-fn note(n: i64) -> i64 { say(n); n }
-fn main() -> i64 { let mut c = C { n: 0, m: 10 }; let x = note(bump(&mut c.n)) + note(bump(&mut c.n)) * 10 + note(bump(&mut c.m)) * 100; x + c.n * 1000 }

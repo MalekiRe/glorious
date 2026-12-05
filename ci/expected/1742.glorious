@@ -1,4 +1,0 @@
-trait Tag { fn tag(Self) -> i64 }
-struct Pair<A, B>(A, B)
-impl<B> Tag for Pair<i64, B> { fn tag(p: Pair<i64, B>) -> i64 { match(p) { Pair(n, b) => n } } }
-fn main() -> i64 { tag(Pair(5, "x")) }

@@ -1,1 +1,0 @@
-error: 3:39: in `main`: `count` could be used after its block has ended: `saved`, which outlives the scope, could hold it

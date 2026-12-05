@@ -1,5 +1,0 @@
-mod p { pub effect A { get() -> i64 } }
-mod q { pub effect B { get() -> i64 } }
-use p::A;
-use q::B;
-fn main() { handle { get() }() { p::A::get(k) => k(5) } }

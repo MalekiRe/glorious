@@ -1,4 +1,0 @@
-trait Functor { type Of<T>; fn map<A, B>(Of<A>, fn(A) -> B) -> Of<B> }
-struct Opt
-impl Functor for Opt { type Of<T> = Option<T>; fn map<A, B>(o: Option<A>, f: fn(A) -> B) -> Option<B> { match(o) { Some(x) => Some(f(x)), None => None } } }
-fn main() -> i64 { match(<Opt as Functor>::map(Some(3), { n => n + 1 })) { Some(n) => n, None => 0 } }

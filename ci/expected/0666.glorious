@@ -1,2 +1,0 @@
-fn pair() -> Result<i64, String> { Ok(3) }
-fn main() -> i64 { say_debug((1, 2.5)); say_debug(((), 'x', "s")); say_debug(pair()); say(1 < 2); say(()); 0 }

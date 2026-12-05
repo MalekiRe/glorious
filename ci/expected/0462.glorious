@@ -1,3 +1,0 @@
-struct Holder<'a>(&'a i64)
-fn f(h: Holder<i64>) { 0 }
-fn main() -> i64 { 0 }

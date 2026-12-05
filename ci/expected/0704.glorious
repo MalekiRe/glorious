@@ -1,3 +1,0 @@
-use std::vec::{Vec};
-fn fill(n: i64, a: &mut Vec<i64>) { if(n == 0) { () } else { a.push(n * n); fill(n - 1, a) } }
-fn main() -> i64 { let mut a = Vec::new(); fill(100, &mut a); each([1, 2], { x => print(x) }); a[0] + a[99] + (a.len() as i64) }

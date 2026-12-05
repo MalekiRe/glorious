@@ -1,1 +1,0 @@
-error: 1:71: in `size`: the result of a clause: expected `i64`, found `fn() -> {integer}`. A block `{ .. }` a clause ends with is a callable; to run its statements there, write them without the braces: `pattern => a; b`

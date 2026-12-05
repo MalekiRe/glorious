@@ -1,3 +1,0 @@
-struct Counter { n: i64 }
-fn value(c: &Counter) -> i64 { c.n }
-fn main() -> i64 { let c = Counter { n: 7 }; c.value() + c.value() }

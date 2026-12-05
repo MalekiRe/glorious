@@ -1,3 +1,0 @@
-unsafe trait Send {}
-impl Send for i64 {}
-fn main() { 0 }

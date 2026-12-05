@@ -1,3 +1,0 @@
-struct Slot<'a, T>(&'a mut T)
-fn put<'a, T>(s: Slot<'a, T>, v: T) { match(s) { Slot(p) => *p = v } }
-fn main() -> i64 { let mut x = 4; put(Slot(&mut x), 9); x }

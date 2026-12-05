@@ -1,2 +1,0 @@
-effect Ask<'a> { ask() -> &'a mut i64 }
-fn main() -> i64 { let mut x = 1; handle { let r = ask(); *r = *r + 1; 0 }() { ask(k) => k(&mut x) }; x }

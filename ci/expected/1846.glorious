@@ -1,2 +1,0 @@
-fn swap(p: [&'static str; 2]) -> [&'static str; 2] { let [a, b] = p; [b, a] }
-fn main() -> i64 { let [x, y] = swap(["left", "right"]); say(String::from(x) + " " + y); 0 }

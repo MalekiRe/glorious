@@ -1,4 +1,0 @@
-struct Wrap<T>(T)
-impl<T> From<T> for Wrap<T> { fn from(x: T) -> Wrap<T> { Wrap(x) } }
-impl From<i64> for Wrap<&'static str> { fn from(x: i64) -> Wrap<&'static str> { Wrap("n") } }
-fn main() -> i64 { 0 }

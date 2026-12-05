@@ -1,2 +1,0 @@
-fn val() -> i64 { say("value"); 7 }
-fn main() -> i64 { let mut a = [1]; a[5] = val(); a[0] }

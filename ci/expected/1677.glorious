@@ -1,4 +1,0 @@
-struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-fn f(o: Option<T>) -> i64 { match(o) { Some(t) => 1, None => 0 } }
-fn main() -> i64 { let n = f(Some(T { name: "o" })) + f(None); say("after"); n }

@@ -1,5 +1,0 @@
-struct Ticket(i64);
-impl Use<[1, 1]> for Ticket {}
-trait Pairing { fn twice<T>(Self, T) -> (T, T) where T: Use<[0, *]> }
-impl Pairing for i64 { fn twice<T>(n: i64, x: T) -> (T, T) { (x, x) } }
-fn main() -> i64 { let q = twice(2, Ticket(5)); match(q) { (Ticket(a), Ticket(b)) => a + b } }
