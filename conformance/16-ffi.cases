@@ -1,0 +1,107 @@
+#### case extern-call-int §16.1
+#### A foreign function with a C integer.
+extern "C" { fn abs(x: c_int) -> c_int; }
+fn main() { say(unsafe { abs(-3) }) }
+#### expect
+3
+#### case extern-call-double §16.1
+#### A foreign function of doubles.
+extern "C" { fn cos(x: f64) -> f64; fn sqrt(x: f64) -> f64; }
+fn main() {
+    say(unsafe { cos(0.0) });
+    say(unsafe { sqrt(16.0) })
+}
+#### expect
+1.0
+4.0
+#### case extern-call-two-args §16.1
+#### Two arguments.
+unsafe extern "C" { fn fmax(a: f64, b: f64) -> f64; }
+fn main() { say(unsafe { fmax(1.5, 2.5) }) }
+#### expect
+2.5
+#### case extern-c-long §16.1
+#### `c_long` and `c_longlong`.
+extern "C" { fn labs(x: c_long) -> c_long; fn llabs(x: c_longlong) -> c_longlong; }
+fn main() { say(unsafe { labs(-7) + llabs(-8) }) }
+#### expect
+15
+#### case extern-unsafe-to-call §16.1
+#### External declarations are unsafe to call.
+extern "C" { fn abs(x: c_int) -> c_int; }
+fn main() { say(abs(-3)) }
+#### refuse 2
+#### case extern-monomorphic §16.1
+#### Foreign functions have monomorphic signatures.
+extern "C" { fn takes<T>(x: T) -> c_int; }
+fn main() { say(1) }
+#### refuse 1
+#### case extern-no-overload §16.1
+#### No overload set for foreign symbols.
+extern "C" { fn abs(x: c_int) -> c_int; fn abs(x: f64) -> f64; }
+fn main() { say(1) }
+#### refuse
+#### case extern-wrapped-safe §16.1
+#### A safe wrapper with its own unsafe scope.
+use std::ffi::*;
+extern "C" { fn abs(x: c_int) -> c_int; }
+fn magnitude(x: c_int) -> c_int { unsafe { abs(x) } }
+fn main() { say(magnitude(-9)) }
+#### expect
+9
+#### case export-function §16.1
+#### An exported C function with a scalar.
+#[export_name = "glorious_identity_u64"]
+pub extern "C" fn exported_identity(value: u64) -> u64 { value }
+fn main() { say(exported_identity(3u64)) }
+#### expect
+3
+#### case c-types-not-bool §16.2
+#### Glorious Bool is not a C ABI value.
+extern "C" { fn takes(b: Bool) -> c_int; }
+fn main() { say(1) }
+#### refuse 1
+#### case c-types-not-string §16.2
+#### String is not a C ABI value.
+extern "C" { fn takes(s: String) -> c_int; }
+fn main() { say(1) }
+#### refuse 1
+#### case c-types-not-reference §16.2
+#### References are not C ABI values.
+extern "C" { fn takes(r: &i64) -> c_int; }
+fn main() { say(1) }
+#### refuse 1
+#### case c-types-not-plain-struct §16.2
+#### A struct without `#[repr(C)]` is not C-representable.
+struct P { x: i64 }
+extern "C" { fn takes(p: P) -> c_int; }
+fn main() { say(1) }
+#### refuse 2
+#### case c-types-repr-c-struct §16.2
+#### A `#[repr(C)]` struct of C-compatible fields is C-representable.
+#[repr(C)]
+struct P { x: i32, y: i32 }
+extern "C" { fn takes_p(p: P) -> c_int; }
+fn main() { say(1) }
+#### expect
+1
+#### case c-types-raw-pointers §16.2
+#### Raw pointers are C-representable.
+extern "C" { fn free(p: *mut u8); fn malloc(n: c_size_t) -> *mut u8; }
+fn main() { unsafe { free(malloc(16)) }; say(1) }
+#### expect
+1
+#### case c-bool-distinct §16.2
+#### C `_Bool` is a distinct `c_bool`, not the Result-based Bool.
+use std::ffi::*;
+fn main() {
+    let b: c_bool = true;
+    say(1)
+}
+#### refuse 3
+#### case c-bool-conversion §16.2
+#### Checked conversion between Bool and `c_bool`.
+use std::ffi::*;
+fn main() { say(bool_from_c_bool(c_bool_from_bool(1 < 2))) }
+#### expect
+true

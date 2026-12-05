@@ -1,0 +1,149 @@
+#### case d03-deferred-by-callable §22
+#### D03: deferred execution is ordinary callable invocation.
+fn later(f: fn() -> i64) -> fn() -> i64 { f }
+fn main() {
+    let g = later({ => say(1); 2 });
+    say(0);
+    say(g())
+}
+#### expect
+0
+1
+2
+#### case d06-result-operators §22
+#### D06: compositional Result operators, no public `choose`.
+fn half(n: i64) -> Option<i64> { if(n % 2 == 0) { Some(n / 2) } else { None } }
+fn main() {
+    say(match(half(8) and { h => half(h) }) { Some(n) => n, None => -1 });
+    say(match(half(6) and { h => half(h) }) { Some(n) => n, None => -1 });
+    say(match(half(3) or { _ => Some(0) }) { Some(n) => n, None => -1 })
+}
+#### expect
+2
+-1
+0
+#### case d07-break-at-distinct §22
+#### D07: `break_at` leaves a named scope; it is not overloaded with restart.
+fn main() {
+    let r = @done: i64 {
+        let mut i = 0;
+        loop { i = i + 1; if(i == 4) { break_at(i, @done) } else { () } }
+    };
+    say(r)
+}
+#### expect
+4
+#### case d13-tuple-pattern-callable §22
+#### D13: tuple structs and tuple-pattern callables.
+struct P(i64, i64);
+fn main() {
+    let swap = { P(a, b) => P(b, a) };
+    let q = swap(P(1, 2));
+    say(q.0);
+    say(q.1)
+}
+#### expect
+2
+1
+#### case d14-let-forms §22
+#### D14: `let`, `let mut`, assignment with `=`.
+fn main() {
+    let a = 1;
+    let mut b = a;
+    b = b + 10;
+    say(b)
+}
+#### expect
+11
+#### case d16-none-in-patterns §22
+#### D16: `None` and `Some` are structural constants in patterns.
+fn describe(o: Option<char>) -> i64 { match(o) { None => 0, Some('a') => 1, Some(_) => 2 } }
+fn main() {
+    say(describe(None));
+    say(describe(Some('a')));
+    say(describe(Some('b')))
+}
+#### expect
+0
+1
+2
+#### case d18-underscore-obeys-ownership §22
+#### D18: `_` is available but obeys ownership.
+struct T(i64);
+impl Use<[1, 1]> for T {}
+fn main() { say(match(Some(T(1))) { Some(_) => 1, None => 0 }) }
+#### refuse 3
+#### case d19-three-classes-only §22
+#### D19: only duplicable, affine and exact-linear principal classes.
+struct T(i64);
+impl Use<[2, 2]> for T {}
+fn main() { say(1) }
+#### refuse
+#### case d25-braces-are-sets §22
+#### D25: braces are sets: order does not matter.
+effect A { a() -> i64 }
+effect B { b() -> i64 }
+fn f() -> i64 / {B, A} { a() + b() }
+fn g() -> i64 / {A, B} { f() }
+fn main() { say(handle (handle g() { a() => 1 }) { b() => 2 }) }
+#### expect
+3
+#### case d27-optional-one-shot §22
+#### D27: an optional one-shot resumption may be resumed or not.
+effect Maybe { [0, 1] maybe() -> i64 }
+fn main() {
+    say(handle maybe() + 1 { maybe(k) => k(1) });
+    say(handle maybe() + 1 { maybe(k) => 100 })
+}
+#### expect
+2
+100
+#### case d29-handler-attached §22
+#### D29: a handler's arm block is attached to `handle`.
+effect Ask { ask() -> i64 }
+fn main() {
+    let arms = { ask() => 1 };
+    say(handle ask() arms)
+}
+#### refuse
+#### case d33-return-ordinary §22
+#### D33: `return` is an ordinary function a program may shadow.
+fn return<T>(v: T, l: i64) -> i64 { 5 }
+fn main() { say(return(1, 2)) }
+#### expect
+5
+#### case d34-individual-operator-traits §22
+#### D34: arithmetic dispatch uses individual operator traits.
+struct V(i64);
+impl Add for V { type Output = V; fn +(a: V, b: V) -> V { V(a.0 + b.0) } }
+fn main() {
+    let v = V(1) + V(2);
+    say(v.0)
+}
+#### expect
+3
+#### case d34-missing-operator-trait §22
+#### D34: a type with `Add` alone has no `*`.
+struct V(i64);
+impl Add for V { type Output = V; fn +(a: V, b: V) -> V { V(a.0 + b.0) } }
+fn main() { let v = V(1) * V(2); say(v.0) }
+#### refuse 3
+#### case d37-no-unbraced-while-thunk §22
+#### D37: no implicit thunk conversion for `while`.
+fn main() {
+    let mut i = 0;
+    while(i < 3) { i = i + 1 };
+    say(i)
+}
+#### refuse 3
+#### case d38-unary-binary-distinct §22
+#### D38: one punctuation, two differently named functions.
+prefix 50 % = percent
+fn percent(a: i64) -> i64 { a * 100 }
+fn main() {
+    say(% 3);
+    say(7 % 3)
+}
+#### expect
+300
+1

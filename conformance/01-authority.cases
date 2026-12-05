@@ -1,0 +1,142 @@
+#### case ctl-if-renamed-let §1.1
+#### `if` is an ordinary declaration: bound to another name it behaves the same.
+fn main() {
+    let when = if;
+    say(when(1 < 2) { 10 } else { 20 });
+    say(when(2 < 1) { 10 } else { 20 })
+}
+#### expect
+10
+20
+#### case ctl-match-renamed-let §1.1
+#### `match` is an ordinary declaration.
+fn main() {
+    let choose = match;
+    say(choose(Some(3)) { Some(n) => n, None => 0 })
+}
+#### expect
+3
+#### case ctl-if-import-alias §1.1
+#### An import alias of a control function: the spelling `if` is not needed.
+mod m { pub fn pick(c: Bool, a: i64, b: i64) -> i64 { match(c) { true => a, false => b } } }
+use m::pick;
+fn main() { say(pick(1 < 2, 4, 5)) }
+#### expect
+4
+#### case ctl-if-shadowed-by-user §1.1
+#### A program's own `if` is the one called: no semantic path is chosen by the
+#### spelling.
+fn if<T>(c: Bool, x: T) -> i64 { 99 }
+fn main() { say(if(true, 1)) }
+#### expect
+99
+#### case ctl-if-imported-as-if §1.1
+#### Importing another function under the name `if`.
+mod m { pub fn when<T>(c: Bool, x: T) -> i64 { 42 } }
+use m::when as if;
+fn main() { say(if(false, 1)) }
+#### expect
+42
+#### case ctl-words-are-identifiers §1.1
+#### Library names are not keywords: `lazy`, `match`, `loop` can be local names.
+fn main() {
+    let lazy = 3;
+    let match = 4;
+    let loop = 5;
+    say(lazy + match + loop)
+}
+#### expect
+12
+#### case ctl-return-is-a-function §1.1
+#### `return` is an ordinary function of a value and a label.
+fn f(x: i64) -> i64 { return(x + 1, @f) }
+fn main() { say(f(1)) }
+#### expect
+2
+#### case ctl-user-control-function §1.1
+#### A user-defined control abstraction is as good as a library one.
+fn unless<F>(c: Bool, body: F) where F: Fn<(), Output = ()> { match(c) { true => (), false => body() } }
+fn main() {
+    unless(1 > 2) { say(1) };
+    unless(2 > 1) { say(2) };
+    say(3)
+}
+#### expect
+1
+3
+#### case no-primitive-bool §1.1
+#### No primitive Boolean type: `bool` names nothing.
+fn main() {
+    let b: bool = true;
+    say(1)
+}
+#### refuse 2
+#### case bool-is-library-result §1.1
+#### Standard truth is library-defined: `Bool` is a `Result<(), ()>`.
+fn main() {
+    let b: Result<(), ()> = 1 < 2;
+    say(match(b) { Ok(()) => 1, Err(()) => 0 })
+}
+#### expect
+1
+#### case closure-not-run-on-construction §1.3
+#### A closure body executes only when invoked.
+fn main() {
+    let c = { => say(1); 2 };
+    say(3)
+}
+#### expect
+3
+#### case closure-not-run-on-passing §1.3
+#### Passing a closure does not run it; calling it does.
+fn run(f: fn() -> i64, go: Bool) -> i64 { if(go) { f() } else { 0 } }
+fn main() {
+    say(run({ say(7); 1 }, false));
+    say(run({ say(8); 2 }, true))
+}
+#### expect
+0
+8
+2
+#### case closure-run-each-invocation §1.3
+#### Each invocation runs the body again.
+fn main() {
+    let c = { => say(1); 2 };
+    say(c() + c())
+}
+#### expect
+1
+1
+4
+#### case no-lazy-keyword §1.3
+#### There is no `lazy` type or parameter category.
+fn f(x: lazy i64) -> i64 { x }
+fn main() { say(f(1)) }
+#### refuse 1
+#### case tail-checked-not-hint §1.3
+#### A mandatory guarantee is checked: `tail` with work after it is an error.
+fn f(n: i64) -> i64 {
+    if(n == 0) { 0 } else { 1 + tail f(n - 1) }
+}
+fn main() { say(f(3)) }
+#### refuse 2
+#### case effects-not-unsafe-permission §1.3
+#### Effects are not permission for unsafe access: an unsafe call needs
+#### `unsafe` whatever the row says.
+unsafe fn danger() -> i64 { 1 }
+effect Anything { op() }
+fn f() -> i64 / {Anything} { danger() }
+fn main() { say(1) }
+#### refuse 3
+#### case effects-row-controls-performing §1.3
+#### Rows control permitted effects: a function that says it performs nothing
+#### cannot perform.
+effect Ask { ask() -> i64 }
+fn f() -> i64 { ask() }
+fn main() { say(1) }
+#### refuse
+#### case imports-control-visibility §1.3
+#### Imports control visibility: an operation not imported is not in scope.
+mod m { pub effect Ask { ask() -> i64 } }
+fn main() { say(handle ask() { m::Ask::ask() => 1 }) }
+#### refuse 2

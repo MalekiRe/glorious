@@ -1,0 +1,87 @@
+#### case no-name-semantics-match §19
+#### A program's own `match` is called: no core node grants `match` behavior
+#### by name.
+fn match<S, R, F>(subject: S, arms: F) -> R where F: Fn<(S,), Output = R>, S: Use<[0, *]> { say(0); arms(subject) }
+fn main() { say(match(3) { 3 => 1, _ => 2 }) }
+#### expect
+0
+1
+#### case no-name-semantics-else §19
+#### A program's own `else`.
+fn else<B, X, G>(value: Result<B, X>, fallback: G) -> i64 { 77 }
+fn main() { say(if(1 > 2) { 1 } else { 2 }) }
+#### expect
+77
+#### case no-name-semantics-loop §19
+#### A program's own `loop`, built from an effect and a handler.
+effect Again { again() -> ! }
+fn loop(body: fn() -> i64 / {Again}) -> i64 { handle body() { v => v, again() => 99 } }
+fn main() { say(loop { again() }) }
+#### expect
+99
+#### case no-name-semantics-not §19
+#### A program's own prefix `not`, keeping the library fixity.
+fn not(x: Bool) -> i64 { 42 }
+fn main() { say(not true) }
+#### expect
+42
+#### case is-through-renamed-if §19
+#### `is` is elaborated through the general mechanism: a renamed `if` gives
+#### the pattern's names to its body as `if` does.
+fn main() {
+    let when = if;
+    let o = Some(5);
+    say(when(o is Some(n)) { n * 2 } else { 0 })
+}
+#### expect
+10
+#### case is-through-user-function §19
+#### A user function taking a test and a body receives the binders too.
+fn check<A, X, F>(t: Result<A, X>, body: F) -> i64 where F: Fn<(A,), Output = i64> { match(t) { Ok(a) => body(a), Err(_) => 0 } }
+fn main() {
+    let o = Some(4);
+    say(check(o is Some(n)) { n + 1 })
+}
+#### expect
+5
+#### case operator-is-resolved-call §19
+#### An operator is the resolved function of its trait: a user `Eq` runs.
+struct V(i64);
+impl Eq for V { fn ==(a: V, b: V) -> Bool { say(5); a.0 == b.0 } }
+fn main() { say(V(1) == V(1)) }
+#### expect
+5
+true
+#### case fusion-without-optimization §19
+#### Correctness-required control fusion: a label helper reached through a
+#### generic function resolves to its destination.
+fn find(xs: [i64; 4], want: i64) -> i64 {
+    @found: i64 {
+        each(xs, { x => if(x == want) { @found(x * 10) } else { () } });
+        -1
+    }
+}
+fn main() {
+    say(find([3, 5, 7, 9], 7));
+    say(find([3, 5, 7, 9], 4))
+}
+#### expect
+70
+-1
+#### case optimization-preserves-order §19
+#### Optional optimization cannot reorder observable effects.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn pure(n: i64) -> i64 { n * 2 }
+fn main() {
+    let a = N(1);
+    let x = pure(3);
+    say(x);
+    let b = N(2);
+    say(0)
+}
+#### expect
+6
+0
+2
+1

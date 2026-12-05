@@ -1,0 +1,158 @@
+#### case layout-field-order-padding §17.2
+#### Fields keep declaration order, each at its alignment; size rounds up.
+fn main() {
+    say(size_of<(u8, i32, u8)>());
+    say(align_of<(u8, i32, u8)>());
+    say(size_of<(i32, u8)>())
+}
+#### expect
+12
+4
+8
+#### case layout-record §17.2
+#### A record: aggregate alignment is the maximum field alignment.
+struct A { a: u8, b: u64 }
+fn main() {
+    say(size_of<A>());
+    say(align_of<A>())
+}
+#### expect
+16
+8
+#### case layout-record-order-kept §17.2
+#### Order is not rearranged to save space.
+struct Loose { a: u8, b: u32, c: u8 }
+struct Tight { b: u32, a: u8, c: u8 }
+fn main() {
+    say(size_of<Loose>());
+    say(size_of<Tight>())
+}
+#### expect
+12
+8
+#### case layout-zero-sized-field §17.2
+#### A zero-sized field has no bytes.
+struct Empty;
+struct B { a: u8, z: Empty, b: u16 }
+fn main() {
+    say(size_of<Empty>());
+    say(size_of<B>())
+}
+#### expect
+0
+4
+#### case layout-unit §17.2
+#### Unit is zero-sized.
+fn main() {
+    say(size_of<()>());
+    say(size_of<((), ())>())
+}
+#### expect
+0
+0
+#### case layout-array-stride §17.2
+#### Arrays have a stride of the padded element size.
+fn main() {
+    say(size_of<[(u8, u16); 3]>());
+    say(size_of<[u8; 5]>());
+    say(align_of<[u32; 2]>())
+}
+#### expect
+12
+5
+4
+#### case layout-array-zero-sized §17.2
+#### Zero-sized residents take no bytes.
+fn main() { say(size_of<[(); 5]>()) }
+#### expect
+0
+#### case layout-enum-tag-payload §17.2
+#### An enum: a tag, then the active variant's payload, suitably aligned.
+enum E { P(u8), Q(u32) }
+fn main() {
+    say(size_of<E>());
+    say(align_of<E>())
+}
+#### expect
+8
+4
+#### case layout-enum-fieldless §17.2
+#### A fieldless enum of a few variants is its tag.
+enum Three { X, Y, W }
+fn main() { say(size_of<Three>()) }
+#### expect
+1
+#### case layout-option-i64 §17.2
+#### `Option<i64>`: tag and an aligned payload.
+fn main() {
+    say(size_of<Option<i64>>());
+    say(size_of<Bool>())
+}
+#### expect
+16
+1
+#### case layout-self-holding-pointer §17.2
+#### A self-holding type is an owned pointer to a heap allocation.
+enum List { Nil, Cons(i64, List) }
+fn main() { say(size_of<List>() == size_of<usize>()) }
+#### expect
+true
+#### case layout-scalars §17.2
+#### Scalar sizes and alignments.
+fn main() {
+    say(size_of<char>());
+    say(size_of<f32>());
+    say(size_of<f64>());
+    say(align_of<u16>());
+    say(align_of<i64>())
+}
+#### expect
+4
+4
+8
+2
+8
+#### case layout-references-pointer-width §17.2
+#### References have the target's pointer width.
+fn main() {
+    say(size_of<&i64>() == size_of<usize>());
+    say(size_of<&mut u8>() == size_of<usize>())
+}
+#### expect
+true
+true
+#### case shared-values-across-calls §17.3
+#### Mutation through a borrowed argument is seen by the owner.
+struct Counter { n: i64 }
+fn bump(c: &mut Counter) { c.n = c.n + 1; }
+fn main() {
+    let mut c = Counter { n: 0 };
+    bump(&mut c);
+    bump(&mut c);
+    say(c.n)
+}
+#### expect
+2
+#### case drop-identity-generic §17.3
+#### Copy/drop use the implementation of the exact concrete type.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+struct M(i64);
+impl Drop for M { fn drop(m: &mut M) { say(m.0 * 100) } }
+fn hold<T>(x: T) { say(0) }
+fn main() {
+    hold(N(1));
+    hold(M(2))
+}
+#### expect
+0
+1
+0
+200
+#### case resumption-across-calls §17.4
+#### Deep handlers and one-shot resumptions across ordinary calls.
+effect Ask { ask() -> i64 }
+fn deep(n: i64) -> i64 / {Ask} { if(n == 0) { ask() } else { deep(n - 1) + 1 } }
+fn main() { say(handle deep(5) { ask(k) => k(10) * 2 }) }
+#### expect
+30

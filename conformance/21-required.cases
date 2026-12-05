@@ -1,0 +1,404 @@
+#### case l01-rename-control-bindings §21
+#### L01: renaming standard control/operator bindings leaves semantics unchanged.
+use prelude::{if as when, else as otherwise, match as on};
+infixr 1 otherwise
+fn main() {
+    say(when(1 < 2) { 10 } otherwise { 20 });
+    say(on(Some(3)) { Some(n) => n, None => 0 })
+}
+#### expect
+10
+3
+#### case l02-duplicate-inherent-arity §21
+#### L02: duplicate inherent functions are refused even with different types.
+struct S;
+impl S { fn make(x: i64) -> S { S } fn make(x: char) -> S { S } }
+fn main() { say(1) }
+#### refuse
+#### case l03-binding-vs-referent §21
+#### L03: an immutable binding of `&mut` mutates its referent; a `mut`
+#### binding of `&` does not.
+fn main() {
+    let mut x = 1;
+    let r = &mut x;
+    *r = 2;
+    let mut y = 5;
+    let mut s = &y;
+    s = &x;
+    say(*s)
+}
+#### expect
+2
+#### case l03-mut-binding-shared-ref §21
+#### L03: a `mut` binding of a shared reference does not allow writing through it.
+fn main() {
+    let x = 1;
+    let mut s = &x;
+    *s = 2;
+    say(x)
+}
+#### refuse 4
+#### case l04-argument-shapes §21
+#### L04: `(T,)`, `T`, `(T,U)` and `((T,U),)` are different argument contracts.
+fn one(x: (i64,)) -> i64 { x.0 }
+fn plain(x: i64) -> i64 { x }
+fn two(a: i64, b: i64) -> i64 { a + b }
+fn pair(p: (i64, i64)) -> i64 { p.0 * p.1 }
+fn main() {
+    say(one((1,)));
+    say(plain(2));
+    say(two(3, 4));
+    say(pair((3, 4)))
+}
+#### expect
+1
+2
+7
+12
+#### case l04-one-tuple-not-plain §21
+#### L04: a one-tuple argument is not a plain one.
+fn one(x: (i64,)) -> i64 { x.0 }
+fn main() { say(one(1)) }
+#### refuse 2
+#### case l05-block-after-selection §21
+#### L05: a contextual block becomes a callable only after the callee's
+#### signature is selected.
+fn takes_value(x: i64) -> i64 { x }
+fn takes_callable(f: fn() -> i64) -> i64 { f() + 1 }
+fn main() {
+    say(takes_value({ 5 }));
+    say(takes_callable({ 5 }))
+}
+#### expect
+5
+6
+#### case l06-closure-not-executed §21
+#### L06: constructing or passing a closure does not execute it.
+fn keep(f: fn() -> i64) -> i64 { 0 }
+fn main() {
+    let f = { => say(1); 1 };
+    say(keep(f));
+    say(keep({ => say(2); 2 }))
+}
+#### expect
+0
+0
+#### case l07-constructor-alias-patterns §21
+#### L07: constructor aliases and Bool constants match structurally.
+struct Loud(i64);
+impl Eq for Loud { fn ==(a: Loud, b: Loud) -> Bool { say(99); true } }
+fn main() {
+    say(match(Some(())) { true => 1, false => 0 });
+    say(match(Some(Loud(3))) { None => 0, Some(Loud(n)) => n })
+}
+#### expect
+1
+3
+#### case l08-import-ambiguity §21
+#### L08: unqualified import ambiguity is refused, not overloaded by type.
+mod a { pub fn f(x: i64) -> i64 { x } }
+mod b { pub fn f(x: char) -> i64 { 0 } }
+use a::*;
+use b::*;
+fn main() { say(f(1)) }
+#### refuse 5
+#### case l09-imported-operation §21
+#### L09: an imported operation performs directly with its original identity.
+mod m {
+    pub effect E { op() -> i64 }
+    pub fn run(f: fn() -> i64 / {E}) -> i64 { handle f() { op() => 41 } }
+}
+use m::{run};
+use m::E::{op};
+fn main() { say(run({ => op() + 1 })) }
+#### expect
+42
+#### case l10-tuple-struct-identity §21
+#### L10: tuple structs preserve nominal identity and field visibility.
+mod m { pub struct Id(i64); pub fn make() -> Id { Id(7) } pub fn get(i: Id) -> i64 { i.0 } }
+fn main() {
+    let i = m::make();
+    say(m::get(i))
+}
+#### expect
+7
+#### case l10-tuple-struct-private-field §21
+#### L10: a private tuple-struct field cannot be read outside.
+mod m { pub struct Id(i64); pub fn make() -> Id { Id(7) } }
+fn main() { let i = m::make(); say(i.0) }
+#### refuse 2
+#### case l11-wildcard-linear §21
+#### L11: `_` rejects an owned nondiscardable resident, nested too.
+struct T(i64);
+impl Use<[1, 1]> for T {}
+fn main() { say(match((T(1), 2)) { (_, n) => n }) }
+#### refuse 3
+#### case l12-shared-linear-capture §21
+#### L12: one pattern callable consumes a shared exact-linear capture once in
+#### every clause.
+struct T(i64);
+impl Use<[1, 1]> for T {}
+fn spend(t: T) -> i64 { match(t) { T(n) => n } }
+fn f(o: Option<i64>) -> i64 {
+    let t = T(10);
+    match(o) { Some(n) => n + spend(t), None => spend(t) }
+}
+fn main() {
+    say(f(Some(1)));
+    say(f(None))
+}
+#### expect
+11
+10
+#### case l13-clause-binders-bottom §21
+#### L13: bottom clauses add no normal result.
+fn f(o: Option<i64>) -> i64 { match(o) { Some(n) => n, None => @f(-1) } }
+fn main() {
+    say(f(Some(2)));
+    say(f(None))
+}
+#### expect
+2
+-1
+#### case l14-alias-overlap §21
+#### L14: Bool/Option/Result aliases cannot receive overlapping impls.
+trait T { fn f(s: &Self) -> i64; }
+impl T for Option<()> { fn f(s: &Option<()>) -> i64 { 1 } }
+impl T for Bool { fn f(s: &Bool) -> i64 { 2 } }
+fn main() { say(1) }
+#### refuse
+#### case l15-inline-alternatives §21
+#### L15: two inline alternatives can each consume one ticket.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn f(c: Bool) -> i64 { let t = Ticket(4); if(c) { redeem(t) } else { redeem(t) + 1 } }
+fn main() {
+    say(f(true));
+    say(f(false))
+}
+#### expect
+4
+5
+#### case l15-two-owning-closures §21
+#### L15: two separate owning closures cannot.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn main() { let t = Ticket(4); let a = { => redeem(t) }; let b = { => redeem(t) }; say(a() + b()) }
+#### refuse 4
+#### case l17-err-post-state §21
+#### L17: a callback that ran and returned Err keeps its post-state.
+fn attempt(f: fn() -> Result<i64, i64>) -> Result<i64, i64> { f() }
+fn main() {
+    let mut count = 0;
+    let r = attempt({ => count = count + 1; Err(7) });
+    say(count);
+    say(match(r) { Ok(v) => v, Err(e) => e })
+}
+#### expect
+1
+7
+#### case l19-affine-conditional-cleanup §21
+#### L19: affine conditional movement retains conditional cleanup.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn sink(n: N) { say(0) }
+fn f(c: Bool) { let a = N(1); if(c) { sink(a) } else { () }; say(2) }
+fn main() {
+    f(true);
+    f(false)
+}
+#### expect
+0
+1
+2
+2
+1
+#### case l20-linear-lost-by-return §21
+#### L20: an exact-linear resource cannot be lost through an early exit.
+struct T(i64);
+impl Use<[1, 1]> for T {}
+fn spend(t: T) -> i64 { match(t) { T(n) => n } }
+fn f(t: T, c: Bool) -> i64 { if(c) { @f(0) } else { () }; spend(t) }
+fn main() { say(f(T(1), true)) }
+#### refuse
+#### case l20-linear-lost-by-helper §21
+#### L20: ... nor through a helper that does not consume it.
+struct T(i64);
+impl Use<[1, 1]> for T {}
+fn look(t: &T) -> i64 { t.0 }
+fn main() { let t = T(1); say(look(&t)) }
+#### refuse 4
+#### case l21-zero-sized-linear §21
+#### L21: zero-sized exact-linear values receive full accounting.
+struct Token;
+impl Use<[1, 1]> for Token {}
+fn spend(t: Token) { match(t) { Token => () } }
+fn main() { let a = Token; let b = Token; spend(a); say(1) }
+#### refuse 4
+#### case l22-drop-once-in-order §21
+#### L22: Drop runs once, in the specified order.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn main() {
+    let a = N(1);
+    let b = (N(2), N(3));
+    say(0)
+}
+#### expect
+0
+3
+2
+1
+#### case l23-field-move-from-drop §21
+#### L23: a field move out of a custom-Drop owner is refused in safe code.
+struct Holder { s: String }
+impl Drop for Holder { fn drop(h: &mut Holder) { say(0) } }
+fn main() { let h = Holder { s: String::from("x") }; let s = h.s; say(s) }
+#### refuse 3
+#### case l25-nll-returned-carrier §21
+#### L25: NLL ends loans at the last use of a returned carrier.
+fn first<'a>(p: &'a (i64, i64)) -> &'a i64 { &p.0 }
+fn main() {
+    let mut p = (1, 2);
+    let r = first(&p);
+    say(*r);
+    p.0 = 5;
+    say(p.0)
+}
+#### expect
+1
+5
+#### case l26-higher-ranked-leak §21
+#### L26: higher-ranked placeholders cannot leak into outer variables.
+fn apply(f: for<'a> fn(&'a i64) -> i64) -> i64 { let x = 3; f(&x) }
+fn main() { let mut keep: Option<&i64> = None; say(apply({ r => keep = Some(r); 1 })) }
+#### refuse 2
+#### case l28-is-once-and-scopes §21
+#### L28: `is` evaluates once and scopes its binders.
+fn source() -> Option<i64> { say(0); Some(5) }
+fn main() { say(if(source() is Some(v)) { v } else { 0 }) }
+#### expect
+0
+5
+#### case l29-rows-union §21
+#### L29: different callback rows union.
+effect A { a() -> i64 }
+effect B { b() -> i64 }
+fn both<e1: EffectRow, e2: EffectRow>(f: fn() -> i64 / {| e1}, g: fn() -> i64 / {| e2}) -> i64 / {| e1, e2} { f() * g() }
+fn main() { say(handle (handle both({ => a() }, { => b() }) { a() => 6 }) { b() => 7 }) }
+#### expect
+42
+#### case l30-contextual-default-inner §21
+#### L30: contextual effect defaults select the inner explicit instance.
+fn main() {
+    let r = loop {
+        let inner = loop { break(1) };
+        break(inner + 1)
+    };
+    say(r)
+}
+#### expect
+2
+#### case l31-routing-nested §21
+#### L31: exact routing and partial forwarding with identical payload types.
+effect Ask { ask(i64) -> i64 }
+fn main() { say(handle (handle ask(1) + ask(2) { ask(2) => 20 }) { ask(n) => n * 100 }) }
+#### expect
+120
+#### case l32-tail-resume-exact-two §21
+#### L32: the tail-resume abbreviation rejects exact-two obligations.
+effect Twice { [2, 2] both() -> i64 }
+fn main() { say(handle (both() + 1) { both() => 5 }) }
+#### refuse 2
+#### case l33-cancel-linear §21
+#### L33: optional cancellation cannot abandon a linear capture.
+struct T(i64);
+impl Use<[1, 1]> for T {}
+fn spend(t: T) -> i64 { match(t) { T(n) => n } }
+effect Stop { [0, 1] stop() -> i64 }
+fn work() -> i64 / {Stop} { let t = T(1); spend(t) + stop() }
+fn main() { say(handle work() { stop(k) => 0 }) }
+#### expect
+0
+#### case l33-cancel-linear-live §21
+#### L33: ... it can only when the linear value is still live at the capture.
+struct T(i64);
+impl Use<[1, 1]> for T {}
+fn spend(t: T) -> i64 { match(t) { T(n) => n } }
+effect Stop { [0, 1] stop() -> i64 }
+fn work() -> i64 / {Stop} { let t = T(1); let x = stop(); spend(t) + x }
+fn main() { say(handle work() { stop(k) => 0 }) }
+#### refuse
+#### case l35-terminal-cleanup §21
+#### L35: terminal effects run abandoned-continuation cleanup before the clause.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+effect Fail { fail() -> ! }
+fn main() { say(handle { => let a = N(1); fail(); 0 }() { fail() => say(2); 3 }) }
+#### expect
+1
+2
+3
+#### case l36-label-through-generic §21
+#### L36: label helpers resolve to direct destinations.
+fn leave<L>(l: L, v: i64) -> ! where L: Label<i64> { l(v) }
+fn main() { say(@out: i64 { leave(@out, 8); 0 }) }
+#### expect
+8
+#### case l37-tail-dead-local §21
+#### L37: explicit tail sites reject dead-local references.
+fn g(r: &i64) -> i64 { *r }
+fn f() -> i64 { let x = 1; tail g(&x) }
+fn main() { say(f()) }
+#### refuse 2
+#### case l38-long-tail-cycle §21
+#### L38: long tail cycles run in bounded live storage.
+fn spin(n: i64) -> i64 { if(n == 0) { 7 } else { tail spin(n - 1) } }
+fn main() { say(spin(5000000)) }
+#### expect
+7
+#### case l39-unsafe-deferred §21
+#### L39: unsafe permission does not leak into deferred closure bodies.
+extern "C" { fn abs(x: c_int) -> c_int; }
+fn main() { let c = unsafe { { => abs(-3) } }; say(c()) }
+#### refuse 2
+#### case l42-c-abi-non-c-layout §21
+#### L42: the C ABI rejects non-C layouts.
+struct P { x: i64 }
+extern "C" { fn takes(p: P) -> c_int; }
+fn main() { say(1) }
+#### refuse 2
+#### case l44-usize-target §21
+#### L44: `usize` has the target's pointer width.
+fn main() { say(size_of<usize>() == size_of<*const u8>()) }
+#### expect
+true
+#### case l45-no-std-dependencies §21
+#### L45: a no-std build still checks what it uses: no hosted prelude.
+#![no_std]
+fn main() { let v: Vec<i64> = Vec::new(); }
+#### refuse 2
+#### case l47-distinguishable-outcomes §21
+#### L47: handled source failure is distinguishable from a fault.
+effect Fail { fail() -> ! }
+fn main() {
+    say(handle { => fail(); 1 }() { fail() => 0 });
+    let x: u8 = 255;
+    say(x + 1u8)
+}
+#### fault
+0
+#### case l48-float-contracts §21
+#### L48: NaN, signed zero and overflow contracts.
+fn main() {
+    let z = 0.0;
+    say(z / z == z / z);
+    say(1.0 / (0.0 * -1.0) < 0.0);
+    say(1.0e308 + 1.0e308 > 1.0e308)
+}
+#### expect
+false
+true
+true

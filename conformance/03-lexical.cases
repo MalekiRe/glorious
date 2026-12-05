@@ -1,0 +1,478 @@
+#### case utf8-bom-at-start §3.1
+#### A UTF-8 byte-order mark at offset zero may be ignored.
+﻿fn main() { say(1) }
+#### expect
+1
+#### case utf8-bom-not-at-start §3.1
+#### A byte-order mark anywhere else is not whitespace.
+fn main() {
+    let x = 1;﻿
+    say(x)
+}
+#### refuse 2
+#### case utf8-invalid-encoding §3.1
+#### Invalid UTF-8 is a lexical error, not silently replaced.
+fn main() {
+    say("a�b")
+}
+#### refuse 2
+#### case crlf-line-endings §3.1
+#### CRLF line endings are accepted.
+fn main() {
+    let x = 2;
+    say(x)
+}
+#### expect
+2
+#### case crlf-positions §3.1
+#### Lines are counted the same with CRLF endings.
+fn main() {
+    let x: i64 = "a";
+    say(x)
+}
+#### refuse 2
+#### case ident-ascii-only §3.1
+#### Identifiers are ASCII in version 1.
+fn main() {
+    let é = 1;
+    say(1)
+}
+#### refuse 2
+#### case ident-underscores-digits §3.1
+#### Identifiers: letters, digits, underscores, not starting with a digit.
+fn main() {
+    let _a1 = 1;
+    let B_2 = 2;
+    let __ = 3;
+    say(_a1 + B_2 + __)
+}
+#### expect
+6
+#### case ident-wildcard-not-readable §3.1
+#### `_` alone is the discard pattern, not a readable binding.
+fn main() {
+    let _ = 5;
+    say(_)
+}
+#### refuse 3
+#### case unicode-in-strings-and-chars §3.1
+#### Unicode is supported in strings and character literals.
+fn main() {
+    say("héllo wörld");
+    say('é');
+    say('\u{1F600}')
+}
+#### expect
+héllo wörld
+é
+😀
+#### case comments-line-and-block §3.1
+#### `//` comments and `/* */` blocks separate tokens.
+fn main() {
+    // say(1);
+    let x/* a comment */= 2; // another
+    say(x)
+}
+#### expect
+2
+#### case comments-block-nested §3.1
+#### Block comments nest.
+fn main() {
+    /* outer /* inner */ still a comment say(1); */
+    say(2)
+}
+#### expect
+2
+#### case comments-block-unterminated §3.1
+#### A nested block comment must be closed at every depth.
+fn main() {
+    /* outer /* inner */
+    say(2)
+}
+#### refuse
+#### case reserved-fn-not-binder §3.1
+#### `fn` is a reserved structural word.
+fn main() {
+    let fn = 1;
+    say(1)
+}
+#### refuse 2
+#### case for-is-ordinary-name §3.1
+#### Outside a constraint, `for` may name a function.
+fn for(x: i64) -> i64 { x + 1 }
+fn main() { say(for(1)) }
+#### expect
+2
+#### case lifetime-and-label-names §3.1
+#### Lifetimes are `'name`; labels are `@name`.
+fn pick<'a>(x: &'a i64) -> &'a i64 { x }
+fn main() {
+    let v = 3;
+    say(@done: i64 { @done(*pick(&v)) })
+}
+#### expect
+3
+#### case int-bases §3.2
+#### Decimal, binary, octal and hexadecimal integer literals.
+fn main() {
+    say(0b101);
+    say(0o17);
+    say(0x1F);
+    say(0xff);
+    say(1_000)
+}
+#### expect
+5
+15
+31
+255
+1000
+#### case int-underscores-between-digits §3.2
+#### Underscores between digits, in every base.
+fn main() {
+    say(0x1_F);
+    say(0b1_0);
+    say(1_2_3)
+}
+#### expect
+31
+2
+123
+#### case int-base-empty-digits §3.2
+#### A base prefix needs a digit.
+fn main() {
+    say(0b)
+}
+#### refuse 2
+#### case int-base-underscore-first §3.2
+#### An underscore is between digits, not right after the base.
+fn main() {
+    say(0x_ff)
+}
+#### refuse 2
+#### case int-invalid-binary-digit §3.2
+#### `2` is not a binary digit.
+fn main() {
+    say(0b102)
+}
+#### refuse 2
+#### case int-invalid-octal-digit §3.2
+#### `8` is not an octal digit.
+fn main() {
+    say(0o8)
+}
+#### refuse 2
+#### case int-suffixes §3.2
+#### Suffixes name a scalar integer type.
+fn main() {
+    let a: u8 = 0xFFu8;
+    let b: i64 = 9223372036854775807i64;
+    let c: u16 = 65535u16;
+    let d: i128 = 1i128;
+    say(a);
+    say(b);
+    say(c);
+    say(d)
+}
+#### expect
+255
+9223372036854775807
+65535
+1
+#### case int-suffix-out-of-range §3.2
+#### A suffixed literal too large for its type is an error.
+fn main() {
+    say(256u8)
+}
+#### refuse 2
+#### case int-default-i32 §3.2
+#### An unconstrained integer literal is `i32`.
+fn main() {
+    let x = 2147483647;
+    say(x);
+    say(x + 1)
+}
+#### fault
+2147483647
+#### case int-default-i32-too-large §3.2
+#### An unconstrained literal that does not fit `i32` is an error, not a wider type.
+fn main() {
+    let x = 3000000000;
+    say(x)
+}
+#### refuse 2
+#### case int-expected-type-decides §3.2
+#### Magnitude is checked after the expected type is chosen.
+fn main() {
+    let x: i64 = 3000000000;
+    say(x)
+}
+#### expect
+3000000000
+#### case int-use-decides-type §3.2
+#### Other constraints are solved before the default applies.
+fn wide(x: i64) -> i64 { x }
+fn main() {
+    let x = 3000000000;
+    say(wide(x))
+}
+#### expect
+3000000000
+#### case int-no-implicit-wrap §3.2
+#### There is no implicit wrap of a literal.
+fn main() {
+    let y: u8 = 256;
+    say(y)
+}
+#### refuse 2
+#### case int-negated-minimum §3.2
+#### A negated literal of a fixed width may be the signed minimum.
+fn main() {
+    let a: i8 = -128;
+    let b: i64 = -9223372036854775808;
+    say(a);
+    say(b)
+}
+#### expect
+-128
+-9223372036854775808
+#### case int-negated-above-minimum §3.2
+#### One past the signed minimum is out of range.
+fn main() {
+    let a: i8 = -129;
+    say(a)
+}
+#### refuse 2
+#### case int-negative-unsigned §3.2
+#### The negation rule is no permission for negative unsigned literals.
+fn main() {
+    let b: u8 = -1;
+    say(b)
+}
+#### refuse 2
+#### case int-positive-signed-max §3.2
+#### The positive bound of `i8` is 127.
+fn main() {
+    let y: i8 = 128;
+    say(y)
+}
+#### refuse 2
+#### case float-forms §3.2
+#### Fractions and exponents, signed exponent digits.
+fn main() {
+    say(1.5e3);
+    say(2.5e-1);
+    say(1E2);
+    say(0.5)
+}
+#### expect
+1500.0
+0.25
+100.0
+0.5
+#### case float-suffix-f32 §3.2
+#### A suffix selects `f32`.
+fn main() {
+    let a: f32 = 1.5f32;
+    say(a * 2.25f32)
+}
+#### expect
+3.375
+#### case float-default-f64 §3.2
+#### An unsuffixed float literal defaults to `f64`.
+fn main() {
+    let a = 0.1;
+    let b: f64 = a;
+    say(b + 0.2)
+}
+#### expect
+0.30000000000000004
+#### case float-overflow-literal §3.2
+#### A finite literal too large for its width is an error.
+fn main() {
+    let a = 1.0e400;
+    say(a)
+}
+#### refuse 2
+#### case float-subnormal-literal §3.2
+#### Subnormal values follow the target floating contract.
+fn main() {
+    say(5.0e-324 > 0.0)
+}
+#### expect
+true
+#### case float-nan-not-token §3.2
+#### NaN is a library constant, not a numeric token.
+fn main() {
+    let x = NaN;
+    say(1)
+}
+#### refuse 2
+#### case minus-is-operator §3.2
+#### A leading `-` is an operator: it may be separated from its operand.
+fn main() {
+    let x = - 5;
+    say(x * 2)
+}
+#### expect
+-10
+#### case char-escapes §3.3
+#### The character escapes.
+fn main() {
+    say('\t' == '\u{9}');
+    say('\0' == '\x00');
+    say('\'' == '\u{27}');
+    say('\"' == '"');
+    say('\\' == '\x5C');
+    say('\n' == '\x0A');
+    say('\r' == '\u{D}')
+}
+#### expect
+true
+true
+true
+true
+true
+true
+true
+#### case char-surrogate-refused §3.3
+#### Surrogates are not Unicode scalar values.
+fn main() {
+    say('\u{D800}')
+}
+#### refuse 2
+#### case char-above-max-refused §3.3
+#### Values above U+10FFFF are refused.
+fn main() {
+    say('\u{110000}')
+}
+#### refuse 2
+#### case char-one-scalar §3.3
+#### A character literal is one scalar value.
+fn main() {
+    let c = 'ab';
+    say(1)
+}
+#### refuse 2
+#### case char-x-escape-ascii §3.3
+#### `\xNN` in a character literal is ASCII.
+fn main() {
+    say('\xFF')
+}
+#### refuse 2
+#### case byte-literal-u8 §3.3
+#### A byte literal is one `u8`.
+fn main() {
+    let b: u8 = b'a';
+    say(b + 1u8);
+    say(b'\xFF')
+}
+#### expect
+98
+255
+#### case byte-literal-non-ascii §3.3
+#### Non-ASCII content in a byte literal needs a numeric escape.
+fn main() {
+    say(b'é')
+}
+#### refuse 2
+#### case byte-string-octets §3.3
+#### `b"..."` is static octet data.
+fn main() {
+    say(len(b"abc"));
+    say(len(b"\x00\xFF"))
+}
+#### expect
+3
+2
+#### case string-escapes §3.3
+#### String escapes.
+fn main() {
+    say("a\tb");
+    say("\u{48}\x49");
+    say("q\"q\\")
+}
+#### expect
+a	b
+HI
+q"q\
+#### case string-utf8-length §3.3
+#### A string literal is UTF-8 data.
+fn main() {
+    say(len("é"));
+    say(len("😀"))
+}
+#### expect
+2
+4
+#### case string-no-interpolation §3.3
+#### There is no interpolation.
+fn main() {
+    let x = 1;
+    say("{x}")
+}
+#### expect
+{x}
+#### case string-literal-is-str §3.3
+#### A string literal is the library's literal view, `Str<'static>`.
+fn main() {
+    let s: Str<'static> = "abc";
+    say(1)
+}
+#### expect
+1
+#### case unit-type-and-value §3.4
+#### `()` is both the unit type and the unit value.
+fn nothing() -> () { () }
+fn main() {
+    let u: () = nothing();
+    say(u)
+}
+#### expect
+()
+#### case paren-is-grouping §3.4
+#### `(x)` is grouping.
+fn main() {
+    let x: i64 = (5);
+    say((x) + 1)
+}
+#### expect
+6
+#### case one-tuple-distinct §3.4
+#### `(x,)` is a one-element tuple, not `x`.
+fn main() {
+    let x: (i64,) = 5;
+    say(1)
+}
+#### refuse 2
+#### case one-tuple-not-element §3.4
+#### A one-tuple is not its element.
+fn main() {
+    let x: i64 = (5,);
+    say(x)
+}
+#### refuse 2
+#### case one-tuple-projection §3.4
+#### A one-element tuple and its field.
+fn main() {
+    let x: (i64,) = (5,);
+    say(x.0)
+}
+#### expect
+5
+#### case tuple-type-one-element §3.4
+#### The same punctuation in types: `(i64,)` vs `(i64)`.
+fn f(x: (i64)) -> i64 { x + 1 }
+fn g(x: (i64,)) -> i64 { x.0 + 2 }
+fn main() { say(f(1) + g((1,))) }
+#### expect
+5
+#### case tuple-pattern-one-element §3.4
+#### The same punctuation in patterns.
+fn main() {
+    say(match((7,)) { (x,) => x });
+    say(match((7)) { x => x })
+}
+#### expect
+7
+7

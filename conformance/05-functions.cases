@@ -1,0 +1,610 @@
+#### case fn-unit-result-omitted §5.1
+#### Omitting the result annotation means unit.
+fn reset(value: &mut i64) { *value = 0; }
+fn main() {
+    let mut x = 5;
+    reset(&mut x);
+    say(x)
+}
+#### expect
+0
+#### case fn-explicit-unit-and-empty-row §5.1
+#### `-> ()` and `/ {}` are accepted explicit forms.
+fn unit() -> () / {} { () }
+fn main() { say(unit()) }
+#### expect
+()
+#### case fn-omitted-result-is-not-inferred §5.1
+#### No result annotation is not inference of an arbitrary result.
+fn f() { 5 }
+fn main() { say(f()) }
+#### refuse 1
+#### case fn-semicolon-discards §5.1
+#### A final statement with `;` gives unit, not its value.
+fn f() -> i64 { 1; }
+fn main() { say(f()) }
+#### refuse 1
+#### case fn-body-final-expression §5.1
+#### A body evaluates to its final expression.
+fn f(x: i64) -> i64 {
+    let y = x * 2;
+    y + 1
+}
+fn main() { say(f(3)) }
+#### expect
+7
+#### case fn-parameter-types-required §5.1
+#### Parameters have declared types.
+fn f(x) -> i64 { 1 }
+fn main() { say(f(1)) }
+#### refuse 1
+#### case fn-no-row-is-empty §5.1
+#### No outward effect annotation means the closed empty row.
+effect Ask { ask() -> i64 }
+fn f() -> i64 { ask() }
+fn main() { say(handle f() { ask() => 1 }) }
+#### refuse
+#### case fn-row-single-effect §5.1
+#### A singleton row may omit braces.
+effect Ask { ask() -> i64 }
+fn f() -> i64 / Ask { ask() + 1 }
+fn main() { say(handle f() { ask() => 1 }) }
+#### expect
+2
+#### case fn-bottom-result-written §5.1
+#### `-> !` is written out.
+fn stop() -> ! { abort("stop") }
+fn main() { say(1) }
+#### expect
+1
+#### case fn-bodyless-refused §5.1
+#### An ordinary bodyless source function is an error.
+fn f() -> i64;
+fn main() { say(1) }
+#### refuse
+#### case fn-no-arity-overload §5.1
+#### No arity overloading.
+fn f(x: i64) -> i64 { x }
+fn f(x: i64, y: i64) -> i64 { x + y }
+fn main() { say(f(1, 2)) }
+#### refuse
+#### case fn-no-type-overload §5.1
+#### No overloading by parameter type.
+fn f(x: i64) -> i64 { x }
+fn f(x: char) -> i64 { 0 }
+fn main() { say(f(1)) }
+#### refuse
+#### case fn-item-as-value §5.1
+#### A function is a value of a callable type.
+fn double(x: i64) -> i64 { x * 2 }
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }
+fn main() { say(apply(double, 21)) }
+#### expect
+42
+#### case fn-recursion §5.1
+#### Recursive calls.
+fn fact(n: i64) -> i64 { if(n == 0) { 1 } else { n * fact(n - 1) } }
+fn main() { say(fact(10)) }
+#### expect
+3628800
+#### case fn-local-item §5.1
+#### A function declared inside a block.
+fn main() {
+    fn inner(x: i64) -> i64 { x + 1 }
+    say(inner(1))
+}
+#### expect
+2
+#### case eval-args-left-to-right §5.2
+#### Arguments are evaluated once each, left to right.
+fn show(n: i64) -> i64 { say(n); n }
+fn f(a: i64, b: i64, c: i64) -> i64 { a * 100 + b * 10 + c }
+fn main() { say(f(show(1), show(2), show(3))) }
+#### expect
+1
+2
+3
+123
+#### case eval-callee-first §5.2
+#### The callee expression is evaluated before the arguments.
+fn tick() -> i64 { say(0); 1 }
+fn pick() -> fn(i64, i64) -> i64 { say(9); fn(a: i64, b: i64) -> i64 { a + b } }
+fn main() { say(pick()(tick(), 2)) }
+#### expect
+9
+0
+3
+#### case eval-operator-operands §5.2
+#### Operator operands are arguments: left to right.
+fn show(n: i64) -> i64 { say(n); n }
+fn main() { say(show(1) - show(2) * show(3)) }
+#### expect
+1
+2
+3
+-5
+#### case args-two-not-tuple §5.2
+#### `f(a, b)` supplies two arguments, not one tuple.
+fn f(p: (i64, i64)) -> i64 { p.0 + p.1 }
+fn main() { say(f(1, 2)) }
+#### refuse 2
+#### case args-tuple-not-two §5.2
+#### `f((a, b))` supplies one tuple-valued argument.
+fn f(a: i64, b: i64) -> i64 { a + b }
+fn main() { say(f((1, 2))) }
+#### refuse 2
+#### case args-tuple-argument §5.2
+#### One tuple-valued argument.
+fn f(p: (i64, i64)) -> i64 { p.0 * p.1 }
+fn main() { say(f((3, 4))) }
+#### expect
+12
+#### case args-unit-call §5.2
+#### `f()` supplies `()`.
+fn f() -> i64 { 5 }
+fn main() { say(f()) }
+#### expect
+5
+#### case fn-bound-one-arg §5.2
+#### A one-argument callable is `Fn<(T,), ...>`.
+fn apply<F>(f: F) -> i64 where F: Fn<(i64,), Output = i64> { f(3) }
+fn main() { say(apply({ x => x + 1 })) }
+#### expect
+4
+#### case fn-bound-grouping-refused §5.2
+#### `Fn<(T), ...>` is not a one-argument pack.
+fn apply<F>(f: F) -> i64 where F: Fn<(i64), Output = i64> { f(3) }
+fn main() { say(1) }
+#### refuse 1
+#### case fn-bound-two-args §5.2
+#### Two arguments: `Fn<(A, B), ...>`.
+fn apply<F>(f: F) -> i64 where F: Fn<(i64, i64), Output = i64> { f(3, 4) }
+fn main() { say(apply({ (a, b) => a * b })) }
+#### expect
+12
+#### case fn-bound-tuple-arg §5.2
+#### One tuple argument: `Fn<((A, B),), ...>`.
+fn apply<F>(f: F) -> i64 where F: Fn<((i64, i64),), Output = i64> { f((3, 4)) }
+fn main() { say(apply({ (a, b) => a - b })) }
+#### expect
+-1
+#### case fn-bound-two-vs-tuple §5.2
+#### A two-argument callable is not a one-tuple-argument callable.
+fn apply<F>(f: F) -> i64 where F: Fn<((i64, i64),), Output = i64> { f((3, 4)) }
+fn two(a: i64, b: i64) -> i64 { a + b }
+fn main() { say(apply(two)) }
+#### refuse 3
+#### case let-immutable §5.3
+#### `let` bindings are immutable.
+fn main() {
+    let x = 1;
+    x = 2;
+    say(x)
+}
+#### refuse 3
+#### case let-mut-assign §5.3
+#### `let mut` permits assignment.
+fn main() {
+    let mut x = 1;
+    x = x + 1;
+    say(x)
+}
+#### expect
+2
+#### case let-shadowing §5.3
+#### A later `let` of the same name shadows.
+fn main() {
+    let x = 1;
+    let x = x + 1;
+    say(x)
+}
+#### expect
+2
+#### case let-type-annotation §5.3
+#### A binding may state its type.
+fn main() {
+    let x: i64 = 3;
+    let y: char = 'q';
+    say(x);
+    say(y)
+}
+#### expect
+3
+q
+#### case let-unique-borrow-needs-mut §5.3
+#### Unique borrowing needs a mutable binding.
+fn main() {
+    let x = 1;
+    let r = &mut x;
+    say(1)
+}
+#### refuse 3
+#### case ref-binding-mutates-referent §5.3
+#### A binding holding `&mut T` mutates its referent without being `mut`.
+fn main() {
+    let mut x = 1;
+    let r = &mut x;
+    *r = 7;
+    say(x)
+}
+#### expect
+7
+#### case ref-binding-not-reassignable §5.3
+#### ... but the reference binding itself is not reassignable.
+fn main() {
+    let mut a = 1;
+    let mut b = 2;
+    let r = &mut a;
+    r = &mut b;
+    say(1)
+}
+#### refuse 5
+#### case assign-is-statement §5.3
+#### Assignment is a statement, not an expression.
+fn main() {
+    let mut x = 1;
+    let y = (x = 2);
+    say(1)
+}
+#### refuse 3
+#### case colon-equals-not-language §5.3
+#### `:=` is not part of the language.
+fn main() {
+    let mut x = 1;
+    x := 2;
+    say(x)
+}
+#### refuse 3
+#### case assign-rhs-first §5.3
+#### The right-hand side is evaluated before the old value is destroyed.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn mk(v: i64) -> N { say(10 + v); N(v) }
+fn main() {
+    let mut a = N(1);
+    a = mk(2);
+    say(0)
+}
+#### expect
+12
+1
+0
+2
+#### case assign-uninitialized-no-drop §5.3
+#### Assigning an uninitialized (moved-out) place destroys nothing.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn take(n: N) { say(100) }
+fn main() {
+    let mut a = N(1);
+    take(a);
+    a = N(2);
+    say(0)
+}
+#### expect
+100
+1
+0
+2
+#### case assign-field-of-mut §5.3
+#### Assigning a field of a mutable local.
+struct P { x: i64, y: i64 }
+fn main() {
+    let mut p = P { x: 1, y: 2 };
+    p.y = 5;
+    say(p.x + p.y)
+}
+#### expect
+6
+#### case assign-through-unique-ref §5.3
+#### Assigning a field through a unique reference.
+struct P { x: i64 }
+fn set(p: &mut P) { p.x = 9; }
+fn main() {
+    let mut p = P { x: 1 };
+    set(&mut p);
+    say(p.x)
+}
+#### expect
+9
+#### case assign-through-shared-ref §5.3
+#### A shared reference is not a destination.
+struct P { x: i64 }
+fn set(p: &P) { p.x = 9; }
+fn main() { say(1) }
+#### refuse 2
+#### case copy-duplicable §5.3
+#### An owned use of a duplicable value copies it.
+fn main() {
+    let a = 1;
+    let b = a;
+    let c = a;
+    say(b + c)
+}
+#### expect
+2
+#### case move-duplicable §5.3
+#### `move` transfers a duplicable value too.
+fn main() {
+    let x = 5;
+    let y = move x;
+    say(y)
+}
+#### expect
+5
+#### case move-duplicable-then-use §5.3
+#### After `move x`, `x` is not usable even if duplicable.
+fn main() {
+    let x = 5;
+    let y = move x;
+    say(x)
+}
+#### refuse
+#### case move-nonduplicable-twice §5.3
+#### A nonduplicable value moves; using it again is an error.
+fn take(s: String) {}
+fn main() {
+    let s = String::from("a");
+    take(s);
+    take(s)
+}
+#### refuse
+#### case move-into-unused-binding-then-use §5.3
+#### A move into a binding that is never read is still a move. (Something is
+#### said first: a refused program says nothing, one that runs and stops
+#### says this.)
+fn take(s: String) {}
+fn main() {
+    say(0);
+    let s = String::from("a");
+    let t = s;
+    take(s)
+}
+#### refuse
+#### case no-auto-borrow §5.3
+#### A bare owner is not automatically borrowed.
+fn take(x: &i64) -> i64 { *x }
+fn main() {
+    let a = 1;
+    say(take(a))
+}
+#### refuse 4
+#### case no-auto-deref §5.3
+#### There is no general automatic dereference.
+fn main() {
+    let a = 1;
+    let r = &a;
+    say(r + 1)
+}
+#### refuse 4
+#### case reborrow-mut-twice §5.3
+#### Passing an `&mut` reference to an `&mut` parameter reborrows it.
+fn bump(r: &mut i64) { *r = *r + 1 }
+fn main() {
+    let mut x = 1;
+    let r = &mut x;
+    bump(r);
+    bump(r);
+    say(x)
+}
+#### expect
+3
+#### case reborrow-mut-as-shared §5.3
+#### Passing an `&mut` reference to an `&T` parameter makes a shared reborrow.
+fn read(r: &i64) -> i64 { *r }
+fn main() {
+    let mut x = 4;
+    let r = &mut x;
+    say(read(r));
+    *r = 5;
+    say(read(r))
+}
+#### expect
+4
+5
+#### case compound-assign-not-implied §5.3
+#### Compound assignment is not implied by an arithmetic operator.
+fn main() {
+    let mut x = 1;
+    x += 2;
+    say(x)
+}
+#### refuse 3
+#### case index-assign-excluded §5.3
+#### General assignment through overloaded indexing is excluded.
+fn main() {
+    let mut v = [1, 2, 3];
+    v[0] = 9;
+    say(1)
+}
+#### refuse 3
+#### case closure-explicit-fn §5.4
+#### Explicit anonymous function syntax.
+fn main() {
+    let h = fn(a: i64) -> i64 { a - 1 };
+    say(h(5))
+}
+#### expect
+4
+#### case closure-compact-forms §5.4
+#### `{ => e }`, `{ x => e }`, and a multi-argument expected callable.
+fn two(f: fn(i64, i64) -> i64) -> i64 { f(3, 4) }
+fn main() {
+    let z = { => 7 };
+    let f = { x => x + 1 };
+    say(z());
+    say(f(1));
+    say(two({ (a, b) => a * b }))
+}
+#### expect
+7
+2
+12
+#### case closure-compact-result-position §5.4
+#### A compact callable takes its shape from an expected result type.
+fn adder() -> fn(i64, i64) -> i64 { { (a, b) => a + b } }
+fn main() { say(adder()(1, 2)) }
+#### expect
+3
+#### case block-arg-becomes-callable §5.4
+#### A block where a callable is expected becomes a fresh callable.
+fn twice(f: fn() -> i64) -> i64 { f() + f() }
+fn main() { say(twice({ say(1); 2 })) }
+#### expect
+1
+1
+4
+#### case block-arg-evaluated §5.4
+#### A block where a value is expected is evaluated immediately.
+fn id(x: i64) -> i64 { x }
+fn main() { say(id({ let a = 2; a * 3 })) }
+#### expect
+6
+#### case block-let-evaluated §5.4
+#### A block that is not a call argument is an ordinary, immediately evaluated
+#### block: only `{ => .. }` and `fn(..) { .. }` make callables.
+fn main() {
+    let x = { say(1); 2 };
+    say(x + 1)
+}
+#### expect
+1
+3
+#### case block-let-typed-evaluated §5.4
+#### A block where an `i64` is expected is evaluated there.
+fn main() {
+    let x: i64 = { let a = 2; a * 3 };
+    say(x)
+}
+#### expect
+6
+#### case block-statement-evaluated §5.4
+#### A block statement runs where it is.
+fn main() {
+    { say(0) };
+    say(3)
+}
+#### expect
+0
+3
+#### case block-explicit-zero-arg-callable §5.4
+#### An explicit `{ => .. }` remains a zero-argument callable.
+fn main() {
+    let c = { => say(1); 2 };
+    say(3);
+    say(c())
+}
+#### expect
+3
+1
+2
+#### case while-callable-condition §5.4
+#### `while({ c })` supplies a callable condition.
+fn main() {
+    let mut i = 0;
+    while({ i < 5 }) { i = i + 1 };
+    say(i)
+}
+#### expect
+5
+#### case while-value-condition-refused §5.4
+#### `while(c)` with a computed value is not converted into a function.
+fn main() {
+    let mut i = 0;
+    while(i < 5) { i = i + 1 };
+    say(i)
+}
+#### refuse 3
+#### case or-block-alternative §5.4
+#### `value or { alternative }`.
+fn main() {
+    let a: Option<i64> = None;
+    say(match(a or { Some(9) }) { Some(n) => n, None => 0 })
+}
+#### expect
+9
+#### case else-if-braced §5.4
+#### The compositional spelling `else { if(..) { .. } else { .. } }`.
+fn grade(n: i64) -> i64 { if(n > 10) { 3 } else { if(n > 5) { 2 } else { 1 } } }
+fn main() {
+    say(grade(11));
+    say(grade(6));
+    say(grade(0))
+}
+#### expect
+3
+2
+1
+#### case else-if-unbraced-refused §5.4
+#### No special unbraced `else if` rule.
+fn grade(n: i64) -> i64 { if(n > 10) { 3 } else if(n > 5) { 2 } else { 1 } }
+fn main() { say(grade(6)) }
+#### refuse 1
+#### case trailing-block-after-args §5.4
+#### `f(args) { body }`: the block is the final argument.
+fn with(x: i64, f: fn(i64) -> i64) -> i64 { f(x) }
+fn main() { say(with(4) { n => n * n }) }
+#### expect
+16
+#### case trailing-block-only §5.4
+#### `f { body }` calls `f` with the block as its only argument.
+fn run(f: fn() -> i64) -> i64 { f() }
+fn main() { say(run { 5 }) }
+#### expect
+5
+#### case contextual-block-ignores-discardable-input §5.4
+#### A block with no parameter clause may leave a discardable input unnamed.
+fn give(f: fn(i64) -> i64) -> i64 { f(5) }
+fn main() { say(give({ 1 })) }
+#### expect
+1
+#### case function-exit-label §5.5
+#### `@f(v)` exits the current activation of `f`.
+fn first(n: i64) -> i64 {
+    if(n > 0) { @first(n * 2) } else { () };
+    0
+}
+fn main() {
+    say(first(3));
+    say(first(-1))
+}
+#### expect
+6
+0
+#### case function-exit-per-activation §5.5
+#### Recursive activations have different destinations.
+fn f(n: i64) -> i64 {
+    let inner = if(n > 0) { f(n - 1) } else { @f(100) };
+    inner + 1
+}
+fn main() { say(f(2)) }
+#### expect
+102
+#### case function-exit-not-in-closure §5.5
+#### An anonymous callable has no implicit named exit.
+fn main() {
+    let g = fn(x: i64) -> i64 { @g(x) };
+    say(g(1))
+}
+#### refuse 2
+#### case function-exit-wrong-function §5.5
+#### `@f` is only in scope in `f`.
+fn f() -> i64 { 1 }
+fn main() { say(@f(2)) }
+#### refuse 2
+#### case return-function-label §5.5
+#### `return(value, @f)` uses the function's label.
+fn sign(n: i64) -> i64 {
+    if(n < 0) { return(-1, @sign) } else { () };
+    if(n == 0) { return(0, @sign) } else { () };
+    1
+}
+fn main() {
+    say(sign(-5));
+    say(sign(0));
+    say(sign(5))
+}
+#### expect
+-1
+0
+1

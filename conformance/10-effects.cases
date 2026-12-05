@@ -1,0 +1,382 @@
+#### case effect-declare-perform-handle §10.1
+#### An effect, an operation performed, and a handler.
+effect Ask { ask() -> i64 }
+fn main() { say(handle ask() + 1 { ask() => 41 }) }
+#### expect
+42
+#### case effect-payload-tuple §10.1
+#### Payloads are positional argument tuples.
+effect Pair { pair(i64, char) -> i64 }
+fn main() { say(handle pair(3, 'x') { pair(n, c) => n * 2 }) }
+#### expect
+6
+#### case effect-unit-result-no-arrow §10.1
+#### A unit operation result may omit the arrow.
+effect Log { log(i64) }
+fn main() { handle { => log(1); log(2) }() { log(n) => say(n) } }
+#### expect
+1
+2
+#### case effect-generic-family §10.1
+#### An effect family with a type parameter.
+effect Get<T> { get() -> T }
+fn main() { say(handle get() + 1 { get() => 41 }) }
+#### expect
+42
+#### case effect-terminal-op §10.1
+#### A terminal operation returns `!` and has no continuation.
+effect Fail { fail(i64) -> ! }
+fn f(n: i64) -> i64 / {Fail} { if(n < 0) { fail(n) } else { n } }
+fn main() {
+    say(handle f(4) { v => v * 10, fail(e) => e });
+    say(handle f(-4) { v => v * 10, fail(e) => e })
+}
+#### expect
+40
+-4
+#### case effect-terminal-no-quantity §10.1
+#### A terminal operation has no quantity annotation.
+effect Fail { [0, 1] fail(i64) -> ! }
+fn main() { say(1) }
+#### refuse
+#### case effect-resumptive-default-exact §10.1
+#### A resumptive operation defaults to `[1,1]`: its resumption must be used.
+effect Ask { ask() -> i64 }
+fn main() { say(handle (ask() + 1) { ask(k) => 0 }) }
+#### refuse 2
+#### case effect-function-named-like-op §10.1
+#### A function named like an operation does not perform the effect.
+effect Ask { ask() -> i64 }
+mod m { pub fn ask() -> i64 { 5 } }
+fn main() { say(m::ask()) }
+#### expect
+5
+#### case row-braces-set §10.2
+#### A row of two effects.
+effect A { a() -> i64 }
+effect B { b() -> i64 }
+fn f() -> i64 / {A, B} { a() + b() }
+fn main() { say(handle (handle f() { a() => 1 }) { b() => 2 }) }
+#### expect
+3
+#### case row-parens-not-union §10.2
+#### Parentheses are products, not effect unions.
+effect Ask { ask() -> i64 }
+fn f() -> i64 / (Ask) { ask() }
+fn main() { say(1) }
+#### refuse 2
+#### case row-duplicates-normalize §10.2
+#### A duplicate instance normalizes away.
+effect A { a() -> i64 }
+fn f() -> i64 / {A, A} { a() }
+fn main() { say(handle f() { a() => 3 }) }
+#### expect
+3
+#### case row-subset-permitted §10.2
+#### A caller permits a callee whose row is a subset of its own.
+effect A { a() -> i64 }
+effect B { b() -> i64 }
+fn f() -> i64 / {A} { a() }
+fn g() -> i64 / {A, B} { f() + b() }
+fn main() { say(handle (handle g() { a() => 1 }) { b() => 2 }) }
+#### expect
+3
+#### case row-superset-refused §10.2
+#### A callee with an effect outside the caller's row.
+effect A { a() -> i64 }
+effect B { b() -> i64 }
+fn g() -> i64 / {A, B} { a() }
+fn h() -> i64 / {A} { g() }
+fn main() { say(1) }
+#### refuse
+#### case row-variable-tail §10.2
+#### A row parameter forwards a callback's effects.
+effect Ask { ask() -> i64 }
+effect Two { two() -> i64 }
+fn f<e: EffectRow>(g: fn() -> i64 / {| e}) -> i64 / {Ask | e} { ask() + g() }
+fn main() { say(handle (handle f({ => two() }) { two() => 2 }) { ask() => 1 }) }
+#### expect
+3
+#### case row-multi-tail-union §10.2
+#### `{| e1, e2}` is the union of two row parameters.
+effect A { a() -> i64 }
+effect B { b() -> i64 }
+fn both<e1: EffectRow, e2: EffectRow>(f: fn() -> i64 / {| e1}, g: fn() -> i64 / {| e2}) -> i64 / {| e1, e2} { f() + g() }
+fn main() { say(handle (handle both({ => a() }, { => b() }) { a() => 1 }) { b() => 2 }) }
+#### expect
+3
+#### case row-callback-rows-differ §10.2
+#### Callback rows need not be equal.
+effect A { a() -> i64 }
+fn run<e: EffectRow>(f: fn(i64) -> i64 / {| e}, g: fn(i64) -> i64 / {| e}) -> i64 / {| e} { f(1) + g(2) }
+fn main() { say(handle run({ x => x + a() }, { x => x * 10 }) { a() => 100 }) }
+#### expect
+121
+#### case row-partial-handler-retains §10.2
+#### A handler of only some operations retains the effect outward.
+effect E { one() -> i64, two() -> i64 }
+fn main() { say(handle one() + two() { one() => 1 }) }
+#### refuse
+#### case row-partial-handler-forwards §10.2
+#### ... and the unhandled operation reaches an outer handler.
+effect E { one() -> i64, two() -> i64 }
+fn f() -> i64 / {E} { handle one() + two() { one() => 1 } }
+fn main() { say(handle f() { two() => 20, one() => 300 }) }
+#### expect
+21
+#### case instance-routing-by-type §10.3
+#### Two instances of one family are different effects, each handled by the
+#### nearest handler of exactly that instance.
+effect Put<T> { put(T) }
+fn work() / {Put<i64>, Put<char>} { put(1i64); put('c'); put(2i64) }
+fn ints(f: fn() -> () / {Put<i64>, Put<char>}) / {Put<char>} { handle f() { put(n) => say(n * 10) } }
+fn main() { handle ints(work) { put(c) => say(c) } }
+#### expect
+10
+c
+20
+#### case instance-from-context §10.3
+#### An instance absent from the payload is chosen by its context or explicitly.
+effect Get<T> { get() -> T }
+fn both() -> i64 / {Get<i64>, Get<char>} { let c: char = get(); say(c); get<i64>() + 1 }
+fn ints(f: fn() -> i64 / {Get<i64>, Get<char>}) -> i64 / {Get<char>} { handle f() { get() => 41 } }
+fn main() { say(handle ints(both) { get() => 'z' }) }
+#### expect
+z
+42
+#### case instance-nearest-same-payload §10.3
+#### Nested handlers of the same instance: the nearest handles.
+effect Ask { ask() -> i64 }
+fn main() { say(handle (handle ask() + ask() { ask() => 1 }) { ask() => 100 }) }
+#### expect
+2
+#### case perform-payload-order §10.4
+#### Payload arguments are evaluated left to right.
+effect Ask { ask(i64, i64) -> i64 }
+fn show(n: i64) -> i64 { say(n); n }
+fn main() { say(handle ask(show(1), show(2)) { ask(a, b) => a * 10 + b }) }
+#### expect
+1
+2
+12
+#### case perform-no-keyword §10.4
+#### `perform` is not version-1 syntax.
+effect Ask { ask() -> i64 }
+fn main() { say(perform ask()) }
+#### refuse 2
+#### case handler-completion-arm §10.4
+#### A completion arm transforms the normal result.
+effect Ask { ask() -> i64 }
+fn main() { say(handle ask() + 1 { v => v * 2, ask() => 4 }) }
+#### expect
+10
+#### case handler-identity-completion §10.4
+#### Without completion arms, identity completion applies.
+effect Ask { ask() -> i64 }
+fn main() { say(handle 5 { ask() => 4 }) }
+#### expect
+5
+#### case handler-completion-exhaustive §10.4
+#### Supplied completion arms must be exhaustive.
+effect Ask { ask() -> i64 }
+fn main() { say(handle (ask() + 1) { 5 => 1, ask() => 4 }) }
+#### refuse 2
+#### case handler-completion-pattern-type §10.4
+#### Completion patterns match the computation's result type.
+effect Ask { ask() -> i64 }
+fn main() { say(handle (ask() + 1) { Ok(v) => v, ask() => 1 }) }
+#### refuse 2
+#### case handler-tail-resume-arm §10.4
+#### n payload patterns: a tail-resume arm, resuming once with its result.
+effect Ask { ask(i64) -> i64 }
+fn main() { say(handle ask(1) + ask(2) { ask(n) => n * 10 }) }
+#### expect
+30
+#### case handler-explicit-continuation §10.4
+#### n+1 patterns bind the continuation; the arm gives the handler's result.
+effect Ask { ask() -> i64 }
+fn main() { say(handle ask() + 1 { ask(k) => k(10) * 2 }) }
+#### expect
+22
+#### case handler-terminal-no-continuation §10.4
+#### A terminal operation's arm has no continuation pattern.
+effect Fail { fail(i64) -> ! }
+fn main() { say(handle fail(3) { fail(e, k) => e }) }
+#### refuse 2
+#### case handler-unknown-operation §10.4
+#### An arm for an operation that does not exist.
+effect Ask { ask() -> i64 }
+fn main() { say(handle ask() { tell() => 1, ask() => 2 }) }
+#### refuse 2
+#### case handler-deep §10.5
+#### Handlers are deep: a resumed computation is handled again.
+effect Ask { ask() -> i64 }
+fn main() { say(handle ask() + ask() { v => v * 100, ask(k) => k(1) + 1 }) }
+#### expect
+202
+#### case handler-clause-outside-delimiter §10.5
+#### A clause's own operations go to the surrounding handler.
+effect Op { op(i64) -> i64 }
+fn main() { say(handle (handle op(2) { op(x) => op(x + 10) }) { op(y) => y * 2 }) }
+#### expect
+24
+#### case handler-payload-forward §10.5
+#### Unmatched payloads forward outward.
+effect Ask { ask(i64) -> i64 }
+fn inner() -> i64 / {Ask} { handle ask(1) + ask(2) { ask(1) => 100 } }
+fn main() { say(handle inner() { ask(n) => n }) }
+#### expect
+102
+#### case handler-payload-first-match §10.5
+#### Payload alternatives are first-match, source-ordered.
+effect Ask { ask(i64) -> i64 }
+fn main() { say(handle ask(1) + ask(5) { ask(1) => 10, ask(n) => n * 100 }) }
+#### expect
+510
+#### case handler-completion-after-resume §10.5
+#### Completion runs on completion of a resumed continuation, once per
+#### completion.
+effect Ask { ask() -> i64 }
+fn main() { say(handle ask() + 1 { v => say(v); v, ask(k) => k(5) + 1000 }) }
+#### expect
+6
+1006
+#### case handler-completion-not-on-terminal §10.5
+#### Completion clauses do not run when a terminal operation abandons the
+#### computation.
+effect Fail { fail() -> ! }
+fn main() { say(handle { => fail(); 1 }() { v => say(99); v, fail() => 7 }) }
+#### expect
+7
+#### case resume-optional-drop §10.6
+#### An optional `[0,1]` resumption may be discarded.
+effect Ask { [0, 1] ask() -> i64 }
+fn main() { say(handle (ask() + 1) { ask(k) => 0 }) }
+#### expect
+0
+#### case resume-exact-drop-refused §10.6
+#### An exact `[1,1]` resumption cannot be dropped.
+effect Ask { [1, 1] ask() -> i64 }
+fn main() { say(handle ask() { ask(k) => 0 }) }
+#### refuse 2
+#### case resume-one-shot-twice §10.6
+#### A one-shot resumption invoked twice.
+effect Ask { [1, 1] ask() -> i64 }
+fn main() { say(handle (ask() + 1) { ask(k) => k(1) + k(2) }) }
+#### refuse 2
+#### case resume-ordinary-application §10.6
+#### A resumption is invoked by ordinary application.
+effect Ask { [1, 1] ask() -> i64 }
+fn main() { say(handle ask() * 3 { ask(k) => k(4) }) }
+#### expect
+12
+#### case resume-exact-two §10.6
+#### An exact finite `[2,2]` resumption is invoked twice.
+effect Choose { [2, 2] choose() -> i64 }
+fn main() { say(handle choose() * 10 { choose(k) => k(1) + k(2) }) }
+#### expect
+30
+#### case resume-exact-two-tail-resume §10.6
+#### The tail-resume abbreviation rejects an exact-two obligation.
+effect Choose { [2, 2] choose() -> i64 }
+fn main() { say(handle (choose() + 1) { choose() => 5 }) }
+#### refuse 2
+#### case resume-surface-intervals §10.6
+#### `[0,*]` is not a surface contract.
+effect Many { [0, *] many() -> i64 }
+fn main() { say(1) }
+#### refuse
+#### case resume-cancel-runs-cleanup §10.6
+#### Dropping an optional resumption destroys its captured residents.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+effect Ask { [0, 1] ask() -> i64 }
+fn work() -> i64 / {Ask} { let a = N(1); ask() + 1 }
+fn main() { say(handle work() { ask(k) => 50 }) }
+#### expect
+1
+50
+#### case resume-cancel-linear-capture §10.6
+#### An optional resumption cannot abandon an exact-linear capture.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+effect Stop { [0, 1] stop() -> i64 }
+fn work() -> i64 / {Stop} { let t = Ticket(1); let x = stop(); redeem(t) + x }
+fn main() { say(handle work() { stop(k) => 0 }) }
+#### refuse
+#### case resume-exact-once-linear-capture §10.6
+#### Exact-once suspension can carry an exact-linear obligation.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+effect Stop { [1, 1] stop() -> i64 }
+fn work() -> i64 / {Stop} { let t = Ticket(1); let x = stop(); redeem(t) + x }
+fn main() { say(handle work() { stop(k) => k(10) }) }
+#### expect
+11
+#### case terminal-cleanup-before-clause §10.7
+#### Abandoned owners are cleaned before the clause runs.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+effect Fail { fail(i64) -> ! }
+fn work() -> i64 / {Fail} { let a = N(1); fail(7); 0 }
+fn main() { say(handle work() { fail(code) => say(2); code }) }
+#### expect
+1
+2
+7
+#### case terminal-continue-after §10.7
+#### Control continues after the handler of a terminal effect.
+effect Fail { fail() -> ! }
+fn main() {
+    let r = handle { => fail(); 1 }() { fail() => 0 };
+    say(r);
+    say(5)
+}
+#### expect
+0
+5
+#### case terminal-payload-owned §10.7
+#### A terminal operation's owned payload is transferred to the clause.
+effect Fail { fail(String) -> ! }
+fn main() { say(handle { => fail(String::from("why")); String::from("ok") }() { fail(s) => s }) }
+#### expect
+why
+#### case op-as-value §10.8
+#### An operation can be passed as a callable; calling it performs.
+effect Ask { ask() -> i64 }
+fn twice(f: fn() -> i64 / {Ask}) -> i64 / {Ask} { f() + f() }
+fn main() { say(handle twice(ask) { ask() => 4 }) }
+#### expect
+8
+#### case op-bound-to-local §10.8
+#### An operation bound to a local keeps its identity.
+effect Ask { ask() -> i64 }
+fn main() {
+    let f = ask;
+    say(handle f() + 1 { ask() => 4 })
+}
+#### expect
+5
+#### case handler-not-first-class §10.8
+#### An arm block with operation clauses is not a first-class value.
+effect Ask { ask() -> i64 }
+fn main() {
+    let h = { ask() => 1 };
+    say(1)
+}
+#### refuse 3
+#### case handler-installed-by-function §10.8
+#### Ordinary functions install handlers around supplied computations.
+effect Ask { ask() -> i64 }
+fn answering<e: EffectRow>(f: fn() -> i64 / {Ask | e}) -> i64 / {| e} { handle f() { ask() => 42 } }
+fn main() { say(answering({ => ask() + 1 })) }
+#### expect
+43
+#### case continuation-as-value §10.8
+#### A continuation is an ordinary callable value.
+effect Ask { ask() -> i64 }
+fn main() { say(handle ask() * 2 { ask(k) => let f = k; f(3) }) }
+#### expect
+6

@@ -1,0 +1,140 @@
+#### case tail-self-constant-space §12.1
+#### A long self tail cycle runs without growing live control storage.
+fn count(n: i64, acc: i64) -> i64 { if(n == 0) { acc } else { tail count(n - 1, acc + 1) } }
+fn main() { say(count(3000000, 0)) }
+#### expect
+3000000
+#### case tail-mutual-constant-space §12.1
+#### Mutual tail recursion in constant space.
+fn even(n: i64) -> Bool { if(n == 0) { true } else { tail odd(n - 1) } }
+fn odd(n: i64) -> Bool { if(n == 0) { false } else { tail even(n - 1) } }
+fn main() {
+    say(even(3000001));
+    say(odd(3000001))
+}
+#### expect
+false
+true
+#### case tail-indirect §12.1
+#### An indirect tail site through a callable value.
+fn step(n: i64) -> i64 {
+    if(n == 0) { 0 } else { let next: fn(i64) -> i64 = step; tail next(n - 1) }
+}
+fn main() { say(step(3000000)) }
+#### expect
+0
+#### case tail-with-callable-argument §12.1
+#### A tail cycle passing a callable along.
+fn run(n: i64, f: fn(i64, i64) -> i64, acc: i64) -> i64 {
+    if(n == 0) { acc } else { tail run(n - 1, f, f(acc, n)) }
+}
+fn main() { say(run(2000000, fn(a: i64, b: i64) -> i64 { a + 1 }, 0)) }
+#### expect
+2000000
+#### case tail-three-cycle §12.1
+#### A cycle of three functions.
+fn a(n: i64) -> i64 { if(n == 0) { 1 } else { tail b(n - 1) } }
+fn b(n: i64) -> i64 { if(n == 0) { 2 } else { tail c(n - 1) } }
+fn c(n: i64) -> i64 { if(n == 0) { 3 } else { tail a(n - 1) } }
+fn main() { say(a(3000001)) }
+#### expect
+2
+#### case tail-in-match-clause §12.1
+#### A tail site in a clause of a pattern callable.
+fn walk(n: i64) -> i64 { match(n) { 0 => 42, k => tail walk(k - 1) } }
+fn main() { say(walk(2000000)) }
+#### expect
+42
+#### case tail-post-work §12.2
+#### No computation may follow the call.
+fn f(n: i64) -> i64 { if(n == 0) { 0 } else { tail f(n - 1) + 1 } }
+fn main() { say(f(3)) }
+#### refuse 1
+#### case tail-post-work-left §12.2
+#### Work before it in the same expression is after it in time.
+fn f(n: i64) -> i64 { if(n == 0) { 0 } else { 1 + tail f(n - 1) } }
+fn main() { say(f(3)) }
+#### refuse 1
+#### case tail-result-bound §12.2
+#### A tail call whose result is bound and used afterwards.
+fn f(n: i64) -> i64 { let x = tail f(n); x }
+fn main() { say(1) }
+#### refuse 1
+#### case tail-not-a-call §12.2
+#### `tail` applies to a call.
+fn f(n: i64) -> i64 { tail 5 }
+fn main() { say(f(3)) }
+#### refuse 1
+#### case tail-borrow-of-local §12.2
+#### A reference into current-frame storage cannot be sent to the callee.
+fn g(r: &i64) -> i64 { *r }
+fn f() -> i64 { let x = 3; tail g(&x) }
+fn main() { say(f()) }
+#### refuse 2
+#### case tail-borrow-of-caller §12.2
+#### A reference the current activation received may be passed on.
+fn g(r: &i64) -> i64 { *r }
+fn f(r: &i64) -> i64 { tail g(r) }
+fn main() {
+    let x = 4;
+    say(f(&x))
+}
+#### expect
+4
+#### case tail-owned-argument §12.2
+#### Owned arguments are transferred.
+fn total(s: String, n: i64) -> usize { if(n == 0) { String::len(&s) } else { tail total(s, n - 1) } }
+fn main() { say(total(String::from("abc"), 100000)) }
+#### expect
+3
+#### case tail-cleanup-before-transfer §12.2
+#### The current frame's remaining owners are destroyed at the transfer, before
+#### the callee runs.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn g(n: i64) -> i64 { say(100); n }
+fn f(n: i64) -> i64 { let a = N(n); tail g(n) }
+fn main() { say(f(7)) }
+#### expect
+7
+100
+7
+#### case tail-arguments-before-cleanup §12.2
+#### Arguments are evaluated before the frame's cleanup.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn g(n: i64) -> i64 { n }
+fn show(n: i64) -> i64 { say(50); n }
+fn f() -> i64 { let a = N(1); tail g(show(2)) }
+fn main() { say(f()) }
+#### expect
+50
+1
+2
+#### case tail-handler-transformation §12.3
+#### A tail call that would bypass a handler's completion transformation fails.
+effect Ask { ask() -> i64 }
+fn f(n: i64) -> i64 { if(n == 0) { 0 } else { handle tail f(n - 1) { v => v + 1, ask() => 0 } } }
+fn main() { say(f(3)) }
+#### refuse 2
+#### case tail-handler-delimiter §12.3
+#### A tail call under its own live handler retains the delimiter: it fails.
+effect Ask { ask() -> i64 }
+fn f(n: i64) -> i64 / {Ask} { if(n == 0) { ask() } else { handle tail f(n - 1) { ask(k) => k(1) } } }
+fn main() { say(handle f(3) { ask() => 9 }) }
+#### refuse 2
+#### case tail-loop-kernel §12.3
+#### The library loop iterates without growing storage.
+fn main() {
+    let mut i = 0;
+    let r = loop { i = i + 1; if(i == 1000000) { break(i) } else { () } };
+    say(r)
+}
+#### expect
+1000000
+#### case tail-type-mismatch §12.4
+#### The callee's result must be the current result.
+fn g() -> char { 'c' }
+fn f() -> i64 { tail g() }
+fn main() { say(f()) }
+#### refuse 2

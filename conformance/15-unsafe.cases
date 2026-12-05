@@ -1,0 +1,137 @@
+#### case unsafe-fn-needs-scope §15.1
+#### Calling an `unsafe fn` needs an explicit unsafe scope.
+unsafe fn danger() -> i64 { 5 }
+fn main() { say(danger()) }
+#### refuse 2
+#### case unsafe-fn-in-scope §15.1
+#### ... and inside `unsafe { }` it is called.
+unsafe fn danger() -> i64 { 5 }
+fn main() { say(unsafe { danger() }) }
+#### expect
+5
+#### case unsafe-fn-body-needs-scope §15.1
+#### An unsafe function's body still uses explicit unsafe scopes.
+unsafe fn inner() -> i64 { 1 }
+unsafe fn outer() -> i64 { inner() + 1 }
+fn main() { say(unsafe { outer() }) }
+#### refuse 2
+#### case unsafe-fn-body-explicit-scope §15.1
+#### ... with one, it is accepted.
+unsafe fn inner() -> i64 { 1 }
+unsafe fn outer() -> i64 { unsafe { inner() } + 1 }
+fn main() { say(unsafe { outer() }) }
+#### expect
+2
+#### case unsafe-keeps-typing §15.1
+#### `unsafe` does not disable typing.
+fn main() {
+    unsafe { let x: i64 = 'c'; say(x) }
+}
+#### refuse 2
+#### case unsafe-keeps-borrowing §15.1
+#### `unsafe` does not disable borrow checking.
+fn main() {
+    let mut x = 1;
+    unsafe { let a = &mut x; let b = &mut x; *a = 2; *b = 3 };
+    say(x)
+}
+#### refuse 3
+#### case unsafe-keeps-privacy §15.1
+#### `unsafe` does not disable privacy.
+mod m { fn hidden() -> i64 { 1 } }
+fn main() { say(unsafe { m::hidden() }) }
+#### refuse 2
+#### case unsafe-keeps-ownership §15.1
+#### `unsafe` does not disable ownership checking.
+fn take(s: String) {}
+fn main() { let s = String::from("a"); unsafe { take(s); take(s) } }
+#### refuse 2
+#### case unsafe-closure-not-inherited §15.1
+#### A closure created inside an unsafe block does not inherit permission.
+unsafe fn danger() -> i64 { 5 }
+fn main() {
+    let f = unsafe { { => danger() } };
+    say(f())
+}
+#### refuse 3
+#### case unsafe-closure-own-scope §15.1
+#### A closure with its own unsafe scope.
+unsafe fn danger() -> i64 { 5 }
+fn main() {
+    let f = { => unsafe { danger() } };
+    say(f())
+}
+#### expect
+5
+#### case unsafe-not-an-effect §15.1
+#### Unsafe permission is not an effect: a function wrapping an unsafe call in
+#### a scope has an empty row.
+unsafe fn raw() -> i64 { 5 }
+fn pure() -> i64 { unsafe { raw() } }
+fn apply(f: fn() -> i64) -> i64 { f() }
+fn main() { say(apply(pure)) }
+#### expect
+5
+#### case unsafe-trait-needs-unsafe-impl §15.1
+#### An unsafe trait's impl is written `unsafe impl`.
+unsafe trait Sendy {}
+struct A;
+impl Sendy for A {}
+fn main() { say(1) }
+#### refuse
+#### case unsafe-impl-of-unsafe-trait §15.1
+#### `unsafe impl` establishes the invariants.
+unsafe trait Sendy { fn tag() -> i64; }
+struct A;
+unsafe impl Sendy for A { fn tag() -> i64 { 3 } }
+fn main() { say(<A as Sendy>::tag()) }
+#### expect
+3
+#### case unsafe-impl-of-plain-trait §15.1
+#### `unsafe impl` of an ordinary trait.
+trait Plain {}
+struct A;
+unsafe impl Plain for A {}
+fn main() { say(1) }
+#### refuse
+#### case unsafe-extern-call §15.1
+#### External declarations are unsafe to call.
+extern "C" { fn abs(x: c_int) -> c_int; }
+fn main() { say(abs(-3)) }
+#### refuse 2
+#### case raw-pointer-types §15.2
+#### Raw pointer types `*const T` and `*mut T`.
+fn takes(p: *const i64, q: *mut u8) -> i64 { 1 }
+fn main() { say(1) }
+#### expect
+1
+#### case raw-pointer-duplicable §15.2
+#### Copying a raw pointer is allowed; it copies no pointee.
+fn both(p: *const i64) -> (*const i64, *const i64) { (p, p) }
+fn main() { say(1) }
+#### expect
+1
+#### case raw-pointer-not-reference §15.2
+#### A raw pointer is separate from checked references.
+fn f(p: *const i64) -> &i64 { p }
+fn main() { say(1) }
+#### refuse 1
+#### case raw-pointer-deref §15.2
+#### Dereferencing a raw pointer is unsafe, through `*p`.
+fn main() {
+    let x = 5;
+    let p: *const i64 = ptr_from_ref(&x);
+    say(unsafe { *p })
+}
+#### expect
+5
+#### case raw-pointer-deref-needs-unsafe §15.2
+#### Dereferencing a raw pointer outside unsafe.
+fn read(p: *const i64) -> i64 { *p }
+fn main() { say(1) }
+#### refuse 1
+#### case no-forged-label §15.3
+#### No label can be forged from a value.
+fn jump<L>(l: L) -> i64 where L: Label<i64> { l(1) }
+fn main() { say(unsafe { jump(5) }) }
+#### refuse 2

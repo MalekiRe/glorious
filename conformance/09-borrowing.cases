@@ -1,0 +1,337 @@
+#### case return-ref-from-input §9.1
+#### A returned reference originating in an input.
+fn first<'a>(x: &'a i64, y: &i64) -> &'a i64 { x }
+fn main() {
+    let a = 3;
+    let b = 4;
+    say(*first(&a, &b))
+}
+#### expect
+3
+#### case return-ref-to-local §9.1
+#### A local owner cannot be escaped by a returned reference.
+fn bad() -> &'static i64 {
+    let x = 3; &x
+}
+fn main() { say(*bad()) }
+#### refuse 2
+#### case return-ref-branch-union §9.1
+#### Branch-dependent returned references, covered by the declared contract.
+fn larger<'a>(a: &'a i64, b: &'a i64) -> &'a i64 { if(*a > *b) { a } else { b } }
+fn main() {
+    let x = 3;
+    let y = 4;
+    say(*larger(&x, &y))
+}
+#### expect
+4
+#### case return-ref-branch-uncovered §9.1
+#### A branch returning a reference whose lifetime is not covered.
+fn larger<'a, 'b>(a: &'a i64, b: &'b i64) -> &'a i64 { if(*a > *b) { a } else { b } }
+fn main() { say(1) }
+#### refuse 1
+#### case outlives-bound §9.1
+#### An outlives bound `'b: 'a` covers the other branch.
+fn larger<'a, 'b>(a: &'a i64, b: &'b i64) -> &'a i64 where 'b: 'a { if(*a > *b) { a } else { b } }
+fn main() {
+    let x = 1;
+    let y = 2;
+    say(*larger(&x, &y))
+}
+#### expect
+2
+#### case static-lifetime §9.1
+#### `'static` references.
+fn s() -> &'static str { "hi" }
+fn main() { say(s()) }
+#### expect
+hi
+#### case shared-coexist §9.1
+#### Shared references may coexist.
+fn main() {
+    let x = 5;
+    let a = &x;
+    let b = &x;
+    say(*a + *b)
+}
+#### expect
+10
+#### case unique-excludes-shared §9.1
+#### A unique reference excludes a live shared one.
+fn main() {
+    let mut x = 1;
+    let r = &x;
+    let m = &mut x;
+    *m = 2;
+    say(*r)
+}
+#### refuse 4
+#### case unique-excludes-unique §9.1
+#### Two live unique references to one place.
+fn main() {
+    let mut x = 1;
+    let a = &mut x;
+    let b = &mut x;
+    *a = 2;
+    *b = 3;
+    say(x)
+}
+#### refuse 4
+#### case unique-excludes-write §9.1
+#### Assigning a place while a reference to it is live.
+fn main() {
+    let mut x = 1;
+    let r = &x;
+    x = 2;
+    say(*r)
+}
+#### refuse 4
+#### case unique-excludes-move §9.1
+#### Moving an owner while it is borrowed.
+fn take(s: String) {}
+fn main() {
+    let s = String::from("a");
+    let r = &s;
+    take(s);
+    say(String::len(r))
+}
+#### refuse 5
+#### case nll-borrow-ends-at-last-use §9.1
+#### Loans end at their last use, not at the end of scope.
+fn main() {
+    let mut x = 1;
+    let r = &x;
+    say(*r);
+    let m = &mut x;
+    *m = 3;
+    say(x)
+}
+#### expect
+1
+3
+#### case nll-returned-carrier §9.1
+#### A loan carried by a returned reference lasts as long as its uses.
+fn pick<'a>(x: &'a mut i64) -> &'a mut i64 { x }
+fn main() {
+    let mut v = 1;
+    let r = pick(&mut v);
+    *r = 5;
+    say(v)
+}
+#### expect
+5
+#### case nll-returned-carrier-conflict §9.1
+#### ... and it conflicts while still used.
+fn pick<'a>(x: &'a mut i64) -> &'a mut i64 { x }
+fn main() {
+    let mut v = 1;
+    let r = pick(&mut v);
+    say(v);
+    *r = 5
+}
+#### refuse 5
+#### case reborrow-child-suspends-parent §9.1
+#### A reborrow suspends conflicting parent use until the child ends.
+fn main() {
+    let mut x = 1;
+    let r = &mut x;
+    let s = &mut *r;
+    *r = 3;
+    *s = 2;
+    say(x)
+}
+#### refuse 5
+#### case reborrow-child-ended §9.1
+#### Once the child ends, the parent is usable again.
+fn main() {
+    let mut x = 1;
+    let r = &mut x;
+    let s = &mut *r;
+    *s = 2;
+    *r = *r + 1;
+    say(x)
+}
+#### expect
+3
+#### case field-borrows-disjoint §9.1
+#### Distinct statically known fields borrow separately.
+struct P { x: i64, y: i64 }
+fn main() {
+    let mut p = P { x: 1, y: 2 };
+    let a = &mut p.x;
+    let b = &mut p.y;
+    *a = 10;
+    *b = 20;
+    say(p.x + p.y)
+}
+#### expect
+30
+#### case field-borrows-same §9.1
+#### The same field borrowed uniquely twice.
+struct P { x: i64, y: i64 }
+fn main() {
+    let mut p = P { x: 1, y: 2 };
+    let a = &mut p.x;
+    let b = &mut p.x;
+    *a = 10;
+    *b = 20;
+    say(p.x)
+}
+#### refuse 5
+#### case dynamic-indices-overlap §9.1
+#### Dynamic indices overlap.
+fn main() {
+    let mut v = [1, 2, 3];
+    let i = 0;
+    let j = 1;
+    let a = &mut v[i];
+    let b = &mut v[j];
+    *a = 5;
+    *b = 6;
+    say(1)
+}
+#### refuse 6
+#### case borrow-outlives-owner §9.1
+#### A reference cannot outlive the owner it borrows.
+fn keep<'a>(slot: &mut Option<&'a i64>, r: &'a i64) { *slot = Some(r); }
+fn main() {
+    let mut slot: Option<&i64> = None;
+    fill(&mut slot);
+    say(1)
+}
+fn fill<'a>(slot: &mut Option<&'a i64>) {
+    let x = 5; keep(slot, &x)
+}
+#### refuse 8
+#### case elision-single-input §9.2
+#### An omitted output lifetime follows the single input lifetime.
+fn first(x: &i64) -> &i64 { x }
+fn main() {
+    let v = 3;
+    say(*first(&v))
+}
+#### expect
+3
+#### case elision-ambiguous §9.2
+#### Multiple unrelated candidates require an explicit relation.
+fn pick(a: &i64, b: &i64) -> &i64 { a }
+fn main() { say(1) }
+#### refuse
+#### case elision-distinct-inputs §9.2
+#### Each omitted input lifetime is distinct: inputs need not live equally long.
+fn sum(a: &i64, b: &i64) -> i64 { *a + *b }
+fn main() {
+    let x = 1;
+    let r = &x;
+    let y = 2;
+    say(sum(r, &y))
+}
+#### expect
+3
+#### case variance-shared-covariant §9.2
+#### Shared references are covariant in lifetime: a longer one serves.
+fn both<'a>(a: &'a str, b: &'a str) -> usize { len(a) + len(b) }
+fn s() -> &'static str { "abc" }
+fn main() {
+    let local = String::from("de");
+    say(both(s(), String::as_str(&local)))
+}
+#### expect
+5
+#### case is-binds-in-body §9.3
+#### `subject is Pattern` gives the pattern's names to the body that runs.
+fn main() {
+    let o = Some(4);
+    if(o is Some(v)) { say(v) } else { say(0) }
+}
+#### expect
+4
+#### case is-negative §9.3
+#### A failed test runs the alternative.
+fn main() {
+    let o: Option<i64> = None;
+    if(o is Some(v)) { say(v) } else { say(0) }
+}
+#### expect
+0
+#### case is-evaluates-once §9.3
+#### The subject is evaluated exactly once.
+fn get() -> Option<i64> { say(7); Some(1) }
+fn main() { if(get() is Some(v)) { say(v) } else { say(0) } }
+#### expect
+7
+1
+#### case is-as-bool §9.3
+#### A test without binders is a Bool.
+fn main() {
+    let o = Some(4);
+    say(o is Some(_));
+    say(o is None)
+}
+#### expect
+true
+false
+#### case is-binders-not-in-else §9.3
+#### Positive binders are not in scope in the alternative.
+fn main() { let x = Some(4); say(if(x is Some(n)) { 1 } else { n }) }
+#### refuse 1
+#### case is-binders-not-after §9.3
+#### Binders do not escape the body.
+fn main() {
+    let x = Some(4);
+    if(x is Some(n)) { () } else { () };
+    say(n)
+}
+#### refuse 4
+#### case is-observational §9.3
+#### `is` is observational: a nonduplicable subject is borrowed, not moved.
+fn main() {
+    let s = Some(String::from("ab"));
+    if(s is Some(t)) { say(String::len(t)) } else { () };
+    say(match(s) { Some(t) => t, None => String::from("") })
+}
+#### expect
+2
+ab
+#### case is-not-user-protocol §9.3
+#### `is` is structural syntax: its right side is a pattern, not a value.
+fn main() {
+    let x = 3;
+    let y = 3;
+    say(x is y + 1)
+}
+#### refuse 4
+#### case is-and-chain §9.4
+#### Conjunction: the right operand runs only when the left test holds, with
+#### its binders.
+fn main() {
+    let a = Some(2);
+    let b = Some(3);
+    say(if(a is Some(x) and { b is Some(y) }) { 1 } else { 0 });
+    let c: Option<i64> = None;
+    say(if(c is Some(x) and { b is Some(y) }) { 1 } else { 0 })
+}
+#### expect
+1
+0
+#### case is-not-test §9.4
+#### `not` exchanges the outcome of a test.
+fn main() {
+    let o: Option<i64> = None;
+    say(if(not (o is Some(_))) { 1 } else { 0 })
+}
+#### expect
+1
+#### case is-or-alternative §9.4
+#### Disjunction: the alternative runs only when the left test fails.
+fn noisy() -> Bool { say(5); true }
+fn main() {
+    let o = Some(1);
+    say(if(o is Some(_) or { noisy() }) { 1 } else { 0 });
+    let n: Option<i64> = None;
+    say(if(n is Some(_) or { noisy() }) { 1 } else { 0 })
+}
+#### expect
+1
+5
+1

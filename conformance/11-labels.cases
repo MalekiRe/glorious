@@ -1,0 +1,212 @@
+#### case label-scope-normal §11
+#### A typed label scope's result, supplied normally.
+fn main() {
+    let v = @out: i64 { 5 };
+    say(v)
+}
+#### expect
+5
+#### case label-scope-invoked §11
+#### `@name(value)` transfers directly to the scope; the rest does not run.
+fn main() {
+    let v = @out: i64 { say(1); @out(5); say(2); 0 };
+    say(v)
+}
+#### expect
+1
+5
+#### case label-type-inferred §11
+#### An omitted label type inferred uniquely.
+fn main() {
+    let x = @blk { @blk(3) };
+    say(x)
+}
+#### expect
+3
+#### case label-type-mismatch §11
+#### The scope's result and its label invocations share type T.
+fn main() {
+    let x = @blk: i64 { @blk('c') };
+    say(1)
+}
+#### refuse 2
+#### case label-body-type-mismatch §11
+#### The normal result must be T too.
+fn main() {
+    let x = @blk: i64 { 'c' };
+    say(1)
+}
+#### refuse 2
+#### case label-outer-from-inner §11
+#### An inner scope can transfer to an outer one.
+fn main() {
+    let r = @outer: i64 { @inner: i64 { @outer(1) }; 2 };
+    say(r)
+}
+#### expect
+1
+#### case label-generic-parameter §11
+#### A label passed as a generic `L: Label<T>` parameter.
+fn helper<L>(l: L) -> i64 where L: Label<i64> { l(7) }
+fn main() { say(@out: i64 { helper(@out); 0 }) }
+#### expect
+7
+#### case label-from-closure §11
+#### A closure invoking an enclosing label.
+fn main() {
+    let f = @out: i64 { let g = { x => @out(x) }; g(4) };
+    say(f)
+}
+#### expect
+4
+#### case label-namespace §11
+#### `@name` looks only in the label namespace; bare `name` never is a label.
+fn main() {
+    let out = 5;
+    let r = @out: i64 { out };
+    say(r)
+}
+#### expect
+5
+#### case label-bare-name-not-label §11
+#### A bare name does not resolve to a label.
+fn main() { say(@out: i64 { out(1) }) }
+#### refuse 1
+#### case label-unknown §11
+#### An unknown label.
+fn main() { say(@nope(1)) }
+#### refuse 1
+#### case label-escape-stored §11
+#### A label cannot escape its originating scope.
+fn main() {
+    let mut slot = None;
+    let x = @out: i64 { slot = Some(@out); 0 };
+    say(x)
+}
+#### refuse 3
+#### case label-opaque-boundary §11
+#### A label through an opaque callable value cannot be resolved to a direct
+#### destination.
+fn pass<L>(l: L) -> i64 where L: Label<i64> { l(9) }
+fn main() {
+    let f = pass;
+    say(@o: i64 { f(@o) })
+}
+#### refuse 4
+#### case label-cleanup §11
+#### A label transfer runs the required cleanup.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn main() {
+    let r = @out: i64 { let a = N(1); let b = N(2); @out(3) };
+    say(r)
+}
+#### expect
+2
+1
+3
+#### case label-per-activation §11
+#### Each activation's label is its own destination.
+fn walk(n: i64) -> i64 {
+    let r = @here: i64 { if(n > 0) { walk(n - 1) + 1 } else { @here(100) } };
+    r
+}
+fn main() { say(walk(3)) }
+#### expect
+103
+#### case break-at-outer §11
+#### `break_at(value, @outer)` invokes a label.
+fn main() {
+    let r = @outer: i64 {
+        let x = @inner: i64 { break_at(3, @outer) };
+        x + 100
+    };
+    say(r)
+}
+#### expect
+3
+#### case break-at-from-loop §11
+#### Leaving a loop for an enclosing label.
+fn main() {
+    let r = @outer: i64 {
+        let mut i = 0;
+        loop { i = i + 1; if(i == 3) { @outer(i * 7) } else { () } }
+    };
+    say(r)
+}
+#### expect
+21
+#### case return-label §11
+#### `return(value, @function)`.
+fn find(n: i64) -> i64 {
+    let mut i = 0;
+    loop { i = i + 1; if(i * i >= n) { return(i, @find) } else { () } }
+}
+fn main() { say(find(50)) }
+#### expect
+8
+#### case loop-break-value §11
+#### `loop` with `break(value)`.
+fn main() {
+    let mut i = 0;
+    let r = loop { i = i + 1; if(i == 3) { break(i * 10) } else { () } };
+    say(r)
+}
+#### expect
+30
+#### case loop-continue §11
+#### `continue()` starts the next iteration.
+fn main() {
+    let mut n = 0;
+    loop {
+        n = n + 1;
+        if(n == 2) { continue() } else { () };
+        if(n > 4) { break(()) } else { () };
+        say(n)
+    };
+    say(0)
+}
+#### expect
+1
+3
+4
+0
+#### case loop-nested-nearest §11
+#### A break in a nested loop leaves the nearest loop.
+fn main() {
+    let x = loop { let y = loop { break(5) }; break(y + 2) };
+    say(x)
+}
+#### expect
+7
+#### case loop-break-lexical-loop §11
+#### A break in a callback written in the outer loop's body leaves the outer
+#### loop, even when called inside an inner loop of the same result type.
+fn main() {
+    let r = loop {
+        let stop = { => break(1) };
+        let inner = loop { stop(); break(2) };
+        break(inner + 10)
+    };
+    say(r)
+}
+#### expect
+1
+#### case continue-at-label §11
+#### `continue_at(@outer)` restarts a named loop.
+fn main() {
+    let mut i = 0;
+    let mut hits = 0;
+    loop_at(@outer) {
+        i = i + 1;
+        if(i > 3) { break_at((), @outer) } else { () };
+        loop { if(i == 2) { continue_at(@outer) } else { () }; hits = hits + 1; break(()) }
+    };
+    say(hits)
+}
+#### expect
+2
+#### case label-is-not-value-at-runtime §11
+#### A label is not a runtime value: it cannot be printed or compared.
+fn main() { say(@out: i64 { say(@out); 0 }) }
+#### refuse 1

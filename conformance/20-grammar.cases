@@ -1,0 +1,173 @@
+#### case item-kinds §20
+#### Every kind of item in one program.
+mod items {
+    pub struct Rec { pub a: i64 }
+    pub struct Tup(pub i64);
+    pub struct Unit;
+    pub enum Choice { One, Two(i64) }
+    pub trait Get { fn get(s: &Self) -> i64; }
+    impl Get for Rec { fn get(s: &Rec) -> i64 { s.a } }
+    pub effect Ask { ask() -> i64 }
+    pub type Number = i64;
+    pub const BASE: i64 = 100;
+    pub fn sum(x: Number) -> i64 { x + BASE }
+}
+use items::*;
+infixl 6 <+>
+fn <+>(a: i64, b: i64) -> i64 { a + b }
+let GLOBAL: i64 = 5;
+extern "C" { fn abs(x: c_int) -> c_int; }
+fn main() {
+    let r = Rec { a: 1 };
+    let t = Tup(2);
+    let u = Unit;
+    say(get(&r) <+> t.0 <+> sum(GLOBAL) <+> handle ask() { ask() => 3 });
+    say(match(Choice::Two(4)) { Choice::One => 0, Choice::Two(n) => n });
+    say(match(u) { Unit => 7 })
+}
+#### expect
+111
+4
+7
+#### case statement-forms §20
+#### Statements: `let`, `let mut` with a pattern and a type, assignment,
+#### expression, item.
+fn main() {
+    let (a, b): (i64, char) = (1, 'x');
+    let mut c = 2;
+    c = c + a;
+    fn twice(n: i64) -> i64 { n * 2 }
+    say(twice(c));
+    say(b)
+}
+#### expect
+6
+x
+#### case let-pattern-mut-binder §20
+#### A tuple pattern with a mutable binder.
+fn main() {
+    let (a, mut b) = (1, 2);
+    b = b + a;
+    say(b)
+}
+#### expect
+3
+#### case let-refutable-refused §20
+#### A `let` pattern must be irrefutable.
+fn main() {
+    let Some(x) = Some(1);
+    say(x)
+}
+#### refuse 2
+#### case expression-forms §20
+#### Handle, label blocks, `tail`, `unsafe`, `move`, borrow and `is`.
+unsafe fn one() -> i64 { 1 }
+effect Ask { ask() -> i64 }
+fn down(n: i64) -> i64 { if(n == 0) { 0 } else { tail down(n - 1) } }
+fn main() {
+    let s = String::from("ab");
+    let t = move s;
+    let r = &t;
+    let o = Some(1);
+    let v = @blk: i64 { @blk(handle ask() { ask() => unsafe { one() } } + down(3)) };
+    say(v);
+    say(String::len(r));
+    say(o is Some(_))
+}
+#### expect
+1
+2
+true
+#### case quantity-on-operation §20
+#### An explicit quantity on an operation.
+effect Ask { [1, 1] ask() -> i64 }
+fn main() { say(handle ask() + 1 { ask(k) => k(1) }) }
+#### expect
+2
+#### case quantity-malformed §20
+#### A quantity is `[n, m]` or `[n, *]`.
+effect Ask { [1] ask() -> i64 }
+fn main() { say(1) }
+#### refuse 1
+#### case attribute-unknown §20
+#### Attribute syntax is reserved for specified forms.
+#[frobnicate]
+fn f() -> i64 { 1 }
+fn main() { say(f()) }
+#### refuse
+#### case attribute-repr-accepted §20
+#### `repr`, `non_exhaustive` are specified forms.
+#[repr(C)]
+struct P { x: i32 }
+#[non_exhaustive]
+enum E { A }
+fn main() { say(1) }
+#### expect
+1
+#### case no-macros §20
+#### No macros.
+fn main() { println!("hi") }
+#### refuse 1
+#### case global-let §20
+#### A top-level runtime `let`.
+let G: i64 = 5;
+fn main() { say(G + 1) }
+#### expect
+6
+#### case global-let-uses-global §20
+#### A global initializer using another global.
+let G: i64 = 5;
+let H: i64 = G * 2;
+fn main() { say(H + 1) }
+#### expect
+11
+#### case global-let-duplicable §20
+#### Top-level runtime `let` values must be duplicable.
+let G: String = String::from("a");
+fn main() { say(1) }
+#### refuse 1
+#### case global-let-no-effects §20
+#### A global initializer cannot have external effects (it is memoizable).
+fn k() -> i64 { say(9); 4 }
+let G: i64 = k();
+fn main() { say(G); say(G) }
+#### refuse 2
+#### case global-recursive-init §20
+#### Recursive global initialization is diagnosed.
+let A: i64 = B + 1;
+let B: i64 = A;
+fn main() { say(A) }
+#### refuse 1
+#### case struct-unit-tuple-forms §20
+#### Struct forms: record, tuple with `;`, unit with `;`.
+struct R { a: i64 }
+struct T(i64, i64);
+struct U;
+fn main() {
+    let r = R { a: 1 };
+    let t = T(2, 3);
+    let u = U;
+    say(r.a + t.0 + t.1)
+}
+#### expect
+6
+#### case fixity-statement-forms §20
+#### `infixl`, `infixr`, `infix`, `prefix`, with and without `= path`.
+infix 4 ~~
+prefix 9 ~ = tilde
+fn ~~(a: i64, b: i64) -> Bool { a == b }
+fn tilde(a: i64) -> i64 { a + 100 }
+fn main() { say(~ 1 ~~ 101) }
+#### expect
+true
+#### case row-grammar-forms §20
+#### `/ Effect`, `/ { A, B }`, `/ { A | e }`, `/ { | e1, e2 }`.
+effect A { a() -> i64 }
+effect B { b() -> i64 }
+fn one() -> i64 / A { a() }
+fn two() -> i64 / { A, B } { a() + b() }
+fn tail_row<e: EffectRow>(f: fn() -> i64 / {| e}) -> i64 / { A | e } { a() + f() }
+fn union<e1: EffectRow, e2: EffectRow>(f: fn() -> i64 / {| e1}, g: fn() -> i64 / {| e2}) -> i64 / { | e1, e2 } { f() + g() }
+fn main() { say(handle (handle one() + two() + tail_row({ => b() }) + union(one, { => b() }) { a() => 1 }) { b() => 10 }) }
+#### expect
+34

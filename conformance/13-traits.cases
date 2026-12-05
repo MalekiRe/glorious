@@ -1,0 +1,315 @@
+#### case generic-kinds-row-not-type §13.1
+#### Type parameters do not serve as row tails.
+fn f<T>() -> i64 / {| T} { 1 }
+fn main() { say(1) }
+#### refuse
+#### case generic-row-parameter §13.1
+#### An `EffectRow` parameter as a row tail.
+effect Ask { ask() -> i64 }
+fn run<e: EffectRow>(f: fn() -> i64 / {| e}) -> i64 / {| e} { f() * 2 }
+fn main() { say(handle run({ => ask() }) { ask() => 21 }) }
+#### expect
+42
+#### case generic-lifetime-not-type §13.1
+#### Lifetimes do not become types.
+fn f<'a>(x: 'a) -> i64 { 1 }
+fn main() { say(1) }
+#### refuse 1
+#### case generic-default-parameter §13.1
+#### A default referring to `Self`.
+trait Combine<R = Self> { fn combine(a: Self, b: R) -> i64; }
+impl Combine for i64 { fn combine(a: i64, b: i64) -> i64 { a + b } }
+impl Combine<i64> for char { fn combine(a: char, b: i64) -> i64 { b * 10 } }
+fn main() {
+    say(combine(1i64, 2i64));
+    say(combine('c', 3i64))
+}
+#### expect
+3
+30
+#### case generic-self-is-head §13.1
+#### `Self` is the instantiated implementation head.
+struct W<T>(T);
+trait Wrap { fn again(s: Self) -> Self; }
+impl Wrap for W<i64> { fn again(s: Self) -> Self { W(s.0 + 1) } }
+fn main() { say(again(W(1)).0) }
+#### expect
+2
+#### case generic-explicit-prefix §13.1
+#### A prefix of type arguments; the rest inferred.
+fn pair<A, B>(a: A, b: B) -> (A, B) { (a, b) }
+fn main() {
+    let p = pair<i64>(1, 'c');
+    say(p.0);
+    say(p.1)
+}
+#### expect
+1
+c
+#### case generic-explicit-is-constraint §13.1
+#### Explicit arguments are constraints, not hints.
+fn id<T>(x: T) -> T { x }
+fn main() { say(id<i64>('c')) }
+#### refuse 2
+#### case generic-explicit-selects-literal §13.1
+#### An explicit argument fixes a literal's type.
+fn id<T>(x: T) -> T { x }
+fn main() { say(id<i64>(3000000000)) }
+#### expect
+3000000000
+#### case const-generic-length §13.1
+#### Const parameters: array lengths.
+fn count<const N: usize>(a: [i64; N]) -> usize { N }
+fn main() { say(count([1, 2, 3])) }
+#### expect
+3
+#### case const-no-io §13.1
+#### Const normalization cannot perform I/O.
+fn k() -> i64 { say(1); 5 }
+const N: i64 = k();
+fn main() { say(N) }
+#### refuse 2
+#### case const-structural-evaluation §13.1
+#### Constants are evaluated structurally.
+const A: i64 = 3 + 4;
+const B: (i64, char) = (A * 2, 'b');
+fn main() {
+    say(A);
+    say(B.0);
+    say(B.1)
+}
+#### expect
+7
+14
+b
+#### case trait-default-method §13.2
+#### Default method bodies.
+trait Shape { fn area(s: &Self) -> i64; fn twice(s: &Self) -> i64 { area(s) * 2 } }
+struct Sq(i64);
+impl Shape for Sq { fn area(s: &Sq) -> i64 { s.0 * s.0 } }
+fn main() {
+    let q = Sq(3);
+    say(area(&q));
+    say(twice(&q))
+}
+#### expect
+9
+18
+#### case trait-qualified-call §13.2
+#### A trait-qualified call.
+trait Shape { fn area(s: &Self) -> i64; }
+struct Sq(i64);
+impl Shape for Sq { fn area(s: &Sq) -> i64 { s.0 * s.0 } }
+fn main() { say(<Sq as Shape>::area(&Sq(4))) }
+#### expect
+16
+#### case trait-receiverless §13.2
+#### Receiverless functions, chosen by the expected type.
+trait Make { fn make() -> Self; }
+impl Make for i64 { fn make() -> i64 { 7 } }
+impl Make for char { fn make() -> char { 'm' } }
+fn main() {
+    let x: i64 = make();
+    let c: char = make();
+    say(x);
+    say(c)
+}
+#### expect
+7
+m
+#### case trait-receiverless-ambiguous §13.2
+#### A receiverless call no type decides.
+trait Zero { fn zero() -> Self; }
+impl Zero for i64 { fn zero() -> i64 { 0 } }
+impl Zero for char { fn zero() -> char { 'z' } }
+fn main() { say(zero()) }
+#### refuse 4
+#### case trait-associated-type §13.2
+#### Associated types and equality constraints.
+trait It { type Item; fn get(s: &Self) -> Item; }
+struct W(i64);
+impl It for W { type Item = i64; fn get(s: &W) -> i64 { s.0 } }
+fn show<X>(x: &X) -> i64 where X: It<Item = i64> { get(x) }
+fn main() { say(show(&W(5))) }
+#### expect
+5
+#### case trait-associated-type-mismatch §13.2
+#### An associated equality that does not hold.
+trait It { type Item; fn get(s: &Self) -> Item; }
+struct W(i64);
+impl It for W { type Item = i64; fn get(s: &W) -> i64 { s.0 } }
+fn show<X>(x: &X) -> i64 where X: It<Item = char> { 0 }
+fn main() { say(show(&W(5))) }
+#### refuse 5
+#### case trait-associated-row §13.2
+#### Associated effect rows.
+trait Run { type Effects: EffectRow; fn go(s: &Self) -> i64 / { | Self::Effects }; }
+effect Ask { ask() -> i64 }
+struct A;
+impl Run for A { type Effects = {Ask}; fn go(s: &A) -> i64 / {Ask} { ask() } }
+fn main() { say(handle go(&A) { ask() => 3 }) }
+#### expect
+3
+#### case trait-supertrait §13.2
+#### A supertrait's functions are available through the subtrait.
+trait A { fn a(s: &Self) -> i64; }
+trait B: A { fn b(s: &Self) -> i64 { a(s) + 1 } }
+impl A for i64 { fn a(s: &i64) -> i64 { *s } }
+impl B for i64 {}
+fn main() {
+    let x: i64 = 4;
+    say(b(&x))
+}
+#### expect
+5
+#### case trait-supertrait-missing §13.2
+#### A subtrait impl needs its supertrait's.
+trait A { fn a(s: &Self) -> i64; }
+trait B: A { fn b(s: &Self) -> i64 { a(s) + 1 } }
+impl B for char {}
+fn main() { say(1) }
+#### refuse
+#### case trait-missing-function §13.2
+#### An implementation lacking a required function.
+trait T { fn f(s: &Self) -> i64; }
+impl T for i64 {}
+fn main() { say(1) }
+#### refuse
+#### case trait-extra-function §13.2
+#### An implementation with a function its trait does not declare.
+trait T { fn f(s: &Self) -> i64; }
+impl T for i64 { fn f(s: &i64) -> i64 { 1 } fn g(s: &i64) -> i64 { 2 } }
+fn main() { say(1) }
+#### refuse
+#### case trait-missing-impl §13.2
+#### A bound with no implementation.
+trait Named { fn name() -> i64; }
+fn get<T>() -> i64 where T: Named { <T as Named>::name() }
+fn main() { say(get<i64>()) }
+#### refuse 3
+#### case trait-generic-bound-dispatch §13.2
+#### A generic function using its bound.
+trait Named { fn name() -> i64; }
+impl Named for i64 { fn name() -> i64 { 64 } }
+impl Named for char { fn name() -> i64 { 32 } }
+fn get<T>() -> i64 where T: Named { <T as Named>::name() }
+fn main() {
+    say(get<i64>());
+    say(get<char>())
+}
+#### expect
+64
+32
+#### case trait-duplicate-impl §13.2
+#### Two impls of one trait for one type.
+trait T { fn f() -> i64; }
+impl T for i64 { fn f() -> i64 { 1 } }
+impl T for i64 { fn f() -> i64 { 2 } }
+fn main() { say(<i64 as T>::f()) }
+#### refuse
+#### case trait-overlap-no-specialization §13.2
+#### Overlapping impl heads conflict; the more specific one is not chosen.
+trait T { fn f() -> i64; }
+impl<X> T for X { fn f() -> i64 { 1 } }
+impl T for i64 { fn f() -> i64 { 2 } }
+fn main() { say(<i64 as T>::f()) }
+#### refuse
+#### case trait-blanket-impl §13.2
+#### A blanket impl over a bound.
+trait Named { fn name() -> i64; }
+trait Loud { fn loud() -> i64; }
+impl Named for i64 { fn name() -> i64 { 6 } }
+impl<X> Loud for X where X: Named { fn loud() -> i64 { <X as Named>::name() * 10 } }
+fn main() { say(<i64 as Loud>::loud()) }
+#### expect
+60
+#### case trait-negative-impl §13.2
+#### A negative impl establishes exclusion.
+trait T { fn f() -> i64; }
+impl T for i64 { fn f() -> i64 { 1 } }
+impl !T for char {}
+fn main() { say(<i64 as T>::f()) }
+#### expect
+1
+#### case trait-negative-and-positive §13.2
+#### A negative and a positive impl for one type conflict.
+trait T { fn f() -> i64; }
+impl T for char { fn f() -> i64 { 1 } }
+impl !T for char {}
+fn main() { say(1) }
+#### refuse
+#### case trait-no-dyn §13.2
+#### No trait-object source type.
+trait Show { fn show(s: &Self) -> i64; }
+fn main() {
+    let x: &dyn Show = &1;
+    say(1)
+}
+#### refuse 3
+#### case trait-no-method-syntax §13.2
+#### No dot-call method syntax in version 1.
+trait Shape { fn area(s: &Self) -> i64; }
+struct Sq(i64);
+impl Shape for Sq { fn area(s: &Sq) -> i64 { s.0 * s.0 } }
+fn main() {
+    let q = Sq(3);
+    say(q.area())
+}
+#### refuse 6
+#### case trait-no-free-overload §13.2
+#### A trait function and a free function of one name do not overload.
+trait T { fn f(s: &Self) -> i64; }
+impl T for i64 { fn f(s: &i64) -> i64 { *s } }
+fn f(x: i64, y: i64) -> i64 { x + y }
+fn main() { say(f(1, 2)) }
+#### refuse
+#### case higher-ranked-bound §13.3
+#### `for<'a>` introduces fresh universal regions.
+fn apply<F>(f: F) -> i64 where F: for<'a> Fn<(&'a i64,), Output = i64> {
+    let x = 3;
+    f(&x)
+}
+fn main() { say(apply({ r => *r + 1 })) }
+#### expect
+4
+#### case higher-ranked-no-leak §13.3
+#### A higher-ranked placeholder cannot leak into an outer inference variable.
+fn apply(f: for<'a> fn(&'a i64) -> i64) -> i64 { let x = 3; f(&x) }
+fn main() { let mut slot: Option<&i64> = None; say(apply({ r => slot = Some(r); 0 })) }
+#### refuse 2
+#### case inference-numeric-default-last §13.4
+#### Numeric defaults apply after other constraints.
+fn wants(x: i64) -> i64 { x }
+fn main() {
+    let a = 5000000000;
+    let b = a;
+    say(wants(b))
+}
+#### expect
+5000000000
+#### case inference-bottom-branch §13.4
+#### Callable result inference permits bottom on a diverging branch.
+fn f(n: i64) -> i64 {
+    let r = if(n > 0) { n } else { @f(0) };
+    r * 2
+}
+fn main() {
+    say(f(3));
+    say(f(-1))
+}
+#### expect
+6
+0
+#### case solver-alias-cycle §13.5
+#### Recursive alias normalization is diagnosed.
+type A = B;
+type B = A;
+fn main() { let x: A = 1; say(1) }
+#### refuse
+#### case solver-recursive-obligation §13.5 30
+#### A recursive trait obligation fails explicitly, not by running forever.
+trait Tr { fn v() -> i64; }
+struct W<T>(T);
+impl<T> Tr for T where W<T>: Tr { fn v() -> i64 { 1 } }
+fn main() { say(<i64 as Tr>::v()) }
+#### refuse

@@ -1,0 +1,406 @@
+#### case mod-file-self-named-dir §2.1
+#### `mod child;` selects `child/child.glorious` beside the root.
+mod child;
+fn main() { say(child::seven()) }
+#### file child/child.glorious
+pub fn seven() -> i64 { 7 }
+#### expect
+7
+#### case mod-file-nested §2.1
+#### A module file's own `mod` selects a directory under its own.
+mod outer;
+fn main() { say(outer::inner::eight()) }
+#### file outer/outer.glorious
+pub mod inner;
+#### file outer/inner/inner.glorious
+pub fn eight() -> i64 { 8 }
+#### expect
+8
+#### case mod-file-not-sibling-name §2.1
+#### `child.glorious` beside the root is not the module `child`.
+mod child;
+fn main() { say(child::seven()) }
+#### file child.glorious
+pub fn seven() -> i64 { 7 }
+#### refuse
+#### case mod-no-implicit-siblings §2.1
+#### Directory traversal does not import files that no `mod` declares.
+fn main() { say(other::f()) }
+#### file other/other.glorious
+pub fn f() -> i64 { 1 }
+#### refuse 1
+#### case mod-inline §2.1
+#### An inline module and its items.
+mod shapes {
+    pub fn square(n: i64) -> i64 { n * n }
+}
+fn main() { say(shapes::square(6)) }
+#### expect
+36
+#### case vis-private-item §2.2
+#### Items are private by default.
+mod m { fn hidden() -> i64 { 2 } }
+fn main() { say(m::hidden()) }
+#### refuse 2
+#### case vis-pub-item §2.2
+#### `pub` exports an item.
+mod m { pub fn shown() -> i64 { 2 } }
+fn main() { say(m::shown()) }
+#### expect
+2
+#### case vis-private-field-read §2.2
+#### Record fields are private by default.
+mod m {
+    pub struct P { pub x: i64, y: i64 }
+    pub fn make() -> P { P { x: 1, y: 2 } }
+}
+fn main() {
+    let p = m::make();
+    say(p.y)
+}
+#### refuse 7
+#### case vis-pub-field-read §2.2
+#### A `pub` field can be read outside.
+mod m {
+    pub struct P { pub x: i64, y: i64 }
+    pub fn make() -> P { P { x: 1, y: 2 } }
+}
+fn main() {
+    let p = m::make();
+    say(p.x)
+}
+#### expect
+1
+#### case vis-private-field-construct §2.2
+#### A record with a private field cannot be built outside its module.
+mod m { pub struct P { pub x: i64, y: i64 } }
+fn main() {
+    let p = m::P { x: 1, y: 2 };
+    say(p.x)
+}
+#### refuse 3
+#### case vis-private-tuple-field §2.2
+#### Tuple-struct fields are private by default too.
+mod m {
+    pub struct T(pub i64, i64);
+    pub fn make() -> T { T(1, 2) }
+}
+fn main() {
+    let t = m::make();
+    say(t.1)
+}
+#### refuse 7
+#### case vis-private-field-pattern §2.2
+#### Deconstructing needs authority over every field.
+mod m {
+    pub struct P { pub x: i64, y: i64 }
+    pub fn make() -> P { P { x: 1, y: 2 } }
+}
+fn main() {
+    say(match(m::make()) { m::P { x, y } => x + y })
+}
+#### refuse 6
+#### case vis-module-reads-own-private §2.2
+#### The declaring module has access to its own private fields.
+mod m {
+    pub struct P { x: i64 }
+    pub fn make(n: i64) -> P { P { x: n } }
+    pub fn get(p: &P) -> i64 { p.x }
+}
+fn main() { say(m::get(&m::make(9))) }
+#### expect
+9
+#### case vis-descendant-reads-private §2.2
+#### A module's descendants have access to its private items.
+mod m {
+    fn secret() -> i64 { 5 }
+    pub mod child { pub fn reveal() -> i64 { super::secret() } }
+}
+fn main() { say(m::child::reveal()) }
+#### expect
+5
+#### case vis-descendant-reads-crate-private §2.2
+#### A private item at the root is visible to every module of the package.
+fn top() -> i64 { 9 }
+mod a { pub mod b { pub fn f() -> i64 { crate::top() } } }
+fn main() { say(a::b::f()) }
+#### expect
+9
+#### case vis-pub-crate-accepted §2.2
+#### `pub(crate)` and `pub(super)` are visibility forms.
+mod m {
+    pub(crate) fn a() -> i64 { 1 }
+    pub mod n { pub(super) fn b() -> i64 { 2 } }
+    pub fn c() -> i64 { n::b() }
+}
+fn main() { say(m::a() + m::c()) }
+#### expect
+3
+#### case vis-pub-super-outside-parent §2.2
+#### `pub(super)` is not visible beyond the parent module.
+mod m {
+    pub mod n { pub(super) fn b() -> i64 { 2 } }
+}
+fn main() { say(m::n::b()) }
+#### refuse 4
+#### case use-explicit-alias-group §2.3
+#### Explicit names, aliases and groups.
+mod util {
+    pub fn one() -> i64 { 1 }
+    pub fn two() -> i64 { 2 }
+}
+use util::{one, two as deux};
+fn main() { say(one() + deux()) }
+#### expect
+3
+#### case use-glob §2.3
+#### A glob imports every public name.
+mod util {
+    pub fn one() -> i64 { 1 }
+    pub fn two() -> i64 { 2 }
+}
+use util::*;
+fn main() { say(one() + two()) }
+#### expect
+3
+#### case use-glob-skips-private §2.3
+#### A glob does not import private names.
+mod util {
+    pub fn one() -> i64 { 1 }
+    fn two() -> i64 { 2 }
+}
+use util::*;
+fn main() { say(one() + two()) }
+#### refuse 6
+#### case use-self-super §2.3
+#### `self` and `super` paths.
+mod a {
+    pub fn f() -> i64 { 10 }
+    pub mod b {
+        pub fn g() -> i64 { super::f() + self::h() }
+        pub fn h() -> i64 { 1 }
+    }
+}
+fn main() { say(a::b::g()) }
+#### expect
+11
+#### case use-crate-path-from-child §2.3
+#### A `crate` path from a module the root itself uses: a benign cycle of
+#### modules naming each other.
+pub fn top() -> i64 { 100 }
+mod a { pub fn f() -> i64 { crate::top() + 1 } }
+fn main() { say(a::f()) }
+#### expect
+101
+#### case use-crate-path-import §2.3
+#### `use crate::...` from a module the root does not depend on.
+pub mod a { pub fn f() -> i64 { 5 } }
+pub mod b { use crate::a::f; pub fn g() -> i64 { f() * 2 } }
+use b::g;
+fn main() { say(g()) }
+#### expect
+10
+#### case use-pub-reexport §2.3
+#### `pub use` re-exports a name.
+pub mod inner { pub fn f() -> i64 { 4 } }
+pub mod outer { pub use crate::inner::f; }
+fn main() { say(outer::f()) }
+#### expect
+4
+#### case use-two-explicit-ambiguous §2.3
+#### Two distinct explicit candidates are ambiguous.
+mod a { pub fn f() -> i64 { 1 } }
+mod b { pub fn f() -> i64 { 2 } }
+use a::f;
+use b::f;
+fn main() { say(f()) }
+#### refuse
+#### case use-two-globs-ambiguous-at-use §2.3
+#### Two glob candidates for a name used unqualified are ambiguous.
+mod a { pub fn f() -> i64 { 1 } }
+mod b { pub fn f() -> i64 { 2 } }
+use a::*;
+use b::*;
+fn main() { say(f()) }
+#### refuse 5
+#### case use-two-globs-qualified-ok §2.3
+#### Glob candidates that are not used unqualified are no error.
+mod a { pub fn f() -> i64 { 1 } pub fn g() -> i64 { 10 } }
+mod b { pub fn f() -> i64 { 2 } }
+use a::*;
+use b::*;
+fn main() { say(g() + a::f() + b::f()) }
+#### expect
+13
+#### case use-explicit-beats-glob §2.3
+#### Explicit imports take precedence over glob candidates.
+mod a { pub fn f() -> i64 { 1 } }
+mod b { pub fn f() -> i64 { 2 } }
+use a::*;
+use b::f;
+fn main() { say(f()) }
+#### expect
+2
+#### case use-local-shadows-import §2.3
+#### A local lexical binding shadows an import.
+mod a { pub fn f() -> i64 { 1 } }
+use a::f;
+fn main() {
+    let f = { => 7 };
+    say(f())
+}
+#### expect
+7
+#### case use-local-shadows-prelude §2.3
+#### A local binding shadows a prelude name.
+fn main() {
+    let print = 3;
+    say(print + 1)
+}
+#### expect
+4
+#### case use-unresolved §2.3
+#### An unresolved import is an error.
+mod a { pub fn f() -> i64 { 1 } }
+use a::g;
+fn main() { say(1) }
+#### refuse
+#### case use-reexport-cycle-benign §2.3
+#### Benign re-export cycles are legal.
+pub mod a { pub use crate::b::g; pub fn f() -> i64 { 1 } }
+pub mod b { pub use crate::a::f; pub fn g() -> i64 { 2 } }
+fn main() { say(a::g() + b::f()) }
+#### expect
+3
+#### case no-overload-same-name §2.3
+#### Two functions with one name do not form an overload set.
+fn f(x: i64) -> i64 { x }
+fn f(x: i64, y: i64) -> i64 { x + y }
+fn main() { say(f(1)) }
+#### refuse
+#### case inherent-qualified-call §2.3
+#### An inherent function is addressed as `Type::member`.
+struct C { n: i64 }
+impl C {
+    fn new(n: i64) -> C { C { n: n } }
+    fn get(c: &C) -> i64 { c.n }
+}
+fn main() {
+    let c = C::new(4);
+    say(C::get(&c))
+}
+#### expect
+4
+#### case inherent-generic-owner-args §2.3
+#### Owner and member generic arguments are separated.
+struct Box1<T> { v: T }
+impl<T> Box1<T> {
+    fn make(v: T) -> Box1<T> { Box1 { v: v } }
+    fn with<U>(b: Box1<T>, u: U) -> (T, U) { (b.v, u) }
+}
+fn main() {
+    let p = Box1<i64>::with<i64>(Box1::make(3), 4);
+    say(p.0 + p.1)
+}
+#### expect
+7
+#### case inherent-member-type-args §2.3
+#### Member generic arguments after the member name.
+struct B<T> { v: T }
+impl<T> B<T> { fn with<U>(b: B<T>, u: U) -> (T, U) { (b.v, u) } }
+fn main() {
+    let p = B::with<i64>(B { v: 3 }, 4);
+    say(p.0 + p.1)
+}
+#### expect
+7
+#### case inherent-duplicate-name §2.3
+#### An inherent namespace cannot hold two declarations of one name, even of
+#### different arity.
+struct C { n: i64 }
+impl C {
+    fn get(c: &C) -> i64 { c.n }
+    fn get(c: &C, d: i64) -> i64 { d }
+}
+fn main() { say(1) }
+#### refuse
+#### case effect-import-family-and-ops §2.4
+#### `use p::Effect;` imports the family and its operations.
+mod m { pub effect Ask { ask() -> i64 } }
+use m::Ask;
+fn main() { say(handle ask() + 1 { Ask::ask() => 41 }) }
+#### expect
+42
+#### case effect-import-selective-rename §2.4
+#### A selective import with a rename: the operation is the same one.
+mod m { pub effect E { op(i64) -> i64, other() -> i64 } }
+use m::E::{op as emit};
+fn main() { say(handle emit(1) { m::E::op(x) => x + 10, m::E::other() => 0 }) }
+#### expect
+11
+#### case effect-import-family-rename §2.4
+#### `use p::Effect as E;` renames the family, not its operations.
+mod m { pub effect E { op(i64) -> i64 } }
+use m::E as F;
+fn main() { say(handle op(1) { F::op(x) => x + 10 }) }
+#### expect
+11
+#### case effect-import-selective-only §2.4
+#### A selective import imports only the operations named.
+mod m { pub effect E { op(i64) -> i64, other() -> i64 } }
+use m::E::{op};
+fn main() { say(handle other() { m::E::other() => 1 }) }
+#### refuse 3
+#### case effect-import-same-identity §2.4
+#### An imported operation is the exact same operation as the qualified one:
+#### a handler for one handles the other.
+mod m { pub effect Ask { ask() -> i64 } }
+use m::Ask::{ask as question};
+fn main() { say(handle question() + m::Ask::ask() { m::Ask::ask() => 20 }) }
+#### expect
+40
+#### case effect-import-pub-use-identity §2.4
+#### A `pub use` of an operation keeps its identity.
+pub mod m { pub effect Ask { ask() -> i64 } }
+pub mod n { pub use crate::m::Ask; }
+use n::Ask;
+fn main() { say(handle ask() { m::Ask::ask() => 3 }) }
+#### expect
+3
+#### case effect-import-conflict §2.4
+#### An explicit conflicting operation import is an ambiguity error.
+mod a { pub effect A { op() -> i64 } }
+mod b { pub effect B { op() -> i64 } }
+use a::A::{op};
+use b::B::{op};
+fn main() { say(handle op() { a::A::op() => 1 }) }
+#### refuse
+#### case effect-import-not-permission §2.4
+#### Importing an operation does not grant its outward effect.
+mod m { pub effect Ask { ask() -> i64 } }
+use m::Ask;
+fn f() -> i64 { ask() }
+fn main() { say(1) }
+#### refuse
+#### case prelude-lowest-priority §2.5
+#### The prelude has the lowest priority: a program's own declaration of a
+#### prelude name is the one meant.
+fn print(x: i64) { say(x * 2) }
+fn main() { print(3) }
+#### expect
+6
+#### case prelude-type-name-shadowed §2.5
+#### A program's type may take a name the prelude uses internally.
+struct Z;
+struct B0;
+fn main() {
+    let z = Z;
+    say(match(z) { Z => 1 })
+}
+#### expect
+1
+#### case no-implicit-prelude §2.5
+#### `#![no_implicit_prelude]` suppresses automatic library imports.
+#![no_implicit_prelude]
+fn main() { say(1) }
+#### refuse 2

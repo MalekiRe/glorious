@@ -1,0 +1,473 @@
+#### case class-structural-duplicable §7.1
+#### A struct of duplicable fields is duplicable.
+struct P(i64, i64);
+fn take(p: P) -> i64 { p.0 + p.1 }
+fn main() {
+    let p = P(1, 2);
+    say(take(p) + take(p))
+}
+#### expect
+6
+#### case class-affine-restriction §7.1
+#### A manual principal declaration may restrict: an affine type is used at
+#### most once.
+struct T(i64);
+impl Use<[0, 1]> for T {}
+fn take(t: T) {}
+fn main() {
+    let t = T(1);
+    take(t);
+    take(t)
+}
+#### refuse
+#### case class-affine-may-drop §7.1
+#### An affine value may be left unused.
+struct T(i64);
+impl Use<[0, 1]> for T {}
+fn main() {
+    let t = T(1);
+    say(2)
+}
+#### expect
+2
+#### case class-linear-must-use §7.1
+#### An exact-linear value must be transferred or deconstructed.
+struct L(i64);
+impl Use<[1, 1]> for L {}
+fn main() { let l = L(1); say(0) }
+#### refuse 3
+#### case class-linear-used-once §7.1
+#### An exact-linear value consumed once.
+struct L(i64);
+impl Use<[1, 1]> for L {}
+fn spend(l: L) -> i64 { match(l) { L(n) => n } }
+fn main() {
+    let l = L(4);
+    say(spend(l))
+}
+#### expect
+4
+#### case class-linear-used-twice §7.1
+#### An exact-linear value consumed twice.
+struct L(i64);
+impl Use<[1, 1]> for L {}
+fn spend(l: L) -> i64 { match(l) { L(n) => n } }
+fn main() { let l = L(4); say(spend(l) + spend(l)) }
+#### refuse 4
+#### case class-no-widening §7.1
+#### A manual declaration cannot widen: a type holding a nonduplicable field
+#### cannot be declared duplicable.
+struct S { s: String }
+impl Use<[0, *]> for S {}
+fn main() { say(1) }
+#### refuse
+#### case class-one-declaration §7.1
+#### One manual principal declaration only.
+struct L(i64);
+impl Use<[1, 1]> for L {}
+impl Use<[1, 1]> for L {}
+fn main() { say(1) }
+#### refuse
+#### case bound-duplicable-satisfies-linear §7.1
+#### A duplicable type satisfies an exact-once request.
+fn once<X>(x: X) -> X where X: Use<[1, 1]> { x }
+fn main() { say(once(3)) }
+#### expect
+3
+#### case bound-affine-satisfies-linear §7.1
+#### An affine type satisfies an exact-once request.
+struct T(i64);
+impl Use<[0, 1]> for T {}
+fn once<X>(x: X) -> X where X: Use<[1, 1]> { x }
+fn main() {
+    let t = once(T(3));
+    say(t.0)
+}
+#### expect
+3
+#### case bound-duplicable-request §7.1
+#### A duplicable request refuses an affine type.
+struct T(i64);
+impl Use<[0, 1]> for T {}
+fn twice<X>(x: X) -> (X, X) where X: Use<[0, *]> { (x, x) }
+fn main() { let p = twice(T(1)); say(1) }
+#### refuse 4
+#### case bound-duplicable-used-twice §7.1
+#### Under a duplicable bound a parameter may be copied.
+fn dup<T>(x: T) -> (T, T) where T: Use<[0, *]> { (x, x) }
+fn main() {
+    let p = dup(3);
+    say(p.0 + p.1)
+}
+#### expect
+6
+#### case bound-unstated-at-most-once §7.1
+#### A type parameter without a duplicable bound is not copied.
+fn dup<T>(x: T) -> (T, T) { (x, x) }
+fn main() { say(1) }
+#### refuse
+#### case bound-zero-zero-not-public §7.1
+#### `Use<[0,0]>` is not a public source bound.
+fn f<T>(x: T) where T: Use<[0, 0]> {}
+fn main() { say(1) }
+#### refuse 1
+#### case bound-other-interval-not-public §7.1
+#### Only the three public class spellings.
+fn f<T>(x: T) where T: Use<[1, *]> {}
+fn main() { say(1) }
+#### refuse 1
+#### case identity-does-not-discharge §7.2
+#### Moving through an identity function does not make the value discardable.
+struct L(i64);
+impl Use<[1, 1]> for L {}
+fn id<X>(x: X) -> X { x }
+fn main() { let l = L(1); let m = id(l); say(1) }
+#### refuse 4
+#### case shared-refs-duplicable §7.2
+#### Shared references are duplicable.
+fn main() {
+    let x = 1;
+    let r = &x;
+    let a = r;
+    let b = r;
+    say(*a + *b)
+}
+#### expect
+2
+#### case unique-ref-affine §7.2
+#### A unique reference is not duplicable.
+fn both(a: &mut i64, b: &mut i64) { *a = 1; *b = 2; }
+fn main() { let mut x = 0; let m = &mut x; both(m, m); say(x) }
+#### refuse 2
+#### case scalars-duplicable §7.2
+#### Integers, floats, characters, unit are duplicable.
+fn main() {
+    let a = 'c';
+    let b = 1.5;
+    let u = ();
+    let p = (a, a, b, b, u, u);
+    say(p.1);
+    say(p.3)
+}
+#### expect
+c
+1.5
+#### case derive-linear-field §7.3
+#### A struct holding an exact-linear field must itself be used.
+struct L(i64);
+impl Use<[1, 1]> for L {}
+struct W { l: L, n: i64 }
+fn main() { let w = W { l: L(1), n: 2 }; say(1) }
+#### refuse 4
+#### case derive-enum-linear-variant §7.3
+#### An enum is as restricted as its most restricted variant.
+struct L(i64);
+impl Use<[1, 1]> for L {}
+fn take(o: Option<L>) -> i64 { match(o) { Some(L(n)) => n, None => 0 } }
+fn main() { let o = Some(L(3)); say(take(o) + take(o)) }
+#### refuse 4
+#### case derive-enum-linear-used §7.3
+#### ... and used once it is fine.
+struct L(i64);
+impl Use<[1, 1]> for L {}
+fn take(o: Option<L>) -> i64 { match(o) { Some(L(n)) => n, None => 0 } }
+fn main() {
+    let o = Some(L(3));
+    say(take(o))
+}
+#### expect
+3
+#### case derive-zero-sized-linear §7.3
+#### A zero-sized exact-linear value still carries its obligation.
+struct Token;
+impl Use<[1, 1]> for Token {}
+fn main() { let t = Token; say(0) }
+#### refuse 3
+#### case derive-zero-sized-linear-spent §7.3
+#### A zero-sized exact-linear value, spent.
+struct Token;
+impl Use<[1, 1]> for Token {}
+fn spend(t: Token) -> i64 { match(t) { Token => 1 } }
+fn main() {
+    let t = Token;
+    say(spend(t))
+}
+#### expect
+1
+#### case derive-array-propagates §7.3
+#### Fixed arrays propagate resident constraints.
+struct L(i64);
+impl Use<[1, 1]> for L {}
+fn main() { let a = [L(1), L(2)]; say(0) }
+#### refuse 3
+#### case self-holding-affine §7.3
+#### A type that holds itself is at most affine.
+enum List { Nil, Cons(i64, List) }
+fn take(l: List) {}
+fn main() { let l = List::Cons(1, List::Nil); take(l); take(l) }
+#### refuse 3
+#### case self-holding-clone §7.3
+#### A second owned use of a self-holding value calls `Clone`.
+enum List { Nil, Cons(i64, List) }
+impl Clone for List {
+    fn clone(l: &List) -> List {
+        match(l) { &List::Nil => List::Nil, &List::Cons(h, t) => List::Cons(*h, clone(t)) }
+    }
+}
+fn len(l: List) -> i64 { match(l) { List::Nil => 0, List::Cons(_, t) => 1 + len(t) } }
+fn main() {
+    let l = List::Cons(1, List::Cons(2, List::Nil));
+    let m = clone(&l);
+    say(len(l) + len(m))
+}
+#### expect
+4
+#### case conditional-move-drop-flag §7.4
+#### A conditional move of an affine value: cleanup only where still owned.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn consume(n: N) { say(10 + n.0) }
+fn run(c: Bool) {
+    let a = N(1);
+    if(c) { consume(a) } else { say(6) };
+    say(0)
+}
+fn main() {
+    run(true);
+    run(false)
+}
+#### expect
+11
+1
+0
+6
+0
+1
+#### case conditional-move-then-use §7.4
+#### A maybe-moved place cannot be used.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn take(n: N) {}
+fn main() { let a = N(1); let c = 1 > 2; if(c) { take(a) } else { () }; take(a) }
+#### refuse 4
+#### case conditional-linear-both-branches §7.4
+#### Both branches consume an exact-linear value: legal.
+struct L(i64);
+impl Use<[1, 1]> for L {}
+fn spend(l: L) -> i64 { match(l) { L(n) => n } }
+fn f(c: Bool) -> i64 {
+    let l = L(5);
+    if(c) { spend(l) } else { spend(l) + 1 }
+}
+fn main() {
+    say(f(true));
+    say(f(false))
+}
+#### expect
+5
+6
+#### case conditional-linear-one-branch §7.4
+#### An exact-linear value consumed on one path only is refused.
+struct L(i64);
+impl Use<[1, 1]> for L {}
+fn spend(l: L) -> i64 { match(l) { L(n) => n } }
+fn f(c: Bool) -> i64 { let l = L(2); if(c) { spend(l) } else { 0 } }
+fn main() { say(f(true)) }
+#### refuse 4
+#### case partial-move-fields §7.5
+#### Distinct fields may be moved independently.
+struct P { a: String, b: String }
+fn main() {
+    let p = P { a: String::from("x"), b: String::from("y") };
+    let a = p.a;
+    let b = p.b;
+    say(a);
+    say(b)
+}
+#### expect
+x
+y
+#### case partial-move-cleanup-skips §7.5
+#### Cleanup skips moved-out slots.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+struct Two { a: N, b: N }
+fn take(n: N) { say(10 + n.0) }
+fn main() {
+    let t = Two { a: N(1), b: N(2) };
+    take(t.a);
+    say(0)
+}
+#### expect
+11
+1
+0
+2
+#### case partial-move-whole-use §7.5
+#### The whole partially moved owner cannot be used.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+struct Two { a: N, b: N }
+fn take(n: N) {}
+fn whole(t: Two) {}
+fn main() { let t = Two { a: N(1), b: N(2) }; take(t.a); whole(t) }
+#### refuse 6
+#### case partial-move-restore §7.5
+#### Restoring the moved field makes the owner whole again.
+struct P { a: String, b: String }
+fn main() {
+    let mut p = P { a: String::from("x"), b: String::from("y") };
+    let a = p.a;
+    p.a = String::from("z");
+    let q = p;
+    say(q.a);
+    say(a)
+}
+#### expect
+z
+x
+#### case drop-locals-newest-first §7.6
+#### Locals are destroyed newest owner first.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn main() {
+    let a = N(1);
+    let b = N(2);
+    let c = N(3);
+    say(0)
+}
+#### expect
+0
+3
+2
+1
+#### case drop-hook-then-fields-reverse §7.6
+#### The custom hook runs once, then fields in reverse declaration order.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+struct Two { a: N, b: N }
+impl Drop for Two { fn drop(t: &mut Two) { say(0) } }
+fn main() {
+    let t = Two { a: N(1), b: N(2) };
+    say(9)
+}
+#### expect
+9
+0
+2
+1
+#### case drop-fields-reverse §7.6
+#### Aggregate fields: reverse field order.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn main() {
+    let t = (N(1), N(2), N(3));
+    say(0)
+}
+#### expect
+0
+3
+2
+1
+#### case drop-once-through-moves §7.6
+#### A value moved around is destroyed once, by its last owner.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn pass(n: N) -> N { n }
+fn main() {
+    let a = pass(pass(N(4)));
+    say(0)
+}
+#### expect
+0
+4
+#### case drop-at-block-end §7.6
+#### A local of an inner function is destroyed when it returns.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn inner() { let b = N(2); say(0) }
+fn main() {
+    let a = N(1);
+    inner();
+    say(3)
+}
+#### expect
+0
+2
+3
+1
+#### case drop-twice-refused §7.6
+#### Only one checked Drop implementation.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn main() { say(1) }
+#### refuse
+#### case drop-linear-refused §7.6
+#### A type with positive-lower ownership cannot implement Drop.
+struct T(i64);
+impl Use<[1, 1]> for T {}
+impl Drop for T { fn drop(t: &mut T) {} }
+fn main() { say(1) }
+#### refuse
+#### case drop-no-effects §7.6
+#### Drop has no outward effects.
+struct N(i64);
+effect E { e() }
+impl Drop for N { fn drop(n: &mut N) { e() } }
+fn main() { say(1) }
+#### refuse
+#### case borrow-not-a-use §7.2
+#### A borrow does not consume the owner's use.
+struct L(i64);
+impl Use<[1, 1]> for L {}
+fn peek(l: &L) -> i64 { l.0 }
+fn main() { let l = L(1); say(peek(&l)) }
+#### refuse
+#### case cleanup-label-exit §7.7
+#### A label exit runs cleanup.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn f() -> i64 {
+    let a = N(1);
+    @f(5)
+}
+fn main() { say(f()) }
+#### expect
+1
+5
+#### case cleanup-terminal-effect §7.7
+#### A terminal effect runs cleanup, newest first, before its clause.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+effect Fail { fail() -> ! }
+fn work() / {Fail} {
+    let a = N(1);
+    let b = N(2);
+    fail();
+    say(9)
+}
+fn main() { handle work() { fail() => say(100) } }
+#### expect
+2
+1
+100
+#### case cleanup-label-linear-lost §7.7
+#### A label exit cannot abandon an exact-linear owner.
+struct L(i64);
+impl Use<[1, 1]> for L {}
+fn spend(l: L) -> i64 { match(l) { L(n) => n } }
+fn f(l: L, c: Bool) -> i64 { @out: i64 { if(c) { @out(0) } else { () }; spend(l) } }
+fn main() { say(f(L(1), true)) }
+#### refuse
+#### case cleanup-abort-none §7.7
+#### Immediate abort runs no cleanup.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn main() {
+    let a = N(1);
+    say(2);
+    abort("stop")
+}
+#### fault
+2

@@ -1,0 +1,277 @@
+#### case op-precedence §14
+#### Higher precedence binds more tightly.
+fn main() {
+    say(1 + 2 * 3);
+    say((1 + 2) * 3)
+}
+#### expect
+7
+9
+#### case op-left-assoc §14
+#### `infixl` groups to the left.
+fn main() { say(10 - 3 - 2) }
+#### expect
+5
+#### case op-right-assoc-user §14
+#### A user `infixr` operator groups to the right.
+infixr 5 ^^
+fn ^^(a: i64, b: i64) -> i64 { if(b == 0) { 1 } else { a * (a ^^ (b - 1)) } }
+fn main() { say(2 ^^ 3 ^^ 2) }
+#### expect
+512
+#### case op-user-infixl §14
+#### A user `infixl` operator.
+infixl 6 <+>
+fn <+>(a: i64, b: i64) -> i64 { a * 10 + b }
+fn main() { say(1 <+> 2 <+> 3) }
+#### expect
+123
+#### case op-user-precedence-relative §14
+#### A user operator's precedence relative to the library's.
+infixl 8 **
+fn **(a: i64, b: i64) -> i64 { a * a * b }
+fn main() { say(1 + 2 ** 3) }
+#### expect
+13
+#### case op-nonassoc-chain §14
+#### A nonassociative chain requires parentheses.
+fn main() { say(1 < 2 < 3) }
+#### refuse 1
+#### case op-nonassoc-parenthesized §14
+#### ... and with them it is fine.
+fn main() { say((1 < 2) == (2 < 3)) }
+#### expect
+true
+#### case op-mixed-assoc-same-precedence §14
+#### Equal precedence with opposite associativity cannot chain.
+infixl 6 <+>
+infixr 6 <->
+fn <+>(a: i64, b: i64) -> i64 { a + b }
+fn <->(a: i64, b: i64) -> i64 { a - b }
+fn main() { say(1 <+> 2 <-> 3) }
+#### refuse 5
+#### case op-precedence-range §14
+#### Precedence is 0 through 255.
+infixl 256 +++
+fn +++(a: i64, b: i64) -> i64 { a }
+fn main() { say(1) }
+#### refuse 1
+#### case op-precedence-zero-and-max §14
+#### 0 and 255 are valid precedences.
+infixl 0 <~
+infixl 255 ~>
+fn <~(a: i64, b: i64) -> i64 { a - b }
+fn ~>(a: i64, b: i64) -> i64 { a * b }
+fn main() { say(10 <~ 2 ~> 3) }
+#### expect
+4
+#### case op-prefix-nest §14
+#### Prefix operators nest to the right.
+fn main() {
+    say(- - 5);
+    say(not not true)
+}
+#### expect
+5
+true
+#### case op-prefix-and-infix-minus §14
+#### One spelling, independent prefix and infix fixity.
+fn main() {
+    say(-7 + 2);
+    say(5 - -2)
+}
+#### expect
+-5
+7
+#### case op-fixity-bound-function §14
+#### A fixity can bind a position to a named function.
+prefix 50 ~ = neg2
+fn neg2(a: i64) -> i64 { 0 - a * 2 }
+fn main() {
+    say(~ 3);
+    say(5 - ~ 1)
+}
+#### expect
+-6
+7
+#### case op-word-fixity-still-identifier §14
+#### A word with a fixity remains an ordinary identifier.
+infixl 6 plus
+fn plus(a: i64, b: i64) -> i64 { a + b }
+fn main() {
+    say(1 plus 2);
+    say(plus(3, 4))
+}
+#### expect
+3
+7
+#### case op-conflicting-fixities §14
+#### Conflicting explicit fixities are errors.
+infixl 6 <+>
+infixr 6 <+>
+fn <+>(a: i64, b: i64) -> i64 { a + b }
+fn main() { say(1 <+> 2) }
+#### refuse
+#### case op-imported-fixity §14
+#### Imported operators bring their fixity.
+mod m {
+    infixl 6 <+>
+    pub fn <+>(a: i64, b: i64) -> i64 { a * 10 + b }
+}
+use m::<+>;
+fn main() { say(1 <+> 2 <+> 3) }
+#### expect
+123
+#### case op-and-or-lazy §14
+#### `and`/`or` operands are callables, run only when needed.
+fn noisy(b: Bool) -> Bool { say(1); b }
+fn main() {
+    say(false and { noisy(true) });
+    say(true or { noisy(false) });
+    say(true and { noisy(false) })
+}
+#### expect
+false
+true
+1
+false
+#### case op-no-rust-boolean §14
+#### `&&` is no operator of the language.
+fn main() { say(true && false) }
+#### refuse 1
+#### case op-no-bang §14
+#### `!` is not a prefix operator.
+fn main() { say(!true) }
+#### refuse 1
+#### case op-no-question §14
+#### There is no `?` operator.
+fn f() -> Result<i64, i64> { let x = Ok(1)?; Ok(x) }
+fn main() { say(1) }
+#### refuse 1
+#### case op-no-bitwise-punctuation §14
+#### Bitwise operations are named functions.
+fn main() { say(6 & 3) }
+#### refuse 1
+#### case op-bitwise-named §14
+#### ... `bit_and`, `bit_or`, `shl`.
+fn main() {
+    say(bit_and(6, 3));
+    say(bit_or(6, 3));
+    say(shl(1, 4))
+}
+#### expect
+2
+7
+16
+#### case op-no-hidden-clone §14
+#### A comparison consumes nonduplicable operands; no hidden Clone.
+fn main() {
+    let s = String::from("a");
+    let t = String::from("a");
+    say(s == t);
+    say(s)
+}
+#### refuse 5
+#### case op-compare-borrows §14
+#### Nonduplicable values compare through explicit borrows.
+fn main() {
+    let s = String::from("a");
+    let t = String::from("a");
+    say(eq(&s, &t));
+    say(s)
+}
+#### expect
+true
+a
+#### case op-amp-structural §14
+#### `&` is structural: borrowing, not an overloadable operator.
+fn main() {
+    let a = 1;
+    say(&a + 1)
+}
+#### refuse 3
+#### case as-checked-fits §14
+#### `as` between numeric types, value fits.
+fn main() {
+    let x: i64 = 200;
+    say(x as u8);
+    let y: i32 = -5;
+    say(y as i64 + 1)
+}
+#### expect
+200
+-4
+#### case as-checked-fault §14
+#### `as` with a value that does not fit is a runtime fault.
+fn main() {
+    say(1);
+    say(300 as u8)
+}
+#### fault
+1
+#### case as-checked-negative-unsigned §14
+#### A negative value as an unsigned type.
+fn main() {
+    let x: i64 = -1;
+    say(0);
+    say(x as u64)
+}
+#### fault
+0
+#### case as-float-integer §14
+#### `as` between floating and integer types converts the value.
+fn main() {
+    say(2.0 as i64);
+    say(5 as f64)
+}
+#### expect
+2
+5.0
+#### case no-implicit-promotion §14
+#### No implicit numeric promotion.
+fn main() {
+    let a: i32 = 1;
+    let b: i64 = 2;
+    say(a + b)
+}
+#### refuse 4
+#### case no-mixed-float-int §14
+#### No implicit int-to-float conversion.
+fn main() { say(1.5 + 1) }
+#### refuse 1
+#### case alias-needs-no-conversion §14
+#### Transparent aliases require no conversion.
+type Count = i64;
+fn main() {
+    let c: Count = 3;
+    let n: i64 = c;
+    say(n)
+}
+#### expect
+3
+#### case bottom-coercion §14
+#### Bottom coerces to any type.
+fn main() {
+    let x: char = @out: char { let y: char = @out('q'); y };
+    say(x)
+}
+#### expect
+q
+#### case integer-overflow-fault §14
+#### Checked arithmetic: overflow is a fault.
+fn main() {
+    let x: i64 = 9223372036854775807;
+    say(1);
+    say(x + 1)
+}
+#### fault
+1
+#### case division-by-zero-fault §14
+#### Division by zero is a fault.
+fn div(a: i64, b: i64) -> i64 { a / b }
+fn main() {
+    say(div(7, 2));
+    say(div(1, 0))
+}
+#### fault
+3

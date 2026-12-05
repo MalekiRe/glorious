@@ -1,0 +1,299 @@
+#### case fn-relation-bound §8.1
+#### `Fn<Args>` with `Output` describes a callable parameter.
+fn apply<F>(f: F, x: i64) -> i64 where F: Fn<(i64,), Output = i64> { f(x) }
+fn main() {
+    let k = 10;
+    say(apply({ x => x + k }, 5))
+}
+#### expect
+15
+#### case fn-relation-function-item §8.1
+#### A function item satisfies `Fn`.
+fn inc(x: i64) -> i64 { x + 1 }
+fn apply<F>(f: F, x: i64) -> i64 where F: Fn<(i64,), Output = i64> { f(x) }
+fn main() { say(apply(inc, 1)) }
+#### expect
+2
+#### case fn-relation-output-mismatch §8.1
+#### The `Output` equality is checked.
+fn apply<F>(f: F) -> i64 where F: Fn<(), Output = i64> { f() }
+fn main() { say(apply({ => 'c' })) }
+#### refuse 2
+#### case fn-relation-no-fnmut §8.1
+#### There is no separate FnOnce/FnMut family.
+fn f<F>(x: F) where F: FnMut<()> {}
+fn main() { say(1) }
+#### refuse
+#### case fn-relation-sealed §8.1
+#### Source cannot implement the call relation.
+struct S;
+impl Fn<(i64,)> for S { type Output = i64; }
+fn main() { say(1) }
+#### refuse
+#### case fn-relation-effects §8.1
+#### A callable's effects are part of its relation.
+effect Ask { ask() -> i64 }
+fn run<F, e: EffectRow>(f: F) -> i64 / {| e} where F: Fn<(), Output = i64, Effects = {| e}> { f() }
+fn main() { say(handle run({ => ask() + 1 }) { ask() => 1 }) }
+#### expect
+2
+#### case unsafe-fn-bound §8.1
+#### An `unsafe Fn` bound admits an unsafe callable; invocation needs `unsafe`.
+unsafe fn raw() -> i64 { 5 }
+fn call<F>(f: F) -> i64 where F: unsafe Fn<(), Output = i64> { unsafe { f() } }
+fn main() { say(call(raw)) }
+#### expect
+5
+#### case fn-bound-refuses-unsafe §8.1
+#### A plain `Fn` bound requires a safe-to-invoke callable.
+unsafe fn raw() -> i64 { 5 }
+fn call<F>(f: F) -> i64 where F: Fn<(), Output = i64> { f() }
+fn main() { say(call(raw)) }
+#### refuse 3
+#### case capture-shared-observe §8.2
+#### Observing a captured place borrows it; the owner stays usable.
+fn main() {
+    let s = String::from("ab");
+    let f = { => String::len(&s) };
+    say(f());
+    say(f());
+    say(s)
+}
+#### expect
+2
+2
+ab
+#### case capture-unique-mutate §8.2
+#### Mutating a captured place.
+fn main() {
+    let mut c = 0;
+    let inc = { => c = c + 1 };
+    inc();
+    inc();
+    say(c)
+}
+#### expect
+2
+#### case capture-unique-argument §8.2
+#### A mutating callable with an argument.
+fn main() {
+    let mut n = 0;
+    let add = { x => n = n + x };
+    add(2);
+    add(3);
+    say(n)
+}
+#### expect
+5
+#### case capture-borrow-conflict §8.2
+#### A closure holding a unique capture excludes other uses while live.
+fn main() {
+    let mut c = 0;
+    let inc = { => c = c + 1 };
+    say(c);
+    inc()
+}
+#### refuse
+#### case capture-consume-once §8.2
+#### Consuming a nonduplicable capture makes the callable once-only.
+fn take(s: String) {}
+fn main() { let s = String::from("a"); let f = { => take(s) }; f(); f() }
+#### refuse 2
+#### case capture-consume-called-once §8.2
+#### ... called once, it is fine.
+fn take(s: String) -> usize { String::len(&s) }
+fn main() {
+    let s = String::from("abc");
+    let f = { => take(s) };
+    say(f())
+}
+#### expect
+3
+#### case capture-copy-duplicable §8.2
+#### A duplicable capture is not cloned; a `move` capture copies it.
+fn main() {
+    let mut x = 1;
+    let f = move (x) { => x + 1 };
+    x = 10;
+    say(f());
+    say(x)
+}
+#### expect
+2
+10
+#### case capture-move-nonduplicable §8.2
+#### `move (s)` moves a nonduplicable place into the closure.
+fn main() {
+    let s = String::from("hey");
+    let f = move (s) { => String::len(&s) };
+    say(f());
+    say(s)
+}
+#### refuse
+#### case capture-escapes-with-move §8.2
+#### A closure returned out of its function owns what it captured.
+fn make() -> fn() -> i64 {
+    let x = 5;
+    move (x) { => x * 2 }
+}
+fn main() { say(make()()) }
+#### expect
+10
+#### case capture-local-borrow-escape §8.2
+#### A closure borrowing a local cannot outlive it.
+fn make() -> fn() -> i64 {
+    let s = String::from("abc");
+    { => String::len(&s) }
+}
+fn main() { say(make()()) }
+#### refuse
+#### case capture-linear-closure-must-run §8.2
+#### A closure that owns an exact-linear resident cannot be discarded.
+struct T(i64);
+impl Use<[1, 1]> for T {}
+fn redeem(t: T) -> i64 { match(t) { T(n) => n } }
+fn main() { let t = T(1); let f = { => redeem(t) }; say(0) }
+#### refuse 4
+#### case capture-linear-closure-run §8.2
+#### ... and run once, it discharges its resident.
+struct T(i64);
+impl Use<[1, 1]> for T {}
+fn redeem(t: T) -> i64 { match(t) { T(n) => n } }
+fn main() {
+    let t = T(7);
+    let f = { => redeem(t) };
+    say(f())
+}
+#### expect
+7
+#### case capture-repeated-call-no-duplicate §8.2
+#### A callable that may be called repeatedly cannot consume a resident.
+struct T(i64);
+impl Use<[1, 1]> for T {}
+fn redeem(t: T) -> i64 { match(t) { T(n) => n } }
+fn call_many<F>(f: F) -> i64 where F: Fn<(), Output = i64> { f() + f() }
+fn main() { let t = T(1); say(call_many({ => redeem(t) })) }
+#### refuse 5
+#### case correlated-if-else-consume §8.3
+#### Two inline conditional alternatives may each consume one ticket.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn refund(t: Ticket) -> i64 { match(t) { Ticket(n) => 0 - n } }
+fn f(c: Bool) -> i64 {
+    let ticket = Ticket(4);
+    if(c) { redeem(ticket) } else { refund(ticket) }
+}
+fn main() {
+    say(f(true));
+    say(f(false))
+}
+#### expect
+4
+-4
+#### case correlated-chain-consume §8.3
+#### A chain of alternatives over one ledger.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn f(n: i64) -> i64 {
+    let t = Ticket(n);
+    if(n > 10) { redeem(t) * 2 } else { if(n > 5) { redeem(t) * 3 } else { redeem(t) } }
+}
+fn main() {
+    say(f(11));
+    say(f(6));
+    say(f(1))
+}
+#### expect
+22
+18
+1
+#### case correlated-separate-closures §8.3
+#### Two separately constructed owning closures cannot both own one ticket.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn main() { let t = Ticket(4); let a = { => redeem(t) }; let b = { => redeem(t) }; say(a()) }
+#### refuse 4
+#### case correlated-sequential-calls §8.3
+#### Sequential callbacks cannot reuse a consumed environment.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn both(f: fn() -> i64, g: fn() -> i64) -> i64 { f() + g() }
+fn main() { let t = Ticket(4); say(both({ => redeem(t) }, { => redeem(t) })) }
+#### refuse
+#### case correlated-no-privileged-name §8.3
+#### A user-defined selector named `choose` has no special privilege.
+fn choose<F, G>(c: Bool, a: F, b: G) -> i64 where F: Fn<(), Output = i64>, G: Fn<(), Output = i64> { match(c) { true => a(), false => b() } }
+fn main() {
+    say(choose(true, { => 1 }, { => 2 }));
+    say(choose(false, { => 1 }, { => 2 }))
+}
+#### expect
+1
+2
+#### case available-if-without-else §8.5
+#### An unfinished conditional cannot seal its linear state.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn main() { let t = Ticket(1); let c = 1 < 2; let unfinished = if(c) { redeem(t) }; say(0) }
+#### refuse 4
+#### case available-err-keeps-post-state §8.5
+#### A callback that ran and returned `Err` keeps its post-state: no rollback.
+fn step(n: &mut i64) -> Result<i64, i64> { *n = *n + 1; Err(0) }
+fn main() {
+    let mut n = 0;
+    say(match(step(&mut n)) { Ok(v) => v, Err(_) => n })
+}
+#### expect
+1
+#### case available-if-err-then-else §8.5
+#### After `if` fails, `else` runs over what the body would have captured.
+fn take(s: String) -> usize { String::len(&s) }
+fn f(c: Bool) -> usize {
+    let s = String::from("abcd");
+    if(c) { take(s) } else { take(s) + 100 }
+}
+fn main() {
+    say(f(true));
+    say(f(false))
+}
+#### expect
+4
+104
+#### case backedge-move-refused §8.6
+#### A repeated body cannot move an outer owner each iteration.
+fn take(s: String) {}
+fn main() { let s = String::from("a"); let mut i = 0; while({ i < 2 }) { i = i + 1; take(s) }; say(i) }
+#### refuse 2
+#### case backedge-restores-invariant §8.6
+#### A repeated body that mutates and restores its state.
+fn main() {
+    let mut total = 0;
+    let mut i = 0;
+    while({ i < 4 }) {
+        i = i + 1;
+        total = total + i
+    };
+    say(total)
+}
+#### expect
+10
+#### case rows-are-may-effects §8.7
+#### A row is permission; the operation need not occur.
+effect Ask { ask() -> i64 }
+fn maybe(c: Bool) -> i64 / {Ask} { if(c) { ask() } else { 0 } }
+fn main() { say(handle maybe(false) { ask() => 9 }) }
+#### expect
+0
+#### case rows-not-exact-once §8.7
+#### Unknown repetition cannot justify an exact-once consumption.
+struct T(i64);
+impl Use<[1, 1]> for T {}
+fn redeem(t: T) -> i64 { match(t) { T(n) => n } }
+fn call_some<F>(f: F, n: i64) -> i64 where F: Fn<(), Output = i64> { if(n > 0) { f() } else { 0 } }
+fn main() { let t = T(1); say(call_some({ => redeem(t) }, 1)) }
+#### refuse 5

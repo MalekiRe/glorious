@@ -1,0 +1,359 @@
+#### case match-is-application §6.1
+#### `match` applies one pattern callable to the subject.
+enum Shape { Circle(i64), Rect { w: i64, h: i64 }, Dot }
+fn area(s: Shape) -> i64 {
+    match(s) {
+        Shape::Circle(r) => 3 * r * r,
+        Shape::Rect { w, h } => w * h,
+        Shape::Dot => 0
+    }
+}
+fn main() {
+    say(area(Shape::Circle(2)));
+    say(area(Shape::Rect { w: 2, h: 5 }));
+    say(area(Shape::Dot))
+}
+#### expect
+12
+10
+0
+#### case pattern-callable-value §6.1
+#### An arm block is one callable that can be bound and called.
+fn main() {
+    let f = { Some(n) => n, None => 0 };
+    say(f(Some(3)));
+    say(f(None))
+}
+#### expect
+3
+0
+#### case pattern-callable-argument §6.1
+#### The expected argument type supplies the scrutinee type.
+fn apply(f: fn(Option<i64>) -> i64) -> i64 { f(Some(2)) + f(None) }
+fn main() { say(apply({ Some(n) => n * 10, None => 1 })) }
+#### expect
+21
+#### case pattern-callable-scalar-clauses §6.1
+#### Constant and binder clauses in a compact callable.
+fn main() {
+    let f = { 0 => 10, n => n * 2 };
+    say(f(0));
+    say(f(4))
+}
+#### expect
+10
+8
+#### case pattern-callable-two-args §6.1
+#### For a multi-argument expected callable, a tuple pattern matches the
+#### argument tuple.
+fn fold2(f: fn(i64, i64) -> i64) -> i64 { f(1, 2) + f(0, 5) }
+fn main() { say(fold2({ (0, b) => b, (a, b) => a * 100 + b })) }
+#### expect
+107
+#### case pattern-callable-tuple-arg §6.1
+#### For a one-tuple-argument expected callable, the same pattern matches the
+#### tuple argument.
+fn use_pair(f: fn((i64, i64)) -> i64) -> i64 { f((3, 4)) }
+fn main() { say(use_pair({ (a, b) => a * b })) }
+#### expect
+12
+#### case pattern-callable-not-polymorphic §6.1
+#### Pattern clauses do not make a function runtime-polymorphic.
+fn main() {
+    let f = { 0 => 1, _ => 2 };
+    say(f(0));
+    say(f('c'))
+}
+#### refuse 4
+#### case exhaustive-enum-missing §6.2
+#### An uncovered variant is a compile-time error.
+enum Shape { Circle(i64), Dot }
+fn main() { say(match(Shape::Dot) { Shape::Circle(r) => r }) }
+#### refuse 2
+#### case exhaustive-integer-missing §6.2
+#### Integer clauses without a catch-all are not exhaustive.
+fn main() { say(match(3) { 1 => 1, 2 => 2 }) }
+#### refuse 1
+#### case exhaustive-nested-missing §6.2
+#### Exhaustiveness looks into nested patterns.
+fn main() { say(match(Some(Some(3))) { Some(Some(n)) => n, None => 0 }) }
+#### refuse 1
+#### case exhaustive-nested-complete §6.2
+#### Nested patterns that cover every case.
+fn main() { say(match(Some(Some(3))) { Some(Some(n)) => n, Some(None) => 1, None => 0 }) }
+#### expect
+3
+#### case exhaustive-bool §6.2
+#### `true` and `false` cover Bool.
+fn main() { say(match(2 > 1) { true => 1, false => 0 }) }
+#### expect
+1
+#### case exhaustive-callable-not-match §6.2
+#### A stored pattern callable must be exhaustive too.
+fn main() {
+    let f = { Some(n) => n };
+    say(f(Some(1)))
+}
+#### refuse 2
+#### case unreachable-wildcard-after-binder §6.2
+#### Clauses are tried in source order: `_` after a binder is never reached.
+fn main() { say(match(3) { 3 => 1, x => x, _ => 0 }) }
+#### refuse 1
+#### case first-match-order §6.2
+#### The first matching clause executes.
+fn classify(n: i64) -> i64 { match(n) { 0 => 100, 1 => 101, n => n } }
+fn main() {
+    say(classify(0));
+    say(classify(1));
+    say(classify(7))
+}
+#### expect
+100
+101
+7
+#### case clause-runs-once §6.2
+#### The selected clause executes exactly once per invocation.
+fn main() {
+    let f = { 0 => say(0), _ => say(1) };
+    f(0);
+    f(5)
+}
+#### expect
+0
+1
+#### case unreachable-clause §6.2
+#### Unreachable clauses are diagnosed.
+fn main() { say(match(3) { _ => 1, 3 => 0 }) }
+#### refuse 1
+#### case unreachable-after-binder §6.2
+#### A clause after a binder clause is unreachable.
+fn main() { say(match(Some(1)) { x => 1, None => 0 }) }
+#### refuse 1
+#### case wildcard-linear-refused §6.2
+#### `_` cannot discard an owned exact-linear subject.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn main() { say(match(Ticket(1)) { _ => 0 }) }
+#### refuse 3
+#### case wildcard-linear-bind-transfer §6.2
+#### Bind and transfer instead.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn main() { say(match(Ticket(4)) { t => redeem(t) }) }
+#### expect
+4
+#### case wildcard-affine-ok §6.2
+#### `_` discards a value that permits destruction (and runs its drop).
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn main() {
+    say(match(N(7)) { _ => 0 })
+}
+#### expect
+7
+0
+#### case pattern-tuple-nested §6.2
+#### Nested tuple patterns.
+fn main() { say(match(((1, 2), 3)) { ((a, b), c) => a + b + c }) }
+#### expect
+6
+#### case pattern-array §6.2
+#### A fixed array pattern.
+fn main() { say(match([1, 2, 3]) { [a, _, c] => a + c }) }
+#### expect
+4
+#### case pattern-array-arity §6.2
+#### An array pattern's arity is statically checked.
+fn main() { say(match([1, 2, 3]) { [a, b] => a + b }) }
+#### refuse 1
+#### case pattern-rest §6.2
+#### One `..` remainder in a tuple.
+fn main() { say(match((1, 2, 3, 4)) { (a, .., d) => a + d }) }
+#### expect
+5
+#### case pattern-rest-twice §6.2
+#### Only one `..`.
+fn main() { say(match((1, 2, 3)) { (a, .., b, ..) => a }) }
+#### refuse 1
+#### case pattern-record-rest §6.2
+#### A record pattern with `..`.
+struct P { x: i64, y: i64, z: i64 }
+fn main() { say(match(P { x: 1, y: 2, z: 3 }) { P { x, .. } => x }) }
+#### expect
+1
+#### case pattern-record-rename §6.2
+#### A record pattern binding a field under another name.
+struct P { x: i64, y: i64 }
+fn main() { say(match(P { x: 1, y: 2 }) { P { x: a, y: b } => a * 10 + b }) }
+#### expect
+12
+#### case pattern-tuple-struct §6.2
+#### Tuple-struct patterns.
+struct Pair(i64, i64);
+fn main() { say(match(Pair(3, 4)) { Pair(a, b) => a * b }) }
+#### expect
+12
+#### case pattern-char-constants §6.2
+#### Character constants.
+fn main() { say(match('b') { 'a' => 1, 'b' => 2, _ => 3 }) }
+#### expect
+2
+#### case pattern-reference §6.2
+#### A reference pattern.
+fn main() {
+    let p = (1, 2);
+    say(match(&p) { &(a, b) => *a + *b })
+}
+#### expect
+3
+#### case pattern-duplicate-binder §6.2
+#### Duplicate binders are illegal.
+fn main() { say(match((1, 1)) { (x, x) => x }) }
+#### refuse 1
+#### case pattern-no-ranges §6.2
+#### Range patterns are not a version-1 feature.
+fn main() { say(match(5) { 1..9 => 1, _ => 0 }) }
+#### refuse 1
+#### case pattern-no-or §6.2
+#### OR-patterns are not a version-1 feature.
+fn main() { say(match(3) { 1 | 3 => 1, _ => 0 }) }
+#### refuse 1
+#### case pattern-no-guards §6.2
+#### Pattern guards are not a version-1 feature.
+fn main() { say(match(3) { x if x > 2 => 1, _ => 0 }) }
+#### refuse 1
+#### case match-borrow-nonduplicable §6.3
+#### Matching a borrow yields references; the owner stays.
+fn main() {
+    let s = String::from("hi");
+    let n = match(&s) { t => String::len(t) };
+    say(n);
+    say(s)
+}
+#### expect
+2
+hi
+#### case match-owned-moves §6.3
+#### Matching an owned subject transfers it.
+fn take(s: String) {}
+fn main() { let s = String::from("hi"); match(s) { t => take(t) }; take(s) }
+#### refuse
+#### case match-owned-moves-fields §6.3
+#### Selected fields are transferred out of an owned subject.
+struct P { a: String, b: String }
+fn main() {
+    let p = P { a: String::from("x"), b: String::from("y") };
+    match(p) { P { a, b } => say(b); say(a) }
+}
+#### expect
+y
+x
+#### case match-omitted-field-destroyed §6.3
+#### Omitted fields are destroyed by the deconstruction.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+struct Two { a: N, b: N }
+fn main() {
+    let t = Two { a: N(1), b: N(2) };
+    let kept = match(t) { Two { a, .. } => a };
+    say(0)
+}
+#### expect
+2
+0
+1
+#### case match-custom-drop-no-deconstruct §6.3
+#### An aggregate with custom Drop cannot be ownership-deconstructed.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+struct Holder { a: String }
+impl Drop for Holder { fn drop(h: &mut Holder) { say(0) } }
+fn main() { let h = Holder { a: String::from("x") }; say(match(h) { Holder { a } => a }) }
+#### refuse 5
+#### case clause-binders-local §6.3
+#### Clause bindings cannot be referenced from siblings.
+enum E { A(i64), B(i64) }
+fn f(e: E) -> i64 { match(e) { E::A(n) => n, E::B(m) => n } }
+fn main() { say(1) }
+#### refuse 2
+#### case clause-diverging-no-result §6.4
+#### A diverging clause contributes no normal result.
+fn f(n: i64) -> i64 { match(n) { 0 => @f(100), k => k * 2 } }
+fn main() {
+    say(f(0));
+    say(f(3))
+}
+#### expect
+100
+6
+#### case clause-result-types-agree §6.4
+#### Every normally returning clause produces a compatible result type.
+fn main() { say(match(1) { 0 => 1, _ => 'x' }) }
+#### refuse 1
+#### case clause-rows-union §6.4
+#### The callable's row is the union of its clauses' rows.
+effect A { a() -> i64 }
+effect B { b() -> i64 }
+fn f(n: i64) -> i64 / {A, B} { match(n) { 0 => a(), _ => b() } }
+fn main() { say(handle (handle f(0) + f(1) { a() => 1 }) { b() => 10 }) }
+#### expect
+11
+#### case clause-rows-union-not-allowed §6.4
+#### ... and a clause's effect must be permitted.
+effect A { a() -> i64 }
+effect B { b() -> i64 }
+fn f(n: i64) -> i64 / {A} { match(n) { 0 => a(), _ => b() } }
+fn main() { say(1) }
+#### refuse
+#### case clauses-share-capture §6.4
+#### Clauses share one environment: each may consume the same linear capture.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn main() {
+    let t = Ticket(4);
+    say(match(Some(1)) { Some(n) => n + redeem(t), None => redeem(t) })
+}
+#### expect
+5
+#### case clauses-each-must-consume §6.4
+#### Every normally returning clause must leave a compatible environment.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn f(o: Option<i64>) -> i64 { let t = Ticket(4); match(o) { Some(n) => n + redeem(t), None => 0 } }
+fn main() { say(f(Some(1))) }
+#### refuse
+#### case clauses-each-must-consume-constant §6.4
+#### The same with a constant subject: every clause is checked, not only the
+#### one a constant selects.
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn main() { let t = Ticket(4); say(match(Some(1)) { Some(n) => n + redeem(t), None => 0 }) }
+#### refuse
+#### case pattern-callable-returned §6.4
+#### A pattern callable can be returned.
+fn make() -> fn(Option<i64>) -> i64 { { Some(n) => n, None => -1 } }
+fn main() {
+    let f = make();
+    say(f(Some(5)));
+    say(f(None))
+}
+#### expect
+5
+-1
+#### case pattern-callable-effects §6.4
+#### Clause bodies can perform effects.
+effect Log { log(i64) }
+fn main() {
+    handle {
+        let f = { 0 => log(0), n => log(n * 2) };
+        f(0);
+        f(4)
+    }() { log(n) => say(n) }
+}
+#### expect
+0
+8

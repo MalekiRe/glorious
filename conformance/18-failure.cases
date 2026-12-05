@@ -1,0 +1,175 @@
+#### case safe-errors-before-execution §18
+#### Safe source errors are diagnosed before execution: nothing runs.
+fn main() {
+    say(1);
+    let x: i64 = 'c';
+    say(x)
+}
+#### refuse 3
+#### case error-later-function §18
+#### An error in a function never called still refuses the program.
+fn unused() -> i64 { 'c' }
+fn main() { say(1) }
+#### refuse 1
+#### case recoverable-failure-is-value §18
+#### Recoverable failures are ordinary values.
+fn parse_digit(c: char) -> Result<i64, char> { match(c) { '0' => Ok(0), '1' => Ok(1), other => Err(other) } }
+fn main() {
+    say(match(parse_digit('1')) { Ok(n) => n, Err(_) => -1 });
+    say(match(parse_digit('x')) { Ok(n) => n, Err(_) => -1 })
+}
+#### expect
+1
+-1
+#### case handled-failure-continues §18
+#### A handled failure effect continues after its handler.
+effect Fail { fail(i64) -> ! }
+fn check(n: i64) -> i64 / {Fail} { if(n < 0) { fail(n) } else { n } }
+fn main() {
+    say(handle check(-2) { fail(e) => e * 10 });
+    say(3)
+}
+#### expect
+-20
+3
+#### case abort-terminates §18
+#### Explicit abort terminates: nothing after it runs.
+fn main() {
+    say(1);
+    abort("stop");
+    say(2)
+}
+#### fault
+1
+#### case abort-not-handled §18
+#### Abort is not a handleable effect.
+effect Fail { fail() -> ! }
+fn main() {
+    say(1);
+    let r = handle { => abort("stop"); 0 }() { fail() => 9 };
+    say(r)
+}
+#### fault
+1
+#### case fault-overflow-add §18
+#### Integer overflow is a primitive fault.
+fn main() {
+    let x: u8 = 0;
+    say(1);
+    say(x - 1u8)
+}
+#### fault
+1
+#### case fault-overflow-div §18
+#### `MIN / -1` overflows.
+fn main() {
+    let x: i64 = -9223372036854775808;
+    say(1);
+    say(x / -1)
+}
+#### fault
+1
+#### case fault-remainder-zero §18
+#### Remainder by zero is a fault.
+fn rem(a: i64, b: i64) -> i64 { a % b }
+fn main() {
+    say(rem(7, 3));
+    say(rem(7, 0))
+}
+#### fault
+1
+#### case fault-index-out-of-bounds §18
+#### An index out of bounds is a fault.
+fn at(a: [i64; 3], i: usize) -> i64 { a[i] }
+fn main() {
+    say(at([1, 2, 3], 1));
+    say(at([1, 2, 3], 5))
+}
+#### fault
+2
+#### case fault-no-cleanup §18
+#### A fault runs no cleanup.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn main() {
+    let a = N(9);
+    let x: u8 = 255;
+    say(1);
+    say(x + 1u8)
+}
+#### fault
+1
+#### case float-nan §18
+#### NaN is not equal to itself.
+fn main() {
+    let z = 0.0;
+    let n = z / z;
+    say(n == n);
+    say(n != n)
+}
+#### expect
+false
+true
+#### case float-signed-zero §18
+#### Signed zero is preserved.
+fn main() {
+    let nz = 0.0 * -1.0;
+    say(nz);
+    say(1.0 / nz < 0.0);
+    say(nz == 0.0)
+}
+#### expect
+-0.0
+true
+true
+#### case float-infinity §18
+#### Overflow to infinity; division by zero gives infinity.
+fn main() {
+    let z = 0.0;
+    say(1.0 / z > 1.0e308);
+    say(1.0e308 * 10.0 > 1.0e308)
+}
+#### expect
+true
+true
+#### case float-round-to-nearest §18
+#### Round to nearest, ties to even.
+fn main() {
+    say(0.1 + 0.2);
+    say(9007199254740993.0);
+    say(1.0 + 1.0e-16 == 1.0)
+}
+#### expect
+0.30000000000000004
+9007199254740992.0
+true
+#### case float-f32-arithmetic §18
+#### `f32` arithmetic rounds at its own width.
+fn main() {
+    say(0.1f32 + 0.2f32);
+    say(0.5f32 + 0.25f32);
+    say(16777217.0f32)
+}
+#### expect
+0.3
+0.75
+16777216.0
+#### case determinism-evaluation-order §18
+#### Evaluation order is deterministic.
+fn show(n: i64) -> i64 { say(n); n }
+fn main() { say((show(1), show(2), show(3)).2) }
+#### expect
+1
+2
+3
+3
+#### case determinism-handler-selection §18
+#### Handler selection is deterministic: nearest exact instance.
+effect Log { log(i64) }
+fn main() {
+    handle (handle { => log(1) }() { log(n) => say(n * 10) }) { log(n) => say(n * 100) };
+    say(0)
+}
+#### expect
+10
+0
