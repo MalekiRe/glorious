@@ -35,7 +35,7 @@ partial def outline : Item → List String
   | .import path rename glob =>
     let p := "::".intercalate path
     [s!"use {if glob then p ++ "::*" else p}{match rename with | some r => s!" as {r}" | none => ""}"]
-  | .coerce n => [s!"coerce {n}"]
+  | .coerce n _ => [s!"coerce {n}"]
   | .fixity => ["fixity"]
   | .pub _ i => outline i
   | _ => []

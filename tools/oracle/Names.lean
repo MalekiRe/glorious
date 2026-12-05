@@ -139,7 +139,7 @@ partial def itemNames (declared : Std.HashSet String) : Item → List String
       ++ i.context.flatMap (fun c => c.trait.base :: c.trait.written.flatMap tyNames ++ c.equal.flatMap (tyNames ·.2))
       ++ i.methods.flatMap (itemNames declared)
   | .typeAlias _ _ t => tyNames t
-  | .coerce g => [g]
+  | .coerce g _ => [g]
   | .typeDefaults _ ds _ => ds.flatMap (tyNames ·.ty)
   | .use h .. => [h]
   | .bounds _ bs => bs.flatMap fun b => b.trait :: b.args.flatMap tyNames ++ b.assoc.flatMap (tyNames ·.2)
