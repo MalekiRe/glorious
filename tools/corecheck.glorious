@@ -6,13 +6,20 @@
 // there. With `--passes`, of each `NAME.pre.core`, the Core before its
 // passes: what stage 2's passes make of it (`stage2::core::blocks`) against
 // `NAME.core`, as text, a line `NAME passes same`, or the first line that
-// differs. With `--write`, stage 2's bytecode file is written beside, as
-// `NAME.s2.gbc`. (`tools/oracle/core.sh` runs it.)
+// differs. With `--typed`, of each `NAME.typed`, the Core as elaborated
+// with its types: the whole chain of stage 2 from it, the typed lowering
+// (`stage2::lower`) against `NAME.pre.core`, its passes against
+// `NAME.core`, its bytecode against `NAME.gbc`, a line `NAME typed same`, or
+// the first stage that differs and where. With `--write`, stage 2's
+// bytecode file is written beside, as `NAME.s2.gbc`. (`tools/oracle/core.sh`
+// runs it.)
 mod stage2;
 
 use std::vec::{Vec};
 use std::host::{run_host, println, read_file, write_file, list_dir, args};
-use stage2::core::exchange::{read, write};
+use stage2::core::exchange::{read, write, reader, read_from};
+use stage2::lower::types::{read_types};
+use stage2::lower::typed::{lowered};
 use stage2::core::blocks::{for_machines};
 use stage2::bytecode::compile::{compile};
 use stage2::bytecode::encode::{file, Encoded};
@@ -110,12 +117,69 @@ fn check_passes(dir: &str, name: &str) -> i64 / {std::host::Console, std::host::
     }
 }
 
+// Where a text made differs from stage 1's, said: `NAME typed differs`, in
+// what, at what line, and the lines; or nothing, and true.
+fn same_text(name: &str, what: &str, want: &Vec<u8>, got: &Vec<u8>) -> Bool / {std::host::Console} {
+    let at = first_difference(want, got);
+    if(at == want.len() and { at == got.len() }) { true } else {
+        let (line, a) = line_at(want, at);
+        let (_, b) = line_at(got, at);
+        let mut m = String::from(name);
+        m.push_str(" typed differs in "); m.push_str(what);
+        m.push_str(" at line "); m.push_str(line.to_string().as_str());
+        m.push_str(": stage 1 `"); m.push_str(a.as_str());
+        m.push_str("`, stage 2 `"); m.push_str(b.as_str());
+        m.push_str("`");
+        println(m.as_str());
+        false
+    }
+}
+
+// One elaborated Core taken through the whole chain: 1 where each stage
+// makes what stage 1's does.
+fn check_typed(dir: &str, name: &str) -> i64 / {std::host::Console, std::host::FileRead} {
+    let stem = String::from(dir) + "/" + name;
+    match((read_file(clone(&stem) + ".typed"), read_file(clone(&stem) + ".pre.core"), read_file(clone(&stem) + ".core"), read_file(clone(&stem) + ".gbc"))) {
+        (Ok(typed), Ok(pre), Ok(post), Ok(gbc)) =>
+            let mut r = reader(typed);
+            let mut x = read_from(&mut r);
+            let types = read_types(&mut r);
+            if(not(r.error.is_empty())) { println((String::from(name) + " typed unread: " + r.error.as_str()).as_str()); 0 } else {
+                match(types) {
+                    None => println((String::from(name) + " typed: no types").as_str()); 0,
+                    Some(tys) =>
+                        let mut t = tys;
+                        let l = lowered(&mut x.program, &mut t);
+                        if(not(l.error.is_empty())) { println((String::from(name) + " typed not lowered: " + l.error.as_str()).as_str()); 0 } else {
+                            let got = String::into_bytes(write(&x.program, &x.ctors, &l.starts));
+                            if(not(same_text(name, "the lowering", &pre, &got))) { 0 } else {
+                                for_machines(&mut x.program);
+                                let got2 = String::into_bytes(write(&x.program, &x.ctors, &l.starts));
+                                if(not(same_text(name, "the passes", &post, &got2))) { 0 } else {
+                                    let b = compile(&x.program);
+                                    let e = file(&x.ctors, &x.program, &b, &l.starts);
+                                    let at = first_difference(&gbc, &e.bytes);
+                                    if(at == gbc.len() and { at == e.bytes.len() }) { println((String::from(name) + " typed same").as_str()); 1 } else {
+                                        println((String::from(name) + " typed differs in the bytecode at " + at.to_string().as_str() + ": " + part_at(&e, at).as_str()).as_str());
+                                        0
+                                    }
+                                }
+                            }
+                        }
+                }
+            },
+        _ => println((String::from(name) + " typed unreadable").as_str()); 0
+    }
+}
+
 fn main() -> i64 {
     run_host({
         match(args()) {
             Ok(a) =>
                 let mut write_out = false;
                 let mut passes = false;
+                let mut typed = false;
+                let mut typed_same = 0;
                 let mut same = 0;
                 let mut passes_same = 0;
                 let mut all = 0;
@@ -124,6 +188,7 @@ fn main() -> i64 {
                     let arg = a[k].as_str();
                     if(arg == "--write") { write_out = true }
                     else { if(arg == "--passes") { passes = true }
+                    else { if(arg == "--typed") { typed = true }
                     else { if(arg.ends_with(".glorious")) { () } else {
                         match(list_dir(String::from(arg))) {
                             Err(_) => println((String::from(arg) + ": not a directory").as_str()),
@@ -137,14 +202,16 @@ fn main() -> i64 {
                                         all = all + 1;
                                         let stem = n.slice(0, n.len() - 5);
                                         same = same + check(arg, stem, write_out);
-                                        if(passes) { passes_same = passes_same + check_passes(arg, stem) } else { () }
+                                        if(passes) { passes_same = passes_same + check_passes(arg, stem) } else { () };
+                                        if(typed) { typed_same = typed_same + check_typed(arg, stem) } else { () }
                                     } else { () };
                                     i = i + 1
                                 }
                         }
-                    } } };
+                    } } } };
                     k = k + 1
                 };
+                if(typed) { println((typed_same.to_string() + " of " + all.to_string().as_str() + " typed same").as_str()) } else { () };
                 if(passes) { println((passes_same.to_string() + " of " + all.to_string().as_str() + " passes same").as_str()) } else { () };
                 println((same.to_string() + " of " + all.to_string().as_str() + " same").as_str()),
             Err(_) => println("no arguments")

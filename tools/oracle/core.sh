@@ -1,13 +1,16 @@
 #!/bin/sh
 # The back end of stage 2 against the compiler's, on the programs given:
 # the compiler writes each program's Core as it hands it to its bytecode
-# compiler, the Core before its passes, and the bytecode file it makes
+# compiler, the Core before its passes, the Core before its typed lowering
+# with its types, and the bytecode file it makes
 # (`tools/oracle/Core.lean`); `tools/corecheck.glorious` (`tools/stage2`)
 # makes its own file of the first and says of each whether it is the same,
 # or where it first differs and what is there; and runs its own passes on
 # the second and says whether what they make is the first, or the first
-# line that differs. A program the compiler refuses is counted, not
-# compared. With `WRITE=1` stage 2's files are kept beside (`NAME.s2.gbc`).
+# line that differs; and from the Core as elaborated, with its types
+# (`NAME.typed`), runs the whole chain, its typed lowering, its passes and
+# its bytecode, against each of those. A program the compiler refuses is
+# counted, not compared. With `WRITE=1` stage 2's files are kept beside (`NAME.s2.gbc`).
 #
 # The oracle is the compiler's library linked with `Core.lean` as a program
 # of its own, from the objects its last build left (`.lake/build/ir`): run
@@ -57,8 +60,9 @@ for d in "$out"/core/*/; do
     (cd "$root" && xargs -P "$jobs" -n 16 sh -c 'lake env lean --run tools/oracle/Core.lean "$@" "'"$d"'"' _ < "$d/files")
   fi
 done
-"$out/corecheck" --passes ${WRITE:+--write} "$out"/core/*/ | sed '$d' > "$out/check.txt"
+"$out/corecheck" --typed --passes ${WRITE:+--write} "$out"/core/*/ | sed '$d' > "$out/check.txt"
 refused=$(find "$out/core" -name '*.err' | wc -l)
 echo "$# programs; $refused refused by the compiler; bytecode: $(tail -n 1 "$out/check.txt");" \
-  "passes: $(tail -n 2 "$out/check.txt" | head -n 1); differences (in $out):"
+  "passes: $(tail -n 2 "$out/check.txt" | head -n 1); whole chain: $(tail -n 3 "$out/check.txt" | head -n 1);" \
+  "differences (in $out):"
 grep -v ' same$' "$out/check.txt" || true

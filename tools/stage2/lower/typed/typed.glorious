@@ -1,0 +1,891 @@
+// The typed lowering (`Glorious/Lower/Typed.lean`): a program whose types
+// (`lower::types`) type it, each cell made a cell of memory and each memory
+// operation one of an address, of the layout of the type the reference is
+// to; each function lowered at each of its signatures, each signature but
+// the first a copy of its own, each use of a function made the copy at the
+// signature it is used at.
+//
+// What stage 1 throws is said here in `Lowering::error`, its first only, and
+// what is made then is not used.
+
+use std::vec::{Vec};
+use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, MemOp, Lay, Laid, Pat, Tm, Clause, Sig};
+use crate::stage2::core::{push_tm, empty};
+use crate::stage2::lower::types::{Types, Ty, Hint, SigEntry, NO, ANY_NAME, FIXED_NAME, LEN_BASE};
+use crate::stage2::lower::types::{intern, list_of, list_vec, same_list, same_row, unit_ty, int_ty, ref_ty, scalar_ty, tuple_ty, data_ty};
+use crate::stage2::lower::types::{sigs_of, sig_at, sig_place, find_data, find_op, ctor_fields_of, place_ty, fixed_elem};
+use crate::stage2::lower::layout::{Cache, new_cache, lay_of, holds, reaches, boxes_of};
+
+// A use of a function as a lowering finds it (`Ask`): at the signature its
+// captures, parameters, result (where `has_ret`) and type arguments say
+// (runs of `Types::lists`).
+struct Ask { fun: usize, caps: Span, params: Span, has_ret: Bool, ret: usize, targs: Span }
+impl Use<[0, *]> for Ask {}
+
+// Where a lowering is (`LS` and its `L`): the uses asked, the types of the
+// locals (`env`, as stage 1's `Γ`; a clause is one path, so they only grow),
+// those at the clause's end (`locals`), and the first thing found wrong.
+struct Lw { asks: Vec<Ask>, env: Vec<usize>, locals: Vec<usize>, error: String }
+
+fn throw(w: &mut Lw, why: &str) { if(w.error.is_empty()) { w.error = String::from(why) } else { () } }
+
+// A term after what was found wrong: nothing reads it.
+fn wrong(p: &mut Program, w: &mut Lw, why: &str) -> usize { throw(w, why); push_tm(p, Tm::Ret(Atom::Int(0i128))) }
+
+fn ended(w: &mut Lw) {
+    Vec::clear(&mut w.locals);
+    let mut k = 0;
+    while({ k < w.env.len() }) { Vec::push(&mut w.locals, w.env[k]); k = k + 1 }
+}
+
+fn ask(w: &mut Lw, a: Ask) -> usize { Vec::push(&mut w.asks, a); w.asks.len() - 1 }
+
+// The type of an atom (`aTy`): `NO` of a local not there.
+fn a_ty(t: &mut Types, w: &Lw, a: Atom) -> usize {
+    match(a) { Atom::Var(i) => if(i < w.env.len()) { w.env[i] } else { NO }, Atom::Int(_) => int_ty(t) }
+}
+
+// The types of atoms (`asTy`), or none.
+fn as_ty(p: &Program, t: &mut Types, w: &Lw, s: Span) -> Option<Span> {
+    let mut ids: Vec<usize> = Vec::new();
+    let mut ok = true;
+    let mut k = 0;
+    while({ ok and { k < s.len } }) { let x = a_ty(t, w, p.atoms[s.start + k]); if(x == NO) { ok = false } else { Vec::push(&mut ids, x) }; k = k + 1 };
+    if(ok) { Some(list_of(t, &ids)) } else { None }
+}
+
+// How many bits a whole number of the type is (`intWidth`).
+fn int_width(t: &Types, ty: usize) -> i128 { match(t.tys[ty]) { Ty::Int => 64i128, Ty::Scalar(b) => b, _ => 0i128 } }
+
+// What a callable gives, of a type that is one; `NO` else.
+fn fn_ret(t: &Types, ty: usize) -> usize { if(ty == NO) { NO } else { match(t.tys[ty]) { Ty::Fn(_, r, _, _, _, _) => r, _ => NO } } }
+
+fn ret_of(t: &mut Types, w: &Lw, a: Atom) -> usize { let x = a_ty(t, w, a); fn_ret(t, x) }
+
+fn is_never(t: &Types, ty: usize) -> Bool { match(t.tys[ty]) { Ty::Never => true, _ => false } }
+
+// ---------------------------------------------------------------- undecided
+
+// Whether how a type is laid out has in it what nothing decided
+// (`undecided`).
+fn undecided(t: &Types, c: &mut Cache, ty: usize) -> Bool {
+    match(t.tys[ty]) {
+        Ty::Tuple(fs) => any_undecided(t, c, fs, fs.len),
+        Ty::Data(name, args) =>
+            if(name == ANY_NAME) { true }
+            else { if(name == FIXED_NAME) {
+                // (A `[T; 0]` is no bytes whatever `T` is.)
+                let len = if(args.len == 2) { match(t.tys[t.lists[args.start + 1]]) { Ty::Data(l, ls) => if(ls.len == 0) { l } else { NO }, _ => NO } } else { NO };
+                if(len != NO) { if(len != LEN_BASE) { undecided(t, c, t.lists[args.start]) } else { false } }
+                else { any_undecided(t, c, args, 1) }
+            }
+            else { if(holds(t, c, ty)) { false }
+            else { match(find_data(t, ty)) {
+                Some(cs) =>
+                    let mut k = 0;
+                    let mut found = false;
+                    while({ not(found) and { k < cs.len } }) { let (_, fs) = t.ctors[cs.start + k]; found = any_undecided(t, c, fs, fs.len); k = k + 1 };
+                    found,
+                None => false
+            } } } },
+        _ => false
+    }
+}
+
+fn any_undecided(t: &Types, c: &mut Cache, s: Span, most: usize) -> Bool {
+    let mut k = 0;
+    let mut found = false;
+    while({ not(found) and { k < s.len } and { k < most } }) { found = undecided(t, c, t.lists[s.start + k]); k = k + 1 };
+    found
+}
+
+// ---------------------------------------------------------------- memory
+
+fn by_address(op: MemOp) -> Bool {
+    match(op) {
+        MemOp::Alloc => true, MemOp::Free => true, MemOp::Realloc => true, MemOp::Offset => true, MemOp::ReadBits => true,
+        MemOp::WriteBits => true, MemOp::Copy => true, MemOp::SizeOf => true, MemOp::AlignOf => true, MemOp::Deref => true,
+        MemOp::StaticAt => true, MemOp::AddressOf => true,
+        _ => false
+    }
+}
+
+// Whether each step of a path is to a field there (`steps` of `laidOp`).
+fn steps(p: &Program, l: usize, s: Span, k: usize) -> Bool {
+    if(k >= s.len) { true } else {
+        match(p.lays[l]) {
+            Lay::Boxed(_) => true, Lay::Held => true, Lay::Callable => true,
+            Lay::Fields(_, fs) => match(p.atoms[s.start + k]) {
+                Atom::Int(i) =>
+                    let at = if(i < 0i128) { 0 } else { i as usize };
+                    if(at < fs.len) { let (_, x) = p.lay_fields[fs.start + at]; 0i128 <= i and { steps(p, x, s, k + 1) } } else { false },
+                _ => false
+            },
+            Lay::Tagged(cs) => match(p.atoms[s.start + k]) {
+                Atom::Int(i) =>
+                    let at = if(i < 0i128) { 0 } else { i as usize };
+                    let mut all = true;
+                    let mut j = 0;
+                    while({ all and { j < cs.len } }) {
+                        let (_, fs) = p.lay_ctors[cs.start + j];
+                        if(at < fs.len) { let (_, x) = p.lay_fields[fs.start + at]; all = 0i128 <= i and { steps(p, x, s, k + 1) } } else { () };
+                        j = j + 1
+                    };
+                    all,
+                _ => false
+            },
+            _ => false
+        }
+    }
+}
+
+// The memory operation of an address, laid out as what its reference is
+// to (`laidOp`).
+fn laid_op(p: &mut Program, t: &mut Types, c: &mut Cache, w: &mut Lw, op: MemOp, args: Span) -> MemOp {
+    if(by_address(op)) { op } else {
+        let first = if(args.len > 0) { a_ty(t, w, p.atoms[args.start]) } else { NO };
+        let s = if(first == NO) { NO } else { match(t.tys[first]) { Ty::Ref(x) => x, _ => NO } };
+        if(s == NO) { throw(w, "a memory operation not of a reference"); op }
+        else { if(undecided(t, c, s)) { throw(w, "a reference to what nothing decided the type of"); op }
+        else {
+            let l = lay_of(p, t, c, s).lay;
+            match(op) {
+                MemOp::Load => MemOp::LoadL(l),
+                MemOp::Store => MemOp::StoreL(l),
+                MemOp::Swap => MemOp::SwapL(l),
+                MemOp::Tag => if(steps(p, l, args, 1)) { MemOp::TagL(l) } else { throw(w, "a constructor asked of a place not known"); op },
+                MemOp::Focus => MemOp::FocusL(l),
+                _ => op
+            }
+        } }
+    }
+}
+
+fn nonneg(a: Atom) -> i128 { match(a) { Atom::Int(i) => if(i >= 0i128) { i } else { -1i128 }, _ => -1i128 } }
+
+// What a memory operation gives (`lowerMem`'s `σ`); `NO` with the error said.
+fn mem_ty(p: &mut Program, t: &mut Types, w: &mut Lw, op: MemOp, args: Span) -> usize {
+    let first = if(args.len > 0) { a_ty(t, w, p.atoms[args.start]) } else { NO };
+    let referred = if(first == NO) { NO } else { match(t.tys[first]) { Ty::Ref(x) => x, _ => NO } };
+    match(op) {
+        MemOp::Load => if(referred != NO) { referred } else { throw(w, "a memory operation not of a reference"); NO },
+        MemOp::Swap => if(referred != NO) { referred } else { throw(w, "a memory operation not of a reference"); NO },
+        MemOp::Offset => if(first != NO) { first } else { throw(w, "a memory operation not of a reference"); NO },
+        MemOp::Store => unit_ty(t), MemOp::Free => unit_ty(t), MemOp::WriteBits => unit_ty(t), MemOp::Copy => unit_ty(t),
+        MemOp::Tag => int_ty(t), MemOp::ReadBits => int_ty(t),
+        MemOp::Alloc => scalar_ty(t, -64i128), MemOp::Realloc => scalar_ty(t, -64i128), MemOp::StaticAt => scalar_ty(t, -64i128),
+        MemOp::AddressOf =>
+            if(args.len == 2) {
+                match(p.atoms[args.start + 1]) {
+                    Atom::Int(tag) =>
+                        if(referred == NO) { throw(w, "the address of what is not a reference"); NO } else {
+                            let g = if(tag < 0i128) { 0 } else { tag as usize };
+                            let mut ptr = NO;
+                            let mut k = 0;
+                            while({ ptr == NO and { k < t.datas.len() } }) {
+                                let d = t.datas[k];
+                                let mut i = 0;
+                                while({ i < d.ctors.len }) { let (x, _) = t.ctors[d.ctors.start + i]; if(x == g and { ptr == NO }) { ptr = d.name } else { () }; i = i + 1 };
+                                k = k + 1
+                            };
+                            if(ptr == NO) { throw(w, "a pointer type not known"); NO } else {
+                                match(fixed_elem(t, referred)) {
+                                    Some(e) => let mut one: Vec<usize> = Vec::new(); Vec::push(&mut one, e); data_ty(t, ptr, &one),
+                                    None => throw(w, "the address of what is not a `[T; N]`"); NO
+                                }
+                            }
+                        },
+                    _ => throw(w, "an address without its pointer's constructor"); NO
+                }
+            } else { throw(w, "an address without its pointer's constructor"); NO },
+        MemOp::Focus =>
+            if(referred == NO) { throw(w, "a memory operation not of a reference"); NO }
+            else { if(args.len == 2) {
+                let ix = p.atoms[args.start + 1];
+                let i = nonneg(ix);
+                let at = if(i >= 0i128) {
+                    let mut path: Vec<usize> = Vec::new();
+                    Vec::push(&mut path, i as usize);
+                    match(place_ty(t, referred, &path)) { Some(x) => Some(x), None => fixed_elem(t, referred) }
+                } else { if(a_ty(t, w, ix) == int_ty(t)) { fixed_elem(t, referred) } else { None } };
+                match(at) { Some(x) => ref_ty(t, x), None => throw(w, "a field not known"); NO }
+            } else { if(args.len == 3) {
+                let last = p.atoms[args.start + 2];
+                let minus = match(last) { Atom::Int(x) => x == -1i128, _ => false };
+                if(minus) {
+                    match(fixed_elem(t, referred)) { Some(x) => ref_ty(t, x), None => throw(w, "a place in what is not a `[T; N]`"); NO }
+                } else {
+                    let i = nonneg(p.atoms[args.start + 1]);
+                    let built = nonneg(last);
+                    if(i >= 0i128 and { built >= 0i128 }) {
+                        match(ctor_fields_of(t, built as usize, referred)) {
+                            Some(fs) => if((i as usize) < fs.len()) { ref_ty(t, fs[i as usize]) } else { throw(w, "a field not known"); NO },
+                            None => throw(w, "a field not known"); NO
+                        }
+                    } else { throw(w, "a field not known"); NO }
+                }
+            } else { throw(w, "a field not known"); NO } } },
+        _ => throw(w, "a memory operation not of a reference"); NO
+    }
+}
+
+// ---------------------------------------------------------------- handlers
+
+// The functions of a handler, each the one it is at its use (`handlerFns`):
+// its result's, at the thunk's result, and each arm at its operation's
+// payload; asked, each by its place among the uses.
+fn handler_fns(p: &mut Program, t: &mut Types, w: &mut Lw, ret: usize, ops: Span, caps: Span, thunk: Atom, has_ret: Bool, rho: usize, row: Span) -> (usize, Span) {
+    match(as_ty(p, t, w, caps)) {
+        None => throw(w, "a handler's captures have no type"); (ret, ops),
+        Some(cs) =>
+            let r = ret_of(t, w, thunk);
+            let mut one: Vec<usize> = Vec::new();
+            if(r != NO) { Vec::push(&mut one, r) } else { () };
+            let rs = list_of(t, &one);
+            let back = ask(w, Ask { fun: ret, caps: cs, params: rs, has_ret: has_ret, ret: rho, targs: empty() });
+            let mut each: Vec<(usize, usize)> = Vec::new();
+            let mut k = 0;
+            while({ k < ops.len and { k < row.len } }) {
+                let (op, arm) = p.pairs[ops.start + k];
+                let (_, targs) = t.rows[row.start + k];
+                let ps = match(find_op(t, op, targs)) { Some(o) => o.payload, None => empty() };
+                let a = ask(w, Ask { fun: arm, caps: cs, params: ps, has_ret: has_ret, ret: rho, targs: empty() });
+                Vec::push(&mut each, (op, a));
+                k = k + 1
+            };
+            let start = p.pairs.len();
+            k = 0;
+            while({ k < each.len() }) { Vec::push(&mut p.pairs, each[k]); k = k + 1 };
+            (back, Span { start: start, len: each.len() })
+    }
+}
+
+// ---------------------------------------------------------------- terms
+
+// The operation's type arguments in a row (`ε.lookup op`).
+fn row_lookup(t: &Types, row: Span, op: usize) -> Option<Span> {
+    let mut k = 0;
+    let mut found = None;
+    while({ found.is_none() and { k < row.len } }) { let (o, ts) = t.rows[row.start + k]; if(o == op) { found = Some(ts) } else { () }; k = k + 1 };
+    found
+}
+
+fn hint_ty(t: &Types, hp: usize, he: usize) -> usize {
+    if(hp < he) { match(t.hints[hp]) { Hint::Ty(s) => s, _ => NO } } else { NO }
+}
+
+// A computation lowered (`lowerTm`): `eff` the operations it may perform,
+// its hints `hints[hp..he]`; each use of a function asked.
+fn lower_tm(p: &mut Program, t: &mut Types, c: &mut Cache, w: &mut Lw, eff: Span, tm: usize, hp: usize, he: usize) -> usize {
+    if(not(w.error.is_empty())) { push_tm(p, Tm::Ret(Atom::Int(0i128))) } else {
+    match(p.tms[tm]) {
+        Tm::Ret(a) => ended(w); push_tm(p, Tm::Ret(a)),
+        Tm::Case(_, _, _) => wrong(p, w, "a block before blocks are made (`Core.Blocks`)"),
+        Tm::CaseTail(_, _) => wrong(p, w, "a block before blocks are made (`Core.Blocks`)"),
+        Tm::Repeat(_, _, _, _) => wrong(p, w, "a block before blocks are made (`Core.Blocks`)"),
+        Tm::Let(rhs, body) =>
+            if(hp >= he) { wrong(p, w, "a `let` without its type") } else {
+                let (s, ts, ok) = match(t.hints[hp]) { Hint::Ty(x) => (x, empty(), true), Hint::Inst(x, ts) => (x, ts, true), Hint::Handler(_, _) => (0, empty(), false) };
+                if(not(ok)) { wrong(p, w, "a `let` without its type") } else {
+                    let made = match(rhs) {
+                        Rhs::Closure(f, caps) => match(t.tys[s]) {
+                            Ty::Fn(ps, r, _, _, _, _) => match(as_ty(p, t, w, caps)) {
+                                Some(cs) => Rhs::Closure(ask(w, Ask { fun: f, caps: cs, params: ps, has_ret: true, ret: r, targs: ts }), caps),
+                                None => throw(w, "a closure of what has no type"); rhs
+                            },
+                            _ => rhs
+                        },
+                        // (An operation on whole numbers at its operands'
+                        // width; `as` from its operand's to what it gives.)
+                        Rhs::Prim(Prim::Int(op, _), args) =>
+                            let mut wd = 64i128;
+                            let mut k = 0;
+                            let mut found = false;
+                            while({ not(found) and { k < args.len } }) {
+                                match(p.atoms[args.start + k]) {
+                                    Atom::Var(i) => if(i < w.env.len()) { wd = int_width(t, w.env[i]); found = true } else { () },
+                                    _ => ()
+                                };
+                                k = k + 1
+                            };
+                            Rhs::Prim(Prim::Int(op, wd), args),
+                        Rhs::Prim(Prim::Conv(a0, b0), args) =>
+                            if(args.len == 1) {
+                                let x = a_ty(t, w, p.atoms[args.start]);
+                                Rhs::Prim(Prim::Conv(if(x == NO) { 64i128 } else { int_width(t, x) }, int_width(t, s)), args)
+                            } else { Rhs::Prim(Prim::Conv(a0, b0), args) },
+                        _ => rhs
+                    };
+                    Vec::push(&mut w.env, s);
+                    let b = lower_tm(p, t, c, w, eff, body, hp + 1, he);
+                    push_tm(p, Tm::Let(made, b))
+                }
+            },
+        Tm::Call(f, args, body) =>
+            let r = ret_of(t, w, f);
+            if(r == NO) { wrong(p, w, "a call of what is not callable") }
+            else { if(is_never(t, r)) {
+                let r2 = hint_ty(t, hp, he);
+                if(r2 == NO) { wrong(p, w, "a call that does not return without its type") } else {
+                    Vec::push(&mut w.env, r2);
+                    let b = lower_tm(p, t, c, w, eff, body, hp + 1, he);
+                    push_tm(p, Tm::Call(f, args, b))
+                }
+            } else {
+                Vec::push(&mut w.env, r);
+                let b = lower_tm(p, t, c, w, eff, body, hp, he);
+                push_tm(p, Tm::Call(f, args, b))
+            } },
+        Tm::Tail(f, args) => ended(w); push_tm(p, Tm::Tail(f, args)),
+        Tm::Handle(ret, ops, caps, th, body) =>
+            let h = if(hp < he) { match(t.hints[hp]) { Hint::Handler(rho, row) => Some((rho, row)), _ => None } } else { None };
+            match(h) {
+                None => wrong(p, w, "a handler without its type"),
+                Some((rho, row)) =>
+                    let (back, arms) = handler_fns(p, t, w, ret, ops, caps, th, true, rho, row);
+                    Vec::push(&mut w.env, rho);
+                    let b = lower_tm(p, t, c, w, eff, body, hp + 1, he);
+                    push_tm(p, Tm::Handle(back, arms, caps, th, b))
+            },
+        Tm::HandleTail(ret, ops, caps, th) =>
+            let h = if(hp < he) { match(t.hints[hp]) { Hint::Handler(_, row) => Some(row), _ => None } } else { None };
+            match(h) {
+                None => wrong(p, w, "a handler without its type"),
+                Some(row) =>
+                    // (What it yields is what the activation does: not known here.)
+                    let (back, arms) = handler_fns(p, t, w, ret, ops, caps, th, false, 0, row);
+                    ended(w);
+                    push_tm(p, Tm::HandleTail(back, arms, caps, th))
+            },
+        Tm::Raise(op, args) => ended(w); push_tm(p, Tm::Raise(op, args)),
+        Tm::Perform(op, args, body) =>
+            match(row_lookup(t, eff, op)) {
+                None => wrong(p, w, "an operation performed where it may not be"),
+                Some(targs) => match(find_op(t, op, targs)) {
+                    Some(o) =>
+                        if(o.result == NO) { wrong(p, w, "an operation without its type") } else {
+                            Vec::push(&mut w.env, o.result);
+                            let b = lower_tm(p, t, c, w, eff, body, hp, he);
+                            push_tm(p, Tm::Perform(op, args, b))
+                        },
+                    None => wrong(p, w, "an operation without its type")
+                }
+            },
+        Tm::Label(th, body) =>
+            let r = ret_of(t, w, th);
+            if(r == NO) { wrong(p, w, "a label's scope not callable") } else {
+                Vec::push(&mut w.env, r);
+                let b = lower_tm(p, t, c, w, eff, body, hp, he);
+                push_tm(p, Tm::Label(th, b))
+            },
+        Tm::LabelTail(th) => ended(w); push_tm(p, Tm::LabelTail(th)),
+        Tm::Guard(x, th, body) =>
+            let r = ret_of(t, w, th);
+            if(r == NO) { wrong(p, w, "a guard's scope not callable") } else {
+                Vec::push(&mut w.env, r);
+                let b = lower_tm(p, t, c, w, eff, body, hp, he);
+                push_tm(p, Tm::Guard(x, th, b))
+            },
+        Tm::GuardTail(x, th) => ended(w); push_tm(p, Tm::GuardTail(x, th)),
+        Tm::Cancel(k, body) =>
+            let u = unit_ty(t);
+            Vec::push(&mut w.env, u);
+            let b = lower_tm(p, t, c, w, eff, body, hp, he);
+            push_tm(p, Tm::Cancel(k, b)),
+        Tm::Cell(init, th, body) =>
+            let s = a_ty(t, w, init);
+            if(s == NO) { wrong(p, w, "a cell of what has no type") } else {
+                let r = ret_of(t, w, th);
+                if(r == NO) { wrong(p, w, "a cell's scope not callable") } else {
+                    let l = lay_of(p, t, c, s);
+                    Vec::push(&mut w.env, r);
+                    let b = lower_tm(p, t, c, w, eff, body, hp, he);
+                    push_tm(p, Tm::CellL(l, init, th, b))
+                }
+            },
+        Tm::CellTail(init, th) =>
+            ended(w);
+            let s = a_ty(t, w, init);
+            if(s == NO) { wrong(p, w, "a cell of what has no type") } else {
+                let l = lay_of(p, t, c, s);
+                push_tm(p, Tm::CellTailL(l, init, th))
+            },
+        Tm::CellL(_, _, _, _) => wrong(p, w, "lowered already"),
+        Tm::CellTailL(_, _, _) => wrong(p, w, "lowered already"),
+        Tm::Lend(u, r0, th, pre, post, body) =>
+            let r = ret_of(t, w, th);
+            if(r == NO) { wrong(p, w, "a borrow's scope not callable") } else {
+                Vec::push(&mut w.env, r);
+                let b = lower_tm(p, t, c, w, eff, body, hp, he);
+                push_tm(p, Tm::Lend(u, r0, th, pre, post, b))
+            },
+        Tm::Mem(op, args, body) =>
+            let size_or_align = match(op) { MemOp::SizeOf => true, MemOp::AlignOf => true, _ => false };
+            let deref = match(op) { MemOp::Deref => true, _ => false };
+            if(args.len == 1 and { size_or_align }) {
+                // (What a type takes, a number now.)
+                let x = a_ty(t, w, p.atoms[args.start]);
+                let of = if(x == NO) { NO } else { match(t.tys[x]) {
+                    Ty::Ref(y) => y,
+                    Ty::Data(_, ls) => if(ls.len > 0) { t.lists[ls.start] } else { NO },
+                    _ => NO
+                } };
+                if(of == NO) { wrong(p, w, "the size of what is not a pointer's or a reference's") } else {
+                    let l = lay_of(p, t, c, of);
+                    let n = match(op) { MemOp::SizeOf => l.size, _ => l.align };
+                    let sc = scalar_ty(t, -64i128);
+                    Vec::push(&mut w.env, sc);
+                    let b = lower_tm(p, t, c, w, eff, body, hp, he);
+                    push_tm(p, Tm::Let(Rhs::Atom(Atom::Int(n as i128)), b))
+                }
+            } else { if(args.len == 3 and { deref }) {
+                // (A raw pointer's target, its address.)
+                let x = a_ty(t, w, p.atoms[args.start]);
+                let of = if(x == NO) { NO } else { match(t.tys[x]) { Ty::Data(_, ls) => if(ls.len > 0) { t.lists[ls.start] } else { NO }, _ => NO } };
+                if(of == NO) { wrong(p, w, "what a pointer of no type points to") } else {
+                    let rt = ref_ty(t, of);
+                    Vec::push(&mut w.env, rt);
+                    let b = lower_tm(p, t, c, w, eff, body, hp, he);
+                    let a = p.atoms[args.start + 1];
+                    push_tm(p, Tm::Let(Rhs::Atom(a), b))
+                }
+            } else {
+                let s = mem_ty(p, t, w, op, args);
+                if(s == NO) { push_tm(p, Tm::Ret(Atom::Int(0i128))) } else {
+                    let lo = laid_op(p, t, c, w, op, args);
+                    Vec::push(&mut w.env, s);
+                    let b = lower_tm(p, t, c, w, eff, body, hp, he);
+                    push_tm(p, Tm::Mem(lo, args, b))
+                }
+            } },
+        Tm::Host(id, args, body) =>
+            if(id == 0) {
+                let u = unit_ty(t);
+                Vec::push(&mut w.env, u);
+                let b = lower_tm(p, t, c, w, eff, body, hp, he);
+                push_tm(p, Tm::Host(id, args, b))
+            } else { if(id == 1) {
+                let i = int_ty(t);
+                let mut two: Vec<usize> = Vec::new();
+                Vec::push(&mut two, i); Vec::push(&mut two, i);
+                let tt = tuple_ty(t, &two);
+                Vec::push(&mut w.env, tt);
+                let b = lower_tm(p, t, c, w, eff, body, hp, he);
+                push_tm(p, Tm::Host(id, args, b))
+            } else {
+                let s = hint_ty(t, hp, he);
+                if(s == NO) { wrong(p, w, "a host operation without its type") } else {
+                    Vec::push(&mut w.env, s);
+                    let b = lower_tm(p, t, c, w, eff, body, hp + 1, he);
+                    push_tm(p, Tm::Host(id, args, b))
+                }
+            } }
+    }
+    }
+}
+
+// ---------------------------------------------------------------- patterns
+
+// The types a pattern binds from a value of a type (`patTys`), onto `out`;
+// false where it is not of it.
+fn pat_tys(p: &Program, t: &mut Types, q: usize, ty: usize, out: &mut Vec<usize>) -> Bool {
+    match(p.pats[q]) {
+        Pat::Wild => true,
+        Pat::Bind => Vec::push(out, ty); true,
+        Pat::Int(_) => match(t.tys[ty]) { Ty::Int => true, Ty::Scalar(_) => true, _ => false },
+        Pat::Ctor(tag, ps) => match(ctor_fields_of(t, tag, ty)) {
+            Some(fs) => pats_tys(p, t, ps, &fs, out),
+            None => false
+        }
+    }
+}
+
+fn pats_tys(p: &Program, t: &mut Types, ps: Span, tys: &Vec<usize>, out: &mut Vec<usize>) -> Bool {
+    if(ps.len != tys.len()) { false } else {
+        let mut k = 0;
+        let mut ok = true;
+        while({ ok and { k < ps.len } }) { ok = pat_tys(p, t, p.nums[ps.start + k], tys[k], out); k = k + 1 };
+        ok
+    }
+}
+
+// ---------------------------------------------------------------- uses
+
+// Which function each use is (`Uses`, `Targets`, `owner`): where each
+// function's signatures start among all of them (`base`), how many there
+// are (`total`), which signature of which function each is (`owner_fn`,
+// `owner_at`), and what each function is at each of its signatures (`ids`,
+// a run of `id_list` for each function).
+struct Uses { base: Vec<usize>, total: usize, owner_fn: Vec<usize>, owner_at: Vec<usize>, ids: Vec<Span>, id_list: Vec<usize> }
+
+// Which of a function's signatures a use is at (`sigAt`).
+fn sig_index(t: &Types, a: Ask) -> usize {
+    let ss = sigs_of(t, a.fun);
+    let mut k = 0;
+    let mut found = NO;
+    while({ found == NO and { k < ss.len } }) {
+        let e = sig_at(t, ss, k);
+        let ps = if(a.params.len <= e.params.len) { Span { start: e.params.start, len: a.params.len } } else { e.params };
+        if(same_list(t, a.caps, e.caps) and { same_list(t, a.params, ps) } and { not(a.has_ret) or { a.ret == e.ret } } and { same_list(t, a.targs, e.targs) }) { found = k } else { () };
+        k = k + 1
+    };
+    found
+}
+
+// The use as first written (`Ask.target`).
+fn target(t: &Types, u: &Uses, a: Ask) -> usize {
+    let i = sig_index(t, a);
+    if(i == NO or { a.fun >= u.base.len() }) { u.total + a.fun } else { u.base[a.fun] + i }
+}
+
+fn several(u: &Uses, f: usize) -> Bool {
+    if(f < u.ids.len()) {
+        let s = u.ids[f];
+        let mut k = 0;
+        let mut any = false;
+        while({ k < s.len }) { if(u.id_list[s.start + k] != f) { any = true } else { () }; k = k + 1 };
+        any
+    } else { false }
+}
+
+fn id_at(u: &Uses, f: usize, i: usize) -> usize {
+    if(f < u.ids.len() and { i < u.ids[f].len }) { u.id_list[u.ids[f].start + i] } else { f }
+}
+
+// The function a use first written is (`resolve`).
+fn resolve(u: &Uses, x: usize) -> usize {
+    if(x < u.owner_fn.len()) { id_at(u, u.owner_fn[x], u.owner_at[x]) } else { if(x >= u.total) { x - u.total } else { 0 } }
+}
+
+// A use asked, at its place `k`, made the function it is; a use at none of
+// its signatures of a function lowered as more than one said.
+fn final_fn(t: &Types, u: &Uses, asks: &Vec<Ask>, w: &mut Lw, k: usize) -> usize {
+    let x = if(k < asks.len()) { target(t, u, asks[k]) } else { k };
+    if(x >= u.total and { several(u, x - u.total) }) {
+        throw(w, (String::from("a use of function ") + (x - u.total).to_string().as_str() + " at none of its signatures").as_str())
+    } else { () };
+    resolve(u, x)
+}
+
+fn remap_ops(p: &mut Program, t: &Types, u: &Uses, asks: &Vec<Ask>, w: &mut Lw, ops: Span) -> Span {
+    let mut each: Vec<(usize, usize)> = Vec::new();
+    let mut k = 0;
+    while({ k < ops.len }) { let (o, a) = p.pairs[ops.start + k]; let f = final_fn(t, u, asks, w, a); Vec::push(&mut each, (o, f)); k = k + 1 };
+    let start = p.pairs.len();
+    k = 0;
+    while({ k < each.len() }) { Vec::push(&mut p.pairs, each[k]); k = k + 1 };
+    Span { start: start, len: each.len() }
+}
+
+// Each function a lowered computation names made the one it is
+// (`Tm.mapFns` of `target`, then of `resolve`).
+fn remap(p: &mut Program, t: &Types, u: &Uses, asks: &Vec<Ask>, w: &mut Lw, tm: usize) -> usize {
+    let made = match(p.tms[tm]) {
+        Tm::Let(Rhs::Closure(f, caps), b) => let g = final_fn(t, u, asks, w, f); let b2 = remap(p, t, u, asks, w, b); Tm::Let(Rhs::Closure(g, caps), b2),
+        Tm::Let(r, b) => let b2 = remap(p, t, u, asks, w, b); Tm::Let(r, b2),
+        Tm::Handle(r, ops, cs, th, b) =>
+            let g = final_fn(t, u, asks, w, r); let o = remap_ops(p, t, u, asks, w, ops); let b2 = remap(p, t, u, asks, w, b);
+            Tm::Handle(g, o, cs, th, b2),
+        Tm::HandleTail(r, ops, cs, th) => let g = final_fn(t, u, asks, w, r); let o = remap_ops(p, t, u, asks, w, ops); Tm::HandleTail(g, o, cs, th),
+        Tm::Call(f, a, b) => let b2 = remap(p, t, u, asks, w, b); Tm::Call(f, a, b2),
+        Tm::Perform(o, a, b) => let b2 = remap(p, t, u, asks, w, b); Tm::Perform(o, a, b2),
+        Tm::Label(th, b) => let b2 = remap(p, t, u, asks, w, b); Tm::Label(th, b2),
+        Tm::Guard(x, th, b) => let b2 = remap(p, t, u, asks, w, b); Tm::Guard(x, th, b2),
+        Tm::Cancel(k, b) => let b2 = remap(p, t, u, asks, w, b); Tm::Cancel(k, b2),
+        Tm::Cell(i, th, b) => let b2 = remap(p, t, u, asks, w, b); Tm::Cell(i, th, b2),
+        Tm::CellL(l, i, th, b) => let b2 = remap(p, t, u, asks, w, b); Tm::CellL(l, i, th, b2),
+        Tm::Lend(x, r, th, pre, post, b) => let b2 = remap(p, t, u, asks, w, b); Tm::Lend(x, r, th, pre, post, b2),
+        Tm::Mem(o, a, b) => let b2 = remap(p, t, u, asks, w, b); Tm::Mem(o, a, b2),
+        Tm::Host(i, a, b) => let b2 = remap(p, t, u, asks, w, b); Tm::Host(i, a, b2),
+        x => x
+    };
+    push_tm(p, made)
+}
+
+// ---------------------------------------------------------------- functions
+
+fn copy_ids(v: &Vec<usize>) -> Vec<usize> { let mut out = Vec::new(); let mut k = 0; while({ k < v.len() }) { Vec::push(&mut out, v[k]); k = k + 1 }; out }
+fn copy_asks(v: &Vec<Ask>) -> Vec<Ask> { let mut out = Vec::new(); let mut k = 0; while({ k < v.len() }) { Vec::push(&mut out, v[k]); k = k + 1 }; out }
+
+// The layouts a lowered computation names (`tmLays`), onto `out`.
+fn tm_lays(p: &Program, tm: usize, out: &mut Vec<usize>) {
+    match(p.tms[tm]) {
+        Tm::Let(_, b) => tm_lays(p, b, out), Tm::Call(_, _, b) => tm_lays(p, b, out), Tm::Handle(_, _, _, _, b) => tm_lays(p, b, out),
+        Tm::Perform(_, _, b) => tm_lays(p, b, out), Tm::Label(_, b) => tm_lays(p, b, out), Tm::Guard(_, _, b) => tm_lays(p, b, out),
+        Tm::Cancel(_, b) => tm_lays(p, b, out), Tm::Cell(_, _, b) => tm_lays(p, b, out), Tm::Lend(_, _, _, _, _, b) => tm_lays(p, b, out),
+        Tm::Host(_, _, b) => tm_lays(p, b, out),
+        Tm::CellL(l, _, _, b) => Vec::push(out, l.lay); tm_lays(p, b, out),
+        Tm::CellTailL(l, _, _) => Vec::push(out, l.lay),
+        Tm::Mem(op, _, b) =>
+            match(op) {
+                MemOp::LoadL(l) => Vec::push(out, l), MemOp::StoreL(l) => Vec::push(out, l), MemOp::SwapL(l) => Vec::push(out, l),
+                MemOp::TagL(l) => Vec::push(out, l), MemOp::FocusL(l) => Vec::push(out, l),
+                _ => ()
+            };
+            tm_lays(p, b, out),
+        _ => ()
+    }
+}
+
+fn laids_of(p: &mut Program, t: &mut Types, c: &mut Cache, tys: &Vec<usize>) -> Span {
+    let mut ls: Vec<Laid> = Vec::new();
+    let mut k = 0;
+    while({ k < tys.len() }) { let l = lay_of(p, t, c, tys[k]); Vec::push(&mut ls, l); k = k + 1 };
+    let start = p.laids.len();
+    k = 0;
+    while({ k < ls.len() }) { Vec::push(&mut p.laids, ls[k]); k = k + 1 };
+    Span { start: start, len: ls.len() }
+}
+
+fn plain_of(p: &mut Program, t: &Types, c: &mut Cache, tys: &Vec<usize>) -> Span {
+    let mut fs: Vec<Bool> = Vec::new();
+    let mut k = 0;
+    while({ k < tys.len() }) { Vec::push(&mut fs, not(reaches(t, c, tys[k]))); k = k + 1 };
+    let start = p.flags.len();
+    k = 0;
+    while({ k < fs.len() }) { Vec::push(&mut p.flags, fs[k]); k = k + 1 };
+    Span { start: start, len: fs.len() }
+}
+
+// A function's clauses lowered at a signature, with their hints there
+// (`lowerClauses`), each use resolved; the boxes they name, onto `found`.
+fn lower_clauses(p: &mut Program, t: &mut Types, c: &mut Cache, u: &Uses, e: SigEntry, cs: Span, w: &mut Lw, found: &mut Vec<(String, Laid)>) -> Span {
+    let mut lowered: Vec<Clause> = Vec::new();
+    let mut k = 0;
+    while({ k < cs.len and { k < e.hints.len } and { w.error.is_empty() } }) {
+        let cl = p.clauses[p.nums[cs.start + k]];
+        let hs = t.clause_hints[e.hints.start + k];
+        let params = list_vec(t, e.params);
+        let mut bs: Vec<usize> = Vec::new();
+        if(not(pats_tys(p, t, cl.pats, &params, &mut bs))) { throw(w, "patterns not of their types") } else {
+            Vec::clear(&mut w.env);
+            let mut i = 0;
+            while({ i < params.len() }) { Vec::push(&mut w.env, params[i]); i = i + 1 };
+            let caps = list_vec(t, e.caps);
+            i = 0;
+            while({ i < caps.len() }) { Vec::push(&mut w.env, caps[i]); i = i + 1 };
+            i = 0;
+            while({ i < bs.len() }) { Vec::push(&mut w.env, bs[i]); i = i + 1 };
+            let body = lower_tm(p, t, c, w, e.eff, cl.body, hs.start, hs.start + hs.len);
+            // (Each local's layout, for what lays the frame out.)
+            let locals = copy_ids(&w.locals);
+            let lays = laids_of(p, t, c, &locals);
+            let plain = plain_of(p, t, c, &locals);
+            Vec::push(&mut lowered, Clause { pats: cl.pats, body: body, lays: lays, plain: plain })
+        };
+        k = k + 1
+    };
+    // (The boxes the clauses name, `clauseBoxes`.)
+    let mut ls: Vec<usize> = Vec::new();
+    k = 0;
+    while({ k < lowered.len() }) {
+        let cl = lowered[k];
+        let mut i = 0;
+        while({ i < cl.lays.len }) { Vec::push(&mut ls, p.laids[cl.lays.start + i].lay); i = i + 1 };
+        tm_lays(p, cl.body, &mut ls);
+        k = k + 1
+    };
+    let bx = boxes_of(p, c, &ls);
+    k = 0;
+    while({ k < bx.len() }) { let pr = &bx[k]; Vec::push(found, (clone(&pr.0), pr.1)); k = k + 1 };
+    // (Each use made the function it is.)
+    let asks = copy_asks(&w.asks);
+    let mut ids: Vec<usize> = Vec::new();
+    k = 0;
+    while({ k < lowered.len() }) {
+        let cl = lowered[k];
+        let b = remap(p, t, u, &asks, w, cl.body);
+        Vec::push(&mut p.clauses, Clause { pats: cl.pats, body: b, lays: cl.lays, plain: cl.plain });
+        Vec::push(&mut ids, p.clauses.len() - 1);
+        k = k + 1
+    };
+    let start = p.nums.len();
+    k = 0;
+    while({ k < ids.len() }) { Vec::push(&mut p.nums, ids[k]); k = k + 1 };
+    Span { start: start, len: ids.len() }
+}
+
+// Whether two signatures are the same (`FnSig`'s `==`), the second the
+// destroyer's of the first's captures (`dropSig`).
+fn is_drop_sig(t: &mut Types, d: SigEntry, e: SigEntry) -> Bool {
+    let u = unit_ty(t);
+    d.caps.len == 0 and { same_list(t, d.params, e.caps) } and { d.ret == u } and { d.eff.len == 0 } and { d.targs.len == 0 }
+}
+
+// The box found, added where its key is new.
+fn add_box(keys: &mut Vec<String>, lays: &mut Vec<Laid>, key: &String, l: Laid) {
+    let mut k = 0;
+    let mut known = false;
+    while({ not(known) and { k < keys.len() } }) { let x = &keys[k]; known = x.as_str() == key.as_str(); k = k + 1 };
+    if(known) { () } else { Vec::push(keys, clone(key)); Vec::push(lays, l) }
+}
+
+// The program lowered by its types (`lowered`), and each function's locals
+// at its start (`startLocals`); or why not.
+pub struct Lowered { pub starts: Vec<usize>, pub error: String }
+
+pub fn lowered(p: &mut Program, t: &mut Types) -> Lowered {
+    let mut c = new_cache();
+    let mut w = Lw { asks: Vec::new(), env: Vec::new(), locals: Vec::new(), error: String::new() };
+    let n = p.fns.len();
+    // (Where each function's signatures start, and whose each is.)
+    let mut u = Uses { base: Vec::new(), total: 0, owner_fn: Vec::new(), owner_at: Vec::new(), ids: Vec::new(), id_list: Vec::new() };
+    let mut copies: Vec<usize> = Vec::new();
+    let mut next = n;
+    let mut f = 0;
+    while({ f < n }) {
+        Vec::push(&mut u.base, u.total);
+        let ss = sigs_of(t, f);
+        let start = u.id_list.len();
+        let mut i = 0;
+        while({ i < ss.len }) {
+            Vec::push(&mut u.owner_fn, f); Vec::push(&mut u.owner_at, i);
+            if(i == 0) { Vec::push(&mut u.id_list, f) } else { Vec::push(&mut u.id_list, next); Vec::push(&mut copies, f); next = next + 1 };
+            i = i + 1
+        };
+        Vec::push(&mut u.ids, Span { start: start, len: ss.len });
+        u.total = u.total + ss.len;
+        f = f + 1
+    };
+    // Each function at each of its signatures.
+    let mut at_sigs: Vec<Span> = Vec::new();
+    let mut box_keys: Vec<String> = Vec::new();
+    let mut box_lays: Vec<Laid> = Vec::new();
+    f = 0;
+    while({ f < n and { w.error.is_empty() } }) {
+        let ss = sigs_of(t, f);
+        let mut found: Vec<(String, Laid)> = Vec::new();
+        let mut i = 0;
+        while({ i < ss.len and { w.error.is_empty() } }) {
+            let e = sig_at(t, ss, i);
+            Vec::clear(&mut w.asks);
+            let own = p.fns[f];
+            let cs = lower_clauses(p, t, &mut c, &u, e, own, &mut w, &mut found);
+            if(not(w.error.is_empty())) {
+                w.error.push_str(" (in function "); w.error.push_str(f.to_string().as_str()); w.error.push_str(", ");
+                w.error.push_str(if(f < p.names.len()) { p.names[f].as_str() } else { "?" }); w.error.push_str(")")
+            } else { () };
+            Vec::push(&mut at_sigs, cs);
+            i = i + 1
+        };
+        i = 0;
+        while({ i < found.len() }) { let pr = &found[i]; add_box(&mut box_keys, &mut box_lays, &pr.0, pr.1); i = i + 1 };
+        f = f + 1
+    };
+    if(not(w.error.is_empty())) { Lowered { starts: Vec::new(), error: clone(&w.error) } } else {
+    // `main`.
+    Vec::clear(&mut w.asks);
+    Vec::clear(&mut w.env);
+    Vec::clear(&mut w.locals);
+    let main0 = p.main;
+    let mh = t.main_hints;
+    let m = lower_tm(p, t, &mut c, &mut w, empty(), main0, mh.start, mh.start + mh.len);
+    let main_locals = copy_ids(&w.locals);
+    let main_lays = laids_of(p, t, &mut c, &main_locals);
+    let mut ls: Vec<usize> = Vec::new();
+    let mut k = 0;
+    while({ k < main_lays.len }) { Vec::push(&mut ls, p.laids[main_lays.start + k].lay); k = k + 1 };
+    tm_lays(p, m, &mut ls);
+    let bx = boxes_of(p, &c, &ls);
+    k = 0;
+    while({ k < bx.len() }) { let pr = &bx[k]; add_box(&mut box_keys, &mut box_lays, &pr.0, pr.1); k = k + 1 };
+    let asks = copy_asks(&w.asks);
+    let main = remap(p, t, &u, &asks, &mut w, m);
+    if(not(w.error.is_empty())) { Lowered { starts: Vec::new(), error: clone(&w.error) } } else {
+    // Each function, and each copy, as its signature is; and the layouts of
+    // the signature each is at.
+    let total = n + copies.len();
+    let mut fns: Vec<Span> = Vec::new();
+    let mut sig_of: Vec<usize> = Vec::new();
+    k = 0;
+    while({ k < total }) { Vec::push(&mut sig_of, NO); k = k + 1 };
+    f = 0;
+    let mut place = 0;
+    while({ f < n }) {
+        let ss = sigs_of(t, f);
+        let mut i = 0;
+        while({ i < ss.len }) {
+            let id = id_at(&u, f, i);
+            if(sig_of[id] == NO) { Vec::replace(&mut sig_of, id, sig_place(t, ss, i)); () } else { () };
+            i = i + 1
+        };
+        Vec::push(&mut fns, if(ss.len > 0) { at_sigs[place] } else { p.fns[f] });
+        place = place + ss.len;
+        f = f + 1
+    };
+    // (A copy: its function's lowering at the signature it is.)
+    k = 0;
+    while({ k < copies.len() }) {
+        let g = copies[k];
+        let ss = sigs_of(t, g);
+        let mut i = 0;
+        let mut found = NO;
+        while({ i < ss.len }) { if(id_at(&u, g, i) == n + k) { found = i } else { () }; i = i + 1 };
+        Vec::push(&mut fns, if(found == NO) { p.fns[g] } else { at_sigs[u.base[g] + found] });
+        k = k + 1
+    };
+    let mut sigs: Vec<Sig> = Vec::new();
+    k = 0;
+    while({ k < total }) {
+        if(sig_of[k] == NO) { Vec::push(&mut sigs, Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 0 }, ret_plain: false }) } else {
+            let e = t.sigs[sig_of[k]];
+            let pv = list_vec(t, e.params);
+            let cv = list_vec(t, e.caps);
+            let params = laids_of(p, t, &mut c, &pv);
+            let caps = laids_of(p, t, &mut c, &cv);
+            let ret = lay_of(p, t, &mut c, e.ret);
+            let rp = not(reaches(t, &mut c, e.ret));
+            Vec::push(&mut sigs, Sig { known: true, params: params, caps: caps, ret: ret, ret_plain: rp })
+        };
+        k = k + 1
+    };
+    // How a closure of each is destroyed: by the copy of its destroyer at
+    // the signature that destroys one at its own.
+    let mut drops: Vec<(usize, usize)> = Vec::new();
+    k = 0;
+    while({ k < p.drops.len() }) {
+        let (g, d) = p.drops[k];
+        let ss = sigs_of(t, g);
+        if(ss.len == 0) { Vec::push(&mut drops, (g, d)) } else {
+            let ds = sigs_of(t, d);
+            let mut i = 0;
+            while({ i < ss.len }) {
+                let id = id_at(&u, g, i);
+                let e = sig_at(t, ss, i);
+                let mut j = 0;
+                let mut at = NO;
+                while({ at == NO and { j < ds.len } }) { let dj = sig_at(t, ds, j); if(is_drop_sig(t, dj, e)) { at = j } else { () }; j = j + 1 };
+                Vec::push(&mut drops, (id, if(at == NO) { d } else { id_at(&u, d, at) }));
+                i = i + 1
+            }
+        };
+        k = k + 1
+    };
+    // (A copy is named after every function: its name after theirs.)
+    let mut names: Vec<String> = Vec::new();
+    k = 0;
+    while({ k < p.names.len() }) { Vec::push(&mut names, clone(&p.names[k])); k = k + 1 };
+    while({ k < n }) { Vec::push(&mut names, String::new()); k = k + 1 };
+    k = 0;
+    while({ k < copies.len() }) { let g = copies[k]; Vec::push(&mut names, if(g < p.names.len()) { clone(&p.names[g]) } else { String::new() }); k = k + 1 };
+    let mut boxes: Vec<(usize, Laid)> = Vec::new();
+    k = 0;
+    while({ k < box_keys.len() }) { Vec::push(&mut p.texts, clone(&box_keys[k])); Vec::push(&mut boxes, (p.texts.len() - 1, box_lays[k])); k = k + 1 };
+    // (Each function's locals at its start, by its first signature.)
+    let mut starts: Vec<usize> = Vec::new();
+    k = 0;
+    while({ k < total }) {
+        let ss = sigs_of(t, k);
+        Vec::push(&mut starts, if(ss.len > 0) { let e = sig_at(t, ss, 0); e.params.len + e.caps.len + 1 } else { 0 });
+        k = k + 1
+    };
+    p.fns = fns;
+    p.sigs = sigs;
+    p.main = main;
+    p.drops = drops;
+    p.names = names;
+    p.main_lays = main_lays;
+    p.boxes = boxes;
+    Lowered { starts: starts, error: String::new() }
+    } }
+}

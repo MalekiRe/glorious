@@ -43,8 +43,8 @@ impl Use<[0, *]> for Hint {}
 
 // A function at a signature (`SigEntry`, `FnSig`): its hints, a run of
 // `clause_hints`, each a run of `hints`.
-pub struct Sig { pub fun: usize, pub caps: Span, pub params: Span, pub ret: usize, pub eff: Span, pub targs: Span, pub hints: Span }
-impl Use<[0, *]> for Sig {}
+pub struct SigEntry { pub fun: usize, pub caps: Span, pub params: Span, pub ret: usize, pub eff: Span, pub targs: Span, pub hints: Span }
+impl Use<[0, *]> for SigEntry {}
 
 // A declared type at its arguments, its constructors a run of `ctors`, each
 // a tag and its fields (`DataInst`).
@@ -61,7 +61,7 @@ pub struct Types {
     pub lists: Vec<usize>,
     pub rows: Vec<(usize, Span)>,
     made: HashMap<String, usize>,
-    pub sigs: Vec<Sig>,
+    pub sigs: Vec<SigEntry>,
     pub hints: Vec<Hint>,
     pub clause_hints: Vec<Span>,
     pub datas: Vec<Data>,
@@ -212,7 +212,8 @@ fn op_key(t: &Types, op: usize, args: Span) -> String { op.to_string() + ":" + i
 pub fn sigs_of(t: &Types, f: usize) -> Span {
     if(f < t.by_fn_runs.len()) { t.by_fn_runs[f] } else { empty() }
 }
-pub fn sig_at(t: &Types, s: Span, i: usize) -> Sig { t.sigs[t.by_fn[s.start + i]] }
+pub fn sig_at(t: &Types, s: Span, i: usize) -> SigEntry { t.sigs[t.by_fn[s.start + i]] }
+pub fn sig_place(t: &Types, s: Span, i: usize) -> usize { t.by_fn[s.start + i] }
 
 // A declared type's constructors at its arguments (`findData`), by the
 // place of its type `.data name args`: a run of `ctors`, or none.
@@ -327,41 +328,43 @@ pub fn fixed_elem(t: &Types, ty: usize) -> Option<usize> {
 
 // A type as stage 1's `repr` writes it (`Repr Ty`, all on one line): what
 // names a box (`Lower.layOf`). `arg`: where it is an argument, in brackets.
-pub fn repr(t: &Types, ty: usize, arg: Bool) -> String {
-    let mut s = String::from("Glorious.Lower.Ty.");
+pub fn repr(t: &Types, ty: usize, arg: Bool) -> String { let mut out = String::new(); repr_into(t, ty, arg, &mut out); out }
+
+fn repr_into(t: &Types, ty: usize, arg: Bool, s: &mut String) {
+    if(arg) { s.push_str("(") } else { () };
+    s.push_str("Glorious.Lower.Ty.");
     match(t.tys[ty]) {
         Ty::Int => s.push_str("int"),
         Ty::Scalar(b) => s.push_str("scalar "); s.push_str(int_repr(b, true).as_str()),
-        Ty::Tuple(fs) => s.push_str("tuple "); s.push_str(list_repr(t, fs).as_str()),
-        Ty::Data(n, args) => s.push_str("data "); s.push_str(n.to_string().as_str()); s.push_str(" "); s.push_str(list_repr(t, args).as_str()),
+        Ty::Tuple(fs) => s.push_str("tuple "); list_repr(t, fs, s),
+        Ty::Data(n, args) => s.push_str("data "); s.push_str(n.to_string().as_str()); s.push_str(" "); list_repr(t, args, s),
         Ty::Fn(ps, r, eff, once, has, env) =>
-            s.push_str("fn "); s.push_str(list_repr(t, ps).as_str());
-            s.push_str(" "); s.push_str(repr(t, r, true).as_str());
-            s.push_str(" ["); 
+            s.push_str("fn "); list_repr(t, ps, s);
+            s.push_str(" "); repr_into(t, r, true, s);
+            s.push_str(" [");
             let mut k = 0;
             while({ k < eff.len }) {
                 if(k > 0) { s.push_str(", ") } else { () };
                 let (op, ts) = t.rows[eff.start + k];
-                s.push_str("("); s.push_str(op.to_string().as_str()); s.push_str(", "); s.push_str(list_repr(t, ts).as_str()); s.push_str(")");
+                s.push_str("("); s.push_str(op.to_string().as_str()); s.push_str(", "); list_repr(t, ts, s); s.push_str(")");
                 k = k + 1
             };
             s.push_str("] ");
             s.push_str(if(once) { "true" } else { "false" });
-            if(has) { s.push_str(" (some "); s.push_str(list_repr(t, env).as_str()); s.push_str(")") } else { s.push_str(" none") },
-        Ty::Ref(x) => s.push_str("ref "); s.push_str(repr(t, x, true).as_str()),
+            if(has) { s.push_str(" (some "); list_repr(t, env, s); s.push_str(")") } else { s.push_str(" none") },
+        Ty::Ref(x) => s.push_str("ref "); repr_into(t, x, true, s),
         Ty::Never => s.push_str("never")
     };
-    if(arg) { String::from("(") + s.as_str() + ")" } else { s }
+    if(arg) { s.push_str(")") } else { () }
 }
 
 fn int_repr(b: i128, arg: Bool) -> String { if(b < 0i128 and { arg }) { String::from("(") + b.to_string().as_str() + ")" } else { b.to_string() } }
 
-fn list_repr(t: &Types, s: Span) -> String {
-    let mut out = String::from("[");
+fn list_repr(t: &Types, l: Span, s: &mut String) {
+    s.push_str("[");
     let mut k = 0;
-    while({ k < s.len }) { if(k > 0) { out.push_str(", ") } else { () }; out.push_str(repr(t, t.lists[s.start + k], false).as_str()); k = k + 1 };
-    out.push_str("]");
-    out
+    while({ k < l.len }) { if(k > 0) { s.push_str(", ") } else { () }; repr_into(t, t.lists[l.start + k], false, s); k = k + 1 };
+    s.push_str("]")
 }
 
 // ---------------------------------------------------------------- reading
@@ -476,7 +479,7 @@ pub fn read_types(r: &mut Reader) -> Option<Types> {
             let start = t.clause_hints.len();
             i = 0;
             while({ i < each.len() }) { Vec::push(&mut t.clause_hints, each[i]); i = i + 1 };
-            Vec::push(&mut t.sigs, Sig { fun: f, caps: caps, params: params, ret: ret, eff: eff, targs: targs, hints: Span { start: start, len: nc } });
+            Vec::push(&mut t.sigs, SigEntry { fun: f, caps: caps, params: params, ret: ret, eff: eff, targs: targs, hints: Span { start: start, len: nc } });
             k = k + 1
         };
         expect(r, "datas");

@@ -1,0 +1,7 @@
+// The lowering of stage 2 from the elaborated program to Core by its types
+// (`Glorious/Lower`): the types the lowering reads (`types`), the layout of
+// a type (`layout`), and the typed lowering (`typed`), which makes the Core
+// the Core passes are given (`core::blocks`).
+pub mod types;
+pub mod layout;
+pub mod typed;
