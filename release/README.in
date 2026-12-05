@@ -1,0 +1,76 @@
+Glorious @VERSION@ for x86-64 Linux
+===================================
+
+Glorious is a language with Rust's ownership and borrowing and algebraic
+effects. This is its first compiler, stage 1 (written in Lean 4), with what
+it needs to run programs, build them natively, and work on them in an
+editor. Built from commit @COMMIT@.
+
+What is here
+------------
+
+  bin/glorious         the compiler: `glorious run FILE [INPUT...]` compiles
+                       a program and runs it on the VM; `glorious native
+                       FILE OUT` builds an executable; `glorious build FILE
+                       OUT` writes its bytecode; `glorious check FILE` runs
+                       it on the two Lean machines and says if they disagree;
+                       `glorious watch FILE` runs it again on every change;
+                       `glorious --version`
+  bin/glorious-vm      the VM: `glorious-vm FILE.gbc [INPUT...]`
+  bin/glorious-build   packages (Glorious.toml) built, run and checked:
+                       `glorious-build new NAME`, `build`, `run`, `check`,
+                       `clean`; `glorious-build` alone says more
+  bin/glorious-lsp     the language server, over standard input and output:
+                       diagnostics, semantic tokens, document symbols
+  lib/glorious/        the programs bin/ runs, and libglorious_vm.a, the
+                       runtime every native program is linked with
+  examples/            programs to try: `bin/glorious run examples/lists.glorious`
+  share/doc/glorious/  the language and library specifications; stability.md
+                       (what is stable, feature by feature) and versioning.md
+
+The library (the prelude and `std`) is inside the compiler: there is nothing
+else to install for it.
+
+Needs
+-----
+
+- x86-64 Linux, with a glibc as new as the build machine's (Ubuntu 24.04).
+- For `glorious native` and glorious-build: clang, LLVM 15 or later (the
+  compiler writes LLVM IR and links it with clang). With `wild` on the PATH,
+  it links with that, which is faster. `glorious run` needs neither.
+
+Installing
+----------
+
+    ./install.sh              # in ~/.local
+    ./install.sh /usr/local   # or under another prefix (as root, there)
+
+and put PREFIX/bin on your PATH; install.sh says how if it is not. Or use
+it where it is unpacked: every program in bin/ finds the rest from where
+it is, through a symbolic link too.
+
+The language server is started by the editor as `glorious-lsp` (no
+arguments); for example, in Neovim:
+
+    vim.lsp.start({ name = 'glorious', cmd = { 'glorious-lsp' },
+                    root_dir = vim.fn.getcwd() })
+
+for files ending in `.glorious`.
+
+Environment
+-----------
+
+  XDG_CACHE_HOME    what the compiler keeps between compiles is in
+                    $XDG_CACHE_HOME/glorious (default ~/.cache/glorious);
+                    it can be removed at any time
+  GLORIOUS_FRESH    set: compile from nothing, reading nothing kept
+  GLORIOUS          the compiler glorious-build and glorious-lsp run
+                    (default the one installed beside them)
+  GLORIOUS_VM_DIR   where the VM and the runtime are (default lib/glorious)
+
+Stability
+---------
+
+Glorious is pre-alpha: the language, the library, the bytecode format and
+the native ABI change without notice, and nothing built by one release is
+read by another. share/doc/glorious/versioning.md says how that is to end.

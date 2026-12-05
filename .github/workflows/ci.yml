@@ -1,0 +1,283 @@
+# Stage 1 and the VM built once (job `build`), then every check of
+# `ci/verify.sh` run from that build, a job (or several) each; and on a tag
+# `v*`, once they pass, a release made (`release/package.sh`) and attached
+# to a GitHub release. Each job runs `sh ci/verify.sh STEP` as one would at
+# home; a failed step's whole output is kept as an artifact (`logs-...`).
+name: CI
+
+on:
+  push:
+    branches: [master, lean-kernel]
+    tags: ['v*']
+  pull_request:
+    branches: [master, lean-kernel]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+env:
+  # clang, for `glorious native` (LLVM IR linked with the runtime) and
+  # AddressSanitizer: LLVM 15 or later reads the IR (opaque pointers).
+  LLVM: '18'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (stage 1 and the VM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scripts are shellcheck-clean
+        run: shellcheck ci/*.sh release/*.sh
+      - name: Lean (elan, the version in lean-toolchain)
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh |
+            sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache the Lean toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}
+      - name: Cache .lake
+        uses: actions/cache@v4
+        with:
+          path: .lake
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lake-manifest.json') }}-${{ hashFiles('Main.lean', 'Glorious.lean', 'Glorious/**', 'library/**', 'tests/**') }}
+          restore-keys: |
+            lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lake-manifest.json') }}-
+      - name: Cache vm/target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            vm/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('vm/Cargo.lock') }}-${{ hashFiles('vm/Cargo.toml', 'vm/src/**') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ hashFiles('vm/Cargo.lock') }}-
+      - name: Build (lake build -R glorious; cargo build --release in vm)
+        run: QUICK=0 sh ci/verify.sh build
+      - name: Keep what was built
+        run: |
+          tar -cf stage1.tar .lake/build/bin/glorious \
+            vm/target/release/glorious-vm vm/target/release/libglorious_vm.a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stage1
+          path: stage1.tar
+          retention-days: 7
+
+  selftest:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: stage1 }
+      - run: tar -xf stage1.tar
+      - name: glorious selftest
+        run: sh ci/verify.sh selftest
+        env: { LOGS: '${{ runner.temp }}/logs' }
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: logs-selftest, path: '${{ runner.temp }}/logs' }
+
+  # The error cases and the programs with their output are not in the
+  # repository: each runs where its directory is (ci/errcases, ci/expected),
+  # and says it was skipped where it is not.
+  fixtures:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: stage1 }
+      - run: tar -xf stage1.tar
+      - name: Error cases
+        run: |
+          if [ -d ci/errcases ]; then ERRCASES=ci/errcases sh ci/verify.sh errors
+          else echo "::notice::No error cases: ci/errcases is not in the repository"; fi
+        env: { LOGS: '${{ runner.temp }}/logs' }
+      - name: Programs and their output
+        if: success() || failure()
+        run: |
+          if [ -d ci/expected ]; then EXPECTCASES=ci/expected sh ci/verify.sh expect
+          else echo "::notice::No programs with their output: ci/expected is not in the repository"; fi
+        env: { LOGS: '${{ runner.temp }}/logs' }
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: logs-fixtures, path: '${{ runner.temp }}/logs' }
+
+  native:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: stage1 }
+      - run: tar -xf stage1.tar
+      - name: clang
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq "clang-$LLVM"
+          echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
+      - name: vm/check-native.sh (shard ${{ matrix.shard }} of 4)
+        run: sh ci/verify.sh native
+        env:
+          SHARD: '${{ matrix.shard }}/4'
+          LOGS: '${{ runner.temp }}/logs'
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: 'logs-native-${{ matrix.shard }}', path: '${{ runner.temp }}/logs' }
+
+  memory:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: stage1 }
+      - run: tar -xf stage1.tar
+      - name: clang, with AddressSanitizer's runtime
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq "clang-$LLVM" "libclang-rt-$LLVM-dev"
+          echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
+          # (AddressSanitizer of LLVM 18 cannot map its shadow memory with
+          # the runner's 32 bits of address randomness.)
+          sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: vm/check-memory.sh (shard ${{ matrix.shard }} of 8)
+        run: sh ci/verify.sh memory
+        env:
+          SHARD: '${{ matrix.shard }}/8'
+          LOGS: '${{ runner.temp }}/logs'
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: 'logs-memory-${{ matrix.shard }}', path: '${{ runner.temp }}/logs' }
+
+  programs:
+    name: backends, examples, fleet
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: stage1 }
+      - run: tar -xf stage1.tar
+      - name: vm/check-backends.sh
+        run: sh ci/verify.sh backends
+        env: { LOGS: '${{ runner.temp }}/logs' }
+      - name: Examples and covey's programs (ci/examples.sh)
+        if: success() || failure()
+        run: sh ci/verify.sh examples
+        env: { LOGS: '${{ runner.temp }}/logs' }
+      - name: covey/fleet.glorious from nothing
+        if: success() || failure()
+        run: sh ci/verify.sh fleet
+        env: { LOGS: '${{ runner.temp }}/logs' }
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: logs-programs, path: '${{ runner.temp }}/logs' }
+
+  tools:
+    name: tools (language server, glorious-build, layout engine)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: stage1 }
+      - run: tar -xf stage1.tar
+      - name: clang
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq "clang-$LLVM"
+          echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
+      - name: tools/lsp/test/run.sh, tools/build/test/run.sh, ci/doccheck.sh
+        run: sh ci/verify.sh tools
+        env: { LOGS: '${{ runner.temp }}/logs' }
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: logs-tools, path: '${{ runner.temp }}/logs' }
+
+  # Reported in the run's summary; never failing the build (a shared
+  # runner's times are not the integrator's machine's).
+  bench:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: stage1 }
+      - run: tar -xf stage1.tar
+      - name: Rust (the benchmarks' Rust twins)
+        uses: dtolnay/rust-toolchain@stable
+      - name: clang
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq "clang-$LLVM"
+          echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
+      - name: bench/run.sh and bench/compile.sh
+        run: sh ci/verify.sh bench
+        env: { LOGS: '${{ runner.temp }}/logs' }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, selftest, fixtures, native, memory, programs, tools]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # (Every commit and tag: the notes are the commits since the last.)
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with: { name: stage1 }
+      - run: tar -xf stage1.tar
+      - name: clang
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq "clang-$LLVM"
+          echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
+      - name: Package (release/package.sh)
+        run: |
+          mkdir dist
+          OUT=dist sh release/package.sh "${GITHUB_REF_NAME#v}"
+      - name: Release notes (release/notes.sh)
+        run: sh release/notes.sh "$GITHUB_REF_NAME" > notes.md
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          # (Before 1.0, and a version with a `-`, is a pre-release.)
+          case $version in 0.* | *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Glorious $version" \
+            --notes-file notes.md --verify-tag $pre
