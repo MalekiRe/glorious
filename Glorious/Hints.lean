@@ -590,6 +590,11 @@ partial def firstRef (i : Nat) (tm : Tm) : String :=
   | .cellTail a t | .cellTailL _ a t => if is a then "cell init" else if is t then "cell" else "unused"
   | .lend _ r t pre post b => if is r || is t || some_ pre || some_ post then "lend" else firstRef i b
 
+/-- What a function gives at what it is asked at (`fnRet`), by what it is
+asked: the function, how deep, the type parameters learned, what it is
+given and made with, and the functions being gone through. -/
+abbrev Rets := Std.HashMap (Nat × Nat × Binds × List Ty × List Ty × List Nat) (Option Ty)
+
 /-- A clause being gone through: each local's type found so far, the
 closures whose type waits on where they are used (by local: the function
 and what it was made with), the hints found in order (none where not, or
@@ -622,6 +627,11 @@ structure W where
   /-- The locals bound to a call that does not return, whose type nothing
   decides (`()`): what gives one gives nothing. -/
   nevers : Std.HashSet Nat := {}
+  /-- What each function asked at was found to give (`fnRet`), for all the
+  bodies gone through for the clause: a closure whose body does not say
+  what it gives where it is made is asked again where it is used, at the
+  same, and each it makes in turn. -/
+  rets : Rets := {}
 
 def W.atomTy (w : W) : Atom → Option Ty
   | .var i => w.Γ[i]?.join
@@ -726,8 +736,11 @@ mutual
 it gives where the checker says that, else what the function says it
 gives, else its body's. -/
 partial def useOf (env : Env) (depth : Nat) (f c : Nat) (w : W) (at_ : Tm) : W := Id.run do
+  -- (What waited before this use: whatever is found of it here, what each
+  -- argument and the callable are is read off that.)
+  let pend := w.pend
   let callee := fun (a : Atom) => match a with
-    | .var i => (w.pend[i]?).map (i, ·)
+    | .var i => (pend[i]?).map (i, ·)
     | .int _ => none
   let mut w := w
   -- (A closure called that waits, of a type the checker says with what the
@@ -745,7 +758,9 @@ partial def useOf (env : Env) (depth : Nat) (f c : Nat) (w : W) (at_ : Tm) : W :
         for (p, a) in ps.zip args do
           if let (.var k, .fn qs _) := (a, p) then
             if let (some (ga, gcaps), some qs) := (w.pend[k]?, qs.mapM (tyOf env.decls b)) then
-              if let some r := (fnRet env (depth + 1) ga w.binds qs gcaps w.stack).map fun r => if r == .never then .unit else r then
+              let (r, w') := w.retOf env (depth + 1) ga qs gcaps
+              w := w'
+              if let some r := r.map fun r => if r == .never then .unit else r then
                 let σ : Ty := .fn qs r w.eff false (some gcaps)
                 w := w.found k σ
                 w := { w with uses := w.uses.push (ga, { caps := gcaps, params := qs, ret := r, eff := w.eff }) }
@@ -778,7 +793,9 @@ partial def useOf (env : Env) (depth : Nat) (f c : Nat) (w : W) (at_ : Tm) : W :
               -- one that does not return, nothing decides it: `()`.)
               if let .fn qs _ := p then
                 if let some qs := qs.mapM (tyOf env.decls known) then
-                  match (fnRet env (depth + 1) ga w.binds qs caps w.stack).map fun r => if r == .never then .unit else r with
+                  let (r, w') := w.retOf env (depth + 1) ga qs caps
+                  w := w'
+                  match r.map fun r => if r == .never then .unit else r with
                   | none => pure ()
                   | some r =>
                     w := w.found i (.fn qs r w.eff false (some caps))
@@ -794,6 +811,22 @@ partial def useOf (env : Env) (depth : Nat) (f c : Nat) (w : W) (at_ : Tm) : W :
             w := { w with uses := w.uses.push (g, { caps, params := qs, ret := r, eff })
                           why := w.why.insert i "given where its type is known" }
   | _ => pure ()
+  -- (What a label's scope gives, where the checker does not say it: as its
+  -- body gives it, `labelRet`, of one that waits.)
+  let labelSaid := match at_ with
+    | .label .. | .labelTail _ => (env.said[(f, c, w.Γ.size)]?).bind (tyOf env.decls w.binds)
+    | _ => none
+  let mut scopeGives : Option Ty := none
+  match at_ with
+  | .label (.var i) _ | .labelTail (.var i) =>
+    if labelSaid.isNone then
+      if let some (g, caps) := w.pend[i]? then
+        let rets := w.rets
+        w := { w with rets := {} }
+        let (r, rets) := labelRet env depth g w.binds caps rets
+        scopeGives := r
+        w := { w with rets }
+  | _ => pure ()
   -- (The callable, what it is given, and the local the use binds, if any.)
   let uses : List (Atom × Option (List Ty)) := match at_ with
     | .guard cl t _ | .guardTail cl t => [(cl, some []), (t, some [])]
@@ -808,12 +841,7 @@ partial def useOf (env : Env) (depth : Nat) (f c : Nat) (w : W) (at_ : Tm) : W :
       -- not say alone: one ending in a handler, whose result is the
       -- clause's too.)
       [(t, do
-        let σ ← ((env.said[(f, c, w.Γ.size)]?).bind (tyOf env.decls w.binds)).orElse fun _ =>
-          (match t with
-          | .var i => do
-            let (g, caps) ← w.pend[i]?
-            labelRet env depth g w.binds caps
-          | _ => none).orElse fun _ => match at_ with
+        let σ ← labelSaid.orElse fun _ => scopeGives.orElse fun _ => match at_ with
             | .labelTail _ => w.ret
             | _ => none
         pure [.fn [σ] .never [] false none])]
@@ -853,10 +881,14 @@ partial def useOf (env : Env) (depth : Nat) (f c : Nat) (w : W) (at_ : Tm) : W :
       | _ => (env.said[(f, c, w.Γ.size)]?).bind (tyOf env.decls w.binds)
     -- (A function that says nothing of what it gives and does not return
     -- gives what its place wants, not `()`.)
-    let ret := atUse <|> (match fnRet env (depth + 1) g w.binds params caps w.stack with
-      | some .never => wanted <|> some .never
-      | none => written <|> wanted
-      | r => r)
+    let mut ret := atUse
+    if ret.isNone then
+      let (r, w') := w.retOf env (depth + 1) g params caps
+      w := w'
+      ret := match r with
+        | some .never => wanted <|> some .never
+        | none => written <|> wanted
+        | r => r
     if let some r := ret then
       let σ : Ty := .fn params r w.eff false (some caps)
       w := w.found i σ
@@ -945,9 +977,9 @@ partial def go (env : Env) (depth : Nat) (f c : Nat) (w : W) (tm : Tm) : W × Op
         let w := match env.p.fns[g]? with
           | some fn =>
             if fn.clauses.all (·.pats.isEmpty) && !fn.clauses.isEmpty then
-              match fnRet env (depth + 1) g w.binds [] capTys w.stack with
-              | some .never | none => w
-              | some r =>
+              match w.retOf env (depth + 1) g [] capTys with
+              | (some .never, w) | (none, w) => w
+              | (some r, w) =>
                 let w := w.found i (.fn [] r w.eff false (some capTys))
                 { w with uses := w.uses.push (g, { caps := capTys, params := [], ret := r, eff := w.eff }) }
             else w
@@ -1014,27 +1046,50 @@ partial def go (env : Env) (depth : Nat) (f c : Nat) (w : W) (tm : Tm) : W × Op
 
 /-- What a label's scope `g` gives, its body gone through with a label of a
 result not known: what it ends with where that returns. -/
-partial def labelRet (env : Env) (depth : Nat) (g : Nat) (binds : Binds) (caps : List Ty) : Option Ty :=
-  match fnRet env (depth + 1) g binds [.fn [.never] .never [] false none] caps with
-  | some .never | none => none
+partial def labelRet (env : Env) (depth : Nat) (g : Nat) (binds : Binds) (caps : List Ty) (rets : Rets) : Option Ty × Rets :=
+  match fnRet env (depth + 1) g binds [.fn [.never] .never [] false none] caps [] rets with
+  | (some .never, rets) | (none, rets) => (none, rets)
   | r => r
 
+/-- `fnRet` at the type parameters `w` learned and the functions it is
+going through, with what was found of the clause so far (`W.rets`): what
+it finds kept there. -/
+partial def W.retOf (env : Env) (depth : Nat) (w : W) (g : Nat) (params caps : List Ty) : Option Ty × W :=
+  let rets := w.rets
+  let w := { w with rets := {} }
+  let (r, rets) := fnRet env depth g w.binds params caps w.stack rets
+  (r, { w with rets })
+
 /-- What `g` gives at what it is given and made with: its first clause's
-that says. -/
+that says. What was found at the same is taken from `rets`, and what is
+found kept there: a function asked again at the same is not gone through
+again, nor each it makes in turn. -/
 partial def fnRet (env : Env) (depth : Nat) (g : Nat) (binds : Binds) (params caps : List Ty)
-    (stack : List Nat := []) : Option Ty := do
-  if depth > fnRetDepth then none
+    (stack : List Nat) (rets : Rets) : Option Ty × Rets :=
+  if depth > fnRetDepth then (none, rets) else
   -- (Reached again while what it gives is being found: going on from here
   -- it does not return.)
-  if stack.contains g then return .never
-  let fn ← env.p.fns[g]?
+  if stack.contains g then (some .never, rets) else
+  match env.p.fns[g]? with
+  | none => (none, rets)
+  | some fn =>
   -- (A function of its own: its type parameters of what it is given.)
   let binds := match env.selfTy[g]? with
     | some (.fn ps _) => (ps.zip params).foldl (fun b (a, p) => matchTy env.decls b a p) (implBinds env g)
     | _ => binds
-  fn.clauses.zipIdx.findSome? fun (cl, ci) => do
-    let bound ← patsTysD env.decls cl.pats params
-    (go env depth g ci { Γ := (params ++ caps ++ bound).toArray.map some, binds, stack := g :: stack } cl.body).2
+  let key := (g, depth, binds, params, caps, stack)
+  match rets[key]? with
+  | some r => (r, rets)
+  | none =>
+    let (r, rets) := Id.run do
+      let mut rets := rets
+      for (cl, ci) in fn.clauses.zipIdx do
+        let some bound := patsTysD env.decls cl.pats params | continue
+        let (w, r) := go env depth g ci { Γ := (params ++ caps ++ bound).toArray.map some, binds, stack := g :: stack, rets } cl.body
+        rets := w.rets
+        if r.isSome then return (r, rets)
+      return (none, rets)
+    (r, rets.insert key r)
 
 end
 
