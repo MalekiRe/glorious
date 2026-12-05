@@ -140,14 +140,21 @@ def firstPlace (b : Body) (body : List StmtId) : Nat × Nat :=
   | [] => (0, 0)
 
 /-- The place a clause's names and `_` are known by, for what destroys them:
-its first statement's, or, where that has none, the clause's body as written
-(its hash) and its statements' numbers, so that two such clauses of one
-function are not taken for one: two written alike (`_ => never()`, which
-the patterns read by reference write in each callable they make) are two
-places. -/
+its first statement's, or, where that has none, the identity (`Body.idOf`) of
+the expression in its first statement, which rewrites (`coerceFn`, `unfieldBody`,
+`heldFirst`, `scalarBody`, ...) preserve even when statements are pushed anew
+(unlike `StmtId` indices or AST hashes). Two unlocated clauses written alike
+(`_ => Err(())` from two `is` tests, or `_ => never()` from two by-ref
+matches) have distinct expression nodes, so distinct identities. -/
 def clausePlace (b : Body) (body : List StmtId) : Nat × Nat :=
   match b.firstPlace body with
-  | (0, 0) => ((mixHash (b.hashStmts body) (hash body)).toNat, 0)
+  | (0, 0) =>
+    match body with
+    | s :: _ =>
+      match b.stmt s with
+      | .let_ _ v | .expr v | .defer v | .letMut _ v | .assign v _ => (b.idOf v + 1, 0)
+      | .located l c _ => (l, c)
+    | [] => ((b.hashStmts body).toNat, 0)
   | place => place
 
 /-- A block written in braces, without parameters. -/

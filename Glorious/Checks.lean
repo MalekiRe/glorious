@@ -66,6 +66,72 @@ def preludeWith (extra : String) : Bool :=
   | .ok (items, _) => (checkPrelude (Syntax.textItem :: items)).toBool
   | .error _ => false
 
+/-- Two functions in different modules with bindings at the exact same
+`line:col`: an unconditionally moved `let mut` in module `a` must not receive
+a spurious `%moved:` drop flag when another function's binding at that same
+`line:col` is conditionally used or conditionally moved (`St.givenSites`). -/
+def givenSitesNoCollision : Bool :=
+  let modA := "\n".intercalate [
+    "pub struct Must(pub i64)",
+    "impl Use<[1, 1]> for Must {}",
+    "pub struct Token(pub i64)",
+    "impl Drop for Token {",
+    "    fn drop(self: &mut Token) { std::host::console(fn() { print(self.0) }); }",
+    "}",
+    "pub fn eat(t: Token) -> i64 { let Token(n) = t; n }",
+    "",
+    "pub fn build_always_moved() -> Token {",
+    "    let mut k = Token(10);",
+    "    let mut n = 0;",
+    "    while({ n < 1 }) { n = n + 1; };",
+    "    k",
+    "}",
+    "",
+    "pub fn build_also_moved() -> Token {",
+    "    let mut j = Token(20);",
+    "    let mut n = 0;",
+    "    while({ n < 1 }) { n = n + 1; };",
+    "    j",
+    "}"
+  ]
+  let mainSrc := "\n".intercalate [
+    "mod a;",
+    "// 2",
+    "// 3",
+    "// 4",
+    "// 5",
+    "// 6",
+    "// 7",
+    "// 8",
+    "pub fn cond_use(cond: Bool) -> i64 {",
+    "    let y = 42;",
+    "    if(cond) { y } else { 0 }",
+    "}",
+    "",
+    "// 14",
+    "// 15",
+    "pub fn cond_move(cond: Bool, tag: i64) -> i64 {",
+    "    let mut m = a::Token(tag);",
+    "    if(cond) { a::eat(m) } else { 0 }",
+    "}",
+    "",
+    "fn main() -> i64 {",
+    "    let t1 = a::build_always_moved();",
+    "    let t2 = a::build_also_moved();",
+    "    let r1 = cond_use(true);",
+    "    let r2 = cond_move(true, 30);",
+    "    let r3 = cond_move(false, 40);",
+    "    r1 + r2 + r3",
+    "}"
+  ]
+  match compileSource mainSrc true [(["a"], modA)] (few := true) with
+  | .error _ => false
+  | .ok c =>
+    let core := Core.showCore c.fnNames c.core
+    let has := fun (needle : String) => (core.splitOn needle).length > 1
+    !has "%moved:k" && !has "%moved:j" && has "%moved:m"
+      && evalCompiled c [] 200000 == "40\n20\n10\n72"
+
 /-- What a check of `tests/checks.cases` finds of its program, written as its
 `#### expect` is: what is said when it goes wrong, the cells live and the
 cleanups run at its end. -/
@@ -116,7 +182,10 @@ def all : List (Nat × (Unit → Bool)) :=
   -- Through recursion, and a value of a raw pointer, which has nothing to
   -- destroy, let go.
   (104, fun _ => preludeWith "fn down<T>(x: T, n: i64) -> T { if(n == 0) { x } else { down(x, n - 1) } }"),
-  (105, fun _ => preludeWith "fn pick<T>(c: Bool, x: *mut T, y: *mut T) -> *mut T { if(c) { x } else { y } }")
+  (105, fun _ => preludeWith "fn pick<T>(c: Bool, x: *mut T, y: *mut T) -> *mut T { if(c) { x } else { y } }"),
+  -- Cross-module `givenSites` keying: same `line:col` across functions must not
+  -- attach a spurious `%moved:` drop flag to an unconditionally moved `let mut`.
+  (106, fun _ => givenSitesNoCollision)
 ]
 
 end Glorious.Checks

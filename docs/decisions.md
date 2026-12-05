@@ -11917,3 +11917,29 @@ the blocks it made (`M.starts`), and a map owned is taken apart
 (`HashMap::into_keys`). So stage 2 reads the same under the library whose
 `HashMap::keys` gives a `Vec` and under the one whose gives an iterator, and
 nothing it writes hangs on the order of a map's slots.
+
+## Refusing copies of callables through references; stable keys for unlocated clauses (LeakFix4)
+
+**A callable (or value holding one) cannot be copied out of a reference, array,
+or mutable variable outside callee position.** `checkDups` previously only
+checked `tyOwnsOnce`, so `let g = if(c) { m.f } else { m.f }`, `call1(m.f, x)`,
+`{ let h = m.f; h }`, and `call1(*r, x)` were accepted and freed the closure's
+captures twice natively. `mustDup` now distinguishes value copies
+(`SaidKind.copies`) from call/use-count checks, and `inferCall` records direct
+callee-position reads (`(*r)(..)`, `(m.f)(..)` through `@%paren`, `m.f(..)`) in
+`St.calleeReads` / `St.calleeFieldIds` so calling borrows the callable as
+before while any non-callee copy is refused (`tyHoldsCallable`, walking
+constructor fields rather than type arguments so effect-row parameters are not
+mistaken for callables).
+
+**Unlocated clauses (`is`'s `_ => Err(())`, by-reference `_ => never()`) key
+their drop sites by `Body.idOf` instead of `StmtId` indices.** `FlatOps.clausePlace`
+previously hashed `(b.hashStmts body, hash body)` when `firstPlace == (0, 0)`.
+`Elab.coerceFn` (and other `FRewrite` passes such as `unfieldBody`,
+`scalarBody`, `heldFirst`) pushed new `StmtId`s even for unchanged calls,
+changing `hash body` so `untraitClause` missed `tr.dropsAt` and never destroyed
+the `_` value (leaking closures in `next(i) is Ok(j)` and skipping `Drop::drop`
+on unmatched `is` values). `clausePlace` now uses `(b.idOf v + 1, 0)` of the
+first statement's expression, which every rewrite preserves (`scalarBody` now
+preserves `body.idOf e` too, and `coerceRewrite` avoids re-pushing unchanged
+nodes).

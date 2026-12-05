@@ -1555,7 +1555,7 @@ def flagPlace (owner : FnName) (line col : Nat) (x : Ident) (t : Ty) (pos : Opti
   let some (l, c) := at_ | return false
   modify fun st =>
     { st with dropCands := st.dropCands.push (⟨owner, l, c, .given x, false⟩, t, pos)
-              flagged := (owner, pos) :: st.flagged }
+              flagged := (owner, pos, x) :: st.flagged }
   pure true
 /-- What runs `main` answers (spec-freeze.md §5 Q5): the effects written of
 the callable the function the library marks `#[lang(run_main)]` takes (not
@@ -1669,7 +1669,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
   let s ← get
   modify fun st =>
     { st with calls := #[], lowerChecks := #[], abandoned := #[], envGroups := #[], envAfter := #[],
-              envLent := #[] }
+              envLent := #[], envHeld := #[], unrunGiven := #[], givenSites := [], flagged := [] }
   unless s.anyMust || !s.envGroups.isEmpty || !s.envAfter.isEmpty || !s.envLent.isEmpty do return
   let mut sources : List Nat := []
   if let .fn ps _ _ _ _ ← zonk fnTy then
@@ -1724,7 +1724,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
   for (pos, x, t, whole, names, b, body, place) in s.lowerChecks do
     -- A variable that gives its value away: if some path does not use the
     -- value, the variable is given a cleanup that destroys it there.
-    if let some (site, held, at_) := s.givenSites.lookup pos then
+    if let some (site, held, at_) := s.givenSites.lookup (s.owner, pos, x) then
       unless usedFirst b quiet x body do
         let somewhere_not := match ← pathUses { ctx with handed := true } names x b body with
           | some n => n == 0
@@ -1785,7 +1785,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
       | _ => pure false
     if free && !heldDrop && hasParam t && ownValue && s.ownItems && !library && !copied
         && (← tyMustUse roots [] t).isNone then
-      unless s.flagged.contains (s.owner, pos) || usesStmts b resumptive x body == 0 || usedFirst b quiet x body do
+      unless s.flagged.contains (s.owner, pos, x) || usesStmts b resumptive x body == 0 || usedFirst b quiet x body do
         if (← pathUses { ctx with handed := true, capturesOwned := true } names x b body) == some 0 then
           let (line, col) := match place, pos with
             | some p, _ => p
@@ -1841,7 +1841,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
       if (← tyHasDrop [] t).isNone then
         modify fun st => { st with seen := {} }
         if (← tyOwnsOnce [] t) && (← strandedHeld [] t (copied := s.copyParams)).isNone then
-          unless s.flagged.contains (s.owner, pos) || usesStmts b resumptive x body == 0 || usedFirst b quiet x body do
+          unless s.flagged.contains (s.owner, pos, x) || usesStmts b resumptive x body == 0 || usedFirst b quiet x body do
             if (← pathUses { ctx with handed := true, capturesOwned := true } names x b body) == some 0 then
               let (line, col) := match place, pos with
                 | some p, _ => p
@@ -1861,7 +1861,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
       if let some name := named then
         -- (A variable that gives its value away asks, when its block ends,
         -- whether it did: it may on some paths and not on others.)
-        unless s.flagged.contains (s.owner, pos) || usesStmts b resumptive x body == 0
+        unless s.flagged.contains (s.owner, pos, x) || usesStmts b resumptive x body == 0
             || (!heldDrop && usedFirst b quiet x body) do
           -- (A callable is counted as what has to be used is: handed to a
           -- function, it is used only if that function uses it, since one
@@ -1925,7 +1925,6 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
       mustDrop t s!"`{b.shown x}` is not used on every path"
   modify fun st => { st with drops := st.drops ++ earlier }
   -- Blocks of which one certainly runs: each has to hold what has to be used.
-  modify fun st => { st with envHeld := #[] }
   for (pos, callee, caps) in s.envHeld do
     let shown := (← get).body.shown
     let mut held : List (List (Option Ident)) := []
@@ -2007,7 +2006,6 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
   -- under a name the second also mentions is the second's to use, and is held
   -- once, by the first; the rest of what the first held is let go. Otherwise
   -- all of it is.
-  modify fun st => { st with unrunGiven := #[] }
   for (id, cap, input, mentioned, why, own) in s.unrunGiven do
     let root ← findCap cap
     let mut owners : List (Nat × Nat) := []

@@ -21,8 +21,8 @@ job_part JobOut1 outPart1 putPart1 clearPart1 restorePart1 [
   placedLets : Array (FnName × Nat × Nat × Ident),
   placedLetIds : ListO Nat,
   placedNames : Array (FnName × Ident × Nat),
-  flagged : ListO (FnName × Option Syntax.Here),
-  givenSites : ListO (Option Syntax.Here × Elab.DropSite × Ty × Option Syntax.Here),
+  flagged : ListO (FnName × Option Syntax.Here × Ident),
+  givenSites : ListO ((FnName × Option Syntax.Here × Ident) × Elab.DropSite × Ty × Option Syntax.Here),
   givenEdges : Array Nat,
   givers : ListO (Nat × Nat),
   givenReads : Array (Ty × Syntax.Said)]

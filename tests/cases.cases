@@ -3670,6 +3670,16 @@ fn main() -> i64 { let mut i = 0; let mut sum = 0; while({ next(i) is Ok(j) }) {
 #### expect
 6
 #### case
+#### An `is` test's `_` clause destroys a value that does not match (both
+#### `Drop` and a callable held in the unmatched variant).
+struct D(i64)
+impl Drop for D { fn drop(d: &mut D) { host_write(d.0) } }
+fn next(i: i64) -> Result<i64, D> { if(i < 3) { Ok(i + 1) } else { Err(D(99)) } }
+fn main() -> i64 { if(next(3) is Ok(j)) { j } else { 0 } }
+#### expect
+99
+0
+#### case
 struct File(i64)
 impl Use<[1, 1]> for File {}
 fn close(File(fd): File) { host_write(fd) }
@@ -7524,6 +7534,39 @@ fn main() -> i64 {
 [10, 20, 30]
 205
 6
+#### case
+#### Copying a callable out of a reference outside callee position is refused
+#### (`if` branch, callee `if`, `let` binding, function argument, `*r`).
+struct M<F> { f: F }
+fn go<F>(m: &M<F>, x: i64) -> i64 where F: Fn<(i64,), Output = i64> { let g = if(x > 0) { m.f } else { m.f }; g(x) }
+fn main() -> i64 { let m = M { f: { (i) => i + 1 } }; go(&m, 1) }
+#### expect
+error: 2:91: in `go`: reading through a reference copies the value (`replace` takes it out instead), but a callable is moved, not copied (what takes it destroys what it captured): call it where it is, or lend it (`&..`)
+#### case
+struct M<F> { f: F }
+fn go<F>(m: &M<F>, x: i64) -> i64 where F: Fn<(i64,), Output = i64> { (if(x > 0) { m.f } else { m.f })(x) }
+fn main() -> i64 { let m = M { f: { (i) => i + 1 } }; go(&m, 1) }
+#### expect
+error: 2:84: in `go`: reading through a reference copies the value (`replace` takes it out instead), but a callable is moved, not copied (what takes it destroys what it captured): call it where it is, or lend it (`&..`)
+#### case
+struct M<F> { f: F }
+fn go<F>(m: &M<F>, x: i64) -> i64 where F: Fn<(i64,), Output = i64> { let g = { let h = m.f; h }; g(x) }
+fn main() -> i64 { let m = M { f: { (i) => i + 1 } }; go(&m, 1) }
+#### expect
+error: 2:81: in `go`: reading through a reference copies the value (`replace` takes it out instead), but a callable is moved, not copied (what takes it destroys what it captured): call it where it is, or lend it (`&..`)
+#### case
+struct M<F> { f: F }
+fn call1<G>(g: G, x: i64) -> i64 where G: Fn<(i64,), Output = i64> { g(x) }
+fn go<F>(m: &M<F>, x: i64) -> i64 where F: Fn<(i64,), Output = i64> { call1(m.f, x) }
+fn main() -> i64 { let m = M { f: { (i) => i + 1 } }; go(&m, 1) }
+#### expect
+error: 3:71: in `go`: reading through a reference copies the value (`replace` takes it out instead), but a callable is moved, not copied (what takes it destroys what it captured): call it where it is, or lend it (`&..`)
+#### case
+fn call1(g: fn(i64) -> i64, x: i64) -> i64 { g(x) }
+fn go(r: &fn(i64) -> i64, x: i64) -> i64 { call1(*r, x) }
+fn main() -> i64 { let f: fn(i64) -> i64 = { (i) => i + 1 }; go(&f, 1) }
+#### expect
+error: 2:44: in `go`: reading through a reference copies the value (`replace` takes it out instead), but a callable is moved, not copied (what takes it destroys what it captured): call it where it is, or lend it (`&..`)
 #### case
 #### Refused: the type given is not the inner iterator's `Item`.
 use core::iter::{Iterator, range, next, collect};

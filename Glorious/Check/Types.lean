@@ -797,11 +797,11 @@ structure St where
   /-- Where such variables are, as the count of uses knows a binding: one of
   them may hold a value with `Drop` that some paths use and others do not,
   since its cleanup asks whether it was. -/
-  flagged : List (FnName × Option Syntax.Here) := []
+  flagged : List (FnName × Option Syntax.Here × Ident) := []
   /-- For each of them, where its cleanup would go: it is put there only if
   some path does not use the value, which is known once the function's
   uses are counted. -/
-  givenSites : List (Option Syntax.Here × Elab.DropSite × Ty × Option Syntax.Here) := []
+  givenSites : List ((FnName × Option Syntax.Here × Ident) × Elab.DropSite × Ty × Option Syntax.Here) := []
   /-- Among what callables hold, by place in `capEdges`: the values of such
   variables. A callable that holds one need not be called for its `drop`'s
   sake, since the variable's cleanup destroys what was not given away. -/
@@ -876,6 +876,13 @@ structure St where
   /-- The node of the callee named of the call being read, whose type at
   the call `applyTy` keeps (`nodeTys`). -/
   calleeAt : Option Nat := none
+  /-- Nodes (`Flat.Body.idOf`) of reference/field reads that appear directly in
+  callee position (`(*r)(..)`, `(m.f)(..)`, `m.f(..)`): calling borrows the
+  callable rather than copying it out. -/
+  calleeReads : Std.HashSet Nat := {}
+  /-- Field-read IDs (`.fieldOf id ..`) in callee position, for delayed
+  `runProjections` reads. -/
+  calleeFieldIds : Std.HashSet Nat := {}
   /-- What each type variable of the scheme last instantiated was made
   (`instantiate`). -/
   lastInst : List (Nat × Ty) := []
@@ -2199,7 +2206,7 @@ def instantiate (s : Scheme) (via : Option String := none) (fixed : List (Nat ×
   for (t, why) in s.dups do
     -- At a use, the reason is the function's need rather than its inner detail.
     let why := match via with
-      | some f => whyAt pos s!"`{f}` may use what it is given more than once"
+      | some f => { whyAt pos s!"`{f}` may use what it is given more than once" with kinds := why.kinds.filter (· == .copies) }
       | none => why
     modify fun st => { st with dups := st.dups.push (subst tm rm cm t, why) }
   modify fun st => { st with lastBounds := s.bounds.map fun (tr, t) => (tr, subst tm rm cm t)

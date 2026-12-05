@@ -657,7 +657,7 @@ lifetimes that do not fit, a mismatch (`unifyAt`), a function used in its
 group at another type, a field a type does not have, a value copied by
 reading through a reference (to choose a clause). -/
 inductive SaidKind where
-  | occurs | unhandled | lifetime | mismatch | recursiveUse | noField | throughRef | toChooseClause
+  | occurs | unhandled | lifetime | mismatch | recursiveUse | noField | throughRef | toChooseClause | copies
   deriving BEq
 
 /-- What a type said in a mismatch is made with, as what says more of the

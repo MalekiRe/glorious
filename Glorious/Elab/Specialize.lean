@@ -646,21 +646,21 @@ def scalarBody (names : Syntax.Names) (lits : Std.HashMap (Syntax.FnName × Nat)
           let bytes := (String.ofList (((body.textCodes names e).getD []).map Char.ofNat)).toUTF8.toList
           let at_ ← Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none Known.staticBytes))
             (← bytes.toArray.mapM fun b => Flat.pushExpr (.int b.toNat)))
-          return ← Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none Known.strAt))
-            #[at_, ← Flat.pushExpr (.int bytes.length)])
+          return ← Flat.pushExprAs (.call 0 (← Flat.pushExpr (.name none Known.strAt))
+            #[at_, ← Flat.pushExpr (.int bytes.length)]) (body.idOf e)
         | .scalar t =>
           -- (A float written without a suffix, made an `f32`: its bits at
           -- that width, `%float(f64_of(bits), bits32)`.)
           if let .call _ f #[_, narrow] := body.expr e then
             if body.mark? f == some .float then
-              return ← Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none (names.ident s!"{t}_of"))) #[← Flat.pushExpr (body.expr narrow)])
+              return ← Flat.pushExprAs (.call 0 (← Flat.pushExpr (.name none (names.ident s!"{t}_of"))) #[← Flat.pushExpr (body.expr narrow)]) (body.idOf e)
           -- (128 bits without a sign are held as the same bits with one,
           -- as a literal written `..u128` is, `Parse.typedInt`.)
           let lit ← Flat.pushExpr (match body.expr e with
             | .int v => if t == "u128" && v ≥ 170141183460469231731687303715884105728
                 then .int (v - 340282366920938463463374607431768211456) else .int v
             | other => other)
-          Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none (names.ident s!"{t}_of"))) #[lit]) }
+          Flat.pushExprAs (.call 0 (← Flat.pushExpr (.name none (names.ident s!"{t}_of"))) #[lit]) (body.idOf e) }
   rw.body body
 
 /-- Each `x as T` the checker found of a float (`casts`: by the identity of

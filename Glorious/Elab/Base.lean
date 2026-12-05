@@ -1262,12 +1262,18 @@ def coerceRewrite (cs : Std.HashMap Site Ident) : FRewrite where
     -- a node is kept by it, `scalarLits`.)
     let same := fun (n : FExpr) => (modifyGet fun (bb : Body) => bb.add n (some (b.idOf e)) : Build ExprId)
     match b.expr e with
-    | .call id f as => some (do same (.call id (← go.ex f) (← args id as)))
-    | .tailCall id f as => some (do same (.tailCall id (← go.ex f) (← args id as)))
+    | .call id f as => some (do
+      let f' ← go.ex f
+      let as' ← args id as
+      if f' == f && as' == as then pure e else same (.call id f' as'))
+    | .tailCall id f as => some (do
+      let f' ← go.ex f
+      let as' ← args id as
+      if f' == f && as' == as then pure e else same (.tailCall id f' as'))
     | .closure id clauses => some (do
       let cs' ← clauses.toList.zipIdx.toArray.mapM fun (c, j) => do
         coercedClause cs[Site.result id j]? (← go.clause c)
-      same (.closure id cs'))
+      if cs' == clauses then pure e else same (.closure id cs'))
     | _ => none
 
 /-- A clause with the coercions in it written out, its value given to the

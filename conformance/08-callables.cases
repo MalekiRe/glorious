@@ -629,3 +629,46 @@ fn redeem(t: T) -> i64 { match(t) { T(n) => n } }
 fn call_some<F>(f: F, n: i64) -> i64 where F: Fn<(), Output = i64> { if(n > 0) { f() } else { 0 } }
 fn main() { let t = T(1); say(call_some({ => redeem(t) }, 1)) }
 #### refuse 5
+#### case callable-ref-field-call §8.1
+#### Calling a callable field through a reference borrows it without copying.
+struct M<F> { f: F }
+fn go<F>(m: &M<F>, x: i64) -> i64 where F: Fn<(i64,), Output = i64> { (m.f)(x) }
+fn main() {
+    let v = Vec::from_array([1, 2, 3]);
+    let r = &v;
+    let m = M { f: { (i) => r[i as usize] * 10 } };
+    say(go(&m, 1) + go(&m, 2))
+}
+#### expect
+50
+#### case callable-copy-from-ref-branch-refused §8.1
+#### Copying a callable out of a reference in a branch is refused.
+struct M<F> { f: F }
+fn go<F>(m: &M<F>, x: i64) -> i64 where F: Fn<(i64,), Output = i64> { let g = if(x > 0) { m.f } else { m.f }; g(x) }
+fn main() { let m = M { f: { (i) => i + 1 } }; say(go(&m, 1)) }
+#### refuse 2
+#### case callable-copy-from-ref-callee-branch-refused §8.1
+#### Copying a callable out of a reference in a callee branch is refused.
+struct M<F> { f: F }
+fn go<F>(m: &M<F>, x: i64) -> i64 where F: Fn<(i64,), Output = i64> { (if(x > 0) { m.f } else { m.f })(x) }
+fn main() { let m = M { f: { (i) => i + 1 } }; say(go(&m, 1)) }
+#### refuse 2
+#### case callable-copy-from-ref-let-refused §8.1
+#### Copying a callable out of a reference into a `let` is refused.
+struct M<F> { f: F }
+fn go<F>(m: &M<F>, x: i64) -> i64 where F: Fn<(i64,), Output = i64> { let g = { let h = m.f; h }; g(x) }
+fn main() { let m = M { f: { (i) => i + 1 } }; say(go(&m, 1)) }
+#### refuse 2
+#### case callable-copy-from-ref-arg-refused §8.1
+#### Copying a callable out of a reference as a call argument is refused.
+struct M<F> { f: F }
+fn call1<G>(g: G, x: i64) -> i64 where G: Fn<(i64,), Output = i64> { g(x) }
+fn go<F>(m: &M<F>, x: i64) -> i64 where F: Fn<(i64,), Output = i64> { call1(m.f, x) }
+fn main() { let m = M { f: { (i) => i + 1 } }; say(go(&m, 1)) }
+#### refuse 3
+#### case callable-copy-from-deref-refused §8.1
+#### Copying a callable out of `*r` outside callee position is refused.
+fn call1(g: fn(i64) -> i64, x: i64) -> i64 { g(x) }
+fn go(r: &fn(i64) -> i64, x: i64) -> i64 { call1(*r, x) }
+fn main() { let f: fn(i64) -> i64 = { (i) => i + 1 }; say(go(&f, 1)) }
+#### refuse 2

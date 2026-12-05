@@ -215,7 +215,7 @@ def readBefore (id : Nat) (x : Ident) : M Unit := do
   let s ← get
   for (t, at_) in s.valReads.getD id [] do
     if bothRun at_ s.armPath then
-      mustDup t s!"`{← shown x}` is borrowed after its value is given away"
+      mustDup t s!"`{← shown x}` is borrowed after its value is given away" [.copies]
 
 /-- `run` in the arm `arm` of a set of which one runs (`St.armPath`). -/
 def inArm {α : Type} (arm : Nat × Nat) (run : M α) : M α := do
@@ -1085,10 +1085,10 @@ partial def inferExprNamed (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :
       else if (← get).openCells.contains brand then
         -- (Of one whose statements are being read: a move or a copy as it
         -- is found to give its value away or not, `closeCell`.)
-        modify fun s => { s with cellTakes := s.cellTakes.push (brand, t, whyAt s.pos (readsCell xs), s.uses.size) }
+        modify fun s => { s with cellTakes := s.cellTakes.push (brand, t, { whyAt s.pos (readsCell xs) with kinds := [.copies] }, s.uses.size) }
         use scope (.var brand x .read)
       else
-        mustDup t (readsCell xs)
+        mustDup t (readsCell xs) [.copies]
         use scope (.var brand x .read)
       pure t
     | .local (.label t brand) => labelType t brand
@@ -1238,17 +1238,19 @@ partial def inferExprField (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : F
       if let some idx := idx then
         match ← fieldType inner idx with
         | some t =>
+          let called := (← get).calleeReads.contains ((← get).body.idOf e0)
           modify fun s => { s with fieldReads := s.fieldReads.push (id, idx), derefReads := s.derefReads.push id }
-          mustDup t "reading through a reference copies the value (`replace` takes it out instead)" [.throughRef]
+          mustDup t "reading through a reference copies the value (`replace` takes it out instead)" (if called then [.throughRef] else [.throughRef, .copies])
           return t
         | none =>
           -- (Of a reference to what is not known yet, `deref(&m).0`: the
           -- field is settled once it is.)
           if name.part?.isSome then
             let t ← freshTy
+            let called := (← get).calleeReads.contains ((← get).body.idOf e0)
             modify fun s => { s with fieldReads := s.fieldReads.push (id, idx), derefReads := s.derefReads.push id,
                                      projections := s.projections.push (inner, idx, t, s.pos, id) }
-            mustDup t "reading through a reference copies the value (`replace` takes it out instead)" [.throughRef]
+            mustDup t "reading through a reference copies the value (`replace` takes it out instead)" (if called then [.throughRef] else [.throughRef, .copies])
             return t
     -- (Of which name it is a part, where it is one of a name's.)
     let named ← namedVal scope e
@@ -1487,13 +1489,14 @@ partial def inferExprRef (scope : Scope) (amb : Row) (e0 : Flat.ExprId) (n : Fla
     let element : Bool := match body.expr e with
       | .call _ f _ => ((body.name? f).map (·.2)).any (·.is Known.elementAt)
       | _ => false
-    let called := (← get).calleeAt == some ((← get).body.idOf e0)
+    let nodeId := (← get).body.idOf e0
+    let called := (← get).calleeAt == some nodeId || (← get).calleeReads.contains nodeId
     if called then pure ()
     else if choosing then
       mustDup inner "reading through a reference copies the value to choose a clause" [.throughRef, .toChooseClause]
     else if element then
-      mustDup inner "`a[i]` copies the element (take it out with `pop` or `remove`, or borrow it, `&a[i]`)"
-    else mustDup inner "reading through a reference copies the value (`replace` takes it out instead)" [.throughRef]
+      mustDup inner "`a[i]` copies the element (take it out with `pop` or `remove`, or borrow it, `&a[i]`)" [.copies]
+    else mustDup inner "reading through a reference copies the value (`replace` takes it out instead)" [.throughRef, .copies]
     pure inner
   | _ => throw "an expression was taken for one of another kind; this is a compiler defect"
 
@@ -1506,7 +1509,8 @@ partial def inferFieldOfPlace (scope : Scope) (whole : Flat.ExprId) : M (Option 
     if let some (.cell t brand) := scope.lookup x then
       let (field, numbered, _, through) ← fieldAtThrough t (path.map fun p => .field p.1)
       noteFieldReads path numbered through
-      mustDup field (readsCell (← shown x))
+      let called := (← get).calleeReads.contains ((← get).body.idOf whole)
+      mustDup field (readsCell (← shown x)) (if called then [] else [.copies])
       use scope (.var brand x .read numbered)
       return some field
     -- `p.name` where `p` is a reference: the field of what it points to.
@@ -1534,7 +1538,8 @@ where
     if through.any (·.1 == 0) then
       if let some (_, some first) := path.head? then
         modify fun s => { s with derefReads := s.derefReads.push (first + Syntax.derefTwice) }
-    mustDup field "reading through a reference copies the value (`replace` takes it out instead)" [.throughRef]
+    let called := (← get).calleeReads.contains ((← get).body.idOf whole)
+    mustDup field "reading through a reference copies the value (`replace` takes it out instead)" (if called then [.throughRef] else [.throughRef, .copies])
     use scope (.through cap s!"`{← shown x}`" false numbered)
     pure field
 
@@ -2433,7 +2438,7 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
     | "fixed_fill" =>
       let n ← freshTy
       checkArgs scope amb s!"intrinsic `{x}`" [t, .int] args call
-      mustDup t "`[x; n]` is `n` of one value, copied"
+      mustDup t "`[x; n]` is `n` of one value, copied" [.copies]
       pure (.con (.builtin "Fixed") [t, n])
     | "fixed_get" =>
       checkArgs scope amb s!"intrinsic `{x}`" [.con (.builtin "Fixed") [t, ← freshTy], usize] args call
@@ -2761,7 +2766,7 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
     -- (`a[i]` copies the element out: one that cannot be copied is taken
     -- out with `pop` or `remove`, or borrowed.)
     if x == "index" && sig.trait.name == "Index" then
-      mustDup r "`a[i]` copies the element (take it out with `pop` or `remove`, or borrow it, `&a[i]`)"
+      mustDup r "`a[i]` copies the element (take it out with `pop` or `remove`, or borrow it, `&a[i]`)" [.copies]
     pure r
   | .const b e => do
     let (cb, ce) := Flat.ofExpr (.copy b e)
@@ -3177,10 +3182,32 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
                   let d ← pushE (.deref r)
                   writeCall call d args
                   return ← inferCall scope amb d args call
-    -- (A callable called through a reference, `(*r)(..)`: called where it
-    -- is, as Rust's `Fn` is through `&F`; nothing is copied out.)
-    if let .deref _ := b.expr f then
-      modify fun s => { s with calleeAt := some (s.body.idOf f) }
+    -- (A callable called through a reference, `(*r)(..)` or `(m.f)(..)`: called
+    -- where it is, as Rust's `Fn` is through `&F`; nothing is copied out.
+    -- Unwrap the parser's `@%paren` block, matching `Elab.lean`.)
+    let rec unwrapParen (fuel : Nat) (e : Flat.ExprId) : M Flat.ExprId := do
+      match fuel, b.expr e with
+      | fuel + 1, .labelScope l #[s] =>
+        if (← shown l) == "@%paren" && !(b.fvStmts [] [s]).contains (Flat.Body.labelName l) then
+          match b.stmt (b.unlocated s) with
+          | .expr inner => unwrapParen fuel inner
+          | _ => pure e
+        else pure e
+      | _, _ => pure e
+    let calleeExpr ← unwrapParen 8 f
+    match b.expr calleeExpr with
+    | .deref _ =>
+      let nid := b.idOf calleeExpr
+      modify fun s => { s with calleeAt := some nid, calleeReads := s.calleeReads.insert nid }
+    | .fieldOf fid _ _ =>
+      let nid := b.idOf calleeExpr
+      modify fun s => { s with
+        calleeReads := s.calleeReads.insert nid
+        calleeFieldIds := if fid != 0 then s.calleeFieldIds.insert fid else s.calleeFieldIds }
+    | .proj _ _ =>
+      let nid := b.idOf calleeExpr
+      modify fun s => { s with calleeReads := s.calleeReads.insert nid }
+    | _ => pure ()
     let before ← get
     let callee ← (fun s => match inferExpr scope amb f s with
       | .ok t s => .ok (Sum.inl t) s
@@ -3428,8 +3455,8 @@ partial def inferLetMutStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId
       { s with
         givenIds := brand :: s.givenIds
         dropCands := s.dropCands.filter (·.1 != cand.1)
-        flagged := (s.owner, here) :: s.flagged
-        givenSites := (here, ⟨s.owner, at_.1, at_.2, .given x, false⟩, t, pos) :: s.givenSites
+        flagged := (s.owner, here, x) :: s.flagged
+        givenSites := ((s.owner, here, x), ⟨s.owner, at_.1, at_.2, .given x, false⟩, t, pos) :: s.givenSites
         drops := if dropSaid then s.drops.eraseIdx! dropAt else s.drops }
   if gone then
     usesLater here scope [(x, .val t brand)] rest (.lessParts x)

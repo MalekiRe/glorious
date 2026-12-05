@@ -303,8 +303,9 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
     (defs reused : List (FnName × Ty)) (announce : Bool := false) : M (List (FnName × Ty) × List (FnName × Ty)) := do
   let mut defs := defs
   let mut reused := reused
-  modify fun s => { s with pos := none, owner := d.fn, later := [], temps := [], anon := [], implConds := [], assocMemo := {}, nodeTys := #[], callInsts := #[],
-                           refillMoves := [], refillAssigns := [],
+  modify fun s => { s with pos := none, at_ := (0, 0), noPlace := false, owner := d.fn, later := [], temps := [], anon := [], implConds := [], assocMemo := {}, nodeTys := #[], callInsts := #[],
+                           calleeReads := {}, calleeFieldIds := {},
+                           refillMoves := [], refillAssigns := [], givenSites := [], flagged := [],
                            copyParams := d.bounds.filterMap fun b =>
                              if b.kind == .use && (b.quantity.any fun (_, hi) => hi.isNone) then some b.subject else none }
   -- The function's own type parameters stand for themselves while it is
@@ -674,7 +675,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
           if let some self := (← get).rigidParams.lookup "Self" then
             read := read.push (Syntax.Flat.implSelfNode, self)
         let calls := (← get).callInsts
-        modify fun s => { s with nodeTys := #[], callInsts := #[]
+        modify fun s => { s with nodeTys := #[], callInsts := #[], calleeReads := {}, calleeFieldIds := {}
                                  bodyTys := s.bodyTys.insert d.fn read
                                  bodyInsts := s.bodyInsts.insert d.fn calls }
         -- (The body as read, with what was written where it was found: what
@@ -1048,7 +1049,7 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
     let mut out : Array (Ty × Syntax.Said) := #[]
     for (t, why) in xs do
       let t ← zonk t
-      let key := s!"{showTy t} {← (freeCaps t).mapM findCap} {why}"
+      let key := s!"{showTy t} {← (freeCaps t).mapM findCap} {why.kinds.contains .copies} {why}"
       unless seen.contains key do
         seen := seen.insert key
         out := out.push (t, why.ofFn owner)

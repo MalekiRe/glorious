@@ -221,8 +221,10 @@ partial def runProjections (final : Bool) : M Unit := do
         if let some idx ← (tryKeep (fieldIndex inner name) fun e => throwThe Syntax.Said (e.at pos)) then
           if let some t ← (tryKeep (fieldType inner idx) fun e => throwThe Syntax.Said (e.at pos)) then
             tryKeep (unifyAt s!"the field `{← shown name}`" result t) fun e => throwThe Syntax.Said (e.at pos)
+            let called := id != 0 && (← get).calleeFieldIds.contains id
+            let kinds := if called then [Syntax.SaidKind.throughRef] else [.throughRef, .copies]
             modify fun s => { s with fieldReads := s.fieldReads.push (id, idx), derefReads := s.derefReads.push id,
-                                     dups := s.dups.push (t, { whyAt pos "reading through a reference copies the value (`replace` takes it out instead)" with kinds := [.throughRef] }) }
+                                     dups := s.dups.push (t, { whyAt pos "reading through a reference copies the value (`replace` takes it out instead)" with kinds }) }
             continue
       -- (What it is to not known yet, as what a trait leaves to an
       -- implementation is until the implementation is found, `a[i].f`:
@@ -262,9 +264,11 @@ partial def runProjections (final : Bool) : M Unit := do
     | some t =>
       tryKeep (unifyAt s!"the field `.{idx}`" result t) fun e => throwThe Syntax.Said (e.at pos)
       if through then
+        let called := id != 0 && (← get).calleeFieldIds.contains id
+        let kinds := if called then [Syntax.SaidKind.throughRef] else [.throughRef, .copies]
         modify fun s =>
           { s with derefReads := s.derefReads.push id,
-                   dups := s.dups.push (t, { whyAt pos "reading through a reference copies the value (`replace` takes it out instead)" with kinds := [.throughRef] }) }
+                   dups := s.dups.push (t, { whyAt pos "reading through a reference copies the value (`replace` takes it out instead)" with kinds }) }
     | none => left := left.push (subject, idx, result, pos, id)
   if left.isEmpty then pure ()
   else if left.size < waiting.size then
@@ -1319,6 +1323,30 @@ partial def tyHasDrop (visiting : List String) (t : Ty) : M (Option String) :=
     (stop := usedAnyNumber)
     (atData := fun h args => do pure (if ← holdsItself h args then some (bareName h.name) else none))
 
+/-- Does a value of this type hold a callable (directly, or in a tuple, array,
+or declared type's constructor fields, not through a reference)? Effect row
+arguments are not constructor fields, so types parameterized by an effect row
+(`S<{Log}>`) are not mistaken for holding a callable. -/
+partial def tyHoldsCallable (visiting : List String) (t : Ty) : M Bool := do
+  match ← find t with
+  | .fn .. => pure true
+  | .tuple args => args.anyM (tyHoldsCallable visiting)
+  | .con name args => do
+    if name == .builtin "Fixed" then
+      if let [elem, len] := args then
+        if numberOf (← zonk len) == some 0 then return false
+        return ← tyHoldsCallable visiting elem
+    if ← usedAnyNumber name.name then return false
+    if visiting.contains name.name then return false
+    match (← get).types[name]? with
+    | none => pure false
+    | some decl =>
+      decl.ctors.anyM fun c => do
+        match (((← get).head? c).bind ((← get).ctors[·]?)) with
+        | none => pure false
+        | some sig => (← sig.fieldsAtM args).anyM (tyHoldsCallable (name.name :: visiting))
+  | _ => pure false
+
 def checkDups (dups : Array (Ty × Syntax.Said)) : M Unit := do
   for (t, why) in dups do
     modify fun s => { s with seen := {} }
@@ -1344,6 +1372,13 @@ def checkDups (dups : Array (Ty × Syntax.Said)) : M Unit := do
         if through && (home || observed) then continue
         throwThe Syntax.Said (why.map (· ++ s!", but a `{name}` has a `drop`, which would then run once for each"))
       throwThe Syntax.Said (why.map (· ++ s!", but a value that holds a resumption can be used only once"))
+    -- A callable is moved, not copied (`decisions.md`: "A callable is moved,
+    -- not copied; calling it borrows it"): copying one (or a value holding
+    -- one) out of a reference, array, or mutable variable outside callee
+    -- position would leave two owners of its captures.
+    if why.kinds.contains .copies then
+      if ← tyHoldsCallable [] t then
+        throwThe Syntax.Said (why.map (· ++ ", but a callable is moved, not copied (what takes it destroys what it captured): call it where it is, or lend it (`&..`)"))
 
 /-- Does a value of this type hold a callable that can be called only once: a
 resumption, or a callable that holds what is used once? -/
