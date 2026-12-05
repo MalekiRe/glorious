@@ -1,0 +1,718 @@
+// The syntax tree of a source: every token of it, white space and comments
+// too, a leaf, and nodes over them, each of a kind (`Kind`), so that the
+// tokens' texts one after another are the source again, byte for byte.
+// A source with errors has a whole tree too, with `Error` nodes where what
+// is written could not be read, and the errors (`Tree::diags`).
+//
+// The nodes are kept flat, in one array, each before the nodes in it (in
+// pre-order): a node is its kind, the tokens `start..end` it spans (indices
+// into `tokens`), and how many nodes are inside it (`size`), which are the
+// ones right after it. A node's children are the nodes right after it, each
+// past the one before and all that is in that. The tokens of a node that no
+// child of it has are its own: a keyword, an operator, a name, the trivia
+// between children. A node starts at its first token that is not trivia and
+// ends after its last; the trivia between nodes is their parent's. A node
+// of no tokens, where something is missing, is right after the token
+// before it.
+//
+// `Tree::items`, `Tree::name` and the `fn_` functions are what later stages
+// read most; `Tree::children`, `Tree::child` and `Tree::own_tokens` reach the
+// rest.
+
+use std::vec::{Vec};
+use crate::front::lex::{Token, is_trivia};
+
+pub enum Kind {
+    // The whole file: its items, and every token not in one.
+    File,
+    // What could not be read: the tokens skipped, or none where something is missing.
+    Error,
+    // An attribute, `#[name]`, `#[name(a, b)]`, `#[name = "text"]`, `#![name]`, and the item it is written before.
+    Attr,
+    // `pub`, `pub(crate)`, `pub(super)`.
+    Visibility,
+    // A function, `fn name<..>(params) -> R where .. { body }`; in a block too.
+    Fn,
+    // A struct: `struct Name<..> where .. fields;`.
+    Struct,
+    // An enum: `enum Name<..> where .. { variants }`.
+    Enum,
+    // A constructor of an enum, with its fields.
+    Variant,
+    // Fields in brackets, `(A, pub B)`.
+    TupleFields,
+    // Fields with names in braces, `{ a: A, pub b: B }`.
+    RecordFields,
+    // One field.
+    Field,
+    // A trait: `trait Name<..>: Supers { members }`.
+    Trait,
+    // `type Name<..>: Bound = Default;` in a trait.
+    TraitType,
+    // `const NAME: T = default;` in a trait.
+    TraitConst,
+    // A function of a trait: its types, and a body if it has one.
+    TraitFn,
+    // An implementation: `impl<..> Trait<..> for Type where .. { members }`, `impl Type { .. }`, `impl Use<[a, b]> for T {}`, `impl !Trait for T {}`.
+    Impl,
+    // `type Name<..> = Type;` in an implementation.
+    ImplType,
+    // `const NAME: T = value;` in an implementation.
+    ImplConst,
+    // An effect: `effect Name<..> where .. { operations }`.
+    Effect,
+    // An operation of an effect, `[q] name<'a>(A, B) -> R`.
+    EffectOp,
+    // `use tree;`.
+    Use,
+    // A part of a `use`: a path, `path as name`, `path::*`, `path::{ .. }`.
+    UseTree,
+    // A module, `mod name;` or `mod name { items }`.
+    Mod,
+    // `type Name<..> = Type;`.
+    TypeAlias,
+    // `const NAME: T = value;`.
+    Const,
+    // `let name: T = value;` at the top of a module.
+    Let,
+    // `coerce name;`.
+    Coerce,
+    // `infixl 6 +`, `prefix 9 - = negate;`.
+    Fixity,
+    // `extern "C" { fns }`.
+    Extern,
+    // A function of an `extern` block, `fn name(a: A) -> R;`.
+    ExternFn,
+    // Type parameters, `<'a, T: Bound, const N: i64, ..R, U = Default>`.
+    Generics,
+    // One type parameter.
+    GenericParam,
+    // `where` and what it asks.
+    Where,
+    // One thing asked after `where`, `T: A + B`, `I::Item: Ord`, `'b: 'a`, `(A, B): Tr`.
+    WherePred,
+    // Bounds joined by `+`.
+    Bounds,
+    // One bound: `Trait<..>`, `Fn<(A,), Output = R>`, `Use<[1, 1]>`, `for<'a> Fn<..>`.
+    Bound,
+    // `[lower, upper]`.
+    Quantity,
+    // The arguments of a callable bound, `(A, B)`.
+    Pack,
+    // `Name = Type` among the arguments of a bound.
+    AssocArg,
+    // The parameters of a function or a callable in brackets.
+    Params,
+    // One parameter: a pattern, `:` and its type.
+    Param,
+    // What a function gives and performs: `-> R / {E}`.
+    RetType,
+    // Effects, `{E, F<T> | e}` or one alone.
+    EffectRow,
+    // A type named by a path, with its arguments: `a::B<T>`.
+    PathType,
+    // Type arguments in angle brackets, `<A, B>`.
+    TypeArgs,
+    // `&'a mut T`.
+    RefType,
+    // `(A, B)`, `(A,)`, `()`.
+    TupleType,
+    // `[T]`.
+    SliceType,
+    // `[T; N]`.
+    ArrayType,
+    // `fn(A, B) -> R / {E}`.
+    FnType,
+    // `!`.
+    NeverType,
+    // `_`.
+    HoleType,
+    // `*const T`, `*mut T`.
+    PtrType,
+    // `<T as Trait<..>>::Name<..>`.
+    QualifiedType,
+    // A lifetime where a type is written, `'a`.
+    LifetimeType,
+    // A whole number where a type is written.
+    NumberType,
+    // `for<'a> T`.
+    ForType,
+    // `..T` in a tuple type or a pack.
+    SpreadType,
+    // A block in braces, statements.
+    Block,
+    // A callable in braces with clauses, `{ P => a, Q => b }`.
+    ArmBlock,
+    // One clause: its patterns, `=>`, its statements.
+    Arm,
+    // `let pattern: T = value;`.
+    LetStmt,
+    // `defer value;`.
+    DeferStmt,
+    // An expression as a statement, with its `;` if it has one.
+    ExprStmt,
+    // `place = value`, with its `;` if it has one.
+    AssignStmt,
+    // A number, character, text or bytes, with its `-` if written.
+    Literal,
+    // A name, perhaps with its path, `a::b::c`.
+    NameExpr,
+    // `(e)`.
+    ParenExpr,
+    // `(a, b)`, `(a,)`, `()`.
+    TupleExpr,
+    // `[a, b, c]`.
+    ArrayExpr,
+    // `[x; n]`.
+    RepeatExpr,
+    // A call: what is called, its type arguments if written, its arguments, and the blocks after them.
+    CallExpr,
+    // Arguments in brackets.
+    ArgList,
+    // `a[i]`.
+    IndexExpr,
+    // `e.name`, `e.0`.
+    FieldExpr,
+    // Two operands and an operator between them.
+    BinaryExpr,
+    // An operator before an operand: `-x`, `not x`.
+    PrefixExpr,
+    // `&e`, `&mut e`, `&&e`, `&*e`, `&mut *e`.
+    BorrowExpr,
+    // `*e`, `**e`.
+    DerefExpr,
+    // `e as T`.
+    AsExpr,
+    // `e is Pattern`.
+    IsExpr,
+    // `tail call`.
+    TailExpr,
+    // `move e`.
+    MoveExpr,
+    // `move (a, b) { .. }`.
+    MoveBlock,
+    // `handle e { arms }`.
+    HandleExpr,
+    // `const { .. }`.
+    ConstBlock,
+    // `fn(a: A, b) -> R { body }`.
+    FnExpr,
+    // `unsafe { .. }`.
+    UnsafeBlock,
+    // `@name`.
+    LabelExpr,
+    // `@name { .. }`, `@name: T { .. }`.
+    LabelScope,
+    // `<T as Trait>::name`, called or not.
+    QualifiedExpr,
+    // `Name { a: x, b }`.
+    RecordExpr,
+    // One field of a record built or matched, `a: x` or `a`.
+    RecordField,
+    // `..e` in an implementation for tuples of every length.
+    SpreadExpr,
+    // `_`.
+    WildPat,
+    // A name bound, or a constructor or constant named: `x`, `a::B`.
+    NamePat,
+    // `C(p, q)`, `a::C(p, ..)`.
+    CtorPat,
+    // `C { a, b: p, .. }`.
+    RecordPat,
+    // `(p, q)`, `(p,)`, `(p, ..)`.
+    TuplePat,
+    // `[p, q, ..rest]`.
+    ArrayPat,
+    // `..`, `..name`.
+    RestPat,
+    // A number, character or text, with its `-` if written.
+    LitPat,
+    // `&p`, `&mut p`.
+    RefPat,
+    // `let name`.
+    LetPat,
+    // `mut name`.
+    MutPat
+}
+impl Use<[0, *]> for Kind {}
+impl Eq for Kind {
+    fn ==(a: Kind, b: Kind) -> Bool { kind_code(a) == kind_code(b) }
+}
+// A number for each kind, from 0.
+pub fn kind_code(k: Kind) -> i64 {
+    match(k) {
+        File => 0,
+        Error => 1,
+        Attr => 2,
+        Visibility => 3,
+        Fn => 4,
+        Struct => 5,
+        Enum => 6,
+        Variant => 7,
+        TupleFields => 8,
+        RecordFields => 9,
+        Field => 10,
+        Trait => 11,
+        TraitType => 12,
+        TraitConst => 13,
+        TraitFn => 14,
+        Impl => 15,
+        ImplType => 16,
+        ImplConst => 17,
+        Effect => 18,
+        EffectOp => 19,
+        Use => 20,
+        UseTree => 21,
+        Mod => 22,
+        TypeAlias => 23,
+        Const => 24,
+        Let => 25,
+        Coerce => 26,
+        Fixity => 27,
+        Extern => 28,
+        ExternFn => 29,
+        Generics => 30,
+        GenericParam => 31,
+        Where => 32,
+        WherePred => 33,
+        Bounds => 34,
+        Bound => 35,
+        Quantity => 36,
+        Pack => 37,
+        AssocArg => 38,
+        Params => 39,
+        Param => 40,
+        RetType => 41,
+        EffectRow => 42,
+        PathType => 43,
+        TypeArgs => 44,
+        RefType => 45,
+        TupleType => 46,
+        SliceType => 47,
+        ArrayType => 48,
+        FnType => 49,
+        NeverType => 50,
+        HoleType => 51,
+        PtrType => 52,
+        QualifiedType => 53,
+        LifetimeType => 54,
+        NumberType => 55,
+        ForType => 56,
+        SpreadType => 57,
+        Block => 58,
+        ArmBlock => 59,
+        Arm => 60,
+        LetStmt => 61,
+        DeferStmt => 62,
+        ExprStmt => 63,
+        AssignStmt => 64,
+        Literal => 65,
+        NameExpr => 66,
+        ParenExpr => 67,
+        TupleExpr => 68,
+        ArrayExpr => 69,
+        RepeatExpr => 70,
+        CallExpr => 71,
+        ArgList => 72,
+        IndexExpr => 73,
+        FieldExpr => 74,
+        BinaryExpr => 75,
+        PrefixExpr => 76,
+        BorrowExpr => 77,
+        DerefExpr => 78,
+        AsExpr => 79,
+        IsExpr => 80,
+        TailExpr => 81,
+        MoveExpr => 82,
+        MoveBlock => 83,
+        HandleExpr => 84,
+        ConstBlock => 85,
+        FnExpr => 86,
+        UnsafeBlock => 87,
+        LabelExpr => 88,
+        LabelScope => 89,
+        QualifiedExpr => 90,
+        RecordExpr => 91,
+        RecordField => 92,
+        SpreadExpr => 93,
+        WildPat => 94,
+        NamePat => 95,
+        CtorPat => 96,
+        RecordPat => 97,
+        TuplePat => 98,
+        ArrayPat => 99,
+        RestPat => 100,
+        LitPat => 101,
+        RefPat => 102,
+        LetPat => 103,
+        MutPat => 104
+    }
+}
+// The kind's name, as written above.
+pub fn kind_name(k: Kind) -> &'static str {
+    match(k) {
+        File => "File",
+        Error => "Error",
+        Attr => "Attr",
+        Visibility => "Visibility",
+        Fn => "Fn",
+        Struct => "Struct",
+        Enum => "Enum",
+        Variant => "Variant",
+        TupleFields => "TupleFields",
+        RecordFields => "RecordFields",
+        Field => "Field",
+        Trait => "Trait",
+        TraitType => "TraitType",
+        TraitConst => "TraitConst",
+        TraitFn => "TraitFn",
+        Impl => "Impl",
+        ImplType => "ImplType",
+        ImplConst => "ImplConst",
+        Effect => "Effect",
+        EffectOp => "EffectOp",
+        Use => "Use",
+        UseTree => "UseTree",
+        Mod => "Mod",
+        TypeAlias => "TypeAlias",
+        Const => "Const",
+        Let => "Let",
+        Coerce => "Coerce",
+        Fixity => "Fixity",
+        Extern => "Extern",
+        ExternFn => "ExternFn",
+        Generics => "Generics",
+        GenericParam => "GenericParam",
+        Where => "Where",
+        WherePred => "WherePred",
+        Bounds => "Bounds",
+        Bound => "Bound",
+        Quantity => "Quantity",
+        Pack => "Pack",
+        AssocArg => "AssocArg",
+        Params => "Params",
+        Param => "Param",
+        RetType => "RetType",
+        EffectRow => "EffectRow",
+        PathType => "PathType",
+        TypeArgs => "TypeArgs",
+        RefType => "RefType",
+        TupleType => "TupleType",
+        SliceType => "SliceType",
+        ArrayType => "ArrayType",
+        FnType => "FnType",
+        NeverType => "NeverType",
+        HoleType => "HoleType",
+        PtrType => "PtrType",
+        QualifiedType => "QualifiedType",
+        LifetimeType => "LifetimeType",
+        NumberType => "NumberType",
+        ForType => "ForType",
+        SpreadType => "SpreadType",
+        Block => "Block",
+        ArmBlock => "ArmBlock",
+        Arm => "Arm",
+        LetStmt => "LetStmt",
+        DeferStmt => "DeferStmt",
+        ExprStmt => "ExprStmt",
+        AssignStmt => "AssignStmt",
+        Literal => "Literal",
+        NameExpr => "NameExpr",
+        ParenExpr => "ParenExpr",
+        TupleExpr => "TupleExpr",
+        ArrayExpr => "ArrayExpr",
+        RepeatExpr => "RepeatExpr",
+        CallExpr => "CallExpr",
+        ArgList => "ArgList",
+        IndexExpr => "IndexExpr",
+        FieldExpr => "FieldExpr",
+        BinaryExpr => "BinaryExpr",
+        PrefixExpr => "PrefixExpr",
+        BorrowExpr => "BorrowExpr",
+        DerefExpr => "DerefExpr",
+        AsExpr => "AsExpr",
+        IsExpr => "IsExpr",
+        TailExpr => "TailExpr",
+        MoveExpr => "MoveExpr",
+        MoveBlock => "MoveBlock",
+        HandleExpr => "HandleExpr",
+        ConstBlock => "ConstBlock",
+        FnExpr => "FnExpr",
+        UnsafeBlock => "UnsafeBlock",
+        LabelExpr => "LabelExpr",
+        LabelScope => "LabelScope",
+        QualifiedExpr => "QualifiedExpr",
+        RecordExpr => "RecordExpr",
+        RecordField => "RecordField",
+        SpreadExpr => "SpreadExpr",
+        WildPat => "WildPat",
+        NamePat => "NamePat",
+        CtorPat => "CtorPat",
+        RecordPat => "RecordPat",
+        TuplePat => "TuplePat",
+        ArrayPat => "ArrayPat",
+        RestPat => "RestPat",
+        LitPat => "LitPat",
+        RefPat => "RefPat",
+        LetPat => "LetPat",
+        MutPat => "MutPat"
+    }
+}
+
+// A node: its kind, the tokens `start..end` it spans, and how many nodes are
+// inside it, the ones right after it.
+pub struct Node { pub kind: Kind, pub start: usize, pub end: usize, pub size: usize }
+impl Use<[0, *]> for Node {}
+
+// Something wrong with the source: its bytes `start..end` (empty where
+// something is missing at the end) and what is wrong.
+pub struct Diag { pub start: usize, pub end: usize, pub message: String }
+
+// A source, its tokens, the nodes over them (the first the whole file), and
+// what is wrong with it, in the order found.
+pub struct Tree { pub text: String, pub tokens: Vec<Token>, pub nodes: Vec<Node>, pub diags: Vec<Diag> }
+
+impl Tree {
+    // The node of the whole file.
+    pub fn root(t: &Tree) -> usize { 0 }
+    pub fn node(t: &Tree, n: usize) -> Node { t.nodes[n] }
+    pub fn kind(t: &Tree, n: usize) -> Kind { t.nodes[n].kind }
+
+    // The nodes right inside `n`, in order.
+    pub fn children(t: &Tree, n: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        let last = n + t.nodes[n].size;
+        let mut c = n + 1;
+        while({ c <= last }) { Vec::push(&mut out, c); c = c + 1 + t.nodes[c].size };
+        out
+    }
+    // The first node right inside `n` of a kind.
+    pub fn child(t: &Tree, n: usize, k: Kind) -> Option<usize> {
+        let last = n + t.nodes[n].size;
+        let mut c = n + 1;
+        let mut found = None;
+        while({ found.is_none() and { c <= last } }) {
+            if(t.nodes[c].kind == k) { found = Some(c) } else { () };
+            c = c + 1 + t.nodes[c].size
+        };
+        found
+    }
+    // The nodes right inside `n` of a kind.
+    pub fn children_of(t: &Tree, n: usize, k: Kind) -> Vec<usize> {
+        let mut out = Vec::new();
+        let last = n + t.nodes[n].size;
+        let mut c = n + 1;
+        while({ c <= last }) {
+            if(t.nodes[c].kind == k) { Vec::push(&mut out, c) } else { () };
+            c = c + 1 + t.nodes[c].size
+        };
+        out
+    }
+    // The `i`th node right inside `n`, if it has so many.
+    pub fn nth_child(t: &Tree, n: usize, i: usize) -> Option<usize> {
+        let last = n + t.nodes[n].size;
+        let mut c = n + 1;
+        let mut k = 0;
+        while({ k < i and { c <= last } }) { c = c + 1 + t.nodes[c].size; k = k + 1 };
+        if(c <= last) { Some(c) } else { None }
+    }
+    // The node `n` is right inside, none for the whole file.
+    pub fn parent(t: &Tree, n: usize) -> Option<usize> {
+        let mut p = n;
+        let mut found = None;
+        while({ found.is_none() and { p > 0 } }) {
+            p = p - 1;
+            if(p + t.nodes[p].size >= n) { found = Some(p) } else { () }
+        };
+        found
+    }
+
+    // The tokens of `n` that are in no node inside it, trivia left out: its
+    // keywords, names, operators and punctuation.
+    pub fn own_tokens(t: &Tree, n: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        let node = t.nodes[n];
+        let last = n + node.size;
+        let mut c = n + 1;
+        let mut i = node.start;
+        while({ i < node.end }) {
+            // (Past the children that start before this token.)
+            while({ c <= last and { t.nodes[c].end <= i } and { t.nodes[c].start <= i } }) { c = c + 1 + t.nodes[c].size };
+            if(c <= last and { t.nodes[c].start <= i } and { i < t.nodes[c].end }) {
+                i = t.nodes[c].end;
+                c = c + 1 + t.nodes[c].size
+            } else {
+                if(not(is_trivia(t.tokens[i].kind))) { Vec::push(&mut out, i) } else { () };
+                i = i + 1
+            }
+        };
+        out
+    }
+    // The first token of `n` in no node inside it whose text is `s`.
+    pub fn own_token(t: &Tree, n: usize, s: &str) -> Option<usize> {
+        let own = Tree::own_tokens(t, n);
+        let mut k = 0;
+        let mut found = None;
+        while({ found.is_none() and { k < own.len() } }) {
+            if(Tree::token_text(t, own[k]) == s) { found = Some(own[k]) } else { () };
+            k = k + 1
+        };
+        found
+    }
+
+    pub fn token_text<'a>(t: &'a Tree, i: usize) -> &'a str {
+        let tok = t.tokens[i];
+        t.text.as_str().slice(tok.start, tok.end)
+    }
+    // The bytes `n` spans, from its first token to its last.
+    pub fn span(t: &Tree, n: usize) -> (usize, usize) {
+        let node = t.nodes[n];
+        if(node.start < node.end) { (t.tokens[node.start].start, t.tokens[node.end - 1].end) }
+        else { if(node.start < t.tokens.len()) { (t.tokens[node.start].start, t.tokens[node.start].start) } else { (t.text.len(), t.text.len()) } }
+    }
+    pub fn text_of<'a>(t: &'a Tree, n: usize) -> &'a str {
+        let (a, b) = Tree::span(t, n);
+        t.text.as_str().slice(a, b)
+    }
+
+    // The tokens' texts one after another: the source again.
+    pub fn reprint(t: &Tree) -> String {
+        let mut out = String::with_capacity(t.text.len());
+        let mut i = 0;
+        while({ i < t.tokens.len() }) { out.push_str(Tree::token_text(t, i)); i = i + 1 };
+        out
+    }
+
+    // The items of the file: what is written at its top, one node each
+    // (`Fn`, `Struct`, `Enum`, `Trait`, `Impl`, `Effect`, `Use`, `Mod`,
+    // `TypeAlias`, `Const`, `Let`, `Coerce`, `Fixity`, `Extern`, `Attr`;
+    // `Error` where none could be read).
+    pub fn items(t: &Tree) -> Vec<usize> { Tree::children(t, 0) }
+    // The items of a `mod name { .. }`, or of the file.
+    pub fn items_of(t: &Tree, n: usize) -> Vec<usize> {
+        if(n == 0) { Tree::children(t, 0) } else {
+            let mut out = Vec::new();
+            let all = Tree::children(t, n);
+            let mut k = 0;
+            while({ k < all.len() }) { if(Tree::kind(t, all[k]) != Kind::Visibility) { Vec::push(&mut out, all[k]) } else { () }; k = k + 1 };
+            out
+        }
+    }
+    // The item an `Attr` is written before, through any number of them.
+    pub fn inner_item(t: &Tree, n: usize) -> usize {
+        let k = Tree::kind(t, n);
+        if(k == Kind::Attr) {
+            match(Tree::last_child(t, n)) { Some(c) => tail Tree::inner_item(t, c), None => n }
+        } else { n }
+    }
+    pub fn last_child(t: &Tree, n: usize) -> Option<usize> {
+        let last = n + t.nodes[n].size;
+        let mut c = n + 1;
+        let mut found = None;
+        while({ c <= last }) { found = Some(c); c = c + 1 + t.nodes[c].size };
+        found
+    }
+    // Whether the item is written `pub`.
+    pub fn is_pub(t: &Tree, n: usize) -> Bool { Tree::child(t, n, Kind::Visibility).is_some() }
+
+    // The token that names a declaration: of a `Fn`, `Struct`, `Enum`,
+    // `Variant`, `Trait`, `Effect`, `EffectOp`, `TypeAlias`, `Const`,
+    // `Let`, `Mod`, `TraitFn`, `TraitType`, `TraitConst`, `ImplType`,
+    // `ImplConst`, `ExternFn`, `Field` with a name, `GenericParam`, `Coerce`;
+    // the operator of a `Fixity`.
+    pub fn name(t: &Tree, n: usize) -> Option<usize> {
+        let own = Tree::own_tokens(t, n);
+        let k = Tree::kind(t, n);
+        // (The token after the keyword, or the first.)
+        let skip = if(k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::ExternFn }) { Tree::after_word(t, &own, "fn") }
+            else { if(k == Kind::Struct) { Tree::after_word(t, &own, "struct") }
+            else { if(k == Kind::Enum) { Tree::after_word(t, &own, "enum") }
+            else { if(k == Kind::Trait) { Tree::after_word(t, &own, "trait") }
+            else { if(k == Kind::Effect) { Tree::after_word(t, &own, "effect") }
+            else { if(k == Kind::TypeAlias or { k == Kind::TraitType } or { k == Kind::ImplType }) { Tree::after_word(t, &own, "type") }
+            else { if(k == Kind::Const or { k == Kind::TraitConst } or { k == Kind::ImplConst }) { Tree::after_word(t, &own, "const") }
+            else { if(k == Kind::Let) { Tree::after_word(t, &own, "let") }
+            else { if(k == Kind::Mod) { Tree::after_word(t, &own, "mod") }
+            else { if(k == Kind::Coerce) { Tree::after_word(t, &own, "coerce") }
+            else { if(k == Kind::Fixity) { 2 }
+            else { if(k == Kind::GenericParam) { if(own.len() > 0 and { Tree::token_text(t, own[0]) == "const" }) { 1 } else { 0 } }
+            else { 0 } } } } } } } } } } } };
+        if(skip < own.len()) { Some(own[skip]) } else { None }
+    }
+    fn after_word(t: &Tree, own: &Vec<usize>, w: &str) -> usize {
+        let mut k = 0;
+        while({ k < own.len() and { Tree::token_text(t, own[k]) != w } }) { k = k + 1 };
+        k + 1
+    }
+    // The name's text, or nothing.
+    pub fn name_text<'a>(t: &'a Tree, n: usize) -> &'a str {
+        match(Tree::name(t, n)) { Some(i) => Tree::token_text(t, i), None => "" }
+    }
+
+    // Of a `Fn` (or `TraitFn`, `ExternFn`, `FnExpr`): its type parameters.
+    pub fn fn_generics(t: &Tree, f: usize) -> Option<usize> { Tree::child(t, f, Kind::Generics) }
+    // Its parameters, `Param` nodes: `Tree::param_pattern` and
+    // `Tree::param_type` of each.
+    pub fn fn_params(t: &Tree, f: usize) -> Vec<usize> {
+        match(Tree::child(t, f, Kind::Params)) { Some(ps) => Tree::children_of(t, ps, Kind::Param), None => Vec::new() }
+    }
+    // Its result, `-> R / {E}`, if written: `Tree::result_type` and
+    // `Tree::result_effects` of it.
+    pub fn fn_result(t: &Tree, f: usize) -> Option<usize> { Tree::child(t, f, Kind::RetType) }
+    pub fn fn_where(t: &Tree, f: usize) -> Option<usize> { Tree::child(t, f, Kind::Where) }
+    // Its body, a `Block`; none for one declared with `;`.
+    pub fn fn_body(t: &Tree, f: usize) -> Option<usize> { Tree::child(t, f, Kind::Block) }
+    // The pattern of a parameter (none where only a type is written, as in
+    // a trait's function `fn f(Self)`, or a callable's type).
+    pub fn param_pattern(t: &Tree, p: usize) -> Option<usize> {
+        match(Tree::nth_child(t, p, 0)) { Some(c) => if(is_pattern(Tree::kind(t, c))) { Some(c) } else { None }, None => None }
+    }
+    // The type of a parameter, if written.
+    pub fn param_type(t: &Tree, p: usize) -> Option<usize> {
+        let kids = Tree::children(t, p);
+        let mut k = 0;
+        let mut found = None;
+        while({ found.is_none() and { k < kids.len() } }) { if(is_type(Tree::kind(t, kids[k]))) { found = Some(kids[k]) } else { () }; k = k + 1 };
+        found
+    }
+    pub fn result_type(t: &Tree, r: usize) -> Option<usize> {
+        match(Tree::nth_child(t, r, 0)) { Some(c) => if(Tree::kind(t, c) == Kind::EffectRow) { None } else { Some(c) }, None => None }
+    }
+    pub fn result_effects(t: &Tree, r: usize) -> Option<usize> { Tree::child(t, r, Kind::EffectRow) }
+    // The statements of a `Block`, an `Arm`, a `LabelScope`, an
+    // `UnsafeBlock`: every node right inside but the patterns of an arm.
+    pub fn statements(t: &Tree, b: usize) -> Vec<usize> {
+        let all = Tree::children(t, b);
+        if(Tree::kind(t, b) != Kind::Arm) { all } else {
+            let arrow = match(Tree::own_token(t, b, "=>")) { Some(i) => i, None => 0 };
+            let mut out = Vec::new();
+            let mut k = 0;
+            while({ k < all.len() }) { if(t.nodes[all[k]].start > arrow) { Vec::push(&mut out, all[k]) } else { () }; k = k + 1 };
+            out
+        }
+    }
+}
+
+// Is a node of this kind an expression?
+pub fn is_expr(k: Kind) -> Bool {
+    let c = kind_code(k);
+    c >= kind_code(Kind::Literal) and { c <= kind_code(Kind::SpreadExpr) } or { k == Kind::Block } or { k == Kind::ArmBlock }
+}
+pub fn is_type(k: Kind) -> Bool { let c = kind_code(k); c >= kind_code(Kind::PathType) and { c <= kind_code(Kind::SpreadType) } }
+pub fn is_pattern(k: Kind) -> Bool { let c = kind_code(k); c >= kind_code(Kind::WildPat) and { c <= kind_code(Kind::MutPat) } }
+
+// The line and column a byte is at, both from 1, columns counted in
+// characters.
+pub fn line_col(text: &str, at: usize) -> (usize, usize) {
+    let src = text.as_bytes();
+    let mut line = 1;
+    let mut col = 1;
+    let mut i = 0;
+    let to = if(at > src.len()) { src.len() } else { at };
+    while({ i < to }) {
+        let b = int(src[i]);
+        if(b == 10) { line = line + 1; col = 1 } else { if(b < 128 or { b >= 192 }) { col = col + 1 } else { () } };
+        i = i + 1
+    };
+    (line, col)
+}

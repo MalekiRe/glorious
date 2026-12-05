@@ -1,0 +1,8 @@
+// The syntax of Glorious: a lossless tree of a source (`tree`), and the
+// parser that makes it (`parse`), which reads as the compiler does and goes
+// on past what is wrong.
+pub mod tree;
+pub mod parse;
+
+pub use tree::{Kind, Node, Diag, Tree, kind_name, kind_code, is_expr, is_type, is_pattern, line_col};
+pub use parse::{parse};

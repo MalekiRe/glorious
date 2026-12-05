@@ -2,3 +2,4 @@
 // language server, the compiler of stage 2.
 pub mod lex;
 pub mod doc;
+pub mod syntax;
