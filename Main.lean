@@ -849,7 +849,7 @@ def signatures (path : String) (library : Bool) : IO UInt32 := do
     | .ok c =>
       let st := (c.checkKept.toList.flatMap fun (_, vs) => vs.toList.map (·.out)).foldl (fun (best : Option Check.St) s =>
         match best with
-        | some b => if s.fns.size > b.fns.size then some s else some b
+        | some b => if s.fns.toList.length > b.fns.toList.length then some s else some b
         | none => some s) none
       match st with
       | some st =>
@@ -1353,15 +1353,18 @@ where
   | ["library", dir] => do
     -- The prelude and library checked, from nothing, once for the many
     -- compiles told to take them from `dir` (`GLORIOUS_SHARED`): each would
-    -- check them again for itself otherwise. Where they are refused, nothing
-    -- is written, and each compile says why for itself.
+    -- check them again for itself otherwise. Where the prelude is refused,
+    -- nothing is written, and each compile says why for itself; where only
+    -- the library is refused, the prelude is still written so programs that
+    -- do not check the whole library reuse it.
     IO.FS.createDirAll dir
     warm
     let .ok parsed := readPrelude.get | return 1
-    for (std, checked) in [(false, checkedPrelude), (true, checkedStd)] do
-      let .ok first := checked.get | return 1
-      Store.save (System.FilePath.mk dir / s!"first-{std}") "first" [first]
+    let .ok firstPrelude := checkedPrelude.get | return 1
+    Store.save (System.FilePath.mk dir / "first-false") "first" [firstPrelude]
     Store.save (System.FilePath.mk dir / "prelude") "prelude" parsed
+    if let .ok firstStd := checkedStd.get then
+      Store.save (System.FilePath.mk dir / "first-true") "first" [firstStd]
     pure 0
   | ["cases", dir] => do
     -- Every test program as files, for what runs them from outside: the

@@ -139,8 +139,7 @@ def implWanted (d : FnDecl) (rigid : List (String × Ty)) : M (Option (Ty × Syn
         let k' ← freshRowVar
         rm := (k, k') :: rm
         if let some said := im.assocs.lookup a then
-          try unify (.fn [] .unit [] (some k') (← freshCap)) (← unproject (subst own ownRows [] said))
-          catch _ =>
+          tryKeep (unify (.fn [] .unit [] (some k') (← freshCap)) (← unproject (subst own ownRows [] said))) fun _ =>
             throwThe Syntax.Said ({ msg := s!"`{a}` is a row of effects here: write `type {a} = \{Effect, ..};`", inFn := some d.name } : Syntax.Said)
       let row : Row :=
         ⟨sig.row.effs.map fun (e, args) => (e, args.map (subst tm rm [])),
@@ -490,8 +489,8 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
           some (i, none)
         else none
     | _ => none
-  unless followed.isEmpty || (← get).fnFollowed.lookup d.fn == some followed do
-    modify fun s => { s with fnFollowed := (d.fn, followed) :: s.fnFollowed.filter (·.1 != d.fn) }
+  unless followed.isEmpty || (← get).fnFollowed[d.fn.id]? == some followed do
+    modify fun s => { s with fnFollowed := s.fnFollowed.insert d.fn.id followed }
   -- `After = E2`: the environment a callable leaves, in which others run
   -- only once it has.
   let (pats', body') : List Pattern × List Flat.StmtId := match d.body.roots with
@@ -689,8 +688,14 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
   -- Sink` is `Sink`'s.)
   let rowOf := fun (effects : List (String × List TypeExpr)) => show M _ from do
     modify fun s => { s with paramTraits := d.bounds.filterMap fun b => (s.head? b.trait).map (b.subject, ·, b.args) }
-    try resolveRow rigid false effects
-    finally modify fun s => { s with paramTraits := [] }
+    tryKeep
+      (do
+        let r ← resolveRow rigid false effects
+        modify fun s => { s with paramTraits := [] }
+        pure r)
+      fun e => do
+        modify fun s => { s with paramTraits := [] }
+        throwThe Syntax.Said e
   if let some effects := declared then
     let (effects, rest) ← match host with
       | some row =>
@@ -714,12 +719,12 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
           pure (found.effs, none)
       | none => rowOf effects
     if let .fn _ _ effs tail _ ← find t then
-      try unifyRow ⟨effs, tail⟩ ⟨effects, rest⟩
-      catch e =>
+      tryKeep (unifyRow ⟨effs, tail⟩ ⟨effects, rest⟩) fun e => do
+        let e := e.render
         if host.isSome && !(d.ret matches some (.performs ..)) then
           let found ← zonkRow ⟨effs, tail⟩
           let beyond := beyondRow found.effs effects
-          throw s!"`main` performs effects that nothing handles: {if beyond.isEmpty then toString e else showEffs beyond}"
+          throw s!"`main` performs effects that nothing handles: {if beyond.isEmpty then e else showEffs beyond}"
         if Syntax.isLetFn d.name then
           let n := (Syntax.lastSegment d.name).dropEnd 4
           throwAt d.body.at_ s!"the top-level `let` `{n}` is worked out again wherever it is used, so its value can perform nothing, and it does: {e}; call what performs from a function instead"
@@ -734,9 +739,8 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
   -- A function an implementation gives is the function its trait declares,
   -- at the implementation's type.
   if let some (want, trait) := wanted then
-    try unify t want
-    catch e =>
-      throw s!"this is not the function `{trait}` declares, in what it takes, gives or performs: {e}"
+    tryKeep (unify t want) fun e =>
+      throw s!"this is not the function `{trait}` declares, in what it takes, gives or performs: {e.render}"
   -- A use of the function inside its group has the function's type, but
   -- what it is given there need not be what the function itself was given:
   -- the captures of the two are kept apart, and related below.
@@ -925,7 +929,7 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
   let outerUndo := (← get).capUndo
   modify fun s => { s with capsBase := s.caps.size, capUndo := #[] }
   let sigs := if signature then [] else decls.filterMap fun d =>
-    (fns[d.fn]?).map fun sig => (d.fn, sig, params.lookup d.fn)
+    (fns[d.fn]?).map fun sig => (d.fn, sig, params[d.fn]?)
   let mut defs : List (FnName × Ty) := []
   let mut reused : List (FnName × Ty) := []
   if !signature then
@@ -961,8 +965,8 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
   -- with captures of its own, which capture what the function's do.
   for (name, used) in reused do
     if let some t := defs.lookup name then
-      try unify (← instantiate (← generalize t) (some name.name)) used
-      catch e => throwThe Syntax.Said ({ msg := s!"`{name}` is used recursively at a different type: {e}", inFn := some name.name } : Syntax.Said)
+      tryKeep (unify (← instantiate (← generalize t) (some name.name)) used) fun e =>
+        throwThe Syntax.Said ({ msg := s!"`{name}` is used recursively at a different type: {e.render}", inFn := some name.name } : Syntax.Said)
   (fun s => Glorious.Trace.said "loans" fun _ => (timedM "group: loans" (checkLoans loansAt cellsAt) : M Unit).run s : M Unit)
   (fun s => Glorious.Trace.said "bounds" fun _ => (timedM "group: bounds" (settleBounds decls defs) : M Unit).run s : M Unit)
   -- A top-level `let` is computed again at each use, so its value is one
@@ -1009,7 +1013,7 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
   for (name, sig, ids) in sigs do
     modify fun s => match s.fns[name]? with
       | some body =>
-        let written := match ids, s.typeParams.lookup name with
+        let written := match ids, s.typeParams[name]? with
           | some ids, some own => (own.zip ids).filterMap fun
               | (some b, some a) => some (b, a)
               | _ => none
@@ -1024,7 +1028,7 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
             | some call => s.fnCalls.insert name call
             | none => s.fnCalls
           typeParams := match ids with
-            | some ids => if constant then s.typeParams else (name, ids) :: s.typeParams
+            | some ids => if constant then s.typeParams else s.typeParams.insert name ids
             | none => s.typeParams }
       | none => s
   -- Later functions follow calls into these as they will be elaborated.

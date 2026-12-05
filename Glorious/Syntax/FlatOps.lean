@@ -62,6 +62,56 @@ end
 /-- The names free in clauses. -/
 def fvClauses (b : Body) (cs : Array ClauseId) : List Ident := cs.toList.flatMap (b.fvClause [])
 
+mutual
+
+/-- Does any name in `targets` occur free in expression `e`? Short-circuits on
+the first hit and drops shadowed targets without allocating free-variable lists. -/
+partial def hasFreeExpr (b : Body) (targets : List Ident) (e : ExprId) : Bool :=
+  if targets.isEmpty then false else
+  match b.expr e with
+  | .name qual x => qual.isNone && targets.contains x
+  | .label l => targets.contains (labelName l)
+  | .labelScope l body =>
+    let ln := labelName l
+    let targets' := if targets.contains ln then targets.filter (· != ln) else targets
+    b.hasFreeStmts targets' body.toList
+  | .ref _ x | .refField _ _ x _ _ => targets.contains x
+  | .closure _ cs => cs.any (b.hasFreeClause targets)
+  | .handle s cs => b.hasFreeExpr targets s || cs.any (b.hasFreeClause targets)
+  | _ => b.foldDirect (fun found a => found || b.hasFreeExpr targets a) false e
+
+partial def hasFreeClause (b : Body) (targets : List Ident) (c : ClauseId) : Bool :=
+  if targets.isEmpty then false else
+  let ⟨pats, body⟩ := b.clause c
+  let bound := pats.flatMap patternNames
+  let targets' := if bound.isEmpty then targets else targets.filter (!bound.contains ·)
+  b.hasFreeStmts targets' body.toList
+
+partial def hasFreeStmts (b : Body) (targets : List Ident) : List StmtId → Bool
+  | [] => false
+  | s :: rest =>
+    if targets.isEmpty then false else
+    match b.stmt s with
+    | .let_ pat value =>
+      b.hasFreeExpr targets value ||
+        let bound := patternNames pat
+        let targets' := if bound.isEmpty then targets else targets.filter (!bound.contains ·)
+        b.hasFreeStmts targets' rest
+    | .expr e | .defer e => b.hasFreeExpr targets e || b.hasFreeStmts targets rest
+    | .located _ _ s => b.hasFreeStmts targets (s :: rest)
+    | .letMut x value =>
+      b.hasFreeExpr targets value ||
+        let targets' := if targets.contains x then targets.filter (· != x) else targets
+        b.hasFreeStmts targets' rest
+    | .assign target value =>
+      b.hasFreeExpr targets target || b.hasFreeExpr targets value || b.hasFreeStmts targets rest
+
+end
+
+/-- Does any name in `targets` occur free in `cs`? -/
+def hasFreeInClauses (b : Body) (cs : Array ClauseId) (targets : List Ident) : Bool :=
+  !targets.isEmpty && cs.any (b.hasFreeClause targets)
+
 /-- The names an expression hands on with `move name`, wherever in it
 . -/
 partial def movedExpr (b : Body) (e : ExprId) : List Ident :=

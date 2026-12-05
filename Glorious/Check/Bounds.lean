@@ -664,9 +664,11 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
   -- What the body needs of a type parameter it wrote, to be let go or to
   -- be used more than once, it needs of the type the parameter is at each
   -- use: said of the parameter as the function's type has it.
-  let before ← get
+  let (beforeDups, beforeDrops, beforeStays, beforeStatics) ← do
+    let s ← get
+    pure (s.dups, s.drops, s.stays, s.statics)
   let mut opened : Array (Array (Ty × Syntax.Said)) := #[]
-  for needs in [before.dups, before.drops, before.stays] do
+  for needs in [beforeDups, beforeDrops, beforeStays] do
     let mut out : Array (Ty × Syntax.Said) := #[]
     for (need, why) in needs do
       let (need, seen') ← openParams seen (← zonk need)
@@ -798,7 +800,7 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
     { s with drops := saidDrops ++ envDrops.toArray, dups := saidDups ++ envDups.toArray
              stays := saidStays ++ envStays.toArray, statics := saidStatics }
   let scheme ← generalize t1 [] false
-  modify fun s => { s with dups := before.dups, drops := before.drops, stays := before.stays, statics := before.statics }
+  modify fun s => { s with dups := beforeDups, drops := beforeDrops, stays := beforeStays, statics := beforeStatics }
   -- What a lifetime is said to hold of a type parameter, it holds of the
   -- type the parameter is at each use.
   let mut edges : Array (Nat × Captured) := #[]
@@ -837,8 +839,8 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
     match seen.lookup (Rigid.param p rigidAt) with
     | some (.var id) => if scheme.tvars.contains id then some id else none
     | _ => none
-  modify fun s => { s with typeParams := (d.fn, written) :: s.typeParams
-                           typeParamNames := (d.fn, named) :: s.typeParamNames }
+  modify fun s => { s with typeParams := s.typeParams.insert d.fn written
+                           typeParamNames := if s.typeParamNames.contains d.fn then s.typeParamNames else s.typeParamNames.insert d.fn named }
   -- A type parameter may be in the function's type only as what a trait's
   -- type is said to be, `X: Graph<Node = N>`: it is one of the function's
   -- all the same, and what is written of it holds.

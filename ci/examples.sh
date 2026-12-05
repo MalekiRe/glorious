@@ -66,6 +66,14 @@ if [ "${1:-}" = "--one" ]; then
 fi
 
 if [ $# -eq 0 ]; then set -- "$root"/examples/*.glorious "$root"/covey/*.glorious "$root"/ci/examples/*.glorious; fi
+# (The prelude and library checked once, from nothing, for every program:
+# each compile takes them from there, `GLORIOUS_SHARED`, and keeps nothing.)
+shared=$(mktemp -d)
+trap 'rm -rf "$shared"' EXIT
+if [ -z "${GLORIOUS_SHARED:-}" ] && "$G" library "$shared"; then
+    GLORIOUS_SHARED=$shared
+    export GLORIOUS_SHARED
+fi
 results=$(for p in "$@"; do printf '%s/%s\n' "$(cd "$(dirname "$p")" && pwd)" "$(basename "$p")"; done |
     sort | xargs -P "${JOBS:-$(nproc)}" -n 1 sh "$0" --one)
 total=$(printf '%s\n' "$results" | grep -c '^ok \|^=====' || true)

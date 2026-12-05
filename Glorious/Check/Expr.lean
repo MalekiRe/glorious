@@ -3112,9 +3112,10 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
     let xs ← shown x
     if let .fn .. := head then
       let s ← get
-      if let (some ids, some names) := (((s.fn? xs).bind (s.typeParams.lookup ·)), ((s.fn? xs).bind (s.typeParamNames.lookup ·))) then
-        let inst := (names.map Syntax.InstKey.param).zip (ids.map fun id => id.bind (s.lastInst.lookup ·))
-        modify fun s => { s with callInsts := s.callInsts.push (s.body.idOf f, inst) }
+      if let some fn := s.fnI? x then
+        if let (some ids, some names) := (s.typeParams[fn]?, s.typeParamNames[fn]?) then
+          let inst := (names.map Syntax.InstKey.param).zip (ids.map fun id => id.bind (s.lastInst.lookup ·))
+          modify fun s => { s with callInsts := s.callInsts.push (s.body.idOf f, inst) }
     match head with
     | .ctor .. | .op _ | .prim | .pack _ | .host _ => inferCallBuiltin scope amb args call xs head
     | .fn .. | .method _ | .const .. => inferCallFn scope amb args call xs head
@@ -3208,13 +3209,9 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
       let nid := b.idOf calleeExpr
       modify fun s => { s with calleeReads := s.calleeReads.insert nid }
     | _ => pure ()
-    let before ← get
-    let callee ← (fun s => match inferExpr scope amb f s with
-      | .ok t s => .ok (Sum.inl t) s
-      | .error e s => .ok (Sum.inr e) { before with body := s.body, adjust := s.adjust, altFound := s.altFound } : M (Ty ⊕ Syntax.Said))
-    let callee ← match callee with
-      | .inl t => pure t
-      | .inr said => do
+    -- (Try without saving `St`: if `inferExpr` fails, we always rethrow, so
+    -- keeping an extra reference to `St` here only forces non-unique copies.)
+    let callee ← tryKeep (inferExpr scope amb f) fun said => do
       match b.expr f with
       | .fieldOf _ _ name =>
         let names := (← get).modules.names

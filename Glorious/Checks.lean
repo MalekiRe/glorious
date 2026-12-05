@@ -60,11 +60,23 @@ def closureProgram : String :=
 /-- Whether the prelude, with `extra` written at its end, is checked: what
 the check asks of the library's functions (checked once for every program,
 with no variable of their own to destroy what one path lets go of) is asked
-of `extra`'s. -/
+of `extra`'s. Reuses the already-checked prelude (`checkedPrelude`) so only
+`extra` is checked. -/
 def preludeWith (extra : String) : Bool :=
-  match Syntax.parse {} (Prelude.source ++ "\n" ++ extra) (reflect := false) with
-  | .ok (items, _) => (checkPrelude (Syntax.textItem :: items)).toBool
-  | .error _ => false
+  let res : Except String Check.St := do
+    let (prelude, fix) ← readPrelude.get
+    let (count, firstSt) ← checkedPrelude.get
+    let (extraItems, _) ← Syntax.parse fix extra (base := 1000000) (records := preludeRecords.get) (reflect := false)
+    let resolved ← Syntax.Modules.resolve prelude extraItems
+    let all := withoutUnitMarksFlat (Syntax.Flat.fillDefaults (← Syntax.Flat.expandAliases resolved.items).1).1
+    let all := all.map Syntax.Item.compact
+    let homes := resolved.info.homes.map fun (n, h) => (n, if h.isEmpty then "%prelude" else h)
+    let info := { resolved.info with homes }
+    let fromFirst := { firstSt.modules.names with nodes := firstSt.tyIds.map }
+    let names := namesOf all info fromFirst.rebase
+    let all := all.map (Syntax.Flat.Item.numbered names)
+    Check.checkFirstFrom firstSt (all.drop count) { info with names }
+  res.toBool
 
 /-- Two functions in different modules with bindings at the exact same
 `line:col`: an unconditionally moved `let mut` in module `a` must not receive

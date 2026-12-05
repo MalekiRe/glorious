@@ -165,6 +165,51 @@ instance (priority := low) {κ ν : Type} [BEq κ] [Hashable κ] : Out (Std.Hash
     ((newEntries p b).filterMap fun (k, v, was) => if was.isSome then none else some (k, v)).toArray
   put a d := d.foldl (fun m (k, v) => m.insert k v) a
 
+/-- Entries in `bn` whose keys were not present in `p`, collected recursively. -/
+partial def collectNewPMapNode {κ ν : Type} [BEq κ] [Hashable κ]
+    (p : PMap κ ν) (bn : Lean.PersistentHashMap.Node κ ν) (acc : Array (κ × ν)) : Array (κ × ν) :=
+  match bn with
+  | .entries bes => bes.foldl (init := acc) fun acc be => match be with
+    | .entry k v => if p.contains k then acc else acc.push (k, v)
+    | .ref bn' => collectNewPMapNode p bn' acc
+    | .null => acc
+  | .collision ks vs _ => Id.run do
+    let mut acc := acc
+    for h : i in [0:ks.size] do
+      let k := ks[i]
+      if !p.contains k then
+        if hv : i < vs.size then acc := acc.push (k, vs[i])
+    pure acc
+
+/-- Entries added in `bn` over `pn` (same-pointer subtrees skipped in O(1)). -/
+partial def diffPMapNode {κ ν : Type} [BEq κ] [Hashable κ]
+    (p : PMap κ ν) (pn bn : Lean.PersistentHashMap.Node κ ν) (acc : Array (κ × ν)) : Array (κ × ν) :=
+  if samePtr pn bn then acc
+  else match pn, bn with
+  | .entries pes, .entries bes => Id.run do
+    let mut acc := acc
+    for h : i in [0:bes.size] do
+      let be := bes[i]
+      match pes[i]? with
+      | some pe =>
+        if samePtr pe be then continue
+        match pe, be with
+        | .ref pn', .ref bn' => acc := diffPMapNode p pn' bn' acc
+        | _, .entry k v => if !p.contains k then acc := acc.push (k, v)
+        | _, .ref bn' => acc := collectNewPMapNode p bn' acc
+        | _, .null => pure ()
+      | none =>
+        match be with
+        | .entry k v => if !p.contains k then acc := acc.push (k, v)
+        | .ref bn' => acc := collectNewPMapNode p bn' acc
+        | .null => pure ()
+    pure acc
+  | _, bn => collectNewPMapNode p bn acc
+
+instance (priority := low) {κ ν : Type} [BEq κ] [Hashable κ] : Out (PMap κ ν) (MapO κ ν) where
+  out p b := if samePtr p b || samePtr p.m.root b.m.root then #[] else diffPMapNode p p.m.root b.m.root #[]
+  put a d := d.foldl (fun m (k, v) => m.insert k v) a
+
 instance {κ ν : Type} [BEq κ] [Hashable κ] : Out (Std.HashMap κ (List ν)) (MapLO κ ν) where
   out p b := if samePtr p b then #[] else
     ((newEntries p b).map fun (k, v, was) => match was with

@@ -605,12 +605,15 @@ def olderSearch (older : Array (Seg α)) (i lo hi : Nat) : Nat :=
 termination_by hi - lo
 
 @[inline] def olderAt (older : Array (Seg α)) (i : Nat) : Option Nat :=
-  -- (Most are found in the last ones.)
-  if older.size == 0 then none
-  else if baseAt older (older.size - 1) 0 ≤ i then some (older.size - 1)
-  else
-    let lo := olderSearch older i 0 older.size
-    if baseAt older lo (i + 1) ≤ i then some lo else none
+  -- (Most are found in the first segment — the prelude — or the last ones.)
+  if h0 : 0 < older.size then
+    let s0 := older[0]
+    if i < s0.base + s0.count && s0.base ≤ i then some 0
+    else if baseAt older (older.size - 1) 0 ≤ i then some (older.size - 1)
+    else
+      let lo := olderSearch older i 0 older.size
+      if baseAt older lo (i + 1) ≤ i then some lo else none
+  else none
 
 @[specialize] def olderGet? (older : Array (Seg α)) (i : Nat) : Option α :=
   match olderAt older i with
@@ -700,7 +703,7 @@ structure St where
   reachOnly : Bool := false
   /-- For each value bound by a pattern, how many borrows had been made
   when it was: one made later it does not hold (`holderOf`). -/
-  bindLoans : Std.HashMap Nat Nat := {}
+  bindLoans : PMap Nat Nat := {}
   tys : Store (Option Ty) := {}
   /-- The table of types (`Syntax.Names.nodes`): each by its number. -/
   tyIds : TyIds := {}
@@ -780,7 +783,7 @@ structure St where
   brands, with what of each was read (the whole, or a field read out of
   it) and where (`armPath`): one borrowed after, where both can run, is
   borrowed after that is given away, which only what is copied can be. -/
-  valReads : Std.HashMap Nat (List (Ty × List (Nat × Nat))) := {}
+  valReads : PMap Nat (List (Ty × List (Nat × Nat))) := {}
   /-- The arms what is read now is in, outermost first: each of a set of
   which one runs, and which of them (a clause of a callable, `2 * id`, or
   a branch of `if(c) { .. } else { .. }`, `2 * call + 1`, `altArms`). -/
@@ -793,7 +796,7 @@ structure St where
   a body. Each link of a chain of calls read the chain below it so, and
   each of those its own: twice as many reads for each link. Empty for each
   function's body: nodes are numbered in a body, so another's are not these. -/
-  altFound : Std.HashMap Nat (Option String) := {}
+  altFound : PMap Nat (Option String) := {}
   /-- Where such variables are, as the count of uses knows a binding: one of
   them may hold a value with `Drop` that some paths use and others do not,
   since its cleanup asks whether it was. -/
@@ -891,11 +894,11 @@ structure St where
   the order it writes them (`typeParams`). -/
   callInsts : Array (Nat × List (Syntax.InstKey × Option Ty)) := #[]
   /-- Of each function read, `callInsts` written (`Ty.writtenRigid`). -/
-  bodyInsts : Std.HashMap FnName (Array (Nat × List (Syntax.InstKey × Option Ty))) := {}
+  bodyInsts : PMap FnName (Array (Nat × List (Syntax.InstKey × Option Ty))) := {}
   /-- Of each function read, the type of each of its expressions whose type
   is known whole (`Ty.written`), by the node's identity: what the
   elaborator's `let`s are of. -/
-  bodyTys : Std.HashMap FnName (Array (Nat × Ty)) := {}
+  bodyTys : PMap FnName (Array (Nat × Ty)) := {}
   /-- The declarations refused, each with the names it declares and what is
   said: what names them is not checked (`Check.checkItems`). -/
   declFailed : Array (List String × Syntax.Said) := #[]
@@ -948,7 +951,7 @@ structure St where
   follows its body (`Uses.callValue`): each with the environment it is given
   whole, or none where it is said to be used exactly once (spec-freeze.md §5
   Q14 rule 6). -/
-  fnFollowed : List (FnName × List (Nat × Option String)) := []
+  fnFollowed : Std.HashMap Nat (List (Nat × Option String)) := {}
   /-- Blocks given where a callable that runs in an environment is wanted. -/
   envBlocks : Std.HashSet Nat := {}
   /-- Of those, the blocks that run in the place of what they are given. -/
@@ -970,9 +973,9 @@ structure St where
   typeBounds : Std.HashMap TyHead (List (TyHead × Nat)) := {}
   /-- The type parameters each function of a module declares, in the order
   written, as its type has them; none for one its type does not mention. -/
-  typeParams : List (FnName × List (Option Nat)) := []
+  typeParams : Std.HashMap FnName (List (Option Nat)) := {}
   /-- The names of those, in the same order. -/
-  typeParamNames : List (FnName × List String) := []
+  typeParamNames : Std.HashMap FnName (List String) := {}
   /-- The types a call writes for the type parameters of the function it
   calls, `f<A, B>(..)`, until the function is found. -/
   instWith : Option (List Ty) := none
@@ -1043,7 +1046,7 @@ structure St where
   effects : Std.HashMap TyHead EffectDecl := {}
   /-- Each constant's value: its body and the value's place there. -/
   aliases : Std.HashMap TyHead (Flat.Body × Flat.ExprId) := {}
-  fns : Std.HashMap FnName Scheme := {}
+  fns : PMap FnName Scheme := {}
   /-- How many captures there were when the group being checked began, and
   what each it changed of those was (`checkGroup`): what a group finds of a
   capture made before it is its own, and is put back when it is done. -/
@@ -1051,11 +1054,11 @@ structure St where
   capUndo : Array (Nat × Option Nat × Array Nat) := #[]
   /-- What each body checked needs of its callers, where its signature is
   what they are checked with (`fns`): to be within it (`schemeWithin`). -/
-  bodySchemes : Std.HashMap FnName Scheme := {}
+  bodySchemes : PMap FnName Scheme := {}
   /-- How a call of a function is made, where its body found more of that
   than its signature says: the signature, with the instances of effects at
   its sites and the types it leaves to implementations (`withBodyParts`). -/
-  fnCalls : Std.HashMap FnName Scheme := {}
+  fnCalls : PMap FnName Scheme := {}
   /-- The functions being inferred together, with their types so far. -/
   group : List (FnName × Ty) := []
   /-- The functions of the group whose signatures are written whole: each
@@ -1215,6 +1218,9 @@ structure St where
   finished: what a group's check read of bodies besides its own. Each
   group's own (`checkGroupKept`): not put on the state after it. -/
   followed : Array Nat := #[]
+  /-- Whether `pathUses` should record followed functions into `St.followed`
+  (only needed by incremental `checkGroupKept`). -/
+  trackFollowed : Bool := false
   /-- Each dictionary made in a group's bounds by what it is (its function
   and its parts, each one object): one object for each, however often it is
   found. -/
@@ -1251,7 +1257,7 @@ structure St where
   the number it has for `Traits.solve`. -/
   rigidKeys : Store Rigid := {}
   /-- The number of each of `rigidKeys`. -/
-  rigidAt : Std.HashMap Rigid Nat := {}
+  rigidAt : PMap Rigid Nat := {}
   /-- The numbers of the conditions said of a type made from type parameters
   (`Rigid.cond`), by the trait at its arguments and the type, of every
   owner. -/
@@ -1525,12 +1531,16 @@ def edgesFrom (root : Nat) : M (Array (Nat × Captured)) := do
   pure ((s.capOut.getD root #[]).filterMap fun i => s.capEdges.get? i)
 
 /-- What a capture variable captures (`edgesFrom`), where its class is not
-`seen` yet in this walk, which it is from now on; none where it is. -/
+`seen` yet in this walk, which it is from now on; none where it is or where
+it captures nothing. -/
 def unseenEdges (cap : Nat) : M (Option (Array (Nat × Captured))) := do
   let root ← findCap cap
-  if (← get).seen.contains root then return none
+  let s ← get
+  let out := s.capOut.getD root #[]
+  if out.isEmpty || s.seen.contains root then return none
+  let edges := out.filterMap fun i => s.capEdges.get? i
   modify fun s => { s with seen := s.seen.insert root }
-  some <$> edgesFrom root
+  pure (some edges)
 
 /-- A function of the library, which is checked once for every program. -/
 def libraryOwner (owner : FnName) : Bool := owner.library

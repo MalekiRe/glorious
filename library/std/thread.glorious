@@ -57,8 +57,8 @@ unsafe fn push_waiting<R>(queue: Held<Waiting>, ready: fn() -> Bool, rest: R) wh
 fn first_ready(ready: &Vec<fn() -> Bool>) -> i64 { first_ready_from(ready, 0) }
 fn first_ready_from(ready: &Vec<fn() -> Bool>, i: i64) -> i64 {
     if(i >= Vec::len(ready) as i64) { 0 - 1 } else {
-        let f = ready[i as usize];
-        if(f()) { i } else { first_ready_from(ready, i + 1) }
+        let f = &ready[i as usize];
+        if((*f)()) { i } else { first_ready_from(ready, i + 1) }
     }
 }
 

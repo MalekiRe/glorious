@@ -92,31 +92,46 @@ def jobOut (p b : St) : JobOut :=
 `a`. -/
 def putOut (a : St) (d : JobOut) : St :=
   let b := d.rest
-  -- (An implementation's place: what `d` declared comes after what `a` did.)
+  -- (Extract scalar and non-parted fields first and clear mutated maps/arrays
+  -- on `a` so `a` and those collections are held uniquely while updated in place.)
   let shift := a.impls.size - d.implsStart
-  let implsByBase := b.implsByBase.fold (init := a.implsByBase) fun m key is =>
+  let brands := max a.brands b.brands
+  let anyMust := a.anyMust || b.anyMust
+  let modules := a.modules
+  let shapes := a.shapes || b.shapes
+  let patterned := a.patterned || b.patterned
+  let dropAsked := max a.dropAsked b.dropAsked
+  let at_ := a.at_
+  let aImplsByBase := a.implsByBase
+  let aImplsByHead := a.implsByHead
+  let aAssocUses := a.assocUses
+  let a := { a with implsByBase := {}, implsByHead := {}, assocUses := #[] }
+  -- (An implementation's place: what `d` declared comes after what `a` did.)
+  let implsByBase := b.implsByBase.fold (init := aImplsByBase) fun m key is =>
     let mine := (is.filter (· ≥ d.implsStart)).map (· + shift)
     if mine.isEmpty then m else m.insert key ((m.getD key #[]) ++ mine)
-  let implsByHead := b.implsByHead.fold (init := a.implsByHead) fun m key is =>
+  let implsByHead := b.implsByHead.fold (init := aImplsByHead) fun m key is =>
     let mine := (is.filter (· ≥ d.implsStart)).map (· + shift)
     if mine.isEmpty then m else m.insert key ((m.getD key #[]) ++ mine)
-  let assocUses := Out.put a.assocUses d.assocUses
+  let assocUses := Out.put aAssocUses d.assocUses
   -- (The parts put on `a`, then the rest as `d` left it.)
   let s := putPart9 (putPart8 (putPart7 (putPart6 (putPart5 (putPart4 (putPart3 (putPart2 (putPart1 (putPart0 a
     d.part0) d.part1) d.part2) d.part3) d.part4) d.part5) d.part6) d.part7) d.part8) d.part9
+  let (s, dictTypes) := if d.dictTypes.isEmpty then (s, s.dictTypes) else
+    let made := s.dictTable.extract (s.dictTable.size - d.part9.dictTable.size) s.dictTable.size
+    let m0 := s.dictTypes
+    let s := { s with dictTypes := {} }
+    let m := d.dictTypes.foldl (init := m0) fun m (place, ts) =>
+      match dictAt made place with
+      | some e => m.insert (addrOf e) ts
+      | none => m
+    (s, m)
   { restorePart9 (restorePart8 (restorePart7 (restorePart6 (restorePart5 (restorePart4 (restorePart3 (restorePart2 (restorePart1 (restorePart0 b s) s) s) s) s) s) s) s) s) s with
     assocUses,
-    brands := max a.brands b.brands, anyMust := a.anyMust || b.anyMust, modules := a.modules,
-    shapes := a.shapes || b.shapes, patterned := a.patterned || b.patterned,
-    dropAsked := max a.dropAsked b.dropAsked, implsByBase, implsByHead, at_ := a.at_,
+    brands, anyMust, modules, shapes, patterned, dropAsked, implsByBase, implsByHead, at_,
     -- (Found again from the block captures put together.)
-    blockRoots := {}, blockRootsAt := 0
+    blockRoots := {}, blockRootsAt := 0,
     -- (The types of the dictionaries it made, by where they are now.)
-    dictTypes := Id.run do
-      let made := s.dictTable.extract (s.dictTable.size - d.part9.dictTable.size) s.dictTable.size
-      let mut m := s.dictTypes
-      for (place, ts) in d.dictTypes do
-        if let some e := dictAt made place then m := m.insert (addrOf e) ts
-      pure m }
+    dictTypes }
 
 end Glorious.Check

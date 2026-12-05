@@ -975,8 +975,14 @@ performs what is written of it, nothing where nothing is, as in a
 function's signature. -/
 def declareImpl (i : Syntax.ImplOf Item) : M (ImplDecl × Nat) := do
   modify fun s => { s with closedRows := true }
-  try readImpl i.params i.trait i.head i.args i.context i.methods i.uses i.fixed i.blanket i.askedOnly i.row
-  finally modify fun s => { s with closedRows := false }
+  tryKeep
+    (do
+      let r ← readImpl i.params i.trait i.head i.args i.context i.methods i.uses i.fixed i.blanket i.askedOnly i.row
+      modify fun s => { s with closedRows := false }
+      pure r)
+    fun e => do
+      modify fun s => { s with closedRows := false }
+      throwThe Syntax.Said e
 
 /-- Read the traits and their implementations. Types are declared by now.
 Each implementation is read from its own text, a job each (`each`, the
@@ -1266,22 +1272,28 @@ def arraySig (n : Nat) : M (Option CtorSig) := do
   let elem := sig.fields.headD .unit
   pure (some { sig with fields := List.replicate n elem, result := .con (.builtin "Fixed") [elem, lengthTy 64 n] })
 
-/-- Resolve a name to a constructor, following constructor aliases. -/
-partial def resolveCtor (name : String) (qual : Option String) : M (Option (String × CtorSig)) := do
+/-- Resolve a constructor by its already-numbered `TyHead`, following constructor
+aliases without string hash lookups on every identifier in `resolveName`. -/
+partial def resolveCtorHead (h : TyHead) (qual : Option String) : M (Option (String × CtorSig)) := do
   let s ← get
-  match ((s.head? name).bind (s.ctors[·]?)) with
+  match s.ctors[h]? with
   | some sig =>
     match qual with
     | some q =>
-      if q == sig.owner then pure (some (name, sig))
-      else throw s!"`{name}` is not a constructor of `{q}`"
-    | none => pure (some (name, sig))
+      if q == sig.owner then pure (some (h.name, sig))
+      else throw s!"`{h.name}` is not a constructor of `{q}`"
+    | none => pure (some (h.name, sig))
   | none =>
-    match ((((s.head? name).bind (s.aliases[·]?))).map fun ((b, e) : Flat.Body × Flat.ExprId) => b.expr (b.aliasValue e) : Option Flat.FExpr) with
+    match (s.aliases[h]?.map fun ((b, e) : Flat.Body × Flat.ExprId) => b.expr (b.aliasValue e) : Option Flat.FExpr) with
     | some (.name q yn) =>
-      match s.global? yn with
-      | some y => resolveCtor y q
+      match s.headI? yn with
+      | some yh => resolveCtorHead yh q
       | none => pure none
     | _ => pure none
+
+partial def resolveCtor (name : String) (qual : Option String) : M (Option (String × CtorSig)) := do
+  match (← get).head? name with
+  | some h => resolveCtorHead h qual
+  | none => pure none
 
 end Glorious.Check

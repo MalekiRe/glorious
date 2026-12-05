@@ -28,6 +28,10 @@ variable {α β : Type} [BEq α] [Hashable α]
 
 @[inline] def insert (p : PMap α β) (k : α) (v : β) : PMap α β := ⟨p.m.insert k v⟩
 @[inline] def get? (p : PMap α β) (k : α) : Option β := p.m.find? k
+@[inline] def contains (p : PMap α β) (k : α) : Bool := p.m.contains k
+@[inline] def getD (p : PMap α β) (k : α) (d : β) : β := (p.m.find? k).getD d
+@[inline] def toList (p : PMap α β) : List (α × β) := p.m.toList
+@[inline] def fold {σ : Type} (p : PMap α β) (f : σ → α → β → σ) (init : σ) : σ := p.m.foldl f init
 
 instance : GetElem? (PMap α β) α β (fun _ _ => False) where
   getElem _ _ h := absurd h id

@@ -14,8 +14,30 @@ open Syntax
 def wholeName (n : TyHead) : Bool :=
   n == .builtin "i64" || (Syntax.scalars.lookup n.name).any Option.isSome
 
+/-- Does the type variable `id` occur inside `t` (following current bindings),
+without allocating a zonked type or variable list? -/
+partial def occursIn (id : Nat) (t : Ty) : M Bool := do
+  match ← find t with
+  | .var v => pure (v == id)
+  | .rigid _ => pure false
+  | .con _ args | .tuple args => args.anyM (occursIn id)
+  | .ref how inner _ => do
+    if ← occursIn id how then return true
+    occursIn id inner
+  | .fn ps r effs tail _ => do
+    if ← ps.anyM (occursIn id) then return true
+    if ← occursIn id r then return true
+    if ← effs.anyM (fun (_, args) => args.anyM (occursIn id)) then return true
+    match tail with
+    | none => pure false
+    | some rv => occursInRow id rv
+where
+  occursInRow (id : Nat) (rv : Nat) : M Bool := do
+    let row ← flattenRow ⟨[], some rv⟩
+    row.effs.anyM fun (_, args) => args.anyM (occursIn id)
+
 def bindTy (id : Nat) (t : Ty) : M Unit := do
-  if (freeTys (← zonk t)).contains id then
+  if ← occursIn id t then
     throwThe Syntax.Said { msg := "this would need a type that contains itself", kinds := [.occurs] }
   -- (A whole number's type is one of whole numbers, as Rust's `{integer}`.)
   if (← get).litVars.contains id then

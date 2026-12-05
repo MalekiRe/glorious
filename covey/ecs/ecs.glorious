@@ -327,9 +327,13 @@ pub trait Cloner { const CLONER: Option<fn(&Self) -> Self>; }
 impl<T> Cloner for T where T: Clone { const CLONER: Option<fn(&T) -> T> = Some(clone); }
 impl<T> Cloner for T { const CLONER: Option<fn(&T) -> T> = None; }
 
+pub struct Bringer<S> { run: Mutex<fn(&mut World<S>, Entity) -> ()> }
+impl<S> Use<[0, *]> for Bringer<S> {}
+impl<S> Clone for Bringer<S> { fn clone(b: &Bringer<S>) -> Bringer<S> { *b } }
+
 // The columns, and which entities there are.
 pub struct World<S> { pub columns: S, generations: Vec<i64>, free: Vec<usize>, tick: i64, since: i64, remotes: std::thread::Mutex<Vec<Request<S>>>, id: i64,
-    bring_names: Vec<&'static str>, bring_fns: Vec<fn(&mut World<S>, Entity) -> ()>,
+    bring_names: Vec<&'static str>, bring_fns: Vec<Bringer<S>>,
     // (What was brought since the app last looked: the entity and the component's name.)
     brought_entities: Vec<Entity>, brought_names: Vec<&'static str>,
     // (The app's lifecycle hooks, kept by the world, and whether an exclusive
@@ -905,22 +909,22 @@ impl<H: Default, ..R, S> BringsDirect<S> for (H, ..R) where S: Get<H>, H: EvictO
 // a required component requires is found when it is brought, and not asked
 // of its type, where components that require each other would ask it of
 // themselves (upstream's `cycles_add_each_member_once`).
-pub trait Bringers<S> { fn bringers() -> (Vec<&'static str>, Vec<fn(&mut World<S>, Entity) -> ()>) }
-impl<S> Bringers<S> for () { fn bringers() -> (Vec<&'static str>, Vec<fn(&mut World<S>, Entity) -> ()>) { (Vec::new(), Vec::new()) } }
+pub trait Bringers<S> { fn bringers() -> (Vec<&'static str>, Vec<Bringer<S>>) }
+impl<S> Bringers<S> for () { fn bringers() -> (Vec<&'static str>, Vec<Bringer<S>>) { (Vec::new(), Vec::new()) } }
 impl<H, R, S> Bringers<S> for (Column<H>, R) where H: Requires, <H as Requires>::Required: BringsDirect<S>, H: Schedule, R: Bringers<S> {
-    fn bringers() -> (Vec<&'static str>, Vec<fn(&mut World<S>, Entity) -> ()>) {
+    fn bringers() -> (Vec<&'static str>, Vec<Bringer<S>>) {
         let (names, fns) = <R as Bringers<S>>::bringers();
-        (pushed(names, <H as Schedule>::NAME), pushed(fns, fn(world: &mut World<S>, entity: Entity) { <<H as Requires>::Required as BringsDirect<S>>::bring_direct(world, entity) }))
+        (pushed(names, <H as Schedule>::NAME), pushed(fns, Bringer { run: Mutex::new(fn(world: &mut World<S>, entity: Entity) { <<H as Requires>::Required as BringsDirect<S>>::bring_direct(world, entity) }) }))
     }
 }
 impl<H, R, S> Bringers<S> for (Resource<H>, R) where R: Bringers<S> {
-    fn bringers() -> (Vec<&'static str>, Vec<fn(&mut World<S>, Entity) -> ()>) { <R as Bringers<S>>::bringers() }
+    fn bringers() -> (Vec<&'static str>, Vec<Bringer<S>>) { <R as Bringers<S>>::bringers() }
 }
 // What the component named `name` requires, brought.
 fn bring_named<S>(world: &mut World<S>, name: &'static str, entity: Entity) {
     let mut i = 0;
     while({ i < len_at(&world.bring_names) }) {
-        if(world.bring_names[i] == name) { let f = world.bring_fns[i]; f(world, entity) } else { () };
+        if(world.bring_names[i] == name) { let b: Bringer<S> = world.bring_fns[i]; lock(&b.run, fn(f: &mut fn(&mut World<S>, Entity) -> ()) { (*f)(world, entity) }) } else { () };
         i = i + 1
     }
 }
@@ -5680,8 +5684,7 @@ impl<S> World<S> {
         copy.bring_names = clone(&world.bring_names);
         // (And its hooks: handles to the app's.)
         copy.hooks = clone(&world.hooks);
-        let mut k = 0;
-        while({ k < len_at(&world.bring_fns) }) { let f = world.bring_fns[k]; Vec::push(&mut copy.bring_fns, f); k = k + 1 };
+        copy.bring_fns = clone(&world.bring_fns);
         copy.generations = clone(&world.generations);
         copy.free = clone(&world.free);
         copy.tick = world.tick;

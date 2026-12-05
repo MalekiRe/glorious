@@ -283,6 +283,9 @@ structure ACtx where
   through a call that may not come back. (One that leaves for a label is
   counted: it may be the body's way out, `return`.) -/
   returning : Bool := false
+  /-- Record followed functions into `AState.followed` (only needed when
+  `checkGroupKept` is collecting incremental dependency keys). -/
+  trackFollowed : Bool := false
 
 /-- What only computes, by the numbers every table gives it
 (`Syntax.builtinNames`): the machine's own operations and what builds a
@@ -345,7 +348,7 @@ abbrev MemoKey := Nat × Nat × Bool × Bool × Bool × Bool × List Nat × List
 followed gave: by the call, what came of it and what it cost. -/
 structure AState where
   fuel : Nat
-  memo : Std.HashMap MemoKey (List (AVal × Nat) × Nat) := {}
+  memo : PMap MemoKey (List (AVal × Nat) × Nat) := {}
   /-- The functions whose bodies were followed, by their numbers: what the
   count read of the program besides the body counted in. -/
   followed : Array Nat := #[]
@@ -371,6 +374,7 @@ def ACtx.idOf (ctx : ACtx) : Ident → Option Nat
 /-- The constructor `i` is, or stands for: by its number. -/
 partial def ACtx.ctorOf (ctx : ACtx) (i : Nat) : Option Nat :=
   if ctx.ctors.contains i then some i
+  else if ctx.aliases.isEmpty then none
   else
     match ((ctx.aliases[i]?).map fun ((b, e) : Flat.Body × Flat.ExprId) => b.expr (b.aliasValue e) : Option Flat.FExpr) with
     | some (.name _ yn) => (ctx.idOf yn).bind ctx.ctorOf
@@ -462,10 +466,17 @@ in it has of where it was made? -/
 partial def holdsVal (leaf : AVal → Bool) : AVal → Bool
   | .data _ args => args.any (holdsVal leaf)
   | .clo b clauses env =>
-    (b.fvClauses clauses).any fun y =>
-      match env.lookup y with
-      | some v => holdsVal leaf v
-      | none => false
+    -- (Fast path: if no binding in `env` satisfies `leaf`, no free variable of
+    -- `clauses` can, so we avoid traversing the closure's AST completely.)
+    if !env.any (fun (_, v) => holdsVal leaf v) then false
+    else
+      let rec active (seen : List Ident) : List (Ident × AVal) → List Ident
+        | [] => []
+        | (y, v) :: rest =>
+          if seen.contains y then active seen rest
+          else if holdsVal leaf v then y :: active (y :: seen) rest
+          else active (y :: seen) rest
+      b.hasFreeInClauses clauses (active [] env)
   | v => leaf v
 
 /-- Can a use of the binding come of this value? -/
@@ -503,8 +514,9 @@ def ACtx.inside (ctx : ACtx) (env : List (Ident × AVal)) : ACtx :=
   | _ => ctx
 
 /-- A function's body as the count follows it: as checked, or as written. -/
-def ACtx.bodyOf (ctx : ACtx) (f : Nat) : Option Flat.Body :=
-  (ctx.fns[f]?).orElse fun _ => ctx.declFns[f]?
+@[inline] def ACtx.bodyOf (ctx : ACtx) (f : Nat) : Option Flat.Body :=
+  if ctx.fns.isEmpty then ctx.declFns[f]?
+  else (ctx.fns[f]?).orElse fun _ => ctx.declFns[f]?
 
 /-- May a call of a `probe` come of this value? -/
 def holdsProbe : AVal → Bool := holdsVal fun | .probe => true | _ => false
@@ -627,7 +639,8 @@ partial def callValue (ctx : ACtx) (depth : Nat) (f : AVal) (args : List AVal) :
   | .fn name =>
     match depth, ctx.bodyOf name with
     | d + 1, some fb =>
-      modify fun s => { s with followed := s.followed.push name }
+      if ctx.trackFollowed then
+        modify fun s => if s.followed.contains name then s else { s with followed := s.followed.push name }
       -- (A call of a function being followed, again: it comes back, or never
       -- does, as the first call does; that one's paths are counted there.)
       if ctx.active.contains name then unfollowed ctx depth args (quiet := true)
@@ -882,7 +895,7 @@ partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident �
             -- enough, taken as a call that cannot be followed is
             -- (`unfollowed`), not as the count given up.
             else if !ctx.lower && !ctx.probing && (match fv with | .fn _ => true | _ => false)
-                && !vs.any holdsTracked && !vs.any holdsProbe then
+                && !vs.any holdsTracked then
               let st ← get
               let budget := min st.fuel 2000
               match (callValue ctx depth fv vs).run { st with fuel := budget } with
@@ -1110,13 +1123,13 @@ by (`checkGroupKept`). -/
 def pathUses (ctx : ACtx) (outer : List Ident) (x : Ident) (b : Flat.Body) (body : List Flat.StmtId)
     (known : List (Ident × AVal) := []) : M (Option Nat) := do
   let (r, f) := pathUsesWith ctx outer x b body known
-  unless f.isEmpty do modify fun s => { s with followed := s.followed ++ f }
+  if ctx.trackFollowed && !f.isEmpty then modify fun s => { s with followed := s.followed ++ f }
   pure r
 
 def usesBeforeProbe (ctx : ACtx) (outer : List Ident) (x : Ident) (b : Flat.Body) (body : List Flat.StmtId)
     (known : List (Ident × AVal)) : M (Option Nat) := do
   let (r, f) := usesBeforeProbeWith ctx outer x b body known
-  unless f.isEmpty do modify fun s => { s with followed := s.followed ++ f }
+  if ctx.trackFollowed && !f.isEmpty then modify fun s => { s with followed := s.followed ++ f }
   pure r
 
 open Flat in
@@ -1228,13 +1241,15 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
   -- way, each part is a value of its own: used as often as that part is
   -- read, and the parts never read are what is let go.
   let mine : List (Ty × Nat × Ident × Option Syntax.Here) := match b with
-    | .val _ bid => s.partReads.toList.filterMap fun (owner, _, subject, idx, part, at_) =>
+    | .val _ bid =>
+      if s.partReads.isEmpty then []
+      else s.partReads.toList.filterMap fun (owner, _, subject, idx, part, at_) =>
         if owner == bid then some (subject, idx, part, at_) else none
     | _ => []
   -- (A field read by name before its type was known: which field it is.)
   let mine ← mine.mapM fun (subject, idx, part, at_) => do
     if idx == Syntax.partUnknown then
-      match ← (try fieldIndex subject part catch _ => pure none) with
+      match ← tryKeep (fieldIndex subject part) fun _ => pure none with
       | some found => pure (subject, found, part, at_)
       | none => pure (subject, idx, part, at_)
     else pure (subject, idx, part, at_)
@@ -1382,6 +1397,19 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
       modify fun st => { st with pos := pos }
   if apart then return
   if let some t := t then
+    -- (Scalars like `i64`, `()`, `Bool`, etc. are always freely copied and
+    -- dropped, never callable, and need neither use-counting nor lower checks
+    -- unless a `givenSite` is recorded at `pos`.)
+    let head ← find t
+    let trivialScalar := match head with
+      | .con (.intH _) [] | .tuple [] => true
+      | .con name [] => Syntax.isScalar name.name
+      | _ => false
+    if trivialScalar then
+      if s.anyMust && !s.givenSites.isEmpty && !(code.shown x).startsWith "%" then
+        modify fun st =>
+          { st with lowerChecks := st.lowerChecks.push (pos, x, t, t, names.filter (· != x), code, body, place) }
+      return
     let mentions := usesStmts code resumptive x body
     if mentions ≥ 2 then
       let t ← zonk t
@@ -1414,8 +1442,8 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
     -- away at most once on any path, and not called once it has been. A
     -- call of it gives nothing of it away (where a call does not give it
     -- up: one used once, a resumption's, is counted as any value is).
-    let t ← zonk t
     if let .fn .. ← find t then
+      let t ← zonk t
       modify fun st => { st with seen := {} }
       unless ← tyOwnsOnce [] t do
         let moves ← pathUses { ctx with handed := true, callsFree := true } (names.filter (· != x)) x code body
@@ -1433,14 +1461,15 @@ type is already known to allow it needs no count; one that fails the coarse
 count is counted again along the paths the program can take. -/
 def checkUses (code : Flat.Body) (pos : Option Syntax.Here) (outer : Scope) (binds : Scope) (body : List Flat.StmtId)
     (place : Option (Nat × Nat) := none) : M Unit := do
+  if binds.isEmpty then return
   -- Report at the statement the bindings belong to, not the last one checked.
   modify fun st => { st with pos := pos }
   let s ← get
   -- What only computes: the machine's own operations and what builds a value.
   let ctx : ACtx :=
     { names := s.modules.names, fns := {}, declFns := s.declFns, ctors := s.runCtors, aliases := s.runAliases, ops := s.runOps,
-      quiet := quietIds, exact := s.runExact, now := s.runNow
-      followed := s.fnFollowed.foldl (init := {}) fun m (f, ps) => m.insert f.id ps }
+      quiet := quietIds, exact := s.runExact, now := s.runNow, followed := s.fnFollowed,
+      trackFollowed := s.trackFollowed }
   let names := (binds ++ outer).map (·.1)
   for (x, b) in binds do
     checkUsesOf code pos body s ctx names x b place
@@ -1708,7 +1737,8 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
     | none => false
   let ctx : ACtx :=
     { names := s.modules.names, fns := {}, declFns := s.declFns, ctors := s.runCtors, aliases := s.runAliases, ops := s.runOps,
-      quiet := quietIds, exact := s.runExact, lower := true, sure := sure }
+      quiet := quietIds, exact := s.runExact, lower := true, sure := sure,
+      trackFollowed := s.trackFollowed }
   let quiet := fun (f : Ident) => match ctx.idOf f with
     | some f => (ctx.ctorOf f).isSome || (quietIds.contains f && (ctx.bodyOf f).isNone)
     | none => false
@@ -1732,16 +1762,35 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
         if somewhere_not then
           modify fun st => { st with dropCands := st.dropCands.push (site, held, at_) }
     if certain.contains x then continue
+    -- (Scalars and references never have to be used and never have a `drop` to
+    -- run; skip zonking and path counting for them. Keep `.ref` when
+    -- `conditional` is non-empty for exact parity with `relied`.)
+    match ← find t with
+    | .con (.intH _) [] | .tuple [] => continue
+    | .con name [] => if Syntax.isScalar name.name then continue
+    | .ref _ _ _ => if conditional.isEmpty then continue
+    | _ => pure ()
     let t ← zonk t
     -- Only a type that has to be used, or one not yet known, needs the count.
     let free := !(freeTys t).isEmpty || !(freeCaps t).isEmpty || hasParam t
+    -- (Cache per-binding queries instead of re-walking `t` and `body` up to 4×.)
     modify fun st => { st with seen := {} }
+    let mustUseRes ← tyMustUse roots [] t
+    let isMustUse := mustUseRes.isSome
+    let mut cachedHasDrop : Option (Option String) := none
+    let getHasDrop := fun (cur : Option (Option String)) => (do
+      match cur with
+      | some r => pure (r, cur)
+      | none =>
+        modify fun st => { st with seen := {} }
+        let r ← tyHasDrop [] t
+        pure (r, some r) : M (Option String × Option (Option String)))
     -- (A callable kept by `let` is general in what it captures, but what it
     -- holds is known: it has a `drop` to run if what it holds does.)
     let heldDrop ← match ← find t with
       | .fn _ _ _ _ cap => do
-        modify fun st => { st with seen := {} }
-        let held ← tyHasDrop [] t
+        let (held, c') ← getHasDrop cachedHasDrop
+        cachedHasDrop := c'
         modify fun st => { st with seen := {} }
         -- (Or, in the program's own function, a value of a type it is
         -- generic in, which may have one.)
@@ -1784,7 +1833,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
       | .con n _ => usedAnyNumber n.name
       | _ => pure false
     if free && !heldDrop && hasParam t && ownValue && s.ownItems && !library && !copied
-        && (← tyMustUse roots [] t).isNone then
+        && !isMustUse then
       unless s.flagged.contains (s.owner, pos, x) || usesStmts b resumptive x body == 0 || usedFirst b quiet x body do
         if (← pathUses { ctx with handed := true, capturesOwned := true } names x b body) == some 0 then
           let (line, col) := match place, pos with
@@ -1806,10 +1855,11 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
     -- held, as every other way out does).
     if free && !heldDrop && hasParam t && ownValue && !copied
         && (library || (s.modules.homes.lookup s.owner.name).any (· == "%prelude"))
-        && (← tyMustUse roots [] t).isNone then
+        && !isMustUse then
       unless usesStmts b resumptive x body == 0 || usedFirst b quiet x body do
-        modify fun st => { st with seen := {} }
-        if (← tyHasDrop [] t).isSome || (← ownsParam s.copyParams [] t) then
+        let (hd, c') ← getHasDrop cachedHasDrop
+        cachedHasDrop := c'
+        if hd.isSome || (← ownsParam s.copyParams [] t) then
           if (← pathUses { ctx with handed := true, capturesOwned := true, returning := true } names x b body) == some 0 then
             throwThe Syntax.Said (whyAt pos s!"`{b.shown x}` is let go without being used on a path that comes back, and its type may have a `drop` to run: the library is checked once for every program, and nothing would run it there. Let it go there with `discard({b.shown x})`")
     -- A value that holds a resumption (or, in a type said to be used at
@@ -1836,9 +1886,10 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
             tyOwnsOnce [] held
           | _ => pure false
       | _ => pure false
-    if !heldDrop && !capturedOnce && (← tyMustUse roots [] t).isNone then
-      modify fun st => { st with seen := {} }
-      if (← tyHasDrop [] t).isNone then
+    if !heldDrop && !capturedOnce && !isMustUse then
+      let (hd, c') ← getHasDrop cachedHasDrop
+      cachedHasDrop := c'
+      if hd.isNone then
         modify fun st => { st with seen := {} }
         if (← tyOwnsOnce [] t) && (← strandedHeld [] t (copied := s.copyParams)).isNone then
           unless s.flagged.contains (s.owner, pos, x) || usesStmts b resumptive x body == 0 || usedFirst b quiet x body do
@@ -1848,15 +1899,15 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
                 | none, some h => (h.line, h.col)
                 | none, none => (0, 0)
               if ← flagPlace s.owner line col x whole pos b body then continue
-    unless (free && !heldDrop) || (← tyMustUse roots [] t).isSome do
+    unless (free && !heldDrop) || isMustUse do
       -- A value with a `drop` to run that is used on one path and not on
       -- another: where it is not, nothing would run its `drop`, since the
       -- paths are callables and it is theirs. (One no path uses stays in
       -- its variable, and is destroyed there.)
-      modify fun st => { st with seen := {} }
       -- (A callable that holds a value of a type the function is generic in
       -- is asked the same, of that value.)
-      let named ← tyHasDrop [] t
+      let (named, c') ← getHasDrop cachedHasDrop
+      cachedHasDrop := c'
       let named := if named.isNone && heldDrop then some "%generic" else named
       if let some name := named then
         -- (A variable that gives its value away asks, when its block ends,
@@ -1895,8 +1946,9 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
       if !params.isEmpty && params.all (fun
           | .param p _ => s.copyParams.contains p
           | .cond .. => false) then
-        modify fun st => { st with seen := {} }
-        if (← tyHasDrop [] t).isNone && (← tyMustUse roots [] t).isNone then continue
+        let (hd, c') ← getHasDrop cachedHasDrop
+        cachedHasDrop := c'
+        if hd.isNone && !isMustUse then continue
     let mut unused := false
     if usesStmts b resumptive x body == 0 then unused := true
     else if usedFirst b quiet x body then unused := false
@@ -1913,9 +1965,8 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
       -- on a path that does not use it, `f() + g()`.)
       if unused && !conditional.isEmpty then
         unless ← counted { ctx with sure := conditional.foldl (fun set c => set.insert c.1) sure } do
-          modify fun st => { st with seen := {} }
           let written ← match ← find t with
-            | .fn .. => pure (← tyMustUse roots [] t).isNone
+            | .fn .. => pure !isMustUse
             | _ => pure false
           unless written do
             unused := false
@@ -2063,6 +2114,8 @@ def countUsesNow : M Unit := do
     tryKeep (escapeSearch brand what roots amb) fun e => throwThe Syntax.Said (e.at pos)
   let later := (← get).usesLater
   modify fun s => { s with usesLater := #[] }
+  if later.isEmpty then return
+  let cs := Elab.firstOf (← get).coercions.toList
   for u in later do
     let b := (← get).body
     match u.kind with
@@ -2076,7 +2129,6 @@ def countUsesNow : M Unit := do
       -- first statement's, not the place of the statement it is in.)
       let placeOf := fun (code : Syntax.Flat.Body) (body : List Syntax.Flat.StmtId) =>
         some (code.clausePlace body)
-      let cs := Elab.firstOf (← get).coercions.toList
       if cs.isEmpty then checkUses b u.pos u.outer u.binds u.body (placeOf b u.body)
       else
         let (c, coerced) := (Elab.coerceClause cs (site.bind (cs[·]?)) c).run b
