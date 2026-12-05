@@ -1,0 +1,231 @@
+// Name resolution on the syntax tree, as the compiler does it
+// (`Glorious/Syntax/Modules.lean`, and the checker for what it finds): a
+// program is the file of its first module, the files of its modules
+// (`mod name;`), the library's modules it names and the prelude (`load`);
+// each module's declarations and what it can write, its `use`s, the prelude's
+// and the library's prelude (`scope`); and in its items and bodies every
+// name written, with what it refers to: a declaration, a local binding, or
+// nothing (a method or a field left to types, or a name not found, with
+// what the compiler says of it) (`body`). Queried by place, `refers_at`, and
+// by what is named, `uses_of`, for going to a definition, finding the
+// references and renaming.
+
+pub mod model;
+pub mod load;
+pub mod scope;
+pub mod body;
+
+pub use model::{Program, File, Decl, Module, Bound, Local, Ref, NameError, Target, Declared, Binding};
+pub use model::{refers_at, uses_of, file_of, render, place_of, key_of, show_path, NO};
+pub use model::{K_FN, K_CTOR, K_OP, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_MODULE, K_FIELD, K_BLOCK_FN};
+pub use model::{H_NAME, H_DECLARED, H_USE, H_MEMBER, H_UNKNOWN, W_DECL, W_LOCAL, W_NONE};
+pub use model::{P_LOAD, P_RESOLVE, P_ALIAS, P_CHECK, P_ELAB};
+pub use load::{read_program};
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::front::syntax::{Kind, Tree};
+use model::{new_program, is_library_path, is_prelude_path, space_of, dglobal, ftree};
+use scope::{gather, declare, scope_of, unit_order, find_cycle, no_at, error};
+use body::{module_items};
+
+// The program whose first module is the file `path`, the library read from
+// the directory `library`, its names resolved.
+pub fn load(path: &str, library: &str) -> Program / {std::host::FileRead} { resolve(read_program(path, library)) }
+
+// The names of a program of these files (`read_program`'s): resolved.
+pub fn resolve(files: Vec<File>) -> Program {
+    let mut p = new_program();
+    p.files = files;
+    if(p.files.len() > 0) { p.bare = bare(ftree(&p, 0)) } else { () };
+    gather(&mut p);
+    declare(&mut p);
+    // Every declaration by its name in the whole program, in each space.
+    let mut k = 0;
+    while({ k < p.decls.len() }) {
+        let key = clone(dglobal(&p, k)) + "#" + space_of(p.decls[k].kind).to_string().as_str();
+        if(HashMap::get(&p.by_global, &key).is_none()) { HashMap::insert(&mut p.by_global, key, k); () } else { () };
+        k = k + 1
+    };
+    // Each module's scope, and the names of the program's own items, in the
+    // order the compiler resolves them.
+    let order = unit_order(&p);
+    k = 0;
+    while({ k < order.len() }) {
+        let m = order[k];
+        scope_of(&mut p, m);
+        let file = p.modules[m].file;
+        if(m != 0 and { file != NO } and { not(p.files[file].library) }) { module_items(&mut p, m) } else { () };
+        k = k + 1
+    };
+    match(find_cycle(&p)) {
+        Some(msg) => let at = no_at(0); error(&mut p, &at, 0, 0, msg, P_RESOLVE),
+        None => ()
+    };
+    declared_twice(&mut p);
+    // (By file and place, for `refers_at`.)
+    Vec::sort_by(&mut p.refs, fn(a, b) { a.file < b.file or { a.file == b.file and { a.start < b.start } } });
+    p
+}
+
+// Does the first module say `#![no_std]` or `#![no_implicit_prelude]`.
+fn bare(t: &Tree) -> Bool {
+    let items = Tree::items(t);
+    let mut k = 0;
+    let mut found = false;
+    while({ k < items.len() }) {
+        let n = items[k];
+        if(Tree::kind(t, n) == Kind::Attr and { Tree::own_token(t, n, "!").is_some() }
+            and { Tree::own_token(t, n, "no_std").is_some() or { Tree::own_token(t, n, "no_implicit_prelude").is_some() } }) { found = true } else { () };
+        k = k + 1
+    };
+    found
+}
+
+// What is declared twice under one name in the whole program, said as the
+// compiler says it: a type alias (when aliases are written out), a type or
+// a trait (when declarations are checked), a function (once checked).
+fn declared_twice(p: &mut Program) {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut k = 0;
+    while({ k < p.decls.len() }) {
+        let kind = p.decls[k].kind;
+        let file = p.decls[k].file;
+        let what = if(kind == K_FN) { 1 } else { if(kind == K_TYPE) { if(alias(p, k)) { 2 } else { 3 } } else { if(kind == K_TRAIT) { 4 } else { 0 } } };
+        if(what != 0 and { file != NO }) {
+            let key = clone(dglobal(p, k)) + "#" + what.to_string().as_str();
+            match(HashMap::get(&seen, &key)) {
+                Some(_) =>
+                    let g = clone(dglobal(p, k));
+                    let (s, e) = (p.decls[k].start, p.decls[k].end);
+                    let at = no_at(file);
+                    if(what == 1) { error(p, &at, s, e, String::from("function `") + g.as_str() + "` is declared twice", P_ELAB) }
+                    else { if(what == 2) { error(p, &at, s, e, String::from("type alias `") + g.as_str() + "` is declared twice", P_ALIAS) }
+                    else { if(what == 3) { error(p, &at, s, e, String::from("type `") + g.as_str() + "` is declared twice", P_CHECK) }
+                    else { error(p, &at, s, e, String::from("trait `") + g.as_str() + "` is declared twice", P_CHECK) } } },
+                None => HashMap::insert(&mut seen, key, k); ()
+            }
+        } else { () };
+        k = k + 1
+    }
+}
+
+fn alias(p: &Program, d: usize) -> Bool {
+    let f = p.decls[d].file;
+    f != NO and { Tree::kind(ftree(p, f), p.decls[d].node) == Kind::TypeAlias }
+}
+
+// What the compiler says of the program's names, a line each, as it says
+// them: the first error of the first phase that has one; of the checker's,
+// each function's first, not of one that names a function refused, in the
+// order of their places (those of no place first).
+pub fn said(p: &Program) -> Vec<String> {
+    let mut out = Vec::new();
+    let phases = [P_LOAD, P_RESOLVE, P_ALIAS];
+    let mut done = false;
+    let mut q = 0;
+    while({ not(done) and { q < 3 } }) {
+        let mut k = 0;
+        while({ not(done) and { k < p.errors.len() } }) {
+            if(p.errors[k].phase == phases[q]) { Vec::push(&mut out, render(p, &p.errors[k])); done = true } else { () };
+            k = k + 1
+        };
+        q = q + 1
+    };
+    if(not(done)) {
+        let chosen = checked_errors(p);
+        if(chosen.len() > 0) {
+            // (Those of no place first, then by line and column.)
+            let mut keys: Vec<(usize, usize, usize)> = Vec::new();
+            let mut k = 0;
+            while({ k < chosen.len() }) {
+                let e = &p.errors[chosen[k]];
+                let (line, col) = if(e.stmt == NO) { (0, 0) } else { place_of(p, e.file, e.stmt) };
+                Vec::push(&mut keys, (line, col, chosen[k]));
+                k = k + 1
+            };
+            // (Kept in the order found among equals.)
+            let mut i = 1;
+            while({ i < keys.len() }) {
+                let mut j = i;
+                while({ j > 0 and { let (la, ca, _) = keys[j - 1]; let (lb, cb, _) = keys[j]; la > lb or { la == lb and { ca > cb } } } }) {
+                    let a = keys[j - 1];
+                    keys[j - 1] = keys[j];
+                    keys[j] = a;
+                    j = j - 1
+                };
+                i = i + 1
+            };
+            k = 0;
+            while({ k < keys.len() }) {
+                let (_, _, e) = keys[k];
+                let line = render(p, &p.errors[e]);
+                let mut again = false;
+                let mut j = 0;
+                while({ j < out.len() }) { if(out[j].as_str() == line.as_str()) { again = true } else { () }; j = j + 1 };
+                if(not(again)) { Vec::push(&mut out, line) } else { () };
+                k = k + 1
+            }
+        } else {
+            let mut k = 0;
+            while({ not(done) and { k < p.errors.len() } }) {
+                if(p.errors[k].phase == P_ELAB) { Vec::push(&mut out, render(p, &p.errors[k])); done = true } else { () };
+                k = k + 1
+            }
+        }
+    } else { () };
+    out
+}
+
+// The checker's errors the compiler says: those of no function, and each
+// function's first, unless it names one that is refused (or names one
+// that does, and so on: the functions are checked callees first).
+fn checked_errors(p: &Program) -> Vec<usize> {
+    let n = p.decls.len();
+    let mut first: Vec<usize> = Vec::new();
+    let mut callees: Vec<Vec<usize>> = Vec::new();
+    let mut k = 0;
+    while({ k < n }) { Vec::push(&mut first, NO); Vec::push(&mut callees, Vec::new()); k = k + 1 };
+    let mut out = Vec::new();
+    let mut any = false;
+    k = 0;
+    while({ k < p.errors.len() }) {
+        let e = &p.errors[k];
+        if(e.phase == P_CHECK) {
+            any = true;
+            if(e.body == NO) { Vec::push(&mut out, k) } else { if(first[e.body] == NO) { first[e.body] = k } else { () } }
+        } else { () };
+        k = k + 1
+    };
+    if(any) {
+        k = 0;
+        while({ k < p.calls.len() }) { let (a, b) = p.calls[k]; if(a != b) { Vec::push(&mut callees[a], b) } else { () }; k = k + 1 };
+        // (0 not seen, 1 being gone through, 2 checked and accepted, 3
+        // refused or not asked.)
+        let mut state: Vec<i64> = Vec::new();
+        k = 0;
+        while({ k < n }) { Vec::push(&mut state, 0); k = k + 1 };
+        k = 0;
+        while({ k < n }) {
+            if(state[k] == 0) { visit(k, &callees, &first, &mut state, &mut out) } else { () };
+            k = k + 1
+        }
+    } else { () };
+    out
+}
+
+fn visit(f: usize, callees: &Vec<Vec<usize>>, first: &Vec<usize>, state: &mut Vec<i64>, out: &mut Vec<usize>) {
+    state[f] = 1;
+    let mut failed = false;
+    let cs = &callees[f];
+    let mut k = 0;
+    while({ k < cs.len() }) {
+        let c = cs[k];
+        if(state[c] == 0) { visit(c, callees, first, state, out) } else { () };
+        if(state[c] == 3) { failed = true } else { () };
+        k = k + 1
+    };
+    if(failed) { state[f] = 3 } else {
+        if(first[f] != NO) { Vec::push(out, first[f]); state[f] = 3 } else { state[f] = 2 }
+    }
+}

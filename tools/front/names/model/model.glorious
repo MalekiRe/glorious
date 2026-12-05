@@ -1,0 +1,334 @@
+// What name resolution makes of a program: its files and their trees, its
+// modules, every declaration a name can mean, and every name written with
+// what it means (a declaration, a local binding, or nothing, with what is
+// wrong), as the compiler's resolver (`Glorious/Syntax/Modules.lean`) and
+// checker find them. Queried by place: what the name at a byte refers to
+// (`refers_at`), and every place that names it (`uses_of`).
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::front::syntax::{Tree, line_col};
+
+// What a declaration is, as the compiler tells them apart
+// (`Modules.Kind`): what a module can have under a name.
+pub const K_FN: i64 = 0;
+pub const K_CTOR: i64 = 1;
+pub const K_OP: i64 = 2;
+pub const K_CONST: i64 = 3;
+pub const K_METHOD: i64 = 4;
+pub const K_TYPE: i64 = 5;
+pub const K_EFFECT: i64 = 6;
+pub const K_TRAIT: i64 = 7;
+pub const K_MODULE: i64 = 8;
+// Not a module's: a field of a constructor with names, a function written
+// in a block (named only there).
+pub const K_FIELD: i64 = 9;
+pub const K_BLOCK_FN: i64 = 10;
+
+// Names of values, types, effects, traits and modules are told apart by
+// where they are written.
+pub const S_VALUE: i64 = 0;
+pub const S_TYPE: i64 = 1;
+pub const S_EFFECT: i64 = 2;
+pub const S_TRAIT: i64 = 3;
+pub const S_MODULE: i64 = 4;
+pub const S_NONE: i64 = 5;
+
+pub fn space_of(k: i64) -> i64 {
+    if(k == K_TYPE) { S_TYPE } else { if(k == K_EFFECT) { S_EFFECT } else { if(k == K_TRAIT) { S_TRAIT }
+    else { if(k == K_MODULE) { S_MODULE } else { if(k == K_FIELD or { k == K_BLOCK_FN }) { S_NONE } else { S_VALUE } } } } }
+}
+
+// Who can name a declaration: its module; that and the module it is
+// written in (`pub(super)`); anyone.
+pub const V_PRIV: i64 = 0;
+pub const V_PARENT: i64 = 1;
+pub const V_PUB: i64 = 2;
+
+// No place, no file, no declaration.
+pub const NO: usize = 1000000000000;
+
+// A file of the program: where it was read, the module it is (`[]` the
+// first; the prelude's texts are all the module `%prelude`), its tree, and
+// whether it is the library's (or the prelude's): those are read for what
+// they declare, not resolved. Of a root of the library read for a program
+// that needs some of its modules (`few`), those (`only`): its other `mod`s
+// are not read.
+pub struct File { pub path: String, pub module: Vec<String>, pub tree: Tree, pub library: Bool, pub only: Vec<String>, pub few: Bool }
+
+// A declaration: its name in its module (`Type::f` of a type's own
+// function, `Enum::C` of a constructor another of the module's has the
+// name of), its name in the whole program as the compiler writes it
+// (`a::b::name`; the first module's and the prelude's bare), what it is, its
+// module, who can name it, and where its name is written (`file`, bytes
+// `start..end`; `NO` for one the compiler writes itself) and the node that
+// declares it.
+pub struct Decl {
+    pub name: String,
+    pub global: String,
+    pub kind: i64,
+    pub home: usize,
+    pub vis: i64,
+    pub file: usize,
+    pub start: usize,
+    pub end: usize,
+    pub node: usize,
+    // Of a trait's function: its trait; of an operation: its effect; of a
+    // constructor: its type; of a field: its constructor.
+    pub owner: usize,
+    // Of a type's own function or value, or a constructor named with its
+    // type: the type's name and its own.
+    pub own_type: String,
+    pub own_name: String,
+    // Of a trait's function: written `const NAME: T;`.
+    pub constant: Bool,
+    // Of a module: which.
+    pub module: usize,
+    // Of a constructor: how many fields, their names if written with names,
+    // and whether one is not `pub`.
+    pub fields: Vec<String>,
+    pub field_count: usize,
+    pub sealed: Bool,
+    pub has_fields: Bool
+}
+
+// A name a module can write: what it means, who may name it as a name of
+// this module, and its rank, of two meanings the lower meant: what the
+// module declares or brings with `use` (0), what a `use ..::*` brings (1),
+// the prelude's (2), the library's prelude (3).
+pub struct Bound { pub name: String, pub decl: usize, pub shown: i64, pub rank: i64 }
+
+// An item, by its file and node.
+pub struct Item { pub file: usize, pub node: usize }
+impl Use<[0, *]> for Item {}
+
+// A module: its path (`[]` the first, `["%prelude"]` the prelude), where it
+// is written (a file's top, `node` 0, or a `mod name { .. }`), the module it
+// is written in, its declaration, whether it is not `pub`, its items, what
+// it declares, and what it can write (`scope`, settled once: `state` 0 not
+// yet, 1 being settled, 2 settled), by name in `named`.
+pub struct Module {
+    pub path: Vec<String>,
+    pub file: usize,
+    pub node: usize,
+    pub parent: usize,
+    pub decl: usize,
+    pub hidden: Bool,
+    pub items: Vec<Item>,
+    pub own: Vec<usize>,
+    pub scope: Vec<Bound>,
+    pub state: i64,
+    pub named: HashMap<String, Vec<usize>>
+}
+
+// What a name written means.
+pub enum Target { Declared(usize), Binding(usize) }
+
+// A binding of a body: a parameter, a pattern's name, a type parameter, a
+// label; where its name is written.
+pub struct Local { pub file: usize, pub start: usize, pub end: usize, pub name: String }
+
+// How a name is written: in code (`H_NAME`), as the name a declaration or
+// binding declares (`H_DECLARED`), in a `use` (`H_USE`); a method or field
+// after a dot, or a member of a type the type decides (`H_MEMBER`: what
+// it means is left to types, `what` none); not found (`H_UNKNOWN`, with
+// the error said).
+pub const H_NAME: i64 = 0;
+pub const H_DECLARED: i64 = 1;
+pub const H_USE: i64 = 2;
+pub const H_MEMBER: i64 = 3;
+pub const H_UNKNOWN: i64 = 4;
+
+pub const W_DECL: i64 = 0;
+pub const W_LOCAL: i64 = 1;
+pub const W_NONE: i64 = 2;
+
+// A name written: where, what it means (`what`, a declaration's or a
+// local's number in `index`), how it is written.
+pub struct Ref { pub file: usize, pub start: usize, pub end: usize, pub what: i64, pub index: usize, pub how: i64 }
+impl Use<[0, *]> for Ref {}
+
+// When the compiler says an error: while the program's modules are read
+// (`P_LOAD`), while names are resolved (`P_RESOLVE`), once aliases are
+// written out (`P_ALIAS`), while it is checked (`P_CHECK`), once checked
+// (`P_ELAB`). The compiler stops at the first phase that finds one, and
+// says the first of each but the checker's, which says all it found.
+pub const P_LOAD: i64 = 0;
+pub const P_RESOLVE: i64 = 1;
+pub const P_ALIAS: i64 = 2;
+pub const P_CHECK: i64 = 3;
+pub const P_ELAB: i64 = 4;
+
+// An error about names: the name's place, the place of the statement it is
+// in (`stmt`, a byte of the file, `NO` where the compiler says none), the
+// function it is in as the compiler says it (`in `f`: `, or nothing),
+// what is wrong, and when it is found. `body` is the declaration of the
+// function whose check finds it (`NO` for none): an error the checker finds
+// is said of the first of a function's, and not of one that names a
+// function it refused.
+pub struct NameError {
+    pub file: usize,
+    pub start: usize,
+    pub end: usize,
+    pub stmt: usize,
+    pub within: String,
+    pub message: String,
+    pub phase: i64,
+    pub body: usize
+}
+
+// The whole of it. `oracle`: for each module, the declarations its items
+// name as the compiler keeps them (by the last name of each path in an
+// expression, a type or a pattern; see `tools/oracle/Names.lean`).
+pub struct Program {
+    pub files: Vec<File>,
+    pub modules: Vec<Module>,
+    pub decls: Vec<Decl>,
+    pub refs: Vec<Ref>,
+    pub locals: Vec<Local>,
+    pub errors: Vec<NameError>,
+    pub oracle: Vec<(usize, usize)>,
+    // `#![no_std]` or `#![no_implicit_prelude]`: the prelude's names only
+    // where a module brings them.
+    pub bare: Bool,
+    // The modules whose scopes are being settled, and which module names
+    // something of which.
+    pub busy: Vec<usize>,
+    pub edges: Vec<(usize, usize)>,
+    // Every declaration by its name in the whole program: what the checker
+    // finds a name the resolver left as written by.
+    pub by_global: HashMap<String, usize>,
+    // Which function's body names which (by declaration), for what the
+    // checker says of a function that names one it refused.
+    pub calls: Vec<(usize, usize)>,
+    // The first module.
+    pub root: usize
+}
+
+// The parts of a program by number, borrowed: what a statement names after
+// computing something else is borrowed so, not as a field of an element.
+pub fn mpath(p: &Program, m: usize) -> &Vec<String> { &p.modules[m].path }
+pub fn mown(p: &Program, m: usize) -> &Vec<usize> { &p.modules[m].own }
+pub fn mscope(p: &Program, m: usize) -> &Vec<Bound> { &p.modules[m].scope }
+pub fn dname(p: &Program, d: usize) -> &String { &p.decls[d].name }
+pub fn dglobal(p: &Program, d: usize) -> &String { &p.decls[d].global }
+pub fn ftree(p: &Program, f: usize) -> &Tree { &p.files[f].tree }
+pub fn bound_at(p: &Program, m: usize, k: usize) -> &Bound { let s = &p.modules[m].scope; &s[k] }
+pub fn bound_name(p: &Program, m: usize, k: usize) -> &String { let s = &p.modules[m].scope; &s[k].name }
+pub fn item_at(p: &Program, m: usize, i: usize) -> Item { let s = &p.modules[m].items; s[i] }
+
+pub fn new_program() -> Program {
+    Program {
+        files: Vec::new(), modules: Vec::new(), decls: Vec::new(), refs: Vec::new(), locals: Vec::new(),
+        errors: Vec::new(), oracle: Vec::new(), bare: false, busy: Vec::new(), edges: Vec::new(),
+        by_global: HashMap::new(), calls: Vec::new(), root: NO
+    }
+}
+
+// The module as one string, `a::b`.
+pub fn key_of(path: &Vec<String>) -> String {
+    let mut out = String::new();
+    let mut k = 0;
+    while({ k < path.len() }) { if(k > 0) { out.push_str("::") } else { () }; out.push_str(path[k].as_str()); k = k + 1 };
+    out
+}
+
+// How a module is written in what the compiler says.
+pub fn show_path(path: &Vec<String>) -> String {
+    if(path.len() == 0) { String::from("the first module") }
+    else { if(path.len() == 1 and { path[0].as_str() == "%prelude" }) { String::from("the prelude") }
+    else { String::from("module `") + key_of(path).as_str() + "`" } }
+}
+
+pub fn same_path(a: &Vec<String>, b: &Vec<String>) -> Bool {
+    if(a.len() != b.len()) { false } else {
+        let mut k = 0;
+        let mut same = true;
+        while({ same and { k < a.len() } }) { if(a[k].as_str() != b[k].as_str()) { same = false } else { () }; k = k + 1 };
+        same
+    }
+}
+
+// Is `a` the start of `b`.
+pub fn is_prefix(a: &Vec<String>, b: &Vec<String>) -> Bool {
+    if(a.len() > b.len()) { false } else {
+        let mut k = 0;
+        let mut same = true;
+        while({ same and { k < a.len() } }) { if(a[k].as_str() != b[k].as_str()) { same = false } else { () }; k = k + 1 };
+        same
+    }
+}
+
+pub fn copy_path(a: &Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < a.len() }) { Vec::push(&mut out, clone(&a[k])); k = k + 1 };
+    out
+}
+
+pub fn is_prelude_path(a: &Vec<String>) -> Bool { a.len() > 0 and { a[0].as_str() == "%prelude" } }
+pub fn is_library_path(a: &Vec<String>) -> Bool {
+    a.len() > 0 and { let h = a[0].as_str(); h == "std" or { h == "core" } or { h == "alloc" } }
+}
+
+// The line and column of a byte of a file, as the compiler says them.
+pub fn place_of(p: &Program, file: usize, at: usize) -> (usize, usize) {
+    line_col(p.files[file].tree.text.as_str(), at)
+}
+
+// An error as the compiler says it: `line:col: in `f`: message`.
+pub fn render(p: &Program, e: &NameError) -> String {
+    let mut out = String::new();
+    if(e.stmt != NO) {
+        let (line, col) = place_of(p, e.file, e.stmt);
+        out.push_str(line.to_string().as_str());
+        out.push_str(":");
+        out.push_str(col.to_string().as_str());
+        out.push_str(": ")
+    } else { () };
+    out.push_str(e.within.as_str());
+    out.push_str(e.message.as_str());
+    out
+}
+
+// What the name at byte `at` of `file` refers to, if a name is there and
+// it means something.
+pub fn refers_at(p: &Program, file: usize, at: usize) -> Option<Target> {
+    // (`refs` is in the order of files and places: the last that starts at
+    // or before `at`.)
+    let mut lo = 0;
+    let mut hi = p.refs.len();
+    while({ lo < hi }) {
+        let mid = (lo + hi) / 2;
+        let r = p.refs[mid];
+        if(r.file < file or { r.file == file and { r.start <= at } }) { lo = mid + 1 } else { hi = mid }
+    };
+    if(lo == 0) { None } else {
+        let r = p.refs[lo - 1];
+        if(r.file == file and { r.start <= at } and { at < r.end }) {
+            if(r.what == W_DECL) { Some(Declared(r.index)) } else { if(r.what == W_LOCAL) { Some(Binding(r.index)) } else { None } }
+        } else { None }
+    }
+}
+
+// Every place that names what `t` is (its declaration's or binding's own
+// name among them): the numbers of those names in `refs`.
+pub fn uses_of(p: &Program, t: Target) -> Vec<usize> {
+    let (what, index) = match(t) { Declared(d) => (W_DECL, d), Binding(l) => (W_LOCAL, l) };
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < p.refs.len() }) {
+        let r = p.refs[k];
+        if(r.what == what and { r.index == index }) { Vec::push(&mut out, k) } else { () };
+        k = k + 1
+    };
+    out
+}
+
+// The file read from `path`, if it is one of the program's.
+pub fn file_of(p: &Program, path: &str) -> Option<usize> {
+    let mut k = 0;
+    let mut found = None;
+    while({ found.is_none() and { k < p.files.len() } }) { if(p.files[k].path.as_str() == path) { found = Some(k) } else { () }; k = k + 1 };
+    found
+}
