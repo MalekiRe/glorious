@@ -333,7 +333,17 @@ pub fn expr(p: &Program, b: &mut Body, n: usize) -> usize {
     if(k == Kind::Literal) { lit(b, n) }
     else { if(k == Kind::NameExpr or { k == Kind::QualifiedExpr }) {
         let (mk, v) = meaning(p, b, n);
-        if(mk == X_LIT) { lit(b, n) } else { push_ex(b, mk, v, 0, 0, n) }
+        let f = if(mk == X_LIT) { lit(b, n) } else { push_ex(b, mk, v, 0, 0, n) };
+        // (`<T as Tr>::f(a)`: a call, its arguments its own.)
+        match(if(k == Kind::QualifiedExpr) { Tree::child(tree(p, b), n, Kind::ArgList) } else { None }) {
+            Some(al) =>
+                let inner = Tree::children(tree(p, b), al);
+                let mut args = Vec::new();
+                let mut j = 0;
+                while({ j < Vec::len(&inner) }) { if(is_expr(kind_of(p, b, inner[j]))) { let x = arg(p, b, inner[j]); Vec::push(&mut args, x) } else { () }; j = j + 1 };
+                call(b, f, &args, n),
+            None => f
+        }
     }
     else { if(k == Kind::ParenExpr or { k == Kind::SpreadExpr }) {
         let es = exprs_in(p, b, n);

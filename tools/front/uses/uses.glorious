@@ -24,10 +24,10 @@ use crate::front::types::model::{NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_RIG
 use crate::front::types::declare::{Cx, new_cx, collect_impls, fn_sig, method_sig, impl_fn_sig, ctor_info, type_children, path_decl, decl_at, last_name_token};
 use crate::front::types::infer::{check_fn};
 use crate::front::types::{module_prefix, impl_fn_name};
-use body::{Body, read_body, read_value, set_receiver, set_compare, runs, binders, local_name, X_REF, X_PLACE, X_REFP, X_LOCAL, X_DEREF, X_CLOSURE, X_HANDLE, X_CALL, X_TAIL, X_TUPLE, X_SCOPE, X_PROJ, X_REBORROW, X_FIELD, X_GLOBAL, X_LABEL};
-use body::{S_LET, S_LETMUT, S_EXPR, S_ASSIGN, P_VAR, P_CTOR, P_WILD};
+use body::{Body, read_body, read_value, set_receiver, set_compare, runs, binders, local_name, X_REF, X_PLACE, X_REFP, X_LOCAL, X_DEREF, X_CLOSURE, X_HANDLE, X_CALL, X_TAIL, X_TUPLE, X_SCOPE, X_PROJ, X_REBORROW, X_FIELD, X_GLOBAL, X_LABEL, X_LIT, X_MARK, M_INDEX};
+use body::{S_LET, S_LETMUT, S_EXPR, S_ASSIGN, S_DEFER, P_VAR, P_CTOR, P_WILD};
 use count::{Ops, uses_stmts, uses_expr};
-use paths::{Lib, Ax, path_uses, used_first, mentions};
+use paths::{Lib, Ax, path_uses, path_uses_handed, used_first, mentions};
 use borrows::{check_borrows};
 
 // A fact found: where (a file and the byte of the statement it is of), and
@@ -57,14 +57,24 @@ pub struct Ux {
     pub ops: Ops,
     // The operations declared `[1, 1]`: resumed, each of their resumptions.
     pub exact: Vec<usize>,
-    pub order: usize
+    pub order: usize,
+    // Of each generic function of the program's own, by declaration: the
+    // types it is generic in (their names) that it may leave unused, and
+    // that it may use more than once.
+    pub leaves: HashMap<usize, Vec<usize>>,
+    pub twice: HashMap<usize, Vec<usize>>,
+    // What the function being read lets go of that has to be used: said
+    // after what it uses more than once (stage 1's `checkDrops`, after
+    // `checkDups`).
+    pub late: Vec<UErr>
 }
 
 // ---------------------------------------------------------------- what types say
 
 fn new_ux(p: &Program, cx: &mut Cx) -> Ux {
     let mut ux = Ux { facts: Vec::new(), errors: Vec::new(), spans: Vec::new(), notes: Vec::new(), drops: Vec::new(), any_number: Vec::new(),
-                      once: Vec::new(), must: Vec::new(), ctors: HashMap::new(), ops: Ops { back: Vec::new() }, exact: Vec::new(), order: 0 };
+                      once: Vec::new(), must: Vec::new(), ctors: HashMap::new(), ops: Ops { back: Vec::new() }, exact: Vec::new(), order: 0,
+                      leaves: HashMap::new(), twice: HashMap::new(), late: Vec::new() };
     let mut d = 0;
     while({ d < p.decls.len() }) {
         let k = p.decls[d].kind;
@@ -455,6 +465,10 @@ fn refuse(ux: &mut Ux, file: usize, stmt: usize, name: &str, message: String) {
     let order = ux.order;
     Vec::push(&mut ux.errors, UErr { file: file, stmt: stmt, within: String::from("in `") + name + "`: ", message: message, order: order })
 }
+fn refuse_late(ux: &mut Ux, file: usize, stmt: usize, name: &str, message: String) {
+    let order = ux.order;
+    Vec::push(&mut ux.late, UErr { file: file, stmt: stmt, within: String::from("in `") + name + "`: ", message: message, order: order })
+}
 
 // Each clause's statement: where what its names are found to do is said
 // (the statement the callable or handler is written in).
@@ -516,7 +530,10 @@ fn resumptions(b: &Body, ux: &Ux, out: &mut Vec<usize>, exact: &mut Vec<usize>) 
 
 // A binding whose uses are counted: its local, where what is found of it
 // is said (`NONE`: of the function, no place), the statements after it.
-pub struct Binding { pub x: usize, pub stmt: usize, pub start: usize, pub len: usize, pub is_let: Bool, pub mutable: Bool }
+// `kept`: a `let mut` that keeps its value till its block ends (gives it
+// away nowhere).
+// `plain`: bound by a name alone, not a pattern of a `let`.
+pub struct Binding { pub x: usize, pub stmt: usize, pub start: usize, pub len: usize, pub is_let: Bool, pub mutable: Bool, pub kept: Bool, pub plain: Bool }
 impl Use<[0, *]> for Binding {}
 
 // The expressions a body reaches from its own clause: not those read for a
@@ -733,6 +750,324 @@ fn mentioned(b: &Body, x: usize, start: usize, len: usize) -> Bool {
     ms.contains(&x)
 }
 
+// Is a field of `x` (`x.name`) written anywhere in the body?
+fn field_mentioned(p: &Program, b: &Body, x: usize, name: &str) -> Bool {
+    let t = ftree(p, b.file);
+    let mut found = false;
+    let mut k = 0;
+    while({ not(found) and { k < b.ex.len() } }) {
+        let n = b.ex[k];
+        if((n.k == X_FIELD or { n.k == X_PROJ }) and { let m = b.ex[n.a]; (m.k == X_LOCAL or { m.k == X_PLACE }) and { m.a == x } }) {
+            found = if(n.k == X_PROJ) { let idx = n.b.to_string(); idx.as_str() == name } else {
+                let own = Tree::own_tokens(t, n.node);
+                own.len() > 0 and { Tree::token_text(t, own[own.len() - 1]) == name }
+            }
+        } else { () };
+        k = k + 1
+    };
+    found
+}
+
+// Of a value built only by constructors and tuples of names and literals,
+// how often it names `x` (stage 1's `builtOf`); `NONE` where it is not
+// built so.
+fn refill_count(p: &Program, b: &Body, x: usize, e: usize) -> usize {
+    let n = b.ex[e];
+    if(n.k == X_LOCAL) { if(n.a == x) { 1 } else { 0 } }
+    else { if(n.k == X_LIT) { 0 }
+    else { if(n.k == X_TUPLE or { n.k == X_CALL and { b.ex[n.a].k == X_GLOBAL } and { p.decls[b.ex[n.a].a].kind == K_CTOR } }) {
+        let mut total = 0;
+        let mut i = 0;
+        while({ total != NONE and { i < n.c } }) {
+            let c = refill_count(p, b, x, b.list[n.b + i]);
+            total = if(c == NONE) { NONE } else { total + c };
+            i = i + 1
+        };
+        total
+    } else { NONE } } }
+}
+
+// Is a literal written in an expression, outside a callable?
+fn has_lit(b: &Body, e: usize) -> Bool {
+    let n = b.ex[e];
+    if(n.k == X_LIT) { true }
+    else { if(n.k == X_CALL or { n.k == X_TUPLE }) {
+        let mut any = false;
+        let mut i = 0;
+        while({ not(any) and { i < n.c } }) { any = has_lit(b, b.list[n.b + i]); i = i + 1 };
+        any
+    } else { false } }
+}
+
+// Does a type hold one the function is generic in (stage 1's `hasParam`).
+fn has_param(cx: &Cx, t: usize, depth: usize) -> Bool {
+    let (_, x) = chase(cx, t);
+    let n = cx.s.nodes[x];
+    if(depth > 16) { false }
+    else { if(n.k == T_RIGID or { n.k == T_PARAM }) { true }
+    else { if(n.k == T_REF) { has_param(cx, kid(&cx.s, x, 0), depth + 1) }
+    else { if(n.k == T_TUPLE or { n.k == T_CON } or { n.k == T_FN }) {
+        let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
+        let mut any = false;
+        let mut i = 0;
+        while({ not(any) and { i < count } }) { any = has_param(cx, cx.s.kids[n.a + i], depth + 1); i = i + 1 };
+        any
+    } else { false } } } }
+}
+
+// ---------------------------------------------------------------- how a name is used
+
+// Is `x` taken by a callable a `let` of these statements keeps (`let f =
+// { eat(x) }`, in a tuple too): the callable has it then.
+fn kept_by_callable(b: &Body, x: usize, start: usize, len: usize) -> Bool {
+    let mut found = false;
+    let mut i = 0;
+    while({ not(found) and { i < len } }) {
+        let st = b.st[b.list[start + i]];
+        if(st.k == S_LET or { st.k == S_LETMUT }) { found = callable_takes(b, x, st.b) } else { () };
+        i = i + 1
+    };
+    found
+}
+fn callable_takes(b: &Body, x: usize, e: usize) -> Bool {
+    let n = b.ex[e];
+    if(n.k == X_CLOSURE) { let mut ms = Vec::new(); mentions(b, e, &mut ms); ms.contains(&x) }
+    else { if(n.k == X_TUPLE) {
+        let mut any = false;
+        let mut i = 0;
+        while({ not(any) and { i < n.c } }) { any = callable_takes(b, x, b.list[n.b + i]); i = i + 1 };
+        any
+    } else { false } }
+}
+
+// The variable a place is of (stage 1's `placeRoot`): `x`, `x.f`, `x.0`;
+// `NONE` for none.
+fn root_of(b: &Body, e: usize) -> usize {
+    let n = b.ex[e];
+    if(n.k == X_LOCAL or { n.k == X_PLACE }) { n.a }
+    else { if(n.k == X_FIELD or { n.k == X_PROJ }) { root_of(b, n.a) } else { NONE } }
+}
+
+// How statements use the name `x` (stage 1's `NameUse`,
+// `Flat.nameUseStmts`), into `acc`: 0 borrowed, 1 changed or borrowed
+// `&mut`, 2 a field of it borrowed, 3 its value used where it is, 4 its
+// value used in a callable, 5 a part of it read where it is. `mode`: 0
+// every use, 1 none in a cleanup (`defer`), 2 only those in one.
+fn use_stmts(b: &Body, x: usize, start: usize, len: usize, inside: Bool, mode: i64, in_defer: Bool, acc: &mut Vec<Bool>) {
+    let mut i = 0;
+    while({ i < len }) { use_stmt(b, x, b.list[start + i], inside, mode, in_defer, acc); i = i + 1 }
+}
+fn use_stmt(b: &Body, x: usize, s: usize, inside: Bool, mode: i64, in_defer: Bool, acc: &mut Vec<Bool>) {
+    let st = b.st[s];
+    if(st.k == S_LET or { st.k == S_LETMUT }) { use_expr(b, x, st.b, inside, mode, in_defer, acc) }
+    else { if(st.k == S_DEFER) { if(mode != 1) { use_expr(b, x, st.a, inside, mode, true, acc) } else { () } }
+    else { if(st.k == S_ASSIGN) {
+        if(root_of(b, st.a) == x) { used(acc, 1, mode, in_defer) } else { use_expr(b, x, st.a, inside, mode, in_defer, acc) };
+        use_expr(b, x, st.b, inside, mode, in_defer, acc)
+    } else { use_expr(b, x, st.a, inside, mode, in_defer, acc) } } }
+}
+fn used(acc: &mut Vec<Bool>, i: usize, mode: i64, in_defer: Bool) { if(mode != 2 or { in_defer }) { acc[i] = true } else { () } }
+fn use_expr(b: &Body, x: usize, e: usize, inside: Bool, mode: i64, in_defer: Bool, acc: &mut Vec<Bool>) {
+    let n = b.ex[e];
+    if(n.k == X_LOCAL) { if(n.a == x) { used(acc, if(inside) { 4 } else { 3 }, mode, in_defer) } else { () } }
+    else { if(n.k == X_REF) { if(n.a == x) { used(acc, if(n.b == 1) { 1 } else { 0 }, mode, in_defer) } else { () } }
+    else { if(n.k == X_REFP and { root_of(b, n.a) == x }) {
+        if(b.ex[n.a].k == X_PLACE or { b.ex[n.a].k == X_LOCAL }) { used(acc, if(n.b == 1) { 1 } else { 0 }, mode, in_defer) }
+        else { used(acc, 2, mode, in_defer); if(n.b == 1) { used(acc, 1, mode, in_defer) } else { () } }
+    }
+    else { if((n.k == X_FIELD or { n.k == X_PROJ }) and { root_of(b, n.a) == x }) { used(acc, 5, mode, in_defer) }
+    else { if(n.k == X_FIELD or { n.k == X_PROJ } or { n.k == X_REFP } or { n.k == X_DEREF } or { n.k == X_REBORROW }) { use_expr(b, x, n.a, inside, mode, in_defer, acc) }
+    else { if(n.k == X_CALL or { n.k == X_TAIL } or { n.k == X_TUPLE }) {
+        if(n.k != X_TUPLE) { use_expr(b, x, n.a, inside, mode, in_defer, acc) } else { () };
+        let mut i = 0;
+        while({ i < n.c }) { use_expr(b, x, b.list[n.b + i], inside, mode, in_defer, acc); i = i + 1 }
+    } else { if(n.k == X_CLOSURE or { n.k == X_HANDLE }) {
+        if(n.k == X_HANDLE) { use_expr(b, x, n.a, inside, mode, in_defer, acc) } else { () };
+        let mut i = 0;
+        while({ i < n.c }) { let cl = b.cl[b.list[n.b + i]]; use_stmts(b, x, cl.sa, cl.sn, true, mode, in_defer, acc); i = i + 1 }
+    } else { if(n.k == X_SCOPE) { use_stmts(b, x, n.b, n.c, inside, mode, in_defer, acc) }
+    else { () } } } } } } } }
+}
+fn name_use(b: &Body, x: usize, start: usize, len: usize, mode: i64) -> Vec<Bool> {
+    let mut acc = Vec::new();
+    let mut i = 0;
+    while({ i < 6 }) { Vec::push(&mut acc, false); i = i + 1 };
+    use_stmts(b, x, start, len, false, mode, false, &mut acc);
+    acc
+}
+
+// Is `x` borrowed, or a part of it read, once its value has been used
+// (stage 1's `borrowAfterValue`)? Of statements, from `seen` (its value
+// used before): `acc[0]` its value used by their end, `acc[1]` found.
+fn after_stmts(p: &Program, b: &Body, x: usize, start: usize, len: usize, acc: &mut Vec<Bool>) {
+    let mut i = 0;
+    while({ i < len }) {
+        let st = b.st[b.list[start + i]];
+        if(st.k == S_LET or { st.k == S_LETMUT }) { after_expr(p, b, x, st.b, acc) }
+        else { if(st.k == S_DEFER) { let seen = acc[0]; after_expr(p, b, x, st.a, acc); acc[0] = seen }
+        else { if(st.k == S_ASSIGN) {
+            if(root_of(b, st.a) == x) { after_expr(p, b, x, st.b, acc); if(acc[0]) { acc[1] = true } else { () } }
+            else { after_expr(p, b, x, st.b, acc); after_expr(p, b, x, st.a, acc) }
+        } else { after_expr(p, b, x, st.a, acc) } } };
+        i = i + 1
+    }
+}
+fn global_named(p: &Program, b: &Body, e: usize, name: &str) -> Bool {
+    let n = b.ex[e];
+    n.k == X_GLOBAL and { p.decls[n.a].name.as_str() == name }
+}
+fn after_expr(p: &Program, b: &Body, x: usize, e: usize, acc: &mut Vec<Bool>) {
+    let n = b.ex[e];
+    // (`if(c) { a } else { d }`: `a` and `d` each from what was seen once
+    // `c` was.)
+    let branches = n.k == X_CALL and { n.c == 2 } and { global_named(p, b, n.a, "else") }
+        and { let i = b.ex[b.list[n.b]]; i.k == X_CALL and { i.c == 2 } and { global_named(p, b, i.a, "if") } };
+    if(branches) {
+        let i = b.ex[b.list[n.b]];
+        after_expr(p, b, x, b.list[i.b], acc);
+        let seen = acc[0];
+        after_expr(p, b, x, b.list[i.b + 1], acc);
+        let s1 = acc[0];
+        acc[0] = seen;
+        after_expr(p, b, x, b.list[n.b + 1], acc);
+        acc[0] = acc[0] or { s1 }
+    }
+    else { if(n.k == X_LOCAL) { if(n.a == x) { acc[0] = true } else { () } }
+    else { if(n.k == X_REF) { if(n.a == x and { acc[0] }) { acc[1] = true } else { () } }
+    else { if(n.k == X_REFP and { root_of(b, n.a) == x }) {
+        // (A dot call's receiver borrowed: its value read, as stage 1 reads
+        // `x.f()`.)
+        if(n.b == 2 and { b.ex[n.a].k == X_PLACE }) { acc[0] = true } else { if(acc[0]) { acc[1] = true } else { () } }
+    }
+    else { if((n.k == X_FIELD or { n.k == X_PROJ }) and { root_of(b, n.a) == x }) { if(acc[0]) { acc[1] = true } else { () } }
+    else { if(n.k == X_FIELD or { n.k == X_PROJ } or { n.k == X_REFP } or { n.k == X_DEREF } or { n.k == X_REBORROW }) { after_expr(p, b, x, n.a, acc) }
+    else { if(n.k == X_CALL or { n.k == X_TAIL } or { n.k == X_TUPLE }) {
+        if(n.k != X_TUPLE) { after_expr(p, b, x, n.a, acc) } else { () };
+        let mut i = 0;
+        while({ i < n.c }) { after_expr(p, b, x, b.list[n.b + i], acc); i = i + 1 }
+    } else { if(n.k == X_CLOSURE) {
+        let seen = acc[0];
+        let mut i = 0;
+        while({ i < n.c }) { let cl = b.cl[b.list[n.b + i]]; acc[0] = seen; after_stmts(p, b, x, cl.sa, cl.sn, acc); i = i + 1 };
+        let mut u = Vec::new();
+        let mut j = 0;
+        while({ j < 6 }) { Vec::push(&mut u, false); j = j + 1 };
+        use_expr(b, x, e, false, 0, false, &mut u);
+        acc[0] = seen or { u[4] }
+    } else { if(n.k == X_HANDLE) {
+        after_expr(p, b, x, n.a, acc);
+        let mut u = Vec::new();
+        let mut j = 0;
+        while({ j < 6 }) { Vec::push(&mut u, false); j = j + 1 };
+        let mut i = 0;
+        while({ i < n.c }) { let cl = b.cl[b.list[n.b + i]]; use_stmts(b, x, cl.sa, cl.sn, true, 0, false, &mut u); i = i + 1 };
+        acc[0] = acc[0] or { u[3] } or { u[4] };
+        if(u[0] or { u[1] } or { u[2] } or { u[5] }) { acc[1] = true } else { () }
+    } else { if(n.k == X_SCOPE) { after_stmts(p, b, x, n.b, n.c, acc) }
+    else { () } } } } } } } } } }
+}
+
+// Is the value `x` holds used as it is, with no borrow of `x` and nothing
+// written to it after (stage 1's `givenAway`), in the statements after it?
+fn given_away(p: &Program, b: &Body, x: usize, start: usize, len: usize) -> Bool {
+    let late = name_use(b, x, start, len, 2);
+    let early = name_use(b, x, start, len, 1);
+    if((late[0] or { late[1] } or { late[2] } or { late[5] }) and { early[3] or { early[4] } }) { false } else {
+        let u = name_use(b, x, start, len, 0);
+        let mut acc = Vec::new();
+        Vec::push(&mut acc, false);
+        Vec::push(&mut acc, false);
+        after_stmts(p, b, x, start, len, &mut acc);
+        (u[3] or { u[4] }) and { not(acc[1]) }
+    }
+}
+
+// Each expression's statement's place, into `out`: not into the callables
+// and blocks written in it, whose statements are their own.
+fn place_exprs(b: &Body, e: usize, at: usize, out: &mut HashMap<usize, usize>) {
+    HashMap::insert(out, e, at);
+    let n = b.ex[e];
+    if(n.k == X_CALL or { n.k == X_TAIL } or { n.k == X_TUPLE }) {
+        if(n.k != X_TUPLE) { place_exprs(b, n.a, at, out) } else { () };
+        let mut i = 0;
+        while({ i < n.c }) { place_exprs(b, b.list[n.b + i], at, out); i = i + 1 }
+    } else { if(n.k == X_HANDLE) { place_exprs(b, n.a, at, out) }
+    else { if(n.k == X_FIELD or { n.k == X_PROJ } or { n.k == X_REFP } or { n.k == X_DEREF } or { n.k == X_REBORROW }) { place_exprs(b, n.a, at, out) }
+    else { () } } }
+}
+
+// The parts of `x`'s value read where the body reaches, `x.f`, `x.0`: each
+// part's number (of `names` by name) and the expression; and whether `x` is
+// used another way too (stage 1's `usedWhole`), borrowed a part of it too.
+fn parts_read(p: &Program, b: &Body, live: &Vec<Bool>, x: usize, names: Vec<String>) -> (Vec<(usize, usize)>, Bool) {
+    let t = ftree(p, b.file);
+    let mut base = Vec::new();
+    let mut k = 0;
+    while({ k < b.ex.len() }) { Vec::push(&mut base, false); k = k + 1 };
+    let mut reads = Vec::new();
+    let mut whole = false;
+    k = 0;
+    while({ k < b.ex.len() }) {
+        let n = b.ex[k];
+        if(live[k] and { n.k == X_FIELD or { n.k == X_PROJ } } and { b.ex[n.a].k == X_LOCAL } and { b.ex[n.a].a == x }) {
+            base[n.a] = true;
+            let idx = if(n.k == X_PROJ) { n.b } else {
+                let own = Tree::own_tokens(t, n.node);
+                let mut found = NONE;
+                if(own.len() > 0) {
+                    let fname = Tree::token_text(t, own[own.len() - 1]);
+                    let mut j = 0;
+                    while({ j < names.len() }) { if(names[j].as_str() == fname) { found = j } else { () }; j = j + 1 }
+                } else { () };
+                found
+            };
+            if(idx == NONE) { whole = true } else { Vec::push(&mut reads, (idx, k)) }
+        } else { () };
+        k = k + 1
+    };
+    k = 0;
+    while({ k < b.ex.len() }) {
+        let n = b.ex[k];
+        if(live[k] and { n.a == x } and { (n.k == X_LOCAL and { not(base[k]) }) or { n.k == X_REF } or { n.k == X_PLACE } }) { whole = true } else { () };
+        k = k + 1
+    };
+    (reads, whole)
+}
+
+// The fields' names of a type of one constructor, written with names.
+fn field_names(p: &Program, cx: &Cx, ux: &Ux, t: usize) -> Vec<String> {
+    let (_, x) = chase(cx, t);
+    let n = cx.s.nodes[x];
+    if(n.k != T_CON) { Vec::new() } else {
+        let decl = cx.s.heads[n.h].decl;
+        let cs = match(HashMap::get(&ux.ctors, &decl)) { Some(v) => clone(v), None => Vec::new() };
+        if(decl != NONE and { cs.len() == 1 }) { clone(&p.decls[cs[0]].fields) } else { Vec::new() }
+    }
+}
+
+// The types of the parts of a tuple, or of a type of one constructor.
+fn field_types(p: &Program, cx: &mut Cx, ux: &Ux, t: usize) -> Vec<usize> {
+    let (_, x) = chase(cx, t);
+    let n = cx.s.nodes[x];
+    if(n.k == T_TUPLE) { parts(&cx.s, x) }
+    else { if(n.k == T_CON) {
+        let decl = cx.s.heads[n.h].decl;
+        let cs = match(HashMap::get(&ux.ctors, &decl)) { Some(v) => clone(v), None => Vec::new() };
+        if(decl != NONE and { cs.len() == 1 }) {
+            let args = parts(&cx.s, x);
+            let ci = ctor_info(p, cx, cs[0]);
+            let fs0 = subst(&mut cx.s, ci.fields, &args);
+            parts(&cx.s, find(&cx.s, fs0))
+        } else { Vec::new() }
+    } else { Vec::new() } }
+}
+
+// Is a part of this type copied where it is read, taking nothing out of
+// what holds it: known, not used at most once, no `drop`, not a callable.
+fn copied_plain(p: &Program, cx: &mut Cx, ux: &Ux, t: usize) -> Bool {
+    not(open_in(cx, t, true, 0)) and { not(is_fn(cx, t)) } and { first_of(p, cx, ux, t, 1).len() == 0 } and { first_of(p, cx, ux, t, 3).len() == 0 }
+}
+
 // What is found of one function (body `bi` of `lib`), its types just
 // found (`cx`'s, of its body); `quiet_fn`: it performs nothing.
 fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi: usize, name: &str, quiet_fn: Bool) {
@@ -779,7 +1114,7 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
         j = 0;
         while({ j < Vec::len(&xs) }) {
             let x = xs[j];
-            Vec::push(&mut binds, Binding { x: x, stmt: at, start: cl.sa, len: cl.sn, is_let: false, mutable: false });
+            Vec::push(&mut binds, Binding { x: x, stmt: at, start: cl.sa, len: cl.sn, is_let: false, mutable: false, kept: false, plain: true });
             let shown = local_name(p, b, x);
             let xt = local_ty(cx, x);
             // (Not of a name its statements mention at all, borrowed too,
@@ -814,6 +1149,39 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
         };
         r0 = r0 + 1
     };
+    // (Of each expression of a statement, but those of the callables and
+    // blocks in it: the statement's place.)
+    let mut stmt_at: HashMap<usize, usize> = HashMap::new();
+    let rs1 = runs(b);
+    k = 0;
+    while({ k < Vec::len(&rs1) }) {
+        let (sa, sn) = rs1[k];
+        let mut i = 0;
+        while({ i < sn }) {
+            let st = b.st[b.list[sa + i]];
+            let (s0, _) = Tree::span(t, st.node);
+            if(st.k == S_LET or { st.k == S_LETMUT }) { place_exprs(b, st.b, s0, &mut stmt_at) }
+            else { if(st.k == S_ASSIGN) { place_exprs(b, st.a, s0, &mut stmt_at); place_exprs(b, st.b, s0, &mut stmt_at) } else { place_exprs(b, st.a, s0, &mut stmt_at) } };
+            i = i + 1
+        };
+        k = k + 1
+    };
+    // (The locals borrowed, as a place, where the body reaches.)
+    // (Not what an element is read of, `x[i]`, read through a borrow.)
+    let mut indexed = Vec::new();
+    k = 0;
+    while({ k < b.ex.len() }) {
+        let e = b.ex[k];
+        if(e.k == X_CALL and { e.c > 0 } and { b.ex[e.a].k == X_MARK } and { b.ex[e.a].a == M_INDEX }) { Vec::push(&mut indexed, b.list[e.b]) } else { () };
+        k = k + 1
+    };
+    let mut borrowed = Vec::new();
+    k = 0;
+    while({ k < b.ex.len() }) {
+        let e = b.ex[k];
+        if(live[k] and { e.k == X_REF or { e.k == X_PLACE and { not(indexed.contains(&k)) } } } and { not(borrowed.contains(&e.a)) }) { Vec::push(&mut borrowed, e.a) } else { () };
+        k = k + 1
+    };
     // (Each name a `let` binds, by its local: the statement.)
     let mut let_of: HashMap<usize, usize> = HashMap::new();
     let rs = runs(b);
@@ -830,14 +1198,16 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
             let parted = st.k == S_LETMUT and { HashMap::get(&split, &st.a).is_some() };
             if(is_let and { parted }) {
                 // (Each field's variable that nothing reads is let go where
-                // its block ends.)
+                // its block ends. One that nothing mentions holds a literal
+                // nothing decides: its own variable's, stage 1 reads it so.)
                 let (names, values) = match(HashMap::get(&split, &st.a)) { Some(v) => clone(v), None => (Vec::new(), Vec::new()) };
                 let shown = local_name(p, b, st.a);
                 let mut q = 0;
                 while({ q < names.len() }) {
                     let vnode = b.ex[values[q]].node;
                     let ft = match(index_of(&tys, &vnode)) { Some(x) => x, None => NONE };
-                    if(not(field_read(p, b, st.a, names[q].as_str(), sa + i + 1, sn - i - 1)) and { drop_site(p, cx, ux, ft) }) {
+                    let open_lit = has_lit(b, values[q]) and { not(field_mentioned(p, b, st.a, names[q].as_str())) };
+                    if(not(field_read(p, b, st.a, names[q].as_str(), sa + i + 1, sn - i - 1)) and { drop_site(p, cx, ux, ft) or { open_lit } }) {
                         note(ux, file, s0, String::from("drop ") + at.as_str() + " name " + shown.as_str() + "." + names[q].as_str())
                     } else { () };
                     q = q + 1
@@ -851,7 +1221,10 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
                 let mut j = 0;
                 while({ j < Vec::len(&xs) }) {
                     let x = xs[j];
-                    Vec::push(&mut binds, Binding { x: x, stmt: s0, start: sa + i + 1, len: sn - i - 1, is_let: true, mutable: st.k == S_LETMUT });
+                    // (A variable whose value is not given away keeps it:
+                    // it lets go of it where its block ends.)
+                    let kept = st.k == S_LETMUT and { not(given_away(p, b, x, sa + i + 1, sn - i - 1)) };
+                    Vec::push(&mut binds, Binding { x: x, stmt: s0, start: sa + i + 1, len: sn - i - 1, is_let: true, mutable: st.k == S_LETMUT, kept: kept, plain: plain });
                     let shown = local_name(p, b, x);
                     if(not(shown.as_str().starts_with("%"))) {
                         let n = uses_stmts(b, &ux.ops, x, sa + i + 1, sn - i - 1);
@@ -863,11 +1236,40 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
                         } else { () };
                         if(st.k == S_LET) { HashMap::insert(&mut let_of, x, s0); () } else { () };
                         let xt = local_ty(cx, x);
-                        // What nothing then uses is let go where the block ends.
-                        if(n == 0 and { drop_site(p, cx, ux, xt) }) {
-                            let kind = if(plain) { "name " } else { "let " };
-                            note(ux, file, s0, String::from("drop ") + at.as_str() + " " + kind + shown.as_str())
-                        } else { () };
+                        // What nothing then mentions is let go where the
+                        // block ends; and what is only borrowed, kept in a
+                        // variable (stage 1's `placedLets`). A variable lets go
+                        // of what it holds then, unless it gives it away:
+                        // then where no path does, with a flag (`given`).
+                        // (Of a type only a literal leaves open, only where
+                        // nothing uses it: when stage 1 decides the literal is
+                        // not followed here, `Cx.open_lits`.)
+                        let firm = { let mut v = Vec::new(); destroys_any(p, cx, ux, xt, &mut v) } or { has_param(cx, xt, 0) };
+                        if(st.k == S_LETMUT) {
+                            if(kept) {
+                                if(drop_site(p, cx, ux, xt) and { n == 0 or { firm } }) { note(ux, file, s0, String::from("drop ") + at.as_str() + " name " + shown.as_str()) } else { () };
+                                let must = first_of(p, cx, ux, xt, 2);
+                                let finalised = i + 1 < sn and { b.st[b.list[sa + i + 1]].k == S_DEFER };
+                                if(must.len() > 0 and { not(finalised) }) {
+                                    refuse_late(ux, file, s0, name, String::from("the mutable variable `") + shown.as_str() + "` lets go of what it holds when its block ends (a `defer` straight after it can take that out with `replace`), but a `" + must.as_str() + "` has to be used")
+                                } else { () }
+                            } else {
+                                // (Not of one a callable takes: the callable has it.)
+                                let inside = kept_by_callable(b, x, sa + i + 1, sn - i - 1);
+                                let somewhere_not = firm and { not(inside) } and { not(used_first(lib, ax, bi, x, sa + i + 1, sn - i - 1)) } and { match(path_uses_handed(lib, ax, bi, x, sa + i + 1, sn - i - 1)) { Some(m) => m == 0, None => true } };
+                                if(somewhere_not and { drop_site(p, cx, ux, xt) }) { note(ux, file, s0, String::from("drop ") + at.as_str() + " given " + shown.as_str()) } else { () }
+                            }
+                        } else {
+                            let only_borrowed = mentioned(b, x, sa + i + 1, sn - i - 1) and { borrowed.contains(&x) } and { not(is_ref(cx, xt)) } and {
+                                let u = name_use(b, x, sa + i + 1, sn - i - 1, 0);
+                                not(u[3] or { u[4] } or { u[5] })
+                            };
+                            let unmentioned = not(mentioned(b, x, sa + i + 1, sn - i - 1));
+                            if((unmentioned or { only_borrowed }) and { drop_site(p, cx, ux, xt) }) {
+                                let kind = if(plain or { only_borrowed }) { "name " } else { "let " };
+                                note(ux, file, s0, String::from("drop ") + at.as_str() + " " + kind + shown.as_str())
+                            } else { () }
+                        };
                         let mut text = shown + ": used " + (if(n == 0) { "nowhere" } else { if(n == 1) { "once" } else { "more than once" } });
                         if(n > 0 and { not(needs_destroying(p, cx, ux, xt)) }) { text.push_str(", copied") } else { () };
                         if(x < p.locals.len()) {
@@ -889,8 +1291,16 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
             if(st.k == S_ASSIGN) {
                 let target = b.ex[st.a];
                 let tt = match(index_of(&tys, &target.node)) { Some(x) => x, None => if(target.k == X_PLACE) { local_ty(cx, target.a) } else { NONE } };
-                let refill = target.k == X_PLACE and { uses_expr(b, &ux.ops, target.a, st.b) > 0 };
-                if((target.k == X_PLACE or { target.k == X_DEREF }) and { not(refill) } and { drop_site(p, cx, ux, tt) }) {
+                // (Not where the value is built of what the variable holds,
+                // which it takes out and puts back, `x = C(x, 1)` (stage 1's
+                // `markRefills`); nor where that was given away before and
+                // the variable holds nothing (`markMovedRefills`). A field
+                // or an element written lets go of what was there.)
+                let refill = target.k == X_PLACE and { refill_count(p, b, target.a, st.b) == 1 };
+                let moved = target.k == X_PLACE and { needs_destroying(p, cx, ux, tt) } and { let u = name_use(b, target.a, sa, i, 0); u[3] or { u[4] } };
+                let indexed = target.k == X_CALL and { b.ex[target.a].k == X_MARK } and { b.ex[target.a].a == M_INDEX };
+                let written = target.k == X_PLACE or { target.k == X_DEREF } or { target.k == X_FIELD } or { target.k == X_PROJ } or { indexed };
+                if(written and { not(refill) } and { not(moved) } and { drop_site(p, cx, ux, tt) }) {
                     note(ux, file, s0, String::from("drop ") + at.as_str() + " assign _")
                 } else { () }
             } else { () };
@@ -938,6 +1348,70 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
         if(not(shown.as_str().starts_with("%"))) {
             let xt = local_ty(cx, x);
             let n = uses_stmts(b, &ux.ops, x, bd.start, bd.len);
+            // (Where it is bound: its `let`, or a parameter's where its
+            // clause's statements start.)
+            let site = if(bd.is_let) { bd.stmt } else { if(bd.len > 0) { let (s0, _) = Tree::span(t, b.st[b.list[bd.start]].node); s0 } else { NONE } };
+            // Parts of its value read, `x.f`: where it is used no other way,
+            // each part is a value of its own, and those never read are let
+            // go where it is bound (stage 1's `checkUsesOf`, `apart`).
+            let (reads, whole) = parts_read(p, b, &live, x, field_names(p, cx, ux, xt));
+            let fts = field_types(p, cx, ux, xt);
+            let apart = reads.len() > 0 and { not(whole) };
+            if(apart) {
+                let mut taken = Vec::new();
+                let mut q = 0;
+                while({ q < Vec::len(&reads) }) { let (idx, _) = reads[q]; Vec::push(&mut taken, idx); q = q + 1 };
+                let (_, first_at) = reads[0];
+                let first_stmt = match(index_of(&stmt_at, &first_at)) { Some(s) => s, None => bd.stmt };
+                // (A value with a `drop` of its own whose parts read are
+                // copied stays whole, destroyed where its block ends.)
+                let (_, xr) = chase(cx, xt);
+                let own_drop = cx.s.nodes[xr].k == T_CON and { let hd = cx.s.heads[cx.s.nodes[xr].h].decl; hd != NONE and { ux.drops.contains(&hd) } };
+                let mut plain = true;
+                q = 0;
+                while({ q < Vec::len(&taken) }) { if(taken[q] >= fts.len() or { not(copied_plain(p, cx, ux, fts[taken[q]])) }) { plain = false } else { () }; q = q + 1 };
+                if(own_drop and { plain }) {
+                    if(site != NONE and { drop_site(p, cx, ux, xt) }) {
+                        let kind = if(bd.plain) { " name " } else { " let " };
+                        note(ux, file, site, String::from("drop ") + place_text(p, file, site).as_str() + kind + shown.as_str())
+                    } else { () }
+                } else {
+                    let mut i = 0;
+                    while({ i < fts.len() }) {
+                        if(not(taken.contains(&i))) {
+                            let m = first_of(p, cx, ux, fts[i], 2);
+                            if(m.len() > 0) { refuse_late(ux, file, first_stmt, name, String::from("taking one field of a value lets go of the rest, but a `") + m.as_str() + "` has to be used") } else { () };
+                            if(site != NONE and { drop_site(p, cx, ux, fts[i]) }) {
+                                note(ux, file, site, String::from("drop ") + place_text(p, file, site).as_str() + " part." + i.to_string().as_str() + " " + shown.as_str())
+                            } else { () }
+                        } else { () };
+                        i = i + 1
+                    }
+                }
+            } else { if(reads.len() > 0) {
+                // Used as a whole too: each part read lets go of the rest,
+                // but where each is copied.
+                let mut copied = true;
+                let mut q = 0;
+                while({ q < Vec::len(&reads) }) { let (idx, _) = reads[q]; if(idx >= fts.len() or { not(copied_plain(p, cx, ux, fts[idx])) }) { copied = false } else { () }; q = q + 1 };
+                if(not(copied)) {
+                    q = 0;
+                    while({ q < Vec::len(&reads) }) {
+                        let (idx, e) = reads[q];
+                        let at = match(index_of(&stmt_at, &e)) { Some(s) => s, None => bd.stmt };
+                        let mut i = 0;
+                        while({ i < fts.len() }) {
+                            if(i != idx) {
+                                let m = first_of(p, cx, ux, fts[i], 2);
+                                if(m.len() > 0) { refuse_late(ux, file, at, name, String::from("taking one field of a value lets go of the rest, but a `") + m.as_str() + "` has to be used") } else { () }
+                            } else { () };
+                            i = i + 1
+                        };
+                        q = q + 1
+                    }
+                } else { () }
+            } else { () } };
+            if(not(apart)) {
             // (A callable written that holds what is used once.)
             let held = res.contains(&x) or { match(index_of(&made, &x)) {
                 Some(e) =>
@@ -963,13 +1437,33 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
                 let m = first_of(p, cx, ux, xt, 2);
                 if(m.len() > 0) { String::from("a `") + m.as_str() + "`" } else { m }
             };
-            if(must.len() > 0) {
+            // A value with a `drop` to run, or of a type the function is
+            // generic in, used on one path and not on another: kept in a
+            // variable with a flag, which destroys it where it was not used
+            // (stage 1's `flagPlace`): at its `let`, or a parameter's where
+            // its clause's statements start.
+            let free = open_in(cx, xt, true, 0);
+            let dropped = not(free) and { first_of(p, cx, ux, xt, 3).len() > 0 };
+            let generic = free and { has_param(cx, xt, 0) } and { not(is_ref(cx, xt)) } and { not(is_fn(cx, xt)) };
+            if(not(bd.mutable) and { must.len() == 0 } and { dropped or { generic } } and { n > 0 } and { bd.len > 0 }
+                and { not(kept_by_callable(b, x, bd.start, bd.len)) }
+                and { not(used_first(lib, ax, bi, x, bd.start, bd.len)) } and { match(path_uses_handed(lib, ax, bi, x, bd.start, bd.len)) { Some(m) => m == 0, None => false } }) {
+                let place = if(bd.is_let) { bd.stmt } else { let (s0, _) = Tree::span(t, b.st[b.list[bd.start]].node); s0 };
+                note(ux, file, place, String::from("drop ") + place_text(p, file, place).as_str() + " given " + shown.as_str())
+            } else { () };
+            if(must.len() > 0 and { not(bd.kept) }) {
                 let unused = n == 0 or { not(used_first(lib, ax, bi, x, bd.start, bd.len)) and { match(path_uses(lib, ax, bi, x, bd.start, bd.len, true)) { Some(m) => m == 0, None => true } } };
-                if(unused) { refuse(ux, file, bd.stmt, name, String::from("`") + shown.as_str() + "` is not used on every path, but " + must.as_str() + " has to be used") } else { () }
+                if(unused) { refuse_late(ux, file, bd.stmt, name, String::from("`") + shown.as_str() + "` is not used on every path, but " + must.as_str() + " has to be used") } else { () }
+            } else { () }
             } else { () }
         } else { () };
         k = k + 1
     };
+    // What a generic function it calls may leave unused, or use more than
+    // once, at the types it is called at (stage 1's `instantiate`).
+    check_calls(p, cx, ux, b, &tys, &res, &res_exact, name);
+    let mut late = replace(&mut ux.late, Vec::new());
+    while({ late.len() > 0 }) { match(Vec::remove(&mut late, 0)) { Ok(e) => Vec::push(&mut ux.errors, e), Err(_) => () } };
     // Its borrows.
     let (at, said) = check_borrows(p, cx, b);
     if(said.len() > 0) { refuse(ux, file, at, name, said) } else { () }
@@ -1030,6 +1524,171 @@ fn resolve_readings(p: &Program, cx: &mut Cx, ux: &Ux, b: &mut Body) {
         } else { () };
         k = k + 1
     }
+}
+
+// Of generic function `d` (body `bi`, its locals' types `cx.locals`):
+// each type it is generic in that a name of it holds and some path leaves
+// unused, and each that a name holds and a path uses more than once
+// (stage 1's `Scheme.drops`, `Scheme.dups`).
+fn scheme_of(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi: usize, d: usize, quiet_fn: Bool) {
+    let b = &lib.bodies[bi];
+    let mut sure_done = false;
+    let mut leaves = Vec::new();
+    let mut twice = Vec::new();
+    // (Each name: its local and the statements after it.)
+    let mut names: Vec<(usize, usize, usize)> = Vec::new();
+    let mut c = 0;
+    while({ c < b.cl.len() }) {
+        let cl = b.cl[c];
+        let mut xs = Vec::new();
+        let mut j = 0;
+        while({ j < cl.pn }) { binders(b, b.list[cl.pa + j], &mut xs); j = j + 1 };
+        j = 0;
+        while({ j < Vec::len(&xs) }) { Vec::push(&mut names, (xs[j], cl.sa, cl.sn)); j = j + 1 };
+        c = c + 1
+    };
+    let rs = runs(b);
+    let mut r = 0;
+    while({ r < Vec::len(&rs) }) {
+        let (sa, sn) = rs[r];
+        let mut i = 0;
+        while({ i < sn }) {
+            let st = b.st[b.list[sa + i]];
+            let mut xs = Vec::new();
+            if(st.k == S_LET) { binders(b, st.a, &mut xs) } else { if(st.k == S_LETMUT and { st.a != NONE }) { Vec::push(&mut xs, st.a) } else { () } };
+            let mut j = 0;
+            while({ j < Vec::len(&xs) }) { Vec::push(&mut names, (xs[j], sa + i + 1, sn - i - 1)); j = j + 1 };
+            i = i + 1
+        };
+        r = r + 1
+    };
+    let mut q = 0;
+    while({ q < Vec::len(&names) }) {
+        let (x, start, len) = names[q];
+        let t = local_ty(cx, x);
+        if(t != NONE) {
+            let (_, rt) = chase(cx, t);
+            let n = cx.s.nodes[rt];
+            if(n.k == T_RIGID) {
+                let id = n.h;
+                if(not(sure_done)) {
+                    // (The calls that come back, for the fewest uses.)
+                    let live = reached(b);
+                    ax.sure = HashMap::new();
+                    ax.sure_body = bi;
+                    let mut e = 0;
+                    while({ e < b.ex.len() }) {
+                        let xe = b.ex[e];
+                        if(live[e] and { xe.k == X_CALL or { xe.k == X_TAIL } } and { comes_back(p, cx, b, e, quiet_fn) }) { HashMap::insert(&mut ax.sure, e, 1); () } else { () };
+                        e = e + 1
+                    };
+                    sure_done = true
+                } else { () };
+                let uses = uses_stmts(b, &ux.ops, x, start, len);
+                let unused = uses == 0 or { not(used_first(lib, ax, bi, x, start, len)) and { match(path_uses(lib, ax, bi, x, start, len, true)) { Some(m) => m == 0, None => true } } };
+                if(unused and { not(leaves.contains(&id)) }) { Vec::push(&mut leaves, id) } else { () };
+                let more = uses >= 2 and { match(path_uses(lib, ax, bi, x, start, len, false)) { Some(m) => m >= 2, None => true } };
+                if(more and { not(twice.contains(&id)) }) { Vec::push(&mut twice, id) } else { () }
+            } else { () }
+        } else { () };
+        q = q + 1
+    };
+    if(leaves.len() > 0) { HashMap::insert(&mut ux.leaves, d, leaves); () } else { () };
+    if(twice.len() > 0) { HashMap::insert(&mut ux.twice, d, twice); () } else { () }
+}
+
+// Each call in body `b` of a function whose scheme says it may leave
+// unused, or use more than once, what it is given of a type it is generic
+// in: refused where it is given what has to be used, or can be used only
+// once (stage 1's `checkDrops`, `checkDups`, said as `instantiate` says).
+fn check_calls(p: &Program, cx: &mut Cx, ux: &mut Ux, b: &Body, tys: &HashMap<usize, usize>, res: &Vec<usize>, res_exact: &Vec<usize>, name: &str) {
+    let t = ftree(p, b.file);
+    let rs = runs(b);
+    let mut r = 0;
+    while({ r < Vec::len(&rs) }) {
+        let (sa, sn) = rs[r];
+        let mut i = 0;
+        while({ i < sn }) {
+            let st = b.st[b.list[sa + i]];
+            let (s0, _) = Tree::span(t, st.node);
+            let mut calls = Vec::new();
+            if(st.k == S_LET or { st.k == S_LETMUT }) { calls_in(b, st.b, &mut calls) }
+            else { if(st.k == S_ASSIGN) { calls_in(b, st.b, &mut calls) } else { calls_in(b, st.a, &mut calls) } };
+            let mut j = 0;
+            while({ j < Vec::len(&calls) }) {
+                let n = b.ex[calls[j]];
+                let d = b.ex[n.a].a;
+                let leaves = match(HashMap::get(&ux.leaves, &d)) { Some(v) => clone(v), None => Vec::new() };
+                let twice = match(HashMap::get(&ux.twice, &d)) { Some(v) => clone(v), None => Vec::new() };
+                if((leaves.len() > 0 or { twice.len() > 0 }) and { p.decls[d].kind == K_FN }) {
+                    let sig = fn_sig(p, cx, d);
+                    let fx = find(&cx.s, sig.ty);
+                    if(cx.s.nodes[fx].k == T_FN) {
+                        let ps = crate::front::types::model::fn_params(&cx.s, fx);
+                        let f = clone(&p.decls[d].global);
+                        let mut a = 0;
+                        while({ a < ps.len() and { a < n.c } }) {
+                            let arg = b.list[n.b + a];
+                            let ax0 = b.ex[arg];
+                            let at = match(index_of(tys, &ax0.node)) { Some(x) => x, None => NONE };
+                            let mut found = Vec::new();
+                            if(at != NONE) { instances(cx, ps[a], at, &mut found, 0) } else { () };
+                            let direct = cx.s.nodes[find(&cx.s, ps[a])].k == T_PARAM;
+                            let mut q = 0;
+                            while({ q < Vec::len(&found) }) {
+                                let (pk, inst) = found[q];
+                                let id = if(pk < sig.glen) { cx.gparams[sig.gstart + pk].name } else { NONE };
+                                if(leaves.contains(&id)) {
+                                    let m = first_of(p, cx, ux, inst, 2);
+                                    let must = if(direct and { ax0.k == X_LOCAL } and { res_exact.contains(&ax0.a) }) { String::from("a resumption of an operation declared `[1, 1]`") }
+                                        else { if(m.len() > 0) { String::from("a `") + m.as_str() + "`" } else { m } };
+                                    if(must.len() > 0) { refuse_late(ux, b.file, s0, name, String::from("`") + f.as_str() + "` may leave what it is given unused, but " + must.as_str() + " has to be used") } else { () }
+                                } else { () };
+                                if(twice.contains(&id)) {
+                                    let held = direct and { ax0.k == X_LOCAL } and { res.contains(&ax0.a) };
+                                    let why = once_said(p, cx, ux, inst, held);
+                                    if(why.len() > 0) { refuse(ux, b.file, s0, name, String::from("`") + f.as_str() + "` may use what it is given more than once, but " + why.as_str()) } else { () }
+                                } else { () };
+                                q = q + 1
+                            };
+                            a = a + 1
+                        }
+                    } else { () }
+                } else { () };
+                j = j + 1
+            };
+            i = i + 1
+        };
+        r = r + 1
+    }
+}
+
+// The calls of a declared function in an expression, but those of the
+// callables written in it (their statements are runs of their own).
+fn calls_in(b: &Body, e: usize, out: &mut Vec<usize>) {
+    let n = b.ex[e];
+    if(n.k == X_CALL or { n.k == X_TAIL } or { n.k == X_TUPLE }) {
+        if(n.k != X_TUPLE) { if(b.ex[n.a].k == X_GLOBAL) { Vec::push(out, e) } else { calls_in(b, n.a, out) } } else { () };
+        let mut i = 0;
+        while({ i < n.c }) { calls_in(b, b.list[n.b + i], out); i = i + 1 }
+    } else { if(n.k == X_HANDLE) { calls_in(b, n.a, out) }
+    else { if(n.k == X_FIELD or { n.k == X_PROJ } or { n.k == X_REFP } or { n.k == X_DEREF } or { n.k == X_REBORROW }) { calls_in(b, n.a, out) }
+    else { () } } }
+}
+
+// What each parameter of a signature (`T_PARAM`) is at a type it is called
+// at: (its number, the type), where the two are alike around it.
+fn instances(cx: &Cx, pt: usize, at: usize, out: &mut Vec<(usize, usize)>, depth: usize) {
+    let px = find(&cx.s, pt);
+    let pn = cx.s.nodes[px];
+    let (_, ax) = chase(cx, at);
+    let an = cx.s.nodes[ax];
+    if(depth > 16) { () }
+    else { if(pn.k == T_PARAM) { Vec::push(out, (pn.h, ax)) }
+    else { if((pn.k == T_TUPLE or { pn.k == T_CON } or { pn.k == T_REF }) and { an.k == pn.k } and { an.n == pn.n }) {
+        let mut i = 0;
+        while({ i < pn.n }) { instances(cx, cx.s.kids[pn.a + i], cx.s.kids[an.a + i], out, depth + 1); i = i + 1 }
+    } else { () } } }
 }
 
 // What is found of a program whose names are resolved: each of its own
@@ -1138,6 +1797,18 @@ pub fn check_uses(p: &Program) -> Ux {
         k = k + 1
     };
     let mut ax = new_ax(p, &ux);
+    // (Of each generic function of the program's own, what it may leave
+    // unused, or use more than once, of the types it is generic in.)
+    k = 0;
+    while({ k < Vec::len(&own_body) }) {
+        if(own_impl[k] == NONE) {
+            cx.locals = replace(&mut saved_locals[k], HashMap::new());
+            cx.file = lib.bodies[own_body[k]].file;
+            scheme_of(p, &mut cx, &mut ux, &lib, &mut ax, own_body[k], own_decl[k], quiet_fns[k]);
+            saved_locals[k] = replace(&mut cx.locals, HashMap::new())
+        } else { () };
+        k = k + 1
+    };
     k = 0;
     while({ k < Vec::len(&own_body) }) {
         cx.locals = replace(&mut saved_locals[k], HashMap::new());
@@ -1152,7 +1823,7 @@ pub fn check_uses(p: &Program) -> Ux {
 }
 
 fn new_ax(p: &Program, ux: &Ux) -> Ax {
-    let mut ax = Ax { vals: Vec::new(), vl: Vec::new(), cells: Vec::new(), fuel: 0, failed: false, lower: false,
+    let mut ax = Ax { vals: Vec::new(), vl: Vec::new(), cells: Vec::new(), fuel: 0, failed: false, lower: false, handed: false,
                       back: clone(&ux.ops.back), exact: clone(&ux.exact), ops_all: HashMap::new(), ctors_all: HashMap::new(),
                       quiet: HashMap::new(), sure: HashMap::new(), sure_body: NONE };
     let mut d = 0;

@@ -1073,11 +1073,15 @@ pub fn method_sig(p: &Program, cx: &mut Cx, d: usize) -> Sig {
                 Vec::push(&mut outer, gp);
                 k = k + 1
             };
+            // (A constant, `const N: T`: a signature of no function, of
+            // `Self` and the trait's parameters.)
             let i = if(Tree::kind(ftree(p, file), node) == Kind::TraitConst) {
                 let ty = type_child(ftree(p, file), node);
                 let x = if(ty == NONE) { fresh(&mut cx.s) } else { resolve_type(p, cx, &g, ty) };
                 let (gs1, bs1) = (cx.gparams.len(), cx.bounds.len());
-                Vec::push(&mut cx.sigs, Sig { ty: x, gstart: gs1, glen: 0, bstart: bs1, blen: 0, ok: true, self_ty: NONE });
+                k = 0;
+                while({ k < outer.len() }) { Vec::push(&mut cx.gparams, outer[k]); k = k + 1 };
+                Vec::push(&mut cx.sigs, Sig { ty: x, gstart: gs1, glen: outer.len(), bstart: bs1, blen: 0, ok: true, self_ty: self_ty });
                 cx.sigs.len() - 1
             } else { read_sig(p, cx, file, node, &g, &outer) };
             HashMap::insert(&mut cx.sig_of, d, i);
