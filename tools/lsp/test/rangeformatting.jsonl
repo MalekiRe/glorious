@@ -1,0 +1,17 @@
+# Formatting a range: the items it touches. Part of a line in an item that
+# needs it; the second item, its lines after characters of two UTF-16
+# units each; a document formatted already (no edits); between items (no
+# edits); the item with a syntax error (kept: no edits); the item after it.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/needs.glorious","languageId":"glorious","version":1,"text":"// Needs formatting.\nfn add(a:i64,b:i64)->i64{a+b}\n\n\n\nfn main() -> i64 {\n    let t = \"😀😀\";   let n=add(1,2);\n  n\n}\n"}}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/done.glorious","languageId":"glorious","version":1,"text":"// Formatted already.\nfn add(a: i64, b: i64) -> i64 { a + b }\n\nfn main() -> i64 {\n    let t = \"😀😀\";\n    let n = add(1, 2);\n    n\n}\n"}}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/bad.glorious","languageId":"glorious","version":1,"text":"fn f()->i64{1}\nfn g()->i64{ let = 1;  1 }\nfn h()->i64{2}\n\nfn main() -> i64 { f() }\n"}}}
+{"jsonrpc":"2.0","id":2,"method":"textDocument/rangeFormatting","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/needs.glorious"},"range":{"start":{"line":1,"character":3},"end":{"line":1,"character":8}},"options":{"tabSize":4,"insertSpaces":true}}}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/rangeFormatting","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/needs.glorious"},"range":{"start":{"line":6,"character":20},"end":{"line":7,"character":1}},"options":{"tabSize":4,"insertSpaces":true}}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/rangeFormatting","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/done.glorious"},"range":{"start":{"line":0,"character":0},"end":{"line":8,"character":0}},"options":{"tabSize":4,"insertSpaces":true}}}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/rangeFormatting","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/needs.glorious"},"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},"options":{"tabSize":4,"insertSpaces":true}}}
+{"jsonrpc":"2.0","id":6,"method":"textDocument/rangeFormatting","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/bad.glorious"},"range":{"start":{"line":1,"character":2},"end":{"line":1,"character":4}},"options":{"tabSize":4,"insertSpaces":true}}}
+{"jsonrpc":"2.0","id":7,"method":"textDocument/rangeFormatting","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/bad.glorious"},"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":3}},"options":{"tabSize":4,"insertSpaces":true}}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

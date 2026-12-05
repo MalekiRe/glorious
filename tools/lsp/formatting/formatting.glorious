@@ -1,0 +1,56 @@
+// Formatting, of a whole document or of the items a range touches, by the
+// formatter (`tools/fmt/format`, in the style `docs/style.md` describes;
+// its width and indentation its own, the client's options not read). The
+// answer is one edit: the bytes that changed, from the first that differs
+// to the last (whole characters), with what to write there; none where
+// nothing changes. An item with a syntax error is kept as it is written.
+
+use std::vec::{Vec};
+use std::json::{Json};
+use crate::format::{format, format_range};
+use crate::source::{Source, text, range, byte_at};
+use crate::rpc::{member};
+
+fn continues(b: &[u8], i: usize) -> Bool { i < b.len() and { int(b[i]) >= 128 } and { int(b[i]) < 192 } }
+
+// The edits that make the bytes `from..to` of the source `new`.
+fn edits(s: &Source, from: usize, to: usize, new: &str) -> Json {
+    let old = text(s).as_bytes();
+    let fresh = new.as_bytes();
+    let n = to - from;
+    // (What is the same at the start, and at the end, left as it is.)
+    let mut head = 0;
+    while({ head < n and { head < fresh.len() } and { old[from + head] == fresh[head] } }) { head = head + 1 };
+    while({ head > 0 and { continues(old, from + head) or { continues(fresh, head) } } }) { head = head - 1 };
+    let room = if(n < fresh.len()) { n - head } else { fresh.len() - head };
+    let mut back = 0;
+    while({ back < room and { old[to - back - 1] == fresh[fresh.len() - back - 1] } }) { back = back + 1 };
+    while({ back > 0 and { continues(fresh, fresh.len() - back) } }) { back = back - 1 };
+    if(head == n and { head == fresh.len() }) { Json::Array(Vec::new()) } else {
+        let edit = Json::Object(Vec::from_array([
+            member("range", range(s, from + head, to - back)),
+            member("newText", Json::from_str(new.slice(head, fresh.len() - back)))
+        ]));
+        Json::Array(Vec::from_array([edit]))
+    }
+}
+
+// The edits that format a document, or why the formatter refuses it.
+pub fn formatting(s: &Source) -> Result<Json, String> {
+    match(format(String::from(text(s)))) {
+        Ok(done) => Ok(edits(s, 0, text(s).len(), done.as_str())),
+        Err(why) => Err(why)
+    }
+}
+
+// The edits that format the items a range (`{"start", "end"}`) touches.
+pub fn range_formatting(s: &Source, r: &Json) -> Result<Json, String> {
+    let at = fn(name: &str) { match(Json::get(r, name)) { Some(p) => byte_at(s, p), None => 0 } };
+    let from = at("start");
+    let to = at("end");
+    match(format_range(String::from(text(s)), from, if(to < from) { from } else { to })) {
+        Ok(Some((a, b, done))) => Ok(edits(s, a, b, done.as_str())),
+        Ok(None) => Ok(Json::Array(Vec::new())),
+        Err(why) => Err(why)
+    }
+}

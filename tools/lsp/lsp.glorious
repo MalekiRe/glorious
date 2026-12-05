@@ -7,8 +7,9 @@
 // document's text, written beside it so that its modules are found, and
 // what it refuses is published in their place (`diag`). Semantic tokens,
 // document symbols, folding ranges, selection ranges and document
-// highlights come from the tree alone. Positions are in UTF-16 code units,
-// as the protocol has them by default.
+// highlights come from the tree alone; formatting from the formatter
+// (`tools/fmt/format`, here through the link `format`). Positions are in
+// UTF-16 code units, as the protocol has them by default.
 
 pub mod front;
 pub mod text;
@@ -20,6 +21,8 @@ pub mod symbols;
 pub mod folding;
 pub mod selection;
 pub mod highlight;
+pub mod format;
+pub mod formatting;
 
 use std::vec::{Vec};
 use std::json::{Json};
@@ -72,7 +75,9 @@ fn capabilities() -> Json {
         member("documentSymbolProvider", Json::Bool(true)),
         member("foldingRangeProvider", Json::Bool(true)),
         member("selectionRangeProvider", Json::Bool(true)),
-        member("documentHighlightProvider", Json::Bool(true))
+        member("documentHighlightProvider", Json::Bool(true)),
+        member("documentFormattingProvider", Json::Bool(true)),
+        member("documentRangeFormattingProvider", Json::Bool(true))
     ]))
 }
 
@@ -216,6 +221,29 @@ fn is_about_document(method: &str) -> Bool {
         or { method == "textDocument/selectionRange" } or { method == "textDocument/documentHighlight" }
 }
 
+// A formatting request: its edits; where the formatter refuses the
+// document, none, and why logged.
+fn format_document(s: &Server, method: &str, params: Option<&Json>) -> Reply / {Console} {
+    match(requested(s, params)) {
+        Err(why) => Reply::Fail(rpc::invalid_params(), why),
+        Ok(k) =>
+            let src = &Vec::index(&s.docs, k).src;
+            let done = if(method == "textDocument/formatting") { Some(formatting::formatting(src)) } else {
+                match(match(params) { Some(p) => Json::get(p, "range"), None => None }) {
+                    Some(r) => Some(formatting::range_formatting(src, r)),
+                    None => None
+                }
+            };
+            match(done) {
+                None => fail(rpc::invalid_params(), "rangeFormatting with no range"),
+                Some(Ok(edits)) => Reply::Answer(edits),
+                Some(Err(why)) =>
+                    log((String::from("not formatted: ") + why.as_str()).as_str());
+                    Reply::Answer(Json::Array(Vec::new()))
+            }
+    }
+}
+
 fn did_open(s: &mut Server, p: &Json) -> Reply / {Console, FileWrite, FileChange, Process} {
     match(get_str(get2(p, "textDocument", "uri"))) {
         Some(uri) =>
@@ -280,7 +308,8 @@ fn dispatch(s: &mut Server, method: &str, params: Option<&Json>) -> Reply / {Con
     }
     else { if(method == "textDocument/didClose") { did_close(s, params) }
     else { if(is_about_document(method)) { about_document(&*s, method, params) }
-    else { Reply::Fail(rpc::method_not_found(), String::from("method not found: ") + method) } } } } } } } } }
+    else { if(method == "textDocument/formatting" or { method == "textDocument/rangeFormatting" }) { format_document(&*s, method, params) }
+    else { Reply::Fail(rpc::method_not_found(), String::from("method not found: ") + method) } } } } } } } } } }
 }
 
 fn on_message(s: &mut Server, body: &str) / {Console, FileWrite, FileChange, Process} {
