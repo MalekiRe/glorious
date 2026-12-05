@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Module shapes</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav class="top"><a href="index.html">Index</a> · <a href="all.html">All items</a></nav>
+<main>
+<h1>Module <code>shapes</code></h1>
+<div class="doc">
+<p>Shapes, and what can be said of them: the program <code>glorious-doc</code>'s
+tests document.</p>
+<p>Its parts:</p>
+<ul>
+<li><code>geometry</code>, the shapes and their areas;</li>
+<li><code>report</code>, how they are shown.</li>
+</ul>
+<p>Made so:</p>
+<pre><code>glorious-doc tools/doc/test/files/shapes.glorious OUT</code></pre>
+</div>
+<nav class="toc"><ul>
+<li><a href="#modules">Modules</a>: <a href="#mod.geometry"><code>geometry</code></a>, <a href="#mod.report"><code>report</code></a></li>
+<li><a href="#functions">Functions</a>: <a href="#fn.largest"><code>largest</code></a>, <a href="#fn.main"><code>main</code></a></li>
+</ul></nav>
+<h2 id="modules">Modules</h2>
+<div class="item">
+<h3 id="mod.geometry">mod <a href="crate.geometry.html"><code>geometry</code></a></h3>
+<p>The shapes, and their areas.</p>
+</div>
+<div class="item">
+<h3 id="mod.report">mod <a href="crate.report.html"><code>report</code></a></h3>
+<p>How shapes are shown.</p>
+</div>
+<h2 id="reexports">Re-exports</h2>
+<div class="item">
+<div id="use.2">
+<pre class="sig"><code>pub use <a href="crate.geometry.html">geometry</a>::{<a href="crate.geometry.html#enum.Shape">Shape</a>, <a href="crate.geometry.html#trait.Area">Area</a>, <a href="crate.geometry.html#fn.unit_square">unit_square</a>};</code></pre>
+</div>
+</div>
+<h2 id="functions">Functions</h2>
+<div class="item">
+<h3 id="fn.largest">fn <a href="#fn.largest"><code>largest</code></a></h3>
+<pre class="sig"><code>fn largest(shapes: &amp;Vec&lt;<a href="crate.geometry.html#enum.Shape">Shape</a>&gt;) -&gt; i64</code></pre>
+<div class="doc">
+<p>The largest area of some shapes.</p>
+</div>
+</div>
+<div class="item">
+<h3 id="fn.main">fn <a href="#fn.main"><code>main</code></a></h3>
+<pre class="sig"><code>fn main() -&gt; i64</code></pre>
+</div>
+</main>
+</body>
+</html>

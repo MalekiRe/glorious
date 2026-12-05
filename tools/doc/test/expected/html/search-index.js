@@ -1,0 +1,23 @@
+var SEARCH_INDEX = [
+{"kind":"module","module":"shapes","name":"shapes","path":"shapes","href":"crate.html","doc":"Shapes, and what can be said of them: the program `glorious-doc`'s tests document."},
+{"kind":"fn","module":"shapes","name":"largest","path":"shapes::largest","href":"crate.html#fn.largest","doc":"The largest area of some shapes."},
+{"kind":"fn","module":"shapes","name":"main","path":"shapes::main","href":"crate.html#fn.main","doc":""},
+{"kind":"module","module":"geometry","name":"geometry","path":"geometry","href":"crate.geometry.html","doc":"The shapes, and their areas."},
+{"kind":"struct","module":"geometry","name":"Point","path":"geometry::Point","href":"crate.geometry.html#struct.Point","doc":"A point of the plane."},
+{"kind":"field","module":"geometry","owner":"Point","name":"x","path":"geometry::Point::x","href":"crate.geometry.html#field.Point.x","doc":""},
+{"kind":"field","module":"geometry","owner":"Point","name":"y","path":"geometry::Point::y","href":"crate.geometry.html#field.Point.y","doc":""},
+{"kind":"enum","module":"geometry","name":"Shape","path":"geometry::Shape","href":"crate.geometry.html#enum.Shape","doc":"A shape."},
+{"kind":"variant","module":"geometry","owner":"Shape","name":"Circle","path":"geometry::Shape::Circle","href":"crate.geometry.html#variant.Shape.Circle","doc":"A circle: its centre and radius."},
+{"kind":"variant","module":"geometry","owner":"Shape","name":"Rect","path":"geometry::Shape::Rect","href":"crate.geometry.html#variant.Shape.Rect","doc":"A rectangle, by two opposite corners."},
+{"kind":"variant","module":"geometry","owner":"Shape","name":"Empty","path":"geometry::Shape::Empty","href":"crate.geometry.html#variant.Shape.Empty","doc":""},
+{"kind":"fn","module":"geometry","owner":"Shape","name":"name","path":"geometry::Shape::name","href":"crate.geometry.html#fn.Shape.name","doc":"What the shape is called."},
+{"kind":"const","module":"geometry","name":"UNIT","path":"geometry::UNIT","href":"crate.geometry.html#const.UNIT","doc":"The side of the unit square."},
+{"kind":"type","module":"geometry","name":"Shapes","path":"geometry::Shapes","href":"crate.geometry.html#type.Shapes","doc":"Some shapes."},
+{"kind":"trait","module":"geometry","name":"Area","path":"geometry::Area","href":"crate.geometry.html#trait.Area","doc":"What has an area."},
+{"kind":"method","module":"geometry","owner":"Area","name":"area","path":"geometry::Area::area","href":"crate.geometry.html#method.Area.area","doc":"The area, rounded down."},
+{"kind":"effect","module":"geometry","name":"Canvas","path":"geometry::Canvas","href":"crate.geometry.html#effect.Canvas","doc":"Where shapes are drawn."},
+{"kind":"op","module":"geometry","owner":"Canvas","name":"draw","path":"geometry::Canvas::draw","href":"crate.geometry.html#op.Canvas.draw","doc":"A shape drawn, and whether it fits."},
+{"kind":"fn","module":"geometry","name":"unit_square","path":"geometry::unit_square","href":"crate.geometry.html#fn.unit_square","doc":"The square of side `UNIT` at the origin, with `Point`s for corners."},
+{"kind":"module","module":"report","name":"report","path":"report","href":"crate.report.html","doc":"How shapes are shown."},
+{"kind":"fn","module":"report","name":"line","path":"report::line","href":"crate.report.html#fn.line","doc":"A line about a shape: its name, then its area."}
+];

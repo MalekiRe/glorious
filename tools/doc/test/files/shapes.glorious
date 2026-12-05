@@ -1,0 +1,47 @@
+// Shapes, and what can be said of them: the program `glorious-doc`'s
+// tests document.
+//
+// Its parts:
+//
+// - `geometry`, the shapes and their areas;
+// - `report`, how they are shown.
+//
+// Made so:
+//
+//     glorious-doc tools/doc/test/files/shapes.glorious OUT
+//
+// expect:
+// 12
+mod geometry;
+
+// How shapes are shown.
+mod report {
+    use crate::geometry::{Shape, Area};
+
+    // A line about a shape: its name, then its area.
+    pub fn line(s: &Shape) -> String {
+        String::from(Shape::name(s)) + " " + Area::area(s).to_string().as_str()
+    }
+
+    // Not shown: it is not `pub`.
+    fn hidden() -> i64 { 0 }
+}
+
+pub use geometry::{Shape, Area, unit_square};
+
+// The largest area of some shapes.
+fn largest(shapes: &Vec<Shape>) -> i64 {
+    let mut most = 0;
+    let mut k = 0;
+    while({ k < shapes.len() }) {
+        let a = Area::area(&shapes[k]);
+        if(a > most) { most = a } else { () };
+        k = k + 1
+    };
+    most
+}
+
+fn main() -> i64 {
+    let shapes = Vec::from_array([unit_square(), Shape::Rect(geometry::Point { x: 0, y: 0 }, geometry::Point { x: 3, y: 4 })]);
+    largest(&shapes)
+}

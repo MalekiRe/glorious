@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Module geometry</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav class="top"><a href="index.html">Index</a> · <a href="all.html">All items</a></nav>
+<main>
+<h1>Module <code>geometry</code></h1>
+<div class="doc">
+<p>The shapes, and their areas.</p>
+</div>
+<nav class="toc"><ul>
+<li><a href="#types">Types</a>: <a href="#struct.Point"><code>Point</code></a>, <a href="#enum.Shape"><code>Shape</code></a>, <a href="#type.Shapes"><code>Shapes</code></a></li>
+<li><a href="#traits">Traits</a>: <a href="#trait.Area"><code>Area</code></a></li>
+<li><a href="#effects">Effects</a>: <a href="#effect.Canvas"><code>Canvas</code></a></li>
+<li><a href="#functions">Functions</a>: <a href="#fn.unit_square"><code>unit_square</code></a></li>
+<li><a href="#values">Constants and values</a>: <a href="#const.UNIT"><code>UNIT</code></a></li>
+</ul></nav>
+<h2 id="types">Types</h2>
+<div class="item">
+<h3 id="struct.Point">struct <a href="#struct.Point"><code>Point</code></a></h3>
+<pre class="sig"><code>pub struct Point { pub x: i64, pub y: i64 }</code></pre>
+<div class="doc">
+<p>A point of the plane.</p>
+</div>
+<h4>Implementations</h4>
+<div class="impl" id="impl-1">
+<pre class="sig"><code>impl Use&lt;[0, *]&gt; for <a href="crate.geometry.html#struct.Point">Point</a></code></pre>
+</div>
+</div>
+<div class="item">
+<h3 id="enum.Shape">enum <a href="#enum.Shape"><code>Shape</code></a></h3>
+<pre class="sig"><code>pub enum Shape</code></pre>
+<div class="doc">
+<p>A shape.</p>
+</div>
+<h4>Constructors</h4>
+<div class="member" id="variant.Shape.Circle">
+<pre class="sig"><code>Circle(<a href="crate.geometry.html#struct.Point">Point</a>, i64)</code></pre>
+<div class="doc">
+<p>A circle: its centre and radius.</p>
+</div>
+</div>
+<div class="member" id="variant.Shape.Rect">
+<pre class="sig"><code>Rect(<a href="crate.geometry.html#struct.Point">Point</a>, <a href="crate.geometry.html#struct.Point">Point</a>)</code></pre>
+<div class="doc">
+<p>A rectangle, by two opposite corners.</p>
+</div>
+</div>
+<div class="member" id="variant.Shape.Empty">
+<pre class="sig"><code>Empty</code></pre>
+</div>
+<h4>Implementations</h4>
+<div class="impl" id="impl-2">
+<pre class="sig"><code>impl <a href="crate.geometry.html#trait.Area">Area</a> for <a href="crate.geometry.html#enum.Shape">Shape</a></code></pre>
+</div>
+<div class="impl" id="impl-3">
+<pre class="sig"><code>impl <a href="crate.geometry.html#enum.Shape">Shape</a></code></pre>
+<div class="member" id="fn.Shape.name">
+<pre class="sig"><code>pub fn name(s: &amp;<a href="crate.geometry.html#enum.Shape">Shape</a>) -&gt; &amp;'static str</code></pre>
+<div class="doc">
+<p>What the shape is called.</p>
+</div>
+</div>
+</div>
+</div>
+<div class="item">
+<h3 id="type.Shapes">type <a href="#type.Shapes"><code>Shapes</code></a></h3>
+<pre class="sig"><code>pub type Shapes = Vec&lt;<a href="crate.geometry.html#enum.Shape">Shape</a>&gt;;</code></pre>
+<div class="doc">
+<p>Some shapes.</p>
+</div>
+</div>
+<h2 id="traits">Traits</h2>
+<div class="item">
+<h3 id="trait.Area">trait <a href="#trait.Area"><code>Area</code></a></h3>
+<pre class="sig"><code>pub trait Area</code></pre>
+<div class="doc">
+<p>What has an area.</p>
+</div>
+<h4>Members</h4>
+<div class="member" id="method.Area.area">
+<pre class="sig"><code>fn area(&amp;Self) -&gt; i64</code></pre>
+<div class="doc">
+<p>The area, rounded down.</p>
+</div>
+</div>
+<h4>Implementations of it</h4>
+<ul class="implementors">
+<li><a href="crate.geometry.html#impl-2"><code>impl Area for Shape</code></a></li>
+</ul>
+</div>
+<h2 id="effects">Effects</h2>
+<div class="item">
+<h3 id="effect.Canvas">effect <a href="#effect.Canvas"><code>Canvas</code></a></h3>
+<pre class="sig"><code>pub effect Canvas</code></pre>
+<div class="doc">
+<p>Where shapes are drawn.</p>
+</div>
+<h4>Operations</h4>
+<div class="member" id="op.Canvas.draw">
+<pre class="sig"><code>draw(s: <a href="crate.geometry.html#enum.Shape">Shape</a>) -&gt; Bool</code></pre>
+<div class="doc">
+<p>A shape drawn, and whether it fits.</p>
+</div>
+</div>
+</div>
+<h2 id="functions">Functions</h2>
+<div class="item">
+<h3 id="fn.unit_square">fn <a href="#fn.unit_square"><code>unit_square</code></a></h3>
+<pre class="sig"><code>pub fn unit_square() -&gt; <a href="crate.geometry.html#enum.Shape">Shape</a></code></pre>
+<div class="doc">
+<p>The square of side <code>UNIT</code> at the origin, with
+<code>Point</code>s for corners.</p>
+</div>
+</div>
+<h2 id="values">Constants and values</h2>
+<div class="item">
+<h3 id="const.UNIT">const <a href="#const.UNIT"><code>UNIT</code></a></h3>
+<pre class="sig"><code>pub const UNIT: i64 = 1;</code></pre>
+<div class="doc">
+<p>The side of the unit square.</p>
+</div>
+</div>
+</main>
+</body>
+</html>

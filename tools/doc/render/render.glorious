@@ -1,0 +1,682 @@
+// The documentation written out: a page for each module, an index of the
+// modules, a page of every item, and the search index; as HTML (`md`
+// false: one style sheet, and a small script for the search box on the
+// index, which nothing else needs) or as markdown (with HTML where markdown
+// has no link inside code). A signature is shown as written, its comments
+// left out and its lines put back to its first one's indentation; each
+// name in it that refers to something shown links to it.
+
+use std::vec::{Vec};
+use std::json::{Json};
+use crate::front::lex::{Kind as TokenKind};
+use crate::front::syntax::{Kind, Tree};
+use crate::front::names::{NO};
+use crate::collect::{Docs, Entry, Page, decl_at, target_of, summary};
+
+// ---------------------------------------------------------------- text
+
+pub fn esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut from = 0;
+    let mut i = 0;
+    while({ i < s.len() }) {
+        let b = int(s.byte(i));
+        let r = if(b == 38) { "&amp;" } else { if(b == 60) { "&lt;" } else { if(b == 62) { "&gt;" } else { if(b == 34) { "&quot;" } else { "" } } } };
+        if(r.len() > 0) { out.push_str(s.slice(from, i)); out.push_str(r); from = i + 1 } else { () };
+        i = i + 1
+    };
+    out.push_str(s.slice(from, s.len()));
+    out
+}
+
+// The lines of a text but those of white space only, each without the
+// white space it ends with.
+fn clean_lines(s: &str) -> String {
+    let lines = s.split("\n");
+    let mut out = String::new();
+    let mut k = 0;
+    while({ k < lines.len() }) {
+        let line = lines[k].trim_end();
+        if(line.len() > 0) {
+            if(out.len() > 0) { out.push_str("\n") } else { () };
+            out.push_str(line)
+        } else { () };
+        k = k + 1
+    };
+    out
+}
+
+// Text in backquotes as code.
+fn inline(s: &str) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    let mut from = 0;
+    while({ i < s.len() }) {
+        if(int(s.byte(i)) == 96) {
+            let mut j = i + 1;
+            while({ j < s.len() and { int(s.byte(j)) != 96 } }) { j = j + 1 };
+            if(j < s.len()) {
+                out.push_str(esc(s.slice(from, i)).as_str());
+                out.push_str("<code>");
+                out.push_str(esc(s.slice(i + 1, j)).as_str());
+                out.push_str("</code>");
+                i = j + 1;
+                from = i
+            } else { i = s.len() }
+        } else { i = i + 1 }
+    };
+    out.push_str(esc(s.slice(from, s.len())).as_str());
+    out
+}
+
+// A comment as HTML: paragraphs (lines between blank ones), lists (lines
+// that start with `- `, and those indented under them), code (lines
+// indented by four spaces).
+pub fn doc_html(doc: &str) -> String {
+    let lines = doc.split("\n");
+    let n = lines.len();
+    let mut out = String::new();
+    let mut k = 0;
+    while({ k < n }) {
+        let line = lines[k];
+        if(line.trim().len() == 0) { k = k + 1 }
+        else { if(line.starts_with("    ")) {
+            // (Code: to the last indented line, blank ones in it kept.)
+            let mut end = k;
+            let mut j = k;
+            while({ j < n and { lines[j].starts_with("    ") or { lines[j].trim().len() == 0 } } }) {
+                if(lines[j].trim().len() > 0) { end = j + 1 } else { () };
+                j = j + 1
+            };
+            out.push_str("<pre><code>");
+            let mut q = k;
+            while({ q < end }) {
+                let l = lines[q];
+                out.push_str(esc(if(l.len() >= 4) { l.slice(4, l.len()) } else { "" }).as_str());
+                if(q + 1 < end) { out.push_str("\n") } else { () };
+                q = q + 1
+            };
+            out.push_str("</code></pre>\n");
+            k = end
+        } else { if(line.starts_with("- ")) {
+            out.push_str("<ul>\n");
+            while({ k < n and { lines[k].starts_with("- ") } }) {
+                let mut item = String::from(lines[k].slice(2, lines[k].len()));
+                k = k + 1;
+                while({ k < n and { lines[k].starts_with("  ") } and { lines[k].trim().len() > 0 } }) {
+                    item.push_str(" ");
+                    item.push_str(lines[k].trim());
+                    k = k + 1
+                };
+                out.push_str("<li>");
+                out.push_str(inline(item.as_str()).as_str());
+                out.push_str("</li>\n")
+            };
+            out.push_str("</ul>\n")
+        } else {
+            let mut para = String::new();
+            while({ k < n and { lines[k].trim().len() > 0 } and { not(lines[k].starts_with("    ")) } and { not(lines[k].starts_with("- ")) or { para.len() == 0 } } }) {
+                if(para.len() > 0) { para.push_str("\n") } else { () };
+                para.push_str(lines[k].trim());
+                k = k + 1
+            };
+            out.push_str("<p>");
+            out.push_str(inline(para.as_str()).as_str());
+            out.push_str("</p>\n")
+        } } }
+    };
+    out
+}
+
+// A comment where a page shows it.
+fn doc_block(doc: &str, md: Bool) -> String {
+    if(doc.len() == 0) { String::new() } else {
+        if(md) { String::from(doc) + "\n\n" } else { String::from("<div class=\"doc\">\n") + doc_html(doc).as_str() + "</div>\n" }
+    }
+}
+
+// ---------------------------------------------------------------- links
+
+fn ext(md: Bool) -> &'static str { if(md) { ".md" } else { ".html" } }
+
+// The page's file and anchor; of an external page, under the library's
+// documentation (`Docs::base`).
+fn href(d: &Docs, page: usize, anchor: &str, md: Bool) -> String {
+    let mut out = if(d.pages[page].external) { clone(&d.base) + "/" } else { String::new() };
+    out.push_str(d.pages[page].file.as_str());
+    out.push_str(ext(md));
+    if(anchor.len() > 0) { out.push_str("#"); out.push_str(anchor) } else { () };
+    out
+}
+
+// Where the name at byte `at` of `file` links to, if anywhere.
+fn link(d: &Docs, file: usize, at: usize, md: Bool) -> Option<String> {
+    match(target_of(d, decl_at(&d.p, file, at))) {
+        Some((page, anchor)) => Some(href(d, page, anchor.as_str(), md)),
+        None => None
+    }
+}
+
+// ---------------------------------------------------------------- code
+
+// The tokens of a declaration shown: up to its body, or to the `{` of the
+// members shown apart (a trait's, an effect's, an enum's, an
+// implementation's, a module's); the white space after left out.
+fn sig_range(t: &Tree, n: usize) -> (usize, usize) {
+    let k = Tree::kind(t, n);
+    let start = t.nodes[n].start;
+    let mut end = t.nodes[n].end;
+    if(k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::ExternFn }) {
+        match(Tree::fn_body(t, n)) { Some(b) => end = t.nodes[b].start, None => () }
+    } else { if(k == Kind::Trait or { k == Kind::Effect } or { k == Kind::Impl } or { k == Kind::Mod } or { k == Kind::Enum }) {
+        match(Tree::own_token(t, n, "{")) { Some(b) => end = b, None => () }
+    } else { () } };
+    while({ end > start and { t.tokens[end - 1].kind == TokenKind::Space or { t.tokens[end - 1].kind == TokenKind::Comment } } }) { end = end - 1 };
+    (start, end)
+}
+
+// The tokens `from..to` of `file` as HTML: comments left out, each line
+// after the first without the first one's indentation, each name that
+// refers to something shown a link to it.
+fn code(d: &Docs, file: usize, from: usize, to: usize, md: Bool) -> String {
+    let t = &d.p.files[file].tree;
+    let text = t.text.as_str();
+    let mut col = 0;
+    if(from < t.tokens.len()) {
+        let mut b = t.tokens[from].start;
+        while({ b > 0 and { int(text.byte(b - 1)) != 10 } }) { b = b - 1; col = col + 1 }
+    } else { () };
+    let mut out = String::new();
+    let mut i = from;
+    while({ i < to }) {
+        let tok = t.tokens[i];
+        if(tok.kind == TokenKind::Comment) { () }
+        else { if(tok.kind == TokenKind::Space) {
+            let mut skip = 0;
+            let mut j = tok.start;
+            while({ j < tok.end }) {
+                let c = int(text.byte(j));
+                if(c == 10) { out.push_str("\n"); skip = col }
+                else { if(skip > 0 and { c == 32 }) { skip = skip - 1 } else { skip = 0; out.push_str(text.slice(j, j + 1)) } };
+                j = j + 1
+            }
+        } else {
+            let word = esc(Tree::token_text(t, i));
+            let to_link = if(tok.kind == TokenKind::Ident) { link(d, file, tok.start, md) } else { None };
+            match(to_link) {
+                Some(h) => out.push_str("<a href=\""); out.push_str(esc(h.as_str()).as_str()); out.push_str("\">"); out.push_str(word.as_str()); out.push_str("</a>"),
+                None => out.push_str(word.as_str())
+            }
+        } };
+        i = i + 1
+    };
+    clean_lines(out.as_str())
+}
+
+fn sig(d: &Docs, file: usize, n: usize, md: Bool) -> String {
+    let (from, to) = sig_range(&d.p.files[file].tree, n);
+    String::from("<pre class=\"sig\"><code>") + code(d, file, from, to, md).as_str() + "</code></pre>\n"
+}
+
+// What an implementation is written as, on one line, without links.
+fn impl_head(d: &Docs, i: usize) -> String {
+    let im = &d.impls[i];
+    let t = &d.p.files[im.file].tree;
+    let (from, to) = sig_range(t, im.node);
+    let mut out = String::new();
+    let mut space = false;
+    let mut k = from;
+    while({ k < to }) {
+        let kind = t.tokens[k].kind;
+        if(kind == TokenKind::Space or { kind == TokenKind::Comment }) { space = true } else {
+            if(space and { out.len() > 0 }) { out.push_str(" ") } else { () };
+            space = false;
+            out.push_str(Tree::token_text(t, k))
+        };
+        k = k + 1
+    };
+    out
+}
+
+// ---------------------------------------------------------------- pages
+
+fn head(title: &str, md: Bool) -> String {
+    if(md) { String::new() } else {
+        String::from("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>")
+            + esc(title).as_str() + "</title>\n<link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n"
+            + "<nav class=\"top\"><a href=\"index.html\">Index</a> · <a href=\"all.html\">All items</a></nav>\n<main>\n"
+    }
+}
+
+fn foot(md: Bool, scripts: Bool) -> String {
+    if(md) { String::new() } else {
+        let mut out = String::from("</main>\n");
+        if(scripts) { out.push_str("<script src=\"search-index.js\"></script>\n<script src=\"search.js\"></script>\n") } else { () };
+        out.push_str("</body>\n</html>\n");
+        out
+    }
+}
+
+fn heading(level: usize, id: &str, inner: &str, md: Bool) -> String {
+    if(md) {
+        let mut out = String::new();
+        if(id.len() > 0) { out.push_str("<a id=\""); out.push_str(id); out.push_str("\"></a>\n\n") } else { () };
+        out.push_str("#".repeat(level).as_str());
+        out.push_str(" ");
+        out.push_str(inner);
+        out.push_str("\n\n");
+        out
+    } else {
+        let h = String::from("h") + level.to_string().as_str();
+        let mut out = String::from("<") + h.as_str();
+        if(id.len() > 0) { out.push_str(" id=\""); out.push_str(id); out.push_str("\"") } else { () };
+        out.push_str(">");
+        out.push_str(inner);
+        out.push_str("</");
+        out.push_str(h.as_str());
+        out.push_str(">\n");
+        out
+    }
+}
+
+fn a(href: &str, inner: &str, md: Bool) -> String {
+    if(md) { String::from("[") + inner + "](" + href + ")" } else { String::from("<a href=\"") + esc(href).as_str() + "\">" + inner + "</a>" }
+}
+
+fn code_word(s: &str, md: Bool) -> String {
+    if(md) { String::from("`") + s + "`" } else { String::from("<code>") + esc(s).as_str() + "</code>" }
+}
+
+// The sections of a module's page, each with the kinds of the items in it.
+fn sections() -> Vec<(&'static str, &'static str)> {
+    Vec::from_array([("modules", "Modules"), ("reexports", "Re-exports"), ("types", "Types"), ("traits", "Traits"), ("effects", "Effects"),
+        ("functions", "Functions"), ("values", "Constants and values"), ("operators", "Operators and coercions")])
+}
+
+fn section_of(kind: &str) -> usize {
+    if(kind == "mod") { 0 } else { if(kind == "use") { 1 } else { if(kind == "struct" or { kind == "enum" } or { kind == "type" }) { 2 }
+    else { if(kind == "trait") { 3 } else { if(kind == "effect") { 4 } else { if(kind == "fn") { 5 } else { if(kind == "const" or { kind == "let" }) { 6 } else { 7 } } } } } } }
+}
+
+fn members_title(kind: &str) -> &'static str {
+    if(kind == "enum") { "Constructors" } else { if(kind == "struct") { "Fields" } else { if(kind == "effect") { "Operations" } else { "Members" } } }
+}
+
+// The line of a module's name, each module it is in a link.
+fn crumbs(d: &Docs, i: usize, md: Bool) -> String {
+    let p = &d.p;
+    let mut chain: Vec<usize> = Vec::new();
+    let mut m = p.modules[d.pages[i].module].parent;
+    while({ m != NO }) {
+        if(m < d.page_of.len() and { d.page_of[m] != NO } and { p.modules[m].path.len() > 0 }) { Vec::push(&mut chain, d.page_of[m]) } else { () };
+        m = p.modules[m].parent
+    };
+    Vec::reverse(&mut chain);
+    let mut out = String::new();
+    let mut k = 0;
+    while({ k < chain.len() }) {
+        out.push_str(a(href(d, chain[k], "", md).as_str(), code_word(last_segment(d.pages[chain[k]].name.as_str()), md).as_str(), md).as_str());
+        out.push_str(if(md) { "::" } else { "::" });
+        k = k + 1
+    };
+    out.push_str(code_word(last_segment(d.pages[i].name.as_str()), md).as_str());
+    out
+}
+
+fn last_segment(s: &str) -> &str {
+    let mut at = 0;
+    let mut i = 0;
+    while({ i + 1 < s.len() }) { if(int(s.byte(i)) == 58 and { int(s.byte(i + 1)) == 58 }) { at = i + 2 } else { () }; i = i + 1 };
+    s.slice(at, s.len())
+}
+
+fn member_block(d: &Docs, e: &Entry, md: Bool) -> String {
+    let mut out = String::new();
+    if(md) { out.push_str("<a id=\""); out.push_str(e.anchor.as_str()); out.push_str("\"></a>\n\n") }
+    else { out.push_str("<div class=\"member\" id=\""); out.push_str(e.anchor.as_str()); out.push_str("\">\n") };
+    out.push_str(sig(d, e.file, e.node, md).as_str());
+    if(md) { out.push_str("\n") } else { () };
+    out.push_str(doc_block(e.doc.as_str(), md).as_str());
+    if(md) { () } else { out.push_str("</div>\n") };
+    out
+}
+
+fn impl_block(d: &Docs, i: usize, here: usize, md: Bool) -> String {
+    let im = &d.impls[i];
+    let mut out = String::new();
+    if(md) { out.push_str("<a id=\""); out.push_str(im.anchor.as_str()); out.push_str("\"></a>\n\n") }
+    else { out.push_str("<div class=\"impl\" id=\""); out.push_str(im.anchor.as_str()); out.push_str("\">\n") };
+    out.push_str(sig(d, im.file, im.node, md).as_str());
+    if(md) { out.push_str("\n") } else { () };
+    if(im.home != here) {
+        let w = String::from("Written in ") + a(href(d, im.home, "", md).as_str(), code_word(d.pages[im.home].name.as_str(), md).as_str(), md).as_str() + ".";
+        if(md) { out.push_str(w.as_str()); out.push_str("\n\n") } else { out.push_str("<p class=\"in\">"); out.push_str(w.as_str()); out.push_str("</p>\n") }
+    } else { () };
+    out.push_str(doc_block(im.doc.as_str(), md).as_str());
+    let mut k = 0;
+    while({ k < im.members.len() }) { out.push_str(member_block(d, &im.members[k], md).as_str()); k = k + 1 };
+    if(md) { () } else { out.push_str("</div>\n") };
+    out
+}
+
+fn entry_block(d: &Docs, here: usize, e: &Entry, md: Bool) -> String {
+    let mut out = String::new();
+    if(md) { () } else { out.push_str("<div class=\"item\">\n") };
+    if(e.kind.as_str() == "mod") {
+        let inner = String::from("mod ") + a(href(d, e.sub, "", md).as_str(), code_word(e.name.as_str(), md).as_str(), md).as_str();
+        out.push_str(heading(3, e.anchor.as_str(), inner.as_str(), md).as_str());
+        let s = summary(if(e.doc.len() > 0) { e.doc.as_str() } else { d.pages[e.sub].doc.as_str() });
+        if(s.len() > 0) { if(md) { out.push_str(s.as_str()); out.push_str("\n\n") } else { out.push_str("<p>"); out.push_str(inline(s.as_str()).as_str()); out.push_str("</p>\n") } } else { () }
+    } else { if(e.kind.as_str() == "use") {
+        if(md) { out.push_str("<a id=\""); out.push_str(e.anchor.as_str()); out.push_str("\"></a>\n\n") }
+        else { out.push_str("<div id=\""); out.push_str(e.anchor.as_str()); out.push_str("\">\n") };
+        out.push_str(sig(d, e.file, e.node, md).as_str());
+        if(md) { out.push_str("\n") } else { () };
+        out.push_str(doc_block(e.doc.as_str(), md).as_str());
+        if(md) { () } else { out.push_str("</div>\n") }
+    } else {
+        let self_link = a((String::from("#") + e.anchor.as_str()).as_str(), code_word(e.name.as_str(), md).as_str(), md);
+        out.push_str(heading(3, e.anchor.as_str(), (clone(&e.kind) + " " + self_link.as_str()).as_str(), md).as_str());
+        out.push_str(sig(d, e.file, e.node, md).as_str());
+        if(md) { out.push_str("\n") } else { () };
+        out.push_str(doc_block(e.doc.as_str(), md).as_str());
+        // (A struct's fields are in its signature: listed only where one
+        // has a comment.)
+        let mut list = e.members.len() > 0;
+        if(e.kind.as_str() == "struct") {
+            let mut any = false;
+            let mut k = 0;
+            while({ k < e.members.len() }) { if(e.members[k].doc.len() > 0) { any = true } else { () }; k = k + 1 };
+            list = any
+        } else { () };
+        if(list) {
+            out.push_str(heading(4, "", members_title(e.kind.as_str()), md).as_str());
+            let mut k = 0;
+            while({ k < e.members.len() }) { out.push_str(member_block(d, &e.members[k], md).as_str()); k = k + 1 }
+        } else { () };
+        if(e.impls.len() > 0) {
+            out.push_str(heading(4, "", "Implementations", md).as_str());
+            let mut k = 0;
+            while({ k < e.impls.len() }) { out.push_str(impl_block(d, e.impls[k], here, md).as_str()); k = k + 1 }
+        } else { () };
+        if(e.implementors.len() > 0) {
+            out.push_str(heading(4, "", "Implementations of it", md).as_str());
+            if(md) { () } else { out.push_str("<ul class=\"implementors\">\n") };
+            let mut k = 0;
+            while({ k < e.implementors.len() }) {
+                let i = e.implementors[k];
+                let link = a(href(d, d.impls[i].page, d.impls[i].anchor.as_str(), md).as_str(), code_word(impl_head(d, i).as_str(), md).as_str(), md);
+                if(md) { out.push_str("- "); out.push_str(link.as_str()); out.push_str("\n") } else { out.push_str("<li>"); out.push_str(link.as_str()); out.push_str("</li>\n") };
+                k = k + 1
+            };
+            if(md) { out.push_str("\n") } else { out.push_str("</ul>\n") }
+        } else { () }
+    } };
+    if(md) { () } else { out.push_str("</div>\n") };
+    out
+}
+
+pub fn module_page(d: &Docs, i: usize, md: Bool) -> String {
+    let pg = &d.pages[i];
+    let mut out = head((String::from("Module ") + pg.name.as_str()).as_str(), md);
+    if(md) { out.push_str("[Index](index.md) · [All items](all.md)\n\n") } else { () };
+    out.push_str(heading(1, "", (String::from("Module ") + crumbs(d, i, md).as_str()).as_str(), md).as_str());
+    out.push_str(doc_block(pg.doc.as_str(), md).as_str());
+    let secs = sections();
+    // The contents: each section's items, linked.
+    let mut toc = String::new();
+    let mut s = 0;
+    while({ s < secs.len() }) {
+        let (id, title) = secs[s];
+        let mut names = String::new();
+        let mut k = 0;
+        while({ k < pg.entries.len() }) {
+            let e = &pg.entries[k];
+            if(section_of(e.kind.as_str()) == s and { e.kind.as_str() != "use" }) {
+                if(names.len() > 0) { names.push_str(", ") } else { () };
+                names.push_str(a((String::from("#") + e.anchor.as_str()).as_str(), code_word(e.name.as_str(), md).as_str(), md).as_str())
+            } else { () };
+            k = k + 1
+        };
+        if(names.len() > 0) {
+            if(md) { toc.push_str("- "); toc.push_str(a((String::from("#") + id).as_str(), title, md).as_str()); toc.push_str(": "); toc.push_str(names.as_str()); toc.push_str("\n") }
+            else { toc.push_str("<li>"); toc.push_str(a((String::from("#") + id).as_str(), title, md).as_str()); toc.push_str(": "); toc.push_str(names.as_str()); toc.push_str("</li>\n") }
+        } else { () };
+        s = s + 1
+    };
+    if(toc.len() > 0) {
+        if(md) { out.push_str(toc.as_str()); out.push_str("\n") } else { out.push_str("<nav class=\"toc\"><ul>\n"); out.push_str(toc.as_str()); out.push_str("</ul></nav>\n") }
+    } else { () };
+    s = 0;
+    while({ s < secs.len() }) {
+        let (id, title) = secs[s];
+        let mut body = String::new();
+        let mut k = 0;
+        while({ k < pg.entries.len() }) {
+            if(section_of(pg.entries[k].kind.as_str()) == s) { body.push_str(entry_block(d, i, &pg.entries[k], md).as_str()) } else { () };
+            k = k + 1
+        };
+        if(body.len() > 0) { out.push_str(heading(2, id, title, md).as_str()); out.push_str(body.as_str()) } else { () };
+        s = s + 1
+    };
+    if(pg.loose.len() > 0) {
+        out.push_str(heading(2, "implementations", "Implementations", md).as_str());
+        let mut k = 0;
+        while({ k < pg.loose.len() }) { out.push_str(impl_block(d, pg.loose[k], i, md).as_str()); k = k + 1 }
+    } else { () };
+    out.push_str(foot(md, false).as_str());
+    out
+}
+
+// The index: the modules, each with the first sentence of its comment, and
+// a search box (where scripts run).
+pub fn index_page(d: &Docs, title: &str, md: Bool) -> String {
+    let mut out = head(title, md);
+    if(md) { out.push_str("[All items](all.md)\n\n") } else { () };
+    out.push_str(heading(1, "", esc(title).as_str(), md).as_str());
+    if(md) { () } else {
+        out.push_str("<p class=\"search\"><input id=\"search\" type=\"search\" placeholder=\"Search\" aria-label=\"Search\" autocomplete=\"off\"></p>\n<ul id=\"results\"></ul>\n")
+    };
+    out.push_str(heading(2, "modules", "Modules", md).as_str());
+    if(md) { () } else { out.push_str("<ul class=\"modules\">\n") };
+    let mut i = 0;
+    while({ i < d.pages.len() }) {
+        let pg = &d.pages[i];
+        if(pg.external) { () } else {
+            let s = summary(pg.doc.as_str());
+            let link = a(href(d, i, "", md).as_str(), code_word(pg.name.as_str(), md).as_str(), md);
+            if(md) {
+                out.push_str("- "); out.push_str(link.as_str());
+                if(s.len() > 0) { out.push_str(": "); out.push_str(s.as_str()) } else { () };
+                out.push_str("\n")
+            } else {
+                out.push_str("<li>"); out.push_str(link.as_str());
+                if(s.len() > 0) { out.push_str(" — "); out.push_str(inline(s.as_str()).as_str()) } else { () };
+                out.push_str("</li>\n")
+            }
+        };
+        i = i + 1
+    };
+    if(md) { out.push_str("\n") } else { out.push_str("</ul>\n") };
+    out.push_str(foot(md, true).as_str());
+    out
+}
+
+// Every item, module by module.
+pub fn all_page(d: &Docs, md: Bool) -> String {
+    let mut out = head("All items", md);
+    if(md) { out.push_str("[Index](index.md)\n\n") } else { () };
+    out.push_str(heading(1, "", "All items", md).as_str());
+    let mut i = 0;
+    while({ i < d.pages.len() }) {
+        let pg = &d.pages[i];
+        if(pg.external) { () } else {
+            let mut list = String::new();
+            let mut k = 0;
+            while({ k < pg.entries.len() }) {
+                let e = &pg.entries[k];
+                if(e.kind.as_str() != "use" and { e.kind.as_str() != "mod" }) {
+                    let link = a(href(d, i, e.anchor.as_str(), md).as_str(), code_word(e.name.as_str(), md).as_str(), md);
+                    if(md) { list.push_str("- "); list.push_str(e.kind.as_str()); list.push_str(" "); list.push_str(link.as_str()); list.push_str("\n") }
+                    else { list.push_str("<li><span class=\"kind\">"); list.push_str(e.kind.as_str()); list.push_str("</span> "); list.push_str(link.as_str()); list.push_str("</li>\n") }
+                } else { () };
+                k = k + 1
+            };
+            let title = a(href(d, i, "", md).as_str(), code_word(pg.name.as_str(), md).as_str(), md);
+            out.push_str(heading(2, "", title.as_str(), md).as_str());
+            if(list.len() > 0) {
+                if(md) { out.push_str(list.as_str()); out.push_str("\n") } else { out.push_str("<ul class=\"all\">\n"); out.push_str(list.as_str()); out.push_str("</ul>\n") }
+            } else { () }
+        };
+        i = i + 1
+    };
+    out.push_str(foot(md, false).as_str());
+    out
+}
+
+// ---------------------------------------------------------------- search
+
+fn text_member(name: &str, value: &str) -> (String, Json) { (String::from(name), Json::Text(String::from(value))) }
+
+fn search_line(kind: &str, module: &str, owner: &str, name: &str, href: String, doc: &str) -> String {
+    let mut ms = Vec::new();
+    Vec::push(&mut ms, text_member("kind", kind));
+    Vec::push(&mut ms, text_member("module", module));
+    if(owner.len() > 0) { Vec::push(&mut ms, text_member("owner", owner)) } else { () };
+    Vec::push(&mut ms, text_member("name", name));
+    let mut path = String::from(module);
+    if(owner.len() > 0) { path.push_str("::"); path.push_str(owner) } else { () };
+    if(kind != "module") { path.push_str("::"); path.push_str(name) } else { () };
+    Vec::push(&mut ms, text_member("path", path.as_str()));
+    Vec::push(&mut ms, (String::from("href"), Json::Text(href)));
+    Vec::push(&mut ms, text_member("doc", summary(doc).as_str()));
+    Json::write(&Json::Object(ms))
+}
+
+// The search index: every module and every item, and the parts of each
+// shown, one a line, in an array: of each its kind, module, the item it is
+// a part of (`owner`, for a part), name, whole path, page and first
+// sentence.
+pub fn search_index(d: &Docs, md: Bool) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut i = 0;
+    while({ i < d.pages.len() }) {
+        let pg = &d.pages[i];
+        if(pg.external) { () } else {
+            let mname = pg.name.as_str();
+            Vec::push(&mut lines, search_line("module", mname, "", mname, href(d, i, "", md), pg.doc.as_str()));
+            let mut k = 0;
+            while({ k < pg.entries.len() }) {
+                let e = &pg.entries[k];
+                if(e.kind.as_str() != "use" and { e.kind.as_str() != "mod" }) {
+                    Vec::push(&mut lines, search_line(e.kind.as_str(), mname, "", e.name.as_str(), href(d, i, e.anchor.as_str(), md), e.doc.as_str()));
+                    let mut j = 0;
+                    while({ j < e.members.len() }) {
+                        let x = &e.members[j];
+                        Vec::push(&mut lines, search_line(x.kind.as_str(), mname, e.name.as_str(), x.name.as_str(), href(d, i, x.anchor.as_str(), md), x.doc.as_str()));
+                        j = j + 1
+                    };
+                    // (A type's own functions, from its implementations.)
+                    j = 0;
+                    while({ j < e.impls.len() }) {
+                        let im = &d.impls[e.impls[j]];
+                        let mut q = 0;
+                        while({ q < im.members.len() }) {
+                            let x = &im.members[q];
+                            Vec::push(&mut lines, search_line(x.kind.as_str(), mname, e.name.as_str(), x.name.as_str(), href(d, i, x.anchor.as_str(), md), x.doc.as_str()));
+                            q = q + 1
+                        };
+                        j = j + 1
+                    }
+                } else { () };
+                k = k + 1
+            };
+            // (The own functions of a type that has no page, from its
+            // implementations shown here.)
+            k = 0;
+            while({ k < pg.loose.len() }) {
+                let im = &d.impls[pg.loose[k]];
+                let mut q = 0;
+                while({ q < im.members.len() }) {
+                    let x = &im.members[q];
+                    Vec::push(&mut lines, search_line(x.kind.as_str(), mname, im.owner.as_str(), x.name.as_str(), href(d, i, x.anchor.as_str(), md), x.doc.as_str()));
+                    q = q + 1
+                };
+                k = k + 1
+            }
+        };
+        i = i + 1
+    };
+    let mut out = String::from("[\n");
+    let mut k = 0;
+    while({ k < lines.len() }) {
+        out.push_str(lines[k].as_str());
+        if(k + 1 < lines.len()) { out.push_str(",\n") } else { out.push_str("\n") };
+        k = k + 1
+    };
+    out.push_str("]\n");
+    out
+}
+
+// ---------------------------------------------------------------- files
+
+pub fn style() -> String {
+    let parts = Vec::from_array([
+        "body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #1d1d1f; background: #fff; }\n",
+        "nav.top { padding: 0.5em 1.5em; background: #f2f2f5; border-bottom: 1px solid #ddd; }\n",
+        "main { max-width: 60em; padding: 0 1.5em 3em; }\n",
+        "a { color: #2156a5; text-decoration: none; }\n",
+        "a:hover { text-decoration: underline; }\n",
+        "code, pre { font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }\n",
+        "pre.sig { background: #f6f7f9; border-left: 3px solid #c5cbd6; padding: 0.5em 0.8em; overflow-x: auto; white-space: pre; }\n",
+        ".doc pre { background: #fafafa; padding: 0.5em 0.8em; overflow-x: auto; }\n",
+        "h2 { border-bottom: 1px solid #e3e3e8; padding-bottom: 0.2em; margin-top: 2em; }\n",
+        "h3 { margin: 1.6em 0 0.3em; font-size: 1.05em; }\n",
+        "h4 { margin: 1em 0 0.3em; font-size: 0.95em; color: #555; }\n",
+        ".item { margin-bottom: 1em; }\n",
+        ".member, .impl { margin-left: 1.5em; }\n",
+        ".in { font-size: 0.9em; color: #555; }\n",
+        "nav.toc { font-size: 0.95em; }\n",
+        "#search { width: 100%; max-width: 30em; font-size: 1em; padding: 0.3em 0.5em; }\n",
+        "ul.modules li, ul.all li, #results li { margin: 0.15em 0; }\n"
+    ]);
+    let mut out = String::new();
+    let mut k = 0;
+    while({ k < parts.len() }) { out.push_str(parts[k]); k = k + 1 };
+    out
+}
+
+// The search box's script: the items whose path has every word typed.
+pub fn search_script() -> String {
+    let parts = Vec::from_array([
+        "(function () {\n",
+        "  var box = document.getElementById('search');\n",
+        "  var list = document.getElementById('results');\n",
+        "  if (!box || !list || typeof SEARCH_INDEX === 'undefined') return;\n",
+        "  box.addEventListener('input', function () {\n",
+        "    var words = box.value.toLowerCase().split(/\\s+/).filter(function (w) { return w; });\n",
+        "    list.textContent = '';\n",
+        "    if (words.length === 0) return;\n",
+        "    var shown = 0;\n",
+        "    for (var i = 0; i < SEARCH_INDEX.length && shown < 100; i++) {\n",
+        "      var e = SEARCH_INDEX[i];\n",
+        "      var path = e.path.toLowerCase();\n",
+        "      if (!words.every(function (w) { return path.indexOf(w) >= 0; })) continue;\n",
+        "      var li = document.createElement('li');\n",
+        "      var a = document.createElement('a');\n",
+        "      a.href = e.href;\n",
+        "      a.textContent = e.path;\n",
+        "      li.appendChild(document.createTextNode(e.kind + ' '));\n",
+        "      li.appendChild(a);\n",
+        "      if (e.doc) li.appendChild(document.createTextNode(' — ' + e.doc));\n",
+        "      list.appendChild(li);\n",
+        "      shown++;\n",
+        "    }\n",
+        "  });\n",
+        "})();\n"
+    ]);
+    let mut out = String::new();
+    let mut k = 0;
+    while({ k < parts.len() }) { out.push_str(parts[k]); k = k + 1 };
+    out
+}
