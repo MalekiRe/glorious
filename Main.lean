@@ -9,6 +9,7 @@ public import Glorious.Cases
 public import Glorious.Checks
 public import Glorious.Bytecode.Encode
 public import Glorious.Native
+public import Glorious.Formal.FromCompiler
 
 /-!
 # Command line
@@ -56,6 +57,9 @@ public import Glorious.Native
   (`ci/expect.sh`, `conformance/run.sh`): each told `GLORIOUS_SHARED=DIR`
   takes them from there, whether or not `GLORIOUS_FRESH` is set, and keeps
   nothing for a later compile.
+* `glorious formal [--dump] FILE` runs the Lean-verified formal Core checkers
+  (`checkProgram`, `checkUseProgram`, `checkRegionsProgram`) on the compiler's
+  emitted Core (`Compiled.checked`) via `Glorious.Formal.FromCompiler`.
 * `glorious selftest [VM]` runs the test programs on the Core machine and the
   Lean bytecode machine, and on the Rust VM if its path is given; then what
   `Glorious/Checks.lean` asks; then says how many of the programs compile,
@@ -108,6 +112,7 @@ def usage : String :=
   "usage: glorious run FILE [INPUT...]\n       glorious check FILE [INPUT...]\n" ++
   "       glorious watch FILE [INPUT...]   (compile and run again on every change)\n" ++
   "       glorious build FILE OUT\n" ++
+  "       glorious formal [--dump] FILE\n" ++
   "       glorious selftest [VM]"
 
 /-- How many locals each function starts with, its arguments and what its
@@ -1378,6 +1383,35 @@ where
         built := built + 1
     IO.println s!"{n} programs, {built} built, in {dir}"
     pure 0
+  | ["formal", path] =>
+    match ← compileFile path with
+    | .ok c =>
+      match c.types.get with
+      | none =>
+        IO.eprintln s!"{path}: compiler produced no Lower.Types metadata"
+        pure 1
+      | some types =>
+        let r := Formal.FromCompiler.verifyCompiled c.checked types
+        IO.println (Formal.FromCompiler.formatReport path r)
+        pure (if r.layer1Ok then 0 else 1)
+    | .error e =>
+      IO.eprintln (errorLines s!"{path}: " e)
+      pure 1
+  | ["formal", "--dump", path] =>
+    match ← compileFile path with
+    | .ok c =>
+      match c.types.get with
+      | none =>
+        IO.eprintln s!"{path}: compiler produced no Lower.Types metadata"
+        pure 1
+      | some types =>
+        IO.println (Formal.FromCompiler.dumpSummary c.checked types)
+        let r := Formal.FromCompiler.verifyCompiled c.checked types
+        IO.println (Formal.FromCompiler.formatReport path r)
+        pure (if r.layer1Ok then 0 else 1)
+    | .error e =>
+      IO.eprintln (errorLines s!"{path}: " e)
+      pure 1
   | ["selftest"] => selftest none
   | ["selftest", vm] => selftest (some vm)
   | ["build", path, out] =>

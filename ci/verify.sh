@@ -32,6 +32,9 @@
 #   fleet     `covey/fleet.glorious` compiled from nothing and run: ends `0`
 #   tools     the language server's and glorious-build's tests, and the
 #             layout engine's (`ci/doccheck.sh`)
+#   formal    the Stage 2 formal validator (`tools/stage2/formal/core_check.glorious`)
+#             compiled and run on the VM, plus `glorious formal` across
+#             `tests/formal/*.glorious` verifying Layers 1, 2A, and 2B pass
 #   bench     `bench/run.sh` and `bench/compile.sh` (its budgets): reported,
 #             never failing
 #
@@ -56,7 +59,7 @@ G=$root/.lake/build/bin/glorious
 VM=$root/vm/target/release/glorious-vm
 LOGS=${LOGS:-$(mktemp -d "${TMPDIR:-/tmp}/glorious-verify.XXXXXX")}
 mkdir -p "$LOGS"
-all="build selftest errors conformance native memory backends examples fleet tools bench"
+all="build selftest errors conformance native memory backends examples fleet tools formal bench"
 
 if [ -z "${JOBS:-}" ]; then
     JOBS=$(awk -v cores="$(nproc)" '/^MemAvailable:/ {
@@ -121,7 +124,7 @@ step_build() {
         0) set -- -R ;;
         *) set -- ;;
     esac
-    lake build "$@" glorious || { say "stage 1 does not build"; return 1; }
+    lake build "$@" GloriousFormal glorious || { say "stage 1 / GloriousFormal does not build"; return 1; }
     (cd vm && cargo build --release) || { say "the VM does not build"; return 1; }
     say "stage 1 and the VM built"
 }
@@ -271,6 +274,39 @@ step_tools() {
     doc=$(grep '^doccheck: \|^FAIL: ' "$log" | tail -n 1)
     say "language server: ${lsp:-no summary}; ${build:-glorious-build: no summary}; ${doc:-doccheck: no summary}"
     return $ok
+}
+
+step_formal() {
+    built || return 1
+    ok=0
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/glorious-formal.XXXXXX")
+    echo "== tools/stage2/formal/core_check.glorious (build + VM run)"
+    if "$G" build tools/stage2/formal/core_check.glorious "$tmp/core_check.gbc" && "$VM" "$tmp/core_check.gbc"; then
+        s2="core_check.glorious ok"
+    else
+        s2="core_check.glorious FAILED"
+        ok=1
+    fi
+    rm -rf "$tmp"
+    passed=0
+    total=0
+    for f in tests/formal/*.glorious; do
+        total=$((total + 1))
+        echo "== glorious formal $f"
+        out=$("$G" formal "$f" 2>&1)
+        rc=$?
+        printf '%s\n' "$out"
+        if [ "$rc" -eq 0 ] \
+            && printf '%s\n' "$out" | grep -q 'Layer 1.*PASS' \
+            && printf '%s\n' "$out" | grep -q 'Layer 2A.*PASS' \
+            && printf '%s\n' "$out" | grep -q 'Layer 2B.*PASS'; then
+            passed=$((passed + 1))
+        else
+            ok=1
+        fi
+    done
+    say "$s2; $passed/$total real programs passed Layers 1+2A+2B (F1-F10)"
+    return "$ok"
 }
 
 step_bench() {

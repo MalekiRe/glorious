@@ -1,0 +1,8 @@
+fn bump(x: &mut i64) -> i64 {
+    *x = *x + 1;
+    *x
+}
+fn main() -> i64 {
+    let mut v = 10;
+    bump(&mut v)
+}

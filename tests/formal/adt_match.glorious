@@ -1,0 +1,8 @@
+enum Opt { None, Some(i64) }
+fn unwrap_or(o: Opt, d: i64) -> i64 {
+    match(o) {
+        Opt::None => d,
+        Opt::Some(x) => x
+    }
+}
+fn main() -> i64 { unwrap_or(Opt::Some(41), 0) + unwrap_or(Opt::None, 1) }

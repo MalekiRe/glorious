@@ -38,6 +38,9 @@ input_dir testSources where
 @[default_target]
 lean_lib Glorious
 
+lean_lib GloriousFormal where
+  roots := #[`Glorious.Formal]
+
 -- (Declared after `Glorious`: of the libraries a module could be in, Lake
 -- takes the last.)
 lean_lib GloriousLibrary where
