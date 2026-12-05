@@ -58,15 +58,18 @@ pub struct Store {
     // The names of rigid types and of parameters and associated types.
     pub names: Vec<String>,
     pub name_of: HashMap<String, usize>,
-    // The types made once: `()`, and the scalars by name.
-    pub unit: usize
+    // The types made once: `()`; the head of a tuple taken as its first and
+    // the rest, `(H, ..R)` (stage 1's `%Cons`).
+    pub unit: usize,
+    pub cons: usize
 }
 
 pub fn new_store() -> Store {
     let mut s = Store { nodes: Vec::new(), kids: Vec::new(), binds: Vec::new(), lits: Vec::new(), heads: Vec::new(),
-                        head_of: HashMap::new(), names: Vec::new(), name_of: HashMap::new(), unit: 0 };
+                        head_of: HashMap::new(), names: Vec::new(), name_of: HashMap::new(), unit: 0, cons: 0 };
     let none: Vec<usize> = Vec::new();
     s.unit = tuple(&mut s, &none);
+    s.cons = head_id(&mut s, "%Cons", NONE);
     s
 }
 
@@ -257,6 +260,22 @@ pub fn show_into(s: &Store, t: usize, lits: Bool, out: &mut String) {
         if(lits and { l == L_INT }) { out.push_str("{integer}") } else { if(lits and { l == L_FLOAT }) { out.push_str("{float}") } else { out.push_str("_") } }
     } else { if(n.k == T_RIGID or { n.k == T_PARAM }) {
         if(n.k == T_RIGID) { out.push_str(s.names[n.h].as_str()) } else { out.push_str("_") }
+    } else { if(is_cons(s, n) and { cons_end(s, x) != NONE }) {
+        // (`(H, ..R)` of a tuple `R`: the tuple, as stage 1's `zonk` has it.)
+        out.push_str("(");
+        let mut cur = x;
+        let mut first = true;
+        while({ is_cons(s, s.nodes[cur]) }) {
+            if(not(first)) { out.push_str(", ") } else { () };
+            first = false;
+            show_into(s, kid(s, cur, 0), lits, out);
+            cur = find(s, kid(s, cur, 1))
+        };
+        let rn = s.nodes[cur];
+        let mut i = 0;
+        while({ i < rn.n }) { out.push_str(", "); show_into(s, s.kids[rn.a + i], lits, out); i = i + 1 };
+        if(rn.n == 0 and { not(first) } and { kid(s, x, 0) != NONE } and { not(is_cons(s, s.nodes[find(s, kid(s, x, 1))])) }) { out.push_str(",") } else { () };
+        out.push_str(")")
     } else { if(n.k == T_CON) {
         let name = bare(s.heads[n.h].name.as_str());
         let num = number_of(s, x);
@@ -302,7 +321,30 @@ pub fn show_into(s: &Store, t: usize, lits: Bool, out: &mut String) {
     else { if(n.k == T_ASSOC) {
         // (Not known until an implementation is: stage 1's unknown.)
         out.push_str("_")
-    } else { out.push_str("?") } } } } } } } }
+    } else { out.push_str("?") } } } } } } } } }
+}
+
+// The tuple at the end of `(H, ..R)` taken apart, `NONE` where it ends in
+// another type.
+fn cons_end(s: &Store, t: usize) -> usize {
+    let mut cur = find(s, t);
+    while({ is_cons(s, s.nodes[cur]) }) { cur = find(s, kid(s, cur, 1)) };
+    if(s.nodes[cur].k == T_TUPLE) { cur } else { NONE }
+}
+
+// The parts of `(H, ..R)` taken apart to its end, where that is a tuple;
+// none otherwise.
+pub fn cons_parts(s: &Store, t: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let end = cons_end(s, t);
+    if(end != NONE) {
+        let mut cur = find(s, t);
+        while({ is_cons(s, s.nodes[cur]) }) { Vec::push(&mut out, kid(s, cur, 0)); cur = find(s, kid(s, cur, 1)) };
+        let en = s.nodes[end];
+        let mut i = 0;
+        while({ i < en.n }) { Vec::push(&mut out, s.kids[en.a + i]); i = i + 1 }
+    } else { () };
+    out
 }
 
 // ---------------------------------------------------------------- unifying
@@ -339,6 +381,9 @@ fn bind(s: &mut Store, v: usize, t: usize) -> Bool {
     }
 }
 
+// Is `n` a tuple taken as its first and the rest, `(H, ..R)`.
+pub fn is_cons(s: &Store, n: TNode) -> Bool { n.k == T_CON and { n.h == s.cons } and { n.n == 2 } }
+
 // Make two types one: false where they cannot be (what was made one before
 // the parts that differ stays so, as stage 1's).
 pub fn unify(s: &mut Store, a: usize, b: usize) -> Bool {
@@ -353,6 +398,9 @@ pub fn unify(s: &mut Store, a: usize, b: usize) -> Bool {
         else { if(n.k == T_VAR and { m.k == T_VAR }) { if(n.h == m.h) { true } else { bind(s, n.h, y) } }
         else { if(n.k == T_VAR) { bind(s, n.h, y) }
         else { if(m.k == T_VAR) { bind(s, m.h, x) }
+        // (A tuple of one or more and `(H, ..R)`: its first `H`, the rest `R`.)
+        else { if(is_cons(s, n) and { m.k == T_TUPLE } and { m.n > 0 }) { unify_cons(s, x, y) }
+        else { if(is_cons(s, m) and { n.k == T_TUPLE } and { n.n > 0 }) { unify_cons(s, y, x) }
         else { if(n.k != m.k) { false }
         else { if(n.k == T_RIGID or { n.k == T_PARAM }) { n.h == m.h }
         else { if(n.k == T_LIFE) { true }
@@ -363,8 +411,24 @@ pub fn unify(s: &mut Store, a: usize, b: usize) -> Bool {
             // (What they perform is not checked here.)
             n.n == m.n and { unify_run(s, n.a, m.a, n.n + 1) }
         } else { if(n.k == T_ASSOC) { n.h == m.h and { n.m == m.m } and { n.n == m.n } and { unify_run(s, n.a, m.a, n.n) } }
-        else { false } } } } } } } } } } } } }
+        else { false } } } } } } } } } } } } } } }
     }
+}
+
+// `(H, ..R)` (`c`) and a tuple of one or more (`t`).
+fn unify_cons(s: &mut Store, c: usize, t: usize) -> Bool {
+    let rest = tuple_from(s, t, 1);
+    let (h, r, first) = (kid(s, c, 0), kid(s, c, 1), kid(s, t, 0));
+    unify(s, h, first) and { unify(s, r, rest) }
+}
+
+// The tuple of a tuple's parts from the `from`th on.
+pub fn tuple_from(s: &mut Store, t: usize, from: usize) -> usize {
+    let n = s.nodes[t];
+    let mut v = Vec::new();
+    let mut i = from;
+    while({ i < n.n }) { Vec::push(&mut v, s.kids[n.a + i]); i = i + 1 };
+    tuple(s, &v)
 }
 
 fn unify_run(s: &mut Store, a: usize, b: usize, count: usize) -> Bool {
@@ -382,17 +446,32 @@ pub fn could(s: &Store, a: usize, b: usize) -> Bool {
     if(x == y) { true } else {
         let n = s.nodes[x];
         let m = s.nodes[y];
-        if(n.k == T_VAR) { lit_fits(s, s.lits[n.h], m) }
+        if(n.k == T_PARAM or { m.k == T_PARAM } or { n.k == T_ASSOC } or { m.k == T_ASSOC }) { true }
+        else { if(n.k == T_VAR) { lit_fits(s, s.lits[n.h], m) }
         else { if(m.k == T_VAR) { lit_fits(s, s.lits[m.h], n) }
-        else { if(n.k == T_PARAM or { m.k == T_PARAM } or { n.k == T_ASSOC } or { m.k == T_ASSOC }) { true }
+        else { if(is_cons(s, n) and { m.k == T_TUPLE }) { could_cons(s, x, y, 0) }
+        else { if(is_cons(s, m) and { n.k == T_TUPLE }) { could_cons(s, y, x, 0) }
         else { if(n.k != m.k) { false }
-        else { if(n.k == T_RIGID or { n.k == T_PARAM }) { n.h == m.h }
+        else { if(n.k == T_RIGID) { n.h == m.h }
         else { if(n.k == T_LIFE) { true }
         else { if(n.k == T_CON or { n.k == T_EFF }) { n.h == m.h and { n.n == m.n } and { could_run(s, n.a, m.a, n.n) } }
         else { if(n.k == T_TUPLE) { n.n == m.n and { could_run(s, n.a, m.a, n.n) } }
         else { if(n.k == T_REF) { n.h == m.h and { could(s, s.kids[n.a], s.kids[m.a]) } }
         else { if(n.k == T_FN) { n.n == m.n and { could_run(s, n.a, m.a, n.n + 1) } }
-        else { true } } } } } } } } } }
+        else { true } } } } } } } } } } } }
+    }
+}
+// `(H, ..R)` (`c`) against the parts of tuple `t` from the `i`th on.
+fn could_cons(s: &Store, c: usize, t: usize, i: usize) -> Bool {
+    let tn = s.nodes[t];
+    i < tn.n and { could(s, kid(s, c, 0), s.kids[tn.a + i]) } and {
+        let r = find(s, kid(s, c, 1));
+        let rn = s.nodes[r];
+        if(rn.k == T_VAR) { s.lits[rn.h] == L_NONE }
+        else { if(rn.k == T_PARAM or { rn.k == T_ASSOC }) { true }
+        else { if(rn.k == T_TUPLE) { rn.n == tn.n - i - 1 and { let mut ok = true; let mut j = 0; while({ ok and { j < rn.n } }) { ok = could(s, s.kids[rn.a + j], s.kids[tn.a + i + 1 + j]); j = j + 1 }; ok } }
+        else { if(is_cons(s, rn)) { could_cons(s, r, t, i + 1) }
+        else { false } } } }
     }
 }
 fn lit_fits(s: &Store, lit: i64, m: TNode) -> Bool {

@@ -132,13 +132,23 @@ pub struct Cx {
     // `NONE` not).
     pub ref_mode: usize,
     // Whether clauses of one tuple pattern take its parts as parameters.
-    pub spread_arms: Bool
+    pub spread_arms: Bool,
+    // Field reads of a value whose type is not known yet, settled once it is
+    // (stage 1's `projections`).
+    pub projs: Vec<Proj>,
+    // The function's `const` parameters as values: name (of `names`), type.
+    pub consts: Vec<(usize, usize)>
 }
 
 // What is asked of a type: that `subject` has `trait_decl` at `args` (a
 // tuple); where (file, byte) and whether it is met.
 pub struct Pend { pub trait_decl: usize, pub subject: usize, pub args: usize, pub file: usize, pub at: usize, pub stmt: usize, pub done: Bool }
 impl Use<[0, *]> for Pend {}
+
+// A field read of `subject`, by name (of `names`) or by place (`index`,
+// `NONE` for a name), what it gives `result`; where; whether settled.
+pub struct Proj { pub subject: usize, pub name: usize, pub index: usize, pub result: usize, pub at: usize, pub stmt: usize, pub done: Bool }
+impl Use<[0, *]> for Proj {}
 
 // Where a type is read: the module and file it is written in, the type
 // parameters in scope (by name, the type each stands for), `Self`, the trait
@@ -166,7 +176,8 @@ pub fn new_cx(p: &Program) -> Cx {
         err_file: NONE, err_stmt: NONE, err_within: String::new(), coercions: Vec::new(), impls_of: HashMap::new(),
         file: 0, module: 0, locals: HashMap::new(), pends: Vec::new(), peqs: Vec::new(), assumed: Vec::new(), litvars: Vec::new(),
         expr_log: Vec::new(), let_log: Vec::new(), bind_log: Vec::new(), self_ty: NONE, ret_ty: NONE, gx_names: Vec::new(), gx_tys: Vec::new(),
-        out_fns: Vec::new(), out_lets: Vec::new(), out_let_texts: Vec::new(), out_spans: Vec::new(), out_texts: Vec::new(), trial_failed: false, effs: Vec::new(), ref_mode: NONE, spread_arms: false
+        out_fns: Vec::new(), out_lets: Vec::new(), out_let_texts: Vec::new(), out_spans: Vec::new(), out_texts: Vec::new(), trial_failed: false, effs: Vec::new(), ref_mode: NONE, spread_arms: false,
+        projs: Vec::new(), consts: Vec::new()
     };
     // Each item's module.
     let mut m = 0;
@@ -271,7 +282,7 @@ pub fn read_generics(p: &Program, cx: &mut Cx, file: usize, owner: usize, first:
                     let text = Tree::token_text(t, own[j]);
                     if(tok.kind == TokenKind::Lifetime) { if(name.len() == 0) { name = String::from(text); kind = 1 } else { () } }
                     else { if(tok.kind == TokenKind::Ident and { name.len() == 0 } and { text != "const" }) { name = String::from(text) }
-                    else { if(text == "const") { kind = 3 } else { () } } };
+                    else { if(text == "const") { kind = 3 } else { if(text == "." and { name.len() == 0 } and { kind == 0 }) { kind = 4 } else { () } } } };
                     j = j + 1
                 };
                 // (`e: EffectRow`: a row.)
@@ -287,7 +298,10 @@ pub fn read_generics(p: &Program, cx: &mut Cx, file: usize, owner: usize, first:
                 let ty = if(kind == 1) { life(&mut cx.s) } else { param(&mut cx.s, index) };
                 Vec::push(&mut g.names, id);
                 Vec::push(&mut g.tys, ty);
-                Vec::push(&mut cx.gparams, GParam { name: id, kind: kind, default: NONE });
+                // (`const N: i64`: its type kept where a default is; `..T`, a
+                // pack, kind 4: its arguments one tuple.)
+                let const_ty = if(kind == 3) { match(Tree::child(t, ps[k], Kind::PathType)) { Some(pt) => resolve_type(p, cx, g, pt), None => NONE } } else { NONE };
+                Vec::push(&mut cx.gparams, GParam { name: id, kind: kind, default: const_ty });
                 k = k + 1
             };
             // (Defaults, `R = Self`: read once all are named.)
@@ -360,10 +374,39 @@ pub fn resolve_type(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
     if(k == Kind::PathType) { resolve_path_type(p, cx, g, n) }
     else { if(k == Kind::TupleType) {
         let parts = type_children(ftree(p, file), n);
-        let mut v = Vec::new();
+        // (`(H, ..R)`: `H` and the tuple `R` after it, stage 1's `%Cons`;
+        // `(..R)`, `R`.)
+        let mut spread = NONE;
         let mut i = 0;
-        while({ i < parts.len() }) { let x = resolve_type(p, cx, g, parts[i]); Vec::push(&mut v, x); i = i + 1 };
-        tuple(&mut cx.s, &v)
+        while({ i < parts.len() }) { if(Tree::kind(ftree(p, file), parts[i]) == Kind::SpreadType) { spread = i } else { () }; i = i + 1 };
+        if(spread == NONE) {
+            let mut v = Vec::new();
+            i = 0;
+            while({ i < parts.len() }) { let x = resolve_type(p, cx, g, parts[i]); Vec::push(&mut v, x); i = i + 1 };
+            tuple(&mut cx.s, &v)
+        } else { if(spread + 1 == parts.len()) {
+            let inner = type_child(ftree(p, file), parts[spread]);
+            let mut acc = if(inner == NONE) { fresh(&mut cx.s) } else { resolve_type(p, cx, g, inner) };
+            i = spread;
+            while({ i > 0 }) {
+                i = i - 1;
+                let h = resolve_type(p, cx, g, parts[i]);
+                let mut v = Vec::new();
+                Vec::push(&mut v, h);
+                Vec::push(&mut v, acc);
+                let ch = cx.s.cons;
+                acc = con(&mut cx.s, ch, &v)
+            };
+            acc
+        } else { fresh(&mut cx.s) } }
+    } else { if(k == Kind::SpreadType) {
+        // (`fn(..P)`: as many as the tuple `P` has, stage 1's `%Spread`.)
+        let inner = type_child(ftree(p, file), n);
+        let x = if(inner == NONE) { fresh(&mut cx.s) } else { resolve_type(p, cx, g, inner) };
+        let h = head_id(&mut cx.s, "%Spread", NONE);
+        let mut v = Vec::new();
+        Vec::push(&mut v, x);
+        con(&mut cx.s, h, &v)
     } else { if(k == Kind::RefType) {
         let t = ftree(p, file);
         let uniq = Tree::own_token(t, n, "mut").is_some();
@@ -435,7 +478,7 @@ pub fn resolve_type(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
     } else { if(k == Kind::ForType) {
         let inner = type_child(ftree(p, file), n);
         if(inner == NONE) { fresh(&mut cx.s) } else { resolve_type(p, cx, g, inner) }
-    } else { fresh(&mut cx.s) } } } } } } } } } } } }
+    } else { fresh(&mut cx.s) } } } } } } } } } } } } }
 }
 
 // The types written among a path's arguments, `<A, B>` (lifetimes too).
@@ -617,8 +660,22 @@ fn trait_assoc(cx: &mut Cx, g: &Gx, name: &str, subject: usize) -> usize {
 }
 
 // A declared type at arguments: an alias written out.
-pub fn named_type(p: &Program, cx: &mut Cx, d: usize, args: &Vec<usize>) -> usize {
+pub fn named_type(p: &Program, cx: &mut Cx, d: usize, given: &Vec<usize>) -> usize {
     let ti = type_info(p, cx, d);
+    // (`struct Pack<..T>`: the arguments from the pack's place on, one
+    // tuple, `Pack<A>` a `Pack<(A,)>`.)
+    let mut pack = NONE;
+    let mut k0 = 0;
+    while({ k0 < ti.glen }) { if(cx.gparams[ti.gstart + k0].kind == 4) { pack = k0 } else { () }; k0 = k0 + 1 };
+    let mut args = Vec::new();
+    k0 = 0;
+    while({ k0 < given.len() and { k0 < pack } }) { Vec::push(&mut args, given[k0]); k0 = k0 + 1 };
+    if(pack != NONE and { given.len() > 0 } and { given.len() >= pack }) {
+        let mut rest = Vec::new();
+        while({ k0 < given.len() }) { Vec::push(&mut rest, given[k0]); k0 = k0 + 1 };
+        let packed = tuple(&mut cx.s, &rest);
+        Vec::push(&mut args, packed)
+    } else { () };
     // (Lifetimes not written: each one to be found.)
     let mut full = Vec::new();
     let mut lifetimes = 0;
@@ -858,9 +915,15 @@ pub fn read_bounds(p: &Program, cx: &mut Cx, g: &Gx, subject: usize, b: usize) {
 
 fn read_bound(p: &Program, cx: &mut Cx, g: &Gx, subject: usize, b: usize) {
     let t = ftree(p, g.file);
-    let name = path_text(t, b);
+    // (`for<'a> Fn<..>`: the bound after its lifetimes.)
+    let written = path_text(t, b);
+    let own = Tree::own_tokens(t, b);
+    let ranked = own.len() > 0 and { Tree::token_text(t, own[0]) == "for" };
+    let name = if(ranked) { String::from(written.as_str().slice(3, written.len())) } else { written };
     let callable_bound = name.as_str() == "Fn" or { name.as_str() == "FnMut" } or { name.as_str() == "FnOnce" } or { name.as_str() == "RunsIn" } or { name.as_str() == "Label" };
-    if(name.as_str() == "Use" or { name.as_str() == "Environment" } or { name.as_str() == "Sized" } or { name.as_str() == "Copy" }) { () } else {
+    // (The language's own bounds, as stage 1's parser reads them
+    // (`BoundKind.ofWritten`): no trait of the program's.)
+    if(name.as_str() == "Use" or { name.as_str() == "Environment" } or { name.as_str() == "Sized" } or { name.as_str() == "Copy" } or { name.as_str() == "Returns" }) { () } else {
         let tr = if(callable_bound) { NONE } else { path_decl(p, cx, g.file, g.module, b, S_TRAIT) };
         let mut args = Vec::new();
         let eq_start = cx.eqs.len();
@@ -1013,7 +1076,222 @@ pub fn collect_impls(p: &Program, cx: &mut Cx) {
             i = i + 1
         };
         m = m + 1
+    };
+    // (What reading the library's types for them says is not the program's.)
+    let before = cx.errors.len();
+    nil_impls(p, cx);
+    reflect_impls(p, cx);
+    let mut k = cx.errors.len();
+    while({ k > before }) {
+        k = k - 1;
+        if(cx.errors[k].file != NONE and { p.files[cx.errors[k].file].library }) { Vec::remove(&mut cx.errors, k); () } else { () }
     }
+}
+
+// The trait of the library's of a name, `NONE` if none.
+fn library_trait(p: &Program, global: &str) -> usize {
+    let mut k = 0;
+    let mut found = NONE;
+    while({ found == NONE and { k < p.decls.len() } }) {
+        let d = &p.decls[k];
+        if(d.kind == K_TRAIT and { d.file != NO } and { p.files[d.file].library } and { d.global.as_str() == global }) { found = k } else { () };
+        k = k + 1
+    };
+    found
+}
+
+// An implementation the compiler writes of its own: of `tr` for the type
+// `head` makes of its parameters (`params`' kinds), each type parameter
+// among `asked` asked `tr` too; written where the trait is.
+fn written_impl(p: &Program, cx: &mut Cx, tr: usize, head: usize, kinds: &Vec<i64>, asked: &Vec<Bool>, tuple_of: Bool) {
+    let gs = cx.gparams.len();
+    let mut args = Vec::new();
+    let mut k = 0;
+    while({ k < kinds.len() }) {
+        let nm = name_id(&mut cx.s, (String::from("%l") + k.to_string().as_str()).as_str());
+        Vec::push(&mut cx.gparams, GParam { name: nm, kind: kinds[k], default: NONE });
+        let x = if(kinds[k] == 1) { life(&mut cx.s) } else { param(&mut cx.s, k) };
+        Vec::push(&mut args, x);
+        k = k + 1
+    };
+    let self_ty = if(tuple_of) { tuple(&mut cx.s, &args) } else { con(&mut cx.s, head, &args) };
+    let bstart = cx.bounds.len();
+    k = 0;
+    while({ k < kinds.len() }) {
+        if(asked[k] and { kinds[k] == 0 }) {
+            let unit = cx.s.unit;
+            let es = cx.eqs.len();
+            Vec::push(&mut cx.bounds, BoundI { subject: args[k], trait_decl: tr, args: unit, eq_start: es, eq_len: 0, callable: false })
+        } else { () };
+        k = k + 1
+    };
+    let blen = cx.bounds.len() - bstart;
+    let unit = cx.s.unit;
+    let es = cx.eqs.len();
+    Vec::push(&mut cx.impls, ImplI { trait_decl: tr, gstart: gs, glen: kinds.len(), self_ty: self_ty, args: unit,
+        eq_start: es, eq_len: 0, bstart: bstart, blen: blen, file: p.decls[tr].file, node: NONE, module: p.decls[tr].home, nth: 0 });
+    let index = cx.impls.len() - 1;
+    match(HashMap::get_mut(&mut cx.impls_of, &tr)) {
+        Some(v) => Vec::push(v, index),
+        None => let mut v = Vec::new(); Vec::push(&mut v, index); HashMap::insert(&mut cx.impls_of, tr, v); ()
+    }
+}
+
+// The declared structs and enums: each declaration's.
+fn declared_types(p: &Program) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < p.decls.len() }) {
+        let d = &p.decls[k];
+        if(d.kind == K_TYPE and { d.file != NO }) {
+            let nk = Tree::kind(ftree(p, d.file), d.node);
+            if(nk == Kind::Struct or { nk == Kind::Enum }) { Vec::push(&mut out, k) } else { () }
+        } else { () };
+        k = k + 1
+    };
+    out
+}
+
+// The constructors of a type's declaration.
+fn ctors_of(p: &Program, d: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < p.decls.len() }) { if(p.decls[k].kind == K_CTOR and { p.decls[k].owner == d }) { Vec::push(&mut out, k) } else { () }; k = k + 1 };
+    out
+}
+
+fn param_kinds(cx: &Cx, ti: TypeI) -> Vec<i64> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < ti.glen }) { Vec::push(&mut out, cx.gparams[ti.gstart + k].kind); k = k + 1 };
+    out
+}
+
+// Has the type an implementation of a trait already, written.
+fn has_impl(p: &Program, cx: &Cx, tr: usize, d: usize) -> Bool {
+    let mut k = 0;
+    let mut found = false;
+    while({ k < cx.impls.len() }) {
+        let im = cx.impls[k];
+        let x = find(&cx.s, im.self_ty);
+        if(im.trait_decl == tr and { cx.s.nodes[x].k == T_CON } and { cx.s.heads[cx.s.nodes[x].h].decl == d }) { found = true } else { () };
+        k = k + 1
+    };
+    found
+}
+
+// `NilRepresented`, the prelude's, of each type with one value that is
+// nothing (`Resolve.writeNils`): of one constructor, each field a type
+// parameter (asked it too) or a type that is nothing itself, and no `drop`
+// to run; and of tuples, each part asked it.
+fn nil_impls(p: &Program, cx: &mut Cx) {
+    let tr = library_trait(p, "NilRepresented");
+    if(tr != NONE) {
+        // (Those with a `drop`.)
+        let mut dropped = Vec::new();
+        let mut k = 0;
+        while({ k < cx.impls.len() }) {
+            let im = cx.impls[k];
+            if(im.trait_decl == NONE and { im.node != NONE }) {
+                let tys = type_children(ftree(p, im.file), im.node);
+                let written = if(tys.len() > 0) { path_text(ftree(p, im.file), tys[0]) } else { String::new() };
+                if(written.as_str() == "Drop") {
+                    let x = find(&cx.s, im.self_ty);
+                    if(cx.s.nodes[x].k == T_CON) { Vec::push(&mut dropped, cx.s.heads[cx.s.nodes[x].h].decl) } else { () }
+                } else { () }
+            } else { () };
+            k = k + 1
+        };
+        let types = declared_types(p);
+        k = 0;
+        while({ k < types.len() }) {
+            let d = types[k];
+            let cs = ctors_of(p, d);
+            if(cs.len() == 1 and { not(dropped.contains(&d)) }) {
+                let ti = type_info(p, cx, d);
+                let ci = ctor_info(p, cx, cs[0]);
+                let fs = crate::front::types::model::parts(&cx.s, ci.fields);
+                let mut asked = Vec::new();
+                let mut j = 0;
+                while({ j < ti.glen }) { Vec::push(&mut asked, false); j = j + 1 };
+                let mut all = true;
+                j = 0;
+                while({ j < fs.len() }) {
+                    let x = find(&cx.s, fs[j]);
+                    if(cx.s.nodes[x].k == T_PARAM) { let i = cx.s.nodes[x].h; if(i < asked.len()) { asked[i] = true } else { () } }
+                    else { let mut seen = Vec::new(); Vec::push(&mut seen, d); if(not(nothing(p, cx, fs[j], &mut seen))) { all = false } else { () } };
+                    j = j + 1
+                };
+                if(all) { let kinds = param_kinds(cx, ti); written_impl(p, cx, tr, ti.head, &kinds, &asked, false) } else { () }
+            } else { () };
+            k = k + 1
+        };
+        let mut n = 0;
+        while({ n < 9 }) {
+            let mut kinds = Vec::new();
+            let mut asked = Vec::new();
+            let mut j = 0;
+            while({ j < n }) { Vec::push(&mut kinds, 0); Vec::push(&mut asked, true); j = j + 1 };
+            written_impl(p, cx, tr, NONE, &kinds, &asked, true);
+            n = n + 1
+        }
+    } else { () }
+}
+
+// Is a field's type one that takes nothing (`staticLayout` 0): a tuple of
+// such, or a declared type of one constructor whose fields are.
+fn nothing(p: &Program, cx: &mut Cx, t: usize, seen: &mut Vec<usize>) -> Bool {
+    let x = find(&cx.s, t);
+    let n = cx.s.nodes[x];
+    if(n.k == T_TUPLE) {
+        let ps = crate::front::types::model::parts(&cx.s, x);
+        let mut ok = true;
+        let mut i = 0;
+        while({ ok and { i < ps.len() } }) { ok = nothing(p, cx, ps[i], seen); i = i + 1 };
+        ok
+    } else { if(n.k == T_CON and { cx.s.heads[n.h].decl != NONE } and { p.decls[cx.s.heads[n.h].decl].kind == K_TYPE }) {
+        let d = cx.s.heads[n.h].decl;
+        let cs = ctors_of(p, d);
+        if(cs.len() != 1 or { seen.contains(&d) }) { false } else {
+            Vec::push(seen, d);
+            let ci = ctor_info(p, cx, cs[0]);
+            let args = crate::front::types::model::parts(&cx.s, x);
+            let fs0 = subst(&mut cx.s, ci.fields, &args);
+            let fs = crate::front::types::model::parts(&cx.s, fs0);
+            let mut ok = true;
+            let mut i = 0;
+            while({ ok and { i < fs.len() } }) { ok = nothing(p, cx, fs[i], seen); i = i + 1 };
+            let depth = seen.len() - 1;
+            Vec::truncate(seen, depth);
+            ok
+        }
+    } else { false } }
+}
+
+// `std::reflect::Reflect` of each declared type where a text names
+// `std::reflect` (`Parser.reflectText`), each type parameter asked it too.
+// (The scalars' are written into `std::reflect`'s text: `types::load`.)
+fn reflect_impls(p: &Program, cx: &mut Cx) {
+    let mut named = false;
+    let mut k = 0;
+    while({ not(named) and { k < p.files.len() } }) { if(p.files[k].tree.text.as_str().contains("std::reflect")) { named = true } else { () }; k = k + 1 };
+    let tr = if(named) { library_trait(p, "std::reflect::Reflect") } else { NONE };
+    if(tr != NONE) {
+        let types = declared_types(p);
+        k = 0;
+        while({ k < types.len() }) {
+            let d = types[k];
+            if(not(has_impl(p, cx, tr, d))) {
+                let ti = type_info(p, cx, d);
+                let kinds = param_kinds(cx, ti);
+                let mut asked = Vec::new();
+                let mut j = 0;
+                while({ j < kinds.len() }) { Vec::push(&mut asked, true); j = j + 1 };
+                written_impl(p, cx, tr, ti.head, &kinds, &asked, false)
+            } else { () };
+            k = k + 1
+        }
+    } else { () }
 }
 
 fn read_impl(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize) {

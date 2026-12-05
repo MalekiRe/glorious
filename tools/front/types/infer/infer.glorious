@@ -20,7 +20,7 @@ use crate::front::names::scope::{path_text};
 use crate::front::types::model::{NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_PARAM, T_ASSOC, T_RIGID, T_LIFE, L_NONE, L_INT, L_FLOAT};
 use crate::front::types::model::{fresh, fresh_lit, con, con0, tuple, reference, life, rigid, callable, assoc, head_id, name_id, find, subst, subst_rigid, show};
 use crate::front::types::model::{occurs, index_of, unify, could, kid, fn_params, fn_ret, parts, is_var, lit_of, head_of, whole_name, float_name, has_var, lit_vars};
-use crate::front::types::declare::{Cx, Gx, Sig, BoundI, Pend, GParam, new_gx, fail, path_decl, lookup, last_name_token, resolve_type, type_child, type_children};
+use crate::front::types::declare::{Cx, Gx, Sig, BoundI, Pend, Proj, GParam, new_gx, fail, path_decl, lookup, last_name_token, resolve_type, type_child, type_children};
 use crate::front::types::declare::{fn_sig, method_sig, ctor_info, type_info, trait_info, impl_fn_sig, decl_head, named_type, number_type, result_of, read_where};
 
 fn tr<'a>(p: &'a Program, cx: &Cx) -> &'a Tree { ftree(p, cx.file) }
@@ -34,6 +34,44 @@ fn same_ty(cx: &Cx, a: usize, b: usize) -> Bool {
     let x = find(&cx.s, a);
     let y = find(&cx.s, b);
     x == y or { cx.s.nodes[x].k == T_RIGID and { cx.s.nodes[y].k == T_RIGID } and { cx.s.nodes[x].h == cx.s.nodes[y].h } }
+}
+
+// Written the same, as far as each is known (stage 1's `sameTy`, what a
+// condition said of a type made of type parameters is known by): the same
+// unknowns, the same type parameters, the rest part by part.
+fn same_struct(cx: &Cx, a: usize, b: usize) -> Bool {
+    let x = find(&cx.s, a);
+    let y = find(&cx.s, b);
+    if(x == y) { true } else {
+        let n = cx.s.nodes[x];
+        let m = cx.s.nodes[y];
+        if(n.k != m.k) { false }
+        else { if(n.k == T_RIGID or { n.k == T_PARAM }) { n.h == m.h }
+        else { if(n.k == T_LIFE) { true }
+        else { if(n.k == T_VAR) { false }
+        else {
+            let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
+            n.h == m.h and { n.n == m.n } and { n.m == m.m or { n.k == T_FN } } and {
+                let mut ok = true;
+                let mut i = 0;
+                while({ ok and { i < count } }) { ok = same_struct(cx, kid(&cx.s, x, i), kid(&cx.s, y, i)); i = i + 1 };
+                ok
+            }
+        } } } }
+    }
+}
+
+// Has a type a type parameter of the function in it.
+fn has_rigid(cx: &Cx, t: usize) -> Bool {
+    let x = find(&cx.s, t);
+    let n = cx.s.nodes[x];
+    if(n.k == T_RIGID) { true } else {
+        let count = if(n.k == T_FN) { n.n + 1 } else { if(n.k == T_VAR) { 0 } else { n.n } };
+        let mut i = 0;
+        let mut found = false;
+        while({ not(found) and { i < count } }) { if(has_rigid(cx, kid(&cx.s, x, i))) { found = true } else { () }; i = i + 1 };
+        found
+    }
 }
 
 // A mismatch, said as stage 1 says it: `WHAT: expected `A`, found `B``.
@@ -96,29 +134,23 @@ pub fn open(p: &Program, cx: &mut Cx, t: usize, at: usize) -> usize {
         let mut trait_decl = n.m;
         // (Of a type the function is generic in: what it says of it.)
         let sx = find(&cx.s, subject);
-        if(cx.s.nodes[sx].k == T_RIGID) {
+        if(has_rigid(cx, sx)) {
             let mut k = 0;
             let mut said = NONE;
+            let mut known = false;
             while({ said == NONE and { k < cx.assumed.len() } }) {
                 let b = cx.assumed[k];
-                if(not(b.callable) and { same_ty(cx, b.subject, sx) } and { trait_decl == NONE or { trait_decl == b.trait_decl } }) {
+                if(not(b.callable) and { same_struct(cx, b.subject, sx) } and { trait_decl == NONE or { trait_decl == b.trait_decl } }) {
                     let mut j = 0;
                     while({ j < b.eq_len }) { let (en, et) = cx.eqs[b.eq_start + j]; if(en == name) { said = et } else { () }; j = j + 1 };
-                    if(said == NONE and { trait_has(p, cx, b.trait_decl, name) }) { trait_decl = b.trait_decl } else { () }
+                    if(said == NONE and { trait_has(p, cx, b.trait_decl, name) }) { trait_decl = b.trait_decl; known = true } else { () }
                 } else { () };
                 k = k + 1
             };
-            if(said != NONE) { said } else { assoc_node(cx, trait_decl, name, subject, &args) }
-        } else {
-            if(trait_decl == NONE) { trait_decl = trait_leaving(p, cx, name) } else { () };
-            if(trait_decl == NONE) { fresh(&mut cx.s) } else {
-                let v = fresh(&mut cx.s);
-                let a = tuple(&mut cx.s, &args);
-                let q = add_pend(cx, trait_decl, subject, a, at);
-                Vec::push(&mut cx.peqs, (q, name, v));
-                v
-            }
-        }
+            if(said != NONE) { said }
+            else { if(known or { cx.s.nodes[sx].k == T_RIGID }) { assoc_node(cx, trait_decl, name, subject, &args) }
+            else { assoc_pend(p, cx, trait_decl, name, subject, &args, at) } }
+        } else { assoc_pend(p, cx, trait_decl, name, subject, &args, at) }
     } else { if(n.k == T_VAR or { n.k == T_RIGID } or { n.k == T_LIFE } or { n.k == T_PARAM } or { (n.k != T_FN) and { n.n == 0 } }) { x }
     else {
         let count = if(n.k == T_FN) { n.n + 1 + n.m } else { n.n };
@@ -134,6 +166,19 @@ pub fn open(p: &Program, cx: &mut Cx, t: usize, at: usize) -> usize {
         };
         if(same) { x } else { crate::front::types::model::push_node(&mut cx.s, n.k, n.h, &out, n.n, n.m, n.row) }
     } }
+}
+
+// What an implementation leaves as `name` for `subject`, an unknown found
+// once the implementation is.
+fn assoc_pend(p: &Program, cx: &mut Cx, trait_decl0: usize, name: usize, subject: usize, args: &Vec<usize>, at: usize) -> usize {
+    let trait_decl = if(trait_decl0 == NONE) { trait_leaving(p, cx, name) } else { trait_decl0 };
+    if(trait_decl == NONE) { fresh(&mut cx.s) } else {
+        let v = fresh(&mut cx.s);
+        let a = tuple(&mut cx.s, args);
+        let q = add_pend(cx, trait_decl, subject, a, at);
+        Vec::push(&mut cx.peqs, (q, name, v));
+        v
+    }
 }
 
 fn assoc_node(cx: &mut Cx, trait_decl: usize, name: usize, subject: usize, args: &Vec<usize>) -> usize {
@@ -243,6 +288,18 @@ fn impl_could(cx: &Cx, i: usize, q: usize) -> Bool {
 // Is an implementation for every type (`impl<T> Tr for T`).
 fn blanket(cx: &Cx, i: usize) -> Bool { cx.s.nodes[find(&cx.s, cx.impls[i].self_ty)].k == T_PARAM }
 
+// Is an implementation for `(H, ..R)`.
+fn cons_impl(cx: &Cx, i: usize) -> Bool { crate::front::types::model::is_cons(&cx.s, cx.s.nodes[find(&cx.s, cx.impls[i].self_ty)]) }
+
+// Has a trait an implementation for tuples of `n`.
+fn tuple_impl(cx: &Cx, tr0: usize, n: usize) -> Bool {
+    let all = impls_of(cx, tr0);
+    let mut k = 0;
+    let mut found = false;
+    while({ k < all.len() }) { let x = cx.s.nodes[find(&cx.s, cx.impls[all[k]].self_ty)]; if(x.k == T_TUPLE and { x.n == n }) { found = true } else { () }; k = k + 1 };
+    found
+}
+
 // Meet `q` with implementation `i`.
 fn apply_impl(p: &Program, cx: &mut Cx, i: usize, q: usize) {
     let im = cx.impls[i];
@@ -296,8 +353,9 @@ fn apply_impl(p: &Program, cx: &mut Cx, i: usize, q: usize) {
     }
 }
 
-// What is asked of a type the function is generic in: met by what the
-// function says of it.
+// What is asked of a type made of the type parameters the function is
+// generic in: met by what the function says of that type, written the same
+// (`conditionKeys`).
 fn meet_assumed(cx: &mut Cx, q: usize) -> Bool {
     let pq = cx.pends[q];
     let sx = find(&cx.s, pq.subject);
@@ -305,7 +363,7 @@ fn meet_assumed(cx: &mut Cx, q: usize) -> Bool {
     let mut found = NONE;
     while({ found == NONE and { k < cx.assumed.len() } }) {
         let b = cx.assumed[k];
-        if(not(b.callable) and { b.trait_decl == pq.trait_decl } and { same_ty(cx, b.subject, sx) } and { could(&cx.s, b.args, pq.args) }) { found = k } else { () };
+        if(not(b.callable) and { b.trait_decl == pq.trait_decl } and { same_struct(cx, b.subject, sx) } and { could(&cx.s, b.args, pq.args) }) { found = k } else { () };
         k = k + 1
     };
     if(found == NONE) { false } else {
@@ -327,6 +385,20 @@ fn meet_assumed(cx: &mut Cx, q: usize) -> Bool {
     }
 }
 
+// A type of a declaration with what traits leave in it found where an
+// implementation says it, outside any body (of `file`).
+pub fn settle_type(p: &Program, cx: &mut Cx, file: usize, module: usize, t: usize) -> usize {
+    cx.file = file;
+    cx.module = module;
+    cx.pends = Vec::new();
+    cx.peqs = Vec::new();
+    cx.assumed = Vec::new();
+    cx.litvars = Vec::new();
+    let x = open(p, cx, t, 0);
+    solve(p, cx, false);
+    x
+}
+
 // Meet what can be met; with `last`, say what cannot.
 pub fn solve(p: &Program, cx: &mut Cx, last: Bool) {
     let mut moved = true;
@@ -336,76 +408,125 @@ pub fn solve(p: &Program, cx: &mut Cx, last: Bool) {
         rounds = rounds + 1;
         let mut q = 0;
         while({ q < cx.pends.len() }) {
-            if(not(cx.pends[q].done)) {
-                let sx = find(&cx.s, cx.pends[q].subject);
-                let sk = cx.s.nodes[sx].k;
-                if(sk == T_RIGID) { if(meet_assumed(cx, q)) { moved = true } else { () } }
-                else {
-                    let lit = lit_of(&cx.s, sx);
-                    if(sk == T_VAR and { lit == L_NONE }) { () } else {
-                        let ptr = cx.pends[q].trait_decl;
-                        let all = impls_of(cx, ptr);
-                        let mut cands = Vec::new();
-                        let mut k = 0;
-                        while({ k < all.len() }) {
-                            let i = all[k];
-                            // (A literal's: of the scalars alone.)
-                            let ok = if(sk == T_VAR) {
-                                let h = head_of(&cx.s, cx.impls[i].self_ty);
-                                h != NONE and { let nm = cx.s.heads[h].name.as_str(); if(lit == L_INT) { whole_name(nm) } else { float_name(nm) } }
-                            } else { true };
-                            if(ok and { impl_could(cx, i, q) }) { Vec::push(&mut cands, i) } else { () };
-                            k = k + 1
-                        };
-                        // (Concrete over blanket.)
-                        if(cands.len() > 1) {
-                            let mut concrete = Vec::new();
-                            k = 0;
-                            while({ k < cands.len() }) { if(not(blanket(cx, cands[k]))) { Vec::push(&mut concrete, cands[k]) } else { () }; k = k + 1 };
-                            if(concrete.len() > 0) { cands = concrete } else { () }
-                        } else { () };
-                        if(cands.len() == 1) { apply_impl(p, cx, cands[0], q); moved = true }
-                        else { if(cands.len() == 0 and { sk != T_VAR } and { last } and { not(has_var(&cx.s, sx)) }) {
-                            cx.pends[q].done = true;
-                            let pq = cx.pends[q];
-                            let msg = String::from("`") + shown(cx, pq.subject).as_str() + "` does not implement `" + trait_shown(p, cx, pq.trait_decl, pq.args).as_str() + "`";
-                            let saved = cx.err_stmt;
-                            cx.err_stmt = pq.stmt;
-                            fail(cx, pq.file, pq.at, msg);
-                            cx.err_stmt = saved
-                        } else { if(cands.len() > 1 and { last } and { sk != T_VAR }) {
-                            // (The trait's arguments not decided: their defaults.)
-                            if(defaults(p, cx, q)) { moved = true } else { () }
-                        } else { () } } }
-                    }
-                }
-            } else { () };
+            if(not(cx.pends[q].done) and { step(p, cx, q, last) }) { moved = true } else { () };
             q = q + 1
         }
     }
 }
 
-// A trait's arguments not decided made their defaults (`R = Self`).
-fn defaults(p: &Program, cx: &mut Cx, q: usize) -> Bool {
+// Meet what is asked at `q` where one way does: whether it was. With
+// `last`, what nothing can meet is said.
+fn step(p: &Program, cx: &mut Cx, q: usize, last: Bool) -> Bool {
+    let sx = find(&cx.s, cx.pends[q].subject);
+    let sk = cx.s.nodes[sx].k;
+    if(has_rigid(cx, sx) and { meet_assumed(cx, q) }) { true }
+    else { if(sk == T_RIGID) { false }
+    else {
+        let lit = lit_of(&cx.s, sx);
+        if(sk == T_VAR and { lit == L_NONE }) { false } else {
+            let cands = candidates(cx, q);
+            if(cands.len() == 1) { apply_impl(p, cx, cands[0], q); true }
+            else { if(cands.len() == 0 and { sk != T_VAR } and { last } and { not(has_var(&cx.s, sx)) }) {
+                cx.pends[q].done = true;
+                let pq = cx.pends[q];
+                let msg = String::from("`") + shown(cx, pq.subject).as_str() + "` does not implement `" + trait_shown(p, cx, pq.trait_decl, pq.args).as_str() + "`";
+                let saved = cx.err_stmt;
+                cx.err_stmt = pq.stmt;
+                fail(cx, pq.file, pq.at, msg);
+                cx.err_stmt = saved;
+                false
+            } else { false } }
+        }
+    } }
+}
+
+// The implementations that could meet `q`, as far as is known: of a
+// literal's unknown those for scalars of its kind; of a tuple of one or
+// more, those for `(H, ..R)` only where none is for its length; concrete
+// over blanket.
+fn candidates(cx: &Cx, q: usize) -> Vec<usize> {
+    let sx = find(&cx.s, cx.pends[q].subject);
+    let sk = cx.s.nodes[sx].k;
+    let lit = lit_of(&cx.s, sx);
+    let ptr = cx.pends[q].trait_decl;
+    let all = impls_of(cx, ptr);
+    let mut cands = Vec::new();
+    let mut k = 0;
+    while({ k < all.len() }) {
+        let i = all[k];
+        let ok = if(sk == T_VAR) {
+            let h = head_of(&cx.s, cx.impls[i].self_ty);
+            h != NONE and { let nm = cx.s.heads[h].name.as_str(); if(lit == L_INT) { whole_name(nm) } else { float_name(nm) } }
+        } else { true };
+        if(ok and { impl_could(cx, i, q) }) { Vec::push(&mut cands, i) } else { () };
+        k = k + 1
+    };
+    let width = cx.s.nodes[sx].n;
+    if(sk == T_TUPLE and { width > 0 } and { tuple_impl(cx, ptr, width) }) {
+        let mut plain = Vec::new();
+        k = 0;
+        while({ k < cands.len() }) { if(not(cons_impl(cx, cands[k]))) { Vec::push(&mut plain, cands[k]) } else { () }; k = k + 1 };
+        cands = plain
+    } else { () };
+    if(cands.len() > 1) {
+        let mut concrete = Vec::new();
+        k = 0;
+        while({ k < cands.len() }) { if(not(blanket(cx, cands[k]))) { Vec::push(&mut concrete, cands[k]) } else { () }; k = k + 1 };
+        if(concrete.len() > 0) { cands = concrete } else { () }
+    } else { () };
+    cands
+}
+
+fn scalar_ty(cx: &Cx, t: usize) -> Bool {
+    let n = cx.s.nodes[find(&cx.s, t)];
+    n.k == T_CON and { n.n == 0 } and { crate::front::types::model::scalar_name(cx.s.heads[n.h].name.as_str()) }
+}
+
+// Unify, or where the two cannot be one leave both as they were.
+fn try_unify(cx: &mut Cx, a: usize, b: usize) -> Bool {
+    let binds = clone(&cx.s.binds);
+    let lits = clone(&cx.s.lits);
+    if(unify(&mut cx.s, a, b)) { true } else { cx.s.binds = binds; cx.s.lits = lits; false }
+}
+
+// Of a trait whose parameters are `Self` where a use does not write them
+// (`trait Add<R = Self>`), those of `q` not decided made the type asked of
+// (`defaultTraitArgs`): with `known`, only where it or one of them is a
+// scalar; with `only`, only that unknown (a variable's number). Whether one
+// was.
+fn self_defaults(p: &Program, cx: &mut Cx, q: usize, known: Bool, only: usize) -> Bool {
     let pq = cx.pends[q];
     let ti = trait_info(p, cx, pq.trait_decl);
     let ax = find(&cx.s, pq.args);
-    let mut moved = false;
-    if(cx.s.nodes[ax].k == T_TUPLE) {
-        let mut with_self = Vec::new();
-        Vec::push(&mut with_self, pq.subject);
-        let n = cx.s.nodes[ax].n;
+    let an = cx.s.nodes[ax];
+    let mut places = Vec::new();
+    if(an.k == T_TUPLE) {
         let mut k = 0;
-        while({ k < n }) { Vec::push(&mut with_self, kid(&cx.s, ax, k)); k = k + 1 };
-        k = 0;
-        while({ k < n and { k < ti.glen } }) {
-            let a = kid(&cx.s, ax, k);
-            let gp = cx.gparams[ti.gstart + k];
-            if(is_var(&cx.s, a) and { gp.default != NONE }) { let d = subst(&mut cx.s, gp.default, &with_self); if(unify(&mut cx.s, a, d)) { moved = true } else { () } } else { () };
+        while({ k < ti.glen and { k < an.n } }) {
+            let d = cx.gparams[ti.gstart + k].default;
+            if(d != NONE and { let dn = cx.s.nodes[find(&cx.s, d)]; dn.k == T_PARAM and { dn.h == 0 } }) { Vec::push(&mut places, k) } else { () };
             k = k + 1
         }
     } else { () };
-    moved
+    let selfx = find(&cx.s, pq.subject);
+    if(places.len() == 0 or { known and { only == NONE } and { cx.s.nodes[selfx].k == T_VAR } }) { false } else {
+        let mut scalar = not(known) or { scalar_ty(cx, selfx) };
+        let mut k = 0;
+        while({ k < places.len() }) { let a = kid(&cx.s, ax, places[k]); if(scalar_ty(cx, a)) { scalar = true } else { () }; k = k + 1 };
+        let mut moved = false;
+        k = 0;
+        while({ scalar and { k < places.len() } }) {
+            let a = find(&cx.s, kid(&cx.s, ax, places[k]));
+            let s = find(&cx.s, pq.subject);
+            let (na, ns) = (cx.s.nodes[a], cx.s.nodes[s]);
+            let fits = if(na.k == T_VAR and { ns.k == T_VAR }) { a != s and { only == NONE or { only == na.h } } }
+                else { if(na.k == T_VAR) { only == NONE or { only == na.h } }
+                else { if(ns.k == T_VAR) { only == NONE or { only == ns.h } } else { false } } };
+            if(fits and { try_unify(cx, a, s) }) { moved = true } else { () };
+            k = k + 1
+        };
+        moved
+    }
 }
 
 fn trait_shown(p: &Program, cx: &Cx, tr: usize, args: usize) -> String {
@@ -466,76 +587,144 @@ fn decide_arg(p: &Program, cx: &mut Cx, param: usize) {
     } else { () }
 }
 
-// Each literal's unknown that one type of its kind fits: what is asked of
-// it, wherever it is in what is asked, met by an implementation at that type
-// alone (`decideIntLits`).
-fn decide_lits(p: &Program, cx: &mut Cx) -> Bool {
+// Is a trait the prelude's of arithmetic, whose operations of whole
+// numbers give their operands' type.
+fn numeric(p: &Program, tr0: usize) -> Bool {
+    let d = &p.decls[tr0];
+    let g = d.global.as_str();
+    d.file != NO and { p.files[d.file].library } and {
+        g == "Add" or { g == "Sub" } or { g == "Mul" } or { g == "Div" } or { g == "Rem" } or { g == "Neg" } or { g == "Bits" }
+    }
+}
+
+// Decide what a whole number nothing said the type of is (`decideIntLits`):
+// the type an arithmetic operation of it gives where that is said (`1 + 2`
+// where an `i64` is wanted); or the one type of whole numbers that meets
+// each bound waiting on it, the bound's whole numbers all made that type
+// (`(1, 2)` of `impl Size for (A, B)`); or else, with `default`, each `i32`
+// (and a floating point one `f64`). Whether any was decided.
+fn decide_lits(p: &Program, cx: &mut Cx, default: Bool) -> Bool {
     let wholes = ["i64", "i8", "i16", "i32", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128"];
-    let floats = ["f64", "f32"];
     let mut moved = false;
     let mut k = 0;
-    while({ k < cx.litvars.len() }) {
-        let x = find(&cx.s, cx.litvars[k]);
-        if(cx.s.nodes[x].k == T_VAR) {
-            let v = cx.s.nodes[x].h;
-            let lit = cx.s.lits[v];
-            // (What is asked that it is in, of a known trait.)
-            let mut asked = Vec::new();
-            let mut q = 0;
-            while({ q < cx.pends.len() }) {
-                let pq = cx.pends[q];
-                if(not(pq.done) and { occurs(&cx.s, v, pq.subject) or { occurs(&cx.s, v, pq.args) } }) { Vec::push(&mut asked, q) } else { () };
-                q = q + 1
-            };
-            if(asked.len() > 0) {
-                let count = if(lit == L_FLOAT) { 2 } else { 12 };
-                let mut fits = Vec::new();
-                let mut i = 0;
-                while({ i < count }) {
-                    let w = con0(&mut cx.s, if(lit == L_FLOAT) { floats[i] } else { wholes[i] });
-                    // (Tried: what it would decide, met as far as it goes,
-                    // then all of it undone.)
-                    let binds = clone(&cx.s.binds);
-                    let lits = clone(&cx.s.lits);
-                    let npends = cx.pends.len();
-                    let npeqs = cx.peqs.len();
-                    let mut done = Vec::new();
-                    let mut j = 0;
-                    while({ j < npends }) { Vec::push(&mut done, cx.pends[j].done); j = j + 1 };
-                    cx.trial_failed = false;
-                    cx.s.binds[v] = w;
-                    solve(p, cx, false);
-                    let mut ok = not(cx.trial_failed);
-                    j = 0;
-                    while({ ok and { j < cx.pends.len() } }) {
-                        let pq = cx.pends[j];
-                        let sx = find(&cx.s, pq.subject);
-                        let sk = cx.s.nodes[sx].k;
-                        if(not(pq.done) and { sk != T_VAR } and { sk != T_RIGID }) {
-                            let all = impls_of(cx, pq.trait_decl);
-                            let mut any = false;
-                            let mut a = 0;
-                            while({ not(any) and { a < all.len() } }) { if(impl_could(cx, all[a], j)) { any = true } else { () }; a = a + 1 };
-                            if(not(any)) { ok = false } else { () }
-                        } else { () };
-                        j = j + 1
-                    };
-                    cx.s.binds = binds;
-                    cx.s.lits = lits;
-                    Vec::truncate(&mut cx.pends, npends);
-                    Vec::truncate(&mut cx.peqs, npeqs);
-                    j = 0;
-                    while({ j < npends }) { cx.pends[j].done = done[j]; j = j + 1 };
-                    cx.trial_failed = false;
-                    if(ok) { Vec::push(&mut fits, w) } else { () };
-                    i = i + 1
-                };
-                if(fits.len() == 1) { unify(&mut cx.s, x, fits[0]); moved = true } else { () }
-            } else { () }
+    while({ k < cx.peqs.len() }) {
+        let (q, _, v) = cx.peqs[k];
+        let pq = cx.pends[q];
+        let sx = find(&cx.s, pq.subject);
+        if(numeric(p, pq.trait_decl) and { cx.s.nodes[sx].k == T_VAR } and { cx.s.lits[cx.s.nodes[sx].h] == L_INT }) {
+            let a = find(&cx.s, v);
+            let an = cx.s.nodes[a];
+            if(an.k == T_CON and { an.n == 0 } and { whole_name(cx.s.heads[an.h].name.as_str()) }) { unify(&mut cx.s, sx, a); moved = true } else { () }
         } else { () };
         k = k + 1
     };
-    moved
+    if(moved) { true } else {
+        // (Of each whole number's unknown waited on, the types that meet
+        // every bound waiting on it, by place among `wholes`.)
+        let mut vars: Vec<usize> = Vec::new();
+        let mut fits: Vec<Vec<usize>> = Vec::new();
+        let mut q = 0;
+        while({ q < cx.pends.len() }) {
+            if(not(cx.pends[q].done)) {
+                let pq = cx.pends[q];
+                let mut found = Vec::new();
+                lit_vars(&cx.s, pq.subject, &mut found);
+                lit_vars(&cx.s, pq.args, &mut found);
+                let mut lits = Vec::new();
+                let mut j = 0;
+                while({ j < found.len() }) {
+                    let x = found[j];
+                    if(cx.s.lits[cx.s.nodes[x].h] == L_INT and { not(lits.contains(&x)) }) { Vec::push(&mut lits, x) } else { () };
+                    j = j + 1
+                };
+                if(lits.len() > 0) {
+                    let mut fit = Vec::new();
+                    let mut i = 0;
+                    while({ i < 12 }) { let w = con0(&mut cx.s, wholes[i]); if(meets(p, cx, q, &lits, w)) { Vec::push(&mut fit, i) } else { () }; i = i + 1 };
+                    j = 0;
+                    while({ j < lits.len() }) {
+                        let mut at = NONE;
+                        let mut m = 0;
+                        while({ m < vars.len() }) { if(vars[m] == lits[j]) { at = m } else { () }; m = m + 1 };
+                        if(at == NONE) { Vec::push(&mut vars, lits[j]); Vec::push(&mut fits, clone(&fit)) }
+                        else {
+                            let prev = clone(&fits[at]);
+                            let mut both = Vec::new();
+                            m = 0;
+                            while({ m < prev.len() }) { if(fit.contains(&prev[m])) { Vec::push(&mut both, prev[m]) } else { () }; m = m + 1 };
+                            fits[at] = both
+                        };
+                        j = j + 1
+                    }
+                } else { () }
+            } else { () };
+            q = q + 1
+        };
+        k = 0;
+        while({ k < vars.len() }) {
+            let x = find(&cx.s, vars[k]);
+            let fk = &fits[k];
+            let only = if(fk.len() == 1) { fk[0] } else { NONE };
+            if(only != NONE and { cx.s.nodes[x].k == T_VAR }) { let w = con0(&mut cx.s, wholes[only]); unify(&mut cx.s, x, w); moved = true } else { () };
+            k = k + 1
+        };
+        if(moved or { not(default) }) { moved } else { default_lits(cx) }
+    }
+}
+
+// Would `q` be met were its whole numbers' unknowns `lits` the type `w`:
+// tried, as far as it and what its implementations ask in turn go, then all
+// of it undone (`solveFitting`).
+fn meets(p: &Program, cx: &mut Cx, q: usize, lits: &Vec<usize>, w: usize) -> Bool {
+    let binds = clone(&cx.s.binds);
+    let lit_kinds = clone(&cx.s.lits);
+    let npends = cx.pends.len();
+    let npeqs = cx.peqs.len();
+    let mut done = Vec::new();
+    let mut j = 0;
+    while({ j < npends }) { Vec::push(&mut done, cx.pends[j].done); j = j + 1 };
+    cx.trial_failed = false;
+    let mut ok = true;
+    j = 0;
+    while({ ok and { j < lits.len() } }) { ok = unify(&mut cx.s, lits[j], w); j = j + 1 };
+    // (`q`, and what meeting it asks.)
+    let mut moved = true;
+    let mut fuel = 50;
+    while({ ok and { moved } and { fuel > 0 } }) {
+        moved = false;
+        fuel = fuel - 1;
+        if(not(cx.pends[q].done) and { step(p, cx, q, false) }) { moved = true } else { () };
+        j = npends;
+        while({ j < cx.pends.len() }) { if(not(cx.pends[j].done) and { step(p, cx, j, false) }) { moved = true } else { () }; j = j + 1 }
+    };
+    ok = ok and { not(cx.trial_failed) } and { could_meet(cx, q) };
+    j = npends;
+    while({ ok and { j < cx.pends.len() } }) { ok = could_meet(cx, j); j = j + 1 };
+    cx.s.binds = binds;
+    cx.s.lits = lit_kinds;
+    Vec::truncate(&mut cx.pends, npends);
+    Vec::truncate(&mut cx.peqs, npeqs);
+    j = 0;
+    while({ j < npends }) { cx.pends[j].done = done[j]; j = j + 1 };
+    cx.trial_failed = false;
+    ok
+}
+
+// Could what is asked at `q` still be met: met, or of a type not known
+// yet, or of one an implementation could be for.
+fn could_meet(cx: &Cx, q: usize) -> Bool {
+    let pq = cx.pends[q];
+    let sx = find(&cx.s, pq.subject);
+    let sk = cx.s.nodes[sx].k;
+    if(pq.done or { sk == T_VAR }) { true }
+    else { if(sk == T_RIGID) { false }
+    else {
+        let all = impls_of(cx, pq.trait_decl);
+        let mut any = false;
+        let mut a = 0;
+        while({ not(any) and { a < all.len() } }) { if(impl_could(cx, all[a], q)) { any = true } else { () }; a = a + 1 };
+        any
+    } }
 }
 
 // ---------------------------------------------------------------- names
@@ -711,7 +900,14 @@ fn name_type(p: &Program, cx: &mut Cx, n: usize, explicit: &Vec<usize>) -> usize
     match(meaning(p, cx, n)) {
         Some(Target::Binding(l)) => match(index_of(&cx.locals, &l)) { Some(t) => t, None => let v = fresh(&mut cx.s); HashMap::insert(&mut cx.locals, l, v); v },
         Some(Target::Declared(d)) => decl_type(p, cx, d, explicit, at),
-        None => fresh(&mut cx.s)
+        None =>
+            // (A `const` parameter of the function, `N` of `const N: i64`.)
+            let text = path_text(tr(p, cx), n);
+            let id = name_id(&mut cx.s, text.as_str());
+            let mut found = NONE;
+            let mut k = 0;
+            while({ k < cx.consts.len() }) { let (c, t) = cx.consts[k]; if(c == id) { found = t } else { () }; k = k + 1 };
+            if(found == NONE) { fresh(&mut cx.s) } else { found }
     }
 }
 
@@ -819,6 +1015,22 @@ fn coerce(p: &Program, cx: &mut Cx, want: usize, t: usize) -> Bool {
     done
 }
 
+// Is `n` a whole number written without its type.
+fn int_literal(p: &Program, cx: &Cx, n: usize) -> Bool {
+    let t = tr(p, cx);
+    kind_at(p, cx, n) == Kind::Literal and {
+        let own = Tree::own_tokens(t, n);
+        let mut found = false;
+        let mut k = 0;
+        while({ k < own.len() }) {
+            let tok = t.tokens[own[k]];
+            if(tok.kind == TokenKind::Int and { scalar_suffix(Tree::token_text(t, own[k])).len() == 0 }) { found = true } else { () };
+            k = k + 1
+        };
+        found
+    }
+}
+
 fn literal_type(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
     let t = tr(p, cx);
     let own = Tree::own_tokens(t, n);
@@ -881,15 +1093,34 @@ fn infer_at(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
         let explicit = explicit_args(p, cx, n);
         name_type(p, cx, n, &explicit)
     }
-    else { if(k == Kind::ParenExpr) { let c = first_expr(p, cx, n); if(c == NONE) { cx.s.unit } else { infer(p, cx, c, want) } }
+    else { if(k == Kind::ParenExpr or { k == Kind::SpreadExpr }) { let c = first_expr(p, cx, n); if(c == NONE) { cx.s.unit } else { infer(p, cx, c, want) } }
     else { if(k == Kind::TupleExpr) {
         let es = expr_children(p, cx, n);
         let w = if(want == NONE) { NONE } else { find(&cx.s, want) };
         let wparts = if(w != NONE and { cx.s.nodes[w].k == T_TUPLE } and { cx.s.nodes[w].n == es.len() }) { parts(&cx.s, w) } else { Vec::new() };
         let mut v = Vec::new();
+        let mut spread = NONE;
         let mut i = 0;
-        while({ i < es.len() }) { let x = infer(p, cx, es[i], if(wparts.len() > 0) { wparts[i] } else { NONE }); Vec::push(&mut v, x); i = i + 1 };
-        tuple(&mut cx.s, &v)
+        while({ i < es.len() }) {
+            if(kind_at(p, cx, es[i]) == Kind::SpreadExpr) { spread = i } else { () };
+            let x = infer(p, cx, es[i], if(wparts.len() > 0 and { spread == NONE }) { wparts[i] } else { NONE });
+            Vec::push(&mut v, x);
+            i = i + 1
+        };
+        // (`(h, ..rest)`: `h` and the tuple `rest`, `(H, ..R)`.)
+        if(spread != NONE and { spread + 1 == es.len() }) {
+            let mut acc = v[spread];
+            i = spread;
+            while({ i > 0 }) {
+                i = i - 1;
+                let mut two = Vec::new();
+                Vec::push(&mut two, v[i]);
+                Vec::push(&mut two, acc);
+                let ch = cx.s.cons;
+                acc = con(&mut cx.s, ch, &two)
+            };
+            acc
+        } else { if(spread != NONE) { fresh(&mut cx.s) } else { tuple(&mut cx.s, &v) } }
     }
     else { if(k == Kind::ArrayExpr) {
         let es = expr_children(p, cx, n);
@@ -1010,45 +1241,82 @@ fn infer_handle(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
     let mark = cx.effs.len();
     let st = if(c != NONE) { infer(p, cx, c, NONE) } else { fresh(&mut cx.s) };
     Vec::truncate(&mut cx.effs, mark);
-    let r = if(want != NONE) { want } else { fresh(&mut cx.s) };
+    let r = fresh(&mut cx.s);
     let holder = match(Tree::child(tr(p, cx), n, Kind::ArmBlock)) { Some(b) => b, None => n };
     let arms = Tree::children_of(tr(p, cx), holder, Kind::Arm);
+    // (The arms for the value first, `x => ..`: without one, the value is
+    // the subject's; then those of operations.)
+    let mut completions = 0;
     let mut j = 0;
     while({ j < arms.len() }) {
-        let arm = arms[j];
-        handle_arm(p, cx, arm, st, r);
+        if(arm_op(p, cx, arms[j]) == NONE) { completion_arm(p, cx, arms[j], st, r); completions = completions + 1 } else { () };
+        j = j + 1
+    };
+    if(completions == 0) { unify(&mut cx.s, r, st); () } else { () };
+    j = 0;
+    while({ j < arms.len() }) {
+        let d = arm_op(p, cx, arms[j]);
+        if(d != NONE) { op_arm(p, cx, arms[j], d, r) } else { () };
         j = j + 1
     };
     r
 }
 
-fn handle_arm(p: &Program, cx: &mut Cx, arm: usize, st: usize, r: usize) {
+// The operation an arm of a handler is for, `NONE` for one of the value.
+fn arm_op(p: &Program, cx: &Cx, arm: usize) -> usize {
     let ps = pats_of(p, cx, arm);
     let first = if(ps.len() > 0) { ps[0] } else { NONE };
     let d = if(first != NONE and { kind_at(p, cx, first) == Kind::CtorPat }) { match(meaning(p, cx, first)) { Some(Target::Declared(d)) => d, _ => NONE } } else { NONE };
-    if(d != NONE and { p.decls[d].kind == K_OP }) {
-        let ot = op_type(p, cx, d);
-        let oparams = fn_params(&cx.s, ot);
-        let oret = fn_ret(&cx.s, ot);
-        let subs = pattern_children(p, cx, first);
-        let mut i = 0;
-        while({ i < subs.len() }) {
-            let sub = subs[i];
-            if(i < oparams.len()) { bind_pat(p, cx, sub, oparams[i]) } else {
-                // (The resumption.)
-                let mut one = Vec::new();
-                Vec::push(&mut one, oret);
-                let none: Vec<usize> = Vec::new();
-                let k = callable(&mut cx.s, &one, r, &none, NONE);
-                bind_pat(p, cx, sub, k)
-            };
-            i = i + 1
-        }
-    } else { if(first != NONE) { bind_pat(p, cx, first, st) } else { () } };
+    if(d != NONE and { p.decls[d].kind == K_OP }) { d } else { NONE }
+}
+
+fn completion_arm(p: &Program, cx: &mut Cx, arm: usize, st: usize, r: usize) {
+    let ps = pats_of(p, cx, arm);
+    if(ps.len() > 0) { bind_pat(p, cx, ps[0], st) } else { () };
     let stmts = arm_stmts(p, cx, arm);
     let t = infer_stmts(p, cx, &stmts, r);
     let at = start_of(p, cx, arm);
-    fit(cx, at, "the result of a clause", r, t)
+    fit(cx, at, "the result of a completion clause", r, t)
+}
+
+// The arm for operation `d`: given what it takes, and its resumption (a
+// callable of what the operation gives, to what the handler gives) where
+// one more is written, its value the handler's; else its value is what the
+// operation gives, resumed with.
+fn op_arm(p: &Program, cx: &mut Cx, arm: usize, d: usize, r: usize) {
+    let ps = pats_of(p, cx, arm);
+    let first = ps[0];
+    let ot = op_type(p, cx, d);
+    let oparams = fn_params(&cx.s, ot);
+    let oret = fn_ret(&cx.s, ot);
+    let on = cx.s.nodes[find(&cx.s, oret)];
+    let returns = not(on.k == T_CON and { on.n == 0 } and { cx.s.heads[on.h].name.as_str() == "Never" });
+    let subs = pattern_children(p, cx, first);
+    let mut i = 0;
+    while({ i < subs.len() }) {
+        let sub = subs[i];
+        if(i < oparams.len()) { bind_pat(p, cx, sub, oparams[i]) } else {
+            // (The resumption.)
+            let mut one = Vec::new();
+            Vec::push(&mut one, oret);
+            let none: Vec<usize> = Vec::new();
+            let k = callable(&mut cx.s, &one, r, &none, NONE);
+            bind_pat(p, cx, sub, k)
+        };
+        i = i + 1
+    };
+    let stmts = arm_stmts(p, cx, arm);
+    let at = start_of(p, cx, arm);
+    let x = clone(&p.decls[d].global);
+    if(returns and { subs.len() == oparams.len() }) {
+        let t = infer_stmts(p, cx, &stmts, oret);
+        let what = String::from("the value the arm for `") + x.as_str() + "` resumes with";
+        fit(cx, at, what.as_str(), oret, t)
+    } else {
+        let t = infer_stmts(p, cx, &stmts, r);
+        let what = String::from("the result of the arm for `") + x.as_str() + "`";
+        fit(cx, at, what.as_str(), r, t)
+    }
 }
 
 // `<T as Trait>::f`: the trait's function, `Self` the type.
@@ -1253,6 +1521,16 @@ fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, wh
             let mut i = 0;
             while({ i < args.len() }) {
                 let label = String::from("argument ") + (i + off + 1).to_string().as_str() + " of " + what;
+                // (A whole number written where a trait asked of a decided
+                // type takes that type where a use does not say, `R` of
+                // `Add<R = Self>`: of that type, as `x + 1` of a `u8` is.)
+                let px = find(&cx.s, ps[i + off]);
+                if(cx.s.nodes[px].k == T_VAR and { int_literal(p, cx, args[i]) }) {
+                    let v = cx.s.nodes[px].h;
+                    let mut q = 0;
+                    let mut done = false;
+                    while({ not(done) and { q < cx.pends.len() } }) { if(self_defaults(p, cx, q, true, v)) { done = true } else { () }; q = q + 1 }
+                } else { () };
                 decide_arg(p, cx, ps[i + off]);
                 check(p, cx, args[i], ps[i + off], label.as_str());
                 i = i + 1
@@ -1391,7 +1669,20 @@ fn field_of(p: &Program, cx: &mut Cx, st: usize, field: &str, at: usize) -> usiz
     let base = strip_refs(cx, st);
     let bn = cx.s.nodes[base];
     let index = literal_index(field);
-    if(bn.k == T_TUPLE) { if(index >= 0 and { (index as usize) < bn.n }) { kid(&cx.s, base, index as usize) } else { fresh(&mut cx.s) } }
+    if(bn.k == T_VAR) {
+        // (Of a type not known yet: settled once it is, `run_projs`.)
+        let r = fresh(&mut cx.s);
+        let nm = if(index >= 0) { NONE } else { name_id(&mut cx.s, field) };
+        let ix = if(index >= 0) { index as usize } else { NONE };
+        let stmt = cx.err_stmt;
+        Vec::push(&mut cx.projs, Proj { subject: st, name: nm, index: ix, result: r, at: at, stmt: stmt, done: false });
+        r
+    }
+    else { if(crate::front::types::model::is_cons(&cx.s, bn) and { index >= 0 }) {
+        // (`(H, ..R)`: its first, or of the rest.)
+        if(index == 0) { kid(&cx.s, base, 0) } else { let rest = kid(&cx.s, base, 1); let less = (index - 1).to_string(); field_of(p, cx, rest, less.as_str(), at) }
+    }
+    else { if(bn.k == T_TUPLE) { if(index >= 0 and { (index as usize) < bn.n }) { kid(&cx.s, base, index as usize) } else { fresh(&mut cx.s) } }
     else { if(bn.k == T_CON and { cx.s.heads[bn.h].decl != NONE }) {
         let hd = cx.s.heads[bn.h].decl;
         let c = struct_ctor(p, hd);
@@ -1413,7 +1704,31 @@ fn field_of(p: &Program, cx: &mut Cx, st: usize, field: &str, at: usize) -> usiz
                 fresh(&mut cx.s)
             } else { open(p, cx, found, at) }
         }
-    } else { fresh(&mut cx.s) } }
+    } else { fresh(&mut cx.s) } } } }
+}
+
+// Each field read of a value whose type was not known when it was read,
+// of those now known: what it gives (stage 1's `runProjections`). Whether
+// any was.
+fn run_projs(p: &Program, cx: &mut Cx) -> Bool {
+    let mut moved = false;
+    let mut k = 0;
+    while({ k < cx.projs.len() }) {
+        let pr = cx.projs[k];
+        let b = strip_refs(cx, pr.subject);
+        if(not(pr.done) and { cx.s.nodes[b].k != T_VAR }) {
+            cx.projs[k].done = true;
+            let field = if(pr.index != NONE) { pr.index.to_string() } else { clone(&cx.s.names[pr.name]) };
+            let saved = cx.err_stmt;
+            cx.err_stmt = pr.stmt;
+            let t = field_of(p, cx, pr.subject, field.as_str(), pr.at);
+            unify(&mut cx.s, pr.result, t);
+            cx.err_stmt = saved;
+            moved = true
+        } else { () };
+        k = k + 1
+    };
+    moved
 }
 
 fn literal_index(x: &str) -> i64 {
@@ -1811,7 +2126,33 @@ fn bind_tuple(p: &Program, cx: &mut Cx, ps: &Vec<usize>, t: usize, at: usize) {
     let xn = cx.s.nodes[find(&cx.s, x)];
     let rest = rest_at(p, cx, ps);
     let count = ps.len();
-    if(rest != NONE and { xn.k == T_TUPLE }) {
+    let spread = if(rest == NONE) { NONE } else { pattern_child(p, cx, ps[rest]) };
+    if(spread != NONE and { rest + 1 == count }) {
+        // (`(h, ..rest)`: `rest` the tuple of the parts after those before.)
+        let mut cur = x;
+        let mut i = 0;
+        while({ i < rest }) {
+            let c = find(&cx.s, cur);
+            let cn = cx.s.nodes[c];
+            let (h, r) = if(crate::front::types::model::is_cons(&cx.s, cn)) { (kid(&cx.s, c, 0), kid(&cx.s, c, 1)) }
+                else { if(cn.k == T_TUPLE and { cn.n > 0 }) { let r0 = crate::front::types::model::tuple_from(&mut cx.s, c, 1); (kid(&cx.s, c, 0), r0) }
+                else {
+                    let (h0, r0) = (fresh(&mut cx.s), fresh(&mut cx.s));
+                    let mut two = Vec::new();
+                    Vec::push(&mut two, h0);
+                    Vec::push(&mut two, r0);
+                    let ch = cx.s.cons;
+                    let whole = con(&mut cx.s, ch, &two);
+                    fit(cx, at, "a tuple pattern", whole, c);
+                    (h0, r0)
+                } };
+            let pi = ps[i];
+            bind_pat(p, cx, pi, h);
+            cur = r;
+            i = i + 1
+        };
+        bind_pat(p, cx, spread, cur)
+    } else { if(rest != NONE and { xn.k == T_TUPLE }) {
         let xs = parts(&cx.s, find(&cx.s, x));
         let after = count - rest - 1;
         let mut i = 0;
@@ -1826,7 +2167,7 @@ fn bind_tuple(p: &Program, cx: &mut Cx, ps: &Vec<usize>, t: usize, at: usize) {
         fit(cx, at, "a tuple pattern", tt, x);
         i = 0;
         while({ i < count }) { let pi = ps[i]; let ti = ts[i]; bind_pat(p, cx, pi, ti); i = i + 1 }
-    }
+    } }
 }
 
 fn through_ref(cx: &Cx, t: usize) -> usize {
@@ -1852,8 +2193,10 @@ fn rest_at(p: &Program, cx: &Cx, ps: &Vec<usize>) -> usize {
 // ---------------------------------------------------------------- functions
 
 // Check a function's body, `sig` its signature, `g` its scope (an
-// implementation's parameters and `Self`); `name` as stage 1 names it.
-pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usize, name: String, sig: Sig, self_ty: usize) {
+// implementation's parameters and `Self`), and what it is given besides its
+// own bounds (its implementation's conditions, a run of `bounds`); `name` as
+// stage 1 names it.
+pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usize, name: String, sig: Sig, self_ty: usize, given_start: usize, given_len: usize) {
     cx.file = file;
     cx.module = module;
     cx.locals = HashMap::new();
@@ -1866,6 +2209,7 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
     cx.bind_log = Vec::new();
     cx.effs = Vec::new();
     cx.ref_mode = NONE;
+    cx.projs = Vec::new();
     cx.gx_names = Vec::new();
     cx.gx_tys = Vec::new();
     cx.err_within = String::from("in `") + name.as_str() + "`: ";
@@ -1882,11 +2226,19 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
         Vec::push(&mut cx.gx_tys, x);
         k = k + 1
     };
+    cx.consts = Vec::new();
+    k = 0;
+    while({ k < sig.glen }) {
+        let gp = cx.gparams[sig.gstart + k];
+        if(gp.kind == 3 and { gp.default != NONE }) { let t = subst(&mut cx.s, gp.default, &args); Vec::push(&mut cx.consts, (gp.name, t)) } else { () };
+        k = k + 1
+    };
     cx.self_ty = if(self_ty == NONE) { NONE } else { subst(&mut cx.s, self_ty, &args) };
     let ty = subst(&mut cx.s, sig.ty, &args);
     k = 0;
-    while({ k < sig.blen }) {
-        let b = cx.bounds[sig.bstart + k];
+    while({ k < sig.blen + given_len }) {
+        // (Its own bounds, then its implementation's conditions.)
+        let b = if(k < sig.blen) { cx.bounds[sig.bstart + k] } else { cx.bounds[given_start + k - sig.blen] };
         let subject = subst(&mut cx.s, b.subject, &args);
         let a = subst(&mut cx.s, b.args, &args);
         Vec::push(&mut cx.assumed, BoundI { subject: subject, trait_decl: b.trait_decl, args: a, eq_start: b.eq_start, eq_len: b.eq_len, callable: b.callable });
@@ -1926,19 +2278,32 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
             fit(cx, at, "the result of a clause", want, r),
         None => ()
     };
-    solve(p, cx, false);
-    let mut fuel = 20;
-    while({ fuel > 0 and { decide_lits(p, cx) } }) { solve(p, cx, false); fuel = fuel - 1 };
-    if(default_lits(cx)) { solve(p, cx, false) } else { () };
+    // (Rounds while one meets any; stuck, the trait's arguments not decided
+    // that are its type where a use does not say them, then the whole
+    // numbers nothing said the type of, as stage 1's `settleBounds`.)
+    let mut fuel = 100;
+    let mut going = true;
+    while({ going and { fuel > 0 } }) {
+        fuel = fuel - 1;
+        solve(p, cx, false);
+        let mut moved = run_projs(p, cx);
+        let stuck = not(moved);
+        let mut q = 0;
+        while({ stuck and { q < cx.pends.len() } }) { if(not(cx.pends[q].done) and { self_defaults(p, cx, q, false, NONE) }) { moved = true } else { () }; q = q + 1 };
+        if(not(moved)) { moved = decide_lits(p, cx, true) } else { () };
+        going = moved
+    };
+    default_lits(cx);
     solve(p, cx, true);
-    if(default_lits(cx)) { solve(p, cx, true) } else { () };
-    // What is found, shown.
+    // What is found, shown. (Of a function the compiler names, `%default:..`,
+    // not its signature nor its `let`s: stage 1 reports none.)
+    let reported = not(name.as_str().starts_with("%"));
     let sig_shown = show(&cx.s, sig.ty, false);
-    Vec::push(&mut cx.out_fns, (name, sig_shown));
+    if(reported) { Vec::push(&mut cx.out_fns, (name, sig_shown)) } else { () };
     k = 0;
     while({ k < cx.let_log.len() }) {
         let (f, s, pat, t) = cx.let_log[k];
-        if(pat != NONE) {
+        if(pat != NONE and { reported }) {
             let (s0, _) = Tree::span(ftree(p, f), s);
             let tf = ftree(p, f);
             let (line, col) = line_col(tf.text.as_str(), s0);
@@ -2006,14 +2371,41 @@ fn let_names(p: &Program, cx: &Cx, f: usize, pat: usize, t: usize, out: &mut Vec
         while({ i < kids.len() }) { if(is_pattern(Tree::kind(tree, kids[i]))) { Vec::push(&mut ps, kids[i]) } else { () }; i = i + 1 };
         let x = find(&cx.s, t);
         let n = cx.s.nodes[x];
-        let whole = n.k == T_TUPLE and { n.n == ps.len() };
-        i = 0;
-        while({ i < ps.len() }) {
-            if(whole) { let_names(p, cx, f, ps[i], kid(&cx.s, x, i), out) } else { let_unknown(p, cx, f, ps[i], out) };
-            i = i + 1
+        let last = if(ps.len() > 0) { ps[ps.len() - 1] } else { NONE };
+        let spread = if(last != NONE and { Tree::kind(tree, last) == Kind::RestPat }) { pat_in(tree, last) } else { NONE };
+        if(spread != NONE) {
+            // (`(h, ..rest)`: the first parts, and the tuple of the rest.)
+            let mut cur = x;
+            i = 0;
+            while({ i + 1 < ps.len() }) {
+                let c = find(&cx.s, cur);
+                let cn = cx.s.nodes[c];
+                if(crate::front::types::model::is_cons(&cx.s, cn)) { let_names(p, cx, f, ps[i], kid(&cx.s, c, 0), out); cur = kid(&cx.s, c, 1) }
+                else { let_unknown(p, cx, f, ps[i], out); cur = NONE };
+                i = i + 1;
+                if(cur == NONE) { i = ps.len() } else { () }
+            };
+            if(cur != NONE) { let_names(p, cx, f, spread, cur, out) } else { let_unknown(p, cx, f, spread, out) }
+        } else {
+            let flat = if(n.k == T_TUPLE) { parts(&cx.s, x) } else { crate::front::types::model::cons_parts(&cx.s, x) };
+            let whole = (n.k == T_TUPLE or { flat.len() > 0 }) and { flat.len() == ps.len() };
+            i = 0;
+            while({ i < ps.len() }) {
+                if(whole) { let_names(p, cx, f, ps[i], flat[i], out) } else { let_unknown(p, cx, f, ps[i], out) };
+                i = i + 1
+            }
         }
     } else { () } } }
 }
+// The pattern a node has among its children, `NONE` if none.
+fn pat_in(tree: &Tree, n: usize) -> usize {
+    let kids = Tree::children(tree, n);
+    let mut found = NONE;
+    let mut k = 0;
+    while({ found == NONE and { k < kids.len() } }) { if(is_pattern(Tree::kind(tree, kids[k]))) { found = kids[k] } else { () }; k = k + 1 };
+    found
+}
+
 fn let_unknown(p: &Program, cx: &Cx, f: usize, pat: usize, out: &mut Vec<(String, String)>) {
     let tree = ftree(p, f);
     let k = Tree::kind(tree, pat);
