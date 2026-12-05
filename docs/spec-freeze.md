@@ -759,3 +759,29 @@ Stale documents to correct with the freeze (`docs/stability.md`,
 RuntimeThreads.patch: gaps, "Fixed (RuntimeThreads)"); and
 `docs/stability.md` §4 itself, which calls the block rule of G9 stable and
 agreeing with §5.4.
+
+---
+
+## 5. Decisions taken (2026-12-04)
+
+The specification (`glorious-language-specification.md`) is not edited:
+where a decision amends it, the amendment is this section's, and the
+spec's text stands until a new edition is written from it. Q2, Q5 and Q6
+were left to the implementers; what was chosen, and why, is said with
+them.
+
+| Q | Decision | What follows |
+|---|---|---|
+| Q1 | Amend: the departures already decided stand (Δ1, Δ2, Δ13, Δ14, Δ15, Δ19, Δ20, Δ26, Δ29) | the conformance cases that test the old text rewritten to the decided behaviour |
+| Q2 | As the spec: a block outside a call argument runs where it is, unless the type expected of it is a callable; `{ => .. }` and `fn() { .. }` make callables. Chosen because it is the rule Rust users expect and the spec already states | stage 1's rule changed; the ≈ 56 test lines that bind `let f = { .. }` as a callable rewritten |
+| Q3 | Amend §8.2: a callable that mentions a mutable variable holds no loan of it; each call is checked against the loans live at it, and a move out is refused while such a callable can run | KF `capture-borrow-conflict` rewritten |
+| Q4 | The compiler knows no library names but specific intrinsics: not `if`, `else`, `eq`, `index` or any other by spelling. What it needs of the library is bound by declaration (intrinsics and marked declarations), as §1.2 binds intrinsics | the by-name lookups in stage 1 removed; comparisons by reference become the library's declared choice |
+| Q5 | As the spec: writing output is an effect (`say`/`print` perform a console effect handled by `main`'s host). Chosen because it keeps §1.3 and makes §13.1's constant rule and §20's globals checks of rows instead of run-time detection | the rows of functions that print, in tests, covey and conformance |
+| Q6 | Declared coercions for the library only (`String` → `&str`, arrays and `Vec` → slices, `Result` → `Option`), listed as the library's; `coerce` in a program refused and unstable. Chosen because the six are Rust's deref and unsizing and nothing else needs the general form | the ≈ 10 lines that declare their own |
+| Q7 | `else if` by a grammar rule: where a trailing block may stand, a call with a trailing block may stand, meaning `{ => that call }` | the parser's test of the name `else` goes |
+| Q8 | Admit overlap: a concrete implementation overrides a blanket one, as stage 1 does; §13.2 amended | — |
+| Q9 | One target profile for 1.0, x86-64 Linux, `usize` 8 bytes; §4.4's target width and §17's descriptor stay normative and unstable until a second target | — |
+| Q10 | Threads are specified for 1.0: the memory model (`docs/concurrency.md` as its start) becomes normative | the concurrency text made a specification, with conformance cases |
+| Q11 | A float literal's width is taken from the type expected of it, `f64` where nothing decides | accepts more |
+| Q12 | `pub(crate)` and `pub(super)` defined for modules as units, and checked | — |
+| Q13 | Float → integer `as` saturates, NaN gives 0 (Rust's); §14 amended | LangGaps' conversion stands |
