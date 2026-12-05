@@ -153,8 +153,8 @@ jobs:
         with: { name: 'logs-conformance-${{ matrix.shard }}', path: '${{ runner.temp }}/logs' }
 
   # The test programs written out once (`glorious cases`: every program
-  # compiled in one process, the most memory any step takes), for the
-  # native and memory shards to share.
+  # compiled in one process, as many at a time as the runner has cores),
+  # for the native and memory shards to share.
   cases:
     needs: build
     runs-on: ubuntu-24.04

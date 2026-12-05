@@ -48,8 +48,9 @@ public import Glorious.Native
 * `glorious selftest [VM]` runs the test programs on the Core machine and the
   Lean bytecode machine, and on the Rust VM if its path is given; then what
   `Glorious/Checks.lean` asks; then says how many of the programs compile,
-  are typed and are lowered. The programs are gone through side by side, on
-  as many cores as there are.
+  are typed and are lowered. The programs are gone through side by side,
+  `GLORIOUS_JOBS` at a time (default: as many as there are cores); `glorious
+  cases` too.
 -/
 
 public section
@@ -161,24 +162,45 @@ def warm : IO Unit := do
   for t in [ok checkedPrelude, ok checkedStd] do
     let _ ← IO.wait t
 
-/-- The same thing found for each of a list, side by side: the runtime runs
-as many at a time as the machine has cores. -/
-def sideBySide {α β : Type} (xs : List α) (f : α → β) : IO (Array β) := do
-  let tasks := xs.toArray.map fun x => Task.spawn fun _ => f x
-  tasks.mapM fun t => IO.wait t
+/-- How many programs are compiled at a time: `GLORIOUS_JOBS`, or as many
+as the machine has cores. -/
+def compileJobs : IO Nat := do
+  let cores := (System.Platform.Internal.getHardwareConcurrency ()).toNat
+  pure (max 1 (((← IO.getEnv "GLORIOUS_JOBS").bind String.toNat?).getD cores))
+
+/-- `f` of each of a list, `compileJobs` at a time, in the list's order:
+each of that many threads takes the next not yet taken when it is done with
+one, so that no more are begun than are being worked on. (Not one task each:
+where a task waits for another, as a compile waits for its own parts, the
+runtime starts one more beside it, and the programs, given all at once,
+would nearly all be begun at once, each holding what it has made so far.) -/
+def sideBySideIO {α β : Type} [Inhabited β] (xs : Array α) (f : α → IO β) : IO (Array β) := do
+  let next ← IO.mkRef 0
+  let lanes ← (Array.range (min (← compileJobs) xs.size)).mapM fun _ => IO.asTask (prio := .dedicated) do
+    let mut got : Array (Nat × β) := #[]
+    repeat
+      let i ← next.modifyGet fun i => (i, i + 1)
+      let some x := xs[i]? | break
+      got := got.push (i, ← f x)
+    pure got
+  let mut out := Array.replicate xs.size default
+  for lane in lanes do
+    for (i, y) in ← IO.ofExcept (← IO.wait lane) do
+      out := out.set! i y
+  pure out
+
+/-- The same thing found for each of a list, side by side (`sideBySideIO`). -/
+def sideBySide {α β : Type} [Inhabited β] (xs : List α) (f : α → β) : IO (Array β) :=
+  sideBySideIO xs.toArray fun x => pure (f x)
 
 /-- The same, saying how long each took, in milliseconds: for finding what
 is slow. -/
-def sideBySideTimed {α β : Type} [Inhabited β] (xs : List α) (f : α → β) : IO (Array (β × Nat)) := do
-  let tasks ← xs.toArray.mapM fun x => IO.asTask do
+def sideBySideTimed {α β : Type} [Inhabited β] (xs : List α) (f : α → β) : IO (Array (β × Nat)) :=
+  sideBySideIO xs.toArray fun x => do
     let before ← IO.monoMsNow
     let y := f x
     let after ← IO.monoMsNow
     pure (y, after - before)
-  tasks.mapM fun t => do
-    match ← IO.wait t with
-    | .ok r => pure r
-    | .error _ => pure (default, 0)
 
 /-- What was found of each, put back in the order of the list: `order` is
 the list's entries with their places, in the order they were gone through. -/
@@ -612,10 +634,6 @@ def selftest (vm : Option String) : IO UInt32 := do
   let started ← IO.monoMsNow
   let lap := fun (what : String) => do
     if times then IO.eprintln s!"{what}: at {(← IO.monoMsNow) - started} ms"
-  -- The checks are started with the programs, and looked at after them.
-  -- (Not where only some programs are asked for, `GLORIOUS_ONLY=text`.)
-  let checksAsked := only.isEmpty || only == "examples" || only == "cases"
-  let asked := if checksAsked then Checks.all.toArray.map fun (_, check) => Task.spawn fun _ => check () else #[]
   warm
   lap "the prelude and library checked"
   -- (The examples first, and the long ones among them: the others, which
@@ -668,6 +686,11 @@ def selftest (vm : Option String) : IO UInt32 := do
   lap "programs compiled and run on the Lean machines"
   -- What is unsafe runs on the Rust VM alone.
   let foreign ← if vm.isSome then sideBySide foreignCases fun c => outcome false c [] else pure #[]
+  -- The checks, while the programs run on the Rust VM, and looked at after
+  -- them. (Not where only some programs are asked for, `GLORIOUS_ONLY=text`.)
+  let checksAsked := only.isEmpty || only == "examples" || only == "cases"
+  let asked ← IO.asTask (prio := .dedicated)
+    (if checksAsked then sideBySide Checks.all fun (_, check) => check () else pure #[])
   let mut failures : Array (Nat × String) := #[]
   for ((c, _), i) in all.zipIdx do
     let got := (found[i]?.map (·.lean)).getD ""
@@ -723,7 +746,7 @@ def selftest (vm : Option String) : IO UInt32 := do
     IO.FS.removeDirAll dir
   lap "programs run on the Rust VM"
   -- What else is asked of the front end: see `Glorious/Checks.lean`.
-  let held ← asked.mapM fun t => IO.wait t
+  let held ← IO.ofExcept (← IO.wait asked)
   lap "checks"
   for ((n, _), i) in Checks.all.zipIdx do
     unless !checksAsked || held[i]?.getD false do

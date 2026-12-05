@@ -39,12 +39,13 @@
 # for running one step on several machines; `CASES=DIR`: the test programs
 # a `glorious cases DIR` wrote before, not written again. `JOBS`: programs
 # at a time (default: as many as there are cores, but no more than one for
-# each 3 GB of memory available beyond 2 GB; also the selftest's
-# `GLORIOUS_JOBS` unless that is set). Needs Lean's `lake` (build), Rust's
-# `cargo` and `rustc` (build, bench) and clang (native, memory, tools,
-# bench). Like the integrator's, the native and memory steps empty the
-# compiler's build directories in the user's cache when they are done. Each
-# step says how little memory was left while it ran.
+# each 3 GB of memory available beyond 2 GB; also `GLORIOUS_JOBS`, the
+# programs `glorious selftest` and `glorious cases` compile at a time, and
+# the selftest runs on the VM, unless that is set). Needs Lean's `lake`
+# (build), Rust's `cargo` and `rustc` (build, bench) and clang (native,
+# memory, tools, bench). Like the integrator's, the native and memory steps
+# empty the compiler's build directories in the user's cache when they are
+# done. Each step says how little memory was left while it ran.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root" || exit 1
