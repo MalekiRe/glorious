@@ -8,9 +8,9 @@ Content-Length: 107
 
 {"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":9,"character":12}}}Content-Length: 175
 
-{"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":3,"character":15}}}Content-Length: 175
+{"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":4,"character":15}}}Content-Length: 176
 
-{"jsonrpc":"2.0","id":4,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":7,"character":33}}}Content-Length: 175
+{"jsonrpc":"2.0","id":4,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":10,"character":17}}}Content-Length: 175
 
 {"jsonrpc":"2.0","id":5,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":8,"character":29}}}Content-Length: 176
 

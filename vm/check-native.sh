@@ -16,7 +16,12 @@ if [ "${1:-}" = "--one" ]; then
     gbc=$2
     stem=${gbc%.gbc}
     input=$(cat "$stem.in")
-    if "$glorious" native "$stem.glorious" "$stem.nat" > /dev/null 2> "$stem.nerr"; then
+    # (From the IR `glorious natives` wrote for it, where it did: what
+    # `glorious native` of the program would build, not compiled again.)
+    from=$stem.glorious
+    [ -e "$stem.ll" ] && from=$stem.ll
+    if "$glorious" native "$from" "$stem.nat" > /dev/null 2> "$stem.nerr"; then
+        rm -f "$stem.ll"
         # shellcheck disable=SC2086
         want=$(set +e; "$vm" --backend=interp "$gbc" $input 2>&1; echo "exit $?")
         # shellcheck disable=SC2086
@@ -42,7 +47,10 @@ if [ -n "${KEEP:-}" ]; then dir=$KEEP; mkdir -p "$dir"; else
     trap 'rm -rf "$dir"' EXIT
 fi
 "$glorious" cases "$dir" > /dev/null
-ls "$dir"/*.gbc | xargs -P "${JOBS:-$(nproc)}" -n 1 "$0" --one > "$dir/results" 2>&1 || true
+# (The programs compiled in one process, `glorious natives`, each built and
+# run as its IR is written.)
+ls "$dir"/*.gbc | GLORIOUS_JOBS=${GLORIOUS_JOBS:-${JOBS:-}} "$glorious" natives |
+    xargs -P "${JOBS:-$(nproc)}" -n 1 "$0" --one > "$dir/results" 2>&1 || true
 total=$(wc -l < "$dir/results")
 same=$(grep -c '^same$' "$dir/results" || true)
 echo "$total programs: $same native as interpreted"

@@ -11,6 +11,6 @@ struct Other(i64)
 struct Tag
 struct A
 struct B
-fn spawn_one<S>(world: &mut World<S>) { discard(world.spawn_bundle(())) }
+fn spawn_one<S>(world: &mut World<S>) / Console { discard(world.spawn_bundle(())) }
 fn read(q: &mut Query<(&Value,), ()>) { () }
 fn main() -> i64 { let mut app = App::new().register<Value>().add_systems(Update, parallel((exclusive(spawn_one), read))).build(); app.emit(&Update); 0 }

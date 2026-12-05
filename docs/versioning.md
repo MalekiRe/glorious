@@ -21,8 +21,8 @@ differences from the specification (**Δn**).
 | A program the VM has loaded, written out (`--bundle`) | `vm/src/image.rs` `MAGIC` | none: the bytes `GLLOAD` | the magic only; it is read by the VM that wrote it, inside the executable it made |
 | The native ABI | `docs/abi-3.md`: generation 3; the runtime's entry points are named for it (`glo3_start`, `glo3_*`, `vm/src/rt3.rs`); `glorious native` links every program with `libglorious_vm.a` (`Main.lean` 889-894) | generation 3 | only by the names: a module of another generation does not link. The descriptor of `docs/abi-3.md` §1 (generation, target, layout hash, convention, runtime hash) is decided and not built (`docs/stability.md` §12, Δ31) |
 | What the compiler keeps between compiles | `Glorious/Store.lean` `identity`, `Glorious/Target.lean` `keyOf`: the compiler's file, by path, size and time | the compiler itself | every kept file names the compiler that wrote it; another compiler reads none of it |
-| glorious-build's lock file | `tools/build/lock/lock.glorious` 23: `version = 1` | 1 | written, not read back as a version |
-| A package's version, and what its dependents ask | `[package] version` (a string); a dependency's `version = "1.2"` | the package's | `allows` (`tools/build/manifest/manifest.glorious` 220-230): each number the requirement gives equals the version's own (`^` and `=` ignored): `1.2` allows `1.2.0` and `1.2.7`, not `1.3.0` |
+| glorious-build's lock file | `tools/build/lock/lock.glorious` `lock_text`: `version = 2` | 2 | read back by `read_lock`; a lock file of another version is not read, and written again |
+| A package's version, and what its dependents ask | `[package] version` (a string); a dependency's `version = "1.2"` | the package's | `allows` (`tools/build/manifest/manifest.glorious`): Cargo's requirements (`^`, `~`, `=`, comparisons, `*`; `1.2` allows from `1.2.0` below `2.0.0`), `tools/build/README.md` |
 
 `docs/bytecode.md` describes another container (Generation 1: the magic
 `GRBC`, a 64-byte header, a major and a minor version, feature bits). It is
@@ -108,12 +108,12 @@ so its version is the toolchain's. From 1.0:
   specification says, adding a variant to such an enum is minor).
 
 Third-party packages version themselves the same way, and glorious-build
-should read requirements as Cargo does: `1.2` (and `^1.2`) allows any
-version from 1.2.0 below 2.0.0, `0.2` from 0.2.0 below 0.3.0, `=1.2.3`
-exactly that one. Today `allows` matches the numbers given exactly (§1),
-which is stricter than semver and needs no change before there is a
-registry to choose among versions (Δ32: packages are not in the compiler
-yet; glorious-build fetches only by path).
+reads requirements as Cargo does: `1.2` (and `^1.2`) allows any version
+from 1.2.0 below 2.0.0, `0.2` from 0.2.0 below 0.3.0, `=1.2.3` exactly that
+one; of the versions in its registry (a directory, `tools/build/README.md`)
+it chooses the newest a requirement allows, or the one its lock file has
+(Δ32: packages are not in the compiler; glorious-build fetches them by
+path, from git, or from the registry).
 
 ## 5. Bytecode: one number, no promise across releases
 
@@ -173,7 +173,7 @@ runtime, separately compiled Glorious libraries, and C.
 | language | one edition, changing | editions, from 1; every release compiles every edition; within one, only additions and soundness fixes |
 | unstable features | usable | only with `unstable = true` / `--unstable`, no promise |
 | `std` | changes with each minor release | stable modules keep every item for the major version; unstable modules as unstable features |
-| packages' versions | requirements matched exactly | Cargo's caret rules |
+| packages' versions | Cargo's requirements (glorious-build) | the same |
 | bytecode | one number (12), the VM reads only its own | the same; the writer's release in the file for the message |
 | native ABI | generation 3, by the runtime's names | a descriptor symbol checked at link time; C boundary stable |
 | kept compiles | keyed by the compiler's file | the same |
@@ -186,7 +186,7 @@ runtime, separately compiled Glorious libraries, and C.
    the compiler refusing unstable features without it (§3).
 3. Each Δ of `docs/stability.md` decided: written into the specification,
    or removed from the implementation, before edition 1 is frozen.
-4. Cargo's requirement rules in glorious-build's `allows` (§4).
+4. (Done: Cargo's requirement rules in glorious-build's `allows`, §4.)
 5. The release's version in the bytecode file and in `GLLOAD` images (§5);
    `docs/bytecode.md` rewritten for what is written, or removed.
 6. The ABI descriptor symbol (§6, Δ31).

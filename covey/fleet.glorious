@@ -89,7 +89,7 @@ struct Speed(i64)
 struct Carrier
 struct Update
 
-fn say_all(lines: Vec<String>) { let mut i = 0; while({ i < len_at(&lines) }) { say(&lines[i]); i = i + 1 } }
+fn say_all(lines: Vec<String>) / Console { let mut i = 0; while({ i < len_at(&lines) }) { say(&lines[i]); i = i + 1 } }
 fn list<T>(items: Vec<T>) -> String where T: Display { if(len_at(&items) == 0) { String::from("none") } else { join(items, ", ") } }
 
 // ---- Systems
@@ -129,14 +129,14 @@ fn keep_formation(convoy: &mut Query<(To<Follows, (&Pos,)>, (&Gap, &mut Pos))>) 
     }
 }
 // Only ships whose docking changed since this system last ran.
-fn harbor_log(moved: &mut Query<(&Name, &Relates<DockedAt>, To<DockedAt, (&Name,)>), (Relinked<DockedAt>,)>) {
+fn harbor_log(moved: &mut Query<(&Name, &Relates<DockedAt>, To<DockedAt, (&Name,)>), (Relinked<DockedAt>,)>) / Console {
     moved.for_each() { ship, dock, station =>
         let at: &str = match(station) { Some((s,)) => s.0, None => "?" };
         say(String::from("  harbor: ") + ship.0 + " at " + at + ", berth " + dock.relation.berth.to_string().as_str());
     }
 }
 // Station rosters, two joins deep: docked ships, then each ship's pilot.
-fn rosters(stations: &mut Query<(&Name, &Cargo, From<DockedAt, (&Name, From<Piloting, (&Name,)>)>), ()>) {
+fn rosters(stations: &mut Query<(&Name, &Cargo, From<DockedAt, (&Name, From<Piloting, (&Name,)>)>), ()>) / Console {
     stations.for_each() { station, cargo, ships =>
         let mut shown = Vec::new();
         let mut i = 0;
@@ -151,7 +151,7 @@ fn rosters(stations: &mut Query<(&Name, &Cargo, From<DockedAt, (&Name, From<Pilo
     }
 }
 // Read-only joins both ways.
-fn politics(ships: &mut Query<(&Name, (To<Allied, (&Name,)>, From<Allied, (&Name,)>), From<Hunting, (&Name,)>), (With<Hull>,)>) {
+fn politics(ships: &mut Query<(&Name, (To<Allied, (&Name,)>, From<Allied, (&Name,)>), From<Hunting, (&Name,)>), (With<Hull>,)>) / Console {
     let mut lines = Vec::new();
     ships.for_each() { ship, (allies, allied_by), hunters =>
         let names = fn(l: std::vec::Vec<(&Name,)>) -> Vec<&'static str> { (std::vec::map(l, fn(x: (&Name,)) -> &'static str { let (n,) = x; n.0 })) };
@@ -161,7 +161,7 @@ fn politics(ships: &mut Query<(&Name, (To<Allied, (&Name,)>, From<Allied, (&Name
     say_all(lines)
 }
 // Every ship's status, reading its flagship through the fragmenting join.
-fn status(ships: &mut Query<(&Name, (&Fuel, &Hull, &Pos), To<InFleet, (&Name,)>), ()>) {
+fn status(ships: &mut Query<(&Name, (&Fuel, &Hull, &Pos), To<InFleet, (&Name,)>), ()>) / Console {
     let mut lines = Vec::new();
     ships.for_each() { ship, (fuel, hull, pos), flagship =>
         let fleet: &str = match(flagship) { Some((f,)) => f.0, None => "-" };

@@ -1,0 +1,14 @@
+// What the build says it is doing: a line to standard error, its first
+// word to the right as Cargo has it.
+
+use std::host::{Console, eprintln};
+
+pub fn status(word: &str, rest: &str) / {Console} {
+    let mut line = String::new();
+    let mut pad = word.len();
+    while({ pad < 12 }) { line.push_str(" "); pad = pad + 1 };
+    line.push_str(word);
+    line.push_str(" ");
+    line.push_str(rest);
+    eprintln(line.as_str())
+}

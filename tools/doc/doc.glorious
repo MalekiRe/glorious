@@ -16,9 +16,9 @@
 // `index.html`, `all.html`, a page for each module (`std.option.html`; a
 // program's under `crate`), `style.css`, `search.json` (and the same as a
 // script, `search-index.js`, with `search.js` for the index's search box);
-// with `--markdown`, `.md` pages and `search.json`.
+// with `--markdown`, `.md` pages and `search.json`. The package `front` is
+// what it needs (`Glorious.toml`): it is built by glorious-build.
 
-pub mod front;
 pub mod collect;
 pub mod render;
 

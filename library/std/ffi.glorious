@@ -1,1 +1,3 @@
 pub use std::c::*;
+// The operating system's text, as Rust's `std::ffi` names it.
+pub use std::path::{OsStr, OsString};

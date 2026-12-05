@@ -1,0 +1,5 @@
+[package]
+name = "front"
+version = "0.1.0"
+entry = "front.glorious"
+description = "The front end the tools written in Glorious share: lexing, parsing, names, types, uses"

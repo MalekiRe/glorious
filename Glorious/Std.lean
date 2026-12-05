@@ -76,11 +76,9 @@ impl<{", ".intercalate (ps ++ ["TX"])}> Prepend<TX> for {tuple ps} \{
     type Rest = {tuple ps.tail};
     fn split_first(t: {tuple ps}) -> ({ps.headD "A"}, {tuple ps.tail}) \{ (t.0, {tuple ((places.drop 1).map (s!"t.{·}"))}) }
 }
-"}impl<{", ".intercalate (ps ++ ["TO", "TF"])}> Apply<TF, TO> for {tuple ps} where TF: Fn<{tuple ps}, Output = TO> \{
-    fn apply_parts(f: &TF, t: {tuple ps}) -> TO \{ (*f)({", ".intercalate (places.map (s!"t.{·}"))}) }
-}
-impl<{", ".intercalate (ps ++ ["TO", "TF"])}> ApplyWaiting<TF, TO> for {tuple ps} where TF: Fn<{tuple ps}, Output = TO, Effects = \{std::thread::Threads}> \{
-    fn apply_parts_waiting(f: &TF, t: {tuple ps}) -> TO / \{std::thread::Threads} \{ (*f)({", ".intercalate (places.map (s!"t.{·}"))}) }
+"}impl<{", ".intercalate (ps ++ ["TO", "TF", "e: EffectRow"])}> Apply<TF, TO> for {tuple ps} where TF: Fn<{tuple ps}, Output = TO, Effects = \{| e}> \{
+    type Effects = \{| e};
+    fn apply_parts(f: &TF, t: {tuple ps}) -> TO / \{| e} \{ (*f)({", ".intercalate (places.map (s!"t.{·}"))}) }
 }
 "
   tupleHeader ++ String.join ((List.range 17).map one)
@@ -135,6 +133,9 @@ def texts : List (List String × String) :=
    (["std", "ffi"], include_str "../library/std/ffi.glorious"),
    (["std", "ptr"], include_str "../library/std/ptr.glorious"),
    (["std", "reflect"], (include_str "../library/std/reflect.glorious") ++ reflectScalars),
+   (["std", "num"], include_str "../library/std/num.glorious"),
+   (["std", "f64"], include_str "../library/std/f64.glorious"),
+   (["std", "f32"], include_str "../library/std/f32.glorious"),
    (["core"], include_str "../library/core.glorious"),
    (["core", "value"], include_str "../library/core/value.glorious"),
    (["core", "option"], include_str "../library/core/option.glorious"),

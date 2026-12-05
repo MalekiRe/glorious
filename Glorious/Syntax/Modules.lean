@@ -106,6 +106,10 @@ structure Module where
   path : List String
   items : List Item
   own : List Bound
+  /-- `own` by name, each name's in the order they are there: what a name
+  of the module is looked for among. -/
+  named : Std.HashMap String (List Bound) :=
+    own.foldr (fun b m => m.insert b.name (b :: m.getD b.name [])) {}
 
 /-- The path the prelude has as a module. Nothing can write it. -/
 def preludePath : List String := ["%prelude"]
@@ -742,7 +746,7 @@ def resolveValue (ctx : Ctx) (bound : List String) (qual : Option String) (name 
       -- of the type's module, named after both, and as private as it is
       -- written.
       let inherent := (← unitOf o.home).bind fun u =>
-        u.own.find? fun b => b.name == s!"{last}::{name}" && b.entry.kind.space == .value
+        (u.named.getD s!"{last}::{name}" []).find? fun b => b.entry.kind.space == .value
       if let some b := inherent then
         unless o.home == ctx.here || visible b.shown o.home ctx.here do
           throw s!"`{last}::{name}` is private to {showPath o.home}: only what is `pub` can be named from outside"
@@ -758,7 +762,7 @@ def resolveValue (ctx : Ctx) (bound : List String) (qual : Option String) (name 
       -- (Of a trait, its own: where another trait of its module has a
       -- function of the name, the one named after this trait.)
       let member := ((← unitOf o.home).bind fun u =>
-        let named := u.own.filter fun b => b.name == name && b.entry.kind.space == .value
+        let named := (u.named.getD name []).filter fun b => b.entry.kind.space == .value
         (named.find? fun b => o.kind == .trait && b.entry.global.endsWith (sharedMethodName last name)) <|> named.head?).map (·.entry)
       match member with
       | some m =>
@@ -1154,7 +1158,13 @@ partial def resolveExprF (ctx : Ctx) (bound : List (String × Ident)) (e : ExprI
             && (if anywhere then (st.typesOf.getD path {}).contains ty || st.elsewhereType.contains bd.entry.global
               else (ctx.of ty).any fun named => named.name == ty && named.entry.kind == .type
                 && (named.entry.home == path || st.elsewhereType[bd.entry.global]? == some named.entry.global))
-        pure (found.map (·.2.1)) : RF (List Bound))
+        -- (A whole number's or a float's last: the first is the one taken
+        -- where the checker cannot tell, and a scalar's takes its receiver
+        -- whole where another type's of the name may borrow it,
+        -- `rotate_left` of a `u32` and of a `&mut [T]`, which the checker
+        -- turns into the scalar's more readily than the other way.)
+        let (scalar, other) := found.partition fun (_, _, ty) => ty == "i64" || isScalar ty
+        pure ((other ++ scalar).map (·.2.1)) : RF (List Bound))
       unless texts.contains name do
         -- (A function of more than one trait, `x.fmt(f)` of `Display`'s
         -- and `Debug`'s: the first, with the others for the checker to
@@ -1429,7 +1439,7 @@ end
 or where another trait of the module has a function of the name, the
 trait's own (`sharedMethodName`). -/
 def methodName (ctx : Ctx) (trait m : String) : String :=
-  let own := ctx.scope.filter fun b =>
+  let own := (ctx.of m).filter fun b =>
     b.name == m && b.entry.home == ctx.here && b.entry.kind == .method && b.rank == 0
   match own.find? fun b => b.entry.trait == some (mangle ctx.here trait) with
   | some b => b.entry.global
@@ -1439,7 +1449,7 @@ def methodName (ctx : Ctx) (trait m : String) : String :=
 
 /-- The name in the whole program of what this module declares as `name`. -/
 def ownName (ctx : Ctx) (space : Space) (name : String) : String :=
-  match ctx.scope.find? fun b =>
+  match (ctx.of name).find? fun b =>
       b.name == name && b.entry.home == ctx.here && b.entry.kind.space == space && b.rank == 0 with
   | some b => b.entry.global
   | none => mangle ctx.here name
@@ -1653,7 +1663,7 @@ partial def resolveItemF (ctx : Ctx) : Syntax.Item → R (List Syntax.Item)
         let units := (← get).units
         let member : Option Bound := match trEntry with
           | some t => (units.find? fun (u : Module) => u.path == t.home).bind fun u =>
-              let named := u.own.filter fun (b : Bound) => b.name == m && b.entry.kind == Kind.method
+              let named := (u.named.getD m []).filter fun (b : Bound) => b.entry.kind == Kind.method
               -- (The trait's own, where another of its module has one of the name.)
               (named.find? fun b => b.entry.trait == some t.global) <|> named.head?
           | none => none
@@ -1668,7 +1678,9 @@ partial def resolveItemF (ctx : Ctx) : Syntax.Item → R (List Syntax.Item)
       | item => pure item
     let written ← tr.written.mapM (resolveType ctx (genericParams ps))
     let fixed ← whole.fixed.mapM fun (j, t) => do pure (j, ← resolveType ctx (genericParams ps) t)
-    pure [.impl { whole with trait := (.at tr' tr.nth written), head := head', context, methods, fixed }]
+    let row ← whole.row.mapM fun (e, args) => do
+      pure ((← resolveNamed ctx .effect [] e).1, ← args.mapM (resolveType ctx (genericParams ps)))
+    pure [.impl { whole with trait := (.at tr' tr.nth written), head := head', context, methods, fixed, row }]
   | item => resolveItem ctx item
 
 /-- The modules of a program, each with its items: `root` is the first, and a
@@ -1761,7 +1773,7 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
       if (langs.getD k []).any (fun e => marked.any (·.kind.space == e.kind.space)) then
         throw s!"`#[lang({k})]` marks two declarations"
       langs := langs.insert k (langs.getD k [] ++ marked)
-    units := units ++ [⟨path, items, own⟩]
+    units := units ++ [{ path, items, own }]
     fields := fields ++ fs
   let hidden := mods.flatMap fun (path, items) =>
     items.filterMap fun
@@ -1862,9 +1874,14 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
     u.own.foldl (init := m) fun m b => match b.own with
       | some (ty, fn) => m.insert fn ((m.getD fn #[]).push (u.path, b, ty))
       | none => m
+  -- (The prelude's whole numbers' types are its, declared by none:
+  -- `x.count_ones()` of a `u32` is of `impl u32`.)
   let typesOf := units.foldl (init := {}) fun (m : Std.HashMap (List String) (Std.HashSet String)) u =>
     m.insert u.path (u.own.foldl (init := m.getD u.path {}) fun s b =>
-      if b.entry.kind == .type then s.insert b.name else s)
+      if b.entry.kind == .type then s.insert b.name
+      else match b.own with
+        | some (ty, _) => if u.path == preludePath && (ty == "i64" || isScalar ty) then s.insert ty else s
+        | none => s)
   let fieldsNamed := units.foldl (init := {}) fun (m : Std.HashMap String (Array (List String × Option PubScope))) u =>
     u.items.foldl (init := m) fun m item =>
       match (match item with
@@ -1900,7 +1917,8 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
     (key u.path, ((st.edges.filter (·.1 == u.path)).map fun (_, t) => key t).eraseDups)
   let own := units.flatMap fun u => u.own.filterMap fun b => match b.own with
     | some (ty, f) => ((u.own.find? fun t => t.name == ty && t.entry.kind == .type).map (·.entry.global)
-        <|> st.elsewhereType[b.entry.global]?).map fun t => (b.entry.global, t, f)
+        <|> st.elsewhereType[b.entry.global]?
+        <|> (if u.path == preludePath && (ty == "i64" || isScalar ty) then some ty else none)).map fun t => (b.entry.global, t, f)
     | none => none
   let owners := own.map fun (g, t, _) => (g, t)
   let ownNamed := (own.foldl (fun (m : Std.HashMap String (List String)) (g, _, f) => m.insert f (m.getD f [] ++ [g])) {}).toList

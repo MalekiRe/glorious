@@ -142,6 +142,12 @@ It is a capture variable, as a reference's is, and says what a value of the
 type may be holding borrows of. -/
 def Ty.life (cap : Nat) : Ty := .ref (.con (.builtin "'") []) (.tuple []) cap
 
+/-- A row, where a type is expected: as an argument of a declared type's row
+parameter (`S<{Log | e}>`). It is the type of a callable that takes nothing,
+gives nothing and performs the row, as a row parameter of a function and a
+row a trait leaves are held; it captures nothing (`cap`, `'static`'s). -/
+def Ty.rowArg (row : Row) (cap : Nat) : Ty := .fn [] (.tuple []) row.effs row.tail cap
+
 /-- A type with each of its parts made anew: the types directly in it by `ty`,
 a callable's row tail by `tail`, and what callables and references capture by
 `cap`. -/
@@ -154,6 +160,14 @@ a callable's row tail by `tail`, and what callables and references capture by
       (← tail t) (← cap c))
   | .ref how t c => do pure (.ref (← ty how) (← ty t) (← cap c))
   | t => pure t
+
+/-- Whether a type has a callable in it, or a row (`Ty.rowArg`): what its
+number (`Ty.node`) does not tell apart. -/
+partial def Ty.holdsFn : Ty → Bool
+  | .fn .. => true
+  | .con _ args | .tuple args => args.any Ty.holdsFn
+  | .ref _ t _ => t.holdsFn
+  | .var _ | .rigid _ => false
 
 /-- The types directly in a type, a callable's effects' last. -/
 def Ty.parts : Ty → List Ty
@@ -266,6 +280,10 @@ structure TypeDecl where
   kinds : List Bool := []
   /-- How it depends on each parameter, found from its fields. -/
   variances : List Variance := []
+  /-- Which of its parameters are rows of effects (`e: EffectRow`): an
+  argument there is a row, held as the type of a callable that takes
+  nothing, gives nothing and performs it (`Ty.rowArg`). -/
+  rows : List Bool := []
 
 structure CtorSig where
   owner : String
@@ -276,6 +294,10 @@ structure CtorSig where
   in order, and which of the type's parameters are lifetimes. -/
   cvars : List Nat := []
   kinds : List Bool := []
+  /-- The row variables that stand for the type's row parameters, in order,
+  and which of the type's parameters are rows. -/
+  rvars : List Nat := []
+  rows : List Bool := []
 
 structure OpSig where
   /-- The effect it is of, by its head. -/
@@ -302,12 +324,15 @@ structure EffectDecl where
 
 /-- What a count of uses is of (`Check.usesLater`): the statements as they
 are; those of a variable that gives its value away without what it holds
-read by parts (`Flat.lessPartsStmts` of the name); or a clause of a
-callable as it will be elaborated, with the coercions in it. -/
+read by parts (`Flat.lessPartsStmts` of the name); a clause of a
+callable as it will be elaborated, with the coercions in it; or a handler's
+arm, as it is, whose names are placed where its statements start, as the
+elaborator places a clause's (`untraitClause`). -/
 inductive UsesKind where
   | plain
   | lessParts (x : Ident)
   | clause (c : Flat.ClauseId) (site : Option Elab.Site)
+  | arm
 
 /-- What a local name stands for. -/
 inductive Binding where
@@ -498,6 +523,13 @@ structure ImplDecl where
   extraEqual : List (Ty × TyHead × TyHead × Ty) := []
   /-- Its type parameters as declared, each with what it is. -/
   typeParams : List Syntax.TypeParam := []
+  /-- Its row parameters, `impl<e: EffectRow> .. for Job<e>`: each by name,
+  with the variable in `pvars` that is the head's argument there, and the
+  row variable its types have for the row (`Scopes.implRows`). -/
+  rvars : List (String × Nat × Nat) := []
+  /-- Of one for functions, what they perform, in its own type parameters
+  (`Syntax.ImplOf.row`): nothing where nothing is written. -/
+  row : List (TyHead × List Ty) := []
 
 /-- A trait needed of a type at a call: of the type a trait's function is used
 at, or of a type parameter of the function called. -/
@@ -905,6 +937,11 @@ structure St where
   one runs in the place of what it is given, if that is a block given to
   run in an environment too. -/
   fnRunsIn : List (FnName × List (Nat × Bool)) := []
+  /-- For each function, the parameters for whose blocks the count of uses
+  follows its body (`Uses.callValue`): each with the environment it is given
+  whole, or none where it is said to be used exactly once (spec-freeze.md §5
+  Q14 rule 6). -/
+  fnFollowed : List (FnName × List (Nat × Option String)) := []
   /-- Blocks given where a callable that runs in an environment is wanted. -/
   envBlocks : Std.HashSet Nat := {}
   /-- Of those, the blocks that run in the place of what they are given. -/
@@ -1153,8 +1190,9 @@ structure St where
   dictShared : PMap USize (Traits.Dict × Elab.DictE) := {}
   /-- Each implementation fitted in this group's bounds, by the dictionary
   object found (`solveFittingNow`): what its type parameters are there, by
-  their numbers (`ImplDecl.pvars`). -/
-  fitParams : Std.HashMap USize (List (Nat × Ty)) := {}
+  their numbers (`ImplDecl.pvars`). (The object kept with them, so no other
+  comes to be where it is.) -/
+  fitParams : Std.HashMap USize (Traits.Dict × List (Nat × Ty)) := {}
   /-- Each elaborator's dictionary object of an implementation: those of
   its type parameters known where it was found, by name, written
   (`Elab.TraitInfo.dictTypes`). -/
@@ -1509,6 +1547,17 @@ def _root_.Glorious.Syntax.TraitKey.head (k : Syntax.TraitKey) : TyHead := ⟨k.
 
 /-- The effect `e`, where it is one. -/
 def St.effectOf? (s : St) (e : String) : Option EffectDecl := (s.head? e).bind (s.effects[·]?)
+
+/-- Does performing any operation of the effect `e` come back, once: is each
+of its operations declared `[1, 1]`, so that whoever handles it resumes it?
+(One with no quantity is `[0, 1]`, spec-freeze.md Δ19.) -/
+def St.comesBack (s : St) (e : TyHead) : Bool := Id.run do
+  let mut any := false
+  for (_, op) in s.ops do
+    if op.effect == e then
+      unless op.must && op.result.isSome do return false
+      any := true
+  pure any
 
 /-- What is asked of the parameters of the type or effect `t`. -/
 def St.typeBoundsOf? (s : St) (t : String) : Option (List (TyHead × Nat)) := (s.head? t).bind (s.typeBounds[·]?)
@@ -1965,6 +2014,8 @@ partial def showTy : Ty → String
     | none, "StrRef", [_] => "&str"
     | none, "SliceRef", [_, element] => s!"&[{showTy element}]"
     | none, "SliceMut", [_, element] => s!"&mut [{showTy element}]"
+    -- (Several rows together, as written: `{| e, <I as Iterator>::Effects}`.)
+    | none, "%union", parts => "{| " ++ ", ".intercalate (parts.map showTy) ++ "}"
     | none, _, _ => s!"{bareName n.name}<{", ".intercalate (args.map showTy)}>"
   | .tuple [one] => s!"({showTy one},)"
   | .tuple args => s!"({", ".intercalate (args.map showTy)})"
@@ -2020,19 +2071,52 @@ partial def subst (tm : List (Nat × Ty)) (rm cm : List (Nat × Nat)) : Ty → T
     let cap := fun (c : Nat) => (cm.lookup c).getD c
     Id.run (t.mapM (pure ∘ subst tm rm cm) (pure ∘ Option.map row) (pure ∘ cap))
 
+/-- Replace row variables by rows: a declared type's row parameter by what
+its argument there performs (`Ty.rowArg`). -/
+partial def substRows (rm : List (Nat × Row)) : Ty → Ty
+  | .fn ps r effs tail cap =>
+    let ps := ps.map (substRows rm)
+    let r := substRows rm r
+    let effs := effs.map fun (e, args) => (e, args.map (substRows rm))
+    match tail.bind (fun k => rm.lookup k) with
+    | some row => .fn ps r (dedupe (effs ++ row.effs)) row.tail cap
+    | none => .fn ps r effs tail cap
+  | t => Id.run (t.mapM (pure ∘ substRows rm))
+
 /-- A constructor's field types in a value of its type applied to `args`,
-which are types and, where the type has lifetime parameters, lifetimes. -/
+which are types and, where the type has lifetime parameters, lifetimes, and
+where it has row parameters, rows (`Ty.rowArg`). A row not yet known is
+left the declaration's own: `fieldsAtM` finds it. -/
 def CtorSig.fieldsAt (sig : CtorSig) (args : List Ty) : List Ty :=
-  if sig.cvars.isEmpty then sig.fields.map (subst (sig.tvars.zip args) [] [])
+  if sig.cvars.isEmpty && sig.rvars.isEmpty then sig.fields.map (subst (sig.tvars.zip args) [] [])
   else
-    let paired := sig.kinds.zip args
-    let types := paired.filterMap fun (life, a) => if life then none else some a
-    let caps := (paired.filter (·.1)).map fun (_, a) =>
+    let paired := (args.zipIdx.map fun (a, j) => ((sig.kinds.getD j false, sig.rows.getD j false), a))
+    let types := paired.filterMap fun ((life, row), a) => if life || row then none else some a
+    let caps := (paired.filter (·.1.1)).map fun (_, a) =>
       match a with
       | .ref _ _ cap => some cap
       | _ => none
     let cm := (sig.cvars.zip caps).filterMap fun (c, cap) => cap.map fun cap => (c, cap)
-    sig.fields.map (subst (sig.tvars.zip types) [] cm)
+    let rows := (paired.filter (·.1.2)).map fun (_, a) =>
+      match a with
+      | .fn [] _ effs tail _ => some (⟨effs, tail⟩ : Row)
+      | _ => none
+    let rm := (sig.rvars.zip rows).filterMap fun (k, row) => row.map (k, ·)
+    sig.fields.map (substRows rm ∘ subst (sig.tvars.zip types) [] cm)
+
+/-- The same, with each row argument found: one still unknown is made a
+row of its own, so that no field is left with the declaration's. -/
+def CtorSig.fieldsAtM (sig : CtorSig) (args : List Ty) : M (List Ty) := do
+  if sig.rvars.isEmpty then return sig.fieldsAt args
+  let args ← args.zipIdx.mapM fun (a, j) => do
+    unless sig.rows.getD j false do return a
+    match ← find a with
+    | .var id =>
+      let carrier := Ty.rowArg ⟨[], some (← freshRowVar)⟩ (← freshCap)
+      modify fun s => { s with tys := s.tys.set! id (some carrier) }
+      pure carrier
+    | t => pure t
+  pure (sig.fieldsAt args)
 
 /-- Arguments for an effect, all new: a type for each type parameter, a
 lifetime for each lifetime. -/

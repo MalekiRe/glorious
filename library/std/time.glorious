@@ -63,7 +63,7 @@ impl Duration {
             if(seconds >= 9223372036854775807.0) { Err(TimeError::Overflow) } else {
                 let whole = floor(seconds);
                 let s: u64 = to(int(whole));
-                let n = int(round((seconds - whole) * 1000000000.0));
+                let n = int(f64::round_ties_even((seconds - whole) * 1000000000.0));
                 if(n >= 1000000000) { Ok(Duration::new(s, 1000000000u32)) } else { Ok(Self { seconds: s, nanos: to(n) }) }
             }
         }

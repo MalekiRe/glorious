@@ -9,13 +9,13 @@ use std::vec::{Vec};
 use std::net::{TcpStream, Net};
 
 pub trait Read {
-    type Effects: EffectRow;
+    type Effects: EffectRow = {};
     // Up to so many bytes. None, asked for some, is the end of the stream.
     fn read(&mut Self, usize) -> Result<Vec<u8>, IoError> / { | Self::Effects };
 }
 
 pub trait Write {
-    type Effects: EffectRow;
+    type Effects: EffectRow = {};
     // How many of the bytes were taken, from the first of them.
     fn write(&mut Self, Vec<u8>) -> Result<usize, IoError> / { | Self::Effects };
     fn flush(&mut Self) -> Result<(), IoError> / { | Self::Effects };
@@ -28,7 +28,7 @@ impl Use<[0, *]> for SeekFrom {}
 // What can be read or written at another place: where it now is, from the
 // start.
 pub trait Seek {
-    type Effects: EffectRow;
+    type Effects: EffectRow = {};
     fn seek(&mut Self, SeekFrom) -> Result<u64, IoError> / { | Self::Effects };
 }
 
@@ -63,7 +63,6 @@ impl MemoryCursor {
 }
 
 impl Read for MemoryCursor {
-    type Effects = {};
     fn read(cursor: &mut MemoryCursor, most: usize) -> Result<Vec<u8>, IoError> {
         let from = cursor.at;
         let n = Vec::len(&cursor.bytes);
@@ -75,7 +74,6 @@ impl Read for MemoryCursor {
 
 // (Reading goes on from the place moved to; writing is at the end.)
 impl Seek for MemoryCursor {
-    type Effects = {};
     fn seek(cursor: &mut MemoryCursor, to: SeekFrom) -> Result<u64, IoError> {
         let n = Vec::len(&cursor.bytes) as i64;
         let at = match(to) { SeekFrom::Start(k) => k as i64, SeekFrom::End(k) => n + k, SeekFrom::Current(k) => (cursor.at as i64) + k };
@@ -85,7 +83,6 @@ impl Seek for MemoryCursor {
 }
 
 impl Write for MemoryCursor {
-    type Effects = {};
     fn write(cursor: &mut MemoryCursor, bytes: Vec<u8>) -> Result<usize, IoError> {
         append_from(&mut cursor.bytes, &bytes);
         Ok(Vec::len(&bytes))

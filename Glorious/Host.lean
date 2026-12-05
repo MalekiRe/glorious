@@ -138,6 +138,13 @@ Perform host operation `id`.
 * `21`, a character's code: put at the end of the line being written.
 * `22`, no arguments: the line being written ended, written as one value
   (`textLineTag`).
+* `37`, `38`, no arguments: how many threads run at once at most, and the
+  calling thread's number: here one thread runs, the first, 1.
+* `39`, no arguments: the rest of the thread's turn given up; nothing.
+
+(The threads of the system's and the pool's, `35`, `36` and `40` to `42`,
+are the Rust VM's and native code's alone: they call callables, which
+these machines do not do in a host operation.)
 
 Memory by address is the machine's (`MemOp.alloc` and the rest), not the host's.
 -/
@@ -145,6 +152,14 @@ def call (w : World) (id : Nat) (args : List Value) : Option (Value × World) :=
   if id = 0 then
     match args with
     | [v] => some (.data 0 [], { w with output := w.output ++ [v] })
+    | _ => none
+  else if id = 37 ∨ id = 38 then
+    match args with
+    | [] => some (.int 1, w)
+    | _ => none
+  else if id = 39 then
+    match args with
+    | [] => some (.data 0 [], w)
     | _ => none
   else if id = 1 then
     match args with

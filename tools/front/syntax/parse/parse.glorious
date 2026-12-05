@@ -3360,26 +3360,20 @@ fn impl_member(p: &mut P) {
 // ---------------------------------------------------------------- the tree
 
 // The syntax tree of a source.
-pub fn parse(text: String) -> Tree {
-    let toks = lex(text.as_str());
-    let mut sig = Vec::new();
-    let mut cls = Vec::new();
-    let mut i = 0;
-    while({ i < toks.len() }) {
-        let t = toks[i];
-        if(not(is_trivia(t.kind))) { Vec::push(&mut sig, i); Vec::push(&mut cls, class_of(text.as_bytes(), t)) } else { () };
-        i = i + 1
-    };
-    let mut p = P {
-        text: text, toks: toks, sig: sig, cls: cls, at: 0, raw: Vec::new(), found: Vec::new(), fixes: Vec::new(),
-        records: Vec::new(), reprs: Vec::new(), self_record: false, intrinsic: false, written: Vec::new(), errors: 0, last_name: 0,
-        blog: Vec::new(), prepass: true, texts: 0, array_rest: false, want_sig: false, fn_sig: no_sig(), extern_fns: 0,
-        strukt: no_struct()
-    };
+pub fn parse(text: String) -> Tree { parse_with(text, &Vec::new()) }
+
+// The syntax tree of a source of a program whose other texts declare the
+// constructors with named fields `known` (`records_in` of each): as the
+// compiler reads each of a program's texts, `Name { .. }` builds or matches
+// one of those too.
+pub fn parse_with(text: String, known: &Vec<String>) -> Tree {
+    let mut p = reader(text);
     lex_checks(&mut p);
     check_packs(&mut p);
     collect_fixities(&mut p);
     collect_records(&mut p);
+    let mut k = 0;
+    while({ k < known.len() }) { Vec::push(&mut p.records, clone(&known[k])); k = k + 1 };
     p.prepass = false;
     while({ not(at_eof(&p)) }) {
         let before = p.at;
@@ -3404,6 +3398,31 @@ pub fn parse(text: String) -> Tree {
                 k = k + 1
             };
             t
+    }
+}
+
+// The constructors with named fields a source declares (`collectRecords`).
+pub fn records_in(text: String) -> Vec<String> {
+    let p = reader(text);
+    records_of(&p)
+}
+
+// A reader at the start of a source.
+fn reader(text: String) -> P {
+    let toks = lex(text.as_str());
+    let mut sig = Vec::new();
+    let mut cls = Vec::new();
+    let mut i = 0;
+    while({ i < toks.len() }) {
+        let t = toks[i];
+        if(not(is_trivia(t.kind))) { Vec::push(&mut sig, i); Vec::push(&mut cls, class_of(text.as_bytes(), t)) } else { () };
+        i = i + 1
+    };
+    P {
+        text: text, toks: toks, sig: sig, cls: cls, at: 0, raw: Vec::new(), found: Vec::new(), fixes: Vec::new(),
+        records: Vec::new(), reprs: Vec::new(), self_record: false, intrinsic: false, written: Vec::new(), errors: 0, last_name: 0,
+        blog: Vec::new(), prepass: true, texts: 0, array_rest: false, want_sig: false, fn_sig: no_sig(), extern_fns: 0,
+        strukt: no_struct()
     }
 }
 

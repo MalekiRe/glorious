@@ -3,7 +3,8 @@
 `glorious-standard-library-specification.md` (the library spec), section by
 section, against `library/prelude/*.glorious` and `library/std/*.glorious`.
 **Before** is the library as StdLib round 1 left it; **after** is with
-StdLib2's changes (`docs/decisions.md`, "The library, round 2"). A row is a
+StdLib2's and StdLib3's changes (`docs/decisions.md`, "The library, round 2"
+and "round 3"). A row is a
 type or a family of functions; "present" means every function the row
 names exists with the spec's meaning (names and argument shapes may follow
 Rust where `docs/stability.md` records the difference), "partial" that
@@ -17,7 +18,7 @@ iterator), the row says so; those are listed in `docs/stability.md`.
 
 | module | item | before | after | notes |
 |---|---|---|---|---|
-| prelude | `Result`, `Option`, `Bool`, `Ordering`, `Range`, `Either`, `Rejected` | present | present | `std::cmp::Ordering`, `std::value::{Either, Rejected}` |
+| prelude | `Result`, `Option`, `Bool`, `Ordering`, `Range`, `Either`, `Rejected` | present | present | `Ordering` is the prelude's (StdLib3; `std::cmp` re-exports it, with `Eq`/`Debug`), `std::value::{Either, Rejected}` |
 | prelude, `std::value` | `identity`, `replace`, `swap`, `take`, `discard` | present | present | `replace` is built in |
 | prelude | `PartialEq`/`Eq`, `PartialOrd`/`Ord`, `Hash`, `Clone`, `Default`, `Display`, `Debug` | partial | partial | one `Eq`/`Ord` pair (no partial orders); `Default` for `i64`, `String`, `Option` only |
 | prelude | `As`, `TryAs`, `ExactAs` conversions | missing | missing | `x as T` is built in |
@@ -35,10 +36,10 @@ iterator), the row says so; those are listed in `docs/stability.md`.
 | module | item | before | after | notes |
 |---|---|---|---|---|
 | prelude | integer `MIN`, `MAX`, `BITS` | present | present | |
-| prelude | `checked_*`, `wrapping_*`, `saturating_*`, `overflowing_*`, bit counts, `rotate_*`, byte order | missing | missing | |
+| prelude | `checked_*`, `wrapping_*`, `saturating_*`, `overflowing_*`, bit counts, `rotate_*`, byte order | missing | present | StdLib3, every integer type, Rust's names and the spec's: also `pow`, `abs_diff`, `to/from_{le,be,ne}_bytes`, `swap_bytes`, `reverse_bits`, `ilog*`, `isqrt`, `*_euclid`, `cast_(un)signed`, `min`/`max`/`clamp`; `x.count_ones()` dot calls on scalars |
 | prelude | integer `parse`, `parse_radix` | missing | present | `"12".parse()` (`FromStr`), `T::from_str_radix(text, radix)` (Rust's name), `IntParseError { offset, kind }` |
 | prelude | integer `format_radix` | missing | present | `T::format_radix(value, radix) -> Result<String, RadixError>` |
-| prelude | float constants, `classify`, `is_nan`.., `copysign`, `total_cmp`, IEEE comparisons | missing | missing | `sqrt`, `floor`, `ceil`, `trunc`, `round`, `abs` exist |
+| prelude | float constants, `classify`, `is_nan`.., `copysign`, `total_cmp`, IEEE comparisons | missing | present | StdLib3: `f64::MAX`.., `std::f64::consts::PI`.., `std::num::FpCategory`, `to_bits`/`from_bits`, `mul_add` (fused, exact), `powi` (LLVM's), `powf`/`exp`/`exp2`/`ln`/`log2`/`log10` (double-double, correctly rounded but in halfway cases), `round` now half away from zero as Rust's, `round_ties_even`, `next_up`/`next_down`, `min`/`max`/`clamp`, `partial_cmp`; no trigonometry |
 | prelude | float `parse` | missing | present | `"1.5e3".parse()`, `FloatParseError`; exact to 19 significant digits (below) |
 | prelude, `std::fmt` | float `format_shortest`, `format_exact` | partial | partial | `Display` is shortest (Rust's form, not the spec's `1.5e+0`); `std::fmt::fixed(x, places)` **added** (Rust's `{:.N}`) |
 
@@ -85,7 +86,7 @@ iterator), the row says so; those are listed in `docs/stability.md`.
 | module | item | before | after | notes |
 |---|---|---|---|---|
 | prelude | slice `len`, `get`, `first`, `last`, `split_first`, `split_at`, `iter`, `to_vec` | present | present | |
-| prelude | slice `chunks`, `windows`, `starts_with`, `contains`, `position`, `rotate`, `fill`, `swap`.. | missing | missing | |
+| prelude | slice `chunks`, `windows`, `starts_with`, `contains`, `position`, `rotate`, `fill`, `swap`.. | missing | present | StdLib3: `chunks`, `chunks_exact` (`remainder`), `windows` (double-ended), `contains`, `starts_with`, `ends_with`, `split_last`, `binary_search(_by, _by_key)` (Rust's halving), `partition_point`; of `&mut [T]` `reverse`, `rotate_left/right` (in place), `swap`, `fill`. `Vec`'s own `rotate_*`/`swap` still give `Result` |
 | prelude | `SliceIter::next_back` | missing | present | `DoubleEndedIterator` |
 | prelude | `Vec` (spec 15) | present | present | `insert`/`swap`/.. give `Result<_, T>`/`Result<(), ()>` for the spec's `Rejected`/`BoundsError` |
 | prelude | `VecIntoIter::next_back` | missing | present | |
@@ -104,9 +105,9 @@ iterator), the row says so; those are listed in `docs/stability.md`.
 | module | item | before | after | notes |
 |---|---|---|---|---|
 | `std::hash` | `HashMap::new`, `len`, `is_empty`, `get`, `get_mut`, `contains_key`, `insert`, `remove`, `entry`, `clear`, `into_entries` | present | present | |
-| `std::hash` | `HashMap::iter`, `keys`, `values`, `values_mut`, `drain`, `remove_entry`, `get_key_value`, `with_capacity`, `reserve`, `insert_lossless`.. | missing | missing | `keys()` copies into a `Vec` |
+| `std::hash` | `HashMap::iter`, `keys`, `values`, `values_mut`, `drain`, `remove_entry`, `get_key_value`, `with_capacity`, `reserve`, `insert_lossless`.. | missing | present | StdLib3 (no `insert_lossless`): `keys()` is an iterator now (was a `Vec`); `iter_mut`, `retain`, `extend`, `capacity`, `IntoIterator`, `Clone`/`Eq`/`Debug`/`Default`; `Entry` is Rust's (`OccupiedEntry`, `VacantEntry`, `and_modify`, `or_insert_with_key`, `or_default`, `key`, `remove_entry`..). `drain` gives `Vec`'s `IntoIter` |
 | `std::hash` | `HashSet` basics | present | present | |
-| `std::hash` | `HashSet::iter`, set algebra | missing | missing | |
+| `std::hash` | `HashSet::iter`, set algebra | missing | present | StdLib3: lazy `union`/`intersection`/`difference`/`symmetric_difference`, `is_subset`/`superset`/`disjoint`, `get`, `take`, `replace`, `retain`, `drain`, `from`, `extend` |
 | `std::hash` | `Equivalent` (borrowed lookup) | present | present | as `Query<K>` |
 | `std::collections` | ordered map (Rust's `BTreeMap`; not in the spec) | partial | present | `std::map` is persistent, copy-only keys, `len` linear; **added** `BTreeMap`: a balanced tree in place, owned keys and values (`String`, `Drop`), `insert`/`get`/`remove` in O(log n), `first`/`last`/`pop_*`, `entry`, `range`, double-ended `iter`/`keys`/`values`, `values_mut`, `retain`, `append`, `into_entries`, `IntoIterator`, borrowed lookup (`OrdQuery`: `&str` for `String` keys) |
 | `std::collections` | ordered set (Rust's `BTreeSet`) | partial | present | `std::set` as `std::map`; **added** `BTreeSet` with `union`, `intersection`, `difference`, `symmetric_difference` (linear merges), `is_subset`.., `range`, `first`/`last`/`pop_*`, `take`, `get`, `retain` |
@@ -152,8 +153,8 @@ iterator), the row says so; those are listed in `docs/stability.md`.
 | `std::stream` | `Seek`, `SeekFrom` | missing | present | `MemoryCursor` and `File` |
 | `std::stream` | `read_exact`, `ReadExactError` | missing | present | |
 | `std::stream` | `BufferedRead` | missing | missing | `Stdin::read_line` |
-| `std::path` | `PathBuf` (`push`, `pop`, `parent`, `file_name`, `extension`, `components`, `join`) | present | present | |
-| `std::path` | `OsString`, `OsStr`, borrowed `Path`, `Components` | missing | missing | paths are UTF-8 texts |
+| `std::path` | `PathBuf` (`push`, `pop`, `parent`, `file_name`, `extension`, `components`, `join`) | present | present | StdLib3: Rust's semantics (components skip `.` but a first one, `parent` by components), `from`, `set_file_name`, `set_extension`, `with_*`, `file_stem`, `starts_with`/`ends_with`/`strip_prefix` |
+| `std::path` | `OsString`, `OsStr`, borrowed `Path`, `Components` | missing | present | StdLib3: `Path<'a>`/`OsStr<'a>` are values that borrow (Rust's are unsized `&Path`); `Component` replaces the spec's `PathComponent`; also `std::ffi::{OsStr, OsString}`; paths are UTF-8 texts |
 | `std::fs` | whole-file `read`, `write`, `append`, `metadata`, `read_dir`, `create_dir*`, `remove_*`, `rename`, `copy` | present | present | |
 | `std::fs` | `File` handle: `open`, `create`, `create_new`, `open_with(OpenMode)`, read, write, `seek`, `sync_all`, `close` | missing | present | effect `FileHandle`; a `File` is linear (must be closed), as spec 29.2 |
 | `std::process` | run to its end (`run_process`), `exit` | present | present | |

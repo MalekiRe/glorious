@@ -13,7 +13,8 @@
 #                                       the server writes now
 #
 # `GLORIOUS`: stage 1 (default the repository's build); `LSP`: a server
-# already built, to use instead of building one.
+# already built, to use instead of building one (else it is built by
+# glorious-build, `tools/build/tool.sh`).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
@@ -26,8 +27,7 @@ trap 'rm -rf "$work"' EXIT INT TERM
 
 bin=${LSP:-}
 if [ -z "$bin" ]; then
-    if ! "$G" native "$here/../lsp.glorious" "$work/lsp"; then echo "the server does not build"; exit 1; fi
-    rm -f "$work/lsp.ll"
+    if ! GLORIOUS=$G sh "$root/tools/build/tool.sh" "$here/.." lsp "$work/lsp"; then echo "the server does not build"; exit 1; fi
     bin=$work/lsp
 fi
 

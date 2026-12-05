@@ -291,7 +291,7 @@ partial def bothAtOnce (loan brand : Nat) (write : Bool) (t : Ty) : M Bool := do
         match (((← get).head? c).bind ((← get).ctors[·]?)) with
         | none => return true
         | some sig =>
-          if ← together (sig.fieldsAt args) then return true
+          if ← together (← sig.fieldsAtM args) then return true
       return false
   | _ => pure true
 
@@ -1002,13 +1002,15 @@ fields of its constructors, and for a type that mentions itself or another,
 by starting from no dependence and adding until nothing changes. -/
 partial def computeVariances : M Unit := do
   let names := (← get).types.toList.map (·.1)
-  -- A parameter is a type variable or a lifetime's capture variable.
+  -- A parameter is a type variable or a lifetime's capture variable. (A
+  -- row's is a key no field has: what is performed borrows nothing.)
   let keysOf := fun (sig : CtorSig) =>
-    let rec go : List Bool → List Nat → List Nat → List (Bool × Nat)
-      | true :: ks, ts, c :: cs => (true, c) :: go ks ts cs
-      | false :: ks, t :: ts, cs => (false, t) :: go ks ts cs
-      | _, _, _ => []
-    go sig.kinds sig.tvars sig.cvars
+    let rec go : List Bool → List Bool → List Nat → List Nat → List (Bool × Nat)
+      | _ :: ks, true :: rs, ts, cs => (false, 0xFFFFFFFFFFFF) :: go ks rs ts cs
+      | true :: ks, rs, ts, c :: cs => (true, c) :: go ks rs.tail ts cs
+      | false :: ks, rs, t :: ts, cs => (false, t) :: go ks rs.tail ts cs
+      | _, _, _, _ => []
+    go sig.kinds sig.rows sig.tvars sig.cvars
   let mut changed := true
   let mut rounds := 0
   while changed && rounds < 16 do

@@ -1,6 +1,5 @@
 
-// The outside world.
-fn print<T>(value: T) where T: Use<[1, 1]> { host_write(value) }
+// The outside world. (What writes is `console.glorious`'s.)
 
 fn read() -> Option<i64> {
     match(host_read()) {

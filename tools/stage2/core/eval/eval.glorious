@@ -16,7 +16,7 @@
 use std::vec::{Vec};
 use crate::stage2::core::{Prim, IntOp};
 use crate::stage2::core::ieee::{f64_add, f64_sub, f64_mul, f64_div, f64_lt, f64_eq, f64_of_int, f64_to_int, f64_narrow, f64_widen};
-use crate::stage2::core::ieee::{f64_of_decimal, f64_digits, f64_exp10, f64_sqrt, f64_round};
+use crate::stage2::core::ieee::{f64_of_decimal, f64_digits, f64_exp10, f64_sqrt, f64_round, whole_float, float_whole};
 
 // A whole number: below zero, and how far from zero; or none (`ok` false).
 struct Whole { neg: Bool, mag: u128, ok: Bool }
@@ -160,6 +160,36 @@ fn int_op(w: i128, op: IntOp, a: i128, b: i128) -> Option<i128> {
     }
 }
 
+// The least and the greatest whole number of a type `w` bits wide
+// (`bounds`).
+fn bounds(w0: i128) -> (Whole, Whole) {
+    let w = if(w0 == 0i128) { 64i128 } else { w0 };
+    if(w > 0i128) {
+        let h = if(w >= 128i128) { HALF } else { pow2(w - 1i128) };
+        (whole(true, h), whole(false, h - 1u128))
+    } else { (whole(false, 0u128), whole(false, if(w <= -128i128) { TOP } else { pow2(0i128 - w) - 1u128 })) }
+}
+
+// `x as T` where `x` or `T` is a float (`floatAsEval`).
+fn float_as(kind: usize, src0: i128, dst0: i128, a: i128) -> Option<i128> {
+    let src = if(src0 == 0i128) { 64i128 } else { src0 };
+    let dst = if(dst0 == 0i128) { 64i128 } else { dst0 };
+    if(kind == 0) { let x = decode(src, a); Some(whole_float(dst == 64i128, x.neg, x.mag)) }
+    else { if(kind == 1) {
+        let (lo, hi) = bounds(dst);
+        let (k, neg, mag) = float_whole(src == 64i128, a);
+        let w = if(k == 0) { whole(false, 0u128) } else { if(k == 1) { if(neg) { lo } else { hi } } else {
+            match(mag) {
+                None => if(neg) { lo } else { hi },
+                Some(m) => let x = whole(neg, m); if(less(x, lo)) { lo } else { if(less(hi, x)) { hi } else { x } }
+            }
+        } };
+        encode(dst, w)
+    } else {
+        if(src == dst) { Some(a) } else { if(dst == 64i128) { checked(f64_widen(a)) } else { checked(f64_narrow(a)) } }
+    } }
+}
+
 // A whole number of an `i64`, or none (`checked`).
 fn checked(n: i128) -> Option<i128> {
     if(n >= -9223372036854775808i128 and { n <= 9223372036854775807i128 }) { Some(n) } else { None }
@@ -175,6 +205,7 @@ pub fn eval_prim(q: Prim, args: &Vec<i128>) -> Option<i128> {
         Prim::Cast(_, _) => if(args.len() == 1) { Some(args[0]) } else { None },
         Prim::Int(op, w) => if(args.len() == 2) { int_op(w, op, args[0], args[1]) } else { None },
         Prim::Conv(src, dst) => if(args.len() == 1) { encode(dst, decode(src, args[0])) } else { None },
+        Prim::FloatAs(k, src, dst) => if(args.len() == 1) { float_as(k, src, dst, args[0]) } else { None },
         Prim::Fixed(_) => None,
         _ =>
             if(args.len() != 2) { None } else {

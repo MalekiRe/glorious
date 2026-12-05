@@ -1,0 +1,5 @@
+use std::host::{run_host, println, exit};
+
+fn main() {
+    run_host({ println((String::from("lsp ") + format::describe("x").as_str()).as_str()); exit(0i32) })
+}

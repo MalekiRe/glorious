@@ -1,0 +1,1 @@
+pub fn greeting() -> String { String::from("hello from 0.1.0") }

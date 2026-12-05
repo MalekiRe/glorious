@@ -44,7 +44,7 @@ fn add(value: &mut Single<(&mut Value,), ()>) { match(value.get_mut()) { Some((m
 fn multiply(value: &mut Single<(&mut Value,), ()>) { match(value.get_mut()) { Some((mut v,)) => v.0 = v.0 * 3;, None => () } }
 fn subtract(value: &mut Single<(&mut Value,), ()>) { match(value.get_mut()) { Some((mut v,)) => v.0 = v.0 - 1;, None => () } }
 
-fn toggle<S>(world: &mut World<S>) where S: ecs::Get<Position>, S: ecs::Get<Tag>, S: ecs::Hidden<(Entity, &Position), ()> {
+fn toggle<S>(world: &mut World<S>) / Console where S: ecs::Get<Position>, S: ecs::Get<Tag>, S: ecs::Hidden<(Entity, &Position), ()> {
     let entity = match(world.query<(Entity, &Position)>().single()) { Some((e, _)) => e, None => Entity::PLACEHOLDER };
     match(world.remove<Tag>(entity)) { Some(_) => (), None => discard(world.insert(entity, Tag)) }
 }

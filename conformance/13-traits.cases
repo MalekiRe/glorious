@@ -64,8 +64,9 @@ fn main() { say(count([1, 2, 3])) }
 #### expect
 3
 #### case const-no-io §13.1
-#### Const normalization cannot perform I/O.
-fn k() -> i64 { say(1); 5 }
+#### Const normalization cannot perform I/O (writing output is an effect,
+#### spec-freeze.md §5 Q5).
+fn k() -> i64 / Console { say(1); 5 }
 const N: i64 = k();
 fn main() { say(N) }
 #### refuse 2

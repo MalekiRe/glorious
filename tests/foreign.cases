@@ -774,7 +774,7 @@ extern "C" { fn qsort(base: *mut Pair, n: usize, size: usize, compare: usize); }
 unsafe fn put(at: usize, keys: &[i32; 5], weights: &[f64; 5], i: usize) {
     if(i < 5usize) { repr_store(at + i * size_of<Pair>(), Pair { key: keys[i], weight: weights[i] }); put(at, keys, weights, i + 1usize) } else { () }
 }
-unsafe fn show(at: usize, i: usize) {
+unsafe fn show(at: usize, i: usize) / Console {
     if(i < 5usize) { let e: Pair = repr_load(at + i * size_of<Pair>()); say(e.key); say(e.weight); show(at, i + 1usize) } else { () }
 }
 fn main() -> i64 {
@@ -835,3 +835,174 @@ true
 true
 5.0
 0
+#### case
+#### Eight threads of the system's each add 1 a million times, atomically: none
+#### is lost. Each thread's callable gives what it did, to `os_thread_join`.
+fn adder(p: *mut i64, n: i64) -> i64 {
+    let mut i = 0;
+    while({ i < n }) { unsafe { discard(atomic_rmw(1, p, 1, 0)) }; i = i + 1 };
+    n
+}
+fn spawn_adder(p: *mut i64) -> u64 { unsafe { os_thread_spawn(fn() -> i64 { adder(p, 1000000) }, 0usize) } }
+fn main() -> i64 {
+    let at = unsafe { mem_alloc(8usize, 8usize) };
+    let p: *mut i64 = ptr_mut_at(at);
+    let mut ids: Vec<u64> = Vec::new();
+    let mut t = 0;
+    while({ t < 8 }) { Vec::push(&mut ids, spawn_adder(p)); t = t + 1 };
+    let mut total = 0;
+    let mut j = 0usize;
+    while({ j < 8usize }) { total = total + unsafe { os_thread_join(ids[j]) }; j = j + 1usize };
+    say(total);
+    let r = unsafe { atomic_load(ptr_const(p), 4) };
+    unsafe { mem_free(at) };
+    r
+}
+#### expect
+8000000
+8000000
+#### case
+#### A mutex made of a futex (Drepper's: 0 free, 1 held, 2 held and waited for)
+#### guards a counter read and written plainly by eight threads; another counter
+#### is added to by a loop of compare-and-exchange.
+fn lock(m: *mut u32) {
+    let mut c = unsafe { atomic_cmpxchg(m, 0u32, 1u32, 1, 0) };
+    if(c != 0u32) {
+        if(c != 2u32) { c = unsafe { atomic_rmw(0, m, 2u32, 1) } } else { () };
+        while({ c != 0u32 }) {
+            discard(unsafe { futex_wait(ptr_const(m), 2u32, 0 - 1) });
+            c = unsafe { atomic_rmw(0, m, 2u32, 1) }
+        }
+    } else { () }
+}
+fn unlock(m: *mut u32) {
+    if(unsafe { atomic_rmw(2, m, 1u32, 2) } != 1u32) {
+        unsafe { atomic_store(m, 0u32, 2); discard(futex_wake(ptr_const(m), 1)) }
+    } else { () }
+}
+fn cas_add(p: *mut i64, n: i64) {
+    let mut old = unsafe { atomic_load(ptr_const(p), 0) };
+    let mut going = true;
+    while({ going }) {
+        let seen = unsafe { atomic_cmpxchg(p, old, old + n, 4, 0) };
+        if(seen == old) { going = false } else { old = seen }
+    }
+}
+fn worker(m: *mut u32, counter: usize, p: *mut i64, n: i64) -> i64 {
+    let mut i = 0;
+    while({ i < n }) {
+        lock(m);
+        unsafe { ptr_write(counter, 64, ptr_read<i64>(counter, 64) + 1) };
+        unlock(m);
+        cas_add(p, 2);
+        i = i + 1
+    };
+    0
+}
+fn spawn_worker(m: *mut u32, counter: usize, p: *mut i64) -> u64 { unsafe { os_thread_spawn(fn() -> i64 { worker(m, counter, p, 20000) }, 0usize) } }
+fn main() -> i64 {
+    let at = unsafe { mem_alloc(24usize, 8usize) };
+    let m: *mut u32 = ptr_mut_at(at);
+    let p: *mut i64 = ptr_mut_at(at + 16usize);
+    let mut ids: Vec<u64> = Vec::new();
+    let mut t = 0;
+    while({ t < 8 }) { Vec::push(&mut ids, spawn_worker(m, at + 8usize, p)); t = t + 1 };
+    let mut j = 0usize;
+    while({ j < 8usize }) { discard(unsafe { os_thread_join(ids[j]) }); j = j + 1usize };
+    say(unsafe { ptr_read<i64>(at + 8usize, 64) });
+    let r = unsafe { atomic_load(ptr_const(p), 4) };
+    unsafe { mem_free(at) };
+    r
+}
+#### expect
+160000
+320000
+#### case
+#### Fibonacci by `par_join` of two callables, each writing its result where
+#### its caller reads it (the pool's threads natively; in turn on the VM).
+fn fib_seq(n: i64) -> i64 { if(n < 2) { n } else { fib_seq(n - 1) + fib_seq(n - 2) } }
+fn fib(n: i64) -> i64 {
+    if(n < 12) { fib_seq(n) } else {
+        let mut a = 0;
+        let mut b = 0;
+        unsafe { par_join(fn() -> i64 { a = fib(n - 1); 0 }, fn() -> i64 { b = fib(n - 2); 0 }) };
+        a + b
+    }
+}
+fn main() -> i64 { fib(24) }
+#### expect
+46368
+#### case
+#### A scope of 10000 tasks (`par_scope_spawn`), each writing its own slot and
+#### adding to a sum, a hundred of them giving the scope a task more; all done
+#### when it is waited for.
+fn work(scope: usize, slots: usize, sum: *mut i64, i: i64) -> i64 {
+    unsafe {
+        ptr_write(slots + (i as usize) * 8usize, 64, i * i);
+        discard(atomic_rmw(1, sum, i, 0));
+        if(i < 10000) { if(i % 100 == 0) {
+            spawn_one(scope, slots, sum, 10000 + i / 100)
+        } }
+    };
+    0
+}
+fn spawn_one(scope: usize, slots: usize, sum: *mut i64, i: i64) {
+    unsafe { par_scope_spawn(scope, fn() -> i64 { work(scope, slots, sum, i) }) }
+}
+fn main() -> i64 {
+    let scope = unsafe { mem_alloc(16usize, 8usize) };
+    let slots = unsafe { mem_alloc(8usize * 10100usize, 8usize) };
+    let s = unsafe { mem_alloc(8usize, 8usize) };
+    let sum: *mut i64 = ptr_mut_at(s);
+    let mut i = 0;
+    while({ i < 10000 }) { spawn_one(scope, slots, sum, i); i = i + 1 };
+    unsafe { par_scope_wait(scope) };
+    let mut check = 0;
+    let mut k = 0;
+    while({ k < 10100 }) { check = check + unsafe { ptr_read<i64>(slots + (k as usize) * 8usize, 64) }; k = k + 1 };
+    say(check);
+    let r = unsafe { atomic_load(ptr_const(sum), 4) };
+    unsafe { mem_free(scope); mem_free(slots); mem_free(s) };
+    r
+}
+#### expect
+343382663350
+50999950
+#### case
+#### The pool's tasks nested: a join from the program's first thread and from
+#### a thread of the system's (with a stack of 1 MiB), a scope in a joined
+#### task, callables of no captures and a function; a task that writes
+#### handles `Console` itself (`run_main`).
+fn zero() -> i64 { 0 }
+fn sum(lo: i64, hi: i64) -> i64 {
+    if(hi - lo < 1000) { let mut s = 0; let mut i = lo; while({ i < hi }) { s = s + i; i = i + 1 }; s } else {
+        let mid = (lo + hi) / 2;
+        let mut a = 0;
+        let mut b = 0;
+        unsafe { par_join(fn() -> i64 { a = sum(lo, mid); 0 }, fn() -> i64 { b = sum(mid, hi); 0 }) };
+        a + b
+    }
+}
+fn scoped(n: i64) -> i64 {
+    let scope = unsafe { mem_alloc(16usize, 8usize) };
+    let s = unsafe { mem_alloc(8usize, 8usize) };
+    let total: *mut i64 = ptr_mut_at(s);
+    let mut i = 0;
+    while({ i < n }) { let k = i; unsafe { par_scope_spawn(scope, fn() -> i64 { discard(unsafe { atomic_rmw(1, total, sum(0, k * 100), 0) }); 0 }) }; i = i + 1 };
+    unsafe { par_scope_wait(scope) };
+    let r = unsafe { atomic_load(ptr_const(total), 4) };
+    unsafe { mem_free(scope); mem_free(s) };
+    r
+}
+fn main() -> i64 {
+    unsafe { par_join(fn() -> i64 { 0 }, zero) };
+    let t = unsafe { os_thread_spawn(fn() -> i64 { sum(0, 1000000) }, 1048576usize) };
+    let mut inner = 0;
+    unsafe { par_join(fn() -> i64 { inner = scoped(50); 0 }, fn() -> i64 { run_main(fn() -> i64 / {Console} { say(sum(0, 100000)); 0 }) }) };
+    say(inner);
+    unsafe { os_thread_join(t) }
+}
+#### expect
+4999950000
+202063750
+499999500000

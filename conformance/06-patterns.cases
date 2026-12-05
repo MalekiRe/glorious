@@ -146,7 +146,7 @@ fn main() { say(match(Ticket(4)) { t => redeem(t) }) }
 #### case wildcard-affine-ok §6.2
 #### `_` discards a value that permits destruction (and runs its drop).
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn main() {
     say(match(N(7)) { _ => 0 })
 }
@@ -252,7 +252,7 @@ x
 #### case match-omitted-field-destroyed §6.3
 #### Omitted fields are destroyed by the deconstruction.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 struct Two { a: N, b: N }
 fn main() {
     let t = Two { a: N(1), b: N(2) };
@@ -266,9 +266,9 @@ fn main() {
 #### case match-custom-drop-no-deconstruct §6.3
 #### An aggregate with custom Drop cannot be ownership-deconstructed.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 struct Holder { a: String }
-impl Drop for Holder { fn drop(h: &mut Holder) { say(0) } }
+impl Drop for Holder { fn drop(h: &mut Holder) { std::host::console(fn() { say(0) }) } }
 fn main() { let h = Holder { a: String::from("x") }; say(match(h) { Holder { a } => a }) }
 #### refuse 5
 #### case clause-binders-local §6.3

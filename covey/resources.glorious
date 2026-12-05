@@ -43,7 +43,7 @@ fn shown(score: Option<&Score>) -> i64 { match(score) { Some(s) => s.0, None => 
 fn had(score: Option<Score>) -> i64 { match(score) { Some(s) => s.0, None => -1 } }
 
 // `world_resources_insert_replace_read_write_and_remove`
-fn by_hand() {
+fn by_hand() / Console {
     let mut world = App::new().register_resource<Score>().build().into_world();
     say(shown(world.resource<Score>()));
     say(had(world.remove_resource<Score>()));
@@ -59,7 +59,7 @@ fn by_hand() {
 }
 
 // `queries_never_see_resources_even_with_identical_components`
-fn unseen() {
+fn unseen() / Console {
     let mut world = App::new().register<Score>().register_resource<Score>().build().into_world();
     let _ = world.insert_resource(Score(1));
     let entity = world.spawn_bundle((Score(2),));
@@ -78,10 +78,10 @@ fn needs(score: Res<Score>, speed: ResMut<Speed>, tally: ResMut<Tally>) {
 fn either(score: Option<Res<Score>>, tally: ResMut<Tally>) {
     tally.saw = tally.saw + match(score) { Some(s) => s.0, None => 100 }
 }
-fn tally_of<S, L>(app: &App<S, L>) where S: ecs::Holds<Tally> {
+fn tally_of<S, L>(app: &App<S, L>) / Console where S: ecs::Holds<Tally> {
     match(app.world.resource<Tally>()) { Some(t) => say(t.ran); say(t.saw), None => () }
 }
-fn skipping() {
+fn skipping() / Console {
     let mut app = App::new()
         .register_resource<Score>()
         .register_resource<Speed>()
@@ -108,7 +108,7 @@ fn toggle<S>(commands: &mut Commands<S>, score: Option<Res<Score>>, speed: Optio
         (Some(_), Some(_)) => commands.remove_resource<Score>()
     }
 }
-fn commanded() -> i64 {
+fn commanded() -> i64 / Console {
     let mut app = App::new()
         .register_resource<Score>()
         .register_resource<Speed>()

@@ -16,7 +16,7 @@ struct A
 
 fn remote_of<S>(world: &mut World<S>) -> Remote<S> { world.remote() }
 fn read(q: &mut Query<(&A,), ()>) { () }
-fn waits_remotely<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where S: ecs::Get<A> {
+fn waits_remotely<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Console, Bridge<S>} where S: ecs::Get<A> {
     let mut world = world;
     match(bridge(&mut world, Update, remote_of)) {
         Ok(remote) => discard(Remote::bridge(&remote, Net, read)),

@@ -57,6 +57,15 @@ def closureProgram : String :=
   "fn apply(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }
   fn main() -> i64 { let k = 3; apply(fn(y: i64) { y + k }, 4) }"
 
+/-- Whether the prelude, with `extra` written at its end, is checked: what
+the check asks of the library's functions (checked once for every program,
+with no variable of their own to destroy what one path lets go of) is asked
+of `extra`'s. -/
+def preludeWith (extra : String) : Bool :=
+  match Syntax.parse {} (Prelude.source ++ "\n" ++ extra) (reflect := false) with
+  | .ok (items, _) => (checkPrelude (Syntax.textItem :: items)).toBool
+  | .error _ => false
+
 /-- What a check of `tests/checks.cases` finds of its program, written as its
 `#### expect` is: what is said when it goes wrong, the cells live and the
 cleanups run at its end. -/
@@ -92,7 +101,22 @@ def all : List (Nat × (Unit → Bool)) :=
   (98, fun _ => keptAfterEdit closureProgram (closureProgram ++ "\nfn added(x: i64) -> i64 { x + 1 }")),
   -- The whole library checked, what no program calls too: a program
   -- compiled as one is, rather than with only what it reaches of it.
-  (99, fun _ => (compileSource "use std::vec::{Vec};\nfn main() -> i64 { 0 }" true [] (few := false)).toBool)
+  (99, fun _ => (compileSource "use std::vec::{Vec};\nfn main() -> i64 { 0 }" true [] (few := false)).toBool),
+  -- A function of the library that lets go of a value of a type it is
+  -- generic in, unused, on one path that comes back is refused; with
+  -- `discard` there it is not.
+  (100, fun _ => !preludeWith "fn gone_on_a_path<T>(x: T, c: Bool) -> Option<T> { if(c) { Some(x) } else { None } }"),
+  (101, fun _ => preludeWith "fn gone_on_a_path<T>(x: T, c: Bool) -> Option<T> { if(c) { Some(x) } else { discard(x); None } }"),
+  -- Only the paths that come back: not one through a call that may not.
+  (102, fun _ => preludeWith "fn after_call<T, e: EffectRow>(x: T, f: fn() -> () / {| e}) -> T / {| e} { f(); x }"),
+  -- (Nor one through an argument that may not come back, computed before
+  -- a call that does, as `map::update`'s `insert(m, key, f(old))`.)
+  (103, fun _ => preludeWith "fn both_of<T>(a: T, b: T) -> (T, T) { (a, b) }
+    fn with_made<T, e: EffectRow>(x: T, f: fn() -> T / {| e}) -> (T, T) / {| e} { both_of(x, f()) }"),
+  -- Through recursion, and a value of a raw pointer, which has nothing to
+  -- destroy, let go.
+  (104, fun _ => preludeWith "fn down<T>(x: T, n: i64) -> T { if(n == 0) { x } else { down(x, n - 1) } }"),
+  (105, fun _ => preludeWith "fn pick<T>(c: Bool, x: *mut T, y: *mut T) -> *mut T { if(c) { x } else { y } }")
 ]
 
 end Glorious.Checks

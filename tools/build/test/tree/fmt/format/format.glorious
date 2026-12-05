@@ -1,0 +1,3 @@
+use crate::front::count::{twice};
+
+pub fn describe(s: &str) -> String { String::from("[") + s + "] " + twice(s).to_string().as_str() }

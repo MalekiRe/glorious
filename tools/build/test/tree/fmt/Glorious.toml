@@ -1,0 +1,13 @@
+# A program with a second one, both needing `front` and `format`.
+[package]
+name = "fmt"
+version = "0.1.0"
+entry = "fmt.glorious"
+
+[dependencies]
+front = { path = "../front" }
+format = { path = "format" }
+
+[[bin]]
+name = "fmtcheck"
+entry = "fmtcheck.glorious"

@@ -375,7 +375,11 @@ def builtinNames : Array String :=
     "f64_of", "bool_of", "char_of", "i8_bits", "i16_bits", "i32_bits", "isize_bits", "i128_bits",
     "u8_bits", "u16_bits", "u32_bits", "u64_bits", "usize_bits", "u128_bits", "f32_bits",
     "f64_bits", "bool_bits", "char_bits", "int_as", "int_wrapping_add", "int_wrapping_mul", "mem_realloc", "ptr_offset_bytes",
-    "int_as_float", "float_as_int", "float_as_float", "mem_alloc_unset", "mem_realloc_unset", "mem_differ"]
+    "int_as_float", "float_as_int", "float_as_float", "mem_alloc_unset", "mem_realloc_unset", "mem_differ",
+    "atomic_load", "atomic_store", "atomic_rmw", "atomic_cmpxchg", "atomic_fence", "futex_wait", "futex_wake",
+    "os_thread_spawn", "os_thread_join", "os_available_parallelism", "os_thread_id", "os_yield_now",
+    "par_join", "par_scope_spawn", "par_scope_wait",
+    "%union"]
 
 /-- A type as an entry of the table (`Names.nodes`): its head's number and
 its parts' numbers, what it performs and holds not part of it (as
@@ -879,6 +883,21 @@ def langQual : String := "%lang"
 /-- `%lang::key` as one path. -/
 def langPath (key : String) : String := s!"{langQual}::{key}"
 
+/-- The key of what runs `main` (`#[lang(run_main)]`): the function, given
+`main`, that answers what `main` may perform beside what it handles itself
+(spec-freeze.md §5 Q5). -/
+def runMainKey : String := "run_main"
+
+/-- The function the compiler writes that a program starts at, where the
+library has what runs `main`: `run_main(main)`. No program can name it. -/
+def entryName : String := "main%run"
+
+/-- The identity of the call `run_main(main)` the compiler writes as what a
+program starts at: one of its own, apart from the calls a text has (numbered
+from where they are written), as the implementations a call gets are found
+by its identity. -/
+def entryCallId : Nat := 4000000001
+
 /-- The trait of the library a type that stands for a whole number has: the
 number is its `VALUE`. -/
 def knownTrait : String := langPath "Known"
@@ -896,6 +915,11 @@ def gatMark : String := "%gat"
 its trait's types is, where `T` is one of its type parameters: answered at
 each use of the implementation, once `T` is known there. -/
 def projMark : String := "%proj"
+
+/-- A row an implementation leaves that is several rows together, `type
+Effects = {| e, <I as Iterator>::Effects};`: what each of its parts
+performs, held as a type (`Check.Ty.rowArg` each), until they are known. -/
+def unionMark : String := "%union"
 
 
 /-- The implementation, as a value, of a trait with no functions: `()`,
@@ -1166,14 +1190,18 @@ def spreadParams : String := "%Spread"
 
 /-- The type an implementation is for, from the name it is made with and its
 arguments: see `Ty.head` in the checker for the names. Of one for every
-type, `impl<T: Show> Print for T`, its one argument `T`. -/
-def selfTypeOf (head : Traits.Head) (args : List TypeExpr) : TypeExpr :=
-  match head with
-  | .tuple _ => .tuple args
-  | .fn _ => .fn args.dropLast (args.getLast?.getD (.tuple []))
-  | .ref uniq => .ref uniq (args.headD (.tuple [])) none
-  | .blanket => args.headD (.tuple [])
-  | h => .name h.spell args
+type, `impl<T: Show> Print for T`, its one argument `T`. Of one for
+functions, they perform `row` (`ImplOf.row`). -/
+def selfTypeOf (head : Traits.Head) (args : List TypeExpr) (row : List (String × List TypeExpr) := []) : TypeExpr :=
+  let result := fun (r : TypeExpr) => if row.isEmpty then r else .performs r row
+  match head, args with
+  | .tuple _, _ => .tuple args
+  | .fn _, _ => .fn args.dropLast (result (args.getLast?.getD (.tuple [])))
+  -- (`fn(..P) -> R`: the functions of as many arguments as `P` has.)
+  | .anyFn, [ps, r] => .fn [.name spreadParams [ps]] (result r)
+  | .ref uniq, _ => .ref uniq (args.headD (.tuple [])) none
+  | .blanket, _ => args.headD (.tuple [])
+  | h, _ => .name h.spell args
 
 /-- The function that works out the constant `name` at compile time (its
 body says it is one, `Body.comptime`). -/
@@ -1308,6 +1336,12 @@ def lifeKinds (ps : List TypeParam) : List Bool :=
 /-- The rows a parameter list declares. -/
 def rowParams (ps : List TypeParam) : List String :=
   ps.filterMap fun p => if p.kind == .row then some p.name else none
+
+/-- The parameters a declared type's use gives arguments for, in order: its
+types, lifetimes and rows of effects (`struct S<e: EffectRow>`, `S<{Log}>`).
+A function's rows are not given: they are found. -/
+def typeArgParams (ps : List TypeParam) : List TypeParam :=
+  ps.filter fun p => p.kind == .type || p.kind == .life || p.kind == .row
 
 /-- Each lifetime said to outlive another, `'b: 'a`, as the two. -/
 def outlivesOf (ps : List TypeParam) : List (String × String) :=
@@ -1536,6 +1570,10 @@ structure Body where
   /-- Of the function a constant or a `const { .. }` block is worked out
   by, which (said where the parser makes it). -/
   comptime : Option ConstOf := none
+  /-- Of the value of a top-level `let` or `const`, and of the function a
+  constant is worked out by, where it is written: what is said of it is
+  said there. -/
+  at_ : Option Here := none
   /-- Of a function's body, the name it was written with, which its label
   `@f` is (said where the parser reads it): its name in the program is
   another, `m::f`, `T::f`, or of one written in a block, a name of its
@@ -1689,6 +1727,10 @@ structure ImplOf (α : Type) where
   /-- One the compiler wrote that is checked only where something asks it
   (`Reflect`, `Layout`). -/
   askedOnly : Bool := false
+  /-- Of one for functions, what they perform, as written after the
+  result: `impl<..P, R> Tr for fn(..P) -> R / {Console}`. None where nothing
+  is written: functions that perform nothing. -/
+  row : List (String × List TypeExpr) := []
   deriving Hashable
 
 /-- What an attribute says of what it is written beside (`Item.attr`), and

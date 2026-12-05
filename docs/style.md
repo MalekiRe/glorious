@@ -62,15 +62,13 @@ breaks, outside in:
   of its own, indented four; but where only the arguments of the last are
   on lines of their own and what is before them is short, those break.
 - `if(c) { a } else { b }`: blocks first, `} else {`; then `else` on a line of
-  its own, lined up with the `if`. An `if` alone in the block after `else`,
-  `else { if(d) { b } else { e } }`, is written `else if(d) { b } else { e }`.
-  A chain, `if(c) { a } else if(d) { b } else { e }`, is written as one: on a
-  line, or each `else` on a line of its own lined up with the first (`} else
-  if(d) {` where the block before it is broken), the rest of the chain after
-  it on that line where it fits:
+  its own, lined up with the `if`. A chain, `if(c) { a } else { if(d) { b }
+  else { e } }`, is written as one: on a line, or each `else` on a line of
+  its own lined up with the first, the rest of the chain after it on that
+  line where it fits:
 
       if(b < 128) { 1 }
-      else if(b < 224) { 2 } else if(b < 240) { 3 } else { 4 }
+      else { if(b < 224) { 2 } else { if(b < 240) { 3 } else { 4 } } }
 
 ## What the source decides
 

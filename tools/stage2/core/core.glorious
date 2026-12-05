@@ -48,6 +48,7 @@ impl Use<[0, *]> for IntOp {}
 pub enum Prim {
     Int(IntOp, i128),
     Conv(i128, i128),
+    FloatAs(usize, i128, i128),
     F64Add, F64Sub, F64Mul, F64Div, F64Lt, F64Eq, F64OfInt, F64ToInt, F64Narrow, F64Widen,
     F64OfDecimal, F64Digits, F64Exp10, F64Sqrt, F64Round,
     Cast(i128, Bool),
@@ -72,7 +73,7 @@ impl Use<[0, *]> for Rhs {}
 // layout (of `lays`).
 pub enum MemOp {
     Load, Store, Swap, Tag, Focus, Alloc, Free, Offset, Realloc, ReadBits, WriteBits, Copy,
-    SizeOf, AlignOf, Deref, StaticAt, AddressOf,
+    SizeOf, AlignOf, Deref, StaticAt, AddressOf, AllocUnset, ReallocUnset, Differ,
     LoadL(usize), StoreL(usize), SwapL(usize), TagL(usize), FocusL(usize)
 }
 impl Use<[0, *]> for MemOp {}
@@ -142,7 +143,7 @@ impl Use<[0, *]> for Clause {}
 
 // The layouts of what a function lowered at its signature is made with,
 // given and gives (`FnLays`); `known` false where it has none.
-pub struct Sig { pub known: Bool, pub params: Span, pub caps: Span, pub ret: Laid, pub ret_plain: Bool }
+pub struct Sig { pub known: Bool, pub params: Span, pub caps: Span, pub ret: Laid, pub ret_plain: Bool, pub attrs: Span }
 impl Use<[0, *]> for Sig {}
 
 // A program: its arrays, then what stage 1's `Program` has, each list a run

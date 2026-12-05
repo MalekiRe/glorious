@@ -1,19 +1,23 @@
 // The language server of Glorious: the language server protocol over
 // standard input and output. Documents are kept whole (full text sync),
 // each with its syntax tree (`front::syntax`), made again on each change.
-// On each opened or changed document the tree's syntax errors are
-// published at once, all of them (the parser goes on past each); then
-// stage 1 is run (`GLORIOUS` names it, else `glorious` on `PATH`) on the
-// document's text, written beside it so that its modules are found, and
-// what it refuses is published in their place (`diag`). Semantic tokens,
-// document symbols, folding ranges and selection ranges come from the tree
-// alone; formatting from the formatter (`tools/fmt/format`, here through the
-// link `format`); definitions, references, renaming, document highlights
-// and the workspace's symbols from the names of the whole program the
-// document is part of (`navigate`). Positions are in UTF-16 code units, as
-// the protocol has them by default.
+// On each opened or changed document what stage 2 finds wrong is published
+// at once: the tree's syntax errors, all of them (the parser goes on past
+// each), else what the names, the types and the uses of the document's
+// program say (`typed::found`); then, while `STAGE1` says so, stage 1 is
+// run (`GLORIOUS` names it, else `glorious` on `PATH`) on the document's
+// text, written beside it so that its modules are found, and what it
+// refuses is published in their place (`diag`): stage 1 has the last word.
+// Semantic tokens, document symbols, folding ranges and selection ranges
+// come from the tree alone; formatting from the formatter (the package
+// `format`, `tools/fmt/format`); definitions, references, renaming,
+// document highlights and the workspace's symbols from the names of the
+// whole program the document is part of (`navigate`); hovers, completions,
+// inlay hints and definitions of names after a dot from its types
+// (`typed`). Positions are in UTF-16 code units, as the protocol has them
+// by default. The packages `front` and `format` are what it needs
+// (`Glorious.toml`): it is built by glorious-build.
 
-pub mod front;
 pub mod text;
 pub mod rpc;
 pub mod source;
@@ -23,9 +27,13 @@ pub mod symbols;
 pub mod folding;
 pub mod selection;
 pub mod highlight;
-pub mod format;
 pub mod formatting;
 pub mod navigate;
+pub mod typed;
+
+// Whether stage 1 is run on each change, its diagnostics replacing stage
+// 2's.
+const STAGE1: Bool = true;
 
 use std::vec::{Vec};
 use std::json::{Json};
@@ -83,7 +91,10 @@ fn capabilities() -> Json {
         member("definitionProvider", Json::Bool(true)),
         member("referencesProvider", Json::Bool(true)),
         member("renameProvider", object(Vec::from_array([member("prepareProvider", Json::Bool(true))]))),
-        member("workspaceSymbolProvider", Json::Bool(true))
+        member("workspaceSymbolProvider", Json::Bool(true)),
+        member("hoverProvider", Json::Bool(true)),
+        member("completionProvider", object(Vec::from_array([member("triggerCharacters", Json::Array(Vec::from_array([Json::from_str("."), Json::from_str(":")])))]))),
+        member("inlayHintProvider", Json::Bool(true))
     ]))
 }
 
@@ -161,19 +172,27 @@ fn publish_said(s: &mut Server, k: usize, said: &Vec<diag::Said>) / {Console} {
     d.shown = said.len()
 }
 
-// The document's diagnostics, published: the tree's at once (unless none
-// are, nor were), then stage 1's in their place.
-fn check(s: &mut Server, k: usize) / {Console, FileWrite, FileChange, Process} {
+// The document's diagnostics, published: stage 2's at once (unless none
+// are, nor were), the tree's where it has any; then, while `STAGE1`,
+// stage 1's in their place.
+fn check(s: &mut Server, k: usize) / {Console, FileWrite, FileChange, Process, FileRead, FileList} {
     let syntax = diag::syntax(&Vec::index(&s.docs, k).src);
-    if(syntax.len() > 0 or { Vec::index(&s.docs, k).shown > 0 }) { publish_said(s, k, &syntax) } else { () };
-    let d = Vec::index(&s.docs, k);
-    let ran = compile(&*s, d.uri.as_str(), source::text(&d.src));
-    match(ran) {
-        Err(why) => log(why.as_str()),
-        Ok(found) =>
-            let said = diag::merged(diag::compiled(&Vec::index(&s.docs, k).src, &found), syntax);
-            publish_said(s, k, &said)
-    }
+    let early = if(syntax.len() > 0) { syntax } else {
+        let found = typed::found(&mut s.names, &s.docs, k);
+        diag::compiled(&Vec::index(&s.docs, k).src, &found)
+    };
+    if(early.len() > 0 or { Vec::index(&s.docs, k).shown > 0 }) { publish_said(s, k, &early) } else { () };
+    if(STAGE1) {
+        let d = Vec::index(&s.docs, k);
+        let ran = compile(&*s, d.uri.as_str(), source::text(&d.src));
+        match(ran) {
+            Err(why) => log(why.as_str()),
+            Ok(found) =>
+                let src = &Vec::index(&s.docs, k).src;
+                let said = diag::merged(diag::compiled(src, &found), diag::syntax(src));
+                publish_said(s, k, &said)
+        }
+    } else { () }
 }
 
 // A request or notification's parameters' `textDocument.uri`.
@@ -234,11 +253,31 @@ fn about_names(s: &mut Server, method: &str, params: Option<&Json>) -> Reply / {
                     if(method != "workspace/symbol" and { Json::get(p, "position").is_none() }) { fail(rpc::invalid_params(), "no position") } else {
                         match(navigate::navigate(&mut s.names, &s.docs, k, method, p)) {
                             Answer::Done(v) => Reply::Answer(v),
-                            Answer::Refused(code, why) => Reply::Fail(code, why)
+                            Answer::Refused(code, why) => Reply::Fail(code, why),
+                            Answer::Member(i, f, at) => Reply::Answer(typed::member_definition(&mut s.names.resolved[i], &s.docs, k, f, at))
                         }
                     }
             }
     }
+}
+
+// A request about types: answered from the types of the program of the
+// document named.
+fn about_types(s: &mut Server, method: &str, params: Option<&Json>) -> Reply / {FileRead, FileList} {
+    match(params) {
+        None => fail(rpc::invalid_params(), "no params"),
+        Some(p) => match(requested(&*s, params)) {
+            Err(why) => Reply::Fail(rpc::invalid_params(), why),
+            Ok(k) =>
+                if(method == "textDocument/hover") { Reply::Answer(typed::hover(&mut s.names, &s.docs, k, p)) }
+                else if(method == "textDocument/completion") { Reply::Answer(typed::completion(&mut s.names, &s.docs, k, p)) }
+                else { Reply::Answer(typed::inlay_hints(&mut s.names, &s.docs, k, p)) }
+        }
+    }
+}
+
+fn is_about_types(method: &str) -> Bool {
+    method == "textDocument/hover" or { method == "textDocument/completion" } or { method == "textDocument/inlayHint" }
 }
 
 // A formatting request: its edits; where the formatter refuses the
@@ -264,7 +303,7 @@ fn format_document(s: &Server, method: &str, params: Option<&Json>) -> Reply / {
     }
 }
 
-fn did_open(s: &mut Server, p: &Json) -> Reply / {Console, FileWrite, FileChange, Process} {
+fn did_open(s: &mut Server, p: &Json) -> Reply / {Console, FileWrite, FileChange, Process, FileRead, FileList} {
     match(get_str(get2(p, "textDocument", "uri"))) {
         Some(uri) =>
             let text = match(get_str(get2(p, "textDocument", "text"))) { Some(t) => String::from(t), None => String::new() };
@@ -276,14 +315,15 @@ fn did_open(s: &mut Server, p: &Json) -> Reply / {Console, FileWrite, FileChange
                     Vec::push(&mut s.docs, Doc { uri: String::from(uri), path: path, src: source::source(text), version: version, shown: 0 });
                     Vec::len(&s.docs) - 1
             };
-            navigate::forget(&mut s.names);
+            let path = clone(&Vec::index(&s.docs, k).path);
+            navigate::forget(&mut s.names, path.as_str());
             check(s, k);
             Reply::Nothing,
         None => fail(rpc::invalid_params(), "didOpen with no textDocument.uri")
     }
 }
 
-fn did_change(s: &mut Server, p: &Json) -> Reply / {Console, FileWrite, FileChange, Process} {
+fn did_change(s: &mut Server, p: &Json) -> Reply / {Console, FileWrite, FileChange, Process, FileRead, FileList} {
     match(get_str(get2(p, "textDocument", "uri"))) {
         None => fail(rpc::invalid_params(), "didChange with no textDocument.uri"),
         Some(uri) => match(find(&s.docs, uri)) {
@@ -299,7 +339,8 @@ fn did_change(s: &mut Server, p: &Json) -> Reply / {Console, FileWrite, FileChan
                         let d = Vec::index_mut(&mut s.docs, k);
                         d.src = source::source(String::from(t));
                         d.version = version;
-                        navigate::forget(&mut s.names);
+                        let path = clone(&d.path);
+                        navigate::forget(&mut s.names, path.as_str());
                         check(s, k);
                         Reply::Nothing
                 }
@@ -311,7 +352,10 @@ fn did_close(s: &mut Server, params: Option<&Json>) -> Reply / {Console} {
     match(doc_uri(params)) {
         None => fail(rpc::invalid_params(), "didClose with no textDocument.uri"),
         Some(uri) =>
-            match(find(&s.docs, uri.as_str())) { Some(k) => Vec::remove(&mut s.docs, k); navigate::forget(&mut s.names), None => () };
+            match(find(&s.docs, uri.as_str())) {
+                Some(k) => let path = clone(&Vec::index(&s.docs, k).path); Vec::remove(&mut s.docs, k); navigate::forget(&mut s.names, path.as_str()),
+                None => ()
+            };
             publish_diagnostics(uri.as_str(), None, Json::Array(Vec::new()));
             Reply::Nothing
     }
@@ -334,6 +378,7 @@ fn dispatch(s: &mut Server, method: &str, params: Option<&Json>) -> Reply / {Con
     else if(method == "textDocument/didClose") { did_close(s, params) }
     else if(is_about_document(method)) { about_document(&*s, method, params) }
     else if(navigate::is_navigation(method)) { about_names(s, method, params) }
+    else if(is_about_types(method)) { about_types(s, method, params) }
     else if(method == "textDocument/formatting" or { method == "textDocument/rangeFormatting" }) { format_document(&*s, method, params) }
     else { Reply::Fail(rpc::method_not_found(), String::from("method not found: ") + method) }
 }

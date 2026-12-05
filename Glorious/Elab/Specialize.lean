@@ -154,7 +154,9 @@ is otherwise only read, written or read and written by field, is kept as one
 variable per field (`x.0`, `c.n`). Then two of its fields can be lent at once,
 each a cell of its own, which is what Core's rules for borrows can show (a lend
 of a cell takes the whole cell). Reading the variable reads every field;
-assigning it assigns each. -/
+assigning it assigns each. One that is a dot call's receiver, `c.run()`, is
+not split: the call may borrow it whole, which is not known until its
+function's type is. -/
 
 /-- What a variable that is split holds: its fields' names in order, and how a
 whole value is made from them and taken apart into them. -/
@@ -193,6 +195,9 @@ def splitRewrite (x : Ident) (sp : Split) : Flat.FRewrite where
     | .fieldOf _ e' s =>
       match sp.index s, b.bare? e' == some x with
       | some i, true => some (Flat.pushExpr (.name none (sp.var i)))
+      -- (No field of it: a dot call of a type's own function, `x.f()`, the
+      -- checker's to find, which may borrow it whole; kept.)
+      | none, true => some (pure e)
       | _, _ => none
     | .refField id uniq y (s :: path) star =>
       match (Syntax.PathStep.field? s).bind sp.index, y == x && !star with
@@ -204,6 +209,11 @@ def splitRewrite (x : Ident) (sp : Split) : Flat.FRewrite where
         let parts ← (List.range sp.fields.length).toArray.mapM fun i => Flat.pushExpr (.name none (sp.var i))
         sp.make parts)
       else none
+    -- (A dot call's receiver, `x.f()`: borrowed whole where the function
+    -- takes a reference, which is not known yet; kept, so the variable is
+    -- not split.)
+    | .call _ m #[r] =>
+      if b.mark? m == some .receiver && b.bare? r == some x then some (pure e) else none
     | _ => none
   onClause _ b c :=
     if ((b.clause c).pats.flatMap Elab.patVars).contains x then some (pure c) else none

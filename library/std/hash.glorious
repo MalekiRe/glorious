@@ -3,7 +3,7 @@
 // map is changed where it is, as Rust's is; one whose earlier versions are
 // kept is `std::map`'s.
 
-use std::vec::{Vec};
+use std::vec::{Vec, IntoIter};
 
 // A whole number for what a reference is to: equal values have equal
 // numbers. (By reference, as Rust's: a key that holds memory, a `String`, is
@@ -190,15 +190,29 @@ impl<K, V> HashMap<K, V> {
     // found sooner in its slot moved back into it.
     pub fn remove<Q>(value: &mut Self, key: &Q) -> Option<V> where Q: Query<K>, K: Hash, K: Use<[0, 1]>, V: Use<[1, 1]> {
         match(HashMap::place_of(&*value, key)) {
-            Ok(i) =>
-                let taken = unsafe { vec_take_at(&value.pairs, i) };
-                HashMap::set_tag(value, i, 0u8);
-                value.count = value.count - 1;
-                let next = int_and(i + 1, HashMap::slots(&*value) - 1);
-                HashMap::close_up(value, i, next);
-                match(taken) { (_, v) => Some(v) },
+            Ok(i) => match(HashMap::remove_at(value, i)) { (k, v) => discard(k); Some(v) },
             Err(_) => None
         }
+    }
+    // The same, with the key that was there.
+    pub fn remove_entry<Q>(value: &mut Self, key: &Q) -> Option<(K, V)> where Q: Query<K>, K: Hash, K: Use<[1, 1]>, V: Use<[1, 1]> {
+        match(HashMap::place_of(&*value, key)) { Ok(i) => Some(HashMap::remove_at(value, i)), Err(_) => None }
+    }
+    // The key there and what it stands for.
+    pub fn get_key_value<'a, Q>(value: &'a Self, key: &Q) -> Option<(&'a K, &'a V)> where Q: Query<K> {
+        match(HashMap::place_of(value, key)) {
+            Ok(i) => let p = vec_at_ref(&value.pairs, i); Some((&p.0, &p.1)),
+            Err(_) => None
+        }
+    }
+    // What a full slot holds, taken out, the slot closed up after.
+    fn remove_at(value: &mut Self, i: usize) -> (K, V) where K: Hash, K: Use<[1, 1]>, V: Use<[1, 1]> {
+        let taken = unsafe { vec_take_at(&value.pairs, i) };
+        HashMap::set_tag(value, i, 0u8);
+        value.count = value.count - 1;
+        let next = int_and(i + 1, HashMap::slots(&*value) - 1);
+        HashMap::close_up(value, i, next);
+        taken
     }
     // After the slot `hole` is emptied: each key after it that would be
     // found sooner there moved back into it, up to an empty slot.
@@ -226,8 +240,8 @@ impl<K, V> HashMap<K, V> {
     pub fn entry<'a>(value: &'a mut Self, key: K) -> Entry<'a, K, V> where K: Eq, K: Hash, K: Use<[0, 1]>, V: Use<[1, 1]> {
         // (Looked up once; the key given let go where one is there.)
         match(HashMap::place_of(&*value, &key)) {
-            Ok(i) => discard(key); Occupied(&mut vec_at_mut(&mut value.pairs, i).1),
-            Err(_) => Vacant(value, key)
+            Ok(i) => discard(key); Occupied(OccupiedEntry { map: value, at: i }),
+            Err(_) => Vacant(VacantEntry { map: value, key: key })
         }
     }
     // A key known not to be there, standing for the item from now on: where
@@ -283,16 +297,47 @@ impl<K, V> HashMap<K, V> {
         m.count = 0;
         out
     }
-    // Its keys copied, in no order one can rely on.
-    pub fn keys(value: &Self) -> Vec<K> where K: Use<[0, *]> {
-        let mut out = Vec::with_capacity(value.count);
-        let n = HashMap::slots(value);
-        let mut i = 0;
-        while({ i < n }) {
-            if(value.tags[i] != 0u8) { Vec::push(&mut out, *HashMap::key_at(value, i)) } else { () };
-            i = i + 1
-        };
-        out
+    // Its keys and what they stand for by reference, in no order one can
+    // rely on (the order of its slots); what they stand for to change;
+    // its keys alone; what they stand for alone, to read and to change.
+    pub fn iter<'a>(value: &'a Self) -> HashIter<'a, K, V> { HashIter { map: value, at: 0, left: value.count } }
+    pub fn iter_mut<'a>(value: &'a mut Self) -> HashIterMut<'a, K, V> { let n = value.count; HashIterMut { map: value, at: 0, left: n } }
+    pub fn keys<'a>(value: &'a Self) -> HashKeys<'a, K, V> { HashKeys { inner: HashMap::iter(value) } }
+    pub fn values<'a>(value: &'a Self) -> HashValues<'a, K, V> { HashValues { inner: HashMap::iter(value) } }
+    pub fn values_mut<'a>(value: &'a mut Self) -> HashValuesMut<'a, K, V> { HashValuesMut { inner: HashMap::iter_mut(value) } }
+    // Every key and what it stands for taken out, the map left empty.
+    pub fn drain(value: &mut Self) -> IntoIter<(K, V)> where K: Use<[1, 1]>, V: Use<[1, 1]> {
+        Vec::into_iter(HashMap::into_entries(replace(value, HashMap::new())))
+    }
+    // Only the keys for which `keep` holds kept, each asked once (and given
+    // what it stands for to change); the others destroyed.
+    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'b> fn(&'b K, &'b mut V) -> Bool / {| e}) / {| e} where K: Hash, K: Use<[0, 1]>, V: Use<[0, 1]> {
+        let mut all = Vec::into_iter(HashMap::into_entries(replace(value, HashMap::new())));
+        let mut going = true;
+        while({ going }) {
+            match(Iterator::next(&mut all)) {
+                Some((k, v)) => let mut v = v; if(keep(&k, &mut v)) { discard(HashMap::insert_new(value, k, v)) } else { discard(k); discard(v) },
+                None => going = false
+            }
+        }
+    }
+    // An empty map with room for so many keys before it grows; how many
+    // it has room for; room made for so many more.
+    pub fn with_capacity(n: usize) -> Self where K: Use<[1, 1]>, V: Use<[1, 1]> {
+        let mut size = 8;
+        while({ n * 8 > size * 7 }) { size = size * 2 };
+        Self { tags: empty_tags(size), pairs: Vec::with_capacity(size), count: 0 }
+    }
+    pub fn capacity(value: &Self) -> usize { HashMap::slots(value) * 7 / 8 }
+    pub fn reserve(value: &mut Self, additional: usize) where K: Hash, K: Use<[1, 1]>, V: Use<[1, 1]> {
+        while({ (value.count + additional) * 8 > HashMap::slots(&*value) * 7 }) { HashMap::regrow(value) }
+    }
+    // Each pair put in (an array, a `[(K, V); N]`, a `Vec`), a key there
+    // already standing for the later.
+    pub fn extend<A>(value: &mut Self, more: A) where A: std::vec::ToVec<Elem = (K, V)>, K: Eq, K: Hash, K: Use<[0, 1]> {
+        let mut all = std::vec::to_vec(more);
+        Vec::reverse(&mut all);
+        HashMap::insert_all(value, all)
     }
     // A map of the pairs (an array, a `[(K, V); N]`, a `Vec`); a key given
     // twice stands for the later.
@@ -328,19 +373,157 @@ impl<K, V> HashMap<K, V> {
     }
 }
 
+// A map's iterators: its full slots from the first, as many as it has.
+fn full_from(tags: &Vec<u8>, i: usize) -> usize { let mut j = i; while({ tags[j] == 0u8 }) { j = j + 1 }; j }
+pub struct HashIter<'a, K, V> { map: &'a HashMap<K, V>, at: usize, left: usize }
+impl<'a, K, V> Iterator for HashIter<'a, K, V> {
+    type Item = (&'a K, &'a V);
+    fn next(it: &mut HashIter<'a, K, V>) -> Option<(&'a K, &'a V)> {
+        if(it.left == 0) { None } else {
+            let m = it.map;
+            let i = full_from(&m.tags, it.at);
+            it.at = i + 1;
+            it.left = it.left - 1;
+            let p = vec_at_ref(&m.pairs, i);
+            Some((&p.0, &p.1))
+        }
+    }
+}
+impl<'a, K, V> HashIter<'a, K, V> {
+    // How many are left.
+    pub fn len(it: &Self) -> usize { it.left }
+}
+pub struct HashIterMut<'a, K, V> { map: &'a mut HashMap<K, V>, at: usize, left: usize }
+impl<'a, K, V> Iterator for HashIterMut<'a, K, V> {
+    type Item = (&'a K, &'a mut V);
+    // (Each slot's once: the references never alias.)
+    fn next(it: &mut HashIterMut<'a, K, V>) -> Option<(&'a K, &'a mut V)> {
+        if(it.left == 0) { None } else {
+            let i = full_from(&it.map.tags, it.at);
+            it.at = i + 1;
+            it.left = it.left - 1;
+            let p = ptr_elem(Vec::as_mut_ptr(&it.map.pairs), i);
+            Some(unsafe { (&ptr_ref(p).0, &mut ptr_mut_ref(p).1) })
+        }
+    }
+}
+pub struct HashKeys<'a, K, V> { inner: HashIter<'a, K, V> }
+impl<'a, K, V> Iterator for HashKeys<'a, K, V> {
+    type Item = &'a K;
+    fn next(it: &mut HashKeys<'a, K, V>) -> Option<&'a K> { match(Iterator::next(&mut it.inner)) { Some((k, _)) => Some(k), None => None } }
+}
+pub struct HashValues<'a, K, V> { inner: HashIter<'a, K, V> }
+impl<'a, K, V> Iterator for HashValues<'a, K, V> {
+    type Item = &'a V;
+    fn next(it: &mut HashValues<'a, K, V>) -> Option<&'a V> { match(Iterator::next(&mut it.inner)) { Some((_, v)) => Some(v), None => None } }
+}
+pub struct HashValuesMut<'a, K, V> { inner: HashIterMut<'a, K, V> }
+impl<'a, K, V> Iterator for HashValuesMut<'a, K, V> {
+    type Item = &'a mut V;
+    fn next(it: &mut HashValuesMut<'a, K, V>) -> Option<&'a mut V> { match(Iterator::next(&mut it.inner)) { Some((_, v)) => Some(v), None => None } }
+}
+// Its keys and what they stand for given away, in no order one can rely on.
+impl<K, V> IntoIterator for HashMap<K, V> where K: Use<[1, 1]>, V: Use<[1, 1]> {
+    type Iter = IntoIter<(K, V)>;
+    fn into_iter(m: HashMap<K, V>) -> IntoIter<(K, V)> { Vec::into_iter(HashMap::into_entries(m)) }
+}
+// A copy, slot for slot: the same order.
+impl<K, V> Clone for HashMap<K, V> where K: Clone, V: Clone {
+    fn clone(m: &HashMap<K, V>) -> HashMap<K, V> {
+        let n = HashMap::slots(m);
+        let mut pairs = Vec::with_capacity(n);
+        let mut i = 0;
+        while({ i < n }) {
+            if(m.tags[i] != 0u8) { let p = vec_at_ref(&m.pairs, i); unsafe { vec_put_at(&mut pairs, i, (clone(&p.0), clone(&p.1))) } } else { () };
+            i = i + 1
+        };
+        HashMap { tags: clone(&m.tags), pairs: pairs, count: m.count }
+    }
+}
+// Equal where they have the same keys, standing for equal values.
+impl<K, V> Eq for HashMap<K, V> where K: Eq, K: Hash, V: Eq {
+    fn ==(a: HashMap<K, V>, b: HashMap<K, V>) -> Bool { eq(&a, &b) }
+    fn eq(a: &HashMap<K, V>, b: &HashMap<K, V>) -> Bool {
+        if(a.count != b.count) { false } else {
+            let mut it = HashMap::iter(a);
+            let mut same = true;
+            let mut going = true;
+            while({ same and { going } }) {
+                match(Iterator::next(&mut it)) {
+                    Some((k, v)) => same = match(HashMap::get(b, k)) { Some(w) => eq(v, w), None => false },
+                    None => going = false
+                }
+            };
+            same
+        }
+    }
+}
+impl<K, V> Debug for HashMap<K, V> where K: Debug, V: Debug {
+    fn fmt(m: &HashMap<K, V>, out: &mut Formatter) {
+        Formatter::write_str(out, "{");
+        let mut it = HashMap::iter(m);
+        let mut first = true;
+        let mut going = true;
+        while({ going }) {
+            match(Iterator::next(&mut it)) {
+                Some((k, v)) =>
+                    if(first) { first = false } else { Formatter::write_str(out, ", ") };
+                    Debug::fmt(k, out); Formatter::write_str(out, ": "); Debug::fmt(v, out),
+                None => going = false
+            }
+        };
+        Formatter::write_str(out, "}")
+    }
+}
+impl<K, V> std::value::Default for HashMap<K, V> where K: Use<[1, 1]>, V: Use<[1, 1]> { fn default() -> HashMap<K, V> { HashMap::new() } }
+
 // What a key stands for, or the map it would be put in.
-pub enum Entry<'a, K, V> { Occupied(&'a mut V), Vacant(&'a mut HashMap<K, V>, K) }
+pub enum Entry<'a, K, V> { Occupied(OccupiedEntry<'a, K, V>), Vacant(VacantEntry<'a, K, V>) }
+// A key there, by its slot.
+pub struct OccupiedEntry<'a, K, V> { map: &'a mut HashMap<K, V>, at: usize }
+// A key not there, with the map it would be put in.
+pub struct VacantEntry<'a, K, V> { map: &'a mut HashMap<K, V>, key: K }
 
 impl<'a, K, V> Entry<'a, K, V> {
-    // What it stands for; or, if nothing, the item, put there.
+    // What it stands for; or, if nothing, the item (or what `make` makes,
+    // of the key, or the type's default), put there.
     pub fn or_insert(e: Self, item: V) -> &'a mut V where K: Hash, K: Use<[1, 1]>, V: Use<[0, 1]> {
-        match(e) { Occupied(v) => discard(item); v, Vacant(m, k) => HashMap::insert_new(m, k, item) }
+        match(e) { Occupied(o) => discard(item); OccupiedEntry::into_mut(o), Vacant(v) => VacantEntry::insert(v, item) }
     }
     pub fn or_insert_with<e: EffectRow>(e: Self, make: fn() -> V / {| e}) -> &'a mut V / {| e} where K: Hash, K: Use<[0, 1]>, V: Use<[1, 1]> {
-        match(e) { Occupied(v) => v, Vacant(m, k) => HashMap::insert_new(m, k, make()) }
+        match(e) { Occupied(o) => OccupiedEntry::into_mut(o), Vacant(v) => let item = make(); VacantEntry::insert(v, item) }
     }
-    pub fn or_insert_default(e: Self) -> &'a mut V where K: Hash, V: std::value::Default, K: Use<[1, 1]>, V: Use<[1, 1]> {
-        match(e) { Occupied(v) => v, Vacant(m, k) => HashMap::insert_new(m, k, std::value::default()) }
+    pub fn or_insert_with_key<e: EffectRow>(e: Self, make: for<'b> fn(&'b K) -> V / {| e}) -> &'a mut V / {| e} where K: Hash, K: Use<[0, 1]>, V: Use<[1, 1]> {
+        match(e) { Occupied(o) => OccupiedEntry::into_mut(o), Vacant(v) => let item = make(&v.key); VacantEntry::insert(v, item) }
+    }
+    pub fn or_default(e: Self) -> &'a mut V where K: Hash, V: std::value::Default, K: Use<[1, 1]>, V: Use<[1, 1]> {
+        match(e) { Occupied(o) => OccupiedEntry::into_mut(o), Vacant(v) => VacantEntry::insert(v, std::value::default()) }
+    }
+    // What it stands for changed, where there is something.
+    pub fn and_modify<e: EffectRow>(e: Self, f: for<'b> fn(&'b mut V) -> () / {| e}) -> Self / {| e} {
+        match(e) { Occupied(o) => let mut o = o; f(OccupiedEntry::get_mut(&mut o)); Occupied(o), Vacant(v) => Vacant(v) }
+    }
+    // The key: the one there, or the one given.
+    pub fn key(e: &Self) -> &K { match(e) { &Occupied(o) => OccupiedEntry::key(o), &Vacant(v) => &v.key } }
+}
+impl<'a, K, V> OccupiedEntry<'a, K, V> {
+    pub fn key(o: &Self) -> &K { &vec_at_ref(&o.map.pairs, o.at).0 }
+    pub fn get(o: &Self) -> &V { &vec_at_ref(&o.map.pairs, o.at).1 }
+    pub fn get_mut(o: &mut Self) -> &mut V { let i = o.at; &mut vec_at_mut(&mut o.map.pairs, i).1 }
+    // What it stands for, for as long as the map was borrowed.
+    pub fn into_mut(o: Self) -> &'a mut V { match(o) { OccupiedEntry { map, at } => &mut vec_at_mut(&mut map.pairs, at).1 } }
+    // What it stood for, with another put there.
+    pub fn insert(o: &mut Self, item: V) -> V where V: Use<[1, 1]> { let i = o.at; replace(&mut vec_at_mut(&mut o.map.pairs, i).1, item) }
+    // Taken out of the map: what it stood for, and with its key.
+    pub fn remove(o: Self) -> V where K: Hash, K: Use<[0, 1]>, V: Use<[1, 1]> { match(OccupiedEntry::remove_entry(o)) { (k, v) => discard(k); v } }
+    pub fn remove_entry(o: Self) -> (K, V) where K: Hash, K: Use<[1, 1]>, V: Use<[1, 1]> { match(o) { OccupiedEntry { map, at } => HashMap::remove_at(map, at) } }
+}
+impl<'a, K, V> VacantEntry<'a, K, V> {
+    pub fn key(v: &Self) -> &K { &v.key }
+    pub fn into_key(v: Self) -> K { match(v) { VacantEntry { map, key } => key } }
+    // The key put in, standing for the item: where the item now is.
+    pub fn insert(v: Self, item: V) -> &'a mut V where K: Hash, K: Use<[1, 1]>, V: Use<[1, 1]> {
+        match(v) { VacantEntry { map, key } => HashMap::insert_new(map, key, item) }
     }
 }
 
@@ -349,20 +532,133 @@ pub struct HashSet<T>(HashMap<T, ()>)
 
 impl<T> HashSet<T> {
     pub fn new() -> Self where T: Use<[1, 1]> { HashSet(HashMap::new()) }
+    pub fn with_capacity(n: usize) -> Self where T: Use<[1, 1]> { HashSet(HashMap::with_capacity(n)) }
+    pub fn capacity(value: &Self) -> usize { HashMap::capacity(&value.0) }
+    pub fn reserve(value: &mut Self, additional: usize) where T: Hash, T: Use<[1, 1]> { HashMap::reserve(&mut value.0, additional) }
     pub fn len(value: &Self) -> usize { HashMap::len(&value.0) }
     pub fn is_empty(value: &Self) -> Bool { HashMap::len(&value.0) == 0 }
     pub fn contains<Q>(value: &Self, item: &Q) -> Bool where Q: Query<T> { HashMap::contains_key(&value.0, item) }
+    // The value there equal to one.
+    pub fn get<'a, Q>(value: &'a Self, item: &Q) -> Option<&'a T> where Q: Query<T> {
+        match(HashMap::get_key_value(&value.0, item)) { Some((k, _)) => Some(k), None => None }
+    }
     // Whether it was not there before.
     pub fn insert(value: &mut Self, item: T) -> Bool where T: Eq, T: Hash, T: Use<[0, 1]> {
         match(HashMap::insert(&mut value.0, item, ())) { Some(_) => false, None => true }
     }
-    // Whether it was there.
+    // Put in, in the stead of an equal one there: that one.
+    pub fn replace(value: &mut Self, item: T) -> Option<T> where T: Eq, T: Hash, T: Use<[1, 1]> {
+        match(HashMap::place_of(&value.0, &item)) {
+            Ok(i) => Some(replace(&mut vec_at_mut(&mut value.0.pairs, i).0, item)),
+            Err(_) => discard(HashMap::insert_new(&mut value.0, item, ())); None
+        }
+    }
+    // Whether it was there; the one there, taken out.
     pub fn remove<Q>(value: &mut Self, item: &Q) -> Bool where Q: Query<T>, T: Hash, T: Use<[0, 1]> {
         match(HashMap::remove(&mut value.0, item)) { Some(_) => true, None => false }
     }
+    pub fn take<Q>(value: &mut Self, item: &Q) -> Option<T> where Q: Query<T>, T: Hash, T: Use<[1, 1]> {
+        match(HashMap::remove_entry(&mut value.0, item)) { Some((k, _)) => Some(k), None => None }
+    }
     pub fn clear(value: &mut Self) where T: Use<[1, 1]> { HashMap::clear(&mut value.0) }
+    // Only those for which `keep` holds kept, each asked once.
+    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'b> fn(&'b T) -> Bool / {| e}) / {| e} where T: Hash, T: Use<[0, 1]> {
+        HashMap::retain(&mut value.0, fn(k, u) { keep(k) })
+    }
+    // Every value taken out, the set left empty.
+    pub fn drain(value: &mut Self) -> IntoIter<T> where T: Use<[1, 1]> { Vec::into_iter(HashMap::into_keys(replace(&mut value.0, HashMap::new()))) }
     // Its values, in no order one can rely on.
     pub fn into_vec(value: Self) -> Vec<T> where T: Use<[1, 1]> {
         match(value) { HashSet(m) => HashMap::into_keys(m) }
     }
+    // A set of the values (an array, a `[T; N]`, a `Vec`); each put in.
+    pub fn from<A>(items: A) -> Self where A: std::vec::ToVec<Elem = T>, T: Eq, T: Hash, T: Use<[0, 1]> {
+        let mut s = HashSet::new();
+        HashSet::extend(&mut s, items);
+        s
+    }
+    pub fn extend<A>(value: &mut Self, items: A) where A: std::vec::ToVec<Elem = T>, T: Eq, T: Hash, T: Use<[0, 1]> {
+        let mut all = Vec::into_iter(std::vec::to_vec(items));
+        let mut going = true;
+        while({ going }) { match(Iterator::next(&mut all)) { Some(x) => discard(HashSet::insert(value, x)), None => going = false } }
+    }
+    // Its values by reference, in no order one can rely on.
+    pub fn iter<'a>(value: &'a Self) -> HashKeys<'a, T, ()> { HashMap::keys(&value.0) }
+    // The set algebra, each value by reference, as it is come to: those of
+    // either (this one's first); of both; of this one and not the other;
+    // of one and not both.
+    pub fn union<'a>(value: &'a Self, other: &'a Self) -> HashUnion<'a, T> {
+        HashUnion { first: HashSet::iter(value), rest: HashSet::difference(other, value) }
+    }
+    pub fn intersection<'a>(value: &'a Self, other: &'a Self) -> HashIntersection<'a, T> { HashIntersection { it: HashSet::iter(value), other: other } }
+    pub fn difference<'a>(value: &'a Self, other: &'a Self) -> HashDifference<'a, T> { HashDifference { it: HashSet::iter(value), other: other } }
+    pub fn symmetric_difference<'a>(value: &'a Self, other: &'a Self) -> HashSymmetricDifference<'a, T> {
+        HashSymmetricDifference { first: HashSet::difference(value, other), rest: HashSet::difference(other, value) }
+    }
+    // Whether every value of it is the other's; every one of the other is
+    // its; none is both's.
+    pub fn is_subset(value: &Self, other: &Self) -> Bool where T: Eq, T: Hash {
+        HashSet::len(value) <= HashSet::len(other) and { Iterator::next(&mut HashSet::difference(value, other)).is_none() }
+    }
+    pub fn is_superset(value: &Self, other: &Self) -> Bool where T: Eq, T: Hash { HashSet::is_subset(other, value) }
+    pub fn is_disjoint(value: &Self, other: &Self) -> Bool where T: Eq, T: Hash { Iterator::next(&mut HashSet::intersection(value, other)).is_none() }
 }
+pub struct HashIntersection<'a, T> { it: HashKeys<'a, T, ()>, other: &'a HashSet<T> }
+impl<'a, T> Iterator for HashIntersection<'a, T> where T: Eq, T: Hash {
+    type Item = &'a T;
+    fn next(i: &mut HashIntersection<'a, T>) -> Option<&'a T> {
+        let mut found = None;
+        let mut going = true;
+        while({ going }) {
+            match(Iterator::next(&mut i.it)) { Some(x) => if(HashSet::contains(i.other, x)) { found = Some(x); going = false } else { () }, None => going = false }
+        };
+        found
+    }
+}
+pub struct HashDifference<'a, T> { it: HashKeys<'a, T, ()>, other: &'a HashSet<T> }
+impl<'a, T> Iterator for HashDifference<'a, T> where T: Eq, T: Hash {
+    type Item = &'a T;
+    fn next(i: &mut HashDifference<'a, T>) -> Option<&'a T> {
+        let mut found = None;
+        let mut going = true;
+        while({ going }) {
+            match(Iterator::next(&mut i.it)) { Some(x) => if(HashSet::contains(i.other, x)) { () } else { found = Some(x); going = false }, None => going = false }
+        };
+        found
+    }
+}
+pub struct HashUnion<'a, T> { first: HashKeys<'a, T, ()>, rest: HashDifference<'a, T> }
+impl<'a, T> Iterator for HashUnion<'a, T> where T: Eq, T: Hash {
+    type Item = &'a T;
+    fn next(i: &mut HashUnion<'a, T>) -> Option<&'a T> { match(Iterator::next(&mut i.first)) { Some(x) => Some(x), None => Iterator::next(&mut i.rest) } }
+}
+pub struct HashSymmetricDifference<'a, T> { first: HashDifference<'a, T>, rest: HashDifference<'a, T> }
+impl<'a, T> Iterator for HashSymmetricDifference<'a, T> where T: Eq, T: Hash {
+    type Item = &'a T;
+    fn next(i: &mut HashSymmetricDifference<'a, T>) -> Option<&'a T> { match(Iterator::next(&mut i.first)) { Some(x) => Some(x), None => Iterator::next(&mut i.rest) } }
+}
+impl<T> IntoIterator for HashSet<T> where T: Use<[1, 1]> {
+    type Iter = IntoIter<T>;
+    fn into_iter(s: HashSet<T>) -> IntoIter<T> { Vec::into_iter(HashSet::into_vec(s)) }
+}
+impl<T> Clone for HashSet<T> where T: Clone { fn clone(s: &HashSet<T>) -> HashSet<T> { HashSet(clone(&s.0)) } }
+impl<T> Eq for HashSet<T> where T: Eq, T: Hash {
+    fn ==(a: HashSet<T>, b: HashSet<T>) -> Bool { eq(&a, &b) }
+    fn eq(a: &HashSet<T>, b: &HashSet<T>) -> Bool { HashSet::len(a) == HashSet::len(b) and { HashSet::is_subset(a, b) } }
+}
+impl<T> Debug for HashSet<T> where T: Debug {
+    fn fmt(s: &HashSet<T>, out: &mut Formatter) {
+        Formatter::write_str(out, "{");
+        let mut it = HashSet::iter(s);
+        let mut first = true;
+        let mut going = true;
+        while({ going }) {
+            match(Iterator::next(&mut it)) {
+                Some(k) => if(first) { first = false } else { Formatter::write_str(out, ", ") }; Debug::fmt(k, out),
+                None => going = false
+            }
+        };
+        Formatter::write_str(out, "}")
+    }
+}
+impl<T> std::value::Default for HashSet<T> where T: Use<[1, 1]> { fn default() -> HashSet<T> { HashSet::new() } }

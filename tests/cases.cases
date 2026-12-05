@@ -62,7 +62,7 @@ false
 #### and not on another: kept in a variable where the clause starts, which
 #### destroys it where it was not used, as Rust's drop flags do.
 enum E { A(String, i64), B }
-fn f(e: E) -> i64 {
+fn f(e: E) -> i64 / Console {
     match(e) {
         A(name, n) => if(n > 0) { say(name); 1 } else { 0 },
         B => 2
@@ -92,7 +92,7 @@ struct Q<'w> { w: &'w mut W }
 impl<'w> Drop for Q<'w> { fn drop(q: &mut Q<'w>) { q.w.n = q.w.n + 100; } }
 impl W { fn query(w: &mut W) -> Q<'_> { Q { w } } }
 impl<'w> Q<'w> { fn count(q: &mut Self) -> i64 { q.w.n } }
-fn f(w: &mut W) -> i64 { let c = w.query().count(); say(w.n); c }
+fn f(w: &mut W) -> i64 / Console { let c = w.query().count(); say(w.n); c }
 fn main() -> i64 { let mut w = W { n: 1 }; let c = f(&mut w); say(w.n); c }
 #### expect
 101
@@ -428,7 +428,7 @@ error: 2:22: in `main`: `k` is used more than once, but a value that holds a res
 #### case
 effect Ask { ask(i64) }  fn main() / {Ask} { ask(1) }
 #### expect
-error: `main` performs effects that nothing handles: {Ask}
+error: in `main`: `main` performs effects that nothing handles: {Ask}
 #### case
 #### State threaded through resumptions: a counter written with a handler.
 effect Counter { next() -> i64 }
@@ -508,14 +508,14 @@ fn sum_input(total: i64) -> i64 { match(read()) { Some(n) => tail sum_input(tota
 20
 #### case
 effect Fail { fail(i64) -> ! }
-  fn work() -> i64 / {Fail} { print(1); fail(2); print(3); 0 }
+  fn work() -> i64 / {Console, Fail} { print(1); fail(2); print(3); 0 }
   fn main() -> i64 { handle work() { fail(e) => print(e * 10); 0 } }
 #### expect
 1
 20
 0
 #### case
-fn countdown(n: i64) { match(n) { 0 => (), _ => print(n); tail countdown(n - 1) } }
+fn countdown(n: i64) / Console { match(n) { 0 => (), _ => print(n); tail countdown(n - 1) } }
   fn main() { countdown(3) }
 #### expect
 3
@@ -532,28 +532,28 @@ fn main() -> i64 { loop { let x = read() else { break(0) }; print(x * x) } }
 #### Cleanup. `defer` runs when the rest of its block is left by any path:
 #### a normal return, a label exit, a terminal operation, or cancellation. Inner
 #### cleanups run first, and before control continues at its destination.
-fn main() -> i64 { defer print(1); print(2); 3 }
+fn main() -> i64 { defer std::host::console(fn() { print(1) }); print(2); 3 }
 #### expect
 2
 1
 3
 #### case
-fn main() -> i64 { defer print(1); defer print(2); print(3); 0 }
+fn main() -> i64 { defer std::host::console(fn() { print(1) }); defer std::host::console(fn() { print(2) }); print(3); 0 }
 #### expect
 3
 2
 1
 0
 #### case
-fn main() -> i64 { let r = @out { defer print(1); @out(5); print(99); 0 }; print(r); 0 }
+fn main() -> i64 { let r = @out { defer std::host::console(fn() { print(1) }); @out(5); print(99); 0 }; print(r); 0 }
 #### expect
 1
 5
 0
 #### case
 effect Fail { fail(i64) -> ! }
-  fn inner() / {Fail} { defer print(1); fail(7); print(99) }
-  fn outer() -> i64 / {Fail} { defer print(2); inner(); print(98); 0 }
+  fn inner() / {Console, Fail} { defer std::host::console(fn() { print(1) }); fail(7); print(99) }
+  fn outer() -> i64 / {Console, Fail} { defer std::host::console(fn() { print(2) }); inner(); print(98); 0 }
   fn main() -> i64 { handle outer() { fail(e) => print(e); 0 } }
 #### expect
 1
@@ -561,7 +561,7 @@ effect Fail { fail(i64) -> ! }
 7
 0
 #### case
-fn f(x: i64) -> i64 { defer print(0); if(x == 1) { @f(10) }; 20 }
+fn f(x: i64) -> i64 { defer std::host::console(fn() { print(0) }); if(x == 1) { @f(10) }; 20 }
   fn main() -> (i64, i64) { (f(1), f(2)) }
 #### expect
 0
@@ -582,7 +582,7 @@ fn apply<T, U, e: EffectRow>(f: fn(T) -> U / {| e}, x: T) -> U / {| e} { f(x) }
 #### A resumptive operation does not run the cleanups it captures: they run when
 #### the resumed computation finally leaves, exactly once.
 effect Ask { ask() -> i64 }
-  fn work() -> i64 / {Ask} { defer print(1); let x = ask(); print(x); x }
+  fn work() -> i64 / {Console, Ask} { defer std::host::console(fn() { print(1) }); let x = ask(); print(x); x }
   fn main() -> i64 { handle work() { ask(k) => print(0); k(42) } }
 #### expect
 0
@@ -595,7 +595,7 @@ effect Ask { ask() -> i64 }
 #### A resumption that is given a name and then forgotten some other way is
 #### still simply dropped.
 effect Ask { ask() }
-  fn work() -> i64 / {Ask} { defer print(1); defer print(2); ask(); print(99); 0 }
+  fn work() -> i64 / {Console, Ask} { defer std::host::console(fn() { print(1) }); defer std::host::console(fn() { print(2) }); ask(); print(99); 0 }
   fn main() -> i64 { handle work() { ask(k) => cancel(k); 7 } }
 #### expect
 2
@@ -603,14 +603,14 @@ effect Ask { ask() }
 7
 #### case
 effect Ask { ask() }
-  fn work() -> i64 / {Ask} { defer print(1); ask(); print(99); 0 }
+  fn work() -> i64 / {Console, Ask} { defer std::host::console(fn() { print(1) }); ask(); print(99); 0 }
   fn main() -> i64 { handle work() { ask(k) => 7 } }
 #### expect
 1
 7
 #### case
 effect Ask { ask() }
-  fn work() -> i64 / {Ask} { defer print(1); ask(); print(99); 0 }
+  fn work() -> i64 / {Console, Ask} { defer std::host::console(fn() { print(1) }); ask(); print(99); 0 }
   fn main() -> i64 { handle work() { ask(_) => print(5); 7 } }
 #### expect
 1
@@ -618,7 +618,7 @@ effect Ask { ask() }
 7
 #### case
 effect Ask { ask() }
-  fn work() -> i64 / {Ask} { defer print(1); ask(); print(99); 0 }
+  fn work() -> i64 / {Console, Ask} { defer std::host::console(fn() { print(1) }); ask(); print(99); 0 }
   fn keep<T>(k: T) -> i64 { 7 }
   fn main() -> i64 { handle work() { ask(k) => keep(k) } }
 #### expect
@@ -626,14 +626,14 @@ effect Ask { ask() }
 7
 #### case
 effect Ask { ask() -> i64 }
-  fn work() -> i64 / {Ask} { defer print(1); ask() }
+  fn work() -> i64 / {Ask} { defer std::host::console(fn() { print(1) }); ask() }
   fn main() -> i64 { handle work() { ask(k) => cancel(k); k(1) } }
 #### expect
 error: 3:22: in `main`: `k` is used more than once, but a value that holds a resumption can be used only once
 #### case
 #### A resource bracket, written in the language.
 effect Fail { fail(i64) -> ! }
-  fn with_resource<T, e: EffectRow>(id: i64, use: fn(i64) -> T / {| e}) -> T / {| e} { print(id); defer print(0 - id); use(id) }
+  fn with_resource<T, e: EffectRow>(id: i64, use: fn(i64) -> T / {| e}) -> T / {Console | e} { print(id); defer std::host::console(fn() { print(0 - id) }); use(id) }
   fn main() -> i64 {
       handle (with_resource(1) { a => with_resource(2) { b => fail(a + b) } }) {
           fail(e) => e * 100
@@ -745,11 +745,11 @@ error: 1:13: in `main`: argument 1 of `if`: expected `Result<_, _>`, found `{int
 #### case
 effect Fail { fail(i64) -> ! }  fn risky() / {Fail} { fail(1) }  fn main() / {Fail} { risky() }
 #### expect
-error: `main` performs effects that nothing handles: {Fail}
+error: in `main`: `main` performs effects that nothing handles: {Fail}
 #### case
 effect Ask { ask(i64) -> i64 }  fn main() -> i64 / {Ask} { handle ask(1) { ask(1) => 2 } }
 #### expect
-error: `main` performs effects that nothing handles: {Ask}
+error: in `main`: `main` performs effects that nothing handles: {Ask}
 #### case
 fn main() { let mut x = 1; x = (1, 2); x }
 #### expect
@@ -1002,7 +1002,7 @@ effect Ask { ask() -> i64 }
   fn mk() -> fn() -> i64 / {Ask} { { ask() } }
   fn main() -> i64 / {Ask} { let f = handle mk() { ask() => 1 }; f() }
 #### expect
-error: `main` performs effects that nothing handles: {Ask}
+error: in `main`: `main` performs effects that nothing handles: {Ask}
 #### case
 #### Coverage is checked through tuples and nested constructors, and for `let`.
 fn both(p: (Bool, Bool)) -> i64 { match(p) { (Ok(_), Ok(_)) => 1, (Err(_), _) => 2, (_, Err(_)) => 3 } }
@@ -1145,12 +1145,12 @@ fn each(f, n) { if(n > 0) { f(n); each(f, n - 1) } }  fn main() { each(print, 3)
 #### expect
 error: 1:10: parameter 1 of `each` has no type: write it, `each(x: T)`, found `,`
 #### case
-fn log<e: EffectRow>(x: i64) -> Result<(), fn(()) -> () / {| e}> / {| e} { if(x > 0) { print(x) } }  fn main<e: EffectRow>() -> Result<(), fn(()) -> () / {| e}> / {| e} { log(1) }
+fn log<e: EffectRow>(x: i64) -> Result<(), fn(()) -> () / {Console | e}> / {Console | e} { if(x > 0) { print(x) } }  fn main<e: EffectRow>() -> Result<(), fn(()) -> () / {Console | e}> / {Console | e} { log(1) }
 #### expect
 1
 Ok(())
 #### case
-fn log(x: i64) { if(x > 0) { print(x) }; }  fn main() { log(1) }
+fn log(x: i64) / Console { if(x > 0) { print(x) }; }  fn main() { log(1) }
 #### expect
 1
 #### case
@@ -1222,8 +1222,8 @@ fn count<T>(n: i64, acc: T) -> T { let mut x = n; x = x - 1; tail count2(x, acc)
 #### expect
 error: 1:62: `tail` cannot be used here: `x` is released after the call returns
 #### case
-fn f<T>(n: T) -> T where T: Use<[0, *]> { defer print(n); tail g(n) }
-  fn g<T>(n: T) -> T { say(2); n }
+fn f<T>(n: T) -> T / Console where T: Use<[0, *]> { defer std::host::console(fn() { print(n) }); tail g(n) }
+  fn g<T>(n: T) -> T / Console { say(2); n }
   fn main() -> i64 { f(1) }
 #### expect
 1
@@ -1432,7 +1432,7 @@ fn g<T, e: EffectRow>(f: fn(i64) -> T / {| e}) -> i64 / {| e} { f(0); let mut i 
 1
 0
 #### case
-fn mk<T, e: EffectRow>() -> fn(T) -> () / {| e} { { x => print(x) } }
+fn mk<T, e: EffectRow>() -> fn(T) -> () / {Console | e} { { x => print(x) } }
   fn main() -> i64 { let show = mk(); show(0); let mut i = 0; while({ i < 2 }) { show(i); i = i + 1 }; 0 }
 #### expect
 0
@@ -1459,13 +1459,13 @@ effect A { a() -> i64 }
   fn both<e: EffectRow>(f: fn() -> i64 / {A, B | e}) -> i64 / {A, B | e} { (handle f() { a() => 1 }) + (handle f() { b() => 2 }) }
   fn main() -> i64 / {B, A} { both({ a() }) }
 #### expect
-error: `main` performs effects that nothing handles: {B, A}
+error: in `main`: `main` performs effects that nothing handles: {B, A}
 #### case
 effect Log { log(i64) }
-  fn g<e: EffectRow>(f: fn(i64) -> () / {Log | e}) / {Log | e} { f(0); handle f(1) { log(x) => print(x) } }
+  fn g<e: EffectRow>(f: fn(i64) -> () / {Log | e}) / {Console, Log | e} { f(0); handle f(1) { log(x) => print(x) } }
   fn main() / {Log} { g({ x => log(x); }) }
 #### expect
-error: `main` performs effects that nothing handles: {Log}
+error: in `main`: `main` performs effects that nothing handles: {Log}
 #### case
 effect Ask { ask() -> i64 }
   fn main() -> i64 { let mut n = 0; handle ask() + 1 { ask(k) => while({ n < 2 }) { n = n + 1; k(n); }; 0 } }
@@ -1491,7 +1491,7 @@ effect Tick { tick() }
 #### expect
 error: 3:15: in `work`: a `defer` cannot perform effects: operation `tick` cannot be performed here: effect `Tick` is not handled here
 #### case
-fn main() -> i64 { @outer { @inner { defer print(1); defer @outer(9); @inner(0) }; 5 } }
+fn main() -> i64 { @outer { @inner { defer std::host::console(fn() { print(1) }); defer @outer(9); @inner(0) }; 5 } }
 #### expect
 1
 9
@@ -2394,7 +2394,7 @@ fn main() { handle f(3) { log(v) => print(v) } }
 #### expect
 3
 #### case
-fn f<T>(x: T) -> { print(x) }
+fn f<T>(x: T) ->  / Console{ print(x) }
 fn main() { f(3) }
 #### expect
 3
@@ -3471,8 +3471,8 @@ fn improve(x: f64, guess: f64, n: i64) -> f64 {
     if(n == 30) { guess } else { improve(x, (guess + x / guess) / 2.0, n + 1) }
 }
 fn harmonic(n: i64, sum: f64) -> f64 { if(n == 0) { sum } else { harmonic(n - 1, sum + 1.0 / f64(n)) } }
-fn powers(x: f64, n: i64) { if(n == 0) { () } else { say(x); powers(x * 10.5, n - 1) } }
-fn shrink(x: f32, n: i64) { if(n == 0) { () } else { say(x); shrink(x / 3.0f32, n - 1) } }
+fn powers(x: f64, n: i64) / Console { if(n == 0) { () } else { say(x); powers(x * 10.5, n - 1) } }
+fn shrink(x: f32, n: i64) / Console { if(n == 0) { () } else { say(x); shrink(x / 3.0f32, n - 1) } }
 fn main() -> i64 {
     say(sqrt(2.0)); say(sqrt(1e-300)); say(harmonic(200, 0.0));
     powers(1.25e-12, 30);
@@ -3549,9 +3549,13 @@ fn main() { 1e400 }
 #### expect
 error: 1:13: this number is too large for its type, found a number
 #### case
-fn main() -> i64 { int(1.0 / 0.0) }
+#### `int` of a float beyond `i64` is the nearest bound, of a NaN 0, as `as`.
+fn main() -> i64 { say(int(-1.0 / 0.0)); say(int(0.0 / 0.0)); say(int(-2.5)); int(1e300) }
 #### expect
-went wrong
+-9223372036854775808
+0
+-2
+9223372036854775807
 #### case
 #### Characters and text. A text is its characters one after another; `say`
 #### writes a value as text.
@@ -3930,7 +3934,7 @@ fn main() -> i64 { apply(fn(a, b) { a }) }
 #### expect
 8
 #### case
-fn apply(f: for<'a> fn(&'a mut i64)) { let mut x = 1; f(&mut x); print(x) }
+fn apply(f: for<'a> fn(&'a mut i64)) / Console { let mut x = 1; f(&mut x); print(x) }
 fn main() -> i64 { apply({ r => *r = *r + 41 }); 0 }
 #### expect
 42
@@ -4191,7 +4195,7 @@ fn main() -> i64 { say(sqrt(2.0)); say(sqrt(16.0)); say(floor(-2.5)); say(ceil(-
 -3.0
 -2.0
 -2.0
-2.0
+3.0
 4.0
 1.25
 1.4142135
@@ -4624,7 +4628,7 @@ fn main() -> i64 { @done { jump(@done) + 1 } }
 #### A value is destroyed part by part: `Drop`'s function for its type first,
 #### then its fields, the last declared first, whatever holds them.
 struct File(i64)
-impl Drop for File { fn drop(f: &mut File) { let File(n) = *f; print(n) } }
+impl Drop for File { fn drop(f: &mut File) { std::host::console(fn() { let File(n) = *f; print(n) }) } }
 struct Pair(File, File)
 fn main() -> i64 { let p = Pair(File(1), File(2)); let q = (File(3), 4, Some(File(5))); 0 }
 #### expect
@@ -4635,7 +4639,7 @@ fn main() -> i64 { let p = Pair(File(1), File(2)); let q = (File(3), 4, Some(Fil
 0
 #### case
 struct File(i64)
-impl Drop for File { fn drop(f: &mut File) { let File(n) = *f; print(n) } }
+impl Drop for File { fn drop(f: &mut File) { std::host::console(fn() { let File(n) = *f; print(n) }) } }
 enum List { Nil, Cons(File, List) }
 fn main() -> i64 { let mut l = Cons(File(1), Cons(File(2), Nil)); l = Nil; print(9); let m = Cons(File(7), Nil); 0 }
 #### expect
@@ -4646,9 +4650,9 @@ fn main() -> i64 { let mut l = Cons(File(1), Cons(File(2), Nil)); l = Nil; print
 0
 #### case
 struct File(i64)
-impl Drop for File { fn drop(f: &mut File) { let File(n) = *f; print(n) } }
+impl Drop for File { fn drop(f: &mut File) { std::host::console(fn() { let File(n) = *f; print(n) }) } }
 struct Dir(i64, File)
-impl Drop for Dir { fn drop(d: &mut Dir) { print((*d).0) } }
+impl Drop for Dir { fn drop(d: &mut Dir) { std::host::console(fn() { print((*d).0) }) } }
 fn main() -> i64 { let d = Dir(10, File(11)); let e = [File(20), File(21)]; 0 }
 #### expect
 21
@@ -4664,13 +4668,13 @@ fn main() -> i64 { let T(n) = T(1); n }
 #### expect
 error: `impl Drop for T`: a `T` has to be used, so one is never destroyed, and `drop` would never run
 #### case
-mod fs { pub struct File(pub i64) impl Drop for File { fn drop(f: &mut File) { print((*f).0) } } pub fn open(n: i64) -> File { File(n) } pub fn close(f: File) -> i64 { let File(n) = f; n } }
+mod fs { pub struct File(pub i64) impl Drop for File { fn drop(f: &mut File) { std::host::console(fn() { print((*f).0) }) } } pub fn open(n: i64) -> File { File(n) } pub fn close(f: File) -> i64 { let File(n) = f; n } }
 use fs::{File, open, close};
 fn main() { let f = open(3); let File(n) = open(4); n }
 #### expect
 error: 3:30: in `main`: `File` has `Drop`, so only the module that declares it can take one apart with a pattern: what `drop` does would not be done
 #### case
-mod fs { pub struct File(pub i64) impl Drop for File { fn drop(f: &mut File) { print((*f).0) } } pub fn open(n: i64) -> File { File(n) } pub fn close(f: File) -> i64 { let File(n) = f; n } }
+mod fs { pub struct File(pub i64) impl Drop for File { fn drop(f: &mut File) { std::host::console(fn() { print((*f).0) }) } } pub fn open(n: i64) -> File { File(n) } pub fn close(f: File) -> i64 { let File(n) = f; n } }
 use fs::{File, open, close};
 fn main() -> i64 { let f = open(3); let g = open(4); close(open(5)) }
 #### expect
@@ -4988,7 +4992,7 @@ fn main() -> i64 { apply({ r => *r * 2 }) }
 #### expect
 10
 #### case
-fn apply(f: for<'a> fn(&'a mut i64)) { let mut x = 1; f(&mut x); print(x) }
+fn apply(f: for<'a> fn(&'a mut i64)) / Console { let mut x = 1; f(&mut x); print(x) }
 fn main() -> i64 { apply({ r => *r = *r + 41 }); 0 }
 #### expect
 42
@@ -5132,7 +5136,7 @@ fn main() -> i64 {
     say(big.len());
     say(big.contains_key(&7));
     m.insert("two", 22);
-    say_debug(std::vec::sort(m.keys()));
+    say_debug(std::vec::sort(std::iterator::collect_vec(std::iterator::map(m.keys(), fn(k) { *k }))));
     std::vec::sum(std::vec::map(m.into_entries(), { (_, v) => v }))
 }
 #### expect
@@ -6819,7 +6823,8 @@ fn main() -> i64 { f(Err(E { code: 7 })) + f(Ok(1)) }
 use std::host::{println};
 fn main() -> i64 / {std::host::Console} { println("hi"); 0 }
 #### expect
-error: `main` performs effects that nothing handles: {std::host::Console}
+hi
+0
 #### case
 #### Queues and heaps, changed where they are through a `&mut` reference.
 use std::collections::{VecDeque, BinaryHeap};
@@ -7502,6 +7507,24 @@ fn main() -> i64 {
 [0, 1, 7, 8]
 60
 #### case
+#### A field called through a reference, `(it.f)(x)`, is lent, not given: a
+#### closure that captures, called by `map`'s iterator once for each value, and
+#### one in a struct of the program's, called twice through a reference.
+use core::iter::{Iterator, range, map, collect, fold};
+struct Calls<F> { f: F }
+fn call<F>(c: &Calls<F>, x: i64) -> i64 where F: Fn<(i64,), Output = i64> { (c.f)(x) }
+fn main() -> i64 {
+    let v = Vec::from_array([1, 2, 3]);
+    let r = &v;
+    say_debug(collect(&mut map(range(0, 3), { (i) => r[i as usize] * 10 })));
+    let c = Calls { f: { (i) => r[i as usize] + 100 } };
+    say(call(&c, 1) + call(&c, 2));
+    fold(&mut map(range(0, 3), { (i) => r[i as usize] }), 0, { (a, x) => a + x }) }
+#### expect
+[10, 20, 30]
+205
+6
+#### case
 #### Refused: the type given is not the inner iterator's `Item`.
 use core::iter::{Iterator, range, next, collect};
 struct Pass<I, A> { inner: I, extra: A }
@@ -7662,7 +7685,7 @@ error: 4:20: in `main`: `t` is not used on every path, but a `Token` has to be u
 #### case
 #### Conformance L22: drop order.
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn main() -> i64 { let a = Noisy(1); let b = Noisy(2); 0 }
 #### expect
 2
@@ -7670,13 +7693,13 @@ fn main() -> i64 { let a = Noisy(1); let b = Noisy(2); 0 }
 0
 #### case
 #### Conformance L23: other module proj.
-mod a { pub struct Inner(pub i64); impl Drop for Inner { fn drop(i: &mut Inner) { say(1) } } pub struct Holder(pub Inner); impl Drop for Holder { fn drop(h: &mut Holder) { say(0) } } pub fn mk() -> Holder { Holder(Inner(5)) } pub fn done(i: Inner) -> i64 { 9 } }
+mod a { pub struct Inner(pub i64); impl Drop for Inner { fn drop(i: &mut Inner) { std::host::console(fn() { say(1) }) } } pub struct Holder(pub Inner); impl Drop for Holder { fn drop(h: &mut Holder) { std::host::console(fn() { say(0) }) } } pub fn mk() -> Holder { Holder(Inner(5)) } pub fn done(i: Inner) -> i64 { 9 } }
 fn main() -> i64 { let h = a::mk(); let v = h.0; a::done(v) }
 #### expect
 error: 2:37: in `main`: `Holder` has `Drop`, so only the module that declares it can take a field out of one: what `drop` does would not be done. Borrow the field, or ask the module for it
 #### case
 #### Conformance L23: other module named.
-mod a { pub struct Inner(pub i64); impl Drop for Inner { fn drop(i: &mut Inner) { say(1) } } pub struct Holder { pub item: Inner } impl Drop for Holder { fn drop(h: &mut Holder) { say(0) } } pub fn mk() -> Holder { Holder { item: Inner(5) } } pub fn done(i: Inner) -> i64 { 9 } }
+mod a { pub struct Inner(pub i64); impl Drop for Inner { fn drop(i: &mut Inner) { std::host::console(fn() { say(1) }) } } pub struct Holder { pub item: Inner } impl Drop for Holder { fn drop(h: &mut Holder) { std::host::console(fn() { say(0) }) } } pub fn mk() -> Holder { Holder { item: Inner(5) } } pub fn done(i: Inner) -> i64 { 9 } }
 fn main() -> i64 { let h = a::mk(); let v = h.item; a::done(v) }
 #### expect
 error: 2:37: in `main`: `Holder` has `Drop`, so only the module that declares it can take a field out of one: what `drop` does would not be done. Borrow the field, or ask the module for it
@@ -7725,7 +7748,7 @@ error: 5:20: in `main`: `t` is not used on every path, but a `Ticket` has to be 
 #### case
 #### Conformance L35: terminal cleanup.
 effect Fail { fail(i64) -> ! }
-fn work() -> i64 / {Fail} { defer { say(1) }; fail(7); 0 }
+fn work() -> i64 / {Fail} { defer std::host::console(fn() { { say(1) } }); fail(7); 0 }
 fn main() -> i64 { handle work() { fail(code) => say(2); code } }
 #### expect
 1
@@ -7768,7 +7791,7 @@ inf
 0
 #### case
 #### `defer { .. }` runs the block on the way out.
-fn work() -> i64 { defer { say(1) }; 0 }
+fn work() -> i64 { defer std::host::console(fn() { { say(1) } }); 0 }
 fn main() -> i64 { work() }
 #### expect
 1
@@ -7992,7 +8015,7 @@ trait Emit { fn emit(Self) / {Out}; }
 impl Emit for i64 { fn emit(n: i64) / {Out} { out(n) } }
 fn main() -> i64 / {Out} { emit(3); 0 }
 #### expect
-error: `main` performs effects that nothing handles: {Out}
+error: in `main`: `main` performs effects that nothing handles: {Out}
 #### case
 effect Out { out(i64) }
 trait Emit { fn emit(Self); }
@@ -8076,7 +8099,7 @@ fn main() -> i64 / {Out} {
     feed(&mut l, 3); let heard = 0;
     t.0 * 100 + heard }
 #### expect
-error: `main` performs effects that nothing handles: {Out}
+error: in `main`: `main` performs effects that nothing handles: {Out}
 #### case
 effect Out { out(i64) }
 trait Sink {
@@ -8174,7 +8197,7 @@ fn main() -> i64 { let mut held = Some(Ticket(3)); defer { match(replace(&mut he
 #### case
 #### A callable that takes hold of a value with `Drop` and is let go uncalled destroys it.
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn main() -> i64 { let n = Noisy(1); let f = { eat(n) }; 0 }
 #### expect
@@ -8182,7 +8205,7 @@ fn main() -> i64 { let n = Noisy(1); let f = { eat(n) }; 0 }
 0
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn main() -> i64 { let n = Noisy(1); let f = { => eat(n) }; f() }
 #### expect
@@ -8190,7 +8213,7 @@ fn main() -> i64 { let n = Noisy(1); let f = { => eat(n) }; f() }
 5
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn run<F0>(f: F0) -> i64 where F0: Fn<(), Output = i64>, F0: Use<[0, 1]> { f() }
 fn main() -> i64 { let n = Noisy(1); run({ eat(n) }) }
@@ -8199,7 +8222,7 @@ fn main() -> i64 { let n = Noisy(1); run({ eat(n) }) }
 5
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn maybe<F0>(c: Bool, f: F0) -> i64 where F0: Fn<(), Output = i64>, F0: Use<[0, 1]> { if(c) { f() } else { 0 } }
 fn main() -> i64 { let n = Noisy(1); maybe(1 < 2, { eat(n) }) }
@@ -8208,7 +8231,7 @@ fn main() -> i64 { let n = Noisy(1); maybe(1 < 2, { eat(n) }) }
 5
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn later(n: Noisy) -> fn() -> i64 { { eat(n) } }
 fn main() -> i64 { let f = later(Noisy(1)); f() }
@@ -8217,7 +8240,7 @@ fn main() -> i64 { let f = later(Noisy(1)); f() }
 5
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn later(n: Noisy) -> fn() -> i64 { { eat(n) } }
 fn main() -> i64 { let f = later(Noisy(1)); 0 }
@@ -8227,7 +8250,7 @@ fn main() -> i64 { let f = later(Noisy(1)); 0 }
 #### case
 #### A callable kept by another is destroyed with it; one called on a path is given up on the others with `cancel`.
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn main() -> i64 { let n = Noisy(2); let inner = { => eat(n) }; let outer = { => inner() + 1 }; 0 }
 #### expect
@@ -8243,7 +8266,7 @@ fn main() -> i64 { say(pick(true)); pick(false) }
 error: 4:45: in `pick`: `f` holds a `Noisy`, which has a `drop` to run, and is not used on every path (a function it is given uses it only if it calls it or hands it on): where it is not used nothing would run the `drop`. Use it on every path, or give it up there with `cancel(f)`, which destroys what it holds
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn pick(c: Bool) -> i64 { let n = Noisy(8); let f = { => eat(n) }; if(c) { f() } else { cancel(f); 0 } }
 fn main() -> i64 { say(pick(true)); pick(false) }
@@ -8254,7 +8277,7 @@ fn main() -> i64 { say(pick(true)); pick(false) }
 0
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn take(n: Noisy, k: i64) -> i64 { k }
 fn main() -> i64 { let a = Noisy(1); let b = Noisy(2); let f = fn(k: i64) { take(a, k) + take(b, k) }; 9 }
 #### expect
@@ -8271,7 +8294,7 @@ fn main() -> i64 { let a = N(47); let f = { => eat(a) }; ignore(f) }
 error: 5:35: in `main`: `f` holds a `N`, which has a `drop` to run, and is not used on every path (a function it is given uses it only if it calls it or hands it on): where it is not used nothing would run the `drop`. Use it on every path, or give it up there with `cancel(f)`, which destroys what it holds
 #### case
 struct N(i64)
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: N) -> i64 { 0 }
 fn main() -> i64 { let a = N(42); let t = ({ eat(a) }, 5); t.1 }
 #### expect
@@ -8280,7 +8303,7 @@ fn main() -> i64 { let a = N(42); let t = ({ eat(a) }, 5); t.1 }
 #### case
 #### A resumption let go is given up too: the cleanups of the computation it suspended run.
 struct N(i64)
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn peek(n: &N) -> i64 { n.0 }
 effect E { e() -> i64 }
 fn work() -> i64 / {E} { let n = N(70); e() + peek(&n) }
@@ -8290,7 +8313,7 @@ fn main() -> i64 { handle work() { e(k) => let saved = k; 5 } }
 5
 #### case
 effect E { e() -> i64 }
-fn work() -> i64 / {E} { defer say(99); e() }
+fn work() -> i64 / {E} { defer std::host::console(fn() { say(99) }); e() }
 fn main() -> i64 { let mut held = None; let r = handle work() { e(k) => held = Some(k); 3 }; held = None; r }
 #### expect
 99
@@ -8298,7 +8321,7 @@ fn main() -> i64 { let mut held = None; let r = handle work() { e(k) => held = S
 #### case
 #### In a function generic in what a callable holds, the callable destroys it too.
 struct N(i64)
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn hold<T>(x: T) -> i64 { let f = { let _ = x; 1 }; 0 }
 fn main() -> i64 { hold(N(92)) }
 #### expect
@@ -8306,7 +8329,7 @@ fn main() -> i64 { hold(N(92)) }
 0
 #### case
 struct N(i64)
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn hold<T>(x: T, c: Bool) -> i64 { let f = { => let _ = x; 1 }; if(c) { f() } else { cancel(f); 0 } }
 fn main() -> i64 { say(hold(N(93), true)); hold(N(94), false) }
 #### expect
@@ -8326,7 +8349,7 @@ fn main() -> i64 { handle work() { e(k) => k(2) } }
 error: 5:38: in `work`: `f` is let go here, and giving it up destroys what it holds (a `drop` runs, or the cleanups of the computation it suspended); but it performs operations, and it can be given up only where they could be performed, which is not where it is let go. Call it, or give it up before with `cancel(f)`
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 effect E { e() -> i64 }
 fn work() -> i64 / {E} { let n = Noisy(7); let f = { => e() + eat(n) }; cancel(f); 1 }
@@ -8337,7 +8360,7 @@ fn main() -> i64 { handle work() { e(k) => k(2) } }
 #### case
 #### A clause that binds by reference and is chosen by looking at a copy of what the reference points to destroys nothing of the copy.
 struct File(i64)
-impl Drop for File { fn drop(f: &mut File) { say(f.0) } }
+impl Drop for File { fn drop(f: &mut File) { std::host::console(fn() { say(f.0) }) } }
 fn main() -> i64 { let mut x = Some(File(4)); let k = match(&x) { &Some(f) => f.0, &None => 0 }; k }
 #### expect
 4
@@ -8345,7 +8368,7 @@ fn main() -> i64 { let mut x = Some(File(4)); let k = match(&x) { &Some(f) => f.
 #### case
 #### A value with `Drop` that a path does not use is kept in a variable, which destroys it where it was not used.
 struct N(i64)
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn choose<T>(c: Bool, a: T, b: T) -> T { if(c) { a } else { b } }
 fn main() -> i64 { let x = choose(true, N(124), N(125)); 0 }
 #### expect
@@ -8354,7 +8377,7 @@ fn main() -> i64 { let x = choose(true, N(124), N(125)); 0 }
 0
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn f(n: Noisy, c: Bool) -> i64 { if(c) { eat(n) } else { 7 } }
 fn main() -> i64 { say(f(Noisy(1), true)); f(Noisy(2), false) }
@@ -8365,7 +8388,7 @@ fn main() -> i64 { say(f(Noisy(1), true)); f(Noisy(2), false) }
 7
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn main() -> i64 { let (a, k) = (Noisy(3), 4); if(k > 9) { eat(a) } else { k } }
 #### expect
@@ -8373,7 +8396,7 @@ fn main() -> i64 { let (a, k) = (Noisy(3), 4); if(k > 9) { eat(a) } else { k } }
 4
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn main() -> i64 { let n = Noisy(1); if(2 < 1) { eat(n) } else { 7 } }
 #### expect
@@ -8381,7 +8404,7 @@ fn main() -> i64 { let n = Noisy(1); if(2 < 1) { eat(n) } else { 7 } }
 7
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 use core::value::{discard};
 fn main() -> i64 { let n = Noisy(1); if(2 < 1) { eat(n) } else { discard(n); 7 } }
@@ -8390,7 +8413,7 @@ fn main() -> i64 { let n = Noisy(1); if(2 < 1) { eat(n) } else { discard(n); 7 }
 7
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn main() -> i64 { let n = Noisy(1); match(Some(3)) { Some(v) => v, None => eat(n) } }
 #### expect
@@ -8398,7 +8421,7 @@ fn main() -> i64 { let n = Noisy(1); match(Some(3)) { Some(v) => v, None => eat(
 3
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn main() -> i64 { let n = Noisy(1); 3 }
 #### expect
@@ -8406,7 +8429,7 @@ fn main() -> i64 { let n = Noisy(1); 3 }
 3
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn main() -> i64 { let n = Noisy(1); @out { if(1 < 2) { @out(0) } else { () }; eat(n) } }
 #### expect
@@ -8415,7 +8438,7 @@ fn main() -> i64 { let n = Noisy(1); @out { if(1 < 2) { @out(0) } else { () }; e
 #### case
 #### A value with `Drop` is not copied: read out of a variable, used twice, or given away twice.
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn main() -> i64 { let mut n = Noisy(1); eat(n) }
 #### expect
@@ -8430,7 +8453,7 @@ fn main() -> i64 { let n = Noisy(1); eat(n) + eat(n) }
 error: 4:20: in `main`: `n` is used more than once, but a `Noisy` has a `drop`, which would then run once for each
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn main() -> i64 { let mut n = Some(Noisy(1)); match(replace(&mut n, None)) { Some(x) => eat(x), None => 0 } }
 #### expect
@@ -8439,7 +8462,7 @@ fn main() -> i64 { let mut n = Some(Noisy(1)); match(replace(&mut n, None)) { So
 #### case
 #### `let _ = value;` lets the value go, running its `drop`.
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn main() -> i64 { let _ = Noisy(1); 0 }
 #### expect
@@ -8448,7 +8471,7 @@ fn main() -> i64 { let _ = Noisy(1); 0 }
 #### case
 #### A value that is borrowed and then given away: the variable it is kept in is never changed, so it gives the value away where it is used.
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
 fn main() -> i64 { let n = Noisy(1); let a = peek(&n); a + eat(n) }
@@ -8465,7 +8488,7 @@ fn main() -> i64 { let t = Ticket(4); let a = peek(&t); a + redeem(t) }
 5
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
 fn main() -> i64 { let n = Noisy(1); peek(&n) + eat(n) }
@@ -8499,7 +8522,7 @@ fn main() -> i64 { let n = Noisy(1); let a = peek(&n); eat(n) + eat(n) + a }
 error: 5:20: in `main`: `n` is used more than once, but a `Noisy` has a `drop`, which would then run once for each
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
 fn main() -> i64 { let n = Noisy(1); let a = peek(&n); if(a > 0) { eat(n) } else { 0 } }
@@ -8519,9 +8542,9 @@ struct Noisy(i64);
 impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
-fn main() -> i64 { let n = Noisy(1); defer { say(peek(&n)); } eat(n) }
+fn main() -> i64 { let n = Noisy(1); defer std::host::console(fn() { say(peek(&n)); }); eat(n) }
 #### expect
-error: 5:63: in `main`: `n` is borrowed after its value is given away, but a `Noisy` has a `drop`, which would then run once for each
+error: 5:89: in `main`: `n` is borrowed after its value is given away, but a `Noisy` has a `drop`, which would then run once for each
 #### case
 fn main() -> i64 { let mut a = 3; let b = a; let r = &a; b + *r + a }
 #### expect
@@ -8529,7 +8552,7 @@ fn main() -> i64 { let mut a = 3; let b = a; let r = &a; b + *r + a }
 #### case
 #### A callable may be what gives a variable's value away: a cleanup, the arms of a choice, a block that is called. It is then used once.
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
 fn main() -> i64 { let n = Noisy(1); defer { eat(n); } peek(&n) }
@@ -8538,7 +8561,7 @@ fn main() -> i64 { let n = Noisy(1); defer { eat(n); } peek(&n) }
 1
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
 fn main() -> i64 { let n = Noisy(1); let a = peek(&n); if(a > 0) { eat(n) } else { eat(n) + 1 } }
@@ -8547,7 +8570,7 @@ fn main() -> i64 { let n = Noisy(1); let a = peek(&n); if(a > 0) { eat(n) } else
 5
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
 fn main() -> i64 { let n = Noisy(1); let a = peek(&n); match(Some(a)) { Some(v) => eat(n) + v, None => eat(n) } }
@@ -8556,7 +8579,7 @@ fn main() -> i64 { let n = Noisy(1); let a = peek(&n); match(Some(a)) { Some(v) 
 6
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
 fn main() -> i64 { let n = Noisy(1); let a = peek(&n); let f = { => eat(n) }; f() + a }
@@ -8573,7 +8596,7 @@ fn main() -> i64 { let t = Ticket(3); defer { redeem(t); } peek(&t) }
 1
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
 fn f(n: Noisy) -> i64 { let a = peek(&n); a + eat(n) }
@@ -8583,17 +8606,17 @@ fn main() -> i64 { f(Noisy(2)) }
 7
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
-fn main() -> i64 { let n = Noisy(1); defer { say(peek(&n)); eat(n); } peek(&n) + 10 }
+fn main() -> i64 { let n = Noisy(1); defer std::host::console(fn() { say(peek(&n)); eat(n); }); peek(&n) + 10 }
 #### expect
 1
 1
 11
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
 fn main() -> i64 { let n = Noisy(1); let a = peek(&n); let f = { eat(n) }; a }
@@ -8652,7 +8675,7 @@ fn main() -> i64 { let n = Noisy(1); let a = peek(&n); let mut i = 0; while({ i 
 error: 5:71: in `main`: `while` may use what it is given more than once, but a `Noisy` has a `drop`, which would then run once for each
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
 struct Job { run: fn() -> i64 }
@@ -8663,7 +8686,7 @@ fn main() -> i64 { let n = Noisy(1); let a = peek(&n); let j = Job { run: { eat(
 #### case
 #### A variable may give its value away on some paths: its cleanup asks whether it did, and destroys the value where it did not.
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
 fn main() -> i64 { let mut n = Noisy(1); if(2 < 1) { eat(n) } else { 7 } }
@@ -8672,7 +8695,7 @@ fn main() -> i64 { let mut n = Noisy(1); if(2 < 1) { eat(n) } else { 7 } }
 7
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
 fn main() -> i64 { let mut n = Noisy(1); if(1 < 2) { eat(n) } else { 7 } }
@@ -8681,7 +8704,7 @@ fn main() -> i64 { let mut n = Noisy(1); if(1 < 2) { eat(n) } else { 7 } }
 5
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn main() -> i64 { let mut n = Noisy(1); @out { if(1 < 2) { @out(0) } else { () }; eat(n) } }
 #### expect
@@ -8689,7 +8712,7 @@ fn main() -> i64 { let mut n = Noisy(1); @out { if(1 < 2) { @out(0) } else { () 
 0
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
 fn main() -> i64 { let mut n = Noisy(3); match(Some(2)) { Some(v) => v, None => eat(n) } }
@@ -8698,7 +8721,7 @@ fn main() -> i64 { let mut n = Noisy(3); match(Some(2)) { Some(v) => v, None => 
 2
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
 fn main() -> i64 { let n = Noisy(1); let a = peek(&n); if(a > 5) { eat(n) } else { a } }
@@ -8707,7 +8730,7 @@ fn main() -> i64 { let n = Noisy(1); let a = peek(&n); if(a > 5) { eat(n) } else
 1
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
 fn main() -> i64 { let n = Noisy(1); if(2 < 1) { eat(n) } else { 7 } }
@@ -8716,7 +8739,7 @@ fn main() -> i64 { let n = Noisy(1); if(2 < 1) { eat(n) } else { 7 } }
 7
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn maybe<F0>(c: Bool, f: F0) -> i64 where F0: Fn<(), Output = i64>, F0: Use<[0, 1]> { if(c) { f() } else { 0 } }
 fn main() -> i64 { let mut n = Noisy(1); maybe(2 < 1, { eat(n) }) }
@@ -8732,7 +8755,7 @@ error: 2:84: in `main`: reading the variable `kept` copies its value (`replace` 
 #### case
 #### Each value is destroyed once, whichever way: in a function generic in its type, in nested blocks, inside a struct, or beside another.
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn sink<T>(x: T) { () }
 fn f<T>(x: T, c: Bool) -> i64 { let mut held = x; if(c) { sink(held) } else { () }; 0 }
@@ -8743,7 +8766,7 @@ fn main() -> i64 { f(Noisy(1), true) + f(Noisy(2), false) }
 0
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn main() -> i64 { let mut n = Noisy(1); let r = { let mut m = Noisy(2); if(1 < 2) { eat(m) } else { 0 } }(); if(r > 9) { eat(n) } else { r } }
 #### expect
@@ -8752,7 +8775,7 @@ fn main() -> i64 { let mut n = Noisy(1); let r = { let mut m = Noisy(2); if(1 < 
 5
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 struct Pair(Noisy, i64);
 fn take(p: Pair) -> i64 { match(p) { Pair(n, v) => eat(n) + v } }
@@ -8762,7 +8785,7 @@ fn main() -> i64 { let mut p = Pair(Noisy(1), 2); if(2 < 1) { take(p) } else { 0
 0
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn main() -> i64 { let mut a = Noisy(1); let mut b = Noisy(2); if(1 < 2) { eat(a) } else { eat(b) } }
 #### expect
@@ -8772,7 +8795,7 @@ fn main() -> i64 { let mut a = Noisy(1); let mut b = Noisy(2); if(1 < 2) { eat(a
 #### case
 #### A callable that holds a variable's value need not be called: the variable destroys what the callable did not use.
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn main() -> i64 { let mut n = Noisy(1); let f = { eat(n) }; 3 }
 #### expect
@@ -8780,7 +8803,7 @@ fn main() -> i64 { let mut n = Noisy(1); let f = { eat(n) }; 3 }
 3
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn maybe<F0>(c: Bool, f: F0) -> i64 where F0: Fn<(), Output = i64>, F0: Use<[0, 1]> { if(c) { f() } else { 0 } }
 fn main() -> i64 { let mut n = Noisy(1); maybe(1 < 2, { eat(n) }) }
@@ -8826,22 +8849,314 @@ fn main() -> i64 { say_debug(collect(&mut take(iterate(generator({ count_from(10
 [10, 11, 12, 13]
 0
 #### case
-#### A generator given up with `close_generator` runs its cleanups.
+#### A generator let go after one yield is cancelled (10.6): its cleanups
+#### run, and the `drop` of a value it held.
 use std::generator::*;
-fn noisy() -> i64 / {Yield<i64, ()>} { defer { say(77); } yield(1); yield(2); 0 }
+struct Noisy(i64);
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
+fn noisy() -> i64 / {Yield<i64, ()>} { let n = Noisy(7); defer std::host::console(fn() { say(77); }); yield(1); yield(2); 0 }
 fn main() -> i64 {
-    let g = generator({ noisy() });
-    match(resume(g, ())) {
-        Yielded { value, rest } => close_generator(rest); value,
+    match(resume(generator({ noisy() }), ())) {
+        Yielded { value, rest } => value,
         Complete(_) => 0
     } }
 #### expect
 77
+7
 1
+#### case
+#### A `Coroutine` in a struct, and in a `Vec`, is cancelled when what holds it
+#### is destroyed.
+use std::generator::*;
+use std::vec::{Vec};
+struct Noisy(i64);
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
+fn noisy(i: i64) -> i64 / {Yield<i64, ()>} { let n = Noisy(i); yield(1); yield(2); 0 }
+fn started(i: i64) -> Coroutine<i64, (), i64, {}> {
+    match(resume(generator({ noisy(i) }), ())) { Yielded { value, rest } => rest, Complete(_) => generator({ noisy(0 - 1) }) }
+}
+struct Holder { g: Coroutine<i64, (), i64, {}>, tag: i64 }
+fn main() -> i64 {
+    { let h = Holder { g: started(1), tag: 10 }; say(h.tag); };
+    { let mut v: Vec<Coroutine<i64, (), i64, {}>> = Vec::new(); v.push(started(2)); v.push(started(3)); say(v.len()); };
+    { let mut v: Vec<Holder> = Vec::new(); v.push(Holder { g: started(4), tag: 3 }); say(v.len()); };
+    0 }
+#### expect
+10
+1
+2
+3
+2
+1
+4
+0
+#### case
+#### A resumption kept in a value, and in a `Vec`, is cancelled when that is
+#### destroyed.
+use std::vec::{Vec};
+struct Noisy(i64);
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
+effect Pause { pause() -> () }
+enum Got { Done(i64), Paused(fn(()) -> Got) }
+impl Use<[0, 1]> for Got {}
+fn work(i: i64) -> i64 / {Pause} { let n = Noisy(i); pause(); 1 }
+fn start(i: i64) -> Got { handle work(i) { x => Done(x), pause(k) => Paused(k) } }
+fn main() -> i64 {
+    let a = start(1);
+    let mut v: Vec<Got> = Vec::new();
+    v.push(start(2));
+    v.push(start(3));
+    say(v.len());
+    0 }
+#### expect
+2
+3
+2
+1
+0
+#### case
+#### An arm that lets its resumption go cancels it: one that does not name it,
+#### and one that leaves through a label before it uses it.
+struct Noisy(i64);
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
+effect Ask { ask() -> i64 }
+fn work(i: i64) -> i64 / {Ask} { let n = Noisy(i); ask() + 1 }
+fn unnamed() -> i64 { handle work(1) { x => x, ask(_) => 10 } }
+fn kept(c: Bool) -> i64 { @kept { handle work(2) { x => x, ask(k) => { if(c) { @kept(20) }; k(1) } } } }
+fn chosen(c: Bool) -> i64 { @chosen { handle work(3) { x => x, ask(k) => if(c) { @chosen(30) } else { k(1) } } } }
+fn main() -> i64 { say(unnamed()); say(kept(true)); say(kept(false)); say(chosen(true)); 0 }
+#### expect
+1
+10
+2
+20
+2
+2
+3
+30
+0
+#### case
+#### A generator is cancelled wherever it is let go: on a path that leaves
+#### through a label or an operation not resumed, overwritten, given to a
+#### function that does not use it, generic or not.
+use std::generator::*;
+struct Noisy(i64);
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
+effect Fail { fail(i64) -> ! }
+fn noisy(i: i64) -> i64 / {Yield<i64, ()>} { let n = Noisy(i); yield(1); yield(2); 0 }
+fn started(i: i64) -> Coroutine<i64, (), i64, {}> {
+    match(resume(generator({ noisy(i) }), ())) { Yielded { value, rest } => rest, Complete(_) => generator({ noisy(0 - 1) }) }
+}
+fn eat(g: Coroutine<i64, (), i64, {}>) -> i64 { match(resume(g, ())) { Yielded { value, rest } => value + 100, Complete(_) => 0 } }
+fn ignore(g: Coroutine<i64, (), i64, {}>) -> i64 { 0 }
+fn forget<T>(x: T) -> i64 where T: Use<[0, 1]> { 0 }
+fn left(x: i64) -> i64 { let g = started(1); if(x == 1) { @left(10) }; eat(g) }
+fn failed(x: i64) -> i64 / {Fail} { let g = started(2); if(x == 1) { fail(20) }; eat(g) }
+fn main() -> i64 {
+    say(left(1));
+    say(handle failed(1) { fail(e) => e });
+    let mut g = started(3);
+    g = started(4);
+    say(ignore(started(5)));
+    say(forget(Some(started(6))));
+    0 }
+#### expect
+1
+10
+2
+20
+3
+5
+0
+6
+0
+4
+0
+#### case
+#### A generator whose computation performs what may not come back is not
+#### let go where that is not handled: cancelling it could run it on there
+#### (a cleanup of it that jumps to a label inside it).
+use std::generator::*;
+effect Boom { boom() -> i64 }
+fn body() -> i64 / {Yield<i64, ()>, Boom} { yield(1); boom() }
+fn main() -> i64 {
+    let g = handle (match(resume(generator({ body() }), ())) { Yielded { value, rest } => rest, Complete(_) => generator({ body() }) }) { boom(k) => k(5) };
+    0 }
+#### expect
+error: 5:5: in `main`: `g` is let go here, and giving it up cancels the computation a resumption in it suspended (its cleanups and `drop`s run); but that computation performs `Boom`, and it can be given up only where that could be performed, which is not where it is let go. Resume it to its end, or give it up before where `Boom` is handled (`close_generator`, `cancel`)
+#### case
+#### `close_generator` gives a generator up where what it performs is handled:
+#### here a cleanup jumps to a label inside it, and it runs on to `boom`.
+use std::generator::*;
+struct Noisy(i64);
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
+effect Boom { boom() -> i64 }
+fn body() -> i64 / {Yield<i64, ()>, Boom, Console} { let n = Noisy(3); @l { defer @l(()); yield(1); () }; say(boom()); 0 }
+fn first() -> i64 / {Boom, Console} {
+    match(resume(generator({ body() }), ())) {
+        Yielded { value, rest } => close_generator(rest); value,
+        Complete(_) => 0
+    }
+}
+fn main() -> i64 { handle first() { boom(k) => k(5) } }
+#### expect
+5
+3
+1
+#### case
+#### A resumption of an operation declared `[1, 1]` still cannot be let go.
+use std::generator::*;
+fn body() -> i64 / {YieldOnce<i64, ()>} { yield_once(1); 0 }
+fn main() -> i64 { handle body() { x => x, yield_once(v, k) => v } }
+#### expect
+error: 3:20: in `main`: `k` is not used on every path, but a resumption of an operation declared `[1, 1]` has to be used
+#### case
+#### A generator's computation borrows nothing (`F: 'static`): a `Coroutine`'s type says
+#### nothing of what it holds. One that reads a mutable variable assigned after is refused;
+#### its value copied first is what it yields.
+use std::generator::*;
+fn main() -> i64 {
+    let mut x = 1;
+    let g = generator({ yield(x); 0 });
+    x = 2;
+    match(resume(g, ())) { Yielded { value, rest } => close_generator(rest); value, Complete(_) => 0 }
+}
+#### expect
+error: 4:5: in `main`: `F: 'static` says it borrows nothing, as a thread's does, which runs after the block a borrow would be of may have ended: give it what it uses (`let m = mine;` in its block)
+#### case
+use std::generator::*;
+fn main() -> i64 {
+    let mut x = 1;
+    let y = x;
+    let g = generator({ yield(y); 0 });
+    x = 2;
+    match(resume(g, ())) { Yielded { value, rest } => close_generator(rest); value * 10 + x, Complete(_) => 0 }
+}
+#### expect
+12
+#### case
+#### A generator that would hold a borrow across a yield while the vector is replaced.
+use std::generator::*;
+fn mine(v: &Vec<i64>) -> i64 / {Yield<i64, ()>} { yield(v[0]); 0 }
+fn main() -> i64 {
+    let mut v = Vec::from_array([1, 2, 3]);
+    let g = generator({ mine(&v) });
+    v = Vec::from_array([7]);
+    match(resume(g, ())) { Yielded { value, rest } => close_generator(rest); value, Complete(_) => 0 }
+}
+#### expect
+error: 5:5: in `main`: `F: 'static` says it borrows nothing, as a thread's does, which runs after the block a borrow would be of may have ended: give it what it uses (`let m = mine;` in its block)
+#### case
+#### A callable a function is given and keeps in a declared type's `fn` field: the
+#### type says nothing of what it borrows, so the function says it borrows nothing.
+struct Later(fn() -> i64)
+fn later(f: fn() -> i64) -> Later { Later(f) }
+fn make() -> Later { let mut x = 1; later({ => x }) }
+fn main() -> i64 { match(make()) { Later(f) => f() } }
+#### expect
+error: in `later`: `f` is kept in a field of `Later` written `fn(..)`, which says nothing of what the callable there borrows or which mutable variables it uses, so the caller would not see them held once the call is done: say it borrows nothing (`F: Fn<..>, F: 'static`), or give `Later` a type parameter for the field
+#### case
+struct Later(fn() -> i64)
+fn later<F>(f: F) -> Later where F: Fn<(), Output = i64>, F: 'static { Later(f) }
+fn main() -> i64 {
+    let mut x = 1;
+    let y = x;
+    let l = later({ => y * 10 });
+    x = 2;
+    match(l) { Later(f) => f() + x }
+}
+#### expect
+12
+#### case
+struct Later(fn() -> i64)
+fn later<F>(f: F) -> Later where F: Fn<(), Output = i64>, F: 'static { Later(f) }
+fn main() -> i64 {
+    let mut x = 1;
+    let l = later({ => x * 10 });
+    x = 2;
+    match(l) { Later(f) => f() + x }
+}
+#### expect
+error: 5:5: in `main`: `F: 'static` says it borrows nothing, as a thread's does, which runs after the block a borrow would be of may have ended: give it what it uses (`let m = mine;` in its block)
+#### case
+#### `map`'s iterator holds its function as a type parameter, `Map<I, F>`: what the
+#### function borrows the iterator holds, until it is done with.
+use core::iter::{Iterator, range, map, collect};
+fn main() -> i64 {
+    let mut v = Vec::from_array([1, 2, 3]);
+    let r = &v;
+    let mut m = map(range(0, 3), { (i) => r[i as usize] });
+    v = Vec::from_array([9]);
+    say_debug(collect(&mut m));
+    0
+}
+#### expect
+error: 6:5: in `main`: `v` is assigned while `m` holds a reference to it
+#### case
+use core::iter::{Iterator, range, map, fold};
+fn main() -> i64 {
+    let mut v = Vec::from_array([1, 2, 3]);
+    let r = &v;
+    let total = fold(&mut map(range(0, 3), { (i) => r[i as usize] }), 0, { (a, x) => a + x });
+    v = Vec::from_array([9]);
+    total + v[0]
+}
+#### expect
+15
+#### case
+use core::iter::{Iterator, range, map, collect};
+fn main() -> i64 {
+    let v = Vec::from_array([1, 2, 3]);
+    let mut m = map(range(0, 3), { (i) => v[i as usize] * 10 });
+    say_debug(collect(&mut m));
+    0
+}
+#### expect
+[10, 20, 30]
+0
+#### case
+#### A callable over a mutable variable uses it as it is when the callable runs.
+fn main() -> i64 {
+    let mut x = 1;
+    let f = { => x * 10 };
+    let a = f();
+    x = 2;
+    a + f() + x
+}
+#### expect
+32
+#### case
+#### A dot call borrows its receiver as the function takes it, also of a variable whose
+#### fields are assigned and borrowed (`m.run(&program)`, not `Machine::run(&mut m, ..)`).
+struct Program { code: Vec<i64>, start: usize }
+struct Machine { stack: Vec<i64>, steps: i64 }
+impl Machine {
+    fn run(m: &mut Machine, p: &Program) {
+        let mut pc = p.start;
+        while({ pc < p.code.len() }) { m.stack.push(p.code[pc]); m.steps = m.steps + 1; pc = pc + 1 }
+    }
+    fn depth(m: &Machine) -> usize { m.stack.len() }
+}
+fn main() -> i64 {
+    let program = Program { code: Vec::from_array([5, 6, 7]), start: 1 };
+    let mut m = Machine { stack: Vec::new(), steps: 0 };
+    m.run(&program);
+    m.steps = m.steps * 10;
+    let top = &mut m.stack;
+    top.push(1);
+    say(m.depth());
+    let mut i = 0;
+    let mut sum = 0;
+    while({ i < m.stack.len() }) { sum = sum + m.stack[i]; i = i + 1 };
+    sum + m.steps
+}
+#### expect
+3
+34
 #### case
 #### What a clause does not use is destroyed before a `tail` call, which could not be written there.
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn go(n: Noisy, i: i64) -> i64 { if(i == 0) { 0 } else { tail go(Noisy(i), i - 1) } }
 fn main() -> i64 { go(Noisy(9), 2) }
@@ -8853,7 +9168,7 @@ fn main() -> i64 { go(Noisy(9), 2) }
 #### case
 use std::vec::{Vec};
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn count(xs: &mut Vec<Noisy>, n: i64) -> i64 { match(xs.pop()) { Some(x) => tail count(xs, n + 1), None => n } }
 fn main() -> i64 { let mut v = Vec::from_array([Noisy(1), Noisy(2)]); count(&mut v, 0) }
@@ -8863,7 +9178,7 @@ fn main() -> i64 { let mut v = Vec::from_array([Noisy(1), Noisy(2)]); count(&mut
 2
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn f(i: i64) -> i64 { let n = Noisy(i); if(i == 0) { 0 } else { tail f(i - 1) } }
 fn main() -> i64 { f(2) }
@@ -8874,9 +9189,9 @@ fn main() -> i64 { f(2) }
 0
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 fn eat(n: Noisy) -> i64 { 5 }
-fn f(a: Noisy, b: Noisy) -> i64 { say(100); 0 }
+fn f(a: Noisy, b: Noisy) -> i64 / Console { say(100); 0 }
 fn main() -> i64 { f(Noisy(1), Noisy(2)) }
 #### expect
 100
@@ -9109,7 +9424,7 @@ fn main() -> i64 / {std::host::Console} {
     write_str(&mut from, "0123456789");
     let mut to = Stdout; match(copy(&mut from, &mut to, 0)) { Ok(n) => n, Err(_) => 0 - 1 } }
 #### expect
-error: `main` performs effects that nothing handles: {std::host::Console}
+012345678910
 #### case
 use std::stream::{Read, Write, MemoryCursor, read, write, write_str, read_to_end};
 use std::host::{IoError};
@@ -9182,7 +9497,7 @@ fn two() -> i64 / {B} { b() }
 fn both<x: EffectRow, y: EffectRow>(f: fn() -> i64 / x, g: fn() -> i64 / y) -> i64 / { | x, y } { f() + g() }
 fn main() -> i64 / {B} { handle both(one, two) { a(k) => k(1) } }
 #### expect
-error: `main` performs effects that nothing handles: {B}
+error: in `main`: `main` performs effects that nothing handles: {B}
 #### case
 fn f<e: EffectRow>(g: fn() -> i64 / e) -> i64 / {} { g() }
 fn main() -> i64 { f({ 1 }) }
@@ -9201,7 +9516,7 @@ use std::host::{run_host};
 fn quiet<R: Read>(r: &mut R) -> i64 / {} { match(read(r, 1)) { Ok(got) => len(got) as i64, Err(_) => 0 } }
 fn main() -> i64 { run_host({ let mut c = Stdin; quiet(&mut c) }) }
 #### expect
-error: 4:50: in `main`: `quiet` cannot be called here: effect `std::host::Console` is not handled here
+error: 4:50: in `main`: `quiet` cannot be called here: effect `Console` is not handled here
 #### case
 use std::stream::{MemoryCursor, Stdout, write_str, copy_stream};
 use std::host::{run_host};
@@ -9213,13 +9528,13 @@ fn main() -> usize / {std::host::Console} {
     let mut again = MemoryCursor::new(MemoryCursor::into_inner(to));
     let mut out = Stdout; match(copy_stream(&mut again, &mut out, 100)) { Ok(n) => a * 100 + n, Err(_) => 0 - 1 } }
 #### expect
-error: `main` performs effects that nothing handles: {std::host::Console}
+copied606
 #### case
 #### Bytes read and written a number at a time (library 23).
 use std::vec::{Vec};
 use std::bytes::{ByteBuf, ByteReader, hex_encode, hex_decode};
 
-fn check(ok: Bool, n: i64) -> i64 { if(ok) { 0 } else { say(n); 1 } }
+fn check(ok: Bool, n: i64) -> i64 / Console { if(ok) { 0 } else { say(n); 1 } }
 fn main() -> i64 {
     let mut b = ByteBuf::new();
     ByteBuf::push(&mut b, 7u8);
@@ -9265,7 +9580,6 @@ fn main() -> i64 {
     say(match(ByteReader::read_str(&mut t, 2)) { Ok(s) => s, Err(_) => "?" });
     bad
 }
-
 #### expect
 07010201020304ac02ffffffffffffffff00000000000000ffff
 24
@@ -9715,9 +10029,9 @@ error: 8:76: in `main`: `g` is used more than once, but a value that holds a res
 #### case
 #### The same for a value with a `drop`: it runs once, where the value went, or when the block ends if it went nowhere.
 struct Noisy { id: i64, hits: i64 }
-impl Drop for Noisy { fn drop(p: &mut Noisy) { say(p.id * 100 + p.hits) } }
+impl Drop for Noisy { fn drop(p: &mut Noisy) { std::host::console(fn() { say(p.id * 100 + p.hits) }) } }
 fn poke(n: &mut Noisy) { n.hits = n.hits + 1; }
-fn eat(n: Noisy) -> i64 { say(0 - n.id); 7 }
+fn eat(n: Noisy) -> i64 / Console { say(0 - n.id); 7 }
 fn main() -> i64 { let mut f = Noisy { id: 1, hits: 0 }; poke(&mut f); poke(&mut f); let r = eat(f); say(55); r }
 #### expect
 -1
@@ -9726,10 +10040,10 @@ fn main() -> i64 { let mut f = Noisy { id: 1, hits: 0 }; poke(&mut f); poke(&mut
 7
 #### case
 struct Noisy { id: i64, hits: i64 }
-impl Drop for Noisy { fn drop(p: &mut Noisy) { say(p.id * 100 + p.hits) } }
+impl Drop for Noisy { fn drop(p: &mut Noisy) { std::host::console(fn() { say(p.id * 100 + p.hits) }) } }
 fn poke(n: &mut Noisy) { n.hits = n.hits + 1; }
-fn eat(n: Noisy) -> i64 { say(0 - n.id); 7 }
-fn run(c: Bool) -> i64 { let mut f = Noisy { id: 2, hits: 0 }; poke(&mut f); let r = if(c) { eat(f) } else { 0 }; say(55); r }
+fn eat(n: Noisy) -> i64 / Console { say(0 - n.id); 7 }
+fn run(c: Bool) -> i64 / Console { let mut f = Noisy { id: 2, hits: 0 }; poke(&mut f); let r = if(c) { eat(f) } else { 0 }; say(55); r }
 fn main() -> i64 { run(true) + run(false) }
 #### expect
 -2
@@ -9740,9 +10054,9 @@ fn main() -> i64 { run(true) + run(false) }
 7
 #### case
 struct Noisy { id: i64, hits: i64 }
-impl Drop for Noisy { fn drop(p: &mut Noisy) { say(p.id * 100 + p.hits) } }
+impl Drop for Noisy { fn drop(p: &mut Noisy) { std::host::console(fn() { say(p.id * 100 + p.hits) }) } }
 fn poke(n: &mut Noisy) { n.hits = n.hits + 1; }
-fn eat(n: Noisy) -> i64 { say(0 - n.id); 7 }
+fn eat(n: Noisy) -> i64 / Console { say(0 - n.id); 7 }
 fn main() -> i64 { let mut f = Noisy { id: 3, hits: 0 }; f = Noisy { id: 4, hits: 9 }; poke(&mut f); let r = eat(f); say(55); r }
 #### expect
 300
@@ -9752,10 +10066,10 @@ fn main() -> i64 { let mut f = Noisy { id: 3, hits: 0 }; f = Noisy { id: 4, hits
 7
 #### case
 struct Noisy { id: i64, hits: i64 }
-impl Drop for Noisy { fn drop(p: &mut Noisy) { say(p.id * 100 + p.hits) } }
+impl Drop for Noisy { fn drop(p: &mut Noisy) { std::host::console(fn() { say(p.id * 100 + p.hits) }) } }
 fn poke(n: &mut Noisy) { n.hits = n.hits + 1; }
-fn eat(n: Noisy) -> i64 { say(0 - n.id); 7 }
-fn run(c: Bool) -> i64 { let mut f = Noisy { id: 5, hits: 0 }; poke(&mut f); let h = f.hits; let r = if(c) { eat(f) } else { h }; say(55); r }
+fn eat(n: Noisy) -> i64 / Console { say(0 - n.id); 7 }
+fn run(c: Bool) -> i64 / Console { let mut f = Noisy { id: 5, hits: 0 }; poke(&mut f); let h = f.hits; let r = if(c) { eat(f) } else { h }; say(55); r }
 fn main() -> i64 { run(true) * 10 + run(false) }
 #### expect
 -5
@@ -9766,9 +10080,9 @@ fn main() -> i64 { run(true) * 10 + run(false) }
 71
 #### case
 struct Noisy { id: i64, hits: i64 }
-impl Drop for Noisy { fn drop(p: &mut Noisy) { say(p.id * 100 + p.hits) } }
+impl Drop for Noisy { fn drop(p: &mut Noisy) { std::host::console(fn() { say(p.id * 100 + p.hits) }) } }
 fn poke(n: &mut Noisy) { n.hits = n.hits + 1; }
-fn eat(n: Noisy) -> i64 { say(0 - n.id); 7 }
+fn eat(n: Noisy) -> i64 / Console { say(0 - n.id); 7 }
 fn main() -> i64 { let mut f = Noisy { id: 6, hits: 0 }; poke(&mut f); say(55); f.hits }
 #### expect
 55
@@ -10158,7 +10472,7 @@ fn digit<'a>(c: &mut Cursor<'a, char>) -> ParseStep<i64, &'static str> {
     }
 }
 fn stuck<'a>(c: &mut Cursor<'a, char>) -> ParseStep<i64, &'static str> { ParseStep::Matched(0) }
-fn run(text: &str, limit: i64) -> i64 {
+fn run(text: &str, limit: i64) -> i64 / Console {
     let input = std::vec::collect(&mut text.chars());
     let mut c = Cursor::new(std::vec::Vec::as_slice(&input));
     match(many(&mut c, limit as usize, digit)) {
@@ -10179,7 +10493,6 @@ fn main() -> i64 {
     say(match(attempt(&mut c, digit)) { ParseStep::NoMatch => Cursor::position(&c) as i64, _ => 0 - 1 });
     0
 }
-
 #### expect
 [1, 2, 3]
 3
@@ -10547,7 +10860,7 @@ error: 6:56: in `main`: `twice` may use what it is given more than once, but a v
 #### case
 #### A part never read is destroyed when the name's block is left; where there is no such place, a `drop` that would not run is refused.
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 struct Pair { a: Noisy, b: Noisy }
 fn first(p: Pair) -> Noisy { p.a }
 fn main() -> i64 { let n = first(Pair { a: Noisy(1), b: Noisy(2) }); say(55); 0 }
@@ -10558,7 +10871,7 @@ fn main() -> i64 { let n = first(Pair { a: Noisy(1), b: Noisy(2) }); say(55); 0 
 0
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 struct Pair { a: Noisy, b: Noisy }
 fn eat(n: Noisy) -> i64 { 7 }
 fn make() -> Pair { Pair { a: Noisy(1), b: Noisy(2) } }
@@ -10570,7 +10883,7 @@ fn main() -> i64 { let p = make(); let n = eat(p.a); say(55); n }
 7
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 struct Pair { a: Noisy, b: Noisy }
 fn eat(n: Noisy) -> i64 { 7 }
 fn make() -> Pair { Pair { a: Noisy(1), b: Noisy(2) } }
@@ -10591,7 +10904,7 @@ fn main() -> i64 { let n = eat(make().a); say(55); n }
 error: 6:20: in `main`: taking one field of a value lets go of the rest, and here nothing would run the `drop` of a `Noisy` in it: take the value apart with a pattern, which destroys what it does not name
 #### case
 struct Noisy(i64);
-impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+impl Drop for Noisy { fn drop(n: &mut Noisy) { std::host::console(fn() { say(n.0) }) } }
 struct Pair { a: Noisy, b: Noisy }
 fn eat(n: Noisy) -> i64 { 7 }
 fn make() -> Pair { Pair { a: Noisy(1), b: Noisy(2) } }
@@ -10650,10 +10963,10 @@ error: 1:21: the operation `pick` cannot have type parameters of its own: an ope
 use std::task::{Task, TaskError, CancelOutcome, Spawn, TaskControl, spawn, join, cancel_task, run_inline, yield_now, round_robin};
 use std::generator::{Yield, Coroutine, generator};
 
-fn worker(name: &'static str, steps: i64) -> Coroutine<(), (), i64> {
+fn worker(name: &'static str, steps: i64) -> Coroutine<(), (), i64, {Console}> {
     generator({ count(name, steps, 0) })
 }
-fn count(name: &'static str, steps: i64, i: i64) -> i64 / {Yield<(), ()>} {
+fn count(name: &'static str, steps: i64, i: i64) -> i64 / {Console, Yield<(), ()>} {
     if(i >= steps) { name.len() as i64 * 100 + steps } else { say(String::from(name) + i.to_string().as_str()); yield_now(); count(name, steps, i + 1) }
 }
 fn main() -> i64 {
@@ -10670,7 +10983,6 @@ fn main() -> i64 {
     say_debug(round_robin([worker("a", 2), worker("bb", 1), worker("ccc", 3)]));
     0
 }
-
 #### expect
 425
 a0
@@ -10685,10 +10997,10 @@ ccc2
 use std::task::{Task, TaskError, CancelOutcome, Spawn, TaskControl, spawn, join, cancel_task, run_inline, yield_now, round_robin};
 use std::generator::{Yield, Coroutine, generator};
 
-fn worker(name: &'static str, steps: i64) -> Coroutine<(), (), i64> {
+fn worker(name: &'static str, steps: i64) -> Coroutine<(), (), i64, {Console}> {
     generator({ count(name, steps, 0) })
 }
-fn count(name: &'static str, steps: i64, i: i64) -> i64 / {Yield<(), ()>} {
+fn count(name: &'static str, steps: i64, i: i64) -> i64 / {Console, Yield<(), ()>} {
     if(i >= steps) { name.len() as i64 * 100 + steps } else { say(String::from(name) + i.to_string().as_str()); yield_now(); count(name, steps, i + 1) }
 }
 fn main() -> i64 {
@@ -10704,61 +11016,62 @@ fn main() -> i64 {
     say(round_robin([worker("a", 2), worker("bb", 1), worker("ccc", 3)]));
     0
 }
-
 #### expect
 error: 14:9: in `main`: `b` is not used on every path, but a `std::task::Task` has to be used
 #### case
-#### Paths taken apart and put together as text (library 29.1).
-use std::path::{PathBuf, PathComponent};
-
-fn show_all(cs: &Vec<PathComponent>) -> String {
-    let mut out = String::new();
-    let mut i = 0;
-    while({ i < len_at(cs) }) {
-        match(&cs[i]) {
-            &PathComponent::Root => out.push_str("<root>"),
-            &PathComponent::Current => out.push_str("<.>"),
-            &PathComponent::Parent => out.push_str("<..>"),
-            &PathComponent::Normal(n) => out.push_str("["); out.push_str(n); out.push_str("]")
-        };
-        i = i + 1
-    };
-    out
+#### Paths as Rust's `std::path` has them: `Path`, `PathBuf`, `Component`,
+#### `OsStr`; components from either end, parent, file name, stem and
+#### extension, push and pop, set_extension, strip_prefix (StdLib3).
+use std::path::{Path, PathBuf, Component};
+use std::ffi::{OsStr};
+use std::iterator::{collect_vec, rev};
+fn main() {
+    let p = Path::new("/usr/local/./lib/../archive.tar.gz");
+    say_debug(collect_vec(p.components())); say_debug(collect_vec(rev(Path::new("./a//b/").components())));
+    say_debug(p.file_name()); say_debug(p.extension()); say_debug(p.file_stem()); say_debug(p.parent());
+    say_debug(Path::new("/").parent()); say_debug(Path::new("a").parent()); say_debug(Path::new("home/.profile").extension()); say_debug(Path::new("x/..").file_name());
+    say(p.is_absolute()); say(Path::new("a/b").is_relative()); say(p.display());
+    let mut q = PathBuf::from("a/b"); q.push("c.txt"); say(&q); q.push("/etc"); say(&q); say(q.pop()); say(&q); say(q.pop());
+    let mut r = PathBuf::from("dir/file.tar.gz"); say(r.set_extension("zip")); say(&r); r.set_file_name("other.rs"); say(&r); say(r.with_extension("")); say(r.join("sub"));
+    say(Path::new("/a/b/c").starts_with("/a/b")); say(Path::new("/a/b/c").starts_with("/a/bc")); say(Path::new("/a/b/c").ends_with("b/c"));
+    say_debug(Path::new("/test/haha/foo.txt").strip_prefix("/test")); say_debug(Path::new("/test").strip_prefix("/x"));
+    say(Path::new("a//b") == Path::new("a/b/")); say(PathBuf::from("a") == PathBuf::from("b"));
+    let o = OsStr::new("hé"); say_debug(o.to_str()); say(o.len()); say_debug(Component::as_os_str(Component::ParentDir))
 }
-fn or_none<'a>(o: Option<&'a str>) -> &'a str { match(o) { Some(s) => s, None => "(none)" } }
-fn main() -> i64 {
-    let p = PathBuf::from_str("/usr/local/./lib/../archive.tar.gz");
-    say(show_all(&PathBuf::components(&p)));
-    say(or_none(PathBuf::file_name(&p)));
-    say(or_none(PathBuf::extension(&p)));
-    say(match(PathBuf::parent(&p)) { Some(up) => String::from(PathBuf::as_str(&up)), None => String::from("(none)") });
-    say(PathBuf::is_absolute(&p));
-    let hidden = PathBuf::from_str("home/.profile");
-    say(or_none(PathBuf::extension(&hidden)));
-    let mut q = PathBuf::from_str("a/b");
-    PathBuf::push(&mut q, &PathBuf::from_str("c.txt"));
-    say(PathBuf::as_str(&q));
-    PathBuf::push(&mut q, &PathBuf::from_str("/etc"));
-    say(PathBuf::as_str(&q));
-    say(PathBuf::pop(&mut q));
-    say(PathBuf::as_str(&q));
-    say(PathBuf::pop(&mut q));
-    0
-}
-
 #### expect
-<root>[usr][local]<.>[lib]<..>[archive.tar.gz]
-archive.tar.gz
-gz
-/usr/local/./lib/..
+[RootDir, Normal("usr"), Normal("local"), Normal("lib"), ParentDir, Normal("archive.tar.gz")]
+[Normal("b"), Normal("a"), CurDir]
+Some("archive.tar.gz")
+Some("gz")
+Some("archive.tar")
+Some("/usr/local/./lib/..")
+None
+Some("")
+None
+None
 true
-(none)
+true
+/usr/local/./lib/../archive.tar.gz
 a/b/c.txt
 /etc
 true
 /
 false
-0
+true
+dir/file.tar.zip
+dir/other.rs
+dir/other
+dir/other.rs/sub
+true
+false
+true
+Ok("haha/foo.txt")
+Err(StripPrefixError)
+true
+false
+Some("hé")
+3
+".."
 #### case
 #### Futures polled to their end, and `await` handled by a provider (library 30.3).
 #### An operation's type can be what a trait leaves to an implementation of the effect's type parameter, asked at each use.
@@ -10799,7 +11112,7 @@ a!
 #### case
 #### What `Vec::truncate` takes off is destroyed.
 struct N(i64)
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 use std::vec::{Vec};
 fn main() -> i64 { let mut v = Vec::new(); Vec::push(&mut v, N(102)); Vec::push(&mut v, N(103)); Vec::truncate(&mut v, 1); say(Vec::len(&v)); 0 }
 #### expect
@@ -10814,6 +11127,7 @@ use std::future::{Future, FutureStep, Await, await, poll, ready, block_on};
 struct Countdown { left: i64, value: i64 }
 impl Future for Countdown {
     type Output = i64;
+    type Effects = {Console};
     fn poll(c: Countdown) -> FutureStep<i64, Countdown> { if(c.left <= 0) { FutureStep::Ready(c.value) } else { say(c.left); FutureStep::Pending(Countdown { left: c.left - 1, value: c.value }) } }
 }
 fn main() -> i64 {
@@ -11064,7 +11378,7 @@ fn main() -> i64 { let mut c = C { n: 0, m: 10 }; let x = bump(&mut c.n); x * 10
 #### case
 struct C { n: i64, m: i64 }
 fn bump(r: &mut i64) -> i64 { *r = *r + 1; *r }
-fn note(n: i64) -> i64 { say(n); n }
+fn note(n: i64) -> i64 / Console { say(n); n }
 fn main() -> i64 { let mut c = C { n: 0, m: 10 }; let x = note(bump(&mut c.n)) + note(bump(&mut c.n)) * 10 + note(bump(&mut c.m)) * 100; x + c.n * 1000 }
 #### expect
 1
@@ -11202,7 +11516,7 @@ fn main() -> i64 { match(Some(2)) { Some(n) => n, None => { say(1); 0 } } }
 #### expect
 2
 #### case
-fn size(x: Option<i64>) -> i64 { match(x) { Some(n) => n + 1, None => { say(1); 0 } } }
+fn size(x: Option<i64>) -> i64 / Console { match(x) { Some(n) => n + 1, None => { say(1); 0 } } }
 fn main() -> i64 { size(None) }
 #### expect
 1
@@ -11389,7 +11703,7 @@ struct A
 struct B(i64)
 impl Named for A { fn name() -> &'static str { "a" } fn size(s: &A) -> i64 { 1 } }
 impl Named for B { fn name() -> &'static str { "b" } fn size(s: &B) -> i64 { s.0 } }
-fn get<T: Named>(x: &T) -> &'static str { say(T::size(x)); T::name() }
+fn get<T: Named>(x: &T) -> &'static str / Console { say(T::size(x)); T::name() }
 fn main() -> i64 { say(get(&A)); say(get(&B(7))); 0 }
 #### expect
 1
@@ -11461,10 +11775,54 @@ fn main() -> usize {
 12
 0
 #### case
+#### The prelude's too, each value once: `Result::unwrap_or`'s other value,
+#### `ok_or`'s error, what `filter` does not keep, and the parts of tuples
+#### compared after the first that tells them apart.
+struct D(i64)
+impl Drop for D { fn drop(d: &mut D) { std::host::console(fn() { say(d.0) }) } }
+impl Eq for D { fn ==(a: D, b: D) -> Bool { eq(&a, &b) } fn eq(a: &D, b: &D) -> Bool { a.0 == b.0 } }
+impl Ord for D { fn <(a: D, b: D) -> Bool { lt(&a, &b) } fn lt(a: &D, b: &D) -> Bool { a.0 < b.0 } }
+fn main() -> i64 {
+    let r: Option<D> = Some(D(1));
+    let x = r.unwrap_or(D(2));
+    say(100);
+    let e: Option<D> = Some(D(3));
+    let y = e.ok_or(D(4));
+    say(101);
+    let f: Option<D> = Some(D(5));
+    let z = f.filter({ d => d.0 > 10 });
+    say(102);
+    say((1, D(6)) == (2, D(7)));
+    say((1, D(8), D(9)) == (1, D(10), D(11)));
+    say((1, D(12)) < (2, D(13)));
+    0
+}
+#### expect
+2
+100
+4
+101
+5
+102
+7
+6
+false
+11
+10
+9
+8
+false
+13
+12
+true
+3
+1
+0
+#### case
 #### `std::json`: read and written again; where the text stops being JSON,
 #### and why; a member and a whole number read.
 use std::json::{Json, JsonError};
-fn show(text: &str) {
+fn show(text: &str) / Console {
     match(Json::parse(text)) {
         Ok(v) => say(Json::write(&v)),
         Err(e) => say(String::from("error at ") + e.at.to_string().as_str() + ": " + e.what)
@@ -11553,7 +11911,7 @@ fn main() -> i64 {
     std::value::discard(by_text());
     0
 }
-fn by_text() -> i64 {
+fn by_text() -> i64 / Console {
     let mut m: HashMap<String, i64> = HashMap::new();
     std::value::discard(m.insert(String::from("one"), 1));
     std::value::discard(m.insert(String::from("two"), 2));
@@ -11582,7 +11940,7 @@ Some(1)
 #### stands for may have a `drop`, and what `insert` replaces is given back.
 use std::hash::{HashMap};
 struct H(i64)
-impl Drop for H { fn drop(h: &mut H) { say(h.0) } }
+impl Drop for H { fn drop(h: &mut H) { std::host::console(fn() { say(h.0) }) } }
 fn main() -> i64 {
     let mut m = HashMap::new();
     let mut i = 0;
@@ -11603,7 +11961,6 @@ fn main() -> i64 {
     say(m.len());
     0
 }
-
 #### expect
 20
 49
@@ -12020,7 +12377,7 @@ fn main() -> i64 { int(f(1)) }
 #### expect
 5
 #### case
-fn f(c: i64) -> u8 { match(c) { 1 => say(1); 5, _ => 10 } }
+fn f(c: i64) -> u8 / Console { match(c) { 1 => say(1); 5, _ => 10 } }
 fn main() -> i64 { int(f(1)) }
 #### expect
 1
@@ -12242,7 +12599,7 @@ a
 use std::vec::{Vec};
 use core::iter::{into_iter, next};
 struct D { n: i64 }
-impl Drop for D { fn drop(d: &mut D) { say(d.n) } }
+impl Drop for D { fn drop(d: &mut D) { std::host::console(fn() { say(d.n) }) } }
 fn apply<S>(queue: Vec<S>) -> i64 {
     let mut each = into_iter(queue);
     match(next(&mut each)) { Some(_) => 1, None => 0 }
@@ -12291,7 +12648,7 @@ fn main() -> i64 { let w = mk((1i64, one)); w.0.n + w.1.n + (w.1.f)() }
 #### statement ends, `make(8).poke();`, or, made in a `let`, where the
 #### block ends.)
 struct G { n: i64 }
-impl Drop for G { fn drop(g: &mut G) { say(g.n) } }
+impl Drop for G { fn drop(g: &mut G) { std::host::console(fn() { say(g.n) }) } }
 impl G { pub fn poke(g: &mut Self) -> i64 { g.n } }
 fn make(n: i64) -> G { G { n: n } }
 fn main() -> i64 { make(8).poke(); let k = G::poke(&mut make(9)); k }
@@ -12552,6 +12909,41 @@ fn main() -> i64 { run<A>() + run<B>() }
 #### expect
 error: a `const { .. }` block could not be worked out at compile time: it went wrong, having written: this access is not valid
 #### case
+#### (A constant is worked out on the program laid out as it runs: a `u8`
+#### is a byte there, as natively, so text built at compile time, and
+#### `Vec`s of bytes and of structs, are read back as they were written.)
+struct P { a: u8, b: u32, c: u16 }
+const SIZES: (usize, usize) = (size_of<u8>(), size_of<P>());
+const TEXT: (usize, Bool, usize) = {
+    let mut s = String::new();
+    s.push_str("héllo");
+    s.push(',');
+    s.push_str(" wörld");
+    (s.len(), s.as_str() == "héllo, wörld", s.as_str().find("wö").unwrap_or(99))
+};
+const BYTES: u32 = { let mut v: Vec<u8> = Vec::new(); v.push(7u8); v.push(200u8); v.push(1u8); v[0] as u32 * 1000u32 + v[1] as u32 + v[2] as u32 };
+const STRUCTS: u32 = {
+    let mut v: Vec<P> = Vec::new();
+    let mut i = 0u32;
+    while({ i < 10u32 }) { v.push(P { a: i as u8, b: i * 1000u32, c: 7u16 }); i = i + 1u32 };
+    let mut s = 0u32;
+    let mut k = 0;
+    while({ k < v.len() }) { s = s + v[k].a as u32 + v[k].b + v[k].c as u32; k = k + 1 };
+    s
+};
+fn sized<T>() -> usize { const { let mut s = String::new(); let mut i = 0; while({ i < size_of<T>() }) { s.push_str("ab"); i = i + 1 }; s.len() } }
+fn main() -> i64 { say(SIZES.0); say(SIZES.1); say(TEXT.0); say(TEXT.1); say(TEXT.2); say(BYTES); say(sized<u8>()); say(sized<P>()); STRUCTS as i64 }
+#### expect
+1
+12
+14
+true
+8
+7201
+2
+24
+45115
+#### case
 #### (A dot call of a value made where it is called on, whose type's own
 #### function takes it whole where another of the name borrows: chosen in
 #### place, the value given whole.)
@@ -12628,7 +13020,7 @@ fn main() -> i64 { let mut p = (1, 2); let a = bump(&mut p.0); let s = sum(p); l
 5342
 #### case
 struct P { a: i64, b: i64, c: i64 }
-fn note(n: i64) -> i64 { say(n); n }
+fn note(n: i64) -> i64 / Console { say(n); n }
 struct Q { p: P, a: i64 }
 fn main() -> i64 { let q = Q { a: note(1), p: P { c: note(2), a: note(3), b: note(4) } }; q.a * 1000 + q.p.a * 100 + q.p.b * 10 + q.p.c }
 #### expect
@@ -12640,8 +13032,8 @@ fn main() -> i64 { let q = Q { a: note(1), p: P { c: note(2), a: note(3), b: not
 #### case
 #### Reading a part that can be copied out of a value with `drop` takes nothing out of it: it stays whole and its `drop` runs when its block is left.
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-fn eat(t: T) -> i64 { say(String::from("eat ") + t.name); 1 }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
+fn eat(t: T) -> i64 / Console { say(String::from("eat ") + t.name); 1 }
 fn main() -> i64 { let a = T { name: "a" }; let b = T { name: "b" }; let n = eat(a); say("after"); n }
 #### expect
 eat a
@@ -12651,7 +13043,7 @@ drop b
 1
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn main() -> i64 { let o = Some(T { name: "o" }); match(o) { Some(t) => say(String::from("got ") + t.name); 1, None => 0 } }
 #### expect
 got o
@@ -12659,7 +13051,7 @@ drop o
 1
 #### case
 struct Noisy { id: i64, name: &'static str }
-impl Drop for Noisy { fn drop(p: &mut Noisy) { say(String::from("drop ") + p.name) } }
+impl Drop for Noisy { fn drop(p: &mut Noisy) { std::host::console(fn() { say(String::from("drop ") + p.name) }) } }
 fn main() -> i64 { let n = Noisy { id: 4, name: "n" }; say(n.name); say(n.id); n.id + 1 }
 #### expect
 n
@@ -12668,37 +13060,37 @@ drop n
 5
 #### case
 struct Noisy { id: i64 }
-impl Drop for Noisy { fn drop(p: &mut Noisy) { say(p.id) } }
+impl Drop for Noisy { fn drop(p: &mut Noisy) { std::host::console(fn() { say(p.id) }) } }
 fn main() -> i64 { let n = Noisy { id: 4 }; let f = { => n.id * 2 }; f() + 1 }
 #### expect
 4
 9
 #### case
 struct Box2<T> { v: T, tag: i64 }
-impl<T> Drop for Box2<T> { fn drop(b: &mut Box2<T>) { say(b.tag) } }
+impl<T> Drop for Box2<T> { fn drop(b: &mut Box2<T>) { std::host::console(fn() { say(b.tag) }) } }
 fn main() -> i64 { let b = Box2 { v: 5, tag: 7 }; b.tag + b.v }
 #### expect
 7
 12
 #### case
 use std::vec::{Vec};
-mod a { pub struct Holder(pub Vec<i64>); impl Drop for Holder { fn drop(h: &mut Holder) { say(0) } } pub fn mk() -> Holder { Holder(Vec::from_array([1, 2])) } }
+mod a { pub struct Holder(pub Vec<i64>); impl Drop for Holder { fn drop(h: &mut Holder) { std::host::console(fn() { say(0) }) } } pub fn mk() -> Holder { Holder(Vec::from_array([1, 2])) } }
 fn main() -> usize { let h = a::mk(); let n = len_at(&h.0); n }
 #### expect
 0
 2
 #### case
 use std::vec::{Vec};
-mod a { pub struct Holder { pub items: Vec<i64> } impl Drop for Holder { fn drop(h: &mut Holder) { say(0) } } pub fn mk() -> Holder { Holder { items: Vec::from_array([1, 2]) } } }
+mod a { pub struct Holder { pub items: Vec<i64> } impl Drop for Holder { fn drop(h: &mut Holder) { std::host::console(fn() { say(0) }) } } pub fn mk() -> Holder { Holder { items: Vec::from_array([1, 2]) } } }
 fn main() -> usize { let h = a::mk(); let n = len_at(&h.items); n }
 #### expect
 0
 2
 #### case
 struct Inner(i64)
-impl Drop for Inner { fn drop(i: &mut Inner) { say(1) } }
+impl Drop for Inner { fn drop(i: &mut Inner) { std::host::console(fn() { say(1) }) } }
 struct Holder { item: Inner }
-impl Drop for Holder { fn drop(h: &mut Holder) { say(0) } }
+impl Drop for Holder { fn drop(h: &mut Holder) { std::host::console(fn() { say(0) }) } }
 fn done(i: Inner) -> i64 { 9 }
 fn main() -> i64 { let h = Holder { item: Inner(5) }; let v = h.item; done(v) }
 #### expect
@@ -12707,7 +13099,7 @@ fn main() -> i64 { let h = Holder { item: Inner(5) }; let v = h.item; done(v) }
 #### case
 #### What a reference points to is destroyed when it is written over, as what a variable holds is.
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 struct H { t: T }
 fn main() -> i64 { let mut h = H { t: T { name: "old" } }; h.t = T { name: "new" }; say("set"); 0 }
 #### expect
@@ -12717,7 +13109,7 @@ drop new
 0
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn put(r: &mut T) { *r = T { name: "new" }; }
 fn main() -> i64 { let mut a = T { name: "old" }; put(&mut a); say("set"); 0 }
 #### expect
@@ -12727,7 +13119,7 @@ drop new
 0
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 struct H { t: T }
 fn put(h: &mut H) { h.t = T { name: "new" }; }
 fn main() -> i64 { let mut h = H { t: T { name: "old" } }; put(&mut h); say("set"); 0 }
@@ -12738,7 +13130,7 @@ drop new
 0
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn main() -> i64 { let mut a = T { name: "old" }; a = T { name: "new" }; say("set"); 0 }
 #### expect
 drop old
@@ -12747,7 +13139,7 @@ drop new
 0
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn main() -> i64 { let mut o = Some(T { name: "old" }); o = None; say("set"); 0 }
 #### expect
 drop old
@@ -12755,7 +13147,7 @@ set
 0
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn main() -> i64 { let mut xs = [T { name: "old" }]; xs[0] = T { name: "new" }; say("set"); 0 }
 #### expect
 drop old
@@ -12764,7 +13156,7 @@ drop new
 0
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn main() -> i64 { let a = T { name: "a" }; let b = T { name: "b" }; say("body"); 0 }
 #### expect
 body
@@ -12773,7 +13165,7 @@ drop a
 0
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 struct Pair { x: T, y: T }
 fn main() -> i64 { let p = Pair { x: T { name: "x" }, y: T { name: "y" } }; say("body"); 0 }
 #### expect
@@ -12783,7 +13175,7 @@ drop x
 0
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn main() -> i64 { let xs = [T { name: "0" }, T { name: "1" }]; say(len_at(&xs)); 0 }
 #### expect
 2
@@ -12792,7 +13184,7 @@ drop 0
 0
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn make(n: &'static str) -> T { T { name: n } }
 fn main() -> i64 { make("tmp"); say("next"); 0 }
 #### expect
@@ -12801,7 +13193,7 @@ next
 0
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 effect Stop { stop() -> ! }
 fn work() -> i64 / {Stop} { let a = T { name: "a" }; stop() }
 fn main() -> i64 { handle work() { stop() => say("stopped"); 7 } }
@@ -12811,7 +13203,7 @@ stopped
 7
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn main() -> i64 { let a = T { name: "1" }; let a = T { name: "2" }; say("body"); 0 }
 #### expect
 body
@@ -12862,7 +13254,7 @@ fn main() -> usize { let p = P { a: Vec::from_array([1, 2]), b: Vec::from_array(
 21
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 struct P { a: T, b: T }
 fn eat(t: T) -> i64 { 1 }
 fn main() -> i64 { let p = P { a: T { name: "a" }, b: T { name: "b" } }; let n = eat(p.a); say("mid"); n }
@@ -12873,7 +13265,7 @@ drop b
 1
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 struct P { a: T, b: T }
 fn eat(t: T) -> i64 { 1 }
 fn main() -> i64 { let p = P { a: T { name: "a" }, b: T { name: "b" } }; let n = eat(p.b) + eat(p.a); say("mid"); n }
@@ -12884,7 +13276,7 @@ mid
 2
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn eat(t: T) -> i64 { 1 }
 fn main() -> i64 { let p = (T { name: "a" }, 5, T { name: "c" }); let n = eat(p.2) + p.1; say("mid"); n }
 #### expect
@@ -12894,7 +13286,7 @@ drop a
 6
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 struct I { t: T, n: i64 }
 struct O { i: I, k: i64 }
 fn eat(t: T) -> i64 { 1 }
@@ -12905,7 +13297,7 @@ mid
 10
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 struct P { a: T, b: T, n: i64 }
 fn main() -> i64 { let p = P { a: T { name: "a" }, b: T { name: "b" }, n: 3 }; match(p) { P { n, .. } => say("in"); n } }
 #### expect
@@ -12916,7 +13308,7 @@ drop a
 #### case
 #### A part with a `drop` taken on one path: the value's flag is set where it is taken, and the whole destroyed where it was not.
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 struct P { a: T, n: i64 }
 fn eat(t: T) -> i64 { 1 }
 fn f(c: Bool) -> i64 { let p = P { a: T { name: "a" }, n: 3 }; if(c) { eat(p.a) } else { p.n } }
@@ -12956,7 +13348,7 @@ fn main() -> i64 { let mut log = Vec::new(); let r = handle f() { tell(v, k) => 
 312
 #### case
 effect Fail { fail(i64) -> ! }
-fn work() -> i64 / {Fail} { defer say("cleanup"); say("before"); fail(7); 0 }
+fn work() -> i64 / {Console, Fail} { defer std::host::console(fn() { say("cleanup") }); say("before"); fail(7); 0 }
 fn main() -> i64 { handle work() { fail(e) => say("caught"); e } }
 #### expect
 before
@@ -12980,7 +13372,7 @@ fn main() -> i64 { let mut x = 1; let add = { n => x = x + n; x }; let a = add(2
 #### expect
 366
 #### case
-fn main() -> i64 { defer say(1); defer say(2); say(3); 4 }
+fn main() -> i64 { defer std::host::console(fn() { say(1) }); defer std::host::console(fn() { say(2) }); say(3); 4 }
 #### expect
 3
 2
@@ -13028,7 +13420,7 @@ fn main() -> i64 { pick(1) + pick(2) + pick(3) + pick(4) }
 100
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 struct Holder<X> { item: X, tag: i64 }
 fn tag_of<X>(h: &Holder<X>) -> i64 { h.tag }
 fn main() -> i64 { let h = Holder { item: T { name: "in" }, tag: 7 }; let n = tag_of(&h); say("mid"); n }
@@ -13038,7 +13430,7 @@ drop in
 7
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 use std::vec::{Vec};
 fn main() -> i64 { let mut v = Vec::new(); Vec::push(&mut v, T { name: "a" }); Vec::push(&mut v, T { name: "b" }); say(Vec::len(&v)); 0 }
 #### expect
@@ -13048,7 +13440,7 @@ drop a
 0
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn main() -> i64 { let mut slot = Some(T { name: "s" }); let got = replace(&mut slot, None); say("took"); match(got) { Some(t) => say(String::from("have ") + t.name); 1, None => 0 } }
 #### expect
 took
@@ -13168,7 +13560,7 @@ fn main() -> usize { let a = set::from([3, 1, 2, 3]); let b = set::from([2, 3, 4
 #### `a[i] = v` writes the element where it is: what was there is destroyed, through a reference too.
 use std::vec::{Vec};
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn put(xs: &mut Vec<T>) { (*xs)[1] = T { name: "new" }; }
 fn main() -> usize { let mut xs = Vec::from_array([T { name: "a" }, T { name: "b" }]); put(&mut xs); say("set"); len_at(&xs) }
 #### expect
@@ -13179,7 +13571,7 @@ drop a
 2
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 struct H { xs: [T; 1], n: i64 }
 fn main() -> i64 { let mut h = H { xs: [T { name: "a" }], n: 0 }; h.xs[0] = T { name: "z" }; h.n = 5; say("set"); h.n }
 #### expect
@@ -13250,7 +13642,7 @@ fn shown(d: &Diagnostic, sources: &SourceMap, most_notes: usize, most_bytes: usi
     }
 }
 
-fn report(sources: &SourceMap, id: SourceId, elsewhere: SourceId) -> i64 {
+fn report(sources: &SourceMap, id: SourceId, elsewhere: SourceId) -> i64 / Console {
     let mut unknown = Diagnostic::new(Severity::Error, DiagnosticCode::from_u32(17u32), "unknown name `z`");
     Diagnostic::primary(&mut unknown, SourceSpan { source: id, start: 23, end: 24 }, "not declared");
     Diagnostic::secondary(&mut unknown, SourceSpan { source: id, start: 4, end: 5 }, "`x` is declared here");
@@ -13290,7 +13682,6 @@ fn main() -> i64 {
         }
     }
 }
-
 #### expect
 error[17]: unknown name `z`
   --> main.gl:2:13: not declared
@@ -13493,7 +13884,7 @@ error: 5:91: in `main`: `c` is given away while `r` holds a reference to it
 #### A parameter with a `drop` that the function only borrows is destroyed when the function is done, once.
 use std::vec::{Vec};
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 struct H { t: T, xs: Vec<i64> }
 fn size(h: &H) -> usize { len_at(&h.xs) }
 fn f(h: H) -> usize { size(&h) }
@@ -13505,7 +13896,7 @@ after
 #### case
 use std::vec::{Vec};
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 struct H { t: T, xs: Vec<i64> }
 fn f(h: H) -> usize { len_at(&h.xs) }
 fn main() -> usize { let n = f(H { t: T { name: "t" }, xs: Vec::from_array([1, 2]) }); say("after"); n }
@@ -13515,7 +13906,7 @@ after
 2
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn look(t: &T) -> i64 { t.name.len() as i64 }
 fn eat(t: T) -> i64 { 1 }
 fn f(t: T) -> i64 { let n = look(&t); n + eat(t) }
@@ -13526,7 +13917,7 @@ after
 4
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn look(t: &T) -> usize { t.name.len() }
 fn f(a: T, b: T) -> usize { look(&a) * 10 + look(&b) }
 fn main() -> usize { let n = f(T { name: "a" }, T { name: "bb" }); say("after"); n }
@@ -13537,7 +13928,7 @@ after
 12
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn look(t: &T) -> usize { t.name.len() }
 fn main() -> usize { let (a, n) = (T { name: "ab" }, 5); let k = look(&a); say("after"); k + n }
 #### expect
@@ -13563,7 +13954,7 @@ error: 5:88: in `main`: `c` is given away while `r` holds a reference to it
 #### case
 #### Hand-checked: a value with `drop` bound each way a value can be, and let go each way one can.
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 effect Give { give(T) }
 fn work() -> i64 / {Give} { give(T { name: "p" }); 1 }
 fn main() -> i64 { let n = handle work() { give(t, k) => k(()) }; say("after"); n }
@@ -13573,7 +13964,7 @@ after
 1
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 effect Stop { stop() -> ! }
 fn work() -> i64 / {Stop} { let a = T { name: "a" }; let b = T { name: "b" }; stop() }
 fn main() -> i64 { let n = handle work() { stop() => 7 }; say("after"); n }
@@ -13584,7 +13975,7 @@ after
 7
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn id<X>(x: X) -> X { x }
 fn main() -> i64 { let t = id(T { name: "g" }); say("mid"); 0 }
 #### expect
@@ -13593,7 +13984,7 @@ drop g
 0
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn forget<X>(x: X) -> i64 { 1 }
 fn main() -> i64 { let n = forget(T { name: "g" }); say("after"); n }
 #### expect
@@ -13602,7 +13993,7 @@ after
 1
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn f(o: Option<T>) -> i64 { match(o) { Some(t) => 1, None => 0 } }
 fn main() -> i64 { let n = f(Some(T { name: "o" })) + f(None); say("after"); n }
 #### expect
@@ -13617,7 +14008,7 @@ fn main() -> i64 { let xs = [T { name: "0" }, T { name: "1" }]; let n = fold(xs,
 error: 3:65: in `main`: `fold` may use what it is given more than once, but a `T` has a `drop`, which would then run once for each
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn make(n: &'static str) -> T { let t = T { name: n }; t }
 fn main() -> i64 { let t = make("r"); say("have"); 0 }
 #### expect
@@ -13626,7 +14017,7 @@ drop r
 0
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 struct W { t: T, n: i64 }
 fn unwrap(w: W) -> T { match(w) { W { t, n } => t } }
 fn main() -> i64 { let t = unwrap(W { t: T { name: "w" }, n: 1 }); say("have"); 0 }
@@ -13636,7 +14027,7 @@ drop w
 0
 #### case
 struct T { name: String }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name.as_str()) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name.as_str()) }) } }
 fn main() -> i64 { let mut i = 0; while({ i < 2 }) { let t = T { name: i.to_string() }; i = i + 1; }; say("after"); i }
 #### expect
 drop 0
@@ -13645,7 +14036,7 @@ after
 2
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn main() -> i64 { let a = T { name: "a" }; let n = { let b = T { name: "b" }; say("inner"); 1 }(); say("outer"); n }
 #### expect
 inner
@@ -13655,8 +14046,8 @@ drop a
 1
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
-fn f(c: Bool) -> i64 { @out { let a = T { name: "a" }; if(c) { @out(1) }; say("kept going"); 2 } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
+fn f(c: Bool) -> i64 / Console { @out { let a = T { name: "a" }; if(c) { @out(1) }; say("kept going"); 2 } }
 fn main() -> i64 { f(true) * 10 + f(false) }
 #### expect
 drop a
@@ -13665,7 +14056,7 @@ drop a
 12
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn rename(t: &mut T) { t.name = "new"; }
 fn f(t: T) -> i64 { let mut t = t; rename(&mut t); 1 }
 fn main() -> i64 { let n = f(T { name: "old" }); say("after"); n }
@@ -13675,7 +14066,7 @@ after
 1
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn main() -> i64 { let f = fn(t: T) -> i64 { 1 }; let n = f(T { name: "a" }); say("after"); n }
 #### expect
 drop a
@@ -13683,7 +14074,7 @@ after
 1
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn look(t: &T) -> i64 { t.name.len() as i64 }
 fn main() -> i64 { let f = fn(t: T) -> i64 { look(&t) }; let n = f(T { name: "ab" }); say("after"); n }
 #### expect
@@ -13692,7 +14083,7 @@ after
 2
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn look(t: &T) -> i64 { t.name.len() as i64 }
 fn apply(f: fn(T) -> i64, t: T) -> i64 { f(t) }
 fn main() -> i64 { let n = apply({ t => look(&t) }, T { name: "abc" }); say("after"); n }
@@ -13702,7 +14093,7 @@ after
 3
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn look(t: &T) -> usize { t.name.len() }
 fn f(o: Option<T>) -> usize { match(o) { Some(t) => look(&t), None => 0 } }
 fn main() -> usize { let n = f(Some(T { name: "abcd" })); say("after"); n }
@@ -13712,7 +14103,7 @@ after
 4
 #### case
 struct T { name: &'static str }
-impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+impl Drop for T { fn drop(t: &mut T) { std::host::console(fn() { say(String::from("drop ") + t.name) }) } }
 fn look(t: &T) -> i64 { t.name.len() as i64 }
 effect Give { give(T) -> i64 }
 fn work() -> i64 / {Give} { give(T { name: "pq" }) }
@@ -13723,8 +14114,8 @@ after
 2
 #### case
 #### Hand-checked: what a statement with borrows in it works out, and in what order. What is assigned is computed before the place it goes.
-fn idx() -> usize { say("index"); 1 }
-fn val() -> i64 { say("value"); 7 }
+fn idx() -> usize / Console { say("index"); 1 }
+fn val() -> i64 / Console { say("value"); 7 }
 fn main() -> i64 { let mut a = [1, 2, 3]; a[idx()] = val(); a[1] }
 #### expect
 value
@@ -13739,13 +14130,13 @@ fn main() -> i64 { let mut x = (1, 2); x.0 = 5; x.1 = x.0 + 1; x.0 * 10 + x.1 }
 #### expect
 56
 #### case
-fn val(r: &i64) -> i64 { say("value"); *r + 1 }
+fn val(r: &i64) -> i64 / Console { say("value"); *r + 1 }
 fn main() -> i64 { let mut a = 1; let mut b = 5; let p = &mut a; *p = val(&b); a }
 #### expect
 value
 6
 #### case
-fn f(n: i64, s: &'static str) -> i64 { say(s); n }
+fn f(n: i64, s: &'static str) -> i64 / Console { say(s); n }
 fn add3(a: i64, b: &i64, c: i64) -> i64 { a + *b + c }
 fn main() -> i64 { let mut x = 10; add3(f(1, "first"), &x, f(2, "second")) }
 #### expect
@@ -13758,7 +14149,7 @@ fn main() -> i64 { let mut xs = [1, 2, 3]; bump(&mut xs[len(xs) - 1]) * 10 + xs[
 #### expect
 44
 #### case
-fn note(s: &'static str) -> i64 { say(s); 1 }
+fn note(s: &'static str) -> i64 / Console { say(s); 1 }
 fn two(a: i64, b: &mut i64) -> i64 { *b = *b + a; *b }
 fn main() -> i64 { let mut x = 1; let n = two(note("a"), &mut x) + two(note("b"), &mut x); n * 10 + x }
 #### expect
@@ -13774,7 +14165,7 @@ fn main() -> i64 { let mut a = [10, 20, 30]; match(element(&a, 1)) { Some(r) => 
 #### expect
 20
 #### case
-fn val() -> i64 { say("value"); 7 }
+fn val() -> i64 / Console { say("value"); 7 }
 fn main() -> i64 { let mut a = [1]; a[5] = val(); a[0] }
 #### expect
 went wrong
@@ -13785,7 +14176,7 @@ fn main() -> i64 { let mut xs = [1, 2, 3]; xs[len(xs) - 1] = 9; xs[0] * 100 + xs
 129
 #### case
 use std::vec::{Vec};
-fn note(s: &'static str, n: i64) -> i64 { say(s); n }
+fn note(s: &'static str, n: i64) -> i64 / Console { say(s); n }
 fn set(i: usize, r: &mut Vec<i64>, v: i64) -> i64 { (*r)[i] = v; v }
 fn main() -> i64 { let mut xs = Vec::from_array([1, 2, 3]); let n = note("a", 1) + set(note("b", 0) as usize, &mut xs, note("c", 7)) + note("d", xs[0]); n }
 #### expect
@@ -13796,7 +14187,7 @@ d
 15
 #### case
 fn bump(r: &mut i64) -> i64 { *r = *r + 1; *r }
-fn note(s: &'static str, n: i64) -> i64 { say(s); n }
+fn note(s: &'static str, n: i64) -> i64 / Console { say(s); n }
 fn main() -> i64 { let mut x = 1; let f = { r => bump(r) }; f(&mut x) * 10 + note("after", x) }
 #### expect
 after
@@ -14666,7 +15057,7 @@ error: 1:47: an array pattern has one `..`, found `.`
 #### case
 #### A slice's elements are borrowed: matching takes nothing, and the array is destroyed, each element once, after the call.
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 fn f(xs: &[Loud]) -> i64 { match(xs) { [a, ..] => 100, [] => 0 } }
 fn main() -> i64 { f(&[Loud(7), Loud(8), Loud(9)]) }
 #### expect
@@ -14676,7 +15067,7 @@ fn main() -> i64 { f(&[Loud(7), Loud(8), Loud(9)]) }
 100
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 fn f(xs: &[Loud]) -> usize { match(xs) { [a, ..rest] => 100 + rest.len(), [] => 0 } }
 fn main() -> usize { f(&[Loud(7), Loud(8), Loud(9)]) }
 #### expect
@@ -14687,7 +15078,7 @@ fn main() -> usize { f(&[Loud(7), Loud(8), Loud(9)]) }
 #### case
 #### What the pattern of a `let` takes under a name nothing uses, or under `_`, is destroyed when the block ends.
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 fn mk() -> (Loud, Loud) { (Loud(1), Loud(2)) }
 fn main() -> i64 { let (a, b) = mk(); 100 }
 #### expect
@@ -14696,7 +15087,7 @@ fn main() -> i64 { let (a, b) = mk(); 100 }
 100
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 fn two<T>(x: T, y: T) -> (T, T) { (x, y) }
 fn main() -> i64 { let (a, b) = two(Loud(1), Loud(2)); 100 }
 #### expect
@@ -14706,7 +15097,7 @@ fn main() -> i64 { let (a, b) = two(Loud(1), Loud(2)); 100 }
 #### case
 use std::vec::{Vec};
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 fn split<T>(a: Vec<T>) -> (Vec<T>, T) { let mut a = a; match(a.pop()) { Some(x) => (a, x), None => abort("empty") } }
 fn main() -> i64 { let (a, b) = split(Vec::from_array([Loud(1), Loud(2)])); 100 }
 #### expect
@@ -14716,7 +15107,7 @@ fn main() -> i64 { let (a, b) = split(Vec::from_array([Loud(1), Loud(2)])); 100 
 #### case
 use std::vec::{Vec};
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 fn split<T>(a: Vec<T>) -> (Vec<T>, T) { let mut a = a; match(a.pop()) { Some(x) => (a, x), None => abort("empty") } }
 fn main() -> usize { let (a, b) = split(Vec::from_array([Loud(1), Loud(2)])); len_at(&a) }
 #### expect
@@ -14725,7 +15116,7 @@ fn main() -> usize { let (a, b) = split(Vec::from_array([Loud(1), Loud(2)])); le
 1
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 fn main() -> i64 { let a = Loud(1); let (_, n) = (a, 5); 100 + n }
 #### expect
 1
@@ -14733,14 +15124,14 @@ fn main() -> i64 { let a = Loud(1); let (_, n) = (a, 5); 100 + n }
 #### case
 #### A value with a `drop` to run is let go by `x;` and by `let _ = x`: its `drop` runs there.
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 fn main() -> i64 { let a = Loud(1); a; 100 }
 #### expect
 1
 100
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 fn main() -> i64 { let a = Loud(1); let _ = a; 100 }
 #### expect
 1
@@ -15077,7 +15468,7 @@ fn main() -> i64 { let xs: [i64; 3] = [1, 2, 3]; let [a, b] = xs; a + b }
 error: 1:50: in `main`: a tuple pattern: expected `(_, _)`, found `(i64, i64, i64)`
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 fn main() -> i64 { let xs: [Loud; 3] = [Loud(1), Loud(2), Loud(3)]; let [a, _, c] = xs; a.0 + c.0 }
 #### expect
 3
@@ -15091,7 +15482,7 @@ fn main() -> i64 { let xs: [i64; 1] = [9]; let [only] = xs; only }
 #### case
 #### A name the pattern of a `let` binds, of which only fields are read or one is moved out: what is left is destroyed when the block ends.
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 fn mk() -> (Loud, Loud) { (Loud(1), Loud(2)) }
 fn main() -> i64 { let (a, b) = mk(); a.0 + b.0 }
 #### expect
@@ -15100,7 +15491,7 @@ fn main() -> i64 { let (a, b) = mk(); a.0 + b.0 }
 3
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 fn mk() -> (Loud, Loud) { (Loud(1), Loud(2)) }
 fn main() -> i64 { let (a, b) = mk(); a.0 }
 #### expect
@@ -15109,7 +15500,7 @@ fn main() -> i64 { let (a, b) = mk(); a.0 }
 1
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 struct Pair { left: Loud, right: Loud }
 fn main() -> i64 { let Pair { left, right } = Pair { left: Loud(5), right: Loud(6) }; left.0 }
 #### expect
@@ -15118,7 +15509,7 @@ fn main() -> i64 { let Pair { left, right } = Pair { left: Loud(5), right: Loud(
 5
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 fn take(l: Loud) -> i64 { l.0 }
 fn mk() -> (Loud, Loud) { (Loud(1), Loud(2)) }
 fn main() -> i64 { let (a, b) = mk(); take(a) + b.0 }
@@ -15136,7 +15527,7 @@ fn main() -> i64 { let p = make(7); p.0.0 }
 error: 5:37: in `main`: a field is read of a `Loud` that is in no variable, and a `Loud` has a `drop` to run, which nothing then would: give the value a name first, `let value = ..; value.field`
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 trait Make { type Out; fn make(Self) -> Out }
 impl Make for i64 { type Out = (Loud, Loud); fn make(n: i64) -> (Loud, Loud) { (Loud(n), Loud(n + 1)) } }
 fn main() -> i64 { let (a, b) = make(7); a.0 }
@@ -15168,7 +15559,7 @@ error: 4:20: in `main`: a field is read of a `Loud` that is in no variable, and 
 #### case
 #### A name bound by a clause's tuple pattern of which a field is read: destroyed when the clause is done. (The clause is read knowing what the tuple holds.)
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 struct Two { left: Loud, right: Loud }
 enum Maybe { Have(Loud), Nothing }
 fn eat(l: Loud) -> i64 { 1000 }
@@ -15177,14 +15568,13 @@ fn pair() -> (Loud, Loud) { (Loud(1), Loud(2)) }
 fn two() -> Two { Two { left: Loud(1), right: Loud(2) } }
 fn id(l: Loud) -> Loud { l }
 fn main() -> i64 { match(pair()) { (a, b) => a.0 } }
-
 #### expect
 2
 1
 1
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 struct Two { left: Loud, right: Loud }
 enum Maybe { Have(Loud), Nothing }
 fn eat(l: Loud) -> i64 { 1000 }
@@ -15193,14 +15583,13 @@ fn pair() -> (Loud, Loud) { (Loud(1), Loud(2)) }
 fn two() -> Two { Two { left: Loud(1), right: Loud(2) } }
 fn id(l: Loud) -> Loud { l }
 fn main() -> i64 { let p = pair(); match(p) { (a, b) => a.0 } }
-
 #### expect
 2
 1
 1
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 struct Two { left: Loud, right: Loud }
 enum Maybe { Have(Loud), Nothing }
 fn eat(l: Loud) -> i64 { 1000 }
@@ -15209,14 +15598,13 @@ fn pair() -> (Loud, Loud) { (Loud(1), Loud(2)) }
 fn two() -> Two { Two { left: Loud(1), right: Loud(2) } }
 fn id(l: Loud) -> Loud { l }
 fn main() -> i64 { match((Loud(1), Loud(2), 5)) { (a, b, n) => a.0 } }
-
 #### expect
 2
 1
 1
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 struct Two { left: Loud, right: Loud }
 enum Maybe { Have(Loud), Nothing }
 fn eat(l: Loud) -> i64 { 1000 }
@@ -15225,14 +15613,13 @@ fn pair() -> (Loud, Loud) { (Loud(1), Loud(2)) }
 fn two() -> Two { Two { left: Loud(1), right: Loud(2) } }
 fn id(l: Loud) -> Loud { l }
 fn main() -> i64 { match(pair()) { (a, b) => let c = a; c.0 } }
-
 #### expect
 1
 2
 1
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 struct Two { left: Loud, right: Loud }
 enum Maybe { Have(Loud), Nothing }
 fn eat(l: Loud) -> i64 { 1000 }
@@ -15241,14 +15628,13 @@ fn pair() -> (Loud, Loud) { (Loud(1), Loud(2)) }
 fn two() -> Two { Two { left: Loud(1), right: Loud(2) } }
 fn id(l: Loud) -> Loud { l }
 fn main() -> i64 { let f = fn(p: (Loud, Loud)) -> i64 { match(p) { (a, b) => a.0 } }; f(pair()) }
-
 #### expect
 2
 1
 1
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 struct Two { left: Loud, right: Loud }
 enum Maybe { Have(Loud), Nothing }
 fn eat(l: Loud) -> i64 { 1000 }
@@ -15257,14 +15643,13 @@ fn pair() -> (Loud, Loud) { (Loud(1), Loud(2)) }
 fn two() -> Two { Two { left: Loud(1), right: Loud(2) } }
 fn id(l: Loud) -> Loud { l }
 fn main() -> i64 { match(pair()) { (a, b) => a.0 + peek(&b) } }
-
 #### expect
 2
 1
 3
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 struct Two { left: Loud, right: Loud }
 enum Maybe { Have(Loud), Nothing }
 fn eat(l: Loud) -> i64 { 1000 }
@@ -15273,13 +15658,12 @@ fn pair() -> (Loud, Loud) { (Loud(1), Loud(2)) }
 fn two() -> Two { Two { left: Loud(1), right: Loud(2) } }
 fn id(l: Loud) -> Loud { l }
 fn main() -> i64 { match((Loud(1),)) { (a,) => a.0 } }
-
 #### expect
 1
 1
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 struct Two { left: Loud, right: Loud }
 enum Maybe { Have(Loud), Nothing }
 fn eat(l: Loud) -> i64 { 1000 }
@@ -15288,13 +15672,12 @@ fn pair() -> (Loud, Loud) { (Loud(1), Loud(2)) }
 fn two() -> Two { Two { left: Loud(1), right: Loud(2) } }
 fn id(l: Loud) -> Loud { l }
 fn main() -> i64 { match((Loud(1), 5)) { (a, n) => a.0 + n } }
-
 #### expect
 1
 6
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 struct Two { left: Loud, right: Loud }
 enum Maybe { Have(Loud), Nothing }
 fn eat(l: Loud) -> i64 { 1000 }
@@ -15304,7 +15687,6 @@ fn two() -> Two { Two { left: Loud(1), right: Loud(2) } }
 fn id(l: Loud) -> Loud { l }
 fn f((a, b): (Loud, Loud)) -> i64 { a.0 }
 fn main() -> i64 { f(pair()) }
-
 #### expect
 2
 1
@@ -15344,7 +15726,7 @@ fn main() -> usize { let first = { (a, b) => a }; first((1, 2)) + first(("x", "y
 2
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 struct Two { left: Loud, right: Loud }
 enum Maybe { Have(Loud), Nothing }
 fn eat(l: Loud) -> i64 { 1000 }
@@ -15353,14 +15735,13 @@ fn pair() -> (Loud, Loud) { (Loud(1), Loud(2)) }
 fn two() -> Two { Two { left: Loud(1), right: Loud(2) } }
 fn id(l: Loud) -> Loud { l }
 fn main() -> i64 { let f = fn(p: (Loud, Loud)) -> i64 { match(p) { (a, b) => a.0 } }; f(pair()) }
-
 #### expect
 2
 1
 1
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 struct Two { left: Loud, right: Loud }
 enum Maybe { Have(Loud), Nothing }
 fn eat(l: Loud) -> i64 { 1000 }
@@ -15369,7 +15750,6 @@ fn pair() -> (Loud, Loud) { (Loud(1), Loud(2)) }
 fn two() -> Two { Two { left: Loud(1), right: Loud(2) } }
 fn id(l: Loud) -> Loud { l }
 fn main() -> i64 { let ignore = fn(x: Loud) -> i64 { 7 }; ignore(Loud(1)) }
-
 #### expect
 1
 7
@@ -15406,7 +15786,7 @@ fn main() -> i64 { let (a, ..) = (1, 2, 3); let (.., c) = (4, 5); a + c }
 6
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 fn main() -> i64 { let (a, ..) = (Loud(1), Loud(2), Loud(3)); a.0 }
 #### expect
 3
@@ -15527,7 +15907,7 @@ fn main() -> i64 { let p: (i64, &'static str) = <Tuples as Pairs>::make(4, "s");
 4
 #### case
 struct Loud(i64)
-impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+impl Drop for Loud { fn drop(l: &mut Loud) { std::host::console(fn() { print(l.0) }) } }
 trait Family { type Of<T>; fn single<T>(T) -> Of<T> }
 struct Options
 impl Family for Options { type Of<T> = Option<T>; fn single<T>(x: T) -> Option<T> { Some(x) } }
@@ -15647,7 +16027,7 @@ fn main() -> i64 { total((1, 2, 3, 4)) }
 #### expect
 10
 #### case
-trait Shout { fn shout(Self) }
+trait Shout { fn shout(Self) / Console }
 impl Shout for () { fn shout(t: ()) { () } }
 impl<H, ..R> Shout for (H, ..R) where H: Display, (..R): Shout { fn shout(t: (H, ..R)) { let (h, ..rest) = t; say(h); shout((..rest)) } }
 fn main() -> i64 { shout((1, "two", 3)); 0 }
@@ -16261,7 +16641,7 @@ fn main() -> i64 { let o = Some(4); if(o is Some(x)) { x } else { 0 } }
 #### program's start; a `String`'s bytes are in memory it owns, borrowed as
 #### `&str`, and grown by another's.
 use std::text::{String};
-fn greet(s: &str) -> usize { say(s); s.len() }
+fn greet(s: &str) -> usize / Console { say(s); s.len() }
 fn main() -> usize {
     let t: &str = "héllo";
     let mut owned = String::from_str("ab");
@@ -16306,7 +16686,7 @@ fn main() -> i64 {
 #### case
 #### A `[T; N]` of values with a `drop` destroys each, the last first.
 struct File(i64)
-impl Drop for File { fn drop(f: &mut File) { let File(n) = *f; print(n) } }
+impl Drop for File { fn drop(f: &mut File) { std::host::console(fn() { let File(n) = *f; print(n) }) } }
 fn main() -> i64 { let e: [File; 2] = [File(20), File(21)]; 0 }
 #### expect
 21
@@ -16318,7 +16698,7 @@ fn main() -> i64 { let e: [File; 2] = [File(20), File(21)]; 0 }
 use std::iterator::{next};
 use std::vec::{Vec};
 struct D { n: i64 }
-impl Drop for D { fn drop(d: &mut D) { say(d.n) } }
+impl Drop for D { fn drop(d: &mut D) { std::host::console(fn() { say(d.n) }) } }
 fn apply<S>(v: Vec<S>) -> i64 {
     let mut each = Vec::into_iter(v);
     match(next(&mut each)) { Some(_) => 1, None => 0 }
@@ -16453,7 +16833,7 @@ fn apply(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }
 fn int_abs(x: i64) -> i64 { if(x < 0) { 0 - x } else { x } }
 fn tri(n: i64) -> i64 { if(n <= 0) { 0 } else { n + tri(n - 1) } }
 fn f1() -> i64 / {Ask} { let mut i2 = 0; let mut s3 = 0; while({ i2 < 2 }) { s3 = s3 + { let mut j4 = 0; loop { j4 = j4 + 1; if(j4 > 0) { break(j4 * 3) } else { () } } }(); i2 = i2 + 1 }; tri(int_abs({ let mut j5 = 0; loop { j5 = j5 + 1; if(j5 > 3) { break(j5 * 3) } else { () } } }()) % 20) }
-fn f6() -> i64 / {Ask} { say(apply({ x7 => 7 }, { let mut j8 = 0; loop { j8 = j8 + 1; if(j8 > 5) { break(j8 * 3) } else { () } } }())); 3 }
+fn f6() -> i64 / {Console, Ask} { say(apply({ x7 => 7 }, { let mut j8 = 0; loop { j8 = j8 + 1; if(j8 > 5) { break(j8 * 3) } else { () } } }())); 3 }
 fn main() -> i64 { let a10 = 5; let h28 = handle f1() { ask(x) => x - 7 }; (((228u8 / 158u8 + 47u8) as i64) - (a10 + 7)) }
 #### expect
 36
@@ -16697,11 +17077,11 @@ error: 2:25: in `inner`: unknown name `nope`
 #### case
 #### A constant's initializer cannot write: it is worked out when the program
 #### is compiled (13.1).
-fn k() -> i64 { say("side effect"); 5 }
+fn k() -> i64 / Console { say("side effect"); 5 }
 const N: i64 = k();
 fn main() -> i64 { N + N }
 #### expect
-error: the constant `N` could not be worked out at compile time: it writes (side effect), and a constant is worked out when the program is compiled, where nothing can be written: call what writes from a function instead
+error: 2:1: in the constant `N`: the constant `N` is worked out when the program is compiled, where nothing can be performed, and its value performs: effect `Console` is not handled here; call what performs from a function instead
 #### case
 #### `as` between whole numbers and floats converts, as Rust's: to the
 #### nearest float; a float without what is after its point, the type's
@@ -16895,7 +17275,7 @@ fn main() -> i64 {
 enum E { N(i64), B(E, E) }
 fn sum(e: &E) -> i64 { match(e) { &E::N(n) => *n, &E::B(l, r) => sum(l) + sum(r) } }
 struct D(i64);
-impl Drop for D { fn drop(d: &mut D) { say(d.0) } }
+impl Drop for D { fn drop(d: &mut D) { std::host::console(fn() { say(d.0) }) } }
 enum L { Nil, Cons(D, L) }
 fn main() -> i64 {
     let mut left = E::N(1);
@@ -17131,7 +17511,7 @@ error: 1:1: the top-level `let` `G` is computed again at each use, so its value 
 #### parts bound by reference, and it is still there after; a copied one is
 #### copied. Each `drop` runs once.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn main() {
     let s = Some(N(1));
     if(s is Some(t)) { say(t.0 + 10) } else { () };
@@ -17150,8 +17530,8 @@ fn main() {
 #### A variable given away and assigned again after, in a loop too: the
 #### assignment destroys nothing, and each value's `drop` runs once.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
-fn take(n: N) { say(n.0 + 100) }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
+fn take(n: N) / Console { say(n.0 + 100) }
 fn main() {
     let mut a = N(1);
     take(a);
@@ -17175,7 +17555,7 @@ fn main() {
 struct N(i64);
 impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
 effect Fail { fail() -> i64 }
-fn take(n: N) / {Fail} { fail(); say(100) }
+fn take(n: N) / {Console, Fail} { fail(); say(100) }
 fn main() { handle { let mut a = N(1); take(a); a = N(2); say(0) } { fail() => say(9) } }
 #### expect
 error: 5:49: in `main`: `a` is given away and then assigned again, but the call of `take`, which may perform an operation, between the two may leave without coming back, and what `a` held would then be destroyed again where its block is left: take it out with `replace(&mut a, ..)` instead
@@ -17209,7 +17589,7 @@ fn main() -> i64 { handle outer() { fail(e) => e + 1000 } }
 #### case
 #### Such an arm that leaves without resuming lets the computation go: its cleanups do not run, as for a resumption no one resumes.
 effect A { a(i64) -> i64 }
-fn work(n: i64) -> i64 / {A} { defer say(n); if(n == 0) { a(0) } else { work(n - 1) + 1 } }
+fn work(n: i64) -> i64 / {A} { defer std::host::console(fn() { say(n) }); if(n == 0) { a(0) } else { work(n - 1) + 1 } }
 effect Stop { stop(i64) -> ! }
 fn handled() -> i64 / {Stop} { handle work(3) { a(x) => if(x == 0) { stop(42) } else { x } } }
 fn main() -> i64 { handle handled() { stop(v) => v } }
@@ -17279,7 +17659,7 @@ fn main() -> i64 {
 #### What a dot call in a comparison is made on is let go right after the
 #### comparison, in a condition and in a `let`, before what follows runs.
 struct W { s: String }
-impl Drop for W { fn drop(w: &mut W) { say(100) } }
+impl Drop for W { fn drop(w: &mut W) { std::host::console(fn() { say(100) }) } }
 impl W { fn name(w: &W) -> &str { w.s.as_str() } }
 fn mk() -> W { W { s: String::from("a") } }
 fn main() -> i64 {
@@ -17298,12 +17678,60 @@ fn main() -> i64 {
 false
 2
 #### case
+#### A dot call on a value made where it is called on, where a type has a
+#### field of the call's name, so that the checker finds the function: the
+#### value borrowed, borrowed for writing, or given whole, as the
+#### function takes it, and let go once the call's statement (or
+#### comparison) is done.
+struct D(i64)
+impl Drop for D { fn drop(d: &mut D) { std::host::console(fn() { say(d.0) }) } }
+struct W(D)
+impl W { fn name(w: &W) -> i64 { w.0.0 } fn bump(w: &mut W) -> i64 { w.0.0 = w.0.0 + 1; w.0.0 } fn take(w: W) -> i64 { 50 } }
+struct V(i64)
+impl V { fn name(v: &V) -> i64 { v.0 } }
+struct T { name: i64, bump: i64, take: i64 }
+fn main() -> i64 {
+    say(W(D(5)).name());
+    say(1);
+    say(W(D(5)).bump());
+    say(2);
+    say(W(D(8)).take());
+    say(3);
+    if(W(D(11)).name() == 11) { say(12) };
+    say(V(4).name());
+    let t = T { name: 0, bump: 0, take: 0 };
+    t.name + t.bump + t.take
+}
+#### expect
+5
+5
+1
+6
+6
+2
+8
+50
+3
+11
+12
+4
+0
+#### case
+#### A field that holds a callable, called on a value made where it is
+#### whose type has a `drop`: refused, as any field read of it is.
+struct C { cb: fn(i64) -> i64 }
+impl Drop for C { fn drop(c: &mut C) { std::host::console(fn() { say(9) }) } }
+fn mkc() -> C { C { cb: fn(x: i64) -> i64 { x + 1 } } }
+fn main() -> i64 { mkc().cb(3) }
+#### expect
+error: 4:20: in `main`: a field is read of a `C` that is in no variable, and a `C` has a `drop` to run, which nothing then would: give the value a name first, `let value = ..; value.field`
+#### case
 #### A field moved out of a variable and assigned again, then the variable
 #### used whole: each value's `drop` runs once.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 struct P { a: N, b: N }
-fn take(n: N) { say(n.0 + 100) }
+fn take(n: N) / Console { say(n.0 + 100) }
 fn main() {
     let mut p = P { a: N(1), b: N(2) };
     let a = p.a;
@@ -17322,8 +17750,8 @@ fn main() {
 #### A copied value read in a call and then assigned: no move, nothing asked
 #### of what runs between.
 effect Ask { ask() -> i64 }
-fn show(n: usize) / {Ask} { say(n as i64 + ask()) }
-fn run() / {Ask} { let mut n: usize = 3; show(n); n = 1; say(n) }
+fn show(n: usize) / {Console, Ask} { say(n as i64 + ask()) }
+fn run() / {Console, Ask} { let mut n: usize = 3; show(n); n = 1; say(n) }
 fn main() { handle run() { ask(k) => k(0) } }
 #### expect
 3
@@ -17397,7 +17825,7 @@ fn main() -> i64 {
 use std::collections::{VecDeque};
 use std::iterator::{rev, collect_vec};
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn main() {
     let mut q = VecDeque::with_capacity(2);
     say(q.capacity() >= 2); say(q.is_empty());
@@ -17484,7 +17912,7 @@ use std::collections::{BinaryHeap};
 struct P { k: i64, s: String }
 impl Eq for P { fn ==(a: P, b: P) -> Bool { a.k == b.k } fn eq(a: &P, b: &P) -> Bool { a.k == b.k } }
 impl Ord for P { fn <(a: P, b: P) -> Bool { a.k < b.k } fn lt(a: &P, b: &P) -> Bool { a.k < b.k } }
-impl Drop for P { fn drop(p: &mut P) { say(p.k) } }
+impl Drop for P { fn drop(p: &mut P) { std::host::console(fn() { say(p.k) }) } }
 fn main() {
     let mut h = BinaryHeap::with_capacity(4);
     say(h.capacity() >= 4); say(h.is_empty());
@@ -17528,7 +17956,7 @@ None
 use std::collections::{BTreeMap};
 use std::iterator::{rev, collect_vec};
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn main() {
     let mut m = BTreeMap::new();
     say(m.is_empty());
@@ -17913,7 +18341,7 @@ fn main() { let mut m = BTreeMap::new(); let mut i = 0; while({ i < 3 }) { let e
 #### one bound without it is (it was never destroyed: its variable's cleanup
 #### was said at another place than the elaborator looked for it).
 struct D { n: i64, s: String }
-impl Drop for D { fn drop(d: &mut D) { say(d.n) } }
+impl Drop for D { fn drop(d: &mut D) { std::host::console(fn() { say(d.n) }) } }
 fn g(t: (i64, D)) -> i64 { match(t) { (1, d) => d.n * 10, (s, mut d) => d.n = d.n + 1; s + d.n } }
 fn k(t: D) -> i64 { match(t) { mut d => d.n = d.n + 3; d.n } }
 fn main() -> i64 { say(g((2, D { n: 7, s: String::from("hello") }))); say(k(D { n: 1, s: String::new() })); 0 }
@@ -17928,7 +18356,7 @@ fn main() -> i64 { say(g((2, D { n: 7, s: String::from("hello") }))); say(k(D { 
 #### raises an operation out of the clause, is still the clause's: it is
 #### destroyed as the clause is left, as one not yet read is.
 struct D { n: i64 }
-impl Drop for D { fn drop(d: &mut D) { say(d.n) } }
+impl Drop for D { fn drop(d: &mut D) { std::host::console(fn() { say(d.n) }) } }
 enum T { Leaf, Node(D, i64, D) }
 effect Stop { stop(i64) -> ! }
 fn mk(a: D, v: i64, b: D) -> i64 { a.n + v + b.n }
@@ -17992,11 +18420,11 @@ fn main() -> i64 { say(run()); say(handle raised() { fail(e) => e + 1000 }); han
 #### `tail`: the callee and arguments are computed first, then the frame's
 #### cleanup runs (its values destroyed, the latest first), then the call.
 struct N { n: i64 }
-impl Drop for N { fn drop(d: &mut N) { say(d.n) } }
-fn show(x: i64) -> i64 { say(x); x }
-fn g(x: i64, y: i64) -> i64 { say(100); x + y }
-fn f() -> i64 { let a = N { n: 1 }; let b = N { n: 2 }; let k = a.n + 10; tail g(show(k), show(b.n + 20)) }
-fn h(t: (i64, N)) -> i64 { match(t) { (x, _) => tail g(show(x), 0) } }
+impl Drop for N { fn drop(d: &mut N) { std::host::console(fn() { say(d.n) }) } }
+fn show(x: i64) -> i64 / Console { say(x); x }
+fn g(x: i64, y: i64) -> i64 / Console { say(100); x + y }
+fn f() -> i64 / Console { let a = N { n: 1 }; let b = N { n: 2 }; let k = a.n + 10; tail g(show(k), show(b.n + 20)) }
+fn h(t: (i64, N)) -> i64 / Console { match(t) { (x, _) => tail g(show(x), 0) } }
 fn main() -> i64 { say(f()); h((7, N { n: 8 })) }
 #### expect
 11
@@ -18055,9 +18483,9 @@ fn main() -> i64 {
 #### A block where a callable is wanted of it, by a type written or by a
 #### result, is one; and a block given where a type parameter with nothing
 #### asked of it is wanted runs there (5.4).
-fn twice() -> fn() -> i64 { { say(1); 2 } }
+fn twice() -> fn() -> i64 / Console { { say(1); 2 } }
 fn id<T>(x: T) -> T { x }
-fn main() -> i64 { let f: fn() -> i64 = { say(3); 4 }; let g = twice(); say(5); f() + g() + id({ say(6); 7 }) }
+fn main() -> i64 { let f: fn() -> i64 / Console = { say(3); 4 }; let g = twice(); say(5); f() + g() + id({ say(6); 7 }) }
 #### expect
 5
 3
@@ -18139,9 +18567,9 @@ fn main() -> i64 { std2::f() }
 #### a call with a trailing block is `{ => that call }` where the operator's
 #### function takes a callable there, so the inner condition runs only when
 #### the branch before was not taken. Three arms and four.
-fn noisy(n: i64) -> i64 { say(n); n }
-fn grade(n: i64) -> i64 { if(n > 10) { 3 } else if(noisy(n) > 5) { 2 } else { 1 } }
-fn four(n: i64) -> i64 { if(n == 1) { 10 } else if(noisy(n) == 2) { 20 } else if(noisy(n + 100) == 103) { 30 } else { 40 } }
+fn noisy(n: i64) -> i64 / Console { say(n); n }
+fn grade(n: i64) -> i64 / Console { if(n > 10) { 3 } else if(noisy(n) > 5) { 2 } else { 1 } }
+fn four(n: i64) -> i64 / Console { if(n == 1) { 10 } else if(noisy(n) == 2) { 20 } else if(noisy(n + 100) == 103) { 30 } else { 40 } }
 fn main() {
     say(grade(11));
     say(grade(6));
@@ -18169,7 +18597,7 @@ fn main() {
 #### case
 #### The same rule with `or`, whose right operand is a callable: lazy; and
 #### with `+`, whose is not: the call runs where it is, as before.
-fn noisy(n: i64) -> i64 { say(n); n }
+fn noisy(n: i64) -> i64 / Console { say(n); n }
 fn main() {
     let o: Option<i64> = None;
     say(o or match(noisy(7)) { 7 => Some(70), _ => None } else { 0 });
@@ -18362,7 +18790,7 @@ true
 #### where it is used, and a constant's arithmetic is its type's.
 const NO: usize = 18446744073709551615;
 const BIG: u64 = 9223372036854775807u64 + 1;
-fn f() { say(NO) }
+fn f() / Console { say(NO) }
 fn main() { say(NO); f(); say(BIG); match(18446744073709551615usize) { NO => say(1), _ => say(0) } }
 #### expect
 18446744073709551615
@@ -18490,11 +18918,11 @@ fn main() -> i64 {
 #### and arguments are computed, then the cleanups run, the latest first and
 #### a value's among them, then the transfer.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
-fn g(n: i64) -> i64 { say(100); n }
-fn show(n: i64) -> i64 { say(50); n }
-fn f(n: i64) -> i64 { let a = N(1); defer say(2); defer say(3); tail g(show(n)) }
-fn h(a: N, n: i64) -> i64 { defer say(2); tail g(show(n)) }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
+fn g(n: i64) -> i64 / Console { say(100); n }
+fn show(n: i64) -> i64 / Console { say(50); n }
+fn f(n: i64) -> i64 / Console { let a = N(1); defer std::host::console(fn() { say(2) }); defer std::host::console(fn() { say(3) }); tail g(show(n)) }
+fn h(a: N, n: i64) -> i64 / Console { defer std::host::console(fn() { say(2) }); tail g(show(n)) }
 fn main() { say(f(7)); say(h(N(9), 4)) }
 #### expect
 50
@@ -18512,9 +18940,9 @@ fn main() { say(f(7)); say(h(N(9), 4)) }
 #### A `defer` in the block that ends with the `tail` call: each level's
 #### cleanup runs as it hands its place on; a callee that is a parameter.
 fn count(n: i64, acc: i64) -> i64 {
-    if(n == 0) { acc } else { defer say(n); tail count(n - 1, acc + n) }
+    if(n == 0) { acc } else { defer std::host::console(fn() { say(n) }); tail count(n - 1, acc + n) }
 }
-fn apply(k: fn(i64) -> i64) -> i64 { defer say(0); tail k(3) }
+fn apply(k: fn(i64) -> i64) -> i64 { defer std::host::console(fn() { say(0) }); tail k(3) }
 fn main() { say(count(3, 0)); say(apply({ x => x * 2 })) }
 #### expect
 3
@@ -18527,17 +18955,17 @@ fn main() { say(count(3, 0)); say(apply({ x => x * 2 })) }
 #### A `tail` call in a callable given to a function, the call the last of a
 #### block a `defer` of the program guards, would leave the `defer` behind:
 #### its cleanup runs after the call returns. Refused, however deep.
-fn f(n: i64) -> i64 { defer say(n); match(n) { 0 => 0, k => if(k > 5) { 1 } else { tail f(k - 1) } } }
+fn f(n: i64) -> i64 { defer std::host::console(fn() { say(n) }); match(n) { 0 => 0, k => if(k > 5) { 1 } else { tail f(k - 1) } } }
 fn main() { say(f(3)) }
 #### expect
-error: 1:84: `tail` cannot be used here: it is in a callable given to a function, and a `defer` around that call runs after the call returns
+error: 1:113: `tail` cannot be used here: it is in a callable given to a function, and a `defer` around that call runs after the call returns
 #### case
 #### Not so a `tail` call in a callable whose call is not the block's last,
 #### which hands on the callable's place alone, nor one in a callable kept
 #### as a value.
 fn g(n: i64) -> i64 { n }
-fn f(n: i64) -> i64 { defer say(1); let x = if(n == 0) { tail g(5) } else { 0 }; x + 1 }
-fn k(n: i64) -> i64 { defer say(2); let h = { => tail g(n) }; h() }
+fn f(n: i64) -> i64 { defer std::host::console(fn() { say(1) }); let x = if(n == 0) { tail g(5) } else { 0 }; x + 1 }
+fn k(n: i64) -> i64 { defer std::host::console(fn() { say(2) }); let h = { => tail g(n) }; h() }
 fn main() { say(f(0)); say(k(3)) }
 #### expect
 1
@@ -18561,8 +18989,8 @@ fn main() -> i64 {
 #### expect
 error: 6:22: in `main`: the mutable variable `f` lets go of what it holds when its block ends (a `defer` straight after it can take that out with `replace`), but a `std::fs::File` has to be used
 #### case
-#### Held across an operation that may not come back, a `File` would be lost
-#### on that path.
+#### Held across writing a line, a `File` is not lost: `Console`'s operations
+#### are declared `[1, 1]`, so the write comes back (spec-freeze.md §5 Q5).
 use std::host::{run_host, println};
 use std::fs::{File};
 fn main() -> i64 {
@@ -18575,7 +19003,9 @@ fn main() -> i64 {
     })
 }
 #### expect
-error: 6:22: in `main`: `f` is not used on every path, but a `std::fs::File` has to be used
+between
+true
+0
 #### case
 #### A cycle of constants is said where the first of them on the way round is
 #### written.
@@ -18613,3 +19043,629 @@ enum E<T> { A(T), B }
 fn main() { let x = E<u8>::A(300); match(x) { E::A(n) => say(n), E::B => say(0) } }
 #### expect
 error containing: 300
+#### case
+#### (Was the error case `e375`: `main` may perform `Console`, which what runs it
+#### answers, spec-freeze.md §5 Q5.)
+use std::host::{println};
+fn main() -> i64 / {std::host::Console} { println("hi"); 0 }
+#### expect
+hi
+0
+#### case
+#### (Was the error case `e445`: `main` may perform `Console`, which what runs it
+#### answers, spec-freeze.md §5 Q5.)
+use std::stream::{Read, Write, MemoryCursor, read, write, write_str, read_to_end};
+use std::host::{IoError, run_host};
+use std::stream::{Stdout};
+fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: i64) -> Result<i64, IoError> / {| <R as Read>::Effects, <W as Write>::Effects} {
+    match(read(reader, 4)) {
+        Ok(got) =>
+            if(len_at(&got) == 0) { Ok(done) }
+            else { match(write(writer, got)) { Ok(n) => copy(reader, writer, done + (n as i64)), Err(e) => Err(e) } },
+        Err(e) => Err(e)
+    }
+}
+fn main() -> i64 / {std::host::Console} {
+    let mut from = MemoryCursor::new([]);
+    write_str(&mut from, "0123456789");
+    let mut to = Stdout; match(copy(&mut from, &mut to, 0)) { Ok(n) => n, Err(_) => 0 - 1 } }
+#### expect
+012345678910
+#### case
+#### (Was the error case `e450`: `main` may perform `Console`, which what runs it
+#### answers, spec-freeze.md §5 Q5.)
+use std::stream::{MemoryCursor, Stdout, write_str, copy_stream};
+use std::host::{run_host};
+fn main() -> usize / {std::host::Console} {
+    let mut from = MemoryCursor::new([]);
+    write_str(&mut from, "copied across\n");
+    let mut to = MemoryCursor::new([]);
+    let a = match(copy_stream(&mut from, &mut to, 6)) { Ok(n) => n, Err(_) => 0 - 1 };
+    let mut again = MemoryCursor::new(MemoryCursor::into_inner(to));
+    let mut out = Stdout; match(copy_stream(&mut again, &mut out, 100)) { Ok(n) => a * 100 + n, Err(_) => 0 - 1 } }
+#### expect
+copied606
+#### case
+#### A value that has to be used, held across writing: `Console`'s operations
+#### are resumed exactly once (`[1, 1]`), so the write returns
+#### (spec-freeze.md §5 Q5).
+struct File(i64);
+impl Use<[1, 1]> for File {}
+fn close(f: File) -> i64 { match(f) { File(n) => n } }
+fn main() -> i64 { let f = File(4); say(1); close(f) }
+#### expect
+1
+4
+#### case
+#### The same across an operation declared `[0, 1]`, whose handler may not
+#### resume: refused.
+effect Maybe { [0, 1] maybe() -> i64 }
+struct File(i64);
+impl Use<[1, 1]> for File {}
+fn close(f: File) -> i64 { match(f) { File(n) => n } }
+fn work() -> i64 / Maybe { let f = File(4); let x = maybe(); close(f) + x }
+fn main() -> i64 { handle work() { maybe(k) => k(1) } }
+#### expect
+error: 5:28: in `work`: `f` is not used on every path, but a `File` has to be used
+#### case
+#### An implementation for functions that perform `Console`, the row written
+#### after the result as in a function's type: a named function, one that
+#### performs less, and a callable literal are each one it is for, and its
+#### functions perform what they call (spec-freeze.md §5 Q5).
+trait Job { fn run_job(Self) -> i64 / Console }
+impl Job for fn() -> i64 / Console { fn run_job(f: fn() -> i64 / Console) -> i64 / Console { f() + 1 } }
+trait Count { fn count(&Self) -> i64 }
+impl<..P, R> Count for fn(..P) -> R / Console { fn count(f: &Self) -> i64 { 2 } }
+fn loud() -> i64 / Console { say("loud"); 41 }
+fn quiet() -> i64 { 9 }
+fn twice(a: i64, b: i64) -> i64 / Console { print(a); a + b }
+fn main() -> i64 { let n = run_job(loud); say(n); say(run_job(quiet)); count(&twice) * 100 + run_job(fn() { say("closure"); 1 }) }
+#### expect
+loud
+42
+10
+closure
+202
+#### case
+#### The same refused for a function that performs what its row does not
+#### allow.
+effect Log { log(i64) -> () }
+trait Job { fn run_job(Self) -> i64 / Console }
+impl Job for fn() -> i64 / Console { fn run_job(f: fn() -> i64 / Console) -> i64 / Console { f() + 1 } }
+fn noisy() -> i64 / Log { log(3); 2 }
+fn main() -> i64 { handle run_job(noisy) { log(x, k) => k(()) } }
+#### expect
+error: 5:20: in `main`: `fn() -> i64 / {Log}` performs effects, and `Job` is implemented for functions that perform `{Console}`
+#### case
+#### Integers: checked, wrapping, saturating and overflowing arithmetic, bit
+#### counts, rotations, byte order and bytes, powers, logarithms, roots,
+#### `abs_diff`, casts between signs; dot calls on a scalar (StdLib3).
+fn main() {
+    say_debug(i8::checked_add(100, 27)); say_debug(i8::checked_add(100, 28)); say_debug(i8::checked_add(-100, -28)); say_debug(i8::checked_add(-100, -29));
+    say_debug(u8::checked_sub(3, 4)); say_debug(u8::checked_sub(4, 3)); say_debug(i32::checked_sub(-2147483647, 2));
+    say_debug(i64::checked_mul(4611686018427387904, 2)); say_debug(i64::checked_mul(-4611686018427387904, 2)); say_debug(i64::checked_mul(-1, -9223372036854775807 - 1));
+    say_debug(u128::checked_mul(18446744073709551616, 18446744073709551616)); say_debug(u128::checked_mul(18446744073709551615, 18446744073709551617));
+    say_debug(i8::checked_div(-128, -1)); say_debug(i8::checked_div(7, 0)); say_debug(i8::checked_rem(-7, 2)); say_debug(i8::checked_neg(-128)); say_debug(u8::checked_neg(0)); say_debug(u8::checked_neg(1));
+    say(u8::wrapping_add(200, 100)); say(i8::wrapping_sub(-128, 1)); say(u16::wrapping_mul(300, 300)); say(i8::wrapping_neg(-128)); say(u32::wrapping_neg(1));
+    say(i8::wrapping_div(-128, -1)); say(i8::wrapping_rem(-128, -1));
+    say(u8::saturating_add(200, 100)); say(i8::saturating_sub(-100, 100)); say(i16::saturating_mul(-300, 300)); say(i32::saturating_pow(-2, 33)); say(i8::saturating_div(-128, -1));
+    say_debug(u8::overflowing_add(250, 10)); say_debug(i32::overflowing_sub(-2147483648, 1)); say_debug(i64::overflowing_mul(3037000500, 3037000500)); say_debug(i8::overflowing_neg(-128));
+    say_debug(i8::overflowing_shl(1, 7)); say_debug(u8::overflowing_shl(1, 9)); say_debug(i16::overflowing_shr(-16, 18)); say_debug(u8::overflowing_pow(3, 6));
+    say(u8::count_ones(255)); say(i8::count_ones(-1)); say(i64::count_zeros(0)); say(u128::count_ones(340282366920938463463374607431768211455));
+    say(u32::leading_zeros(1)); say(i32::leading_zeros(-1)); say(u8::leading_zeros(0)); say(u64::leading_zeros(18446744073709551615)); say(i128::leading_zeros(1));
+    say(u16::trailing_zeros(0)); say(i8::trailing_zeros(-128)); say(u64::trailing_zeros(1024)); say(u8::leading_ones(0b11100000)); say(i8::trailing_ones(7));
+    say(u8::rotate_left(0b10000001, 1)); say(u8::rotate_right(0b10000001, 1)); say(i8::rotate_left(-128, 1)); say(u32::rotate_left(0x12345678, 8)); say(i64::rotate_right(1, 1));
+    say(u16::swap_bytes(0x1234)); say(i32::swap_bytes(0x12345678)); say(i16::swap_bytes(-2)); say(u8::reverse_bits(1)); say(i8::reverse_bits(1)); say(u32::to_be(1)); say(u32::from_le(5));
+    say_debug(u32::to_le_bytes(0x12345678)); say_debug(u32::to_be_bytes(0x12345678)); say_debug(i16::to_be_bytes(-2)); say_debug(i8::to_le_bytes(-1));
+    say(u32::from_be_bytes([0x12u8, 0x34u8, 0x56u8, 0x78u8])); say(i16::from_le_bytes([254u8, 255u8])); say(i8::from_be_bytes([200u8])); say(u128::from_le_bytes(u128::to_le_bytes(340282366920938463463374607431768211455)));
+    say(i64::from_ne_bytes(i64::to_ne_bytes(-9223372036854775807 - 1)));
+    say(i32::pow(3, 4)); say(u64::pow(2, 63)); say(i8::pow(-2, 7)); say_debug(i8::checked_pow(2, 7)); say_debug(i8::checked_pow(-2, 7)); say(u8::wrapping_pow(3, 6)); say(i64::pow(5, 0));
+    say(i8::abs_diff(-128, 127)); say(u8::abs_diff(3, 250)); say(i64::abs_diff(-9223372036854775807 - 1, 9223372036854775807));
+    say(i32::abs(-5)); say_debug(i8::checked_abs(-128)); say(i8::wrapping_abs(-128)); say(i8::saturating_abs(-128)); say(i8::unsigned_abs(-128)); say(i16::signum(-9)); say(i16::is_negative(-9)); say(i16::is_positive(0));
+    say(i8::cast_unsigned(-1)); say(u8::cast_signed(255)); say(u128::cast_signed(340282366920938463463374607431768211455)); say(i128::cast_unsigned(-1));
+    say(u32::is_power_of_two(64)); say(u32::is_power_of_two(65)); say(u32::next_power_of_two(65)); say_debug(u8::checked_next_power_of_two(200)); say_debug(i8::checked_next_power_of_two(64)); say_debug(i8::checked_next_power_of_two(0));
+    say(u32::ilog2(1000)); say(u32::ilog10(1000)); say(u64::ilog(81, 3)); say_debug(i32::checked_ilog2(0)); say_debug(i32::checked_ilog10(-5)); say(u64::isqrt(99)); say(i8::isqrt(127)); say(u128::isqrt(340282366920938463463374607431768211455));
+    say(i32::div_euclid(-7, 2)); say(i32::rem_euclid(-7, 2)); say(i32::div_euclid(-7, -2)); say(i32::rem_euclid(-7, -2)); say(u32::div_ceil(7, 2)); say_debug(i8::checked_rem_euclid(-128, -1));
+    say(i64::min_value()); say(u16::max_value()); say(i128::bits()); say(u8::checked_shl(1, 8).is_none()); say(i32::wrapping_shl(1, 33)); say(i32::wrapping_shr(-8, 33));
+    let x: u64 = 6; say(x.count_ones()); say(x.pow(2)); say(x.wrapping_sub(7))
+}
+#### expect
+Some(127)
+None
+Some(-128)
+None
+None
+Some(1)
+None
+None
+Some(-9223372036854775808)
+None
+None
+Some(340282366920938463463374607431768211455)
+None
+None
+Some(-1)
+None
+Some(0)
+None
+44
+127
+24464
+-128
+4294967295
+-128
+0
+255
+-128
+-32768
+-2147483648
+127
+(4, true)
+(2147483647, true)
+(-9223372036709301616, true)
+(-128, true)
+(-128, false)
+(2, true)
+(-4, true)
+(217, true)
+8
+8
+64
+128
+31
+0
+8
+0
+127
+16
+7
+10
+3
+3
+3
+192
+1
+878082066
+-9223372036854775808
+13330
+2018915346
+-257
+128
+-128
+16777216
+5
+[120, 86, 52, 18]
+[18, 52, 86, 120]
+[255, 254]
+[255]
+305419896
+-2
+-56
+340282366920938463463374607431768211455
+-9223372036854775808
+81
+9223372036854775808
+-128
+None
+Some(-128)
+217
+1
+255
+247
+18446744073709551615
+5
+None
+-128
+127
+128
+-1
+true
+false
+255
+-1
+-1
+340282366920938463463374607431768211455
+true
+false
+128
+None
+Some(64)
+Some(1)
+9
+3
+4
+None
+None
+9
+11
+18446744073709551615
+-4
+1
+4
+1
+4
+None
+-9223372036854775808
+65535
+128
+true
+2
+-4
+2
+36
+18446744073709551615
+#### case
+#### Floats: constants (`f64::MAX`, `std::f64::consts::PI`), rounding (`round`
+#### half away from zero, `round_ties_even`), `powi` as LLVM's, `powf`/`exp`/`ln`
+#### correctly rounded, `mul_add` fused, classification, bits, `total_cmp` (StdLib3).
+use std::f64::consts::{PI, E, SQRT_2};
+use std::num::{FpCategory};
+use std::cmp::{Ordering};
+fn main() {
+    say(f64::MAX); say(f64::MIN); say(f64::MIN_POSITIVE); say(f64::EPSILON); say(f64::NAN); say(f64::INFINITY); say(f64::NEG_INFINITY);
+    say(f32::MAX); say(f32::MIN_POSITIVE); say(f32::EPSILON); say(f64::MANTISSA_DIGITS); say(f32::DIGITS);
+    say(PI); say(E); say(SQRT_2); say(std::f64::consts::LN_10); say(std::f32::consts::PI); say(std::f64::consts::FRAC_PI_3);
+    say((2.5f64).floor()); say((-2.5).ceil()); say((2.5).round()); say((-2.5).round()); say((0.49999999999999994).round()); say((2.5).round_ties_even()); say((3.5).round_ties_even()); say((-2.7).trunc()); say((-2.75).fract());
+    say((2.0).sqrt()); say((2.0).powi(10)); say((2.0).powi(-2)); say((1.1).powi(7)); say((2.0).powf(0.5)); say((2.0).powf(10.0)); say((-8.0).powf(1.0 / 3.0)); say((-2.0).powf(3.0)); say((10.0).powf(-2.0)); say((0.0).powf(-1.0)); say((1.5).powf(2.5));
+    say((1.0).exp()); say((0.0).exp()); say((-1.0).exp()); say((710.0).exp()); say((2.0).ln()); say((1.0).ln()); say((0.0).ln()); say((-1.0).ln()); say((8.0).log2()); say((1000.0).log10()); say((100.0).log(10.0)); say((3.0).exp2()); say((0.5).exp2());
+    say((2.0).mul_add(3.0, 4.0)); say((0.1).mul_add(10.0, -1.0)); say((1e308).mul_add(10.0, -1e308)); say((2.0f32).mul_add(3.0f32, 1.0f32));
+    say(f64::NAN.is_nan()); say((1.0).is_nan()); say(f64::INFINITY.is_infinite()); say((1.0).is_finite()); say(f64::MIN_POSITIVE.is_normal()); say((1e-310).is_subnormal()); say((-0.0).is_sign_negative()); say((0.0).is_sign_positive());
+    say_debug((1e-310).classify()); say_debug(f64::NAN.classify()); say_debug((0.0).classify()); say_debug((1.0f32).classify()); say_debug(f32::from_bits(1u32).classify()); say((1.0f32).classify() == FpCategory::Normal);
+    say((1.5).to_bits()); say(f64::from_bits(4611686018427387904u64)); say((1.5f32).to_bits()); say(f32::from_bits(1069547520u32));
+    say((3.0).copysign(-1.0)); say((-0.0).signum()); say((5.0).signum()); say((4.0).recip()); say((PI).to_degrees()); say((180.0).to_radians());
+    say((1.0).min(2.0)); say((1.0).max(f64::NAN)); say((5.0).clamp(1.0, 3.0)); say((1.0f32).max(2.0f32));
+    say_debug((1.0).total_cmp(&2.0)); say_debug((-0.0).total_cmp(&0.0)); say_debug(f64::NAN.total_cmp(&f64::INFINITY)); say_debug((1.0).partial_cmp(&f64::NAN)); say_debug((2.0f32).partial_cmp(&1.0f32)); say((1.0).total_cmp(&1.0) == Ordering::Equal);
+    say((1.0).next_up()); say((0.0).next_up()); say((1.0).next_down()); say((1.0f32).next_up()); say(f64::INFINITY.next_up());
+    say((3.7).abs()); say(f64::sqrt(9.0)); say(f32::powf(2.0f32, 0.5f32)); say((2.0f32).powi(3)); say((10.0f32).ln());
+    say(5i32.min(3)); say(5u8.max(9)); say(17i64.clamp(0, 10))
+}
+#### expect
+1.7976931348623157e308
+-1.7976931348623157e308
+2.2250738585072014e-308
+2.220446049250313e-16
+NaN
+inf
+-inf
+3.4028235e38
+1.1754944e-38
+1.1920929e-7
+53
+6
+3.141592653589793
+2.718281828459045
+1.4142135623730951
+2.302585092994046
+3.1415927
+1.0471975511965979
+2.0
+-2.0
+3.0
+-3.0
+0.0
+2.0
+4.0
+-2.0
+-0.75
+1.4142135623730951
+1024.0
+0.25
+1.9487171000000012
+1.4142135623730951
+1024.0
+NaN
+-8.0
+0.01
+inf
+2.7556759606310752
+2.718281828459045
+1.0
+0.36787944117144233
+inf
+0.6931471805599453
+0.0
+-inf
+NaN
+3.0
+3.0
+2.0
+8.0
+1.4142135623730951
+10.0
+5.551115123125783e-17
+inf
+7.0
+true
+false
+true
+true
+true
+true
+true
+true
+Subnormal
+Nan
+Zero
+Normal
+Subnormal
+true
+4609434218613702656
+2.0
+1069547520
+1.5
+-3.0
+-1.0
+1.0
+0.25
+180.0
+3.141592653589793
+1.0
+1.0
+3.0
+2.0
+Less
+Less
+Greater
+None
+Some(Greater)
+true
+1.0000000000000002
+5e-324
+0.9999999999999999
+1.0000001
+inf
+3.7
+3.0
+1.4142135
+8.0
+2.3025851
+3
+9
+10
+#### case
+#### Slices: `chunks`, `chunks_exact`, `windows` from either end, `contains`,
+#### `starts_with`, `binary_search(_by, _by_key)` as Rust's halving,
+#### `partition_point`, and in place `rotate_*`, `reverse`, `swap`, `fill` (StdLib3).
+use std::iterator::{collect_vec, rev};
+fn main() {
+    let v = Vec::from_array([1, 2, 3, 4, 5, 6, 7]);
+    say_debug(collect_vec(v.chunks(3))); say_debug(collect_vec(rev(v.chunks(3))));
+    let mut ce = v.chunks_exact(3); say_debug(ce.next()); say_debug(ce.next_back()); say_debug(ce.next()); say_debug(ce.remainder());
+    say_debug(collect_vec(v.windows(3))); say_debug(collect_vec(rev(v.windows(5))));
+    let (a, b) = v.split_at(2); say_debug(a); say_debug(b);
+    say(v.as_slice().contains(&4)); say(v.as_slice().contains(&9)); say(v.starts_with(&[1, 2])); say(v.starts_with(&[2])); say(v.ends_with(&[6, 7]));
+    say_debug(v.binary_search(&5)); say_debug(v.binary_search(&0)); say_debug(v.binary_search(&100));
+    let d = [1, 2, 2, 2, 3]; say_debug(d.as_slice().binary_search(&2)); say_debug(d.as_slice().partition_point(fn(x) { *x < 2 }));
+    say_debug(v.binary_search_by(fn(x) { if(*x < 3) { Less } else { if(*x > 3) { Greater } else { Equal } } }));
+    let pairs = [(1, "a"), (3, "b"), (5, "c")]; say_debug(pairs.as_slice().binary_search_by_key(&3, fn(p) { p.0 }));
+    say_debug(v.split_last());
+    let mut w = Vec::from_array([1, 2, 3, 4, 5]);
+    w.as_mut_slice().rotate_left(2); say_debug(&w); w.as_mut_slice().rotate_right(1); say_debug(&w);
+    w.as_mut_slice().reverse(); say_debug(&w); w.as_mut_slice().swap(0, 4); say_debug(&w); w.as_mut_slice().fill(9); say_debug(&w);
+    let mut arr = [3, 1, 2]; arr.as_mut_slice().reverse(); say_debug(arr);
+    let mut names = Vec::from_array([String::from("x"), String::from("y"), String::from("z")]);
+    names.as_mut_slice().rotate_left(1); say_debug(&names); names.as_mut_slice().fill(String::from("q")); say_debug(&names);
+    say(names.as_slice().contains(&String::from("q")))
+}
+#### expect
+[[1, 2, 3], [4, 5, 6], [7]]
+[[7], [4, 5, 6], [1, 2, 3]]
+Some([1, 2, 3])
+Some([4, 5, 6])
+None
+[7]
+[[1, 2, 3], [2, 3, 4], [3, 4, 5], [4, 5, 6], [5, 6, 7]]
+[[3, 4, 5, 6, 7], [2, 3, 4, 5, 6], [1, 2, 3, 4, 5]]
+[1, 2]
+[3, 4, 5, 6, 7]
+true
+false
+true
+false
+true
+Ok(4)
+Err(0)
+Err(7)
+Ok(3)
+1
+Ok(2)
+Ok(1)
+Some((7, [1, 2, 3, 4, 5, 6]))
+[3, 4, 5, 1, 2]
+[2, 3, 4, 5, 1]
+[1, 5, 4, 3, 2]
+[2, 5, 4, 3, 1]
+[9, 9, 9, 9, 9]
+[2, 1, 3]
+["y", "z", "x"]
+["q", "q", "q"]
+true
+#### case
+#### The dot call taken for a `&mut [T]` and for a whole number, `rotate_left`
+#### of each (StdLib3).
+fn main() {
+    let mut w = Vec::from_array([1, 2, 3, 4, 5]);
+    let s = w.as_mut_slice();
+    s.rotate_left(2);
+    s.reverse();
+    say_debug(&w);
+    w.as_mut_slice().rotate_right(1);
+    say_debug(&w);
+    let r = w.rotate_left(1); say_debug(r); say_debug(&w);
+    let x: u32 = 0x80000001; say(x.rotate_left(1)); say((x + 3u32).rotate_right(4)); say(7u8.rotate_left(4));
+    let mut y = 5i16; y = y.rotate_left(2); say(y)
+}
+#### expect
+[2, 1, 5, 4, 3]
+[3, 2, 1, 5, 4]
+true
+[2, 1, 5, 4, 3]
+3
+1207959552
+112
+20
+#### case
+#### `HashMap` iterators, `retain`, `drain`, `extend`, the `Entry` API
+#### (`OccupiedEntry`, `VacantEntry`, `and_modify`, `or_insert_with_key`,
+#### `or_default`), `Clone`/`Eq`/`Debug`; `HashSet` set algebra (StdLib3).
+use std::hash::{HashMap, HashSet, Entry};
+use std::iterator::{collect_vec, map, count};
+fn sorted<T>(v: Vec<T>) -> Vec<T> where T: Ord { let mut v = v; v.sort(); v }
+fn main() {
+    let mut m: HashMap<String, i64> = HashMap::new();
+    m.insert(String::from("a"), 1); m.insert(String::from("b"), 2); m.insert(String::from("c"), 3);
+    say_debug(sorted(collect_vec(map(m.iter(), fn(p) { match(p) { (k, v) => *v * 100 + (k.len() as i64) } }))));
+    say_debug(sorted(collect_vec(map(m.keys(), fn(k) { k.clone() })))); say_debug(sorted(collect_vec(map(m.values(), fn(v) { *v }))));
+    let mut vm = m.values_mut(); let mut going = true; while({ going }) { match(vm.next()) { Some(v) => *v = *v * 10, None => going = false } };
+    let mut im = m.iter_mut(); going = true; while({ going }) { match(im.next()) { Some((k, v)) => if(k.as_str() == "a") { *v = *v + 1 } else { () }, None => going = false } };
+    say_debug(m.get(&"a")); say_debug(m.get(&"b")); say(m.iter().len());
+    m.retain(fn(k, v) { *v > 15 }); say(m.len()); say_debug(m.get_key_value(&"c")); say_debug(m.remove_entry(&"b")); say(m.len());
+    let e = m.entry(String::from("c")); say_debug(e.key());
+    match(m.entry(String::from("c"))) { Entry::Occupied(o) => let mut o = o; say_debug(o.get()); say(o.insert(31)); say_debug(o.key()), Entry::Vacant(v) => say(0) };
+    match(m.entry(String::from("z"))) { Entry::Occupied(o) => say(0), Entry::Vacant(v) => say_debug(v.key()); let r = v.insert(5); *r = *r + 1 };
+    say_debug(m.get(&"z"));
+    let r = m.entry(String::from("z")).and_modify(fn(v) { *v = *v * 2 }).or_insert(0); *r = *r + 1;
+    say_debug(m.get(&"z"));
+    say(*m.entry(String::from("y")).or_insert_with_key(fn(k) { k.len() as i64 * 100 }));
+    say(*m.entry(String::from("x")).or_default());
+    match(m.entry(String::from("y"))) { Entry::Occupied(o) => say_debug(o.remove_entry()), Entry::Vacant(_) => () };
+    say(m.contains_key(&"y"));
+    let mut n: HashMap<i64, i64> = HashMap::with_capacity(100); say(n.capacity() >= 100); n.extend([(1, 10), (2, 20), (1, 11)]); say_debug(n.get(&1)); say(n.len());
+    n.reserve(1000); say(n.capacity() >= 1002);
+    let c = n.clone(); say(c == n); say_debug(&c);
+    let d = sorted(collect_vec(n.drain())); say_debug(d); say(n.len()); say(n.is_empty());
+    let mut s = HashSet::from([1, 2, 3, 4]); let t = HashSet::from([3, 4, 5]);
+    say_debug(sorted(collect_vec(map(s.union(&t), fn(x) { *x })))); say_debug(sorted(collect_vec(map(s.intersection(&t), fn(x) { *x }))));
+    say_debug(sorted(collect_vec(map(s.difference(&t), fn(x) { *x })))); say_debug(sorted(collect_vec(map(s.symmetric_difference(&t), fn(x) { *x }))));
+    say(HashSet::from([3, 4]).is_subset(&t)); say(s.is_subset(&t)); say(s.is_superset(&HashSet::from([1]))); say(s.is_disjoint(&HashSet::from([9]))); say(s.is_disjoint(&t));
+    say_debug(s.get(&2)); say_debug(s.take(&2)); say_debug(s.replace(3)); say_debug(s.replace(7)); say(s.len());
+    s.retain(fn(x) { *x % 2 == 1 }); say_debug(sorted(collect_vec(map(s.iter(), fn(x) { *x }))));
+    say(count(&mut s.iter())); say(s.clone() == s); say_debug(sorted(collect_vec(s.drain()))); say(s.is_empty());
+    let mut names: HashSet<String> = HashSet::new(); names.insert(String::from("q")); say(names.contains(&"q")); say_debug(&names);
+    let owned: Vec<(i64, i64)> = collect_vec(HashMap::from([(5, 50)]).into_iter()); say_debug(owned)
+}
+#### expect
+[101, 201, 301]
+["a", "b", "c"]
+[1, 2, 3]
+Some(11)
+Some(20)
+3
+2
+Some(("c", 30))
+Some(("b", 20))
+1
+"c"
+30
+30
+"c"
+"z"
+Some(6)
+Some(13)
+100
+0
+("y", 100)
+false
+true
+Some(11)
+2
+true
+true
+{2: 20, 1: 11}
+[(1, 11), (2, 20)]
+0
+true
+[1, 2, 3, 4, 5]
+[3, 4]
+[1, 2]
+[1, 2, 5]
+true
+false
+true
+true
+false
+Some(2)
+Some(2)
+Some(3)
+None
+4
+[1, 3, 7]
+3
+true
+[1, 3, 7]
+true
+true
+{"q"}
+[(5, 50)]
+#### case
+#### Atomic accesses of what a raw pointer points to (`atomic_load` and the rest:
+#### whole numbers of 1, 8 bytes, raw pointers), each ordering; a futex's wait
+#### that is not woken, and its wake of none; one thread's number and the rest.
+fn main() -> i64 {
+    unsafe {
+        let at = mem_alloc(24usize, 8usize);
+        let p: *mut i64 = ptr_mut_at(at);
+        atomic_store(p, 5, 4);
+        say(atomic_load(ptr_const(p), 2));
+        say(atomic_rmw(1, p, 10, 4));
+        say(atomic_load(ptr_const(p), 0));
+        say(atomic_rmw(2, p, 20, 0));
+        say(atomic_rmw(6, p, 3, 3));
+        say(atomic_rmw(7, p, 0 - 100, 3));
+        say(atomic_rmw(8, p, 7, 3));
+        say(atomic_load(ptr_const(p), 4));
+        say(atomic_cmpxchg(p, 7, 42, 4, 4));
+        say(atomic_cmpxchg(p, 7, 43, 4, 0));
+        say(atomic_load(ptr_const(p), 4));
+        let q: *mut u8 = ptr_mut_at(at + 8usize);
+        atomic_store(q, 250u8, 0);
+        say(atomic_rmw(1, q, 10u8, 4));
+        say(atomic_load(ptr_const(q), 4));
+        let w: *mut u32 = ptr_mut_at(at + 12usize);
+        say(futex_wait(ptr_const(w), 1u32, 0 - 1));
+        say(futex_wait(ptr_const(w), 0u32, 1000));
+        say(futex_wake(ptr_const(w), 1));
+        atomic_fence(4);
+        let o = 4;
+        say(atomic_rmw(o - 3, p, 1, o));
+        say(os_available_parallelism() > 0);
+        say(os_thread_id() > 0u64);
+        os_yield_now();
+        let pp: *mut *mut i64 = ptr_mut_at(at + 16usize);
+        atomic_store(pp, p, 4);
+        say(ptr_mut_address(atomic_load(ptr_const(pp), 1)) == at);
+        let q: *mut i64 = ptr_mut_at(at + 8usize);
+        say(ptr_mut_address(atomic_rmw(0, pp, q, 4)) == at);
+        say(ptr_mut_address(atomic_cmpxchg(pp, p, p, 4, 4)) == at + 8usize);
+        say(ptr_mut_address(atomic_cmpxchg(pp, q, p, 4, 4)) == at + 8usize);
+        say(ptr_mut_address(atomic_load(ptr_const(pp), 4)) == at);
+        mem_free(at);
+        0
+    }
+}
+#### expect
+5
+5
+15
+15
+-5
+3
+-100
+-100
+-100
+-100
+-100
+250
+4
+1
+2
+0
+-100
+true
+true
+true
+true
+true
+true
+true
+0

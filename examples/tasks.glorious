@@ -8,7 +8,7 @@
 // (1, 2)
 // 99
 
-enum List { Nil, Cons(fn() -> (), List) }
+enum List { Nil, Cons(fn() -> () / Console, List) }
 
 fn append(a: List, b: List) -> List {
     match(a) {
@@ -19,11 +19,11 @@ fn append(a: List, b: List) -> List {
 
 effect Task {
     [1, 1] yield_now(),
-    [1, 1] spawn(fn() -> () / {Task})
+    [1, 1] spawn(fn() -> () / {Console, Task})
 }
 
 // Run every task in a list, in turn.
-fn run_all(tasks: List) {
+fn run_all(tasks: List) / Console {
     match(tasks) {
         Nil => (),
         Cons(task, rest) => task(); run_all(rest)
@@ -33,12 +33,12 @@ fn run_all(tasks: List) {
 // A waiting task holds a resumption, which has to be used, and once. So the
 // queue is never copied or overwritten: what it holds is taken out with
 // `replace`, and whatever `replace` gives back is run.
-fn push<T>(queue: &mut List, task: T) where T: Fn<(), Output = ()>, T: Use<[1, 1]> {
+fn push<T>(queue: &mut List, task: T) / Console where T: Fn<(), Output = (), Effects = {Console}>, T: Use<[1, 1]>, T: 'static {
     let waiting = replace(queue, Nil);
     run_all(replace(queue, append(waiting, Cons(task, Nil))))
 }
 
-fn run_next(queue: &mut List) {
+fn run_next(queue: &mut List) / Console {
     match(replace(queue, Nil)) {
         Nil => (),
         Cons(task, rest) => run_all(replace(queue, rest)); task()
@@ -47,7 +47,7 @@ fn run_next(queue: &mut List) {
 
 // Run a task under the scheduler. Yielding puts the rest of the task at the
 // back of the queue. Spawning queues the rest of the parent and runs the child.
-fn run_task<F>(queue: &mut List, task: F) where F: Fn<(), Output = (), Effects = {Task}>, F: Returns {
+fn run_task<F>(queue: &mut List, task: F) / Console where F: Fn<(), Output = (), Effects = {Console, Task}>, F: Returns {
     handle task() {
         _ => run_next(queue),
         yield_now(k) => push(queue, { k(()) }); run_next(queue),
@@ -55,14 +55,16 @@ fn run_task<F>(queue: &mut List, task: F) where F: Fn<(), Output = (), Effects =
     }
 }
 
-// The queue ends empty; the cleanup says what happens to a task if it does not.
-fn run<F>(main_task: F) where F: Fn<(), Output = (), Effects = {Task}>, F: Returns {
+// The queue ends empty; the cleanup says what happens to a task if it does
+// not. (A cleanup performs nothing: what the tasks left write, it writes
+// through `std::host::console`.)
+fn run<F>(main_task: F) / Console where F: Fn<(), Output = (), Effects = {Console, Task}>, F: Returns {
     let mut queue = Nil;
-    defer run_all(replace(&mut queue, Nil));
+    defer std::host::console(fn() { run_all(replace(&mut queue, Nil)) });
     run_task(&mut queue, main_task)
 }
 
-fn worker<T>(name: T, steps: i64) -> () / {Task} {
+fn worker<T>(name: T, steps: i64) -> () / {Console, Task} {
     let mut i = 0;
     while({ i < steps }) {
         print((name, i));

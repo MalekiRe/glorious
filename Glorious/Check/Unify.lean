@@ -165,10 +165,40 @@ partial def unify (a b : Ty) : M Unit := do
     catch _ => mismatch a b
     unify x y
     unifyCap c1 c2
+  -- (A row of several rows, `Syntax.unionMark`, and a row: what each of
+  -- them performs.)
+  | .con n parts, .fn [] _ e t _ =>
+    if n == .builtin Syntax.unionMark then unifyUnion parts ⟨e, t⟩ else mismatch a b
+  | .fn [] _ e t _, .con n parts =>
+    if n == .builtin Syntax.unionMark then unifyUnion parts ⟨e, t⟩ else mismatch a b
   | _, _ => mismatch a b
 
 partial def mismatch (a b : Ty) : M Unit := do
   throw s!"`{showTy (← zonk a)}` is not `{showTy (← zonk b)}`"
+
+/-- A row that is what several rows perform together (`Syntax.unionMark`):
+their effects, and where more than one of them is open, each of them in it,
+as a row written with several after `|` has each. -/
+partial def unifyUnion (parts : List Ty) (row : Row) : M Unit := do
+  let rec rowsOf (fuel : Nat) (t : Ty) : M (List Row) := do
+    match fuel, ← find t with
+    | _, .fn [] _ e tail _ => pure [⟨e, tail⟩]
+    | fuel + 1, .con n inner =>
+      if n == .builtin Syntax.unionMark then inner.flatMapM (rowsOf fuel)
+      else throw s!"`{showTy (← zonk t)}` is not a row of effects"
+    | _, .var v =>
+      let k ← freshRowVar
+      bindTy v (Ty.rowArg ⟨[], some k⟩ (← freshCap))
+      pure [⟨[], some k⟩]
+    | _, other => throw s!"`{showTy (← zonk other)}` is not a row of effects"
+  let rows ← (← parts.flatMapM (rowsOf 8)).mapM flattenRow
+  let effs := rows.flatMap (·.effs)
+  match (rows.filterMap (·.tail)).eraseDups with
+  | [] => unifyRow ⟨effs, none⟩ row
+  | [t] => unifyRow ⟨effs, some t⟩ row
+  | _ =>
+    for r in rows do
+      modify fun s => { s with rowIncl := s.rowIncl.push (r, row, whyAt s.pos "what is written after `|`") }
 
 partial def unifyAll (as bs : List Ty) : M Unit := do
   for (a, b) in as.zip bs do

@@ -17,13 +17,14 @@ fn main() -> i64 {
     let mut counts: HashMap<&str, i64> = HashMap::new();
     let mut j = 0;
     while({ j < words.len() }) { let n = counts.entry(words[j].as_str()).or_insert(0); *n = *n + 1; j = j + 1 };
-    let keys = counts.keys();
+    let mut each = counts.iter();
     let mut total = 0;
-    let mut q = 0;
-    while({ q < keys.len() }) {
-        let c = match(counts.get(&keys[q])) { Some(v) => *v, None => 0 };
-        total = total + c * c * (keys[q].len() as i64);
-        q = q + 1
+    let mut going = true;
+    while({ going }) {
+        match(each.next()) {
+            Some((k, v)) => let c = *v; total = total + c * c * ((*k).len() as i64),
+            None => going = false
+        }
     };
     total
 }

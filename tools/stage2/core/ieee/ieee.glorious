@@ -484,6 +484,35 @@ fn of_bits(n0: u128) -> i128 {
 
 fn f64(bits: i128) -> Num { decode(binary64(), to_bits(bits)) }
 
+// A float of 64 bits (`wide`) or 32 as what it stands for (`floatAsEval`'s
+// `num`): an `f32` held as its bits without a sign.
+fn num_of(wide: Bool, x: i128) -> Num { if(wide) { f64(x) } else { decode(binary32(), to_bits(x) % 4294967296u128) } }
+
+// Bits of a float of 64 bits or 32 as the program holds them (`held`).
+fn held(wide: Bool, bits: u128) -> i128 { if(wide) { of_bits(bits) } else { (bits % 4294967296u128) as i128 } }
+
+// The float of 64 bits or 32 nearest a whole number, given by its sign and
+// magnitude (`floatAs` 0), as the program holds it.
+pub fn whole_float(wide: Bool, neg: Bool, mag: u128) -> i128 {
+    let f = if(wide) { binary64() } else { binary32() };
+    held(wide, if(mag == 0u128) { zero_bits(f, false) } else { round(f, neg, &of_u128(mag), &of_u128(1u128), 0i128) })
+}
+
+// A float of 64 bits or 32 without what is after its point (`floatAs` 1):
+// 0 of a NaN, 1 of infinity, 2 of a whole number, with its sign and its
+// magnitude (none above 128 bits).
+pub fn float_whole(wide: Bool, x: i128) -> (i64, Bool, Option<u128>) {
+    let a = num_of(wide, x);
+    if(a.kind != 2) { (a.kind, a.neg, None) } else {
+        let w = if(a.e >= 0i128) { if(a.e > 200i128) { None } else { Some(shl(&of_u128(a.m), a.e as usize)) } }
+            else { Some(shr(&of_u128(a.m), (0i128 - a.e) as usize)) };
+        match(w) {
+            None => (2, a.neg, None),
+            Some(b) => if(bit_len(&b) > 128) { (2, a.neg, None) } else { (2, a.neg, Some(to_u128(&b))) }
+        }
+    }
+}
+
 pub fn f64_add(a: i128, b: i128) -> i128 { of_bits(add_num(binary64(), f64(a), f64(b))) }
 pub fn f64_sub(a: i128, b: i128) -> i128 { of_bits(add_num(binary64(), f64(a), negate(f64(b)))) }
 pub fn f64_mul(a: i128, b: i128) -> i128 { of_bits(mul_num(binary64(), f64(a), f64(b))) }

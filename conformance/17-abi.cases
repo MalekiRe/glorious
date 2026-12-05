@@ -136,10 +136,10 @@ fn main() {
 #### case drop-identity-generic §17.3
 #### Copy/drop use the implementation of the exact concrete type.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 struct M(i64);
-impl Drop for M { fn drop(m: &mut M) { say(m.0 * 100) } }
-fn hold<T>(x: T) { say(0) }
+impl Drop for M { fn drop(m: &mut M) { std::host::console(fn() { say(m.0 * 100) }) } }
+fn hold<T>(x: T) / Console { say(0) }
 fn main() {
     hold(N(1));
     hold(M(2))

@@ -35,12 +35,12 @@ use ecs::{World, Entity, Column, Query};
 
 type Schema = (Column<u32>, (Column<i16>, (Column<u8>, (Column<u64>, ()))));
 
-fn say_u32(o: Option<&u32>) { match(o) { Some(x) => say(*x), None => say(-1) } }
-fn say_i16(o: Option<&i16>) { match(o) { Some(x) => say(*x), None => say(-1) } }
-fn flag(b: Bool) { if(b) { say(1) } else { say(0) } }
+fn say_u32(o: Option<&u32>) / Console { match(o) { Some(x) => say(*x), None => say(-1) } }
+fn say_i16(o: Option<&i16>) / Console { match(o) { Some(x) => say(*x), None => say(-1) } }
+fn flag(b: Bool) / Console { if(b) { say(1) } else { say(0) } }
 
 // `undeclared_bundles_are_world_local_and_survive_empty_tables_and_moves`
-fn orders() {
+fn orders() / Console {
     let mut first = World::new<Schema>();
     let mut second = World::new<Schema>();
     let first_single = first.spawn_bundle((11u32,));
@@ -71,7 +71,7 @@ fn orders() {
 fn opt<T>(o: Option<T>) -> String where T: Display { match(o) { Some(x) => format(&x), None => String::from("-") } }
 
 // Some of `many_bundle_transitions_stay_exact_while_the_cache_grows`, one round.
-fn transitions() {
+fn transitions() / Console {
     let mut world = World::new<Schema>();
     let a = world.spawn_bundle((1u32, 1i16));
     let d = world.spawn_bundle((4i16, 5u8));
@@ -93,7 +93,7 @@ fn transitions() {
 
 // `the_placeholder_entity_is_in_no_world`
 struct Hp(i64)
-fn placeholder() -> i64 {
+fn placeholder() -> i64 / Console {
     let mut world = World::new<(Column<Hp>, ())>();
     let real = world.spawn_bundle((Hp(1),));
     flag(world.contains(Entity::PLACEHOLDER));

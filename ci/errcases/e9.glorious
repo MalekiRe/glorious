@@ -1,3 +1,3 @@
 effect Ask { ask() -> i64 }
-  fn work() -> i64 / {Ask} { defer print(1); ask() }
+  fn work() -> i64 / {Ask} { defer std::host::console(fn() { print(1) }); ask() }
   fn main() -> i64 { handle work() { ask(k) => cancel(k); k(1) } }

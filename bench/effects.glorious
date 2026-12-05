@@ -28,10 +28,11 @@ fn build_onto(t: Tree, keys: &Vec<i64>, from: usize, step: usize, i: usize) -> T
     if(i < n) { tail build_onto(insert(t, keys[(from + i * step) % n]), keys, from, step, i + 1) } else { t }
 }
 
-// How many keys the two trees have the same, place by place.
-fn same_fringe(a: &Tree, b: &Tree) -> i64 {
-    let mut left = iterate(generator({ walk(a) }));
-    let mut right = iterate(generator({ walk(b) }));
+// How many keys the two trees have the same, place by place. (Each
+// generator owns its tree: a generator borrows nothing, `F: 'static`.)
+fn same_fringe(a: Tree, b: Tree) -> i64 {
+    let mut left = iterate(generator({ let t = a; walk(&t) }));
+    let mut right = iterate(generator({ let t = b; walk(&t) }));
     let mut same = 0;
     let mut going = true;
     while({ going }) {
@@ -76,7 +77,7 @@ fn main() -> i64 {
         round = round + 1
     };
     say(total);
-    say(same_fringe(&a, &b));
+    say(same_fringe(a, b));
 
     let mut count = 0;
     let steps = handle collatz_steps(100000) { get() => count, put(v) => count = v };

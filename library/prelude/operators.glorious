@@ -7,7 +7,9 @@ infixl 7 *
 infixl 7 /
 infixl 7 %
 // (`a + b` of two types, as Rust's: `String + &str`; of one where nothing
-// is written, `T: Add`.)
+// is written, `T: Add`. Its `Output` of a whole number not yet decided is
+// that number's type, which the checker knows it by, `#[lang(Add)]`.)
+#[lang(Add)]
 trait Add<R = Self> { type Output; fn +(Self, R) -> Output }
 trait Sub { fn -(Self, Self) -> Self }
 trait Mul { fn *(Self, Self) -> Self }

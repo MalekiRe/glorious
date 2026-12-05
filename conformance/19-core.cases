@@ -1,7 +1,7 @@
 #### case no-name-semantics-match §19
 #### A program's own `match` is called: no core node grants `match` behavior
 #### by name.
-fn match<S, R, F>(subject: S, arms: F) -> R where F: Fn<(S,), Output = R>, S: Use<[0, *]> { say(0); arms(subject) }
+fn match<S, R, F>(subject: S, arms: F) -> R / Console where F: Fn<(S,), Output = R>, S: Use<[0, *]> { say(0); arms(subject) }
 fn main() { say(match(3) { 3 => 1, _ => 2 }) }
 #### expect
 0
@@ -47,7 +47,7 @@ fn main() {
 #### case operator-is-resolved-call §19
 #### An operator is the resolved function of its trait: a user `Eq` runs.
 struct V(i64);
-impl Eq for V { fn ==(a: V, b: V) -> Bool { say(5); a.0 == b.0 } }
+impl Eq for V { fn ==(a: V, b: V) -> Bool { std::host::console(fn() { say(5) }); a.0 == b.0 } }
 fn main() { say(V(1) == V(1)) }
 #### expect
 5
@@ -71,7 +71,7 @@ fn main() {
 #### case optimization-preserves-order §19
 #### Optional optimization cannot reorder observable effects.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn pure(n: i64) -> i64 { n * 2 }
 fn main() {
     let a = N(1);

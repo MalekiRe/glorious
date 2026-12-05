@@ -6,7 +6,8 @@
 #   conformance/run.sh [-c COMMAND] [-P JOBS] [-t SECONDS] [-v] [FILE.cases | CASE-NAME]...
 #
 #   -c COMMAND  what runs a program: `COMMAND main.glorious`, in the case's own
-#               directory (default: stage 1's `glorious run`)
+#               directory (default: stage 1's native build of it, run,
+#               `ci/run-native.sh`; `-c "glorious run"`: on the VM)
 #   -P JOBS     cases run at once (default 4)
 #   -t SECONDS  time allowed to one case (default 120)
 #   -v          every failure's expected and actual output
@@ -16,7 +17,8 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
-command="$root/.lake/build/bin/glorious run"
+native="sh $root/ci/run-native.sh"
+command=$native
 jobs=4
 limit=120
 verbose=
@@ -26,7 +28,7 @@ while getopts c:P:t:v opt; do
         P) jobs=$OPTARG ;;
         t) limit=$OPTARG ;;
         v) verbose=1 ;;
-        *) sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 2 ;;
+        *) sed -n '2,16s/^# \{0,1\}//p' "$0"; exit 2 ;;
     esac
 done
 shift $((OPTIND - 1))
@@ -45,6 +47,12 @@ done
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/conformance.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+# (Stage 1's prelude and library checked once, from nothing, for every case:
+# each compile takes them from there, `GLORIOUS_SHARED`, and keeps nothing.)
+if { [ "$command" = "$native" ] || [ "$command" = "$root/.lake/build/bin/glorious run" ]; } && [ -z "${GLORIOUS_SHARED:-}" ] \
+    && "$root/.lake/build/bin/glorious" library "$work/.library"; then
+    export GLORIOUS_SHARED="$work/.library"
+fi
 
 # Each case to a directory of its own, `CHAPTER/NAME/`: `main.glorious` (and
 # any `#### file` beside it), `expect`, and `meta` (outcome, position,

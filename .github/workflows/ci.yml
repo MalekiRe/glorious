@@ -123,8 +123,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: logs-errors, path: '${{ runner.temp }}/logs' }
 
-  # The conformance suite, its chapters split over four runners (every
-  # fourth chapter each); its known failures are listed in its README.
+  # The conformance suite, each case built natively (clang) and run, its
+  # chapters split over four runners (every fourth chapter each); its known
+  # failures are listed in its README.
   conformance:
     needs: build
     runs-on: ubuntu-24.04
@@ -138,11 +139,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: stage1 }
       - run: tar -xf stage1.tar
-      - name: Swap off; gawk (conformance/run.sh's report needs it)
+      - name: Swap off; gawk (conformance/run.sh's report needs it); clang
         run: |
           sudo swapoff -a
           sudo apt-get update -q
-          sudo apt-get install -yq gawk
+          sudo apt-get install -yq gawk "clang-$LLVM"
+          echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
       - name: conformance/run.sh (shard ${{ matrix.shard }} of 4)
         run: sh ci/verify.sh conformance
         env:

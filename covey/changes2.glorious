@@ -66,9 +66,9 @@ fn values(q: &mut Query<(&Value,), (Changed<Value>,)>) -> Vec<i64> {
 }
 
 // `skipped_single_and_conditions_do_not_consume_pending_changes`
-fn gated(q: &mut Query<(&Value,), (Changed<Value>,)>, gate: &mut Single<(&Gate,), ()>) { say_debug(values(q)) }
+fn gated(q: &mut Query<(&Value,), (Changed<Value>,)>, gate: &mut Single<(&Gate,), ()>) / Console { say_debug(values(q)) }
 fn tagged(q: &mut Query<(&Tag,), ()>) -> Bool { q.count() > 0 }
-fn skipped() {
+fn skipped() / Console {
     let mut app = App::new().register<Value>().register<Tag>().register<Gate>()
         .add_systems(Update, gated.run_if(tagged)).build();
     let value = app.world.spawn_bundle((Value(1),));
@@ -84,7 +84,7 @@ fn skipped() {
 }
 
 // `row_filters_compose_and_single_counts_only_matching_rows`
-fn changed_or_tagged(q: &mut Query<(&Value,), (Or<(Changed<Value>, With<Tag>)>,)>) {
+fn changed_or_tagged(q: &mut Query<(&Value,), (Or<(Changed<Value>, With<Tag>)>,)>) / Console {
     let mut out = Vec::new();
     q.for_each() { (v,) => Vec::push(&mut out, v.0); };
     say_debug(sort(out))
@@ -92,7 +92,7 @@ fn changed_or_tagged(q: &mut Query<(&Value,), (Or<(Changed<Value>, With<Tag>)>,)
 fn bump(single: &mut Single<(&mut Value,), (Changed<Value>,)>) {
     match(single.get_mut()) { Some((mut v,)) => v.0 = v.0 + 10;, None => () }
 }
-fn composed() {
+fn composed() / Console {
     let mut app = App::new().register<Value>().register<Tag>()
         .add_systems(Update, (changed_or_tagged, bump).chain()).build();
     let a = app.world.spawn_bundle((Value(1), Tag));
@@ -109,7 +109,7 @@ fn composed() {
 fn added_values(q: &mut Query<(&Value,), (Added<Value>,)>, seen: &mut Count) {
     q.for_each() { (v,) => seen.0 = seen.0 * 10 + v.0; };
 }
-fn replaced() {
+fn replaced() / Console {
     let mut app = App::new().register<Value>().register<Tag>().insert_resource(Count(0))
         .add_systems(Update, added_values).build();
     discard(app.world.spawn_bundle((Value(1),)));
@@ -125,13 +125,13 @@ fn replaced() {
 }
 
 // `cached_matches_follow_new_tables_growth_and_repopulated_empty_tables`
-fn all_values(q: &mut Query<(&Value,), ()>) {
+fn all_values(q: &mut Query<(&Value,), ()>) / Console {
     let mut out = Vec::new();
     q.for_each() { (v,) => Vec::push(&mut out, v.0); };
     let n = len_at(&out);
     if(n > 3) { say(n) } else { say_debug(sort(out)) }
 }
-fn cached() {
+fn cached() / Console {
     let mut app = App::new().register<Value>().register<Tag>().register<Gate>()
         .add_systems(Update, all_values).build();
     let original = app.world.spawn_bundle((Value(1),));
@@ -148,12 +148,12 @@ fn cached() {
 }
 
 // `read_only_cursors_do_not_consume_subsequent_system_writes`
-fn before_write(q: &mut Query<(&Value,), (Changed<Value>,)>) { say(String::from("before ") + format_debug(&values(q)).as_str()) }
+fn before_write(q: &mut Query<(&Value,), (Changed<Value>,)>) / Console { say(String::from("before ") + format_debug(&values(q)).as_str()) }
 fn write(value: &mut Single<(&mut Value,), ()>, gate: &mut Single<(&Gate,), ()>) {
     match(value.get_mut()) { Some((mut v,)) => v.0 = v.0 + 1;, None => () }
 }
-fn after_write(q: &mut Query<(&Value,), (Changed<Value>,)>) { say(String::from("after ") + format_debug(&values(q)).as_str()) }
-fn cursors() {
+fn after_write(q: &mut Query<(&Value,), (Changed<Value>,)>) / Console { say(String::from("after ") + format_debug(&values(q)).as_str()) }
+fn cursors() / Console {
     let mut app = App::new().register<Value>().register<Gate>()
         .add_systems(Update, (before_write, write, after_write).chain()).build();
     discard(app.world.spawn_bundle((Value(1),)));
@@ -174,7 +174,7 @@ fn add_b(b: &mut Single<(&mut Other,), ()>) { match(b.get_mut()) { Some((mut o,)
 fn count_after(a: &mut Query<(&Count,), (Changed<Count>,)>, b: &mut Query<(&Other,), (Changed<Other>,)>, seen: &mut Seen) {
     seen.after = seen.after + a.count() + b.count()
 }
-fn joined() {
+fn joined() / Console {
     let mut app = App::new().register<Count>().register<Other>().insert_resource(Seen { before: 0, after: 0 })
         .add_systems(Update, count_before)
         // The longer branch makes more changes; the join keeps its clock.

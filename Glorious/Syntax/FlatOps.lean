@@ -1257,6 +1257,19 @@ partial def receiverExpr (compared : List String) (e : ExprId) : Build ExprId :=
         | some r => givenOf k r
         | none => pure a
       pushExpr (.call id (← pushExpr (.name q name)) given)
+    -- (A dot call the resolver left to the checker, `value.name(..)` where a
+    -- type has a field `name` and types their own function `name`, of a
+    -- value made where it is called on, `mk().name()`: the value given a
+    -- name of its own for the statement, `Mark.held`, as a resolved dot
+    -- call's is, so that the checker can borrow it for the function.)
+    | .fieldOf fid recv field, _ =>
+      let made : Bool := id != 0 && match b.expr recv with
+        | .call _ g _ => !((b.name? g).map (·.2)).any (·.is Known.elementAt) && (b.mark? g).isNone
+        | .name none x => b.isValueName x
+        | _ => false
+      if !made then plain () else
+      let held ← pushExpr (.call id (← pushExpr (.mark .held)) #[recv])
+      pushExpr (.call id (← pushExpr (.fieldOf fid held field)) args)
     | _, _ => plain ()
   -- (`a[i].f`: the field read through the element's reference, the rest of
   -- the element not copied.)

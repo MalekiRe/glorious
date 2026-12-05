@@ -12,7 +12,8 @@
 #                                       glorious-doc writes now
 #
 # `GLORIOUS`: stage 1 (default the repository's build); `DOC`: a
-# glorious-doc already built, to use instead of building one.
+# glorious-doc already built, to use instead of building one (else it is
+# built by glorious-build, `tools/build/tool.sh`).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
@@ -25,8 +26,7 @@ trap 'rm -rf "$work"' EXIT INT TERM
 
 bin=${DOC:-}
 if [ -z "$bin" ]; then
-    if ! "$G" native "$here/../doc.glorious" "$work/glorious-doc"; then echo "glorious-doc does not build"; exit 1; fi
-    rm -f "$work/glorious-doc.ll"
+    if ! GLORIOUS=$G sh "$root/tools/build/tool.sh" "$here/.." doc "$work/glorious-doc"; then echo "glorious-doc does not build"; exit 1; fi
     bin=$work/glorious-doc
 fi
 

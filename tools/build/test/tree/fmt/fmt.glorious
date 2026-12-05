@@ -1,0 +1,5 @@
+use std::host::{run_host, println, exit};
+
+fn main() {
+    run_host({ println(format::describe("a b c").as_str()); exit(0i32) })
+}

@@ -1,0 +1,14 @@
+[package]
+name = "fmt"
+version = "0.1.0"
+entry = "fmt.glorious"
+description = "glorious-fmt: the formatter"
+
+[dependencies]
+front = { path = "../front" }
+format = { path = "format" }
+
+# The formatter's checks on a corpus (tools/fmtcheck.sh).
+[[bin]]
+name = "fmtcheck"
+entry = "fmtcheck.glorious"

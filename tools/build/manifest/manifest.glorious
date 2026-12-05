@@ -8,11 +8,16 @@
 //     [dependencies]
 //     util = { path = "../util" }               # a package on this machine
 //     json = { path = "../json", version = "1.2" }  # and the versions it may be
-//     http = { git = "https://...", tag = "v1" }    # (not fetched yet)
-//     log = "0.3"                                    # from a registry (not yet)
+//     http = { git = "https://...", tag = "v1" }    # a package in a git repository
+//     log = "0.3"                                    # from the registry
+//
+//     [[bin]]                       # more programs of the package, each
+//     name = "check"                # `target/bin/check`, built from its own
+//     entry = "check.glorious"      # entry with the same dependencies
 //
 // A dependency is named as its package names itself; its source is where
-// it comes from, which a lock file records.
+// it comes from, which a lock file records. A version requirement is read
+// as Cargo reads one (`requirement`).
 
 use std::vec::{Vec};
 use toml::{Value, TomlError};
@@ -26,15 +31,25 @@ pub enum Source {
 
 pub struct Dependency { pub name: String, pub source: Source, pub version: Option<String> }
 
+// A program of the package besides its entry: its name and its entry file.
+pub struct BinDecl { pub name: String, pub entry: String }
+
 pub struct Manifest {
     pub name: String,
     pub version: String,
     pub entry: Option<String>,
-    pub deps: Vec<Dependency>
+    pub deps: Vec<Dependency>,
+    pub bins: Vec<BinDecl>
 }
 
 fn text(s: &str) -> String { String::from(s) }
 fn tick(s: &str) -> String { text("`") + s + "`" }
+
+fn check_entry(e: &str) -> Result<(), String> {
+    if(not(e.ends_with(".glorious")) or { e.starts_with("/") }) {
+        Err(text("the entry ") + tick(e).as_str() + " is not a relative path to a `.glorious` file")
+    } else { Ok(()) }
+}
 
 // The manifest a text is, or what is wrong with it (`line:col: why` where
 // it is not TOML).
@@ -47,7 +62,7 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
     let mut i = 0;
     while({ i < top.len() }) {
         let k = top[i].0.as_str();
-        if(k != "package" and { k != "dependencies" }) { @read_manifest(Err(text("unknown section ") + tick(k).as_str())) } else { () };
+        if(k != "package" and { k != "dependencies" } and { k != "bin" }) { @read_manifest(Err(text("unknown section ") + tick(k).as_str())) } else { () };
         i = i + 1
     };
     let package = match(doc.get("package")) {
@@ -76,9 +91,7 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
     } else { () };
     let entry = match(string_in(package, "entry", "[package]")) { Ok(e) => e, Err(e) => @read_manifest(Err(e)) };
     match(&entry) {
-        Some(e) => if(not(e.as_str().ends_with(".glorious")) or { e.as_str().starts_with("/") }) {
-            @read_manifest(Err(text("the entry ") + tick(e.as_str()).as_str() + " is not a relative path to a `.glorious` file"))
-        } else { () },
+        Some(e) => match(check_entry(e.as_str())) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) },
         None => ()
     };
     match(package_string_list(package)) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) };
@@ -97,7 +110,52 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
         }
     };
     if(dep_named(&deps, name.as_str())) { @read_manifest(Err(text("the package ") + tick(name.as_str()).as_str() + " depends on itself")) } else { () };
-    Ok(Manifest { name: name, version: version, entry: entry, deps: deps })
+    let bins = match(doc.get("bin")) {
+        None => Vec::new(),
+        Some(b) => match(read_bins(b, name.as_str())) { Ok(bs) => bs, Err(e) => @read_manifest(Err(e)) }
+    };
+    Ok(Manifest { name: name, version: version, entry: entry, deps: deps, bins: bins })
+}
+
+// The `[[bin]]` tables: each a `name` (lower-case letters, digits, `_` and
+// `-`, a letter first; none the package's or another's) and an `entry`.
+fn read_bins(v: &Value, package: &str) -> Result<Vec<BinDecl>, String> {
+    let not_tables = fn() -> String { text("`bin` is not an array of tables: write [[bin]]") };
+    let items = match(v.as_array()) { Some(a) => a, None => @read_bins(Err(not_tables())) };
+    let mut out: Vec<BinDecl> = Vec::new();
+    let mut i = 0;
+    while({ i < items.len() }) {
+        let t = match(items[i].as_table()) { Some(t) => t, None => @read_bins(Err(not_tables())) };
+        let mut k = 0;
+        while({ k < t.len() }) {
+            let key = t[k].0.as_str();
+            if(key != "name" and { key != "entry" }) { @read_bins(Err(text("unknown key ") + tick(key).as_str() + " in [[bin]]")) } else { () };
+            k = k + 1
+        };
+        let name = match(string_in(t, "name", "[[bin]]")) { Ok(Some(n)) => n, Ok(None) => @read_bins(Err(text("a [[bin]] has no `name`"))), Err(e) => @read_bins(Err(e)) };
+        let entry = match(string_in(t, "entry", "[[bin]]")) {
+            Ok(Some(e)) => e, Ok(None) => @read_bins(Err(text("the [[bin]] ") + tick(name.as_str()).as_str() + " has no `entry`")), Err(e) => @read_bins(Err(e))
+        };
+        match(check_entry(entry.as_str())) { Ok(_) => (), Err(e) => @read_bins(Err(e)) };
+        if(not(is_bin_name(name.as_str()))) {
+            @read_bins(Err(text("the program name ") + tick(name.as_str()).as_str() + " is not one: lower-case letters, digits, `_` and `-`, a letter first"))
+        } else { () };
+        let mut taken = name.as_str() == package;
+        let mut j = 0;
+        while({ j < out.len() }) { if(out[j].name.as_str() == name.as_str()) { taken = true } else { () }; j = j + 1 };
+        if(taken) { @read_bins(Err(text("two programs are named ") + tick(name.as_str()).as_str())) } else { () };
+        out.push(BinDecl { name: name, entry: entry });
+        i = i + 1
+    };
+    Ok(out)
+}
+
+fn is_bin_name(n: &str) -> Bool {
+    let s = n.as_bytes();
+    let mut ok = s.len() > 0 and { is_lower(int(s[0])) };
+    let mut i = 0;
+    while({ i < s.len() }) { let b = int(s[i]); if(not(is_lower(b) or { is_digit(b) } or { b == 95 } or { b == 45 })) { ok = false } else { () }; i = i + 1 };
+    ok
 }
 
 fn dep_named(deps: &Vec<Dependency>, name: &str) -> Bool {
@@ -135,7 +193,9 @@ fn dependency(name: &str, v: &Value) -> Result<Dependency, String> {
     match(check_name(name)) { Ok(_) => (), Err(e) => @dependency(Err(text("dependency: ") + e.as_str())) };
     let place = text("the dependency ") + tick(name).as_str();
     match(v.as_str()) {
-        Some(req) => @dependency(Ok(Dependency { name: text(name), source: Source::Registry(text(req)), version: Some(text(req)) })),
+        Some(req) =>
+            match(check_requirement(req)) { Ok(_) => (), Err(e) => @dependency(Err(place.clone() + ": " + e.as_str())) };
+            @dependency(Ok(Dependency { name: text(name), source: Source::Registry(text(req)), version: Some(text(req)) })),
         None => ()
     };
     let t = match(v.as_table()) { Some(t) => t, None => @dependency(Err(place.clone() + " is " + v.kind() + ", not a version or a table")) };
@@ -156,6 +216,7 @@ fn dependency(name: &str, v: &Value) -> Result<Dependency, String> {
     let rev = match(field("rev")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
     let tag = match(field("tag")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
     let branch = match(field("branch")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
+    match(&version) { Some(req) => match(check_requirement(req.as_str())) { Ok(_) => (), Err(e) => @dependency(Err(place.clone() + ": " + e.as_str())) }, None => () };
     let pinned = count(&rev) + count(&tag) + count(&branch);
     match(git) {
         Some(url) =>
@@ -200,14 +261,7 @@ pub fn check_name(name: &str) -> Result<(), String> {
 }
 
 // `MAJOR.MINOR.PATCH`, each digits, and perhaps `-something` after.
-pub fn is_version(v: &str) -> Bool {
-    let core = match(v.find("-")) { Some(i) => v.slice(0, i), None => v };
-    let parts = core.split(".");
-    if(parts.len() != 3) { @is_version(false) } else { () };
-    let mut i = 0;
-    while({ i < 3 }) { if(not(all_digits(parts[i]))) { @is_version(false) } else { () }; i = i + 1 };
-    true
-}
+pub fn is_version(v: &str) -> Bool { version_of(v).is_some() }
 
 fn all_digits(s: &str) -> Bool {
     let b = s.as_bytes();
@@ -217,14 +271,127 @@ fn all_digits(s: &str) -> Bool {
     ok
 }
 
-// Whether a version is one a requirement allows: each number the
-// requirement gives (after a `^` or `=`) the version's own.
-pub fn allows(req: &str, version: &str) -> Bool {
-    let r = if(req.starts_with("^") or { req.starts_with("=") }) { req.slice(1, req.len()) } else { req };
-    let want = r.trim().split(".");
-    let have = version.split(".");
-    if(want.len() > have.len()) { @allows(false) } else { () };
+// The number digits write (no more than nine of them).
+fn number(s: &str) -> Option<i64> {
+    if(not(all_digits(s)) or { s.len() > 9 }) { @number(None) } else { () };
+    let b = s.as_bytes();
+    let mut n = 0;
     let mut i = 0;
-    while({ i < want.len() }) { if(want[i] != have[i]) { @allows(false) } else { () }; i = i + 1 };
+    while({ i < b.len() }) { n = n * 10 + int(b[i]) - 48; i = i + 1 };
+    Some(n)
+}
+
+// The numbers of a version or of the start of one (`1`, `1.2`, `1.2.3`).
+fn numbers(s: &str) -> Option<Vec<i64>> {
+    let parts = s.split(".");
+    if(parts.len() > 3) { @numbers(None) } else { () };
+    let mut out: Vec<i64> = Vec::new();
+    let mut i = 0;
+    while({ i < parts.len() }) { match(number(parts[i])) { Some(n) => out.push(n), None => @numbers(None) }; i = i + 1 };
+    Some(out)
+}
+
+// A version's three numbers, and whether it is a pre-release (`1.0.0-beta`).
+fn version_of(v: &str) -> Option<(Vec<i64>, Bool)> {
+    let (core, pre) = match(v.find("-")) { Some(i) => (v.slice(0, i), true), None => (v, false) };
+    if(pre and { v.len() == core.len() + 1 }) { @version_of(None) } else { () };
+    match(numbers(core)) { Some(ns) => if(ns.len() == 3) { Some((ns, pre)) } else { None }, None => None }
+}
+
+// One part of a requirement: the versions from `lo` (empty: any) up to,
+// not with, `hi` (empty: any); or, for a pre-release, the one written.
+struct Clause { lo: Vec<i64>, hi: Vec<i64>, exact: String }
+
+fn three(a: i64, b: i64, c: i64) -> Vec<i64> { let mut v = Vec::new(); v.push(a); v.push(b); v.push(c); v }
+
+// `a` before `b`: less than nothing, the same: nothing, after: more.
+fn compare_numbers(a: &Vec<i64>, b: &Vec<i64>) -> i64 {
+    let mut i = 0;
+    while({ i < 3 }) { if(a[i] < b[i]) { @compare_numbers(0 - 1) } else if(a[i] > b[i]) { @compare_numbers(1) } else { () }; i = i + 1 };
+    0
+}
+
+// Two versions in order: a pre-release before its release, two
+// pre-releases of one release by their text.
+pub fn compare_versions(a: &str, b: &str) -> i64 {
+    match((version_of(a), version_of(b))) {
+        (Some((x, xp)), Some((y, yp))) =>
+            let c = compare_numbers(&x, &y);
+            if(c != 0) { c } else if(xp and { not(yp) }) { 0 - 1 } else if(yp and { not(xp) }) { 1 }
+            else if(a < b) { 0 - 1 } else if(a == b) { 0 } else { 1 },
+        _ => 0
+    }
+}
+
+// A requirement as Cargo reads one: clauses with `,` between, each a
+// version or its start after an operator. `^1.2` (and `1.2`) allows from
+// 1.2.0 up to 2.0.0; `^0.2.3` from 0.2.3 up to 0.3.0; `^0.0.3` 0.0.3
+// alone; `~1.2` from 1.2.0 up to 1.3.0; `=1.2` the versions starting 1.2;
+// `>=`, `>`, `<`, `<=` as they say; `*` any. A pre-release is allowed only
+// by `=` with it whole.
+fn requirement(req: &str) -> Result<Vec<Clause>, String> {
+    let mut out: Vec<Clause> = Vec::new();
+    let parts = req.split(",");
+    let mut i = 0;
+    while({ i < parts.len() }) {
+        let c = parts[i].trim();
+        if(c == "*") { out.push(Clause { lo: Vec::new(), hi: Vec::new(), exact: String::new() }) } else {
+            let ops = [">=", "<=", ">", "<", "=", "^", "~"];
+            let mut op = "^";
+            let mut k = 0;
+            while({ k < ops.len() }) { if(c.starts_with(ops[k])) { op = ops[k]; k = ops.len() } else { k = k + 1 } };
+            let rest = if(c.starts_with(op)) { c.slice(op.len(), c.len()).trim() } else { c };
+            let pre = match(version_of(rest)) { Some((_, p)) => p, None => false };
+            if(pre) {
+                if(op != "=") { @requirement(Err(text("the pre-release ") + tick(rest).as_str() + " is asked for only with `=`")) } else { () };
+                out.push(Clause { lo: Vec::new(), hi: Vec::new(), exact: text(rest) })
+            } else {
+                let ns = match(numbers(rest)) { Some(ns) => if(ns.len() > 0) { ns } else { @requirement(Err(bad_requirement(req))) }, None => @requirement(Err(bad_requirement(req))) };
+                let n = ns.len();
+                let a = ns[0];
+                let b = if(n > 1) { ns[1] } else { 0 };
+                let p = if(n > 2) { ns[2] } else { 0 };
+                // (Where the versions allowed start, and where they stop.)
+                let (from, to) = if(op == "^") { (1, 3) } else if(op == "~") { (1, 4) } else if(op == "=") { (1, 2) }
+                    else if(op == ">=") { (1, 0) } else if(op == ">") { (2, 0) } else if(op == "<") { (0, 1) } else { (0, 2) };
+                let clause = Clause { lo: bound(from, n, a, b, p), hi: bound(to, n, a, b, p), exact: String::new() };
+                out.push(clause)
+            }
+        };
+        i = i + 1
+    };
+    Ok(out)
+}
+
+// A bound of a clause written with `n` numbers `a.b.p`: 0 none, 1 the
+// version written, 2 the first after all those starting as written, 3
+// the first a caret leaves out, 4 the first a tilde leaves out.
+fn bound(kind: i64, n: usize, a: i64, b: i64, p: i64) -> Vec<i64> {
+    if(kind == 0) { Vec::new() }
+    else if(kind == 1) { three(a, b, p) }
+    else if(kind == 2) { if(n == 1) { three(a + 1, 0, 0) } else if(n == 2) { three(a, b + 1, 0) } else { three(a, b, p + 1) } }
+    else if(kind == 3) { if(a > 0 or { n == 1 }) { three(a + 1, 0, 0) } else if(b > 0 or { n == 2 }) { three(0, b + 1, 0) } else { three(0, 0, p + 1) } }
+    else { if(n == 1) { three(a + 1, 0, 0) } else { three(a, b + 1, 0) } }
+}
+
+fn bad_requirement(req: &str) -> String {
+    text("the version requirement ") + tick(req).as_str() + " is not one (`1.2`, `^1.2.3`, `~1.2`, `=1.2.3`, `>=1.2, <2`, `*`)"
+}
+
+// The requirement as it is, or what is wrong with it.
+pub fn check_requirement(req: &str) -> Result<(), String> { match(requirement(req)) { Ok(_) => Ok(()), Err(e) => Err(e) } }
+
+// Whether a version is one a requirement allows (`requirement`).
+pub fn allows(req: &str, version: &str) -> Bool {
+    let clauses = match(requirement(req)) { Ok(c) => c, Err(_) => @allows(false) };
+    let (ns, pre) = match(version_of(version)) { Some(v) => v, None => @allows(false) };
+    let mut i = 0;
+    while({ i < clauses.len() }) {
+        let c = &clauses[i];
+        let ok = if(c.exact.len() > 0) { c.exact.as_str() == version }
+            else { not(pre) and { c.lo.len() == 0 or { compare_numbers(&ns, &c.lo) >= 0 } } and { c.hi.len() == 0 or { compare_numbers(&ns, &c.hi) < 0 } } };
+        if(not(ok)) { @allows(false) } else { () };
+        i = i + 1
+    };
     true
 }

@@ -7,10 +7,8 @@
 //
 // A file with syntax errors is formatted outside the items that have them,
 // which are kept as they are. A file that cannot be read or written is
-// said on standard error, and the exit code is 1.
-
-pub mod front;
-pub mod format;
+// said on standard error, and the exit code is 1. The packages `front` and
+// `format` are what it needs (`Glorious.toml`): it is built by glorious-build.
 
 use std::vec::{Vec};
 use std::host::{run_host, print, eprintln, read_text, write_text, args, read_stdin, exit};

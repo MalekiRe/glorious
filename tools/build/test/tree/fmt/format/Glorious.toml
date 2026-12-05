@@ -1,0 +1,8 @@
+# A library inside another package's directory, needing `front`.
+[package]
+name = "format"
+version = "0.2.0"
+entry = "format.glorious"
+
+[dependencies]
+front = { path = "../../front", version = "0.1" }

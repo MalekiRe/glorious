@@ -171,7 +171,7 @@ fn named_clauses(p: &Program, m: &mut Vec<usize>, cs: Span) {
 }
 
 // The places a computation names each function at (`namedAt.go`).
-fn named_go(p: &Program, m: &mut Vec<usize>, t: usize) {
+pub fn named_go(p: &Program, m: &mut Vec<usize>, t: usize) {
     match(p.tms[t]) {
         Tm::Let(Rhs::Closure(f, _), b) => bump(m, f); named_go(p, m, b),
         Tm::Handle(r, ops, _, _, b) => bump_ops(p, m, r, ops); named_go(p, m, b),
@@ -184,7 +184,7 @@ fn named_go(p: &Program, m: &mut Vec<usize>, t: usize) {
 }
 
 // How many places of the program name each function (`namedAt`).
-fn named_at(p: &Program) -> Vec<usize> {
+pub fn named_at(p: &Program) -> Vec<usize> {
     let mut m: Vec<usize> = Vec::new();
     let mut k = 0;
     while({ k < p.fns.len() }) { Vec::push(&mut m, 0); k = k + 1 };
@@ -220,7 +220,7 @@ fn named_list_clauses(p: &Program, out: &mut Vec<usize>, cs: Span) {
 
 // The functions on a cycle of naming (`cyclicFns`): strongly connected
 // components, each of more than one, or one that names itself.
-fn cyclic_fns(p: &Program) -> Vec<Bool> {
+pub fn cyclic_fns(p: &Program) -> Vec<Bool> {
     let n = p.fns.len();
     // (Each function's edges, the functions it names, each once: those of
     // `f` are `targets[firsts[f]..firsts[f + 1]]`.)
@@ -792,7 +792,7 @@ fn prim_code(q: Prim) -> i64 {
         Prim::Int(_, _) => 0, Prim::Conv(_, _) => 1, Prim::F64Add => 2, Prim::F64Sub => 3, Prim::F64Mul => 4, Prim::F64Div => 5,
         Prim::F64Lt => 6, Prim::F64Eq => 7, Prim::F64OfInt => 8, Prim::F64ToInt => 9, Prim::F64Narrow => 10, Prim::F64Widen => 11,
         Prim::F64OfDecimal => 12, Prim::F64Digits => 13, Prim::F64Exp10 => 14, Prim::F64Sqrt => 15, Prim::F64Round => 16,
-        Prim::Cast(_, _) => 17, Prim::Fixed(_) => 18
+        Prim::Cast(_, _) => 17, Prim::Fixed(_) => 18, Prim::FloatAs(_, _, _) => 19
     }
 }
 
@@ -808,6 +808,7 @@ fn prim_args_same(a: Prim, b: Prim) -> Bool {
     match((a, b)) {
         (Prim::Int(o, w), Prim::Int(o2, w2)) => int_op_code(o) == int_op_code(o2) and { w == w2 },
         (Prim::Conv(s, d), Prim::Conv(s2, d2)) => s == s2 and { d == d2 },
+        (Prim::FloatAs(k, s, d), Prim::FloatAs(k2, s2, d2)) => k == k2 and { s == s2 } and { d == d2 },
         (Prim::Cast(x, i), Prim::Cast(x2, i2)) => x == x2 and { i == i2 },
         (Prim::Fixed(o), Prim::Fixed(o2)) => o == o2,
         _ => true
@@ -830,8 +831,9 @@ fn mem_code(o: MemOp) -> usize {
         MemOp::Load => 0, MemOp::Store => 1, MemOp::Swap => 2, MemOp::Tag => 3, MemOp::Focus => 4, MemOp::Alloc => 5,
         MemOp::Free => 6, MemOp::Offset => 7, MemOp::Realloc => 8, MemOp::ReadBits => 9, MemOp::WriteBits => 10, MemOp::Copy => 11,
         MemOp::SizeOf => 12, MemOp::AlignOf => 13, MemOp::Deref => 14, MemOp::StaticAt => 15, MemOp::AddressOf => 16,
-        MemOp::LoadL(l) => 17 + 5 * l, MemOp::StoreL(l) => 18 + 5 * l, MemOp::SwapL(l) => 19 + 5 * l,
-        MemOp::TagL(l) => 20 + 5 * l, MemOp::FocusL(l) => 21 + 5 * l
+        MemOp::AllocUnset => 17, MemOp::ReallocUnset => 18, MemOp::Differ => 19,
+        MemOp::LoadL(l) => 20 + 5 * l, MemOp::StoreL(l) => 21 + 5 * l, MemOp::SwapL(l) => 22 + 5 * l,
+        MemOp::TagL(l) => 23 + 5 * l, MemOp::FocusL(l) => 24 + 5 * l
     }
 }
 

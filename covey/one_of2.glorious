@@ -45,13 +45,13 @@ impl Requires for Rider { type Required = (Walking,); }
 
 fn has<T, S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<T>, T: ecs::Visible { match(world.get<T>(e)) { Some(_) => 1, None => 0 } }
 
-fn replaced(t: &OnReplace<Running>, q: &mut Query<(Entity, &Running), ()>) { match(q.get_mut(t.entities[0])) { Some((_, r)) => say(String::from("replace running ") + r.0.to_string().as_str()), None => () } }
-fn removed(t: &OnRemove<Running>, q: &mut Query<(Entity, &Running), ()>) { match(q.get_mut(t.entities[0])) { Some((_, r)) => say(String::from("remove running ") + r.0.to_string().as_str()), None => () } }
-fn removed_dead(t: &OnRemove<Dead>) { say("remove dead") }
-fn added_walking(t: &OnAdd<Walking>, q: &mut Query<(Entity, Has<Running>, Has<Dead>), ()>) {
+fn replaced(t: &OnReplace<Running>, q: &mut Query<(Entity, &Running), ()>) / Console { match(q.get_mut(t.entities[0])) { Some((_, r)) => say(String::from("replace running ") + r.0.to_string().as_str()), None => () } }
+fn removed(t: &OnRemove<Running>, q: &mut Query<(Entity, &Running), ()>) / Console { match(q.get_mut(t.entities[0])) { Some((_, r)) => say(String::from("remove running ") + r.0.to_string().as_str()), None => () } }
+fn removed_dead(t: &OnRemove<Dead>) / Console { say("remove dead") }
+fn added_walking(t: &OnAdd<Walking>, q: &mut Query<(Entity, Has<Running>, Has<Dead>), ()>) / Console {
     match(q.get_mut(t.entities[0])) { Some((_, r, d)) => say(String::from("add walking ") + (if(r) { "1" } else { "0" }) + " " + (if(d) { "1" } else { "0" })), None => () }
 }
-fn inserted_walking(t: &OnInsert<Walking>) { say("insert walking") }
+fn inserted_walking(t: &OnInsert<Walking>) / Console { say("insert walking") }
 
 fn walkers(q: &mut Query<(&mut Walking,), (Without<Running>,)>) { q.for_each() { (mut w,) => w.0 = w.0 + 1; } }
 fn runners(q: &mut Query<(&mut Running,), (Without<Walking>,)>) { q.for_each() { (mut r,) => r.0 = r.0 + 1; } }

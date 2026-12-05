@@ -545,13 +545,17 @@ def parseLifetimes : P (List String) :=
 
 mutual
 
-/-- A type's argument: a type, or a lifetime (`Ref<'a, T>`, `f<'a, T>`,
-`Q::Got<'_>`). -/
+/-- A type's argument: a type, a lifetime (`Ref<'a, T>`, `f<'a, T>`,
+`Q::Got<'_>`), or a row of effects (`Inspect<I, A, {Log | e}>`), kept as
+the type of a callable that takes nothing, gives nothing and performs it. -/
 partial def parseTypeArg : P TypeExpr := do
   if let .ident x ← peek then
     if x.startsWith "'" then
       advance
       return .lifetime x
+  if (← peek) == .punct "{" then
+    advance
+    return .fn [] (.performs (.tuple []) (← parseEffects true))
   parseType
 
 partial def parseType : P TypeExpr := do
@@ -868,12 +872,12 @@ partial def parseBoundsOf (subject : String) : P (List Bound) := do
         repeat
           if ← isOp ">" then break
           -- `Item = Type`: what the trait leaves to an implementation is
-          -- said to be that type.
+          -- said to be that type (or row, `Effects = {Log}`).
           match ← peek, ← peek 1 with
           | .ident name, .punct "=" =>
             advance
             advance
-            said := said.push (name, ← parseType)
+            said := said.push (name, ← parseTypeArg)
           | _, _ => args := args.push (← parseTypeArg)
           if !(← acceptPunct ",") then break
         if ← isOp ">" then advance else failAt "expected `>`"

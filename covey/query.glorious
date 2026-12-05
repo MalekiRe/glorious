@@ -19,7 +19,7 @@ fn movement(query: &mut Query<(&mut Position, &Velocity)>) {
 }
 
 // Those that stand still: a position and no velocity.
-fn still(query: &mut Query<(&Position,), Without<Velocity>>) {
+fn still(query: &mut Query<(&Position,), Without<Velocity>>) / Console {
     query.for_each() { (_,) => print(1) }
 }
 

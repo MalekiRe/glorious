@@ -97,7 +97,7 @@ fn main() {
 2
 #### case eval-args-left-to-right §5.2
 #### Arguments are evaluated once each, left to right.
-fn show(n: i64) -> i64 { say(n); n }
+fn show(n: i64) -> i64 / Console { say(n); n }
 fn f(a: i64, b: i64, c: i64) -> i64 { a * 100 + b * 10 + c }
 fn main() { say(f(show(1), show(2), show(3))) }
 #### expect
@@ -107,8 +107,8 @@ fn main() { say(f(show(1), show(2), show(3))) }
 123
 #### case eval-callee-first §5.2
 #### The callee expression is evaluated before the arguments.
-fn tick() -> i64 { say(0); 1 }
-fn pick() -> fn(i64, i64) -> i64 { say(9); fn(a: i64, b: i64) -> i64 { a + b } }
+fn tick() -> i64 / Console { say(0); 1 }
+fn pick() -> fn(i64, i64) -> i64 / Console / Console { say(9); fn(a: i64, b: i64) -> i64 { a + b } }
 fn main() { say(pick()(tick(), 2)) }
 #### expect
 9
@@ -116,7 +116,7 @@ fn main() { say(pick()(tick(), 2)) }
 3
 #### case eval-operator-operands §5.2
 #### Operator operands are arguments: left to right.
-fn show(n: i64) -> i64 { say(n); n }
+fn show(n: i64) -> i64 / Console { say(n); n }
 fn main() { say(show(1) - show(2) * show(3)) }
 #### expect
 1
@@ -258,8 +258,8 @@ fn main() {
 #### case assign-rhs-first §5.3
 #### The right-hand side is evaluated before the old value is destroyed.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
-fn mk(v: i64) -> N { say(10 + v); N(v) }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
+fn mk(v: i64) -> N / Console { say(10 + v); N(v) }
 fn main() {
     let mut a = N(1);
     a = mk(2);
@@ -273,8 +273,8 @@ fn main() {
 #### case assign-uninitialized-no-drop §5.3
 #### Assigning an uninitialized (moved-out) place destroys nothing.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
-fn take(n: N) { say(100) }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
+fn take(n: N) / Console { say(100) }
 fn main() {
     let mut a = N(1);
     take(a);
@@ -413,7 +413,7 @@ fn main() {
 #### case index-assign-in-place §5.3
 #### `place[i] = v` is `*(&mut place[i]) = v` (spec-freeze.md §5 Q1, Δ13):
 #### the index is evaluated once and the element written where it is.
-fn at() -> usize { say(0); 1 }
+fn at() -> usize / Console { say(0); 1 }
 fn main() {
     let mut v = [1, 2, 3];
     v[at()] = 9;
@@ -468,7 +468,7 @@ fn main() { say(adder()(1, 2)) }
 3
 #### case block-arg-becomes-callable §5.4
 #### A block where a callable is expected becomes a fresh callable.
-fn twice(f: fn() -> i64) -> i64 { f() + f() }
+fn twice(f: fn() -> i64 / Console) -> i64 / Console { f() + f() }
 fn main() { say(twice({ say(1); 2 })) }
 #### expect
 1
@@ -561,7 +561,7 @@ fn main() {
 #### `else if(..) { .. }`: where a trailing block may stand, a call with a
 #### trailing block may stand, meaning `{ => that call }` (spec-freeze.md §5
 #### Q7): run only when the `else` is taken.
-fn noisy() -> Bool { say(9); true }
+fn noisy() -> Bool / Console { say(9); true }
 fn grade(n: i64) -> i64 { if(n > 10) { 3 } else if(n > 5) { 2 } else { 1 } }
 fn main() {
     say(grade(11));

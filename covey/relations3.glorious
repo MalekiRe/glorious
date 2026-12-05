@@ -51,7 +51,7 @@ impl Use<[0, *]> for Likes {}
 fn names<S>(world: &World<S>, es: Vec<Entity>) -> Vec<i64> where S: ecs::Get<Name> {
     (sort(fold(es, Vec::new(), fn(out: Vec<i64>, e: Entity) -> Vec<i64> { match(world.get<Name>(e)) { Some(n) => pushed(out, n.0), None => out } })))
 }
-fn flag(b: Bool) { say(if(b) { 1 } else { 0 }) }
+fn flag(b: Bool) / Console { say(if(b) { 1 } else { 0 }) }
 fn docked<S>(world: &World<S>, ship: Entity) -> String where S: ecs::Get<Relates<DockedAt>>, S: ecs::Get<Name> {
     match(world.get<Relates<DockedAt>>(ship)) {
         Some(d) => let name = match(world.get<Name>(d.target)) { Some(n) => n.0, None => 0 - 1 }; name.to_string() + " " + d.relation.berth.to_string().as_str(),

@@ -1,0 +1,1748 @@
+// The elaborator of stage 2: a program's functions, their bodies as stage
+// 1's elaborator is given them (`flat`), made Core (`Glorious/Elab.lean`,
+// `Elab.elabProgram`): every intermediate result named, each callable a
+// closed function of its own with what it captures given, a `let mut` a
+// cell, a `defer` a guard, handler arms and label scopes the Core forms
+// they are.
+//
+// Braces are always callables, and a clause takes exactly one argument per
+// pattern. A function's locals are its arguments, then what it captured,
+// then what its patterns bind, then each binding form in order; a binding
+// form waits for the computation after it (`Builder`), and a computation
+// ends in a form that does not return, or gives its last value.
+//
+// What the checker found is already written into the bodies; a program
+// the checker refused is not elaborated, so what stage 1's elaborator says
+// of one is not said here: where it would throw, `Ex::error` says so.
+
+pub mod flat;
+pub mod front;
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::stage2::core::{Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Pat, Tm, Clause};
+use crate::stage2::core::{new_program, push_tm, empty};
+use crate::stage2::elab::flat::{Flat, Body, Ident, Mark, FPat, Expr, Stmt, FClause, CtorInfo, OpInfo, NO};
+use crate::stage2::elab::flat::{same_ident, has_ident, global_of, same_mark, mark_at, is_mark, unlocated, at, run_of};
+use crate::stage2::elab::flat::{push_expr, push_stmt, push_clause, push_pat, new_local, new_body, clone_body};
+use crate::stage2::elab::flat::{pat_vars, pats_vars, label_name, free_expr, free_clause, free_clauses, free_list, intern, lookup};
+
+// The constructor a `[T; N]` is built with is this and `N`.
+pub const FIXED_BASE: i128 = 6917529027641081856i128;
+// The identity of the calls of `Drop`'s function the compiler writes.
+pub const DROP_CALL_ID: usize = 4000000000;
+
+// A binding form waiting for the computation after it.
+pub enum Op {
+    LetOp(Rhs), CallOp(Atom, Span), HandleOp(usize, Span, Span, Atom), PerformOp(usize, Span), LabelOp(Atom),
+    GuardOp(Atom, Atom), CancelOp(Atom), CellOp(Atom, Atom), MemOp_(MemOp, Span), HostOp(usize, Span)
+}
+impl Use<[0, *]> for Op {}
+
+// The computation being made: the binding forms so far, the next local's
+// number, the form that ends it once one is (`NO` before), and the locals
+// that hold a callable literal (the local, its function, what it captured)
+// with those no name has referred to yet.
+pub struct Builder {
+    pub ops: Vec<Op>,
+    pub depth: usize,
+    pub done: usize,
+    pub literals: Vec<(usize, usize, Span)>,
+    pub unused: Vec<usize>
+}
+
+fn new_builder(depth: usize) -> Builder { Builder { ops: Vec::new(), depth: depth, done: NO, literals: Vec::new(), unused: Vec::new() } }
+
+// What a scope has a name for: the value of `x`, or (`cell`) the cell of
+// the mutable variable `x`.
+pub struct Key { pub x: Ident, pub cell: Bool }
+impl Use<[0, *]> for Key {}
+impl Clone for Key { fn clone(v: &Key) -> Key { *v } }
+
+fn same_key(a: Key, b: Key) -> Bool { same_ident(a.x, b.x) and { a.cell == b.cell } }
+
+// The names in scope and where their values are: the last the nearest.
+pub struct Scope { pub keys: Vec<Key>, pub atoms: Vec<Atom> }
+
+fn new_scope() -> Scope { Scope { keys: Vec::new(), atoms: Vec::new() } }
+fn copy_scope(s: &Scope) -> Scope { Scope { keys: clone(&s.keys), atoms: copy_atoms(&s.atoms) } }
+
+fn copy_atoms(xs: &Vec<Atom>) -> Vec<Atom> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < xs.len() }) { Vec::push(&mut out, xs[k]); k = k + 1 };
+    out
+}
+fn with_key(s: &Scope, k: Key, a: Atom) -> Scope { let mut t = copy_scope(s); Vec::push(&mut t.keys, k); Vec::push(&mut t.atoms, a); t }
+
+// The nearest binding of `x`: its place in the scope, `NO` where none.
+fn lookup_var(s: &Scope, x: Ident) -> usize {
+    let mut k = s.keys.len();
+    let mut found = NO;
+    while({ k > 0 and { found == NO } }) { k = k - 1; if(same_ident(s.keys[k].x, x)) { found = k } else { () } };
+    found
+}
+
+// The nearest binding of the key `y`, `NO` where none.
+fn lookup_key(s: &Scope, y: Key) -> usize {
+    let mut k = s.keys.len();
+    let mut found = NO;
+    while({ k > 0 and { found == NO } }) { k = k - 1; if(same_key(s.keys[k], y)) { found = k } else { () } };
+    found
+}
+
+// What a clause's body is made of (the callables `mkClause` is given in
+// stage 1): its statements, with whether a `tail` call ending it is given
+// back (`tailPack`); the same after the resumption `n` is given up first;
+// or its value given to the resumption `n`.
+pub enum Make { Stmts(Bool), Cancelled(usize), Resumed(usize) }
+impl Use<[0, *]> for Make {}
+
+// The state of the elaborator (`Elab.St`): the program made, the function
+// whose body is elaborated and that body, the computation being made, the
+// destroyers of closures, and of a `tail` call given back to the guard
+// around it (`tailPack`) what it calls: the function by name (`packed_fn`,
+// `NO` where the callee is the tuple's first) and with how many arguments.
+pub struct Ex {
+    pub p: Program,
+    pub owner: String,
+    pub b: Builder,
+    pub body: Body,
+    pub drops: Vec<(usize, usize)>,
+    pub tail_pack: Bool,
+    pub packed: Bool,
+    pub packed_fn: usize,
+    pub packed_n: usize,
+    pub error: String
+}
+
+fn fail(ex: &mut Ex, why: &str) {
+    if(ex.error.is_empty()) { ex.error = String::from("in `") + ex.owner.as_str() + "`: " + why } else { () }
+}
+
+// ---------------------------------------------------------------- the computation
+
+fn atoms_run(ex: &mut Ex, xs: &Vec<Atom>) -> Span {
+    let start = ex.p.atoms.len();
+    let mut k = 0;
+    while({ k < xs.len() }) { Vec::push(&mut ex.p.atoms, xs[k]); k = k + 1 };
+    Span { start: start, len: xs.len() }
+}
+
+fn nums_run(ex: &mut Ex, xs: &Vec<usize>) -> Span {
+    let start = ex.p.nums.len();
+    let mut k = 0;
+    while({ k < xs.len() }) { Vec::push(&mut ex.p.nums, xs[k]); k = k + 1 };
+    Span { start: start, len: xs.len() }
+}
+
+fn one(a: Atom) -> Vec<Atom> { let mut v = Vec::new(); Vec::push(&mut v, a); v }
+fn two(a: Atom, b: Atom) -> Vec<Atom> { let mut v = Vec::new(); Vec::push(&mut v, a); Vec::push(&mut v, b); v }
+
+// Append a binding form; its result is the next local.
+fn emit(ex: &mut Ex, op: Op) -> Atom {
+    if(ex.b.done != NO) { Atom::Int(0i128) } else {
+        Vec::push(&mut ex.b.ops, op);
+        let d = ex.b.depth;
+        ex.b.depth = d + 1;
+        Atom::Var(d)
+    }
+}
+
+fn emit_let(ex: &mut Ex, r: Rhs) -> Atom { emit(ex, Op::LetOp(r)) }
+fn emit_con(ex: &mut Ex, tag: usize, xs: &Vec<Atom>) -> Atom { let s = atoms_run(ex, xs); emit_let(ex, Rhs::Construct(tag, s)) }
+fn emit_clo(ex: &mut Ex, f: usize, xs: &Vec<Atom>) -> Atom { let s = atoms_run(ex, xs); emit_let(ex, Rhs::Closure(f, s)) }
+fn emit_prim(ex: &mut Ex, q: Prim, xs: &Vec<Atom>) -> Atom { let s = atoms_run(ex, xs); emit_let(ex, Rhs::Prim(q, s)) }
+fn emit_mem(ex: &mut Ex, o: MemOp, xs: &Vec<Atom>) -> Atom { let s = atoms_run(ex, xs); emit(ex, Op::MemOp_(o, s)) }
+fn emit_place(ex: &mut Ex, i: usize, path: &Vec<usize>) -> Atom { let s = nums_run(ex, path); emit_let(ex, Rhs::Place(i, s)) }
+fn unit(ex: &mut Ex) -> Atom { let none = Vec::new(); emit_con(ex, 0, &none) }
+
+// End the computation with a form that does not return.
+fn terminate(ex: &mut Ex, t: Tm) {
+    if(ex.b.done == NO) { let i = push_tm(&mut ex.p, t); ex.b.done = i } else { () }
+}
+
+// The computation made, ending with `result` where nothing ended it.
+fn finish(ex: &mut Ex, result: Atom) -> usize {
+    let mut t = if(ex.b.done != NO) { ex.b.done } else { push_tm(&mut ex.p, Tm::Ret(result)) };
+    let mut k = ex.b.ops.len();
+    while({ k > 0 }) {
+        k = k - 1;
+        let made = match(ex.b.ops[k]) {
+            Op::LetOp(r) => Tm::Let(r, t),
+            Op::CallOp(f, a) => Tm::Call(f, a, t),
+            Op::HandleOp(r, o, c, th) => Tm::Handle(r, o, c, th, t),
+            Op::PerformOp(o, a) => Tm::Perform(o, a, t),
+            Op::LabelOp(th) => Tm::Label(th, t),
+            Op::GuardOp(c, th) => Tm::Guard(c, th, t),
+            Op::CancelOp(r) => Tm::Cancel(r, t),
+            Op::CellOp(i, th) => Tm::Cell(i, th, t),
+            Op::MemOp_(o, a) => Tm::Mem(o, a, t),
+            Op::HostOp(id, a) => Tm::Host(id, a, t)
+        };
+        t = push_tm(&mut ex.p, made)
+    };
+    t
+}
+
+// The value of a local as a name refers to it: one that holds a callable
+// literal is used as it is the first time, and built again after.
+fn use_local(ex: &mut Ex, a: Atom) -> Atom {
+    match(a) {
+        Atom::Var(i) =>
+            let mut u = 0;
+            let mut found = NO;
+            while({ u < ex.b.unused.len() and { found == NO } }) { if(ex.b.unused[u] == i) { found = u } else { () }; u = u + 1 };
+            if(found != NO) { let _ = Vec::remove(&mut ex.b.unused, found); a } else {
+                let mut k = ex.b.literals.len();
+                let mut lit = NO;
+                while({ k > 0 and { lit == NO } }) { k = k - 1; let (l, _, _) = ex.b.literals[k]; if(l == i) { lit = k } else { () } };
+                if(lit == NO) { a } else { let (_, f, caps) = ex.b.literals[lit]; emit_let(ex, Rhs::Closure(f, caps)) }
+            },
+        _ => a
+    }
+}
+
+// A function of the program's made: its place.
+fn add_fn(ex: &mut Ex, clauses: &Vec<usize>) -> usize {
+    let s = nums_run(ex, clauses);
+    Vec::push(&mut ex.p.fns, s);
+    ex.p.fns.len() - 1
+}
+
+fn add_clause(ex: &mut Ex, pats: &Vec<usize>, body: usize) -> usize {
+    let ps = nums_run(ex, pats);
+    Vec::push(&mut ex.p.clauses, Clause { pats: ps, body: body, lays: empty(), plain: empty() });
+    ex.p.clauses.len() - 1
+}
+
+fn cpat(ex: &mut Ex, q: Pat) -> usize { Vec::push(&mut ex.p.pats, q); ex.p.pats.len() - 1 }
+
+// ---------------------------------------------------------------- names
+
+// The machine's intrinsics by name: the operation and how many arguments.
+fn scalar_bits(t: &str) -> i128 {
+    if(t == "i8") { 8i128 } else { if(t == "i16") { 16i128 } else { if(t == "i32") { 32i128 } else { if(t == "isize") { 64i128 }
+    else { if(t == "i128") { 128i128 } else { if(t == "u8") { -8i128 } else { if(t == "u16") { -16i128 } else { if(t == "u32") { -32i128 }
+    else { if(t == "u64") { -64i128 } else { if(t == "usize") { -64i128 } else { if(t == "u128") { -128i128 }
+    else { if(t == "f64") { 64i128 } else { -32i128 } } } } } } } } } } } }
+}
+
+// Of a whole number's scalar type, its bits (`Syntax.scalars`); 0 for any other name.
+fn int_scalar(t: &str) -> i128 {
+    if(t == "i8" or { t == "i16" } or { t == "i32" } or { t == "isize" } or { t == "i128" } or { t == "u8" } or { t == "u16" }
+       or { t == "u32" } or { t == "u64" } or { t == "usize" } or { t == "u128" }) { scalar_bits(t) } else { 0i128 }
+}
+
+fn is_scalar_name(t: &str) -> Bool { int_scalar(t) != 0i128 or { t == "f32" } or { t == "f64" } or { t == "char" } }
+
+// (`Elab.prims`): found, the operation, its arguments.
+fn prim_of(x: &str) -> (Bool, Prim, usize) {
+    if(x == "int_add") { (true, Prim::Int(IntOp::Add, 0i128), 2) } else { if(x == "int_sub") { (true, Prim::Int(IntOp::Sub, 0i128), 2) }
+    else { if(x == "int_mul") { (true, Prim::Int(IntOp::Mul, 0i128), 2) } else { if(x == "int_lt") { (true, Prim::Int(IntOp::Lt, 0i128), 2) }
+    else { if(x == "int_eq") { (true, Prim::Int(IntOp::Eq, 0i128), 2) } else { if(x == "int_div") { (true, Prim::Int(IntOp::Div, 0i128), 2) }
+    else { if(x == "int_rem") { (true, Prim::Int(IntOp::Rem, 0i128), 2) } else { if(x == "int_and") { (true, Prim::Int(IntOp::And, 0i128), 2) }
+    else { if(x == "int_or") { (true, Prim::Int(IntOp::Or, 0i128), 2) } else { if(x == "int_xor") { (true, Prim::Int(IntOp::Xor, 0i128), 2) }
+    else { if(x == "int_shl") { (true, Prim::Int(IntOp::Shl, 0i128), 2) } else { if(x == "int_shr") { (true, Prim::Int(IntOp::Shr, 0i128), 2) }
+    else { if(x == "int_below") { (true, Prim::Int(IntOp::Below, 0i128), 2) } else { if(x == "int_wrapping_add") { (true, Prim::Int(IntOp::Wadd, 0i128), 2) }
+    else { if(x == "int_wrapping_mul") { (true, Prim::Int(IntOp::Wmul, 0i128), 2) } else { if(x == "int_as") { (true, Prim::Conv(0i128, 0i128), 1) }
+    else { if(x == "int_as_float") { (true, Prim::FloatAs(0, 0i128, 0i128), 1) } else { if(x == "float_as_int") { (true, Prim::FloatAs(1, 0i128, 0i128), 1) }
+    else { if(x == "float_as_float") { (true, Prim::FloatAs(2, 0i128, 0i128), 1) } else { if(x == "f64_add") { (true, Prim::F64Add, 2) }
+    else { if(x == "f64_sub") { (true, Prim::F64Sub, 2) } else { if(x == "f64_mul") { (true, Prim::F64Mul, 2) }
+    else { if(x == "f64_div") { (true, Prim::F64Div, 2) } else { if(x == "f64_lt") { (true, Prim::F64Lt, 2) }
+    else { if(x == "f64_eq") { (true, Prim::F64Eq, 2) } else { if(x == "f64_of_int") { (true, Prim::F64OfInt, 2) }
+    else { if(x == "f64_to_int") { (true, Prim::F64ToInt, 2) } else { if(x == "f64_narrow") { (true, Prim::F64Narrow, 2) }
+    else { if(x == "f64_widen") { (true, Prim::F64Widen, 2) } else { if(x == "f64_of_decimal") { (true, Prim::F64OfDecimal, 2) }
+    else { if(x == "f64_digits") { (true, Prim::F64Digits, 2) } else { if(x == "f64_exp10") { (true, Prim::F64Exp10, 2) }
+    else { if(x == "f64_sqrt") { (true, Prim::F64Sqrt, 2) } else { if(x == "f64_round") { (true, Prim::F64Round, 2) }
+    else { if(x == "fixed_fill") { (true, Prim::Fixed(0), 2) } else { if(x == "fixed_get") { (true, Prim::Fixed(2), 2) }
+    else { if(x == "fixed_set") { (true, Prim::Fixed(3), 3) } else { if(x == "fixed_at") { (true, Prim::Fixed(2), 2) }
+    else { if(x == "fixed_len") { (true, Prim::Fixed(4), 1) } else { if(x == "fixed_len_at") { (true, Prim::Fixed(4), 1) }
+    else { if(x == "fixed_make") { (true, Prim::Fixed(4), 0) }
+    else {
+        // (A scalar's value made of a whole number, `u8_of`; a float or a
+        // character as its bits, `f64_bits`.)
+        if(x.ends_with("_of") and { is_scalar_name(x.slice(0, x.len() - 3)) }) { (true, Prim::Cast(scalar_bits(x.slice(0, x.len() - 3)), true), 1) }
+        else { if(x == "f64_bits" or { x == "f32_bits" } or { x == "char_bits" }) { (true, Prim::Cast(scalar_bits(x.slice(0, x.len() - 5)), false), 1) }
+        else { (false, Prim::F64Add, 0) } }
+    } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } }
+}
+
+// (`Elab.hosts`): the host operation's identity and arguments, `NO` where none.
+fn host_of(x: &str) -> (usize, usize) {
+    if(x == "host_write") { (0, 1) } else { if(x == "host_read") { (1, 0) } else { if(x == "ptr_read") { (3, 2) }
+    else { if(x == "ptr_write") { (4, 3) } else { if(x == "c_callback") { (5, 2) } else { if(x == "heap_new") { (6, 2) }
+    else { if(x == "heap_take") { (7, 2) } else { if(x == "heap_put") { (8, 3) } else { if(x == "heap_machine_coming") { (10, 0) }
+    else { if(x == "host_fn_name") { (9, 2) } else { if(x == "host_put") { (21, 1) } else { if(x == "host_line") { (22, 0) }
+    else { if(x == "mem_alloc") { (11, 2) } else { if(x == "mem_free") { (12, 1) } else { if(x == "mem_copy") { (13, 3) }
+    else { if(x == "mem_realloc") { (23, 3) } else { if(x == "mem_alloc_unset") { (25, 2) } else { if(x == "mem_realloc_unset") { (26, 3) }
+    else { if(x == "mem_differ") { (27, 3) } else { if(x == "ptr_offset_bytes") { (24, 2) } else { if(x == "size_of_at") { (15, 1) }
+    else { if(x == "align_of_at") { (16, 1) } else { if(x == "ptr_ref_at") { (17, 2) } else { if(x == "ptr_mut_ref_at") { (18, 2) }
+    else { if(x == "fixed_ptr") { (20, 1) } else { (NO, 0) } } } } } } } } } } } } } } } } } } } } } } } } }
+}
+
+// The host operations that are the machine's memory (`Elab.memOfHost`):
+// found, and which.
+fn mem_of_host(id: usize) -> (Bool, MemOp) {
+    if(id == 3) { (true, MemOp::ReadBits) } else { if(id == 4) { (true, MemOp::WriteBits) } else { if(id == 11) { (true, MemOp::Alloc) }
+    else { if(id == 12) { (true, MemOp::Free) } else { if(id == 23) { (true, MemOp::Realloc) } else { if(id == 25) { (true, MemOp::AllocUnset) }
+    else { if(id == 26) { (true, MemOp::ReallocUnset) } else { if(id == 27) { (true, MemOp::Differ) } else { if(id == 24) { (true, MemOp::Offset) }
+    else { if(id == 13) { (true, MemOp::Copy) } else { if(id == 15) { (true, MemOp::SizeOf) } else { if(id == 16) { (true, MemOp::AlignOf) }
+    else { if(id == 17 or { id == 18 }) { (true, MemOp::Deref) } else { if(id == 20) { (true, MemOp::AddressOf) }
+    else { (false, MemOp::Load) } } } } } } } } } } } } } }
+}
+
+// Is a name one of the machine's or the host's operations, or one the
+// elaborator makes something of itself (not a function's).
+pub fn builtin_name(x: &str) -> Bool {
+    let (isp, _, _) = prim_of(x);
+    let (hid, _) = host_of(x);
+    isp or { hid != NO } or { x == "foreign_call" } or { x == "static_bytes" } or { x == "cancel" } or { x == "replace" }
+        or { x == "swap" } or { x == "overwrite" } or { x == "read_out" } or { x == "transmute" }
+}
+
+fn text_is(g: &Flat, x: usize, s: &str) -> Bool { x != NO and { g.names.texts[x].as_str() == s } }
+
+// What a name in an expression refers to (`Elab.Head`).
+pub enum Head {
+    HLocal(Atom), HCell(Atom), HFn(usize), HCtor(CtorInfo), HOp(OpInfo), HPrim(Prim, usize), HPack, HHost(usize, usize),
+    HCancel, HReplace, HSwap, HOverwrite, HReadOut, HTransmute, HConst(usize, usize), HUnknown
+}
+impl Use<[0, *]> for Head {}
+
+// A name's constructor, following constants that are another name of one.
+fn resolve_ctor(ex: &mut Ex, g: &Flat, x: usize, q: usize) -> (Bool, CtorInfo) {
+    let none = CtorInfo { owner: NO, tag: 0, arity: 0, single: false };
+    if(x == NO) { (false, none) } else {
+        match(HashMap::get(&g.ctors, &x)) {
+            Some(info) =>
+                let c = *info;
+                if(q != NO and { q != c.owner }) { fail(ex, "a constructor of another type"); (false, none) } else { (true, c) },
+            None =>
+                match(HashMap::get(&g.aliases, &x)) {
+                    Some(v) =>
+                        let (bi, e) = *v;
+                        let ab = &g.alias_bodies[bi];
+                        let ve = alias_value(ab, e);
+                        match(ab.exprs[ve]) {
+                            Expr::Name(q2, y) => let yt = global_of(y); if(yt == NO) { (false, none) } else { resolve_ctor(ex, g, yt, q2) },
+                            _ => (false, none)
+                        },
+                    None => (false, none)
+                }
+        }
+    }
+}
+
+// What a name given to a value stands for, apart from the type written.
+fn alias_value(b: &Body, e: usize) -> usize {
+    match(b.exprs[e]) {
+        Expr::Call(_, f, args) =>
+            if((is_mark(b, f, Mark::Ascribe) and { args.len >= 1 }) or { (is_mark(b, f, Mark::Comptime) or { is_mark(b, f, Mark::Global) }) and { args.len == 1 } }) { alias_value(b, at(b, args, 0)) }
+            else { e },
+        _ => e
+    }
+}
+
+fn resolve_name(ex: &mut Ex, g: &Flat, scope: &Scope, asked: usize, name: Ident) -> Head {
+    let prelude = asked != NO and { g.names.texts[asked].as_str() == "%prelude" };
+    let q = if(prelude) { NO } else { asked };
+    let mut found = NO;
+    if(asked == NO) { found = lookup_var(scope, name) } else { () };
+    if(found != NO) {
+        if(scope.keys[found].cell) { Head::HCell(scope.atoms[found]) } else { Head::HLocal(scope.atoms[found]) }
+    } else {
+        let x = global_of(name);
+        if(x == NO) { fail(ex, "unknown name"); Head::HUnknown } else { resolve_global(ex, g, x, q) }
+    }
+}
+
+// What a name the program declares (or a builtin) is, by its text.
+fn resolve_global(ex: &mut Ex, g: &Flat, x: usize, q: usize) -> Head {
+    let t = clone(&g.names.texts[x]);
+    let ts = t.as_str();
+    let (is_ctor, info) = resolve_ctor(ex, g, x, q);
+    let op = match(HashMap::get(&g.ops, &x)) { Some(o) => Some(*o), None => None };
+    let fnat = match(HashMap::get(&g.fn_at, &x)) { Some(i) => *i, None => NO };
+    let alias = match(HashMap::get(&g.aliases, &x)) { Some(v) => *v, None => (NO, NO) };
+    let (isp, pr, n) = prim_of(ts);
+    let (hid, hn) = host_of(ts);
+    if(is_ctor) { Head::HCtor(info) }
+    else { match(op) { Some(o) => Head::HOp(o), None =>
+    if(fnat != NO) { Head::HFn(fnat) }
+    else { if(isp) { Head::HPrim(pr, n) }
+    else { if(HashMap::contains_key(&g.packs, &x)) { Head::HPack }
+    else { if(hid != NO) { Head::HHost(hid, hn) }
+    else { if(ts == "foreign_call") { Head::HHost(2, 0) }
+    else { if(ts == "static_bytes") { Head::HHost(19, 0) }
+    else { if(ts == "cancel") { Head::HCancel }
+    else { if(ts == "replace") { Head::HReplace }
+    else { if(ts == "swap") { Head::HSwap }
+    else { if(ts == "overwrite") { Head::HOverwrite }
+    else { if(ts == "read_out") { Head::HReadOut }
+    else { if(ts == "transmute") { Head::HTransmute }
+    else { let (bi, e) = alias; if(bi != NO) { Head::HConst(bi, e) } else { fail(ex, (String::from("unknown name `") + ts + "`").as_str()); Head::HUnknown } } } } } } } } } } } } } } }
+}
+
+// Does a bare name in a pattern bind a variable?
+fn is_binder(ex: &mut Ex, g: &Flat, x: Ident) -> Bool {
+    match(x) {
+        Ident::Loc(_) => true,
+        _ =>
+            let t = global_of(x);
+            let (c, _) = resolve_ctor(ex, g, t, NO);
+            if(c) { false } else { not(HashMap::contains_key(&g.aliases, &t)) }
+    }
+}
+
+// Does this pattern match every value, by its shape?
+fn irrefutable(ex: &mut Ex, g: &Flat, p: usize) -> Bool {
+    match(ex.body.pats[p]) {
+        FPat::Wild(_) => true,
+        FPat::Var(x) => is_binder(ex, g, x),
+        FPat::Tuple(s) =>
+            let mut all = true;
+            let mut k = 0;
+            while({ k < s.len }) { let q = at(&ex.body, s, k); if(not(irrefutable(ex, g, q))) { all = false } else { () }; k = k + 1 };
+            all,
+        _ => false
+    }
+}
+
+// A Core pattern and the names it binds, in order.
+fn to_core_pat(ex: &mut Ex, g: &Flat, p: usize, names: &mut Vec<Ident>) -> usize {
+    match(ex.body.pats[p]) {
+        FPat::Wild(_) => cpat(ex, Pat::Wild),
+        FPat::Marked(_, _) => fail(ex, "a mark in a pattern the checker passed"); cpat(ex, Pat::Wild),
+        FPat::Int(n) => cpat(ex, Pat::Int(n)),
+        FPat::Tuple(s) => let ps = to_core_pats(ex, g, s, names); cpat(ex, Pat::Ctor(0, ps)),
+        FPat::Var(x) =>
+            match(x) {
+                Ident::Loc(_) => Vec::push(names, x); cpat(ex, Pat::Bind),
+                _ =>
+                    let t = global_of(x);
+                    let (c, info) = resolve_ctor(ex, g, t, NO);
+                    if(c) {
+                        if(info.arity == 0) { cpat(ex, Pat::Ctor(info.tag, empty())) } else { fail(ex, "a constructor that takes arguments"); cpat(ex, Pat::Wild) }
+                    } else {
+                        match(HashMap::get(&g.aliases, &t)) {
+                            Some(v) =>
+                                let (bi, e) = *v;
+                                let q = expr_to_pat(ex, g, bi, e);
+                                if(q == NO) { fail(ex, "this constant cannot be used as a pattern"); cpat(ex, Pat::Wild) } else { to_core_pat(ex, g, q, names) },
+                            None => Vec::push(names, x); cpat(ex, Pat::Bind)
+                        }
+                    }
+            },
+        FPat::Scalar(_, n) => cpat(ex, Pat::Int(n)),
+        FPat::Ctor(x, q, s) =>
+            let (c, info) = resolve_ctor(ex, g, global_of(x), q);
+            if(c) { let ps = to_core_pats(ex, g, s, names); cpat(ex, Pat::Ctor(info.tag, ps)) } else { fail(ex, "an unknown constructor in a pattern"); cpat(ex, Pat::Wild) },
+        FPat::Array(s, rest) =>
+            if(rest) { fail(ex, "an array pattern with `..`"); cpat(ex, Pat::Wild) } else {
+                let ps = to_core_pats(ex, g, s, names);
+                cpat(ex, Pat::Ctor((FIXED_BASE as usize) + s.len, ps))
+            }
+    }
+}
+
+// A constant's value as the pattern it stands for (`Flat.Body.exprToPat`),
+// written into the body being elaborated: `NO` where it is none.
+fn expr_to_pat(ex: &mut Ex, g: &Flat, bi: usize, e: usize) -> usize {
+    match(g.alias_bodies[bi].exprs[e]) {
+        Expr::Int(n) => push_pat(&mut ex.body, FPat::Int(n)),
+        Expr::Name(q, x) =>
+            if(q != NO and { global_of(x) != NO }) { push_pat(&mut ex.body, FPat::Ctor(x, q, empty())) } else { push_pat(&mut ex.body, FPat::Var(x)) },
+        Expr::Call(_, f, args) =>
+            let ab = &g.alias_bodies[bi];
+            if((is_mark(ab, f, Mark::Ascribe) and { args.len >= 1 }) or { is_mark(ab, f, Mark::Path) and { args.len == 1 } }) {
+                expr_to_pat(ex, g, bi, at(ab, args, 0))
+            } else {
+                match(ab.exprs[f]) {
+                    Expr::Name(q, gn) =>
+                        let x = global_of(gn);
+                        if(x == NO) { NO } else {
+                            let t = clone(&g.names.texts[x]);
+                            let ts = t.as_str();
+                            let mut scalar = NO;
+                            if(args.len == 1 and { ts.ends_with("_of") } and { is_scalar_name(ts.slice(0, ts.len() - 3)) }) {
+                                match(ab.exprs[at(ab, args, 0)]) { Expr::Int(n) => scalar = push_pat(&mut ex.body, FPat::Scalar(x, n)), _ => () }
+                            } else { () };
+                            if(scalar != NO) { scalar } else {
+                                let mut ids = Vec::new();
+                                let mut ok = true;
+                                let mut k = 0;
+                                while({ k < args.len }) { let a = at(&g.alias_bodies[bi], args, k); let p = expr_to_pat(ex, g, bi, a); if(p == NO) { ok = false } else { () }; Vec::push(&mut ids, p); k = k + 1 };
+                                if(ok) { let sp = run_of(&mut ex.body, &ids); push_pat(&mut ex.body, FPat::Ctor(gn, q, sp)) } else { NO }
+                            }
+                        },
+                    _ => NO
+                }
+            },
+        Expr::Tuple(args) =>
+            let mut ids = Vec::new();
+            let mut ok = true;
+            let mut k = 0;
+            while({ k < args.len }) { let a = at(&g.alias_bodies[bi], args, k); let p = expr_to_pat(ex, g, bi, a); if(p == NO) { ok = false } else { () }; Vec::push(&mut ids, p); k = k + 1 };
+            if(ok) { let sp = run_of(&mut ex.body, &ids); push_pat(&mut ex.body, FPat::Tuple(sp)) } else { NO },
+        _ => NO
+    }
+}
+
+fn to_core_pats(ex: &mut Ex, g: &Flat, s: Span, names: &mut Vec<Ident>) -> Span {
+    let mut ids = Vec::new();
+    let mut k = 0;
+    while({ k < s.len }) { let p = at(&ex.body, s, k); let q = to_core_pat(ex, g, p, names); Vec::push(&mut ids, q); k = k + 1 };
+    nums_run(ex, &ids)
+}
+
+// ---------------------------------------------------------------- free names
+
+fn free_of_stmts(g: &mut Flat, b: &Body, bound: &Vec<Ident>, ss: &Vec<usize>) -> Vec<Ident> {
+    let mut out = Vec::new();
+    free_list(&mut g.names, b, bound, ss, 0, &mut out);
+    out
+}
+
+// The scope keys a callable must capture for the names free in it.
+fn capture_names(scope: &Scope, free: &Vec<Ident>) -> Vec<Key> {
+    let mut out: Vec<Key> = Vec::new();
+    let mut k = 0;
+    while({ k < free.len() }) {
+        let i = lookup_var(scope, free[k]);
+        if(i != NO) {
+            let key = scope.keys[i];
+            let mut seen = false;
+            let mut j = 0;
+            while({ j < out.len() }) { if(same_key(out[j], key)) { seen = true } else { () }; j = j + 1 };
+            if(seen) { () } else { Vec::push(&mut out, key) }
+        } else { () };
+        k = k + 1
+    };
+    out
+}
+
+// What a callable made here captures, each `use_local`.
+fn use_captured(ex: &mut Ex, scope: &Scope, captures: &Vec<Key>) -> Vec<Atom> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < captures.len() }) {
+        let i = lookup_key(scope, captures[k]);
+        if(i != NO) { let a = use_local(ex, scope.atoms[i]); Vec::push(&mut out, a) } else { () };
+        k = k + 1
+    };
+    out
+}
+
+// A key as the pattern a clause binds it by: a cell's as `mut x`.
+fn key_pat(ex: &mut Ex, k: Key) -> usize {
+    let v = push_pat(&mut ex.body, FPat::Var(k.x));
+    if(k.cell) {
+        let mut ids = Vec::new();
+        Vec::push(&mut ids, v);
+        let s = run_of(&mut ex.body, &ids);
+        push_pat(&mut ex.body, FPat::Marked(Mark::MutBind, s))
+    } else { v }
+}
+
+// ---------------------------------------------------------------- expressions
+
+fn span_vec(b: &Body, s: Span) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < s.len }) { Vec::push(&mut out, at(b, s, k)); k = k + 1 };
+    out
+}
+
+fn is_tail_call(b: &Body, e: usize) -> Bool { match(b.exprs[e]) { Expr::Tail(_, _, _) => true, _ => false } }
+
+// Does a block end with a `tail` call of its own?
+fn ends_in_tail(b: &Body, body: &Vec<usize>) -> Bool {
+    if(body.len() == 0) { false } else {
+        match(b.stmts[unlocated(b, body[body.len() - 1])]) { Stmt::ExprS(e) => is_tail_call(b, e), _ => false }
+    }
+}
+
+pub fn elab_expr(ex: &mut Ex, g: &mut Flat, scope: &Scope, tail_pos: Bool, e0: usize) -> Atom {
+    match(ex.body.exprs[e0]) {
+        Expr::Int(n) => Atom::Int(n),
+        Expr::Name(q, x) =>
+            match(resolve_name(ex, g, scope, q, x)) {
+                Head::HLocal(a) => use_local(ex, a),
+                Head::HCell(c) => emit_mem(ex, MemOp::Load, &one(c)),
+                Head::HFn(idx) => let none = Vec::new(); emit_clo(ex, idx, &none),
+                Head::HCtor(info) =>
+                    if(info.arity == 0) { let none = Vec::new(); emit_con(ex, info.tag, &none) } else { fail(ex, "a constructor that takes arguments, not called"); Atom::Int(0i128) },
+                Head::HConst(bi, e) => elab_const(ex, g, bi, e),
+                _ => fail(ex, "a name that must be called"); Atom::Int(0i128)
+            },
+        Expr::Label(l) =>
+            let ln = label_name(&mut g.names, l);
+            let i = lookup_key(scope, Key { x: ln, cell: false });
+            if(i == NO) { fail(ex, "unknown label"); Atom::Int(0i128) } else { scope.atoms[i] },
+        Expr::Tuple(args) =>
+            let xs = span_vec(&ex.body, args);
+            let atoms = elab_list(ex, g, scope, &xs);
+            emit_con(ex, 0, &atoms),
+        Expr::Proj(e, idx) =>
+            match(elab_expr(ex, g, scope, false, e)) {
+                Atom::Var(i) => let mut path = Vec::new(); Vec::push(&mut path, idx); emit_place(ex, i, &path),
+                _ => fail(ex, "an integer has no fields"); Atom::Int(0i128)
+            },
+        Expr::Call(_, f, args) =>
+            let m = mark_at(&ex.body, f);
+            let mut plain = NO;
+            let mut destroyed = false;
+            match(m) {
+                Some(mk) =>
+                    match(mk) {
+                        Mark::Ascribe => if(args.len == 2) { plain = at(&ex.body, args, 0) } else { () },
+                        Mark::Inst => if(args.len == 2) { plain = at(&ex.body, args, 0) } else { () },
+                        Mark::Move => if(args.len == 1) { plain = at(&ex.body, args, 0) } else { () },
+                        Mark::Copied => if(args.len == 1) { plain = at(&ex.body, args, 0) } else { () },
+                        Mark::Refilled => if(args.len == 1) { plain = at(&ex.body, args, 0) } else { () },
+                        Mark::Receiver => if(args.len == 1) { plain = at(&ex.body, args, 0) } else { () },
+                        Mark::Is => if(args.len == 1) { plain = at(&ex.body, args, 0) } else { () },
+                        Mark::Float => if(args.len == 1 or { args.len == 2 }) { plain = at(&ex.body, args, 0) } else { () },
+                        Mark::Destroyed => destroyed = args.len == 2,
+                        _ => ()
+                    },
+                None => ()
+            };
+            if(plain != NO) { elab_expr(ex, g, scope, tail_pos, plain) } else {
+                let mut done = NO;
+                let mut atom = Atom::Int(0i128);
+                if(destroyed) {
+                    let c = at(&ex.body, args, 0);
+                    let d = at(&ex.body, args, 1);
+                    match((ex.body.exprs[c], ex.body.exprs[d])) {
+                        (Expr::Closure(_, clauses), Expr::Closure(_, dcs)) =>
+                            if(dcs.len == 1) {
+                                let dc = ex.body.clauses[at(&ex.body, dcs, 0)];
+                                if(dc.pats.len == 0) {
+                                    let cs = span_vec(&ex.body, clauses);
+                                    let destroy = span_vec(&ex.body, dc.body);
+                                    atom = elab_closure(ex, g, scope, &cs, &destroy);
+                                    done = 1
+                                } else { () }
+                            } else { () },
+                        _ => ()
+                    }
+                } else { () };
+                if(done != NO) { atom } else { elab_call(ex, g, scope, false, f, args) }
+            },
+        Expr::Tail(_, f, args) => elab_call(ex, g, scope, true, f, args),
+        Expr::Closure(_, clauses) => let cs = span_vec(&ex.body, clauses); let none = Vec::new(); elab_closure(ex, g, scope, &cs, &none),
+        Expr::Handle(subject, arms) => elab_handle(ex, g, scope, tail_pos, subject, arms),
+        Expr::MarkE(_) => fail(ex, "a mark is no value"); Atom::Int(0i128),
+        Expr::Type(_, _) => fail(ex, "a type is no value"); Atom::Int(0i128),
+        Expr::LabelScope(l, body) =>
+            let ln = label_name(&mut g.names, l);
+            let p = push_pat(&mut ex.body, FPat::Var(ln));
+            let mut ps = Vec::new();
+            Vec::push(&mut ps, p);
+            let pats = run_of(&mut ex.body, &ps);
+            let c = push_clause(&mut ex.body, FClause { pats: pats, body: body });
+            let mut cs = Vec::new();
+            Vec::push(&mut cs, c);
+            let none = Vec::new();
+            let thunk = elab_closure(ex, g, scope, &cs, &none);
+            if(tail_pos) { terminate(ex, Tm::LabelTail(thunk)); Atom::Int(0i128) } else { emit(ex, Op::LabelOp(thunk)) },
+        Expr::Ref(uniq, x) =>
+            let i = lookup_var(scope, x);
+            if(i == NO) { fail(ex, "unknown name"); Atom::Int(0i128) } else {
+                if(scope.keys[i].cell) { scope.atoms[i] } else {
+                    if(uniq) { let n = push_expr(&mut ex.body, Expr::Name(NO, x)); elab_expr(ex, g, scope, false, n) }
+                    else { fail(ex, "not a mutable variable, so it cannot be borrowed"); Atom::Int(0i128) }
+                }
+            },
+        Expr::Reborrow(_, e) => elab_expr(ex, g, scope, false, e),
+        Expr::RefField => fail(ex, "a borrow of a field"); Atom::Int(0i128),
+        Expr::FieldOf(_, e, name) =>
+            match(name) {
+                Ident::Text(t) =>
+                    let ts = clone(&g.names.texts[t]);
+                    let n = digits(ts.as_str());
+                    if(n == NO) { fail(ex, "a field found by the checker"); Atom::Int(0i128) } else {
+                        let pe = push_expr(&mut ex.body, Expr::Proj(e, n));
+                        elab_expr(ex, g, scope, tail_pos, pe)
+                    },
+                _ => fail(ex, "a field found by the checker"); Atom::Int(0i128)
+            },
+        Expr::Deref(e) => let p = elab_expr(ex, g, scope, false, e); emit_mem(ex, MemOp::Load, &one(p))
+    }
+}
+
+// A text of digits as its number; `NO` for any other.
+fn digits(s: &str) -> usize {
+    let bs = s.as_bytes();
+    if(bs.len() == 0) { NO } else {
+        let mut n = 0;
+        let mut ok = true;
+        let mut k = 0;
+        while({ k < bs.len() }) { let d = int(bs[k]) - 48; if(d < 0 or { d > 9 }) { ok = false } else { n = n * 10 + d as usize }; k = k + 1 };
+        if(ok) { n } else { NO }
+    }
+}
+
+// A constant's value where it is named: a whole number written with a
+// scalar type is of that type; any other, its expression elaborated again,
+// each use its own.
+fn elab_const(ex: &mut Ex, g: &mut Flat, bi: usize, e: usize) -> Atom {
+    let ab = &g.alias_bodies[bi];
+    let mut scalar = false;
+    let mut bits = 0i128;
+    let mut value = 0i128;
+    match(ab.exprs[e]) {
+        Expr::Call(_, f, args) =>
+            if(is_mark(ab, f, Mark::Ascribe) and { args.len == 2 }) {
+                match((ab.exprs[at(ab, args, 0)], ab.exprs[at(ab, args, 1)])) {
+                    (Expr::Int(n), Expr::Type(t, 0)) =>
+                        if(t != NO) {
+                            let b = int_scalar(g.names.texts[t].as_str());
+                            if(b != 0i128) {
+                                scalar = true;
+                                bits = b;
+                                value = n
+                            } else { () }
+                        } else { () },
+                    _ => ()
+                }
+            } else { () },
+        _ => ()
+    };
+    if(scalar) { emit_prim(ex, Prim::Cast(bits, true), &one(Atom::Int(value))) } else {
+        let cb = clone_body(&g.alias_bodies[bi]);
+        let before = replace(&mut ex.body, cb);
+        let none = new_scope();
+        let a = elab_expr(ex, g, &none, false, e);
+        ex.body = before;
+        a
+    }
+}
+
+fn elab_list(ex: &mut Ex, g: &mut Flat, scope: &Scope, xs: &Vec<usize>) -> Vec<Atom> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < xs.len() }) { let a = elab_expr(ex, g, scope, false, xs[k]); Vec::push(&mut out, a); k = k + 1 };
+    out
+}
+
+// The arguments of a call.
+fn elab_args(ex: &mut Ex, g: &mut Flat, scope: &Scope, args: Span) -> Vec<Atom> {
+    let xs = span_vec(&ex.body, args);
+    elab_list(ex, g, scope, &xs)
+}
+
+fn elab_apply(ex: &mut Ex, g: &mut Flat, scope: &Scope, is_tail: Bool, callee: Atom, args: Span) -> Atom {
+    if(is_tail and { ex.tail_pack }) { pack_tail(ex, g, scope, true, callee, NO, args) } else {
+        let atoms = elab_args(ex, g, scope, args);
+        if(is_tail) { let s = atoms_run(ex, &atoms); terminate(ex, Tm::Tail(callee, s)); Atom::Int(0i128) }
+        else { let s = atoms_run(ex, &atoms); emit(ex, Op::CallOp(callee, s)) }
+    }
+}
+
+// A `tail` call ending the body a `defer` guards, given back to the guard:
+// its callee (where `has_callee`; else the function `named`) and arguments
+// computed and given back as one tuple.
+fn pack_tail(ex: &mut Ex, g: &mut Flat, scope: &Scope, has_callee: Bool, callee: Atom, named: usize, args: Span) -> Atom {
+    let atoms = elab_args(ex, g, scope, args);
+    ex.packed = true;
+    ex.packed_fn = named;
+    ex.packed_n = atoms.len();
+    let mut all = Vec::new();
+    if(has_callee) { Vec::push(&mut all, callee) } else { () };
+    let mut k = 0;
+    while({ k < atoms.len() }) { Vec::push(&mut all, atoms[k]); k = k + 1 };
+    emit_con(ex, 0, &all)
+}
+
+fn ptr_mut_tag(g: &Flat) -> i128 {
+    let x = lookup(&g.names, "PtrMut");
+    if(x == NO) { 0i128 } else { match(HashMap::get(&g.ctors, &x)) { Some(c) => (*c).tag as i128, None => 0i128 } }
+}
+
+fn elab_call(ex: &mut Ex, g: &mut Flat, scope: &Scope, is_tail: Bool, f: usize, args: Span) -> Atom {
+    if(is_mark(&ex.body, f, Mark::Shapes)) { unit(ex) }
+    else { if(is_mark(&ex.body, f, Mark::Focus) and { args.len >= 1 }) {
+        let a0 = at(&ex.body, args, 0);
+        let mut place = elab_expr(ex, g, scope, false, a0);
+        let mut k = 1;
+        while({ k < args.len }) {
+            match(ex.body.exprs[at(&ex.body, args, k)]) {
+                Expr::Int(i) =>
+                    let next = if(k + 1 < args.len) { ex.body.exprs[at(&ex.body, args, k + 1)] } else { Expr::Int(0i128) };
+                    match(next) {
+                        Expr::Name(q, cn) =>
+                            let (c, info) = resolve_ctor(ex, g, global_of(cn), q);
+                            if(c) {
+                                let mut xs = Vec::new(); Vec::push(&mut xs, place); Vec::push(&mut xs, Atom::Int(i)); Vec::push(&mut xs, Atom::Int(info.tag as i128));
+                                place = emit_mem(ex, MemOp::Focus, &xs)
+                            } else { fail(ex, "not a constructor") },
+                        _ => place = emit_mem(ex, MemOp::Focus, &two(place, Atom::Int(i)))
+                    },
+                _ => ()
+            };
+            k = k + 1
+        };
+        place
+    }
+    else { if(is_mark(&ex.body, f, Mark::CtorIs) and { args.len >= 1 }) {
+        let a0 = at(&ex.body, args, 0);
+        let cell = elab_expr(ex, g, scope, false, a0);
+        let mut xs = Vec::new();
+        Vec::push(&mut xs, cell);
+        let mut k = 1;
+        while({ k + 1 < args.len }) { match(ex.body.exprs[at(&ex.body, args, k)]) { Expr::Int(n) => Vec::push(&mut xs, Atom::Int(n)), _ => () }; k = k + 1 };
+        let mut tag = 0i128;
+        if(args.len >= 2) {
+            match(ex.body.exprs[at(&ex.body, args, args.len - 1)]) {
+                Expr::Name(q, cn) => let (c, info) = resolve_ctor(ex, g, global_of(cn), q); if(c) { tag = info.tag as i128 } else { fail(ex, "not a constructor") },
+                _ => fail(ex, "a test of a constructor names the constructor")
+            }
+        } else { () };
+        let found = emit_mem(ex, MemOp::Tag, &xs);
+        emit_prim(ex, Prim::Int(IntOp::Eq, 64i128), &two(found, Atom::Int(tag)))
+    }
+    else {
+    match(ex.body.exprs[f]) {
+        Expr::Name(q, name) =>
+            match(resolve_name(ex, g, scope, q, name)) {
+                Head::HLocal(a) => let callee = use_local(ex, a); elab_apply(ex, g, scope, is_tail, callee, args),
+                Head::HCell(c) => let callee = emit_mem(ex, MemOp::Load, &one(c)); elab_apply(ex, g, scope, is_tail, callee, args),
+                Head::HFn(idx) =>
+                    if(is_tail and { ex.tail_pack }) { pack_tail(ex, g, scope, false, Atom::Int(0i128), idx, args) } else {
+                        let none = Vec::new();
+                        let callee = emit_clo(ex, idx, &none);
+                        elab_apply(ex, g, scope, is_tail, callee, args)
+                    },
+                Head::HCtor(info) => let atoms = elab_args(ex, g, scope, args); emit_con(ex, info.tag, &atoms),
+                Head::HOp(info) =>
+                    let atoms = elab_args(ex, g, scope, args);
+                    let s = atoms_run(ex, &atoms);
+                    if(info.terminal) { terminate(ex, Tm::Raise(info.id, s)); Atom::Int(0i128) } else { emit(ex, Op::PerformOp(info.id, s)) },
+                Head::HPrim(pr, _) =>
+                    let x = global_of(name);
+                    let atoms = elab_args(ex, g, scope, args);
+                    if(text_is(g, x, "fixed_make")) { emit_con(ex, (FIXED_BASE as usize) + atoms.len(), &atoms) }
+                    else { if(text_is(g, x, "fixed_at") and { atoms.len() == 2 }) {
+                        let r = atoms[0];
+                        let i = atoms[1];
+                        let place = match(i) { Atom::Int(_) => emit_let(ex, Rhs::Atom(i)), _ => i };
+                        let mut xs = Vec::new(); Vec::push(&mut xs, r); Vec::push(&mut xs, place); Vec::push(&mut xs, Atom::Int(-1i128));
+                        emit_mem(ex, MemOp::Focus, &xs)
+                    }
+                    else { if(text_is(g, x, "fixed_len_at")) {
+                        let built = emit_mem(ex, MemOp::Tag, &atoms);
+                        emit_prim(ex, Prim::Int(IntOp::Sub, 64i128), &two(built, Atom::Int(FIXED_BASE)))
+                    }
+                    else { emit_prim(ex, pr, &atoms) } } },
+                Head::HPack => let atoms = elab_args(ex, g, scope, args); emit_con(ex, 0, &atoms),
+                Head::HHost(id, _) => elab_host(ex, g, scope, id, args),
+                Head::HCancel => let atoms = elab_args(ex, g, scope, args); if(atoms.len() == 1) { emit(ex, Op::CancelOp(atoms[0])) } else { fail(ex, "`cancel` takes one resumption"); Atom::Int(0i128) },
+                Head::HReplace => let atoms = elab_args(ex, g, scope, args); emit_mem(ex, MemOp::Swap, &atoms),
+                Head::HSwap =>
+                    let atoms = elab_args(ex, g, scope, args);
+                    if(atoms.len() == 2) {
+                        let held = emit_mem(ex, MemOp::Load, &one(atoms[1]));
+                        let was = emit_mem(ex, MemOp::Swap, &two(atoms[0], held));
+                        emit_mem(ex, MemOp::Store, &two(atoms[1], was))
+                    } else { fail(ex, "`swap` takes two references"); Atom::Int(0i128) },
+                Head::HOverwrite => let atoms = elab_args(ex, g, scope, args); emit_mem(ex, MemOp::Store, &atoms),
+                Head::HReadOut => let atoms = elab_args(ex, g, scope, args); emit_mem(ex, MemOp::Load, &atoms),
+                Head::HTransmute => let atoms = elab_args(ex, g, scope, args); let s = atoms_run(ex, &atoms); emit(ex, Op::HostOp(14, s)),
+                Head::HConst(bi, e) =>
+                    let callee = elab_const(ex, g, bi, e);
+                    elab_apply(ex, g, scope, is_tail, callee, args),
+                Head::HUnknown => Atom::Int(0i128)
+            },
+        _ => let callee = elab_expr(ex, g, scope, false, f); elab_apply(ex, g, scope, is_tail, callee, args)
+    }
+    } } }
+}
+
+// A host operation called.
+fn elab_host(ex: &mut Ex, g: &mut Flat, scope: &Scope, id: usize, args: Span) -> Atom {
+    let mut entry = NO;
+    if(id == 5 and { args.len >= 1 }) {
+        match(ex.body.exprs[at(&ex.body, args, 0)]) {
+            Expr::Name(q, y) =>
+                if(q == NO and { lookup_var(scope, y) == NO } and { global_of(y) != NO }) {
+                    let t = clone(&g.names.texts[global_of(y)]) + "$c_entry";
+                    let ti = lookup(&g.names, t.as_str());
+                    if(ti != NO) { match(HashMap::get(&g.fn_at, &ti)) { Some(i) => entry = *i, None => () } } else { () }
+                } else { () },
+            _ => ()
+        }
+    } else { () };
+    if(entry != NO) {
+        let none = Vec::new();
+        let f = emit_clo(ex, entry, &none);
+        let rest = Span { start: args.start + 1, len: args.len - 1 };
+        let more = elab_args(ex, g, scope, rest);
+        let mut xs = Vec::new();
+        Vec::push(&mut xs, f);
+        let mut k = 0;
+        while({ k < more.len() }) { Vec::push(&mut xs, more[k]); k = k + 1 };
+        let s = atoms_run(ex, &xs);
+        emit(ex, Op::HostOp(5, s))
+    } else {
+        let atoms = elab_args(ex, g, scope, args);
+        if(id == 19) { emit_mem(ex, MemOp::StaticAt, &atoms) } else {
+            let (is_mem, op) = mem_of_host(id);
+            if(is_mem) {
+                match(op) {
+                    MemOp::AddressOf => let mut xs = copy_atoms(&atoms); Vec::push(&mut xs, Atom::Int(ptr_mut_tag(g))); emit_mem(ex, MemOp::AddressOf, &xs),
+                    MemOp::Deref => let mut xs = copy_atoms(&atoms); Vec::push(&mut xs, Atom::Int(ptr_mut_tag(g))); emit_mem(ex, MemOp::Deref, &xs),
+                    _ => emit_mem(ex, op, &atoms)
+                }
+            } else { let s = atoms_run(ex, &atoms); emit(ex, Op::HostOp(id, s)) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- statements
+
+// The statements of a block with each `let p = &x` moved to just before
+// the first statement that mentions `p` (`Elab.sinkBorrows`).
+fn sink_borrows(g: &mut Flat, b: &Body, stmts: &Vec<usize>) -> Vec<usize> {
+    let n = stmts.len();
+    let mut targets: Vec<usize> = Vec::new();
+    let mut any = false;
+    let none = Vec::new();
+    let mut i = 0;
+    while({ i < n }) {
+        let mut target = NO;
+        match(b.stmts[unlocated(b, stmts[i])]) {
+            Stmt::Let(pq, value) =>
+                match((b.pats[pq], b.exprs[value])) {
+                    (FPat::Var(p), Expr::Ref(_, x)) =>
+                        let mut j = i + 1;
+                        let mut first = NO;
+                        while({ j < n and { first == NO } }) {
+                            let mut one_stmt = Vec::new();
+                            Vec::push(&mut one_stmt, stmts[j]);
+                            let fv = free_of_stmts(g, b, &none, &one_stmt);
+                            if(has_ident(&fv, p)) { first = j } else { () };
+                            j = j + 1
+                        };
+                        if(first != NO) {
+                            let mut rebinds = false;
+                            let mut k = i + 1;
+                            while({ k < first }) {
+                                match(b.stmts[unlocated(b, stmts[k])]) {
+                                    Stmt::Let(pat, _) => let mut vs = Vec::new(); pat_vars(b, pat, &mut vs); if(has_ident(&vs, p) or { has_ident(&vs, x) }) { rebinds = true } else { () },
+                                    Stmt::LetMut(y, _) => if(same_ident(y, p) or { same_ident(y, x) }) { rebinds = true } else { () },
+                                    _ => ()
+                                };
+                                k = k + 1
+                            };
+                            if(rebinds or { first == i + 1 }) { () } else { target = first }
+                        } else { () },
+                    _ => ()
+                },
+            _ => ()
+        };
+        if(target != NO) { any = true } else { () };
+        Vec::push(&mut targets, target);
+        i = i + 1
+    };
+    if(not(any)) { clone(stmts) } else {
+        let mut out = Vec::new();
+        let mut j = 0;
+        while({ j < n }) {
+            if(targets[j] != NO) { () } else { moved_before(&targets, stmts, j, &mut out); Vec::push(&mut out, stmts[j]) };
+            j = j + 1
+        };
+        out
+    }
+}
+
+// The statements moved to before the `j`th, each after those moved to before it.
+fn moved_before(targets: &Vec<usize>, stmts: &Vec<usize>, j: usize, out: &mut Vec<usize>) {
+    let mut i = 0;
+    while({ i < j }) {
+        if(targets[i] == j) { moved_before(targets, stmts, i, out); Vec::push(out, stmts[i]) } else { () };
+        i = i + 1
+    }
+}
+
+fn rest_of(ss: &Vec<usize>, from: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut k = from;
+    while({ k < ss.len() }) { Vec::push(&mut out, ss[k]); k = k + 1 };
+    out
+}
+
+fn cons(s: usize, rest: &Vec<usize>) -> Vec<usize> {
+    let mut out = Vec::new();
+    Vec::push(&mut out, s);
+    let mut k = 0;
+    while({ k < rest.len() }) { Vec::push(&mut out, rest[k]); k = k + 1 };
+    out
+}
+
+// Statements in sequence; the value is the last expression's, or unit.
+pub fn elab_stmts(ex: &mut Ex, g: &mut Flat, scope: &Scope, tail_pos: Bool, ss: &Vec<usize>) -> Atom {
+    if(ss.len() == 0) { unit(ex) } else {
+        let s0 = ss[0];
+        let rest = rest_of(ss, 1);
+        match(ex.body.stmts[s0]) {
+            Stmt::Located(_, _, _) =>
+                let b = replace(&mut ex.body, new_body());
+                let sunk = sink_borrows(g, &b, ss);
+                ex.body = b;
+                match(ex.body.stmts[sunk[0]]) {
+                    Stmt::Located(_, _, s) =>
+                        let after = rest_of(&sunk, 1);
+                        match(ex.body.stmts[s]) {
+                            Stmt::Defer(e) => elab_defer(ex, g, scope, tail_pos, e, &after),
+                            _ => elab_stmts(ex, g, scope, tail_pos, &cons(s, &after))
+                        },
+                    _ => elab_stmts(ex, g, scope, tail_pos, &sunk)
+                },
+            Stmt::ExprS(e) =>
+                let marked = is_mark(&ex.body, e, Mark::Unsafe) or { is_mark(&ex.body, e, Mark::Observed) };
+                if(marked) { if(rest.len() == 0) { unit(ex) } else { elab_stmts(ex, g, scope, tail_pos, &rest) } }
+                else { if(rest.len() == 0) { elab_expr(ex, g, scope, tail_pos, e) }
+                else { let _ = elab_expr(ex, g, scope, false, e); elab_stmts(ex, g, scope, tail_pos, &rest) } },
+            Stmt::Let(pat, value) =>
+                let a = elab_expr(ex, g, scope, false, value);
+                let sc = bind_let(ex, g, scope, pat, a);
+                elab_stmts(ex, g, &sc, tail_pos, &rest),
+            Stmt::LetMut(x, value) =>
+                let a = elab_expr(ex, g, scope, false, value);
+                let mut bound = Vec::new();
+                Vec::push(&mut bound, x);
+                let b = replace(&mut ex.body, new_body());
+                let free = free_of_stmts(g, &b, &bound, &rest);
+                ex.body = b;
+                let captures = capture_names(scope, &free);
+                let xp = key_pat(ex, Key { x: x, cell: true });
+                let mut ps = Vec::new();
+                Vec::push(&mut ps, xp);
+                let clause = mk_clause(ex, g, &captures, &ps, Make::Stmts(false), &rest, scope);
+                let mut cs = Vec::new();
+                Vec::push(&mut cs, clause);
+                let idx = add_fn(ex, &cs);
+                let captured = use_captured(ex, scope, &captures);
+                let thunk = emit_clo(ex, idx, &captured);
+                if(tail_pos) { terminate(ex, Tm::CellTail(a, thunk)); Atom::Int(0i128) } else { emit(ex, Op::CellOp(a, thunk)) },
+            Stmt::Assign(target, value) =>
+                let mut through = false;
+                match(ex.body.exprs[target]) { Expr::Deref(_) => through = true, _ => () };
+                let atomic = match(ex.body.exprs[value]) { Expr::Name(q, _) => q == NO, Expr::Int(_) => true, _ => false };
+                if(through and { not(atomic) }) {
+                    let held = new_local(&mut ex.body, "%assigned");
+                    let hp = push_pat(&mut ex.body, FPat::Var(held));
+                    let first = push_stmt(&mut ex.body, Stmt::Let(hp, value));
+                    let hn = push_expr(&mut ex.body, Expr::Name(NO, held));
+                    let then = push_stmt(&mut ex.body, Stmt::Assign(target, hn));
+                    elab_stmts(ex, g, scope, tail_pos, &cons(first, &cons(then, &rest)))
+                } else {
+                    let cell = match(ex.body.exprs[target]) {
+                        Expr::Name(q, x) =>
+                            let i = if(q == NO) { lookup_var(scope, x) } else { NO };
+                            if(i == NO) { fail(ex, "unknown name"); Atom::Int(0i128) } else {
+                                if(scope.keys[i].cell) { scope.atoms[i] } else { fail(ex, "not a mutable variable"); Atom::Int(0i128) }
+                            },
+                        Expr::Deref(e) => elab_expr(ex, g, scope, false, e),
+                        _ => fail(ex, "only a mutable variable or `*reference` can be assigned"); Atom::Int(0i128)
+                    };
+                    let a = elab_expr(ex, g, scope, false, value);
+                    let _ = emit_mem(ex, MemOp::Store, &two(cell, a));
+                    elab_stmts(ex, g, scope, tail_pos, &rest)
+                },
+            Stmt::Defer(e) => elab_defer(ex, g, scope, tail_pos, e, &rest)
+        }
+    }
+}
+
+// `defer e;` and the rest of its block: the rest runs under a guard whose
+// cleanup is `e`.
+fn elab_defer(ex: &mut Ex, g: &mut Flat, scope: &Scope, tail_pos: Bool, e: usize, rest: &Vec<usize>) -> Atom {
+    let st = push_stmt(&mut ex.body, Stmt::ExprS(e));
+    let mut ss = Vec::new();
+    Vec::push(&mut ss, st);
+    let body = run_of(&mut ex.body, &ss);
+    let c = push_clause(&mut ex.body, FClause { pats: empty(), body: body });
+    let mut cs = Vec::new();
+    Vec::push(&mut cs, c);
+    let none = Vec::new();
+    let cleanup = elab_closure(ex, g, scope, &cs, &none);
+    elab_guarded(ex, g, scope, tail_pos, cleanup, rest)
+}
+
+// The rest of a block under a guard; a rest that ends with a `tail` call
+// of its own, the guard the activation's last, gives back the call, made
+// once the cleanup ran.
+fn elab_guarded(ex: &mut Ex, g: &mut Flat, scope: &Scope, tail_pos: Bool, cleanup: Atom, rest: &Vec<usize>) -> Atom {
+    let none = Vec::new();
+    let b = replace(&mut ex.body, new_body());
+    let free = free_of_stmts(g, &b, &none, rest);
+    let pack = tail_pos and { ends_in_tail(&b, rest) };
+    ex.body = b;
+    let captures = capture_names(scope, &free);
+    let (was, was_fn, was_n) = (ex.packed, ex.packed_fn, ex.packed_n);
+    ex.packed = false;
+    let no_pats: Vec<usize> = Vec::new();
+    let clause = mk_clause(ex, g, &captures, &no_pats, Make::Stmts(pack), rest, scope);
+    let (packed, named, n) = (ex.packed, ex.packed_fn, ex.packed_n);
+    ex.packed = was; ex.packed_fn = was_fn; ex.packed_n = was_n;
+    let mut cs = Vec::new();
+    Vec::push(&mut cs, clause);
+    let idx = add_fn(ex, &cs);
+    let captured = use_captured(ex, scope, &captures);
+    let thunk = emit_clo(ex, idx, &captured);
+    if(pack and { packed }) {
+        let r = emit(ex, Op::GuardOp(cleanup, thunk));
+        if(ex.tail_pack) { ex.packed = true; ex.packed_fn = named; ex.packed_n = n; r } else {
+            match(r) {
+                Atom::Var(t) =>
+                    let mut callee = Atom::Int(0i128);
+                    let mut first = 0;
+                    if(named != NO) { let no_atoms = Vec::new(); callee = emit_clo(ex, named, &no_atoms) } else {
+                        let mut path = Vec::new(); Vec::push(&mut path, 0);
+                        callee = emit_place(ex, t, &path);
+                        first = 1
+                    };
+                    let mut xs = Vec::new();
+                    let mut k = 0;
+                    while({ k < n }) { let mut path = Vec::new(); Vec::push(&mut path, k + first); let a = emit_place(ex, t, &path); Vec::push(&mut xs, a); k = k + 1 };
+                    let s = atoms_run(ex, &xs);
+                    terminate(ex, Tm::Tail(callee, s));
+                    Atom::Int(0i128),
+                _ => fail(ex, "a guard's result is no local"); Atom::Int(0i128)
+            }
+        }
+    } else {
+        if(tail_pos) { terminate(ex, Tm::GuardTail(cleanup, thunk)); Atom::Int(0i128) } else { emit(ex, Op::GuardOp(cleanup, thunk)) }
+    }
+}
+
+// Bind an irrefutable pattern to a value.
+fn bind_let(ex: &mut Ex, g: &mut Flat, scope: &Scope, pat: usize, a: Atom) -> Scope {
+    match(ex.body.pats[pat]) {
+        FPat::Wild(_) => copy_scope(scope),
+        FPat::Var(x) =>
+            if(is_binder(ex, g, x)) { with_key(scope, Key { x: x, cell: false }, a) } else { fail(ex, "a constant in a `let` pattern"); copy_scope(scope) },
+        _ =>
+            match(a) {
+                Atom::Var(i) => let path = Vec::new(); destructure(ex, g, scope, pat, i, &path),
+                _ => fail(ex, "an integer cannot be destructured"); copy_scope(scope)
+            }
+    }
+}
+
+// Bind the names of an irrefutable pattern to fields of local `i`.
+fn destructure(ex: &mut Ex, g: &mut Flat, scope: &Scope, pat: usize, i: usize, path: &Vec<usize>) -> Scope {
+    match(ex.body.pats[pat]) {
+        FPat::Wild(_) => copy_scope(scope),
+        FPat::Var(x) =>
+            if(is_binder(ex, g, x)) { let a = emit_place(ex, i, path); with_key(scope, Key { x: x, cell: false }, a) }
+            else { fail(ex, "a constant in a `let` pattern"); copy_scope(scope) },
+        FPat::Tuple(s) => destructure_all(ex, g, scope, s, i, path),
+        FPat::Ctor(xn, q, s) =>
+            let (c, info) = resolve_ctor(ex, g, global_of(xn), q);
+            if(c and { info.single } and { info.arity == s.len }) { destructure_all(ex, g, scope, s, i, path) }
+            else { fail(ex, "a constructor that can fail in a `let` pattern"); copy_scope(scope) },
+        FPat::Array(s, rest) => if(rest) { fail(ex, "an array pattern with `..`"); copy_scope(scope) } else { destructure_all(ex, g, scope, s, i, path) },
+        _ => fail(ex, "a `let` pattern must not be able to fail"); copy_scope(scope)
+    }
+}
+
+fn destructure_all(ex: &mut Ex, g: &mut Flat, scope: &Scope, s: Span, i: usize, path: &Vec<usize>) -> Scope {
+    let mut sc = copy_scope(scope);
+    let mut k = 0;
+    while({ k < s.len }) {
+        let mut p2 = clone(path);
+        Vec::push(&mut p2, k);
+        let q = at(&ex.body, s, k);
+        sc = destructure(ex, g, &sc, q, i, &p2);
+        k = k + 1
+    };
+    sc
+}
+
+// One Core clause: its body runs in arguments, captures, then what its
+// patterns bind. A parameter that is a plain name is the argument itself.
+fn mk_clause(ex: &mut Ex, g: &mut Flat, captures: &Vec<Key>, pats: &Vec<usize>, make: Make, body: &Vec<usize>, outer: &Scope) -> usize {
+    // (A capture that is a callable literal capturing nothing, outside: a
+    // literal in the body too.)
+    let mut lits: Vec<(usize, usize, Span)> = Vec::new();
+    let mut k = 0;
+    while({ k < captures.len() }) {
+        let i = lookup_key(outer, captures[k]);
+        if(i != NO) {
+            match(outer.atoms[i]) {
+                Atom::Var(v) =>
+                    let mut j = ex.b.literals.len();
+                    let mut found = NO;
+                    while({ j > 0 and { found == NO } }) { j = j - 1; let (l, _, _) = ex.b.literals[j]; if(l == v) { found = j } else { () } };
+                    if(found != NO) {
+                        let (_, f, caps) = ex.b.literals[found];
+                        if(caps.len == 0) { Vec::push(&mut lits, (pats.len() + k, f, empty())) } else { () }
+                    } else { () },
+                _ => ()
+            }
+        } else { () };
+        k = k + 1
+    };
+    let mut core_pats = Vec::new();
+    let mut params = new_scope();
+    let mut binders: Vec<Ident> = Vec::new();
+    let mut i = 0;
+    while({ i < pats.len() }) {
+        let p = pats[i];
+        match(ex.body.pats[p]) {
+            FPat::Var(x) =>
+                if(is_binder(ex, g, x)) {
+                    let w = cpat(ex, Pat::Wild); Vec::push(&mut core_pats, w);
+                    Vec::push(&mut params.keys, Key { x: x, cell: false }); Vec::push(&mut params.atoms, Atom::Var(i))
+                } else { let cp = to_core_pat(ex, g, p, &mut binders); Vec::push(&mut core_pats, cp) },
+            FPat::Marked(m, s) =>
+                let mut cell = NO;
+                match(m) {
+                    Mark::MutBind => if(s.len == 1) { match(ex.body.pats[at(&ex.body, s, 0)]) { FPat::Var(x) => cell = 1; let w = cpat(ex, Pat::Wild); Vec::push(&mut core_pats, w); Vec::push(&mut params.keys, Key { x: x, cell: true }); Vec::push(&mut params.atoms, Atom::Var(i)), _ => () } } else { () },
+                    _ => ()
+                };
+                if(cell == NO) { let cp = to_core_pat(ex, g, p, &mut binders); Vec::push(&mut core_pats, cp) } else { () },
+            _ => let cp = to_core_pat(ex, g, p, &mut binders); Vec::push(&mut core_pats, cp)
+        };
+        i = i + 1
+    };
+    let bind_base = pats.len() + captures.len();
+    // (The scope, nearest last: the captures, then the parameters, then
+    // what the patterns bind.)
+    let mut scope = new_scope();
+    k = 0;
+    while({ k < captures.len() }) { Vec::push(&mut scope.keys, captures[k]); Vec::push(&mut scope.atoms, Atom::Var(pats.len() + k)); k = k + 1 };
+    k = 0;
+    while({ k < params.keys.len() }) { Vec::push(&mut scope.keys, params.keys[k]); Vec::push(&mut scope.atoms, params.atoms[k]); k = k + 1 };
+    k = 0;
+    while({ k < binders.len() }) { Vec::push(&mut scope.keys, Key { x: binders[k], cell: false }); Vec::push(&mut scope.atoms, Atom::Var(bind_base + k)); k = k + 1 };
+    let outer_b = replace(&mut ex.b, new_builder(bind_base + binders.len()));
+    ex.b.literals = lits;
+    let was_pack = ex.tail_pack;
+    let t = match(make) {
+        Make::Stmts(pack) =>
+            ex.tail_pack = pack;
+            let r = elab_stmts(ex, g, &scope, true, body);
+            finish(ex, r),
+        Make::Cancelled(n) =>
+            ex.tail_pack = false;
+            let _ = emit(ex, Op::CancelOp(Atom::Var(n)));
+            let r = elab_stmts(ex, g, &scope, true, body);
+            finish(ex, r),
+        Make::Resumed(n) =>
+            ex.tail_pack = false;
+            let r = elab_stmts(ex, g, &scope, false, body);
+            let s = atoms_run(ex, &one(r));
+            terminate(ex, Tm::Tail(Atom::Var(n), s));
+            finish(ex, Atom::Int(0i128))
+    };
+    ex.tail_pack = was_pack;
+    ex.b = outer_b;
+    add_clause(ex, &core_pats, t)
+}
+
+// A callable literal: a new closed function and a closure over what it
+// captures; `destroy`, what destroys what it captured where it is let go.
+fn elab_closure(ex: &mut Ex, g: &mut Flat, scope: &Scope, clauses: &Vec<usize>, destroy: &Vec<usize>) -> Atom {
+    let b = replace(&mut ex.body, new_body());
+    let mut free = Vec::new();
+    let mut k = 0;
+    let none = Vec::new();
+    while({ k < clauses.len() }) { free_clause(&mut g.names, &b, &none, clauses[k], &mut free); k = k + 1 };
+    free_list(&mut g.names, &b, &none, destroy, 0, &mut free);
+    ex.body = b;
+    let captures = capture_names(scope, &free);
+    let mut core = Vec::new();
+    k = 0;
+    while({ k < clauses.len() }) {
+        let cl = ex.body.clauses[clauses[k]];
+        let ps = span_vec(&ex.body, cl.pats);
+        let body = span_vec(&ex.body, cl.body);
+        let c = mk_clause(ex, g, &captures, &ps, Make::Stmts(false), &body, scope);
+        Vec::push(&mut core, c);
+        k = k + 1
+    };
+    let idx = add_fn(ex, &core);
+    if(destroy.len() > 0) {
+        let mut ps = Vec::new();
+        k = 0;
+        while({ k < captures.len() }) { let p = key_pat(ex, captures[k]); Vec::push(&mut ps, p); k = k + 1 };
+        let nothing: Vec<Key> = Vec::new();
+        let outer = new_scope();
+        let c = mk_clause(ex, g, &nothing, &ps, Make::Stmts(false), destroy, &outer);
+        let mut one_c = Vec::new();
+        Vec::push(&mut one_c, c);
+        let d = add_fn(ex, &one_c);
+        Vec::push(&mut ex.drops, (idx, d))
+    } else { () };
+    let captured = use_captured(ex, scope, &captures);
+    bind_literal(ex, idx, &captured)
+}
+
+// A closure built, and remembered as the literal it is.
+fn bind_literal(ex: &mut Ex, idx: usize, captured: &Vec<Atom>) -> Atom {
+    let s = atoms_run(ex, captured);
+    let a = emit_let(ex, Rhs::Closure(idx, s));
+    match(a) {
+        Atom::Var(i) => Vec::push(&mut ex.b.literals, (i, idx, s)); Vec::push(&mut ex.b.unused, i),
+        _ => ()
+    };
+    a
+}
+
+// Is the statement what destroys `k` where an arm is done, written by the
+// elaborator (a call of `Drop`'s function given `k`)?
+fn hook_of(g: &mut Flat, b: &Body, k: Ident, s: usize) -> Bool {
+    let e = match(b.stmts[unlocated(b, s)]) { Stmt::Defer(e) => e, Stmt::ExprS(e) => e, _ => NO };
+    if(e == NO) { false } else {
+        match(b.exprs[e]) {
+            Expr::Call(id, _, args) =>
+                if(id != DROP_CALL_ID) { false } else {
+                    let none = Vec::new();
+                    let mut any = false;
+                    let mut j = 0;
+                    while({ j < args.len }) {
+                        let mut fv = Vec::new();
+                        free_expr(&mut g.names, b, &none, at(b, args, j), &mut fv);
+                        if(fv.len() == 1 and { same_ident(fv[0], k) }) { any = true } else { () };
+                        j = j + 1
+                    };
+                    any
+                },
+            _ => false
+        }
+    }
+}
+
+// `handle subject { arms }`: the subject a callable run under the handler;
+// each operation's arms a function, ending with one that performs the
+// operation again outside where no arm matches every payload; the other
+// arms the completion's.
+fn elab_handle(ex: &mut Ex, g: &mut Flat, scope: &Scope, tail_pos: Bool, subject: usize, arms: Span) -> Atom {
+    let st = push_stmt(&mut ex.body, Stmt::ExprS(subject));
+    let mut ss = Vec::new();
+    Vec::push(&mut ss, st);
+    let sb = run_of(&mut ex.body, &ss);
+    let sc = push_clause(&mut ex.body, FClause { pats: empty(), body: sb });
+    let mut scs = Vec::new();
+    Vec::push(&mut scs, sc);
+    let nothing = Vec::new();
+    let thunk = elab_closure(ex, g, scope, &scs, &nothing);
+    let b = replace(&mut ex.body, new_body());
+    let mut free = Vec::new();
+    free_clauses(&mut g.names, &b, arms, &mut free);
+    ex.body = b;
+    let captures = capture_names(scope, &free);
+    // (Each arm: the operation's place in `g.op_names` or `NO` for a
+    // completion, its head pattern or patterns, its body.)
+    let mut comp_pats: Vec<usize> = Vec::new();
+    let mut comp_bodies: Vec<Vec<usize>> = Vec::new();
+    let mut op_infos: Vec<OpInfo> = Vec::new();
+    let mut op_pats: Vec<Vec<usize>> = Vec::new();
+    let mut op_bodies: Vec<Vec<usize>> = Vec::new();
+    let mut k = 0;
+    while({ k < arms.len }) {
+        let cl = ex.body.clauses[at(&ex.body, arms, k)];
+        let body = span_vec(&ex.body, cl.body);
+        if(cl.pats.len == 1) {
+            let p = at(&ex.body, cl.pats, 0);
+            let mut is_op = false;
+            match(ex.body.pats[p]) {
+                FPat::Ctor(xn, _, ps) =>
+                    let x = global_of(xn);
+                    match(HashMap::get(&g.ops, &x)) {
+                        Some(info) => is_op = true; Vec::push(&mut op_infos, *info); Vec::push(&mut op_pats, span_vec(&ex.body, ps)); Vec::push(&mut op_bodies, clone(&body)),
+                        None => ()
+                    },
+                _ => ()
+            };
+            if(is_op) { () } else { Vec::push(&mut comp_pats, p); Vec::push(&mut comp_bodies, body) }
+        } else { fail(ex, "a handler arm has exactly one head pattern") };
+        k = k + 1
+    };
+    let mut ret_clauses = Vec::new();
+    if(comp_pats.len() == 0) {
+        let w = cpat(ex, Pat::Wild);
+        let r = push_tm(&mut ex.p, Tm::Ret(Atom::Var(0)));
+        let mut ps = Vec::new();
+        Vec::push(&mut ps, w);
+        let c = add_clause(ex, &ps, r);
+        Vec::push(&mut ret_clauses, c)
+    } else {
+        k = 0;
+        while({ k < comp_pats.len() }) {
+            let mut ps = Vec::new();
+            Vec::push(&mut ps, comp_pats[k]);
+            let c = mk_clause(ex, g, &captures, &ps, Make::Stmts(false), &comp_bodies[k], scope);
+            Vec::push(&mut ret_clauses, c);
+            k = k + 1
+        }
+    };
+    let ret_idx = add_fn(ex, &ret_clauses);
+    let mut table: Vec<(usize, usize)> = Vec::new();
+    let empty_scope = new_scope();
+    let mut seen: Vec<usize> = Vec::new();
+    let mut a = 0;
+    while({ a < op_infos.len() }) {
+        let id = op_infos[a].id;
+        if(seen.contains(&id)) { () } else {
+            Vec::push(&mut seen, id);
+            let info = op_infos[a];
+            let n = info.arity;
+            let mut clauses = Vec::new();
+            let mut covered = false;
+            let mut m = a;
+            while({ m < op_infos.len() }) {
+                if(op_infos[m].id == id) {
+                    let ps = clone(&op_pats[m]);
+                    let body = clone(&op_bodies[m]);
+                    let mut all = true;
+                    let mut j = 0;
+                    while({ j < ps.len() }) { if(not(irrefutable(ex, g, ps[j]))) { all = false } else { () }; j = j + 1 };
+                    if(all) { covered = true } else { () };
+                    let c = if(info.terminal) { mk_clause(ex, g, &captures, &ps, Make::Stmts(false), &body, scope) }
+                    else { if(ps.len() == n + 1) {
+                        let last = ps[ps.len() - 1];
+                        let (unused, real) = match(ex.body.pats[last]) {
+                            FPat::Wild(_) => (true, clone(&body)),
+                            FPat::Var(kx) =>
+                                let bb = replace(&mut ex.body, new_body());
+                                let mut real = Vec::new();
+                                let mut j = 0;
+                                while({ j < body.len() }) { if(hook_of(g, &bb, kx, body[j])) { () } else { Vec::push(&mut real, body[j]) }; j = j + 1 };
+                                let none = Vec::new();
+                                let fv = free_of_stmts(g, &bb, &none, &real);
+                                ex.body = bb;
+                                if(has_ident(&fv, kx)) { (false, clone(&body)) } else { (true, real) },
+                            _ => (false, clone(&body))
+                        };
+                        if(unused) { mk_clause(ex, g, &captures, &ps, Make::Cancelled(n), &real, &empty_scope) }
+                        else { mk_clause(ex, g, &captures, &ps, Make::Stmts(false), &body, scope) }
+                    } else {
+                        let mut ps2 = clone(&ps);
+                        let w = push_pat(&mut ex.body, FPat::Wild(false));
+                        Vec::push(&mut ps2, w);
+                        mk_clause(ex, g, &captures, &ps2, Make::Resumed(n), &body, &empty_scope)
+                    } };
+                    Vec::push(&mut clauses, c)
+                } else { () };
+                m = m + 1
+            };
+            if(not(covered)) {
+                let mut payload = Vec::new();
+                let mut j = 0;
+                while({ j < n }) { Vec::push(&mut payload, Atom::Var(j)); j = j + 1 };
+                let ps_n = if(info.terminal) { n } else { n + 1 };
+                let mut ps = Vec::new();
+                j = 0;
+                while({ j < ps_n }) { let w = cpat(ex, Pat::Wild); Vec::push(&mut ps, w); j = j + 1 };
+                let s = atoms_run(ex, &payload);
+                let t = if(info.terminal) { push_tm(&mut ex.p, Tm::Raise(info.id, s)) } else {
+                    let back = atoms_run(ex, &one(Atom::Var(n + 1 + captures.len())));
+                    let tl = push_tm(&mut ex.p, Tm::Tail(Atom::Var(n), back));
+                    push_tm(&mut ex.p, Tm::Perform(info.id, s, tl))
+                };
+                let c = add_clause(ex, &ps, t);
+                Vec::push(&mut clauses, c)
+            } else { () };
+            let idx = add_fn(ex, &clauses);
+            Vec::push(&mut table, (id, idx))
+        };
+        a = a + 1
+    };
+    let caps = use_captured(ex, scope, &captures);
+    let start = ex.p.pairs.len();
+    k = 0;
+    while({ k < table.len() }) { Vec::push(&mut ex.p.pairs, table[k]); k = k + 1 };
+    let ops = Span { start: start, len: table.len() };
+    let cs = atoms_run(ex, &caps);
+    if(tail_pos) { terminate(ex, Tm::HandleTail(ret_idx, ops, cs, thunk)); Atom::Int(0i128) }
+    else { emit(ex, Op::HandleOp(ret_idx, ops, cs, thunk)) }
+}
+
+// ---------------------------------------------------------------- programs
+
+// A function whose body names its own label `@f` runs inside that label's
+// scope, so applying the label returns from the function.
+fn with_self_label(g: &mut Flat, b: &mut Body) {
+    if(b.has_label) {
+        let l = b.label;
+        let mut roots = Vec::new();
+        let mut k = 0;
+        let rs = b.roots;
+        while({ k < rs.len }) {
+            let c = at(b, rs, k);
+            let cl = b.clauses[c];
+            let mut vs = Vec::new();
+            pats_vars(b, cl.pats, &mut vs);
+            let body = span_vec(b, cl.body);
+            let mut fv = Vec::new();
+            free_list(&mut g.names, b, &vs, &body, 0, &mut fv);
+            if(has_ident(&fv, l)) {
+                let scope = push_expr(b, Expr::LabelScope(l, cl.body));
+                let st = push_stmt(b, Stmt::ExprS(scope));
+                let mut ss = Vec::new();
+                Vec::push(&mut ss, st);
+                let sb = run_of(b, &ss);
+                let nc = push_clause(b, FClause { pats: cl.pats, body: sb });
+                Vec::push(&mut roots, nc)
+            } else { Vec::push(&mut roots, c) };
+            k = k + 1
+        };
+        b.roots = run_of(b, &roots)
+    } else { () }
+}
+
+// What elaborating a program made: the Core program (its functions, `main`,
+// the destroyers of closures, the top-level functions' names), what the
+// elaborator said is wrong (empty where nothing), and of each function,
+// the top-level function it was made in.
+pub struct Elaborated { pub program: Program, pub error: String, pub owners: Vec<usize> }
+
+// Elaborate a program (`Elab.elabProgram`): each function in order, then
+// `main` the call of `main`.
+pub fn elab_program(g: &mut Flat) -> Elaborated {
+    let mut ex = Ex { p: new_program(), owner: String::new(), b: new_builder(0), body: new_body(), drops: Vec::new(),
+                      tail_pack: false, packed: false, packed_fn: NO, packed_n: 0, error: String::new() };
+    let nf = g.fns.len();
+    let mut owners = Vec::new();
+    let mut k = 0;
+    while({ k < nf }) { Vec::push(&mut ex.p.fns, empty()); Vec::push(&mut ex.p.names, clone(&g.names.texts[g.fns[k]])); Vec::push(&mut owners, k); k = k + 1 };
+    let mut idx = 0;
+    while({ idx < nf }) {
+      if(g.stubs[idx]) { () } else {
+        let mut b = replace(&mut g.bodies[idx], new_body());
+        with_self_label(g, &mut b);
+        ex.owner = clone(&g.names.texts[g.fns[idx]]);
+        ex.body = b;
+        ex.b = new_builder(0);
+        let before = ex.p.fns.len();
+        let roots = span_vec(&ex.body, ex.body.roots);
+        let mut clauses = Vec::new();
+        let outer = new_scope();
+        let none = Vec::new();
+        let mut c = 0;
+        while({ c < roots.len() }) {
+            let cl = ex.body.clauses[roots[c]];
+            let ps = span_vec(&ex.body, cl.pats);
+            let body = span_vec(&ex.body, cl.body);
+            let made = mk_clause(&mut ex, g, &none, &ps, Make::Stmts(false), &body, &outer);
+            Vec::push(&mut clauses, made);
+            c = c + 1
+        };
+        let s = nums_run(&mut ex, &clauses);
+        Vec::replace(&mut ex.p.fns, idx, s);
+        let mut j = before;
+        while({ j < ex.p.fns.len() }) { Vec::push(&mut owners, idx); j = j + 1 };
+        let done_body = replace(&mut ex.body, new_body());
+        let _ = Vec::replace(&mut g.bodies, idx, done_body);
+        ()
+      };
+        idx = idx + 1
+    };
+    let main_name = lookup(&g.names, "main");
+    let main_idx = match(HashMap::get(&g.fn_at, &main_name)) { Some(i) => *i, None => fail(&mut ex, "the program has no `main` function"); 0 };
+    let none = Vec::new();
+    let caps = atoms_run(&mut ex, &none);
+    let last = push_tm(&mut ex.p, Tm::Tail(Atom::Var(0), caps));
+    let caps2 = atoms_run(&mut ex, &none);
+    ex.p.main = push_tm(&mut ex.p, Tm::Let(Rhs::Closure(main_idx, caps2), last));
+    let mut d = 0;
+    while({ d < ex.drops.len() }) { Vec::push(&mut ex.p.drops, ex.drops[d]); d = d + 1 };
+    let program = replace(&mut ex.p, new_program());
+    let error = replace(&mut ex.error, String::new());
+    Elaborated { program: program, error: error, owners: owners }
+}
+
+// ---------------------------------------------------------------- shown
+
+// A function of a program as text, as the oracle writes one (`tm` of
+// `tools/oracle/Core.lean`) but for the functions it names, each its key
+// (`keys`) and not its number, and without layouts: what two elaborations
+// of one function are compared by, whatever order each made its
+// functions in.
+pub struct Shown { pub keys: Vec<String>, pub ctors: Vec<String>, pub ops: Vec<String> }
+
+// Each constructor's name by its tag and each operation's by its number,
+// of a program the elaborator was given.
+pub fn shown_of(g: &Flat, keys: Vec<String>) -> Shown {
+    let mut ctors: Vec<String> = Vec::new();
+    let mut ops: Vec<String> = Vec::new();
+    let mut i = 0;
+    while({ i < g.names.texts.len() }) {
+        match(HashMap::get(&g.ctors, &i)) {
+            Some(c) =>
+                let tag = (*c).tag;
+                while({ ctors.len() <= tag }) { Vec::push(&mut ctors, String::new()) };
+                let _ = Vec::replace(&mut ctors, tag, clone(&g.names.texts[i])); (),
+            None => ()
+        };
+        match(HashMap::get(&g.ops, &i)) {
+            Some(o) =>
+                let id = (*o).id;
+                while({ ops.len() <= id }) { Vec::push(&mut ops, String::new()) };
+                let _ = Vec::replace(&mut ops, id, clone(&g.names.texts[i])); (),
+            None => ()
+        };
+        i = i + 1
+    };
+    Shown { keys: keys, ctors: ctors, ops: ops }
+}
+
+fn named_num(s: &mut String, names: &Vec<String>, n: usize) {
+    let known = if(n < names.len()) { let x = &names[n]; x.len() > 0 } else { false };
+    if(known) { let x = &names[n]; s.push_str(" "); s.push_str(x.as_str()) } else { put_num(s, n) }
+}
+
+// The function `f` as text: with `nm`'s keys for the functions it names,
+// its names for the constructors and operations.
+pub fn fn_text(p: &Program, f: usize, nm: &Shown) -> String {
+    let mut out = String::new();
+    let cs = p.fns[f];
+    out.push_str(cs.len.to_string().as_str());
+    out.push_str("\n");
+    keyed_clauses(&mut out, p, cs, nm);
+    out
+}
+
+fn key_text(keys: &Vec<String>, f: usize) -> String {
+    if(f < keys.len()) { String::from("<") + keys[f].as_str() + ">" } else { String::from("<?") + f.to_string().as_str() + ">" }
+}
+
+fn put_atom(s: &mut String, a: Atom) {
+    match(a) { Atom::Var(i) => s.push_str(" v"); s.push_str(i.to_string().as_str()), Atom::Int(n) => s.push_str(" #"); s.push_str(n.to_string().as_str()) }
+}
+
+fn put_atoms(s: &mut String, p: &Program, a: Span) {
+    s.push_str(" "); s.push_str(a.len.to_string().as_str());
+    let mut k = 0;
+    while({ k < a.len }) { put_atom(s, p.atoms[a.start + k]); k = k + 1 }
+}
+
+fn put_word(s: &mut String, w: &str) { s.push_str(" "); s.push_str(w) }
+fn put_num(s: &mut String, n: usize) { s.push_str(" "); s.push_str(n.to_string().as_str()) }
+fn put_int(s: &mut String, n: i128) { s.push_str(" "); s.push_str(n.to_string().as_str()) }
+
+fn int_op_word(o: IntOp) -> &'static str {
+    match(o) {
+        IntOp::Add => "add", IntOp::Sub => "sub", IntOp::Mul => "mul", IntOp::Div => "div", IntOp::Rem => "rem", IntOp::Lt => "lt",
+        IntOp::Eq => "eq", IntOp::And => "and", IntOp::Or => "or", IntOp::Xor => "xor", IntOp::Shl => "shl", IntOp::Shr => "shr",
+        IntOp::Below => "below", IntOp::Wadd => "wadd", IntOp::Wmul => "wmul"
+    }
+}
+
+fn put_prim(s: &mut String, q: Prim) {
+    match(q) {
+        Prim::Int(o, w) => put_word(s, "int"); put_word(s, int_op_word(o)); put_int(s, w),
+        Prim::Conv(a, b) => put_word(s, "conv"); put_int(s, a); put_int(s, b),
+        Prim::FloatAs(kd, a, b) => put_word(s, "floatAs"); put_num(s, kd); put_int(s, a); put_int(s, b),
+        Prim::Cast(b, into) => put_word(s, "cast"); put_int(s, b); put_word(s, if(into) { "1" } else { "0" }),
+        Prim::Fixed(o) => put_word(s, "fixed"); put_num(s, o),
+        Prim::F64Add => put_word(s, "f64Add"), Prim::F64Sub => put_word(s, "f64Sub"), Prim::F64Mul => put_word(s, "f64Mul"),
+        Prim::F64Div => put_word(s, "f64Div"), Prim::F64Lt => put_word(s, "f64Lt"), Prim::F64Eq => put_word(s, "f64Eq"),
+        Prim::F64OfInt => put_word(s, "f64OfInt"), Prim::F64ToInt => put_word(s, "f64ToInt"), Prim::F64Narrow => put_word(s, "f64Narrow"),
+        Prim::F64Widen => put_word(s, "f64Widen"), Prim::F64OfDecimal => put_word(s, "f64OfDecimal"), Prim::F64Digits => put_word(s, "f64Digits"),
+        Prim::F64Exp10 => put_word(s, "f64Exp10"), Prim::F64Sqrt => put_word(s, "f64Sqrt"), Prim::F64Round => put_word(s, "f64Round")
+    }
+}
+
+fn put_rhs(s: &mut String, p: &Program, r: Rhs, nm: &Shown) {
+    match(r) {
+        Rhs::Atom(a) => put_word(s, "atom"); put_atom(s, a),
+        Rhs::Prim(q, a) => put_word(s, "prim"); put_prim(s, q); put_atoms(s, p, a),
+        Rhs::Construct(t, a) => put_word(s, "con"); named_num(s, &nm.ctors, t); put_atoms(s, p, a),
+        Rhs::Place(v, a) =>
+            put_word(s, "place"); put_num(s, v); put_num(s, a.len);
+            let mut k = 0;
+            while({ k < a.len }) { put_num(s, p.nums[a.start + k]); k = k + 1 },
+        Rhs::Closure(g, a) => put_word(s, "clo"); put_word(s, key_text(&nm.keys, g).as_str()); put_atoms(s, p, a)
+    }
+}
+
+fn mem_word(o: MemOp) -> &'static str {
+    match(o) {
+        MemOp::Load => "load", MemOp::Store => "store", MemOp::Swap => "swap", MemOp::Tag => "tag",
+        MemOp::Focus => "focus", MemOp::Alloc => "alloc", MemOp::Free => "free", MemOp::Offset => "offset",
+        MemOp::Realloc => "realloc", MemOp::ReadBits => "readBits", MemOp::WriteBits => "writeBits",
+        MemOp::Copy => "copy", MemOp::SizeOf => "sizeOf", MemOp::AlignOf => "alignOf", MemOp::Deref => "deref",
+        MemOp::StaticAt => "staticAt", MemOp::AddressOf => "addressOf",
+        MemOp::AllocUnset => "allocUnset", MemOp::ReallocUnset => "reallocUnset", MemOp::Differ => "differ",
+        MemOp::LoadL(_) => "loadL", MemOp::StoreL(_) => "storeL", MemOp::SwapL(_) => "swapL", MemOp::TagL(_) => "tagL", MemOp::FocusL(_) => "focusL"
+    }
+}
+
+fn put_ops(s: &mut String, p: &Program, o: Span, nm: &Shown) {
+    put_num(s, o.len);
+    let mut k = 0;
+    while({ k < o.len }) { let (op, f) = p.pairs[o.start + k]; named_num(s, &nm.ops, op); put_word(s, key_text(&nm.keys, f).as_str()); k = k + 1 }
+}
+
+fn put_pat(s: &mut String, p: &Program, q: usize, nm: &Shown) {
+    match(p.pats[q]) {
+        Pat::Wild => put_word(s, "_"),
+        Pat::Bind => put_word(s, "b"),
+        Pat::Int(n) => put_word(s, "n"); put_int(s, n),
+        Pat::Ctor(t, ps) =>
+            put_word(s, "c"); named_num(s, &nm.ctors, t); put_num(s, ps.len);
+            let mut k = 0;
+            while({ k < ps.len }) { put_pat(s, p, p.nums[ps.start + k], nm); k = k + 1 }
+    }
+}
+
+fn keyed_clauses(out: &mut String, p: &Program, cs: Span, nm: &Shown) {
+    let mut k = 0;
+    while({ k < cs.len }) {
+        let c = p.clauses[p.nums[cs.start + k]];
+        let mut s = c.pats.len.to_string();
+        let mut j = 0;
+        while({ j < c.pats.len }) { put_pat(&mut s, p, p.nums[c.pats.start + j], nm); j = j + 1 };
+        out.push_str(s.as_str()); out.push_str("\n");
+        keyed_tm(out, p, c.body, nm);
+        k = k + 1
+    }
+}
+
+fn keyed_tm(out: &mut String, p: &Program, t0: usize, nm: &Shown) {
+    let mut t = t0;
+    let mut going = true;
+    while({ going }) {
+        let mut s = String::new();
+        let mut next = NO;
+        let mut cs = empty();
+        match(p.tms[t]) {
+            Tm::Ret(a) => s.push_str("ret"); put_atom(&mut s, a),
+            Tm::Let(r, b) => s.push_str("let"); put_rhs(&mut s, p, r, nm); next = b,
+            Tm::Call(f, a, b) => s.push_str("call"); put_atom(&mut s, f); put_atoms(&mut s, p, a); next = b,
+            Tm::Tail(f, a) => s.push_str("tail"); put_atom(&mut s, f); put_atoms(&mut s, p, a),
+            Tm::Handle(r, o, c, th, b) => s.push_str("handle"); put_word(&mut s, key_text(&nm.keys, r).as_str()); put_ops(&mut s, p, o, nm); put_atoms(&mut s, p, c); put_atom(&mut s, th); next = b,
+            Tm::Raise(o, a) => s.push_str("raise"); named_num(&mut s, &nm.ops, o); put_atoms(&mut s, p, a),
+            Tm::Perform(o, a, b) => s.push_str("perform"); named_num(&mut s, &nm.ops, o); put_atoms(&mut s, p, a); next = b,
+            Tm::Label(th, b) => s.push_str("label"); put_atom(&mut s, th); next = b,
+            Tm::HandleTail(r, o, c, th) => s.push_str("handleTail"); put_word(&mut s, key_text(&nm.keys, r).as_str()); put_ops(&mut s, p, o, nm); put_atoms(&mut s, p, c); put_atom(&mut s, th),
+            Tm::LabelTail(th) => s.push_str("labelTail"); put_atom(&mut s, th),
+            Tm::Guard(c, th, b) => s.push_str("guard"); put_atom(&mut s, c); put_atom(&mut s, th); next = b,
+            Tm::GuardTail(c, th) => s.push_str("guardTail"); put_atom(&mut s, c); put_atom(&mut s, th),
+            Tm::Cancel(k, b) => s.push_str("cancel"); put_atom(&mut s, k); next = b,
+            Tm::Cell(i, th, b) => s.push_str("cell"); put_atom(&mut s, i); put_atom(&mut s, th); next = b,
+            Tm::CellTail(i, th) => s.push_str("cellTail"); put_atom(&mut s, i); put_atom(&mut s, th),
+            Tm::CellL(_, i, th, b) => s.push_str("cellL"); put_atom(&mut s, i); put_atom(&mut s, th); next = b,
+            Tm::CellTailL(_, i, th) => s.push_str("cellTailL"); put_atom(&mut s, i); put_atom(&mut s, th),
+            Tm::Lend(u, r, th, pre, post, b) =>
+                s.push_str("lend"); put_word(&mut s, if(u) { "1" } else { "0" }); put_atom(&mut s, r); put_atom(&mut s, th);
+                put_atoms(&mut s, p, pre); put_atoms(&mut s, p, post); next = b,
+            Tm::Mem(o, a, b) => s.push_str("mem"); put_word(&mut s, mem_word(o)); put_atoms(&mut s, p, a); next = b,
+            Tm::Host(id, a, b) => s.push_str("host"); put_num(&mut s, id); put_atoms(&mut s, p, a); next = b,
+            Tm::Case(a, c, b) => s.push_str("case"); put_atoms(&mut s, p, a); put_num(&mut s, c.len); cs = c; next = b,
+            Tm::CaseTail(a, c) => s.push_str("caseTail"); put_atoms(&mut s, p, a); put_num(&mut s, c.len); cs = c,
+            Tm::Repeat(r, o, c, b) => s.push_str("repeat"); put_word(&mut s, key_text(&nm.keys, r).as_str()); put_ops(&mut s, p, o, nm); put_atoms(&mut s, p, c); next = b
+        };
+        out.push_str(s.as_str()); out.push_str("\n");
+        keyed_clauses(out, p, cs, nm);
+        if(next == NO) { going = false } else { t = next }
+    }
+}

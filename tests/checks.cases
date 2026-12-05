@@ -85,25 +85,25 @@ some 0
 #### case 25 cleanups
 #### Cleanups: installed, started, and left in a resumption that was never taken.
 #### The first is always the sum of the other two (`Core.cleanup_accounting`).
-effect Ask { ask() }  fn work() -> i64 / {Ask} { defer print(1); ask(); 0 }
+effect Ask { ask() }  fn work() -> i64 / {Ask} { defer std::host::console(fn() { print(1) }); ask(); 0 }
     fn main() -> i64 { handle work() { ask(k) => k(()) } }
 #### expect
 some (1, 1, 0)
 #### case 26 cleanups
-effect Ask { ask() }  fn work() -> i64 / {Ask} { defer print(1); ask(); 0 }
+effect Ask { ask() }  fn work() -> i64 / {Ask} { defer std::host::console(fn() { print(1) }); ask(); 0 }
     fn main() -> i64 { handle work() { ask(k) => 7 } }
 #### expect
 some (1, 1, 0)
 #### case 27 cleanups
 #### (A resumption a function lets go is given up there, by a cleanup of the
 #### function's own: its two cleanups start, and that one.)
-effect Ask { ask() }  fn work() -> i64 / {Ask} { defer print(1); defer print(2); ask(); 0 }
+effect Ask { ask() }  fn work() -> i64 / {Ask} { defer std::host::console(fn() { print(1) }); defer std::host::console(fn() { print(2) }); ask(); 0 }
     fn forget<T>(k: T) -> i64 { 7 }
     fn main() -> i64 { handle work() { ask(k) => forget(k) } }
 #### expect
 some (3, 3, 0)
 #### case 28 cleanups
-effect Fail { fail() -> ! }  fn work() -> i64 / {Fail} { defer print(1); fail(); 0 }
+effect Fail { fail() -> ! }  fn work() -> i64 / {Fail} { defer std::host::console(fn() { print(1) }); fail(); 0 }
     fn main() -> i64 { handle work() { fail() => 7 } }
 #### expect
 some (1, 1, 0)

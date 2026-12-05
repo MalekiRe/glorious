@@ -89,7 +89,7 @@ partial def uncovered (tys : List Ty) (rows : List (List NPat)) : M (Option (Lis
         else
           for c in decl.ctors do
             let some sig := (((← get).head? c).bind ((← get).ctors[·]?)) | return some ["_"]
-            let fields := sig.fieldsAt args
+            let fields ← sig.fieldsAtM args
             let found ← uncovered (fields ++ rest) (rows.filterMap fun
               | .ctor c' ps :: tl => if c' == c then some (ps ++ tl) else none
               | .any :: tl => some (List.replicate fields.length .any ++ tl)
@@ -123,7 +123,7 @@ def otherFields (t : Ty) (idx : Nat) : M (Option (List Ty)) := do
   | .tuple ts => pure (some ((ts.zipIdx.filter (·.2 != idx)).map (·.1)))
   | .con name args =>
     match (← get).ctors[name]? with
-    | some sig => pure (some (((sig.fieldsAt args).zipIdx.filter (·.2 != idx)).map (·.1)))
+    | some sig => pure (some ((((← sig.fieldsAtM args)).zipIdx.filter (·.2 != idx)).map (·.1)))
     | none => pure none
   | _ => pure none
 
@@ -160,7 +160,7 @@ where
                 | some .super => s!"this field of `{shown}` is `pub(super)`: only the module that the module declaring `{shown}` is written in, and the modules written in that, can read or borrow it"
                 | some _ => s!"this field of `{shown}` is `pub(crate)`: only what is written where `{shown}` is, the program or the library, can read or borrow it"
                 | none => s!"this field of `{shown}` is not `pub`: only the module that declares `{shown}` can read or borrow it")
-      match (sig.fieldsAt args)[idx]? with
+      match (← sig.fieldsAtM args)[idx]? with
       | some t => pure (some t)
       | none => throwThe Syntax.Said { msg := s!"`{name}` has no field {idx}", kinds := [.noField] }
     | none => throwThe Syntax.Said { msg := s!"`{bareName name}` has no fields to read with `.{idx}`", kinds := [.noField] }
@@ -402,6 +402,27 @@ def implAt (im : ImplDecl) (hargs : List Ty) : M (List (Nat × Ty)) := do
       at_ := at_ ++ [(id, ← freshTy)]
   pure at_
 
+/-- What an implementation's row parameters are for a use of it at `at_`
+(`implAt`): the rows of the head's arguments there. One not yet known is
+made a row of its own, so that no type is left with the implementation's. -/
+def implRows (im : ImplDecl) (at_ : List (Nat × Ty)) : M (List (Nat × Row)) :=
+  im.rvars.filterMapM fun (_, v, k) => do
+    let some given := at_.lookup v | return none
+    match ← find given with
+    | .fn [] _ effs tail _ => pure (some (k, ⟨effs, tail⟩))
+    | .var id =>
+      let own ← freshRowVar
+      let carrier := Ty.rowArg ⟨[], some own⟩ (← freshCap)
+      modify fun s => { s with tys := s.tys.set! id (some carrier) }
+      pure (some (k, ⟨[], some own⟩))
+    | _ => pure none
+
+/-- A type an implementation says, for a use of it at `at_`: its type
+parameters and rows as that use has them. -/
+def implSubst (im : ImplDecl) (at_ : List (Nat × Ty)) (t : Ty) : M Ty := do
+  if im.rvars.isEmpty then return subst at_ [] [] t
+  pure (substRows (← implRows im at_) (subst at_ [] [] t))
+
 /-- A type an implementation says an argument has to be, for one use: its
 type parameters as that use has them, and its lifetimes that use's own. -/
 def fixedAt (at_ : List (Nat × Ty)) (want : Ty) : M Ty := do
@@ -439,6 +460,13 @@ where they do not fit; with `said`, what does not fit is said, under it. -/
 def fitHead (im : ImplDecl) (hargs args : List Ty) (said : Option String := none) :
     M (Option (List (Nat × Ty))) := do
   let at_ ← implAt im hargs
+  -- (Its row parameters this use's own too, as its type parameters are:
+  -- `e` of `impl<TF, e: EffectRow> Apply<TF, ..> for () where TF: Fn<(),
+  -- Effects = {| e}>` is each function's row, not the first's.)
+  let rows ← if im.rvars.isEmpty then pure [] else implRows im at_
+  let fixedAt := fun (at_ : List (Nat × Ty)) (want : Ty) => do
+    let t ← fixedAt at_ want
+    pure (if rows.isEmpty then t else substRows rows t)
   let fit := fun (want got : Ty) => (do
     match said with
     | some what => unifyAt what want got; pure true
@@ -591,9 +619,11 @@ def equalUses (im : ImplDecl) (at_ : List (Nat × Ty)) (hargs : List Ty) (owner 
   for (j, asked, name, said, cargs) in im.equal do
     if let some subject := hargs[j]? then
       let subject := if cargs.isEmpty then subject else Ty.tuple (subject :: cargs.map (subst at_ [] []))
-      modify fun s => { s with assocUses := s.assocUses.push (asked, subject, name, subst at_ [] [] said, owner, pos) }
+      let said ← implSubst im at_ said
+      modify fun s => { s with assocUses := s.assocUses.push (asked, subject, name, said, owner, pos) }
   for (whole, asked, name, said) in im.extraEqual do
-    modify fun s => { s with assocUses := s.assocUses.push (asked, subst at_ [] [] whole, name, subst at_ [] [] said, owner, pos) }
+    let said ← implSubst im at_ said
+    modify fun s => { s with assocUses := s.assocUses.push (asked, subst at_ [] [] whole, name, said, owner, pos) }
 
 /-- The type a trait leaves to its implementations, for a type whose
 implementation is known: `Elem` of `Index` for an array of `i64`. Nothing
@@ -614,6 +644,7 @@ def assocAt (tr : TyHead) (subject : Ty) (name : TyHead) : M (Option Ty) := do
   let some said := im.assocs.lookup name | return none
   let some at_ ← fitHead im hargs args | return none
   equalUses im at_ hargs (← get).owner (← get).pos
+  let said ← if im.rvars.isEmpty then pure said else do pure (substRows (← implRows im at_) said)
   pure (some (← unproject (gatAt at_ ((im.gatParams.lookup name).getD []) asked said)))
 
 /-- Settle what can be settled of the types traits leave to implementations:
@@ -629,7 +660,9 @@ def settleAssocs : M Unit := do
     -- (Asked before of the same type, all known: the same answer.)
     let zsubject ← zonk subject
     let subjectKey ← tyKey zsubject
-    let memoKey := if (freeTys zsubject).isEmpty then some (tr, name, subjectKey) else none
+    -- (Not of a type with a callable or a row in it, whose identity is not
+    -- what it performs: `Job<{Log}>` is not `Job<{}>`.)
+    let memoKey := if (freeTys zsubject).isEmpty && !zsubject.holdsFn then some (tr, name, subjectKey) else none
     if let some found := memoKey.bind ((← get).assocMemo[·]?) then
       fit s!"`{name}` of `{Syntax.lastSegment tr.name}`" found
       continue
@@ -681,16 +714,16 @@ def settleAssocs : M Unit := do
             | some at_ => pure at_
             | none => implAt im hargs
           equalUses im at_ hargs owner pos
-          fit s!"`{name}` of `{key}` for `{bareName head.spell}`" (← unproject (subst at_ [] [] said))
+          fit s!"`{name}` of `{key}` for `{bareName head.spell}`" (← unproject (← implSubst im at_ said))
           remember
         | none => left := left.push (tr, subject, name, a, owner, pos)
       | none => left := left.push (tr, subject, name, a, owner, pos)
     | _, _ =>
       -- (An operation of whole numbers whose type is not decided yet gives
       -- one of their type, as each implementation for one says: `x + 1`
-      -- is of `x`'s type, whatever that turns out to be.)
-      if name.name == "Output" && ["Add", "Sub", "Mul", "Div", "Rem", "Neg"].contains (bareName tr.name)
-          && (← intLitVar self) then
+      -- is of `x`'s type, whatever that turns out to be. The trait is the
+      -- prelude's `#[lang(Add)]`, whatever else a program names `Add`.)
+      if tr.name == "Add" && (← intLitVar self) then
         let mut fits := true
         for x in args do
           match ← find x with
@@ -706,6 +739,7 @@ def settleAssocs : M Unit := do
   -- Asked of the same type, the same answer.
   let mut seen : List ((TyHead × TyHead × TyKey) × Ty) := []
   for (tr, subject, name, a, _, _) in left do
+    if (← zonk subject).holdsFn then continue
     let question := (tr, name, ← tyKey subject)
     match seen.lookup question with
     | some first => unify first a
@@ -762,12 +796,12 @@ def fitConditions (im : ImplDecl) (at_ : List (Nat × Ty)) (hargs : List Ty) (ow
     if let some subject := hargs[j]? then
       let subject := if cargs.isEmpty then subject else Ty.tuple (subject :: cargs.map (subst at_ [] []))
       if let some found ← assocAt asked subject name then
-        try unify (subst at_ [] [] said) found catch _ => return false
+        try unify (← implSubst im at_ said) found catch _ => return false
   for (whole, asked, name, said) in im.extraEqual do
     match ← assocAt asked (subst at_ [] [] whole) name with
-    | some found => try unify (subst at_ [] [] said) found catch _ => return false
+    | some found => try unify (← implSubst im at_ said) found catch _ => return false
     | none =>
-      let use := (asked, subst at_ [] [] whole, name, subst at_ [] [] said, owner, pos)
+      let use := (asked, subst at_ [] [] whole, name, ← implSubst im at_ said, owner, pos)
       modify fun s => { s with assocUses := s.assocUses.push use }
   -- (What those decide, before the conditions on what they decide.)
   unless im.equal.isEmpty && im.extraEqual.isEmpty do settleAssocsAll
@@ -847,10 +881,11 @@ it; or else `i32`, as Rust's (of those `within` mentions, where it is said).
 Whether any was decided. -/
 def decideIntLits (waiting : List Bound := []) (within : Option (List Nat) := none)
     (default : Bool := true) (meets : Option (Syntax.TraitKey → Ty → List Ty → M Bool) := none) : M Bool := do
-  let numeric := ["Add", "Sub", "Mul", "Div", "Rem", "Neg", "Bits"]
+  -- (The prelude's `#[lang(Add)]`, its `Output`: the one operation of
+  -- whole numbers that says what it gives.)
   let mut moved := false
   for (tr, self, _, a, _, _) in (← get).assocUses do
-    if numeric.contains (bareName tr.name) then
+    if tr.name == "Add" then
       let subject ← match ← find self with
         | .tuple (s :: _) => pure s
         | s => pure s
@@ -1137,7 +1172,7 @@ partial def walkTy {α : Type} (atCon : String → M (Option α)) (atFn : List S
       decl.ctors.findSomeM? fun c => do
         match (((← get).head? c).bind ((← get).ctors[·]?)) with
         | none => pure none
-        | some sig => (sig.fieldsAt args).findSomeM? (walkTy atCon atFn (name.name :: visiting) · stop atData)
+        | some sig => (← sig.fieldsAtM args).findSomeM? (walkTy atCon atFn (name.name :: visiting) · stop atData)
   | _ => pure none
 
 /-- Whether a value of the declared type `h` at `args` holds one of itself
@@ -1254,7 +1289,7 @@ partial def tyHoldsVar (visiting : List String) (id : Nat) (t : Ty) : M Bool := 
       decl.ctors.anyM fun c => do
         match ((s.head? c).bind (s.ctors[·]?)) with
         | none => args.anyM (tyHoldsVar visiting id)
-        | some sig => (sig.fieldsAt args).anyM (tyHoldsVar (name.name :: visiting) id)
+        | some sig => (← sig.fieldsAtM args).anyM (tyHoldsVar (name.name :: visiting) id)
 
 /-- Require that values of a type may be used more than once. -/
 def mustDup (t : Ty) (why : String) (kinds : List Syntax.SaidKind := []) : M Unit :=

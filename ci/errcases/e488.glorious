@@ -5,7 +5,7 @@ fn worker(name: &'static str, steps: i64) -> Coroutine<(), (), i64> {
     generator({ count(name, steps, 0) })
 }
 fn count(name: &'static str, steps: i64, i: i64) -> i64 / {Yield<(), ()>} {
-    if(i >= steps) { name.len() as i64 * 100 + steps } else { say(String::from(name) + i.to_string().as_str()); yield_now(); count(name, steps, i + 1) }
+    if(i >= steps) { name.len() as i64 * 100 + steps } else { yield_now(); count(name, steps, i + 1) }
 }
 fn main() -> i64 {
     // Work spawned and joined.

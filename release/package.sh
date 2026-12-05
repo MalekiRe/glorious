@@ -63,19 +63,24 @@ cp "$vmdir/glorious-vm" "$vmdir/libglorious_vm.a" "$stage/lib/glorious/"
 if command -v strip > /dev/null; then strip "$stage/lib/glorious/glorious" "$stage/lib/glorious/glorious-vm"; fi
 
 # The tools, built by this stage 1 as it is installed: with the runtime it
-# links them with.
-for tool in build:glorious-build lsp:glorious-lsp; do
-    dir=${tool%%:*}
-    exe=${tool#*:}
-    echo "$exe (tools/$dir), natively"
-    if ! GLORIOUS_VM_DIR=$stage/lib/glorious "$stage/lib/glorious/glorious" native \
-        "$src/tools/$dir/$dir.glorious" "$stage/lib/glorious/$exe" > "$work/$exe.log" 2>&1; then
-        cat "$work/$exe.log" >&2
-        echo "tools/$dir does not build" >&2
-        exit 1
-    fi
-    rm -f "$stage/lib/glorious/$exe.ll"
-done
+# links them with. glorious-build first; then the language server, a
+# package (tools/lsp/Glorious.toml), by it.
+echo "glorious-build (tools/build), natively"
+if ! GLORIOUS_VM_DIR=$stage/lib/glorious "$stage/lib/glorious/glorious" native \
+    "$src/tools/build/build.glorious" "$stage/lib/glorious/glorious-build" > "$work/glorious-build.log" 2>&1; then
+    cat "$work/glorious-build.log" >&2
+    echo "tools/build does not build" >&2
+    exit 1
+fi
+rm -f "$stage/lib/glorious/glorious-build.ll"
+echo "glorious-lsp (tools/lsp), by glorious-build"
+if ! GLORIOUS_VM_DIR=$stage/lib/glorious GLORIOUS=$stage/lib/glorious/glorious "$stage/lib/glorious/glorious-build" \
+    --manifest-path "$src/tools/lsp" --target-dir "$work/lsp" build > "$work/glorious-lsp.log" 2>&1; then
+    cat "$work/glorious-lsp.log" >&2
+    echo "tools/lsp does not build" >&2
+    exit 1
+fi
+cp "$work/lsp/bin/lsp" "$stage/lib/glorious/glorious-lsp"
 
 # What is run: small scripts that say where the rest is.
 cat > "$stage/bin/glorious" <<EOF

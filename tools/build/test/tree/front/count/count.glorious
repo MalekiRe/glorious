@@ -1,0 +1,3 @@
+use crate::front::lex::{words};
+
+pub fn twice(s: &str) -> usize { words(s) * 2 }

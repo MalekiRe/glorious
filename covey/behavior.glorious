@@ -62,7 +62,7 @@ impl Drop for Owned {
     fn drop(o: &mut Owned) { lock(&o.drops, fn(d: &mut Vec<i64>) { d[o.id as usize] = d[o.id as usize] + 1 }) }
 }
 
-fn flag(b: Bool) { if(b) { say(1) } else { say(0) } }
+fn flag(b: Bool) / Console { if(b) { say(1) } else { say(0) } }
 fn owned_id(r: &Owned) -> i64 { r.id }
 fn id_of(o: &Option<Owned>) -> i64 { match(o) { Some(r) => owned_id(r), None => 0 - 1 } }
 fn counted(drops: &Mutex<Vec<i64>>, at: usize) -> i64 { lock(&*drops, fn(d: &mut Vec<i64>) -> i64 { d[at] }) }

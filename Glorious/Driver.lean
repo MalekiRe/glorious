@@ -352,6 +352,13 @@ def readPrelude : Thunk (Except String (List Syntax.Item × Syntax.Fixities)) :=
   | .ok (items, fix) => .ok (Syntax.textItem :: items, fix)
   | .error e => .error s!"prelude: {e}"
 
+/-- The constructors with named fields the prelude declares: known to every
+text, as the prelude's names are (`IoError { code: 2 }`). -/
+def preludeRecords : Thunk (List String) := Thunk.mk fun _ =>
+  match Syntax.textSyntax [] Prelude.source with
+  | .ok t => t.records
+  | .error _ => []
+
 /-- The library's texts read, once: what each says before it is parsed, the
 operators of each of its modules in a program that declares none, every
 name written in the texts, and each text parsed. A program that names the
@@ -367,7 +374,7 @@ structure StdRead where
 def readStd : Thunk (Except String StdRead) := Thunk.mk fun _ => do
   let (_, fix) ← readPrelude.get
   let syn ← Std.texts.mapM fun (path, text) => Syntax.textSyntax path text
-  let records := syn.flatMap (·.records)
+  let records := preludeRecords.get ++ syn.flatMap (·.records)
   let tables ← Syntax.joinFixities fix ((← Syntax.textSyntax [] "") :: syn)
   let mut parsed : Array (List Syntax.Item) := #[]
   for ((path, text), k) in Std.texts.zipIdx do
@@ -497,6 +504,40 @@ def parseRead (records : List String) (tables : List (List String × Syntax.Fixi
 anything asks a type's `Reflect`. -/
 def mentionsReflection (text : String) : Bool := hasText text "std::reflect"
 
+/-- A type `main` is written with, as the program's start writes it: of
+`main`'s type parameters, each type `()` and each lifetime `'static`, and
+each of its rows' parameters `fill`, what it is where nothing else decides
+it. -/
+partial def closedForMain (ps : List Syntax.TypeParam) (fill : List (String × List Syntax.TypeExpr)) :
+    Syntax.TypeExpr → Syntax.TypeExpr
+  | .name n args =>
+    if args.isEmpty && ps.any (fun p => p.name == n && p.kind == .type) then .tuple []
+    else .name n (args.map (closedForMain ps fill))
+  | .lifetime l => if ps.any (·.name == l) then .lifetime "'static" else .lifetime l
+  | .tuple ts => .tuple (ts.map (closedForMain ps fill))
+  | .fn args r => .fn (args.map (closedForMain ps fill)) (closedForMain ps fill r)
+  | .performs r effs =>
+    let param := fun (n : String) => n == Syntax.rowMark || ps.any (fun p => p.name == n && p.kind == .row)
+    let own := effs.filterMap fun (n, args) => if param n then none else some (n, args.map (closedForMain ps fill))
+    let more := if effs.any (param ·.1) then fill.filter fun (n, _) => !own.any (·.1 == n) else []
+    .performs (closedForMain ps fill r) (own ++ more)
+  | .ref u t l => .ref u (closedForMain ps fill t) (l.map fun l => if ps.any (·.name == l) then "'static" else l)
+  | t => t
+
+/-- What a program starts at, where the library has what runs `main`
+(`#[lang(run_main)]`, spec-freeze.md §5 Q5): `run_main(main)`, which gives
+what `main` gives. A row parameter of `main` is what `run_main` answers
+(`Console`) that `main`'s own row does not say: `main` performs it, and
+nothing else decides it. -/
+def entryItem (ps : List Syntax.TypeParam) (ret : Option Syntax.TypeExpr) : Syntax.Item :=
+  let (r, row) := match ret with
+    | some (.performs t effs) => (t, effs)
+    | some t => (t, [])
+    | none => (.tuple [], [])
+  let fill := if row.any (Syntax.lastSegment ·.1 == "Console") then [] else [("Console", [])]
+  Syntax.Item.fnOf Syntax.entryName [] (some (closedForMain ps fill r))
+    [.mk [] [.expr (.call Syntax.entryCallId (.name (some Syntax.langQual) (.text Syntax.runMainKey)) [.name none (.text "main")])]]
+
 /-- The prelude and a program as written: the first module's text, and the
 texts of the modules that are files of their own, each with its path. Where
 the program says `mod name;` the items of that module's text are put. -/
@@ -541,7 +582,7 @@ def parseProgram (src : String) (files : List (List String × String)) (check : 
     | some r => r.said
     | none => unread.map (·.2.out.said)
   let ordered := said.take 1 ++ librarySaid ++ said.drop 1
-  let records := ordered.flatMap (·.records)
+  let records := (if check then preludeRecords.get else []) ++ ordered.flatMap (·.records)
   -- An operator's fixity is its module's.
   let tables ← Syntax.joinFixities fix ordered
   -- The library as it was read once is the library as this program reads
@@ -570,6 +611,13 @@ def parseProgram (src : String) (files : List (List String × String)) (check : 
       && !items.any (fun | .fn "main" .. | .pub _ (.fn "main" ..) => true | _ => false) then
       items ++ [Syntax.Item.fnOf "main" [] (some (.tuple [])) [.mk [] [.expr (.tuple [])]]]
     else items
+  -- (Where the library has what runs `main`, the checker's: the program
+  -- starts at it, given `main`.)
+  let items := if !check then items else match items.findSome? (fun
+      | .fn "main" ps _ ret _ | .pub _ (.fn "main" ps _ ret _) => some (ps, ret)
+      | _ => none) with
+    | some (ps, ret) => items ++ [entryItem ps ret]
+    | none => items
   let declares := items.any fun
     | .module "std" _ | .pub _ (.module "std" _) => true
     | _ => false
@@ -764,20 +812,25 @@ def fnUnitsOf (items : List Syntax.Item) : Std.HashMap String String := Id.run d
       | _, _ => pure ()
   pure out
 
+/-- The prelude's items, as parsed (`readPrelude`), checked: how many items
+it is, and what the checker knows after it. -/
+def checkPrelude (prelude : List Syntax.Item) : Except String (Nat × Check.St) := do
+  let resolved ← Syntax.Modules.resolve prelude []
+  let all := withoutUnitMarksFlat (Syntax.Flat.fillDefaults (← Syntax.Flat.expandAliases resolved.items).1).1
+  -- (Compacted, as a program's are before they are checked: what the
+  -- check records of an expression is by its place in the body.)
+  let all := all.map Syntax.Item.compact
+  let names := namesOf all resolved.info {}
+  let all := all.map (Syntax.Flat.Item.numbered names)
+  return (all.length, ← Check.checkFirst all { resolved.info with names })
+
 /-- The prelude, with the standard library if `std`, checked: how many items
 it is, and what the checker knows after it. A program that declares no name
 the prelude has is checked from there, against what the prelude declares. -/
 def checkFirstPart (std : Bool) : Except String (Nat × Check.St) := do
   if !std then
     let (prelude, _) ← readPrelude.get
-    let resolved ← Syntax.Modules.resolve prelude []
-    let all := withoutUnitMarksFlat (Syntax.Flat.fillDefaults (← Syntax.Flat.expandAliases resolved.items).1).1
-    -- (Compacted, as a program's are before they are checked: what the
-    -- check records of an expression is by its place in the body.)
-    let all := all.map Syntax.Item.compact
-    let names := namesOf all resolved.info {}
-    let all := all.map (Syntax.Flat.Item.numbered names)
-    return (all.length, ← Check.checkFirst all { resolved.info with names })
+    return ← checkPrelude prelude
   let (prelude, items, _, _, _) ← parseProgram "// std" []
   let resolved ← Syntax.Modules.resolve prelude items
   -- (Its modules in the order a program has them, marks and all, so that
@@ -1047,6 +1100,16 @@ def compileSource (src : String) (check : Bool := true)
       | none => fromLibrary
     namesOf all resolved.info base
   let resolved := { resolved with info := { resolved.info with names } }
+  -- (And each unit's key by the numbers the table gives the names its items
+  -- name: what is kept of a unit's check holds names by their numbers, and
+  -- a number is where the table has the name, which every item before it
+  -- decides, not only the unit's own and those before it among the units.
+  -- A library function newly reached, in a module before it or in its own,
+  -- moves the names after it: a unit's declarations kept from before were
+  -- then of numbers that are now other names', and its types unknown.)
+  let infoKeys := Trace.timed "units' numbers" fun _ => (unitList.zip infoKeys).map fun ((_, is), (info, unit)) =>
+    let texts := (namesOf is resolved.info {}).infos.toList.map (·.text)
+    (mixHash info (hash (texts.map (names.ids[·]?))), unit)
   -- (Each name a body names that the table has, by its number from here on.)
   let all := Trace.timed "number names" fun _ => all.map (Syntax.Flat.Item.numbered names)
   -- (And what the prelude and library checked first count, without marks.)
@@ -1132,7 +1195,10 @@ def compileSource (src : String) (check : Bool := true)
         | Syntax.Item.fn name ps _ _ b => if own.contains name && ps.isEmpty && b.comptime.isSome then some name else none
         | _ => none
     | .error _ => []
-  let roots := ["main"] ++ ownConsts ++ cExports.flatMap fun
+  -- (What the program starts at: what runs `main`, given it, where the
+  -- library has one, `Syntax.entryName`.)
+  let start := if all.any (fun | .fn n .. => n == Syntax.entryName | _ => false) then Syntax.entryName else "main"
+  let roots := [start] ++ ownConsts ++ cExports.flatMap fun
     | f :: _ :: sig :: entry :: _ => [f, sig] ++ (if entry.isEmpty then [] else [entry])
     | _ => []
   let (all, lowered) ← Trace.timed "lower what main reaches" fun _ => do
@@ -1198,7 +1264,7 @@ def compileSource (src : String) (check : Bool := true)
                    | some st => st.names
                    | none => resolved.info.names } } : Compiled)
   let build := fun (blocks : Option Elab.Blocks) => do
-    let out ← match Trace.timed "elaborate" fun _ => elaborate all blocks (kept := stages.map Stages.elaborated)
+    let out ← match Trace.timed "elaborate" fun _ => elaborate all blocks (root := start) (kept := stages.map Stages.elaborated)
         (names := match lowered with
           | some st => st.names
           | none => resolved.info.names) with
@@ -1479,15 +1545,18 @@ def peakStack (src : String) (input : List Int := []) (fuel : Nat := 4000000) : 
 
 /-- How many memory cells are still live when a program finishes, cells and
 blocks of memory alike. The step that ends the program also leaves the scopes
-still on the stack, so their cells do not count. -/
+still on the stack, so their cells do not count; nor do the program's static
+blocks, which live as long as it does (the library's, which `run_main` brings
+into every program). -/
 def liveCells (src : String) (input : List Int := []) (fuel : Nat := 4000000) : Option Nat :=
   runBytecode src input fuel () (fun _ _ => ()) fun _ cfg =>
     let leaving := cfg.state.frames.filterMap fun
       | .cell a => some a
       | _ => none
     let cells := cfg.state.store.cells
+    let statics := cfg.state.store.mem.statics
     ((List.range cells.size).filter fun a => (cells[a]?.getD none).isSome && !leaving.contains a).length
-      + (cfg.state.store.mem.blocks.keys.filter (!leaving.contains ·)).length
+      + (cfg.state.store.mem.blocks.keys.filter fun a => !leaving.contains a && !statics.contains a).length
 
 /-- The cleanups of a finished program: how many guards it installed, how many
 cleanups it started, and how many guards were left in resumptions never taken.

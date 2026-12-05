@@ -72,7 +72,7 @@ partial def declsOf (items : List Item) (g : Elab.Globals) : Decls := Id.run do
     match item with
     | .enum name ps _ | .struct name ps _ =>
       d := { d with typeIds := d.typeIds.insert name d.typeNames.size, typeNames := d.typeNames.push name
-                    typeParams := d.typeParams.push (generics ps) }
+                    typeParams := d.typeParams.push (typeArgParams ps) }
     | _ => pure ()
   for item in items do
     let add := fun (d : Decls) (name c : String) (fields : List TypeExpr) =>
@@ -247,16 +247,29 @@ partial def tyOf (d : Decls) (vars : Binds := []) : TypeExpr → Option Ty
       | _ => none
 else match d.typeIds[x]? with
       | some id => do
-        let lifetimes := ((d.typeParams[id]?).getD []).map (·.kind == .life)
+        let ps := (d.typeParams[id]?).getD []
+        let lifetimes := ps.map (·.kind == .life)
+        -- (A row, `e: EffectRow`, as the callable that performs it is: of
+        -- what it performs, what is written; nothing, of a row parameter
+        -- or a row not written.)
+        let rowsAt := ps.map (·.kind == .row)
+        let nrows := rowsAt.countP (·)
+        let noRow := Ty.fn [] .unit [] false none
+        let rowArg := fun (a : TypeExpr) => (tyOf d vars a).getD noRow
         -- (A lifetime given is a reference to nothing, whatever it is.)
         let given ← if args.length == lifetimes.length then
-            (args.zip lifetimes).mapM fun (a, l) => if l then some (.ref .unit) else tyOf d vars a
+            ((args.zip lifetimes).zip rowsAt).mapM fun ((a, l), r) =>
+              if l then some (.ref .unit) else if r then some (rowArg a) else tyOf d vars a
           else args.mapM (tyOf d vars)
-        let mut missing := lifetimes.length - given.length
+        let omitRows := nrows > 0 && given.length != lifetimes.length &&
+          (given.length + nrows == lifetimes.length || given.length + nrows + lifetimes.countP (·) == lifetimes.length)
+        let mut missing := lifetimes.length - given.length - (if omitRows then nrows else 0)
         let mut rest := given
         let mut out : Array Ty := #[]
-        for isLife in lifetimes do
-          if isLife && missing > 0 then
+        for (isLife, isRow) in lifetimes.zip rowsAt do
+          if isRow && omitRows then
+            out := out.push noRow
+          else if isLife && missing > 0 then
             out := out.push (.ref .unit)
             missing := missing - 1
           else
@@ -338,11 +351,15 @@ partial def matchTyOpt (d : Decls) (binds : Binds) : TypeExpr → Ty → Option 
       if d.typeIds[x]? == some n then
         let lifetimes := ((d.typeParams[n]?).getD []).map (·.kind == .life)
         let typed := (lifetimes.zip targs).filterMap fun (l, t) => if l then none else some t
+        -- (Nor rows, written or not: what is performed is found apart.)
+        let plain := ((((d.typeParams[n]?).getD []).map (·.kind == .type)).zip targs).filterMap fun (p, t) => if p then some t else none
         -- (The lifetimes written too, or not: those are no types to learn.)
         if args.length == targs.length then
           ((args.zip targs).zip lifetimes).foldlM (fun b ((a, t), l) => if l then some b else matchTyOpt d b a t) binds
         else if typed.length == args.length then
           (args.zip typed).foldlM (fun b (a, t) => matchTyOpt d b a t) binds
+        else if plain.length == args.length then
+          (args.zip plain).foldlM (fun b (a, t) => matchTyOpt d b a t) binds
         else some binds
       else if x == "Fixed" && n == fixedName then
         match args, targs with
@@ -460,6 +477,13 @@ def memTy (env : Env) (Γ : Array (Option Ty)) (op : MemOp) (args : List Atom) :
   | .addressOf, [r, .int _] => match atomTy r with
     | some (.ref (.data _ (_ :: _))) => none
     | _ => none
+  -- (An atomic access gives what the pointer points to; a store and a
+  -- fence nothing; a futex's wait and wake a whole number.)
+  | .atomic 0, [p, _] | .atomic 2, [_, p, _, _] | .atomic 3, p :: _ => match atomTy p with
+    | some (.data _ (t :: _)) => some t
+    | _ => none
+  | .atomic 1, _ | .atomic 4, _ => some .unit
+  | .atomic 5, _ | .atomic 6, _ => some .int
   | _, _ => none
 
 /-- The type of what a host operation gives: of what it is given, or, of
@@ -474,6 +498,11 @@ def hostTy (id : Nat) (args : List Atom) (atomTy : Atom → Option Ty) (said : O
   | 7, [_, of] => (atomTy of).bind fixedElem
   | 9, [v, _] => (atomTy v).map fun t => .tuple [.int, t]
   | 14, _ => said
+  -- (A thread's number, and what it gave; how many run at once, the
+  -- calling thread's number; the rest nothing.)
+  | 35, _ | 38, _ => some (.scalar (-64))
+  | 36, _ | 37, _ => some .int
+  | 39, _ | 40, _ | 41, _ | 42, _ => some .unit
   | _, _ => none
 
 mutual

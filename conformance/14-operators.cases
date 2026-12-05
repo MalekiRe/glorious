@@ -124,7 +124,7 @@ fn main() { say(1 <+> 2 <+> 3) }
 123
 #### case op-and-or-lazy §14
 #### `and`/`or` operands are callables, run only when needed.
-fn noisy(b: Bool) -> Bool { say(1); b }
+fn noisy(b: Bool) -> Bool / Console { say(1); b }
 fn main() {
     say(false and { noisy(true) });
     say(true or { noisy(false) });

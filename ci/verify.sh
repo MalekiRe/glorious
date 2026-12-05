@@ -15,15 +15,18 @@
 #             `Glorious/Checks.lean`
 #   errors    the error cases, `ci/errcases` (`ci/expect.sh`, each compiled
 #             from nothing; `ERRCASES` names another directory)
-#   conformance  the conformance suite (`conformance/run.sh`): every case
-#             passes or is a known failure its README lists; `CHAPTERS`
-#             names chapters (`01-authority.cases ...`) to run alone
+#   conformance  the conformance suite (`conformance/run.sh`), each case
+#             built natively and run: every case passes or is a known
+#             failure its README lists; `CHAPTERS` names chapters
+#             (`01-authority.cases ...`) to run alone
 #   native    every test program built natively gives what the interpreter
-#             gives (`vm/check-native.sh --one` on each)
+#             gives (`vm/check-native.sh --one` on each, from the IR
+#             `glorious natives` writes of them all in one process)
 #   memory    under AddressSanitizer, no program reads or writes memory it
 #             should not, and none leaves any unreached (`vm/check-memory.sh
-#             --one` on each)
+#             --one` on each, as `native`)
 #   backends  `vm/check-backends.sh`: the VM, and built ahead of time
+#             (native, memory and backends share one `glorious cases`)
 #   examples  `ci/examples.sh`: the examples, covey's programs and
 #             `ci/examples`'s that say what they give, by `glorious run`
 #   fleet     `covey/fleet.glorious` compiled from nothing and run: ends `0`
@@ -79,22 +82,36 @@ empty_cache() {
     mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}/glorious/build"
 }
 
-# `sharded SCRIPT RESULTS`: the test programs written out (or those of
-# `CASES`, a directory `glorious cases` wrote before), and SCRIPT's check of
-# one program (`--one`) run on those of this shard (`SHARD`, default all of
-# them, `1/1`); what each said in $dir/RESULTS, the programs in $dir/shard.
-sharded() {
-    dir=$(mktemp -d)
-    if [ -n "${CASES:-}" ]; then
-        for f in "$(cd "$CASES" && pwd)"/*; do ln -s "$f" "$dir/"; done
-    else
-        "$G" cases "$dir" > /dev/null || return 1
+# `programs`: the test programs, in $programs: those of `CASES`, a
+# directory `glorious cases` wrote before, or written by `glorious cases`
+# once in this run, for every step that runs them (removed when it ends).
+written=
+trap 'rm -rf "$written"' EXIT
+programs() {
+    if [ -n "${CASES:-}" ]; then programs=$(cd "$CASES" && pwd); return 0; fi
+    if [ -z "$written" ]; then
+        written=$(mktemp -d)
+        "$G" cases "$written" > /dev/null || { rm -rf "$written"; written=; return 1; }
     fi
+    programs=$written
+}
+
+# `sharded SCRIPT RESULTS`: the test programs (`programs`), and SCRIPT's
+# check of one program (`--one`) run on those of this shard (`SHARD`,
+# default all of them, `1/1`); what each said in $dir/RESULTS, the programs
+# in $dir/shard. The shard's programs are compiled in one process
+# (`glorious natives`), and each checked as soon as its IR is written; any
+# it did not get to (had it stopped) checked after, each compiled by itself.
+sharded() {
+    programs || return 1
+    dir=$(mktemp -d)
+    for f in "$programs"/*; do ln -s "$f" "$dir/"; done
     k=${SHARD:-1/1}
     n=${k#*/}
     k=${k%/*}
     printf '%s\n' "$dir"/*.gbc | awk -v k="$k" -v n="$n" '(NR - 1) % n == k - 1' > "$dir/shard"
-    xargs -P "$JOBS" -n 1 sh "$root/$1" --one < "$dir/shard" > "$dir/$2" 2>&1
+    "$G" natives < "$dir/shard" | tee "$dir/natives" | xargs -P "$JOBS" -n 1 sh "$root/$1" --one > "$dir/$2" 2>&1
+    grep -vxFf "$dir/natives" "$dir/shard" | xargs -r -P "$JOBS" -n 1 sh "$root/$1" --one >> "$dir/$2" 2>&1
     return 0
 }
 
@@ -217,7 +234,8 @@ step_memory() {
 
 step_backends() {
     built || return 1
-    sh vm/check-backends.sh
+    programs || return 1
+    CASES=$programs sh vm/check-backends.sh
     differ=$(grep -c 'built ahead of time, differs$\|building ahead of time failed$' "$log")
     say "$(grep -m 1 'programs on the interpreter' "$log" || echo "no summary"), $differ differ"
     [ "$differ" -eq 0 ] && grep -q 'programs on the interpreter' "$log"

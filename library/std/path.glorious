@@ -1,108 +1,286 @@
-// Paths taken apart and put together as text, as the library specification
-// has them (29.1), for paths written with `/`. Nothing here looks at a file
-// system: a link is not followed, and a path is not shown to stay inside
-// another.
+// Paths taken apart and put together as text, as Rust's `std::path` has
+// them, for paths written with `/` (the library specification's 29.1).
+// Nothing here looks at a file system: a link is not followed, and a path
+// is not shown to stay inside another. A path is UTF-8 text here, so an
+// `OsStr` is a `&str` and every `to_str` gives it.
+//
+// Rust's `&Path` and `&OsStr` are borrowed, unsized: here `Path<'a>` and
+// `OsStr<'a>` are what borrows the text, values that are copied, and
+// `PathBuf` and `OsString` own theirs.
 
-use std::text::{join};
-use std::vec::{Vec};
+// Text as the operating system has it, borrowed; and owned.
+pub struct OsStr<'a> { text: &'a str }
+impl<'a> Use<[0, *]> for OsStr<'a> {}
+pub struct OsString { text: String }
 
-// A path, kept as it is written.
-pub struct PathBuf { text: String }
+impl<'a> OsStr<'a> {
+    pub fn new(text: &'a str) -> Self { OsStr { text: text } }
+    pub fn to_str(s: Self) -> Option<&'a str> { Some(s.text) }
+    pub fn to_string_lossy(s: Self) -> String { String::from(s.text) }
+    pub fn to_os_string(s: Self) -> OsString { OsString { text: String::from(s.text) } }
+    pub fn len(s: Self) -> usize { s.text.len() }
+    pub fn is_empty(s: Self) -> Bool { s.text.len() == 0 }
+}
+impl<'a> Eq for OsStr<'a> { fn ==(a: OsStr<'a>, b: OsStr<'a>) -> Bool { a.text == b.text } }
+impl<'a> Debug for OsStr<'a> { fn fmt(s: &OsStr<'a>, out: &mut Formatter) { Debug::fmt(&s.text, out) } }
 
-pub enum PathComponent { Root, Current, Parent, Normal(String) }
-pub enum PathError { InvalidEncoding, InvalidComponent, UnsupportedPrefix }
+impl OsString {
+    pub fn new() -> Self { OsString { text: String::new() } }
+    pub fn from(text: &str) -> Self { OsString { text: String::from(text) } }
+    pub fn as_os_str<'a>(s: &'a Self) -> OsStr<'a> { OsStr { text: String::as_str(&s.text) } }
+    pub fn to_str<'a>(s: &'a Self) -> Option<&'a str> { Some(String::as_str(&s.text)) }
+    pub fn push(s: &mut Self, more: &str) { String::push_str(&mut s.text, more) }
+    pub fn into_string(s: Self) -> Result<String, OsString> { match(s) { OsString { text } => Ok(text) } }
+    pub fn len(s: &Self) -> usize { String::len(&s.text) }
+    pub fn is_empty(s: &Self) -> Bool { String::len(&s.text) == 0 }
+}
+impl Eq for OsString { fn ==(a: OsString, b: OsString) -> Bool { a.text == b.text } fn eq(a: &OsString, b: &OsString) -> Bool { eq(&a.text, &b.text) } }
+impl Clone for OsString { fn clone(s: &OsString) -> OsString { OsString { text: clone(&s.text) } } }
+impl Debug for OsString { fn fmt(s: &OsString, out: &mut Formatter) { Debug::fmt(&s.text, out) } }
 
-// The names between the `/`s, those that are nothing left out.
-fn names<'a>(text: &'a str) -> Vec<&'a str> {
+// What a path is made of, as `components` gives it: the root it starts
+// at, a `.` that starts it, `..`, and each other name.
+pub enum Component<'a> { RootDir, CurDir, ParentDir, Normal(OsStr<'a>) }
+impl<'a> Use<[0, *]> for Component<'a> {}
+impl<'a> Component<'a> {
+    pub fn as_os_str(c: Self) -> OsStr<'a> {
+        match(c) { RootDir => OsStr::new("/"), CurDir => OsStr::new("."), ParentDir => OsStr::new(".."), Normal(s) => s }
+    }
+}
+impl<'a> Eq for Component<'a> {
+    fn ==(a: Component<'a>, b: Component<'a>) -> Bool {
+        match((a, b)) { (RootDir, RootDir) => true, (CurDir, CurDir) => true, (ParentDir, ParentDir) => true, (Normal(x), Normal(y)) => x == y, _ => false }
+    }
+}
+impl<'a> Debug for Component<'a> {
+    fn fmt(c: &Component<'a>, out: &mut Formatter) {
+        match(*c) {
+            RootDir => Formatter::write_str(out, "RootDir"),
+            CurDir => Formatter::write_str(out, "CurDir"),
+            ParentDir => Formatter::write_str(out, "ParentDir"),
+            Normal(s) => Formatter::write_str(out, "Normal("); Debug::fmt(&s, out); Formatter::write_str(out, ")")
+        }
+    }
+}
+
+// A path's components, from either end, each as its kind (0 the root, 1
+// a `.` that starts a path, 2 `..`, 3 a name) and where it is in the text:
+// names between `/`s, those that are empty or `.` (but a first `.`) left
+// out, as Rust's are.
+pub struct Components<'a> { text: &'a str, parts: Vec<(i64, usize, usize)>, front: usize, back: usize }
+fn parts_of(text: &str) -> Vec<(i64, usize, usize)> {
+    let n = text.len();
     let mut out = Vec::new();
-    let parts = text.split("/");
     let mut i = 0;
-    while({ i < Vec::len(&parts) }) {
-        let part = *Vec::index(&parts, i);
-        if(part.is_empty()) { () } else { Vec::push(&mut out, part) };
-        i = i + 1
+    if(n > 0 and { text.byte(0) == 47u8 }) { Vec::push(&mut out, (0, 0, 1)) } else { () };
+    while({ i < n }) {
+        while({ i < n and { text.byte(i) == 47u8 } }) { i = i + 1 };
+        let start = i;
+        while({ i < n and { text.byte(i) != 47u8 } }) { i = i + 1 };
+        if(i > start) {
+            let name = text.slice(start, i);
+            if(name == ".") { if(start == 0) { Vec::push(&mut out, (1, start, i)) } else { () } }
+            else { Vec::push(&mut out, (if(name == "..") { 2 } else { 3 }, start, i)) }
+        } else { () }
     };
     out
 }
-
-fn component(name: &str) -> PathComponent {
-    if(name == ".") { PathComponent::Current } else { if(name == "..") { PathComponent::Parent } else { PathComponent::Normal(String::from(name)) } }
+fn component_of<'a>(text: &'a str, part: (i64, usize, usize)) -> Component<'a> {
+    match(part) { (0, _, _) => RootDir, (1, _, _) => CurDir, (2, _, _) => ParentDir, (_, s, e) => Normal(OsStr::new(text.slice(s, e))) }
+}
+impl<'a> Iterator for Components<'a> {
+    type Item = Component<'a>;
+    fn next(c: &mut Components<'a>) -> Option<Component<'a>> {
+        if(c.front < c.back) { let i = c.front; c.front = i + 1; Some(component_of(c.text, c.parts[i])) } else { None }
+    }
+}
+impl<'a> DoubleEndedIterator for Components<'a> {
+    fn next_back(c: &mut Components<'a>) -> Option<Component<'a>> {
+        if(c.front < c.back) { c.back = c.back - 1; Some(component_of(c.text, c.parts[c.back])) } else { None }
+    }
+}
+impl<'a> Components<'a> {
+    // What is left, as a path: from where the first left starts to where
+    // the last ends.
+    pub fn as_path(c: &Self) -> Path<'a> {
+        if(c.front < c.back) { match((c.parts[c.front], c.parts[c.back - 1])) { ((_, s, _), (_, _, e)) => Path::new(c.text.slice(s, e)) } }
+        else { Path::new("") }
+    }
 }
 
-// The place of the last `.` in a name, if it has one after its first
-// byte: a name that only begins with one has no extension.
-fn last_dot(name: &str) -> Option<usize> {
-    let mut i = if(name.len() == 0) { 0 } else { name.len() - 1 };
-    let mut found = None;
-    while({ found.is_none() and { i > 0 } }) { if(int(name.byte(i)) == 46) { found = Some(i) } else { () }; i = i - 1 };
-    found
-}
+// A path borrowed.
+pub struct Path<'a> { text: &'a str }
+impl<'a> Use<[0, *]> for Path<'a> {}
+// Why `strip_prefix` gave nothing: the path does not start with the other.
+pub struct StripPrefixError
+impl Debug for StripPrefixError { fn fmt(e: &StripPrefixError, out: &mut Formatter) { Formatter::write_str(out, "StripPrefixError") } }
 
-impl PathBuf {
-    pub fn new() -> Self { Self { text: String::new() } }
-    pub fn from_str(text: &str) -> Self { Self { text: String::from(text) } }
-    pub fn as_str<'a>(p: &'a Self) -> &'a str { String::as_str(&p.text) }
-    pub fn is_absolute(p: &Self) -> Bool { PathBuf::as_str(p).starts_with("/") }
-    // What it is made of, in order: the root if it starts at it, then each
-    // name, with `.` and `..` told from the others.
-    pub fn components(p: &Self) -> Vec<PathComponent> {
-        let mut out = Vec::new();
-        if(PathBuf::is_absolute(p)) { Vec::push(&mut out, PathComponent::Root) } else { () };
-        let parts = names(PathBuf::as_str(p));
+impl<'a> Path<'a> {
+    pub fn new(text: &'a str) -> Self { Path { text: text } }
+    pub fn as_os_str(p: Self) -> OsStr<'a> { OsStr::new(p.text) }
+    pub fn to_str(p: Self) -> Option<&'a str> { Some(p.text) }
+    pub fn to_string_lossy(p: Self) -> String { String::from(p.text) }
+    // The text, to write out (Rust's `display()`).
+    pub fn display(p: Self) -> &'a str { p.text }
+    pub fn to_path_buf(p: Self) -> PathBuf { PathBuf { text: String::from(p.text) } }
+    pub fn is_absolute(p: Self) -> Bool { p.text.starts_with("/") }
+    pub fn is_relative(p: Self) -> Bool { not(p.text.starts_with("/")) }
+    pub fn has_root(p: Self) -> Bool { p.text.starts_with("/") }
+    pub fn components(p: Self) -> Components<'a> {
+        let parts = parts_of(p.text);
+        let n = Vec::len(&parts);
+        Components { text: p.text, parts: parts, front: 0, back: n }
+    }
+    // The path without its last component: none where that is the root
+    // or there is none.
+    pub fn parent(p: Self) -> Option<Path<'a>> {
+        let mut c = Path::components(p);
+        match(DoubleEndedIterator::next_back(&mut c)) { Some(RootDir) => None, Some(_) => Some(Components::as_path(&c)), None => None }
+    }
+    // The last component, where it is a name.
+    pub fn file_name(p: Self) -> Option<OsStr<'a>> {
+        match(DoubleEndedIterator::next_back(&mut Path::components(p))) { Some(Normal(s)) => Some(s), _ => None }
+    }
+    // The name without its extension, and the extension: what follows its
+    // last `.`, where that is not its first byte.
+    pub fn file_stem(p: Self) -> Option<OsStr<'a>> { match(Path::file_name(p)) { Some(s) => Some(OsStr::new(split_dot(s.text).0)), None => None } }
+    pub fn extension(p: Self) -> Option<OsStr<'a>> {
+        match(Path::file_name(p)) { Some(s) => match(split_dot(s.text).1) { Some(e) => Some(OsStr::new(e)), None => None }, None => None }
+    }
+    // Another path after this one, a `/` between; one that starts at the
+    // root in its stead.
+    pub fn join(p: Self, more: &str) -> PathBuf { let mut b = Path::to_path_buf(p); PathBuf::push(&mut b, more); b }
+    pub fn with_file_name(p: Self, name: &str) -> PathBuf { let mut b = Path::to_path_buf(p); PathBuf::set_file_name(&mut b, name); b }
+    pub fn with_extension(p: Self, ext: &str) -> PathBuf { let mut b = Path::to_path_buf(p); discard(PathBuf::set_extension(&mut b, ext)); b }
+    // Whether its first components are another's; its last.
+    pub fn starts_with(p: Self, base: &str) -> Bool { components_after(p, Path::new(base)).is_some() }
+    pub fn ends_with(p: Self, child: &str) -> Bool {
+        let mut mine = Path::components(p);
+        let mut theirs = Path::components(Path::new(child));
+        let mut same = true;
+        let mut going = true;
+        while({ same and { going } }) {
+            match(DoubleEndedIterator::next_back(&mut theirs)) {
+                Some(c) => same = match(DoubleEndedIterator::next_back(&mut mine)) { Some(d) => component_same(c, d), None => false },
+                None => going = false
+            }
+        };
+        same
+    }
+    // What is left after another it starts with.
+    pub fn strip_prefix(p: Self, base: &str) -> Result<Path<'a>, StripPrefixError> {
+        match(components_after(p, Path::new(base))) { Some(c) => Ok(Components::as_path(&c)), None => Err(StripPrefixError) }
+    }
+}
+// A file name's part before its last `.` and after, as Rust takes it
+// apart: `..`, and a name whose only `.` starts it, have no extension.
+fn split_dot<'a>(name: &'a str) -> (&'a str, Option<&'a str>) {
+    if(name == "..") { (name, None) } else {
+        match(name.rfind(".")) {
+            Some(i) => if(i == 0) { (name, None) } else { (name.slice(0, i), Some(name.slice(i + 1, name.len()))) },
+            None => (name, None)
+        }
+    }
+}
+// The components of a path after those of another it starts with.
+fn components_after<'a, 'b>(p: Path<'a>, base: Path<'b>) -> Option<Components<'a>> {
+    let mut mine = Path::components(p);
+    let mut theirs = Path::components(base);
+    let mut same = true;
+    let mut going = true;
+    while({ same and { going } }) {
+        match(Iterator::next(&mut theirs)) {
+            Some(c) => same = match(Iterator::next(&mut mine)) { Some(d) => component_same(c, d), None => false },
+            None => going = false
+        }
+    };
+    if(same) { Some(mine) } else { None }
+}
+fn component_same<'a, 'b>(a: Component<'a>, b: Component<'b>) -> Bool { Component::as_os_str(a).text == Component::as_os_str(b).text and { component_kind(a) == component_kind(b) } }
+fn component_kind<'a>(c: Component<'a>) -> i64 { match(c) { RootDir => 0, CurDir => 1, ParentDir => 2, Normal(_) => 3 } }
+// Equal where their components are.
+impl<'a> Eq for Path<'a> {
+    fn ==(a: Path<'a>, b: Path<'a>) -> Bool {
+        let x = parts_of(a.text);
+        let y = parts_of(b.text);
+        let n = Vec::len(&x);
+        let mut same = n == Vec::len(&y);
         let mut i = 0;
-        while({ i < Vec::len(&parts) }) { Vec::push(&mut out, component(*Vec::index(&parts, i))); i = i + 1 };
-        out
-    }
-    // The last name, if the path ends in one.
-    pub fn file_name<'a>(p: &'a Self) -> Option<&'a str> {
-        let parts = names(PathBuf::as_str(p));
-        let n = Vec::len(&parts);
-        if(n == 0) { None } else {
-            let last = *Vec::index(&parts, n - 1);
-            if(last == "." or { last == ".." }) { None } else { Some(last) }
-        }
-    }
-    // What follows the last `.` of the last name.
-    pub fn extension<'a>(p: &'a Self) -> Option<&'a str> {
-        match(PathBuf::file_name(p)) {
-            None => None,
-            Some(name) => match(last_dot(name)) { Some(at) => Some(name.slice(at + 1, name.len())), None => None }
-        }
-    }
-    // The path without its last name: none for the root and for a path of
-    // no names.
-    pub fn parent(p: &Self) -> Option<PathBuf> {
-        let parts = names(PathBuf::as_str(p));
-        let n = Vec::len(&parts);
-        if(n == 0) { None } else {
-            let before = match(Vec::as_slice(&parts).sub(0, n - 1)) { Some(names) => join(names, "/"), None => String::new() };
-            let mut text = String::new();
-            if(PathBuf::is_absolute(p)) { String::push_str(&mut text, "/") } else { () };
-            String::push_str(&mut text, String::as_str(&before));
-            Some(PathBuf { text: text })
-        }
-    }
-    // Another path after this one; one that starts at the root takes its
-    // place.
-    pub fn join(p: &Self, other: &Self) -> PathBuf {
-        let mine = PathBuf::as_str(p);
-        let theirs = PathBuf::as_str(other);
-        if(theirs.starts_with("/") or { mine.is_empty() }) { PathBuf::from_str(theirs) } else {
-            let mut text = String::from(mine);
-            if(theirs.is_empty()) { () } else {
-                if(mine.ends_with("/")) { () } else { String::push_str(&mut text, "/") };
-                String::push_str(&mut text, theirs)
-            };
-            PathBuf { text: text }
-        }
-    }
-    pub fn push(p: &mut Self, other: &Self) -> Result<(), PathError> {
-        let joined = PathBuf::join(&*p, other);
-        p.text = joined.text;
-        Ok(())
-    }
-    // The last name taken off: whether there was one.
-    pub fn pop(p: &mut Self) -> Bool {
-        match(PathBuf::parent(&*p)) { Some(up) => p.text = up.text; true, None => false }
+        while({ same and { i < n } }) { same = component_same(component_of(a.text, x[i]), component_of(b.text, y[i])); i = i + 1 };
+        same
     }
 }
+impl<'a> Display for Path<'a> { fn fmt(p: &Path<'a>, out: &mut Formatter) { Formatter::write_str(out, p.text) } }
+impl<'a> Debug for Path<'a> { fn fmt(p: &Path<'a>, out: &mut Formatter) { Debug::fmt(&p.text, out) } }
+
+// A path owned, changed where it is.
+pub struct PathBuf { text: String }
+impl PathBuf {
+    pub fn new() -> Self { PathBuf { text: String::new() } }
+    pub fn from(text: &str) -> Self { PathBuf { text: String::from(text) } }
+    pub fn as_path<'a>(p: &'a Self) -> Path<'a> { Path::new(String::as_str(&p.text)) }
+    pub fn as_os_str<'a>(p: &'a Self) -> OsStr<'a> { OsStr::new(String::as_str(&p.text)) }
+    pub fn to_str<'a>(p: &'a Self) -> Option<&'a str> { Some(String::as_str(&p.text)) }
+    pub fn display<'a>(p: &'a Self) -> &'a str { String::as_str(&p.text) }
+    pub fn into_os_string(p: Self) -> OsString { match(p) { PathBuf { text } => OsString { text: text } } }
+    // Another path after it, a `/` between where it has none at its end;
+    // one that starts at the root in its stead.
+    pub fn push(p: &mut Self, more: &str) {
+        if(more.starts_with("/")) { String::clear(&mut p.text) } else {
+            let n = String::len(&p.text);
+            if(n > 0 and { String::as_str(&p.text).byte(n - 1) != 47u8 }) { String::push_str(&mut p.text, "/") } else { () }
+        };
+        String::push_str(&mut p.text, more)
+    }
+    // Made its parent: whether it had one.
+    pub fn pop(p: &mut Self) -> Bool {
+        let at = match(Path::parent(PathBuf::as_path(&*p))) { Some(up) => Some(up.text.len()), None => None };
+        match(at) { Some(n) => String::truncate(&mut p.text, n); true, None => false }
+    }
+    // Its last name made another (put after it where it has none).
+    pub fn set_file_name(p: &mut Self, name: &str) {
+        if(Path::file_name(PathBuf::as_path(&*p)).is_some()) { discard(PathBuf::pop(p)) } else { () };
+        PathBuf::push(p, name)
+    }
+    // Its extension made another, or taken off where `ext` is empty:
+    // whether it has a name to have one.
+    pub fn set_extension(p: &mut Self, ext: &str) -> Bool {
+        let end = {
+            let path = PathBuf::as_path(&*p);
+            match(DoubleEndedIterator::next_back(&mut Path::components(path))) {
+                Some(Normal(name)) =>
+                    // (Where the name starts, by where its text is.)
+                    let start = name.text.address() - String::as_str(&p.text).address();
+                    Some(start + split_dot(name.text).0.len()),
+                _ => None
+            }
+        };
+        match(end) {
+            Some(n) =>
+                String::truncate(&mut p.text, n);
+                if(ext.len() > 0) { String::push_str(&mut p.text, "."); String::push_str(&mut p.text, ext) } else { () };
+                true,
+            None => false
+        }
+    }
+    pub fn is_absolute(p: &Self) -> Bool { Path::is_absolute(PathBuf::as_path(p)) }
+    pub fn is_relative(p: &Self) -> Bool { Path::is_relative(PathBuf::as_path(p)) }
+    pub fn components<'a>(p: &'a Self) -> Components<'a> { Path::components(PathBuf::as_path(p)) }
+    pub fn parent<'a>(p: &'a Self) -> Option<Path<'a>> { Path::parent(PathBuf::as_path(p)) }
+    pub fn file_name<'a>(p: &'a Self) -> Option<OsStr<'a>> { Path::file_name(PathBuf::as_path(p)) }
+    pub fn file_stem<'a>(p: &'a Self) -> Option<OsStr<'a>> { Path::file_stem(PathBuf::as_path(p)) }
+    pub fn extension<'a>(p: &'a Self) -> Option<OsStr<'a>> { Path::extension(PathBuf::as_path(p)) }
+    pub fn join(p: &Self, more: &str) -> PathBuf { Path::join(PathBuf::as_path(p), more) }
+    pub fn with_file_name(p: &Self, name: &str) -> PathBuf { Path::with_file_name(PathBuf::as_path(p), name) }
+    pub fn with_extension(p: &Self, ext: &str) -> PathBuf { Path::with_extension(PathBuf::as_path(p), ext) }
+    pub fn starts_with(p: &Self, base: &str) -> Bool { Path::starts_with(PathBuf::as_path(p), base) }
+    pub fn ends_with(p: &Self, child: &str) -> Bool { Path::ends_with(PathBuf::as_path(p), child) }
+    pub fn strip_prefix<'a>(p: &'a Self, base: &str) -> Result<Path<'a>, StripPrefixError> { Path::strip_prefix(PathBuf::as_path(p), base) }
+}
+impl Eq for PathBuf {
+    fn ==(a: PathBuf, b: PathBuf) -> Bool { eq(&a, &b) }
+    fn eq(a: &PathBuf, b: &PathBuf) -> Bool { PathBuf::as_path(a) == PathBuf::as_path(b) }
+}
+impl Clone for PathBuf { fn clone(p: &PathBuf) -> PathBuf { PathBuf { text: clone(&p.text) } } }
+impl Display for PathBuf { fn fmt(p: &PathBuf, out: &mut Formatter) { Formatter::write_str(out, String::as_str(&p.text)) } }
+impl Debug for PathBuf { fn fmt(p: &PathBuf, out: &mut Formatter) { Debug::fmt(&String::as_str(&p.text), out) } }

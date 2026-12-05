@@ -11248,3 +11248,672 @@ type written, as `let x: E<u8> = A(5)` says it (`Resolve.ownAtCalls`, the
 type's aliases written out: `Option<i64>` is a `Result`). A constructor of
 another type is refused: "`E<i64>::C`: `C` is a constructor of `F`, which
 `E<i64>` is not"; a constructor takes no types of its own after its name.
+
+## Text built at compile time as it runs; what the library lets go of on a path that comes back (Stage1Gaps11)
+
+**A constant's text is built as the program's is, and the library no longer
+asks how a byte is laid out.** Constants are worked out on the program
+lowered by its types (Stage1Gaps8), where each value in memory is laid out
+as the lowering and native code lay it out: `size_of<u8>()` is 1 there, a
+`struct P { a: u8, b: u32, c: u16 }` 12. The branches the library kept for
+a machine that holds each value in a place of 8 bytes ("Text put after a
+`String` byte by byte where a byte is not laid out as one") are gone:
+`String::push_str` and `std::json`'s strings copy the bytes as a block, two
+texts are compared as a block (`bcmp`), and `str_way_find` looks eight bytes
+at a time, wherever they run. Only a program that is not checked runs where
+nothing is laid out (`diagnose`, `Comptime.evaluate`), and text built there
+is not right, as nothing else laid out there is. Stage 2's constants
+(`tools/stage2/comptime`) are worked out on the Core as elaborated, where
+`size_of` is 8, as stage 1's were before Stage1Gaps8: a constant that builds
+text there differs from stage 1's until it works them out on the program
+lowered.
+
+**What a function of the library or its prelude lets go of, unused, on a
+path that comes back is refused.** The library and its prelude are checked
+once for every program, and their functions get no variable that destroys
+a value one path uses and another does not (`flagPlace`, the program's
+own): such a value was never destroyed. A value of a type that may have
+something to destroy (a `drop` of its type's, or a value of a type
+parameter not said to be copied that it holds in its own bytes,
+`ownsParam`: not a raw pointer, a slice, nor an `Option<N>` of an `N` said
+to be copied) that a path that comes back lets go unused is now refused
+there: "let it go there with `discard(x)`". The prelude is not one of the
+library's modules (`FnName.library`); it is told by its home, `%prelude`.
+
+The count (`pathUses`, the fewest uses on a path) had refused functions that
+use the value on every path that comes back (`map::update`,
+`iter::filter_next`, and with them `iter::map`/`fold`/`find`/`take_while`,
+`vec::filter`/`sort_by`, `thread::lock`/`with_shared`, `parse::many_onto`,
+the `retain`s and `or_insert_with`s): it counted a path through a call that
+may not come back (a callable given to the function, a function it could not
+follow far enough) as one that lets the value go. With `ACtx.returning` it
+counts only the paths that come back: not one that leaves for an operation
+the body does not handle, or through a call that may not come back; one
+that leaves for a label is counted, as `return` is. And a call whose type
+says it comes back makes come back only what came of the call itself, not
+of an argument computed before it (`insert(m, key, f(old))`: where `f` does
+not come back, `insert` is never called) (`runCallee`'s `came`); the count
+the program's own functions are asked is as before.
+
+What it found let go and never destroyed, each now let go with `discard`:
+the prelude's `Result::unwrap_or` (the other value, where there is one),
+`ok_or` (the error), `filter` (what it does not keep), tuples' `==` (the
+parts after the first that tells them apart) and `<` (the second parts);
+`iterator::step_by` lets go of the iterator before it stops the program. A
+`D` with a `drop` given to `Some(D(1)).unwrap_or(D(2))` was not destroyed;
+now it is, at once. Checks 100-105 hold the prelude with a function of its
+own written at its end to this.
+
+Not covered: a path that does not come back. What a function of the library
+holds where a call it makes does not come back is not destroyed there.
+
+## Output is an effect: `Console`, answered by what runs `main`
+
+**Decision (spec-freeze.md §5 Q5).** `say`, `say_debug` and `print` perform
+the operations `write_line` and `write_value` of `Console`, and the library's
+writes to standard output and error (`std::host::print`, `println`,
+`eprintln`, `std::stream`'s `Stdout`, `Stderr`) and reads of standard input
+perform its `write_stdout`, `write_stderr`, `read_stdin`. `Console` is
+declared in the prelude (`library/prelude/console.glorious`), so a row can
+name it without an import, and `std::host` names it again (`pub use`), as
+the library specification puts it (27, 1.2); `IoError` moved with it
+(`std::error` names it again). A function that writes says `/ Console`.
+
+- **What runs `main`** is the prelude's `run_main` (`#[lang(run_main)]`): a
+  handler of every operation of `Console`, the lines and values by the
+  machine (`put_line`, `host_write`), the bytes by the operating system
+  through C (`console_io`). Where the prelude has it, the driver writes the
+  program's start, `main%run() { run_main(main) }` (`Syntax.entryName`,
+  `Driver.entryItem`; of a `main` general in types, at `()`), and the
+  program is elaborated from it. `main` that writes no row performs what
+  `run_main`'s callable may (`Group.hostRow`), and one that writes a row,
+  no more than that: "`main` performs effects that nothing handles" is
+  said of the rest.
+- **`run_host` no longer answers `Console`**: it goes on to `main`'s.
+- **A top-level `let` performs nothing** (spec §20): its value, worked out
+  again where it is used, is checked where nothing is handled
+  (`Expr.effectlessLet`), and the refusal is said where the `let` is
+  written (`Body.at_`, kept by the parser for `let` and `const`). **A
+  constant** that performs is refused by its function's row, said where the
+  constant is written. (`Comptime`'s refusal of a constant that writes
+  stays, for what rows do not see.)
+- **A thread's body may write** (`docs/concurrency.md` §1): each body a
+  thread runs is run under `run_main`, as `main` is, on its own thread, so
+  its `Console` is answered there and no handler of the spawner's serves it.
+  `spawn_os`'s callable may perform `Console` (`Effects = {Console}`), a
+  scope's `{Threads, Console}` (`scope`, `spawn`, `spawn_joined`,
+  `spawn_unchecked`), `spawn_detached`'s `Console`; `run_main` passes on
+  what else its callable performs (`/ {Console | e}`), a scope's `Threads`.
+  A callable that performs less is given as before.
+- **`print` of any type** gives the operation the callable that writes
+  the value (an operation has one type wherever it is handled).
+- **Not effects**: `abort`'s message (a stop) and `read()` (the machines'
+  whole numbers in).
+- **The prelude's constructors with named fields** are known to every text
+  (`Driver.preludeRecords`): `IoError { code: 2 }` is written anywhere.
+- **Natively at no cost**: an operation no handler but `run_main`'s serves
+  (`Native.topServed`) is a call of its arm, which captures nothing,
+  wherever it is performed, and that handler, nothing asking for it, is not
+  installed. A loop of 300,000 `say`s: `glo3_entry` the same instructions
+  as before; 729,878,8xx instructions before and after (`perf stat`).
+
+## `Console` comes back: what a `[1, 1]` operation the top answers strands
+
+`Console`'s operations are declared `[1, 1]` (an operation that says no
+quantity is `[0, 1]`, spec-freeze.md Δ19), and what runs `main` answers
+them, around every computation of the program, a thread's body too. Three
+rules that asked whether a callable "performs anything" now ask what its
+operations are declared to do (`St.comesBack`: each operation of the effect
+is `[1, 1]`).
+
+- **A resumption, or any callable that holds what has to be destroyed, may
+  be let go when what it performs strands nothing** (`Bounds.settleBounds`,
+  `Expr.strandingEffs`). Giving one up runs the cleanups of what it holds
+  where nothing may be performed; it was refused when its row was not empty
+  ("`k` is let go here ... but it performs operations"). An effect whose
+  operations are each `[1, 1]` and that what runs `main` answers
+  (`Expr.hostRow`) can be performed wherever the program is, and is always
+  resumed: such a row is as an empty one here. `handle ask() + 1 { ask(k)
+  => handle { log(1); k(5) }() { log(x) => print(x) } }` and
+  `examples/tasks.glorious` run again.
+- **A call of what performs only effects whose operations are `[1, 1]`
+  comes back** (`Expr.leavesIn`): a value given away and assigned again
+  across `take(a)`, where `take` says `/ Console`, is no longer refused
+  with "may leave without coming back". Whoever handles such an operation
+  resumes it, so the call returns (or the program stops, which runs no
+  cleanup). The count of uses already read the quantity so (`Uses`'s
+  `sure`), and reads it through the same `St.comesBack`.
+- **What a cleanup performs is unchanged: nothing** (spec 7.7). A `defer` and
+  a `drop` may run while a computation is unwound: when a handler does not
+  resume, or a resumption is cancelled, its cleanups run on the way out, and
+  which handlers are around them then is not what the cleanup's place in
+  the text says. A `Console` the cleanup performed would be answered by
+  whatever handler of it happens to be there, a program's own, which may be
+  the one being left, or none of the ones it was written under. A cleanup
+  that writes says where its writing is answered: **`std::host::console(f)`**
+  runs `f` with its `Console` answered there, as what runs `main` answers it
+  (`defer std::host::console(fn() { say(n) })`); `f` is called once, so it
+  may hold what has to be used, and what else it performs goes on. The
+  migration writes every writing `defer` and `drop` so.
+
+## A type parameter is not a declared type of its name; `main`'s rows
+
+**`enum E<T = i64>` broke the prelude's `Result<T, E>`** ("the types of the
+program's Core are not found"): defaults and aliases were written out by the
+name a type is written with (`Resolve.expandTypeExpr`), and the prelude's
+`Err(E)` named the program's `E`, which got its default, `E<i64>`. The
+program's every `match` of an `Option` then had a field of a type it did not
+have. Written out now with the type parameters in scope (`bound`: an item's
+own, an implementation's with its functions', a trait's with its
+functions', and those of the function a `bounds` item is of), which a
+declared type or alias of the same name does not stand for. Before
+`Console`, a program reached that code only through `say`; now every
+program does, through `run_main`.
+
+**A row parameter of `main`** (`fn main<e: EffectRow>() -> R / {| e}`) is,
+where the program starts (`Driver.entryItem`), what `run_main` answers and
+`main`'s own row does not say: `Console`, or nothing where `main` says
+`/ {Console | e}`. It was nothing, so a type of `main` that names `e`
+differed from what `run_main(main)` gives.
+
+## Callables of the library that may write
+
+A type has no row parameter (`struct S<e: EffectRow>` is refused), so a
+library type that holds a callable cannot carry what it performs.
+
+- **`Future`** says what polling performs, as the library specification has
+  it: `type Effects: EffectRow; fn poll(Self) -> .. / { | Self::Effects }`
+  (`Ready`'s is `{}`); `drive` and `block_on` perform it.
+- **`std::generator`'s `Coroutine`** may write: its body
+  `fn() -> T / {Yield<Y, R>, Console}`, its `Generator::Effects`
+  `{Console}`; `std::task::round_robin` performs `Console`.
+- **`std::iterator::inspect`'s function** may write
+  (`for<'a> fn(&'a A) -> () / {Console}`): `Iterator::next` performs
+  nothing, so what it writes is answered where it is shown, by `run_main`.
+
+## Rows on types: `type Effects = {}` by default
+
+A trait that leaves a row to its implementations says the row's default:
+`Iterator`, `Future`, `Generator`, `RandomSource`, `Read`, `Write`, `Seek`
+and `Apply` declare `type Effects: EffectRow = {};` (spec-freeze.md §5,
+Q5.1), as the language already let a trait default its other associated
+types (`associated_type_defaults`). An implementation whose functions
+perform nothing writes nothing; one that performs writes
+`type Effects = {Console};`. The parser reads a row as the default
+(`type X: Bound = {..};`) and a bound that sets one
+(`T: Trait<Effects = {Console}>`, in a `where` clause too).
+
+## `T::Effects` among `T`'s bounds alone
+
+`S::Effects` in a function's row was resolved after the bounds of its type
+parameters had been set aside, so with `Iterator` leaving an `Effects` too
+every trait that leaves one matched and the name was ambiguous. The row is
+now read with the bounds known (`Group.rowOf`), and a type parameter's
+bounds include their supertraits (`Declare`, `.paramAssoc`): the name is
+ambiguous only among the traits the parameter is bounded by, as in Rust.
+
+## `Apply` carries its callable's row; `ApplyWaiting` removed
+
+`std::tuple::Apply<F, O>` (a function called with a tuple's parts) says
+what the call performs: `type Effects: EffectRow = {};`,
+`fn apply_parts(&F, Self) -> O / { | Self::Effects }`, and each
+implementation the compiler writes (`Std.lean`) is
+`impl<.., TO, TF, e: EffectRow> Apply<TF, TO> for (..) where TF: Fn<(..), Output = TO, Effects = {| e}>`
+with `type Effects = {| e};`. The copy that allowed `Threads` and
+`Console`, `ApplyWaiting`, is gone: `CallWaiting` for `Waits<F>` asks
+`Apply<F, O, Effects = {Threads, Console}>`.
+
+## The ecs's callables may write
+
+A type has no row parameter, so what the ecs stores (systems, run
+conditions, hooks, requests, the `Commands` queue) cannot be generic in what
+it performs. They perform at most `{Console}`, as `std::thread::scope`
+allows `{Threads, Console}`: `SystemTouches`, `IntoSystem`, `IntoCondition`,
+`RunsOnWorld`, `KeptRun`, `StartLocals` and `RemoteWithin` are for
+`F: Fn<(..P), .., Effects = {Console}>`, and `Fetch`'s bound is
+`Apply<F, O, Effects = {Console}>`. A function that performs less is one of
+them too (a function's row is wider where it is given). What runs a query
+in place (`Query::for_each`, `cascade`, `WorldQuery::for_each`) is generic
+in the row instead, as it stores nothing.
+
+The same holds of what the ecs keeps of a task or a behaviour, and of what
+the ecs's own callables give: a task's body and the rest of a task that
+waits (`TaskState`, `TaskStep`, `add_task`, `start_task`,
+`start_behavior`) perform `{Bridge<S>, Console}`; `Behavior::behave` does
+too, and `bridge_world`'s callable is `Effects = {Console}`, its own row
+`{Console, Bridge<S>}`. A run condition `in_state` gives is a
+`fn(Option<&T>) -> Bool / {Console}`, the row conditions are stored at, and
+the callables `mcp::Session` keeps (`emits`, `steps`) are `/ {Console}`.
+`WorkerPool::install` calls its callable at once and keeps nothing, so it
+is generic in the row: `fn install<R, e: EffectRow>(pool: &Self,
+f: fn() -> R / {| e}) -> R / {| e}`.
+
+## An implementation's row parameters are each use's own
+
+`fitHead` made an implementation's type parameters fresh for each use of
+it (`implAt`), but not its row parameters: `e` of `impl<TF, e: EffectRow>
+Apply<TF, ..> for () where TF: Fn<(), Effects = {| e}>` stayed the
+implementation's own variable, so the first callable it was used with gave
+`e` its row and every later one was held to that row (covey's
+`continuations` and `remote`, where callables of different rows go through
+one `Apply`). A use now gives each row parameter the row of the head's
+argument there, a fresh row where that is not yet known (`implRows`), and
+what the implementation says (its bounds, its associated types and their
+`equal` uses) is read with those rows (`implSubst`). An associated type
+asked of a type that holds a callable is not remembered by the type's key
+(`settleAssocs`' memo), since that key does not say the callable's row:
+`Job<{Log}>` is not `Job<{}>`.
+
+## Implementations for functions that perform something
+
+An implementation for function types may say what they perform, after the
+result as in any function's type: `impl<..P, R> Tr for fn(..P) -> R / {Console}`,
+or through a bound, `impl<F> Tr for F where F: Fn<(..P), Effects = {Console}>`.
+The row is kept apart from the head (`ImplOf.row`, `ImplDecl.row`): the
+head is the function's arity as before, so two implementations of a trait
+for the functions of one arity still overlap. A function is one such an
+implementation is for where its row is that row (`Bounds.implRowAt`, in
+`solveFitting` and `leavesFitting`): an open row becomes it, a closed one
+must be it, and a named function that performs less is given at the wider
+row. Unwritten, the row is `{}`: such an implementation is for the
+functions that perform nothing, as before. `Self` in its functions, and in
+its trait's defaults, is the function type with the row
+(`Syntax.selfTypeOf`); of `fn(..P) -> R` it is now that function type, not
+the head's name. A row parameter there (`/ {| e}`) is refused: what an
+implementation's head does not name, it cannot be generic in.
+
+## Copies of implementations number from where the unit's groups end
+
+A blanket implementation's copies checked late (`pendingCopies`) were
+numbered from `groups.length + 1` after the unit's start, while the groups
+number from where the signatures left the unit; with enough groups a copy
+had no room of its own and was checked in place, from the same state as the
+other copies of its batch, which run side by side: two copies, for `i64`
+and for a program's `P`, then shared the variable of `hash`'s type
+parameter, and `Query<P>::query_hash` called `hash` at `&i64` (case 1987,
+which depended on how many functions the program had). A batch now starts
+at the first place with room (`jumpRoom`). The call the driver writes,
+`run_main(main)`, has an identity of its own (`Syntax.entryCallId`), not 1,
+and the dictionaries `St.fitParams` records are kept with it, as
+`dictShared`'s are, so that none is found again at a freed one's address.
+
+## The library, round 3
+
+`docs/library-status.md` has the rows; why they are so:
+
+**Whole numbers' own functions** (`checked_*`, `wrapping_*`,
+`saturating_*`, `overflowing_*`, bit counts, rotations, byte order,
+`to/from_*_bytes`, `pow`, `abs_diff`, logarithms, roots, the spec's 11.2
+list and Rust's names) are written once, generic, in
+`prelude/integers.glorious` (`whole_*`, given the type's least, greatest
+and bits), and each type's `impl` (`Prelude.lean`'s template) calls them:
+the machine's checked operations and its wrapping `int_wrapping_add`/`mul`
+are all they need, so no intrinsic was added (one would be stage 2's to
+follow too). A shift that loses a bit is wrong on the machine, so a
+wrapping one multiplies, wrapping, by a power of two; a logical shift of a
+signed type masks the arithmetic one; a signed value is moved to the
+unsigned type of its bits by arithmetic that fits (`whole_unsign`). Every
+target is little-endian (`to_ne_bytes` is `to_le_bytes`).
+
+**Dot calls on scalars**: `x.count_ones()` was "`u32` has no field": the
+resolver looked for a type's own functions only among declared types. The
+prelude's whole numbers' and floats' `impl`s now count as their types'
+(`Modules.typesOf`, `owners`). Where several types have a function of the
+name (`rotate_left` of `u32` and of `&mut [T]`), the resolver's first,
+which the checker turns into the right one, is now a declared type's, the
+scalars' last: the checker turns a call taken as borrowing into one that
+takes a scalar whole, not the other way (stage 2's resolver will have to
+do the same).
+
+**Floats**: constants by their bits; `std::f64::consts` and
+`std::f32::consts`; `std::num::FpCategory`. `Ordering` moved into the
+prelude (the spec has it there; `total_cmp` gives one), `std::cmp`
+re-exports it. `round` is Rust's (a half away from zero; it was to even,
+which is `round_ties_even` now; `Duration::try_from_secs_f64` keeps the
+even one). `mul_add` is exact: the product and the sum as 128-bit whole
+numbers, rounded once (`f64_compose`); an `f32`'s through a sum rounded to
+odd. `exp`, `ln`, `log2`, `log10`, `exp2`, `powf` are worked out in
+double-double to about 2^-100 and rounded: correctly rounded but where the
+exact value is within that of a halfway point (checked against Python on
+1,900 values: equal, and twice nearer than glibc's `log10`). `powi` is
+compiler-rt's `__powidf2`, as Rust's gives it. The VM and native code run
+the same library arithmetic, so they agree bit for bit.
+
+**Slices** (`prelude/slices.glorious`): `chunks`, `chunks_exact`,
+`windows` are double-ended iterators of subslices; `binary_search` is
+Rust's halving (the same index among equal ones); `rotate_*` turns in place
+by three reversals (no room).
+
+**Hash maps**: `keys()` is an iterator, as Rust's (it copied into a `Vec`;
+callers migrated: `collect_vec(map(m.keys(), fn(k) { *k }))`). `Entry` is
+Rust's two-struct form, so an occupied entry can be removed and its key
+read. `retain` takes every pair out and puts back those kept, each asked
+once (closing up a slot during a scan would move pairs across it).
+`drain` gives `Vec`'s `IntoIter`. Set algebra is lazy, as Rust's.
+
+**Paths**: Rust's semantics. `Path<'a>` and `OsStr<'a>` are copied values
+that borrow the text (no unsized types); `Component` replaces the spec's
+`PathComponent`; `PathBuf::from` replaces `from_str`.
+
+The two-way search's `discard(replace(&mut memory, ..))` workaround
+(StdLib2, gaps.md) was already gone: the search keeps `known` by plain
+assignment.
+
+## IntegFix: dot calls on a made value that the resolver leaves to the checker
+
+`mk().name()` was refused ("`W` has no field `name`. More than one type has a
+function `name` of its own") once the program used the library: the
+library's public fields named `name` (`std::reflect::TypeInfo`, ..) make the
+resolver leave `value.name(..)` to the checker, which then found the
+receiver's type's own function but could not borrow a value that is in no
+variable for it (`Check.receiverHere`: only names and fields of names). Not
+StdLib3: OutputEffect7 moved the case's `say` in `drop` into
+`std::host::console`, so it began to read the library (and added
+`std::source::SourceMap::name`). The same was refused without the library
+wherever a type has a field of the name.
+
+`Flat.receiverExpr` now names such a receiver for its statement
+(`Mark.held`, `borrowed%call`), as it names a resolved dot call's: the
+checker borrows it (`&mut` too, as a held receiver is a place the call may
+change), and it is let go where a resolved call's would be (after the
+comparison, `if(mk().name() == "a")`). Where the field is one that holds a
+callable, `mkc().cb(3)`, the read is still refused for a type with its own
+`drop`, as it was before the value was named.
+
+## Parallelism, phase 2: the intrinsics and the runtime
+
+`docs/parallelism-design.md` §2, built (stage 1, the VM, native code). The
+library (phase 4) is not changed: nothing uses these yet, and the global
+`CELLS` table has no new user.
+
+- **Atomics** are memory operations (`MemOp.atomic k`, host ids 28 to 34:
+  `atomic_load`, `atomic_store`, `atomic_rmw`, `atomic_cmpxchg`,
+  `atomic_fence`, `futex_wait`, `futex_wake`), which the typed lowering
+  makes `atomicL k l` of the layout of what the pointer points to: a whole
+  number of 1, 2, 4 or 8 bytes (so `u32` too, which the futex and
+  `Mutex`'s state need), or a raw pointer. The orderings are numbers, 0
+  relaxed to 4 sequentially consistent (C++20's, LLVM's), the order of the
+  design's `Ordering`; a load is never given release and a store never
+  acquire, each taking the strongest it may of what it is asked (Rust stops
+  the program instead; the library will not ask). An ordering or an
+  operation that is not a number when compiled is chosen among all of them
+  by a `switch` (as Rust's `atomic_*` functions do), which LLVM folds where
+  the library's wrapper is inlined. Natively LLVM's `load atomic`,
+  `store atomic`, `atomicrmw` (xchg, add, sub, and, or, xor, max, min,
+  umax, umin; of a pointer on its address as an `i64`), `cmpxchg`, `fence`;
+  on the VM Rust's atomics on the memory word itself (`par::atomic`), so
+  that the machines of several threads see each other's; on the Lean
+  machines, one thread's: an ordering changes nothing.
+- **`atomic_cmpxchg` gives what was there**, not `(T, Bool)`: it is strong,
+  so it succeeded exactly where that is `expected` (LLVM folds the
+  comparison into `cmpxchg`'s flag), and the compiler knows no `Bool`.
+- **A futex**: `futex_wait(p, expected, timeout_ns)` gives 0 woken (or for
+  no reason), 1 not `expected`, 2 timed out (none below zero: no limit);
+  `futex_wake(p, n)` how many it woke. Natively Linux's `SYS_futex`
+  (private), elsewhere and on the VM a parking table (a lock, a condition
+  variable, the waiters and wakes of each address). On the Lean machines a
+  wait that would wait for ever is stuck, one with a limit times out.
+- **Threads and the pool** are host operations 35 to 42: `os_thread_spawn(f,
+  stack)`, `os_thread_join(id)` (what `f` gave), `os_available_parallelism`,
+  `os_thread_id`, `os_yield_now` (named `os_` so that `std::thread`'s own
+  `yield_now` and `available_parallelism`, which phase 4 rewrites over them,
+  can call them), `par_join(a, b)`, `par_scope_spawn(scope, f)`,
+  `par_scope_wait(scope)`. The design's `(entry, env)` pairs are callables
+  (`Fn<(), Output = i64, Effects = {}>`, `Use<[1, 1]>`, `Returns`): natively
+  the runtime calls each once through the module's `glo3_adapt0`, its
+  captures' address saying the call gives them up (as a call of code not
+  known does, `givesUp`), so that a closure's block is freed by its own
+  code; on the VM `call_back`. A scope is the address of two words of
+  zeros its caller keeps: natively the first counts its tasks not done.
+  The Lean machines give the threads and the pool no meaning (a host
+  operation there calls nothing); `os_available_parallelism` and
+  `os_thread_id` are 1 there, `os_yield_now` nothing.
+- **The pool** (`vm/src/par.rs`): started the first time it is used, of
+  `GLORIOUS_THREADS` threads, else as many as run at once; each with a
+  Chase-Lev deque (Lê et al.'s C11 form) of a fixed 65536 tasks, more going
+  to a queue under a lock with those given by threads not the pool's. Not
+  `crossbeam-deque`: its blocks and its epochs are freed by whichever
+  thread comes last, which ThreadSanitizer, seeing `malloc` and `free` but
+  not the uninstrumented runtime's atomics, takes for races; a fixed ring
+  frees nothing. `par_join` on a pool thread pushes `b`, runs `a`, then
+  runs `b` itself where it is still there, else runs other tasks until the
+  one that stole it is done; from another thread (the program's first) the
+  whole join is given to the pool and waited for. `par_scope_wait` runs
+  tasks until the scope's count is none. Idle threads spin, yield, then
+  sleep, woken by a count of tasks given (no wake is lost). Each hand-off
+  is told to ThreadSanitizer (`__tsan_release` where a task is given and
+  where it finishes, `__tsan_acquire` where it is taken and where its end
+  is seen). Every thread the runtime starts has a stack of 1 GiB (taken
+  where it is used), its stack noted for running out, and its own fibers
+  and handlers (the module's block of them is a thread-local). A task that
+  unwinds (by a fault: its row is empty) stops the program.
+- **The VM** runs each OS thread on a machine of its own (`sibling`), and
+  the pool's tasks in turn: a join's `a` then `b`; a scope's, when it is
+  waited for, in the order given (those they spawn after them).
+## Thread safety and parallelism: the specification (Q16, phase 1)
+The user approved `docs/parallelism-design.md`; phase 1 makes it normative:
+spec-freeze.md §5 Q16 (row and note), `docs/concurrency.md` §1-§12
+rewritten, `conformance/23-threads.cases` rewritten (61 cases, a case per
+rule). What the design left open, decided here:
+- **Cooperative scopes move to `std::thread::coop`** (`scope`, `Scope`,
+  `Threads`, `Handle`, `join`, `yield_now`, `wait_until`, `recv`,
+  `spawn_unchecked`). The design keeps them; `std::thread::join` and
+  `std::thread::recv` are now the blocking OS ones, so the cooperative
+  `join` (which performs `Threads`) and a `recv` that waits by
+  `block_until` need their own names. A module, as `os` and `par` are,
+  rather than renamed functions.
+- **The capture rule covers `&mut` captures too.** Stage 1 accepts two
+  callables that both change a place through one captured `&mut` and are
+  called in turn (the Q3 model: no unique loan held by the callable), so
+  "a `let mut` read by the closure" is widened to "a mutable place the
+  callable does not own: a `let mut` variable, or what a captured `&mut`
+  reaches". `move (r)` makes it a value capture, which only one callable
+  can hold.
+- **Channels ask `T: Use<[0, 1]>`**, for the reason the user gave for
+  `Arc`: a queue left unread (or holding its own sender) would drop or
+  leak an exact-linear value. `send` gives `Err(v)` back when the receiver
+  is gone; `recv` gives `None` once every sender is gone and the queue is
+  empty (so `Sender`s close the channel by being dropped).
+- **A load given `Release`/`AcqRel`, a store given `Acquire`/`AcqRel`, a
+  failure ordering given `Release`/`AcqRel`, is a fault** (Rust panics;
+  C++ leaves it undefined).
+- **Deadlock is not detected by default**, as the design says: the cases
+  that stopped on a relock or a join-under-lock are gone; a cooperative
+  scope none of whose threads can go on is still a stop
+  (`coop-scope-deadlock`).
+- In the cases, guards and `Arc`s are reached by `deref(&g)` and
+  `deref_mut(&mut g)`: stage 1's `*` reads and writes only through
+  references, and the specification does not say `*` goes through
+  `Deref`.
+Found while checking the cases against sequential shims of `par` and `os`
+(stage 1, not fixed here; for phases 3-4):
+- A function with two `Use<[1, 1]>` callable parameters called one after
+  the other, `let x = a(); let y = b(); (x, y)`, is refused ("`B: Use<[1,
+  ..]>` says it has to be called, but `b` is not used on every path"),
+  with or without `A: Returns`. `par::join` as specified cannot be written
+  until that is fixed.
+- A scope's higher-ranked `'s` escaping into its result is not refused
+  (`os::scope({ s => s.spawn(..) })` returning the handle;
+  `os-scope-handle-escape-refused`), and `G: 's` does not keep a reborrow
+  of a `&mut` live for `'s` (`par-scope-same-mut-refused` is accepted
+  with a shim whose `spawn` runs at once).
+- `move (r)` of a `&mut` binding is a reborrow, not a move, so a second
+  `move (r)` is refused only while the first callable is live.
+
+## A field called through a reference is lent, natively too
+
+`(it.f)(x)` (`std::iterator::Map`'s `next`) aborted natively ("free():
+invalid pointer") where the closure captured anything: the parser makes the
+callee a block of its own, so that it is not read as a dot call, and the
+elaborator made that block a label scope. Natively the value of a scope is
+a callable the clause has of its own (`releaseOf`), so its call gave it
+up: the closure's captures were freed at its first call, while the
+iterator still held it. The block is now its statements, written where it
+is (`Elab`, the parser's `%paren` block, whose label nothing names): the
+callee is read through the reference, which the clause does not have of
+its own, as `(*f)(x)` is. No scope is run for it either.
+
+`transmute` into a value smaller than what it is given (the library's
+`let _: () = transmute(a)`, letting an array go) copies what the
+destination has room for: it copied the whole array into the unit's slot,
+which AddressSanitizer found where LLVM did not remove the copy (`-g`).
+
+## A resumption let go is cancelled, on every path
+
+The specification (10.6): "an optional resumption may be legally
+discarded, which cancels its captured continuation." Letting go of a
+resumption, or of a value that holds one (a `Coroutine`, a declared type
+said to be used at most once, a `Vec` of them), already gave it up where
+the value was destroyed: at the end of its scope, overwritten, as an unused
+parameter, in a field or an element (see "A resumption let go is given
+up"). What was lost was a path that leaves before the value is used: a
+`let g = started(); if(c) { @out(0) }; eat(g)`, or an arm that resumes on
+one path and jumps out on another. Nothing destroyed it there.
+
+- **Kept in a variable with a flag.** Such a value used on some paths only
+  is now kept as a value with a `drop` is ("A value used on one path only
+  is kept in a variable"): a flag set where it is given away, and a cleanup
+  that gives it up where it was not, on whatever way the block is left. An
+  arm's names are flagged where the elaborator looks for them, at the
+  clause's first statement (`UsesKind.arm`), as a clause's are. In native
+  code such an arm is not run in place (`directArms`: its resumption is put
+  in the flag's variable first, so it is not used last, `resumedLast`), so
+  the computation an arm run in place would leave without its cleanups
+  (`glo3_arm_left`) is cancelled as on the machines. In the library too:
+  what is given up is known to be a
+  resumption.
+- **Cancelling can run the computation on.** A cleanup of the cancelled
+  computation that jumps to a label inside it carries on from there (see
+  "An exit runs each cleanup in place"), performing what it performs where
+  it is being cancelled. A `Coroutine` whose computation performs an
+  operation not handled where it was let go went wrong so (`boom` not
+  handled). So a value is let go only where what the computation a
+  resumption in it suspended performs strands nothing (`strandedHeld`: a
+  callable's row where it holds a resumption, as before; now also a
+  callable in a field of a type said to be used at most once, `Coroutine`'s,
+  and wherever a function generic in a type is given how to destroy it).
+  Elsewhere it is refused, saying to give it up where its effects are
+  handled: `close_generator` (which performs the generator's effects) or
+  `cancel`. `close_generator` stays for that; letting go does the rest.
+- **What is still lost.** The flag's cleanup performs nothing, as every
+  cleanup does. A resumption whose computation performs what strands is
+  therefore not flagged: on a path that leaves before it is used it is
+  lost, as before (an arm `ask(k) => check(); k(1)` whose `check` fails).
+  Refusing such programs instead turned away ordinary arms; cancelling
+  there needs Core's cleanups to perform what may not come back, which is
+  the rule that keeps a cleanup from capturing the exit it runs in.
+- **Cycles.** A resumption kept, through a shared cell, by the computation
+  it suspended is a cycle of cells, and a leak, as any such cycle is.
+
+Cases: a generator let go after one yield runs its cleanup and a held
+`drop`; a `Coroutine` in a struct and in a `Vec`; resumptions in a value
+and a `Vec`; arms that do not name `k` and that leave through a label;
+a generator let go on paths that leave, overwritten, unused, generic; a
+`Coroutine<.., {Boom}>` let go is refused; `close_generator` where `Boom` is
+handled; a `[1, 1]` resumption let go is still refused.
+
+## A callable kept in a declared type's `fn` field; a dot call on a split variable
+
+**A callable a function was given and kept in a declared type's field
+written `fn(..)` lost what it borrows.** Such a field has one lifetime of its
+own for every value of the type (`resolveType`), so its type says nothing of
+what the callable there holds; the caller's call of the function then held
+nothing once it was done. `let mut x = 1; let g = generator({ yield(x); 0 });
+x = 2` yielded 2, a generator over a `let mut` returned from its block read a
+freed cell, a generator that held `&v[0]` across a `yield` while `v` was
+replaced read freed memory natively, and `map(it, { i => r[i] })` let `v` be
+assigned while the iterator still read through `r`. Specification 8.2 as
+amended (Q3) keeps a callable over a mutable variable free of a loan, but a
+call is checked against the loans live at it only where the value holding
+the callable says it holds it; here nothing did.
+
+- **Refused where it is kept** (`Group.checkKeptGiven`): a function whose
+  parameter's capture (or reference) is reached from a declared type's `fn`
+  field it changed is refused, "`f` is kept in a field of `Later` written
+  `fn(..)` …: say it borrows nothing (`F: Fn<..>, F: 'static`), or give
+  `Later` a type parameter for the field". A parameter of a type parameter
+  said `'static` passes; its callers are held to that as `spawn`'s are. An
+  `unsafe fn` passes (it says what it is given lasts long enough).
+- **The library says so.** `generator` takes `F: 'static, F: Use<[0, 1]>`
+  (a `Coroutine` holds a resumption: no type parameter can say what that
+  holds, and schedulers keep tasks of one type together), so its body
+  borrows nothing and uses no caller's mutable variable: copy it first
+  (`let y = x;`) or move it in (`{ let t = a; walk(&t) }`). `std::iter`'s
+  `iterate`, `map`, `filter`, `take_while` likewise. `std::iterator`'s
+  `Map<I, F>`, `FilterMap<I, F>`, `FlatMap<I, F, J>` hold their function as a
+  type parameter, as the specification's `Map<I, F>` does: the iterator holds
+  what it borrows, so `v` is not assigned while it is in use and is after.
+  `Filter`, `Inspect`, `Scan`, `TakeWhile`, `SkipWhile` take a reference to
+  each value, and an implementation cannot yet be conditioned on a callable
+  at every lifetime (`F: for<'a> Fn<..>` there is refused): they keep their
+  `for<'a> fn(&'a A)` field and take `F: 'static`. `std::thread`'s
+  `push_waiting` is an `unsafe fn`: `scope` runs everything queued before it
+  gives back. covey's `start_task`, `wait_until`, `App::add_task` and
+  `examples/tasks.glorious`'s `push` say `'static`; `bench/effects.glorious`
+  gives each generator its tree.
+- **Not changed:** a plain callable over a mutable variable reads it when it
+  runs (Q3): `let f = { => x }; let a = f(); x = 2; a + f()` is accepted. A
+  generator dead before the assignment is still refused (its type cannot
+  say what it borrows). A type parameter's value kept in a `fn` field
+  without being in the result's type (`std::iter::of(&v)`-like) is not
+  looked at.
+
+**`m.run(&program)` was refused, "expected `&mut Machine`, found
+`Machine`", where `m` also had a field assigned or borrowed** (`m.n = 5`,
+`m.out[0]`, `&mut m.stack`). A `let mut` of a struct whose fields are borrowed
+apart is kept as one variable per field (`Specialize.splitFieldsRewrite`),
+and the receiver of a dot call, `%receiver(m)`, was rewritten to a value made
+of the fields, which the call then took whole (a `&mut self` function
+got a copy, or was refused). A dot call's receiver, marked or still
+`m.f(..)`, now keeps the variable whole: it may be borrowed whole, which is
+not known until the function's type is.
+
+## A text's lifetime; what the library holds where a path does not come back; kept checks by names' numbers (Stage1Gaps13)
+
+**A text written is of a lifetime of its own.** Its `StrRef` was given a
+type to be decided for its lifetime, which the first reference it met
+decided: in `["-C", db, object.as_str()]` the array's lifetime became the
+parameter `db`'s, and `db` then held the borrow of the local `object` ("could
+be used after its block has ended"). It is now a lifetime that holds nothing
+(`Expr.inferExprAt`), which is still of any lifetime it is asked, as Rust's
+`'static` is where a shorter one is wanted.
+
+**What a library function holds where a path does not come back is
+destroyed.** The specification has ownership kept on cancellation (§1, §3:
+"Ordinary returns, label exits, terminal effects, cancellation ... share the
+same disposition requirements"; §10: cancellation destroys what the
+continuation holds). A value of a type parameter that a function of the
+library or its prelude uses on every path that comes back but not on a path
+through a call that may not come back (a callable it was given, an
+operation whose handler need not resume) is kept in a variable with a flag
+(`flagPlace`), as the program's own functions' are: when the continuation is
+cancelled its cleanups run and destroy it. `handle
+m.entry(K(5)).or_insert_with({ stop() }) { stop() => 9 }` (`stop() -> !`)
+now drops `K(5)`. A value let go on a path that comes back is still refused
+there, to be let go with `discard`.
+
+**What is kept of a unit's check is keyed by the numbers its names have.**
+What a compile keeps of a unit (its declarations, signatures, groups) holds
+names by their numbers in the table, and a number is where the table has the
+name, which every item before it decides: a library function newly reached
+moves the numbers of the names after it. The keys said only the unit's
+items by their text, so a compile that reached one more function of
+`std::fingerprint` took the declarations kept from the one before, whose
+types were then other names' ("unknown type
+`std::fingerprint::FingerprintWriter`" until the cache was emptied). Each
+unit's key now has the numbers the table gives every name its items name
+(`Driver`, "units' numbers"). `tests/kept/run.sh` compiles a program, then
+the same reaching `std::fingerprint::Hasher`, and compares with a fresh
+compile.
+
+## Stage 2 looks its hash maps up and never goes through them
+
+Stage 2 (`tools/stage2`) no longer asks a `HashMap` for its keys: what a
+map holds is found by keys known beside it. A frame's maps of the locals
+are copied by the locals they can hold (`spec_locals`), the arms run in
+place and the operations they serve are kept in the order found
+(`Direct.order`, `Direct.ops`), the comptime machine keeps the addresses of
+the blocks it made (`M.starts`), and a map owned is taken apart
+(`HashMap::into_keys`). So stage 2 reads the same under the library whose
+`HashMap::keys` gives a `Vec` and under the one whose gives an iterator, and
+nothing it writes hangs on the order of a map's slots.

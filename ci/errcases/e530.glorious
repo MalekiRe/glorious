@@ -8,7 +8,7 @@ fn shown(d: &Diagnostic, sources: &SourceMap, most_notes: usize, most_bytes: usi
     }
 }
 
-fn report(sources: &SourceMap, id: SourceId, elsewhere: SourceId) -> i64 {
+fn report(sources: &SourceMap, id: SourceId, elsewhere: SourceId) -> i64 / Console {
     let mut unknown = Diagnostic::new(Severity::Error, DiagnosticCode::from_u32(17u32), "unknown name `z`");
     Diagnostic::primary(&mut unknown, SourceSpan { source: id, start: 23, end: 24 }, "not declared");
     Diagnostic::secondary(&mut unknown, SourceSpan { source: id, start: 4, end: 5 }, "`x` is declared here");

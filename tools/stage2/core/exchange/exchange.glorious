@@ -88,7 +88,7 @@ pub fn flag(r: &mut Reader) -> Bool { nat(r) == 1 }
 fn hex(b: i64) -> i64 { if(b >= 97) { b - 87 } else { b - 48 } }
 
 // A text: `x` and its bytes in hex.
-fn text(r: &mut Reader) -> String {
+pub fn text(r: &mut Reader) -> String {
     let (s, e) = token(r);
     let mut bytes: Vec<u8> = Vec::new();
     let src = &r.src;
@@ -210,6 +210,7 @@ fn prim(r: &mut Reader) -> Prim {
     let k = w.as_str();
     if(k == "int") { let op = int_op(r); Prim::Int(op, int_tok(r)) }
     else { if(k == "conv") { let s = int_tok(r); Prim::Conv(s, int_tok(r)) }
+    else { if(k == "floatAs") { let kd = nat(r); let s = int_tok(r); Prim::FloatAs(kd, s, int_tok(r)) }
     else { if(k == "cast") { let b = int_tok(r); Prim::Cast(b, flag(r)) }
     else { if(k == "fixed") { Prim::Fixed(nat(r)) }
     else { if(k == "f64Add") { Prim::F64Add } else { if(k == "f64Sub") { Prim::F64Sub }
@@ -220,7 +221,7 @@ fn prim(r: &mut Reader) -> Prim {
     else { if(k == "f64OfDecimal") { Prim::F64OfDecimal } else { if(k == "f64Digits") { Prim::F64Digits }
     else { if(k == "f64Exp10") { Prim::F64Exp10 } else { if(k == "f64Sqrt") { Prim::F64Sqrt }
     else { if(k == "f64Round") { Prim::F64Round }
-    else { fail(r, "expected a primitive"); Prim::F64Add } } } } } } } } } } } } } } } } } } }
+    else { fail(r, "expected a primitive"); Prim::F64Add } } } } } } } } } } } } } } } } } } } }
 }
 
 fn rhs(r: &mut Reader, p: &mut Program) -> Rhs {
@@ -242,11 +243,12 @@ fn mem_op(r: &mut Reader) -> MemOp {
     else { if(k == "free") { MemOp::Free } else { if(k == "offset") { MemOp::Offset } else { if(k == "realloc") { MemOp::Realloc }
     else { if(k == "readBits") { MemOp::ReadBits } else { if(k == "writeBits") { MemOp::WriteBits } else { if(k == "copy") { MemOp::Copy }
     else { if(k == "sizeOf") { MemOp::SizeOf } else { if(k == "alignOf") { MemOp::AlignOf } else { if(k == "deref") { MemOp::Deref }
-    else { if(k == "staticAt") { MemOp::StaticAt } else { if(k == "addressOf") { MemOp::AddressOf }
+    else { if(k == "staticAt") { MemOp::StaticAt } else { if(k == "addressOf") { MemOp::AddressOf } else { if(k == "allocUnset") { MemOp::AllocUnset }
+    else { if(k == "reallocUnset") { MemOp::ReallocUnset } else { if(k == "differ") { MemOp::Differ }
     else { if(k == "loadL") { MemOp::LoadL(nat(r)) } else { if(k == "storeL") { MemOp::StoreL(nat(r)) }
     else { if(k == "swapL") { MemOp::SwapL(nat(r)) } else { if(k == "tagL") { MemOp::TagL(nat(r)) }
     else { if(k == "focusL") { MemOp::FocusL(nat(r)) }
-    else { fail(r, "expected a memory operation"); MemOp::Load } } } } } } } } } } } } } } } } } } } } } }
+    else { fail(r, "expected a memory operation"); MemOp::Load } } } } } } } } } } } } } } } } } } } } } } } } }
 }
 
 fn pat(r: &mut Reader, p: &mut Program) -> usize {
@@ -368,13 +370,17 @@ pub fn read_from(r: &mut Reader) -> Exchanged {
     while({ k < ng }) {
         let w = word(r);
         if(w.as_str() == "-") {
-            Vec::push(&mut p.sigs, Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 0 }, ret_plain: false })
+            Vec::push(&mut p.sigs, Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 0 }, ret_plain: false, attrs: empty() })
         } else {
             let params = laids(r, &mut p);
             let caps = laids(r, &mut p);
             let ret = laid(r);
             let plain = flag(r);
-            Vec::push(&mut p.sigs, Sig { known: true, params: params, caps: caps, ret: ret, ret_plain: plain })
+            let ats = texts(r);
+            let start = p.texts.len();
+            let mut i = 0;
+            while({ i < ats.len() }) { Vec::push(&mut p.texts, clone(&ats[i])); i = i + 1 };
+            Vec::push(&mut p.sigs, Sig { known: true, params: params, caps: caps, ret: ret, ret_plain: plain, attrs: Span { start: start, len: ats.len() } })
         };
         k = k + 1
     };
@@ -491,6 +497,7 @@ fn add_prim(s: &mut String, q: Prim) {
     match(q) {
         Prim::Int(o, w) => add(s, "int"); add(s, int_op_text(o)); add_int(s, w),
         Prim::Conv(a, b) => add(s, "conv"); add_int(s, a); add_int(s, b),
+        Prim::FloatAs(kd, a, b) => add(s, "floatAs"); add_int(s, kd as i128); add_int(s, a); add_int(s, b),
         Prim::Cast(b, into) => add(s, "cast"); add_int(s, b); add_flag(s, into),
         Prim::Fixed(o) => add(s, "fixed"); add_num(s, o),
         Prim::F64Add => add(s, "f64Add"), Prim::F64Sub => add(s, "f64Sub"), Prim::F64Mul => add(s, "f64Mul"),
@@ -518,6 +525,7 @@ fn add_mem(s: &mut String, w: &mut Writer, p: &Program, o: MemOp) {
         MemOp::Realloc => add(s, "realloc"), MemOp::ReadBits => add(s, "readBits"), MemOp::WriteBits => add(s, "writeBits"),
         MemOp::Copy => add(s, "copy"), MemOp::SizeOf => add(s, "sizeOf"), MemOp::AlignOf => add(s, "alignOf"), MemOp::Deref => add(s, "deref"),
         MemOp::StaticAt => add(s, "staticAt"), MemOp::AddressOf => add(s, "addressOf"),
+        MemOp::AllocUnset => add(s, "allocUnset"), MemOp::ReallocUnset => add(s, "reallocUnset"), MemOp::Differ => add(s, "differ"),
         MemOp::LoadL(l) => add(s, "loadL"); let r = lay_ref(w, p, l); add_num(s, r),
         MemOp::StoreL(l) => add(s, "storeL"); let r = lay_ref(w, p, l); add_num(s, r),
         MemOp::SwapL(l) => add(s, "swapL"); let r = lay_ref(w, p, l); add_num(s, r),
@@ -642,6 +650,9 @@ pub fn write(p: &Program, ctors: &Vec<String>, starts: &Vec<usize>) -> String {
             add_laids(&mut s, &mut w, p, g.caps);
             add_laid(&mut s, &mut w, p, g.ret);
             add_flag(&mut s, g.ret_plain);
+            add_int(&mut s, g.attrs.len as i128);
+            let mut i = 0;
+            while({ i < g.attrs.len }) { s.push_str(" "); s.push_str(text_of(&p.texts[g.attrs.start + i]).as_str()); i = i + 1 };
             put(&mut w, s)
         } else { put(&mut w, String::from("-")) };
         k = k + 1

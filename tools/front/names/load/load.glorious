@@ -12,7 +12,7 @@ use std::vec::{Vec};
 use std::host::{read_text};
 use crate::front::lex::{lex, Token};
 use crate::front::lex::{Kind as TokenKind};
-use crate::front::syntax::{Kind, Tree, parse};
+use crate::front::syntax::{Kind, Tree, parse, parse_with, records_in};
 use crate::front::names::model::{File, copy_path, same_path, is_prefix};
 
 // The names the library's prelude has, each with its module of `std`
@@ -465,6 +465,35 @@ pub fn read_program(path: &str, library: &str) -> Vec<File> / {std::host::FileRe
             Some(needed) => push_needed_libs(&mut files, &libs, &needed)
         }
     } else { () };
+    // Each text read with the constructors with named fields every text of
+    // the program and of the library declares, as the compiler reads them
+    // (`Driver`'s `records`): `Found { .. }` builds one declared in another
+    // module. (Read again only where it names one of another text's.)
+    let mut own: Vec<Vec<String>> = Vec::new();
+    let mut all: Vec<String> = Vec::new();
+    k = 0;
+    while({ k < files.len() }) {
+        let r = records_in(clone(file_text(&files, k)));
+        let mut j = 0;
+        while({ j < r.len() }) { if(Vec::contains(&all, &r[j])) { () } else { Vec::push(&mut all, clone(&r[j])) }; j = j + 1 };
+        Vec::push(&mut own, r);
+        k = k + 1
+    };
+    k = 0;
+    while({ k < files.len() }) {
+        let again = {
+            let text = file_text(&files, k);
+            let mut foreign = false;
+            let mut j = 0;
+            while({ not(foreign) and { j < all.len() } }) {
+                foreign = not(Vec::contains(&own[k], &all[j])) and { text.as_str().contains(all[j].as_str()) };
+                j = j + 1
+            };
+            if(foreign) { Some(parse_with(clone(text), &all)) } else { None }
+        };
+        match(again) { Some(tree) => files[k].tree = tree, None => () };
+        k = k + 1
+    };
     // The prelude: its texts in the order the compiler joins them
     // (`Prelude.source`), with what it writes.
     let mut prelude = Vec::new();

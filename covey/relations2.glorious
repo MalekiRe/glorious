@@ -80,7 +80,7 @@ impl Relation for Mount { type Kind = OneToMany; }
 fn names<S>(world: &World<S>, es: Vec<Entity>) -> Vec<i64> where S: ecs::Get<Name> {
     (sort(fold(es, Vec::new(), fn(out: Vec<i64>, e: Entity) -> Vec<i64> { match(world.get<Name>(e)) { Some(n) => pushed(out, n.0), None => out } })))
 }
-fn flag(b: Bool) { if(b) { say(1) } else { say(0) } }
+fn flag(b: Bool) / Console { if(b) { say(1) } else { say(0) } }
 
 fn family<S>(commands: &mut Commands<S>) where S: ecs::Get<Name>, S: ecs::Columns, S: ecs::Unlinks<S>, S: ecs::Get<ecs::Relates<ecs::ChildOf>>, S: ecs::Get<ecs::Sources<ecs::ChildOf>> {
     let parent = commands.spawn((Name(0),));

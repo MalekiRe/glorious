@@ -129,7 +129,7 @@ fn main() { say(1) }
 #### case global-let-no-effects §20
 #### A global initializer cannot have external effects (it is memoizable);
 #### writing output is one (spec-freeze.md §5 Q5).
-fn k() -> i64 { print(9); 4 }
+fn k() -> i64 / Console { print(9); 4 }
 let G: i64 = k();
 fn main() { say(G); say(G) }
 #### refuse 2

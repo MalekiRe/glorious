@@ -14,7 +14,7 @@ use crate::stage2::core::{push_tm, empty};
 use crate::stage2::lower::types::{Types, Ty, Hint, SigEntry, NO, ANY_NAME, FIXED_NAME, LEN_BASE};
 use crate::stage2::lower::types::{intern, list_of, list_vec, same_list, same_row, unit_ty, int_ty, ref_ty, scalar_ty, tuple_ty, data_ty};
 use crate::stage2::lower::types::{sigs_of, sig_at, sig_place, find_data, find_op, ctor_fields_of, place_ty, fixed_elem};
-use crate::stage2::lower::layout::{Cache, new_cache, lay_of, holds, reaches, boxes_of};
+use crate::stage2::lower::layout::{Cache, new_cache, cache_of, lay_of, holds, reaches, boxes_of, param_attr};
 
 // A use of a function as a lowering finds it (`Ask`): at the signature its
 // captures, parameters, result (where `has_ret`) and type arguments say
@@ -105,7 +105,7 @@ fn by_address(op: MemOp) -> Bool {
     match(op) {
         MemOp::Alloc => true, MemOp::Free => true, MemOp::Realloc => true, MemOp::Offset => true, MemOp::ReadBits => true,
         MemOp::WriteBits => true, MemOp::Copy => true, MemOp::SizeOf => true, MemOp::AlignOf => true, MemOp::Deref => true,
-        MemOp::StaticAt => true, MemOp::AddressOf => true,
+        MemOp::StaticAt => true, MemOp::AddressOf => true, MemOp::AllocUnset => true, MemOp::ReallocUnset => true, MemOp::Differ => true,
         _ => false
     }
 }
@@ -174,6 +174,7 @@ fn mem_ty(p: &mut Program, t: &mut Types, w: &mut Lw, op: MemOp, args: Span) -> 
         MemOp::Store => unit_ty(t), MemOp::Free => unit_ty(t), MemOp::WriteBits => unit_ty(t), MemOp::Copy => unit_ty(t),
         MemOp::Tag => int_ty(t), MemOp::ReadBits => int_ty(t),
         MemOp::Alloc => scalar_ty(t, -64i128), MemOp::Realloc => scalar_ty(t, -64i128), MemOp::StaticAt => scalar_ty(t, -64i128),
+        MemOp::AllocUnset => scalar_ty(t, -64i128), MemOp::ReallocUnset => scalar_ty(t, -64i128), MemOp::Differ => scalar_ty(t, -64i128),
         MemOp::AddressOf =>
             if(args.len == 2) {
                 match(p.atoms[args.start + 1]) {
@@ -314,6 +315,11 @@ fn lower_tm(p: &mut Program, t: &mut Types, c: &mut Cache, w: &mut Lw, eff: Span
                                 let x = a_ty(t, w, p.atoms[args.start]);
                                 Rhs::Prim(Prim::Conv(if(x == NO) { 64i128 } else { int_width(t, x) }, int_width(t, s)), args)
                             } else { Rhs::Prim(Prim::Conv(a0, b0), args) },
+                        Rhs::Prim(Prim::FloatAs(kd, a0, b0), args) =>
+                            if(args.len == 1) {
+                                let x = a_ty(t, w, p.atoms[args.start]);
+                                Rhs::Prim(Prim::FloatAs(kd, if(x == NO) { 64i128 } else { int_width(t, x) }, int_width(t, s)), args)
+                            } else { Rhs::Prim(Prim::FloatAs(kd, a0, b0), args) },
                         _ => rhs
                     };
                     Vec::push(&mut w.env, s);
@@ -705,6 +711,19 @@ fn lower_clauses(p: &mut Program, t: &mut Types, c: &mut Cache, u: &Uses, e: Sig
     Span { start: start, len: ids.len() }
 }
 
+// A function's clauses lowered at a signature on their own, naming no other
+// function (a constant's value, `Comptime.evaluateLowered`), with the
+// layouts found afresh, each one the program has made already its own:
+// the clauses, the boxes they name (`clauseBoxes`), and why not.
+pub fn lower_alone(p: &mut Program, t: &mut Types, e: SigEntry, cs: Span) -> (Span, Vec<(String, Laid)>, String) {
+    let mut c = cache_of(p);
+    let mut w = Lw { asks: Vec::new(), env: Vec::new(), locals: Vec::new(), error: String::new() };
+    let u = Uses { base: Vec::new(), total: 0, owner_fn: Vec::new(), owner_at: Vec::new(), ids: Vec::new(), id_list: Vec::new() };
+    let mut found: Vec<(String, Laid)> = Vec::new();
+    let s = lower_clauses(p, t, &mut c, &u, e, cs, &mut w, &mut found);
+    (s, found, clone(&w.error))
+}
+
 // Whether two signatures are the same (`FnSig`'s `==`), the second the
 // destroyer's of the first's captures (`dropSig`).
 fn is_drop_sig(t: &mut Types, d: SigEntry, e: SigEntry) -> Bool {
@@ -827,7 +846,7 @@ pub fn lowered(p: &mut Program, t: &mut Types) -> Lowered {
     let mut sigs: Vec<Sig> = Vec::new();
     k = 0;
     while({ k < total }) {
-        if(sig_of[k] == NO) { Vec::push(&mut sigs, Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 0 }, ret_plain: false }) } else {
+        if(sig_of[k] == NO) { Vec::push(&mut sigs, Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 0 }, ret_plain: false, attrs: empty() }) } else {
             let e = t.sigs[sig_of[k]];
             let pv = list_vec(t, e.params);
             let cv = list_vec(t, e.caps);
@@ -835,7 +854,20 @@ pub fn lowered(p: &mut Program, t: &mut Types) -> Lowered {
             let caps = laids_of(p, t, &mut c, &cv);
             let ret = lay_of(p, t, &mut c, e.ret);
             let rp = not(reaches(t, &mut c, e.ret));
-            Vec::push(&mut sigs, Sig { known: true, params: params, caps: caps, ret: ret, ret_plain: rp })
+            // (What native code may assume of each parameter, as its
+            // declaration writes it, `paramAttr`.)
+            let mut written = empty();
+            let mut i = 0;
+            while({ i < t.ref_params.len() }) { let (f, ws) = t.ref_params[i]; if(f == e.fun and { ws.len == pv.len() }) { written = ws } else { () }; i = i + 1 };
+            let start = p.texts.len();
+            i = 0;
+            while({ i < pv.len() }) {
+                let wr = if(written.len > 0) { t.ref_lists[written.start + i] } else { -1 };
+                let a = param_attr(t, &mut c, wr, pv[i]);
+                Vec::push(&mut p.texts, a);
+                i = i + 1
+            };
+            Vec::push(&mut sigs, Sig { known: true, params: params, caps: caps, ret: ret, ret_plain: rp, attrs: Span { start: start, len: pv.len() } })
         };
         k = k + 1
     };

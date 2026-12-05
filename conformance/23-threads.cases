@@ -1,24 +1,25 @@
-#### case thread-scope-join §23.3
-#### A thread of a scope gives its result to `join`; the scope gives `f`'s.
-use std::thread::{scope, Scope, Threads, join};
+#### case coop-scope-join §23.3
+#### A thread of a cooperative scope gives its result to `join`; the scope
+#### gives `f`'s.
+use std::thread::coop::{scope, Scope, Threads, join};
 fn main() {
-    let r = scope(fn(s: &Scope) -> i64 / {Threads} {
-        let h = s.spawn(fn() -> i64 / {Threads} { 4 });
+    let r = scope(fn(s: &Scope) -> i64 / {Console, Threads} {
+        let h = s.spawn(fn() -> i64 / {Console, Threads} { 4 });
         join(h) + 1
     });
     say(r)
 }
 #### expect
 5
-#### case thread-scope-order §23.3
-#### Threads of a scope run one at a time, each until it waits; a spawned
-#### thread starts only when its spawner waits, and the first to wait whose
-#### condition holds goes on first.
-use std::thread::{scope, Scope, Threads, join, yield_now};
+#### case coop-scope-order §23.3
+#### Threads of a cooperative scope run one at a time, each until it waits;
+#### a spawned thread starts only when its spawner waits, and the first to
+#### wait whose condition holds goes on first.
+use std::thread::coop::{scope, Scope, Threads, join, yield_now};
 fn main() {
-    scope(fn(s: &Scope) / {Threads} {
-        let a = s.spawn(fn() / {Threads} { say(1); yield_now(); say(3) });
-        let b = s.spawn(fn() / {Threads} { say(2); yield_now(); say(4) });
+    scope(fn(s: &Scope) / {Threads, Console} {
+        let a = s.spawn(fn() / {Threads, Console} { say(1); yield_now(); say(3) });
+        let b = s.spawn(fn() / {Threads, Console} { say(2); yield_now(); say(4) });
         say(0);
         join(a);
         join(b);
@@ -32,243 +33,811 @@ fn main() {
 3
 4
 5
-#### case thread-scope-move-owned §23.3
+#### case coop-scope-move-owned §23.3
 #### `spawn` calls `f` once: it may give away an owned value moved into it.
-use std::thread::{scope, Scope, Threads, join};
+use std::thread::coop::{scope, Scope, Threads, join};
 fn main() {
     let s = String::from("owned");
-    let r = scope(fn(sc: &Scope) -> String / {Threads} {
-        let h = sc.spawn(fn() -> String / {Threads} { s });
+    let r = scope(fn(sc: &Scope) -> String / {Console, Threads} {
+        let h = sc.spawn(fn() -> String / {Console, Threads} { s });
         join(h)
     });
     say(r)
 }
 #### expect
 owned
-#### case thread-scope-borrow-refused §23.3
+#### case coop-scope-borrow-refused §23.3
 #### A thread made by `spawn` borrows nothing (`F: 'static`).
-use std::thread::{scope, Scope, Threads, join};
+use std::thread::coop::{scope, Scope, Threads, join};
 fn main() {
     let x = 5;
     let r = &x;
-    say(scope(fn(sc: &Scope) -> i64 / {Threads} {
-        let h = sc.spawn(fn() -> i64 / {Threads} { *r });
+    say(scope(fn(sc: &Scope) -> i64 / {Console, Threads} {
+        let h = sc.spawn(fn() -> i64 / {Console, Threads} { *r });
         join(h)
     }))
 }
-#### refuse
-#### case thread-scope-joined-borrows §23.3
+#### refuse 6
+#### case coop-scope-joined-borrows §23.3
 #### `spawn_joined` waits for its thread, which may therefore borrow.
-use std::thread::{scope, Scope, Threads};
+use std::thread::coop::{scope, Scope, Threads};
 fn main() {
     let v = [1, 2, 3];
-    say(scope(fn(sc: &Scope) -> i64 / {Threads} {
-        sc.spawn_joined(fn() -> i64 / {Threads} { v[0] + v[2] })
+    say(scope(fn(sc: &Scope) -> i64 / {Console, Threads} {
+        sc.spawn_joined(fn() -> i64 / {Console, Threads} { v[0] + v[2] })
     }))
 }
 #### expect
 4
-#### case thread-spawn-unchecked-needs-unsafe §23.3
+#### case coop-spawn-unchecked-needs-unsafe §23.3
 #### `spawn_unchecked`, whose thread may borrow without a check, is unsafe.
-use std::thread::{scope, Scope, Threads, spawn_unchecked};
+use std::thread::coop::{scope, Scope, Threads, spawn_unchecked};
 fn main() {
-    say(scope(fn(sc: &Scope) -> i64 / {Threads} {
-        let c = spawn_unchecked(sc, fn() -> i64 / {Threads} { 1 });
+    say(scope(fn(sc: &Scope) -> i64 / {Threads, Console} {
+        let c = spawn_unchecked(sc, fn() -> i64 / {Threads, Console} { 1 });
         c
     }))
 }
 #### refuse 4
-#### case thread-os-result-owned §23.4
-#### Threads of the system give their results, owned ones too, to `join_os`.
-use std::thread::{spawn_os, join_os};
-fn main() {
-    let t = spawn_os(fn() -> String { String::from("made") });
-    let a = spawn_os(fn() -> i64 { 6 * 7 });
-    say(join_os(a));
-    say(join_os(t))
-}
-#### expect
-42
-made
-#### case thread-os-borrow-refused §23.4
-#### A thread of the system borrows nothing of its spawner's (`F: 'static`).
-use std::thread::{spawn_os, join_os};
-fn main() {
-    let x = 5;
-    let r = &x;
-    let t = spawn_os(fn() -> i64 { *r + 1 });
-    say(join_os(t))
-}
-#### refuse 5
-#### case thread-os-owned-capture-refused §23.5
-#### An owned value that is not duplicable is not captured by a thread of
-#### the system, whose `f` may be called more than once.
-use std::thread::{spawn_os, join_os};
-fn main() {
-    let s = String::from("hi");
-    let t = spawn_os(fn() -> String { s });
-    say(join_os(t))
-}
-#### refuse 4
-#### case thread-os-mutex-counter §23.6
-#### Four threads of the system add under one `Mutex` and to one `AtomicInt`:
-#### every operation is seen once, whatever the order.
-use std::thread::{spawn_os, join_os, Mutex, lock, share, AtomicInt, fetch_add, load};
-use std::vec::{Vec};
-fn main() {
-    let m = Mutex::new(0);
-    let n = AtomicInt::new(0);
-    let mut ts = Vec::new();
-    let mut k = 0;
-    while({ k < 4 }) {
-        let mm = share(&m);
-        let nn = share(&n);
-        Vec::push(&mut ts, spawn_os(fn() -> i64 { let c = mm; let a = nn; let mut i = 0; while({ i < 1000 }) { lock(&c, fn(v: &mut i64) { *v = *v + 1 }); discard(fetch_add(&a, 2)); i = i + 1 }; 1 }));
-        k = k + 1
-    };
-    let mut done = 0;
-    while({ Vec::len(&ts) > 0 }) { done = done + match(Vec::pop(&mut ts)) { Some(t) => join_os(t), None => 0 } };
-    say(done);
-    say(lock(&m, fn(v: &mut i64) -> i64 { *v }));
-    say(load(&n))
-}
-#### expect
-4
-4000
-8000
-#### case thread-os-mutex-value-visible §23.6
-#### A value a thread moved into a `Mutex`, with what it owns, is seen whole
-#### by the thread that takes it after the join.
-use std::thread::{spawn_os, join_os, Mutex, lock, share};
-use std::vec::{Vec};
-fn main() {
-    let m: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let mm = share(&m);
-    let t = spawn_os(fn() -> i64 { let c = mm; lock(&c, fn(v: &mut Vec<String>) { Vec::push(v, String::from("from the thread")) }); 0 });
-    discard(join_os(t));
-    say(lock(&m, fn(v: &mut Vec<String>) -> usize { Vec::len(v) }));
-    lock(&m, fn(v: &mut Vec<String>) { match(Vec::pop(v)) { Some(s) => say(s), None => () } })
-}
-#### expect
-1
-from the thread
-#### case thread-shared-read §23.6
-#### `with_shared` reads a `Shared` value from any thread.
-use std::thread::{spawn_os, join_os, Shared, with_shared, share};
-fn main() {
-    let s = Shared::new(String::from("read"));
-    let ss = share(&s);
-    let t = spawn_os(fn() -> usize { let c = ss; with_shared(&c, fn(v: &String) -> usize { String::len(v) }) });
-    say(join_os(t));
-    say(with_shared(&s, fn(v: &String) -> usize { String::len(v) }))
-}
-#### expect
-4
-4
-#### case thread-atomic-operations §23.6
-#### `compare_exchange`, `fetch_add`, `store` and `load` of an `AtomicInt`.
-use std::thread::{AtomicInt, compare_exchange, load, store, fetch_add};
-fn main() {
-    let a = AtomicInt::new(1);
-    say(compare_exchange(&a, 1, 5));
-    say(compare_exchange(&a, 1, 9));
-    say(fetch_add(&a, 2));
-    store(&a, 0 - 1);
-    say(load(&a))
-}
-#### expect
-1
-5
-5
--1
-#### case thread-scope-channel §23.6
-#### A channel gives values in the order they were sent; `recv` waits for one.
-use std::thread::{scope, Scope, Threads, join, channel, send, recv};
+#### case coop-scope-channel §23.3
+#### In a cooperative scope `coop::recv` waits, by `block_until`, for a
+#### value; values come in the order sent, and `None` once every sender is
+#### gone.
+use std::thread::{channel, send};
+use std::thread::coop::{scope, Scope, Threads, join, recv};
 fn main() {
     let (tx, rx) = channel<i64>();
-    scope(fn(sc: &Scope) / {Threads} {
-        let a = sc.spawn(fn() / {Threads} { let t = tx; send(&t, 1); send(&t, 2); send(&t, 3) });
+    scope(fn(sc: &Scope) / {Threads, Console} {
+        let a = sc.spawn(fn() / {Console, Threads} { let t = tx; discard(send(&t, 1)); discard(send(&t, 2)); discard(send(&t, 3)) });
         let mut sum = 0;
         let mut i = 0;
         while({ i < 3 }) { sum = sum * 10 + match(recv(&rx)) { Some(n) => n, None => 0 }; i = i + 1 };
         join(a);
-        say(sum)
+        say(sum);
+        say(match(recv(&rx)) { Some(n) => n, None => 0 - 1 })
     })
 }
 #### expect
 123
+-1
+#### case coop-scope-deadlock §23.9
+#### Every thread of a cooperative scope waiting and none able to go on is a
+#### stop, not a hang.
+use std::thread::{channel};
+use std::thread::coop::{scope, Scope, Threads, recv};
+fn main() {
+    say(1);
+    let (tx, rx) = channel<i64>();
+    scope(fn(s: &Scope) / {Threads, Console} {
+        let got = recv(&rx);
+        say(2)
+    });
+    discard(tx)
+}
+#### fault
+1
+#### case spawn-os-join §23.4
+#### Threads of the system give their results, owned ones too, to `join`.
+use std::thread::{spawn_os, join, JoinHandle};
+fn main() {
+    let t: JoinHandle<String> = spawn_os(fn() -> String { String::from("made") });
+    let a = spawn_os(fn() -> i64 { 6 * 7 });
+    say(join(a));
+    say(join(t))
+}
+#### expect
+42
+made
+#### case spawn-os-moves-owned §23.4
+#### `f` is called once (`F: Use<[1, 1]>`): an owned value that is not
+#### duplicable is moved into the thread, and may come back as its result.
+use std::thread::{spawn_os, join, JoinHandle};
+fn main() {
+    let s = String::from("moved");
+    let t: JoinHandle<String> = spawn_os(fn() -> String { s });
+    say(join(t))
+}
+#### expect
+moved
+#### case spawn-os-borrow-refused §23.4
+#### `spawn_os` borrows nothing of its spawner's (`F: 'static`).
+use std::thread::{spawn_os, join, JoinHandle};
+fn main() {
+    let x = 5;
+    let r = &x;
+    let t: JoinHandle<i64> = spawn_os(fn() -> i64 { *r + 1 });
+    say(join(t))
+}
+#### refuse 5
+#### case join-handle-unjoined-refused §23.4
+#### A `JoinHandle` is `Use<[1, 1]>`: one neither joined nor detached is
+#### refuse 3
+use std::thread::{spawn_os, JoinHandle};
+fn main() {
+    let t: JoinHandle<i64> = spawn_os(fn() -> i64 { 1 });
+    say(2)
+}
+#### refuse 3
+#### case join-handle-detach §23.4
+#### `detach` lets a thread run on unwaited.
+use std::thread::{spawn_os, detach, JoinHandle};
+fn main() {
+    let t: JoinHandle<i64> = spawn_os(fn() -> i64 { 1 });
+    detach(t);
+    say(2)
+}
+#### expect
+2
+#### case detach-linear-result-refused §23.4
+#### `detach` drops the result where the thread ends, so it asks
+#### `T: Use<[0, 1]>`.
+use std::thread::{spawn_os, detach, JoinHandle};
+struct L { n: i64 }
+impl Use<[1, 1]> for L {}
+fn main() {
+    let t: JoinHandle<L> = spawn_os(fn() -> L { L { n: 1 } });
+    detach(t);
+    say(2)
+}
+#### refuse 6
+#### case spawn-os-fn-item §23.5
+#### A function item captures nothing and is `ThreadSafe`.
+use std::thread::{spawn_os, join, JoinHandle};
+fn compute() -> i64 { 6 * 7 }
+fn main() {
+    let t: JoinHandle<i64> = spawn_os(compute);
+    say(join(t))
+}
+#### expect
+42
+#### case os-scope-borrows §23.4
+#### Threads of an `os::scope` borrow what outlives the scope (through a
+#### reference: a `let mut` variable itself is not read from another thread);
+#### the borrow ends after the scope has joined them.
+use std::thread::{os, JoinHandle};
+use std::vec::{Vec};
+fn main() {
+    let mut v: Vec<i64> = Vec::new();
+    Vec::push(&mut v, 1);
+    Vec::push(&mut v, 2);
+    Vec::push(&mut v, 3);
+    let r = &v;
+    let total = os::scope({ s =>
+        let a = s.spawn(fn() -> i64 { r[0] + r[1] });
+        let b = s.spawn(fn() -> i64 { r[2] * 10 });
+        os::join(a) + os::join(b)
+    });
+    Vec::push(&mut v, total);
+    say(v[3])
+}
+#### expect
+33
+#### case os-scope-disjoint-mut §23.4
+#### Two threads of an `os::scope` change two disjoint halves of one vector
+#### through `&mut`, each reference moved into its thread.
+use std::thread::{os, JoinHandle};
+use std::slice::{split_at_mut};
+use std::vec::{Vec};
+fn double(s: &mut [i64]) { let mut i = 0usize; while({ i < s.len() }) { s[i] = s[i] * 2; i = i + 1usize } }
+fn main() {
+    let mut v: Vec<i64> = Vec::new();
+    Vec::push(&mut v, 1);
+    Vec::push(&mut v, 2);
+    Vec::push(&mut v, 3);
+    Vec::push(&mut v, 4);
+    let (lo, hi) = split_at_mut(Vec::as_mut_slice(&mut v), 2usize);
+    os::scope({ s =>
+        discard(s.spawn(move (lo) { => double(lo) }));
+        discard(s.spawn(move (hi) { => double(hi) }))
+    });
+    say(v[0] + v[1] + v[2] + v[3])
+}
+#### expect
+20
+#### case os-scope-conflict-refused §23.4
+#### While a thread of the scope may change a vector through `&mut`, the
+#### scope's own body does not read it.
+use std::thread::{os, JoinHandle};
+use std::vec::{Vec};
+fn main() {
+    let mut v: Vec<i64> = Vec::new();
+    Vec::push(&mut v, 1);
+    let r = &mut v;
+    let n = os::scope({ s =>
+        let h = s.spawn(move (r) { => Vec::push(r, 2) });
+        let k = Vec::len(&v);
+        os::join(h);
+        k
+    });
+    say(n)
+}
+#### refuse 9
+#### case os-scope-handle-escape-refused §23.4
+#### A scoped handle cannot leave its scope.
+use std::thread::{os, JoinHandle};
+fn main() {
+    let h = os::scope({ s => s.spawn(fn() -> i64 { 1 }) });
+    say(os::join(h))
+}
+#### refuse 3
+#### case par-join-results §23.4
+#### `par::join` runs two tasks and gives both results.
+use std::thread::par;
+fn main() {
+    let (a, b) = par::join(fn() -> i64 { 6 * 7 }, fn() -> String { String::from("b") });
+    say(a);
+    say(b)
+}
+#### expect
+42
+b
+#### case par-join-shared-borrow §23.4
+#### Both tasks of `par::join` read one vector through `&`: a frozen
+#### `ThreadSafe` value is shared by reference.
+use std::thread::par;
+use std::vec::{Vec};
+fn main() {
+    let mut v: Vec<i64> = Vec::new();
+    Vec::push(&mut v, 1);
+    Vec::push(&mut v, 2);
+    Vec::push(&mut v, 3);
+    let r = &v;
+    let (a, b) = par::join(fn() -> i64 { r[0] + r[1] }, fn() -> i64 { r[1] + r[2] });
+    say(a * 10 + b)
+}
+#### expect
+35
+#### case par-join-disjoint-mut §23.4
+#### Each task of `par::join` changes its own half of a vector (`split_at_mut`).
+use std::thread::par;
+use std::slice::{split_at_mut};
+use std::vec::{Vec};
+fn double(s: &mut [i64]) -> i64 { let mut i = 0usize; while({ i < s.len() }) { s[i] = s[i] * 2; i = i + 1usize }; 0 }
+fn main() {
+    let mut v: Vec<i64> = Vec::new();
+    Vec::push(&mut v, 1);
+    Vec::push(&mut v, 2);
+    Vec::push(&mut v, 3);
+    let (lo, hi) = split_at_mut(Vec::as_mut_slice(&mut v), 1usize);
+    let (a, b) = par::join(move (lo) { => double(lo) }, move (hi) { => double(hi) });
+    say(v[0] * 100 + v[1] * 10 + v[2] + a + b)
+}
+#### expect
+246
+#### case par-join-same-mut-refused §23.4
+#### Two tasks of `par::join` cannot both be given one `&mut`.
+use std::thread::par;
+use std::vec::{Vec};
+fn main() {
+    let mut v: Vec<i64> = Vec::new();
+    let r = &mut v;
+    let (a, b) = par::join(move (r) { => Vec::push(r, 1); 1 }, move (r) { => Vec::push(r, 2); 2 });
+    say(a + b)
+}
+#### refuse 6
+#### case par-join-recursive §23.4
+#### `par::join` nests: a sum split in halves, each summed in parallel.
+use std::thread::par;
+use std::vec::{Vec};
+fn psum(s: &[i64]) -> i64 {
+    if(s.len() < 4usize) {
+        let mut t = 0;
+        let mut i = 0usize;
+        while({ i < s.len() }) { t = t + s[i]; i = i + 1usize };
+        t
+    } else {
+        let (a, b) = s.split_at(s.len() / 2usize);
+        let (x, y) = par::join(fn() -> i64 { psum(a) }, fn() -> i64 { psum(b) });
+        x + y
+    }
+}
+fn main() {
+    let mut v: Vec<i64> = Vec::new();
+    let mut k = 1;
+    while({ k <= 100 }) { Vec::push(&mut v, k); k = k + 1 };
+    say(psum(Vec::as_slice(&v)))
+}
+#### expect
+5050
+#### case par-scope-disjoint-mut §23.4
+#### Tasks of a `par::scope` change disjoint parts of one vector through
+#### `&mut`; the scope returns once every task has finished.
+use std::thread::par;
+use std::slice::{split_at_mut};
+use std::vec::{Vec};
+fn add(s: &mut [i64], n: i64) { let mut i = 0usize; while({ i < s.len() }) { s[i] = s[i] + n; i = i + 1usize } }
+fn main() {
+    let mut v: Vec<i64> = Vec::new();
+    Vec::push(&mut v, 1);
+    Vec::push(&mut v, 2);
+    Vec::push(&mut v, 3);
+    Vec::push(&mut v, 4);
+    let (lo, hi) = split_at_mut(Vec::as_mut_slice(&mut v), 2usize);
+    par::scope({ s =>
+        s.spawn(move (lo) { => add(lo, 10) });
+        s.spawn(move (hi) { => add(hi, 100) })
+    });
+    say(v[0] + v[1] + v[2] + v[3])
+}
+#### expect
+230
+#### case par-scope-same-mut-refused §23.4
+#### Two tasks of a `par::scope` cannot both be given one `&mut`.
+use std::thread::par;
+use std::vec::{Vec};
+fn main() {
+    let mut v: Vec<i64> = Vec::new();
+    let r = &mut v;
+    par::scope({ s =>
+        s.spawn(move (r) { => Vec::push(r, 1) });
+        s.spawn(move (r) { => Vec::push(r, 2) })
+    });
+    say(Vec::len(&v))
+}
+#### refuse 8
+#### case threadsafe-derived §23.5
+#### Structs, enums, tuples, `String`, `Vec`, `Box` and references of
+#### `ThreadSafe` types are `ThreadSafe`.
+use std::vec::{Vec};
+use std::boxed::{Box};
+fn needs<T>(x: T) -> i64 where T: ThreadSafe { 1 }
+struct S { a: i64, s: String, v: Vec<i64>, b: Box<u8>, t: (Bool, char), e: Option<String> }
+enum E { One(S), Two([i64; 2]) }
+fn main() {
+    let x = S { a: 1, s: String::from("s"), v: Vec::new(), b: Box::new(2u8), t: (true, 'c'), e: None };
+    let r = needs(&x);
+    let e = E::Two([1, 2]);
+    say(r + needs(&e) + needs(x) + needs(e))
+}
+#### expect
+4
+#### case threadsafe-raw-pointer-refused §23.5
+#### A raw pointer is never `ThreadSafe`, nor what holds one.
+fn needs<T>(x: T) -> i64 where T: ThreadSafe { 1 }
+struct P { n: i64, p: *mut i64 }
+fn check(p: P) -> i64 { needs(p) }
+fn main() { say(1) }
+#### refuse 3
+#### case threadsafe-unsafe-cell-refused §23.5
+#### `UnsafeCell` is never `ThreadSafe`, nor what holds one, however deep.
+fn needs<T>(x: T) -> i64 where T: ThreadSafe { 1 }
+struct Inner { c: UnsafeCell<i64> }
+struct Outer { n: i64, inner: Inner }
+fn check(o: &Outer) -> i64 { needs(o) }
+fn main() { say(1) }
+#### refuse 4
+#### case threadsafe-unsafe-impl §23.5
+#### `unsafe impl ThreadSafe` opts a type in.
+fn needs<T>(x: T) -> i64 where T: ThreadSafe { 1 }
+struct P { n: i64, p: *mut i64 }
+unsafe impl ThreadSafe for P {}
+fn check(p: P) -> i64 { needs(p) }
+fn main() { say(1) }
+#### expect
+1
+#### case threadsafe-impl-needs-unsafe §23.5
+#### `ThreadSafe` is an `unsafe trait`: an implementation says `unsafe impl`.
+struct P { n: i64, p: *mut i64 }
+impl ThreadSafe for P {}
+fn main() { say(1) }
+#### refuse 2
+#### case threadsafe-param-needs-bound §23.5
+#### A type parameter is `ThreadSafe` only through a written bound.
+fn needs<T>(x: T) -> i64 where T: ThreadSafe { 1 }
+fn pass<T>(x: T) -> i64 { needs(x) }
+fn main() { say(1) }
+#### refuse 2
+#### case threadsafe-resumption-refused §23.5
+#### A resumption is never `ThreadSafe`.
+fn needs<T>(x: T) -> i64 where T: ThreadSafe { 1 }
+effect Ask { ask() -> i64 }
+fn main() {
+    say(handle ask() + 1 { ask(k) => needs(k) })
+}
+#### refuse 4
+#### case spawn-os-resumption-refused §23.5
+#### A resumption cannot be given to another thread.
+use std::thread::{spawn_os, join, JoinHandle};
+effect Ask { ask() -> i64 }
+fn main() {
+    say(handle ask() + 1 { ask(k) => let t: JoinHandle<i64> = spawn_os(fn() -> i64 { k(1) }); join(t) })
+}
+#### refuse 4
+#### case threadsafe-closure-let-mut-refused §23.5
+#### A callable that reads a `let mut` variable it does not own is not
+#### `ThreadSafe`: it would read the live variable from another thread.
+use std::thread::par;
+fn main() {
+    let mut n = 1;
+    n = n + 1;
+    let (a, b) = par::join(fn() -> i64 { n }, fn() -> i64 { 2 });
+    say(a + b)
+}
+#### refuse 5
+#### case threadsafe-closure-move-accepted §23.5
+#### `move (n)` moves the variable in: the callable owns it and is
+#### `ThreadSafe`.
+use std::thread::par;
+fn main() {
+    let mut n = 1;
+    n = n + 1;
+    let (a, b) = par::join(move (n) { => n * 10 }, fn() -> i64 { 2 });
+    say(a + b)
+}
+#### expect
+22
+#### case threadsafe-closure-mut-ref-refused §23.5
+#### A callable that changes a place through a captured `&mut` it does not
+#### own holds no unique loan (Q3) and is not `ThreadSafe`.
+use std::thread::par;
+use std::vec::{Vec};
+fn main() {
+    let mut v: Vec<i64> = Vec::new();
+    let r = &mut v;
+    let (a, b) = par::join(fn() -> i64 { Vec::push(r, 1); 1 }, fn() -> i64 { 2 });
+    say(a + b)
+}
+#### refuse 6
+#### case threadsafe-closure-pointer-refused §23.5
+#### A callable that captures a raw pointer is not `ThreadSafe`.
+use std::thread::par;
+fn go(p: *mut i64) -> i64 {
+    let (a, b) = par::join(fn() -> i64 { discard(p); 1 }, fn() -> i64 { 2 });
+    a + b
+}
+fn main() { say(1) }
+#### refuse 3
+#### case spawn-row-console-refused §23.8
+#### The outward row of a spawned callable is `{}`: a body that writes
+#### without handling `Console` itself is refused.
+use std::thread::{spawn_os, join, JoinHandle};
+fn main() {
+    let t: JoinHandle<i64> = spawn_os(fn() -> i64 { say(1); 1 });
+    say(join(t))
+}
+#### refuse 3
+#### case spawn-console-inside §23.8
+#### A spawned body writes by handling `Console` inside
+#### (`std::host::console`), answered on its own thread.
+use std::thread::{spawn_os, join, JoinHandle};
+fn main() {
+    let t: JoinHandle<i64> = spawn_os(fn() -> i64 { std::host::console(fn() { say(1) }); 2 });
+    say(join(t))
+}
+#### expect
+1
+2
+#### case spawn-handler-not-shared §23.8
+#### A handler of the spawner does not serve a thread it spawns: an effect
+#### the body does not handle makes its row other than `{}`.
+use std::thread::{spawn_os, join, JoinHandle};
+effect Ask { ask() -> i64 }
+fn main() {
+    say(handle join(spawn_os(fn() -> i64 { ask() })) { ask() => 1 })
+}
+#### refuse 4
+#### case spawn-handled-inside §23.8
+#### A task handles inside what it performs.
+use std::thread::{spawn_os, join, JoinHandle};
+effect Ask { ask() -> i64 }
+fn main() {
+    let t: JoinHandle<i64> = spawn_os(fn() -> i64 { handle ask() + 1 { ask(k) => k(41) } });
+    say(join(t))
+}
+#### expect
+42
+#### case par-join-label-exit-refused §23.8
+#### Spawned and joined callables are `Returns`: no label exit crosses
+#### threads.
+use std::thread::par;
+fn main() {
+    let v = @out: i64 {
+        let (a, b) = par::join(fn() -> i64 { @out(1); 2 }, fn() -> i64 { 3 });
+        a + b
+    };
+    say(v)
+}
+#### refuse 4
+#### case arc-across-threads §23.6
+#### An `Arc` clone moved into each thread shares one value; the count
+#### falls back when the threads end.
+use std::thread::{spawn_os, join, JoinHandle, Arc};
+use std::vec::{Vec};
+fn main() {
+    let mut v: Vec<i64> = Vec::new();
+    Vec::push(&mut v, 3);
+    Vec::push(&mut v, 4);
+    let a = Arc::new(v);
+    let a1 = clone(&a);
+    let a2 = clone(&a);
+    say(Arc::strong_count(&a));
+    let t1: JoinHandle<i64> = spawn_os(fn() -> i64 { let w = deref(&a1); w[0] });
+    let t2: JoinHandle<i64> = spawn_os(fn() -> i64 { let w = deref(&a2); w[1] });
+    say(join(t1) + join(t2));
+    say(Arc::strong_count(&a))
+}
+#### expect
+3
+7
+1
+#### case arc-not-copied-refused §23.6
+#### `Arc<T>` is `Use<[0, 1]>`: a second reference is made by `clone`, never
+#### by copying.
+use std::thread::{Arc};
+fn main() {
+    let a = Arc::new(String::from("x"));
+    let b = a;
+    say(String::len(deref(&a)))
+}
+#### refuse 5
+#### case arc-linear-refused §23.6
+#### `Arc<T>` asks `T: Use<[0, 1]>`: an exact-linear value is never shared
+#### by reference count.
+use std::thread::{Arc};
+struct L { n: i64 }
+impl Use<[1, 1]> for L {}
+fn main() {
+    let a = Arc::new(L { n: 1 });
+    say(1)
+}
+#### refuse 5
+#### case mutex-guard-counter §23.6
+#### Four threads add under one `Mutex` through its guard: every addition is
+#### seen once, whatever the order.
+use std::thread::{spawn_os, join, JoinHandle, Arc, Mutex};
+fn worker(m: Arc<Mutex<i64>>) -> JoinHandle<i64> {
+    spawn_os(fn() -> i64 {
+        let mut i = 0;
+        while({ i < 1000 }) {
+            let mut g = Mutex::lock(deref(&m));
+            let r = deref_mut(&mut g);
+            *r = *r + 1;
+            i = i + 1
+        };
+        1
+    })
+}
+fn main() {
+    let m = Arc::new(Mutex::new(0));
+    let a = worker(clone(&m));
+    let b = worker(clone(&m));
+    let c = worker(clone(&m));
+    let d = worker(clone(&m));
+    say(join(a) + join(b) + join(c) + join(d));
+    let g = Mutex::lock(deref(&m));
+    say(*deref(&g))
+}
+#### expect
+4
+4000
+#### case mutex-with-lock §23.6
+#### `with_lock` calls its callable once under the lock; `get_mut` and
+#### `into_inner` reach the value without locking.
+use std::thread::{Mutex, with_lock};
+fn main() {
+    let mut m = Mutex::new(1);
+    say(with_lock(&m, fn(v: &mut i64) -> i64 { *v = *v + 5; *v }));
+    let r = Mutex::get_mut(&mut m);
+    *r = *r * 10;
+    say(Mutex::into_inner(m))
+}
+#### expect
+6
+60
+#### case mutex-try-lock §23.6
+#### `try_lock` gives `None` while a guard is live, and a guard once it is
+#### dropped.
+use std::thread::{Mutex};
+fn main() {
+    let m = Mutex::new(7);
+    {
+        let g = Mutex::lock(&m);
+        say(match(Mutex::try_lock(&m)) { Some(h) => 1, None => 0 });
+        say(*deref(&g))
+    };
+    say(match(Mutex::try_lock(&m)) { Some(h) => *deref(&h), None => 0 })
+}
+#### expect
+0
+7
+7
+#### case mutex-guard-not-threadsafe-refused §23.6
+#### A guard is not `ThreadSafe`: it is unlocked on the thread that locked.
+use std::thread::{Mutex, par};
+fn main() {
+    let m = Mutex::new(1);
+    let g = Mutex::lock(&m);
+    let (a, b) = par::join(move (g) { => *deref(&g) }, fn() -> i64 { 2 });
+    say(a + b)
+}
+#### refuse 5
+#### case condvar-wait-while §23.6
+#### `Condvar::wait_while` gives back the guard once its condition no longer
+#### holds; the change made under the lock before the notification is seen.
+use std::thread::{spawn_os, join, JoinHandle, Arc, Mutex, Condvar};
+fn main() {
+    let pair = Arc::new((Mutex::new(0), Condvar::new()));
+    let p2 = clone(&pair);
+    let t: JoinHandle<i64> = spawn_os(fn() -> i64 {
+        let pr = deref(&p2);
+        let mut g = Mutex::lock(&pr.0);
+        let r = deref_mut(&mut g);
+        *r = 42;
+        Condvar::notify_one(&pr.1);
+        1
+    });
+    let pr = deref(&pair);
+    let seen = {
+        let g = Condvar::wait_while(&pr.1, Mutex::lock(&pr.0), fn(v: &mut i64) -> Bool { *v == 0 });
+        *deref(&g)
+    };
+    say(seen);
+    say(join(t))
+}
+#### expect
+42
+1
+#### case rwlock-readers-writer §23.6
+#### Two read guards of an `RwLock` at once; a write guard alone.
+use std::thread::{RwLock};
+fn main() {
+    let l = RwLock::new(5);
+    {
+        let a = RwLock::read(&l);
+        let b = RwLock::read(&l);
+        say(*deref(&a) + *deref(&b))
+    };
+    {
+        let mut w = RwLock::write(&l);
+        let r = deref_mut(&mut w);
+        *r = 6
+    };
+    say(RwLock::into_inner(l))
+}
+#### expect
+10
+6
+#### case atomic-operations §23.6
+#### `compare_exchange`, `fetch_add`, `swap`, `store`, `load` and
+#### `into_inner` of an `AtomicI64`.
+use std::thread::{AtomicI64, Ordering};
+fn main() {
+    let a = AtomicI64::new(1);
+    say(match(AtomicI64::compare_exchange(&a, 1, 5, Ordering::SeqCst, Ordering::SeqCst)) { Ok(v) => v, Err(v) => 0 - v });
+    say(match(AtomicI64::compare_exchange(&a, 1, 9, Ordering::AcqRel, Ordering::Acquire)) { Ok(v) => v, Err(v) => 0 - v });
+    say(AtomicI64::fetch_add(&a, 2, Ordering::Relaxed));
+    say(AtomicI64::swap(&a, 10, Ordering::AcqRel));
+    AtomicI64::store(&a, 0 - 1, Ordering::Release);
+    say(AtomicI64::load(&a, Ordering::Acquire));
+    say(AtomicI64::into_inner(a))
+}
+#### expect
+1
+-5
+5
+7
+-1
+-1
+#### case atomic-counter-threads §23.6
+#### Four threads `fetch_add` one shared counter: every addition is seen
+#### once, even with `Relaxed`.
+use std::thread::{spawn_os, join, JoinHandle, Arc, AtomicI64, Ordering};
+fn worker(n: Arc<AtomicI64>) -> JoinHandle<i64> {
+    spawn_os(fn() -> i64 {
+        let mut i = 0;
+        while({ i < 1000 }) { discard(AtomicI64::fetch_add(deref(&n), 1, Ordering::Relaxed)); i = i + 1 };
+        1
+    })
+}
+fn main() {
+    let n = Arc::new(AtomicI64::new(0));
+    let a = worker(clone(&n));
+    let b = worker(clone(&n));
+    let c = worker(clone(&n));
+    let d = worker(clone(&n));
+    say(join(a) + join(b) + join(c) + join(d));
+    say(AtomicI64::load(deref(&n), Ordering::SeqCst))
+}
+#### expect
+4
+4000
+#### case atomic-release-acquire §23.6
+#### A `Release` store read by an `Acquire` load orders what came before the
+#### store before what comes after the load.
+use std::thread::{spawn_os, join, yield_now, JoinHandle, Arc, AtomicI64, AtomicBool, Ordering};
+fn main() {
+    let s = Arc::new((AtomicI64::new(0), AtomicBool::new(false)));
+    let w = clone(&s);
+    let t: JoinHandle<i64> = spawn_os(fn() -> i64 {
+        let p = deref(&w);
+        AtomicI64::store(&p.0, 42, Ordering::Relaxed);
+        AtomicBool::store(&p.1, true, Ordering::Release);
+        1
+    });
+    let p = deref(&s);
+    while({ not(AtomicBool::load(&p.1, Ordering::Acquire)) }) { yield_now() };
+    say(AtomicI64::load(&p.0, Ordering::Relaxed));
+    say(join(t))
+}
+#### expect
+42
+1
+#### case atomic-load-release-fault §23.6
+#### A load given `Release` is a fault.
+use std::thread::{AtomicI64, Ordering};
+fn main() {
+    let a = AtomicI64::new(1);
+    say(1);
+    say(AtomicI64::load(&a, Ordering::Release))
+}
+#### fault
+1
+#### case channel-order §23.6
+#### Values one sender sent are received in the order it sent them; `recv`
+#### gives `None` once every sender is gone and the queue is empty.
+use std::thread::{spawn_os, join, JoinHandle, channel, send, recv};
+fn main() {
+    let (tx, rx) = channel<i64>();
+    let t: JoinHandle<i64> = spawn_os(fn() -> i64 { discard(send(&tx, 1)); discard(send(&tx, 2)); discard(send(&tx, 3)); 0 });
+    let mut sum = 0;
+    let mut i = 0;
+    while({ i < 3 }) { sum = sum * 10 + match(recv(&rx)) { Some(n) => n, None => 0 }; i = i + 1 };
+    say(sum);
+    say(join(t));
+    say(match(recv(&rx)) { Some(n) => n, None => 0 - 1 })
+}
+#### expect
+123
+0
+-1
+#### case channel-many-senders §23.6
+#### Cloned senders on several threads; the receiver gets every value.
+use std::thread::{spawn_os, join, JoinHandle, channel, send, recv, Sender};
+fn producer(tx: Sender<i64>, base: i64) -> JoinHandle<i64> {
+    spawn_os(fn() -> i64 { let mut i = 1; while({ i <= 3 }) { discard(send(&tx, base * i)); i = i + 1 }; 3 })
+}
+fn main() {
+    let (tx, rx) = channel<i64>();
+    let a = producer(clone(&tx), 1);
+    let b = producer(tx, 10);
+    let mut sum = 0;
+    let mut more = true;
+    while({ more }) { match(recv(&rx)) { Some(n) => { sum = sum + n }, None => { more = false } } };
+    say(sum);
+    say(join(a) + join(b))
+}
+#### expect
+66
+6
+#### case channel-linear-refused §23.6
+#### A channel asks `T: Use<[0, 1]>`: a queue left unread drops what it
+#### holds.
+use std::thread::{channel, Sender, Receiver};
+struct L { n: i64 }
+impl Use<[1, 1]> for L {}
+fn main() {
+    let (tx, rx) = channel<L>();
+    discard(tx);
+    discard(rx);
+    say(1)
+}
+#### refuse 5
 #### case thread-raw-memory-unsafe §23.7
-#### The only places two threads can reach outside cells are raw memory,
-#### which safe code cannot write.
+#### The only places two threads can reach outside the library's
+#### synchronised types are raw memory, which safe code cannot write.
 fn main() {
     let a = unsafe { mem_alloc(8usize, 8usize) };
     ptr_write(a, 64, 1);
     say(1)
 }
 #### refuse 3
-#### case thread-os-no-effects §23.8
-#### A thread of the system performs nothing: a handler of its spawner does
-#### not serve it.
-use std::thread::{spawn_os, join_os};
-effect Ask { ask() -> i64 }
-fn main() {
-    say(handle join_os(spawn_os(fn() -> i64 { ask() })) { ask() => 1 })
-}
-#### refuse 4
-#### case thread-os-resumption-refused §23.8
-#### A resumption cannot be given to another thread.
-use std::thread::{spawn_os, join_os};
-effect Ask { ask() -> i64 }
-fn main() {
-    say(handle ask() + 1 { ask(k) => let t = spawn_os(fn() -> i64 { k(1) }); join_os(t) })
-}
-#### refuse 4
-#### case thread-os-fault-stops §23.9
+#### case spawn-os-fault-stops §23.9
 #### A fault in a thread of the system stops the whole program.
-use std::thread::{spawn_os, join_os};
+use std::thread::{spawn_os, join, JoinHandle};
 fn main() {
     say(1);
-    let t = spawn_os(fn() -> i64 { let x: u8 = 255; let y = x + 1u8; 0 });
-    say(join_os(t))
-}
-#### fault
-1
-#### case thread-scope-deadlock §23.9
-#### Every thread of a scope waiting and none able to go on is a stop, not
-#### a hang.
-use std::thread::{scope, Scope, Threads, channel, recv};
-fn main() {
-    say(1);
-    scope(fn(s: &Scope) / {Threads} {
-        let (tx, rx) = channel<i64>();
-        let got = recv(&rx);
-        say(2)
-    })
-}
-#### fault
-1
-#### case thread-os-deadlock-join §23.9 60
-#### A thread holding a `Mutex` joins a thread that waits for it: every
-#### thread waits, and the program stops rather than hangs (allowed 60
-#### seconds: a hang is a failure).
-use std::thread::{spawn_os, join_os, Mutex, lock, share};
-fn main() {
-    say(1);
-    let m = Mutex::new(0);
-    let mm = share(&m);
-    say(lock(&m, { v => let t = spawn_os(fn() -> i64 { let c = mm; lock(&c, { w => *w }) }); join_os(t) }))
-}
-#### fault
-1
-#### case thread-mutex-relock §23.9
-#### Locking a `Mutex` inside its own `lock` on one thread is a deadlock:
-#### a stop.
-use std::thread::{Mutex, lock, share};
-fn main() {
-    say(1);
-    let m = Mutex::new(0);
-    let mm = share(&m);
-    say(lock(&m, { v => lock(&mm, { w => *w }) }))
+    let t: JoinHandle<i64> = spawn_os(fn() -> i64 { let x: u8 = 255; let y = x + 1u8; 0 });
+    say(join(t))
 }
 #### fault
 1

@@ -1,0 +1,43 @@
+// Rust's `std::f64`: the constants of mathematics as `f64`s, `consts::PI` and the
+// others (the type's own, `f64::MAX` and the rest, are the prelude's), each the
+// float nearest the number, given by its bits.
+pub mod consts {
+    // Archimedes' constant, π
+    pub const PI: f64 = f64_of(4614256656552045848);
+    // τ, 2π
+    pub const TAU: f64 = f64_of(4618760256179416344);
+    // Euler's number, e
+    pub const E: f64 = f64_of(4613303445314885481);
+    // √2
+    pub const SQRT_2: f64 = f64_of(4609047870845172685);
+    // 1/√2
+    pub const FRAC_1_SQRT_2: f64 = f64_of(4604544271217802189);
+    // ln 2
+    pub const LN_2: f64 = f64_of(4604418534313441775);
+    // ln 10
+    pub const LN_10: f64 = f64_of(4612367379483415830);
+    // log₂ e
+    pub const LOG2_E: f64 = f64_of(4609176140021203710);
+    // log₁₀ e
+    pub const LOG10_E: f64 = f64_of(4601495173785380110);
+    // log₂ 10
+    pub const LOG2_10: f64 = f64_of(4614662735865160561);
+    // log₁₀ 2
+    pub const LOG10_2: f64 = f64_of(4599094494223104511);
+    // π/2
+    pub const FRAC_PI_2: f64 = f64_of(4609753056924675352);
+    // π/3
+    pub const FRAC_PI_3: f64 = f64_of(4607394977673999206);
+    // π/4
+    pub const FRAC_PI_4: f64 = f64_of(4605249457297304856);
+    // π/6
+    pub const FRAC_PI_6: f64 = f64_of(4602891378046628710);
+    // π/8
+    pub const FRAC_PI_8: f64 = f64_of(4600745857669934360);
+    // 1/π
+    pub const FRAC_1_PI: f64 = f64_of(4599405781057128579);
+    // 2/π
+    pub const FRAC_2_PI: f64 = f64_of(4603909380684499075);
+    // 2/√π
+    pub const FRAC_2_SQRT_PI: f64 = f64_of(4607760587169110893);
+}

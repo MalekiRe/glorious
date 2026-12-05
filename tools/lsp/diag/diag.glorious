@@ -1,13 +1,14 @@
 // Diagnostics of two kinds. The syntax tree's (`front::syntax`): every
-// error its parser found, which it goes on past, made at once. And stage
-// 1's, from what it writes when it refuses a program: one line for each
-// thing wrong, `FILE: LINE:COL: message` (line and column counted in
+// error its parser found, which it goes on past, made at once. And the
+// compiler's, from what it writes when it refuses a program: one line for
+// each thing wrong, `FILE: LINE:COL: message` (line and column counted in
 // characters from 1), or `FILE: message` where it has no place, each from
-// the place to the end of the token there. Stage 1's replace the tree's
-// when they come, but for the errors of the tree after the first, which
-// stage 1 (stopping at its first) does not reach: those are kept where
-// stage 1 says the same first one. Each made a diagnostic of the protocol,
-// its range in UTF-16 positions.
+// the place to the end of the token there; stage 2's (`typed::found`) are
+// written alike. Stage 1's replace the tree's when they come, but for the
+// errors of the tree after the first, which stage 1 (stopping at its
+// first) does not reach: those are kept where stage 1 says the same first
+// one. Each made a diagnostic of the protocol, its range in UTF-16
+// positions.
 
 use std::vec::{Vec};
 use std::json::{Json};
@@ -149,8 +150,8 @@ fn said_end(s: &Source, at: usize) -> usize {
     }
 }
 
-// A message with the names the compiler gives nested functions,
-// `inner%1000007`, as written: `inner`.
+// A message with the names the compilers give nested functions,
+// `inner%1000007` (stage 1's), `inner%?` (stage 2's), as written: `inner`.
 fn shown(message: &str) -> String {
     let mut out = String::with_capacity(message.len());
     let mut i = 0;
@@ -158,7 +159,9 @@ fn shown(message: &str) -> String {
     while({ i < message.len() }) {
         if(int(message.byte(i)) == 37) {
             let mut j = i + 1;
-            while({ j < message.len() and { int(message.byte(j)) >= 48 } and { int(message.byte(j)) <= 57 } }) { j = j + 1 };
+            if(j < message.len() and { int(message.byte(j)) == 63 }) { j = j + 1 } else {
+                while({ j < message.len() and { int(message.byte(j)) >= 48 } and { int(message.byte(j)) <= 57 } }) { j = j + 1 }
+            };
             if(j > i + 1 and { j < message.len() } and { int(message.byte(j)) == 96 }) {
                 out.push_str(message.slice(kept, i));
                 kept = j

@@ -20,43 +20,51 @@ pub trait Generator {
     type Yield;
     type Resume;
     type Return;
-    type Effects: EffectRow;
+    type Effects: EffectRow = {};
     fn resume(Self, Self::Resume)
         -> GeneratorStep<Self::Yield, Self::Return, Self> / { | Self::Effects };
 }
 
-// A computation that yields, stopped where it last did.
-pub struct Coroutine<Y, R, T>(fn(R) -> GeneratorStep<Y, T, Coroutine<Y, R, T>>)
+// A computation that yields, stopped where it last did, and what else it
+// performs (`e`), which resuming it performs.
+pub struct Coroutine<Y, R, T, e: EffectRow>(fn(R) -> GeneratorStep<Y, T, Coroutine<Y, R, T, e>> / {| e})
 // (It holds a resumption, run once: as Rust's `Box<dyn FnOnce(R)>`.)
-impl Use<[0, 1]> for Coroutine<Y, R, T> {}
+impl Use<[0, 1]> for Coroutine<Y, R, T, e> {}
 
-impl<Y, R, T> Generator for Coroutine<Y, R, T> where T: Use<[1, 1]> {
+impl<Y, R, T, e: EffectRow> Generator for Coroutine<Y, R, T, e> where T: Use<[1, 1]> {
     type Yield = Y;
     type Resume = R;
     type Return = T;
-    type Effects = {};
-    fn resume(g: Coroutine<Y, R, T>, input: R) -> GeneratorStep<Y, T, Coroutine<Y, R, T>> { match(g) { Coroutine(k) => k(input) } }
+    type Effects = {| e};
+    fn resume(g: Coroutine<Y, R, T, e>, input: R) -> GeneratorStep<Y, T, Coroutine<Y, R, T, e>> / {| e} { match(g) { Coroutine(k) => k(input) } }
 }
 
 // A computation as a generator that has not started. What it is first
-// resumed with starts it and is otherwise not looked at.
-pub fn generator<Y, R, T>(body: fn() -> T / {Yield<Y, R>}) -> Coroutine<Y, R, T> where Y: Use<[1, 1]>, T: Use<[1, 1]> {
+// resumed with starts it and is otherwise not looked at. The computation
+// borrows nothing and uses no mutable variable of its caller's (`F:
+// 'static`): a `Coroutine`'s type says nothing of what it holds, and it
+// can be kept and resumed after any block has ended. What it uses it is
+// given (`let m = mine;` before it, or in it), and it runs once.
+pub fn generator<Y, R, T, e: EffectRow, F>(body: F) -> Coroutine<Y, R, T, e> where F: Fn<(), Output = T, Effects = {Yield<Y, R> | e}>, F: 'static, F: Use<[0, 1]>, Y: Use<[1, 1]>, T: Use<[1, 1]> {
     Coroutine({ (first) => handle body() {
         done => Complete(done),
         yield(value, k) => Yielded { value: value, rest: Coroutine(k) }
     } })
 }
 
-// A generator given up: the computation is left where it stopped, and its
-// cleanups run. One that is merely let go is forgotten where it stopped.
-pub fn close_generator<Y, R, T>(g: Coroutine<Y, R, T>) where Y: Use<[1, 1]>, R: Use<[1, 1]>, T: Use<[1, 1]> { match(g) { Coroutine(k) => cancel(k) } }
+// A generator given up here, where what it performs (`e`) is handled: the
+// computation is left where it stopped, and its cleanups run. One that is
+// let go is given up the same way where it is let go, which is allowed only
+// where `e` performs nothing that may not come back.
+pub fn close_generator<Y, R, T, e: EffectRow>(g: Coroutine<Y, R, T, e>) / {| e} where Y: Use<[1, 1]>, R: Use<[1, 1]>, T: Use<[1, 1]> { match(g) { Coroutine(k) => cancel(k) } }
 
 // A generator that is resumed with nothing, as something to iterate.
 pub struct Generated<G, Y> { state: Option<G>, of: fn() -> Option<Y> }
 
 impl<G, Y> Iterator for Generated<G, Y> where G: Generator<Yield = Y, Resume = ()> {
     type Item = Y;
-    fn next(it: &mut Generated<G, Y>) -> Option<Y> {
+    type Effects = <G as Generator>::Effects;
+    fn next(it: &mut Generated<G, Y>) -> Option<Y> / {| <G as Generator>::Effects} {
         match(replace(&mut it.state, None)) {
             Some(g) => match(resume(g, ())) {
                 Yielded { value, rest } => it.state = Some(rest); Some(value),

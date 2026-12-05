@@ -1,1 +1,1 @@
-error: 1:75: `tail` cannot be used here: it is in a callable given to a function, and a `defer` around that call runs after the call returns
+1:104: `tail` cannot be used here: it is in a callable given to a function, and a `defer` around that call runs after the call returns

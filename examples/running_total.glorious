@@ -12,7 +12,7 @@ fn main() -> i64 {
     total
 }
 
-fn running(total: i64) -> i64 {
+fn running(total: i64) -> i64 / Console {
     match(read()) {
         Some(n) => print(total + n); tail running(total + n),
         None => total

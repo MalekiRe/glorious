@@ -112,7 +112,11 @@ scalars.
   running their cleanups, and runs the operation's function there.
 - **The switch** saves and restores the callee-saved registers and the stack
   pointer: a few nanoseconds, the same in the interpreter and in compiled
-  code, which is what lets a resumption hold frames of both.
+  code, which is what lets a resumption hold frames of both. On Linux and
+  macOS a stack not running has where it goes on at its stack pointer, and
+  the switch jumps there: compiled code switches in place, saving only the
+  registers it holds, and the machine's return predictions stay right on
+  both stacks.
 - **Exact finite multi-shot `[n,n]`, n > 1** needs a snapshot of the
   continuation for each but the last invocation (§10.6). Core has no such
   resumptions today: a resumption "can be used once" (`Core.Tm.perform`),

@@ -96,7 +96,7 @@ fn main() {
 #### case label-cleanup §11
 #### A label transfer runs the required cleanup.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn main() {
     let r = @out: i64 { let a = N(1); let b = N(2); @out(3) };
     say(r)

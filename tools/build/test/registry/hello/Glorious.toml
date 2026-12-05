@@ -1,0 +1,7 @@
+# A program needing a package from the registry.
+[package]
+name = "hello"
+version = "0.1.0"
+
+[dependencies]
+greeting = "0.1"

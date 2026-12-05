@@ -1,15 +1,21 @@
 #!/bin/sh
 # Run every test program on the VM, and built ahead of time (`--bundle`),
 # and say which differ. (Native code is checked by `check-native.sh`; the
-# machines against each other and Core by `glorious selftest`.) Run from the repository's root after `lake build
-# glorious` and `cargo build --release` in `vm`.
+# machines against each other and Core by `glorious selftest`.) Run from the
+# repository's root after `lake build glorious` and `cargo build --release`
+# in `vm`. `CASES=DIR`: the test programs a `glorious cases DIR` wrote
+# before, not written again.
 set -eu
 root=$(pwd)
 glorious="$root/.lake/build/bin/glorious"
 vm="$root/vm/target/release/glorious-vm"
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-"$glorious" cases "$dir" > /dev/null
+if [ -n "${CASES:-}" ]; then
+    for f in "$(cd "$CASES" && pwd)"/*; do ln -s "$f" "$dir/"; done
+else
+    "$glorious" cases "$dir" > /dev/null
+fi
 # A program that agreed on every engine is not run again while its bytecode,
 # its input, the VM and the compiler are what they were: each is remembered
 # by a hash of all of them. `GLORIOUS_BACKENDS_CACHE=` (empty) runs everything.

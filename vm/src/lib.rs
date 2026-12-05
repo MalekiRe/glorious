@@ -238,6 +238,11 @@ enum MemOp {
     SwapL(Rc<Lay>),
     TagL(Rc<Lay>),
     FocusL(Rc<Lay>),
+    /// An atomic access of what a raw pointer points to, a fence, a
+    /// futex's wait and wake (`Glorious.MemOp.atomic`): here, only of a
+    /// value laid out so (`AtomicL`).
+    Atomic(u64),
+    AtomicL(u64, Rc<Lay>),
 }
 
 #[derive(Clone, Debug)]
@@ -607,6 +612,11 @@ impl Reader<'_> {
                     12 => MemOp::SwapL(self.lay_at()?),
                     13 => MemOp::TagL(self.lay_at()?),
                     14 => MemOp::FocusL(self.lay_at()?),
+                    25 => MemOp::Atomic(self.nat()?),
+                    26 => {
+                        let k = self.nat()?;
+                        MemOp::AtomicL(k, self.lay_at()?)
+                    }
                     t => return Err(format!("unknown memory operation {t}")),
                 };
                 Ok(Instr::Mem(op, self.atoms()?))
@@ -2066,6 +2076,7 @@ impl Vm {
             args[0] = Value::Ref(a, None);
         }
         match (op, args.as_mut_slice()) {
+            (MemOp::AtomicL(k, l), args) => par::atomic(k, &l, args),
             (MemOp::AddressOf, [Value::Ref(a, p), Value::Int(tag)]) if steps(p).is_empty() => {
                 Ok(data(u64::try_from(*tag).map_err(|_| Stop::Wrong)?, vec![Value::Int(*a as i128)]))
             }
@@ -2580,6 +2591,61 @@ impl Vm {
                         };
                         let code = if *i >= 0 { name.chars().nth(*i as usize).map(|c| c as i128).unwrap_or(-1) } else { -1 };
                         data(0, vec![Value::Int(code), v.clone()])
+                    }
+                    // A thread of the system's, with a machine of its own
+                    // that shares the program's memory and cells: it calls
+                    // the callable once.
+                    (35, [callee, Value::Int(stack)]) => {
+                        let mut own = sibling(&kin(self));
+                        let callee = callee.clone();
+                        // (What was written before it starts is seen first.)
+                        self.out.flush().expect("cannot write to standard output");
+                        let id = par::start_thread(*stack, 256 << 20, move || {
+                            let result = own.call_back(callee, Vec::new());
+                            let _ = own.out.flush();
+                            match result {
+                                Some(Value::Int(n)) => n as i64,
+                                Some(_) => 0,
+                                None => {
+                                    if std::env::var_os("GLORIOUS_RUN").is_none() {
+                                        eprintln!("the program went wrong");
+                                    }
+                                    std::process::exit(2)
+                                }
+                            }
+                        })
+                        .ok_or(Stop::Wrong)?;
+                        Value::Int(i128::from(id))
+                    }
+                    (36, [Value::Int(id)]) => {
+                        self.out.flush().expect("cannot write to standard output");
+                        Value::Int(i128::from(par::join_thread(*id).ok_or(Stop::Wrong)?))
+                    }
+                    (37, []) => Value::Int(i128::from(par::parallelism())),
+                    (38, []) => Value::Int(i128::from(par::thread_number())),
+                    (39, []) => {
+                        std::thread::yield_now();
+                        unit()
+                    }
+                    // The pool's tasks, called here in turn: a join's
+                    // first, then its second; a scope's when it is waited
+                    // for, in the order given (those they give it too).
+                    (40, [a, b]) => {
+                        let b = b.clone();
+                        self.call_back(a.clone(), Vec::new()).ok_or(Stop::Wrong)?;
+                        self.call_back(b, Vec::new()).ok_or(Stop::Wrong)?;
+                        unit()
+                    }
+                    (41, [Value::Int(scope), task]) => {
+                        par::scope_push(usize::try_from(*scope).map_err(|_| Stop::Wrong)?, task.clone());
+                        unit()
+                    }
+                    (42, [Value::Int(scope)]) => {
+                        let scope = usize::try_from(*scope).map_err(|_| Stop::Wrong)?;
+                        while let Some(task) = par::scope_pop(scope) {
+                            self.call_back(task, Vec::new()).ok_or(Stop::Wrong)?;
+                        }
+                        unit()
                     }
                     _ => return wrong(),
                 };
@@ -3336,4 +3402,5 @@ pub fn cli_main() -> ExitCode {
 }
 
 mod image;
+mod par;
 mod rt3;

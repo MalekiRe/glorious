@@ -72,14 +72,14 @@ struct Count(i64)
 struct Polls(i64)
 
 struct Guard
-impl Drop for Guard { fn drop(g: &mut Guard) { say("dropped") } }
+impl Drop for Guard { fn drop(g: &mut Guard) { run_main(fn() { say("dropped") }) } }
 
 fn add_count(q: &mut Query<(Entity, &mut Count), ()>, at: Entity, n: i64) { match(q.get_mut(at)) { Some((_, mut c)) => c.0 = c.0 + n;, None => () } }
-fn poll<S>(cx: &mut Cx<S>) where S: ecs::Holds<Polls> { discard(with(cx, fn(p: &mut Polls) { p.0 = p.0 + 1 })) }
+fn poll<S>(cx: &mut Cx<S>) / Console where S: ecs::Holds<Polls> { discard(with(cx, fn(p: &mut Polls) { p.0 = p.0 + 1 })) }
 
 struct Counter
 impl<S> Behavior<S> for Counter where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds<Polls>, S: ecs::Get<Count>, S: ecs::Hidden<(Entity, &mut Count), ()> {
-    fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Bridge<S>} {
+    fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
         poll(&mut cx);
         while({ true }) {
@@ -94,7 +94,7 @@ impl<S> Behavior<S> for Counter where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds
 // (A counter whose run holds a guard: what is dropped with it is seen.)
 struct Guarded
 impl<S> Behavior<S> for Guarded where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds<Polls>, S: ecs::Get<Count>, S: ecs::Hidden<(Entity, &mut Count), ()> {
-    fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Bridge<S>} {
+    fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
         let guard = Guard;
         poll(&mut cx);
@@ -109,7 +109,7 @@ impl<S> Behavior<S> for Guarded where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds
 
 struct Racer
 impl<S> Behavior<S> for Racer where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds<Inbox<Release>>, S: ecs::Get<Count>, S: ecs::Hidden<(Entity, &mut Count), ()> {
-    fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Bridge<S>} {
+    fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
         while({ true }) {
             let n = match(on_either<Press, Release, S>(&mut cx)) { Ok(Press(n)) => n, Err(_) => 100 };
@@ -122,7 +122,7 @@ impl<S> Behavior<S> for Racer where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds<I
 struct Waiter
 struct Signal(AtomicInt)
 impl<S> Behavior<S> for Waiter where S: ecs::Get<Count>, S: ecs::Get<Signal>, S: ecs::Hidden<(Entity, &mut Count), ()>, S: ecs::Hidden<(Entity, &Signal), ()> {
-    fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Bridge<S>} {
+    fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
         let signal = match(with(&mut cx, fn(q: &mut Query<(Entity, &Signal), ()>) -> Option<AtomicInt> {
             match(q.get_mut(me)) { Some((_, s)) => Some(std::thread::share(&s.0)), None => None }
@@ -135,7 +135,7 @@ impl<S> Behavior<S> for Waiter where S: ecs::Get<Count>, S: ecs::Get<Signal>, S:
 
 struct SelfDestruct
 impl<S> Behavior<S> for SelfDestruct where S: ecs::Holds<Inbox<Press>>, S: ecs::Get<Count>, S: ecs::Columns, S: ecs::Unlinks<S> {
-    fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Bridge<S>} {
+    fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
         discard(on<Press, S>(&mut cx));
         discard(with(&mut cx, fn(commands: &mut Commands<S>) { commands.despawn(me) }));
@@ -146,7 +146,7 @@ impl<S> Behavior<S> for SelfDestruct where S: ecs::Holds<Inbox<Press>>, S: ecs::
 
 struct PressRelease
 impl<S> Behavior<S> for PressRelease where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds<Inbox<Release>>, S: ecs::Get<Count>, S: ecs::Hidden<(Entity, &mut Count), ()> {
-    fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Bridge<S>} {
+    fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
         while({ true }) {
             let Press(n) = on<Press, S>(&mut cx);
@@ -159,7 +159,7 @@ impl<S> Behavior<S> for PressRelease where S: ecs::Holds<Inbox<Press>>, S: ecs::
 
 struct Echo
 impl<S> Behavior<S> for Echo where S: ecs::Holds<Inbox<Press>>, S: ecs::Get<Count>, S: ecs::Hidden<(Entity, &mut Count), ()> {
-    fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Bridge<S>} {
+    fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
         while({ true }) {
             let Press(n) = on<Press, S>(&mut cx);
@@ -169,7 +169,7 @@ impl<S> Behavior<S> for Echo where S: ecs::Holds<Inbox<Press>>, S: ecs::Get<Coun
     }
 }
 
-fn flag(b: Bool) { if(b) { say(1) } else { say(0) } }
+fn flag(b: Bool) / Console { if(b) { say(1) } else { say(0) } }
 fn count_of<S>(world: &World<S>, e: Entity) -> i64 where S: ecs::Get<Count> { match(world.get<Count>(e)) { Some(c) => c.0, None => 0 - 1 } }
 fn polls<S>(world: &mut World<S>) -> i64 where S: ecs::Holds<Polls> {
     match(world.resource_mut<Polls>()) { Some(p) => let n = p.0; p.0 = 0; n, None => 0 - 1 }

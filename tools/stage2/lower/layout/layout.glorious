@@ -70,6 +70,19 @@ fn make(p: &mut Program, c: &mut Cache, l: Lay) -> usize {
     }
 }
 
+// A cache that knows the layouts the program has made already, each by
+// its key (the first of a key): a layout made again is the program's.
+pub fn cache_of(p: &Program) -> Cache {
+    let mut c = new_cache();
+    let mut i = 0;
+    while({ i < p.lays.len() }) {
+        let k = lay_key(p, p.lays[i]);
+        if(not(HashMap::contains_key(&c.made, &k))) { HashMap::insert(&mut c.made, k, i); () } else { () };
+        i = i + 1
+    };
+    c
+}
+
 fn simple(p: &mut Program, c: &mut Cache, l: Lay, size: usize, align: usize) -> Laid { Laid { lay: make(p, c, l), size: size, align: align } }
 
 // A box's layout: its key one of `texts`.
@@ -316,6 +329,61 @@ pub fn reaches(t: &Types, c: &mut Cache, ty: usize) -> Bool {
     match(HashMap::get(&c.reach, &ty)) {
         Some(r) => *r,
         None => let mut seen: Vec<usize> = Vec::new(); let r = reaches_callable(t, &mut seen, ty); HashMap::insert(&mut c.reach, ty, r); r
+    }
+}
+
+// ---------------------------------------------------------------- what native code assumes
+
+// Whether nothing in a value of the type's own bytes may change while a `&`
+// to it is live (`freezeTy`): it holds no `UnsafeCell` but behind an
+// address. `seen` the declared types being looked into.
+fn freeze_ty(t: &Types, c: &mut Cache, seen: &mut Vec<usize>, ty: usize) -> Bool {
+    match(t.tys[ty]) {
+        Ty::Tuple(fs) => let mut k = 0; let mut all = true; while({ all and { k < fs.len } }) { all = freeze_ty(t, c, seen, t.lists[fs.start + k]); k = k + 1 }; all,
+        Ty::Data(name, args) =>
+            if(contains(&t.interiors, name) or { name == ANY_NAME }) { false }
+            else { if(contains(&t.pointers, name)) { true }
+            else { if(name == FIXED_NAME) { if(args.len > 0) { freeze_ty(t, c, seen, t.lists[args.start]) } else { false } }
+            else { if(contains(seen, ty) or { holds(t, c, ty) }) { true }
+            else { match(find_data(t, ty)) {
+                Some(cs) =>
+                    let depth = seen.len();
+                    Vec::push(seen, ty);
+                    let mut all = true;
+                    let mut k = 0;
+                    while({ all and { k < cs.len } }) {
+                        let (_, fs) = t.ctors[cs.start + k];
+                        let mut i = 0;
+                        while({ all and { i < fs.len } }) { all = freeze_ty(t, c, seen, t.lists[fs.start + i]); i = i + 1 };
+                        k = k + 1
+                    };
+                    Vec::truncate(seen, depth);
+                    all,
+                None => false
+            } } } } },
+        _ => true
+    }
+}
+
+fn frozen(t: &Types, c: &mut Cache, ty: usize) -> Bool { let mut seen: Vec<usize> = Vec::new(); freeze_ty(t, c, &mut seen, ty) }
+
+// What native code may assume of a parameter of type `ty` (`paramAttr`):
+// `written` how the declaration writes it, 1 `&mut`, 0 `&`, -1 not as a
+// reference.
+pub fn param_attr(t: &Types, c: &mut Cache, written: i64, ty: usize) -> String {
+    match(t.tys[ty]) {
+        Ty::Ref(inner) =>
+            if(written == 1) { String::from("noalias") }
+            else { if(written == 0 and { frozen(t, c, inner) }) { String::from("noalias readonly") } else { String::new() } },
+        Ty::Data(name, args) =>
+            if(args.len != 2) { String::new() } else {
+                let mut k = 0;
+                let mut kind = -1;
+                while({ kind < 0 and { k < t.slices.len() } }) { let (n, u) = t.slices[k]; if(n == name) { kind = if(u) { 1 } else { 0 } } else { () }; k = k + 1 };
+                if(kind == 1) { String::from("noalias") }
+                else { if(kind == 0 and { frozen(t, c, t.lists[args.start + 1]) }) { String::from("noalias readonly") } else { String::new() } }
+            },
+        _ => String::new()
     }
 }
 

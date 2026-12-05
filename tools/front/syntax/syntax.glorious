@@ -5,4 +5,4 @@ pub mod tree;
 pub mod parse;
 
 pub use tree::{Kind, Node, Diag, Tree, kind_name, kind_code, is_expr, is_type, is_pattern, line_col};
-pub use parse::{parse};
+pub use parse::{parse, parse_with, records_in};

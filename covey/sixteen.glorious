@@ -35,7 +35,7 @@ struct C14(i64)
 struct C15(i64)
 
 fn sum(q: &mut Query<(&C0, &C1, &C2, &C3, &C4, &C5, &C6, &C7, &C8, &C9, &C10, &C11, &C12, &C13, &C14, &mut C15), (With<C0>, With<C1>, With<C2>, With<C3>, With<C4>, With<C5>, With<C6>, With<C7>, With<C8>, With<C9>, With<C10>, With<C11>, With<C12>, With<C13>, With<C14>, Without<Tag>)>) { q.for_each() { c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, mut c15 => c15.0 = c0.0 + c1.0 + c2.0 + c3.0 + c4.0 + c5.0 + c6.0 + c7.0 + c8.0 + c9.0 + c10.0 + c11.0 + c12.0 + c13.0 + c14.0; } }
-fn sixteen_params(q0: &mut Query<(&C0,), ()>, q1: &mut Query<(&C1,), ()>, q2: &mut Query<(&C2,), ()>, q3: &mut Query<(&C3,), ()>, q4: &mut Query<(&C4,), ()>, q5: &mut Query<(&C5,), ()>, q6: &mut Query<(&C6,), ()>, q7: &mut Query<(&C7,), ()>, q8: &mut Query<(&C8,), ()>, q9: &mut Query<(&C9,), ()>, q10: &mut Query<(&C10,), ()>, q11: &mut Query<(&C11,), ()>, q12: &mut Query<(&C12,), ()>, q13: &mut Query<(&C13,), ()>, q14: &mut Query<(&C14,), ()>, q15: &mut Query<(&C15,), ()>) {
+fn sixteen_params(q0: &mut Query<(&C0,), ()>, q1: &mut Query<(&C1,), ()>, q2: &mut Query<(&C2,), ()>, q3: &mut Query<(&C3,), ()>, q4: &mut Query<(&C4,), ()>, q5: &mut Query<(&C5,), ()>, q6: &mut Query<(&C6,), ()>, q7: &mut Query<(&C7,), ()>, q8: &mut Query<(&C8,), ()>, q9: &mut Query<(&C9,), ()>, q10: &mut Query<(&C10,), ()>, q11: &mut Query<(&C11,), ()>, q12: &mut Query<(&C12,), ()>, q13: &mut Query<(&C13,), ()>, q14: &mut Query<(&C14,), ()>, q15: &mut Query<(&C15,), ()>) / Console {
     let mut n = 0;
     q15.for_each() { (c,) => if(c.0 == 105) { n = n + 1 } else { () }; };
     say(n)

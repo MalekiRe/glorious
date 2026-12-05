@@ -1,5 +1,7 @@
 // Values one at a time, each made when it is asked for. An `Iter<T>` is asked
 // with `next`, which gives the next value and what is left.
+// (A function it is made with borrows nothing, `F: 'static`: an `Iter`'s
+// type says nothing of what it holds.)
 
 pub struct Iter<T>(fn() -> Option<(T, Iter<T>)>)
 
@@ -13,7 +15,7 @@ pub fn range<T>(from: T, to: T) -> Iter<T> where T: Ord, T: Step, T: Use<[0, *]>
 }
 
 // `seed`, `f(seed)`, `f(f(seed))`, without end.
-pub fn iterate<T>(seed: T, f: fn(T) -> T / {}) -> Iter<T> where T: Use<[0, *]> { Iter({ Some((seed, iterate(f(seed), f))) }) }
+pub fn iterate<T, F>(seed: T, f: F) -> Iter<T> where F: Fn<(T,), Output = T, Effects = {}>, F: 'static, T: Use<[0, *]> { Iter({ Some((seed, iterate(f(seed), f))) }) }
 
 pub fn repeat<T>(x: T) -> Iter<T> where T: Use<[0, *]> { Iter({ Some((x, repeat(x))) }) }
 
@@ -21,12 +23,12 @@ pub fn repeat<T>(x: T) -> Iter<T> where T: Use<[0, *]> { Iter({ Some((x, repeat(
 pub fn of<T, U>(a: T) -> Iter<U> where T: Len, T: Index<Elem = U>, T: Use<[0, *]>, U: Use<[0, *]> { of_from(a, 0) }
 fn of_from<T, U>(a: T, i: usize) -> Iter<U> where T: Len, T: Index<Elem = U>, T: Use<[0, *]>, U: Use<[0, *]> { Iter({ if(i < len(a)) { Some((Index::index(a, i), of_from(a, i + 1))) } else { None } }) }
 
-pub fn map<T, U, F>(it: Iter<T>, f: F) -> Iter<U> where T: Use<[1, 1]>, F: Fn<(T,), Output = U, Effects = {}>, F: Returns {
+pub fn map<T, U, F>(it: Iter<T>, f: F) -> Iter<U> where T: Use<[1, 1]>, F: Fn<(T,), Output = U, Effects = {}>, F: Returns, F: 'static {
     Iter({ match(next(it)) { Some((x, rest)) => Some((f(x), map(rest, f))), None => None } })
 }
 
-pub fn filter<T, U, V, F>(it: Iter<T>, keep: F) -> Iter<T> where T: Use<[0, *]>, F: Fn<(T,), Output = Result<U, V>, Effects = {}>, F: Returns { Iter({ filter_next(it, keep) }) }
-fn filter_next<T, U, V, F>(it: Iter<T>, keep: F) -> Option<(T, Iter<T>)> where T: Use<[0, *]>, F: Fn<(T,), Output = Result<U, V>, Effects = {}>, F: Returns {
+pub fn filter<T, U, V, F>(it: Iter<T>, keep: F) -> Iter<T> where T: Use<[0, *]>, F: Fn<(T,), Output = Result<U, V>, Effects = {}>, F: Returns, F: 'static { Iter({ filter_next(it, keep) }) }
+fn filter_next<T, U, V, F>(it: Iter<T>, keep: F) -> Option<(T, Iter<T>)> where T: Use<[0, *]>, F: Fn<(T,), Output = Result<U, V>, Effects = {}>, F: Returns, F: 'static {
     match(next(it)) {
         Some((x, rest)) => if(keep(x)) { Some((x, filter(rest, keep))) } else { tail filter_next(rest, keep) },
         None => None
@@ -42,7 +44,7 @@ pub fn skip<T>(it: Iter<T>, n: usize) -> Iter<T> {
 }
 
 // The values while `keep` says yes.
-pub fn take_while<T, U, V>(it: Iter<T>, keep: fn(T) -> Result<U, V> / {}) -> Iter<T> where T: Use<[0, *]> {
+pub fn take_while<T, U, V, F>(it: Iter<T>, keep: F) -> Iter<T> where F: Fn<(T,), Output = Result<U, V>, Effects = {}>, F: 'static, T: Use<[0, *]> {
     Iter({ match(next(it)) {
         Some((x, rest)) => if(keep(x)) { Some((x, take_while(rest, keep))) } else { discard(rest); None },
         None => None

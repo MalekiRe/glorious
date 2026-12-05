@@ -12,7 +12,7 @@ use std::host::{IoError};
 pub enum RandomError { Exhausted, InvalidRange, Unsupported, Host(IoError) }
 
 pub trait RandomSource {
-    type Effects: EffectRow;
+    type Effects: EffectRow = {};
     // So many bytes, all of them, or why not.
     fn fill(&mut Self, usize) -> Result<Vec<u8>, RandomError> / { | Self::Effects };
 }
@@ -88,7 +88,6 @@ fn seeded_bytes(rng: &mut SeededRng, count: usize, out: &mut Vec<u8>) {
 }
 
 impl RandomSource for SeededRng {
-    type Effects = {};
     fn fill(source: &mut SeededRng, count: usize) -> Result<Vec<u8>, RandomError> { let mut out = Vec::new(); seeded_bytes(source, count, &mut out); Ok(out) }
 }
 

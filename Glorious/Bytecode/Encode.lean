@@ -124,6 +124,8 @@ def memOp (ix : Lay → Nat) : MemOp → Bytes
   | .swapL l => 12 :: nat (ix l)
   | .tagL l => 13 :: nat (ix l)
   | .focusL l => 14 :: nat (ix l)
+  | .atomic k => 25 :: nat k
+  | .atomicL k l => 26 :: nat k ++ nat (ix l)
 
 def instr (ix : Lay → Nat) : Instr → Bytes
   | .op r => 0 :: rhs r
@@ -177,7 +179,7 @@ def layTable (p : Program) : Array Lay × Std.HashMap Lay Nat := Id.run do
     for i in c do
       let l? := match i with
         | .mem (.loadL l) _ | .mem (.storeL l) _ | .mem (.swapL l) _
-        | .mem (.tagL l) _ | .mem (.focusL l) _ => some l
+        | .mem (.tagL l) _ | .mem (.focusL l) _ | .mem (.atomicL _ l) _ => some l
         | .cellL l _ _ | .cellTailL l _ _ => some l.lay
         | _ => none
       if let some l := l? then

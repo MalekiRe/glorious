@@ -1,0 +1,6 @@
+use std::host::{run_host, println, exit};
+use front::lex::{words};
+
+fn main() {
+    run_host({ println((String::from("check ") + words("one two").to_string().as_str()).as_str()); exit(0i32) })
+}

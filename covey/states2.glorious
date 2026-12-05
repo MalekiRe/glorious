@@ -91,28 +91,28 @@ struct Difficulty
 struct Hard
 impl State for Hard { type Group = Difficulty; }
 
-fn flag(b: Bool) { if(b) { say(1) } else { say(0) } }
+fn flag(b: Bool) / Console { if(b) { say(1) } else { say(0) } }
 
-fn enter_menu(e: &OnEnter<Menu>) { say("enter menu") }
-fn exit_menu(e: &OnExit<Menu>) { say("exit menu") }
-fn enter_playing(e: &OnEnter<Playing>, playing: &Playing) { say(String::from("enter playing ") + playing.level.to_string().as_str()) }
+fn enter_menu(e: &OnEnter<Menu>) / Console { say("enter menu") }
+fn exit_menu(e: &OnExit<Menu>) / Console { say("exit menu") }
+fn enter_playing(e: &OnEnter<Playing>, playing: &Playing) / Console { say(String::from("enter playing ") + playing.level.to_string().as_str()) }
 // (The state can still be read while it is left.)
-fn exit_playing(e: &OnExit<Playing>, playing: &Playing) { say(String::from("exit playing ") + playing.level.to_string().as_str()) }
-fn menu_to_playing(e: &OnTransition<Menu, Playing>) { say("menu -> playing") }
-fn playing_to_playing(e: &OnTransition<Playing, Playing>) { say("playing -> playing") }
-fn enter_running(e: &OnEnter<Running>) { say("enter running") }
-fn exit_running(e: &OnExit<Running>) { say("exit running") }
-fn enter_paused(e: &OnEnter<Paused>) { say("enter paused") }
-fn exit_paused(e: &OnExit<Paused>) { say("exit paused") }
-fn enter_hard(e: &OnEnter<Hard>) { say("enter hard") }
-fn exit_hard(e: &OnExit<Hard>) { say("exit hard") }
+fn exit_playing(e: &OnExit<Playing>, playing: &Playing) / Console { say(String::from("exit playing ") + playing.level.to_string().as_str()) }
+fn menu_to_playing(e: &OnTransition<Menu, Playing>) / Console { say("menu -> playing") }
+fn playing_to_playing(e: &OnTransition<Playing, Playing>) / Console { say("playing -> playing") }
+fn enter_running(e: &OnEnter<Running>) / Console { say("enter running") }
+fn exit_running(e: &OnExit<Running>) / Console { say("exit running") }
+fn enter_paused(e: &OnEnter<Paused>) / Console { say("enter paused") }
+fn exit_paused(e: &OnExit<Paused>) / Console { say("exit paused") }
+fn enter_hard(e: &OnEnter<Hard>) / Console { say("enter hard") }
+fn exit_hard(e: &OnExit<Hard>) / Console { say("exit hard") }
 fn hard_of(playing: &Playing) -> Option<Hard> { if(playing.level >= 3) { Some(Hard) } else { None } }
 
 fn queue_log<S>(e: &OnEnter<Playing>, commands: &mut Commands<S>) { commands.queue(fn(world: &mut World<S>) { say("queued") }) }
 fn redirect<S>(e: &OnEnter<Running>, commands: &mut Commands<S>) where S: ecs::Holds<Next<Menu>> { commands.set_state(Menu) }
 
 fn start<S>(commands: &mut Commands<S>, menu: &Menu) where S: ecs::Holds<Next<Playing>> { commands.set_state(Playing { level: 1 }) }
-fn playing_log() { say("playing") }
+fn playing_log() / Console { say("playing") }
 fn step<S>(commands: &mut Commands<S>, playing: &Playing) where S: ecs::Holds<Next<Playing>>, S: ecs::Holds<Clear<Game>> {
     if(playing.level == 2) { commands.clear_state<Game>() } else { commands.set_state(Playing { level: 2 }) }
 }

@@ -943,6 +943,7 @@ fn mem_ty(x: &mut Cx, w: &W, p: &Program, op: MemOp, args: Span) -> usize {
         MemOp::Offset => if(args.len == 2) { atom_ty(x, w, a0) } else { NO },
         MemOp::Tag => int_ty(&mut x.t), MemOp::ReadBits => int_ty(&mut x.t),
         MemOp::Alloc => scalar_ty(&mut x.t, -64i128), MemOp::Realloc => scalar_ty(&mut x.t, -64i128), MemOp::SizeOf => scalar_ty(&mut x.t, -64i128),
+        MemOp::AllocUnset => scalar_ty(&mut x.t, -64i128), MemOp::ReallocUnset => scalar_ty(&mut x.t, -64i128), MemOp::Differ => scalar_ty(&mut x.t, -64i128),
         MemOp::AlignOf => scalar_ty(&mut x.t, -64i128), MemOp::StaticAt => scalar_ty(&mut x.t, -64i128),
         MemOp::Focus =>
             let r = atom_ty(x, w, a0);
@@ -1090,6 +1091,7 @@ fn rhs_ty(x: &mut Cx, w: &W, p: &Program, binds: &Vec<Bind>, said_te: usize, r: 
                     };
                     if(found != NO) { found } else { int_ty(&mut x.t) },
                 Prim::Conv(_, _) => if(said_te == NO) { NO } else { ty_of(x, binds, said_te) },
+                Prim::FloatAs(_, _, _) => if(said_te == NO) { NO } else { ty_of(x, binds, said_te) },
                 Prim::Fixed(op) =>
                     if(op == 0) {
                         if(args.len == 2) {
@@ -1364,8 +1366,16 @@ fn use_of(x: &mut Cx, p: &Program, depth: usize, f: usize, c: usize, w: &mut W, 
         Tm::Tail(hh, a) => match(atoms_ty(x, w, p, a)) { Some(v) => Vec::push(&mut used, (hh, true, v)), None => Vec::push(&mut used, (hh, false, Vec::new())) },
         Tm::Handle(_, _, _, t, _) => Vec::push(&mut used, (t, true, Vec::new())),
         Tm::HandleTail(_, _, _, t) => Vec::push(&mut used, (t, true, Vec::new())),
-        Tm::Label(t, _) => let l = label_params(x, p, depth, f, c, w, t); Vec::push(&mut used, l),
-        Tm::LabelTail(t) => let l = label_params(x, p, depth, f, c, w, t); Vec::push(&mut used, l),
+        Tm::Label(t, _) => let l = label_params(x, p, depth, f, c, w, t, false); Vec::push(&mut used, l),
+        Tm::LabelTail(t) => let l = label_params(x, p, depth, f, c, w, t, true); Vec::push(&mut used, l),
+        // (A function given to C, `c_callback`, that nothing else said the
+        // type of: an `extern "C" fn`'s entry: what it is given as it says.)
+        Tm::Host(5, args, _) =>
+            if(args.len > 0) {
+                let t = p.atoms[args.start];
+                let ps = match(callee(w, t)) { Some((_, g, _)) => written_params(x, g), None => None };
+                match(ps) { Some(v) => Vec::push(&mut used, (t, true, v)), None => Vec::push(&mut used, (t, false, Vec::new())) }
+            } else { () },
         _ => ()
     };
     let mut u = 0;
@@ -1443,9 +1453,33 @@ fn written_ret(x: &mut Cx, g: usize, params: &Vec<usize>) -> usize {
     }
 }
 
+// What a function of no type parameters is given as its declaration writes
+// it, where it writes each (`c_callback`'s, `rootUses`').
+fn written_params(x: &mut Cx, g: usize) -> Option<Vec<usize>> {
+    match(HashMap::get(&x.e.fns, &g)) {
+        Some(d) =>
+            let decl = *d;
+            if(decl.tparams.len != 0) { None } else {
+                let none: Vec<Bind> = Vec::new();
+                let mut out = Vec::new();
+                let mut ok = true;
+                let mut k = 0;
+                while({ ok and { k < decl.annots.len } }) {
+                    let a = x.e.te_opts[decl.annots.start + k];
+                    let t = if(a == NO) { NO } else { ty_of(x, &none, a) };
+                    if(t == NO) { ok = false } else { Vec::push(&mut out, t) };
+                    k = k + 1
+                };
+                if(ok) { Some(out) } else { None }
+            },
+        None => None
+    }
+}
+
 // What a label's scope is given (`useOf`'s `label`): the label, of a
-// result as the checker says it, else as the scope's body gives it.
-fn label_params(x: &mut Cx, p: &Program, depth: usize, f: usize, c: usize, w: &W, t: Atom) -> (Atom, Bool, Vec<usize>) {
+// result as the checker says it, else as the scope's body gives it; one
+// that ends the clause, what the clause gives.
+fn label_params(x: &mut Cx, p: &Program, depth: usize, f: usize, c: usize, w: &W, t: Atom, ends: Bool) -> (Atom, Bool, Vec<usize>) {
     let n = w.g.len();
     let mut s2 = said_ty(x, w, f, c, n);
     if(s2 == NO) {
@@ -1454,6 +1488,7 @@ fn label_params(x: &mut Cx, p: &Program, depth: usize, f: usize, c: usize, w: &W
             None => ()
         }
     } else { () };
+    if(s2 == NO and { ends }) { s2 = w.ret } else { () };
     if(s2 == NO) { (t, false, Vec::new()) } else {
         let mut one = Vec::new(); Vec::push(&mut one, s2);
         let nv = never(x);
@@ -1966,6 +2001,40 @@ fn same_sig_but_eff(x: &Cx, a: Sig, b: Sig) -> Bool {
 // The signature of what destroys a closure of a function at `sig` (`dropSig`).
 fn drop_sig(x: &mut Cx, sig: Sig) -> Sig { let u = unit(x); Sig { caps: empty(), params: sig.caps, ret: u, eff: empty(), targs: empty() } }
 
+// The functions C calls at what they say they take and give
+// (`rootUses`), each the first function of its name.
+fn root_uses(x: &mut Cx) -> Vec<(usize, Sig)> {
+    let mut out: Vec<(usize, Sig)> = Vec::new();
+    let rs = x.e.roots;
+    let mut k = 0;
+    while({ k < rs.len }) {
+        let mut name = String::from("`");
+        name.push_str(x.e.strs[x.e.str_lists[rs.start + k]].as_str());
+        name.push_str("`");
+        let mut g = NO;
+        let mut i = 0;
+        while({ g == NO and { i < x.e.names.len() } }) { if(x.e.strs[x.e.names[i]].as_str() == name.as_str()) { g = i } else { () }; i = i + 1 };
+        if(g != NO) {
+            match(written_params(x, g)) {
+                Some(ps) =>
+                    let ret = match(HashMap::get(&x.e.fns, &g)) { Some(d) => d.ret, None => NO };
+                    let none: Vec<Bind> = Vec::new();
+                    // (A constant's function says nothing of what it gives:
+                    // its value's type, as the checker found it.)
+                    let said = match(HashMap::get(&x.e.self_ty, &g)) {
+                        Some(st) => match(x.e.tes[*st]) { Te::Fn(ps, rt) => if(ps.len == 0) { rt } else { NO }, _ => NO },
+                        None => NO
+                    };
+                    let r = if(ret == NO) { if(said != NO) { ty_of(x, &none, said) } else { unit(x) } } else { ty_of(x, &none, ret) };
+                    if(r != NO) { let pl = list_of(&mut x.t, &ps); Vec::push(&mut out, (g, sig_of(empty(), pl, r, empty()))) } else { () },
+                None => ()
+            }
+        } else { () };
+        k = k + 1
+    };
+    out
+}
+
 // What the type finding gives: the types, and why not.
 pub struct Finding { pub types: Types, pub error: String }
 
@@ -1985,7 +2054,12 @@ pub fn types_of(p: &Program, env: Env) -> Finding {
     note_learned(&x, &mut l, &w);
     // (Each use to go through, as a stack: the next last.)
     let mut todo: Vec<(usize, Sig)> = Vec::new();
-    let mut k = w.uses.len();
+    // (And each function C calls, at what it says it takes and gives: after
+    // `main`'s uses.)
+    let roots = root_uses(&mut x);
+    let mut k = roots.len();
+    while({ k > 0 }) { k = k - 1; Vec::push(&mut todo, roots[k]) };
+    k = w.uses.len();
     while({ k > 0 }) { k = k - 1; Vec::push(&mut todo, w.uses[k]) };
     let mut emitted: HashMap<usize, Vec<Sig>> = HashMap::new();
     // (What destroys a closure, after all: `todo ++ [(d, dropSig sig)]`.)
@@ -2076,6 +2150,34 @@ pub fn types_of(p: &Program, env: Env) -> Finding {
         let ptr = s(&x, "Ptr");
         if(ptr_mut != NO) { match(HashMap::get(&x.e.type_ids, &ptr_mut)) { Some(i) => Vec::push(&mut x.t.pointers, *i), None => () } } else { () };
         if(ptr != NO) { match(HashMap::get(&x.e.type_ids, &ptr)) { Some(i) => Vec::push(&mut x.t.pointers, *i), None => () } } else { () };
+        let cell = s(&x, "UnsafeCell");
+        if(cell != NO) { match(HashMap::get(&x.e.type_ids, &cell)) { Some(i) => Vec::push(&mut x.t.interiors, *i), None => () } } else { () };
+        let sm = s(&x, "SliceMut");
+        if(sm != NO) { match(HashMap::get(&x.e.type_ids, &sm)) { Some(i) => Vec::push(&mut x.t.slices, (*i, true)), None => () } } else { () };
+        let sr = s(&x, "SliceRef");
+        if(sr != NO) { match(HashMap::get(&x.e.type_ids, &sr)) { Some(i) => Vec::push(&mut x.t.slices, (*i, false)), None => () } } else { () };
+        // (Of each function, each parameter written as a reference, `&mut`
+        // or `&`: what native code may assume of it.)
+        k = 0;
+        while({ k < x.e.fn_keys.len() }) {
+            let f = x.e.fn_keys[k];
+            match(HashMap::get(&x.e.fns, &f)) {
+                Some(d) =>
+                    let an = d.annots;
+                    let start = x.t.ref_lists.len();
+                    let mut any = false;
+                    let mut i = 0;
+                    while({ i < an.len }) {
+                        let a = x.e.te_opts[an.start + i];
+                        let v = if(a == NO) { -1 } else { match(x.e.tes[a]) { Te::Ref(u, _, _) => any = true; if(u) { 1 } else { 0 }, _ => -1 } };
+                        Vec::push(&mut x.t.ref_lists, v);
+                        i = i + 1
+                    };
+                    if(any) { Vec::push(&mut x.t.ref_params, (f, Span { start: start, len: an.len })) } else { () },
+                None => ()
+            };
+            k = k + 1
+        };
         index(&mut x.t)
     } else { () };
     let err = clone(&x.error);

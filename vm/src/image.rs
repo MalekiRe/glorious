@@ -57,34 +57,40 @@ fn layout(out: &mut Vec<u8>, l: &Lay) {
 }
 
 fn mem_op(out: &mut Vec<u8>, op: &MemOp) {
-    let (n, l) = match op {
-        MemOp::Load => (0, None),
-        MemOp::Store => (1, None),
-        MemOp::Swap => (2, None),
-        MemOp::Tag => (3, None),
-        MemOp::Focus => (4, None),
-        MemOp::Alloc => (5, None),
-        MemOp::Free => (6, None),
-        MemOp::Realloc => (20, None),
-        MemOp::Offset => (21, None),
-        MemOp::AllocUnset => (22, None),
-        MemOp::ReallocUnset => (23, None),
-        MemOp::Differ => (24, None),
-        MemOp::ReadBits => (7, None),
-        MemOp::WriteBits => (8, None),
-        MemOp::Copy => (9, None),
-        MemOp::SizeOf => (15, None),
-        MemOp::AlignOf => (16, None),
-        MemOp::Deref => (17, None),
-        MemOp::StaticAt => (18, None),
-        MemOp::AddressOf => (19, None),
-        MemOp::LoadL(l) => (10, Some(l)),
-        MemOp::StoreL(l) => (11, Some(l)),
-        MemOp::SwapL(l) => (12, Some(l)),
-        MemOp::TagL(l) => (13, Some(l)),
-        MemOp::FocusL(l) => (14, Some(l)),
+    // (An atomic access has its kind before its layout.)
+    let (n, k, l) = match op {
+        MemOp::Load => (0, None, None),
+        MemOp::Store => (1, None, None),
+        MemOp::Swap => (2, None, None),
+        MemOp::Tag => (3, None, None),
+        MemOp::Focus => (4, None, None),
+        MemOp::Alloc => (5, None, None),
+        MemOp::Free => (6, None, None),
+        MemOp::Realloc => (20, None, None),
+        MemOp::Offset => (21, None, None),
+        MemOp::AllocUnset => (22, None, None),
+        MemOp::ReallocUnset => (23, None, None),
+        MemOp::Differ => (24, None, None),
+        MemOp::ReadBits => (7, None, None),
+        MemOp::WriteBits => (8, None, None),
+        MemOp::Copy => (9, None, None),
+        MemOp::SizeOf => (15, None, None),
+        MemOp::AlignOf => (16, None, None),
+        MemOp::Deref => (17, None, None),
+        MemOp::StaticAt => (18, None, None),
+        MemOp::AddressOf => (19, None, None),
+        MemOp::LoadL(l) => (10, None, Some(l)),
+        MemOp::StoreL(l) => (11, None, Some(l)),
+        MemOp::SwapL(l) => (12, None, Some(l)),
+        MemOp::TagL(l) => (13, None, Some(l)),
+        MemOp::FocusL(l) => (14, None, Some(l)),
+        MemOp::Atomic(k) => (25, Some(*k), None),
+        MemOp::AtomicL(k, l) => (26, Some(*k), Some(l)),
     };
     out.push(n);
+    if let Some(k) = k {
+        nat(out, k);
+    }
     if let Some(l) = l {
         layout(out, l);
     }

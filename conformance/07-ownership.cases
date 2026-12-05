@@ -225,9 +225,9 @@ fn main() {
 #### case conditional-move-drop-flag §7.4
 #### A conditional move of an affine value: cleanup only where still owned.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
-fn consume(n: N) { say(10 + n.0) }
-fn run(c: Bool) {
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
+fn consume(n: N) / Console { say(10 + n.0) }
+fn run(c: Bool) / Console {
     let a = N(1);
     if(c) { consume(a) } else { say(6) };
     say(0)
@@ -290,9 +290,9 @@ y
 #### case partial-move-cleanup-skips §7.5
 #### Cleanup skips moved-out slots.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 struct Two { a: N, b: N }
-fn take(n: N) { say(10 + n.0) }
+fn take(n: N) / Console { say(10 + n.0) }
 fn main() {
     let t = Two { a: N(1), b: N(2) };
     take(t.a);
@@ -329,7 +329,7 @@ x
 #### case drop-locals-newest-first §7.6
 #### Locals are destroyed newest owner first.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn main() {
     let a = N(1);
     let b = N(2);
@@ -344,9 +344,9 @@ fn main() {
 #### case drop-hook-then-fields-reverse §7.6
 #### The custom hook runs once, then fields in reverse declaration order.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 struct Two { a: N, b: N }
-impl Drop for Two { fn drop(t: &mut Two) { say(0) } }
+impl Drop for Two { fn drop(t: &mut Two) { std::host::console(fn() { say(0) }) } }
 fn main() {
     let t = Two { a: N(1), b: N(2) };
     say(9)
@@ -359,7 +359,7 @@ fn main() {
 #### case drop-fields-reverse §7.6
 #### Aggregate fields: reverse field order.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn main() {
     let t = (N(1), N(2), N(3));
     say(0)
@@ -372,7 +372,7 @@ fn main() {
 #### case drop-once-through-moves §7.6
 #### A value moved around is destroyed once, by its last owner.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn pass(n: N) -> N { n }
 fn main() {
     let a = pass(pass(N(4)));
@@ -384,8 +384,8 @@ fn main() {
 #### case drop-at-block-end §7.6
 #### A local of an inner function is destroyed when it returns.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
-fn inner() { let b = N(2); say(0) }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
+fn inner() / Console { let b = N(2); say(0) }
 fn main() {
     let a = N(1);
     inner();
@@ -427,7 +427,7 @@ fn main() { let l = L(1); say(peek(&l)) }
 #### case cleanup-label-exit §7.7
 #### A label exit runs cleanup.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn f() -> i64 {
     let a = N(1);
     @f(5)
@@ -439,9 +439,9 @@ fn main() { say(f()) }
 #### case cleanup-terminal-effect §7.7
 #### A terminal effect runs cleanup, newest first, before its clause.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 effect Fail { fail() -> ! }
-fn work() / {Fail} {
+fn work() / {Console, Fail} {
     let a = N(1);
     let b = N(2);
     fail();
@@ -463,7 +463,7 @@ fn main() { say(f(L(1), true)) }
 #### case cleanup-abort-none §7.7
 #### Immediate abort runs no cleanup.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn main() {
     let a = N(1);
     say(2);
@@ -474,8 +474,8 @@ fn main() {
 #### case defer-runs-on-every-exit §7.7
 #### `defer e;` runs `e` when the rest of its block is left, by any path
 #### (spec-freeze.md §5 Q1, Δ2).
-fn f(c: Bool) -> i64 {
-    defer say(1);
+fn f(c: Bool) -> i64 / Console {
+    defer std::host::console(fn() { say(1) });
     if(c) { @f(2) } else { () };
     say(0);
     3

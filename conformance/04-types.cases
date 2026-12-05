@@ -167,7 +167,7 @@ fn main() {
 #### refuse 4
 #### case record-construct-order §4.2
 #### Constructor arguments are evaluated left to right as written.
-fn mk(n: i64) -> i64 { say(n); n }
+fn mk(n: i64) -> i64 / Console { say(n); n }
 struct P { x: i64, y: i64 }
 fn main() {
     let p = P { y: mk(1), x: mk(2) };
@@ -179,7 +179,7 @@ fn main() {
 2
 #### case tuple-struct-order §4.2
 #### Tuple-struct constructor arguments, left to right.
-fn mk(n: i64) -> i64 { say(n); n }
+fn mk(n: i64) -> i64 / Console { say(n); n }
 struct T(i64, i64, i64);
 fn main() {
     let t = T(mk(1), mk(2), mk(3));
@@ -416,7 +416,7 @@ fn main() {
 #### case constant-pattern-no-eq §4.3
 #### Constant patterns do not call a user `Eq`.
 struct W(i64);
-impl Eq for W { fn ==(a: W, b: W) -> Bool { say(99); true } }
+impl Eq for W { fn ==(a: W, b: W) -> Bool { std::host::console(fn() { say(99) }); true } }
 fn main() {
     say(match(Some(W(1))) { None => 0, Some(W(n)) => n })
 }

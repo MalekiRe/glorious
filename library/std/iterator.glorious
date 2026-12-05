@@ -50,7 +50,7 @@ impl<T> Drop for ArrayIntoIter<T> {
 }
 
 // Every value, folded into one.
-pub fn fold<I: Iterator, A, e: EffectRow>(it: &mut I, acc: A, f: fn(A, I::Item) -> A / {| e}) -> A / {| e} where I: Use<[1, 1]>, A: Use<[1, 1]> {
+pub fn fold<I: Iterator, A, e: EffectRow>(it: &mut I, acc: A, f: fn(A, I::Item) -> A / {| e}) -> A / {| e, <I as Iterator>::Effects} where I: Use<[1, 1]>, A: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => tail fold(it, f(acc, x), f),
         None => acc
@@ -58,7 +58,7 @@ pub fn fold<I: Iterator, A, e: EffectRow>(it: &mut I, acc: A, f: fn(A, I::Item) 
 }
 
 // Something done with every value.
-pub fn for_each<I: Iterator, e: EffectRow>(it: &mut I, f: fn(I::Item) -> () / {| e}) / {| e} where I: Use<[1, 1]> {
+pub fn for_each<I: Iterator, e: EffectRow>(it: &mut I, f: fn(I::Item) -> () / {| e}) / {| e, <I as Iterator>::Effects} where I: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => f(x); tail for_each(it, f),
         None => ()
@@ -66,8 +66,8 @@ pub fn for_each<I: Iterator, e: EffectRow>(it: &mut I, f: fn(I::Item) -> () / {|
 }
 
 // How many values are left; they are let go.
-pub fn count<I: Iterator>(it: &mut I) -> usize where I: Use<[1, 1]> { count_from(it, 0) }
-fn count_from<I: Iterator>(it: &mut I, n: usize) -> usize where I: Use<[1, 1]> {
+pub fn count<I: Iterator>(it: &mut I) -> usize / {| <I as Iterator>::Effects} where I: Use<[1, 1]> { count_from(it, 0) }
+fn count_from<I: Iterator>(it: &mut I, n: usize) -> usize / {| <I as Iterator>::Effects} where I: Use<[1, 1]> {
     match(next(it)) {
         Some(_) => tail count_from(it, n + 1),
         None => n
@@ -78,19 +78,26 @@ fn count_from<I: Iterator>(it: &mut I, n: usize) -> usize where I: Use<[1, 1]> {
 // one it reads from, and gives a value only when asked: nothing is done
 // until something is asked for. `A` is what the inner iterator gives; the
 // implementation says so in its conditions.
+// A function one is given is kept as a value of a type parameter, `F`, whose
+// type says what it borrows, so the iterator holds that, as Rust's `Map<I,
+// F>` does. One given a reference to each value is kept in a field written
+// `for<'a> fn(&'a A) -> ..` instead (an implementation cannot yet ask a
+// callable at every lifetime of a type parameter): its function borrows
+// nothing and uses no mutable variable of its caller's (`F: 'static`).
 
 // Each value, changed by a function.
-pub struct Map<I, A, B> { inner: I, f: fn(A) -> B }
-impl<I, A, B> Iterator for Map<I, A, B> where I: Iterator<Item = A> {
+pub struct Map<I, F> { inner: I, f: F }
+impl<I, F, B> Iterator for Map<I, F> where I: Iterator, F: Fn<(I::Item,), Output = B> {
     type Item = B;
-    fn next(it: &mut Map<I, A, B>) -> Option<B> {
+    type Effects = <I as Iterator>::Effects;
+    fn next(it: &mut Map<I, F>) -> Option<B> / {| <I as Iterator>::Effects} {
         match(next(&mut it.inner)) {
             Some(x) => Some((it.f)(x)),
             None => None
         }
     }
 }
-pub fn map<I: Iterator, B>(it: I, f: fn(I::Item) -> B) -> Map<I, I::Item, B> where I: Use<[1, 1]>, B: Use<[1, 1]> {
+pub fn map<I: Iterator, B, F>(it: I, f: F) -> Map<I, F> where F: Fn<(I::Item,), Output = B>, I: Use<[1, 1]>, B: Use<[1, 1]> {
     Map { inner: it, f: f }
 }
 
@@ -98,14 +105,15 @@ pub fn map<I: Iterator, B>(it: I, f: fn(I::Item) -> B) -> Map<I, I::Item, B> whe
 pub struct Filter<I, A> { inner: I, keep: for<'a> fn(&'a A) -> Bool }
 impl<I, A> Iterator for Filter<I, A> where I: Iterator<Item = A> {
     type Item = A;
-    fn next(it: &mut Filter<I, A>) -> Option<A> {
+    type Effects = <I as Iterator>::Effects;
+    fn next(it: &mut Filter<I, A>) -> Option<A> / {| <I as Iterator>::Effects} {
         match(next(&mut it.inner)) {
             Some(x) => if((it.keep)(&x)) { Some(x) } else { discard(x); next(it) },
             None => None
         }
     }
 }
-pub fn filter<I: Iterator>(it: I, keep: for<'a> fn(&'a I::Item) -> Bool) -> Filter<I, I::Item> where I: Use<[1, 1]> {
+pub fn filter<I: Iterator, F>(it: I, keep: F) -> Filter<I, I::Item> where F: for<'a> Fn<(&'a I::Item,), Output = Bool>, F: 'static, I: Use<[1, 1]> {
     Filter { inner: it, keep: keep }
 }
 
@@ -113,7 +121,8 @@ pub fn filter<I: Iterator>(it: I, keep: for<'a> fn(&'a I::Item) -> Bool) -> Filt
 pub struct Take<I, A> { inner: I, left: usize }
 impl<I, A> Iterator for Take<I, A> where I: Iterator<Item = A> {
     type Item = A;
-    fn next(it: &mut Take<I, A>) -> Option<A> {
+    type Effects = <I as Iterator>::Effects;
+    fn next(it: &mut Take<I, A>) -> Option<A> / {| <I as Iterator>::Effects} {
         if(it.left <= 0) { None } else {
             it.left = it.left - 1;
             next(&mut it.inner)
@@ -128,7 +137,8 @@ pub fn take<I: Iterator>(it: I, n: usize) -> Take<I, I::Item> where I: Use<[1, 1
 pub struct Skip<I, A> { inner: I, left: usize }
 impl<I, A> Iterator for Skip<I, A> where I: Iterator<Item = A> {
     type Item = A;
-    fn next(it: &mut Skip<I, A>) -> Option<A> {
+    type Effects = <I as Iterator>::Effects;
+    fn next(it: &mut Skip<I, A>) -> Option<A> / {| <I as Iterator>::Effects} {
         if(it.left <= 0) { next(&mut it.inner) } else {
             it.left = it.left - 1;
             match(next(&mut it.inner)) {
@@ -146,7 +156,8 @@ pub fn skip<I: Iterator>(it: I, n: usize) -> Skip<I, I::Item> where I: Use<[1, 1
 pub struct Enumerate<I, A> { inner: I, at: usize }
 impl<I, A> Iterator for Enumerate<I, A> where I: Iterator<Item = A> {
     type Item = (usize, A);
-    fn next(it: &mut Enumerate<I, A>) -> Option<(usize, A)> {
+    type Effects = <I as Iterator>::Effects;
+    fn next(it: &mut Enumerate<I, A>) -> Option<(usize, A)> / {| <I as Iterator>::Effects} {
         match(next(&mut it.inner)) {
             Some(x) =>
                 let i = it.at;
@@ -164,7 +175,8 @@ pub fn enumerate<I: Iterator>(it: I) -> Enumerate<I, I::Item> where I: Use<[1, 1
 pub struct Zip<I, J, A, B> { left: I, right: J }
 impl<I, J, A, B> Iterator for Zip<I, J, A, B> where I: Iterator<Item = A>, J: Iterator<Item = B> {
     type Item = (A, B);
-    fn next(it: &mut Zip<I, J, A, B>) -> Option<(A, B)> {
+    type Effects = {| <I as Iterator>::Effects, <J as Iterator>::Effects};
+    fn next(it: &mut Zip<I, J, A, B>) -> Option<(A, B)> / {| <I as Iterator>::Effects, <J as Iterator>::Effects} {
         match(next(&mut it.left)) {
             Some(a) => match(next(&mut it.right)) {
                 Some(b) => Some((a, b)),
@@ -182,7 +194,8 @@ pub fn zip<I: Iterator, J: Iterator>(a: I, b: J) -> Zip<I, J, I::Item, J::Item> 
 pub struct Chain<I, J, A> { first: I, second: J }
 impl<I, J, A> Iterator for Chain<I, J, A> where I: Iterator<Item = A>, J: Iterator<Item = A> {
     type Item = A;
-    fn next(it: &mut Chain<I, J, A>) -> Option<A> {
+    type Effects = {| <I as Iterator>::Effects, <J as Iterator>::Effects};
+    fn next(it: &mut Chain<I, J, A>) -> Option<A> / {| <I as Iterator>::Effects, <J as Iterator>::Effects} {
         match(next(&mut it.first)) {
             Some(x) => Some(x),
             None => next(&mut it.second)
@@ -194,7 +207,7 @@ pub fn chain<I: Iterator, J: Iterator<Item = I::Item>>(a: I, b: J) -> Chain<I, J
 }
 
 // The first value a test passes, if one does; those before it are let go.
-pub fn find<I: Iterator, e: EffectRow>(it: &mut I, wanted: for<'a> fn(&'a I::Item) -> Bool / {| e}) -> Option<I::Item> / {| e} where I: Use<[1, 1]> {
+pub fn find<I: Iterator, e: EffectRow>(it: &mut I, wanted: for<'a> fn(&'a I::Item) -> Bool / {| e}) -> Option<I::Item> / {| e, <I as Iterator>::Effects} where I: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => if(wanted(&x)) { Some(x) } else { tail find(it, wanted) },
         None => None
@@ -203,7 +216,7 @@ pub fn find<I: Iterator, e: EffectRow>(it: &mut I, wanted: for<'a> fn(&'a I::Ite
 
 // The first thing a function makes of a value, where it makes anything; the
 // values before that are let go.
-pub fn find_map<I: Iterator, B, e: EffectRow>(it: &mut I, f: fn(I::Item) -> Option<B> / {| e}) -> Option<B> / {| e} where I: Use<[1, 1]>, B: Use<[1, 1]> {
+pub fn find_map<I: Iterator, B, e: EffectRow>(it: &mut I, f: fn(I::Item) -> Option<B> / {| e}) -> Option<B> / {| e, <I as Iterator>::Effects} where I: Use<[1, 1]>, B: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => match(f(x)) {
             Some(found) => Some(found),
@@ -214,7 +227,7 @@ pub fn find_map<I: Iterator, B, e: EffectRow>(it: &mut I, f: fn(I::Item) -> Opti
 }
 
 // The value so many further on.
-pub fn nth<I: Iterator>(it: &mut I, n: usize) -> Option<I::Item> where I: Use<[1, 1]> {
+pub fn nth<I: Iterator>(it: &mut I, n: usize) -> Option<I::Item> / {| <I as Iterator>::Effects} where I: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => if(n <= 0) { Some(x) } else { tail nth(it, n - 1) },
         None => None
@@ -222,18 +235,18 @@ pub fn nth<I: Iterator>(it: &mut I, n: usize) -> Option<I::Item> where I: Use<[1
 }
 
 // The whole numbers left, added up, and multiplied.
-pub fn sum<I: Iterator<Item = i64>>(it: &mut I) -> i64 { fold(it, 0, { (a, x) => a + x }) }
-pub fn product<I: Iterator<Item = i64>>(it: &mut I) -> i64 { fold(it, 1, { (a, x) => a * x }) }
+pub fn sum<I: Iterator<Item = i64>>(it: &mut I) -> i64 / {| <I as Iterator>::Effects} { fold(it, 0, { (a, x) => a + x }) }
+pub fn product<I: Iterator<Item = i64>>(it: &mut I) -> i64 / {| <I as Iterator>::Effects} { fold(it, 1, { (a, x) => a * x }) }
 
 // Whether some value left passes a test, and whether every one does: each
 // stops at the first that settles it.
-pub fn any<I: Iterator, e: EffectRow>(it: &mut I, test: fn(I::Item) -> Bool / {| e}) -> Bool / {| e} where I: Use<[1, 1]> {
+pub fn any<I: Iterator, e: EffectRow>(it: &mut I, test: fn(I::Item) -> Bool / {| e}) -> Bool / {| e, <I as Iterator>::Effects} where I: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => if(test(x)) { true } else { tail any(it, test) },
         None => false
     }
 }
-pub fn all<I: Iterator, e: EffectRow>(it: &mut I, test: fn(I::Item) -> Bool / {| e}) -> Bool / {| e} where I: Use<[1, 1]> {
+pub fn all<I: Iterator, e: EffectRow>(it: &mut I, test: fn(I::Item) -> Bool / {| e}) -> Bool / {| e, <I as Iterator>::Effects} where I: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => if(test(x)) { tail all(it, test) } else { false },
         None => true
@@ -241,8 +254,8 @@ pub fn all<I: Iterator, e: EffectRow>(it: &mut I, test: fn(I::Item) -> Bool / {|
 }
 
 // Where the first value left that passes a test is, counting from here.
-pub fn position<I: Iterator, e: EffectRow>(it: &mut I, test: fn(I::Item) -> Bool / {| e}) -> Option<usize> / {| e} where I: Use<[1, 1]> { position_from(it, test, 0) }
-fn position_from<I: Iterator, e: EffectRow>(it: &mut I, test: fn(I::Item) -> Bool / {| e}, at: usize) -> Option<usize> / {| e} where I: Use<[1, 1]> {
+pub fn position<I: Iterator, e: EffectRow>(it: &mut I, test: fn(I::Item) -> Bool / {| e}) -> Option<usize> / {| e, <I as Iterator>::Effects} where I: Use<[1, 1]> { position_from(it, test, 0) }
+fn position_from<I: Iterator, e: EffectRow>(it: &mut I, test: fn(I::Item) -> Bool / {| e}, at: usize) -> Option<usize> / {| e, <I as Iterator>::Effects} where I: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => if(test(x)) { Some(at) } else { tail position_from(it, test, at + 1) },
         None => None
@@ -250,8 +263,8 @@ fn position_from<I: Iterator, e: EffectRow>(it: &mut I, test: fn(I::Item) -> Boo
 }
 
 // The last value left.
-pub fn last<I: Iterator>(it: &mut I) -> Option<I::Item> where I: Use<[1, 1]> { last_after(it, None) }
-fn last_after<I: Iterator>(it: &mut I, seen: Option<I::Item>) -> Option<I::Item> where I: Use<[1, 1]> {
+pub fn last<I: Iterator>(it: &mut I) -> Option<I::Item> / {| <I as Iterator>::Effects} where I: Use<[1, 1]> { last_after(it, None) }
+fn last_after<I: Iterator>(it: &mut I, seen: Option<I::Item>) -> Option<I::Item> / {| <I as Iterator>::Effects} where I: Use<[1, 1]> {
     match(next(it)) {
         Some(x) => tail last_after(it, Some(x)),
         None => seen
@@ -259,19 +272,19 @@ fn last_after<I: Iterator>(it: &mut I, seen: Option<I::Item>) -> Option<I::Item>
 }
 
 // The least and the greatest value left, by `<`.
-pub fn min<T: Ord, I: Iterator<Item = T>>(it: &mut I) -> Option<T> where T: Use<[0, *]> {
+pub fn min<T: Ord, I: Iterator<Item = T>>(it: &mut I) -> Option<T> / {| <I as Iterator>::Effects} where T: Use<[0, *]> {
     match(next(it)) { Some(x) => Some(least_after(it, x)), None => None }
 }
-fn least_after<T: Ord, I: Iterator<Item = T>>(it: &mut I, best: T) -> T where T: Use<[0, *]> {
+fn least_after<T: Ord, I: Iterator<Item = T>>(it: &mut I, best: T) -> T / {| <I as Iterator>::Effects} where T: Use<[0, *]> {
     match(next(it)) {
         Some(x) => if(x < best) { tail least_after(it, x) } else { tail least_after(it, best) },
         None => best
     }
 }
-pub fn max<T: Ord, I: Iterator<Item = T>>(it: &mut I) -> Option<T> where T: Use<[0, *]> {
+pub fn max<T: Ord, I: Iterator<Item = T>>(it: &mut I) -> Option<T> / {| <I as Iterator>::Effects} where T: Use<[0, *]> {
     match(next(it)) { Some(x) => Some(greatest_after(it, x)), None => None }
 }
-fn greatest_after<T: Ord, I: Iterator<Item = T>>(it: &mut I, best: T) -> T where T: Use<[0, *]> {
+fn greatest_after<T: Ord, I: Iterator<Item = T>>(it: &mut I, best: T) -> T / {| <I as Iterator>::Effects} where T: Use<[0, *]> {
     match(next(it)) {
         Some(x) => if(best < x) { tail greatest_after(it, x) } else { tail greatest_after(it, best) },
         None => best
@@ -282,10 +295,11 @@ fn greatest_after<T: Ord, I: Iterator<Item = T>>(it: &mut I, best: T) -> T where
 pub struct Rev<I> { inner: I }
 impl<I> Iterator for Rev<I> where I: DoubleEndedIterator {
     type Item = I::Item;
-    fn next(it: &mut Rev<I>) -> Option<I::Item> { next_back(&mut it.inner) }
+    type Effects = <I as Iterator>::Effects;
+    fn next(it: &mut Rev<I>) -> Option<I::Item> / {| <I as Iterator>::Effects} { next_back(&mut it.inner) }
 }
 impl<I> DoubleEndedIterator for Rev<I> where I: DoubleEndedIterator {
-    fn next_back(it: &mut Rev<I>) -> Option<I::Item> { next(&mut it.inner) }
+    fn next_back(it: &mut Rev<I>) -> Option<I::Item> / {| <I as Iterator>::Effects} { next(&mut it.inner) }
 }
 pub fn rev<I: DoubleEndedIterator>(it: I) -> Rev<I> where I: Use<[1, 1]> { Rev { inner: it } }
 impl<I> Rev<I> { pub fn into_inner(it: Self) -> I { match(it) { Rev { inner } => inner } } }
@@ -295,18 +309,19 @@ impl<I> Rev<I> { pub fn into_inner(it: Self) -> I { match(it) { Rev { inner } =>
 pub struct Peekable<I, A> { inner: I, held: Option<A>, looked: Bool }
 impl<I, A> Iterator for Peekable<I, A> where I: Iterator<Item = A> {
     type Item = A;
-    fn next(it: &mut Peekable<I, A>) -> Option<A> {
+    type Effects = <I as Iterator>::Effects;
+    fn next(it: &mut Peekable<I, A>) -> Option<A> / {| <I as Iterator>::Effects} {
         if(it.looked) { it.looked = false; std::option::take(&mut it.held) } else { next(&mut it.inner) }
     }
 }
 impl<I, A> Peekable<I, A> {
     // The next value, by reference, left to be taken.
-    pub fn peek<'a>(it: &'a mut Self) -> Option<&'a A> where I: Iterator<Item = A> {
+    pub fn peek<'a>(it: &'a mut Self) -> Option<&'a A> / {| <I as Iterator>::Effects} where I: Iterator<Item = A> {
         if(it.looked) { () } else { it.held = next(&mut it.inner); it.looked = true };
         match(&it.held) { &Some(x) => Some(x), &None => None }
     }
     // The next value, taken only if a test passes.
-    pub fn next_if<e: EffectRow>(it: &mut Self, wanted: for<'a> fn(&'a A) -> Bool / {| e}) -> Option<A> / {| e} where I: Iterator<Item = A> {
+    pub fn next_if<e: EffectRow>(it: &mut Self, wanted: for<'a> fn(&'a A) -> Bool / {| e}) -> Option<A> / {| e, <I as Iterator>::Effects} where I: Iterator<Item = A> {
         let pass = match(Peekable::peek(it)) { Some(x) => wanted(x), None => false };
         if(pass) { next(it) } else { None }
     }
@@ -318,40 +333,46 @@ pub fn peekable<I: Iterator>(it: I) -> Peekable<I, I::Item> where I: Use<[1, 1]>
 pub struct Fuse<I> { inner: I, done: Bool }
 impl<I> Iterator for Fuse<I> where I: Iterator {
     type Item = I::Item;
-    fn next(it: &mut Fuse<I>) -> Option<I::Item> {
+    type Effects = <I as Iterator>::Effects;
+    fn next(it: &mut Fuse<I>) -> Option<I::Item> / {| <I as Iterator>::Effects} {
         if(it.done) { None } else { match(next(&mut it.inner)) { Some(x) => Some(x), None => it.done = true; None } }
     }
 }
 pub fn fuse<I: Iterator>(it: I) -> Fuse<I> where I: Use<[1, 1]> { Fuse { inner: it, done: false } }
 impl<I> Fuse<I> { pub fn into_inner(it: Self) -> I { match(it) { Fuse { inner, done } => inner } } }
 
-// Each value shown to a function as it goes by.
-pub struct Inspect<I, A> { inner: I, f: for<'a> fn(&'a A) -> () }
-impl<I, A> Iterator for Inspect<I, A> where I: Iterator<Item = A> {
+// Each value shown to a function as it goes by, which may perform what it
+// will (`e`): asking for the next value performs that, and what the inner
+// iterator performs.
+pub struct Inspect<I, A, e: EffectRow> { inner: I, f: for<'a> fn(&'a A) -> () / {| e} }
+impl<I, A, e: EffectRow> Iterator for Inspect<I, A, e> where I: Iterator<Item = A> {
     type Item = A;
-    fn next(it: &mut Inspect<I, A>) -> Option<A> { match(next(&mut it.inner)) { Some(x) => (it.f)(&x); Some(x), None => None } }
+    type Effects = {| e, <I as Iterator>::Effects};
+    fn next(it: &mut Inspect<I, A, e>) -> Option<A> / {| e, <I as Iterator>::Effects} { match(next(&mut it.inner)) { Some(x) => (it.f)(&x); Some(x), None => None } }
 }
-pub fn inspect<I: Iterator>(it: I, f: for<'a> fn(&'a I::Item) -> ()) -> Inspect<I, I::Item> where I: Use<[1, 1]> { Inspect { inner: it, f: f } }
+pub fn inspect<I: Iterator, e: EffectRow, F>(it: I, f: F) -> Inspect<I, I::Item, e> where F: for<'a> Fn<(&'a I::Item,), Output = (), Effects = {| e}>, F: 'static, I: Use<[1, 1]> { Inspect { inner: it, f: f } }
 
 // What a function makes of each value, where it makes anything.
-pub struct FilterMap<I, A, B> { inner: I, f: fn(A) -> Option<B> }
-impl<I, A, B> Iterator for FilterMap<I, A, B> where I: Iterator<Item = A> {
+pub struct FilterMap<I, F> { inner: I, f: F }
+impl<I, F, B> Iterator for FilterMap<I, F> where I: Iterator, F: Fn<(I::Item,), Output = Option<B>> {
     type Item = B;
-    fn next(it: &mut FilterMap<I, A, B>) -> Option<B> {
+    type Effects = <I as Iterator>::Effects;
+    fn next(it: &mut FilterMap<I, F>) -> Option<B> / {| <I as Iterator>::Effects} {
         let mut found = None;
         let mut going = true;
         while({ going }) { match(next(&mut it.inner)) { Some(x) => match((it.f)(x)) { Some(y) => found = Some(y); going = false, None => () }, None => going = false } };
         found
     }
 }
-pub fn filter_map<I: Iterator, B>(it: I, f: fn(I::Item) -> Option<B>) -> FilterMap<I, I::Item, B> where I: Use<[1, 1]> { FilterMap { inner: it, f: f } }
+pub fn filter_map<I: Iterator, B, F>(it: I, f: F) -> FilterMap<I, F> where F: Fn<(I::Item,), Output = Option<B>>, I: Use<[1, 1]> { FilterMap { inner: it, f: f } }
 
 // What a function makes of each value and a state it keeps, until it makes
 // nothing.
 pub struct Scan<I, A, S, B> { inner: I, state: S, f: for<'s> fn(&'s mut S, A) -> Option<B>, done: Bool }
 impl<I, A, S, B> Iterator for Scan<I, A, S, B> where I: Iterator<Item = A> {
     type Item = B;
-    fn next(it: &mut Scan<I, A, S, B>) -> Option<B> {
+    type Effects = <I as Iterator>::Effects;
+    fn next(it: &mut Scan<I, A, S, B>) -> Option<B> / {| <I as Iterator>::Effects} {
         if(it.done) { None } else {
             match(next(&mut it.inner)) {
                 Some(x) => match((it.f)(&mut it.state, x)) { Some(y) => Some(y), None => it.done = true; None },
@@ -360,13 +381,14 @@ impl<I, A, S, B> Iterator for Scan<I, A, S, B> where I: Iterator<Item = A> {
         }
     }
 }
-pub fn scan<I: Iterator, S, B>(it: I, state: S, f: for<'s> fn(&'s mut S, I::Item) -> Option<B>) -> Scan<I, I::Item, S, B> where I: Use<[1, 1]> { Scan { inner: it, state: state, f: f, done: false } }
+pub fn scan<I: Iterator, S, B, F>(it: I, state: S, f: F) -> Scan<I, I::Item, S, B> where F: for<'s> Fn<(&'s mut S, I::Item), Output = Option<B>>, F: 'static, I: Use<[1, 1]> { Scan { inner: it, state: state, f: f, done: false } }
 
 // The values while a test passes; the one it fails let go, and none after.
 pub struct TakeWhile<I, A> { inner: I, keep: for<'a> fn(&'a A) -> Bool, done: Bool }
 impl<I, A> Iterator for TakeWhile<I, A> where I: Iterator<Item = A> {
     type Item = A;
-    fn next(it: &mut TakeWhile<I, A>) -> Option<A> {
+    type Effects = <I as Iterator>::Effects;
+    fn next(it: &mut TakeWhile<I, A>) -> Option<A> / {| <I as Iterator>::Effects} {
         if(it.done) { None } else {
             match(next(&mut it.inner)) {
                 Some(x) => if((it.keep)(&x)) { Some(x) } else { discard(x); it.done = true; None },
@@ -375,13 +397,14 @@ impl<I, A> Iterator for TakeWhile<I, A> where I: Iterator<Item = A> {
         }
     }
 }
-pub fn take_while<I: Iterator>(it: I, keep: for<'a> fn(&'a I::Item) -> Bool) -> TakeWhile<I, I::Item> where I: Use<[1, 1]> { TakeWhile { inner: it, keep: keep, done: false } }
+pub fn take_while<I: Iterator, F>(it: I, keep: F) -> TakeWhile<I, I::Item> where F: for<'a> Fn<(&'a I::Item,), Output = Bool>, F: 'static, I: Use<[1, 1]> { TakeWhile { inner: it, keep: keep, done: false } }
 
 // The values from the first a test fails on; those before let go.
 pub struct SkipWhile<I, A> { inner: I, skip: for<'a> fn(&'a A) -> Bool, started: Bool }
 impl<I, A> Iterator for SkipWhile<I, A> where I: Iterator<Item = A> {
     type Item = A;
-    fn next(it: &mut SkipWhile<I, A>) -> Option<A> {
+    type Effects = <I as Iterator>::Effects;
+    fn next(it: &mut SkipWhile<I, A>) -> Option<A> / {| <I as Iterator>::Effects} {
         if(it.started) { next(&mut it.inner) } else {
             let mut found = None;
             let mut going = true;
@@ -391,13 +414,14 @@ impl<I, A> Iterator for SkipWhile<I, A> where I: Iterator<Item = A> {
         }
     }
 }
-pub fn skip_while<I: Iterator>(it: I, skip: for<'a> fn(&'a I::Item) -> Bool) -> SkipWhile<I, I::Item> where I: Use<[1, 1]> { SkipWhile { inner: it, skip: skip, started: false } }
+pub fn skip_while<I: Iterator, F>(it: I, skip: F) -> SkipWhile<I, I::Item> where F: for<'a> Fn<(&'a I::Item,), Output = Bool>, F: 'static, I: Use<[1, 1]> { SkipWhile { inner: it, skip: skip, started: false } }
 
 // The first value, then every `step`-th after it; those between let go.
 pub struct StepBy<I> { inner: I, step: usize, first: Bool }
 impl<I> Iterator for StepBy<I> where I: Iterator {
     type Item = I::Item;
-    fn next(it: &mut StepBy<I>) -> Option<I::Item> {
+    type Effects = <I as Iterator>::Effects;
+    fn next(it: &mut StepBy<I>) -> Option<I::Item> / {| <I as Iterator>::Effects} {
         if(it.first) { it.first = false; next(&mut it.inner) } else {
             let mut k = 1;
             let mut gone = false;
@@ -408,15 +432,16 @@ impl<I> Iterator for StepBy<I> where I: Iterator {
 }
 // (A step of 0 stops the program, as Rust's.)
 pub fn step_by<I: Iterator>(it: I, step: usize) -> StepBy<I> {
-    if(step == 0) { abort("`step_by` of 0") } else { StepBy { inner: it, step: step, first: true } }
+    if(step == 0) { discard(it); abort("`step_by` of 0") } else { StepBy { inner: it, step: step, first: true } }
 }
 
 // The values of the iterators a function makes of each value, one after
 // another.
-pub struct FlatMap<I, A, J> { inner: I, f: fn(A) -> J, current: Option<J> }
-impl<I, A, J> Iterator for FlatMap<I, A, J> where I: Iterator<Item = A>, J: Iterator {
+pub struct FlatMap<I, F, J> { inner: I, f: F, current: Option<J> }
+impl<I, F, J> Iterator for FlatMap<I, F, J> where I: Iterator, J: Iterator, F: Fn<(I::Item,), Output = J> {
     type Item = J::Item;
-    fn next(it: &mut FlatMap<I, A, J>) -> Option<J::Item> {
+    type Effects = {| <I as Iterator>::Effects, <J as Iterator>::Effects};
+    fn next(it: &mut FlatMap<I, F, J>) -> Option<J::Item> / {| <I as Iterator>::Effects, <J as Iterator>::Effects} {
         let mut found = None;
         let mut going = true;
         while({ going }) {
@@ -429,10 +454,10 @@ impl<I, A, J> Iterator for FlatMap<I, A, J> where I: Iterator<Item = A>, J: Iter
         found
     }
 }
-pub fn flat_map<I: Iterator, J: Iterator>(it: I, f: fn(I::Item) -> J) -> FlatMap<I, I::Item, J> where I: Use<[1, 1]> { FlatMap { inner: it, f: f, current: None } }
+pub fn flat_map<I: Iterator, J: Iterator, F>(it: I, f: F) -> FlatMap<I, F, J> where F: Fn<(I::Item,), Output = J>, I: Use<[1, 1]> { FlatMap { inner: it, f: f, current: None } }
 
 // Every value left, in a `Vec`, in order (library spec 18.4).
-pub fn collect_vec<I: Iterator>(it: I) -> std::vec::Vec<I::Item> {
+pub fn collect_vec<I: Iterator>(it: I) -> std::vec::Vec<I::Item> / {| <I as Iterator>::Effects} {
     let mut source = it;
     let mut out = std::vec::Vec::new();
     let mut going = true;

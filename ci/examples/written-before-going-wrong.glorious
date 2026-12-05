@@ -5,7 +5,7 @@
 // value 7
 // 7 is not less than 1
 // went wrong
-fn val() -> i64 { say("value 7"); 7 }
+fn val() -> i64 / Console { say("value 7"); 7 }
 
 fn main() -> i64 {
     let x = val();

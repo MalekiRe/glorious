@@ -80,6 +80,7 @@ private partial def parseItem : P Item := do
       failAt "what is asked of a type parameter is written on a function of a module, not of an implementation"
     pure item
   | .ident "let" =>
+    let at_ ← peekTok
     advance
     let name ← expectIdent
     -- `let NAME: Type = value;`: the value, of that type, computed where
@@ -93,10 +94,11 @@ private partial def parseItem : P Item := do
         | none => pure value
       markOf 0 .global #[value]
     expectPunct ";"
-    pure (.alias name body value)
+    pure (.alias name { body with at_ := some ⟨at_.line, at_.col⟩ } value)
   | .ident "const" =>
     -- `const NAME: Type = value;`: worked out once, at compile time
     -- (`constItems`).
+    let at_ ← peekTok
     advance
     let name ← expectIdent
     expectPunct ":"
@@ -104,12 +106,13 @@ private partial def parseItem : P Item := do
     expectPunct "="
     let (body, value) ← constValue ty
     expectPunct ";"
-    pure (.alias name body value)
+    pure (.alias name { body with at_ := some ⟨at_.line, at_.col⟩ } value)
   | .ident "impl" =>
     advance
     -- (`impl<T: Show> ..`: what is asked of a parameter, as `where T: Show`.)
     let (declared, early) ← if ← isOp "<" then parseGenericsWith else pure ([], [])
-    let params := genericParams declared
+    -- (Its rows too, `impl<e: EffectRow> .. for Job<e>`: a type's argument.)
+    let params := genericParams declared ++ rowParams declared
     -- (Each with what it is, as declared; one the parser adds, a type, or
     -- the lifetime left unwritten.)
     let paramOf := fun (n : String) => ((declared.find? (·.name == n)).getD
@@ -281,7 +284,7 @@ private partial def parseItem : P Item := do
             if (← peek 1) == .punct "=" then
               let name ← expectIdent
               expectPunct "="
-              equal := equal.push (name, ← parseType)
+              equal := equal.push (name, ← parseTypeArg)
             else
               -- `R: Get<T>`: the trait at an argument.
               cargs := cargs.push (← parseTypeArg)
@@ -325,7 +328,16 @@ private partial def parseItem : P Item := do
     -- first time it is written, is that parameter. Any other is a type the
     -- argument has to be: `impl<T, R> Get<T> for (Column<T>, R)` is for the
     -- pairs whose first part is a `Column<T>`.
-    let (head, written) ← match substTypeExpr callable target with
+    -- (Of one for functions, what they perform is kept apart from the
+    -- head: `fn(..P) -> R / {Console}` is for the functions of every number
+    -- of arguments that perform `Console`.)
+    let (target, row) ← match substTypeExpr callable target with
+      | .fn ps (.performs r effs) =>
+        if effs.any (·.1 == rowMark) then
+          failAt "an implementation for functions says all they perform, `fn(..P) -> R / {E}`: not a row parameter"
+        else pure (TypeExpr.fn ps r, effs)
+      | t => pure (t, [])
+    let (head, written) ← match target with
       | .tuple ts => pure (Traits.Head.tuple ts.length, ts)
       -- `impl<T: Show> Print for T`: for every type, written out for each
       -- that may have what is asked of `T` (`Syntax.Flat.expandBlankets`).
@@ -411,7 +423,7 @@ private partial def parseItem : P Item := do
       | _ => failAt "expected `fn`: an implementation gives the trait's functions"
     expectPunct "}"
     -- `Self` is the type the implementation is for.
-    let self := selfTypeOf head (args.map fun a => (paramOf a).asType)
+    let self := selfTypeOf head (args.map fun a => (paramOf a).asType) row
     -- (A type parameter said to be a callable is that callable in the
     -- functions too: `<L as Fetch<F>>::fetch(..)`.)
     let called := fun (t : TypeExpr) => substTypeExpr callable t
@@ -434,7 +446,7 @@ private partial def parseItem : P Item := do
         Item.fn name ps (annots.map (·.map fix)) (ret.map fix)
           ((Flat.selfRewrite head.spell (some (tr, .tuple [self]))).body (calledBody body))
       | other => other
-    pure (.impl { params := params.map paramOf, trait := (.at tr 0 (trArgs.toList.map (substTypeExpr callable))), head := head, args := args, context := context.toList, methods := written, uses := uses.toList, fixed := fixed.toList })
+    pure (.impl { params := params.map paramOf, trait := (.at tr 0 (trArgs.toList.map (substTypeExpr callable))), head := head, args := args, context := context.toList, methods := written, uses := uses.toList, fixed := fixed.toList, row })
   | .ident "coerce" =>
     let at_ ← peekTok
     advance
@@ -571,9 +583,13 @@ private partial def parseTrait : P (List Item) := do
       if ← acceptPunct ":" then
         let _ ← expectPath
       -- `type Components = ();`: what an implementation has if it does not
-      -- say.
+      -- say. (`type Effects: EffectRow = {};`: a row, kept as an
+      -- implementation's is.)
       if ← acceptPunct "=" then
-        defaults := defaults.push (.typeAlias a takes (← parseType))
+        let body ← if (← peek) == .punct "{" then do
+            pure (TypeExpr.fn [] (.performs (.tuple []) (← parseRow)))
+          else parseType
+        defaults := defaults.push (.typeAlias a takes body)
       let _ ← acceptPunct ";"
       continue
     if (← peek) == .ident "const" then
@@ -1147,7 +1163,7 @@ private def constItems (items : List Item) (at_ : Option Token := none) : List I
         let s := match at_ with
           | some t => .located t.line t.col s
           | none => s
-        [wrap item, wrap (.fn fn [] [] none { Flat.ofClauses [.mk [] [s]] with comptime := some (.named name) })]
+        [wrap item, wrap (.fn fn [] [] none { Flat.ofClauses [.mk [] [s]] with comptime := some (.named name), at_ := b.at_ })]
       else [item]
     | _ => [item]
   items.flatMap fun
@@ -1294,7 +1310,7 @@ private partial def parseItemGroup : P (List Item) := do
                 | _ => false
             | _ => false
         if plain 64 v then return [.alias name b v]
-        pure [item, .fn (letFnName name) [] [] none (Flat.ofClauses [.mk [] [.located at_.line at_.col (.expr (.copy b v))]])]
+        pure [item, .fn (letFnName name) [] [] none { Flat.ofClauses [.mk [] [.located at_.line at_.col (.expr (.copy b v))]] with at_ := some ⟨at_.line, at_.col⟩ }]
       | _ => pure [item]
     | item => pure [item]
   | _ =>

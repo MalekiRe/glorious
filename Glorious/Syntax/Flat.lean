@@ -406,7 +406,7 @@ end
 /-- The body with only what its roots reach. -/
 def Body.compact (b : Body) : Body :=
   let (roots, nb) := (b.roots.mapM (compactClause b)).run {}
-  { nb with roots, idTop := max nb.idTop (max b.idTop b.exprs.size), made := b.made, comptime := b.comptime, label := b.label, values := b.values, locals := b.locals, packed := b.packed }
+  { nb with roots, idTop := max nb.idTop (max b.idTop b.exprs.size), made := b.made, comptime := b.comptime, at_ := b.at_, label := b.label, values := b.values, locals := b.locals, packed := b.packed }
 
 end Glorious.Syntax.Flat
 
@@ -469,7 +469,7 @@ partial def Item.mapBodies (f : Body → Body) : Item → Item
 /-- Every body of these items with only what its roots reach; a constant's
 too. -/
 partial def Item.compact : Item → Item
-  | .alias n b e => let (e, nb) := (compactExpr b e).run {}; .alias n nb e
+  | .alias n b e => let (e, nb) := (compactExpr b e).run {}; .alias n { nb with at_ := b.at_ } e
   | .impl whole@{ methods := ms, .. } => .impl { whole with methods := (ms.map Item.compact) }
   | .traitInfo n supers ds ps assocs pd => .traitInfo n supers (ds.map Item.compact) ps assocs pd
   | .module n (some body) => .module n (some (body.map Item.compact))

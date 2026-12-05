@@ -27,19 +27,8 @@ impl String {
     pub fn len(value: &Self) -> usize { Vec::len(&value.bytes) }
     pub fn is_empty(value: &Self) -> Bool { Vec::len(&value.bytes) == 0 }
     pub fn capacity(value: &Self) -> usize { Vec::capacity(&value.bytes) }
-    // Borrowed text's bytes put after these.
-    pub fn push_str(value: &mut Self, text: &str) {
-        // (Copied as a block where a `u8` is laid out as a byte, as on every
-        // machine that lays the program out. Where each value is held in a
-        // place of its own, as where a constant is worked out at compile
-        // time, an element is no byte of the text's: there byte by byte, as
-        // the text reads them.)
-        if(size_of<u8>() == 1) { unsafe { vec_append_raw(&mut value.bytes, text.address(), text.len()) } }
-        else {
-            let mut i = 0;
-            while({ i < text.len() }) { Vec::push(&mut value.bytes, text.byte(i)); i = i + 1 }
-        }
-    }
+    // Borrowed text's bytes put after these, copied as a block.
+    pub fn push_str(value: &mut Self, text: &str) { unsafe { vec_append_raw(&mut value.bytes, text.address(), text.len()) } }
     // A character, as UTF-8, put after these.
     pub fn push(value: &mut Self, c: char) { string_encode(char_bits(c), &mut value.bytes) }
     pub fn clear(value: &mut Self) { Vec::clear(&mut value.bytes) }
@@ -367,17 +356,6 @@ impl String {
     fn push_str_byte(value: &mut Self, b: u8) { Vec::push(&mut value.bytes, b) }
 }
 
-// Write a value as `Debug` has it, as Rust's `println!("{:?}", value)`.
-fn say_debug<T>(value: T) where T: Debug { let held = value; write_line(&format_debug(&held)) }
-// A text written as a line, character by character. (Read as the `String`'s
-// elements: so on every machine.)
-fn write_line(text: &String) {
-    let mut it = String::chars_typed(text);
-    let mut more = true;
-    while({ more }) { match(Chars::next_typed(&mut it, &text.bytes)) { Some(c) => host_put(int(c)), None => more = false } };
-    host_line()
-}
-
 // Texts in order of their bytes, as Rust's.
 impl<'a> Clone for StrRef<'a> { fn clone(s: &StrRef<'a>) -> StrRef<'a> { *s } }
 impl<'a> Ord for StrRef<'a> {
@@ -672,25 +650,23 @@ fn str_way_origin(s: &StrRef, rev: Bool) -> usize { if(rev) { int_wrapping_add(s
 fn str_way_step(rev: Bool) -> usize { if(rev) { str_no_limit() } else { 1 } }
 fn str_way_byte(origin: usize, step: usize, t: usize) -> u8 { unsafe { ptr_read<u8>(int_wrapping_add(origin, int_wrapping_mul(step, t)), -8) } }
 // The first place from `from` on, below `to`, whose byte (`str_way_byte`)
-// is `b`; `to` where none is. Where a byte is laid out as one, eight at a
-// time while eight are left (Rust's `memchr`): of the word with `b` taken
-// out of each byte (`x`), `(x - ones) & !x` has a byte's top bit only
-// where a byte is zero, or above one that is.
+// is `b`; `to` where none is. Eight at a time while eight are left (Rust's
+// `memchr`): of the word with `b` taken out of each byte (`x`),
+// `(x - ones) & !x` has a byte's top bit only where a byte is zero, or
+// above one that is.
 fn str_way_find(origin: usize, step: usize, from: usize, to: usize, b: u8) -> usize {
     let mut t = from;
-    if(size_of<u8>() == 1) {
-        let ones = 72340172838076673u64;
-        let tops = 9259542123273814144u64;
-        let all = 18446744073709551615u64;
-        let pattern = int_wrapping_mul(b as u64, ones);
-        // (The word's first byte: the first read, or the last read back.)
-        let back = if(step == 1) { 0 } else { 7 };
-        let mut going = true;
-        while({ going and { t + 8 <= to } }) {
-            let x = int_xor(unsafe { ptr_read<u64>(int_wrapping_add(origin, int_wrapping_mul(step, t + back)), -64) }, pattern);
-            if(int_and(int_and(int_wrapping_add(x, int_wrapping_mul(ones, all)), int_xor(x, all)), tops) == 0u64) { t = t + 8 } else { going = false }
-        }
-    } else { () };
+    let ones = 72340172838076673u64;
+    let tops = 9259542123273814144u64;
+    let all = 18446744073709551615u64;
+    let pattern = int_wrapping_mul(b as u64, ones);
+    // (The word's first byte: the first read, or the last read back.)
+    let back = if(step == 1) { 0 } else { 7 };
+    let mut going = true;
+    while({ going and { t + 8 <= to } }) {
+        let x = int_xor(unsafe { ptr_read<u64>(int_wrapping_add(origin, int_wrapping_mul(step, t + back)), -64) }, pattern);
+        if(int_and(int_and(int_wrapping_add(x, int_wrapping_mul(ones, all)), int_xor(x, all)), tops) == 0u64) { t = t + 8 } else { going = false }
+    };
     while({ t < to and { str_way_byte(origin, step, t) != b } }) { t = t + 1 };
     t
 }

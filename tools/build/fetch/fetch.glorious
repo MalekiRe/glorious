@@ -1,0 +1,204 @@
+// The packages that are not on this machine by path: fetched from git, or
+// taken from the registry, as the lock file says where it says, and found
+// again where it does not (or where `update` asks).
+//
+// Git: a repository is cloned once, bare, to `HOME/git/db/NAME-KEY` (HOME
+// is `GLORIOUS_HOME`, KEY a hash of its URL), and fetched again only when
+// a commit is to be found that it does not have; each commit used is
+// checked out to `HOME/git/checkouts/NAME-KEY/COMMIT`. A build whose lock
+// names a commit already checked out runs no `git` at all. The package is
+// the repository's top directory.
+//
+// The registry: a directory (`GLORIOUS_REGISTRY`, else `HOME/registry`)
+// with each version of each package in `NAME/VERSION/`, as `publish` puts
+// it there. Of the versions a requirement allows, the one locked, else the
+// newest.
+
+use std::vec::{Vec};
+use std::host::{Console, FileRead, FileWrite, FileList, FileChange, Process, list_dir, run_process};
+use std::fingerprint::{FingerprintWriter, Digest256};
+use manifest::{allows, compare_versions, is_version};
+
+// A package as the lock file has it.
+pub struct Locked { pub name: String, pub version: String, pub source: String, pub checksum: String }
+
+pub struct Fetch {
+    pub home: String,
+    pub registry: String,
+    pub locked: Vec<Locked>,
+    // The packages to find again rather than as locked; all of them where
+    // `update_all`.
+    pub update: Vec<String>,
+    pub update_all: Bool
+}
+
+fn text(s: &str) -> String { String::from(s) }
+fn tick(s: &str) -> String { text("`") + s + "`" }
+
+// What the lock file has of a package, unless it is to be found again.
+pub fn locked_of<'a>(f: &'a Fetch, name: &str) -> Option<&'a Locked> {
+    if(f.update_all or { f.update.contains(&text(name)) }) { @locked_of(None) } else { () };
+    let ls = &f.locked;
+    let mut i = 0;
+    while({ i < ls.len() }) { if(ls[i].name.as_str() == name) { @locked_of(Some(&ls[i])) } else { () }; i = i + 1 };
+    None
+}
+
+pub fn registry_source() -> &'static str { "registry" }
+
+// ---- git ----
+
+fn bytes_text(b: Vec<u8>) -> String { match(String::from_utf8(b)) { Ok(t) => t, Err(_) => String::new() } }
+
+// `git` run with these arguments: what it wrote, trimmed; else its last
+// line of complaint.
+fn git(args: Vec<String>) -> Result<String, String> / {Process} {
+    match(run_process(text("git"), args, Vec::new())) {
+        Err(e) => Err(text("could not run `git`: ") + fsx::why(e).as_str()),
+        Ok(done) =>
+            if(done.code == 0i32) { Ok(text(bytes_text(done.stdout).as_str().trim())) } else {
+                let said = bytes_text(done.stderr);
+                let lines = said.as_str().trim().split("\n");
+                let last = if(lines.len() > 0) { lines[lines.len() - 1] } else { "" };
+                Err(if(last.len() > 0) { text(last) } else { text("`git` failed") })
+            }
+    }
+}
+
+// The words of `template`, `@a`, `@b` and `@c` in it the strings given.
+fn args(template: &str, a: &str, b: &str, c: &str) -> Vec<String> {
+    let words = template.split(" ");
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while({ i < words.len() }) {
+        let w = words[i];
+        out.push(text(if(w == "@a") { a } else if(w == "@b") { b } else if(w == "@c") { c } else { w }));
+        i = i + 1
+    };
+    out
+}
+
+// The lock file's source of a git dependency, but its commit: `git+URL`,
+// and `?tag=..`, `?branch=..` or `?rev=..` as asked.
+pub fn git_source(url: &str, which: &str) -> String {
+    let mut s = text("git+") + url;
+    match(which.find(":")) {
+        Some(k) => if(k + 1 < which.len()) { s.push_str("?"); s.push_str(which.slice(0, k)); s.push_str("="); s.push_str(which.slice(k + 1, which.len())) } else { () },
+        None => ()
+    };
+    s
+}
+
+// What `git rev-parse` is asked for the commit asked for.
+fn spec(which: &str) -> String {
+    let (kind, name) = match(which.find(":")) { Some(k) => (which.slice(0, k), which.slice(k + 1, which.len())), None => ("branch", "") };
+    if(kind == "rev") { text(name) + "^{commit}" }
+    else if(kind == "tag") { text("refs/tags/") + name + "^{commit}" }
+    else if(name == "") { text("HEAD^{commit}") }
+    else { text("refs/heads/") + name + "^{commit}" }
+}
+
+fn said(which: &str) -> String {
+    match(which.find(":")) {
+        Some(k) => if(k + 1 < which.len()) { text(which.slice(0, k)) + " " + tick(which.slice(k + 1, which.len())).as_str() } else { text("its default branch") },
+        None => text("its default branch")
+    }
+}
+
+fn has_commit(db: &str, commit: &str) -> Bool / {Process} {
+    let object = text(commit) + "^{commit}";
+    match(git(args("-C @a cat-file -e @b", db, object.as_str(), ""))) { Ok(_) => true, Err(_) => false }
+}
+
+// The package `name` from the repository at `url`, at the commit `which`
+// asks for (or the one locked): its directory, and its source for the lock.
+pub fn from_git(f: &Fetch, name: &str, url: &str, which: &str) -> Result<(String, String), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process} {
+    let mut w = FingerprintWriter::new("glorious-build/git-url", 1u32);
+    FingerprintWriter::text(&mut w, url);
+    let key = text(name) + "-" + Digest256::to_hex(&FingerprintWriter::finish(w)).as_str().slice(0, 16);
+    let db = paths::join(f.home.as_str(), (text("git/db/") + key.as_str()).as_str());
+    let checkouts = paths::join(f.home.as_str(), (text("git/checkouts/") + key.as_str()).as_str());
+    let asked = git_source(url, which);
+    let mut commit = String::new();
+    match(locked_of(f, name)) {
+        Some(l) => let prefix = asked.clone() + "#"; if(l.source.as_str().starts_with(prefix.as_str())) { commit = text(l.source.as_str().slice(prefix.len(), l.source.len())) } else { () },
+        None => ()
+    };
+    let done_mark = ".glorious-checkout";
+    if(commit.len() > 0) {
+        let co = paths::join(checkouts.as_str(), commit.as_str());
+        if(fsx::is_file(paths::join(co.as_str(), done_mark).as_str())) { @from_git(Ok((co, asked.clone() + "#" + commit.as_str()))) } else { () }
+    } else { () };
+    let failed = fn(e: String) -> String { text("could not fetch ") + tick(name).as_str() + " from " + url + ": " + e.as_str() };
+    if(not(fsx::is_dir(db.as_str()))) {
+        say::status("Fetching", url);
+        match(fsx::make_dirs(paths::parent(db.as_str()).as_str())) { Ok(_) => (), Err(e) => @from_git(Err(e)) };
+        match(git(args("clone --bare --quiet @a @b", url, db.as_str(), ""))) { Ok(_) => (), Err(e) => @from_git(Err(failed(e))) }
+    } else if(commit.len() == 0 or { not(has_commit(db.as_str(), commit.as_str())) }) {
+        say::status("Fetching", url);
+        match(git(args("-C @a fetch --quiet --force --tags @b +refs/heads/*:refs/heads/*", db.as_str(), url, ""))) { Ok(_) => (), Err(e) => @from_git(Err(failed(e))) }
+    } else { () };
+    if(commit.len() == 0) {
+        let asked_for = spec(which);
+        commit = match(git(args("-C @a rev-parse --verify --quiet @b", db.as_str(), asked_for.as_str(), ""))) {
+            Ok(c) => c,
+            Err(_) => @from_git(Err(text("the repository of ") + tick(name).as_str() + " (" + url + ") has no " + said(which).as_str()))
+        }
+    } else if(not(has_commit(db.as_str(), commit.as_str()))) {
+        @from_git(Err(text("the repository of ") + tick(name).as_str() + " (" + url + ") no longer has the commit " + commit.as_str()
+            + " the lock file names: `glorious-build update " + name + "` finds " + said(which).as_str() + " again"))
+    } else { () };
+    let co = paths::join(checkouts.as_str(), commit.as_str());
+    match(fsx::remove_tree(co.as_str())) { Ok(_) => (), Err(e) => @from_git(Err(e)) };
+    match(fsx::make_dirs(checkouts.as_str())) { Ok(_) => (), Err(e) => @from_git(Err(e)) };
+    match(git(args("clone --quiet --shared --no-checkout @a @b", db.as_str(), co.as_str(), ""))) { Ok(_) => (), Err(e) => @from_git(Err(failed(e))) };
+    match(git(args("-C @a checkout --quiet --detach @b", co.as_str(), commit.as_str(), ""))) { Ok(_) => (), Err(e) => @from_git(Err(failed(e))) };
+    match(fsx::write_if_changed(paths::join(co.as_str(), done_mark).as_str(), (commit.clone() + "\n").as_str())) { Ok(_) => (), Err(e) => @from_git(Err(e)) };
+    Ok((co, asked + "#" + commit.as_str()))
+}
+
+// ---- the registry ----
+
+pub fn registry_dir(f: &Fetch, name: &str, version: &str) -> String {
+    paths::join(f.registry.as_str(), (text(name) + "/" + version).as_str())
+}
+
+// The versions of `name` in the registry, oldest first.
+pub fn versions(f: &Fetch, name: &str) -> Result<Vec<String>, String> / {FileList} {
+    if(not(fsx::is_dir(f.registry.as_str()))) {
+        @versions(Err(text("there is no registry at ") + f.registry.as_str() + " (GLORIOUS_REGISTRY names it)"))
+    } else { () };
+    let dir = paths::join(f.registry.as_str(), name);
+    let names = match(list_dir(dir.clone())) { Ok(n) => n, Err(_) => @versions(Err(text("the registry (") + f.registry.as_str() + ") has no package " + tick(name).as_str())) };
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while({ i < names.len() }) {
+        let v = names[i].as_str();
+        if(is_version(v) and { fsx::is_file(paths::join(paths::join(dir.as_str(), v).as_str(), "Glorious.toml").as_str()) }) { out.push(text(v)) } else { () };
+        i = i + 1
+    };
+    out.sort_by(fn(a, b) { compare_versions(a.as_str(), b.as_str()) < 0 });
+    Ok(out)
+}
+
+// The version of `name` to use, of those `req` allows: the one locked if
+// it is one of them, else the newest.
+pub fn choose(f: &Fetch, name: &str, req: &str) -> Result<String, String> / {FileList} {
+    let all = match(versions(f, name)) { Ok(v) => v, Err(e) => @choose(Err(e)) };
+    let mut best: Option<String> = None;
+    let mut i = 0;
+    while({ i < all.len() }) { if(allows(req, all[i].as_str())) { best = Some(all[i].clone()) } else { () }; i = i + 1 };
+    match(locked_of(f, name)) {
+        Some(l) => if(l.source.as_str() == registry_source() and { allows(req, l.version.as_str()) } and { all.contains(&l.version) }) { @choose(Ok(l.version.clone())) } else { () },
+        None => ()
+    };
+    match(best) {
+        Some(v) => Ok(v),
+        None =>
+            let mut there = String::new();
+            let mut k = 0;
+            while({ k < all.len() }) { if(k > 0) { there.push_str(", ") } else { () }; there.push_str(all[k].as_str()); k = k + 1 };
+            Err(text("no version of ") + tick(name).as_str() + " in the registry is allowed by " + tick(req).as_str()
+                + (if(all.len() == 0) { text(": it has none") } else { text(": it has ") + there.as_str() }).as_str())
+    }
+}

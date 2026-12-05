@@ -1,0 +1,7 @@
+# A program needing a package from git (its URL put in by run.sh).
+[package]
+name = "geo"
+version = "0.1.0"
+
+[dependencies]
+shapes = { git = "URL", tag = "v1" }

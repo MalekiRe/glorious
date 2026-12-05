@@ -1,0 +1,9 @@
+# A program needing `format` from another program's directory.
+[package]
+name = "lsp"
+version = "0.1.0"
+entry = "lsp.glorious"
+
+[dependencies]
+front = { path = "../front" }
+format = { path = "../fmt/format", version = "0.2" }

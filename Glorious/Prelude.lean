@@ -34,11 +34,125 @@ private def intOperators : String := include_str "../library/prelude/int_operato
 
 private def world : String := include_str "../library/prelude/world.glorious"
 
-/-- Iteration and `Vec`. -/
-private def collections : String := include_str "../library/prelude/vec.glorious"
+/-- Writing out, an effect (`Console`), and what runs `main` answering it. -/
+private def console : String := include_str "../library/prelude/console.glorious"
+
+/-- Iteration, `Vec`, and what slices have beside their elements. -/
+private def collections : String := (include_str "../library/prelude/vec.glorious") ++ (include_str "../library/prelude/slices.glorious")
 
 /-- `String`, and writing values as text: `Display`, `Debug`, `Formatter`. -/
 private def strings : String := include_str "../library/prelude/string.glorious"
+
+/-- A type of whole numbers' own functions beside its operators, Rust's
+(`checked_add`, `count_ones`, `to_be_bytes`, ..): each a `whole_*` of
+`integers.glorious` given the type's bounds and bits. `un` is the type
+without a sign of as many bits, `sg` the one with. -/
+private def wholeMethods (t : String) (width : Int) : String :=
+  let bits := width.natAbs
+  let signed := width > 0
+  let (least, most) : Int × Int := if signed then (-(2 ^ (bits - 1) : Int), 2 ^ (bits - 1) - 1) else (0, 2 ^ bits - 1)
+  let pairs := [("i8", "u8"), ("i16", "u16"), ("i32", "u32"), ("i64", "u64"), ("i128", "u128"), ("isize", "usize")]
+  let un := if signed then ((pairs.lookup t).getD t) else t
+  let sg := if signed then t else ((pairs.find? (·.2 == t)).map (·.1)).getD t
+  let umost : Int := 2 ^ bits - 1
+  let k := s!"{least}{t}, {most}{t}"
+  let kb := s!"{k}, {bits}u32"
+  let n := bits / 8
+  let m := fun (sig body : String) => s!"    pub fn {sig} \{ {body} }\n"
+  let bytes := fun (order : List Nat) => "[" ++ ", ".intercalate (order.map fun i => s!"whole_byte(x, {i}u32, {kb})") ++ "]"
+  let common := String.join [
+    m s!"min_value() -> {t}" s!"{least}{t}",
+    m s!"max_value() -> {t}" s!"{most}{t}",
+    m "bits() -> u32" s!"{bits}u32",
+    m s!"min(a: {t}, b: {t}) -> {t}" s!"if(b < a) \{ b } else \{ a }",
+    m s!"max(a: {t}, b: {t}) -> {t}" s!"if(b < a) \{ a } else \{ b }",
+    m s!"clamp(a: {t}, low: {t}, high: {t}) -> {t}" s!"if(high < low) \{ abort(\"`clamp` of a least value above the greatest\") } else \{ if(a < low) \{ low } else \{ if(high < a) \{ high } else \{ a } } }",
+    m s!"checked_add(a: {t}, b: {t}) -> Option<{t}>" s!"whole_checked_add(a, b, {k})",
+    m s!"checked_sub(a: {t}, b: {t}) -> Option<{t}>" s!"whole_checked_sub(a, b, {k})",
+    m s!"checked_mul(a: {t}, b: {t}) -> Option<{t}>" s!"whole_checked_mul(a, b, {k})",
+    m s!"checked_div(a: {t}, b: {t}) -> Option<{t}>" s!"whole_checked_div(a, b, {k})",
+    m s!"checked_rem(a: {t}, b: {t}) -> Option<{t}>" s!"whole_checked_rem(a, b, {k})",
+    m s!"checked_div_euclid(a: {t}, b: {t}) -> Option<{t}>" s!"whole_checked_div_euclid(a, b, {k})",
+    m s!"checked_rem_euclid(a: {t}, b: {t}) -> Option<{t}>" s!"whole_checked_rem_euclid(a, b, {k})",
+    m s!"checked_neg(a: {t}) -> Option<{t}>" s!"whole_checked_neg(a, {k})",
+    m s!"checked_shl(a: {t}, count: u32) -> Option<{t}>" s!"whole_checked_shl(a, count, {least}{t}, {bits}u32)",
+    m s!"checked_shr(a: {t}, count: u32) -> Option<{t}>" s!"whole_checked_shr(a, count, {bits}u32)",
+    m s!"checked_pow(a: {t}, exponent: u32) -> Option<{t}>" s!"whole_checked_pow(a, exponent, {k})",
+    m s!"wrapping_add(a: {t}, b: {t}) -> {t}" "int_wrapping_add(a, b)",
+    m s!"wrapping_sub(a: {t}, b: {t}) -> {t}" s!"whole_wrapping_sub(a, b, {k})",
+    m s!"wrapping_mul(a: {t}, b: {t}) -> {t}" "int_wrapping_mul(a, b)",
+    m s!"wrapping_div(a: {t}, b: {t}) -> {t}" s!"whole_wrapping_div(a, b, {k})",
+    m s!"wrapping_rem(a: {t}, b: {t}) -> {t}" s!"whole_wrapping_rem(a, b, {k})",
+    m s!"wrapping_neg(a: {t}) -> {t}" s!"whole_wrapping_neg(a, {k})",
+    m s!"wrapping_shl(a: {t}, count: u32) -> {t}" s!"whole_wrapping_shl(a, count, {least}{t}, {bits}u32)",
+    m s!"wrapping_shr(a: {t}, count: u32) -> {t}" s!"whole_wrapping_shr(a, count, {bits}u32)",
+    m s!"wrapping_pow(a: {t}, exponent: u32) -> {t}" "whole_wrapping_pow(a, exponent)",
+    m s!"saturating_add(a: {t}, b: {t}) -> {t}" s!"whole_saturating_add(a, b, {k})",
+    m s!"saturating_sub(a: {t}, b: {t}) -> {t}" s!"whole_saturating_sub(a, b, {k})",
+    m s!"saturating_mul(a: {t}, b: {t}) -> {t}" s!"whole_saturating_mul(a, b, {k})",
+    m s!"saturating_div(a: {t}, b: {t}) -> {t}" s!"whole_saturating_div(a, b, {k})",
+    m s!"saturating_pow(a: {t}, exponent: u32) -> {t}" s!"whole_saturating_pow(a, exponent, {k})",
+    m s!"overflowing_add(a: {t}, b: {t}) -> ({t}, Bool)" s!"(int_wrapping_add(a, b), whole_checked_add(a, b, {k}).is_none())",
+    m s!"overflowing_sub(a: {t}, b: {t}) -> ({t}, Bool)" s!"(whole_wrapping_sub(a, b, {k}), whole_checked_sub(a, b, {k}).is_none())",
+    m s!"overflowing_mul(a: {t}, b: {t}) -> ({t}, Bool)" s!"(int_wrapping_mul(a, b), whole_checked_mul(a, b, {k}).is_none())",
+    m s!"overflowing_div(a: {t}, b: {t}) -> ({t}, Bool)" s!"(whole_wrapping_div(a, b, {k}), whole_div_over(a, b, {k}))",
+    m s!"overflowing_rem(a: {t}, b: {t}) -> ({t}, Bool)" s!"(whole_wrapping_rem(a, b, {k}), whole_div_over(a, b, {k}))",
+    m s!"overflowing_neg(a: {t}) -> ({t}, Bool)" s!"(whole_wrapping_neg(a, {k}), whole_checked_neg(a, {k}).is_none())",
+    m s!"overflowing_shl(a: {t}, count: u32) -> ({t}, Bool)" s!"(whole_wrapping_shl(a, count, {least}{t}, {bits}u32), count >= {bits}u32)",
+    m s!"overflowing_shr(a: {t}, count: u32) -> ({t}, Bool)" s!"(whole_wrapping_shr(a, count, {bits}u32), count >= {bits}u32)",
+    m s!"overflowing_pow(a: {t}, exponent: u32) -> ({t}, Bool)" s!"(whole_wrapping_pow(a, exponent), whole_checked_pow(a, exponent, {k}).is_none())",
+    m s!"pow(a: {t}, exponent: u32) -> {t}" "whole_pow(a, exponent)",
+    m s!"div_euclid(a: {t}, b: {t}) -> {t}" "whole_div_euclid(a, b)",
+    m s!"rem_euclid(a: {t}, b: {t}) -> {t}" "whole_rem_euclid(a, b)",
+    m s!"count_ones(a: {t}) -> u32" s!"whole_count_ones(a, {k})",
+    m s!"count_zeros(a: {t}) -> u32" s!"{bits}u32 - whole_count_ones(a, {k})",
+    m s!"leading_zeros(a: {t}) -> u32" s!"whole_leading_zeros(a, {bits}u32)",
+    m s!"trailing_zeros(a: {t}) -> u32" s!"whole_trailing_zeros(a, {kb})",
+    m s!"leading_ones(a: {t}) -> u32" s!"whole_leading_zeros(int_xor(a, whole_ones({k})), {bits}u32)",
+    m s!"trailing_ones(a: {t}) -> u32" s!"whole_trailing_zeros(int_xor(a, whole_ones({k})), {kb})",
+    m s!"rotate_left(a: {t}, count: u32) -> {t}" s!"whole_rotate_left(a, count, {kb})",
+    m s!"rotate_right(a: {t}, count: u32) -> {t}" s!"whole_rotate_right(a, count, {kb})",
+    m s!"reverse_bits(a: {t}) -> {t}" s!"whole_reverse_bits(a, {kb})",
+    m s!"swap_bytes(x: {t}) -> {t}" s!"whole_swap_bytes(x, {kb})",
+    -- (Every target is little-endian.)
+    m s!"to_be(x: {t}) -> {t}" s!"whole_swap_bytes(x, {kb})",
+    m s!"from_be(x: {t}) -> {t}" s!"whole_swap_bytes(x, {kb})",
+    m s!"to_le(x: {t}) -> {t}" "x",
+    m s!"from_le(x: {t}) -> {t}" "x",
+    m s!"to_le_bytes(x: {t}) -> [u8; {n}]" (bytes (List.range n)),
+    m s!"to_be_bytes(x: {t}) -> [u8; {n}]" (bytes (List.range n).reverse),
+    m s!"to_ne_bytes(x: {t}) -> [u8; {n}]" (bytes (List.range n)),
+    m s!"from_le_bytes(b: [u8; {n}]) -> {t}" s!"whole_from_bytes(&b, false, {kb})",
+    m s!"from_be_bytes(b: [u8; {n}]) -> {t}" s!"whole_from_bytes(&b, true, {kb})",
+    m s!"from_ne_bytes(b: [u8; {n}]) -> {t}" s!"whole_from_bytes(&b, false, {kb})",
+    m s!"is_power_of_two(a: {t}) -> Bool" "whole_is_power_of_two(a)",
+    m s!"checked_next_power_of_two(a: {t}) -> Option<{t}>" s!"whole_checked_next_power_of_two(a, {least}{t}, {bits}u32)",
+    m s!"checked_ilog(a: {t}, base: {t}) -> Option<u32>" "whole_checked_ilog(a, base)",
+    m s!"checked_ilog2(a: {t}) -> Option<u32>" s!"whole_checked_ilog2(a, {bits}u32)",
+    m s!"checked_ilog10(a: {t}) -> Option<u32>" s!"whole_checked_ilog(a, 10{t})",
+    m s!"ilog(a: {t}, base: {t}) -> u32" "whole_log_of(whole_checked_ilog(a, base))",
+    m s!"ilog2(a: {t}) -> u32" s!"whole_log_of(whole_checked_ilog2(a, {bits}u32))",
+    m s!"ilog10(a: {t}) -> u32" s!"whole_log_of(whole_checked_ilog(a, 10{t}))",
+    m s!"isqrt(a: {t}) -> {t}" s!"whole_some(whole_checked_isqrt(a, {least}{t}, {bits}u32), \"argument of integer square root cannot be negative\")",
+    m s!"abs_diff(a: {t}, b: {t}) -> {un}" s!"whole_abs_diff(a, b, {k}, {umost}{un})"]
+  let own := if signed then String.join [
+    m s!"abs(a: {t}) -> {t}" "whole_abs(a)",
+    m s!"checked_abs(a: {t}) -> Option<{t}>" s!"whole_checked_abs(a, {k})",
+    m s!"wrapping_abs(a: {t}) -> {t}" s!"whole_wrapping_abs(a, {k})",
+    m s!"saturating_abs(a: {t}) -> {t}" s!"if(a == {least}{t}) \{ {most}{t} } else \{ whole_abs(a) }",
+    m s!"overflowing_abs(a: {t}) -> ({t}, Bool)" s!"(whole_wrapping_abs(a, {k}), a == {least}{t})",
+    m s!"saturating_neg(a: {t}) -> {t}" s!"if(a == {least}{t}) \{ {most}{t} } else \{ 0{t} - a }",
+    m s!"checked_isqrt(a: {t}) -> Option<{t}>" s!"whole_checked_isqrt(a, {least}{t}, {bits}u32)",
+    m s!"unsigned_abs(a: {t}) -> {un}" s!"whole_unsigned_abs(a, {k})",
+    m s!"cast_unsigned(a: {t}) -> {un}" s!"whole_unsign(a, {k})",
+    m s!"signum(a: {t}) -> {t}" "whole_signum(a)",
+    m s!"is_positive(a: {t}) -> Bool" s!"a > 0{t}",
+    m s!"is_negative(a: {t}) -> Bool" s!"a < 0{t}"]
+  else String.join [
+    m s!"cast_signed(a: {t}) -> {sg}" s!"whole_sign(a, {-(2 ^ (bits - 1) : Int)}{sg}, {2 ^ (bits - 1) - 1}{sg})",
+    m s!"next_power_of_two(a: {t}) -> {t}" s!"whole_some(whole_checked_next_power_of_two(a, 0{t}, {bits}u32), \"the next power of two does not fit\")",
+    m s!"div_ceil(a: {t}, b: {t}) -> {t}" "whole_div_ceil(a, b)"]
+  common ++ own
 
 /-- What a type of whole numbers has: the machine's operations at the
 type, each result one of it (the operation checks). A literal of the type
@@ -62,7 +176,7 @@ impl {t} \{
     pub const BITS: u32 = {bits}u32;
     pub fn from_str_radix(text: &str, radix: u32) -> Result<{t}, IntParseError> \{ int_parse(text, radix, {least}{t}, {most}{t}) }
     pub fn format_radix(value: {t}, radix: u32) -> Result<String, RadixError> \{ int_format_radix(value, radix) }
-}
+{wholeMethods t width}}
 impl FromStr for {t} \{ type Err = IntParseError; fn from_str(text: &str) -> Result<{t}, IntParseError> \{ int_parse(text, 10u32, {least}{t}, {most}{t}) } }
 impl Add for {t} \{ type Output = {t}; fn +(a: {t}, b: {t}) -> {t} {op "int_add"} }
 impl Sub for {t} \{ fn -(a: {t}, b: {t}) -> {t} {op "int_sub"} }
@@ -98,7 +212,7 @@ private def casts : String :=
 
 /-- The scalar types: what each has. -/
 private def scalars : String :=
-  (include_str "../library/prelude/scalars.glorious") ++ String.join ((("i64", some 64) :: Syntax.scalars).filterMap fun (t, width) => width.map fun w =>
+  (include_str "../library/prelude/scalars.glorious") ++ (include_str "../library/prelude/integers.glorious") ++ (include_str "../library/prelude/floats.glorious") ++ String.join ((("i64", some 64) :: Syntax.scalars).filterMap fun (t, width) => width.map fun w =>
     wholeNumber t w)
 
 /-- A `[T; N]` as a tuple of its elements, for each length up to eight: what
@@ -134,10 +248,12 @@ trait Elements { type Each; #[lang(elements)] fn elements(Self) -> Each }
 
 private def layouts : String := include_str "../library/prelude/layouts.glorious"
 
-def source : String := intrinsics ++ casts ++ core ++ operators ++ scalars ++ world ++ collections ++ strings ++ fixedElements ++ layouts
+def source : String := intrinsics ++ casts ++ core ++ operators ++ scalars ++ world ++ collections ++ strings ++ console ++ fixedElements ++ layouts
 
 /-- The prelude of a program run without the checker. -/
-def unchecked : String := intrinsics ++ casts ++ core ++ intOperators ++ world
+def unchecked : String := intrinsics ++ casts ++ core ++ intOperators ++ world ++
+  -- (No effects are checked: writing is the machine's at once.)
+  "fn print<T>(value: T) where T: Use<[1, 1]> { host_write(value) }\n"
 
 
 end Glorious.Prelude

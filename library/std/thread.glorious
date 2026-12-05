@@ -43,7 +43,10 @@ fn waiting_count(queue: Held<Waiting>) -> usize {
     put_cell(queue, w);
     n
 }
-fn push_waiting<R>(queue: Held<Waiting>, ready: fn() -> Bool, rest: R) where R: Fn<(), Output = ()>, R: Use<[0, 1]> {
+// (Unsafe: what it is given is kept in the queue, whose type says nothing
+// of what that borrows. Each is run before `scope` gives back, so what its
+// caller lends lasts as long as the call of `scope` does.)
+unsafe fn push_waiting<R>(queue: Held<Waiting>, ready: fn() -> Bool, rest: R) where R: Fn<(), Output = ()>, R: Use<[0, 1]> {
     let mut w = take_cell(queue);
     Vec::push(&mut w.ready, ready);
     Vec::push(&mut w.rest, rest);
@@ -77,7 +80,7 @@ fn run_next(queue: Held<Waiting>) {
 fn run_thread<B>(queue: Held<Waiting>, body: B) where B: Fn<(), Output = (), Effects = {Threads}>, B: Use<[1, 1]> {
     handle body() {
         _ => run_next(queue),
-        block_until(ready, k) => push_waiting(queue, ready, { k(()) }); run_next(queue)
+        block_until(ready, k) => unsafe { push_waiting(queue, ready, { k(()) }) }; run_next(queue)
     }
 }
 
@@ -86,11 +89,11 @@ fn always() -> Bool { true }
 // Run `f` with a scope in which it may spawn threads; each is done before
 // this returns. (`f` is run once, as Rust's `FnOnce`: it may give away
 // what it holds.)
-pub fn scope<R, F>(f: F) -> R where F: for<'a> Fn<(&'a Scope,), Output = R, Effects = {Threads}>, F: Use<[1, 1]> {
+pub fn scope<R, F>(f: F) -> R where F: for<'a> Fn<(&'a Scope,), Output = R, Effects = {Threads, Console}>, F: Use<[1, 1]> {
     let queue = new_cell(Waiting { ready: Vec::new(), rest: Vec::new() });
     let result = new_cell<Option<R>>(None);
     let s = Scope { queue: queue };
-    run_thread(queue, fn() / {Threads} { let r = f(&s); put_cell(result, Some(r)) });
+    run_thread(queue, fn() / {Threads} { let r = run_main(fn() -> R / {Threads, Console} { f(&s) }); put_cell(result, Some(r)) });
     // (What is still waiting when the first is done.)
     let mut going = true;
     while({ going }) {
@@ -110,19 +113,19 @@ impl Scope {
     // borrows nothing (`F: 'static`): it runs later, after the block a borrow
     // would be of may have ended; what it uses it is given (`let m = mine;`
     // in its block), as a handle to something threads share is.
-    pub fn spawn<'s, T, F>(s: &'s Self, f: F) -> Handle<'s, T> where F: Fn<(), Output = T, Effects = {Threads}>, F: 'static, F: Use<[1, 1]> {
+    pub fn spawn<'s, T, F>(s: &'s Self, f: F) -> Handle<'s, T> where F: Fn<(), Output = T, Effects = {Threads, Console}>, F: 'static, F: Use<[1, 1]> {
         let cell = new_cell<Option<T>>(None);
         let queue = s.queue;
-        push_waiting(queue, always, { run_thread(queue, fn() / {Threads} { let r = f(); put_cell(cell, Some(r)) }) });
+        unsafe { push_waiting(queue, always, { run_thread(queue, fn() / {Threads} { let r = run_main(fn() -> T / {Threads, Console} { f() }); put_cell(cell, Some(r)) }) }) };
         Handle { cell: cell, held: None }
     }
     // A thread in this scope, waited for before this gives back what it
     // gave: it may borrow what the caller has, since it is done before the
     // call is (a parallel group's branches).
-    pub fn spawn_joined<T>(s: &Self, f: fn() -> T / {Threads}) -> T / {Threads} {
+    pub fn spawn_joined<T>(s: &Self, f: fn() -> T / {Threads, Console}) -> T / {Threads} {
         let cell = new_cell<Option<T>>(None);
         let queue = s.queue;
-        push_waiting(queue, always, { run_thread(queue, fn() / {Threads} { let r = f(); put_cell(cell, Some(r)) }) });
+        unsafe { push_waiting(queue, always, { run_thread(queue, fn() / {Threads} { let r = run_main(f); put_cell(cell, Some(r)) }) }) };
         join(Handle { cell: cell, held: None })
     }
 }
@@ -154,10 +157,10 @@ pub fn wait_until(ready: fn() -> Bool) / {Threads} { block_until(ready) }
 // joins every thread it spawns before what they borrow ends: covey's graph
 // of systems.) Its handle as the number of the cell its result goes in.
 // (`f` is run once: it may give away what it holds.)
-pub unsafe fn spawn_unchecked<T, F>(s: &Scope, f: F) -> i64 where F: Fn<(), Output = T, Effects = {Threads}>, F: Use<[1, 1]> {
+pub unsafe fn spawn_unchecked<T, F>(s: &Scope, f: F) -> i64 where F: Fn<(), Output = T, Effects = {Threads, Console}>, F: Use<[1, 1]> {
     let cell = new_cell<Option<T>>(None);
     let queue = s.queue;
-    push_waiting(queue, always, { run_thread(queue, fn() / {Threads} { let r = f(); put_cell(cell, Some(r)) }) });
+    push_waiting(queue, always, { run_thread(queue, fn() / {Threads} { let r = run_main(fn() -> T / {Threads, Console} { f() }); put_cell(cell, Some(r)) }) });
     cell.cell
 }
 // Whether the thread of a cell `spawn_unchecked` gave has finished: what it
@@ -177,7 +180,7 @@ pub unsafe fn join_cell<T>(cell: i64) -> T / {Threads} {
 // A computation of its own, done now, that waits for nothing: what it gave,
 // by `wait`.
 pub struct Detached<T> { value: T }
-pub fn spawn_detached<T>(f: fn() -> T) -> Detached<T> { Detached { value: f() } }
+pub fn spawn_detached<T>(f: fn() -> T / {Console}) -> Detached<T> { Detached { value: run_main(f) } }
 impl<T> Detached<T> { pub fn wait(d: Self) -> T { d.value } }
 
 // Threads of the system's, which run at the same moment on more than one
@@ -186,8 +189,9 @@ impl<T> Detached<T> { pub fn wait(d: Self) -> T { d.value } }
 // channels), taking from one that another holds waiting until it is put
 // back. Started through C (`pthread_create`): the Rust VM runs them; the
 // proved machines give a thread C starts no meaning. The computation
-// borrows nothing (`F: 'static`), and performs nothing: what it shares it
-// is given.
+// borrows nothing (`F: 'static`), and performs nothing but `Console`, which
+// what runs it answers, as `main`'s (`run_main`): what it shares it is
+// given.
 extern "C" {
     fn pthread_create(thread: usize, attr: usize, start: usize, arg: usize) -> i32;
     fn pthread_join(thread: usize, result: usize) -> i32;
@@ -199,11 +203,11 @@ extern "C" {
 // for it waits for a cell, and the runtime stops a program whose every
 // thread waits, as it does any deadlock of cells.)
 pub struct OsThread<T> { id: usize, cell: Held<Option<T>> }
-pub fn spawn_os<T, F>(f: F) -> OsThread<T> where F: Fn<(), Output = T>, F: 'static {
+pub fn spawn_os<T, F>(f: F) -> OsThread<T> where F: Fn<(), Output = T, Effects = {Console}>, F: 'static {
     let cell = new_cell<Option<T>>(None);
     discard(take_cell(cell));
     unsafe {
-        let entry = c_callback(fn(arg: usize) -> i64 { let r = f(); put_cell(cell, Some(r)); 0 }, 1);
+        let entry = c_callback(fn(arg: usize) -> i64 { let r = run_main(fn() -> T / {Console} { f() }); put_cell(cell, Some(r)); 0 }, 1);
         let place = malloc(8usize);
         heap_machine_coming();
         if(pthread_create(place, 0usize, entry, 0usize) != 0i32) { abort("a thread could not be started") } else { () };
@@ -231,7 +235,7 @@ impl<T> Mutex<T> {
 impl<T> Share for Mutex<T> { fn share(m: &Mutex<T>) -> Mutex<T> { Mutex { cell: m.cell } } }
 // Run `f` with the value: no other thread has it meanwhile.
 // (`f` is called once, as Rust's `FnOnce`: it may give away what it holds.)
-pub fn lock<T, R, F>(m: &Mutex<T>, f: F) -> R where F: for<'a> Fn<(&'a mut T,), Output = R>, F: Returns, F: Use<[1, 1]> {
+pub fn lock<T, R, F, e: EffectRow>(m: &Mutex<T>, f: F) -> R / {| e} where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = {| e}>, F: Returns, F: Use<[1, 1]> {
     let mut value = take_cell(m.cell);
     let r = f(&mut value);
     put_cell(m.cell, value);

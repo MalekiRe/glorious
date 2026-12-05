@@ -33,14 +33,17 @@ mutual
 /-- A type with every alias in it written out. `seen` are the aliases being
 written out already: one that stands for itself has no meaning. `defaulted`:
 the types with defaults, each with whether one is of a place among the
-types. -/
+types. `bound`: the type parameters in scope where the type is written,
+which a declared type or alias of the same name does not stand for (a
+program's `enum E<T = i64>` is not the prelude's `Result<T, E>`'s `E`). -/
 partial def expandTypeExpr (aliases : Std.HashMap String (List TypeParam × TypeExpr))
-    (defaults : Defaults) (seen : List String) : TypeExpr → Except String TypeExpr
+    (defaults : Defaults) (seen : List String) (bound : List String) : TypeExpr → Except String TypeExpr
   | .name x args => do
-    let mut args ← args.mapM (expandTypeExpr aliases defaults seen)
+    if args.isEmpty && bound.contains x then return .name x []
+    let mut args ← args.mapM (expandTypeExpr aliases defaults seen bound)
     -- A declared type whose last parameter is `..T`: what is written from
     -- there on is one tuple.
-    let some (ds, variadic) := defaults[x]? | expandNamed aliases defaults seen x args
+    let some (ds, variadic) := defaults[x]? | expandNamed aliases defaults seen bound x args
     if let some k := variadic then args := args.take k ++ [.tuple (args.drop k)]
     -- A declared type written with fewer arguments than it has parameters:
     -- the rest are what its declaration says they are where not written.
@@ -54,22 +57,22 @@ partial def expandTypeExpr (aliases : Std.HashMap String (List TypeParam × Type
       | some d =>
         let params := if byTypes then d.earlier.filter (·.kind == .type) else d.earlier
         let given := (params.map (·.name)).zip args
-        args := args ++ [← expandTypeExpr aliases defaults seen (substTypeExpr given d.ty)]
+        args := args ++ [← expandTypeExpr aliases defaults seen bound (substTypeExpr given d.ty)]
       | none => break
-    expandNamed aliases defaults seen x args
-  | .tuple args => .tuple <$> args.mapM (expandTypeExpr aliases defaults seen)
+    expandNamed aliases defaults seen bound x args
+  | .tuple args => .tuple <$> args.mapM (expandTypeExpr aliases defaults seen bound)
   | .fn ps r => do
-    pure (.fn (← ps.mapM (expandTypeExpr aliases defaults seen)) (← expandTypeExpr aliases defaults seen r))
+    pure (.fn (← ps.mapM (expandTypeExpr aliases defaults seen bound)) (← expandTypeExpr aliases defaults seen bound r))
   | .performs r effects => do
     let effects ← effects.mapM fun (e, args) => do
-      pure (e, ← args.mapM (expandTypeExpr aliases defaults seen))
-    pure (.performs (← expandTypeExpr aliases defaults seen r) effects)
-  | .ref uniq t life => do pure (.ref uniq (← expandTypeExpr aliases defaults seen t) life)
+      pure (e, ← args.mapM (expandTypeExpr aliases defaults seen bound))
+    pure (.performs (← expandTypeExpr aliases defaults seen bound r) effects)
+  | .ref uniq t life => do pure (.ref uniq (← expandTypeExpr aliases defaults seen bound t) life)
   | t => pure t
 
 /-- A named type, its arguments written out, with the alias it is written out. -/
 partial def expandNamed (aliases : Std.HashMap String (List TypeParam × TypeExpr))
-    (defaults : Defaults) (seen : List String) (x : String) (args : List TypeExpr) :
+    (defaults : Defaults) (seen : List String) (bound : List String) (x : String) (args : List TypeExpr) :
     Except String TypeExpr := do
     match aliases[x]? with
     | none => pure (.name x args)
@@ -84,7 +87,7 @@ partial def expandNamed (aliases : Std.HashMap String (List TypeParam × TypeExp
         then (typeParamNames all, elideLifetimes lifes body) else (params, body)
       unless params.length == args.length do
         throw s!"type alias `{x}` takes {params.length} arguments, but is given {args.length}"
-      expandTypeExpr aliases defaults (x :: seen) (substTypeExpr (params.zip args) body)
+      expandTypeExpr aliases defaults (x :: seen) bound (substTypeExpr (params.zip args) body)
 
 end
 
@@ -160,8 +163,11 @@ def unorderedHash {κ ν : Type} [BEq κ] [Hashable κ] [Hashable ν] (m : Std.H
 
 /-- What `make` gives, or what the job of `key` made before from `own`,
 reading the program as `read` says. -/
-def FrontJobs.take (m : FrontJobs) (key own read : UInt64) (make : Unit → List Item) : List Item × FrontJobs :=
-  let (v, k) := m.kept.run key own #[(⟨Jobs.Stage.frontReads, 0⟩, read)] make
+def FrontJobs.take (m : FrontJobs) (key read : UInt64) (own : Unit → UInt64) (make : Unit → List Item) : List Item × FrontJobs :=
+  -- (Where nothing was kept and nothing is to be, made: its own input, which
+  -- can be all of an item, is not hashed.)
+  if m.kept.isEmpty && !m.keep then (make (), m) else
+  let (v, k) := m.kept.run key (own ()) #[(⟨Jobs.Stage.frontReads, 0⟩, read)] make
   (v, if m.keep then { m with made := m.made.push (key, k) } else m)
 
 /-- What the type written before `::` of `Type<A>::f(..)`, `written`, makes
@@ -279,14 +285,25 @@ partial def expandAliases (items : List Item) (memo : FrontJobs := {}) : Except 
   let defaults : Defaults := defaultsList.foldl (fun m (x, ds, v) => m.insert x (ds, v)) {}
   let byName : Std.HashMap String (List TypeParam × TypeExpr) :=
     aliases.foldl (fun m (name, ps, body) => if m.contains name then m else m.insert name (ps, body)) {}
-  let ty := expandTypeExpr byName defaults []
+  -- (A type written where these type parameters are in scope.)
+  let tyIn := fun (bound : List String) => expandTypeExpr byName defaults [] bound
+  let ty := tyIn []
   -- (Each function of a type's own, with the type it is a function of:
   -- `ownAtCalls`.)
   let selves : Std.HashMap String (List TypeParam × TypeExpr) ← items.foldlM (init := {}) fun m item => match item with
     | .fn name ps _ _ b => match b.ownSelf with
-      | some t => do pure (m.insert name (ps, ← ty t))
+      | some t => do pure (m.insert name (ps, ← tyIn (genericParams ps) t))
       | none => pure m
     | _ => pure m
+  -- (The type parameters of each function and trait, in scope in what is
+  -- written of them apart: `Item.bounds`, a trait's functions.)
+  let paramsOf : Std.HashMap String (List String) := items.foldl (init := {}) fun m item => match item with
+    | .fn name ps .. => m.insert name (genericParams ps)
+    | .traitInfo name _ _ ps .. => m.insert name (genericParams ps)
+    | .impl whole => whole.methods.foldl (init := m) fun m method => match method with
+      | .fn name ps .. => m.insert name (genericParams (whole.params ++ ps))
+      | _ => m
+    | _ => m
   -- (Each constructor, with its type's name; and each name given a
   -- constructor or a value one makes, `let Some = Ok`, `let None =
   -- Err(())`, with that type: `ownAtCalls`.)
@@ -325,29 +342,37 @@ partial def expandAliases (items : List Item) (memo : FrontJobs := {}) : Except 
         fresh := fresh.push { name }
         fixed := fixed ++ [(j, ← ty (.name a []))]
     pure (Item.impl { whole with params := whole.params ++ fresh.toList, args := newArgs.toList, fixed })
-  let rec item : Item → Except String Item
+  let rec item (bound : List String) : Item → Except String Item
     -- (What is said of a type parameter: `F: Fn<(i64,), Output = Bool>`.)
     | .bounds f bs => do
+      let ty := tyIn (bound ++ paramsOf.getD f [])
       pure (.bounds f (← bs.mapM fun b => do
         pure { b with args := ← b.args.mapM ty, assoc := ← b.assoc.mapM fun (n, t) => do pure (n, ← ty t) }))
     | (.enum name ps ctors) => do
+      let ty := tyIn (genericParams ps)
       pure ((.enum name ps (← ctors.mapM fun (c, fields) => do pure (c, ← fields.mapM ty))))
-    | (.struct name ps fields) => do pure ((.struct name ps (← fields.mapM ty)))
+    | (.struct name ps fields) => do pure ((.struct name ps (← fields.mapM (tyIn (genericParams ps)))))
     | (.effect name ps ops) => do
+      let ty := tyIn (genericParams ps)
       let ops ← ops.mapM fun op => do
         pure { op with payload := ← op.payload.mapM ty, result := ← op.result.mapM ty }
       pure ((.effect name ps ops))
     | .fn name ps annots ret b => do
+      let ty := tyIn (bound ++ genericParams ps)
       pure (.fn name ps (← annots.mapM fun a => a.mapM ty) (← ret.mapM ty) (← ownAtCalls selves ctors ty (← mapTypes ty b)))
     | (.trait name methods) => do
+      let own := paramsOf.getD name []
       pure ((.trait name (← methods.mapM fun md => do
+        let ty := tyIn (own ++ genericParams md.generics)
         pure { md with params := ← md.params.mapM ty, ret := ← md.ret.mapM ty })))
     | .impl whole@{ params := ps, trait := tr, head := head, args := args, context := context, methods := methods, .. } => do
+      let bound := genericParams ps
+      let ty := tyIn bound
       let tr := TraitKey.at tr.base tr.nth (← tr.written.mapM ty)
       let context ← context.mapM (·.mapTypesM ty)
       let methods ← methods.mapM fun
-        | (.typeAlias name aps body) => do pure ((.typeAlias name aps (← ty body)))
-        | m => item m
+        | (.typeAlias name aps body) => do pure ((.typeAlias name aps (← tyIn (bound ++ genericParams aps) body)))
+        | m => item bound m
       let fixed ← whole.fixed.mapM fun (j, t) => do pure (j, ← ty t)
       -- For a type whose last parameter is `..T`: the arguments written from
       -- there on are one tuple, an argument the implementation fixes.
@@ -394,14 +419,19 @@ partial def expandAliases (items : List Item) (memo : FrontJobs := {}) : Except 
     | _ => true
   -- (Each item made from it, the aliases and the types declared.)
   let ctx := mixHash (hash "aliases") (mixHash (hash (aliases, defaultsList)) (unorderedHash (declared.fold (init := ({} : Std.HashMap String Unit)) fun m n => m.insert n ())))
-  let ctx := mixHash ctx (mixHash (unorderedHash selves) (unorderedHash ctors))
+  let ctx := mixHash ctx (mixHash (unorderedHash selves) (mixHash (unorderedHash ctors) (unorderedHash paramsOf)))
   let mut out : Array Item := #[]
   let mut memo := memo
   for i in rest do
+    -- (Where nothing was kept and nothing is to be, the item alone: what a
+    -- job is keyed by is not worked out.)
+    if memo.kept.isEmpty && !memo.keep then
+      out := out.push (← item [] i)
+      continue
     -- (The job of what the item declares: its own input the item whole.)
     let (key, own) := (mixHash (hash "aliases") (hash i.declared), hash i)
     let reads := #[(⟨Jobs.Stage.frontReads, 0⟩, ctx)]
-    let (v, k) ← memo.kept.runE key own reads fun _ => do pure [← item i]
+    let (v, k) ← memo.kept.runE key own reads fun _ => do pure [← item [] i]
     out := out ++ v.toArray
     if memo.keep then memo := { memo with made := memo.made.push (key, k) }
   pure (out.toList, memo)
@@ -479,7 +509,7 @@ def writeNils (items : List Item) (memo : FrontJobs := {}) : List Item × FrontJ
   -- (Each type's made from the type and what the types declared are.)
   let ctx := mixHash (hash "nils") (hash (unorderedHash fieldsOf, dropped))
   let implKept := fun (memo : FrontJobs) (h : Traits.Head) (ps : List TypeParam) =>
-    memo.take (mixHash (hash "nils") (hash h)) (hash ps) ctx fun _ => implFor h ps
+    memo.take (mixHash (hash "nils") (hash h)) ctx (fun _ => hash ps) fun _ => implFor h ps
   -- (`fuel`: one for each item.)
   let rec go (fuel : Nat) (memo : FrontJobs) : List Item → (List Item × FrontJobs)
     | [] => ([], memo)
@@ -556,7 +586,7 @@ def expandBlankets (items : List Item) : List Item := Id.run do
     | _ => true
   let declared : List (String × List TypeParam) := rest.filterMap fun
     | (.struct n ps _) | .pub _ ((.struct n ps _)) | (.enum n ps _)
-    | .pub _ ((.enum n ps _)) => some (n, generics ps)
+    | .pub _ ((.enum n ps _)) => some (n, typeArgParams ps)
     | _ => none
   let heads := builtinHeads declared
   -- (The arguments an implementation gives its trait, as written.)
@@ -598,7 +628,7 @@ def expandBlankets (items : List Item) : List Item := Id.run do
       let bodies := tr.written
       for (h, hps) in heads do
         let fresh : List TypeParam := hps.zipIdx.map fun (p, j) =>
-          if p.kind == .life then { name := s!"'%b{j}", kind := .life } else { name := s!"%b{j}" }
+          if p.kind == .life then { name := s!"'%b{j}", kind := .life } else { name := s!"%b{j}", kind := p.kind }
         let self := selfTypeOf h (fresh.map (·.asType))
         let mine := bodies.map fun body => (substTypeExpr [(t, self)] body).spell
         let givers := byBlanket.getD (tr.base, h, mine) []
@@ -741,7 +771,7 @@ def fillDefaults (items : List Item) (memo : FrontJobs := {}) : List Item × Fro
       -- (The job of which of its trait's implementations for its type at its
       -- arguments it is, reading the trait's defaults.)
       let key := mixHash (hash "defaults") (hash (tr.base, head, given, before))
-      let (made, memo) := memo.take key (hash (index, item)) (defaultKeys.getD tr.base 0) fun _ =>
+      let (made, memo) := memo.take key (defaultKeys.getD tr.base 0) (fun _ => hash (index, item)) fun _ =>
         let written := methods.filterMap fun
           | .fn m _ _ _ _ => some m
           | _ => none
@@ -752,7 +782,7 @@ def fillDefaults (items : List Item) (memo : FrontJobs := {}) : List Item × Fro
           | .fn m _ _ _ _ => !written.contains m
           | (.typeAlias n _ _) => !said.contains n
           | _ => false
-        let self := selfTypeOf head (args.map (argOf whole.params))
+        let self := selfTypeOf head (args.map (argOf whole.params)) whole.row
         -- (A function its trait gives a body: a call of the trait's, checked
         -- once for every implementation, generic in `Self`, at this type.)
         let decls := ((items.findSome? fun | .trait n ms => if n == tr.base then some ms else none | _ => none).getD [])

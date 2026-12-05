@@ -73,7 +73,7 @@ fn apply_damage(q: &mut Query<(&Damage, &mut Hp), ()>) { q.for_each() { d, mut h
 fn some_hp(q: &mut Query<(&Hp,), ()>) -> Bool { q.count() > 0 }
 struct Dead
 fn watcher(alive: &mut Query<(&Hp,), (ecs::Without<Dead>,)>, hurt: &mut Query<(&Damage,), (ecs::Changed<Damage>,)>) { () }
-fn say_all(why: Option<Vec<String>>) {
+fn say_all(why: Option<Vec<String>>) / Console {
     match(why) { Some(reasons) => say(len_at(&reasons).to_string() + ": " + std::text::join(reasons, "; ").as_str()), None => say("no such system") }
 }
 // A step as `kind flag`, or `done` where the pass is.
@@ -87,7 +87,7 @@ fn below_12(h: &Hp) -> Bool { h.0 < 12 }
 fn from_10_to_17(h: &Hp) -> Bool { if(h.0 >= 10) { h.0 <= 17 } else { false } }
 
 fn hp_seen(q: &mut Query<(&Hp,), ()>) { () }
-fn console<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where S: ecs::Get<Hp>, S: ecs::Hidden<(&Hp,), ()> {
+fn console<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Console, Bridge<S>} where S: ecs::Get<Hp>, S: ecs::Hidden<(&Hp,), ()> {
     let mut world = world;
     discard(bridge(&mut world, Update, hp_seen));
     discard(bridge(&mut world, Later, hp_seen));

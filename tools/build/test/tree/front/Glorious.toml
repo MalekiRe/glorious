@@ -1,0 +1,11 @@
+# A library shared by path, its entry at its top, its modules naming each
+# other from the program's root (`crate::front::...`), as tools/front's do;
+# and a program of its own that needs it (`[[bin]]`).
+[package]
+name = "front"
+version = "0.1.0"
+entry = "front.glorious"
+
+[[bin]]
+name = "words"
+entry = "words.glorious"

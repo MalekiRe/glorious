@@ -17,7 +17,7 @@ struct Position(i64)
 struct Velocity(i64)
 struct Tag
 
-fn flag(b: Bool) { if(b) { say(1) } else { say(0) } }
+fn flag(b: Bool) / Console { if(b) { say(1) } else { say(0) } }
 
 fn main() -> i64 {
     let mut world = App::new().register<Position>().register<Velocity>().register<Tag>().build().into_world();

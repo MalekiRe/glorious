@@ -91,9 +91,9 @@ fn main() { say(total(String::from("abc"), 100000)) }
 #### The current frame's remaining owners are destroyed at the transfer, before
 #### the callee runs.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
-fn g(n: i64) -> i64 { say(100); n }
-fn f(n: i64) -> i64 { let a = N(n); tail g(n) }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
+fn g(n: i64) -> i64 / Console { say(100); n }
+fn f(n: i64) -> i64 / Console { let a = N(n); tail g(n) }
 fn main() { say(f(7)) }
 #### expect
 7
@@ -102,10 +102,10 @@ fn main() { say(f(7)) }
 #### case tail-arguments-before-cleanup §12.2
 #### Arguments are evaluated before the frame's cleanup.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn g(n: i64) -> i64 { n }
-fn show(n: i64) -> i64 { say(50); n }
-fn f() -> i64 { let a = N(1); tail g(show(2)) }
+fn show(n: i64) -> i64 / Console { say(50); n }
+fn f() -> i64 / Console { let a = N(1); tail g(show(2)) }
 fn main() { say(f()) }
 #### expect
 50

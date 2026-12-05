@@ -7,15 +7,18 @@ fn discard<T>(value: T) { () }
 
 // One value at a time, asked for through a `&mut` reference: the shape the
 // library specification gives iteration (18). What is iterated says what its
-// values are (`Item`); what uses them is a function over anything iterated.
+// values are (`Item`), and what asking for one performs (`Effects`: nothing,
+// of what is held in memory; what its function performs, of `inspect`'s);
+// what uses them is a function over anything iterated.
 pub trait Iterator {
     type Item;
-    fn next(&mut Self) -> Option<Self::Item>;
+    type Effects: EffectRow = {};
+    fn next(&mut Self) -> Option<Self::Item> / { | Self::Effects };
 }
 // What can also be asked for from its back (Rust's `DoubleEndedIterator`):
 // the two ends meet, and nothing is given twice.
 pub trait DoubleEndedIterator: Iterator {
-    fn next_back(&mut Self) -> Option<Self::Item>;
+    fn next_back(&mut Self) -> Option<Self::Item> / { | <Self as Iterator>::Effects };
 }
 
 // What gives all its elements away, one after another, first to last.

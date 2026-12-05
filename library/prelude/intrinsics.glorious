@@ -81,3 +81,42 @@
 // reaches is what the pointer it came from reached: natively, a pointer
 // from a pointer, not from a number.
 #[intrinsic] fn ptr_offset_bytes<P>(p: P, bytes: usize) -> P;
+// Atomic accesses of what a raw pointer points to (a whole number of 1, 2,
+// 4 or 8 bytes, or a raw pointer), each with an ordering: 0 relaxed, 1
+// acquire, 2 release, 3 acquire-release, 4 sequentially consistent (as
+// C++20's and LLVM's; a load does not release nor a store acquire, each
+// is the strongest it may of what it is asked). `atomic_rmw`'s operation:
+// 0 exchange, 1 add, 2 subtract, 3 and, 4 or, 5 xor (wrapping), 6 the
+// greater, 7 the lesser (with a sign), 8 and 9 the same without one; it
+// gives what was there. `atomic_cmpxchg` gives what was there, and wrote
+// `new` where that was `expected`: it did where it gives `expected`.
+#[intrinsic] unsafe fn atomic_load<T>(p: *const T, order: i64) -> T;
+#[intrinsic] unsafe fn atomic_store<T>(p: *mut T, value: T, order: i64);
+#[intrinsic] unsafe fn atomic_rmw<T>(op: i64, p: *mut T, value: T, order: i64) -> T;
+#[intrinsic] unsafe fn atomic_cmpxchg<T>(p: *mut T, expected: T, new: T, success: i64, failure: i64) -> T;
+#[intrinsic] fn atomic_fence(order: i64);
+// The thread waits while the `u32` at `p` is `expected`, until woken or
+// for `timeout` nanoseconds (none below zero): 0 woken (or for no reason
+// it says), 1 it was not `expected`, 2 the time ran out. Woken, at most
+// `count` threads waiting at `p`: how many were.
+#[intrinsic] unsafe fn futex_wait(p: *const u32, expected: u32, timeout: i64) -> i64;
+#[intrinsic] unsafe fn futex_wake(p: *const u32, count: i64) -> i64;
+// A thread of the system's that calls `f` once, with `stack` bytes of
+// stack (0: the runtime's choice): its number. Waited for by that number,
+// once: what `f` gave.
+#[intrinsic] unsafe fn os_thread_spawn<F>(f: F, stack: usize) -> u64 where F: Fn<(), Output = i64, Effects = {}>, F: Use<[1, 1]>, F: Returns;
+#[intrinsic] unsafe fn os_thread_join(thread: u64) -> i64;
+// How many threads run at once at most; the calling thread's number; the
+// rest of its turn given up.
+#[intrinsic] fn os_available_parallelism() -> i64;
+#[intrinsic] fn os_thread_id() -> u64;
+#[intrinsic] fn os_yield_now();
+// `a` and `b` each called once, maybe at the same moment on two threads of
+// the runtime's pool: both done when this returns. A scope, the address of
+// two `u64`s of zeros its caller keeps until it is waited for: `f` called
+// once by then (`par_scope_spawn`), maybe on another thread. (The Rust VM
+// calls each in turn: `a`, then `b`; what a scope has, when it is waited
+// for, in the order given.)
+#[intrinsic] unsafe fn par_join<A, B>(a: A, b: B) where A: Fn<(), Output = i64, Effects = {}>, A: Use<[1, 1]>, A: Returns, B: Fn<(), Output = i64, Effects = {}>, B: Use<[1, 1]>, B: Returns;
+#[intrinsic] unsafe fn par_scope_spawn<F>(scope: usize, f: F) where F: Fn<(), Output = i64, Effects = {}>, F: Use<[1, 1]>, F: Returns;
+#[intrinsic] unsafe fn par_scope_wait(scope: usize);

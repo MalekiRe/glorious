@@ -126,24 +126,57 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
         match (((← get).head? x).bind ((← get).types[·]?)) with
         | some d =>
           -- (Its lifetimes not written, `WorldQuery<'_, Q>` or `WorldQuery<Q>`:
-          -- each is one left to be found, as in a reference written `&T`.)
-          let args := if d.arity != args.length && (d.kinds.filter (!·)).length == args.length then
-              (d.kinds.foldl (fun (acc, rest) life =>
-                if life then (acc ++ [TypeExpr.lifetime "'_"], rest)
-                else match rest with
-                  | a :: more => (acc ++ [a], more)
-                  | [] => (acc, [])) (([] : List TypeExpr), args)).1
-            else args
+          -- each is one left to be found, as in a reference written `&T`.
+          -- Its rows not written, `Inspect<I, A>` of `Inspect<I, A, e>`:
+          -- each performs nothing, as a callable's type written without a
+          -- row does, or is found where types are, `let x: Inspect<I, A>`.)
+          let rows := (List.range d.arity).map fun j => d.rows.getD j false
+          let lifes := d.kinds.countP id
+          let nrows := rows.countP id
+          let (omitLife, omitRow) :=
+            if args.length == d.arity then (false, false)
+            else if args.length + lifes + nrows == d.arity then (true, true)
+            else if args.length + lifes == d.arity then (true, false)
+            else if args.length + nrows == d.arity then (false, true)
+            else (false, false)
+          let (args, _) := ((d.kinds.zip rows).foldl (fun (acc, rest) (life, row) =>
+              if life && omitLife then (acc ++ [some (TypeExpr.lifetime "'_")], rest)
+              else if row && omitRow then (acc ++ [none], rest)
+              else match rest with
+                | a :: more => (acc ++ [some a], more)
+                | [] => (acc, [])) (([] : List (Option TypeExpr)), args))
           if d.arity != args.length then
             throw s!"type `{x}` takes {d.arity} arguments, but is given {args.length}"
-          for (life, a) in d.kinds.zip args do
+          for ((life, a), row) in (d.kinds.zip args).zip rows do
             let written := match a with
-              | .lifetime _ => true
+              | some (.lifetime _) => true
               | _ => false
             unless life == written do
               throw (if life then s!"type `{x}` takes a lifetime where a type is written"
+                else if row then s!"type `{x}` takes a row of effects where a lifetime is written: `{"{"}Effect | e}`, or a row parameter, `e`"
                 else s!"type `{x}` takes a type where a lifetime is written")
-          pure (.con (← headOf x) (← args.mapM (resolveType params decl)))
+          let static ← staticLifetime
+          let rowArg := fun (a : Option TypeExpr) => show M Ty from do
+            match a with
+            | none =>
+              if decl || (← get).closedRows then pure (Ty.rowArg ⟨[], none⟩ static)
+              else pure (Ty.rowArg ⟨[], some (← freshRowVar)⟩ static)
+            | some .hole => pure (Ty.rowArg ⟨[], some (← freshRowVar)⟩ static)
+            | some (.fn [] (.performs (.tuple []) effects)) =>
+              let (effs, tail) ← resolveRow params decl effects
+              pure (Ty.rowArg ⟨effs, tail⟩ static)
+            | some a =>
+              -- (A row parameter, `e`; the row a trait leaves, `T::Effects`.)
+              match ← resolveType params decl a with
+              | .fn [] _ effs tail _ => pure (Ty.rowArg ⟨effs, tail⟩ static)
+              | .var v =>
+                let k ← freshRowVar
+                unify (.var v) (Ty.rowArg ⟨[], some k⟩ (← freshCap))
+                pure (Ty.rowArg ⟨[], some k⟩ static)
+              | _ => throw s!"type `{x}` takes a row of effects where a type is written: `{"{"}Effect | e}`, or a row parameter, `e`"
+          let tys ← (args.zip rows).mapM fun (a, row) => do
+            if row then rowArg a else resolveType params decl (a.getD .hole)
+          pure (.con (← headOf x) tys)
         | none =>
           -- (Of a declaration, a name written as a variable's is, small: no
           -- type to infer. Which message is said, only: either is refused.)
@@ -185,8 +218,15 @@ partial def resolveType (params : List (String × Ty)) (decl : Bool) : TypeExpr 
       return ← assocOf tr name self subject
     let nameH := (← get).head? name
     let traits := (← get).traitShape.toList.filter fun (_, arity, assocs) => arity == 0 && assocs.any (some · == nameH)
-    -- (Several: the one written of the parameter, if one is.)
-    let written := (← get).paramTraits.filterMap fun (q, tr, _) => if q == p then some tr else none
+    -- (Several: those written of the parameter, and what they ask of it
+    -- (their supertraits), if one is: as Rust has it, ambiguous only among
+    -- the parameter's bounds.)
+    let st ← get
+    let mut written := st.paramTraits.filterMap fun (q, tr, _) => if q == p then some tr else none
+    for _ in [0:st.supers.size] do
+      let more := (written.flatMap fun h => st.supers[h]?.getD []).filter (!written.contains ·)
+      if more.isEmpty then break
+      written := written ++ more.eraseDups
     -- (None without arguments: one with them written of the parameter,
     -- `B::Had` of `B: Bundle<S>`, asked of the type with those.)
     if traits.isEmpty then
@@ -364,6 +404,33 @@ def freshParams (params : List TypeParam) :
         ids := ids.push id
       | _ => pure ()
   pure (pairs.toList, ids.toList, caps.toList)
+
+/-- The same for a declared type, whose rows are given at each use too
+(`struct S<e: EffectRow>`): a row variable for each, held as a row is
+where a type is (`Ty.rowArg`). -/
+def freshTypeParams (params : List TypeParam) :
+    M (List (String × Ty) × List Nat × List Nat × List Nat) := do
+  let mut pairs : Array (String × Ty) := #[]
+  let mut ids : Array Nat := #[]
+  let mut caps : Array Nat := #[]
+  let mut rvars : Array Nat := #[]
+  for p in typeArgParams params do
+    let n := p.name
+    if p.kind == .life then
+      let cap ← freshCap
+      pairs := pairs.push (n, Ty.life cap)
+      caps := caps.push cap
+    else if p.kind == .row then
+      let k ← freshRowVar
+      pairs := pairs.push (n, Ty.rowArg ⟨[], some k⟩ (← staticLifetime))
+      rvars := rvars.push k
+    else
+      match ← freshTy with
+      | .var id =>
+        pairs := pairs.push (n, .var id)
+        ids := ids.push id
+      | _ => pure ()
+  pure (pairs.toList, ids.toList, caps.toList, rvars.toList)
 
 /-- A type with every callable in it performing nothing: what a trait's
 function is given performs nothing its caller would have to handle. -/
@@ -592,7 +659,8 @@ the number of its head's arguments. Whether it is one another is, or
 overlaps one, is told after (`addImpl`). -/
 def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Head) (args : List String) (context : List Syntax.Cond)
     (methods : List Item) (uses : List (String × Nat × Option Nat)) (fixedWritten : List (Nat × Syntax.TypeExpr))
-    (blanket : Option String) (askedOnly : Bool) : M (ImplDecl × Nat) := do
+    (blanket : Option String) (askedOnly : Bool) (rowWritten : List (String × List Syntax.TypeExpr) := []) :
+    M (ImplDecl × Nat) := do
   -- (Its key numbered in the table, as every key the checker reads is.)
   let tr ← numberKey tr
   let what := s!"`impl {tr.shown} for {head}`"
@@ -639,7 +707,7 @@ def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Hea
   -- its type parameters: it is given how each is destroyed.
   -- (A lifetime is no value: there is nothing to destroy of one.)
   let ctx := closed ++ ((List.range args.length).filter fun j =>
-      !closed.contains (.builtin Syntax.destroyTrait, j) && !(params.any fun p => some p.name == args[j]? && p.kind == .life)).map
+      !closed.contains (.builtin Syntax.destroyTrait, j) && !(params.any fun p => some p.name == args[j]? && (p.kind == .life || p.kind == .row))).map
     fun j => (.builtin Syntax.destroyTrait, j)
   let given := methods.filterMap fun
     | .fn m _ _ _ _ => some m
@@ -660,6 +728,18 @@ def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Hea
   let pvars := pmap.filterMap fun
     | (p, .var id) => some (p, id)
     | _ => none
+  -- A row parameter, `impl<e: EffectRow> .. for Job<e>`: a variable for the
+  -- head's argument there, as a type parameter has, and the row it stands
+  -- for in the implementation's types (`ImplDecl.rvars`).
+  let mut pmap := pmap
+  let mut pvars := pvars
+  let mut rvars : List (String × Nat × Nat) := []
+  for p in params.filter (·.kind == .row) do
+    let k ← freshRowVar
+    if let .var v ← freshTy then
+      pmap := pmap ++ [(p.name, Ty.rowArg ⟨[], some k⟩ (← staticLifetime))]
+      pvars := pvars ++ [(p.name, v)]
+      rvars := rvars ++ [(p.name, v, k)]
   unless tr.written.length == arityOfTrait do
     throw s!"{what}: `{base}` takes {arityOfTrait} type arguments"
   let mut targs : List Ty := []
@@ -742,7 +822,30 @@ def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Hea
         | .var id => some id
         | _ => none
       modify fun s => { s with projecting := projecting, paramTraits := written }
-      let said ← resolveType (own ++ pmap) false body
+      -- A row of several rows, `type Effects = {| e, <I as Iterator>::Effects};`:
+      -- each kept as the type of a callable that performs it, the rows a
+      -- trait leaves kept as written, to be answered at each use; together,
+      -- what each performs (`Syntax.unionMark`).
+      let union ← match body with
+        | .fn [] (.performs (.tuple []) effects) =>
+          let tails := effects.filterMap fun
+            | (m, [t]) => if m == Syntax.rowMark then some t else none
+            | _ => none
+          let plain := tails.all fun
+            | .name x [] => (pmap.lookup x).any fun | .fn [] _ [] (some _) _ => true | _ => false
+            | _ => false
+          if tails.length < 2 && plain then pure none
+          else
+            let (effs, _) ← resolveRow (own ++ pmap) false (effects.filter (·.1 != Syntax.rowMark))
+            let parts ← tails.mapM (resolveType (own ++ pmap) false)
+            let static ← staticLifetime
+            pure (some (match effs, parts with
+              | [], [one] => one
+              | _, _ => Ty.con (.builtin Syntax.unionMark) (Ty.rowArg ⟨effs, none⟩ static :: parts)))
+        | _ => pure none
+      let said ← match union with
+        | some t => pure t
+        | none => resolveType (own ++ pmap) false body
       modify fun s => { s with projecting := [], paramTraits := [] }
       assocs := assocs ++ [(aH, said)]
     | none => throw s!"{what} does not say what `{a}` is: write `type {a} = ..;`"
@@ -750,6 +853,8 @@ def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Hea
     if let .typeAlias n _ _ := m then
       unless n.startsWith "%" || assocNames.any (some · == (← get).head? n) do
         throw s!"{what}: `{n}` is not a type `{base}` leaves to an implementation"
+  -- What the functions it is for perform, as it says.
+  let (row, _) ← resolveRow pmap false rowWritten
   -- The arguments fixed by the name the implementation was written for.
   let mut fixed : List (Nat × Ty) := []
   for (j, body) in fixedWritten do
@@ -789,7 +894,7 @@ def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Hea
   let dictFn ← fnName (Syntax.implDictName tr.spelled head)
   pure ({ trait := tr, head, params := args, context := ctx, methods, uses, blanket, askedOnly,
           dictFn, targs, assocs, pvars, fixed, equal, generic, extra,
-          gatParams, extraEqual, typeParams := params }, arity)
+          gatParams, extraEqual, typeParams := params, rvars, row }, arity)
 
 /-- An implementation read (`readImpl`) added to those before it: not one of
 them again, and none that a type fits with neither asking more. -/
@@ -849,7 +954,7 @@ performs what is written of it, nothing where nothing is, as in a
 function's signature. -/
 def declareImpl (i : Syntax.ImplOf Item) : M (ImplDecl × Nat) := do
   modify fun s => { s with closedRows := true }
-  try readImpl i.params i.trait i.head i.args i.context i.methods i.uses i.fixed i.blanket i.askedOnly
+  try readImpl i.params i.trait i.head i.args i.context i.methods i.uses i.fixed i.blanket i.askedOnly i.row
   finally modify fun s => { s with closedRows := false }
 
 /-- Read the traits and their implementations. Types are declared by now.
@@ -910,7 +1015,7 @@ def declareTraits (items : List Item)
       match sig.tvars[j]? with
       | some v => sig.fields.any fun f => (freeTys f).contains v
       | none => true
-    (Traits.Head.named name, decl.arity, (List.range decl.arity).filter fun j => decl.kinds[j]? != some true && inField j)
+    (Traits.Head.named name, decl.arity, (List.range decl.arity).filter fun j => decl.kinds[j]? != some true && decl.rows[j]? != some true && inField j)
   let heads := builtin ++ declared
   for (head, arity, typeParams) in heads do
     unless (← get).kimpls.has Syntax.destroyKey head do
@@ -927,7 +1032,7 @@ def declareTraits (items : List Item)
             ((s.implsByHead.getD (s.headOf Syntax.destroyTrait, head) #[]).push s.impls.size)
           impls := s.impls.push
             ⟨Syntax.destroyKey, head, [], none, false, (List.range arity).map (s!"T{·}"), ctx, [],
-              dictFn, [], [], [], [], [], false, [], [], [], []⟩
+              dictFn, [], [], [], [], [], false, [], [], [], [], [], []⟩
           kimpls := s.kimpls.push ⟨Syntax.destroyKey, head, arity, keys⟩ }
   -- What `Traits.coherent` asks of the implementations.
   unless Traits.noOverlapFast (← get).kimpls.impls.toList do
@@ -974,17 +1079,19 @@ def declare (items : List Item) (each : List Item → (Item → M Unit) → M Un
     match item with
     | .enum name params ctors =>
       if ((((← get).head? name).bind ((← get).types[·]?))).isSome then throw s!"type `{name}` is declared twice"
-      let kinds := lifeKinds params
+      let kinds := (typeArgParams params).map (·.kind == .life)
+      let rows := (typeArgParams params).map (·.kind == .row)
       let head ← headOf name
       modify fun s =>
         { s with types :=
-            s.types.insert head ⟨kinds.length, ctors.map (·.1), kinds, []⟩ }
+            s.types.insert head ⟨kinds.length, ctors.map (·.1), kinds, [], rows⟩ }
     | .struct name params _ =>
       if ((((← get).head? name).bind ((← get).types[·]?))).isSome then throw s!"type `{name}` is declared twice"
-      let kinds := lifeKinds params
+      let kinds := (typeArgParams params).map (·.kind == .life)
+      let rows := (typeArgParams params).map (·.kind == .row)
       let head ← headOf name
       modify fun s =>
-        { s with types := s.types.insert head ⟨kinds.length, [name], kinds, []⟩ }
+        { s with types := s.types.insert head ⟨kinds.length, [name], kinds, [], rows⟩ }
     | .alias name b e => modify fun s =>
       { s with aliases := s.aliases.insert (s.headOf name) (b, e), runAliases := s.runAliases.insert (s.headOf name).id (b, e) }
     | .coerce name _ => modify fun s => match s.fn? name with
@@ -1011,24 +1118,26 @@ def declare (items : List Item) (each : List Item → (Item → M Unit) → M Un
   each ownText fun item => do
     match item with
     | .enum name params ctors =>
-      let (pmap, ids, caps) ← freshParams params
-      let kinds := lifeKinds params
+      let (pmap, ids, caps, rvars) ← freshTypeParams params
+      let kinds := (typeArgParams params).map (·.kind == .life)
+      let rows := (typeArgParams params).map (·.kind == .row)
       let result := Ty.con (← headOf name) (pmap.map (·.2))
       for (c, fields) in ctors do
         match ← (tryCatchThe Syntax.Said (some <$> fields.mapM (resolveType pmap true)) fun e => do refused (name :: ctors.map (·.1)) (e.ofFn c); pure none) with
         | some fields =>
           modify fun s =>
-            { s with ctors := s.ctors.insert (s.headOf c) ⟨name, ids, fields, result, caps, kinds⟩,
+            { s with ctors := s.ctors.insert (s.headOf c) ⟨name, ids, fields, result, caps, kinds, rvars, rows⟩,
                      runCtors := s.runCtors.insert (s.headOf c).id }
         | none => pure ()
     | .struct name params fields =>
-      let (pmap, ids, caps) ← freshParams params
-      let kinds := lifeKinds params
+      let (pmap, ids, caps, rvars) ← freshTypeParams params
+      let kinds := (typeArgParams params).map (·.kind == .life)
+      let rows := (typeArgParams params).map (·.kind == .row)
       match ← (tryCatchThe Syntax.Said (some <$> fields.mapM (resolveType pmap true)) fun e => do refused [name] (e.ofFn name); pure none) with
       | some fields =>
         let head ← headOf name
         modify fun s =>
-          { s with ctors := s.ctors.insert (s.headOf name) ⟨name, ids, fields, .con head (pmap.map (·.2)), caps, kinds⟩,
+          { s with ctors := s.ctors.insert (s.headOf name) ⟨name, ids, fields, .con head (pmap.map (·.2)), caps, kinds, rvars, rows⟩,
                    runCtors := s.runCtors.insert (s.headOf name).id }
       | none => pure ()
     | .effect name params ops =>
@@ -1111,7 +1220,9 @@ def instCtor (sig : CtorSig) : M (List Ty × Ty) := do
     pure (id, ← freshTy)
   let cm ← sig.cvars.mapM fun c => do
     pure (c, ← freshCap)
-  pure (sig.fields.map (subst tm [] cm), subst tm [] cm sig.result)
+  let rm ← sig.rvars.mapM fun k => do
+    pure (k, ← freshRowVar)
+  pure (sig.fields.map (subst tm rm cm), subst tm rm cm sig.result)
 
 /-- An operation's payload and result types at the given effect arguments. -/
 def instOp (sig : OpSig) (inst : List Ty) (own : List (Nat × Nat) := []) : List Ty × Option Ty :=

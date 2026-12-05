@@ -1,0 +1,862 @@
+// What the types of a program say (`front::types`, the checker of stage
+// 2), for the requests about an open document: hovering a name (its type,
+// or a function's signature with what it performs), completing a name
+// after a dot (by the type before it: its fields and the functions a dot
+// call finds) or after a type's or a module's name and `::`, or else of
+// the names in scope; the types of the names `let`s bind with no type
+// written (inlay hints); going to what a name after a dot means; and what
+// the checker finds wrong (`found`), with what names and uses find
+// (`front::names`, `front::uses`).
+//
+// The types of a program are found once for each of its texts, when first
+// asked (on each change of a document, for its diagnostics), and kept with
+// its names (`navigate`) until a document it reads changes.
+
+use std::vec::{Vec};
+use std::json::{Json};
+use std::hash::{HashMap};
+use std::host::{FileRead, FileList};
+use crate::front::lex::{Kind as TokenKind};
+use crate::front::syntax::{Kind, Tree, is_expr, is_type, is_pattern};
+use crate::front::names::{Program, Target, Declared, Binding, refers_at, render, NO};
+use crate::front::names::{K_FN, K_CTOR, K_OP, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_MODULE, K_FIELD, K_BLOCK_FN};
+use crate::front::names::model::{S_VALUE, S_TYPE, S_MODULE, is_prefix};
+use crate::front::types::{Cx, check, show, type_at, NONE};
+use crate::front::types::model::{find, kid, rigid, life, subst, fn_params, fn_ret, T_CON, T_FN, T_REF};
+use crate::front::types::declare::{fn_sig, method_sig, impl_fn_sig, lookup, Sig};
+use crate::front::types::infer::{written_row};
+use crate::front::uses::{check_uses};
+use crate::navigate::{Names, Resolved, program_of, location};
+use crate::source::{Doc, Source, byte_at, token_at, token_under, is_name, owners, parents, range};
+use crate::diag::{Found, parse_output};
+use crate::text::{position};
+use crate::rpc::{member};
+
+// The types of a program, found if they are not yet.
+pub fn checked(r: &mut Resolved) {
+    if(r.cx.len() == 0) { let cx = check(&r.program); Vec::push(&mut r.cx, cx) } else { () }
+}
+
+// ---------------------------------------------------------------- what is wrong
+
+// What stage 2 finds wrong in the program of document `k`, as stage 1
+// writes it: what names find (as the compiler says it, the first of a
+// phase), else what types find, else what uses find. Of the document's own
+// file, at their places; of a module's file under it, said at its `mod`
+// (`diag::compiled`); of the program's other files, nothing.
+pub fn found(n: &mut Names, docs: &Vec<Doc>, k: usize) -> Vec<Found> / {FileRead, FileList} {
+    let (i, f) = program_of(n, docs, k);
+    checked(&mut n.resolved[i]);
+    let r = &n.resolved[i];
+    let p = &r.program;
+    let cx = &r.cx[0];
+    // (Each line said, and the file it is about.)
+    let mut lines: Vec<(usize, String)> = Vec::new();
+    let names = crate::front::names::said(p);
+    if(names.len() > 0) {
+        let mut j = 0;
+        while({ j < names.len() }) {
+            let mut file = NO;
+            let mut e = 0;
+            while({ file == NO and { e < p.errors.len() } }) {
+                let x = &p.errors[e];
+                if(render(p, x).as_str() == names[j].as_str()) { file = if(x.stmt != NO) { x.stmt_file } else { x.file } } else { () };
+                e = e + 1
+            };
+            Vec::push(&mut lines, (file, clone(&names[j])));
+            j = j + 1
+        }
+    } else {
+        let types = crate::front::types::said(p, cx);
+        if(types.len() > 0) {
+            let mut j = 0;
+            while({ j < types.len() }) { Vec::push(&mut lines, (cx.errors[j].file, clone(&types[j]))); j = j + 1 }
+        } else {
+            let ux = check_uses(p);
+            let us = crate::front::uses::said(p, &ux);
+            let mut j = 0;
+            while({ j < us.len() }) { Vec::push(&mut lines, (ux.errors[j].file, clone(&us[j]))); j = j + 1 }
+        }
+    };
+    let mut out = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut j = 0;
+    while({ j < lines.len() }) {
+        let (file, line) = clone(&lines[j]);
+        if(not(seen.contains(&line))) {
+            said_of(p, f, file, line.as_str(), &mut out);
+            Vec::push(&mut seen, line)
+        } else { () };
+        j = j + 1
+    };
+    out
+}
+
+// A line said of file `file` (`NO`: of the program), as it is said of the
+// document's file `f`.
+fn said_of(p: &Program, f: usize, file: usize, line: &str, out: &mut Vec<Found>) {
+    let found = parse_output(line, "");
+    if(file == f or { file == NO and { f == 0 } }) {
+        let mut j = 0;
+        while({ j < found.len() }) { let x = &found[j]; Vec::push(out, Found { line: x.line, col: x.col, message: clone(&x.message) }); j = j + 1 }
+    } else { if(file != NO and { file < p.files.len() } and { not(p.files[file].library) } and { found.len() > 0 }) {
+        let here = &p.files[f].module;
+        let there = &p.files[file].module;
+        if(there.len() > here.len() and { is_prefix(here, there) }) {
+            let mut said = String::from("module `");
+            let mut j = here.len();
+            while({ j < there.len() }) { if(j > here.len()) { said.push_str("::") } else { () }; said.push_str(there[j].as_str()); j = j + 1 };
+            said.push_str("`");
+            let first = &found[0];
+            if(first.line > 0) { said.push_str(", "); said.push_str(first.line.to_string().as_str()); said.push_str(":"); said.push_str(first.col.to_string().as_str()) } else { () };
+            said.push_str(": ");
+            said.push_str(first.message.as_str());
+            Vec::push(out, Found { line: 0, col: 0, message: said })
+        } else { () }
+    } else { () } }
+}
+
+// ---------------------------------------------------------------- the parts
+
+// The type of the expression or binding at exactly the bytes `a..b` of
+// file `f`, shown.
+fn span_type(cx: &Cx, f: usize, a: usize, b: usize) -> Option<String> {
+    let mut found = NONE;
+    let mut k = 0;
+    while({ k < cx.out_spans.len() }) {
+        let (f2, a2, b2) = cx.out_spans[k];
+        if(f2 == f and { a2 == a } and { b2 == b }) { found = k } else { () };
+        k = k + 1
+    };
+    if(found == NONE) { None } else { Some(clone(&cx.out_texts[found])) }
+}
+
+// The type of the narrowest expression of file `f` that ends at byte `end`.
+fn ending_type(cx: &Cx, f: usize, end: usize) -> Option<String> {
+    let mut found = NONE;
+    let mut width = NONE;
+    let mut k = 0;
+    while({ k < cx.out_spans.len() }) {
+        let (f2, a2, b2) = cx.out_spans[k];
+        if(f2 == f and { b2 == end } and { a2 < b2 } and { b2 - a2 <= width }) { found = k; width = b2 - a2 } else { () };
+        k = k + 1
+    };
+    if(found == NONE) { None } else { Some(clone(&cx.out_texts[found])) }
+}
+
+// The module whose file is `f` (its top).
+fn module_of(p: &Program, f: usize) -> usize {
+    let mut found = 0;
+    let mut m = 0;
+    while({ m < p.modules.len() }) {
+        if(p.modules[m].file == f and { p.modules[m].node == 0 }) { found = m } else { () };
+        m = m + 1
+    };
+    found
+}
+
+// The declaration of the type a type shown is of (its head, through
+// references), `NONE` for none.
+fn type_decl(p: &Program, cx: &Cx, shown: &str) -> usize {
+    let mut s = shown;
+    let mut going = true;
+    while({ going }) {
+        if(s.starts_with("&mut ")) { s = s.slice(5, s.len()) } else { if(s.starts_with("&")) { s = s.slice(1, s.len()) } else { going = false } }
+    };
+    let b = s.as_bytes();
+    let mut end = 0;
+    while({ end < b.len() and { int(b[end]) != 60 } }) { end = end + 1 };
+    let head = s.slice(0, end);
+    let mut found = NONE;
+    if(head.len() > 0 and { not(head.starts_with("(")) } and { not(head.starts_with("[")) }) {
+        let mut h = 0;
+        while({ found == NONE and { h < cx.s.heads.len() } }) {
+            let d = cx.s.heads[h].decl;
+            if(d != NONE and { d < p.decls.len() } and { p.decls[d].kind == K_TYPE } and { before_at(cx.s.heads[h].name.as_str()) == head }) { found = d } else { () };
+            h = h + 1
+        };
+        // (A type the program writes, not met by the checker: by its name.)
+        if(found == NONE) {
+            let mut d = 0;
+            while({ found == NONE and { d < p.decls.len() } }) {
+                if(p.decls[d].kind == K_TYPE and { p.decls[d].global.as_str() == head }) { found = d } else { () };
+                d = d + 1
+            }
+        } else { () }
+    } else { () };
+    found
+}
+
+// A head's name before its `@`.
+fn before_at(x: &str) -> &str {
+    let b = x.as_bytes();
+    let mut i = 0;
+    while({ i < b.len() and { int(b[i]) != 64 } }) { i = i + 1 };
+    x.slice(0, i)
+}
+
+// The declaration of the type a type is of, `NONE` for none.
+fn head_decl(cx: &Cx, t: usize) -> usize {
+    let x = find(&cx.s, t);
+    let n = cx.s.nodes[x];
+    if(n.k == T_CON) { cx.s.heads[n.h].decl } else { NONE }
+}
+
+// Is a type that of `ty`, through references.
+fn takes(cx: &Cx, t: usize, ty: usize) -> Bool {
+    let mut x = find(&cx.s, t);
+    while({ cx.s.nodes[x].k == T_REF }) { x = find(&cx.s, kid(&cx.s, x, 0)) };
+    let n = cx.s.nodes[x];
+    n.k == T_CON and { cx.s.heads[n.h].decl == ty }
+}
+
+// The constructor of a struct.
+fn struct_ctor(p: &Program, ty: usize) -> usize {
+    let mut found = NO;
+    let mut d = 0;
+    while({ found == NO and { d < p.decls.len() } }) {
+        if(p.decls[d].kind == K_CTOR and { p.decls[d].owner == ty } and { Tree::kind(&p.files[p.decls[d].file].tree, p.decls[d].node) == Kind::Struct }) { found = d } else { () };
+        d = d + 1
+    };
+    found
+}
+
+// The fields of a struct with names: their declarations.
+fn fields_of(p: &Program, ty: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let c = struct_ctor(p, ty);
+    if(c != NO) {
+        let mut d = c + 1;
+        while({ d < p.decls.len() }) {
+            if(p.decls[d].kind == K_FIELD and { p.decls[d].owner == c }) { Vec::push(&mut out, d) } else { () };
+            d = d + 1
+        }
+    } else { () };
+    out
+}
+
+// The function a dot call of `name` on a value of the type `ty` calls, as
+// the checker finds it: the type's own, else the one the module can name.
+fn method_decl(p: &Program, cx: &Cx, ty: usize, module: usize, name: &str) -> usize {
+    let mut d = NONE;
+    if(ty != NONE) {
+        let key = ty.to_string() + "#" + name;
+        match(HashMap::get(&cx.inherent, &key)) { Some(x) => d = *x, None => () }
+    } else { () };
+    if(d == NONE) { d = lookup(p, module, S_VALUE, name) } else { () };
+    d
+}
+
+// Of an implementation of trait `tr` for the type `ty`, the function
+// `name`: its number among the implementations' functions, `NONE` for
+// none.
+fn impl_fn_for(p: &Program, cx: &Cx, tr: usize, ty: usize, name: &str) -> usize {
+    let mut found = NONE;
+    let mut j = 0;
+    while({ found == NONE and { j < cx.impl_fns.len() } }) {
+        let (ii, node) = cx.impl_fns[j];
+        let im = cx.impls[ii];
+        if(im.trait_decl == tr and { head_decl(cx, im.self_ty) == ty } and { Tree::name_text(&p.files[im.file].tree, node) == name }) { found = j } else { () };
+        j = j + 1
+    };
+    found
+}
+
+// An implementation's function (its number `j`), named `name`, shown.
+fn impl_text(p: &Program, cx: &mut Cx, j: usize, name: &str) -> String {
+    let sig = impl_fn_sig(p, cx, j);
+    let (ii, node) = cx.impl_fns[j];
+    let file = cx.impls[ii].file;
+    fn_text(p, cx, sig, name, file, node)
+}
+
+// The signature of a function's declaration, if it is one the checker
+// reads: a function, a type's own, a trait's, an implementation's.
+fn sig_of_decl(p: &Program, cx: &mut Cx, d: usize) -> Option<Sig> {
+    let x = &p.decls[d];
+    if(x.file == NO) { None }
+    else { if(x.kind == K_METHOD) { if(x.constant) { None } else { Some(method_sig(p, cx, d)) } }
+    else {
+        let mut j = 0;
+        let mut found = NONE;
+        while({ found == NONE and { j < cx.impl_fns.len() } }) {
+            let (ii, node) = cx.impl_fns[j];
+            if(node == x.node and { cx.impls[ii].file == x.file }) { found = j } else { () };
+            j = j + 1
+        };
+        if(found != NONE) { Some(impl_fn_sig(p, cx, found)) }
+        else { if(x.kind == K_FN or { x.kind == K_BLOCK_FN }) {
+            let k = Tree::kind(&p.files[x.file].tree, x.node);
+            if(k == Kind::Fn or { k == Kind::ExternFn }) { Some(fn_sig(p, cx, d)) } else { None }
+        } else { None } }
+    } }
+}
+
+// A function's signature as it is written: its type parameters by their
+// names, its parameters' patterns with their types, what it gives and
+// performs (`written_row`).
+fn fn_text(p: &Program, cx: &mut Cx, sig: Sig, name: &str, file: usize, node: usize) -> String {
+    let mut args = Vec::new();
+    let mut generics: Vec<String> = Vec::new();
+    let mut k = 0;
+    while({ k < sig.glen }) {
+        let gp = cx.gparams[sig.gstart + k];
+        let name = clone(&cx.s.names[gp.name]);
+        if(gp.kind == 1) { let l = life(&mut cx.s); Vec::push(&mut args, l) } else {
+            let x = rigid(&mut cx.s, name.as_str());
+            Vec::push(&mut args, x);
+            if(gp.kind == 0 and { name.as_str() != "Self" } and { not(name.as_str().starts_with("%")) } and { not(generics.contains(&name)) }) { Vec::push(&mut generics, name) } else { () }
+        };
+        k = k + 1
+    };
+    let t = if(args.len() > 0) { subst(&mut cx.s, sig.ty, &args) } else { sig.ty };
+    let fx = find(&cx.s, t);
+    if(cx.s.nodes[fx].k != T_FN) { String::from(name) + ": " + show(&cx.s, t, false).as_str() } else {
+        let mut out = String::from("fn ");
+        out.push_str(name);
+        if(generics.len() > 0) {
+            out.push_str("<");
+            k = 0;
+            while({ k < generics.len() }) { if(k > 0) { out.push_str(", ") } else { () }; out.push_str(generics[k].as_str()); k = k + 1 };
+            out.push_str(">")
+        } else { () };
+        let ps = fn_params(&cx.s, fx);
+        let tree = &p.files[file].tree;
+        let nk = Tree::kind(tree, node);
+        let written = if(nk == Kind::Fn or { nk == Kind::TraitFn } or { nk == Kind::ExternFn }) { Tree::fn_params(tree, node) } else { Vec::new() };
+        out.push_str("(");
+        k = 0;
+        while({ k < ps.len() }) {
+            if(k > 0) { out.push_str(", ") } else { () };
+            if(written.len() == ps.len()) {
+                match(Tree::param_pattern(tree, written[k])) {
+                    Some(pat) => out.push_str(Tree::text_of(tree, pat)); out.push_str(": "),
+                    None => ()
+                }
+            } else { () };
+            out.push_str(show(&cx.s, ps[k], false).as_str());
+            k = k + 1
+        };
+        out.push_str(")");
+        let ret = show(&cx.s, fn_ret(&cx.s, fx), false);
+        if(ret.as_str() != "()") { out.push_str(" -> "); out.push_str(ret.as_str()) } else { () };
+        let row = written_row(p, &*cx, t);
+        if(row.as_str() != "{}") { out.push_str(" / "); out.push_str(row.as_str()) } else { () };
+        out
+    }
+}
+
+// A declaration as its first line writes it (`{` and what is after it
+// left out where it goes on).
+fn header(p: &Program, d: usize) -> String {
+    let x = &p.decls[d];
+    if(x.kind == K_MODULE) { String::from("mod ") + x.name.as_str() }
+    else { if(x.file == NO) { clone(&x.global) }
+    else {
+        let text = Tree::text_of(&p.files[x.file].tree, x.node);
+        let b = text.as_bytes();
+        let mut end = 0;
+        while({ end < b.len() and { int(b[end]) != 10 } }) { end = end + 1 };
+        let mut first = text.slice(0, end).trim_end();
+        if(end < b.len() and { first.ends_with("{") }) { first = first.slice(0, first.len() - 1).trim_end() } else { () };
+        String::from(first)
+    } }
+}
+
+// What a declaration is, shown: a function's signature, else its header.
+fn decl_text(p: &Program, cx: &mut Cx, d: usize) -> String {
+    match(sig_of_decl(p, cx, d)) {
+        Some(sig) => let x = &p.decls[d]; fn_text(p, cx, sig, x.name.as_str(), x.file, x.node),
+        None => header(p, d)
+    }
+}
+
+// What the name at token `tok` of file `f`, after a dot, means by the type
+// before it: a field's declaration or a function's, and where it is (of a
+// trait's function, the implementation's for the type where one is found);
+// the type of the field read.
+struct Meant { decl: usize, file: usize, start: usize, end: usize, field_type: Option<String>, impl_fn: usize }
+
+fn member_meant(p: &Program, cx: &Cx, t: &Tree, f: usize, tok: usize) -> Option<Meant> {
+    let owner = owners(t);
+    let node = owner[tok];
+    let subject = if(Tree::kind(t, node) == Kind::FieldExpr) { first_expr(t, node) } else { NONE };
+    if(subject == NONE) { None } else {
+        let (a, b) = Tree::span(t, subject);
+        match(span_type(cx, f, a, b)) {
+            None => None,
+            Some(shown) =>
+                let ty = type_decl(p, cx, shown.as_str());
+                let name = Tree::token_text(t, tok);
+                let call = match(Tree::parent(t, node)) {
+                    Some(c) => Tree::kind(t, c) == Kind::CallExpr and { match(Tree::nth_child(t, c, 0)) { Some(x) => x == node, None => false } },
+                    None => false
+                };
+                let mut d = NO;
+                if(not(call) and { ty != NONE }) {
+                    let fs = fields_of(p, ty);
+                    let mut k = 0;
+                    while({ k < fs.len() }) { if(p.decls[fs[k]].name.as_str() == name) { d = fs[k] } else { () }; k = k + 1 }
+                } else { () };
+                let field = d != NO;
+                if(d == NO) { d = method_decl(p, cx, ty, module_of(p, f), name) } else { () };
+                if(d == NO) { None } else {
+                    let x = &p.decls[d];
+                    let mut at = (x.file, x.start, x.end);
+                    let j = if(x.kind == K_METHOD) { impl_fn_for(p, cx, x.owner, ty, name) } else { NONE };
+                    if(j != NONE) {
+                        let (ii, fnode) = cx.impl_fns[j];
+                        let file = cx.impls[ii].file;
+                        let ft = &p.files[file].tree;
+                        match(Tree::name(ft, fnode)) { Some(nt) => at = (file, ft.tokens[nt].start, ft.tokens[nt].end), None => () }
+                    } else { () };
+                    let (file, start, end) = at;
+                    let (na, nb) = Tree::span(t, node);
+                    Some(Meant { decl: d, file: file, start: start, end: end, field_type: if(field) { span_type(cx, f, na, nb) } else { None }, impl_fn: j })
+                }
+        }
+    }
+}
+
+// The first expression right inside a node, `NONE` for none.
+fn first_expr(t: &Tree, n: usize) -> usize {
+    let kids = Tree::children(t, n);
+    let mut found = NONE;
+    let mut k = 0;
+    while({ found == NONE and { k < kids.len() } }) { if(is_expr(Tree::kind(t, kids[k]))) { found = kids[k] } else { () }; k = k + 1 };
+    found
+}
+
+// The declaration whose name is written at `start..end` of `f` where no
+// name written there is kept (a module's `mod name;`).
+fn declared_at(p: &Program, f: usize, start: usize, end: usize) -> Option<Target> {
+    let mut found = None;
+    let mut k = 0;
+    while({ found.is_none() and { k < p.decls.len() } }) {
+        let x = &p.decls[k];
+        if(x.file == f and { x.start == start } and { x.end == end }) { found = Some(Declared(k)) } else { () };
+        k = k + 1
+    };
+    found
+}
+
+// The program of document `k` with its types, its file in it, the types
+// taken out of it (to be put back, `put_back`).
+fn with_types(n: &mut Names, docs: &Vec<Doc>, k: usize) -> (usize, usize, Vec<Cx>) / {FileRead, FileList} {
+    let (i, f) = program_of(n, docs, k);
+    checked(&mut n.resolved[i]);
+    let cxs = replace(&mut n.resolved[i].cx, Vec::new());
+    (i, f, cxs)
+}
+
+fn put_back(n: &mut Names, i: usize, cxs: Vec<Cx>) { n.resolved[i].cx = cxs }
+
+fn position_json(s: &Source, at: usize) -> Json {
+    let (line, ch) = position(crate::source::text(s).as_bytes(), &s.starts, at);
+    Json::Object(Vec::from_array([member("line", Json::from_i64(line as i64)), member("character", Json::from_i64(ch as i64))]))
+}
+
+// ---------------------------------------------------------------- hover
+
+// `textDocument/hover`: of a name, what it means: a function's signature,
+// a declaration's header, a binding's type (after a dot, what the type
+// before it says); of a literal, its type.
+pub fn hover(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Json / {FileRead, FileList} {
+    match(Json::get(params, "position")) {
+        None => Json::Null,
+        Some(position) =>
+            let src = &docs[k].src;
+            let t = &src.tree;
+            match(token_under(t, byte_at(src, position))) {
+                None => Json::Null,
+                Some(tok) =>
+                    let (i, f, taken) = with_types(n, docs, k);
+            let mut cxs = taken;
+                    let said = hover_text(&n.resolved[i].program, &mut cxs[0], t, f, tok);
+                    put_back(n, i, cxs);
+                    match(said) {
+                        None => Json::Null,
+                        Some(text) => Json::Object(Vec::from_array([
+                            member("contents", Json::Object(Vec::from_array([
+                                member("kind", Json::from_str("markdown")),
+                                member("value", Json::Text(String::from("```glorious\n") + text.as_str() + "\n```"))
+                            ]))),
+                            member("range", range(src, t.tokens[tok].start, t.tokens[tok].end))
+                        ]))
+                    }
+            }
+    }
+}
+
+fn hover_text(p: &Program, cx: &mut Cx, t: &Tree, f: usize, tok: usize) -> Option<String> {
+    let tk = t.tokens[tok];
+    if(is_name(t, tok)) {
+        let target = match(refers_at(p, f, tk.start)) { Some(x) => Some(x), None => declared_at(p, f, tk.start, tk.end) };
+        match(target) {
+            Some(Declared(d)) => Some(decl_text(p, cx, d)),
+            Some(Binding(_)) => match(type_at(&*cx, f, tk.start)) { Some(ty) => Some(String::from(Tree::token_text(t, tok)) + ": " + ty.as_str()), None => None },
+            None => match(member_meant(p, &*cx, t, f, tok)) {
+                Some(m) => match(m.field_type) {
+                    Some(ty) => Some(String::from(Tree::token_text(t, tok)) + ": " + ty.as_str()),
+                    None => if(m.impl_fn != NONE) { Some(impl_text(p, cx, m.impl_fn, p.decls[m.decl].name.as_str())) } else { Some(decl_text(p, cx, m.decl)) }
+                },
+                None => None
+            }
+        }
+    } else {
+        let lit = tk.kind == TokenKind::Int or { tk.kind == TokenKind::Float } or { tk.kind == TokenKind::Text } or { tk.kind == TokenKind::Char }
+            or { tk.kind == TokenKind::Byte } or { tk.kind == TokenKind::Bytes };
+        if(lit) { type_at(&*cx, f, tk.start) } else { None }
+    }
+}
+
+// ---------------------------------------------------------------- definition
+
+// `textDocument/definition` of the name at byte `at` of document `k`
+// (file `f` of program `r`), written after a dot: what the type before it
+// says it means.
+pub fn member_definition(r: &mut Resolved, docs: &Vec<Doc>, k: usize, f: usize, at: usize) -> Json {
+    checked(r);
+    let t = &docs[k].src.tree;
+    match(token_at(t, at)) {
+        None => Json::Null,
+        Some(tok) => match(member_meant(&r.program, &r.cx[0], t, f, tok)) {
+            None => Json::Null,
+            Some(m) => match(location(&*r, m.file, m.start, m.end)) { Some(l) => Json::Array(Vec::from_array([l])), None => Json::Null }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- completion
+
+// The protocol's kind of completion item of a declaration.
+fn item_kind(p: &Program, d: usize) -> i64 {
+    let x = &p.decls[d];
+    let k = x.kind;
+    if(k == K_FN or { k == K_BLOCK_FN } or { k == K_OP }) { if(x.own_type.len() > 0) { 2 } else { 3 } }
+    else { if(k == K_METHOD) { 2 } else { if(k == K_CTOR) { 4 } else { if(k == K_CONST) { 21 } else { if(k == K_FIELD) { 5 }
+    else { if(k == K_TYPE) { if(x.file != NO and { Tree::kind(&p.files[x.file].tree, x.node) == Kind::Enum }) { 13 } else { 22 } }
+    else { if(k == K_TRAIT or { k == K_EFFECT }) { 8 } else { if(k == K_MODULE) { 9 } else { 6 } } } } } } } }
+}
+
+fn item(label: &str, kind: i64, detail: Option<String>) -> Json {
+    let mut members = Vec::from_array([member("label", Json::from_str(label)), member("kind", Json::from_i64(kind))]);
+    match(detail) { Some(d) => Vec::push(&mut members, member("detail", Json::Text(d))), None => () };
+    Json::Object(members)
+}
+
+fn is_word_byte(c: i64) -> Bool { (c >= 48 and { c <= 57 }) or { c >= 65 and { c <= 90 } } or { c >= 97 and { c <= 122 } } or { c == 95 } }
+
+// Is a name one a program can write (not an operator's, nor one the
+// compiler makes).
+fn plain(name: &str) -> Bool {
+    let b = name.as_bytes();
+    let mut ok = b.len() > 0 and { not(is_word_byte(int(b[0])) and { int(b[0]) >= 48 } and { int(b[0]) <= 57 }) };
+    let mut i = 0;
+    while({ ok and { i < b.len() } }) { ok = is_word_byte(int(b[i])); i = i + 1 };
+    ok
+}
+
+// `textDocument/completion`: after a dot, the fields of the type of what is
+// before it and the functions a dot call on it finds; after `Name::`, what
+// the type or the module `Name` has; else the names in scope there, the
+// bindings before it first. Each whose name starts with what is written of
+// the name at the cursor.
+pub fn completion(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Json / {FileRead, FileList} {
+    match(Json::get(params, "position")) {
+        None => Json::Null,
+        Some(position) =>
+            let src = &docs[k].src;
+            let t = &src.tree;
+            let text = crate::source::text(src);
+            let b = text.as_bytes();
+            let at = byte_at(src, position);
+            let mut ws = at;
+            while({ ws > 0 and { is_word_byte(int(b[ws - 1])) } }) { ws = ws - 1 };
+            let prefix = text.slice(ws, at);
+            let dot = ws > 0 and { int(b[ws - 1]) == 46 } and { not(ws > 1 and { int(b[ws - 2]) == 46 }) };
+            let path = ws > 1 and { int(b[ws - 1]) == 58 } and { int(b[ws - 2]) == 58 };
+            let (i, f, taken) = with_types(n, docs, k);
+            let mut cxs = taken;
+            let items = if(dot) {
+                match(token_at(t, ws - 1)) { Some(d) => dot_items(&n.resolved[i].program, &mut cxs[0], t, f, d, prefix), None => Vec::new() }
+            } else { if(path) {
+                let mut ps = ws - 2;
+                while({ ps > 0 and { is_word_byte(int(b[ps - 1])) } }) { ps = ps - 1 };
+                path_items(&n.resolved[i].program, &mut cxs[0], f, text.slice(ps, ws - 2), prefix)
+            } else { scope_items(&n.resolved[i].program, &cxs[0], t, f, at, ws, prefix) } };
+            put_back(n, i, cxs);
+            Json::Array(items)
+    }
+}
+
+// The functions of the type `ty` a dot call finds, each with its
+// signature: its own that take a value first, and those of the traits it
+// has that the module can name.
+fn dot_functions(p: &Program, cx: &mut Cx, ty: usize, module: usize, prefix: &str, seen: &mut Vec<String>, out: &mut Vec<Json>) {
+    let key = ty.to_string() + "#";
+    let mut d = 0;
+    while({ d < p.decls.len() }) {
+        let x = &p.decls[d];
+        if(x.own_type.len() > 0 and { x.kind == K_FN } and { x.own_name.as_str().starts_with(prefix) } and { not(seen.contains(&x.own_name)) }) {
+            let own = clone(&x.own_name);
+            let mine = match(HashMap::get(&cx.inherent, &(clone(&key) + own.as_str()))) { Some(y) => *y == d, None => false };
+            if(mine) {
+                match(sig_of_decl(p, cx, d)) {
+                    Some(sig) =>
+                        let fx = find(&cx.s, sig.ty);
+                        let first = if(cx.s.nodes[fx].k == T_FN and { cx.s.nodes[fx].n > 0 }) { kid(&cx.s, fx, 0) } else { NONE };
+                        if(first != NONE and { takes(&*cx, first, ty) }) {
+                            let detail = fn_text(p, cx, sig, p.decls[d].name.as_str(), p.decls[d].file, p.decls[d].node);
+                            Vec::push(out, item(own.as_str(), 2, Some(detail)));
+                            Vec::push(seen, own)
+                        } else { () },
+                    None => ()
+                }
+            } else { () }
+        } else { () };
+        d = d + 1
+    };
+    // (The traits it has, by an implementation for it.)
+    let mut traits: Vec<usize> = Vec::new();
+    let mut j = 0;
+    while({ j < cx.impls.len() }) {
+        let im = cx.impls[j];
+        if(im.trait_decl != NONE and { not(traits.contains(&im.trait_decl)) } and { head_decl(&*cx, im.self_ty) == ty }) { Vec::push(&mut traits, im.trait_decl) } else { () };
+        j = j + 1
+    };
+    d = 0;
+    while({ d < p.decls.len() }) {
+        let x = &p.decls[d];
+        if(x.kind == K_METHOD and { not(x.constant) } and { traits.contains(&x.owner) } and { x.name.as_str().starts_with(prefix) } and { not(seen.contains(&x.name)) }
+            and { lookup(p, module, S_VALUE, x.name.as_str()) == d }) {
+            let name = clone(&x.name);
+            let j = impl_fn_for(p, &*cx, x.owner, ty, name.as_str());
+            let detail = if(j != NONE) { impl_text(p, cx, j, name.as_str()) } else { decl_text(p, cx, d) };
+            Vec::push(out, item(name.as_str(), 2, Some(detail)));
+            Vec::push(seen, name)
+        } else { () };
+        d = d + 1
+    }
+}
+
+fn dot_items(p: &Program, cx: &mut Cx, t: &Tree, f: usize, dot: usize, prefix: &str) -> Vec<Json> {
+    let owner = owners(t);
+    let node = owner[dot];
+    let subject = if(Tree::kind(t, node) == Kind::FieldExpr) { first_expr(t, node) } else { NONE };
+    let shown = if(subject != NONE) { let (a, b) = Tree::span(t, subject); span_type(&*cx, f, a, b) } else { None };
+    let shown = match(shown) { Some(s) => Some(s), None => ending_type(&*cx, f, t.tokens[dot].start) };
+    let mut out = Vec::new();
+    match(shown) {
+        None => (),
+        Some(s) =>
+            let ty = type_decl(p, &*cx, s.as_str());
+            if(ty != NONE) {
+                let mut seen: Vec<String> = Vec::new();
+                let fs = fields_of(p, ty);
+                let mut k = 0;
+                while({ k < fs.len() }) {
+                    let x = &p.decls[fs[k]];
+                    if(x.name.as_str().starts_with(prefix)) {
+                        let ft = &p.files[x.file].tree;
+                        let kids = Tree::children(ft, x.node);
+                        let mut written = None;
+                        let mut j = 0;
+                        while({ j < kids.len() }) { if(is_type(Tree::kind(ft, kids[j]))) { written = Some(String::from(Tree::text_of(ft, kids[j]))) } else { () }; j = j + 1 };
+                        Vec::push(&mut out, item(x.name.as_str(), 5, written));
+                        Vec::push(&mut seen, clone(&x.name))
+                    } else { () };
+                    k = k + 1
+                };
+                dot_functions(p, cx, ty, module_of(p, f), prefix, &mut seen, &mut out)
+            } else { () }
+    };
+    out
+}
+
+// After `Name::`: of a type, its constructors and its own functions; of a
+// module, what it declares.
+fn path_items(p: &Program, cx: &mut Cx, f: usize, name: &str, prefix: &str) -> Vec<Json> {
+    let m = module_of(p, f);
+    let mut out = Vec::new();
+    let ty = lookup(p, m, S_TYPE, name);
+    if(ty != NONE and { p.decls[ty].kind == K_TYPE }) {
+        let mut seen: Vec<String> = Vec::new();
+        let key = ty.to_string() + "#";
+        let mut d = 0;
+        while({ d < p.decls.len() }) {
+            let x = &p.decls[d];
+            if(x.kind == K_CTOR and { x.owner == ty } and { x.file != NO } and { Tree::kind(&p.files[x.file].tree, x.node) == Kind::Variant }) {
+                let last = last_segment(x.name.as_str());
+                if(last.starts_with(prefix) and { not(seen.contains(&String::from(last))) }) {
+                    Vec::push(&mut out, item(last, 20, Some(header(p, d))));
+                    Vec::push(&mut seen, String::from(last))
+                } else { () }
+            } else { if(x.own_type.len() > 0 and { x.own_name.as_str().starts_with(prefix) } and { not(seen.contains(&x.own_name)) }
+                and { match(HashMap::get(&cx.inherent, &(clone(&key) + x.own_name.as_str()))) { Some(y) => *y == d, None => false } }) {
+                let own = clone(&x.own_name);
+                let kind = item_kind(p, d);
+                let detail = decl_text(p, cx, d);
+                Vec::push(&mut out, item(own.as_str(), kind, Some(detail)));
+                Vec::push(&mut seen, own)
+            } else { () } };
+            d = d + 1
+        }
+    } else {
+        let md = lookup(p, m, S_MODULE, name);
+        if(md != NONE and { p.decls[md].kind == K_MODULE }) {
+            let own = &p.modules[p.decls[md].module].own;
+            let mut seen: Vec<String> = Vec::new();
+            let mut j = 0;
+            while({ j < own.len() }) {
+                let x = &p.decls[own[j]];
+                if(x.name.as_str().starts_with(prefix) and { plain(x.name.as_str()) } and { not(seen.contains(&x.name)) }) {
+                    Vec::push(&mut out, item(x.name.as_str(), item_kind(p, own[j]), None));
+                    Vec::push(&mut seen, clone(&x.name))
+                } else { () };
+                j = j + 1
+            }
+        } else { () }
+    };
+    out
+}
+
+fn last_segment(name: &str) -> &str {
+    let b = name.as_bytes();
+    let mut at = 0;
+    let mut i = 0;
+    while({ i + 1 < b.len() }) { if(int(b[i]) == 58 and { int(b[i + 1]) == 58 }) { at = i + 2 } else { () }; i = i + 1 };
+    name.slice(at, b.len())
+}
+
+// Is a node of this kind where the names bound in it are in scope.
+fn is_scope(k: Kind) -> Bool {
+    k == Kind::Block or { k == Kind::ArmBlock } or { k == Kind::Arm } or { k == Kind::Fn } or { k == Kind::FnExpr } or { k == Kind::Impl }
+        or { k == Kind::Trait } or { k == Kind::LabelScope } or { k == Kind::MoveBlock }
+}
+
+// The names in scope at byte `at` (the name written there starting at
+// `ws`): the bindings before it whose scope it is in, the last of a name
+// first, with their types; then what the module can name.
+fn scope_items(p: &Program, cx: &Cx, t: &Tree, f: usize, at: usize, ws: usize, prefix: &str) -> Vec<Json> {
+    let mut out = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let owner = owners(t);
+    let up = parents(t);
+    let mut l = p.locals.len();
+    while({ l > 0 }) {
+        l = l - 1;
+        let x = &p.locals[l];
+        if(x.file == f and { x.start < ws } and { x.name.as_str().starts_with(prefix) } and { plain(x.name.as_str()) } and { not(seen.contains(&x.name)) }) {
+            match(token_at(t, x.start)) {
+                Some(tok) =>
+                    let mut s = owner[tok];
+                    while({ s != 0 and { not(is_scope(Tree::kind(t, s))) } }) { s = up[s] };
+                    let (_, end) = Tree::span(t, s);
+                    if(s != 0 and { at <= end }) {
+                        Vec::push(&mut out, item(x.name.as_str(), 6, span_type(cx, f, x.start, x.end)));
+                        Vec::push(&mut seen, clone(&x.name))
+                    } else { () },
+                None => ()
+            }
+        } else { () }
+    };
+    let m = module_of(p, f);
+    let scope = &p.modules[m].scope;
+    let mut k = 0;
+    while({ k < scope.len() }) {
+        let b = &scope[k];
+        if(b.name.as_str().starts_with(prefix) and { plain(b.name.as_str()) } and { not(seen.contains(&b.name)) } and { b.decl < p.decls.len() }) {
+            Vec::push(&mut out, item(b.name.as_str(), item_kind(p, b.decl), None));
+            Vec::push(&mut seen, clone(&b.name))
+        } else { () };
+        k = k + 1
+    };
+    out
+}
+
+// ---------------------------------------------------------------- inlay hints
+
+// `textDocument/inlayHint`: after each name a `let` binds with no type
+// written, in the range asked, its type (where the checker knows it).
+pub fn inlay_hints(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Json / {FileRead, FileList} {
+    let src = &docs[k].src;
+    let t = &src.tree;
+    let (from, to) = match(Json::get(params, "range")) {
+        Some(r) => match((Json::get(r, "start"), Json::get(r, "end"))) { (Some(a), Some(b)) => (byte_at(src, a), byte_at(src, b)), _ => (0, t.text.len()) },
+        None => (0, t.text.len())
+    };
+    let (i, f, cxs) = with_types(n, docs, k);
+    let p = &n.resolved[i].program;
+    let cx = &cxs[0];
+    // (The names bound, by the byte each starts at.)
+    let mut names: Vec<(usize, usize)> = Vec::new();
+    let mut at: HashMap<usize, usize> = HashMap::new();
+    let mut c = 0;
+    while({ c < t.nodes.len() }) {
+        if(Tree::kind(t, c) == Kind::LetStmt) {
+            let kids = Tree::children(t, c);
+            let mut typed = false;
+            let mut pat = NONE;
+            let mut j = 0;
+            while({ j < kids.len() }) {
+                let kk = Tree::kind(t, kids[j]);
+                if(is_type(kk)) { typed = true } else { () };
+                if(pat == NONE and { is_pattern(kk) }) { pat = kids[j] } else { () };
+                j = j + 1
+            };
+            if(not(typed) and { pat != NONE }) {
+                let mut q = pat;
+                while({ q <= pat + t.nodes[pat].size }) {
+                    let qk = Tree::kind(t, q);
+                    if(qk == Kind::NamePat or { qk == Kind::MutPat }) {
+                        let own = Tree::own_tokens(t, q);
+                        let mut j2 = own.len();
+                        let mut tok = NONE;
+                        while({ tok == NONE and { j2 > 0 } }) { j2 = j2 - 1; if(is_name(t, own[j2])) { tok = own[j2] } else { () } };
+                        if(tok != NONE) {
+                            let tk = t.tokens[tok];
+                            let bound = match(refers_at(p, f, tk.start)) { Some(Binding(_)) => true, _ => false };
+                            if(bound and { tk.start >= from } and { tk.end <= to } and { HashMap::get(&at, &tk.start).is_none() }) {
+                                HashMap::insert(&mut at, tk.start, names.len());
+                                Vec::push(&mut names, (tk.start, tk.end))
+                            } else { () }
+                        } else { () }
+                    } else { () };
+                    q = q + 1
+                }
+            } else { () }
+        } else { () };
+        c = c + 1
+    };
+    let mut types: Vec<String> = Vec::new();
+    let mut j = 0;
+    while({ j < names.len() }) { Vec::push(&mut types, String::new()); j = j + 1 };
+    j = 0;
+    while({ j < cx.out_spans.len() }) {
+        let (f2, a, b) = cx.out_spans[j];
+        if(f2 == f) {
+            match(HashMap::get(&at, &a)) {
+                Some(x) => let x = *x; let (_, e) = names[x]; if(e == b) { types[x] = clone(&cx.out_texts[j]) } else { () },
+                None => ()
+            }
+        } else { () };
+        j = j + 1
+    };
+    let mut out = Vec::new();
+    j = 0;
+    while({ j < names.len() }) {
+        let (_, e) = names[j];
+        let ty = &types[j];
+        if(ty.len() > 0 and { ty.as_str() != "_" }) {
+            Vec::push(&mut out, Json::Object(Vec::from_array([
+                member("position", position_json(src, e)),
+                member("label", Json::Text(String::from(": ") + types[j].as_str())),
+                member("kind", Json::from_i64(1))
+            ])))
+        } else { () };
+        j = j + 1
+    };
+    put_back(n, i, cxs);
+    Json::Array(out)
+}

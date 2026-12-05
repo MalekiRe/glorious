@@ -1,0 +1,322 @@
+// Stage 2's elaborator (`stage2::elab`) against stage 1's, on what the
+// oracle wrote (`tools/oracle/Core.lean`, run by `tools/oracle/core.sh`
+// with `ELAB=1`) in each directory named: of each program, the Core stage
+// 1 elaborated (`NAME.elab`) with each function's key (`NAME.elab.keys`:
+// its name, a copy's implementations spelled out, a callable by the
+// function it is made in and its place there), and what stage 1's
+// elaborator was given (`NAME.flat`). Stage 2 elaborates the same input,
+// and each of stage 1's functions is compared with stage 2's of the same
+// key, the functions each names written as their keys.
+//
+// Each function is counted in one tranche, by what stage 1's has: one with
+// a handler or an operation (`handlers`), else a label (`labels`), else
+// bytes written out (`statics`), else a guard or what destroys a value
+// (`drops`), else one that is a callable or makes one (`closures`), else
+// the rest (`plain`). A line a program, `NAME: N of M same`; at the end, of
+// each tranche, how many of its functions are the same.
+//
+// `elabcheck [--show] [--front SRC [--library DIR]] DIRS...`: with
+// `--show`, each function that differs, both elaborations of it and the
+// body it is made of. With `--front`, stage 2 elaborates each program
+// (`SRC/NAME.glorious`, its library `DIR`, else `library`) from what its
+// own front end finds (`stage2::elab::front`), and the tranches count
+// the programs' own functions apart too. `elabcheck --dump NAME.flat`:
+// each function's body as stage 1's elaborator is given it.
+mod stage2;
+pub mod front;
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use std::host::{run_host, println, read_file, list_dir, args};
+use stage2::core::{Program, Tm, Rhs, MemOp, Span};
+use stage2::core::exchange::{read_from, reader, expect, nat, text, Reader};
+use stage2::core::exchange::{Exchanged};
+use stage2::elab::{elab_program, fn_text, shown_of, Shown, Elaborated};
+use stage2::elab::flat::{read, show, Flat, new_flat};
+use stage2::elab::front::{lower_program};
+use front::types::{load, check as check_types};
+
+const TRANCHES: usize = 6;
+
+fn tranche_name(t: usize) -> &'static str {
+    if(t == 0) { "plain" } else { if(t == 1) { "closures" } else { if(t == 2) { "drops" }
+    else { if(t == 3) { "labels" } else { if(t == 4) { "statics" } else { "handlers" } } } } }
+}
+
+// What a function's Core has: handlers, labels, statics, guards, callables made.
+struct Has { handler: Bool, label: Bool, statics: Bool, guard: Bool, closure: Bool }
+
+fn has_in(p: &Program, t0: usize, ntop: usize, h: &mut Has) {
+    let mut t = t0;
+    let mut going = true;
+    while({ going }) {
+        let mut next = stage2::elab::flat::NO;
+        let mut cs = stage2::core::empty();
+        match(p.tms[t]) {
+            Tm::Let(r, b) => match(r) { Rhs::Closure(g, _) => if(g >= ntop) { h.closure = true } else { () }, _ => () }; next = b,
+            Tm::Call(_, _, b) => next = b,
+            Tm::Handle(_, _, _, _, b) => h.handler = true; next = b,
+            Tm::Raise(_, _) => h.handler = true,
+            Tm::Perform(_, _, b) => h.handler = true; next = b,
+            Tm::Label(_, b) => h.label = true; next = b,
+            Tm::HandleTail(_, _, _, _) => h.handler = true,
+            Tm::LabelTail(_) => h.label = true,
+            Tm::Guard(_, _, b) => h.guard = true; next = b,
+            Tm::GuardTail(_, _) => h.guard = true,
+            Tm::Cancel(_, b) => h.handler = true; next = b,
+            Tm::Cell(_, _, b) => next = b,
+            Tm::CellL(_, _, _, b) => next = b,
+            Tm::Lend(_, _, _, _, _, b) => next = b,
+            Tm::Mem(o, _, b) => match(o) { MemOp::StaticAt => h.statics = true, _ => () }; next = b,
+            Tm::Host(_, _, b) => next = b,
+            Tm::Case(_, c, b) => cs = c; next = b,
+            Tm::CaseTail(_, c) => cs = c,
+            Tm::Repeat(_, _, _, b) => h.handler = true; next = b,
+            _ => ()
+        };
+        let mut k = 0;
+        while({ k < cs.len }) { has_in(p, p.clauses[p.nums[cs.start + k]].body, ntop, h); k = k + 1 };
+        if(next == stage2::elab::flat::NO) { going = false } else { t = next }
+    }
+}
+
+// The tranche of stage 1's function `f`.
+fn tranche_of(p: &Program, f: usize, key: &str) -> usize {
+    let ntop = p.names.len();
+    let mut h = Has { handler: false, label: false, statics: false, guard: false, closure: f >= ntop };
+    let cs = p.fns[f];
+    let mut k = 0;
+    while({ k < cs.len }) { has_in(p, p.clauses[p.nums[cs.start + k]].body, ntop, &mut h); k = k + 1 };
+    let mut destroyer = key.starts_with("%Destroy") or { key.starts_with("Drop::drop") } or { key.starts_with("%fields") };
+    k = 0;
+    while({ k < p.drops.len() }) { let (_, d) = p.drops[k]; if(d == f) { destroyer = true } else { () }; k = k + 1 };
+    if(h.handler) { 5 } else { if(h.label) { 3 } else { if(h.statics) { 4 } else { if(h.guard or { destroyer }) { 2 } else { if(h.closure) { 1 } else { 0 } } } } }
+}
+
+fn read_keys(bytes: Vec<u8>) -> Vec<String> {
+    let mut r = reader(bytes);
+    expect(&mut r, "keys");
+    let n = nat(&mut r);
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < n }) { Vec::push(&mut out, text(&mut r)); k = k + 1 };
+    out
+}
+
+// Stage 2's keys: of a function the elaborator was given, its name there
+// (`names`, those stage 1 gave it, or as stage 1 names it); of a callable,
+// the function it is made in and its place among those made there.
+fn keys_of(e: &Elaborated, ntop: usize, names: &Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut made: HashMap<usize, usize> = HashMap::new();
+    let mut f = 0;
+    while({ f < e.program.fns.len() }) {
+        if(f < ntop) { Vec::push(&mut out, if(f < names.len()) { clone(&names[f]) } else { String::from("?") }) } else {
+            let o = e.owners[f];
+            let k = match(HashMap::get(&made, &o)) { Some(n) => *n, None => 0 };
+            HashMap::insert(&mut made, o, k + 1);
+            Vec::push(&mut out, clone(&out[o]) + "%" + k.to_string().as_str())
+        };
+        f = f + 1
+    };
+    out
+}
+
+// The function a key is of or made in: its key without the places of
+// callables, `main%1%0` of `main`.
+fn root_of(key: &str) -> String {
+    let mut k = String::from(key);
+    let mut going = true;
+    while({ going }) {
+        let bs = k.as_bytes();
+        let mut i = bs.len();
+        while({ i > 0 and { int(bs[i - 1]) >= 48 } and { int(bs[i - 1]) <= 57 } }) { i = i - 1 };
+        if(i < bs.len() and { i > 0 } and { int(bs[i - 1]) == 37 }) { k = String::from(k.as_str().slice(0, i - 1)) } else { going = false }
+    };
+    k
+}
+
+// Counts: of each tranche, functions and those the same; with `--front`,
+// of those of the program's own functions too.
+struct Counts { all: Vec<usize>, same: Vec<usize>, own_all: Vec<usize>, own_same: Vec<usize>, programs: usize, whole: usize, refused: usize }
+
+// Each of stage 1's functions against stage 2's of the same key.
+fn compare(name: &str, p1: &Program, nm1: &Shown, p2: &Program, nm2: &Shown, own: &Vec<String>, shown: &Vec<String>, show_diff: Bool, said: &str, c: &mut Counts) / {std::host::Console} {
+    let mut at2: HashMap<String, usize> = HashMap::new();
+    let mut j = 0;
+    while({ j < nm2.keys.len() }) { HashMap::insert(&mut at2, clone(&nm2.keys[j]), j); j = j + 1 };
+    let mut same = 0;
+    let mut f = 0;
+    while({ f < p1.fns.len() }) {
+        let key = if(f < nm1.keys.len()) { clone(&nm1.keys[f]) } else { String::from("?") };
+        let t = tranche_of(p1, f, key.as_str());
+        let root = root_of(key.as_str());
+        let mine = own.contains(&root);
+        bump(&mut c.all, t);
+        if(mine) { bump(&mut c.own_all, t) } else { () };
+        let want = fn_text(p1, f, nm1);
+        let (got, found) = match(HashMap::get(&at2, &key)) { Some(i) => (fn_text(p2, *i, nm2), true), None => (String::new(), false) };
+        if(found and { got == want }) { same = same + 1; bump(&mut c.same, t); if(mine) { bump(&mut c.own_same, t) } else { () } } else {
+            if(show_diff and { own.len() == 0 or { mine } }) {
+                println((String::from("-- ") + name + " " + key.as_str() + " (" + tranche_name(t) + ")").as_str());
+                println("stage 1:"); println(want.as_str());
+                println("stage 2:"); println(if(found) { got.as_str() } else { "(none)" });
+                if(f < shown.len()) { println(shown[f].as_str()) } else { () }
+            } else { () }
+        };
+        f = f + 1
+    };
+    c.programs = c.programs + 1;
+    if(same == p1.fns.len()) { c.whole = c.whole + 1 } else { () };
+    let mut line = String::from(name) + ": " + same.to_string().as_str() + " of " + p1.fns.len().to_string().as_str() + " same";
+    if(not(said.is_empty())) { line.push_str("; "); line.push_str(said) } else { () };
+    println(line.as_str())
+}
+
+// Stage 1's elaboration of a program, its keys and what its elaborator was given.
+fn stage1(dir: &str, name: &str) -> (Bool, Flat, Exchanged, Vec<String>) / {std::host::FileRead} {
+    let stem = String::from(dir) + "/" + name;
+    match((read_file(clone(&stem) + ".flat"), read_file(clone(&stem) + ".elab"), read_file(clone(&stem) + ".elab.keys"))) {
+        (Ok(flat), Ok(elab), Ok(keys)) =>
+            let g = read(flat);
+            let mut r = reader(elab);
+            let x = read_from(&mut r);
+            let ok = g.error.is_empty() and { x.error.is_empty() };
+            (ok, g, x, read_keys(keys)),
+        _ => (false, new_flat(), read_from(&mut reader(Vec::new())), Vec::new())
+    }
+}
+
+// Stage 2 elaborating what stage 1's elaborator was given.
+fn check(dir: &str, name: &str, show_diff: Bool, c: &mut Counts) / {std::host::Console, std::host::FileRead} {
+    let (ok, g1, x, k1) = stage1(dir, name);
+    if(not(ok)) { c.refused = c.refused + 1 } else {
+        let mut g = g1;
+        // (The bodies, kept to be shown: elaborating takes them.)
+        let mut shown: Vec<String> = Vec::new();
+        if(show_diff) {
+            let mut i = 0;
+            while({ i < g.fns.len() }) { Vec::push(&mut shown, show(&g.names, g.names.texts[g.fns[i]].as_str(), &g.bodies[i])); i = i + 1 }
+        } else { () };
+        let nm1 = shown_of(&g, clone(&k1));
+        let e = elab_program(&mut g);
+        let ntop = x.program.names.len();
+        let nm2 = shown_of(&g, keys_of(&e, ntop, &k1));
+        let none = Vec::new();
+        let said = if(e.error.is_empty()) { String::new() } else { String::from("stage 2 says ") + e.error.as_str() };
+        compare(name, &x.program, &nm1, &e.program, &nm2, &none, &shown, show_diff, said.as_str(), c)
+    }
+}
+
+// Stage 2 elaborating the program from what its front end found.
+fn check_front(dir: &str, name: &str, src: &str, library: &str, show_diff: Bool, c: &mut Counts) / {std::host::Console, std::host::FileRead} {
+    let (ok, g1, x, k1) = stage1(dir, name);
+    if(not(ok)) { c.refused = c.refused + 1 } else {
+        let path = String::from(src) + "/" + name + ".glorious";
+        let p = load(path.as_str(), library);
+        let cx = check_types(&p);
+        let mut lowered = lower_program(&p, &cx);
+        let mut g = replace(&mut lowered.flat, new_flat());
+        let mut shown: Vec<String> = Vec::new();
+        if(show_diff) {
+            let mut i = 0;
+            while({ i < g.fns.len() }) { Vec::push(&mut shown, show(&g.names, g.names.texts[g.fns[i]].as_str(), &g.bodies[i])); i = i + 1 }
+        } else { () };
+        let nm1 = shown_of(&g1, k1);
+        let names = clone(&g.names.texts);
+        let mut tops = Vec::new();
+        let mut i = 0;
+        while({ i < g.fns.len() }) { Vec::push(&mut tops, clone(&names[g.fns[i]])); i = i + 1 };
+        let ntop = g.fns.len();
+        let e = elab_program(&mut g);
+        let nm2 = shown_of(&g, keys_of(&e, ntop, &tops));
+        let mut said = String::new();
+        if(not(e.error.is_empty())) { said.push_str("stage 2 says "); said.push_str(e.error.as_str()) } else { () };
+        i = 0;
+        while({ i < lowered.refused.len() }) {
+            let (f, why) = clone(&lowered.refused[i]);
+            if(said.len() > 0) { said.push_str("; ") } else { () };
+            said.push_str(f.as_str()); said.push_str(": "); said.push_str(why.as_str());
+            i = i + 1
+        };
+        // (Stage 1's bodies are what is shown: stage 2's of the same key, when it has one.)
+        let mut by_key: Vec<String> = Vec::new();
+        i = 0;
+        while({ i < x.program.fns.len() }) {
+            let key = if(i < nm1.keys.len()) { clone(&nm1.keys[i]) } else { String::new() };
+            let mut found = String::new();
+            let mut j = 0;
+            while({ j < tops.len() }) { if(tops[j] == key and { j < shown.len() }) { found = clone(&shown[j]) } else { () }; j = j + 1 };
+            Vec::push(&mut by_key, found);
+            i = i + 1
+        };
+        compare(name, &x.program, &nm1, &e.program, &nm2, &lowered.own, &by_key, show_diff, said.as_str(), c)
+    }
+}
+
+const NO_OWNER: usize = 1000000000000;
+
+fn bump(v: &mut Vec<usize>, t: usize) { let n = v[t] + 1; let _ = Vec::replace(v, t, n); () }
+
+fn main() -> i64 {
+    run_host({
+        match(args()) {
+            Ok(a) =>
+                let mut show_diff = false;
+                let mut src = String::new();
+                let mut library = String::from("library");
+                let mut c = Counts { all: Vec::new(), same: Vec::new(), own_all: Vec::new(), own_same: Vec::new(), programs: 0, whole: 0, refused: 0 };
+                let mut t = 0;
+                while({ t < TRANCHES }) { Vec::push(&mut c.all, 0); Vec::push(&mut c.same, 0); Vec::push(&mut c.own_all, 0); Vec::push(&mut c.own_same, 0); t = t + 1 };
+                let mut k = 1;
+                while({ k < a.len() }) {
+                    let arg = a[k].as_str();
+                    if(arg == "--show") { show_diff = true }
+                    else if(arg == "--front") { k = k + 1; src = clone(&a[k]) }
+                    else if(arg == "--library") { k = k + 1; library = clone(&a[k]) }
+                    else if(arg == "--dump") {
+                        // (`--dump FILE.flat`: each function's body as stage 1's elaborator is given it.)
+                        k = k + 1;
+                        match(read_file(clone(&a[k]))) {
+                            Ok(bytes) =>
+                                let g = read(bytes);
+                                let mut i = 0;
+                                while({ i < g.fns.len() }) { println(show(&g.names, g.names.texts[g.fns[i]].as_str(), &g.bodies[i]).as_str()); i = i + 1 },
+                            Err(_) => println("unreadable")
+                        }
+                    } else {
+                        match(list_dir(String::from(arg))) {
+                            Err(_) => println((String::from(arg) + ": not a directory").as_str()),
+                            Ok(names) =>
+                                let mut ns = names;
+                                Vec::sort(&mut ns);
+                                let mut i = 0;
+                                while({ i < ns.len() }) {
+                                    let n = ns[i].as_str();
+                                    if(n.ends_with(".flat")) {
+                                        let stem = n.slice(0, n.len() - 5);
+                                        if(src.is_empty()) { check(arg, stem, show_diff, &mut c) } else { check_front(arg, stem, src.as_str(), library.as_str(), show_diff, &mut c) }
+                                    } else { () };
+                                    i = i + 1
+                                }
+                        }
+                    };
+                    k = k + 1
+                };
+                t = 0;
+                let mut all = 0;
+                let mut same = 0;
+                while({ t < TRANCHES }) {
+                    let mut line = String::from(tranche_name(t)) + ": " + c.same[t].to_string().as_str() + " of " + c.all[t].to_string().as_str() + " functions the same";
+                    if(not(src.is_empty())) { line.push_str("; of the programs' own, "); line.push_str(c.own_same[t].to_string().as_str()); line.push_str(" of "); line.push_str(c.own_all[t].to_string().as_str()) } else { () };
+                    println(line.as_str());
+                    all = all + c.all[t]; same = same + c.same[t];
+                    t = t + 1
+                };
+                println((String::from("all: ") + same.to_string().as_str() + " of " + all.to_string().as_str() + " functions the same; "
+                    + c.whole.to_string().as_str() + " of " + c.programs.to_string().as_str() + " programs whole").as_str());
+                0,
+            Err(_) => 1
+        }
+    })
+}

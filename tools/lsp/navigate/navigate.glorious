@@ -9,20 +9,24 @@
 // beside its directory says is one (`mod a;`), and so on up. Its files are
 // read as the compiler reads them, those that are open as the client has
 // them; the library is `GLORIOUS_LIBRARY`, else the `library` beside the
-// first module or above it, else the one above the compiler. Each program
-// is resolved once for each text of the open documents: the first request
-// after a change resolves it again.
+// first module or above it, else the one above the compiler. The program
+// is read as the checker of types reads it (`front::types::load`), and its
+// types are found when first asked (`crate::typed`). Each program is kept
+// until a document it reads changes: the first request after that resolves
+// it again.
 //
 // What is the library's is not renamed, nor a module (its file would be),
 // nor a trait's function (its implementations are not named by it), nor a
 // field or a type's own function where a name of its text is written
-// after a dot (what that means is left to types, not resolved).
+// after a dot (what that means is left to types, not resolved). Going to
+// the definition of a name after a dot is left to types (`crate::typed`).
 
 use std::vec::{Vec};
 use std::json::{Json};
 use std::host::{read_file, read_text, list_dir, file_kind, FileKind, FileRead, FileList};
 use crate::front::syntax::{Kind, Tree};
-use crate::front::names::{Program, Target, Declared, Binding, refers_at, uses_of, file_of, key_of, resolve, read_program, NO};
+use crate::front::names::{Program, Target, Declared, Binding, refers_at, uses_of, file_of, key_of, NO};
+use crate::front::types::{Cx};
 use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_MODULE, K_FIELD, H_DECLARED, H_MEMBER};
 use crate::text::{line_starts, position};
 use crate::source::{Doc, byte_at, token_at, token_under, is_name, is_keyword, owners, parents, range};
@@ -31,32 +35,45 @@ use crate::rpc::{member};
 
 // A program resolved: the path of its first module, the URI of each of its
 // files (that of the open document where one is open; none for a text the
-// compiler writes itself), and where the lines of each of its own files
-// start.
-struct Resolved { root: String, program: Program, uris: Vec<String>, starts: Vec<Vec<usize>> }
+// compiler writes itself), where the lines of each of its own files start,
+// and its types once found (none, or one).
+pub struct Resolved { pub root: String, pub program: Program, pub uris: Vec<String>, pub starts: Vec<Vec<usize>>, pub cx: Vec<Cx> }
 
 // A document's path, and the first module of its program.
 struct RootOf { path: String, root: String }
 
 fn root_at(n: &Names, j: usize) -> &String { &n.roots[j].root }
 
-// The programs resolved since the open documents last changed, the first
-// module found for each document's path, and where the library is when it
-// is neither named nor above the first module.
-pub struct Names { resolved: Vec<Resolved>, roots: Vec<RootOf>, library: String, compiler_library: String }
+// The programs resolved, the first module found for each document's path,
+// and where the library is when it is neither named nor above the first
+// module.
+pub struct Names { pub resolved: Vec<Resolved>, roots: Vec<RootOf>, library: String, compiler_library: String }
 
 pub fn names(library: String, compiler_library: String) -> Names {
     Names { resolved: Vec::new(), roots: Vec::new(), library: library, compiler_library: compiler_library }
 }
 
-// The open documents changed: every program is to be resolved again.
-pub fn forget(n: &mut Names) {
-    n.resolved = Vec::new();
+// The open document at `path` changed (or was opened or closed): the
+// programs that read it are to be resolved again, and the first module of
+// each document found again (its `mod`s may have changed).
+pub fn forget(n: &mut Names, path: &str) {
+    let mut kept = Vec::new();
+    let mut all = replace(&mut n.resolved, Vec::new());
+    Vec::reverse(&mut all);
+    while({ all.len() > 0 }) {
+        match(Vec::pop(&mut all)) {
+            Some(r) => if(file_of(&r.program, path).is_none()) { Vec::push(&mut kept, r) } else { () },
+            None => ()
+        }
+    };
+    n.resolved = kept;
     n.roots = Vec::new()
 }
 
-// What a request is answered with: a result, or an error's code and why.
-pub enum Answer { Done(Json), Refused(i64, String) }
+// What a request is answered with: a result, or an error's code and why;
+// or, for the definition of a name after a dot, the types' to ask (of
+// program `i`, its file `f`, the name at byte `at`: `crate::typed`).
+pub enum Answer { Done(Json), Refused(i64, String), Member(usize, usize, usize) }
 
 // The protocol's code for a request that could not be done.
 fn request_failed() -> i64 { 0 - 32803 }
@@ -214,10 +231,11 @@ fn first_module(docs: &Vec<Doc>, path: &str) -> String / {FileRead, FileList} {
     at
 }
 
-// The files of the program whose first module is `root`, those open read as
-// the client has them.
-fn read_files(docs: &Vec<Doc>, root: &str, library: &str) -> Vec<crate::front::names::File> / {FileRead} {
-    handle(read_program(root, library)) {
+// The program whose first module is `root`, its names resolved, as the
+// checker of types reads it; its files that are open read as the client
+// has them.
+fn read_files(docs: &Vec<Doc>, root: &str, library: &str) -> Program / {FileRead} {
+    handle(crate::front::types::load(root, library)) {
         read_file(path, k) =>
             let got = match(open_text(docs, path.as_str())) { Some(t) => Ok(t.as_bytes().to_vec()), None => read_file(path) };
             k(got),
@@ -236,9 +254,9 @@ fn program_at(n: &mut Names, docs: &Vec<Doc>, root: &str) -> usize / {FileRead, 
             let library = if(n.library.len() > 0) { clone(&n.library) } else {
                 match(library_above(dir_of(root))) { Some(l) => l, None => clone(&n.compiler_library) }
             };
-            let program = resolve(read_files(docs, root, library.as_str()));
+            let program = read_files(docs, root, library.as_str());
             let (uris, starts) = places(docs, &program);
-            Vec::push(&mut n.resolved, Resolved { root: String::from(root), program: program, uris: uris, starts: starts });
+            Vec::push(&mut n.resolved, Resolved { root: String::from(root), program: program, uris: uris, starts: starts, cx: Vec::new() });
             n.resolved.len() - 1
     }
 }
@@ -261,10 +279,10 @@ fn places(docs: &Vec<Doc>, p: &Program) -> (Vec<String>, Vec<Vec<usize>>) {
 
 fn program(n: &Names, i: usize) -> &Program { &n.resolved[i].program }
 
-fn is_own(p: &Program, f: usize) -> Bool { f < p.files.len() and { not(p.files[f].library) } }
+pub fn is_own(p: &Program, f: usize) -> Bool { f < p.files.len() and { not(p.files[f].library) } }
 
 // The program a document is part of, and the document's file in it.
-fn program_of(n: &mut Names, docs: &Vec<Doc>, k: usize) -> (usize, usize) / {FileRead, FileList} {
+pub fn program_of(n: &mut Names, docs: &Vec<Doc>, k: usize) -> (usize, usize) / {FileRead, FileList} {
     let path = clone(&docs[k].path);
     let mut j = 0;
     let mut root = None;
@@ -297,7 +315,7 @@ fn uri_at(r: &Resolved, f: usize) -> &String { &r.uris[f] }
 
 // A place of the program, as the protocol has it: none for a text the
 // compiler writes itself.
-fn location(r: &Resolved, f: usize, start: usize, end: usize) -> Option<Json> {
+pub fn location(r: &Resolved, f: usize, start: usize, end: usize) -> Option<Json> {
     let uri = uri_at(r, f);
     if(uri.len() == 0) { None } else {
         Some(Json::Object(Vec::from_array([member("uri", Json::from_str(uri.as_str())), member("range", range_in(r, f, start, end))])))
@@ -690,8 +708,14 @@ pub fn navigate(n: &mut Names, docs: &Vec<Doc>, k: usize, method: &str, params: 
         Answer::Done(workspace_symbols(n, docs, query.as_str()))
     } else {
         let (i, f) = program_of(n, docs, k);
+        let found = under(&n.resolved[i], docs, k, f, params);
+        // (A name after a dot means what the type before it says.)
+        let member = match(found) { Some(u) => if(u.target.is_none()) { Some(u.start) } else { None }, None => None };
+        if(method == "textDocument/definition" and { member.is_some() }) {
+            Answer::Member(i, f, match(member) { Some(at) => at, None => 0 })
+        } else {
         let r = &n.resolved[i];
-        match(under(r, docs, k, f, params)) {
+        match(found) {
             None =>
                 if(method == "textDocument/documentHighlight") { Answer::Done(crate::highlight::highlights(&docs[k].src, position_of(params))) }
                 else if(method == "textDocument/rename") { Answer::Refused(request_failed(), String::from("no name here to rename")) }
@@ -707,6 +731,7 @@ pub fn navigate(n: &mut Names, docs: &Vec<Doc>, k: usize, method: &str, params: 
                 }
                 else if(method == "textDocument/prepareRename") { prepare_rename(r, docs, k, &u) }
                 else { rename(r, &u, params) }
+        }
         }
     }
 }

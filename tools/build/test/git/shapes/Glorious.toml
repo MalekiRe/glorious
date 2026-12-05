@@ -1,0 +1,5 @@
+# A library in a git repository (made by run.sh).
+[package]
+name = "shapes"
+version = "1.0.0"
+entry = "src/lib.glorious"

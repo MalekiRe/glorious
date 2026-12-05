@@ -1,0 +1,19 @@
+// A program of two files for the types: this one and its module `geo`.
+mod geo;
+
+use geo::{Point, Norm, norm};
+
+effect Log { log(n: i64) -> () }
+
+fn twice<T>(x: T, f: fn(T) -> T) -> T { f(f(x)) }
+
+fn logged(p: &Point) -> i64 / {Log} { log(p.x); p.sum() }
+
+fn main() -> i64 {
+    let p = Point::new(1, 2);
+    let q = p.moved(3);
+    let n = q.norm() + p.sum();
+    let t = handle(logged(&q)) { log(m, k) => k(()), x => x };
+    let (a, b) = (twice(n, fn(v) { v + 1 }), "text");
+    n + t + a - q.x - 47
+}

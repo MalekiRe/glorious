@@ -140,7 +140,7 @@ fn main() { say(handle f() { two() => 20, one() => 300 }) }
 #### nearest handler of exactly that instance.
 effect Put<T> { put(T) }
 fn work() / {Put<i64>, Put<char>} { put(1i64); put('c'); put(2i64) }
-fn ints(f: fn() -> () / {Put<i64>, Put<char>}) / {Put<char>} { handle f() { put(n) => say(n * 10) } }
+fn ints(f: fn() -> () / {Put<i64>, Put<char>}) / {Console, Put<char>} { handle f() { put(n) => say(n * 10) } }
 fn main() { handle ints(work) { put(c) => say(c) } }
 #### expect
 10
@@ -149,8 +149,8 @@ c
 #### case instance-from-context §10.3
 #### An instance absent from the payload is chosen by its context or explicitly.
 effect Get<T> { get() -> T }
-fn both() -> i64 / {Get<i64>, Get<char>} { let c: char = get(); say(c); get<i64>() + 1 }
-fn ints(f: fn() -> i64 / {Get<i64>, Get<char>}) -> i64 / {Get<char>} { handle f() { get() => 41 } }
+fn both() -> i64 / {Console, Get<i64>, Get<char>} { let c: char = get(); say(c); get<i64>() + 1 }
+fn ints(f: fn() -> i64 / {Console, Get<i64>, Get<char>}) -> i64 / {Console, Get<char>} { handle f() { get() => 41 } }
 fn main() { say(handle ints(both) { get() => 'z' }) }
 #### expect
 z
@@ -164,7 +164,7 @@ fn main() { say(handle (handle ask() + ask() { ask() => 1 }) { ask() => 100 }) }
 #### case perform-payload-order §10.4
 #### Payload arguments are evaluated left to right.
 effect Ask { ask(i64, i64) -> i64 }
-fn show(n: i64) -> i64 { say(n); n }
+fn show(n: i64) -> i64 / Console { say(n); n }
 fn main() { say(handle ask(show(1), show(2)) { ask(a, b) => a * 10 + b }) }
 #### expect
 1
@@ -300,7 +300,7 @@ fn main() { say(1) }
 #### case resume-cancel-runs-cleanup §10.6
 #### Dropping an optional resumption destroys its captured residents.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 effect Ask { [0, 1] ask() -> i64 }
 fn work() -> i64 / {Ask} { let a = N(1); ask() + 1 }
 fn main() { say(handle work() { ask(k) => 50 }) }
@@ -329,7 +329,7 @@ fn main() { say(handle work() { stop(k) => k(10) }) }
 #### case terminal-cleanup-before-clause §10.7
 #### Abandoned owners are cleaned before the clause runs.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 effect Fail { fail(i64) -> ! }
 fn work() -> i64 / {Fail} { let a = N(1); fail(7); 0 }
 fn main() { say(handle work() { fail(code) => say(2); code }) }

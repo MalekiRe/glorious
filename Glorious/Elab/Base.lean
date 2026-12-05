@@ -795,7 +795,26 @@ def hosts : List (String × Nat × Nat) :=
    -- What a raw pointer points to, as a reference.
    ("ptr_ref_at", 17, 2), ("ptr_mut_ref_at", 18, 2),
    -- Where a `[T; N]`'s elements are, as a `*mut T`.
-   ("fixed_ptr", 20, 1)]
+   ("fixed_ptr", 20, 1),
+   -- Unsafe: atomic accesses of what a raw pointer points to, each with an
+   -- ordering (`MemOp.atomic`); a fence; and the system's wait for the
+   -- `u32` a pointer points to to change, and its waking of so many such
+   -- waits (Linux's `futex`).
+   ("atomic_load", 28, 2), ("atomic_store", 29, 3), ("atomic_rmw", 30, 4),
+   ("atomic_cmpxchg", 31, 5), ("atomic_fence", 32, 1),
+   ("futex_wait", 33, 3), ("futex_wake", 34, 2),
+   -- Unsafe: a thread of the system's that calls a callable once, with so
+   -- many bytes of stack (0: the runtime's choice), by a number; it waited
+   -- for, what the callable gave. How many threads run at once at most,
+   -- the calling thread's number, and the rest of its turn given up.
+   ("os_thread_spawn", 35, 2), ("os_thread_join", 36, 1),
+   ("os_available_parallelism", 37, 0), ("os_thread_id", 38, 0), ("os_yield_now", 39, 0),
+   -- Unsafe: two callables each called once, maybe at the same moment on
+   -- two threads (the runtime's pool of them), both done when this
+   -- returns; and a callable a scope (the address of two words of zeros
+   -- the caller has) calls once, done by when the scope is waited for.
+   -- The machines here call them in turn.
+   ("par_join", 40, 2), ("par_scope_spawn", 41, 2), ("par_scope_wait", 42, 1)]
 
 /-- The machine's operations by the numbers every table gives their names
 (`Syntax.builtinNames`). -/
@@ -821,6 +840,13 @@ def memOfHost : Nat → Option MemOp
   | 25 => some .allocUnset
   | 26 => some .reallocUnset
   | 27 => some .differ
+  | 28 => some (.atomic 0)
+  | 29 => some (.atomic 1)
+  | 30 => some (.atomic 2)
+  | 31 => some (.atomic 3)
+  | 32 => some (.atomic 4)
+  | 33 => some (.atomic 5)
+  | 34 => some (.atomic 6)
   | 24 => some .offset
   | 13 => some .copy
   | 15 => some .sizeOf

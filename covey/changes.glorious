@@ -46,7 +46,7 @@ fn shown(name: &str, xs: &Vec<i64>) -> String {
     out
 }
 
-fn semantics() {
+fn semantics() / Console {
     let mut app = App::new()
         .register<Value>()
         .register<Tag>()
@@ -81,7 +81,7 @@ fn watch(single: &mut Single<(&Value,), (Changed<Value>,)>, seen: ResMut<Seen>) 
     match(single.get_mut()) { Some(got) => let (v,) = got; Vec::push(&mut seen.0, v.0), None => () }
 }
 
-fn quiet() -> i64 {
+fn quiet() -> i64 / Console {
     let mut app = App::new().register<Value>().init_resource<Seen>().add_systems(Update, watch).build();
     let a = app.world.spawn_bundle((Value(1),));
     app.emit(&Update);

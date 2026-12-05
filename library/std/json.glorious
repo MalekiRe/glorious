@@ -149,14 +149,9 @@ fn json_hex(bytes: &[u8], i: usize) -> Option<i64> {
 
 // A byte a string holds as it is: no quote, no escape, no control character.
 fn json_plain(b: i64) -> Bool { b != 34 and { b != 92 } and { b >= 32 } }
-// `bytes` from `from` to `to` put after `out`'s: at once where a `u8` is
-// laid out as a byte (as `String::push_str`), else one by one.
+// `bytes` from `from` to `to` put after `out`'s, at once.
 fn json_append(out: &mut Vec<u8>, bytes: &[u8], from: usize, to: usize) {
-    if(size_of<u8>() == 1) { unsafe { vec_append_raw(out, ptr_mut_address(ptr_elem(bytes.as_ptr(), from)), to - from) } }
-    else {
-        let mut k = from;
-        while({ k < to }) { Vec::push(out, bytes[k]); k = k + 1 }
-    }
+    unsafe { vec_append_raw(out, ptr_mut_address(ptr_elem(bytes.as_ptr(), from)), to - from) }
 }
 
 // A string: its escapes read, `\u` with the pairs that stand for one

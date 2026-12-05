@@ -310,6 +310,14 @@ partial def elabExprAt (scope : Scope) (tailPos : Bool) (e0 : Flat.ExprId) : M A
   | .mark m => throw s!"`{m.shown}` is the compiler's mark of a call, not a value"
   | .type _ => throw "a type written among expressions is no value"
   | .labelScope l body => do
+    -- (The parser's block of a field called, `(s.f)(..)`, which only keeps
+    -- it from being read as a dot call: its statements here. Its value is
+    -- the callee, read where it is, and through a reference lent, not
+    -- given: a scope's value would be one the caller has of its own,
+    -- `Native.releaseOf`.)
+    let b := (← get).body
+    if (← shown l) == "@%paren" && !(b.fvStmts [] body.toList).contains (Flat.Body.labelName l) then
+      return ← elabStmts scope tailPos body.toList
     -- (Its body is left with this activation where it is the last.)
     let thunk ← withTailScopes (fun s => { s with tailArg := tailPos })
       (elabClosure scope #[← epushC ⟨[.var (Flat.Body.labelName l)], body⟩])

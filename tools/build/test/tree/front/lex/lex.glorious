@@ -1,0 +1,8 @@
+// The words of a text: what is between spaces.
+pub fn words(s: &str) -> usize {
+    let parts = s.split(" ");
+    let mut n = 0;
+    let mut i = 0;
+    while({ i < parts.len() }) { if(parts[i].len() > 0) { n = n + 1 } else { () }; i = i + 1 };
+    n
+}

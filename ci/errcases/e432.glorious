@@ -2,4 +2,4 @@ struct Noisy(i64);
 impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
-fn main() -> i64 { let n = Noisy(1); defer { say(peek(&n)); } eat(n) }
+fn main() -> i64 { let n = Noisy(1); defer std::host::console(fn() { say(peek(&n)); }); eat(n) }

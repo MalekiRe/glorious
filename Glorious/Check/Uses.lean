@@ -126,16 +126,15 @@ def mustDrop (t : Ty) (why : String) : M Unit := do
   | _ => modify fun s => { s with drops := s.drops.push (t, whyAt s.pos why) }
 
 /-- A value a field is taken out of is let go without its `Drop` being run:
-only the module that declares the type may do that. -/
+refused, in the module that declares the type too (Δ24); that module can
+take one with `unsafe` `read_out`. -/
 def checkAparts : M Unit := do
   let s ← get
   modify fun st => { st with aparts := #[] }
   for (t, pos, _) in s.aparts do
     if let .con n _ ← find t then
       if s.kimpls.has Syntax.dropKey n.implHead then
-        if let some here := s.modules.homes.lookup s.owner.name then
-          unless s.modules.typeHomes.lookup n.name == some here do
-            throwThe Syntax.Said (whyAt pos s!"`{Syntax.lastSegment n.name}` has `Drop`, so only the module that declares it can take a field out of one: what `drop` does would not be done. Borrow the field, or ask the module for it")
+        throwThe Syntax.Said (whyAt pos s!"`{Syntax.lastSegment n.name}` has `Drop`, so a field cannot be taken out of one: what `drop` does would not be done. Borrow the field, or ask the module that declares it for it")
 
 def checkDrops (drops : Array (Ty × Syntax.Said)) (callables : Bool := false) : M Unit := do
   if drops.isEmpty then return
@@ -235,6 +234,9 @@ inductive AVal where
 structure ACtx where
   /-- The table, by which the names a body names are read. -/
   names : Syntax.Names := {}
+  /-- Of each function, by its number, the parameters for whose blocks its
+  body is followed (`St.fnFollowed`). -/
+  followed : Std.HashMap Nat (List (Nat × Option String)) := {}
   fns : Std.HashMap Nat Flat.Body
   /-- The bodies as written, of those not checked yet (`St.declFns`). -/
   declFns : Std.HashMap Nat Flat.Body := {}
@@ -276,6 +278,11 @@ structure ACtx where
   again: what it is given goes where the count does not follow, which says
   of every later round what the first said. -/
   active : List Nat := []
+  /-- Of the fewest uses: count only the paths that come back from the body
+  counted, not one that leaves it for an operation it does not handle or
+  through a call that may not come back. (One that leaves for a label is
+  counted: it may be the body's way out, `return`.) -/
+  returning : Bool := false
 
 /-- What only computes, by the numbers every table gives it
 (`Syntax.builtinNames`): the machine's own operations and what builds a
@@ -625,24 +632,46 @@ partial def callValue (ctx : ACtx) (depth : Nat) (f : AVal) (args : List AVal) :
       -- does, as the first call does; that one's paths are counted there.)
       if ctx.active.contains name then unfollowed ctx depth args (quiet := true)
       else
+        -- The body is followed for the blocks given at one call for
+        -- callables of one environment the function is given whole, which
+        -- are alternatives as it is held to running one of them, and for
+        -- one said to be used exactly once. Any other block is taken to be
+        -- called, whatever the body does: the signature says it may be
+        -- (spec-freeze.md §5 Q14 rule 6). (More than once, where it says
+        -- so: what it holds is then used more than once, `checkDups`.)
+        let mut taken := 0
+        let mut args := args
+        unless ctx.lower || ctx.probing do
+          let held := args.zipIdx.filter fun (a, _) => (a matches .clo ..) && holdsTracked a
+          unless held.isEmpty do
+            let said := (ctx.followed[name]?).getD []
+            let envs := (held.filterMap fun (_, i) => (said.lookup i).bind id).eraseDups
+            let alone := held.filter fun (_, i) => match said.lookup i with
+              | some (some _) => envs.length ≥ 2
+              | some none => false
+              | none => true
+            for (a, _) in alone do taken := taken + (← escapes ctx depth a)
+            let places := alone.map (·.2)
+            args := args.zipIdx.map fun (a, i) => if places.contains i then .unknown else a
         let follow := applyClauses { ctx with active := name :: ctx.active } d fb fb.roots [] args
         -- (A call followed before, with the same values and in the same
         -- context, comes to what it came to then, and costs what it cost.)
-        match args.mapM AVal.key? with
-        | none => follow
-        | some ks =>
-          let key : MemoKey := (name, d, ctx.lower, ctx.handed, ctx.probing, ctx.lenient, ctx.active, ks)
-          match (← get).memo[key]? with
-          | some (alts, cost) =>
-            let s ← get
-            if s.fuel < cost then failure
-            set { s with fuel := s.fuel - cost }
-            pure alts
-          | none =>
-            let before := (← get).fuel
-            let alts ← follow
-            modify fun s => { s with memo := s.memo.insert key (alts, before - s.fuel) }
-            pure alts
+        let alts ← match args.mapM AVal.key? with
+          | none => follow
+          | some ks =>
+            let key : MemoKey := (name, d, ctx.lower, ctx.handed, ctx.probing, ctx.lenient, ctx.active, ks)
+            match (← get).memo[key]? with
+            | some (alts, cost) =>
+              let s ← get
+              if s.fuel < cost then failure
+              set { s with fuel := s.fuel - cost }
+              pure alts
+            | none =>
+              let before := (← get).fuel
+              let alts ← follow
+              modify fun s => { s with memo := s.memo.insert key (alts, before - s.fuel) }
+              pure alts
+        pure (if taken == 0 then alts else alts.map fun (v, n) => (v, n + taken))
     | _, _ => unfollowed ctx depth args
   | _ => unfollowed ctx depth args
 
@@ -813,13 +842,19 @@ partial def runCall (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident × 
   let sure := ctx.lower && ctx.sure.contains id
   let alts ← runCallee ctx depth b env f args sure
   -- A call whose type says it comes back does, whatever was lost track of
-  -- inside it.
-  if sure then
+  -- inside it. (Counting the paths that come back, only the call's own:
+  -- an argument computed before it may not come back, `insert(m, f())`,
+  -- `runCallee`.)
+  if sure && !ctx.returning then
     pure (alts.map fun (v, n) => if isGone v then (AVal.unknown, n) else (v, n))
   else pure alts
 
 partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident × AVal)) (f : ExprId)
     (args : List ExprId) (sure : Bool) : A Alts := do
+  -- (What a call that comes back gives, counting the paths that come back.)
+  let came := fun (alts : Alts) =>
+    if sure && ctx.returning then alts.map fun (v, n) => if isGone v then (AVal.unknown, n) else (v, n)
+    else alts
   let general : A Alts := do
     let mut out : Alts := []
     let found ← runExpr ctx depth b env f
@@ -853,14 +888,14 @@ partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident �
               match (callValue ctx depth fv vs).run { st with fuel := budget } with
               | some (found, st') =>
                 set { st' with fuel := st.fuel - (budget - st'.fuel) }
-                for (v, k) in found do
+                for (v, k) in came found do
                   out := (v, n + m + k) :: out
               | none =>
                 set { st with fuel := st.fuel - budget }
                 out := (.unknown, n + m) :: out
             else
               let found ← callValue ctx depth fv vs
-              for (v, k) in found do
+              for (v, k) in came found do
                 out := (v, n + m + k) :: out
     cap ctx depth out
   -- The arguments go to something that is not followed; `after` says what
@@ -875,7 +910,7 @@ partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident �
         let mut k := n
         for v in vs do
           k := k + (← escapes ctx depth v)
-        out := out ++ after k
+        out := out ++ came (after k)
     cap ctx depth out : A Alts)
   match b.expr f with
   | .label l =>
@@ -1021,19 +1056,30 @@ end
 
 /-- The most uses of `x` along any path through `body`, or with `ctx.lower` the
 fewest, if the count finishes. `outer` are the other local names in scope,
-about which nothing is known. -/
+about which nothing is known. With `ctx.returning`, none where no path comes
+back. -/
 def pathUsesWith (ctx : ACtx) (outer : List Ident) (x : Ident) (b : Flat.Body) (body : List Flat.StmtId)
     (known : List (Ident × AVal) := []) : Option Nat × Array Nat :=
   let env := known ++ (x, AVal.tracked) :: outer.map (·, AVal.unknown)
-  let count : A Nat := do
+  -- (A path that leaves for an operation, or through a call that may not
+  -- come back; not one that leaves for a label, which may be the body's
+  -- way out, `return`.)
+  let leaves := fun (v : AVal) => match v with
+    | .gone t => t == anywhere || (match t with
+      | .glob i => (ctx.ops[i]?).isSome
+      | _ => false)
+    | _ => false
+  let count : A (Option Nat) := do
     let mut ns : List Nat := []
     let found ← runStmts ctx 8 b env body
+    let found := if ctx.returning then found.filter (!leaves ·.1) else found
+    if ctx.returning && found.isEmpty then return none
     for (v, n) in found do
       -- What the body yields leaves the region being counted.
       ns := (n + (← escapes ctx 8 v)) :: ns
-    pure (ctx.fold ns)
+    pure (some (ctx.fold ns))
   match count.run { fuel := 200000 } with
-  | some (n, s) => (some n, s.followed)
+  | some (n, s) => (n, s.followed)
   -- (Not finished: what it would have read is not known.)
   | none => (none, #[0])
 
@@ -1225,6 +1271,11 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
   let code := Flat.copiedReads reads code
   unless reads.isEmpty do
     modify fun st => { st with body := Flat.copiedReads reads st.body }
+  -- (Parts copied out of a value used whole take nothing out of it: no
+  -- field is taken, `checkAparts`.)
+  if copiedParts then
+    if let .val _ bid := b then
+      modify fun st => { st with aparts := st.aparts.filter fun (_, _, whose) => whose != some bid }
   -- A value with a `drop` to run, of which only parts that can be used
   -- any number of times are read: reading them takes nothing out of it.
   -- It stays whole, and is destroyed when its block is left, as a name
@@ -1388,7 +1439,8 @@ def checkUses (code : Flat.Body) (pos : Option Syntax.Here) (outer : Scope) (bin
   -- What only computes: the machine's own operations and what builds a value.
   let ctx : ACtx :=
     { names := s.modules.names, fns := {}, declFns := s.declFns, ctors := s.runCtors, aliases := s.runAliases, ops := s.runOps,
-      quiet := quietIds, exact := s.runExact, now := s.runNow }
+      quiet := quietIds, exact := s.runExact, now := s.runNow
+      followed := s.fnFollowed.foldl (init := {}) fun m (f, ps) => m.insert f.id ps }
   let names := (binds ++ outer).map (·.1)
   for (x, b) in binds do
     checkUsesOf code pos body s ctx names x b place
@@ -1459,6 +1511,34 @@ def edgesOfSource (c : Nat) : M (List (Nat × Captured × Option (Ident × Nat))
     | none => none)
 
 
+/-- Whether a value of type `t` may hold, in its own bytes, a value of a type
+parameter not said to be copied (`copied`), or of a type not yet known:
+through tuples and the fields of declared types, not through a reference, a
+callable (which says what it holds itself, `heldDrop`), a handle (said to be
+used any number of times), or what a raw pointer or a slice points to, whose
+fields are an address. `seen` are the declared types being looked into. -/
+partial def ownsParam (copied : List String) (seen : List (TyHead × List UInt64)) (t : Ty) : M Bool := do
+  match ← find t with
+  | .rigid (.param p _) => pure !(copied.contains p)
+  | .rigid (.cond ..) | .var _ => pure true
+  | .tuple fs => fs.anyM (ownsParam copied seen)
+  | .con h args =>
+    if ← usedAnyNumber h.name then return false
+    let args ← args.mapM zonk
+    let key := (h, args.map (·.node))
+    if seen.contains key then return false
+    let s ← get
+    match s.types[h]? with
+    -- (`[T; N]`, and what is declared nowhere: as what it is of.)
+    | none => args.anyM (ownsParam copied seen)
+    | some decl =>
+      let fields := decl.ctors.flatMap fun c =>
+        match (s.head? c).bind (s.ctors[·]?) with
+        | some sig => sig.fieldsAt args
+        | none => []
+      fields.anyM (ownsParam copied (key :: seen))
+  | _ => pure false
+
 /-- A `let x` at `line:col` (or a parameter, at `0:0`) whose value one path
 gives away and another does not: kept in a variable with a flag, set where it is given away, that
 destroys it where its block ends if it is not (the elaborator's, from the
@@ -1477,6 +1557,107 @@ def flagPlace (owner : FnName) (line col : Nat) (x : Ident) (t : Ty) (pos : Opti
     { st with dropCands := st.dropCands.push (⟨owner, l, c, .given x, false⟩, t, pos)
               flagged := (owner, pos) :: st.flagged }
   pure true
+/-- What runs `main` answers (spec-freeze.md §5 Q5): the effects written of
+the callable the function the library marks `#[lang(run_main)]` takes (not
+its row parameter, which goes on), which `main` may perform. None where
+there is no such function (a program run without the checker's prelude). -/
+def hostRow : M (Option (List (TyHead × List Ty))) := do
+  let some f := (← get).fn? Syntax.runMainKey | return none
+  let some scheme := (← get).fns[f]? | return none
+  match ← zonk (← instantiate scheme) with
+  | .fn [.fn _ _ effs _ _] _ _ _ _ => pure (some effs)
+  | _ => pure none
+
+/-- Of a row, the effects whose operations may not come back where they are
+performed: all but those whose operations are each `[1, 1]` (`St.comesBack`)
+and that what runs `main` answers (`hostRow`), which every computation of a
+program runs under, a thread's too. -/
+def strandingEffs (effs : List (TyHead × List Ty)) : M (List (TyHead × List Ty)) := do
+  let top := (← hostRow).getD []
+  let s ← get
+  pure (effs.filter fun e => !(top.any (·.1 == e.1) && s.comesBack e.1))
+
+/-- The types a value of this type directly holds. -/
+def partsOf (t : Ty) : M (List Ty) := do
+  match ← find t with
+  | .tuple args => pure args
+  | .con name args =>
+    match (← get).types[name]? with
+    | none => pure []
+    | some decl =>
+      decl.ctors.flatMapM fun c => do
+        match (((← get).head? c).bind ((← get).ctors[·]?)) with
+        | none => pure []
+        | some sig => sig.fieldsAtM args
+  | _ => pure []
+
+/-- Is there anything to do when a value of this type is destroyed: is it, or
+does it hold, a value of a type with `Drop`? A type being asked about above
+holds nothing more than was seen on the way. -/
+partial def needsDestroying (seen : List TyKey) (t : Ty) (callables : Bool := false) : M Bool := do
+  match ← find t with
+  | .tuple args => args.anyM (needsDestroying seen · callables)
+  | .fn _ _ _ _ cap =>
+    -- (With `callables`: any, whatever it holds. A callable is moved, not
+    -- copied, and whoever has it last destroys it: its captures, where they
+    -- are in a block of the heap, are freed then.)
+    if callables then return true
+    -- A callable that holds something with a `drop` to run: giving it up
+    -- runs them. And a resumption: giving it up runs the cleanups of the
+    -- computation it suspended.
+    let root ← findCap cap
+    if (← edgesFrom root).any (fun (_, what) => match what with
+        | .once => true
+        | .must => true
+        | _ => false) then return true
+    -- (And in the program's own functions, one that holds a value of a type
+    -- the function is generic in, which may have one: as what it holds is
+    -- destroyed, `heldGeneric`.)
+    if (← get).ownItems && !libraryOwner (← get).owner then
+      for (_, what) in ← edgesFrom root do
+        if let .ty held := what then
+          if hasParam held then
+            match ← find held with
+            | .ref .. => pure ()
+            | .fn .. => pure ()
+            | _ => return true
+    let before := (← get).seen
+    modify fun s => { s with seen := {} }
+    let held ← tyHasDrop [] t
+    modify fun s => { s with seen := before }
+    pure held.isSome
+  | .con name args =>
+    if (← get).kimpls.has Syntax.dropKey name.implHead then return true
+    -- (A type that holds itself: its box is freed.)
+    if ← holdsItself name args then return true
+    let key ← tyKey (.con name args)
+    if seen.contains key then return false
+    (← partsOf (.con name args)).anyM (needsDestroying (key :: seen) · callables)
+  | _ => pure false
+
+/-- An effect that a computation a value of this type may hold suspended
+performs and that may not come back where it is performed (`strandingEffs`),
+by name: giving the value up cancels that computation, and a cleanup of it
+that jumps to a label inside it runs it on, there. A callable counts where
+it holds a resumption or a value with a `drop` (`needsDestroying`); one in
+a field of a type said to be used at most once whatever it is known to
+hold, as that is how a declared type holds a resumption (`Coroutine`). Not
+through a reference, which is another's value. -/
+partial def strandedHeld (seen : List TyKey) (t : Ty) (once : Bool := false) : M (Option String) := do
+  match ← find t with
+  | .tuple args => args.findSomeM? (strandedHeld seen · once)
+  | .fn _ _ effs _ _ =>
+    if effs.isEmpty then return none
+    unless once || (← needsDestroying [] t) do return none
+    pure ((← strandingEffs effs).head?.map fun (h, _) => bareName h.name)
+  | .con name args =>
+    let key ← tyKey (.con name args)
+    if seen.contains key then return none
+    if let some e ← args.findSomeM? (strandedHeld (key :: seen) ·) then return some e
+    let once := (← usedOnceDecl name.name).isSome
+    (← partsOf (.con name args)).findSomeM? (strandedHeld (key :: seen) · once)
+  | _ => pure none
+
 /-- With the types of a function known: note which of its calls certainly come
 back, and look at each binding that may have to be used. `fnTy` is the
 function's type.
@@ -1507,9 +1688,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
       modify fun st => { st with seen := {} }
       -- (An effect all of whose operations are declared `[1, 1]` is always
       -- resumed: a callable that performs nothing else comes back.)
-      let resumed := effs.all fun (e, _) =>
-        let mine := s.ops.toList.filter fun (_, sig) => sig.effect == e
-        !mine.isEmpty && mine.all fun (_, sig) => sig.must && sig.result.isSome
+      let resumed := effs.all fun (e, _) => s.comesBack e
       let silent := silent || (resumed && match tail with
         | none => true
         | some ρ => !sources.contains ρ)
@@ -1614,6 +1793,61 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
             | none, none => (0, 0)
           if ← flagPlace s.owner line col x whole pos b body then continue
           throwThe Syntax.Said (whyAt pos s!"`{b.shown x}` is used on one path and not on another, and its type may have a `drop` to run: where it is not used nothing would run it. Use it on every path, let it go there with a function that takes it, or keep it in a variable (`let mut {b.shown x}`), which is destroyed where it was not used")
+    -- In the library and its prelude, checked once for every program, a
+    -- value used on one path that comes back and not on another is refused,
+    -- to be let go with `discard` where it is not used. (Only a value that
+    -- may have something to destroy: a `drop` of its type's, or a value of
+    -- a type parameter it holds, `ownsParam`; not a raw pointer, a slice or
+    -- an `Option<N>` of an `N` said to be copied.) One let go only on a path
+    -- that does not come back, through a callable it was given or an
+    -- operation whose handler need not resume, is kept in a variable with a
+    -- flag, as the program's own are: where the path ends, the cleanups of
+    -- what was suspended run, and destroy it (cancellation destroys what is
+    -- held, as every other way out does).
+    if free && !heldDrop && hasParam t && ownValue && !copied
+        && (library || (s.modules.homes.lookup s.owner.name).any (· == "%prelude"))
+        && (← tyMustUse roots [] t).isNone then
+      unless usesStmts b resumptive x body == 0 || usedFirst b quiet x body do
+        modify fun st => { st with seen := {} }
+        if (← tyHasDrop [] t).isSome || (← ownsParam s.copyParams [] t) then
+          if (← pathUses { ctx with handed := true, capturesOwned := true, returning := true } names x b body) == some 0 then
+            throwThe Syntax.Said (whyAt pos s!"`{b.shown x}` is let go without being used on a path that comes back, and its type may have a `drop` to run: the library is checked once for every program, and nothing would run it there. Let it go there with `discard({b.shown x})`")
+    -- A value that holds a resumption (or, in a type said to be used at
+    -- most once, `Coroutine`, a callable that may be one) is destroyed by
+    -- giving it up, which cancels the computation it suspended and runs
+    -- that computation's cleanups and `drop`s. Used on one path and not on
+    -- another, it is kept in a variable with a flag as a value with a
+    -- `drop` is, which gives it up where it was not used: on a path that
+    -- leaves through a label, or through an operation not resumed, which
+    -- otherwise lost it. (In the library too: what is given up is known to
+    -- be a resumption, whatever the function is generic in.) Not one whose
+    -- computation performs what may not come back (`strandedHeld`): the
+    -- flag's cleanup performs nothing, and cancelling it there could run
+    -- it on (a cleanup of it that jumps to a label inside it); that one is
+    -- lost on such a path, as before. Nor a callable that captured one:
+    -- two of them may share it, one run (`let a = { k(1) }; let b = { k(2) }`),
+    -- and giving the other up would cancel what was resumed.
+    let capturedOnce ← match ← find t with
+      | .fn _ _ _ _ cap => do
+        (← edgesFrom (← findCap cap)).anyM fun (_, what) => do
+          match what with
+          | .ty held => do
+            modify fun st => { st with seen := {} }
+            tyOwnsOnce [] held
+          | _ => pure false
+      | _ => pure false
+    if !heldDrop && !capturedOnce && (← tyMustUse roots [] t).isNone then
+      modify fun st => { st with seen := {} }
+      if (← tyHasDrop [] t).isNone then
+        modify fun st => { st with seen := {} }
+        if (← tyOwnsOnce [] t) && (← strandedHeld [] t).isNone then
+          unless s.flagged.contains (s.owner, pos) || usesStmts b resumptive x body == 0 || usedFirst b quiet x body do
+            if (← pathUses { ctx with handed := true, capturesOwned := true } names x b body) == some 0 then
+              let (line, col) := match place, pos with
+                | some p, _ => p
+                | none, some h => (h.line, h.col)
+                | none, none => (0, 0)
+              if ← flagPlace s.owner line col x whole pos b body then continue
     unless (free && !heldDrop) || (← tyMustUse roots [] t).isSome do
       -- A value with a `drop` to run that is used on one path and not on
       -- another: where it is not, nothing would run its `drop`, since the
@@ -1850,5 +2084,8 @@ def countUsesNow : M Unit := do
         let (c, coerced) := (Elab.coerceClause cs (site.bind (cs[·]?)) c).run b
         let body := (coerced.clause c).body.toList
         checkUses coerced u.pos u.outer u.binds body (placeOf coerced body)
+    -- (An arm's names likewise: a resumption it gives up on a path that
+    -- leaves, flagged, is flagged where the elaborator looks.)
+    | .arm => checkUses b u.pos u.outer u.binds u.body (some (b.clausePlace u.body))
 
 end Glorious.Check

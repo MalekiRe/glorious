@@ -38,7 +38,7 @@ struct Handle(i64)
 struct Likes
 impl Relation for Likes { type Kind = ManyToMany; }
 
-fn flag(b: Bool) { if(b) { say(1) } else { say(0) } }
+fn flag(b: Bool) / Console { if(b) { say(1) } else { say(0) } }
 
 fn main() -> i64 {
     let mut world = App::new().relation<ChildOf>().relation<Likes>()

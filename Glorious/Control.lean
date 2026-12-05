@@ -228,6 +228,23 @@ inductive MemOp where
   | swapL (l : Lay)
   | tagL (l : Lay)
   | focusL (l : Lay)
+  /-- An atomic access of what a raw pointer points to (`atomic_load`,
+  `atomic_store`, `atomic_rmw`, `atomic_cmpxchg`; `atomic_fence`, of no
+  pointer; `futex_wait` and `futex_wake`, of a `*const u32`): `k` 0 to 6,
+  in that order. The accesses are each given an ordering, a whole number
+  (`Ordering`'s: relaxed, acquire, release, acquire-release, sequentially
+  consistent); `atomic_rmw` its operation first (`rmwBits`). The typed
+  lowering makes it `atomicL`. -/
+  | atomic (k : Nat)
+  /-- The same, of a value laid out so (`.nothing` of a fence): a whole
+  number of 1, 2, 4 or 8 bytes, or a raw pointer. The machines here run
+  one thread: an ordering changes nothing; `atomic_cmpxchg` gives what was
+  there, having written the new value where that was the one expected;
+  `futex_wait` gives 1 where the `u32` is not the one expected, else 2 if
+  it waits for so many nanoseconds at most (nothing can wake it), and
+  waits for ever (the program is stuck) if it waits for no time said (a
+  number below zero); `futex_wake` wakes none. -/
+  | atomicL (k : Nat) (l : Lay)
   deriving Hashable, BEq
 
 /-- The constructor of the value a path of field numbers leads to; `-1` if the
@@ -308,6 +325,78 @@ def MemOp.name : MemOp → String
   | .copy => "copy" | .allocUnset => "alloc unset" | .reallocUnset => "realloc unset" | .differ => "differ" | .sizeOf => "size" | .alignOf => "align" | .deref => "deref" | .staticAt => "static" | .addressOf => "address"
   | .loadL l => s!"load as {l.show}" | .storeL l => s!"store as {l.show}"
   | .swapL l => s!"swap as {l.show}" | .tagL l => s!"tag as {l.show}" | .focusL l => s!"focus as {l.show}"
+  | .atomic k => s!"atomic {k}" | .atomicL k l => s!"atomic {k} as {l.show}"
+
+/-- What `atomic_rmw`'s operation `op` makes of the bits `a` and `b` of
+`n` bytes: `b` (exchanged); their sum, difference, and, or, xor (wrapping);
+the greater and the lesser of them as whole numbers with a sign; the same
+without one. As LLVM's `atomicrmw` `xchg` to `umin`. -/
+def rmwBits (op : Int) (n : Nat) (a b : Nat) : Option Nat :=
+  let m := 2 ^ (8 * n)
+  let sa := ofBits a (8 * n : Nat)
+  let sb := ofBits b (8 * n : Nat)
+  match op with
+  | 0 => some b
+  | 1 => some ((a + b) % m)
+  | 2 => some ((a + m - b) % m)
+  | 3 => some (a &&& b)
+  | 4 => some (a ||| b)
+  | 5 => some (a ^^^ b)
+  | 6 => some (if sa ≥ sb then a else b)
+  | 7 => some (if sa ≤ sb then a else b)
+  | 8 => some (max a b)
+  | 9 => some (min a b)
+  | _ => none
+
+/-- The whole number an atomic's value is: a raw pointer's, its address. -/
+def atomicInt : Value → Option Int
+  | .int x => some x
+  | .data _ [.int x] => some x
+  | _ => none
+
+/-- How many bytes an atomic's value laid out so is held in. -/
+def atomicBytes : Lay → Nat
+  | .int n _ => n
+  | _ => 8
+
+/-- The value of bits `x` laid out so: a whole number, or a raw pointer. -/
+def atomicOf (l : Lay) (x : Nat) : Value :=
+  match l with
+  | .int n s => .int (ofBits x (if s then (8 * n : Nat) else -(8 * n : Nat)))
+  | .fields c [_] => .data c [.int x]
+  | _ => .int x
+
+/-- Perform an atomic access (`MemOp.atomicL`) on memory, one thread's:
+its result, the memory, and what is held. -/
+def MemOp.evalAtomic (m : Memory) (held : Held) (k : Nat) (l : Lay) (vs : List Value) : Option (Value × Memory × Held) :=
+  let addrOf := fun (p : Value) => (atomicInt p).bind fun a => if 0 ≤ a then some a.toNat else none
+  let bits := fun (v : Value) => (atomicInt v).map (bitsOf · (atomicBytes l))
+  match k, vs with
+  | 0, [p, _] => do pure (← l.read m held (← addrOf p), m, held)
+  | 1, [p, v, _] => do
+    let (m, held) ← l.write m held (← addrOf p) v
+    pure (.unit, m, held)
+  | 2, [.int op, p, v, _] => do
+    let a ← addrOf p
+    let old ← l.read m held a
+    let r ← rmwBits op (atomicBytes l) (← bits old) (← bits v)
+    let (m, held) ← l.write m held a (atomicOf l r)
+    pure (old, m, held)
+  | 3, [p, expected, new, _, _] => do
+    let a ← addrOf p
+    let old ← l.read m held a
+    if (← bits old) == (← bits expected) then
+      let (m, held) ← l.write m held a new
+      pure (old, m, held)
+    else pure (old, m, held)
+  | 4, [_] => some (.unit, m, held)
+  | 5, [p, expected, .int timeout] => do
+    let old ← l.read m held (← addrOf p)
+    if (← bits old) != (← bits expected) then pure (.int 1, m, held)
+    else if 0 ≤ timeout then pure (.int 2, m, held)
+    else none
+  | 6, [_, _] => some (.int 0, m, held)
+  | _, _ => none
 
 /-- The value the machine holds at `addr` (`Lay.held`), with its id. -/
 def heldAt (m : Memory) (held : Held) (addr : Nat) : Option (Nat × Value) := do
@@ -442,6 +531,8 @@ def Store.memOp {φ : Type} (store : Store φ) (op : MemOp) (vs : List Value) : 
     match op with
     | .staticAt | .alloc | .free | .realloc | .offset | .readBits | .writeBits | .copy | .allocUnset | .reallocUnset | .differ =>
       (op.evalBytes mem vs).map fun (r, mem) => (r, ⟨conts, labels, cells, mem, held⟩)
+    | .atomicL k l =>
+      (MemOp.evalAtomic mem held k l vs).map fun (r, mem, held) => (r, ⟨conts, labels, cells, mem, held⟩)
     | _ =>
       -- (An address seen as a whole number, `transmute`, is the reference.)
       let vs : List Value := match vs with

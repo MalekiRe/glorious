@@ -451,7 +451,7 @@ def interfaceOf (c : FnName) : M UInt64 := do
     | some sc => s!"{schemeDetail sc} {shown sc.stays} {shown sc.statics} {sc.sites.map showTy} {sc.ranked} {shown sc.quiets} {sc.assocs.map fun ((a, t, b, u) : TyHead × Ty × TyHead × Ty) => (a.id, showTy t, b.id, showTy u)} {sc.incls.map fun ((t, u) : Ty × Ty) => (showTy t, showTy u)} {sc.rvars} {showTyCaps sc.ty}"
     | none => ""
   let rows := (s.rowChecks.filter (·.1 == c)).map fun (_, ps) => ps.map fun ((n, t) : String × Ty) => (n, showTy t)
-  pure (hash (sch, s.fnRunsIn.lookup c, s.fnGroups.lookup c, s.envMust.contains c, s.typeParams.lookup c,
+  pure (hash (sch, s.fnRunsIn.lookup c, s.fnFollowed.lookup c, s.fnGroups.lookup c, s.envMust.contains c, s.typeParams.lookup c,
     s.unsafeFns.contains c.id, rows))
 
 /-- What a function's body is, as the count of uses follows it. -/
@@ -583,10 +583,11 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
   let gl := fun (x : Ident) => match x with
     | .glob _ => st0.fnI? x
     | _ => none
-  let aliasOf : Std.HashMap FnName (List FnName) := Elab.firstOf (items.filterMap fun
+  let aliasList := items.filterMap fun
     | .alias name b e => (st0.fn? name).map (·, (b.fvExpr [] e).filterMap gl)
     | .pub _ (.alias name b e) => (st0.fn? name).map (·, (b.fvExpr [] e).filterMap gl)
-    | _ => none)
+    | _ => none
+  let aliasOf : Std.HashMap FnName (List FnName) := Elab.firstOf aliasList
   -- (A top-level `let` or `const` whose value needs itself, by way of
   -- others or of the functions its value calls, `NAME$let` among them, has
   -- no value (spec §20): refused, with the way round, before it is written
@@ -595,7 +596,9 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
   let cycle : Option (List FnName) := Id.run do
     -- (What each names, found once.)
     let mut named : Std.HashMap FnName (List FnName) := aliasOf
-    for (a, _) in aliasOf.toList do
+    -- (From each in the order they are written: the way round is said from
+    -- the first of it written.)
+    for (a, _) in aliasList do
       let mut stack : List (FnName × List FnName) := [(a, [a])]
       let mut seen : Std.HashSet FnName := {}
       repeat
@@ -952,8 +955,11 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
           | some k => s.insert k
           | none => s) {}
       -- (A constant's type is its value's, which no signature says.)
+      -- (And `main`'s that writes no row: it performs what its body
+      -- does, among what runs it answers, which its signature says.)
       let isSettled := fun (g : List FnDecl) => g.all fun d =>
-        d.body.comptime.isSome || Syntax.isLetFn d.name || match fromSt.fns[d.fn]?, now.bodySchemes[d.fn]? with
+        d.body.comptime.isSome || Syntax.isLetFn d.name
+        || (fromSt.fn? "main" == some d.fn && !(d.ret matches some (.performs ..))) || match fromSt.fns[d.fn]?, now.bodySchemes[d.fn]? with
         | some a, some b => schemeWithin (withoutLabelResults d b) (withoutLabelResults d a)
         | _, _ => false
       let firstRefused := rest.toList.find? fun (_, k) => refused.contains k
@@ -1046,7 +1052,13 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
             let callees := ((d.body.fvClauses d.body.roots).filterMap fun n => (gl n).bind (groupOf[·]?)).eraseDups.mergeSort
             let read := callees.foldl (fun h j => mixHash h ((readKeys[j]?).getD 0)) (mixHash (groupKey declKey [d]) batch)
             mixHash read (mixHash (regionsFrom pre) (hash at_))
-          let start := copyAt
+          -- (Numbered from a place none checked before has reached: the
+          -- groups number from where the signatures left the unit, and a
+          -- copy without room of its own would be checked in place, from
+          -- the same state as the others of its batch, its variables
+          -- theirs.)
+          let mut start := copyAt
+          while !jumpRoom (← get) pre start do start := start + 1
           groupDeltas := groupDeltas ++ (← checkEach ready.toList.zipIdx (jump := false) fun ((_, d), j) =>
             checkGroupKept kept pre (mixHash unit (hash d.name)) (groupKey 0 [d]) (keyOfCopy d (start + j)) (start + j) [d] [] localFns)
           copyAt := start + ready.size
@@ -1282,8 +1294,10 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
       match ← zonk (← instantiate scheme) with
       | .fn ps r effs _ _ =>
         unless ps.isEmpty do throw "`main` takes no arguments"
-        unless effs.isEmpty do
-          throw s!"`main` performs effects that nothing handles: {showEffs effs}"
+        -- (What runs it answers some: spec-freeze.md §5 Q5.)
+        let beyond := beyondRow effs ((← hostRow).getD [])
+        unless beyond.isEmpty do
+          throw s!"`main` performs effects that nothing handles: {showEffs beyond}"
         -- Nothing uses what the program gives.
         modify fun s => { s with pos := none, drops := #[] }
         mustDrop r "the result of `main` is let go when the program ends"
@@ -1342,7 +1356,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
             if let some sig := ((s.head? c).bind (s.ctors[·]?)) then
               -- A field's type, as the solver knows types: a parameter of
               -- the type by its place among them.
-              let places := (List.range arity).filter fun j => sig.kinds[j]? != some true
+              let places := (List.range arity).filter fun j => sig.kinds[j]? != some true && sig.rows[j]? != some true
               let sty := fieldSTy sig.tvars places
               let mut parts : List (Option Elab.DictE) := []
               for f in sig.fields do

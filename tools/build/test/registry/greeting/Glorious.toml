@@ -1,0 +1,5 @@
+# A library put in the registry (`publish`), at several versions.
+[package]
+name = "greeting"
+version = "0.1.0"
+entry = "src/lib.glorious"

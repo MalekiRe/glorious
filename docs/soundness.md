@@ -39,11 +39,19 @@ It never does any of these, the faults this argument is about:
 
 What is not claimed:
 
-- A resumption that is neither resumed nor cancelled is a leak, not a fault:
-  the computation it captured never runs its cleanups ("Values that hold a
-  resumption are used at most once"). An operation declared `[1, 1]` rules
-  this out for its own resumptions (F7).
-- A cycle of shared cells is a leak.
+- One resumption let go is a leak, not a fault: one whose computation
+  performs an operation that may not come back (not `[1, 1]` and answered by
+  what runs `main`), let go only on a path that leaves (a label, an
+  operation not resumed) before it is used. It is not cancelled there: the
+  flag's cleanup that would cancel it performs nothing, and cancelling can
+  run the computation on (F9). Any other resumption let go is cancelled
+  where it is let go (spec 10.6), which runs its computation's cleanups and
+  `drop`s: at the end of its scope, overwritten, given to what does not use
+  it, in a field or an element of a value destroyed, by an arm that does
+  not use it, on a path that leaves. An operation declared `[1, 1]` rules
+  the leak out for its own resumptions (F7).
+- A cycle of shared cells is a leak, and so is a resumption kept, through
+  such a cell, by the computation it suspended.
 - Code under `unsafe` is held to nothing but types. What raw pointers,
   `transmute` and `mem_*` may do is the programmer's to keep.
 - Threads share nothing but cells (`std::thread`), and a cell is taken whole
@@ -259,8 +267,18 @@ perform is handled. The count of cleanups installed and run is checked of
 every case (`selftest`: "install cleanups ... 0 leave one in a resumption
 never taken").
 
-**Cases.** `a _ cannot perform effects`; the cleanup counts of
-`tests/checks.cases` (`#### case N cleanups`).
+Letting go of a value that holds a resumption cancels it, so the same
+holds there: a cleanup of the cancelled computation that jumps to a label
+inside it runs the computation on where it is let go, so such a value is
+let go only where what that computation performs strands nothing (a
+callable's row, and that of a callable in a field of a type said to be
+used at most once, `Coroutine`; also where a function generic in the type
+is given how to destroy it). Elsewhere it is refused, and given up
+explicitly where its effects are handled (`close_generator`, `cancel`).
+
+**Cases.** `a _ cannot perform effects`; `_ is let go here, and giving it
+up cancels the computation a resumption in it suspended`; the cleanup counts
+of `tests/checks.cases` (`#### case N cleanups`).
 
 ### F10: coverage
 

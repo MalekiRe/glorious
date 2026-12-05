@@ -55,7 +55,7 @@ fn main() { say(f(1)) }
 2
 #### case ctl-user-control-function §1.1
 #### A user-defined control abstraction is as good as a library one.
-fn unless<F>(c: Bool, body: F) where F: Fn<(), Output = ()> { match(c) { true => (), false => body() } }
+fn unless<F>(c: Bool, body: F) / Console where F: Fn<(), Output = (), Effects = {Console}> { match(c) { true => (), false => body() } }
 fn main() {
     unless(1 > 2) { say(1) };
     unless(2 > 1) { say(2) };
@@ -89,7 +89,7 @@ fn main() {
 3
 #### case closure-not-run-on-passing §1.3
 #### Passing a closure does not run it; calling it does.
-fn run(f: fn() -> i64, go: Bool) -> i64 { if(go) { f() } else { 0 } }
+fn run(f: fn() -> i64 / Console, go: Bool) -> i64 / Console { if(go) { f() } else { 0 } }
 fn main() {
     say(run({ say(7); 1 }, false));
     say(run({ say(8); 2 }, true))

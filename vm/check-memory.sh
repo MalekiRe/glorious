@@ -14,7 +14,11 @@ glorious="$root/.lake/build/bin/glorious"
 if [ "${1:-}" = "--one" ]; then
     stem=${2%.gbc}
     input=$(cat "$stem.in")
-    if GLORIOUS_SANITIZE=address "$glorious" native "$stem.glorious" "$stem.asan.nat" > /dev/null 2>&1; then
+    # (From the IR `glorious natives` wrote for it, where it did.)
+    from=$stem.glorious
+    [ -e "$stem.ll" ] && from=$stem.ll
+    if GLORIOUS_SANITIZE=address "$glorious" native "$from" "$stem.asan.nat" > /dev/null 2>&1; then
+        rm -f "$stem.ll"
         # shellcheck disable=SC2086
         (set +e; ASAN_OPTIONS=detect_leaks=1:detect_stack_use_after_return=1:fast_unwind_on_malloc=0:malloc_context_size=6 \
             timeout 300 "$stem.asan.nat" $input > /dev/null 2> "$stem.asan"; true)
@@ -33,7 +37,10 @@ if [ -n "${KEEP:-}" ]; then dir=$KEEP; mkdir -p "$dir"; else
     trap 'rm -rf "$dir"' EXIT
 fi
 "$glorious" cases "$dir" > /dev/null
-ls "$dir"/*.gbc | xargs -P "${JOBS:-$(nproc)}" -n 1 "$0" --one > "$dir/memory" 2>&1 || true
+# (The programs compiled in one process, `glorious natives`, each built and
+# run as its IR is written.)
+ls "$dir"/*.gbc | GLORIOUS_JOBS=${GLORIOUS_JOBS:-${JOBS:-}} "$glorious" natives |
+    xargs -P "${JOBS:-$(nproc)}" -n 1 "$0" --one > "$dir/memory" 2>&1 || true
 total=$(ls "$dir"/*.gbc | wc -l)
 errors=$(grep -c '^errors' "$dir/memory" || true)
 leaks=$(grep -c '^leaks' "$dir/memory" || true)

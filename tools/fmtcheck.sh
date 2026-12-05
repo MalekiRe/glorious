@@ -10,8 +10,9 @@
 # original, and exits the same.
 #
 # The formatted files are written to `$OUT/formatted` (`OUT` a new
-# directory by default; the checker built there is used again, if it is
-# there), the repository's own left as they are.
+# directory by default; the checker, the formatter's program `fmtcheck`
+# built by glorious-build (`tools/build/tool.sh`) there, is used again if it
+# is there), the repository's own left as they are.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 G="$root/.lake/build/bin/glorious"
@@ -33,8 +34,7 @@ sample=${SAMPLE:-300}
 tests=${TESTS:-/tmp/nat37}
 mkdir -p "$out/formatted" "$out/runs"
 if [ ! -x "$out/fmtcheck" ]; then
-  "$G" native "$root/tools/fmt/fmtcheck.glorious" "$out/fmtcheck" > /dev/null
-  rm -f "$out/fmtcheck.ll"
+  GLORIOUS=$G sh "$root/tools/build/tool.sh" "$root/tools/fmt" fmtcheck "$out/fmtcheck" > /dev/null
 fi
 if [ $# -gt 0 ]; then
   # (Absolute, so that each program runs from its own directory.)

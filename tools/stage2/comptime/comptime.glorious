@@ -1,16 +1,14 @@
-// Constants worked out at compile time (`Glorious/Comptime.lean`): each
-// function that works out a constant run on the Core machine
-// (`Glorious/Core/Semantics.lean`), given nothing, and its body made the
-// value it gives, built from nothing. The machine is stage 1's, step for
-// step: its values, frames, cells, memory by address and what it holds
-// there for what is not laid out (`Glorious/Control.lean`,
-// `Glorious/Host.lean`, `Glorious/Value.lean`), and the host operations a
-// program run so asks for.
-//
-// The program is as elaborated: its static blocks not gathered, each
-// `staticAt` its bytes. Where it runs they are gathered as
-// `Program.internStatics` would (`static_table`), which places each block
-// in memory where stage 1's machine has it.
+// Constants worked out at compile time (`Glorious/Comptime.lean`): once
+// the program is lowered by its types, each function that works out a
+// constant run on the Core machine (`Glorious/Core/Semantics.lean`), given
+// nothing, and its body made the value it gives, built from nothing and
+// lowered at the constant's signature (`evaluateLowered`). The machine is
+// stage 1's, step for step: its values, frames, cells, memory by address,
+// laid out or holding what is not (`Glorious/Control.lean`,
+// `Glorious/Host.lean`, `Glorious/Lay.lean`, `Glorious/Value.lean`), and
+// the host operations a program run so asks for. The program's static
+// blocks are gathered (`Program.internStatics`), each placed in memory
+// where stage 1's machine has it.
 //
 // A whole number is an `i128`: what one of a `u128` read from memory by
 // address is, above the greatest `i128`, is held as the `i128` of the
@@ -18,8 +16,10 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
-use crate::stage2::core::{Program, Span, Atom, Prim, Rhs, MemOp, Pat, Tm, Clause, empty, push_tm};
+use crate::stage2::core::{Program, Span, Atom, Prim, IntOp, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, empty, push_tm};
 use crate::stage2::core::eval::{eval_prim};
+use crate::stage2::lower::types::{Types, Hint, SigEntry, sigs_of, sig_at, ctor_fields_of, scalar_ty};
+use crate::stage2::lower::typed::{lower_alone};
 
 const NO: usize = 18446744073709551615usize;
 // Where memory by address starts (`memBase`).
@@ -88,14 +88,14 @@ struct M {
     cells: Vec<usize>,
     bytes: HashMap<usize, usize>,
     blocks: HashMap<usize, usize>,
+    starts: Vec<usize>,
     next: usize,
     statics: Vec<usize>,
     held: HashMap<usize, usize>,
     held_next: usize,
     output: Vec<usize>,
     heap: Vec<usize>,
-    line: Vec<i128>,
-    static_keys: HashMap<String, usize>
+    line: Vec<i128>
 }
 
 fn val(m: &mut M, v: V) -> usize { Vec::push(&mut m.vals, v); m.vals.len() - 1 }
@@ -484,6 +484,7 @@ fn mem_alloc(m: &mut M, size: usize, align0: usize) -> usize {
     let mut k = 0;
     while({ k < size }) { HashMap::insert(&mut m.bytes, addr + k, 0); k = k + 1 };
     HashMap::insert(&mut m.blocks, addr, size);
+    Vec::push(&mut m.starts, addr);
     m.next = addr + (if(size == 0) { 1 } else { size });
     addr
 }
@@ -561,7 +562,8 @@ fn of_bits(raw: u128, width: i128) -> i128 {
 
 fn nat_of(m: &M, v: usize) -> Option<usize> { match(m.vals[v]) { V::Int(n) => if(n >= 0i128) { Some(n as usize) } else { None }, _ => None } }
 
-// An operation on memory by address (`MemOp.evalBytes`), but `staticAt`.
+// An operation on memory by address (`MemOp.evalBytes`); `allocUnset` and
+// `reallocUnset` are `alloc` and `realloc` here (`mem_op`).
 fn bytes_op(m: &mut M, op: MemOp, vs: &Vec<usize>) -> usize {
     match(op) {
         MemOp::Alloc =>
@@ -643,6 +645,31 @@ fn bytes_op(m: &mut M, op: MemOp, vs: &Vec<usize>) -> usize {
                     _ => NO
                 }
             } else { NO },
+        MemOp::StaticAt =>
+            if(vs.len() == 1) {
+                match(int_of(m, vs[0])) {
+                    Some(i) => let k = if(i < 0i128) { 0 } else { i as usize }; if(k < m.statics.len()) { let a = m.statics[k]; int(m, a as i128) } else { NO },
+                    None => NO
+                }
+            } else { NO },
+        MemOp::Differ =>
+            if(vs.len() == 3) {
+                match((nat_of(m, vs[0]), nat_of(m, vs[1]), nat_of(m, vs[2]))) {
+                    (Some(a), Some(b), Some(n)) =>
+                        let mut same = true;
+                        let mut ok = true;
+                        let mut k = 0;
+                        while({ ok and { k < n } }) {
+                            match((HashMap::get(&m.bytes, &(a + k)), HashMap::get(&m.bytes, &(b + k)))) {
+                                (Some(x), Some(y)) => if(*x != *y) { same = false } else { () },
+                                _ => ok = false
+                            };
+                            k = k + 1
+                        };
+                        if(ok) { int(m, if(same) { 0i128 } else { 1i128 }) } else { NO },
+                    _ => NO
+                }
+            } else { NO },
         _ => NO
     }
 }
@@ -707,73 +734,228 @@ fn cell_op(m: &mut M, op: MemOp, vs: &Vec<usize>) -> usize {
     }
 }
 
-// An operation of a reference that is an address, into what the machine
-// holds there (`MemOp.evalLaid` of `Lay.held`, and `addressOf`).
-fn held_op(m: &mut M, op: MemOp, vs: &Vec<usize>) -> usize {
-    match(op) {
-        MemOp::Focus => focus(m, vs),
-        MemOp::AddressOf =>
-            if(vs.len() == 2) {
-                match((m.vals[vs[0]], int_of(m, vs[1]))) {
-                    (V::Ref(a, _, path), Some(c)) =>
-                        if(path.len == 0 and { c >= 0i128 }) { let iv = int(m, a as i128); let mut one = Vec::new(); Vec::push(&mut one, iv); let s = list(m, &one); val(m, V::Data(c as usize, s)) } else { NO },
-                    _ => NO
-                }
-            } else { NO },
-        _ =>
-            match(m.vals[vs[0]]) {
-                V::Ref(a, _, path) =>
-                    match(op) {
-                        MemOp::Load => if(vs.len() == 1) { match(held_at(m, a)) { Some((_, v)) => part(m, v, path), None => NO } } else { NO },
-                        MemOp::Tag =>
-                            match(held_at(m, a)) {
-                                Some((_, v)) =>
-                                    let w = part(m, v, path);
-                                    if(w == NO) { NO } else {
-                                        let mut rest = Vec::new();
-                                        let mut k = 1;
-                                        while({ k < vs.len() }) { Vec::push(&mut rest, vs[k]); k = k + 1 };
-                                        let t = tag_at(m, w, &rest, 0);
-                                        int(m, t)
-                                    },
-                                None => NO
-                            },
-                        MemOp::Store => if(vs.len() == 2) { held_put(m, a, path, vs[1], false) } else { NO },
-                        MemOp::Swap => if(vs.len() == 2) { held_put(m, a, path, vs[1], true) } else { NO },
-                        _ => NO
-                    },
-                _ => NO
-            }
+// ---------------------------------------------------------------- memory laid out
+
+// What marks a reference written in memory as one that is held
+// (`heldRefBit`).
+const HELD_REF_BIT: usize = 9223372036854775808;
+
+// A layout of the program's (`lays`), `NO` what the machine holds
+// (`Lay.held`).
+fn lay_at(p: &Program, l: usize) -> Lay { if(l == NO) { Lay::Held } else { p.lays[l] } }
+
+fn is_held(p: &Program, l: usize) -> Bool { match(lay_at(p, l)) { Lay::Boxed(_) => true, Lay::Callable => true, Lay::Held => true, _ => false } }
+
+// A value held anew, its id written at `a` with `bit` set: whether it was.
+fn hold(m: &mut M, a: usize, v: usize, bit: usize) -> Bool {
+    let id = m.held_next;
+    if(mem_write(m, a, 8, (bit + id) as u128)) { HashMap::insert(&mut m.held, id, v); m.held_next = id + 1; true } else { false }
+}
+
+// A whole number, or a reference seen as one, written in `n` bytes.
+fn write_int(m: &mut M, a: usize, n: usize, v: usize) -> Bool {
+    match(m.vals[v]) {
+        V::Int(x) => mem_write(m, a, n, bits_of(x, n)),
+        V::Ref(r, _, path) => if(path.len == 0) { mem_write(m, a, n, r as u128) } else { false },
+        _ => false
     }
 }
 
-// A value stored at an address: into what is held there where a path is
-// given, else held anew (`Lay.write` of `held`); the old value given back
-// where `swap`.
-fn held_put(m: &mut M, a: usize, path: Span, w: usize, swap: Bool) -> usize {
-    if(path.len > 0) {
-        match(held_at(m, a)) {
-            Some((id, v)) =>
-                let old = part(m, v, path);
-                let v2 = put_part(m, v, path, 0, w);
-                if((swap and { old == NO }) or { v2 == NO }) { NO } else { HashMap::insert(&mut m.held, id, v2); if(swap) { old } else { unit(m) } },
-            None => NO
+// A value written at `a` as laid out (`Lay.write`): whether it was.
+fn lay_write(m: &mut M, p: &Program, a: usize, l: usize, v: usize) -> Bool {
+    match(lay_at(p, l)) {
+        Lay::Pointer => write_int(m, a, 8, v),
+        Lay::Int(n, _) => write_int(m, a, n, v),
+        Lay::Fields(_, fs) => match(m.vals[v]) { V::Data(_, vs) => write_all(m, p, a, fs, vs), _ => false },
+        Lay::Tagged(cs) =>
+            match(m.vals[v]) {
+                V::Data(tag, vs) =>
+                    let mut i = NO;
+                    let mut k = 0;
+                    while({ i == NO and { k < cs.len } }) { if(p.lay_ctors[cs.start + k].0 == tag) { i = k } else { () }; k = k + 1 };
+                    if(i == NO) { false } else { mem_write(m, a, 1, i as u128) and { write_all(m, p, a, p.lay_ctors[cs.start + i].1, vs) } },
+                _ => false
+            },
+        Lay::Addr =>
+            match(m.vals[v]) {
+                V::Ref(r, _, path) => if(path.len == 0) { mem_write(m, a, 8, r as u128) } else { hold(m, a, v, HELD_REF_BIT) },
+                V::Int(x) => mem_write(m, a, 8, if(x < 0i128) { 0u128 } else { x as u128 }),
+                _ => false
+            },
+        Lay::Boxed(_) => hold(m, a, v, 0), Lay::Callable => hold(m, a, v, 0), Lay::Held => hold(m, a, v, 0),
+        Lay::Nothing => true
+    }
+}
+
+fn write_all(m: &mut M, p: &Program, a: usize, fs: Span, vs: Span) -> Bool {
+    if(fs.len != vs.len) { false } else {
+        let mut ok = true;
+        let mut k = 0;
+        while({ ok and { k < fs.len } }) { let (at, l) = p.lay_fields[fs.start + k]; let v = m.vl[vs.start + k]; ok = lay_write(m, p, a + at, l, v); k = k + 1 };
+        ok
+    }
+}
+
+// The value at `a` as laid out (`Lay.read`); `NO` where a byte is in no
+// live block or holds what no value of the layout is.
+fn lay_read(m: &mut M, p: &Program, a: usize, l: usize) -> usize {
+    match(lay_at(p, l)) {
+        Lay::Pointer => match(mem_read(m, a, 8)) { Some(raw) => int(m, of_bits(raw, -64i128)), None => NO },
+        Lay::Int(n, signed) =>
+            let w = (8 * n) as i128;
+            match(mem_read(m, a, n)) { Some(raw) => int(m, of_bits(raw, if(signed) { w } else { 0i128 - w })), None => NO },
+        Lay::Fields(tag, fs) => read_all(m, p, a, tag, fs),
+        Lay::Tagged(cs) =>
+            match(mem_read(m, a, 1)) {
+                Some(i) => if((i as usize) < cs.len) { let (tag, fs) = p.lay_ctors[cs.start + (i as usize)]; read_all(m, p, a, tag, fs) } else { NO },
+                None => NO
+            },
+        Lay::Addr =>
+            match(mem_read(m, a, 8)) {
+                Some(r) =>
+                    let x = r as usize;
+                    if(x >= HELD_REF_BIT) { match(HashMap::get(&m.held, &(x - HELD_REF_BIT))) { Some(v) => *v, None => NO } } else { val(m, V::Ref(x, 0, empty())) },
+                None => NO
+            },
+        Lay::Nothing => NO,
+        _ => match(held_at(m, a)) { Some((_, v)) => v, None => NO }
+    }
+}
+
+fn read_all(m: &mut M, p: &Program, a: usize, tag: usize, fs: Span) -> usize {
+    let mut out = Vec::new();
+    let mut ok = true;
+    let mut k = 0;
+    while({ ok and { k < fs.len } }) { let (at, l) = p.lay_fields[fs.start + k]; let v = lay_read(m, p, a + at, l); if(v == NO) { ok = false } else { Vec::push(&mut out, v) }; k = k + 1 };
+    if(ok) { let s = list(m, &out); val(m, V::Data(tag, s)) } else { NO }
+}
+
+// Where the whole numbers of `path` from `from` lead from `a` laid out as
+// `l` (`Lay.path`): the address, its layout and how far along the path;
+// at what the machine holds, the rest is in the value it holds.
+fn lay_path(m: &M, p: &Program, a: usize, l: usize, path: &Vec<usize>, from: usize) -> Option<(usize, usize, usize)> {
+    if(is_held(p, l) or { from == path.len() }) { Some((a, l, from)) } else {
+        let fs = match(lay_at(p, l)) {
+            Lay::Fields(_, fs) => Some(fs),
+            Lay::Tagged(cs) => match(mem_read(m, a, 1)) { Some(b) => if((b as usize) < cs.len) { Some(p.lay_ctors[cs.start + (b as usize)].1) } else { None }, None => None },
+            _ => None
+        };
+        match((fs, int_of(m, path[from]))) {
+            (Some(s), Some(i)) => if(i >= 0i128 and { (i as usize) < s.len }) { let (at, l2) = p.lay_fields[s.start + (i as usize)]; lay_path(m, p, a + at, l2, path, from + 1) } else { None },
+            _ => None
         }
-    } else {
-        let old = if(swap) { match(held_at(m, a)) { Some((_, v)) => v, None => NO } } else { 0 };
-        if(old == NO) { NO } else {
-            let id = m.held_next;
-            if(mem_write(m, a, 8, id as u128)) {
-                HashMap::insert(&mut m.held, id, w);
-                m.held_next = id + 1;
-                if(swap) { old } else { unit(m) }
-            } else { NO }
-        }
+    }
+}
+
+// Which constructor built what is laid out so at `a` (`Lay.tagAt`).
+fn lay_tag(m: &M, p: &Program, a: usize, l: usize) -> i128 {
+    match(lay_at(p, l)) {
+        Lay::Fields(tag, _) => tag as i128,
+        Lay::Tagged(cs) => match(mem_read(m, a, 1)) { Some(b) => if((b as usize) < cs.len) { p.lay_ctors[cs.start + (b as usize)].0 as i128 } else { -1i128 }, None => -1i128 },
+        _ => -1i128
+    }
+}
+
+// The rest of the values given, from the second.
+fn rest_of(vs: &Vec<usize>) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut k = 1;
+    while({ k < vs.len() }) { Vec::push(&mut out, vs[k]); k = k + 1 };
+    out
+}
+
+// A memory operation of a reference that is an address (`MemOp.evalLaid`):
+// into the value the machine holds there where it has a path, else on
+// memory as laid out; `NO` where it goes wrong.
+fn laid_op(m: &mut M, p: &Program, op: MemOp, vs: &Vec<usize>) -> usize {
+    match(m.vals[vs[0]]) {
+        V::Ref(a, b, path) =>
+            match(op) {
+                MemOp::LoadL(l) =>
+                    if(vs.len() != 1) { NO } else {
+                        if(path.len > 0) { match(held_at(m, a)) { Some((_, v)) => part(m, v, path), None => NO } } else { lay_read(m, p, a, l) }
+                    },
+                MemOp::StoreL(l) =>
+                    if(vs.len() != 2) { NO } else {
+                        if(path.len > 0) {
+                            match(held_at(m, a)) {
+                                Some((id, v)) => let v2 = put_part(m, v, path, 0, vs[1]); if(v2 == NO) { NO } else { HashMap::insert(&mut m.held, id, v2); unit(m) },
+                                None => NO
+                            }
+                        } else { if(lay_write(m, p, a, l, vs[1])) { unit(m) } else { NO } }
+                    },
+                MemOp::SwapL(l) =>
+                    if(vs.len() != 2) { NO } else {
+                        if(path.len > 0) {
+                            match(held_at(m, a)) {
+                                Some((id, v)) =>
+                                    let old = part(m, v, path);
+                                    let v2 = put_part(m, v, path, 0, vs[1]);
+                                    if(old == NO or { v2 == NO }) { NO } else { HashMap::insert(&mut m.held, id, v2); old },
+                                None => NO
+                            }
+                        } else {
+                            let old = lay_read(m, p, a, l);
+                            if(old == NO) { NO } else { if(lay_write(m, p, a, l, vs[1])) { old } else { NO } }
+                        }
+                    },
+                MemOp::TagL(l) =>
+                    let rest = rest_of(vs);
+                    if(path.len > 0) {
+                        match(held_at(m, a)) {
+                            Some((_, v)) => let w = part(m, v, path); if(w == NO) { NO } else { let t = tag_at(m, w, &rest, 0); int(m, t) },
+                            None => NO
+                        }
+                    } else {
+                        match(lay_path(m, p, a, l, &rest, 0)) {
+                            Some((a2, l2, from)) =>
+                                if(is_held(p, l2)) { match(held_at(m, a2)) { Some((_, v)) => let t = tag_at(m, v, &rest, from); int(m, t), None => NO } }
+                                else { let t = lay_tag(m, p, a2, l2); int(m, t) },
+                            None => int(m, -1i128)
+                        }
+                    },
+                MemOp::FocusL(l) =>
+                    if(vs.len() < 2) { NO } else {
+                    // (Into a value laid out at an address: the field's
+                    // address; else a step into the value held.)
+                    let fs = if(path.len > 0) { None } else {
+                        match(lay_at(p, l)) {
+                            Lay::Fields(_, fs) =>
+                                if(vs.len() == 2) { Some(fs) } else { if(vs.len() == 3 and { int_of(m, vs[2]) == Some(-1i128) }) { Some(fs) } else { None } },
+                            Lay::Tagged(cs) =>
+                                if(vs.len() == 3) {
+                                    match(int_of(m, vs[2])) {
+                                        Some(built) =>
+                                            let t = if(built < 0i128) { 0 } else { built as usize };
+                                            let mut found = None;
+                                            let mut k = 0;
+                                            while({ found.is_none() and { k < cs.len } }) { let (tag, s) = p.lay_ctors[cs.start + k]; if(tag == t) { found = Some(s) } else { () }; k = k + 1 };
+                                            match(found) { Some(s) => Some(s), None => Some(empty()) },
+                                        None => None
+                                    }
+                                } else { None },
+                            _ => None
+                        }
+                    };
+                    match((fs, int_of(m, vs[1]))) {
+                        (Some(s), Some(i)) => if(i >= 0i128 and { (i as usize) < s.len }) { let (at, _) = p.lay_fields[s.start + (i as usize)]; val(m, V::Ref(a + at, b, empty())) } else { NO },
+                        _ => focus(m, vs)
+                    } },
+                MemOp::AddressOf =>
+                    if(vs.len() == 2 and { path.len == 0 }) {
+                        match(int_of(m, vs[1])) {
+                            Some(c) => if(c >= 0i128) { let iv = int(m, a as i128); let mut one = Vec::new(); Vec::push(&mut one, iv); let s = list(m, &one); val(m, V::Data(c as usize, s)) } else { NO },
+                            None => NO
+                        }
+                    } else { NO },
+                _ => NO
+            },
+        _ => NO
     }
 }
 
 // An operation on memory (`Store.memOp`).
-fn mem_op(m: &mut M, op: MemOp, vs: &Vec<usize>) -> usize {
+fn mem_op(m: &mut M, p: &Program, op: MemOp, vs: &Vec<usize>) -> usize {
     let of_cell = match(op) {
         MemOp::Focus => true,
         MemOp::Load => cell_ref(m, vs), MemOp::Store => cell_ref(m, vs), MemOp::Swap => cell_ref(m, vs), MemOp::Tag => cell_ref(m, vs),
@@ -782,9 +964,10 @@ fn mem_op(m: &mut M, op: MemOp, vs: &Vec<usize>) -> usize {
     let on_cell = if(of_cell) { cell_op(m, op, vs) } else { NO };
     if(on_cell != NO) { on_cell } else {
         match(op) {
-            MemOp::Alloc => bytes_op(m, op, vs), MemOp::Free => bytes_op(m, op, vs), MemOp::Realloc => bytes_op(m, op, vs),
-            MemOp::Offset => bytes_op(m, op, vs), MemOp::ReadBits => bytes_op(m, op, vs), MemOp::WriteBits => bytes_op(m, op, vs),
-            MemOp::Copy => bytes_op(m, op, vs),
+            MemOp::StaticAt => bytes_op(m, op, vs), MemOp::Alloc => bytes_op(m, op, vs), MemOp::Free => bytes_op(m, op, vs),
+            MemOp::Realloc => bytes_op(m, op, vs), MemOp::Offset => bytes_op(m, op, vs), MemOp::ReadBits => bytes_op(m, op, vs),
+            MemOp::WriteBits => bytes_op(m, op, vs), MemOp::Copy => bytes_op(m, op, vs), MemOp::Differ => bytes_op(m, op, vs),
+            MemOp::AllocUnset => bytes_op(m, MemOp::Alloc, vs), MemOp::ReallocUnset => bytes_op(m, MemOp::Realloc, vs),
             _ =>
                 // (An address seen as a whole number is the reference.)
                 let mut ws = Vec::new();
@@ -793,12 +976,18 @@ fn mem_op(m: &mut M, op: MemOp, vs: &Vec<usize>) -> usize {
                 if(ws.len() > 0) {
                     match(m.vals[ws[0]]) { V::Int(a) => if(a >= 0i128) { let r = val(m, V::Ref(a as usize, 0, empty())); Vec::replace(&mut ws, 0, r); () } else { () }, _ => () }
                 } else { () };
+                // (Where the program is not laid out, a value in memory is
+                // one the machine holds.)
+                let laid = match(op) {
+                    MemOp::Load => MemOp::LoadL(NO), MemOp::Store => MemOp::StoreL(NO), MemOp::Swap => MemOp::SwapL(NO),
+                    MemOp::Tag => MemOp::TagL(NO), MemOp::Focus => MemOp::FocusL(NO), x => x
+                };
                 match(op) {
                     MemOp::SizeOf => if(ws.len() == 1) { int(m, 8i128) } else { NO },
                     MemOp::AlignOf => if(ws.len() == 1) { int(m, 8i128) } else { NO },
                     MemOp::Deref =>
                         if(ws.len() == 3) { match(int_of(m, ws[1])) { Some(at) => if(at >= 0i128) { val(m, V::Ref(at as usize, 0, empty())) } else { NO }, None => NO } } else { NO },
-                    _ => if(ws.len() > 0) { held_op(m, op, &ws) } else { NO }
+                    _ => if(ws.len() > 0) { laid_op(m, p, laid, &ws) } else { NO }
                 }
         }
     }
@@ -1095,27 +1284,9 @@ fn step(m: &mut M, p: &Program) -> Out {
                 }
             },
         Tm::Mem(op, args, body) =>
-            match(op) {
-                MemOp::StaticAt =>
-                    // (Its block, as `internStatics` numbers it.)
-                    let mut key = String::new();
-                    let mut k = 0;
-                    while({ k < args.len }) {
-                        match(p.atoms[args.start + k]) { Atom::Int(x) => let n = if(x < 0i128) { 0 } else { x as usize }; key.push_str(n.to_string().as_str()); key.push_str(","), _ => () };
-                        k = k + 1
-                    };
-                    let mut ok = true;
-                    k = 0;
-                    while({ k < args.len }) { if(atom(m, p.atoms[args.start + k]) == NO) { ok = false } else { () }; k = k + 1 };
-                    match(HashMap::get(&m.static_keys, &key)) {
-                        Some(i) => let a = m.statics[*i]; if(ok) { let v = int(m, a as i128); go_on(m, v, body) } else { Out::Stuck },
-                        None => Out::Stuck
-                    },
-                _ =>
-                    match(atoms(m, p, args)) {
-                        Some(vs) => let r = mem_op(m, op, &vs); go_on(m, r, body),
-                        None => Out::Stuck
-                    }
+            match(atoms(m, p, args)) {
+                Some(vs) => let r = mem_op(m, p, op, &vs); go_on(m, r, body),
+                None => Out::Stuck
             },
         Tm::Host(id, args, body) =>
             match(atoms(m, p, args)) {
@@ -1157,44 +1328,34 @@ fn step(m: &mut M, p: &Program) -> Out {
                     },
                 None => Out::Stuck
             },
-        // (A program as elaborated lays out no cell.)
-        _ => Out::Stuck
+        Tm::CellL(l, init, th, body) =>
+            match(cell_laid(m, p, l.lay, l.size, l.align, init, th)) {
+                Some((a, c)) =>
+                    let e = save_env(m);
+                    Vec::push(&mut m.stack, Frame::Call(e, body));
+                    Vec::push(&mut m.stack, Frame::Cell(a));
+                    apply(m, p, c),
+                None => Out::Stuck
+            },
+        Tm::CellTailL(l, init, th) =>
+            match(cell_laid(m, p, l.lay, l.size, l.align, init, th)) {
+                Some((a, c)) => Vec::push(&mut m.stack, Frame::Cell(a)); apply(m, p, c),
+                None => Out::Stuck
+            }
     }
 }
 
-// ---------------------------------------------------------------- static blocks
-
-// Each static block as `Program.internStatics` would number it: of each
-// function's clauses in order, then of `main`; each its bytes.
-fn static_tm(p: &Program, keys: &mut HashMap<String, usize>, blocks: &mut Vec<Vec<usize>>, t0: usize) {
-    let mut t = t0;
-    let mut going = true;
-    while({ going }) {
-        match(p.tms[t]) {
-            Tm::Mem(MemOp::StaticAt, args, b) =>
-                let mut key = String::new();
-                let mut bs: Vec<usize> = Vec::new();
-                let mut k = 0;
-                while({ k < args.len }) {
-                    match(p.atoms[args.start + k]) { Atom::Int(x) => let n = if(x < 0i128) { 0 } else { x as usize }; Vec::push(&mut bs, n); key.push_str(n.to_string().as_str()); key.push_str(","), _ => () };
-                    k = k + 1
-                };
-                if(HashMap::contains_key(keys, &key)) { () } else { HashMap::insert(keys, key, blocks.len()); Vec::push(blocks, bs) };
-                t = b,
-            Tm::Let(_, b) => t = b, Tm::Call(_, _, b) => t = b, Tm::Handle(_, _, _, _, b) => t = b, Tm::Perform(_, _, b) => t = b,
-            Tm::Label(_, b) => t = b, Tm::Guard(_, _, b) => t = b, Tm::Cancel(_, b) => t = b, Tm::Cell(_, _, b) => t = b,
-            Tm::CellL(_, _, _, b) => t = b, Tm::Lend(_, _, _, _, _, b) => t = b, Tm::Mem(_, _, b) => t = b, Tm::Host(_, _, b) => t = b,
-            Tm::Repeat(_, _, _, b) => t = b,
-            Tm::Case(_, cs, b) => static_clauses(p, keys, blocks, cs); t = b,
-            Tm::CaseTail(_, cs) => static_clauses(p, keys, blocks, cs); going = false,
-            _ => going = false
+// A cell of memory laid out so, holding what `init` is (`allocLaid`), and
+// the callable its scope runs given a reference to it.
+fn cell_laid(m: &mut M, p: &Program, lay: usize, size: usize, align: usize, init: Atom, th: Atom) -> Option<(usize, Callee)> {
+    let v = atom(m, init);
+    if(v == NO) { None } else {
+        let a = mem_alloc(m, size, align);
+        if(not(lay_write(m, p, a, lay, v))) { None } else {
+            let r = val(m, V::Ref(a, 0, empty()));
+            match(eval_scope(m, th, r)) { Some(c) => Some((a, c)), None => None }
         }
     }
-}
-
-fn static_clauses(p: &Program, keys: &mut HashMap<String, usize>, blocks: &mut Vec<Vec<usize>>, cs: Span) {
-    let mut k = 0;
-    while({ k < cs.len }) { let c = p.clauses[p.nums[cs.start + k]]; static_tm(p, keys, blocks, c.body); k = k + 1 }
 }
 
 // ---------------------------------------------------------------- running
@@ -1202,21 +1363,16 @@ fn static_clauses(p: &Program, keys: &mut HashMap<String, usize>, blocks: &mut V
 // A machine about to run the program, its static blocks in memory
 // (`withStatics`).
 fn machine(p: &Program) -> M {
-    let mut keys: HashMap<String, usize> = HashMap::new();
-    let mut blocks: Vec<Vec<usize>> = Vec::new();
-    let mut f = 0;
-    while({ f < p.fns.len() }) { static_clauses(p, &mut keys, &mut blocks, p.fns[f]); f = f + 1 };
-    static_tm(p, &mut keys, &mut blocks, p.main);
     let mut m = M { vals: Vec::new(), vl: Vec::new(), steps: Vec::new(), envs: Vec::new(), env: Vec::new(), tm: 0,
                     stack: Vec::new(), segs: Vec::new(), conts: Vec::new(), live: Vec::new(), labels: 0, cells: Vec::new(),
-                    bytes: HashMap::new(), blocks: HashMap::new(), next: MEM_BASE, statics: Vec::new(),
-                    held: HashMap::new(), held_next: 0, output: Vec::new(), heap: Vec::new(), line: Vec::new(), static_keys: keys };
+                    bytes: HashMap::new(), blocks: HashMap::new(), starts: Vec::new(), next: MEM_BASE, statics: Vec::new(),
+                    held: HashMap::new(), held_next: 1, output: Vec::new(), heap: Vec::new(), line: Vec::new() };
     let mut k = 0;
-    while({ k < blocks.len() }) {
-        let bs = &blocks[k];
-        let a = mem_alloc(&mut m, bs.len(), 1);
+    while({ k < p.statics.len() }) {
+        let bs = p.statics[k];
+        let a = mem_alloc(&mut m, bs.len, 1);
         let mut i = 0;
-        while({ i < bs.len() }) { mem_write(&mut m, a + i, 1, bs[i] as u128); i = i + 1 };
+        while({ i < bs.len }) { mem_write(&mut m, a + i, 1, p.nums[bs.start + i] as u128); i = i + 1 };
         Vec::push(&mut m.statics, a);
         k = k + 1
     };
@@ -1244,43 +1400,179 @@ fn run_const(p: &mut Program, f: usize, arity: usize) -> Result<(M, usize), Stri
         fuel = fuel - 1;
         match(step(&mut m, p)) { Out::Next => (), Out::Halt(v) => result = v, Out::Stuck => stuck = true }
     };
-    if(result != NO) { Ok((m, result)) }
+    // (What it wrote would be written when the program is compiled:
+    // refused, as working a constant out performs nothing.)
+    if(result != NO) { if(m.output.len() == 0 and { m.line.len() == 0 }) { Ok((m, result)) } else { Err(String::from("it writes, and a constant is worked out when the program is compiled")) } }
     else { if(stuck) { Err(String::from("it went wrong")) }
     else { Err(String::from("it did not finish in ") + FUEL.to_string().as_str() + " steps") } }
 }
 
-// The right-hand sides that build a value from nothing, and the atom that
-// is it (`reify`); false where it is there only while a program runs.
-fn reify(m: &M, v: usize, at: &mut usize, rhss: &mut Vec<(usize, Vec<Atom>)>) -> Option<Atom> {
-    match(m.vals[v]) {
-        V::Int(n) => Some(Atom::Int(n)),
-        V::Data(tag, fs) =>
-            let mut parts: Vec<Atom> = Vec::new();
-            let mut ok = true;
-            let mut k = 0;
-            while({ ok and { k < fs.len } }) {
-                match(reify(m, m.vl[fs.start + k], at, rhss)) { Some(a) => Vec::push(&mut parts, a), None => ok = false };
-                k = k + 1
-            };
-            if(ok) { Vec::push(rhss, (tag, parts)); let here = *at; *at = here + 1; Some(Atom::Var(here)) } else { None },
-        _ => None
+// ---------------------------------------------------------------- the value written back
+
+// One step of Core that builds a value from nothing, binding the next local
+// (`Made`): a right-hand side, or where static block `stat` is (`NO`: the
+// right-hand side).
+struct Made { rhs: Rhs, stat: usize }
+impl Use<[0, *]> for Made {}
+
+// The static block an address is in, and how far into it: one it is inside
+// first, else one it is just past the end of (`Places.static`).
+fn static_of(m: &M, p: &Program, n: i128) -> Option<(usize, usize)> {
+    if(n < (MEM_BASE as i128)) { None } else {
+        let x = n as usize;
+        let mut within = NO;
+        let mut past = NO;
+        let mut k = 0;
+        while({ k < m.statics.len() }) {
+            let at = m.statics[k];
+            let size = p.statics[k].len;
+            if(within == NO and { at <= x } and { x < at + size }) { within = k } else { () };
+            if(past == NO and { x == at + size }) { past = k } else { () };
+            k = k + 1
+        };
+        let i = if(within != NO) { within } else { past };
+        if(i == NO) { None } else { Some((i, x - m.statics[i])) }
     }
 }
 
-// What working out the constants gives: the functions whose bodies are now
-// their values, and why not.
-pub struct Evaluated { pub gone: HashMap<usize, Bool>, pub error: String }
+// Whether an address is in a block of memory made while the constant was
+// worked out, which is not there when the program runs (`Places.made`).
+fn made_of(m: &M, n: i128) -> Bool {
+    if(n < (MEM_BASE as i128)) { false } else {
+        let x = n as usize;
+        let ks = &m.starts;
+        let mut found = false;
+        let mut k = 0;
+        while({ not(found) and { k < ks.len() } }) {
+            let at = ks[k];
+            match(HashMap::get(&m.blocks, &at)) { Some(size) => found = at <= x and { x < at + *size }, None => () };
+            k = k + 1
+        };
+        found
+    }
+}
 
-// The program with each constant's function giving its value (`evaluate`):
-// of each in order, `consts` (its function, and whether it is a copy made
-// for the implementations it is given).
-pub fn evaluate(p: &mut Program, consts: &Vec<(usize, Bool)>) -> Evaluated {
-    let mut gone: HashMap<usize, Bool> = HashMap::new();
+// The steps that build value `v` from nothing, onto `steps`, the next local
+// `next` (`reify`): the atom that is the value and the next local after
+// them; or what it holds that is there only while a program runs.
+fn reify(m: &M, p: &mut Program, v: usize, next: usize, steps: &mut Vec<Made>) -> Result<(Atom, usize), String> {
+    match(m.vals[v]) {
+        V::Int(n) =>
+            match(static_of(m, p, n)) {
+                Some((i, 0)) => Vec::push(steps, Made { rhs: Rhs::Atom(Atom::Int(0i128)), stat: i }); Ok((Atom::Var(next), next + 1)),
+                Some((i, k)) =>
+                    Vec::push(steps, Made { rhs: Rhs::Atom(Atom::Int(0i128)), stat: i });
+                    let start = p.atoms.len();
+                    Vec::push(&mut p.atoms, Atom::Var(next)); Vec::push(&mut p.atoms, Atom::Int(k as i128));
+                    Vec::push(steps, Made { rhs: Rhs::Prim(Prim::Int(IntOp::Add, 0i128), Span { start: start, len: 2 }), stat: NO });
+                    Ok((Atom::Var(next + 1), next + 2)),
+                None =>
+                    if(made_of(m, n)) { Err(String::from("memory made while it was worked out, which is not there when the program runs")) }
+                    else { Ok((Atom::Int(n), next)) }
+            },
+        V::Data(tag, fs) =>
+            let mut parts: Vec<Atom> = Vec::new();
+            let mut at = next;
+            let mut error = String::new();
+            let mut k = 0;
+            while({ error.is_empty() and { k < fs.len } }) {
+                match(reify(m, p, m.vl[fs.start + k], at, steps)) { Ok((a, after)) => Vec::push(&mut parts, a); at = after, Err(e) => error = e };
+                k = k + 1
+            };
+            if(not(error.is_empty())) { Err(error) } else {
+                let start = p.atoms.len();
+                k = 0;
+                while({ k < parts.len() }) { Vec::push(&mut p.atoms, parts[k]); k = k + 1 };
+                Vec::push(steps, Made { rhs: Rhs::Construct(tag, Span { start: start, len: parts.len() }), stat: NO });
+                Ok((Atom::Var(at), at + 1))
+            },
+        V::Ref(_, _, _) => Err(String::from("a reference")),
+        _ => Err(String::from("a callable"))
+    }
+}
+
+// The body that builds the value of `steps` and `a` (`literal`).
+fn literal(p: &mut Program, steps: &Vec<Made>, a: Atom) -> usize {
+    let mut t = push_tm(p, Tm::Ret(a));
+    let mut k = steps.len();
+    while({ k > 0 }) {
+        k = k - 1;
+        let s = steps[k];
+        t = if(s.stat == NO) { push_tm(p, Tm::Let(s.rhs, t)) } else {
+            let start = p.atoms.len();
+            Vec::push(&mut p.atoms, Atom::Int(s.stat as i128));
+            push_tm(p, Tm::Mem(MemOp::StaticAt, Span { start: start, len: 1 }, t))
+        }
+    };
+    t
+}
+
+// The hints of a literal's `let`s, in order, its locals from `first` on of
+// the types of the value `ret` it gives: each part of a value of the type
+// of the field it is in (`literalHints`).
+fn literal_hints(p: &Program, t: &mut Types, ret: usize, steps: &Vec<Made>, a: Atom, first: usize) -> Result<Vec<Hint>, String> {
+    let mut tys: HashMap<usize, usize> = HashMap::new();
+    match(a) { Atom::Var(i) => HashMap::insert(&mut tys, i, ret); (), _ => () };
     let mut error = String::new();
+    // (From the value down to its parts, each after what it is part of.)
+    let mut k = steps.len();
+    while({ error.is_empty() and { k > 0 } }) {
+        k = k - 1;
+        let i = first + k;
+        let s = steps[k];
+        if(s.stat == NO) {
+            match(s.rhs) {
+                Rhs::Construct(tag, args) =>
+                    match(HashMap::get(&tys, &i)) {
+                        Some(x) =>
+                            let sigma = *x;
+                            match(ctor_fields_of(t, tag, sigma)) {
+                                Some(fields) =>
+                                    let mut j = 0;
+                                    while({ j < args.len and { j < fields.len() } }) {
+                                        match(p.atoms[args.start + j]) { Atom::Var(v) => HashMap::insert(&mut tys, v, fields[j]); (), _ => () };
+                                        j = j + 1
+                                    },
+                                None => error = String::from("local ") + i.to_string().as_str() + ": constructor " + tag.to_string().as_str() + " not of its type"
+                            },
+                        None => error = String::from("local ") + i.to_string().as_str() + ": of no type"
+                    },
+                Rhs::Prim(_, args) =>
+                    // (An address into a static block: the address's type.)
+                    let sigma = match(HashMap::get(&tys, &i)) { Some(x) => *x, None => scalar_ty(t, -64i128) };
+                    HashMap::insert(&mut tys, i, sigma);
+                    let mut j = 0;
+                    while({ j < args.len }) { match(p.atoms[args.start + j]) { Atom::Var(v) => HashMap::insert(&mut tys, v, sigma); (), _ => () }; j = j + 1 },
+                _ => ()
+            }
+        } else { () }
+    };
+    let mut out: Vec<Hint> = Vec::new();
+    k = 0;
+    while({ error.is_empty() and { k < steps.len() } }) {
+        if(steps[k].stat == NO) {
+            match(HashMap::get(&tys, &(first + k))) { Some(x) => Vec::push(&mut out, Hint::Ty(*x)), None => error = String::from("local ") + (first + k).to_string().as_str() + ": of no type" }
+        } else { () };
+        k = k + 1
+    };
+    if(error.is_empty()) { Ok(out) } else { Err(error) }
+}
+
+// The program lowered by its types with each constant worked out
+// (`evaluateLowered`): of each of `consts` in order (its function, and
+// whether it is a copy made for the implementations it is given) that has
+// a signature, its value's body lowered at the constant's signature with
+// the types of its parts from the value's, and the boxes its layouts name
+// added; or why not. A constant with no signature is used nowhere, and not
+// worked out.
+pub fn evaluate_lowered(p: &mut Program, t: &mut Types, consts: &Vec<(usize, Bool)>) -> String {
+    let mut error = String::new();
+    let mut found: Vec<(String, Laid)> = Vec::new();
     let mut k = 0;
     while({ error.is_empty() and { k < consts.len() } }) {
         let (i, copy) = consts[k];
-        if(i < p.fns.len()) {
+        let ss = sigs_of(t, i);
+        if(ss.len > 0 and { i < p.fns.len() }) {
             let cs = p.fns[i];
             let arity = if(cs.len > 0) { p.clauses[p.nums[cs.start]].pats.len } else { 0 };
             let mut plain = true;
@@ -1291,42 +1583,59 @@ pub fn evaluate(p: &mut Program, consts: &Vec<(usize, Bool)>) -> Evaluated {
                 while({ q < c.pats.len }) { match(p.pats[p.nums[c.pats.start + q]]) { Pat::Wild => (), Pat::Bind => (), _ => plain = false }; q = q + 1 };
                 j = j + 1
             };
+            let name = String::from("the constant of function ") + i.to_string().as_str();
             if(arity == 0 or { copy and { plain } }) {
                 match(run_const(p, i, arity)) {
-                    Err(e) => error = String::from("function ") + i.to_string().as_str() + " could not be worked out at compile time: " + e.as_str(),
+                    Err(e) => error = name + " could not be worked out at compile time: " + e.as_str(),
                     Ok((m, v)) =>
-                        let mut at = arity;
-                        let mut rhss: Vec<(usize, Vec<Atom>)> = Vec::new();
-                        match(reify(&m, v, &mut at, &mut rhss)) {
-                            None => error = String::from("function ") + i.to_string().as_str() + " gives a value that is there only while a program runs",
-                            Some(a) =>
-                                // (The body: each value bound in order, then the value.)
-                                let mut t = push_tm(p, Tm::Ret(a));
-                                let mut r = rhss.len();
-                                while({ r > 0 }) {
-                                    r = r - 1;
-                                    let entry = &rhss[r];
-                                    let tag = entry.0;
-                                    let n = entry.1.len();
-                                    let start = p.atoms.len();
-                                    let mut q = 0;
-                                    while({ q < n }) { let a1 = entry.1[q]; Vec::push(&mut p.atoms, a1); q = q + 1 };
-                                    t = push_tm(p, Tm::Let(Rhs::Construct(tag, Span { start: start, len: n }), t))
-                                };
-                                let pstart = p.nums.len();
-                                let mut q = 0;
-                                while({ q < arity }) { Vec::push(&mut p.pats, Pat::Wild); let pi = p.pats.len() - 1; Vec::push(&mut p.nums, pi); q = q + 1 };
-                                Vec::push(&mut p.clauses, Clause { pats: Span { start: pstart, len: arity }, body: t, lays: empty(), plain: empty() });
-                                let ci = p.clauses.len() - 1;
-                                Vec::push(&mut p.nums, ci);
-                                Vec::replace(&mut p.fns, i, Span { start: p.nums.len() - 1, len: 1 });
-                                HashMap::insert(&mut gone, i, true);
-                                ()
+                        let mut steps: Vec<Made> = Vec::new();
+                        match(reify(&m, p, v, arity, &mut steps)) {
+                            Err(what) => error = name + " gives a value that holds " + what.as_str() + ", which is there only while a program runs: it cannot be worked out at compile time",
+                            Ok((a, _)) =>
+                                if(ss.len != 1) { error = String::from("function ") + i.to_string().as_str() + ", a constant, has more than one signature; this is a compiler defect" } else {
+                                    let e = sig_at(t, ss, 0);
+                                    match(literal_hints(p, t, e.ret, &steps, a, arity)) {
+                                        Err(why) => error = String::from("function ") + i.to_string().as_str() + ", a constant: its value's types are not found (" + why.as_str() + "); this is a compiler defect",
+                                        Ok(hs) =>
+                                            let body = literal(p, &steps, a);
+                                            let pstart = p.nums.len();
+                                            let mut q = 0;
+                                            while({ q < arity }) { Vec::push(&mut p.pats, Pat::Wild); let pi = p.pats.len() - 1; Vec::push(&mut p.nums, pi); q = q + 1 };
+                                            let pats = Span { start: pstart, len: arity };
+                                            Vec::push(&mut p.clauses, Clause { pats: pats, body: body, lays: empty(), plain: empty() });
+                                            let ci = p.clauses.len() - 1;
+                                            Vec::push(&mut p.nums, ci);
+                                            let one = Span { start: p.nums.len() - 1, len: 1 };
+                                            // (Its hints, the one clause's.)
+                                            let hstart = t.hints.len();
+                                            q = 0;
+                                            while({ q < hs.len() }) { Vec::push(&mut t.hints, hs[q]); q = q + 1 };
+                                            Vec::push(&mut t.clause_hints, Span { start: hstart, len: hs.len() });
+                                            let e2 = SigEntry { fun: e.fun, caps: e.caps, params: e.params, ret: e.ret, eff: e.eff, targs: e.targs,
+                                                                hints: Span { start: t.clause_hints.len() - 1, len: 1 } };
+                                            let (lowered, boxes, why) = lower_alone(p, t, e2, one);
+                                            if(not(why.is_empty())) { error = why } else {
+                                                Vec::replace(&mut p.fns, i, lowered);
+                                                q = 0;
+                                                while({ q < boxes.len() }) { let b = &boxes[q]; Vec::push(&mut found, (clone(&b.0), b.1)); q = q + 1 }
+                                            }
+                                    }
+                                }
                         }
                 }
             } else { () }
         } else { () };
         k = k + 1
     };
-    Evaluated { gone: gone, error: error }
+    // (The boxes its values' layouts name, each once.)
+    k = 0;
+    while({ error.is_empty() and { k < found.len() } }) {
+        let b = &found[k];
+        let mut known = false;
+        let mut j = 0;
+        while({ not(known) and { j < p.boxes.len() } }) { let (key, _) = p.boxes[j]; known = p.texts[key].as_str() == b.0.as_str(); j = j + 1 };
+        if(not(known)) { Vec::push(&mut p.texts, clone(&b.0)); let key = p.texts.len() - 1; Vec::push(&mut p.boxes, (key, b.1)) } else { () };
+        k = k + 1
+    };
+    error
 }

@@ -2,8 +2,9 @@
 // environment, clocks, chance, the network. Each is an effect, so that a
 // program's type says what it may ask for and whoever runs it decides what
 // it gets. `run_host` answers them all with the operating system, through
-// C: it is the one place here that is unsafe (with `std::net`'s `run_net`,
-// which it calls), and it has no meaning on the proved machines.
+// C, but the console, which what runs `main` answers (the prelude's
+// `run_main`): it is the one place here that is unsafe (with `std::net`'s
+// `run_net`, which it calls), and it has no meaning on the proved machines.
 
 use std::c::{malloc, free, c_string, text_at, write_bytes, read_byte};
 use std::vec::{Vec};
@@ -16,11 +17,9 @@ pub use std::error::{IoError, ErrorKind};
 pub use std::time::{Clock, now, monotonic, Sleep, sleep};
 pub use std::net::{Net};
 
-pub effect Console {
-    write_stdout(bytes: Vec<u8>) -> Result<usize, IoError>
-    write_stderr(bytes: Vec<u8>) -> Result<usize, IoError>
-    read_stdin(most: usize) -> Result<Vec<u8>, IoError>
-}
+// The console: the prelude's, which `main` may perform, answered by what
+// runs it (`console.glorious`).
+pub use prelude::{Console, write_stdout, write_stderr, read_stdin};
 pub effect FileRead {
     read_file(path: String) -> Result<Vec<u8>, IoError>
 }
@@ -190,32 +189,9 @@ extern "C" {
     fn fsync(fd: i32) -> i32;
 }
 
-unsafe fn refused() -> IoError { IoError { code: ptr_read(__errno_location(), 32) } }
-
-// Every byte written, or why not.
-unsafe fn write_all(fd: i32, bytes: Vec<u8>) -> Result<usize, IoError> {
-    // (From where the `Vec` has them.)
-    let n = Vec::len(&bytes);
-    write_on(fd, ptr_mut_address(Vec::as_mut_ptr(&bytes)), n, 0)
-}
-unsafe fn write_on(fd: i32, at: usize, n: usize, sent: usize) -> Result<usize, IoError> {
-    if(sent >= n) { Ok(n) } else {
-        let k = int(write(fd, at + sent, n - sent));
-        if(k < 0) { Err(refused()) } else { tail write_on(fd, at, n, sent + (k as usize)) }
-    }
-}
+use prelude::console_io::{refused, write_all, read_some};
 
 unsafe fn bytes_at(out: &mut Vec<u8>, at: usize, n: usize) { vec_append_raw(out, at, n) }
-
-// What can be read now, at most so many bytes: none at the end.
-unsafe fn read_some(fd: i32, most: usize) -> Result<Vec<u8>, IoError> {
-    let room = if(most < 1) { 1 } else { most };
-    let buf = malloc(room);
-    let k = int(read(fd, buf, room));
-    let got = if(k < 0) { Err(refused()) } else { let mut out = Vec::new(); bytes_at(&mut out, buf, k as usize); Ok(out) };
-    free(buf);
-    got
-}
 
 // Everything there is to read.
 unsafe fn read_all(fd: i32, buf: usize, out: &mut Vec<u8>) -> Bool {
@@ -567,12 +543,9 @@ unsafe fn asleep_for(asked: usize, left: usize) {
 }
 
 // Run a computation with the operating system answering what it asks for.
-pub fn run_host<T, e: EffectRow>(main: fn() -> T / {Console, FileRead, FileWrite, FileList, FileChange, Process, Diagnostic, ProcessEnvironment, ProcessArgs, Clock, Entropy, FileMetadata, FileAppend, FileRename, ProcessEnvironmentList, ProcessEnvironmentChange, Sleep, Net, FileHandle | e}) -> T / {| e} where T: Use<[1, 1]> {
+pub fn run_host<T, e: EffectRow>(main: fn() -> T / {FileRead, FileWrite, FileList, FileChange, Process, Diagnostic, ProcessEnvironment, ProcessArgs, Clock, Entropy, FileMetadata, FileAppend, FileRename, ProcessEnvironmentList, ProcessEnvironmentChange, Sleep, Net, FileHandle | e}) -> T / {| e} where T: Use<[1, 1]> {
     // (The network is `std::net`'s to answer.)
     handle(run_net(main)) {
-        write_stdout(bytes, k) => k(unsafe { write_all(1i32, bytes) }),
-        write_stderr(bytes, k) => k(unsafe { write_all(2i32, bytes) }),
-        read_stdin(most, k) => k(unsafe { read_some(0i32, most) }),
         read_file(path, k) => k(unsafe { read_path(String::as_str(&path)) }),
         write_file(path, bytes, k) => k(unsafe { write_path(String::as_str(&path), bytes) }),
         write_file_atomic(path, bytes, k) => k(unsafe { write_path_atomic(String::as_str(&path), bytes) }),
@@ -611,6 +584,16 @@ pub fn run_host<T, e: EffectRow>(main: fn() -> T / {Console, FileRead, FileWrite
         file_close(fd, k) => k(unsafe { answered(close(fd)) }),
         x => x
     }
+}
+
+// Run `f` with its console answered here, as what runs `main` answers it:
+// lines and values written by the machine, bytes by the operating system.
+// A cleanup performs nothing (a `defer`, a `drop`: it may run while a
+// computation is unwound, where no handler is asked anything), so it writes
+// through this: `defer std::host::console(fn() { say(n) })`. `f` is called
+// once, so it may hold what has to be used; what else it performs goes on.
+pub fn console<T, F, e: EffectRow>(f: F) -> T / {| e} where F: Fn<(), Output = T, Effects = {Console | e}>, F: Use<[1, 1]>, T: Use<[1, 1]> {
+    run_main(fn() -> T / {Console | e} { f() })
 }
 
 // A text on standard output, and the same with a line's end.

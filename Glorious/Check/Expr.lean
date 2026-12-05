@@ -428,8 +428,11 @@ def receiverHere (scope : Scope) (call : Nat) (node : Option Nat) (fn : Option S
     match ← find t with
     | .ref .. => pure true
     | _ => pure false
+  -- (A value made where the call is made on it, named for it, `Mark.held`:
+  -- a place the call may change, as `inferExpr` borrows it.)
+  let held := (b.madeAs? x).any (· matches .receiver _)
   let borrow ← match scope.lookup x, borrow with
-    | some (.val t _), some u => if ← holdsRef t then pure none else if u then return false else pure (some u)
+    | some (.val t _), some u => if ← holdsRef t then pure none else if u && !held then return false else pure (some u)
     | some (.cell t _), some u => if ← holdsRef t then pure none else pure (some u)
     | some _, some _ => return false
     | _, none => pure none
@@ -496,7 +499,7 @@ partial def refsInside (p : Pattern) (t : Ty) (top : Bool := true) : M (Option P
     let some (_, sig) ← (try resolveCtor x q catch _ => pure none) | return none
     let .con owner _ := sig.result | return none
     if owner.name != n.name then return none
-    pure ((← parts ps (sig.fieldsAt args)).map (.ctor xn q ·))
+    pure ((← parts ps (← sig.fieldsAtM args)).map (.ctor xn q ·))
   | _, _ => pure none
 
 /-- The mutable variable an assignment's target writes whole, `x` or
@@ -658,7 +661,11 @@ partial def leavesIn (e : Flat.ExprId) : M (Option String) := do
         match ← typeOf f with
         | some t@(.fn _ _ effs tail _) =>
           let row ← flattenRow ⟨effs, tail⟩
-          if !row.effs.isEmpty || row.tail.isSome then return some s!"{what}, which may perform an operation,"
+          -- (An operation declared `[1, 1]` is resumed by whoever handles
+          -- it: performing it comes back.)
+          let s ← get
+          if row.tail.isSome || !(row.effs.all fun e => s.comesBack e.1) then
+            return some s!"{what}, which may perform an operation,"
           if ← tyJumps t then return some s!"{what}, which may jump to a label,"
           pure none
         | _ => pure (some what)
@@ -796,6 +803,25 @@ def copiedLet (x : String) (b : Flat.Body) (e : Flat.ExprId)
   if let some t := once then
     throw s!"the top-level `let` `{x}` is computed again at each use, so its value has to be one that can be copied, and a `{showTy t}` cannot"
 
+/-- A top-level `let`, `x`, written out where it is used (a call of names,
+which may be a function's: `let G: i64 = k();`), of the value `e` of `b`,
+performs nothing (spec §20): it is the same wherever it is worked out. Asked
+of its value alone, read by `infer` where nothing is handled; said where the
+`let` is written (`Body.at_`). One computed by a function of its own,
+`NAME$let`, and a constant's, are their functions' to say
+(`checkGroupFn`). -/
+def effectlessLet (x : String) (b : Flat.Body) (e : Flat.ExprId)
+    (infer : Flat.Body → Flat.ExprId → M Ty) : M Unit := do
+  if let .call _ f #[_] := b.expr e then
+    if b.isMark f .comptime then return
+  let saved ← get
+  let (fresh, fe) := Flat.ofExpr (.copy b e)
+  let said ← tryCatchThe Syntax.Said (do let _ ← infer fresh fe; pure none) fun s =>
+    pure (if s.kinds.contains .unhandled then some s else none)
+  set saved
+  if let some s := said then
+    throwAt b.at_ s!"the top-level `let` `{x}` is worked out again wherever it is used, so its value can perform nothing, and it does: {s.msg}"
+
 mutual
 
 /-- The values assigned to `x` in `stmts`, and in the blocks and callables
@@ -925,10 +951,13 @@ partial def inferExprAt (scope : Scope) (amb : Row) (e0 : Flat.ExprId) : M Ty :=
   -- A text written is a `&'static str`: its UTF-8 bytes, where the program
   -- has them from its start.
   -- (Of any lifetime it is asked, as Rust's `'static` one is wherever a
-  -- shorter is wanted: `["<", n.to_string().as_str()]`.)
+  -- shorter is wanted: `["<", n.to_string().as_str()]`. A lifetime of its
+  -- own, which holds nothing: not a type to be decided, which the first
+  -- reference it meets would decide, `["-C", db, object.as_str()]` making
+  -- `db`'s lifetime the array's, and `db` then hold the borrow of `object`.)
   if ((← get).body.textCodes (← get).modules.names e0).isSome then
     let t ← match ← resolveType [] false (.name "StrRef" [.lifetime "'static"]) with
-      | .con n [_] => pure (Ty.con n [← freshTy])
+      | .con n [_] => pure (Ty.con n [Ty.life (← freshCap)])
       | t => pure t
     if ← textAt t e0 then return t
   -- (Its parts are read as what they are.)
@@ -1079,7 +1108,12 @@ partial def inferExprNamed (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :
         -- (Named as a value, it is for every lifetime of the references it
         -- is given, as it is where it is called: it holds none of them.)
         rankParams t
-      pure t
+      -- (A function that performs these performs no more than any row
+      -- with them in it: as a value, of a row open to more, so it is given
+      -- where a callable may perform more, as spec §10.2 permits.)
+      match ← find t with
+      | .fn ps r effs none cap => pure (.fn ps r effs (some (← freshRowVar)) cap)
+      | t => pure t
     | .method sig =>
       throw s!"`{xs}` is a function of the trait `{sig.trait}`, so it is called where it is named: write a block that calls it"
     | .ctor sig written => do
@@ -1104,6 +1138,11 @@ partial def inferExprNamed (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :
       -- at other types in other places.)
       let (cb, ce) := Flat.ofExpr (.copy b e)
       copiedLet xs b e fun fresh fe => withBody fresh (inferExpr [] amb fe)
+      effectlessLet xs b e fun fresh fe => do
+        let k ← freshRowVar
+        let t ← withBody fresh (inferExpr [] ⟨[], some k⟩ fe)
+        unifyRow ⟨[], some k⟩ ⟨[], none⟩
+        pure t
       withBody cb (inferExpr [] amb ce)
   | .label l =>
     match scope.lookup l with
@@ -2785,7 +2824,15 @@ partial def inferMarkedCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args 
         throw "types are written, `f<A, B>(..)`, for a function of a module that has type parameters; what is called here is not one"
       return some t
     if mark == .ascribe then
-      let expected ← resolveType (← get).rigidParams false (b.typeAt ty)
+      -- (A callable's type written without a row performs nothing, as in a
+      -- signature: `let f: fn() -> i64 = ..` is of one that performs
+      -- nothing, not of one that performs whatever the value does. Not of a
+      -- callable written there, `fn(s: &Scope) { .. }`: what its body
+      -- performs is what it does.)
+      let closed := (← get).closedRows
+      unless b.expr value matches .closure .. do modify fun s => { s with closedRows := true }
+      let expected ← try resolveType (← get).rigidParams false (b.typeAt ty)
+        finally modify fun s => { s with closedRows := closed }
       if ← textAt expected value then return some expected
       if let .int n := b.expr value then
         match ← literalAt expected n value with
@@ -2815,7 +2862,14 @@ partial def inferMarkedCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args 
         -- (A block where no callable is wanted is run there, 5.4.)
         | _, _ => do inferExpr scope amb ((← runsHere value (some expected)).getD value)
       match ← fitAt scope amb "the value of a `let` with a type" none expected found with
-      | none => return some expected
+      | none =>
+        -- (A callable written with what it performs performs no more than
+        -- any row with that in it: its value of a row open to more, as a
+        -- function's named as a value is.)
+        if b.expr value matches .closure .. then
+          if let .fn ps r effs none cap ← find expected then
+            return some (.fn ps r effs (some (← freshRowVar)) cap)
+        return some expected
       | some e => throwThe Syntax.Said e
   pure none
 
@@ -3096,6 +3150,33 @@ partial def inferCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Arra
             let own := names.textOf g
             if ((((← get).fn? own).bind ((← get).fns[·]?))).isSome then
               if let some t ← ownCall scope amb call own then return t
+    -- (A field that holds a callable, of a name whose type has a `drop` of
+    -- its own, `c.cb(4)`: called where it is, through a borrow of the
+    -- field, `(*(&c.cb))(4)`, as Rust's `(c.cb)(4)` is; taking it out of
+    -- the value would leave the value without its `drop`, Δ24.)
+    if let .fieldOf fid recv name := b.expr f then
+      if call != 0 && fid != 0 then
+        if let some x := b.bare? recv then
+          let held := match scope.lookup x with
+            | some (.val t _) | some (.cell t _) => some t
+            | _ => none
+          if let some held := held then
+            let (star, inner) ← match ← find held with
+              | .ref _ i _ => pure (true, ← find i)
+              | t => pure (false, t)
+            if let .con n _ := inner then
+              if (← get).kimpls.has Syntax.dropKey n.implHead then
+                let saved ← get
+                let found ← try some <$> inferExpr scope amb f catch _ => pure none
+                let callable ← match found with
+                  | some t => do pure (match ← find t with | .fn .. => true | _ => false)
+                  | none => pure false
+                set saved
+                if callable then
+                  let r ← pushE (.refField fid false x [.field name] star)
+                  let d ← pushE (.deref r)
+                  writeCall call d args
+                  return ← inferCall scope amb d args call
     -- (A callable called through a reference, `(*r)(..)`: called where it
     -- is, as Rust's `Fn` is through `&F`; nothing is copied out.)
     if let .deref _ := b.expr f then
@@ -3985,7 +4066,7 @@ partial def inferHandle (scope : Scope) (amb : Row) (whole subject : Flat.ExprId
       let binds ← clauseGiven body (inferPat p subjectTy)
       unifyAt "the result of a completion clause" result
         (← inferStmts (binds ++ scope) amb body)
-      usesLater handlerAt scope binds body
+      usesLater handlerAt scope binds body .arm
       placedParams binds body
     let check : Pending := ⟨(← get).pos, "the completion clauses of this handler do", [subjectTy],
       completions.toList.map fun (p, _) => [p]⟩
@@ -4015,7 +4096,7 @@ partial def inferHandle (scope : Scope) (amb : Row) (whole subject : Flat.ExprId
         arityError s!"an arm for the operation `{x}`" payload.length ps.length
       let binds ← clauseGiven body (inferPats ps payload)
       unifyAt s!"the result of the arm for `{x}`" result (← inferStmts (binds ++ scope) amb body)
-      usesLater handlerAt scope binds body
+      usesLater handlerAt scope binds body .arm
       placedParams binds body
       if ← ps.allM irrefutable then covered := x :: covered
     | some o =>
@@ -4039,7 +4120,7 @@ partial def inferHandle (scope : Scope) (amb : Row) (whole subject : Flat.ExprId
           | _ => [])
         unifyAt s!"the result of the arm for `{x}`" result
           (← inferStmts (binds ++ scope) amb body)
-        usesLater handlerAt scope binds body
+        usesLater handlerAt scope binds body .arm
         placedParams binds body
         if ← (ps.take payload.length).allM irrefutable then covered := x :: covered
       else if ps.length == payload.length then
@@ -4050,7 +4131,7 @@ partial def inferHandle (scope : Scope) (amb : Row) (whole subject : Flat.ExprId
         let resumption := (resumedKey, Binding.val (.func [o] result amb held))
         unifyAt s!"the value the arm for `{x}` resumes with" o
           (← withLater [resumedKey] (inferStmts (binds ++ resumption :: scope) amb body))
-        usesLater handlerAt scope binds body
+        usesLater handlerAt scope binds body .arm
         placedParams binds body
         if borrowed then
           checkEscape lent s!"what the operation `{x}` was given borrows from its performer and could be used after the arm" (scopeRoots (← get).body scope) amb

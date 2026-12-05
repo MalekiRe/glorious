@@ -74,7 +74,8 @@ fn prim(e: &mut Encoded, q: Prim) {
         Prim::Cast(bits, into) => byte(e, 45); int(e, bits); flag(e, into),
         Prim::Fixed(op) => byte(e, 46); num(e, op),
         Prim::Int(op, w) => byte(e, 47); byte(e, int_op(op)); int(e, w),
-        Prim::Conv(s, d) => byte(e, 48); int(e, s); int(e, d)
+        Prim::Conv(s, d) => byte(e, 48); int(e, s); int(e, d),
+        Prim::FloatAs(k, s, d) => byte(e, 49); num(e, k); int(e, s); int(e, d)
     }
 }
 
@@ -190,7 +191,7 @@ fn mem_op(e: &mut Encoded, t: &Table, op: MemOp) {
         MemOp::Focus => byte(e, 4), MemOp::Alloc => byte(e, 5), MemOp::Free => byte(e, 6), MemOp::ReadBits => byte(e, 7),
         MemOp::WriteBits => byte(e, 8), MemOp::Copy => byte(e, 9), MemOp::SizeOf => byte(e, 15), MemOp::AlignOf => byte(e, 16),
         MemOp::Deref => byte(e, 17), MemOp::StaticAt => byte(e, 18), MemOp::AddressOf => byte(e, 19), MemOp::Realloc => byte(e, 20),
-        MemOp::Offset => byte(e, 21),
+        MemOp::Offset => byte(e, 21), MemOp::AllocUnset => byte(e, 22), MemOp::ReallocUnset => byte(e, 23), MemOp::Differ => byte(e, 24),
         MemOp::LoadL(l) => byte(e, 10); num(e, ix(t, l)),
         MemOp::StoreL(l) => byte(e, 11); num(e, ix(t, l)),
         MemOp::SwapL(l) => byte(e, 12); num(e, ix(t, l)),

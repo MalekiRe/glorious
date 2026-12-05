@@ -90,7 +90,7 @@ fn main() {
 #### case fault-no-cleanup §18
 #### A fault runs no cleanup.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
 fn main() {
     let a = N(9);
     let x: u8 = 255;
@@ -156,7 +156,7 @@ fn main() {
 16777216.0
 #### case determinism-evaluation-order §18
 #### Evaluation order is deterministic.
-fn show(n: i64) -> i64 { say(n); n }
+fn show(n: i64) -> i64 / Console { say(n); n }
 fn main() { say((show(1), show(2), show(3)).2) }
 #### expect
 1

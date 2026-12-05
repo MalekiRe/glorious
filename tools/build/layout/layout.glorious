@@ -1,24 +1,25 @@
-// The build's sources laid out where the compiler finds them. The
+// A program of the build laid out where the compiler finds it. The
 // compiler takes one file and finds the module `m` of a directory `D` at
-// `D/m/m.glorious`; so under `target/src`:
+// `D/m/m.glorious`; so under `target/src/PROGRAM`:
 //
-//     main.glorious      the root package's entry, with `pub mod dep;` after
-//                        it for every package it needs, at any depth (its
+//     main.glorious      the program's entry, with `pub mod dep;` after it
+//                        for every package it needs, at any depth (its
 //                        lines are its own: those are added at its end)
-//     m/m.glorious ...   the root package's own modules, as they are
+//     m/m.glorious ...   the program's own modules, as they are
 //     dep/dep.glorious   each package needed: its entry as the module `dep`,
 //     dep/m/m.glorious   its modules below it
 //
 // A package names any package it needs as `dep::item`, from any of its
-// modules; its own entry, from a module of its own, as `super::`. A
-// library built alone (no `main` in its entry) is laid out as a package
-// needed, under a `main.glorious` made for it.
+// modules; its own entry, from a module of its own, as `super::`. Where
+// the root package's entry is a library, its programs (`[[bin]]`) need it
+// as they need any other: `name::item`; and the library checked alone is
+// laid out as a package needed, under a `main.glorious` made for it.
 //
 // What the compiler says of these files is said again of the package's own.
 
 use std::vec::{Vec};
 use std::host::{FileRead, FileWrite, FileList, FileChange};
-use graph::{Package, Module};
+use graph::{Package, Module, Unit};
 use scan::{joined};
 
 pub struct Layout {
@@ -48,13 +49,13 @@ fn copy(from: &str, to: &str) -> Result<(), String> / {FileRead, FileWrite, File
     match(fsx::write_if_changed(to, t.as_str())) { Ok(_) => Ok(()), Err(e) => Err(e) }
 }
 
-// A package's modules below `top`, `prefix` before each module path.
-fn place(p: &Package, top: &str, prefix: &str, from_entry: usize, cwd: &str, map: &mut Vec<(String, String)>) -> Result<(), String> / {FileRead, FileWrite, FileList, FileChange} {
-    let ms = &p.modules;
+// A package's modules (`ms`, of the package in `dir`) below `top`,
+// `prefix` before each module path.
+fn place(dir: &str, ms: &Vec<Module>, top: &str, prefix: &str, from_entry: usize, cwd: &str, map: &mut Vec<(String, String)>) -> Result<(), String> / {FileRead, FileWrite, FileList, FileChange} {
     let mut i = from_entry;
     while({ i < ms.len() }) {
         let m = &ms[i];
-        let own = paths::join(p.dir.as_str(), m.file.as_str());
+        let own = paths::join(dir, m.file.as_str());
         let to = if(m.path.as_str() == "") { top_file(top) } else { module_file(top, m.path.as_str()) };
         match(copy(own.as_str(), to.as_str())) { Ok(_) => (), Err(e) => @place(Err(e)) };
         let whole = if(prefix == "") { m.path.clone() } else if(m.path.as_str() == "") { text(prefix) } else { text(prefix) + "::" + m.path.as_str() };
@@ -67,46 +68,52 @@ fn place(p: &Package, top: &str, prefix: &str, from_entry: usize, cwd: &str, map
 // A package's entry as the module of its directory: `dep/dep.glorious`.
 fn top_file(top: &str) -> String { let name = paths::file_name(top); text(top) + "/" + name.as_str() + ".glorious" }
 
-// The packages laid out in `target` (from `/`): the root the last.
-pub fn lay_out(pkgs: &Vec<Package>, target: &str, cwd: &str) -> Result<Layout, String> / {FileRead, FileWrite, FileList, FileChange} {
-    let src = paths::join(target, "src");
-    let main = paths::join(src.as_str(), "main.glorious");
+// The program `unit` of the root package (the last of `pkgs`), or with
+// none its library checked alone, laid out in `src` (from `/`).
+pub fn lay_out(pkgs: &Vec<Package>, unit: Option<&Unit>, src: &str, cwd: &str) -> Result<Layout, String> / {FileRead, FileWrite, FileList, FileChange} {
+    let main = paths::join(src, "main.glorious");
     let n = pkgs.len();
     let root = &pkgs[n - 1];
+    // (The packages the program needs: the root's own library too, if it has one.)
+    let needed = if(root.lib.has_main) { n - 1 } else { n };
     let mut map: Vec<(String, String)> = Vec::new();
     let mut uses = text("");
     let mut i = 0;
-    while({ i + 1 < n }) { uses.push_str("pub mod "); uses.push_str(pkgs[i].name.as_str()); uses.push_str(";\n"); i = i + 1 };
-    let root_entry = paths::join(root.dir.as_str(), root.entry.as_str());
-    let main_text = if(root.has_main) {
-        // (The root's own modules may not be named as a package it needs is.)
-        let ms = &root.modules;
-        let mut k = 1;
-        while({ k < ms.len() }) {
-            let m = &ms[k];
-            if(not(m.path.as_str().contains("::")) and { graph::find(pkgs, m.path.as_str()).is_some() }) {
-                @lay_out(Err(paths::relative(root_entry.as_str(), cwd) + ": its module " + tick(m.path.as_str()).as_str() + " has the name of a package it needs"))
-            } else { () };
-            k = k + 1
-        };
-        let own = match(fsx::read(root_entry.as_str())) { Ok(t) => t, Err(e) => @lay_out(Err(e)) };
-        let mut t = own.clone();
-        if(t.len() > 0 and { not(t.as_str().ends_with("\n")) }) { t.push_str("\n") } else { () };
-        if(n > 1) { t.push_str("// (The packages it needs, put here by glorious-build.)\n") } else { () };
-        t.push_str(uses.as_str());
-        match(place(root, src.as_str(), "", 1, cwd, &mut map)) { Ok(_) => (), Err(e) => @lay_out(Err(e)) };
-        map.push((String::new(), paths::relative(root_entry.as_str(), cwd)));
-        t
-    } else {
-        match(place(root, paths::join(src.as_str(), root.name.as_str()).as_str(), root.name.as_str(), 0, cwd, &mut map)) { Ok(_) => (), Err(e) => @lay_out(Err(e)) };
-        map.push((String::new(), paths::relative(main.as_str(), cwd)));
-        text("// Made by glorious-build to check the library `") + root.name.as_str() + "`.\nfn main() { () }\npub mod " + root.name.as_str() + ";\n" + uses.as_str()
+    while({ i < needed }) { uses.push_str("pub mod "); uses.push_str(pkgs[i].name.as_str()); uses.push_str(";\n"); i = i + 1 };
+    let main_text = match(unit) {
+        Some(u) =>
+            let entry = paths::join(root.dir.as_str(), u.entry.as_str());
+            // (The program's own modules may not be named as a package it needs is.)
+            let ms = &u.modules;
+            let mut k = 1;
+            while({ k < ms.len() }) {
+                let m = &ms[k];
+                let mut j = 0;
+                while({ j < needed }) {
+                    if(m.path.as_str() == pkgs[j].name.as_str()) {
+                        @lay_out(Err(paths::relative(entry.as_str(), cwd) + ": its module " + tick(m.path.as_str()).as_str() + " has the name of a package it needs"))
+                    } else { () };
+                    j = j + 1
+                };
+                k = k + 1
+            };
+            let own = match(fsx::read(entry.as_str())) { Ok(t) => t, Err(e) => @lay_out(Err(e)) };
+            let mut t = own.clone();
+            if(t.len() > 0 and { not(t.as_str().ends_with("\n")) }) { t.push_str("\n") } else { () };
+            if(needed > 0) { t.push_str("// (The packages it needs, put here by glorious-build.)\n") } else { () };
+            t.push_str(uses.as_str());
+            match(place(root.dir.as_str(), &u.modules, src, "", 1, cwd, &mut map)) { Ok(_) => (), Err(e) => @lay_out(Err(e)) };
+            map.push((String::new(), paths::relative(entry.as_str(), cwd)));
+            t,
+        None =>
+            map.push((String::new(), paths::relative(main.as_str(), cwd)));
+            text("// Made by glorious-build to check the library `") + root.name.as_str() + "`.\nfn main() { () }\n" + uses.as_str()
     };
     match(fsx::write_if_changed(main.as_str(), main_text.as_str())) { Ok(_) => (), Err(e) => @lay_out(Err(e)) };
     let mut j = 0;
-    while({ j + 1 < n }) {
+    while({ j < needed }) {
         let p = &pkgs[j];
-        match(place(p, paths::join(src.as_str(), p.name.as_str()).as_str(), p.name.as_str(), 0, cwd, &mut map)) { Ok(_) => (), Err(e) => @lay_out(Err(e)) };
+        match(place(p.dir.as_str(), &p.lib.modules, paths::join(src, p.name.as_str()).as_str(), p.name.as_str(), 0, cwd, &mut map)) { Ok(_) => (), Err(e) => @lay_out(Err(e)) };
         j = j + 1
     };
     Ok(Layout { main: main, map: map })

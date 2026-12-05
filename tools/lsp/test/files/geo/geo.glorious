@@ -1,0 +1,14 @@
+// Points, and what they can do.
+pub struct Point { pub x: i64, pub y: i64 }
+
+impl Point {
+    pub fn new(x: i64, y: i64) -> Point { Point { x: x, y: y } }
+    pub fn sum(p: &Point) -> i64 { p.x + p.y }
+    pub fn moved(p: &Point, dx: i64) -> Point { Point { x: p.x + dx, y: p.y } }
+}
+
+pub trait Norm { fn norm(&Self) -> i64 }
+
+impl Norm for Point {
+    fn norm(v: &Point) -> i64 { v.x * v.x + v.y * v.y }
+}

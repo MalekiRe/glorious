@@ -72,7 +72,7 @@ struct Look
 
 // Each station says the hulls of the ships docked at it, added up, and how
 // many there are.
-fn roster(stations: &mut Query<(&Hold, From<DockedAt, &Hull>)>) {
+fn roster(stations: &mut Query<(&Hold, From<DockedAt, &Hull>)>) / Console {
     stations.for_each() { hold, hulls =>
         let mut sum = 0;
         let mut i = 0;
@@ -82,7 +82,7 @@ fn roster(stations: &mut Query<(&Hold, From<DockedAt, &Hull>)>) {
 }
 
 // Each station with ships docked says how many, from the ships themselves.
-fn census(stations: &mut Query<(&Hold, From<DockedAt, Entity>)>) {
+fn census(stations: &mut Query<(&Hold, From<DockedAt, Entity>)>) / Console {
     stations.for_each() { hold, ships =>
         if(len_at(&ships) > 0) { say(len_at(&ships) + 10) };
     }

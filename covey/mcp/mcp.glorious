@@ -209,7 +209,7 @@ impl Client {
 // has emitted, and what each entity's components were at each.
 pub struct Session<S, L> {
     requests: Receiver<(String, Sender<String>)>,
-    labels: Vec<&'static str>, emits: Vec<fn(&mut App<S, L>) -> ()>, steps: Vec<fn(&mut App<S, L>) -> StepReport>,
+    labels: Vec<&'static str>, emits: Vec<fn(&mut App<S, L>) -> () / {Console}>, steps: Vec<fn(&mut App<S, L>) -> StepReport / {Console}>,
     frame: i64, paused: Bool,
     recorded: Vec<(i64, Entity, &'static str, Described)>
 }
@@ -271,7 +271,7 @@ impl<S, L> Session<S, L> {
         }
     }
     // Answer every request sent so far.
-    pub fn pump(session: &mut Self, app: &mut App<S, L>) where S: Edits<S>, S: Columns, L: Listed<S> {
+    pub fn pump(session: &mut Self, app: &mut App<S, L>) / Console where S: Edits<S>, S: Columns, L: Listed<S> {
         let mut going = true;
         while({ going }) {
             match(try_recv(&session.requests)) {
@@ -280,7 +280,7 @@ impl<S, L> Session<S, L> {
             }
         }
     }
-    fn answer(session: &mut Self, app: &mut App<S, L>, text: &str) -> Option<String> where S: Edits<S>, S: Columns, L: Listed<S> {
+    fn answer(session: &mut Self, app: &mut App<S, L>, text: &str) -> Option<String> / Console where S: Edits<S>, S: Columns, L: Listed<S> {
         let request = parse_json(text);
         let method = text_of(field(&request, "method"));
         match(field(&request, "id")) {
@@ -304,7 +304,7 @@ impl<S, L> Session<S, L> {
                 }
         }
     }
-    fn emit_frames(session: &mut Self, app: &mut App<S, L>, at: usize, count: i64) where S: Edits<S> {
+    fn emit_frames(session: &mut Self, app: &mut App<S, L>, at: usize, count: i64) / Console where S: Edits<S> {
         let mut k = 0;
         while({ k < count }) {
             let f = session.emits[at];
@@ -314,7 +314,7 @@ impl<S, L> Session<S, L> {
             k = k + 1
         }
     }
-    fn tool(session: &mut Self, app: &mut App<S, L>, name: &str, args: Json) -> Result<String, String> where S: Edits<S>, S: Columns, L: Listed<S> {
+    fn tool(session: &mut Self, app: &mut App<S, L>, name: &str, args: Json) -> Result<String, String> / Console where S: Edits<S>, S: Columns, L: Listed<S> {
         if(name == "pause") { session.paused = true; Ok(String::from("paused: the app waits for `resume`")) }
         else if(name == "resume") { session.paused = false; Ok(String::from("resumed")) }
         else if(name == "overview") {

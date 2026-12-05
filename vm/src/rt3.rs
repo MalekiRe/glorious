@@ -629,8 +629,12 @@ pub extern "C" fn glo3_free(at: *mut u8) {
 /// whether it leaves a computation an arm run in place did not resume
 /// (`abandon`, the scope of the arm's handler, which it reaches first):
 /// that computation is let go where it is, as a resumption no one resumes
-/// or cancels is, and its cleanups do not run.
+/// or cancels is, and its cleanups do not run. Kept in the thread's block
+/// of what runs (`Running`), where the code reads and writes it itself
+/// (`Native.fiberCode`: unwinding to a scope, raising, and what is
+/// unwinding read and cleared).
 #[derive(Clone, Copy)]
+#[repr(C)]
 pub struct Unwinding {
     target: u64,
     op: u64,
@@ -638,10 +642,15 @@ pub struct Unwinding {
     abandon: u64,
 }
 
+const NOT_UNWINDING: Unwinding = Unwinding { target: 0, op: 0, payload: std::ptr::null_mut(), abandon: 0 };
+
 thread_local! {
-    static UNWINDING: std::cell::Cell<Unwinding> =
-        const { std::cell::Cell::new(Unwinding { target: 0, op: 0, payload: std::ptr::null_mut(), abandon: 0 }) };
     static SCOPES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn unwinding() -> *mut Unwinding {
+    // SAFETY: the thread's block.
+    unsafe { std::ptr::addr_of_mut!((*running()).unwinding) }
 }
 
 /// A new scope's identity (a label's or a handler's); never 0.
@@ -654,9 +663,9 @@ pub extern "C" fn glo3_scope() -> u64 {
 }
 
 /// Unwinding to the scope `target`.
-#[no_mangle]
-pub extern "C" fn glo3_unwind_to(target: u64) {
-    UNWINDING.with(|u| u.set(Unwinding { target, op: 0, payload: std::ptr::null_mut(), abandon: 0 }));
+fn unwind_to(target: u64) {
+    // SAFETY: the thread's block.
+    unsafe { *unwinding() = Unwinding { target, ..NOT_UNWINDING } }
 }
 
 /// An arm run in place left without resuming, for what is unwinding: the
@@ -665,14 +674,14 @@ pub extern "C" fn glo3_unwind_to(target: u64) {
 /// are not around the arm.
 #[no_mangle]
 pub extern "C" fn glo3_arm_left(scope: u64) {
-    UNWINDING.with(|u| {
-        let mut w = u.get();
-        if w.target == u64::MAX {
-            w.target = scope;
+    // SAFETY: the thread's block.
+    unsafe {
+        let w = unwinding();
+        if (*w).target == u64::MAX {
+            (*w).target = scope;
         }
-        w.abandon = scope;
-        u.set(w);
-    });
+        (*w).abandon = scope;
+    }
 }
 
 /// Unwinding out of the handler run in place of `scope`: what it let go
@@ -680,52 +689,36 @@ pub extern "C" fn glo3_arm_left(scope: u64) {
 /// there (whether it is one).
 #[no_mangle]
 pub extern "C" fn glo3_handler_left(scope: u64) -> bool {
-    UNWINDING.with(|u| {
-        let mut w = u.get();
-        if w.abandon == scope {
-            w.abandon = 0;
+    // SAFETY: the thread's block.
+    unsafe {
+        let w = unwinding();
+        if (*w).abandon == scope {
+            (*w).abandon = 0;
         }
-        let raised = w.target == scope;
+        let raised = (*w).target == scope;
         if raised {
-            w.target = u64::MAX;
+            (*w).target = u64::MAX;
         }
-        u.set(w);
         raised
-    })
+    }
 }
 
-/// Whether a computation is being let go (`glo3_arm_left`): its cleanups
-/// are not run.
-#[no_mangle]
-pub extern "C" fn glo3_abandoning() -> bool {
-    UNWINDING.with(|u| u.get().abandon != 0)
-}
-
-#[no_mangle]
-pub extern "C" fn glo3_target() -> u64 {
-    UNWINDING.with(|u| u.get().target)
-}
-
-#[no_mangle]
-pub extern "C" fn glo3_op() -> u64 {
-    UNWINDING.with(|u| u.get().op)
-}
-
-#[no_mangle]
-pub extern "C" fn glo3_payload() -> *mut u8 {
-    UNWINDING.with(|u| u.get().payload)
+/// Where it is unwinding to.
+fn target() -> u64 {
+    // SAFETY: the thread's block.
+    unsafe { (*unwinding()).target }
 }
 
 /// The unwinding reached its scope.
-#[no_mangle]
-pub extern "C" fn glo3_clear() {
-    glo3_unwind_to(0);
+fn clear() {
+    unwind_to(0);
 }
 
 /// What is unwinding, kept while a cleanup runs.
 #[no_mangle]
 pub extern "C" fn glo3_save() -> *mut Unwinding {
-    Box::into_raw(Box::new(UNWINDING.with(std::cell::Cell::get)))
+    // SAFETY: the thread's block.
+    Box::into_raw(Box::new(unsafe { *unwinding() }))
 }
 
 /// # Safety
@@ -734,7 +727,8 @@ pub extern "C" fn glo3_save() -> *mut Unwinding {
 pub unsafe extern "C" fn glo3_restore(kept: *mut Unwinding) {
     // SAFETY: as the caller says.
     let kept = unsafe { Box::from_raw(kept) };
-    UNWINDING.with(|u| u.set(*kept));
+    // SAFETY: the thread's block.
+    unsafe { *unwinding() = *kept };
 }
 
 /// What `glo3_save` kept, given up: another unwinding took its place (a
@@ -751,14 +745,6 @@ pub unsafe extern "C" fn glo3_discard(kept: *mut Unwinding) {
     }
 }
 
-/// A terminal operation raised with its arguments: unwinding, frame by
-/// frame, to the nearest handler of it (target `u64::MAX`, the operation's
-/// mark: each handler frame looks at the operation).
-#[no_mangle]
-pub extern "C" fn glo3_raise(op: u64, payload: *mut u8) {
-    UNWINDING.with(|u| u.set(Unwinding { target: u64::MAX, op, payload, abandon: 0 }));
-}
-
 // ---------------------------------------------------------------- fibers
 
 /// A handler's thunk on a stack of its own (`docs/abi-3.md` §5): where it
@@ -769,7 +755,8 @@ pub extern "C" fn glo3_raise(op: u64, payload: *mut u8) {
 /// goes), and `body`, the code that runs the thunk there. And the handlers
 /// run in place (`Direct`) installed on it, the innermost first, where it is
 /// not running (`handlers`), and the operations its own handler serves
-/// (`ops`, `nops` of them).
+/// (`ops`, `nops` of them). The code reads and writes its fields itself, by
+/// their offsets (`Native.fiberCode`).
 #[repr(C)]
 pub struct Fiber {
     magic: u64,
@@ -823,41 +810,74 @@ impl Direct {
     }
 }
 
-/// Where the running stack's innermost handler run in place is kept: a
-/// thread-local slot of the module's (`@glo3_handlers`), which the code
-/// reads and writes itself, given by the function the module names first
-/// (`glo3_handlers_from`); else one of the runtime's.
+/// What runs on the thread, in a thread-local block of the module's
+/// (`@glo3_handlers`), which the code reads and writes itself (it suspends
+/// and runs fibers, and unwinds, in place: `Native.fiberCode`), given by
+/// the function the module names first (`glo3_handlers_from`); else one of
+/// the runtime's: the running stack's innermost handler run in place, the
+/// running fiber (none: the thread's own stack), the innermost handler run
+/// in place of the thread's own stack, kept there while a fiber runs, and
+/// what is unwinding.
+#[repr(C)]
+pub struct Running {
+    handlers: *mut Direct,
+    current: *mut Fiber,
+    root: *mut Direct,
+    unwinding: Unwinding,
+}
+
 static HANDLERS_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 thread_local! {
-    static OWN_HANDLERS: std::cell::Cell<*mut Direct> = const { std::cell::Cell::new(std::ptr::null_mut()) };
-    /// The thread's own stack's innermost handler run in place, where a
-    /// fiber runs.
-    static ROOT_HANDLERS: std::cell::Cell<*mut Direct> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+    static OWN_RUNNING: std::cell::UnsafeCell<Running> = const {
+        std::cell::UnsafeCell::new(Running {
+            handlers: std::ptr::null_mut(),
+            current: std::ptr::null_mut(),
+            root: std::ptr::null_mut(),
+            unwinding: NOT_UNWINDING,
+        })
+    };
 }
 
-/// The module's slot of the running stack's innermost handler run in place,
-/// by the function that gives it for the calling thread.
+/// The module's block of what runs, by the function that gives it for the
+/// calling thread.
 #[no_mangle]
-pub extern "C" fn glo3_handlers_from(at: extern "C" fn() -> *mut *mut Direct) {
+pub extern "C" fn glo3_handlers_from(at: extern "C" fn() -> *mut Running) {
     HANDLERS_AT.store(at as usize, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn handlers() -> *mut *mut Direct {
+fn running() -> *mut Running {
     let at = HANDLERS_AT.load(std::sync::atomic::Ordering::Relaxed);
     if at == 0 {
-        return OWN_HANDLERS.with(|h| h.as_ptr());
+        return OWN_RUNNING.with(std::cell::UnsafeCell::get);
     }
     // SAFETY: what `glo3_handlers_from` was given.
-    let at: extern "C" fn() -> *mut *mut Direct = unsafe { std::mem::transmute(at) };
+    let at: extern "C" fn() -> *mut Running = unsafe { std::mem::transmute(at) };
     at()
+}
+
+fn handlers() -> *mut *mut Direct {
+    // SAFETY: the thread's block.
+    unsafe { std::ptr::addr_of_mut!((*running()).handlers) }
+}
+
+/// The running fiber; none, the thread's own stack.
+fn current() -> *mut Fiber {
+    // SAFETY: the thread's block.
+    unsafe { (*running()).current }
+}
+
+fn set_current(f: *mut Fiber) {
+    // SAFETY: the thread's block.
+    unsafe { (*running()).current = f }
 }
 
 /// Where the innermost handler run in place of the stack of `f` (none: the
 /// thread's own) is kept while that stack is not running.
 fn kept_handlers(f: *mut Fiber) -> *mut *mut Direct {
     if f.is_null() {
-        ROOT_HANDLERS.with(|h| h.as_ptr())
+        // SAFETY: the thread's block.
+        unsafe { std::ptr::addr_of_mut!((*running()).root) }
     } else {
         // SAFETY: a live fiber.
         unsafe { std::ptr::addr_of_mut!((*f).handlers) }
@@ -869,14 +889,14 @@ fn kept_handlers(f: *mut Fiber) -> *mut *mut Direct {
 /// called here, as if from that stack. What is running, and what is kept of
 /// that stack, is saved in `save`, the code of the arm put after it; the
 /// handler is given back. None: the nearest is a fiber's handler, or there
-/// is none, and the operation is performed as one (`glo3_perform`).
+/// is none, and the operation is performed as one (`perform`).
 ///
 /// # Safety
 /// `save` is 5 words.
 #[no_mangle]
 pub unsafe extern "C" fn glo3_far(op: u64, save: *mut usize) -> *mut Direct {
     let h = handlers();
-    let current = CURRENT.with(std::cell::Cell::get);
+    let current = current();
     // SAFETY: the handlers on the running stacks are installed and alive,
     // and so is each fiber that runs another.
     unsafe {
@@ -896,7 +916,7 @@ pub unsafe extern "C" fn glo3_far(op: u64, save: *mut usize) -> *mut Direct {
                     // (The arm runs where the handler was installed: what
                     // it performs is served outside it, by the stack the
                     // handler is on.)
-                    CURRENT.with(|c| c.set(f));
+                    set_current(f);
                     *h = (*d).prev;
                     return d;
                 }
@@ -924,7 +944,7 @@ pub unsafe extern "C" fn glo3_far_back(save: *const usize) {
     unsafe {
         *kept_handlers(*save.add(2) as *mut Fiber) = *save.add(3) as *mut Direct;
         *handlers() = *save.add(1) as *mut Direct;
-        CURRENT.with(|c| c.set(*save as *mut Fiber));
+        set_current(*save as *mut Fiber);
     }
 }
 
@@ -938,7 +958,6 @@ const FIBER_STACK: usize = 256 << 20;
 const CANCEL_TARGET: u64 = u64::MAX - 1;
 
 thread_local! {
-    static CURRENT: std::cell::Cell<*mut Fiber> = const { std::cell::Cell::new(std::ptr::null_mut()) };
     static STACKS: std::cell::RefCell<Vec<*mut u8>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Every fiber's stack made by the thread: the running stack is one of
     /// them, or the thread's own (not always the running fiber's: an arm run
@@ -951,13 +970,20 @@ extern "C" {
     fn glo3_fiber_start();
 }
 
-// The switch: the callee-saved registers and the stack pointer saved where
-// `save` says, those of `to` taken up, for each machine and its C
-// (`first_frame` writes what a new fiber starts with). A Mach-O name is C's
-// with `_` before it.
+// The switch: the stack pointer saved where `save` says, and `to` taken up,
+// for each machine and its C (`first_frame` writes what a new fiber starts
+// with). A Mach-O name is C's with `_` before it.
+//
+// On Linux and macOS, a stack that is not running has at its pointer where
+// it goes on (on AArch64, then its frame pointer): the switch to it takes
+// that off and jumps there, which is all the stacks agree on. So the code
+// switches in place, saving only what it holds (`Native.fiberCode`), and
+// what goes on there restores the rest of what it saved; this one saves
+// and restores the registers C keeps. Jumping, not returning, leaves the
+// machine's guess of where each return goes as it was on either stack.
 
 // x86-64, as Linux and macOS call (System V): rbx, rbp, r12-r15. A new
-// fiber starts with `r12` the fiber.
+// fiber starts with the fiber on its stack.
 #[cfg(all(target_arch = "x86_64", unix))]
 macro_rules! switch_sysv64 {
     ($p:literal) => {
@@ -965,13 +991,18 @@ macro_rules! switch_sysv64 {
             concat!(".globl ", $p, "glo3_switch"),
             concat!($p, "glo3_switch:"),
             "push rbp", "push rbx", "push r12", "push r13", "push r14", "push r15",
+            "lea rax, [rip + 2f]",
+            "push rax",
             "mov [rdi], rsp",
             "mov rsp, rsi",
+            "pop rax",
+            "jmp rax",
+            "2:",
             "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp",
             "ret",
             concat!(".globl ", $p, "glo3_fiber_start"),
             concat!($p, "glo3_fiber_start:"),
-            "mov rdi, r12",
+            "pop rdi",
             "call {main}",
             "ud2",
             main = sym glo3_fiber_main,
@@ -983,10 +1014,9 @@ switch_sysv64!("");
 #[cfg(all(target_arch = "x86_64", target_vendor = "apple"))]
 switch_sysv64!("_");
 
-// AArch64 (AAPCS64, as Linux and macOS call): x19-x28, fp (x29), lr (x30)
-// and d8-d15, 160 bytes below the stack pointer; `ret` goes on where the
-// switch to it was called. A new fiber starts with `x19` the fiber, and lr
-// `glo3_fiber_start`.
+// AArch64 (AAPCS64, as Linux and macOS call): x19-x28, lr (x30) and
+// d8-d15, 160 bytes below the stack pointer, then where it goes on and the
+// frame pointer (x29). A new fiber starts with the fiber on its stack.
 #[cfg(target_arch = "aarch64")]
 macro_rules! switch_aapcs64 {
     ($p:literal) => {
@@ -1000,20 +1030,25 @@ macro_rules! switch_aapcs64 {
             "stp x23, x24, [sp, #32]",
             "stp x25, x26, [sp, #48]",
             "stp x27, x28, [sp, #64]",
-            "stp x29, x30, [sp, #80]",
+            "str x30, [sp, #80]",
             "stp d8, d9, [sp, #96]",
             "stp d10, d11, [sp, #112]",
             "stp d12, d13, [sp, #128]",
             "stp d14, d15, [sp, #144]",
-            "mov x9, sp",
-            "str x9, [x0]",
+            "adr x16, 2f",
+            "stp x16, x29, [sp, #-16]!",
+            "mov x16, sp",
+            "str x16, [x0]",
             "mov sp, x1",
+            "ldp x16, x29, [sp], #16",
+            "br x16",
+            "2:",
             "ldp x19, x20, [sp, #0]",
             "ldp x21, x22, [sp, #16]",
             "ldp x23, x24, [sp, #32]",
             "ldp x25, x26, [sp, #48]",
             "ldp x27, x28, [sp, #64]",
-            "ldp x29, x30, [sp, #80]",
+            "ldr x30, [sp, #80]",
             "ldp d8, d9, [sp, #96]",
             "ldp d10, d11, [sp, #112]",
             "ldp d12, d13, [sp, #128]",
@@ -1023,7 +1058,7 @@ macro_rules! switch_aapcs64 {
             ".p2align 2",
             concat!(".globl ", $p, "glo3_fiber_start"),
             concat!($p, "glo3_fiber_start:"),
-            "mov x0, x19",
+            "ldr x0, [sp], #16",
             "bl {main}",
             "brk #0",
             main = sym glo3_fiber_main,
@@ -1153,9 +1188,9 @@ fn new_stack() -> *mut u8 {
 }
 
 /// What a fiber's first switch to it takes up, written at the top of its
-/// stack: where it then is. It returns to `glo3_fiber_start` with the fiber
-/// in a register, the stack at a multiple of 16, as a call wants it before
-/// it is made.
+/// stack: where it then is. On Linux and macOS it goes on at
+/// `glo3_fiber_start`, which takes the fiber off the stack, leaving it at a
+/// multiple of 16, as a call wants it before it is made.
 ///
 /// # Safety
 /// `stack` is a fiber's stack (`new_stack`), not in use.
@@ -1164,16 +1199,11 @@ unsafe fn first_frame(stack: *mut u8, f: *mut Fiber) -> *mut u8 {
     // SAFETY: the top of the stack, written within it.
     unsafe {
         let top = stack.add(FIBER_STACK).cast::<u64>();
-        let frame = top.sub(9);
-        *frame.add(6) = glo3_fiber_start as *const () as usize as u64;
-        *frame.add(7) = 0;
-        *frame.add(8) = 0;
-        *frame.add(0) = 0; // r15
-        *frame.add(1) = 0; // r14
-        *frame.add(2) = 0; // r13
-        *frame.add(3) = f as u64; // r12
-        *frame.add(4) = 0; // rbx
-        *frame.add(5) = 0; // rbp
+        let frame = top.sub(4);
+        *frame.add(0) = glo3_fiber_start as *const () as usize as u64;
+        *frame.add(1) = f as u64;
+        *frame.add(2) = 0;
+        *frame.add(3) = 0;
         frame.cast::<u8>()
     }
 }
@@ -1183,12 +1213,11 @@ unsafe fn first_frame(stack: *mut u8, f: *mut Fiber) -> *mut u8 {
     // SAFETY: the top of the stack, written within it.
     unsafe {
         let top = stack.add(FIBER_STACK).cast::<u64>();
-        let frame = top.sub(20);
-        for i in 0..20 {
-            *frame.add(i) = 0;
-        }
-        *frame.add(0) = f as u64; // x19
-        *frame.add(11) = glo3_fiber_start as *const () as usize as u64; // lr
+        let frame = top.sub(4);
+        *frame.add(0) = glo3_fiber_start as *const () as usize as u64;
+        *frame.add(1) = 0; // x29
+        *frame.add(2) = f as u64;
+        *frame.add(3) = 0;
         frame.cast::<u8>()
     }
 }
@@ -1257,31 +1286,24 @@ pub extern "C" fn glo3_fiber_new(body: extern "C" fn(*mut Fiber), data: *mut u8,
     f
 }
 
-/// The handler's block of a fiber.
-#[no_mangle]
-pub extern "C" fn glo3_fiber_data(f: *mut Fiber) -> *mut u8 {
-    // SAFETY: `f` is a live fiber.
-    unsafe { (*f).data }
-}
-
 /// Run a fiber, with `resume` the block it is resumed with (none the first
 /// time, or to cancel it), until it gives its value, unwinds or performs:
 /// which (`Fiber::state`).
 /// (The handlers run in place of the stack that runs it are kept, and its
-/// own taken up; given back as it stops.)
-#[no_mangle]
-pub extern "C" fn glo3_fiber_run(f: *mut Fiber, resume: *mut u8) -> u64 {
+/// own taken up; given back as it stops.) The code does the same itself,
+/// in place (`Native.fiberCode`).
+fn fiber_run(f: *mut Fiber, resume: *mut u8) -> u64 {
     let h = handlers();
     // SAFETY: `f` is a live fiber, not running.
     unsafe {
-        let parent = CURRENT.with(std::cell::Cell::get);
+        let parent = current();
         *kept_handlers(parent) = *h;
         *h = (*f).handlers;
         (*f).resume = resume;
         (*f).parent = parent;
-        CURRENT.with(|c| c.set(f));
+        set_current(f);
         glo3_switch(&mut (*f).back, (*f).sp);
-        CURRENT.with(|c| c.set((*f).parent));
+        set_current((*f).parent);
         *h = *kept_handlers((*f).parent);
         (*f).state
     }
@@ -1302,10 +1324,10 @@ pub extern "C" fn glo3_fiber_finish(f: *mut Fiber, unwound: bool) {
 
 /// A resumptive operation performed: the running fiber suspended for its
 /// handler, and the block it is resumed with, or none if it is cancelled
-/// (then it unwinds, running its cleanups).
-#[no_mangle]
-pub extern "C" fn glo3_perform(op: u64, payload: *mut u8) -> *mut u8 {
-    let f = CURRENT.with(std::cell::Cell::get);
+/// (then it unwinds, running its cleanups). The code does the same itself,
+/// in place (`Native.fiberCode`).
+fn perform(op: u64, payload: *mut u8) -> *mut u8 {
+    let f = current();
     if f.is_null() {
         glo3_wrong()
     }
@@ -1318,28 +1340,17 @@ pub extern "C" fn glo3_perform(op: u64, payload: *mut u8) -> *mut u8 {
         glo3_switch(&mut (*f).sp, (*f).back);
         let r = (*f).resume;
         if r.is_null() {
-            glo3_unwind_to(CANCEL_TARGET);
+            unwind_to(CANCEL_TARGET);
         }
         r
     }
 }
 
-/// Unwinding from a resumption cancelled outside (`@drive`).
+/// Unwinding from a resumption cancelled outside (`@drive`), or in place
+/// (`Native.fiberCode`).
 #[no_mangle]
 pub extern "C" fn glo3_unwind_cancel() {
-    glo3_unwind_to(CANCEL_TARGET);
-}
-
-/// What the fiber performed, and its arguments.
-#[no_mangle]
-pub extern "C" fn glo3_fiber_op(f: *mut Fiber) -> u64 {
-    // SAFETY: `f` is a live fiber.
-    unsafe { (*f).op }
-}
-#[no_mangle]
-pub extern "C" fn glo3_fiber_payload(f: *mut Fiber) -> *mut u8 {
-    // SAFETY: `f` is a live fiber.
-    unsafe { (*f).payload }
+    unwind_to(CANCEL_TARGET);
 }
 
 /// A fiber that is done given back: its stack kept for the next.
@@ -1374,15 +1385,15 @@ pub extern "C" fn glo3_cancel_callable(env: *mut u8) -> bool {
     // that gives.)
     let mut resume = std::ptr::null_mut();
     let unwinding = loop {
-        match glo3_fiber_run(f, resume) {
+        match fiber_run(f, resume) {
             1 => break false,
-            3 if glo3_target() == CANCEL_TARGET => {
-                glo3_clear();
+            3 if target() == CANCEL_TARGET => {
+                clear();
                 break false;
             }
             3 => break true,
             // SAFETY: `f` performed and waits.
-            _ => resume = unsafe { glo3_perform((*f).op, (*f).payload) },
+            _ => resume = unsafe { perform((*f).op, (*f).payload) },
         }
     };
     glo3_fiber_free(f);
@@ -1440,6 +1451,17 @@ fn order_cells(release: bool) {
     if let Some((a, r)) = *TSAN {
         // SAFETY: the sanitizer's own functions, given an address.
         unsafe { (if release { r } else { a })(std::ptr::from_ref(&CELLS).cast()) };
+    }
+}
+
+/// The sanitizer told that what the calling thread does from now comes
+/// after whatever released `at` before (`acquire`), or that what it did
+/// so far comes before whatever acquires it next (`release`): the pool's
+/// hand-offs (`par`), which go through what it does not see.
+pub(crate) fn tsan_sync(release: bool, at: *const u8) {
+    if let Some((a, r)) = *TSAN {
+        // SAFETY: the sanitizer's own functions, given an address.
+        unsafe { (if release { r } else { a })(at) };
     }
 }
 

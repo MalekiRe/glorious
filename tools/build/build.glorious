@@ -1,23 +1,30 @@
-// glorious-build: Glorious packages built, run, checked, and made.
+// glorious-build: Glorious packages built, run, checked, made and published.
 //
-//     glorious-build new NAME [--lib]   a package to start from, in the directory NAME
-//     glorious-build build              its program, `target/bin/NAME`
-//     glorious-build run [--] [ARGS..]  built, and run with these arguments
-//     glorious-build check              compiled, nothing made
-//     glorious-build clean              `target` taken away
+//     glorious-build new NAME [--lib]            a package to start from, in the directory NAME
+//     glorious-build build [--bin NAME]          its programs, `target/bin/NAME`
+//     glorious-build run [--bin NAME] [--] [ARGS..]  built, and run with these arguments
+//     glorious-build check [--bin NAME]          compiled, nothing made
+//     glorious-build clean                       `target` taken away
+//     glorious-build update [NAME..]             the packages fetched chosen again
+//     glorious-build publish                     put in the registry
 //
 // The package is the one whose `Glorious.toml` is in the directory the
 // command is run in or the nearest above it (`--manifest-path PATH` names
-// another). The packages it needs (`manifest`) are found (`graph`), their
-// hashes written to `Glorious.lock` where they changed (`lock`), their
-// sources laid out under `target/src` (`layout`), and the compiler run on
-// them: the one the environment variable `GLORIOUS` names, else `glorious`.
+// another). The packages it needs (`manifest`) are found, by path or
+// fetched (`graph`, `fetch`), what was found written to `Glorious.lock`
+// where it changed (`lock`), each program's sources laid out under
+// `target/src/PROGRAM` (`layout`; `--target-dir DIR` for another place than
+// `target`), and the compiler run on them: the one the environment
+// variable `GLORIOUS` names, else `glorious`. The package manager's design
+// is the README's.
 
 pub mod toml;
 pub mod manifest;
 pub mod paths;
 pub mod scan;
 pub mod fsx;
+pub mod say;
+pub mod fetch;
 pub mod graph;
 pub mod lock;
 pub mod layout;
@@ -25,25 +32,16 @@ pub mod layout;
 use std::vec::{Vec};
 use std::host::{run_host, eprintln, Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment, ProcessArgs,
     run_process, exit, env, current_dir, args, write_stdout, write_stderr};
-use graph::{Package, resolve};
+use graph::{Package, Unit, resolve};
 use layout::{Layout, lay_out, map_errors};
+use fetch::{Fetch};
+use say::{status};
 
 fn text(s: &str) -> String { String::from(s) }
 fn tick(s: &str) -> String { text("`") + s + "`" }
 
 fn usage() -> &'static str {
-    "glorious-build: Glorious packages built, run, checked, and made\n\nusage: glorious-build [--manifest-path PATH] COMMAND\n\n  new NAME [--lib]    a package in the directory NAME\n  build               its program, target/bin/NAME\n  run [--] [ARGS...]  built, and run with these arguments\n  check               compiled, nothing made\n  clean               target taken away\n\nThe compiler is the one the environment variable GLORIOUS names, else `glorious`."
-}
-
-// A line of what the build is doing, its first word to the right as Cargo has it.
-fn status(word: &str, rest: &str) / {Console} {
-    let mut line = String::new();
-    let mut pad = word.len();
-    while({ pad < 12 }) { line.push_str(" "); pad = pad + 1 };
-    line.push_str(word);
-    line.push_str(" ");
-    line.push_str(rest);
-    eprintln(line.as_str())
+    "glorious-build: Glorious packages built, run, checked, made and published\n\nusage: glorious-build [--manifest-path PATH] [--target-dir DIR] COMMAND\n\n  new NAME [--lib]                  a package in the directory NAME\n  build [--bin NAME]                its programs, target/bin/NAME\n  run [--bin NAME] [--] [ARGS...]   built, and run with these arguments\n  check [--bin NAME]                compiled, nothing made\n  clean                             target taken away\n  update [NAME...]                  the packages fetched (git, registry) chosen again\n  publish                           put in the registry\n\nThe compiler is the one the environment variable GLORIOUS names, else `glorious`;\ngit checkouts are kept in GLORIOUS_HOME (else ~/.glorious); the registry is the\ndirectory GLORIOUS_REGISTRY names, else GLORIOUS_HOME/registry."
 }
 
 fn bytes_text(b: Vec<u8>) -> String { match(String::from_utf8(b)) { Ok(t) => t, Err(_) => text("(not UTF-8)") } }
@@ -69,17 +67,49 @@ fn find_root(named: &Option<String>, cwd: &str) -> Result<String, String> / {Fil
     }
 }
 
-// What every command but `new` and `clean` starts with: the packages found,
-// the lock file brought up to date, the sources laid out.
-struct Prepared { pkgs: Vec<Package>, layout: Layout, lock: String, target: String }
+// What a command is given besides its name.
+struct Options {
+    manifest_path: Option<String>,
+    target_dir: Option<String>,
+    // (`--bin NAME`: build, run, check.)
+    bin: Option<String>,
+    // (`update NAME...`.)
+    names: Vec<String>
+}
 
-fn prepare(root: &str, cwd: &str) -> Result<Prepared, String> / {Console, FileRead, FileWrite, FileList, FileChange} {
-    let pkgs = match(resolve(root, cwd)) { Ok(p) => p, Err(e) => @prepare(Err(e)) };
+// A variable of the environment, where it is set and not empty.
+fn variable(name: &str) -> Option<String> / {ProcessEnvironment} {
+    match(env(text(name))) { Ok(Some(v)) => if(v.len() > 0) { Some(v) } else { None }, _ => None }
+}
+
+fn compiler() -> String / {ProcessEnvironment} {
+    match(variable("GLORIOUS")) { Some(c) => c, None => text("glorious") }
+}
+
+// Where git checkouts are kept, and the registry: `GLORIOUS_HOME` (else
+// `~/.glorious`) and `GLORIOUS_REGISTRY` (else `GLORIOUS_HOME/registry`).
+fn fetch_with(cwd: &str, locked: Vec<fetch::Locked>, update: Vec<String>, update_all: Bool) -> Fetch / {ProcessEnvironment} {
+    let home = match(variable("GLORIOUS_HOME")) {
+        Some(h) => paths::join(cwd, h.as_str()),
+        None => match(variable("HOME")) { Some(h) => paths::join(h.as_str(), ".glorious"), None => paths::join(cwd, ".glorious") }
+    };
+    let registry = match(variable("GLORIOUS_REGISTRY")) { Some(r) => paths::join(cwd, r.as_str()), None => paths::join(home.as_str(), "registry") };
+    Fetch { home: home, registry: registry, locked: locked, update: update, update_all: update_all }
+}
+
+// What every command but `new` and `clean` starts with: the packages found
+// (those named in `update`, or all where `update_all`, chosen again rather
+// than as locked), the lock file brought up to date.
+struct Prepared { pkgs: Vec<Package>, lock: String, target: String, fetch: Fetch }
+
+fn prepare(root: &str, cwd: &str, o: &Options, update_all: Bool) -> Result<Prepared, String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
     let lock_path = paths::join(root, lock::lock_file());
-    let new_lock = lock::lock_text(&pkgs, root);
     let old_lock = match(fsx::read(lock_path.as_str())) { Ok(t) => t, Err(_) => String::new() };
+    let f = fetch_with(cwd, lock::read_lock(old_lock.as_str()), o.names.clone(), update_all);
+    let pkgs = match(resolve(root, cwd, &f)) { Ok(p) => p, Err(e) => @prepare(Err(e)) };
+    let new_lock = lock::lock_text(&pkgs, root);
     if(old_lock.as_str() != new_lock.as_str()) {
-        let changed = lock::changes(old_lock.as_str(), &pkgs);
+        let changed = lock::changes(&f.locked, &pkgs, root);
         let mut i = 0;
         while({ i < changed.len() }) {
             let line = changed[i].as_str();
@@ -88,25 +118,53 @@ fn prepare(root: &str, cwd: &str) -> Result<Prepared, String> / {Console, FileRe
         };
         match(fsx::write_if_changed(lock_path.as_str(), new_lock.as_str())) { Ok(_) => (), Err(e) => @prepare(Err(e)) }
     } else { () };
-    let target = paths::join(root, "target");
-    let layout = match(lay_out(&pkgs, target.as_str(), cwd)) { Ok(l) => l, Err(e) => @prepare(Err(e)) };
-    Ok(Prepared { pkgs: pkgs, layout: layout, lock: new_lock, target: target })
-}
-
-fn compiler() -> String / {ProcessEnvironment} {
-    match(env(text("GLORIOUS"))) { Ok(Some(c)) => if(c.len() > 0) { c } else { text("glorious") }, _ => text("glorious") }
+    let target = match(&o.target_dir) { Some(d) => paths::join(cwd, d.as_str()), None => paths::join(root, "target") };
+    Ok(Prepared { pkgs: pkgs, lock: new_lock, target: target, fetch: f })
 }
 
 fn root_of<'a>(p: &'a Prepared) -> &'a Package { let pkgs = &p.pkgs; &pkgs[pkgs.len() - 1] }
 
-fn describe(p: &Package, cwd: &str) -> String { p.name.clone() + " v" + p.version.as_str() + " (" + paths::relative(p.dir.as_str(), cwd).as_str() + ")" }
+fn describe(p: &Package, cwd: &str) -> String {
+    let from = if(p.source.len() > 0) { p.source.clone() } else { paths::relative(p.dir.as_str(), cwd) };
+    p.name.clone() + " v" + p.version.as_str() + " (" + from.as_str() + ")"
+}
 
-// The compiler run on the laid out sources: `Ok` where it says nothing is
+// The root's program `k`: its entry where `k` is its number of bins, else
+// that bin.
+fn unit_of<'a>(r: &'a Package, k: usize) -> &'a Unit { let bins = &r.bins; if(k < bins.len()) { &bins[k] } else { &r.lib } }
+
+// The programs a command is for: the one `--bin` names, else all (the
+// entry's, if it has `main`, and each bin's).
+fn programs(r: &Package, bin: &Option<String>) -> Result<Vec<usize>, String> {
+    let n = r.bins.len();
+    let mut all: Vec<usize> = Vec::new();
+    if(r.lib.has_main) { all.push(n) } else { () };
+    let mut k = 0;
+    while({ k < n }) { all.push(k); k = k + 1 };
+    match(bin) {
+        None => if(all.len() == 0) {
+            Err(tick(r.name.as_str()) + " is a library (its entry " + r.lib.entry.as_str() + " has no `main`): there is no program to build; `check` compiles it")
+        } else { Ok(all) },
+        Some(b) =>
+            let mut i = 0;
+            while({ i < all.len() }) {
+                if(unit_of(r, all[i]).name.as_str() == b.as_str()) { let mut one: Vec<usize> = Vec::new(); one.push(all[i]); @programs(Ok(one)) } else { () };
+                i = i + 1
+            };
+            let mut names = String::new();
+            let mut j = 0;
+            while({ j < all.len() }) { if(j > 0) { names.push_str(", ") } else { () }; names.push_str(unit_of(r, all[j]).name.as_str()); j = j + 1 };
+            Err(tick(r.name.as_str()) + " has no program " + tick(b.as_str()).as_str()
+                + (if(all.len() == 0) { text(": it has none") } else { text(": it has ") + names.as_str() }).as_str())
+    }
+}
+
+// The compiler run on a program laid out: `Ok` where it says nothing is
 // wrong; what it says, of the packages' own files, written either way.
-fn compile(p: &Prepared, how: &str, out: &str) -> Result<(), String> / {Console, Process, ProcessEnvironment} {
+fn compile(layout: &Layout, how: &str, out: &str, root_name: &str) -> Result<(), String> / {Console, Process, ProcessEnvironment} {
     let c = compiler();
     let mut a: Vec<String> = Vec::new();
-    a.push(text(how)); a.push(p.layout.main.clone()); a.push(text(out));
+    a.push(text(how)); a.push(layout.main.clone()); a.push(text(out));
     let done = match(run_process(c.clone(), a, Vec::new())) {
         Ok(d) => d,
         Err(e) => @compile(Err(text("could not run the compiler ") + tick(c.as_str()).as_str() + ": " + fsx::why(e).as_str()))
@@ -116,10 +174,9 @@ fn compile(p: &Prepared, how: &str, out: &str) -> Result<(), String> / {Console,
     if(done.code == 127i32 and { said.len() == 0 }) {
         @compile(Err(text("could not run the compiler ") + tick(c.as_str()).as_str() + ": set GLORIOUS to its path"))
     } else { () };
-    let mapped = map_errors(said.as_str(), &p.layout);
+    let mapped = map_errors(said.as_str(), layout);
     if(mapped.len() > 0) { write_stderr(String::into_bytes(if(mapped.as_str().ends_with("\n")) { mapped } else { mapped + "\n" })); () } else { () };
-    let r = root_of(p);
-    if(done.code == 0i32) { Ok(()) } else { Err(text("could not compile ") + tick(r.name.as_str()).as_str()) }
+    if(done.code == 0i32) { Ok(()) } else { Err(text("could not compile ") + tick(root_name).as_str()) }
 }
 
 fn compiling(p: &Prepared, word: &str, cwd: &str) / {Console} {
@@ -128,43 +185,109 @@ fn compiling(p: &Prepared, word: &str, cwd: &str) / {Console} {
     while({ i < pkgs.len() }) { status(word, describe(&pkgs[i], cwd).as_str()); i = i + 1 }
 }
 
-fn check(root: &str, cwd: &str) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
-    let p = match(prepare(root, cwd)) { Ok(p) => p, Err(e) => @check(Err(e)) };
+// The program `unit` (none: the root's library alone) laid out in `target/src/NAME`.
+fn layout_of(p: &Prepared, unit: Option<&Unit>, cwd: &str) -> Result<Layout, String> / {FileRead, FileWrite, FileList, FileChange} {
+    let name = match(unit) { Some(u) => u.name.clone(), None => root_of(p).name.clone() };
+    lay_out(&p.pkgs, unit, paths::join(p.target.as_str(), (text("src/") + name.as_str()).as_str()).as_str(), cwd)
+}
+
+fn check(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+    let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @check(Err(e)) };
+    let r = root_of(&p);
+    // (A library alone, unless one program is asked for; then each program.)
+    let mut units: Vec<usize> = Vec::new();
+    if(o.bin.is_some() or { r.lib.has_main } or { r.bins.len() > 0 }) {
+        units = match(programs(r, &o.bin)) { Ok(u) => u, Err(e) => @check(Err(e)) }
+    } else { () };
     compiling(&p, "Checking", cwd);
-    match(compile(&p, "build", paths::join(p.target.as_str(), "check.gbc").as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) };
+    let alone = not(r.lib.has_main) and { o.bin.is_none() };
+    let mut i = 0;
+    while({ i < units.len() + (if(alone) { 1 } else { 0 }) }) {
+        let unit = if(i < units.len()) { Some(unit_of(r, units[i])) } else { None };
+        let name = match(unit) { Some(u) => u.name.clone(), None => r.name.clone() };
+        let layout = match(layout_of(&p, unit, cwd)) { Ok(l) => l, Err(e) => @check(Err(e)) };
+        let out = paths::join(p.target.as_str(), (text("check/") + name.as_str() + ".gbc").as_str());
+        match(fsx::make_dirs(paths::parent(out.as_str()).as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) };
+        match(compile(&layout, "build", out.as_str(), r.name.as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) };
+        i = i + 1
+    };
     status("Finished", "checking, nothing wrong");
     Ok(())
 }
 
-// The program built where its sources or the compiler changed since it
-// last was; where it is.
-fn build(root: &str, cwd: &str) -> Result<String, String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
-    let p = match(prepare(root, cwd)) { Ok(p) => p, Err(e) => @build(Err(e)) };
+// The programs asked for built, each where its sources or the compiler
+// changed since it last was; where they are.
+fn build(root: &str, cwd: &str, o: &Options) -> Result<Vec<String>, String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+    let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @build(Err(e)) };
     let r = root_of(&p);
-    if(not(r.has_main)) {
-        @build(Err(tick(r.name.as_str()) + " is a library (its entry " + r.entry.as_str() + " has no `main`): there is no program to build; `check` compiles it"))
-    } else { () };
+    let units = match(programs(r, &o.bin)) { Ok(u) => u, Err(e) => @build(Err(e)) };
     let bin = paths::join(p.target.as_str(), "bin");
-    let exe = paths::join(bin.as_str(), r.name.as_str());
-    let stamp = exe.clone() + ".stamp";
-    let stamp_text = text("compiler ") + compiler().as_str() + "\n" + p.lock.as_str();
-    let fresh = fsx::is_file(exe.as_str()) and { match(fsx::read(stamp.as_str())) { Ok(t) => t.as_str() == stamp_text.as_str(), Err(_) => false } };
-    if(fresh) {
-        status("Fresh", describe(r, cwd).as_str())
-    } else {
+    // (What a program is built from: the compiler, and every package's sources.)
+    let mut stamp_text = text("compiler ") + compiler().as_str() + "\n" + p.lock.as_str();
+    let pkgs = &p.pkgs;
+    let mut k = 0;
+    while({ k < pkgs.len() }) { stamp_text.push_str(pkgs[k].name.as_str()); stamp_text.push_str(" "); stamp_text.push_str(pkgs[k].hash.as_str()); stamp_text.push_str("\n"); k = k + 1 };
+    let mut exes: Vec<String> = Vec::new();
+    let mut stale: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while({ i < units.len() }) {
+        let u = unit_of(r, units[i]);
+        let exe = paths::join(bin.as_str(), u.name.as_str());
+        let fresh = fsx::is_file(exe.as_str()) and { match(fsx::read((exe.clone() + ".stamp").as_str())) { Ok(t) => t.as_str() == stamp_text.as_str(), Err(_) => false } };
+        if(not(fresh)) { stale.push(units[i]) } else { () };
+        exes.push(exe);
+        i = i + 1
+    };
+    if(stale.len() == 0) { status("Fresh", describe(r, cwd).as_str()) } else {
         compiling(&p, "Compiling", cwd);
         match(fsx::make_dirs(bin.as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
-        match(compile(&p, "native", exe.as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
-        match(fsx::write_if_changed(stamp.as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) }
+        let mut j = 0;
+        while({ j < stale.len() }) {
+            let u = unit_of(r, stale[j]);
+            let exe = paths::join(bin.as_str(), u.name.as_str());
+            let layout = match(layout_of(&p, Some(u), cwd)) { Ok(l) => l, Err(e) => @build(Err(e)) };
+            match(compile(&layout, "native", exe.as_str(), r.name.as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
+            // (The LLVM IR `glorious native` leaves beside the program.)
+            match(fsx::remove_tree((exe.clone() + ".ll").as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
+            match(fsx::write_if_changed((exe.clone() + ".stamp").as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
+            j = j + 1
+        }
     };
-    status("Finished", paths::relative(exe.as_str(), cwd).as_str());
-    Ok(exe)
+    let mut shown = String::new();
+    let mut m = 0;
+    while({ m < exes.len() }) { if(m > 0) { shown.push_str(", ") } else { () }; shown.push_str(paths::relative(exes[m].as_str(), cwd).as_str()); m = m + 1 };
+    status("Finished", shown.as_str());
+    Ok(exes)
+}
+
+// The program to run: the one `--bin` names, else the entry's, else the
+// only bin.
+fn to_run(root: &str, cwd: &str, o: &Options) -> Result<Option<String>, String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+    if(o.bin.is_some()) { @to_run(Ok(None)) } else { () };
+    // (Reading the manifest alone would do; the packages are found again by `build`.)
+    let file = paths::join(root, graph::manifest_file());
+    let source = match(fsx::read(file.as_str())) { Ok(t) => t, Err(e) => @to_run(Err(e)) };
+    let m = match(manifest::read_manifest(source.as_str())) { Ok(m) => m, Err(e) => @to_run(Err(paths::relative(file.as_str(), cwd) + ": " + e.as_str())) };
+    if(m.bins.len() == 0) { @to_run(Ok(None)) } else { () };
+    let entry = match(&m.entry) { Some(e) => paths::join(root, e.as_str()), None => paths::join(root, "src/main.glorious") };
+    let has_main = match(fsx::read(entry.as_str())) { Ok(t) => let s = scan::scan(t.as_str()); s.has_main, Err(_) => false };
+    if(has_main) { Ok(Some(m.name.clone())) }
+    else if(m.bins.len() == 1) { Ok(Some(m.bins[0].name.clone())) }
+    else {
+        let mut names = String::new();
+        let mut i = 0;
+        while({ i < m.bins.len() }) { if(i > 0) { names.push_str(", ") } else { () }; names.push_str(m.bins[i].name.as_str()); i = i + 1 };
+        Err(tick(m.name.as_str()) + " has several programs (" + names.as_str() + "): say which with `run --bin NAME`")
+    }
 }
 
 // Built, and run with these arguments: what it writes written, its exit
 // code ours.
-fn run(root: &str, cwd: &str, program_args: Vec<String>) -> Result<i32, String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
-    let exe = match(build(root, cwd)) { Ok(e) => e, Err(e) => @run(Err(e)) };
+fn run(root: &str, cwd: &str, o: &Options, program_args: Vec<String>) -> Result<i32, String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+    let which = match(to_run(root, cwd, o)) { Ok(w) => w, Err(e) => @run(Err(e)) };
+    let one = Options { manifest_path: o.manifest_path.clone(), target_dir: o.target_dir.clone(), bin: match(which) { Some(w) => Some(w), None => o.bin.clone() }, names: Vec::new() };
+    let exes = match(build(root, cwd, &one)) { Ok(e) => e, Err(e) => @run(Err(e)) };
+    let exe = exes[0].clone();
     let mut shown = paths::relative(exe.as_str(), cwd);
     let mut i = 0;
     while({ i < program_args.len() }) { shown.push_str(" "); shown.push_str(program_args[i].as_str()); i = i + 1 };
@@ -175,12 +298,62 @@ fn run(root: &str, cwd: &str, program_args: Vec<String>) -> Result<i32, String> 
     }
 }
 
-fn clean(root: &str, cwd: &str) -> Result<(), String> / {Console, FileList, FileChange} {
-    let target = paths::join(root, "target");
+fn clean(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, FileList, FileChange} {
+    let target = match(&o.target_dir) { Some(d) => paths::join(cwd, d.as_str()), None => paths::join(root, "target") };
     match(fsx::remove_tree(target.as_str())) {
         Ok(n) => status("Removed", (n.to_string() + " files, " + paths::relative(target.as_str(), cwd).as_str()).as_str()); Ok(()),
         Err(e) => Err(e)
     }
+}
+
+// The packages fetched found again, not as locked: those named, else all.
+fn update(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+    let p = match(prepare(root, cwd, o, o.names.len() == 0)) { Ok(p) => p, Err(e) => @update(Err(e)) };
+    let mut i = 0;
+    while({ i < o.names.len() }) {
+        if(graph::find(&p.pkgs, o.names[i].as_str()).is_none()) { @update(Err(text("no package ") + tick(o.names[i].as_str()).as_str() + " in the build")) } else { () };
+        i = i + 1
+    };
+    Ok(())
+}
+
+// The package put in the registry, as `NAME/VERSION/`: its manifest and
+// the files of its entry's and programs' modules. A package there needs
+// only packages there.
+fn publish(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+    let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @publish(Err(e)) };
+    let r = root_of(&p);
+    let mut i = 0;
+    while({ i < r.deps.len() }) {
+        match(graph::find(&p.pkgs, r.deps[i].as_str())) {
+            Some(d) => if(d.source.as_str() != fetch::registry_source()) {
+                @publish(Err(tick(r.name.as_str()) + " needs " + tick(d.name.as_str()).as_str() + " from " + (if(d.source.len() > 0) { d.source.clone() } else { paths::relative(d.dir.as_str(), cwd) }).as_str()
+                    + ": a package in the registry needs only packages in the registry (give the dependency a `version` alone)"))
+            } else { () },
+            None => ()
+        };
+        i = i + 1
+    };
+    let dir = fetch::registry_dir(&p.fetch, r.name.as_str(), r.version.as_str());
+    if(fsx::exists(dir.as_str())) { @publish(Err(text("version ") + r.version.as_str() + " of " + tick(r.name.as_str()).as_str() + " is already in the registry (" + dir.as_str() + ")")) } else { () };
+    let mut files: Vec<String> = Vec::new();
+    files.push(text(graph::manifest_file()));
+    let mut k = 0;
+    while({ k <= r.bins.len() }) {
+        let ms = &unit_of(r, k).modules;
+        let mut j = 0;
+        while({ j < ms.len() }) { if(not(files.contains(&ms[j].file))) { files.push(ms[j].file.clone()) } else { () }; j = j + 1 };
+        k = k + 1
+    };
+    let mut f = 0;
+    while({ f < files.len() }) {
+        let from = paths::join(r.dir.as_str(), files[f].as_str());
+        let t = match(fsx::read(from.as_str())) { Ok(t) => t, Err(e) => @publish(Err(e)) };
+        match(fsx::write_if_changed(paths::join(dir.as_str(), files[f].as_str()).as_str(), t.as_str())) { Ok(_) => (), Err(e) => @publish(Err(e)) };
+        f = f + 1
+    };
+    status("Published", (r.name.clone() + " v" + r.version.as_str() + " to " + dir.as_str() + " (" + files.len().to_string().as_str() + " files)").as_str());
+    Ok(())
 }
 
 // A package to start from, in the directory `where_`, named as its last part.
@@ -214,16 +387,19 @@ fn done(r: Result<(), String>) -> i32 / {Console} { match(r) { Ok(_) => 0i32, Er
 
 fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
     let cwd = match(current_dir()) { Ok(d) => paths::normalize(d.as_str()), Err(e) => @main_with(fail(text("where is this? ") + fsx::why(e).as_str())) };
-    // (Before the command: `--manifest-path PATH`; after it, its own.)
-    let mut manifest_path: Option<String> = None;
+    let mut o = Options { manifest_path: None, target_dir: None, bin: None, names: Vec::new() };
+    // (Before the command: `--manifest-path PATH`, `--target-dir DIR`; after it, its own.)
     let mut command = String::new();
     let mut rest: Vec<String> = Vec::new();
     let mut i = 1;
     while({ i < a.len() }) {
         let w = a[i].as_str();
         if(command.len() == 0) {
-            if(w == "--manifest-path") {
-                if(i + 1 < a.len()) { manifest_path = Some(a[i + 1].clone()); i = i + 1 } else { @main_with(fail(text("--manifest-path needs a path"))) }
+            if(w == "--manifest-path" or { w == "--target-dir" }) {
+                if(i + 1 < a.len()) {
+                    if(w == "--manifest-path") { o.manifest_path = Some(a[i + 1].clone()) } else { o.target_dir = Some(a[i + 1].clone()) };
+                    i = i + 1
+                } else { @main_with(fail(text(w) + " needs a path")) }
             } else if(w == "-h" or { w == "--help" }) { command = text("help") } else { command = text(w) }
         } else { rest.push(text(w)) };
         i = i + 1
@@ -242,29 +418,37 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
         };
         @main_with(match(name) { Some(n) => done(new_package(n.as_str(), lib, cwd.as_str())), None => fail(text("new: what is it to be named? `glorious-build new NAME`")) })
     } else { () };
-    // (The program's arguments: all after `run`, but `--` first.)
-    let mut program_args: Vec<String> = Vec::new();
-    let mut k = 0;
-    while({ k < rest.len() }) {
-        let w = rest[k].as_str();
-        if(c == "run") {
-            if(not(k == 0 and { w == "--" })) { program_args.push(text(w)) } else { () }
-        } else {
-            if(w == "--manifest-path" and { k + 1 < rest.len() }) { manifest_path = Some(rest[k + 1].clone()); k = k + 1 }
-            else { @main_with(fail(tick(c) + " takes no " + tick(w).as_str())) }
-        };
-        k = k + 1
-    };
-    if(c != "build" and { c != "run" } and { c != "check" } and { c != "clean" }) {
+    if(c != "build" and { c != "run" } and { c != "check" } and { c != "clean" } and { c != "update" } and { c != "publish" }) {
         eprintln(usage());
         @main_with(fail(text("no command ") + tick(c).as_str()))
     } else { () };
-    let root = match(find_root(&manifest_path, cwd.as_str())) { Ok(r) => r, Err(e) => @main_with(fail(e)) };
+    // (The program's arguments: all after `run` and its `--bin NAME`, but `--` first.)
+    let mut program_args: Vec<String> = Vec::new();
+    let mut k = 0;
+    let mut own = true;
+    while({ k < rest.len() }) {
+        let w = rest[k].as_str();
+        let takes_bin = c == "build" or { c == "run" } or { c == "check" };
+        if(own and { w == "--bin" } and { takes_bin }) {
+            if(k + 1 < rest.len()) { o.bin = Some(rest[k + 1].clone()); k = k + 1 } else { @main_with(fail(text("--bin needs a name"))) }
+        } else if(own and { c != "run" } and { w == "--manifest-path" or { w == "--target-dir" } } and { k + 1 < rest.len() }) {
+            if(w == "--manifest-path") { o.manifest_path = Some(rest[k + 1].clone()) } else { o.target_dir = Some(rest[k + 1].clone()) };
+            k = k + 1
+        } else if(c == "run") {
+            if(own and { w == "--" }) { () } else { program_args.push(text(w)) };
+            own = false
+        } else if(c == "update" and { not(w.starts_with("-")) }) { o.names.push(text(w)) }
+        else { @main_with(fail(tick(c) + " takes no " + tick(w).as_str())) };
+        k = k + 1
+    };
+    let root = match(find_root(&o.manifest_path, cwd.as_str())) { Ok(r) => r, Err(e) => @main_with(fail(e)) };
     let here = cwd.as_str();
-    if(c == "build") { done(match(build(root.as_str(), here)) { Ok(_) => Ok(()), Err(e) => Err(e) }) }
-    else if(c == "check") { done(check(root.as_str(), here)) }
-    else if(c == "clean") { done(clean(root.as_str(), here)) }
-    else { match(run(root.as_str(), here, program_args)) { Ok(code) => code, Err(e) => fail(e) } }
+    if(c == "build") { done(match(build(root.as_str(), here, &o)) { Ok(_) => Ok(()), Err(e) => Err(e) }) }
+    else if(c == "check") { done(check(root.as_str(), here, &o)) }
+    else if(c == "clean") { done(clean(root.as_str(), here, &o)) }
+    else if(c == "update") { done(update(root.as_str(), here, &o)) }
+    else if(c == "publish") { done(publish(root.as_str(), here, &o)) }
+    else { match(run(root.as_str(), here, &o, program_args)) { Ok(code) => code, Err(e) => fail(e) } }
 }
 
 fn main() {

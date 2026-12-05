@@ -786,6 +786,7 @@ them.
 | Q12 | `pub(crate)` and `pub(super)` defined for modules as units, and checked | — |
 | Q13 | Float → integer `as` saturates, NaN gives 0 (Rust's); §14 amended | LangGaps' conversion stands |
 | Q14 | Control combinators by explicit evidence only (decided 2026-12-05): §8.4 and §8.5 replaced, §8.3 refined, by the two mechanisms stage 1 has: single-call combinators whose callables run in one `E: Environment<'e>`, and chained combinators that give back the unrun callable linearly for a parameterless `RunsIn<E, (X,)>` block to take over. Inferring hidden control contracts from bodies and attaching them to plain `Result` values is ruled out in principle, not only for 1.0. Note Q14 | Δ25 resolved; L15–L18 restated (`21-required`), §8.3–§8.5 cases (`08-callables`); KF `chained-callee-drops-unrun`, `alternatives-need-one-environment`, `l18-unrun-returned-as-fn` |
+| Q16 | Thread safety and parallelism (decided 2026-12-05, the approved `docs/parallelism-design.md`): one compiler-derived `unsafe trait ThreadSafe` instead of Rust's `Send` and `Sync`; synchronisation (atomics, `Mutex`, `RwLock`, `Condvar`, `Arc`, channels) is library code over atomic, futex and thread intrinsics; spawned and joined callables are `ThreadSafe`, `Returns` and of row `{}`; OS threads, scoped OS threads (`os::scope`) and a work-stealing pool (`par::join`, `par::scope`); the memory model is C++20's for atomics, with mutexes, spawns and joins ordering as Rust's; a data race needs `unsafe`. Replaces the one-lock cell model of `docs/concurrency.md` §1-§12 (Q10 stands: threads are specified for 1.0). Note Q16 | `docs/concurrency.md` §1-§12 rewritten; `conformance/23-threads.cases` rewritten, a case per rule; KF tagged "phase N of docs/parallelism-design.md" until phases 2-5 land; cooperative scopes kept, as `std::thread::coop` |
 
 **Q14. Control combinators: explicit evidence only** (§8.3–§8.5, Δ25,
 D04, D05, D23, L15–L18). §8.4 and §8.5 are replaced by this note, and §8.3
@@ -930,3 +931,271 @@ value (`alternatives-need-one-environment`, accepts more); and a callable
 holding an exact-linear value returned as a written `fn(..)` type is
 accepted and its caller may let it go (`l18-unrun-returned-as-fn`; with a
 closure too, `fn make() -> fn() -> i64`).
+
+**Q16. Thread safety and parallelism** (Q10, Δ33; decided 2026-12-05 from
+`docs/parallelism-design.md`, which is the plan; where it and this note
+differ, this note holds). It replaces the cell model of
+`docs/concurrency.md` §1-§12 (one global lock, `Use<[0, *]>` handles,
+`Shared`, `AtomicInt`, `lock(m, f)`, threads of the system that perform
+`Console`); `docs/concurrency.md` is rewritten to it and states the rules in
+full, with conformance cases in `conformance/23-threads.cases`. Rust/Rayon-level
+parallelism is the aim, built on the language's own model (`UnsafeCell`
+and freezing, `Use` classes, `Returns`, labels, effect rows) rather than on
+Rust's `Send` + `Sync` split.
+
+*1. `ThreadSafe`.* `unsafe trait ThreadSafe {}` is in the prelude. The
+compiler derives it structurally, as it derives `Use`: derivation is
+compiler-sealed, and a program can only add `unsafe impl ThreadSafe for ..`
+lines, which are unsafe code (§15) and answer for it.
+
+| type | `ThreadSafe` when |
+|---|---|
+| scalars, `()`, `!`, `str` | always |
+| struct, enum, tuple, array | every field of every constructor is |
+| `&'a T`, `&'a mut T` | `T: ThreadSafe` |
+| `Box<T>`, `Vec<T>`, `String` | `T: ThreadSafe` (the library's `unsafe impl`: they hold raw pointers) |
+| `*const T`, `*mut T`, `UnsafeCell<T>` | never (built-in negatives) |
+| resumptions, labels | never (built-in negatives) |
+| a closure | every capture is, under the capture rule below |
+| a function item (no captures) | always |
+| a type parameter `T` | only through a written `T: ThreadSafe` bound |
+
+The only built-in negatives are raw pointers, `UnsafeCell`, resumptions and
+labels: a type that holds one is not `ThreadSafe` unless the library or the
+program says `unsafe impl` (so `Cell`, `RefCell`, `Rc` and the lock guards
+are not). The library opts back in for `Mutex<T>`, `RwLock<T>`, `Arc<T>`,
+`Sender<T>` and `Receiver<T>` where `T: ThreadSafe`, and for `Condvar` and the
+atomics. `ThreadSafe` is Rust's `Send` and `Sync` together: a value of a
+`ThreadSafe` type may be moved to another thread, and a `&` to it shared
+with one.
+
+*Captures* (stage 1's checker and stage 2's `front::types` alike). A capture
+by value is `ThreadSafe` if its type is; a borrow capture (`&x`, `&mut x`)
+if `x`'s type is. **A callable that mentions a mutable place it does not
+own is not `ThreadSafe`**, whatever the place's type: a `let mut`
+variable, or a place reached through a `&mut` reference the callable
+captures without owning it. Under Q3 such a callable holds no unique loan
+of the place, and each call reaches it live: two such callables over one
+place are accepted when called in turn, and from two threads they would
+race. Moving the variable or the reference in (`move (x) { .. }`) makes the
+capture a value capture, which the ordinary rules let only one callable
+hold. `ThreadSafe` says nothing of rows: rows are
+restricted where tasks are spawned or joined (4).
+
+*Freezing.* `noalias` and `readonly` are unchanged: `&T` is `noalias
+readonly` exactly when `T` holds no `UnsafeCell` (`freezeTy`); `Mutex`,
+`RwLock`, `Condvar`, the atomics and `Arc`'s count hold one, so a reference
+to them never is. Many threads holding `&T` of a frozen type only read it;
+disjoint `&mut` (`split_at_mut`, `par_chunks_mut`) is exactly `noalias`.
+Atomic operations are atomic instructions, never plain loads and stores.
+
+*2. Intrinsics.* Synchronisation is library code, written in Glorious over
+unsafe intrinsics (`docs/parallelism-design.md` §2): `atomic_load`,
+`atomic_store`, `atomic_rmw`, `atomic_cmpxchg`, `atomic_fence`,
+`futex_wait`, `futex_wake`, `os_thread_spawn`, `os_thread_join`,
+`available_parallelism`, `thread_id`, `yield_now`, and the pool's
+`par_join`, `par_scope_spawn`, `par_scope_wait`. Each primitive owns its
+memory; there is no global table of cells and no global lock.
+
+*3. The library's required API.* A conforming library provides at least
+these, with these signatures (`std::thread`, its modules `os`, `par` and
+`coop`, and `std::slice`); their implementations are the library's.
+
+```glorious
+// std::thread
+enum Ordering { Relaxed, Acquire, Release, AcqRel, SeqCst }
+
+struct AtomicI64 { v: UnsafeCell<i64> }      // also AtomicBool, AtomicU32, AtomicU64, AtomicUsize, AtomicPtr<T>
+unsafe impl ThreadSafe for AtomicI64 {}
+impl AtomicI64 {
+    pub fn new(v: i64) -> AtomicI64;
+    pub fn load(a: &AtomicI64, o: Ordering) -> i64;
+    pub fn store(a: &AtomicI64, v: i64, o: Ordering);
+    pub fn swap(a: &AtomicI64, v: i64, o: Ordering) -> i64;
+    pub fn fetch_add(a: &AtomicI64, v: i64, o: Ordering) -> i64;   // fetch_sub, fetch_and, fetch_or, fetch_xor, fetch_max, fetch_min
+    pub fn compare_exchange(a: &AtomicI64, cur: i64, new: i64, ok: Ordering, fail: Ordering) -> Result<i64, i64>;
+    pub fn get_mut<'a>(a: &'a mut AtomicI64) -> &'a mut i64;
+    pub fn into_inner(a: AtomicI64) -> i64;
+}
+
+struct Mutex<T> { state: AtomicU32, value: UnsafeCell<T> }
+unsafe impl<T> ThreadSafe for Mutex<T> where T: ThreadSafe {}
+impl<T> Mutex<T> {
+    pub fn new(v: T) -> Mutex<T>;
+    pub fn lock<'a>(m: &'a Mutex<T>) -> MutexGuard<'a, T>;
+    pub fn try_lock<'a>(m: &'a Mutex<T>) -> Option<MutexGuard<'a, T>>;
+    pub fn get_mut<'a>(m: &'a mut Mutex<T>) -> &'a mut T;
+    pub fn into_inner(m: Mutex<T>) -> T;
+}
+struct MutexGuard<'a, T> { m: &'a Mutex<T>, here: *const () }   // not ThreadSafe: a raw pointer
+// MutexGuard: Deref, DerefMut (Target = T); Drop unlocks.
+pub fn with_lock<T, R, F, e: EffectRow>(m: &Mutex<T>, f: F) -> R / {| e}
+    where F: for<'b> Fn<(&'b mut T,), Output = R, Effects = {| e}>, F: Use<[1, 1]>;
+
+// RwLock<T>: new, read<'a>(&'a RwLock<T>) -> RwLockReadGuard<'a, T>,
+// write<'a>(&'a RwLock<T>) -> RwLockWriteGuard<'a, T>, try_read, try_write,
+// get_mut, into_inner. Guards not ThreadSafe; Deref (and DerefMut for the
+// write guard); Drop unlocks. unsafe impl<T> ThreadSafe for RwLock<T> where T: ThreadSafe.
+
+struct Condvar { seq: AtomicU32 }
+impl Condvar {
+    pub fn new() -> Condvar;
+    pub fn wait<'a, T>(c: &Condvar, g: MutexGuard<'a, T>) -> MutexGuard<'a, T>;
+    pub fn wait_while<'a, T, P>(c: &Condvar, g: MutexGuard<'a, T>, p: P) -> MutexGuard<'a, T>
+        where P: for<'b> Fn<(&'b mut T,), Output = Bool>;
+    pub fn notify_one(c: &Condvar);
+    pub fn notify_all(c: &Condvar);
+}
+
+// Arc<T> is Use<[0, 1]>: `clone` (explicit) adds a reference, Drop takes one
+// away and destroys the value with the last. T: Use<[0, 1]>.
+struct Arc<T> { inner: *mut ArcInner<T> }
+unsafe impl<T> ThreadSafe for Arc<T> where T: ThreadSafe {}
+impl<T> Arc<T> where T: Use<[0, 1]> {
+    pub fn new(v: T) -> Arc<T>;
+    pub fn strong_count(a: &Arc<T>) -> usize;
+    pub fn try_unwrap(a: Arc<T>) -> Result<T, Arc<T>>;
+    pub fn get_mut<'a>(a: &'a mut Arc<T>) -> Option<&'a mut T>;
+}
+// Arc: Clone, Deref (Target = T), Drop.
+
+// A queue under a Mutex and a Condvar. Sender: Clone; both Use<[0, 1]>.
+pub fn channel<T>() -> (Sender<T>, Receiver<T>) where T: ThreadSafe, T: Use<[0, 1]>;
+pub fn send<T>(s: &Sender<T>, v: T) -> Result<(), T>;   // Err(v): the Receiver is gone
+pub fn recv<T>(r: &Receiver<T>) -> Option<T>;           // waits; None: every Sender is gone and the queue is empty
+pub fn try_recv<T>(r: &Receiver<T>) -> Option<T>;
+
+// Threads of the system. The outward row of every spawned or joined callable
+// is {}: a body that needs host I/O handles it inside (`std::host::console(..)`,
+// `run_host(..)`).
+pub fn spawn_os<T, F>(f: F) -> JoinHandle<T>
+    where F: Fn<(), Output = T, Effects = {}>, F: ThreadSafe, F: Use<[1, 1]>, F: Returns, F: 'static, T: ThreadSafe;
+struct JoinHandle<T> { .. }                      // Use<[1, 1]>: joined or detached
+pub fn join<T>(h: JoinHandle<T>) -> T;
+pub fn detach<T>(h: JoinHandle<T>) where T: Use<[0, 1]>;
+pub fn available_parallelism() -> usize;
+pub fn yield_now();
+
+mod os {
+    pub fn scope<'env, R, F>(f: F) -> R
+        where F: for<'scope> Fn<(&'scope Scope<'scope, 'env>,), Output = R, Effects = {}>, F: Use<[1, 1]>, F: Returns;
+    // Scope::spawn<T, G>(s: &'scope Scope<'scope, 'env>, g: G) -> ScopedJoinHandle<'scope, T>
+    //   where G: Fn<(), Output = T, Effects = {}>, G: ThreadSafe, G: Use<[1, 1]>, G: Returns, G: 'scope, T: ThreadSafe;
+    // join<'scope, T>(h: ScopedJoinHandle<'scope, T>) -> T; a handle not joined is joined when
+    // `scope` ends, its result dropped (so it may go unjoined only where T: Use<[0, 1]>).
+}
+
+mod par {
+    pub fn join<A, B, RA, RB>(a: A, b: B) -> (RA, RB)
+        where A: Fn<(), Output = RA, Effects = {}>, A: ThreadSafe, A: Use<[1, 1]>, A: Returns,
+              B: Fn<(), Output = RB, Effects = {}>, B: ThreadSafe, B: Use<[1, 1]>, B: Returns,
+              RA: ThreadSafe, RB: ThreadSafe;
+    pub fn scope<'env, R, F>(f: F) -> R
+        where F: for<'s> Fn<(&'s Scope<'s, 'env>,), Output = R, Effects = {}>, F: Use<[1, 1]>, F: Returns;
+    // Scope::spawn<G>(s: &'s Scope<'s, 'env>, g: G)
+    //   where G: Fn<(), Output = (), Effects = {}>, G: ThreadSafe, G: Use<[1, 1]>, G: Returns, G: 's;
+    // par_iter, par_iter_mut, par_chunks_mut over slices: map, for_each, reduce, sum,
+    // collect_vec; built on `join` by splitting.
+}
+
+mod coop {   // cooperative scopes: one OS thread, deterministic (docs/concurrency.md §3)
+    pub effect Threads { block_until(fn() -> Bool) }
+    pub fn scope<R, F>(f: F) -> R
+        where F: for<'a> Fn<(&'a Scope,), Output = R, Effects = {Threads, Console}>, F: Use<[1, 1]>;
+    // Scope::spawn<'s, T, F>(s: &'s Scope, f: F) -> Handle<'s, T>
+    //   where F: Fn<(), Output = T, Effects = {Threads, Console}>, F: 'static, F: Use<[1, 1]>;
+    // Scope::spawn_joined<T>(s: &Scope, f: fn() -> T / {Threads, Console}) -> T / {Threads};
+    // join(h) -> T / {Threads}; yield_now() / {Threads}; wait_until(fn() -> Bool) / {Threads};
+    // recv<T>(r: &Receiver<T>) -> Option<T> / {Threads}: waits by `block_until`;
+    // unsafe spawn_unchecked: as spawn, but f may borrow; the caller joins it before the borrows end.
+}
+
+// std::slice
+pub fn split_at_mut<'a, T>(s: &'a mut [T], mid: usize) -> (&'a mut [T], &'a mut [T]);
+```
+
+`Mutex`, `RwLock`, `Condvar` and the atomics are never duplicable (a copy
+would be a second lock over a second value): their class is at most
+`Use<[0, 1]>`, and `T`'s where `T` is exact-linear. `par::join` and
+`par::scope` are library functions over the `par_*` intrinsics; an
+implementation may run their tasks at once or one after another in any
+order (the VM runs `a`, then `b`, deterministically, for differential
+testing; native code uses the pool). A `Par` effect, a user's handler as
+scheduler, is not in 1.0: it would let a handler answer across threads.
+
+*4. Soundness.* These rules hold for every program, and each is checked
+by the types of the API above, not by a special case of the checker.
+
+| case | rule |
+|---|---|
+| effects in a task | the outward row of every spawned or joined callable is `{}`: a task handles inside what it performs (row subtraction); host I/O goes through `std::host::console(..)` or `run_host(..)` in the body. A perform never reaches a handler on another thread |
+| resumptions | not `ThreadSafe`: a suspended computation never moves threads; each thread has its own current fiber |
+| labels | spawned and joined callables are `Returns`: no label exit crosses threads |
+| faults | a fault in any thread stops the whole process (Rust's `panic=abort`): no lock poisoning, no unwinding across the pool |
+| drop order | `os::scope` and `par::scope` join every task before they return, before the `'env` borrows end; `JoinHandle` is `Use<[1, 1]>`: joined or `detach`ed |
+| forgetting (the scoped-task trilemma) | nothing forgets a `Use<[1, 1]>` value; `Arc<T>` and channels require `T: Use<[0, 1]>`, so a reference cycle or a queue left unread can lose only what may be dropped: linear handles stay unleakable, which is what lets scopes borrow |
+| guards across effects | `MutexGuard` is not `ThreadSafe` (it cannot move threads); holding one across a cooperative `yield_now` or `block_until` can still deadlock a cooperative scope (a lint later) |
+| `Condvar` | `wait` takes the guard by value and gives it back; wakeups may be spurious; `wait_while` loops |
+| sanitizers | atomics are LLVM atomics; futex waits, the pool's hand-offs and fiber switches are annotated for ThreadSanitizer |
+| deadlocks | not detected by default (as Rust's): a deadlocked program may hang; `GLORIOUS_DEADLOCK=1` keeps a wait-for graph and stops with a message. A cooperative scope none of whose threads can go on is a stop (its handler sees it) |
+| output from many threads | each line is written whole; the order of lines of different threads is unspecified |
+| cooperative scopes (`coop::Threads`) | kept: one OS thread, deterministic; `spawn_joined` borrows, sound against forgetting by the two rules above |
+
+*5. The memory model.* For a program that performs atomic operations,
+locks, spawns and joins:
+
+1. *Atomics* have the semantics of C++20's atomic operations
+   ([intro.races], [atomics.order]) with LLVM's orderings: `Relaxed` is
+   `monotonic`, `Acquire`, `Release`, `AcqRel` and `SeqCst` are theirs;
+   there is no `consume`. Modification order, release sequences,
+   synchronises-with, the single total order of `SeqCst` operations and
+   fences, and the coherence rules are C++20's. A load or the failure
+   ordering of a `compare_exchange` given `Release` or `AcqRel`, or a store
+   given `Acquire` or `AcqRel`, is a fault (Rust's panic).
+2. *Happens-before* is the smallest transitive relation containing:
+   program order (each thread's evaluation order, spec §5); C++20's
+   synchronises-with between atomic operations; and these edges, which the
+   library's implementation gives with release/acquire atomics:
+   - each unlock of a `Mutex` happens-before the next lock of it (the locks
+     and unlocks of one mutex are totally ordered); an `RwLock`'s write
+     unlock happens-before every later read or write lock, and a read
+     unlock before the next write lock; a `Condvar::wait` releases and
+     reacquires its mutex as an unlock and a lock;
+   - the spawn of a task (`spawn_os`, `os::Scope::spawn`, `par::join`'s
+     call, `par::Scope::spawn`) happens-before the first action of its body;
+   - the end of a task's body happens-before the return of what waits for
+     it: `join`, a scoped `join`, the end of `os::scope` or `par::scope`;
+   - `par::join`'s tasks both happen-before its return;
+   - a `send` happens-before the `recv` or `try_recv` that receives its
+     value;
+   - every `Arc` drop that does not destroy the value happens-before the
+     destruction by the last one.
+3. *Data races.* Two accesses to one memory location from two threads
+   conflict when at least one writes and at least one is not atomic; a
+   data race is two conflicting accesses neither of which happens-before
+   the other. A program with a data race has no meaning (undefined
+   behaviour), on every engine. Without a data race, a non-atomic read sees
+   the one write to its location that happens-before it with no other
+   write between (C++20's visible side effect); a value moved into a task,
+   out of one, or through a lock or a channel is seen whole, with all it
+   owns.
+4. *Data races only through `unsafe`.* A program whose code outside the
+   library is safe has no data race: what two threads both reach is a
+   `&T` of a frozen type (only read), disjoint `&mut`, or memory behind
+   `UnsafeCell` that the library synchronises; every other way in is a raw
+   pointer, `UnsafeCell`'s pointer, an `unsafe impl ThreadSafe`,
+   `spawn_unchecked`, an intrinsic or C, which only `unsafe` code reaches
+   (spec §15). Unsafe code that races is the program's fault, not the
+   implementation's.
+5. Values out of thin air are not produced (C++20's recommendation, which
+   LLVM gives); futex waits and wakes order nothing beyond the atomics
+   around them; C's own synchronisation orders what C's memory model says.
+
+*Stage 1.* Of this note stage 1 has only the cooperative scopes, at
+`std::thread` rather than `std::thread::coop`; the rest lands in phases 2-5
+of `docs/parallelism-design.md` (intrinsics and runtime; the `ThreadSafe`
+checker; the standard library, with `Shared`, `AtomicInt` and `lock(m, f)`
+removed and their callers migrated; benchmarks). Until then
+`library/std/thread.glorious` is the cell model, and the cases of
+`conformance/23-threads.cases` that need what is not built are known
+failures tagged with their phase (`conformance/README.md`).

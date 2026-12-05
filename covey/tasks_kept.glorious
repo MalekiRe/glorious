@@ -38,8 +38,8 @@ struct Health(i64)
 struct Player
 
 // `bridges_run_at_the_tasks_position_and_see_earlier_bridges_effects`
-fn before(q: &mut Query<(&Health,), ()>) { say(String::from("before ") + q.count().to_string().as_str()) }
-fn after(q: &mut Query<(&Health,), (With<Player>,)>) { say(String::from("after ") + q.count().to_string().as_str()) }
+fn before(q: &mut Query<(&Health,), ()>) / Console { say(String::from("before ") + q.count().to_string().as_str()) }
+fn after(q: &mut Query<(&Health,), (With<Player>,)>) / Console { say(String::from("after ") + q.count().to_string().as_str()) }
 fn spawn_player<S>(commands: &mut Commands<S>) -> Entity where S: ecs::Get<Health>, S: ecs::Get<Player>, S: ecs::Columns, S: ecs::Unlinks<S> {
     commands.spawn((Health(10), Player))
 }
@@ -48,7 +48,7 @@ fn first_health(q: &mut Query<(Entity, &Health), ()>) -> Option<(Entity, i64)> {
     q.for_each() { e, h => if(ecs::none_at(&found)) { found = Some((e, h.0)) } else { () }; };
     found
 }
-fn positioned<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>}
+fn positioned<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Console, Bridge<S>}
     where S: ecs::Get<Health>, S: ecs::Get<Player>, S: ecs::Columns, S: ecs::Unlinks<S>, S: ecs::Hidden<(Entity, &Health), ()> {
     let mut world = world;
     let spawned = match(bridge(&mut world, Update, spawn_player)) { Ok(e) => e, Err(_) => Entity::PLACEHOLDER };
@@ -61,7 +61,7 @@ fn positioned<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>}
 // `a_bridge_waits_for_its_label_and_until_waits_for_valid_parameters`
 fn needs_player(h: &mut Single<(&Health,), (With<Player>,)>) { () }
 fn player_health(h: &mut Single<(&Health,), (With<Player>,)>) -> i64 { match(h.get_mut()) { Some((h,)) => h.0, None => 0 } }
-fn waiting<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where S: ecs::Get<Health>, S: ecs::Get<Player>, S: ecs::Hidden<(&Health,), (ecs::With<Player>,)> {
+fn waiting<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Console, Bridge<S>} where S: ecs::Get<Health>, S: ecs::Get<Player>, S: ecs::Hidden<(&Health,), (ecs::With<Player>,)> {
     let mut world = world;
     match(bridge(&mut world, Update, needs_player)) { Err(BridgeError::Invalid) => say("invalid"), Err(BridgeError::Closed) => say("closed"), Ok(_) => say("ran") };
     let hp = until(&mut world, Render, player_health);
@@ -70,7 +70,7 @@ fn waiting<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where S: ecs:
 }
 
 // `closures_borrow_non_send_task_locals_mutably`
-fn two_healths<S>(w: &mut World<S>) where S: ecs::Get<Health>, S: ecs::Columns {
+fn two_healths<S>(w: &mut World<S>) / Console where S: ecs::Get<Health>, S: ecs::Columns {
     discard(w.spawn_bundle((Health(4),)));
     discard(w.spawn_bundle((Health(5),)))
 }
@@ -79,7 +79,7 @@ fn healths(q: &mut Query<(&Health,), ()>) -> Vec<i64> {
     q.for_each() { (h,) => Vec::push(&mut out, h.0); };
     out
 }
-fn locals<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where S: ecs::Get<Health>, S: ecs::Columns, S: ecs::Hidden<(&Health,), ()> {
+fn locals<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Console, Bridge<S>} where S: ecs::Get<Health>, S: ecs::Columns, S: ecs::Hidden<(&Health,), ()> {
     let mut world = world;
     let mut local = Vec::new();
     bridge_world(&mut world, Update, two_healths);
@@ -96,7 +96,7 @@ fn counted(n: &mut Local<i64>, q: &mut Query<(&Health,), (Changed<Health>,)>) ->
     q.for_each() { (h,) => Vec::push(&mut seen, h.0); };
     (n.0, seen)
 }
-fn kept<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where S: ecs::Get<Health>, S: ecs::Hidden<(&Health,), (ecs::Changed<Health>,)> {
+fn kept<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Console, Bridge<S>} where S: ecs::Get<Health>, S: ecs::Hidden<(&Health,), (ecs::Changed<Health>,)> {
     let mut world = world;
     let mut system = keep(counted);
     let mut going = true;
@@ -110,8 +110,8 @@ fn kept<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where S: ecs::Ge
 }
 
 // `a_woken_task_resumes_at_the_next_emit_of_any_label`
-fn flagged<S>(flag: AtomicInt) -> fn(AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} {
-    fn(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} {
+fn flagged<S>(flag: AtomicInt) -> fn(AsyncWorld<S>) -> AsyncWorld<S> / {Console, Bridge<S>} {
+    fn(world: AsyncWorld<S>) -> AsyncWorld<S> / {Console, Bridge<S>} {
         let mut world = world;
         let mine = flag;
         wait_until(&mut world, fn() -> Bool { let m = mine; std::thread::load(&m) == 1 });
@@ -125,16 +125,16 @@ struct A(i64)
 struct B(i64)
 fn add_a(q: &mut Query<(&mut A,), ()>) { q.for_each() { (mut a,) => a.0 = a.0 + 1; } }
 fn add_b(q: &mut Query<(&mut B,), ()>) { q.for_each() { (mut b,) => b.0 = b.0 + 10; } }
-fn say_before() { say("before") }
+fn say_before() / Console { say("before") }
 fn sum_and_spawn<S>(q: &mut Query<(&A, &B), ()>, commands: &mut Commands<S>) -> i64 where S: ecs::Get<A>, S: ecs::Get<B>, S: ecs::Columns, S: ecs::Unlinks<S> {
     let mut sum = 0;
     q.for_each() { a, b => sum = sum + a.0 + b.0; };
     discard(commands.spawn((A(0), B(0))));
     sum
 }
-fn count_a(q: &mut Query<(&A,), ()>) { if(q.count() == 2) { say("after 2") } else { say("after ?") } }
+fn count_a(q: &mut Query<(&A,), ()>) / Console { if(q.count() == 2) { say("after 2") } else { say("after ?") } }
 fn see_b(q: &mut Query<(&B,), ()>) { () }
-fn between<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where S: ecs::Get<A>, S: ecs::Get<B>, S: ecs::Columns, S: ecs::Unlinks<S>, S: ecs::Hidden<(&A, &B), ()> {
+fn between<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Console, Bridge<S>} where S: ecs::Get<A>, S: ecs::Get<B>, S: ecs::Columns, S: ecs::Unlinks<S>, S: ecs::Hidden<(&A, &B), ()> {
     let mut world = world;
     let mut system = keep(sum_and_spawn);
     let mut going = true;

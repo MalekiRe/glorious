@@ -34,12 +34,12 @@ fn main() -> i64 {
     let (tx, rx) = channel<i64>();
     let mut app = App::new().register<Value>()
         .add_systems(Update, ready((
-            node(A, waits(fn(value: &mut Single<(&mut Value,), ()>) / {Threads} {
+            node(A, waits(fn(value: &mut Single<(&mut Value,), ()>) / {Console, Threads} {
                 let b = barrier;
                 meet(&b);
                 match(value.get_mut()) { Some((mut v,)) => v.0 = v.0 + 1;, None => () }
             })),
-            node(B, waits(fn() / {Threads} {
+            node(B, waits(fn() / {Console, Threads} {
                 let b = barrier;
                 let r = rx;
                 meet(&b);

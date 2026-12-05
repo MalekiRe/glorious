@@ -1,6 +1,6 @@
 #### case d03-deferred-by-callable §22
 #### D03: deferred execution is ordinary callable invocation.
-fn later(f: fn() -> i64) -> fn() -> i64 { f }
+fn later(f: fn() -> i64 / Console) -> fn() -> i64 / Console { f }
 fn main() {
     let g = later({ => say(1); 2 });
     say(0);

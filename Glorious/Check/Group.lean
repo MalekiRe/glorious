@@ -79,15 +79,18 @@ def implWanted (d : FnDecl) (rigid : List (String × Ty)) : M (Option (Ty × Syn
     | some (im, sig) => do
       -- A tuple is the tuple of its parts; any other is made with its name.
       let parts := im.params.filterMap fun p => rigid.lookup p
+      -- (Of one for functions, what they perform, as it says.)
+      let own := im.pvars.filterMap fun (p, id) => (rigid.lookup p).map fun t => (id, t)
+      let row := im.row.map fun (e, args) => (e, args.map (subst own [] []))
       let self ← match im.head with
         | .tuple _ => pure (Ty.tuple parts)
         -- (A function of as many arguments as a tuple has.)
         | .anyFn =>
           match parts with
-          | [ps, r] => do pure (Ty.fn [.con (.builtin Syntax.spreadParams) [ps]] r [] none (← freshCap))
+          | [ps, r] => do pure (Ty.fn [.con (.builtin Syntax.spreadParams) [ps]] r row none (← freshCap))
           | _ => pure (Ty.con (← headOfImpl im.head) parts)
-        -- (A function that performs nothing; a reference with a
-        -- lifetime of its own.)
+        -- (A function that performs what the implementation says; a
+        -- reference with a lifetime of its own.)
         | .fn _ => do
           -- The lifetimes of the references it is given are the
           -- function's to choose at each call: it is one for every
@@ -98,7 +101,7 @@ def implWanted (d : FnDecl) (rigid : List (String × Ty)) : M (Option (Ty × Syn
             | _ => none).eraseDups
           unless given.isEmpty do
             modify fun s => { s with ranked := (cap, given.map (·, "'_")) :: s.ranked }
-          pure (Ty.fn parts.dropLast (parts.getLast?.getD .unit) [] none cap)
+          pure (Ty.fn parts.dropLast (parts.getLast?.getD .unit) row none cap)
         | .ref uniq => do pure (Ty.ref (if uniq then Ty.uniq else Ty.shared) (parts.headD .unit) (← freshCap))
         -- (One for every type: its type parameter itself.)
         | .blanket => pure (parts.headD .unit)
@@ -109,10 +112,14 @@ def implWanted (d : FnDecl) (rigid : List (String × Ty)) : M (Option (Ty × Syn
       modify fun s => { s with rigidParams := s.rigidParams ++ [("Self", self)] ++ blanket }
       -- The trait at the arguments the implementation gives it, and the
       -- types it leaves to the implementation as the implementation says.
-      let own := im.pvars.filterMap fun (p, id) => (rigid.lookup p).map fun t => (id, t)
-      let tm := (sig.self, self) :: sig.tparams.zip (im.targs.map (subst own [] []))
+      -- (Its rows, `impl<e: EffectRow>`, are the function's row parameters
+      -- of the same names.)
+      let ownRows := im.rvars.filterMap fun (p, _, k) => match rigid.lookup p with
+        | some (.fn [] _ [] (some k') _) => some (k, k')
+        | _ => none
+      let tm := (sig.self, self) :: sig.tparams.zip (im.targs.map (subst own ownRows []))
         ++ sig.assocs.filterMap fun (a, id) =>
-          (im.assocs.lookup a).map fun t => (id, subst own [] [] t)
+          (im.assocs.lookup a).map fun t => (id, subst own ownRows [] t)
       let tm ← tm.mapM fun (id, t) => do pure (id, ← unproject t)
       -- Its own type parameters are the function's, each itself here;
       -- and where its types ask a type the trait leaves at types, that
@@ -132,7 +139,7 @@ def implWanted (d : FnDecl) (rigid : List (String × Ty)) : M (Option (Ty × Syn
         let k' ← freshRowVar
         rm := (k, k') :: rm
         if let some said := im.assocs.lookup a then
-          try unify (.fn [] .unit [] (some k') (← freshCap)) (← unproject (subst own [] [] said))
+          try unify (.fn [] .unit [] (some k') (← freshCap)) (← unproject (subst own ownRows [] said))
           catch _ =>
             throwThe Syntax.Said ({ msg := s!"`{a}` is a row of effects here: write `type {a} = \{Effect, ..};`", inFn := some d.name } : Syntax.Said)
       let row : Row :=
@@ -194,6 +201,71 @@ def signatureTy (rigid : List (String × Ty)) (annots : List (Option Ty)) (ret :
     for p in ps do captures c (.ty p)
   pure (Ty.fn ps r [] (some (← freshRowVar)) (← freshCap))
 
+/-- The written callable types of a function's signature that it gives
+values of where it is called: in its result, and as what it gives the
+callables it is given, each with whether its signature says it holds what
+the function was given (`signatureTy`'s `callableCaps`). -/
+partial def givenCallables (gives outer : Bool) : Ty → List (Ty × Bool)
+  | t@(.fn ps r _ _ _) =>
+    (if gives then [(t, outer)] else []) ++ ps.flatMap (givenCallables (!gives) false) ++ givenCallables gives false r
+  | .con _ args | .tuple args => args.flatMap (givenCallables gives outer)
+  | _ => []
+
+/-- A callable a function gives as a written `fn(..)` type is of the class
+its signature says, not its body (§7.1, §7.3, §8.2): one its signature says
+holds what the function was given is of that's class, and any other holds
+nothing, so may go unused and be called any number of times where it is
+given. What the body puts in it may not ask more: it may not hold what has
+to be used, or what can be used only once, unless what it was given does
+(spec-freeze.md §5 Q14 rule 9). -/
+def checkGivenCallables (d : FnDecl) (annots : List (Option Ty)) (ret : Option Ty) : M Unit := do
+  let ps := annots.filterMap id
+  let out := (ret.map (givenCallables true true)).getD [] ++ ps.flatMap (givenCallables false false)
+  if out.isEmpty then return
+  let anyMust := (← get).anyMust
+  let info ← mustInfo
+  let mustOf := fun (t : Ty) => show M (Option String) from do
+    if !anyMust then return none
+    modify fun s => { s with seen := {} }
+    tyMustUse info [] (← zonk t)
+  let onceOf := fun (t : Ty) => show M Bool from do
+    modify fun s => { s with seen := {} }
+    tyOwnsOnce [] (← zonk t)
+  -- (Of what it was given, found once.)
+  let mut givenMust : Option Bool := none
+  let mut givenOnce : Option Bool := none
+  for (t, outer) in out do
+    let what ← mustOf t
+    let once ← onceOf t
+    if what.isNone && !once then continue
+    let mut said := none
+    if let some what := what then
+      let mut held := false
+      if outer then
+        held ← match givenMust with
+          | some m => pure m
+          | none => ps.anyM fun p => do pure (← mustOf p).isSome
+        givenMust := some held
+      unless held do
+        said := some s!"which may go unused where it is given, as nothing written of it says otherwise, but {what} has to be used"
+    if said.isNone && once then
+      let mut held := false
+      if outer then
+        held ← match givenOnce with
+          | some o => pure o
+          | none => ps.anyM onceOf
+        givenOnce := some held
+      unless held do
+        said := some "which may be called any number of times where it is given, as nothing written of it says otherwise, but what it holds can be used only once"
+    let some reason := said | continue
+    -- (Said where the body gives its value: its last statement.)
+    let at_ := match d.body.roots with
+      | #[c] => (d.body.clause c).body.toList.reverse.findSome? fun s => match d.body.stmt s with
+        | .located l col _ => some (⟨l, col⟩ : Syntax.Here)
+        | _ => none
+      | _ => none
+    throwThe Syntax.Said ({ msg := s!"it gives `{showTy (← zonk t)}`, {reason}: give the value itself, or a callable of a type parameter that says how often it is used (`F: Fn<..>, F: Use<[1, 1]>`)", at_, inFn := some d.name } : Syntax.Said)
+
 /-- What is checked of a function once its type `t` is found
 (`checkGroupFn`). -/
 def afterGroupFn (t : Ty) : M Unit := do
@@ -210,6 +282,11 @@ def afterGroupFn (t : Ty) : M Unit := do
   (fun s => Glorious.Trace.said "lifetimes" fun _ => (checkLifetimes : M Unit).run s : M Unit)
   modify fun s =>
     { s with rigidCaps := s.rigidCaps.filter (·.2 == "'static"), outlives := [] }
+
+/-- Of a row, the effects not among `handled`'s. (By their families: what
+runs `main` answers effects of no arguments.) -/
+def beyondRow (effs handled : List (TyHead × List Ty)) : List (TyHead × List Ty) :=
+  effs.filter fun e => !handled.any (·.1 == e.1)
 
 /-- One function of a group checked (`checkGroup`): the types found of it
 and of the uses of its group's functions, with those before. -/
@@ -384,6 +461,27 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
   -- (Once: its signature's and its body's are the same.)
   unless runsIn.isEmpty || (← get).fnRunsIn.lookup d.fn == some runsIn do
     modify fun s => { s with fnRunsIn := (d.fn, runsIn) :: s.fnRunsIn.filter (·.1 != d.fn) }
+  -- The parameters for whose blocks the count of uses follows the body,
+  -- as its signature holds it to: a callable given an environment whole,
+  -- with the environment, of whose callables the body runs one; one said
+  -- to be used exactly once (`F: Use<[1, 1]>`). A block given for any
+  -- other is taken to be called, whatever the body does (spec-freeze.md
+  -- §5 Q14 rule 6, `callValue`).
+  let followed := (d.annots.zipIdx).filterMap fun (annot, i) =>
+    match annot with
+    | some (.name f []) =>
+      match d.bounds.find? fun b => b.kind == .runsIn && b.subject == f with
+      | some b =>
+        match b.args.head? with
+        | some (.name e []) => some (i, some e)
+        | _ => none
+      | none =>
+        if d.bounds.any fun b => b.kind == .use && b.subject == f && b.quantity == some (1, some 1) then
+          some (i, none)
+        else none
+    | _ => none
+  unless followed.isEmpty || (← get).fnFollowed.lookup d.fn == some followed do
+    modify fun s => { s with fnFollowed := (d.fn, followed) :: s.fnFollowed.filter (·.1 != d.fn) }
   -- `After = E2`: the environment a callable leaves, in which others run
   -- only once it has.
   let (pats', body') : List Pattern × List Flat.StmtId := match d.body.roots with
@@ -574,11 +672,52 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
         -- the count of uses follows, `placeLets`.)
         modify fun s => { s with runFns := s.runFns.insert d.fn.id s.body, decidedFns := s.decidedFns.insert d.fn.id s.body }
         pure t) : M Ty).run s : M Ty)
+  -- (`main` that writes no row performs what runs it answers, and one
+  -- that writes one, no more than that, spec-freeze.md §5 Q5.)
+  let host ← if (← get).fn? "main" == some d.fn then hostRow else pure none
+  -- (Read with what is written of its type parameters: `S::Effects` of `S:
+  -- Sink` is `Sink`'s.)
+  let rowOf := fun (effects : List (String × List TypeExpr)) => show M _ from do
+    modify fun s => { s with paramTraits := d.bounds.filterMap fun b => (s.head? b.trait).map (b.subject, ·, b.args) }
+    try resolveRow rigid false effects
+    finally modify fun s => { s with paramTraits := [] }
   if let some effects := declared then
-    let (effects, rest) ← resolveRow rigid false effects
+    let (effects, rest) ← match host with
+      | some row =>
+        if d.ret matches some (.performs ..) then do
+          let (effects, rest) ← rowOf effects
+          let beyond := beyondRow effects row
+          unless beyond.isEmpty do
+            throw s!"`main` performs effects that nothing handles: {showEffs beyond}"
+          pure (effects, rest)
+        else if signature then pure (row, none)
+        else do
+          -- (Unwritten: its signature says what runs it answers; its body
+          -- performs what it does, so long as that is among
+          -- what runs it answers. Not all of that where the body performs
+          -- less: what its blocks perform is what they do.)
+          let some (.fn _ _ effs tail _) ← (some <$> find t) | pure (row, none)
+          let found ← zonkRow ⟨effs, tail⟩
+          let beyond := beyondRow found.effs row
+          unless beyond.isEmpty do
+            throw s!"`main` performs effects that nothing handles: {showEffs beyond}"
+          pure (found.effs, none)
+      | none => rowOf effects
     if let .fn _ _ effs tail _ ← find t then
       try unifyRow ⟨effs, tail⟩ ⟨effects, rest⟩
       catch e =>
+        if host.isSome && !(d.ret matches some (.performs ..)) then
+          let found ← zonkRow ⟨effs, tail⟩
+          let beyond := beyondRow found.effs effects
+          throw s!"`main` performs effects that nothing handles: {if beyond.isEmpty then toString e else showEffs beyond}"
+        if Syntax.isLetFn d.name then
+          let n := (Syntax.lastSegment d.name).dropEnd 4
+          throwAt d.body.at_ s!"the top-level `let` `{n}` is worked out again wherever it is used, so its value can perform nothing, and it does: {e}; call what performs from a function instead"
+        if let some (.named n) := d.body.comptime then
+          let msg := s!"the constant `{n}` is worked out when the program is compiled, where nothing can be performed, and its value performs: {e}; call what performs from a function instead"
+          match d.body.at_ with
+          | some h => throwAt (some h) msg
+          | none => throw msg
         let said := if effects.isEmpty then "nothing" else showEffs effects
         throw s!"`{d.name}` says it performs {said}, and that is not what it performs: {e}"
   modify fun s => { s with rowChecks := s.rowChecks ++ [(d.fn, rowParams)] }
@@ -600,6 +739,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
   defs := (d.fn, t) :: defs
   modify fun s => { s with groupChecked := d.fn :: s.groupChecked }
   afterGroupFn t
+  unless signature do checkGivenCallables d annots ret
   pure (defs, reused)
 
 /-- The variables of `body` as `sig` has them, where the two are one type
@@ -654,6 +794,94 @@ def withBodyParts (sig body : Scheme) (params : List (Nat × Nat)) : Option Sche
     tvars := sig.tvars ++ body.tvars.filter fun v => !tm.any (·.1 == v)
     rvars := sig.rvars ++ body.rvars.filter fun v => !rm.any (·.1 == v)
     cvars := sig.cvars ++ body.cvars.filter fun v => !cm.any (·.1 == v) }
+
+/-- What a value of the type holds that a borrow or a mutable variable can be
+reached through: a callable's capture, not what it takes or gives; a
+reference's lifetime and what it refers to; a data type's arguments. -/
+partial def heldCaps : Ty → List Nat
+  | .fn _ _ _ _ cap => [cap]
+  | .ref _ t cap => cap :: heldCaps t
+  | .con _ args | .tuple args => args.flatMap heldCaps
+  | _ => []
+
+/-- The capture variables, as they stand, reached from these by what each
+holds (`heldCaps` of what it captures), themselves included. -/
+partial def heldFrom (start : List Nat) : M (Std.HashSet Nat) := do
+  let mut seen : Std.HashSet Nat := {}
+  let mut todo ← start.mapM findCap
+  while !todo.isEmpty do
+    let mut next : List Nat := []
+    for c in todo do
+      if seen.contains c then continue
+      seen := seen.insert c
+      for (_, what) in ← edgesFrom c do
+        if let .ty t := what then
+          for c' in heldCaps (← zonk t) do
+            let r ← findCap c'
+            unless seen.contains r do next := r :: next
+    todo := next
+  pure seen
+
+/-- A declared type's field written `fn(..)` has one lifetime of its own,
+for every value of the type (`resolveType`): the type has nothing to say
+what the callable kept there borrows or which mutable variables it uses,
+so a value of it holds none of that. What a function is given, and keeps
+there, its caller lends for the call alone, and would see used after: a
+callable that reads a mutable variable assigned once the call is done, or
+a reference to what has since been changed or has ended. So what a
+function keeps there of what it is given has to borrow nothing (`F:
+'static`, as a thread's callable), or the declaration needs a type
+parameter for the field, which says what a value holds. -/
+def checkKeptGiven (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := do
+  let s ← get
+  let statics ← match s.staticCap with
+    | some c => pure [← findCap c]
+    | none => pure []
+  -- (From those of declarations this group changed, `St.capUndo`, a
+  -- lifetime of a callable's parameter among them, which no value holds:
+  -- only where a parameter is reached from one are the fields gone
+  -- through.)
+  let changed := (s.capUndo.toList.map (·.1)).filter s.monoCaps.contains
+  if changed.isEmpty then return
+  let roots := (← changed.mapM findCap).filter (!statics.contains ·)
+  let kept ← heldFrom roots
+  let mut fields : Option (List (Nat × String)) := none
+  for d in decls do
+    let some t := defs.lookup d.fn | continue
+    -- (An `unsafe fn` says what it is given lasts long enough.)
+    if s.unsafeFns.contains d.fn.id then continue
+    let .fn ps _ _ _ _ ← find (← zonk t) | continue
+    -- (One of a type parameter said to borrow nothing, `F: 'static`.)
+    let lasting := fun (i : Nat) => match d.annots[i]? with
+      | some (some (.name f [])) => d.bounds.any fun b => b.subject == f && b.trait == "'static"
+      | _ => false
+    let mut place := 0
+    for p in ps do
+      place := place + 1
+      if lasting (place - 1) then continue
+      for c in heldCaps p do
+        let r ← findCap c
+        unless kept.contains r && !statics.contains r do continue
+        let held ← match fields with
+          | some f => pure f
+          | none => do
+            let mut out : List (Nat × String) := []
+            for (_, sig) in (← get).ctors.toList do
+              for ft in sig.fields do
+                for c in heldCaps (← zonk ft) do
+                  let r ← findCap c
+                  if roots.contains r then out := (r, sig.owner) :: out
+            pure out
+        fields := some held
+        for (start, owner) in held do
+          if (← heldFrom [start]).contains r then
+            let named := match d.body.roots[0]? with
+              | some c => match (d.body.clause c).pats[place - 1]? with
+                | some (.var x) => s!"`{d.body.shown x}`"
+                | _ => s!"what parameter {place} is given"
+              | none => s!"what parameter {place} is given"
+            let ty := Syntax.lastSegment owner
+            throwThe Syntax.Said ({ msg := s!"{named} is kept in a field of `{ty}` written `fn(..)`, which says nothing of what the callable there borrows or which mutable variables it uses, so the caller would not see them held once the call is done: say it borrows nothing (`F: Fn<..>, F: 'static`), or give `{ty}` a type parameter for the field", inFn := some d.name } : Syntax.Said)
 
 /-- Infer one group of mutually recursive functions and generalise their types.
 With `signature`, each function's type is what its signature says, its
@@ -748,6 +976,7 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
         throwAt (place.bind fun (l, c) => if l == 0 then none else some ⟨l, c⟩)
           s!"the top-level `let` `{x}` is computed again at each use, so its value has to be one that can be copied, and a `{showTy ret}` cannot"
   modify fun s => { s with assocUses := #[] }
+  unless signature do checkKeptGiven decls defs
   -- A callable kept in a declared type's field with no type parameter of its
   -- own is called any number of times, as Rust's `Box<dyn Fn()>`; at most
   -- once where the type says it is used at most once (`Box<dyn FnOnce()>`).

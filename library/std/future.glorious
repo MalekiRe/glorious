@@ -4,9 +4,11 @@
 
 pub enum FutureStep<T, F> { Ready(T), Pending(F) }
 
+// What polling it performs: `Effects`.
 pub trait Future {
     type Output;
-    fn poll(Self) -> FutureStep<Self::Output, Self>
+    type Effects: EffectRow = {};
+    fn poll(Self) -> FutureStep<Self::Output, Self> / { | Self::Effects }
 }
 
 // Waiting for a future's result. Whoever asks is always answered, with what
@@ -23,12 +25,12 @@ impl<T> Future for Ready<T> {
 }
 
 // A future polled until it is done.
-pub fn drive<T, F: Future<Output = T>>(future: F) -> T {
+pub fn drive<T, F: Future<Output = T>>(future: F) -> T / { | F::Effects } {
     match(poll(future)) { FutureStep::Ready(value) => value, FutureStep::Pending(rest) => drive(rest) }
 }
 
 // The simplest provider: a future awaited is driven to its end where it is
-// awaited.
-pub fn block_on<F: Future, R>(body: fn() -> R / {Await<F>}) -> R where R: Use<[1, 1]> {
+// awaited, what polling it performs performed there.
+pub fn block_on<F: Future, R>(body: fn() -> R / {Await<F>}) -> R / { | F::Effects } where R: Use<[1, 1]> {
     handle body() { await(future, k) => k(drive(future)) }
 }

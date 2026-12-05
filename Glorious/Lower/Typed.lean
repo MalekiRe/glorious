@@ -64,11 +64,23 @@ def need {α : Type} (o : Option α) (why : String) : L α :=
   | some a => pure a
   | none => throw why
 
+/-- The pointer an atomic access of kind `k` (`MemOp.atomic`) is given:
+`atomic_rmw`'s second, after its operation; the others' first. -/
+def atomicPtr (k : Nat) (args : List Atom) : Option Atom :=
+  if k == 2 then args[1]? else args.head?
+
 /-- The memory operation `op` of an address, laid out as what the reference
 `args`' first is to; not if what it reaches into is not bytes. -/
 def laidOp (C : Types) (Γ : Env) (op : MemOp) (args : List Atom) : L MemOp := do
   -- (Those by address are as they are.)
   if [.alloc, .free, .realloc, .allocUnset, .reallocUnset, .differ, .offset, .readBits, .writeBits, .copy, .sizeOf, .alignOf, .deref, .staticAt, .addressOf].contains op then return op
+  -- (An atomic access, of the layout of what its pointer points to; a
+  -- fence of none.)
+  if let .atomic k := op then
+    if k == 4 then return .atomicL 4 .nothing
+    let some (.data _ (σ :: _)) := (atomicPtr k args).bind (aTy Γ) | throw "an atomic access not of a pointer"
+    if ← undecided C σ then throw "an atomic access of what nothing decided the type of"
+    return .atomicL k (← layOf C σ).lay
   let some (.ref σ) := args.head?.bind (aTy Γ) | throw "a memory operation not of a reference"
   -- (What nothing decided may be laid out otherwise where it is decided.)
   if ← undecided C σ then throw "a reference to what nothing decided the type of"
@@ -289,6 +301,11 @@ where
         | [_, .int (.ofNat i), .int (.ofNat built)] => do
           pure (.ref (← need ((ctorFieldsOf C built σ).bind (·[i]?)) "a field not known"))
         | _ => throw "a field not known"
+      | .atomic 1, _ | .atomic 4, _ => pure .unit
+      | .atomic 5, _ | .atomic 6, _ => pure .int
+      | .atomic k, _ => match (atomicPtr k args).bind (aTy Γ) with
+        | some (.data _ (σ :: _)) => pure σ
+        | _ => throw "an atomic access not of a pointer"
       | _, _ => throw "a memory operation not of a reference"
     pure (.mem (← laidOp C Γ op args) args (← lowerTm C ε (Γ.push σ) body hs))
 
@@ -301,7 +318,7 @@ partial def tmLays : Tm → List Lay
   | .cellTailL l _ _ => [l.lay]
   | .mem op _ b =>
     (match op with
-      | .loadL l | .storeL l | .swapL l | .tagL l | .focusL l => [l]
+      | .loadL l | .storeL l | .swapL l | .tagL l | .focusL l | .atomicL _ l => [l]
       | _ => []) ++ tmLays b
   | _ => []
 

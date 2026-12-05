@@ -18,7 +18,7 @@ struct Big(i64)
 fn add_one(value: &mut Single<(&mut Small,), ()>) { match(value.get_mut()) { Some((mut v,)) => v.0 = v.0 + 1;, None => () } }
 fn add_two(value: &mut Single<(&mut Big,), ()>) { match(value.get_mut()) { Some((mut v,)) => v.0 = v.0 + 2;, None => () } }
 
-fn caller(seed: i64) -> String {
+fn caller(seed: i64) -> String / Console {
     let mut app = App::new().register<Small>().register<Big>().add_systems(Update, parallel((add_one, add_two))).build();
     let entity = app.world.spawn_bundle((Small(seed), Big(0)));
     let mut i = 0;

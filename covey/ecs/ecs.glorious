@@ -33,7 +33,7 @@
 // resource that was not inserted, or for either twice, does not compile. When
 // the program runs, each of those calls is a call of a known function.
 
-use std::tuple::{Tuple, nest, Push, Prepend, SplitFirst, Apply, ApplyWaiting};
+use std::tuple::{Tuple, nest, Push, Prepend, SplitFirst, Apply};
 use core::option::{as_ref, as_mut, is_none, is_some};
 use core::value::{Default, default, discard};
 use core::iter::{into_iter, next};
@@ -1207,7 +1207,7 @@ pub fn count<T, S>(world: &mut World<S>) -> usize where S: Get<T> {
 
 impl<S> World<S> {
     // A new entity with the components given.
-    pub fn spawn_bundle<B>(world: &mut Self, bundle: B) -> Entity where B: Bundle<S> {
+    pub fn spawn_bundle<B>(world: &mut Self, bundle: B) -> Entity / Console where B: Bundle<S> {
         let entity = spawn_with(world, bundle);
         if(world.direct) {
             let names = <B as Bundle<S>>::names();
@@ -1223,7 +1223,7 @@ impl<S> World<S> {
 
     // Give an entity a component, or another value of one it has: the one
     // it had, if it had one.
-    pub fn insert<T>(world: &mut Self, entity: Entity, value: T) -> Option<T> where T: EvictOne<S>, T: Schedule, T: Put<S> {
+    pub fn insert<T>(world: &mut Self, entity: Entity, value: T) -> Option<T> / Console where T: EvictOne<S>, T: Schedule, T: Put<S> {
         // (A match, whose clauses are given the value each once: a value
         // that has a `drop` is put.)
         match(alive(&*world, entity)) {
@@ -1269,7 +1269,7 @@ impl<S> World<S> {
     }
 
     // Take a component from an entity.
-    pub fn remove<T>(world: &mut Self, entity: Entity) -> Option<T> where S: Get<T>, T: Schedule, T: Take<S> {
+    pub fn remove<T>(world: &mut Self, entity: Entity) -> Option<T> / Console where S: Get<T>, T: Schedule, T: Take<S> {
         if(alive(&*world, entity)) {
             if(<S as Get<T>>::has(&world.columns, entity)) {
                 let names = Vec::from_array([<T as Schedule>::NAME]);
@@ -1391,7 +1391,7 @@ impl<S> World<S> {
     }
 
     // End an entity; whether it was there.
-    pub fn despawn(world: &mut Self, entity: Entity) -> Bool where S: Columns, S: Unlinks<S> {
+    pub fn despawn(world: &mut Self, entity: Entity) -> Bool / Console where S: Columns, S: Unlinks<S> {
         let was = alive(&*world, entity);
         if(was) {
             if(world.direct) {
@@ -2306,7 +2306,7 @@ impl<T, R, Q, N> Hidden<Q, N> for (Resource<T>, R) where R: Hidden<Q, N> {
 
 impl<Q, N, St> Query<Q, N, St> {
     // What the query asks for, of each entity that has it.
-    pub fn for_each(query: &mut Self, f: for<'a> fn(Q::Got<'a>)) where Q: Item<Store = St> {
+    pub fn for_each<e: EffectRow>(query: &mut Self, f: for<'a> fn(Q::Got<'a>) -> () / {| e}) / {| e} where Q: Item<Store = St> {
         let mut i = 0;
         while({ i < len_at(&query.entities) }) {
             match(<Q as Item>::item_at(&mut query.store, query.entities[i])) { Some(got) => f(got), None => () };
@@ -2320,7 +2320,7 @@ impl<Q, N, St> Query<Q, N, St> {
     // fixed before `f` runs, so writes cannot reorder or repeat rows.
     // (Upstream's `cascade`: through an `Acyclic` relation, whose rows each
     // have a first.)
-    pub fn cascade(query: &mut Self, f: for<'a> fn(Q::Got<'a>)) where Q: Item<Store = St>, St: Cascading {
+    pub fn cascade<e: EffectRow>(query: &mut Self, f: for<'a> fn(Q::Got<'a>) -> () / {| e}) / {| e} where Q: Item<Store = St>, St: Cascading {
         let rows = copied(&query.entities);
         let mut placed = std::vec::from_fn(len_at(&rows), fn(_i: usize) -> Bool { false });
         let mut order = Vec::new();
@@ -2421,7 +2421,7 @@ impl<'w, Q, N, S, St> Drop for WorldQuery<'w, Q, N, S, St> {
 }
 
 impl<'w, Q, N, S, St> WorldQuery<'w, Q, N, S, St> {
-    pub fn for_each(q: &mut Self, f: for<'a> fn(Q::Got<'a>)) where Q: Item<Store = St> { q.query.for_each(f) }
+    pub fn for_each<e: EffectRow>(q: &mut Self, f: for<'a> fn(Q::Got<'a>) -> () / {| e}) / {| e} where Q: Item<Store = St> { q.query.for_each(f) }
     pub fn get_mut(q: &mut Self, entity: Entity) -> Option<Q::Got<'_>> where Q: Item<Store = St> { q.query.get_mut(entity) }
     pub fn count(q: &mut Self) -> i64 where Q: Item<Store = St> { q.query.count() }
     // What it asks for of the one entity it is of, if exactly one (upstream's
@@ -2465,11 +2465,11 @@ pub fn entities<S>(world: &World<S>) -> Vec<Entity> {
 // callable given the world when the emit is done.
 // (`made`: how many entities were reserved, counted where every set of
 // commands made beside these, for systems that run at once, counts too.)
-pub struct Commands<S> { queue: Vec<fn(&mut World<S>) -> ()>, next: usize, made: std::thread::AtomicInt, world: i64 }
+pub struct Commands<S> { queue: Vec<fn(&mut World<S>) -> () / {Console}>, next: usize, made: std::thread::AtomicInt, world: i64 }
 
 impl<S> Commands<S> {
     // Do something to the world once the systems have run.
-    pub fn queue(commands: &mut Self, f: fn(&mut World<S>) -> ()) { Vec::push(&mut commands.queue, f) }
+    pub fn queue(commands: &mut Self, f: fn(&mut World<S>) -> () / {Console}) { Vec::push(&mut commands.queue, f) }
 
     // A new entity with the components given, there once the systems have run.
     pub fn spawn<B>(commands: &mut Self, bundle: B) -> Entity where B: Bundle<S> {
@@ -2539,7 +2539,7 @@ pub fn reserve<S>(commands: &mut Commands<S>) -> Entity {
 }
 
 // What was asked, done in the order asked.
-fn apply<S>(commands: Commands<S>, world: &mut World<S>) {
+fn apply<S>(commands: Commands<S>, world: &mut World<S>) / Console {
     let Commands { queue, next: base, made, world: _ } = commands;
     // (Places for what was reserved, by these or beside them, not yet made.)
     let wanted = base + (std::thread::load(&made) as usize);
@@ -2858,8 +2858,8 @@ impl<H, R> AllTouches for (H, R) where H: Touches, R: AllTouches,
 pub struct Everything
 pub trait AnExclusiveSystemRunsAloneNotBesideAnother {}
 pub trait SystemTouches { type List; }
-impl<..P, L, Ts, F> SystemTouches for F where F: Fn<(..P), Output = ()>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts> { type List = Ts; }
-impl<..P, L, Ts, F> SystemTouches for Waits<F> where F: Fn<(..P), Output = (), Effects = {std::thread::Threads}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts> { type List = Ts; }
+impl<..P, L, Ts, F> SystemTouches for F where F: Fn<(..P), Output = (), Effects = {Console}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts> { type List = Ts; }
+impl<..P, L, Ts, F> SystemTouches for Waits<F> where F: Fn<(..P), Output = (), Effects = {Console, std::thread::Threads}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts> { type List = Ts; }
 impl SystemTouches for () { type List = (); }
 impl<X, Y> SystemTouches for (X, Y) where X: SystemTouches, Y: SystemTouches, <X as SystemTouches>::List: Concat<<Y as SystemTouches>::List> {
     type List = <<X as SystemTouches>::List as Concat<<Y as SystemTouches>::List>>::Out;
@@ -2912,7 +2912,7 @@ impl<P> SystemTouches for Parallel<P> where P: SystemTouches { type List = <P as
 impl<Ns> SystemTouches for Graph<Ns> where Ns: SystemTouches { type List = <Ns as SystemTouches>::List; }
 impl<N, P, D> SystemTouches for Node<N, P, D> where P: SystemTouches { type List = <P as SystemTouches>::List; }
 pub trait ConditionTouches { type List; }
-impl<..P, L, Ts> ConditionTouches for fn(..P) -> Bool where (..P): Parameters<Nested = L>, L: AllTouches<List = Ts> { type List = Ts; }
+impl<..P, L, Ts> ConditionTouches for fn(..P) -> Bool / {Console} where (..P): Parameters<Nested = L>, L: AllTouches<List = Ts> { type List = Ts; }
 // (Two at once: what is apart within a system, but a join is as what it
 // joins, and two that read one resource are apart.)
 pub trait ApartAcross {}
@@ -2972,9 +2972,9 @@ impl<X> ReadsOnly for Owned<X> where X: AConditionOnlyReads {}
 // resource was out of its place, which a system asking for each once rules
 // out.)
 pub trait Fetch<E, S, Gathered, F, O, Lc> {
-    fn fetch(&E, &mut World<S>, &mut Commands<S>, &mut Lc, Gathered, &F) -> Option<O>
+    fn fetch(&E, &mut World<S>, &mut Commands<S>, &mut Lc, Gathered, &F) -> Option<O> / {Console}
 }
-impl<E, S, ..G, F, O, Lc> Fetch<E, S, (..G), F, O, Lc> for () where (..G): Apply<F, O> {
+impl<E, S, ..G, F, O, Lc> Fetch<E, S, (..G), F, O, Lc> for () where (..G): Apply<F, O, Effects = {Console}> {
     fn fetch(event: &E, world: &mut World<S>, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> Option<O> { Some(<(..G) as Apply<F, O>>::apply_parts(f, gathered)) }
 }
 impl<E, S, ..G, F, O, Lc, A, Rest> Fetch<E, S, (..G), F, O, Lc> for (Writes<A>, Rest)
@@ -3253,79 +3253,79 @@ impl<E, S, T, Rest> Takes<E, S> for (Localing<T>, Rest) where Rest: Takes<E, S> 
 }
 // The function called with what was taken: as `Fetch` gathers, from `taken`.
 pub trait CallTaken<E, S, Gathered, F, O, Lc> {
-    fn call_taken(&E, &mut <Self as Takes<E, S>>::Taken, &mut Commands<S>, &mut Lc, Gathered, &F) -> O / {std::thread::Threads}
+    fn call_taken(&E, &mut <Self as Takes<E, S>>::Taken, &mut Commands<S>, &mut Lc, Gathered, &F) -> O / {Console, std::thread::Threads}
 }
 impl<E, S, ..G, F, O, Lc> CallTaken<E, S, (..G), F, O, Lc> for () where F: CallWaiting<(..G), O> {
-    fn call_taken(event: &E, taken: &mut (), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {std::thread::Threads} { <F as CallWaiting<(..G), O>>::call_waiting(f, gathered) }
+    fn call_taken(event: &E, taken: &mut (), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} { <F as CallWaiting<(..G), O>>::call_waiting(f, gathered) }
 }
 // A function called where it may wait (`Threads`): any function that
 // performs nothing, or one made a system by `waits(f)`, which may wait at a
 // barrier or for a channel, as a graph's node beside others.
-pub trait CallWaiting<G, O> { fn call_waiting(&Self, G) -> O / {std::thread::Threads} }
-impl<..P, O, F: Fn<(..P), Output = O>> CallWaiting<(..P), O> for F where (..P): Apply<F, O> {
-    fn call_waiting(f: &F, g: (..P)) -> O / {std::thread::Threads} { <(..P) as Apply<F, O>>::apply_parts(f, g) }
+pub trait CallWaiting<G, O> { fn call_waiting(&Self, G) -> O / {std::thread::Threads, Console} }
+impl<..P, O, F: Fn<(..P), Output = O, Effects = {Console}>> CallWaiting<(..P), O> for F where (..P): Apply<F, O, Effects = {Console}> {
+    fn call_waiting(f: &F, g: (..P)) -> O / {std::thread::Threads, Console} { <(..P) as Apply<F, O>>::apply_parts(f, g) }
 }
 pub struct Waits<F> { f: F }
 pub fn waits<F>(f: F) -> Waits<F> { Waits { f: f } }
-impl<..P, O, F> CallWaiting<(..P), O> for Waits<F> where F: Fn<(..P), Output = O, Effects = {std::thread::Threads}>, (..P): ApplyWaiting<F, O> {
-    fn call_waiting(w: &Waits<F>, g: (..P)) -> O / {std::thread::Threads} { <(..P) as ApplyWaiting<F, O>>::apply_parts_waiting(&w.f, g) }
+impl<..P, O, F> CallWaiting<(..P), O> for Waits<F> where F: Fn<(..P), Output = O, Effects = {std::thread::Threads, Console}>, (..P): Apply<F, O, Effects = {std::thread::Threads, Console}> {
+    fn call_waiting(w: &Waits<F>, g: (..P)) -> O / {std::thread::Threads, Console} { <(..P) as Apply<F, O>>::apply_parts(&w.f, g) }
 }
 impl<E, S, ..G, F, O, Lc, A, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Writes<A>, Rest)
     where S: Get<A>, Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &mut Column<A>), F, O, Lc>, (..G): Push<&mut Column<A>, Out = (..G, &mut Column<A>)> {
-    fn call_taken(event: &E, taken: &mut (PtrMut<Column<A>>, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {std::thread::Threads} {
+    fn call_taken(event: &E, taken: &mut (PtrMut<Column<A>>, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
         let a = taken.0;
         <Rest as CallTaken<E, S, (..G, &mut Column<A>), F, O, Lc>>::call_taken(event, &mut taken.1, commands, state, <(..G) as Push<&mut Column<A>>>::push(gathered, unsafe { lent_mut(a) }), f)
     }
 }
 impl<E, S, ..G, F, O, Lc, A, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Read<A>, Rest)
     where S: Get<A>, Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &Column<A>), F, O, Lc>, (..G): Push<&Column<A>, Out = (..G, &Column<A>)> {
-    fn call_taken(event: &E, taken: &mut (Ptr<Column<A>>, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {std::thread::Threads} {
+    fn call_taken(event: &E, taken: &mut (Ptr<Column<A>>, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
         let a = taken.0;
         <Rest as CallTaken<E, S, (..G, &Column<A>), F, O, Lc>>::call_taken(event, &mut taken.1, commands, state, <(..G) as Push<&Column<A>>>::push(gathered, unsafe { lent(a) }), f)
     }
 }
 impl<E, S, ..G, F, O, Lc, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Shared<E>, Rest) where (Shared<E>, Rest): Takes<E, S>, Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &E), F, O, Lc>, (..G): Push<&E, Out = (..G, &E)> {
-    fn call_taken(event: &E, taken: &mut <Rest as Takes<E, S>>::Taken, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {std::thread::Threads} {
+    fn call_taken(event: &E, taken: &mut <Rest as Takes<E, S>>::Taken, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
         <Rest as CallTaken<E, S, (..G, &E), F, O, Lc>>::call_taken(event, taken, commands, state, <(..G) as Push<&E>>::push(gathered, event), f)
     }
 }
 impl<E, S, ..G, F, O, Lc, X, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Shared<X>, Rest) where (Shared<X>, Rest): Takes<E, S>, S: Holds<X>, Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &X), F, O, Lc>, (..G): Push<&X, Out = (..G, &X)> {
-    fn call_taken(event: &E, taken: &mut (X, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {std::thread::Threads} {
+    fn call_taken(event: &E, taken: &mut (X, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
         <Rest as CallTaken<E, S, (..G, &X), F, O, Lc>>::call_taken(event, &mut taken.1, commands, state, <(..G) as Push<&X>>::push(gathered, &taken.0), f)
     }
 }
 impl<E, S, ..G, F, O, Lc, X, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Owned<X>, Rest) where S: Holds<X>, Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &mut X), F, O, Lc>, (..G): Push<&mut X, Out = (..G, &mut X)> {
-    fn call_taken(event: &E, taken: &mut (X, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {std::thread::Threads} {
+    fn call_taken(event: &E, taken: &mut (X, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
         <Rest as CallTaken<E, S, (..G, &mut X), F, O, Lc>>::call_taken(event, &mut taken.1, commands, state, <(..G) as Push<&mut X>>::push(gathered, &mut taken.0), f)
     }
 }
 impl<E, S, ..G, F, O, Lc, X, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Maybe<X>, Rest) {
-    fn call_taken(event: &E, taken: &mut (), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {std::thread::Threads} { discard(gathered); abort("an optional resource is not taken") }
+    fn call_taken(event: &E, taken: &mut (), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} { discard(gathered); abort("an optional resource is not taken") }
 }
 impl<E, S, ..G, F, O, Lc, X, Rest> CallTaken<E, S, (..G), F, O, Lc> for (MaybeOwned<X>, Rest) {
-    fn call_taken(event: &E, taken: &mut (), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {std::thread::Threads} { discard(gathered); abort("an optional resource is not taken") }
+    fn call_taken(event: &E, taken: &mut (), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} { discard(gathered); abort("an optional resource is not taken") }
 }
 impl<E, S, ..G, F, O, Lc, Q, N, St, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Querying<Q, N, St>, Rest)
     where Q: Item<Store = St>, Q: Fill<S>, N: Only<S>, S: Hidden<Q, N>, Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &mut Query<Q, N, St>), F, O, Lc>, (..G): Push<&mut Query<Q, N, St>, Out = (..G, &mut Query<Q, N, St>)> {
-    fn call_taken(event: &E, taken: &mut (Query<Q, N, St>, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {std::thread::Threads} {
+    fn call_taken(event: &E, taken: &mut (Query<Q, N, St>, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
         <Rest as CallTaken<E, S, (..G, &mut Query<Q, N, St>), F, O, Lc>>::call_taken(event, &mut taken.1, commands, state, <(..G) as Push<&mut Query<Q, N, St>>>::push(gathered, &mut taken.0), f)
     }
 }
 impl<E, S, ..G, F, O, Lc, Q, N, St, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Singling<Q, N, St>, Rest)
     where Q: Item<Store = St>, Q: Fill<S>, N: Only<S>, S: Hidden<Q, N>, Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &mut Single<Q, N, St>), F, O, Lc>, (..G): Push<&mut Single<Q, N, St>, Out = (..G, &mut Single<Q, N, St>)> {
-    fn call_taken(event: &E, taken: &mut (Single<Q, N, St>, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {std::thread::Threads} {
+    fn call_taken(event: &E, taken: &mut (Single<Q, N, St>, <Rest as Takes<E, S>>::Taken), commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
         <Rest as CallTaken<E, S, (..G, &mut Single<Q, N, St>), F, O, Lc>>::call_taken(event, &mut taken.1, commands, state, <(..G) as Push<&mut Single<Q, N, St>>>::push(gathered, &mut taken.0), f)
     }
 }
 impl<E, S, ..G, F, O, Lc, Rest> CallTaken<E, S, (..G), F, O, Lc> for (Asking, Rest) where Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &mut Commands<S>), F, O, Lc>, (..G): Push<&mut Commands<S>, Out = (..G, &mut Commands<S>)> {
-    fn call_taken(event: &E, taken: &mut <Rest as Takes<E, S>>::Taken, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {std::thread::Threads} {
+    fn call_taken(event: &E, taken: &mut <Rest as Takes<E, S>>::Taken, commands: &mut Commands<S>, state: &mut Lc, gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
         let mut none = Commands { queue: Vec::new(), next: 0, made: std::thread::AtomicInt::new(0), world: commands.world };
         <Rest as CallTaken<E, S, (..G, &mut Commands<S>), F, O, Lc>>::call_taken(event, taken, &mut none, state, <(..G) as Push<&mut Commands<S>>>::push(gathered, commands), f)
     }
 }
 impl<E, S, ..G, F, O, Tl, Lc, Rest> CallTaken<E, S, (..G), F, O, (Local<Tl>, Lc)> for (Localing<Tl>, Rest)
     where Rest: Takes<E, S>, Rest: CallTaken<E, S, (..G, &mut Local<Tl>), F, O, Lc>, (..G): Push<&mut Local<Tl>, Out = (..G, &mut Local<Tl>)> {
-    fn call_taken(event: &E, taken: &mut <Rest as Takes<E, S>>::Taken, commands: &mut Commands<S>, state: &mut (Local<Tl>, Lc), gathered: (..G), f: &F) -> O / {std::thread::Threads} {
+    fn call_taken(event: &E, taken: &mut <Rest as Takes<E, S>>::Taken, commands: &mut Commands<S>, state: &mut (Local<Tl>, Lc), gathered: (..G), f: &F) -> O / {Console, std::thread::Threads} {
         <Rest as CallTaken<E, S, (..G, &mut Local<Tl>), F, O, Lc>>::call_taken(event, taken, commands, &mut state.1, <(..G) as Push<&mut Local<Tl>>>::push(gathered, &mut state.0), f)
     }
 }
@@ -3404,13 +3404,13 @@ pub trait System<E, S> {
     fn explain(&Self, Vec<String>, Vec<SystemInfo>) -> Vec<SystemInfo>
     // (As the element `at` of a chain.)
     fn explain_chain(&Self, Vec<String>, i64, Vec<SystemInfo>) -> Vec<SystemInfo>
-    fn run(&mut Self, &E, &mut World<S>, &mut Commands<S>)
+    fn run(&mut Self, &E, &mut World<S>, &mut Commands<S>) / Console
     // (The names of its functions, after those given: upstream's
     // `app.systems()`.)
     fn system_names(&Self, Vec<String>) -> Vec<String>
     // (One step of a pass, upstream's `app.step`: the system or condition
     // the stepper is at, run, and the stepper past what this has.)
-    fn step(&mut Self, &E, &mut World<S>, &mut Commands<S>, Stepper) -> Stepper
+    fn step(&mut Self, &E, &mut World<S>, &mut Commands<S>, Stepper) -> Stepper / Console
     // (Why the system of the name is not run on an entity, if it is one of
     // these: what its queries say against it.)
     fn why_not(&Self, &str, &World<S>, Entity) -> Option<Vec<String>>
@@ -3421,7 +3421,7 @@ pub trait System<E, S> {
     // (What it touches, `TouchNames`: of one not run this way, everything.)
     fn touches(&Self) -> Vec<Touch>
     fn prepare(&mut Self, &E, &mut World<S>) -> Option<Self::Prepared>
-    fn run_prepared(&mut Self, &E, &mut Self::Prepared, &mut Commands<S>) / {std::thread::Threads}
+    fn run_prepared(&mut Self, &E, &mut Self::Prepared, &mut Commands<S>) / {Console, std::thread::Threads}
     fn finish(&mut Self, &mut World<S>, Self::Prepared)
 }
 // A system as the app lists it (`app.system_infos()`): its function's name,
@@ -3462,7 +3462,7 @@ impl<E, S> System<E, S> for () {
     type Prepared = ();
     fn touches(system: &()) -> Vec<Touch> { writes_all() }
     fn prepare(system: &mut (), event: &E, world: &mut World<S>) -> Option<()> { None }
-    fn run_prepared(system: &mut (), event: &E, prepared: &mut (), commands: &mut Commands<S>) / {std::thread::Threads} { () }
+    fn run_prepared(system: &mut (), event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
     fn finish(system: &mut (), world: &mut World<S>, prepared: ()) { () }
     fn why_not(nothing: &(), name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { None }
     fn run(nothing: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>) { () }
@@ -3482,7 +3482,7 @@ impl<E, S, X, Y> System<E, S> for (X, Y) where X: System<E, S>, Y: System<E, S> 
     type Prepared = PtrMut<World<S>>;
     fn touches(pair: &(X, Y)) -> Vec<Touch> { join_onto(<X as System<E, S>>::touches(&pair.0), <Y as System<E, S>>::touches(&pair.1)) }
     fn prepare(pair: &mut (X, Y), event: &E, world: &mut World<S>) -> Option<PtrMut<World<S>>> { Some(ptr_mut(world)) }
-    fn run_prepared(pair: &mut (X, Y), event: &E, prepared: &mut PtrMut<World<S>>, commands: &mut Commands<S>) / {std::thread::Threads} {
+    fn run_prepared(pair: &mut (X, Y), event: &E, prepared: &mut PtrMut<World<S>>, commands: &mut Commands<S>) / {Console, std::thread::Threads} {
         let at = *prepared;
         run_in_turn<E, S, X>(&mut pair.0, event, at, commands);
         run_in_turn<E, S, Y>(&mut pair.1, event, at, commands)
@@ -3502,7 +3502,7 @@ impl<E, S, X, Y> System<E, S> for (X, Y) where X: System<E, S>, Y: System<E, S> 
 }
 // One of a list run on a thread: in its steps where it has them, so that
 // one that may wait waits among the threads it is beside; at once where not.
-fn run_in_turn<E, S, X>(system: &mut X, event: &E, at: PtrMut<World<S>>, commands: &mut Commands<S>) / {std::thread::Threads} where X: System<E, S> {
+fn run_in_turn<E, S, X>(system: &mut X, event: &E, at: PtrMut<World<S>>, commands: &mut Commands<S>) / {Console, std::thread::Threads} where X: System<E, S> {
     let world: &mut World<S> = unsafe { std::ptr::as_mut(at) };
     match(<X as System<E, S>>::prepare(system, event, world)) {
         Some(prepared) =>
@@ -3603,7 +3603,7 @@ impl<T, Rest, S> WhyAll<S> for (Localing<T>, Rest) where Rest: WhyAll<S> { fn wh
 
 pub struct Sys<F, Lc> { f: F, locals: Lc, last: i64, name: String }
 impl<E, S, ..P, L, Ts, F, Lc> System<E, S> for Sys<F, Lc>
-    where F: Fn<(..P), Output = ()>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart, L: Fetch<E, S, (), F, (), Lc>, L: WhyAll<S>,
+    where F: Fn<(..P), Output = (), Effects = {Console}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart, L: Fetch<E, S, (), F, (), Lc>, L: WhyAll<S>,
           L: Takes<E, S>, L: CallTaken<E, S, (), F, (), Lc>, L: TouchNames {
     type Prepared = <L as Takes<E, S>>::Taken;
     fn touches(sys: &Sys<F, Lc>) -> Vec<Touch> { <L as TouchNames>::touch_names(Vec::new()) }
@@ -3613,7 +3613,7 @@ impl<E, S, ..P, L, Ts, F, Lc> System<E, S> for Sys<F, Lc>
         world.since = 0;
         taken
     }
-    fn run_prepared(sys: &mut Sys<F, Lc>, event: &E, prepared: &mut <L as Takes<E, S>>::Taken, commands: &mut Commands<S>) / {std::thread::Threads} {
+    fn run_prepared(sys: &mut Sys<F, Lc>, event: &E, prepared: &mut <L as Takes<E, S>>::Taken, commands: &mut Commands<S>) / {Console, std::thread::Threads} {
         <L as CallTaken<E, S, (), F, (), Lc>>::call_taken(event, prepared, commands, &mut sys.locals, (), &sys.f)
     }
     fn finish(sys: &mut Sys<F, Lc>, world: &mut World<S>, prepared: <L as Takes<E, S>>::Taken) {
@@ -3660,7 +3660,7 @@ impl<E, S, X, Y> IntoSystem<E, S> for (X, Y) where X: IntoSystem<E, S>, Y: IntoS
     }
 }
 impl<E, S, ..P, L, Ts, F, Lc> IntoSystem<E, S> for F
-    where F: Fn<(..P), Output = ()>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
+    where F: Fn<(..P), Output = (), Effects = {Console}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
           L: Locals<State = Lc>, L: Fetch<E, S, (), F, (), Lc> {
     type Out = Sys<F, Lc>;
     fn into_system(f: F) -> Sys<F, Lc> {
@@ -3679,7 +3679,7 @@ fn run_waiting<E, S, F, L, Lc>(sys: &mut Sys<Waits<F>, Lc>, event: &E, world: &m
     match(taken) {
         Some(t) =>
             let mut prepared = t;
-            std::thread::scope(fn(s: &std::thread::Scope) / {std::thread::Threads} {
+            std::thread::scope(fn(s: &std::thread::Scope) / {Console, std::thread::Threads} {
                 <L as CallTaken<E, S, (), Waits<F>, (), Lc>>::call_taken(event, &mut prepared, commands, &mut sys.locals, (), &sys.f)
             });
             <L as Takes<E, S>>::put_asked_back(world, prepared);
@@ -3695,7 +3695,7 @@ fn run_waiting<E, S, F, L, Lc>(sys: &mut Sys<Waits<F>, Lc>, event: &E, world: &m
 // waiting among the threads of its own run. (Upstream's systems may block
 // as any Rust function may; a function here says it may wait.)
 impl<E, S, ..P, L, Ts, F, Lc> IntoSystem<E, S> for Waits<F>
-    where F: Fn<(..P), Output = (), Effects = {std::thread::Threads}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
+    where F: Fn<(..P), Output = (), Effects = {Console, std::thread::Threads}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
           L: Locals<State = Lc>, L: Takes<E, S>, L: CallTaken<E, S, (), Waits<F>, (), Lc>, L: TouchNames {
     type Out = Sys<Waits<F>, Lc>;
     fn into_system(w: Waits<F>) -> Sys<Waits<F>, Lc> {
@@ -3705,7 +3705,7 @@ impl<E, S, ..P, L, Ts, F, Lc> IntoSystem<E, S> for Waits<F>
     }
 }
 impl<E, S, ..P, L, Ts, F, Lc> System<E, S> for Sys<Waits<F>, Lc>
-    where F: Fn<(..P), Output = (), Effects = {std::thread::Threads}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
+    where F: Fn<(..P), Output = (), Effects = {Console, std::thread::Threads}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
           L: Takes<E, S>, L: CallTaken<E, S, (), Waits<F>, (), Lc>, L: TouchNames {
     type Prepared = <L as Takes<E, S>>::Taken;
     fn touches(sys: &Sys<Waits<F>, Lc>) -> Vec<Touch> { <L as TouchNames>::touch_names(Vec::new()) }
@@ -3715,7 +3715,7 @@ impl<E, S, ..P, L, Ts, F, Lc> System<E, S> for Sys<Waits<F>, Lc>
         world.since = 0;
         taken
     }
-    fn run_prepared(sys: &mut Sys<Waits<F>, Lc>, event: &E, prepared: &mut <L as Takes<E, S>>::Taken, commands: &mut Commands<S>) / {std::thread::Threads} {
+    fn run_prepared(sys: &mut Sys<Waits<F>, Lc>, event: &E, prepared: &mut <L as Takes<E, S>>::Taken, commands: &mut Commands<S>) / {Console, std::thread::Threads} {
         <L as CallTaken<E, S, (), Waits<F>, (), Lc>>::call_taken(event, prepared, commands, &mut sys.locals, (), &sys.f)
     }
     fn finish(sys: &mut Sys<Waits<F>, Lc>, world: &mut World<S>, prepared: <L as Takes<E, S>>::Taken) {
@@ -3744,24 +3744,24 @@ impl<E, S, ..P, L, Ts, F, Lc> System<E, S> for Sys<Waits<F>, Lc>
 // next, as a system's are.
 pub struct Cond<F, Lc> { f: F, locals: Lc }
 pub trait Condition<E, S> {
-    fn holds(&mut Self, &E, &mut World<S>, &mut Commands<S>) -> Bool
+    fn holds(&mut Self, &E, &mut World<S>, &mut Commands<S>) -> Bool / Console
 }
-impl<E, S, ..P, L, Ts, Lc> Condition<E, S> for Cond<fn(..P) -> Bool, Lc>
+impl<E, S, ..P, L, Ts, Lc> Condition<E, S> for Cond<fn(..P) -> Bool / {Console}, Lc>
     where (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart, L: Locals<State = Lc>,
-          L: Fetch<E, S, (), fn(..P) -> Bool, Bool, Lc> {
-    fn holds(c: &mut Cond<fn(..P) -> Bool, Lc>, event: &E, world: &mut World<S>, commands: &mut Commands<S>) -> Bool {
-        match(<L as Fetch<E, S, (), fn(..P) -> Bool, Bool, Lc>>::fetch(event, world, commands, &mut c.locals, (), &c.f)) {
+          L: Fetch<E, S, (), fn(..P) -> Bool / {Console}, Bool, Lc> {
+    fn holds(c: &mut Cond<fn(..P) -> Bool / {Console}, Lc>, event: &E, world: &mut World<S>, commands: &mut Commands<S>) -> Bool {
+        match(<L as Fetch<E, S, (), fn(..P) -> Bool / {Console}, Bool, Lc>>::fetch(event, world, commands, &mut c.locals, (), &c.f)) {
             Some(answer) => answer,
             None => false
         }
     }
 }
 pub trait IntoCondition<E, S> { type Out; fn into_condition(Self) -> Self::Out; }
-impl<E, S, ..P, L, Ts, Lc> IntoCondition<E, S> for fn(..P) -> Bool
+impl<E, S, ..P, L, Ts, Lc> IntoCondition<E, S> for fn(..P) -> Bool / {Console}
     where (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart, Ts: OnlyReads, L: Locals<State = Lc>,
-          L: Fetch<E, S, (), fn(..P) -> Bool, Bool, Lc> {
-    type Out = Cond<fn(..P) -> Bool, Lc>;
-    fn into_condition(f: fn(..P) -> Bool) -> Cond<fn(..P) -> Bool, Lc> { Cond { f: f, locals: <L as Locals>::start() } }
+          L: Fetch<E, S, (), fn(..P) -> Bool / {Console}, Bool, Lc> {
+    type Out = Cond<fn(..P) -> Bool / {Console}, Lc>;
+    fn into_condition(f: fn(..P) -> Bool / {Console}) -> Cond<fn(..P) -> Bool / {Console}, Lc> { Cond { f: f, locals: <L as Locals>::start() } }
 }
 
 // Systems that run only when a condition holds: `friction.run_if(moving)`.
@@ -3775,7 +3775,7 @@ impl<E, S, P, C> System<E, S> for RunIf<P, C> where P: System<E, S>, C: Conditio
     type Prepared = ();
     fn touches(system: &RunIf<P, C>) -> Vec<Touch> { writes_all() }
     fn prepare(system: &mut RunIf<P, C>, event: &E, world: &mut World<S>) -> Option<()> { None }
-    fn run_prepared(system: &mut RunIf<P, C>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {std::thread::Threads} { () }
+    fn run_prepared(system: &mut RunIf<P, C>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
     fn finish(system: &mut RunIf<P, C>, world: &mut World<S>, prepared: ()) { () }
     fn why_not(guarded: &RunIf<P, C>, name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { <P as System<E, S>>::why_not(&guarded.systems, name, world, entity) }
     // (Its condition a step of its own; what it guards, steps only where it held.)
@@ -3807,14 +3807,14 @@ pub fn exclusive<F>(f: F) -> Exclusive<F> { let (name, f) = std::any::fn_name(f)
 // (A point where what was asked so far is done, as upstream's exclusive
 // systems are: the entities commands made have their places before the
 // system makes its own.)
-impl<E, S, F> System<E, S> for Exclusive<F> where F: Fn<(&mut World<S>,), Output = ()> {
+impl<E, S, F> System<E, S> for Exclusive<F> where F: Fn<(&mut World<S>,), Output = (), Effects = {Console}> {
     fn explain(system: &Exclusive<F>, places: Vec<String>, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(pushed(names, system.name.clone()), places, writes_all(), out) }
     fn explain_chain(system: &Exclusive<F>, places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(pushed(names, system.name.clone()), pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), writes_all(), out) }
     fn system_names(system: &Exclusive<F>, names: Vec<String>) -> Vec<String> { pushed(names, system.name.clone()) }
     type Prepared = ();
     fn touches(system: &Exclusive<F>) -> Vec<Touch> { writes_all() }
     fn prepare(system: &mut Exclusive<F>, event: &E, world: &mut World<S>) -> Option<()> { None }
-    fn run_prepared(system: &mut Exclusive<F>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {std::thread::Threads} { () }
+    fn run_prepared(system: &mut Exclusive<F>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
     fn finish(system: &mut Exclusive<F>, world: &mut World<S>, prepared: ()) { () }
     fn why_not(system: &Exclusive<F>, name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { None }
     fn step(system: &mut Exclusive<F>, event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper {
@@ -3835,14 +3835,14 @@ impl<E, S, F> System<E, S> for Exclusive<F> where F: Fn<(&mut World<S>,), Output
 // One that is given what was emitted too: `exclusive_with({ event, world => .. })`.
 pub struct ExclusiveWith<F> { f: F, name: String }
 pub fn exclusive_with<F>(f: F) -> ExclusiveWith<F> { let (name, f) = std::any::fn_name(f); ExclusiveWith { f: f, name: name } }
-impl<E, S, F> System<E, S> for ExclusiveWith<F> where F: Fn<(&E, &mut World<S>), Output = ()> {
+impl<E, S, F> System<E, S> for ExclusiveWith<F> where F: Fn<(&E, &mut World<S>), Output = (), Effects = {Console}> {
     fn explain(system: &ExclusiveWith<F>, places: Vec<String>, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(pushed(names, system.name.clone()), places, writes_all(), out) }
     fn explain_chain(system: &ExclusiveWith<F>, places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { let names: Vec<String> = Vec::new(); explain_leaf(pushed(names, system.name.clone()), pushed(places, String::from("chain[") + at.to_string().as_str() + "]"), writes_all(), out) }
     fn system_names(system: &ExclusiveWith<F>, names: Vec<String>) -> Vec<String> { pushed(names, system.name.clone()) }
     type Prepared = ();
     fn touches(system: &ExclusiveWith<F>) -> Vec<Touch> { writes_all() }
     fn prepare(system: &mut ExclusiveWith<F>, event: &E, world: &mut World<S>) -> Option<()> { None }
-    fn run_prepared(system: &mut ExclusiveWith<F>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {std::thread::Threads} { () }
+    fn run_prepared(system: &mut ExclusiveWith<F>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
     fn finish(system: &mut ExclusiveWith<F>, world: &mut World<S>, prepared: ()) { () }
     fn why_not(system: &ExclusiveWith<F>, name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { None }
     fn step(system: &mut ExclusiveWith<F>, event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper {
@@ -3860,11 +3860,11 @@ impl<E, S, F> System<E, S> for ExclusiveWith<F> where F: Fn<(&E, &mut World<S>),
         *commands = no_commands(&*world)
     }
 }
-impl<E, S, F> IntoSystem<E, S> for ExclusiveWith<F> where F: Fn<(&E, &mut World<S>), Output = ()> {
+impl<E, S, F> IntoSystem<E, S> for ExclusiveWith<F> where F: Fn<(&E, &mut World<S>), Output = (), Effects = {Console}> {
     type Out = ExclusiveWith<F>;
     fn into_system(system: ExclusiveWith<F>) -> ExclusiveWith<F> { system }
 }
-impl<E, S, F> IntoSystem<E, S> for Exclusive<F> where F: Fn<(&mut World<S>,), Output = ()> {
+impl<E, S, F> IntoSystem<E, S> for Exclusive<F> where F: Fn<(&mut World<S>,), Output = (), Effects = {Console}> {
     type Out = Exclusive<F>;
     fn into_system(system: Exclusive<F>) -> Exclusive<F> { system }
 }
@@ -3877,7 +3877,7 @@ impl<E, S, F> IntoSystem<E, S> for Exclusive<F> where F: Fn<(&mut World<S>,), Ou
 // take of the world apart is not yet given to each apart.)
 pub struct Parallel<P> { branches: P }
 pub fn parallel<T, P>(systems: T) -> Parallel<P> where T: Tuple<Nested = P> { Parallel { branches: nest(systems) } }
-pub trait Branches<E, S> { fn explain_branches(&Self, Vec<String>, i64, Vec<SystemInfo>) -> Vec<SystemInfo> fn run_branches(&mut Self, &E, &mut World<S>, &mut Commands<S>) fn branch_names(&Self, Vec<String>) -> Vec<String> fn step_branches(&mut Self, &E, &mut World<S>, &mut Commands<S>, Stepper) -> Stepper fn why_not_branches(&Self, &str, &World<S>, Entity) -> Option<Vec<String>> }
+pub trait Branches<E, S> { fn explain_branches(&Self, Vec<String>, i64, Vec<SystemInfo>) -> Vec<SystemInfo> fn run_branches(&mut Self, &E, &mut World<S>, &mut Commands<S>) fn branch_names(&Self, Vec<String>) -> Vec<String> fn step_branches(&mut Self, &E, &mut World<S>, &mut Commands<S>, Stepper) -> Stepper / Console fn why_not_branches(&Self, &str, &World<S>, Entity) -> Option<Vec<String>> }
 impl<E, S> Branches<E, S> for () { fn explain_branches(none: &(), places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> { out } fn run_branches(none: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>) { () } fn branch_names(none: &(), names: Vec<String>) -> Vec<String> { names } fn step_branches(none: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper { at } fn why_not_branches(none: &(), name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { None } }
 impl<E, S, X, R> Branches<E, S> for (X, R) where X: System<E, S>, R: Branches<E, S> {
     fn explain_branches(list: &(X, R), places: Vec<String>, at: i64, out: Vec<SystemInfo>) -> Vec<SystemInfo> {
@@ -3894,7 +3894,7 @@ impl<E, S, X, R> Branches<E, S> for (X, R) where X: System<E, S>, R: Branches<E,
     }
     fn run_branches(list: &mut (X, R), event: &E, world: &mut World<S>, commands: &mut Commands<S>) {
         std::thread::scope(fn(s: &std::thread::Scope) {
-            (std::thread::Scope::spawn_joined(s, fn() / {std::thread::Threads} { <X as System<E, S>>::run(&mut list.0, event, world, commands) }))
+            (std::thread::Scope::spawn_joined(s, fn() / {Console, std::thread::Threads} { <X as System<E, S>>::run(&mut list.0, event, world, commands) }))
         });
         <R as Branches<E, S>>::run_branches(&mut list.1, event, world, commands)
     }
@@ -3903,7 +3903,7 @@ impl<E, S, X, R> Branches<E, S> for (X, R) where X: System<E, S>, R: Branches<E,
 // dependencies): what each commands is joined to the group's in the order
 // of the branches. (`kept`: each branch's commands, once it has finished.)
 pub trait StartBranches<E, S> {
-    fn start_branches(&mut Self, &E, &mut World<S>, &Commands<S>, &std::thread::Scope, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, &mut Vec<Commands<S>>, usize) -> Bool
+    fn start_branches(&mut Self, &E, &mut World<S>, &Commands<S>, &std::thread::Scope, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, &mut Vec<Commands<S>>, usize) -> Bool / Console
     fn any_branch_finished(&Self, &Vec<Option<i64>>, usize) -> Bool
     fn finish_branches(&mut Self, &mut World<S>, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, &mut Vec<Commands<S>>, usize)
     fn count_branches() -> usize
@@ -3925,7 +3925,7 @@ impl<E, S, X, R> StartBranches<E, S> for (X, R) where X: System<E, S>, R: StartB
                     Some(prepared) =>
                         let sys = &mut list.0;
                         let cmds = commands_beside(commands);
-                        let cell = unsafe { std::thread::spawn_unchecked(s, fn() -> (<X as System<E, S>>::Prepared, Commands<S>) / {std::thread::Threads} {
+                        let cell = unsafe { std::thread::spawn_unchecked(s, fn() -> (<X as System<E, S>>::Prepared, Commands<S>) / {Console, std::thread::Threads} {
                             let mut taken = prepared;
                             let mut theirs = cmds;
                             <X as System<E, S>>::run_prepared(sys, event, &mut taken, &mut theirs);
@@ -3975,7 +3975,7 @@ impl<E, S, P> System<E, S> for Parallel<P> where P: Branches<E, S>, P: StartBran
     type Prepared = ();
     fn touches(system: &Parallel<P>) -> Vec<Touch> { writes_all() }
     fn prepare(system: &mut Parallel<P>, event: &E, world: &mut World<S>) -> Option<()> { None }
-    fn run_prepared(system: &mut Parallel<P>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {std::thread::Threads} { () }
+    fn run_prepared(system: &mut Parallel<P>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
     fn finish(system: &mut Parallel<P>, world: &mut World<S>, prepared: ()) { () }
     fn why_not(group: &Parallel<P>, name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { <P as Branches<E, S>>::why_not_branches(&group.branches, name, world, entity) }
     fn step(group: &mut Parallel<P>, event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper { <P as Branches<E, S>>::step_branches(&mut group.branches, event, world, commands, at) }
@@ -3987,7 +3987,7 @@ impl<E, S, P> System<E, S> for Parallel<P> where P: Branches<E, S>, P: StartBran
         let mut kept = Vec::new();
         let mut i = 0;
         while({ i < n }) { Vec::push(&mut done, false); Vec::push(&mut running, None); Vec::push(&mut touching, Vec::new()); Vec::push(&mut kept, commands_beside(&*commands)); i = i + 1 };
-        std::thread::scope(fn(s: &std::thread::Scope) / {std::thread::Threads} {
+        std::thread::scope(fn(s: &std::thread::Scope) / {Console, std::thread::Threads} {
             let mut going = true;
             while({ going }) {
                 let started = <P as StartBranches<E, S>>::start_branches(&mut group.branches, event, world, &*commands, s, &mut done, &mut running, &mut touching, &mut kept, 0);
@@ -4054,7 +4054,7 @@ impl<M, R, Ns> DepsDone<Ns> for (M, R) where Ns: IndexOf<M>, R: DepsDone<Ns> {
 // what it asks for not there) runs alone, with the world lent.
 // (`running`: the cell of each node's thread, if one runs; `touching`: what it touches.)
 pub trait StartNodes<E, S, Ns> {
-    fn start_nodes(&mut Self, &E, &mut World<S>, &mut Commands<S>, &std::thread::Scope, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, usize) -> Bool
+    fn start_nodes(&mut Self, &E, &mut World<S>, &mut Commands<S>, &std::thread::Scope, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, usize) -> Bool / Console
     fn any_finished(&Self, &Vec<Option<i64>>, usize) -> Bool
     fn finish_nodes(&mut Self, &mut World<S>, &mut Commands<S>, &mut Vec<Bool>, &mut Vec<Option<i64>>, &mut Vec<Vec<Touch>>, usize)
 }
@@ -4084,7 +4084,7 @@ impl<E, S, Ns, N, P, D, R> StartNodes<E, S, Ns> for (Node<N, P, D>, R) where P: 
                     Some(prepared) =>
                         let sys = &mut list.0.systems;
                         let cmds = commands_beside(&*commands);
-                        let cell = unsafe { std::thread::spawn_unchecked(s, fn() -> (<P as System<E, S>>::Prepared, Commands<S>) / {std::thread::Threads} {
+                        let cell = unsafe { std::thread::spawn_unchecked(s, fn() -> (<P as System<E, S>>::Prepared, Commands<S>) / {Console, std::thread::Threads} {
                             let mut taken = prepared;
                             let mut mine = cmds;
                             <P as System<E, S>>::run_prepared(sys, event, &mut taken, &mut mine);
@@ -4135,7 +4135,7 @@ impl<E, S, Ns> System<E, S> for Graph<Ns> where Ns: StartNodes<E, S, Ns>, Ns: Co
     type Prepared = ();
     fn touches(system: &Graph<Ns>) -> Vec<Touch> { writes_all() }
     fn prepare(system: &mut Graph<Ns>, event: &E, world: &mut World<S>) -> Option<()> { None }
-    fn run_prepared(system: &mut Graph<Ns>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {std::thread::Threads} { () }
+    fn run_prepared(system: &mut Graph<Ns>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
     fn finish(system: &mut Graph<Ns>, world: &mut World<S>, prepared: ()) { () }
     fn why_not(system: &Graph<Ns>, name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> { None }
     fn step(system: &mut Graph<Ns>, event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper {
@@ -4150,7 +4150,7 @@ impl<E, S, Ns> System<E, S> for Graph<Ns> where Ns: StartNodes<E, S, Ns>, Ns: Co
         let mut touching = Vec::new();
         let mut i = 0;
         while({ i < <Ns as CountNodes>::count_nodes() }) { Vec::push(&mut done, false); Vec::push(&mut running, None); Vec::push(&mut touching, Vec::new()); i = i + 1 };
-        std::thread::scope(fn(s: &std::thread::Scope) / {std::thread::Threads} {
+        std::thread::scope(fn(s: &std::thread::Scope) / {Console, std::thread::Threads} {
             let mut going = true;
             while({ going }) {
                 let started = <Ns as StartNodes<E, S, Ns>>::start_nodes(&mut graph.nodes, event, world, commands, s, &mut done, &mut running, &mut touching, 0);
@@ -4213,7 +4213,7 @@ pub struct WorkerPool { threads: i64, least: i64 }
 impl WorkerPool {
     pub fn new(threads: i64) -> WorkerPool { WorkerPool { threads: threads, least: 2 } }
     pub fn with_min_parallel_work(pool: Self, least: i64) -> WorkerPool { WorkerPool { threads: pool.threads, least: least } }
-    pub fn install<R>(pool: &Self, f: fn() -> R) -> R { f() }
+    pub fn install<R, e: EffectRow>(pool: &Self, f: fn() -> R / {| e}) -> R / {| e} { f() }
 }
 
 // Systems in the order written, however many: `(a, b, c).chain()`. A tuple
@@ -4231,7 +4231,7 @@ pub struct On<E, P> { label: fn(E) -> (), systems: P }
 // itself everywhere else, as it did. (A hook's commands are done before the
 // operation that ran it returns, and fire hooks in turn; one whose own
 // commands would run it again stops the program, its handle being taken.)
-pub struct WorldHook<S> { kind: i64, name: &'static str, run: Mutex<fn(&Vec<Entity>, &mut World<S>) -> ()> }
+pub struct WorldHook<S> { kind: i64, name: &'static str, run: Mutex<fn(&Vec<Entity>, &mut World<S>) -> () / {Console}> }
 // (A handle: the table is gone through as a copy, so what a hook's commands
 // do runs the world's hooks too.)
 impl<S> Use<[0, *]> for WorldHook<S> {}
@@ -4253,7 +4253,7 @@ impl<E, S, Q> System<E, S> for SharedSystem<Q> where Q: System<E, S> {
     type Prepared = ();
     fn touches(system: &SharedSystem<Q>) -> Vec<Touch> { writes_all() }
     fn prepare(system: &mut SharedSystem<Q>, event: &E, world: &mut World<S>) -> Option<()> { None }
-    fn run_prepared(system: &mut SharedSystem<Q>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {std::thread::Threads} { () }
+    fn run_prepared(system: &mut SharedSystem<Q>, event: &E, prepared: &mut (), commands: &mut Commands<S>) / {Console, std::thread::Threads} { () }
     fn finish(system: &mut SharedSystem<Q>, world: &mut World<S>, prepared: ()) { () }
     fn why_not(system: &SharedSystem<Q>, name: &str, world: &World<S>, entity: Entity) -> Option<Vec<String>> {
         lock(&system.shared, fn(q: &mut Q) -> Option<Vec<String>> { <Q as System<E, S>>::why_not(&*q, name, world, entity) })
@@ -4326,7 +4326,7 @@ fn named_in(names: &Vec<&'static str>, name: &str) -> Bool {
     found
 }
 // Run the world's hooks of `kind` for a resource named: it is no entity's.
-fn run_hooks<S>(world: &mut World<S>, kind: i64, name: &str, none: &Vec<Entity>) {
+fn run_hooks<S>(world: &mut World<S>, kind: i64, name: &str, none: &Vec<Entity>) / Console {
     let hooks: Vec<WorldHook<S>> = clone(&world.hooks);
     let mut i = 0;
     while({ i < len_at(&hooks) }) {
@@ -4337,7 +4337,7 @@ fn run_hooks<S>(world: &mut World<S>, kind: i64, name: &str, none: &Vec<Entity>)
 }
 // Run the world's hooks of `kind` for the components named, where an
 // exclusive system has the world.
-fn fire_world<S>(world: &mut World<S>, kind: i64, names: &Vec<&'static str>, entities: &Vec<Entity>) {
+fn fire_world<S>(world: &mut World<S>, kind: i64, names: &Vec<&'static str>, entities: &Vec<Entity>) / Console {
     if(world.direct) {
         let hooks: Vec<WorldHook<S>> = clone(&world.hooks);
         let mut i = 0;
@@ -4355,9 +4355,9 @@ fn fire_world<S>(world: &mut World<S>, kind: i64, names: &Vec<&'static str>, ent
 // two implementations for a list the first is for one whose first entry is
 // under `E`; the second passes over an entry under another label.
 pub trait Dispatch<E, S> {
-    fn dispatch(&mut Self, &E, &mut World<S>, &mut Commands<S>)
+    fn dispatch(&mut Self, &E, &mut World<S>, &mut Commands<S>) / Console
     // (One step of the pass: `app.step`. Tasks and behaviors are not stepped.)
-    fn dispatch_step(&mut Self, &E, &mut World<S>, &mut Commands<S>, Stepper) -> Stepper
+    fn dispatch_step(&mut Self, &E, &mut World<S>, &mut Commands<S>, Stepper) -> Stepper / Console
 }
 impl<E, S> Dispatch<E, S> for () {
     fn dispatch(nothing: &mut (), event: &E, world: &mut World<S>, commands: &mut Commands<S>) { () }
@@ -4394,11 +4394,11 @@ pub trait Plugin<S, L> {
     type Components = ();
     type Out;
     fn register(app: App<S, L>) -> App<<Self::Components as Registers<S>>::Out, L> { app.register_all<Self::Components>() }
-    fn build(Self, App<<Self::Components as Registers<S>>::Out, L>) -> Self::Out;
+    fn build(Self, App<<Self::Components as Registers<S>>::Out, L>) -> Self::Out / Console;
 }
 impl<S, L, Y> Plugin<S, L> for fn(App<S, L>) -> Y {
     type Out = Y;
-    fn build(f: fn(App<S, L>) -> Y, app: App<<<fn(App<S, L>) -> Y as Plugin<S, L>>::Components as Registers<S>>::Out, L>) -> Y { f(app) }
+    fn build(f: fn(App<S, L>) -> Y, app: App<<<fn(App<S, L>) -> Y as Plugin<S, L>>::Components as Registers<S>>::Out, L>) -> Y / Console { f(app) }
 }
 
 // The columns of a list of components, before a world's columns.
@@ -4450,7 +4450,7 @@ pub struct OnRemove<T> { pub entities: Vec<Entity>, none: [T; 0] }
 // then all the `OnInsert`s, as upstream fires them.)
 // A component's hook, by the component's name: `kind` 0 its `OnAdd`, 1 its
 // `OnInsert` (what a required component brought fires).
-pub trait ByName<S, L> { fn fire_by_name(&mut App<S, L>, i64, &'static str, Vec<Entity>) }
+pub trait ByName<S, L> { fn fire_by_name(&mut App<S, L>, i64, &'static str, Vec<Entity>) / Console }
 impl<S, L> ByName<S, L> for () { fn fire_by_name(app: &mut App<S, L>, kind: i64, name: &'static str, entities: Vec<Entity>) { discard(entities) } }
 impl<H, R, S, L> ByName<S, L> for (Column<H>, R)
     where H: Schedule, L: Dispatch<OnAdd<H>, S>, L: Dispatch<OnInsert<H>, S>, S: Fires<S, L>, S: Requests<S, L>, R: ByName<S, L> {
@@ -4467,7 +4467,7 @@ impl<H, R, S, L> ByName<S, L> for (Resource<H>, R) where R: ByName<S, L> {
 // The hooks of what was brought since the app last looked, of `kind`: each
 // component's once, with every entity it was brought to, in the order they
 // were first brought.
-fn fire_brought<S, L>(app: &mut App<S, L>, entities: &Vec<Entity>, names: &Vec<&'static str>, kind: i64) where S: ByName<S, L> {
+fn fire_brought<S, L>(app: &mut App<S, L>, entities: &Vec<Entity>, names: &Vec<&'static str>, kind: i64) / Console where S: ByName<S, L> {
     let mut order = Vec::new();
     let mut i = 0;
     while({ i < len_at(names) }) {
@@ -4486,7 +4486,7 @@ fn fire_brought<S, L>(app: &mut App<S, L>, entities: &Vec<Entity>, names: &Vec<&
         n = n + 1
     }
 }
-pub trait Hooked<S, L> { fn adds(&mut App<S, L>, Vec<Entity>) fn inserts(&mut App<S, L>, Vec<Entity>) }
+pub trait Hooked<S, L> { fn adds(&mut App<S, L>, Vec<Entity>) / Console fn inserts(&mut App<S, L>, Vec<Entity>) / Console }
 impl<S, L> Hooked<S, L> for () {
     fn adds(app: &mut App<S, L>, entities: Vec<Entity>) { discard(entities) }
     fn inserts(app: &mut App<S, L>, entities: Vec<Entity>) { discard(entities) }
@@ -4503,7 +4503,7 @@ impl<H, ..R, S, L> Hooked<S, L> for (H, ..R)
     }
 }
 // (The columns an entity has, each about to be taken away.)
-pub trait RemoveHooks<S, L> { fn removing(&mut App<S, L>, Entity) }
+pub trait RemoveHooks<S, L> { fn removing(&mut App<S, L>, Entity) / Console }
 impl<S, L> RemoveHooks<S, L> for () { fn removing(app: &mut App<S, L>, entity: Entity) { () } }
 impl<T, R, S, L> RemoveHooks<S, L> for (Column<T>, R)
     where S: Get<T>, L: Dispatch<OnRemove<T>, S>, S: Fires<S, L>, S: Requests<S, L>, R: RemoveHooks<S, L> {
@@ -4519,7 +4519,7 @@ impl<T, R, S, L> RemoveHooks<S, L> for (Resource<T>, R) where R: RemoveHooks<S, 
 // putting a `T` on it takes away: each is replaced and removed, its hooks
 // run as a remove's are, before; group by group, in the order `T` names
 // them.
-pub trait EvictHooks<T, S, L> { fn evicting(&mut App<S, L>, Entity) }
+pub trait EvictHooks<T, S, L> { fn evicting(&mut App<S, L>, Entity) / Console }
 impl<T, S, L> EvictHooks<T, S, L> for () { fn evicting(app: &mut App<S, L>, entity: Entity) { () } }
 impl<T, G, ..R, S, L> EvictHooks<T, S, L> for (G, ..R) where S: EvictIn<G, T, S, L>, (..R): EvictHooks<T, S, L> {
     fn evicting(app: &mut App<S, L>, entity: Entity) {
@@ -4528,12 +4528,12 @@ impl<T, G, ..R, S, L> EvictHooks<T, S, L> for (G, ..R) where S: EvictIn<G, T, S,
     }
 }
 // The same, of a component, by its groups.
-pub trait EvictsHooked<S, L> { fn evicting_hooked(&mut App<S, L>, Entity) }
+pub trait EvictsHooked<S, L> { fn evicting_hooked(&mut App<S, L>, Entity) / Console }
 impl<T, S, L> EvictsHooked<S, L> for T where T: OneOf, <T as OneOf>::Groups: EvictHooks<T, S, L> {
     fn evicting_hooked(app: &mut App<S, L>, entity: Entity) { <<T as OneOf>::Groups as EvictHooks<T, S, L>>::evicting(app, entity) }
 }
 // Those of the group `G`, as the world's columns have them.
-pub trait EvictIn<G, T, S, L> { fn evicting_in(&mut App<S, L>, Entity) }
+pub trait EvictIn<G, T, S, L> { fn evicting_in(&mut App<S, L>, Entity) / Console }
 impl<G, T, S, L> EvictIn<G, T, S, L> for () { fn evicting_in(app: &mut App<S, L>, entity: Entity) { () } }
 impl<G, T, H, R, S, L> EvictIn<G, T, S, L> for (Column<H>, R)
     where H: OneOf, <H as OneOf>::Groups: Shares<(G,)>, H: Same<T>, S: Get<H>,
@@ -4600,7 +4600,7 @@ pub struct ComputedOf<P, C> { none: [(P, C); 0] }
 pub struct Computer<P, C> { f: fn(&P) -> Option<C> }
 
 // The systems registered under `E`, run with commands kept for later.
-fn hooks<E, S, L>(app: &mut App<S, L>, event: &E, commands: &mut Commands<S>) where L: Dispatch<E, S> {
+fn hooks<E, S, L>(app: &mut App<S, L>, event: &E, commands: &mut Commands<S>) / Console where L: Dispatch<E, S> {
     <L as Dispatch<E, S>>::dispatch(&mut app.systems, event, &mut app.world, commands)
 }
 
@@ -4620,14 +4620,14 @@ fn join_commands<S>(parent: &mut Commands<S>, child: Commands<S>) {
 // (The group `G`'s active state exited, after what follows it, and then
 // `next` entered, with the transition's systems run after; or, cleared, no
 // state entered.)
-pub trait ExitGroup<G, N, S, L> { fn switch_to(&mut App<S, L>, &mut Commands<S>, N) }
+pub trait ExitGroup<G, N, S, L> { fn switch_to(&mut App<S, L>, &mut Commands<S>, N) / Console }
 impl<G, N, S, L> ExitGroup<G, N, S, L> for () where S: Holds<N>, L: Dispatch<OnEnter<N>, S> {
     fn switch_to(app: &mut App<S, L>, commands: &mut Commands<S>, next: N) {
         discard(app.world.put_resource(next));
         hooks<OnEnter<N>, S, L>(app, &OnEnter { none: no_elements() }, commands)
     }
 }
-pub trait ClearGroup<G, S, L> { fn clear_group(&mut App<S, L>, &mut Commands<S>) }
+pub trait ClearGroup<G, S, L> { fn clear_group(&mut App<S, L>, &mut Commands<S>) / Console }
 impl<G, S, L> ClearGroup<G, S, L> for () { fn clear_group(app: &mut App<S, L>, commands: &mut Commands<S>) { () } }
 impl<X, R, G, S, L> ClearGroup<G, S, L> for (Resource<X>, R)
     where X: State, <X as State>::Group: Same<G>, S: Holds<X>, L: Links<X, S, L>, L: Dispatch<OnExit<X>, S>, R: ClearGroup<G, S, L> {
@@ -4664,7 +4664,7 @@ impl<X, R, G, N, S, L> ExitGroup<G, N, S, L> for (Column<X>, R) where R: ExitGro
 
 // (A group that follows another's state left: its active state exited, with
 // nothing that follows it in turn.)
-pub trait LeaveGroup<G, S, L> { fn leave_group(&mut App<S, L>, &mut Commands<S>) }
+pub trait LeaveGroup<G, S, L> { fn leave_group(&mut App<S, L>, &mut Commands<S>) / Console }
 impl<G, S, L> LeaveGroup<G, S, L> for () { fn leave_group(app: &mut App<S, L>, commands: &mut Commands<S>) { () } }
 impl<X, R, G, S, L> LeaveGroup<G, S, L> for (Resource<X>, R)
     where X: State, <X as State>::Group: Same<G>, S: Holds<X>, L: Dispatch<OnExit<X>, S>, R: LeaveGroup<G, S, L> {
@@ -4681,7 +4681,7 @@ impl<X, R, G, S, L> LeaveGroup<G, S, L> for (Column<X>, R) where R: LeaveGroup<G
 }
 
 // (A state put in, and its `OnEnter` systems run: no transition.)
-fn enter_plain<Y, S, L>(app: &mut App<S, L>, state: Y, commands: &mut Commands<S>) where S: Holds<Y>, L: Dispatch<OnEnter<Y>, S> {
+fn enter_plain<Y, S, L>(app: &mut App<S, L>, state: Y, commands: &mut Commands<S>) / Console where S: Holds<Y>, L: Dispatch<OnEnter<Y>, S> {
     discard(app.world.put_resource(state));
     hooks<OnEnter<Y>, S, L>(app, &OnEnter { none: no_elements() }, commands)
 }
@@ -4689,8 +4689,8 @@ fn enter_plain<Y, S, L>(app: &mut App<S, L>, state: Y, commands: &mut Commands<S
 // What follows the state `X` among the app's systems: left newest first,
 // entered oldest first.
 pub trait Links<X, S, L> {
-    fn leave_links(&mut App<S, L>, &mut Commands<S>)
-    fn enter_links(&mut App<S, L>, &mut Commands<S>)
+    fn leave_links(&mut App<S, L>, &mut Commands<S>) / Console
+    fn enter_links(&mut App<S, L>, &mut Commands<S>) / Console
 }
 impl<X, S, L> Links<X, S, L> for () {
     fn leave_links(app: &mut App<S, L>, commands: &mut Commands<S>) { () }
@@ -4759,7 +4759,7 @@ impl<P, C, R, G, S> Follows<G, S> for (ComputedOf<P, C>, R) where C: State, <C a
 
 // A state entered: the group's active one exited, the new one put in, its
 // `OnEnter` systems, the transition's, and then what follows it.
-fn enter_state<T, S, L>(app: &mut App<S, L>, state: T, commands: &mut Commands<S>)
+fn enter_state<T, S, L>(app: &mut App<S, L>, state: T, commands: &mut Commands<S>) / Console
     where T: State, S: ExitGroup<<T as State>::Group, T, S, L>, S: Holds<T>, L: Dispatch<OnEnter<T>, S>,
           L: Links<T, S, L>, L: Follows<<T as State>::Group, S> {
     if(<L as Follows<<T as State>::Group, S>>::parent_active(&app.world)) {
@@ -4770,7 +4770,7 @@ fn enter_state<T, S, L>(app: &mut App<S, L>, state: T, commands: &mut Commands<S
 
 // What commands asked of states, done: each state asked for entered, each
 // group asked to be left left. Whether anything was.
-pub trait Requests<S, L> { fn take_requests(&mut App<S, L>, &mut Commands<S>) -> Bool }
+pub trait Requests<S, L> { fn take_requests(&mut App<S, L>, &mut Commands<S>) -> Bool / Console }
 impl<S, L> Requests<S, L> for () { fn take_requests(app: &mut App<S, L>, commands: &mut Commands<S>) -> Bool { false } }
 impl<X, R, S, L> Requests<S, L> for (Resource<Next<X>>, R)
     where X: State, S: Holds<Next<X>>, S: ExitGroup<<X as State>::Group, X, S, L>, S: Holds<X>, L: Dispatch<OnEnter<X>, S>,
@@ -4804,7 +4804,7 @@ impl<H, R, S, L> Requests<S, L> for (Column<H>, R) where R: Requests<S, L> {
 // were done may hide what came in.)
 pub trait Fires<S, L> {
     fn lengths(&Self) -> Vec<usize>
-    fn fire(&mut App<S, L>, &Vec<usize>, usize, &mut Commands<S>) -> Bool
+    fn fire(&mut App<S, L>, &Vec<usize>, usize, &mut Commands<S>) -> Bool / Console
 }
 impl<S, L> Fires<S, L> for () {
     fn lengths(columns: &()) -> Vec<usize> { Vec::new() }
@@ -4830,7 +4830,7 @@ impl<H, R, S, L> Fires<S, L> for (Resource<H>, R) where R: Fires<S, L> {
 }
 
 // Commands done, and then what they fire and ask, until nothing more is.
-fn flush<S, L>(app: &mut App<S, L>, commands: Commands<S>) where S: Fires<S, L>, S: Requests<S, L> {
+fn flush<S, L>(app: &mut App<S, L>, commands: Commands<S>) / Console where S: Fires<S, L>, S: Requests<S, L> {
     let mut pending = commands;
     let mut going = true;
     while({ going }) {
@@ -4847,7 +4847,7 @@ fn flush<S, L>(app: &mut App<S, L>, commands: Commands<S>) where S: Fires<S, L>,
 }
 
 // A condition that holds while `T` is the active state of its group.
-pub fn in_state<T>() -> fn(Option<&T>) -> Bool { fn(state: Option<&T>) -> Bool { is_some(state) } }
+pub fn in_state<T>() -> fn(Option<&T>) -> Bool / {Console} { fn(state: Option<&T>) -> Bool { is_some(state) } }
 
 // Tasks, upstream's `task(|world: AsyncWorld<_>| async move { .. })`: a
 // computation the app keeps from one emit to the next, at its place among
@@ -4891,15 +4891,15 @@ impl<S> Ask<S> {
 }
 pub effect Bridge<S> { reach(Ask<S>) -> (World<S>, Commands<S>) }
 
-pub enum TaskStep<S> { Waiting { ask: Ask<S>, rest: fn((World<S>, Commands<S>)) -> TaskStep<S> }, Ended(AsyncWorld<S>) }
-pub enum TaskState<S> { Fresh(fn(AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>}), Paused(Ask<S>, fn((World<S>, Commands<S>)) -> TaskStep<S>), Over }
+pub enum TaskStep<S> { Waiting { ask: Ask<S>, rest: fn((World<S>, Commands<S>)) -> TaskStep<S> / {Console} }, Ended(AsyncWorld<S>) }
+pub enum TaskState<S> { Fresh(fn(AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>, Console}), Paused(Ask<S>, fn((World<S>, Commands<S>)) -> TaskStep<S> / {Console}), Over }
 // (A waiting task holds its resumption, run once: Rust's `Box<dyn FnOnce>`.)
 impl Use<[0, 1]> for TaskStep<S> {}
 impl Use<[0, 1]> for TaskState<S> {}
 pub struct TaskOf<S> { state: TaskState<S> }
 
 // A task's computation, run until it waits or ends.
-fn start_task<S, B>(body: B, held: Option<(World<S>, Commands<S>)>) -> TaskStep<S> where B: Fn<(AsyncWorld<S>,), Output = AsyncWorld<S>, Effects = {Bridge<S>}>, B: Use<[0, 1]> {
+fn start_task<S, B>(body: B, held: Option<(World<S>, Commands<S>)>) -> TaskStep<S> / Console where B: Fn<(AsyncWorld<S>,), Output = AsyncWorld<S>, Effects = {Bridge<S>, Console}>, B: Use<[0, 1]>, B: 'static {
     handle body(AsyncWorld { held: held }) {
         done => TaskStep::Ended(done),
         reach(ask, k) => TaskStep::Waiting { ask: ask, rest: k }
@@ -4907,7 +4907,7 @@ fn start_task<S, B>(body: B, held: Option<(World<S>, Commands<S>)>) -> TaskStep<
 }
 
 // The world a task gives back, put in its place with what was asked of it done.
-fn give_back<S>(back: Option<(World<S>, Commands<S>)>, world: &mut World<S>) {
+fn give_back<S>(back: Option<(World<S>, Commands<S>)>, world: &mut World<S>) / Console {
     match(back) {
         Some((w, c)) => let mut w = w; apply(c, &mut w); *world = w,
         None => ()
@@ -4916,7 +4916,7 @@ fn give_back<S>(back: Option<(World<S>, Commands<S>)>, world: &mut World<S>) {
 
 // Where a task's run stopped: it waits, with the world given back, or it ended.
 // Whether it waits.
-fn settle_step<S>(task: &mut TaskOf<S>, step: TaskStep<S>, world: &mut World<S>) -> Bool {
+fn settle_step<S>(task: &mut TaskOf<S>, step: TaskStep<S>, world: &mut World<S>) -> Bool / Console {
     match(step) {
         TaskStep::Waiting { ask, rest } =>
             let Ask { label, ready, inbox, back, once } = ask;
@@ -4931,7 +4931,7 @@ fn settle_step<S>(task: &mut TaskOf<S>, step: TaskStep<S>, world: &mut World<S>)
 // it can go there.
 // (A step it asks of the label once more waits for the label's next
 // dispatch: one dispatch, one step of it, as a system runs once.)
-fn drive_task<S>(task: &mut TaskOf<S>, label: &'static str, world: &mut World<S>) where S: Columns {
+fn drive_task<S>(task: &mut TaskOf<S>, label: &'static str, world: &mut World<S>) / Console where S: Columns {
     let mut going = true;
     let mut stepped = false;
     while({ going }) {
@@ -4956,9 +4956,9 @@ fn drive_task<S>(task: &mut TaskOf<S>, label: &'static str, world: &mut World<S>
 
 // Run a system-like function on a world: its parameters fetched as a
 // system's are; `None` if one of them is not there.
-pub trait RunsOnWorld<S, O> { fn run_on(&Self, &mut World<S>, &mut Commands<S>) -> Option<O> fn touch_list() -> Vec<Touch> }
+pub trait RunsOnWorld<S, O> { fn run_on(&Self, &mut World<S>, &mut Commands<S>) -> Option<O> / Console fn touch_list() -> Vec<Touch> }
 impl<S, O, ..P, L, Ts, Lc, F> RunsOnWorld<S, O> for F
-    where F: Fn<(..P), Output = O>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
+    where F: Fn<(..P), Output = O, Effects = {Console}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
           L: Locals<State = Lc>, L: Fetch<(), S, (), F, O, Lc>, L: TouchNames {
     fn touch_list() -> Vec<Touch> { <L as TouchNames>::touch_names(Vec::new()) }
     fn run_on(f: &F, world: &mut World<S>, commands: &mut Commands<S>) -> Option<O> {
@@ -4968,7 +4968,7 @@ impl<S, O, ..P, L, Ts, Lc, F> RunsOnWorld<S, O> for F
 }
 
 // Wait for the label `L` and run `f` there; `Invalid` if it cannot run then.
-pub fn bridge<L, F, O, S>(world: &mut AsyncWorld<S>, label: L, f: F) -> Result<O, BridgeError> / {Bridge<S>}
+pub fn bridge<L, F, O, S>(world: &mut AsyncWorld<S>, label: L, f: F) -> Result<O, BridgeError> / {Console, Bridge<S>}
     where L: Schedule, F: RunsOnWorld<S, O> {
     discard(label);
     let (w, c) = reach(Ask { label: <L as Schedule>::NAME, ready: None, inbox: None, back: replace(&mut world.held, None), once: false });
@@ -4980,7 +4980,7 @@ pub fn bridge<L, F, O, S>(world: &mut AsyncWorld<S>, label: L, f: F) -> Result<O
 }
 
 // Wait for the label `L`, emit after emit, until `f` can run there.
-pub fn until<L, F, O, S>(world: &mut AsyncWorld<S>, label: L, f: F) -> O / {Bridge<S>}
+pub fn until<L, F, O, S>(world: &mut AsyncWorld<S>, label: L, f: F) -> O / {Console, Bridge<S>}
     where L: Schedule, F: RunsOnWorld<S, O> {
     discard(label);
     let mut made = None;
@@ -4998,7 +4998,7 @@ pub fn until<L, F, O, S>(world: &mut AsyncWorld<S>, label: L, f: F) -> O / {Brid
 }
 
 // Wait for the label `L` and run `f` on the whole world there.
-pub fn bridge_world<L, O, S, F>(world: &mut AsyncWorld<S>, label: L, f: F) -> O / {Bridge<S>} where L: Schedule, F: for<'a> Fn<(&'a mut World<S>,), Output = O>, F: Returns {
+pub fn bridge_world<L, O, S, F>(world: &mut AsyncWorld<S>, label: L, f: F) -> O / {Console, Bridge<S>} where L: Schedule, F: for<'a> Fn<(&'a mut World<S>,), Output = O, Effects = {Console}>, F: Returns {
     discard(label);
     let (w, c) = reach(Ask { label: <L as Schedule>::NAME, ready: None, inbox: None, back: replace(&mut world.held, None), once: false });
     let mut w = w;
@@ -5011,12 +5011,12 @@ pub fn bridge_world<L, O, S, F>(world: &mut AsyncWorld<S>, label: L, f: F) -> O 
 // it has seen changed (upstream's `world.state()`).
 pub struct Kept<F, Lc> { f: F, locals: Lc, last: i64 }
 pub trait StartLocals<Lc> { fn start_locals() -> Lc }
-impl<..P, L, Lc, F> StartLocals<Lc> for F where F: Fn<(..P)>, (..P): Parameters<Nested = L>, L: Locals<State = Lc> {
+impl<..P, L, Lc, F> StartLocals<Lc> for F where F: Fn<(..P), Effects = {Console}>, (..P): Parameters<Nested = L>, L: Locals<State = Lc> {
     fn start_locals() -> Lc { <L as Locals>::start() }
 }
-pub trait KeptRun<S, O, Lc> { fn run_kept(&Self, &mut World<S>, &mut Commands<S>, &mut Lc) -> Option<O> }
+pub trait KeptRun<S, O, Lc> { fn run_kept(&Self, &mut World<S>, &mut Commands<S>, &mut Lc) -> Option<O> / Console }
 impl<S, O, ..P, L, Ts, Lc, F> KeptRun<S, O, Lc> for F
-    where F: Fn<(..P), Output = O>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
+    where F: Fn<(..P), Output = O, Effects = {Console}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
           L: Fetch<(), S, (), F, O, Lc> {
     fn run_kept(f: &F, world: &mut World<S>, commands: &mut Commands<S>, locals: &mut Lc) -> Option<O> {
         <L as Fetch<(), S, (), F, O, Lc>>::fetch(&(), world, commands, locals, (), f)
@@ -5024,7 +5024,7 @@ impl<S, O, ..P, L, Ts, Lc, F> KeptRun<S, O, Lc> for F
 }
 pub fn keep<F, Lc>(f: F) -> Kept<F, Lc> where F: StartLocals<Lc> { Kept { f: f, locals: <F as StartLocals<Lc>>::start_locals(), last: 0 } }
 impl<F, Lc> Kept<F, Lc> {
-    pub fn bridge<L, O, S>(kept: &mut Self, world: &mut AsyncWorld<S>, label: L) -> Result<O, BridgeError> / {Bridge<S>}
+    pub fn bridge<L, O, S>(kept: &mut Self, world: &mut AsyncWorld<S>, label: L) -> Result<O, BridgeError> / {Console, Bridge<S>}
         where L: Schedule, F: KeptRun<S, O, Lc> {
         discard(label);
         let (w, c) = reach(Ask { label: <L as Schedule>::NAME, ready: None, inbox: None, back: replace(&mut world.held, None), once: true });
@@ -5039,8 +5039,10 @@ impl<F, Lc> Kept<F, Lc> {
     }
 }
 
-// Wait until `ready` holds, and go on at the first emit after.
-pub fn wait_until<S>(world: &mut AsyncWorld<S>, ready: fn() -> Bool) / {Bridge<S>} {
+// Wait until `ready` holds, and go on at the first emit after. (`ready` is
+// kept in the `Ask`, whose type says nothing of what it borrows: it borrows
+// nothing.)
+pub fn wait_until<S, R>(world: &mut AsyncWorld<S>, ready: R) / {Bridge<S>} where R: Fn<(), Output = Bool>, R: 'static {
     let (w, c) = reach(Ask { label: "", ready: Some(ready), inbox: None, back: replace(&mut world.held, None), once: false });
     world.held = Some((w, c))
 }
@@ -5072,7 +5074,7 @@ impl<G, S, T> Follows<G, S> for (TaskOf<S>, T) where T: Follows<G, S> {
 // it first waits for their type; `deliver` says whether one waits for them.
 // (`add_behaviors()` once, then `add_behavior<Counter, Frame>()` for each;
 // an `Inbox<Press>` resource for each event type: `add_inbox<Press>()`.)
-pub trait Behavior<S> { fn behave(Entity, Cx<S>) -> Cx<S> / {Bridge<S>} }
+pub trait Behavior<S> { fn behave(Entity, Cx<S>) -> Cx<S> / {Bridge<S>, Console} }
 
 // What a behavior has while it runs: its entity's world, as a task has it,
 // and which instance it is.
@@ -5226,7 +5228,7 @@ pub fn on_either<A, B, S>(cx: &mut Cx<S>) -> Result<A, B> / {Bridge<S>} where S:
     match(got) { Some(r) => r, None => abort("on_either") }
 }
 // Run a system-like function on the world now, as `bridge` does at its label.
-pub fn with<F, O, S>(cx: &mut Cx<S>, f: F) -> Result<O, BridgeError> where F: RunsOnWorld<S, O> {
+pub fn with<F, O, S>(cx: &mut Cx<S>, f: F) -> Result<O, BridgeError> / Console where F: RunsOnWorld<S, O> {
     match(replace(&mut cx.world.held, None)) {
         Some((w, c)) =>
             let mut w = w;
@@ -5254,8 +5256,8 @@ impl<H, R> Hides for (Resource<H>, R) where R: Hides { fn hides(columns: &(Resou
 
 // The instances of the behavior `B`, run at the label named `label`.
 pub struct BehaviorsOf<B, S> { label: &'static str, entities: Vec<Entity>, ids: Vec<usize>, states: Vec<TaskState<S>>, none: [B; 0] }
-pub fn start_behavior<B, S>(me: Entity, id: usize) -> fn(AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where B: Behavior<S> {
-    fn(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} {
+pub fn start_behavior<B, S>(me: Entity, id: usize) -> fn(AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>, Console} where B: Behavior<S> {
+    fn(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>, Console} {
         let cx = <B as Behavior<S>>::behave(me, Cx { world: world, me: me, id: id });
         cx.world
     }
@@ -5268,7 +5270,7 @@ impl<E, S, B, T> Dispatch<E, S> for (BehaviorsOf<B, S>, T)
     }
     fn dispatch_step(list: &mut (BehaviorsOf<B, S>, T), event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper { <T as Dispatch<E, S>>::dispatch_step(&mut list.1, event, world, commands, at) }
 }
-fn run_behaviors<B, S>(behaviors: &mut BehaviorsOf<B, S>, world: &mut World<S>) where S: Columns, S: Get<B>, S: Holds<Instances>, S: Hides, B: Behavior<S> {
+fn run_behaviors<B, S>(behaviors: &mut BehaviorsOf<B, S>, world: &mut World<S>) / Console where S: Columns, S: Get<B>, S: Holds<Instances>, S: Hides, B: Behavior<S> {
     // Those whose entity lost the marker, or ended: dropped.
     let entities = replace(&mut behaviors.entities, Vec::new());
     let ids = replace(&mut behaviors.ids, Vec::new());
@@ -5332,7 +5334,7 @@ fn forget_instance<S>(world: &mut World<S>, id: usize) where S: Holds<Instances>
     }
 }
 // A task dropped: what it waits with is let go of.
-fn drop_task<S>(state: TaskState<S>) {
+fn drop_task<S>(state: TaskState<S>) / Console {
     match(state) { TaskState::Paused(ask, rest) => discard(ask); cancel(rest), TaskState::Fresh(body) => discard(body), TaskState::Over => () }
 }
 impl<X, S, B, T, L> Links<X, S, L> for (BehaviorsOf<B, S>, T) where T: Links<X, S, L> {
@@ -5352,30 +5354,30 @@ impl<G, S, B, T> Follows<G, S> for (BehaviorsOf<B, S>, T) where T: Follows<G, S>
 // commands is done before the sync point is left. `until` asks again at the
 // next sync point while its parameters are not there.
 // (Those granted at one sync point are run one after another.)
-pub struct Request<S> { point: &'static str, touches: Vec<Touch>, run: for<'a, 'b> fn(&'a mut World<S>, &'b mut Commands<S>) -> Option<Request<S>> / {Threads}, fail: fn() }
+pub struct Request<S> { point: &'static str, touches: Vec<Touch>, run: for<'a, 'b> fn(&'a mut World<S>, &'b mut Commands<S>) -> Option<Request<S>> / {Threads, Console}, fail: fn() }
 // What a sync point runs for another thread: a function as a system is, or
 // one that may wait (`waits(f)`: at a barrier, for a channel), run among
 // the threads of the point's run.
 // (What it touches within the envelope of the point `P` it is run at.)
 pub trait RemoteWithin<P> {}
-impl<P, Env, ..Q, L, Ts, F> RemoteWithin<P> for F where F: Fn<(..Q)>, (..Q): Parameters<Nested = L>, L: AllTouches<List = Ts>, P: PointGroups<List = Env>, Ts: WithinEnvelope<Env> {}
-impl<P, Env, ..Q, L, Ts, F> RemoteWithin<P> for Waits<F> where F: Fn<(..Q), Effects = {std::thread::Threads}>, (..Q): Parameters<Nested = L>, L: AllTouches<List = Ts>, P: PointGroups<List = Env>, Ts: WithinEnvelope<Env> {}
-pub trait RunsRemote<S, O> { type Touched; fn run_remote(&Self, &mut World<S>, &mut Commands<S>) -> Option<O> / {Threads} fn remote_touches() -> Vec<Touch> }
+impl<P, Env, ..Q, L, Ts, F> RemoteWithin<P> for F where F: Fn<(..Q), Effects = {Console}>, (..Q): Parameters<Nested = L>, L: AllTouches<List = Ts>, P: PointGroups<List = Env>, Ts: WithinEnvelope<Env> {}
+impl<P, Env, ..Q, L, Ts, F> RemoteWithin<P> for Waits<F> where F: Fn<(..Q), Effects = {Console, std::thread::Threads}>, (..Q): Parameters<Nested = L>, L: AllTouches<List = Ts>, P: PointGroups<List = Env>, Ts: WithinEnvelope<Env> {}
+pub trait RunsRemote<S, O> { type Touched; fn run_remote(&Self, &mut World<S>, &mut Commands<S>) -> Option<O> / {Console, Threads} fn remote_touches() -> Vec<Touch> }
 impl<S, O, ..P, L, Ts, Lc, F> RunsRemote<S, O> for F
-    where F: Fn<(..P), Output = O>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
+    where F: Fn<(..P), Output = O, Effects = {Console}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
           L: Locals<State = Lc>, L: Fetch<(), S, (), F, O, Lc>, L: TouchNames {
     type Touched = Ts;
-    fn run_remote(f: &F, world: &mut World<S>, commands: &mut Commands<S>) -> Option<O> / {Threads} {
+    fn run_remote(f: &F, world: &mut World<S>, commands: &mut Commands<S>) -> Option<O> / {Console, Threads} {
         let mut locals = <L as Locals>::start();
         <L as Fetch<(), S, (), F, O, Lc>>::fetch(&(), world, commands, &mut locals, (), f)
     }
     fn remote_touches() -> Vec<Touch> { <L as TouchNames>::touch_names(Vec::new()) }
 }
 impl<S, O, ..P, L, Ts, Lc, F> RunsRemote<S, O> for Waits<F>
-    where F: Fn<(..P), Output = O, Effects = {Threads}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
+    where F: Fn<(..P), Output = O, Effects = {Console, Threads}>, (..P): Parameters<Nested = L>, L: AllTouches<List = Ts>, Ts: AllApart,
           L: Locals<State = Lc>, L: Takes<(), S>, L: CallTaken<(), S, (), Waits<F>, O, Lc>, L: TouchNames {
     type Touched = Ts;
-    fn run_remote(w: &Waits<F>, world: &mut World<S>, commands: &mut Commands<S>) -> Option<O> / {Threads} {
+    fn run_remote(w: &Waits<F>, world: &mut World<S>, commands: &mut Commands<S>) -> Option<O> / {Console, Threads} {
         match(<L as Takes<(), S>>::take_asked(world)) {
             Some(taken) =>
                 let mut t = taken;
@@ -5399,7 +5401,7 @@ impl<S> Remote<S> {
     // Another handle to the same world.
     pub fn share(remote: &Self) -> Remote<S> { Remote { queue: std::thread::share(&remote.queue) } }
     // Run `f` at the next sync point named `P`, and wait for what it gives.
-    pub fn bridge<P, F, O>(remote: &Self, point: P, f: F) -> Result<O, BridgeError> / {Threads} where P: Schedule, F: RunsRemote<S, O>, F: Use<[0, *]>, O: Use<[0, *]>, F: RemoteWithin<P> {
+    pub fn bridge<P, F, O>(remote: &Self, point: P, f: F) -> Result<O, BridgeError> / {Console, Threads} where P: Schedule, F: RunsRemote<S, O>, F: Use<[0, *]>, O: Use<[0, *]>, F: RemoteWithin<P> {
         discard(point);
         let (tx, rx) = channel();
         let asked = bridge_request<S, F, O>(<P as Schedule>::NAME, f, tx);
@@ -5424,7 +5426,7 @@ impl<S> Remote<S> {
 fn bridge_request<S, F, O>(point: &'static str, f: F, tx: std::thread::Sender<Result<O, BridgeError>>) -> Request<S> where F: RunsRemote<S, O>, F: Use<[0, *]>, O: Use<[0, *]> {
     let touches = <F as RunsRemote<S, O>>::remote_touches();
     let back = tx;
-    Request { point: point, touches: touches, run: fn(world: &mut World<S>, commands: &mut Commands<S>) -> Option<Request<S>> / {Threads} {
+    Request { point: point, touches: touches, run: fn(world: &mut World<S>, commands: &mut Commands<S>) -> Option<Request<S>> / {Console, Threads} {
         let g = f;
         let to = tx;
         match(<F as RunsRemote<S, O>>::run_remote(&g, world, commands)) { Some(out) => send(&to, Ok(out)), None => send(&to, Err(BridgeError::Invalid)) };
@@ -5434,7 +5436,7 @@ fn bridge_request<S, F, O>(point: &'static str, f: F, tx: std::thread::Sender<Re
 // (Asked again at the next sync point while it cannot run.)
 fn until_request<S, F, O>(point: &'static str, f: F, tx: std::thread::Sender<O>) -> Request<S> where F: RunsRemote<S, O>, F: Use<[0, *]>, O: Use<[0, *]> {
     let touches = <F as RunsRemote<S, O>>::remote_touches();
-    Request { point: point, touches: touches, run: fn(world: &mut World<S>, commands: &mut Commands<S>) -> Option<Request<S>> / {Threads} {
+    Request { point: point, touches: touches, run: fn(world: &mut World<S>, commands: &mut Commands<S>) -> Option<Request<S>> / {Console, Threads} {
         let g = f;
         let to = tx;
         match(<F as RunsRemote<S, O>>::run_remote(&g, world, commands)) {
@@ -5511,7 +5513,7 @@ impl<E, S, P> System<E, S> for SyncPointOf<P> where P: Schedule, P: PointKind, P
             Some((ptr_mut(world), mine, Vec::new()))
         }
     }
-    fn run_prepared(system: &mut SyncPointOf<P>, event: &E, prepared: &mut (PtrMut<World<S>>, Vec<Request<S>>, Vec<Request<S>>), commands: &mut Commands<S>) / {std::thread::Threads} {
+    fn run_prepared(system: &mut SyncPointOf<P>, event: &E, prepared: &mut (PtrMut<World<S>>, Vec<Request<S>>, Vec<Request<S>>), commands: &mut Commands<S>) / {Console, std::thread::Threads} {
         let at = prepared.0;
         let mine = replace(&mut prepared.1, Vec::new());
         let mut again = Vec::new();
@@ -5561,7 +5563,7 @@ impl<E, S, P> System<E, S> for SyncPointOf<P> where P: Schedule, P: PointKind, P
             } else {
                 let first = match(Vec::remove(&mut mine, 0)) { Some(f) => f, None => abort("no request") };
                 let Request { point, touches, run, fail } = first;
-                match(std::thread::scope(fn(s: &std::thread::Scope) -> Option<Request<S>> / {Threads} { run(world, commands) })) { Some(later) => Vec::push(&mut kept, later), None => () }
+                match(std::thread::scope(fn(s: &std::thread::Scope) -> Option<Request<S>> / {Console, Threads} { run(world, commands) })) { Some(later) => Vec::push(&mut kept, later), None => () }
             }
         };
         lock(&world.remotes, fn(queue: &mut Vec<Request<S>>) { let mut later = replace(queue, Vec::new()); *queue = join_onto(kept, later) })
@@ -5602,24 +5604,24 @@ fn apart_from_all(mine: &Vec<Touch>, others: &Vec<Vec<Touch>>) -> Bool {
 // A wave run: one alone where it is; more at once, each on a thread of its
 // own, the world lent to each (they touch what is apart), and their commands
 // done after in the order asked. What each asks again is given back.
-fn run_wave<S>(wave: Vec<Request<S>>, world: &mut World<S>) -> Vec<Request<S>> {
+fn run_wave<S>(wave: Vec<Request<S>>, world: &mut World<S>) -> Vec<Request<S>> / Console {
     if(len_at(&wave) == 1) {
         let (first, _) = first_of(wave);
         let Request { point, touches, run, fail } = first;
         let mut mine = no_commands(&*world);
-        let again = std::thread::scope(fn(s: &std::thread::Scope) -> Option<Request<S>> / {Threads} { run(world, &mut mine) });
+        let again = std::thread::scope(fn(s: &std::thread::Scope) -> Option<Request<S>> / {Console, Threads} { run(world, &mut mine) });
         apply(mine, world);
         match(again) { Some(later) => Vec::from_array([later]), None => Vec::new() }
     } else {
         let at = ptr_mut(world);
-        let done = std::thread::scope(fn(s: &std::thread::Scope) -> Vec<(Option<Request<S>>, Commands<S>)> / {std::thread::Threads} {
+        let done = std::thread::scope(fn(s: &std::thread::Scope) -> Vec<(Option<Request<S>>, Commands<S>)> / {Console, std::thread::Threads} {
             let mut cells = Vec::new();
             let mut each = into_iter(wave);
             while({ match(next(&mut each)) {
                 Some(r) =>
                     let Request { point, touches, run, fail } = r;
                     let w = at;
-                    let cell = unsafe { std::thread::spawn_unchecked(s, fn() -> (Option<Request<S>>, Commands<S>) / {std::thread::Threads} {
+                    let cell = unsafe { std::thread::spawn_unchecked(s, fn() -> (Option<Request<S>>, Commands<S>) / {Console, std::thread::Threads} {
                         let lent: &mut World<S> = unsafe { std::ptr::as_mut(w) };
                         let mut theirs = no_commands(&*lent);
                         let again = run(lent, &mut theirs);
@@ -5787,8 +5789,8 @@ impl<S> Drop for AppGuard<S> {
     }
 }
 // A request told the world is closed, and let go.
-fn fail_request<S>(r: Request<S>) / {Threads} { let Request { point, touches, run, fail } = r; cancel(run); fail() }
-fn fail_request_now<S>(r: Request<S>) { std::thread::scope(fn(s: &std::thread::Scope) / {Threads} { fail_request(r) }) }
+fn fail_request<S>(r: Request<S>) / {Console, Threads} { let Request { point, touches, run, fail } = r; cancel(run); fail() }
+fn fail_request_now<S>(r: Request<S>) { std::thread::scope(fn(s: &std::thread::Scope) / {Console, Threads} { fail_request(r) }) }
 fn closed_mark<S>() -> Request<S> { Request { point: "%closed", touches: Vec::new(), run: fn(world: &mut World<S>, commands: &mut Commands<S>) -> Option<Request<S>> / {Threads} { None }, fail: fn() { () } } }
 fn is_closed<S>(queue: &Vec<Request<S>>) -> Bool {
     let mut i = 0;
@@ -5877,7 +5879,7 @@ impl<S, L> App<S, L> {
     }
 
     // Add what a plugin has: its components, then what it builds.
-    pub fn add_plugins<P>(app: Self, plugin: P) -> <P as Plugin<S, L>>::Out where P: Plugin<S, L> {
+    pub fn add_plugins<P>(app: Self, plugin: P) -> <P as Plugin<S, L>>::Out / Console where P: Plugin<S, L> {
         <P as Plugin<S, L>>::build(plugin, <P as Plugin<S, L>>::register(app))
     }
 
@@ -5952,7 +5954,7 @@ impl<S, L> App<S, L> {
     // has the name.
     pub fn why_not(app: &Self, name: &str, entity: Entity) -> Option<Vec<String>> where L: Listed<S> { <L as Listed<S>>::why_listed(&app.systems, name, &app.world, entity) }
 
-    pub fn build(app: Self) -> Self where S: Bringers<S>, L: WorldHooks<S>, S: FreshResources {
+    pub fn build(app: Self) -> Self / Console where S: Bringers<S>, L: WorldHooks<S>, S: FreshResources {
         let mut app = app;
         let (names, fns) = <S as Bringers<S>>::bringers();
         app.world.bring_names = names;
@@ -5972,7 +5974,7 @@ impl<S, L> App<S, L> {
     }
 
     // Make `state` its group's active state.
-    pub fn set_state<T>(app: &mut Self, state: T)
+    pub fn set_state<T>(app: &mut Self, state: T) / Console
         where T: State, S: ExitGroup<<T as State>::Group, T, S, L>, S: Holds<T>, L: Dispatch<OnEnter<T>, S>,
               L: Links<T, S, L>, L: Follows<<T as State>::Group, S>, S: Fires<S, L>, S: Requests<S, L> {
         let mut commands = no_commands(&app.world);
@@ -5980,13 +5982,13 @@ impl<S, L> App<S, L> {
         flush(app, commands)
     }
     // Leave the group `G`'s active state, if there is one: no transition.
-    pub fn clear_state<G>(app: &mut Self) where S: ClearGroup<G, S, L>, S: Fires<S, L>, S: Requests<S, L> {
+    pub fn clear_state<G>(app: &mut Self) / Console where S: ClearGroup<G, S, L>, S: Fires<S, L>, S: Requests<S, L> {
         let mut commands = no_commands(&app.world);
         <S as ClearGroup<G, S, L>>::clear_group(app, &mut commands);
         flush(app, commands)
     }
     // The app, with `state` its group's active state from the start.
-    pub fn init_state<T>(app: Self, state: T) -> Self
+    pub fn init_state<T>(app: Self, state: T) -> Self / Console
         where T: State, S: ExitGroup<<T as State>::Group, T, S, L>, S: Holds<T>, L: Dispatch<OnEnter<T>, S>,
               L: Links<T, S, L>, L: Follows<<T as State>::Group, S>, S: Fires<S, L>, S: Requests<S, L> {
         let mut app = app;
@@ -6024,8 +6026,9 @@ impl<S, L> App<S, L> {
     pub fn tasks(app: &Self) -> Vec<TaskStatus> where L: TaskStatuses { <L as TaskStatuses>::statuses(&app.systems) }
     // How what may run side by side is run.
     pub fn with_execution_mode(app: Self, mode: ExecutionMode) -> Self { discard(mode); app }
-    // A task, at this place among the systems (see `TaskOf`).
-    pub fn add_task(app: Self, body: fn(AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>}) -> App<S, (TaskOf<S>, L)> {
+    // A task, at this place among the systems (see `TaskOf`). (It borrows
+    // nothing: the app keeps it, and its type says nothing of what it holds.)
+    pub fn add_task<B>(app: Self, body: B) -> App<S, (TaskOf<S>, L)> where B: Fn<(AsyncWorld<S>,), Output = AsyncWorld<S>, Effects = {Bridge<S>, Console}>, B: 'static {
         let App { world, systems, guard } = app;
         App { world: world, systems: (TaskOf { state: TaskState::Fresh(body) }, systems), guard: guard }
     }
@@ -6037,7 +6040,7 @@ impl<S, L> App<S, L> {
         App { world: world, systems: (ComputedOf { none: no_elements() }, systems), guard: guard }
     }
     // The world's structural operations, with the hooks they fire.
-    pub fn spawn_bundle<B>(app: &mut Self, bundle: B) -> Entity where B: Bundle<S>, B: Hooked<S, L>, S: ByName<S, L> {
+    pub fn spawn_bundle<B>(app: &mut Self, bundle: B) -> Entity / Console where B: Bundle<S>, B: Hooked<S, L>, S: ByName<S, L> {
         let entity = app.world.spawn_bundle(bundle);
         let brought = replace(&mut app.world.brought_entities, Vec::new());
         let names = replace(&mut app.world.brought_names, Vec::new());
@@ -6047,7 +6050,7 @@ impl<S, L> App<S, L> {
         fire_brought(app, &brought, &names, 1);
         entity
     }
-    pub fn spawn_batch<A, B>(app: &mut Self, bundles: A) -> Vec<Entity> where A: std::vec::ToVec<Elem = B>, B: Bundle<S>, B: Hooked<S, L>, S: ByName<S, L> {
+    pub fn spawn_batch<A, B>(app: &mut Self, bundles: A) -> Vec<Entity> / Console where A: std::vec::ToVec<Elem = B>, B: Bundle<S>, B: Hooked<S, L>, S: ByName<S, L> {
         let made = app.world.spawn_batch(std::vec::to_vec(bundles));
         let brought = replace(&mut app.world.brought_entities, Vec::new());
         let names = replace(&mut app.world.brought_names, Vec::new());
@@ -6057,7 +6060,7 @@ impl<S, L> App<S, L> {
         fire_brought(app, &brought, &names, 1);
         made
     }
-    pub fn insert<T>(app: &mut Self, entity: Entity, value: T) -> Option<T>
+    pub fn insert<T>(app: &mut Self, entity: Entity, value: T) -> Option<T> / Console
         where S: Get<T>, T: EvictOne<S>, T: Schedule, T: Put<S>, T: Use<[0, *]>, S: Fires<S, L>, S: Requests<S, L>,
               L: Dispatch<OnAdd<T>, S>, L: Dispatch<OnInsert<T>, S>, L: Dispatch<OnReplace<T>, S>, T: EvictsHooked<S, L>, S: ByName<S, L> {
         <T as EvictsHooked<S, L>>::evicting_hooked(app, entity);
@@ -6072,11 +6075,11 @@ impl<S, L> App<S, L> {
         fire_brought(app, &brought, &names, 1);
         old
     }
-    pub fn remove<T>(app: &mut Self, entity: Entity) -> Option<T> where S: Get<T>, T: Schedule, T: Take<S>, S: Fires<S, L>, S: Requests<S, L>, L: Dispatch<OnRemove<T>, S> {
+    pub fn remove<T>(app: &mut Self, entity: Entity) -> Option<T> / Console where S: Get<T>, T: Schedule, T: Take<S>, S: Fires<S, L>, S: Requests<S, L>, L: Dispatch<OnRemove<T>, S> {
         if(<S as Get<T>>::has(&app.world.columns, entity)) { app.emit<OnRemove<T>>(&OnRemove { entities: Vec::from_array([entity]), none: no_elements() }) };
         app.world.remove<T>(entity)
     }
-    pub fn despawn(app: &mut Self, entity: Entity) -> Bool where S: Columns, S: Unlinks<S>, S: RemoveHooks<S, L> {
+    pub fn despawn(app: &mut Self, entity: Entity) -> Bool / Console where S: Columns, S: Unlinks<S>, S: RemoveHooks<S, L> {
         if(alive(&app.world, entity)) {
             // (What is under it by a `Linked` relation ends after it, each
             // with its hooks, as upstream's.)
@@ -6093,7 +6096,7 @@ impl<S, L> App<S, L> {
     // `flag` whether it ran; 2 a condition, `flag` what it said), at which
     // place of the pass, or that the pass is done (`finished`), when the next
     // starts over.
-    pub fn step<E>(app: &mut Self, event: &E) -> StepReport where L: Dispatch<E, S>, S: Fires<S, L>, S: Requests<S, L> {
+    pub fn step<E>(app: &mut Self, event: &E) -> StepReport / Console where L: Dispatch<E, S>, S: Fires<S, L>, S: Requests<S, L> {
         let index = app.world.stepping;
         let mut commands = no_commands(&app.world);
         let after = <L as Dispatch<E, S>>::dispatch_step(&mut app.systems, event, &mut app.world, &mut commands, Stepper { at: 0, target: index, kind: 0, flag: false });
@@ -6109,7 +6112,7 @@ impl<S, L> App<S, L> {
 
     // Run every system registered under what is emitted, then do what they
     // asked, and what that fires and asks in turn.
-    pub fn emit<E>(app: &mut Self, event: &E) where L: Dispatch<E, S>, S: Fires<S, L>, S: Requests<S, L> {
+    pub fn emit<E>(app: &mut Self, event: &E) / Console where L: Dispatch<E, S>, S: Fires<S, L>, S: Requests<S, L> {
         let mut commands = no_commands(&app.world);
         <L as Dispatch<E, S>>::dispatch(&mut app.systems, event, &mut app.world, &mut commands);
         flush(app, commands)

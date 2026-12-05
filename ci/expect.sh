@@ -65,7 +65,14 @@ if [ $# -ne 1 ] || [ ! -d "$1" ]; then
 fi
 dir=$(cd "$1" && pwd)
 list=$(mktemp)
-trap 'rm -f "$list"' EXIT
+# (The prelude and library checked once, from nothing, for every program:
+# each compile takes them from there, `GLORIOUS_SHARED`, and keeps nothing.)
+shared=$(mktemp -d)
+trap 'rm -rf "$list" "$shared"' EXIT
+if [ -z "${GLORIOUS_SHARED:-}" ] && "$G" library "$shared"; then
+    GLORIOUS_SHARED=$shared
+    export GLORIOUS_SHARED
+fi
 for f in "$dir"/*.glorious; do
     [ -e "${f%.glorious}.expect" ] && printf '%s\n' "$f"
 done > "$list"

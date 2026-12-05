@@ -32,10 +32,12 @@ pub trait SplitFirst {
     fn split_first(Self) -> (First, Rest)
 }
 
-// A function called with a tuple's parts, `f(..t)`: one that performs
-// nothing, and one that may wait (`std::thread::Threads`).
-pub trait Apply<F, O> { fn apply_parts(&F, Self) -> O }
-pub trait ApplyWaiting<F, O> { fn apply_parts_waiting(&F, Self) -> O / {std::thread::Threads} }
+// A function called with a tuple's parts, `f(..t)`: it performs what the
+// function does (`Effects`).
+pub trait Apply<F, O> {
+    type Effects: EffectRow = {};
+    fn apply_parts(&F, Self) -> O / { | Self::Effects }
+}
 
 // A function, by what it takes, as pairs, and what it gives.
 pub trait Callable {

@@ -12,6 +12,7 @@ job_part JobOut3 outPart3 putPart3 clearPart3 restorePart3 [
   envLent : Array (String × List (Ident × Nat) × List (Ident × Nat) × List Ident × Flat.Body × List Flat.StmtId),
   fnGroups : ListO (FnName × List (List Nat)),
   fnRunsIn : ListO (FnName × List (Nat × Bool)),
+  fnFollowed : ListO (FnName × List (Nat × Option String)),
   bindLoans : MapO Nat Nat,
   envBlocks : Array Nat,
   inPlace : Array Nat,

@@ -51,8 +51,8 @@ fn spawner<S>(spawned: &mut Local<i64>, commands: &mut Commands<S>) where S: ecs
 }
 fn looker<S>(q: &mut Query<(&Pos,), ()>, commands: &mut Commands<S>) { () }
 
-fn hp_added(trigger: &OnAdd<Hp>) { say(String::from("hp added x") + len_at(&trigger.entities).to_string().as_str()) }
-fn linked<S>(world: &mut World<S>) where S: ecs::Get<Hp>, S: ecs::Columns, S: ecs::Unlinks<S>, S: ecs::Get<ecs::Relates<ChildOf>>, S: ecs::Get<ecs::Sources<ChildOf>> {
+fn hp_added(trigger: &OnAdd<Hp>) / Console { say(String::from("hp added x") + len_at(&trigger.entities).to_string().as_str()) }
+fn linked<S>(world: &mut World<S>) / Console where S: ecs::Get<Hp>, S: ecs::Columns, S: ecs::Unlinks<S>, S: ecs::Get<ecs::Relates<ChildOf>>, S: ecs::Get<ecs::Sources<ChildOf>> {
     let parent = world.spawn_bundle((Hp,));
     let child = world.spawn_bundle((Hp,));
     discard(world.relate(child, ChildOf, parent));
@@ -63,7 +63,7 @@ fn count_up(q: &mut Query<(&mut Spawned,), ()>) -> i64 {
     q.for_each() { (mut s,) => s.0 = s.0 + 1; };
     q.count()
 }
-fn ticking<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where S: ecs::Get<Spawned>, S: ecs::Hidden<(&mut Spawned,), ()> {
+fn ticking<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Console, Bridge<S>} where S: ecs::Get<Spawned>, S: ecs::Hidden<(&mut Spawned,), ()> {
     let mut world = world;
     let mut system = keep(count_up);
     let mut going = true;
@@ -71,9 +71,9 @@ fn ticking<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>} where S: ecs:
     world
 }
 
-fn game<S, L>(app: App<S, L>) -> App<S, (ecs::TaskOf<S>, (ecs::On<Update, ecs::Exclusive<fn(&mut World<S>) -> ()>>, (ecs::On<OnAdd<Hp>, ecs::SharedSystem<<fn(&OnAdd<Hp>) -> () as ecs::IntoSystem<OnAdd<Hp>, S>>::Out>>,
-        (ecs::On<Update, <fn(&mut Query<(&Pos,), ()>, &mut Commands<S>) -> () as ecs::IntoSystem<Update, S>>::Out>,
-        (ecs::On<Update, <ecs::Parallel<(fn(&mut Query<(&mut Pos, &Vel), ()>) -> (), (fn(&mut Local<i64>, &mut Commands<S>) -> (), ()))> as ecs::IntoSystem<Update, S>>::Out>, L)))))>
+fn game<S, L>(app: App<S, L>) -> App<S, (ecs::TaskOf<S>, (ecs::On<Update, ecs::Exclusive<fn(&mut World<S>) -> () / {Console}>>, (ecs::On<OnAdd<Hp>, ecs::SharedSystem<<fn(&OnAdd<Hp>) -> () / {Console} as ecs::IntoSystem<OnAdd<Hp>, S>>::Out>>,
+        (ecs::On<Update, <fn(&mut Query<(&Pos,), ()>, &mut Commands<S>) -> () / {Console} as ecs::IntoSystem<Update, S>>::Out>,
+        (ecs::On<Update, <ecs::Parallel<(fn(&mut Query<(&mut Pos, &Vel), ()>) -> () / {Console}, (fn(&mut Local<i64>, &mut Commands<S>) -> () / {Console}, ()))> as ecs::IntoSystem<Update, S>>::Out>, L)))))>
     where S: ecs::Get<Pos>, S: ecs::Get<Vel>, S: ecs::Get<Hp>, S: ecs::Get<Spawned>, S: ecs::Columns, S: ecs::Unlinks<S>,
           S: ecs::Get<ecs::Relates<ChildOf>>, S: ecs::Get<ecs::Sources<ChildOf>>, S: ecs::Hidden<(&mut Pos, &Vel), ()>,
           S: ecs::Hidden<(&Pos,), ()>, S: ecs::Hidden<(&mut Spawned,), ()> {

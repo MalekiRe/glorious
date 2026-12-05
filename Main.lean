@@ -38,6 +38,12 @@ public import Glorious.Native
   With `--lib`, `OUT` is a static library for C to link against (with
   `-lpthread -ldl -lm`): the runtime and the program's `extern "C" fn`s,
   which C calls, and no `main` (the program need not write one).
+  `FILE.ll`: the IR a `glorious native` or `glorious natives` wrote, built
+  without compiling the program again.
+* `glorious natives` writes, of each program named on a line of its input
+  (`STEM.glorious`, or `STEM.gbc` beside it), the IR `glorious native`
+  writes, to `STEM.ll`: compiled side by side in one process, the prelude
+  checked once for all of them. It says each line again when it is done.
 * `glorious headers FILE OUT.h` writes a C header declaring the program's
   `#[repr(C)]` structs and its `pub extern "C" fn`s.
   With `-g`, with debug information (`Native.Debug`): a debugger breaks on
@@ -45,6 +51,11 @@ public import Glorious.Native
   shows its locals; built without optimizing, as C's `-g` is.
 * `glorious cases DIR` writes every test program, with its bytecode where it
   compiles, for what runs them from outside.
+* `glorious library DIR` checks the prelude and the library once, from
+  nothing, into `DIR`, for many compiles of programs each compiled once
+  (`ci/expect.sh`, `conformance/run.sh`): each told `GLORIOUS_SHARED=DIR`
+  takes them from there, whether or not `GLORIOUS_FRESH` is set, and keeps
+  nothing for a later compile.
 * `glorious selftest [VM]` runs the test programs on the Core machine and the
   Lean bytecode machine, and on the Rust VM if its path is given; then what
   `Glorious/Checks.lean` asks; then says how many of the programs compile,
@@ -348,22 +359,62 @@ def keptIn {α : Type} [Nonempty α] (fresh : Bool) (file : System.FilePath) (ke
     IO α := do
   if fresh then pure none_ else pure ((← Trace.timedIO s!"load: {key}" (Store.load file key)).getD none_)
 
-/-- Compile the program at `path`, with the modules it has in other files,
-taking what earlier compiles kept (`GLORIOUS_FRESH` set: nothing is read). -/
-def compileFile (path : String) (reachOnly : Bool := false) : IO (Except String Compiled) := do
-  let fresh := (← IO.getEnv "GLORIOUS_FRESH").isSome
-  let dir ← Target.dirOf path
-  let library ← Target.libraryDir
+/-- `GLORIOUS_SHARED=DIR`: a compile that is one of many, each of a program
+compiled once (the error cases, the conformance cases): the prelude and the
+library as `glorious library DIR` checked them, read from `DIR` whether or
+not `GLORIOUS_FRESH` is set, and nothing kept for a later compile. -/
+def sharedDir : IO (Option System.FilePath) := do
+  pure ((← IO.getEnv "GLORIOUS_SHARED").map System.FilePath.mk)
+
+/-- What a compile of any program starts from, as earlier processes of this
+compiler kept it in the library's directory (nothing where `fresh`), or as
+`glorious library` wrote it to `GLORIOUS_SHARED` (`sharedDir`): the
+library's modules as checked, the prelude and the library checked (with the
+library and without), and the prelude parsed. -/
+def libraryKeptIn (fresh : Bool) :
+    IO (Check.Kept × List (Bool × (Nat × Check.St)) × Option (List Syntax.Item × Syntax.Fixities)) := do
+  let shared ← sharedDir
+  let library ← match shared with
+    | some d => pure d
+    | none => Target.libraryDir
+  let libraryFresh := fresh && shared.isNone
   -- (And what any program kept of the library's modules, checked first.)
-  let libraryKept ← keptIn fresh (library / "units") "units" ({} : Check.Kept)
+  let libraryKept ← keptIn libraryFresh (library / "units") "units" ({} : Check.Kept)
   -- (The prelude and library as checked, by an earlier process of this
   -- compiler, for any program.)
   let firsts ← [true, false].filterMapM fun std => do
-    pure (((← keptIn fresh (library / s!"first-{std}") "first" ([] : List (Nat × Check.St))).head?).map
+    pure (((← keptIn libraryFresh (library / s!"first-{std}") "first" ([] : List (Nat × Check.St))).head?).map
       (std, ·))
   -- (The prelude as any earlier process of this compiler parsed it.)
-  let preludeKept ← if fresh then pure none else
+  let preludeKept ← if libraryFresh then pure none else
     Store.load (α := List Syntax.Item × Syntax.Fixities) (library / "prelude") "prelude"
+  pure (libraryKept, firsts, preludeKept)
+
+/-- Keep in the library's directory what a compile of any program starts
+from (`libraryKeptIn`) that was made anew: the prelude parsed (where
+`preludeKept` is none), the prelude or the library checked (`made`), and
+the library's modules, and a program's modules that are files, as checked
+(`units`), with those kept before (`kept`), where one is new. Each written
+on a thread of its own. -/
+def keepLibrary (kept units : Check.Kept) (made : List (Bool × (Nat × Check.St)))
+    (preludeKept : Option (List Syntax.Item × Syntax.Fixities)) : IO Unit := do
+  let library ← Target.libraryDir
+  if preludeKept.isNone then
+    if let .ok parsed := readPrelude.get then
+      keep <| Trace.timedIO "save: prelude" (Store.save (library / "prelude") "prelude" parsed)
+  for (std, first) in made do
+    keep <| Trace.timedIO "save: first" (Store.save (library / s!"first-{std}") "first" [first])
+  unless units.toList.all (fun (k, vs) => vs.all fun v => (kept[k]?).any (·.any (·.own == v.own))) do
+    keep <| Trace.timedIO "save: units" (Store.save (library / "units") "units" (Jobs.Table.merge kept units))
+
+/-- Compile the program at `path`, with the modules it has in other files,
+taking what earlier compiles kept (`GLORIOUS_FRESH` set: nothing is read;
+`GLORIOUS_SHARED`, `sharedDir`: the prelude and library from there). -/
+def compileFile (path : String) (reachOnly : Bool := false) : IO (Except String Compiled) := do
+  let fresh := (← IO.getEnv "GLORIOUS_FRESH").isSome
+  let dir ← Target.dirOf path
+  let shared ← sharedDir
+  let (libraryKept, firsts, preludeKept) ← libraryKeptIn fresh
   -- (Each stage's results as the last compiles of the program made them.)
   let stages : Stages :=
     { texts := ← loadJobs fresh dir "texts", parsed := ← loadJobs fresh dir "parsed"
@@ -379,20 +430,12 @@ def compileFile (path : String) (reachOnly : Bool := false) : IO (Except String 
       (stages := some stages))
   -- (Of a compile of what `main` reaches alone, nothing is kept: the one
   -- after it, of everything, keeps what it makes.)
-  if let .ok c := result then unless reachOnly do keep <| Trace.timedIO "save what is kept" do
+  if let .ok c := result then unless reachOnly || shared.isSome do keep <| Trace.timedIO "save what is kept" do
     -- (The program's own unit's state is not kept: a compile of the same
     -- texts takes the program built, and one of others checks it anew.
     -- The states before it are kept with the library, for any program.
     -- Each written on a thread of its own, beside the stages' below.)
-    if preludeKept.isNone then
-      if let .ok parsed := readPrelude.get then
-        keep <| Trace.timedIO "save: prelude" (Store.save (library / "prelude") "prelude" parsed)
-    if let some (std, first) := c.firstMade then
-      keep <| Trace.timedIO "save: first" (Store.save (library / s!"first-{std}") "first" [first])
-    -- (The library's modules, and the program's modules that are files, as
-    -- this compile checked them, with those kept before: where one is new.)
-    unless c.libraryKept.toList.all (fun (k, vs) => vs.all fun v => (libraryKept[k]?).any (·.any (·.own == v.own))) do
-      keep <| Trace.timedIO "save: units" (Store.save (library / "units") "units" (Jobs.Table.merge libraryKept c.libraryKept))
+    keepLibrary libraryKept c.libraryKept c.firstMade.toList preludeKept
     -- (Each stage's results, where something was made anew. The groups of
     -- earlier versions of the program are kept too, for an edit taken back:
     -- up to 4096.)
@@ -455,8 +498,8 @@ def buildFile (path : String) : IO (Except String Target.Built) := do
   | .error e => pure (.error e)
   | .ok c =>
     let b := Trace.timed "bytecode" fun _ => Target.Built.of c (startLocals c)
-    -- (Written while it runs.)
-    keep <| Trace.timedIO "write the program" (Target.write dir key b)
+    -- (Written while it runs; not where it is compiled once, `sharedDir`.)
+    if (← sharedDir).isNone then keep <| Trace.timedIO "write the program" (Target.write dir key b)
     pure (.ok b)
 
 /-! ## The compile server
@@ -587,6 +630,10 @@ def expectMatches (expect got : String) : Bool :=
     got.startsWith "error: " && (got.splitOn (expect.drop "error containing: ".length).toString).length > 1
   else got == expect
 
+/-- What one of the jobs of `selftest` found: a program's outcome, or
+whether a check holds. -/
+instance : Inhabited (Sum Outcome Bool) := ⟨.inr false⟩
+
 /-- Run every test program and every example on the Rust VM if its path is
 given, and on the Lean machines too where `GLORIOUS_LEAN` is set. Each is
 compiled once; the programs are gone through side by side, and what failed is
@@ -673,7 +720,27 @@ def selftest (vm : Option String) : IO UInt32 := do
   let run := fun (((c, files), i) : (Case × List (List String × String)) × Nat) =>
     -- (An example is compiled as the command compiles a file.)
     outcome (onLean i c) c files (cases.length ≤ i && i < quick.length)
-  let timed ← sideBySideTimed order run
+  -- The checks (not where only some programs are asked for,
+  -- `GLORIOUS_ONLY=text`), the programs, and what is unsafe, which runs on
+  -- the Rust VM alone: all side by side, the checks first (some check the
+  -- whole prelude again, the longest of all), so that none is left to the
+  -- end alone.
+  let checksAsked := only.isEmpty || only == "examples" || only == "cases"
+  let checkJobs : List (Unit → Sum Outcome Bool) :=
+    if checksAsked then Checks.all.map fun (_, check) => fun (_ : Unit) => .inr (check ()) else []
+  let foreignJobs : List (Unit → Sum Outcome Bool) :=
+    if vm.isSome then foreignCases.map fun c => fun (_ : Unit) => .inl (outcome false c []) else []
+  let programJobs : List (Unit → Sum Outcome Bool) := order.map fun x => fun (_ : Unit) => .inl (run x)
+  let jobs := checkJobs ++ programJobs ++ foreignJobs
+  let timedAll ← sideBySideTimed jobs fun (job : Unit → Sum Outcome Bool) => job ()
+  let outcomeOf := fun (r : Sum Outcome Bool × Nat) => match r.1 with
+    | .inl o => o
+    | .inr _ => default
+  let held : Array Bool := (timedAll.extract 0 checkJobs.length).map fun r => match r.1 with
+    | .inr b => b
+    | .inl _ => false
+  let timed := (timedAll.extract checkJobs.length (checkJobs.length + order.length)).map fun r => (outcomeOf r, r.2)
+  let foreign := (timedAll.extract (checkJobs.length + order.length) timedAll.size).map outcomeOf
   if times then
     let slow := ((order.zip timed.toList).toArray.qsort fun a b => a.2.2 > b.2.2).toList.take 8
     for (((c, _), _), (_, ms)) in slow do
@@ -685,14 +752,7 @@ def selftest (vm : Option String) : IO UInt32 := do
   let slowNow := (order.zip timed.toList).foldl (fun (m : Std.HashMap UInt64 Nat) (((c, _), i), (_, ms)) =>
     if onLean i c then m.insert (hash c.src) ms else m) slowBefore
   Store.save slowFile "slow" slowNow.toList
-  lap "programs compiled and run on the Lean machines"
-  -- What is unsafe runs on the Rust VM alone.
-  let foreign ← if vm.isSome then sideBySide foreignCases fun c => outcome false c [] else pure #[]
-  -- The checks, while the programs run on the Rust VM, and looked at after
-  -- them. (Not where only some programs are asked for, `GLORIOUS_ONLY=text`.)
-  let checksAsked := only.isEmpty || only == "examples" || only == "cases"
-  let asked ← IO.asTask (prio := .dedicated)
-    (if checksAsked then sideBySide Checks.all fun (_, check) => check () else pure #[])
+  lap "programs compiled and run on the Lean machines, and the checks"
   let mut failures : Array (Nat × String) := #[]
   for ((c, _), i) in all.zipIdx do
     let got := (found[i]?.map (·.lean)).getD ""
@@ -748,8 +808,6 @@ def selftest (vm : Option String) : IO UInt32 := do
     IO.FS.removeDirAll dir
   lap "programs run on the Rust VM"
   -- What else is asked of the front end: see `Glorious/Checks.lean`.
-  let held ← IO.ofExcept (← IO.wait asked)
-  lap "checks"
   for ((n, _), i) in Checks.all.zipIdx do
     unless !checksAsked || held[i]?.getD false do
       failures := failures.push (2 * (all.length + foreignCases.length) + n,
@@ -1001,23 +1059,24 @@ def nativeExports (c : Compiled) : Except String (List (Nat × String × Nat × 
       pure (← ix f, sym, ← ix sig, e, pub == "pub")
     | _ => throw "an `extern \"C\" fn` said wrong; this is a compiler defect"
 
-/-- `glorious native`: the program at `path` as a program of its own,
-`out`, for `target` (none: this machine), its LLVM IR `out.ll`; with
-`debug`, with debug information, not optimized (`-g`). With `library`, a
-static library C links against instead (`ar`): the program's `extern "C"
-fn`s and the runtime, no `main`. -/
-def native (path out : String) (target : Option Native.Target) (debug : Bool := false) (library : Bool := false) : IO UInt32 := do
-  match ← compileFile path with
-  | .error e =>
-    IO.eprintln (errorLines s!"{path}: " e)
-    pure 1
-  | .ok c =>
-    let dbg ← if debug then some <$> debugOf c path else pure none
-    let ir ← match nativeExports c >>= fun exports => Native.module c.core c.ctorNames target dbg exports library with
-      | .ok ir => pure ir
-      | .error e =>
-        IO.eprintln s!"{path}: {e}"
-        return 1
+/-- The IR `glorious native` writes of a compiled program (`Native.module`),
+with the libraries its `extern` blocks are in (`#[link(name = "m")]`) named
+on a line before it (`; link: m z`), for a build from the IR alone; or why
+it cannot be written. -/
+def nativeIR (c : Compiled) (target : Option Native.Target) (dbg : Option Native.Debug) (library : Bool) :
+    Except String String := do
+  let ir ← nativeExports c >>= fun exports => Native.module c.core c.ctorNames target dbg exports library
+  pure (if c.cLinks.isEmpty then ir else s!"; link: {" ".intercalate c.cLinks}\n{ir}")
+
+/-- The libraries an IR `nativeIR` wrote names, as the linker is told them
+(`-lm`). -/
+def irLinks (ir : String) : Array String :=
+  if !ir.startsWith "; link: " then #[] else
+    ((((ir.takeWhile (· != '\n')).toString.drop 8).toString.splitOn " ").filter (!·.isEmpty)).toArray.map (s!"-l{·}")
+
+/-- `glorious native` of the IR `ir` (`nativeIR`): the program `out`, its IR
+`out.ll`, as `native` says. -/
+def nativeBuild (ir out : String) (target : Option Native.Target) (debug library : Bool) : IO UInt32 := do
     let sanitizer ← IO.getEnv "GLORIOUS_SANITIZE"
     -- (ThreadSanitizer and AddressSanitizer look only at the functions
     -- marked for them, which clang marks compiling C but not in IR it is
@@ -1027,6 +1086,8 @@ def native (path out : String) (target : Option Native.Target) (debug : Bool := 
       | some "thread" => some "sanitize_thread"
       | some "address" => some "sanitize_address"
       | _ => none
+    -- (The libraries its `extern` blocks are in, `#[link(name = "m")]`.)
+    let links := irLinks ir
     let ir := match mark with
       | none => ir
       | some m => "\n".intercalate ((ir.splitOn "\n").map fun l =>
@@ -1041,8 +1102,6 @@ def native (path out : String) (target : Option Native.Target) (debug : Bool := 
     let tuning := if debug then #["-O0", "-g", "-Wno-override-module"] else
       #["-O2", "-mllvm", s!"-inline-threshold={inlineThreshold}", "-mllvm",
         s!"-inlinehint-threshold={onceThreshold}", "-Wno-override-module"]
-    -- (The libraries its `extern` blocks are in, `#[link(name = "m")]`.)
-    let links := (c.cLinks.map (s!"-l{·}")).toArray
     if library then
       -- (The program's object put in a copy of the runtime's archive.)
       let lib ← match target with
@@ -1068,7 +1127,8 @@ def native (path out : String) (target : Option Native.Target) (debug : Bool := 
         return ← nativeCross t out tuning links
     let dir ← vmDir
     -- Linked with wild where it is installed (much faster than the
-    -- system's linker), else with clang's own.
+    -- system's linker), else with clang's own; under a sanitizer too, whose
+    -- runtime and reports wild links as the system's linker does.
     let wild ← try
         let w ← IO.Process.output { cmd := "sh", args := #["-c", "command -v wild"] }
         pure (if w.exitCode == 0 && !w.stdout.trimAscii.isEmpty then
@@ -1082,12 +1142,96 @@ def native (path out : String) (target : Option Native.Target) (debug : Bool := 
     let cc ← IO.Process.output
       { cmd := "clang",
         args := tuning ++ sanitize
-          ++ (if sanitize.isEmpty then wild else #[]) ++ #[out ++ ".ll",
+          ++ wild ++ #[out ++ ".ll",
           (dir / "libglorious_vm.a").toString, "-o", out] ++ links ++ #["-lpthread", "-ldl", "-lm"] }
     if cc.exitCode != 0 then
       IO.eprintln s!"clang: {cc.stderr}"
       return 1
     pure 0
+
+/-- `glorious native`: the program at `path` as a program of its own,
+`out`, for `target` (none: this machine), its LLVM IR `out.ll`; with
+`debug`, with debug information, not optimized (`-g`). With `library`, a
+static library C links against instead (`ar`): the program's `extern "C"
+fn`s and the runtime, no `main`. A `path` that ends `.ll` is the IR a
+`glorious native` or `glorious natives` wrote: that is built, not compiled
+again. -/
+def native (path out : String) (target : Option Native.Target) (debug : Bool := false) (library : Bool := false) : IO UInt32 := do
+  if path.endsWith ".ll" then
+    return ← nativeBuild (← IO.FS.readFile path) out target debug library
+  match ← compileFile path with
+  | .error e =>
+    IO.eprintln (errorLines s!"{path}: " e)
+    pure 1
+  | .ok c =>
+    let dbg ← if debug then some <$> debugOf c path else pure none
+    match nativeIR c target dbg library with
+    | .ok ir => nativeBuild ir out target debug library
+    | .error e =>
+      IO.eprintln s!"{path}: {e}"
+      pure 1
+
+/-- `glorious natives`: of each program named on a line of standard input
+(`STEM.glorious`, or the bytecode `STEM.gbc` `glorious cases` wrote beside
+it), the IR `glorious native STEM.glorious` writes, written to `STEM.ll`,
+for `glorious native STEM.ll OUT` to build: the programs compiled side by
+side in one process (`compileJobs` at a time), each as `compileFile`
+compiles it, from what earlier processes kept of the library (`libraryKeptIn`)
+and what the compiles before it in this one checked of it, not from
+nothing each. Each line is said again once its IR is written, or found not
+to be (where it is not, no `STEM.ll` is left, and `glorious native` of the
+program itself says why). No more than twice as many IRs as are compiled at
+a time are left that nothing built and removed: the rest wait for room. -/
+def natives : IO UInt32 := do
+  let stdin ← IO.getStdin
+  let mut lines : Array String := #[]
+  repeat
+    let l ← stdin.getLine
+    if l.isEmpty then break
+    let l := l.trimAscii.toString
+    unless l.isEmpty do lines := lines.push l
+  let (libraryKept, firsts, preludeKept) ← libraryKeptIn (← IO.getEnv "GLORIOUS_FRESH").isSome
+  -- (The prelude checked first, where no earlier process kept it checked:
+  -- found once, not by each of the programs side by side.)
+  if (firsts.lookup false).isNone then
+    let _ ← IO.wait (Task.spawn fun _ => checkedPrelude.get.isOk)
+  let units ← IO.mkRef libraryKept
+  let made ← IO.mkRef ([] : List (Bool × (Nat × Check.St)))
+  let ahead := 2 * (← compileJobs)
+  let waiting ← IO.mkRef (#[] : Array String)
+  let stdout ← IO.getStdout
+  let _ ← sideBySideIO lines fun line => do
+    let stem := if line.endsWith ".gbc" then (line.dropEnd 4).toString
+      else if line.endsWith ".glorious" then (line.dropEnd 9).toString else line
+    let path := stem ++ ".glorious"
+    let ll := stem ++ ".ll"
+    let ir ← try
+        let src ← readSource path
+        let files ← moduleFiles path
+        match compileSource src true files (few := true) (← units.get) firsts preludeKept with
+        | .ok c =>
+          units.modify (Jobs.Table.merge · c.libraryKept)
+          if let some (std, first) := c.firstMade then
+            made.modify fun m => if (m.lookup std).isSome then m else (std, first) :: m
+          pure (nativeIR c none none false).toOption
+        | .error _ => pure none
+      catch _ => pure none
+    match ir with
+    | some ir =>
+      repeat
+        let left ← (← waiting.get).filterM fun (p : String) => System.FilePath.pathExists p
+        waiting.set left
+        if left.size < ahead then break
+        IO.sleep 50
+      IO.FS.writeFile ll ir
+      waiting.modify (·.push ll)
+    | none => if ← System.FilePath.pathExists ll then IO.FS.removeFile ll
+    stdout.putStrLn line
+    stdout.flush
+  -- (What a later process starts from, kept as `compileFile` keeps it:
+  -- nothing under `GLORIOUS_SHARED`.)
+  if (← sharedDir).isNone then keepLibrary libraryKept (← units.get) (← made.get) preludeKept
+  pure 0
 
 /-- `glorious headers`: a C header for the program at `path`, `out`: its
 `#[repr(C)]` structs and its `pub extern "C" fn`s (`CHeader.render`). -/
@@ -1200,6 +1344,20 @@ where
     | .error e =>
       IO.eprintln (errorLines s!"{path}: " e)
       pure 1
+  | ["natives"] => natives
+  | ["library", dir] => do
+    -- The prelude and library checked, from nothing, once for the many
+    -- compiles told to take them from `dir` (`GLORIOUS_SHARED`): each would
+    -- check them again for itself otherwise. Where they are refused, nothing
+    -- is written, and each compile says why for itself.
+    IO.FS.createDirAll dir
+    warm
+    let .ok parsed := readPrelude.get | return 1
+    for (std, checked) in [(false, checkedPrelude), (true, checkedStd)] do
+      let .ok first := checked.get | return 1
+      Store.save (System.FilePath.mk dir / s!"first-{std}") "first" [first]
+    Store.save (System.FilePath.mk dir / "prelude") "prelude" parsed
+    pure 0
   | ["cases", dir] => do
     -- Every test program as files, for what runs them from outside: the
     -- bytecode where the program compiles, what it is given, what it gives.

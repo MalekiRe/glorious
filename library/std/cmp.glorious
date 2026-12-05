@@ -1,7 +1,7 @@
 // Putting values in order.
 
-#[prelude]
-pub enum Ordering { Less, Equal, Greater }
+// (`Ordering` is the prelude's, which floats' `total_cmp` gives.)
+pub use prelude::{Ordering, Less, Equal, Greater};
 
 // How `a` stands to `b`.
 pub fn compare<T>(a: T, b: T) -> Ordering where T: Ord, T: Eq, T: Use<[0, *]> {

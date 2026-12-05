@@ -10,7 +10,7 @@ fn step(q: &mut Query<(&mut Pos, &Vel), ()>) { q.for_each() { mut p, v => p.0 = 
 struct Physics
 impl<S, L> Plugin<S, L> for Physics {
     type Components = (Pos,);
-    type Out = App<<(Pos,) as ecs::Registers<S>>::Out, (ecs::On<Update, ecs::Sys<fn(&mut Query<(&mut Pos, &Vel), ()>), ()>>, L)>;
-    fn build(p: Physics, app: App<<(Pos,) as ecs::Registers<S>>::Out, L>) -> App<<(Pos,) as ecs::Registers<S>>::Out, (ecs::On<Update, ecs::Sys<fn(&mut Query<(&mut Pos, &Vel), ()>), ()>>, L)> { app.add_systems(Update, step) }
+    type Out = App<<(Pos,) as ecs::Registers<S>>::Out, (ecs::On<Update, ecs::Sys<fn(&mut Query<(&mut Pos, &Vel), ()>) -> () / {Console}, ()>>, L)>;
+    fn build(p: Physics, app: App<<(Pos,) as ecs::Registers<S>>::Out, L>) -> App<<(Pos,) as ecs::Registers<S>>::Out, (ecs::On<Update, ecs::Sys<fn(&mut Query<(&mut Pos, &Vel), ()>) -> () / {Console}, ()>>, L)> { app.add_systems(Update, step) }
 }
 fn main() -> i64 { let mut app = App::new().add_plugins(Physics).build(); app.emit(&Update); 0 }

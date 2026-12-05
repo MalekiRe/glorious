@@ -256,7 +256,7 @@ fn main() {
 0
 #### case is-evaluates-once §9.3
 #### The subject is evaluated exactly once.
-fn get() -> Option<i64> { say(7); Some(1) }
+fn get() -> Option<i64> / Console { say(7); Some(1) }
 fn main() { if(get() is Some(v)) { say(v) } else { say(0) } }
 #### expect
 7
@@ -326,7 +326,7 @@ fn main() {
 1
 #### case is-or-alternative §9.4
 #### Disjunction: the alternative runs only when the left test fails.
-fn noisy() -> Bool { say(5); true }
+fn noisy() -> Bool / Console { say(5); true }
 fn main() {
     let o = Some(1);
     say(if(o is Some(_) or { noisy() }) { 1 } else { 0 });

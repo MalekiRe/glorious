@@ -422,7 +422,7 @@ fn main() { say(1) }
 #### case prelude-lowest-priority §2.5
 #### The prelude has the lowest priority: a program's own declaration of a
 #### prelude name is the one meant.
-fn print(x: i64) { say(x * 2) }
+fn print(x: i64) / Console { say(x * 2) }
 fn main() { print(3) }
 #### expect
 6

@@ -1,0 +1,3 @@
+use std::host::{run_host, println, exit};
+
+fn main() { run_host({ println((String::from("sides: ") + shapes::sides().to_string().as_str()).as_str()); exit(0i32) }) }

@@ -67,13 +67,13 @@ impl Default for Right { fn default() -> Right { Right } }
 impl Requires for Left { type Required = (Right,); }
 impl Requires for Right { type Required = (Left,); }
 
-fn flag(b: Bool) { if(b) { say(1) } else { say(0) } }
+fn flag(b: Bool) / Console { if(b) { say(1) } else { say(0) } }
 fn pos_of(o: Option<&Pos>) -> i64 { match(o) { Some(p) => p.0, None => 0 - 1 } }
 
-fn add_bird(t: &OnAdd<Bird>) { say("add bird") }
-fn add_pos(t: &OnAdd<Pos>) { say("add pos") }
-fn insert_bird(t: &OnInsert<Bird>) { say("insert bird") }
-fn insert_mass(t: &OnInsert<Mass>) { if(len_at(&t.entities) == 2) { say("insert 2 mass") } else { say("insert mass") } }
+fn add_bird(t: &OnAdd<Bird>) / Console { say("add bird") }
+fn add_pos(t: &OnAdd<Pos>) / Console { say("add pos") }
+fn insert_bird(t: &OnInsert<Bird>) / Console { say("insert bird") }
+fn insert_mass(t: &OnInsert<Mass>) / Console { if(len_at(&t.entities) == 2) { say("insert 2 mass") } else { say("insert mass") } }
 
 struct Done(Vec<Entity>)
 fn spawn_birds<S>(commands: &mut Commands<S>, done: &mut Done)

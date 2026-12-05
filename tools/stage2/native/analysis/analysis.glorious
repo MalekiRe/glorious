@@ -1,0 +1,1489 @@
+// What the native writer works out of the whole program before it writes
+// a function (`Glorious/Native.lean`): which locals' closures outlive their
+// frame (`escapes`, `escapingParams`), which parameters are written through
+// (`writtenParams`), the resumptive operations (`effectsOf`), the functions
+// that never give a value back (`divergingFns`), those `main` reaches
+// (`reachedFns`), the operations each may perform (`performedBy`), those
+// that do nothing that depends on the handlers around them (`quietFns`),
+// and the arms run in place of their operation's performing
+// (`directArms`). Each function here is the one of stage 1 of the same
+// name; a set is a map to `true`, and a pair of numbers its key `key2`.
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, empty, push_tm};
+use crate::stage2::core::blocks::{named_go};
+
+pub const NO: usize = 1000000000000;
+
+// The key of a pair of numbers.
+pub fn key2(a: usize, b: usize) -> u128 { (a as u128) * 18446744073709551616u128 + (b as u128) }
+
+pub fn has(s: &HashMap<usize, Bool>, k: usize) -> Bool { HashMap::contains_key(s, &k) }
+pub fn put_in(s: &mut HashMap<usize, Bool>, k: usize) { HashMap::insert(s, k, true); () }
+
+fn has2(s: &HashMap<u128, Bool>, a: usize, b: usize) -> Bool { HashMap::contains_key(s, &key2(a, b)) }
+
+fn vars(p: &Program, s: Span) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < s.len }) { match(p.atoms[s.start + k]) { Atom::Var(i) => Vec::push(&mut out, i), _ => () }; k = k + 1 };
+    out
+}
+
+fn atom_var(a: Atom) -> usize { match(a) { Atom::Var(i) => i, _ => NO } }
+
+pub fn sig_of(p: &Program, f: usize) -> Option<Sig> { if(f < p.sigs.len() and { p.sigs[f].known }) { Some(p.sigs[f]) } else { None } }
+
+// How many parameters a function takes (`arity`).
+pub fn arity(p: &Program, f: usize) -> usize { match(sig_of(p, f)) { Some(s) => s.params.len, None => 0 } }
+
+// The function a closure of `f` is destroyed by, if one (`drops.lookup`).
+pub fn drop_of(p: &Program, f: usize) -> usize {
+    let mut k = 0;
+    let mut d = NO;
+    while({ d == NO and { k < p.drops.len() } }) { let (a, b) = p.drops[k]; if(a == f) { d = b } else { () }; k = k + 1 };
+    d
+}
+
+pub fn clause_at(p: &Program, cs: Span, k: usize) -> Clause { p.clauses[p.nums[cs.start + k]] }
+
+// ---------------------------------------------------------------- patterns
+
+// The places a clause's patterns bind, in order (`patBinds`): each
+// argument's number and the steps into it, a run of `steps` (each a
+// constructor and a field).
+pub struct Bound { pub v: usize, pub path: Vec<(usize, usize)> }
+
+pub fn pat_binds(p: &Program, v: usize, path: &Vec<(usize, usize)>, q: usize, out: &mut Vec<Bound>) {
+    match(p.pats[q]) {
+        Pat::Bind => let mut c = Vec::new(); let mut k = 0; while({ k < path.len() }) { Vec::push(&mut c, path[k]); k = k + 1 }; Vec::push(out, Bound { v: v, path: c }),
+        Pat::Ctor(tag, ps) =>
+            let mut j = 0;
+            while({ j < ps.len }) {
+                let mut c = Vec::new();
+                let mut k = 0;
+                while({ k < path.len() }) { Vec::push(&mut c, path[k]); k = k + 1 };
+                Vec::push(&mut c, (tag, j));
+                pat_binds(p, v, &c, p.nums[ps.start + j], out);
+                j = j + 1
+            },
+        _ => ()
+    }
+}
+
+pub fn clause_binds(p: &Program, c: Clause) -> Vec<Bound> {
+    let mut out = Vec::new();
+    let none: Vec<(usize, usize)> = Vec::new();
+    let mut j = 0;
+    while({ j < c.pats.len }) { pat_binds(p, j, &none, p.nums[c.pats.start + j], &mut out); j = j + 1 };
+    out
+}
+
+pub fn binds_count(p: &Program, c: Clause) -> usize { clause_binds(p, c).len() }
+
+// The locals a clause's patterns bind, each with the argument it is in
+// (`aliasesOf`).
+pub fn aliases_of(p: &Program, c: Clause, from: usize) -> Vec<(usize, usize)> {
+    let bs = clause_binds(p, c);
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < bs.len() }) { Vec::push(&mut out, (from + k, bs[k].v)); k = k + 1 };
+    out
+}
+
+// Whether a value of the layout may hold a callable's captures (`mayHold`).
+pub fn may_hold(p: &Program, l: usize) -> Bool {
+    match(p.lays[l]) {
+        Lay::Callable => true, Lay::Addr => true, Lay::Pointer => true, Lay::Boxed(_) => true, Lay::Held => true,
+        Lay::Fields(_, fs) => let mut k = 0; let mut any = false; while({ not(any) and { k < fs.len } }) { let (_, x) = p.lay_fields[fs.start + k]; any = may_hold(p, x); k = k + 1 }; any,
+        Lay::Tagged(cs) =>
+            let mut k = 0;
+            let mut any = false;
+            while({ not(any) and { k < cs.len } }) {
+                let (_, fs) = p.lay_ctors[cs.start + k];
+                let mut i = 0;
+                while({ not(any) and { i < fs.len } }) { let (_, x) = p.lay_fields[fs.start + i]; any = may_hold(p, x); i = i + 1 };
+                k = k + 1
+            };
+            any,
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------- escapes
+
+// A condition under which what a function gives back holds one of its
+// parameters (`Returns`): `PARAM` the callable at `k` gives back its own
+// parameter `j`; `HELD` what the callable at `k` holds.
+pub struct Returns { pub held: Bool, pub k: usize, pub j: usize }
+impl Use<[0, *]> for Returns {}
+
+fn same_returns(a: Returns, b: Returns) -> Bool { a.held == b.held and { a.k == b.k } and { a.j == b.j } }
+fn ret_param(k: usize, j: usize) -> Returns { Returns { held: false, k: k, j: j } }
+fn ret_held(k: usize) -> Returns { Returns { held: true, k: k, j: 0 } }
+
+fn has_returns(v: &Vec<Returns>, r: Returns) -> Bool { let mut k = 0; let mut f = false; while({ not(f) and { k < v.len() } }) { f = same_returns(v[k], r); k = k + 1 }; f }
+
+// What may outlive the call of each function (`Escapes`), by the key of the
+// function and the place.
+pub struct Escapes {
+    pub always: HashMap<u128, Bool>,
+    pub calls: HashMap<u128, Vec<(usize, usize)>>,
+    pub back: HashMap<u128, Bool>,
+    pub back_if: HashMap<u128, Vec<Returns>>
+}
+
+pub fn new_escapes() -> Escapes { Escapes { always: HashMap::new(), calls: HashMap::new(), back: HashMap::new(), back_if: HashMap::new() } }
+
+fn calls_of(e: &Escapes, f: usize, j: usize) -> Vec<(usize, usize)> {
+    match(HashMap::get(&e.calls, &key2(f, j))) { Some(v) => let mut o = Vec::new(); let mut k = 0; while({ k < v.len() }) { Vec::push(&mut o, v[k]); k = k + 1 }; o, None => Vec::new() }
+}
+
+fn back_if_of(e: &Escapes, f: usize, j: usize) -> Vec<Returns> {
+    match(HashMap::get(&e.back_if, &key2(f, j))) { Some(v) => let mut o = Vec::new(); let mut k = 0; while({ k < v.len() }) { Vec::push(&mut o, v[k]); k = k + 1 }; o, None => Vec::new() }
+}
+
+// Three answers of `givesParam`: none, some none, some (some r).
+struct Gives { kind: i64, r: Returns }
+impl Use<[0, *]> for Gives {}
+fn g_none() -> Gives { Gives { kind: 0, r: ret_held(0) } }
+fn g_any() -> Gives { Gives { kind: 1, r: ret_held(0) } }
+fn g_on(r: Returns) -> Gives { Gives { kind: 2, r: r } }
+
+// The clause the escapes are worked out for, and what is known in it.
+struct Ec {
+    lays: Span,
+    plain: Span,
+    ret_holds: Bool,
+    np: usize,
+    nc: usize,
+    start: usize,
+    result: usize
+}
+
+// What the clause found so far (`go`'s accumulators) and the closures made
+// (`known`: the local, its function and its captures).
+struct Acc {
+    out: HashMap<usize, Bool>,
+    held: Vec<(usize, usize)>,
+    held_if: Vec<(usize, usize, Returns)>,
+    conds: Vec<(usize, usize, usize)>,
+    known: HashMap<usize, (usize, Span)>
+}
+
+fn destroyed(p: &Program, f: usize) -> Bool { drop_of(p, f) != NO }
+
+// Whether local `n` may hold a callable's captures (`holds`).
+fn ec_holds(p: &Program, c: &Ec, n: usize) -> Bool {
+    if(n >= c.result) { c.ret_holds } else {
+        let plain = if(n < c.plain.len) { p.flags[c.plain.start + n] } else { false };
+        let mh = if(n < c.lays.len) { may_hold(p, p.laids[c.lays.start + n].lay) } else { true };
+        not(plain) and { mh }
+    }
+}
+
+fn cap_at(p: &Program, caps: Span, k: usize) -> Option<Atom> { if(k < caps.len) { Some(p.atoms[caps.start + k]) } else { None } }
+
+// Whether the callable `a` lets its parameter `j` outlive its call
+// (`lets`): none where it may; else the conditions.
+fn lets(e: &Escapes, p: &Program, c: &Ec, a: &Acc, x: Atom, j: usize, depth: usize) -> Option<Vec<(usize, usize)>> {
+    if(depth == 0) { None } else {
+        match(x) {
+            Atom::Int(_) => Some(Vec::new()),
+            Atom::Var(v) =>
+                match(HashMap::get(&a.known, &v)) {
+                    Some(hc) =>
+                        let (h, caps) = *hc;
+                        if(has2(&e.always, h, j)) { None } else {
+                            let nph = arity(p, h);
+                            let cs = calls_of(e, h, j);
+                            let mut acc: Vec<(usize, usize)> = Vec::new();
+                            let mut ok = true;
+                            let mut i = 0;
+                            while({ ok and { i < cs.len() } }) {
+                                let (k, j2) = cs[i];
+                                if(k < nph) { ok = false } else {
+                                    match(cap_at(p, caps, k - nph)) {
+                                        Some(a2) => match(lets(e, p, c, a, a2, j2, depth - 1)) { Some(more) => let mut q = 0; while({ q < more.len() }) { Vec::push(&mut acc, more[q]); q = q + 1 }, None => ok = false },
+                                        None => ok = false
+                                    }
+                                };
+                                i = i + 1
+                            };
+                            if(ok) { Some(acc) } else { None }
+                        },
+                    None => if(v < c.np + c.nc) { let mut o = Vec::new(); Vec::push(&mut o, (v, j)); Some(o) } else { None }
+                }
+        }
+    }
+}
+
+fn add_gives(acc: Gives, g: Gives) -> Gives {
+    if(g.kind == 0) { acc } else { if(acc.kind == 0) { g } else {
+        if(acc.kind == 2 and { g.kind == 2 }) { if(same_returns(acc.r, g.r)) { acc } else { g_any() } } else { g_any() }
+    } }
+}
+
+// What the callable `x` gives back of its parameter `j`'s value
+// (`givesParam`).
+fn gives_param(e: &Escapes, p: &Program, c: &Ec, a: &Acc, x: Atom, j: usize, depth: usize) -> Gives {
+    if(depth == 0) { g_any() } else {
+        match(x) {
+            Atom::Int(_) => g_none(),
+            Atom::Var(v) =>
+                match(HashMap::get(&a.known, &v)) {
+                    Some(hc) =>
+                        let (h, caps) = *hc;
+                        if(has2(&e.back, h, j)) { g_any() } else {
+                            let nph = arity(p, h);
+                            let rs = back_if_of(e, h, j);
+                            let mut acc = g_none();
+                            let mut i = 0;
+                            while({ i < rs.len() }) {
+                                let r = rs[i];
+                                let one = if(r.k < nph) { g_any() } else {
+                                    match(cap_at(p, caps, r.k - nph)) {
+                                        Some(a2) =>
+                                            if(not(r.held)) { gives_param(e, p, c, a, a2, r.j, depth - 1) }
+                                            else { match(a2) {
+                                                Atom::Var(w) => if(not(HashMap::contains_key(&a.known, &w)) and { w < c.np + c.nc }) { g_on(ret_held(w)) } else { g_any() },
+                                                Atom::Int(_) => g_none()
+                                            } },
+                                        None => g_any()
+                                    }
+                                };
+                                acc = add_gives(acc, one);
+                                i = i + 1
+                            };
+                            acc
+                        },
+                    None => if(v < c.np + c.nc) { g_on(ret_param(v, j)) } else { g_any() }
+                }
+        }
+    }
+}
+
+// What the callable `x` gives back of what its captures hold
+// (`givesHeld`): each capture, and none or its condition.
+fn gives_held(e: &Escapes, p: &Program, c: &Ec, a: &Acc, x: Atom) -> Vec<(usize, Gives)> {
+    let mut out: Vec<(usize, Gives)> = Vec::new();
+    match(x) {
+        Atom::Int(_) => (),
+        Atom::Var(v) =>
+            match(HashMap::get(&a.known, &v)) {
+                Some(hc) =>
+                    let (h, caps) = *hc;
+                    let nph = arity(p, h);
+                    let mut k = 0;
+                    while({ k < caps.len }) {
+                        match(p.atoms[caps.start + k]) {
+                            Atom::Var(w) =>
+                                if(has2(&e.back, h, nph + k)) { Vec::push(&mut out, (w, g_any())) }
+                                else { if(back_if_of(e, h, nph + k).len() == 0) { () } else {
+                                    let g = gives_param(e, p, c, a, Atom::Var(v), nph + k, 4);
+                                    if(g.kind != 0) { Vec::push(&mut out, (w, g)) } else { () }
+                                } },
+                            _ => ()
+                        };
+                        k = k + 1
+                    },
+                None => if(v < c.np + c.nc) { Vec::push(&mut out, (v, g_on(ret_held(v)))) } else { Vec::push(&mut out, (v, g_any())) }
+            }
+    };
+    out
+}
+
+// What giving `args` to `f` does (`given`), `into` the local what it gives
+// back goes into.
+fn given(e: &Escapes, p: &Program, c: &Ec, a: &mut Acc, into: usize, f: Atom, args: &Vec<Atom>) {
+    let keep = ec_holds(p, c, into);
+    match(f) {
+        Atom::Var(cv) =>
+            match(HashMap::get(&a.known, &cv)) {
+                Some(hc) =>
+                    let (fun, caps) = *hc;
+                    let np2 = arity(p, fun);
+                    let mut j = 0;
+                    while({ j < args.len() }) {
+                        match(args[j]) {
+                            Atom::Var(i) =>
+                                // (What it gives back.)
+                                if(keep) {
+                                    if(has2(&e.back, fun, j)) { Vec::push(&mut a.held, (into, i)) } else {
+                                        let rs = back_if_of(e, fun, j);
+                                        let mut q = 0;
+                                        while({ q < rs.len() }) {
+                                            let r = rs[q];
+                                            let at = if(r.k < np2) { if(r.k < args.len()) { Some(args[r.k]) } else { None } } else { cap_at(p, caps, r.k - np2) };
+                                            match(at) {
+                                                Some(a2) =>
+                                                    if(not(r.held)) {
+                                                        let g = gives_param(e, p, c, a, a2, r.j, 4);
+                                                        if(g.kind == 1) { Vec::push(&mut a.held, (into, i)) } else { if(g.kind == 2) { Vec::push(&mut a.held_if, (into, i, g.r)) } else { () } }
+                                                    } else {
+                                                        let gs = gives_held(e, p, c, a, a2);
+                                                        let mut z = 0;
+                                                        while({ z < gs.len() }) {
+                                                            let (w, g) = gs[z];
+                                                            if(g.kind == 2) { Vec::push(&mut a.held_if, (into, w, g.r)) } else { Vec::push(&mut a.held, (into, w)) };
+                                                            z = z + 1
+                                                        }
+                                                    },
+                                                None => Vec::push(&mut a.held, (into, i))
+                                            };
+                                            q = q + 1
+                                        }
+                                    }
+                                } else { () };
+                                // (What outlives its call.)
+                                if(has2(&e.always, fun, j)) { put_in(&mut a.out, i) } else {
+                                    let cs = calls_of(e, fun, j);
+                                    let mut each: Vec<(usize, usize)> = Vec::new();
+                                    let mut ok = true;
+                                    let mut q = 0;
+                                    while({ ok and { q < cs.len() } }) {
+                                        let (k, j2) = cs[q];
+                                        let at = if(k < np2) { if(k < args.len()) { Some(args[k]) } else { None } } else { cap_at(p, caps, k - np2) };
+                                        match(at) {
+                                            Some(a2) => match(lets(e, p, c, a, a2, j2, 4)) { Some(more) => let mut z = 0; while({ z < more.len() }) { Vec::push(&mut each, more[z]); z = z + 1 }, None => ok = false },
+                                            None => ok = false
+                                        };
+                                        q = q + 1
+                                    };
+                                    if(not(ok)) { put_in(&mut a.out, i) } else {
+                                        let mut z = 0;
+                                        while({ z < each.len() }) { let (k, j2) = each[z]; Vec::push(&mut a.conds, (i, k, j2)); z = z + 1 }
+                                    }
+                                },
+                            _ => ()
+                        };
+                        j = j + 1
+                    },
+                None =>
+                    if(cv < c.np + c.nc) {
+                        if(keep) { Vec::push(&mut a.held_if, (into, cv, ret_held(cv))) } else { () };
+                        let mut j = 0;
+                        while({ j < args.len() }) {
+                            match(args[j]) {
+                                Atom::Var(i) =>
+                                    if(keep) { Vec::push(&mut a.held_if, (into, i, ret_param(cv, j))) } else { () };
+                                    Vec::push(&mut a.conds, (i, cv, j)),
+                                _ => ()
+                            };
+                            j = j + 1
+                        }
+                    } else {
+                        let mut j = 0;
+                        while({ j < args.len() }) { match(args[j]) { Atom::Var(i) => put_in(&mut a.out, i), _ => () }; j = j + 1 }
+                    }
+            },
+        Atom::Int(_) => ()
+    }
+}
+
+fn atoms_vec(p: &Program, s: Span) -> Vec<Atom> { let mut o = Vec::new(); let mut k = 0; while({ k < s.len }) { Vec::push(&mut o, p.atoms[s.start + k]); k = k + 1 }; o }
+
+fn out_vars(p: &Program, a: &mut Acc, s: Span) { let vs = vars(p, s); let mut k = 0; while({ k < vs.len() }) { put_in(&mut a.out, vs[k]); k = k + 1 } }
+
+fn keep_vars(p: &Program, c: &Ec, a: &mut Acc, n: usize, is: &Vec<usize>) {
+    if(ec_holds(p, c, n)) { let mut k = 0; while({ k < is.len() }) { Vec::push(&mut a.held, (n, is[k])); k = k + 1 } } else { () }
+}
+
+// The locals that outlive the frame and what holds what (`go`).
+fn esc_go(e: &Escapes, p: &Program, c: &Ec, a: &mut Acc, n0: usize, t0: usize) {
+    let mut n = n0;
+    let mut t = t0;
+    let mut going = true;
+    while({ going }) {
+        match(p.tms[t]) {
+            Tm::Ret(Atom::Var(i)) => if(c.ret_holds) { Vec::push(&mut a.held, (c.result, i)) } else { () }; going = false,
+            Tm::Ret(_) => going = false,
+            Tm::Let(r, b) =>
+                match(r) {
+                    Rhs::Closure(fun, caps) =>
+                        let np2 = arity(p, fun);
+                        let mut k = 0;
+                        while({ k < caps.len }) {
+                            match(p.atoms[caps.start + k]) {
+                                Atom::Var(i) => if(destroyed(p, fun) or { has2(&e.always, fun, np2 + k) } or { HashMap::contains_key(&e.calls, &key2(fun, np2 + k)) }) { put_in(&mut a.out, i) } else { () },
+                                _ => ()
+                            };
+                            k = k + 1
+                        };
+                        HashMap::insert(&mut a.known, n, (fun, caps));
+                        let vs = vars(p, caps);
+                        k = 0;
+                        while({ k < vs.len() }) { Vec::push(&mut a.held, (n, vs[k])); k = k + 1 },
+                    Rhs::Construct(_, args) => let vs = vars(p, args); keep_vars(p, c, a, n, &vs),
+                    Rhs::Atom(Atom::Var(i)) => let mut one = Vec::new(); Vec::push(&mut one, i); keep_vars(p, c, a, n, &one),
+                    Rhs::Place(v, _) => let mut one = Vec::new(); Vec::push(&mut one, v); keep_vars(p, c, a, n, &one),
+                    _ => ()
+                };
+                n = n + 1; t = b,
+            Tm::Call(f, args, b) => let av = atoms_vec(p, args); given(e, p, c, a, n, f, &av); n = n + 1; t = b,
+            Tm::Tail(f, args) =>
+                let av = atoms_vec(p, args);
+                let mut theirs = Vec::new();
+                let mut k = 0;
+                while({ k < av.len() }) {
+                    match(av[k]) {
+                        Atom::Var(i) => if(i >= c.start) { put_in(&mut a.out, i); Vec::push(&mut theirs, Atom::Int(0i128)) } else { Vec::push(&mut theirs, av[k]) },
+                        _ => Vec::push(&mut theirs, av[k])
+                    };
+                    k = k + 1
+                };
+                given(e, p, c, a, c.result, f, &theirs);
+                going = false,
+            Tm::Host(_, args, b) => out_vars(p, a, args); n = n + 1; t = b,
+            Tm::Mem(_, args, b) => out_vars(p, a, args); n = n + 1; t = b,
+            Tm::Perform(_, args, b) => out_vars(p, a, args); n = n + 1; t = b,
+            Tm::Raise(_, args) => out_vars(p, a, args); going = false,
+            Tm::Handle(_, _, _, _, b) => n = n + 1; t = b,
+            Tm::Label(_, b) => n = n + 1; t = b,
+            Tm::Guard(_, _, b) => n = n + 1; t = b,
+            Tm::HandleTail(_, _, _, _) => going = false,
+            Tm::LabelTail(_) => going = false,
+            Tm::GuardTail(_, _) => going = false,
+            Tm::Cancel(_, b) => n = n + 1; t = b,
+            Tm::Cell(i, th, b) =>
+                match(i) { Atom::Var(x) => put_in(&mut a.out, x), _ => () };
+                let none: Vec<Atom> = Vec::new();
+                given(e, p, c, a, n, th, &none); n = n + 1; t = b,
+            Tm::CellL(_, i, th, b) =>
+                match(i) { Atom::Var(x) => put_in(&mut a.out, x), _ => () };
+                let none: Vec<Atom> = Vec::new();
+                given(e, p, c, a, n, th, &none); n = n + 1; t = b,
+            Tm::CellTail(i, th) =>
+                match(i) { Atom::Var(x) => put_in(&mut a.out, x), _ => () };
+                let none: Vec<Atom> = Vec::new();
+                given(e, p, c, a, c.result, th, &none); going = false,
+            Tm::CellTailL(_, i, th) =>
+                match(i) { Atom::Var(x) => put_in(&mut a.out, x), _ => () };
+                let none: Vec<Atom> = Vec::new();
+                given(e, p, c, a, c.result, th, &none); going = false,
+            Tm::Lend(_, r, th, pre, post, b) =>
+                let mut all = atoms_vec(p, pre);
+                Vec::push(&mut all, r);
+                let po = atoms_vec(p, post);
+                let mut k = 0;
+                while({ k < po.len() }) { Vec::push(&mut all, po[k]); k = k + 1 };
+                given(e, p, c, a, n, th, &all); n = n + 1; t = b,
+            Tm::Case(args, _, _) => out_vars(p, a, args); going = false,
+            Tm::CaseTail(args, _) => out_vars(p, a, args); going = false,
+            Tm::Repeat(_, _, args, _) => out_vars(p, a, args); going = false
+        }
+    }
+}
+
+// The local called in the activation's last place (`lastCalled`).
+fn last_called(p: &Program, t0: usize) -> usize {
+    let mut t = t0;
+    let mut found = NO;
+    let mut going = true;
+    while({ going }) {
+        match(p.tms[t]) {
+            Tm::Tail(Atom::Var(cv), _) => found = cv; going = false,
+            Tm::Let(_, b) => t = b, Tm::Call(_, _, b) => t = b, Tm::Host(_, _, b) => t = b, Tm::Mem(_, _, b) => t = b,
+            Tm::Perform(_, _, b) => t = b, Tm::Handle(_, _, _, _, b) => t = b, Tm::Label(_, b) => t = b, Tm::Guard(_, _, b) => t = b,
+            Tm::Cancel(_, b) => t = b, Tm::Cell(_, _, b) => t = b, Tm::CellL(_, _, _, b) => t = b, Tm::Lend(_, _, _, _, _, b) => t = b,
+            _ => going = false
+        }
+    };
+    found
+}
+
+// Which locals each holds (`heldBy`): of each, those it holds, the last
+// added first.
+fn held_by(held: &Vec<(usize, usize)>) -> HashMap<usize, Vec<usize>> {
+    let mut m: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut k = 0;
+    while({ k < held.len() }) {
+        let (cv, i) = held[k];
+        let mut v = match(HashMap::remove(&mut m, &cv)) { Some(v) => v, None => Vec::new() };
+        match(Vec::insert(&mut v, 0, i)) { Ok(_) => (), Err(_) => () };
+        HashMap::insert(&mut m, cv, v);
+        k = k + 1
+    };
+    m
+}
+
+// `out` with what each of it holds, and what that holds (`close`).
+fn close(held: &Vec<(usize, usize)>, out: &mut HashMap<usize, Bool>, start: &Vec<usize>) {
+    let adj = held_by(held);
+    let mut todo: Vec<usize> = Vec::new();
+    let mut k = 0;
+    while({ k < start.len() }) { Vec::push(&mut todo, start[k]); k = k + 1 };
+    while({ todo.len() > 0 }) {
+        let cv = match(Vec::pop(&mut todo)) { Some(x) => x, None => 0 };
+        match(HashMap::get(&adj, &cv)) {
+            Some(is) =>
+                let mut i = 0;
+                while({ i < is.len() }) { let x = is[i]; if(not(has(out, x))) { put_in(out, x); Vec::push(&mut todo, x) } else { () }; i = i + 1 },
+            None => ()
+        }
+    }
+}
+
+fn keys_of(m: &HashMap<usize, Bool>, upto: usize) -> Vec<usize> { let mut o = Vec::new(); let mut k = 0; while({ k < upto }) { if(has(m, k)) { Vec::push(&mut o, k) } else { () }; k = k + 1 }; o }
+
+// What the escapes of a clause give (`escapes`): the locals that outlive
+// the frame, those given back, the conditions some outlive it on (a local,
+// a callable's place, its parameter), and what is given back only on a
+// condition.
+pub struct Escaped {
+    pub out: HashMap<usize, Bool>,
+    pub given: HashMap<usize, Bool>,
+    pub conds: Vec<(usize, usize, usize)>,
+    pub given_if: HashMap<usize, Vec<Returns>>
+}
+
+// The largest local a term makes, past `n`: what bounds the sets' keys.
+fn locals_upto(p: &Program, n0: usize, t0: usize) -> usize {
+    let mut n = n0;
+    let mut t = t0;
+    let mut going = true;
+    while({ going }) {
+        match(p.tms[t]) {
+            Tm::Let(_, b) => n = n + 1; t = b, Tm::Call(_, _, b) => n = n + 1; t = b, Tm::Host(_, _, b) => n = n + 1; t = b,
+            Tm::Mem(_, _, b) => n = n + 1; t = b, Tm::Perform(_, _, b) => n = n + 1; t = b, Tm::Handle(_, _, _, _, b) => n = n + 1; t = b,
+            Tm::Label(_, b) => n = n + 1; t = b, Tm::Guard(_, _, b) => n = n + 1; t = b, Tm::Cancel(_, b) => n = n + 1; t = b,
+            Tm::Cell(_, _, b) => n = n + 1; t = b, Tm::CellL(_, _, _, b) => n = n + 1; t = b, Tm::Lend(_, _, _, _, _, b) => n = n + 1; t = b,
+            _ => going = false
+        }
+    };
+    n
+}
+
+pub fn escapes(e: &Escapes, p: &Program, lays: Span, plain: Span, ret_holds: Bool, np: usize, nc: usize, start: usize,
+               aliases: &Vec<(usize, usize)>, body: usize) -> Escaped {
+    let result = start + 1000000000;
+    let c = Ec { lays: lays, plain: plain, ret_holds: ret_holds, np: np, nc: nc, start: start, result: result };
+    let mut held0: Vec<(usize, usize)> = Vec::new();
+    let mut k = 0;
+    while({ k < aliases.len() }) { Vec::push(&mut held0, aliases[k]); k = k + 1 };
+    let mut a = Acc { out: HashMap::new(), held: held0, held_if: Vec::new(), conds: Vec::new(), known: HashMap::new() };
+    esc_go(e, p, &c, &mut a, start, body);
+    let mut every: Vec<(usize, usize)> = Vec::new();
+    k = 0;
+    while({ k < a.held.len() }) { Vec::push(&mut every, a.held[k]); k = k + 1 };
+    k = 0;
+    while({ k < a.held_if.len() }) { let (cv, i, _) = a.held_if[k]; Vec::push(&mut every, (cv, i)); k = k + 1 };
+    let tailed = last_called(p, body);
+    k = 0;
+    while({ k < every.len() }) { let (cv, i) = every[k]; if(cv == tailed and { tailed != NO }) { put_in(&mut a.out, i) } else { () }; k = k + 1 };
+    // (The keys of the sets: the locals, all below the result's number.)
+    let upto = locals_upto(p, start, body) + 1;
+    let outs = keys_of(&a.out, upto);
+    close(&every, &mut a.out, &outs);
+    let conds = close_conds(&every, &a.conds);
+    let mut given: HashMap<usize, Bool> = HashMap::new();
+    put_in(&mut given, result);
+    let mut first = Vec::new();
+    Vec::push(&mut first, result);
+    close(&every, &mut given, &first);
+    HashMap::remove(&mut given, &result);
+    let gi = given_if(&a.held, &a.held_if, result);
+    Escaped { out: replace(&mut a.out, HashMap::new()), given: given, conds: conds, given_if: gi }
+}
+
+// The conditions under which a local outlives the frame, said too of what
+// it holds (`closeConds`).
+fn close_conds(held: &Vec<(usize, usize)>, conds: &Vec<(usize, usize, usize)>) -> Vec<(usize, usize, usize)> {
+    let adj = held_by(held);
+    let mut at: HashMap<u128, Bool> = HashMap::new();
+    let mut out: Vec<(usize, usize, usize)> = Vec::new();
+    let mut todo: Vec<(usize, usize, usize)> = Vec::new();
+    let mut k = 0;
+    while({ k < conds.len() }) {
+        let (i, kk, j) = conds[k];
+        if(not(seen3(&mut at, i, kk, j))) { Vec::push(&mut out, (i, kk, j)); Vec::push(&mut todo, (i, kk, j)) } else { () };
+        k = k + 1
+    };
+    while({ todo.len() > 0 }) {
+        let (cv, kk, j) = match(Vec::pop(&mut todo)) { Some(x) => x, None => (0, 0, 0) };
+        match(HashMap::get(&adj, &cv)) {
+            Some(is) =>
+                let mut i = 0;
+                while({ i < is.len() }) {
+                    let x = is[i];
+                    if(not(seen3(&mut at, x, kk, j))) { Vec::push(&mut out, (x, kk, j)); Vec::push(&mut todo, (x, kk, j)) } else { () };
+                    i = i + 1
+                },
+            None => ()
+        }
+    };
+    out
+}
+
+// Whether a triple was seen, and it seen from now on.
+fn seen3(at: &mut HashMap<u128, Bool>, i: usize, k: usize, j: usize) -> Bool {
+    let kk = ((i as u128) * 1099511627776u128 + (k as u128)) * 1099511627776u128 + (j as u128);
+    if(HashMap::contains_key(at, &kk)) { true } else { HashMap::insert(at, kk, true); false }
+}
+
+// What is given back only on a condition (`givenIf`): of each local, the
+// conditions on the ways to it.
+fn given_if(held: &Vec<(usize, usize)>, held_if: &Vec<(usize, usize, Returns)>, result: usize) -> HashMap<usize, Vec<Returns>> {
+    let mut sure: HashMap<usize, Bool> = HashMap::new();
+    put_in(&mut sure, result);
+    let mut first = Vec::new();
+    Vec::push(&mut first, result);
+    close(held, &mut sure, &first);
+    let mut both: Vec<(usize, usize)> = Vec::new();
+    let mut k = 0;
+    while({ k < held.len() }) { Vec::push(&mut both, held[k]); k = k + 1 };
+    k = 0;
+    while({ k < held_if.len() }) { let (cv, i, _) = held_if[k]; Vec::push(&mut both, (cv, i)); k = k + 1 };
+    let adj = held_by(&both);
+    let mut m: HashMap<usize, Vec<Returns>> = HashMap::new();
+    let mut todo: Vec<(usize, Returns)> = Vec::new();
+    k = 0;
+    while({ k < held_if.len() }) {
+        let (cv, i, r) = held_if[k];
+        let had = match(HashMap::get(&m, &i)) { Some(v) => has_returns(v, r), None => false };
+        if(has(&sure, cv) and { not(has(&sure, i)) } and { not(had) }) {
+            let mut v = match(HashMap::remove(&mut m, &i)) { Some(v) => v, None => Vec::new() };
+            Vec::push(&mut v, r);
+            HashMap::insert(&mut m, i, v);
+            Vec::push(&mut todo, (i, r))
+        } else { () };
+        k = k + 1
+    };
+    while({ todo.len() > 0 }) {
+        let (cv, r) = match(Vec::pop(&mut todo)) { Some(x) => x, None => (0, ret_held(0)) };
+        match(HashMap::get(&adj, &cv)) {
+            Some(is) =>
+                let mut i = 0;
+                while({ i < is.len() }) {
+                    let x = is[i];
+                    let had = match(HashMap::get(&m, &x)) { Some(v) => has_returns(v, r), None => false };
+                    if(not(has(&sure, x) or { had })) {
+                        let mut v = match(HashMap::remove(&mut m, &x)) { Some(v) => v, None => Vec::new() };
+                        Vec::push(&mut v, r);
+                        HashMap::insert(&mut m, x, v);
+                        Vec::push(&mut todo, (x, r))
+                    } else { () };
+                    i = i + 1
+                },
+            None => ()
+        }
+    };
+    m
+}
+
+// The locals of a clause that may outlive its frame (`escaping`).
+pub fn escaping(e: &Escapes, p: &Program, c: Clause, ret: Laid, ret_plain: Bool, np: usize, nc: usize) -> HashMap<usize, Bool> {
+    let binds = binds_count(p, c);
+    let al = aliases_of(p, c, np + nc);
+    let mut x = escapes(e, p, c.lays, c.plain, may_hold(p, ret.lay) and { not(ret_plain) }, np, nc, np + nc + binds, &al, c.body);
+    let mut out = replace(&mut x.out, HashMap::new());
+    let upto = locals_upto(p, np + nc + binds, c.body) + 1;
+    let gs = keys_of(&x.given, upto);
+    let mut k = 0;
+    while({ k < gs.len() }) { put_in(&mut out, gs[k]); k = k + 1 };
+    k = 0;
+    while({ k < x.conds.len() }) { let (i, _, _) = x.conds[k]; put_in(&mut out, i); k = k + 1 };
+    out
+}
+
+// What may outlive the call of every function (`escapingParams`), worked
+// out until nothing more is found.
+pub fn escaping_params(p: &Program) -> Escapes {
+    let mut e = new_escapes();
+    let mut more = true;
+    while({ more }) {
+        more = false;
+        let mut fi = 0;
+        while({ fi < p.fns.len() }) {
+            match(sig_of(p, fi)) {
+                Some(s) =>
+                    let np = s.params.len;
+                    let nc = s.caps.len;
+                    let cs = p.fns[fi];
+                    let mut ci = 0;
+                    while({ ci < cs.len }) {
+                        let c = clause_at(p, cs, ci);
+                        let binds = binds_count(p, c);
+                        let start = np + nc + binds;
+                        let al = aliases_of(p, c, np + nc);
+                        let x = escapes(&e, p, c.lays, c.plain, may_hold(p, s.ret.lay) and { not(s.ret_plain) }, np, nc, start, &al, c.body);
+                        let mut j = 0;
+                        while({ j < np + nc }) {
+                            if(has(&x.out, j) and { not(has2(&e.always, fi, j)) }) { HashMap::insert(&mut e.always, key2(fi, j), true); more = true } else { () };
+                            let gi_has = HashMap::contains_key(&x.given_if, &j);
+                            if(has(&x.given, j) and { not(gi_has) } and { not(has2(&e.back, fi, j)) }) { HashMap::insert(&mut e.back, key2(fi, j), true); more = true } else { () };
+                            match(HashMap::get(&x.given_if, &j)) {
+                                Some(rs) =>
+                                    let mut q = 0;
+                                    while({ q < rs.len() }) {
+                                        let r = rs[q];
+                                        let mut had = back_if_of(&e, fi, j);
+                                        if(not(has_returns(&had, r) or { has2(&e.back, fi, j) })) {
+                                            Vec::push(&mut had, r);
+                                            HashMap::insert(&mut e.back_if, key2(fi, j), had);
+                                            more = true
+                                        } else { () };
+                                        q = q + 1
+                                    },
+                                None => ()
+                            };
+                            let mut q = 0;
+                            while({ q < x.conds.len() }) {
+                                let (i, k, j2) = x.conds[q];
+                                if(i == j) {
+                                    let mut had = calls_of(&e, fi, j);
+                                    let mut z = 0;
+                                    let mut there = false;
+                                    while({ z < had.len() }) { let (a, b) = had[z]; if(a == k and { b == j2 }) { there = true } else { () }; z = z + 1 };
+                                    if(not(there)) { Vec::push(&mut had, (k, j2)); HashMap::insert(&mut e.calls, key2(fi, j), had); more = true } else { () }
+                                } else { () };
+                                q = q + 1
+                            };
+                            j = j + 1
+                        };
+                        ci = ci + 1
+                    },
+                None => ()
+            };
+            fi = fi + 1
+        }
+    };
+    e
+}
+
+// ---------------------------------------------------------------- written through
+
+fn w_given(p: &Program, w: &HashMap<u128, Bool>, known: &HashMap<usize, usize>, ws: &mut HashMap<usize, Bool>, f: Atom, args: &Vec<Atom>) {
+    let fun = match(f) { Atom::Var(i) => match(HashMap::get(known, &i)) { Some(x) => *x, None => NO }, _ => NO };
+    let mut j = 0;
+    while({ j < args.len() }) {
+        match(args[j]) {
+            Atom::Var(i) => if(fun != NO) { if(has2(w, fun, j)) { put_in(ws, i) } else { () } } else { put_in(ws, i) },
+            _ => ()
+        };
+        j = j + 1
+    }
+}
+
+fn ws_vars(p: &Program, ws: &mut HashMap<usize, Bool>, s: Span) { let vs = vars(p, s); let mut k = 0; while({ k < vs.len() }) { put_in(ws, vs[k]); k = k + 1 } }
+
+// The parameters, then captures, of each function that may be written
+// through (`writtenParams`).
+pub fn written_params(p: &Program) -> HashMap<u128, Bool> {
+    let mut w: HashMap<u128, Bool> = HashMap::new();
+    let mut more = true;
+    while({ more }) {
+        more = false;
+        let mut fi = 0;
+        while({ fi < p.fns.len() }) {
+            match(sig_of(p, fi)) {
+                Some(s) =>
+                    let np = s.params.len;
+                    let nc = s.caps.len;
+                    let cs = p.fns[fi];
+                    let mut ci = 0;
+                    while({ ci < cs.len }) {
+                        let c = clause_at(p, cs, ci);
+                        let binds = binds_count(p, c);
+                        let mut n = np + nc + binds;
+                        let mut ws: HashMap<usize, Bool> = HashMap::new();
+                        let mut alias: Vec<(usize, usize)> = aliases_of(p, c, np + nc);
+                        // (`alias` as stage 1's list: each added first.)
+                        Vec::reverse(&mut alias);
+                        let mut known: HashMap<usize, usize> = HashMap::new();
+                        let mut t = c.body;
+                        let mut going = true;
+                        while({ going }) {
+                            match(p.tms[t]) {
+                                Tm::Ret(Atom::Var(i)) => put_in(&mut ws, i); going = false,
+                                Tm::Ret(_) => going = false,
+                                Tm::Let(r, b) =>
+                                    match(r) {
+                                        Rhs::Closure(fun, caps) =>
+                                            let np2 = arity(p, fun);
+                                            let mut k = 0;
+                                            while({ k < caps.len }) { match(p.atoms[caps.start + k]) { Atom::Var(i) => if(has2(&w, fun, np2 + k)) { put_in(&mut ws, i) } else { () }, _ => () }; k = k + 1 };
+                                            HashMap::insert(&mut known, n, fun); (),
+                                        Rhs::Construct(_, args) => ws_vars(p, &mut ws, args),
+                                        Rhs::Atom(Atom::Var(i)) => Vec::push(&mut alias, (n, i)),
+                                        Rhs::Place(v, _) => Vec::push(&mut alias, (n, v)),
+                                        _ => ()
+                                    };
+                                    n = n + 1; t = b,
+                                Tm::Call(f, args, b) => let av = atoms_vec(p, args); w_given(p, &w, &known, &mut ws, f, &av); n = n + 1; t = b,
+                                Tm::Tail(f, args) => let av = atoms_vec(p, args); w_given(p, &w, &known, &mut ws, f, &av); going = false,
+                                Tm::Mem(op, args, b) =>
+                                    match(op) { MemOp::LoadL(_) => (), MemOp::TagL(_) => (), _ => ws_vars(p, &mut ws, args) };
+                                    n = n + 1; t = b,
+                                Tm::Host(_, args, b) => ws_vars(p, &mut ws, args); n = n + 1; t = b,
+                                Tm::Perform(_, args, b) => ws_vars(p, &mut ws, args); n = n + 1; t = b,
+                                Tm::Raise(_, args) => ws_vars(p, &mut ws, args); going = false,
+                                Tm::Handle(_, _, caps, _, b) => ws_vars(p, &mut ws, caps); n = n + 1; t = b,
+                                Tm::HandleTail(_, _, caps, _) => ws_vars(p, &mut ws, caps); going = false,
+                                Tm::Label(_, b) => n = n + 1; t = b, Tm::Guard(_, _, b) => n = n + 1; t = b, Tm::Cancel(_, b) => n = n + 1; t = b,
+                                Tm::LabelTail(_) => going = false, Tm::GuardTail(_, _) => going = false,
+                                Tm::Cell(i, _, b) => match(i) { Atom::Var(x) => put_in(&mut ws, x), _ => () }; n = n + 1; t = b,
+                                Tm::CellL(_, i, _, b) => match(i) { Atom::Var(x) => put_in(&mut ws, x), _ => () }; n = n + 1; t = b,
+                                Tm::CellTail(i, _) => match(i) { Atom::Var(x) => put_in(&mut ws, x), _ => () }; going = false,
+                                Tm::CellTailL(_, i, _) => match(i) { Atom::Var(x) => put_in(&mut ws, x), _ => () }; going = false,
+                                Tm::Lend(_, r, th, pre, post, b) =>
+                                    let mut all = atoms_vec(p, pre);
+                                    Vec::push(&mut all, r);
+                                    let po = atoms_vec(p, post);
+                                    let mut k = 0;
+                                    while({ k < po.len() }) { Vec::push(&mut all, po[k]); k = k + 1 };
+                                    w_given(p, &w, &known, &mut ws, th, &all); n = n + 1; t = b,
+                                Tm::Case(args, _, _) => ws_vars(p, &mut ws, args); going = false,
+                                Tm::CaseTail(args, _) => ws_vars(p, &mut ws, args); going = false,
+                                Tm::Repeat(_, _, args, _) => ws_vars(p, &mut ws, args); going = false
+                            }
+                        };
+                        // (What an alias of a local is written through, it is.)
+                        let mut grew = true;
+                        while({ grew }) {
+                            grew = false;
+                            let mut k = 0;
+                            while({ k < alias.len() }) { let (a, i) = alias[k]; if(has(&ws, a) and { not(has(&ws, i)) }) { put_in(&mut ws, i); grew = true } else { () }; k = k + 1 }
+                        };
+                        let mut j = 0;
+                        while({ j < np + nc }) { if(has(&ws, j) and { not(has2(&w, fi, j)) }) { HashMap::insert(&mut w, key2(fi, j), true); more = true } else { () }; j = j + 1 };
+                        ci = ci + 1
+                    },
+                None => ()
+            };
+            fi = fi + 1
+        }
+    };
+    w
+}
+
+// ---------------------------------------------------------------- effects
+
+// The program's resumptive operations (`Effects`): each performed with the
+// layout of what it is resumed with; how many arguments each is performed
+// with; and each arm's resumption (by the key of the arm and its place).
+pub struct Effects {
+    pub resumed_at: HashMap<usize, Laid>,
+    pub arity: HashMap<usize, usize>,
+    pub resumptions: HashMap<u128, Bool>
+}
+
+pub fn effects_of(p: &Program) -> Effects {
+    let mut resumed_at: HashMap<usize, Laid> = HashMap::new();
+    let mut ar: HashMap<usize, usize> = HashMap::new();
+    let mut arms: Vec<(usize, usize)> = Vec::new();
+    let mut fi = 0;
+    while({ fi < p.fns.len() }) {
+        match(sig_of(p, fi)) {
+            Some(s) =>
+                let cs = p.fns[fi];
+                let mut ci = 0;
+                while({ ci < cs.len }) {
+                    let c = clause_at(p, cs, ci);
+                    let mut n = s.params.len + s.caps.len + binds_count(p, c);
+                    let mut t = c.body;
+                    let mut going = true;
+                    while({ going }) {
+                        match(p.tms[t]) {
+                            Tm::Perform(op, _, b) => if(n < c.lays.len) { HashMap::insert(&mut resumed_at, op, p.laids[c.lays.start + n]); () } else { () }; n = n + 1; t = b,
+                            Tm::Handle(_, ops, _, _, b) => let mut k = 0; while({ k < ops.len }) { Vec::push(&mut arms, p.pairs[ops.start + k]); k = k + 1 }; n = n + 1; t = b,
+                            Tm::HandleTail(_, ops, _, _) => let mut k = 0; while({ k < ops.len }) { Vec::push(&mut arms, p.pairs[ops.start + k]); k = k + 1 }; going = false,
+                            Tm::Let(_, b) => n = n + 1; t = b, Tm::Call(_, _, b) => n = n + 1; t = b, Tm::Host(_, _, b) => n = n + 1; t = b,
+                            Tm::Mem(_, _, b) => n = n + 1; t = b, Tm::Label(_, b) => n = n + 1; t = b, Tm::Guard(_, _, b) => n = n + 1; t = b,
+                            Tm::Cancel(_, b) => n = n + 1; t = b, Tm::Cell(_, _, b) => n = n + 1; t = b, Tm::CellL(_, _, _, b) => n = n + 1; t = b,
+                            Tm::Lend(_, _, _, _, _, b) => n = n + 1; t = b,
+                            _ => going = false
+                        }
+                    };
+                    // (How many arguments each is performed with.)
+                    t = c.body;
+                    going = true;
+                    while({ going }) {
+                        match(p.tms[t]) {
+                            Tm::Perform(op, args, b) => HashMap::insert(&mut ar, op, args.len); t = b,
+                            Tm::Let(_, b) => t = b, Tm::Call(_, _, b) => t = b, Tm::Host(_, _, b) => t = b, Tm::Mem(_, _, b) => t = b,
+                            Tm::Label(_, b) => t = b, Tm::Guard(_, _, b) => t = b, Tm::Handle(_, _, _, _, b) => t = b, Tm::Cancel(_, b) => t = b,
+                            Tm::Cell(_, _, b) => t = b, Tm::CellL(_, _, _, b) => t = b, Tm::Lend(_, _, _, _, _, b) => t = b,
+                            _ => going = false
+                        }
+                    };
+                    ci = ci + 1
+                },
+            None => ()
+        };
+        fi = fi + 1
+    };
+    let mut resumptions: HashMap<u128, Bool> = HashMap::new();
+    let mut k = 0;
+    while({ k < arms.len() }) {
+        let (op, arm) = arms[k];
+        if(HashMap::contains_key(&resumed_at, &op)) {
+            match(sig_of(p, arm)) { Some(s) => if(s.params.len > 0) { HashMap::insert(&mut resumptions, key2(arm, s.params.len - 1), true); () } else { () }, None => () }
+        } else { () };
+        k = k + 1
+    };
+    Effects { resumed_at: resumed_at, arity: ar, resumptions: resumptions }
+}
+
+// ---------------------------------------------------------------- what is reached
+
+// The functions a term names (`reachedFns.refs`), in order.
+pub fn refs(p: &Program, t0: usize, out: &mut Vec<usize>) {
+    let mut t = t0;
+    let mut going = true;
+    while({ going }) {
+        match(p.tms[t]) {
+            Tm::Let(Rhs::Closure(f, _), b) => Vec::push(out, f); t = b,
+            Tm::Handle(r, ops, _, _, b) => Vec::push(out, r); let mut k = 0; while({ k < ops.len }) { let (_, a) = p.pairs[ops.start + k]; Vec::push(out, a); k = k + 1 }; t = b,
+            Tm::HandleTail(r, ops, _, _) => Vec::push(out, r); let mut k = 0; while({ k < ops.len }) { let (_, a) = p.pairs[ops.start + k]; Vec::push(out, a); k = k + 1 }; going = false,
+            Tm::Let(_, b) => t = b, Tm::Call(_, _, b) => t = b, Tm::Host(_, _, b) => t = b, Tm::Mem(_, _, b) => t = b,
+            Tm::Perform(_, _, b) => t = b, Tm::Label(_, b) => t = b, Tm::Guard(_, _, b) => t = b, Tm::Cancel(_, b) => t = b,
+            Tm::Cell(_, _, b) => t = b, Tm::CellL(_, _, _, b) => t = b, Tm::Lend(_, _, _, _, _, b) => t = b,
+            _ => going = false
+        }
+    }
+}
+
+// The functions `entry` reaches (`reachedFns`), onto `seen`.
+pub fn reached_fns(p: &Program, entry: usize, seen: &mut HashMap<usize, Bool>) {
+    put_in(seen, entry);
+    let mut todo: Vec<usize> = Vec::new();
+    Vec::push(&mut todo, entry);
+    while({ todo.len() > 0 }) {
+        let f = match(Vec::pop(&mut todo)) { Some(x) => x, None => 0 };
+        let mut next: Vec<usize> = Vec::new();
+        let d = drop_of(p, f);
+        if(d != NO) { Vec::push(&mut next, d) } else { () };
+        if(f < p.fns.len()) {
+            let cs = p.fns[f];
+            let mut k = 0;
+            while({ k < cs.len }) { refs(p, clause_at(p, cs, k).body, &mut next); k = k + 1 }
+        } else { () };
+        let mut k = 0;
+        while({ k < next.len() }) { let g = next[k]; if(not(has(seen, g))) { put_in(seen, g); Vec::push(&mut todo, g) } else { () }; k = k + 1 }
+    }
+}
+
+// Of each function, the operations of `ops` it may perform (`performedBy`).
+pub fn performed_by(p: &Program, ops: &HashMap<usize, Bool>) -> HashMap<usize, Vec<usize>> {
+    let mut out: HashMap<usize, Vec<usize>> = HashMap::new();
+    if(HashMap::len(ops) == 0) { out } else {
+        let mut makers: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut order: Vec<usize> = Vec::new();
+        let mut fi = 0;
+        while({ fi < p.fns.len() }) {
+            let cs = p.fns[fi];
+            let mut ci = 0;
+            while({ ci < cs.len }) {
+                let body = clause_at(p, cs, ci).body;
+                let mut t = body;
+                let mut going = true;
+                while({ going }) {
+                    match(p.tms[t]) {
+                        Tm::Perform(o, _, b) =>
+                            if(has(ops, o)) {
+                                let mut v = match(HashMap::remove(&mut out, &fi)) { Some(v) => v, None => Vec::new() };
+                                let mut there = false;
+                                let mut z = 0;
+                                while({ z < v.len() }) { if(v[z] == o) { there = true } else { () }; z = z + 1 };
+                                if(v.len() == 0) { Vec::push(&mut order, fi) } else { () };
+                                if(not(there)) { match(Vec::insert(&mut v, 0, o)) { Ok(_) => (), Err(_) => () } } else { () };
+                                HashMap::insert(&mut out, fi, v); ()
+                            } else { () };
+                            t = b,
+                        Tm::Let(_, b) => t = b, Tm::Call(_, _, b) => t = b, Tm::Host(_, _, b) => t = b, Tm::Mem(_, _, b) => t = b,
+                        Tm::Label(_, b) => t = b, Tm::Guard(_, _, b) => t = b, Tm::Handle(_, _, _, _, b) => t = b, Tm::Cancel(_, b) => t = b,
+                        Tm::Cell(_, _, b) => t = b, Tm::CellL(_, _, _, b) => t = b, Tm::Lend(_, _, _, _, _, b) => t = b,
+                        _ => going = false
+                    }
+                };
+                let mut rs: Vec<usize> = Vec::new();
+                refs(p, body, &mut rs);
+                let mut z = 0;
+                while({ z < rs.len() }) {
+                    let g = rs[z];
+                    let mut v = match(HashMap::remove(&mut makers, &g)) { Some(v) => v, None => Vec::new() };
+                    match(Vec::insert(&mut v, 0, fi)) { Ok(_) => (), Err(_) => () };
+                    HashMap::insert(&mut makers, g, v);
+                    z = z + 1
+                };
+                ci = ci + 1
+            };
+            fi = fi + 1
+        };
+        let mut todo: Vec<usize> = order;
+        while({ todo.len() > 0 }) {
+            let g = match(Vec::pop(&mut todo)) { Some(x) => x, None => 0 };
+            let gs = match(HashMap::get(&out, &g)) { Some(v) => copy_nums(v), None => Vec::new() };
+            let ms = match(HashMap::get(&makers, &g)) { Some(v) => copy_nums(v), None => Vec::new() };
+            let mut z = 0;
+            while({ z < ms.len() }) {
+                let f = ms[z];
+                let mut fs = match(HashMap::remove(&mut out, &f)) { Some(v) => v, None => Vec::new() };
+                let mut grew = false;
+                let mut q = 0;
+                while({ q < gs.len() }) {
+                    let o = gs[q];
+                    let mut there = false;
+                    let mut y = 0;
+                    while({ y < fs.len() }) { if(fs[y] == o) { there = true } else { () }; y = y + 1 };
+                    if(not(there)) { Vec::push(&mut fs, o); grew = true } else { () };
+                    q = q + 1
+                };
+                HashMap::insert(&mut out, f, fs);
+                if(grew) { Vec::push(&mut todo, f) } else { () };
+                z = z + 1
+            }
+        };
+        out
+    }
+}
+
+pub fn copy_nums(v: &Vec<usize>) -> Vec<usize> { let mut o = Vec::new(); let mut k = 0; while({ k < v.len() }) { Vec::push(&mut o, v[k]); k = k + 1 }; o }
+
+// Whether `q` holds a function a callable is known to be of.
+fn q_calls(q: &HashMap<usize, Bool>, known: &HashMap<usize, usize>, a: Atom) -> Bool {
+    match(a) { Atom::Var(v) => match(HashMap::get(known, &v)) { Some(f) => has(q, *f), None => false }, _ => false }
+}
+
+fn quiet_ok(p: &Program, q: &HashMap<usize, Bool>, n0: usize, t0: usize) -> Bool {
+    let mut known: HashMap<usize, usize> = HashMap::new();
+    let mut n = n0;
+    let mut t = t0;
+    let mut result = true;
+    let mut going = true;
+    while({ going }) {
+        match(p.tms[t]) {
+            Tm::Ret(_) => going = false,
+            Tm::Raise(_, _) => going = false,
+            Tm::Let(Rhs::Closure(f, _), b) => HashMap::insert(&mut known, n, f); n = n + 1; t = b,
+            Tm::Let(_, b) => n = n + 1; t = b, Tm::Host(_, _, b) => n = n + 1; t = b, Tm::Mem(_, _, b) => n = n + 1; t = b,
+            Tm::Call(f, _, b) => if(q_calls(q, &known, f)) { n = n + 1; t = b } else { result = false; going = false },
+            Tm::Tail(f, _) => result = q_calls(q, &known, f); going = false,
+            Tm::LabelTail(f) => result = q_calls(q, &known, f); going = false,
+            Tm::CellTail(_, f) => result = q_calls(q, &known, f); going = false,
+            Tm::CellTailL(_, _, f) => result = q_calls(q, &known, f); going = false,
+            Tm::GuardTail(cl, f) => result = q_calls(q, &known, cl) and { q_calls(q, &known, f) }; going = false,
+            Tm::Label(f, b) => if(q_calls(q, &known, f)) { n = n + 1; t = b } else { result = false; going = false },
+            Tm::Cell(_, f, b) => if(q_calls(q, &known, f)) { n = n + 1; t = b } else { result = false; going = false },
+            Tm::CellL(_, _, f, b) => if(q_calls(q, &known, f)) { n = n + 1; t = b } else { result = false; going = false },
+            Tm::Lend(_, _, f, _, _, b) => if(q_calls(q, &known, f)) { n = n + 1; t = b } else { result = false; going = false },
+            Tm::Guard(cl, f, b) => if(q_calls(q, &known, cl) and { q_calls(q, &known, f) }) { n = n + 1; t = b } else { result = false; going = false },
+            _ => result = false; going = false
+        }
+    };
+    result
+}
+
+// Of `roots` and the closures they make, those that do nothing that
+// depends on the handlers around them (`quietFns`).
+pub fn quiet_fns(p: &Program, roots: &Vec<usize>) -> HashMap<usize, Bool> {
+    let mut seen: HashMap<usize, Bool> = HashMap::new();
+    let mut order: Vec<usize> = Vec::new();
+    let mut todo: Vec<usize> = Vec::new();
+    let mut k = roots.len();
+    while({ k > 0 }) { k = k - 1; Vec::push(&mut todo, roots[k]) };
+    while({ todo.len() > 0 }) {
+        let f = match(Vec::pop(&mut todo)) { Some(x) => x, None => 0 };
+        if(has(&seen, f)) { () } else {
+            put_in(&mut seen, f);
+            Vec::push(&mut order, f);
+            if(f < p.fns.len()) {
+                let cs = p.fns[f];
+                // (`made c.body ++ todo` for each clause in turn: the last
+                // clause's first.)
+                let mut ci = 0;
+                while({ ci < cs.len }) {
+                    let mut made: Vec<usize> = Vec::new();
+                    let mut t = clause_at(p, cs, ci).body;
+                    let mut going = true;
+                    while({ going }) {
+                        match(p.tms[t]) {
+                            Tm::Let(Rhs::Closure(g, _), b) => Vec::push(&mut made, g); t = b,
+                            Tm::Let(_, b) => t = b, Tm::Call(_, _, b) => t = b, Tm::Host(_, _, b) => t = b, Tm::Mem(_, _, b) => t = b,
+                            Tm::Label(_, b) => t = b, Tm::Guard(_, _, b) => t = b, Tm::Cell(_, _, b) => t = b, Tm::CellL(_, _, _, b) => t = b,
+                            Tm::Lend(_, _, _, _, _, b) => t = b,
+                            _ => going = false
+                        }
+                    };
+                    let mut z = made.len();
+                    while({ z > 0 }) { z = z - 1; Vec::push(&mut todo, made[z]) };
+                    ci = ci + 1
+                }
+            } else { () }
+        }
+    };
+    let mut q: HashMap<usize, Bool> = HashMap::new();
+    k = 0;
+    while({ k < order.len() }) { put_in(&mut q, order[k]); k = k + 1 };
+    let mut changed = true;
+    while({ changed }) {
+        changed = false;
+        k = 0;
+        while({ k < order.len() }) {
+            let fi = order[k];
+            if(has(&q, fi)) {
+                let fine = if(fi < p.fns.len()) {
+                    match(sig_of(p, fi)) {
+                        Some(s) =>
+                            let cs = p.fns[fi];
+                            let mut all = true;
+                            let mut ci = 0;
+                            while({ all and { ci < cs.len } }) { let c = clause_at(p, cs, ci); all = quiet_ok(p, &q, s.params.len + s.caps.len + binds_count(p, c), c.body); ci = ci + 1 };
+                            all,
+                        None => false
+                    }
+                } else { false };
+                if(not(fine)) { HashMap::remove(&mut q, &fi); changed = true } else { () }
+            } else { () };
+            k = k + 1
+        }
+    };
+    q
+}
+
+// ---------------------------------------------------------------- never back
+
+// Whether a body never comes back (`divergingFns.ends`).
+fn ends(p: &Program, out: &HashMap<usize, Bool>, lays: Span, n0: usize, t0: usize) -> Bool {
+    let mut known: HashMap<usize, usize> = HashMap::new();
+    let mut empties: HashMap<usize, Bool> = HashMap::new();
+    let mut n = n0;
+    let mut t = t0;
+    let mut result = false;
+    let mut going = true;
+    while({ going }) {
+        match(p.tms[t]) {
+            Tm::Ret(Atom::Var(v)) => result = has(&empties, v); going = false,
+            Tm::Let(Rhs::Closure(f, _), b) => HashMap::insert(&mut known, n, f); n = n + 1; t = b,
+            Tm::Let(Rhs::Prim(Prim::Fixed(2), args), b) =>
+                if(args.len == 2) {
+                    match(p.atoms[args.start]) {
+                        Atom::Var(a) => if(a < lays.len and { p.laids[lays.start + a].size == 0 }) { put_in(&mut empties, n) } else { () },
+                        _ => ()
+                    }
+                } else { () };
+                n = n + 1; t = b,
+            Tm::Call(Atom::Var(cv), _, b) => if(known_in(&known, out, cv)) { result = true; going = false } else { n = n + 1; t = b },
+            Tm::Tail(Atom::Var(cv), _) => result = known_in(&known, out, cv); going = false,
+            Tm::CellL(_, _, Atom::Var(cv), b) => if(known_in(&known, out, cv)) { result = true; going = false } else { n = n + 1; t = b },
+            Tm::Cell(_, Atom::Var(cv), b) => if(known_in(&known, out, cv)) { result = true; going = false } else { n = n + 1; t = b },
+            Tm::CellTailL(_, _, Atom::Var(cv)) => result = known_in(&known, out, cv); going = false,
+            Tm::CellTail(_, Atom::Var(cv)) => result = known_in(&known, out, cv); going = false,
+            Tm::Let(_, b) => n = n + 1; t = b, Tm::Host(_, _, b) => n = n + 1; t = b, Tm::Mem(_, _, b) => n = n + 1; t = b,
+            _ => going = false
+        }
+    };
+    result
+}
+
+fn known_in(known: &HashMap<usize, usize>, out: &HashMap<usize, Bool>, cv: usize) -> Bool {
+    match(HashMap::get(known, &cv)) { Some(f) => has(out, *f), None => false }
+}
+
+// The functions that never give back a value (`divergingFns`).
+pub fn diverging_fns(p: &Program) -> HashMap<usize, Bool> {
+    let mut out: HashMap<usize, Bool> = HashMap::new();
+    let mut more = true;
+    while({ more }) {
+        more = false;
+        let mut fi = 0;
+        while({ fi < p.fns.len() }) {
+            let cs = p.fns[fi];
+            if(not(has(&out, fi)) and { cs.len > 0 }) {
+                match(sig_of(p, fi)) {
+                    Some(s) =>
+                        let np = s.params.len + s.caps.len;
+                        let mut all = true;
+                        let mut ci = 0;
+                        while({ all and { ci < cs.len } }) { let c = clause_at(p, cs, ci); all = ends(p, &out, c.lays, np + binds_count(p, c), c.body); ci = ci + 1 };
+                        if(all) { put_in(&mut out, fi); more = true } else { () },
+                    None => ()
+                }
+            } else { () };
+            fi = fi + 1
+        }
+    };
+    out
+}
+
+// ---------------------------------------------------------------- arms run in place
+
+// Whether local `j` is read anywhere in a term (`tmUses`).
+pub fn tm_uses(p: &Program, j: usize, t: usize) -> Bool {
+    match(p.tms[t]) {
+        Tm::Ret(a) => at_is(a, j),
+        Tm::Let(r, b) => rhs_uses(p, j, r) or { tm_uses(p, j, b) },
+        Tm::Call(f, a, b) => at_is(f, j) or { span_uses(p, j, a) } or { tm_uses(p, j, b) },
+        Tm::Perform(_, a, b) => span_uses(p, j, a) or { tm_uses(p, j, b) },
+        Tm::Tail(f, a) => at_is(f, j) or { span_uses(p, j, a) },
+        Tm::Handle(_, _, cs, th, b) => span_uses(p, j, cs) or { at_is(th, j) } or { tm_uses(p, j, b) },
+        Tm::Raise(_, a) => span_uses(p, j, a),
+        Tm::Label(th, b) => at_is(th, j) or { tm_uses(p, j, b) },
+        Tm::Cancel(th, b) => at_is(th, j) or { tm_uses(p, j, b) },
+        Tm::HandleTail(_, _, cs, th) => span_uses(p, j, cs) or { at_is(th, j) },
+        Tm::LabelTail(th) => at_is(th, j),
+        Tm::Guard(cl, th, b) => at_is(cl, j) or { at_is(th, j) } or { tm_uses(p, j, b) },
+        Tm::Cell(cl, th, b) => at_is(cl, j) or { at_is(th, j) } or { tm_uses(p, j, b) },
+        Tm::CellL(_, cl, th, b) => at_is(cl, j) or { at_is(th, j) } or { tm_uses(p, j, b) },
+        Tm::GuardTail(cl, th) => at_is(cl, j) or { at_is(th, j) },
+        Tm::CellTail(cl, th) => at_is(cl, j) or { at_is(th, j) },
+        Tm::CellTailL(_, cl, th) => at_is(cl, j) or { at_is(th, j) },
+        Tm::Lend(_, r, th, pre, post, b) => at_is(r, j) or { at_is(th, j) } or { span_uses(p, j, pre) } or { span_uses(p, j, post) } or { tm_uses(p, j, b) },
+        Tm::Mem(_, a, b) => span_uses(p, j, a) or { tm_uses(p, j, b) },
+        Tm::Host(_, a, b) => span_uses(p, j, a) or { tm_uses(p, j, b) },
+        Tm::Case(a, cs, b) => span_uses(p, j, a) or { clauses_use(p, j, cs) } or { tm_uses(p, j, b) },
+        Tm::CaseTail(a, cs) => span_uses(p, j, a) or { clauses_use(p, j, cs) },
+        Tm::Repeat(_, _, cs, b) => span_uses(p, j, cs) or { tm_uses(p, j, b) }
+    }
+}
+
+fn at_is(a: Atom, j: usize) -> Bool { match(a) { Atom::Var(i) => i == j, _ => false } }
+fn span_uses(p: &Program, j: usize, s: Span) -> Bool { let mut k = 0; let mut f = false; while({ not(f) and { k < s.len } }) { f = at_is(p.atoms[s.start + k], j); k = k + 1 }; f }
+fn clauses_use(p: &Program, j: usize, cs: Span) -> Bool { let mut k = 0; let mut f = false; while({ not(f) and { k < cs.len } }) { f = tm_uses(p, j, clause_at(p, cs, k).body); k = k + 1 }; f }
+fn rhs_uses(p: &Program, j: usize, r: Rhs) -> Bool {
+    match(r) { Rhs::Atom(a) => at_is(a, j), Rhs::Prim(_, a) => span_uses(p, j, a), Rhs::Construct(_, a) => span_uses(p, j, a), Rhs::Closure(_, a) => span_uses(p, j, a), Rhs::Place(v, _) => v == j }
+}
+
+// Whether the form `t` itself, without what comes after it, reads `j`.
+fn head_uses(p: &Program, j: usize, t: usize) -> Bool {
+    match(p.tms[t]) {
+        Tm::Let(r, _) => rhs_uses(p, j, r),
+        Tm::Call(f, a, _) => at_is(f, j) or { span_uses(p, j, a) },
+        Tm::Perform(_, a, _) => span_uses(p, j, a),
+        Tm::Handle(_, _, cs, th, _) => span_uses(p, j, cs) or { at_is(th, j) },
+        Tm::Label(th, _) => at_is(th, j),
+        Tm::Guard(cl, th, _) => at_is(cl, j) or { at_is(th, j) },
+        Tm::Cancel(a, _) => at_is(a, j),
+        Tm::Cell(cl, th, _) => at_is(cl, j) or { at_is(th, j) },
+        Tm::CellL(_, cl, th, _) => at_is(cl, j) or { at_is(th, j) },
+        Tm::Lend(_, r, th, pre, post, _) => at_is(r, j) or { at_is(th, j) } or { span_uses(p, j, pre) } or { span_uses(p, j, post) },
+        Tm::Mem(_, a, _) => span_uses(p, j, a),
+        Tm::Host(_, a, _) => span_uses(p, j, a),
+        _ => false
+    }
+}
+
+// The same form with another body.
+fn with_body(p: &mut Program, t: usize, b: usize) -> usize {
+    let made = match(p.tms[t]) {
+        Tm::Let(r, _) => Tm::Let(r, b), Tm::Call(f, a, _) => Tm::Call(f, a, b), Tm::Perform(o, a, _) => Tm::Perform(o, a, b),
+        Tm::Handle(r, o, c, th, _) => Tm::Handle(r, o, c, th, b), Tm::Label(th, _) => Tm::Label(th, b), Tm::Guard(c, th, _) => Tm::Guard(c, th, b),
+        Tm::Cancel(a, _) => Tm::Cancel(a, b), Tm::Cell(i, th, _) => Tm::Cell(i, th, b), Tm::CellL(l, i, th, _) => Tm::CellL(l, i, th, b),
+        Tm::Lend(u, r, th, pre, post, _) => Tm::Lend(u, r, th, pre, post, b), Tm::Mem(op, a, _) => Tm::Mem(op, a, b), Tm::Host(id, a, _) => Tm::Host(id, a, b),
+        x => x
+    };
+    push_tm(p, made)
+}
+
+// An arm's body whose resumption `k` is resumed once, last, with that last
+// call made a giving back of what it resumes with (`resumedLast`); `NO`
+// where it is not so.
+pub fn resumed_last(p: &mut Program, k: usize, t: usize) -> usize {
+    match(p.tms[t]) {
+        Tm::Tail(Atom::Var(cv), a) =>
+            if(cv == k and { a.len == 1 }) {
+                let x = p.atoms[a.start];
+                if(at_is(x, k)) { NO } else { push_tm(p, Tm::Ret(x)) }
+            } else { NO },
+        Tm::Raise(_, _) => if(tm_uses(p, k, t)) { NO } else { t },
+        Tm::Let(_, b) => step_last(p, k, t, b), Tm::Call(_, _, b) => step_last(p, k, t, b), Tm::Perform(_, _, b) => step_last(p, k, t, b),
+        Tm::Handle(_, _, _, _, b) => step_last(p, k, t, b), Tm::Label(_, b) => step_last(p, k, t, b), Tm::Guard(_, _, b) => step_last(p, k, t, b),
+        Tm::Cancel(_, b) => step_last(p, k, t, b), Tm::Cell(_, _, b) => step_last(p, k, t, b), Tm::CellL(_, _, _, b) => step_last(p, k, t, b),
+        Tm::Lend(_, _, _, _, _, b) => step_last(p, k, t, b), Tm::Mem(_, _, b) => step_last(p, k, t, b), Tm::Host(_, _, b) => step_last(p, k, t, b),
+        _ => NO
+    }
+}
+
+fn step_last(p: &mut Program, k: usize, t: usize, b: usize) -> usize {
+    if(head_uses(p, k, t)) { NO } else {
+        let b2 = resumed_last(p, k, b);
+        if(b2 == NO) { NO } else { with_body(p, t, b2) }
+    }
+}
+
+// The operations and arms the handlers of a term serve (`directArms.served`).
+fn served(p: &Program, t0: usize, out: &mut Vec<(usize, usize)>) {
+    let mut t = t0;
+    let mut going = true;
+    while({ going }) {
+        match(p.tms[t]) {
+            Tm::Handle(_, ops, _, _, b) => let mut k = 0; while({ k < ops.len }) { Vec::push(out, p.pairs[ops.start + k]); k = k + 1 }; t = b,
+            Tm::HandleTail(_, ops, _, _) => let mut k = 0; while({ k < ops.len }) { Vec::push(out, p.pairs[ops.start + k]); k = k + 1 }; going = false,
+            Tm::Let(_, b) => t = b, Tm::Call(_, _, b) => t = b, Tm::Host(_, _, b) => t = b, Tm::Mem(_, _, b) => t = b,
+            Tm::Perform(_, _, b) => t = b, Tm::Label(_, b) => t = b, Tm::Guard(_, _, b) => t = b, Tm::Cancel(_, b) => t = b,
+            Tm::Cell(_, _, b) => t = b, Tm::CellL(_, _, _, b) => t = b, Tm::Lend(_, _, _, _, _, b) => t = b,
+            _ => going = false
+        }
+    }
+}
+
+fn same_laids(p: &Program, a: Span, b: Span) -> Bool {
+    if(a.len != b.len) { false } else {
+        let mut k = 0;
+        let mut same = true;
+        while({ same and { k < a.len } }) { same = same_laid(p.laids[a.start + k], p.laids[b.start + k]); k = k + 1 };
+        same
+    }
+}
+
+pub fn same_laid(a: Laid, b: Laid) -> Bool { a.lay == b.lay and { a.size == b.size } and { a.align == b.align } }
+
+// The arms run in place (`directArms`): the program gains a function of
+// each (at the end); of each arm, that function; of each operation one
+// serves, the layouts its arguments are taken at; the arms in the order
+// found, and the operations served.
+pub struct Direct { pub direct: HashMap<usize, usize>, pub takes: HashMap<usize, Span>, pub order: Vec<usize>, pub ops: Vec<usize> }
+
+pub fn direct_arms(p: &mut Program, eff: &Effects) -> Direct {
+    let mut arms: Vec<(usize, usize)> = Vec::new();
+    let mut fi = 0;
+    while({ fi < p.fns.len() }) {
+        let cs = p.fns[fi];
+        let mut ci = 0;
+        while({ ci < cs.len }) { let b = clause_at(p, cs, ci).body; served(p, b, &mut arms); ci = ci + 1 };
+        fi = fi + 1
+    };
+    let m = p.main;
+    served(p, m, &mut arms);
+    let n = p.fns.len();
+    while({ p.sigs.len() < n }) { Vec::push(&mut p.sigs, Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 0 }, ret_plain: false, attrs: empty() }) };
+    while({ p.names.len() < n }) { Vec::push(&mut p.names, String::new()) };
+    let mut direct: HashMap<usize, usize> = HashMap::new();
+    let mut takes: HashMap<usize, Span> = HashMap::new();
+    let mut order: Vec<usize> = Vec::new();
+    let mut ops: Vec<usize> = Vec::new();
+    let mut k = 0;
+    while({ k < arms.len() }) {
+        let (o, arm) = arms[k];
+        if(HashMap::contains_key(&direct, &arm)) { () } else {
+            match(HashMap::get(&eff.resumed_at, &o)) {
+                Some(vlr) =>
+                    let vl = *vlr;
+                    match(sig_of(p, arm)) {
+                        Some(s) =>
+                            if(arm < p.fns.len() and { s.params.len > 0 }) {
+                                let np = s.params.len;
+                                let given = Span { start: s.params.start, len: np - 1 };
+                                let clash = match(HashMap::get(&takes, &o)) { Some(t) => not(same_laids(p, *t, given)), None => false };
+                                if(not(clash)) {
+                                    let cs = p.fns[arm];
+                                    let mut bodies: Vec<usize> = Vec::new();
+                                    let mut ok = true;
+                                    let mut ci = 0;
+                                    while({ ok and { ci < cs.len } }) {
+                                        let c = clause_at(p, cs, ci);
+                                        let b = resumed_last(p, np - 1, c.body);
+                                        if(b == NO) { ok = false } else { Vec::push(&mut bodies, b) };
+                                        ci = ci + 1
+                                    };
+                                    if(ok) {
+                                        HashMap::insert(&mut direct, arm, p.fns.len());
+                                        Vec::push(&mut order, arm);
+                                        HashMap::insert(&mut takes, o, given);
+                                        Vec::push(&mut ops, o);
+                                        let mut ids: Vec<usize> = Vec::new();
+                                        ci = 0;
+                                        while({ ci < cs.len }) {
+                                            let c = clause_at(p, cs, ci);
+                                            Vec::push(&mut p.clauses, Clause { pats: c.pats, body: bodies[ci], lays: c.lays, plain: c.plain });
+                                            Vec::push(&mut ids, p.clauses.len() - 1);
+                                            ci = ci + 1
+                                        };
+                                        let start = p.nums.len();
+                                        ci = 0;
+                                        while({ ci < ids.len() }) { Vec::push(&mut p.nums, ids[ci]); ci = ci + 1 };
+                                        Vec::push(&mut p.fns, Span { start: start, len: ids.len() });
+                                        Vec::push(&mut p.sigs, Sig { known: true, params: s.params, caps: s.caps, ret: vl, ret_plain: false, attrs: s.attrs });
+                                        let nm = if(arm < p.names.len()) { clone(&p.names[arm]) } else { String::new() };
+                                        Vec::push(&mut p.names, nm)
+                                    } else { () }
+                                } else { () }
+                            } else { () },
+                        None => ()
+                    },
+                None => ()
+            }
+        };
+        k = k + 1
+    };
+    Direct { direct: direct, takes: takes, order: order, ops: ops }
+}
+
+// ---------------------------------------------------------------- sizes and names
+
+// How big a term is (`tmSize`), and a function (`fnSize`).
+pub fn tm_size(p: &Program, t0: usize) -> usize {
+    let mut n = 1;
+    let mut t = t0;
+    let mut going = true;
+    while({ going }) {
+        match(p.tms[t]) {
+            Tm::Let(_, b) => n = n + 1; t = b, Tm::Call(_, _, b) => n = n + 1; t = b, Tm::Host(_, _, b) => n = n + 1; t = b,
+            Tm::Mem(_, _, b) => n = n + 1; t = b, Tm::Perform(_, _, b) => n = n + 1; t = b, Tm::Handle(_, _, _, _, b) => n = n + 1; t = b,
+            Tm::Label(_, b) => n = n + 1; t = b, Tm::Guard(_, _, b) => n = n + 1; t = b, Tm::Cancel(_, b) => n = n + 1; t = b,
+            Tm::Cell(_, _, b) => n = n + 1; t = b, Tm::CellL(_, _, _, b) => n = n + 1; t = b, Tm::Lend(_, _, _, _, _, b) => n = n + 1; t = b,
+            _ => going = false
+        }
+    };
+    n
+}
+
+pub fn fn_size(p: &Program, f: usize) -> usize {
+    let cs = p.fns[f];
+    let mut n = 0;
+    let mut k = 0;
+    while({ k < cs.len }) { n = n + tm_size(p, clause_at(p, cs, k).body); k = k + 1 };
+    n
+}
+
+// The functions a term names (`namedAt.go`), as a set.
+pub fn named_in(p: &Program, t: usize) -> HashMap<usize, Bool> {
+    let mut m: Vec<usize> = Vec::new();
+    let mut k = 0;
+    while({ k < p.fns.len() }) { Vec::push(&mut m, 0); k = k + 1 };
+    named_go(p, &mut m, t);
+    let mut out: HashMap<usize, Bool> = HashMap::new();
+    k = 0;
+    while({ k < m.len() }) { if(m[k] > 0) { put_in(&mut out, k) } else { () }; k = k + 1 };
+    out
+}
+
+// The functions that make a closure of themselves (`selfNamed`).
+pub fn self_named(p: &Program) -> HashMap<usize, Bool> {
+    let mut out: HashMap<usize, Bool> = HashMap::new();
+    let mut fi = 0;
+    while({ fi < p.fns.len() }) {
+        let cs = p.fns[fi];
+        let mut any = false;
+        let mut k = 0;
+        while({ not(any) and { k < cs.len } }) { any = has(&named_in(p, clause_at(p, cs, k).body), fi); k = k + 1 };
+        if(any) { put_in(&mut out, fi) } else { () };
+        fi = fi + 1
+    };
+    out
+}
+
+// The numbers a function gives that builds a tuple of numbers from nothing
+// (`literalInts`).
+pub fn literal_ints(p: &Program, f: usize) -> Option<Vec<i128>> {
+    if(f >= p.fns.len()) { None } else {
+        let cs = p.fns[f];
+        if(cs.len != 1) { None } else {
+            match(p.tms[clause_at(p, cs, 0).body]) {
+                Tm::Let(Rhs::Construct(_, a), b) =>
+                    match(p.tms[b]) {
+                        Tm::Ret(_) =>
+                            let mut out = Vec::new();
+                            let mut ok = true;
+                            let mut k = 0;
+                            while({ ok and { k < a.len } }) { match(p.atoms[a.start + k]) { Atom::Int(x) => Vec::push(&mut out, x), _ => ok = false }; k = k + 1 };
+                            if(ok) { Some(out) } else { None },
+                        _ => None
+                    },
+                _ => None
+            }
+        }
+    }
+}

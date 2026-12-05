@@ -1,2 +1,2 @@
-mod a { pub struct Inner(pub i64); impl Drop for Inner { fn drop(i: &mut Inner) { say(1) } } pub struct Holder { pub item: Inner } impl Drop for Holder { fn drop(h: &mut Holder) { say(0) } } pub fn mk() -> Holder { Holder { item: Inner(5) } } pub fn done(i: Inner) -> i64 { 9 } }
+mod a { pub struct Inner(pub i64); impl Drop for Inner { fn drop(i: &mut Inner) { std::host::console(fn() { say(1) }) } } pub struct Holder { pub item: Inner } impl Drop for Holder { fn drop(h: &mut Holder) { std::host::console(fn() { say(0) }) } } pub fn mk() -> Holder { Holder { item: Inner(5) } } pub fn done(i: Inner) -> i64 { 9 } }
 fn main() -> i64 { let h = a::mk(); let v = h.item; a::done(v) }

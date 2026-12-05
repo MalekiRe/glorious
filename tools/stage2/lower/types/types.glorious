@@ -67,6 +67,14 @@ pub struct Types {
     pub datas: Vec<Data>,
     pub ctors: Vec<(usize, Span)>,
     pub pointers: Vec<usize>,
+    // (The interior-mutability marker's number; the slice types' numbers,
+    // each with whether it is `&mut [T]`; of each function declared with a
+    // parameter written as a reference, in order of the functions, each
+    // parameter's: 1 `&mut`, 0 `&`, -1 not one, a run of `ref_lists`.)
+    pub interiors: Vec<usize>,
+    pub slices: Vec<(usize, Bool)>,
+    pub ref_params: Vec<(usize, Span)>,
+    pub ref_lists: Vec<i64>,
     pub ops: Vec<OpInst>,
     pub main_hints: Span,
     // (`Types.withIndex`: each function's signatures, places of `sigs`, a
@@ -371,7 +379,8 @@ fn list_repr(t: &Types, l: Span, s: &mut String) {
 
 pub fn new_types() -> Types {
     Types { tys: Vec::new(), lists: Vec::new(), rows: Vec::new(), made: HashMap::new(), sigs: Vec::new(), hints: Vec::new(),
-            clause_hints: Vec::new(), datas: Vec::new(), ctors: Vec::new(), pointers: Vec::new(), ops: Vec::new(), main_hints: empty(),
+            clause_hints: Vec::new(), datas: Vec::new(), ctors: Vec::new(), pointers: Vec::new(),
+            interiors: Vec::new(), slices: Vec::new(), ref_params: Vec::new(), ref_lists: Vec::new(), ops: Vec::new(), main_hints: empty(),
             by_fn_runs: Vec::new(), by_fn: Vec::new(), data_at: HashMap::new(), op_at: HashMap::new() }
 }
 
@@ -502,6 +511,26 @@ pub fn read_types(r: &mut Reader) -> Option<Types> {
         let np = nat(r);
         k = 0;
         while({ k < np }) { Vec::push(&mut t.pointers, nat(r)); k = k + 1 };
+        expect(r, "interiors");
+        let ni = nat(r);
+        k = 0;
+        while({ k < ni }) { Vec::push(&mut t.interiors, nat(r)); k = k + 1 };
+        expect(r, "slices");
+        let nsl = nat(r);
+        k = 0;
+        while({ k < nsl }) { let n = nat(r); let u = flag(r); Vec::push(&mut t.slices, (n, u)); k = k + 1 };
+        expect(r, "refParams");
+        let nr = nat(r);
+        k = 0;
+        while({ k < nr and { r.error.is_empty() } }) {
+            let f = nat(r);
+            let m = nat(r);
+            let start = t.ref_lists.len();
+            let mut i = 0;
+            while({ i < m }) { let w = word(r); Vec::push(&mut t.ref_lists, if(w.as_str() == "-") { -1 } else { if(w.as_str() == "1") { 1 } else { 0 } }); i = i + 1 };
+            Vec::push(&mut t.ref_params, (f, Span { start: start, len: m }));
+            k = k + 1
+        };
         expect(r, "ops");
         let no = nat(r);
         k = 0;
@@ -629,6 +658,27 @@ pub fn write_types(t: &Types) -> String {
     k = 0;
     while({ k < t.pointers.len() }) { add_n(&mut ps, t.pointers[k]); k = k + 1 };
     Vec::push(&mut w.lines, ps);
+    let mut is = String::from("interiors");
+    add_n(&mut is, t.interiors.len());
+    k = 0;
+    while({ k < t.interiors.len() }) { add_n(&mut is, t.interiors[k]); k = k + 1 };
+    Vec::push(&mut w.lines, is);
+    let mut sl = String::from("slices");
+    add_n(&mut sl, t.slices.len());
+    k = 0;
+    while({ k < t.slices.len() }) { let (n, u) = t.slices[k]; add_n(&mut sl, n); add_n(&mut sl, if(u) { 1 } else { 0 }); k = k + 1 };
+    Vec::push(&mut w.lines, sl);
+    Vec::push(&mut w.lines, String::from("refParams ") + t.ref_params.len().to_string().as_str());
+    k = 0;
+    while({ k < t.ref_params.len() }) {
+        let (f, rs) = t.ref_params[k];
+        let mut s = f.to_string();
+        add_n(&mut s, rs.len);
+        let mut i = 0;
+        while({ i < rs.len }) { let v = t.ref_lists[rs.start + i]; s.push_str(if(v < 0) { " -" } else { if(v == 1) { " 1" } else { " 0" } }); i = i + 1 };
+        Vec::push(&mut w.lines, s);
+        k = k + 1
+    };
     Vec::push(&mut w.lines, String::from("ops ") + t.ops.len().to_string().as_str());
     k = 0;
     while({ k < t.ops.len() }) {

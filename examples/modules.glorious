@@ -9,7 +9,7 @@ mod account;
 
 mod report {
     // `pub` here, so that `main` can call it.
-    pub fn show(amount: i64) -> i64 {
+    pub fn show(amount: i64) -> i64 / Console {
         print(amount);
         amount
     }

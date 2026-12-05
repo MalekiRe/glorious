@@ -1,0 +1,713 @@
+// A function's body as stage 1's elaborator is given it (`Glorious/Syntax/
+// Flat.lean`'s `Body`, after the checker and the lowering wrote what they
+// decided into it): its expressions, statements, clauses and patterns each
+// one array, a node naming its parts by their places, a run of parts a run
+// of `nums` (`Span`); and of a program, the constructors, operations,
+// constants and functions the elaborator looks names up in (`Flat`).
+//
+// A name the program declares is its text's number in the program's table
+// (`Names`), so two names are the same where their numbers are.
+//
+// `read` reads a program from the text the oracle writes of one
+// (`NAME.flat`, `tools/oracle/Core.lean` says the format), `free_stmts` and
+// the like are the names free in a body (`Flat.Body.fvStmts`), and `show`
+// writes a body as a tree, to be read by people.
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::stage2::core::{Span, empty};
+use crate::stage2::core::exchange::{Reader, reader, expect, nat, flag, word, text, int_tok, fail};
+
+// No name, no place.
+pub const NO: usize = 1000000000000;
+
+// The texts of the names a program declares, each once, numbered.
+pub struct Names { pub texts: Vec<String>, pub ids: HashMap<String, usize> }
+
+pub fn new_names() -> Names { Names { texts: Vec::new(), ids: HashMap::new() } }
+
+// The number of a text, given one where it has none.
+pub fn intern(n: &mut Names, s: &str) -> usize {
+    match(HashMap::get(&n.ids, &String::from(s))) {
+        Some(i) => *i,
+        None => Vec::push(&mut n.texts, String::from(s)); let i = n.texts.len() - 1; HashMap::insert(&mut n.ids, String::from(s), i); i
+    }
+}
+
+// The number of a text, `NO` where it has none.
+pub fn lookup(n: &Names, s: &str) -> usize {
+    match(HashMap::get(&n.ids, &String::from(s))) { Some(i) => *i, None => NO }
+}
+
+// A name in a body: a local by its number, a name the program declares,
+// or one not resolved (each by its text's number).
+pub enum Ident { Loc(usize), Glob(usize), Text(usize) }
+impl Use<[0, *]> for Ident {}
+impl Clone for Ident { fn clone(v: &Ident) -> Ident { *v } }
+
+pub fn same_ident(a: Ident, b: Ident) -> Bool {
+    match((a, b)) {
+        (Ident::Loc(i), Ident::Loc(j)) => i == j,
+        (Ident::Glob(i), Ident::Glob(j)) => i == j,
+        (Ident::Text(i), Ident::Text(j)) => i == j,
+        _ => false
+    }
+}
+
+pub fn has_ident(xs: &Vec<Ident>, x: Ident) -> Bool {
+    let mut k = 0;
+    let mut found = false;
+    while({ k < xs.len() and { not(found) } }) { if(same_ident(xs[k], x)) { found = true } else { () }; k = k + 1 };
+    found
+}
+
+// The text of a name declared or not resolved; `NO` for a local.
+pub fn global_of(x: Ident) -> usize {
+    match(x) { Ident::Glob(i) => i, Ident::Text(i) => i, Ident::Loc(_) => NO }
+}
+
+// The compiler's marks (`Syntax.Mark`): `Field` with its name's text.
+pub enum Mark {
+    Receiver, Through, Borrow, BorrowMut, Held, Is, CtorIs, Ascribe, Move, Copied, Refilled, Unsafe,
+    Observed, Focus, Destroyed, Inst, Shapes, Record, Field(usize), Comptime, Global, Path, ByRef(Bool),
+    Rest, LetBind, Float, MutBind, Lazy
+}
+impl Use<[0, *]> for Mark {}
+impl Clone for Mark { fn clone(v: &Mark) -> Mark { *v } }
+
+pub fn same_mark(a: Mark, b: Mark) -> Bool { mark_text_of(a) == mark_text_of(b) }
+
+// A mark as stage 1 shows it, `%as` (a field's name aside).
+pub fn mark_text_of(m: Mark) -> &'static str {
+    match(m) {
+        Mark::Shapes => "%shapes", Mark::Record => "%record", Mark::Field(_) => "%field:", Mark::Comptime => "%comptime",
+        Mark::Global => "%global", Mark::Path => "%path", Mark::ByRef(u) => if(u) { "%refmut" } else { "%ref" },
+        Mark::Rest => "%rest", Mark::LetBind => "%let", Mark::MutBind => "%mut", Mark::Receiver => "%receiver",
+        Mark::Through => "%through", Mark::Borrow => "%borrow", Mark::BorrowMut => "%borrow_mut", Mark::Held => "%named",
+        Mark::Is => "%is", Mark::CtorIs => "%ctor_is", Mark::Ascribe => "%as", Mark::Float => "%float", Mark::Move => "%move",
+        Mark::Copied => "%copied", Mark::Refilled => "%refilled", Mark::Unsafe => "%unsafe", Mark::Observed => "%observed",
+        Mark::Focus => "%focus", Mark::Destroyed => "%destroyed", Mark::Inst => "%inst", Mark::Lazy => "%lazy"
+    }
+}
+
+fn mark_of(n: &mut Names, s: &str) -> Mark {
+    if(s.starts_with("%field:")) { Mark::Field(intern(n, s.slice(7, s.len()))) }
+    else {
+        let all = [Mark::Shapes, Mark::Record, Mark::Comptime, Mark::Global, Mark::Path, Mark::ByRef(true), Mark::ByRef(false),
+                   Mark::Rest, Mark::LetBind, Mark::MutBind, Mark::Receiver, Mark::Through, Mark::Borrow, Mark::BorrowMut,
+                   Mark::Held, Mark::Is, Mark::CtorIs, Mark::Ascribe, Mark::Float, Mark::Move, Mark::Copied, Mark::Refilled,
+                   Mark::Unsafe, Mark::Observed, Mark::Focus, Mark::Destroyed, Mark::Inst, Mark::Lazy];
+        let mut found = Mark::Lazy;
+        let mut k = 0;
+        while({ k < 28 }) { if(mark_text_of(all[k]) == s) { found = all[k] } else { () }; k = k + 1 };
+        found
+    }
+}
+
+// A pattern (`Syntax.Pattern`); its parts a run of `nums`, each a
+// pattern's place. A constructor's qualifier is a text's number, `NO`
+// where none is written.
+pub enum FPat {
+    Wild(Bool), Var(Ident), Int(i128), Ctor(Ident, usize, Span), Tuple(Span), Marked(Mark, Span),
+    Array(Span, Bool), Scalar(usize, i128)
+}
+impl Use<[0, *]> for FPat {}
+impl Clone for FPat { fn clone(v: &FPat) -> FPat { *v } }
+
+// An expression (`Flat.FExpr`). A run of arguments, clauses or statements
+// is of `nums`. A type written among expressions is kept as far as the
+// elaborator reads it: its name's text (`NO` for one of no name) and how
+// many arguments it has.
+pub enum Expr {
+    Int(i128), Name(usize, Ident), Label(Ident), Call(usize, usize, Span), Tail(usize, usize, Span), Tuple(Span),
+    Proj(usize, usize), Closure(usize, Span), Handle(usize, Span), LabelScope(Ident, Span), Ref(Bool, Ident),
+    Deref(usize), Reborrow(Bool, usize), RefField, FieldOf(usize, usize, Ident), MarkE(Mark), Type(usize, usize)
+}
+impl Use<[0, *]> for Expr {}
+impl Clone for Expr { fn clone(v: &Expr) -> Expr { *v } }
+
+// A statement (`Flat.FStmt`); a `let`'s pattern by its place.
+pub enum Stmt { Let(usize, usize), ExprS(usize), Defer(usize), LetMut(Ident, usize), Assign(usize, usize), Located(usize, usize, usize) }
+impl Use<[0, *]> for Stmt {}
+impl Clone for Stmt { fn clone(v: &Stmt) -> Stmt { *v } }
+
+// A clause: its patterns and statements, runs of `nums`.
+pub struct FClause { pub pats: Span, pub body: Span }
+impl Use<[0, *]> for FClause {}
+impl Clone for FClause { fn clone(v: &FClause) -> FClause { *v } }
+
+pub struct Body {
+    pub exprs: Vec<Expr>,
+    pub stmts: Vec<Stmt>,
+    pub clauses: Vec<FClause>,
+    pub pats: Vec<FPat>,
+    pub nums: Vec<usize>,
+    pub roots: Span,
+    // Each local's text, only to be shown.
+    pub locals: Vec<String>,
+    // The label `@f` its function is written with, where it has one.
+    pub has_label: Bool,
+    pub label: Ident
+}
+
+pub fn new_body() -> Body {
+    Body { exprs: Vec::new(), stmts: Vec::new(), clauses: Vec::new(), pats: Vec::new(), nums: Vec::new(),
+           roots: empty(), locals: Vec::new(), has_label: false, label: Ident::Loc(0) }
+}
+
+pub fn clone_body(b: &Body) -> Body {
+    Body { exprs: clone(&b.exprs), stmts: clone(&b.stmts), clauses: clone(&b.clauses), pats: clone(&b.pats), nums: clone(&b.nums),
+           roots: b.roots, locals: clone(&b.locals), has_label: b.has_label, label: b.label }
+}
+
+// A run of `nums` made of `ids`.
+pub fn run_of(b: &mut Body, ids: &Vec<usize>) -> Span {
+    let start = b.nums.len();
+    let mut k = 0;
+    while({ k < ids.len() }) { Vec::push(&mut b.nums, ids[k]); k = k + 1 };
+    Span { start: start, len: ids.len() }
+}
+
+// The `k`th of a run.
+pub fn at(b: &Body, s: Span, k: usize) -> usize { b.nums[s.start + k] }
+
+pub fn push_expr(b: &mut Body, e: Expr) -> usize { Vec::push(&mut b.exprs, e); b.exprs.len() - 1 }
+pub fn push_stmt(b: &mut Body, s: Stmt) -> usize { Vec::push(&mut b.stmts, s); b.stmts.len() - 1 }
+pub fn push_clause(b: &mut Body, c: FClause) -> usize { Vec::push(&mut b.clauses, c); b.clauses.len() - 1 }
+pub fn push_pat(b: &mut Body, p: FPat) -> usize { Vec::push(&mut b.pats, p); b.pats.len() - 1 }
+
+// A new local, shown as `text`.
+pub fn new_local(b: &mut Body, text: &str) -> Ident { Vec::push(&mut b.locals, String::from(text)); Ident::Loc(b.locals.len() - 1) }
+
+// The statement under its places (`located`).
+pub fn unlocated(b: &Body, s: usize) -> usize {
+    match(b.stmts[s]) { Stmt::Located(_, _, inner) => unlocated(b, inner), _ => s }
+}
+
+// The mark an expression is, if it is one.
+pub fn mark_at(b: &Body, e: usize) -> Option<Mark> {
+    match(b.exprs[e]) { Expr::MarkE(m) => Some(m), _ => None }
+}
+
+pub fn is_mark(b: &Body, e: usize, m: Mark) -> Bool {
+    match(b.exprs[e]) { Expr::MarkE(m2) => same_mark(m, m2), _ => false }
+}
+
+// What a constructor is (`Elab.CtorInfo`): its type, tag, how many fields,
+// whether it is its type's only one.
+pub struct CtorInfo { pub owner: usize, pub tag: usize, pub arity: usize, pub single: Bool }
+impl Use<[0, *]> for CtorInfo {}
+
+// What an operation is (`Elab.OpInfo`).
+pub struct OpInfo { pub owner: usize, pub id: usize, pub arity: usize, pub terminal: Bool }
+impl Use<[0, *]> for OpInfo {}
+
+// A program as the elaborator is given it: by its names' numbers, each
+// constructor, operation, name of what an `is` found, and constant (its
+// body, of `alias_bodies`, and its value's place there); and each function
+// in order, its name and body.
+pub struct Flat {
+    pub names: Names,
+    pub ctors: HashMap<usize, CtorInfo>,
+    pub ops: HashMap<usize, OpInfo>,
+    pub op_names: Vec<usize>,
+    pub packs: HashMap<usize, Bool>,
+    pub aliases: HashMap<usize, (usize, usize)>,
+    pub alias_bodies: Vec<Body>,
+    pub fns: Vec<usize>,
+    pub bodies: Vec<Body>,
+    // Of each function, whether it is one of no body, named only (a
+    // function the bodies call whose own is not elaborated here).
+    pub stubs: Vec<Bool>,
+    pub fn_at: HashMap<usize, usize>,
+    pub error: String
+}
+
+pub fn new_flat() -> Flat {
+    Flat { names: new_names(), ctors: HashMap::new(), ops: HashMap::new(), op_names: Vec::new(), packs: HashMap::new(),
+           aliases: HashMap::new(), alias_bodies: Vec::new(), fns: Vec::new(), bodies: Vec::new(), stubs: Vec::new(), fn_at: HashMap::new(),
+           error: String::new() }
+}
+
+// Adds a function, its body as given.
+pub fn add_fn(f: &mut Flat, name: usize, b: Body) {
+    HashMap::insert(&mut f.fn_at, name, f.fns.len());
+    Vec::push(&mut f.fns, name);
+    Vec::push(&mut f.bodies, b);
+    Vec::push(&mut f.stubs, false)
+}
+
+// Adds a function of no body, named only.
+pub fn add_stub(f: &mut Flat, name: usize) {
+    add_fn(f, name, new_body());
+    let k = f.stubs.len() - 1;
+    let _ = Vec::replace(&mut f.stubs, k, true);
+    ()
+}
+
+// ---------------------------------------------------------------- reading
+
+fn texts(r: &mut Reader) -> Vec<String> {
+    let n = nat(r);
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < n }) { Vec::push(&mut out, text(r)); k = k + 1 };
+    out
+}
+
+fn ident(r: &mut Reader, n: &mut Names) -> Ident {
+    let w = word(r);
+    let k = w.as_str();
+    if(k == "l") { Ident::Loc(nat(r)) }
+    else { if(k == "g") { let t = text(r); Ident::Glob(intern(n, t.as_str())) }
+    else { if(k == "t") { let t = text(r); Ident::Text(intern(n, t.as_str())) }
+    else { fail(r, "expected a name"); Ident::Loc(0) } } }
+}
+
+fn qual(r: &mut Reader, n: &mut Names) -> usize {
+    let w = word(r);
+    if(w.as_str() == "-") { NO } else {
+        // (A text read as a word: its bytes in hex after `x`.)
+        let mut bytes: Vec<u8> = Vec::new();
+        let bs = w.as_bytes();
+        let mut i = 1;
+        while({ i + 1 < bs.len() }) { Vec::push(&mut bytes, (hex(int(bs[i])) * 16 + hex(int(bs[i + 1]))) as u8); i = i + 2 };
+        let t = match(String::from_utf8(bytes)) { Ok(t) => t, Err(_) => String::from("?") };
+        intern(n, t.as_str())
+    }
+}
+
+fn hex(b: i64) -> i64 { if(b >= 97) { b - 87 } else { b - 48 } }
+
+fn nums_run(r: &mut Reader, b: &mut Body) -> Span {
+    let n = nat(r);
+    let start = b.nums.len();
+    let mut k = 0;
+    while({ k < n }) { Vec::push(&mut b.nums, nat(r)); k = k + 1 };
+    Span { start: start, len: n }
+}
+
+// A type written: its name and arguments (`n`), or one of another kind (`o`).
+fn type_written(r: &mut Reader, n: &mut Names) -> (usize, usize) {
+    let w = word(r);
+    if(w.as_str() == "n") {
+        let t = text(r);
+        let x = intern(n, t.as_str());
+        let k = nat(r);
+        let mut i = 0;
+        while({ i < k }) { let _ = type_written(r, n); i = i + 1 };
+        (x, k)
+    } else { (NO, 0) }
+}
+
+fn pat(r: &mut Reader, n: &mut Names, b: &mut Body) -> usize {
+    let w = word(r);
+    let k = w.as_str();
+    let q = if(k == "_") { FPat::Wild(flag(r)) }
+    else { if(k == "v") { FPat::Var(ident(r, n)) }
+    else { if(k == "n") { FPat::Int(int_tok(r)) }
+    else { if(k == "c") { let x = ident(r, n); let ql = qual(r, n); let s = pats(r, n, b); FPat::Ctor(x, ql, s) }
+    else { if(k == "t") { FPat::Tuple(pats(r, n, b)) }
+    else { if(k == "m") { let t = text(r); let m = mark_of(n, t.as_str()); FPat::Marked(m, pats(r, n, b)) }
+    else { if(k == "a") { let s = pats(r, n, b); FPat::Array(s, flag(r)) }
+    else { if(k == "s") { let t = text(r); let x = intern(n, t.as_str()); FPat::Scalar(x, int_tok(r)) }
+    else { fail(r, "expected a pattern"); FPat::Wild(false) } } } } } } } };
+    push_pat(b, q)
+}
+
+fn pats(r: &mut Reader, n: &mut Names, b: &mut Body) -> Span {
+    let c = nat(r);
+    let mut ids: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while({ i < c }) { let q = pat(r, n, b); Vec::push(&mut ids, q); i = i + 1 };
+    run_of(b, &ids)
+}
+
+fn expr(r: &mut Reader, n: &mut Names, b: &mut Body) -> Expr {
+    let w = word(r);
+    let k = w.as_str();
+    if(k == "int") { Expr::Int(int_tok(r)) }
+    else { if(k == "name") { let q = qual(r, n); Expr::Name(q, ident(r, n)) }
+    else { if(k == "label") { Expr::Label(ident(r, n)) }
+    else { if(k == "call") { let id = nat(r); let f = nat(r); Expr::Call(id, f, nums_run(r, b)) }
+    else { if(k == "tail") { let id = nat(r); let f = nat(r); Expr::Tail(id, f, nums_run(r, b)) }
+    else { if(k == "tuple") { Expr::Tuple(nums_run(r, b)) }
+    else { if(k == "proj") { let e = nat(r); Expr::Proj(e, nat(r)) }
+    else { if(k == "closure") { let id = nat(r); Expr::Closure(id, nums_run(r, b)) }
+    else { if(k == "handle") { let s = nat(r); Expr::Handle(s, nums_run(r, b)) }
+    else { if(k == "labelScope") { let l = ident(r, n); Expr::LabelScope(l, nums_run(r, b)) }
+    else { if(k == "ref") { let u = flag(r); Expr::Ref(u, ident(r, n)) }
+    else { if(k == "deref") { Expr::Deref(nat(r)) }
+    else { if(k == "reborrow") { let u = flag(r); Expr::Reborrow(u, nat(r)) }
+    else { if(k == "refField") { Expr::RefField }
+    else { if(k == "fieldOf") { let id = nat(r); let e = nat(r); Expr::FieldOf(id, e, ident(r, n)) }
+    else { if(k == "mark") { let t = text(r); Expr::MarkE(mark_of(n, t.as_str())) }
+    else { if(k == "type") { let (x, c) = type_written(r, n); Expr::Type(x, c) }
+    else { fail(r, "expected an expression"); Expr::Int(0i128) } } } } } } } } } } } } } } } } }
+}
+
+fn stmt(r: &mut Reader, n: &mut Names, b: &mut Body) -> Stmt {
+    let w = word(r);
+    let k = w.as_str();
+    if(k == "let") { let p = pat(r, n, b); Stmt::Let(p, nat(r)) }
+    else { if(k == "expr") { Stmt::ExprS(nat(r)) }
+    else { if(k == "defer") { Stmt::Defer(nat(r)) }
+    else { if(k == "letMut") { let x = ident(r, n); Stmt::LetMut(x, nat(r)) }
+    else { if(k == "assign") { let t = nat(r); Stmt::Assign(t, nat(r)) }
+    else { if(k == "located") { let l = nat(r); let c = nat(r); Stmt::Located(l, c, nat(r)) }
+    else { fail(r, "expected a statement"); Stmt::ExprS(0) } } } } } }
+}
+
+// A body, as the oracle writes one.
+pub fn read_body(r: &mut Reader, n: &mut Names) -> Body {
+    let mut b = new_body();
+    expect(r, "body");
+    expect(r, "exprs");
+    let ne = nat(r);
+    let mut k = 0;
+    while({ k < ne and { r.error.is_empty() } }) { let e = expr(r, n, &mut b); Vec::push(&mut b.exprs, e); k = k + 1 };
+    expect(r, "stmts");
+    let ns = nat(r);
+    k = 0;
+    while({ k < ns and { r.error.is_empty() } }) { let s = stmt(r, n, &mut b); Vec::push(&mut b.stmts, s); k = k + 1 };
+    expect(r, "clauses");
+    let nc = nat(r);
+    k = 0;
+    while({ k < nc and { r.error.is_empty() } }) {
+        let ps = pats(r, n, &mut b);
+        let body = nums_run(r, &mut b);
+        Vec::push(&mut b.clauses, FClause { pats: ps, body: body });
+        k = k + 1
+    };
+    expect(r, "roots");
+    b.roots = nums_run(r, &mut b);
+    expect(r, "locals");
+    b.locals = texts(r);
+    expect(r, "label");
+    let w = word(r);
+    let k = w.as_str();
+    if(k == "-") { () } else {
+        b.has_label = true;
+        b.label = if(k == "l") { Ident::Loc(nat(r)) } else { let t = text(r); if(k == "g") { Ident::Glob(intern(n, t.as_str())) } else { Ident::Text(intern(n, t.as_str())) } }
+    };
+    b
+}
+
+// The program the text says.
+pub fn read(source: Vec<u8>) -> Flat {
+    let mut r = reader(source);
+    let mut f = new_flat();
+    expect(&mut r, "flat"); expect(&mut r, "1");
+    expect(&mut r, "ctors");
+    let nc = nat(&mut r);
+    let mut k = 0;
+    while({ k < nc and { r.error.is_empty() } }) {
+        let x = text(&mut r); let o = text(&mut r);
+        let xi = intern(&mut f.names, x.as_str()); let oi = intern(&mut f.names, o.as_str());
+        let tag = nat(&mut r); let arity = nat(&mut r); let single = flag(&mut r);
+        HashMap::insert(&mut f.ctors, xi, CtorInfo { owner: oi, tag: tag, arity: arity, single: single });
+        k = k + 1
+    };
+    expect(&mut r, "ops");
+    let no = nat(&mut r);
+    k = 0;
+    while({ k < no and { r.error.is_empty() } }) {
+        let x = text(&mut r); let o = text(&mut r);
+        let xi = intern(&mut f.names, x.as_str()); let oi = intern(&mut f.names, o.as_str());
+        let id = nat(&mut r); let arity = nat(&mut r); let terminal = flag(&mut r);
+        HashMap::insert(&mut f.ops, xi, OpInfo { owner: oi, id: id, arity: arity, terminal: terminal });
+        Vec::push(&mut f.op_names, xi);
+        k = k + 1
+    };
+    expect(&mut r, "packs");
+    let ps = texts(&mut r);
+    k = 0;
+    while({ k < ps.len() }) { let x = intern(&mut f.names, ps[k].as_str()); HashMap::insert(&mut f.packs, x, true); k = k + 1 };
+    expect(&mut r, "aliases");
+    let na = nat(&mut r);
+    k = 0;
+    while({ k < na and { r.error.is_empty() } }) {
+        let x = text(&mut r);
+        let xi = intern(&mut f.names, x.as_str());
+        let b = read_body(&mut r, &mut f.names);
+        let e = nat(&mut r);
+        Vec::push(&mut f.alias_bodies, b);
+        HashMap::insert(&mut f.aliases, xi, (f.alias_bodies.len() - 1, e));
+        k = k + 1
+    };
+    expect(&mut r, "fns");
+    let nf = nat(&mut r);
+    k = 0;
+    while({ k < nf and { r.error.is_empty() } }) {
+        let x = text(&mut r);
+        let xi = intern(&mut f.names, x.as_str());
+        let b = read_body(&mut r, &mut f.names);
+        add_fn(&mut f, xi, b);
+        k = k + 1
+    };
+    f.error = clone(&r.error);
+    f
+}
+
+// ---------------------------------------------------------------- free names
+
+// The names a pattern binds, in order (`patternNames`, `Elab.patVars`).
+pub fn pat_vars(b: &Body, p: usize, out: &mut Vec<Ident>) {
+    match(b.pats[p]) {
+        FPat::Var(x) => Vec::push(out, x),
+        FPat::Ctor(_, _, s) => pats_vars(b, s, out),
+        FPat::Tuple(s) => pats_vars(b, s, out),
+        FPat::Marked(_, s) => pats_vars(b, s, out),
+        FPat::Array(s, _) => pats_vars(b, s, out),
+        _ => ()
+    }
+}
+
+pub fn pats_vars(b: &Body, s: Span, out: &mut Vec<Ident>) {
+    let mut k = 0;
+    while({ k < s.len }) { pat_vars(b, at(b, s, k), out); k = k + 1 }
+}
+
+// `bound` with `more` in front.
+fn bound_with(bound: &Vec<Ident>, more: &Vec<Ident>) -> Vec<Ident> {
+    let mut out = clone(more);
+    let mut k = 0;
+    while({ k < bound.len() }) { Vec::push(&mut out, bound[k]); k = k + 1 };
+    out
+}
+
+// The label `@l` as a name in scope: its text with `@` before it.
+pub fn label_name(n: &mut Names, l: Ident) -> Ident {
+    match(l) {
+        Ident::Text(i) => let t = String::from("@") + n.texts[i].as_str(); Ident::Text(intern(n, t.as_str())),
+        x => x
+    }
+}
+
+// The names free in an expression, each where it is met, added to `out`
+// (`fvExprAcc`, whose list is in this order).
+pub fn free_expr(n: &mut Names, b: &Body, bound: &Vec<Ident>, e: usize, out: &mut Vec<Ident>) {
+    match(b.exprs[e]) {
+        Expr::Name(q, x) => if(q == NO and { not(has_ident(bound, x)) }) { Vec::push(out, x) } else { () },
+        Expr::Label(l) => let ln = label_name(n, l); if(has_ident(bound, ln)) { () } else { Vec::push(out, ln) },
+        Expr::LabelScope(l, body) =>
+            let ln = label_name(n, l);
+            let mut inner = Vec::new();
+            Vec::push(&mut inner, ln);
+            let bd = bound_with(bound, &inner);
+            free_stmts(n, b, &bd, body, 0, out),
+        Expr::Ref(_, x) => if(has_ident(bound, x)) { () } else { Vec::push(out, x) },
+        Expr::Closure(_, cs) => let mut k = 0; while({ k < cs.len }) { free_clause(n, b, bound, at(b, cs, k), out); k = k + 1 },
+        Expr::Handle(s, cs) =>
+            free_expr(n, b, bound, s, out);
+            let mut k = 0; while({ k < cs.len }) { free_clause(n, b, bound, at(b, cs, k), out); k = k + 1 },
+        Expr::Call(_, f, args) => free_expr(n, b, bound, f, out); free_run(n, b, bound, args, out),
+        Expr::Tail(_, f, args) => free_expr(n, b, bound, f, out); free_run(n, b, bound, args, out),
+        Expr::Tuple(args) => free_run(n, b, bound, args, out),
+        Expr::Proj(x, _) => free_expr(n, b, bound, x, out),
+        Expr::Deref(x) => free_expr(n, b, bound, x, out),
+        Expr::Reborrow(_, x) => free_expr(n, b, bound, x, out),
+        Expr::FieldOf(_, x, _) => free_expr(n, b, bound, x, out),
+        _ => ()
+    }
+}
+
+fn free_run(n: &mut Names, b: &Body, bound: &Vec<Ident>, args: Span, out: &mut Vec<Ident>) {
+    let mut k = 0;
+    while({ k < args.len }) { free_expr(n, b, bound, at(b, args, k), out); k = k + 1 }
+}
+
+pub fn free_clause(n: &mut Names, b: &Body, bound: &Vec<Ident>, c: usize, out: &mut Vec<Ident>) {
+    let cl = b.clauses[c];
+    let mut vs = Vec::new();
+    pats_vars(b, cl.pats, &mut vs);
+    let bd = bound_with(bound, &vs);
+    free_stmts(n, b, &bd, cl.body, 0, out)
+}
+
+// The statements of `ss` from its `from`th.
+pub fn free_stmts(n: &mut Names, b: &Body, bound: &Vec<Ident>, ss: Span, from: usize, out: &mut Vec<Ident>) {
+    let mut ids = Vec::new();
+    let mut k = from;
+    while({ k < ss.len }) { Vec::push(&mut ids, at(b, ss, k)); k = k + 1 };
+    free_list(n, b, bound, &ids, 0, out)
+}
+
+// The statements `ids` from its `from`th.
+pub fn free_list(n: &mut Names, b: &Body, bound: &Vec<Ident>, ids: &Vec<usize>, from: usize, out: &mut Vec<Ident>) {
+    if(from >= ids.len()) { () } else {
+        let s = unlocated(b, ids[from]);
+        match(b.stmts[s]) {
+            Stmt::Let(p, v) =>
+                free_expr(n, b, bound, v, out);
+                let mut vs = Vec::new();
+                pat_vars(b, p, &mut vs);
+                let bd = bound_with(bound, &vs);
+                free_list(n, b, &bd, ids, from + 1, out),
+            Stmt::ExprS(e) => free_expr(n, b, bound, e, out); free_list(n, b, bound, ids, from + 1, out),
+            Stmt::Defer(e) => free_expr(n, b, bound, e, out); free_list(n, b, bound, ids, from + 1, out),
+            Stmt::LetMut(x, v) =>
+                free_expr(n, b, bound, v, out);
+                let mut vs = Vec::new();
+                Vec::push(&mut vs, x);
+                let bd = bound_with(bound, &vs);
+                free_list(n, b, &bd, ids, from + 1, out),
+            Stmt::Assign(t, v) => free_expr(n, b, bound, t, out); free_expr(n, b, bound, v, out); free_list(n, b, bound, ids, from + 1, out),
+            Stmt::Located(_, _, _) => ()
+        }
+    }
+}
+
+// The names free in clauses (`fvClauses`).
+pub fn free_clauses(n: &mut Names, b: &Body, cs: Span, out: &mut Vec<Ident>) {
+    let none = Vec::new();
+    let mut k = 0;
+    while({ k < cs.len }) { free_clause(n, b, &none, at(b, cs, k), out); k = k + 1 }
+}
+
+// The first expression in `e` (blocks' too) that is the bare name `y`
+// (`findExpr` of `isName`).
+pub fn find_name_expr(b: &Body, y: Ident, e: usize) -> usize {
+    match(b.exprs[e]) {
+        Expr::Name(q, x) => if(q == NO and { same_ident(x, y) }) { e } else { NO },
+        Expr::Closure(_, cs) => find_name_clauses(b, y, cs),
+        Expr::Handle(s, cs) => let f = find_name_expr(b, y, s); if(f != NO) { f } else { find_name_clauses(b, y, cs) },
+        Expr::LabelScope(_, body) => find_name_run(b, y, body, true),
+        Expr::Call(_, f, args) => let g = find_name_expr(b, y, f); if(g != NO) { g } else { find_name_run(b, y, args, false) },
+        Expr::Tail(_, f, args) => let g = find_name_expr(b, y, f); if(g != NO) { g } else { find_name_run(b, y, args, false) },
+        Expr::Tuple(args) => find_name_run(b, y, args, false),
+        Expr::Proj(x, _) => find_name_expr(b, y, x),
+        Expr::Deref(x) => find_name_expr(b, y, x),
+        Expr::Reborrow(_, x) => find_name_expr(b, y, x),
+        Expr::FieldOf(_, x, _) => find_name_expr(b, y, x),
+        _ => NO
+    }
+}
+
+// Of a run of expressions, or (`stmts`) of statements.
+pub fn find_name_run(b: &Body, y: Ident, s: Span, stmts: Bool) -> usize {
+    let mut found = NO;
+    let mut k = 0;
+    while({ k < s.len and { found == NO } }) {
+        found = if(stmts) { find_name_stmt(b, y, at(b, s, k)) } else { find_name_expr(b, y, at(b, s, k)) };
+        k = k + 1
+    };
+    found
+}
+
+pub fn find_name_clauses(b: &Body, y: Ident, cs: Span) -> usize {
+    let mut found = NO;
+    let mut k = 0;
+    while({ k < cs.len and { found == NO } }) { found = find_name_run(b, y, b.clauses[at(b, cs, k)].body, true); k = k + 1 };
+    found
+}
+
+pub fn find_name_stmt(b: &Body, y: Ident, s: usize) -> usize {
+    match(b.stmts[s]) {
+        Stmt::Let(_, v) => find_name_expr(b, y, v),
+        Stmt::ExprS(e) => find_name_expr(b, y, e),
+        Stmt::Defer(e) => find_name_expr(b, y, e),
+        Stmt::LetMut(_, v) => find_name_expr(b, y, v),
+        Stmt::Assign(t, v) => let f = find_name_expr(b, y, t); if(f != NO) { f } else { find_name_expr(b, y, v) },
+        Stmt::Located(_, _, inner) => find_name_stmt(b, y, inner)
+    }
+}
+
+// ---------------------------------------------------------------- shown
+
+fn ident_text(n: &Names, b: &Body, x: Ident) -> String {
+    match(x) {
+        Ident::Loc(i) => String::from("$") + i.to_string().as_str() + ":" + (if(i < b.locals.len()) { b.locals[i].as_str() } else { "?" }),
+        Ident::Glob(i) => clone(&n.texts[i]),
+        Ident::Text(i) => String::from("'") + n.texts[i].as_str()
+    }
+}
+
+fn pat_text(n: &Names, b: &Body, p: usize) -> String {
+    match(b.pats[p]) {
+        FPat::Wild(w) => String::from(if(w) { "_" } else { "_c" }),
+        FPat::Var(x) => ident_text(n, b, x),
+        FPat::Int(v) => v.to_string(),
+        FPat::Ctor(x, q, s) =>
+            let mut t = String::from("(") + ident_text(n, b, x).as_str();
+            if(q != NO) { t.push_str("@"); t.push_str(n.texts[q].as_str()) } else { () };
+            t.push_str(pats_text(n, b, s).as_str()); t.push_str(")"); t,
+        FPat::Tuple(s) => String::from("(tuple") + pats_text(n, b, s).as_str() + ")",
+        FPat::Marked(m, s) => String::from("(") + mark_text_of(m) + pats_text(n, b, s).as_str() + ")",
+        FPat::Array(s, r) => String::from(if(r) { "(array..:" } else { "(array:" }) + pats_text(n, b, s).as_str() + ")",
+        FPat::Scalar(t, v) => v.to_string() + n.texts[t].as_str()
+    }
+}
+
+fn pats_text(n: &Names, b: &Body, s: Span) -> String {
+    let mut t = String::new();
+    let mut k = 0;
+    while({ k < s.len }) { t.push_str(" "); t.push_str(pat_text(n, b, at(b, s, k)).as_str()); k = k + 1 };
+    t
+}
+
+fn run_text(n: &Names, b: &Body, ind: &str, s: Span) -> String {
+    let mut t = String::new();
+    let mut k = 0;
+    while({ k < s.len }) { t.push_str(" "); t.push_str(expr_text(n, b, ind, at(b, s, k)).as_str()); k = k + 1 };
+    t
+}
+
+// An expression as a tree.
+pub fn expr_text(n: &Names, b: &Body, ind: &str, e: usize) -> String {
+    match(b.exprs[e]) {
+        Expr::Int(v) => v.to_string(),
+        Expr::Name(q, x) => let mut t = String::new(); if(q != NO) { t.push_str(n.texts[q].as_str()); t.push_str("::") } else { () }; t.push_str(ident_text(n, b, x).as_str()); t,
+        Expr::Label(x) => String::from("@") + ident_text(n, b, x).as_str(),
+        Expr::Call(id, f, args) => String::from("(call#") + id.to_string().as_str() + " " + expr_text(n, b, ind, f).as_str() + run_text(n, b, ind, args).as_str() + ")",
+        Expr::Tail(id, f, args) => String::from("(tail#") + id.to_string().as_str() + " " + expr_text(n, b, ind, f).as_str() + run_text(n, b, ind, args).as_str() + ")",
+        Expr::Tuple(args) => String::from("(tuple") + run_text(n, b, ind, args).as_str() + ")",
+        Expr::Proj(x, i) => String::from("(proj ") + expr_text(n, b, ind, x).as_str() + " " + i.to_string().as_str() + ")",
+        Expr::Closure(id, cs) => String::from("(closure#") + id.to_string().as_str() + clauses_text(n, b, ind, cs).as_str() + ")",
+        Expr::Handle(s, cs) => String::from("(handle ") + expr_text(n, b, ind, s).as_str() + clauses_text(n, b, ind, cs).as_str() + ")",
+        Expr::LabelScope(l, body) => String::from("(label ") + ident_text(n, b, l).as_str() + stmts_text(n, b, (String::from(ind) + "  ").as_str(), body).as_str() + ")",
+        Expr::Ref(u, x) => String::from(if(u) { "(refmut " } else { "(ref " }) + ident_text(n, b, x).as_str() + ")",
+        Expr::Deref(x) => String::from("(deref ") + expr_text(n, b, ind, x).as_str() + ")",
+        Expr::Reborrow(u, x) => String::from(if(u) { "(reborrowmut " } else { "(reborrow " }) + expr_text(n, b, ind, x).as_str() + ")",
+        Expr::RefField => String::from("(refField)"),
+        Expr::FieldOf(id, x, f) => String::from("(field#") + id.to_string().as_str() + " " + expr_text(n, b, ind, x).as_str() + " " + ident_text(n, b, f).as_str() + ")",
+        Expr::MarkE(m) => match(m) { Mark::Field(x) => String::from("%field:") + n.texts[x].as_str(), _ => String::from(mark_text_of(m)) },
+        Expr::Type(x, c) => String::from("[") + (if(x == NO) { "?" } else { n.texts[x].as_str() }) + "/" + c.to_string().as_str() + "]"
+    }
+}
+
+fn clauses_text(n: &Names, b: &Body, ind: &str, cs: Span) -> String {
+    let inner = String::from(ind) + "  ";
+    let mut t = String::new();
+    let mut k = 0;
+    while({ k < cs.len }) { t.push_str(clause_text(n, b, inner.as_str(), at(b, cs, k)).as_str()); k = k + 1 };
+    t
+}
+
+fn clause_text(n: &Names, b: &Body, ind: &str, c: usize) -> String {
+    let cl = b.clauses[c];
+    String::from("\n") + ind + "|" + pats_text(n, b, cl.pats).as_str() + " =>" + stmts_text(n, b, (String::from(ind) + "  ").as_str(), cl.body).as_str()
+}
+
+fn stmts_text(n: &Names, b: &Body, ind: &str, ss: Span) -> String {
+    let mut t = String::new();
+    let mut k = 0;
+    while({ k < ss.len }) { t.push_str("\n"); t.push_str(ind); t.push_str(stmt_text(n, b, ind, at(b, ss, k)).as_str()); k = k + 1 };
+    t
+}
+
+fn stmt_text(n: &Names, b: &Body, ind: &str, s: usize) -> String {
+    match(b.stmts[s]) {
+        Stmt::Let(p, v) => String::from("let ") + pat_text(n, b, p).as_str() + " = " + expr_text(n, b, ind, v).as_str(),
+        Stmt::ExprS(e) => expr_text(n, b, ind, e),
+        Stmt::Defer(e) => String::from("defer ") + expr_text(n, b, ind, e).as_str(),
+        Stmt::LetMut(x, v) => String::from("let mut ") + ident_text(n, b, x).as_str() + " = " + expr_text(n, b, ind, v).as_str(),
+        Stmt::Assign(t, v) => expr_text(n, b, ind, t) + " := " + expr_text(n, b, ind, v).as_str(),
+        Stmt::Located(l, c, inner) => String::from("@") + l.to_string().as_str() + ":" + c.to_string().as_str() + " " + stmt_text(n, b, ind, inner).as_str()
+    }
+}
+
+// A function as a tree: its name and clauses.
+pub fn show(n: &Names, name: &str, b: &Body) -> String {
+    String::from("fn ") + name + clauses_text(n, b, "", b.roots).as_str() + "\n"
+}

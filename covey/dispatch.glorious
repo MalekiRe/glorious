@@ -52,9 +52,9 @@ use std::vec::{Vec};
 struct Unhandled
 
 // `specialization_filters_types_preserving_order_and_captures`
-fn first_seen(e: &first::Event, count: &mut Local<i64>) { count.0 = count.0 + 1; say(String::from("first ") + (e.0 * count.0).to_string().as_str()) }
-fn other_seen(e: &second::Event) { say(String::from("other ") + e.0.to_string().as_str()) }
-fn last_seen(e: &first::Event) { say(String::from("last ") + e.0.to_string().as_str()) }
+fn first_seen(e: &first::Event, count: &mut Local<i64>) / Console { count.0 = count.0 + 1; say(String::from("first ") + (e.0 * count.0).to_string().as_str()) }
+fn other_seen(e: &second::Event) / Console { say(String::from("other ") + e.0.to_string().as_str()) }
+fn last_seen(e: &first::Event) / Console { say(String::from("last ") + e.0.to_string().as_str()) }
 fn events<S, L>(app: App<S, L>) -> App<S, (ecs::On<first::Event, ecs::SharedSystem<<fn(&first::Event) -> () as ecs::IntoSystem<first::Event, S>>::Out>>,
         (ecs::On<second::Event, ecs::SharedSystem<<fn(&second::Event) -> () as ecs::IntoSystem<second::Event, S>>::Out>>,
         (ecs::On<first::Event, ecs::SharedSystem<<fn(&first::Event, &mut Local<i64>) -> () as ecs::IntoSystem<first::Event, S>>::Out>>, L)))> {
@@ -77,7 +77,7 @@ struct Total(i64)
 struct Tag
 struct Marker
 fn bump_wide(q: &mut Query<(&mut Wide,), ()>) { q.for_each() { (mut v,) => v.0 = v.0 + 1; } }
-fn tag_new<S>(world: &mut World<S>) where S: ecs::Get<Wide>, S: ecs::Get<Tag>, S: ecs::Columns, S: ecs::Hidden<(Entity,), (ecs::With<Wide>, ecs::Without<Tag>)> {
+fn tag_new<S>(world: &mut World<S>) / Console where S: ecs::Get<Wide>, S: ecs::Get<Tag>, S: ecs::Columns, S: ecs::Hidden<(Entity,), (ecs::With<Wide>, ecs::Without<Tag>)> {
     let mut untagged = Vec::new();
     world.query_filtered<(Entity,), (With<Wide>, Without<Tag>)>().for_each() { (e,) => Vec::push(&mut untagged, e); };
     let mut i = 0;
@@ -91,10 +91,10 @@ fn count_tagged(q: &mut Query<(&Wide,), (With<Tag>,)>, sum: &mut Single<(&mut To
 // `plugins_run_where_they_were_added_in_tuples_of_any_shape`
 struct Tick
 struct Named(&'static str)
-fn app_first() { say("app first") }
-fn between() { say("between") }
-fn app_last() { say("app last") }
-fn push_named(name: &'static str) -> fn() -> () { fn() { say(name) } }
+fn app_first() / Console { say("app first") }
+fn between() / Console { say("between") }
+fn app_last() / Console { say("app last") }
+fn push_named(name: &'static str) -> fn() -> () / {Console} { fn() { say(name) } }
 
 fn main() -> i64 {
     let mut app = App::new().add_plugins(events).build();

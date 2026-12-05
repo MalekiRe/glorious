@@ -1010,12 +1010,13 @@ pub fn path_uses(lib: &Lib, ax: &mut Ax, bi: usize, x: usize, start: usize, len:
     if(ax.failed) { None } else { Some(fold(ax, &ns)) }
 }
 
-// The fewest uses of `x` along any path, where handing it to a function
-// is a use of it, whatever the function does with it (stage 1's
-// `handed`): of a value with a `drop` to run, whoever takes it has it.
-pub fn path_uses_handed(lib: &Lib, ax: &mut Ax, bi: usize, x: usize, start: usize, len: usize) -> Option<usize> {
+// The most uses of `x` along any path, or (`lower`) the fewest, where
+// handing it to a function is a use of it, whatever the function does with
+// it (stage 1's `handed`): of a value with a `drop` to run, whoever takes
+// it has it.
+pub fn path_uses_handed(lib: &Lib, ax: &mut Ax, bi: usize, x: usize, start: usize, len: usize, lower: Bool) -> Option<usize> {
     ax.handed = true;
-    let r = path_uses(lib, ax, bi, x, start, len, true);
+    let r = path_uses(lib, ax, bi, x, start, len, lower);
     ax.handed = false;
     r
 }

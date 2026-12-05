@@ -11,9 +11,8 @@
 //     == path: same tokens, idempotent, long 0/0/0, fixed
 //
 // `tools/fmtcheck.sh` runs it on the corpus and compares what the formatted
-// programs print with what the originals do.
-pub mod front;
-pub mod format;
+// programs print with what the originals do. It is the formatter's package's
+// program `fmtcheck` (`Glorious.toml`), with the packages `front` and `format`.
 
 use std::vec::{Vec};
 use std::host::{run_host, println, read_text, write_text, args, exit};

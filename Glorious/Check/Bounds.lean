@@ -145,7 +145,7 @@ partial def toDictEShared (impls : Array ImplDecl) (marker : String → Bool) (d
         pure e
   -- (What the implementation's type parameters are, where known: what its
   -- functions are written out at.)
-  if let (.impl i _, some at_) := (d, (← get).fitParams[addrOf d]?) then
+  if let (.impl i _, some (_, at_)) := (d, (← get).fitParams[addrOf d]?) then
     if let some im := impls[i]? then
       -- (Those known whatever the function it is found in is given; none
       -- where the one object is found at others, `impl<B> Join<B> for ()` of
@@ -159,6 +159,12 @@ partial def toDictEShared (impls : Array ImplDecl) (marker : String → Bool) (d
       | none => modify fun s => { s with dictTypes := s.dictTypes.insert (addrOf e) written }
   modify fun s => { s with dictShared := s.dictShared.insert (addrOf d) (d, e) }
   pure e
+
+/-- What the functions an implementation is for perform, as it says
+(`ImplDecl.row`), at its type parameters `at_`: nothing, of one that says
+none or is for other types. -/
+def implRowAt (im : ImplDecl) (at_ : List (Nat × Ty)) : Row :=
+  ⟨im.row.map fun (e, args) => (e, args.map (subst at_ [] [])), none⟩
 
 partial def toDictE (impls : Array ImplDecl) : Traits.Dict → Elab.DictE
   | .given k => .param k
@@ -179,64 +185,6 @@ partial def fieldSTy (tvars places : List Nat) : Ty → Traits.STy
   | .fn _ _ _ _ _ => .con .callable []
   | .ref _ _ _ => .con .reference []
   | .rigid _ => .con .opaque []
-
-/-- The types a value of this type directly holds. -/
-def partsOf (t : Ty) : M (List Ty) := do
-  match ← find t with
-  | .tuple args => pure args
-  | .con name args =>
-    match (← get).types[name]? with
-    | none => pure []
-    | some decl =>
-      decl.ctors.flatMapM fun c => do
-        match (((← get).head? c).bind ((← get).ctors[·]?)) with
-        | none => pure []
-        | some sig => pure (sig.fieldsAt args)
-  | _ => pure []
-
-/-- Is there anything to do when a value of this type is destroyed: is it, or
-does it hold, a value of a type with `Drop`? A type being asked about above
-holds nothing more than was seen on the way. -/
-partial def needsDestroying (seen : List TyKey) (t : Ty) (callables : Bool := false) : M Bool := do
-  match ← find t with
-  | .tuple args => args.anyM (needsDestroying seen · callables)
-  | .fn _ _ _ _ cap =>
-    -- (With `callables`: any, whatever it holds. A callable is moved, not
-    -- copied, and whoever has it last destroys it: its captures, where they
-    -- are in a block of the heap, are freed then.)
-    if callables then return true
-    -- A callable that holds something with a `drop` to run: giving it up
-    -- runs them. And a resumption: giving it up runs the cleanups of the
-    -- computation it suspended.
-    let root ← findCap cap
-    if (← edgesFrom root).any (fun (_, what) => match what with
-        | .once => true
-        | .must => true
-        | _ => false) then return true
-    -- (And in the program's own functions, one that holds a value of a type
-    -- the function is generic in, which may have one: as what it holds is
-    -- destroyed, `heldGeneric`.)
-    if (← get).ownItems && !libraryOwner (← get).owner then
-      for (_, what) in ← edgesFrom root do
-        if let .ty held := what then
-          if hasParam held then
-            match ← find held with
-            | .ref .. => pure ()
-            | .fn .. => pure ()
-            | _ => return true
-    let before := (← get).seen
-    modify fun s => { s with seen := {} }
-    let held ← tyHasDrop [] t
-    modify fun s => { s with seen := before }
-    pure held.isSome
-  | .con name args =>
-    if (← get).kimpls.has Syntax.dropKey name.implHead then return true
-    -- (A type that holds itself: its box is freed.)
-    if ← holdsItself name args then return true
-    let key ← tyKey (.con name args)
-    if seen.contains key then return false
-    (← partsOf (.con name args)).anyM (needsDestroying (key :: seen) · callables)
-  | _ => pure false
 
 /-- The name of the implementation a condition of another comes down to: the
 trait itself, or the one chosen by fitting where there is a choice. -/
@@ -454,10 +402,6 @@ partial def solveFittingNow (givens : Traits.Givens Syntax.TraitKey) (fuel : Nat
     -- (What the function is given of a type made from its type parameters.)
     for k in ← conditionKeys key ty do
       if let some g := Traits.findGiven key k givens then return some (.given g)
-    -- (A function that performs something is not one an implementation for
-    -- functions is for: what is written of `Self` there performs nothing.)
-    if let .fn _ _ effs tail _ := ty then
-      try unifyRow ⟨effs, tail⟩ ⟨[], none⟩ catch _ => return none
   -- (The type's own, else the trait's implementation for every type: of a
   -- type whose head has none that fits. The state is kept to go back to
   -- only where there is one, so that it is not copied for every bound.)
@@ -476,6 +420,10 @@ partial def solveFittingNow (givens : Traits.Givens Syntax.TraitKey) (fuel : Nat
       if let some s := saved then set s
       pure ((← blanketAt key ty args).map fun (i, im, at_) => (i, im, at_, [ty]))
   let some (i, im, at_, hargs) := found | return none
+  -- (A function that performs other than what the implementation for
+  -- functions says is not one it is for.)
+  if let .fn _ _ effs tail _ := ty then
+    try unifyRow ⟨effs, tail⟩ (implRowAt im at_) catch _ => return none
   -- (Conditions that ask the trait again by this implementation, of a
   -- type that holds this one, end nowhere: none, said by `leavesFitting`.)
   if (← recursesAt through i ty).isSome then return none
@@ -495,7 +443,7 @@ partial def solveFittingNow (givens : Traits.Givens Syntax.TraitKey) (fuel : Nat
       | return none
     subs := subs ++ [d]
   let d : Traits.Dict := .impl i subs
-  modify fun s => { s with fitParams := s.fitParams.insert (addrOf d) at_ }
+  modify fun s => { s with fitParams := s.fitParams.insert (addrOf d) (d, at_) }
   pure (some d)
 
 end
@@ -563,9 +511,6 @@ partial def leavesFittingNow (pos : Option Syntax.Here) (key : Syntax.TraitKey) 
       | [] => ""
       | ws => s!", which {", which ".intercalate (ws.map (· ++ " needs"))}"
     throwThe Syntax.Said (whyAt pos s!"`{showTy (← zonk t)}` does not implement `{(← respelled key).shown}`{because}")
-  if let .fn _ _ effs tail _ := t then
-    try unifyRow ⟨effs, tail⟩ ⟨[], none⟩
-    catch _ => throwThe Syntax.Said (whyAt pos s!"`{showTy (← zonk t)}` performs effects, and `{key.shown}` is implemented for functions that perform none")
   -- (The type's own, else the trait's implementation for every type: of a
   -- type whose head has none that fits, `solveFittingNow`.)
   let blanket := (← blanketOf key.head).isSome
@@ -583,6 +528,12 @@ partial def leavesFittingNow (pos : Option Syntax.Here) (key : Syntax.TraitKey) 
       if !blanket then pure none
       else pure ((← blanketAt key t args).map fun (i, im, at_) => (i, im, at_, [t]))
   let some (i, im, at_, hargs) := found | missing
+  if let .fn _ _ effs tail _ := t then
+    let row := implRowAt im at_
+    try unifyRow ⟨effs, tail⟩ row
+    catch _ =>
+      let said := if row.effs.isEmpty then "none" else s!"`{showEffs row.effs}`"
+      throwThe Syntax.Said (whyAt pos s!"`{showTy (← zonk t)}` performs effects, and `{key.shown}` is implemented for functions that perform {said}")
   -- (Its conditions ask the trait again by this implementation, of a type
   -- that holds this one: they end nowhere.)
   if let some t0 ← recursesAt through i t then
@@ -791,6 +742,15 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
             | .fn _ _ _ _ c => pure ((← findCap c) == root)
             | _ => pure false
           let f := named.getD "the callable"
+          -- (What its own `Use` says, the body is held to, as of any type
+          -- parameter: of one that runs in an environment too, spec-freeze.md
+          -- §5 Q14 rule 5. Where none is written, nothing here.)
+          if lower ≥ 1 then
+            if let some (_, why) ← (opened.getD 1 #[]).findM? fun (need, _) => isIt need then
+              throwThe Syntax.Said ({ msg := s!"`{f}: Use<[{lower}, ..]>` says it has to be called or given on, but {why}", inFn := some d.name } : Syntax.Said)
+          if upper.isSome then
+            if let some (_, why) ← (opened.getD 0 #[]).findM? fun (need, _) => isIt need then
+              throwThe Syntax.Said ({ msg := s!"`{f}: Use<[.., 1]>` says it is called at most once, but {why}", inFn := some d.name } : Syntax.Said)
           -- (One that runs in an environment the function is given: as the
           -- environment's rules say. Given it whole, it is called at most
           -- once, and goes unused unless the environment is to be used and
@@ -817,12 +777,6 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
             else if let some (_, why) ← (opened.getD 2 #[]).findM? fun (need, _) => isIt need then
               throwThe Syntax.Said ((why.map (· ++ s!", and what it is given may jump to a label and not come back: write `{f}: Returns`")).ofFn d.name)
             continue
-          if lower ≥ 1 then
-            if let some (_, why) ← (opened.getD 1 #[]).findM? fun (need, _) => isIt need then
-              throwThe Syntax.Said ({ msg := s!"`{f}: Use<[{lower}, ..]>` says it has to be called, but {why}", inFn := some d.name } : Syntax.Said)
-          if upper.isSome then
-            if let some (_, why) ← (opened.getD 0 #[]).findM? fun (need, _) => isIt need then
-              throwThe Syntax.Said ({ msg := s!"`{f}: Use<[.., 1]>` says it is called at most once, but {why}", inFn := some d.name } : Syntax.Said)
           said := said.push (q, lower == 0, upper.isNone)
           -- (One the function calls while it holds a value that has to be
           -- used has to come back: `F: Returns`. Any other may jump to a
@@ -1188,11 +1142,16 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
       unless generic || ((freeTys ty).isEmpty && !hasParam ty && (← needsDestroying [] ty (callables := true))) do continue
     -- A callable is destroyed by giving it up, which is done where nothing
     -- may be performed (a cleanup, or what destroys another callable); and
-    -- giving one up is allowed only where what it performs could be.
+    -- giving one up is allowed only where what it performs could be. An
+    -- effect whose operations each come back (`[1, 1]`) and that what runs
+    -- `main` answers can be performed anywhere: it strands nothing.
     if let .fn _ _ effs _ _ ← find ty then
-      if !effs.isEmpty && (← needsDestroying [] ty) then
+      if !effs.isEmpty && (← needsDestroying [] ty) && !(← strandingEffs effs).isEmpty then
         let name := site.name.shown (← get).body
         throwThe Syntax.Said ((whyAt pos s!"`{name}` is let go here, and giving it up destroys what it holds (a `drop` runs, or the cleanups of the computation it suspended); but it performs operations, and it can be given up only where they could be performed, which is not where it is let go. Call it, or give it up before with `cancel({name})`").ofFn site.owner.name)
+    else if let some eff ← strandedHeld [] ty then
+      let name := site.name.shown (← get).body
+      throwThe Syntax.Said ((whyAt pos s!"`{name}` is let go here, and giving it up cancels the computation a resumption in it suspended (its cleanups and `drop`s run); but that computation performs `{eff}`, and it can be given up only where that could be performed, which is not where it is let go. Resume it to its end, or give it up before where `{eff}` is handled (`close_generator`, `cancel`)").ofFn site.owner.name)
     if (← needsDestroying [] ty (callables := true)) || !(freeTys ty).isEmpty || hasParam ty then
       let id := 2000000000 + (← get).dropAsked
       modify fun s => { s with dropAsked := s.dropAsked + 1, dropSites := s.dropSites.push (site, id) }
@@ -1231,7 +1190,7 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
         let st ← get
         match ctor.bind fun c => ((st.head? c).bind (st.ctors[·]?)).map fun sig => (c, sig) with
         | some (c, sig) =>
-          let fields := sig.fieldsAt args
+          let fields ← sig.fieldsAtM args
           -- `#` marks one of several constructors: its fields are taken by
           -- matching, since which a value has cannot be read off it.
           let several := match declared[n]? with
@@ -1355,10 +1314,10 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
             for (j, asked, name, said, cargs) in im.equal do
               if let some subject := args[j]? then
                 let subject := if cargs.isEmpty then subject else Ty.tuple (subject :: cargs.map (subst at_ [] []))
-                let use := (asked, subject, name, subst at_ [] [] said, b.owner, b.pos)
+                let use := (asked, subject, name, ← implSubst im at_ said, b.owner, b.pos)
                 modify fun s => { s with assocUses := s.assocUses.push use }
             for (whole, asked, name, said) in im.extraEqual do
-              let use := (asked, subst at_ [] [] whole, name, subst at_ [] [] said, b.owner, b.pos)
+              let use := (asked, subst at_ [] [] whole, name, ← implSubst im at_ said, b.owner, b.pos)
               modify fun s => { s with assocUses := s.assocUses.push use }
   -- A trait with arguments is asked of a type together with them: from here
   -- on it is the trait at those arguments, asked of the type.
@@ -1532,6 +1491,13 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
    waiting := []
    for b in now do
     let givens := (givensOf.lookup b.owner).getD []
+    -- (What is given how to destroy a value of a type may let one go, and
+    -- giving it up cancels a computation it holds suspended: as where a
+    -- value is let go, that computation's operations have to be ones that
+    -- strand nothing.)
+    if b.trait == Syntax.destroyKey then
+      if let some eff ← strandedHeld [] b.ty then
+        throwThe Syntax.Said ((whyAt b.pos s!"a `{showTy (← zonk b.ty)}` may be let go by what is called here, and giving it up cancels the computation a resumption in it suspended (its cleanups and `drop`s run); but that computation performs `{eff}`, which is not handled where it would be given up. Resume it to its end, or give it up yourself where `{eff}` is handled (`close_generator`, `cancel`)").ofFn b.owner.name)
     -- (A need at arguments decided since, by a written bound, `T: Unlinks<?>`
     -- with `T: Unlinks<T>` written: that bound's, its key spelled again.)
     let b ← if b.args.isEmpty || givens.any (·.1 == b.trait) then pure b else do

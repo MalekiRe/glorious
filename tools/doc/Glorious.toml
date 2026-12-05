@@ -1,0 +1,8 @@
+[package]
+name = "doc"
+version = "0.1.0"
+entry = "doc.glorious"
+description = "glorious-doc: the documentation of a program, or of the library"
+
+[dependencies]
+front = { path = "../front" }
