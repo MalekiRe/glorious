@@ -106,10 +106,10 @@ fn comments(s: &Source, out: &mut Vec<Fold>) {
                 run = None;
                 push(out, at, line(s, tok.end - 1), COMMENT)
             }
-        } else { if(tok.kind != TokenKind::Space) {
+        } else if(tok.kind != TokenKind::Space) {
             match(run) { Some((a, b)) => push(out, a, b, COMMENT), None => () };
             run = None
-        } else { () } };
+        } else { () };
         i = i + 1
     };
     match(run) { Some((a, b)) => push(out, a, b, COMMENT), None => () }
@@ -128,7 +128,7 @@ pub fn folding_ranges(s: &Source) -> Json {
         if(i == 0 or { all[i - 1].from != f.from }) {
             let mut members = Vec::from_array([member("startLine", Json::from_i64(f.from as i64)), member("endLine", Json::from_i64(f.to as i64))]);
             if(f.kind == COMMENT) { Vec::push(&mut members, member("kind", Json::from_str("comment"))) }
-            else { if(f.kind == IMPORTS) { Vec::push(&mut members, member("kind", Json::from_str("imports"))) } else { () } };
+            else if(f.kind == IMPORTS) { Vec::push(&mut members, member("kind", Json::from_str("imports"))) } else { () };
             Vec::push(&mut out, Json::Object(members))
         } else { () };
         i = i + 1

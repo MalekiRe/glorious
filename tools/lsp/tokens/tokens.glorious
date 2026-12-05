@@ -81,9 +81,9 @@ fn by_tokens(text: &str, t: Token, prev: Option<Token>, next: Option<Token>) -> 
             let word = text.slice(t.start, t.end);
             let after = fn(p: &str) { match(next) { Some(n) => text.slice(n.start, n.end) == p, None => false } };
             if(is_keyword(word)) { KEYWORD }
-            else { if(is_primitive(word) or { is_capital(word) }) { TYPE }
-            else { if(after("(") or { match(prev) { Some(p) => text.slice(p.start, p.end) == "fn", None => false } }) { FUNCTION }
-            else { if(after("::")) { NAMESPACE } else { VARIABLE } } } },
+            else if(is_primitive(word) or { is_capital(word) }) { TYPE }
+            else if(after("(") or { match(prev) { Some(p) => text.slice(p.start, p.end) == "fn", None => false } }) { FUNCTION }
+            else if(after("::")) { NAMESPACE } else { VARIABLE },
         _ => NONE
     }
 }
@@ -135,54 +135,65 @@ fn by_tree(t: &Tree, up: &Vec<usize>, n: usize, i: usize) -> i64 {
     let word = Tree::token_text(t, i);
     let is_name = match(Tree::name(t, n)) { Some(m) => m == i, None => false };
     if(is_named_fn(k) or { k == Kind::EffectOp } or { k == Kind::Coerce }) {
-        if(not(is_name)) { NONE } else { if(k == Kind::TraitFn or { k == Kind::Fn and { in_type(t, up, n) } }) { METHOD } else { FUNCTION } }
+        if(is_name) { if(k == Kind::TraitFn or { k == Kind::Fn and { in_type(t, up, n) } }) { METHOD } else { FUNCTION } }
+        // (`#[lang(key)] fn ..` in a trait: the attribute's words.)
+        else if(k == Kind::TraitFn and { word != "unsafe" } and { match(Tree::own_token(t, n, "fn")) { Some(f) => i < f, None => false } }) { DECORATOR }
+        else { NONE }
     }
-    else { if(k == Kind::Struct or { k == Kind::Enum } or { k == Kind::Trait } or { k == Kind::Effect } or { k == Kind::TypeAlias }
+    else if(k == Kind::Struct or { k == Kind::Enum } or { k == Kind::Trait } or { k == Kind::Effect } or { k == Kind::TypeAlias }
         or { k == Kind::TraitType } or { k == Kind::ImplType }) { if(is_name) { TYPE } else { NONE } }
-    else { if(k == Kind::Variant) { if(is_name) { ENUM_MEMBER } else { NONE } }
-    else { if(k == Kind::Field) { if(is_name) { PROPERTY } else { NONE } }
-    else { if(k == Kind::Mod) { if(is_name) { NAMESPACE } else { NONE } }
-    else { if(k == Kind::Const or { k == Kind::TraitConst } or { k == Kind::ImplConst } or { k == Kind::Let }) { if(is_name) { VARIABLE } else { NONE } }
-    else { if(k == Kind::GenericParam) { if(is_name) { TYPE_PARAMETER } else { NONE } }
-    else { if(k == Kind::NamePat or { k == Kind::MutPat } or { k == Kind::LetPat }) {
+    else if(k == Kind::Variant) { if(is_name) { ENUM_MEMBER } else { NONE } }
+    else if(k == Kind::Field) { if(is_name) { PROPERTY } else { NONE } }
+    else if(k == Kind::Mod) { if(is_name) { NAMESPACE } else { NONE } }
+    else if(k == Kind::Const or { k == Kind::TraitConst } or { k == Kind::ImplConst } or { k == Kind::Let }) { if(is_name) { VARIABLE } else { NONE } }
+    else if(k == Kind::GenericParam) { if(is_name) { TYPE_PARAMETER } else { NONE } }
+    else if(k == Kind::NamePat or { k == Kind::MutPat } or { k == Kind::LetPat }) {
         let (segs, at) = segment(t, n, i);
         if(at + 1 < segs.len()) { leading(word) }
-        else { if(segs.len() == 1 or { k != Kind::NamePat }) {
+        else if(segs.len() == 1 or { k != Kind::NamePat }) {
             // (A name bound, or a constructor or a constant matched.)
             if(not(is_capital(word))) { if(in_param(t, up, n)) { PARAMETER } else { VARIABLE } }
-            else { if(is_shouted(word)) { VARIABLE } else { ENUM_MEMBER } }
-        } else { if(is_shouted(word)) { VARIABLE } else { ENUM_MEMBER } } }
+            else if(is_shouted(word)) { VARIABLE } else { ENUM_MEMBER }
+        } else if(is_shouted(word)) { VARIABLE } else { ENUM_MEMBER }
     }
-    else { if(k == Kind::CtorPat) {
+    else if(k == Kind::CtorPat) {
         let (segs, at) = segment(t, n, i);
         if(at + 1 < segs.len()) { leading(word) } else { ENUM_MEMBER }
     }
-    else { if(k == Kind::RecordPat or { k == Kind::NameExpr and { is_record_path(t, up, n) } }) { record_path(t, n, i) }
+    else if(k == Kind::RecordPat or { k == Kind::NameExpr and { is_record_path(t, up, n) } }) { record_path(t, n, i) }
     // (A field named, or one written alone: what it binds or reads.)
-    else { if(k == Kind::RecordField) { if(Tree::own_token(t, n, ":").is_some()) { PROPERTY } else { VARIABLE } }
-    else { if(k == Kind::FieldExpr) { if(is_callee(t, up, n)) { METHOD } else { PROPERTY } }
-    else { if(k == Kind::NameExpr) {
-        let (segs, at) = segment(t, n, i);
-        if(at + 1 < segs.len()) { leading(word) }
-        else { if(is_callee(t, up, n)) { if(is_capital(word)) { ENUM_MEMBER } else { FUNCTION } }
-        else { if(is_capital(word)) { if(is_shouted(word)) { VARIABLE } else { ENUM_MEMBER } } else { VARIABLE } } }
-    }
-    else { if(k == Kind::PathType or { k == Kind::Bound }) {
+    else if(k == Kind::RecordField) { if(Tree::own_token(t, n, ":").is_some()) { PROPERTY } else { VARIABLE } }
+    else if(k == Kind::FieldExpr) { if(is_callee(t, up, n)) { METHOD } else { PROPERTY } }
+    // (`Type<A>::f`: the type's name, then what of it is named.)
+    else if(k == Kind::NameExpr and { n > 0 } and { Tree::kind(t, up[n]) == Kind::TypePathExpr } and { up[n] + 1 == n }) {
         let (segs, at) = segment(t, n, i);
         if(at + 1 < segs.len()) { leading(word) } else { TYPE }
     }
-    else { if(k == Kind::AssocArg) { TYPE }
-    else { if(k == Kind::UseTree) {
+    else if(k == Kind::TypePathExpr) {
+        if(is_capital(word)) { ENUM_MEMBER } else if(is_callee(t, up, n)) { FUNCTION } else { VARIABLE }
+    }
+    else if(k == Kind::NameExpr) {
+        let (segs, at) = segment(t, n, i);
+        if(at + 1 < segs.len()) { leading(word) }
+        else if(is_callee(t, up, n)) { if(is_capital(word)) { ENUM_MEMBER } else { FUNCTION } }
+        else if(is_capital(word)) { if(is_shouted(word)) { VARIABLE } else { ENUM_MEMBER } } else { VARIABLE }
+    }
+    else if(k == Kind::PathType or { k == Kind::Bound }) {
+        let (segs, at) = segment(t, n, i);
+        if(at + 1 < segs.len()) { leading(word) } else { TYPE }
+    }
+    else if(k == Kind::AssocArg) { TYPE }
+    else if(k == Kind::UseTree) {
         // (A module or a type before `::`; at the end, what is used.)
         let own = Tree::own_tokens(t, n);
         let mut k2 = 0;
         while({ k2 < own.len() and { own[k2] != i } }) { k2 = k2 + 1 };
         if(k2 + 1 < own.len() and { Tree::token_text(t, own[k2 + 1]) == "::" }) { leading(word) }
-        else { if(is_capital(word)) { TYPE } else { FUNCTION } }
+        else if(is_capital(word)) { TYPE } else { FUNCTION }
     }
-    else { if(k == Kind::BinaryExpr or { k == Kind::PrefixExpr } or { k == Kind::Fixity }) { OPERATOR }
-    else { if(k == Kind::Attr) { DECORATOR }
-    else { NONE } } } } } } } } } } } } } } } } } }
+    else if(k == Kind::BinaryExpr or { k == Kind::PrefixExpr } or { k == Kind::Fixity }) { OPERATOR }
+    else if(k == Kind::Attr) { DECORATOR }
+    else { NONE }
 }
 
 // Whether a name is the path of a record built, `a::Point { .. }`.
@@ -197,7 +208,7 @@ fn record_path(t: &Tree, n: usize, i: usize) -> i64 {
     let word = Tree::token_text(t, i);
     let (segs, at) = segment(t, n, i);
     if(at + 1 < segs.len()) { leading(word) }
-    else { if(at > 0 and { is_capital(Tree::token_text(t, segs[at - 1])) }) { ENUM_MEMBER } else { TYPE } }
+    else if(at > 0 and { is_capital(Tree::token_text(t, segs[at - 1])) }) { ENUM_MEMBER } else { TYPE }
 }
 
 // In each function's body, the names its parameters are named: its

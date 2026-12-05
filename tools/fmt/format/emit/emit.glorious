@@ -229,7 +229,7 @@ pub fn split(o: &mut Out, g: &Gap, kind: i64, honor: Bool, blank: Bool) -> (Doc,
     while({ k < g.comments.len() }) {
         let c = g.comments[k];
         if(g.prev == 0 and { k == 0 }) { broken = true }
-        else { if(g.nls[k] > 0 or { need }) {
+        else if(g.nls[k] > 0 or { need }) {
             let h = hard(o);
             Vec::push(&mut parts, h);
             if(g.nls[k] > 1 and { blank or { k > 0 } }) {
@@ -241,7 +241,7 @@ pub fn split(o: &mut Out, g: &Gap, kind: i64, honor: Bool, blank: Bool) -> (Doc,
             let sp = text(o, " ");
             Vec::push(&mut parts, sp);
             inline = true
-        } };
+        };
         let cd = comment(o, c);
         Vec::push(&mut parts, cd);
         need = Tree::token_text(t, c).starts_with("//");
@@ -253,13 +253,13 @@ pub fn split(o: &mut Out, g: &Gap, kind: i64, honor: Bool, blank: Bool) -> (Doc,
     // (At the end of the source nothing follows; the file's end is written
     // by the layout.)
     let separator = if(at_end) { nil(o) }
-    else { if(broken or { need }) { newline(o, after > 1 and { blank }) }
-    else { if(honor and { after > 0 }) { newline(o, after > 1 and { blank }) }
-    else { if(kind == NONE) { if(inline or { joins(o, g) }) { text(o, " ") } else { nil(o) } }
-    else { if(kind == SPACE) { text(o, " ") }
-    else { if(kind == LINE) { line(o) }
-    else { if(kind == SOFT) { if(inline or { joins(o, g) }) { line(o) } else { soft(o) } }
-    else { newline(o, after > 1 and { blank }) } } } } } } };
+    else if(broken or { need }) { newline(o, after > 1 and { blank }) }
+    else if(honor and { after > 0 }) { newline(o, after > 1 and { blank }) }
+    else if(kind == NONE) { if(inline or { joins(o, g) }) { text(o, " ") } else { nil(o) } }
+    else if(kind == SPACE) { text(o, " ") }
+    else if(kind == LINE) { line(o) }
+    else if(kind == SOFT) { if(inline or { joins(o, g) }) { line(o) } else { soft(o) } }
+    else { newline(o, after > 1 and { blank }) };
     (comments, separator)
 }
 fn newline(o: &mut Out, blank: Bool) -> Doc {
@@ -291,6 +291,10 @@ pub fn tok(o: &mut Out, i: usize) -> Doc {
     o.spaced = false;
     cat(o, lead, x)
 }
+
+// A token passed and not written, the gap before it passed already: the
+// layout writes the source without it (`else { if .. }` as `else if ..`).
+pub fn skip(o: &mut Out, i: usize) { o.cur = i + 1 }
 
 // A node written as it is in the source, byte for byte, from its first
 // token to its last.

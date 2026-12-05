@@ -23,7 +23,7 @@ pub mod emit;
 use std::vec::{Vec};
 use crate::front::doc::{Doc, Docs};
 use crate::front::syntax::{Tree, Kind, parse};
-use emit::{Out, Gap, out, gap, split, sep, tok, verbatim, nil, text, line, hard, cat, cat3, cats,
+use emit::{Out, Gap, out, gap, split, sep, tok, skip, verbatim, nil, text, line, hard, cat, cat3, cats,
     nest, group, width, is_hard, has_comments, has_newline, has_mark, unmark, NONE, SPACE, LINE,
     SOFT, HARD};
 
@@ -66,13 +66,13 @@ fn elems(t: &Tree, n: usize) -> Vec<El> {
 // Its first and last tokens; none for a node of no tokens.
 fn first_tok(t: &Tree, e: El) -> Option<usize> {
     if(not(e.node)) { Some(e.at) }
-    else { if(t.nodes[e.at].start < t.nodes[e.at].end) { Some(t.nodes[e.at].start) } else { None } }
+    else if(t.nodes[e.at].start < t.nodes[e.at].end) { Some(t.nodes[e.at].start) } else { None }
 }
 fn last_tok(t: &Tree, e: El) -> Option<usize> {
     if(not(e.node)) { Some(e.at) }
-    else { if(t.nodes[e.at].start < t.nodes[e.at].end) { Some(t.nodes[e.at].end - 1) } else {
+    else if(t.nodes[e.at].start < t.nodes[e.at].end) { Some(t.nodes[e.at].end - 1) } else {
         None
-    } }
+    }
 }
 // Whether it is an own token written `s`.
 fn is_tok(t: &Tree, e: El, s: &str) -> Bool { not(e.node) and { Tree::token_text(t, e.at) == s } }
@@ -149,27 +149,27 @@ fn spaced(t: &Tree, p: Kind, a: El, b: El) -> Bool {
                 // (`, ..R`, `; ..`; but `(a,)`.)
                 if((x == "," or { x == ";" }) and { y != ")" } and { y != "]" } and { y != "," }
                     and { y != ";" } and { not(angled(p) and { y == ">" }) }) { true }
-                else { if(y == "," or { y == ";" } or { y == "." } or { y == ")" } or { y == "]" }
+                else if(y == "," or { y == ";" } or { y == "." } or { y == ")" } or { y == "]" }
                     or { y == "::" } or { y == ":" } or { y == "?" }) { false }
-                else { if(x == "(" or { x == "[" } or { x == "." } or { x == "::" } or { x == "#" }
+                else if(x == "(" or { x == "[" } or { x == "." } or { x == "::" } or { x == "#" }
                     or { x == "@" }) { false }
-                else { if(x == "," or { x == ";" } or { x == ":" }) { true }
-                else { if(angled(p) and { x == "<" or { y == ">" } or { y == "<" } }) { false }
-                else { if(is_node(t, b, Kind::TypeArgs) or { is_node(t, b, Kind::Generics) }
+                else if(x == "," or { x == ";" } or { x == ":" }) { true }
+                else if(angled(p) and { x == "<" or { y == ">" } or { y == "<" } }) { false }
+                else if(is_node(t, b, Kind::TypeArgs) or { is_node(t, b, Kind::Generics) }
                     or { is_node(t, b, Kind::Params) } or { is_node(t, b, Kind::ArgList) }) {
                     false
                 }
-                else { if(x == "!" and { p == Kind::Attr or { p == Kind::Impl } }) { false }
-                else { if(y == "{") { true }
-                else { if(x == "{") { y != "}" and { not(tight(p)) } }
-                else { if(y == "}") { not(tight(p)) }
-                else { if(prefixed(p) and { not(a.node) } and { is_op_token(t, at) }) { false }
-                else { if(y == "(" or { y == "[" }) {
+                else if(x == "!" and { p == Kind::Attr or { p == Kind::Impl } }) { false }
+                else if(y == "{") { true }
+                else if(x == "{") { y != "}" and { not(tight(p)) } }
+                else if(y == "}") { not(tight(p)) }
+                else if(prefixed(p) and { not(a.node) } and { is_op_token(t, at) }) { false }
+                else if(y == "(" or { y == "[" }) {
                     if(t.tokens[at].kind == crate::front::lex::Kind::Lifetime) { true }
-                    else { if(is_word_token(t, at)) { spaced_word(x) }
-                    else { not(x == ")" or { x == "]" } or { closing_angle }) } }
+                    else if(is_word_token(t, at)) { spaced_word(x) }
+                    else { not(x == ")" or { x == "]" } or { closing_angle }) }
                 }
-                else { true } } } } } } } } } } } }
+                else { true }
         }
     }
 }
@@ -389,7 +389,7 @@ fn list(
             cats(o, &parts)
         } else {
             let edge = if(style == BLOCK) { LINE }
-            else { if(style == PAREN) { SOFT } else { NONE } };
+            else if(style == PAREN) { SOFT } else { NONE };
             let honor = style != FILL;
             let s0 = sep(o, &gaps[0], edge, honor, false);
             let mut seps = Vec::from_array([s0]);
@@ -625,7 +625,7 @@ fn binary(o: &mut Out, n: usize) -> Doc {
     if(es.len() != 3 or { es[1].node } or { not(es[0].node) } or { not(es[2].node) }) {
         run(o, n, &es, 0, es.len())
     }
-    else { if(Tree::token_text(t, es[1].at) == "else") { else_chain(o, n, &es) } else {
+    else if(Tree::token_text(t, es[1].at) == "else") { else_chain(o, n, &es) } else {
         let op = Tree::token_text(t, es[1].at);
         let mut chain = Vec::from_array([n]);
         let mut l = es[0].at;
@@ -665,7 +665,7 @@ fn binary(o: &mut Out, n: usize) -> Doc {
             }
         };
         cats(o, &parts)
-    } }
+    }
 }
 
 // Whether a block is one `if` alone, `{ if(c) { .. } else { .. } }`, on
@@ -710,13 +710,55 @@ fn chain_block(t: &Tree, b: usize) -> Bool {
     }
 }
 
+// Whether `e` is an `if` with its block written after it, `if(c) { a }`,
+// or a chain of them, `if(c) { a } else { b }`, `if(c) { a } else if(d)
+// { b }`: written after `else`, the operator takes it as the block it is in
+// (the parser leaves a call with a block after it there as `%lazy`, a
+// callable where the operator takes one), so `else { if .. }` is `else if
+// ..`.
+fn if_call(t: &Tree, e: usize) -> Bool {
+    Tree::kind(t, e) == Kind::CallExpr and {
+        let es = elems(t, e);
+        es.len() >= 3 and { is_node(t, es[0], Kind::NameExpr) } and { Tree::text_of(t, es[0].at) == "if" }
+            and { is_node(t, es[1], Kind::ArgList) }
+            and { is_node(t, es[es.len() - 1], Kind::Block) or { is_node(t, es[es.len() - 1], Kind::ArmBlock) } }
+    }
+}
+fn if_chain(t: &Tree, e: usize) -> Bool {
+    if_call(t, e) or {
+        Tree::kind(t, e) == Kind::BinaryExpr and { op_text(t, e) == "else" } and {
+            let es = elems(t, e);
+            let r = es[2].at;
+            if_call(t, es[0].at) and { Tree::kind(t, r) == Kind::Block or { Tree::kind(t, r) == Kind::ArmBlock } or { if_chain(t, r) } }
+        }
+    }
+}
+// Whether the operator `n` is in what `handle` handles (its operands taking
+// no block after a call, so that `else if(c) { .. }` would not be read).
+fn handled(t: &Tree, n: usize) -> Bool {
+    let mut cur = n;
+    let mut out = 0;
+    while({ out == 0 }) {
+        match(Tree::parent(t, cur)) {
+            Some(p) =>
+                let k = Tree::kind(t, p);
+                if(k == Kind::BinaryExpr) { cur = p }
+                else if(k == Kind::HandleExpr and { match(Tree::nth_child(t, p, 0)) { Some(f) => f == cur, None => false } }) { out = 1 } else { out = 2 },
+            None => out = 2
+        }
+    };
+    out == 1
+}
+
 // `if(c) { a } else { b }`: on a line where it fits; else its blocks broken
 // first, `} else {`, and `else` on a line of its own, as the `if` before it,
-// where `.. else {` does not fit on the line. After `else`, an `if` alone
-// in a block continues a chain: `else { if(d) { b }`, laid out as one: on a
-// line where it fits, else each `else` of it on a line of its own, lined up
-// with the first, the rest of the chain after each on one line where it
-// fits.
+// where `.. else {` does not fit on the line. An `if` alone in the block
+// after `else`, `else { if(d) { b } }`, is written `else if(d) { b }`; an
+// `if` after `else`, or another chain alone in its block, `else { a else
+// { b } }`, continues the chain: laid out as one, on a line where it fits,
+// else each `else` of it on a line of its own, lined up with the first
+// (`} else if(d) {` where the block before it is broken), the rest of the
+// chain after each on one line where it fits.
 fn else_chain(o: &mut Out, n: usize, es: &Vec<El>) -> Doc {
     let t = o.t;
     let left = lay(o, es[0].at);
@@ -724,29 +766,41 @@ fn else_chain(o: &mut Out, n: usize, es: &Vec<El>) -> Doc {
     let el = tok(o, es[1].at);
     let g2 = gap(o);
     let rn = es[2].at;
-    let chained = chain_block(t, rn);
-    let right = if(chained) {
+    let block = chain_block(t, rn);
+    // (The statement has no tokens of its own: its expression, as part of
+    // this chain.)
+    let inner = if(block) { let bes = elems(t, rn); let ses = elems(t, bes[1].at); ses[0].at } else { rn };
+    let unbraced = block and { if_chain(t, inner) } and { not(handled(t, n)) };
+    let chained = block or { if_chain(t, rn) };
+    let right = if(unbraced) {
+        let bes = elems(t, rn);
+        skip(o, bes[0].at);
+        let ga = gap(o);
+        let x = if(Tree::kind(t, inner) == Kind::BinaryExpr) {
+            let ees = elems(t, inner);
+            else_chain(o, inner, &ees)
+        } else { lay(o, inner) };
+        let gb = gap(o);
+        skip(o, bes[2].at);
+        x
+    } else if(block) {
         let bes = elems(t, rn);
         let ob = tok(o, bes[0].at);
         let ga = gap(o);
         let sa = sep(o, &ga, SPACE, false, false);
-        // (The statement has no tokens of its own: its `if`, as part of
-        // this one.)
-        let ses = elems(t, bes[1].at);
-        let e = ses[0].at;
-        let inner = if(Tree::kind(t, e) == Kind::BinaryExpr) {
-            let ees = elems(t, e);
-            else_chain(o, e, &ees)
-        } else { lay(o, e) };
+        let x = if(Tree::kind(t, inner) == Kind::BinaryExpr) {
+            let ees = elems(t, inner);
+            else_chain(o, inner, &ees)
+        } else { lay(o, inner) };
         let gb = gap(o);
         let sb = sep(o, &gb, SPACE, false, false);
         let cb = tok(o, bes[2].at);
-        cats(o, &Vec::from_array([ob, sa, inner, sb, cb]))
+        cats(o, &Vec::from_array([ob, sa, x, sb, cb]))
     } else { lay(o, rn) };
     let s2 = sep(o, &g2, SPACE, false, false);
     if(has_comments(&g1) or { has_newline(&g1) } or { is_hard(o, left) } or { chained }) {
         let s1 = if(has_comments(&g1) or { has_newline(&g1) }) { sep(o, &g1, LINE, true, false) }
-        else { if(is_hard(o, left)) { text(o, " ") } else { line(o) } };
+        else if(is_hard(o, left)) { text(o, " ") } else { line(o) };
         let all = cats(o, &Vec::from_array([left, s1, el, s2, right]));
         group(o, all)
     } else {
@@ -847,7 +901,7 @@ fn postfix(o: &mut Out, n: usize) -> Doc {
             if(i < last_dot) {
                 if(w < 0 or { before < 0 }) { before = -1 } else { before = before + w }
             }
-            else { if(w < 0) { last_hard = true } else { () } };
+            else if(w < 0) { last_hard = true } else { () };
             i = i + 1
         };
         let chained = broken or { not(last_hard) } or { before < 0 } or { before > 50 };
@@ -876,39 +930,39 @@ fn lay(o: &mut Out, n: usize) -> Doc {
     let t = o.t;
     let k = Tree::kind(t, n);
     if(k == Kind::BinaryExpr) { binary(o, n) }
-    else { if(k == Kind::Arm) { arm(o, n) }
-    else { if(k == Kind::ArmBlock or { k == Kind::Enum } or { k == Kind::RecordFields }
+    else if(k == Kind::Arm) { arm(o, n) }
+    else if(k == Kind::ArmBlock or { k == Kind::Enum } or { k == Kind::RecordFields }
         or { k == Kind::RecordExpr } or { k == Kind::RecordPat }) {
         if(k == Kind::Enum) { item(o, n, true) } else {
             bracketed(o, n, "{", "}", true, BLOCK, false)
         }
     }
-    else { if(k == Kind::Block or { k == Kind::UnsafeBlock } or { k == Kind::ConstBlock }
+    else if(k == Kind::Block or { k == Kind::UnsafeBlock } or { k == Kind::ConstBlock }
         or { k == Kind::LabelScope } or { k == Kind::MoveBlock }) {
         bracketed(o, n, "{", "}", false, BLOCK, false)
     }
-    else { if(k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::ExternFn }
+    else if(k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::ExternFn }
         or { k == Kind::FnExpr } or { k == Kind::Impl } or { k == Kind::Trait }
         or { k == Kind::Effect } or { k == Kind::Mod } or { k == Kind::Extern }
         or { k == Kind::Struct }) { item(o, n, false) }
-    else { if(k == Kind::ArgList) { bracketed(o, n, "(", ")", true, PAREN, true) }
-    else { if(k == Kind::Params or { k == Kind::TupleFields } or { k == Kind::TupleExpr }
+    else if(k == Kind::ArgList) { bracketed(o, n, "(", ")", true, PAREN, true) }
+    else if(k == Kind::Params or { k == Kind::TupleFields } or { k == Kind::TupleExpr }
         or { k == Kind::TupleType } or { k == Kind::TuplePat } or { k == Kind::CtorPat }
         or { k == Kind::Pack }) { bracketed(o, n, "(", ")", true, PAREN, false) }
-    else { if(k == Kind::ArrayExpr or { k == Kind::ArrayPat }) {
+    else if(k == Kind::ArrayExpr or { k == Kind::ArrayPat }) {
         bracketed(o, n, "[", "]", true, PAREN, false)
     }
-    else { if(k == Kind::TypeArgs or { k == Kind::Generics }) { inline(o, n) }
-    else { if(k == Kind::UseTree or { k == Kind::EffectRow }) {
+    else if(k == Kind::TypeArgs or { k == Kind::Generics }) { inline(o, n) }
+    else if(k == Kind::UseTree or { k == Kind::EffectRow }) {
         bracketed(o, n, "{", "}", true, FILL, false)
     }
-    else { if(k == Kind::Where) { where_clause(o, n) }
-    else { if(k == Kind::Attr) { attr(o, n) }
-    else { if(k == Kind::Error) { verbatim(o, n) }
-    else { if(k == Kind::CallExpr or { k == Kind::FieldExpr } or { k == Kind::IndexExpr }) {
+    else if(k == Kind::Where) { where_clause(o, n) }
+    else if(k == Kind::Attr) { attr(o, n) }
+    else if(k == Kind::Error) { verbatim(o, n) }
+    else if(k == Kind::CallExpr or { k == Kind::FieldExpr } or { k == Kind::IndexExpr }) {
         postfix(o, n)
     }
-    else { inline(o, n) } } } } } } } } } } } } } }
+    else { inline(o, n) }
 }
 
 // Whether an item has what could not be read in it: an `Error` node, a

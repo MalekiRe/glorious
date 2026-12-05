@@ -57,7 +57,7 @@ fn place(p: &Package, top: &str, prefix: &str, from_entry: usize, cwd: &str, map
         let own = paths::join(p.dir.as_str(), m.file.as_str());
         let to = if(m.path.as_str() == "") { top_file(top) } else { module_file(top, m.path.as_str()) };
         match(copy(own.as_str(), to.as_str())) { Ok(_) => (), Err(e) => @place(Err(e)) };
-        let whole = if(prefix == "") { m.path.clone() } else { if(m.path.as_str() == "") { text(prefix) } else { text(prefix) + "::" + m.path.as_str() } };
+        let whole = if(prefix == "") { m.path.clone() } else if(m.path.as_str() == "") { text(prefix) } else { text(prefix) + "::" + m.path.as_str() };
         map.push((whole, paths::relative(own.as_str(), cwd)));
         i = i + 1
     };

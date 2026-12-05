@@ -1,7 +1,8 @@
 // Checks of the formatter (`tools/fmt`) on the files named: of each, a
 // line saying whether its formatting keeps its tokens (comments too, by
-// their text; white space aside), checked with `front::lex`; whether
-// formatting the formatted text again gives it again; its lines longer
+// their text; white space aside; `else { if .. }` may be written `else if
+// ..`), checked with `front::lex`; whether formatting the formatted text
+// again gives it again; its lines longer
 // than 100 characters, by what is at the 100th (a comment, a text, or
 // something else); and whether the file was formatted already. With `--out
 // DIR` before the files, each formatted text is written to DIR, under the
@@ -32,16 +33,38 @@ fn significant(text: &str) -> Vec<String> {
     out
 }
 
+// Whether the formatted text `b` has the tokens of `a`, but for the braces
+// of a block after `else` with an `if` first in it, which may be left out
+// (`else { if(c) { .. } }` written `else if(c) { .. }`).
 fn same_tokens(a: &str, b: &str) -> Bool {
     let x = significant(a);
     let y = significant(b);
-    let mut same = x.len() == y.len();
+    // (The closing brace of each opening one of `x`.)
+    let mut closing = Vec::new();
+    let mut open = Vec::new();
     let mut i = 0;
-    while({ same and { i < x.len() } }) {
-        if(x[i].as_str() != y[i].as_str()) { same = false } else { () };
+    while({ i < x.len() }) {
+        Vec::push(&mut closing, x.len());
+        if(x[i].as_str() == "{") { Vec::push(&mut open, i) }
+        else if(x[i].as_str() == "}") { match(Vec::pop(&mut open)) { Some(o) => closing[o] = i, None => () } } else { () };
         i = i + 1
     };
-    same
+    let mut left_out = Vec::new();
+    let mut k = 0;
+    while({ k < x.len() }) { Vec::push(&mut left_out, false); k = k + 1 };
+    let mut same = true;
+    let mut i = 0;
+    let mut j = 0;
+    while({ same and { i < x.len() } }) {
+        if(left_out[i]) { i = i + 1 }
+        else if(j < y.len() and { x[i].as_str() == y[j].as_str() }) { i = i + 1; j = j + 1 }
+        else if(x[i].as_str() == "{" and { i > 0 } and { x[i - 1].as_str() == "else" } and { i + 1 < x.len() }
+            and { x[i + 1].as_str() == "if" } and { j < y.len() } and { y[j].as_str() == "if" } and { closing[i] < x.len() }) {
+            left_out[closing[i]] = true;
+            i = i + 1
+        } else { same = false }
+    };
+    same and { j == y.len() }
 }
 
 // Of the lines longer than 100 characters: how many have a comment, a text,
@@ -78,9 +101,9 @@ fn long_lines(text: &str) -> (i64, i64, i64) {
                 j = j + 1
             };
             if(kind == Kind::Comment) { comment = comment + 1 }
-            else { if(kind == Kind::Text or { kind == Kind::Bytes }) { quoted = quoted + 1 } else {
+            else if(kind == Kind::Text or { kind == Kind::Bytes }) { quoted = quoted + 1 } else {
                 other = other + 1
-            } }
+            }
         } else { () };
         k = k + 1
     };

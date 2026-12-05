@@ -500,14 +500,14 @@ fn refusal(p: &Program, t: Target) -> Option<String> {
                 let x = &p.decls[g[k]];
                 let name = String::from("`") + x.global.as_str() + "`";
                 if(x.file == NO or { p.files[x.file].library }) { why = Some(name + " is the library's: it is not renamed") }
-                else { if(x.kind == K_MODULE) { why = Some(name + " is a module: renaming it would rename its file, which is not done") }
-                else { if(x.kind == K_METHOD) { why = Some(name + " is a trait's function: its implementations are not named by it, and would not be renamed") }
-                else { if(x.kind == K_FIELD or { x.own_type.len() > 0 }) {
+                else if(x.kind == K_MODULE) { why = Some(name + " is a module: renaming it would rename its file, which is not done") }
+                else if(x.kind == K_METHOD) { why = Some(name + " is a trait's function: its implementations are not named by it, and would not be renamed") }
+                else if(x.kind == K_FIELD or { x.own_type.len() > 0 }) {
                     let old = text_of_ref(p, x.file, x.start, x.end);
                     if(written_after_dot(p, old)) {
                         why = Some(name + ": `." + old + "` is written in the program, and what that means is left to types: it is not renamed")
                     } else { () }
-                } else { () } } } };
+                } else { () };
                 k = k + 1
             };
             why
@@ -617,9 +617,9 @@ fn symbol_kind(p: &Program, d: usize) -> i64 {
     let x = &p.decls[d];
     let k = x.kind;
     if(k == K_TYPE) { if(Tree::kind(&p.files[x.file].tree, x.node) == Kind::Enum) { 10 } else { 23 } }
-    else { if(k == K_CTOR) { 22 } else { if(k == K_CONST) { 14 } else { if(k == K_METHOD) { 6 }
-    else { if(k == K_EFFECT or { k == K_TRAIT }) { 11 } else { if(k == K_MODULE) { 2 } else { if(k == K_FIELD) { 8 }
-    else { if(k == K_FN and { x.own_type.len() > 0 }) { 6 } else { 12 } } } } } } } }
+    else if(k == K_CTOR) { 22 } else if(k == K_CONST) { 14 } else if(k == K_METHOD) { 6 }
+    else if(k == K_EFFECT or { k == K_TRAIT }) { 11 } else if(k == K_MODULE) { 2 } else if(k == K_FIELD) { 8 }
+    else if(k == K_FN and { x.own_type.len() > 0 }) { 6 } else { 12 }
 }
 
 fn last_segment(name: &str) -> &str {
@@ -694,19 +694,19 @@ pub fn navigate(n: &mut Names, docs: &Vec<Doc>, k: usize, method: &str, params: 
         match(under(r, docs, k, f, params)) {
             None =>
                 if(method == "textDocument/documentHighlight") { Answer::Done(crate::highlight::highlights(&docs[k].src, position_of(params))) }
-                else { if(method == "textDocument/rename") { Answer::Refused(request_failed(), String::from("no name here to rename")) }
-                else { Answer::Done(Json::Null) } },
+                else if(method == "textDocument/rename") { Answer::Refused(request_failed(), String::from("no name here to rename")) }
+                else { Answer::Done(Json::Null) },
             Some(u) =>
                 if(method == "textDocument/definition") { Answer::Done(definition(r, &u)) }
-                else { if(method == "textDocument/references") { Answer::Done(references(r, &u, params)) }
-                else { if(method == "textDocument/documentHighlight") {
+                else if(method == "textDocument/references") { Answer::Done(references(r, &u, params)) }
+                else if(method == "textDocument/documentHighlight") {
                     match(highlights(r, docs, k, f, &u)) {
                         Some(h) => Answer::Done(h),
                         None => Answer::Done(crate::highlight::highlights(&docs[k].src, position_of(params)))
                     }
                 }
-                else { if(method == "textDocument/prepareRename") { prepare_rename(r, docs, k, &u) }
-                else { rename(r, &u, params) } } } }
+                else if(method == "textDocument/prepareRename") { prepare_rename(r, docs, k, &u) }
+                else { rename(r, &u, params) }
         }
     }
 }

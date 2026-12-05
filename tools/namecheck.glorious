@@ -20,9 +20,9 @@ use std::host::{run_host, println, print, read_text, args, env};
 use std::vec::{Vec};
 
 fn kind_word(k: i64) -> &'static str {
-    if(k == K_FN) { "fn" } else { if(k == K_CTOR) { "constructor" } else { if(k == K_OP) { "operation" } else { if(k == K_CONST) { "const" }
-    else { if(k == K_METHOD) { "trait fn" } else { if(k == K_TYPE) { "type" } else { if(k == K_EFFECT) { "effect" } else { if(k == K_TRAIT) { "trait" }
-    else { if(k == K_MODULE) { "module" } else { if(k == K_FIELD) { "field" } else { if(k == K_BLOCK_FN) { "block fn" } else { "?" } } } } } } } } } } }
+    if(k == K_FN) { "fn" } else if(k == K_CTOR) { "constructor" } else if(k == K_OP) { "operation" } else if(k == K_CONST) { "const" }
+    else if(k == K_METHOD) { "trait fn" } else if(k == K_TYPE) { "type" } else if(k == K_EFFECT) { "effect" } else if(k == K_TRAIT) { "trait" }
+    else if(k == K_MODULE) { "module" } else if(k == K_FIELD) { "field" } else if(k == K_BLOCK_FN) { "block fn" } else { "?" }
 }
 
 fn place(p: &Program, file: usize, at: usize) -> String {
@@ -62,7 +62,7 @@ fn inspect(p: &Program, out: &mut String) {
 fn describe(p: &Program, r: Ref) -> String {
     if(r.what == W_DECL) {
         let d = &p.decls[r.index];
-        let mut s = String::from(if(r.how == H_DECLARED) { "  declares " } else { if(r.how == H_USE) { "  brings " } else { "  -> " } });
+        let mut s = String::from(if(r.how == H_DECLARED) { "  declares " } else if(r.how == H_USE) { "  brings " } else { "  -> " });
         s.push_str(kind_word(d.kind));
         s.push_str(" ");
         s.push_str(d.global.as_str());
@@ -73,10 +73,10 @@ fn describe(p: &Program, r: Ref) -> String {
             s.push_str(")")
         } else { () };
         s
-    } else { if(r.what == W_LOCAL) {
+    } else if(r.what == W_LOCAL) {
         let l = &p.locals[r.index];
         if(r.how == H_DECLARED) { String::from("  binds") } else { String::from("  -> local (") + place(p, l.file, l.start).as_str() + ")" }
-    } else { if(r.how == H_MEMBER) { String::from("  left to types") } else { String::from("  not found") } } }
+    } else if(r.how == H_MEMBER) { String::from("  left to types") } else { String::from("  not found") }
 }
 
 // What `tools/oracle/Names.lean` writes of the compiler's resolution: `ok`

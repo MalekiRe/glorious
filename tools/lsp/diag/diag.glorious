@@ -103,7 +103,7 @@ fn file_modules(src: &str, tokens: &Vec<Token>) -> Vec<(String, Token)> {
 // The module named first in `in `a::b::f`: ..` or `module `a::b`..`, where
 // it is one with a file of its own: the bytes of its name in `mod a;`.
 fn module_named(message: &str, modules: &Vec<(String, Token)>) -> Option<Token> {
-    let after = if(message.starts_with("in `")) { Some(4) } else { if(message.starts_with("module `")) { Some(8) } else { None } };
+    let after = if(message.starts_with("in `")) { Some(4) } else if(message.starts_with("module `")) { Some(8) } else { None };
     match(after) {
         None => None,
         Some(from) =>
@@ -133,7 +133,7 @@ fn token_at(tokens: &Vec<Token>, at: usize) -> Option<Token> {
     while({ lo < hi }) {
         let mid = (lo + hi) / 2;
         let t = *Vec::index(tokens, mid);
-        if(t.end <= at) { lo = mid + 1 } else { if(t.start > at) { hi = mid } else { lo = mid; hi = mid } }
+        if(t.end <= at) { lo = mid + 1 } else if(t.start > at) { hi = mid } else { lo = mid; hi = mid }
     };
     if(lo < Vec::len(tokens) and { Vec::index(tokens, lo).start <= at } and { at < Vec::index(tokens, lo).end }) { Some(*Vec::index(tokens, lo)) } else { None }
 }
@@ -144,7 +144,7 @@ fn said_end(s: &Source, at: usize) -> usize {
     let src = crate::source::text(s).as_bytes();
     let le = line_end(src, &s.starts, crate::text::line_of(&s.starts, at));
     match(token_at(&s.tree.tokens, at)) {
-        Some(t) => if(t.kind != Kind::Space) { t.end } else { if(at < le) { at + char_width(src, at) } else { at } },
+        Some(t) => if(t.kind != Kind::Space) { t.end } else if(at < le) { at + char_width(src, at) } else { at },
         None => at
     }
 }

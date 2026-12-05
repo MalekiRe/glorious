@@ -11,10 +11,10 @@ fn parts(p: &str) -> Vec<String> {
     while({ i < pieces.len() }) {
         let piece = pieces[i];
         if(piece == "" or { piece == "." }) { () }
-        else { if(piece == "..") {
+        else if(piece == "..") {
             let up = match(out.last()) { Some(last) => last.as_str() != "..", None => false };
-            if(up) { out.pop(); () } else { if(p.starts_with("/")) { () } else { out.push(String::from("..")) } }
-        } else { out.push(String::from(piece)) } };
+            if(up) { out.pop(); () } else if(p.starts_with("/")) { () } else { out.push(String::from("..")) }
+        } else { out.push(String::from(piece)) };
         i = i + 1
     };
     out

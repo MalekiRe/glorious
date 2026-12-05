@@ -56,7 +56,7 @@ fn find_root(named: &Option<String>, cwd: &str) -> Result<String, String> / {Fil
             let path = paths::join(cwd, p.as_str());
             if(fsx::is_dir(path.as_str())) {
                 if(fsx::is_file(paths::join(path.as_str(), graph::manifest_file()).as_str())) { Ok(path) } else { Err(text("no ") + graph::manifest_file() + " in " + p.as_str()) }
-            } else { if(fsx::is_file(path.as_str())) { Ok(paths::parent(path.as_str())) } else { Err(text("no such manifest: ") + p.as_str()) } },
+            } else if(fsx::is_file(path.as_str())) { Ok(paths::parent(path.as_str())) } else { Err(text("no such manifest: ") + p.as_str()) },
         None =>
             let mut dir = text(cwd);
             while({ true }) {
@@ -224,7 +224,7 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
         if(command.len() == 0) {
             if(w == "--manifest-path") {
                 if(i + 1 < a.len()) { manifest_path = Some(a[i + 1].clone()); i = i + 1 } else { @main_with(fail(text("--manifest-path needs a path"))) }
-            } else { if(w == "-h" or { w == "--help" }) { command = text("help") } else { command = text(w) } }
+            } else if(w == "-h" or { w == "--help" }) { command = text("help") } else { command = text(w) }
         } else { rest.push(text(w)) };
         i = i + 1
     };
@@ -236,8 +236,8 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
         let mut k = 0;
         while({ k < rest.len() }) {
             let w = rest[k].as_str();
-            if(w == "--lib") { lib = true } else { if(w.starts_with("-")) { @main_with(fail(text("new: unknown option ") + tick(w).as_str())) } else {
-                if(name.is_some()) { @main_with(fail(text("new: one name only"))) } else { name = Some(text(w)) } } };
+            if(w == "--lib") { lib = true } else if(w.starts_with("-")) { @main_with(fail(text("new: unknown option ") + tick(w).as_str())) } else {
+                if(name.is_some()) { @main_with(fail(text("new: one name only"))) } else { name = Some(text(w)) } };
             k = k + 1
         };
         @main_with(match(name) { Some(n) => done(new_package(n.as_str(), lib, cwd.as_str())), None => fail(text("new: what is it to be named? `glorious-build new NAME`")) })
@@ -262,9 +262,9 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
     let root = match(find_root(&manifest_path, cwd.as_str())) { Ok(r) => r, Err(e) => @main_with(fail(e)) };
     let here = cwd.as_str();
     if(c == "build") { done(match(build(root.as_str(), here)) { Ok(_) => Ok(()), Err(e) => Err(e) }) }
-    else { if(c == "check") { done(check(root.as_str(), here)) }
-    else { if(c == "clean") { done(clean(root.as_str(), here)) }
-    else { match(run(root.as_str(), here, program_args)) { Ok(code) => code, Err(e) => fail(e) } } } }
+    else if(c == "check") { done(check(root.as_str(), here)) }
+    else if(c == "clean") { done(clean(root.as_str(), here)) }
+    else { match(run(root.as_str(), here, program_args)) { Ok(code) => code, Err(e) => fail(e) } }
 }
 
 fn main() {

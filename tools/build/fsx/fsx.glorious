@@ -8,9 +8,9 @@ use std::host::{FileRead, FileWrite, FileList, FileChange, FileKind, IoError, re
 // Why the system refused, as people say it.
 pub fn why(e: IoError) -> String {
     let c = e.code;
-    String::from(if(c == 2) { "no such file or directory" } else { if(c == 13) { "permission denied" } else { if(c == 17) { "it is already there" }
-        else { if(c == 20) { "not a directory" } else { if(c == 21) { "is a directory" } else { if(c == 39) { "the directory is not empty" }
-        else { if(c == 84) { "not UTF-8 text" } else { "refused" } } } } } } })
+    String::from(if(c == 2) { "no such file or directory" } else if(c == 13) { "permission denied" } else if(c == 17) { "it is already there" }
+        else if(c == 20) { "not a directory" } else if(c == 21) { "is a directory" } else if(c == 39) { "the directory is not empty" }
+        else if(c == 84) { "not UTF-8 text" } else { "refused" })
 }
 
 pub fn exists(path: &str) -> Bool / {FileList} { match(file_kind(String::from(path))) { Ok(_) => true, Err(_) => false } }

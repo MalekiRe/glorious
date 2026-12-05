@@ -125,9 +125,9 @@ fn main() -> i64 {
         while({ k < a.len() }) {
             let s = a[k].as_str();
             if(s == "--markdown") { md = true }
-            else { if(s == "--library" and { k + 1 < a.len() }) { library = clone(&a[k + 1]); k = k + 1 }
-            else { if(s == "--library-docs" and { k + 1 < a.len() }) { docs_at = clone(&a[k + 1]); k = k + 1 }
-            else { Vec::push(&mut plain, clone(&a[k])) } } };
+            else if(s == "--library" and { k + 1 < a.len() }) { library = clone(&a[k + 1]); k = k + 1 }
+            else if(s == "--library-docs" and { k + 1 < a.len() }) { docs_at = clone(&a[k + 1]); k = k + 1 }
+            else { Vec::push(&mut plain, clone(&a[k])) };
             k = k + 1
         };
         let code = if(plain.len() != 2) { eprintln(usage()); 2 } else {
@@ -139,7 +139,7 @@ fn main() -> i64 {
             if(not(is_library) and { not(readable(file.as_str())) }) {
                 eprintln((String::from("glorious-doc: ") + what + ": neither the library nor a program").as_str()); 1
             } else {
-                let lib = if(is_library) { String::from(what) } else { if(library.len() > 0) { library } else { library_for(file.as_str()) } };
+                let lib = if(is_library) { String::from(what) } else if(library.len() > 0) { library } else { library_for(file.as_str()) };
                 let base = base_of(file.as_str());
                 let stem = if(base.ends_with(".glorious")) { base.slice(0, base.len() - 9) } else { base };
                 let d = if(is_library) { collect(load_library(lib.as_str()), true, "", "") }

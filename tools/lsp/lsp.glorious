@@ -137,13 +137,13 @@ fn compile(s: &Server, uri: &str, source: &str) -> Result<Vec<Found>, String> / 
                     let code = done.code as i64;
                     let err = text_of(done.stderr);
                     if(code == 0) { Ok(Vec::new()) }
-                    else { if(code == 127 and { err.len() == 0 }) { Err(String::from("could not run `") + s.compiler.as_str() + "`") }
+                    else if(code == 127 and { err.len() == 0 }) { Err(String::from("could not run `") + s.compiler.as_str() + "`") }
                     else {
                         let found = parse_output(err.as_str(), (path + ": ").as_str());
                         if(Vec::len(&found) == 0) {
                             Ok(Vec::from_array([Found { line: 0, col: 0, message: String::from("the compiler failed, exit code ") + code.to_string().as_str() }]))
                         } else { Ok(found) }
-                    } }
+                    }
             }
     }
 }
@@ -204,14 +204,14 @@ fn about_document(s: &Server, method: &str, params: Option<&Json>) -> Reply {
         Ok(k) =>
             let src = &Vec::index(&s.docs, k).src;
             if(method == "textDocument/semanticTokens/full") { Reply::Answer(tokens::semantic_tokens(src)) }
-            else { if(method == "textDocument/documentSymbol") { Reply::Answer(symbols::document_symbols(src)) }
-            else { if(method == "textDocument/foldingRange") { Reply::Answer(folding::folding_ranges(src)) }
+            else if(method == "textDocument/documentSymbol") { Reply::Answer(symbols::document_symbols(src)) }
+            else if(method == "textDocument/foldingRange") { Reply::Answer(folding::folding_ranges(src)) }
             else {
                 match(match(params) { Some(p) => match(Json::get(p, "positions")) { Some(ps) => Json::as_array(ps), None => None }, None => None }) {
                     Some(positions) => Reply::Answer(selection::selection_ranges(src, positions)),
                     None => fail(rpc::invalid_params(), "selectionRange with no positions")
                 }
-            } } },
+            },
         Err(why) => Reply::Fail(rpc::invalid_params(), why)
     }
 }
@@ -320,22 +320,22 @@ fn did_close(s: &mut Server, params: Option<&Json>) -> Reply / {Console} {
 // What a request or a notification asks done, done.
 fn dispatch(s: &mut Server, method: &str, params: Option<&Json>) -> Reply / {Console, FileWrite, FileChange, Process, FileRead, FileList} {
     if(method == "exit") { exit(if(s.shut_down) { 0i32 } else { 1i32 }) }
-    else { if(not(s.initialized) and { method != "initialize" }) { fail(rpc::server_not_initialized(), "the server is not initialized") }
-    else { if(s.shut_down) { fail(rpc::invalid_request(), "the server is shut down") }
-    else { if(method == "initialize") { s.initialized = true; Reply::Answer(initialize_result()) }
-    else { if(method == "initialized") { Reply::Nothing }
-    else { if(method == "shutdown") { s.shut_down = true; Reply::Answer(Json::Null) }
-    else { if(method == "textDocument/didOpen" or { method == "textDocument/didChange" }) {
+    else if(not(s.initialized) and { method != "initialize" }) { fail(rpc::server_not_initialized(), "the server is not initialized") }
+    else if(s.shut_down) { fail(rpc::invalid_request(), "the server is shut down") }
+    else if(method == "initialize") { s.initialized = true; Reply::Answer(initialize_result()) }
+    else if(method == "initialized") { Reply::Nothing }
+    else if(method == "shutdown") { s.shut_down = true; Reply::Answer(Json::Null) }
+    else if(method == "textDocument/didOpen" or { method == "textDocument/didChange" }) {
         match(params) {
             Some(p) => if(method == "textDocument/didOpen") { did_open(s, p) } else { did_change(s, p) },
             None => fail(rpc::invalid_params(), "no params")
         }
     }
-    else { if(method == "textDocument/didClose") { did_close(s, params) }
-    else { if(is_about_document(method)) { about_document(&*s, method, params) }
-    else { if(navigate::is_navigation(method)) { about_names(s, method, params) }
-    else { if(method == "textDocument/formatting" or { method == "textDocument/rangeFormatting" }) { format_document(&*s, method, params) }
-    else { Reply::Fail(rpc::method_not_found(), String::from("method not found: ") + method) } } } } } } } } } } }
+    else if(method == "textDocument/didClose") { did_close(s, params) }
+    else if(is_about_document(method)) { about_document(&*s, method, params) }
+    else if(navigate::is_navigation(method)) { about_names(s, method, params) }
+    else if(method == "textDocument/formatting" or { method == "textDocument/rangeFormatting" }) { format_document(&*s, method, params) }
+    else { Reply::Fail(rpc::method_not_found(), String::from("method not found: ") + method) }
 }
 
 fn on_message(s: &mut Server, body: &str) / {Console, FileWrite, FileChange, Process, FileRead, FileList} {

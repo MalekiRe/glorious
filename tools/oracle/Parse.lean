@@ -9,9 +9,11 @@ operators and the file's own: `ok` and an outline of its items, one a line
 
 /-- A function the parser writes: one written in a block (`name%N`), the
 one that works out a constant (`NAME$const`), those of `#[repr(C)]`
-(`T::c_size`, `T::c_write`, `T::c_read`). -/
+(`T::c_size`, `T::c_write`, `T::c_read`, `T::c_shape`), those of an
+`extern "C" fn` (`f$c_signature`, `f$c_entry`, `f$c_native`). -/
 def made (n : String) : Bool :=
   n.endsWith "$const" || n.endsWith "::c_size" || n.endsWith "::c_write" || n.endsWith "::c_read"
+    || n.endsWith "::c_shape" || n.endsWith "$c_signature" || n.endsWith "$c_entry" || n.endsWith "$c_native"
     || (match n.splitOn "%" with
         | [_, after] => !after.isEmpty && after.all Char.isDigit
         | _ => false)
@@ -37,6 +39,8 @@ partial def outline : Item → List String
     [s!"use {if glob then p ++ "::*" else p}{match rename with | some r => s!" as {r}" | none => ""}"]
   | .coerce n _ => [s!"coerce {n}"]
   | .fixity => ["fixity"]
+  -- (`infix 4 == ref eq`: a fixity whose operands are borrowed.)
+  | .attr .byRef _ => ["fixity"]
   | .pub _ i => outline i
   | _ => []
 

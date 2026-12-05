@@ -21,7 +21,7 @@ pub fn esc(s: &str) -> String {
     let mut i = 0;
     while({ i < s.len() }) {
         let b = int(s.byte(i));
-        let r = if(b == 38) { "&amp;" } else { if(b == 60) { "&lt;" } else { if(b == 62) { "&gt;" } else { if(b == 34) { "&quot;" } else { "" } } } };
+        let r = if(b == 38) { "&amp;" } else if(b == 60) { "&lt;" } else if(b == 62) { "&gt;" } else if(b == 34) { "&quot;" } else { "" };
         if(r.len() > 0) { out.push_str(s.slice(from, i)); out.push_str(r); from = i + 1 } else { () };
         i = i + 1
     };
@@ -80,7 +80,7 @@ pub fn doc_html(doc: &str) -> String {
     while({ k < n }) {
         let line = lines[k];
         if(line.trim().len() == 0) { k = k + 1 }
-        else { if(line.starts_with("    ")) {
+        else if(line.starts_with("    ")) {
             // (Code: to the last indented line, blank ones in it kept.)
             let mut end = k;
             let mut j = k;
@@ -98,7 +98,7 @@ pub fn doc_html(doc: &str) -> String {
             };
             out.push_str("</code></pre>\n");
             k = end
-        } else { if(line.starts_with("- ")) {
+        } else if(line.starts_with("- ")) {
             out.push_str("<ul>\n");
             while({ k < n and { lines[k].starts_with("- ") } }) {
                 let mut item = String::from(lines[k].slice(2, lines[k].len()));
@@ -123,7 +123,7 @@ pub fn doc_html(doc: &str) -> String {
             out.push_str("<p>");
             out.push_str(inline(para.as_str()).as_str());
             out.push_str("</p>\n")
-        } } }
+        }
     };
     out
 }
@@ -161,16 +161,21 @@ fn link(d: &Docs, file: usize, at: usize, md: Bool) -> Option<String> {
 
 // The tokens of a declaration shown: up to its body, or to the `{` of the
 // members shown apart (a trait's, an effect's, an enum's, an
-// implementation's, a module's); the white space after left out.
+// implementation's, a module's); the white space after left out. (A
+// trait's function from after the `#[lang(key)]` written before it.)
 fn sig_range(t: &Tree, n: usize) -> (usize, usize) {
     let k = Tree::kind(t, n);
-    let start = t.nodes[n].start;
+    let mut start = t.nodes[n].start;
     let mut end = t.nodes[n].end;
+    if(k == Kind::TraitFn and { Tree::own_token(t, n, "#").is_some() }) {
+        match(Tree::own_token(t, n, "]")) { Some(b) => start = b + 1, None => () };
+        while({ start < end and { t.tokens[start].kind == TokenKind::Space or { t.tokens[start].kind == TokenKind::Comment } } }) { start = start + 1 }
+    } else { () };
     if(k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::ExternFn }) {
         match(Tree::fn_body(t, n)) { Some(b) => end = t.nodes[b].start, None => () }
-    } else { if(k == Kind::Trait or { k == Kind::Effect } or { k == Kind::Impl } or { k == Kind::Mod } or { k == Kind::Enum }) {
+    } else if(k == Kind::Trait or { k == Kind::Effect } or { k == Kind::Impl } or { k == Kind::Mod } or { k == Kind::Enum }) {
         match(Tree::own_token(t, n, "{")) { Some(b) => end = b, None => () }
-    } else { () } };
+    } else { () };
     while({ end > start and { t.tokens[end - 1].kind == TokenKind::Space or { t.tokens[end - 1].kind == TokenKind::Comment } } }) { end = end - 1 };
     (start, end)
 }
@@ -191,13 +196,13 @@ fn code(d: &Docs, file: usize, from: usize, to: usize, md: Bool) -> String {
     while({ i < to }) {
         let tok = t.tokens[i];
         if(tok.kind == TokenKind::Comment) { () }
-        else { if(tok.kind == TokenKind::Space) {
+        else if(tok.kind == TokenKind::Space) {
             let mut skip = 0;
             let mut j = tok.start;
             while({ j < tok.end }) {
                 let c = int(text.byte(j));
                 if(c == 10) { out.push_str("\n"); skip = col }
-                else { if(skip > 0 and { c == 32 }) { skip = skip - 1 } else { skip = 0; out.push_str(text.slice(j, j + 1)) } };
+                else if(skip > 0 and { c == 32 }) { skip = skip - 1 } else { skip = 0; out.push_str(text.slice(j, j + 1)) };
                 j = j + 1
             }
         } else {
@@ -207,7 +212,7 @@ fn code(d: &Docs, file: usize, from: usize, to: usize, md: Bool) -> String {
                 Some(h) => out.push_str("<a href=\""); out.push_str(esc(h.as_str()).as_str()); out.push_str("\">"); out.push_str(word.as_str()); out.push_str("</a>"),
                 None => out.push_str(word.as_str())
             }
-        } };
+        };
         i = i + 1
     };
     clean_lines(out.as_str())
@@ -294,12 +299,12 @@ fn sections() -> Vec<(&'static str, &'static str)> {
 }
 
 fn section_of(kind: &str) -> usize {
-    if(kind == "mod") { 0 } else { if(kind == "use") { 1 } else { if(kind == "struct" or { kind == "enum" } or { kind == "type" }) { 2 }
-    else { if(kind == "trait") { 3 } else { if(kind == "effect") { 4 } else { if(kind == "fn") { 5 } else { if(kind == "const" or { kind == "let" }) { 6 } else { 7 } } } } } } }
+    if(kind == "mod") { 0 } else if(kind == "use") { 1 } else if(kind == "struct" or { kind == "enum" } or { kind == "type" }) { 2 }
+    else if(kind == "trait") { 3 } else if(kind == "effect") { 4 } else if(kind == "fn") { 5 } else if(kind == "const" or { kind == "let" }) { 6 } else { 7 }
 }
 
 fn members_title(kind: &str) -> &'static str {
-    if(kind == "enum") { "Constructors" } else { if(kind == "struct") { "Fields" } else { if(kind == "effect") { "Operations" } else { "Members" } } }
+    if(kind == "enum") { "Constructors" } else if(kind == "struct") { "Fields" } else if(kind == "effect") { "Operations" } else { "Members" }
 }
 
 // The line of a module's name, each module it is in a link.
@@ -367,7 +372,7 @@ fn entry_block(d: &Docs, here: usize, e: &Entry, md: Bool) -> String {
         out.push_str(heading(3, e.anchor.as_str(), inner.as_str(), md).as_str());
         let s = summary(if(e.doc.len() > 0) { e.doc.as_str() } else { d.pages[e.sub].doc.as_str() });
         if(s.len() > 0) { if(md) { out.push_str(s.as_str()); out.push_str("\n\n") } else { out.push_str("<p>"); out.push_str(inline(s.as_str()).as_str()); out.push_str("</p>\n") } } else { () }
-    } else { if(e.kind.as_str() == "use") {
+    } else if(e.kind.as_str() == "use") {
         if(md) { out.push_str("<a id=\""); out.push_str(e.anchor.as_str()); out.push_str("\"></a>\n\n") }
         else { out.push_str("<div id=\""); out.push_str(e.anchor.as_str()); out.push_str("\">\n") };
         out.push_str(sig(d, e.file, e.node, md).as_str());
@@ -411,7 +416,7 @@ fn entry_block(d: &Docs, here: usize, e: &Entry, md: Bool) -> String {
             };
             if(md) { out.push_str("\n") } else { out.push_str("</ul>\n") }
         } else { () }
-    } };
+    };
     if(md) { () } else { out.push_str("</div>\n") };
     out
 }

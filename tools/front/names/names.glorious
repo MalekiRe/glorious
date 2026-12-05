@@ -91,7 +91,7 @@ fn declared_twice(p: &mut Program) {
     while({ k < p.decls.len() }) {
         let kind = p.decls[k].kind;
         let file = p.decls[k].file;
-        let what = if(kind == K_FN) { 1 } else { if(kind == K_TYPE) { if(alias(p, k)) { 2 } else { 3 } } else { if(kind == K_TRAIT) { 4 } else { 0 } } };
+        let what = if(kind == K_FN) { 1 } else if(kind == K_TYPE) { if(alias(p, k)) { 2 } else { 3 } } else if(kind == K_TRAIT) { 4 } else { 0 };
         if(what != 0 and { file != NO }) {
             let key = clone(dglobal(p, k)) + "#" + what.to_string().as_str();
             match(HashMap::get(&seen, &key)) {
@@ -100,9 +100,9 @@ fn declared_twice(p: &mut Program) {
                     let (s, e) = (p.decls[k].start, p.decls[k].end);
                     let at = no_at(file);
                     if(what == 1) { error(p, &at, s, e, String::from("function `") + g.as_str() + "` is declared twice", P_ELAB) }
-                    else { if(what == 2) { error(p, &at, s, e, String::from("type alias `") + g.as_str() + "` is declared twice", P_ALIAS) }
-                    else { if(what == 3) { error(p, &at, s, e, String::from("type `") + g.as_str() + "` is declared twice", P_CHECK) }
-                    else { error(p, &at, s, e, String::from("trait `") + g.as_str() + "` is declared twice", P_CHECK) } } },
+                    else if(what == 2) { error(p, &at, s, e, String::from("type alias `") + g.as_str() + "` is declared twice", P_ALIAS) }
+                    else if(what == 3) { error(p, &at, s, e, String::from("type `") + g.as_str() + "` is declared twice", P_CHECK) }
+                    else { error(p, &at, s, e, String::from("trait `") + g.as_str() + "` is declared twice", P_CHECK) },
                 None => HashMap::insert(&mut seen, key, k); ()
             }
         } else { () };
@@ -193,7 +193,7 @@ fn checked_errors(p: &Program) -> Vec<usize> {
         let e = &p.errors[k];
         if(e.phase == P_CHECK) {
             any = true;
-            if(e.body == NO) { Vec::push(&mut out, k) } else { if(first[e.body] == NO) { first[e.body] = k } else { () } }
+            if(e.body == NO) { Vec::push(&mut out, k) } else if(first[e.body] == NO) { first[e.body] = k } else { () }
         } else { () };
         k = k + 1
     };

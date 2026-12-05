@@ -35,8 +35,8 @@ pub const S_MODULE: i64 = 4;
 pub const S_NONE: i64 = 5;
 
 pub fn space_of(k: i64) -> i64 {
-    if(k == K_TYPE) { S_TYPE } else { if(k == K_EFFECT) { S_EFFECT } else { if(k == K_TRAIT) { S_TRAIT }
-    else { if(k == K_MODULE) { S_MODULE } else { if(k == K_FIELD or { k == K_BLOCK_FN }) { S_NONE } else { S_VALUE } } } } }
+    if(k == K_TYPE) { S_TYPE } else if(k == K_EFFECT) { S_EFFECT } else if(k == K_TRAIT) { S_TRAIT }
+    else if(k == K_MODULE) { S_MODULE } else if(k == K_FIELD or { k == K_BLOCK_FN }) { S_NONE } else { S_VALUE }
 }
 
 // Who can name a declaration: its module; that and the module it is
@@ -237,8 +237,8 @@ pub fn key_of(path: &Vec<String>) -> String {
 // How a module is written in what the compiler says.
 pub fn show_path(path: &Vec<String>) -> String {
     if(path.len() == 0) { String::from("the first module") }
-    else { if(path.len() == 1 and { path[0].as_str() == "%prelude" }) { String::from("the prelude") }
-    else { String::from("module `") + key_of(path).as_str() + "`" } }
+    else if(path.len() == 1 and { path[0].as_str() == "%prelude" }) { String::from("the prelude") }
+    else { String::from("module `") + key_of(path).as_str() + "`" }
 }
 
 pub fn same_path(a: &Vec<String>, b: &Vec<String>) -> Bool {
@@ -307,7 +307,7 @@ pub fn refers_at(p: &Program, file: usize, at: usize) -> Option<Target> {
     if(lo == 0) { None } else {
         let r = p.refs[lo - 1];
         if(r.file == file and { r.start <= at } and { at < r.end }) {
-            if(r.what == W_DECL) { Some(Declared(r.index)) } else { if(r.what == W_LOCAL) { Some(Binding(r.index)) } else { None } }
+            if(r.what == W_DECL) { Some(Declared(r.index)) } else if(r.what == W_LOCAL) { Some(Binding(r.index)) } else { None }
         } else { None }
     }
 }

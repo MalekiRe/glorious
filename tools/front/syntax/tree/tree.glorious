@@ -31,7 +31,7 @@ pub enum Kind {
     Attr,
     // `pub`, `pub(crate)`, `pub(super)`.
     Visibility,
-    // A function, `fn name<..>(params) -> R where .. { body }`; in a block too.
+    // A function, `fn name<..>(params) -> R where .. { body }`; in a block too; `extern "C" fn ..`, one C can call.
     Fn,
     // A struct: `struct Name<..> where .. fields;`.
     Struct,
@@ -77,7 +77,7 @@ pub enum Kind {
     Let,
     // `coerce name;`.
     Coerce,
-    // `infixl 6 +`, `prefix 9 - = negate;`.
+    // `infixl 6 +`, `prefix 9 - = negate;`, `infix 4 == ref eq;`.
     Fixity,
     // `extern "C" { fns }`.
     Extern,
@@ -131,7 +131,8 @@ pub enum Kind {
     PtrType,
     // `<T as Trait<..>>::Name<..>`.
     QualifiedType,
-    // A lifetime where a type is written, `'a`.
+    // A lifetime as a type's argument, `Ref<'a, T>` (where a type is
+    // written, it is an error: a lifetime is not a type).
     LifetimeType,
     // A whole number where a type is written.
     NumberType,
@@ -205,6 +206,9 @@ pub enum Kind {
     LabelScope,
     // `<T as Trait>::name`, called or not.
     QualifiedExpr,
+    // `Type<A>::name`, `Type<A>::name<B>`: a function or a constructor of
+    // a type at its arguments; called, the callee of a `CallExpr`.
+    TypePathExpr,
     // `Name { a: x, b }`.
     RecordExpr,
     // One field of a record built or matched, `a: x` or `a`.
@@ -332,20 +336,21 @@ pub fn kind_code(k: Kind) -> i64 {
         LabelExpr => 88,
         LabelScope => 89,
         QualifiedExpr => 90,
-        RecordExpr => 91,
-        RecordField => 92,
-        SpreadExpr => 93,
-        WildPat => 94,
-        NamePat => 95,
-        CtorPat => 96,
-        RecordPat => 97,
-        TuplePat => 98,
-        ArrayPat => 99,
-        RestPat => 100,
-        LitPat => 101,
-        RefPat => 102,
-        LetPat => 103,
-        MutPat => 104
+        TypePathExpr => 91,
+        RecordExpr => 92,
+        RecordField => 93,
+        SpreadExpr => 94,
+        WildPat => 95,
+        NamePat => 96,
+        CtorPat => 97,
+        RecordPat => 98,
+        TuplePat => 99,
+        ArrayPat => 100,
+        RestPat => 101,
+        LitPat => 102,
+        RefPat => 103,
+        LetPat => 104,
+        MutPat => 105
     }
 }
 // The kind's name, as written above.
@@ -442,6 +447,7 @@ pub fn kind_name(k: Kind) -> &'static str {
         LabelExpr => "LabelExpr",
         LabelScope => "LabelScope",
         QualifiedExpr => "QualifiedExpr",
+        TypePathExpr => "TypePathExpr",
         RecordExpr => "RecordExpr",
         RecordField => "RecordField",
         SpreadExpr => "SpreadExpr",
@@ -568,7 +574,7 @@ impl Tree {
     pub fn span(t: &Tree, n: usize) -> (usize, usize) {
         let node = t.nodes[n];
         if(node.start < node.end) { (t.tokens[node.start].start, t.tokens[node.end - 1].end) }
-        else { if(node.start < t.tokens.len()) { (t.tokens[node.start].start, t.tokens[node.start].start) } else { (t.text.len(), t.text.len()) } }
+        else if(node.start < t.tokens.len()) { (t.tokens[node.start].start, t.tokens[node.start].start) } else { (t.text.len(), t.text.len()) }
     }
     pub fn text_of<'a>(t: &'a Tree, n: usize) -> &'a str {
         let (a, b) = Tree::span(t, n);
@@ -625,18 +631,18 @@ impl Tree {
         let k = Tree::kind(t, n);
         // (The token after the keyword, or the first.)
         let skip = if(k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::ExternFn }) { Tree::after_word(t, &own, "fn") }
-            else { if(k == Kind::Struct) { Tree::after_word(t, &own, "struct") }
-            else { if(k == Kind::Enum) { Tree::after_word(t, &own, "enum") }
-            else { if(k == Kind::Trait) { Tree::after_word(t, &own, "trait") }
-            else { if(k == Kind::Effect) { Tree::after_word(t, &own, "effect") }
-            else { if(k == Kind::TypeAlias or { k == Kind::TraitType } or { k == Kind::ImplType }) { Tree::after_word(t, &own, "type") }
-            else { if(k == Kind::Const or { k == Kind::TraitConst } or { k == Kind::ImplConst }) { Tree::after_word(t, &own, "const") }
-            else { if(k == Kind::Let) { Tree::after_word(t, &own, "let") }
-            else { if(k == Kind::Mod) { Tree::after_word(t, &own, "mod") }
-            else { if(k == Kind::Coerce) { Tree::after_word(t, &own, "coerce") }
-            else { if(k == Kind::Fixity) { 2 }
-            else { if(k == Kind::GenericParam) { if(own.len() > 0 and { Tree::token_text(t, own[0]) == "const" }) { 1 } else { 0 } }
-            else { 0 } } } } } } } } } } } };
+            else if(k == Kind::Struct) { Tree::after_word(t, &own, "struct") }
+            else if(k == Kind::Enum) { Tree::after_word(t, &own, "enum") }
+            else if(k == Kind::Trait) { Tree::after_word(t, &own, "trait") }
+            else if(k == Kind::Effect) { Tree::after_word(t, &own, "effect") }
+            else if(k == Kind::TypeAlias or { k == Kind::TraitType } or { k == Kind::ImplType }) { Tree::after_word(t, &own, "type") }
+            else if(k == Kind::Const or { k == Kind::TraitConst } or { k == Kind::ImplConst }) { Tree::after_word(t, &own, "const") }
+            else if(k == Kind::Let) { Tree::after_word(t, &own, "let") }
+            else if(k == Kind::Mod) { Tree::after_word(t, &own, "mod") }
+            else if(k == Kind::Coerce) { Tree::after_word(t, &own, "coerce") }
+            else if(k == Kind::Fixity) { 2 }
+            else if(k == Kind::GenericParam) { if(own.len() > 0 and { Tree::token_text(t, own[0]) == "const" }) { 1 } else { 0 } }
+            else { 0 };
         if(skip < own.len()) { Some(own[skip]) } else { None }
     }
     fn after_word(t: &Tree, own: &Vec<usize>, w: &str) -> usize {
@@ -711,7 +717,7 @@ pub fn line_col(text: &str, at: usize) -> (usize, usize) {
     let to = if(at > src.len()) { src.len() } else { at };
     while({ i < to }) {
         let b = int(src[i]);
-        if(b == 10) { line = line + 1; col = 1 } else { if(b < 128 or { b >= 192 }) { col = col + 1 } else { () } };
+        if(b == 10) { line = line + 1; col = 1 } else if(b < 128 or { b >= 192 }) { col = col + 1 } else { () };
         i = i + 1
     };
     (line, col)

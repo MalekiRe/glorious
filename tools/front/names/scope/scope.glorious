@@ -55,7 +55,7 @@ pub fn unit_of(p: &Program, path: &Vec<String>) -> Option<usize> {
 // first module declares too (`taken`), `prelude::name`.
 fn mangle(path: &Vec<String>, name: &str, taken: &Vec<String>) -> String {
     if(path.len() == 0) { String::from(name) }
-    else { if(is_prelude_path(path)) {
+    else if(is_prelude_path(path)) {
         let mut t = false;
         let mut k = 0;
         while({ k < taken.len() }) { if(taken[k].as_str() == name) { t = true } else { () }; k = k + 1 };
@@ -66,7 +66,7 @@ fn mangle(path: &Vec<String>, name: &str, taken: &Vec<String>) -> String {
             while({ j < path.len() }) { Vec::push(&mut rest, clone(&path[j])); j = j + 1 };
             String::from("prelude::") + key_of(&rest).as_str() + "::" + name
         }
-    } else { key_of(path) + "::" + name } }
+    } else { key_of(path) + "::" + name }
 }
 
 fn path_plus(path: &Vec<String>, name: &str) -> Vec<String> { let mut out = copy_path(path); Vec::push(&mut out, String::from(name)); out }
@@ -305,8 +305,8 @@ fn declare_in(p: &mut Program, m: usize, taken: &Vec<String>, names_only: Bool, 
             let vs = Tree::children_of(t, n, Kind::Variant);
             let mut j = 0;
             while({ j < vs.len() }) { Vec::push(&mut ctor_names, String::from(Tree::name_text(t, vs[j]))); j = j + 1 }
-        } else { if(k == Kind::Struct) { Vec::push(&mut ctor_names, String::from(Tree::name_text(t, n))) }
-        else { if(k == Kind::Trait) {
+        } else if(k == Kind::Struct) { Vec::push(&mut ctor_names, String::from(Tree::name_text(t, n))) }
+        else if(k == Kind::Trait) {
             let fs = Tree::children(t, n);
             let mut j = 0;
             while({ j < fs.len() }) {
@@ -314,7 +314,7 @@ fn declare_in(p: &mut Program, m: usize, taken: &Vec<String>, names_only: Bool, 
                 if(fk == Kind::TraitFn or { fk == Kind::TraitConst }) { Vec::push(&mut method_names, String::from(Tree::name_text(t, fs[j]))) } else { () };
                 j = j + 1
             }
-        } else { () } } };
+        } else { () };
         i = i + 1
     };
     let first_decl = p.decls.len();
@@ -326,14 +326,14 @@ fn declare_in(p: &mut Program, m: usize, taken: &Vec<String>, names_only: Bool, 
         let k = Tree::kind(ftree(p, f), n);
         let vis = if(everyone) { V_PUB } else { vis_of(ftree(p, f), n) };
         if(k == Kind::Fn or { k == Kind::Const } or { k == Kind::Let } or { k == Kind::TypeAlias }) {
-            let kind = if(k == Kind::Fn) { K_FN } else { if(k == Kind::TypeAlias) { K_TYPE } else { K_CONST } };
+            let kind = if(k == Kind::Fn) { K_FN } else if(k == Kind::TypeAlias) { K_TYPE } else { K_CONST };
             add_named(p, m, f, n, kind, vis, &path, taken, names_only, out);
             ()
-        } else { if(k == Kind::Struct) {
+        } else if(k == Kind::Struct) {
             let ty = add_named(p, m, f, n, K_TYPE, vis, &path, taken, names_only, out);
             let c = add_named(p, m, f, n, K_CTOR, vis, &path, taken, names_only, out);
             if(c != NO) { fields_of(p, c, f, n, false); p.decls[c].owner = ty } else { () }
-        } else { if(k == Kind::Enum) {
+        } else if(k == Kind::Enum) {
             let ty = add_named(p, m, f, n, K_TYPE, vis, &path, taken, names_only, out);
             let ename = String::from(Tree::name_text(ftree(p, f), n));
             let vs = Tree::children_of(ftree(p, f), n, Kind::Variant);
@@ -350,7 +350,7 @@ fn declare_in(p: &mut Program, m: usize, taken: &Vec<String>, names_only: Bool, 
                 } else { () };
                 j = j + 1
             }
-        } else { if(k == Kind::Effect) {
+        } else if(k == Kind::Effect) {
             let e = add_named(p, m, f, n, K_EFFECT, vis, &path, taken, names_only, out);
             let ops = Tree::children_of(ftree(p, f), n, Kind::EffectOp);
             let mut j = 0;
@@ -359,7 +359,7 @@ fn declare_in(p: &mut Program, m: usize, taken: &Vec<String>, names_only: Bool, 
                 if(o != NO) { p.decls[o].owner = e } else { () };
                 j = j + 1
             }
-        } else { if(k == Kind::Trait) {
+        } else if(k == Kind::Trait) {
             let tr = add_named(p, m, f, n, K_TRAIT, vis, &path, taken, names_only, out);
             let tname = String::from(Tree::name_text(ftree(p, f), n));
             let fs = Tree::children(ftree(p, f), n);
@@ -381,11 +381,11 @@ fn declare_in(p: &mut Program, m: usize, taken: &Vec<String>, names_only: Bool, 
                 } else { () };
                 j = j + 1
             }
-        } else { if(k == Kind::Extern) {
+        } else if(k == Kind::Extern) {
             let fs = Tree::children_of(ftree(p, f), n, Kind::ExternFn);
             let mut j = 0;
             while({ j < fs.len() }) { add_named(p, m, f, fs[j], K_FN, vis, &path, taken, names_only, out); j = j + 1 }
-        } else { if(k == Kind::Impl) {
+        } else if(k == Kind::Impl) {
             // `impl Type { .. }`: the type's own, `Type::f`, functions and
             // values of this module.
             let inherent = is_inherent(ftree(p, f), n);
@@ -404,7 +404,7 @@ fn declare_in(p: &mut Program, m: usize, taken: &Vec<String>, names_only: Bool, 
                     j = j + 1
                 }
             } else { () }
-        } else { () } } } } } } };
+        } else { () };
         i = i + 1
     };
     if(not(names_only)) {
@@ -784,7 +784,7 @@ fn use_tree(t: &Tree, u: usize, before: Vec<Seg>, out: &mut Vec<Import>) {
             let kids = Tree::children_of(t, u, Kind::UseTree);
             let mut j = 0;
             while({ j < kids.len() }) { use_tree(t, kids[j], copy_segs(&before), out); j = j + 1 }
-        } else { if(first == "*") {
+        } else if(first == "*") {
             Vec::push(out, Import { segs: before, rename: Vec::new(), glob: true, node: u })
         } else {
             let seg = Seg { text: String::from(first), start: t.tokens[own[0]].start, end: t.tokens[own[0]].end };
@@ -800,7 +800,7 @@ fn use_tree(t: &Tree, u: usize, before: Vec<Seg>, out: &mut Vec<Import>) {
                     } else { () };
                     Vec::push(out, Import { segs: segs, rename: rename, glob: false, node: u })
             }
-        } }
+        }
     }
 }
 
@@ -1032,12 +1032,12 @@ pub fn module_at(p: &mut Program, viewer: usize, segs: &Vec<Seg>, n: usize, buil
         let head = clone(&segs[0].text);
         let (hs, he) = (segs[0].start, segs[0].end);
         let start: Option<usize> = if(head.as_str() == "crate") { Some(p.root) }
-            else { if(head.as_str() == "self") { Some(viewer) }
-            else { if(head.as_str() == "super") {
+            else if(head.as_str() == "self") { Some(viewer) }
+            else if(head.as_str() == "super") {
                 if(p.modules[viewer].path.len() == 0) {
                     error(p, at, hs, he, String::from("`super`: the first module is written in no other"), P_RESOLVE); None
                 } else { Some(p.modules[viewer].parent) }
-            } else { if(head.as_str() == "prelude") {
+            } else if(head.as_str() == "prelude") {
                 // (The prelude by name, where the program has no module of
                 // that name.)
                 let mut one = Vec::new();
@@ -1053,7 +1053,7 @@ pub fn module_at(p: &mut Program, viewer: usize, segs: &Vec<Seg>, n: usize, buil
                     Vec::push(&mut one, clone(&head));
                     match(unit_of(p, &one)) { Some(q) => enter(p, viewer, q, at, hs, he); Some(q), None => None }
                 }
-            } } } };
+            };
         match(start) {
             None => None,
             Some(first) =>

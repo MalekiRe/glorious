@@ -58,6 +58,9 @@ struct P {
     found: Vec<Found>,
     fixes: Vec<Fix>,
     records: Vec<String>,
+    // The structs written `#[repr(C)]` (`collectRecords`): C is given them
+    // by value.
+    reprs: Vec<String>,
     // Whether `Self` is a constructor with named fields here, in the
     // functions of an implementation for one.
     self_record: Bool,
@@ -76,8 +79,29 @@ struct P {
     // The bounds read, in order.
     blog: Vec<BoundRec>,
     // Before reading: what is found then comes before what reading finds.
-    prepass: Bool
+    prepass: Bool,
+    // The texts read as patterns so far (`textClauses` asks of a clause's),
+    // and whether the last array pattern read has a `..`.
+    texts: usize,
+    array_rest: Bool,
+    // Of the function read next, where its signature is wanted (an `extern
+    // "C" fn`'s, `want_sig`), its signature (`fn_sig`); the bodies of `extern
+    // "C" fn`s read so far.
+    want_sig: Bool,
+    fn_sig: FnSig,
+    extern_fns: usize,
+    // The last struct read: whether it has type parameters, and its
+    // fields, each its name (or place) and its type's tokens (in `sig`).
+    strukt: StructSig
 }
+
+// A function's signature as far as an `extern "C" fn` asks: whether it is
+// generic, its parameters' types and its result's, as places in `sig`
+// (`from == to` where none is written).
+struct FnSig { generic: Bool, params: Vec<(usize, usize)>, result: (usize, usize) }
+fn no_sig() -> FnSig { FnSig { generic: false, params: Vec::new(), result: (0, 0) } }
+struct StructSig { generic: Bool, fields: Vec<(String, usize, usize)> }
+fn no_struct() -> StructSig { StructSig { generic: false, fields: Vec::new() } }
 
 // A bound read: of what (`%projected` of `I::Item`), which (`B_FN`,
 // `B_RUNSIN`, `B_USE`, `B_KNOWN` of `const N: T`, `B_OTHER`), whether
@@ -106,7 +130,9 @@ const S_FIELD: i64 = 4;
 const S_INT: i64 = 5;
 // A whole number below 0.
 const S_NEG: i64 = 6;
-// A callable that takes nothing: a block, `fn() { .. }`.
+// A block of statements, `{ .. }`, which is run where it is where no
+// callable can be wanted (`runHere`); not `{ => .. }` or `fn() { .. }`,
+// which are callables wherever they are.
 const S_BLOCK: i64 = 7;
 
 // ---------------------------------------------------------------- tokens
@@ -117,7 +143,7 @@ fn ident_char(b: i64) -> Bool { (b >= 97 and { b <= 122 }) or { b >= 65 and { b 
 fn number_digits_end(src: &[u8], start: usize, end: usize) -> usize {
     let hex = end > start + 1 and { int(src[start]) == 48 } and { int(src[start + 1]) == 120 };
     let based = end > start + 1 and { int(src[start]) == 48 } and { int(src[start + 1]) == 120 or { int(src[start + 1]) == 98 } or { int(src[start + 1]) == 111 } };
-    let base = if(not(based)) { 10 } else { if(hex) { 16 } else { if(int(src[start + 1]) == 98) { 2 } else { 8 } } };
+    let base = if(not(based)) { 10 } else if(hex) { 16 } else if(int(src[start + 1]) == 98) { 2 } else { 8 };
     let mut i = if(based) { start + 2 } else { start };
     let mut count = 0;
     let mut going = true;
@@ -126,7 +152,7 @@ fn number_digits_end(src: &[u8], start: usize, end: usize) -> usize {
         // (`_` only between digits.)
         if(b == 95) {
             if(count > 0 and { i + 1 < end } and { digit_value(int(src[i + 1])) < base }) { i = i + 1 } else { going = false }
-        } else { if(digit_value(b) < base) { i = i + 1; count = count + 1 } else { going = false } }
+        } else if(digit_value(b) < base) { i = i + 1; count = count + 1 } else { going = false }
     };
     i
 }
@@ -177,12 +203,12 @@ fn to_here(p: &P, from: usize) -> String { sig_span_text(p, from, p.at) }
 // missing, is right after the token before it.
 fn finish(p: &mut P, m: Mark, kind: Kind) {
     let read = p.at > m.at;
-    let z = if(read) { p.sig[m.at] } else { if(p.at > 0) { p.sig[p.at - 1] + 1 } else { 0 } };
+    let z = if(read) { p.sig[m.at] } else if(p.at > 0) { p.sig[p.at - 1] + 1 } else { 0 };
     let inner = p.raw.len() > m.node;
     let first = if(inner) { p.raw[m.node].start } else { z };
     let last = if(inner) { p.raw[p.raw.len() - 1].end } else { z };
     let s = if(first < z) { first } else { z };
-    let e = if(read) { p.sig[p.at - 1] + 1 } else { if(last > z) { last } else { z } };
+    let e = if(read) { p.sig[p.at - 1] + 1 } else if(last > z) { last } else { z };
     Vec::push(&mut p.raw, Raw { kind: kind, start: s, end: e, first: m.node })
 }
 // A node of one token, the next.
@@ -194,11 +220,11 @@ fn leaf(p: &mut P, kind: Kind) { let m = start(p); bump(p); finish(p, m, kind) }
 fn describe(p: &P) -> String {
     let c = cl(p, 0);
     if(c == EOF) { String::from("end of input") }
-    else { if(c == FLOAT) { String::from("a number") }
-    else { if(c == CHAR) { String::from("a character") }
-    else { if(c == TEXT) { String::from("a text") }
-    else { if(c == BYTES) { String::from("bytes") }
-    else { String::from("`") + tx(p, 0) + "`" } } } } }
+    else if(c == FLOAT) { String::from("a number") }
+    else if(c == CHAR) { String::from("a character") }
+    else if(c == TEXT) { String::from("a text") }
+    else if(c == BYTES) { String::from("bytes") }
+    else { String::from("`") + tx(p, 0) + "`" }
 }
 
 fn note(p: &mut P, start: usize, end: usize, message: String) {
@@ -274,7 +300,7 @@ fn skip_to_item(p: &mut P) {
     let mut depth = 0;
     while({ not(at_eof(p)) and { not(depth == 0 and { item_at_line_start(p) or { is_p(p, 0, "}") } }) } }) {
         let (opens, closes, _) = bracket_at(p);
-        if(opens) { depth = depth + 1 } else { if(closes and { depth > 0 }) { depth = depth - 1 } else { () } };
+        if(opens) { depth = depth + 1 } else if(closes and { depth > 0 }) { depth = depth - 1 } else { () };
         bump(p)
     };
     finish(p, m, Kind::Error)
@@ -306,7 +332,7 @@ fn restore(p: &mut P, s: Save) {
 const U128_MAX: u128 = 340282366920938463463374607431768211455u128;
 
 fn digit_value(b: i64) -> i64 {
-    if(b >= 48 and { b <= 57 }) { b - 48 } else { if(b >= 97 and { b <= 102 }) { b - 87 } else { if(b >= 65 and { b <= 70 }) { b - 55 } else { 99 } } }
+    if(b >= 48 and { b <= 57 }) { b - 48 } else if(b >= 97 and { b <= 102 }) { b - 87 } else if(b >= 65 and { b <= 70 }) { b - 55 } else { 99 }
 }
 
 // A whole number token's value, if below 2^128, and its type as written
@@ -318,7 +344,7 @@ fn whole_value(p: &P, k: usize) -> (Option<u128>, &str) {
         let end = number_digits_end(src, t.start, t.end);
         let second = if(t.end > t.start + 1) { int(src[t.start + 1]) } else { 0 };
         let based = int(src[t.start]) == 48 and { second == 120 or { second == 98 } or { second == 111 } };
-        let base = if(not(based)) { 10 } else { if(second == 120) { 16 } else { if(second == 98) { 2 } else { 8 } } };
+        let base = if(not(based)) { 10 } else if(second == 120) { 16 } else if(second == 98) { 2 } else { 8 };
         let mut i = if(based) { t.start + 2 } else { t.start };
         let mut v: u128 = 0u128;
         let mut big = false;
@@ -343,8 +369,8 @@ fn byte_code(src: &[u8], i: usize) -> i64 {
     let c = int(src[i]);
     if(c != 92) { c } else {
         let e = int(src[i + 1]);
-        if(e == 110) { 10 } else { if(e == 114) { 13 } else { if(e == 116) { 9 } else { if(e == 48) { 0 }
-        else { if(e == 120) { digit_value(int(src[i + 2])) * 16 + digit_value(int(src[i + 3])) } else { e } } } } }
+        if(e == 110) { 10 } else if(e == 114) { 13 } else if(e == 116) { 9 } else if(e == 48) { 0 }
+        else if(e == 120) { digit_value(int(src[i + 2])) * 16 + digit_value(int(src[i + 3])) } else { e }
     }
 }
 
@@ -358,7 +384,7 @@ fn fits(v: Option<u128>, neg: Bool, bits: i64, signed: Bool) -> Bool {
                 let limit = shl_u128(bits - 1);
                 if(neg) { v <= limit } else { v < limit }
             } else {
-                if(neg) { v == 0u128 } else { if(bits == 128) { true } else { v < shl_u128(bits) } }
+                if(neg) { v == 0u128 } else if(bits == 128) { true } else { v < shl_u128(bits) }
             }
     }
 }
@@ -366,17 +392,19 @@ fn shl_u128(n: i64) -> u128 { let mut v = 1u128; let mut k = 0; while({ k < n })
 
 // The width and sign of a type of whole numbers, by its name.
 fn whole_type(s: &str) -> Option<(i64, Bool)> {
-    if(s == "i8") { Some((8, true)) } else { if(s == "i16") { Some((16, true)) } else { if(s == "i32") { Some((32, true)) }
-    else { if(s == "i64" or { s == "isize" }) { Some((64, true)) } else { if(s == "i128") { Some((128, true)) }
-    else { if(s == "u8") { Some((8, false)) } else { if(s == "u16") { Some((16, false)) } else { if(s == "u32") { Some((32, false)) }
-    else { if(s == "u64" or { s == "usize" }) { Some((64, false)) } else { if(s == "u128") { Some((128, false)) } else { None } } } } } } } } } }
+    if(s == "i8") { Some((8, true)) } else if(s == "i16") { Some((16, true)) } else if(s == "i32") { Some((32, true)) }
+    else if(s == "i64" or { s == "isize" }) { Some((64, true)) } else if(s == "i128") { Some((128, true)) }
+    else if(s == "u8") { Some((8, false)) } else if(s == "u16") { Some((16, false)) } else if(s == "u32") { Some((32, false)) }
+    else if(s == "u64" or { s == "usize" }) { Some((64, false)) } else if(s == "u128") { Some((128, false)) } else { None }
 }
 
-// A plain whole number, with its sign: it has to fit in 64 bits (checked of
-// the token `k` past the next).
+// A plain whole number, with its sign: it has to fit in the widest type of
+// whole numbers there is, `i128` or `u128` (checked of the token `k` past
+// the next); whether it fits its type is the checker's to say.
 fn check_plain(p: &mut P, k: usize, neg: Bool) {
-    if(fits(whole_number(p, k), neg, 64, true)) { () } else {
-        let msg = String::from("`") + (if(neg) { "-" } else { "" }) + tx(p, k) + "` does not fit in 64 bits";
+    let v = whole_number(p, k);
+    if(fits(v, neg, 128, true) or { fits(v, neg, 128, false) }) { () } else {
+        let msg = String::from("`") + (if(neg) { "-" } else { "" }) + tx(p, k) + "` does not fit in 128 bits";
         fail_string(p, msg)
     }
 }
@@ -416,7 +444,7 @@ fn float_wrong(p: &P) -> Option<String> {
             if(digits.len() > 0 or { c != 48 }) { digits.push(char_of(c)) } else { () };
             if(after_point) { exp = exp - 1 } else { () };
             i = i + 1
-        } else { if(c == 95) { i = i + 1 } else { if(c == 46) { after_point = true; i = i + 1 } else { going = false } } }
+        } else if(c == 95) { i = i + 1 } else if(c == 46) { after_point = true; i = i + 1 } else { going = false }
     };
     // (Where `digits` has no digit but zeros it was cut; the count of digits
     // after the point is what `exp` has.)
@@ -454,7 +482,7 @@ fn at_least(digits: &str, exp: i64, limit: &str) -> Bool {
         while({ out == 0 and { k < l.len() } }) {
             let a = if(k < d.len()) { int(d[k]) } else { 48 };
             let b = int(l[k]);
-            if(a > b) { out = 1 } else { if(a < b) { out = 2 } else { () } };
+            if(a > b) { out = 1 } else if(a < b) { out = 2 } else { () };
             k = k + 1
         };
         // (Equal digits, and any after them: at least.)
@@ -467,10 +495,10 @@ fn at_least(digits: &str, exp: i64, limit: &str) -> Bool {
 fn check_scalar(p: &mut P, neg: Bool) {
     let c = cl(p, 0);
     if(c == TYPED) { check_typed(p, neg) }
-    else { if(c == FLOAT) { check_float(p) }
-    else { if(c == CHAR and { neg }) { fail(p, "a character has no sign") }
-    else { if(c == TEXT and { neg }) { fail(p, "a text has no sign") }
-    else { if(c == BYTES and { neg }) { fail(p, "bytes have no sign") } else { () } } } } }
+    else if(c == FLOAT) { check_float(p) }
+    else if(c == CHAR and { neg }) { fail(p, "a character has no sign") }
+    else if(c == TEXT and { neg }) { fail(p, "a text has no sign") }
+    else if(c == BYTES and { neg }) { fail(p, "bytes have no sign") } else { () }
 }
 
 // ---------------------------------------------------------------- before reading
@@ -482,13 +510,13 @@ fn lex_checks(p: &mut P) {
     while({ i < p.toks.len() }) {
         let t = p.toks[i];
         if(t.kind == TokenKind::Bad) { note(p, t.start, t.end, String::from(t.why)) }
-        else { if(t.kind == TokenKind::Bytes or { t.kind == TokenKind::Byte } or { t.kind == TokenKind::Text } or { t.kind == TokenKind::Char }) {
+        else if(t.kind == TokenKind::Bytes or { t.kind == TokenKind::Byte } or { t.kind == TokenKind::Text } or { t.kind == TokenKind::Char }) {
             let byte = t.kind == TokenKind::Bytes or { t.kind == TokenKind::Byte };
             match(escapes_wrong(p.text.as_bytes(), t.start, t.end, byte)) {
                 Some(why) => note(p, t.start, t.end, String::from(why)),
                 None => ()
             }
-        } else { () } };
+        } else { () };
         i = i + 1
     }
 }
@@ -499,7 +527,7 @@ fn escapes_wrong(src: &[u8], start: usize, end: usize, byte: Bool) -> Option<&'s
     while({ out.is_none() and { i < end } }) {
         let c = int(src[i]);
         if(c >= 128 and { byte }) { out = Some("a byte is a character below 128, or `\\xNN`") }
-        else { if(c == 92 and { i + 1 < end } and { int(src[i + 1]) == 117 }) {
+        else if(c == 92 and { i + 1 < end } and { int(src[i + 1]) == 117 }) {
             // `\u{..}`: digits in base 16.
             let mut j = i + 3;
             let mut v = 0;
@@ -508,9 +536,9 @@ fn escapes_wrong(src: &[u8], start: usize, end: usize, byte: Bool) -> Option<&'s
                 j = j + 1
             };
             if(v > 1114111 or { v >= 55296 and { v <= 57343 } }) { out = Some("`\\u{..}` is not the code of a character") }
-            else { if(byte and { v > 255 }) { out = Some("a byte is a character below 128, or `\\xNN`") } else { () } };
+            else if(byte and { v > 255 }) { out = Some("a byte is a character below 128, or `\\xNN`") } else { () };
             i = j
-        } else { if(c == 92) { i = i + 2 } else { i = i + 1 } } }
+        } else if(c == 92) { i = i + 2 } else { i = i + 1 }
     };
     out
 }
@@ -534,7 +562,7 @@ fn collect_fixities(p: &mut P) {
                     fail_plain(p, msg);
                     stop = true
                 } else {
-                    let assoc = if(is_w(p, 0, "prefix")) { PREFIX } else { if(is_w(p, 0, "infixl")) { LEFT } else { if(is_w(p, 0, "infixr")) { RIGHT } else { NON } } };
+                    let assoc = if(is_w(p, 0, "prefix")) { PREFIX } else if(is_w(p, 0, "infixl")) { LEFT } else if(is_w(p, 0, "infixr")) { RIGHT } else { NON };
                     let name = String::from(tx(p, 2));
                     Vec::push(&mut p.fixes, Fix { name: name, prec: prec, assoc: assoc })
                 }
@@ -572,14 +600,14 @@ fn prefix_of(p: &P, k: usize) -> Option<i64> {
             let f = &p.fixes[j];
             if(f.assoc == PREFIX and { f.name.as_str() == s }) { out = Some(f.prec) } else { () }
         };
-        if(out.is_some()) { out } else { if(s == "-") { Some(9) } else { if(s == "not") { Some(8) } else { None } } }
+        if(out.is_some()) { out } else if(s == "-") { Some(9) } else if(s == "not") { Some(8) } else { None }
     }
 }
 // The prelude's (`library/prelude/core.glorious`, `operators.glorious`).
 fn prelude_infix(s: &str) -> Option<(i64, i64)> {
-    if(s == "else") { Some((1, RIGHT)) } else { if(s == "or") { Some((2, LEFT)) } else { if(s == "and") { Some((3, LEFT)) }
-    else { if(s == "==" or { s == "!=" } or { s == "<" } or { s == ">" } or { s == "<=" } or { s == ">=" }) { Some((4, NON)) }
-    else { if(s == "+" or { s == "-" }) { Some((6, LEFT)) } else { if(s == "*" or { s == "/" } or { s == "%" }) { Some((7, LEFT)) } else { None } } } } } }
+    if(s == "else") { Some((1, RIGHT)) } else if(s == "or") { Some((2, LEFT)) } else if(s == "and") { Some((3, LEFT)) }
+    else if(s == "==" or { s == "!=" } or { s == "<" } or { s == ">" } or { s == "<=" } or { s == ">=" }) { Some((4, NON)) }
+    else if(s == "+" or { s == "-" }) { Some((6, LEFT)) } else if(s == "*" or { s == "/" } or { s == "%" }) { Some((7, LEFT)) } else { None }
 }
 
 // The constructors the file declares with named fields (`collectRecords`):
@@ -595,7 +623,7 @@ fn past_generics(p: &P, i: usize) -> usize {
         let mut j = i + 1;
         let mut depth = 1;
         while({ j < n and { depth != 0 } }) {
-            if(sig_is_o(p, j, "<")) { depth = depth + 1 } else { if(sig_is_o(p, j, ">")) { depth = depth - 1 } else { () } };
+            if(sig_is_o(p, j, "<")) { depth = depth + 1 } else if(sig_is_o(p, j, ">")) { depth = depth - 1 } else { () };
             j = j + 1
         };
         j
@@ -608,7 +636,7 @@ fn past_where(p: &P, i: usize) -> usize {
         let mut depth = 0;
         let mut going = true;
         while({ going and { j < n } }) {
-            if(sig_is_o(p, j, "<")) { depth = depth + 1 } else { if(sig_is_o(p, j, ">")) { depth = depth - 1 } else { () } };
+            if(sig_is_o(p, j, "<")) { depth = depth + 1 } else if(sig_is_o(p, j, ">")) { depth = depth - 1 } else { () };
             if(depth == 0 and { sig_is_p(p, j, "{") or { sig_is_p(p, j, ";") } }) { going = false } else { j = j + 1 }
         };
         j
@@ -616,7 +644,26 @@ fn past_where(p: &P, i: usize) -> usize {
 }
 fn collect_records(p: &mut P) {
     let names = records_of(p);
-    p.records = names
+    p.records = names;
+    let reprs = reprs_of(p);
+    p.reprs = reprs
+}
+// The structs with `#[repr(C)]` right before them, `pub` between.
+fn reprs_of(p: &P) -> Vec<String> {
+    let mut out = Vec::new();
+    let n = p.sig.len();
+    let mut i = 0;
+    while({ i + 1 < n }) {
+        if(p.cls[i + 1] == IDENT and { sig_is_w(p, i, "struct") }) {
+            let k = if(i >= 1 and { sig_is_w(p, i - 1, "pub") }) { i - 1 } else { i };
+            if(k >= 7 and { sig_is_p(p, k - 7, "#") } and { sig_is_p(p, k - 6, "[") } and { sig_is_w(p, k - 5, "repr") }
+                and { sig_is_p(p, k - 4, "(") } and { sig_is_w(p, k - 3, "C") } and { sig_is_p(p, k - 2, ")") } and { sig_is_p(p, k - 1, "]") }) {
+                Vec::push(&mut out, String::from(sig_text(p, i + 1)))
+            } else { () }
+        } else { () };
+        i = i + 1
+    };
+    out
 }
 fn records_of(p: &P) -> Vec<String> {
     let mut out = Vec::new();
@@ -625,7 +672,7 @@ fn records_of(p: &P) -> Vec<String> {
     while({ i < n }) {
         if(i + 1 < n and { p.cls[i + 1] == IDENT } and { sig_is_w(p, i, "struct") }) {
             if(sig_is_p(p, past_where(p, past_generics(p, i + 2)), "{")) { Vec::push(&mut out, String::from(sig_text(p, i + 1))) } else { () }
-        } else { if(i + 1 < n and { p.cls[i + 1] == IDENT } and { sig_is_w(p, i, "enum") }) {
+        } else if(i + 1 < n and { p.cls[i + 1] == IDENT } and { sig_is_w(p, i, "enum") }) {
             let mut j = past_where(p, past_generics(p, i + 2));
             if(sig_is_p(p, j, "{")) {
                 let mut depth = 0;
@@ -633,13 +680,13 @@ fn records_of(p: &P) -> Vec<String> {
                 let mut going = true;
                 while({ going and { j < n + 1 } }) {
                     if(sig_is_p(p, j, "}")) { if(depth == 0) { going = false } else { depth = depth - 1 } }
-                    else { if(sig_is_p(p, j, "(") or { sig_is_p(p, j, "{") }) { depth = depth + 1 }
-                    else { if(sig_is_p(p, j, ")")) { depth = depth - 1 }
-                    else { if(j < n and { p.cls[j] == IDENT } and { depth == 0 } and { sig_is_p(p, j + 1, "{") }) { Vec::push(&mut out, String::from(sig_text(p, j))) } else { () } } } };
+                    else if(sig_is_p(p, j, "(") or { sig_is_p(p, j, "{") }) { depth = depth + 1 }
+                    else if(sig_is_p(p, j, ")")) { depth = depth - 1 }
+                    else if(j < n and { p.cls[j] == IDENT } and { depth == 0 } and { sig_is_p(p, j + 1, "{") }) { Vec::push(&mut out, String::from(sig_text(p, j))) } else { () };
                     j = j + 1
                 }
             } else { () }
-        } else { () } };
+        } else { () };
         i = i + 1
     };
     out
@@ -685,7 +732,7 @@ fn packs_refused(p: &P, written: &mut Vec<(usize, i64, usize)>) -> Option<(usize
             let mut depth = 1;
             let mut packs: Vec<String> = Vec::new();
             while({ j < n + 1 and { depth != 0 } }) {
-                if(sig_is_o(p, j, "<")) { depth = depth + 1 } else { if(sig_is_o(p, j, ">")) { depth = depth - 1 } else { () } };
+                if(sig_is_o(p, j, "<")) { depth = depth + 1 } else if(sig_is_o(p, j, ">")) { depth = depth - 1 } else { () };
                 if(depth == 1 and { sig_is_p(p, j, ".") } and { sig_is_p(p, j + 1, ".") } and { j + 2 < n } and { p.cls[j + 2] == IDENT }) {
                     Vec::push(&mut packs, String::from(sig_text(p, j + 2)))
                 } else { () };
@@ -699,9 +746,9 @@ fn packs_refused(p: &P, written: &mut Vec<(usize, i64, usize)>) -> Option<(usize
                 let mut angle = 0;
                 while({ e < n + 1 and { not(opened and { braces == 0 }) } }) {
                     if(sig_is_o(p, e, "<")) { if(not(opened)) { angle = angle + 1 } else { () } }
-                    else { if(sig_is_o(p, e, ">")) { if(not(opened)) { angle = angle - 1 } else { () } }
-                    else { if(sig_is_p(p, e, "{")) { if(opened or { angle <= 0 }) { braces = braces + 1; opened = true } else { () } }
-                    else { if(sig_is_p(p, e, "}")) { if(opened) { braces = braces - 1 } else { () } } else { () } } } };
+                    else if(sig_is_o(p, e, ">")) { if(not(opened)) { angle = angle - 1 } else { () } }
+                    else if(sig_is_p(p, e, "{")) { if(opened or { angle <= 0 }) { braces = braces + 1; opened = true } else { () } }
+                    else if(sig_is_p(p, e, "}")) { if(opened) { braces = braces - 1 } else { () } } else { () };
                     e = e + 1
                 };
                 if(cons_refused(p, i, e, j, &packs, written)) { out = Some((i, clone(&packs[0]))) } else { () };
@@ -742,7 +789,7 @@ fn cons_refused(p: &P, b: usize, e: usize, pend: usize, packs: &Vec<String>, wri
     let mut x = b;
     while({ x < e }) {
         Vec::push(&mut depth_at, braces);
-        if(bpunct(p, e, x, "{")) { braces = braces + 1 } else { if(bpunct(p, e, x, "}")) { braces = braces - 1 } else { () } };
+        if(bpunct(p, e, x, "{")) { braces = braces + 1 } else if(bpunct(p, e, x, "}")) { braces = braces - 1 } else { () };
         x = x + 1
     };
     let mut refused = false;
@@ -756,13 +803,13 @@ fn cons_refused(p: &P, b: usize, e: usize, pend: usize, packs: &Vec<String>, wri
                 let mut d = 0;
                 while({ j < e and { not(d == 0 and { bpunct(p, e, j, ",") or { bpunct(p, e, j, ")") } or { bop(p, e, j, ">") } or { bpunct(p, e, j, "]") } or { bpunct(p, e, j, "{") } }) } }) {
                     if(bpunct(p, e, j, "(") or { bpunct(p, e, j, "[") } or { bop(p, e, j, "<") }) { d = d + 1 }
-                    else { if(bpunct(p, e, j, ")") or { bpunct(p, e, j, "]") } or { bop(p, e, j, ">") }) { d = d - 1 } else { () } };
+                    else if(bpunct(p, e, j, ")") or { bpunct(p, e, j, "]") } or { bop(p, e, j, ">") }) { d = d - 1 } else { () };
                     j = j + 1
                 };
                 let (how, o) = if(rewriting and { k >= pend } and { depth_at[k - b] >= 2 }) { spread_written(p, b, e, k, packs) } else { (0, 0) };
                 let gone = how != 0;
                 if(gone) { Vec::push(written, (k, how, o)) }
-                else { if(j == k + 3) {
+                else if(j == k + 3) {
                     if(bident(p, e, k + 2) and { has_name(packs, bt(p, e, k + 2)) }) { () } else { refused = true }
                 } else {
                     let mut m = k + 2;
@@ -774,7 +821,7 @@ fn cons_refused(p: &P, b: usize, e: usize, pend: usize, packs: &Vec<String>, wri
                         } else { () };
                         m = m + 1
                     }
-                } }
+                }
             }
         } else { () };
         k = k + 1
@@ -807,9 +854,9 @@ fn spread_written(p: &P, b: usize, e: usize, k: usize, packs: &Vec<String>) -> (
         while({ not(found) and { o > b } }) {
             o = o - 1;
             if(bpunct(p, e, o, ")") or { bpunct(p, e, o, "]") } or { bpunct(p, e, o, "}") }) { depth = depth + 1 }
-            else { if(bpunct(p, e, o, "(") or { bpunct(p, e, o, "[") } or { bpunct(p, e, o, "{") }) {
+            else if(bpunct(p, e, o, "(") or { bpunct(p, e, o, "[") } or { bpunct(p, e, o, "{") }) {
                 if(depth == 0) { found = true } else { depth = depth - 1 }
-            } else { () } }
+            } else { () }
         };
         if(not(found and { bpunct(p, e, o, "(") })) { (0, 0) } else {
             // Its parts, and where it closes.
@@ -820,9 +867,9 @@ fn spread_written(p: &P, b: usize, e: usize, k: usize, packs: &Vec<String>) -> (
             let mut going = true;
             while({ going and { c < e } }) {
                 if(bpunct(p, e, c, "(") or { bpunct(p, e, c, "[") } or { bpunct(p, e, c, "{") }) { d = d + 1; c = c + 1 }
-                else { if(bpunct(p, e, c, ")") or { bpunct(p, e, c, "]") } or { bpunct(p, e, c, "}") }) {
+                else if(bpunct(p, e, c, ")") or { bpunct(p, e, c, "]") } or { bpunct(p, e, c, "}") }) {
                     if(d == 0) { going = false } else { d = d - 1; c = c + 1 }
-                } else { if(d == 0 and { bpunct(p, e, c, ",") }) { Vec::push(&mut starts, start); start = c + 1; c = c + 1 } else { c = c + 1 } } }
+                } else if(d == 0 and { bpunct(p, e, c, ",") }) { Vec::push(&mut starts, start); start = c + 1; c = c + 1 } else { c = c + 1 }
             };
             if(start < c) { Vec::push(&mut starts, start) } else { () };
             let count = starts.len();
@@ -837,8 +884,8 @@ fn spread_written(p: &P, b: usize, e: usize, k: usize, packs: &Vec<String>) -> (
             } else {
                 let callee = o > b and { (bident(p, e, o - 1) and { not(is_keyword_before(bt(p, e, o - 1))) }) or { bpunct(p, e, o - 1, ")") and { opening_before(p, b, e, o - 1) } } };
                 if(callee) { yes(count == 1 and { mine }, W_VALUE) }
-                else { if(o > b and { bpunct(p, e, o - 1, "]") or { bop(p, e, o - 1, ">") } }) { (0, 0) }
-                else { yes(mine and { at == count - 1 or { at == 0 } }, W_VALUE) } }
+                else if(o > b and { bpunct(p, e, o - 1, "]") or { bop(p, e, o - 1, ">") } }) { (0, 0) }
+                else { yes(mine and { at == count - 1 or { at == 0 } }, W_VALUE) }
             }
         }
     }
@@ -851,7 +898,7 @@ fn opening_before(p: &P, b: usize, e: usize, c: usize) -> Bool {
     while({ out == 0 and { m > b } }) {
         m = m - 1;
         if(bpunct(p, e, m, ")")) { depth = depth + 1 }
-        else { if(bpunct(p, e, m, "(")) { if(depth == 0) { out = 1 } else { depth = depth - 1 } } else { () } }
+        else if(bpunct(p, e, m, "(")) { if(depth == 0) { out = 1 } else { depth = depth - 1 } } else { () }
     };
     out == 1
 }
@@ -904,14 +951,14 @@ fn list_until(p: &mut P, closed: fn(&P) -> Bool, one: fn(&mut P) -> Bool) {
         if(closed(p)) { going = false } else {
             let before = p.at;
             one(p);
-            if(p.at == before) { going = false } else { if(not(accept_p(p, ","))) { going = false } else { () } }
+            if(p.at == before) { going = false } else if(not(accept_p(p, ","))) { going = false } else { () }
         }
     }
 }
 fn closed_gt(p: &P) -> Bool { is_o(p, 0, ">") }
 fn closed_brace(p: &P) -> Bool { is_p(p, 0, "}") }
 
-// `<A, B>`, if written.
+// `<A, B>`, if written: types, or lifetimes (`Ref<'a, T>`).
 fn type_args(p: &mut P) {
     if(is_o(p, 0, "<")) {
         let m = start(p);
@@ -921,7 +968,11 @@ fn type_args(p: &mut P) {
         finish(p, m, Kind::TypeArgs)
     } else { () }
 }
-fn type_one(p: &mut P) -> Bool { parse_type(p); true }
+fn type_one(p: &mut P) -> Bool { type_arg(p); true }
+// A type's argument: a type, or a lifetime (`Ref<'a, T>`, `Q::Got<'_>`).
+fn type_arg(p: &mut P) -> i64 {
+    if(cl(p, 0) == IDENT and { is_lifetime_text(tx(p, 0)) }) { leaf(p, Kind::LifetimeType); TY_LIFE } else { parse_type(p) }
+}
 
 // `<'a, 'b>` after `for`.
 fn lifetimes(p: &mut P) {
@@ -948,13 +999,13 @@ fn parse_type(p: &mut P) -> i64 {
         fail(p, "`impl Trait` is a parameter's type, standing for a type parameter of its own with the trait; a result's is not built: write the type");
         finish(p, m, Kind::Error); TY_OTHER
     }
-    else { if(is_w(p, 0, "dyn") and { cl(p, 1) == IDENT }) {
+    else if(is_w(p, 0, "dyn") and { cl(p, 1) == IDENT }) {
         fail(p, "`dyn Trait` is not read: values of several types are an `enum` of them, or the callables that do what is wanted of each");
         finish(p, m, Kind::Error); TY_OTHER
     }
-    else { if(is_w(p, 0, "dyn")) { expect_path(p); finish(p, m, Kind::PathType); TY_NAME }
-    else { if(is_o(p, 0, "!")) { bump(p); finish(p, m, Kind::NeverType); TY_NEVER }
-    else { if(is_o(p, 0, "<")) {
+    else if(is_w(p, 0, "dyn")) { expect_path(p); finish(p, m, Kind::PathType); TY_NAME }
+    else if(is_o(p, 0, "!")) { bump(p); finish(p, m, Kind::NeverType); TY_NEVER }
+    else if(is_o(p, 0, "<")) {
         // `<T as Trait>::Name`.
         bump(p);
         parse_type(p);
@@ -968,10 +1019,10 @@ fn parse_type(p: &mut P) -> i64 {
         } else { fail(p, "expected `as`: `<Type as Trait>::Name`") };
         finish(p, m, Kind::QualifiedType); TY_NAME
     }
-    else { if(is_o(p, 0, "&")) { bump(p); ref_rest(p); finish(p, m, Kind::RefType); TY_REF }
-    else { if(is_o(p, 0, "&&")) { bump(p); ref_rest(p); finish(p, m, Kind::RefType); TY_REF }
-    else { if(is_w(p, 0, "_")) { bump(p); finish(p, m, Kind::HoleType); TY_HOLE }
-    else { if(is_w(p, 0, "fn")) {
+    else if(is_o(p, 0, "&")) { bump(p); ref_rest(p); finish(p, m, Kind::RefType); TY_REF }
+    else if(is_o(p, 0, "&&")) { bump(p); ref_rest(p); finish(p, m, Kind::RefType); TY_REF }
+    else if(is_w(p, 0, "_")) { bump(p); finish(p, m, Kind::HoleType); TY_HOLE }
+    else if(is_w(p, 0, "fn")) {
         bump(p);
         let pm = start(p);
         if(expect_p(p, "(")) {
@@ -988,30 +1039,38 @@ fn parse_type(p: &mut P) -> i64 {
         if(is_p(p, 0, "->")) { let rm = start(p); bump(p); parse_result(p); finish(p, rm, Kind::RetType) } else { () };
         finish(p, m, Kind::FnType); TY_FN
     }
-    else { if(c == IDENT) {
+    else if(c == IDENT) {
         let life = is_lifetime_text(tx(p, 0));
         let ranked = is_w(p, 0, "for") and { is_o(p, 1, "<") };
+        // (A lifetime is a type's argument, `Ref<'a, T>`, or what a
+        // reference lasts, `&'a T`: not a type of its own.)
+        if(life) {
+            let l = String::from(tx(p, 0));
+            let msg = String::from("`") + l.as_str() + "` is a lifetime, not a type: it is written in `&" + l.as_str()
+                + " T` or as a type's argument, `Ref<" + l.as_str() + ", T>`";
+            fail_string(p, msg)
+        } else { () };
         bump(p);
         if(life) { finish(p, m, Kind::LifetimeType); TY_LIFE }
-        else { if(ranked) { lifetimes(p); parse_type(p); finish(p, m, Kind::ForType); TY_NAME }
-        else { path_rest(p); type_args(p); finish(p, m, Kind::PathType); TY_NAME } }
+        else if(ranked) { lifetimes(p); parse_type(p); finish(p, m, Kind::ForType); TY_NAME }
+        else { path_rest(p); type_args(p); finish(p, m, Kind::PathType); TY_NAME }
     }
-    else { if(c == INT) { bump(p); finish(p, m, Kind::NumberType); TY_NAME }
-    else { if(is_p(p, 0, "(")) { tuple_type(p, m) }
-    else { if(is_p(p, 0, "[")) {
+    else if(c == INT) { bump(p); finish(p, m, Kind::NumberType); TY_NAME }
+    else if(is_p(p, 0, "(")) { tuple_type(p, m) }
+    else if(is_p(p, 0, "[")) {
         bump(p);
         parse_type(p);
         if(accept_p(p, ";")) { parse_type(p); expect_p(p, "]"); finish(p, m, Kind::ArrayType) }
         else { expect_p(p, "]"); finish(p, m, Kind::SliceType) };
         TY_NAME
     }
-    else { if(is_o(p, 0, "*")) {
+    else if(is_o(p, 0, "*")) {
         bump(p);
         if(is_w(p, 0, "const") or { is_w(p, 0, "mut") }) { bump(p); parse_type(p); () }
         else { fail(p, "expected `const` or `mut`: `*const T`, `*mut T`") };
         finish(p, m, Kind::PtrType); TY_NAME
     }
-    else { fail(p, "expected a type"); finish(p, m, Kind::Error); TY_OTHER } } } } } } } } } } } } } }
+    else { fail(p, "expected a type"); finish(p, m, Kind::Error); TY_OTHER }
 }
 
 // `(A, B)`, `(A,)`, `(H, ..R)`, `(T)`.
@@ -1037,7 +1096,7 @@ fn tuple_type(p: &mut P, m: Mark) -> i64 {
                 last = parse_type(p);
                 parts = parts + 1
             };
-            if(p.at == before) { going = false } else { if(not(accept_p(p, ","))) { going = false } else { () } }
+            if(p.at == before) { going = false } else if(not(accept_p(p, ","))) { going = false } else { () }
         }
     };
     let comma = after_comma(p);
@@ -1045,8 +1104,8 @@ fn tuple_type(p: &mut P, m: Mark) -> i64 {
     finish(p, m, Kind::TupleType);
     if(spread_at >= 0) {
         if(spread_at == parts) { if(parts == 0) { spread_shape } else { TY_NAME } }
-        else { if(spread_at == 0) { TY_NAME } else { fail(p, "a tuple type spreads its list first or last: `(H, ..R)` or `(..G, X)`"); TY_NAME } }
-    } else { if(parts == 1 and { not(comma) }) { last } else { TY_TUPLE } }
+        else if(spread_at == 0) { TY_NAME } else { fail(p, "a tuple type spreads its list first or last: `(H, ..R)` or `(..G, X)`"); TY_NAME }
+    } else if(parts == 1 and { not(comma) }) { last } else { TY_TUPLE }
 }
 
 // What follows `&`: a lifetime, `mut`, and the type.
@@ -1068,7 +1127,7 @@ fn type_list(p: &mut P, close: &str) {
             if(cl(p, 0) == IDENT and { is_p(p, 1, ":") }) { leaf(p, Kind::NamePat); bump(p) } else { () };
             parse_type(p);
             finish(p, am, Kind::Param);
-            if(p.at == before) { going = false } else { if(not(accept_p(p, ","))) { going = false } else { () } }
+            if(p.at == before) { going = false } else if(not(accept_p(p, ","))) { going = false } else { () }
         }
     };
     expect_p(p, close);
@@ -1097,7 +1156,7 @@ fn effects(p: &mut P, braced: Bool) {
     let mut going = true;
     while({ going }) {
         if(braced and { is_p(p, 0, "}") }) { going = false }
-        else { if(braced and { is_o(p, 0, "|") or { is_p(p, 0, "|") } }) {
+        else if(braced and { is_o(p, 0, "|") or { is_p(p, 0, "|") } }) {
             bump(p);
             let mut more = true;
             while({ more }) {
@@ -1110,33 +1169,39 @@ fn effects(p: &mut P, braced: Bool) {
             let before = p.at;
             path_type(p);
             if(not(braced) or { p.at == before }) { going = false }
-            else { if(is_o(p, 0, "|") or { is_p(p, 0, "|") }) { () }
-            else { if(not(accept_p(p, ","))) { going = false } else { () } } }
-        } }
+            else if(is_o(p, 0, "|") or { is_p(p, 0, "|") }) { () }
+            else if(not(accept_p(p, ","))) { going = false } else { () }
+        }
     };
     if(braced) { close(p, "}") } else { () }
 }
 
 // ---------------------------------------------------------------- bounds and parameters
 
-// `[lower, upper]`.
-fn quantity(p: &mut P) {
+// `[lower, upper]`: whether it is one of the three classes a type has
+// (`[0, *]`, `[0, 1]`, `[1, 1]`), and how it is written, `[l, u]`.
+fn quantity(p: &mut P) -> (Bool, String) {
     let m = start(p);
+    let mut class = true;
     if(expect_p(p, "[")) {
         let lower = if(cl(p, 0) == INT) { let v = whole_number(p, 0); bump(p); v } else { fail(p, "expected the fewest uses, a number"); Some(0u128) };
         if(expect_p(p, ",")) {
             let upper = if(cl(p, 0) == INT) { let v = whole_number(p, 0); bump(p); v }
-                else { if(is_w(p, 0, "infinity") or { is_o(p, 0, "*") }) { bump(p); None }
-                else { fail(p, "expected the most uses, a number, `*` or `infinity`"); None } };
+                else if(is_w(p, 0, "infinity") or { is_o(p, 0, "*") }) { bump(p); None }
+                else { fail(p, "expected the most uses, a number, `*` or `infinity`"); None };
             if(expect_p(p, "]")) {
                 match((lower, upper)) {
                     (Some(l), Some(u)) => if(u < l) { fail(p, "the most uses cannot be fewer than the fewest") } else { () },
                     _ => ()
                 }
-            } else { () }
+            } else { () };
+            let l = match(lower) { Some(v) => v, None => 2u128 };
+            class = match(upper) { None => l == 0u128, Some(u) => u == 1u128 and { l <= 1u128 } }
         } else { () }
     } else { () };
-    finish(p, m, Kind::Quantity)
+    let shown = to_here(p, m.at);
+    finish(p, m, Kind::Quantity);
+    (class, shown)
 }
 
 // `(A, B)` of a callable bound: one argument has its comma.
@@ -1148,7 +1213,7 @@ fn pack(p: &mut P) {
         let mut going = true;
         while({ going }) {
             if(is_p(p, 0, ")")) { going = false }
-            else { if(is_p(p, 0, ".") and { is_p(p, 1, ".") }) {
+            else if(is_p(p, 0, ".") and { is_p(p, 1, ".") }) {
                 let sm = start(p);
                 bump(p); bump(p);
                 parse_type(p);
@@ -1163,7 +1228,7 @@ fn pack(p: &mut P) {
                 count = count + 1;
                 comma = accept_p(p, ",");
                 if(not(comma) or { p.at == before }) { going = false } else { () }
-            } }
+            }
         };
         if(count == 1 and { not(comma) }) { fail(p, "a callable of one argument is written `Fn<(T,)>`: without the comma `(T)` is `T` in brackets") } else { () };
         expect_p(p, ")");
@@ -1221,13 +1286,23 @@ fn bounds(p: &mut P, subject: &str) -> i64 {
                 which = B_FN;
                 if(is_o(p, 0, "<")) { let am = start(p); bump(p); pack(p); odd = assoc_args(p); finish(p, am, Kind::TypeArgs) }
                 else { fail(p, "expected `<`: `Fn<(A, B), Output = R>`") }
-            } else { if(word == "RunsIn") {
+            } else if(word == "RunsIn") {
                 which = B_RUNSIN;
                 if(is_o(p, 0, "<")) { let am = start(p); bump(p); parse_type(p); if(expect_p(p, ",")) { pack(p); odd = assoc_args(p) } else { () }; finish(p, am, Kind::TypeArgs) }
                 else { fail(p, "expected `<`: `RunsIn<E, (A, B), Output = R>`") }
-            } else { if(word == "Use") {
+            } else if(word == "Use") {
                 which = B_USE;
-                if(is_o(p, 0, "<")) { let am = start(p); bump(p); quantity(p); if(is_o(p, 0, ">")) { bump(p) } else { fail(p, "expected `>`") }; finish(p, am, Kind::TypeArgs) }
+                if(is_o(p, 0, "<")) {
+                    let am = start(p);
+                    bump(p);
+                    let (class, shown) = quantity(p);
+                    // (The language has three classes; a bound asks for one.)
+                    if(class) { () } else {
+                        fail_plain(p, String::from("`") + subject + ": Use<" + shown.as_str() + ">` is none of the three classes a type has: any number of uses (`[0, *]`), at most one (`[0, 1]`) or exactly one (`[1, 1]`)")
+                    };
+                    if(is_o(p, 0, ">")) { bump(p) } else { fail(p, "expected `>`") };
+                    finish(p, am, Kind::TypeArgs)
+                }
                 else { fail(p, "expected `<`: `Use<[1, 1]>`") }
             } else {
                 if(is_o(p, 0, "<")) {
@@ -1238,14 +1313,14 @@ fn bounds(p: &mut P, subject: &str) -> i64 {
                         if(is_o(p, 0, ">")) { more = false } else {
                             let b2 = p.at;
                             if(cl(p, 0) == IDENT and { is_p(p, 1, "=") }) { let xm = start(p); bump(p); bump(p); parse_type(p); finish(p, xm, Kind::AssocArg) }
-                            else { parse_type(p); () };
+                            else { type_arg(p); () };
                             if(p.at == b2 or { not(accept_p(p, ",")) }) { more = false } else { () }
                         }
                     };
                     if(is_o(p, 0, ">")) { bump(p) } else { fail(p, "expected `>`") };
                     finish(p, am, Kind::TypeArgs)
                 } else { () }
-            } } }
+            }
         } else { () };
         finish(p, bm, Kind::Bound);
         Vec::push(&mut p.blog, BoundRec { subject: String::from(subject), which: which, ranked: ranked, odd: odd });
@@ -1275,7 +1350,7 @@ fn generics(p: &mut P, impl_packs: Bool) -> GenInfo {
         while({ going }) {
             let before = p.at;
             if(is_o(p, 0, ">")) { going = false }
-            else { if(is_w(p, 0, "const")) {
+            else if(is_w(p, 0, "const")) {
                 let gm = start(p);
                 bump(p);
                 let name = String::from(tx(p, 0));
@@ -1284,7 +1359,7 @@ fn generics(p: &mut P, impl_packs: Bool) -> GenInfo {
                 finish(p, gm, Kind::GenericParam);
                 if(not(accept_p(p, ","))) { going = false } else { () }
             }
-            else { if(is_p(p, 0, ".") and { is_p(p, 1, ".") } and { not(impl_packs) }) {
+            else if(is_p(p, 0, ".") and { is_p(p, 1, ".") } and { not(impl_packs) }) {
                 let gm = start(p);
                 bump(p); bump(p);
                 expect_ident(p);
@@ -1303,17 +1378,17 @@ fn generics(p: &mut P, impl_packs: Bool) -> GenInfo {
                         if(life) {
                             let ok = cl(p, 0) == IDENT and { is_lifetime_text(tx(p, 0)) };
                             if(expect_ident(p)) { if(ok) { () } else { fail(p, "expected a lifetime: `'b: 'a`") } } else { () }
-                        } else { if(is_w(p, 0, "EffectRow")) { bump(p) } else {
+                        } else if(is_w(p, 0, "EffectRow")) { bump(p) } else {
                             bounds(p, name.as_str());
                             info.bounded = true
-                        } }
+                        }
                     } else { () };
                     if(accept_p(p, "=")) { parse_type(p); info.defaults = true }
-                    else { if(info.defaults) { fail(p, "a parameter that is always written comes before those that need not be") } else { () } }
+                    else if(info.defaults) { fail(p, "a parameter that is always written comes before those that need not be") } else { () }
                 } else { going = false };
                 finish(p, gm, Kind::GenericParam);
                 if(going and { not(accept_p(p, ",")) }) { going = false } else { () }
-            } } };
+            };
             if(p.at == before) { going = false } else { () }
         };
         expect_o(p, ">");
@@ -1325,7 +1400,7 @@ fn generics(p: &mut P, impl_packs: Bool) -> GenInfo {
 fn generics_with(p: &mut P) -> GenInfo {
     let info = generics(p, false);
     if(info.variadic) { fail(p, "`..T` is a declared type's: a function takes its arguments as it says") }
-    else { if(info.defaults) { fail(p, "what a parameter is where it is not written, `T = Type`, is said of a declared type's") } else { () } };
+    else if(info.defaults) { fail(p, "what a parameter is where it is not written, `T = Type`, is said of a declared type's") } else { () };
     info
 }
 // Those of a type alias, an implementation's type, an operation: no
@@ -1357,12 +1432,12 @@ fn where_clause(p: &mut P) -> Vec<String> {
                         bounds(p, "%projected");
                         ()
                     } else { going = false }
-                } else { if(expect_p(p, ":")) {
+                } else if(expect_p(p, ":")) {
                     if(life) {
                         let ok = cl(p, 0) == IDENT and { is_lifetime_text(tx(p, 0)) };
                         if(expect_ident(p)) { if(ok) { () } else { fail(p, "expected a lifetime: `where 'b: 'a`") } } else { going = false }
                     } else { bounds(p, name.as_str()); () }
-                } else { going = false } }
+                } else { going = false }
             } else { going = false };
             finish(p, wm, Kind::WherePred);
             if(p.at == before or { not(going) } or { not(accept_p(p, ",")) }) { going = false } else { () }
@@ -1388,7 +1463,7 @@ fn pattern_rest(p: &mut P) -> Bool {
     let m = start(p);
     let c = cl(p, 0);
     if(is_w(p, 0, "_")) { bump(p); finish(p, m, Kind::WildPat); true }
-    else { if(is_p(p, 0, "[")) {
+    else if(is_p(p, 0, "[")) {
         bump(p);
         let mut rest = false;
         let mut going = true;
@@ -1408,11 +1483,12 @@ fn pattern_rest(p: &mut P) -> Bool {
         };
         close(p, "]");
         finish(p, m, Kind::ArrayPat);
+        p.array_rest = rest;
         true
     }
-    else { if(is_w(p, 0, "let")) { bump(p); expect_ident(p); finish(p, m, Kind::LetPat); true }
-    else { if(is_w(p, 0, "mut")) { bump(p); expect_ident(p); finish(p, m, Kind::MutPat); true }
-    else { if(c == IDENT) {
+    else if(is_w(p, 0, "let")) { bump(p); expect_ident(p); finish(p, m, Kind::LetPat); true }
+    else if(is_w(p, 0, "mut")) { bump(p); expect_ident(p); finish(p, m, Kind::MutPat); true }
+    else if(c == IDENT) {
         bump(p);
         let mut last = p.at - 1;
         while({ is_p(p, 0, "::") and { cl(p, 1) == IDENT } }) { bump(p); bump(p); last = p.at - 1 };
@@ -1421,42 +1497,42 @@ fn pattern_rest(p: &mut P) -> Bool {
             bump(p);
             pattern_list(p);
             finish(p, m, Kind::CtorPat)
-        } else { if(is_p(p, 0, "{") and { record_at(p, last) }) {
+        } else if(is_p(p, 0, "{") and { record_at(p, last) }) {
             bump(p);
             let mut going = true;
             while({ going }) {
                 let before = p.at;
                 if(is_p(p, 0, "}")) { going = false }
-                else { if(is_p(p, 0, ".") and { is_p(p, 1, ".") }) { let rm = start(p); bump(p); bump(p); finish(p, rm, Kind::RestPat); going = false }
+                else if(is_p(p, 0, ".") and { is_p(p, 1, ".") }) { let rm = start(p); bump(p); bump(p); finish(p, rm, Kind::RestPat); going = false }
                 else {
                     let fm = start(p);
                     if(expect_ident(p)) { if(accept_p(p, ":")) { pattern(p); () } else { () } } else { () };
                     finish(p, fm, Kind::RecordField);
                     if(p.at == before or { not(accept_p(p, ",")) }) { going = false } else { () }
-                } }
+                }
             };
             close(p, "}");
             finish(p, m, Kind::RecordPat)
-        } else { finish(p, m, Kind::NamePat) } };
+        } else { finish(p, m, Kind::NamePat) };
         true
     }
-    else { if(c == INT) { check_plain(p, 0, false); bump(p); finish(p, m, Kind::LitPat); true }
-    else { if(is_o(p, 0, "-")) {
+    else if(c == INT) { check_plain(p, 0, false); bump(p); finish(p, m, Kind::LitPat); true }
+    else if(is_o(p, 0, "-")) {
         if(cl(p, 1) == INT) { bump(p); check_plain(p, 0, true); bump(p); finish(p, m, Kind::LitPat); true }
-        else { if(cl(p, 1) == TYPED) { bump(p); check_typed(p, true); bump(p); finish(p, m, Kind::LitPat); true }
-        else { fail(p, "expected a pattern"); skip_one(p); finish(p, m, Kind::Error); true } }
+        else if(cl(p, 1) == TYPED) { bump(p); check_typed(p, true); bump(p); finish(p, m, Kind::LitPat); true }
+        else { fail(p, "expected a pattern"); skip_one(p); finish(p, m, Kind::Error); true }
     }
-    else { if(c == TYPED) { check_typed(p, false); bump(p); finish(p, m, Kind::LitPat); true }
-    else { if(c == CHAR or { c == TEXT }) { bump(p); finish(p, m, Kind::LitPat); true }
-    else { if(c == FLOAT) { fail(p, "a floating point number is not a pattern: compare it instead"); bump(p); finish(p, m, Kind::Error); true }
-    else { if(is_o(p, 0, "&")) {
+    else if(c == TYPED) { check_typed(p, false); bump(p); finish(p, m, Kind::LitPat); true }
+    else if(c == CHAR or { c == TEXT }) { if(c == TEXT) { p.texts = p.texts + 1 } else { () }; bump(p); finish(p, m, Kind::LitPat); true }
+    else if(c == FLOAT) { fail(p, "a floating point number is not a pattern: compare it instead"); bump(p); finish(p, m, Kind::Error); true }
+    else if(is_o(p, 0, "&")) {
         bump(p);
         if(is_w(p, 0, "mut")) { bump(p) } else { () };
         pattern(p);
         finish(p, m, Kind::RefPat);
         true
     }
-    else { if(is_p(p, 0, "(")) {
+    else if(is_p(p, 0, "(")) {
         paren_written(p);
         bump(p);
         let rests = pattern_list(p);
@@ -1464,7 +1540,7 @@ fn pattern_rest(p: &mut P) -> Bool {
         finish(p, m, Kind::TuplePat);
         true
     }
-    else { fail(p, "expected a pattern"); false } } } } } } } } } } } }
+    else { fail(p, "expected a pattern"); false }
 }
 
 // A pattern in brackets whose values spread the compiler writes as a call
@@ -1547,9 +1623,15 @@ fn with_as(p: &mut P, m: Mark, shape: i64) -> i64 {
 // Operators between operands, by precedence climbing; with `no_block`, a
 // `{` after a call is not a block given to it.
 fn parse_binary(p: &mut P, min: i64, no_block: Bool, before: Option<(i64, i64)>) -> i64 {
+    parse_binary_as(p, min, no_block, before, false)
+}
+// With `no_as`, the operator before the operand is a prefix one: an `as`
+// right after the first operand is not the operand's but the prefix
+// operation's (`-x as u8` is `(-x) as u8`, as in Rust).
+fn parse_binary_as(p: &mut P, min: i64, no_block: Bool, before: Option<(i64, i64)>, no_as: Bool) -> i64 {
     let m = start(p);
     let first = parse_unary(p, no_block);
-    let mut shape = with_as(p, m, first);
+    let mut shape = if(no_as) { first } else { with_as(p, m, first) };
     let mut last = before;
     let mut going = true;
     while({ going }) {
@@ -1562,10 +1644,10 @@ fn parse_binary(p: &mut P, min: i64, no_block: Bool, before: Option<(i64, i64)>)
                                 if(assoc == NON or { assoc2 == NON }) {
                                     let msg = String::from("`") + tx(p, 0) + "` does not group with an operator of its own precedence: write brackets";
                                     fail_string(p, msg)
-                                } else { if(assoc != assoc2) {
+                                } else if(assoc != assoc2) {
                                     let msg = String::from("`") + tx(p, 0) + "` and the operator before it have one precedence and group opposite ways: write brackets";
                                     fail_string(p, msg)
-                                } else { () } }
+                                } else { () }
                             } else { () },
                         None => ()
                     };
@@ -1581,14 +1663,14 @@ fn parse_binary(p: &mut P, min: i64, no_block: Bool, before: Option<(i64, i64)>)
                     let msg = no_infix(p);
                     fail_string(p, msg);
                     going = false
-                } else { if(is_w(p, 0, "is")) {
+                } else if(is_w(p, 0, "is")) {
                     if(4 < min) { going = false } else {
                         bump(p);
                         pattern(p);
                         finish(p, m, Kind::IsExpr);
                         shape = S_CALL
                     }
-                } else { going = false } }
+                } else { going = false }
         }
     };
     shape
@@ -1614,7 +1696,7 @@ fn parse_unary(p: &mut P, no_block: Bool) -> i64 {
         finish(p, m, Kind::Literal);
         match(v) { Some(x) => if(x == 0u128) { S_INT } else { S_NEG }, None => S_NEG }
     }
-    else { if(is_o(p, 0, "-") and { cl(p, 1) == TYPED or { cl(p, 1) == FLOAT } }) {
+    else if(is_o(p, 0, "-") and { cl(p, 1) == TYPED or { cl(p, 1) == FLOAT } }) {
         bump(p);
         check_scalar(p, true);
         bump(p);
@@ -1624,24 +1706,24 @@ fn parse_unary(p: &mut P, no_block: Bool) -> i64 {
         match(prefix_of(p, 0)) {
             Some(prec) =>
                 bump(p);
-                parse_binary(p, prec, no_block, None);
+                parse_binary_as(p, prec, no_block, None, true);
                 finish(p, m, Kind::PrefixExpr);
                 S_CALL,
             None =>
                 if(is_o(p, 0, "-")) { fail(p, "operator `-` has no prefix fixity"); S_OTHER }
-                else { if(is_o(p, 0, "&")) { bump(p); borrow(p, m, no_block) }
-                else { if(is_o(p, 0, "&&")) { bump(p); borrow(p, m, no_block); S_CALL }
-                else { if(is_o(p, 0, "&*")) { bump(p); parse_unary(p, no_block); finish(p, m, Kind::BorrowExpr); S_OTHER }
-                else { if(is_o(p, 0, "*")) { bump(p); parse_unary(p, no_block); finish(p, m, Kind::DerefExpr); S_OTHER }
-                else { if(cl(p, 0) == OP and { many_stars(tx(p, 0)) }) {
+                else if(is_o(p, 0, "&")) { bump(p); borrow(p, m, no_block) }
+                else if(is_o(p, 0, "&&")) { bump(p); borrow(p, m, no_block); S_CALL }
+                else if(is_o(p, 0, "&*")) { bump(p); parse_unary(p, no_block); finish(p, m, Kind::BorrowExpr); S_OTHER }
+                else if(is_o(p, 0, "*")) { bump(p); parse_unary(p, no_block); finish(p, m, Kind::DerefExpr); S_OTHER }
+                else if(cl(p, 0) == OP and { many_stars(tx(p, 0)) }) {
                     let amp = tx(p, 0).starts_with("&");
                     bump(p);
                     parse_unary(p, no_block);
                     finish(p, m, if(amp) { Kind::BorrowExpr } else { Kind::DerefExpr });
                     S_OTHER
-                } else { parse_postfix(p, no_block) } } } } } }
+                } else { parse_postfix(p, no_block) }
         }
-    } }
+    }
 }
 // `**`, `&**`, ..: a reading through as many references.
 fn many_stars(s: &str) -> Bool {
@@ -1677,29 +1759,54 @@ fn parse_postfix(p: &mut P, no_block: Bool) -> i64 {
     while({ going }) {
         if(is_o(p, 0, "<")) {
             // `f<A, B>(args)`, if what follows reads as types closed by `>`
-            // with `(` after; else a comparison.
+            // with `(` after; else a comparison. `Type<A, B>::f(args)`, of a
+            // name that is no field, if `::` and a name follow the `>`: the
+            // types are the type's, of which `f` is a function or a
+            // constructor.
             if(not(name_like(shape))) { going = false } else {
+                let path = shape == S_NAME or { shape == S_QNAME };
                 let s = save(p);
                 let am = start(p);
                 bump(p);
                 list_until(p, closed_gt, type_one);
-                if(p.errors == s.errors and { is_o(p, 0, ">") } and { is_p(p, 1, "(") }) {
+                let closed = p.errors == s.errors and { is_o(p, 0, ">") };
+                if(closed and { is_p(p, 1, "(") }) {
                     bump(p);
                     finish(p, am, Kind::TypeArgs);
                     arg_list(p);
                     if(not(no_block)) { trailing_blocks(p) } else { () };
                     finish(p, m, Kind::CallExpr);
                     shape = S_CALL
+                } else if(closed and { path } and { is_p(p, 1, "::") } and { cl(p, 2) == IDENT }) {
+                    bump(p);
+                    finish(p, am, Kind::TypeArgs);
+                    bump(p); bump(p);
+                    // (And the function's own, `Type<A>::f<B>(..)`.)
+                    if(is_o(p, 0, "<")) {
+                        let s2 = save(p);
+                        let om = start(p);
+                        bump(p);
+                        list_until(p, closed_gt, type_one);
+                        if(p.errors == s2.errors and { is_o(p, 0, ">") } and { is_p(p, 1, "(") }) { bump(p); finish(p, om, Kind::TypeArgs) }
+                        else { restore(p, s2) }
+                    } else { () };
+                    finish(p, m, Kind::TypePathExpr);
+                    if(is_p(p, 0, "(")) {
+                        arg_list(p);
+                        if(not(no_block)) { trailing_blocks(p) } else { () };
+                        finish(p, m, Kind::CallExpr)
+                    } else { () };
+                    shape = S_CALL
                 } else { restore(p, s); going = false }
             }
         }
-        else { if(is_p(p, 0, "(")) {
+        else if(is_p(p, 0, "(")) {
             arg_list(p);
             if(not(no_block)) { trailing_blocks(p) } else { () };
             finish(p, m, Kind::CallExpr);
             shape = S_CALL
         }
-        else { if(is_p(p, 0, "{")) {
+        else if(is_p(p, 0, "{")) {
             if((shape == S_NAME or { shape == S_QNAME }) and { last_is_record(p) }) {
                 bump(p);
                 let mut more = true;
@@ -1715,25 +1822,25 @@ fn parse_postfix(p: &mut P, no_block: Bool) -> i64 {
                 close(p, "}");
                 finish(p, m, Kind::RecordExpr);
                 shape = S_CALL
-            } else { if(no_block) { going = false } else {
+            } else if(no_block) { going = false } else {
                 trailing_blocks(p);
                 finish(p, m, Kind::CallExpr);
                 shape = S_CALL
-            } }
+            }
         }
-        else { if(is_p(p, 0, "[")) {
+        else if(is_p(p, 0, "[")) {
             bump(p);
             expr(p);
             close(p, "]");
             finish(p, m, Kind::IndexExpr);
             shape = S_CALL
         }
-        else { if(is_p(p, 0, ".")) {
+        else if(is_p(p, 0, ".")) {
             if(cl(p, 1) == INT) {
                 bump(p); bump(p);
                 finish(p, m, Kind::FieldExpr);
                 shape = if(shape == S_NAME or { shape == S_CALL }) { S_FIELD } else { S_OTHER }
-            } else { if(cl(p, 1) == IDENT) {
+            } else if(cl(p, 1) == IDENT) {
                 bump(p); bump(p);
                 finish(p, m, Kind::FieldExpr);
                 shape = S_FIELD
@@ -1742,9 +1849,9 @@ fn parse_postfix(p: &mut P, no_block: Bool) -> i64 {
                 bump(p);
                 finish(p, m, Kind::FieldExpr);
                 going = false
-            } }
+            }
         }
-        else { going = false } } } } }
+        else { going = false }
     };
     shape
 }
@@ -1763,8 +1870,8 @@ fn parse_primary(p: &mut P, no_block: Bool) -> i64 {
         finish(p, m, Kind::Error);
         S_OTHER
     }
-    else { if(c == INT) { check_plain(p, 0, false); bump(p); finish(p, m, Kind::Literal); S_INT }
-    else { if(c == TYPED or { c == FLOAT } or { c == CHAR } or { c == TEXT } or { c == BYTES }) {
+    else if(c == INT) { check_plain(p, 0, false); bump(p); finish(p, m, Kind::Literal); S_INT }
+    else if(c == TYPED or { c == FLOAT } or { c == CHAR } or { c == TEXT } or { c == BYTES }) {
         check_scalar(p, false);
         let empty = c == TEXT and { tx(p, 0).len() == 2 };
         if(empty) { p.last_name = p.at } else { () };
@@ -1772,7 +1879,7 @@ fn parse_primary(p: &mut P, no_block: Bool) -> i64 {
         finish(p, m, Kind::Literal);
         if(empty) { S_QNAME } else { S_CALL }
     }
-    else { if(is_p(p, 0, "[")) {
+    else if(is_p(p, 0, "[")) {
         bump(p);
         if(accept_p(p, "]")) { finish(p, m, Kind::ArrayExpr); S_CALL } else {
             expr(p);
@@ -1780,9 +1887,9 @@ fn parse_primary(p: &mut P, no_block: Bool) -> i64 {
                 let count = expr(p);
                 if(expect_p(p, "]")) {
                     if(count == S_NEG) { fail(p, "an array's length is not below zero") }
-                    else { if(count != S_INT and { count != S_NAME }) {
+                    else if(count != S_INT and { count != S_NAME }) {
                         fail(p, "`[x; n]` is an array of so many, `n` a number or a length a type parameter stands for (`const N: i64`): a list of a length found as the program runs is a `Vec`, made with `push`")
-                    } else { () } }
+                    } else { () }
                 } else { () };
                 finish(p, m, Kind::RepeatExpr)
             } else {
@@ -1796,14 +1903,14 @@ fn parse_primary(p: &mut P, no_block: Bool) -> i64 {
             S_CALL
         }
     }
-    else { if(is_w(p, 0, "tail")) {
+    else if(is_w(p, 0, "tail")) {
         bump(p);
         let s = parse_postfix(p, no_block);
         if(s != S_CALL) { fail(p, "`tail` must be followed by a call") } else { () };
         finish(p, m, Kind::TailExpr);
         S_OTHER
     }
-    else { if(is_o(p, 0, "<")) {
+    else if(is_o(p, 0, "<")) {
         // `<Type as Trait>::function(args)`.
         bump(p);
         parse_type(p);
@@ -1820,7 +1927,7 @@ fn parse_primary(p: &mut P, no_block: Bool) -> i64 {
         finish(p, m, Kind::QualifiedExpr);
         S_CALL
     }
-    else { if(is_w(p, 0, "move")) {
+    else if(is_w(p, 0, "move")) {
         bump(p);
         if(is_p(p, 0, "(") and { move_names(p) }) {
             let pm = start(p);
@@ -1840,20 +1947,20 @@ fn parse_primary(p: &mut P, no_block: Bool) -> i64 {
         };
         S_CALL
     }
-    else { if(is_w(p, 0, "handle")) {
+    else if(is_w(p, 0, "handle")) {
         bump(p);
         parse_binary(p, 0, true, None);
         if(is_p(p, 0, "{")) {
             let am = start(p);
             bump(p);
-            clauses(p);
+            clauses(p, false);
             close(p, "}");
             finish(p, am, Kind::ArmBlock)
         } else { fail(p, "`handle` is a word of the language, `handle computation { arms }`: nothing else can be named `handle`") };
         finish(p, m, Kind::HandleExpr);
         S_OTHER
     }
-    else { if(is_w(p, 0, "const")) {
+    else if(is_w(p, 0, "const")) {
         if(not(is_p(p, 1, "{"))) { fail(p, "expected an expression"); skip_one(p); S_OTHER } else {
             bump(p);
             parse_braces(p);
@@ -1861,10 +1968,10 @@ fn parse_primary(p: &mut P, no_block: Bool) -> i64 {
             S_CALL
         }
     }
-    else { if(is_w(p, 0, "fn")) { fn_expr(p, m) }
-    else { if(c == IDENT) {
+    else if(is_w(p, 0, "fn")) { fn_expr(p, m) }
+    else if(c == IDENT) {
         if(is_lifetime_text(tx(p, 0))) { fail(p, "a lifetime is not a value"); bump(p); finish(p, m, Kind::Error); S_OTHER }
-        else { if(is_w(p, 0, "unsafe") and { is_p(p, 1, "{") }) {
+        else if(is_w(p, 0, "unsafe") and { is_p(p, 1, "{") }) {
             bump(p); bump(p);
             stmts(p);
             close(p, "}");
@@ -1877,10 +1984,10 @@ fn parse_primary(p: &mut P, no_block: Bool) -> i64 {
             p.last_name = p.at - 1;
             finish(p, m, Kind::NameExpr);
             if(qualified and { not(is_p(p, 0, "(")) } and { not(is_p(p, 0, "{")) } and { not(is_o(p, 0, "<")) }) { S_CALL }
-            else { if(qualified) { S_QNAME } else { S_NAME } }
-        } }
+            else if(qualified) { S_QNAME } else { S_NAME }
+        }
     }
-    else { if(is_p(p, 0, "@")) {
+    else if(is_p(p, 0, "@")) {
         bump(p);
         expect_ident(p);
         if(not(no_block) and { is_p(p, 0, ":") }) {
@@ -1889,15 +1996,15 @@ fn parse_primary(p: &mut P, no_block: Bool) -> i64 {
             if(expect_p(p, "{")) { stmts(p); close(p, "}") } else { () };
             finish(p, m, Kind::LabelScope);
             S_CALL
-        } else { if(not(no_block) and { is_p(p, 0, "{") }) {
+        } else if(not(no_block) and { is_p(p, 0, "{") }) {
             bump(p);
             stmts(p);
             close(p, "}");
             finish(p, m, Kind::LabelScope);
             S_OTHER
-        } else { finish(p, m, Kind::LabelExpr); S_OTHER } }
+        } else { finish(p, m, Kind::LabelExpr); S_OTHER }
     }
-    else { if(is_p(p, 0, "(")) {
+    else if(is_p(p, 0, "(")) {
         bump(p);
         let mut count = 0;
         let mut inner = S_OTHER;
@@ -1918,14 +2025,14 @@ fn parse_primary(p: &mut P, no_block: Bool) -> i64 {
             if(is_p(p, 0, "(") and { inner == S_FIELD }) { S_OTHER } else { inner }
         } else { finish(p, m, Kind::TupleExpr); S_OTHER }
     }
-    else { if(is_p(p, 0, "{")) { parse_braces(p) }
-    else { if(is_o(p, 0, "|")) { fail(p, "a callable is written `{ x => body }`, or `fn(x) { body }`; `|x| body` is not read"); skip_one(p); S_OTHER }
-    else { if(is_o(p, 0, "||")) { fail(p, "a callable is written `{ => body }`, or `fn() { body }`; `|| body` is not read"); skip_one(p); S_OTHER }
+    else if(is_p(p, 0, "{")) { parse_braces(p) }
+    else if(is_o(p, 0, "|")) { fail(p, "a callable is written `{ x => body }`, or `fn(x) { body }`; `|x| body` is not read"); skip_one(p); S_OTHER }
+    else if(is_o(p, 0, "||")) { fail(p, "a callable is written `{ => body }`, or `fn() { body }`; `|| body` is not read"); skip_one(p); S_OTHER }
     else {
         fail(p, "expected an expression");
         if(is_p(p, 0, ";") or { is_p(p, 0, ",") } or { is_p(p, 0, "=>") } or { is_p(p, 0, "=") }) { finish(p, m, Kind::Error) } else { skip_one(p) };
         S_OTHER
-    } } } } } } } } } } } } } } } }
+    }
 }
 
 // After `move`: `(a, b)` names alone, then `{`?
@@ -1935,8 +2042,8 @@ fn move_names(p: &P) -> Bool {
     let mut going = true;
     while({ going }) {
         if(is_p(p, k, ")")) { going = false }
-        else { if(cl(p, k) == IDENT) { k = k + 1; if(is_p(p, k, ",")) { k = k + 1 } else { going = false } }
-        else { listed = false; going = false } }
+        else if(cl(p, k) == IDENT) { k = k + 1; if(is_p(p, k, ",")) { k = k + 1 } else { going = false } }
+        else { listed = false; going = false }
     };
     listed and { is_p(p, k, ")") } and { is_p(p, k + 1, "{") }
 }
@@ -1974,7 +2081,7 @@ fn fn_expr(p: &mut P, m: Mark) -> i64 {
     if(expect_p(p, "{")) { stmts(p); close(p, "}") } else { () };
     finish(p, bm, Kind::Block);
     finish(p, m, Kind::FnExpr);
-    if(typed) { S_CALL } else { if(params == 0) { S_BLOCK } else { S_OTHER } }
+    if(typed) { S_CALL } else { S_OTHER }
 }
 
 // Does the block whose inside starts at the next token have clauses
@@ -1988,9 +2095,9 @@ fn clause_form(p: &P) -> Bool {
             let isp = p.cls[k] == PUNCT;
             let s = sig_text(p, k);
             if(isp and { s == "(" or { s == "{" } }) { depth = depth + 1 }
-            else { if(isp and { s == ")" or { s == "}" } }) { if(depth == 0) { out = 2 } else { depth = depth - 1 } }
-            else { if(isp and { s == "=>" }) { if(depth == 0) { out = 1 } else { () } }
-            else { if(isp and { s == ";" } and { depth == 0 }) { out = 2 } else { () } } } };
+            else if(isp and { s == ")" or { s == "}" } }) { if(depth == 0) { out = 2 } else { depth = depth - 1 } }
+            else if(isp and { s == "=>" }) { if(depth == 0) { out = 1 } else { () } }
+            else if(isp and { s == ";" } and { depth == 0 }) { out = 2 } else { () };
             k = k + 1
         }
     };
@@ -2002,10 +2109,10 @@ fn parse_braces(p: &mut P) -> i64 {
     let m = start(p);
     if(not(expect_p(p, "{"))) { finish(p, m, Kind::Error); S_OTHER } else {
         if(clause_form(p)) {
-            let plain = clauses(p);
+            clauses(p, true);
             close(p, "}");
             finish(p, m, Kind::ArmBlock);
-            if(plain) { S_BLOCK } else { S_OTHER }
+            S_OTHER
         } else {
             stmts(p);
             close(p, "}");
@@ -2015,39 +2122,60 @@ fn parse_braces(p: &mut P) -> i64 {
     }
 }
 
-// Clauses separated by commas up to the closing `}` (not taken): whether
-// there is one, of no patterns.
-fn clauses(p: &mut P) -> Bool {
-    let mut count = 0;
-    let mut plain = false;
+// Clauses separated by commas up to the closing `}` (not taken). With
+// `texts`, a text pattern can be among them (a callable's clauses, not a
+// handler's arms): one with a text is compared with the text, so a clause
+// without one has to come for the others (`textClauses`).
+fn clauses(p: &mut P, texts: Bool) {
     let mut going = true;
+    let mut with_text = false;
+    let mut most = 0;
+    let mut cover = false;
+    let mut cover_rest = false;
     while({ going }) {
         if(is_p(p, 0, "}")) { going = false } else {
             let before = p.at;
-            plain = clause(p);
-            count = count + 1;
+            let c = clause(p);
+            if(c.patterns) {
+                if(c.texts > 0) { with_text = true; if(c.texts > most) { most = c.texts } else { () } }
+                else { cover = true; if(c.rest) { cover_rest = true } else { () } }
+            } else { () };
             if(p.at == before or { not(accept_p(p, ",")) }) { going = false } else { () }
         }
     };
-    count == 1 and { plain }
+    if(with_text) {
+        if(not(texts)) { fail(p, "a handler's arm has no text pattern: compare in the arm") }
+        else if(not(cover)) { fail(p, "a text pattern is of one text, not every one: end with a clause for the others, `_ => ..`") }
+        else if(cover_rest) { fail(p, "a text pattern and an array pattern with `..` are not among one `match`'s clauses: match the array in a clause of its own") }
+        else if(most > 50) { fail(p, "a pattern has at most 50 texts") } else { () }
+    } else { () }
 }
-// One clause: patterns, `=>`, statements. Whether it has no patterns.
-fn clause(p: &mut P) -> Bool {
+// What a clause's patterns are, as `clauses` asks: whether it has any, how
+// many texts are in them, and whether it is one array pattern with `..`.
+struct ClauseRead { patterns: Bool, texts: usize, rest: Bool }
+impl Use<[0, *]> for ClauseRead {}
+// One clause: patterns, `=>`, statements.
+fn clause(p: &mut P) -> ClauseRead {
     let m = start(p);
     let plain = is_p(p, 0, "=>");
+    let texts0 = p.texts;
+    let mut rest = false;
     if(not(plain)) {
         pattern(p);
-        while({ accept_p(p, ",") }) { pattern(p); () }
+        let last = p.raw.len();
+        rest = last > m.node and { p.raw[last - 1].kind == Kind::ArrayPat } and { p.array_rest };
+        while({ accept_p(p, ",") }) { pattern(p); rest = false }
     } else { () };
+    let texts = p.texts - texts0;
     if(is_w(p, 0, "if")) { fail(p, "a pattern has no guard: test in the clause, `x => if(c) { .. } else { .. }`, or match again") }
-    else { if(is_o(p, 0, "|")) { fail(p, "a pattern has no alternatives: write a clause for each, or `_ =>` for the rest") }
-    else { if(is_p(p, 0, ".")) { fail(p, "a pattern has no ranges: test in the clause, `x => if(x <= 9) { .. } else { .. }`") } else { () } } };
+    else if(is_o(p, 0, "|")) { fail(p, "a pattern has no alternatives: write a clause for each, or `_ =>` for the rest") }
+    else if(is_p(p, 0, ".")) { fail(p, "a pattern has no ranges: test in the clause, `x => if(x <= 9) { .. } else { .. }`") } else { () };
     if(expect_p(p, "=>")) { stmts(p) } else {
         // (Past what is not a clause, to the next one or the end.)
         skip_to_clause_end(p)
     };
     finish(p, m, Kind::Arm);
-    plain
+    ClauseRead { patterns: not(plain), texts: texts, rest: rest }
 }
 fn skip_to_clause_end(p: &mut P) {
     let m = start(p);
@@ -2071,7 +2199,7 @@ fn stmts(p: &mut P) {
     let mut going = true;
     while({ going }) {
         if(is_p(p, 0, "}") or { is_p(p, 0, ",") } or { at_eof(p) }) { going = false }
-        else { if(is_w(p, 0, "fn") and { cl(p, 1) == IDENT } and { is_p(p, 2, "(") or { is_o(p, 2, "<") } }) {
+        else if(is_w(p, 0, "fn") and { cl(p, 1) == IDENT } and { is_p(p, 2, "(") or { is_o(p, 2, "<") } }) {
             // A function written in a block: the module's, named only here.
             let m = start(p);
             parse_fn(p, m);
@@ -2080,17 +2208,17 @@ fn stmts(p: &mut P) {
         } else {
             if(is_w(p, 0, "return") and { operand(p, 1) }) {
                 fail(p, "`return` is the library's function of a value and the function's label, `return(value, @f)`; or the value is written last, without `;`")
-            } else { if(is_w(p, 0, "for") and { cl(p, 1) == IDENT } and { is_w(p, 2, "in") }) {
+            } else if(is_w(p, 0, "for") and { cl(p, 1) == IDENT } and { is_w(p, 2, "in") }) {
                 fail(p, "there is no `for .. in` loop: go through an iterator with `for_each(&mut it, { (x) => .. })`, or loop with `while({ condition }, { body })`")
-            } else { if(is_w(p, 0, "match") and { operand(p, 1) }) {
+            } else if(is_w(p, 0, "match") and { operand(p, 1) }) {
                 fail(p, "`match` is given what it matches in parentheses: `match(x) { pattern => .. }`")
-            } else { if(is_w(p, 0, "if") and { is_w(p, 1, "let") }) {
+            } else if(is_w(p, 0, "if") and { is_w(p, 1, "let") }) {
                 fail(p, "`if let` is not read: test with `is`, `if(a is Some(x)) { .. } else { .. }`")
-            } else { if(is_w(p, 0, "while") and { is_w(p, 1, "let") }) {
+            } else if(is_w(p, 0, "while") and { is_w(p, 1, "let") }) {
                 fail(p, "`while let` is not read: test with `is`, `while({ a is Some(x) }) { .. }`")
-            } else { if(is_w(p, 0, "if") and { operand(p, 1) }) {
+            } else if(is_w(p, 0, "if") and { operand(p, 1) }) {
                 fail(p, "`if` is given its condition in parentheses: `if(c) { .. } else { .. }`")
-            } else { () } } } } } };
+            } else { () };
             let m = start(p);
             let before = p.at;
             if(is_w(p, 0, "let")) {
@@ -2100,7 +2228,7 @@ fn stmts(p: &mut P) {
                 if(expect_p(p, "=")) { expr(p); () } else { () };
                 expect_p(p, ";");
                 finish(p, m, Kind::LetStmt)
-            } else { if(is_w(p, 0, "defer")) {
+            } else if(is_w(p, 0, "defer")) {
                 bump(p);
                 let s = expr(p);
                 if(s == S_BLOCK) { accept_p(p, ";"); () } else { expect_p(p, ";"); () };
@@ -2118,9 +2246,9 @@ fn stmts(p: &mut P) {
                     finish(p, m, Kind::ExprStmt);
                     if(semi) { () } else { going = false }
                 }
-            } };
+            };
             if(p.at == before) { going = false } else { () }
-        } }
+        }
     }
 }
 
@@ -2132,11 +2260,17 @@ fn stmts(p: &mut P) {
 fn parse_fn(p: &mut P, m: Mark) -> i64 {
     let log0 = p.blog.len();
     let mut written = 0;
+    // (Its signature, where an `extern "C" fn`'s is wanted.)
+    let want = p.want_sig;
+    p.want_sig = false;
+    let mut sig = no_sig();
     bump(p);
     let name_ok = cl(p, 0) == IDENT or { cl(p, 0) == OP };
     let name = String::from(tx(p, 0));
     if(name_ok) { bump(p) } else { fail(p, "expected a function name") };
+    let g0 = p.raw.len();
     generics_with(p);
+    sig.generic = p.raw.len() > g0 and { not(all_lifetimes(p, g0)) };
     if(is_p(p, 0, "(")) {
         let pm = start(p);
         bump(p);
@@ -2156,8 +2290,8 @@ fn parse_fn(p: &mut P, m: Mark) -> i64 {
                     if(is_w(p, 0, "impl")) {
                         bump(p);
                         bounds(p, "%impl");
-                        ()
-                    } else { parse_type(p); () }
+                        sig.generic = true
+                    } else { let from = p.at; parse_type(p); Vec::push(&mut sig.params, (from, p.at)) }
                 } else {
                     let msg = String::from("parameter ") + count.to_string().as_str() + " of `" + name.as_str() + "` has no type: write it, `" + name.as_str() + "(x: T)`";
                     fail_string(p, msg)
@@ -2171,7 +2305,11 @@ fn parse_fn(p: &mut P, m: Mark) -> i64 {
         if(is_p(p, 0, "->") or { is_o(p, 0, "/") }) {
             let rm = start(p);
             accept_p(p, "->");
+            // (What it gives, with what it performs: C has no value of what
+            // performs effects.)
+            let from = p.at;
             parse_result(p);
+            sig.result = (from, p.at);
             finish(p, rm, Kind::RetType)
         } else { () };
         let projected = where_clause(p);
@@ -2188,10 +2326,10 @@ fn parse_fn(p: &mut P, m: Mark) -> i64 {
             k = k + 1
         };
         written = p.blog.len() - log0;
-        // (The compiler takes a `;` here whether or not the function is an
-        // intrinsic.)
-        let semi = accept_p(p, ";");
-        if(p.intrinsic and { semi }) {
+        if(want) { p.fn_sig = sig } else { () };
+        // (`;` for a body only of an intrinsic.)
+        let semi = p.intrinsic and { accept_p(p, ";") };
+        if(semi) {
             if(plain_names) { () } else { fail(p, "an intrinsic's parameters are names") }
         } else {
             let bm = start(p);
@@ -2252,12 +2390,12 @@ fn visibility(p: &mut P) -> Bool {
 fn item_group(p: &mut P) -> Group { let m = start(p); item_group_at(p, m) }
 fn item_group_at(p: &mut P, m: Mark) -> Group {
     if(is_p(p, 0, "#")) { attributed(p, m) }
-    else { if(is_w(p, 0, "pub")) {
+    else if(is_w(p, 0, "pub")) {
         visibility(p);
         let g = item_group_at(p, m);
         if(g.first == G_NONE) { g } else { Group { first: G_PUB, subject: g.subject } }
     }
-    else { if(is_w(p, 0, "mod")) {
+    else if(is_w(p, 0, "mod")) {
         bump(p);
         expect_ident(p);
         if(accept_p(p, ";")) { () } else {
@@ -2266,33 +2404,36 @@ fn item_group_at(p: &mut P, m: Mark) -> Group {
         finish(p, m, Kind::Mod);
         Group { first: G_OTHER, subject: false }
     }
-    else { if(is_w(p, 0, "use")) {
+    else if(is_w(p, 0, "use")) {
         bump(p);
         use_tree(p);
         expect_p(p, ";");
         finish(p, m, Kind::Use);
         Group { first: G_OTHER, subject: false }
     }
-    else { if(is_w(p, 0, "unsafe")) {
+    else if(is_w(p, 0, "unsafe")) {
         bump(p);
         let g = item_group_at(p, m);
         if(g.first == G_FN or { g.first == G_TRAIT } or { g.first == G_IMPL }) { () }
         else { fail(p, "`unsafe` is written before `fn`, `trait` or `impl`, or before a block") };
         g
     }
-    else { if(is_w(p, 0, "extern")) { extern_block(p, m) }
-    else { if(is_w(p, 0, "struct")) {
+    else if(is_w(p, 0, "extern")) { extern_block(p, m) }
+    else if(is_w(p, 0, "struct")) {
         bump(p);
         expect_ident(p);
+        let g0 = p.raw.len();
         generics(p, false);
+        let generic = p.raw.len() > g0;
         where_clause(p);
-        field_decls(p);
+        let fields = field_decls(p);
+        p.strukt = StructSig { generic: generic, fields: fields };
         where_clause(p);
         accept_p(p, ";");
         finish(p, m, Kind::Struct);
         Group { first: G_OTHER, subject: true }
     }
-    else { if(is_w(p, 0, "enum")) {
+    else if(is_w(p, 0, "enum")) {
         bump(p);
         expect_ident(p);
         generics(p, false);
@@ -2303,7 +2444,7 @@ fn item_group_at(p: &mut P, m: Mark) -> Group {
                 if(is_p(p, 0, "}")) { going = false } else {
                     let before = p.at;
                     let vm = start(p);
-                    if(expect_ident(p)) { field_decls(p) } else { () };
+                    if(expect_ident(p)) { field_decls(p); () } else { () };
                     finish(p, vm, Kind::Variant);
                     if(p.at == before or { not(accept_p(p, ",")) }) { going = false } else { () }
                 }
@@ -2313,7 +2454,7 @@ fn item_group_at(p: &mut P, m: Mark) -> Group {
         finish(p, m, Kind::Enum);
         Group { first: G_OTHER, subject: true }
     }
-    else { if(is_w(p, 0, "type")) {
+    else if(is_w(p, 0, "type")) {
         bump(p);
         expect_ident(p);
         generics_plain(p);
@@ -2322,9 +2463,9 @@ fn item_group_at(p: &mut P, m: Mark) -> Group {
         finish(p, m, Kind::TypeAlias);
         Group { first: G_OTHER, subject: false }
     }
-    else { if(is_w(p, 0, "fn")) { parse_fn(p, m); Group { first: G_FN, subject: true } }
-    else { if(is_w(p, 0, "trait")) { trait_decl(p, m) }
-    else { item(p, m) } } } } } } } } } } }
+    else if(is_w(p, 0, "fn")) { parse_fn(p, m); Group { first: G_FN, subject: true } }
+    else if(is_w(p, 0, "trait")) { trait_decl(p, m) }
+    else { item(p, m) }
 }
 
 // What follows `use`.
@@ -2333,18 +2474,20 @@ fn use_tree(p: &mut P) {
     if(accept_p(p, "{")) {
         list_until(p, closed_brace, use_one);
         close(p, "}")
-    } else { if(is_o(p, 0, "*")) { bump(p) }
-    else { if(cl(p, 0) == OP) { bump(p) }
-    else { if(expect_ident(p)) {
+    } else if(is_o(p, 0, "*")) { bump(p) }
+    else if(cl(p, 0) == OP) { bump(p) }
+    else if(expect_ident(p)) {
         if(accept_p(p, "::")) { use_tree(p) }
-        else { if(is_w(p, 0, "as")) { bump(p); expect_ident(p); () } else { () } }
-    } else { () } } } };
+        else if(is_w(p, 0, "as")) { bump(p); expect_ident(p); () } else { () }
+    } else { () };
     finish(p, m, Kind::UseTree)
 }
 fn use_one(p: &mut P) -> Bool { use_tree(p); true }
 
-// The fields of a struct or of a constructor: none, `(A, B)`, `{ a: A }`.
-fn field_decls(p: &mut P) {
+// The fields of a struct or of a constructor: none, `(A, B)`, `{ a: A }`;
+// each its name (or place) and its type's tokens (places in `sig`).
+fn field_decls(p: &mut P) -> Vec<(String, usize, usize)> {
+    let mut out = Vec::new();
     let m = start(p);
     if(accept_p(p, "(")) {
         let mut going = true;
@@ -2354,14 +2497,17 @@ fn field_decls(p: &mut P) {
                 let fm = start(p);
                 visibility(p);
                 if(cl(p, 0) == IDENT and { is_p(p, 1, ":") }) { bump(p); bump(p) } else { () };
+                let from = p.at;
                 parse_type(p);
+                let place = (out.len() as i64).to_string();
+                Vec::push(&mut out, (place, from, p.at));
                 finish(p, fm, Kind::Field);
                 if(p.at == before or { not(accept_p(p, ",")) }) { going = false } else { () }
             }
         };
         close(p, ")");
         finish(p, m, Kind::TupleFields)
-    } else { if(accept_p(p, "{")) {
+    } else if(accept_p(p, "{")) {
         let mut names: Vec<String> = Vec::new();
         let mut going = true;
         while({ going }) {
@@ -2375,8 +2521,9 @@ fn field_decls(p: &mut P) {
                         let msg = String::from("field `") + name.as_str() + "` is declared twice";
                         fail_string(p, msg)
                     } else { () };
+                    let field = clone(&name);
                     Vec::push(&mut names, name);
-                    if(expect_p(p, ":")) { parse_type(p); () } else { () }
+                    if(expect_p(p, ":")) { let from = p.at; parse_type(p); Vec::push(&mut out, (field, from, p.at)) } else { () }
                 } else { () };
                 finish(p, fm, Kind::Field);
                 if(p.at == before or { not(accept_p(p, ",")) }) { going = false } else { () }
@@ -2384,7 +2531,8 @@ fn field_decls(p: &mut P) {
         };
         close(p, "}");
         finish(p, m, Kind::RecordFields)
-    } else { () } }
+    } else { () };
+    out
 }
 
 // `#[..]` or `#![..]`, and the declaration after it.
@@ -2399,15 +2547,22 @@ fn attributed(p: &mut P, m: Mark) -> Group {
     if(accept_p(p, "(")) {
         arg = String::from(tx(p, 0));
         expect_ident(p);
+        // (`#[link(name = "m")]`: what is said of the name, with it.)
+        if(accept_p(p, "=")) {
+            if(cl(p, 0) == TEXT) { arg.push_str("="); arg.push_str(text_inside(p).as_str()); bump(p) }
+            else { fail(p, "expected a text: `#[link(name = \"m\")]`") }
+        } else { () };
+        // (`#[lang(Result, Ok, Err)]`: the keys of an `enum`'s constructors.)
         while({ accept_p(p, ",") }) { expect_ident(p); () };
         expect_p(p, ")");
         ()
-    } else { if(accept_p(p, "=")) {
+    } else if(accept_p(p, "=")) {
         if(cl(p, 0) == TEXT) { arg = text_inside(p); bump(p) }
         else { fail(p, "expected a text: `#[export_name = \"name\"]`") }
-    } else { () } };
+    } else { () };
     expect_p(p, "]");
     let n = name.as_str();
+    let r0 = p.raw.len();
     if(inner) {
         if(n == "no_std" or { n == "no_implicit_prelude" }) { () } else {
             let msg = String::from("`#![") + n + "]` is not known: `#![no_std]` and `#![no_implicit_prelude]` are";
@@ -2415,32 +2570,101 @@ fn attributed(p: &mut P, m: Mark) -> Group {
         };
         finish(p, m, Kind::Attr);
         Group { first: G_OTHER, subject: false }
-    } else { if(n == "intrinsic") {
+    } else if(n == "intrinsic") {
         let was = p.intrinsic;
         p.intrinsic = true;
         let g = item_group(p);
         p.intrinsic = was;
         finish(p, m, Kind::Attr);
         g
-    } else { if(n == "fallback") {
+    } else if(n == "fallback" or { n == "prelude" }) {
+        // (`#[prelude]` on a library declaration: every module has it.)
         let g = item_group(p);
+        finish(p, m, Kind::Attr);
+        g
+    } else if(n == "lang") {
+        // `#[lang(key)]`: the declaration the compiler knows by `key`.
+        if(arg.len() == 0) { fail(p, "`#[lang(key)]` says the key") } else { () };
+        let g = item_group(p);
+        let declared = match(group_kind(p, r0)) {
+            Some(k) => k == Kind::Fn or { k == Kind::Struct } or { k == Kind::Enum } or { k == Kind::Trait } or { k == Kind::TypeAlias }
+                or { k == Kind::Const } or { k == Kind::Let } or { k == Kind::Effect } or { k == Kind::Extern and { g.first != G_NONE } },
+            None => false
+        };
+        if(declared) { () } else { fail(p, "`#[lang(key)]` is written before a declaration") };
         finish(p, m, Kind::Attr);
         g
     } else {
         let a = arg.as_str();
-        let known = (n == "non_exhaustive" and { a == "" }) or { n == "repr" and { a == "C" or { a == "transparent" } } } or { n == "export_name" and { a != "" } };
+        let known = (n == "non_exhaustive" and { a == "" }) or { n == "repr" and { a == "C" or { a == "transparent" } } } or { n == "export_name" and { a != "" } }
+            or { n == "link" and { a.starts_with("name=") } and { a.len() > 5 } };
         if(known) { () } else {
-            let msg = String::from("`#[") + n + "]` is not known: `#[non_exhaustive]`, `#[repr(C)]`, `#[repr(transparent)]` and `#[export_name = \"..\"]` are";
+            let msg = String::from("`#[") + n + "]` is not known: `#[non_exhaustive]`, `#[repr(C)]`, `#[repr(transparent)]`, `#[export_name = \"..\"]` and `#[link(name = \"..\")]` are";
             fail_string(p, msg)
         };
-        let g = item_group(p);
-        if(g.subject) { () } else {
-            let msg = String::from("`#[") + n + "]` is written before a type or a function";
-            fail_string(p, msg)
+        if(n == "link") {
+            // (Before an `extern` block: the library its functions are in.)
+            let before = is_w(p, 0, "extern") or { (is_w(p, 0, "pub") or { is_w(p, 0, "unsafe") }) and { is_w(p, 1, "extern") } };
+            if(before) { () } else { fail(p, "`#[link(name = \"..\")]` is written before an `extern` block") };
+            let g = item_group(p);
+            finish(p, m, Kind::Attr);
+            g
+        } else if(n == "export_name") {
+            // (Before an `extern "C" fn`: the symbol C knows it by.)
+            let e0 = p.extern_fns;
+            let g = item_group(p);
+            let exported = p.extern_fns > e0 and { match(group_kind(p, r0)) { Some(k) => k == Kind::Fn, None => false } };
+            if(exported) { () } else { fail(p, "`#[export_name = \"..\"]` is written before an `extern \"C\" fn` with a body") };
+            finish(p, m, Kind::Attr);
+            g
+        } else {
+            let item_at = p.at;
+            let g = item_group(p);
+            // (A `#[repr(C)]` struct's fields are what C lays out.)
+            let strukt = match(group_kind(p, r0)) { Some(k) => k == Kind::Struct, None => false };
+            if(n == "repr" and { a == "C" } and { strukt } and { not(p.strukt.generic) }) { repr_c_fields(p, item_at) } else { () };
+            if(g.subject) { () } else {
+                let msg = String::from("`#[") + n + "]` is written before a type or a function";
+                fail_string(p, msg)
+            };
+            finish(p, m, Kind::Attr);
+            g
+        }
+    }
+}
+
+// The kind of the declaration an item group read since raw node `r0`
+// made, through the attributes before it.
+fn group_kind(p: &P, r0: usize) -> Option<Kind> {
+    if(p.raw.len() <= r0) { None } else {
+        let mut k = p.raw.len() - 1;
+        while({ k > r0 and { p.raw[k].kind == Kind::Attr } }) { k = k - 1 };
+        Some(p.raw[k].kind)
+    }
+}
+
+// Of the `#[repr(C)]` struct just read (its first token the place `at` in
+// `sig`): the first field C has no value of, said where the struct is.
+fn repr_c_fields(p: &mut P, at: usize) {
+    let mut bad: Option<String> = None;
+    let mut k = 0;
+    while({ bad.is_none() and { k < p.strukt.fields.len() } }) {
+        let f = &p.strukt.fields[k];
+        let from = f.1;
+        let to = f.2;
+        let name = clone(&f.0);
+        let text = sig_span_text(p, from, to);
+        if(c_field(p, text.as_str())) { () } else {
+            bad = Some(String::from("field `") + name.as_str() + "` is a `" + text.as_str() + "`: a `#[repr(C)]` struct's fields are whole numbers, floats, addresses (`*const T`, `*mut T`), arrays of them and `#[repr(C)]` structs")
         };
-        finish(p, m, Kind::Attr);
-        g
-    } } }
+        k = k + 1
+    };
+    match(bad) {
+        Some(msg) =>
+            let (s, e) = if(at < p.sig.len()) { let t = p.toks[p.sig[at]]; (t.start, t.end) } else { (p.text.len(), p.text.len()) };
+            note(p, s, e, msg),
+        None => ()
+    }
 }
 
 // What is between the quotes of the next token.
@@ -2457,22 +2681,58 @@ fn sig_span_text(p: &P, from: usize, to: usize) -> String {
 
 // Whether a type written for a foreign function is one C takes and gives:
 // none, or what is wrong.
-fn foreign_wrong(text: &str) -> Option<String> {
-    let mut t = text;
-    // (`(T)` is `T`.)
-    while({ t.len() > 2 and { t.starts_with("(") } and { t.ends_with(")") } and { not(t.contains(",")) } }) { t = t.slice(1, t.len() - 1) };
-    if(t.starts_with("*const") or { t.starts_with("*mut") }) { None } else {
-        let b = t.as_bytes();
-        let mut plain = b.len() > 0;
-        let mut i = 0;
-        while({ plain and { i < b.len() } }) { let c = int(b[i]); plain = ident_char(c) or { c == 58 }; i = i + 1 };
-        if(not(plain)) { Some(String::from("a foreign function takes and gives whole numbers, floats and addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`)")) }
-        else {
-            let last = match(t.find("::")) { Some(_) => last_segment(t), None => t };
-            let ok = t == "f64" or { t == "f32" } or { whole_type(t).is_some() } or { c_type(last) };
-            if(ok) { None } else { Some(String::from("a foreign function takes and gives whole numbers, floats and addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`), not `") + t + "`") }
-        }
+fn foreign_wrong(p: &P, text: &str) -> Option<String> {
+    if(c_kind(p, text)) { None } else {
+        let t = unbracketed(text);
+        if(not(plain_path(t))) { Some(String::from("a foreign function takes and gives whole numbers, floats, addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`) and `#[repr(C)]` structs")) }
+        else { Some(String::from("a foreign function takes and gives whole numbers, floats, addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`) and `#[repr(C)]` structs, not `") + t + "`") }
     }
+}
+// `(T)` is `T`.
+fn unbracketed(text: &str) -> &str {
+    let mut t = text;
+    while({ t.len() > 2 and { t.starts_with("(") } and { t.ends_with(")") } and { not(t.contains(",")) } }) { t = t.slice(1, t.len() - 1) };
+    t
+}
+// A name, perhaps with a path, and no arguments.
+fn plain_path(t: &str) -> Bool {
+    let b = t.as_bytes();
+    let mut plain = b.len() > 0;
+    let mut i = 0;
+    while({ plain and { i < b.len() } }) { let c = int(b[i]); plain = ident_char(c) or { c == 58 }; i = i + 1 };
+    plain
+}
+// Whether C has a value of the type written (its tokens' texts one after
+// another): a whole number, a float, an address, or a `#[repr(C)]` struct,
+// C's names for its types the types they are (`cKindOf`).
+fn c_kind(p: &P, text: &str) -> Bool {
+    let t = unbracketed(text);
+    if(t.starts_with("*const") or { t.starts_with("*mut") }) { true }
+    else if(not(plain_path(t))) { false } else {
+        let last = last_segment(t);
+        t == "f64" or { t == "f32" } or { whole_type(t).is_some() } or { t != "char" and { c_type(last) or { has_name(&p.reprs, last) } } }
+    }
+}
+// Whether a field of a `#[repr(C)]` struct is laid out as C lays it out:
+// what C has a value of, a `char`, C's `c_bool`, or an array of so many of
+// such (`cShapeExpr`).
+fn c_field(p: &P, text: &str) -> Bool {
+    let t = unbracketed(text);
+    if(t.starts_with("[") and { t.ends_with("]") }) {
+        let inner = t.slice(1, t.len() - 1);
+        let b = inner.as_bytes();
+        let mut depth = 0;
+        let mut semi = b.len();
+        let mut i = 0;
+        while({ i < b.len() }) {
+            let c = int(b[i]);
+            if(c == 91 or { c == 40 } or { c == 60 }) { depth = depth + 1 }
+            else if(c == 93 or { c == 41 } or { c == 62 }) { depth = depth - 1 }
+            else if(c == 59 and { depth == 0 }) { semi = i } else { () };
+            i = i + 1
+        };
+        semi < b.len() and { semi + 1 < b.len() } and { digit_value(int(b[semi + 1])) < 10 } and { c_field(p, inner.slice(0, semi)) }
+    } else { t == "char" or { plain_path(t) and { last_segment(t) == "c_bool" } } or { c_kind(p, t) } }
 }
 fn last_segment(t: &str) -> &str {
     let b = t.as_bytes();
@@ -2486,16 +2746,53 @@ fn c_type(s: &str) -> Bool {
         or { s == "c_size_t" } or { s == "c_ssize_t" } or { s == "c_float" } or { s == "c_double" }
 }
 
-// `extern "C" { fn name(a: A) -> R; .. }`.
+// `extern "C" { fn name(a: A) -> R; .. }`; `extern "C" fn` with a body,
+// `extern_fn`.
 fn extern_block(p: &mut P, m: Mark) -> Group {
     bump(p);
     if(cl(p, 0) == TEXT) { bump(p) } else { () };
+    if(is_w(p, 0, "fn")) { extern_fn(p, m) } else { extern_fns_block(p, m) }
+}
+
+// `extern "C" fn name(a: A) -> R { .. }`, after `extern "C"`: a function
+// written in the language that C can call, one `Fn` node from `extern`.
+// It is not generic, and takes and gives what C has values of, or nothing
+// (`parseExternFn`).
+fn extern_fn(p: &mut P, m: Mark) -> Group {
+    p.want_sig = true;
+    p.fn_sig = no_sig();
+    let name = String::from(tx(p, 1));
+    let g = item_group_at(p, m);
+    p.want_sig = false;
+    p.extern_fns = p.extern_fns + 1;
+    let said = "an `extern \"C\" fn` takes and gives whole numbers, floats, addresses (`*const T`, `*mut T`) and `#[repr(C)]` structs";
+    if(p.fn_sig.generic) { fail_string(p, String::from("`") + name.as_str() + "`: an `extern \"C\" fn` is not generic") } else {
+        let mut ok = true;
+        let mut k = 0;
+        while({ ok and { k < p.fn_sig.params.len() } }) {
+            let (a, b) = p.fn_sig.params[k];
+            let t = sig_span_text(p, a, b);
+            ok = t.as_str() == "()" or { c_kind(p, t.as_str()) };
+            k = k + 1
+        };
+        if(not(ok)) { fail_string(p, String::from(said) + ": `" + name.as_str() + "` takes another") } else {
+            let (a, b) = p.fn_sig.result;
+            let t = sig_span_text(p, a, b);
+            if(b > a and { t.as_str() != "()" } and { not(c_kind(p, t.as_str())) }) {
+                fail_string(p, String::from(said) + ": `" + name.as_str() + "` gives another")
+            } else { () }
+        }
+    };
+    g
+}
+
+fn extern_fns_block(p: &mut P, m: Mark) -> Group {
     let mut any = false;
     if(expect_p(p, "{")) {
         let mut going = true;
         while({ going }) {
             if(is_p(p, 0, "}") or { at_eof(p) }) { going = false }
-            else { if(not(is_w(p, 0, "fn"))) { fail(p, "expected `fn`: a foreign function"); going = false } else {
+            else if(not(is_w(p, 0, "fn"))) { fail(p, "expected `fn`: a foreign function"); going = false } else {
                 let fm = start(p);
                 any = true;
                 bump(p);
@@ -2536,17 +2833,17 @@ fn extern_block(p: &mut P, m: Mark) -> Group {
                     let mut k = 0;
                     while({ wrong.is_none() and { k < types.len() } }) {
                         let (a, b) = types[k];
-                        wrong = foreign_wrong(sig_span_text(p, a, b).as_str());
+                        wrong = foreign_wrong(p, sig_span_text(p, a, b).as_str());
                         k = k + 1
                     };
                     if(wrong.is_none()) {
                         let (a, b) = ret;
                         let t = sig_span_text(p, a, b);
-                        if(b > a and { t.as_str() != "()" }) { wrong = foreign_wrong(t.as_str()) } else { () }
+                        if(b > a and { t.as_str() != "()" }) { wrong = foreign_wrong(p, t.as_str()) } else { () }
                     } else { () };
                     match(wrong) { Some(msg) => fail_string(p, msg), None => () }
                 } else { going = false }
-            } }
+            }
         };
         expect_p(p, "}");
         ()
@@ -2561,7 +2858,7 @@ fn trait_decl(p: &mut P, m: Mark) -> Group {
     expect_ident(p);
     let info = generics(p, false);
     if(info.bounded) { fail(p, "what is asked of a type parameter is written on a function") }
-    else { if(info.variadic) { fail(p, "`..T` is a declared type's: a trait takes its arguments as it says") } else { () } };
+    else if(info.variadic) { fail(p, "`..T` is a declared type's: a trait takes its arguments as it says") } else { () };
     if(accept_p(p, ":")) {
         let mut going = true;
         while({ going }) {
@@ -2596,7 +2893,7 @@ fn trait_member(p: &mut P) {
         if(accept_p(p, "=")) { parse_type(p); () } else { () };
         accept_p(p, ";");
         finish(p, m, Kind::TraitType)
-    } else { if(is_w(p, 0, "const")) {
+    } else if(is_w(p, 0, "const")) {
         bump(p);
         expect_ident(p);
         if(expect_p(p, ":")) { parse_type(p); () } else { () };
@@ -2604,6 +2901,19 @@ fn trait_member(p: &mut P) {
         accept_p(p, ";");
         finish(p, m, Kind::TraitConst)
     } else {
+        // `#[lang(key)] fn ..`: the trait's function the compiler knows by
+        // `key`.
+        if(is_p(p, 0, "#")) {
+            bump(p);
+            expect_p(p, "[");
+            let lang = is_w(p, 0, "lang");
+            if(expect_ident(p) and { not(lang) }) { fail(p, "a trait's function is marked only `#[lang(key)]`") } else { () };
+            expect_p(p, "(");
+            expect_ident(p);
+            expect_p(p, ")");
+            expect_p(p, "]");
+            ()
+        } else { () };
         if(is_w(p, 0, "unsafe")) { bump(p) } else { () };
         if(not(is_w(p, 0, "fn"))) { fail(p, "expected `fn`: a trait lists the functions a type must have"); () } else {
             bump(p);
@@ -2671,21 +2981,21 @@ fn trait_member(p: &mut P) {
             ()
         };
         finish(p, m, Kind::TraitFn)
-    } }
+    }
 }
 
 // The rest of the declarations (`parseItem`): `effect`, `let`, `const`,
 // `impl`, `coerce`, the operators' fixities.
 fn item(p: &mut P, m: Mark) -> Group {
     if(is_w(p, 0, "effect")) { effect_decl(p, m) }
-    else { if(is_w(p, 0, "fn")) {
+    else if(is_w(p, 0, "fn")) {
         // (In an implementation: what is asked of its type parameters is
         // the implementation's to ask.)
         let n = parse_fn(p, m);
         if(n > 0) { fail(p, "what is asked of a type parameter is written on a function of a module, not of an implementation") } else { () };
         Group { first: G_FN, subject: true }
     }
-    else { if(is_w(p, 0, "let")) {
+    else if(is_w(p, 0, "let")) {
         bump(p);
         expect_ident(p);
         if(accept_p(p, ":")) { parse_type(p); () } else { () };
@@ -2694,7 +3004,7 @@ fn item(p: &mut P, m: Mark) -> Group {
         finish(p, m, Kind::Let);
         Group { first: G_OTHER, subject: false }
     }
-    else { if(is_w(p, 0, "const")) {
+    else if(is_w(p, 0, "const")) {
         bump(p);
         expect_ident(p);
         if(expect_p(p, ":")) { parse_type(p); () } else { () };
@@ -2704,17 +3014,20 @@ fn item(p: &mut P, m: Mark) -> Group {
         // (Its value is worked out by a function of its own.)
         Group { first: G_OTHER, subject: true }
     }
-    else { if(is_w(p, 0, "impl")) { impl_decl(p, m) }
-    else { if(is_w(p, 0, "coerce")) {
+    else if(is_w(p, 0, "impl")) { impl_decl(p, m) }
+    else if(is_w(p, 0, "coerce")) {
         bump(p);
         if(cl(p, 0) == IDENT or { cl(p, 0) == OP }) { bump(p) } else { fail(p, "expected the name of a function") };
         accept_p(p, ";");
         finish(p, m, Kind::Coerce);
         Group { first: G_OTHER, subject: false }
     }
-    else { if(cl(p, 0) == IDENT and { is_fixity_word(tx(p, 0)) }) {
+    else if(cl(p, 0) == IDENT and { is_fixity_word(tx(p, 0)) }) {
         bump(p); bump(p); bump(p);
         if(accept_p(p, "=")) { expect_path(p); () } else { () };
+        // `infix 4 == ref eq`: the operands borrowed and compared by the
+        // function after `ref`.
+        if(is_w(p, 0, "ref")) { bump(p); expect_path(p); () } else { () };
         accept_p(p, ";");
         finish(p, m, Kind::Fixity);
         Group { first: G_OTHER, subject: false }
@@ -2723,7 +3036,7 @@ fn item(p: &mut P, m: Mark) -> Group {
         fail(p, "expected a declaration");
         if(p.at > m.at) { finish(p, m, Kind::Error) } else { () };
         Group { first: G_NONE, subject: false }
-    } } } } } } }
+    }
 }
 
 // `effect Name<..> where .. { operations }`.
@@ -2739,7 +3052,7 @@ fn effect_decl(p: &mut P, m: Mark) -> Group {
             if(is_p(p, 0, "}") or { at_eof(p) }) { going = false } else {
                 let before = p.at;
                 let om = start(p);
-                if(is_p(p, 0, "[")) { quantity(p) } else { () };
+                if(is_p(p, 0, "[")) { quantity(p); () } else { () };
                 let op = String::from(tx(p, 0));
                 if(expect_ident(p)) {
                     if(is_o(p, 0, "<")) {
@@ -2866,14 +3179,14 @@ fn impl_decl(p: &mut P, m: Mark) -> Group {
                             finish(p, im, Kind::ImplConst);
                             subject = true;
                             if(first == G_NONE) { first = if(public) { G_PUB } else { G_OTHER } } else { () }
-                        } else { if(is_w(p, 0, "fn")) {
+                        } else if(is_w(p, 0, "fn")) {
                             parse_fn(p, im);
                             subject = true;
                             if(first == G_NONE) { first = if(public) { G_PUB } else { G_FN } } else { () }
                         } else {
                             fail(p, "expected `fn` or `const`: an implementation gives functions and values");
                             going = false
-                        } };
+                        };
                         if(p.at == before) { going = false } else { () }
                     }
                 };
@@ -2904,8 +3217,8 @@ fn impl_decl(p: &mut P, m: Mark) -> Group {
                     let b = &p.blog[j];
                     if(wrong.is_none() and { b.which == B_FN or { b.which == B_RUNSIN } } and { j < log1 or { j >= log2 } }) {
                         if(Vec::contains(&seen, &b.subject)) { wrong = Some(String::from("`") + b.subject.as_str() + "` is said twice to be a callable") }
-                        else { if(b.ranked) { wrong = Some(String::from("`") + b.subject.as_str() + "`: an implementation is not for a callable at every lifetime") }
-                        else { if(b.odd) { wrong = Some(String::from("`") + b.subject.as_str() + "`: only `Output` and `Effects` can be said of a callable here") } else { () } } };
+                        else if(b.ranked) { wrong = Some(String::from("`") + b.subject.as_str() + "`: an implementation is not for a callable at every lifetime") }
+                        else if(b.odd) { wrong = Some(String::from("`") + b.subject.as_str() + "`: only `Output` and `Effects` can be said of a callable here") } else { () };
                         Vec::push(&mut seen, clone(&b.subject))
                     } else { () };
                     j = j + 1
@@ -2971,7 +3284,7 @@ fn impl_where(p: &mut P, gen_from: usize, gen_to: usize) {
                                     expect_p(p, "=");
                                     parse_type(p);
                                     finish(p, xm, Kind::AssocArg)
-                                } else { parse_type(p); () };
+                                } else { type_arg(p); () };
                                 if(p.at == b2 or { not(accept_p(p, ",")) }) { more = false } else { () }
                             }
                         };
@@ -3019,11 +3332,11 @@ fn impl_param(p: &P, from: usize, to: usize, name: &str) -> Bool {
 fn impl_member(p: &mut P) {
     let m = start(p);
     if(is_w(p, 0, "fn")) { item(p, m); () }
-    else { if(is_w(p, 0, "unsafe")) {
+    else if(is_w(p, 0, "unsafe")) {
         bump(p);
         if(is_w(p, 0, "fn")) { item(p, m); () } else { item(p, m); fail(p, "`unsafe` in an implementation is written before `fn`") }
     }
-    else { if(is_w(p, 0, "type")) {
+    else if(is_w(p, 0, "type")) {
         bump(p);
         expect_ident(p);
         generics_plain(p);
@@ -3033,7 +3346,7 @@ fn impl_member(p: &mut P) {
         accept_p(p, ";");
         finish(p, m, Kind::ImplType)
     }
-    else { if(is_w(p, 0, "const")) {
+    else if(is_w(p, 0, "const")) {
         bump(p);
         expect_ident(p);
         if(expect_p(p, ":")) { parse_type(p); () } else { () };
@@ -3041,7 +3354,7 @@ fn impl_member(p: &mut P) {
         accept_p(p, ";");
         finish(p, m, Kind::ImplConst)
     }
-    else { fail(p, "expected `fn`: an implementation gives the trait's functions") } } } }
+    else { fail(p, "expected `fn`: an implementation gives the trait's functions") }
 }
 
 // ---------------------------------------------------------------- the tree
@@ -3059,8 +3372,9 @@ pub fn parse(text: String) -> Tree {
     };
     let mut p = P {
         text: text, toks: toks, sig: sig, cls: cls, at: 0, raw: Vec::new(), found: Vec::new(), fixes: Vec::new(),
-        records: Vec::new(), self_record: false, intrinsic: false, written: Vec::new(), errors: 0, last_name: 0,
-        blog: Vec::new(), prepass: true
+        records: Vec::new(), reprs: Vec::new(), self_record: false, intrinsic: false, written: Vec::new(), errors: 0, last_name: 0,
+        blog: Vec::new(), prepass: true, texts: 0, array_rest: false, want_sig: false, fn_sig: no_sig(), extern_fns: 0,
+        strukt: no_struct()
     };
     lex_checks(&mut p);
     check_packs(&mut p);
@@ -3077,7 +3391,8 @@ pub fn parse(text: String) -> Tree {
     Vec::push(&mut p.raw, Raw { kind: Kind::File, start: 0, end: whole, first: first });
     let nodes = pre_order(&p.raw);
     match(p) {
-        P { text, toks, sig, cls, at, raw, found, fixes, records, self_record, intrinsic, written, errors, last_name, blog, prepass } =>
+        P { text, toks, sig, cls, at, raw, found, fixes, records, reprs, self_record, intrinsic, written, errors, last_name, blog, prepass,
+            texts, array_rest, want_sig, fn_sig, extern_fns, strukt } =>
             let mut t = Tree { text: text, tokens: toks, nodes: nodes, diags: Vec::new() };
             let mut found = found;
             check_statements(&t, &mut found);
@@ -3135,9 +3450,9 @@ fn check_statements(t: &Tree, found: &mut Vec<Found>) {
         let k = t.nodes[n].kind;
         let bad = if(k == Kind::LetStmt) {
             match(Tree::last_child(t, n)) { Some(v) => if(is_expr_kind(Tree::kind(t, v))) { hoist(t, v, false).1 } else { false }, None => false }
-        } else { if(k == Kind::ExprStmt) {
+        } else if(k == Kind::ExprStmt) {
             match(Tree::nth_child(t, n, 0)) { Some(e) => hoist(t, e, false).1, None => false }
-        } else { if(k == Kind::AssignStmt) {
+        } else if(k == Kind::AssignStmt) {
             match((Tree::nth_child(t, n, 0), Tree::nth_child(t, n, 1))) {
                 (Some(a), Some(b)) =>
                     let target = strip(t, a);
@@ -3146,9 +3461,9 @@ fn check_statements(t: &Tree, found: &mut Vec<Found>) {
                     bad1 or { hoist(t, b, true).1 },
                 _ => false
             }
-        } else { if(k == Kind::DeferStmt) {
+        } else if(k == Kind::DeferStmt) {
             match(Tree::nth_child(t, n, 0)) { Some(e) => has_through(t, e), None => false }
-        } else { false } } } };
+        } else { false };
         if(bad) {
             let (s, _) = Tree::span(t, n);
             let node = t.nodes[n];
@@ -3171,7 +3486,7 @@ fn is_expr_kind(k: Kind) -> Bool {
         or { k == Kind::BinaryExpr } or { k == Kind::PrefixExpr } or { k == Kind::BorrowExpr } or { k == Kind::DerefExpr }
         or { k == Kind::AsExpr } or { k == Kind::IsExpr } or { k == Kind::TailExpr } or { k == Kind::MoveExpr } or { k == Kind::MoveBlock }
         or { k == Kind::HandleExpr } or { k == Kind::ConstBlock } or { k == Kind::FnExpr } or { k == Kind::UnsafeBlock }
-        or { k == Kind::LabelExpr } or { k == Kind::LabelScope } or { k == Kind::QualifiedExpr } or { k == Kind::RecordExpr }
+        or { k == Kind::LabelExpr } or { k == Kind::LabelScope } or { k == Kind::QualifiedExpr } or { k == Kind::TypePathExpr } or { k == Kind::RecordExpr }
         or { k == Kind::SpreadExpr } or { k == Kind::Block } or { k == Kind::ArmBlock }
 }
 
@@ -3190,9 +3505,9 @@ fn hoist(t: &Tree, n: usize, seen: Bool) -> (Bool, Bool) {
     if(k == Kind::ParenExpr or { k == Kind::FieldExpr } or { k == Kind::SpreadExpr }) {
         if(kids.len() > 0) { hoist(t, kids[0], seen) } else { (seen, false) }
     }
-    else { if(k == Kind::Literal) { (seen or { not(whole_literal(t, n)) }, false) }
-    else { if(k == Kind::NameExpr) { (true, false) }
-    else { if(k == Kind::CallExpr) {
+    else if(k == Kind::Literal) { (seen or { not(whole_literal(t, n)) }, false) }
+    else if(k == Kind::NameExpr or { k == Kind::TypePathExpr }) { (true, false) }
+    else if(k == Kind::CallExpr) {
         let mut s = seen;
         let mut bad = false;
         let mut j = 0;
@@ -3200,48 +3515,55 @@ fn hoist(t: &Tree, n: usize, seen: Bool) -> (Bool, Bool) {
             let c = kids[j];
             let ck = Tree::kind(t, c);
             if(j == 0) {
-                if(Tree::kind(t, strip(t, c)) != Kind::NameExpr) { let (s2, b2) = hoist(t, c, s); s = s2; bad = bad or { b2 } } else { () }
-            } else { if(ck == Kind::ArgList) { let (s2, b2) = hoist_all(t, c, s); s = s2; bad = bad or { b2 } } else { () } };
+                // (A function named, `Type<A>::f` too, or the receiver of a
+                // dot call that is a place, a variable or a field of one,
+                // `c.map.remove(..)`: naming it computes nothing; the call
+                // borrows or reads it when it is made, after its arguments.)
+                let callee = Tree::kind(t, strip(t, c));
+                let named = callee == Kind::NameExpr or { callee == Kind::TypePathExpr }
+                    or { Tree::kind(t, c) == Kind::FieldExpr and { match(Tree::nth_child(t, c, 0)) { Some(r) => place_path(t, r), None => false } } };
+                if(not(named)) { let (s2, b2) = hoist(t, c, s); s = s2; bad = bad or { b2 } } else { () }
+            } else if(ck == Kind::ArgList) { let (s2, b2) = hoist_all(t, c, s); s = s2; bad = bad or { b2 } } else { () };
             j = j + 1
         };
         (true, bad)
     }
-    else { if(k == Kind::TailExpr) {
+    else if(k == Kind::TailExpr) {
         // (What a `tail` call calls is computed, even a name.)
         if(kids.len() > 0 and { Tree::kind(t, kids[0]) == Kind::CallExpr }) {
             let (_, b) = hoist_all(t, kids[0], seen);
             (true, b)
         } else { (true, false) }
     }
-    else { if(k == Kind::QualifiedExpr or { k == Kind::RecordExpr } or { k == Kind::BinaryExpr } or { k == Kind::PrefixExpr }
+    else if(k == Kind::QualifiedExpr or { k == Kind::RecordExpr } or { k == Kind::BinaryExpr } or { k == Kind::PrefixExpr }
         or { k == Kind::AsExpr } or { k == Kind::IsExpr } or { k == Kind::MoveExpr } or { k == Kind::RepeatExpr } or { k == Kind::IndexExpr }
         or { k == Kind::ArrayExpr } or { k == Kind::DerefExpr } or { k == Kind::MoveBlock }) {
         let (_, b) = hoist_all(t, n, seen);
         (true, b)
     }
-    else { if(k == Kind::RecordField) {
+    else if(k == Kind::RecordField) {
         if(kids.len() > 0) { hoist(t, kids[0], seen) } else { (true, false) }
     }
-    else { if(k == Kind::TupleExpr) { hoist_all(t, n, seen) }
-    else { if(k == Kind::BorrowExpr) {
+    else if(k == Kind::TupleExpr) { hoist_all(t, n, seen) }
+    else if(k == Kind::BorrowExpr) {
         let op = Tree::own_tokens(t, n);
         let first = if(op.len() > 0) { Tree::token_text(t, op[0]) } else { "&" };
         let mutable = op.len() > 1 and { Tree::token_text(t, op[1]) == "mut" };
         let star = (op.len() > 1 and { Tree::token_text(t, op[op.len() - 1]) == "*" }) or { first.starts_with("&*") };
         if(kids.len() == 0) { (seen, false) }
-        else { if(star) {
+        else if(star) {
             let (s2, b2) = hoist(t, kids[0], seen);
             (s2 or { first.len() > 2 }, b2)
-        } else { if(first == "&&") {
+        } else if(first == "&&") {
             let (_, b2) = borrowed(t, kids[0], seen, mutable);
             (true, b2)
-        } else { borrowed(t, kids[0], seen, mutable) } } }
+        } else { borrowed(t, kids[0], seen, mutable) }
     }
-    else { if(k == Kind::HandleExpr) { (true, kids.len() > 0 and { has_through(t, kids[0]) }) }
-    else { if(k == Kind::ConstBlock or { k == Kind::UnsafeBlock }) { (true, false) }
-    else { if(k == Kind::FnExpr) { (seen or { Tree::child(t, n, Kind::RetType).is_some() } or { fn_expr_typed(t, n) }, false) }
-    else { if(k == Kind::LabelScope) { (seen or { Tree::own_token(t, n, ":").is_some() }, false) }
-    else { (seen, false) } } } } } } } } } } } } }
+    else if(k == Kind::HandleExpr) { (true, kids.len() > 0 and { has_through(t, kids[0]) }) }
+    else if(k == Kind::ConstBlock or { k == Kind::UnsafeBlock }) { (true, false) }
+    else if(k == Kind::FnExpr) { (seen or { Tree::child(t, n, Kind::RetType).is_some() } or { fn_expr_typed(t, n) }, false) }
+    else if(k == Kind::LabelScope) { (seen or { Tree::own_token(t, n, ":").is_some() }, false) }
+    else { (seen, false) }
 }
 // The children of `n` one after another.
 fn hoist_all(t: &Tree, n: usize, seen: Bool) -> (Bool, Bool) {
@@ -3284,7 +3606,7 @@ fn borrowed(t: &Tree, o0: usize, seen: Bool, mutable: Bool) -> (Bool, Bool) {
     let o = strip(t, o0);
     let k = Tree::kind(t, o);
     if(k == Kind::NameExpr) { (true, false) }
-    else { if(k == Kind::FieldExpr) {
+    else if(k == Kind::FieldExpr) {
         match(through_root(t, o)) {
             None => (seen, false),
             Some(base) =>
@@ -3292,7 +3614,7 @@ fn borrowed(t: &Tree, o0: usize, seen: Bool, mutable: Bool) -> (Bool, Bool) {
                 (seen, seen or { inner })
         }
     }
-    else { if(k == Kind::IndexExpr) {
+    else if(k == Kind::IndexExpr) {
         let kids = Tree::children(t, o);
         if(kids.len() < 2) { hoist(t, o, seen) } else {
             let a = strip(t, kids[0]);
@@ -3312,11 +3634,11 @@ fn borrowed(t: &Tree, o0: usize, seen: Bool, mutable: Bool) -> (Bool, Bool) {
                             (true, seen or { inner } or { b2 })
                         }
                 }
-            } else { if(ak == Kind::NameExpr) { let (_, b) = hoist(t, kids[1], seen); (true, b) }
-            else { let (_, b) = hoist(t, o, seen); (true, b) } }
+            } else if(ak == Kind::NameExpr) { let (_, b) = hoist(t, kids[1], seen); (true, b) }
+            else { let (_, b) = hoist(t, o, seen); (true, b) }
         }
     }
-    else { let (_, b) = hoist(t, o, seen); (true, b) } } }
+    else { let (_, b) = hoist(t, o, seen); (true, b) }
 }
 // What is borrowed through, computed on its own: an element where it is.
 fn element_or(t: &Tree, base: usize, mutable: Bool) -> (Bool, Bool) {
@@ -3332,7 +3654,7 @@ fn through_root(t: &Tree, f: usize) -> Option<usize> {
             let b = strip(t, b0);
             let k = Tree::kind(t, b);
             if(k == Kind::NameExpr and { Tree::own_token(t, b, "::").is_none() }) { None }
-            else { if(k == Kind::DerefExpr) {
+            else if(k == Kind::DerefExpr) {
                 match(Tree::nth_child(t, b, 0)) {
                     Some(i0) =>
                         let i = strip(t, i0);
@@ -3340,10 +3662,17 @@ fn through_root(t: &Tree, f: usize) -> Option<usize> {
                     None => None
                 }
             }
-            else { if(k == Kind::FieldExpr) { tail through_root(t, b) } else { Some(b) } } }
+            else if(k == Kind::FieldExpr) { tail through_root(t, b) } else { Some(b) }
     }
 }
 fn single_star(t: &Tree, d: usize) -> Bool { match(Tree::own_token(t, d, "*")) { Some(_) => true, None => false } }
+// Whether computing `n` does nothing: a variable, or a field of one.
+fn place_path(t: &Tree, n0: usize) -> Bool {
+    let n = strip(t, n0);
+    let k = Tree::kind(t, n);
+    if(k == Kind::NameExpr) { Tree::own_token(t, n, "::").is_none() }
+    else if(k == Kind::FieldExpr) { match(Tree::nth_child(t, n, 0)) { Some(b) => tail place_path(t, b), None => false } } else { false }
+}
 // Whether a borrow through what is computed is written in `n`, outside the
 // statements of a block or a callable.
 fn has_through(t: &Tree, n: usize) -> Bool {

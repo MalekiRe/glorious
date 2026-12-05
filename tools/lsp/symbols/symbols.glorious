@@ -124,9 +124,9 @@ fn item_symbol(s: &Source, outer: usize, n: usize, in_type: Bool, out: &mut Vec<
     let t = &s.tree;
     let k = Tree::kind(t, n);
     if(k == Kind::Fn or { k == Kind::TraitFn }) { named(s, if(in_type) { METHOD } else { FUNCTION }, outer, n, Vec::new()) }
-    else { if(k == Kind::ExternFn) { named(s, FUNCTION, outer, n, Vec::new()) }
-    else { if(k == Kind::Struct) { named(s, STRUCT, outer, n, fields(s, n)) }
-    else { if(k == Kind::Enum) {
+    else if(k == Kind::ExternFn) { named(s, FUNCTION, outer, n, Vec::new()) }
+    else if(k == Kind::Struct) { named(s, STRUCT, outer, n, fields(s, n)) }
+    else if(k == Kind::Enum) {
         let vs = Tree::children_of(t, n, Kind::Variant);
         let mut children = Vec::new();
         let mut j = 0;
@@ -136,7 +136,7 @@ fn item_symbol(s: &Source, outer: usize, n: usize, in_type: Bool, out: &mut Vec<
         };
         named(s, ENUM, outer, n, children)
     }
-    else { if(k == Kind::Effect) {
+    else if(k == Kind::Effect) {
         let ops = Tree::children_of(t, n, Kind::EffectOp);
         let mut children = Vec::new();
         let mut j = 0;
@@ -146,17 +146,17 @@ fn item_symbol(s: &Source, outer: usize, n: usize, in_type: Bool, out: &mut Vec<
         };
         named(s, INTERFACE, outer, n, children)
     }
-    else { if(k == Kind::Trait) {
+    else if(k == Kind::Trait) {
         let mut children = Vec::new();
         items(s, n, true, &mut children);
         named(s, INTERFACE, outer, n, children)
     }
-    else { if(k == Kind::Mod) {
+    else if(k == Kind::Mod) {
         let mut children = Vec::new();
         items(s, n, false, &mut children);
         named(s, MODULE, outer, n, children)
     }
-    else { if(k == Kind::Impl) {
+    else if(k == Kind::Impl) {
         let mut children = Vec::new();
         items(s, n, true, &mut children);
         // (Named by what is written before its body: `impl Trait for T`.)
@@ -167,12 +167,12 @@ fn item_symbol(s: &Source, outer: usize, n: usize, in_type: Bool, out: &mut Vec<
         let head = if(head_end > head_from) { squeezed(t.text.as_str().slice(head_from, head_end)) } else { String::from("impl") };
         Some(symbol(s, head, CLASS, outer, first, children))
     }
-    else { if(k == Kind::TypeAlias or { k == Kind::TraitType } or { k == Kind::ImplType }) { named(s, TYPE_PARAMETER, outer, n, Vec::new()) }
-    else { if(k == Kind::Const or { k == Kind::TraitConst } or { k == Kind::ImplConst }) { named(s, CONSTANT, outer, n, Vec::new()) }
-    else { if(k == Kind::Let) { named(s, VARIABLE, outer, n, Vec::new()) }
-    else { if(k == Kind::Fixity) { named(s, OPERATOR, outer, n, Vec::new()) }
-    else { if(k == Kind::Extern) { items(s, n, false, out); None }
-    else { None } } } } } } } } } } } } }
+    else if(k == Kind::TypeAlias or { k == Kind::TraitType } or { k == Kind::ImplType }) { named(s, TYPE_PARAMETER, outer, n, Vec::new()) }
+    else if(k == Kind::Const or { k == Kind::TraitConst } or { k == Kind::ImplConst }) { named(s, CONSTANT, outer, n, Vec::new()) }
+    else if(k == Kind::Let) { named(s, VARIABLE, outer, n, Vec::new()) }
+    else if(k == Kind::Fixity) { named(s, OPERATOR, outer, n, Vec::new()) }
+    else if(k == Kind::Extern) { items(s, n, false, out); None }
+    else { None }
 }
 
 pub fn document_symbols(s: &Source) -> Json {

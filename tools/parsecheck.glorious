@@ -34,24 +34,24 @@ fn item_outline(t: &Tree, n: usize, out: &mut String) {
     let name = Tree::name_text(t, n);
     let named = fn(word: &str) { let line = String::from(word) + " " + name; push_line(out, line.as_str()) };
     if(k == Kind::Fn) { named("fn") }
-    else { if(k == Kind::Struct) { named("struct") }
-    else { if(k == Kind::Enum) { named("enum") }
-    else { if(k == Kind::Trait) { named("trait") }
-    else { if(k == Kind::Effect) { named("effect") }
-    else { if(k == Kind::TypeAlias) { named("type") }
-    else { if(k == Kind::Const or { k == Kind::Let }) { named("const") }
-    else { if(k == Kind::Mod) { named("mod") }
-    else { if(k == Kind::Coerce) { named("coerce") }
-    else { if(k == Kind::Fixity) { push_line(out, "fixity") }
-    else { if(k == Kind::Extern) {
+    else if(k == Kind::Struct) { named("struct") }
+    else if(k == Kind::Enum) { named("enum") }
+    else if(k == Kind::Trait) { named("trait") }
+    else if(k == Kind::Effect) { named("effect") }
+    else if(k == Kind::TypeAlias) { named("type") }
+    else if(k == Kind::Const or { k == Kind::Let }) { named("const") }
+    else if(k == Kind::Mod) { named("mod") }
+    else if(k == Kind::Coerce) { named("coerce") }
+    else if(k == Kind::Fixity) { push_line(out, "fixity") }
+    else if(k == Kind::Extern) {
         let fns = Tree::children_of(t, n, Kind::ExternFn);
         let mut j = 0;
         while({ j < fns.len() }) { let line = String::from("fn ") + Tree::name_text(t, fns[j]); push_line(out, line.as_str()); j = j + 1 }
     }
-    else { if(k == Kind::Use) {
+    else if(k == Kind::Use) {
         match(Tree::child(t, n, Kind::UseTree)) { Some(u) => use_outline(t, u, String::new(), out), None => () }
     }
-    else { if(k == Kind::Impl) { impl_outline(t, n, out) } else { () } } } } } } } } } } } } }
+    else if(k == Kind::Impl) { impl_outline(t, n, out) } else { () }
 }
 
 fn use_outline(t: &Tree, u: usize, before: String, out: &mut String) {
@@ -63,7 +63,7 @@ fn use_outline(t: &Tree, u: usize, before: String, out: &mut String) {
             let kids = Tree::children_of(t, u, Kind::UseTree);
             let mut j = 0;
             while({ j < kids.len() }) { use_outline(t, kids[j], clone(&before), out); j = j + 1 }
-        } else { if(first == "*") {
+        } else if(first == "*") {
             let line = String::from("use ") + before.as_str() + "::*";
             push_line(out, line.as_str())
         } else {
@@ -75,7 +75,7 @@ fn use_outline(t: &Tree, u: usize, before: String, out: &mut String) {
                     if(own.len() >= 3 and { Tree::token_text(t, own[1]) == "as" }) { line.push_str(" as "); line.push_str(Tree::token_text(t, own[2])) } else { () };
                     push_line(out, line.as_str())
             }
-        } }
+        }
     }
 }
 
@@ -83,8 +83,8 @@ fn impl_outline(t: &Tree, n: usize, out: &mut String) {
     let paths = Tree::children_of(t, n, Kind::PathType);
     let tr = if(paths.len() > 0) { path_text(t, paths[0]) } else { String::new() };
     if(Tree::own_token(t, n, "!").is_some()) { let line = String::from("impl !") + tr.as_str(); push_line(out, line.as_str()) }
-    else { if(Tree::child(t, n, Kind::Quantity).is_some()) { push_line(out, "impl Use") }
-    else { if(Tree::own_token(t, n, "for").is_some()) { let line = String::from("impl ") + tr.as_str(); push_line(out, line.as_str()) }
+    else if(Tree::child(t, n, Kind::Quantity).is_some()) { push_line(out, "impl Use") }
+    else if(Tree::own_token(t, n, "for").is_some()) { let line = String::from("impl ") + tr.as_str(); push_line(out, line.as_str()) }
     else {
         let kids = Tree::children(t, n);
         let mut j = 0;
@@ -97,7 +97,7 @@ fn impl_outline(t: &Tree, n: usize, out: &mut String) {
             } else { () };
             j = j + 1
         }
-    } } }
+    }
 }
 
 // Whether the nodes are a tree over the tokens: each inside its parent,
