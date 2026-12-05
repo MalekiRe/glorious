@@ -74,13 +74,18 @@ fn has_rigid(cx: &Cx, t: usize) -> Bool {
     }
 }
 
-// A mismatch, said as stage 1 says it: `WHAT: expected `A`, found `B``.
+// A mismatch, said as stage 1 says it: `WHAT: expected `A`, found `B``,
+// and the effect a row could not take where that is what was wrong.
 fn mismatch(cx: &mut Cx, at: usize, what: &str, expected: usize, found: usize) {
-    let msg = String::from(what) + ": expected `" + shown(cx, expected).as_str() + "`, found `" + shown(cx, found).as_str() + "`";
+    let mut msg = String::from(what) + ": expected `" + shown(cx, expected).as_str() + "`, found `" + shown(cx, found).as_str() + "`";
+    let u = cx.s.unhandled;
+    if(u != NONE) { msg.push_str(" (effect `"); msg.push_str(cx.s.heads[u].name.as_str()); msg.push_str("` is not handled here)") } else { () };
+    cx.s.unhandled = NONE;
     let f = cx.file;
     fail(cx, f, at, msg)
 }
 fn fit(cx: &mut Cx, at: usize, what: &str, expected: usize, found: usize) {
+    cx.s.unhandled = NONE;
     if(not(unify(&mut cx.s, expected, found))) { mismatch(cx, at, what, expected, found) } else { () }
 }
 
@@ -383,6 +388,20 @@ fn meet_assumed(cx: &mut Cx, q: usize) -> Bool {
         };
         true
     }
+}
+
+// A type of a declaration with what traits leave in it found where an
+// implementation says it, outside any body (of `file`).
+pub fn settle_type(p: &Program, cx: &mut Cx, file: usize, module: usize, t: usize) -> usize {
+    cx.file = file;
+    cx.module = module;
+    cx.pends = Vec::new();
+    cx.peqs = Vec::new();
+    cx.assumed = Vec::new();
+    cx.litvars = Vec::new();
+    let x = open(p, cx, t, 0);
+    solve(p, cx, false);
+    x
 }
 
 // Meet what can be met; with `last`, say what cannot.
@@ -839,10 +858,8 @@ fn struct_ctor(p: &Program, d: usize) -> usize {
     found
 }
 
-// An effect's operation: what it takes and gives, at fresh arguments.
-fn op_type(p: &Program, cx: &mut Cx, d: usize) -> usize { op_type_at(p, cx, d, &Vec::new()) }
-
-// The same, the effect's arguments those written, `take<i64>()`.
+// An effect's operation: what it takes and gives, the effect's arguments
+// those given (written, `take<i64>()`, or a handler's), else fresh.
 fn op_type_at(p: &Program, cx: &mut Cx, d: usize, explicit: &Vec<usize>) -> usize {
     let e = p.decls[d].owner;
     let file = p.decls[d].file;
@@ -850,10 +867,11 @@ fn op_type_at(p: &Program, cx: &mut Cx, d: usize, explicit: &Vec<usize>) -> usiz
     let (gs, gl) = crate::front::types::declare::read_generics(p, cx, file, p.decls[e].node, 0, &mut g);
     let mut args = Vec::new();
     let mut k = 0;
-    let mut e = 0;
+    // (How many of those given are taken: not `e`, the effect.)
+    let mut given = 0;
     while({ k < gl }) {
         let gp = cx.gparams[gs + k];
-        let x = if(gp.kind == 1) { life(&mut cx.s) } else { if(gp.kind == 0 and { e < explicit.len() }) { e = e + 1; explicit[e - 1] } else { fresh(&mut cx.s) } };
+        let x = if(gp.kind == 1) { life(&mut cx.s) } else { if(gp.kind == 0 and { given < explicit.len() }) { given = given + 1; explicit[given - 1] } else { fresh(&mut cx.s) } };
         Vec::push(&mut args, x);
         k = k + 1
     };
@@ -867,7 +885,7 @@ fn op_type_at(p: &Program, cx: &mut Cx, d: usize, explicit: &Vec<usize>) -> usiz
         Vec::push(&mut params, x);
         k = k + 1
     };
-    let (ret, _) = result_of(p, cx, &g, node);
+    let (ret, _, _) = result_of(p, cx, &g, node);
     // (It performs its effect, at the effect's arguments.)
     let eh = crate::front::types::declare::decl_head(p, cx, e);
     let mut eargs = Vec::new();
@@ -886,7 +904,14 @@ fn name_type(p: &Program, cx: &mut Cx, n: usize, explicit: &Vec<usize>) -> usize
     match(meaning(p, cx, n)) {
         Some(Target::Binding(l)) => match(index_of(&cx.locals, &l)) { Some(t) => t, None => let v = fresh(&mut cx.s); HashMap::insert(&mut cx.locals, l, v); v },
         Some(Target::Declared(d)) => decl_type(p, cx, d, explicit, at),
-        None => fresh(&mut cx.s)
+        None =>
+            // (A `const` parameter of the function, `N` of `const N: i64`.)
+            let text = path_text(tr(p, cx), n);
+            let id = name_id(&mut cx.s, text.as_str());
+            let mut found = NONE;
+            let mut k = 0;
+            while({ k < cx.consts.len() }) { let (c, t) = cx.consts[k]; if(c == id) { found = t } else { () }; k = k + 1 };
+            if(found == NONE) { fresh(&mut cx.s) } else { found }
     }
 }
 
@@ -949,9 +974,11 @@ fn check(p: &Program, cx: &mut Cx, n: usize, want: usize, what: &str) -> usize {
     // (A block where no callable is wanted: run, its value.)
     let t = if(k == Kind::Block or { k == Kind::ArmBlock } or { k == Kind::FnExpr }) { arg_callable(p, cx, n, want) } else { infer(p, cx, n, want) };
     if(want != NONE) {
+        cx.s.unhandled = NONE;
         if(not(unify(&mut cx.s, want, t))) {
+            let u = cx.s.unhandled;
             // (A coercion the prelude says, `&Vec<T>` to `&[T]`.)
-            if(not(coerce(p, cx, want, t))) { let at = start_of(p, cx, n); mismatch(cx, at, what, want, t) } else { () }
+            if(not(coerce(p, cx, want, t))) { let at = start_of(p, cx, n); cx.s.unhandled = u; mismatch(cx, at, what, want, t) } else { () }
         } else { () }
     } else { () };
     t
@@ -1213,32 +1240,117 @@ fn infer_at(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
 
 // `handle e { op(x, k) => .., v => .. }`: each arm of an operation given
 // what it takes and its resumption (a callable of what the operation gives,
-// to what the handler gives), the other given the value; what the subject
-// performs handled here.
+// to what the handler gives), the other given the value. What the subject
+// performs of an effect an arm is for is that effect's one instance here,
+// handled (stage 1's `inferHandle`): passed on too where an operation of it
+// has no arm that takes every value; the rest passed on.
 fn infer_handle(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
     let c = first_expr(p, cx, n);
-    let mark = cx.effs.len();
-    let st = if(c != NONE) { infer(p, cx, c, NONE) } else { fresh(&mut cx.s) };
-    Vec::truncate(&mut cx.effs, mark);
-    let r = fresh(&mut cx.s);
     let holder = match(Tree::child(tr(p, cx), n, Kind::ArmBlock)) { Some(b) => b, None => n };
     let arms = Tree::children_of(tr(p, cx), holder, Kind::Arm);
+    // (One instance of each effect handled: its head and arguments.)
+    let mut handled: Vec<usize> = Vec::new();
+    let mut inst_args: Vec<Vec<usize>> = Vec::new();
+    let mut insts: Vec<usize> = Vec::new();
+    let mut j = 0;
+    while({ j < arms.len() }) {
+        let d = arm_op(p, cx, arms[j]);
+        if(d != NONE and { not(handled.contains(&p.decls[d].owner)) }) {
+            let e = p.decls[d].owner;
+            let args = effect_args(p, cx, e);
+            let h = crate::front::types::declare::decl_head(p, cx, e);
+            let inst = crate::front::types::model::effect(&mut cx.s, h, &args);
+            Vec::push(&mut handled, e);
+            Vec::push(&mut inst_args, args);
+            Vec::push(&mut insts, inst)
+        } else { () };
+        j = j + 1
+    };
+    let mark = cx.effs.len();
+    let st = if(c != NONE) { infer(p, cx, c, NONE) } else { fresh(&mut cx.s) };
+    let performed = effects_since(cx, mark);
+    // (Each performed of a handled effect: its instance here.)
+    let mut none_taken = Vec::new();
+    j = 0;
+    while({ j < insts.len() }) { Vec::push(&mut none_taken, false); j = j + 1 };
+    let mut which = Vec::new();
+    j = 0;
+    while({ j < performed.len() }) {
+        let k = crate::front::types::model::find_instance(&cx.s, &insts, &none_taken, performed[j]);
+        if(k != NONE) { let (a, b) = (performed[j], insts[k]); unify(&mut cx.s, a, b); () } else { () };
+        Vec::push(&mut which, k);
+        j = j + 1
+    };
+    let r = fresh(&mut cx.s);
     // (The arms for the value first, `x => ..`: without one, the value is
     // the subject's; then those of operations.)
     let mut completions = 0;
-    let mut j = 0;
+    j = 0;
     while({ j < arms.len() }) {
         if(arm_op(p, cx, arms[j]) == NONE) { completion_arm(p, cx, arms[j], st, r); completions = completions + 1 } else { () };
         j = j + 1
     };
     if(completions == 0) { unify(&mut cx.s, r, st); () } else { () };
+    let mut covered: Vec<usize> = Vec::new();
     j = 0;
     while({ j < arms.len() }) {
         let d = arm_op(p, cx, arms[j]);
-        if(d != NONE) { op_arm(p, cx, arms[j], d, r) } else { () };
+        if(d != NONE) {
+            let mut k = 0;
+            let mut at = 0;
+            while({ k < handled.len() }) { if(handled[k] == p.decls[d].owner) { at = k } else { () }; k = k + 1 };
+            let args = clone(&inst_args[at]);
+            if(op_arm(p, cx, arms[j], d, r, &args)) { Vec::push(&mut covered, d) } else { () }
+        } else { () };
+        j = j + 1
+    };
+    // (What is passed on: what no arm is for, and what an arm is for whose
+    // every operation is not covered.)
+    j = 0;
+    while({ j < performed.len() }) {
+        let k = which[j];
+        if(k == NONE or { not(all_ops_covered(p, handled[k], &covered)) }) { Vec::push(&mut cx.effs, performed[j]) } else { () };
         j = j + 1
     };
     r
+}
+
+// Fresh arguments of an effect, those its operations are at (not its
+// lifetimes).
+fn effect_args(p: &Program, cx: &mut Cx, e: usize) -> Vec<usize> {
+    let mut g = new_gx(p.decls[e].home, p.decls[e].file);
+    let (gs, gl) = crate::front::types::declare::read_generics(p, cx, p.decls[e].file, p.decls[e].node, 0, &mut g);
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < gl }) { if(cx.gparams[gs + k].kind != 1) { let v = fresh(&mut cx.s); Vec::push(&mut out, v) } else { () }; k = k + 1 };
+    out
+}
+
+// Has each operation of effect `e` an arm among `covered`.
+fn all_ops_covered(p: &Program, e: usize, covered: &Vec<usize>) -> Bool {
+    let mut ok = true;
+    let mut d = 0;
+    while({ ok and { d < p.decls.len() } }) {
+        if(p.decls[d].kind == K_OP and { p.decls[d].owner == e } and { not(covered.contains(&d)) }) { ok = false } else { () };
+        d = d + 1
+    };
+    ok
+}
+
+// Does a pattern take every value: a name, `_`, a tuple of such.
+fn irrefutable(p: &Program, cx: &Cx, n: usize) -> Bool {
+    let k = kind_at(p, cx, n);
+    if(k == Kind::WildPat) { true }
+    else { if(k == Kind::NamePat or { k == Kind::MutPat }) {
+        let inner = pattern_child(p, cx, n);
+        if(inner != NONE) { irrefutable(p, cx, inner) } else { match(meaning(p, cx, n)) { Some(Target::Declared(_)) => false, _ => true } }
+    } else { if(k == Kind::TuplePat) {
+        let ps = pattern_children(p, cx, n);
+        let mut ok = true;
+        let mut i = 0;
+        while({ ok and { i < ps.len() } }) { ok = irrefutable(p, cx, ps[i]); i = i + 1 };
+        ok
+    } else { false } } }
 }
 
 // The operation an arm of a handler is for, `NONE` for one of the value.
@@ -1258,20 +1370,24 @@ fn completion_arm(p: &Program, cx: &mut Cx, arm: usize, st: usize, r: usize) {
     fit(cx, at, "the result of a completion clause", r, t)
 }
 
-// The arm for operation `d`: given what it takes, and its resumption (a
-// callable of what the operation gives, to what the handler gives) where
-// one more is written, its value the handler's; else its value is what the
-// operation gives, resumed with.
-fn op_arm(p: &Program, cx: &mut Cx, arm: usize, d: usize, r: usize) {
+// The arm for operation `d` of the effect at `eargs`: given what it takes,
+// and its resumption (a callable of what the operation gives, to what the
+// handler gives) where one more is written, its value the handler's; else
+// its value is what the operation gives, resumed with. Whether it takes
+// every value the operation is given.
+fn op_arm(p: &Program, cx: &mut Cx, arm: usize, d: usize, r: usize, eargs: &Vec<usize>) -> Bool {
     let ps = pats_of(p, cx, arm);
     let first = ps[0];
-    let ot = op_type(p, cx, d);
+    let ot = op_type_at(p, cx, d, eargs);
     let oparams = fn_params(&cx.s, ot);
     let oret = fn_ret(&cx.s, ot);
     let on = cx.s.nodes[find(&cx.s, oret)];
     let returns = not(on.k == T_CON and { on.n == 0 } and { cx.s.heads[on.h].name.as_str() == "Never" });
     let subs = pattern_children(p, cx, first);
+    let mut every = true;
     let mut i = 0;
+    while({ i < subs.len() and { i < oparams.len() } }) { if(not(irrefutable(p, cx, subs[i]))) { every = false } else { () }; i = i + 1 };
+    i = 0;
     while({ i < subs.len() }) {
         let sub = subs[i];
         if(i < oparams.len()) { bind_pat(p, cx, sub, oparams[i]) } else {
@@ -1279,7 +1395,9 @@ fn op_arm(p: &Program, cx: &mut Cx, arm: usize, d: usize, r: usize) {
             let mut one = Vec::new();
             Vec::push(&mut one, oret);
             let none: Vec<usize> = Vec::new();
-            let k = callable(&mut cx.s, &one, r, &none, NONE);
+            // (It performs what the handler's place does: whatever that is.)
+            let rest = fresh(&mut cx.s);
+            let k = callable(&mut cx.s, &one, r, &none, rest);
             bind_pat(p, cx, sub, k)
         };
         i = i + 1
@@ -1295,7 +1413,8 @@ fn op_arm(p: &Program, cx: &mut Cx, arm: usize, d: usize, r: usize) {
         let t = infer_stmts(p, cx, &stmts, r);
         let what = String::from("the result of the arm for `") + x.as_str() + "`";
         fit(cx, at, what.as_str(), r, t)
-    }
+    };
+    every
 }
 
 // `<T as Trait>::f`: the trait's function, `Self` the type.
@@ -1369,10 +1488,12 @@ fn literal_count(p: &Program, cx: &Cx, n: usize) -> i64 {
     }
 }
 
+// What `*t` reads: of a type not known yet, a reference, `&` or `&mut` as
+// it turns out.
 fn deref_once(p: &Program, cx: &mut Cx, t: usize) -> usize {
     let x = find(&cx.s, t);
     if(cx.s.nodes[x].k == T_REF) { kid(&cx.s, x, 0) }
-    else { if(cx.s.nodes[x].k == T_VAR) { let v = fresh(&mut cx.s); let r = reference(&mut cx.s, false, v); unify(&mut cx.s, x, r); v }
+    else { if(cx.s.nodes[x].k == T_VAR) { let v = fresh(&mut cx.s); let r = crate::front::types::model::reference_any(&mut cx.s, v); unify(&mut cx.s, x, r); v }
     else { deref_type(p, cx, x) } }
 }
 
@@ -1471,10 +1592,13 @@ fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, wh
         let mut i = 0;
         while({ i < args.len() }) { let t = infer(p, cx, args[i], NONE); Vec::push(&mut ps, t); i = i + 1 };
         let r = fresh(&mut cx.s);
+        // (What it performs: whatever it turns out to.)
         let none: Vec<usize> = Vec::new();
-        let g = callable(&mut cx.s, &ps, r, &none, NONE);
+        let open_row = fresh(&mut cx.s);
+        let g = callable(&mut cx.s, &ps, r, &none, open_row);
         if(not(unify(&mut cx.s, fx, g))) {
-            let msg = String::from(what) + " is not a callable: it is `" + shown(cx, fx).as_str() + "`";
+            let count = if(args.len() == 1) { String::from("1 argument") } else { args.len().to_string() + " arguments" };
+            let msg = String::from(what) + " is called with " + count.as_str() + ": expected `" + shown(cx, g).as_str() + "`, found `" + shown(cx, fx).as_str() + "`";
             let fl = cx.file;
             fail(cx, fl, at, msg)
         } else { () };
@@ -1482,12 +1606,9 @@ fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, wh
     } else {
         let ps = fn_params(&cx.s, fx);
         let r = fn_ret(&cx.s, fx);
-        // (What it performs is performed here.)
-        let es = crate::front::types::model::fn_effs(&cx.s, fx);
-        let mut i0 = 0;
-        while({ i0 < es.len() }) { Vec::push(&mut cx.effs, es[i0]); i0 = i0 + 1 };
         if(ps.len() != given) {
-            let msg = what.to_string() + " takes " + ps.len().to_string().as_str() + " arguments, but is given " + given.to_string().as_str();
+            let takes = if(ps.len() == 1) { String::from("1 argument") } else { ps.len().to_string() + " arguments" };
+            let msg = what.to_string() + " takes " + takes.as_str() + ", but is given " + given.to_string().as_str();
             let fl = cx.file;
             fail(cx, fl, at, msg);
             let mut i = 0;
@@ -1511,12 +1632,31 @@ fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, wh
                     while({ not(done) and { q < cx.pends.len() } }) { if(self_defaults(p, cx, q, true, v)) { done = true } else { () }; q = q + 1 }
                 } else { () };
                 decide_arg(p, cx, ps[i + off]);
+                // (A callable written where one is wanted whose parameters
+                // are not known: what is asked that can be met, met first,
+                // `T` of `A: Indexed<Element = T>` once `A` is known.)
+                let ak = kind_at(p, cx, args[i]);
+                let pf = find(&cx.s, ps[i + off]);
+                if((ak == Kind::FnExpr or { ak == Kind::ArmBlock } or { ak == Kind::Block }) and { cx.s.nodes[pf].k == T_FN } and { has_var(&cx.s, pf) }) {
+                    solve(p, cx, false);
+                    run_projs(p, cx);
+                    ()
+                } else { () };
                 check(p, cx, args[i], ps[i + off], label.as_str());
                 i = i + 1
             };
+            perform(cx, fx);
             r
         }
     }
+}
+
+// What a callable called performs is performed where it is: the effects of
+// its row, as far as it is known once its arguments are read.
+fn perform(cx: &mut Cx, fx: usize) {
+    let (es, _) = crate::front::types::model::fn_row(&cx.s, fx);
+    let mut i = 0;
+    while({ i < es.len() }) { Vec::push(&mut cx.effs, es[i]); i = i + 1 }
 }
 
 // The arguments of a call: in brackets, then the blocks after them.
@@ -1829,10 +1969,9 @@ fn infer_let(p: &Program, cx: &mut Cx, s: usize) {
     let value = first_expr(p, cx, s);
     let declared = if(ty == NONE) { NONE } else { body_type(p, cx, ty) };
     let vt = if(value == NONE) { if(declared == NONE) { fresh(&mut cx.s) } else { declared } } else {
-        if(declared == NONE) {
-            let vk = kind_at(p, cx, value);
-            if(vk == Kind::Block) { arg_callable(p, cx, value, NONE) } else { infer(p, cx, value, NONE) }
-        } else { check(p, cx, value, declared, "the value of a `let` with a type") }
+        // (A block is run there, its value the `let`'s, as stage 1 has it.)
+        if(declared == NONE) { infer(p, cx, value, NONE) }
+        else { check(p, cx, value, declared, "the value of a `let` with a type") }
     };
     let bt = if(declared == NONE) { vt } else { declared };
     if(pat != NONE) { bind_pat(p, cx, pat, bt) } else { () };
@@ -1880,7 +2019,8 @@ fn callable_inner(p: &Program, cx: &mut Cx, n: usize, want: usize, mark: usize) 
         let at = start_of(p, cx, n);
         fit(cx, at, "the result of a clause", ret, r);
         let effs = effects_since(cx, mark);
-        callable(&mut cx.s, &params, ret, &effs, NONE)
+        let rest = fresh(&mut cx.s);
+        callable(&mut cx.s, &params, ret, &effs, rest)
     } else { if(k == Kind::ArmBlock) {
         arms_callable(p, cx, n, w, wfn, ret, mark)
     } else { if(k == Kind::FnExpr) {
@@ -1914,7 +2054,8 @@ fn arms_callable(p: &Program, cx: &mut Cx, n: usize, w: usize, wfn: Bool, ret: u
             j = j + 1
         };
         let effs = effects_since(cx, mark);
-        callable(&mut cx.s, &params, ret, &effs, NONE)
+        let rest = fresh(&mut cx.s);
+        callable(&mut cx.s, &params, ret, &effs, rest)
 }
 
 // `fn(a: A) -> R { body }`.
@@ -1939,7 +2080,8 @@ fn fn_callable(p: &Program, cx: &mut Cx, n: usize, w: usize, wfn: Bool, ret: usi
             None => ()
         };
         let effs = effects_since(cx, mark);
-        callable(&mut cx.s, &params, ret2, &effs, NONE)
+        let rest = fresh(&mut cx.s);
+        callable(&mut cx.s, &params, ret2, &effs, rest)
 }
 
 // An arm's patterns, a tuple's parts where it stands for the parameters.
@@ -2014,7 +2156,9 @@ fn bind_pat_at(p: &Program, cx: &mut Cx, n: usize, t: usize) {
         }
     } else { if(k == Kind::TuplePat) {
         let ps = pattern_children(p, cx, n);
-        bind_tuple(p, cx, &ps, t, at)
+        // (`(x)`, one without a comma: the pattern in brackets.)
+        if(ps.len() == 1 and { Tree::own_token(tr(p, cx), n, ",").is_none() }) { bind_pat(p, cx, ps[0], t) }
+        else { bind_tuple(p, cx, &ps, t, at) }
     } else { if(k == Kind::CtorPat or { k == Kind::RecordPat }) {
         let d = match(meaning(p, cx, n)) { Some(Target::Declared(d)) => d, _ => NONE };
         let c = if(d == NONE) { NONE } else { if(p.decls[d].kind == K_TYPE) { struct_ctor(p, d) } else { ctor_of_decl(p, cx, d) } };
@@ -2175,7 +2319,7 @@ fn rest_at(p: &Program, cx: &Cx, ps: &Vec<usize>) -> usize {
 // implementation's parameters and `Self`), and what it is given besides its
 // own bounds (its implementation's conditions, a run of `bounds`); `name` as
 // stage 1 names it.
-pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usize, name: String, sig: Sig, self_ty: usize, given_start: usize, given_len: usize) {
+pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usize, name: String, sig: Sig, self_ty: usize, given_start: usize, given_len: usize, own_row: Bool) {
     cx.file = file;
     cx.module = module;
     cx.locals = HashMap::new();
@@ -2203,6 +2347,13 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
         Vec::push(&mut args, x);
         Vec::push(&mut cx.gx_names, gp.name);
         Vec::push(&mut cx.gx_tys, x);
+        k = k + 1
+    };
+    cx.consts = Vec::new();
+    k = 0;
+    while({ k < sig.glen }) {
+        let gp = cx.gparams[sig.gstart + k];
+        if(gp.kind == 3 and { gp.default != NONE }) { let t = subst(&mut cx.s, gp.default, &args); Vec::push(&mut cx.consts, (gp.name, t)) } else { () };
         k = k + 1
     };
     cx.self_ty = if(self_ty == NONE) { NONE } else { subst(&mut cx.s, self_ty, &args) };
@@ -2267,11 +2418,39 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
     };
     default_lits(cx);
     solve(p, cx, true);
+    // What it performs, against what it says it does (stage 1's `unifyRow`
+    // of its row with the one written): where that says no more than its
+    // effects, each it performs one of them. (A function of an
+    // implementation performs what its trait's says: not looked at here.)
+    if(own_row) {
+        let (said_effs, said_tail) = crate::front::types::model::fn_row(&cx.s, fx);
+        if(said_tail == NONE) {
+            let said = crate::front::types::model::collapse(&cx.s, &said_effs);
+            let done = crate::front::types::model::collapse(&cx.s, &cx.effs);
+            let mut taken = Vec::new();
+            k = 0;
+            while({ k < said.len() }) { Vec::push(&mut taken, false); k = k + 1 };
+            let mut wrong = NONE;
+            k = 0;
+            while({ wrong == NONE and { k < done.len() } }) {
+                let i = crate::front::types::model::find_instance(&cx.s, &said, &taken, done[k]);
+                if(i == NONE) { wrong = done[k] } else { let (a, b) = (done[k], said[i]); unify(&mut cx.s, a, b); () };
+                k = k + 1
+            };
+            if(wrong != NONE) {
+                let said_text = if(said.len() == 0) { String::from("nothing") } else { effects_shown(cx, &said) };
+                let msg = String::from("`") + name.as_str() + "` says it performs " + said_text.as_str() + ", and that is not what it performs: effect `"
+                    + cx.s.heads[cx.s.nodes[wrong].h].name.as_str() + "` is not handled here";
+                cx.err_stmt = NONE;
+                fail(cx, file, NONE, msg)
+            } else { () }
+        } else { () }
+    } else { () };
     // What is found, shown. (Of a function the compiler names, `%default:..`,
     // not its signature nor its `let`s: stage 1 reports none.)
     let reported = not(name.as_str().starts_with("%"));
     let sig_shown = show(&cx.s, sig.ty, false);
-    if(reported) { Vec::push(&mut cx.out_fns, (name, sig_shown)) } else { () };
+    if(reported) { note_fn(p, cx, clone(&name), fx, sig_shown) } else { () };
     k = 0;
     while({ k < cx.let_log.len() }) {
         let (f, s, pat, t) = cx.let_log[k];
@@ -2341,6 +2520,7 @@ fn let_names(p: &Program, cx: &Cx, f: usize, pat: usize, t: usize, out: &mut Vec
         let mut ps = Vec::new();
         let mut i = 0;
         while({ i < kids.len() }) { if(is_pattern(Tree::kind(tree, kids[i]))) { Vec::push(&mut ps, kids[i]) } else { () }; i = i + 1 };
+        if(ps.len() == 1 and { Tree::own_token(tree, pat, ",").is_none() }) { let_names(p, cx, f, ps[0], t, out) } else {
         let x = find(&cx.s, t);
         let n = cx.s.nodes[x];
         let last = if(ps.len() > 0) { ps[ps.len() - 1] } else { NONE };
@@ -2366,7 +2546,7 @@ fn let_names(p: &Program, cx: &Cx, f: usize, pat: usize, t: usize, out: &mut Vec
                 if(whole) { let_names(p, cx, f, ps[i], flat[i], out) } else { let_unknown(p, cx, f, ps[i], out) };
                 i = i + 1
             }
-        }
+        } }
     } else { () } } }
 }
 // The pattern a node has among its children, `NONE` if none.
@@ -2389,4 +2569,168 @@ fn let_unknown(p: &Program, cx: &Cx, f: usize, pat: usize, out: &mut Vec<(String
         let mut i = 0;
         while({ i < kids.len() }) { if(is_pattern(Tree::kind(tree, kids[i]))) { let_unknown(p, cx, f, kids[i], out) } else { () }; i = i + 1 }
     } else { () } }
+}
+
+// ---------------------------------------------------------------- rows written
+
+// A row's effects as stage 1 says them (`showEffs`): `{A, B<i64>}`.
+fn effects_shown(cx: &Cx, effs: &Vec<usize>) -> String {
+    let mut out = String::from("{");
+    let mut i = 0;
+    while({ i < effs.len() }) {
+        if(i > 0) { out.push_str(", ") } else { () };
+        let e = cx.s.nodes[effs[i]];
+        out.push_str(cx.s.heads[e.h].name.as_str());
+        if(e.n > 0) {
+            out.push_str("<");
+            let mut j = 0;
+            while({ j < e.n }) { if(j > 0) { out.push_str(", ") } else { () }; out.push_str(show(&cx.s, kid(&cx.s, effs[i], j), false).as_str()); j = j + 1 };
+            out.push_str(">")
+        } else { () };
+        i = i + 1
+    };
+    out.push_str("}");
+    out
+}
+
+// A function found, `NAME`, of type `t` shown `shown`: its type, and what
+// it performs as its signature is written (`row NAME: {..}`).
+pub fn note_fn(p: &Program, cx: &mut Cx, name: String, t: usize, shown: String) {
+    let row = written_row(p, cx, t);
+    Vec::push(&mut cx.out_rows, (clone(&name), row));
+    Vec::push(&mut cx.out_fns, (name, shown))
+}
+
+// What a function of type `t` performs, as stage 1 writes its signature
+// (`Check.writeSignature`, `writeEffs`): each effect by its last name, at
+// its arguments as written, and after `|` the row parameter that stands
+// for the rest where what it takes or gives names it (`e`, `e1`, .. in the
+// order met); `{}` for nothing. (Its unknowns named `T`, `U`, .. as met.)
+pub fn written_row(p: &Program, cx: &Cx, t: usize) -> String {
+    let x = find(&cx.s, t);
+    if(cx.s.nodes[x].k != T_FN) { String::from("{}") } else {
+        let mut vars: Vec<usize> = Vec::new();
+        let mut rows: Vec<usize> = Vec::new();
+        let n = cx.s.nodes[x];
+        let mut i = 0;
+        while({ i < n.n + 1 }) { let mut sink = String::new(); write_ty(p, cx, kid(&cx.s, x, i), &mut vars, &mut rows, &mut sink); i = i + 1 };
+        let (effs, rtail) = crate::front::types::model::fn_row(&cx.s, x);
+        let mut own = NONE;
+        i = 0;
+        while({ i < rows.len() }) { if(rtail != NONE and { same_tail(cx, rows[i], rtail) }) { own = i } else { () }; i = i + 1 };
+        let mut out = String::new();
+        write_effs(p, cx, &effs, if(own == NONE) { NONE } else { rows[own] }, &mut vars, &mut rows, &mut out);
+        if(out.len() == 0) { String::from("{}") } else { out }
+    }
+}
+
+// Is a row's rest the same one: one unknown, one row parameter.
+fn same_tail(cx: &Cx, a: usize, b: usize) -> Bool {
+    let x = find(&cx.s, a);
+    let y = find(&cx.s, b);
+    x == y or { let (n, m) = (cx.s.nodes[x], cx.s.nodes[y]); n.k == m.k and { n.k == T_PARAM or { n.k == T_RIGID } } and { n.h == m.h } }
+}
+
+// A type as the language writes it (`writeTy`).
+fn write_ty(p: &Program, cx: &Cx, t: usize, vars: &mut Vec<usize>, rows: &mut Vec<usize>, out: &mut String) {
+    let x = find(&cx.s, t);
+    let n = cx.s.nodes[x];
+    if(n.k == T_VAR) {
+        let mut at = NONE;
+        let mut i = 0;
+        while({ i < vars.len() }) { if(vars[i] == x) { at = i } else { () }; i = i + 1 };
+        if(at == NONE) { Vec::push(vars, x); at = vars.len() - 1 } else { () };
+        let letters = ["T", "U", "V", "W", "X", "Y", "Z", "A", "B", "C", "D", "F", "G", "H", "K", "L", "M", "N", "P", "Q", "R", "S"];
+        if(at < 22) { out.push_str(letters[at]) } else { out.push_str("T"); out.push_str(at.to_string().as_str()) }
+    } else { if(n.k == T_RIGID) { out.push_str(cx.s.names[n.h].as_str()) }
+    else { if(n.k == T_CON) {
+        let name = type_name(p, cx, n.h);
+        if(n.n == 0) { if(name.as_str() == "Never") { out.push_str("!") } else { out.push_str(name.as_str()) } }
+        else {
+            out.push_str(name.as_str());
+            out.push_str("<");
+            let mut i = 0;
+            while({ i < n.n }) { if(i > 0) { out.push_str(", ") } else { () }; write_ty(p, cx, kid(&cx.s, x, i), vars, rows, out); i = i + 1 };
+            out.push_str(">")
+        }
+    } else { if(n.k == T_TUPLE) {
+        out.push_str("(");
+        let mut i = 0;
+        while({ i < n.n }) { if(i > 0) { out.push_str(", ") } else { () }; write_ty(p, cx, kid(&cx.s, x, i), vars, rows, out); i = i + 1 };
+        if(n.n == 1) { out.push_str(",") } else { () };
+        out.push_str(")")
+    } else { if(n.k == T_FN) {
+        out.push_str("fn(");
+        let mut i = 0;
+        while({ i < n.n }) { if(i > 0) { out.push_str(", ") } else { () }; write_ty(p, cx, kid(&cx.s, x, i), vars, rows, out); i = i + 1 };
+        out.push_str(") -> ");
+        write_ty(p, cx, kid(&cx.s, x, n.n), vars, rows, out);
+        let (effs, rtail) = crate::front::types::model::fn_row(&cx.s, x);
+        let mut e = String::new();
+        write_effs(p, cx, &effs, rtail, vars, rows, &mut e);
+        if(e.len() > 0) { out.push_str(" / "); out.push_str(e.as_str()) } else { () }
+    } else { if(n.k == T_REF) {
+        if(n.h == 1) { out.push_str("&mut ") } else { out.push_str("&") };
+        write_ty(p, cx, kid(&cx.s, x, 0), vars, rows, out)
+    } else { out.push_str("_") } } } } } }
+}
+
+// What a callable performs, `{Log, Ask<i64> | e}`, nothing where nothing
+// (`writeEffs`): its rest named where it is an unknown or a row parameter.
+fn write_effs(p: &Program, cx: &Cx, effs: &Vec<usize>, rtail: usize, vars: &mut Vec<usize>, rows: &mut Vec<usize>, out: &mut String) {
+    let mut named = Vec::new();
+    let mut i = 0;
+    while({ i < effs.len() }) {
+        let e = cx.s.nodes[effs[i]];
+        let mut one = last_segment(cx.s.heads[e.h].name.as_str());
+        if(e.n > 0) {
+            one.push_str("<");
+            let mut j = 0;
+            while({ j < e.n }) { if(j > 0) { one.push_str(", ") } else { () }; write_ty(p, cx, kid(&cx.s, effs[i], j), vars, rows, &mut one); j = j + 1 };
+            one.push_str(">")
+        } else { () };
+        Vec::push(&mut named, one);
+        i = i + 1
+    };
+    let mut row = String::new();
+    if(rtail != NONE) {
+        let tx = find(&cx.s, rtail);
+        let tk = cx.s.nodes[tx].k;
+        if(tk == T_VAR or { tk == T_PARAM } or { (tk == T_RIGID and { cx.s.names[cx.s.nodes[tx].h].as_str() != "%any" }) }) {
+            let mut at = NONE;
+            i = 0;
+            while({ i < rows.len() }) { if(same_tail(cx, rows[i], tx)) { at = i } else { () }; i = i + 1 };
+            if(at == NONE) { Vec::push(rows, tx); at = rows.len() - 1 } else { () };
+            row.push_str("e");
+            if(at > 0) { row.push_str(at.to_string().as_str()) } else { () }
+        } else { () }
+    } else { () };
+    if(named.len() > 0 or { row.len() > 0 }) {
+        out.push_str("{");
+        i = 0;
+        while({ i < named.len() }) { if(i > 0) { out.push_str(", ") } else { () }; out.push_str(named[i].as_str()); i = i + 1 };
+        if(row.len() > 0) { if(named.len() > 0) { out.push_str(" | ") } else { out.push_str("| ") }; out.push_str(row.as_str()) } else { () };
+        out.push_str("}")
+    } else { () }
+}
+
+// A declared type's name as a program writes it (`typeName`): the
+// library's by its last name, a program's whole (before an `@`).
+fn type_name(p: &Program, cx: &Cx, h: usize) -> String {
+    let name = cx.s.heads[h].name.as_str();
+    let d = cx.s.heads[h].decl;
+    let b = name.as_bytes();
+    let mut end = b.len();
+    let mut i = 0;
+    while({ i < b.len() }) { if(int(b[i]) == 64 and { end == b.len() }) { end = i } else { () }; i = i + 1 };
+    let bare = String::from(name.slice(0, end));
+    if(d != NONE and { p.decls[d].file != NO } and { p.files[p.decls[d].file].library }) { last_segment(bare.as_str()) } else { bare }
+}
+
+fn last_segment(x: &str) -> String {
+    let b = x.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while({ i + 1 < b.len() }) { if(int(b[i]) == 58 and { int(b[i + 1]) == 58 }) { start = i + 2 } else { () }; i = i + 1 };
+    String::from(x.slice(start, b.len()))
 }

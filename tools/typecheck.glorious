@@ -1,13 +1,14 @@
 // The types of each program named (`front::types`): each function's type
-// and each `let`'s names with their types, then what is wrong (`error ..`,
-// the first first), or `ok`. With `--at LINE:COL` after a file, the type of
-// what is at that place of it instead.
+// and what it performs, and each `let`'s names with their types, then what
+// is wrong (`error ..`, the first first), or `ok`. With `--at LINE:COL`
+// after a file, the type of what is at that place of it instead.
 //
 // `typecheck [--library DIR] [--oracle] FILES`: the library's directory is
 // `DIR`, else `GLORIOUS_LIBRARY`, else the `library` beside the first file
 // or a directory above it. With `--oracle`, as `tools/oracle/Types.lean`
 // writes the compiler's (`tools/oracle/types.sh` compares them): the
-// functions of the program's own, `fn NAME: TYPE` sorted by name, each
+// functions of the program's own, `fn NAME: TYPE` sorted by name, then
+// `row NAME: {..}`, what each performs as its signature is written; each
 // `let` of the first file, `let LINE:COL NAME: TYPE` in order of place,
 // then `ok` or the first error.
 mod front;
@@ -29,6 +30,16 @@ fn report(p: &Program, cx: &Cx, out: &mut String) {
     Vec::sort(&mut fns);
     k = 0;
     while({ k < fns.len() }) { out.push_str(fns[k].as_str()); out.push_str("\n"); k = k + 1 };
+    let mut rows: Vec<String> = Vec::new();
+    k = 0;
+    while({ k < cx.out_rows.len() }) {
+        let (n, r) = clone(&cx.out_rows[k]);
+        Vec::push(&mut rows, String::from("row ") + n.as_str() + ": " + r.as_str());
+        k = k + 1
+    };
+    Vec::sort(&mut rows);
+    k = 0;
+    while({ k < rows.len() }) { out.push_str(rows[k].as_str()); out.push_str("\n"); k = k + 1 };
     // (The first file's, by place, then name.)
     let mut lets: Vec<(usize, String)> = Vec::new();
     k = 0;

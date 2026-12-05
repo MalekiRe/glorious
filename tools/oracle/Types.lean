@@ -9,7 +9,10 @@ for `tools/oracle/types.sh` to compare with `tools/typecheck.glorious
   signatures` makes one, `lenient`, refusing nothing), for each function
   of the program's own (not the prelude's nor the library's), a line
   `fn NAME: TYPE`, its type as the checker found it (`Check.showTy` of its
-  scheme, what it is general in `_`); then for each `let` a line
+  scheme, what it is general in `_`); then of each a line `row NAME:
+  EFFECTS`, what it performs as its signature is written
+  (`Check.writtenSignatures`' `effects`, `{}` for nothing; none where its
+  signature cannot be written); then for each `let` a line
   `let LINE:COL NAME: TYPE`, at the place of its statement, each name it
   binds (a name, or names in tuples) with the type the checker found of
   the value (`St.bodyTys`, by the node's identity); a type not known whole
@@ -81,6 +84,15 @@ def report (st : Check.St) (src : String) (std : Bool) : IO Unit := do
   let own := own.toArray.qsort (fun a b => a.1.name < b.1.name)
   for (name, scheme) in own do
     IO.println s!"fn {name.name}: {shownTy st scheme.ty}"
+  -- (What each performs, as its signature is written, `Written.effects`.)
+  let written : Std.HashMap String Check.Written := (Check.writtenSignatures st).foldl (fun m (n, w) =>
+    match w with
+    | .ok w => m.insert n w
+    | .error _ => m) {}
+  for (name, _) in own do
+    if let some w := written[name.name]? then
+      let effects := if w.effects.isEmpty then "{}" else w.effects
+      IO.println s!"row {name.name}: {effects}"
   let mut lines : Array (Nat × Nat × String) := #[]
   for (name, _) in own do
     let some body := st.decidedFns[name.id]? | continue

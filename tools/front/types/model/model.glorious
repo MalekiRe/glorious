@@ -27,13 +27,19 @@ pub const T_PARAM: i64 = 7;
 pub const T_ASSOC: i64 = 8;
 // An effect of a callable's row: its head and its arguments.
 pub const T_EFF: i64 = 9;
+// What the rest of a row (a `T_VAR` where a callable's `row` is) is made:
+// these effects (`n` of them), then `row`, the rest of it (`NONE`: no more).
+pub const T_ROW: i64 = 10;
 
 pub const NONE: usize = 1000000000000;
 
 // `h`: the head, the variable, the parameter or rigid's number, whether a
-// reference is `&mut` (1); `a..a+n` its parts in `kids`; of a callable, `n`
-// parameters then the result then `m` effects, and `tail` the row variable
-// (`NONE`: no more than those); of an associated type, `m` the trait.
+// reference is `&mut` (1; 2 where that is not known yet, stage 1's unknown
+// `how`); `a..a+n` its parts in `kids`; of a callable, `n`
+// parameters then the result then `m` effects, and `row` what stands for
+// the rest of its row (`NONE`: no more than those; an unknown, `T_VAR`, made
+// a `T_ROW`; a row parameter, `T_PARAM` or `T_RIGID`); of an associated
+// type, `m` the trait.
 pub struct TNode { pub k: i64, pub h: usize, pub a: usize, pub n: usize, pub m: usize, pub row: usize }
 impl Use<[0, *]> for TNode {}
 
@@ -61,12 +67,15 @@ pub struct Store {
     // The types made once: `()`; the head of a tuple taken as its first and
     // the rest, `(H, ..R)` (stage 1's `%Cons`).
     pub unit: usize,
-    pub cons: usize
+    pub cons: usize,
+    // The head of the effect two rows last could not be made one at, the
+    // one one has and the other cannot (`NONE`: none).
+    pub unhandled: usize
 }
 
 pub fn new_store() -> Store {
     let mut s = Store { nodes: Vec::new(), kids: Vec::new(), binds: Vec::new(), lits: Vec::new(), heads: Vec::new(),
-                        head_of: HashMap::new(), names: Vec::new(), name_of: HashMap::new(), unit: 0, cons: 0 };
+                        head_of: HashMap::new(), names: Vec::new(), name_of: HashMap::new(), unit: 0, cons: 0, unhandled: NONE };
     let none: Vec<usize> = Vec::new();
     s.unit = tuple(&mut s, &none);
     s.cons = head_id(&mut s, "%Cons", NONE);
@@ -130,6 +139,13 @@ pub fn reference(s: &mut Store, uniq: Bool, t: usize) -> usize {
     let mut v = Vec::new();
     Vec::push(&mut v, t);
     push_node(s, T_REF, if(uniq) { 1 } else { 0 }, &v, 1, 0, NONE)
+}
+// A reference whose kind, `&` or `&mut`, is not known yet: made the kind of
+// the first it is made one with.
+pub fn reference_any(s: &mut Store, t: usize) -> usize {
+    let mut v = Vec::new();
+    Vec::push(&mut v, t);
+    push_node(s, T_REF, 2, &v, 1, 0, NONE)
 }
 pub fn life(s: &mut Store) -> usize { let none: Vec<usize> = Vec::new(); push_node(s, T_LIFE, 0, &none, 0, 0, NONE) }
 pub fn rigid(s: &mut Store, name: &str) -> usize { let i = name_id(s, name); let none: Vec<usize> = Vec::new(); push_node(s, T_RIGID, i, &none, 0, 0, NONE) }
@@ -302,12 +318,13 @@ pub fn show_into(s: &Store, t: usize, lits: Bool, out: &mut String) {
         show_list(s, n, 0, n.n, lits, out);
         out.push_str(") -> ");
         show_into(s, s.kids[n.a + n.n], lits, out);
-        if(n.m > 0) {
+        let (effs, _) = fn_row(s, x);
+        if(effs.len() > 0) {
             out.push_str(" / {");
             let mut i = 0;
-            while({ i < n.m }) {
+            while({ i < effs.len() }) {
                 if(i > 0) { out.push_str(", ") } else { () };
-                let e = s.nodes[s.kids[n.a + n.n + 1 + i]];
+                let e = s.nodes[find(s, effs[i])];
                 out.push_str(s.heads[e.h].name.as_str());
                 if(e.n > 0) { out.push_str("<"); show_list(s, e, 0, e.n, lits, out); out.push_str(">") } else { () };
                 i = i + 1
@@ -406,13 +423,21 @@ pub fn unify(s: &mut Store, a: usize, b: usize) -> Bool {
         else { if(n.k == T_LIFE) { true }
         else { if(n.k == T_CON or { n.k == T_EFF }) { n.h == m.h and { n.n == m.n } and { unify_run(s, n.a, m.a, n.n) } }
         else { if(n.k == T_TUPLE) { n.n == m.n and { unify_run(s, n.a, m.a, n.n) } }
-        else { if(n.k == T_REF) { n.h == m.h and { let (p, q) = (s.kids[n.a], s.kids[m.a]); unify(s, p, q) } }
+        else { if(n.k == T_REF) { ref_kinds(s, x, y) and { let (p, q) = (s.kids[n.a], s.kids[m.a]); unify(s, p, q) } }
         else { if(n.k == T_FN) {
-            // (What they perform is not checked here.)
-            n.n == m.n and { unify_run(s, n.a, m.a, n.n + 1) }
+            n.n == m.n and { unify_run(s, n.a, m.a, n.n + 1) } and {
+                let (e1, e2) = (fn_effs(s, x), fn_effs(s, y));
+                unify_row(s, &e1, n.row, &e2, m.row)
+            }
         } else { if(n.k == T_ASSOC) { n.h == m.h and { n.m == m.m } and { n.n == m.n } and { unify_run(s, n.a, m.a, n.n) } }
         else { false } } } } } } } } } } } } } } }
     }
+}
+
+// The kinds of two references made one: one not known yet is the other's.
+fn ref_kinds(s: &mut Store, x: usize, y: usize) -> Bool {
+    let (a, b) = (s.nodes[x].h, s.nodes[y].h);
+    if(a == b) { true } else { if(a == 2) { s.nodes[x].h = b; true } else { if(b == 2) { s.nodes[y].h = a; true } else { false } } }
 }
 
 // `(H, ..R)` (`c`) and a tuple of one or more (`t`).
@@ -429,6 +454,185 @@ pub fn tuple_from(s: &mut Store, t: usize, from: usize) -> usize {
     let mut i = from;
     while({ i < n.n }) { Vec::push(&mut v, s.kids[n.a + i]); i = i + 1 };
     tuple(s, &v)
+}
+
+// ---------------------------------------------------------------- rows
+
+// A row: these effects, then the rest, `tail`.
+pub fn row_node(s: &mut Store, effs: &Vec<usize>, rtail: usize) -> usize { push_node(s, T_ROW, 0, effs, effs.len(), 0, rtail) }
+
+// A row's effects, what its rest was made followed, and what it ends in:
+// `NONE` (no more), an unknown, a row parameter.
+pub fn flatten(s: &Store, effs: &Vec<usize>, rtail: usize) -> (Vec<usize>, usize) {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while({ i < effs.len() }) { Vec::push(&mut out, effs[i]); i = i + 1 };
+    let mut t = rtail;
+    let mut going = t != NONE;
+    while({ going }) {
+        let x = find(s, t);
+        let n = s.nodes[x];
+        if(n.k == T_ROW) {
+            let mut j = 0;
+            while({ j < n.n }) { Vec::push(&mut out, s.kids[n.a + j]); j = j + 1 };
+            t = n.row;
+            going = t != NONE
+        } else { t = x; going = false }
+    };
+    (out, t)
+}
+// A callable's row, flattened.
+pub fn fn_row(s: &Store, t: usize) -> (Vec<usize>, usize) { let x = find(s, t); let es = fn_effs(s, x); flatten(s, &es, s.nodes[x].row) }
+
+// Written the same, as far as each is known (stage 1's `sameTy`).
+pub fn same(s: &Store, a: usize, b: usize) -> Bool {
+    let x = find(s, a);
+    let y = find(s, b);
+    if(x == y) { true } else {
+        let n = s.nodes[x];
+        let m = s.nodes[y];
+        if(n.k != m.k or { n.k == T_VAR }) { false }
+        else { if(n.k == T_LIFE) { true }
+        else { if(n.k == T_REF) { same(s, s.kids[n.a], s.kids[m.a]) }
+        else {
+            let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
+            n.h == m.h and { n.n == m.n } and { let mut ok = true; let mut i = 0; while({ ok and { i < count } }) { ok = same(s, s.kids[n.a + i], s.kids[m.a + i]); i = i + 1 }; ok }
+        } } }
+    }
+}
+
+// Can two never be the same, whatever their unknowns turn out to be
+// (stage 1's `apart`; of what that does not look into, not).
+pub fn apart(s: &Store, a: usize, b: usize) -> Bool {
+    let x = find(s, a);
+    let y = find(s, b);
+    let n = s.nodes[x];
+    let m = s.nodes[y];
+    if(x == y or { n.k == T_VAR } or { m.k == T_VAR } or { is_cons(s, n) } or { is_cons(s, m) }) { false }
+    else { if(n.k == T_RIGID and { m.k == T_RIGID }) { n.h != m.h }
+    else { if(n.k == T_LIFE or { m.k == T_LIFE } or { n.k == T_PARAM } or { m.k == T_PARAM } or { n.k == T_ASSOC } or { m.k == T_ASSOC }) { false }
+    else { if(n.k != m.k) { true }
+    else { if(n.k == T_REF) { apart(s, s.kids[n.a], s.kids[m.a]) }
+    else { if(n.k == T_CON or { n.k == T_TUPLE } or { n.k == T_FN }) {
+        let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
+        n.h != m.h or { n.n != m.n } or { let mut any = false; let mut i = 0; while({ not(any) and { i < count } }) { any = apart(s, s.kids[n.a + i], s.kids[m.a + i]); i = i + 1 }; any }
+    } else { false } } } } } }
+}
+
+// Are two effects of one head written the same.
+fn same_effect(s: &Store, e: usize, f: usize) -> Bool {
+    let n = s.nodes[e];
+    let m = s.nodes[f];
+    n.h == m.h and { n.n == m.n } and { let mut ok = true; let mut i = 0; while({ ok and { i < n.n } }) { ok = same(s, s.kids[n.a + i], s.kids[m.a + i]); i = i + 1 }; ok }
+}
+
+// Each instance of an effect once.
+pub fn collapse(s: &Store, effs: &Vec<usize>) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while({ i < effs.len() }) {
+        let mut again = false;
+        let mut j = 0;
+        while({ not(again) and { j < out.len() } }) { if(same_effect(s, out[j], effs[i])) { again = true } else { () }; j = j + 1 };
+        if(not(again)) { Vec::push(&mut out, effs[i]) } else { () };
+        i = i + 1
+    };
+    out
+}
+
+// The instance of `e`'s effect among `effs` (those not `taken`) that `e`
+// is (stage 1's `findInstance`): the one written the same, else the first
+// it could be; `NONE` if none.
+pub fn find_instance(s: &Store, effs: &Vec<usize>, taken: &Vec<Bool>, e: usize) -> usize {
+    let en = s.nodes[e];
+    let mut found = NONE;
+    let mut could_be = NONE;
+    let mut i = 0;
+    while({ found == NONE and { i < effs.len() } }) {
+        let fn0 = s.nodes[effs[i]];
+        if(not(taken[i]) and { fn0.h == en.h } and { fn0.n == en.n }) {
+            if(same_effect(s, effs[i], e)) { found = i }
+            else {
+                let mut any = false;
+                let mut j = 0;
+                while({ not(any) and { j < en.n } }) { any = apart(s, s.kids[fn0.a + j], s.kids[en.a + j]); j = j + 1 };
+                if(not(any) and { could_be == NONE }) { could_be = i } else { () }
+            }
+        } else { () };
+        i = i + 1
+    };
+    if(found != NONE) { found } else { could_be }
+}
+
+// Make two rows one, as sets of effects (stage 1's `unifyRow`): each
+// effect of one with its instance in the other, and what each has that the
+// other lacks made the other's rest, where that is an unknown. A row
+// parameter's rest is let be: what it would have to be made is taken.
+pub fn unify_row(s: &mut Store, a: &Vec<usize>, ta: usize, b: &Vec<usize>, tb: usize) -> Bool {
+    let (f1, r1) = flatten(s, a, ta);
+    let (f2, r2) = flatten(s, b, tb);
+    let c1 = collapse(s, &f1);
+    let c2 = collapse(s, &f2);
+    let mut taken = Vec::new();
+    let mut i = 0;
+    while({ i < c2.len() }) { Vec::push(&mut taken, false); i = i + 1 };
+    let mut only1 = Vec::new();
+    let mut ok = true;
+    i = 0;
+    while({ ok and { i < c1.len() } }) {
+        let k = find_instance(s, &c2, &taken, c1[i]);
+        if(k != NONE) {
+            taken[k] = true;
+            let (e, f) = (s.nodes[c1[i]], s.nodes[c2[k]]);
+            ok = unify_run(s, e.a, f.a, e.n)
+        } else { Vec::push(&mut only1, c1[i]) };
+        i = i + 1
+    };
+    let mut only2 = Vec::new();
+    i = 0;
+    while({ i < c2.len() }) { if(not(taken[i])) { Vec::push(&mut only2, c2[i]) } else { () }; i = i + 1 };
+    let k1 = if(r1 == NONE) { T_ROW } else { s.nodes[r1].k };
+    let k2 = if(r2 == NONE) { T_ROW } else { s.nodes[r2].k };
+    let none: Vec<usize> = Vec::new();
+    if(not(ok)) { false }
+    else { if(k1 == T_ROW and { k2 == T_ROW }) {
+        if(only1.len() > 0) { unhandled(s, only1[0]) } else { if(only2.len() > 0) { unhandled(s, only2[0]) } else { true } }
+    } else { if(k1 == T_VAR and { k2 == T_ROW }) {
+        if(only1.len() > 0) { unhandled(s, only1[0]) } else { bind_row(s, r1, &only2, NONE) }
+    } else { if(k1 == T_ROW and { k2 == T_VAR }) {
+        if(only2.len() > 0) { unhandled(s, only2[0]) } else { bind_row(s, r2, &only1, NONE) }
+    } else { if(k1 == T_VAR and { k2 == T_VAR }) {
+        if(r1 == r2) {
+            if(only1.len() > 0) { unhandled(s, only1[0]) } else { if(only2.len() > 0) { unhandled(s, only2[0]) } else { true } }
+        } else { if(only1.len() == 0 and { only2.len() == 0 }) {
+            // (Of two with nothing the other lacks, the newer stands for the
+            // older.)
+            if(s.nodes[r1].h < s.nodes[r2].h) { bind_row(s, r2, &none, r1) } else { bind_row(s, r1, &none, r2) }
+        } else { if(only1.len() == 0) { bind_row(s, r1, &only2, r2) }
+        else { if(only2.len() == 0) { bind_row(s, r2, &only1, r1) }
+        else {
+            let k = fresh(s);
+            bind_row(s, r1, &only2, k) and { bind_row(s, r2, &only1, k) }
+        } } } }
+    } else { if(k1 == T_VAR) { bind_row(s, r1, &only2, r2) }
+    else { if(k2 == T_VAR) { bind_row(s, r2, &only1, r1) }
+    // (A row parameter's: against no more, it has none of its own.)
+    else { if(k2 == T_ROW) { if(only1.len() > 0) { unhandled(s, only1[0]) } else { true } }
+    else { if(k1 == T_ROW) { if(only2.len() > 0) { unhandled(s, only2[0]) } else { true } }
+    else { if(same(s, r1, r2)) {
+        if(only1.len() > 0) { unhandled(s, only1[0]) } else { if(only2.len() > 0) { unhandled(s, only2[0]) } else { true } }
+    } else { true } } } } } } } } } }
+}
+
+fn unhandled(s: &mut Store, e: usize) -> Bool { s.unhandled = s.nodes[e].h; false }
+
+// Make the unknown `v` the row of these effects, then `tail`.
+fn bind_row(s: &mut Store, v: usize, effs: &Vec<usize>, rtail: usize) -> Bool {
+    let r = row_node(s, effs, rtail);
+    let x = find(s, v);
+    let id = s.nodes[x].h;
+    s.binds[id] = r;
+    true
 }
 
 fn unify_run(s: &mut Store, a: usize, b: usize, count: usize) -> Bool {
@@ -456,7 +660,7 @@ pub fn could(s: &Store, a: usize, b: usize) -> Bool {
         else { if(n.k == T_LIFE) { true }
         else { if(n.k == T_CON or { n.k == T_EFF }) { n.h == m.h and { n.n == m.n } and { could_run(s, n.a, m.a, n.n) } }
         else { if(n.k == T_TUPLE) { n.n == m.n and { could_run(s, n.a, m.a, n.n) } }
-        else { if(n.k == T_REF) { n.h == m.h and { could(s, s.kids[n.a], s.kids[m.a]) } }
+        else { if(n.k == T_REF) { (n.h == m.h or { n.h == 2 } or { m.h == 2 }) and { could(s, s.kids[n.a], s.kids[m.a]) } }
         else { if(n.k == T_FN) { n.n == m.n and { could_run(s, n.a, m.a, n.n + 1) } }
         else { true } } } } } } } } } } } }
     }
@@ -510,7 +714,10 @@ pub fn subst(s: &mut Store, t: usize, args: &Vec<usize>) -> usize {
             Vec::push(&mut out, d);
             i = i + 1
         };
-        if(same) { x } else { push_node(s, n.k, n.h, &out, n.n, n.m, n.row) }
+        // (A callable's row parameter, the row given for it.)
+        let row = if(n.k == T_FN and { n.row != NONE }) { subst(s, n.row, args) } else { n.row };
+        if(row != n.row) { same = false } else { () };
+        if(same) { x } else { push_node(s, n.k, n.h, &out, n.n, n.m, row) }
     } }
 }
 
@@ -537,7 +744,9 @@ pub fn subst_rigid(s: &mut Store, t: usize, names: &Vec<usize>, args: &Vec<usize
             Vec::push(&mut out, d);
             i = i + 1
         };
-        if(same) { x } else { push_node(s, n.k, n.h, &out, n.n, n.m, n.row) }
+        let row = if(n.k == T_FN and { n.row != NONE }) { subst_rigid(s, n.row, names, args) } else { n.row };
+        if(row != n.row) { same = false } else { () };
+        if(same) { x } else { push_node(s, n.k, n.h, &out, n.n, n.m, row) }
     } }
 }
 

@@ -24,7 +24,7 @@ use crate::front::names::{K_FN, K_CONST, K_METHOD, K_BLOCK_FN};
 use crate::front::names::model::{ftree};
 use crate::front::types::model::{find, subst, param, tuple, T_CON, T_TUPLE, T_REF, T_FN, T_PARAM, T_VAR, T_RIGID, T_LIFE, T_ASSOC};
 use crate::front::types::declare::{new_cx, collect_impls, fn_sig, impl_fn_sig, method_sig, trait_info, Sig, BoundI};
-use crate::front::types::infer::{check_fn};
+use crate::front::types::infer::{check_fn, note_fn};
 
 // A program read and its names resolved (`front::names::load`), with the
 // prelude as the checker has it: each type of whole numbers' operations,
@@ -212,7 +212,8 @@ pub fn check(p: &Program) -> Cx {
     let mut cx = new_cx(p);
     collect_impls(p, &mut cx);
     // A function of the program's own files (a type's own too), and one
-    // written in a block (`name%N`, the number not the parser's).
+    // written in a block (`m::name%N`, of its module, the number not the
+    // parser's).
     let mut d = 0;
     while({ d < p.decls.len() }) {
         let f = p.decls[d].file;
@@ -220,9 +221,9 @@ pub fn check(p: &Program) -> Cx {
         if((kind == K_FN or { kind == K_BLOCK_FN }) and { f != NO } and { not(p.files[f].library) } and { Tree::kind(ftree(p, f), p.decls[d].node) == Kind::Fn }
             and { Tree::fn_body(ftree(p, f), p.decls[d].node).is_some() }) {
             let sig = fn_sig(p, &mut cx, d);
-            let name = if(kind == K_BLOCK_FN) { clone(&p.decls[d].global) + "0" } else { clone(&p.decls[d].global) };
+            let name = if(kind == K_BLOCK_FN) { module_prefix(p, p.decls[d].home) + p.decls[d].global.as_str() + "0" } else { clone(&p.decls[d].global) };
             let module = p.decls[d].home;
-            check_fn(p, &mut cx, f, module, p.decls[d].node, name, sig, sig.self_ty, 0, 0)
+            check_fn(p, &mut cx, f, module, p.decls[d].node, name, sig, sig.self_ty, 0, 0, true)
         } else { () };
         d = d + 1
     };
@@ -245,7 +246,7 @@ pub fn check(p: &Program) -> Cx {
             Vec::push(&mut cx.bounds, BoundI { subject: subject, trait_decl: tr, args: a, eq_start: es, eq_len: 0, callable: false });
             let name = String::from("%default:") + p.decls[tr].global.as_str() + "::" + p.decls[d].name.as_str();
             let st = sig.self_ty;
-            check_fn(p, &mut cx, f, p.decls[d].home, p.decls[d].node, name, sig, st, given, 1)
+            check_fn(p, &mut cx, f, p.decls[d].home, p.decls[d].node, name, sig, st, given, 1, true)
         } else { () };
         d = d + 1
     };
@@ -260,13 +261,16 @@ pub fn check(p: &Program) -> Cx {
             if(p.decls[d].kind == K_FN and { k == Kind::ExternFn }) {
                 let sig = fn_sig(p, &mut cx, d);
                 let text = show(&cx.s, sig.ty, false);
-                Vec::push(&mut cx.out_fns, (clone(&p.decls[d].global), text))
+                let name = clone(&p.decls[d].global);
+                note_fn(p, &mut cx, name, sig.ty, text)
             } else { if(p.decls[d].kind == K_CONST and { k == Kind::Const }) {
-                Vec::push(&mut cx.out_fns, (clone(&p.decls[d].global) + "$const", String::from("fn() -> ()")))
+                let name = clone(&p.decls[d].global) + "$const";
+                noted(&mut cx, name, String::from("fn() -> ()"))
             } else { () } }
         } else { () };
         d = d + 1
     };
+    const_blocks(p, &mut cx);
     // The constants of implementations, `Trait::NAME@Head`; and of each
     // implementation, its trait's functions and constants with a body it
     // does not write, at its type (`fillDefaults`).
@@ -283,7 +287,7 @@ pub fn check(p: &Program) -> Cx {
                 let t = if(ty == NONE) { cx.s.unit } else { crate::front::types::declare::resolve_type(p, &mut cx, &g, ty) };
                 let name = impl_fn_name(p, &cx, i, Tree::name_text(ftree(p, im.file), cs[j]));
                 let text = String::from("fn() -> ") + show(&cx.s, t, false).as_str();
-                Vec::push(&mut cx.out_fns, (name, text));
+                noted(&mut cx, name, text);
                 j = j + 1
             };
             if(im.trait_decl != NONE) { defaults_of(p, &mut cx, i) } else { () }
@@ -298,11 +302,63 @@ pub fn check(p: &Program) -> Cx {
         if(not(p.files[im.file].library) and { Tree::fn_body(ftree(p, im.file), node).is_some() }) {
             let sig = impl_fn_sig(p, &mut cx, j);
             let name = impl_fn_name(p, &cx, ii, Tree::name_text(ftree(p, im.file), node));
-            check_fn(p, &mut cx, im.file, im.module, node, name, sig, sig.self_ty, im.bstart, im.blen)
+            check_fn(p, &mut cx, im.file, im.module, node, name, sig, sig.self_ty, im.bstart, im.blen, false)
         } else { () };
         j = j + 1
     };
     cx
+}
+
+// A function found that performs nothing: its type shown, and `{}`.
+fn noted(cx: &mut Cx, name: String, text: String) {
+    Vec::push(&mut cx.out_rows, (clone(&name), String::from("{}")));
+    Vec::push(&mut cx.out_fns, (name, text))
+}
+
+// A module's path as a name of the whole program begins with it, `m::`;
+// nothing of the first module's.
+fn module_prefix(p: &Program, m: usize) -> String {
+    let path = &p.modules[m].path;
+    if(path.len() == 0) { String::new() } else { crate::front::names::model::key_of(path) + "::" }
+}
+
+// Each `const { .. }` of the program's own files, as stage 1 keeps it: a
+// function of its module that works it out (`m::const%N$const`), of the
+// innermost item it is in.
+fn const_blocks(p: &Program, cx: &mut Cx) {
+    // (Of each block found: its file, node, module and the size of the item.)
+    let mut found: Vec<(usize, usize, usize, usize)> = Vec::new();
+    let mut m = 0;
+    while({ m < p.modules.len() }) {
+        let mut i = 0;
+        while({ i < p.modules[m].items.len() }) {
+            let it = p.modules[m].items[i];
+            if(not(p.files[it.file].library)) {
+                let t = ftree(p, it.file);
+                let size = t.nodes[it.node].size;
+                let mut c = it.node;
+                while({ c <= it.node + size }) {
+                    if(t.nodes[c].kind == Kind::ConstBlock) {
+                        let mut at = NONE;
+                        let mut j = 0;
+                        while({ j < found.len() }) { let (f2, c2, _, _) = found[j]; if(f2 == it.file and { c2 == c }) { at = j } else { () }; j = j + 1 };
+                        if(at == NONE) { Vec::push(&mut found, (it.file, c, m, size)) }
+                        else { let (_, _, _, s2) = found[at]; if(size < s2) { found[at] = (it.file, c, m, size) } else { () } }
+                    } else { () };
+                    c = c + 1
+                }
+            } else { () };
+            i = i + 1
+        };
+        m = m + 1
+    };
+    let mut k = 0;
+    while({ k < found.len() }) {
+        let (_, c, m2, _) = found[k];
+        let name = module_prefix(p, m2) + "const%" + c.to_string().as_str() + "$const";
+        noted(cx, name, String::from("fn() -> ()"));
+        k = k + 1
+    }
 }
 
 // Of implementation `ii`, each function and constant its trait gives a body
@@ -343,10 +399,11 @@ fn defaults_of(p: &Program, cx: &mut Cx, ii: usize) {
                         k = k + 1
                     };
                     let t0 = subst(&mut cx.s, sig.ty, &args);
-                    let t = said_of(cx, t0, ii, 0);
+                    let t1 = said_of(cx, t0, ii, 0);
+                    let t = crate::front::types::infer::settle_type(p, cx, im.file, im.module, t1);
                     let shown = if(nk == Kind::TraitConst) { String::from("fn() -> ") + show(&cx.s, t, false).as_str() } else { show(&cx.s, t, false) };
                     let name = impl_fn_name(p, cx, ii, p.decls[d].name.as_str());
-                    Vec::push(&mut cx.out_fns, (name, shown))
+                    if(nk == Kind::TraitConst) { noted(cx, name, shown) } else { note_fn(p, cx, name, t, shown) }
                 } else { () }
             } else { () };
             d = d + 1

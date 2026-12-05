@@ -2,17 +2,19 @@
 # The types stage 2 finds (`tools/front/types`, through
 # `tools/typecheck.glorious --oracle`) against those the compiler's checker
 # finds (`tools/oracle/Types.lean`), on the programs given. Of each program,
-# from both: each function's type (`fn NAME: TYPE`), each `let`'s names
-# with their types (`let LINE:COL NAME: TYPE`), and `ok`; or the first
-# error. Compared:
+# from both: each function's type (`fn NAME: TYPE`), what each performs as
+# its signature is written (`row NAME: {..}`), each `let`'s names with
+# their types (`let LINE:COL NAME: TYPE`), and `ok`; or the first error.
+# Compared:
 #
 # * where the compiler accepts the program: each line of the compiler's,
 #   the same in the tools' (a type the compiler does not know whole, `?`
-#   or with `_` in it, compared as far as it is known); and whether the
-#   tools accept it too;
+#   or with `_` in it, compared as far as it is known), rows counted apart;
+#   and whether the tools accept it too;
 # * where it refuses it for types (a message the tools say of types:
-#   `expected`, `found`, `has no`, ...), the first error: the same line.
-#   Where it refuses it for something else (borrows, uses), counted apart.
+#   `expected`, `found`, `has no`, ..., or of effects: `is not handled
+#   here`, ...), the first error: the same line. Where it refuses it for
+#   something else (borrows, uses), counted apart.
 #
 # The oracle is the compiler's library linked with `Types.lean` as a
 # program of its own, as `core.sh` links `Core.lean` (`ORACLE` names one
@@ -67,7 +69,7 @@ fi
 for f in "$@"; do timeout 60 "$TOOL" --library "$root/library" --oracle "$f" 2>&1 || echo "error the tools stopped"; done > "$out/tools.txt"
 awk -v out="$out" '
 function typed(line) {
-    return line ~ /expected `|found `|has no |is not a |takes [0-9]+ arguments|unknown type|cannot be|mismatch|no implementation|does not implement|is given [0-9]+|ambiguous|is not known|of no type|infinite type|occurs in/
+    return line ~ /expected `|found `|has no |is not a |takes [0-9]+ arguments|unknown type|cannot be|mismatch|no implementation|does not implement|is given [0-9]+|ambiguous|is not known|of no type|infinite type|occurs in|is not handled here|nothing handles|says it performs|cannot perform effects|unknown effect|performs the row|performs what the implementation/
 }
 # (A type of the compiler'"'"'s with `_` or `?` in it: the tools'"'"' agrees if it
 # is the same where the compiler'"'"'s is known.)
@@ -102,14 +104,20 @@ FNR == 1 { side++ }
 /^== / { file = substr($0, 4); if (side == 1) order[++n] = file; next }
 /^ok$/ { st[side, file] = "ok"; next }
 /^error / { if (!((side, file) in first)) first[side, file] = norm(substr($0, 7)); st[side, file] = "error"; next }
-/^(fn|let) / {
-    k = $0; sub(/: .*/, "", k); t = $0; sub(/^[^:]*(:[0-9]+)?[^:]*: /, "", t)
-    if ($1 == "let") { k = $1 " " $2 " " $3; t = $0; sub(/^let [0-9]+:[0-9]+ [^:]*: /, "", t) }
+/^(fn|let|row) / {
+    # (The name before the first `: `, which no name has; of a `let`, with
+    # its place.)
+    at = index($0, ": "); k = substr($0, 1, at - 1); t = substr($0, at + 2)
+    if ($1 == "let") k = $1 " " $2 " " $3
+    # (A name the compiler writes, `borrowed%3`: no `let` of the program.)
+    if ($1 == "let" && $3 ~ /%/) next
     k = norm(k)
     # (A function of the prelude, which stage 1 checks with a program
     # that declares a name the prelude has: not the program own.)
     if (k ~ /prelude::/) next
-    if (!((side, file, k) in ty)) { ty[side, file, k] = t; keys[side, file] = keys[side, file] "\n" k }
+    if ($1 == "row") {
+        if (!((side, file, k) in rty)) { rty[side, file, k] = t; rkeys[side, file] = rkeys[side, file] "\n" k }
+    } else if (!((side, file, k) in ty)) { ty[side, file, k] = t; keys[side, file] = keys[side, file] "\n" k }
     next
 }
 END {
@@ -127,6 +135,13 @@ END {
                 else { differ++; d = 1; print k ": the compiler " ty[1, f, k] ", the tools " ty[2, f, k] "\n  " f > out "/types.txt" }
             }
             if (d == 0 && st[2, f] == "ok") whole++
+            m = split(rkeys[1, f], a, "\n")
+            for (j = 2; j <= m; j++) {
+                k = a[j]; rtotal++
+                if (!((2, f, k) in rty)) { rmissing++; print "missing " k ": " rty[1, f, k] "\n  " f > out "/rows.txt" }
+                else if (rty[1, f, k] == rty[2, f, k]) rsame++
+                else { rdiffer++; print k ": the compiler " rty[1, f, k] ", the tools " rty[2, f, k] "\n  " f > out "/rows.txt" }
+            }
         } else if (typed(first[1, f])) {
             refused++
             if (first[1, f] == first[2, f]) said++
@@ -139,7 +154,8 @@ END {
     printf "%d files.\n", n
     printf "accepted by the compiler: %d; the tools accept %d; every type the same in %d.\n", accepted, both_ok, whole
     printf "types: %d, the same %d, different %d, missing %d.\n", total, same, differ, missing
+    printf "rows: %d, the same %d, different %d, missing %d.\n", rtotal, rsame, rdiffer, rmissing
     printf "refused by the compiler for types: %d; the tools say the same first error of %d.\n", refused, said
     printf "refused by the compiler for something else: %d; the tools refuse %d (not checked).\n", other, other_err
 }' "$out/stage1.txt" "$out/tools.txt"
-echo "differences: $out/differences.txt $out/types.txt"
+echo "differences: $out/differences.txt $out/types.txt $out/rows.txt"
