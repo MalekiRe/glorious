@@ -25,6 +25,10 @@ env:
   # AddressSanitizer: LLVM 15 or later reads the IR (opaque pointers).
   LLVM: '18'
   CARGO_TERM_COLOR: always
+  # The VM is linked with wild here (`vm/.cargo/config.toml`); the runners
+  # have no wild: an empty RUSTFLAGS takes the place of that file's flags,
+  # so clang links it with the system's linker.
+  RUSTFLAGS: ''
 
 jobs:
   build:
