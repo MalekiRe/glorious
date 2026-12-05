@@ -365,7 +365,8 @@ inner unknown should give way before an outer one: if every place it is called
 from has the same remaining effects, it gets the named effects common to them
 all; otherwise, and only when `final`, it is made equal to each in turn.
 -/
-partial def settleRows (bind : Option (Nat → Bool)) (final : Bool) : M Unit := do
+partial def settleRows (bind : Option (Nat → Bool)) (final : Bool)
+    (keep : Option (List Nat) := none) : M Unit := do
   let pending := (← get).rowIncl
   modify fun s => { s with rowIncl := #[] }
   let mut left : Array (Row × Row × Syntax.Said × Nat) := #[]
@@ -397,7 +398,21 @@ partial def settleRows (bind : Option (Nat → Bool)) (final : Bool) : M Unit :=
       let ambs ← (left.toList.filter (·.2.2.2 == ρ)).mapM fun (_, amb, _, _) => flattenRow amb
       if ambs.all (·.effs.isEmpty) then plain := plain ++ [ρ]
     let candidates := plain ++ candidates.filter (!plain.contains ·)
+    let mut ambTails : List Nat := []
+    for (_, amb, _, _) in left do
+      if let some t := (← flattenRow amb).tail then
+        unless ambTails.contains t do ambTails := t :: ambTails
     for ρ in candidates do
+      -- A purely local unknown row variable that neither appears in any
+      -- surrounding/signature type (`keep`) nor receives effects from another
+      -- pending inclusion (`ambTails`) performs nothing: closing it to `{}`
+      -- avoids attributing ambient effects such as `LoopControl` to a local
+      -- generator or closure that never performs them.
+      if let some kept := keep then
+        if !kept.contains ρ && !ambTails.contains ρ then
+          modify fun s => { s with rows := s.rows.set! ρ (some ⟨[], none⟩) }
+          restore
+          return ← settleRows bind final keep
       let mine := left.toList.filter (·.2.2.2 == ρ)
       let ambs ← mine.mapM fun (_, amb, _, _) => flattenRow amb
       match ambs with
@@ -408,13 +423,13 @@ partial def settleRows (bind : Option (Nat → Bool)) (final : Bool) : M Unit :=
             ambs.allM fun a => do pure (← findInstance a.effs e).isSome
           modify fun s => { s with rows := s.rows.set! ρ (some ⟨common, first.tail⟩) }
           restore
-          return ← settleRows bind final
+          return ← settleRows bind final keep
         else if final then
           for (callee, amb, what, _) in mine do
             try unifyRow callee amb
             catch err => throwThe Syntax.Said (what.map (· ++ s!" cannot be called here: {err}"))
           restore
-          return ← settleRows bind final
+          return ← settleRows bind final keep
     restore
 
 end Glorious.Check

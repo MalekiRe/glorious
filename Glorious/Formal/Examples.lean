@@ -89,7 +89,8 @@ theorem addDoubleProg_regions (a b : Int) :
   have hos : checkOneShotCtx addDoubleCtx 4 = true := rfl
   rw [hos]
   simp [addDoubleCtx, addDoubleProg, checkUseFnClauses, checkRegionsFnClauses,
-    checkUseTm, checkRegionsTm, checkVarUses, checkPats, checkPat,
+    checkUseTm, checkRegionsTm, checkVarMaxUses, checkBindMinUse, checkBindMinUses,
+    checkPatNoLinearDrop, checkPats, checkPat,
     inferRhs, inferAtoms, inferAtom, primSig, Ctx.fn?, Ctx.useOf,
     UseClass.mayCopy, UseClass.mustUse, range2_all, range3_all, range4_all]
 
@@ -157,7 +158,8 @@ theorem optionUnwrapOrProg_regions (opt : Option Int) (d : Int) :
   cases opt <;>
     simp [optionCtx, optionUnwrapOrProg, checkUseFnClauses, checkRegionsFnClauses,
       checkUseTm, checkUseCaseClauses, checkRegionsTm, checkRegionsCaseClauses,
-      checkVarUses, checkPats, checkPat, inferRhs, inferAtoms, inferAtom,
+      checkVarMaxUses, checkBindMinUse, checkBindMinUses,
+      checkPatNoLinearDrop, checkPatsNoLinearDrop, checkPats, checkPat, inferRhs, inferAtoms, inferAtom,
       Ctx.ctorByTag, Ctx.ctorByTag.go, Ctx.data?, Ctx.fn?, Ctx.useOf,
       UseClass.mayCopy, UseClass.mustUse, UseClass.meet, UseClass.meetAll,
       range2_all, range3_all]
@@ -218,7 +220,8 @@ theorem bumpCellProg_regions (initVal : Int) :
   have hos : checkOneShotCtx bumpCellCtx 4 = true := rfl
   rw [checkRegionsProgram, checkUseProgram, hchk, hos]
   simp [bumpCellCtx, bumpCellProg, checkUseFnClauses, checkRegionsFnClauses,
-    checkUseTm, checkRegionsTm, checkVarUses, checkPats, checkPat,
+    checkUseTm, checkRegionsTm, checkVarMaxUses, checkBindMinUse, checkBindMinUses,
+    checkPatNoLinearDrop, checkPats, checkPat,
     maxUsesTm, varCountMem, varCountRhs, varCountAtoms, varCountAtom, patBinds,
     envHasRgnExcept, effHasRgn, FTy.hasRgn, inferRhs, inferAtoms, inferAtom,
     inferSafeMem, primSig, Ctx.fn?, Ctx.useOf, UseClass.mayCopy, UseClass.mayDrop,
@@ -298,7 +301,9 @@ theorem askHandlerProg_use (answer : Int) :
       range3_all]
   have hos : checkOneShotCtx askHandlerCtx 4 = true := rfl
   rw [checkUseProgram, hchk, hos]
-  simp [askHandlerCtx, askHandlerProg, checkUseFnClauses, checkUseTm, checkVarUses,
+  simp [askHandlerCtx, askHandlerProg, checkUseFnClauses, checkUseTm,
+    checkVarMaxUses, checkBindMinUse, checkBindMinUses,
+    checkPatNoLinearDrop,
     checkPats, checkPat, maxUsesTm, varCountAtom, varCountAtoms, patBinds,
     inferRhs, inferAtoms, inferAtom, primSig, Ctx.fn?, Ctx.op?, Ctx.useOf,
     UseClass.mayCopy, UseClass.mustUse, range2_all, range3_all]

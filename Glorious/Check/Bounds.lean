@@ -1108,6 +1108,9 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
     if !(freeTys t).isEmpty then later := later.push (t, why)
     else if ← needsDestroying [] t then throwThe Syntax.Said why
   modify fun s => { s with quiets := later }
+  let copyParamsOf : List (FnName × List String) := decls.map fun d =>
+    (d.fn, d.bounds.filterMap fun b =>
+      if b.kind == .use && (b.quantity.any fun (_, hi) => hi.isNone) then some b.subject else none)
   let mut pending := (← get).bounds
   let uses := (← get).groupUses
   let cands := (← get).dropCands
@@ -1122,7 +1125,8 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
     -- (A coercion is given nothing: what it lets go of a type it is
     -- generic in is not destroyed.)
     let ty ← zonk ty
-    if (← get).coercing.contains site.owner && !(← needsDestroying [] ty) then continue
+    let copied := (copyParamsOf.lookup site.owner).getD []
+    if (← get).coercing.contains site.owner && !(← needsDestroying [] ty (copied := copied)) then continue
     -- (A statement's value of a type nothing decides, as a jump's: nothing
     -- looks at it, and there is none to destroy.)
     if site.name == .stmt then
@@ -1146,10 +1150,10 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
     -- effect whose operations each come back (`[1, 1]`) and that what runs
     -- `main` answers can be performed anywhere: it strands nothing.
     if let .fn _ _ effs _ _ ← find ty then
-      if !effs.isEmpty && (← needsDestroying [] ty) && !(← strandingEffs effs).isEmpty then
+      if !effs.isEmpty && (← needsDestroying [] ty (copied := copied)) && !(← strandingEffs effs).isEmpty then
         let name := site.name.shown (← get).body
         throwThe Syntax.Said ((whyAt pos s!"`{name}` is let go here, and giving it up destroys what it holds (a `drop` runs, or the cleanups of the computation it suspended); but it performs operations, and it can be given up only where they could be performed, which is not where it is let go. Call it, or give it up before with `cancel({name})`").ofFn site.owner.name)
-    else if let some eff ← strandedHeld [] ty then
+    else if let some eff ← strandedHeld [] ty (copied := copied) then
       let name := site.name.shown (← get).body
       throwThe Syntax.Said ((whyAt pos s!"`{name}` is let go here, and giving it up cancels the computation a resumption in it suspended (its cleanups and `drop`s run); but that computation performs `{eff}`, and it can be given up only where that could be performed, which is not where it is let go. Resume it to its end, or give it up before where `{eff}` is handled (`close_generator`, `cancel`)").ofFn site.owner.name)
     if (← needsDestroying [] ty (callables := true)) || !(freeTys ty).isEmpty || hasParam ty then
@@ -1323,7 +1327,10 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
   -- on it is the trait at those arguments, asked of the type.
   timedM "bounds: settle" settleAssocs
   -- (What an implementation found only now performs is passed on.)
-  settleRows (some fun _ => true) true
+  let mut keepRows : List Nat := []
+  for (_, dt) in defs do
+    keepRows := keepRows ++ freeRows (← zonk dt)
+  settleRows (some fun _ => true) true (some keepRows)
   let mut keyed : List (Syntax.TraitKey × Syntax.TraitKey × List Ty) := []
   let mut split : Array Bound := #[]
   for b in pending do
@@ -1496,7 +1503,8 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
     -- value is let go, that computation's operations have to be ones that
     -- strand nothing.)
     if b.trait == Syntax.destroyKey then
-      if let some eff ← strandedHeld [] b.ty then
+      let copied := (copyParamsOf.lookup b.owner).getD []
+      if let some eff ← strandedHeld [] b.ty (copied := copied) then
         throwThe Syntax.Said ((whyAt b.pos s!"a `{showTy (← zonk b.ty)}` may be let go by what is called here, and giving it up cancels the computation a resumption in it suspended (its cleanups and `drop`s run); but that computation performs `{eff}`, which is not handled where it would be given up. Resume it to its end, or give it up yourself where `{eff}` is handled (`close_generator`, `cancel`)").ofFn b.owner.name)
     -- (A need at arguments decided since, by a written bound, `T: Unlinks<?>`
     -- with `T: Unlinks<T>` written: that bound's, its key spelled again.)

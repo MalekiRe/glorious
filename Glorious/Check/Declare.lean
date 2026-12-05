@@ -36,6 +36,27 @@ def staticLifetime : M Nat := do
                monoCaps := cap :: s.monoCaps }
     pure cap
 
+/-- The type arguments of a declared type that are not effect-row
+arguments (`e: EffectRow`), which are held as `Ty.rowArg` and are not
+callables. -/
+def nonRowArgs (types : Std.HashMap TyHead TypeDecl) (h : TyHead) (args : List Ty) : List Ty :=
+  if h == .builtin Syntax.unionMark then args.drop 1
+  else match types[h]? with
+    | some decl =>
+      if decl.rows.any id then
+        (args.zipIdx).filterMap fun (a, i) => if decl.rows.getD i false then none else some a
+      else args
+    | none => args
+
+/-- The capture variables of callable types occurring inside a declared type's
+field, skipping effect-row type arguments (`Ty.rowArg`). -/
+partial def fieldCallables (types : Std.HashMap TyHead TypeDecl) : Ty → List Nat
+  | .fn ps r _ _ cap => cap :: (ps.flatMap (fieldCallables types) ++ fieldCallables types r)
+  | .con h' args => (nonRowArgs types h' args).flatMap (fieldCallables types)
+  | .tuple args => args.flatMap (fieldCallables types)
+  | .ref _ t _ => fieldCallables types t
+  | .var _ | .rigid _ => []
+
 mutual
 
 /-- Read a type as written. In a declaration, a bare unknown name is a field
@@ -1164,20 +1185,18 @@ def declare (items : List Item) (each : List Item → (Item → M Unit) → M Un
   let saidHere := items.filterMap fun
     | .use head _ _ => some head
     | _ => none
+  let static := (← get).staticCap
+  let types := (← get).types
   for (h, (must, once)) in (← get).useDecls.toList do
     let head := h.name
     if once && saidHere.contains head then
-      let ctors := ((((← get).types[h]?)).map (·.ctors)).getD []
+      let ctors := ((types[h]?).map (·.ctors)).getD []
       for c in ctors do
         if let some sig := (((← get).head? c).bind ((← get).ctors[·]?)) then
-          let rec callables : Ty → List Nat
-            | .fn ps r _ _ cap => cap :: (ps.flatMap callables ++ callables r)
-            | .con _ args | .tuple args => args.flatMap callables
-            | .ref _ t _ => callables t
-            | .var _ | .rigid _ => []
-          for cap in sig.fields.flatMap callables do
-            captures cap .once
-            if must then captures cap .must
+          for cap in sig.fields.flatMap (fieldCallables types) do
+            unless static == some (← findCap cap) do
+              captures cap .once
+              if must then captures cap .must
   -- A type each constructor of which holds a value of the type itself, with
   -- nothing between, has no value that can be built: its layout does not end
   -- (specification 5). A type is founded if one of its constructors holds

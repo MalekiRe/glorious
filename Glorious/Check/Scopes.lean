@@ -942,7 +942,7 @@ def decideIntLits (waiting : List Bound := []) (within : Option (List Nat) := no
         moved := true
   pure moved
 
-def runPending : M Unit := do
+def runPending (fnTy : Ty) : M Unit := do
   -- (Until it settles: a field read of what a trait leaves to an
   -- implementation of what another leaves, `K::Got` of `R`'s `Kind`, is
   -- known once both are.)
@@ -965,7 +965,10 @@ def runPending : M Unit := do
       settleAssocsAll
       runProjections false
   runProjections true
-  settleRows (some fun _ => true) true
+  let mut keepRows := freeRows (← zonk fnTy)
+  for (_, gt) in (← get).group do
+    keepRows := keepRows ++ freeRows (← zonk gt)
+  settleRows (some fun _ => true) true (some keepRows)
   -- (Each `..` of a tuple pattern written as the parts it stands for, as
   -- found where it was read, `Elab.Adjust.rest`.)
   let rests := (← get).adjust.filterMap fun

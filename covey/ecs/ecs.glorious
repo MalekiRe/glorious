@@ -4892,7 +4892,7 @@ impl<S> Ask<S> {
 pub effect Bridge<S> { reach(Ask<S>) -> (World<S>, Commands<S>) }
 
 pub enum TaskStep<S> { Waiting { ask: Ask<S>, rest: fn((World<S>, Commands<S>)) -> TaskStep<S> / {Console} }, Ended(AsyncWorld<S>) }
-pub enum TaskState<S> { Fresh(fn(AsyncWorld<S>) -> AsyncWorld<S> / {Bridge<S>, Console}), Paused(Ask<S>, fn((World<S>, Commands<S>)) -> TaskStep<S> / {Console}), Over }
+pub enum TaskState<S> { Fresh(fn((World<S>, Commands<S>)) -> TaskStep<S> / {Console}), Paused(Ask<S>, fn((World<S>, Commands<S>)) -> TaskStep<S> / {Console}), Over }
 // (A waiting task holds its resumption, run once: Rust's `Box<dyn FnOnce>`.)
 impl Use<[0, 1]> for TaskStep<S> {}
 impl Use<[0, 1]> for TaskState<S> {}
@@ -4938,10 +4938,10 @@ fn drive_task<S>(task: &mut TaskOf<S>, label: &'static str, world: &mut World<S>
         going = match(replace(&mut task.state, TaskState::Over)) {
             // (Started where it is run, with the world lent to it, as a
             // behavior is: what it does first, it does there.)
-            TaskState::Fresh(body) =>
+            TaskState::Fresh(start) =>
                 let lent = replace(world, World::new());
                 let commands = no_commands(&lent);
-                settle_step(task, start_task(body, Some((lent, commands))), world),
+                settle_step(task, start((lent, commands)), world),
             TaskState::Paused(ask, rest) =>
                 let now = Ask::ready_in(&ask, &*world, label, &mut stepped);
                 if(now) {
@@ -5307,7 +5307,7 @@ fn run_behaviors<B, S>(behaviors: &mut BehaviorsOf<B, S>, world: &mut World<S>) 
             if(id is Some(id)) {
                 Vec::push(&mut behaviors.entities, e);
                 Vec::push(&mut behaviors.ids, id);
-                Vec::push(&mut behaviors.states, TaskState::Fresh(start_behavior<B, S>(e, id)))
+                Vec::push(&mut behaviors.states, TaskState::Fresh(fn(held: (World<S>, Commands<S>)) -> TaskStep<S> / {Console} { start_task(start_behavior<B, S>(e, id), Some(held)) }))
             }
         };
         i = i + 1
@@ -5335,7 +5335,7 @@ fn forget_instance<S>(world: &mut World<S>, id: usize) where S: Holds<Instances>
 }
 // A task dropped: what it waits with is let go of.
 fn drop_task<S>(state: TaskState<S>) / Console {
-    match(state) { TaskState::Paused(ask, rest) => discard(ask); cancel(rest), TaskState::Fresh(body) => discard(body), TaskState::Over => () }
+    match(state) { TaskState::Paused(ask, rest) => discard(ask); cancel(rest), TaskState::Fresh(start) => cancel(start), TaskState::Over => () }
 }
 impl<X, S, B, T, L> Links<X, S, L> for (BehaviorsOf<B, S>, T) where T: Links<X, S, L> {
     fn leave_links(app: &mut App<S, L>, commands: &mut Commands<S>) { <T as Links<X, S, L>>::leave_links(app, commands) }
@@ -6030,7 +6030,7 @@ impl<S, L> App<S, L> {
     // nothing: the app keeps it, and its type says nothing of what it holds.)
     pub fn add_task<B>(app: Self, body: B) -> App<S, (TaskOf<S>, L)> where B: Fn<(AsyncWorld<S>,), Output = AsyncWorld<S>, Effects = {Bridge<S>, Console}>, B: 'static {
         let App { world, systems, guard } = app;
-        App { world: world, systems: (TaskOf { state: TaskState::Fresh(body) }, systems), guard: guard }
+        App { world: world, systems: (TaskOf { state: TaskState::Fresh(fn(held: (World<S>, Commands<S>)) -> TaskStep<S> / {Console} { start_task(body, Some(held)) }) }, systems), guard: guard }
     }
     // A state worked out from `P`'s value whenever `P` is entered.
     pub fn add_computed_state<P, C>(app: Self, f: fn(&P) -> Option<C>) -> App<(Resource<Computer<P, C>>, S), (ComputedOf<P, C>, L)>

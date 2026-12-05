@@ -167,6 +167,14 @@ def implWanted (d : FnDecl) (rigid : List (String × Ty)) : M (Option (Ty × Syn
             unify written (Ty.life new)
       pure (some (want, sig.trait.name))
 
+/-- The capture variables of callable types in a function's result, skipping
+effect-row type arguments (`Ty.rowArg`). -/
+partial def callableCaps (types : Std.HashMap TyHead TypeDecl) : Ty → List Nat
+  | .fn _ _ _ _ c => [c]
+  | .con h args => (nonRowArgs types h args).flatMap (callableCaps types)
+  | .tuple args => args.flatMap (callableCaps types)
+  | _ => []
+
 /-- A function's type as its signature says it (`checkGroupFn`). -/
 def signatureTy (rigid : List (String × Ty)) (annots : List (Option Ty)) (ret : Option Ty) : M Ty := do
   -- (What it takes and gives as written, what it performs as the
@@ -193,22 +201,22 @@ def signatureTy (rigid : List (String × Ty)) (annots : List (Option Ty)) (ret :
   -- A callable it gives back holds what it was given, as Rust's `impl Fn`
   -- captures what is in scope: its signature says so, whatever its body
   -- made the callable of.
-  let rec callableCaps : Ty → List Nat
-    | .fn _ _ _ _ c => [c]
-    | .con _ args | .tuple args => args.flatMap callableCaps
-    | _ => []
-  for c in callableCaps r do
-    for p in ps do captures c (.ty p)
+  let types := (← get).types
+  let static := (← get).staticCap
+  for c in callableCaps types r do
+    unless static == some (← findCap c) do
+      for p in ps do captures c (.ty p)
   pure (Ty.fn ps r [] (some (← freshRowVar)) (← freshCap))
 
 /-- The written callable types of a function's signature that it gives
 values of where it is called: in its result, and as what it gives the
 callables it is given, each with whether its signature says it holds what
 the function was given (`signatureTy`'s `callableCaps`). -/
-partial def givenCallables (gives outer : Bool) : Ty → List (Ty × Bool)
+partial def givenCallables (types : Std.HashMap TyHead TypeDecl) (gives outer : Bool) : Ty → List (Ty × Bool)
   | t@(.fn ps r _ _ _) =>
-    (if gives then [(t, outer)] else []) ++ ps.flatMap (givenCallables (!gives) false) ++ givenCallables gives false r
-  | .con _ args | .tuple args => args.flatMap (givenCallables gives outer)
+    (if gives then [(t, outer)] else []) ++ ps.flatMap (givenCallables types (!gives) false) ++ givenCallables types gives false r
+  | .con h args => (nonRowArgs types h args).flatMap (givenCallables types gives outer)
+  | .tuple args => args.flatMap (givenCallables types gives outer)
   | _ => []
 
 /-- A callable a function gives as a written `fn(..)` type is of the class
@@ -219,8 +227,9 @@ given. What the body puts in it may not ask more: it may not hold what has
 to be used, or what can be used only once, unless what it was given does
 (spec-freeze.md §5 Q14 rule 9). -/
 def checkGivenCallables (d : FnDecl) (annots : List (Option Ty)) (ret : Option Ty) : M Unit := do
+  let types := (← get).types
   let ps := annots.filterMap id
-  let out := (ret.map (givenCallables true true)).getD [] ++ ps.flatMap (givenCallables false false)
+  let out := (ret.map (givenCallables types true true)).getD [] ++ ps.flatMap (givenCallables types false false)
   if out.isEmpty then return
   let anyMust := (← get).anyMust
   let info ← mustInfo
@@ -269,7 +278,7 @@ def checkGivenCallables (d : FnDecl) (annots : List (Option Ty)) (ret : Option T
 /-- What is checked of a function once its type `t` is found
 (`checkGroupFn`). -/
 def afterGroupFn (t : Ty) : M Unit := do
-  (fun s => Glorious.Trace.said "pending" fun _ => (runPending : M Unit).run s : M Unit)
+  (fun s => Glorious.Trace.said "pending" fun _ => (runPending t : M Unit).run s : M Unit)
   (fun s => Glorious.Trace.said "lower" fun _ => (timedM "group: lower checks" (runLowerChecks t) : M Unit).run s : M Unit)
   (fun s => Glorious.Trace.said "dups" fun _ => (do checkDups (← get).dups : M Unit).run s : M Unit)
   (fun s => Glorious.Trace.said "reads" fun _ => (checkGivenReads : M Unit).run s : M Unit)

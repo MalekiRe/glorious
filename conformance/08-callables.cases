@@ -279,10 +279,10 @@ fn main() {
 #### may each move one value; the one not run does not own it, and it is
 #### destroyed once.
 struct N(i64);
-impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
-fn sink(n: N) -> i64 { say(0); 5 }
-fn choose<'e, E, A, B>(c: Bool, a: A, b: B) -> i64
-where E: Environment<'e>, A: RunsIn<E, (), Output = i64>, B: RunsIn<E, (), Output = i64>
+impl Drop for N { fn drop(n: &mut N) { std::host::console(fn() { say(n.0) }) } }
+fn sink(n: N) -> i64 / Console { say(0); 5 }
+fn choose<'e, E, A, B>(c: Bool, a: A, b: B) -> i64 / Console
+where E: Environment<'e>, A: RunsIn<E, (), Output = i64, Effects = {Console}>, B: RunsIn<E, (), Output = i64, Effects = {Console}>
 { match(c) { Ok(_) => a(), Err(_) => b() } }
 fn main() {
     let n = N(1);
@@ -320,7 +320,7 @@ fn main() { say(1) }
 struct Ticket(i64);
 impl Use<[1, 1]> for Ticket {}
 fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
-fn locked<'e, E, F>(f: F) -> i64
+fn locked<'e, E, F>(f: F) -> i64 / Console
 where E: Environment<'e> + Use<[1, 1]>, F: RunsIn<E, (), Output = i64>
 { say(0); let r = f(); say(1); r }
 fn main() { let t = Ticket(4); say(locked({ redeem(t) })) }
@@ -334,7 +334,7 @@ fn main() { let t = Ticket(4); say(locked({ redeem(t) })) }
 struct Ticket(i64);
 impl Use<[1, 1]> for Ticket {}
 fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
-fn locked<'e, E, F>(f: F) -> i64
+fn locked<'e, E, F>(f: F) -> i64 / Console
 where E: Environment<'e>, F: RunsIn<E, (), Output = i64>
 { say(0); let r = f(); say(1); r }
 fn main() { let t = Ticket(4); say(locked({ redeem(t) })) }

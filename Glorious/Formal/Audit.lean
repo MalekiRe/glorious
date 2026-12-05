@@ -78,6 +78,18 @@ open Glorious Core Glorious.Formal
 /-- info: 'Glorious.Formal.linear_never_discarded' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms linear_never_discarded
 
+/-- info: 'Glorious.Formal.mem_load_requires_dup' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms mem_load_requires_dup
+
+/-- info: 'Glorious.Formal.case_clause_no_linear_leak' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms case_clause_no_linear_leak
+
+/-- info: 'Glorious.Formal.cancel_requires_mayDrop' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms cancel_requires_mayDrop
+
+/-- info: 'Glorious.Formal.cancel_requires_handled_effects' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms cancel_requires_handled_effects
+
 /-- info: 'Glorious.Formal.contUnique_no_contUsed_atom' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms contUnique_no_contUsed_atom
 
@@ -514,8 +526,8 @@ theorem non_vacuous_host_io :
     rw [checkUseProgram, hchk]
     have hos : checkOneShotCtx ioEchoCtx 4 = true := rfl
     rw [hos]
-    simp [ioEchoCtx, ioEchoProg, checkUseTm, checkVarUses, checkHostArgUse,
-      inferSafeHost, inferRhs, inferPlace, inferAtom, followTy,
+    simp [ioEchoCtx, ioEchoProg, checkUseTm, checkVarMaxUses, checkBindMinUse,
+      checkHostArgUse, inferSafeHost, inferRhs, inferPlace, inferAtom, followTy,
       maxUsesTm, minUsesTm, varCountRhs, varCountPlace, varCountAtoms, varCountAtom,
       Ctx.intPairData?, Ctx.intPairData?.go, Ctx.data?, Ctx.useOf,
       UseClass.mayCopy, UseClass.mustUse, UseClass.meet, UseClass.meetAll,
@@ -536,5 +548,230 @@ theorem non_vacuous_host_io :
 
 /-- info: 'Glorious.Formal.Audit.non_vacuous_host_io' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms non_vacuous_host_io
+
+/-! ## Part 3: LeakFix4 Mechanical Positive & Negative Witnesses -/
+
+/-- Context for LeakFix4 #1 (`let g = m.f` copying a non-`dup` callable out of `&mut`):
+    - `fn 0`: a heap-env / linear callable `() -> Int` (`use := .linear, threadSafe := false`).
+    - `fn 1`: a cell thunk `(&mut[var 0] (fn [] Int [] .linear false)) -> Int` attempting
+      `MemOp.load` to copy the callable out of the mutable cell. -/
+def loadCallableCtx : Ctx :=
+  { data := #[]
+    ops := #[]
+    fns := #[
+      { params := [], caps := [], ret := .int, eff := [], use := .linear, threadSafe := false },
+      { params := [.ref true (.var 0) (.fn [] .int [] .linear false)], caps := [],
+        ret := .int, eff := [], use := .dup, threadSafe := true }
+    ]
+    mainRet := .int
+    mainEff := [] }
+
+/-- Concrete Core program trying to `MemOp.load` a linear/heap-env closure out of a `&mut` cell. -/
+def loadCallableProg : Core.Program :=
+  let cloFn : Core.Fn :=
+    { clauses := [{ pats := [], body := .ret (.int 7) }] }
+  let loadThunk : Core.Fn :=
+    { clauses :=
+        [{ pats := [.wild]
+           body := .mem .load [.var 0] (.tail (.var 1) []) }] }
+  { fns := #[cloFn, loadThunk]
+    main :=
+      .let_ (.closure 0 [])
+        (.let_ (.closure 1 [])
+          (.cell (.var 0) (.var 1) (.ret (.var 2)))) }
+
+/-- **LeakFix4 #1 Negative Witness (`leakfix4_load_callable_refused`):**
+    `loadCallableProg` is well-typed at Layer 1 (`checkProgram = true`), yet Layer 2A
+    (`checkUseProgram = false`) refuses it because `MemOp.load` requires a `UseClass.dup` referent. -/
+theorem leakfix4_load_callable_refused :
+    checkProgram loadCallableCtx loadCallableProg = true ∧
+    checkUseProgram loadCallableCtx 4 loadCallableProg = false := by
+  have hchk : checkProgram loadCallableCtx loadCallableProg = true := by
+    rw [checkProgram]
+    have hctx : checkCtx loadCallableCtx = true := rfl
+    rw [hctx]
+    simp [loadCallableCtx, loadCallableProg, checkFn, checkFnClauses, checkTm, checkDrops,
+      checkPats, checkPat, coversBool, rowIrrefutable, isIrrefutable,
+      inferRhs, inferAtoms, inferAtom, inferSafeMem, Ctx.fn?, Row.leBool, List.range_succ]
+  have huse : checkUseProgram loadCallableCtx 4 loadCallableProg = false := by
+    rw [checkUseProgram, hchk]
+    have hos : checkOneShotCtx loadCallableCtx 4 = true := rfl
+    rw [hos]
+    simp [loadCallableCtx, loadCallableProg, checkUseFnClauses, checkUseTm,
+      checkVarMaxUses, checkBindMinUse, checkBindMinUses, checkPats, checkPat,
+      maxUsesTm, minUsesTm, varCountMem, varCountAtom, varCountAtoms, patBinds,
+      inferSafeMem, inferAtom, Ctx.useOf, UseClass.mayCopy, UseClass.mustUse,
+      List.range_succ]
+  exact ⟨hchk, huse⟩
+
+/-- Context for LeakFix4 #2 (`is` / `case` over `Result<Int, LinRes>`):
+    - `data 0`: `LinRes { MkLin(Int) [tag 1] }` with `useCap := .linear` (`[1, 1]`).
+    - `data 1`: `Result { Ok(Int) [tag 2], Err(LinRes) [tag 3] }` (structurally `.linear` via `Err`).
+    - `fn 0` (`consumeLin`): `(LinRes) -> Unit`, destructuring and consuming `LinRes`.
+    - `fn 1` (`handleResult`): `(Result) -> Int`, matching `Result` with `Tm.caseTail`. -/
+def resultLinearCtx : Ctx :=
+  { data := #[
+      { ctors := [⟨1, [.int]⟩], useCap := .linear },
+      { ctors := [⟨2, [.int]⟩, ⟨3, [.data 0]⟩], useCap := .dup }
+    ]
+    ops := #[]
+    fns := #[
+      { params := [.data 0], caps := [], ret := .unit, eff := [], use := .dup, threadSafe := true },
+      { params := [.data 1], caps := [], ret := .int, eff := [], use := .dup, threadSafe := true }
+    ]
+    mainRet := .int
+    mainEff := [] }
+
+private def consumeLinFn : Core.Fn :=
+  { clauses :=
+      [{ pats := [.ctor 1 [.bind]]
+         body := .let_ (.construct 0 []) (.ret (.var 2)) }] }
+
+private def resultLinearMain : Tm :=
+  .let_ (.construct 1 [.int 42])
+    (.let_ (.construct 3 [.var 0])
+      (.let_ (.closure 1 [])
+        (.tail (.var 2) [.var 1])))
+
+/-- Buggy Core program where the `Err(e)` clause binds a `UseClass.linear` payload and forgets
+    to consume/drop it. -/
+def isClauseDropRefusedProg : Core.Program :=
+  let handleResultFn : Core.Fn :=
+    { clauses :=
+        [{ pats := [.wild]
+           body :=
+             .caseTail [.var 0]
+               [ { pats := [.ctor 2 [.bind]], body := .ret (.var 1) },
+                 { pats := [.ctor 3 [.bind]], body := .ret (.int 0) } ] }] }
+  { fns := #[consumeLinFn, handleResultFn]
+    main := resultLinearMain }
+
+/-- Buggy Core program where an `is` `_` wildcard fallback clause silently drops a
+    `UseClass.linear` `Result<Int, LinRes>` scrutinee. -/
+def isClauseWildRefusedProg : Core.Program :=
+  let handleResultFn : Core.Fn :=
+    { clauses :=
+        [{ pats := [.wild]
+           body :=
+             .caseTail [.var 0]
+               [ { pats := [.ctor 2 [.bind]], body := .ret (.var 1) },
+                 { pats := [.wild], body := .ret (.int 0) } ] }] }
+  { fns := #[consumeLinFn, handleResultFn]
+    main := resultLinearMain }
+
+/-- Fixed Core program where the `Err(e)` clause properly consumes/drops the `UseClass.linear`
+    payload via `consumeLin(e)` before returning `0`. -/
+def isClauseHandledProg : Core.Program :=
+  let handleResultFn : Core.Fn :=
+    { clauses :=
+        [{ pats := [.wild]
+           body :=
+             .caseTail [.var 0]
+               [ { pats := [.ctor 2 [.bind]], body := .ret (.var 1) },
+                 { pats := [.ctor 3 [.bind]],
+                   body :=
+                     .let_ (.closure 0 [])
+                       (.call (.var 2) [.var 1]
+                         (.ret (.int 0))) } ] }] }
+  { fns := #[consumeLinFn, handleResultFn]
+    main := resultLinearMain }
+
+/-- **LeakFix4 #2 Negative Witness A (`leakfix4_is_clause_drop_refused`):**
+    `isClauseDropRefusedProg` is well-typed & exhaustive at Layer 1 (`checkProgram = true`),
+    yet Layer 2A (`checkUseProgram = false`) refuses it because the `Err(e)` clause forgets
+    to consume/drop its `UseClass.linear` payload `e`. -/
+theorem leakfix4_is_clause_drop_refused :
+    checkProgram resultLinearCtx isClauseDropRefusedProg = true ∧
+    checkUseProgram resultLinearCtx 4 isClauseDropRefusedProg = false := by
+  have hchk : checkProgram resultLinearCtx isClauseDropRefusedProg = true := by
+    simp [resultLinearCtx, isClauseDropRefusedProg, consumeLinFn, resultLinearMain,
+      checkProgram, checkCtx, checkFn, checkFnClauses, checkTm, checkCaseClauses, checkDrops,
+      checkPats, checkPat, coversBool, rowIrrefutable, isIrrefutable,
+      inferRhs, inferAtoms, inferAtom, Ctx.ctorByTag, Ctx.ctorByTag.go,
+      Ctx.data?, Ctx.fn?, Row.leBool, List.range_succ]
+  have huse : checkUseProgram resultLinearCtx 4 isClauseDropRefusedProg = false := by
+    rw [checkUseProgram, hchk]
+    have hos : checkOneShotCtx resultLinearCtx 4 = true := rfl
+    rw [hos]
+    simp [resultLinearCtx, isClauseDropRefusedProg, consumeLinFn, resultLinearMain,
+      checkUseFnClauses, checkUseTm, checkUseCaseClauses,
+      checkVarMaxUses, checkBindMinUse, checkBindMinUses,
+      checkPatNoLinearDrop, checkPatsNoLinearDrop, checkPats, checkPat,
+      maxUsesTm, maxUsesClauses, minUsesTm, minUsesClauses,
+      varCountRhs, varCountAtoms, varCountAtom, patBinds, patsBind,
+      inferRhs, inferAtoms, inferAtom, Ctx.ctorByTag, Ctx.ctorByTag.go,
+      Ctx.data?, Ctx.fn?, Ctx.useOf,
+      UseClass.mayCopy, UseClass.mustUse, UseClass.meet, UseClass.meetAll,
+      List.range_succ]
+  exact ⟨hchk, huse⟩
+
+/-- **LeakFix4 #2 Negative Witness B (`leakfix4_is_wild_drop_refused`):**
+    `isClauseWildRefusedProg` is well-typed & exhaustive at Layer 1 (`checkProgram = true`),
+    yet Layer 2A (`checkUseProgram = false`) refuses it because the `_` fallback clause
+    silently discards the `UseClass.linear` `Result` value. -/
+theorem leakfix4_is_wild_drop_refused :
+    checkProgram resultLinearCtx isClauseWildRefusedProg = true ∧
+    checkUseProgram resultLinearCtx 4 isClauseWildRefusedProg = false := by
+  have hchk : checkProgram resultLinearCtx isClauseWildRefusedProg = true := by
+    simp [resultLinearCtx, isClauseWildRefusedProg, consumeLinFn, resultLinearMain,
+      checkProgram, checkCtx, checkFn, checkFnClauses, checkTm, checkCaseClauses, checkDrops,
+      checkPats, checkPat, coversBool, rowIrrefutable, isIrrefutable,
+      inferRhs, inferAtoms, inferAtom, Ctx.ctorByTag, Ctx.ctorByTag.go,
+      Ctx.data?, Ctx.fn?, Row.leBool, List.range_succ]
+  have huse : checkUseProgram resultLinearCtx 4 isClauseWildRefusedProg = false := by
+    rw [checkUseProgram, hchk]
+    have hos : checkOneShotCtx resultLinearCtx 4 = true := rfl
+    rw [hos]
+    simp [resultLinearCtx, isClauseWildRefusedProg, consumeLinFn, resultLinearMain,
+      checkUseFnClauses, checkUseTm, checkUseCaseClauses,
+      checkVarMaxUses, checkBindMinUse, checkBindMinUses,
+      checkPatNoLinearDrop, checkPatsNoLinearDrop, checkPats, checkPat,
+      maxUsesTm, maxUsesClauses, minUsesTm, minUsesClauses,
+      varCountRhs, varCountAtoms, varCountAtom, patBinds, patsBind,
+      inferRhs, inferAtoms, inferAtom, Ctx.ctorByTag, Ctx.ctorByTag.go,
+      Ctx.data?, Ctx.fn?, Ctx.useOf,
+      UseClass.mayCopy, UseClass.mayDrop, UseClass.mustUse, UseClass.meet, UseClass.meetAll,
+      List.range_succ]
+  exact ⟨hchk, huse⟩
+
+/-- **LeakFix4 #2 Positive Witness (`leakfix4_is_clause_handled_accepted`):**
+    When the `Err(e)` clause properly consumes/drops its `UseClass.linear` payload `e`,
+    BOTH Layer 1 (`checkProgram = true`) and Layer 2A (`checkUseProgram = true`) accept it! -/
+theorem leakfix4_is_clause_handled_accepted :
+    checkProgram resultLinearCtx isClauseHandledProg = true ∧
+    checkUseProgram resultLinearCtx 4 isClauseHandledProg = true := by
+  have hchk : checkProgram resultLinearCtx isClauseHandledProg = true := by
+    simp [resultLinearCtx, isClauseHandledProg, consumeLinFn, resultLinearMain,
+      checkProgram, checkCtx, checkFn, checkFnClauses, checkTm, checkCaseClauses, checkDrops,
+      checkPats, checkPat, coversBool, rowIrrefutable, isIrrefutable,
+      inferRhs, inferAtoms, inferAtom, Ctx.ctorByTag, Ctx.ctorByTag.go,
+      Ctx.data?, Ctx.fn?, Row.leBool, List.range_succ]
+  have huse : checkUseProgram resultLinearCtx 4 isClauseHandledProg = true := by
+    rw [checkUseProgram, hchk]
+    have hos : checkOneShotCtx resultLinearCtx 4 = true := rfl
+    rw [hos]
+    simp [resultLinearCtx, isClauseHandledProg, consumeLinFn, resultLinearMain,
+      checkUseFnClauses, checkUseTm, checkUseCaseClauses,
+      checkVarMaxUses, checkBindMinUse, checkBindMinUses,
+      checkPatNoLinearDrop, checkPatsNoLinearDrop, checkPats, checkPat,
+      maxUsesTm, maxUsesClauses, minUsesTm, minUsesClauses,
+      varCountRhs, varCountAtoms, varCountAtom, patBinds, patsBind,
+      inferRhs, inferAtoms, inferAtom, Ctx.ctorByTag, Ctx.ctorByTag.go,
+      Ctx.data?, Ctx.fn?, Ctx.useOf,
+      UseClass.mayCopy, UseClass.mustUse, UseClass.meet, UseClass.meetAll,
+      List.range_succ]
+  exact ⟨hchk, huse⟩
+
+/-- info: 'Glorious.Formal.Audit.leakfix4_load_callable_refused' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms leakfix4_load_callable_refused
+
+/-- info: 'Glorious.Formal.Audit.leakfix4_is_clause_drop_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms leakfix4_is_clause_drop_refused
+
+/-- info: 'Glorious.Formal.Audit.leakfix4_is_wild_drop_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms leakfix4_is_wild_drop_refused
+
+/-- info: 'Glorious.Formal.Audit.leakfix4_is_clause_handled_accepted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms leakfix4_is_clause_handled_accepted
 
 end Glorious.Formal.Audit

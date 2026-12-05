@@ -813,6 +813,29 @@ end
 
 /-! ## Quantitative usage checking (`UseOkTm`, `checkUseProgram`) -/
 
+/-- Decidable upper-bound check: every non-`dup` variable `i < Γ.length` is read at most once
+    along any path of `tm` (`maxUsesTm i tm ≤ 1`, F3 / F8). -/
+def checkVarMaxUses (ctx : Ctx) (fuel : Nat) (Γ : TEnv) (tm : Tm) : Bool :=
+  (List.range Γ.length).all fun i =>
+    match Γ[i]? with
+    | none => true
+    | some t => (ctx.useOf fuel t).mayCopy || decide (maxUsesTm i tm ≤ 1)
+
+/-- Decidable lower-bound check for a single newly introduced binding at index `idx` of type `t`:
+    if `t` is `UseClass.linear` (`mustUse = true`), it MUST be consumed on every path of `tm`
+    (`1 ≤ minUsesTm idx tm`, F7). -/
+def checkBindMinUse (ctx : Ctx) (fuel : Nat) (idx : Nat) (t : FTy) (tm : Tm) : Bool :=
+  !(ctx.useOf fuel t).mustUse || decide (1 ≤ minUsesTm idx tm)
+
+/-- Decidable lower-bound check for a newly introduced slice of bindings `bs` starting at index
+    `offset` in `tm`: every `UseClass.linear` binding `bs[j]` MUST be consumed on every path
+    of `tm` (`1 ≤ minUsesTm (offset + j) tm`, F7). -/
+def checkBindMinUses (ctx : Ctx) (fuel : Nat) (offset : Nat) (bs : List FTy) (tm : Tm) : Bool :=
+  (List.range bs.length).all fun j =>
+    match bs[j]? with
+    | none => true
+    | some t => checkBindMinUse ctx fuel (offset + j) t tm
+
 /-- Decidable check that every variable `i < Γ.length` respects its `UseClass` in `tm`:
     - non-`dup` (`mayCopy = false`, i.e., `affine` or `linear`): `maxUsesTm i tm ≤ 1` (F3, F8)
     - `linear` (`mustUse = true`): `1 ≤ minUsesTm i tm` (F7) -/
@@ -824,6 +847,29 @@ def checkVarUses (ctx : Ctx) (fuel : Nat) (Γ : TEnv) (tm : Tm) : Bool :=
       let u := ctx.useOf fuel t
       (u.mayCopy || decide (maxUsesTm i tm ≤ 1)) &&
       (!u.mustUse || decide (1 ≤ minUsesTm i tm))
+
+mutual
+/-- Check that a pattern matching a value of type `t` never silently discards a `UseClass.linear`
+    (non-`mayDrop`) value via `.wild` (neither at top level nor inside a constructor pattern). -/
+def checkPatNoLinearDrop (ctx : Ctx) (fuel : Nat) : Pat → FTy → Bool
+  | .wild, t => (ctx.useOf fuel t).mayDrop
+  | .bind, _ => true
+  | .int _, _ => true
+  | .ctor tag ps, t =>
+    match t with
+    | .data id =>
+      match ctx.ctorByTag tag with
+      | some (id', fields) => if id' == id then checkPatsNoLinearDrop ctx fuel ps fields else false
+      | none => false
+    | .unit => tag == 0 && ps.isEmpty
+    | _ => false
+
+/-- Pointwise `checkPatNoLinearDrop` over a list of patterns and scrutinee types. -/
+def checkPatsNoLinearDrop (ctx : Ctx) (fuel : Nat) : List Pat → List FTy → Bool
+  | [], [] => true
+  | p :: ps, t :: ts => checkPatNoLinearDrop ctx fuel p t && checkPatsNoLinearDrop ctx fuel ps ts
+  | _, _ => false
+end
 
 mutual
 /-- Does a pattern bind any variables? -/
@@ -856,70 +902,78 @@ mutual
 
 def checkUseTm (ctx : Ctx) (fuel : Nat) (Γ : TEnv) (tm : Tm) : Bool :=
   match tm with
-  | .ret _ => checkVarUses ctx fuel Γ tm
+  | .ret _ => checkVarMaxUses ctx fuel Γ tm
   | .let_ rhs body =>
-    checkVarUses ctx fuel Γ tm &&
+    checkVarMaxUses ctx fuel Γ tm &&
     match inferRhs ctx Γ rhs with
-    | some t => checkUseTm ctx fuel (Γ ++ [t]) body
+    | some t => checkBindMinUse ctx fuel Γ.length t body && checkUseTm ctx fuel (Γ ++ [t]) body
     | none => false
   | .call f _ body =>
-    checkVarUses ctx fuel Γ tm &&
+    checkVarMaxUses ctx fuel Γ tm &&
     match inferAtom Γ f with
-    | some (.fn _ r _ _ _) => checkUseTm ctx fuel (Γ ++ [r]) body
+    | some (.fn _ r _ _ _) => checkBindMinUse ctx fuel Γ.length r body && checkUseTm ctx fuel (Γ ++ [r]) body
     | some (.label _ _) => checkUseTm ctx fuel (Γ ++ [.never]) body
     | _ => false
-  | .tail _ _ => checkVarUses ctx fuel Γ tm
+  | .tail _ _ => checkVarMaxUses ctx fuel Γ tm
   | .handle retFn _ _ _ body =>
-    checkVarUses ctx fuel Γ tm &&
+    checkVarMaxUses ctx fuel Γ tm &&
     match ctx.fn? retFn with
     | some sig =>
       sig.caps.all (fun ct => (ctx.useOf fuel ct).mayCopy) &&
+      checkBindMinUse ctx fuel Γ.length sig.ret body &&
       checkUseTm ctx fuel (Γ ++ [sig.ret]) body
     | none => false
   | .handleTail retFn _ _ _ =>
-    checkVarUses ctx fuel Γ tm &&
+    checkVarMaxUses ctx fuel Γ tm &&
     match ctx.fn? retFn with
     | some sig => sig.caps.all (fun ct => (ctx.useOf fuel ct).mayCopy)
     | none => false
-  | .raise _ _ => checkVarUses ctx fuel Γ tm
+  | .raise _ _ => checkVarMaxUses ctx fuel Γ tm
   | .perform op _ body =>
-    checkVarUses ctx fuel Γ tm &&
+    checkVarMaxUses ctx fuel Γ tm &&
     match ctx.op? op with
     | some opSig =>
       match opSig.resume with
-      | some (resTy, resUse) => !resUse.mayCopy && checkUseTm ctx fuel (Γ ++ [resTy]) body
+      | some (resTy, resUse) =>
+        !resUse.mayCopy &&
+        checkBindMinUse ctx fuel Γ.length resTy body &&
+        checkUseTm ctx fuel (Γ ++ [resTy]) body
       | none => false
     | none => false
   | .label thunk body =>
-    checkVarUses ctx fuel Γ tm &&
+    checkVarMaxUses ctx fuel Γ tm &&
     match inferAtom Γ thunk with
-    | some (.fn [.label _ τ] _ _ _ _) => checkUseTm ctx fuel (Γ ++ [τ]) body
+    | some (.fn [.label _ τ] _ _ _ _) =>
+      checkBindMinUse ctx fuel Γ.length τ body && checkUseTm ctx fuel (Γ ++ [τ]) body
     | _ => false
-  | .labelTail _ => checkVarUses ctx fuel Γ tm
+  | .labelTail _ => checkVarMaxUses ctx fuel Γ tm
   | .guard _ thunk body =>
-    checkVarUses ctx fuel Γ tm &&
+    checkVarMaxUses ctx fuel Γ tm &&
     match inferAtom Γ thunk with
-    | some (.fn [] tRet _ _ _) => checkUseTm ctx fuel (Γ ++ [tRet]) body
+    | some (.fn [] tRet _ _ _) =>
+      checkBindMinUse ctx fuel Γ.length tRet body && checkUseTm ctx fuel (Γ ++ [tRet]) body
     | _ => false
-  | .guardTail _ _ => checkVarUses ctx fuel Γ tm
+  | .guardTail _ _ => checkVarMaxUses ctx fuel Γ tm
   | .cancel k body =>
-    checkVarUses ctx fuel Γ tm &&
+    checkVarMaxUses ctx fuel Γ tm &&
     match inferAtom Γ k with
     | some kt => (ctx.useOf fuel kt).mayDrop && checkUseTm ctx fuel (Γ ++ [.unit]) body
     | none => false
   | .cell _ thunk body =>
-    checkVarUses ctx fuel Γ tm &&
+    checkVarMaxUses ctx fuel Γ tm &&
     match inferAtom Γ thunk with
-    | some (.fn [.ref true _ _] tRet _ _ _) => checkUseTm ctx fuel (Γ ++ [tRet]) body
+    | some (.fn [.ref true _ _] tRet _ _ _) =>
+      checkBindMinUse ctx fuel Γ.length tRet body && checkUseTm ctx fuel (Γ ++ [tRet]) body
     | _ => false
-  | .cellTail _ _ => checkVarUses ctx fuel Γ tm
+  | .cellTail _ _ => checkVarMaxUses ctx fuel Γ tm
   | .lend _ _ thunk _ _ body =>
-    checkVarUses ctx fuel Γ tm &&
+    checkVarMaxUses ctx fuel Γ tm &&
     match inferAtom Γ thunk with
-    | some (.fn _ tRet _ _ _) => checkUseTm ctx fuel (Γ ++ [tRet]) body
+    | some (.fn _ tRet _ _ _) =>
+      checkBindMinUse ctx fuel Γ.length tRet body && checkUseTm ctx fuel (Γ ++ [tRet]) body
     | _ => false
   | .mem op args body =>
-    checkVarUses ctx fuel Γ tm &&
+    checkVarMaxUses ctx fuel Γ tm &&
     match inferSafeMem ctx Γ op args with
     | some t =>
       -- `load` copies out of a cell: only allowed for `mayCopy = true` (`dup`) types!
@@ -931,10 +985,10 @@ def checkUseTm (ctx : Ctx) (fuel : Nat) (Γ : TEnv) (tm : Tm) : Bool :=
           | some (.ref true _ inner) => (ctx.useOf fuel inner).mayDrop
           | _ => false
         | _, _ => true
-      opOk && checkUseTm ctx fuel (Γ ++ [t]) body
+      opOk && checkBindMinUse ctx fuel Γ.length t body && checkUseTm ctx fuel (Γ ++ [t]) body
     | none => false
   | .case args clauses body =>
-    checkVarUses ctx fuel Γ tm &&
+    checkVarMaxUses ctx fuel Γ tm &&
     match inferAtoms Γ args with
     | some argTys =>
       let cRet := match clauses with
@@ -944,19 +998,23 @@ def checkUseTm (ctx : Ctx) (fuel : Nat) (Γ : TEnv) (tm : Tm) : Bool :=
           | none => .unit
         | [] => .never
       checkUseCaseClauses ctx fuel Γ argTys clauses &&
+      checkBindMinUse ctx fuel Γ.length cRet body &&
       checkUseTm ctx fuel (Γ ++ [cRet]) body
     | none => false
   | .caseTail args clauses =>
-    checkVarUses ctx fuel Γ tm &&
+    checkVarMaxUses ctx fuel Γ tm &&
     match inferAtoms Γ args with
     | some argTys => checkUseCaseClauses ctx fuel Γ argTys clauses
     | none => false
   | .repeat _ _ _ body =>
-    checkVarUses ctx fuel Γ tm && checkUseTm ctx fuel Γ body
+    checkVarMaxUses ctx fuel Γ tm && checkUseTm ctx fuel Γ body
   | .host id args body =>
-    checkVarUses ctx fuel Γ tm &&
+    checkVarMaxUses ctx fuel Γ tm &&
     match inferSafeHost ctx Γ id args with
-    | some t => checkHostArgUse ctx fuel Γ id args && checkUseTm ctx fuel (Γ ++ [t]) body
+    | some t =>
+      checkHostArgUse ctx fuel Γ id args &&
+      checkBindMinUse ctx fuel Γ.length t body &&
+      checkUseTm ctx fuel (Γ ++ [t]) body
     | none => false
   | .cellL _ _ _ _ | .cellTailL _ _ _ => false
 termination_by sizeOf tm
@@ -966,8 +1024,11 @@ def checkUseCaseClauses (ctx : Ctx) (fuel : Nat) (Γ : TEnv) (argTys : List FTy)
   match clauses with
   | [] => true
   | ⟨pats, cbody, _, _, _⟩ :: cs =>
+    checkPatsNoLinearDrop ctx fuel pats argTys &&
     (match checkPats ctx pats argTys with
-    | some bs => checkUseTm ctx fuel (Γ ++ bs) cbody
+    | some bs =>
+      checkBindMinUses ctx fuel Γ.length bs cbody &&
+      checkUseTm ctx fuel (Γ ++ bs) cbody
     | none => false) &&
     checkUseCaseClauses ctx fuel Γ argTys cs
 termination_by sizeOf clauses
@@ -975,7 +1036,8 @@ termination_by sizeOf clauses
 end
 
 /-- Check that a function clause does not alias raw param `j` with pattern-bound variables when
-    `sig.params[j]` is non-`dup`, and obeys `checkUseTm`. -/
+    `sig.params[j]` is non-`dup`, does not drop `UseClass.linear` values via nested `.wild` or
+    unused parameters/captures/bindings, and obeys `checkUseTm`. -/
 def checkUseFnClauses (ctx : Ctx) (fuel : Nat) (sig : FnSig) : List Clause → Bool
   | [] => true
   | c :: cs =>
@@ -984,10 +1046,21 @@ def checkUseFnClauses (ctx : Ctx) (fuel : Nat) (sig : FnSig) : List Clause → B
       | some pt, some pat =>
         (ctx.useOf fuel pt).mayCopy || !patBinds pat || decide (maxUsesTm j c.body == 0)
       | _, _ => true
+    let patNoDrop := (List.range sig.params.length).all fun j =>
+      match sig.params[j]?, c.pats[j]? with
+      | some pt, some (.ctor tag ps) => checkPatNoLinearDrop ctx fuel (.ctor tag ps) pt
+      | _, _ => true
+    let paramsUsed := (List.range sig.params.length).all fun j =>
+      match sig.params[j]?, c.pats[j]? with
+      | some pt, some .wild => checkBindMinUse ctx fuel j pt c.body
+      | _, _ => true
+    let capsUsed := checkBindMinUses ctx fuel sig.params.length sig.caps c.body
     let bodyOk := match checkPats ctx c.pats sig.params with
-      | some bs => checkUseTm ctx fuel (sig.params ++ sig.caps ++ bs) c.body
+      | some bs =>
+        checkBindMinUses ctx fuel (sig.params.length + sig.caps.length) bs c.body &&
+        checkUseTm ctx fuel (sig.params ++ sig.caps ++ bs) c.body
       | none => false
-    noAlias && bodyOk && checkUseFnClauses ctx fuel sig cs
+    noAlias && patNoDrop && paramsUsed && capsUsed && bodyOk && checkUseFnClauses ctx fuel sig cs
 
 /-- Decidable check for `Ctx.OneShotUseOk`. -/
 def checkOneShotCtx (ctx : Ctx) (fuel : Nat) : Bool :=
@@ -1044,6 +1117,18 @@ theorem checkOneShotCtx_sound {ctx : Ctx} {fuel : Nat}
     simpa using h2
 
 /-- F3 / F8 static guarantee: non-`dup` locals are used at most once on every path. -/
+theorem checkVarMaxUses_max {ctx : Ctx} {fuel : Nat} {Γ : TEnv} {tm : Tm}
+    (h : checkVarMaxUses ctx fuel Γ tm = true)
+    {i : Nat} {t : FTy} (hi : Γ[i]? = some t)
+    (hnotDup : (ctx.useOf fuel t).mayCopy = false) :
+    maxUsesTm i tm ≤ 1 := by
+  simp only [checkVarMaxUses, List.all_eq_true] at h
+  have hlt : i < Γ.length := (List.getElem?_eq_some_iff.mp hi).1
+  have h1 := h i (List.mem_range.mpr hlt)
+  simp only [hi, hnotDup, Bool.false_or, decide_eq_true_eq] at h1
+  exact h1
+
+/-- F3 / F8 static guarantee from combined `checkVarUses`. -/
 theorem checkVarUses_max {ctx : Ctx} {fuel : Nat} {Γ : TEnv} {tm : Tm}
     (h : checkVarUses ctx fuel Γ tm = true)
     {i : Nat} {t : FTy} (hi : Γ[i]? = some t)
@@ -1054,6 +1139,27 @@ theorem checkVarUses_max {ctx : Ctx} {fuel : Nat} {Γ : TEnv} {tm : Tm}
   have h1 := h i (List.mem_range.mpr hlt)
   simp only [hi, hnotDup, Bool.false_or, Bool.and_eq_true, decide_eq_true_eq] at h1
   exact h1.1
+
+/-- F7 static guarantee at a single binder site (`checkBindMinUse`). -/
+theorem checkBindMinUse_sound {ctx : Ctx} {fuel : Nat} {idx : Nat} {t : FTy} {tm : Tm}
+    (h : checkBindMinUse ctx fuel idx t tm = true)
+    (hlin : ctx.useOf fuel t = .linear) :
+    1 ≤ minUsesTm idx tm := by
+  simp only [checkBindMinUse, hlin, UseClass.mustUse, Bool.not_true, Bool.false_or,
+    decide_eq_true_eq] at h
+  exact h
+
+/-- F7 static guarantee over a slice of bindings (`checkBindMinUses`). -/
+theorem checkBindMinUses_sound {ctx : Ctx} {fuel : Nat} {offset : Nat} {bs : List FTy} {tm : Tm}
+    (h : checkBindMinUses ctx fuel offset bs tm = true)
+    {j : Nat} {t : FTy} (hj : bs[j]? = some t)
+    (hlin : ctx.useOf fuel t = .linear) :
+    1 ≤ minUsesTm (offset + j) tm := by
+  simp only [checkBindMinUses, List.all_eq_true] at h
+  have hlt : j < bs.length := (List.getElem?_eq_some_iff.mp hj).1
+  have h1 := h j (List.mem_range.mpr hlt)
+  simp only [hj] at h1
+  exact checkBindMinUse_sound h1 hlin
 
 /-- F7 static guarantee: exact-linear (`UseClass.linear` = `[1,1]`) locals are NEVER discarded
     (used at least once on every path, including across all branches of `case`). -/
@@ -1069,12 +1175,12 @@ theorem linear_never_discarded {ctx : Ctx} {fuel : Nat} {Γ : TEnv} {tm : Tm}
     Bool.and_eq_true, decide_eq_true_eq] at h1
   exact ⟨h1.2, h1.1⟩
 
-/-- Every local variable `i < env.length` in a `checkVarUses`-accepted term satisfies
+/-- Every local variable `i < env.length` in a `checkVarMaxUses`-accepted term satisfies
     `maxUsesTm i tm * occVal cid (env.getD i .unit) ≤ occVal cid (env.getD i .unit)`. -/
 theorem maxUses_mul_occVal_le {ctx : Ctx} {S : StoreTy} {fuel : Nat}
     (hctx : ctx.Ok) (huse : ctx.OneShotUseOk fuel) (hS : S.OneShotConts)
     {env : Env} {Γ : TEnv} {tm : Tm}
-    (henv : HasVals ctx S env Γ) (hvar : checkVarUses ctx fuel Γ tm = true)
+    (henv : HasVals ctx S env Γ) (hvar : checkVarMaxUses ctx fuel Γ tm = true)
     (cid : Nat) :
     ∀ i < env.length, maxUsesTm i tm * occVal cid (env.getD i .unit) ≤ occVal cid (env.getD i .unit) := by
   intro i hi
@@ -1091,7 +1197,7 @@ theorem maxUses_mul_occVal_le {ctx : Ctx} {S : StoreTy} {fuel : Nat}
       simp
     | affine | linear =>
       have hnotCopy : (ctx.useOf fuel t).mayCopy = false := by rw [hu]; rfl
-      have hmax := checkVarUses_max hvar ht hnotCopy
+      have hmax := checkVarMaxUses_max hvar ht hnotCopy
       exact Nat.le_trans (Nat.mul_le_mul_right _ hmax) (by simp)
 
 /-! ## `ContUnique` Runtime Invariant (Eliminating `Fault.contUsed`, F3 & F8) -/
@@ -1336,9 +1442,9 @@ theorem StackUseOk.append {ctx : Ctx} {fuel : Nat} {S : StoreTy} :
   | _, _, .exit h1, h2 => .exit (h1.append h2)
   | _, _, .loop hρ hb hz h1, h2 => .loop hρ hb hz (h1.append h2)
 
-/-- Helper: `checkUseTm` implies `checkVarUses` at the root term. -/
+/-- Helper: `checkUseTm` implies `checkVarMaxUses` at the root term. -/
 theorem checkUseTm_varUses {ctx : Ctx} {fuel : Nat} {Γ : TEnv} {tm : Tm}
-    (h : checkUseTm ctx fuel Γ tm = true) : checkVarUses ctx fuel Γ tm = true := by
+    (h : checkUseTm ctx fuel Γ tm = true) : checkVarMaxUses ctx fuel Γ tm = true := by
   cases tm with
   | ret _ | tail _ _ | raise _ _ | labelTail _ | guardTail _ _ | cellTail _ _ =>
     simpa [checkUseTm] using h
@@ -1348,6 +1454,130 @@ theorem checkUseTm_varUses {ctx : Ctx} {fuel : Nat} {Γ : TEnv} {tm : Tm}
     simp only [checkUseTm, Bool.and_eq_true] at h
     exact h.1
   | cellL _ _ _ _ | cellTailL _ _ _ => simp [checkUseTm] at h
+
+/-! ## LeakFix4 & CancelOnDrop Static Guarantees -/
+
+/-- **LeakFix4 #1 static guarantee (`mem_load_requires_dup`):**
+    Loading/copying a value out of `&T` or `&mut T` via `Tm.mem .load [a] body` is ONLY
+    accepted by `checkUseTm` when the referent's `UseClass` is `.dup`.
+    In particular, NO affine (`[0, 1]`) or linear (`[1, 1]`) callable, heap-env closure,
+    one-shot resumption, or `Drop` type can ever be copied out of a reference. -/
+theorem mem_load_requires_dup {ctx : Ctx} {fuel : Nat} {Γ : TEnv}
+    {a : Atom} {body : Tm} {u : Bool} {rg : Rgn} {inner : FTy}
+    (huse : checkUseTm ctx fuel Γ (.mem .load [a] body) = true)
+    (href : inferAtom Γ a = some (.ref u rg inner)) :
+    ctx.useOf fuel inner = .dup := by
+  simp only [checkUseTm, inferSafeMem, href, Bool.and_eq_true] at huse
+  cases hu : ctx.useOf fuel inner with
+  | dup => rfl
+  | affine | linear =>
+    have hcopy := huse.2.1.1
+    rw [hu] at hcopy
+    simp [UseClass.mayCopy] at hcopy
+
+/-- Helper: extract per-clause non-drop, pattern typing, and linear-binding guarantees from
+    `checkUseCaseClauses`. -/
+theorem checkUseCaseClauses_mem {ctx : Ctx} {fuel : Nat} {Γ : TEnv} {argTys : List FTy} :
+    ∀ {clauses : List Clause} {c : Clause},
+      checkUseCaseClauses ctx fuel Γ argTys clauses = true →
+      c ∈ clauses →
+      checkPatsNoLinearDrop ctx fuel c.pats argTys = true ∧
+      ∃ bs, checkPats ctx c.pats argTys = some bs ∧
+        checkBindMinUses ctx fuel Γ.length bs c.body = true ∧
+        checkUseTm ctx fuel (Γ ++ bs) c.body = true
+  | [], _, _, h => nomatch h
+  | ⟨pats, cbody, lays, plain, spots⟩ :: cs, c, hcu, hmem => by
+    simp only [checkUseCaseClauses, Bool.and_eq_true] at hcu
+    cases hmem with
+    | head =>
+      cases hcp : checkPats ctx pats argTys with
+      | none => simp only [hcp] at hcu; cases hcu.1.2
+      | some bs =>
+        simp only [hcp, Bool.and_eq_true] at hcu
+        exact ⟨hcu.1.1, bs, rfl, hcu.1.2.1, hcu.1.2.2⟩
+    | tail _ hmem' =>
+      exact checkUseCaseClauses_mem hcu.2 hmem'
+
+/-- **LeakFix4 #2 static guarantee (`case_clause_no_linear_leak`):**
+    Whenever `checkUseTm` accepts either `Tm.case args clauses body` or `Tm.caseTail args clauses`
+    (with `inferAtoms Γ args = some argTys`), then for EVERY clause `c ∈ clauses`:
+    1. No `.wild` pattern in `c.pats` silently discards a `UseClass.linear` scrutinee or field
+       (`checkPatsNoLinearDrop ctx fuel c.pats argTys = true`).
+    2. `checkPats ctx c.pats argTys = some bs` and every `UseClass.linear` pattern binding
+       `bs[j]? = some t` MUST be consumed on every path of `c.body`
+       (`1 ≤ minUsesTm (Γ.length + j) c.body ∧ maxUsesTm (Γ.length + j) c.body ≤ 1`).
+    3. Every outer variable `i` required to be used by `tm` (`1 ≤ minUsesTm i tm`, e.g. any
+       outer `UseClass.linear` binding) that is not consumed in `args` or the continuation `body`
+       MUST be consumed on EVERY clause path (`1 ≤ minUsesTm i c.body`). -/
+theorem case_clause_no_linear_leak {ctx : Ctx} {fuel : Nat} {Γ : TEnv}
+    {args : List Atom} {clauses : List Clause} {argTys : List FTy} {tm : Tm}
+    (htm : tm = .caseTail args clauses ∨ ∃ body, tm = .case args clauses body)
+    (huse : checkUseTm ctx fuel Γ tm = true)
+    (hargs : inferAtoms Γ args = some argTys) :
+    ∀ c ∈ clauses,
+      checkPatsNoLinearDrop ctx fuel c.pats argTys = true ∧
+      (∃ bs, checkPats ctx c.pats argTys = some bs ∧
+        ∀ j t, bs[j]? = some t → ctx.useOf fuel t = .linear →
+          1 ≤ minUsesTm (Γ.length + j) c.body ∧ maxUsesTm (Γ.length + j) c.body ≤ 1) ∧
+      (∀ i, 1 ≤ minUsesTm i tm → varCountAtoms i args = 0 →
+        (∀ body, tm = .case args clauses body → minUsesTm i body = 0) →
+        1 ≤ minUsesTm i c.body) := by
+  have hclauses : checkUseCaseClauses ctx fuel Γ argTys clauses = true := by
+    rcases htm with rfl | ⟨body, rfl⟩
+    · simp only [checkUseTm, hargs, Bool.and_eq_true] at huse
+      exact huse.2
+    · simp only [checkUseTm, hargs, Bool.and_eq_true] at huse
+      exact huse.2.1.1
+  intro c hc
+  obtain ⟨hnodrop, bs, hcp, hmin, hcbUse⟩ := checkUseCaseClauses_mem hclauses hc
+  refine ⟨hnodrop, ⟨bs, hcp, fun j t hj hlin => ?_⟩, fun i hminTm hargs0 hbody0 => ?_⟩
+  · refine ⟨checkBindMinUses_sound hmin hj hlin, ?_⟩
+    have hmaxAll := checkUseTm_varUses hcbUse
+    have hidx : (Γ ++ bs)[Γ.length + j]? = some t := by
+      rw [List.getElem?_append_right (Nat.le_add_right _ _), Nat.add_sub_cancel_left]
+      exact hj
+    have hnotCopy : (ctx.useOf fuel t).mayCopy = false := by rw [hlin]; rfl
+    exact checkVarMaxUses_max hmaxAll hidx hnotCopy
+  · have hminCl : 1 ≤ minUsesClauses i clauses := by
+      rcases htm with rfl | ⟨body, rfl⟩
+      · simp only [minUsesTm, hargs0, Nat.zero_add] at hminTm
+        exact hminTm
+      · have hb0 := hbody0 body rfl
+        simp only [minUsesTm, hargs0, hb0, Nat.zero_add, Nat.add_zero] at hminTm
+        exact hminTm
+    exact Nat.le_trans hminCl (minUsesClauses_le_mem hc)
+
+/-- **CancelOnDrop / spec §10.6 static guarantee (`cancel_requires_mayDrop`):**
+    `Tm.cancel k body` is ONLY accepted by `checkUseTm` when `(ctx.useOf fuel kt).mayDrop = true`
+    (equivalently, `ctx.useOf fuel kt ≠ .linear`).
+    - A `[0, 1]` (`UseClass.affine`) resumption MAY be canceled via `Tm.cancel` (running its
+      cleanups and consuming its one-shot budget via `varCountAtom i k` in `maxUsesTm`, matching
+      `CancelOnDrop` zero-orphaned-resumptions).
+    - A `[1, 1]` (`UseClass.linear`) resumption CANNOT be canceled — it MUST be resumed! -/
+theorem cancel_requires_mayDrop {ctx : Ctx} {fuel : Nat} {Γ : TEnv}
+    {k : Atom} {body : Tm} {kt : FTy}
+    (huse : checkUseTm ctx fuel Γ (.cancel k body) = true)
+    (hk : inferAtom Γ k = some kt) :
+    (ctx.useOf fuel kt).mayDrop = true ∧ ctx.useOf fuel kt ≠ .linear := by
+  simp only [checkUseTm, hk, Bool.and_eq_true] at huse
+  refine ⟨huse.2.1, ?_⟩
+  intro hlin
+  have hm := huse.2.1
+  rw [hlin] at hm
+  simp [UseClass.mayDrop] at hm
+
+/-- **CancelOnDrop effect-containment guarantee (`cancel_requires_handled_effects`):**
+    `Tm.cancel k body` is ONLY accepted by `checkTm` at effect row `eff` when every effect in
+    the canceled resumption's effect row `keff` is handled/present in `eff` (`Row.le keff eff`).
+    Thus canceling a `[0, 1]` resumption can NEVER escape the handler scope for its effects. -/
+theorem cancel_requires_handled_effects {ctx : Ctx} {Γ : TEnv}
+    {k : Atom} {body : Tm} {ret : FTy} {eff : Row}
+    {ps : List FTy} {r : FTy} {keff : Row} {u : UseClass} {ts : Bool}
+    (hchk : checkTm ctx Γ (.cancel k body) ret eff = true)
+    (hk : inferAtom Γ k = some (.fn ps r keff u ts)) :
+    Row.le keff eff := by
+  simp only [checkTm, hk, Bool.and_eq_true] at hchk
+  exact (Row.leBool_iff keff eff).mp hchk.1
 
 mutual
 
@@ -1446,7 +1676,7 @@ theorem invoke_liveEnvOcc_le {ctx : Ctx} {fuel : Nat} {S : StoreTy} {p : Core.Pr
         cases hcs with
         | cons hp _ hrest =>
           simp only [checkUseFnClauses, Bool.and_eq_true] at hcu
-          rcases hcu with ⟨⟨hnoA, hbok⟩, hcuRest⟩
+          rcases hcu with ⟨⟨⟨⟨⟨hnoA, _⟩, _⟩, _⟩, hbok⟩, hcuRest⟩
           simp only [selectClause] at hsc
           split at hsc
           · cases hm : Pat.matchVals c.pats vs with
@@ -1456,9 +1686,9 @@ theorem invoke_liveEnvOcc_le {ctx : Ctx} {fuel : Nat} {S : StoreTy} {p : Core.Pr
               cases hcp : checkPats ctx c.pats sig.params with
               | none => simp [hcp] at hbok
               | some bs =>
-                simp only [hcp] at hbok
+                simp only [hcp, Bool.and_eq_true] at hbok
                 have hpatSound := checkPats_sound hcp
-                refine ⟨c, bs, List.Mem.head _, hm, pats_match_ok hctx hpatSound hvs hm, hbok, ?_⟩
+                refine ⟨c, bs, List.Mem.head _, hm, pats_match_ok hctx hpatSound hvs hm, hbok.2, ?_⟩
                 intro j hj
                 simp only [List.all_eq_true] at hnoA
                 have h1 := hnoA j (List.mem_range.mpr hj)
@@ -2073,7 +2303,7 @@ theorem callFn_use_ok {ctx : Ctx} {fuel : Nat} {S : StoreTy} {p : Core.Program}
             | some ws' =>
               simp only [hm, Option.some.injEq, Prod.mk.injEq] at hs
               rcases hs with ⟨rfl, rfl⟩
-              exact ⟨bs, pats_match_ok hp.prog.ctxOk (checkPats_sound hcp) hvs hm, hc1.1, hc2.1.2⟩
+              exact ⟨bs, pats_match_ok hp.prog.ctxOk (checkPats_sound hcp) hvs hm, hc1.1, hc2.1.2.2⟩
             | none =>
               simp only [hm] at hs
               exact ih hc1.2 hc2.2 hs
@@ -2846,7 +3076,7 @@ theorem selectClause_case_use {ctx : Ctx} {fuel : Nat} {S : StoreTy}
           simp only [hm, Option.some.injEq, Prod.mk.injEq] at hsel
           rcases hsel with ⟨rfl, rfl⟩
           exact ⟨⟨pats, cbody, lays, plain, spots⟩, bs, List.Mem.head _, rfl, hm,
-            pats_match_ok hctx (checkPats_sound hcp) hvs hm, hc1.1, hc2.1⟩
+            pats_match_ok hctx (checkPats_sound hcp) hvs hm, hc1.1, hc2.1.2.2⟩
         | none =>
           simp only [hm] at hsel
           obtain ⟨c', bs', hmem, hcb, hm', hws', hc', hu'⟩ :=
@@ -2912,10 +3142,10 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
     cases hr : inferRhs ctx Γ rhs with
     | none => simp only [hr] at hchk; cases hchk
     | some t =>
-      simp only [hr] at hchk huse
+      simp only [hr, Bool.and_eq_true] at hchk huse
       have hrhs := inferRhs_sound hr
       have hvar := huse.1
-      have hbodyUse := huse.2
+      have hbodyUse := huse.2.2
       -- Evaluate `rhs`: only `.prim` can fail (giving `Fault.prim`).
       have hstepRhs : (∃ prim args vs, rhs = .prim prim args ∧ evalAtoms env args = some vs ∧ prim.eval vs = none) ∨
           ∃ v, rhs.eval env = some v ∧ HasVal ctx S v t := by
@@ -2970,9 +3200,9 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
       simp only [hf] at hchk huse
       cases fty with
       | fn ps r feff u ts =>
-        simp only [Bool.and_eq_true, beq_iff_eq] at hchk
+        simp only [Bool.and_eq_true, beq_iff_eq] at hchk huse
         rcases hchk with ⟨⟨hargs, hle⟩, hbodyChk⟩
-        have hbodyUse := huse.2
+        have hbodyUse := huse.2.2
         obtain ⟨fv, hfv, hfvt⟩ := atom_eval_ok henv (inferAtom_sound hf)
         obtain ⟨vs, hvs, hvst⟩ := atoms_eval_ok henv (inferAtoms_sound hargs)
         have hst' := StackOkU.call ((Row.leBool_iff _ _).mp hle) henv hbodyChk hbodyUse hstack
@@ -3148,7 +3378,7 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
                 intro cid
                 have hcapsDup : ∀ ct ∈ capTys, ctx.useOf fuel ct = .dup := by
                   intro ct hct
-                  have hdupB := (List.all_eq_true.mp huse.2.1) ct (by rw [hrc]; exact hct)
+                  have hdupB := (List.all_eq_true.mp huse.2.1.1) ct (by rw [hrc]; exact hct)
                   cases hu : ctx.useOf fuel ct <;> simp [hu, UseClass.mayCopy] at hdupB ⊢
                 exact hcvst.occVals_zero_of_dup hp.prog.ctxOk hp.oneShot hstore.oneShot hcapsDup cid
               have hst' := StackOkU.handler (id := store.labels) hHok ((Row.leBool_iff _ _).mp hrow) hzc
@@ -3267,7 +3497,7 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
         rcases rp with ⟨resTy, resUse⟩
         simp only [hres, Bool.and_eq_true, beq_iff_eq] at hchk huse
         rcases hchk with ⟨⟨hmem, hargs⟩, hbodyChk⟩
-        rcases huse with ⟨_, hresNotCopy, hbodyUse⟩
+        rcases huse with ⟨_, ⟨hresNotCopy, _⟩, hbodyUse⟩
         have hresMayCopy : resUse.mayCopy = false := by
           cases hm : resUse.mayCopy <;> simp [hm] at hresNotCopy ⊢
         obtain ⟨vs, hvs, hvst⟩ := atoms_eval_ok henv (inferAtoms_sound hargs)
@@ -3346,14 +3576,14 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
       | fn ps τ' teff u ts =>
         match ps with
         | [.label rg τ] =>
-          simp only [Bool.and_eq_true, beq_iff_eq] at hchk
+          simp only [Bool.and_eq_true, beq_iff_eq] at hchk huse
           rcases hchk with ⟨⟨rfl, hle⟩, hbodyChk⟩
           obtain ⟨tv, htv, htvt⟩ := atom_eval_ok henv (inferAtom_sound ht)
           obtain ⟨hext, hstore'⟩ := hstore.addLabelStore (t := τ)
           have hlabVal : HasVal ctx (S.addLabel store.labels τ) (.label store.labels) (.label rg τ) :=
             .label (by simp [StoreTy.addLabel])
           have hst' := StackOkU.label (id := store.labels) (by simp [StoreTy.addLabel])
-            (.call ((Row.leBool_iff _ _).mp hle) (henv.mono hext) hbodyChk huse.2 (hstack.mono hext))
+            (.call ((Row.leBool_iff _ _).mp hle) (henv.mono hext) hbodyChk huse.2.2 (hstack.mono hext))
           have happ := apply_fnVal_use_ok hp (htvt.mono hext) (.cons hlabVal .nil) hst' hstore'
             ((hids.pushNonId rfl).pushFresh rfl) hbud0 (fun cid => by
               have h1 := occVal_evalAtom_le cid htv
@@ -3440,7 +3670,7 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
                   obtain ⟨cfn, ccaps, csig, rfl, hcfn, hccaps, hcps, _, hceff⟩ := hcvt.fn_nil_is_clo
                   obtain ⟨tfn, tcaps, _, rfl, _, _, _, _, _⟩ := htvt.fn_nil_is_clo
                   have hst' := StackOkU.guard hcfn hccaps hcps hceff
-                    (.call ((Row.leBool_iff _ _).mp hchk.1) henv hchk.2 huse.2 hstack)
+                    (.call ((Row.leBool_iff _ _).mp hchk.1) henv hchk.2 huse.2.2 hstack)
                   have happ := apply_fnVal_use_ok hp htvt .nil hst' hstore
                     ((hids.pushNonId rfl).pushNonId rfl) hbud0 (fun cid => by
                       have h1 := occVal_evalAtom_le cid hcv
@@ -3635,7 +3865,7 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
             have hrefVal : HasVal ctx (S.addCell store.cells.size tInit) (.ref store.cells.size 0 []) (.ref true rg tInit) :=
               .ref (by simp [StoreTy.addCell]) rfl (fun _ h => nomatch h)
             have hst' := StackOkU.cell (a := store.cells.size) (cellTy := tInit) (by simp [StoreTy.addCell])
-              (.call ((Row.leBool_iff _ _).mp hle) (henv.mono hext) hbodyChk huse.2 (hstack.mono hext))
+              (.call ((Row.leBool_iff _ _).mp hle) (henv.mono hext) hbodyChk huse.2.2 (hstack.mono hext))
             have hcontsEq : (store.alloc iv).conts = store.conts := by cases store; rfl
             have hlabelsEq : (store.alloc iv).labels = store.labels := by cases store; rfl
             have hcellsEq : (store.alloc iv).cells = store.cells.push (some iv) := by cases store; rfl
@@ -3765,7 +3995,7 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
                       have hargsTy : HasVals ctx S (pvs ++ newRef :: qvs) ps := by
                         rw [hpsEq]; exact hpvst.append (.cons hnewVal hqvst)
                       have hst' := StackOkU.lend (uniq := u') (b := store.labels + 1) hcell
-                        (.call ((Row.leBool_iff _ _).mp hle) henv hbodyChk huse.2 hstack)
+                        (.call ((Row.leBool_iff _ _).mp hle) henv hbodyChk huse.2.2 hstack)
                       have happ := apply_fnVal_use_ok hp htvt hargsTy hst' hstore.bumpLabel
                         (((hids.pushNonId rfl).pushNonId rfl).bumpBound) hbud0 (fun cid => by
                           have h1 := occVal_evalAtom_le cid htv
@@ -3825,7 +4055,7 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
       have hmem := inferSafeMem_sound hm
       obtain ⟨vs, hvs⟩ := hmem.eval_args henv
       have hload : op = .load → (ctx.useOf fuel t).mayCopy = true := by
-        rintro rfl; simpa using huse.2.1
+        rintro rfl; simpa using huse.2.1.1
       rcases safeMemOp_occ hp.prog.ctxOk hp.oneShot hstore.oneShot hstore.base henv hload hmem hvs with
         ⟨a, b, path, rest, rfl, hdead⟩ | ⟨r, store', hmOp, hrt, hstore'Base, hcontsEq, hlabelsEq, hoccMem⟩
       · exact Or.inl (.deadCell rfl hvs hdead)
@@ -3865,7 +4095,7 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
         obtain ⟨vs, hvs, hvst⟩ := atoms_eval_ok henv (inferAtoms_sound ha)
         obtain ⟨cb, ws, hsel⟩ := covers_selectClause hp.prog.ctxOk hcov' hvst (checkCaseClauses_sound hchk.1).hasPats
         obtain ⟨c, bs, hcmem, hcbEq, hmatch, hwsTy, hcbChk, hcbUse⟩ :=
-          selectClause_case_use hp.prog.ctxOk hvst hchk.1 huse.2.1 hsel
+          selectClause_case_use hp.prog.ctxOk hvst hchk.1 huse.2.1.1 hsel
         right; simp only [Core.step, hvs, hsel]
         refine ⟨S, StoreTy.Extends.refl S,
           { env_tm := ⟨Γ ++ bs, _, tmEff, henv.append hwsTy, hcbChk, hcbUse,
@@ -4183,7 +4413,7 @@ theorem stepIO_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program}
           ∃ argTy, inferAtom Γ a = some argTy ∧ (ctx.useOf fuel argTy).mayCopy = true := by
         intro a hid hargs
         subst hid; subst hargs
-        have hargOk := huse.2.1
+        have hargOk := huse.2.1.1
         simp only [checkHostArgUse] at hargOk
         cases ha : inferAtom Γ a with
         | none => simp only [ha] at hargOk; cases hargOk

@@ -222,13 +222,17 @@ def buildCtx (prog : Core.Program) (C0 : Lower.Types) : Ctx × List String :=
         (acc ++ [t'], b)) ([], b)
       let (rTy, b) := convTy C b none (.var 0) se.sig.ret
       let effIds := se.sig.eff.map (·.1)
+      -- LeakFix4 #1: a closure registered in `prog.drops` owns a heap-allocated environment
+      -- that must be moved/consumed once (never copied via `MemOp.load` out of `&`/`&mut`
+      -- and never treated as `ThreadSafe`).
+      let hasDrop := (prog.drops.lookup fnIdx).isSome
       let sig : FnSig :=
         { params := pTys
           caps := cTys
           ret := rTy
           eff := effIds
-          use := .dup
-          threadSafe := true }
+          use := if hasDrop then .linear else .dup
+          threadSafe := !hasDrop }
       (arr.push sig, b)) (#[], b1)
   -- 3. Infer `mainRet` from `prog.main` (using `guessTmRet` on the synthesized context).
   let prelimCtx : Ctx :=

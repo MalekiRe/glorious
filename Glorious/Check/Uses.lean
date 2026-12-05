@@ -1594,9 +1594,10 @@ def partsOf (t : Ty) : M (List Ty) := do
 /-- Is there anything to do when a value of this type is destroyed: is it, or
 does it hold, a value of a type with `Drop`? A type being asked about above
 holds nothing more than was seen on the way. -/
-partial def needsDestroying (seen : List TyKey) (t : Ty) (callables : Bool := false) : M Bool := do
+partial def needsDestroying (seen : List TyKey) (t : Ty) (callables : Bool := false)
+    (copied : List String := []) : M Bool := do
   match ← find t with
-  | .tuple args => args.anyM (needsDestroying seen · callables)
+  | .tuple args => args.anyM (needsDestroying seen · callables copied)
   | .fn _ _ _ _ cap =>
     -- (With `callables`: any, whatever it holds. A callable is moved, not
     -- copied, and whoever has it last destroys it: its captures, where they
@@ -1611,16 +1612,14 @@ partial def needsDestroying (seen : List TyKey) (t : Ty) (callables : Bool := fa
         | .must => true
         | _ => false) then return true
     -- (And in the program's own functions, one that holds a value of a type
-    -- the function is generic in, which may have one: as what it holds is
-    -- destroyed, `heldGeneric`.)
+    -- the function is generic in, which may have one — not a `Use<[0, *]>`
+    -- parameter or handle, which never has a `drop` or holds a resumption:
+    -- as what it holds is destroyed, `heldGeneric`.)
     if (← get).ownItems && !libraryOwner (← get).owner then
       for (_, what) in ← edgesFrom root do
         if let .ty held := what then
-          if hasParam held then
-            match ← find held with
-            | .ref .. => pure ()
-            | .fn .. => pure ()
-            | _ => return true
+          if hasParam held && (← ownsParam copied [] held) then
+            return true
     let before := (← get).seen
     modify fun s => { s with seen := {} }
     let held ← tyHasDrop [] t
@@ -1632,7 +1631,7 @@ partial def needsDestroying (seen : List TyKey) (t : Ty) (callables : Bool := fa
     if ← holdsItself name args then return true
     let key ← tyKey (.con name args)
     if seen.contains key then return false
-    (← partsOf (.con name args)).anyM (needsDestroying (key :: seen) · callables)
+    (← partsOf (.con name args)).anyM (needsDestroying (key :: seen) · callables copied)
   | _ => pure false
 
 /-- An effect that a computation a value of this type may hold suspended
@@ -1643,19 +1642,20 @@ it holds a resumption or a value with a `drop` (`needsDestroying`); one in
 a field of a type said to be used at most once whatever it is known to
 hold, as that is how a declared type holds a resumption (`Coroutine`). Not
 through a reference, which is another's value. -/
-partial def strandedHeld (seen : List TyKey) (t : Ty) (once : Bool := false) : M (Option String) := do
+partial def strandedHeld (seen : List TyKey) (t : Ty) (once : Bool := false)
+    (copied : List String := []) : M (Option String) := do
   match ← find t with
-  | .tuple args => args.findSomeM? (strandedHeld seen · once)
+  | .tuple args => args.findSomeM? (strandedHeld seen · once copied)
   | .fn _ _ effs _ _ =>
     if effs.isEmpty then return none
-    unless once || (← needsDestroying [] t) do return none
+    unless once || (← needsDestroying [] t (copied := copied)) do return none
     pure ((← strandingEffs effs).head?.map fun (h, _) => bareName h.name)
   | .con name args =>
     let key ← tyKey (.con name args)
     if seen.contains key then return none
-    if let some e ← args.findSomeM? (strandedHeld (key :: seen) ·) then return some e
+    if let some e ← args.findSomeM? (strandedHeld (key :: seen) · (copied := copied)) then return some e
     let once := (← usedOnceDecl name.name).isSome
-    (← partsOf (.con name args)).findSomeM? (strandedHeld (key :: seen) · once)
+    (← partsOf (.con name args)).findSomeM? (strandedHeld (key :: seen) · once copied)
   | _ => pure none
 
 /-- With the types of a function known: note which of its calls certainly come
@@ -1840,7 +1840,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
       modify fun st => { st with seen := {} }
       if (← tyHasDrop [] t).isNone then
         modify fun st => { st with seen := {} }
-        if (← tyOwnsOnce [] t) && (← strandedHeld [] t).isNone then
+        if (← tyOwnsOnce [] t) && (← strandedHeld [] t (copied := s.copyParams)).isNone then
           unless s.flagged.contains (s.owner, pos) || usesStmts b resumptive x body == 0 || usedFirst b quiet x body do
             if (← pathUses { ctx with handed := true, capturesOwned := true } names x b body) == some 0 then
               let (line, col) := match place, pos with

@@ -3252,7 +3252,8 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
     let mut fixedRows : List Nat := []
     for k in keep do
       fixedRows := fixedRows ++ freeRows (← zonk k)
-    settleRows (some fun ρ => !fixedRows.contains ρ) false
+    let ownRows := freeRows (← zonk t)
+    settleRows (some fun ρ => !fixedRows.contains ρ) false (some (fixedRows ++ ownRows))
     for (callee, permitted, _) in (← get).rowIncl do
       keep := .func [] .unit callee (← freshCap) :: .func [] .unit permitted (← freshCap) :: keep
     -- (A whole number's type is the one the function decides, not one the
