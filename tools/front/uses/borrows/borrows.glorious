@@ -1,0 +1,409 @@
+// Borrows, as stage 1 checks them (`Glorious/Check/Borrows.lean`): `&x`
+// borrows a mutable variable (or a `let`'s name, which is then a place),
+// `&mut x` for writing too; a borrow lasts while something that holds it
+// may still be used: a name the rest of the computation mentions whose
+// value holds it, or a value the expression around it already computed. A
+// use of the variable a borrow forbids is refused while the borrow lasts:
+// any while a `&mut` borrow does, a write or a `&mut` while a `&` does. A
+// `&mut` reference borrowed again (`&mut p.f` of `p: &mut P`) is not used
+// while what borrowed from it is. And what a block gives may not hold a
+// borrow of a variable of the block.
+//
+// What holds what is read from types as far as they say: a value holds the
+// borrows it was made of where its type has a reference in it (a `&`, a
+// lifetime, a callable); a function's result, those of what it is given.
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::front::syntax::{Tree, Kind};
+use crate::front::names::{Program};
+use crate::front::names::model::{ftree};
+use crate::front::types::model::{NONE, T_CON, T_TUPLE, T_FN, T_REF, T_LIFE, find, parts};
+use crate::front::types::declare::{Cx, last_name_token};
+use crate::front::uses::body::{Body, binders, local_name};
+use crate::front::uses::body::{X_LOCAL, X_CALL, X_TAIL, X_TUPLE, X_PROJ, X_CLOSURE, X_HANDLE, X_SCOPE, X_REF, X_REFP, X_DEREF, X_REBORROW, X_FIELD, X_PLACE, X_MARK, M_INDEX};
+use crate::front::uses::body::{S_LET, S_LETMUT, S_EXPR, S_ASSIGN, S_DEFER, P_VAR};
+
+// What is done to a variable.
+pub const U_READ: i64 = 0;
+pub const U_WRITE: i64 = 1;
+pub const U_MOVE: i64 = 2;
+pub const U_SHARE: i64 = 3;
+pub const U_LEND: i64 = 4;
+
+// A borrow: of a variable (`cell`), or of a reference borrowed again
+// (`parent`); whether `&mut`; the field it is of (`NONE`: the whole).
+pub struct Loan { pub cell: usize, pub parent: usize, pub uniq: Bool, pub field: usize }
+impl Use<[0, *]> for Loan {}
+
+pub struct Bx {
+    pub loans: Vec<Loan>,
+    // What each name's value holds: loans, by the name's local.
+    pub held: HashMap<usize, Vec<usize>>,
+    // The variables (mutable, or `let`s borrowed), and the references that
+    // can be borrowed again.
+    pub cells: Vec<usize>,
+    pub refs: Vec<usize>,
+    // The values the expression being read has computed and still uses:
+    // the loans they hold.
+    pub temps: Vec<usize>,
+    // The names of fields, by their numbers.
+    pub fields: Vec<String>,
+    // The types of locals and of expressions by node.
+    pub expr_tys: HashMap<usize, usize>,
+    // The first refusal: the statement's byte and what is said.
+    pub at: usize,
+    pub said: String,
+    // The statement being read.
+    pub stmt: usize,
+    pub file: usize
+}
+
+fn ty_of_local(cx: &Cx, l: usize) -> usize { match(HashMap::get(&cx.locals, &l)) { Some(t) => *t, None => NONE } }
+fn ty_of_node(bx: &Bx, n: usize) -> usize { match(HashMap::get(&bx.expr_tys, &n)) { Some(t) => *t, None => NONE } }
+
+// Can a value of this type hold a borrow: a reference, a lifetime, a
+// callable in it.
+pub fn holds_refs(cx: &Cx, t: usize, depth: usize) -> Bool {
+    if(t == NONE or { depth > 12 }) { false } else {
+        let x = find(&cx.s, t);
+        let n = cx.s.nodes[x];
+        if(n.k == T_REF or { n.k == T_FN } or { n.k == T_LIFE }) { true }
+        else { if(n.k == T_CON or { n.k == T_TUPLE }) {
+            let ps = parts(&cx.s, x);
+            let mut any = false;
+            let mut i = 0;
+            while({ not(any) and { i < ps.len() } }) { any = holds_refs(cx, ps[i], depth + 1); i = i + 1 };
+            any
+        } else { false } }
+    }
+}
+
+fn is_uniq_ref(cx: &Cx, t: usize) -> Bool {
+    t != NONE and { let x = find(&cx.s, t); cx.s.nodes[x].k == T_REF and { cx.s.nodes[x].h == 1 } }
+}
+
+// The locals the statements `list[start..start + len]` mention.
+fn mentioned(b: &Body, start: usize, len: usize, out: &mut Vec<usize>) {
+    let mut i = 0;
+    while({ i < len }) {
+        let s = b.st[b.list[start + i]];
+        if(s.k == S_LET or { s.k == S_LETMUT }) { crate::front::uses::paths::mentions(b, s.b, out) }
+        else { if(s.k == S_ASSIGN) { crate::front::uses::paths::mentions(b, s.a, out); crate::front::uses::paths::mentions(b, s.b, out) } else { crate::front::uses::paths::mentions(b, s.a, out) } };
+        i = i + 1
+    }
+}
+
+fn add_all(to: &mut Vec<usize>, from: &Vec<usize>) {
+    let mut i = 0;
+    while({ i < from.len() }) { if(not(to.contains(&from[i]))) { Vec::push(to, from[i]) } else { () }; i = i + 1 }
+}
+
+fn held_by(bx: &Bx, l: usize) -> Vec<usize> { match(HashMap::get(&bx.held, &l)) { Some(v) => clone(v), None => Vec::new() } }
+
+// What holds a loan where a use happens: a name the rest mentions, or a
+// value the expression still uses.
+fn holder(p: &Program, b: &Body, bx: &Bx, loan: usize, later: &Vec<usize>) -> String {
+    let mut who = String::new();
+    let mut i = 0;
+    while({ who.len() == 0 and { i < later.len() } }) {
+        let hs = held_by(bx, later[i]);
+        if(hs.contains(&loan)) { who = String::from("`") + local_name(p, b, later[i]).as_str() + "`" } else { () };
+        i = i + 1
+    };
+    if(who.len() == 0 and { bx.temps.contains(&loan) }) { String::from("a value this expression is still using") } else { who }
+}
+
+fn refuse(bx: &mut Bx, said: String) {
+    if(bx.said.len() == 0) { bx.at = bx.stmt; bx.said = said } else { () }
+}
+
+// A use of variable `x` (`how`; `field`: of that field alone).
+fn use_cell(p: &Program, b: &Body, bx: &mut Bx, x: usize, how: i64, field: usize, later: &Vec<usize>) {
+    let mut i = 0;
+    while({ i < bx.loans.len() }) {
+        let l = bx.loans[i];
+        let forbidden = if(how == U_READ or { how == U_SHARE }) { l.uniq } else { true };
+        let meet = field == NONE or { l.field == NONE } or { l.field == field };
+        if(l.cell == x and { l.parent == NONE } and { forbidden } and { meet } and { bx.said.len() == 0 }) {
+            let who = holder(p, b, bx, i, later);
+            if(who.len() > 0) {
+                let kind = if(l.uniq) { "`&mut` reference" } else { "reference" };
+                let name = String::from("`") + local_name(p, b, x).as_str() + "`";
+                let verb = if(how == U_READ) { " is read while " } else { if(how == U_MOVE) { " is given away while " } else { if(how == U_WRITE) { " is assigned while " }
+                    else { if(how == U_SHARE) { " is borrowed while " } else { " is borrowed with `&mut` while " } } } };
+                refuse(bx, name + verb + who.as_str() + " holds a " + kind + " to it")
+            } else { () }
+        } else { () };
+        i = i + 1
+    }
+}
+
+// A use of the reference `r`, while what borrowed from it may be used.
+fn use_through(p: &Program, b: &Body, bx: &mut Bx, r: usize, write: Bool, later: &Vec<usize>) {
+    let mut i = 0;
+    while({ i < bx.loans.len() }) {
+        let l = bx.loans[i];
+        if(l.parent == r and { l.uniq or { write } } and { bx.said.len() == 0 }) {
+            let who = holder(p, b, bx, i, later);
+            if(who.len() > 0) { refuse(bx, String::from("`") + local_name(p, b, r).as_str() + "` is used while " + who.as_str() + ", which borrows from it, is still in use") } else { () }
+        } else { () };
+        i = i + 1
+    }
+}
+
+fn new_loan(bx: &mut Bx, cell: usize, parent: usize, uniq: Bool, field: usize) -> usize {
+    Vec::push(&mut bx.loans, Loan { cell: cell, parent: parent, uniq: uniq, field: field });
+    bx.loans.len() - 1
+}
+
+// The field a place names first after its root, by number; and its root.
+fn place_root(p: &Program, b: &Body, bx: &mut Bx, e: usize) -> (usize, usize) {
+    let n = b.ex[e];
+    if(n.k == X_PLACE or { n.k == X_LOCAL }) { (n.a, NONE) }
+    else { if(n.k == X_FIELD or { n.k == X_PROJ }) {
+        let (root, _) = place_root(p, b, bx, n.a);
+        // (The field's name, as written.)
+        let t = ftree(p, b.file);
+        let tok = last_name_token(t, n.node);
+        let name = if(tok == NONE) { if(n.k == X_PROJ) { n.b.to_string() } else { String::new() } } else { String::from(Tree::token_text(t, tok)) };
+        let mut id = NONE;
+        let mut i = 0;
+        while({ i < bx.fields.len() }) { if(bx.fields[i].as_str() == name.as_str()) { id = i } else { () }; i = i + 1 };
+        if(id == NONE) { Vec::push(&mut bx.fields, name); id = bx.fields.len() - 1 } else { () };
+        let inner = b.ex[n.a];
+        // (The first field after the root: of `x.a.b`, `a`.)
+        if(inner.k == X_PLACE or { inner.k == X_LOCAL }) { (root, id) } else { let (_, f) = place_root(p, b, bx, n.a); (root, f) }
+    }
+    else { if(n.k == X_CALL and { b.ex[n.a].k == X_MARK } and { b.ex[n.a].a == M_INDEX } and { n.c > 0 }) { place_root(p, b, bx, b.list[n.b]) }
+    else { if(n.k == X_DEREF) { place_root(p, b, bx, n.a) }
+    else { (NONE, NONE) } } } }
+}
+
+// An expression read: the uses it makes, and the loans its value holds.
+fn expr(p: &Program, cx: &Cx, b: &Body, bx: &mut Bx, e: usize, later: &Vec<usize>) -> Vec<usize> {
+    let n = b.ex[e];
+    let mut out = Vec::new();
+    if(n.k == X_LOCAL) {
+        if(bx.cells.contains(&n.a)) { use_cell(p, b, bx, n.a, U_READ, NONE, later) } else { () };
+        if(bx.refs.contains(&n.a)) { use_through(p, b, bx, n.a, false, later) } else { () };
+        out = held_by(bx, n.a)
+    }
+    else { if(n.k == X_REF) {
+        let uniq = n.b == 1;
+        if(bx.cells.contains(&n.a)) {
+            use_cell(p, b, bx, n.a, if(uniq) { U_LEND } else { U_SHARE }, NONE, later);
+            let l = new_loan(bx, n.a, NONE, uniq, NONE);
+            Vec::push(&mut out, l)
+        } else { () };
+        add_all(&mut out, &held_by(bx, n.a))
+    }
+    else { if(n.k == X_REFP) {
+        let (root, field) = place_root(p, b, bx, n.a);
+        // (What is computed to reach the place: read.)
+        let inner = expr_place(p, cx, b, bx, n.a, later);
+        add_all(&mut out, &inner);
+        let uniq = n.b == 1 or { n.b == 2 and { is_uniq_ref(cx, ty_of_node(bx, n.node)) } };
+        if(root != NONE and { bx.cells.contains(&root) }) {
+            use_cell(p, b, bx, root, if(uniq) { U_LEND } else { U_SHARE }, field, later);
+            let l = new_loan(bx, root, NONE, uniq, field);
+            Vec::push(&mut out, l)
+        } else { if(root != NONE and { bx.refs.contains(&root) }) {
+            use_through(p, b, bx, root, uniq, later);
+            let l = new_loan(bx, NONE, root, uniq, field);
+            Vec::push(&mut out, l)
+        } else { () } }
+    }
+    else { if(n.k == X_CALL or { n.k == X_TAIL }) {
+        let saved = bx.temps.len();
+        let f = expr(p, cx, b, bx, n.a, later);
+        add_all(&mut bx.temps, &f);
+        let mut all = f;
+        let mut i = 0;
+        while({ i < n.c }) {
+            let a = expr(p, cx, b, bx, b.list[n.b + i], later);
+            add_all(&mut bx.temps, &a);
+            add_all(&mut all, &a);
+            i = i + 1
+        };
+        while({ bx.temps.len() > saved }) { Vec::pop(&mut bx.temps); () };
+        let rt = ty_of_node(bx, n.node);
+        if(holds_refs(cx, rt, 0)) { out = all } else { () }
+    }
+    else { if(n.k == X_TUPLE) {
+        let saved = bx.temps.len();
+        let mut i = 0;
+        while({ i < n.c }) {
+            let a = expr(p, cx, b, bx, b.list[n.b + i], later);
+            add_all(&mut bx.temps, &a);
+            add_all(&mut out, &a);
+            i = i + 1
+        };
+        while({ bx.temps.len() > saved }) { Vec::pop(&mut bx.temps); () }
+    }
+    else { if(n.k == X_PROJ or { n.k == X_FIELD } or { n.k == X_DEREF } or { n.k == X_REBORROW }) {
+        let inner = expr(p, cx, b, bx, n.a, later);
+        let rt = ty_of_node(bx, n.node);
+        if(n.k == X_REBORROW or { holds_refs(cx, rt, 0) }) { out = inner } else { () }
+    }
+    else { if(n.k == X_CLOSURE or { n.k == X_HANDLE }) {
+        if(n.k == X_HANDLE) { let s = expr(p, cx, b, bx, n.a, later); add_all(&mut out, &s) } else { () };
+        let mut i = 0;
+        while({ i < n.c }) {
+            let cl = b.cl[b.list[n.b + i]];
+            let r = stmts(p, cx, b, bx, cl.sa, cl.sn, later);
+            if(n.k == X_HANDLE) { add_all(&mut out, &r) } else { () };
+            i = i + 1
+        };
+        // (A callable holds what the names it mentions hold.)
+        if(n.k == X_CLOSURE) {
+            let mut ms = Vec::new();
+            crate::front::uses::paths::mentions(b, e, &mut ms);
+            let mut j = 0;
+            while({ j < ms.len() }) { add_all(&mut out, &held_by(bx, ms[j])); j = j + 1 }
+        } else { () }
+    }
+    else { if(n.k == X_SCOPE) { out = stmts(p, cx, b, bx, n.b, n.c, later) }
+    else { () } } } } } } } };
+    out
+}
+
+// The parts of a place computed to reach it (an index), read; its root
+// not used.
+fn expr_place(p: &Program, cx: &Cx, b: &Body, bx: &mut Bx, e: usize, later: &Vec<usize>) -> Vec<usize> {
+    let n = b.ex[e];
+    if(n.k == X_PLACE) { Vec::new() }
+    else { if(n.k == X_FIELD or { n.k == X_PROJ }) { expr_place(p, cx, b, bx, n.a, later) }
+    else { if(n.k == X_CALL and { b.ex[n.a].k == X_MARK } and { b.ex[n.a].a == M_INDEX } and { n.c > 1 }) {
+        let base = expr_place(p, cx, b, bx, b.list[n.b], later);
+        expr(p, cx, b, bx, b.list[n.b + 1], later);
+        base
+    }
+    else { expr(p, cx, b, bx, e, later) } } }
+}
+
+// The statements `list[start..start + len]`, `outer` the names mentioned
+// after them; the loans the last one's value holds.
+pub fn stmts(p: &Program, cx: &Cx, b: &Body, bx: &mut Bx, start: usize, len: usize, outer: &Vec<usize>) -> Vec<usize> {
+    let mut result = Vec::new();
+    let mut i = 0;
+    while({ i < len }) {
+        let s = b.st[b.list[start + i]];
+        let mut later = clone(outer);
+        mentioned(b, start + i + 1, len - i - 1, &mut later);
+        let saved = bx.stmt;
+        let (s0, _) = Tree::span(ftree(p, b.file), s.node);
+        bx.stmt = s0;
+        if(s.k == S_LET) {
+            // (The names it binds are not in what follows it, for its value.)
+            let v = expr(p, cx, b, bx, s.b, &later);
+            let mut xs = Vec::new();
+            binders(b, s.a, &mut xs);
+            let mut j = 0;
+            while({ j < xs.len() }) {
+                if(holds_refs(cx, ty_of_local(cx, xs[j]), 0)) { HashMap::insert(&mut bx.held, xs[j], clone(&v)); () } else { () };
+                if(is_uniq_ref(cx, ty_of_local(cx, xs[j]))) { Vec::push(&mut bx.refs, xs[j]) } else { () };
+                j = j + 1
+            };
+            result = Vec::new()
+        } else { if(s.k == S_LETMUT) {
+            let v = expr(p, cx, b, bx, s.b, &later);
+            if(s.a != NONE) {
+                if(not(bx.cells.contains(&s.a))) { Vec::push(&mut bx.cells, s.a) } else { () };
+                if(holds_refs(cx, ty_of_local(cx, s.a), 0)) { HashMap::insert(&mut bx.held, s.a, v); () } else { () }
+            } else { () };
+            result = Vec::new()
+        } else { if(s.k == S_ASSIGN) {
+            let v = expr(p, cx, b, bx, s.b, &later);
+            let target = b.ex[s.a];
+            if(target.k == X_PLACE and { bx.cells.contains(&target.a) }) {
+                use_cell(p, b, bx, target.a, U_WRITE, NONE, &later);
+                if(holds_refs(cx, ty_of_local(cx, target.a), 0)) {
+                    let mut h = held_by(bx, target.a);
+                    add_all(&mut h, &v);
+                    HashMap::insert(&mut bx.held, target.a, h);
+                    ()
+                } else { () }
+            } else { if(target.k == X_PLACE and { bx.refs.contains(&target.a) }) { use_through(p, b, bx, target.a, true, &later) }
+            else { if(target.k == X_DEREF) {
+                let (root, _) = place_root(p, b, bx, target.a);
+                if(root != NONE and { bx.refs.contains(&root) }) { use_through(p, b, bx, root, true, &later) } else { expr(p, cx, b, bx, target.a, &later); () }
+            } else {
+                // (A field of a variable written: the variable borrowed
+                // with `&mut` for it.)
+                let (root, field) = place_root(p, b, bx, s.a);
+                expr_place(p, cx, b, bx, s.a, &later);
+                if(root != NONE and { bx.cells.contains(&root) }) { use_cell(p, b, bx, root, U_LEND, field, &later) }
+                else { if(root != NONE and { bx.refs.contains(&root) }) { use_through(p, b, bx, root, true, &later) } else { () } }
+            } } };
+            result = Vec::new()
+        } else {
+            let v = expr(p, cx, b, bx, s.a, &later);
+            result = if(s.k == S_EXPR and { i + 1 == len }) { v } else { Vec::new() }
+        } } };
+        bx.stmt = saved;
+        i = i + 1
+    };
+    result
+}
+
+// What a block gives may not hold a borrow of a variable of its own: of a
+// function's body, of each block of statements.
+pub fn escapes(p: &Program, b: &Body, bx: &Bx, start: usize, len: usize, result: &Vec<usize>) -> (usize, String) {
+    let mut at = NONE;
+    let mut said = String::new();
+    let mut i = 0;
+    while({ said.len() == 0 and { i < len } }) {
+        let s = b.st[b.list[start + i]];
+        let mut mine = Vec::new();
+        if(s.k == S_LETMUT and { s.a != NONE }) { Vec::push(&mut mine, s.a) } else { if(s.k == S_LET) { binders(b, s.a, &mut mine) } else { () } };
+        let mut j = 0;
+        while({ said.len() == 0 and { j < mine.len() } }) {
+            let mut k = 0;
+            while({ k < result.len() }) {
+                let l = bx.loans[result[k]];
+                if(l.cell == mine[j] and { said.len() == 0 }) {
+                    let (s0, _) = Tree::span(ftree(p, b.file), s.node);
+                    at = s0;
+                    let field = if(l.field == NONE) { String::new() } else { String::from(".") + bx.fields[l.field].as_str() };
+                    said = String::from("`") + local_name(p, b, mine[j]).as_str() + field.as_str() + "` could be used after its block has ended: something that uses it is the block's result"
+                } else { () };
+                k = k + 1
+            };
+            j = j + 1
+        };
+        i = i + 1
+    };
+    (at, said)
+}
+
+// The borrows of a function's body: the first refusal (its statement's
+// byte, what is said), none if none.
+pub fn check_borrows(p: &Program, cx: &Cx, b: &Body) -> (usize, String) {
+    let mut expr_tys: HashMap<usize, usize> = HashMap::new();
+    let mut k = 0;
+    while({ k < cx.expr_log.len() }) {
+        let (f, n, ty) = cx.expr_log[k];
+        if(f == b.file) { HashMap::insert(&mut expr_tys, n, ty); () } else { () };
+        k = k + 1
+    };
+    let mut bx = Bx { loans: Vec::new(), held: HashMap::new(), cells: Vec::new(), refs: Vec::new(), temps: Vec::new(), fields: Vec::new(),
+                      expr_tys: expr_tys, at: NONE, said: String::new(), stmt: NONE, file: b.file };
+    // (The places: `let`s borrowed.)
+    let mut e = 0;
+    while({ e < b.ex.len() }) {
+        let n = b.ex[e];
+        if(n.k == X_REF and { not(bx.cells.contains(&n.a)) }) { Vec::push(&mut bx.cells, n.a) } else { () };
+        e = e + 1
+    };
+    // (The parameters that are `&mut` references.)
+    let root = b.cl[b.root];
+    let mut ps = Vec::new();
+    let mut j = 0;
+    while({ j < root.pn }) { binders(b, b.list[root.pa + j], &mut ps); j = j + 1 };
+    j = 0;
+    while({ j < ps.len() }) { if(is_uniq_ref(cx, ty_of_local(cx, ps[j]))) { Vec::push(&mut bx.refs, ps[j]) } else { () }; j = j + 1 };
+    let none = Vec::new();
+    let result = stmts(p, cx, b, &mut bx, root.sa, root.sn, &none);
+    if(bx.said.len() > 0) { (bx.at, clone(&bx.said)) } else { escapes(p, b, &bx, root.sa, root.sn, &result) }
+}

@@ -104,8 +104,10 @@ pub struct Cx {
     pub peqs: Vec<(usize, usize, usize)>,
     // What the function says of its own type parameters.
     pub assumed: Vec<BoundI>,
-    // The unknowns of literals made.
+    // The unknowns of literals made; of a function checked, those nothing
+    // decided before its bounds are met (`check_fn`).
     pub litvars: Vec<usize>,
+    pub open_lits: Vec<usize>,
     // Each expression read: file, node, type; each `let`: file, statement,
     // pattern, type.
     pub expr_log: Vec<(usize, usize, usize)>,
@@ -176,7 +178,7 @@ pub fn new_cx(p: &Program) -> Cx {
         traits: Vec::new(), trait_of: HashMap::new(), anames: Vec::new(), impls: Vec::new(), impl_fns: Vec::new(),
         impl_sig: HashMap::new(), inherent: HashMap::new(), item_module: HashMap::new(), errors: Vec::new(),
         err_file: NONE, err_stmt: NONE, err_within: String::new(), coercions: Vec::new(), impls_of: HashMap::new(),
-        file: 0, module: 0, locals: HashMap::new(), pends: Vec::new(), peqs: Vec::new(), assumed: Vec::new(), litvars: Vec::new(),
+        file: 0, module: 0, locals: HashMap::new(), pends: Vec::new(), peqs: Vec::new(), assumed: Vec::new(), litvars: Vec::new(), open_lits: Vec::new(),
         expr_log: Vec::new(), let_log: Vec::new(), bind_log: Vec::new(), self_ty: NONE, ret_ty: NONE, gx_names: Vec::new(), gx_tys: Vec::new(),
         out_fns: Vec::new(), out_rows: Vec::new(), out_lets: Vec::new(), out_let_texts: Vec::new(), out_spans: Vec::new(), out_texts: Vec::new(), trial_failed: false, effs: Vec::new(), ref_mode: NONE, spread_arms: false,
         projs: Vec::new(), consts: Vec::new()

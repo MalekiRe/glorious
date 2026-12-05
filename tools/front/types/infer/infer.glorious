@@ -2401,6 +2401,11 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
             fit(cx, at, "the result of a clause", want, r),
         None => ()
     };
+    // (The literals' unknowns nothing decided yet, before the bounds are
+    // met: free where stage 1 finds its drop sites, `front::uses`.)
+    cx.open_lits = Vec::new();
+    let mut q = 0;
+    while({ q < cx.litvars.len() }) { let v = cx.litvars[q]; if(is_var(&cx.s, v)) { Vec::push(&mut cx.open_lits, v) } else { () }; q = q + 1 };
     // (Rounds while one meets any; stuck, the trait's arguments not decided
     // that are its type where a use does not say them, then the whole
     // numbers nothing said the type of, as stage 1's `settleBounds`.)

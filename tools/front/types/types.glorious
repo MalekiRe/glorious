@@ -317,7 +317,7 @@ fn noted(cx: &mut Cx, name: String, text: String) {
 
 // A module's path as a name of the whole program begins with it, `m::`;
 // nothing of the first module's.
-fn module_prefix(p: &Program, m: usize) -> String {
+pub fn module_prefix(p: &Program, m: usize) -> String {
     let path = &p.modules[m].path;
     if(path.len() == 0) { String::new() } else { crate::front::names::model::key_of(path) + "::" }
 }
@@ -453,7 +453,7 @@ fn said_of(cx: &mut Cx, t: usize, ii: usize, depth: usize) -> usize {
 // (`Syntax.implFnName` of its trait's key spelled): the trait's function by
 // its name in the whole program, the `N`th implementation of the trait
 // written alike for the head.
-fn impl_fn_name(p: &Program, cx: &Cx, ii: usize, fname: &str) -> String {
+pub fn impl_fn_name(p: &Program, cx: &Cx, ii: usize, fname: &str) -> String {
     let im = cx.impls[ii];
     let t = ftree(p, im.file);
     let tys = crate::front::types::declare::type_children(t, im.node);

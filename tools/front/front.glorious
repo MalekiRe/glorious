@@ -5,3 +5,4 @@ pub mod doc;
 pub mod syntax;
 pub mod names;
 pub mod types;
+pub mod uses;

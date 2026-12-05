@@ -1,0 +1,1004 @@
+// Uses counted along the paths a program can take (stage 1's `pathUses`,
+// `Glorious/Check/Uses.lean`): the body run abstractly, constructors,
+// callables and functions followed (the library's `if`, `else`, `match`
+// among them, whose clauses are chosen by the constructor of what they are
+// given), anything not understood taken as opaque: every callable given to
+// it counted as called. The most uses along any one path, or (`lower`) the
+// fewest; none if the count runs out of steps.
+//
+// Values are kept in one array (`vals`), named by their places; the
+// environment of a callable a linked list of cells (`cells`), as are the
+// functions being followed where it was made.
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::front::names::{Program, K_CTOR, K_OP};
+use crate::front::types::model::{NONE};
+use crate::front::uses::body::{Body, Ex, Px, binders};
+use crate::front::uses::body::{X_LIT, X_LOCAL, X_GLOBAL, X_CALL, X_TAIL, X_TUPLE, X_PROJ, X_CLOSURE, X_HANDLE, X_SCOPE, X_LABEL, X_REF, X_REFP, X_DEREF, X_REBORROW, X_FIELD, X_MARK, X_PLACE};
+use crate::front::uses::body::{M_MOVE, M_AS, M_IS, M_ASCRIBE};
+use crate::front::uses::body::{S_LET, S_LETMUT, S_EXPR, S_ASSIGN, S_DEFER};
+use crate::front::uses::body::{P_WILD, P_VAR, P_CTOR, P_TUPLE, P_CONST};
+
+pub const A_UNKNOWN: i64 = 0;
+pub const A_TRACKED: i64 = 1;
+pub const A_DATA: i64 = 2;
+pub const A_CLO: i64 = 3;
+pub const A_FN: i64 = 4;
+pub const A_GONE: i64 = 5;
+
+// Where a path that left goes: a label (its local), an operation's
+// handler (its declaration, from `OP_BASE`), anywhere.
+pub const OP_BASE: usize = 2000000000000;
+pub const ANYWHERE: usize = 3000000000000;
+
+// A value: of data, its tag (0 a tuple's, a constructor's declaration + 1)
+// and its parts (`a..a+n` of `vl`); of a callable, its body, its
+// expression, its environment and the functions followed where it was
+// made; of a function, its declaration (`tag`); of a path gone, where.
+pub struct AV { pub k: i64, pub tag: usize, pub a: usize, pub n: usize, pub body: usize, pub e: usize, pub env: usize, pub act: usize }
+impl Use<[0, *]> for AV {}
+pub struct Cell { pub key: usize, pub val: usize, pub next: usize }
+impl Use<[0, *]> for Cell {}
+
+// The bodies a count can follow, by declaration; and of each `let` of a
+// module that names a value (`let None = Err(());`, stage 1's aliases),
+// the body its value is read into (`read_value`).
+pub struct Lib { pub bodies: Vec<Body>, pub body_of: HashMap<usize, usize>, pub alias_of: HashMap<usize, usize> }
+
+pub struct Ax {
+    pub vals: Vec<AV>,
+    pub vl: Vec<usize>,
+    pub cells: Vec<Cell>,
+    pub fuel: usize,
+    pub failed: Bool,
+    pub lower: Bool,
+    pub back: Vec<usize>,
+    pub exact: Vec<usize>,
+    // Every operation and constructor, by declaration.
+    pub ops_all: HashMap<usize, usize>,
+    pub ctors_all: HashMap<usize, usize>,
+    // What only computes (stage 1's `quietIds`), by declaration; and the
+    // calls of body `sure_body` that come back, as their types say, by
+    // expression (stage 1's `sure`).
+    pub quiet: HashMap<usize, usize>,
+    pub sure: HashMap<usize, usize>,
+    pub sure_body: usize
+}
+
+fn mk(ax: &mut Ax, k: i64, tag: usize, a: usize, n: usize, body: usize, e: usize, env: usize, act: usize) -> usize {
+    Vec::push(&mut ax.vals, AV { k: k, tag: tag, a: a, n: n, body: body, e: e, env: env, act: act });
+    ax.vals.len() - 1
+}
+fn data(ax: &mut Ax, tag: usize, args: &Vec<usize>) -> usize {
+    let a = ax.vl.len();
+    let mut i = 0;
+    while({ i < args.len() }) { Vec::push(&mut ax.vl, args[i]); i = i + 1 };
+    mk(ax, A_DATA, tag, a, args.len(), 0, 0, NONE, NONE)
+}
+fn gone(ax: &mut Ax, to: usize) -> usize { mk(ax, A_GONE, to, 0, 0, 0, 0, NONE, NONE) }
+fn is_gone(ax: &Ax, v: usize) -> Bool { ax.vals[v].k == A_GONE }
+
+fn tick(ax: &mut Ax) {
+    if(ax.fuel == 0) { ax.failed = true } else { ax.fuel = ax.fuel - 1 }
+}
+
+fn fold(ax: &Ax, ns: &Vec<usize>) -> usize {
+    if(ns.len() == 0) { 0 } else {
+        let mut r = ns[0];
+        let mut i = 1;
+        while({ i < ns.len() }) { if(ax.lower) { if(ns[i] < r) { r = ns[i] } else { () } } else { if(ns[i] > r) { r = ns[i] } else { () } }; i = i + 1 };
+        r
+    }
+}
+
+fn bind(ax: &mut Ax, env: usize, key: usize, val: usize) -> usize {
+    Vec::push(&mut ax.cells, Cell { key: key, val: val, next: env });
+    ax.cells.len() - 1
+}
+fn lookup_env(ax: &Ax, env: usize, key: usize) -> usize {
+    let mut c = env;
+    let mut found = NONE;
+    while({ found == NONE and { c != NONE } }) { let cell = ax.cells[c]; if(cell.key == key) { found = cell.val } else { () }; c = cell.next };
+    found
+}
+fn active(ax: &Ax, act: usize, d: usize) -> Bool {
+    let mut c = act;
+    let mut found = false;
+    while({ not(found) and { c != NONE } }) { let cell = ax.cells[c]; if(cell.key == d) { found = true } else { () }; c = cell.next };
+    found
+}
+
+// The constructor a declaration is, or stands for through aliases
+// (`let Some = Ok;`, stage 1's `ctorOf`); `NONE` for none.
+fn ctor_of(lib: &Lib, ax: &Ax, d: usize) -> usize {
+    let mut x = d;
+    let mut found = NONE;
+    let mut fuel = 8;
+    while({ found == NONE and { fuel > 0 } and { x != NONE } }) {
+        fuel = fuel - 1;
+        if(HashMap::get(&ax.ctors_all, &x).is_some()) { found = x } else {
+            match(HashMap::get(&lib.alias_of, &x)) {
+                Some(ai) => let ab = &lib.bodies[*ai]; x = if(ab.value != NONE and { ab.ex[ab.value].k == X_GLOBAL }) { ab.ex[ab.value].a } else { NONE },
+                None => x = NONE
+            }
+        }
+    };
+    found
+}
+
+// The value an alias stands for, run (its first path's).
+fn alias_value(lib: &Lib, ax: &mut Ax, ai: usize) -> usize {
+    let ab = &lib.bodies[ai];
+    if(ab.value == NONE) { 0 } else {
+        let alts = run_expr(lib, ax, 0, ai, NONE, NONE, ab.value);
+        if(alts.len() > 0) { let (v, _) = alts[0]; v } else { 0 }
+    }
+}
+
+// Does a value match the value an alias stands for, as stage 1 matches
+// the pattern the alias's value is read as (0 no, 1 yes, 2 maybe).
+fn fit_value(ax: &Ax, want: usize, v: usize) -> i64 {
+    let w = ax.vals[want];
+    let x = ax.vals[v];
+    if(w.k != A_DATA or { x.k != A_DATA }) { 2 }
+    else { if(w.tag != x.tag or { w.n != x.n }) { 0 }
+    else {
+        let mut r = 1;
+        let mut i = 0;
+        while({ i < w.n and { r != 0 } }) {
+            let f = fit_value(ax, ax.vl[w.a + i], ax.vl[x.a + i]);
+            if(f == 0) { r = 0 } else { if(f == 2) { r = 2 } else { () } };
+            i = i + 1
+        };
+        r
+    } }
+}
+
+// The locals a callable's clauses mention.
+pub fn mentions(b: &Body, e: usize, out: &mut Vec<usize>) { mentions_expr(b, e, out) }
+fn mentions_expr(b: &Body, e: usize, out: &mut Vec<usize>) {
+    let n = b.ex[e];
+    if(n.k == X_LOCAL or { n.k == X_REF } or { n.k == X_PLACE }) { if(not(out.contains(&n.a))) { Vec::push(out, n.a) } else { () } }
+    else { if(n.k == X_CALL or { n.k == X_TAIL }) {
+        mentions_expr(b, n.a, out);
+        let mut i = 0;
+        while({ i < n.c }) { mentions_expr(b, b.list[n.b + i], out); i = i + 1 }
+    }
+    else { if(n.k == X_TUPLE) { let mut i = 0; while({ i < n.c }) { mentions_expr(b, b.list[n.b + i], out); i = i + 1 } }
+    else { if(n.k == X_CLOSURE) { let mut i = 0; while({ i < n.c }) { mentions_clause(b, b.list[n.b + i], out); i = i + 1 } }
+    else { if(n.k == X_HANDLE) { mentions_expr(b, n.a, out); let mut i = 0; while({ i < n.c }) { mentions_clause(b, b.list[n.b + i], out); i = i + 1 } }
+    else { if(n.k == X_SCOPE) { mentions_stmts(b, n.b, n.c, out) }
+    else { if(n.k == X_PROJ or { n.k == X_DEREF } or { n.k == X_REBORROW } or { n.k == X_FIELD } or { n.k == X_REFP }) { mentions_expr(b, n.a, out) }
+    else { () } } } } } } }
+}
+fn mentions_clause(b: &Body, c: usize, out: &mut Vec<usize>) { let cl = b.cl[c]; mentions_stmts(b, cl.sa, cl.sn, out) }
+fn mentions_stmts(b: &Body, start: usize, len: usize, out: &mut Vec<usize>) {
+    let mut i = 0;
+    while({ i < len }) {
+        let s = b.st[b.list[start + i]];
+        if(s.k == S_LET or { s.k == S_LETMUT }) { mentions_expr(b, s.b, out) }
+        else { if(s.k == S_ASSIGN) { mentions_expr(b, s.a, out); mentions_expr(b, s.b, out) } else { mentions_expr(b, s.a, out) } };
+        i = i + 1
+    }
+}
+
+// Can a use of the binding come of this value?
+fn holds_tracked(lib: &Lib, ax: &Ax, v: usize, depth: usize) -> Bool {
+    let x = ax.vals[v];
+    if(x.k == A_TRACKED) { true }
+    else { if(depth > 32) { false }
+    else { if(x.k == A_DATA) {
+        let mut any = false;
+        let mut i = 0;
+        while({ not(any) and { i < x.n } }) { any = holds_tracked(lib, ax, ax.vl[x.a + i], depth + 1); i = i + 1 };
+        any
+    } else { if(x.k == A_CLO) {
+        let mut ms = Vec::new();
+        mentions_expr(&lib.bodies[x.body], x.e, &mut ms);
+        let mut any = false;
+        let mut i = 0;
+        while({ not(any) and { i < Vec::len(&ms) } }) {
+            let w = lookup_env(ax, x.env, ms[i]);
+            if(w != NONE) { any = holds_tracked(lib, ax, w, depth + 1) } else { () };
+            i = i + 1
+        };
+        any
+    } else { false } } } }
+}
+
+fn tracked_in(ax: &Ax, v: usize) -> usize {
+    let x = ax.vals[v];
+    if(x.k == A_TRACKED) { 1 } else { if(x.k == A_DATA) {
+        let mut s = 0;
+        let mut i = 0;
+        while({ i < x.n }) { s = s + tracked_in(ax, ax.vl[x.a + i]); i = i + 1 };
+        s
+    } else { 0 } }
+}
+
+// ---------------------------------------------------------------- patterns
+
+// Does a value match a pattern (0 no, 1 yes, 2 maybe), and what it binds.
+fn fit(lib: &Lib, ax: &mut Ax, b: &Body, q: usize, v: usize, binds: &mut Vec<(usize, usize)>) -> i64 {
+    let x = b.px[q];
+    let c = if((x.k == P_CTOR or { x.k == P_CONST }) and { x.a != NONE }) { ctor_of(lib, ax, x.a) } else { NONE };
+    if(x.k == P_WILD) { 1 }
+    else { if(x.k == P_VAR) { Vec::push(binds, (x.a, v)); 1 }
+    else { if(c != NONE) { fit_data(lib, ax, b, c + 1, x.b, x.c, v, binds) }
+    else { if(x.k == P_CONST and { x.a != NONE } and { HashMap::get(&lib.alias_of, &x.a).is_some() }) {
+        // (A name that stands for a value, `None`: matched as that value.)
+        let ai = match(HashMap::get(&lib.alias_of, &x.a)) { Some(i) => *i, None => 0 };
+        let want = alias_value(lib, ax, ai);
+        fit_value(ax, want, v)
+    }
+    else { if(x.k == P_TUPLE) { fit_data(lib, ax, b, 0, x.b, x.c, v, binds) }
+    else {
+        // (A constant, a number, a reference's pattern: maybe; its names
+        // bound to what is not known.)
+        let mut names = Vec::new();
+        binders(b, q, &mut names);
+        let mut i = 0;
+        while({ i < Vec::len(&names) }) { Vec::push(binds, (names[i], 0)); i = i + 1 };
+        2
+    } } } } }
+}
+
+fn fit_data(lib: &Lib, ax: &mut Ax, b: &Body, tag: usize, start: usize, len: usize, v: usize, binds: &mut Vec<(usize, usize)>) -> i64 {
+    let x = ax.vals[v];
+    if(x.k == A_DATA) {
+        if(x.tag == tag and { x.n == len }) {
+            let mut r = 1;
+            let mut i = 0;
+            while({ i < len }) {
+                let w = ax.vl[x.a + i];
+                let f = fit(lib, ax, b, b.list[start + i], w, binds);
+                if(f == 0) { r = 0 } else { if(f == 2 and { r == 1 }) { r = 2 } else { () } };
+                i = i + 1
+            };
+            r
+        } else { 0 }
+    } else {
+        let mut i = 0;
+        while({ i < len }) {
+            let mut names = Vec::new();
+            binders(b, b.list[start + i], &mut names);
+            let mut j = 0;
+            while({ j < Vec::len(&names) }) { Vec::push(binds, (names[j], 0)); j = j + 1 };
+            i = i + 1
+        };
+        2
+    }
+}
+
+// Uses made by matching a value against a pattern: the binding taken apart
+// by a pattern that looks inside it.
+fn taken_apart(ax: &Ax, b: &Body, q: usize, v: usize) -> usize {
+    let x = b.px[q];
+    let w = ax.vals[v];
+    if(x.k == P_WILD or { x.k == P_VAR }) { 0 }
+    else { if(w.k == A_TRACKED) { 1 }
+    else { if((x.k == P_CTOR or { x.k == P_TUPLE }) and { w.k == A_DATA }) {
+        let mut s = 0;
+        let mut i = 0;
+        while({ i < x.c and { i < w.n } }) { s = s + taken_apart(ax, b, b.list[x.b + i], ax.vl[w.a + i]); i = i + 1 };
+        s
+    } else { 0 } } }
+}
+
+// ---------------------------------------------------------------- the count
+
+// The uses made if a value goes where the count cannot follow it: for the
+// most, every callable in it called; for the fewest, only those that
+// mention the binding.
+fn escapes(lib: &Lib, ax: &mut Ax, depth: usize, v: usize) -> usize {
+    let x = ax.vals[v];
+    if(ax.failed) { 0 }
+    else { if(x.k == A_TRACKED) { 1 }
+    else { if(x.k == A_DATA) {
+        let mut s = 0;
+        let mut i = 0;
+        while({ i < x.n }) { let w = ax.vl[x.a + i]; s = s + escapes(lib, ax, depth, w); i = i + 1 };
+        s
+    }
+    else { if(x.k == A_CLO) {
+        if(ax.lower and { not(holds_tracked(lib, ax, v, 0)) }) { 0 } else {
+            tick(ax);
+            let b = &lib.bodies[x.body];
+            let e = b.ex[x.e];
+            let mut ns = Vec::new();
+            let mut i = 0;
+            while({ i < e.c and { not(ax.failed) } }) {
+                let c = b.list[e.b + i];
+                let cl = b.cl[c];
+                let mut env = x.env;
+                let mut j = 0;
+                while({ j < cl.pn }) {
+                    let mut names = Vec::new();
+                    binders(b, b.list[cl.pa + j], &mut names);
+                    let mut q = 0;
+                    while({ q < Vec::len(&names) }) { env = bind(ax, env, names[q], 0); q = q + 1 };
+                    j = j + 1
+                };
+                let found = run_stmts(lib, ax, depth, x.body, env, x.act, cl.sa, cl.sn);
+                let mut f = 0;
+                while({ f < Vec::len(&found) }) { let (w, n) = found[f]; let k = escapes(lib, ax, depth, w); Vec::push(&mut ns, n + k); f = f + 1 };
+                i = i + 1
+            };
+            fold(ax, &ns)
+        }
+    }
+    else { 0 } } } }
+}
+
+// The paths that go on, merged into one count (what each yields escaping,
+// where `leaves`), and the paths that left.
+fn settle(lib: &Lib, ax: &mut Ax, depth: usize, alts: &Vec<(usize, usize)>, leaves: Bool) -> (Bool, usize, Vec<(usize, usize)>) {
+    let mut ns = Vec::new();
+    let mut left = Vec::new();
+    let mut i = 0;
+    while({ i < alts.len() }) {
+        let (v, n) = alts[i];
+        if(is_gone(ax, v)) { Vec::push(&mut left, (v, n)) }
+        else { if(leaves) { let k = escapes(lib, ax, depth, v); Vec::push(&mut ns, n + k) } else { Vec::push(&mut ns, n) } };
+        i = i + 1
+    };
+    (ns.len() > 0, fold(ax, &ns), left)
+}
+
+// Few paths: beyond sixteen, those that go on merged.
+fn cap(lib: &Lib, ax: &mut Ax, depth: usize, alts: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    if(alts.len() <= 16) { alts } else {
+        let (on, n, left) = settle(lib, ax, depth, &alts, true);
+        let mut out = Vec::new();
+        if(on) { Vec::push(&mut out, (0, n)) } else { () };
+        if(left.len() > 0) {
+            let mut ns = Vec::new();
+            let mut i = 0;
+            while({ i < Vec::len(&left) }) { let (_, m) = left[i]; Vec::push(&mut ns, m); i = i + 1 };
+            let g = gone(ax, ANYWHERE);
+            Vec::push(&mut out, (g, fold(ax, &ns)))
+        } else { () };
+        out
+    }
+}
+
+// A call the count cannot follow: what it is given escapes.
+fn unfollowed(lib: &Lib, ax: &mut Ax, depth: usize, args: &Vec<usize>, quiet: Bool) -> Vec<(usize, usize)> {
+    let mut n = 0;
+    let mut i = 0;
+    while({ i < args.len() }) { n = n + escapes(lib, ax, depth, args[i]); i = i + 1 };
+    let mut out = Vec::new();
+    Vec::push(&mut out, (0, n));
+    if(ax.lower and { not(quiet) }) { let g = gone(ax, ANYWHERE); Vec::push(&mut out, (g, n)) } else { () };
+    out
+}
+
+fn apply_clauses(lib: &Lib, ax: &mut Ax, depth: usize, bi: usize, clauses: &Vec<usize>, env: usize, act: usize, args: &Vec<usize>) -> Vec<(usize, usize)> {
+    let b = &lib.bodies[bi];
+    let mut out = Vec::new();
+    let mut stop = false;
+    let mut i = 0;
+    while({ not(stop) and { i < clauses.len() } and { not(ax.failed) } }) {
+        let cl = b.cl[clauses[i]];
+        let mut pats = Vec::new();
+        let mut j = 0;
+        while({ j < cl.pn }) { Vec::push(&mut pats, b.list[cl.pa + j]); j = j + 1 };
+        // (A clause of one tuple, given that many arguments, takes them as
+        // its parts; one of no parameters given one argument drops it.)
+        if(pats.len() == 1 and { args.len() >= 2 } and { b.px[pats[0]].k == P_TUPLE } and { b.px[pats[0]].c == args.len() }) {
+            let q = b.px[pats[0]];
+            pats = Vec::new();
+            j = 0;
+            while({ j < q.c }) { Vec::push(&mut pats, b.list[q.b + j]); j = j + 1 }
+        } else { () };
+        let wild = pats.len() == 0 and { args.len() == 1 };
+        if(pats.len() == args.len() or { wild }) {
+            let mut binds = Vec::new();
+            let mut fitness = 1;
+            let mut taken = 0;
+            j = 0;
+            while({ j < Vec::len(&pats) }) {
+                let f = fit(lib, ax, b, pats[j], args[j], &mut binds);
+                if(f == 0) { fitness = 0 } else { if(f == 2 and { fitness == 1 }) { fitness = 2 } else { () } };
+                taken = taken + taken_apart(ax, b, pats[j], args[j]);
+                j = j + 1
+            };
+            if(fitness != 0) {
+                let mut env2 = env;
+                j = 0;
+                while({ j < Vec::len(&binds) }) { let (k, v) = binds[j]; env2 = bind(ax, env2, k, v); j = j + 1 };
+                let found = run_stmts(lib, ax, depth, bi, env2, act, cl.sa, cl.sn);
+                j = 0;
+                while({ j < Vec::len(&found) }) { let (v, n) = found[j]; Vec::push(&mut out, (v, n + taken)); j = j + 1 };
+                if(fitness == 1) { stop = true } else { () }
+            } else { () }
+        } else { () };
+        i = i + 1
+    };
+    if(out.len() == 0) { unfollowed(lib, ax, depth, args, false) } else { cap(lib, ax, depth, out) }
+}
+
+fn call_value(lib: &Lib, ax: &mut Ax, depth: usize, f: usize, args: &Vec<usize>, act0: usize) -> Vec<(usize, usize)> {
+    tick(ax);
+    let x = ax.vals[f];
+    if(ax.failed) { Vec::new() }
+    else { if(x.k == A_TRACKED) {
+        let alts = unfollowed(lib, ax, depth, args, false);
+        let mut out = Vec::new();
+        let mut i = 0;
+        while({ i < Vec::len(&alts) }) { let (v, n) = alts[i]; Vec::push(&mut out, (v, n + 1)); i = i + 1 };
+        out
+    }
+    else { if(x.k == A_CLO) {
+        let e = lib.bodies[x.body].ex[x.e];
+        let mut cs = Vec::new();
+        let mut i = 0;
+        while({ i < e.c }) { Vec::push(&mut cs, lib.bodies[x.body].list[e.b + i]); i = i + 1 };
+        apply_clauses(lib, ax, depth, x.body, &cs, x.env, x.act, args)
+    }
+    else { if(x.k == A_FN and { depth > 0 }) {
+        match(HashMap::get(&lib.body_of, &x.tag)) {
+            Some(bi0) =>
+                let bi = *bi0;
+                if(active(ax, act0, x.tag)) { unfollowed(lib, ax, depth, args, true) } else {
+                    let act = bind(ax, act0, x.tag, 0);
+                    let mut cs = Vec::new();
+                    Vec::push(&mut cs, lib.bodies[bi].root);
+                    apply_clauses(lib, ax, depth - 1, bi, &cs, NONE, act, args)
+                },
+            None => unfollowed(lib, ax, depth, args, false)
+        }
+    }
+    else { unfollowed(lib, ax, depth, args, false) } } } }
+}
+
+// Expressions evaluated left to right, over every combination of their
+// paths: of each that goes on, the values and the uses; and those that
+// left.
+fn run_list(lib: &Lib, ax: &mut Ax, depth: usize, bi: usize, env: usize, act: usize, es: &Vec<usize>) -> (Vec<Vec<usize>>, Vec<usize>, Vec<(usize, usize)>) {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut ns: Vec<usize> = Vec::new();
+    let mut left: Vec<(usize, usize)> = Vec::new();
+    Vec::push(&mut rows, Vec::new());
+    Vec::push(&mut ns, 0);
+    let mut i = 0;
+    while({ i < es.len() and { rows.len() > 0 } and { not(ax.failed) } }) {
+        let heads = run_expr(lib, ax, depth, bi, env, act, es[i]);
+        let mut rows2: Vec<Vec<usize>> = Vec::new();
+        let mut ns2: Vec<usize> = Vec::new();
+        let mut r = 0;
+        while({ r < Vec::len(&rows) }) {
+            let mut h = 0;
+            while({ h < Vec::len(&heads) }) {
+                let (v, n) = heads[h];
+                if(is_gone(ax, v)) { Vec::push(&mut left, (v, n + ns[r])) } else {
+                    let mut row = clone(&rows[r]);
+                    Vec::push(&mut row, v);
+                    Vec::push(&mut rows2, row);
+                    Vec::push(&mut ns2, n + ns[r])
+                };
+                h = h + 1
+            };
+            r = r + 1
+        };
+        rows = rows2;
+        ns = ns2;
+        // (Many paths: merged into one, of values not known.)
+        if(rows.len() > 16) {
+            let mut totals = Vec::new();
+            r = 0;
+            while({ r < Vec::len(&rows) }) {
+                let mut total = ns[r];
+                let mut j = 0;
+                let row = &rows[r];
+                while({ j < row.len() }) { let w = row[j]; total = total + escapes(lib, ax, depth, w); j = j + 1 };
+                Vec::push(&mut totals, total);
+                r = r + 1
+            };
+            let merged = fold(ax, &totals);
+            let mut row = Vec::new();
+            let mut j = 0;
+            while({ j <= i }) { Vec::push(&mut row, 0); j = j + 1 };
+            rows = Vec::new();
+            Vec::push(&mut rows, row);
+            ns = Vec::new();
+            Vec::push(&mut ns, merged)
+        } else { () };
+        i = i + 1
+    };
+    (rows, ns, left)
+}
+
+fn run_expr(lib: &Lib, ax: &mut Ax, depth: usize, bi: usize, env: usize, act: usize, e: usize) -> Vec<(usize, usize)> {
+    let x = lib.bodies[bi].ex[e];
+    let mut out = Vec::new();
+    if(ax.failed) { () }
+    else { if(x.k == X_LIT or { x.k == X_MARK } or { x.k == X_LABEL } or { x.k == X_REF } or { x.k == X_PLACE }) { Vec::push(&mut out, (0, 0)) }
+    else { if(x.k == X_LOCAL) {
+        tick(ax);
+        let v = lookup_env(ax, env, x.a);
+        Vec::push(&mut out, (if(v == NONE) { 0 } else { v }, 0))
+    }
+    else { if(x.k == X_GLOBAL) {
+        let k = lib_kind(lib, ax, x.a);
+        if(k == 4) {
+            let c = ctor_of(lib, ax, x.a);
+            if(c != NONE) { let none = Vec::new(); let v = data(ax, c + 1, &none); Vec::push(&mut out, (v, 0)) } else {
+                let ai = match(HashMap::get(&lib.alias_of, &x.a)) { Some(i) => *i, None => 0 };
+                let ab = &lib.bodies[ai];
+                out = if(ab.value == NONE) { let mut v = Vec::new(); Vec::push(&mut v, (0, 0)); v } else { run_expr(lib, ax, depth, ai, NONE, act, ab.value) }
+            }
+        } else {
+            let v = if(k == 1) { let none = Vec::new(); data(ax, x.a + 1, &none) } else { if(k == 3) { mk(ax, A_FN, x.a, 0, 0, 0, 0, NONE, NONE) } else { 0 } };
+            Vec::push(&mut out, (v, 0))
+        }
+    }
+    else { if(x.k == X_TUPLE) {
+        let mut es = Vec::new();
+        let mut i = 0;
+        while({ i < x.c }) { Vec::push(&mut es, lib.bodies[bi].list[x.b + i]); i = i + 1 };
+        let (rows, ns, left) = run_list(lib, ax, depth, bi, env, act, &es);
+        out = left;
+        let mut r = 0;
+        while({ r < Vec::len(&rows) }) {
+            let v = data(ax, 0, &rows[r]);
+            let k = tracked_in(ax, v);
+            Vec::push(&mut out, (v, if(k >= 2 and { not(ax.lower) }) { ns[r] + k } else { ns[r] }));
+            r = r + 1
+        }
+    }
+    else { if(x.k == X_PROJ) {
+        let alts = run_expr(lib, ax, depth, bi, env, act, x.a);
+        let mut i = 0;
+        while({ i < Vec::len(&alts) }) {
+            let (v, n) = alts[i];
+            let w = ax.vals[v];
+            if(w.k == A_DATA) { Vec::push(&mut out, (if(x.b < w.n) { ax.vl[w.a + x.b] } else { 0 }, n)) }
+            else { if(w.k == A_TRACKED) { Vec::push(&mut out, (0, n + 1)) }
+            else { if(w.k == A_GONE) { Vec::push(&mut out, (v, n)) } else { Vec::push(&mut out, (0, n)) } } };
+            i = i + 1
+        }
+    }
+    else { if(x.k == X_FIELD) {
+        let alts = run_expr(lib, ax, depth, bi, env, act, x.a);
+        let mut i = 0;
+        while({ i < Vec::len(&alts) }) {
+            let (v, n) = alts[i];
+            let w = ax.vals[v];
+            if(w.k == A_TRACKED) { Vec::push(&mut out, (0, n + 1)) }
+            else { if(w.k == A_GONE) { Vec::push(&mut out, (v, n)) } else { Vec::push(&mut out, (0, n)) } };
+            i = i + 1
+        }
+    }
+    else { if(x.k == X_REBORROW) {
+        let alts = run_expr(lib, ax, depth, bi, env, act, x.a);
+        let mut i = 0;
+        while({ i < Vec::len(&alts) }) { let (v, n) = alts[i]; Vec::push(&mut out, (if(is_gone(ax, v)) { v } else { 0 }, n)); i = i + 1 }
+    }
+    else { if(x.k == X_DEREF or { x.k == X_REFP }) {
+        let alts = run_expr(lib, ax, depth, bi, env, act, x.a);
+        let (on, n, left) = settle(lib, ax, depth, &alts, true);
+        if(on) { Vec::push(&mut out, (0, n)) } else { () };
+        let mut i = 0;
+        while({ i < Vec::len(&left) }) { Vec::push(&mut out, left[i]); i = i + 1 }
+    }
+    else { if(x.k == X_CALL or { x.k == X_TAIL }) { out = run_call(lib, ax, depth, bi, env, act, e) }
+    else { if(x.k == X_CLOSURE) {
+        let v = mk(ax, A_CLO, 0, 0, 0, bi, e, env, act);
+        Vec::push(&mut out, (v, 0))
+    }
+    else { if(x.k == X_HANDLE) { out = run_handle(lib, ax, depth, bi, env, act, e) }
+    else { if(x.k == X_SCOPE) {
+        let alts = run_stmts(lib, ax, depth, bi, env, act, x.b, x.c);
+        if(ax.lower) {
+            let mut i = 0;
+            while({ i < Vec::len(&alts) }) {
+                let (v, n) = alts[i];
+                let w = ax.vals[v];
+                if(w.k == A_GONE and { x.a != NONE } and { w.tag == x.a }) { Vec::push(&mut out, (0, n)) } else { Vec::push(&mut out, (v, n)) };
+                i = i + 1
+            }
+        } else {
+            out = alts;
+            // (Leaving through the label gives a value not followed.)
+            if(x.a != NONE) {
+                let mut most = 0;
+                let mut i = 0;
+                while({ i < Vec::len(&out) }) { let (_, n) = out[i]; if(n > most) { most = n } else { () }; i = i + 1 };
+                Vec::push(&mut out, (0, most))
+            } else { () }
+        }
+    }
+    else { Vec::push(&mut out, (0, 0)) } } } } } } } } } } } } };
+    out
+}
+
+// What a declaration is to the count: 1 a constructor, 2 an operation, 3
+// a function it can follow, 4 an alias, 0 else.
+fn lib_kind(lib: &Lib, ax: &Ax, d: usize) -> i64 {
+    if(HashMap::get(&ax.ctors_all, &d).is_some()) { 1 } else { if(is_op_decl(ax, d)) { 2 } else {
+        match(HashMap::get(&lib.body_of, &d)) {
+            Some(_) => 3,
+            None => if(HashMap::get(&lib.alias_of, &d).is_some()) { 4 } else { 0 }
+        }
+    } }
+}
+
+fn run_handle(lib: &Lib, ax: &mut Ax, depth: usize, bi: usize, env: usize, act: usize, e: usize) -> Vec<(usize, usize)> {
+    let x = lib.bodies[bi].ex[e];
+    let subject = run_expr(lib, ax, depth, bi, env, act, x.a);
+    let mut completions = Vec::new();
+    let mut repeated = 0;
+    let mut terminal = Vec::new();
+    let mut handled = Vec::new();
+    let mut i = 0;
+    while({ i < x.c and { not(ax.failed) } }) {
+        let c = lib.bodies[bi].list[x.b + i];
+        let cl = lib.bodies[bi].cl[c];
+        let q = if(cl.pn == 1) { lib.bodies[bi].px[lib.bodies[bi].list[cl.pa]] } else { Px { k: P_WILD, a: NONE, b: 0, c: 0, node: NONE } };
+        let is_op = cl.pn == 1 and { q.k == P_CTOR } and { q.a != NONE } and { is_op_decl(ax, q.a) };
+        if(is_op) {
+            Vec::push(&mut handled, OP_BASE + q.a);
+            let mut env2 = env;
+            let mut names = Vec::new();
+            let mut j = 0;
+            while({ j < q.c }) { binders(&lib.bodies[bi], lib.bodies[bi].list[q.b + j], &mut names); j = j + 1 };
+            j = 0;
+            while({ j < Vec::len(&names) }) { env2 = bind(ax, env2, names[j], 0); j = j + 1 };
+            let alts = run_stmts(lib, ax, depth, bi, env2, act, cl.sa, cl.sn);
+            if(ax.back.contains(&q.a)) {
+                if(not(ax.lower)) {
+                    j = 0;
+                    while({ j < Vec::len(&alts) }) { let (v, n) = alts[j]; if(n + escapes(lib, ax, depth, v) > 0) { repeated = 2 } else { () }; j = j + 1 }
+                } else { () }
+            } else { j = 0; while({ j < Vec::len(&alts) }) { Vec::push(&mut terminal, alts[j]); j = j + 1 } }
+        } else { Vec::push(&mut completions, c) };
+        i = i + 1
+    };
+    let mut done = Vec::new();
+    let mut most = 0;
+    i = 0;
+    while({ i < Vec::len(&subject) }) {
+        let (v0, n) = subject[i];
+        let v = if(is_gone(ax, v0) and { handled.contains(&ax.vals[v0].tag) }) { 0 } else { v0 };
+        if(n > most) { most = n } else { () };
+        if(is_gone(ax, v) or { completions.len() == 0 }) { Vec::push(&mut done, (v, n)) } else {
+            let mut one = Vec::new();
+            Vec::push(&mut one, v);
+            let found = apply_clauses(lib, ax, depth, bi, &completions, env, act, &one);
+            let mut j = 0;
+            while({ j < Vec::len(&found) }) { let (w, m) = found[j]; Vec::push(&mut done, (w, n + m)); j = j + 1 }
+        };
+        i = i + 1
+    };
+    let before = if(ax.lower) { 0 } else { most };
+    i = 0;
+    while({ i < Vec::len(&terminal) }) { let (v, n) = terminal[i]; Vec::push(&mut done, (v, n + before)); i = i + 1 };
+    let mut out = Vec::new();
+    i = 0;
+    while({ i < Vec::len(&done) }) { let (v, n) = done[i]; Vec::push(&mut out, (v, n + repeated)); i = i + 1 };
+    cap(lib, ax, depth, out)
+}
+
+fn is_op_decl(ax: &Ax, d: usize) -> Bool { HashMap::get(&ax.ops_all, &d).is_some() }
+
+// The arguments go where the count does not follow; then (`how`) the path
+// goes on with a value not known (0), leaves for `to` (1), or both (2).
+fn handed_on(lib: &Lib, ax: &mut Ax, depth: usize, bi: usize, env: usize, act: usize, args: &Vec<usize>, how: i64, to: usize) -> Vec<(usize, usize)> {
+    let (rows, ns, left) = run_list(lib, ax, depth, bi, env, act, args);
+    let mut out = left;
+    let mut r = 0;
+    while({ r < Vec::len(&rows) }) {
+        let mut k = ns[r];
+        let mut j = 0;
+        let row = &rows[r];
+        while({ j < row.len() }) { let w = row[j]; k = k + escapes(lib, ax, depth, w); j = j + 1 };
+        if(how != 1) { Vec::push(&mut out, (0, k)) } else { () };
+        if(how != 0) { let g = gone(ax, to); Vec::push(&mut out, (g, k)) } else { () };
+        r = r + 1
+    };
+    cap(lib, ax, depth, out)
+}
+
+fn run_call(lib: &Lib, ax: &mut Ax, depth: usize, bi: usize, env: usize, act: usize, e: usize) -> Vec<(usize, usize)> {
+    tick(ax);
+    // (A call whose type says it comes back does, whatever was lost track
+    // of inside it.)
+    let sure = ax.lower and { bi == ax.sure_body } and { HashMap::get(&ax.sure, &e).is_some() };
+    let alts = run_callee(lib, ax, depth, bi, env, act, e, sure);
+    if(sure) {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while({ i < Vec::len(&alts) }) { let (v, n) = alts[i]; Vec::push(&mut out, (if(is_gone(ax, v)) { 0 } else { v }, n)); i = i + 1 };
+        out
+    } else { alts }
+}
+
+fn run_callee(lib: &Lib, ax: &mut Ax, depth: usize, bi: usize, env: usize, act: usize, e: usize, sure: Bool) -> Vec<(usize, usize)> {
+    let x = lib.bodies[bi].ex[e];
+    let f = lib.bodies[bi].ex[x.a];
+    let mut args = Vec::new();
+    let mut i = 0;
+    while({ i < x.c }) { Vec::push(&mut args, lib.bodies[bi].list[x.b + i]); i = i + 1 };
+    if(ax.failed) { Vec::new() }
+    else { if(f.k == X_LABEL) {
+        if(ax.lower) { handed_on(lib, ax, depth, bi, env, act, &args, 1, f.a) } else { general(lib, ax, depth, bi, env, act, x.a, &args, sure) }
+    }
+    else { if(f.k == X_MARK and { f.a == M_MOVE or { f.a == M_AS } or { f.a == M_IS } or { f.a == M_ASCRIBE } }) {
+        if(args.len() > 0) { run_expr(lib, ax, depth, bi, env, act, args[0]) } else { let mut v = Vec::new(); Vec::push(&mut v, (0, 0)); v }
+    }
+    else { if(f.k == X_GLOBAL and { ctor_of(lib, ax, f.a) != NONE }) {
+        let c = ctor_of(lib, ax, f.a);
+        let (rows, ns, left) = run_list(lib, ax, depth, bi, env, act, &args);
+        let mut out = left;
+        let mut r = 0;
+        while({ r < Vec::len(&rows) }) {
+            let v = data(ax, c + 1, &rows[r]);
+            let k = tracked_in(ax, v);
+            Vec::push(&mut out, (v, if(k >= 2 and { not(ax.lower) }) { ns[r] + k } else { ns[r] }));
+            r = r + 1
+        };
+        out
+    }
+    else { if(f.k == X_GLOBAL and { is_op_decl(ax, f.a) }) {
+        if(ax.lower) {
+            if(ax.back.contains(&f.a) and { ax.exact.contains(&f.a) }) { handed_on(lib, ax, depth, bi, env, act, &args, 0, 0) }
+            else { let how = if(ax.back.contains(&f.a)) { 2 } else { 1 }; handed_on(lib, ax, depth, bi, env, act, &args, how, OP_BASE + f.a) }
+        } else {
+            let (rows, ns, left) = run_list(lib, ax, depth, bi, env, act, &args);
+            let mut worst = 0;
+            let mut r = 0;
+            while({ r < Vec::len(&rows) }) {
+                let found = unfollowed(lib, ax, depth, &rows[r], false);
+                let mut j = 0;
+                while({ j < Vec::len(&found) }) { let (_, k) = found[j]; if(ns[r] + k > worst) { worst = ns[r] + k } else { () }; j = j + 1 };
+                r = r + 1
+            };
+            let mut out = Vec::new();
+            Vec::push(&mut out, (0, worst));
+            out
+        }
+    }
+    else { if(ax.lower and { f.k == X_GLOBAL } and { HashMap::get(&ax.quiet, &f.a).is_some() } and { HashMap::get(&lib.body_of, &f.a).is_none() }) {
+        // (What only computes comes back.)
+        handed_on(lib, ax, depth, bi, env, act, &args, 0, 0)
+    }
+    else { general(lib, ax, depth, bi, env, act, x.a, &args, sure) } } } } } }
+}
+
+// A call of what an expression is; `sure`: it comes back.
+fn general(lib: &Lib, ax: &mut Ax, depth: usize, bi: usize, env: usize, act: usize, f: usize, args: &Vec<usize>, sure: Bool) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let found = run_expr(lib, ax, depth, bi, env, act, f);
+    let mut i = 0;
+    while({ i < Vec::len(&found) and { not(ax.failed) } }) {
+        let (fv, n) = found[i];
+        if(is_gone(ax, fv)) { Vec::push(&mut out, (fv, n)) } else {
+            let (rows, ns, left) = run_list(lib, ax, depth, bi, env, act, args);
+            let mut j = 0;
+            while({ j < Vec::len(&left) }) { let (v, m) = left[j]; Vec::push(&mut out, (v, n + m)); j = j + 1 };
+            let mut r = 0;
+            while({ r < Vec::len(&rows) and { not(ax.failed) } }) {
+                let m = ns[r];
+                let mut any = false;
+                let mut q = 0;
+                let row = &rows[r];
+                while({ q < row.len() }) { let w = row[q]; if(holds_tracked(lib, ax, w, 0)) { any = true } else { () }; q = q + 1 };
+                // (A function given nothing a use could come of, for the most
+                // uses: followed so far, and where that is not far enough,
+                // taken as a call not followed.)
+                if(sure and { not(any) } and { not(holds_tracked(lib, ax, fv, 0)) }) {
+                    // (Given nothing a use could come of, and it comes back:
+                    // not followed.)
+                    Vec::push(&mut out, (0, n + m))
+                } else { if(not(ax.lower) and { ax.vals[fv].k == A_FN } and { not(any) }) {
+                    let fuel = ax.fuel;
+                    let budget = if(fuel < 2000) { fuel } else { 2000 };
+                    ax.fuel = budget;
+                    let found2 = call_value(lib, ax, depth, fv, &rows[r], act);
+                    if(ax.failed) {
+                        ax.failed = false;
+                        ax.fuel = fuel - budget;
+                        Vec::push(&mut out, (0, n + m))
+                    } else {
+                        ax.fuel = fuel - (budget - ax.fuel);
+                        let mut j2 = 0;
+                        while({ j2 < Vec::len(&found2) }) { let (v, k) = found2[j2]; Vec::push(&mut out, (v, n + m + k)); j2 = j2 + 1 }
+                    }
+                } else {
+                    let found2 = call_value(lib, ax, depth, fv, &rows[r], act);
+                    let mut j2 = 0;
+                    while({ j2 < Vec::len(&found2) }) { let (v, k) = found2[j2]; Vec::push(&mut out, (v, n + m + k)); j2 = j2 + 1 }
+                } };
+                r = r + 1
+            }
+        };
+        i = i + 1
+    };
+    cap(lib, ax, depth, out)
+}
+
+pub fn run_stmts(lib: &Lib, ax: &mut Ax, depth: usize, bi: usize, env: usize, act: usize, start: usize, len: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    if(ax.failed) { () }
+    else { if(len == 0) { let none = Vec::new(); let v = data(ax, 0, &none); Vec::push(&mut out, (v, 0)) }
+    else {
+        let s = lib.bodies[bi].st[lib.bodies[bi].list[start]];
+        if(s.k == S_EXPR and { len == 1 }) { out = run_expr(lib, ax, depth, bi, env, act, s.a) }
+        else { if(s.k == S_EXPR) {
+            let found = run_expr(lib, ax, depth, bi, env, act, s.a);
+            let (on, first, left) = settle(lib, ax, depth, &found, false);
+            if(on) {
+                let alts = run_stmts(lib, ax, depth, bi, env, act, start + 1, len - 1);
+                let mut i = 0;
+                while({ i < Vec::len(&alts) }) { let (v, n) = alts[i]; Vec::push(&mut out, (v, n + first)); i = i + 1 }
+            } else { () };
+            let mut i = 0;
+            while({ i < Vec::len(&left) }) { Vec::push(&mut out, left[i]); i = i + 1 }
+        }
+        else { if(s.k == S_LET) {
+            let found = run_expr(lib, ax, depth, bi, env, act, s.b);
+            let mut i = 0;
+            while({ i < Vec::len(&found) and { not(ax.failed) } }) {
+                let (v, n) = found[i];
+                if(is_gone(ax, v)) { Vec::push(&mut out, (v, n)) } else {
+                    let mut binds = Vec::new();
+                    fit(lib, ax, &lib.bodies[bi], s.a, v, &mut binds);
+                    let mut env2 = env;
+                    let mut j = 0;
+                    while({ j < Vec::len(&binds) }) { let (k, w) = binds[j]; env2 = bind(ax, env2, k, w); j = j + 1 };
+                    let taken = taken_apart(ax, &lib.bodies[bi], s.a, v);
+                    let rest = run_stmts(lib, ax, depth, bi, env2, act, start + 1, len - 1);
+                    j = 0;
+                    while({ j < Vec::len(&rest) }) { let (w, m) = rest[j]; Vec::push(&mut out, (w, n + m + taken)); j = j + 1 }
+                };
+                i = i + 1
+            };
+            let all = replace(&mut out, Vec::new());
+            out = cap(lib, ax, depth, all)
+        }
+        else { if(s.k == S_LETMUT or { s.k == S_ASSIGN }) {
+            let found = run_expr(lib, ax, depth, bi, env, act, s.b);
+            let (on, first, left) = settle(lib, ax, depth, &found, true);
+            let target = if(s.k == S_ASSIGN) { lib.bodies[bi].ex[s.a] } else { Ex { k: X_LIT, a: NONE, b: 0, c: 0, node: NONE } };
+            if(on) {
+                let (on2, inside, left2) = if(s.k == S_ASSIGN and { target.k == X_DEREF }) {
+                    let found2 = run_expr(lib, ax, depth, bi, env, act, target.a);
+                    settle(lib, ax, depth, &found2, true)
+                } else { (true, 0, Vec::new()) };
+                if(on2) {
+                    let env2 = if(s.k == S_LETMUT) { bind(ax, env, s.a, 0) } else { env };
+                    let alts = run_stmts(lib, ax, depth, bi, env2, act, start + 1, len - 1);
+                    let mut i = 0;
+                    while({ i < Vec::len(&alts) }) { let (v, n) = alts[i]; Vec::push(&mut out, (v, n + first + inside)); i = i + 1 }
+                } else { () };
+                let mut i = 0;
+                while({ i < Vec::len(&left2) }) { let (v, n) = left2[i]; Vec::push(&mut out, (v, n + first)); i = i + 1 }
+            } else { () };
+            let mut i = 0;
+            while({ i < Vec::len(&left) }) { Vec::push(&mut out, left[i]); i = i + 1 }
+        }
+        else {
+            // `defer e`: run however the rest is left.
+            let found = run_expr(lib, ax, depth, bi, env, act, s.a);
+            let mut ns = Vec::new();
+            let mut i = 0;
+            while({ i < Vec::len(&found) }) { let (v, n) = found[i]; let k = escapes(lib, ax, depth, v); Vec::push(&mut ns, n + k); i = i + 1 };
+            let first = fold(ax, &ns);
+            let alts = run_stmts(lib, ax, depth, bi, env, act, start + 1, len - 1);
+            i = 0;
+            while({ i < Vec::len(&alts) }) { let (v, n) = alts[i]; Vec::push(&mut out, (v, n + first)); i = i + 1 }
+        } } } }
+    } };
+    out
+}
+
+// ---------------------------------------------------------------- used first
+
+// What only builds a value, called (stage 1's `quiet` of `usedFirst`): a
+// constructor, or what only computes.
+fn quiet_callee(lib: &Lib, ax: &Ax, f: Ex) -> Bool {
+    f.k == X_GLOBAL and { ctor_of(lib, ax, f.a) != NONE or { HashMap::get(&ax.quiet, &f.a).is_some() and { HashMap::get(&lib.body_of, &f.a).is_none() } } }
+}
+
+// Does evaluating this run nothing at all (`stillExpr`)?
+fn still(lib: &Lib, ax: &Ax, b: &Body, e: usize) -> Bool {
+    let n = b.ex[e];
+    if(n.k == X_LIT or { n.k == X_LOCAL } or { n.k == X_GLOBAL } or { n.k == X_LABEL } or { n.k == X_CLOSURE } or { n.k == X_REF } or { n.k == X_PLACE }) { true }
+    else { if(n.k == X_TUPLE or { n.k == X_CALL and { quiet_callee(lib, ax, b.ex[n.a]) } }) {
+        let mut all = true;
+        let mut i = 0;
+        while({ all and { i < n.c } }) { all = still(lib, ax, b, b.list[n.b + i]); i = i + 1 };
+        all
+    } else { false } }
+}
+
+fn is_name(b: &Body, x: usize, e: usize) -> Bool { b.ex[e].k == X_LOCAL and { b.ex[e].a == x } }
+
+// Whether `x` is used by this expression before anything in it could fail
+// to come back (`firstUse`): 1 so, 2 something that may not come back runs
+// first, 0 neither happens.
+fn first_use(lib: &Lib, ax: &Ax, b: &Body, x: usize, e: usize) -> i64 {
+    let n = b.ex[e];
+    if(n.k == X_TUPLE) {
+        let mut es = Vec::new();
+        let mut i = 0;
+        while({ i < n.c }) { Vec::push(&mut es, b.list[n.b + i]); i = i + 1 };
+        first_parts(lib, ax, b, x, true, &es)
+    } else { if(n.k == X_CALL or { n.k == X_TAIL }) {
+        let mut es = Vec::new();
+        Vec::push(&mut es, n.a);
+        let mut i = 0;
+        while({ i < n.c }) { Vec::push(&mut es, b.list[n.b + i]); i = i + 1 };
+        first_parts(lib, ax, b, x, quiet_callee(lib, ax, b.ex[n.a]), &es)
+    } else { if(n.k == X_PROJ) { if(is_name(b, x, n.a)) { 1 } else { first_use(lib, ax, b, x, n.a) } }
+    else { if(n.k == X_DEREF) { if(is_name(b, x, n.a)) { 0 } else { first_use(lib, ax, b, x, n.a) } }
+    else { if(n.k == X_HANDLE or { n.k == X_SCOPE and { n.a != NONE } }) { 2 }
+    else { 0 } } } } }
+}
+
+// The parts of a tuple or call, in order (`firstParts`): `x` among them is
+// handed on once all are computed; `builds`: the whole only builds a value.
+fn first_parts(lib: &Lib, ax: &Ax, b: &Body, x: usize, builds: Bool, es: &Vec<usize>) -> i64 {
+    let mut pending = false;
+    let mut found: i64 = 0;
+    let mut i = 0;
+    while({ found == 0 and { i < es.len() } }) {
+        let e = es[i];
+        if(is_name(b, x, e)) { pending = true }
+        else { if(not(still(lib, ax, b, e))) {
+            let r = first_use(lib, ax, b, x, e);
+            if(r == 1) { found = if(pending) { 2 } else { 1 } }
+            else { if(r == 2 or { pending }) { found = 2 } else { () } }
+        } else { () } };
+        i = i + 1
+    };
+    if(found != 0) { found } else { if(pending) { 1 } else { if(builds) { 0 } else { 2 } } }
+}
+
+// Is `x` certainly used before anything in the statements
+// `list[start..start + len]` of body `bi` could fail to come back
+// (`usedFirst`)? From their shape: a quick yes that saves counting.
+pub fn used_first(lib: &Lib, ax: &Ax, bi: usize, x: usize, start: usize, len: usize) -> Bool {
+    let b = &lib.bodies[bi];
+    let mut out = false;
+    let mut going = true;
+    let mut i = 0;
+    while({ going and { i < len } }) {
+        let s = b.st[b.list[start + i]];
+        let last = i + 1 == len;
+        let e = if(s.k == S_LET or { s.k == S_LETMUT } or { s.k == S_ASSIGN }) { s.b } else { s.a };
+        if(s.k == S_DEFER) { going = false }
+        else { if(s.k == S_EXPR and { last }) { out = is_name(b, x, e) or { first_use(lib, ax, b, x, e) == 1 }; going = false }
+        else { if(s.k != S_EXPR and { is_name(b, x, e) }) { out = true; going = false }
+        else {
+            let r = first_use(lib, ax, b, x, e);
+            if(r != 0) { out = r == 1; going = false }
+            else { if(s.k == S_LET) { let mut bound = Vec::new(); binders(b, s.a, &mut bound); if(bound.contains(&x)) { going = false } else { () } }
+            else { if(s.k == S_LETMUT and { s.a == x }) { going = false } else { () } } }
+        } } };
+        i = i + 1
+    };
+    out
+}
+
+// The most uses of `x` along any path through the statements
+// `list[start..start + len]` of body `bi`, or (`lower`) the fewest; none
+// if the count runs out of steps.
+pub fn path_uses(lib: &Lib, ax: &mut Ax, bi: usize, x: usize, start: usize, len: usize, lower: Bool) -> Option<usize> {
+    ax.vals = Vec::new();
+    ax.vl = Vec::new();
+    ax.cells = Vec::new();
+    Vec::push(&mut ax.vals, AV { k: A_UNKNOWN, tag: 0, a: 0, n: 0, body: 0, e: 0, env: NONE, act: NONE });
+    Vec::push(&mut ax.vals, AV { k: A_TRACKED, tag: 0, a: 0, n: 0, body: 0, e: 0, env: NONE, act: NONE });
+    ax.fuel = 200000;
+    ax.failed = false;
+    ax.lower = lower;
+    let env = bind(ax, NONE, x, 1);
+    let found = run_stmts(lib, ax, 8, bi, env, NONE, start, len);
+    let mut ns = Vec::new();
+    let mut i = 0;
+    while({ i < Vec::len(&found) }) { let (v, n) = found[i]; let k = escapes(lib, ax, 8, v); Vec::push(&mut ns, n + k); i = i + 1 };
+    if(ax.failed) { None } else { Some(fold(ax, &ns)) }
+}
