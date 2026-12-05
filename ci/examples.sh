@@ -20,7 +20,8 @@
 #     writes, then goes wrong, the whole of it expected.)
 # `// error containing: TEXT`: it should be refused, with TEXT in what it
 # says. Run from anywhere; `GLORIOUS`: the compiler (default the
-# repository's); `JOBS` programs at a time (default 12); `TIMEOUT` seconds
+# repository's); `JOBS` programs at a time (default: as many as there are
+# cores); `TIMEOUT` seconds
 # each (default 1200: covey/remote.glorious took over five minutes on a
 # busy machine). Says how many differ, and how; exits 1 if any do.
 #
@@ -66,7 +67,7 @@ fi
 
 if [ $# -eq 0 ]; then set -- "$root"/examples/*.glorious "$root"/covey/*.glorious "$root"/ci/examples/*.glorious; fi
 results=$(for p in "$@"; do printf '%s/%s\n' "$(cd "$(dirname "$p")" && pwd)" "$(basename "$p")"; done |
-    sort | xargs -P "${JOBS:-12}" -n 1 sh "$0" --one)
+    sort | xargs -P "${JOBS:-$(nproc)}" -n 1 sh "$0" --one)
 total=$(printf '%s\n' "$results" | grep -c '^ok \|^=====' || true)
 bad=$(printf '%s\n' "$results" | grep -c '^=====' || true)
 echo "$total programs, $bad differ"

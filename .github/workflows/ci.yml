@@ -80,6 +80,11 @@ jobs:
           path: stage1.tar
           retention-days: 7
 
+  # Each job below turns swap off first: a step that needs more memory than
+  # the runner has (16 GB) is then stopped by the kernel, and says so,
+  # rather than the runner thrashing until GitHub loses it, with no log
+  # (`ci/verify.sh` makes its own processes the first the kernel stops).
+  # Each says how little memory was left while it ran.
   selftest:
     needs: build
     runs-on: ubuntu-24.04
@@ -89,10 +94,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: stage1 }
       - run: tar -xf stage1.tar
+      - name: Swap off
+        run: sudo swapoff -a
       - name: glorious selftest
         run: sh ci/verify.sh selftest
         env: { LOGS: '${{ runner.temp }}/logs' }
-      - if: failure()
+      - if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with: { name: logs-selftest, path: '${{ runner.temp }}/logs' }
 
@@ -107,10 +114,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: stage1 }
       - run: tar -xf stage1.tar
+      - name: Swap off
+        run: sudo swapoff -a
       - name: Error cases (ci/errcases)
         run: sh ci/verify.sh errors
         env: { LOGS: '${{ runner.temp }}/logs' }
-      - if: failure()
+      - if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with: { name: logs-errors, path: '${{ runner.temp }}/logs' }
 
@@ -129,8 +138,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: stage1 }
       - run: tar -xf stage1.tar
-      - name: gawk (conformance/run.sh's report needs it)
+      - name: Swap off; gawk (conformance/run.sh's report needs it)
         run: |
+          sudo swapoff -a
           sudo apt-get update -q
           sudo apt-get install -yq gawk
       - name: conformance/run.sh (shard ${{ matrix.shard }} of 4)
@@ -138,14 +148,40 @@ jobs:
         env:
           SHARD: '${{ matrix.shard }}/4'
           LOGS: '${{ runner.temp }}/logs'
-      - if: failure()
+      - if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with: { name: 'logs-conformance-${{ matrix.shard }}', path: '${{ runner.temp }}/logs' }
 
-  native:
+  # The test programs written out once (`glorious cases`: every program
+  # compiled in one process, the most memory any step takes), for the
+  # native and memory shards to share.
+  cases:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: stage1 }
+      - run: tar -xf stage1.tar
+      - name: Swap off
+        run: sudo swapoff -a
+      - name: glorious cases
+        run: |
+          echo 1000 > /proc/self/oom_score_adj
+          mkdir cases
+          .lake/build/bin/glorious cases cases > /dev/null
+          echo "$(find cases -name '*.gbc' | wc -l) programs"
+          tar -cf cases.tar cases
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cases
+          path: cases.tar
+          retention-days: 7
+
+  native:
+    needs: [build, cases]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -154,25 +190,29 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: stage1 }
-      - run: tar -xf stage1.tar
-      - name: clang
+      - uses: actions/download-artifact@v4
+        with: { name: cases }
+      - run: tar -xf stage1.tar && tar -xf cases.tar
+      - name: Swap off; clang
         run: |
+          sudo swapoff -a
           sudo apt-get update -q
           sudo apt-get install -yq "clang-$LLVM"
           echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
       - name: vm/check-native.sh (shard ${{ matrix.shard }} of 4)
         run: sh ci/verify.sh native
         env:
+          CASES: cases
           SHARD: '${{ matrix.shard }}/4'
           LOGS: '${{ runner.temp }}/logs'
-      - if: failure()
+      - if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with: { name: 'logs-native-${{ matrix.shard }}', path: '${{ runner.temp }}/logs' }
 
   memory:
-    needs: build
+    needs: [build, cases]
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -181,9 +221,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: stage1 }
-      - run: tar -xf stage1.tar
-      - name: clang, with AddressSanitizer's runtime
+      - uses: actions/download-artifact@v4
+        with: { name: cases }
+      - run: tar -xf stage1.tar && tar -xf cases.tar
+      - name: Swap off; clang, with AddressSanitizer's runtime
         run: |
+          sudo swapoff -a
           sudo apt-get update -q
           sudo apt-get install -yq "clang-$LLVM" "libclang-rt-$LLVM-dev"
           echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
@@ -193,56 +236,61 @@ jobs:
       - name: vm/check-memory.sh (shard ${{ matrix.shard }} of 8)
         run: sh ci/verify.sh memory
         env:
+          CASES: cases
           SHARD: '${{ matrix.shard }}/8'
+          # (Programs under AddressSanitizer take several times the memory.)
+          JOBS: '2'
           LOGS: '${{ runner.temp }}/logs'
-      - if: failure()
+      - if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with: { name: 'logs-memory-${{ matrix.shard }}', path: '${{ runner.temp }}/logs' }
 
+  # vm/check-backends.sh, ci/examples.sh, and covey/fleet.glorious: a job
+  # each, so that one that runs long or out of memory does not take the
+  # others with it.
   programs:
-    name: backends, examples, fleet
+    name: ${{ matrix.step }}
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        step: [backends, examples, fleet]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: stage1 }
       - run: tar -xf stage1.tar
-      - name: vm/check-backends.sh
-        run: sh ci/verify.sh backends
+      - name: Swap off
+        run: sudo swapoff -a
+      - name: ci/verify.sh ${{ matrix.step }}
+        run: sh ci/verify.sh "${{ matrix.step }}"
         env: { LOGS: '${{ runner.temp }}/logs' }
-      - name: Examples and covey's programs (ci/examples.sh)
-        if: success() || failure()
-        run: sh ci/verify.sh examples
-        env: { LOGS: '${{ runner.temp }}/logs' }
-      - name: covey/fleet.glorious from nothing
-        if: success() || failure()
-        run: sh ci/verify.sh fleet
-        env: { LOGS: '${{ runner.temp }}/logs' }
-      - if: failure()
+      - if: failure() || cancelled()
         uses: actions/upload-artifact@v4
-        with: { name: logs-programs, path: '${{ runner.temp }}/logs' }
+        with: { name: 'logs-${{ matrix.step }}', path: '${{ runner.temp }}/logs' }
 
   tools:
     name: tools (language server, glorious-build, layout engine)
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: stage1 }
       - run: tar -xf stage1.tar
-      - name: clang
+      - name: Swap off; clang
         run: |
+          sudo swapoff -a
           sudo apt-get update -q
           sudo apt-get install -yq "clang-$LLVM"
           echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
       - name: tools/lsp/test/run.sh, tools/build/test/run.sh, ci/doccheck.sh
         run: sh ci/verify.sh tools
         env: { LOGS: '${{ runner.temp }}/logs' }
-      - if: failure()
+      - if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with: { name: logs-tools, path: '${{ runner.temp }}/logs' }
 

@@ -10,8 +10,9 @@
 #             --release` in `vm`); `QUICK=1` with `-Kquick=1`, `QUICK=0` as
 #             a release is built (`-R`), unset as it was last configured
 #   selftest  `glorious selftest` with the Rust VM: every test program and
-#             example on Core, the Lean bytecode machine and the VM, and the
-#             checks of `Glorious/Checks.lean`
+#             example compiled and run on the VM (on Core and the Lean
+#             bytecode machine too with `GLORIOUS_LEAN=1`), and the checks of
+#             `Glorious/Checks.lean`
 #   errors    the error cases, `ci/errcases` (`ci/expect.sh`, each compiled
 #             from nothing; `ERRCASES` names another directory)
 #   conformance  the conformance suite (`conformance/run.sh`): every case
@@ -36,11 +37,14 @@
 # `SHARD=K/N` (native, memory; conformance by chapter): only every Nth test
 # program (chapter) from the Kth,
 # for running one step on several machines; `CASES=DIR`: the test programs
-# a `glorious cases DIR` wrote before, not written again. `JOBS`: programs at a time
-# (default: as many as there are cores). Needs Lean's `lake` (build), Rust's
+# a `glorious cases DIR` wrote before, not written again. `JOBS`: programs
+# at a time (default: as many as there are cores, but no more than one for
+# each 3 GB of memory available beyond 2 GB; also the selftest's
+# `GLORIOUS_JOBS` unless that is set). Needs Lean's `lake` (build), Rust's
 # `cargo` and `rustc` (build, bench) and clang (native, memory, tools,
 # bench). Like the integrator's, the native and memory steps empty the
-# compiler's build directories in the user's cache when they are done.
+# compiler's build directories in the user's cache when they are done. Each
+# step says how little memory was left while it ran.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root" || exit 1
@@ -49,6 +53,16 @@ VM=$root/vm/target/release/glorious-vm
 LOGS=${LOGS:-$(mktemp -d "${TMPDIR:-/tmp}/glorious-verify.XXXXXX")}
 mkdir -p "$LOGS"
 all="build selftest errors conformance native memory backends examples fleet tools bench"
+
+if [ -z "${JOBS:-}" ]; then
+    JOBS=$(awk -v cores="$(nproc)" '/^MemAvailable:/ {
+        n = int(($2 / 1048576 - 2) / 3); if (n > cores) n = cores; if (n < 1) n = 1; print n }' /proc/meminfo)
+fi
+GLORIOUS_JOBS=${GLORIOUS_JOBS:-$JOBS}
+export JOBS GLORIOUS_JOBS
+# (On GitHub's runners: where memory runs out, the kernel stops what this
+# starts, not the runner's own agent, which would leave the job with no log.)
+if [ -n "${GITHUB_ACTIONS:-}" ]; then echo 1000 > /proc/self/oom_score_adj; fi
 
 # What a step says goes to the terminal (descriptor 3); the rest to its log.
 say() { echo "$*" >&3; }
@@ -79,7 +93,7 @@ sharded() {
     n=${k#*/}
     k=${k%/*}
     printf '%s\n' "$dir"/*.gbc | awk -v k="$k" -v n="$n" '(NR - 1) % n == k - 1' > "$dir/shard"
-    xargs -P "${JOBS:-$(nproc)}" -n 1 sh "$root/$1" --one < "$dir/shard" > "$dir/$2" 2>&1
+    xargs -P "$JOBS" -n 1 sh "$root/$1" --one < "$dir/shard" > "$dir/$2" 2>&1
     return 0
 }
 
@@ -125,7 +139,7 @@ step_conformance() {
         set -- $(printf '%s\n' conformance/*.cases | awk -v k="$k" -v n="$n" '(NR - 1) % n == k - 1')
     fi
     [ $# -gt 0 ] || { say "no chapters"; return 1; }
-    bash conformance/run.sh -P "${JOBS:-$(nproc)}" "$@"
+    bash conformance/run.sh -P "$JOBS" "$@"
     rc=$?
     # (`total CASES PASSED FAILED KNOWN`.)
     line=$(awk '$1 == "total" { printf "%d cases: %d passed, %d failed, %d known failures", $2, $3, $4, $5 }' "$log")
@@ -266,7 +280,13 @@ failed=
 for step in "$@"; do
     log=$LOGS/$step.log
     printf '%s: ' "$(echo "$step" | tr '[:lower:]' '[:upper:]')"
-    if "step_$step" 3>&1 > "$log" 2>&1; then :; else
+    # (The memory available, every five seconds while the step runs.)
+    (while :; do awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo; sleep 5; done) > "$LOGS/$step.memory" &
+    sampler=$!
+    if "step_$step" 3>&1 > "$log" 2>&1; then ok=1; else ok=0; fi
+    kill "$sampler" 2> /dev/null
+    echo "  (memory available: at least $(sort -n "$LOGS/$step.memory" | head -n 1) MB of $(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo) MB while it ran)"
+    if [ $ok = 0 ]; then
         failed="$failed $step"
         echo "  (the end of $log:)"
         tail -n 40 "$log" | sed 's/^/  | /'
