@@ -1,0 +1,1 @@
+error: 2:13: in `main`: the first module cannot name module `a::b`, which is private to module `a`: only a `pub mod` can be named from outside the module it is written in

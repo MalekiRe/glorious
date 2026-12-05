@@ -1,0 +1,3 @@
+struct P { x: i64 }
+impl P { fn get(p: Self) -> i64 { match(p) { Self { x } => x } } fn mk() -> Self { Self { x: 3 } } }
+fn main() -> i64 { P::get(P::mk()) }

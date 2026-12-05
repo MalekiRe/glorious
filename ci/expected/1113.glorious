@@ -1,0 +1,1 @@
+fn main() -> i64 { let choose = match; choose(Some(3)) { Some(n) => n, None => 0 } }

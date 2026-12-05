@@ -1,0 +1,2 @@
+fn set(pair: &mut (i64, i64)) { (*pair).0 = 7; (*pair).1 = (*pair).0 + 1 }
+fn main() -> (i64, i64) { let mut x = (1, 2); set(&mut x); x }

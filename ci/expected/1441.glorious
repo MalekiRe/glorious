@@ -1,0 +1,4 @@
+struct C { n: i64, m: i64 }
+fn bump(r: &mut i64) -> i64 { *r = *r + 1; *r }
+fn two(a: i64, r: &mut i64, b: i64) -> i64 { a * 100 + bump(r) * 10 + b }
+fn main() -> i64 { let mut c = C { n: 0, m: 10 }; let mut y = 1; y = y + 1; let z = two(y, &mut c.n, c.m) + c.n * 1000; z + y * 10000 }

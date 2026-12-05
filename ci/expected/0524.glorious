@@ -1,0 +1,6 @@
+mod state {
+  pub effect State { get() -> i64, put(i64) }
+  pub fn run<T, e: EffectRow>(init: i64, body: fn() -> T / {State | e}) -> T / {| e} { let mut s = init; handle body() { get(k) => k(s), put(v, k) => s = v; k(()) } }
+}
+use state::{State, get, put, run};
+fn main() -> i64 { run(1) { put(get() + 41); get() } }

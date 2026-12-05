@@ -1,0 +1,1 @@
+error: 5:121: in `main`: `cancel` cannot be called here: effect `A` is not handled here

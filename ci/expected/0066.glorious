@@ -1,0 +1,9 @@
+effect Counter { next() -> i64 }
+  fn counting<T, e: EffectRow>(body: fn() -> T / {Counter | e}, start: i64) -> (T, i64) / {| e} {
+      let run = handle body() {
+          result => { n => (result, n) },
+          next(k) => { n => (k(n))(n + 1) }
+      };
+      run(start)
+  }
+  fn main() -> (i64, i64) { counting({ next() * 100 + next() * 10 + next() }, 1) }

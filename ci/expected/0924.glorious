@@ -1,0 +1,4 @@
+struct D(i64)
+impl Drop for D { fn drop(d: &mut D) { host_write(d.0) } }
+fn mk(n: i64) -> D { D(n) }
+fn main() -> i64 { mk(1); mk(2); 0 }

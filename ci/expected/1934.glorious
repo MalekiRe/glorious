@@ -1,0 +1,9 @@
+trait Base { fn one(&Self) -> i64 }
+impl Base for () { fn one(x: &()) -> i64 { 0 } }
+impl<H, ..R> Base for (H, ..R) { fn one(x: &(H, ..R)) -> i64 { 1 } }
+impl Base for i64 { fn one(x: &i64) -> i64 { 1 } }
+trait Size<S>: Base { fn size(&S) -> i64 }
+impl<S> Size<S> for () { fn size(s: &S) -> i64 { 0 } }
+impl Size<i64> for i64 { fn size(s: &i64) -> i64 { 1 } }
+impl<H, ..R, S> Size<S> for (H, ..R) where H: Size<S>, (..R): Size<S> { fn size(s: &S) -> i64 { <H as Size<S>>::size(s) + <(..R) as Size<S>>::size(s) } }
+fn main() -> i64 { <(i64, i64, i64) as Size<i64>>::size(&5) }

@@ -1,0 +1,1 @@
+fn main() { let option = 5; match(if(1 < 2) { 10 }) { Some(n) => n, None => 0 } }

@@ -1,0 +1,1 @@
+error: 2:46: in `both`: `p` is used while a value this expression is still using, which borrows from it, is still in use

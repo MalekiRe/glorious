@@ -1,0 +1,2 @@
+fn find(each: fn(fn(i64) -> Result<(), fn(()) -> ()>) -> (), target: i64) -> i64 { each({ x => if(x == target) { @find(x) } }); 0 }
+  fn main() -> i64 { find({ f => f(1); f(2); f(3) }, 2) }

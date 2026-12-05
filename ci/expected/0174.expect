@@ -1,0 +1,1 @@
+error: 1:13: in `main`: a callable that jumps to `@out` could be called after `@out` has ended: it is the result of the scope

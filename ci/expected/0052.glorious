@@ -1,0 +1,1 @@
+fn twice<T, e: EffectRow>(f: fn(T) -> T / {| e}, x: T) -> T / {| e} { f(f(x)) }  fn main() -> i64 { twice({ n => n * 3 }, 2) }

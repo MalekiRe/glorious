@@ -1,0 +1,3 @@
+mod a { infixl 6 +++ = cat pub fn cat(x: i64, y: i64) -> i64 { x * 10 + y } pub fn f() -> i64 { 1 +++ 2 } }
+use a::cat;
+fn main() -> i64 { a::f() + (3 +++ 4) }

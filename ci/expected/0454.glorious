@@ -1,0 +1,3 @@
+struct Holder<'a>(&'a i64)
+fn get<'a>(h: Holder<'a>) -> &'a i64 { match(h) { Holder(r) => r } }
+fn main() -> i64 { let mut x = 7; *get(Holder(&x)) }

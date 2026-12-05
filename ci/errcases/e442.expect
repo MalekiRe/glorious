@@ -1,0 +1,1 @@
+error: 2:20: in `main`: `P` has 2 fields, and more than that are written

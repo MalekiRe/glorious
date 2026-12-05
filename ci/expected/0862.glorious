@@ -1,0 +1,5 @@
+mod p { pub effect A { get() -> i64 } }
+mod q { pub effect B { get() -> i64 } }
+use p::A::{get as geta};
+use q::B;
+fn main() -> i64 { handle { handle { geta() + get() }() { geta(k) => k(5) } }() { get(k) => k(10) } }

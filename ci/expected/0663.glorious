@@ -1,0 +1,2 @@
+fn kind(a: u8) -> i64 { match(a) { 0 => 10, 255 => 20, _ => 30 } }
+fn main() -> i64 { kind(0) + kind(255u8) + kind(7) }

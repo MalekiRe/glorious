@@ -1,0 +1,1 @@
+error: 4:51: `tail` cannot be used here: `c.m` is released after the call returns

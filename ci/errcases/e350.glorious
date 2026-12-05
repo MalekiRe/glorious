@@ -1,0 +1,3 @@
+struct NoDisplay(i64)
+struct W<T> where T: Display { v: T }
+fn main() -> i64 { let w = W { v: NoDisplay(1) }; 0 }

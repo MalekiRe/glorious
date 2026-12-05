@@ -1,0 +1,1 @@
+error: `A` is said not to have `Mark` (`impl !Mark for A`), and an implementation says it does

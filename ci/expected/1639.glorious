@@ -1,0 +1,5 @@
+use std::vec::{Vec};
+struct T { name: &'static str }
+impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+fn put(xs: &mut Vec<T>) { (*xs)[1] = T { name: "new" }; }
+fn main() -> usize { let mut xs = Vec::from_array([T { name: "a" }, T { name: "b" }]); put(&mut xs); say("set"); len_at(&xs) }

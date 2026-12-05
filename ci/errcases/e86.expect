@@ -1,0 +1,1 @@
+error: 2:105: in `main`: reading the variable `saved` copies its value (`replace` takes it out instead), but a value that holds a resumption can be used only once

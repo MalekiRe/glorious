@@ -1,0 +1,2 @@
+const N: i64 = 5;
+fn main() -> i64 { N + 1 }

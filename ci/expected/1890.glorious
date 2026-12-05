@@ -1,0 +1,3 @@
+trait Pairing { fn twice<T>(Self, T) -> (T, T) where T: Use<[0, *]> }
+impl Pairing for i64 { fn twice<T>(n: i64, x: T) -> (T, T) { (x, x) } }
+fn main() -> usize { let p = twice(1, "a"); let q = twice(2, 5); q.0 + q.1 + p.0.len() }

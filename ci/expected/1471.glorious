@@ -1,0 +1,7 @@
+trait Named { fn name() -> &'static str; fn size(s: &Self) -> i64; }
+struct A
+struct B(i64)
+impl Named for A { fn name() -> &'static str { "a" } fn size(s: &A) -> i64 { 1 } }
+impl Named for B { fn name() -> &'static str { "b" } fn size(s: &B) -> i64 { s.0 } }
+fn get<T: Named>(x: &T) -> &'static str { say(T::size(x)); T::name() }
+fn main() -> i64 { say(get(&A)); say(get(&B(7))); 0 }

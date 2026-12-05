@@ -1,0 +1,2 @@
+use std::int::{abs, signum, pow, gcd, lcm, div_floor, mod_floor, digits, sqrt, is_even};
+fn main() -> Bool { say(abs(0 - 5)); say(signum(0 - 3)); say(pow(2, 10)); say(gcd(12, 18)); say(lcm(4, 6)); say(div_floor(0 - 7, 2)); say(mod_floor(0 - 7, 2)); say_debug(digits(1203)); say(sqrt(99)); is_even(4) }

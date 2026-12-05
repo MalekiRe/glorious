@@ -1,0 +1,5 @@
+struct Noisy(i64);
+impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+fn eat(n: Noisy) -> i64 { 5 }
+use core::value::{discard};
+fn main() -> i64 { let n = Noisy(1); if(2 < 1) { eat(n) } else { discard(n); 7 } }

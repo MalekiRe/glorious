@@ -1,0 +1,1 @@
+error: `use p::Io::nope`: the effect `Io` has no operation `nope`

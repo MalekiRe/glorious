@@ -1,0 +1,6 @@
+trait Iterator { type Item; fn next(&mut Self) -> Option<Self::Item>; }
+struct A { n: i64 }
+struct B { s: &'static str }
+impl Iterator for A { type Item = i64; fn next(a: &mut A) -> Option<i64> { Some(a.n) } }
+impl Iterator for B { type Item = &'static str; fn next(b: &mut B) -> Option<&'static str> { Some(b.s) } }
+fn main() -> i64 { let mut a = A { n: 4 }; let mut b = B { s: "x" }; let x = match(next(&mut a)) { Some(n) => n, None => 0 }; let y = match(next(&mut b)) { Some(s) => s.len() as i64, None => 0 }; x + y }

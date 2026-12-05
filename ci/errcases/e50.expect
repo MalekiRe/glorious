@@ -1,0 +1,1 @@
+error: 1:35: in `both`: the clauses of this callable do not cover every case: not `(true, false)`

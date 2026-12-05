@@ -1,0 +1,15 @@
+fn sqrt(x: f64) -> f64 { improve(x, x / 2.0, 0) }
+fn improve(x: f64, guess: f64, n: i64) -> f64 {
+    if(n == 30) { guess } else { improve(x, (guess + x / guess) / 2.0, n + 1) }
+}
+fn harmonic(n: i64, sum: f64) -> f64 { if(n == 0) { sum } else { harmonic(n - 1, sum + 1.0 / f64(n)) } }
+fn powers(x: f64, n: i64) { if(n == 0) { () } else { say(x); powers(x * 10.5, n - 1) } }
+fn shrink(x: f32, n: i64) { if(n == 0) { () } else { say(x); shrink(x / 3.0f32, n - 1) } }
+fn main() -> i64 {
+    say(sqrt(2.0)); say(sqrt(1e-300)); say(harmonic(200, 0.0));
+    powers(1.25e-12, 30);
+    shrink(1.0f32, 12);
+    say(narrow(0.1)); say(widen(0.1f32)); say(4.9e-324); say(1.7976931348623157e308);
+    say(int(1e15 + 0.5)); say(f64(9007199254740993)); say(2.5e-5); say(1e16); say(1e17); say(123456789012345680.0);
+    int(sqrt(1e10))
+}

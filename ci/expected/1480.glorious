@@ -1,0 +1,22 @@
+use std::vec::{Vec};
+use std::iterator::{Iterator, fold};
+fn main() -> i64 {
+    let mut v = Vec::new();
+    v.extend(Vec::from_array([5, 1, 4, 2, 3]));
+    say(v.contains(&4));
+    say_debug(v.swap_remove(1));
+    say_debug(&v);
+    v.retain({ x => *x > 2 });
+    say_debug(&v);
+    let _ = v.rotate_left(1);
+    say_debug(&v);
+    let _ = v.swap(0, 2);
+    say_debug(&v);
+    v.resize(5, 0);
+    say_debug(&v);
+    match(v.split_off(3)) { Ok(back) => say_debug(&back), Err(_) => () };
+    say_debug(v.replace(0, 9));
+    *v.index_mut(1) = 7;
+    let mut it = v.into_iter();
+    fold(&mut it, 0, { (a, x) => a * 10 + x })
+}

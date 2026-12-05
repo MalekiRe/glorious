@@ -1,0 +1,2 @@
+fn first(xs: [i64; 2]) -> i64 { xs[0] }
+fn main() -> i64 { let ys = [5, 6, 7]; first([1, 2]) + len(ys) as i64 + ys[2] }

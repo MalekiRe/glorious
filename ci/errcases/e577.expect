@@ -1,0 +1,1 @@
+error: 3:34: in `main`: `drop` is run when what holds a value ends; a program does not call it

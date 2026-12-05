@@ -1,0 +1,2 @@
+effect Ask { ask() }
+fn main() -> i64 { let mut x = 0; handle { let p = &mut x; ask(); *p = 1; 0 }() { ask() => x = 5 }; x }

@@ -1,0 +1,7 @@
+trait Tag { fn tag(Self) -> i64 }
+impl Tag for i64 { fn tag(n: i64) -> i64 { n + 1 } }
+trait Graph { type Node; fn first(&Self) -> Self::Node }
+struct G(i64)
+impl Graph for G { type Node = i64; fn first(g: &G) -> i64 { g.0 } }
+fn h<N, X>(g: &X) -> i64 where N: Tag, X: Graph<Node = N> { tag(first(g)) }
+fn main() -> i64 { h(&G(4)) }

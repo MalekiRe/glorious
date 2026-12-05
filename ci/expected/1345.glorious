@@ -1,0 +1,14 @@
+struct Unit
+struct Marker<T>(T)
+struct Pair(u8, i32)
+struct Noisy
+impl Drop for Noisy { fn drop(n: &mut Noisy) { () } }
+fn nothing<T>() -> i64 where T: NilRepresented { size_of_nil<T>() }
+fn size_of_nil<T>() -> i64 { 0 }
+fn main() -> i64 {
+    say(nothing<()>());
+    say(nothing<Unit>());
+    say(nothing<(Unit, ())>());
+    say(nothing<Marker<Unit>>());
+    0
+}

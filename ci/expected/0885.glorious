@@ -1,0 +1,2 @@
+mod m { pub fn id<T>(x: T) -> T { x } }
+fn main() -> i64 { m::id<i64>(4) }

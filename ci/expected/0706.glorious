@@ -1,0 +1,1 @@
+fn main() -> usize { let s = "héllo"; s.len() + len([s, s]) }

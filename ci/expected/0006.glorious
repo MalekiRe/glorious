@@ -1,0 +1,8 @@
+enum E { A(String, i64), B }
+fn f(e: E) -> i64 {
+    match(e) {
+        A(name, n) => if(n > 0) { say(name); 1 } else { 0 },
+        B => 2
+    }
+}
+fn main() -> i64 { say(f(A(String::from("x"), 1))); say(f(A(String::from("y"), 0))); 0 }

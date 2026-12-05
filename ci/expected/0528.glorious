@@ -1,0 +1,3 @@
+mod a { pub type Pair = (i64, i64); pub fn fst(p: Pair) -> i64 { p.0 } }
+fn g(p: a::Pair) -> i64 { a::fst(p) }
+fn main() -> i64 { g((4, 5)) }

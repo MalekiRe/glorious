@@ -1,0 +1,1 @@
+fn main() -> i64 { let s = "héllo"; say(s.len()); say(String::from(s) + "!" + to_string(&42).as_str()); say("a" < "b"); say("ab" == "ab"); 0 }

@@ -1,0 +1,1 @@
+fn main() -> i64 { let mut i = 0; @outer { loop { loop { i = i + 1; if(i == 3) { break_at(i, @outer) } } } } }

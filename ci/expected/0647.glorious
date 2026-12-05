@@ -1,0 +1,2 @@
+fn first(p: &(i64, i64)) -> i64 { p.0 + p.1 }
+fn main() -> i64 { let mut x = (3, 4); first(&x) }

@@ -1,0 +1,16 @@
+use std::vec::{Vec};
+struct T { f: Vec<i64> }
+struct S { v: Vec<T>, w: Vec<Vec<i64>> }
+fn make() -> S {
+    let mut f = Vec::new(); f.push(5); f.push(6);
+    let mut v = Vec::new(); v.push(T { f: f });
+    let mut inner = Vec::new(); inner.push(7);
+    let mut w = Vec::new(); w.push(inner);
+    S { v: v, w: w }
+}
+fn main() -> i64 {
+    let s = make();
+    say(len_at(&s.v[0].f));
+    say(s.w[0][0]);
+    s.v[0].f[1]
+}

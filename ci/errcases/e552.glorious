@@ -1,0 +1,2 @@
+fn f(xs: Option<&[i64]>) -> i64 { match(xs) { Some([x, ..]) => *x, _ => 0 } }
+fn main() -> i64 { f(Some(&[4])) }

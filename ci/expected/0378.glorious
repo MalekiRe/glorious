@@ -1,0 +1,3 @@
+effect Log { log(i64) }
+fn f(x: i64) -> / {Log} { log(x) }
+fn main() { handle f(3) { log(v) => print(v) } }

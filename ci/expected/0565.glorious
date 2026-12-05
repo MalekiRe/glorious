@@ -1,0 +1,1 @@
+fn main() -> i64 { let v = Some(4); let t = v is Some(n); match(t) { Ok(_) => 1, Err(_) => 0 } }

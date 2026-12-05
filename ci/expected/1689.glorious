@@ -1,0 +1,6 @@
+struct T { name: &'static str }
+impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+fn look(t: &T) -> i64 { t.name.len() as i64 }
+effect Give { give(T) -> i64 }
+fn work() -> i64 / {Give} { give(T { name: "pq" }) }
+fn main() -> i64 { let n = handle work() { give(t, k) => k(look(&t)) }; say("after"); n }

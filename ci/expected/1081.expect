@@ -1,0 +1,7 @@
+Point {
+    x: 3
+    y: 4
+}
+cannot
+"a \"b\""
+0

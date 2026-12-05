@@ -1,0 +1,3 @@
+struct Loud(i64)
+impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+fn main() -> i64 { let xs: [Loud; 3] = [Loud(1), Loud(2), Loud(3)]; let [a, _, c] = xs; a.0 + c.0 }

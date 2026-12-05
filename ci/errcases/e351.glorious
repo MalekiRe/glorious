@@ -1,0 +1,3 @@
+struct NoDisplay(i64)
+enum E<T: Display> { A(T), B }
+fn main() -> i64 { let e = A(NoDisplay(1)); 0 }

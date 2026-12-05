@@ -1,0 +1,2 @@
+fn first(t: (i64, &'static str, i64)) -> i64 { match(t) { (0, ..) => 100, (n, ..) => n } }
+fn main() -> i64 { first((0, "a", 1)) + first((5, "b", 2)) }

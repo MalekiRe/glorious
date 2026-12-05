@@ -1,0 +1,4 @@
+struct T(i64)
+impl Use<[1, 1]> for T {}
+impl Drop for T { fn drop(t: T) { () } }
+fn main() -> i64 { let T(n) = T(1); n }

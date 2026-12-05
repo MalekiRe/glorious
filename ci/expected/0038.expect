@@ -1,0 +1,1 @@
+error: 5:24: in `main`: argument 1 of `show`: expected `Feet`, found `{integer}`

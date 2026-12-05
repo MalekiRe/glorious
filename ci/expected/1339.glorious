@@ -1,0 +1,7 @@
+use std::vec::{Vec};
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn redeem_all(ts: &mut Vec<Ticket>, sum: i64) -> i64 { match(ts.pop()) { Some(t) => redeem_all(ts, sum + redeem(t)), None => sum } }
+fn finish(v: Vec<Ticket>) { let mut v = v; match(v.pop()) { Some(t) => discard(redeem(t)); finish(v), None => match(v.finish_empty()) { Ok(_) => (), Err(rest) => finish(rest) } } }
+fn main() -> i64 { let mut ts: Vec<Ticket> = Vec::new(); Vec::push(&mut ts, Ticket(1)); Vec::push(&mut ts, Ticket(20)); Vec::push(&mut ts, Ticket(300)); let last = match(Vec::pop(&mut ts)) { Some(t) => redeem(t), None => 0 }; say(last); say(len_at(&ts)); let n = redeem_all(&mut ts, 0); finish(ts); n }

@@ -1,0 +1,2 @@
+fn first<'a, 'b>(x: &'a i64, y: &'b i64) -> &'a i64 { y }
+fn main() -> i64 { 0 }

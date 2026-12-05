@@ -1,0 +1,5 @@
+struct File(i64)
+impl Use<[1, 1]> for File {}
+fn open() -> File { File(1) }
+fn close(f: File) -> i64 { match(f) { File(n) => n } }
+fn main() { let f = open(); let g = move f; close(g) + close(f) }

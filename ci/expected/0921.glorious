@@ -1,0 +1,4 @@
+struct D(i64)
+impl Drop for D { fn drop(d: &mut D) { host_write(d.0) } }
+fn pass(d: D) -> D { d }
+fn main() -> i64 { let e = pass(D(5)); 0 }

@@ -1,0 +1,1 @@
+error: `Send` is an `unsafe trait`: its implementation for `i64` is written `unsafe impl Send for i64`

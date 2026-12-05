@@ -1,0 +1,1 @@
+error: in `twice`: `T` says nothing of how often it is used, so a `T` is used at most once, but `x` is used more than once: write `T: Use<[0, *]>` for one that can be used any number of times

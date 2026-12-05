@@ -1,0 +1,4 @@
+trait Total { fn total(Self) -> i64 }
+impl Total for (i64,) { fn total(t: (i64,)) -> i64 { t.0 } }
+impl<R0> Total for (i64, R0) where (R0,): Total { fn total(t: (i64, R0)) -> i64 { let (h, r) = t; h + total((r,)) } }
+fn main() -> i64 { total((1, 2)) }

@@ -1,0 +1,1 @@
+fn main() { let mut f = { x => 0 }; @out { f = { x => @out(x) }; 1 }; f(2); }

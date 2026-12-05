@@ -1,0 +1,5 @@
+trait Mark { fn mark(Self) -> i64; }
+struct A(i64)
+impl !Mark for A {}
+impl Mark for A { fn mark(a: A) -> i64 { 1 } }
+fn main() -> i64 { 0 }

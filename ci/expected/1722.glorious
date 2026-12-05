@@ -1,0 +1,1 @@
+fn main() -> i64 { let xs = [5, 6, 7]; let index = 2; let push = 1; let ys = [xs[index], xs[push]]; ys[0] * 10 + ys[1] }

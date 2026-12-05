@@ -1,0 +1,4 @@
+struct Loud(i64)
+impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+struct Pair { left: Loud, right: Loud }
+fn main() -> i64 { let Pair { left, right } = Pair { left: Loud(5), right: Loud(6) }; left.0 }

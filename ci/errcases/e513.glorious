@@ -1,0 +1,3 @@
+#[derive(Clone, Debug, PartialEq)]
+struct P { x: i64, name: String }
+fn main() -> i64 { let a = P { x: 1, name: "a" }; let b = a.clone(); say(b); if a == b { 1 } else { 0 } }

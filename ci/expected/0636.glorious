@@ -1,0 +1,2 @@
+fn bump(x: &mut Option<i64>) { match(x) { &mut Some(n) => *n = *n + 1, &mut None => () } }
+fn main() -> Option<i64> { let mut x = Some(4); bump(&mut x); bump(&mut x); x }

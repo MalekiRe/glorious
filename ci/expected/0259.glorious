@@ -1,0 +1,2 @@
+fn get(r: &i64) -> i64 { *r }
+  fn main() -> i64 { let mut x = 7; let p = &mut x; get(p) + get(&x) }

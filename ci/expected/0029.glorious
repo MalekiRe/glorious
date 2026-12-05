@@ -1,0 +1,1 @@
+fn wrap<T, U, e: EffectRow>(v: Result<T, U>, f: fn(U) -> T / {| e}) -> T / {| e} { v else f }  fn main() -> i64 { wrap(None) { 3 } + wrap(Some(1)) { 9 } }

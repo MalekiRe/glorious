@@ -1,0 +1,2 @@
+fn none() -> [i64; 0] { [] }
+fn main() -> usize { len(none()) }

@@ -1,0 +1,5 @@
+struct File(i64)
+impl Use<[1, 1]> for File {}
+fn close(File(fd): File) { host_write(fd) }
+fn mk<e: EffectRow>(f: File) -> fn() -> i64 / {| e} { { close(f); 1 } }
+fn main() -> i64 { mk(File(7))() }

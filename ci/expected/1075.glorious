@@ -1,0 +1,5 @@
+trait Iterator { type Item; fn next(&mut Self) -> Option<Self::Item>; }
+struct Count { n: i64, end: i64 }
+impl Iterator for Count { type Item = i64; fn next(c: &mut Count) -> Option<i64> { if(c.n < c.end) { let v = c.n; c.n = v + 1; Some(v) } else { None } } }
+fn sum_all<I: Iterator<Item = i64>>(it: &mut I, acc: i64) -> i64 { match(next(it)) { Some(x) => tail sum_all(it, acc + x), None => acc } }
+fn main() -> i64 { let mut c = Count { n: 0, end: 5 }; sum_all(&mut c, 0) }

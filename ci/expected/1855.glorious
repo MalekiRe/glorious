@@ -1,0 +1,5 @@
+struct Loud(i64)
+impl Drop for Loud { fn drop(l: &mut Loud) { print(l.0) } }
+trait Make { type Out; fn make(Self) -> Out }
+impl Make for i64 { type Out = (Loud, Loud); fn make(n: i64) -> (Loud, Loud) { (Loud(n), Loud(n + 1)) } }
+fn main() -> i64 { let (a, b) = make(7); a.0 }

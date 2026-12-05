@@ -1,0 +1,1 @@
+error: 1:35: in `f`: `helper` is private to the first module: only what is `pub` can be named from outside

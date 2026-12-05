@@ -1,0 +1,16 @@
+use std::vec::{Vec};
+trait Texts { fn texts(Self) -> Vec<String> }
+impl Texts for () { fn texts(t: ()) -> Vec<String> { Vec::new() } }
+impl<H, ..R> Texts for (H, ..R) where H: Display, (..R): Texts {
+    fn texts(t: (H, ..R)) -> Vec<String> {
+        let (h, ..r) = t;
+        let rest = texts((..r));
+        let mut out = Vec::new();
+        out.push(format(&h));
+        let mut each = rest.into_iter();
+        let mut more = true;
+        while({ more }) { match(each.next()) { Some(x) => out.push(x), None => more = false } };
+        out
+    }
+}
+fn main() -> usize { let xs = texts((1, "b", 3)); say(&xs[1]); xs.len() }

@@ -1,0 +1,26 @@
+use std::vec::{Vec};
+mod m {
+use core::iter::{into_iter, next};
+pub struct World<S> { pub columns: S, pub generations: Vec<i64>, pub free: Vec<i64> }
+pub struct Commands<S> { pub queue: Vec<fn(&mut World<S>) -> ()>, pub next: i64, pub made: i64 }
+impl<S> Commands<S> {
+    pub fn queue(commands: &mut Self, f: fn(&mut World<S>) -> ()) { Vec::push(&mut commands.queue, f) }
+}
+pub struct WQ<'w, S> { world: &'w mut World<S>, put_back: fn(&mut World<S>) -> () }
+impl<'w, S> Drop for WQ<'w, S> { fn drop(q: &mut WQ<'w, S>) { (q.put_back)(q.world) } }
+pub fn apply<S>(commands: Commands<S>, world: &mut World<S>) {
+    let Commands { queue, next: _, made } = commands;
+    let mut k = 0;
+    while({ k < made }) { Vec::push(&mut world.generations, 0); k = k + 1 };
+    let mut each = into_iter(queue);
+    while({ match(next(&mut each)) { Some(f) => f(world); true, None => false } }) { () }
+}
+}
+use m::{World, Commands, apply};
+fn main() -> i64 {
+    let mut w = World { columns: 5, generations: Vec::new(), free: Vec::new() };
+    let mut c = Commands { queue: Vec::new(), next: 0, made: 2 };
+    c.queue(fn(w: &mut World<i64>) { w.columns = w.columns + 1 });
+    apply(c, &mut w);
+    w.columns + len_at(&w.generations) as i64
+}

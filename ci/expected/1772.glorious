@@ -1,0 +1,5 @@
+struct Counter { n: i64 }
+struct Game { score: Counter, lives: i64 }
+fn bump(c: &mut Counter) { c.n = c.n + 1; }
+fn value(c: &Counter) -> i64 { c.n }
+fn main() -> i64 { let mut g = Game { score: Counter { n: 5 }, lives: 3 }; g.score.bump(); g.score.value() * 10 + g.lives }

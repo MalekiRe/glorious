@@ -1,0 +1,3 @@
+enum List<T> { Nil, Cons(T, List<T>) }
+  fn length<T>(list: List<T>) -> i64 { match(list) { Nil => 0, Cons(_, rest) => 1 + length(rest) } }
+  fn main() -> (i64, i64) { (length(Cons(1, Cons(2, Nil))), length(Cons((), Nil))) }

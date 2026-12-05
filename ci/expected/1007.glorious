@@ -1,0 +1,4 @@
+struct P { x: i64, y: i64 }
+struct Holder<'a> { r: &'a mut i64 }
+fn hold<'a>(p: &'a mut P) -> Holder<'a> { Holder { r: &mut p.y } }
+fn main() -> i64 { let mut p = P { x: 3, y: 4 }; let h = hold(&mut p); let Holder { r } = h; *r = 50; p.x + p.y }

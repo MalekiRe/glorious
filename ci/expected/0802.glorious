@@ -1,0 +1,2 @@
+fn run<'x>(f: for<'a> fn(&'a i64) -> &'a i64, keep: &'x i64) -> &'x i64 { f(keep) }
+fn main() { let mut long = 1; let r = { let mut g = 9; run({ r => &g }, &long) }(); *r }

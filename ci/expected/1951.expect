@@ -1,0 +1,1 @@
+error: 5:5: in `main`: `put` is unsafe: it can be called only in `unsafe { .. }` or in an `unsafe fn`

@@ -1,0 +1,1 @@
+error: 1:58: in `main`: `x.0` is borrowed with `&mut` while `p` holds a `&mut` reference to it

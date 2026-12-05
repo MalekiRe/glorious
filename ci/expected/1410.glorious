@@ -1,0 +1,30 @@
+use std::vec::{Vec};
+use std::bytes::{base64_encode, base64_decode, Base64Alphabet, Padding, Base64Options, Base64ErrorKind};
+
+fn enc(text: &str, alphabet: Base64Alphabet, padding: Padding) -> String {
+    base64_encode(text.as_bytes(), Base64Options { alphabet: alphabet, padding: padding })
+}
+fn dec(text: &str, padding: Padding) -> String {
+    match(base64_decode(text, Base64Options { alphabet: Base64Alphabet::Standard, padding: padding })) {
+        Ok(bytes) => match(String::from_utf8(bytes)) { Ok(s) => s, Err(_) => String::from("(not text)") },
+        Err(e) => let offset = e.offset; String::from("error at ") + to_string(&offset).as_str() + match(e.kind) { Base64ErrorKind::InvalidDigit => " digit", Base64ErrorKind::InvalidPadding => " padding", Base64ErrorKind::NonCanonicalTail => " tail", Base64ErrorKind::IncorrectLength => " length" }
+    }
+}
+fn main() -> i64 {
+    say(enc("", Base64Alphabet::Standard, Padding::Required));
+    say(enc("f", Base64Alphabet::Standard, Padding::Required));
+    say(enc("fo", Base64Alphabet::Standard, Padding::Required));
+    say(enc("foo", Base64Alphabet::Standard, Padding::Required));
+    say(enc("foobar", Base64Alphabet::Standard, Padding::Forbidden));
+    say(enc("fo", Base64Alphabet::Standard, Padding::Forbidden));
+    let odd = Vec::from_array([251u8, 255u8]);
+    say(base64_encode(odd.as_slice(), Base64Options { alphabet: Base64Alphabet::UrlSafe, padding: Padding::Forbidden }));
+    say(dec("Zm9vYmFy", Padding::Required));
+    say(dec("Zm8=", Padding::Required));
+    say(dec("Zm8", Padding::Required));
+    say(dec("Zm8", Padding::Optional));
+    say(dec("Zm9=", Padding::Required));
+    say(dec("Zm 8", Padding::Optional));
+    say(dec("Z", Padding::Forbidden));
+    0
+}

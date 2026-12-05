@@ -1,0 +1,5 @@
+effect Out { out(i64) }
+trait Emit { fn emit(Self) -> i64 / {Out}; }
+impl Emit for i64 { fn emit(n: i64) -> i64 / {Out} { out(n); n } }
+fn twice<T: Emit>(a: T, b: T) -> i64 / {Out} { emit(a) + emit(b) }
+fn main() -> i64 { handle twice(1, 2) { out(v, k) => 10 * v + k(()) } }

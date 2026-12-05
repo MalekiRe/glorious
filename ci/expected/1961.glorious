@@ -1,0 +1,9 @@
+use std::iterator::{next};
+use std::vec::{Vec};
+struct D { n: i64 }
+impl Drop for D { fn drop(d: &mut D) { say(d.n) } }
+fn apply<S>(v: Vec<S>) -> i64 {
+    let mut each = Vec::into_iter(v);
+    match(next(&mut each)) { Some(_) => 1, None => 0 }
+}
+fn main() -> i64 { let mut a = Vec::new(); Vec::push(&mut a, D { n: 4 }); Vec::push(&mut a, D { n: 5 }); let mut b = Vec::new(); Vec::push(&mut b, 1); Vec::push(&mut b, 2); apply(a) + apply(b) }

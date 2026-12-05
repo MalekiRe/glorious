@@ -1,0 +1,7 @@
+struct W { c: i64 }
+struct G<'a> { w: &'a mut W }
+impl<'a> Drop for G<'a> { fn drop(g: &mut G<'_>) { bump(g.w) } }
+fn bump(w: &mut W) { w.c = w.c + 1 }
+fn mk<'a>(w: &'a mut W) -> G<'a> { G { w: w } }
+fn touch(g: &mut G) { bump(g.w) }
+fn main() -> i64 { let mut w = W { c: 1 }; let g = G { w: &mut w }; discard(g); w.c = 10; touch(&mut mk(&mut w)); w.c = w.c + 100; w.c }

@@ -1,0 +1,5 @@
+fn helper(n: i64) -> i64 { n * 2 }
+struct P(i64)
+impl P { fn dbl(p: P) -> i64 { helper(p.0) }
+ fn quad(p: P) -> i64 { P::dbl(P(P::dbl(p))) } }
+fn main() -> i64 { P::quad(P(4)) }

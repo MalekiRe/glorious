@@ -1,0 +1,1 @@
+error: 1:40: in `pair`: a value made for a dot call is let go where its statement ends, and what borrows it could be used after: name it with a `let` of its own: something that uses it is the block's result

@@ -1,0 +1,2 @@
+fn bump(r: &mut i64) -> i64 { *r = *r + 1; *r }
+fn main() -> i64 { let mut x = 1; let f = fn(n: i64, r: &mut i64) -> i64 { n * 100 + bump(r) }; f(x, &mut x) + x }

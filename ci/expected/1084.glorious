@@ -1,0 +1,3 @@
+use std::vec::{Vec};
+fn fill(a: &mut Vec<i64>) -> usize { a.push(9); a.len() }
+fn main() -> usize { fill(&mut Vec::from_array([1, 2])) }

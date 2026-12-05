@@ -1,0 +1,3 @@
+struct L { n: i64 }
+fn apply<e: EffectRow>(f: fn(&L) -> i64 / {| e}, x: &L) -> i64 / {| e} { f(x) }
+fn main() -> i64 { let l = L { n: 4 }; apply({ p => p.n }, &l) }

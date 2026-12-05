@@ -1,0 +1,6 @@
+struct N(i64)
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn peek(n: &N) -> i64 { n.0 }
+effect E { e() -> i64 }
+fn work() -> i64 / {E} { let n = N(70); e() + peek(&n) }
+fn main() -> i64 { handle work() { e(k) => let saved = k; 5 } }

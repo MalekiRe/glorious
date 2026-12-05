@@ -1,0 +1,2 @@
+use std::vec::{Vec};
+fn main() -> i64 { let mut v = Vec::new(); v.push(3); v.push(1); v.push(2); v.sort(); let a = v[0] * 100 + v[1] * 10 + v[2]; v.sort_by({ (a, b) => a > b }); a * 1000 + v[0] * 100 + v[1] * 10 + v[2] }

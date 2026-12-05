@@ -1,0 +1,4 @@
+use std::vec::{Vec};
+struct P { x: i64 }
+impl Clone for P { fn clone(p: &P) -> P { P { x: p.x + 1 } } }
+fn main() -> i64 { let a = Vec::from_array([1, 2, 3]); let b = clone(&a); let p = P { x: 3 }; let q = p.clone(); let mut v = Vec::new(); v.push(1); let w = v.clone(); v.push(2); len(b) as i64 + q.x * 10 + v.len() as i64 * 100 + w.len() as i64 * 1000 + match(clone(&Some(5))) { Some(n) => n, None => 0 } }

@@ -1,0 +1,2 @@
+fn get<T>(p: &T) -> T { *p }
+fn main() -> i64 { let mut x = (4, 5); get(&x.0) + get(&x.1) }

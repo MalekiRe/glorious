@@ -1,0 +1,3 @@
+effect State<S> { get() -> S, put(S) }
+  fn run<T, U, e: EffectRow>(init: T, body: fn() -> U / {State<T> | e}) -> U / {| e} where T: Use<[0, *]> { let mut s = init; handle body() { get() => s, put(v) => s = v } }
+  fn main() -> (i64, (i64, i64)) { (run(1, { put(get() + 1); get() }), run((1, 2), { put((get().1, get().0)); get() })) }

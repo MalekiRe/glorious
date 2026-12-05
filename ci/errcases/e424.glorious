@@ -1,0 +1,5 @@
+struct Noisy(i64);
+impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+fn eat(n: Noisy) -> i64 { 5 }
+fn pick(c: Bool) -> i64 { let n = Noisy(8); let f = { eat(n) }; if(c) { f() } else { 0 } }
+fn main() -> i64 { say(pick(true)); pick(false) }

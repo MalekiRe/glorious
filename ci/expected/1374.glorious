@@ -1,0 +1,4 @@
+use std::vec::{Vec};
+fn count_even<T>(xs: &Vec<T>, i: usize) -> i64 where T: Use<[0, *]> { if(i >= xs.len()) { 0 } else { 1 + count_odd(xs, i + 1) } }
+fn count_odd<T>(xs: &Vec<T>, i: usize) -> i64 where T: Use<[0, *]> { if(i >= xs.len()) { 0 } else { count_even(xs, i + 1) } }
+fn main() -> i64 { count_even(&Vec::from_array(["a", "b", "c", "d", "e"]), 0) * 10 + count_even(&Vec::from_array([1, 2]), 0) }

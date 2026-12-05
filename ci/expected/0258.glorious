@@ -1,0 +1,2 @@
+fn id(p: &mut i64) -> &mut i64 { p }
+  fn main() -> i64 { let mut x = 1; let q = id(&mut x); *q = 5; x }

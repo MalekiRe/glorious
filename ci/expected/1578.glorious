@@ -1,0 +1,6 @@
+struct Inner(i64)
+impl Drop for Inner { fn drop(i: &mut Inner) { say(1) } }
+struct Holder { item: Inner }
+impl Drop for Holder { fn drop(h: &mut Holder) { say(0) } }
+fn done(i: Inner) -> i64 { 9 }
+fn main() -> i64 { let h = Holder { item: Inner(5) }; let v = h.item; done(v) }

@@ -1,0 +1,2 @@
+fn twice<T, e: EffectRow>(f: fn(&mut i64) -> T / {| e}, r: &mut i64) -> T / {| e} { f(r); f(r) }
+fn main() -> i64 { let mut n = 1; twice({ p => *p = *p * 3 }, &mut n); n }

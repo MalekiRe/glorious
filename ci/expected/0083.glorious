@@ -1,0 +1,1 @@
+fn main() -> i64 { @out { let a = if(true) { @out(1) } else { 5 }; let b = if(true) { @out(2) } else { (1, 2) }; 0 } }

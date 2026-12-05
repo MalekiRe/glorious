@@ -1,0 +1,3 @@
+#![no_implicit_prelude]
+use prelude::{if as when, else, <, +};
+fn main() -> i64 { when(1 < 2) { 5 + 1 } else { 0 } }

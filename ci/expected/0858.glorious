@@ -1,0 +1,3 @@
+mod p { pub effect Io { read() -> i64, write(i64) } }
+use p::Io::{read, write as emit};
+fn main() -> i64 { handle { emit(read() + 1); 0 }() { read(k) => k(41), emit(v, k) => v } }

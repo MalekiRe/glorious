@@ -1,0 +1,8 @@
+trait Show { fn show(&Self) -> i64 }
+trait A { fn a(&Self) -> i64 }
+trait B { fn b(&Self) -> i64 }
+impl A for i64 { fn a(x: &i64) -> i64 { 1 } }
+impl B for i64 { fn b(x: &i64) -> i64 { 2 } }
+impl<T: A> Show for T { fn show(x: &T) -> i64 { a(x) } }
+impl<T: B> Show for T { fn show(x: &T) -> i64 { b(x) } }
+fn main() -> i64 { show(&1) }

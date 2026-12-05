@@ -1,0 +1,5 @@
+struct T { name: &'static str }
+impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+struct P { a: T, b: T }
+fn eat(t: T) -> i64 { 1 }
+fn main() -> i64 { let p = P { a: T { name: "a" }, b: T { name: "b" } }; let n = eat(p.b) + eat(p.a); say("mid"); n }

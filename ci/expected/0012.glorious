@@ -1,0 +1,12 @@
+trait Runs<O> { fn run(&Self) -> O }
+struct A
+impl Runs<(i64, Vec<i64>)> for A { fn run(a: &A) -> (i64, Vec<i64>) { (41, Vec::from_array([1, 2])) } }
+fn go<F, O>(f: &F) -> Result<O, i64> where F: Runs<O> { Ok(<F as Runs<O>>::run(f)) }
+fn main() -> i64 {
+    let a = A;
+    match(go(&a)) {
+        Ok((count, ids)) => say(count.to_string() + " " + ids.len().to_string().as_str()),
+        Err(_) => ()
+    };
+    0
+}

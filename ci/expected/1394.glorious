@@ -1,0 +1,5 @@
+enum Token { Plus, Minus, Num(i64) }
+enum Op { Plus, Minus }
+fn op_of(t: Token) -> Option<Op> { match(t) { Token::Plus => Some(Op::Plus), Token::Minus => Some(Op::Minus), Num(_) => None } }
+fn apply(o: Op, a: i64, b: i64) -> i64 { match(o) { Op::Plus => a + b, Op::Minus => a - b } }
+fn main() -> i64 { match(op_of(Token::Minus)) { Some(o) => apply(o, 9, 4), None => 0 } }

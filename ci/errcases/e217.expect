@@ -1,0 +1,1 @@
+error: 6:20: in `main`: `f` is not used on every path, but a `files::File` has to be used

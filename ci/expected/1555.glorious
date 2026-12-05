@@ -1,0 +1,3 @@
+fn spin(n: i64) -> i64 { spin(n + 1) }
+const L: i64 = spin(0);
+fn main() -> i64 { L }

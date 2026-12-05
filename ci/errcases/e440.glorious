@@ -1,0 +1,5 @@
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn maybe<F0>(c: Bool, f: F0) -> i64 where F0: Fn<(), Output = i64>, F0: Use<[0, 1]> { if(c) { f() } else { 0 } }
+fn main() -> i64 { let mut t = Ticket(1); maybe(1 < 2, { redeem(t) }) }

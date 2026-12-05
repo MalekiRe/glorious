@@ -1,0 +1,2 @@
+fn f(a: i8, b: u8) -> i8 { a + b }
+fn main() -> i64 { 0 }

@@ -1,0 +1,2 @@
+fn mk() -> fn() -> i64 { let mut n = 0; { n = n + 1; n } }
+  fn main() -> i64 { mk()() }

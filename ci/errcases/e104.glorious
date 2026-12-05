@@ -1,0 +1,2 @@
+fn f<T>(p: &mut T, v: T) { *p = v }
+  fn main() -> i64 { let mut x = 1; f(&mut x, x); x }

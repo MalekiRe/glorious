@@ -1,0 +1,2 @@
+let Just: fn(_) -> Result<_, ()> = Ok;
+fn main() -> i64 { let a = Just(3); match(a) { Just(n) => n, None => 0 } }

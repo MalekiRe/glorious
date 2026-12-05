@@ -1,0 +1,2 @@
+extern "C" { fn memset(p: *mut u8, c: i32, n: usize) -> *mut u8; fn malloc(n: usize) -> *mut u8; fn free(p: *mut u8); }
+fn main() -> i64 { unsafe { let p = malloc(4usize); let q = memset(p, 7i32, 4usize); say(ptr_read<i64>(ptr_mut_address(q) + 3usize, 8)); free(p); 0 } }

@@ -1,0 +1,5 @@
+use std::vec::{Vec};
+trait Iterator { type Item; fn next(&mut Self) -> Option<Self::Item>; }
+struct It<T> { items: Vec<T> }
+impl<T> Iterator for It<T> { type Item = T; fn next(it: &mut It<T>) -> Option<T> { it.items.remove(0) } }
+fn main() -> usize { let mut it = It { items: Vec::from_array([5, 6]) }; let mut st = It { items: Vec::from_array(["a"]) }; let x = match(next(&mut it)) { Some(x) => x, None => 0 }; let y = match(next(&mut st)) { Some(s) => s.len(), None => 0 }; x + y }

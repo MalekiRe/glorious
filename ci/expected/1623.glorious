@@ -1,0 +1,7 @@
+trait Area { fn area(&Self) -> i64 }
+struct Sq(i64)
+struct Rc(i64, i64)
+impl Area for Sq { fn area(s: &Sq) -> i64 { s.0 * s.0 } }
+impl Area for Rc { fn area(r: &Rc) -> i64 { r.0 * r.1 } }
+fn total<A: Area, B: Area>(a: &A, b: &B) -> i64 { area(a) + area(b) }
+fn main() -> i64 { total(&Sq(3), &Rc(2, 5)) * 100 + total(&Rc(1, 1), &Sq(1)) }

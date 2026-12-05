@@ -1,0 +1,1 @@
+error: 3:54: in `main`: `Count` is implemented for `Result<i64, ()>`, not for `Result<i64, i64>`

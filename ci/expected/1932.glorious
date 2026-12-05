@@ -1,0 +1,8 @@
+use std::vec::{Vec};
+struct Col<T> { dense: Vec<T>, owners: Vec<i64> }
+fn find<T>(c: &Col<T>, e: i64) -> i64 { 0 }
+trait Item { type Store; type Got<'a>; fn at<'a>(&'a mut Store, i64) -> Option<Got<'a>> }
+struct W<T>(T)
+impl<T> Item for W<T> { type Store = Col<T>; type Got<'a> = &'a mut T;
+    fn at<'a>(store: &'a mut Col<T>, e: i64) -> Option<&'a mut T> { let i = find(&*store, e); if(i >= 0) { Some(&mut store.dense[i as usize]) } else { None } } }
+fn main() -> i64 { let mut a = Col { dense: Vec::from_array([1, 2]), owners: Vec::from_array([0, 1]) }; match(<W<i64> as Item>::at(&mut a, 1)) { Some(x) => *x = 7, None => () }; a.dense[0] }

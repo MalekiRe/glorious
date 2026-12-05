@@ -1,0 +1,16 @@
+use std::ffi::{Layout, Allocation, allocate, write_bytes, read_bytes};
+fn sum_at(at: usize) -> i64 {
+    unsafe { write_bytes(at, &[1u8, 2u8, 3u8]) };
+    let back = unsafe { read_bytes(at, 3) };
+    int(*element_at(&back, 0)) + int(*element_at(&back, 1)) + int(*element_at(&back, 2))
+}
+fn work(memory: Allocation) -> i64 {
+    defer { Allocation::release(memory); }
+    sum_at(Allocation::as_ptr(&memory))
+}
+fn main() -> i64 {
+    match(Layout::from_size_align(16, 8)) {
+        Ok(layout) => match(allocate(layout)) { Ok(memory) => work(memory), Err(_) => 0 - 1 },
+        Err(_) => 0 - 2
+    }
+}

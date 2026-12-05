@@ -1,0 +1,4 @@
+mod m {
+  pub fn f(n: i64) -> i64 { if(n > 0) { return(1, @f) } else { () }; 0 }
+}
+fn main() -> i64 { m::f(3) }

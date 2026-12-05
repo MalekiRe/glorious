@@ -1,0 +1,4 @@
+trait Valid { const VALID: Bool; }
+struct A
+impl Valid for A { const VALID: Bool = false; }
+fn main() -> i64 { const { assert_message(<A as Valid>::VALID, "A is not valid") }; 0 }

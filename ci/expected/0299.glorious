@@ -1,0 +1,5 @@
+trait Show { fn show(Self) -> i64 }
+impl Show for i64 { fn show(x: i64) -> i64 { x } }
+fn even<T>(n: i64, x: T) -> i64 where T: Show { if(n == 0) { show(x) } else { odd(n - 1, x) } }
+fn odd<T>(n: i64, x: T) -> i64 where T: Show { if(n == 0) { 0 - show(x) } else { even(n - 1, x) } }
+fn main() -> i64 { even(3, 5) + even(2, 7) }

@@ -1,0 +1,1 @@
+error: in `lose`: `T: Use<[1, ..]>` says a `T` has to be used, but `x` is not used on every path

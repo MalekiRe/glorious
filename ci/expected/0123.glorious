@@ -1,0 +1,1 @@
+fn first(p) { p.0 }  fn main() { first((1, 2)) }

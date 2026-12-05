@@ -1,0 +1,3 @@
+struct T { name: &'static str }
+impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+fn main() -> i64 { let o = Some(T { name: "o" }); match(o) { Some(t) => say(String::from("got ") + t.name); 1, None => 0 } }

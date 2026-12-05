@@ -1,0 +1,4 @@
+struct Pack<..T>(T);
+fn sum(p: Pack<i64, i64, i64>) -> i64 { let Pack((a, b, c)) = p; a + b + c }
+fn one(p: &Pack<i64>) -> i64 { (p.0).0 }
+fn main() -> i64 { let q: Pack<i64> = Pack((5,)); sum(Pack((1, 2, 3))) * 10 + one(&q) }

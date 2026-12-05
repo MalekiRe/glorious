@@ -1,0 +1,1 @@
+error: 3:105: in `Lend::next@Cell`: `x` could be used after its block has ended: something that uses it is the block's result

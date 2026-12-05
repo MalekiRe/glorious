@@ -1,0 +1,1 @@
+error: 1:99: in `apply`: `x` is assigned while `r` holds a reference to it

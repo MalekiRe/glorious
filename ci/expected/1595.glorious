@@ -1,0 +1,2 @@
+use std::vec::{Vec};
+fn main() -> i64 { let xs = fold(Vec::from_array([1, 2]), Vec::new(), { (acc, x) => let mut acc = acc; acc.push(Some(x)); acc }); match(xs[1]) { Some(n) => n, None => 0 } }

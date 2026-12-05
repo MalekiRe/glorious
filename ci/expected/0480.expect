@@ -1,0 +1,1 @@
+error: 1:56: in `clash`: `pair` is used while `a`, which borrows from it, is still in use

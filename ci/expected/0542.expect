@@ -1,0 +1,1 @@
+error: 1:13: `300` does not fit in `u8`, found `300u8`

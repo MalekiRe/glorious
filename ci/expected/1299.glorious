@@ -1,0 +1,3 @@
+use std::stream::{Read, read, MemoryCursor};
+fn quiet<R: Read>(r: &mut R) -> usize / {} { match(read(r, 1)) { Ok(got) => len(got), Err(_) => 0 } }
+fn main() -> usize { let mut c = MemoryCursor::new([1u8, 2u8]); quiet(&mut c) }

@@ -1,0 +1,2 @@
+effect Out<T> where T: Display { put(T) }
+fn main() -> usize { handle { put(5); 0 }() { put(v, k) => format(&v).len() } }

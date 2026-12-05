@@ -1,0 +1,4 @@
+struct V { x: i64, y: i64 }
+impl V { fn scale(v: &mut Self, k: i64) { v.x = v.x * k; v.y = v.y * k; } fn sum(v: &Self) -> i64 { v.x + v.y } }
+struct W { v: V, tag: i64 }
+fn main() -> i64 { let mut w = W { v: V { x: 1, y: 2 }, tag: 9 }; V::scale(&mut w.v, 3); let s = V::sum(&w.v); V::scale(&mut w.v, 2); s + V::sum(&w.v) * 100 + w.tag * 10000 }

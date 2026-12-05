@@ -1,0 +1,2 @@
+fn swap(p: &mut (i64, i64)) { match(p) { &mut (a, b) => let t = *a; *a = *b; *b = t } }
+fn main() -> (i64, i64) { let mut p = (1, 2); swap(&mut p); p }

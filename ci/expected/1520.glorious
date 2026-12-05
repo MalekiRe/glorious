@@ -1,0 +1,6 @@
+trait Count { fn count(&Self) -> i64 }
+impl<..P, F: Fn<(..P), Output = ()>> Count for F { fn count(f: &F) -> i64 { 7 } }
+impl<X, Y> Count for (X, Y) where X: Count, Y: Count { fn count(p: &(X, Y)) -> i64 { count(&p.0) + count(&p.1) } }
+fn a(x: i64) { () }
+fn b(x: i64, y: Bool) { () }
+fn main() -> i64 { count(&(a, b)) }

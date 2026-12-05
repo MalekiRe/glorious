@@ -1,0 +1,2 @@
+effect Ask { ask() -> i64 }
+  fn main() -> i64 { let mut n = 0; handle ask() + 1 { ask(k) => while({ n < 2 }) { n = n + 1; k(n); }; 0 } }

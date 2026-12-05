@@ -1,0 +1,1 @@
+fn main() -> i64 { let x = 3; let name = "ann"; println!("{} is {} years", name, x); println!("{name}: {x:?} {{ok}}"); let s = format!("<{}>", x + 1); println!("{}", s); 0 }

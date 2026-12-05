@@ -1,0 +1,6 @@
+struct File(i64)
+impl Use<[1, 1]> for File {}
+fn open() -> File { File(1) }
+fn close(f: File) -> i64 { match(f) { File(n) => n } }
+fn ap(f: fn(File, i64) -> i64) -> i64 { f(open(), 2) }
+fn main() -> i64 { ap({ (f, n) => close(f) + n }) }

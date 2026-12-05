@@ -1,0 +1,17 @@
+use std::index::{Arena};
+use std::value::{Rejected};
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+struct Kind;
+fn redeem_all(ts: std::vec::Vec<Ticket>, sum: i64) -> i64 { let mut v = ts; match(std::vec::Vec::pop(&mut v)) { Some(t) => redeem_all(v, sum + redeem(t)), None => match(std::vec::Vec::finish_empty(v)) { Ok(_) => sum, Err(rest) => redeem_all(rest, sum) } } }
+fn add(a: &mut Arena<Kind, Ticket>, n: i64) -> i64 { match(Arena::insert(a, Ticket(n))) { Ok(_) => 0, Err(Rejected { value, error: _ }) => redeem(value) } }
+fn main() -> i64 {
+    let mut a: Arena<Kind, Ticket> = Arena::new();
+    add(&mut a, 1);
+    let m = Arena::mark(&a);
+    add(&mut a, 20);
+    add(&mut a, 300);
+    let back = match(Arena::rollback_take(&mut a, m)) { Ok(ts) => redeem_all(ts, 0), Err(_) => 0 };
+    back + redeem_all(Arena::into_vec(a), 0) * 1000
+}

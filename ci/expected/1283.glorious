@@ -1,0 +1,3 @@
+struct Wrap<T>(T)
+impl<T> From<T> for Wrap<T> { fn from(x: T) -> Wrap<T> { Wrap(x) } }
+fn main() -> i64 { let w: Wrap<i64> = from(5); let s: Wrap<&str> = from("ab"); match(w) { Wrap(n) => n } + match(s) { Wrap(t) => t.len() as i64 } }

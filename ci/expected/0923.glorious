@@ -1,0 +1,4 @@
+struct D(i64)
+impl Drop for D { fn drop(d: &mut D) { host_write(d.0) } }
+fn second(p: (D, i64)) -> i64 { match(p) { (d, n) => n } }
+fn main() -> i64 { second((D(4), 9)) }

@@ -1,0 +1,5 @@
+struct File(i64)
+impl Use<[1, 1]> for File {}
+fn open() -> File { File(1) }
+fn close(f: File) -> i64 { match(f) { File(n) => n } }
+fn main() -> i64 { let f = open(); let c: Option<i64> = Some(2); match(c) { Some(n) => close(f), None => close(f) } }

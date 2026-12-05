@@ -1,0 +1,1 @@
+fn main() -> i64 { let p: (Option<i64>, Option<i64>) = (None, None); match(p) { (None, None) => 1, (Some(a), _) => a, (_, Some(b)) => b } }

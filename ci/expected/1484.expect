@@ -1,0 +1,1 @@
+error: 1:28: a callable is written `{ x => body }`, or `fn(x) { body }`; `|x| body` is not read, found `|`

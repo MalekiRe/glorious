@@ -1,0 +1,2 @@
+use std::vec::{Vec};
+fn main() -> usize { let mut v = Vec::new(); v.push(3); v.push(4); v.len() * 10 + v[1] }

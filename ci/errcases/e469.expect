@@ -1,0 +1,1 @@
+error: 21:13: in `main`: `value` is not used on every path, but a `std::budget::MemoryCharge` has to be used

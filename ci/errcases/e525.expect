@@ -1,0 +1,1 @@
+error: a `const { .. }` block could not be worked out at compile time: it went wrong, having written: this access is not valid

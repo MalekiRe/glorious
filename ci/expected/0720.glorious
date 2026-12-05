@@ -1,0 +1,4 @@
+struct File(i64)
+impl Drop for File { fn drop(f: &mut File) { let File(n) = *f; print(n) } }
+struct Pair(File, File)
+fn main() -> i64 { let p = Pair(File(1), File(2)); let q = (File(3), 4, Some(File(5))); 0 }

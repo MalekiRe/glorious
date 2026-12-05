@@ -1,0 +1,1 @@
+fn main() -> i64 { say(42); say(-7); say(String::from("hi") + " there"); say('x'); say(100u8 + 27u8); say_debug(("a\"b", 1)); say("done"); 0 }

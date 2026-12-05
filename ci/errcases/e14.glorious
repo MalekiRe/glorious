@@ -1,0 +1,1 @@
+effect Choice { [2, 2] choose() }  fn main() -> i64 { 0 }

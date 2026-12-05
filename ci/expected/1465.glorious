@@ -1,0 +1,2 @@
+fn f(e: Either<i64, i64>) -> i64 { match(e) { Left(a) => a, Right(b) => b * 2 } }
+fn main() -> i64 { let r = Range { start: 2, end: 5 }; f(Left(3)) + f(Right(4)) + identity(r.end - r.start) }

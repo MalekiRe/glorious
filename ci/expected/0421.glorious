@@ -1,0 +1,6 @@
+struct File(i64)
+impl Use<[1, 1]> for File {}
+fn close(File(fd): File) { host_write(fd) }
+fn drain(o: Option<File>) { match(o) { Ok(f) => close(f), Err(_) => () } }
+fn put(p: &mut Option<File>, f: File) { drain(replace(p, Some(f))) }
+fn main() -> i64 { let mut slot = None; defer drain(replace(&mut slot, None)); put(&mut slot, File(5)); put(&mut slot, File(6)); 0 }

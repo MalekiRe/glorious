@@ -1,0 +1,2 @@
+use std::hash::{HashMap};
+fn main() -> i64 { let mut m = HashMap::new(); HashMap::insert(&mut m, 1.5, 1); 0 }

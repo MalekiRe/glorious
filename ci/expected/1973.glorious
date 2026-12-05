@@ -1,0 +1,2 @@
+extern "C" { fn abs(n: c_int) -> c_int; }
+fn main() -> i64 { unsafe { say(abs(0i32 - 7i32)); 0 } }

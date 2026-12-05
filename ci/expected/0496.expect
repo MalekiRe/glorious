@@ -1,0 +1,1 @@
+error: 2:13: in `main`: `Point` has no field `z`

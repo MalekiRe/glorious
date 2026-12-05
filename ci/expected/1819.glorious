@@ -1,0 +1,2 @@
+use std::vec::{Vec};
+fn main() -> usize { let xs = [0; 4]; let mut ys = Vec::from_array([1, 2]); ys.push(3); len(xs) + ys.len() }

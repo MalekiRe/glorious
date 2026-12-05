@@ -1,0 +1,5 @@
+struct Noisy(i64);
+impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+fn eat(n: Noisy) -> i64 { 5 }
+fn peek(n: &Noisy) -> i64 { n.0 }
+fn main() -> i64 { let mut n = Noisy(3); match(Some(2)) { Some(v) => v, None => eat(n) } }

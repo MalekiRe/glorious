@@ -1,0 +1,2 @@
+fn sum(xs: [i64; 3]) -> i64 { xs[0] }
+fn main() -> i64 { let ys: [i64; 2] = [1, 2]; sum(ys) }

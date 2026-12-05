@@ -1,0 +1,2 @@
+use std::hash::{HashMap};
+fn main() -> usize { let mut m: HashMap<i64, Vec<i64>> = HashMap::new(); m.insert(1, Vec::new()); m.get_mut(&1).unwrap().push(2); m.get(&1).unwrap().len() }

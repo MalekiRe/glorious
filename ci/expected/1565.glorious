@@ -1,0 +1,2 @@
+fn bump(r: &mut i64) -> i64 { *r = *r + 1; *r }
+fn main() -> i64 { let mut n = 0; let x = bump(&mut n) + n * 10 + bump(&mut n) * 100; x + n * 1000 }

@@ -1,0 +1,8 @@
+use core::option::{as_ref, as_mut, take};
+fn main() -> i64 {
+    let mut a = Some(4);
+    match(as_mut(&mut a)) { Some(r) => *r = *r * 2;, None => () };
+    let seen = match(as_ref(&a)) { Some(r) => *r, None => 0 };
+    let had = take(&mut a);
+    say_debug(had); say_debug(a);
+    seen }

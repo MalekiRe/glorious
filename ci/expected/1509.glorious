@@ -1,0 +1,1 @@
+fn main() -> usize { let parts = "a,b,c".split(","); len(parts) }

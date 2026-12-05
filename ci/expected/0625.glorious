@@ -1,0 +1,3 @@
+effect Reader<'a> { ask() -> &'a i64 }
+fn both() -> i64 / {Reader} { let r = ask(); let s = ask(); *r + *s }
+fn main() -> i64 { let mut x = 20; handle both() { ask(k) => k(&x) } }

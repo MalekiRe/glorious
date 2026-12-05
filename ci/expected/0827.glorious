@@ -1,0 +1,4 @@
+struct P(i64)
+impl P { fn get(p: P) -> i64 { p.0 }
+ fn get(p: P, q: i64) -> i64 { q } }
+fn main() -> i64 { P::get(P(4)) }

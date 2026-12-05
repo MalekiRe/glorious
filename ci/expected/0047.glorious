@@ -1,0 +1,1 @@
+fn main() -> (Bool, Bool, Bool) { (3 >= 3, 3 <= 2, 4 > 1) }

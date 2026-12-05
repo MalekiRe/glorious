@@ -1,12 +1,15 @@
 #!/bin/sh
 # Programs and what running each should give: every `NAME.glorious` in DIR
-# with a `NAME.expect` beside it is run (`glorious run`, from DIR, nothing
-# on its input, `TIMEOUT` seconds, default 60) and what it writes compared
+# with a `NAME.expect` beside it is run (`glorious run`, from DIR, given the
+# numbers in `NAME.in` if there is one, nothing on its standard input,
+# `TIMEOUT` seconds, default 60) and what it writes compared
 # with the expected text. Both are read the same way first: lines starting
 # `Wall` dropped, the program's path before a message (`NAME.glorious: `)
 # and an `error: ` at the start of a line taken away, `the program went
 # wrong...` read as `went wrong`, and spaces at the ends of lines ignored.
-# Says how many differ, and how; exits 1 if any do.
+# Says how many differ, and how; exits 1 if any do, but for those
+# `ci/known.txt` lists (check `expect`, the program by its path from the
+# repository's root), which are said with the reason it gives.
 #
 #   sh ci/expect.sh DIR
 #
@@ -41,14 +44,21 @@ if [ "${1:-}" = "--one" ]; then
     f=$2
     dir=$(dirname "$f")
     name=$(basename "$f")
-    got=$(cd "$dir" && timeout "${TIMEOUT:-60}" "$G" run "$name" < /dev/null 2>&1 | normalize "$f" "$name")
+    input=
+    if [ -e "${f%.glorious}.in" ]; then input=$(cat "${f%.glorious}.in"); fi
+    # shellcheck disable=SC2086
+    got=$(cd "$dir" && timeout "${TIMEOUT:-60}" "$G" run "$name" $input < /dev/null 2>&1 | normalize "$f" "$name")
     want=$(normalize "$f" "$name" < "${f%.glorious}.expect")
+    rel=${f#"$root"/}
     if [ "$got" != "$want" ]; then
+        if reason=$(sh "$root/ci/known.sh" expect "$rel"); then echo "KNOWN $name: $reason"; exit 0; fi
         echo "DIFF $name"
         t=$(mktemp)
         printf '%s\n' "$want" > "$t"
         printf '%s\n' "$got" | diff "$t" - | head -10 | sed 's/^/    /'
         rm -f "$t"
+    elif sh "$root/ci/known.sh" expect "$rel" > /dev/null; then
+        echo "PASSES $name, which ci/known.txt says differs: take it out of the list"
     fi
     exit 0
 fi
@@ -67,6 +77,7 @@ total=$(wc -l < "$list")
 if [ "$total" -eq 0 ]; then echo "$dir: no NAME.glorious with a NAME.expect"; exit 1; fi
 results=$(xargs -P "${JOBS:-$(nproc)}" -n 1 sh "$0" --one < "$list")
 differ=$(printf '%s\n' "$results" | grep -c '^DIFF' || true)
-echo "$total cases, $differ differ"
+known=$(printf '%s\n' "$results" | grep -c '^KNOWN' || true)
+echo "$total cases, $differ differ, $known known to differ (ci/known.txt)"
 [ -z "$results" ] || printf '%s\n' "$results"
 [ "$differ" -eq 0 ]

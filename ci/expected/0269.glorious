@@ -1,0 +1,1 @@
+fn main() -> i64 { let mut x = 1; let r = @out { let p = &mut x; *p = 5; if(*p == 5) { @out(7) }; 0 }; r + x }

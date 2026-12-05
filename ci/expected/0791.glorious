@@ -1,0 +1,2 @@
+fn bad1<'e, E, A, B>(a: A, b: B) -> i64 where E: Environment<'e>, A: RunsIn<&mut E, (), Output = i64>, B: RunsIn<E, (), Output = i64> { let x = b(); x + a() }
+fn main() { let mut n = 1; bad1({ n = n + 1; n }, { n * 10 }) }

@@ -1,0 +1,1 @@
+error: 2:20: in `main`: the mutable variable `saved` lets go of what it holds when its block ends (a `defer` straight after it can take that out with `replace`), but a resumption of an operation declared `[1, 1]` has to be used

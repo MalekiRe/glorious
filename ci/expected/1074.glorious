@@ -1,0 +1,8 @@
+use std::vec::{Vec};
+struct Slice<'a, T> { items: &'a Vec<T>, from: i64, to: i64 }
+impl<'a, T> Slice<'a, T> {
+    fn of(items: &'a Vec<T>) -> Self { Self { items: items, from: 0, to: len_at(items) as i64 } }
+    fn len(s: &Self) -> i64 { s.to - s.from }
+    fn get(s: &Self, i: i64) -> Option<&'a T> { if(i < 0) { None } else { if(s.from + i < s.to) { element(s.items, (s.from + i) as usize) } else { None } } }
+}
+fn main() -> i64 { let a = Vec::from_array([10, 20, 30]); let s = Slice::of(&a); Slice::len(&s) + match(Slice::get(&s, 1)) { Some(r) => *r, None => 0 } }

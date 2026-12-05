@@ -1,0 +1,5 @@
+struct T { name: &'static str }
+impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+struct W { t: T, n: i64 }
+fn unwrap(w: W) -> T { match(w) { W { t, n } => t } }
+fn main() -> i64 { let t = unwrap(W { t: T { name: "w" }, n: 1 }); say("have"); 0 }

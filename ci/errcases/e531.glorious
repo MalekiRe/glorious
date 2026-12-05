@@ -1,0 +1,5 @@
+mod a { pub struct Id(u32); pub fn mk() -> Id { Id(3u32) } }
+struct S { source: a::Id, start: i64 }
+struct L { span: S, primary: Bool }
+fn f(xs: &[L], i: usize) -> (i64, i64) { match(element(xs, i)) { None => (9, 0), Some(l) => if(l.primary) { (int(l.span.source.0), l.span.start) } else { f(xs, i + 1) } } }
+fn main() -> i64 { let xs = [L { span: S { source: a::mk(), start: 2 }, primary: true }]; f(&xs, 0).1 }

@@ -1,0 +1,4 @@
+struct N(i64)
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn eat(n: N) -> i64 { 0 }
+fn main() -> i64 { let a = N(42); let t = ({ eat(a) }, 5); t.1 }

@@ -1,0 +1,1 @@
+error: 1:51: in `main`: `x` is assigned while `p` holds a `&mut` reference to it

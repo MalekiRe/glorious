@@ -1,0 +1,1 @@
+error: in `pick`: it gives back a reference and is given more than one: say which the result lasts as long as, `fn f<'a>(x: &'a T, y: &U) -> &'a T`

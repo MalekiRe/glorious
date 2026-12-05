@@ -1,0 +1,1 @@
+error: 1:29: in `main`: a tuple pattern: expected `()`, found `fn(()) -> {integer}`

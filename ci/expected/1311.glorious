@@ -1,0 +1,6 @@
+use std::vec::{Vec};
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn both<T>(x: &mut Vec<T>, a: T, b: T) where T: Use<[0, 1]> { x.push(a); x.push(b) }
+fn main() -> usize { let mut xs = Vec::from_array([1]); both(&mut xs, 2, 3); xs.len() }

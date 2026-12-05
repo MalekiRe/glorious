@@ -1,0 +1,1 @@
+error: 4:20: in `main`: a field is read of a `Loud` that is in no variable, and a `Loud` has a `drop` to run, which nothing then would: give the value a name first, `let value = ..; value.field`

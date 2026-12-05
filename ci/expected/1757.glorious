@@ -1,0 +1,4 @@
+trait Show2 { fn show2(Self) -> i64 }
+impl Show2 for i64 { fn show2(x: i64) -> i64 { x } }
+impl Show2 for i64 { fn show2(x: i64) -> i64 { x + 1 } }
+fn main() -> i64 { show2(1) }

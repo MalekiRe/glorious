@@ -1,0 +1,2 @@
+fn last(xs: &[i64]) -> i64 { match(xs) { [.., x] => *x, _ => -1 } }
+fn main() -> i64 { last(&[1, 2, 3]) * 10 + last(&[]) }

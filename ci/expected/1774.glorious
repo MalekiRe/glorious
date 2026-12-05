@@ -1,0 +1,4 @@
+struct Counter { n: i64 }
+fn bump(c: &mut Counter) { c.n = c.n + 1; }
+fn twice(c: &mut Counter) { c.bump(); c.bump() }
+fn main() -> i64 { let mut c = Counter { n: 0 }; c.twice(); c.n }

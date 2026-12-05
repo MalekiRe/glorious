@@ -1,0 +1,3 @@
+struct Box(i64)
+fn first(xs: &[Box]) -> i64 { match(xs) { [Box(n), ..] => *n, [] => 0 } }
+fn main() -> i64 { first(&[Box(4), Box(5)]) }

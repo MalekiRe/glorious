@@ -1,0 +1,2 @@
+effect Files { size<'a>(&'a i64) -> i64 }
+fn main() -> i64 { let mut x = 41; handle size(&x) { size(r) => *r + 1 } }

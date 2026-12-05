@@ -1,0 +1,2 @@
+let Just: fn(_) -> Option<_> = Ok;
+fn main() -> i64 { say_debug(Just(3)); say_debug(Just("s")); match(Just(4)) { Just(x) => x, None => 0 } }

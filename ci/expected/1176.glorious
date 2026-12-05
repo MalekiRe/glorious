@@ -1,0 +1,4 @@
+effect Out { out(i64) }
+trait Emit { fn emit(Self) / {Out}; }
+impl Emit for i64 { fn emit(n: i64) / {Out} { out(n) } }
+fn main() -> i64 / {Out} { emit(3); 0 }

@@ -1,0 +1,3 @@
+trait A: B { fn a(Self) -> i64 }
+trait B: A { fn b(Self) -> i64 }
+fn main() { 0 }

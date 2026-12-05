@@ -1,0 +1,2 @@
+extern "C" { fn sqrtf(x: f32) -> f32; }
+fn main() -> i64 { unsafe { say(sqrtf(9.0f32)); 0 } }

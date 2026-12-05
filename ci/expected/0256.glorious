@@ -1,0 +1,3 @@
+fn incr(p: &mut i64) { *p = *p + 1 }
+  fn twice(p: &mut i64) { incr(p); incr(p) }
+  fn main() -> i64 { let mut x = 1; twice(&mut x); x }

@@ -1,0 +1,14 @@
+effect Update { update() }
+effect Log { log(i64) }
+fn physics(app: fn() -> i64 / {Update, Log}) -> i64 / {Update, Log} {
+    handle app() { update(k) => log(1); log(2); update(); k(()) }
+}
+fn audio(app: fn() -> i64 / {Update, Log}) -> i64 / {Update, Log} {
+    handle app() { update(k) => log(3); update(); k(()) }
+}
+fn base(app: fn() -> i64 / {Update, Log}) -> i64 / {Log} {
+    handle app() { update(k) => k(()) }
+}
+fn main() -> i64 {
+    handle base({ physics({ audio({ update(); update(); 7 }) }) }) { log(n, k) => print(n); k(()) }
+}

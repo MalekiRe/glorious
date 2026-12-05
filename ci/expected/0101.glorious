@@ -1,0 +1,2 @@
+effect Choice { choose() -> Bool }
+  fn main() -> i64 { handle (if(choose()) { 1 } else { 2 }) * 10 { choose(k) => k(true) } }

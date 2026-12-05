@@ -1,0 +1,2 @@
+fn both<F>(f: F) -> i64 where F: Fn<(), Output = i64>, F: Use<[0, 1]> { f() + f() }
+fn main() -> i64 { both({ 1 }) }

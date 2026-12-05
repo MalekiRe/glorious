@@ -1,0 +1,1 @@
+fn main() -> i64 { let p = (1, 2); if(p is (a, 2)) { a } else { 9 } }

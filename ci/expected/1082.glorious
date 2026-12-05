@@ -1,0 +1,4 @@
+trait Put { fn put(&Self, &mut i64); }
+impl Put for i64 { fn put(n: &i64, o: &mut i64) { *o = *n + 1; } }
+fn g<T: Put>(value: &T, out: &mut i64) { put(value, out) }
+fn main() -> i64 { let n = 5; let mut out = 0; g(&n, &mut out); out }

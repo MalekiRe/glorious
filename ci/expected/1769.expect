@@ -1,0 +1,1 @@
+error: 8:20: in `main`: `i32` does not implement `Never`, which `Apart` of `(i32, i32)` needs, which `Pairing` of `Two<i32, i32>` needs

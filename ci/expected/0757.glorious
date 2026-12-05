@@ -1,0 +1,2 @@
+use std::vec::{Vec};
+fn main() -> i64 { let mut a = Vec::new(); let mut i = 0; while({ i < 50 }) { a.push(i * i); i = i + 1 }; a[7] = 0 - 1; say(a.len()); a[7] + a[49] }

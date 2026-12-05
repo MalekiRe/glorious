@@ -1,0 +1,11 @@
+use std::vec::{Vec};
+fn bump(mut x: i64) -> i64 { x = x + 1; x }
+fn each(xs: Vec<(i64, i64)>, f: fn((i64, i64)) -> ()) { let mut i = 0; while({ i < len_at(&xs) }) { f(xs[i]); i = i + 1 } }
+fn main() -> i64 {
+    let (mut a, b) = (1, 2);
+    a = a + b;
+    let mut s = 0;
+    each(Vec::from_array([(1, 2), (3, 4)]), fn((mut p, q)) { p = p * q; s = s + p });
+    let n = match(Some(3)) { Some(mut n) => n = n * 10; n, None => 0 };
+    bump(a) + s + n
+}

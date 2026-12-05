@@ -1,0 +1,1 @@
+error: 1:35: in `main`: `a` is borrowed with `&mut` while a value this expression is still using holds a `&mut` reference to it

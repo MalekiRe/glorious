@@ -1,0 +1,25 @@
+use std::vec::{Vec};
+use std::graph::{Graph, GraphError, successors, reachable, topological_order, strongly_connected_components};
+use std::budget::{StepBudget};
+
+// Each node leads to those listed at its place.
+struct Edges { to: Vec<Vec<i64>> }
+impl Graph for Edges {
+    type Node = i64;
+    fn successors(g: &Edges, node: i64) -> Vec<i64> { match(element(&g.to, node as usize)) { Some(next) => clone(next), None => Vec::new() } }
+}
+fn main() -> i64 {
+    // 0 -> 1 -> 2 -> 0 is a circle; 2 -> 3 -> 4; 5 is apart.
+    let g = Edges { to: Vec::from_array([Vec::from_array([1]), Vec::from_array([2]), Vec::from_array([0, 3]), Vec::from_array([4]), Vec::new(), Vec::from_array([4])]) };
+    let mut budget = StepBudget::new(1000);
+    say_debug(match(reachable(&g, 3, &mut budget)) { Ok(found) => found, Err(_) => Vec::new() });
+    say_debug(match(reachable(&g, 0, &mut budget)) { Ok(found) => found, Err(_) => Vec::new() });
+    let tail_nodes = Vec::from_array([5, 3]);
+    say_debug(match(topological_order(&g, tail_nodes.as_slice(), &mut budget)) { Ok(order) => order, Err(_) => Vec::new() });
+    let all = Vec::from_array([0, 5]);
+    say_debug(match(topological_order(&g, all.as_slice(), &mut budget)) { Ok(_) => Vec::new(), Err(GraphError::Cycle(c)) => c.nodes, Err(GraphError::Limit(_)) => Vec::from_array(Vec::from_array([0 - 1])) });
+    say_debug(match(strongly_connected_components(&g, all.as_slice(), &mut budget)) { Ok(groups) => groups, Err(_) => Vec::new() });
+    let mut small = StepBudget::new(2);
+    say(match(reachable(&g, 0, &mut small)) { Ok(_) => 0 - 1, Err(e) => e.remaining });
+    1000 - StepBudget::remaining(&budget)
+}

@@ -1,0 +1,7 @@
+trait Source { type Out; fn get(&Self) -> Self::Out; }
+struct Seven
+impl Source for Seven { type Out = i64; fn get(s: &Seven) -> i64 { 7 } }
+struct Hi
+impl Source for Hi { type Out = &'static str; fn get(s: &Hi) -> &'static str { "hi" } }
+effect Fetch<S: Source> { fetch(S) -> S::Out }
+fn main() -> i64 { let a = handle fetch(Seven) + 1 { fetch(s, k) => k(get(&s)) }; let b = handle fetch(Hi).len() { fetch(s, k) => k(get(&s)) }; a * 10 + (b as i64) }

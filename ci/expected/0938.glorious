@@ -1,0 +1,3 @@
+effect Log { say(i64) }
+fn each(f: fn(i64) -> () / { Log }) / { Log } { f(1); f(2) }
+fn main() -> i64 { let mut t = 0; handle { each(say); 0 }() { say(v, k) => t = t * 10 + v; k(()) } + t }

@@ -1,0 +1,1 @@
+error: 1:37: `if let` is not read: test with `is`, `if(a is Some(x)) { .. } else { .. }`, found `if`

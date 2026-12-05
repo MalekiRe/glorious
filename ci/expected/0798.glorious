@@ -1,0 +1,2 @@
+fn f<'e, E, B>(b: B) -> i64 where E: Environment<'e>, B: RunsIn<E, (), Output = i64> { let mut i = 0; while({ i < 3 }) { i = i + 1 }; b() }
+fn main() -> i64 { let mut n = 1; f({ n * 10 }) }

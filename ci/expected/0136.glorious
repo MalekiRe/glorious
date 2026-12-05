@@ -1,0 +1,5 @@
+struct File(i64)
+impl Use<[1, 1]> for File {}
+fn close(File(fd): File) { host_write(fd) }
+fn forget<T>(x: T) -> i64 { 0 }
+fn main() -> i64 { forget(File(3)) }

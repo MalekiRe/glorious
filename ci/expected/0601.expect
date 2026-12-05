@@ -1,0 +1,1 @@
+error: 2:83: in `main`: `b` is assigned while `q` holds a reference to it

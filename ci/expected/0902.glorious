@@ -1,0 +1,1 @@
+fn main() -> i64 { let mut n = 1; let f = { n * 10 }; n = 5; f() + n }

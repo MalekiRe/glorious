@@ -1,0 +1,1 @@
+fn each<T, e: EffectRow>(f: fn(i64) -> T / {| e}, n: i64) -> () / {| e} { if(n > 0) { f(n); each(f, n - 1) }; }  fn main() { each(print, 3) }

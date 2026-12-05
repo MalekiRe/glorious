@@ -1,0 +1,1 @@
+fn main() -> i64 { let v = Some((1, 2)); if(v is Some((a, b))) { a + b } else { 0 } }

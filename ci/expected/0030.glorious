@@ -1,0 +1,2 @@
+struct Box(run: fn(i64) -> i64)
+    fn main() -> i64 { let b = Box({ 5 }); match(b) { Box(f) => f(1) } }

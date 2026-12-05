@@ -1,0 +1,2 @@
+fn find(n: i64) -> i64 { if(n > 3) { @find(1) }; 0 }
+  fn main() -> (i64, i64) { (find(1), find(9)) }

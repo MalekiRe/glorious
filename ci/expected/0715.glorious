@@ -1,0 +1,2 @@
+fn seq<'e, E, E2, A, B>(a: A, b: B) -> i64 where E: Environment<'e>, E2: Environment<'e>, A: RunsIn<E, (), Output = i64, After = E2>, B: RunsIn<E2, (), Output = i64>, A: Returns, B: Returns { let x = a(); x + b() }
+fn main() -> i64 { let mut n = 1; seq({ n = n + 1; n }, { n * 10 }) }

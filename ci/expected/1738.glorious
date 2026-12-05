@@ -1,0 +1,2 @@
+fn chain(pair: (i64, i64)) -> i64 { pair.0 * 10 + pair.1 }
+fn main() -> i64 { (4, 2).chain() }

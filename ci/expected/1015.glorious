@@ -1,0 +1,3 @@
+use std::vec::{Vec};
+fn at<T>(a: &mut Vec<T>, i: usize) -> &mut T { &mut a[i] }
+fn main() -> i64 { let mut a = Vec::from_array([1, 2, 3]); let r = at(&mut a, 1); *r = 20; say_debug(&a); 0 }

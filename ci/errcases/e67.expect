@@ -1,0 +1,1 @@
+error: 1:55: in `with`: `n` could be used after its block has ended: `body`, which outlives the scope, could hold it

@@ -1,0 +1,20 @@
+struct Unit
+struct Pair(u8, i32)
+struct Point { x: i64, y: i64 }
+enum Shape { Dot, Line(Point, Point), Flag(u8) }
+struct Wrap<T>(T, u8)
+fn main() -> i64 {
+    say(size_of<()>());
+    say(size_of<Unit>());
+    say(size_of<u8>());
+    say(size_of<Pair>());
+    say(align_of<Pair>());
+    say(size_of<Point>());
+    say(size_of<Shape>());
+    say(size_of<Bool>());
+    say(size_of<Wrap<i32>>());
+    say(size_of<String>());
+    say(size_of<(u8, u16, u8)>());
+    say(size_of<&Point>());
+    0
+}

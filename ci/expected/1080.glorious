@@ -1,0 +1,14 @@
+use std::vec::{Vec};
+trait Iterator { type Item; fn next(&mut Self) -> Option<Self::Item>; }
+struct Slice<'a, T> { items: &'a Vec<T>, from: i64, to: i64 }
+struct SliceIter<'a, T> { items: &'a Vec<T>, at: i64, end: i64 }
+impl<'a, T> Slice<'a, T> {
+    fn of(items: &'a Vec<T>) -> Self { Self { items: items, from: 0, to: len_at(items) as i64 } }
+    fn iter(s: &Self) -> SliceIter<'a, T> { SliceIter { items: s.items, at: s.from, end: s.to } }
+}
+impl<'a, T> Iterator for SliceIter<'a, T> {
+    type Item = &'a T;
+    fn next(it: &mut SliceIter<'a, T>) -> Option<&'a T> { if(it.at < it.end) { let i = it.at; it.at = i + 1; element(it.items, i as usize) } else { None } }
+}
+fn total<'a, I: Iterator<Item = &'a i64>>(it: &mut I, acc: i64) -> i64 { match(next(it)) { Some(r) => tail total(it, acc + *r), None => acc } }
+fn main() -> i64 { let a = Vec::from_array([1, 2, 3, 4]); let s = Slice::of(&a); let mut it = Slice::iter(&s); total(&mut it, 0) }

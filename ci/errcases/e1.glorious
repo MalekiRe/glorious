@@ -1,0 +1,2 @@
+fn pair(what: &str, n: i64) -> usize { let parts = [what, n.to_string().as_str()]; parts[0].len() + parts[1].len() }
+fn main() -> usize { pair("x", 345) }

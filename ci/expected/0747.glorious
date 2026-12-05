@@ -1,0 +1,2 @@
+use std::option;
+fn main() -> i64 { say_debug(option::map(Some(2), { x => x + 1 })); say(option::unwrap_or(None, 7)); say_debug(option::zip(Some(1), Some('a'))); say_debug(option::and_then(Some(3), { x => if(x > 2) { Some(x * 2) } else { None } })); say(option::is_none(option::filter(Some(4), { x => x > 5 }))); option::fold(Some(5), 1, fn(a, b) { a + b }) }

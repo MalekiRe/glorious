@@ -1,0 +1,3 @@
+pub mod ops { infixl 6 +++ pub fn +++(x: i64, y: i64) -> i64 { x * 10 + y } }
+pub mod a { pub fn f() -> i64 { 1 +++ 2 } }
+fn main() { a::f() }

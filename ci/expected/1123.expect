@@ -1,0 +1,1 @@
+error: 4:39: in `main`: `_` lets go of a value, but a `Ticket` has to be used

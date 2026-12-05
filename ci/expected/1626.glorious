@@ -1,0 +1,2 @@
+struct P { a: i64, b: i64, c: i64 }
+fn main() -> i64 { let mut p = P { a: 1, b: 2, c: 3 }; p.b = p.a + p.c; p.a = p.b * 2; p.c = p.a + p.b; p.a * 100 + p.b * 10 + p.c }

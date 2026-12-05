@@ -1,0 +1,1 @@
+error: 1:13: in `main`: `i32` does not implement `Add<(i32, i32)>`

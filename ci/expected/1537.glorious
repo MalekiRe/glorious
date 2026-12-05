@@ -1,0 +1,6 @@
+trait Tr<S> { type Had; fn had(Self) -> Self::Had }
+impl<S> Tr<S> for i64 { type Had = &'static str; fn had(x: i64) -> &'static str { "a" } }
+impl<'a, S> Tr<S> for &'a str { type Had = i64; fn had(x: &'a str) -> i64 { 5 } }
+fn go<B, S>(b: B) -> B::Had where B: Tr<S> { <B as Tr<S>>::had(b) }
+fn again<B, S>(b: B) -> <B as Tr<S>>::Had where B: Tr<S> { <B as Tr<S>>::had(b) }
+fn main() -> i64 { say(go<i64, ()>(3)); say(again<i64, i64>(4)); go<&str, i64>("x") + again<&str, ()>("y") }

@@ -1,0 +1,4 @@
+fn main() -> i64 {
+      let r = match(2 < 1) { Ok(_) => option(if(2 < 1) { 2 }), Err(_) => None };
+      match(r) { Some(n) => n, None => 5 }
+    }

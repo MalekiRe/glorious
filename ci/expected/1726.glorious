@@ -1,0 +1,7 @@
+trait Access { const WRITES: Bool; const WEIGHT: i64 = 1; }
+struct Read
+struct Write
+impl Access for Read { const WRITES: Bool = false; }
+impl Access for Write { const WRITES: Bool = true; const WEIGHT: i64 = 5; }
+fn weight<A: Access>() -> i64 { if(<A as Access>::WRITES) { <A as Access>::WEIGHT * 10 } else { <A as Access>::WEIGHT } }
+fn main() -> i64 { weight<Write>() + weight<Read>() }

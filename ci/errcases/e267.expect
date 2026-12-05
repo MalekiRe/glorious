@@ -1,0 +1,1 @@
+error: 2:20: in `main`: `P` does not implement `Debug`, which `Debug` of `(i32, P)` needs

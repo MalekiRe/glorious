@@ -1,0 +1,4 @@
+use std::vec::{Vec};
+struct C { n: i64, xs: Vec<i64> }
+fn f(c: C) -> i64 { len_at(&c.xs) as i64 + c.n }
+fn main() -> i64 { f(C { n: 1, xs: Vec::from_array([4, 5]) }) }

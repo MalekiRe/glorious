@@ -1,0 +1,1 @@
+error: 1:69: in `main`: calling `set` may assign or borrow `x` while `r` holds a reference to it

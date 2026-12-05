@@ -1,0 +1,2 @@
+use std::vec::{Vec};
+fn main() -> usize { let rows: [[i64; 2]; 2] = [[1, 2], [3, 4]]; let m = Vec::from_array(rows); m.len() + len(m[0]) }

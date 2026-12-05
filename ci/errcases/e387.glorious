@@ -1,0 +1,4 @@
+use core::iter::{Iterator, range, next, collect};
+struct Pass<I, A> { inner: I, extra: A }
+impl<I, A> Iterator for Pass<I, A> where I: Iterator<Item = A> { type Item = A; fn next(it: &mut Pass<I, A>) -> Option<A> { next(&mut it.inner) } }
+fn main() -> i64 { let mut p = Pass { inner: range(0, 3), extra: "text" }; say(collect(&mut p)); 0 }

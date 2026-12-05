@@ -1,0 +1,15 @@
+use std::stream::{Read, Write, MemoryCursor, read, write, write_str, read_to_end};
+use std::host::{IoError};
+fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: i64) -> Result<i64, IoError> {
+    match(read(reader, 4)) {
+        Ok(got) =>
+            if(len_at(&got) as i64 == 0) { Ok(done) }
+            else { match(write(writer, got)) { Ok(n) => copy(reader, writer, done + (n as i64)), Err(e) => Err(e) } },
+        Err(e) => Err(e)
+    }
+}
+fn main() -> i64 {
+    let mut from = MemoryCursor::new([]);
+    write_str(&mut from, "0123456789");
+    let mut to = MemoryCursor::new([]);
+    match(copy(&mut from, &mut to, 0)) { Ok(n) => n * 100 + len(MemoryCursor::into_inner(to)) as i64, Err(_) => 0 - 1 } }

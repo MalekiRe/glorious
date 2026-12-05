@@ -1,0 +1,2 @@
+use std::iterator::{filter, count};
+fn main() -> usize { std::iterator::range(0, 10).filter({ x => *x % 2 == 0 }).count() }

@@ -1,0 +1,6 @@
+fn each(xs: &[(i64, i64)], f: fn((i64, i64)) -> ()) { let mut i = 0; while({ i < xs.len() }) { f(xs[i]); i = i + 1 } }
+fn main() -> i64 {
+    let mut s = 0;
+    each(&[(1, 2), (3, 4)]) { a, mut b => b = b + 1; s = s + a * b };
+    s
+}

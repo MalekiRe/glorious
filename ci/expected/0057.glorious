@@ -1,0 +1,3 @@
+fn even(n: i64) -> Bool { match(n) { 0 => true, _ => tail odd(n - 1) } }
+  fn odd(n: i64) -> Bool { match(n) { 0 => false, _ => tail even(n - 1) } }
+  fn main() -> Bool { even(10) }

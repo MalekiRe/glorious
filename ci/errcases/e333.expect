@@ -1,0 +1,1 @@
+error: 1:28: in `main`: `move x`: `x` is a mutable variable, which holds a value while it is there; `replace(x, value)` takes what it holds and leaves another

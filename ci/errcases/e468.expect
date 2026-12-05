@@ -1,0 +1,1 @@
+error: 1:20: in `main`: `transmute` is unsafe: a value is seen as of another type, which nothing checks. It can be named only in `unsafe { .. }` or in an `unsafe fn`

@@ -1,0 +1,19 @@
+use std::hash::{HashMap};
+fn get<'a>(m: &HashMap<&'a str, i64>, key: &'a str) -> Option<i64> { match(m.get(&key)) { Some(v) => Some(*v), None => None } }
+fn main() -> i64 {
+    let mut m = HashMap::from([("one", 1), ("two", 2), ("three", 3)]);
+    say_debug(get(&m, "two"));
+    say_debug(get(&m, "four"));
+    let mut big = HashMap::new();
+    let mut i = 0;
+    while({ i < 60 }) { big.insert(i * 7, i); i = i + 1 };
+    say(big.len());
+    say_debug(match(big.get(&(21 * 7))) { Some(v) => Some(*v), None => None });
+    big.remove(&7);
+    big.remove(&1000);
+    say(big.len());
+    say(big.contains_key(&7));
+    m.insert("two", 22);
+    say_debug(std::vec::sort(m.keys()));
+    std::vec::sum(std::vec::map(m.into_entries(), { (_, v) => v }))
+}

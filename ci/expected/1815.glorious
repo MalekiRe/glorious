@@ -1,0 +1,1 @@
+fn main() -> i64 { let xs: [i64; 5] = fixed_repeat(7); xs[4] + len(xs) as i64 }

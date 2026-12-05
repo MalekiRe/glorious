@@ -1,0 +1,2 @@
+struct P(i64)
+fn main() -> i64 { say_debug((1, P(2))); 0 }

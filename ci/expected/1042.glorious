@@ -1,0 +1,2 @@
+use std::host::{println};
+fn main() -> i64 / {std::host::Console} { println("hi"); 0 }

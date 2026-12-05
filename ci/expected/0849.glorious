@@ -1,0 +1,3 @@
+struct T(i64)
+impl Use<[0, *]> for T {}
+fn main() -> i64 { let t = T(1); 0 }

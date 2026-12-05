@@ -1,0 +1,4 @@
+struct T { name: &'static str }
+impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+fn f(c: Bool) -> i64 { @out { let a = T { name: "a" }; if(c) { @out(1) }; say("kept going"); 2 } }
+fn main() -> i64 { f(true) * 10 + f(false) }

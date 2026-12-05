@@ -1,0 +1,4 @@
+trait Feed { fn feed(Self) -> i64 }
+impl<R> Feed for fn(i64) -> R { fn feed(f: fn(i64) -> R) -> i64 { let _ = f(7); 1 } }
+fn show_it(n: i64) -> i64 { n * 2 }
+fn main() -> i64 { feed(show_it) }

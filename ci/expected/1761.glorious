@@ -1,0 +1,6 @@
+trait System { fn arity(Self) -> i64 }
+impl<P, R> System for fn(P) -> R { fn arity(f: fn(P) -> R) -> i64 { 1 } }
+impl<P, Q, R> System for fn(P, Q) -> R { fn arity(f: fn(P, Q) -> R) -> i64 { 2 } }
+fn tick(n: i64) -> i64 { n }
+fn both(a: i64, b: &'static str) -> i64 { a }
+fn main() -> i64 { arity(tick) * 10 + arity(both) }

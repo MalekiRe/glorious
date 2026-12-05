@@ -1,0 +1,3 @@
+struct File(i64)
+impl Drop for File { fn drop(p: &mut File) { match(replace(p, File(0))) { File(fd) => host_write(fd) } } }
+fn main() -> i64 { let mut f = File(7); let g = f; 0 }

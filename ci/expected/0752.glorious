@@ -1,0 +1,2 @@
+unsafe fn risky(n: i64) -> i64 { n + 1 }
+fn main() { risky(1) }

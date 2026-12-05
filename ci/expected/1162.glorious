@@ -1,0 +1,2 @@
+use core::iter::{Iterator, range, next};
+fn main() -> i64 { let mut r = range(0, 1); let a = next(&mut r); let b = next(&mut r); let c = next(&mut r); match(c) { None => 7, Some(_) => 0 } }

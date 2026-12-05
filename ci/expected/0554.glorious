@@ -1,0 +1,2 @@
+fn f(c: char) -> i64 { match(c) { 'a' => 1, 'b' => 2, _ => 0 } }
+fn main() -> i64 { say(f('b') + f('\n')); say(int('\u{1F600}')); say(char(955) else { '?' }); say(char(55296) else { '?' }); if('a' < 'b') { 1 } else { 0 } }

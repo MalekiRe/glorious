@@ -1,0 +1,1 @@
+error: 1:39: in a `const { .. }` block (worked out at compile time, from constants and functions alone): unknown name `y`

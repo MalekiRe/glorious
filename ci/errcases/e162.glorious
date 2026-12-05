@@ -1,0 +1,4 @@
+effect Yield { [1, 1] yield(i64) }
+fn gen() / {Yield} { yield(1); yield(2); () }
+fn tally<e: EffectRow>(generator: fn() -> () / {Yield | e}, wanted: fn(i64) -> Bool / {| e}) -> i64 / {| e} { handle generator() { _ => 0, yield(value, k) => if(wanted(value)) { 1 + k(()) } else { k(()) } } }
+fn main() -> i64 { tally({ gen() }, { x => x > 1 }) }

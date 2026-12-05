@@ -1,0 +1,5 @@
+enum List { Nil, Cons(i64, List) }
+impl Clone for List { fn clone(l: &List) -> List { match(l) { &Nil => Nil, &Cons(x, rest) => Cons(*x, rest.clone()) } } }
+fn len(l: List) -> i64 { match(l) { Nil => 0, Cons(_, rest) => 1 + len(rest) } }
+struct Pair { a: Option<List>, n: i64 }
+fn main() -> i64 { let l = Cons(1, Cons(2, Nil)); let p = Pair { a: Some(l.clone()), n: 1 }; let q = p; len(l.clone()) + len(l) + q.n }

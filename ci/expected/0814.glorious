@@ -1,0 +1,1 @@
+fn main() -> usize { let s = b"h\xe9"; len(s) }

@@ -1,0 +1,2 @@
+fn nested(p: &mut ((i64, i64), i64)) { let q = &mut p.0; (*q).1 = 4; }
+fn main() -> ((i64, i64), i64) { let mut x = ((1, 2), 3); nested(&mut x); x }

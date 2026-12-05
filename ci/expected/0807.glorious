@@ -1,0 +1,1 @@
+fn main() -> i64 { let mut x = (4, 5); let r = match(&x) { &(a, b) => a }; *r }

@@ -1,0 +1,3 @@
+pub mod a { pub fn f() -> i64 { 1 } }
+mod b { pub use crate::a::f; }
+fn main() -> i64 { b::f() }

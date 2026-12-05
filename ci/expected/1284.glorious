@@ -1,0 +1,4 @@
+trait Convert<A> { fn convert(Self) -> A }
+struct Both<A, B>(A, B)
+impl<A, B> Convert<(B, A)> for Both<A, B> { fn convert(p: Both<A, B>) -> (B, A) { match(p) { Both(a, b) => (b, a) } } }
+fn main() -> usize { match(convert(Both(1, "xy"))) { (s, n) => s.len() * 10 + n } }

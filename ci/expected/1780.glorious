@@ -1,0 +1,13 @@
+trait Shape { fn area(&Self) -> i64 }
+struct Sq(i64)
+struct Rect(i64, i64)
+impl Shape for Sq { fn area(s: &Sq) -> i64 { s.0 * s.0 } }
+impl Shape for Rect { fn area(r: &Rect) -> i64 { r.0 * r.1 } }
+impl<A, B> Shape for (A, B) where A: Shape, B: Shape { fn area(p: &(A, B)) -> i64 { area(&p.0) + area(&p.1) } }
+fn total<T: Shape>(shape: &T, times: i64) -> i64 {
+    let mut sum = 0;
+    let mut i = 0;
+    while({ i < times }) { sum = (sum + area(shape)) % 1000003; i = i + 1 };
+    sum
+}
+fn main() -> i64 { let s = ((Sq(3), Rect(2, 5)), (Sq(4), (Rect(1, 7), Sq(2)))); total(&s, 30) }

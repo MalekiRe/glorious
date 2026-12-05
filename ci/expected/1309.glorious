@@ -1,0 +1,5 @@
+struct Pair<T> { a: T, b: T }
+impl<T> Pair<T> where T: Ord {
+    fn larger(p: Self) -> T where T: Use<[0, *]> { if(p.a < p.b) { p.b } else { p.a } }
+}
+fn main() -> i64 { Pair::larger(Pair { a: 3, b: 8 }) }

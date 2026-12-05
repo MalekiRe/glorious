@@ -1,0 +1,5 @@
+struct File(i64)
+impl Drop for File { fn drop(f: &mut File) { let File(n) = *f; print(n) } }
+struct Dir(i64, File)
+impl Drop for Dir { fn drop(d: &mut Dir) { print((*d).0) } }
+fn main() -> i64 { let d = Dir(10, File(11)); let e = [File(20), File(21)]; 0 }

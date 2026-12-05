@@ -1,0 +1,5 @@
+use std::vec::{Vec};
+struct C { n: i64, xs: Vec<i64> }
+fn eat(c: C) -> i64 { c.n }
+fn first(c: &C) -> &i64 { &c.n }
+fn main() -> i64 { let c = C { n: 1, xs: Vec::from_array([4, 5]) }; let r = first(&c); let n = eat(c); *r + n }

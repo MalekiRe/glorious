@@ -1,0 +1,8 @@
+trait Never {}
+trait Apart {}
+impl<A, B> Apart for (A, B) {}
+impl<A> Apart for (A, A) where A: Never {}
+trait Pairing { fn weight(Self) -> i64 }
+struct Two<A, B>(A, B)
+impl<A, B> Pairing for Two<A, B> where (A, B): Apart { fn weight(t: Two<A, B>) -> i64 { 1 } }
+fn main() -> i64 { weight(Two(1, "a")) }

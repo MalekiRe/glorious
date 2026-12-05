@@ -1,0 +1,2 @@
+unsafe fn danger(x: i64) -> i64 { x + 1 }
+fn main() { let f = unsafe { { x => danger(x) } }; f(1) }

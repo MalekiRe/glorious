@@ -1,0 +1,1 @@
+error: 1:21: the operation `pick` cannot have type parameters of its own: an operation has one type wherever its effect is handled. Give the effect the parameter, `effect Choose<T> { pick(..) }`, found `<`

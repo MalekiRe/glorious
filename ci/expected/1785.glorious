@@ -1,0 +1,2 @@
+fn sum(xs: &[i64]) -> i64 { match(xs) { [] => 0, [x, ..rest] => *x + sum(rest) } }
+fn main() -> i64 { sum(&[1, 2, 3, 4]) }

@@ -1,0 +1,2 @@
+fn f(xs: &[i64]) -> usize { match(xs) { [..all] => all.len() } }
+fn main() -> usize { f(&[1, 2, 3]) }

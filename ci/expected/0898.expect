@@ -1,0 +1,1 @@
+error: 1:24: in `main`: `x` is used after `move x` handed it on

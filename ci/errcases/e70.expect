@@ -1,0 +1,1 @@
+error: 1:62: `tail` cannot be used here: `x` is released after the call returns

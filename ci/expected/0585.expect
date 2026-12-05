@@ -1,0 +1,1 @@
+error: in `both`: `a`, `b` run in the environment `E`, which is used up by the first that is called: on some path more than one call is made

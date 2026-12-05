@@ -1,0 +1,2 @@
+use std::char::{is_digit, is_alpha, is_space, digit, of_digit, to_upper, to_lower, code};
+fn main() -> i64 { say(is_digit('7')); say(is_alpha('_')); say(is_space(' ')); say_debug(digit('8')); say_debug(of_digit(3)); say(to_upper('q')); say(to_lower('Q')); code('A') }

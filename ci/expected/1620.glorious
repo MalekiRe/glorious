@@ -1,0 +1,5 @@
+struct T { name: &'static str }
+impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+struct Holder<X> { item: X, tag: i64 }
+fn tag_of<X>(h: &Holder<X>) -> i64 { h.tag }
+fn main() -> i64 { let h = Holder { item: T { name: "in" }, tag: 7 }; let n = tag_of(&h); say("mid"); n }

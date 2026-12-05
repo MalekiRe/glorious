@@ -1,0 +1,4 @@
+use core::iter::{Iterator, range, next};
+struct Pass<I, A> { inner: I, extra: A }
+impl<I, A> Iterator for Pass<I, A> where I: Iterator<Thing = A> { type Item = A; fn next(it: &mut Pass<I, A>) -> Option<A> { next(&mut it.inner) } }
+fn main() -> i64 { 0 }

@@ -1,0 +1,6 @@
+struct Pair<T> { a: T, b: T }
+impl<T> Pair<T> where T: Ord {
+    fn larger(p: Self) -> T where T: Use<[0, *]> { if(p.a < p.b) { p.b } else { p.a } }
+}
+struct Opaque(i64)
+fn main() -> i64 { match(Pair::larger(Pair { a: Opaque(3), b: Opaque(8) })) { Opaque(n) => n } }

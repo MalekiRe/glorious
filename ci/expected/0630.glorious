@@ -1,0 +1,3 @@
+struct P(i64, i64)
+fn pick(r: &mut P) -> &mut P { r }
+fn main() -> i64 { let mut x = P(1, 2); pick(&mut x).1 = 7; x.0 + x.1 }

@@ -1,0 +1,3 @@
+fn get(r: &&i64) -> i64 { **r }
+fn again<'a>(r: &&'a i64) -> &'a i64 { &**r }
+fn main() -> i64 { let x = 5; let r = &x; get(&r) + *again(&r) }

@@ -1,0 +1,1 @@
+error: 2:64: in `main`: calling `apply` may assign or borrow `n` while a value this expression is still using holds a `&mut` reference to it

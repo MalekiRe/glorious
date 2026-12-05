@@ -1,0 +1,2 @@
+fn adder(n: i64) -> fn(i64) -> i64 { { x => x + n } }
+fn main() -> i64 { let add5 = adder(5); let add7 = adder(7); add5(1) * 100 + add7(1) * 10 + add5(add7(0)) }

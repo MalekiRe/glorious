@@ -1,0 +1,5 @@
+struct T { name: &'static str }
+impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+effect Stop { stop() -> ! }
+fn work() -> i64 / {Stop} { let a = T { name: "a" }; stop() }
+fn main() -> i64 { handle work() { stop() => say("stopped"); 7 } }

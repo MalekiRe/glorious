@@ -1,0 +1,5 @@
+struct Ticket(i64)
+impl Use<[1, 1]> for Ticket {}
+struct Box(Ticket)
+impl Use<[0, 1]> for Box {}
+fn main() { 0 }

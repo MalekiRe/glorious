@@ -1,0 +1,3 @@
+struct Two<'a, 'b>(&'a i64, &'b i64)
+fn snd<'a, 'b>(t: Two<'a, 'b>) -> &'a i64 { match(t) { Two(x, y) => y } }
+fn main() -> i64 { 0 }

@@ -1,0 +1,3 @@
+trait Twin { type Item; fn second(Self) -> Self::Item }
+impl<A> Twin for (A, A) { type Item = A; fn second(p: (A, A)) -> A { p.1 } }
+fn main() -> usize { second((3, 4)) + second(("a", "bcd")).len() }

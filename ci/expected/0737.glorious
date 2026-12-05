@@ -1,0 +1,3 @@
+use std::result::{map, map_err, and_then, ok, err, is_err};
+fn half(n: i64) -> Result<i64, &'static str> { if(n % 2 == 0) { Ok(n / 2) } else { Err("odd") } }
+fn main() -> Bool { say_debug(map(half(4), { x => x + 1 })); say_debug(map_err(half(3), { e => e.len() })); say_debug(and_then(half(8), half)); say_debug(ok(half(3))); say_debug(err(half(3))); is_err(half(1)) }

@@ -1,0 +1,13 @@
+Armor{ value: 3 }
+Armor{ value: 3 tough: false }
+200
+out of range
+`tough` is private: set it with `set_field_unchecked`
+true
+Armor{ value: 200 tough: true }
+opaque Secret
+Secret{ code: 7 }
+opaque Shape
+1
+tough
+0

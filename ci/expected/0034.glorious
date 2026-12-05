@@ -1,0 +1,4 @@
+enum E { Bad(i64) }
+    fn parse(n: i64) -> Result<i64, E> { match(n) { 0 => Err(Bad(n)), _ => Ok(n) } }
+    fn get(o: Option<i64>) -> i64 { match(o) { Some(n) => n, None => 7 } }
+    fn main() -> i64 { get(parse(0)) + get(parse(3)) + get(if(1 < 2) { 1 }) }

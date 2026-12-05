@@ -1,0 +1,8 @@
+use std::stream::{Write, Stdout, MemoryCursor, write_str};
+use std::host::{run_host};
+fn greet<W: Write>(w: &mut W) / { | <W as Write>::Effects } { write_str(w, "hi from a stream\n"); () }
+fn main() -> i64 {
+    let mut memory = MemoryCursor::new([]);
+    greet(&mut memory);
+    let n = len(MemoryCursor::into_inner(memory)) as i64;
+    run_host({ let mut out = Stdout; greet(&mut out); n }) }

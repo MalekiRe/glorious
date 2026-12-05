@@ -1,0 +1,1 @@
+error: 3:42: in `main`: `a[i]` copies the element (take it out with `pop` or `remove`, or borrow it, `&a[i]`), but a `H` has a `drop`, which would then run once for each

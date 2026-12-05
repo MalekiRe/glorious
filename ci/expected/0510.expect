@@ -1,0 +1,1 @@
+error: `secret` is private to module `geometry`: only what is `pub` can be named from outside

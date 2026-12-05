@@ -1,0 +1,1 @@
+fn main() -> i64 { let a = Some(3); say(a.is_some()); say_debug(a.map({ x => x * 2 })); let n: Option<i64> = None; say(n.is_none()); say_debug(a.and_then({ x => if(x > 2) { Some(x) } else { None } })); say_debug(n.ok_or("none")); a.unwrap() + a.expect("there") }

@@ -1,0 +1,2 @@
+fn seq<'e, E, E2, A, B>(c: Bool, a: A, b: B) -> i64 where E: Environment<'e>, E2: Environment<'e>, A: RunsIn<E, (), Output = i64, After = E2>, B: RunsIn<E2, (), Output = i64> { match(c) { Ok(_) => a() + b(), Err(_) => b() } }
+fn main() -> i64 { 0 }

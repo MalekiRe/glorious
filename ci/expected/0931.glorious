@@ -1,0 +1,3 @@
+trait Zero { fn zero() -> Self }
+impl Zero for i64 { fn zero() -> i64 { 0 } }
+fn main() -> i64 { let z: i64 = Zero::zero(); z + 1 }

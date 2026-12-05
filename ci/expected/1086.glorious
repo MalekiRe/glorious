@@ -1,0 +1,5 @@
+fn inner(o: &mut Option<i64>) -> Option<&mut i64> { match(o) { &mut Some(x) => Some(x), &mut None => None } }
+fn main() -> i64 {
+    let mut a = Some(4);
+    match(inner(&mut a)) { Some(r) => *r = *r + 10;, None => () };
+    match(a) { Some(n) => n, None => 0 } }

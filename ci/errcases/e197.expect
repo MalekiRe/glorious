@@ -1,0 +1,1 @@
+error: 2:52: in `grow`: the result of a clause: lifetime `'a` is not known to last as long as `'b`: say `'a: 'b`

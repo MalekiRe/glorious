@@ -1,0 +1,1 @@
+error: 1:10: parameter 1 of `each` has no type: write it, `each(x: T)`, found `,`

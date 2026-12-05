@@ -1,0 +1,4 @@
+struct Meters(i64)
+struct Feet(i64)
+impl From<Meters> for Feet { fn from(Meters(m): Meters) -> Feet { Feet(m * 3) } }
+fn main() -> i64 { let f: Feet = from(Meters(2)); f.0 }

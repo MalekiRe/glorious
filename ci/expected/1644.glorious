@@ -1,0 +1,1 @@
+fn main() -> i64 { let mut xs = [0, 0, 0, 0]; let mut i = 0; while({ i < 4 }) { xs[i] = (i * i) as i64; i = i + 1; }; xs[1] + xs[2] * 10 + xs[3] * 100 }

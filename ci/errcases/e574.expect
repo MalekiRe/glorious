@@ -1,0 +1,1 @@
+error: 3:20: in `main`: the arm for `size` is given what borrows from its performer, which is gone once it is resumed: write the arm without the resumption, `size(..) => value`, which resumes with the value when the arm is done

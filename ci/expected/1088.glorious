@@ -1,0 +1,7 @@
+enum Shape { Circle(i64), Rect(i64, i64) }
+fn width(s: &mut Shape) -> &mut i64 { match(s) { &mut Circle(r) => r, &mut Rect(w, h) => w } }
+fn main() -> i64 {
+    let mut s = Rect(3, 4);
+    let w = width(&mut s);
+    *w = 30;
+    match(s) { Circle(r) => r, Rect(w, h) => w + h } }

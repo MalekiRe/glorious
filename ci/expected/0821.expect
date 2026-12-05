@@ -1,0 +1,1 @@
+error: 2:37: in `main`: `danger` is unsafe: it can be named only in `unsafe { .. }` or in an `unsafe fn`

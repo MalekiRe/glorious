@@ -1,0 +1,4 @@
+use std::vec::{Vec};
+enum E { A(i64), B(i64) }
+fn total(xs: &Vec<&E>, i: usize) -> i64 { if(i >= xs.len()) { 0 } else { match(xs[i]) { &A(x) => *x, &B(y) => *y * 100 } + total(xs, i + 1) } }
+fn main() -> i64 { let a = A(3); let b = B(4); total(&Vec::from_array([&a, &b, &a]), 0) }

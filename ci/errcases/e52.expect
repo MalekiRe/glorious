@@ -1,0 +1,1 @@
+error: 1:77: in `main`: argument 1 of `put`: expected `{integer}`, found `({integer}, {integer})`

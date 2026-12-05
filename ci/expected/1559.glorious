@@ -1,0 +1,5 @@
+pub struct W { pub n: i64 }
+pub struct A { pub n: i64 }
+impl W { pub fn add(w: &mut Self, k: i64) { w.n = w.n + k } }
+impl A { pub fn add(a: Self, k: i64) -> A { A { n: a.n + k } } pub fn new() -> A { A { n: 1 } } pub fn twice(a: Self) -> A { A { n: a.n * 2 } } }
+fn main() -> i64 { let mut w = W { n: 0 }; w.add(5); let a = A::new().twice().add(3); w.n * 100 + a.n }

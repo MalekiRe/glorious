@@ -1,0 +1,1 @@
+error: 3:42: in `main`: what the operation `size` was given borrows from its performer and could be used after the arm: `saved`, which outlives the scope, could hold it

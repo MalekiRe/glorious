@@ -1,0 +1,2 @@
+fn wrap<T>(x: T) -> Option<T> { Some(x) }
+fn main() -> usize { match(wrap("a")) { Some(s) => s.len(), None => 0 } + match(Some(2)) { Some(n) => n, None => 0 } }

@@ -1,0 +1,4 @@
+use std::stream::{Read, read, Stdin};
+use std::host::{run_host};
+fn quiet<R: Read>(r: &mut R) -> i64 / {} { match(read(r, 1)) { Ok(got) => len(got) as i64, Err(_) => 0 } }
+fn main() -> i64 { run_host({ let mut c = Stdin; quiet(&mut c) }) }

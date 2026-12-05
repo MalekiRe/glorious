@@ -1,0 +1,5 @@
+struct I { n: i64 }
+struct O { i: I, k: i64 }
+fn set(i: &mut I, v: i64) -> i64 { let old = i.n; i.n = v; old }
+fn go(o: &mut O) -> i64 { let a = set(&mut o.i, 5); let b = set(&mut o.i, 6); o.k = o.k + o.i.n; a + b * 10 + o.k * 100 }
+fn main() -> i64 { let mut o = O { i: I { n: 1 }, k: 2 }; go(&mut o) + o.i.n * 1000 }

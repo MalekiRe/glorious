@@ -1,0 +1,4 @@
+struct Ticket(i64)
+impl Use<[1, infinity]> for Ticket {}
+fn show(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn main() -> i64 { let t = Ticket(4); show(t) + show(t) }

@@ -1,0 +1,1 @@
+error: 1:20: in `main`: argument 2 of `+`: expected `&str`, found `Result<&str, fn(()) -> &str>`. `else` binds more loosely than any other operator: `a + if(c) { x } else { y }` is `(a + if(c) { x }) else { y }`; write the conditional in parentheses

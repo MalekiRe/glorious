@@ -1,0 +1,2 @@
+use std::vec::{Vec};
+fn main() -> i64 { let mut v = Vec::new(); v.push(4); v.push(5); match(v.first()) { Some(x) => *x, None => 0 } + match(v.last()) { Some(x) => *x, None => 0 } }

@@ -1,0 +1,5 @@
+struct T { name: &'static str }
+impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+struct H { t: T }
+fn put(h: &mut H) { h.t = T { name: "new" }; }
+fn main() -> i64 { let mut h = H { t: T { name: "old" } }; put(&mut h); say("set"); 0 }

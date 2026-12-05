@@ -1,0 +1,2 @@
+struct Array(i64)
+fn main() -> i64 { let a = [1, 2]; match(Array(7)) { Array(n) => n + a[1] } }

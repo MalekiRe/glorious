@@ -1,0 +1,1 @@
+fn main() -> usize { let mut a = [10, 20, 30]; len_at(&a) }

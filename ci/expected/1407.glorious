@@ -1,0 +1,2 @@
+fn f(x: impl Display) -> String { x.to_string() + "!" }
+fn main() -> i64 { say(f(1)); say(f("a")); 0 }

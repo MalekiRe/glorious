@@ -1,0 +1,1 @@
+fn main() -> i64 { let mut xs = [1, 2, 3]; xs[len(xs) - 1] = 9; xs[0] * 100 + xs[1] * 10 + xs[2] }

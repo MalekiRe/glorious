@@ -1,0 +1,5 @@
+use core::option::{is_some, unwrap_or};
+use alloc::vec::{sort, reverse};
+use alloc::collections::{VecDeque};
+use alloc::collections::map;
+fn main() -> i64 { let mut q = VecDeque::new(); VecDeque::push_back(&mut q, 3); say_debug(sort([3, 1, 2])); say(unwrap_or(VecDeque::pop_front(&mut q), 0)); let m = map::insert(map::new(), 1, 2); say(map::len(&m)); 0 }

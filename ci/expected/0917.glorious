@@ -1,0 +1,4 @@
+struct A(i64)
+impl Use<[0, 1]> for A {}
+fn twice<T>(t: T) -> (T, T) where T: Use<[0, *]> { (t, t) }
+fn main() -> i64 { twice(A(1)); 0 }

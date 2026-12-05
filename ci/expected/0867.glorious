@@ -1,0 +1,2 @@
+#![no_implicit_prelude]
+fn main() -> i64 { let s = "hi"; let a = [1, 2]; 3 }

@@ -1,0 +1,3 @@
+fn count<T>(n: i64, acc: T) -> T { let mut x = n; x = x - 1; tail count2(x, acc) }
+  fn count2<T, U>(n: T, acc: U) -> U { acc }
+  fn main() -> i64 { count(3, 0) }

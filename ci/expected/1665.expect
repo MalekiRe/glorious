@@ -1,0 +1,1 @@
+error: 5:91: in `main`: `c` is given away while `r` holds a reference to it

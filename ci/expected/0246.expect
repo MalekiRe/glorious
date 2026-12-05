@@ -1,0 +1,1 @@
+error: 4:15: in `work`: a `defer` cannot perform effects: operation `tick` cannot be performed here: effect `Tick` is not handled here

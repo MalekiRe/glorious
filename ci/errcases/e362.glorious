@@ -1,0 +1,2 @@
+fn pick(x: &i64, y: &i64) -> &i64 { x }
+fn main() { let mut a = 1; let mut b = 2; *pick(&a, &b) }

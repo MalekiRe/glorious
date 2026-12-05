@@ -1,0 +1,1 @@
+error: 4:63: in `main`: `c` is borrowed with `&mut` while `a` holds a `&mut` reference to it

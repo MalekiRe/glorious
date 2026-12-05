@@ -1,0 +1,4 @@
+use std::tuple::{apply};
+fn add(a: i64, b: i64) -> i64 { a + b }
+fn neg(a: i64) -> i64 { 0 - a }
+fn main() -> i64 { apply(add, (3, 4)) + apply(neg, (2,)) + apply({ => 10 }, ()) }

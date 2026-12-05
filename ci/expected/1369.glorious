@@ -1,0 +1,4 @@
+use std::boxed::{Box};
+enum Tree { Leaf(i64), Node(Box<Tree>, Box<Tree>) }
+fn sum(t: &Tree) -> i64 { match(t) { &Tree::Leaf(n) => *n, &Tree::Node(l, r) => sum(Box::as_ref(l)) + sum(Box::as_ref(r)) } }
+fn main() -> i64 { let mut t = Tree::Node(Box::new(Tree::Leaf(1)), Box::new(Tree::Node(Box::new(Tree::Leaf(20)), Box::new(Tree::Leaf(300))))); let mut b = Box::new(5); *Box::as_mut(&mut b) = 6; sum(&t) * 10 + Box::into_inner(b) }

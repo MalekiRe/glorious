@@ -1,0 +1,1 @@
+fn main() -> i64 { let x: u8 = 200; let y: (i64, f64) = (1, 2.5); let z: Option<i64> = None; say(x); say_debug(y); match(z) { Some(n) => n, None => int(x) } }

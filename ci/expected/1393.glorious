@@ -1,0 +1,7 @@
+struct Noisy(i64);
+impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+struct Pair { a: Noisy, b: Noisy }
+fn eat(n: Noisy) -> i64 { 7 }
+fn make() -> Pair { Pair { a: Noisy(1), b: Noisy(2) } }
+struct Outer { inner: Pair, n: i64 }
+fn main() -> i64 { let o = Outer { inner: make(), n: 4 }; let r = eat(o.inner.a); say(55); r + o.n }

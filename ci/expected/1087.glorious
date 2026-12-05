@@ -1,0 +1,4 @@
+fn inner<T>(o: &Option<T>) -> Option<&T> { match(o) { &Some(x) => Some(x), &None => None } }
+fn main() -> usize {
+    let a = Some([1, 2, 3]);
+    match(inner(&a)) { Some(r) => len_at(r), None => 0 } }

@@ -1,0 +1,4 @@
+struct P(i64)
+trait Mk { fn mk(n: i64) -> Self }
+impl Mk for P { fn mk(n: i64) -> Self { P(n) } }
+fn main() -> i64 { let p: P = mk(3); p.0 }

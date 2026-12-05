@@ -1,0 +1,1 @@
+error: 2:49: in `main`: argument 1 of `apply`: a reference this callable is given is kept in `keep`, and the callable is wanted for references of any lifetime

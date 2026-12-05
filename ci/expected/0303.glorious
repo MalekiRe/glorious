@@ -1,0 +1,4 @@
+trait Show { fn show(Self) -> i64 }
+impl Show for i64 { fn show(x: i64) -> i64 { x } }
+fn each<T>(x: T, y: T) -> i64 where T: Show { let f = { v => show(v) + 1 }; f(x) + f(y) }
+fn main() -> i64 { each(1, 2) }

@@ -1,0 +1,2 @@
+fn cov<'a, 'b, 'c: 'b>(p: &'a &'c i64) -> &'a &'b i64 { p }
+fn main() -> i64 { 0 }

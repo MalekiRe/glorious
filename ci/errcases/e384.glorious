@@ -1,0 +1,10 @@
+use std::vec::{Vec};
+use std::thread::{scope, Scope, Threads, yield_now};
+fn main() -> i64 {
+    scope(fn(s: &Scope) -> i64 / {Threads} {
+        let mut i = 0;
+        while({ i < 2 }) { let mut v = Vec::from_array([1, 2]); discard(s.spawn({ Vec::push(&mut v, 3); len_at(&v) })); i = i + 1 };
+        yield_now();
+        0
+    })
+}

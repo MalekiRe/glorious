@@ -1,0 +1,1 @@
+error: in `both`: `F: Use<[.., 1]>` says it is called at most once, but `f` is used more than once

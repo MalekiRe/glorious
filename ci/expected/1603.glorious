@@ -1,0 +1,6 @@
+struct T { name: &'static str }
+impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+struct P { a: T, n: i64 }
+fn eat(t: T) -> i64 { 1 }
+fn f(c: Bool) -> i64 { let p = P { a: T { name: "a" }, n: 3 }; if(c) { eat(p.a) } else { p.n } }
+fn main() -> i64 { let x = f(true); say("--"); x + f(false) }

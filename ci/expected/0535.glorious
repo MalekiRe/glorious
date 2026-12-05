@@ -1,0 +1,2 @@
+mod a { pub struct S { pub open: i64, shut: i64 } pub fn make() -> a::S { S { open: 1, shut: 2 } } }
+fn main() { let mut s = a::make(); s.shut = 5; 0 }

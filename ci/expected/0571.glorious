@@ -1,0 +1,2 @@
+fn next<e: EffectRow>(i: i64) -> Result<i64, fn(()) -> i64 / {| e}> / {| e} { if(i < 3) { i + 1 } }
+fn main() -> i64 { let mut i = 0; let mut sum = 0; while({ next(i) is Ok(j) }) { i = j; sum = sum + j; }; sum }

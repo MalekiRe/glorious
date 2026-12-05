@@ -1,0 +1,8 @@
+use std::hash::{HashMap};
+fn main() -> i64 {
+    let mut m = HashMap::new();
+    m.insert("a", 1);
+    m.insert("b", 2);
+    match(HashMap::get_mut(&mut m, &"b")) { Some(v) => *v = *v + 40;, None => () };
+    let missing = match(HashMap::get_mut(&mut m, &"zz")) { Some(_) => 1, None => 0 };
+    match(HashMap::get(&m, &"b")) { Some(v) => *v + missing, None => 0 - 1 } }

@@ -1,0 +1,1 @@
+error: 5:71: in `main`: `while` may use what it is given more than once, but a `Noisy` has a `drop`, which would then run once for each

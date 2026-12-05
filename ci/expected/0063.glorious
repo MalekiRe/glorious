@@ -1,0 +1,2 @@
+effect Ask { ask(i64) -> i64 }  effect Fail { fail(i64) -> ! }
+  fn main() -> i64 { handle (handle ask(3) { fail(e) => 0 }) { ask(x) => x + 1 } }

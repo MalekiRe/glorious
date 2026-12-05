@@ -1,0 +1,3 @@
+struct T { name: &'static str }
+impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+fn main() -> i64 { let xs = [T { name: "0" }, T { name: "1" }]; say(len_at(&xs)); 0 }

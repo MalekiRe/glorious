@@ -1,0 +1,1 @@
+error: 1:21: a byte is a character below 128, or `\xNN`

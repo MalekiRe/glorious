@@ -1,0 +1,2 @@
+effect Yield { yield() }
+  fn main() -> i64 { let mut saved = None; let r = handle { yield(); 5 }() { yield(k) => saved = Some(k); 0 }; match(replace(&mut saved, None)) { Some(k) => r + k(()), None => r } }

@@ -1,0 +1,23 @@
+use std::task::{Task, TaskError, CancelOutcome, Spawn, TaskControl, spawn, join, cancel_task, run_inline, yield_now, round_robin};
+use std::generator::{Yield, Coroutine, generator};
+
+fn worker(name: &'static str, steps: i64) -> Coroutine<(), (), i64> {
+    generator({ count(name, steps, 0) })
+}
+fn count(name: &'static str, steps: i64, i: i64) -> i64 / {Yield<(), ()>} {
+    if(i >= steps) { name.len() as i64 * 100 + steps } else { say(String::from(name) + i.to_string().as_str()); yield_now(); count(name, steps, i + 1) }
+}
+fn main() -> i64 {
+    // Work spawned and joined.
+    let n = run_inline({
+        let a = spawn({ 6 * 7 });
+        let b = spawn({ 5 });
+        let first = match(join(a)) { Ok(x) => x, Err(_) => 0 };
+        let second = match(cancel_task(b)) { CancelOutcome::Completed(n) => n, CancelOutcome::Cancelled => 0 };
+        first * 10 + second
+    });
+    say(n);
+    // Three tasks taking turns.
+    say_debug(round_robin([worker("a", 2), worker("bb", 1), worker("ccc", 3)]));
+    0
+}

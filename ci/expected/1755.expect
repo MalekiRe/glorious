@@ -1,0 +1,1 @@
+error: 11:5: in `main`: `()` does not implement `Get<Health>`, which `Get` of `(Column<Position>, ())` needs

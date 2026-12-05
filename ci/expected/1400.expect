@@ -1,0 +1,1 @@
+error: 14:9: in `main`: `b` is not used on every path, but a `std::task::Task` has to be used

@@ -1,0 +1,2 @@
+error: 2:50: in `narrow`: the result of a clause: lifetime `'a` is not known to last as long as `'b`: say `'a: 'b`
+error: 3:13: in `main`: the result of a clause: expected `()`, found `{integer}`

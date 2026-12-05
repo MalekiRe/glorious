@@ -1,0 +1,1 @@
+error: 7:20: `std::stream::write` performs what the implementation for a type parameter says it does, and the row written here has another's alone: write each after `|`, as `| <A as Trait>::Effects, <B as Trait>::Effects`

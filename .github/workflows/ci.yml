@@ -92,9 +92,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: logs-selftest, path: '${{ runner.temp }}/logs' }
 
-  # The error cases and the programs with their output are not in the
-  # repository: each runs where its directory is (ci/errcases, ci/expected),
-  # and says it was skipped where it is not.
+  # The error cases (ci/errcases) and the test programs with what each
+  # writes (ci/expected); what is known to differ is in ci/known.txt.
   fixtures:
     needs: build
     runs-on: ubuntu-24.04
@@ -104,16 +103,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: stage1 }
       - run: tar -xf stage1.tar
-      - name: Error cases
-        run: |
-          if [ -d ci/errcases ]; then ERRCASES=ci/errcases sh ci/verify.sh errors
-          else echo "::notice::No error cases: ci/errcases is not in the repository"; fi
+      - name: Error cases (ci/errcases)
+        run: sh ci/verify.sh errors
         env: { LOGS: '${{ runner.temp }}/logs' }
-      - name: Programs and their output
+      - name: Programs and what each writes (ci/expected)
         if: success() || failure()
-        run: |
-          if [ -d ci/expected ]; then EXPECTCASES=ci/expected sh ci/verify.sh expect
-          else echo "::notice::No programs with their output: ci/expected is not in the repository"; fi
+        run: sh ci/verify.sh expect
         env: { LOGS: '${{ runner.temp }}/logs' }
       - if: failure()
         uses: actions/upload-artifact@v4

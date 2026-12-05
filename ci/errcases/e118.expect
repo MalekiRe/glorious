@@ -1,0 +1,1 @@
+error: 5:20: in `main`: `fn() -> i32` does not implement `Show`, which `Show` of `Maybe<fn() -> i32>` needs, which `Show` of `Maybe<Maybe<fn() -> i32>>` needs

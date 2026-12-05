@@ -1,0 +1,2 @@
+fn bump<T, U>(flag: Result<T, U>) -> Result<(), ()> { let mut n = 0; if(flag) { n = n + 1 } }
+    fn main() -> i64 { bump(1 < 2); 0 }

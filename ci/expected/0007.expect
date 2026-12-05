@@ -1,0 +1,2 @@
+error: in `S`: unknown type `Nope`
+error: 2:17: in `b`: the result of a clause: expected `i64`, found `&str`

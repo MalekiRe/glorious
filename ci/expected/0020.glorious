@@ -1,0 +1,1 @@
+struct Point(i64, i64)  fn main() -> i64 { let Point(x, y) = Point(3, 4); x * x + y * y }

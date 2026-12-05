@@ -1,0 +1,2 @@
+struct P { xs: [i64; 2], n: i64 }
+fn main() -> i64 { let mut p = P { xs: [1, 2], n: 0 }; p.xs[1] = 9; p.xs[0] + p.xs[1] }

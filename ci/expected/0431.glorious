@@ -1,0 +1,1 @@
+fn main() -> (i64, i64) { let mut x = (1, 2); @out { let p = &mut x.0; *p = 9; @out(0); *p = 100; 0 }; x }

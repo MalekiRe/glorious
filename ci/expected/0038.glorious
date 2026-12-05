@@ -1,0 +1,5 @@
+struct Meters(i64)  struct Feet(i64)
+    coerce meters  fn meters(n: i64) -> Meters { Meters(n) }
+    coerce feet  fn feet(m: Meters) -> Feet { match(m) { Meters(n) => Feet(n * 3) } }
+    fn show(f: Feet) -> i64 { match(f) { Feet(n) => n } }
+    fn main() -> i64 { show(2) }

@@ -1,0 +1,4 @@
+struct D(i64)
+impl Drop for D { fn drop(d: &mut D) { host_write(d.0) } }
+fn is_some<T>(o: Option<T>) -> i64 { match(o) { Some(_) => 1, None => 0 } }
+fn main() -> i64 { is_some(Some(D(8))) }

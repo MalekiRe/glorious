@@ -1,0 +1,4 @@
+trait Show { fn show(Self) -> i64 }
+impl Show for i64 { fn show(x: i64) -> i64 { x } }
+fn apply<T, U, e: EffectRow>(f: fn(T) -> U / {| e}, x: T) -> U / {| e} { f(x) }
+fn main() -> i64 { apply(show, 1) }

@@ -1,0 +1,3 @@
+struct P { x: i64, y: i64 }
+fn gx<'a>(p: &'a mut P) -> &'a mut i64 { let x = &mut p.x; p.x = 3; x }
+fn main() -> i64 { let mut p = P { x: 1, y: 2 }; let r = gx(&mut p); *r = 7; p.x }

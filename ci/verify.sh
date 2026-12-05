@@ -12,15 +12,15 @@
 #   selftest  `glorious selftest` with the Rust VM: every test program and
 #             example on Core, the Lean bytecode machine and the VM, and the
 #             checks of `Glorious/Checks.lean`
-#   errors    the error cases (`ci/expect.sh`, each compiled from nothing):
-#             `ERRCASES` names their directory, of `eN.glorious` and
-#             `eN.expect`; they are not in the repository (skipped without)
-#   expect    programs and what each writes (`ci/expect.sh`): `EXPECTCASES`
-#             names their directory (skipped without)
-#   native    `vm/check-native.sh`: every test program built natively gives
-#             what the interpreter gives
-#   memory    `vm/check-memory.sh`: under AddressSanitizer, no program reads
-#             or writes memory it should not, and none leaves any unreached
+#   errors    the error cases, `ci/errcases` (`ci/expect.sh`, each compiled
+#             from nothing; `ERRCASES` names another directory)
+#   expect    programs and what each writes, `ci/expected` (`ci/expect.sh`;
+#             `EXPECTCASES` names another directory)
+#   native    every test program built natively gives what the interpreter
+#             gives (`vm/check-native.sh --one` on each)
+#   memory    under AddressSanitizer, no program reads or writes memory it
+#             should not, and none leaves any unreached (`vm/check-memory.sh
+#             --one` on each)
 #   backends  `vm/check-backends.sh`: the VM, and built ahead of time
 #   examples  `ci/examples.sh`: the examples and covey's programs that say
 #             what they give
@@ -30,8 +30,11 @@
 #   bench     `bench/run.sh` and `bench/compile.sh` (its budgets): reported,
 #             never failing
 #
+# What is known to differ, and why, is in `ci/known.txt`: errors, expect,
+# native and memory report it and do not fail for it (`ci/known.sh`).
 # `SHARD=K/N` (native, memory): only every Nth test program from the Kth,
-# for running one step on several machines. `JOBS`: programs at a time
+# for running one step on several machines; `CASES=DIR`: the test programs
+# a `glorious cases DIR` wrote before, not written again. `JOBS`: programs at a time
 # (default: as many as there are cores). Needs Lean's `lake` (build), Rust's
 # `cargo` and `rustc` (build, bench) and clang (native, memory, tools,
 # bench). Like the integrator's, the native and memory steps empty the
@@ -59,14 +62,20 @@ empty_cache() {
     mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}/glorious/build"
 }
 
-# `sharded SCRIPT RESULTS`: the test programs written out, and SCRIPT's
-# check of one program (`--one`) run on those of this shard; what each said
-# in $dir/RESULTS.
+# `sharded SCRIPT RESULTS`: the test programs written out (or those of
+# `CASES`, a directory `glorious cases` wrote before), and SCRIPT's check of
+# one program (`--one`) run on those of this shard (`SHARD`, default all of
+# them, `1/1`); what each said in $dir/RESULTS, the programs in $dir/shard.
 sharded() {
     dir=$(mktemp -d)
-    "$G" cases "$dir" > /dev/null || return 1
-    k=${SHARD%/*}
-    n=${SHARD#*/}
+    if [ -n "${CASES:-}" ]; then
+        for f in "$(cd "$CASES" && pwd)"/*; do ln -s "$f" "$dir/"; done
+    else
+        "$G" cases "$dir" > /dev/null || return 1
+    fi
+    k=${SHARD:-1/1}
+    n=${k#*/}
+    k=${k%/*}
     printf '%s\n' "$dir"/*.gbc | awk -v k="$k" -v n="$n" '(NR - 1) % n == k - 1' > "$dir/shard"
     xargs -P "${JOBS:-$(nproc)}" -n 1 sh "$root/$1" --one < "$dir/shard" > "$dir/$2" 2>&1
     return 0
@@ -100,63 +109,79 @@ cases() {
     [ "$rc" -eq 0 ]
 }
 step_errors() {
-    if [ -z "${ERRCASES:-}" ]; then
-        say "skipped: the error cases are not in the repository; ERRCASES=DIR names a directory of them"
-        return 0
-    fi
     built || return 1
-    GLORIOUS_FRESH=1 cases "$ERRCASES"
+    GLORIOUS_FRESH=1 cases "${ERRCASES:-ci/errcases}"
 }
 step_expect() {
-    if [ -z "${EXPECTCASES:-}" ]; then
-        say "skipped: EXPECTCASES=DIR names a directory of NAME.glorious and NAME.expect"
-        return 0
-    fi
     built || return 1
-    cases "$EXPECTCASES"
+    cases "${EXPECTCASES:-ci/expected}"
 }
+
+# `key FILE`: how `ci/known.txt` names a test program: by its text.
+key() { echo "case:$(sha256sum < "$1" | cut -c1-16)"; }
+# `listed CHECK STEM`: whether `ci/known.txt` lists the program STEM.glorious
+# for CHECK; if it does, says so, with the reason.
+listed() {
+    reason=$(sh ci/known.sh "$1" "$(key "$2.glorious")") || return 1
+    echo "known: $2 ($reason)"
+}
+# `program STEM`: the program, for a log to show what it was.
+program() { head -c 600 "$1.glorious" | sed 's/^/    | /'; echo; }
 
 step_native() {
     built || return 1
-    if [ -z "${SHARD:-}" ]; then
-        sh vm/check-native.sh
-        line=$(grep -m 1 'native as interpreted' "$log")
-    else
-        sharded vm/check-native.sh results || return 1
-        total=$(wc -l < "$dir/results")
-        same=$(grep -c '^same$' "$dir/results")
-        line="$total programs: $same native as interpreted (shard $SHARD)"
-        echo "$line"
-        grep '^differs' "$dir/results" | sort | head -50
-        grep '^not built' "$dir/results" | sort | uniq -c | sort -rn | head -30
-        rm -rf "$dir"
-    fi
+    sharded vm/check-native.sh results || return 1
+    total=$(wc -l < "$dir/results")
+    same=$(grep -c '^same$' "$dir/results")
+    known=0
+    new=0
+    sed -n 's/^differs: //p' "$dir/results" > "$dir/differs"
+    while read -r stem; do
+        if listed native "$stem"; then known=$((known + 1)); else
+            new=$((new + 1))
+            echo "differs: $stem ($(key "$stem.glorious"))"
+            program "$stem"
+            echo "  interpreted:"; head -n 10 "$stem.want" | sed 's/^/    /'
+            echo "  natively:"; head -n 10 "$stem.got" | sed 's/^/    /'
+        fi
+    done < "$dir/differs"
+    unbuilt=$(grep -c '^not built' "$dir/results")
+    grep '^not built' "$dir/results" | sort | uniq -c | sort -rn | head -30
+    rm -rf "$dir"
     empty_cache
-    say "${line:-no summary}"
-    # (`N programs: M native as interpreted`: every one.)
-    echo "$line" | awk '{ exit !($1 == $3 && $1 > 0) }'
+    say "$total programs${SHARD:+ (shard $SHARD)}: $same native as interpreted, $known known to differ (ci/known.txt), $new differ, $unbuilt not built"
+    [ "$total" -gt 0 ] && [ "$new" -eq 0 ] && [ "$unbuilt" -eq 0 ]
 }
 
 step_memory() {
     built || return 1
-    if [ -z "${SHARD:-}" ]; then
-        sh vm/check-memory.sh
-        line=$(grep -m 1 'with memory errors' "$log")
-    else
-        sharded vm/check-memory.sh memory || return 1
-        total=$(wc -l < "$dir/shard")
-        errors=$(grep -c '^errors' "$dir/memory")
-        leaks=$(grep -c '^leaks' "$dir/memory")
-        line="$total programs: $errors with memory errors, $leaks leaving memory nothing reaches (shard $SHARD)"
-        echo "$line"
-        grep '^errors' "$dir/memory" | sort | head -50
-        grep '^leaks' "$dir/memory" | sort -t' ' -k2 -rn | head -30
-        rm -rf "$dir"
-    fi
+    sharded vm/check-memory.sh memory || return 1
+    total=$(wc -l < "$dir/shard")
+    known=0
+    errors=0
+    leaks=0
+    sed -n 's/^errors: \([^ ]*\).*/\1/p' "$dir/memory" > "$dir/errors"
+    while read -r stem; do
+        if listed memory "$stem"; then known=$((known + 1)); else
+            errors=$((errors + 1))
+            grep "^errors: $stem " "$dir/memory"
+            program "$stem"
+            grep -m 1 -A 12 'ERROR: AddressSanitizer' "$stem.asan" | sed 's/^/    /'
+        fi
+    done < "$dir/errors"
+    sed -n 's/^leaks [0-9]* bytes: //p' "$dir/memory" > "$dir/leaks"
+    while read -r stem; do
+        if listed memory "$stem"; then known=$((known + 1)); else
+            leaks=$((leaks + 1))
+            grep ": $stem\$" "$dir/memory"
+            program "$stem"
+            grep -m 1 -A 12 'ERROR: LeakSanitizer' "$stem.asan" | sed 's/^/    /'
+        fi
+    done < "$dir/leaks"
+    rm -rf "$dir"
     empty_cache
-    say "${line:-no summary}"
-    # (`N programs: E with memory errors, L leaving ...`: none of either.)
-    echo "$line" | awk '{ exit !($1 > 0 && $3 == 0 && $7 == 0) }'
+    say "$total programs${SHARD:+ (shard $SHARD)}: $errors with memory errors, $leaks leaving memory nothing reaches, $known known (ci/known.txt)"
+    [ "$total" -gt 0 ] && [ "$errors" -eq 0 ] && [ "$leaks" -eq 0 ]
 }
 
 step_backends() {

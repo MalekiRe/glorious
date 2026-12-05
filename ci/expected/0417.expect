@@ -1,0 +1,1 @@
+error: 5:20: in `main`: the mutable variable `slot` lets go of what it holds when its block ends (a `defer` straight after it can take that out with `replace`), but a `File` has to be used

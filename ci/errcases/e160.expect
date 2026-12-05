@@ -1,0 +1,1 @@
+error: 3:13: in `main`: argument 1 of `run`: expected `fn() -> i64`, found `fn() -> i64 / {Log}` (effect `Log` is not handled here)

@@ -1,0 +1,1 @@
+error: 6:20: in `main`: the implementation of `Sink` for `W<T>` may leave a `T` unused, but a `Ticket` has to be used

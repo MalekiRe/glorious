@@ -1,0 +1,4 @@
+trait Twice { fn twice(Self) -> (Self, Self) }
+struct W<T>(T)
+impl<T> Twice for W<T> { fn twice(w: W<T>) -> (W<T>, W<T>) { match(w) { W(x) => (W(x), W(x)) } } }
+fn main() -> i64 { let (a, _) = W(3).twice(); match(a) { W(n) => n } }

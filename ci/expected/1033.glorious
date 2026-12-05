@@ -1,0 +1,2 @@
+fn apply<A, B, e: EffectRow>(f: fn(A) -> B / e, x: A) -> B / e { f(x) }
+fn main() -> i64 { apply({ x => x + 1 }, 2) }

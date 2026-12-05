@@ -1,0 +1,2 @@
+mod a { pub mod deep { pub(super) fn g() { 2 } } }
+fn main() { a::deep::g() }

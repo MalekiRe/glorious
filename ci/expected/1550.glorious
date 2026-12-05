@@ -1,0 +1,27 @@
+trait Concat<B> { type Out; }
+impl<B> Concat<B> for () { type Out = B; }
+impl<H, T, B> Concat<B> for (H, T) where T: Concat<B> { type Out = (H, <T as Concat<B>>::Out); }
+struct W<A>(A)
+struct Rd<A>(A)
+trait ItemTouches { type List; }
+impl<A> ItemTouches for &mut A { type List = (W<A>, ()); }
+impl<A> ItemTouches for &A { type List = (Rd<A>, ()); }
+impl ItemTouches for () { type List = (); }
+impl<H, ..R> ItemTouches for (H, ..R) where H: ItemTouches, (..R): ItemTouches,
+    <H as ItemTouches>::List: Concat<<(..R) as ItemTouches>::List> {
+    type List = <<H as ItemTouches>::List as Concat<<(..R) as ItemTouches>::List>>::Out;
+}
+trait Len { fn len() -> i64 }
+impl Len for () { fn len() -> i64 { 0 } }
+impl<H, T> Len for (H, T) where T: Len { fn len() -> i64 { 1 + <T as Len>::len() } }
+trait Touches { type List; }
+struct Qy<Q>(Q)
+impl<Q> Touches for Qy<Q> where Q: ItemTouches { type List = <Q as ItemTouches>::List; }
+impl<A> Touches for W<A> { type List = (W<A>, ()); }
+trait All { type List; }
+impl All for () { type List = (); }
+impl<H, Rest> All for (H, Rest) where H: Touches, Rest: All, <H as Touches>::List: Concat<<Rest as All>::List> {
+    type List = <<H as Touches>::List as Concat<<Rest as All>::List>>::Out;
+}
+fn count<L, Ts>(f: fn(L) -> ()) -> i64 where L: All<List = Ts>, Ts: Len { <Ts as Len>::len() }
+fn main() -> i64 { count(fn(l: (Qy<(&i64, &mut String)>, (W<i64>, ()))) { () }) }

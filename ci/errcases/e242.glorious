@@ -1,0 +1,2 @@
+fn again<'e, E, A>(a: A) -> i64 where E: Environment<'e>, A: RunsIn<E, (), Output = i64> { a() + a() }
+fn main() { again({ 4 }) }

@@ -1,0 +1,2 @@
+enum Box<T> { Box(T) }
+  fn main() -> i64 { @out { let b = Box({ @out(1) }); match(b) { Box(f) => f() }; 0 } }

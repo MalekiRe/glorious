@@ -1,0 +1,2 @@
+struct Rgb(u8, u8, u8)
+fn main() -> i64 { match(Rgb(255, 128, 0)) { Rgb(r, g, b) => int(r) + int(g) + int(b) } }

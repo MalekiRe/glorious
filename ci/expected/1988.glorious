@@ -1,0 +1,36 @@
+use std::ffi::{CString, CStr, CStrError, NulError, c_bool_from_bool, bool_from_c_bool, null, ptr_is_null, ptr_add, ptr_write_bytes, ptr_copy, read_bytes, bytes_at, Layout, allocate, Allocation};
+use std::value::{Rejected};
+extern "C" { fn strlen(s: usize) -> usize; fn toupper(c: i32) -> i32; }
+fn main() -> i64 {
+    // A text given to C, and its bytes taken back.
+    match(CString::from_str("hello")) {
+        Err(_) => 0 - 1,
+        Ok(text) =>
+            say(unsafe { strlen(CString::as_ptr(&text)) });
+            say(match(unsafe { bytes_at(CString::as_ptr(&text), 100) }) { Ok(bytes) => len_at(&bytes), Err(_) => 0 - 1 });
+            say_debug(CString::into_bytes(text));
+            // A zero inside is refused, and says where.
+            say(match(CString::from_vec(std::vec::Vec::from_array([104u8, 0u8, 105u8]))) { Ok(made) => CString::release(made); 0 - 1, Err(Rejected { value, error }) => error.position * 10 + len_at(&value) });
+            let raw = [111u8, 107u8, 0u8];
+            say(match(CStr::from_bytes_with_nul(&raw)) { Ok(view) => match(CStr::to_str(view)) { Some(s) => s, None => "?" }, Err(_) => "bad" });
+            let cut = [111u8, 107u8];
+            say(match(CStr::from_bytes_with_nul(&cut)) { Ok(_) => "ok", Err(CStrError::MissingTerminator) => "no zero", Err(_) => "bad" });
+            say(bool_from_c_bool(c_bool_from_bool(true)));
+            say(ptr_is_null(null()));
+            // Memory filled, and copied along itself.
+            match(Layout::from_size_align(8, 1)) {
+                Err(_) => 0 - 2,
+                Ok(layout) => match(allocate(layout)) {
+                    Err(_) => 0 - 3,
+                    Ok(memory) =>
+                        let at = Allocation::as_ptr(&memory);
+                        unsafe { ptr_write_bytes(at, 7u8, 8) };
+                        unsafe { ptr_write_bytes(at, 1u8, 2) };
+                        unsafe { ptr_copy(at, ptr_add(at, 1), 4) };
+                        say_debug(unsafe { read_bytes(at, 8) });
+                        Allocation::release(memory);
+                        0
+                }
+            }
+    }
+}

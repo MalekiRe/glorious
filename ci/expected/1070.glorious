@@ -1,0 +1,4 @@
+use std::vec::{Vec};
+fn total(a: &Vec<i64>) -> usize { len_at(a) }
+fn f(a: Vec<i64>) -> usize { total(&a) + total(&a) }
+fn main() -> usize { f(Vec::from_array([1, 2, 3])) }

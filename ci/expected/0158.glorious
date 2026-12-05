@@ -1,0 +1,2 @@
+fn both(p: (Bool, Bool)) -> i64 { match(p) { (Ok(_), Ok(_)) => 1, (Err(_), _) => 2, (_, Err(_)) => 3 } }
+  fn main() -> i64 { both((true, false)) }

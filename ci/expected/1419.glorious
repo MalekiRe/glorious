@@ -1,0 +1,3 @@
+enum Shape { Circle(i64), Square(i64) }
+fn area(s: Option<&Shape>) -> i64 { match(s) { Some(&Circle(r)) => *r, None => 0 } }
+fn main() -> i64 { 0 }

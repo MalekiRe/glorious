@@ -1,0 +1,4 @@
+trait Zero { fn zero() -> Self; fn two() -> Self; }
+struct W(i64)
+impl Zero for W { fn zero() -> W { W(0) } fn two() -> W { match(Self::zero()) { W(n) => W(n + 2) } } }
+fn main() -> i64 { match(<W as Zero>::two()) { W(n) => n } }

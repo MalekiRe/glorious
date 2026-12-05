@@ -1,0 +1,2 @@
+fn run<T>(f: fn() -> T) -> T { f() }
+fn main() -> i64 { run<i64>() { 7 } }

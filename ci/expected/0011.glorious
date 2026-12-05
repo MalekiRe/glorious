@@ -1,0 +1,13 @@
+struct P { name: String, n: i64 }
+fn main() -> i64 {
+    let a = String::from("x");
+    let b = String::from("y");
+    say(a == b);
+    say(a < b);
+    say(a.len() + b.len());
+    let p = P { name: String::from("q"), n: 1 };
+    let o: Option<String> = Some(String::from("q"));
+    say(o == Some(p.name.clone()));
+    say(p.name >= a);
+    0
+}

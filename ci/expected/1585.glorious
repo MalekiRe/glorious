@@ -1,0 +1,3 @@
+struct T { name: &'static str }
+impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+fn main() -> i64 { let a = T { name: "a" }; let b = T { name: "b" }; say("body"); 0 }

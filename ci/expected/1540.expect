@@ -1,0 +1,1 @@
+error: `impl Drop for G`: a `Drop` may ask its type parameters only for traits without arguments; keep what it needs in the value instead (a callable made where the trait is known)

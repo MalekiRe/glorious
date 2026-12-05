@@ -1,0 +1,3 @@
+effect Reader<'a, T> { ask() -> &'a T }
+fn get() -> i64 / {Reader<'_, i64>} { *ask() }
+fn main() -> i64 { let mut x = 9; handle get() { ask(k) => k(&x) } }

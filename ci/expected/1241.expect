@@ -1,0 +1,1 @@
+error: 5:56: in `main`: `f` is used more than once, but a `Noisy` has a `drop`, which would then run once for each

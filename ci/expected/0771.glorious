@@ -1,0 +1,7 @@
+fn main() -> usize {
+    let mut v = std::vec::Vec::new();
+    v.push(1); v.push(2);
+    say(v.len());
+    match(v.get(0)) { Some(n) => say(*n), None => () };
+    v.len()
+}

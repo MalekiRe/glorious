@@ -1,0 +1,2 @@
+fn get(r: &i64) -> i64 { *r }
+fn main() -> i64 { let xs = [1, 2, 3]; get(&xs[1]) * 10 + get(&xs[2]) }

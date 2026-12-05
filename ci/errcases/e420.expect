@@ -1,0 +1,1 @@
+error: `impl Sink for Total` does not say what `Effects` is: write `type Effects = ..;`

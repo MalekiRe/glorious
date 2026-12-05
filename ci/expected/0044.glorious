@@ -1,0 +1,2 @@
+effect Boom { boom() -> ! }
+  fn main() -> Bool { handle ((1 < 2) or { boom() }) { boom() => false } }

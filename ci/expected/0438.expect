@@ -1,0 +1,1 @@
+error: 3:81: in `main`: `x.0` is read while `k` holds a `&mut` reference to it

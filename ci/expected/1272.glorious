@@ -1,0 +1,27 @@
+use std::vec::{Vec};
+struct DropModeMark(i64);
+impl Drop for DropModeMark { fn drop(m: &mut DropModeMark) { () } }
+use core::iter::{Iterator, range, into_iter, fold, collect, map_collect, count, find_map, for_each};
+fn main() -> i64 {
+    let a = Vec::from_array([10, 20, 30, 40, 50]);
+    let s = a.as_slice();
+    say(s.len());
+    say(match(s.last()) { Some(r) => *r, None => 0 });
+    match(s.sub(1, 4)) {
+        Some(mid) =>
+            let mut it = mid.iter();
+            say(fold(&mut it, 0, { (acc, r) => acc + *r })),
+        None => say(0 - 1)
+    };
+    let mut r = range(0, 5);
+    say_debug(map_collect(&mut r, { (x) => x * x }));
+    let mut texts = into_iter(Vec::from_array(["a", "bb", "ccc"]));
+    say_debug(find_map(&mut texts, { (t) => if(t.len() == 2) { Some(t) } else { None } }));
+    say(count(&mut texts));
+    let mut total = 0;
+    let mut again = range(1, 4);
+    for_each(&mut again, { (x) => total = total + x; });
+    say(total);
+    let mut all = s.iter();
+    say(count(&mut all));
+    0 }

@@ -1,0 +1,10 @@
+enum Tree { Leaf, Node(Tree, i64, Tree) }
+fn leftmost(t: &mut Tree) -> Option<&mut i64> {
+    match(t) {
+        &mut Leaf => None,
+        &mut Node(l, v, r) => match(leftmost(l)) { Some(found) => Some(found), None => Some(v) }
+    } }
+fn main() -> i64 {
+    let mut t = Node(Node(Leaf, 2, Leaf), 5, Leaf);
+    match(leftmost(&mut t)) { Some(v) => *v = 9;, None => () };
+    match(t) { Leaf => 0, Node(l, v, r) => match(l) { Leaf => v, Node(a, w, b) => w * 10 + v } } }

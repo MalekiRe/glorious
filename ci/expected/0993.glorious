@@ -1,0 +1,5 @@
+struct D(i64)
+impl Drop for D { fn drop(d: &mut D) { host_write(d.0) } }
+struct Box<T>(T)
+fn forget<T>(b: Box<T>) -> i64 { 1 }
+fn main() -> i64 { forget(Box(D(6))) + forget(Box(3)) }

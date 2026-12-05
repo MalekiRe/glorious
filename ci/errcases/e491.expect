@@ -1,0 +1,1 @@
+error: 1:37: `match` is given what it matches in parentheses: `match(x) { pattern => .. }`, found `match`

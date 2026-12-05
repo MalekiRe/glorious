@@ -1,0 +1,24 @@
+# What is known to differ, and why: a line each, `PROGRAM CHECK REASON`.
+#
+#   PROGRAM  a path from the repository's root (`ci/expected/0123.glorious`),
+#            or `case:HASH` for a test program of `glorious cases` (the first
+#            16 digits of the sha256 of its text, as `ci/verify.sh` says it)
+#   CHECK    `expect` (ci/expect.sh: ci/errcases, ci/expected), `native`,
+#            `memory` (ci/verify.sh)
+#   REASON   one line
+#
+# The checks report these and do not fail for them; anything else that
+# differs fails. A program listed that passes is said to, to be taken out.
+#
+# (The fixtures: `ci/errcases` are programs the compiler refuses, with its
+# messages. `ci/expected` are the test programs (tests/*.cases), each with
+# what `glorious run` writes; where that is not what the selftest expects,
+# the expectation is `glorious run`'s: `()` from `main` is not shown (0076,
+# 0184, 0187, 0188, 0378, 0379); what a program writes before it goes wrong
+# is (0659, 1464, 1699); the input is given from `NAME.in` (0073, 0074,
+# 0077); and the text ends where the case's does, with no new line (0293,
+# 0556: the end of input, not the end of a line).)
+
+# tests/cases.cases 16165: `mem_alloc`, `mem_free`, then `ptr_read` of the
+# freed block, in `unsafe`.
+case:d71544e63b7c0d04 native a read after a free in `unsafe`: the interpreter stops the program, natively it is undefined (whatever the freed memory holds)

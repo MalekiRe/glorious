@@ -1,0 +1,5 @@
+struct Noisy(i64);
+impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+fn eat(n: Noisy) -> i64 { 5 }
+fn f(n: Noisy, c: Bool) -> i64 { if(c) { eat(n) } else { 7 } }
+fn main() -> i64 { say(f(Noisy(1), true)); f(Noisy(2), false) }

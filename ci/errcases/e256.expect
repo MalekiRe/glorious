@@ -1,0 +1,1 @@
+error: 3:79: in `main`: `x` is assigned while `r` holds a reference to it

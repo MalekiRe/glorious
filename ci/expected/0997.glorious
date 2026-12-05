@@ -1,0 +1,6 @@
+struct D(i64)
+impl Drop for D { fn drop(d: &mut D) { host_write(d.0) } }
+trait Sink { fn sink(x: Self) -> i64 }
+struct W<T>(T)
+impl<T> Sink for W<T> { fn sink(x: W<T>) -> i64 { 5 } }
+fn main() -> i64 { sink(W(D(3))) }

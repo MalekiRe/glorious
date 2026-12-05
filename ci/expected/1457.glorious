@@ -1,0 +1,4 @@
+enum Shape { Dot, Line(i64), Box(i64, i64) }
+fn size(s: &Shape) -> i64 { match(s) { Dot => 0, Line(n) => *n, Box(w, h) => *w * *h } }
+fn bump(s: &mut Shape) { match(s) { Line(n) => *n = *n + 1, _ => () } }
+fn main() -> i64 { let mut l = Line(3); bump(&mut l); size(&Dot) + size(&l) + size(&Box(2, 5)) }

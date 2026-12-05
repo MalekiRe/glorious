@@ -1,0 +1,5 @@
+struct Pack<..T>(T);
+trait Count { fn count(&Self) -> i64 }
+impl<A, B> Count for Pack<A, B> { fn count(p: &Pack<A, B>) -> i64 { 2 } }
+impl<A> Count for Pack<A> { fn count(p: &Pack<A>) -> i64 { 1 } }
+fn main() -> i64 { let p: Pack<i64, i64> = Pack((1, 2)); let q: Pack<i64> = Pack((7,)); p.count() * 10 + q.count() }

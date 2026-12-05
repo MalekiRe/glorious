@@ -1,0 +1,3 @@
+effect E { e() -> i64 }
+fn work() -> i64 / {E} { defer say(99); e() }
+fn main() -> i64 { let mut held = None; let r = handle work() { e(k) => held = Some(k); 3 }; held = None; r }

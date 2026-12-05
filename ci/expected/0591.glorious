@@ -1,0 +1,5 @@
+struct File(i64)
+impl Use<[1, 1]> for File {}
+fn close(File(fd): File) -> i64 { host_write(fd); fd }
+fn pick<'e, E, A, B>(c: Bool, a: A, b: B) -> i64 where E: Environment<'e> + Use<[1, 1]>, A: RunsIn<E, (), Output = i64>, B: RunsIn<E, (A,), Output = i64>, A: Use<[1, 1]> { match(c) { Ok(_) => a(), Err(_) => b(a) } }
+fn main() -> i64 { let f = File(3); pick(2 < 1, { close(f) }, { close(f) + 1 }) }

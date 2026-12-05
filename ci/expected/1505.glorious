@@ -1,0 +1,2 @@
+use std::iterator::{map, sum, next, count};
+fn main() -> i64 { let mut v = Vec::new(); v.push(1); v.push(2); v.push(3); let s: i64 = v.iter().map({ x => *x * 10 }).sum(); let mut it = v.iter(); it.next(); say(it.count()); s }

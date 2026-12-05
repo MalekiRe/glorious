@@ -1,0 +1,3 @@
+struct Sink<'a>(fn(&'a i64) -> i64)
+fn widen<'a, 'b: 'a>(s: Sink<'a>) -> Sink<'b> { s }
+fn main() -> i64 { 0 }

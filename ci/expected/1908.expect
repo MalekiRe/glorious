@@ -1,0 +1,1 @@
+error: 4:54: in `leak`: `m` could be used after its block has ended: something that uses it is the block's result

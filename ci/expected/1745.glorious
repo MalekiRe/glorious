@@ -1,0 +1,4 @@
+trait Unwrap { fn inner(Self) -> i64 }
+struct Wrap<T>(T)
+impl Unwrap for Wrap<Option<i64>> { fn inner(w: Wrap<Option<i64>>) -> i64 { match(w) { Wrap(Some(n)) => n, Wrap(None) => 0 } } }
+fn main() -> i64 { inner(Wrap(Some(4))) + inner(Wrap(None)) }

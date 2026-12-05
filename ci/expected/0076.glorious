@@ -1,0 +1,2 @@
+fn countdown(n: i64) { match(n) { 0 => (), _ => print(n); tail countdown(n - 1) } }
+  fn main() { countdown(3) }

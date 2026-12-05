@@ -1,0 +1,1 @@
+error: 4:50: in `main`: `quiet` cannot be called here: effect `std::host::Console` is not handled here

@@ -1,0 +1,1 @@
+error: 9:76: in `main`: `f` is given away while a callable this expression is still using uses it

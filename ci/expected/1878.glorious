@@ -1,0 +1,2 @@
+fn first((a, ..): (i64, &'static str, i64)) -> i64 { a }
+fn main() -> i64 { first((7, "x", 9)) }

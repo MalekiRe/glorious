@@ -1,0 +1,5 @@
+trait Double { fn double(&Self) -> i64 }
+trait Num { fn num(&Self) -> i64 }
+impl Num for i64 { fn num(x: &i64) -> i64 { *x } }
+impl<T: Num> Double for T { fn double(x: &T) -> i64 { num(x) * 2 } }
+fn main() -> i64 { double(&4) }

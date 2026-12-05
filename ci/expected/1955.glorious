@@ -1,0 +1,4 @@
+fn twice<T>(x: T, f: fn(&T) -> i64) -> i64 { let mut c = x; f(&c) + f(&c) }
+fn first(r: &i64) -> i64 { *r }
+fn both(r: &(i64, i64)) -> i64 { match(r) { &(a, b) => *a * 10 + *b } }
+fn main() -> i64 { twice(3, first) * 1000 + twice((1, 2), both) }

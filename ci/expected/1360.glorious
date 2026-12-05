@@ -1,0 +1,3 @@
+struct Cycle { n: i64 }
+enum E { Cycle(Cycle), Other }
+fn main() -> i64 { 0 }

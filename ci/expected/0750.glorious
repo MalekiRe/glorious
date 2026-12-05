@@ -1,0 +1,2 @@
+mod std { pub fn answer() -> i64 { 42 } }
+fn main() -> i64 { std::answer() }

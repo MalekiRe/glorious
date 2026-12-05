@@ -1,0 +1,3 @@
+struct Sink<'a>(fn(&'a i64) -> i64)
+fn narrow<'a, 'b: 'a>(s: Sink<'b>) -> Sink<'a> { s }
+fn main() { 0 }

@@ -1,0 +1,1 @@
+error: trait `B` would need a type to have `B` to have it, through `A`

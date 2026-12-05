@@ -1,0 +1,6 @@
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+trait Each { fn run(Self, f: fn() -> i64) -> i64 }
+impl Each for i64 { fn run(n: i64, f: fn() -> i64) -> i64 { f() + f() + n } }
+fn main() -> i64 { let t = Ticket(1); 5.run({ redeem(t) }) }

@@ -1,0 +1,1 @@
+error: 3:20: in `main`: `t` is used more than once, but a `Tree` holds a `Tree` of its own, so it can be used only once: `clone` it to use it again

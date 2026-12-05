@@ -1,0 +1,4 @@
+trait Container { type Item; fn first(Self) -> Item }
+struct Ints(i64, i64)
+impl Container for Ints { type Item = i64; fn first(c: Ints) -> i64 { c.0 } }
+fn main() -> i64 { let x: f64 = first(Ints(1, 2)); 0 }

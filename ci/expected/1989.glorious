@@ -1,0 +1,23 @@
+use std::fingerprint::{Hasher, FingerprintWriter, Digest256, Blake3, blake3};
+fn hash_text(text: &str) -> u64 { let mut h = Hasher::new(); Hasher::write(&mut h, text.as_bytes()); Hasher::finish(&h) }
+fn main() -> i64 {
+    say(hash_text(""));
+    say(hash_text("a"));
+    say(hash_text("foobar"));
+    say(Digest256::to_hex(&blake3("abc".as_bytes())));
+    let mut b = Blake3::new();
+    Blake3::update(&mut b, "ab".as_bytes());
+    Blake3::update(&mut b, "c".as_bytes());
+    let d = Blake3::finish(b);
+    say(Digest256::to_hex(&d));
+    let hex = Digest256::to_hex(&d);
+    say(match(Digest256::parse_hex(hex.as_str())) { Ok(back) => back == d, Err(_) => false });
+    say(match(Digest256::parse_hex("00ff")) { Ok(_) => "parsed", Err(_) => "refused" });
+    let mut w = FingerprintWriter::new("unit", 7u32);
+    FingerprintWriter::tag(&mut w, 1u32);
+    FingerprintWriter::u64(&mut w, 258u64);
+    FingerprintWriter::text(&mut w, "hi");
+    FingerprintWriter::digest(&mut w, &d);
+    say(Digest256::to_hex(&FingerprintWriter::finish(w)));
+    0
+}

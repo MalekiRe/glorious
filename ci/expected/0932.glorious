@@ -1,0 +1,5 @@
+trait Zero { fn zero() -> Self }
+impl Zero for i64 { fn zero() -> i64 { 0 } }
+struct P(i64)
+impl Zero for P { fn zero() -> P { P(7) } }
+fn main() -> i64 { <i64 as Zero>::zero() + <P as Zero>::zero().0 }

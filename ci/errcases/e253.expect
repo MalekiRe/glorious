@@ -1,0 +1,1 @@
+error: 2:13: in `main`: argument 1 of `apply`: lifetime `'b` is not known to last as long as `'a`: say `'b: 'a`

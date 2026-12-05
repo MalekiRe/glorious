@@ -1,0 +1,5 @@
+use std::vec::{Vec};
+trait Lend { type Item<'a>; fn next<'a>(&'a mut Self) -> Option<Item<'a>> }
+struct Words(Vec<&'static str>)
+impl Lend for Words { type Item<'a> = (i64, &'a &'static str); fn next(w: &mut Words) -> Option<(i64, &&'static str)> { Some((len_at(&(*w).0) as i64, &(*w).0[0])) } }
+fn main() -> i64 { let mut w = Words(Vec::from_array(["hey"])); match(next(&mut w)) { Some(p) => p.0 + (*(p.1)).len() as i64, None => 0 } }

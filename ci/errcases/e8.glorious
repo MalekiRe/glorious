@@ -1,0 +1,1 @@
+fn main() { let l = @out { @out }; l(1) }

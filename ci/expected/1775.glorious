@@ -1,0 +1,3 @@
+struct Counter { n: i64 }
+fn finish(c: Counter) -> i64 { c.n }
+fn main() -> i64 { let c = Counter { n: 9 }; c.finish() }

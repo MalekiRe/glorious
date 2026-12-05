@@ -1,0 +1,2 @@
+struct H<'a, T: 'a>(&'a T)
+fn main() -> i64 { let mut x = 3; match(H(&x)) { H(r) => *r } }

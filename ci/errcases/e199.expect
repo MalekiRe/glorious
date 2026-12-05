@@ -1,0 +1,1 @@
+error: 2:62: in `shrink`: the result of a clause: lifetime `'b` is not `'c`: a reference that lasts for one is used where one that lasts for the other is wanted

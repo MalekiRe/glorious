@@ -1,0 +1,2 @@
+struct Grid<const N: i64> { cells: [i64; N] }
+fn main() -> i64 { let g: Grid<2> = Grid { cells: [1, 2] }; g.cells[1] }

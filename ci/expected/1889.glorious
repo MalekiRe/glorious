@@ -1,0 +1,3 @@
+struct Counter { n: i64 }
+impl Counter { fn bump(c: Counter) -> Counter { Counter { n: c.n + 1 } } fn total(c: Counter) -> i64 { c.n } }
+fn main() -> i64 { Counter { n: 0 }.bump().bump().total() }

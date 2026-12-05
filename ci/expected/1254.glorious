@@ -1,0 +1,5 @@
+struct Noisy(i64);
+impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
+fn eat(n: Noisy) -> i64 { 5 }
+fn maybe<F0>(c: Bool, f: F0) -> i64 where F0: Fn<(), Output = i64>, F0: Use<[0, 1]> { if(c) { f() } else { 0 } }
+fn main() -> i64 { let mut n = Noisy(1); maybe(2 < 1, { eat(n) }) }

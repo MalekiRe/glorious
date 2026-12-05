@@ -1,0 +1,2 @@
+use std::text::{join, pad_start, pad_end};
+fn main() -> Bool { let h = "hello"; say(h.starts_with("he")); say(h.ends_with("lo")); say_debug(h.find("ll")); say("Hello, World".to_uppercase()); say("  hi there \n".trim()); say_debug("a,b,,c".split(",")); say_debug(" the quick  fox ".split_whitespace()); say(join(["a", "b", "c"], "-")); say("ab".repeat(3)); say_debug("-120".parse_int()); say_debug("12x".parse_int()); say(pad_start("7", 3, '0')); say(pad_end("7", 3, '.')); say(h.slice(0, 2)); say(h.slice(2, h.len())); h.contains("xyz") }

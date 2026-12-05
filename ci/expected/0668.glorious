@@ -1,0 +1,6 @@
+trait Shape { fn area(Self) -> i64  fn double(s: Self) -> i64 { area(s) * 2 } }
+struct Sq(i64)
+struct Circle(i64)
+impl Shape for Sq { fn area(Sq(n): Sq) -> i64 { n * n } }
+impl Shape for Circle { fn area(Circle(r): Circle) -> i64 { 3 * r * r }  fn double(c: Circle) -> i64 { 0 } }
+fn main() -> i64 { double(Sq(3)) + double(Circle(1)) + area(Circle(1)) }

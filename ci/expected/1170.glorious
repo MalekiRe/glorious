@@ -1,0 +1,7 @@
+use std::vec::{Vec};
+struct Ticket(i64);
+impl Use<[1, 1]> for Ticket {}
+fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
+fn drain(items: &mut Vec<Ticket>, total: i64) -> i64 { match(items.pop()) { Some(t) => let got = redeem(t); tail drain(items, total + got), None => total } }
+fn finish(v: Vec<Ticket>) { let mut v = v; match(v.pop()) { Some(t) => discard(redeem(t)); finish(v), None => match(v.finish_empty()) { Ok(_) => (), Err(rest) => finish(rest) } } }
+fn main() -> i64 { let mut v = Vec::from_array([Ticket(1), Ticket(2)]); let n = drain(&mut v, 0); finish(v); n }

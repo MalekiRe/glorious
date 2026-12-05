@@ -1,0 +1,2 @@
+fn run(g: fn() -> i64 / {Nope}) { g() }
+fn main() -> i64 { 0 }

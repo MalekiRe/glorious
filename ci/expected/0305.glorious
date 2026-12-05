@@ -1,0 +1,3 @@
+trait Reset { fn reset(&mut Self) }
+impl Reset for i64 { fn reset(p: &mut i64) { *p = 0; } }
+fn main() -> i64 { let mut n = 5; reset(&mut n); n }

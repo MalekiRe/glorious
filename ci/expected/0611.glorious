@@ -1,0 +1,2 @@
+fn apply<F>(f: F) -> i64 where F: for<'a> Fn<(&'a i64,), Output = i64> { let mut x = 5; f(&x) }
+fn main() -> i64 { apply({ r => *r * 2 }) }

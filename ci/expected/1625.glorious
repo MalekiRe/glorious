@@ -1,0 +1,3 @@
+use std::vec::{Vec};
+fn build(n: i64, acc: Vec<i64>) -> Vec<i64> { if(n == 0) { acc } else { let mut acc = acc; acc.push(n * n); build(n - 1, acc) } }
+fn main() -> i64 { let xs = build(4, Vec::new()); xs[0] * 1000 + xs[1] * 100 + xs[2] * 10 + xs[3] }

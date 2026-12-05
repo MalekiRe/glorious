@@ -1,0 +1,4 @@
+struct P { a: i64, b: i64, c: i64 }
+fn note(n: i64) -> i64 { say(n); n }
+struct Q { p: P, a: i64 }
+fn main() -> i64 { let q = Q { a: note(1), p: P { c: note(2), a: note(3), b: note(4) } }; q.a * 1000 + q.p.a * 100 + q.p.b * 10 + q.p.c }

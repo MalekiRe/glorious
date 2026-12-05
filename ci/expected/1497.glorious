@@ -1,0 +1,1 @@
+fn main() -> usize { let s = "  Hello "; say(s.trim().to_uppercase()); say("42".parse_int().unwrap_or(0) + 1); say("abc".starts_with("ab")); len("a b c".split_whitespace()) }

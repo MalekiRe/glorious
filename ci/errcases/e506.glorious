@@ -1,0 +1,2 @@
+fn f(c: Bool) -> i64 { if(c) { 1 } }
+fn main() -> i64 { f(true) }

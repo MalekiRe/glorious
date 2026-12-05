@@ -1,0 +1,4 @@
+trait Borrowed<'a> { fn get(&'a Self) -> &'a Self }
+struct W(i64)
+impl Borrowed<'a> for W { fn get(w: &W) -> &W { w } }
+fn main() -> i64 { let mut w = W(5); (*get(&w)).0 }

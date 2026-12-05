@@ -1,0 +1,2 @@
+fn incr(p: &mut i64) { *p = *p + 1 }
+fn main() -> i64 { let mut x = ((1, 2), 3); incr(&mut x.0.1); let r = &x.0; (*r).1 + x.1 }

@@ -1,0 +1,1 @@
+fn main() { @out: i64 { @out(()) } }

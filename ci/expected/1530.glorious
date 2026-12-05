@@ -1,0 +1,4 @@
+trait Name { fn name(&Self) -> i64 }
+impl<T> Name for T { fn name(x: &T) -> i64 { 1 } }
+struct Q { a: i64 }
+fn main() -> i64 { name(&5) + name(&(1, 2)) + name(&Q { a: 1 }) + name(&Some(3)) }

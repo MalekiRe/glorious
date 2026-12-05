@@ -1,0 +1,6 @@
+trait It { type St; }
+impl It for i64 { type St = &'static str; }
+struct Q2<'w, Q, N, St = <Q as It>::St> { w: &'w i64, st: St, n: N }
+fn make<'a>(w: &'a i64) -> Q2<'a, i64, i64> { Q2 { w: w, st: "s", n: 3 } }
+fn make2(w: &i64) -> Q2<i64, i64> { Q2 { w: w, st: "t", n: 4 } }
+fn main() -> i64 { let k = 1; let a = make(&k); let b = make2(&k); say(a.st); say(b.st); a.n + b.n }

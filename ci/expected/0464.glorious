@@ -1,0 +1,3 @@
+struct Holder<'a>(&'a i64)
+fn shrink<'a, 'b: 'a>(h: Holder<'b>) -> Holder<'a> { h }
+fn main() -> i64 { 0 }

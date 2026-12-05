@@ -1,0 +1,5 @@
+use std::vec::{Vec};
+trait Lending { type Item<'a>; fn next<'a>(&'a mut Self) -> Option<Item<'a>> }
+struct Windows { data: Vec<i64>, at: usize }
+impl Lending for Windows { type Item<'a> = &'a i64; fn next(w: &mut Windows) -> Option<&i64> { if(w.at < len_at(&w.data)) { w.at = w.at + 1; Some(&w.data[w.at - 1]) } else { None } } }
+fn main() -> i64 { let mut w = Windows { data: Vec::from_array([5, 6]), at: 0 }; match(next(&mut w)) { Some(x) => *x, None => 0 } }

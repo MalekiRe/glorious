@@ -1,0 +1,1 @@
+error: 1:40: in `main`: `*` assigns through a reference: expected `&mut _`, found `&{integer}`

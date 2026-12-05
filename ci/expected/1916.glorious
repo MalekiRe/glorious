@@ -1,0 +1,4 @@
+trait Wrap { type Out; fn wrap(Self) -> Out }
+impl Wrap for () { type Out = (); fn wrap(t: ()) -> () { () } }
+impl<H, ..R> Wrap for (H, ..R) where (..R): Wrap { type Out = (Option<H>, ..<(..R) as Wrap>::Out); fn wrap(t: (H, ..R)) -> (Option<H>, ..<(..R) as Wrap>::Out) { let (h, ..r) = t; (Some(h), ..wrap((..r))) } }
+fn main() -> i64 { let w = wrap((1, "a", 3)); match(w.2) { Some(n) => n, None => 0 } }

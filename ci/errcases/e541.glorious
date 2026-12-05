@@ -1,0 +1,4 @@
+trait Tag { fn tag(Self) -> i64 }
+struct Wrap<T>(T)
+impl<T> Tag for Wrap<Option<T>> { fn tag(w: Wrap<Option<T>>) -> i64 { 7 } }
+fn main() -> i64 { tag(Wrap(3)) }

@@ -1,0 +1,3 @@
+use std::vec::{Vec};
+mod a { pub struct Holder(pub Vec<i64>); impl Drop for Holder { fn drop(h: &mut Holder) { say(0) } } pub fn mk() -> Holder { Holder(Vec::from_array([1, 2])) } }
+fn main() -> usize { let h = a::mk(); let n = len_at(&h.0); n }

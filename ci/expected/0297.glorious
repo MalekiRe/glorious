@@ -1,0 +1,5 @@
+enum List<T> { Nil, Cons(T, List<T>) }
+trait Sum { fn sum(Self) -> i64 }
+impl Sum for i64 { fn sum(x: i64) -> i64 { x } }
+impl<T> Sum for List<T> where T: Sum { fn sum(l: List<T>) -> i64 { match(l) { Nil => 0, Cons(h, t) => sum(h) + sum(t) } } }
+fn main() -> i64 { sum(Cons(Cons(1, Cons(2, Nil)), Cons(Cons(3, Nil), Nil))) }

@@ -1,0 +1,4 @@
+mod m { pub fn f() -> i64 { fn h() -> i64 { g() + 1 }
+ h() }
+ fn g() -> i64 { 4 } }
+fn main() -> i64 { m::f() }

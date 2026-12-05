@@ -1,0 +1,2 @@
+fn apply(f: for<'a> fn(&'a i64) -> i64) -> i64 { let mut x = 1; let mut y = 2; f(&x) + f(&y) }
+fn main() -> i64 { apply({ r => *r + 1 }) }

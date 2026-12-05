@@ -1,0 +1,4 @@
+effect A { a() -> i64 }
+  effect B { b() -> i64 }
+  fn both<e: EffectRow>(f: fn() -> i64 / {A, B | e}) -> i64 / {A, B | e} { (handle f() { a() => 1 }) + (handle f() { b() => 2 }) }
+  fn main() -> i64 / {B, A} { both({ a() }) }

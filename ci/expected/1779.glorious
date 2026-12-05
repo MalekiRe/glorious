@@ -1,0 +1,5 @@
+trait Next { fn next(&mut Self) -> Option<i64> }
+struct Count { n: i64 }
+impl Next for Count { fn next(c: &mut Count) -> Option<i64> { c.n = c.n + 1; if(c.n > 3) { None } else { Some(c.n) } } }
+fn sum<I: Next>(it: &mut I) -> i64 { match(next(it)) { Some(n) => n + sum(it), None => 0 } }
+fn main() -> i64 { let mut c = Count { n: 0 }; sum(&mut c) }

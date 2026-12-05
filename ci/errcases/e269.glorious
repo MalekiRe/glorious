@@ -1,0 +1,4 @@
+trait Named { fn name(Self) -> i64 }
+trait Pet { fn legs(Self) -> i64 }
+fn describe<T>(p: T) -> i64 where T: Pet { name(p) }
+fn main() -> i64 { 0 }

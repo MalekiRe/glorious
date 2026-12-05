@@ -1,0 +1,4 @@
+effect Tick { tick() }
+  effect Stop { stop(i64) -> ! }
+  fn work() { defer tick(); stop(1) }
+  fn main() { handle (handle work() { tick(k) => k(()) + 1 }) { stop(v) => v } }

@@ -1,0 +1,3 @@
+mod m { pub struct P(pub i64)
+ impl P { fn hidden(p: P) -> i64 { 0 } } }
+fn main() { m::P::hidden(m::P(4)) }

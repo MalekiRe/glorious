@@ -1,0 +1,1 @@
+error: 3:40: in `main`: `c` is neither a variable nor a reference, so no field of it can be borrowed here: say what it is where it is bound (`let c: Type = ..`), or bind it with `let mut`

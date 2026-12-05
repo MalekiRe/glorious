@@ -1,0 +1,10 @@
+use std::vec::{Vec};
+fn total(s: SliceRef<i64>) -> i64 { let mut t = 0; let mut i = 0; while({ i < s.len() }) { t = t + *element_at(&s, i); i = i + 1 }; t }
+fn main() -> i64 {
+    let a: [i64; 3] = [1, 2, 3];
+    let mut v = Vec::new();
+    v.push(10); v.push(20);
+    let s = fixed_slice(&a);
+    let last = match(s.get(2)) { Some(x) => *x, None => 0 };
+    total(fixed_slice(&a)) * 100 + total(Vec::as_elements(&v)) + last * 1000
+}

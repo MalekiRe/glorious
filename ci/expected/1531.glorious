@@ -1,0 +1,4 @@
+trait Into2<U> { fn into2(Self) -> U }
+impl<T> Into2<T> for T { fn into2(x: T) -> T { x } }
+impl Into2<i64> for u8 { fn into2(x: u8) -> i64 { int(x) } }
+fn main() -> i64 { into2(5i64) + into2(u8(3)) }

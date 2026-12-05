@@ -1,0 +1,6 @@
+trait Both { fn both(x: &Self) -> String; }
+struct P<A, B>(A, B)
+impl<A: Display, B: Display> Both for P<A, B> { fn both(p: &P<A, B>) -> String { p.0.to_string() + p.1.to_string().as_str() } }
+struct W<T>(T)
+impl<T: Display> W<T> { fn describe(w: &W<T>) -> String { String::from("W:") + w.0.to_string().as_str() } }
+fn main() -> i64 { say(both(&P(1, "x"))); let w = W(5); say(w.describe()); 0 }

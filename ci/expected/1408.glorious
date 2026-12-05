@@ -1,0 +1,4 @@
+struct N(i64)
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+use std::vec::{Vec};
+fn main() -> i64 { let mut v = Vec::new(); Vec::push(&mut v, N(102)); Vec::push(&mut v, N(103)); Vec::truncate(&mut v, 1); say(Vec::len(&v)); 0 }

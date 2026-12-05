@@ -1,0 +1,3 @@
+enum Op { Add, Mul }
+impl Op { fn apply(o: &Op, a: i64, b: i64) -> i64 { match(o) { Add => a + b, Mul => a * b } } }
+fn main() -> i64 { let o = Mul; let n = 5; o.apply(6, 7) + n }

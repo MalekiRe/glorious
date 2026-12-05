@@ -1,0 +1,2 @@
+mod m { pub struct P(pub i64) }
+fn main() -> i64 { let p: m::P = m::P(4); p.0 }

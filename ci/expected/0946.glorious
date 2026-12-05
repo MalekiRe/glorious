@@ -1,0 +1,3 @@
+struct W<T: Display>(T)
+fn wrap<T>(t: T) -> W<T> where T: Display { W(t) }
+fn main() -> i64 { wrap(5).0 }

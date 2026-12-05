@@ -1,0 +1,2 @@
+fn ro(pair: &(i64, i64)) { let a = &mut pair.0; *a = 1 }
+fn main() -> i64 { 0 }

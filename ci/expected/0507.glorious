@@ -1,0 +1,9 @@
+mod geometry {
+  pub struct Point { pub x: i64, pub y: i64 }
+  pub fn origin() -> geometry::Point { Point { x: 0, y: 0 } }
+  pub fn shift(p: Point, dx: i64) -> Point { Point { x: p.x + dx, y: p.y } }
+  fn secret() -> i64 { 42 }
+  pub fn reveal() -> i64 { secret() }
+}
+use geometry::{Point, shift, origin as zero};
+fn main() -> i64 { let p = shift(zero(), 3); let q = Point { x: 1, y: p.x }; q.y + q.x }

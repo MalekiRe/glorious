@@ -1,0 +1,1 @@
+error: 8:76: in `main`: reading the variable `f` copies its value (`replace` takes it out instead), but a `Ticket` can be used only once

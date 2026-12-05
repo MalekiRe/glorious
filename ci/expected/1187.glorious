@@ -1,0 +1,4 @@
+use std::vec::{Vec};
+struct P { x: Vec<i64>, y: Vec<i64> }
+fn flip(p: &mut P) { swap(&mut p.x, &mut p.y) }
+fn main() -> usize { let mut p = P { x: Vec::from_array([1]), y: Vec::from_array([2, 3]) }; flip(&mut p); p.x.len() * 10 + p.y.len() }

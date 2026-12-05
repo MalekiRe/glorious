@@ -1,0 +1,17 @@
+use std::vec::{Vec};
+use std::iterator::{Iterator, map, fold};
+
+struct Point { x: i64, y: i64 }
+
+impl Point {
+    pub fn new(x: i64, y: i64) -> Self { Point { x, y } }
+    pub fn manhattan(s: &Self) -> i64 { s.x.abs() + s.y.abs() }
+}
+
+fn main() -> i64 {
+    let mut pts = Vec::new();
+    pts.push(Point::new(1, 2));
+    pts.push(Point::new(0 - 3, 4));
+    let mut it = pts.iter().map({ p => p.manhattan() });
+    fold(&mut it, 0, { (a, b) => a + b })
+}

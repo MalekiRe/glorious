@@ -1,0 +1,6 @@
+trait Size { fn size() -> i64 }
+impl Size for i64 { fn size() -> i64 { 8 } }
+impl<A, B> Size for (A, B) where A: Size, B: Size { fn size() -> i64 { <A as Size>::size() + <B as Size>::size() } }
+trait Twice { fn twice(&Self) -> i64 }
+impl<A, B> Twice for (A, B) where A: Size, B: Size { fn twice(p: &(A, B)) -> i64 { 2 * <Self as Size>::size() } }
+fn main() -> i64 { twice(&(1, 2)) }

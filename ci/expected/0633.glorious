@@ -1,0 +1,3 @@
+struct P(i64, i64)
+fn make() -> P { P(1, 2) }
+fn main() { let q = &mut make().0; *q }

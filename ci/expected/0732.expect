@@ -1,0 +1,1 @@
+error: 3:13: in `main`: module `c` cannot name module `a`, which is private to the first module: only a `pub mod` can be named from outside the module it is written in

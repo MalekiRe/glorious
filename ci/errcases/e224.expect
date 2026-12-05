@@ -1,0 +1,1 @@
+error: 2:32: in `main`: this field of `S` is not `pub`: only the module that declares `S` can read or borrow it

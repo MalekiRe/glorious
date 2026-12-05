@@ -1,0 +1,1 @@
+fn main() { let got = @out { Some({ @out(None) }) }; match(got) { Some(f) => f(); 0, None => 1 }; }

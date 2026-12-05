@@ -1,0 +1,8 @@
+use std::vec::{Vec};
+trait Family<T> { type Of; fn single(T) -> Of }
+struct Arrays
+struct Options
+impl<T> Family<T> for Arrays { type Of = Vec<T>; fn single(x: T) -> Vec<T> { Vec::from_array([x]) } }
+impl<T> Family<T> for Options { type Of = Option<T>; fn single(x: T) -> Option<T> { Some(x) } }
+fn make<F, T, A>(a: T) -> A where F: Family<T, Of = A> { <F as Family<T>>::single(a) }
+fn main() -> usize { let p: Vec<i64> = make<Arrays>(3); let q: Option<&'static str> = make<Options>("s"); len(p) }

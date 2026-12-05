@@ -1,0 +1,1 @@
+error: 6:20: in `main`: `sink` may leave what it is given unused, but a `File` has to be used

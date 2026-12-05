@@ -1,0 +1,4 @@
+trait Depth { fn depth(Self) -> i64 }
+impl Depth for i64 { fn depth(n: i64) -> i64 { 0 } }
+impl<T> Depth for &T where T: Depth { fn depth(r: &T) -> i64 { 1 } }
+fn main() -> i64 { let x = 5; depth(&x) + depth(x) }

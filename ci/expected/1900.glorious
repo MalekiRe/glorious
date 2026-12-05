@@ -1,0 +1,4 @@
+trait View { type Part<'a>; fn part<'a>(&'a Self) -> Part<'a> }
+struct Pair(i64, String)
+impl View for Pair { type Part<'a> = &'a String; fn part(p: &Pair) -> &String { &(*p).1 } }
+fn main() -> usize { let p = Pair(1, String::from("abc")); let s = part(&p); s.len() }

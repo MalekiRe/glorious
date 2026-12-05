@@ -1,0 +1,1 @@
+error: 15:5: in `main`: `std::index::Arena::truncate` may leave what it is given unused, but a `Ticket` has to be used

@@ -1,0 +1,1 @@
+error: 8:115: in `main`: `f` is given away while `slot`, which uses it, can still be called

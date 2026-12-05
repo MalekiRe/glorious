@@ -1,0 +1,1 @@
+error: 4:109: in `f`: this field of `Id` is not `pub`: only the module that declares `Id` can read or borrow it

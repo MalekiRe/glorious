@@ -1,0 +1,5 @@
+effect A { a() -> i64 }
+  effect H { h() -> i64 }
+  effect G { give(fn(i64) -> i64 / {A, G}) -> i64 }
+  fn work() -> i64 / {H, A} { let r = @out { defer @out(1); h() }; r + a() }
+  fn main() -> i64 / {A, G} { handle (handle (handle work() { h(k) => give(k) }) { a(k2) => k2(100) }) { give(k, kg) => cancel(k); 7 } }

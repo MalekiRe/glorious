@@ -1,0 +1,1 @@
+error: 3:20: in `main`: `k` is not used on every path, but a resumption of an operation declared `[1, 1]` has to be used

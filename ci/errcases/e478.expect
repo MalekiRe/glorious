@@ -1,0 +1,1 @@
+error: 2:33: in `pong`: argument 1 of `ping`: expected `A`, found `B` (`pong` and `ping` call each other: a type parameter is one type to both only where both give it the same name)

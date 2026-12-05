@@ -1,0 +1,8 @@
+trait Double { fn double(&Self) -> i64 }
+trait Num { fn num(&Self) -> i64 }
+impl Num for i64 { fn num(x: &i64) -> i64 { *x } }
+struct P { a: i64 }
+impl Num for P { fn num(p: &P) -> i64 { p.a } }
+impl<T: Num> Double for T { fn double(x: &T) -> i64 { num(x) * 2 } }
+fn twice<T: Num>(t: &T) -> i64 where T: Double { double(t) }
+fn main() -> i64 { twice(&4) + twice(&P { a: 10 }) }

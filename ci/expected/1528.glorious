@@ -1,0 +1,6 @@
+trait Num { fn num(&Self) -> i64 }
+impl Num for i64 { fn num(x: &i64) -> i64 { *x } }
+impl<A: Num> Num for Option<A> { fn num(o: &Option<A>) -> i64 { match(o) { Some(a) => num(a), None => 0 } } }
+trait Show { fn show(&Self) -> i64 }
+impl<T: Num> Show for T { fn show(x: &T) -> i64 { num(x) + 1 } }
+fn main() -> i64 { show(&Some(41)) }

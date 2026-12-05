@@ -1,0 +1,1 @@
+error: 1:44: `tail` cannot be used here: a `defer` runs after the call returns

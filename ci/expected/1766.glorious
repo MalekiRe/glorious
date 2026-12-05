@@ -1,0 +1,6 @@
+use std::vec::{Vec};
+struct Column<T> { items: Vec<T> }
+trait Sys { fn go(Self) -> i64 }
+impl Sys for fn(&mut Column<i64>) -> () { fn go(f: fn(&mut Column<i64>) -> ()) -> i64 { let mut a = Column { items: Vec::from_array([5]) }; f(&mut a); len_at(&a.items) as i64 } }
+fn grow(c: &mut Column<i64>) { Vec::push(&mut c.items, 1) }
+fn main() -> i64 { go(grow) }

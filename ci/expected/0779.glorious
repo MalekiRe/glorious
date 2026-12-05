@@ -1,0 +1,3 @@
+enum Tree { Leaf(i64), Node((Tree, Tree)) }
+fn bump(t: &mut Tree) { match(t) { &mut Leaf(n) => *n = *n + 1, &mut Node((Leaf(a), _)) => *a = *a + 10, _ => () } }
+fn main() -> (Tree, Tree) { let mut x = Node((Leaf(1), Leaf(2))); bump(&mut x); let mut y = Leaf(5); bump(&mut y); (x, y) }

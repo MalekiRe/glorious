@@ -1,0 +1,1 @@
+fn main() -> i64 { match(Some(2)) { Some(n) => n, None => { say(1); 0 } } }

@@ -1,0 +1,4 @@
+struct T { name: &'static str }
+impl Drop for T { fn drop(t: &mut T) { say(String::from("drop ") + t.name) } }
+fn forget<X>(x: X) -> i64 { 1 }
+fn main() -> i64 { let n = forget(T { name: "g" }); say("after"); n }

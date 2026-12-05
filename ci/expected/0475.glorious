@@ -1,0 +1,2 @@
+fn sum(pair: &(i64, i64)) -> i64 { (*pair).0 + (*pair).1 }
+fn main() -> i64 { let mut x = (3, 4); sum(&x) }

@@ -1,0 +1,1 @@
+error: 2:35: in `outer`: argument 1 of `run`: lifetime `'y` is not known to last as long as `'a`: say `'y: 'a`

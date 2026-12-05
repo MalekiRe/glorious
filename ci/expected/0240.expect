@@ -1,0 +1,1 @@
+error: 2:66: in `main`: `while` may use what it is given more than once, but a value that holds a resumption can be used only once

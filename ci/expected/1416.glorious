@@ -1,0 +1,6 @@
+use std::vec::{Vec};
+use std::parse::{Cursor};
+enum Token { Let, Num(i64) }
+struct Spot { token: Token, at: i64 }
+fn first<'a>(c: &Cursor<'a, Spot>) -> i64 { match(Cursor::peek(c)) { Some(&Spot { token: Token::Let, at }) => 1000 + *at, Some(&Spot { token: Token::Num(n), at: _ }) => *n, None => 0 - 1 } }
+fn main() -> i64 { let spots = Vec::from_array([Spot { token: Token::Num(42), at: 0 }, Spot { token: Token::Let, at: 3 }]); let c = Cursor::new(spots.as_slice()); first(&c) }

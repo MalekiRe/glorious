@@ -1,0 +1,1 @@
+error: 10:47: `f` lets go of what it is given, whatever type that is, and is used here at a type with something to destroy, which it has no way to: say the type where `f` takes it, `fn(value: Type) { .. }`

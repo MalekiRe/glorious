@@ -1,0 +1,11 @@
+trait Make { type Out; fn make(Self) -> Self::Out; }
+struct A
+impl Make for A { type Out = _; fn make(a: A) -> (i64, &'static str) { (1, "x") } }
+trait Wrap<S> { type Out; fn wrap(Self, S) -> Self::Out; }
+struct B
+fn helper<T>(t: T) -> [T; 1] { [t] }
+impl<S> Wrap<S> for B { type Out = _; fn wrap(b: B, s: S) -> _ { helper(s) } }
+trait Shout<S> { type Out; fn shout(Self, S) -> Self::Out; }
+struct C
+impl<S> Shout<S> for C { type Out = _; fn shout(c: C, s: S) -> _ { format(&s) + "!" } }
+fn main() -> i64 { let (n, s) = A.make(); say(s); say(C.shout(7)); let xs = B.wrap(5); let ys = B.wrap("a"); n + len_at(&xs) + len_at(&ys) }

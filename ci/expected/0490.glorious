@@ -1,0 +1,3 @@
+struct Point { x: i64, y: i64 }
+fn sum(Point { x, y }: Point) -> i64 { x + y }
+fn main() -> i64 { sum(Point { x: 3, y: 4 }) }

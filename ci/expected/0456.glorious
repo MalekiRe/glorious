@@ -1,0 +1,3 @@
+struct Holder<'a>(&'a i64)
+fn mk() -> Holder<'_> { let mut x = 7; Holder(&x) }
+fn main() -> i64 { 0 }

@@ -1,0 +1,5 @@
+trait Access { const WEIGHT: i64; }
+struct Read
+impl Access for Read { const WEIGHT: i64 = 3; }
+fn weight<A: Access>() -> i64 { A::WEIGHT + 1 }
+fn main() -> i64 { weight<Read>() }

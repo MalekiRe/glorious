@@ -1,0 +1,1 @@
+fn main() -> i64 { let xs: [i64; 1] = [9]; let [only] = xs; only }

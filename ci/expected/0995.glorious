@@ -1,0 +1,3 @@
+struct D(i64)
+impl Drop for D { fn drop(d: &mut D) { host_write(d.0) } }
+fn main() -> i64 { let o: Result<i64, D> = Err(D(9)); match(o) { Ok(n) => n, Err(_) => 0 } }

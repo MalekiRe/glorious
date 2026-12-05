@@ -1,0 +1,1 @@
+error: 5:24: in `main`: argument 1 of `show`: expected `Meters`, found `{integer}` (the coercions `a`, `b` all apply here, so none is chosen)

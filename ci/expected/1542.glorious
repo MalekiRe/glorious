@@ -1,0 +1,5 @@
+struct G { n: i64 }
+impl Drop for G { fn drop(g: &mut G) { say(g.n) } }
+impl G { pub fn poke(g: &mut Self) -> i64 { g.n } }
+fn make(n: i64) -> G { G { n: n } }
+fn main() -> i64 { make(8).poke(); let k = G::poke(&mut make(9)); k }

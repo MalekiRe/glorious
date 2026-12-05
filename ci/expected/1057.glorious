@@ -1,0 +1,1 @@
+fn main() -> i64 { let mut n = 0; repeat_n(4, { n = n + 3; }); n }

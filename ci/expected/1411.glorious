@@ -1,0 +1,35 @@
+use std::stream::{Read, Write, MemoryCursor, read, write, flush, write_str, BufferWriter, BufferReader, FinishWriteFailure};
+use std::host::{IoError};
+// A writer that takes so many bytes and then fails.
+struct Full { taken: std::vec::Vec<u8>, room: usize }
+impl Write for Full {
+    type Effects = {};
+    fn write(w: &mut Full, bytes: std::vec::Vec<u8>) -> Result<usize, IoError> {
+        if(w.room <= 0) { Err(IoError { code: 28 }) } else {
+            let n = if(len_at(&bytes) > w.room) { w.room } else { len_at(&bytes) };
+            w.room = w.room - n;
+            Ok(n)
+        }
+    }
+    fn flush(w: &mut Full) -> Result<(), IoError> { Ok(()) }
+}
+fn main() -> i64 {
+    let mut out = BufferWriter::new(MemoryCursor::new([]), 4);
+    write(&mut out, std::vec::Vec::from_array([1u8, 2u8]));
+    say(BufferWriter::buffered(&out));
+    write(&mut out, std::vec::Vec::from_array([3u8, 4u8, 5u8]));
+    say(BufferWriter::buffered(&out));
+    write(&mut out, std::vec::Vec::from_array([6u8]));
+    say_debug(match(BufferWriter::finish(out)) { Ok(inner) => MemoryCursor::into_inner(inner), Err(_) => std::vec::Vec::new() });
+    // A writer that fills: what was not written comes back with it.
+    let mut small = BufferWriter::new(Full { taken: std::vec::Vec::new(), room: 3 }, 100);
+    write(&mut small, std::vec::Vec::from_array([1u8, 2u8, 3u8, 4u8, 5u8]));
+    say_debug(match(BufferWriter::finish(small)) { Ok(_) => std::vec::Vec::new(), Err(failure) => failure.pending });
+    // Reading a little at a time from a reader asked rarely.
+    let mut source = MemoryCursor::new([]);
+    write_str(&mut source, "abcdefgh");
+    let mut reader = BufferReader::new(source, 5);
+    say_debug(match(read(&mut reader, 2)) { Ok(got) => got, Err(_) => std::vec::Vec::new() });
+    say_debug(match(read(&mut reader, 2)) { Ok(got) => got, Err(_) => std::vec::Vec::new() });
+    match(BufferReader::into_parts(reader)) { (inner, kept) => (MemoryCursor::position(&inner) * 10 + len_at(&kept)) as i64 }
+}

@@ -1,0 +1,2 @@
+effect Ask { ask() -> i64 }
+  fn main() -> i64 { handle ask() + 1 { ask(k) => let a = { k(1) }; let b = { k(2) }; if(1 < 2) { a() } else { b() } } }

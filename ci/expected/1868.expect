@@ -1,0 +1,1 @@
+error: 10:45: `ignore` lets go of what it is given, whatever type that is, and is used here at a type with something to destroy, which it has no way to: say the type where `ignore` takes it, `fn(value: Type) { .. }`

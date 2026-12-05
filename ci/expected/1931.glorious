@@ -1,0 +1,7 @@
+trait Join<B> { type Out; fn join(Self, B) -> Out }
+impl<B> Join<B> for () { type Out = B; fn join(a: (), b: B) -> B { b } }
+impl<H, ..R, B> Join<B> for (H, ..R) where (..R): Join<B>, <(..R) as Join<B>>::Out: Spread { type Out = (H, ..<(..R) as Join<B>>::Out); fn join(a: (H, ..R), b: B) -> (H, ..<(..R) as Join<B>>::Out) { let (h, ..r) = a; spread_cons(h, join((..r), b)) } }
+trait Count { fn count(Self) -> i64 }
+impl Count for () { fn count(t: ()) -> i64 { 0 } }
+impl<H, ..R> Count for (H, ..R) where (..R): Count { fn count(t: (H, ..R)) -> i64 { let (h, ..r) = t; 1 + count((..r)) } }
+fn main() -> i64 { count(join((1, 2, 3), (4, 5, 6))) }

@@ -1,0 +1,7 @@
+trait P { fn p(Self) -> i64
+ fn q(a: Self) -> i64 { p(a) + 1 } }
+impl P for i64 { fn p(a: i64) -> i64 { a } }
+impl P for char { fn p(a: char) -> i64 { 100 } }
+struct B<T>(T)
+impl<T> P for B<T> where T: P { fn p(b: B<T>) -> i64 { match(b) { B(x) => p(x) * 2 } } }
+fn main() -> i64 { q(4) + q('c') + q(B(4)) }

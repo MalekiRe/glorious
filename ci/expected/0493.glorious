@@ -1,0 +1,3 @@
+struct Point { x: i64, y: i64 }
+fn incr(r: &mut i64) { *r = *r + 1 }
+fn main() -> i64 { let mut p = Point { x: 1, y: 2 }; incr(&mut p.x); incr(&mut p.y); p.x + p.y }

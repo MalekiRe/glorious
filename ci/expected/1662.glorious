@@ -1,0 +1,3 @@
+use std::vec::{Vec};
+struct C { n: i64, xs: Vec<i64> }
+fn main() -> i64 { match(Some(C { n: 1, xs: Vec::from_array([4, 5]) })) { Some(c) => len_at(&c.xs) as i64 + c.n, None => 0 } }

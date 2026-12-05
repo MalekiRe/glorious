@@ -1,0 +1,40 @@
+use std::vec::{Vec};
+
+effect Emit { emit(String) }
+
+struct Listener { name: &'static str, threshold: i64 }
+
+trait Handler {
+    fn on_value(h: &Self, value: i64) -> Bool / { Emit };
+}
+
+impl Handler for Listener {
+    fn on_value(l: &Listener, value: i64) -> Bool / {Emit} {
+        if(value >= l.threshold) { emit(String::from(l.name) + " saw " + value.to_string().as_str()); true } else { false }
+    }
+}
+
+fn dispatch<H: Handler>(hs: &Vec<H>, value: i64) -> i64 / { Emit } {
+    let mut n = 0;
+    let mut i = 0;
+    while({ i < hs.len() }) {
+        if(on_value(&hs[i], value)) { n = n + 1 } else { () };
+        i = i + 1
+    };
+    n
+}
+
+fn main() -> i64 {
+    let mut hs = Vec::new();
+    hs.push(Listener { name: "low", threshold: 1 });
+    hs.push(Listener { name: "high", threshold: 10 });
+    let mut log = Vec::new();
+    let total = handle {
+        dispatch(&hs, 5) + dispatch(&hs, 15)
+    }() {
+        emit(m, k) => log.push(m); k(())
+    };
+    let mut i = 0;
+    while({ i < log.len() }) { say(&log[i]); i = i + 1 };
+    total
+}

@@ -1,0 +1,6 @@
+use std::vec::{Vec};
+struct Box1 { v: Vec<i64>, w: Vec<i64> }
+fn each_v(b: &mut Box1, f: for<'a> fn((&'a mut i64, &'a i64))) { f((&mut b.v[0], &b.w[0])) }
+fn movement(b: &mut Box1) { each_v(b, fn(x: (&mut i64, &i64)) { let (p, q) = x; *p = *p + *q }) }
+fn run_with(f: for<'a> fn(&'a mut Box1)) -> i64 { let mut b = Box1 { v: Vec::from_array([1]), w: Vec::from_array([5]) }; f(&mut b); b.v[0] }
+fn main() -> i64 { run_with(movement) }

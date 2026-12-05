@@ -1,0 +1,2 @@
+extern "C" { fn malloc(n: usize) -> usize; fn free(p: usize); fn strlen(s: usize) -> usize; fn puts(s: usize) -> i32; }
+fn main() -> i64 { unsafe { let p = malloc(6usize); ptr_write(p, 8, 72); ptr_write(p + 1usize, 8, 105); ptr_write(p + 2usize, 8, 0); puts(p); say(strlen(p)); say(ptr_read<i64>(p + 1usize, 8)); ptr_write(p, 32, 0 - 2); say(ptr_read<i64>(p, 32)); say(ptr_read<i64>(p, -32)); free(p); 0 } }

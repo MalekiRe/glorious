@@ -1,0 +1,3 @@
+fn f<T>(n: T) -> T where T: Use<[0, *]> { defer print(n); tail g(n) }
+  fn g<T>(n: T) -> T { n }
+  fn main() -> i64 { f(1) }

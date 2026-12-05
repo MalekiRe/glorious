@@ -1,0 +1,2 @@
+fn f(s: &mut Option<i64>) -> i64 { match(s) { &mut Some(n) => *n = *n + 1; 1, r => 0 } }
+fn main() -> i64 { let mut x = Some(1); let mut y = None; f(&mut x) + f(&mut y) + (x else { 0 }) }

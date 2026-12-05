@@ -1,0 +1,1 @@
+error: 2:1: `#[inline]` is not known: `#[non_exhaustive]`, `#[repr(C)]`, `#[repr(transparent)]` and `#[export_name = ".."]` are, found `fn`

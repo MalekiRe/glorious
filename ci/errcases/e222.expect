@@ -1,0 +1,1 @@
+error: `impl show::Show for pt::P` is written in the first module: an implementation is written in the module of its trait or of its type

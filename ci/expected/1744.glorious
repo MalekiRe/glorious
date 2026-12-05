@@ -1,0 +1,3 @@
+trait First { fn first(Self) -> i64 }
+impl<R> First for (i64, R) { fn first(p: (i64, R)) -> i64 { p.0 } }
+fn main() -> i64 { first((4, "x")) }

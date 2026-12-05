@@ -1,0 +1,8 @@
+use std::vec::{Vec};
+trait Family<T> { type Of; fn single(T) -> Of }
+struct Arrays
+struct Options
+impl<T> Family<T> for Arrays { type Of = Vec<T>; fn single(x: T) -> Vec<T> { Vec::from_array([x]) } }
+impl<T> Family<T> for Options { type Of = Option<T>; fn single(x: T) -> Option<T> { Some(x) } }
+fn twice<F, A, B>(a: i64, b: &'static str) -> (A, B) where F: Family<i64, Of = A>, F: Family<&'static str, Of = B> { (<F as Family<i64>>::single(a), <F as Family<&'static str>>::single(b)) }
+fn main() -> i64 { let p: (Vec<i64>, Vec<&'static str>) = twice<Arrays>(3, "x"); let q: (Option<i64>, Option<&'static str>) = twice<Options>(4, "y"); len(p.0) as i64 + len(p.1) as i64 + match(q.0) { Some(n) => n, None => 0 } }

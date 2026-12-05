@@ -1,0 +1,6 @@
+effect Ask { ask() -> i64 }
+extern "C" { fn qsort(base: usize, n: usize, size: usize, cmp: usize); fn malloc(n: usize) -> usize; }
+fn main() { handle(unsafe {
+    let p = malloc(16usize);
+    ptr_write(p, 64, 3); ptr_write(p + 8usize, 64, 1);
+    qsort(p, 2usize, 8usize, c_callback({ (a, b) => ask() }, 2)); 0 }) { ask(k) => k(1), x => x } }

@@ -1,0 +1,10 @@
+pub mod show {
+  pub trait Show { fn show(Self) -> i64 }
+  impl Show for i64 { fn show(n: i64) -> i64 { n + 100 } }
+}
+mod pt {
+  pub struct P(pub i64)
+  impl crate::show::Show for P { fn show(P(n): P) -> i64 { n } }
+}
+use show::show;
+fn main() -> i64 { show(1) + show(pt::P(2)) }

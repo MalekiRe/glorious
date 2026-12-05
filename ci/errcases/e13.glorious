@@ -1,0 +1,2 @@
+effect Choice { choose() -> Bool }
+  fn main() -> Bool { handle choose() { choose(k) => cancel(k); k(true) } }

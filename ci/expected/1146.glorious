@@ -1,0 +1,3 @@
+mod m { pub effect E { op() -> i64 } pub fn run(f: fn() -> i64 / {E}) -> i64 { handle f() { op(k) => k(41) } } }
+use m::{op, run};
+fn main() -> i64 { run({ op() + 1 }) }

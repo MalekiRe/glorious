@@ -1,0 +1,3 @@
+struct W(i64)
+impl W { fn mk(n: i64) -> Self { Self(n) } fn un(w: Self) -> i64 { match(w) { Self(n) => n } } }
+fn main() -> i64 { W::un(W::mk(8)) }

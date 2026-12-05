@@ -1,0 +1,2 @@
+fn ap<F>(f: F) -> i64 where F: for<'a> Fn<(&'a i64,), Output = &'a i64> { let mut x = 3; *f(&x) }
+fn main() { let mut g = 9; ap({ r => &g }) }
