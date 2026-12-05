@@ -1,0 +1,313 @@
+// What the formatter writes its documents with: the tokens of a source in
+// order, each once, and the comments between them where they were.
+//
+// Every token goes through `tok`, in the order of the source; what is
+// between two tokens is taken with `gap` (the comments there, and how many
+// newlines were before each and after the last), and turned into the
+// separator a layout asks for with `split` or `sep`: a comment on the line
+// of the token before it stays on that line, one on a line of its own stays
+// on one, a line comment is followed by a newline, and a newline the source
+// has is kept where the layout asks for that (`honor`), a blank line too
+// where it allows one (`blank`). Comments no separator took are written
+// before the next token by `tok`.
+//
+// Each document made here has its width on one line kept (`width`; below 0
+// if it holds a newline that is always one), so that layouts can ask
+// whether something is on one line before choosing how to lay out what is
+// around it.
+
+use std::vec::{Vec};
+use crate::front::doc::{Doc, Docs};
+use crate::front::lex::{lex, is_trivia};
+use crate::front::syntax::{Tree};
+
+// Separators, from the least to the most: nothing, a space, a space or a
+// newline (as its group is flat or broken), nothing or a newline, a newline.
+pub const NONE: i64 = 0;
+pub const SPACE: i64 = 1;
+pub const LINE: i64 = 2;
+pub const SOFT: i64 = 3;
+pub const HARD: i64 = 4;
+
+// A newline in a multi-line block comment (or an item written as it is)
+// while its document is laid out: a character no source the formatter
+// takes has (`has_mark`), turned back into a newline after (`unmark`).
+fn mark() -> char { '\u{1}' }
+pub fn has_mark(text: &str) -> Bool { text.contains("\u{1}") }
+pub fn unmark(s: String) -> String {
+    if(has_mark(s.as_str())) {
+        let mut out = String::with_capacity(s.len());
+        let bytes = s.as_bytes();
+        let mut from = 0;
+        let mut k = 0;
+        while({ k < bytes.len() }) {
+            if(int(bytes[k]) == 1) {
+                out.push_str(s.as_str().slice(from, k));
+                out.push('\n');
+                from = k + 1
+            } else { () };
+            k = k + 1
+        };
+        out.push_str(s.as_str().slice(from, s.len()));
+        out
+    } else { s }
+}
+
+pub struct Out<'a> {
+    pub t: &'a Tree,
+    pub d: Docs,
+    widths: Vec<i64>,
+    // The first token not yet written nor passed by a gap.
+    pub cur: usize,
+    // One past the last token written (0 before the first).
+    prev: usize,
+    // Whether a separator was made since the last token.
+    spaced: Bool
+}
+
+// The trivia between two tokens: its comments (token indices), the newlines
+// before each comment and, last, those after the last comment; the token
+// after it (or the end), and the one before it plus one (0 at the start).
+pub struct Gap { pub comments: Vec<usize>, pub nls: Vec<usize>, pub next: usize, pub prev: usize }
+
+pub fn out<'a>(t: &'a Tree) -> Out<'a> {
+    Out { t: t, d: Docs::new(), widths: Vec::new(), cur: 0, prev: 0, spaced: false }
+}
+
+fn keep(o: &mut Out, x: Doc, w: i64) -> Doc {
+    while({ o.widths.len() <= x.at }) { Vec::push(&mut o.widths, 0) };
+    o.widths[x.at] = w;
+    x
+}
+// The width of a document on one line; below 0 if it always holds a newline.
+pub fn width(o: &Out, x: Doc) -> i64 { if(x.at < o.widths.len()) { o.widths[x.at] } else { 0 } }
+pub fn is_hard(o: &Out, x: Doc) -> Bool { width(o, x) < 0 }
+fn sum(a: i64, b: i64) -> i64 { if(a < 0 or { b < 0 }) { -1 } else { a + b } }
+
+fn chars(s: &str) -> i64 {
+    let bytes = s.as_bytes();
+    let mut n = 0;
+    let mut i = 0;
+    while({ i < bytes.len() }) {
+        let b = int(bytes[i]);
+        if(b < 128 or { b >= 192 }) { n = n + 1 } else { () };
+        i = i + 1
+    };
+    n
+}
+
+pub fn nil(o: &mut Out) -> Doc { let x = Docs::nil(&mut o.d); keep(o, x, 0) }
+// A text without newlines.
+pub fn text(o: &mut Out, s: &str) -> Doc { let x = Docs::text(&mut o.d, s); keep(o, x, chars(s)) }
+pub fn line(o: &mut Out) -> Doc { let x = Docs::line(&mut o.d); keep(o, x, 1) }
+pub fn soft(o: &mut Out) -> Doc { let x = Docs::softline(&mut o.d); keep(o, x, 0) }
+pub fn hard(o: &mut Out) -> Doc { let x = Docs::hardline(&mut o.d); keep(o, x, -1) }
+pub fn cat(o: &mut Out, a: Doc, b: Doc) -> Doc {
+    let w = sum(width(o, a), width(o, b));
+    let x = Docs::cat(&mut o.d, a, b);
+    keep(o, x, w)
+}
+pub fn cat3(o: &mut Out, a: Doc, b: Doc, c: Doc) -> Doc { let ab = cat(o, a, b); cat(o, ab, c) }
+pub fn cats(o: &mut Out, parts: &Vec<Doc>) -> Doc {
+    if(parts.len() == 0) { nil(o) } else {
+        let mut x = parts[0];
+        let mut k = 1;
+        while({ k < parts.len() }) { x = cat(o, x, parts[k]); k = k + 1 };
+        x
+    }
+}
+pub fn nest(o: &mut Out, n: i64, x: Doc) -> Doc {
+    let w = width(o, x);
+    let y = Docs::nest(&mut o.d, n, x);
+    keep(o, y, w)
+}
+pub fn group(o: &mut Out, x: Doc) -> Doc {
+    let w = width(o, x);
+    let y = Docs::group(&mut o.d, x);
+    keep(o, y, w)
+}
+
+// A text that may have newlines, kept as `mark()`.
+fn marked(o: &mut Out, s: &str) -> Doc {
+    if(s.contains("\n")) {
+        let bytes = s.as_bytes();
+        let mut out = String::with_capacity(s.len());
+        let mut k = 0;
+        let mut from = 0;
+        while({ k < bytes.len() }) {
+            if(int(bytes[k]) == 10) {
+                out.push_str(s.slice(from, k));
+                out.push(mark());
+                from = k + 1
+            } else { () };
+            k = k + 1
+        };
+        out.push_str(s.slice(from, s.len()));
+        text(o, out.as_str())
+    } else { text(o, s) }
+}
+// A comment's text.
+fn comment(o: &mut Out, i: usize) -> Doc { let t = o.t; marked(o, Tree::token_text(t, i)) }
+
+fn newlines(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let mut n = 0;
+    let mut i = 0;
+    while({ i < bytes.len() }) { if(int(bytes[i]) == 10) { n = n + 1 } else { () }; i = i + 1 };
+    n
+}
+
+// The trivia from the first token not yet passed to the next token that is
+// not trivia, passed.
+pub fn gap(o: &mut Out) -> Gap {
+    let t = o.t;
+    let n = t.tokens.len();
+    let mut i = o.cur;
+    let mut comments = Vec::new();
+    let mut nls = Vec::new();
+    let mut count = 0;
+    while({ i < n and { is_trivia(t.tokens[i].kind) } }) {
+        if(t.tokens[i].kind == crate::front::lex::Kind::Comment) {
+            Vec::push(&mut comments, i);
+            Vec::push(&mut nls, count);
+            count = 0
+        } else { count = count + newlines(Tree::token_text(t, i)) };
+        i = i + 1
+    };
+    Vec::push(&mut nls, count);
+    o.cur = i;
+    // (What separates the tokens on either side is made from the gap,
+    // which sees that they do not join.)
+    o.spaced = true;
+    Gap { comments: comments, nls: nls, next: i, prev: o.prev }
+}
+
+// Whether the gap has comments.
+pub fn has_comments(g: &Gap) -> Bool { g.comments.len() > 0 }
+// The newlines after the gap's last comment (all of them if it has none).
+pub fn newlines_after(g: &Gap) -> usize { g.nls[g.nls.len() - 1] }
+// Whether the source has a newline anywhere in the gap.
+pub fn has_newline(g: &Gap) -> Bool {
+    let mut k = 0;
+    let mut found = false;
+    while({ k < g.nls.len() }) { if(g.nls[k] > 0) { found = true } else { () }; k = k + 1 };
+    found
+}
+
+// Whether two tokens written with nothing between them would be read as
+// others: `a` `b` as `ab`, `-` `>` as `->`, `:` `:` as `::`.
+pub fn would_join(a: &str, b: &str) -> Bool {
+    if(a.len() == 0 or { b.len() == 0 }) { false } else {
+        let both = String::from(a) + b;
+        let toks = lex(both.as_str());
+        toks.len() != 2 or { toks[0].end != a.len() }
+    }
+}
+
+// Whether the tokens on either side of a gap would join with nothing
+// between them.
+fn joins(o: &Out, g: &Gap) -> Bool {
+    let t = o.t;
+    if(g.prev == 0 or { g.next >= t.tokens.len() }) { false }
+    else { would_join(Tree::token_text(t, g.prev - 1), Tree::token_text(t, g.next)) }
+}
+
+// A gap as what separates the token before it from the one after: its
+// comments (with the newlines around those), and then the separator. The
+// separator is `kind`, or a newline where a comment needs one after it, or
+// (with `honor`) where the source has one; with `blank`, two where the
+// source has a blank line there. The comments come first so that a layout
+// can put them inside an indentation the separator is outside of (the
+// comments before a closing bracket, indented as what is inside).
+pub fn split(o: &mut Out, g: &Gap, kind: i64, honor: Bool, blank: Bool) -> (Doc, Doc) {
+    let t = o.t;
+    let mut parts = Vec::new();
+    let mut broken = false;
+    let mut need = false;
+    let mut inline = false;
+    let mut k = 0;
+    while({ k < g.comments.len() }) {
+        let c = g.comments[k];
+        if(g.prev == 0 and { k == 0 }) { broken = true }
+        else { if(g.nls[k] > 0 or { need }) {
+            let h = hard(o);
+            Vec::push(&mut parts, h);
+            if(g.nls[k] > 1 and { blank or { k > 0 } }) {
+                let h2 = hard(o);
+                Vec::push(&mut parts, h2)
+            } else { () };
+            broken = true
+        } else {
+            let sp = text(o, " ");
+            Vec::push(&mut parts, sp);
+            inline = true
+        } };
+        let cd = comment(o, c);
+        Vec::push(&mut parts, cd);
+        need = Tree::token_text(t, c).starts_with("//");
+        k = k + 1
+    };
+    let comments = cats(o, &parts);
+    let after = newlines_after(g);
+    let at_end = g.next >= t.tokens.len();
+    // (At the end of the source nothing follows; the file's end is written
+    // by the layout.)
+    let separator = if(at_end) { nil(o) }
+    else { if(broken or { need }) { newline(o, after > 1 and { blank }) }
+    else { if(honor and { after > 0 }) { newline(o, after > 1 and { blank }) }
+    else { if(kind == NONE) { if(inline or { joins(o, g) }) { text(o, " ") } else { nil(o) } }
+    else { if(kind == SPACE) { text(o, " ") }
+    else { if(kind == LINE) { line(o) }
+    else { if(kind == SOFT) { if(inline or { joins(o, g) }) { line(o) } else { soft(o) } }
+    else { newline(o, after > 1 and { blank }) } } } } } } };
+    (comments, separator)
+}
+fn newline(o: &mut Out, blank: Bool) -> Doc {
+    let h = hard(o);
+    if(blank) { let h2 = hard(o); cat(o, h, h2) } else { h }
+}
+
+// The comments of a gap and its separator, one after the other.
+pub fn sep(o: &mut Out, g: &Gap, kind: i64, honor: Bool, blank: Bool) -> Doc {
+    let (c, s) = split(o, g, kind, honor, blank);
+    cat(o, c, s)
+}
+
+// A token, written: the comments before it that no gap passed first.
+pub fn tok(o: &mut Out, i: usize) -> Doc {
+    let lead = if(o.cur < i) { let g = gap(o); sep(o, &g, NONE, false, false) } else {
+        let t = o.t;
+        if(not(o.spaced) and { o.prev > 0 }
+            and { would_join(Tree::token_text(t, o.prev - 1), Tree::token_text(t, i)) }) {
+            text(o, " ")
+        }
+        else { nil(o) }
+    };
+    let t = o.t;
+    let s = Tree::token_text(t, i);
+    let x = text(o, s);
+    o.cur = i + 1;
+    o.prev = i + 1;
+    o.spaced = false;
+    cat(o, lead, x)
+}
+
+// A node written as it is in the source, byte for byte, from its first
+// token to its last.
+pub fn verbatim(o: &mut Out, n: usize) -> Doc {
+    let t = o.t;
+    let node = t.nodes[n];
+    if(node.start >= node.end) { nil(o) } else {
+        let lead = if(o.cur < node.start) { let g = gap(o); sep(o, &g, NONE, false, false) } else {
+            nil(o)
+        };
+        let (a, b) = Tree::span(t, n);
+        let x = marked(o, t.text.as_str().slice(a, b));
+        o.cur = node.end;
+        o.prev = node.end;
+        o.spaced = false;
+        // (Never on one line with what follows: it may end in a comment.)
+        let w = keep(o, x, -1);
+        cat(o, lead, w)
+    }
+}

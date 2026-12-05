@@ -1,0 +1,1032 @@
+// The formatter: a source's syntax tree (`front::syntax`) laid out as a
+// document (`front::doc`) in lines of at most 100 characters where it can
+// be, in the style `docs/style.md` describes.
+//
+// Each node is laid out from its elements, the nodes right inside it and
+// its own tokens, in the order of the source (`emit` writes each token once,
+// with the comments around it). Most nodes are on one line, with the spaces
+// between their tokens that `spaced` says; what may break is a list in
+// brackets (`list`: one item a line, or for `use`, effects and `where` as
+// many as fit), a clause after its `=>`, operators (`binary`), `else`
+// (`else_chain`), calls one after another (`postfix`), and a function's
+// head before `where`. A newline the source has where a line may break is
+// kept, and so is a blank line between statements and items (one at most);
+// what the source writes on one line stays on one where it fits. Some
+// choices look at whether a part is on lines of its own already (`width`
+// below 0): each is made so that formatting what it gives chooses the same.
+//
+// A file with syntax errors is formatted outside its items that have them;
+// those are written as they are, byte for byte.
+
+pub mod emit;
+
+use std::vec::{Vec};
+use crate::front::doc::{Doc, Docs};
+use crate::front::syntax::{Tree, Kind, parse};
+use emit::{Out, Gap, out, gap, split, sep, tok, verbatim, nil, text, line, hard, cat, cat3, cats,
+    nest, group, width, is_hard, has_comments, has_newline, has_mark, unmark, NONE, SPACE, LINE,
+    SOFT, HARD};
+
+// The width of a line.
+pub fn line_width() -> i64 { 100 }
+
+// How a list in brackets is laid out: `{ a; b }` (spaces inside the
+// brackets, or one item a line), `(a, b)` (no spaces inside, or one item a
+// line), `{a, b}` (no spaces inside; as many items a line as fit).
+const BLOCK: i64 = 0;
+const PAREN: i64 = 1;
+const FILL: i64 = 2;
+
+// An element of a node: a node right inside it, or a token of its own that
+// is not trivia.
+struct El { node: Bool, at: usize }
+impl Use<[0, *]> for El {}
+
+fn elems(t: &Tree, n: usize) -> Vec<El> {
+    let mut out = Vec::new();
+    let node = t.nodes[n];
+    let last = n + node.size;
+    let mut c = n + 1;
+    let mut i = node.start;
+    while({ i < node.end or { c <= last } }) {
+        if(c <= last and { t.nodes[c].start <= i or { i >= node.end } }) {
+            Vec::push(&mut out, El { node: true, at: c });
+            if(t.nodes[c].end > i) { i = t.nodes[c].end } else { () };
+            c = c + 1 + t.nodes[c].size
+        } else {
+            if(not(crate::front::lex::is_trivia(t.tokens[i].kind))) {
+                Vec::push(&mut out, El { node: false, at: i })
+            } else { () };
+            i = i + 1
+        }
+    };
+    out
+}
+
+// Its first and last tokens; none for a node of no tokens.
+fn first_tok(t: &Tree, e: El) -> Option<usize> {
+    if(not(e.node)) { Some(e.at) }
+    else { if(t.nodes[e.at].start < t.nodes[e.at].end) { Some(t.nodes[e.at].start) } else { None } }
+}
+fn last_tok(t: &Tree, e: El) -> Option<usize> {
+    if(not(e.node)) { Some(e.at) }
+    else { if(t.nodes[e.at].start < t.nodes[e.at].end) { Some(t.nodes[e.at].end - 1) } else {
+        None
+    } }
+}
+// Whether it is an own token written `s`.
+fn is_tok(t: &Tree, e: El, s: &str) -> Bool { not(e.node) and { Tree::token_text(t, e.at) == s } }
+// Whether it is a node of the kind.
+fn is_node(t: &Tree, e: El, k: Kind) -> Bool { e.node and { Tree::kind(t, e.at) == k } }
+// The first own token written `s` from `from`, or `es.len()`.
+fn find_tok(t: &Tree, es: &Vec<El>, from: usize, s: &str) -> usize {
+    let mut k = from;
+    while({ k < es.len() and { not(is_tok(t, es[k], s)) } }) { k = k + 1 };
+    k
+}
+// The last own token written `s` after `from`, or `es.len()`.
+fn find_last_tok(t: &Tree, es: &Vec<El>, from: usize, s: &str) -> usize {
+    let mut k = es.len();
+    let mut found = es.len();
+    while({ k > from + 1 and { found == es.len() } }) {
+        k = k - 1;
+        if(is_tok(t, es[k], s)) { found = k } else { () }
+    };
+    found
+}
+// The first node of the kind from `from`, or `es.len()`.
+fn find_node(t: &Tree, es: &Vec<El>, from: usize, kind: Kind) -> usize {
+    let mut k = from;
+    while({ k < es.len() and { not(is_node(t, es[k], kind)) } }) { k = k + 1 };
+    k
+}
+
+fn is_word_token(t: &Tree, i: usize) -> Bool {
+    let k = t.tokens[i].kind;
+    k == crate::front::lex::Kind::Ident or { k == crate::front::lex::Kind::Lifetime }
+}
+fn is_op_token(t: &Tree, i: usize) -> Bool { t.tokens[i].kind == crate::front::lex::Kind::Op }
+
+// Words after which a bracket is what they take, not their arguments:
+// `move (a, b)`, `x as (A, B)`, `let [a, b]`.
+fn spaced_word(s: &str) -> Bool {
+    s == "move" or { s == "as" } or { s == "is" } or { s == "tail" } or { s == "else" }
+        or { s == "mut" } or { s == "impl" } or { s == "for" } or { s == "where" } or { s == "let" }
+        or { s == "in" } or { s == "dyn" } or { s == "unsafe" } or { s == "const" }
+        or { s == "static" } or { s == "and" } or { s == "or" }
+}
+// Kinds whose `<` and `>` are brackets.
+fn angled(k: Kind) -> Bool {
+    k == Kind::TypeArgs or { k == Kind::Generics } or { k == Kind::ForType } or { k == Kind::Bound }
+        or { k == Kind::QualifiedType } or { k == Kind::QualifiedExpr } or { k == Kind::Impl }
+}
+// Kinds whose braces have nothing inside them on one line: `{Console}`,
+// `{a, b}` of a `use`.
+fn tight(k: Kind) -> Bool { k == Kind::EffectRow or { k == Kind::UseTree } }
+// Kinds whose operator is written against its operand: `-x`, `&mut x`.
+fn prefixed(k: Kind) -> Bool {
+    k == Kind::PrefixExpr or { k == Kind::BorrowExpr } or { k == Kind::DerefExpr }
+        or { k == Kind::RefType } or { k == Kind::PtrType } or { k == Kind::RefPat }
+        or { k == Kind::Literal } or { k == Kind::LitPat } or { k == Kind::RestPat }
+        or { k == Kind::SpreadExpr } or { k == Kind::SpreadType }
+}
+
+// Whether a space is written between two elements of a node of kind `p`,
+// one after the other.
+fn spaced(t: &Tree, p: Kind, a: El, b: El) -> Bool {
+    match(last_tok(t, a)) {
+        None => false,
+        Some(at) => match(first_tok(t, b)) {
+            None => false,
+            Some(bt) =>
+                let x = Tree::token_text(t, at);
+                let y = Tree::token_text(t, bt);
+                let closing_angle = x == ">"
+                    and {
+                        angled(p) or { is_node(t, a, Kind::TypeArgs) }
+                            or { is_node(t, a, Kind::Generics) }
+                    };
+                // (`, ..R`, `; ..`; but `(a,)`.)
+                if((x == "," or { x == ";" }) and { y != ")" } and { y != "]" } and { y != "," }
+                    and { y != ";" } and { not(angled(p) and { y == ">" }) }) { true }
+                else { if(y == "," or { y == ";" } or { y == "." } or { y == ")" } or { y == "]" }
+                    or { y == "::" } or { y == ":" } or { y == "?" }) { false }
+                else { if(x == "(" or { x == "[" } or { x == "." } or { x == "::" } or { x == "#" }
+                    or { x == "@" }) { false }
+                else { if(x == "," or { x == ";" } or { x == ":" }) { true }
+                else { if(angled(p) and { x == "<" or { y == ">" } or { y == "<" } }) { false }
+                else { if(is_node(t, b, Kind::TypeArgs) or { is_node(t, b, Kind::Generics) }
+                    or { is_node(t, b, Kind::Params) } or { is_node(t, b, Kind::ArgList) }) {
+                    false
+                }
+                else { if(x == "!" and { p == Kind::Attr or { p == Kind::Impl } }) { false }
+                else { if(y == "{") { true }
+                else { if(x == "{") { y != "}" and { not(tight(p)) } }
+                else { if(y == "}") { not(tight(p)) }
+                else { if(prefixed(p) and { not(a.node) } and { is_op_token(t, at) }) { false }
+                else { if(y == "(" or { y == "[" }) {
+                    if(t.tokens[at].kind == crate::front::lex::Kind::Lifetime) { true }
+                    else { if(is_word_token(t, at)) { spaced_word(x) }
+                    else { not(x == ")" or { x == "]" } or { closing_angle }) } }
+                }
+                else { true } } } } } } } } } } } }
+        }
+    }
+}
+
+// A node or a token, laid out.
+fn el(o: &mut Out, e: El) -> Doc { if(e.node) { lay(o, e.at) } else { tok(o, e.at) } }
+
+// What is between two elements one after the other: the gap, as a space or
+// nothing as `spaced` says. (A function's result on a line of its own, as
+// the source has it, is indented four.)
+fn between(o: &mut Out, p: usize, a: El, b: El) -> Doc {
+    let t = o.t;
+    let g = gap(o);
+    if(is_node(t, b, Kind::RetType) and { has_newline(&g) } and { not(has_comments(&g)) }) {
+        let h = hard(o);
+        nest(o, 4, h)
+    } else {
+        let kind = if(spaced(t, Tree::kind(t, p), a, b)) { SPACE } else { NONE };
+        sep(o, &g, kind, false, false)
+    }
+}
+
+// The elements `from..to` of `p` one after the other on a line.
+fn run(o: &mut Out, p: usize, es: &Vec<El>, from: usize, to: usize) -> Doc {
+    let mut parts = Vec::new();
+    let mut k = from;
+    while({ k < to }) {
+        if(k > from) { let s = between(o, p, es[k - 1], es[k]); Vec::push(&mut parts, s) } else {
+            ()
+        };
+        let d = el(o, es[k]);
+        Vec::push(&mut parts, d);
+        k = k + 1
+    };
+    cats(o, &parts)
+}
+
+// All the elements of a node on a line.
+fn inline(o: &mut Out, n: usize) -> Doc {
+    let t = o.t;
+    let es = elems(t, n);
+    run(o, n, &es, 0, es.len())
+}
+
+// The elements `from..to` of `p`, then the gap before the element at `to`
+// (if there is one) as `spaced` says.
+fn run_then(o: &mut Out, p: usize, es: &Vec<El>, from: usize, to: usize) -> Doc {
+    let r = run(o, p, es, from, to);
+    if(to < es.len() and { to > from }) { let s = between(o, p, es[to - 1], es[to]); cat(o, r, s) }
+    else { r }
+}
+
+// ---------------------------------------------------------------- lists
+
+// Kinds that an argument list in brackets may hug when it is the only
+// argument: `f(g(x))`, `f([a, b])`, `f({ .. })` break inside it.
+fn huggable_one(k: Kind) -> Bool {
+    huggable_last(k) or { k == Kind::ArrayExpr } or { k == Kind::TupleExpr }
+        or { k == Kind::RecordExpr } or { k == Kind::CallExpr } or { k == Kind::BinaryExpr }
+        or { k == Kind::HandleExpr }
+}
+// Kinds that an argument list may hug when they are its last argument:
+// `f(a, { .. })`.
+fn huggable_last(k: Kind) -> Bool {
+    k == Kind::Block or { k == Kind::ArmBlock } or { k == Kind::FnExpr }
+        or { k == Kind::UnsafeBlock } or { k == Kind::ConstBlock } or { k == Kind::LabelScope }
+        or { k == Kind::MoveBlock }
+}
+
+// Items as runs: those the source writes on one line, on one line if they
+// fit; each run on its lines. `seps[i]` is before `items[i]` (`seps[0]`
+// is not used).
+fn runs(o: &mut Out, items: &Vec<Doc>, seps: &Vec<Doc>) -> Doc {
+    let mut out = Vec::new();
+    let mut cur = Vec::new();
+    Vec::push(&mut cur, items[0]);
+    let mut i = 1;
+    while({ i < items.len() }) {
+        if(is_hard(o, seps[i])) {
+            let r = cats(o, &cur);
+            let g = group(o, r);
+            Vec::push(&mut out, g);
+            Vec::push(&mut out, seps[i]);
+            Vec::clear(&mut cur);
+            Vec::push(&mut cur, items[i])
+        } else { Vec::push(&mut cur, seps[i]); Vec::push(&mut cur, items[i]) };
+        i = i + 1
+    };
+    let r = cats(o, &cur);
+    let g = group(o, r);
+    Vec::push(&mut out, g);
+    cats(o, &out)
+}
+
+// Items with what separates them: in runs where a separator is a newline
+// always, or (`outer`) the separators around them are; else as one.
+fn sequence(o: &mut Out, items: &Vec<Doc>, seps: &Vec<Doc>, outer: Bool) -> Doc {
+    let mut broken = outer;
+    let mut i = 1;
+    while({ i < items.len() }) { if(is_hard(o, seps[i])) { broken = true } else { () }; i = i + 1 };
+    if(broken) { runs(o, items, seps) } else {
+        let mut parts = Vec::new();
+        let mut i = 0;
+        while({ i < items.len() }) {
+            if(i > 0) { Vec::push(&mut parts, seps[i]) } else { () };
+            Vec::push(&mut parts, items[i]);
+            i = i + 1
+        };
+        cats(o, &parts)
+    }
+}
+
+// The elements `open..=close` of `p`, a list in brackets: `open` the
+// opening bracket, `close` the closing one (or `es.len()` if it is
+// missing). With `comma`, its items are what is between its commas (each
+// comma written after its item); else each element is one (a `;` written
+// after the one before it). `hug`: an argument list, which may be written
+// around its last argument, that taking the breaks.
+fn list(
+    o: &mut Out,
+    p: usize,
+    es: &Vec<El>,
+    open: usize,
+    close: usize,
+    comma: Bool,
+    style: i64,
+    hug: Bool
+) -> Doc {
+    let t = o.t;
+    let od = tok(o, es[open].at);
+    let mut items: Vec<Doc> = Vec::new();
+    let mut kinds: Vec<Option<Kind>> = Vec::new();
+    let mut gaps: Vec<Gap> = Vec::new();
+    let g0 = gap(o);
+    Vec::push(&mut gaps, g0);
+    let mut k = open + 1;
+    while({ k < close }) {
+        let from = k;
+        let mut to = k;
+        if(comma) { while({ to < close and { not(is_tok(t, es[to], ",")) } }) { to = to + 1 } }
+        else { to = k + 1 };
+        let mut d = run(o, p, es, from, to);
+        let one = if(to == from + 1 and { es[from].node }) { Some(Tree::kind(t, es[from].at)) }
+        else { None };
+        // (The comma after an item; in a block, the `;` after a function.)
+        let mut attaching = true;
+        while({ attaching and { to < close } }) {
+            if(is_tok(t, es[to], ",") or { not(comma) and { is_tok(t, es[to], ";") } }) {
+                let g = gap(o);
+                let s = sep(o, &g, NONE, false, false);
+                let c = tok(o, es[to].at);
+                d = cat3(o, d, s, c);
+                to = to + 1;
+                attaching = not(comma)
+            } else { attaching = false }
+        };
+        k = to;
+        Vec::push(&mut items, d);
+        Vec::push(&mut kinds, one);
+        let g = gap(o);
+        Vec::push(&mut gaps, g)
+    };
+    let cd = if(close < es.len()) { tok(o, es[close].at) } else { nil(o) };
+    let m = items.len();
+    if(m == 0) {
+        let (c, s) = split(o, &gaps[0], NONE, false, false);
+        let inner = nest(o, 4, c);
+        let all = cats(o, &Vec::from_array([od, inner, s, cd]));
+        group(o, all)
+    } else {
+        // (An argument list written around its last argument: no comments,
+        // no newline, the arguments before it short on one line (or on
+        // lines of their own already), the last a block or a callable, or
+        // on lines of its own already and a call or a list. And a block of
+        // one statement on lines of its own, written so: `or { a and {`.)
+        let mut plain = true;
+        let mut j = 0;
+        while({ j < gaps.len() }) {
+            if(has_comments(&gaps[j]) or { has_newline(&gaps[j]) }) { plain = false } else { () };
+            j = j + 1
+        };
+        let mut before = 0;
+        let mut j = 0;
+        while({ j + 1 < m }) {
+            let w = width(o, items[j]);
+            if(w >= 0) { before = before + w + 2 } else { () };
+            j = j + 1
+        };
+        let last_hard = is_hard(o, items[m - 1]);
+        let last_kind = kinds[m - 1];
+        let fits_kind = match(last_kind) {
+            Some(lk) => if(m == 1 or { last_hard }) { huggable_one(lk) } else { huggable_last(lk) },
+            None => false
+        };
+        let hugged = if(style == PAREN) { hug and { plain } and { before <= 50 } and { fits_kind } }
+        else { style == BLOCK and { plain } and { m == 1 } and { last_hard } };
+        if(hugged) {
+            let mut parts = Vec::from_array([od]);
+            if(style == BLOCK) {
+                let s = sep(o, &gaps[0], SPACE, false, false);
+                Vec::push(&mut parts, s)
+            } else { () };
+            let mut i = 0;
+            while({ i < m }) {
+                if(i > 0) {
+                    let s = sep(o, &gaps[i], SPACE, false, false);
+                    Vec::push(&mut parts, s)
+                } else { () };
+                Vec::push(&mut parts, items[i]);
+                i = i + 1
+            };
+            if(style == BLOCK) {
+                let s = sep(o, &gaps[m], SPACE, false, false);
+                Vec::push(&mut parts, s)
+            } else { () };
+            Vec::push(&mut parts, cd);
+            cats(o, &parts)
+        } else {
+            let edge = if(style == BLOCK) { LINE }
+            else { if(style == PAREN) { SOFT } else { NONE } };
+            let honor = style != FILL;
+            let s0 = sep(o, &gaps[0], edge, honor, false);
+            let mut seps = Vec::from_array([s0]);
+            let mut i = 1;
+            while({ i < m }) {
+                let s = sep(o, &gaps[i], LINE, honor, style == BLOCK);
+                Vec::push(&mut seps, s);
+                i = i + 1
+            };
+            let (ce, se) = split(o, &gaps[m], edge, honor, false);
+            if(style == FILL) {
+                let mut parts = Vec::from_array([od, s0, items[0]]);
+                let mut i = 1;
+                while({ i < m }) {
+                    let x = cat(o, seps[i], items[i]);
+                    let nx = nest(o, 4, x);
+                    let g = group(o, nx);
+                    Vec::push(&mut parts, g);
+                    i = i + 1
+                };
+                Vec::push(&mut parts, ce);
+                Vec::push(&mut parts, se);
+                Vec::push(&mut parts, cd);
+                cats(o, &parts)
+            } else {
+                let around = is_hard(o, s0) or { is_hard(o, ce) } or { is_hard(o, se) };
+                let body = sequence(o, &items, &seps, around);
+                let inner = cat3(o, s0, body, ce);
+                let nested = nest(o, 4, inner);
+                let all = cats(o, &Vec::from_array([od, nested, se, cd]));
+                group(o, all)
+            }
+        }
+    }
+}
+
+// A node with a list in brackets among its elements: the first own token
+// `open` and the last `close` after it; what is before and after them on a
+// line.
+fn bracketed(
+    o: &mut Out,
+    n: usize,
+    open: &str,
+    close: &str,
+    comma: Bool,
+    style: i64,
+    hug: Bool
+) -> Doc {
+    let t = o.t;
+    let es = elems(t, n);
+    let i = find_tok(t, &es, 0, open);
+    if(i >= es.len()) { run(o, n, &es, 0, es.len()) } else {
+        let j = find_last_tok(t, &es, i, close);
+        let head = run_then(o, n, &es, 0, i);
+        let l = list(o, n, &es, i, j, comma, style, hug);
+        if(j + 1 < es.len()) {
+            let s = between(o, n, es[j], es[j + 1]);
+            let rest = run(o, n, &es, j + 1, es.len());
+            cats(o, &Vec::from_array([head, l, s, rest]))
+        } else { cat(o, head, l) }
+    }
+}
+
+// ---------------------------------------------------------------- items
+
+// An item, or a function anywhere: its head on a line where it fits (with
+// `where` and what it asks the first to break onto a line of its own),
+// then its body: an own `{ .. }` of items (with `comma`, between commas),
+// or a body node (`Block`, `RecordFields`).
+fn item(o: &mut Out, n: usize, comma: Bool) -> Doc {
+    let t = o.t;
+    let es = elems(t, n);
+    let open = find_tok(t, &es, 0, "{");
+    let body = if(open < es.len()) { open } else {
+        let b = find_node(t, &es, 0, Kind::Block);
+        if(b < es.len()) { b } else { find_node(t, &es, 0, Kind::RecordFields) }
+    };
+    let w = find_node(t, &es, 0, Kind::Where);
+    // (Where the head is on lines of its own already, `where` on its last
+    // line if it fits.)
+    let head = if(w < body and { w > 0 }) {
+        let a = run(o, n, &es, 0, w);
+        let g = gap(o);
+        let s = if(is_hard(o, a) and { not(has_newline(&g)) } and { not(has_comments(&g)) }) {
+            let l = line(o);
+            group(o, l)
+        }
+        else { sep(o, &g, LINE, true, false) };
+        let b = run(o, n, &es, w, body);
+        let all = cat3(o, a, s, b);
+        group(o, all)
+    } else { run(o, n, &es, 0, body) };
+    if(body >= es.len()) { head } else {
+        let g = gap(o);
+        let s = sep(o, &g, SPACE, true, false);
+        let (b, after) = if(body == open) {
+            let close = find_last_tok(t, &es, open, "}");
+            let l = list(o, n, &es, open, close, comma, BLOCK, false);
+            (l, close + 1)
+        } else { let b = lay(o, es[body].at); (b, body + 1) };
+        let start = cat3(o, head, s, b);
+        if(after < es.len()) {
+            let s2 = between(o, n, es[after - 1], es[after]);
+            let rest = run(o, n, &es, after, es.len());
+            cat3(o, start, s2, rest)
+        } else { start }
+    }
+}
+
+// `where` and what it asks: as many on a line as fit, the rest on lines
+// indented four.
+fn where_clause(o: &mut Out, n: usize) -> Doc {
+    let t = o.t;
+    let es = elems(t, n);
+    if(es.len() < 2 or { not(is_tok(t, es[0], "where")) }) { run(o, n, &es, 0, es.len()) } else {
+        let mut parts = Vec::new();
+        let w = tok(o, es[0].at);
+        Vec::push(&mut parts, w);
+        let mut k = 1;
+        while({ k < es.len() }) {
+            let g = gap(o);
+            let mut to = k;
+            while({ to < es.len() and { not(is_tok(t, es[to], ",")) } }) { to = to + 1 };
+            let pred = run(o, n, &es, k, to);
+            let withc = if(to < es.len()) {
+                let s = between(o, n, es[to - 1], es[to]);
+                let c = tok(o, es[to].at);
+                to = to + 1;
+                cat3(o, pred, s, c)
+            } else { pred };
+            if(k == 1) {
+                let s = sep(o, &g, SPACE, false, false);
+                Vec::push(&mut parts, s);
+                Vec::push(&mut parts, withc)
+            } else {
+                let s = sep(o, &g, LINE, false, false);
+                let x = cat(o, s, withc);
+                let nx = nest(o, 4, x);
+                let gx = group(o, nx);
+                Vec::push(&mut parts, gx)
+            };
+            k = to
+        };
+        cats(o, &parts)
+    }
+}
+
+// An attribute and the item it is written before, on its line or the next
+// as the source has it.
+fn attr(o: &mut Out, n: usize) -> Doc {
+    let t = o.t;
+    let es = elems(t, n);
+    let m = es.len();
+    if(m > 0 and { es[m - 1].node }) {
+        let a = run(o, n, &es, 0, m - 1);
+        let g = gap(o);
+        let s = sep(o, &g, SPACE, true, false);
+        let i = lay(o, es[m - 1].at);
+        cat3(o, a, s, i)
+    } else { run(o, n, &es, 0, m) }
+}
+
+// ---------------------------------------------------------------- expressions
+
+// A clause: its patterns, `=>`, and its statements, after `=>` on its line
+// where they fit, else on the lines after it, indented four.
+fn arm(o: &mut Out, n: usize) -> Doc {
+    let t = o.t;
+    let es = elems(t, n);
+    let a = find_tok(t, &es, 0, "=>");
+    if(a >= es.len() or { a + 1 >= es.len() }) { run(o, n, &es, 0, es.len()) } else {
+        let pats = run(o, n, &es, 0, a);
+        let s = if(a > 0) { let g = gap(o); sep(o, &g, SPACE, false, false) } else { nil(o) };
+        let arrow = tok(o, es[a].at);
+        let g1 = gap(o);
+        let mut items = Vec::new();
+        let mut seps = Vec::new();
+        let mut k = a + 1;
+        while({ k < es.len() }) {
+            if(k > a + 1) {
+                let g = gap(o);
+                let s = sep(o, &g, LINE, true, true);
+                Vec::push(&mut seps, s)
+            } else { let x = nil(o); Vec::push(&mut seps, x) };
+            let d = el(o, es[k]);
+            Vec::push(&mut items, d);
+            k = k + 1
+        };
+        let rest = if(has_comments(&g1) or { has_newline(&g1) }) {
+            let s1 = sep(o, &g1, LINE, true, false);
+            let h = is_hard(o, s1);
+            let body = sequence(o, &items, &seps, h);
+            let x = cat(o, s1, body);
+            nest(o, 4, x)
+        } else {
+            let body = sequence(o, &items, &seps, false);
+            if(items.len() == 1 and { is_hard(o, body) }) {
+                let s1 = sep(o, &g1, SPACE, false, false);
+                cat(o, s1, body)
+            } else {
+                let s1 = sep(o, &g1, LINE, false, false);
+                let x = cat(o, s1, body);
+                nest(o, 4, x)
+            }
+        };
+        let all = cats(o, &Vec::from_array([pats, s, arrow, rest]));
+        group(o, all)
+    }
+}
+
+fn op_text<'a>(t: &'a Tree, n: usize) -> &'a str {
+    let es = elems(t, n);
+    if(es.len() == 3 and { not(es[1].node) }) { Tree::token_text(t, es[1].at) } else { "" }
+}
+// Operators broken before together: the same, or both `+` and `-`, or
+// both `*`, `/` and `%`.
+fn same_level(a: &str, b: &str) -> Bool {
+    a == b or { (a == "+" or { a == "-" }) and { b == "+" or { b == "-" } } }
+        or {
+            (a == "*" or { a == "/" } or { a == "%" })
+                and { b == "*" or { b == "/" } or { b == "%" } }
+        }
+}
+
+// Operands and operators: on a line where they fit, else broken before
+// operators (as many operands on a line as fit), the lines after the first
+// indented four. A chain of the same operator, `a + b + c`, is one. An
+// operand on lines of its own stays after its operator (`a and {`), and so
+// does a block when `and {` fits on the line, the block broken instead.
+fn binary(o: &mut Out, n: usize) -> Doc {
+    let t = o.t;
+    let es = elems(t, n);
+    if(es.len() != 3 or { es[1].node } or { not(es[0].node) } or { not(es[2].node) }) {
+        run(o, n, &es, 0, es.len())
+    }
+    else { if(Tree::token_text(t, es[1].at) == "else") { else_chain(o, n, &es) } else {
+        let op = Tree::token_text(t, es[1].at);
+        let mut chain = Vec::from_array([n]);
+        let mut l = es[0].at;
+        while({ Tree::kind(t, l) == Kind::BinaryExpr and { same_level(op_text(t, l), op) } }) {
+            Vec::push(&mut chain, l);
+            let les = elems(t, l);
+            l = les[0].at
+        };
+        let first = lay(o, l);
+        let mut parts = Vec::from_array([first]);
+        let mut j = chain.len();
+        while({ j > 0 }) {
+            j = j - 1;
+            let ces = elems(t, chain[j]);
+            let g1 = gap(o);
+            let opd = tok(o, ces[1].at);
+            let g2 = gap(o);
+            let r = lay(o, ces[2].at);
+            let s2 = sep(o, &g2, SPACE, false, false);
+            // (The lines the source breaks the operands into are laid out
+            // again; but an operand on lines of its own stays on the line
+            // of its operator, and that on a line of its own where the
+            // source has it so, as the lines before it were laid out.)
+            if(is_hard(o, r)
+                and { not(has_newline(&g1) or { has_newline(&g2) } or { has_comments(&g1) }) }) {
+                let s1 = sep(o, &g1, SPACE, false, false);
+                let x = cats(o, &Vec::from_array([s1, opd, s2, r]));
+                Vec::push(&mut parts, x)
+            } else {
+                let s1 = if(is_hard(o, r) and { not(has_comments(&g1)) }) { hard(o) } else {
+                    sep(o, &g1, LINE, false, false)
+                };
+                let x = cats(o, &Vec::from_array([s1, opd, s2, r]));
+                let nx = nest(o, 4, x);
+                let gx = group(o, nx);
+                Vec::push(&mut parts, gx)
+            }
+        };
+        cats(o, &parts)
+    } }
+}
+
+// Whether a block is one `if` alone, `{ if(c) { .. } else { .. } }`, on
+// its line: then after `else` it is laid out as part of the `if` before it.
+fn chain_block(t: &Tree, b: usize) -> Bool {
+    if(Tree::kind(t, b) != Kind::Block) { false } else {
+        let es = elems(t, b);
+        if(es.len() != 3 or { not(is_tok(t, es[0], "{")) } or { not(is_tok(t, es[2], "}")) }
+            or { not(is_node(t, es[1], Kind::ExprStmt)) }) { false } else {
+            let s = es[1].at;
+            let ses = elems(t, s);
+            let inner_ok = ses.len() == 1 and { ses[0].node } and {
+                let e = ses[0].at;
+                let k = Tree::kind(t, e);
+                (k == Kind::BinaryExpr and { op_text(t, e) == "else" })
+                    or { k == Kind::CallExpr and {
+                        let ces = elems(t, e);
+                        ces.len() > 0 and { is_node(t, ces[0], Kind::NameExpr) }
+                            and { Tree::text_of(t, ces[0].at) == "if" }
+                    } }
+            };
+            // (Nothing but spaces around the `if`: no comment, no newline.)
+            let mut plain = true;
+            let mut i = es[0].at + 1;
+            while({ i < t.nodes[s].start }) {
+                if(Tree::token_text(t, i).contains("\n")
+                    or { not(crate::front::lex::is_trivia(t.tokens[i].kind)) }
+                    or { t.tokens[i].kind == crate::front::lex::Kind::Comment }) { plain = false }
+                else { () };
+                i = i + 1
+            };
+            let mut i = t.nodes[s].end;
+            while({ i < es[2].at }) {
+                if(Tree::token_text(t, i).contains("\n")
+                    or { not(crate::front::lex::is_trivia(t.tokens[i].kind)) }
+                    or { t.tokens[i].kind == crate::front::lex::Kind::Comment }) { plain = false }
+                else { () };
+                i = i + 1
+            };
+            inner_ok and { plain }
+        }
+    }
+}
+
+// `if(c) { a } else { b }`: on a line where it fits; else its blocks broken
+// first, `} else {`, and `else` on a line of its own, as the `if` before it,
+// where `.. else {` does not fit on the line. After `else`, an `if` alone
+// in a block continues a chain: `else { if(d) { b }`, laid out as one: on a
+// line where it fits, else each `else` of it on a line of its own, lined up
+// with the first, the rest of the chain after each on one line where it
+// fits.
+fn else_chain(o: &mut Out, n: usize, es: &Vec<El>) -> Doc {
+    let t = o.t;
+    let left = lay(o, es[0].at);
+    let g1 = gap(o);
+    let el = tok(o, es[1].at);
+    let g2 = gap(o);
+    let rn = es[2].at;
+    let chained = chain_block(t, rn);
+    let right = if(chained) {
+        let bes = elems(t, rn);
+        let ob = tok(o, bes[0].at);
+        let ga = gap(o);
+        let sa = sep(o, &ga, SPACE, false, false);
+        // (The statement has no tokens of its own: its `if`, as part of
+        // this one.)
+        let ses = elems(t, bes[1].at);
+        let e = ses[0].at;
+        let inner = if(Tree::kind(t, e) == Kind::BinaryExpr) {
+            let ees = elems(t, e);
+            else_chain(o, e, &ees)
+        } else { lay(o, e) };
+        let gb = gap(o);
+        let sb = sep(o, &gb, SPACE, false, false);
+        let cb = tok(o, bes[2].at);
+        cats(o, &Vec::from_array([ob, sa, inner, sb, cb]))
+    } else { lay(o, rn) };
+    let s2 = sep(o, &g2, SPACE, false, false);
+    if(has_comments(&g1) or { has_newline(&g1) } or { is_hard(o, left) } or { chained }) {
+        let s1 = if(has_comments(&g1) or { has_newline(&g1) }) { sep(o, &g1, LINE, true, false) }
+        else { if(is_hard(o, left)) { text(o, " ") } else { line(o) } };
+        let all = cats(o, &Vec::from_array([left, s1, el, s2, right]));
+        group(o, all)
+    } else {
+        // (`else` on the line before it or the next as it fits there, after
+        // the block before it is laid out; with a short block after it, as
+        // `else { () }`, so that the block is not broken instead.)
+        let l = line(o);
+        let short = not(is_hard(o, right)) and { width(o, right) <= 20 };
+        let rest = if(short) { let x = cats(o, &Vec::from_array([l, el, s2, right])); group(o, x) }
+        else {
+            let gl = group(o, l);
+            cats(o, &Vec::from_array([gl, el, s2, right]))
+        };
+        let all = cat(o, left, rest);
+        group(o, all)
+    }
+}
+
+// ---------------------------------------------------------------- chains
+
+// The calls, fields and indexes around an expression's first operand,
+// outermost first: `a.b(c).d[e]` is three around `a`.
+fn spine(t: &Tree, n: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut cur = n;
+    let mut going = true;
+    while({ going }) {
+        let k = Tree::kind(t, cur);
+        if(k == Kind::CallExpr or { k == Kind::FieldExpr } or { k == Kind::IndexExpr }) {
+            let es = elems(t, cur);
+            if(es.len() > 1 and { es[0].node }) { Vec::push(&mut out, cur); cur = es[0].at } else {
+                going = false
+            }
+        } else { going = false }
+    };
+    out
+}
+
+// How many method calls, `.name(..)`, a spine has.
+fn method_calls(t: &Tree, sp: &Vec<usize>) -> usize {
+    let mut count = 0;
+    let mut k = 0;
+    while({ k < sp.len() }) {
+        if(Tree::kind(t, sp[k]) == Kind::CallExpr) {
+            let es = elems(t, sp[k]);
+            if(is_node(t, es[0], Kind::FieldExpr)) { count = count + 1 } else { () }
+        } else { () };
+        k = k + 1
+    };
+    count
+}
+
+// An expression with calls and fields after it: on a line where it fits,
+// else each `.name(..)` on a line of its own, indented four; with two
+// method calls or more. Where only the arguments of the last call are on
+// lines of their own, and what is before them is short, those break
+// instead.
+fn postfix(o: &mut Out, n: usize) -> Doc {
+    let t = o.t;
+    let sp = spine(t, n);
+    if(method_calls(t, &sp) < 2) { inline(o, n) } else {
+        let innermost = sp[sp.len() - 1];
+        let base_es = elems(t, innermost);
+        let base = lay(o, base_es[0].at);
+        // (The elements after the first of each, in order, and the gaps
+        // before them; where a `.` starts a part.)
+        let mut docs = Vec::new();
+        let mut gaps = Vec::new();
+        let mut kinds = Vec::new();
+        let mut dot = Vec::new();
+        let mut last_dot = 0;
+        let mut j = sp.len();
+        while({ j > 0 }) {
+            j = j - 1;
+            let s = sp[j];
+            let k = Tree::kind(t, s);
+            let es = elems(t, s);
+            let mut i = 1;
+            while({ i < es.len() }) {
+                let g = gap(o);
+                let starts = k == Kind::FieldExpr and { i == 1 } and { is_tok(t, es[1], ".") };
+                if(starts) { last_dot = docs.len() } else { () };
+                Vec::push(&mut kinds, if(spaced(t, k, es[i - 1], es[i])) { SPACE } else { NONE });
+                Vec::push(&mut dot, starts);
+                Vec::push(&mut gaps, g);
+                let d = el(o, es[i]);
+                Vec::push(&mut docs, d);
+                i = i + 1
+            }
+        };
+        let mut broken = false;
+        let mut before = width(o, base);
+        let mut last_hard = false;
+        let mut i = 0;
+        while({ i < docs.len() }) {
+            if(dot[i] and { has_newline(&gaps[i]) }) { broken = true } else { () };
+            let w = width(o, docs[i]);
+            if(i < last_dot) {
+                if(w < 0 or { before < 0 }) { before = -1 } else { before = before + w }
+            }
+            else { if(w < 0) { last_hard = true } else { () } };
+            i = i + 1
+        };
+        let chained = broken or { not(last_hard) } or { before < 0 } or { before > 50 };
+        let mut parts = Vec::new();
+        let mut i = 0;
+        while({ i < docs.len() }) {
+            let s = if(chained and { dot[i] }) { sep(o, &gaps[i], SOFT, true, false) } else {
+                sep(o, &gaps[i], kinds[i], false, false)
+            };
+            Vec::push(&mut parts, s);
+            Vec::push(&mut parts, docs[i]);
+            i = i + 1
+        };
+        let rest = cats(o, &parts);
+        if(chained) {
+            let nr = nest(o, 4, rest);
+            let all = cat(o, base, nr);
+            group(o, all)
+        } else { cat(o, base, rest) }
+    }
+}
+
+// ---------------------------------------------------------------- nodes
+
+fn lay(o: &mut Out, n: usize) -> Doc {
+    let t = o.t;
+    let k = Tree::kind(t, n);
+    if(k == Kind::BinaryExpr) { binary(o, n) }
+    else { if(k == Kind::Arm) { arm(o, n) }
+    else { if(k == Kind::ArmBlock or { k == Kind::Enum } or { k == Kind::RecordFields }
+        or { k == Kind::RecordExpr } or { k == Kind::RecordPat }) {
+        if(k == Kind::Enum) { item(o, n, true) } else {
+            bracketed(o, n, "{", "}", true, BLOCK, false)
+        }
+    }
+    else { if(k == Kind::Block or { k == Kind::UnsafeBlock } or { k == Kind::ConstBlock }
+        or { k == Kind::LabelScope } or { k == Kind::MoveBlock }) {
+        bracketed(o, n, "{", "}", false, BLOCK, false)
+    }
+    else { if(k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::ExternFn }
+        or { k == Kind::FnExpr } or { k == Kind::Impl } or { k == Kind::Trait }
+        or { k == Kind::Effect } or { k == Kind::Mod } or { k == Kind::Extern }
+        or { k == Kind::Struct }) { item(o, n, false) }
+    else { if(k == Kind::ArgList) { bracketed(o, n, "(", ")", true, PAREN, true) }
+    else { if(k == Kind::Params or { k == Kind::TupleFields } or { k == Kind::TupleExpr }
+        or { k == Kind::TupleType } or { k == Kind::TuplePat } or { k == Kind::CtorPat }
+        or { k == Kind::Pack }) { bracketed(o, n, "(", ")", true, PAREN, false) }
+    else { if(k == Kind::ArrayExpr or { k == Kind::ArrayPat }) {
+        bracketed(o, n, "[", "]", true, PAREN, false)
+    }
+    else { if(k == Kind::TypeArgs or { k == Kind::Generics }) { inline(o, n) }
+    else { if(k == Kind::UseTree or { k == Kind::EffectRow }) {
+        bracketed(o, n, "{", "}", true, FILL, false)
+    }
+    else { if(k == Kind::Where) { where_clause(o, n) }
+    else { if(k == Kind::Attr) { attr(o, n) }
+    else { if(k == Kind::Error) { verbatim(o, n) }
+    else { if(k == Kind::CallExpr or { k == Kind::FieldExpr } or { k == Kind::IndexExpr }) {
+        postfix(o, n)
+    }
+    else { inline(o, n) } } } } } } } } } } } } } }
+}
+
+// Whether an item has what could not be read in it: an `Error` node, a
+// token the lexer refuses, or an error found in its bytes.
+fn broken(t: &Tree, n: usize) -> Bool {
+    let node = t.nodes[n];
+    let mut bad = false;
+    let mut c = n;
+    while({ c <= n + node.size }) {
+        if(t.nodes[c].kind == Kind::Error) { bad = true } else { () };
+        c = c + 1
+    };
+    let mut i = node.start;
+    while({ i < node.end }) {
+        if(t.tokens[i].kind == crate::front::lex::Kind::Bad) { bad = true } else { () };
+        i = i + 1
+    };
+    let (a, b) = Tree::span(t, n);
+    let mut k = 0;
+    while({ k < t.diags.len() }) {
+        let d = &t.diags[k];
+        if((d.start < b and { d.end > a }) or { d.start >= a and { d.start <= b } }) { bad = true }
+        else { () };
+        k = k + 1
+    };
+    bad
+}
+
+// The items of the file, each on its lines; between them the newlines and
+// comments of the source, a blank line kept; the comments before the first
+// and after the last. `parts[2k]` is what is before item `k`,
+// `parts[2k + 1]` the item; the last is what is after the last item.
+fn file_parts(o: &mut Out) -> Vec<Doc> {
+    let t = o.t;
+    let es = elems(t, 0);
+    let mut parts = Vec::new();
+    let mut k = 0;
+    while({ k < es.len() }) {
+        let g = gap(o);
+        let s = if(k == 0) { if(has_comments(&g)) { sep(o, &g, NONE, true, true) } else { nil(o) } }
+        else { sep(o, &g, HARD, true, true) };
+        Vec::push(&mut parts, s);
+        let e = es[k];
+        let d = if(e.node and { broken(t, e.at) }) { verbatim(o, e.at) } else { el(o, e) };
+        Vec::push(&mut parts, d);
+        k = k + 1
+    };
+    let g = gap(o);
+    let s = sep(o, &g, HARD, true, true);
+    Vec::push(&mut parts, s);
+    parts
+}
+
+fn refused(text: &str) -> Option<String> {
+    if(has_mark(text)) {
+        Some(String::from(
+            "the source has the character U+0001, which the formatter keeps for its own use"
+        ))
+    } else { None }
+}
+
+// The source formatted.
+pub fn format(text: String) -> Result<String, String> {
+    match(refused(text.as_str())) {
+        Some(why) => Err(why),
+        None =>
+            let t = parse(text);
+            let mut o = out(&t);
+            let parts = file_parts(&mut o);
+            let all = cats(&mut o, &parts);
+            // (A newline at the end; not after a token that is not closed,
+            // which it would be part of.)
+            let open = t.tokens.len() > 0
+                and { t.tokens[t.tokens.len() - 1].kind == crate::front::lex::Kind::Bad };
+            let end = if(open or { width(&o, all) == 0 }) { nil(&mut o) } else { hard(&mut o) };
+            let root = cat(&mut o, all, end);
+            Ok(unmark(Docs::render(&o.d, root, line_width())))
+    }
+}
+
+// The items the bytes `start..end` of the source touch, formatted: the
+// bytes of the source they are (from the first one's first token to the
+// last one's last) and what to write there; none if no item is there.
+pub fn format_range(text: String, start: usize, end: usize) -> Result<Option<(
+    usize,
+    usize,
+    String
+)>, String> {
+    match(refused(text.as_str())) {
+        Some(why) => Err(why),
+        None =>
+            let t = parse(text);
+            let mut o = out(&t);
+            let parts = file_parts(&mut o);
+            let items = Tree::items(&t);
+            let mut first = items.len();
+            let mut last = 0;
+            let mut k = 0;
+            while({ k < items.len() }) {
+                let (a, b) = Tree::span(&t, items[k]);
+                if(a <= end and { b >= start }) {
+                    if(first == items.len()) { first = k } else { () };
+                    last = k
+                } else { () };
+                k = k + 1
+            };
+            if(first == items.len()) { Ok(None) } else {
+                let mut pieces = Vec::new();
+                let mut k = first;
+                while({ k <= last }) {
+                    if(k > first) { Vec::push(&mut pieces, parts[2 * k]) } else { () };
+                    Vec::push(&mut pieces, parts[2 * k + 1]);
+                    k = k + 1
+                };
+                let root = cats(&mut o, &pieces);
+                let (a, _) = Tree::span(&t, items[first]);
+                let (_, b) = Tree::span(&t, items[last]);
+                Ok(Some((a, b, unmark(Docs::render(&o.d, root, line_width())))))
+            }
+    }
+}
