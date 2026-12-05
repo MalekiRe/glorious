@@ -1,0 +1,505 @@
+// Floating point, written out, as stage 1 has it (`Glorious/Float.lean`): a
+// number is held as the integer whose bits are its IEEE 754 encoding, and
+// each operation is the true result rounded to the nearest number the
+// format holds, a tie to the one whose last bit is zero, worked out exactly
+// on natural numbers. Every operation that would give a NaN gives the one
+// quiet NaN with no sign and no payload. What the Core passes fold of a
+// primitive given numbers (`eval`).
+//
+// A natural number is a `Big`: its digits base 2^32, least first, none of
+// them zero at the end (zero has none).
+
+use std::vec::{Vec};
+
+pub struct Big { d: Vec<u64> }
+
+const BASE: u64 = 4294967296u64;
+
+fn big0() -> Big { Big { d: Vec::new() } }
+
+fn trim(v: Vec<u64>) -> Big {
+    let mut d = v;
+    while({ d.len() > 0 and { d[d.len() - 1] == 0u64 } }) { Vec::pop(&mut d); () };
+    Big { d: d }
+}
+
+pub fn of_u128(n: u128) -> Big {
+    let mut d: Vec<u64> = Vec::new();
+    let mut m = n;
+    while({ m > 0u128 }) { Vec::push(&mut d, (m % 4294967296u128) as u64); m = m / 4294967296u128 };
+    Big { d: d }
+}
+
+fn copy(a: &Big) -> Big { let mut d: Vec<u64> = Vec::new(); let mut k = 0; while({ k < a.d.len() }) { Vec::push(&mut d, a.d[k]); k = k + 1 }; Big { d: d } }
+
+fn is_zero(a: &Big) -> Bool { a.d.len() == 0 }
+
+// Below 2^128: its value.
+fn to_u128(a: &Big) -> u128 {
+    let mut n = 0u128;
+    let mut k = a.d.len();
+    while({ k > 0 }) { k = k - 1; n = n * 4294967296u128 + (a.d[k] as u128) };
+    n
+}
+
+fn cmp(a: &Big, b: &Big) -> i64 {
+    if(a.d.len() != b.d.len()) { if(a.d.len() < b.d.len()) { -1 } else { 1 } } else {
+        let mut k = a.d.len();
+        let mut r = 0;
+        while({ r == 0 and { k > 0 } }) { k = k - 1; if(a.d[k] < b.d[k]) { r = -1 } else { if(a.d[k] > b.d[k]) { r = 1 } else { () } } };
+        r
+    }
+}
+
+fn add(a: &Big, b: &Big) -> Big {
+    let mut d: Vec<u64> = Vec::new();
+    let mut carry = 0u64;
+    let mut k = 0;
+    while({ k < a.d.len() or { k < b.d.len() } }) {
+        let x = if(k < a.d.len()) { a.d[k] } else { 0u64 };
+        let y = if(k < b.d.len()) { b.d[k] } else { 0u64 };
+        let s = x + y + carry;
+        Vec::push(&mut d, s % BASE); carry = s / BASE;
+        k = k + 1
+    };
+    if(carry > 0u64) { Vec::push(&mut d, carry) } else { () };
+    trim(d)
+}
+
+// `a - b`, `a` not below `b`.
+fn sub(a: &Big, b: &Big) -> Big {
+    let mut d: Vec<u64> = Vec::new();
+    let mut borrow = 0u64;
+    let mut k = 0;
+    while({ k < a.d.len() }) {
+        let x = a.d[k];
+        let y = (if(k < b.d.len()) { b.d[k] } else { 0u64 }) + borrow;
+        if(x >= y) { Vec::push(&mut d, x - y); borrow = 0u64 } else { Vec::push(&mut d, x + BASE - y); borrow = 1u64 };
+        k = k + 1
+    };
+    trim(d)
+}
+
+fn mul(a: &Big, b: &Big) -> Big {
+    let mut d: Vec<u64> = Vec::new();
+    let mut k = 0;
+    while({ k < a.d.len() + b.d.len() }) { Vec::push(&mut d, 0u64); k = k + 1 };
+    let mut i = 0;
+    while({ i < a.d.len() }) {
+        let mut carry = 0u64;
+        let mut j = 0;
+        while({ j < b.d.len() }) {
+            let t = d[i + j] + a.d[i] * b.d[j] + carry;
+            Vec::replace(&mut d, i + j, t % BASE);
+            carry = t / BASE;
+            j = j + 1
+        };
+        let mut at = i + b.d.len();
+        while({ carry > 0u64 }) { let t = d[at] + carry; Vec::replace(&mut d, at, t % BASE); carry = t / BASE; at = at + 1 };
+        i = i + 1
+    };
+    trim(d)
+}
+
+// `a * 2^k`.
+fn shl(a: &Big, k: usize) -> Big {
+    if(is_zero(a)) { big0() } else {
+        let words = k / 32;
+        let bits = k % 32;
+        let mut d: Vec<u64> = Vec::new();
+        let mut i = 0;
+        while({ i < words }) { Vec::push(&mut d, 0u64); i = i + 1 };
+        let mut carry = 0u64;
+        i = 0;
+        while({ i < a.d.len() }) {
+            let t = a.d[i] * pow2_64(bits) + carry;
+            Vec::push(&mut d, t % BASE); carry = t / BASE;
+            i = i + 1
+        };
+        if(carry > 0u64) { Vec::push(&mut d, carry) } else { () };
+        trim(d)
+    }
+}
+
+// `a / 2^k`, rounded down.
+fn shr(a: &Big, k: usize) -> Big {
+    let words = k / 32;
+    let bits = k % 32;
+    if(words >= a.d.len()) { big0() } else {
+        let mut d: Vec<u64> = Vec::new();
+        let p = pow2_64(bits);
+        let mut i = words;
+        while({ i < a.d.len() }) {
+            let lo = a.d[i] / p;
+            let hi = if(i + 1 < a.d.len()) { (a.d[i + 1] % p) * (BASE / p) } else { 0u64 };
+            Vec::push(&mut d, lo + hi);
+            i = i + 1
+        };
+        trim(d)
+    }
+}
+
+fn pow2_64(k: usize) -> u64 { let mut m = 1u64; let mut i = 0; while({ i < k }) { m = m * 2u64; i = i + 1 }; m }
+
+// How many bits: one more than the place of the highest set (`Nat.log2`
+// is one less, of a number above zero).
+fn bit_len(a: &Big) -> usize {
+    if(is_zero(a)) { 0 } else {
+        let top = a.d[a.d.len() - 1];
+        let mut b = 0;
+        let mut t = top;
+        while({ t > 0u64 }) { b = b + 1; t = t / 2u64 };
+        32 * (a.d.len() - 1) + b
+    }
+}
+
+fn log2(a: &Big) -> i128 { if(is_zero(a)) { 0i128 } else { (bit_len(a) - 1) as i128 } }
+
+fn bit(a: &Big, i: usize) -> Bool {
+    let w = i / 32;
+    if(w >= a.d.len()) { false } else { (a.d[w] / pow2_64(i % 32)) % 2u64 == 1u64 }
+}
+
+// `a / b` and what is left, `b` not zero.
+fn divmod(a: &Big, b: &Big) -> (Big, Big) {
+    if(cmp(a, b) < 0) { (big0(), copy(a)) } else {
+        let n = bit_len(a);
+        let mut q: Vec<u64> = Vec::new();
+        let mut k = 0;
+        while({ k < a.d.len() }) { Vec::push(&mut q, 0u64); k = k + 1 };
+        let mut r = big0();
+        let mut i = n;
+        while({ i > 0 }) {
+            i = i - 1;
+            let r2 = shl(&r, 1);
+            r = if(bit(a, i)) { add(&r2, &of_u128(1u128)) } else { r2 };
+            if(cmp(&r, b) >= 0) {
+                r = sub(&r, b);
+                let w = i / 32;
+                let x = q[w] + pow2_64(i % 32);
+                Vec::replace(&mut q, w, x); ()
+            } else { () }
+        };
+        (trim(q), r)
+    }
+}
+
+fn pow10(k: usize) -> Big {
+    let mut r = of_u128(1u128);
+    let ten = of_u128(10u128);
+    let mut i = 0;
+    while({ i < k }) { r = mul(&r, &ten); i = i + 1 };
+    r
+}
+
+fn is_odd(a: &Big) -> Bool { a.d.len() > 0 and { a.d[0] % 2u64 == 1u64 } }
+
+// The whole square root, rounded down (`Nat.sqrt`).
+fn isqrt(n0: &Big) -> Big {
+    let mut n = copy(n0);
+    let mut res = big0();
+    let bl = bit_len(n0);
+    let mut sh = if(bl == 0) { 0 } else { ((bl - 1) / 2) * 2 };
+    let mut going = bl > 0;
+    while({ going }) {
+        let b = shl(&of_u128(1u128), sh);
+        let t = add(&res, &b);
+        if(cmp(&n, &t) >= 0) { n = sub(&n, &t); res = add(&shr(&res, 1), &b) } else { res = shr(&res, 1) };
+        if(sh < 2) { going = false } else { sh = sh - 2 }
+    };
+    res
+}
+
+// ---------------------------------------------------------------- formats
+
+// A format: the bits of its significand, the exponent of the last bit of its
+// smallest numbers, the bits of its exponent field.
+struct Format { prec: usize, emin: i128, exp_bits: usize }
+impl Use<[0, *]> for Format {}
+
+fn binary64() -> Format { Format { prec: 53, emin: -1074i128, exp_bits: 11 } }
+fn binary32() -> Format { Format { prec: 24, emin: -149i128, exp_bits: 8 } }
+
+fn frac_bits(f: Format) -> usize { f.prec - 1 }
+fn p2(k: usize) -> u128 { let mut m = 1u128; let mut i = 0; while({ i < k }) { m = m * 2u128; i = i + 1 }; m }
+
+fn sign_bit(f: Format, neg: Bool) -> u128 { if(neg) { p2(frac_bits(f) + f.exp_bits) } else { 0u128 } }
+fn inf_bits(f: Format, neg: Bool) -> u128 { sign_bit(f, neg) + (p2(f.exp_bits) - 1u128) * p2(frac_bits(f)) }
+fn nan_bits(f: Format) -> u128 { (p2(f.exp_bits) - 1u128) * p2(frac_bits(f)) + p2(frac_bits(f) - 1) }
+fn zero_bits(f: Format, neg: Bool) -> u128 { sign_bit(f, neg) }
+
+// What an encoding stands for: `kind` 0 a NaN, 1 infinity, 2 the finite
+// number `m * 2^e`; each with a sign.
+struct Num { kind: i64, neg: Bool, m: u128, e: i128 }
+impl Use<[0, *]> for Num {}
+
+fn decode(f: Format, bits: u128) -> Num {
+    let fb = frac_bits(f);
+    let frac = bits % p2(fb);
+    let expf = (bits / p2(fb)) % p2(f.exp_bits);
+    let neg = (bits / p2(fb + f.exp_bits)) % 2u128 == 1u128;
+    if(expf == p2(f.exp_bits) - 1u128) { Num { kind: if(frac == 0u128) { 1 } else { 0 }, neg: neg, m: 0u128, e: 0i128 } }
+    else { if(expf == 0u128) { Num { kind: 2, neg: neg, m: frac, e: f.emin } }
+    else { Num { kind: 2, neg: neg, m: frac + p2(fb), e: f.emin + (expf as i128) - 1i128 } } }
+}
+
+// `n / d * 2^e` divided by `2^at`, a whole number and what is left over,
+// with what that is a part of (`scaled`).
+fn scaled(n: &Big, d: &Big, e: i128, at: i128) -> (Big, Big, Big) {
+    if(e >= at) {
+        let n2 = shl(n, (e - at) as usize);
+        let (q, r) = divmod(&n2, d);
+        (q, r, copy(d))
+    } else {
+        let d2 = shl(d, (at - e) as usize);
+        let (q, r) = divmod(n, &d2);
+        (q, r, d2)
+    }
+}
+
+// To the nearest whole number, a half to the even one (`nearest`).
+fn nearest(q: Big, r: &Big, d: &Big) -> Big {
+    let r2 = shl(r, 1);
+    let c = cmp(&r2, d);
+    if(c > 0 or { c == 0 and { is_odd(&q) } }) { add(&q, &of_u128(1u128)) } else { q }
+}
+
+// The encoding of `n / d * 2^e`, with a sign, rounded to the format; `n`
+// and `d` not zero (`Format.round`).
+fn round(f: Format, neg: Bool, n: &Big, d: &Big, e: i128) -> u128 {
+    let l = log2(n) - log2(d) + e;
+    let e0 = l - (f.prec as i128);
+    let (q0, _, _) = scaled(n, d, e, e0);
+    let e1 = if(cmp(&q0, &of_u128(p2(f.prec))) >= 0) { e0 + 1i128 } else { e0 };
+    let e2 = if(e1 < f.emin) { f.emin } else { e1 };
+    let (q, r, den) = scaled(n, d, e, e2);
+    let m0 = nearest(q, &r, &den);
+    let big_m = cmp(&m0, &of_u128(p2(f.prec))) >= 0;
+    let m = if(big_m) { p2(frac_bits(f)) } else { to_u128(&m0) };
+    let e3 = if(big_m) { e2 + 1i128 } else { e2 };
+    if(m < p2(frac_bits(f))) { sign_bit(f, neg) + m } else {
+        let expf = e3 - f.emin + 1i128;
+        if(expf >= (p2(f.exp_bits) as i128) - 1i128) { inf_bits(f, neg) }
+        else { sign_bit(f, neg) + (expf as u128) * p2(frac_bits(f)) + (m - p2(frac_bits(f))) }
+    }
+}
+
+fn encode(f: Format, x: Num) -> u128 {
+    if(x.kind == 0) { nan_bits(f) } else { if(x.kind == 1) { inf_bits(f, x.neg) }
+    else { if(x.m == 0u128) { zero_bits(f, x.neg) } else { round(f, x.neg, &of_u128(x.m), &of_u128(1u128), x.e) } } }
+}
+
+// A whole number with a sign: `neg`, and how far from zero.
+struct Signed { neg: Bool, mag: Big }
+
+// A finite number as a whole number of `2^at`, `at` not above its exponent
+// (`aligned`).
+fn aligned(neg: Bool, m: u128, e: i128, at: i128) -> Signed { Signed { neg: neg, mag: shl(&of_u128(m), (e - at) as usize) } }
+
+fn signed_add(a: Signed, b: Signed) -> Signed {
+    if(a.neg == b.neg) { Signed { neg: a.neg, mag: add(&a.mag, &b.mag) } }
+    else { if(cmp(&a.mag, &b.mag) >= 0) { Signed { neg: a.neg, mag: sub(&a.mag, &b.mag) } } else { Signed { neg: b.neg, mag: sub(&b.mag, &a.mag) } } }
+}
+
+fn signed_lt(a: &Signed, b: &Signed) -> Bool {
+    let az = is_zero(&a.mag);
+    let bz = is_zero(&b.mag);
+    let an = a.neg and { not(az) };
+    let bn = b.neg and { not(bz) };
+    if(an != bn) { an } else { if(an) { cmp(&a.mag, &b.mag) > 0 } else { cmp(&a.mag, &b.mag) < 0 } }
+}
+
+fn signed_eq(a: &Signed, b: &Signed) -> Bool {
+    let az = is_zero(&a.mag);
+    let bz = is_zero(&b.mag);
+    if(az and { bz }) { true } else { a.neg == b.neg and { cmp(&a.mag, &b.mag) == 0 } }
+}
+
+fn add_num(f: Format, a: Num, b: Num) -> u128 {
+    if(a.kind == 0 or { b.kind == 0 }) { nan_bits(f) }
+    else { if(a.kind == 1 and { b.kind == 1 }) { if(a.neg == b.neg) { inf_bits(f, a.neg) } else { nan_bits(f) } }
+    else { if(a.kind == 1) { inf_bits(f, a.neg) }
+    else { if(b.kind == 1) { inf_bits(f, b.neg) }
+    else {
+        let at = if(a.e <= b.e) { a.e } else { b.e };
+        let s = signed_add(aligned(a.neg, a.m, a.e, at), aligned(b.neg, b.m, b.e, at));
+        // (A sum that is exactly zero is below zero only if both parts are.)
+        if(is_zero(&s.mag)) { zero_bits(f, a.neg and { b.neg }) } else { round(f, s.neg, &s.mag, &of_u128(1u128), at) }
+    } } } }
+}
+
+fn negate(a: Num) -> Num { Num { kind: a.kind, neg: not(a.neg), m: a.m, e: a.e } }
+
+fn mul_num(f: Format, a: Num, b: Num) -> u128 {
+    if(a.kind == 0 or { b.kind == 0 }) { nan_bits(f) }
+    else { if(a.kind == 1 and { b.kind == 1 }) { inf_bits(f, a.neg != b.neg) }
+    else { if(a.kind == 1) { if(b.m == 0u128) { nan_bits(f) } else { inf_bits(f, a.neg != b.neg) } }
+    else { if(b.kind == 1) { if(a.m == 0u128) { nan_bits(f) } else { inf_bits(f, a.neg != b.neg) } }
+    else { if(a.m == 0u128 or { b.m == 0u128 }) { zero_bits(f, a.neg != b.neg) }
+    else { round(f, a.neg != b.neg, &mul(&of_u128(a.m), &of_u128(b.m)), &of_u128(1u128), a.e + b.e) } } } } }
+}
+
+fn div_num(f: Format, a: Num, b: Num) -> u128 {
+    if(a.kind == 0 or { b.kind == 0 }) { nan_bits(f) }
+    else { if(a.kind == 1 and { b.kind == 1 }) { nan_bits(f) }
+    else { if(a.kind == 1) { inf_bits(f, a.neg != b.neg) }
+    else { if(b.kind == 1) { zero_bits(f, a.neg != b.neg) }
+    else { if(b.m == 0u128) { if(a.m == 0u128) { nan_bits(f) } else { inf_bits(f, a.neg != b.neg) } }
+    else { if(a.m == 0u128) { zero_bits(f, a.neg != b.neg) }
+    else { round(f, a.neg != b.neg, &of_u128(a.m), &of_u128(b.m), a.e - b.e) } } } } } }
+}
+
+fn lt_num(a: Num, b: Num) -> Bool {
+    if(a.kind == 0 or { b.kind == 0 }) { false }
+    else { if(a.kind == 1 and { b.kind == 1 }) { a.neg and { not(b.neg) } }
+    else { if(a.kind == 1) { a.neg }
+    else { if(b.kind == 1) { not(b.neg) }
+    else { let at = if(a.e <= b.e) { a.e } else { b.e }; signed_lt(&aligned(a.neg, a.m, a.e, at), &aligned(b.neg, b.m, b.e, at)) } } } }
+}
+
+fn eq_num(a: Num, b: Num) -> Bool {
+    if(a.kind == 0 or { b.kind == 0 }) { false }
+    else { if(a.kind == 1 and { b.kind == 1 }) { a.neg == b.neg }
+    else { if(a.kind == 1 or { b.kind == 1 }) { false }
+    else { let at = if(a.e <= b.e) { a.e } else { b.e }; signed_eq(&aligned(a.neg, a.m, a.e, at), &aligned(b.neg, b.m, b.e, at)) } } }
+}
+
+fn mag_of(n: i128) -> u128 { if(n < 0i128) { ((0i128 - (n + 1i128)) as u128) + 1u128 } else { n as u128 } }
+
+fn of_int(f: Format, n: i128) -> u128 {
+    if(n == 0i128) { zero_bits(f, false) } else { round(f, n < 0i128, &of_u128(mag_of(n)), &of_u128(1u128), 0i128) }
+}
+
+// A number without what is after its point (`toInt`): none for infinity
+// and NaN, and none where it is not within 128 bits (the whole numbers the
+// passes keep: an `i64`, `checked`).
+fn to_int(a: Num) -> Option<i128> {
+    if(a.kind != 2) { None } else {
+        let whole = if(a.e >= 0i128) { if(a.e > 200i128) { None } else { Some(shl(&of_u128(a.m), a.e as usize)) } }
+            else { Some(shr(&of_u128(a.m), (0i128 - a.e) as usize)) };
+        match(whole) {
+            None => None,
+            Some(w) => if(bit_len(&w) > 64) { None } else {
+                let v = to_u128(&w) as i128;
+                Some(if(a.neg) { 0i128 - v } else { v })
+            }
+        }
+    }
+}
+
+fn of_decimal(f: Format, digits: i128, exp10: i128) -> u128 {
+    if(digits == 0i128) { zero_bits(f, false) }
+    else { if(exp10 > 400i128) { inf_bits(f, digits < 0i128) }
+    else { if(exp10 < -400i128) { zero_bits(f, digits < 0i128) }
+    else { if(exp10 >= 0i128) { round(f, digits < 0i128, &mul(&of_u128(mag_of(digits)), &pow10(exp10 as usize)), &of_u128(1u128), 0i128) }
+    else { round(f, digits < 0i128, &of_u128(mag_of(digits)), &pow10((0i128 - exp10) as usize), 0i128) } } } }
+}
+
+// `m * 2^e / 10^k` to the nearest whole number (`decimalAt`).
+fn decimal_at(m: u128, e: i128, k: i128) -> u128 {
+    let n0 = if(e >= 0i128) { shl(&of_u128(m), e as usize) } else { of_u128(m) };
+    let d0 = if(e >= 0i128) { of_u128(1u128) } else { shl(&of_u128(1u128), (0i128 - e) as usize) };
+    let n = if(k < 0i128) { mul(&n0, &pow10((0i128 - k) as usize)) } else { n0 };
+    let d = if(k >= 0i128) { mul(&d0, &pow10(k as usize)) } else { d0 };
+    let (q, r) = divmod(&n, &d);
+    let x = nearest(q, &r, &d);
+    // (At most 10^18 where it is asked of, `settle`; past that it only
+    // needs to be seen to be large.)
+    if(bit_len(&x) > 120) { p2(120) } else { to_u128(&x) }
+}
+
+fn p10(k: usize) -> u128 { let mut m = 1u128; let mut i = 0; while({ i < k }) { m = m * 10u128; i = i + 1 }; m }
+
+// The `k` at which `m * 2^e / 10^k`, to the nearest, has exactly `p`
+// digits, looked for from a guess (`settle`).
+fn settle(m: u128, e: i128, p: usize, fuel: usize, k: i128) -> (u128, i128) {
+    let d = decimal_at(m, e, k);
+    if(fuel == 0) { (d, k) }
+    else { if(d >= p10(p)) { settle(m, e, p, fuel - 1, k + 1i128) }
+    else { if(d < p10(p - 1)) { settle(m, e, p, fuel - 1, k - 1i128) } else { (d, k) } } }
+}
+
+// Rounded down (Lean's `/` of `Int`, by a number above zero).
+fn floor_div(a: i128, b: i128) -> i128 { let q = a / b; if(a % b != 0i128 and { a < 0i128 }) { q - 1i128 } else { q } }
+
+// A number to `p` digits (`decimal`): the digits and the power of ten.
+fn decimal(x: Num, p: i128) -> Option<(u128, i128)> {
+    if(p == 0i128 or { p > 17i128 }) { None } else {
+        if(x.kind != 2) { None } else {
+            if(x.m == 0u128) { Some((0u128, 0i128)) } else {
+                let guess = floor_div((log2(&of_u128(x.m)) + x.e) * 30103i128, 100000i128);
+                Some(settle(x.m, x.e, p as usize, 8, guess - p + 1i128))
+            }
+        }
+    }
+}
+
+fn sqrt_num(f: Format, x: Num) -> u128 {
+    if(x.kind == 0) { nan_bits(f) }
+    else { if(x.kind == 1) { if(x.neg) { nan_bits(f) } else { inf_bits(f, false) } }
+    else { if(x.m == 0u128) { zero_bits(f, x.neg) }
+    else { if(x.neg) { nan_bits(f) }
+    else {
+        let em = ((x.e % 2i128) + 2i128) % 2i128;
+        let shift = 2 * (f.prec + 2) + (em as usize);
+        let n = shl(&of_u128(x.m), shift);
+        let root = isqrt(&n);
+        let rest = if(cmp(&mul(&root, &root), &n) == 0) { 0u128 } else { 1u128 };
+        let num = add(&shl(&root, 1), &of_u128(rest));
+        round(f, false, &num, &of_u128(2u128), (x.e - (shift as i128)) / 2i128)
+    } } } }
+}
+
+fn round_whole(f: Format, mode: i128, x: Num) -> Option<u128> {
+    if(x.kind == 0) { Some(nan_bits(f)) }
+    else { if(x.kind == 1) { Some(inf_bits(f, x.neg)) }
+    else { if(x.e >= 0i128) { Some(if(x.m == 0u128) { zero_bits(f, x.neg) } else { round(f, x.neg, &of_u128(x.m), &of_u128(1u128), x.e) }) }
+    else {
+        let d = shl(&of_u128(1u128), (0i128 - x.e) as usize);
+        let (q, r) = divmod(&of_u128(x.m), &d);
+        let up = not(is_zero(&r));
+        let one = of_u128(1u128);
+        let whole = if(mode == 0i128) { Some(if(x.neg and { up }) { add(&q, &one) } else { q }) }
+            else { if(mode == 1i128) { Some(if(not(x.neg) and { up }) { add(&q, &one) } else { q }) }
+            else { if(mode == 2i128) { Some(q) }
+            else { if(mode == 3i128) { Some(nearest(q, &r, &d)) } else { None } } } };
+        match(whole) {
+            None => None,
+            Some(w) => Some(if(is_zero(&w)) { zero_bits(f, x.neg) } else { round(f, x.neg, &w, &one, 0i128) })
+        }
+    } } }
+}
+
+// ---------------------------------------------------------------- on bits
+
+// The bits of a 64-bit integer, and the 64-bit integer of bits.
+fn to_bits(x: i128) -> u128 {
+    let m = 18446744073709551616u128;
+    if(x < 0i128) { let r = mag_of(x) % m; if(r == 0u128) { 0u128 } else { m - r } } else { (x as u128) % m }
+}
+fn of_bits(n0: u128) -> i128 {
+    let n = n0 % 18446744073709551616u128;
+    if(n < 9223372036854775808u128) { n as i128 } else { (n as i128) - 18446744073709551615i128 - 1i128 }
+}
+
+fn f64(bits: i128) -> Num { decode(binary64(), to_bits(bits)) }
+
+pub fn f64_add(a: i128, b: i128) -> i128 { of_bits(add_num(binary64(), f64(a), f64(b))) }
+pub fn f64_sub(a: i128, b: i128) -> i128 { of_bits(add_num(binary64(), f64(a), negate(f64(b)))) }
+pub fn f64_mul(a: i128, b: i128) -> i128 { of_bits(mul_num(binary64(), f64(a), f64(b))) }
+pub fn f64_div(a: i128, b: i128) -> i128 { of_bits(div_num(binary64(), f64(a), f64(b))) }
+pub fn f64_lt(a: i128, b: i128) -> i128 { if(lt_num(f64(a), f64(b))) { 1i128 } else { 0i128 } }
+pub fn f64_eq(a: i128, b: i128) -> i128 { if(eq_num(f64(a), f64(b))) { 1i128 } else { 0i128 } }
+pub fn f64_of_int(n: i128) -> i128 { of_bits(of_int(binary64(), n)) }
+pub fn f64_to_int(a: i128) -> Option<i128> { to_int(f64(a)) }
+pub fn f64_narrow(a: i128) -> i128 { of_bits(encode(binary32(), f64(a))) }
+pub fn f64_widen(a: i128) -> i128 { of_bits(encode(binary64(), decode(binary32(), to_bits(a) % 4294967296u128))) }
+pub fn f64_of_decimal(d: i128, e: i128) -> i128 { of_bits(of_decimal(binary64(), d, e)) }
+pub fn f64_sqrt(a: i128) -> i128 { of_bits(sqrt_num(binary64(), f64(a))) }
+pub fn f64_round(a: i128, mode: i128) -> Option<i128> { match(round_whole(binary64(), mode, f64(a))) { Some(b) => Some(of_bits(b)), None => None } }
+pub fn f64_digits(a: i128, p: i128) -> Option<i128> {
+    if(p < 0i128) { None } else { match(decimal(f64(a), p)) { Some((d, _)) => Some(d as i128), None => None } }
+}
+pub fn f64_exp10(a: i128, p: i128) -> Option<i128> {
+    if(p < 0i128) { None } else { match(decimal(f64(a), p)) { Some((_, k)) => Some(k), None => None } }
+}

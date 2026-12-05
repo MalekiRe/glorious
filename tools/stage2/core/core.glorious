@@ -1,0 +1,199 @@
+// Core, as the compiler of stage 1 has it (`Glorious/Core/Ast.lean`,
+// `Glorious/Value.lean`, `Glorious/Lay.lean`): the elaborated kernel
+// language, every intermediate result named and every callable a closed
+// function with its captures given.
+//
+// A program is kept flat: each term, clause, pattern and layout is one of
+// an array of the program's, named by its place there, and each list of
+// them is a run of an array (`Span`). So the terms are plain values, copied
+// freely, and what makes a term is pushing it. A layout is one place of
+// `lays` however many name it: two layouts are the same where their places
+// are.
+//
+// `exchange` reads a program from the text the oracle writes
+// (`tools/oracle/Core.lean`) and writes one so; `blocks` is the passes the
+// machines' Core is made by (`Program.forMachines`), `eval` what they work
+// out of primitives given numbers.
+pub mod exchange;
+pub mod eval;
+pub mod blocks;
+pub mod ieee;
+
+use std::vec::{Vec};
+
+// A run of `len` items of one of the program's arrays, from `start`.
+pub struct Span { pub start: usize, pub len: usize }
+impl Use<[0, *]> for Span {}
+
+pub fn empty() -> Span { Span { start: 0, len: 0 } }
+
+// An operand: local `i` of the environment, or a whole number.
+pub enum Atom { Var(usize), Int(i128) }
+impl Use<[0, *]> for Atom {}
+
+pub fn same_atom(a: Atom, b: Atom) -> Bool {
+    match((a, b)) {
+        (Atom::Var(i), Atom::Var(j)) => i == j,
+        (Atom::Int(m), Atom::Int(n)) => m == n,
+        _ => false
+    }
+}
+
+// An operation on whole numbers of one type (`Prim::Int`).
+pub enum IntOp { Add, Sub, Mul, Div, Rem, Lt, Eq, And, Or, Xor, Shl, Shr, Below, Wadd, Wmul }
+impl Use<[0, *]> for IntOp {}
+
+// The machines' intrinsics.
+pub enum Prim {
+    Int(IntOp, i128),
+    Conv(i128, i128),
+    F64Add, F64Sub, F64Mul, F64Div, F64Lt, F64Eq, F64OfInt, F64ToInt, F64Narrow, F64Widen,
+    F64OfDecimal, F64Digits, F64Exp10, F64Sqrt, F64Round,
+    Cast(i128, Bool),
+    Fixed(usize)
+}
+impl Use<[0, *]> for Prim {}
+
+// A computation that gives a value without control going anywhere: an
+// atom, a primitive, a constructor applied (its tag), a field path into a
+// local (the local and the path, of `nums`), a closure (its function and
+// captures).
+pub enum Rhs {
+    Atom(Atom),
+    Prim(Prim, Span),
+    Construct(usize, Span),
+    Place(usize, Span),
+    Closure(usize, Span)
+}
+impl Use<[0, *]> for Rhs {}
+
+// An operation on memory; one of a reference that is an address names the
+// layout (of `lays`).
+pub enum MemOp {
+    Load, Store, Swap, Tag, Focus, Alloc, Free, Offset, Realloc, ReadBits, WriteBits, Copy,
+    SizeOf, AlignOf, Deref, StaticAt, AddressOf,
+    LoadL(usize), StoreL(usize), SwapL(usize), TagL(usize), FocusL(usize)
+}
+impl Use<[0, *]> for MemOp {}
+
+// How a value is laid out (`Lay`). A constructor's fields are a run of
+// `lay_fields` (offset, layout); the constructors of `Tagged` a run of
+// `lay_ctors` (tag, fields); a box's key one of `texts`.
+pub enum Lay {
+    Int(usize, Bool),
+    Fields(usize, Span),
+    Tagged(Span),
+    Addr,
+    Pointer,
+    Boxed(usize),
+    Callable,
+    Held,
+    Nothing
+}
+impl Use<[0, *]> for Lay {}
+
+// A layout, with its size and alignment.
+pub struct Laid { pub lay: usize, pub size: usize, pub align: usize }
+impl Use<[0, *]> for Laid {}
+
+// A structural pattern; a constructor's sub-patterns a run of `nums`, each
+// a pattern's place in `pats`.
+pub enum Pat { Wild, Bind, Int(i128), Ctor(usize, Span) }
+impl Use<[0, *]> for Pat {}
+
+// A Core computation; each binding form's result the next local. A term
+// named is one of `tms`; atoms are runs of `atoms`, a handler's operations
+// runs of `pairs` (operation, function), a block's clauses runs of `nums`
+// (each a clause's place in `clauses`). The fields are in the order of
+// stage 1's (`Core.Tm`).
+pub enum Tm {
+    Ret(Atom),
+    Let(Rhs, usize),
+    Call(Atom, Span, usize),
+    Tail(Atom, Span),
+    Handle(usize, Span, Span, Atom, usize),
+    Raise(usize, Span),
+    Perform(usize, Span, usize),
+    Label(Atom, usize),
+    HandleTail(usize, Span, Span, Atom),
+    LabelTail(Atom),
+    Guard(Atom, Atom, usize),
+    GuardTail(Atom, Atom),
+    Cancel(Atom, usize),
+    Cell(Atom, Atom, usize),
+    CellTail(Atom, Atom),
+    CellL(Laid, Atom, Atom, usize),
+    CellTailL(Laid, Atom, Atom),
+    Lend(Bool, Atom, Atom, Span, Span, usize),
+    Mem(MemOp, Span, usize),
+    Host(usize, Span, usize),
+    Case(Span, Span, usize),
+    CaseTail(Span, Span),
+    Repeat(usize, Span, Span, usize)
+}
+impl Use<[0, *]> for Tm {}
+
+// One clause of a callable: its patterns (a run of `nums`, each a
+// pattern's place), its body, and its locals' layouts (of `laids`) and
+// whether each reaches no callable (of `flags`).
+pub struct Clause { pub pats: Span, pub body: usize, pub lays: Span, pub plain: Span }
+impl Use<[0, *]> for Clause {}
+
+// The layouts of what a function lowered at its signature is made with,
+// given and gives (`FnLays`); `known` false where it has none.
+pub struct Sig { pub known: Bool, pub params: Span, pub caps: Span, pub ret: Laid, pub ret_plain: Bool }
+impl Use<[0, *]> for Sig {}
+
+// A program: its arrays, then what stage 1's `Program` has, each list a run
+// of them. A function is its clauses (a run of `nums`, each a clause's
+// place); `statics` each a run of `nums`; `boxes` each its key (of
+// `texts`) and layout.
+pub struct Program {
+    pub tms: Vec<Tm>,
+    pub atoms: Vec<Atom>,
+    pub nums: Vec<usize>,
+    pub pairs: Vec<(usize, usize)>,
+    pub pats: Vec<Pat>,
+    pub clauses: Vec<Clause>,
+    pub laids: Vec<Laid>,
+    pub flags: Vec<Bool>,
+    pub lays: Vec<Lay>,
+    pub lay_fields: Vec<(usize, usize)>,
+    pub lay_ctors: Vec<(usize, Span)>,
+    pub texts: Vec<String>,
+    pub fns: Vec<Span>,
+    pub main: usize,
+    pub drops: Vec<(usize, usize)>,
+    pub names: Vec<String>,
+    pub statics: Vec<Span>,
+    pub main_lays: Span,
+    pub boxes: Vec<(usize, Laid)>,
+    pub sigs: Vec<Sig>
+}
+
+pub fn new_program() -> Program {
+    Program { tms: Vec::new(), atoms: Vec::new(), nums: Vec::new(), pairs: Vec::new(), pats: Vec::new(),
+              clauses: Vec::new(), laids: Vec::new(), flags: Vec::new(), lays: Vec::new(), lay_fields: Vec::new(),
+              lay_ctors: Vec::new(), texts: Vec::new(), fns: Vec::new(), main: 0, drops: Vec::new(), names: Vec::new(),
+              statics: Vec::new(), main_lays: empty(), boxes: Vec::new(), sigs: Vec::new() }
+}
+
+// A term made: its place.
+pub fn push_tm(p: &mut Program, t: Tm) -> usize { Vec::push(&mut p.tms, t); p.tms.len() - 1 }
+
+// How many locals a pattern binds.
+pub fn bind_count(p: &Program, q: usize) -> usize {
+    match(p.pats[q]) {
+        Pat::Bind => 1,
+        Pat::Ctor(_, ps) => let mut n = 0; let mut k = 0; while({ k < ps.len }) { n = n + bind_count(p, p.nums[ps.start + k]); k = k + 1 }; n,
+        _ => 0
+    }
+}
+
+// How many locals a clause's patterns bind.
+pub fn binds_of(p: &Program, c: Clause) -> usize {
+    let mut n = 0;
+    let mut k = 0;
+    while({ k < c.pats.len }) { n = n + bind_count(p, p.nums[c.pats.start + k]); k = k + 1 };
+    n
+}

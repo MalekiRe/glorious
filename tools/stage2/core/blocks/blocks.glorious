@@ -1,0 +1,1651 @@
+// The Core passes the machines' Core is made by (`Program.forMachines` in
+// `Glorious/Core/Blocks.lean`): loops under a handler made so
+// (`Program.loops`), then each function named at one place only and called
+// where it is made written in place, a block (`Program.blocks`), with what
+// is built there known (`Tm.simplify`). Each function here is the one of
+// stage 1 of the same name, in the same order of work.
+//
+// A term is never changed: what a pass makes of one is pushed anew, and the
+// program's arrays grow (`core`). A list of layouts or of `plain` flags is
+// a run of `laids` or `flags`; one made is pushed as a new run.
+
+use std::vec::{Vec};
+use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig};
+use crate::stage2::core::{push_tm, empty, same_atom, bind_count, binds_of};
+use crate::stage2::core::eval::{eval_prim};
+
+const NO: usize = 1000000000000;
+
+// ---------------------------------------------------------------- runs
+
+// Items `a..b` of a run (`Array.extract`).
+fn sub(s: Span, a: usize, b: usize) -> Span {
+    let e = if(b < s.len) { b } else { s.len };
+    if(a >= e) { empty() } else { Span { start: s.start + a, len: e - a } }
+}
+
+fn cat_laids(p: &mut Program, parts: &Vec<Span>) -> Span {
+    let start = p.laids.len();
+    let mut k = 0;
+    while({ k < parts.len() }) {
+        let s = parts[k];
+        let mut i = 0;
+        while({ i < s.len }) { let l = p.laids[s.start + i]; Vec::push(&mut p.laids, l); i = i + 1 };
+        k = k + 1
+    };
+    Span { start: start, len: p.laids.len() - start }
+}
+
+fn cat_flags(p: &mut Program, parts: &Vec<Span>) -> Span {
+    let start = p.flags.len();
+    let mut k = 0;
+    while({ k < parts.len() }) {
+        let s = parts[k];
+        let mut i = 0;
+        while({ i < s.len }) { let f = p.flags[s.start + i]; Vec::push(&mut p.flags, f); i = i + 1 };
+        k = k + 1
+    };
+    Span { start: start, len: p.flags.len() - start }
+}
+
+fn one_laid(p: &mut Program, l: Laid) -> Span { Vec::push(&mut p.laids, l); Span { start: p.laids.len() - 1, len: 1 } }
+fn one_flag(p: &mut Program, f: Bool) -> Span { Vec::push(&mut p.flags, f); Span { start: p.flags.len() - 1, len: 1 } }
+
+fn two(a: Span, b: Span) -> Vec<Span> { let mut v = Vec::new(); Vec::push(&mut v, a); Vec::push(&mut v, b); v }
+fn three(a: Span, b: Span, c: Span) -> Vec<Span> { let mut v = two(a, b); Vec::push(&mut v, c); v }
+fn four(a: Span, b: Span, c: Span, d: Span) -> Vec<Span> { let mut v = three(a, b, c); Vec::push(&mut v, d); v }
+
+fn push_laid(p: &mut Program, s: Span, l: Laid) -> Span { let o = one_laid(p, l); cat_laids(p, &two(s, o)) }
+fn push_flag(p: &mut Program, s: Span, f: Bool) -> Span { let o = one_flag(p, f); cat_flags(p, &two(s, o)) }
+
+fn rep_laids(p: &mut Program, m: usize, l: Laid) -> Span {
+    let start = p.laids.len();
+    let mut k = 0;
+    while({ k < m }) { Vec::push(&mut p.laids, l); k = k + 1 };
+    Span { start: start, len: m }
+}
+
+fn rep_flags(p: &mut Program, m: usize, f: Bool) -> Span {
+    let start = p.flags.len();
+    let mut k = 0;
+    while({ k < m }) { Vec::push(&mut p.flags, f); k = k + 1 };
+    Span { start: start, len: m }
+}
+
+// The layout of nothing, `⟨.nothing, 0, 1⟩`: a layout of the program's, so
+// that one layout is one place of `lays`.
+fn nothing(p: &mut Program) -> Laid {
+    let mut k = 0;
+    let mut found = NO;
+    while({ found == NO and { k < p.lays.len() } }) { match(p.lays[k]) { Lay::Nothing => found = k, _ => () }; k = k + 1 };
+    if(found == NO) { Vec::push(&mut p.lays, Lay::Nothing); found = p.lays.len() - 1 } else { () };
+    Laid { lay: found, size: 0, align: 1 }
+}
+
+// Item `i` of a run of layouts, or nothing's.
+fn laid_at(p: &mut Program, s: Span, i: usize) -> Laid { if(i < s.len) { p.laids[s.start + i] } else { nothing(p) } }
+fn flag_at(p: &Program, s: Span, i: usize) -> Bool { if(i < s.len) { p.flags[s.start + i] } else { false } }
+
+fn same_laid(a: Laid, b: Laid) -> Bool { a.lay == b.lay and { a.size == b.size } and { a.align == b.align } }
+
+fn atoms_of(p: &mut Program, v: &Vec<Atom>) -> Span {
+    let start = p.atoms.len();
+    let mut k = 0;
+    while({ k < v.len() }) { Vec::push(&mut p.atoms, v[k]); k = k + 1 };
+    Span { start: start, len: v.len() }
+}
+
+fn nums_of(p: &mut Program, v: &Vec<usize>) -> Span {
+    let start = p.nums.len();
+    let mut k = 0;
+    while({ k < v.len() }) { Vec::push(&mut p.nums, v[k]); k = k + 1 };
+    Span { start: start, len: v.len() }
+}
+
+fn clause_at(p: &Program, cs: Span, k: usize) -> Clause { p.clauses[p.nums[cs.start + k]] }
+
+fn new_clause(p: &mut Program, c: Clause) -> usize { Vec::push(&mut p.clauses, c); p.clauses.len() - 1 }
+
+// The one clause `c` as a run of clauses.
+fn one_clause(p: &mut Program, c: Clause) -> Span {
+    let id = new_clause(p, c);
+    Vec::push(&mut p.nums, id);
+    Span { start: p.nums.len() - 1, len: 1 }
+}
+
+fn ret_var(p: &mut Program, n: usize) -> usize { push_tm(p, Tm::Ret(Atom::Var(n))) }
+
+// What a term, laid out as it is with its locals' layouts: a term and the
+// layouts and flags of its clause.
+struct Laidout { tm: usize, lays: Span, plain: Span }
+impl Use<[0, *]> for Laidout {}
+
+fn laidout(t: usize, lays: Span, plain: Span) -> Laidout { Laidout { tm: t, lays: lays, plain: plain } }
+
+// The term with body `b` in place of `t`'s (one of the binding forms
+// whose body is its last field).
+fn with_body(p: &mut Program, t: usize, b: usize) -> usize {
+    let made = match(p.tms[t]) {
+        Tm::Let(r, _) => Tm::Let(r, b),
+        Tm::Call(f, a, _) => Tm::Call(f, a, b),
+        Tm::Handle(r, o, c, th, _) => Tm::Handle(r, o, c, th, b),
+        Tm::Perform(o, a, _) => Tm::Perform(o, a, b),
+        Tm::Label(th, _) => Tm::Label(th, b),
+        Tm::Guard(c, th, _) => Tm::Guard(c, th, b),
+        Tm::Cancel(k, _) => Tm::Cancel(k, b),
+        Tm::Cell(i, th, _) => Tm::Cell(i, th, b),
+        Tm::CellL(l, i, th, _) => Tm::CellL(l, i, th, b),
+        Tm::Lend(u, r, th, pre, post, _) => Tm::Lend(u, r, th, pre, post, b),
+        Tm::Mem(o, a, _) => Tm::Mem(o, a, b),
+        Tm::Host(id, a, _) => Tm::Host(id, a, b),
+        Tm::Case(a, cs, _) => Tm::Case(a, cs, b),
+        Tm::Repeat(r, o, c, _) => Tm::Repeat(r, o, c, b),
+        x => x
+    };
+    push_tm(p, made)
+}
+
+// The body of a binding form whose body is its last field (`NO` of none).
+fn body_of(p: &Program, t: usize) -> usize {
+    match(p.tms[t]) {
+        Tm::Let(_, b) => b, Tm::Call(_, _, b) => b, Tm::Handle(_, _, _, _, b) => b, Tm::Perform(_, _, b) => b,
+        Tm::Label(_, b) => b, Tm::Guard(_, _, b) => b, Tm::Cancel(_, b) => b, Tm::Cell(_, _, b) => b,
+        Tm::CellL(_, _, _, b) => b, Tm::Lend(_, _, _, _, _, b) => b, Tm::Mem(_, _, b) => b, Tm::Host(_, _, b) => b,
+        _ => NO
+    }
+}
+
+// ---------------------------------------------------------------- counts
+
+fn bump(m: &mut Vec<usize>, f: usize) { if(f < m.len()) { let x = m[f]; Vec::replace(m, f, x + 1); () } else { () } }
+
+fn bump_ops(p: &Program, m: &mut Vec<usize>, r: usize, ops: Span) {
+    bump(m, r);
+    let mut k = 0;
+    while({ k < ops.len }) { let (_, a) = p.pairs[ops.start + k]; bump(m, a); k = k + 1 }
+}
+
+fn named_clauses(p: &Program, m: &mut Vec<usize>, cs: Span) {
+    let mut k = 0;
+    while({ k < cs.len }) { let b = clause_at(p, cs, k).body; named_go(p, m, b); k = k + 1 }
+}
+
+// The places a computation names each function at (`namedAt.go`).
+fn named_go(p: &Program, m: &mut Vec<usize>, t: usize) {
+    match(p.tms[t]) {
+        Tm::Let(Rhs::Closure(f, _), b) => bump(m, f); named_go(p, m, b),
+        Tm::Handle(r, ops, _, _, b) => bump_ops(p, m, r, ops); named_go(p, m, b),
+        Tm::HandleTail(r, ops, _, _) => bump_ops(p, m, r, ops),
+        Tm::Case(_, cs, b) => named_clauses(p, m, cs); named_go(p, m, b),
+        Tm::CaseTail(_, cs) => named_clauses(p, m, cs),
+        Tm::Repeat(r, ops, _, b) => bump_ops(p, m, r, ops); named_go(p, m, b),
+        _ => let b = body_of(p, t); if(b != NO) { named_go(p, m, b) } else { () }
+    }
+}
+
+// How many places of the program name each function (`namedAt`).
+fn named_at(p: &Program) -> Vec<usize> {
+    let mut m: Vec<usize> = Vec::new();
+    let mut k = 0;
+    while({ k < p.fns.len() }) { Vec::push(&mut m, 0); k = k + 1 };
+    k = 0;
+    while({ k < p.fns.len() }) { named_clauses(p, &mut m, p.fns[k]); k = k + 1 };
+    named_go(p, &mut m, p.main);
+    m
+}
+
+// The functions a computation names, in order, as `named_go` counts them.
+fn named_list(p: &Program, out: &mut Vec<usize>, t: usize) {
+    match(p.tms[t]) {
+        Tm::Let(Rhs::Closure(f, _), b) => Vec::push(out, f); named_list(p, out, b),
+        Tm::Handle(r, ops, _, _, b) => list_ops(p, out, r, ops); named_list(p, out, b),
+        Tm::HandleTail(r, ops, _, _) => list_ops(p, out, r, ops),
+        Tm::Case(_, cs, b) => named_list_clauses(p, out, cs); named_list(p, out, b),
+        Tm::CaseTail(_, cs) => named_list_clauses(p, out, cs),
+        Tm::Repeat(r, ops, _, b) => list_ops(p, out, r, ops); named_list(p, out, b),
+        _ => let b = body_of(p, t); if(b != NO) { named_list(p, out, b) } else { () }
+    }
+}
+
+fn list_ops(p: &Program, out: &mut Vec<usize>, r: usize, ops: Span) {
+    Vec::push(out, r);
+    let mut k = 0;
+    while({ k < ops.len }) { let (_, a) = p.pairs[ops.start + k]; Vec::push(out, a); k = k + 1 }
+}
+
+fn named_list_clauses(p: &Program, out: &mut Vec<usize>, cs: Span) {
+    let mut k = 0;
+    while({ k < cs.len }) { let b = clause_at(p, cs, k).body; named_list(p, out, b); k = k + 1 }
+}
+
+// The functions on a cycle of naming (`cyclicFns`): strongly connected
+// components, each of more than one, or one that names itself.
+fn cyclic_fns(p: &Program) -> Vec<Bool> {
+    let n = p.fns.len();
+    // (Each function's edges, the functions it names, each once: those of
+    // `f` are `targets[firsts[f]..firsts[f + 1]]`.)
+    let mut firsts: Vec<usize> = Vec::new();
+    let mut targets: Vec<usize> = Vec::new();
+    let mut seen: Vec<usize> = Vec::new();
+    let mut f = 0;
+    while({ f < n }) { Vec::push(&mut seen, NO); f = f + 1 };
+    f = 0;
+    while({ f < n }) {
+        Vec::push(&mut firsts, targets.len());
+        let mut named: Vec<usize> = Vec::new();
+        named_list_clauses(p, &mut named, p.fns[f]);
+        let mut k = 0;
+        while({ k < named.len() }) {
+            let g = named[k];
+            if(g < n and { seen[g] != f }) { Vec::replace(&mut seen, g, f); Vec::push(&mut targets, g) } else { () };
+            k = k + 1
+        };
+        f = f + 1
+    };
+    Vec::push(&mut firsts, targets.len());
+    let mut index: Vec<usize> = Vec::new();
+    let mut low: Vec<usize> = Vec::new();
+    let mut on: Vec<Bool> = Vec::new();
+    let mut out: Vec<Bool> = Vec::new();
+    f = 0;
+    while({ f < n }) { Vec::push(&mut index, NO); Vec::push(&mut low, 0); Vec::push(&mut on, false); Vec::push(&mut out, false); f = f + 1 };
+    let mut stack: Vec<usize> = Vec::new();
+    let mut next = 0;
+    let mut root = 0;
+    while({ root < n }) {
+        if(index[root] == NO) {
+            let mut work: Vec<(usize, usize)> = Vec::new();
+            Vec::push(&mut work, (root, 0));
+            Vec::replace(&mut index, root, next); Vec::replace(&mut low, root, next); next = next + 1;
+            Vec::push(&mut stack, root); Vec::replace(&mut on, root, true);
+            while({ work.len() > 0 }) {
+                let (v, i) = work[work.len() - 1];
+                if(i < firsts[v + 1] - firsts[v]) {
+                    let top = work.len() - 1;
+                    Vec::replace(&mut work, top, (v, i + 1));
+                    let w = targets[firsts[v] + i];
+                    if(index[w] == NO) {
+                        Vec::replace(&mut index, w, next); Vec::replace(&mut low, w, next); next = next + 1;
+                        Vec::push(&mut stack, w); Vec::replace(&mut on, w, true);
+                        Vec::push(&mut work, (w, 0))
+                    } else { if(on[w]) { let lv = low[v]; let iw = index[w]; Vec::replace(&mut low, v, if(iw < lv) { iw } else { lv }); () } else { () } }
+                } else {
+                    Vec::pop(&mut work);
+                    if(work.len() > 0) {
+                        let (u, _) = work[work.len() - 1];
+                        let lu = low[u]; let lv = low[v];
+                        Vec::replace(&mut low, u, if(lv < lu) { lv } else { lu }); ()
+                    } else { () };
+                    if(low[v] == index[v]) {
+                        let mut comp: Vec<usize> = Vec::new();
+                        let mut going = true;
+                        while({ going }) {
+                            let w = stack[stack.len() - 1];
+                            Vec::pop(&mut stack);
+                            Vec::replace(&mut on, w, false);
+                            Vec::push(&mut comp, w);
+                            going = w != v
+                        };
+                        let mut selfs = false;
+                        let mut k = 0;
+                        k = firsts[v];
+                        while({ k < firsts[v + 1] }) { if(targets[k] == v) { selfs = true } else { () }; k = k + 1 };
+                        if(comp.len() > 1 or { selfs }) {
+                            k = 0;
+                            while({ k < comp.len() }) { Vec::replace(&mut out, comp[k], true); k = k + 1 }
+                        } else { () }
+                    } else { () }
+                }
+            }
+        } else { () };
+        root = root + 1
+    };
+    out
+}
+
+// ---------------------------------------------------------------- renaming
+
+// A renaming of locals (`f` of `Tm.rename`, `v` the local each is where it
+// is read a field of), of one of the kinds stage 1 makes:
+// `COPY`: `n` the local `x`, those above one lower;
+// `GONE`: those above `n` one lower;
+// `SHIFT`: those from `n` on `k` higher;
+// `ONTO`: `n` the atom `to`, those above `n + k - (n + 1)` on;
+// `GIVEN`: those below `k` the atoms `given` (each past them itself),
+// those from `k` on `n` on.
+const R_COPY: i64 = 0;
+const R_GONE: i64 = 1;
+const R_SHIFT: i64 = 2;
+const R_ONTO: i64 = 3;
+const R_GIVEN: i64 = 4;
+
+struct Ren { kind: i64, n: usize, k: usize, to: Atom, given: Span }
+impl Use<[0, *]> for Ren {}
+
+fn ren(kind: i64, n: usize, k: usize) -> Ren { Ren { kind: kind, n: n, k: k, to: Atom::Var(0), given: empty() } }
+
+fn ren_f(p: &Program, r: Ren, i: usize) -> Atom {
+    if(r.kind == R_COPY) { if(i == r.n) { r.to } else { if(i > r.n) { Atom::Var(i - 1) } else { Atom::Var(i) } } }
+    else { if(r.kind == R_GONE) { if(i > r.n) { Atom::Var(i - 1) } else { Atom::Var(i) } }
+    else { if(r.kind == R_SHIFT) { if(i >= r.n) { Atom::Var(i + r.k) } else { Atom::Var(i) } }
+    else { if(r.kind == R_ONTO) { if(i == r.n) { r.to } else { if(i < r.n) { Atom::Var(i) } else { Atom::Var(r.k + (i - (r.n + 1))) } } }
+    else { if(i < r.k) { if(i < r.given.len) { p.atoms[r.given.start + i] } else { Atom::Var(i) } } else { Atom::Var(r.n + (i - r.k)) } } } } }
+}
+
+fn ren_v(p: &Program, r: Ren, i: usize) -> usize { match(ren_f(p, r, i)) { Atom::Var(j) => j, Atom::Int(_) => i } }
+
+fn ren_atom(p: &Program, r: Ren, a: Atom) -> Atom { match(a) { Atom::Var(i) => ren_f(p, r, i), x => x } }
+
+fn ren_atoms(p: &mut Program, r: Ren, s: Span) -> Span {
+    let start = p.atoms.len();
+    let mut k = 0;
+    while({ k < s.len }) { let x = p.atoms[s.start + k]; let a = ren_atom(p, r, x); Vec::push(&mut p.atoms, a); k = k + 1 };
+    Span { start: start, len: s.len }
+}
+
+fn ren_rhs(p: &mut Program, r: Ren, x: Rhs) -> Rhs {
+    match(x) {
+        Rhs::Atom(a) => Rhs::Atom(ren_atom(p, r, a)),
+        Rhs::Prim(q, s) => Rhs::Prim(q, ren_atoms(p, r, s)),
+        Rhs::Construct(t, s) => Rhs::Construct(t, ren_atoms(p, r, s)),
+        Rhs::Place(v, s) => Rhs::Place(ren_v(p, r, v), s),
+        Rhs::Closure(g, s) => Rhs::Closure(g, ren_atoms(p, r, s))
+    }
+}
+
+fn ren_clauses(p: &mut Program, r: Ren, cs: Span) -> Span {
+    let mut ids: Vec<usize> = Vec::new();
+    let mut k = 0;
+    while({ k < cs.len }) {
+        let c = clause_at(p, cs, k);
+        let b = rename(p, r, c.body);
+        Vec::push(&mut ids, new_clause(p, Clause { pats: c.pats, body: b, lays: c.lays, plain: c.plain }));
+        k = k + 1
+    };
+    nums_of(p, &ids)
+}
+
+// Each local of a computation renamed (`Tm.rename`).
+fn rename(p: &mut Program, r: Ren, t: usize) -> usize {
+    let made = match(p.tms[t]) {
+        Tm::Ret(a) => Tm::Ret(ren_atom(p, r, a)),
+        Tm::Let(x, b) => let y = ren_rhs(p, r, x); Tm::Let(y, rename(p, r, b)),
+        Tm::Call(g, s, b) => let h = ren_atom(p, r, g); let a = ren_atoms(p, r, s); Tm::Call(h, a, rename(p, r, b)),
+        Tm::Tail(g, s) => let h = ren_atom(p, r, g); Tm::Tail(h, ren_atoms(p, r, s)),
+        Tm::Handle(x, o, cs, th, b) => let c = ren_atoms(p, r, cs); let t2 = ren_atom(p, r, th); Tm::Handle(x, o, c, t2, rename(p, r, b)),
+        Tm::Raise(o, s) => Tm::Raise(o, ren_atoms(p, r, s)),
+        Tm::Perform(o, s, b) => let a = ren_atoms(p, r, s); Tm::Perform(o, a, rename(p, r, b)),
+        Tm::Label(th, b) => let t2 = ren_atom(p, r, th); Tm::Label(t2, rename(p, r, b)),
+        Tm::HandleTail(x, o, cs, th) => let c = ren_atoms(p, r, cs); Tm::HandleTail(x, o, c, ren_atom(p, r, th)),
+        Tm::LabelTail(th) => Tm::LabelTail(ren_atom(p, r, th)),
+        Tm::Guard(c, th, b) => let c2 = ren_atom(p, r, c); let t2 = ren_atom(p, r, th); Tm::Guard(c2, t2, rename(p, r, b)),
+        Tm::GuardTail(c, th) => Tm::GuardTail(ren_atom(p, r, c), ren_atom(p, r, th)),
+        Tm::Cancel(k, b) => let k2 = ren_atom(p, r, k); Tm::Cancel(k2, rename(p, r, b)),
+        Tm::Cell(i, th, b) => let i2 = ren_atom(p, r, i); let t2 = ren_atom(p, r, th); Tm::Cell(i2, t2, rename(p, r, b)),
+        Tm::CellTail(i, th) => Tm::CellTail(ren_atom(p, r, i), ren_atom(p, r, th)),
+        Tm::CellL(l, i, th, b) => let i2 = ren_atom(p, r, i); let t2 = ren_atom(p, r, th); Tm::CellL(l, i2, t2, rename(p, r, b)),
+        Tm::CellTailL(l, i, th) => Tm::CellTailL(l, ren_atom(p, r, i), ren_atom(p, r, th)),
+        Tm::Lend(u, x, th, pre, post, b) =>
+            let x2 = ren_atom(p, r, x); let t2 = ren_atom(p, r, th); let a = ren_atoms(p, r, pre); let z = ren_atoms(p, r, post);
+            Tm::Lend(u, x2, t2, a, z, rename(p, r, b)),
+        Tm::Mem(o, s, b) => let a = ren_atoms(p, r, s); Tm::Mem(o, a, rename(p, r, b)),
+        Tm::Host(id, s, b) => let a = ren_atoms(p, r, s); Tm::Host(id, a, rename(p, r, b)),
+        Tm::Case(s, cs, b) => let a = ren_atoms(p, r, s); let c = ren_clauses(p, r, cs); Tm::Case(a, c, rename(p, r, b)),
+        Tm::CaseTail(s, cs) => let a = ren_atoms(p, r, s); Tm::CaseTail(a, ren_clauses(p, r, cs)),
+        Tm::Repeat(x, o, cs, b) => let c = ren_atoms(p, r, cs); Tm::Repeat(x, o, c, rename(p, r, b))
+    };
+    push_tm(p, made)
+}
+
+// ---------------------------------------------------------------- untail
+
+// A clause's computation, its locals from `n` on, with nothing that ends
+// the activation (`untail`): each last call a call whose value is given
+// back, `l` (and `rp`) the layout of each such local.
+fn untail(p: &mut Program, n: usize, l: Laid, lays: Span, plain: Span, rp: Bool, t: usize) -> Laidout {
+    match(p.tms[t]) {
+        Tm::Tail(g, s) => let r = ret_var(p, n); let x = push_tm(p, Tm::Call(g, s, r)); tailed(p, x, lays, plain, l, rp),
+        Tm::HandleTail(b, o, cs, th) => let r = ret_var(p, n); let x = push_tm(p, Tm::Handle(b, o, cs, th, r)); tailed(p, x, lays, plain, l, rp),
+        Tm::LabelTail(th) => let r = ret_var(p, n); let x = push_tm(p, Tm::Label(th, r)); tailed(p, x, lays, plain, l, rp),
+        Tm::GuardTail(c, th) => let r = ret_var(p, n); let x = push_tm(p, Tm::Guard(c, th, r)); tailed(p, x, lays, plain, l, rp),
+        Tm::CellTail(i, th) => let r = ret_var(p, n); let x = push_tm(p, Tm::Cell(i, th, r)); tailed(p, x, lays, plain, l, rp),
+        Tm::CellTailL(cl, i, th) => let r = ret_var(p, n); let x = push_tm(p, Tm::CellL(cl, i, th, r)); tailed(p, x, lays, plain, l, rp),
+        Tm::CaseTail(s, cs) =>
+            let mut ids: Vec<usize> = Vec::new();
+            let mut k = 0;
+            while({ k < cs.len }) {
+                let c = clause_at(p, cs, k);
+                let nb = n + binds_of(p, c);
+                let o = untail(p, nb, l, c.lays, c.plain, rp, c.body);
+                Vec::push(&mut ids, new_clause(p, Clause { pats: c.pats, body: o.tm, lays: o.lays, plain: o.plain }));
+                k = k + 1
+            };
+            let cs2 = nums_of(p, &ids);
+            let r = ret_var(p, n);
+            let x = push_tm(p, Tm::Case(s, cs2, r));
+            tailed(p, x, lays, plain, l, rp),
+        Tm::Repeat(_, _, _, _) => laidout(t, lays, plain),
+        _ =>
+            let b = body_of(p, t);
+            let b2 = if(b == NO) { match(p.tms[t]) { Tm::Case(_, _, x) => x, _ => NO } } else { b };
+            if(b2 == NO) { laidout(t, lays, plain) } else {
+                let o = untail(p, n + 1, l, lays, plain, rp, b2);
+                laidout(with_body(p, t, o.tm), o.lays, o.plain)
+            }
+    }
+}
+
+fn tailed(p: &mut Program, x: usize, lays: Span, plain: Span, l: Laid, rp: Bool) -> Laidout {
+    let ls = push_laid(p, lays, l);
+    let ps = push_flag(p, plain, rp);
+    laidout(x, ls, ps)
+}
+
+// The body of a binding form or of a block that is not last (`NO` of none).
+fn next_of(p: &Program, t: usize) -> usize {
+    match(p.tms[t]) { Tm::Case(_, _, b) => b, _ => body_of(p, t) }
+}
+
+// How big a term is (`Tm.size`).
+fn size(p: &Program, t: usize) -> usize {
+    match(p.tms[t]) {
+        Tm::Repeat(_, _, _, b) => 1 + size(p, b),
+        _ => let b = next_of(p, t); if(b == NO) { 1 } else { 1 + size(p, b) }
+    }
+}
+
+// ---------------------------------------------------------------- uses
+
+fn at_j(j: usize, a: Atom) -> Bool { match(a) { Atom::Var(i) => i == j, Atom::Int(_) => false } }
+
+fn any_at(p: &Program, j: usize, s: Span) -> Bool {
+    let mut k = 0;
+    let mut found = false;
+    while({ not(found) and { k < s.len } }) { found = at_j(j, p.atoms[s.start + k]); k = k + 1 };
+    found
+}
+
+fn rhs_uses(p: &Program, j: usize, r: Rhs) -> Bool {
+    match(r) {
+        Rhs::Atom(a) => at_j(j, a),
+        Rhs::Prim(_, s) => any_at(p, j, s),
+        Rhs::Construct(_, s) => any_at(p, j, s),
+        Rhs::Closure(_, s) => any_at(p, j, s),
+        Rhs::Place(v, _) => v == j
+    }
+}
+
+fn clauses_use(p: &Program, j: usize, cs: Span) -> Bool {
+    let mut k = 0;
+    let mut found = false;
+    while({ not(found) and { k < cs.len } }) { found = uses(p, j, clause_at(p, cs, k).body); k = k + 1 };
+    found
+}
+
+// Whether local `j` is read anywhere in a term (`Tm.uses`).
+fn uses(p: &Program, j: usize, t: usize) -> Bool {
+    match(p.tms[t]) {
+        Tm::Ret(a) => at_j(j, a),
+        Tm::Let(r, b) => rhs_uses(p, j, r) or { uses(p, j, b) },
+        Tm::Call(f, s, b) => at_j(j, f) or { any_at(p, j, s) } or { uses(p, j, b) },
+        Tm::Perform(_, s, b) => any_at(p, j, s) or { uses(p, j, b) },
+        Tm::Tail(f, s) => at_j(j, f) or { any_at(p, j, s) },
+        Tm::Handle(_, _, cs, th, b) => any_at(p, j, cs) or { at_j(j, th) } or { uses(p, j, b) },
+        Tm::Raise(_, s) => any_at(p, j, s),
+        Tm::Label(th, b) => at_j(j, th) or { uses(p, j, b) },
+        Tm::Cancel(th, b) => at_j(j, th) or { uses(p, j, b) },
+        Tm::HandleTail(_, _, cs, th) => any_at(p, j, cs) or { at_j(j, th) },
+        Tm::LabelTail(th) => at_j(j, th),
+        Tm::Guard(c, th, b) => at_j(j, c) or { at_j(j, th) } or { uses(p, j, b) },
+        Tm::Cell(c, th, b) => at_j(j, c) or { at_j(j, th) } or { uses(p, j, b) },
+        Tm::CellL(_, c, th, b) => at_j(j, c) or { at_j(j, th) } or { uses(p, j, b) },
+        Tm::GuardTail(c, th) => at_j(j, c) or { at_j(j, th) },
+        Tm::CellTail(c, th) => at_j(j, c) or { at_j(j, th) },
+        Tm::CellTailL(_, c, th) => at_j(j, c) or { at_j(j, th) },
+        Tm::Lend(_, r, th, pre, post, b) =>
+            at_j(j, r) or { at_j(j, th) } or { any_at(p, j, pre) } or { any_at(p, j, post) } or { uses(p, j, b) },
+        Tm::Mem(_, s, b) => any_at(p, j, s) or { uses(p, j, b) },
+        Tm::Host(_, s, b) => any_at(p, j, s) or { uses(p, j, b) },
+        Tm::Case(s, cs, b) => any_at(p, j, s) or { clauses_use(p, j, cs) } or { uses(p, j, b) },
+        Tm::CaseTail(s, cs) => any_at(p, j, s) or { clauses_use(p, j, cs) },
+        Tm::Repeat(_, _, cs, b) => any_at(p, j, cs) or { uses(p, j, b) }
+    }
+}
+
+// ---------------------------------------------------------------- unmade
+
+fn unmade_clauses(p: &mut Program, n: usize, cs: Span) -> Span {
+    let mut ids: Vec<usize> = Vec::new();
+    let mut k = 0;
+    while({ k < cs.len }) {
+        let c = clause_at(p, cs, k);
+        let nb = n + binds_of(p, c);
+        let b = unmade(p, nb, c.body);
+        Vec::push(&mut ids, new_clause(p, Clause { pats: c.pats, body: b, lays: c.lays, plain: c.plain }));
+        k = k + 1
+    };
+    nums_of(p, &ids)
+}
+
+// Each closure made that nothing reads made the unit (`Tm.unmade`).
+fn unmade(p: &mut Program, n: usize, t: usize) -> usize {
+    match(p.tms[t]) {
+        Tm::Let(Rhs::Closure(g, cs), b) =>
+            let b2 = unmade(p, n + 1, b);
+            if(uses(p, n, b2)) { push_tm(p, Tm::Let(Rhs::Closure(g, cs), b2)) } else { push_tm(p, Tm::Let(Rhs::Construct(0, empty()), b2)) },
+        Tm::Case(s, cs, b) => let c = unmade_clauses(p, n, cs); let b2 = unmade(p, n + 1, b); push_tm(p, Tm::Case(s, c, b2)),
+        Tm::CaseTail(s, cs) => let c = unmade_clauses(p, n, cs); push_tm(p, Tm::CaseTail(s, c)),
+        Tm::Repeat(r, o, cs, b) => let b2 = unmade(p, n, b); push_tm(p, Tm::Repeat(r, o, cs, b2)),
+        _ => let b = body_of(p, t); if(b == NO) { t } else { let b2 = unmade(p, n + 1, b); with_body(p, t, b2) }
+    }
+}
+
+// ---------------------------------------------------------------- relay
+
+// A clause with `ins` put among its layouts at `n` (`Tm.relay`), or the
+// one at `n` taken out (`Tm.unrelay`, `ins` of `NO` length).
+fn relay_clauses(p: &mut Program, n: usize, ins: Span, insp: Span, out: Bool, cs: Span) -> Span {
+    let mut ids: Vec<usize> = Vec::new();
+    let mut k = 0;
+    while({ k < cs.len }) {
+        let c = clause_at(p, cs, k);
+        let b = relay(p, n, ins, insp, out, c.body);
+        let ls = if(out) { cat_laids(p, &two(sub(c.lays, 0, n), sub(c.lays, n + 1, c.lays.len))) }
+            else { cat_laids(p, &three(sub(c.lays, 0, n), ins, sub(c.lays, n, c.lays.len))) };
+        let ps = if(out) { cat_flags(p, &two(sub(c.plain, 0, n), sub(c.plain, n + 1, c.plain.len))) }
+            else { cat_flags(p, &three(sub(c.plain, 0, n), insp, sub(c.plain, n, c.plain.len))) };
+        Vec::push(&mut ids, new_clause(p, Clause { pats: c.pats, body: b, lays: ls, plain: ps }));
+        k = k + 1
+    };
+    nums_of(p, &ids)
+}
+
+fn relay(p: &mut Program, n: usize, ins: Span, insp: Span, out: Bool, t: usize) -> usize {
+    match(p.tms[t]) {
+        Tm::Case(s, cs, b) => let c = relay_clauses(p, n, ins, insp, out, cs); let b2 = relay(p, n, ins, insp, out, b); push_tm(p, Tm::Case(s, c, b2)),
+        Tm::CaseTail(s, cs) => let c = relay_clauses(p, n, ins, insp, out, cs); push_tm(p, Tm::CaseTail(s, c)),
+        Tm::Repeat(r, o, cs, b) => let b2 = relay(p, n, ins, insp, out, b); push_tm(p, Tm::Repeat(r, o, cs, b2)),
+        _ => let b = body_of(p, t); if(b == NO) { t } else { let b2 = relay(p, n, ins, insp, out, b); with_body(p, t, b2) }
+    }
+}
+
+fn unrelay(p: &mut Program, n: usize, t: usize) -> usize { relay(p, n, empty(), empty(), true, t) }
+
+// ---------------------------------------------------------------- flat
+
+fn pats_plain(p: &Program, c: Clause) -> Bool {
+    let mut k = 0;
+    let mut all = true;
+    while({ all and { k < c.pats.len } }) {
+        all = match(p.pats[p.nums[c.pats.start + k]]) { Pat::Wild => true, Pat::Bind => true, _ => false };
+        k = k + 1
+    };
+    all
+}
+
+// Whether a computation gives its value back by `ret` only (`ends`).
+fn ends(p: &Program, t: usize) -> Bool {
+    match(p.tms[t]) {
+        Tm::Repeat(_, _, _, _) => false,
+        _ => let b = next_of(p, t); if(b == NO) { true } else { ends(p, b) }
+    }
+}
+
+// A block of one clause that tests nothing (`Clause.plainOnly`).
+fn plain_only(p: &Program, c: Clause) -> Bool { pats_plain(p, c) and { ends(p, c.body) } }
+
+// The atoms a clause's patterns name, where each is a name (`names`).
+fn names_of(p: &Program, c: Clause, s: Span) -> Vec<Atom> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < c.pats.len and { k < s.len } }) {
+        match(p.pats[p.nums[c.pats.start + k]]) { Pat::Bind => Vec::push(&mut out, p.atoms[s.start + k]), _ => () };
+        k = k + 1
+    };
+    out
+}
+
+// `names.foldr (fun a t => .let_ (.atom a) t) body`.
+fn lets_of(p: &mut Program, names: &Vec<Atom>, body: usize) -> usize {
+    let mut t = body;
+    let mut k = names.len();
+    while({ k > 0 }) { k = k - 1; t = push_tm(p, Tm::Let(Rhs::Atom(names[k]), t)) };
+    t
+}
+
+// A clause's computation, what it gives back the value `b` goes on with
+// (`onto` of `Tm.flat`).
+fn flat_onto(p: &mut Program, t: usize, b: usize) -> usize {
+    match(p.tms[t]) {
+        Tm::Ret(a) => push_tm(p, Tm::Let(Rhs::Atom(a), b)),
+        Tm::Repeat(_, _, _, _) => t,
+        _ => let x = next_of(p, t); if(x == NO) { t } else { let y = flat_onto(p, x, b); with_body(p, t, y) }
+    }
+}
+
+// Each block of one clause that tests nothing written as straight code
+// (`Tm.flat`), its locals from `n` on laid out as `lays`.
+fn flat_at(p: &mut Program, n: usize, lays: Span, plain: Span, t: usize) -> Laidout {
+    match(p.tms[t]) {
+        Tm::Case(s, cs, b) =>
+            if(cs.len == 1) {
+                let cl = clause_at(p, cs, 0);
+                if(plain_only(p, cl)) {
+                    // (The clause's own locals, then the rest numbered on
+                    // after them.)
+                    let k = if(cl.lays.len > n) { cl.lays.len - n } else { 0 };
+                    let names = names_of(p, cl, s);
+                    let b1 = rename(p, ren(R_SHIFT, n, k), b);
+                    let b2 = relay(p, n, sub(cl.lays, n, cl.lays.len), sub(cl.plain, n, cl.plain.len), false, b1);
+                    let rlay = laid_at(p, lays, n);
+                    let rplain = flag_at(p, plain, n);
+                    let r1 = one_laid(p, rlay);
+                    let ls = cat_laids(p, &four(sub(lays, 0, n), sub(cl.lays, n, cl.lays.len), r1, sub(lays, n + 1, lays.len)));
+                    let f1 = one_flag(p, rplain);
+                    let ps = cat_flags(p, &four(sub(plain, 0, n), sub(cl.plain, n, cl.plain.len), f1, sub(plain, n + 1, plain.len)));
+                    let o = flat_onto(p, cl.body, b2);
+                    let body = lets_of(p, &names, o);
+                    flat_at(p, n, ls, ps, body)
+                } else {
+                    let c2 = flat_clause_at(p, n, cl);
+                    let o = flat_at(p, n + 1, lays, plain, b);
+                    let one = one_clause(p, c2);
+                    laidout(push_tm(p, Tm::Case(s, one, o.tm)), o.lays, o.plain)
+                }
+            } else {
+                let o = flat_at(p, n + 1, lays, plain, b);
+                let c2 = flat_clauses_at(p, n, cs);
+                laidout(push_tm(p, Tm::Case(s, c2, o.tm)), o.lays, o.plain)
+            },
+        Tm::CaseTail(s, cs) =>
+            if(cs.len == 1) {
+                let cl = clause_at(p, cs, 0);
+                if(plain_only(p, cl)) {
+                    let names = names_of(p, cl, s);
+                    let ls = cat_laids(p, &two(sub(lays, 0, n), sub(cl.lays, n, cl.lays.len)));
+                    let ps = cat_flags(p, &two(sub(plain, 0, n), sub(cl.plain, n, cl.plain.len)));
+                    let body = lets_of(p, &names, cl.body);
+                    flat_at(p, n, ls, ps, body)
+                } else {
+                    let c2 = flat_clause_at(p, n, cl);
+                    let one = one_clause(p, c2);
+                    laidout(push_tm(p, Tm::CaseTail(s, one)), lays, plain)
+                }
+            } else {
+                let c2 = flat_clauses_at(p, n, cs);
+                laidout(push_tm(p, Tm::CaseTail(s, c2)), lays, plain)
+            },
+        Tm::Repeat(r, o, cs, b) =>
+            let x = flat_at(p, n, lays, plain, b);
+            laidout(push_tm(p, Tm::Repeat(r, o, cs, x.tm)), x.lays, x.plain),
+        _ =>
+            let b = body_of(p, t);
+            if(b == NO) { laidout(t, lays, plain) } else {
+                let x = flat_at(p, n + 1, lays, plain, b);
+                laidout(with_body(p, t, x.tm), x.lays, x.plain)
+            }
+    }
+}
+
+// A block's clause, its own blocks written so (`clause` of `Tm.flat`).
+fn flat_clause_at(p: &mut Program, n: usize, c: Clause) -> Clause {
+    let nb = n + binds_of(p, c);
+    let o = flat_at(p, nb, c.lays, c.plain, c.body);
+    Clause { pats: c.pats, body: o.tm, lays: o.lays, plain: o.plain }
+}
+
+fn flat_clauses_at(p: &mut Program, n: usize, cs: Span) -> Span {
+    let mut ids: Vec<usize> = Vec::new();
+    let mut k = 0;
+    while({ k < cs.len }) { let c0 = clause_at(p, cs, k); let c = flat_clause_at(p, n, c0); Vec::push(&mut ids, new_clause(p, c)); k = k + 1 };
+    nums_of(p, &ids)
+}
+
+// ---------------------------------------------------------------- equality
+
+fn same_atoms(p: &Program, a: Span, b: Span) -> Bool {
+    if(a.len != b.len) { false } else {
+        let mut k = 0;
+        let mut all = true;
+        while({ all and { k < a.len } }) { all = same_atom(p.atoms[a.start + k], p.atoms[b.start + k]); k = k + 1 };
+        all
+    }
+}
+
+fn same_nums(p: &Program, a: Span, b: Span) -> Bool {
+    if(a.len != b.len) { false } else {
+        let mut k = 0;
+        let mut all = true;
+        while({ all and { k < a.len } }) { all = p.nums[a.start + k] == p.nums[b.start + k]; k = k + 1 };
+        all
+    }
+}
+
+fn same_pairs(p: &Program, a: Span, b: Span) -> Bool {
+    if(a.len != b.len) { false } else {
+        let mut k = 0;
+        let mut all = true;
+        while({ all and { k < a.len } }) {
+            let (x, y) = p.pairs[a.start + k];
+            let (u, v) = p.pairs[b.start + k];
+            all = x == u and { y == v };
+            k = k + 1
+        };
+        all
+    }
+}
+
+fn same_laids(p: &Program, a: Span, b: Span) -> Bool {
+    if(a.len != b.len) { false } else {
+        let mut k = 0;
+        let mut all = true;
+        while({ all and { k < a.len } }) { all = same_laid(p.laids[a.start + k], p.laids[b.start + k]); k = k + 1 };
+        all
+    }
+}
+
+fn same_flags(p: &Program, a: Span, b: Span) -> Bool {
+    if(a.len != b.len) { false } else {
+        let mut k = 0;
+        let mut all = true;
+        while({ all and { k < a.len } }) { all = p.flags[a.start + k] == p.flags[b.start + k]; k = k + 1 };
+        all
+    }
+}
+
+fn same_pat(p: &Program, a: usize, b: usize) -> Bool {
+    match((p.pats[a], p.pats[b])) {
+        (Pat::Wild, Pat::Wild) => true,
+        (Pat::Bind, Pat::Bind) => true,
+        (Pat::Int(x), Pat::Int(y)) => x == y,
+        (Pat::Ctor(s, xs), Pat::Ctor(t, ys)) => s == t and { same_pat_list(p, xs, ys) },
+        _ => false
+    }
+}
+
+fn same_pat_list(p: &Program, a: Span, b: Span) -> Bool {
+    if(a.len != b.len) { false } else {
+        let mut k = 0;
+        let mut all = true;
+        while({ all and { k < a.len } }) { all = same_pat(p, p.nums[a.start + k], p.nums[b.start + k]); k = k + 1 };
+        all
+    }
+}
+
+fn same_clause(p: &Program, a: Clause, b: Clause) -> Bool {
+    same_pat_list(p, a.pats, b.pats) and { same_tm(p, a.body, b.body) } and { same_laids(p, a.lays, b.lays) } and { same_flags(p, a.plain, b.plain) }
+}
+
+fn same_clauses(p: &Program, a: Span, b: Span) -> Bool {
+    if(a.len != b.len) { false } else {
+        let mut k = 0;
+        let mut all = true;
+        while({ all and { k < a.len } }) { all = same_clause(p, clause_at(p, a, k), clause_at(p, b, k)); k = k + 1 };
+        all
+    }
+}
+
+fn same_prim(a: Prim, b: Prim) -> Bool { prim_code(a) == prim_code(b) and { prim_args_same(a, b) } }
+
+fn prim_code(q: Prim) -> i64 {
+    match(q) {
+        Prim::Int(_, _) => 0, Prim::Conv(_, _) => 1, Prim::F64Add => 2, Prim::F64Sub => 3, Prim::F64Mul => 4, Prim::F64Div => 5,
+        Prim::F64Lt => 6, Prim::F64Eq => 7, Prim::F64OfInt => 8, Prim::F64ToInt => 9, Prim::F64Narrow => 10, Prim::F64Widen => 11,
+        Prim::F64OfDecimal => 12, Prim::F64Digits => 13, Prim::F64Exp10 => 14, Prim::F64Sqrt => 15, Prim::F64Round => 16,
+        Prim::Cast(_, _) => 17, Prim::Fixed(_) => 18
+    }
+}
+
+fn int_op_code(o: IntOp) -> i64 {
+    match(o) {
+        IntOp::Add => 0, IntOp::Sub => 1, IntOp::Mul => 2, IntOp::Div => 3, IntOp::Rem => 4, IntOp::Lt => 5, IntOp::Eq => 6,
+        IntOp::And => 7, IntOp::Or => 8, IntOp::Xor => 9, IntOp::Shl => 10, IntOp::Shr => 11, IntOp::Below => 12,
+        IntOp::Wadd => 13, IntOp::Wmul => 14
+    }
+}
+
+fn prim_args_same(a: Prim, b: Prim) -> Bool {
+    match((a, b)) {
+        (Prim::Int(o, w), Prim::Int(o2, w2)) => int_op_code(o) == int_op_code(o2) and { w == w2 },
+        (Prim::Conv(s, d), Prim::Conv(s2, d2)) => s == s2 and { d == d2 },
+        (Prim::Cast(x, i), Prim::Cast(x2, i2)) => x == x2 and { i == i2 },
+        (Prim::Fixed(o), Prim::Fixed(o2)) => o == o2,
+        _ => true
+    }
+}
+
+fn same_rhs(p: &Program, a: Rhs, b: Rhs) -> Bool {
+    match((a, b)) {
+        (Rhs::Atom(x), Rhs::Atom(y)) => same_atom(x, y),
+        (Rhs::Prim(q, s), Rhs::Prim(q2, s2)) => same_prim(q, q2) and { same_atoms(p, s, s2) },
+        (Rhs::Construct(t, s), Rhs::Construct(t2, s2)) => t == t2 and { same_atoms(p, s, s2) },
+        (Rhs::Place(v, s), Rhs::Place(v2, s2)) => v == v2 and { same_nums(p, s, s2) },
+        (Rhs::Closure(g, s), Rhs::Closure(g2, s2)) => g == g2 and { same_atoms(p, s, s2) },
+        _ => false
+    }
+}
+
+fn mem_code(o: MemOp) -> usize {
+    match(o) {
+        MemOp::Load => 0, MemOp::Store => 1, MemOp::Swap => 2, MemOp::Tag => 3, MemOp::Focus => 4, MemOp::Alloc => 5,
+        MemOp::Free => 6, MemOp::Offset => 7, MemOp::Realloc => 8, MemOp::ReadBits => 9, MemOp::WriteBits => 10, MemOp::Copy => 11,
+        MemOp::SizeOf => 12, MemOp::AlignOf => 13, MemOp::Deref => 14, MemOp::StaticAt => 15, MemOp::AddressOf => 16,
+        MemOp::LoadL(l) => 17 + 5 * l, MemOp::StoreL(l) => 18 + 5 * l, MemOp::SwapL(l) => 19 + 5 * l,
+        MemOp::TagL(l) => 20 + 5 * l, MemOp::FocusL(l) => 21 + 5 * l
+    }
+}
+
+// Whether two terms are the same (`==` of stage 1's `Tm`).
+fn same_tm(p: &Program, a: usize, b: usize) -> Bool {
+    if(a == b) { true } else {
+        match((p.tms[a], p.tms[b])) {
+            (Tm::Ret(x), Tm::Ret(y)) => same_atom(x, y),
+            (Tm::Let(r, x), Tm::Let(r2, y)) => same_rhs(p, r, r2) and { same_tm(p, x, y) },
+            (Tm::Call(f, s, x), Tm::Call(f2, s2, y)) => same_atom(f, f2) and { same_atoms(p, s, s2) } and { same_tm(p, x, y) },
+            (Tm::Tail(f, s), Tm::Tail(f2, s2)) => same_atom(f, f2) and { same_atoms(p, s, s2) },
+            (Tm::Handle(r, o, c, th, x), Tm::Handle(r2, o2, c2, th2, y)) =>
+                r == r2 and { same_pairs(p, o, o2) } and { same_atoms(p, c, c2) } and { same_atom(th, th2) } and { same_tm(p, x, y) },
+            (Tm::Raise(o, s), Tm::Raise(o2, s2)) => o == o2 and { same_atoms(p, s, s2) },
+            (Tm::Perform(o, s, x), Tm::Perform(o2, s2, y)) => o == o2 and { same_atoms(p, s, s2) } and { same_tm(p, x, y) },
+            (Tm::Label(th, x), Tm::Label(th2, y)) => same_atom(th, th2) and { same_tm(p, x, y) },
+            (Tm::HandleTail(r, o, c, th), Tm::HandleTail(r2, o2, c2, th2)) =>
+                r == r2 and { same_pairs(p, o, o2) } and { same_atoms(p, c, c2) } and { same_atom(th, th2) },
+            (Tm::LabelTail(th), Tm::LabelTail(th2)) => same_atom(th, th2),
+            (Tm::Guard(c, th, x), Tm::Guard(c2, th2, y)) => same_atom(c, c2) and { same_atom(th, th2) } and { same_tm(p, x, y) },
+            (Tm::GuardTail(c, th), Tm::GuardTail(c2, th2)) => same_atom(c, c2) and { same_atom(th, th2) },
+            (Tm::Cancel(k, x), Tm::Cancel(k2, y)) => same_atom(k, k2) and { same_tm(p, x, y) },
+            (Tm::Cell(i, th, x), Tm::Cell(i2, th2, y)) => same_atom(i, i2) and { same_atom(th, th2) } and { same_tm(p, x, y) },
+            (Tm::CellTail(i, th), Tm::CellTail(i2, th2)) => same_atom(i, i2) and { same_atom(th, th2) },
+            (Tm::CellL(l, i, th, x), Tm::CellL(l2, i2, th2, y)) =>
+                same_laid(l, l2) and { same_atom(i, i2) } and { same_atom(th, th2) } and { same_tm(p, x, y) },
+            (Tm::CellTailL(l, i, th), Tm::CellTailL(l2, i2, th2)) => same_laid(l, l2) and { same_atom(i, i2) } and { same_atom(th, th2) },
+            (Tm::Lend(u, r, th, pre, post, x), Tm::Lend(u2, r2, th2, pre2, post2, y)) =>
+                u == u2 and { same_atom(r, r2) } and { same_atom(th, th2) } and { same_atoms(p, pre, pre2) }
+                    and { same_atoms(p, post, post2) } and { same_tm(p, x, y) },
+            (Tm::Mem(o, s, x), Tm::Mem(o2, s2, y)) => mem_code(o) == mem_code(o2) and { same_atoms(p, s, s2) } and { same_tm(p, x, y) },
+            (Tm::Host(i, s, x), Tm::Host(i2, s2, y)) => i == i2 and { same_atoms(p, s, s2) } and { same_tm(p, x, y) },
+            (Tm::Case(s, cs, x), Tm::Case(s2, cs2, y)) => same_atoms(p, s, s2) and { same_clauses(p, cs, cs2) } and { same_tm(p, x, y) },
+            (Tm::CaseTail(s, cs), Tm::CaseTail(s2, cs2)) => same_atoms(p, s, s2) and { same_clauses(p, cs, cs2) },
+            (Tm::Repeat(r, o, c, x), Tm::Repeat(r2, o2, c2, y)) =>
+                r == r2 and { same_pairs(p, o, o2) } and { same_atoms(p, c, c2) } and { same_tm(p, x, y) },
+            _ => false
+        }
+    }
+}
+
+// ---------------------------------------------------------------- simplify
+
+// What is known of locals: each the constructor it was built by, with its
+// fields; the latest last.
+struct Built { local: usize, tag: usize, fields: Span }
+impl Use<[0, *]> for Built {}
+
+fn built_of(ctors: &Vec<Built>, v: usize) -> Option<Built> {
+    let mut k = ctors.len();
+    let mut found = None;
+    while({ found.is_none() and { k > 0 } }) { k = k - 1; if(ctors[k].local == v) { found = Some(ctors[k]) } else { () } };
+    found
+}
+
+// Whether a pattern matches an atom, by what is known (`Pat.knownMatch`):
+// 1 it does, 0 it does not, 2 only running it can tell.
+fn known_match(p: &Program, ctors: &Vec<Built>, q: usize, a: Atom) -> i64 {
+    match(p.pats[q]) {
+        Pat::Wild => 1,
+        Pat::Bind => 1,
+        Pat::Int(k) => match(a) {
+            Atom::Int(m) => if(k == m) { 1 } else { 0 },
+            Atom::Var(v) => if(built_of(ctors, v).is_some()) { 0 } else { 2 }
+        },
+        Pat::Ctor(t, ps) => match(a) {
+            Atom::Int(_) => 0,
+            Atom::Var(v) => match(built_of(ctors, v)) {
+                Some(b) =>
+                    if(t != b.tag or { ps.len != b.fields.len }) { 0 } else {
+                        let mut acc = 1;
+                        let mut k = 0;
+                        while({ k < ps.len }) {
+                            let m = known_match(p, ctors, p.nums[ps.start + k], p.atoms[b.fields.start + k]);
+                            acc = if(acc == 0 or { m == 0 }) { 0 } else { if(acc == 1 and { m == 1 }) { 1 } else { 2 } };
+                            k = k + 1
+                        };
+                        acc
+                    },
+                None => 2
+            }
+        }
+    }
+}
+
+// A pattern known to match an atom taken apart where what it tests is
+// known (`Pat.spread`): the patterns and atoms it comes to.
+fn spread(p: &mut Program, ctors: &Vec<Built>, q: usize, a: Atom, qs: &mut Vec<usize>, xs: &mut Vec<Atom>) {
+    match(p.pats[q]) {
+        Pat::Ctor(_, ps) => match(a) {
+            Atom::Var(v) => match(built_of(ctors, v)) {
+                Some(b) =>
+                    let mut k = 0;
+                    while({ k < ps.len and { k < b.fields.len } }) {
+                        let q2 = p.nums[ps.start + k];
+                        let a2 = p.atoms[b.fields.start + k];
+                        spread(p, ctors, q2, a2, qs, xs);
+                        k = k + 1
+                    },
+                None => Vec::push(&mut p.pats, Pat::Ctor(0, ps)); Vec::push(qs, p.pats.len() - 1); Vec::push(xs, a)
+            },
+            _ => Vec::push(qs, q); Vec::push(xs, a)
+        },
+        Pat::Int(_) => Vec::push(&mut p.pats, Pat::Wild); Vec::push(qs, p.pats.len() - 1); Vec::push(xs, a),
+        _ => Vec::push(qs, q); Vec::push(xs, a)
+    }
+}
+
+// The clause of a block known to match what it is given, with what it then
+// tests given as what it was built of (`pick`): the atoms, and the clause.
+struct Picked { found: Bool, args: Span, clause: Clause }
+impl Use<[0, *]> for Picked {}
+
+fn pick(p: &mut Program, ctors: &Vec<Built>, s: Span, cs: Span) -> Picked {
+    let none = Picked { found: false, args: empty(), clause: Clause { pats: empty(), body: 0, lays: empty(), plain: empty() } };
+    // (The first clause not known not to match.)
+    let mut k = 0;
+    let mut at = NO;
+    let mut going = true;
+    while({ going and { k < cs.len } }) {
+        let c = clause_at(p, cs, k);
+        if(c.pats.len != s.len) { going = false } else {
+            let mut all = true;
+            let mut any_no = false;
+            let mut j = 0;
+            while({ j < c.pats.len }) {
+                let q2 = p.nums[c.pats.start + j];
+                let a2 = p.atoms[s.start + j];
+                let m = known_match(p, ctors, q2, a2);
+                if(m != 1) { all = false } else { () };
+                if(m == 0) { any_no = true } else { () };
+                j = j + 1
+            };
+            if(all) { at = k; going = false } else { if(any_no) { k = k + 1 } else { going = false } }
+        }
+    };
+    if(at == NO) { none } else {
+        let c = clause_at(p, cs, at);
+        // (Only where something is taken apart.)
+        let mut apart = false;
+        let mut j = 0;
+        while({ j < c.pats.len and { j < s.len } }) {
+            let a = p.atoms[s.start + j];
+            match(p.pats[p.nums[c.pats.start + j]]) {
+                Pat::Ctor(_, _) => match(a) { Atom::Var(v) => if(built_of(ctors, v).is_some()) { apart = true } else { () }, _ => () },
+                Pat::Int(_) => apart = true,
+                _ => ()
+            };
+            j = j + 1
+        };
+        if(not(apart)) { none } else {
+            let mut qs: Vec<usize> = Vec::new();
+            let mut xs: Vec<Atom> = Vec::new();
+            j = 0;
+            while({ j < c.pats.len and { j < s.len } }) {
+                let q2 = p.nums[c.pats.start + j];
+                let a2 = p.atoms[s.start + j];
+                spread(p, ctors, q2, a2, &mut qs, &mut xs);
+                j = j + 1
+            };
+            let ps = nums_of(p, &qs);
+            let args = atoms_of(p, &xs);
+            Picked { found: true, args: args, clause: Clause { pats: ps, body: c.body, lays: c.lays, plain: c.plain } }
+        }
+    }
+}
+
+// Whether a clause's computation, its locals from `k` on, gives back a
+// value it builds, or none (`built`).
+fn built(p: &Program, k: usize, cons: &mut Vec<usize>, t: usize) -> Bool {
+    match(p.tms[t]) {
+        Tm::Let(Rhs::Construct(_, _), b) => Vec::push(cons, k); built(p, k + 1, cons, b),
+        Tm::Ret(Atom::Var(x)) => Vec::contains(cons, &x),
+        Tm::Raise(_, _) => true,
+        _ => let b = next_of(p, t); if(b == NO) { false } else { built(p, k + 1, cons, b) }
+    }
+}
+
+// What a clause gives back taken apart by the block `cs2`, at its end
+// (`into`): the clause, with the second's value laid out as `sl`.
+fn into(p: &mut Program, n: usize, c: Clause, sl: Laid, sp: Bool, cs2: Span) -> Clause {
+    let body = into_onto(p, n, c, cs2, c.body);
+    let ls = push_laid(p, c.lays, sl);
+    let ps = push_flag(p, c.plain, sp);
+    Clause { pats: c.pats, body: body, lays: ls, plain: ps }
+}
+
+fn into_onto(p: &mut Program, n: usize, c: Clause, cs2: Span, t: usize) -> usize {
+    match(p.tms[t]) {
+        Tm::Ret(Atom::Var(a)) =>
+            let k = c.lays.len;
+            let r = Ren { kind: R_ONTO, n: n, k: k, to: Atom::Var(a), given: empty() };
+            let mut ids: Vec<usize> = Vec::new();
+            let mut i = 0;
+            while({ i < cs2.len }) {
+                let c2 = clause_at(p, cs2, i);
+                let b = rename(p, r, c2.body);
+                let ls = cat_laids(p, &two(c.lays, sub(c2.lays, n + 1, c2.lays.len)));
+                let ps = cat_flags(p, &two(c.plain, sub(c2.plain, n + 1, c2.plain.len)));
+                Vec::push(&mut ids, new_clause(p, Clause { pats: c2.pats, body: b, lays: ls, plain: ps }));
+                i = i + 1
+            };
+            let cs3 = nums_of(p, &ids);
+            let mut one: Vec<Atom> = Vec::new();
+            Vec::push(&mut one, Atom::Var(a));
+            let s = atoms_of(p, &one);
+            let r2 = ret_var(p, k);
+            push_tm(p, Tm::Case(s, cs3, r2)),
+        Tm::Repeat(_, _, _, _) => t,
+        _ => let x = next_of(p, t); if(x == NO) { t } else { let y = into_onto(p, n, c, cs2, x); with_body(p, t, y) }
+    }
+}
+
+fn simplify_clause(p: &mut Program, n: usize, ctors: &mut Vec<Built>, c: Clause) -> Clause {
+    let nb = n + binds_of(p, c);
+    let o = simplify(p, nb, c.lays, c.plain, ctors, c.body);
+    Clause { pats: c.pats, body: o.tm, lays: o.lays, plain: o.plain }
+}
+
+fn simplify_clauses(p: &mut Program, n: usize, ctors: &mut Vec<Built>, cs: Span) -> Span {
+    let mut ids: Vec<usize> = Vec::new();
+    let mut k = 0;
+    while({ k < cs.len }) { let c0 = clause_at(p, cs, k); let c = simplify_clause(p, n, ctors, c0); Vec::push(&mut ids, new_clause(p, c)); k = k + 1 };
+    nums_of(p, &ids)
+}
+
+// `b`, its locals from `n` on, the one at `n` out (`drop`).
+fn drop_at(p: &mut Program, n: usize, lays: Span, plain: Span, ctors: &mut Vec<Built>, b: usize) -> Laidout {
+    let ls = cat_laids(p, &two(sub(lays, 0, n), sub(lays, n + 1, lays.len)));
+    let ps = cat_flags(p, &two(sub(plain, 0, n), sub(plain, n + 1, plain.len)));
+    simplify(p, n, ls, ps, ctors, b)
+}
+
+// Local `n`, which nothing reads, taken out of `b` (`gone`).
+fn gone(p: &mut Program, n: usize, lays: Span, plain: Span, ctors: &mut Vec<Built>, b: usize) -> Laidout {
+    let b1 = rename(p, ren(R_GONE, n, 0), b);
+    let b2 = unrelay(p, n, b1);
+    drop_at(p, n, lays, plain, ctors, b2)
+}
+
+fn simplify_step(p: &mut Program, n: usize, lays: Span, plain: Span, ctors: &mut Vec<Built>, t: usize, b: usize) -> Laidout {
+    let o = simplify(p, n + 1, lays, plain, ctors, b);
+    laidout(with_body(p, t, o.tm), o.lays, o.plain)
+}
+
+fn all_int(p: &Program, s: Span) -> Bool {
+    let mut k = 0;
+    let mut all = true;
+    while({ all and { k < s.len } }) { all = match(p.atoms[s.start + k]) { Atom::Int(_) => true, _ => false }; k = k + 1 };
+    all
+}
+
+// A clause's computation, its locals from `n` on laid out as `lays`,
+// simplified where what a local is is known (`Tm.simplify`).
+fn simplify(p: &mut Program, n: usize, lays: Span, plain: Span, ctors: &mut Vec<Built>, t: usize) -> Laidout {
+    match(p.tms[t]) {
+        Tm::Let(Rhs::Atom(Atom::Var(x)), b) =>
+            // (A copy: what reads it reads what it copies.)
+            let r = Ren { kind: R_COPY, n: n, k: 0, to: Atom::Var(x), given: empty() };
+            let b1 = rename(p, r, b);
+            let b2 = unrelay(p, n, b1);
+            drop_at(p, n, lays, plain, ctors, b2),
+        Tm::Let(Rhs::Atom(Atom::Int(k)), b) =>
+            if(uses(p, n, b)) { simplify_step(p, n, lays, plain, ctors, t, b) } else { gone(p, n, lays, plain, ctors, b) },
+        Tm::Let(Rhs::Prim(q, s), b) =>
+            // (A computation of numbers only: its value, worked out here.)
+            let v = if(all_int(p, s)) {
+                let mut xs: Vec<i128> = Vec::new();
+                let mut k = 0;
+                while({ k < s.len }) { match(p.atoms[s.start + k]) { Atom::Int(x) => Vec::push(&mut xs, x), _ => () }; k = k + 1 };
+                eval_prim(q, &xs)
+            } else { None };
+            match(v) {
+                Some(k) => let t2 = push_tm(p, Tm::Let(Rhs::Atom(Atom::Int(k)), b)); simplify(p, n, lays, plain, ctors, t2),
+                None => simplify_step(p, n, lays, plain, ctors, t, b)
+            },
+        Tm::Let(Rhs::Construct(tag, s), b) =>
+            if(uses(p, n, b)) {
+                let depth = ctors.len();
+                Vec::push(ctors, Built { local: n, tag: tag, fields: s });
+                let o = simplify(p, n + 1, lays, plain, ctors, b);
+                Vec::truncate(ctors, depth);
+                laidout(push_tm(p, Tm::Let(Rhs::Construct(tag, s), o.tm)), o.lays, o.plain)
+            } else { gone(p, n, lays, plain, ctors, b) },
+        Tm::Let(Rhs::Closure(g, s), b) =>
+            if(uses(p, n, b)) { simplify_step(p, n, lays, plain, ctors, t, b) } else { gone(p, n, lays, plain, ctors, b) },
+        Tm::Case(s, cs, b) => simplify_case(p, n, lays, plain, ctors, s, cs, b),
+        Tm::CaseTail(s, cs) =>
+            let pk = pick(p, ctors, s, cs);
+            if(pk.found) {
+                let one = one_clause(p, pk.clause);
+                let ct = push_tm(p, Tm::CaseTail(pk.args, one));
+                let o = flat_at(p, n, lays, plain, ct);
+                if(same_tm(p, o.tm, ct)) {
+                    let c2 = simplify_clause(p, n, ctors, pk.clause);
+                    let one2 = one_clause(p, c2);
+                    laidout(push_tm(p, Tm::CaseTail(pk.args, one2)), o.lays, o.plain)
+                } else { simplify(p, n, o.lays, o.plain, ctors, o.tm) }
+            } else {
+                let c2 = simplify_clauses(p, n, ctors, cs);
+                laidout(push_tm(p, Tm::CaseTail(s, c2)), lays, plain)
+            },
+        Tm::Repeat(r, o, cs, b) =>
+            let x = simplify(p, n, lays, plain, ctors, b);
+            laidout(push_tm(p, Tm::Repeat(r, o, cs, x.tm)), x.lays, x.plain),
+        _ =>
+            let b = body_of(p, t);
+            if(b == NO) { laidout(t, lays, plain) } else { simplify_step(p, n, lays, plain, ctors, t, b) }
+    }
+}
+
+// A block (`.case as cs b`): where the next is a block taking apart its
+// value, and each of its clauses builds that value, the second written at
+// the end of each clause of the first; else `caseOn`.
+fn simplify_case(p: &mut Program, n: usize, lays: Span, plain: Span, ctors: &mut Vec<Built>, s: Span, cs: Span, b: usize) -> Laidout {
+    let fused = match(p.tms[b]) {
+        Tm::Case(s2, cs2, b2) =>
+            if(s2.len == 1) {
+                match(p.atoms[s2.start]) {
+                    Atom::Var(r) =>
+                        if(r == n and { not(uses(p, n, b2)) } and { all_built(p, n, cs) }) {
+                            let sl = laid_at(p, lays, n + 1);
+                            let sp = flag_at(p, plain, n + 1);
+                            let mut ids: Vec<usize> = Vec::new();
+                            let mut k = 0;
+                            while({ k < cs.len }) { let c0 = clause_at(p, cs, k); let c = into(p, n, c0, sl, sp, cs2); Vec::push(&mut ids, new_clause(p, c)); k = k + 1 };
+                            let cs3 = nums_of(p, &ids);
+                            // (The second's value is the first's now, at `n`;
+                            // what came after it one lower.)
+                            let b3 = rename(p, ren(R_GONE, n, 0), b2);
+                            let b4 = unrelay(p, n, b3);
+                            let r1 = one_laid(p, sl);
+                            let ls = cat_laids(p, &three(sub(lays, 0, n), r1, sub(lays, n + 2, lays.len)));
+                            let f1 = one_flag(p, sp);
+                            let ps = cat_flags(p, &three(sub(plain, 0, n), f1, sub(plain, n + 2, plain.len)));
+                            let t2 = push_tm(p, Tm::Case(s, cs3, b4));
+                            Some(simplify(p, n, ls, ps, ctors, t2))
+                        } else { None },
+                    _ => None
+                }
+            } else { None },
+        _ => None
+    };
+    match(fused) { Some(o) => o, None => case_on(p, n, lays, plain, ctors, s, cs, b) }
+}
+
+fn all_built(p: &Program, n: usize, cs: Span) -> Bool {
+    let mut k = 0;
+    let mut all = true;
+    while({ all and { k < cs.len } }) {
+        let c = clause_at(p, cs, k);
+        let mut cons: Vec<usize> = Vec::new();
+        all = built(p, n + binds_of(p, c), &mut cons, c.body);
+        k = k + 1
+    };
+    all
+}
+
+// A block not taken apart with the one after it (`caseOn`).
+fn case_on(p: &mut Program, n: usize, lays: Span, plain: Span, ctors: &mut Vec<Built>, s: Span, cs: Span, b: usize) -> Laidout {
+    let pk = pick(p, ctors, s, cs);
+    if(pk.found) {
+        // (Its clause known: straight code where it tests nothing now.)
+        let one = one_clause(p, pk.clause);
+        let ct = push_tm(p, Tm::Case(pk.args, one, b));
+        let o = flat_at(p, n, lays, plain, ct);
+        if(same_tm(p, o.tm, ct)) {
+            let x = simplify(p, n + 1, o.lays, o.plain, ctors, b);
+            let c2 = simplify_clause(p, n, ctors, pk.clause);
+            let one2 = one_clause(p, c2);
+            laidout(push_tm(p, Tm::Case(pk.args, one2, x.tm)), x.lays, x.plain)
+        } else { simplify(p, n, o.lays, o.plain, ctors, o.tm) }
+    } else {
+        let x = simplify(p, n + 1, lays, plain, ctors, b);
+        let c2 = simplify_clauses(p, n, ctors, cs);
+        laidout(push_tm(p, Tm::Case(s, c2, x.tm)), x.lays, x.plain)
+    }
+}
+
+// ---------------------------------------------------------------- blocks
+
+// The closures known of locals: the local, its function, its captures.
+struct Known { local: usize, fun: usize, caps: Span }
+impl Use<[0, *]> for Known {}
+
+fn known_of(known: &Vec<Known>, v: usize) -> Option<Known> {
+    let mut k = known.len();
+    let mut found = None;
+    while({ found.is_none() and { k > 0 } }) { k = k - 1; if(known[k].local == v) { found = Some(known[k]) } else { () } };
+    found
+}
+
+// What `blocks` works with: the counts of naming (`once`), the functions
+// on cycles, the program as it was given (each block's clauses are read
+// from it), the chain of blocks being written in place.
+struct Cx { counts: Vec<usize>, cyclic: Vec<Bool>, fns: Vec<Span>, sigs: Vec<Sig>, chain: Vec<usize> }
+
+fn once(cx: &Cx, g: usize) -> Bool { g < cx.counts.len() and { cx.counts[g] == 1 } }
+
+fn sig_of(cx: &Cx, g: usize) -> Option<Sig> { if(g < cx.sigs.len() and { cx.sigs[g].known }) { Some(cx.sigs[g]) } else { None } }
+
+// A block found (`block`): its function, captures, whether written for
+// this place only.
+struct Found { fun: usize, caps: Span, only: Bool }
+impl Use<[0, *]> for Found {}
+
+// What local `c`, called with `args`, is written in place as (`block`).
+fn block(p: &Program, cx: &Cx, shared: Bool, known: &Vec<Known>, c: usize, args: &Vec<Atom>) -> Option<Found> {
+    match(known_of(known, c)) {
+        None => None,
+        Some(kn) =>
+            let g = kn.fun;
+            let caps = kn.caps;
+            let mut on_chain = false;
+            let mut k = 0;
+            while({ k < cx.chain.len() }) { if(cx.chain[k] == g) { on_chain = true } else { () }; k = k + 1 };
+            if(cx.chain.len() > 30 or { on_chain and { g < cx.cyclic.len() and { cx.cyclic[g] } } }) { None } else {
+                match(sig_of(cx, g)) {
+                    None => None,
+                    Some(s) =>
+                        if(s.params.len != args.len() or { s.caps.len != caps.len }) { None }
+                        else { if(not(vars_only(args)) or { not(all_vars(p, caps)) }) { None }
+                        else { if(g >= cx.fns.len()) { None } else {
+                            let gc = cx.fns[g];
+                            let mut ok = gc.len > 0;
+                            k = 0;
+                            while({ k < gc.len }) { if(clause_at(p, gc, k).lays.len < s.params.len + s.caps.len) { ok = false } else { () }; k = k + 1 };
+                            if(not(ok)) { None } else {
+                                let mut given_block = false;
+                                k = 0;
+                                while({ k < args.len() }) {
+                                    match(args[k]) {
+                                        Atom::Var(v) => match(known_of(known, v)) { Some(x) => if(once(cx, x.fun)) { given_block = true } else { () }, None => () },
+                                        _ => ()
+                                    };
+                                    k = k + 1
+                                };
+                                let only = once(cx, g) or { given_block };
+                                // (No larger than what it takes the place of.)
+                                let mut total = 0;
+                                k = 0;
+                                while({ k < gc.len }) { total = total + size(p, clause_at(p, gc, k).body); k = k + 1 };
+                                let small = total <= 12;
+                                if((only or { small }) and { not(shared) }) { Some(Found { fun: g, caps: caps, only: only and { not(shared) } }) } else { None }
+                            }
+                        } } }
+                }
+            }
+    }
+}
+
+fn vars_only(args: &Vec<Atom>) -> Bool {
+    let mut k = 0;
+    let mut all = true;
+    while({ all and { k < args.len() } }) { all = match(args[k]) { Atom::Var(_) => true, _ => false }; k = k + 1 };
+    all
+}
+
+fn all_vars(p: &Program, s: Span) -> Bool {
+    let mut k = 0;
+    let mut all = true;
+    while({ all and { k < s.len } }) { all = match(p.atoms[s.start + k]) { Atom::Var(_) => true, _ => false }; k = k + 1 };
+    all
+}
+
+fn span_atoms(p: &Program, s: Span) -> Vec<Atom> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < s.len }) { Vec::push(&mut out, p.atoms[s.start + k]); k = k + 1 };
+    out
+}
+
+// Of a call written in place but for the numbers it is given (`numbered`):
+// the numbers, what it is given with each a local from `n`, their layout.
+struct Numbered { ints: Vec<i128>, args: Vec<Atom>, lay: Laid }
+
+fn numbered(p: &Program, cx: &Cx, shared: Bool, known: &Vec<Known>, n: usize, c: usize, args: &Vec<Atom>) -> Option<Numbered> {
+    let mut ints: Vec<i128> = Vec::new();
+    let mut k = 0;
+    while({ k < args.len() }) { match(args[k]) { Atom::Int(x) => Vec::push(&mut ints, x), _ => () }; k = k + 1 };
+    if(ints.len() == 0) { None } else {
+        match(known_of(known, c)) {
+            None => None,
+            Some(kn) => match(sig_of(cx, kn.fun)) {
+                None => None,
+                Some(s) =>
+                    let mut given: Vec<Atom> = Vec::new();
+                    let mut m = 0;
+                    k = 0;
+                    while({ k < args.len() }) {
+                        match(args[k]) { Atom::Int(_) => Vec::push(&mut given, Atom::Var(n + m)); m = m + 1, a => Vec::push(&mut given, a) };
+                        k = k + 1
+                    };
+                    match(block(p, cx, shared, known, c, &given)) {
+                        None => None,
+                        Some(_) =>
+                            // (The layouts of the parameters the numbers are given at: all one.)
+                            let mut first = Laid { lay: 0, size: 0, align: 0 };
+                            let mut any = false;
+                            let mut all = true;
+                            k = 0;
+                            while({ k < args.len() and { k < s.params.len } }) {
+                                match(args[k]) {
+                                    Atom::Int(_) =>
+                                        let l = p.laids[s.params.start + k];
+                                        if(any) { if(not(same_laid(l, first))) { all = false } else { () } } else { first = l; any = true },
+                                    _ => ()
+                                };
+                                k = k + 1
+                            };
+                            if(not(any) or { not(all) }) { None } else { Some(Numbered { ints: ints, args: given, lay: first }) }
+                    }
+            }
+        }
+    }
+}
+
+// The clauses of block `g`, captures `caps`, given `args`, in an
+// environment of `n` locals laid out as `lays` (`clausesAt`); with `ret`,
+// in the last place but `ret` laid out as `l` (`untail`).
+fn clauses_at(p: &mut Program, cx: &Cx, g: usize, caps: Span, args: Span, n: usize, lays: Span, plain: Span, ret: Bool, l: Laid, lp: Bool) -> Span {
+    let gc = if(g < cx.fns.len()) { cx.fns[g] } else { empty() };
+    let (np, nc) = match(sig_of(cx, g)) { Some(s) => (s.params.len, s.caps.len), None => (0, 0) };
+    let mut given = span_atoms(p, args);
+    let more = span_atoms(p, caps);
+    let mut k = 0;
+    while({ k < more.len() }) { Vec::push(&mut given, more[k]); k = k + 1 };
+    let gs = atoms_of(p, &given);
+    let r = Ren { kind: R_GIVEN, n: n, k: np + nc, to: Atom::Var(0), given: gs };
+    let mut ids: Vec<usize> = Vec::new();
+    k = 0;
+    while({ k < gc.len }) {
+        let cl = clause_at(p, gc, k);
+        let body = rename(p, r, cl.body);
+        let cls = cat_laids(p, &two(sub(lays, 0, n), sub(cl.lays, np + nc, cl.lays.len)));
+        let clp = cat_flags(p, &two(sub(plain, 0, n), sub(cl.plain, np + nc, cl.plain.len)));
+        let c2 = if(ret) {
+            let nb = n + binds_of(p, cl);
+            let o = untail(p, nb, l, cls, clp, lp, body);
+            Clause { pats: cl.pats, body: o.tm, lays: o.lays, plain: o.plain }
+        } else { Clause { pats: cl.pats, body: body, lays: cls, plain: clp } };
+        Vec::push(&mut ids, new_clause(p, c2));
+        k = k + 1
+    };
+    nums_of(p, &ids)
+}
+
+// The numbers given to a block made locals first (`numbered`'s rewrite):
+// `ints.foldr (fun k t => .let_ (.atom (.int k)) t) last`.
+fn int_lets(p: &mut Program, ints: &Vec<i128>, last: usize) -> usize {
+    let mut t = last;
+    let mut k = ints.len();
+    while({ k > 0 }) { k = k - 1; t = push_tm(p, Tm::Let(Rhs::Atom(Atom::Int(ints[k])), t)) };
+    t
+}
+
+// A computation of a clause whose layouts are `lays`, its locals from `n`
+// on: each call of a block in it written in place (`go`).
+fn go(p: &mut Program, cx: &mut Cx, shared: Bool, known: &mut Vec<Known>, n: usize, lays: Span, plain: Span, t: usize) -> Laidout {
+    match(p.tms[t]) {
+        Tm::Let(Rhs::Closure(g, caps), b) =>
+            let depth = known.len();
+            Vec::push(known, Known { local: n, fun: g, caps: caps });
+            let o = go(p, cx, shared, known, n + 1, lays, plain, b);
+            Vec::truncate(known, depth);
+            laidout(push_tm(p, Tm::Let(Rhs::Closure(g, caps), o.tm)), o.lays, o.plain),
+        Tm::Call(Atom::Var(c), s, b) =>
+            let args = span_atoms(p, s);
+            match(numbered(p, cx, shared, known, n, c, &args)) {
+                Some(nb) =>
+                    let m = nb.ints.len();
+                    let ls = rep_laids(p, m, nb.lay);
+                    let ps = rep_flags(p, m, false);
+                    let b1 = rename(p, ren(R_SHIFT, n, m), b);
+                    let b2 = relay(p, n, ls, ps, false, b1);
+                    let lays2 = cat_laids(p, &three(sub(lays, 0, n), ls, sub(lays, n, lays.len)));
+                    let plain2 = cat_flags(p, &three(sub(plain, 0, n), ps, sub(plain, n, plain.len)));
+                    let given = atoms_of(p, &nb.args);
+                    let call = push_tm(p, Tm::Call(Atom::Var(c), given, b2));
+                    let t2 = int_lets(p, &nb.ints, call);
+                    go(p, cx, shared, known, n, lays2, plain2, t2),
+                None => match(block(p, cx, shared, known, c, &args)) {
+                    Some(f) =>
+                        let l = laid_at(p, lays, n);
+                        let lp = flag_at(p, plain, n);
+                        let cs = clauses_at(p, cx, f.fun, f.caps, s, n, lays, plain, true, l, lp);
+                        let cs2 = go_block(p, cx, shared or { not(f.only) }, known, f.fun, n, cs);
+                        let o = go(p, cx, shared, known, n + 1, lays, plain, b);
+                        laidout(push_tm(p, Tm::Case(s, cs2, o.tm)), o.lays, o.plain),
+                    None =>
+                        let o = go(p, cx, shared, known, n + 1, lays, plain, b);
+                        laidout(push_tm(p, Tm::Call(Atom::Var(c), s, o.tm)), o.lays, o.plain)
+                }
+            },
+        Tm::Tail(Atom::Var(c), s) =>
+            let args = span_atoms(p, s);
+            match(numbered(p, cx, shared, known, n, c, &args)) {
+                Some(nb) =>
+                    let m = nb.ints.len();
+                    let ls = rep_laids(p, m, nb.lay);
+                    let ps = rep_flags(p, m, false);
+                    let lays2 = cat_laids(p, &three(sub(lays, 0, n), ls, sub(lays, n, lays.len)));
+                    let plain2 = cat_flags(p, &three(sub(plain, 0, n), ps, sub(plain, n, plain.len)));
+                    let given = atoms_of(p, &nb.args);
+                    let last = push_tm(p, Tm::Tail(Atom::Var(c), given));
+                    let t2 = int_lets(p, &nb.ints, last);
+                    go(p, cx, shared, known, n, lays2, plain2, t2),
+                None => match(block(p, cx, shared, known, c, &args)) {
+                    Some(f) =>
+                        let cs = clauses_at(p, cx, f.fun, f.caps, s, n, lays, plain, false, Laid { lay: 0, size: 0, align: 0 }, false);
+                        let cs2 = go_block(p, cx, shared or { not(f.only) }, known, f.fun, n, cs);
+                        laidout(push_tm(p, Tm::CaseTail(s, cs2)), lays, plain),
+                    None => laidout(t, lays, plain)
+                }
+            },
+        // (A loop's body runs in this environment.)
+        Tm::Repeat(r, o, cs, b) =>
+            let x = go(p, cx, shared, known, n, lays, plain, b);
+            laidout(push_tm(p, Tm::Repeat(r, o, cs, x.tm)), x.lays, x.plain),
+        _ =>
+            let b = body_of(p, t);
+            if(b == NO) { laidout(t, lays, plain) } else {
+                let o = go(p, cx, shared, known, n + 1, lays, plain, b);
+                laidout(with_body(p, t, o.tm), o.lays, o.plain)
+            }
+    }
+}
+
+// A block's clauses, each gone through with `g` on the chain, its locals
+// from `n` and what its patterns bind on.
+fn go_block(p: &mut Program, cx: &mut Cx, shared: Bool, known: &mut Vec<Known>, g: usize, n: usize, cs: Span) -> Span {
+    let mut ids: Vec<usize> = Vec::new();
+    let mut k = 0;
+    while({ k < cs.len }) {
+        let cl = clause_at(p, cs, k);
+        let start = n + binds_of(p, cl);
+        Vec::push(&mut cx.chain, g);
+        let o = go(p, cx, shared, known, start, cl.lays, cl.plain, cl.body);
+        Vec::pop(&mut cx.chain);
+        Vec::push(&mut ids, new_clause(p, Clause { pats: cl.pats, body: o.tm, lays: o.lays, plain: o.plain }));
+        k = k + 1
+    };
+    nums_of(p, &ids)
+}
+
+// The program, each call of a block written in place (`Program.blocks`):
+// in each function lowered at a signature.
+fn blocks(p: &mut Program, counts: Vec<usize>) {
+    let cyclic = cyclic_fns(p);
+    let mut cx = Cx { counts: counts, cyclic: cyclic, fns: copy_spans(&p.fns), sigs: copy_sigs(&p.sigs), chain: Vec::new() };
+    let mut fi = 0;
+    while({ fi < p.fns.len() }) {
+        match(sig_of(&cx, fi)) {
+            Some(s) =>
+                let np = s.params.len;
+                let nc = s.caps.len;
+                let f = cx.fns[fi];
+                let mut ids: Vec<usize> = Vec::new();
+                let mut k = 0;
+                while({ k < f.len }) {
+                    let c = clause_at(p, f, k);
+                    let start = np + nc + binds_of(p, c);
+                    let mut known: Vec<Known> = Vec::new();
+                    Vec::push(&mut cx.chain, fi);
+                    let o1 = go(p, &mut cx, false, &mut known, start, c.lays, c.plain, c.body);
+                    Vec::pop(&mut cx.chain);
+                    let u = unmade(p, start, o1.tm);
+                    let o2 = flat_at(p, start, o1.lays, o1.plain, u);
+                    let mut ctors: Vec<Built> = Vec::new();
+                    let o3 = simplify(p, start, o2.lays, o2.plain, &mut ctors, o2.tm);
+                    Vec::push(&mut ids, new_clause(p, Clause { pats: c.pats, body: o3.tm, lays: o3.lays, plain: o3.plain }));
+                    k = k + 1
+                };
+                let cs = nums_of(p, &ids);
+                Vec::replace(&mut p.fns, fi, cs); (),
+            None => ()
+        };
+        fi = fi + 1
+    }
+}
+
+fn copy_spans(v: &Vec<Span>) -> Vec<Span> { let mut out = Vec::new(); let mut k = 0; while({ k < v.len() }) { Vec::push(&mut out, v[k]); k = k + 1 }; out }
+fn copy_sigs(v: &Vec<Sig>) -> Vec<Sig> { let mut out = Vec::new(); let mut k = 0; while({ k < v.len() }) { Vec::push(&mut out, v[k]); k = k + 1 }; out }
+
+// ---------------------------------------------------------------- loops
+
+// Of a computation that only makes values and then installs a handler as
+// its last (`spine`): how many locals there are then, and the handler.
+struct Spine { n: usize, ret: usize, ops: Span, caps: Span, thunk: Atom }
+impl Use<[0, *]> for Spine {}
+
+fn spine(p: &Program, t: usize, n: usize, known: &mut Vec<Known>) -> Option<Spine> {
+    match(p.tms[t]) {
+        Tm::Let(Rhs::Closure(g, caps), b) => Vec::push(known, Known { local: n, fun: g, caps: caps }); spine(p, b, n + 1, known),
+        Tm::Let(Rhs::Construct(_, _), b) => spine(p, b, n + 1, known),
+        Tm::Let(Rhs::Atom(_), b) => spine(p, b, n + 1, known),
+        Tm::HandleTail(r, ops, cs, th) => Some(Spine { n: n, ret: r, ops: ops, caps: cs, thunk: th }),
+        _ => None
+    }
+}
+
+// The computation with its last place `last`, its values made as they are
+// (`rebuild`).
+fn rebuild(p: &mut Program, t: usize, last: usize) -> usize {
+    match(p.tms[t]) {
+        Tm::Let(r, b) => let x = rebuild(p, b, last); push_tm(p, Tm::Let(r, x)),
+        _ => last
+    }
+}
+
+// Of a computation that only makes values and then calls a closure made
+// in it with no captures last (`final`): what it is given, and its function.
+fn final_call(p: &Program, t: usize, n: usize, fs: &mut Vec<(usize, usize)>) -> Option<(Span, usize)> {
+    match(p.tms[t]) {
+        Tm::Let(Rhs::Closure(g, caps), b) => if(caps.len == 0) { Vec::push(fs, (n, g)); final_call(p, b, n + 1, fs) } else { None },
+        Tm::Let(Rhs::Construct(_, _), b) => final_call(p, b, n + 1, fs),
+        Tm::Let(Rhs::Atom(_), b) => final_call(p, b, n + 1, fs),
+        Tm::Tail(Atom::Var(c), args) =>
+            let mut k = fs.len();
+            let mut found = NO;
+            while({ found == NO and { k > 0 } }) { k = k - 1; let (x, g) = fs[k]; if(x == c) { found = g } else { () } };
+            Some((args, found)),
+        _ => None
+    }
+}
+
+// Whether completion `r`, given a value and captures `cs`, calls function
+// `fi` again with what it was given (`againIn`).
+fn again_in(p: &Program, fns: &Vec<Span>, fi: usize, np: usize, cs: Span, r: usize) -> Bool {
+    if(r >= p.sigs.len() or { not(p.sigs[r].known) } or { r >= fns.len() }) { false } else {
+        let rs = p.sigs[r];
+        let rf = fns[r];
+        if(rf.len != 1) { false } else {
+            let rc = clause_at(p, rf, 0);
+            if(rs.params.len != 1 or { rs.caps.len != cs.len } or { rc.pats.len != 1 }) { false } else {
+                let mut fs: Vec<(usize, usize)> = Vec::new();
+                match(final_call(p, rc.body, 1 + cs.len + binds_of(p, rc), &mut fs)) {
+                    None => false,
+                    Some((args, callee)) =>
+                        if(callee != fi or { args.len != np }) { false } else {
+                            let mut all = true;
+                            let mut i = 0;
+                            while({ all and { i < args.len } }) {
+                                all = match(p.atoms[args.start + i]) {
+                                    Atom::Var(x) => x >= 1 and { x < 1 + cs.len } and { same_atom(p.atoms[cs.start + x - 1], Atom::Var(i)) },
+                                    Atom::Int(_) => false
+                                };
+                                i = i + 1
+                            };
+                            all
+                        }
+                }
+            }
+        }
+    }
+}
+
+// The program, each function that is a handler around a computation as
+// its last whose completion calls the function again made a loop under the
+// handler (`Program.loops`).
+fn loops(p: &mut Program) {
+    let fns = copy_spans(&p.fns);
+    let mut fi = 0;
+    while({ fi < fns.len() }) {
+        let f = fns[fi];
+        if(fi < p.sigs.len() and { p.sigs[fi].known } and { f.len == 1 } and { p.sigs[fi].caps.len == 0 }) {
+            let s = p.sigs[fi];
+            let c = clause_at(p, f, 0);
+            let np = s.params.len;
+            let start = np + binds_of(p, c);
+            let mut known: Vec<Known> = Vec::new();
+            match(spine(p, c.body, start, &mut known)) {
+                Some(sp) => match(sp.thunk) {
+                    Atom::Var(tv) => match(known_of(&known, tv)) {
+                        Some(kn) => loop_at(p, &fns, fi, f, c, np, sp, kn),
+                        None => ()
+                    },
+                    _ => ()
+                },
+                None => ()
+            }
+        } else { () };
+        fi = fi + 1
+    }
+}
+
+fn loop_at(p: &mut Program, fns: &Vec<Span>, fi: usize, f: Span, c: Clause, np: usize, sp: Spine, kn: Known) {
+    let th = kn.fun;
+    let tcaps = kn.caps;
+    if(again_in(p, fns, fi, np, sp.caps, sp.ret) and { th < p.sigs.len() } and { p.sigs[th].known } and { th < fns.len() } and { fns[th].len == 1 }) {
+        let ts = p.sigs[th];
+        let tc = clause_at(p, fns[th], 0);
+        if(ts.params.len == 0 and { ts.caps.len == tcaps.len } and { tc.lays.len >= ts.caps.len }) {
+            let nc = ts.caps.len;
+            let n = sp.n;
+            // (The computation's locals after this activation's, its
+            // captures what it was made with here.)
+            let r = Ren { kind: R_GIVEN, n: n, k: nc, to: Atom::Var(0), given: tcaps };
+            let body = rename(p, r, tc.body);
+            let ls = cat_laids(p, &two(sub(c.lays, 0, n), sub(tc.lays, nc, tc.lays.len)));
+            let ps = cat_flags(p, &two(sub(c.plain, 0, n), sub(tc.plain, nc, tc.plain.len)));
+            let o = untail(p, n, ts.ret, ls, ps, ts.ret_plain, body);
+            let rep = push_tm(p, Tm::Repeat(sp.ret, sp.ops, sp.caps, o.tm));
+            let b2 = rebuild(p, c.body, rep);
+            let cs = one_clause(p, Clause { pats: c.pats, body: b2, lays: o.lays, plain: o.plain });
+            Vec::replace(&mut p.fns, fi, cs); ()
+        } else { () }
+    } else { () }
+}
+
+// The program the machines run (`Program.forMachines`): its loops under a
+// handler made so, then its blocks written in place.
+pub fn for_machines(p: &mut Program) {
+    let counts = named_at(p);
+    loops(p);
+    blocks(p, counts)
+}

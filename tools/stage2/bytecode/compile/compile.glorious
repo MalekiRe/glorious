@@ -1,0 +1,467 @@
+// The compiler from Core to bytecode, as stage 1's (`Glorious/Compile.lean`),
+// given the Core its passes made (`Core.Program.forMachines`): a computation
+// becomes straight-line code; a callable its clauses laid out one after
+// another, each first testing its patterns, jumping to the next clause where
+// one does not hold, then loading what they bind, then running its body.
+//
+// The code of a function is written into the program's array as it is made;
+// `base` is where it stands in its function's code, as stage 1 counts it.
+
+use std::vec::{Vec};
+use crate::stage2::core::{Program as Core, Span, Atom, Rhs, Tm, Pat, Clause, same_atom, empty};
+use crate::stage2::bytecode::{Program, Instr, Fn};
+
+// No count of locals known (`none` of stage 1's `Option Nat`); no function
+// that is its own (`me`).
+pub const NO: usize = 1000000000000;
+
+// The closures known of locals, the latest last: the local, the function it
+// is of, its captures (of the Core program's `atoms`).
+struct Known { local: usize, fun: usize, caps: Span }
+impl Use<[0, *]> for Known {}
+
+// A function's own: its index, how many it is given and captures (`me`).
+struct Me { fun: usize, params: usize, caps: usize }
+impl Use<[0, *]> for Me {}
+
+fn none_me() -> Me { Me { fun: NO, params: 0, caps: 0 } }
+
+fn inc(n: usize, by: usize) -> usize { if(n == NO) { NO } else { n + by } }
+
+// ---------------------------------------------------------------- lists
+
+fn copy_atoms(c: &Core, b: &mut Program, s: Span) -> Span {
+    let start = b.atoms.len();
+    let mut k = 0;
+    while({ k < s.len }) { Vec::push(&mut b.atoms, c.atoms[s.start + k]); k = k + 1 };
+    Span { start: start, len: s.len }
+}
+
+fn copy_nums(c: &Core, b: &mut Program, s: Span) -> Span {
+    let start = b.nums.len();
+    let mut k = 0;
+    while({ k < s.len }) { Vec::push(&mut b.nums, c.nums[s.start + k]); k = k + 1 };
+    Span { start: start, len: s.len }
+}
+
+fn copy_pairs(c: &Core, b: &mut Program, s: Span) -> Span {
+    let start = b.pairs.len();
+    let mut k = 0;
+    while({ k < s.len }) { Vec::push(&mut b.pairs, c.pairs[s.start + k]); k = k + 1 };
+    Span { start: start, len: s.len }
+}
+
+// `args ++ caps`, both the Core program's.
+fn joined(c: &Core, b: &mut Program, args: Span, caps: Span) -> Span {
+    let s = copy_atoms(c, b, args);
+    copy_atoms(c, b, caps);
+    Span { start: s.start, len: args.len + caps.len }
+}
+
+fn copy_rhs(c: &Core, b: &mut Program, r: Rhs) -> Rhs {
+    match(r) {
+        Rhs::Atom(a) => Rhs::Atom(a),
+        Rhs::Prim(q, s) => Rhs::Prim(q, copy_atoms(c, b, s)),
+        Rhs::Construct(t, s) => Rhs::Construct(t, copy_atoms(c, b, s)),
+        Rhs::Place(v, s) => Rhs::Place(v, copy_nums(c, b, s)),
+        Rhs::Closure(g, s) => Rhs::Closure(g, copy_atoms(c, b, s))
+    }
+}
+
+fn emit(b: &mut Program, i: Instr) { Vec::push(&mut b.instrs, i) }
+
+// ---------------------------------------------------------------- patterns
+
+// A test a pattern makes of a place (`Test`): a constructor's tag and
+// arity, or a whole number.
+struct Test { var: usize, path: Span, ctor: Bool, tag: usize, arity: usize, n: i128 }
+impl Use<[0, *]> for Test {}
+
+// A place: a local, and a path of `nums` of the bytecode program.
+struct Place { var: usize, path: Span }
+impl Use<[0, *]> for Place {}
+
+// Field `j` of the value at `pl` (`Place.child`).
+fn child(b: &mut Program, pl: Place, j: usize) -> Place {
+    let start = b.nums.len();
+    let mut k = 0;
+    while({ k < pl.path.len }) { let x = b.nums[pl.path.start + k]; Vec::push(&mut b.nums, x); k = k + 1 };
+    Vec::push(&mut b.nums, j);
+    Place { var: pl.var, path: Span { start: start, len: pl.path.len + 1 } }
+}
+
+// The tests a pattern makes of the value at `pl`, outermost first
+// (`patTests`), and the places it binds, in binder order (`patBinds`).
+fn pat_tests(c: &Core, b: &mut Program, q: usize, pl: Place, out: &mut Vec<Test>) {
+    match(c.pats[q]) {
+        Pat::Int(n) => Vec::push(out, Test { var: pl.var, path: pl.path, ctor: false, tag: 0, arity: 0, n: n }),
+        Pat::Ctor(tag, ps) =>
+            Vec::push(out, Test { var: pl.var, path: pl.path, ctor: true, tag: tag, arity: ps.len, n: 0i128 });
+            let mut j = 0;
+            while({ j < ps.len }) { let at = child(b, pl, j); pat_tests(c, b, c.nums[ps.start + j], at, out); j = j + 1 },
+        _ => ()
+    }
+}
+
+fn pat_binds(c: &Core, b: &mut Program, q: usize, pl: Place, out: &mut Vec<Place>) {
+    match(c.pats[q]) {
+        Pat::Bind => Vec::push(out, pl),
+        Pat::Ctor(tag, ps) =>
+            let mut j = 0;
+            while({ j < ps.len }) { let at = child(b, pl, j); pat_binds(c, b, c.nums[ps.start + j], at, out); j = j + 1 },
+        _ => ()
+    }
+}
+
+// Where pattern `j` of a clause applies (`mk j`): the places given, and
+// past them local 0.
+fn place_at(at: &Vec<Place>, j: usize) -> Place { if(j < at.len()) { at[j] } else { Place { var: 0, path: empty() } } }
+
+fn count_tests(c: &Core, q: usize) -> usize {
+    match(c.pats[q]) {
+        Pat::Int(_) => 1,
+        Pat::Ctor(_, ps) => let mut n = 1; let mut j = 0; while({ j < ps.len }) { n = n + count_tests(c, c.nums[ps.start + j]); j = j + 1 }; n,
+        _ => 0
+    }
+}
+
+fn count_binds(c: &Core, q: usize) -> usize {
+    match(c.pats[q]) {
+        Pat::Bind => 1,
+        Pat::Ctor(_, ps) => let mut n = 0; let mut j = 0; while({ j < ps.len }) { n = n + count_binds(c, c.nums[ps.start + j]); j = j + 1 }; n,
+        _ => 0
+    }
+}
+
+// ---------------------------------------------------------------- lengths
+
+// How long a computation's code is (`tmLen`), without writing it.
+fn tm_len(c: &Core, t: usize) -> usize {
+    match(c.tms[t]) {
+        Tm::Let(_, b) => 1 + tm_len(c, b),
+        Tm::Call(_, _, b) => 1 + tm_len(c, b),
+        Tm::Handle(_, _, _, _, b) => 1 + tm_len(c, b),
+        Tm::Perform(_, _, b) => 1 + tm_len(c, b),
+        Tm::Label(_, b) => 1 + tm_len(c, b),
+        Tm::Guard(_, _, b) => 1 + tm_len(c, b),
+        Tm::Cancel(_, b) => 1 + tm_len(c, b),
+        Tm::Cell(_, _, b) => 1 + tm_len(c, b),
+        Tm::Lend(_, _, _, _, _, b) => 1 + tm_len(c, b),
+        Tm::CellL(_, _, _, b) => 1 + tm_len(c, b),
+        Tm::Mem(_, _, b) => 1 + tm_len(c, b),
+        Tm::Host(_, _, b) => 1 + tm_len(c, b),
+        Tm::Case(_, cs, b) => 1 + block_len(c, cs) + tm_len(c, b),
+        Tm::CaseTail(_, cs) => block_len(c, cs),
+        Tm::Repeat(_, _, _, b) => 2 + tm_len(c, b),
+        _ => 1
+    }
+}
+
+// How long a block's code is (`blockLen`).
+fn block_len(c: &Core, cs: Span) -> usize {
+    let mut n = 1;
+    let mut k = 0;
+    while({ k < cs.len }) { n = n + clause_len(c, c.clauses[c.nums[cs.start + k]]); k = k + 1 };
+    n
+}
+
+// How long a clause's code is (`clauseLen`): what its patterns test and
+// bind does not hang on where they are tested.
+fn clause_len(c: &Core, cl: Clause) -> usize {
+    let mut n = tm_len(c, cl.body);
+    let mut k = 0;
+    while({ k < cl.pats.len }) { let q = c.nums[cl.pats.start + k]; n = n + count_tests(c, q) + count_binds(c, q); k = k + 1 };
+    n
+}
+
+// ---------------------------------------------------------------- closures
+
+fn at_j(j: usize, a: Atom) -> Bool { match(a) { Atom::Var(i) => i == j, Atom::Int(_) => false } }
+
+fn any_at(c: &Core, j: usize, s: Span) -> Bool {
+    let mut k = 0;
+    let mut found = false;
+    while({ not(found) and { k < s.len } }) { found = at_j(j, c.atoms[s.start + k]); k = k + 1 };
+    found
+}
+
+fn rhs_uses(c: &Core, j: usize, r: Rhs) -> Bool {
+    match(r) {
+        Rhs::Atom(a) => at_j(j, a),
+        Rhs::Prim(_, s) => any_at(c, j, s),
+        Rhs::Construct(_, s) => any_at(c, j, s),
+        Rhs::Closure(_, s) => any_at(c, j, s),
+        Rhs::Place(v, _) => v == j
+    }
+}
+
+fn clauses_called_only(c: &Core, j: usize, cs: Span) -> Bool {
+    let mut k = 0;
+    let mut all = true;
+    while({ all and { k < cs.len } }) { all = called_only(c, j, c.clauses[c.nums[cs.start + k]].body); k = k + 1 };
+    all
+}
+
+// Whether local `j` is read in a computation only as what is called
+// (`calledOnly`).
+fn called_only(c: &Core, j: usize, t: usize) -> Bool {
+    match(c.tms[t]) {
+        Tm::Ret(a) => not(at_j(j, a)),
+        Tm::Let(r, b) => not(rhs_uses(c, j, r)) and { called_only(c, j, b) },
+        Tm::Call(f, s, b) => (same_atom(f, Atom::Var(j)) or { not(at_j(j, f)) }) and { not(any_at(c, j, s)) } and { called_only(c, j, b) },
+        Tm::Tail(f, s) => (same_atom(f, Atom::Var(j)) or { not(at_j(j, f)) }) and { not(any_at(c, j, s)) },
+        Tm::Perform(_, s, b) => not(any_at(c, j, s)) and { called_only(c, j, b) },
+        Tm::Mem(_, s, b) => not(any_at(c, j, s)) and { called_only(c, j, b) },
+        Tm::Host(_, s, b) => not(any_at(c, j, s)) and { called_only(c, j, b) },
+        Tm::Handle(_, _, cs, th, b) => not(any_at(c, j, cs)) and { not(at_j(j, th)) } and { called_only(c, j, b) },
+        Tm::Raise(_, s) => not(any_at(c, j, s)),
+        Tm::Label(th, b) => not(at_j(j, th)) and { called_only(c, j, b) },
+        Tm::Cancel(th, b) => not(at_j(j, th)) and { called_only(c, j, b) },
+        Tm::HandleTail(_, _, cs, th) => not(any_at(c, j, cs)) and { not(at_j(j, th)) },
+        Tm::LabelTail(th) => not(at_j(j, th)),
+        Tm::Guard(x, th, b) => not(at_j(j, x)) and { not(at_j(j, th)) } and { called_only(c, j, b) },
+        Tm::Cell(x, th, b) => not(at_j(j, x)) and { not(at_j(j, th)) } and { called_only(c, j, b) },
+        Tm::CellL(_, x, th, b) => not(at_j(j, x)) and { not(at_j(j, th)) } and { called_only(c, j, b) },
+        Tm::GuardTail(x, th) => not(at_j(j, x)) and { not(at_j(j, th)) },
+        Tm::CellTail(x, th) => not(at_j(j, x)) and { not(at_j(j, th)) },
+        Tm::CellTailL(_, x, th) => not(at_j(j, x)) and { not(at_j(j, th)) },
+        Tm::Lend(_, r, th, pre, post, b) =>
+            not(at_j(j, r)) and { not(at_j(j, th)) } and { not(any_at(c, j, pre)) } and { not(any_at(c, j, post)) } and { called_only(c, j, b) },
+        Tm::Case(s, cs, b) => not(any_at(c, j, s)) and { clauses_called_only(c, j, cs) } and { called_only(c, j, b) },
+        Tm::CaseTail(s, cs) => not(any_at(c, j, s)) and { clauses_called_only(c, j, cs) },
+        Tm::Repeat(_, _, cs, b) => not(any_at(c, j, cs)) and { called_only(c, j, b) }
+    }
+}
+
+// The closure known of an atom, if it is a local one is known of: the
+// latest made of it.
+fn direct(known: &Vec<Known>, f: Atom) -> Option<Known> {
+    match(f) {
+        Atom::Var(v) =>
+            let mut k = known.len();
+            let mut found = None;
+            while({ found.is_none() and { k > 0 } }) { k = k - 1; if(known[k].local == v) { found = Some(known[k]) } else { () } };
+            found,
+        Atom::Int(_) => None
+    }
+}
+
+// Whether captures are a function's own, in order: the locals right after
+// its `params` parameters.
+fn own_caps(c: &Core, caps: Span, me: Me) -> Bool {
+    if(caps.len != me.caps) { false } else {
+        let mut k = 0;
+        let mut all = true;
+        while({ all and { k < caps.len } }) { all = same_atom(c.atoms[caps.start + k], Atom::Var(me.params + k)); k = k + 1 };
+        all
+    }
+}
+
+// ---------------------------------------------------------------- code
+
+// Lay a computation out as code from `base` of its function's code, its
+// locals from `n` on (`NO`: not known), as `compileTm`. A call of a closure
+// known here is a call of its function, given its captures after the
+// arguments (`callFn`); a closure only called is not made.
+fn compile_tm(c: &Core, b: &mut Program, base: usize, n: usize, known: &mut Vec<Known>, me: Me, t: usize) {
+    match(c.tms[t]) {
+        Tm::Ret(a) => emit(b, Instr::Ret(a)),
+        Tm::Let(r, body) =>
+            match(r) {
+                Rhs::Closure(g, caps) =>
+                    if(n != NO) {
+                        let only = called_only(c, n, body);
+                        let made = if(only) { Rhs::Construct(0, empty()) } else { Rhs::Closure(g, copy_atoms(c, b, caps)) };
+                        emit(b, Instr::Op(made));
+                        let depth = known.len();
+                        Vec::push(known, Known { local: n, fun: g, caps: caps });
+                        compile_tm(c, b, base + 1, n + 1, known, me, body);
+                        Vec::truncate(known, depth)
+                    } else {
+                        let made = Rhs::Closure(g, copy_atoms(c, b, caps));
+                        emit(b, Instr::Op(made));
+                        compile_tm(c, b, base + 1, NO, known, me, body)
+                    },
+                _ =>
+                    let made = copy_rhs(c, b, r);
+                    emit(b, Instr::Op(made));
+                    compile_tm(c, b, base + 1, inc(n, 1), known, me, body)
+            },
+        Tm::Call(f, args, body) =>
+            let i = match(direct(known, f)) {
+                Some(k) => Instr::CallFn(k.fun, joined(c, b, args, k.caps)),
+                None => Instr::Call(f, copy_atoms(c, b, args))
+            };
+            emit(b, i);
+            compile_tm(c, b, base + 1, inc(n, 1), known, me, body),
+        Tm::Tail(f, args) =>
+            let i = match(direct(known, f)) {
+                Some(k) =>
+                    // (The function itself, with the captures it has: back
+                    // to its start, given these, a loop.)
+                    if(me.fun != NO and { k.fun == me.fun } and { args.len == me.params } and { own_caps(c, k.caps, me) }) {
+                        Instr::Again(copy_atoms(c, b, args), me.caps)
+                    } else { Instr::TailFn(k.fun, joined(c, b, args, k.caps)) },
+                None => Instr::Tail(f, copy_atoms(c, b, args))
+            };
+            emit(b, i),
+        Tm::Handle(r, ops, caps, th, body) =>
+            let o = copy_pairs(c, b, ops);
+            let cs = copy_atoms(c, b, caps);
+            emit(b, Instr::Handle(r, o, cs, th));
+            compile_tm(c, b, base + 1, inc(n, 1), known, me, body),
+        Tm::Raise(op, args) => let s = copy_atoms(c, b, args); emit(b, Instr::Raise(op, s)),
+        Tm::Perform(op, args, body) =>
+            let s = copy_atoms(c, b, args);
+            emit(b, Instr::Perform(op, s));
+            compile_tm(c, b, base + 1, inc(n, 1), known, me, body),
+        Tm::Label(th, body) => emit(b, Instr::Label(th)); compile_tm(c, b, base + 1, inc(n, 1), known, me, body),
+        Tm::HandleTail(r, ops, caps, th) =>
+            let o = copy_pairs(c, b, ops);
+            let cs = copy_atoms(c, b, caps);
+            emit(b, Instr::HandleTail(r, o, cs, th)),
+        Tm::LabelTail(th) => emit(b, Instr::LabelTail(th)),
+        Tm::Guard(x, th, body) => emit(b, Instr::Guard(x, th)); compile_tm(c, b, base + 1, inc(n, 1), known, me, body),
+        Tm::GuardTail(x, th) => emit(b, Instr::GuardTail(x, th)),
+        Tm::Cancel(k, body) => emit(b, Instr::Cancel(k)); compile_tm(c, b, base + 1, inc(n, 1), known, me, body),
+        Tm::Cell(x, th, body) => emit(b, Instr::Cell(x, th)); compile_tm(c, b, base + 1, inc(n, 1), known, me, body),
+        Tm::Lend(u, r, th, pre, post, body) =>
+            let a = copy_atoms(c, b, pre);
+            let z = copy_atoms(c, b, post);
+            emit(b, Instr::Lend(u, r, th, a, z));
+            compile_tm(c, b, base + 1, inc(n, 1), known, me, body),
+        Tm::CellTail(x, th) => emit(b, Instr::CellTail(x, th)),
+        Tm::CellL(l, x, th, body) => emit(b, Instr::CellL(l, x, th)); compile_tm(c, b, base + 1, inc(n, 1), known, me, body),
+        Tm::CellTailL(l, x, th) => emit(b, Instr::CellTailL(l, x, th)),
+        Tm::Mem(op, args, body) =>
+            let s = copy_atoms(c, b, args);
+            emit(b, Instr::Mem(op, s));
+            compile_tm(c, b, base + 1, inc(n, 1), known, me, body),
+        Tm::Host(id, args, body) =>
+            let s = copy_atoms(c, b, args);
+            emit(b, Instr::Host(id, s));
+            compile_tm(c, b, base + 1, inc(n, 1), known, me, body),
+        Tm::Case(args, cs, body) =>
+            // (Nothing in a block's clauses ends the activation: no last
+            // call in them goes back to the start.)
+            let at = places_of(c, args);
+            let e = b.instrs.len();
+            emit(b, Instr::Enter(0));
+            compile_block(c, b, base + 1, n, known, &at, cs, none_me());
+            let len = b.instrs.len() - e - 1;
+            Vec::replace(&mut b.instrs, e, Instr::Enter(len));
+            compile_tm(c, b, base + 1 + len, inc(n, 1), known, me, body),
+        Tm::CaseTail(args, cs) =>
+            let at = places_of(c, args);
+            compile_block(c, b, base, n, known, &at, cs, me),
+        Tm::Repeat(r, ops, caps, body) =>
+            // (Its body, then what an arm's value is given back by: the
+            // local the return frame binds it as.)
+            let o = copy_pairs(c, b, ops);
+            let cs = copy_atoms(c, b, caps);
+            let e = b.instrs.len();
+            emit(b, Instr::Repeat(r, o, cs, 0));
+            compile_tm(c, b, base + 1, n, known, me, body);
+            let len = b.instrs.len() - e - 1;
+            Vec::replace(&mut b.instrs, e, Instr::Repeat(r, o, cs, len));
+            emit(b, Instr::Ret(Atom::Var(if(n == NO) { 0 } else { n })))
+    }
+}
+
+// The places a block's arguments are tested at (`atomPlace`): the local
+// each is (a block is given locals only).
+fn places_of(c: &Core, args: Span) -> Vec<Place> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < args.len }) {
+        let v = match(c.atoms[args.start + k]) { Atom::Var(i) => i, Atom::Int(_) => 0 };
+        Vec::push(&mut out, Place { var: v, path: empty() });
+        k = k + 1
+    };
+    out
+}
+
+// A block's clauses from `base`, in an environment of `n` locals, their
+// patterns tested at `at`, then where the last one's tests fail
+// (`compileBlock`).
+fn compile_block(c: &Core, b: &mut Program, base: usize, n: usize, known: &mut Vec<Known>, at: &Vec<Place>, cs: Span, me: Me) {
+    let mut here = base;
+    let mut k = 0;
+    while({ k < cs.len }) {
+        let cl = c.clauses[c.nums[cs.start + k]];
+        let before = b.instrs.len();
+        compile_clause(c, b, here, n, known, at, cl, here + clause_len(c, cl), me);
+        here = here + (b.instrs.len() - before);
+        k = k + 1
+    };
+    emit(b, Instr::Wrong)
+}
+
+// The code of one clause from `base`, its environment `n` locals before
+// what its patterns bind, its patterns tested at `at`, failing to `fail`
+// (`compileClause`). All tests run before any binding is loaded.
+fn compile_clause(c: &Core, b: &mut Program, base: usize, n: usize, known: &mut Vec<Known>, at: &Vec<Place>, cl: Clause, fail: usize, me: Me) {
+    let mut tests: Vec<Test> = Vec::new();
+    let mut binds: Vec<Place> = Vec::new();
+    let mut j = 0;
+    while({ j < cl.pats.len }) { pat_tests(c, b, c.nums[cl.pats.start + j], place_at(at, j), &mut tests); j = j + 1 };
+    j = 0;
+    while({ j < cl.pats.len }) { pat_binds(c, b, c.nums[cl.pats.start + j], place_at(at, j), &mut binds); j = j + 1 };
+    let mut k = 0;
+    while({ k < tests.len() }) {
+        let x = tests[k];
+        if(x.ctor) { emit(b, Instr::TestCtor(x.var, x.path, x.tag, x.arity, fail)) } else { emit(b, Instr::TestInt(x.var, x.path, x.n, fail)) };
+        k = k + 1
+    };
+    k = 0;
+    while({ k < binds.len() }) { let pl = binds[k]; emit(b, Instr::Op(Rhs::Place(pl.var, pl.path))); k = k + 1 };
+    compile_tm(c, b, base + tests.len() + binds.len(), inc(n, binds.len()), known, me, cl.body)
+}
+
+// Argument `j` of a call is local `j` of the callee (`argPlace`).
+fn arg_places(count: usize) -> Vec<Place> {
+    let mut out = Vec::new();
+    let mut j = 0;
+    while({ j < count }) { Vec::push(&mut out, Place { var: j, path: empty() }); j = j + 1 };
+    out
+}
+
+// A function's code (`compileFn`): its clauses laid out from 0, a failed
+// one going on to the start of the next; and where each starts, with its
+// locals' layouts (`clauseLays`).
+fn compile_fn(c: &Core, b: &mut Program, f: Span, me: Me) -> Fn {
+    let n = if(me.fun == NO) { NO } else { me.params + me.caps };
+    let start = b.instrs.len();
+    let lays = b.starts.len();
+    let mut base = 0;
+    let mut k = 0;
+    while({ k < f.len }) {
+        let cl = c.clauses[c.nums[f.start + k]];
+        let len = clause_len(c, cl);
+        let mut known: Vec<Known> = Vec::new();
+        let at = arg_places(cl.pats.len);
+        Vec::push(&mut b.starts, (base, cl.lays));
+        compile_clause(c, b, base, n, &mut known, &at, cl, base + len, me);
+        base = base + len;
+        k = k + 1
+    };
+    Fn { code: Span { start: start, len: b.instrs.len() - start }, lays: Span { start: lays, len: b.starts.len() - lays } }
+}
+
+// A program's bytecode (`compile`), of the Core its passes made.
+pub fn compile(c: &Core) -> Program {
+    let mut b = Program { instrs: Vec::new(), atoms: Vec::new(), nums: Vec::new(), pairs: Vec::new(), starts: Vec::new(),
+                          fns: Vec::new(), main: empty() };
+    let mut i = 0;
+    while({ i < c.fns.len() }) {
+        let me = if(i < c.sigs.len() and { c.sigs[i].known }) { Me { fun: i, params: c.sigs[i].params.len, caps: c.sigs[i].caps.len } } else { none_me() };
+        let f = compile_fn(c, &mut b, c.fns[i], me);
+        Vec::push(&mut b.fns, f);
+        i = i + 1
+    };
+    let start = b.instrs.len();
+    let mut known: Vec<Known> = Vec::new();
+    compile_tm(c, &mut b, 0, 0, &mut known, none_me(), c.main);
+    b.main = Span { start: start, len: b.instrs.len() - start };
+    b
+}
