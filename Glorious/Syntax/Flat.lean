@@ -342,7 +342,7 @@ written with: `let yes: Bool = Ok(());` stands for `Ok(())`. -/
 partial def aliasValue (b : Body) (e : ExprId) : ExprId :=
   match b.expr e with
   | .call _ f args =>
-    if (b.isMark f .ascribe && args.size ≥ 1) || (b.isMark f .comptime && args.size == 1) then b.aliasValue args[0]!
+    if (b.isMark f .ascribe && args.size ≥ 1) || ((b.isMark f .comptime || b.isMark f .global) && args.size == 1) then b.aliasValue args[0]!
     else e
   | _ => e
 

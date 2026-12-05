@@ -567,9 +567,10 @@ fn vec_reserve_total<T>(v: &mut Vec<T>, want: usize) {
         let size = vec_elem_size(&*v);
         let doubled = if(v.cap == 0) { 4 } else { v.cap * 2 };
         let cap = if(doubled < want) { want } else { doubled };
-        // (Grown where it is, where it can be.)
-        let fresh = if(v.cap > 0) { unsafe { mem_realloc(ptr_mut_address(v.at), cap * size, align_of_at(v.at)) } }
-            else { unsafe { mem_alloc(cap * size, align_of_at(v.at)) } };
+        // (Grown where it is, where it can be. Past `len` nothing is read
+        // before it is written: not made zero, as Rust's is not.)
+        let fresh = if(v.cap > 0) { unsafe { mem_realloc_unset(ptr_mut_address(v.at), cap * size, align_of_at(v.at)) } }
+            else { unsafe { mem_alloc_unset(cap * size, align_of_at(v.at)) } };
         v.at = ptr_mut_at(fresh);
         v.cap = cap
     } else { () }
@@ -720,7 +721,8 @@ impl<T> Vec<T> {
         if(n > 1 and { vec_elem_size(&*value) > 0 }) {
             let at = value.at;
             let room = if(n <= VEC_SMALL) { n * 2 } else { n + VEC_SMALL };
-            let s = ptr_mut_beside(at, unsafe { mem_alloc(room * vec_elem_size(&*value), align_of_at(at)) });
+            // (Each place written before it is read: not made zero.)
+            let s = ptr_mut_beside(at, unsafe { mem_alloc_unset(room * vec_elem_size(&*value), align_of_at(at)) });
             // (Freed on every way out: a comparison that does not come back
             // leaves the sort here too, every element still in the `Vec`.)
             defer unsafe { mem_free(ptr_mut_address(s)) };

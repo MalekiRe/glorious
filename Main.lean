@@ -382,15 +382,17 @@ def compileFile (path : String) (reachOnly : Bool := false) : IO (Except String 
   if let .ok c := result then unless reachOnly do keep <| Trace.timedIO "save what is kept" do
     -- (The program's own unit's state is not kept: a compile of the same
     -- texts takes the program built, and one of others checks it anew.
-    -- The states before it are kept with the library, for any program.)
+    -- The states before it are kept with the library, for any program.
+    -- Each written on a thread of its own, beside the stages' below.)
     if preludeKept.isNone then
-      if let .ok parsed := readPrelude.get then Store.save (library / "prelude") "prelude" parsed
+      if let .ok parsed := readPrelude.get then
+        keep <| Trace.timedIO "save: prelude" (Store.save (library / "prelude") "prelude" parsed)
     if let some (std, first) := c.firstMade then
-      Store.save (library / s!"first-{std}") "first" [first]
+      keep <| Trace.timedIO "save: first" (Store.save (library / s!"first-{std}") "first" [first])
     -- (The library's modules, and the program's modules that are files, as
     -- this compile checked them, with those kept before: where one is new.)
     unless c.libraryKept.toList.all (fun (k, vs) => vs.all fun v => (libraryKept[k]?).any (·.any (·.own == v.own))) do
-      Store.save (library / "units") "units" (Jobs.Table.merge libraryKept c.libraryKept)
+      keep <| Trace.timedIO "save: units" (Store.save (library / "units") "units" (Jobs.Table.merge libraryKept c.libraryKept))
     -- (Each stage's results, where something was made anew. The groups of
     -- earlier versions of the program are kept too, for an edit taken back:
     -- up to 4096.)

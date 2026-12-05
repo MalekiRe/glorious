@@ -213,6 +213,12 @@ enum MemOp {
     Alloc,
     Free,
     Realloc,
+    /// `Alloc` and `Realloc` of a block the program writes before it reads
+    /// (natively not made zero): here as they are.
+    AllocUnset,
+    ReallocUnset,
+    /// Whether so many bytes at two addresses differ: 0 where the same.
+    Differ,
     /// A raw pointer so many bytes on.
     Offset,
     ReadBits,
@@ -593,6 +599,9 @@ impl Reader<'_> {
                     19 => MemOp::AddressOf,
                     20 => MemOp::Realloc,
                     21 => MemOp::Offset,
+                    22 => MemOp::AllocUnset,
+                    23 => MemOp::ReallocUnset,
+                    24 => MemOp::Differ,
                     10 => MemOp::LoadL(self.lay_at()?),
                     11 => MemOp::StoreL(self.lay_at()?),
                     12 => MemOp::SwapL(self.lay_at()?),
@@ -2207,6 +2216,24 @@ impl Vm {
                 self.mem(MemOp::Copy, vec![Value::Int(t), Value::Int(at), Value::Int(n)])?;
                 self.mem(MemOp::Free, vec![Value::Int(at)])?;
                 Ok(Value::Int(t))
+            }
+            (MemOp::AllocUnset, [Value::Int(size), Value::Int(align)]) => {
+                let (size, align) = (*size, *align);
+                self.mem(MemOp::Alloc, vec![Value::Int(size), Value::Int(align)])
+            }
+            (MemOp::ReallocUnset, [Value::Int(at), Value::Int(size), Value::Int(align)]) => {
+                let (at, size, align) = (*at, *size, *align);
+                self.mem(MemOp::Realloc, vec![Value::Int(at), Value::Int(size), Value::Int(align)])
+            }
+            (MemOp::Differ, [Value::Int(a), Value::Int(b), Value::Int(n)]) => {
+                live(*a as usize, *n as usize)?;
+                live(*b as usize, *n as usize)?;
+                // SAFETY: none. The program said both places hold so many bytes.
+                let same = unsafe {
+                    std::slice::from_raw_parts(*a as usize as *const u8, *n as usize)
+                        == std::slice::from_raw_parts(*b as usize as *const u8, *n as usize)
+                };
+                Ok(Value::Int(i128::from(!same)))
             }
             (MemOp::Copy, [Value::Int(to), Value::Int(from), Value::Int(n)]) => {
                 live(*to as usize, *n as usize)?;

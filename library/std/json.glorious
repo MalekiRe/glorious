@@ -22,11 +22,12 @@ impl Json {
                 if(end < bytes.len()) { Err(JsonError { at: end, what: "more after the value" }) } else { Ok(v) }
         }
     }
-    // As text, with no white space.
+    // As text, with no white space: written as text all along, as Rust's
+    // `String` is (each piece is), so not read again for UTF-8.
     pub fn write(value: &Json) -> String {
-        let mut out = Vec::new();
+        let mut out = String::new();
         json_write(value, &mut out);
-        match(String::from_utf8(out)) { Ok(t) => t, Err(_) => unreachable("JSON written from text is text") }
+        out
     }
     // A member of an object, the first of the name.
     pub fn get<'a>(value: &'a Json, name: &str) -> Option<&'a Json> {
@@ -146,6 +147,18 @@ fn json_hex(bytes: &[u8], i: usize) -> Option<i64> {
     }
 }
 
+// A byte a string holds as it is: no quote, no escape, no control character.
+fn json_plain(b: i64) -> Bool { b != 34 and { b != 92 } and { b >= 32 } }
+// `bytes` from `from` to `to` put after `out`'s: at once where a `u8` is
+// laid out as a byte (as `String::push_str`), else one by one.
+fn json_append(out: &mut Vec<u8>, bytes: &[u8], from: usize, to: usize) {
+    if(size_of<u8>() == 1) { unsafe { vec_append_raw(out, ptr_mut_address(ptr_elem(bytes.as_ptr(), from)), to - from) } }
+    else {
+        let mut k = from;
+        while({ k < to }) { Vec::push(out, bytes[k]); k = k + 1 }
+    }
+}
+
 // A string: its escapes read, `\u` with the pairs that stand for one
 // character above 65535.
 fn json_text(bytes: &[u8], at: &mut usize) -> Result<String, JsonError> {
@@ -159,7 +172,15 @@ fn json_text(bytes: &[u8], at: &mut usize) -> Result<String, JsonError> {
             let b = int(bytes[i]);
             if(b == 34) { going = false; i = i + 1 }
             else { if(b < 32) { fail = Some(JsonError { at: i, what: "a control character in a string" }); going = false }
-            else { if(b != 92) { Vec::push(&mut out, bytes[i]); i = i + 1 }
+            else { if(b != 92) {
+                // (The bytes as they are, to the next quote, escape or
+                // control character, copied at once, as Rust's serde_json
+                // copies them.)
+                let from = i;
+                i = i + 1;
+                while({ i < n and { json_plain(int(bytes[i])) } }) { i = i + 1 };
+                json_append(&mut out, bytes, from, i)
+            }
             else {
                 if(i + 1 >= n) { fail = Some(JsonError { at: i, what: "the string has no end" }); going = false } else {
                     let e = int(bytes[i + 1]);
@@ -246,58 +267,60 @@ fn json_object(bytes: &[u8], at: &mut usize) -> Result<Json, JsonError> {
     }
 }
 
-fn json_push_str(out: &mut Vec<u8>, text: &str) {
-    let b = text.as_bytes();
-    let mut i = 0;
-    while({ i < b.len() }) { Vec::push(out, b[i]); i = i + 1 }
-}
+fn json_hex_digit(d: i64) -> char { char_of(if(d < 10) { 48 + d } else { 87 + d }) }
 
-fn json_hex_digit(d: i64) -> u8 { if(d < 10) { u8(48 + d) } else { u8(87 + d) } }
-
-fn json_write_text(text: &str, out: &mut Vec<u8>) {
+// A string's text between quotes, each byte as it is, from one escaped to
+// the next a piece of it at once, and each that is escaped written so.
+fn json_write_text(text: &str, out: &mut String) {
     let b = text.as_bytes();
-    Vec::push(out, 34u8);
-    let mut i = 0;
+    String::push(out, '"');
+    let mut start: usize = 0;
+    let mut i: usize = 0;
     while({ i < b.len() }) {
         let c = int(b[i]);
-        if(c == 34) { json_push_str(out, "\\\"") }
-        else { if(c == 92) { json_push_str(out, "\\\\") }
-        else { if(c == 10) { json_push_str(out, "\\n") }
-        else { if(c == 13) { json_push_str(out, "\\r") }
-        else { if(c == 9) { json_push_str(out, "\\t") }
-        else { if(c < 32) { json_push_str(out, "\\u00"); Vec::push(out, json_hex_digit(c / 16)); Vec::push(out, json_hex_digit(c % 16)) }
-        else { Vec::push(out, b[i]) } } } } } };
+        if(c == 34 or { c == 92 } or { c < 32 }) {
+            let from = start;
+            start = i + 1;
+            String::push_str(out, text.slice(from, i));
+            if(c == 34) { String::push_str(out, "\\\"") }
+            else { if(c == 92) { String::push_str(out, "\\\\") }
+            else { if(c == 10) { String::push_str(out, "\\n") }
+            else { if(c == 13) { String::push_str(out, "\\r") }
+            else { if(c == 9) { String::push_str(out, "\\t") }
+            else { String::push_str(out, "\\u00"); String::push(out, json_hex_digit(c / 16)); String::push(out, json_hex_digit(c % 16)) } } } } }
+        } else { () };
         i = i + 1
     };
-    Vec::push(out, 34u8)
+    String::push_str(out, text.slice(start, b.len()));
+    String::push(out, '"')
 }
 
-fn json_write(value: &Json, out: &mut Vec<u8>) {
+fn json_write(value: &Json, out: &mut String) {
     match(value) {
-        Null => json_push_str(out, "null"),
-        Bool(b) => json_push_str(out, if(*b) { "true" } else { "false" }),
-        Number(n) => json_push_str(out, String::as_str(n)),
+        Null => String::push_str(out, "null"),
+        Bool(b) => String::push_str(out, if(*b) { "true" } else { "false" }),
+        Number(n) => String::push_str(out, String::as_str(n)),
         Text(t) => json_write_text(String::as_str(t), out),
         Array(items) =>
-            Vec::push(out, 91u8);
+            String::push(out, '[');
             let mut i = 0;
             while({ i < Vec::len(items) }) {
-                if(i > 0) { Vec::push(out, 44u8) } else { () };
+                if(i > 0) { String::push(out, ',') } else { () };
                 json_write(Vec::index(items, i), out);
                 i = i + 1
             };
-            Vec::push(out, 93u8),
+            String::push(out, ']'),
         Object(members) =>
-            Vec::push(out, 123u8);
+            String::push(out, '{');
             let mut i = 0;
             while({ i < Vec::len(members) }) {
-                if(i > 0) { Vec::push(out, 44u8) } else { () };
+                if(i > 0) { String::push(out, ',') } else { () };
                 let m = Vec::index(members, i);
                 json_write_text(String::as_str(&m.0), out);
-                Vec::push(out, 58u8);
+                String::push(out, ':');
                 json_write(&m.1, out);
                 i = i + 1
             };
-            Vec::push(out, 125u8)
+            String::push(out, '}')
     }
 }

@@ -219,6 +219,12 @@ structure St where
   typeFns : Std.HashMap String (Array (List String × Bound × String)) := {}
   typesOf : Std.HashMap (List String) (Std.HashSet String) := {}
   fieldsNamed : Std.HashMap String (Array (List String × Option PubScope)) := {}
+  /-- Functions of a type's own written in a module that does not declare
+  the type (`impl Vec<T> { .. }` in a program): by the type's name in the
+  whole program, each with its module; and by each function's, the type's
+  (`resolve`, from the name the implementation writes, in its module). -/
+  ownElsewhere : Std.HashMap String (Array (List String × Bound)) := {}
+  elsewhereType : Std.HashMap String String := {}
   /-- What the library marks with each key (`Attr.lang`), in each space it
   is there: what `%lang::key` names (`langQual`). -/
   langs : Std.HashMap String (List Entry) := {}
@@ -742,6 +748,13 @@ def resolveValue (ctx : Ctx) (bound : List String) (qual : Option String) (name 
           throw s!"`{last}::{name}` is private to {showPath o.home}: only what is `pub` can be named from outside"
         noteUse ctx.here b.entry
         return (none, b.entry.global, some b.entry)
+      -- (Or one written in another module, `impl Vec<T> { fn second .. }`
+      -- of a program, that can be named here.)
+      let elsewhere := ((← get).ownElsewhere.getD o.global #[]).find? fun (path, b) =>
+        b.own.any (·.2 == name) && b.entry.kind.space == .value && (path == ctx.here || visible b.shown path ctx.here)
+      if let some (_, b) := elsewhere then
+        noteUse ctx.here b.entry
+        return (none, b.entry.global, some b.entry)
       -- (Of a trait, its own: where another trait of its module has a
       -- function of the name, the one named after this trait.)
       let member := ((← unitOf o.home).bind fun u =>
@@ -901,7 +914,7 @@ def restWritten (written : String) (e : Option Entry) (args : List Pattern) : R 
   | some n =>
     let given := args.length - 1
     if given > n then throw s!"`{written}` has {n} fields, and more than that are written"
-    pure (args.flatMap fun p => if isRest p then List.replicate (n - given) Pattern.wild else [p])
+    pure (args.flatMap fun p => if isRest p then List.replicate (n - given) (Pattern.wild false) else [p])
   | none => throw s!"`..` stands for the rest of a constructor's fields, and `{written}` is not a constructor of a declared type"
 
 /-- A constructor's patterns given by its fields' names, `C { a, b: p, .. }`,
@@ -917,7 +930,7 @@ def orderedFieldPats (name : String) (entry : Option Entry) (args : List Pattern
   let gave := gave.filterMap fun
     | .marked (.field field) [p] => some (field, p)
     | _ => none
-  match orderFields name names gave (if rest then some Pattern.wild else none) with
+  match orderFields name names gave (if rest then some (Pattern.wild false) else none) with
   | .ok ps => pure (some ps)
   | .error e => throw (e ++ (if rest then "" else hint))
 
@@ -954,7 +967,7 @@ def refNamesOf (ctx : Ctx) : RefNames R where
 
 /-- A pattern with its names resolved, and the names it binds. -/
 partial def resolvePattern (ctx : Ctx) : Pattern → R (Pattern × List String)
-  | .wild => pure (.wild, [])
+  | .wild w => pure (.wild w, [])
   | .int n => pure (.int n, [])
   | .scalar t n => pure (.scalar t n, [])
   -- (A local already: one a pass made; or what the table numbers.)
@@ -1138,9 +1151,9 @@ partial def resolveExprF (ctx : Ctx) (bound : List (String × Ident)) (e : ExprI
         let found := (st.typeFns.getD name #[]).toList.filter fun (path, bd, ty) =>
           bd.entry.kind.space == .value
             && (path == ctx.here || visible bd.shown path ctx.here)
-            && (if anywhere then (st.typesOf.getD path {}).contains ty
+            && (if anywhere then (st.typesOf.getD path {}).contains ty || st.elsewhereType.contains bd.entry.global
               else (ctx.of ty).any fun named => named.name == ty && named.entry.kind == .type
-                && named.entry.home == path)
+                && (named.entry.home == path || st.elsewhereType[bd.entry.global]? == some named.entry.global))
         pure (found.map (·.2.1)) : RF (List Bound))
       unless texts.contains name do
         -- (A function of more than one trait, `x.fmt(f)` of `Display`'s
@@ -1220,7 +1233,7 @@ partial def resolveExprF (ctx : Ctx) (bound : List (String × Ident)) (e : ExprI
             modifyThe St fun s => { s with packs := (packName names, names) :: s.packs }
           let ok ← liftM (result "Ok" found)
           let err ← liftM (result "Err" (.tuple []))
-          let callable ← fgen (.closure 0 [.mk pats [.expr ok], .mk [.wild] [.expr err]])
+          let callable ← fgen (.closure 0 [.mk pats [.expr ok], .mk [.wild false] [.expr err]])
           -- (The subject marked, `%is(subject)`: the checker gives it as it
           -- is, or borrows it where it is a variable whose value is not
           -- copied, `Check.observedSubject`: a test only looks.)
@@ -1264,6 +1277,11 @@ partial def resolveExprF (ctx : Ctx) (bound : List (String × Ident)) (e : ExprI
         | none =>
           let (q', x', e) ← liftM (resolveValue ctx texts q x)
           entry := e
+          -- (A constructor called, as `resolveName` notes one: so a constant
+          -- built of it is written out, a pattern, `const ZERO: M = M(0)`.)
+          if let some en := e then
+            if (en.kind == .ctor || en.kind == .const) && !(← get).values.contains (.text x') then
+              modify fun b => { b with values := b.values.push (.text x') }
           -- (The library's function, whatever is named the same here.)
           fpush (.name (if (q == some "%prelude" || q == some langQual) && texts.contains x' then some "%prelude" else q') (.text x'))
       | _ => resolveExprF ctx bound f
@@ -1570,10 +1588,12 @@ partial def resolveItemF (ctx : Ctx) : Syntax.Item → R (List Syntax.Item)
     -- (A constant's value: as written where it is written out, a number, a
     -- text, a constructor of such, a tuple of them, given a type: a pattern
     -- can be a name for it; else the call of the function that works it
-    -- out at compile time, `NAME$const`.)
-    let (inner, worked) := match b.expr value, b.mark? (match b.expr value with | .call _ f _ => f | _ => value) with
-      | .call _ _ #[v], some .comptime => (v, true)
-      | _, _ => (value, false)
+    -- out at compile time, `NAME$const`; of a top-level `let`, the call of
+    -- the function that computes it, `NAME$let`.)
+    let (inner, fn?) := match b.expr value, b.mark? (match b.expr value with | .call _ f _ => f | _ => value) with
+      | .call _ _ #[v], some .comptime => (v, some (constFnName name))
+      | .call _ _ #[v], some .global => (v, some (letFnName name))
+      | _, _ => (value, none)
     let (inner, b) ← (resolveExprF ctx [] inner).run b
     let (inner, b) := (Flat.receiverExpr ((← get).compares.map (·.1)) inner).run b
     let rec writtenOut (fuel : Nat) (e : Flat.ExprId) : Bool :=
@@ -1586,12 +1606,13 @@ partial def resolveItemF (ctx : Ctx) : Syntax.Item → R (List Syntax.Item)
         | .call _ f args =>
           match b.mark? f, b.expr f with
           | some .ascribe, _ => (args[0]?).any (writtenOut fuel)
-          | _, .name none (.text g) => (b.isValueName (.text g) || scalarMakers.contains g) && args.all (writtenOut fuel)
+          | _, .name _ (.text g) => (b.isValueName (.text g) || scalarMakers.contains g) && args.all (writtenOut fuel)
           | _, _ => false
         | _ => false
-    if !worked || writtenOut 64 inner then return [.alias (ownName ctx .value name) b inner]
+    let some fn := fn? | return [.alias (ownName ctx .value name) b inner]
+    if writtenOut 64 inner then return [.alias (ownName ctx .value name) b inner]
     let (call, b) ← (do
-      let f ← fpush (.name none (.text (ownName ctx .value (constFnName name))))
+      let f ← fpush (.name none (.text (ownName ctx .value fn)))
       fpush (.call 0 f #[]) : RF Flat.ExprId).run b
     pure [.alias (ownName ctx .value name) b call]
   | .traitInfo name supers defaults params assocs pdefaults => do
@@ -1753,6 +1774,28 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
   let run : R (List Syntax.Item × List (String × List String) × List (UInt64 × Jobs.Kept (List Syntax.Item × UnitMade))) := do
     let mut out : Array Syntax.Item := #[]
     let mut unitsMade : List (UInt64 × Jobs.Kept (List Syntax.Item × UnitMade)) := []
+    -- (A type's own functions written in a module that does not declare
+    -- it, `impl Vec<T> { .. }` of a program: of the type its name there
+    -- means, as its home's are, `St.ownElsewhere`. A whole number's type,
+    -- declared by none, by its name.)
+    for u in units do
+      if u.path.head? == preludePath.head? || ["std", "core", "alloc"].any (u.path.head? == some ·) then continue
+      for b in u.own do
+        if let some (ty, f) := b.own then
+          unless ((← get).typesOf.getD u.path {}).contains ty do
+            let named := (← scopeOf u.path).find? fun t => t.name == ty && t.entry.kind == .type
+            let at_ := match named with
+              | some t => some (t.entry.global, t.entry.home)
+              | none => if ty == "i64" || isScalar ty then some (ty, preludePath) else none
+            if let some (g, home) := at_ then
+              -- (One function of a name of the type's own: not one its own
+              -- module or another module already gives it.)
+              let homeOwn := ((← unitOf home).map (·.own)).getD []
+              let homeName := ((homeOwn.find? fun t => t.entry.global == g && t.entry.kind == .type).map (·.name)).getD ty
+              if homeOwn.any (·.own == some (homeName, f)) || ((← get).ownElsewhere.getD g #[]).any (·.2.own.any (·.2 == f)) then
+                throw s!"`{ty}::{f}`: `{ty}` has a function `{f}` of its own already; one type has one function of a name of its own"
+              modify fun s => { s with ownElsewhere := s.ownElsewhere.insert g ((s.ownElsewhere.getD g #[]).push (u.path, b))
+                                       elsewhereType := s.elsewhereType.insert b.entry.global g }
     for (u, (_, fitems)) in units.zip mods do
       let scope ← scopeOf u.path
       let ctx : Ctx := { here := u.path, scope := scope, named := byName scope, ctorsByLast := ctorsByLastName scope }
@@ -1856,7 +1899,8 @@ def resolve (prelude root : List Syntax.Item) (kept : Option UnitsKept := none) 
   let unitUses := (units.filter (·.path.head? != preludePath.head?)).map fun u =>
     (key u.path, ((st.edges.filter (·.1 == u.path)).map fun (_, t) => key t).eraseDups)
   let own := units.flatMap fun u => u.own.filterMap fun b => match b.own with
-    | some (ty, f) => (u.own.find? fun t => t.name == ty && t.entry.kind == .type).map fun t => (b.entry.global, t.entry.global, f)
+    | some (ty, f) => ((u.own.find? fun t => t.name == ty && t.entry.kind == .type).map (·.entry.global)
+        <|> st.elsewhereType[b.entry.global]?).map fun t => (b.entry.global, t, f)
     | none => none
   let owners := own.map fun (g, t, _) => (g, t)
   let ownNamed := (own.foldl (fun (m : Std.HashMap String (List String)) (g, _, f) => m.insert f (m.getD f [] ++ [g])) {}).toList

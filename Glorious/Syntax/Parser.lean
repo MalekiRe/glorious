@@ -82,14 +82,16 @@ private partial def parseItem : P Item := do
   | .ident "let" =>
     advance
     let name ← expectIdent
-    -- `let NAME: Type = value;`: the value, of that type.
+    -- `let NAME: Type = value;`: the value, of that type, computed where
+    -- it is used (`Mark.global`).
     let ty ← if ← acceptPunct ":" then some <$> parseType else pure none
     expectPunct "="
     let (body, value) ← valueOf do
       let value ← parseBinary 0 false
-      match ty with
-      | some ty => markOf 0 .ascribe #[value, ← mk (.type ty)]
-      | none => pure value
+      let value ← match ty with
+        | some ty => markOf 0 .ascribe #[value, ← mk (.type ty)]
+        | none => pure value
+      markOf 0 .global #[value]
     expectPunct ";"
     pure (.alias name body value)
   | .ident "const" =>
@@ -776,9 +778,11 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
   if name == "lang" then
     if arg.isEmpty then failAt "`#[lang(key)]` says the key"
     let items ← next
+    -- (Not a top-level `let`'s function: the `let` is what is marked.)
     let marks := items.filterMap fun item =>
       match (match item with | .pub _ i => i | i => i) with
-      | .fn n .. | .alias n .. | .struct n .. | .trait n _ | .typeAlias n .. | .effect n .. =>
+      | .fn n .. => if isLetFn n then none else some (Item.attr .lang [arg, n])
+      | .alias n .. | .struct n .. | .trait n _ | .typeAlias n .. | .effect n .. =>
         some (Item.attr .lang [arg, n])
       | .enum n _ ctors =>
         some (Item.attr .lang ([arg, n] ++ (more.toList.zip (ctors.map (·.1))).flatMap fun (k, c) => [k, c]))
@@ -1131,14 +1135,19 @@ private partial def parseExtern (next : P (List Item)) : P (List Item) := do
 value out (`NAME$const`, run at compile time): which the name stands for,
 the value as written where it is written out (a pattern can be a name for
 one) or a call of the function, the resolver says, knowing which names are
-constructors (`Modules.resolveItemF`). -/
-private def constItems (items : List Item) : List Item :=
+constructors (`Modules.resolveItemF`). The function is placed where the
+constant is written, `at_`, where that is known. -/
+private def constItems (items : List Item) (at_ : Option Token := none) : List Item :=
   let one := fun (name : String) (b : Flat.Body) (e : Flat.ExprId) (item : Item) (wrap : Item → Item) =>
     match b.expr e with
     | .call _ f #[value] =>
       if b.isMark f .comptime then
         let fn := constFnName name
-        [wrap item, wrap (.fn fn [] [] none { Flat.ofClauses [.mk [] [.expr (.copy b value)]] with comptime := some (.named name) })]
+        let s : Flat.Gen.Stmt := .expr (.copy b value)
+        let s := match at_ with
+          | some t => .located t.line t.col s
+          | none => s
+        [wrap item, wrap (.fn fn [] [] none { Flat.ofClauses [.mk [] [s]] with comptime := some (.named name) })]
       else [item]
     | _ => [item]
   items.flatMap fun
@@ -1166,7 +1175,7 @@ private partial def parseItemGroup : P (List Item) := do
     | items@(.import _ _ _ :: _) => pure (items.map (.pub parent))
     -- (A constant's function is as visible as it is: its uses call it.)
     | item :: more => pure (.pub parent item :: more.map fun
-        | .fn n ps annots ret clauses => if clauses.comptime.isSome then .pub parent (.fn n ps annots ret clauses) else .fn n ps annots ret clauses
+        | .fn n ps annots ret clauses => if clauses.comptime.isSome || isLetFn n then .pub parent (.fn n ps annots ret clauses) else .fn n ps annots ret clauses
         | other => other)
     | [] => pure []
   | .ident "mod" =>
@@ -1260,11 +1269,40 @@ private partial def parseItemGroup : P (List Item) := do
     | .fn name _ _ _ _, _ :: _ => pure [item, .bounds name bounds]
     | _, _ => pure [item]
   | .ident "trait" => parseTrait
+  | .ident "let" =>
+    -- A top-level `let`, with the function that computes its value where
+    -- it is used (`letFnName`), placed where the `let` is: its type is its
+    -- value's, as a constant's (`Check.valueFn`).
+    -- (Not one written out as a name, a number, or a call of a name of
+    -- such, a constructor's: that is what each use of it is, as written.)
+    let at_ ← peekTok
+    match ← parseItem with
+    | item@(.alias name b e) =>
+      match b.expr e with
+      | .call _ _ #[v] =>
+        let rec plain (fuel : Nat) (x : Flat.ExprId) : Bool :=
+          match fuel with
+          | 0 => false
+          | fuel + 1 => match b.expr x with
+            | .int _ => true
+            | .name none (.text n) => n.front.isAlpha
+            | .tuple es => es.all (plain fuel)
+            | .call _ f args =>
+              if b.isMark f .ascribe then (args[0]?).any (plain fuel)
+              else match b.expr f with
+                | .name none (.text n) => n.front.isAlpha && args.all (plain fuel)
+                | _ => false
+            | _ => false
+        if plain 64 v then return [.alias name b v]
+        pure [item, .fn (letFnName name) [] [] none (Flat.ofClauses [.mk [] [.located at_.line at_.col (.expr (.copy b v))]])]
+      | _ => pure [item]
+    | item => pure [item]
   | _ =>
+    let at_ ← peekTok
     match ← parseItem with
     -- The functions of `impl Type { .. }` are this module's.
     | .module name (some items) => if name == inherentMark then pure (constItems items) else pure [.module name (some items)]
-    | item => pure (constItems [item])
+    | item => pure (constItems [item] (some at_))
 
 private partial def parseItems : P (List Item) := do
   let mut out : Array Item := #[]

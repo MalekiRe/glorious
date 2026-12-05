@@ -144,13 +144,15 @@ fn entries_onto(path: &str, deep: Bool, out: &mut Vec<DirEntry>) -> Result<(), I
 
 // A file kept open (Rust's `std::fs::File`), by the number the system gave
 // it. It is closed by `close`, which is an effect (library spec 29.2: a
-// file is completed, not closed by a `drop`, which can perform nothing). A
-// `File` let go without it stays open until the process ends. (It is not
-// linear: every effect performed while one is held may not come back, and
-// the checker would then find it unused on that path.)
+// file is completed, not closed by a `drop`, which can perform nothing),
+// and it has to be: a `File` is used exactly once (spec 10.6, an
+// exact-linear owner), by `close` or by what it is given to. It waits
+// across the operations of `FileHandle`, which come back; held across one
+// that may not, it would be lost on that path, so that is refused.
 pub use std::host::{FileHandle, file_open, file_read, file_write, file_seek, file_sync, file_close};
 use std::stream::{Read, Write, Seek, SeekFrom};
 pub struct File { fd: i32 }
+impl Use<[1, 1]> for File {}
 // How a file is opened: to read; to write, made or emptied; to read and
 // write, not made; to write at its end, made if it is not there; to write,
 // made, refused if it is there already.

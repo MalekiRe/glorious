@@ -25,7 +25,7 @@ partial def parsePatternRest : P Pattern := do
   match ← peek with
   | .ident "_" =>
     advance
-    pure .wild
+    pure (.wild true)
   | .punct "[" =>
     -- `[a, b, c]`: an array of exactly so many elements. With `..` or
     -- `..rest` among them, one of at least so many: `[first, ..rest]`.
@@ -44,11 +44,11 @@ partial def parsePatternRest : P Pattern := do
         match ← peek with
         | .ident "_" =>
           advance
-          ps := ps.push .wild
+          ps := ps.push (.wild true)
         | .ident name =>
           advance
           ps := ps.push (.var (.text name))
-        | _ => ps := ps.push .wild
+        | _ => ps := ps.push (.wild false)
       else ps := ps.push (← parsePattern)
       if !(← acceptPunct ",") then break
     expectPunct "]"
@@ -837,7 +837,7 @@ partial def parseStmts : P (Array StmtId) := do
     if t == .ident "let" then
       advance
       let mutName ← if (← peek) == .ident "mut" then do advance; some <$> expectIdent else pure none
-      let pat ← if mutName.isSome then pure .wild else parsePattern
+      let pat ← if mutName.isSome then pure (.wild false) else parsePattern
       -- `let x: Type = value`: the value is made that type.
       let typed ← if ← acceptPunct ":" then some <$> parseType else pure none
       expectPunct "="
@@ -850,7 +850,7 @@ partial def parseStmts : P (Array StmtId) := do
         out := out ++ (← settle (.letMut (.text name) value))
       else
         match pat with
-        | .wild =>
+        | .wild _ =>
           -- `let _ = value;` is the value computed and let go, as `value;`
           -- is: what it is has its `drop` run, where a name would keep it.
           out := out ++ (← settle (.expr value))

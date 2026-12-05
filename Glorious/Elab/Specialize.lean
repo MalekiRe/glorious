@@ -112,13 +112,16 @@ def foldRewrite (names : Syntax.Names) (known : Std.HashMap String Int) : Flat.F
     | _ => none
 
 /-- A program with every call of a function that takes nothing and works out
-to a number written as that number. -/
+to a number written as that number. (Not a constant's function, worked out
+at its type once the program is lowered, `Comptime`: what is folded here is
+an `i64`'s arithmetic.) -/
 def foldConstants (names : Syntax.Names) (items : List Syntax.Item) : List Syntax.Item :=
   let fns : Std.HashMap String Flat.Body := items.foldl (init := {}) fun m item => match item with
     | .fn name _ _ _ b => m.insertIfNew name b
     | _ => m
   let known : Std.HashMap String Int := items.foldl (init := {}) fun m item => match item with
     | .fn name _ _ _ b =>
+      if b.comptime.isSome then m else
       match oneExpr b with
       | some ([], body) => match foldInt names fns [] 64 b body with
         | some n => m.insertIfNew name n
@@ -613,7 +616,7 @@ def givenBody (taking : Std.HashSet Nat) (body : Flat.Body) : Flat.Body :=
           match b.clause c with
           | ⟨[], stmts⟩ => some (do
             let stmts ← stmts.mapM go.st
-            let c' ← Flat.pushClause ⟨[.wild], stmts⟩
+            let c' ← Flat.pushClause ⟨[.wild false], stmts⟩
             modifyGet fun (bb : Flat.Body) => bb.add (.closure id #[c']) (some (b.idOf e)))
           | _ => none
         | _ => none }

@@ -199,6 +199,14 @@ inductive MemOp where
   | writeBits
   /-- So many bytes copied, as if through a buffer of their own. -/
   | copy
+  /-- `alloc` and `realloc` for a block whose bytes the program writes
+  before it reads them (the library's buffers): native code does not make
+  them zero; here they are, as `alloc`'s and `realloc`'s. -/
+  | allocUnset
+  | reallocUnset
+  /-- Whether so many bytes at one address differ from as many at another:
+  0 where they are the same, else 1. -/
+  | differ
   /-- How many bytes, and at what alignment, a value of the type a pointer
   or reference is to takes: what the typed lowering makes a number. -/
   | sizeOf
@@ -241,7 +249,7 @@ abbrev Cells := Array (Option Value)
 afterwards. -/
 def MemOp.evalBytes (m : Memory) : MemOp → List Value → Option (Value × Memory)
   | .staticAt, [.int i] => do pure (.int (← m.statics[i.toNat]?), m)
-  | .alloc, [.int size, .int align] =>
+  | .alloc, [.int size, .int align] | .allocUnset, [.int size, .int align] =>
     if 0 ≤ size ∧ 0 < align then
       let (addr, m) := m.alloc size.toNat align.toNat
       some (.int addr, m)
@@ -250,7 +258,7 @@ def MemOp.evalBytes (m : Memory) : MemOp → List Value → Option (Value × Mem
     if addr < 0 then none
     pure (.unit, ← m.free addr.toNat)
   | .offset, [.data c [.int a], .int n] => some (.data c [.int ((a + n) % 18446744073709551616)], m)
-  | .realloc, [.int addr, .int size, .int align] => do
+  | .realloc, [.int addr, .int size, .int align] | .reallocUnset, [.int addr, .int size, .int align] => do
     unless 0 ≤ addr ∧ 0 ≤ size ∧ 0 < align do none
     let (to, m) ← m.realloc addr.toNat size.toNat align.toNat
     pure (.int to, m)
@@ -263,6 +271,9 @@ def MemOp.evalBytes (m : Memory) : MemOp → List Value → Option (Value × Mem
   | .copy, [.int to, .int src, .int n] => do
     unless 0 ≤ to ∧ 0 ≤ src ∧ 0 ≤ n do none
     pure (.unit, ← m.copy to.toNat src.toNat n.toNat)
+  | .differ, [.int a, .int b, .int n] => do
+    unless 0 ≤ a ∧ 0 ≤ b ∧ 0 ≤ n do none
+    pure (.int (if (← m.read a.toNat n.toNat) == (← m.read b.toNat n.toNat) then 0 else 1), m)
   | _, _ => none
 
 /-- The layout a path of field numbers leads to from `addr`, and its address:
@@ -294,7 +305,7 @@ def Lay.tagAt (m : Memory) (addr : Nat) : Lay → Option Nat
 def MemOp.name : MemOp → String
   | .load => "load" | .store => "store" | .swap => "swap" | .tag => "tag" | .focus => "focus"
   | .alloc => "alloc" | .free => "free" | .realloc => "realloc" | .offset => "offset" | .readBits => "read" | .writeBits => "write"
-  | .copy => "copy" | .sizeOf => "size" | .alignOf => "align" | .deref => "deref" | .staticAt => "static" | .addressOf => "address"
+  | .copy => "copy" | .allocUnset => "alloc unset" | .reallocUnset => "realloc unset" | .differ => "differ" | .sizeOf => "size" | .alignOf => "align" | .deref => "deref" | .staticAt => "static" | .addressOf => "address"
   | .loadL l => s!"load as {l.show}" | .storeL l => s!"store as {l.show}"
   | .swapL l => s!"swap as {l.show}" | .tagL l => s!"tag as {l.show}" | .focusL l => s!"focus as {l.show}"
 
@@ -429,7 +440,7 @@ def Store.memOp {φ : Type} (store : Store φ) (op : MemOp) (vs : List Value) : 
   | some (r, cells) => some (r, ⟨conts, labels, cells, mem, held⟩)
   | none =>
     match op with
-    | .staticAt | .alloc | .free | .realloc | .offset | .readBits | .writeBits | .copy =>
+    | .staticAt | .alloc | .free | .realloc | .offset | .readBits | .writeBits | .copy | .allocUnset | .reallocUnset | .differ =>
       (op.evalBytes mem vs).map fun (r, mem) => (r, ⟨conts, labels, cells, mem, held⟩)
     | _ =>
       -- (An address seen as a whole number, `transmute`, is the reference.)

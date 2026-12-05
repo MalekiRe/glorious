@@ -76,6 +76,19 @@ structure St where
   /-- The function being written, where it has no captures: its code, and
   its parameters' slots and layouts (`tm`'s `selfCall`). -/
   self : Option (String × Array String × Array Laid × Array String × List (Nat × Laid)) := none
+  /-- Whether a last call of the function being written went back to its
+  start (`selfCall`): it is a loop. -/
+  looped : Bool := false
+  /-- Whether the function being written gives its value through a
+  destination (`%dps.dst`, at first `%dps.root`): a call of itself whose
+  value is a field of a box built right after, that box what it gives
+  (`consCall`), was written as the box built first, its field the
+  destination from then on, and a jump back to its start. Each way it gives
+  a value writes it there and gives the root (`destRets`). -/
+  dps : Bool := false
+  /-- Whether no call of itself is written so (`dps`): it has a call in its
+  last place, which writing its value after would make not one. -/
+  noDps : Bool := false
   /-- The handlers whose thunk is being written in this function, the
   innermost first: for each operation, the label of its arm and the slot of
   its arguments (each field's place and layout); and of one run in place
@@ -151,6 +164,9 @@ structure St where
   back to its start (`freeReused`). -/
   reuse : Array (Nat × Nat × String × Nat) := #[]
   reusing : Bool := false
+  /-- The places in `reuse` of the slots of clauses written before the one
+  being written, not on its way: no construction here takes them. -/
+  reuseGone : Std.HashSet Nat := {}
 
 abbrev E := StateT St (Except String)
 
@@ -340,6 +356,15 @@ def check (cond : String) : E Unit := do
   label bad
   wrong
   label ok
+
+/-- The tag byte at `p` of a value of `n` constructors: the place of its
+constructor among them, below `n`, as LLVM is told (`!range`), so that a
+test of the last that is left is none, and a test of each is a jump table. -/
+def loadTag (p : String) (n : Nat) : E String := do
+  let b ← fresh
+  if 0 < n && n < 256 then emit s!"{b} = load i8, ptr {p}, align 1, !range !\{i8 0, i8 {n}}"
+  else emit s!"{b} = load i8, ptr {p}, align 1"
+  pure b
 
 /-! ## A function's clauses -/
 
@@ -773,6 +798,37 @@ def boxLaid (P : Prog) (k : String) : E Laid :=
   | some (_, l) => pure l
   | none => throw s!"no box {k}"
 
+/-- Of what a box holds (laid out as `l`), the place among its constructors
+of the one a box holds as a null pointer, with no block made for it: the
+first without fields, of several (as Rust's niche puts `None` of an
+`Option<Box<T>>`; `glo3`'s `value_at` reads it back so). -/
+def nullCtor : Lay → Option Nat
+  | .tagged cs => if cs.length < 2 then none else cs.findIdx? (·.2.isEmpty)
+  | _ => none
+
+/-- The tag byte of what box pointer `q` holds, of constructors `cs` the
+`z`th of which it holds as null (`nullCtor`): of two, the other where it is
+not null, without reading the block. -/
+def boxTag (q : String) (cs : List (Nat × List (Nat × Lay))) (z : Nat) : E String := do
+  let c ← fresh
+  emit s!"{c} = icmp eq ptr {q}, null"
+  let b ← fresh
+  if cs.length == 2 then
+    emit s!"{b} = select i1 {c}, i8 {z}, i8 {1 - z}"
+    return b
+  let nul ← freshLabel "null"
+  let blk ← freshLabel "block"
+  let join ← freshLabel "tagged"
+  emit s!"br i1 {c}, label %{nul}, label %{blk}"
+  label blk
+  let b0 ← loadTag q cs.length
+  emit s!"br label %{join}"
+  label nul
+  emit s!"br label %{join}"
+  label join
+  emit s!"{b} = phi i8 [{z}, %{nul}], [{b0}, %{blk}]"
+  pure b
+
 /-- A step to a field: of the constructor the value was tested to be built
 by, where that is known, and the field's number. -/
 abbrev Step := Option Nat × Nat
@@ -829,8 +885,7 @@ partial def follow (P : Prog) (p : String) (l : Lay) : List Step → E (String �
               | unsupported s!"a field of one of several constructors not tested ({l.show})"
             let at_slot ← fresh "field"
             modify fun st => { st with entry := st.entry.push s!"  {at_slot} = alloca [8 x i8], align 8" }
-            let tag ← fresh
-            emit s!"{tag} = load i8, ptr {p}, align 1"
+            let tag ← loadTag p cs.length
             let done ← freshLabel "reached"
             let none_ ← freshLabel "notthere"
             let mut arms : List (Nat × Nat × Lay × String) := []
@@ -852,8 +907,7 @@ partial def follow (P : Prog) (p : String) (l : Lay) : List Step → E (String �
             return (q, final)
           if others.all (·.1 == off) then follow P (← at_ p off) fl rest
           else
-            let tag ← fresh
-            emit s!"{tag} = load i8, ptr {p}, align 1"
+            let tag ← loadTag p cs.length
             let mut offv := s!"{off}"
             for ((_, fs), k) in cs.zipIdx do
               if let some (o, _) := fs[i]? then
@@ -904,11 +958,19 @@ partial def build (P : Prog) (F : Frame) (p : String) (l : Lay) (tag : Nat) (arg
   match l with
   | .boxed k =>
     let inner ← boxLaid P k
+    -- (The constructor a box holds as null: no block.)
+    if let (.tagged cs, some z) := (inner.lay, nullCtor inner.lay) then
+      if (cs[z]?).any (·.1 == tag) then
+        emit s!"store ptr null, ptr {p}, align 8"
+        return
     let size := max inner.size 1
     let st ← get
-    let mine := st.reuse.zipIdx.filter fun ((s, a, _, _), _) => s == size && a == inner.align
+    -- (Of the blocks taken apart on the way here (not in a clause before,
+    -- `St.reuseGone`), the one fewest constructions took, the innermost of
+    -- those.)
+    let mine := st.reuse.zipIdx.filter fun ((s, a, _, _), i) => s == size && a == inner.align && !st.reuseGone.contains i
     let b ← match mine.foldl (fun best c => match best with
-        | some b => if c.1.2.2.2 < b.1.2.2.2 then some c else some b
+        | some b => if c.1.2.2.2 <= b.1.2.2.2 then some c else some b
         | none => some c) none with
       | some ((s, a, slot, uses), i) =>
         set { st with reuse := st.reuse.set! i (s, a, slot, uses + 1) }
@@ -1219,9 +1281,25 @@ def prim (F : Frame) (p : Prim) (args : List Atom) : E (String × String) := do
 `arity` fields), else to `fail`. -/
 def testCtor (P : Prog) (F : Frame) (v : Nat) (path : List Step) (tag : Nat) (fail : String) : E Unit := do
   let (p, l) ← follow P (← F.slot v) (← F.lay v).lay path
-  let (p, l) ← match l with
-    | .boxed k => do pure (← unbox p, (← boxLaid P k).lay)
-    | l => pure (p, l)
+  let (p, l, boxed) ← match l with
+    | .boxed k => do pure (← unbox p, (← boxLaid P k).lay, true)
+    | l => pure (p, l, false)
+  -- (A box that holds a constructor as null: that one is the null pointer;
+  -- of two, the other is any other.)
+  if let (true, .tagged cs, some z) := (boxed, l, nullCtor l) then
+    if let some k := (cs.map (·.1)).idxOf? tag then
+      if k == z || cs.length == 2 then
+        let c ← fresh
+        emit s!"{c} = icmp {if k == z then "eq" else "ne"} ptr {p}, null"
+        let ok ← freshLabel "is"
+        emit s!"br i1 {c}, label %{ok}, label %{fail}"
+        label ok
+        return
+      let c ← fresh
+      emit s!"{c} = icmp ne ptr {p}, null"
+      let block ← freshLabel "block"
+      emit s!"br i1 {c}, label %{block}, label %{fail}"
+      label block
   match l with
   | .fields t _ =>
     if t != tag then
@@ -1231,8 +1309,7 @@ def testCtor (P : Prog) (F : Frame) (v : Nat) (path : List Step) (tag : Nat) (fa
   | .tagged cs =>
     match (cs.map (·.1)).idxOf? tag with
     | some k =>
-      let b ← fresh
-      emit s!"{b} = load i8, ptr {p}, align 1"
+      let b ← loadTag p cs.length
       let c ← fresh
       emit s!"{c} = icmp eq i8 {b}, {k}"
       let ok ← freshLabel "is"
@@ -1277,6 +1354,21 @@ partial def patBinds (v : Nat) (path : List Step) : Pat → List (Nat × List St
 def tupleOf (ls : Array Laid) : List (Nat × Laid) × Nat × Nat :=
   let (at_, size, align) := placeFields 0 ls.toList
   ((at_.zip ls.toList).map fun ((o, _), l) => (o, l), alignUp size align, align)
+
+/-- The layouts of a function's captures of layouts `ls`, as its code reads
+them from their address (`closure`): each field's offset from it, how many
+bytes from it they take, and their alignment. Of an alignment above 8 they
+are 8 past a multiple of it, the fields placed so: the 8 bytes before them,
+in a block of the heap or a fiber, then are a word (`closure`). -/
+def capsOf (ls : Array Laid) : List (Nat × Laid) × Nat × Nat :=
+  let (fields, size, align) := tupleOf ls
+  if align ≤ 8 then (fields, size, align) else
+  let (at_, end_, _) := placeFields 8 ls.toList
+  ((at_.zip ls.toList).map fun ((o, _), l) => (o - 8, l), alignUp end_ align - 8, align)
+
+/-- How far past a multiple of their alignment (and of 16) captures of
+alignment `align` are (`capsOf`). -/
+def capsAt (align : Nat) : Nat := if align ≤ 8 then 0 else 8
 
 /-! ## Which closures outlive their frame -/
 
@@ -1835,9 +1927,52 @@ def callee (F : Frame) (f : Atom) : E (Option Nat × String × String) := do
       pure (none, code, env)
   | .int _ => throw "a number called"
 
+/-- What a copy of `fn` made here knows of the handlers around it: where
+the innermost handler on the stack is one run in place written here
+(`St.statics`) that serves an operation `fn` may perform (`P.performs`),
+or any where `always`, its arms (`handlerBase`), by operation; else
+nothing. -/
+def handlerSpec (P : Prog) (fn : Nat) (always : Bool := false) : E (List (Nat × Nat)) := do
+  let ops := (P.performs[fn]?).getD []
+  if !always && ops.isEmpty then return []
+  let rec innermost : List (Option (List (Nat × String × String × List (Nat × Laid)) × Option (String × String × List (Nat × Nat))))
+      → Option (List (Nat × Nat))
+    | [] => none
+    | some (_, some (_, _, ds)) :: _ => some ds
+    | _ :: rest => innermost rest
+  match innermost (← get).statics with
+  | some ds => pure (if always || ds.any (ops.contains ·.1) then ds.map fun (o, g) => (handlerBase + o, g) else [])
+  | none => pure []
+
+/-- The code a call of the copy `k` calls: where it knows the arms of the
+innermost handler (`function`) and the innermost handler here is known to
+be one with those arms (`handlerSpec`), its code that knows, which does
+not look; else its entry, which does. -/
+def knownEntry (P : Prog) (k : Nat) : E String := do
+  let name ← keyName k
+  let some (g, spec) := (← get).keys[k]? | return name
+  let hs := spec.filter (·.1 ≥ handlerBase)
+  if hs.isEmpty then return name
+  pure (if (← handlerSpec P g true) == hs then name ++ ".k" else name)
+
+/-- What a copy of `fn` made here knows of the handlers around it, where it
+is given the closures `spec` (`knownSpec`): as `handlerSpec` says, or where
+`fn` performs nothing itself but one of them is a copy that knows the arms
+of the innermost handler here, those arms (a loop given its body, which
+then calls the body's code that knows them, `knownEntry`, and looks once). -/
+def handlerSpecFor (P : Prog) (fn : Nat) (spec : List (Nat × Nat)) : E (List (Nat × Nat)) := do
+  let hs ← handlerSpec P fn
+  if !hs.isEmpty then return hs
+  let all ← handlerSpec P fn true
+  if all.isEmpty then return []
+  let keys := (← get).keys
+  let knows := spec.any fun (j, k) => j < handlerBase &&
+    ((keys[k % refBase]?).map fun (_, s) => s.filter (·.1 ≥ handlerBase)) == some all
+  pure (if knows then all else [])
+
 /-- Of a known function given closures of known code: the copy that knows
 them too, and what it is a copy of. -/
-def calledKey (F : Frame) (f : Atom) (args : List Atom) : E (Option Nat) := do
+def calledKey (P : Prog) (F : Frame) (f : Atom) (args : List Atom) : E (Option Nat) := do
   let .var c := f | return none
   let some (fn, _) := F.known[c]? | return none
   let keys := (← get).keys
@@ -1846,7 +1981,10 @@ def calledKey (F : Frame) (f : Atom) (args : List Atom) : E (Option Nat) := do
     | none => []
   match knownSpec F 0 args with
   | [] => pure F.keyOf[c]?
-  | argSpec => some <$> internKey fn (own ++ argSpec)
+  | argSpec =>
+    let spec := own ++ argSpec
+    let hs ← if own.any (·.1 ≥ handlerBase) then pure [] else handlerSpecFor P fn spec
+    some <$> internKey fn (spec ++ hs)
 
 /-- A call of the code `code` with captures `env` (of function `fn?`, where
 known) with arguments made by `args` (given the layouts the callee takes them
@@ -1923,18 +2061,19 @@ activation's place. -/
 def call (P : Prog) (F : Frame) (f : Atom) (args : List Atom) (res : Laid) (out : String) (tail : Bool) : E String := do
   let lays ← argLays F args
   let (fn?, code, env) ← callee F f
-  let code ← match ← calledKey F f args with
-    | some k => keyName k
+  let code ← match ← calledKey P F f args with
+    | some k => knownEntry P k
     | none => pure code
-  -- (The captures, where they are in a slot of this frame.)
+  -- (The captures, where they are in a slot of this frame: how many bytes,
+  -- and how far past a multiple of 16 they go, `capsAt`.)
   let envSize := match f with
     | .var c => match F.known[c]? with
       | some (fn, e) => if e != "null" && !F.outlive.contains c then
-          ((P.sigs[fn]?).join.map fun s => (tupleOf s.caps).2.1) else none
+          ((P.sigs[fn]?).join.map fun s => let (_, n, a) := capsOf s.caps; (n, capsAt a)) else none
       | none => none
     | _ => none
   let aggs := (lays.zip args).filter fun (l, a) => (scalarTy l.lay).isNone && l.size > 0 && a matches .var _
-  let total := (envSize.getD 0) + aggs.foldl (fun n (l, _) => n + alignUp l.size 16 + 16) 0
+  let total := (envSize.map (fun (n, k) => k + n)).getD 0 + aggs.foldl (fun n (l, _) => n + alignUp l.size 16 + 16) 0
   if !tail || total == 0 then
     let fromFrame := !aggs.isEmpty || envSize.isSome
     return ← callCode P fn? code env lays (fun ps => (ps.zip args).mapM fun (l, a) => arg F l a) res out tail fromFrame
@@ -1942,7 +2081,9 @@ def call (P : Prog) (F : Frame) (f : Atom) (args : List Atom) (res : Laid) (out 
     return ← callCode P fn? code env lays (fun ps => (ps.zip args).mapM fun (l, a) => arg F l a) res out false true
   let mut pos := 0
   let env ← match envSize with
-    | some n => do copyBytes "@glo3_scratch" env n; pos := alignUp n 16; pure "@glo3_scratch"
+    | some (n, k) => do
+      let e ← at_ "@glo3_scratch" k
+      copyBytes e env n; pos := alignUp (k + n) 16; pure e
     | none => pure env
   let mut moved : Std.HashMap Nat String := {}
   for (l, a) in aggs do
@@ -2082,23 +2223,37 @@ def storeAddr (p : String) (l : Laid) (q : String) : E Unit := do
 /-- The constructor of what is laid out as `l` at `p`. -/
 def tagOf (P : Prog) (p : String) (l : Lay) : E String := do
   match l with
-  | .boxed k => tagOf' (← unbox p) (← boxLaid P k).lay
+  | .boxed k =>
+    let inner := (← boxLaid P k).lay
+    let q ← unbox p
+    match inner, nullCtor inner with
+    | .tagged cs, some z => ofByte cs (← boxTag q cs z)
+    | inner, _ => tagOf' q inner
   | l => tagOf' p l
 where
   tagOf' (p : String) : Lay → E String
     | .fields t _ => pure s!"{t}"
-    | .tagged cs => do
-      let b ← fresh
-      emit s!"{b} = load i8, ptr {p}, align 1"
-      let mut v := "-1"
-      for ((tag, _), k) in cs.zipIdx do
-        let c ← fresh
-        emit s!"{c} = icmp eq i8 {b}, {k}"
-        let s ← fresh
-        emit s!"{s} = select i1 {c}, i64 {tag}, i64 {v}"
-        v := s
-      pure v
+    | .tagged cs => do ofByte cs (← loadTag p cs.length)
     | _ => pure "-1"
+  /-- The constructor tag byte `b` says, of `cs`. -/
+  ofByte (cs : List (Nat × List (Nat × Lay))) (b : String) : E String := do
+    -- (Of constructors numbered one after another, the first's number
+    -- and the place: LLVM then sees each test as one of the byte.)
+    if let (first, _) :: _ := cs then
+      if cs.zipIdx.all (fun ((tag, _), k) => tag == first + k) then
+        let w ← fresh
+        emit s!"{w} = zext i8 {b} to i64"
+        let v ← fresh
+        emit s!"{v} = add nuw nsw i64 {w}, {first}"
+        return v
+    let mut v := "-1"
+    for ((tag, _), k) in cs.zipIdx do
+      let c ← fresh
+      emit s!"{c} = icmp eq i8 {b}, {k}"
+      let s ← fresh
+      emit s!"{s} = select i1 {c}, i64 {tag}, i64 {v}"
+      v := s
+    pure v
 
 /-- The constructor of what the steps lead to from `p` laid out as `l`; at
 a step into one of several constructors not said, of the one the value's
@@ -2109,7 +2264,29 @@ partial def tagAt (P : Prog) (p : String) (l : Lay) : List Step → E String
   | [] => tagOf P p l
   | (built, i) :: rest => do
     match l with
-    | .boxed k => tagAt P (← unbox p) (← boxLaid P k).lay ((built, i) :: rest)
+    | .boxed k =>
+      let inner := (← boxLaid P k).lay
+      let q ← unbox p
+      if (nullCtor inner).isNone then return ← tagAt P q inner ((built, i) :: rest)
+      -- (Null, the constructor without fields: the steps lead nowhere.)
+      let slot ← fresh "tag"
+      modify fun st => { st with entry := st.entry.push s!"  {slot} = alloca [8 x i8], align 8" }
+      let c ← fresh
+      emit s!"{c} = icmp eq ptr {q}, null"
+      let nul ← freshLabel "null"
+      let blk ← freshLabel "block"
+      let done ← freshLabel "tagged"
+      emit s!"br i1 {c}, label %{nul}, label %{blk}"
+      label nul
+      emit s!"store i64 -1, ptr {slot}, align 8"
+      emit s!"br label %{done}"
+      label blk
+      emit s!"store i64 {← tagAt P q inner ((built, i) :: rest)}, ptr {slot}, align 8"
+      emit s!"br label %{done}"
+      label done
+      let v ← fresh
+      emit s!"{v} = load i64, ptr {slot}, align 8"
+      pure v
     | .fields _ fs =>
       let some (off, fl) := fs[i]? | throw s!"no field {i} in {l.show}"
       tagAt P (← at_ p off) fl rest
@@ -2123,8 +2300,7 @@ partial def tagAt (P : Prog) (p : String) (l : Lay) : List Step → E String
           (stepsLay P fl rest).map fun _ => (k, o, fl)
         let slot ← fresh "tag"
         modify fun st => { st with entry := st.entry.push s!"  {slot} = alloca [8 x i8], align 8" }
-        let b ← fresh
-        emit s!"{b} = load i8, ptr {p}, align 1"
+        let b ← loadTag p cs.length
         let done ← freshLabel "tagged"
         let none_ ← freshLabel "notthere"
         let labels ← arms.mapM fun _ => freshLabel "ctor"
@@ -2212,6 +2388,23 @@ def memOp (P : Prog) (F : Frame) (op : MemOp) (args : List Atom) (p : String) (l
     let b ← fresh
     emit s!"{b} = call ptr @glo3_alloc_zeroed(i64 {← intAtom F size "i64"}, i64 {← intAtom F align "i64"})"
     storeAddr p l b
+  | .allocUnset, [size, align] =>
+    -- (Not zero: the program writes each byte before it reads it.)
+    let b ← fresh
+    emit s!"{b} = call ptr @glo3_alloc(i64 {← intAtom F size "i64"}, i64 {← intAtom F align "i64"})"
+    storeAddr p l b
+  | .reallocUnset, [a, size, align] =>
+    let b ← fresh
+    emit s!"{b} = call ptr @glo3_realloc_unset(ptr {← addrOf F a}, i64 {← intAtom F size "i64"}, i64 {← intAtom F align "i64"})"
+    storeAddr p l b
+  | .differ, [a, b, n] =>
+    let r ← fresh
+    emit s!"{r} = call i32 @memcmp(ptr {← addrOf F a}, ptr {← addrOf F b}, i64 {← intAtom F n "i64"})"
+    let d ← fresh
+    emit s!"{d} = icmp ne i32 {r}, 0"
+    let x ← fresh
+    emit s!"{x} = zext i1 {d} to i64"
+    storeInt p l.lay x "i64"
   | .free, [a] => emit s!"call void @glo3_free(ptr {← addrOf F a})"
   | .offset, [.var q, n] =>
     -- (A pointer on from a pointer: what it reaches stays known to LLVM.)
@@ -2440,28 +2633,33 @@ def foreign (F : Frame) (args : List Atom) (p : String) (l : Laid) : E Unit := d
       storeInt p l.lay v "i64"
   emit "call i32 @fflush(ptr null)"
 
-/-- The captures at `env` freed where they are a block of the heap
-(`glo3_env_release`), looked for only where there is any such block
-(`glo3_env_count`): whether they were. -/
-def releaseEnv (env : String) : E String := do
-  let n ← fresh
-  emit s!"{n} = load atomic i64, ptr @glo3_env_count monotonic, align 8"
-  let any ← fresh
-  emit s!"{any} = icmp ne i64 {n}, 0"
-  let look ← freshLabel "envs"
-  let none_ ← freshLabel "noenvs"
+/-- A callable's captures `env` given up (`closure` says where they are):
+nothing where there are none or they are in a slot of a frame, which their
+address says; else the runtime looks at the word before them
+(`glo3_give_up`): a fiber's cleanups run where it is a resumption (only in
+a program that has any, `fibers`), unwinding on where they leave for a
+scope outside; freed where they are a block of the heap (and only that
+asked, `glo3_env_release`, in a program with no resumption). -/
+def releaseEnv (env : String) (fibers : Bool) : E Unit := do
+  let given ← freshLabel "given"
   let done ← freshLabel "released"
-  emit s!"br i1 {any}, label %{look}, label %{none_}"
-  label look
-  let r ← fresh
-  emit s!"{r} = call i1 @glo3_env_release(ptr {env})"
-  emit s!"br label %{done}"
-  label none_
+  -- (At a multiple of 16, none among them: a slot of a frame.)
+  let a ← fresh
+  emit s!"{a} = ptrtoint ptr {env} to i64"
+  let b ← fresh
+  emit s!"{b} = and i64 {a}, 8"
+  let inFrame ← fresh
+  emit s!"{inFrame} = icmp eq i64 {b}, 0"
+  emit s!"br i1 {inFrame}, label %{done}, label %{given}"
+  label given
+  if fibers then
+    let u ← fresh
+    emit s!"{u} = call i1 @glo3_give_up(ptr {env})"
+    unwindIf u
+  else
+    emit s!"call i1 @glo3_env_release(ptr {env})"
   emit s!"br label %{done}"
   label done
-  let freed ← fresh
-  emit s!"{freed} = phi i1 [ {r}, %{look} ], [ false, %{none_} ]"
-  pure freed
 
 /-- Whether a term asks the host for operation `id`. -/
 partial def asks (id : Nat) : Tm → Bool
@@ -2472,20 +2670,43 @@ partial def asks (id : Nat) : Tm → Bool
 
 /-! ## A clause's computation -/
 
+/-- A slot of the frame, made at its entry, for captures of `size` bytes at
+alignment `align` (`capsOf`): at a multiple of 16, or, of an alignment
+above 8, 8 past a multiple of it after a word 0 (`closure`). -/
+def capsSlot (size align : Nat) : E String := do
+  let env ← fresh "caps"
+  let entry ← if align ≤ 8 then pure #[s!"  {env} = alloca [{max size 1} x i8], align 16"] else do
+    let block ← fresh "capsb"
+    pure #[s!"  {block} = alloca [{8 + max size 1} x i8], align {align}",
+           s!"  {env} = getelementptr inbounds i8, ptr {block}, i64 8",
+           s!"  store i64 0, ptr {block}, align 8"]
+  modify fun st => { st with entry := st.entry ++ entry }
+  pure env
+
 /-- A closure of `fn` with `caps`, made as local `n`: its captures' block,
-or slot where it does not outlive the frame. -/
+or slot where it does not outlive the frame. Where they are is told by
+their address and the word before them (`releaseEnv`, the runtime's
+`glo3_env_release`): at a multiple of 16, in a slot (`capsSlot`); else 8
+past one, the word before them 0 in a slot, 1 of a fiber (a resumption's),
+and in a block of the heap how far before them it starts
+(`glo3_env_alloc`). The address alone is what LLVM can tell of a slot
+without following memory: where a callable is given up, a slot is known to
+be no block, and its address goes nowhere for that; and a slot is as a
+value's, nothing before or after it. -/
 def closure (P : Prog) (F : Frame) (n fn : Nat) (caps : List Atom) : E String := do
   if caps.isEmpty then return "null"
   let ls ← match (P.sigs[fn]?).join with
     | some s => pure s.caps
     | none => (argLays F caps).map (·.toArray)
-  let (fields, size, align) := tupleOf ls
-  let env ← fresh "env"
-  if F.outlive.contains n then
-    emit s!"{env} = call ptr @glo3_env_alloc(i64 {max size 1}, i64 {align})"
-  else
-    modify fun st => { st with entry := st.entry.push s!"  {env} = alloca [{max size 1} x i8], align {max align 1}",
-                               stackEnvs := st.stackEnvs.insert env }
+  let (fields, size, align) := capsOf ls
+  let env ← if F.outlive.contains n then do
+      let env ← fresh "env"
+      emit s!"{env} = call ptr @glo3_env_alloc(i64 {max size 1}, i64 {align})"
+      pure env
+    else do
+      let env ← capsSlot size align
+      modify fun st => { st with stackEnvs := st.stackEnvs.insert env }
+      pure env
   for ((off, l), a) in fields.zip caps do
     put F (← at_ env off) l a
   pure env
@@ -2544,23 +2765,6 @@ def uninstall (r : String) : E Unit := do
   let prev ← fresh
   emit s!"{prev} = load ptr, ptr {r}, align 8"
   emit s!"store ptr {prev}, ptr @glo3_handlers, align 8"
-
-/-- What a copy of `fn` made here knows of the handlers around it: where
-the innermost handler on the stack is one run in place written here
-(`St.statics`) that serves an operation `fn` may perform (`P.performs`),
-or any where `always`, its arms (`handlerBase`), by operation; else
-nothing. -/
-def handlerSpec (P : Prog) (fn : Nat) (always : Bool := false) : E (List (Nat × Nat)) := do
-  let ops := (P.performs[fn]?).getD []
-  if !always && ops.isEmpty then return []
-  let rec innermost : List (Option (List (Nat × String × String × List (Nat × Laid)) × Option (String × String × List (Nat × Nat))))
-      → Option (List (Nat × Nat))
-    | [] => none
-    | some (_, some (_, _, ds)) :: _ => some ds
-    | _ :: rest => innermost rest
-  match innermost (← get).statics with
-  | some ds => pure (if always || ds.any (ops.contains ·.1) then ds.map fun (o, g) => (handlerBase + o, g) else [])
-  | none => pure []
 
 /-- Whether local `j` is read anywhere in a term. -/
 partial def tmUses (j : Nat) : Tm → Bool
@@ -2679,6 +2883,11 @@ def freeTaken (P : Prog) (F : Frame) (c : Clause) : E Unit := do
       emit s!"store ptr {b}, ptr {slot}, align 8"
     | _, _ => emit s!"call void @glo3_free(ptr {b})"
 
+/-- A clause written, its slots of blocks taken apart (`reuse` from `had`
+on) off the way of the clauses after it (`St.reuseGone`). -/
+def clauseDone (had : Nat) : E Unit :=
+  modify fun st => { st with reuseGone := (List.range' had (st.reuse.size - had)).foldl (·.insert ·) st.reuseGone }
+
 /-- A function's lines with what is left in its slots of blocks taken apart
 (`St.reuse`) freed, and the slots emptied, before each way out of the
 activation (a return, a call in its last place) and each way back to its
@@ -2736,12 +2945,14 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) (t :
     | .closure fn caps =>
       let env ← closure P F n fn caps
       -- (Of captures whose code is known: a copy that knows it.)
-      let k ← internKey fn (knownSpec F (P.arity fn) caps ++ (← handlerSpec P fn))
+      let known := knownSpec F (P.arity fn) caps
+      let k ← internKey fn (known ++ (← handlerSpecFor P fn known))
       emit s!"store ptr {← keyName k}, ptr {p}, align 8"
       emit s!"store ptr {env}, ptr {← at_ p 8}, align 8"
       F := { F with known := F.known.insert n (fn, env), keyOf := F.keyOf.insert n k }
     tm P F (n + 1) ret out body
   | .call f args body => do
+    if ← consCall F n f args body then return
     let p ← F.slot n
     let l ← F.lay n
     -- (A call whose value is what this gives: written in place, what it
@@ -3030,15 +3241,13 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) (t :
       if let some v ← valueOf l raw then storeGiven p l v
       emit s!"br label %{next}"
       label fiber
-    -- (Its arguments in a block, the fiber suspended for its handler; what
-    -- it is resumed with, a block, into its slot; none: it is cancelled,
-    -- and unwinds.)
+    -- (Its arguments in a block of this frame, the fiber suspended for its
+    -- handler, which reads them before it resumes; what it is resumed
+    -- with written over them (`@resume`): the frame is there until then.
+    -- None: it is cancelled, and unwinds.)
     let ls ← argLays F args
     let (fields, size, align) := tupleOf ls.toArray
-    let pay ← if size == 0 then pure "null" else do
-      let pay ← fresh
-      emit s!"{pay} = call ptr @glo3_alloc(i64 {size}, i64 {align})"
-      pure pay
+    let pay ← entrySlot ⟨.nothing, max (max size l.size) 1, max (max align l.align) 1⟩ "pay"
     for ((off, fl), a) in fields.zip args do
       if fl.size > 0 then put F (← at_ pay off) fl a
     let r ← fresh
@@ -3047,7 +3256,6 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) (t :
     emit s!"{gone} = icmp eq ptr {r}, null"
     unwindIf gone
     copyBytes p r l.size l.align
-    emit s!"call void @glo3_free(ptr {r})"
     emit s!"br label %{next}"
     label next
     tm P F (n + 1) ret out body
@@ -3060,7 +3268,7 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) (t :
       | some (fn, env) =>
         if let some d := P.drops.lookup fn then
           let caps := ((P.sigs[fn]?).join.map (·.caps)).getD #[]
-          let (cf, _, _) := tupleOf caps
+          let (cf, _, _) := capsOf caps
           let u : Laid := ⟨.fields 0 [], 0, 1⟩
           let unit ← entrySlot u
           let raw ← callCode P (some d) s!"@f{d}" "null" caps.toList (fun ps => (ps.zip cf).mapM fun (pl, (off, _)) => do
@@ -3074,27 +3282,15 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) (t :
           unwindIf (← statusOf (((P.sigs[d]?).join.map (·.ret)).getD u) raw)
         -- (And its captures freed, where they are in a block of the heap:
         -- one made here that outlives the frame, or one given, which the
-        -- runtime tells.)
+        -- word before them tells.)
         if env != "null" && !(← get).stackEnvs.contains env then
-          let _ ← releaseEnv env
+          releaseEnv env false
       | none =>
         if F.resumptions.contains c || P.drops.isEmpty then
           -- (A resumption given up: its fiber's cleanups run. Of another
-          -- callable, nothing: the runtime tells them apart.)
-          -- (Its captures freed first, where they are a block of the heap:
-          -- then it is no resumption.)
-          let env ← loadEnv (← F.slot c)
-          let freed ← releaseEnv env
-          if !P.effects.resumedAt.isEmpty then
-            let fib ← freshLabel "fiber"
-            let done ← freshLabel "given"
-            emit s!"br i1 {freed}, label %{done}, label %{fib}"
-            label fib
-            let u ← fresh
-            emit s!"{u} = call i1 @glo3_cancel_callable(ptr {env})"
-            unwindIf u
-            emit s!"br label %{done}"
-            label done
+          -- callable, its captures freed where they are a block of the
+          -- heap.)
+          releaseEnv (← loadEnv (← F.slot c)) !P.effects.resumedAt.isEmpty
         else
           -- (Not known here: told by its code, `@glo3_drop_callable`.)
           let s ← F.slot c
@@ -3129,7 +3325,7 @@ where
       match a with
       | .var v => if (← F.lay v) != l then return none
       | .int _ => if (scalarTy l.lay).isNone then return none
-    let k ← match ← calledKey F f args with
+    let k ← match ← calledKey P F f args with
       | some k => pure k
       | none => internKey g []
     -- (A copy that knows the innermost handler's arms, written where they
@@ -3204,10 +3400,11 @@ where
   aside (body : E (Array String)) : E Unit := do
     let saved ← get
     modify fun st => { st with lines := #[], fresh := 0, entry := #[], stackEnvs := {}, statics := [], unwindTo := "unwind", self := none, loc := "",
-                               reuse := #[], reusing := false }
+                               reuse := #[], reuseGone := {}, reusing := false, looped := false }
     let lines ← body
     modify fun st => { st with lines := saved.lines, fresh := saved.fresh, entry := saved.entry, statics := saved.statics,
-                               unwindTo := saved.unwindTo, self := saved.self, loc := saved.loc, reuse := saved.reuse, reusing := saved.reusing }
+                               unwindTo := saved.unwindTo, self := saved.self, loc := saved.loc, reuse := saved.reuse, reuseGone := saved.reuseGone, reusing := saved.reusing,
+                               looped := saved.looped }
     define lines
   /-- The lines of a function being written aside: its head, its entry's
   slots after its first label, its body, its end. -/
@@ -3247,17 +3444,18 @@ where
   fiberHandled (F : Frame) (hret : Nat) (ops : List (Nat × Nat)) (caps : List Atom) (thunk : Atom) (p : String) (l : Laid)
       (tailOut : Option String) : E Bool := do
     let capLays ← argLays F caps
-    let (fields, size, _) := tupleOf capLays.toArray
+    let (fields, size, align) := capsOf capLays.toArray
     let given := match (P.sigs[hret]?).join with
       | some s => s.params[0]?.getD l
       | none => l
     -- (The captures in the fiber's block, after what it gives: freed with
     -- the fiber, once the handler is done with it.)
-    let capsAt := alignUp (24 + max given.size 1) 16
+    let base := max align 16
+    let capsFrom := alignUp (24 + max given.size 1) base + capsAt align
     let data ← fresh "data"
-    emit s!"{data} = call ptr @glo3_alloc(i64 {capsAt + size}, i64 16)"
+    emit s!"{data} = call ptr @glo3_alloc(i64 {capsFrom + size}, i64 {base})"
     let env ← if caps.isEmpty then pure "null" else do
-      let e ← at_ data capsAt
+      let e ← at_ data capsFrom
       for ((off, fl), a) in fields.zip caps do
         put F (← at_ e off) fl a
       pure e
@@ -3287,14 +3485,15 @@ where
       emit "unreachable"
       asideLines s!"define internal void {body}(ptr %f) \{"
     -- A resumption of each operation it serves: what it is resumed with
-    -- in a block, the fiber run, and driven again.
+    -- written in the performer's block of its arguments, which it has
+    -- read (`.perform`), the fiber run, and driven again.
     for (o, _) in ops do
       if let some vl := P.effects.resumedAt[o]? then
         aside do
           label "entry"
           joinParam vl "%a0"
           let blk ← fresh "resumed"
-          emit s!"{blk} = call ptr @glo3_alloc(i64 {max vl.size 1}, i64 {max vl.align 1})"
+          emit s!"{blk} = call ptr @glo3_fiber_payload(ptr %env)"
           match scalarTy vl.lay with
           | some ty => emit s!"store {ty} %a0, ptr {blk}, align {alignOf ty}"
           | none => copyBytes blk "%a0" vl.size vl.align
@@ -3314,8 +3513,8 @@ where
       -- (Copied to this activation: an arm may resume the fiber, which may
       -- end and be freed, captures and all, while the arm still runs.)
       let cp ← if caps.isEmpty then pure inData else do
-        let c ← entrySlot ⟨.nothing, max size 1, 16⟩ "caps"
-        copyBytes c inData size 16
+        let c ← capsSlot size align
+        copyBytes c inData size (if align ≤ 8 then 16 else 8)
         pure c
       let unw := match scalarTy l.lay with
         | some ty => s!"ret {retTy l} \{ i1 true, {ty} poison }"
@@ -3373,18 +3572,18 @@ where
           emit s!"{k1} = insertvalue \{ptr, ptr} poison, ptr @resume{id}_{o}, 0"
           let k2 ← fresh
           emit s!"{k2} = insertvalue \{ptr, ptr} {k1}, ptr %f, 1"
+          -- (The arguments read from the performer's block before the arm
+          -- runs: what it resumes with is written over them.)
           let raw ← callFrom arm cp pay [s!"\{ptr, ptr} {k2}"] l "%out"
-          -- (The arguments' block, read by the arm, given back.)
-          emit s!"call void @glo3_free(ptr {pay})"
           emit s!"ret {retTy l} {raw}"
         else
           -- (An arm that takes no resumption: the fiber given up, its
-          -- cleanups run, first. Its arguments read before.)
+          -- cleanups run, first. Its arguments read before, from the
+          -- performer's block, which goes with the fiber.)
           let ps := ((P.sigs[arm]?).join.map (·.params)).getD #[]
           let (pf, psize, palign) := tupleOf ps
           let kept ← entrySlot ⟨.nothing, max psize 1, max palign 1⟩ "args"
           copyBytes kept pay psize
-          emit s!"call void @glo3_free(ptr {pay})"
           let u ← fresh
           emit s!"{u} = call i1 @glo3_cancel_callable(ptr %f)"
           let gave ← freshLabel "cancelled"
@@ -3452,22 +3651,29 @@ where
     | some _, some s => pure (s.ret == l)
     | none, some _ => pure true
     | _, none => pure false
+  /-- Of a call of the function being written itself, with no captures, its
+  arguments each of its parameter's layout: the captures of the closure
+  called. -/
+  selfCallable (F : Frame) (f : Atom) (args : List Atom) : E (Option String) := do
+    let some (name, slots, lays, capSlots, _) := (← get).self | return none
+    let .var c := f | return none
+    let some (fn, env) := F.known[c]? | return none
+    if !capSlots.isEmpty && env == "null" then return none
+    let code ← keyName (← match ← calledKey P F f args with
+      | some k => pure k
+      | none => internKey fn [])
+    if code != name || args.length != slots.size then return none
+    for (a, l) in args.zip lays.toList do
+      match a with
+      | .var v => if (← F.lay v) != l then return none
+      | .int _ => if (scalarTy l.lay).isNone then return none
+    pure (some env)
   /-- A last call of the function being written itself, with no captures:
   its arguments into its parameters' slots and back to its start, a loop.
   Whether it was one. -/
   selfCall (F : Frame) (f : Atom) (args : List Atom) : E Bool := do
-    let some (name, slots, lays, capSlots, capFields) := (← get).self | return false
-    let .var c := f | return false
-    let some (fn, env) := F.known[c]? | return false
-    if !capSlots.isEmpty && env == "null" then return false
-    let code ← keyName (← match ← calledKey F f args with
-      | some k => pure k
-      | none => internKey fn [])
-    if code != name || args.length != slots.size then return false
-    for (a, l) in args.zip lays.toList do
-      match a with
-      | .var v => if (← F.lay v) != l then return false
-      | .int _ => if (scalarTy l.lay).isNone then return false
+    let some env ← selfCallable F f args | return false
+    let some (_, slots, lays, capSlots, capFields) := (← get).self | return false
     -- (Each first into a slot of its own: one may be another's parameter.)
     let mut next : Array String := #[]
     for (a, l) in args.zip lays.toList do
@@ -3481,7 +3687,60 @@ where
     for (slot, (off, l)) in capSlots.zip capFields.toArray do
       copyBytes slot (← at_ env off) l.size l.align
     emit "br label %top"
+    modify fun st => { st with looped := true }
     pure true
+  /-- A call (its value local `n`) of the function being written itself,
+  whose value is a field of a box built right after (`body`: what that
+  reads of locals not given to the call, then the box), that box what the
+  function gives, as Rust's loop down a tree's `&mut` places is: the box
+  built first, its field written later, by what the function gives from
+  then on (`St.dps`), and the call a jump back to its start. Whether it was
+  one. -/
+  consCall (F : Frame) (n : Nat) (f : Atom) (args : List Atom) (body : Tm) : E Bool := do
+    let (reads, last) := readsOf [] body
+    let .let_ (.construct tag cargs) (.ret (.var m)) := last | return false
+    let st ← get
+    let built := n + 1 + reads.length
+    unless m == built && (F.leave.isNone || F.retLike) && st.reusing && !st.noDps do return false
+    unless reads.all (fun rhs => match rhs with
+        | .atom a => a != .var n
+        | .place pl => pl.var != n && !args.contains (.var pl.var)
+        | _ => false) do return false
+    unless (cargs.filter (· == .var n)).length == 1 do return false
+    let some j := cargs.findIdx? (· == .var n) | return false
+    let bl ← F.lay built
+    let .boxed k := bl.lay | return false
+    let some off := match (← boxLaid P k).lay with
+        | .tagged cs => ((cs.lookup tag).bind (·[j]?)).bind fun (o, fl) => if fl == bl.lay then some o else none
+        | _ => none
+      | return false
+    if (← F.lay n).lay != bl.lay then return false
+    if (← selfCallable F f args).isNone then return false
+    unless st.dps do
+      modify fun st => { st with dps := true, entry := st.entry ++ #["  %dps.root = alloca ptr, align 8", "  %dps.dst = alloca ptr, align 8",
+                                                                     "  store ptr %dps.root, ptr %dps.dst, align 8"] }
+    for (rhs, i) in reads.zipIdx do
+      let q ← F.slot (n + 1 + i)
+      match rhs with
+      | .atom a => put F q (← F.lay (n + 1 + i)) a
+      | .place pl =>
+        let (src, _) ← follow P (← F.slot pl.var) (← F.lay pl.var).lay (steps pl.path)
+        copyBytes q src (← F.lay (n + 1 + i)).size (← F.lay (n + 1 + i)).align
+      | _ => pure ()
+    let p ← F.slot built
+    build P F p bl.lay tag cargs
+    let b ← fresh
+    emit s!"{b} = load ptr, ptr {p}, align 8"
+    let d ← fresh
+    emit s!"{d} = load ptr, ptr %dps.dst, align 8"
+    emit s!"store ptr {b}, ptr {d}, align 8"
+    emit s!"store ptr {← at_ b off}, ptr %dps.dst, align 8"
+    selfCall F f args
+  /-- The reads (`let` of an operand or a place) `t` begins with, and what
+  is after them. -/
+  readsOf (acc : List Rhs) : Tm → List Rhs × Tm
+    | .let_ rhs@(.atom _) b | .let_ rhs@(.place _) b => readsOf (acc ++ [rhs]) b
+    | t => (acc, t)
   /-- Whether a copy's known closure (its key, `knownSpec`) is of a block:
   a function named at one place only. -/
   blockKey (k : Nat) : E Bool := do
@@ -3533,7 +3792,7 @@ where
     let only ← writtenOnce g k
     modify fun st => { st with inlining := g :: st.inlining, shared := wasShared + (if only then 0 else 1) }
     let mut shared := params
-    let (fields, _, _) := tupleOf s.caps
+    let (fields, _, _) := capsOf s.caps
     for (off, _) in fields do
       shared := shared.push (← at_ env off)
     -- (What it knows of the closures it is given or captured.)
@@ -3593,9 +3852,11 @@ where
         let at_ := np + nc + b
         let (q, _) ← follow P (← Fr.slot v) (← Fr.lay v).lay path
         copyBytes (← Fr.slot at_) q (← Fr.lay at_).size
+      let had := (← get).reuse.size
       freeTaken P Fr c
       for j in List.range Fr.base do Debug.declare P Fr j
       tm P Fr (np + nc + binds.length) ret out c.body
+      clauseDone had
     label s!"{pre}c{G.clauses.length}"
     wrong
     modify fun st => { st with inlining := st.inlining.drop 1, shared := wasShared, loc := before.loc, scope := before.scope,
@@ -3650,7 +3911,7 @@ where
             let r := gives P F thunk l
             let raw ← if ← smallFn g then do
                 let dummy ← entrySlot ⟨.callable, 16, 8⟩ "nolabel"
-                let k ← match ← calledKey F thunk [] with
+                let k ← match ← calledKey P F thunk [] with
                   | some k => pure k
                   | none => internKey g []
                 joined s.ret p fun slot leave => inlineAt g k env #[dummy] {} {} s.ret slot leave
@@ -3715,6 +3976,11 @@ where
   guarded (F : Frame) (cleanup thunk : Atom) (p : String) (l : Laid) : E Bool := do
     let r := gives P F thunk l
     modify fun st => { st with statics := none :: st.statics }
+    -- (The thunk called: its code is called here alone, which LLVM writes
+    -- in place as a matter of course. The cleanup, called on both ways
+    -- out, is written in place where it can be (`inlined`), as a call's
+    -- is: what it reaches of this frame, its cells, is then where LLVM
+    -- keeps it in registers; given to a call, it is in memory throughout.)
     let raw ← call P F thunk [] l p false
     modify fun st => { st with statics := st.statics.drop 1 }
     let s ← statusOf r raw
@@ -3734,7 +4000,9 @@ where
     emit s!"{kept} = call ptr @glo3_save()"
     let unit ← entrySlot ⟨.fields 0 [], 0, 1⟩
     let u : Laid := ⟨.fields 0 [], 0, 1⟩
-    let craw ← call P F cleanup [] u unit false
+    let craw ← match ← inlined F cleanup [] u unit with
+      | some raw => pure raw
+      | none => call P F cleanup [] u unit false
     -- (A cleanup that leaves itself, `defer @out(2)`: what was unwinding
     -- is given up, its arguments' block with it.)
     let cs ← statusOf (gives P F cleanup u) craw
@@ -3752,7 +4020,9 @@ where
       emit "unreachable"
       return false
     if let some v ← valueOf r raw then storeGiven p l v
-    let craw ← call P F cleanup [] u unit false
+    let craw ← match ← inlined F cleanup [] u unit with
+      | some raw => pure raw
+      | none => call P F cleanup [] u unit false
     unwindIf (← statusOf (gives P F cleanup u) craw)
     pure !(isNothing l)
   /-- `thunk` run under a handler of the operations `ops`: its value given
@@ -3777,21 +4047,23 @@ where
       | some _ => emit s!"ret {retTy l} {raw}"; pure false
       | none => settleCall r raw p l
     let dest := tailOut.getD p
-    -- (In the last place, the captures go on from the scratch block, as
-    -- `call` hands them on.)
-    let tailEnv := fun (env : String) (size : Nat) => do
-      if tailOut.isSome && env != "null" then
-        copyBytes "@glo3_scratch" env size
-        pure "@glo3_scratch"
-      else pure env
     -- The arms' and the completion's captures, one block for all.
     let capLays ← argLays F caps
-    let (fields, size, align) := tupleOf capLays.toArray
+    let (fields, size, align) := capsOf capLays.toArray
     let env ← if caps.isEmpty then pure "null" else do
-      let e ← entrySlot ⟨.nothing, size, align⟩ "caps"
+      let e ← capsSlot size align
       for ((off, fl), a) in fields.zip caps do
         put F (← at_ e off) fl a
       pure e
+    -- (In the last place, the captures go on from the scratch block, as
+    -- `call` hands them on; what goes with them, after them, `past`.)
+    let tailEnv := fun (env : String) => do
+      if tailOut.isSome && env != "null" then
+        let e ← at_ "@glo3_scratch" (capsAt align)
+        copyBytes e env size
+        pure e
+      else pure env
+    let past := alignUp (capsAt align + size) 16
     let record ← if resumptive.isEmpty then pure none else do
       let r ← entrySlot ⟨.nothing, 32 + 16 * resumptive.length, 8⟩ "handler"
       let top ← fresh "top"
@@ -3902,7 +4174,7 @@ where
           slots := slots.push (← at_ pay off)
         if ← placed F tailOut p arm caps env slots l then emit s!"br label %{done}"
         continue
-      let armEnv ← tailEnv env size
+      let armEnv ← tailEnv env
       let given ← (ps.toList.zip pf).mapM fun (pl, (off, _)) => do
           let q ← at_ pay off
           match scalarTy pl.lay with
@@ -3917,7 +4189,7 @@ where
           match scalarTy pl.lay with
           | some _ => pure g
           | none => do
-            let q ← at_ "@glo3_scratch" (alignUp size 16 + off)
+            let q ← at_ "@glo3_scratch" (past + off)
             copyBytes q (← at_ pay off) pl.size pl.align
             pure s!"ptr {q}"
         else pure given
@@ -3934,10 +4206,10 @@ where
         label done
         if tailOut.isSome then emit "unreachable"
         return !(isNothing l)
-      let retEnv ← tailEnv env size
+      let retEnv ← tailEnv env
       -- (What the thunk gave, from the scratch block after the captures.)
       let v ← if tailOut.isSome && given.size > 0 && (scalarTy given.lay).isNone then do
-          let q ← at_ "@glo3_scratch" (alignUp size 16)
+          let q ← at_ "@glo3_scratch" past
           copyBytes q v given.size given.align
           pure q
         else pure v
@@ -3965,11 +4237,30 @@ def slotsFor (pre : String) (ls : Array Laid) : E (Array String) :=
     modify fun st => { st with entry := st.entry.push s!"  {s} = alloca [{max l.size 1} x i8], align {max l.align 1}" }
     pure s
 
-/-- One function lowered at its signature. -/
-def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f{fi}")
-    (spec : List (Nat × Nat) := []) : E (Array String) := do
+/-- A function's lines, given through a destination (`St.dps`): each way it
+gives a value (`ret`, of LLVM's type `ty`, not unwinding) writes it where
+the destination is, and gives the root. -/
+def destRets (ty : String) (lines : Array String) : Array String := Id.run do
+  let pre := s!"  ret {ty} %"
+  let mut out : Array String := #[]
+  let mut n := 0
+  for line in lines do
+    if line.startsWith pre then
+      let raw := "%" ++ (((line.drop pre.length).toString.splitOn ",").headD "")
+      out := out ++ #[s!"  %dps.v{n} = extractvalue {ty} {raw}, 1", s!"  %dps.d{n} = load ptr, ptr %dps.dst, align 8",
+        s!"  store ptr %dps.v{n}, ptr %dps.d{n}, align 8", s!"  %dps.r{n} = load ptr, ptr %dps.root, align 8",
+        s!"  %dps.x{n} = insertvalue {ty} {raw}, ptr %dps.r{n}, 1", s!"  ret {ty} %dps.x{n}"]
+      n := n + 1
+    else out := out.push line
+  pure out
+
+/-- One function lowered at its signature (`noDps`: with no call of itself
+written through a destination, `St.dps`). -/
+partial def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f{fi}")
+    (spec : List (Nat × Nat) := []) (noDps : Bool := false) : E (Array String) := do
+  let saved ← get
   modify fun st => { st with lines := #[], fresh := 0, entry := #[], stackEnvs := {}, inlining := [fi], shared := 0, unwindTo := "unwind", statics := [],
-                             reuse := #[], reusing := true }
+                             reuse := #[], reuseGone := {}, reusing := true, looped := false, dps := false, noDps }
   let np := s.params.size
   let nc := s.caps.size
   let ps := s.params.toList.zipIdx.map fun (l, j) => paramDecl l s!"%a{j}" ((s.attrs[j]?).getD "")
@@ -3987,13 +4278,19 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
     modify fun st => { st with scope := sp, dfile := f, inlinedAt := "", declared := [], owner := ((F.clauses.head?).map (·.spots.owner)).getD "" }
     start ← Debug.loc line 0
   modify fun st => { st with loc := "" }
-  let head := s!"define internal fastcc {retTy s.ret} {name}({", ".intercalate (["ptr %env"] ++ ps ++ post)}){if P.cold.contains fi then " cold noinline" else if P.once.contains fi then " inlinehint" else ""}{named}{if sub.isSome then s!" !dbg !{sp}" else ""} \{"
+  let headOf := fun (nm : String) (dbg : Bool) =>
+    s!"define internal fastcc {retTy s.ret} {nm}({", ".intercalate (["ptr %env"] ++ ps ++ post)}){if P.cold.contains fi then " cold noinline" else if P.once.contains fi then " inlinehint" else ""}{named}{if dbg && sub.isSome then s!" !dbg !{sp}" else ""} \{"
+  -- (A copy that knows the arms of the innermost handler where it is
+  -- entered, `handlerBase`: its performs of them call the arms where it
+  -- is. Its entry `name` looks that it is so, and goes on to the code that
+  -- knows (`name.k`), or elsewhere to the copy that does not know; where
+  -- it is known so, the code that knows is called (`knownEntry`).)
+  let hs := (spec.filter (·.1 ≥ handlerBase)).map fun (j, g) => (j - handlerBase, g)
+  let main := if hs.isEmpty then name else name ++ ".k"
+  let head := headOf main true
+  let mut wrapper : Array String := #[]
   label "entry"
   for (l, j) in s.params.toList.zipIdx do joinParam l s!"%a{j}"
-  -- (A copy that knows the arms of the innermost handler where it is
-  -- entered, `handlerBase`: that it is so looked at, its performs of them
-  -- calling the arms where it is; elsewhere, the copy that does not know.)
-  let hs := (spec.filter (·.1 ≥ handlerBase)).map fun (j, g) => (j - handlerBase, g)
   unless hs.isEmpty do
     let plain ← keyName (← internKey fi (spec.filter (·.1 < handlerBase)))
     let elsewhere ← freshLabel "elsewhere"
@@ -4029,6 +4326,15 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
     emit s!"{raw} = tail call fastcc {retTy s.ret} {plain}({", ".intercalate (["ptr %env"] ++ given ++ post)})"
     emit s!"ret {retTy s.ret} {raw}"
     label there
+    let raw ← fresh
+    emit s!"{raw} = tail call fastcc {retTy s.ret} {main}({", ".intercalate (["ptr %env"] ++ given ++ post)})"
+    emit s!"ret {retTy s.ret} {raw}"
+    wrapper := #[headOf name false] ++ (← get).lines ++ #["}", ""]
+    modify fun st => { st with lines := #[] }
+    label "entry"
+    for (l, j) in s.params.toList.zipIdx do joinParam l s!"%a{j}"
+    let htop ← fresh "htop"
+    emit s!"{htop} = load ptr, ptr @glo3_handlers, align 8"
     let henv ← fresh "henv"
     emit s!"{henv} = load ptr, ptr {← at_ htop 16}, align 8"
     modify fun st => { st with statics := [some ([], some (htop, henv, hs))] }
@@ -4039,7 +4345,7 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
     match scalarTy l.lay with
     | some ty => emit s!"store {ty} %a{j}, ptr {slot}, align {alignOf ty}"
     | none => copyBytes slot s!"%a{j}" l.size l.align
-  let (fields, _, _) := tupleOf s.caps
+  let (fields, _, _) := capsOf s.caps
   for ((off, l), j) in fields.zipIdx do
     copyBytes shared[np + j]! (← at_ "%env" off) l.size l.align
   -- (Where a last call of itself goes back to.)
@@ -4080,9 +4386,11 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
       let at_ := np + nc + b
       let (q, _) ← follow P (← Fr.slot v) (← Fr.lay v).lay path
       copyBytes (← Fr.slot at_) q (← Fr.lay at_).size
+    let had := (← get).reuse.size
     freeTaken P Fr c
     for j in List.range Fr.base do Debug.declare P Fr j (if j < np then some (j + 1) else none)
     tm P Fr (np + nc + binds.length) s.ret "%out" c.body
+    clauseDone had
   label s!"clause{F.clauses.length}"
   wrong
   -- Unwinding: this activation is left, saying so.
@@ -4091,12 +4399,36 @@ def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f
   | some ty => emit s!"ret {retTy s.ret} \{ i1 true, {ty} poison }"
   | none => emit "ret i1 true"
   let st ← get
-  modify fun st => { st with loc := "", reuse := #[], reusing := false }
+  modify fun st => { st with loc := "", reuse := #[], reuseGone := {}, reusing := false, dps := false, noDps := false }
+  -- (Given through a destination, where no call is in its last place, which
+  -- would no longer be; else written again without.)
+  if st.dps && st.lines.any (fun l => (l.splitOn " = tail call ").length > 1) then
+    set saved
+    return ← function P fi F s name spec true
   -- (The captures' slots, made at the entry with the rest; what is left of
   -- the blocks taken apart freed on the way out.)
   let lines := freeReused (st.reuse.map (·.2.2.1)) st.lines
+  let lines := if st.dps then destRets (retTy s.ret) lines else lines
   let body := lines.take 1 ++ st.entry ++ lines.drop 1
-  pure (#[head] ++ body ++ #["}"])
+  -- (A loop, whose every last call of itself is a jump back to its start
+  -- (`selfCall`), so that no line names it: hinted for LLVM to write in
+  -- place wherever it is called, as a block called once is (`inlinehint`).
+  -- Its variables are cells of the function it is in, given to it by
+  -- address; in place, LLVM keeps them in registers. Called, they are read
+  -- and written in memory each round. (Not `alwaysinline`: forced, LLVM
+  -- wrote sort's partition loops in place otherwise, 0.13% more.)
+  let head := if st.looped && !P.cold.contains fi && !P.once.contains fi && !lines.any (fun l => names name l || names main l) then
+      -- (After its parameters, the first `)`: none is in a type of one.)
+      match head.splitOn ")" with
+      | ps :: rest => ps ++ ") inlinehint" ++ ")".intercalate rest
+      | [] => head
+    else head
+  pure (wrapper ++ #[head] ++ body ++ #["}"])
+where
+  /-- Whether an LLVM line names the global `g` (not one whose name it
+  begins). -/
+  names (g : String) (line : String) : Bool :=
+    (line.splitOn g).drop 1 |>.any fun rest => !(rest.front.isAlphanum || rest.front == '_' || rest.front == '.')
 
 /-- LLVM's string of bytes. -/
 def bytesLit (bs : List Nat) : String :=
@@ -4460,7 +4792,7 @@ def module (p : Core.Program) (ctorNames : Array String) (target : Option Target
         label s!"drop{i}"
         if let some d := P.drops.lookup fn then
           let caps := ((P.sigs[fn]?).join.map (·.caps)).getD #[]
-          let (cf, _, _) := tupleOf caps
+          let (cf, _, _) := capsOf caps
           let u : Laid := ⟨.fields 0 [], 0, 1⟩
           let unit ← entrySlot u
           let raw ← callCode P (some d) s!"@f{d}" "null" caps.toList (fun ps => (ps.zip cf).mapM fun (pl, (off, _)) => do
@@ -4475,17 +4807,17 @@ def module (p : Core.Program) (ctorNames : Array String) (target : Option Target
           emit "call i1 @glo3_env_release(ptr %env)"
           emit s!"ret i1 {st}"
         label s!"next{i}"
-      -- (Captures in a block of the heap freed; else, of a resumption, its
-      -- fiber's cleanups run.)
-      let freed ← fresh
-      emit s!"{freed} = call i1 @glo3_env_release(ptr %env)"
-      emit s!"br i1 {freed}, label %released, label %fiber"
+      -- (Captures in a block of the heap freed; of a resumption, its
+      -- fiber's cleanups run: as the word before them says, `releaseEnv`.)
+      emit "%a = ptrtoint ptr %env to i64"
+      emit "%b = and i64 %a, 8"
+      emit "%inframe = icmp eq i64 %b, 0"
+      emit "br i1 %inframe, label %released, label %given"
+      label "given"
+      emit "%u = call i1 @glo3_give_up(ptr %env)"
+      emit "ret i1 %u"
       label "released"
       emit "ret i1 false"
-      label "fiber"
-      let u ← fresh
-      emit s!"{u} = call i1 @glo3_cancel_callable(ptr %env)"
-      emit s!"ret i1 {u}"
       let st ← get
       out := out ++ #["define internal fastcc i1 @glo3_drop_callable(ptr %code, ptr %env) {"] ++ st.lines.take 1 ++ st.entry ++ st.lines.drop 1 ++ #["}", ""]
     -- (How C calls a callable of so many whole numbers that gives one,
@@ -4606,7 +4938,9 @@ def module (p : Core.Program) (ctorNames : Array String) (target : Option Target
     "declare i1 @glo3_cancel_callable(ptr)",
     "declare ptr @glo3_env_alloc(i64, i64)",
     "declare i1 @glo3_env_release(ptr)",
-    "@glo3_env_count = external global i64",
+    "declare i1 @glo3_give_up(ptr)",
+    "declare noalias ptr @glo3_realloc_unset(ptr, i64, i64)",
+    "declare i32 @memcmp(ptr nocapture, ptr nocapture, i64) nounwind willreturn memory(argmem: read)",
     "declare void @glo3_unwind_cancel()",
     -- (Handlers run in place, `handled`: the running stack's innermost, in
     -- a slot of the module's the runtime is given; one of an operation
@@ -4670,8 +5004,10 @@ def module (p : Core.Program) (ctorNames : Array String) (target : Option Target
     "  call void @glo3_handlers_from(ptr @glo3_handlers_at)",
     s!"  %r = call i32 @glo3_start(ptr @names, i64 {names.length}, ptr @boxes, i64 {boxes.length}, ptr @glo3_entry, i32 %argc, ptr %argv)",
     "  ret i32 %r", "}"]
-  -- (A C function the runtime declares too is not declared again.)
-  let cdecls := st.cdecls.filter fun d => !decls.any fun d' => (d'.splitOn "(").head? == (d.splitOn "(").head?
+  -- (A C function the runtime or the module declares too, by its name, is
+  -- not declared again: `memcmp`, which `mem_differ` calls.)
+  let named := fun (d : String) => ((d.splitOn "(").head?.getD d).splitOn "@" |>.getLast?
+  let cdecls := st.cdecls.filter fun d => !decls.any fun d' => named d' == named d
   let header := match target with
     | some t => #[s!"target datalayout = \"{t.dataLayout}\"", s!"target triple = \"{t.llvmTriple}\"", ""]
     | none => #[]

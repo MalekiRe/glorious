@@ -727,6 +727,26 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
       catch e => throwThe Syntax.Said ({ msg := s!"`{name}` is used recursively at a different type: {e}", inFn := some name.name } : Syntax.Said)
   (fun s => Glorious.Trace.said "loans" fun _ => (timedM "group: loans" (checkLoans loansAt cellsAt) : M Unit).run s : M Unit)
   (fun s => Glorious.Trace.said "bounds" fun _ => (timedM "group: bounds" (settleBounds decls defs) : M Unit).run s : M Unit)
+  -- A top-level `let` is computed again at each use, so its value is one
+  -- that can be copied (specification 20): said where it is written,
+  -- whether it is used or not. (Its function, `NAME$let`, gives it.)
+  if !signature then
+    for d in decls do
+      unless Syntax.isLetFn d.name do continue
+      let some t := defs.lookup d.fn | continue
+      let .fn _ ret _ _ _ ← find t | continue
+      let ret ← zonk ret
+      modify fun s => { s with seen := {} }
+      let once ← if ← tyOwnsOnce [] ret then pure true else do
+        modify fun s => { s with seen := {} }
+        pure (← tyMustUse (← mustInfo) [] ret).isSome
+      if once then
+        let place := match d.body.roots[0]? with
+          | some c => some (d.body.firstPlace (d.body.clause c).2.toList)
+          | none => none
+        let x := (Syntax.lastSegment d.name).dropEnd 4
+        throwAt (place.bind fun (l, c) => if l == 0 then none else some ⟨l, c⟩)
+          s!"the top-level `let` `{x}` is computed again at each use, so its value has to be one that can be copied, and a `{showTy ret}` cannot"
   modify fun s => { s with assocUses := #[] }
   -- A callable kept in a declared type's field with no type parameter of its
   -- own is called any number of times, as Rust's `Box<dyn Fn()>`; at most
@@ -756,7 +776,7 @@ def checkGroup (decls : List FnDecl) (signature : Bool := false) : M Unit := do
               | _ => none
           | _, _ => []
         -- (A constant's type is its value's: a call of it, that.)
-        let constant := (s.fnBodies[name]?).any (·.comptime.isSome)
+        let constant := (s.fnBodies[name]?).any (·.comptime.isSome) || Syntax.isLetFn name.name
         let call := if constant then some body else withBodyParts sig body written
         { s with
           bodySchemes := s.bodySchemes.insert name body

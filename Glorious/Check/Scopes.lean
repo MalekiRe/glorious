@@ -22,7 +22,7 @@ def restInside : String :=
   "an array pattern with `..` is a whole clause's pattern, `[first, ..rest] => ..`: it is not read inside another pattern, nor where a function's parameters are"
 
 partial def normPat : Pattern → M NPat
-  | .wild => pure .any
+  | .wild _ => pure .any
   -- (`..` of a tuple before how many parts it stands for is written: as the
   -- parts it stands for, which a clause's tuple is covered by alike.)
   | .marked .rest [.int _] => pure .any
@@ -965,10 +965,12 @@ def runPending : M Unit := do
                 throwThe Syntax.Said (whyAt p.pos s!"`{shown}` here is a name the clause binds, which takes every case: it is not `{ty}`'s constructor `{Syntax.lastSegment c}`, which is not in scope. Write `{ty}::{shown}`, or bring the constructors in with `use`")
     -- A clause that tests for something the clauses before it have already
     -- taken every case of is never reached (6.2). One that takes whatever
-    -- is left is not said to be where the compiler wrote it (`_`, or a name
-    -- of its own); where the program names what it binds, it is.
+    -- is left is not said to be where the compiler wrote it (`_` it writes,
+    -- or a name of its own); where the program names what it binds, or
+    -- writes `_`, it is.
     let written := fun (pat : Pattern) => match pat with
       | .var x => let n := b.shown x; !n.startsWith "%" && !n.startsWith "_"
+      | .wild w => w
       | _ => false
     for i in [1:rows.length] do
       let tests := (rows.getD i []).any fun

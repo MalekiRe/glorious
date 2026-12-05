@@ -1,0 +1,2 @@
+const NO: u8 = 200 + 100;
+fn main() -> i64 { NO as i64 }

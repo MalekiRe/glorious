@@ -141,14 +141,16 @@ pub effect Entropy {
 // the system gave them (`std::fs::File` holds it): opened in a way
 // (`OpenMode`'s number: `std::fs::OpenMode`), up to so many bytes read,
 // bytes written, the place moved to (from the start, 0; from where it is,
-// 1; from the end, 2), what was written made to last, closed.
+// 1; from the end, 2), what was written made to last, closed. Each is
+// answered exactly once (spec 10.1, 10.6): an open file, which has to be
+// closed, waits across them.
 pub effect FileHandle {
-    file_open(path: String, mode: i32) -> Result<i32, IoError>
-    file_read(fd: i32, most: usize) -> Result<Vec<u8>, IoError>
-    file_write(fd: i32, bytes: Vec<u8>) -> Result<usize, IoError>
-    file_seek(fd: i32, offset: i64, whence: i32) -> Result<u64, IoError>
-    file_sync(fd: i32) -> Result<(), IoError>
-    file_close(fd: i32) -> Result<(), IoError>
+    [1, 1] file_open(path: String, mode: i32) -> Result<i32, IoError>
+    [1, 1] file_read(fd: i32, most: usize) -> Result<Vec<u8>, IoError>
+    [1, 1] file_write(fd: i32, bytes: Vec<u8>) -> Result<usize, IoError>
+    [1, 1] file_seek(fd: i32, offset: i64, whence: i32) -> Result<u64, IoError>
+    [1, 1] file_sync(fd: i32) -> Result<(), IoError>
+    [1, 1] file_close(fd: i32) -> Result<(), IoError>
 }
 
 extern "C" {

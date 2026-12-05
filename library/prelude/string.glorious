@@ -155,7 +155,7 @@ impl<'a> StrRef<'a> {
         StrRef::slice(s, 0, n)
     }
     // The parts between each place another is.
-    pub fn split(s: Self, between: &str) -> Vec<&'a str> { str_pieces(s, &str_matches(s, between, str_no_limit(), false), between.len(), false) }
+    pub fn split(s: Self, between: &str) -> Vec<&'a str> { str_parts(s, between, str_no_limit(), false) }
     // The parts between white space, none of them empty.
     pub fn split_whitespace(s: Self) -> Vec<&'a str> {
         let mut out = Vec::new();
@@ -301,31 +301,27 @@ struct Formatter { text: String, depth: i64, width: i64, fresh: Bool }
 impl Formatter {
     pub fn new() -> Self { Self { text: String::new(), depth: 0, width: 4, fresh: true } }
     // Indentation is written before the first thing on a line, not on a
-    // line that stays empty.
-    pub fn write_str(value: &mut Self, text: &str) {
-        if(value.fresh and { not(text.is_empty()) }) {
-            let mut i = 0;
-            while({ i < value.depth * value.width }) { String::push(&mut value.text, ' '); i = i + 1 };
-            value.fresh = false
-        } else { () };
-        String::push_str(&mut value.text, text)
-    }
-    // A `String`, written as `write_str` writes.
-    pub fn write_string(value: &mut Self, text: &String) {
-        if(value.fresh and { not(String::is_empty(text)) }) {
-            let mut i = 0;
-            while({ i < value.depth * value.width }) { String::push(&mut value.text, ' '); i = i + 1 };
-            value.fresh = false
-        } else { () };
-        String::push_string(&mut value.text, text)
-    }
-    // A character, written as `write_str` writes.
-    pub fn write_char(value: &mut Self, character: char) {
+    // line that stays empty: before what is written next, which is not
+    // empty.
+    fn begin(value: &mut Self) {
         if(value.fresh) {
             let mut i = 0;
             while({ i < value.depth * value.width }) { String::push(&mut value.text, ' '); i = i + 1 };
             value.fresh = false
-        } else { () };
+        } else { () }
+    }
+    pub fn write_str(value: &mut Self, text: &str) {
+        if(not(text.is_empty())) { Formatter::begin(value) } else { () };
+        String::push_str(&mut value.text, text)
+    }
+    // A `String`, written as `write_str` writes.
+    pub fn write_string(value: &mut Self, text: &String) {
+        if(not(String::is_empty(text))) { Formatter::begin(value) } else { () };
+        String::push_string(&mut value.text, text)
+    }
+    // A character, written as `write_str` writes.
+    pub fn write_char(value: &mut Self, character: char) {
+        Formatter::begin(value);
         String::push(&mut value.text, character)
     }
     pub fn newline(value: &mut Self) {
@@ -417,9 +413,27 @@ impl<'a, T> Debug for &'a T where T: Debug { fn fmt(r: &&'a T, out: &mut Formatt
 impl<'a, T> Debug for &'a mut T where T: Debug { fn fmt(r: &&'a mut T, out: &mut Formatter) { Debug::fmt(&**r, out) } }
 
 // A whole number of any width, and one of 128 bits read without a sign, as
-// its digits.
-fn write_whole(out: &mut Formatter, n: i128) { let mut s = String::new(); push_whole(&mut s, n); Formatter::write_string(out, &s) }
-fn write_unsigned(out: &mut Formatter, n: u128) { let mut s = String::new(); push_unsigned(&mut s, n); Formatter::write_string(out, &s) }
+// its digits, written after these (never none) as Rust's: not made apart
+// and copied.
+fn write_whole(out: &mut Formatter, n: i128) { Formatter::begin(out); push_whole(&mut out.text, n) }
+fn write_unsigned(out: &mut Formatter, n: u128) { Formatter::begin(out); push_unsigned(&mut out.text, n) }
+// One that 64 bits hold with a sign, in their width: the digits of what is
+// not positive (which holds every such number negated), counted, the room
+// for them made once and each put in its place from the last.
+fn write_small(out: &mut Formatter, n: i64) {
+    Formatter::begin(out);
+    let bytes = &mut out.text.bytes;
+    let m = if(n < 0) { Vec::push(bytes, 45u8); n } else { 0 - n };
+    let mut count: usize = 1;
+    let mut q = m / 10;
+    while({ q != 0 }) { count = count + 1; q = q / 10 };
+    let start = Vec::len(bytes);
+    vec_reserve_total(bytes, start + count);
+    let mut i = start + count;
+    let mut r = m;
+    while({ i > start }) { i = i - 1; unsafe { vec_put_at(bytes, i, u8(48 - r % 10)) }; r = r / 10 };
+    unsafe { vec_set_len(bytes, start + count) }
+}
 impl Display for char { fn fmt(c: &char, out: &mut Formatter) { Formatter::write_char(out, *c) } }
 impl Debug for char {
     fn fmt(c: &char, out: &mut Formatter) {
@@ -471,21 +485,19 @@ impl<'a, T> Debug for SliceRef<'a, T> where T: Debug {
 // The fewest digits that give the number back.
 fn write_f64(out: &mut Formatter, x: f64) {
     let bits = f64_bits(x);
-    let mut s = String::new();
+    Formatter::begin(out);
     match(int_lt(bits, 0)) {
-        0 => push_float(&mut s, 0, bits, bits, 0, 9218868437227405312),
-        _ => let rest = int_sub(bits, -9223372036854775808); push_float(&mut s, 1, rest, rest, 0, 9218868437227405312)
-    };
-    Formatter::write_string(out, &s)
+        0 => push_float(&mut out.text, 0, bits, bits, 0, 9218868437227405312),
+        _ => let rest = int_sub(bits, -9223372036854775808); push_float(&mut out.text, 1, rest, rest, 0, 9218868437227405312)
+    }
 }
 fn write_f32(out: &mut Formatter, x: f32) {
     let bits = f32_bits(x);
-    let mut s = String::new();
+    Formatter::begin(out);
     match(int_lt(bits, 2147483648)) {
-        0 => let rest = int_sub(bits, 2147483648); push_float(&mut s, 1, f64_widen(rest, 0), rest, 1, 2139095040),
-        _ => push_float(&mut s, 0, f64_widen(bits, 0), bits, 1, 2139095040)
-    };
-    Formatter::write_string(out, &s)
+        0 => let rest = int_sub(bits, 2147483648); push_float(&mut out.text, 1, f64_widen(rest, 0), rest, 1, 2139095040),
+        _ => push_float(&mut out.text, 0, f64_widen(bits, 0), bits, 1, 2139095040)
+    }
 }
 impl Display for f64 { fn fmt(x: &f64, out: &mut Formatter) { write_f64(out, *x) } }
 impl Debug for f64 { fn fmt(x: &f64, out: &mut Formatter) { write_f64(out, *x) } }
@@ -633,52 +645,93 @@ fn str_max_suffix(x: &StrRef, rev: Bool, greater: Bool) -> (i64, i64) {
     };
     (ms, p)
 }
-// Where `x` first is in `y` (last, where `rev`): the two-way search, as
-// Rust's, in time that grows as the two lengths added, with no memory of
-// its own. An empty `x` is at the start (the end, where `rev`).
-fn str_two_way(y: &StrRef, x: &StrRef, rev: Bool) -> Option<usize> {
-    let n = y.len() as i64;
+// The two-way search for a part `x` (read from its end where `rev`), as
+// Rust's, worked out once for any number of searches: Crochemore and
+// Perrin's critical place (`crit`: the bytes before it are the left half)
+// and period (`per`); whether the left half is repeated a period on
+// (`same`), and where it is not how far a match moves on (`far`).
+struct TwoWay { crit: usize, per: usize, same: Bool, far: usize }
+fn str_two_way_of(x: &StrRef, rev: Bool) -> TwoWay {
     let m = x.len() as i64;
-    if(m == 0) { Some(if(rev) { n as usize } else { 0 }) } else { if(m > n) { None } else {
-        let (i1, p1) = str_max_suffix(x, rev, false);
-        let (i2, p2) = str_max_suffix(x, rev, true);
-        let ell = if(i1 > i2) { i1 } else { i2 };
-        let per = if(i1 > i2) { p1 } else { p2 };
-        // (Is the part up to the critical place repeated a period on?)
-        let mut same = per + ell + 1 <= m;
-        let mut t: i64 = 0;
-        while({ same and { t <= ell } }) { same = str_byte_dir(x, t, rev) == str_byte_dir(x, t + per, rev); t = t + 1 };
-        let mut found: i64 = -1;
-        let mut j: i64 = 0;
-        if(same) {
-            // (How much of `x` is known to be there already, less one.)
-            let mut memory: i64 = -1;
-            while({ found < 0 and { j <= n - m } }) {
-                let mut i = (if(ell > memory) { ell } else { memory }) + 1;
-                while({ i < m and { str_byte_dir(x, i, rev) == str_byte_dir(y, i + j, rev) } }) { i = i + 1 };
-                if(i >= m) {
-                    i = ell;
-                    while({ i > memory and { str_byte_dir(x, i, rev) == str_byte_dir(y, i + j, rev) } }) { i = i - 1 };
-                    if(i <= memory) { found = j } else { () };
-                    j = j + per;
-                    discard(replace(&mut memory, m - per - 1))
-                } else { j = j + (i - ell); discard(replace(&mut memory, -1)) }
+    let (i1, p1) = str_max_suffix(x, rev, false);
+    let (i2, p2) = str_max_suffix(x, rev, true);
+    let ell = if(i1 > i2) { i1 } else { i2 };
+    let per = if(i1 > i2) { p1 } else { p2 };
+    // (Is the part up to the critical place repeated a period on?)
+    let mut same = per + ell + 1 <= m;
+    let mut t: i64 = 0;
+    while({ same and { t <= ell } }) { same = str_byte_dir(x, t, rev) == str_byte_dir(x, t + per, rev); t = t + 1 };
+    let crit = (ell + 1) as usize;
+    let rest = x.len() - crit;
+    TwoWay { crit: crit, per: per as usize, same: same, far: (if(crit > rest) { crit } else { rest }) + 1 }
+}
+// Where a text's bytes are read from in a search, `t` on from its first
+// (its last, where `rev`): that byte's address, and the step (one, or all
+// ones: back), the place found by wrapping arithmetic, as an address is.
+fn str_way_origin(s: &StrRef, rev: Bool) -> usize { if(rev) { int_wrapping_add(s.at, int_wrapping_add(s.len, str_no_limit())) } else { s.at } }
+fn str_way_step(rev: Bool) -> usize { if(rev) { str_no_limit() } else { 1 } }
+fn str_way_byte(origin: usize, step: usize, t: usize) -> u8 { unsafe { ptr_read<u8>(int_wrapping_add(origin, int_wrapping_mul(step, t)), -8) } }
+// The first place from `from` on, below `to`, whose byte (`str_way_byte`)
+// is `b`; `to` where none is. Where a byte is laid out as one, eight at a
+// time while eight are left (Rust's `memchr`): of the word with `b` taken
+// out of each byte (`x`), `(x - ones) & !x` has a byte's top bit only
+// where a byte is zero, or above one that is.
+fn str_way_find(origin: usize, step: usize, from: usize, to: usize, b: u8) -> usize {
+    let mut t = from;
+    if(size_of<u8>() == 1) {
+        let ones = 72340172838076673u64;
+        let tops = 9259542123273814144u64;
+        let all = 18446744073709551615u64;
+        let pattern = int_wrapping_mul(b as u64, ones);
+        // (The word's first byte: the first read, or the last read back.)
+        let back = if(step == 1) { 0 } else { 7 };
+        let mut going = true;
+        while({ going and { t + 8 <= to } }) {
+            let x = int_xor(unsafe { ptr_read<u64>(int_wrapping_add(origin, int_wrapping_mul(step, t + back)), -64) }, pattern);
+            if(int_and(int_and(int_wrapping_add(x, int_wrapping_mul(ones, all)), int_xor(x, all)), tops) == 0u64) { t = t + 8 } else { going = false }
+        }
+    } else { () };
+    while({ t < to and { str_way_byte(origin, step, t) != b } }) { t = t + 1 };
+    t
+}
+// Where `x`, which `w` is worked out for, first is in `y` (last, where
+// `rev`): the two-way search, in time that grows as the two lengths added,
+// with no memory of its own; past places whose last byte is not `x`'s
+// last (`str_way_find`) at once.
+fn str_two_way_in(w: &TwoWay, y: &StrRef, x: &StrRef, rev: Bool) -> Option<usize> {
+    let n = y.len();
+    let m = x.len();
+    let step = str_way_step(rev);
+    let yo = str_way_origin(y, rev);
+    let xo = str_way_origin(x, rev);
+    let last = str_way_byte(xo, step, m - 1);
+    let crit = w.crit;
+    let mut j = 0;
+    // (How many bytes of the left half are known to be there already.)
+    let mut known = 0;
+    let mut found = false;
+    while({ not(found) and { j + m <= n } }) {
+        let t = str_way_find(yo, step, j + m - 1, n, last);
+        if(t > j + m - 1) { known = 0 } else { () };
+        j = t + 1 - m;
+        if(t < n) {
+            let mut i = if(crit > known) { crit } else { known };
+            while({ i < m and { str_way_byte(xo, step, i) == str_way_byte(yo, step, i + j) } }) { i = i + 1 };
+            if(i < m) { j = j + (i - crit) + 1; known = 0 } else {
+                let mut k = crit;
+                while({ k > known and { str_way_byte(xo, step, k - 1) == str_way_byte(yo, step, k - 1 + j) } }) { k = k - 1 };
+                if(k <= known) { found = true } else { if(w.same) { j = j + w.per; known = m - w.per } else { j = j + w.far } }
             }
-        } else {
-            let far = (if(ell + 1 > m - ell - 1) { ell + 1 } else { m - ell - 1 }) + 1;
-            while({ found < 0 and { j <= n - m } }) {
-                let mut i = ell + 1;
-                while({ i < m and { str_byte_dir(x, i, rev) == str_byte_dir(y, i + j, rev) } }) { i = i + 1 };
-                if(i >= m) {
-                    i = ell;
-                    while({ i >= 0 and { str_byte_dir(x, i, rev) == str_byte_dir(y, i + j, rev) } }) { i = i - 1 };
-                    if(i < 0) { found = j } else { () };
-                    j = j + far
-                } else { j = j + (i - ell) }
-            }
-        };
-        if(found < 0) { None } else { Some(if(rev) { (n - found - m) as usize } else { found as usize }) }
-    } }
+        } else { () }
+    };
+    if(found) { Some(if(rev) { n - j - m } else { j }) } else { None }
+}
+// Where `x` first is in `y` (last, where `rev`). An empty `x` is at the
+// start (the end, where `rev`).
+fn str_two_way(y: &StrRef, x: &StrRef, rev: Bool) -> Option<usize> {
+    let n = y.len();
+    let m = x.len();
+    if(m == 0) { Some(if(rev) { n } else { 0 }) } else { if(m > n) { None } else { str_two_way_in(&str_two_way_of(x, rev), y, x, rev) } }
 }
 fn str_no_limit() -> usize { 18446744073709551615usize }
 // Where another is in a text, none of them overlapping, at most `limit` of
@@ -699,20 +752,46 @@ fn str_matches(s: &str, part: &str, limit: usize, rev: Bool) -> Vec<usize> {
             while({ i < n and { Vec::len(&out) < limit } }) { i = i + str_char_width(s.byte(i)); Vec::push(&mut out, i) }
         }
     } else {
+        let w = str_two_way_of(&part, rev);
         let mut going = true;
         if(rev) {
             let mut end = n;
             while({ going and { Vec::len(&out) < limit } }) {
-                match(str_two_way(&StrRef::slice(s, 0, end), &part, true)) { Some(at) => Vec::push(&mut out, at); end = at, None => going = false }
+                match(str_two_way_in(&w, &StrRef::slice(s, 0, end), &part, true)) { Some(at) => Vec::push(&mut out, at); end = at, None => going = false }
             }
         } else {
             let mut start = 0;
             while({ going and { Vec::len(&out) < limit } }) {
-                match(str_two_way(&StrRef::slice(s, start, n), &part, false)) { Some(at) => Vec::push(&mut out, start + at); start = start + at + m, None => going = false }
+                match(str_two_way_in(&w, &StrRef::slice(s, start, n), &part, false)) { Some(at) => Vec::push(&mut out, start + at); start = start + at + m, None => going = false }
             }
         }
     };
     out
+}
+// The parts of a text between where another is, at most `limit` places of
+// it (`str_matches`), each part made as its place is found: from the front;
+// or from the back, the last part first, where `rev`.
+fn str_parts<'a>(s: &'a str, part: &str, limit: usize, rev: Bool) -> Vec<&'a str> {
+    let m = part.len();
+    if(m == 0) { str_pieces(s, &str_matches(s, part, limit, rev), 0, rev) } else {
+        let w = str_two_way_of(&part, rev);
+        let mut out = Vec::new();
+        let mut start = 0;
+        let mut end = s.len();
+        let mut going = true;
+        let mut k = 0;
+        while({ going and { k < limit } }) {
+            match(str_two_way_in(&w, &StrRef::slice(s, start, end), &part, rev)) {
+                Some(at) =>
+                    if(rev) { Vec::push(&mut out, StrRef::slice(s, at + m, end)); end = at }
+                    else { Vec::push(&mut out, StrRef::slice(s, start, start + at)); start = start + at + m };
+                    k = k + 1,
+                None => going = false
+            }
+        };
+        Vec::push(&mut out, StrRef::slice(s, start, end));
+        out
+    }
 }
 // The parts of a text between where another (`m` bytes long) is
 // (`str_matches`): from the front; or from the back, where `rev`.
@@ -769,13 +848,13 @@ impl<'a> StrRef<'a> {
     // At most `count` parts between where another is, the last what is
     // left; from the back, the last part first.
     pub fn splitn(s: Self, count: usize, between: &str) -> Vec<&'a str> {
-        if(count == 0) { Vec::new() } else { str_pieces(s, &str_matches(s, between, count - 1, false), between.len(), false) }
+        if(count == 0) { Vec::new() } else { str_parts(s, between, count - 1, false) }
     }
     pub fn rsplitn(s: Self, count: usize, between: &str) -> Vec<&'a str> {
-        if(count == 0) { Vec::new() } else { str_pieces(s, &str_matches(s, between, count - 1, true), between.len(), true) }
+        if(count == 0) { Vec::new() } else { str_parts(s, between, count - 1, true) }
     }
     // The parts between each place another is, the last first.
-    pub fn rsplit(s: Self, between: &str) -> Vec<&'a str> { str_pieces(s, &str_matches(s, between, str_no_limit(), true), between.len(), true) }
+    pub fn rsplit(s: Self, between: &str) -> Vec<&'a str> { str_parts(s, between, str_no_limit(), true) }
     // The parts each ended by another: no empty last part after the last.
     pub fn split_terminator(s: Self, between: &str) -> Vec<&'a str> {
         let mut out = StrRef::split(s, between);

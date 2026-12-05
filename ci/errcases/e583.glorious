@@ -1,0 +1,6 @@
+fn make<T>(n: usize) -> T { n as T }
+fn twice<U>(n: usize) -> U { make<U>(n) }
+fn main() {
+    let f: fn() -> i64 = twice(4096usize);
+    say(f())
+}

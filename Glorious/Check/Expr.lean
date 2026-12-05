@@ -3575,7 +3575,7 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
   -- `RestOf` for it, which is `&Box`: matched, the pattern reaches through
   -- the reference, as Rust's do.)
   match p with
-  | .wild | .var _ => pure ()
+  | .wild _ | .var _ => pure ()
   | _ =>
     if let .var _ ← find t then
       unless (← get).assocUses.isEmpty do settleAssocsAll
@@ -3583,14 +3583,14 @@ partial def inferPat (p : Pattern) (t : Ty) : M Scope := do
   -- of a value is met by a reference to one: the clauses reach through it.)
   if (← get).shapes then
     let through := match p with
-      | .wild => false
+      | .wild _ => false
       | .var _ => false
       | _ => true
     if through then
       if let .ref _ inner _ ← find t then return ← inferPat p inner
   match p with
   | .marked m _ => throw s!"`{m.shown}` in a pattern where it cannot be; this is a compiler defect"
-  | .wild => do
+  | .wild _ => do
     mustDrop t "`_` lets go of a value"
     -- If it is one to destroy, that happens when its clause is done.
     if let some place := (← get).wildAt then

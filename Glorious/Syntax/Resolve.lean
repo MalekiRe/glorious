@@ -194,12 +194,16 @@ partial def matchOwnAt (params : List String) (σ : Std.HashMap String TypeExpr)
 `selves`, which says the type each is a function of at its type
 parameters, `Body.ownSelf`), the call with its types written for those
 parameters, the type's matched against the type written, and the types
-written after `f`, `Type<A>::f<B>(..)`, for its own ones, in order. -/
-def ownAtCalls (selves : Std.HashMap String (List TypeParam × TypeExpr)) (b : Body) : Except String Body := do
+written after `f`, `Type<A>::f<B>(..)`, for its own ones, in order; of a
+constructor of the type, or a name that stands for one (`ctors`, each with
+its type's name), `Option<i64>::Some(3)`, the value it makes said to be of
+the type written, as `let x: Type<A> = ..` says it. -/
+def ownAtCalls (selves : Std.HashMap String (List TypeParam × TypeExpr)) (ctors : Std.HashMap String String)
+    (expand : TypeExpr → Except String TypeExpr) (b : Body) : Except String Body := do
   if !b.anyAscription then return b
   let mut b := b
   for i in [0:b.exprs.size] do
-    let .call _ f #[value, tyAt] := b.expr i | continue
+    let .call cid f #[value, tyAt] := b.expr i | continue
     unless b.mark? f == some .inst do continue
     let .tuple (.name m [written] :: own) := b.typeAt tyAt | continue
     unless m == ownAtMark do continue
@@ -233,6 +237,23 @@ def ownAtCalls (selves : Std.HashMap String (List TypeParam × TypeExpr)) (b : B
         throw s!"`{written.spell}::{member}` is given {own.length} type{if own.length == 1 then "" else "s"} of its own, and has {own.length - rest.length}"
       b := { b with exprs := b.exprs.set! tyAt (.type (.tuple tys.toList)) }
     | none =>
+    -- (Its head as the type is named, through the aliases written: `Option`
+    -- is `Result`.)
+    let whole ← expand written
+    let head := match whole with
+      | .name h _ => some h
+      | _ => none
+    match names.findSome? (ctors[·]?), head with
+    | some owner, some h =>
+      unless owner == h do
+        throw s!"`{written.spell}::{member}`: `{member}` is a constructor of `{owner}`, which `{written.spell}` is not"
+      unless own.isEmpty do
+        throw s!"`{written.spell}::{member}`: a constructor takes no types of its own; they are its type's, written before `::`"
+      -- (Marks of its own: what the parser made may be shared.)
+      let (ascribe, b1) := b.add (.mark .ascribe)
+      let (ty, b2) := b1.add (.type whole)
+      b := { b2 with exprs := b2.exprs.set! i (.call cid ascribe #[value, ty]) }
+    | _, _ =>
       throw s!"`{written.spell}::{member}`: the types written before `::` are a type's, for a function of its own (`impl {written.spell} \{ fn {member} .. }`)"
   pure b
 
@@ -266,6 +287,29 @@ partial def expandAliases (items : List Item) (memo : FrontJobs := {}) : Except 
       | some t => do pure (m.insert name (ps, ← ty t))
       | none => pure m
     | _ => pure m
+  -- (Each constructor, with its type's name; and each name given a
+  -- constructor or a value one makes, `let Some = Ok`, `let None =
+  -- Err(())`, with that type: `ownAtCalls`.)
+  let unpub : Item → Item := fun
+    | .pub _ i => i
+    | i => i
+  let declaredCtors : Std.HashMap String String := items.foldl (init := {}) fun m item => match unpub item with
+    | .enum name _ cs => cs.foldl (fun m (c, _) => m.insert c name) m
+    | .struct name _ _ => m.insert name name
+    | _ => m
+  let ctors : Std.HashMap String String := items.foldl (init := declaredCtors) fun m item => match unpub item with
+    | .alias name b value =>
+      let rec head (fuel : Nat) (e : ExprId) : Option String := match fuel with
+        | 0 => none
+        | fuel + 1 => match b.expr e with
+          | .name _ (.text c) => declaredCtors[c]?
+          | .call _ g args =>
+            if b.isMark g .ascribe || b.isMark g .global then (args[0]?).bind (head fuel) else head fuel g
+          | _ => none
+      match head 8 value with
+      | some owner => m.insert name owner
+      | none => m
+    | _ => m
   -- An argument of an implementation's type that is not one of its type
   -- parameters is a type: `impl T for Option<i64>`. It is fixed, as an
   -- argument another name of the type fixes is.
@@ -294,7 +338,7 @@ partial def expandAliases (items : List Item) (memo : FrontJobs := {}) : Except 
         pure { op with payload := ← op.payload.mapM ty, result := ← op.result.mapM ty }
       pure ((.effect name ps ops))
     | .fn name ps annots ret b => do
-      pure (.fn name ps (← annots.mapM fun a => a.mapM ty) (← ret.mapM ty) (← ownAtCalls selves (← mapTypes ty b)))
+      pure (.fn name ps (← annots.mapM fun a => a.mapM ty) (← ret.mapM ty) (← ownAtCalls selves ctors ty (← mapTypes ty b)))
     | (.trait name methods) => do
       pure ((.trait name (← methods.mapM fun md => do
         pure { md with params := ← md.params.mapM ty, ret := ← md.ret.mapM ty })))
@@ -343,14 +387,14 @@ partial def expandAliases (items : List Item) (memo : FrontJobs := {}) : Except 
     -- Option<Int> = Ok;`.
     | .alias name b value => do
       let (b, value) ← mapTypesOf ty b value
-      pure (.alias name (← ownAtCalls selves b) value)
+      pure (.alias name (← ownAtCalls selves ctors ty b) value)
     | i => pure i
   let rest := items.filter fun
     | (.typeAlias _ _ _) | (.typeDefaults ..) => false
     | _ => true
   -- (Each item made from it, the aliases and the types declared.)
   let ctx := mixHash (hash "aliases") (mixHash (hash (aliases, defaultsList)) (unorderedHash (declared.fold (init := ({} : Std.HashMap String Unit)) fun m n => m.insert n ())))
-  let ctx := mixHash ctx (unorderedHash selves)
+  let ctx := mixHash ctx (mixHash (unorderedHash selves) (unorderedHash ctors))
   let mut out : Array Item := #[]
   let mut memo := memo
   for i in rest do

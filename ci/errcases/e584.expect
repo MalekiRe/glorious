@@ -1,0 +1,1 @@
+error: 2:51: in `Conv<U>::conv@i64`: `as` makes `U`, a type parameter of a trait's implementation: what it is where the implementation is used is not checked, and `as` makes a number, `bool`, `char` or raw pointer, not whatever type it may be (a value made from bits alone would be forged)

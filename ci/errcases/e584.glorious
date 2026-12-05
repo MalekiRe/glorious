@@ -1,0 +1,7 @@
+trait Conv<U> { fn conv(x: &Self) -> U; }
+impl<U> Conv<U> for i64 { fn conv(x: &i64) -> U { *x as U } }
+fn main() {
+    let n = 4096;
+    let f: fn() -> i64 = n.conv();
+    say(f())
+}

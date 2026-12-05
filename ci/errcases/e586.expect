@@ -1,0 +1,1 @@
+error: 4:13: in `main`: `Tr` of `W<i64>` asks it, by the same implementation, of `W<W<i64>>`, which holds it: the implementation's conditions ask it of ever larger types, without end

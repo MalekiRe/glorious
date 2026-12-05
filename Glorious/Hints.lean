@@ -437,7 +437,7 @@ def memTy (env : Env) (Γ : Array (Option Ty)) (op : MemOp) (args : List Atom) :
   | .swap, [_, v] => atomTy v
   | .offset, [p, _] => atomTy p
   | .tag, _ | .readBits, _ => some .int
-  | .alloc, _ | .realloc, _ | .sizeOf, _ | .alignOf, _ | .staticAt, _ => some (.scalar (-64))
+  | .alloc, _ | .realloc, _ | .allocUnset, _ | .reallocUnset, _ | .differ, _ | .sizeOf, _ | .alignOf, _ | .staticAt, _ => some (.scalar (-64))
   | .focus, [r, .int i] => match atomTy r with
     | some (.ref t) => (fieldOf env.decls t i.toNat).map .ref
     | _ => none
@@ -1301,13 +1301,18 @@ def typesOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (node
   let reads : Array (Jobs.Id × UInt64) := #[(⟨Jobs.Stage.hintsWith, 0⟩, declared)]
   let mut jobs : HintsJobs := {}
   -- (And each function C calls, `extern "C" fn`, at what it says it takes
-  -- and gives: `main` need not reach it.)
+  -- and gives, and each of the program's constants: `main` need not reach
+  -- them.)
   let rootUses : List (Nat × FnSig) := roots.filterMap fun n => do
     let g ← env.names.idxOf? s!"`{n}`"
     let (tps, annots, ret) ← env.decls.fns[g]?
     guard tps.isEmpty
     let params ← annots.mapM fun a => a.bind (tyOf env.decls [])
-    let r ← tyOf env.decls [] (ret.getD (.tuple []))
+    -- (A constant's function says nothing of what it gives: its value's
+    -- type, as the checker found it.)
+    let r ← match ret, env.selfTy[g]? with
+      | none, some (.fn [] r) => tyOf env.decls [] r
+      | _, _ => tyOf env.decls [] (ret.getD (.tuple []))
     pure (g, { caps := [], params, ret := r, eff := [] })
   let mut todo : List (Nat × FnSig) := w.uses.toList ++ rootUses
   let mut made : Std.HashMap (Nat × List Ty) Binds := w.made.foldl (fun m (k, b) => m.insert k b) {}

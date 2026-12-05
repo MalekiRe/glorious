@@ -384,7 +384,7 @@ def receiverNode (names : Syntax.Names) (call : Nat) (fn : Option String) (borro
 /-- A pattern with `..` of the tuple pattern `id` written as `count` `_`. -/
 partial def restPat (id count : Nat) : Pattern → Pattern
   | .tuple ps => .tuple (ps.flatMap fun
-      | p@(.marked .rest [.int i]) => if i.toNat == id then List.replicate count Pattern.wild else [p]
+      | p@(.marked .rest [.int i]) => if i.toNat == id then List.replicate count (Pattern.wild false) else [p]
       | p => [restPat id count p])
   | .ctor c q ps => .ctor c q (ps.map (restPat id count))
   | .array ps rest => .array (ps.map (restPat id count)) rest
@@ -783,6 +783,10 @@ def hosts : List (String × Nat × Nat) :=
    ("mem_alloc", 11, 2), ("mem_free", 12, 1), ("mem_copy", 13, 3),
    -- A block as one of another size, what fits of it kept: its address.
    ("mem_realloc", 23, 3),
+   -- The same, of a block whose bytes the program writes before it reads
+   -- them: natively not made zero. Whether so many bytes at two addresses
+   -- differ (0: the same).
+   ("mem_alloc_unset", 25, 2), ("mem_realloc_unset", 26, 3), ("mem_differ", 27, 3),
    -- A raw pointer so many bytes on.
    ("ptr_offset_bytes", 24, 2),
    -- How many bytes a value of what a pointer is to takes, and at what
@@ -814,6 +818,9 @@ def memOfHost : Nat → Option MemOp
   | 11 => some .alloc
   | 12 => some .free
   | 23 => some .realloc
+  | 25 => some .allocUnset
+  | 26 => some .reallocUnset
+  | 27 => some .differ
   | 24 => some .offset
   | 13 => some .copy
   | 15 => some .sizeOf
@@ -870,6 +877,32 @@ structure St where
   function (`if(c) { tail f() } else { .. }`) runs inside as well. Unlike
   `noTail`, not cleared where a callable starts. -/
   heldTail : Option String := none
+  /-- Why a `tail` call cannot leave the activations it would have to,
+  received by a callable written as an argument of a call that is its
+  activation's last (`defer d; if(c) { tail f() } else { .. }`), whose
+  `tail` would leave that activation too: a `defer` there whose cleanup
+  runs after the call returns (`deferHere`). None in any other callable. -/
+  deferTail : Option String := none
+  /-- What a callable given to the last call of this activation receives
+  as its `deferTail`, besides this activation's own: a `defer` of the
+  program's that guards it. (The elaborator's own cleanups of values, and
+  a variable's cell, are passed over: what is released there is seen by
+  nothing.) -/
+  deferHere : Option String := none
+  /-- Whether the call whose arguments are elaborated is its activation's
+  last (not a `tail` call): a callable given to it is left with it. -/
+  argsLast : Bool := false
+  /-- Whether the callable elaborated is given to such a call. -/
+  tailArg : Bool := false
+  /-- Whether a `tail` call ending this activation, the body a `defer`
+  guards, is given back as what it calls and what with (`tailPacked`), for
+  the guard to make once its cleanup ran (§12.2: the callee and arguments,
+  then the cleanup, then the transfer). -/
+  tailPack : Bool := false
+  /-- Of such a `tail` call given back: the function it calls where it is
+  one by name (with its node), else none, the callee the tuple's first
+  part; and how many arguments follow. -/
+  tailPacked : Option (Option (Nat × Flat.ExprId) × Nat) := none
   /-- Where the statement being elaborated starts. -/
   pos : Nat × Nat := (0, 0)
   /-- Where the statement being elaborated starts, as the debugger is told
@@ -979,6 +1012,17 @@ def withHeldTail {α : Type} (why : String) (k : M α) : M α := do
   modify fun s => { s with heldTail := outer }
   pure r
 
+/-- Run `k` with what says which scopes a `tail` call leaves (`deferTail`,
+`deferHere`, `argsLast`, `tailArg`, `tailPack`) set by `set`, then put
+back. -/
+def withTailScopes {α : Type} (set : St → St) (k : M α) : M α := do
+  let s ← get
+  let (d, h, a, t, p) := (s.deferTail, s.deferHere, s.argsLast, s.tailArg, s.tailPack)
+  modify set
+  let r ← k
+  modify fun s => { s with deferTail := d, deferHere := h, argsLast := a, tailArg := t, tailPack := p }
+  pure r
+
 /-- Run `k` with `tail` calls allowed or forbidden, then restore the setting. -/
 def withNoTail {α : Type} (why : Option String) (k : M α) : M α := do
   let outer := (← get).noTail
@@ -1055,7 +1099,7 @@ def Key.pat (k : Key) : Pattern := if k.cell then .marked .mutBind [.var k.x] el
 /-! ## Free names -/
 
 partial def patVars : Pattern → List Ident
-  | .wild => []
+  | .wild _ => []
   | .var x => [x]
   | .int _ | .scalar .. => []
   | .ctor _ _ args | .tuple args | .marked _ args | .array args _ => args.flatMap patVars
@@ -1243,7 +1287,7 @@ def isBinder : Ident → M Bool
 /-- Does this pattern match every value? Decided from its shape alone, as the
 checker decides it. -/
 partial def irrefutable : Pattern → M Bool
-  | .wild => pure true
+  | .wild _ => pure true
   | .int _ | .scalar .. | .ctor _ _ _ | .marked _ _ | .array .. => pure false
   | .tuple ps => ps.allM irrefutable
   | .var x => isBinder x

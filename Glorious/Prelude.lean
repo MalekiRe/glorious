@@ -47,8 +47,11 @@ private def wholeNumber (t : String) (width : Int) : String :=
   let op := fun (prim : String) => "{ " ++ s!"{prim}(a, b)" ++ " }"
   let test := fun (e : String) => "{ " ++ e ++ " }"
   let neg := if width > 0 then s!"impl Neg for {t} \{ fn negate(a: {t}) -> {t} {test s!"int_sub(0{t}, a)"} }\n" else ""
-  -- (Written as text through the widest type of its sign.)
-  let shown := if width == -128 then "write_unsigned(out, *x)" else "write_whole(out, *x as i128)"
+  -- (Written as text through the widest type of its sign; one that 64 bits
+  -- hold with a sign, in them.)
+  let shown := if width == -128 then "write_unsigned(out, *x)"
+    else if width == -64 then s!"let v = *x; if(v <= 9223372036854775807{t}) \{ write_small(out, v as i64) } else \{ write_whole(out, v as i128) }"
+    else if width ≤ 64 then "write_small(out, *x as i64)" else "write_whole(out, *x as i128)"
   -- (Its least and greatest values and its bits, as Rust's `i8::MIN`.)
   let bits := width.natAbs
   let (least, most) : Int × Int := if width > 0 then (-(2 ^ (bits - 1) : Int), 2 ^ (bits - 1) - 1) else (0, 2 ^ bits - 1)

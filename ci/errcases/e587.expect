@@ -1,0 +1,1 @@
+error: `E<i64>::C`: `C` is a constructor of `F`, which `E<i64>` is not

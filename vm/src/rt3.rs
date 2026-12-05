@@ -289,15 +289,12 @@ unsafe fn free_block(at: *mut u8) {
     }
 }
 
-/// The blocks that hold the captures of closures that outlive the frame that
-/// made them (`glo3_env_alloc`), by address: a callable given up frees its
-/// captures where they are one of these, and not where they are in a frame.
-static ENVS: Mutex<Option<std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddrHasher>>>> = Mutex::new(None);
-
-/// An address hashed by one multiply: the registry is asked of each
-/// callable given up, and addresses need no defence against collisions.
+/// An address hashed by one multiply (`ALIGNED`): addresses need no defence
+/// against collisions.
+#[cfg(windows)]
 #[derive(Default)]
 struct AddrHasher(u64);
+#[cfg(windows)]
 impl std::hash::Hasher for AddrHasher {
     fn finish(&self) -> u64 { self.0 }
     fn write(&mut self, bytes: &[u8]) {
@@ -305,32 +302,73 @@ impl std::hash::Hasher for AddrHasher {
     }
     fn write_usize(&mut self, n: usize) { self.0 = (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(26) }
 }
-/// How many there are: none, and a callable given up is not looked for.
-#[no_mangle]
-pub static glo3_env_count: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// A block for a closure's captures that outlive its frame, noted so.
+/// Where a closure's captures are (`Native.closure`): at a multiple of 16,
+/// in a slot of a frame (of captures at a multiple of 8 at most); else 8
+/// past a multiple of 16 (and of their alignment), as the word before them
+/// says: 0 in a slot of a frame; 1 a fiber's, the captures of a resumption
+/// (`glo3_fiber_new`); else in a block of the heap, that many bytes before
+/// them.
+const ENV_IN_FRAME: u64 = 0;
+const ENV_OF_FIBER: u64 = 1;
+
+/// The word before captures at `env`, or `ENV_IN_FRAME` where their address
+/// says so (none's too).
+///
+/// # Safety
+/// `env` is a callable's captures, or none.
+unsafe fn env_word(env: *mut u8) -> u64 {
+    if env as usize & 8 == 0 {
+        return ENV_IN_FRAME;
+    }
+    // SAFETY: captures 8 past a multiple of 16 have the word before them.
+    unsafe { env.sub(8).cast::<u64>().read() }
+}
+
+/// A block for a closure's captures that outlive its frame, `size` bytes 8
+/// past a multiple of `align` and of 16 (`Native.capsOf`), the word before
+/// them saying how far before them the block starts. (Placed in the block
+/// by its address: an allocator may give a multiple of 8 only,
+/// AddressSanitizer's does.)
 #[no_mangle]
 pub extern "C" fn glo3_env_alloc(size: i64, align: i64) -> *mut u8 {
-    let p = glo3_alloc(size, align);
-    ENVS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(p as usize);
-    glo3_env_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    p
+    let a = align.max(16) as usize;
+    let p = glo3_alloc((a - 1 + 8 + size.max(1) as usize) as i64, 8);
+    let before = ((p as usize + a - 1) & !(a - 1)) + 8 - p as usize;
+    // SAFETY: `before` (8 to `7 + a`) bytes into a block of `7 + a + size`,
+    // the word before them in it.
+    unsafe {
+        let env = p.add(before);
+        env.sub(8).cast::<u64>().write(before as u64);
+        env
+    }
 }
 
 /// A callable's captures given up: freed where they are a block of
 /// `glo3_env_alloc`'s; whether they were.
 #[no_mangle]
 pub extern "C" fn glo3_env_release(env: *mut u8) -> bool {
-    if env.is_null() || glo3_env_count.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+    // SAFETY: a callable's captures, or none.
+    let before = unsafe { env_word(env) };
+    if before == ENV_IN_FRAME || before == ENV_OF_FIBER {
         return false;
     }
-    let mine = ENVS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(|s| s.remove(&(env as usize)));
-    if mine {
-        glo3_env_count.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-        glo3_free(env);
+    // SAFETY: the block `glo3_env_alloc` made, `before` bytes before them.
+    glo3_free(unsafe { env.sub(before as usize) });
+    true
+}
+
+/// A callable given up (`Native.releaseEnv`): of a resumption, its fiber's
+/// cleanups run (`glo3_cancel_callable`), whether it goes on unwinding;
+/// else its captures freed where they are a block of the heap.
+#[no_mangle]
+pub extern "C" fn glo3_give_up(env: *mut u8) -> bool {
+    // SAFETY: a callable's captures, or none.
+    if unsafe { env_word(env) } == ENV_OF_FIBER {
+        return glo3_cancel_callable(env);
     }
-    mine
+    glo3_env_release(env);
+    false
 }
 
 /// A block of `size` bytes at a multiple of `align`, from C's allocator:
@@ -399,6 +437,15 @@ unsafe fn value_at(at: *const u8, l: &Lay) -> Value {
             // SAFETY: a box is the address of what it holds.
             let p = unsafe { std::ptr::read_unaligned(at as *const *const u8) };
             let inner = &tables().boxes[*i];
+            // (Null: of several constructors, the first without fields,
+            // which a box holds so, `Native.nullCtor`.)
+            if p.is_null() {
+                if let Lay::Tagged(cs) = &inner.lay {
+                    if let Some((tag, _)) = cs.iter().find(|(_, fs)| fs.is_empty()) {
+                        return data(*tag, Vec::new());
+                    }
+                }
+            }
             // SAFETY: the box holds a value of its layout.
             unsafe { value_at(p, &inner.lay) }
         }
@@ -541,6 +588,30 @@ pub extern "C" fn glo3_realloc(at: *mut u8, size: i64, align: i64) -> *mut u8 {
         std::ptr::write_bytes(p.add(kept), 0, room - kept);
     }
     p
+}
+
+/// A block as one of `size` bytes at a multiple of `align`, what fits of it
+/// kept, the rest as C's allocator leaves it (`MemOp::ReallocUnset`: a block
+/// the program writes before it reads, a buffer the library fills).
+#[no_mangle]
+pub extern "C" fn glo3_realloc_unset(at: *mut u8, size: i64, align: i64) -> *mut u8 {
+    let size = size.max(1) as usize;
+    if align as usize <= 16 && !aligned_block(at) {
+        // SAFETY: `at` is a block C's allocator made, given up here.
+        let p = unsafe { realloc(at.cast(), size) }.cast::<u8>();
+        if p.is_null() {
+            std::alloc::handle_alloc_error(std::alloc::Layout::from_size_align(size, 16).expect("a block"))
+        }
+        return p;
+    }
+    // SAFETY: `at` is a live block of this runtime's allocator.
+    let old = unsafe { usable_size(at) };
+    let to = glo3_alloc(size as i64, align);
+    // SAFETY: `at` is a live block of `old` bytes; `to` a new one of `size`;
+    // the two do not overlap.
+    unsafe { std::ptr::copy_nonoverlapping(at, to, old.min(size)) };
+    glo3_free(at);
+    to
 }
 
 /// A block given back (`MemOp::Free`, an operation's arguments once its arm
@@ -1141,6 +1212,16 @@ unsafe fn first_frame(stack: *mut u8, f: *mut Fiber) -> *mut u8 {
     }
 }
 
+/// A fiber 8 past a multiple of 16 with the word a callable's captures have
+/// before them (`ENV_OF_FIBER`): a resumption's captures are its fiber.
+/// (The block at 32, which Rust's allocator asks of C's for itself: a block
+/// at 16 it takes from `malloc` as it is.)
+#[repr(C, align(32))]
+struct FiberBlock {
+    word: u64,
+    fiber: Fiber,
+}
+
 /// A fiber that will run `body` with the handler's block `data`, not
 /// started; its handler serves the `nops` operations `ops`.
 #[no_mangle]
@@ -1150,22 +1231,27 @@ pub extern "C" fn glo3_fiber_new(body: extern "C" fn(*mut Fiber), data: *mut u8,
         MADE.with(|m| m.borrow_mut().push(s as usize));
         s
     });
-    let f = Box::into_raw(Box::new(Fiber {
-        magic: FIBER_MAGIC,
-        sp: std::ptr::null_mut(),
-        back: std::ptr::null_mut(),
-        stack,
-        body,
-        data,
-        state: 0,
-        op: 0,
-        payload: std::ptr::null_mut(),
-        resume: std::ptr::null_mut(),
-        parent: std::ptr::null_mut(),
-        handlers: std::ptr::null_mut(),
-        ops,
-        nops,
+    let b = Box::into_raw(Box::new(FiberBlock {
+        word: ENV_OF_FIBER,
+        fiber: Fiber {
+            magic: FIBER_MAGIC,
+            sp: std::ptr::null_mut(),
+            back: std::ptr::null_mut(),
+            stack,
+            body,
+            data,
+            state: 0,
+            op: 0,
+            payload: std::ptr::null_mut(),
+            resume: std::ptr::null_mut(),
+            parent: std::ptr::null_mut(),
+            handlers: std::ptr::null_mut(),
+            ops,
+            nops,
+        },
     }));
+    // SAFETY: a block just made.
+    let f = unsafe { std::ptr::addr_of_mut!((*b).fiber) };
     // SAFETY: a stack of a fiber's, not in use.
     unsafe { (*f).sp = first_frame(stack, f) };
     f
@@ -1259,11 +1345,12 @@ pub extern "C" fn glo3_fiber_payload(f: *mut Fiber) -> *mut u8 {
 /// A fiber that is done given back: its stack kept for the next.
 #[no_mangle]
 pub extern "C" fn glo3_fiber_free(f: *mut Fiber) {
-    // SAFETY: `f` is a fiber that is done, freed once.
+    // SAFETY: `f` is a fiber that is done, freed once, in the block
+    // `glo3_fiber_new` made.
     unsafe {
-        let f = Box::from_raw(f);
-        glo3_free(f.data);
-        STACKS.with(|s| s.borrow_mut().push(f.stack));
+        let b = Box::from_raw(f.cast::<u8>().sub(std::mem::offset_of!(FiberBlock, fiber)).cast::<FiberBlock>());
+        glo3_free(b.fiber.data);
+        STACKS.with(|s| s.borrow_mut().push(b.fiber.stack));
     }
 }
 
@@ -1271,18 +1358,17 @@ pub extern "C" fn glo3_fiber_free(f: *mut Fiber) {
 /// cleanup in it run, then freed. A cleanup may leave for a label in the
 /// fiber, which then goes on to its end: what it gives is let go of. One
 /// that leaves it for a scope or handler outside goes on unwinding there:
-/// whether it does. Of a callable that is not a resumption (its captures'
-/// first word is not a fiber's), nothing.
+/// whether it does. Of a callable that is not a resumption (the word before
+/// its captures is not a fiber's), nothing.
 #[no_mangle]
 pub extern "C" fn glo3_cancel_callable(env: *mut u8) -> bool {
-    if env.is_null() {
+    // SAFETY: a callable's captures, or none.
+    if unsafe { env_word(env) } != ENV_OF_FIBER {
         return false;
     }
     let f = env.cast::<Fiber>();
-    // SAFETY: a callable's captures are at least a word, or none.
-    if unsafe { (*f).magic } != FIBER_MAGIC {
-        return false;
-    }
+    // SAFETY: a fiber's captures are the fiber.
+    debug_assert!(unsafe { (*f).magic } == FIBER_MAGIC);
     // (What it performs on the way, where a cleanup left for a label in it
     // and it went on, is performed on outside, and it is resumed with what
     // that gives.)

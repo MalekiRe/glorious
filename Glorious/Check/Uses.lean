@@ -371,7 +371,7 @@ partial def ACtx.ctorOf (ctx : ACtx) (i : Nat) : Option Nat :=
 
 /-- The names a pattern binds, leaving out constructors and constants. -/
 partial def binders (ctx : ACtx) : Pattern → List Ident
-  | .wild | .int _ | .scalar .. => []
+  | .wild _ | .int _ | .scalar .. => []
   | .var (.loc i) => [.loc i]
   | .var n =>
     match ctx.idOf n with
@@ -395,7 +395,7 @@ mutual
 
 /-- Does a value match a pattern, and what does the pattern bind? -/
 partial def fit (ctx : ACtx) : Pattern → AVal → Fit × List (Ident × AVal)
-  | .wild, _ => (.yes, [])
+  | .wild _, _ => (.yes, [])
   | .int _, _ | .scalar .., _ | .marked _ _, _ => (.maybe, [])
   | .var (.loc i), v => (.yes, [(.loc i, v)])
   | .var n, v =>
@@ -436,7 +436,7 @@ def maxUses (alts : Alts) : Nat := (alts.map (·.2)).foldl max 0
 /-- Uses made by matching a value against a pattern: a binding taken apart by a
 pattern that looks inside it is used. A plain name or `_` does not look. -/
 partial def takenApart (ctx : ACtx) : Pattern → AVal → Nat
-  | .wild, _ => 0
+  | .wild _, _ => 0
   | .var x, v =>
     if (binders ctx (.var x)).isEmpty then
       match v with
@@ -455,7 +455,7 @@ in it has of where it was made? -/
 partial def holdsVal (leaf : AVal → Bool) : AVal → Bool
   | .data _ args => args.any (holdsVal leaf)
   | .clo b clauses env =>
-    (b.fvClauses clauses).eraseDups.any fun y =>
+    (b.fvClauses clauses).any fun y =>
       match env.lookup y with
       | some v => holdsVal leaf v
       | none => false
@@ -576,7 +576,7 @@ partial def applyClauses (ctx : ACtx) (depth : Nat) (b : Body) (clauses : Array 
   for clause in clauses do
     let ⟨pats, body⟩ := b.clause clause
     -- A block without parameters that is given one argument drops it.
-    let pats := if pats.isEmpty && args.length == 1 then [Pattern.wild] else pats
+    let pats := if pats.isEmpty && args.length == 1 then [Pattern.wild false] else pats
     -- A clause of one tuple, given that many arguments, takes them as its
     -- parts.
     let pats := match pats with
@@ -589,7 +589,7 @@ partial def applyClauses (ctx : ACtx) (depth : Nat) (b : Body) (clauses : Array 
         for (p, v) in pats.zip args do
           match p, v with
           | .var _, _ => pure ()
-          | .wild, _ => pure ()
+          | .wild _, _ => pure ()
           | _, .probe => failure
           | _, _ => pure ()
       let taken := ((pats.zip args).map fun (p, v) => takenApart ctx p v).foldl (· + ·) 0
@@ -968,7 +968,7 @@ partial def runStmts (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident ×
           if ctx.probing then
             match pat, v with
             | .var _, _ => pure ()
-            | .wild, _ => pure ()
+            | .wild _, _ => pure ()
             | _, .probe => failure
             | _, _ => pure ()
           let (_, binds) := fit ctx pat v
@@ -1400,7 +1400,7 @@ def envKey : Ident := .text "%env"
 /-- A callable of `arity` arguments that uses the environment `%env` when it
 is called. -/
 def usesEnv (arity : Nat) : AVal :=
-  let b := Flat.ofClauses [.mk (List.replicate arity Pattern.wild) [.expr (.proj (.name none envKey) 0)]]
+  let b := Flat.ofClauses [.mk (List.replicate arity (Pattern.wild false)) [.expr (.proj (.name none envKey) 0)]]
   .clo b b.roots [(envKey, AVal.tracked)]
 
 /-- Does a value of this type hold a callable that can jump to a label? -/
@@ -1739,7 +1739,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
   for (env, producers, members, names, b, body) in s.envAfter do
     let known :=
       (producers.map fun (x, arity) =>
-        let left := Flat.ofClauses [.mk (List.replicate arity Pattern.wild) [.expr (.name none (.text "%left"))]]
+        let left := Flat.ofClauses [.mk (List.replicate arity (Pattern.wild false)) [.expr (.name none (.text "%left"))]]
         (x, AVal.clo left left.roots [(.text "%left", AVal.gone (.text "%after"))]))
       ++ members.map fun (x, arity) => (x, usesEnv arity)
     let outer := names.filter fun n => !known.any (·.1 == n)
@@ -1807,7 +1807,7 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
 
 /-- Can this pattern fail to match? Decided from its shape alone. -/
 partial def irrefutable : Pattern → M Bool
-  | .wild => pure true
+  | .wild _ => pure true
   | .int _ | .scalar .. | .ctor _ _ _ | .marked _ _ | .array .. => pure false
   | .tuple ps => ps.allM irrefutable
   | .var (.loc _) => pure true

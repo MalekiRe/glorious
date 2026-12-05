@@ -1214,7 +1214,8 @@ effect Tick { tick() }
 error: 2:37: in `main`: a callable that jumps to `@out` could be called after `@out` has ended: `saved`, which outlives the scope, could hold it
 #### case
 #### A `tail` call leaves nothing behind in the caller, so it cannot be written
-#### where a variable is still to be released or a `defer` is still to run.
+#### where a variable is still to be released; a `defer` before it is ended by
+#### it, its cleanup run once the callee and arguments are computed.
 fn count<T>(n: i64, acc: T) -> T { let mut x = n; x = x - 1; tail count2(x, acc) }
   fn count2<T, U>(n: T, acc: U) -> U { acc }
   fn main() -> i64 { count(3, 0) }
@@ -1222,10 +1223,12 @@ fn count<T>(n: i64, acc: T) -> T { let mut x = n; x = x - 1; tail count2(x, acc)
 error: 1:62: `tail` cannot be used here: `x` is released after the call returns
 #### case
 fn f<T>(n: T) -> T where T: Use<[0, *]> { defer print(n); tail g(n) }
-  fn g<T>(n: T) -> T { n }
+  fn g<T>(n: T) -> T { say(2); n }
   fn main() -> i64 { f(1) }
 #### expect
-error: 1:59: `tail` cannot be used here: a `defer` runs after the call returns
+1
+2
+1
 #### case
 fn count(n: i64) -> i64 { let mut x = n; if(x == 0) { 0 } else { tail count(x - 1) } }
   fn main() -> i64 { count(3) }
@@ -6238,10 +6241,10 @@ fn main() -> i64 { 3 }
 #### expect
 3
 #### case
-fn f(n: i64) -> i64 { defer host_write(n); tail f(n - 1) }
+fn f(n: i64) -> i64 { defer host_write(n); if(n == 0) { 0 } else { tail f(n - 1) } }
 fn main() -> i64 { 0 }
 #### expect
-error: 1:44: `tail` cannot be used here: a `defer` runs after the call returns
+error: 1:68: `tail` cannot be used here: it is in a callable given to a function, and a `defer` around that call runs after the call returns
 #### case
 #### `return(v, @f)` and `break_at(v, @outer)` are functions that go to a label.
 fn parse(n: i64) -> i64 { if(n < 0) { return(0 - 1, @parse) }; n * 2 }
@@ -16973,13 +16976,13 @@ let A: i64 = B + 1;
 let B: i64 = A;
 fn main() { say(A) }
 #### expect
-error: the value of `A` needs itself, so it has none: `A` → `B` → `A`
+error: 1:1: the value of `A` needs itself, so it has none: `A` → `B` → `A`
 #### case
 const A: i64 = B;
 const B: i64 = A;
 fn main() { say(A) }
 #### expect
-error: the value of `A` needs itself, so it has none: `A` → `B` → `A`
+error: 1:1: the value of `A` needs itself, so it has none: `A` → `B` → `A`
 #### case
 #### A struct constant written with its fields is a pattern (4.3).
 struct P { x: i64, y: i64 }
@@ -17122,7 +17125,7 @@ error: 1:39: `T: Use<[0, 0]>` is none of the three classes a type has: any numbe
 let G: String = String::from("a");
 fn main() { say(G.len()) }
 #### expect
-error: 2:13: in `main`: the top-level `let` `G` is computed again at each use, so its value has to be one that can be copied, and a `String` cannot
+error: 1:1: the top-level `let` `G` is computed again at each use, so its value has to be one that can be copied, and a `String` cannot
 #### case
 #### `is` only looks: a variable whose value is not copied is borrowed, its
 #### parts bound by reference, and it is still there after; a copied one is
@@ -18212,6 +18215,43 @@ fn main() -> i64 { let d = 5 as Fd; 0 }
 #### expect
 error: 2:20: in `main`: `as` makes a number, `bool`, `char` or raw pointer, not a `Fd`: a value of it made from bits alone would be forged (that is `transmute`'s, in `unsafe`)
 #### case
+#### `as` of a type parameter is held where the parameter is decided: at
+#### each call that makes it a type, through the calls that pass it on.
+fn make<T>(n: usize) -> T { n as T }
+fn twice<U>(n: usize) -> U { make<U>(n) }
+fn main() -> i64 {
+    let f: fn() -> i64 = twice(4096usize);
+    f()
+}
+#### expect
+error: 4:5: in `main`: `twice` makes its `U` with `as`, and here `U` is `fn() -> i64`: `as` makes a number, `bool`, `char` or raw pointer; a value of it made from bits alone would be forged (that is `transmute`'s, in `unsafe`)
+#### case
+struct Box2<T> { n: usize }
+impl<T> Box2<T> { fn get(b: &Box2<T>) -> T { b.n as T } }
+fn main() -> i64 {
+    let b: Box2<&i64> = Box2 { n: 4096usize };
+    let r = b.get();
+    *r
+}
+#### expect
+error: 5:5: in `main`: `get` makes its `T` with `as`, and here `T` is `&i64`: `as` makes a number, `bool`, `char` or raw pointer; a value of it made from bits alone would be forged (that is `transmute`'s, in `unsafe`)
+#### case
+#### What a trait's implementation's type parameter is, where it is used, is
+#### the solver's: its `as` of one is refused.
+trait Conv<U> { fn conv(x: &Self) -> U; }
+impl<U> Conv<U> for i64 { fn conv(x: &i64) -> U { *x as U } }
+fn main() -> i64 { let n = 4096; let f: fn() -> i64 = n.conv(); f() }
+#### expect
+error: 2:51: in `Conv<U>::conv@i64`: `as` makes `U`, a type parameter of a trait's implementation: what it is where the implementation is used is not checked, and `as` makes a number, `bool`, `char` or raw pointer, not whatever type it may be (a value made from bits alone would be forged)
+#### case
+fn make<T>(n: i64) -> T { n as T }
+fn conv<T>(n: i64) -> T { make(n) }
+fn main() -> i64 { let x: u8 = conv(65); let c: char = make(66); say(x); say(c); 0 }
+#### expect
+65
+B
+0
+#### case
 #### Two callables of a type written `fn(..)` given to a function, called one
 #### after the other: the second is let go if the first does not come back,
 #### as on any path that does not use it; nothing is asked of the caller.
@@ -18282,3 +18322,294 @@ fn a_one(p: &mut P, n: usize) -> usize {
 fn main() -> i64 { let mut p = P { modules: Vec::new(), name: String::from("ab") }; p.modules.push(M { parent: 2 }); a_one(&mut p, 3) as i64 }
 #### expect
 8
+#### case
+#### A constant of borrowed text, alone and in a tuple, and an empty one:
+#### its bytes are the program's static block where it runs (they were an
+#### address of the compile's own machine, and the VM crashed on it).
+const NAME: &str = "hello, constant";
+const PAIR: (&str, i64) = ("x", 3);
+const EMPTY: &str = "";
+fn main() { say(NAME); say(PAIR.0); say(PAIR.1); say(EMPTY.len()); say(NAME.len()) }
+#### expect
+hello, constant
+x
+3
+0
+15
+#### case
+#### A constant whose value is a generic constructor, or a tuple holding
+#### one: its parts' types are found from the constant's type.
+const ARR: [i64; 3] = [1, 2, 3];
+const FIRST: Option<i64> = Some(ARR[2]);
+const V: i64 = 12;
+const T: (i64, Bool) = (V, V > 10);
+const SMALL: Option<u8> = Some(7);
+const NONE: Option<(i64, Bool)> = None;
+fn main() {
+    match(FIRST) { Some(x) => say(x), None => say(0) };
+    say(T.0); say(T.1);
+    match(SMALL) { Some(x) => say(x), None => say(0) };
+    say(NONE.is_none())
+}
+#### expect
+3
+12
+true
+7
+true
+#### case
+#### A whole number written for a constant of a scalar type is of that type
+#### where it is used, and a constant's arithmetic is its type's.
+const NO: usize = 18446744073709551615;
+const BIG: u64 = 9223372036854775807u64 + 1;
+fn f() { say(NO) }
+fn main() { say(NO); f(); say(BIG); match(18446744073709551615usize) { NO => say(1), _ => say(0) } }
+#### expect
+18446744073709551615
+18446744073709551615
+9223372036854775808
+1
+#### case
+#### A constant whose arithmetic overflows its type is refused when it is
+#### worked out (it was worked out as an `i64`'s, and `300` wrapped to 44).
+const NO: u8 = 200 + 100;
+fn main() { say(NO) }
+#### expect
+error: the constant `NO` could not be worked out at compile time: it went wrong
+#### case
+#### A top-level `let` computed with operators: its
+#### own function (`NAME$let`), lowered as any function is.
+let G: i64 = 5;
+let H: i64 = G * 2 + 3;
+let S: String = String::from("x");
+fn main() { say(H + 1) }
+#### expect
+error: 3:1: the top-level `let` `S` is computed again at each use, so its value has to be one that can be copied, and a `String` cannot
+#### case
+let G: i64 = 5;
+let H: i64 = G * 2 + 3;
+fn main() { say(H + 1) }
+#### expect
+14
+#### case
+#### A constant used nowhere is still worked out, and what goes wrong in it
+#### said.
+fn k() -> i64 { assert_message(1 == 2, "bad"); 1 }
+const UNUSED: i64 = k();
+fn main() { say(1) }
+#### expect
+error: the constant `UNUSED` could not be worked out at compile time: it went wrong, having written: bad
+#### case
+#### A program's own functions of a type the prelude declares, as of its
+#### own: by a dot call and by `Type::f`, of a generic type and of a whole
+#### number's, written in the root module and in another.
+impl<T> Vec<T> { fn second(v: &Vec<T>) -> &T { &v[1] } }
+impl i64 { fn double(x: i64) -> i64 { x * 2 } }
+impl<T> Option<T> { fn is_it(o: &Option<T>) -> Bool { o.is_some() } }
+mod m {
+    impl String { pub fn twice(s: &String) -> String { let mut t = s.clone(); t.push_str(s.as_str()); t } }
+}
+fn main() -> i64 {
+    let mut v = Vec::new();
+    v.push(1); v.push(2);
+    say(*v.second());
+    say(*Vec::second(&v));
+    let n: i64 = 5;
+    say(n.double());
+    say(Some(3).is_it());
+    say(String::from("ab").twice());
+    i64::double(7)
+}
+#### expect
+2
+2
+10
+true
+abab
+14
+#### case
+#### One function of a name of a type's own: a program's of a prelude type
+#### cannot be a second.
+impl<T> Vec<T> { fn len(v: &Vec<T>) -> usize { 99usize } }
+fn main() -> i64 { 0 }
+#### expect
+error: `Vec::len`: `Vec` has a function `len` of its own already; one type has one function of a name of its own
+#### case
+#### A `_` the program writes after clauses that take every case is never
+#### reached; the `_` clauses the compiler writes (an `is`, a text pattern,
+#### an array pattern with `..`) are not said to be.
+fn main() -> i64 { match(3) { 3 => 1, x => x, _ => 0 } }
+#### expect
+error: 1:20: in `main`: clause 3 is never reached: the clauses before it take every case
+#### case
+fn g(s: &str) -> i64 { match(s) { "a" => 1, _ => 2 } }
+fn h(v: &[i64]) -> i64 { match(v) { [a, b, ..] => *a + *b, [x] => *x, _ => 0 } }
+fn main() -> i64 { say(g("a")); say(g("b")); say(h(&[1, 2, 3])); say(h(&[])); say(Some(2) is Some(_)); 0 }
+#### expect
+1
+2
+3
+0
+true
+0
+#### case
+#### An implementation whose conditions ask its trait again, by itself, of a
+#### type that holds the one asked: refused where it is asked, not followed
+#### without end.
+trait Tr { fn v() -> i64; }
+struct W<T>(T);
+impl<T> Tr for T where W<T>: Tr { fn v() -> i64 { 1 } }
+fn main() -> i64 { <i64 as Tr>::v() }
+#### expect
+error: 4:20: in `main`: `Tr` of `W<i64>` asks it, by the same implementation, of `W<W<i64>>`, which holds it: the implementation's conditions ask it of ever larger types, without end
+#### case
+#### A constant written as a constructor called with what is written out (a
+#### tuple struct's, an enum's by its path, the prelude's `Some`) is a
+#### pattern.
+struct Meters(i64);
+enum E { A(i64), B }
+const ZERO: Meters = Meters(0);
+const EA: E = E::A(1);
+const Z: Option<i64> = Some(0);
+fn f(m: Meters) -> i64 { match(m) { ZERO => 100, Meters(n) => n } }
+fn main() -> i64 {
+    say(f(Meters(0)));
+    say(f(Meters(7)));
+    say(match(E::A(1)) { EA => 1, _ => 2 });
+    say(match(E::B) { EA => 1, _ => 2 });
+    match(Some(0)) { Z => 1, _ => 2 }
+}
+#### expect
+100
+7
+1
+2
+1
+#### case
+#### A `tail` call after a `defer` ends the `defer`'s scope (12.2): the callee
+#### and arguments are computed, then the cleanups run, the latest first and
+#### a value's among them, then the transfer.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn g(n: i64) -> i64 { say(100); n }
+fn show(n: i64) -> i64 { say(50); n }
+fn f(n: i64) -> i64 { let a = N(1); defer say(2); defer say(3); tail g(show(n)) }
+fn h(a: N, n: i64) -> i64 { defer say(2); tail g(show(n)) }
+fn main() { say(f(7)); say(h(N(9), 4)) }
+#### expect
+50
+3
+2
+1
+100
+7
+50
+2
+9
+100
+4
+#### case
+#### A `defer` in the block that ends with the `tail` call: each level's
+#### cleanup runs as it hands its place on; a callee that is a parameter.
+fn count(n: i64, acc: i64) -> i64 {
+    if(n == 0) { acc } else { defer say(n); tail count(n - 1, acc + n) }
+}
+fn apply(k: fn(i64) -> i64) -> i64 { defer say(0); tail k(3) }
+fn main() { say(count(3, 0)); say(apply({ x => x * 2 })) }
+#### expect
+3
+2
+1
+6
+0
+6
+#### case
+#### A `tail` call in a callable given to a function, the call the last of a
+#### block a `defer` of the program guards, would leave the `defer` behind:
+#### its cleanup runs after the call returns. Refused, however deep.
+fn f(n: i64) -> i64 { defer say(n); match(n) { 0 => 0, k => if(k > 5) { 1 } else { tail f(k - 1) } } }
+fn main() { say(f(3)) }
+#### expect
+error: 1:84: `tail` cannot be used here: it is in a callable given to a function, and a `defer` around that call runs after the call returns
+#### case
+#### Not so a `tail` call in a callable whose call is not the block's last,
+#### which hands on the callable's place alone, nor one in a callable kept
+#### as a value.
+fn g(n: i64) -> i64 { n }
+fn f(n: i64) -> i64 { defer say(1); let x = if(n == 0) { tail g(5) } else { 0 }; x + 1 }
+fn k(n: i64) -> i64 { defer say(2); let h = { => tail g(n) }; h() }
+fn main() { say(f(0)); say(k(3)) }
+#### expect
+1
+6
+2
+3
+#### case
+#### A `File` is used exactly once (10.6): one let go without `close` is
+#### refused; it waits across `FileHandle`'s operations, declared `[1, 1]`.
+use std::host::{run_host};
+use std::fs::{File};
+fn main() -> i64 {
+    run_host({
+        match(File::create("/tmp/glorious-case-file-let-go.txt")) {
+            Ok(f) => let mut f = f; say(f.write_str("x").is_ok()),
+            Err(e) => say(e.code)
+        };
+        0
+    })
+}
+#### expect
+error: 6:22: in `main`: the mutable variable `f` lets go of what it holds when its block ends (a `defer` straight after it can take that out with `replace`), but a `std::fs::File` has to be used
+#### case
+#### Held across an operation that may not come back, a `File` would be lost
+#### on that path.
+use std::host::{run_host, println};
+use std::fs::{File};
+fn main() -> i64 {
+    run_host({
+        match(File::create("/tmp/glorious-case-file-held.txt")) {
+            Ok(f) => let mut f = f; println("between"); say(File::close(f).is_ok()),
+            Err(e) => say(e.code)
+        };
+        0
+    })
+}
+#### expect
+error: 6:22: in `main`: `f` is not used on every path, but a `std::fs::File` has to be used
+#### case
+#### A cycle of constants is said where the first of them on the way round is
+#### written.
+fn main() { say(A) }
+const A: i64 = twice(B);
+fn twice(n: i64) -> i64 { n * 2 }
+pub const B: i64 = A + 1;
+#### expect
+error: 2:1: the value of `A` needs itself, so it has none: `A` → `B` → `A`
+#### case
+#### A constructor named through its type with the type's arguments written,
+#### `E<u8>::A(5)`, `Option<i64>::Some(3)` (a name that stands for one): the
+#### value made of that type, as `let x: E<u8> = A(5)` makes it.
+enum E<T> { A(T), B }
+struct P<T>(T);
+fn main() {
+    let x = E<u8>::A(5);
+    let y = E<u8>::B;
+    match(x) { E::A(n) => say(n), E::B => say(0) };
+    match(y) { E::A(n) => say(n), E::B => say(0) };
+    let o = Option<i64>::Some(3);
+    say(o.unwrap());
+    let p = P<u16>::P(9);
+    say(p.0)
+}
+#### expect
+5
+0
+3
+9
+#### case
+#### The type's arguments are held to: `E<u8>::A(300)` is refused as `A(300)`
+#### of an `E<u8>` is.
+enum E<T> { A(T), B }
+fn main() { let x = E<u8>::A(300); match(x) { E::A(n) => say(n), E::B => say(0) } }
+#### expect
+error containing: 300

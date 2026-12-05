@@ -1,0 +1,1 @@
+error: 4:5: in `main`: `twice` makes its `U` with `as`, and here `U` is `fn() -> i64`: `as` makes a number, `bool`, `char` or raw pointer; a value of it made from bits alone would be forged (that is `transmute`'s, in `unsafe`)

@@ -616,7 +616,17 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     pure none
   if let some way := cycle then
     let shown := (way.filter aliasOf.contains).map fun f => s!"`{Syntax.lastSegment f.name}`"
-    throw s!"the value of {shown.headD ""} needs itself, so it has none: {" → ".intercalate shown}"
+    -- (Said where the first `let` or constant of it is written, by its
+    -- function: a `let`'s is on the way, a constant's beside its name.)
+    let placed := fun (f : FnName) => (bodyOf.get? f).bind fun b => (b.roots[0]?).bind fun c =>
+      match b.firstPlace (b.clause c).2.toList with
+      | (0, _) => none
+      | (l, col) => some (⟨l, col⟩ : Syntax.Here)
+    let place := way.findSome? fun f =>
+      if Syntax.isLetFn f.name then placed f
+      else if aliasOf.contains f then (st0.fn? (Syntax.constFnName f.name)).bind placed
+      else none
+    throwAt place s!"the value of {shown.headD ""} needs itself, so it has none: {" → ".intercalate shown}"
   let nameSet : Std.HashSet FnName := names.foldl (·.insert ·) {}
   -- (And the functions a dot call in it may turn out to be of, the types'
   -- own of the name: one is checked before what may call it.)
@@ -854,7 +864,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     -- (And the values of the constants, whose types are their values',
     -- found with the signatures, below.)
     let sigKey := mixHash 2 (rest.foldl (fun h (g, _) => g.foldl (fun h d =>
-      mixHash h (hash (d.name, d.params, d.annots, d.ret, d.bounds, if d.body.comptime.isSome then hash d.body else 0))) h) (mixHash declKey from_))
+      mixHash h (hash (d.name, d.params, d.annots, d.ret, d.bounds, if d.body.comptime.isSome || Syntax.isLetFn d.name then hash d.body else 0))) h) (mixHash declKey from_))
     let sigJob := mixHash unit 2
     let sigKept := fun (d : JobOut) => { own := sigKey, hash := sigKey, out := d : Jobs.Kept JobOut }
     let mut sigsKept : Option JobOut := none
@@ -865,7 +875,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     -- (A constant's type is its value's, which no signature says: its value
     -- is checked with the signatures, a job of its own that the bodies that
     -- name it read.)
-    let constGroup := fun (g : List FnDecl) => g.all (·.body.comptime.isSome)
+    let constGroup := fun (g : List FnDecl) => g.all fun d => d.body.comptime.isSome || Syntax.isLetFn d.name
     let refusedFrom := (← get).refusals.size
     if sigsKept.isNone then
       -- (Each from its own text, a job: none reads another's.)
@@ -943,7 +953,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
           | none => s) {}
       -- (A constant's type is its value's, which no signature says.)
       let isSettled := fun (g : List FnDecl) => g.all fun d =>
-        d.body.comptime.isSome || match fromSt.fns[d.fn]?, now.bodySchemes[d.fn]? with
+        d.body.comptime.isSome || Syntax.isLetFn d.name || match fromSt.fns[d.fn]?, now.bodySchemes[d.fn]? with
         | some a, some b => schemeWithin (withoutLabelResults d b) (withoutLabelResults d a)
         | _, _ => false
       let firstRefused := rest.toList.find? fun (_, k) => refused.contains k
@@ -1132,6 +1142,29 @@ def floatCasts (b : Flat.Body) (tys : Array (Nat × Ty)) : M (Std.HashMap Nat St
         | some true, some true => out := out.insert (b.idOf i) "float_as_float"
         | _, _ => pure ()
   pure out
+/-- What `as` makes: whole numbers, floats, `bool`, `char` and raw pointers. -/
+def asMakes : List String := ["i8", "i16", "i32", "i64", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128",
+  "f32", "f64", "bool", "char", "Bool", "Ptr", "PtrMut"]
+
+/-- Whether `as` may make a `t` (zonked): one of `asMakes`, or a type not
+known here, a type parameter or one nothing decided, which is held to it
+where it is decided (`forgedInstances`). -/
+def asMay (t : Ty) : Bool :=
+  match t with
+  | .con h _ => asMakes.contains (bareName h.name)
+  | .var _ | .rigid _ => true
+  | _ => false
+
+/-- Where the expression at `i` of `b` is: the innermost statement with a
+place that has it. -/
+def placeOfExpr (b : Flat.Body) (i : Nat) : Option Syntax.Here := Id.run do
+  let node := b.exprs[i]!
+  let mut at_ : Option (Nat × Nat) := none
+  for s in [0:b.stmts.size] do
+    if let .located l c inner := b.stmts[s]! then
+      if b.anyStmt (· == node) inner && at_.all (fun (l0, c0) => l0 < l || (l0 == l && c0 < c)) then at_ := some (l, c)
+  at_.map fun (l, c) => ⟨l, c⟩
+
 /-- Of each `x as T` in a body (an `int_as` call), the first whose `T` is
 not a number, `bool`, `char` or raw pointer (or a type parameter, which the
 library's own numbers are): what `as` would forge, a callable, a reference,
@@ -1141,26 +1174,90 @@ def forgedCast (b : Flat.Body) (tys : Array (Nat × Ty)) : M (Option (String × 
   let isAs := fun (f : Flat.ExprId) => ((b.name? f).map (·.2)).any (·.is Known.intAs)
   if !b.exprs.any (fun n => match n with | .call _ f #[_] => isAs f | _ => false) then return none
   let tyOf : Std.HashMap Nat Ty := tys.foldl (fun m (n, t) => m.insert n t) {}
-  let plain := ["i8", "i16", "i32", "i64", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128",
-    "f32", "f64", "bool", "char", "Bool", "Ptr", "PtrMut"]
   for i in [0:b.exprs.size] do
     if let .call _ f #[_] := b.exprs[i]! then
       if isAs f then
         let some t := tyOf[b.idOf i]? | continue
         let t ← zonk t
-        let ok := match t with
-          | .con h _ => plain.contains (bareName h.name)
-          | .var _ | .rigid _ => true
-          | _ => false
-        unless ok do
-          -- (Where: the innermost statement with a place that has it.)
-          let node := b.exprs[i]!
-          let mut at_ : Option (Nat × Nat) := none
-          for s in [0:b.stmts.size] do
-            if let .located l c inner := b.stmts[s]! then
-              if b.anyStmt (· == node) inner && at_.all (fun (l0, c0) => l0 < l || (l0 == l && c0 < c)) then at_ := some (l, c)
-          return some (showTy t, at_.map fun (l, c) => ⟨l, c⟩)
+        unless asMay t do return some (showTy t, placeOfExpr b i)
   pure none
+
+/-- A type parameter `as` makes is held to `asMakes` where it is decided.
+Of each function, the type parameters an `x as T` in it makes: by its own
+`as` (`forgedCast` lets a type parameter through), or by a call that gives
+one of them to such a parameter of the function it calls. A call that makes
+such a parameter a type `as` would forge is refused there, naming it: what
+`fn make<T>(n: usize) -> T { n as T }` gives at `make<fn() -> i64>` is a
+callable made from bits. A trait's implementation's function is called by
+what the trait's solver decides, not by its name: what its type parameters
+are is not held at a call, so its own `as` of one is refused. -/
+def forgedInstances : M Unit := do
+  let s ← get
+  -- (The functions of implementations of traits.)
+  let mut dispatched : Std.HashSet FnName := {}
+  for im in s.impls do
+    for m in (s.traitFns? im.trait.base).getD [] do
+      if let some f := s.fn? (Syntax.implFnName im.trait.spelled im.head m) then dispatched := dispatched.insert f
+  -- (By function, the parameters its own `as` makes; and each call of a
+  -- named function with what it makes each of the callee's parameters.)
+  let mut makes : Std.HashMap FnName (List String) := {}
+  let mut calls : Array (FnName × Flat.Body × Nat × FnName × List (String × Ty)) := #[]
+  for (i, b) in s.decidedFns.toList do
+    let some f := s.fnI? (.glob i) | continue
+    let isAs := fun (e : Flat.ExprId) => ((b.name? e).map (·.2)).any (·.is Known.intAs)
+    let insts := ((s.bodyInsts[f]?).getD #[]).filter fun (_, ks) => ks.any fun (k, _) => match k with
+      | .param _ => true
+      | _ => false
+    let hasAs := b.exprs.any (fun n => match n with | .call _ e #[_] => isAs e | _ => false)
+    if !hasAs && insts.isEmpty then continue
+    if hasAs then
+      let tyOf : Std.HashMap Nat Ty := ((s.bodyTys[f]?).getD #[]).foldl (fun m (n, t) => m.insert n t) {}
+      for j in [0:b.exprs.size] do
+        if let .call _ e #[_] := b.exprs[j]! then
+          if isAs e then
+            if let some t := tyOf[b.idOf j]? then
+              if let .rigid (.param n _) ← zonk t then
+                if dispatched.contains f then
+                  throwThe Syntax.Said
+                    { msg := s!"`as` makes `{n}`, a type parameter of a trait's implementation: what it is where the implementation is used is not checked, and `as` makes a number, `bool`, `char` or raw pointer, not whatever type it may be (a value made from bits alone would be forged)"
+                      at_ := placeOfExpr b j, inFn := some f.name }
+                unless ((makes[f]?).getD []).contains n do makes := makes.insert f (n :: (makes[f]?).getD [])
+    if insts.isEmpty then continue
+    let mut index : Std.HashMap Nat Nat := {}
+    for j in [0:b.exprs.size] do index := index.insert (b.idOf j) j
+    for (node, ks) in insts do
+      let some j := index[node]? | continue
+      let some (_, x) := b.name? j | continue
+      let some g := s.fnI? x | continue
+      let mut ps : List (String × Ty) := []
+      for (k, t) in ks do
+        if let (.param p, some t) := (k, t) then ps := ps ++ [(p, ← zonk t)]
+      calls := calls.push (f, b, j, g, ps)
+  -- (Through calls, until none adds one.)
+  let mut going := true
+  while going do
+    going := false
+    for (f, _, _, g, ps) in calls do
+      let made := (makes[g]?).getD []
+      for (p, t) in ps do
+        if made.contains p then
+          if let .rigid (.param n _) := t then
+            unless ((makes[f]?).getD []).contains n do
+              makes := makes.insert f (n :: (makes[f]?).getD [])
+              going := true
+  for (f, b, j, g, ps) in calls do
+    let made := (makes[g]?).getD []
+    for (p, t) in ps do
+      if made.contains p then
+        if !asMay t then
+          throwThe Syntax.Said
+            { msg := s!"`{Syntax.lastSegment g.name}` makes its `{p}` with `as`, and here `{p}` is `{showTy t}`: `as` makes a number, `bool`, `char` or raw pointer; a value of it made from bits alone would be forged (that is `transmute`'s, in `unsafe`)"
+              at_ := placeOfExpr b j, inFn := some f.name }
+        if let .rigid (.param n _) := t then
+          if dispatched.contains f then
+            throwThe Syntax.Said
+              { msg := s!"`{Syntax.lastSegment g.name}` makes its `{p}` with `as`, and here `{p}` is `{n}`, a type parameter of a trait's implementation: what it is where the implementation is used is not checked, and `as` makes a number, `bool`, `char` or raw pointer, not whatever type it may be (a value made from bits alone would be forged)"
+                at_ := placeOfExpr b j, inFn := some f.name }
 
 
 /-- What the checker tells the elaborator, once every item is checked. -/
@@ -1290,6 +1387,7 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
         if let some (t, at_) ← forgedCast b ((s.bodyTys[f]?).getD #[]) then
           throwThe Syntax.Said { msg := s!"`as` makes a number, `bool`, `char` or raw pointer, not a `{t}`: a value of it made from bits alone would be forged (that is `transmute`'s, in `unsafe`)", at_, inFn := some f.name }
         if !c.isEmpty then casts := casts.insert i c
+    forgedInstances
     let bodies := s.decidedFns.fold (fun m i b =>
       let f := s.fnI? (.glob i)
       let n := (f.map (·.name)).getD ""

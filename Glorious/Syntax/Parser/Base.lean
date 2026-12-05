@@ -1016,13 +1016,13 @@ def exactBase : Nat := 2000000000000
 /-- A pattern of a clause, as one for an array of exactly `j` elements taken
 as a tuple of them: nothing if the pattern is for no such array. -/
 def asTupleOf (j : Nat) : Pattern → Option Pattern
-  | .wild => some .wild
+  | .wild _ => some (.wild false)
   | .var x => some (.var x)
   | .array args none => if args.length == j then some (.tuple args) else none
   | .array args (some (k, _, _, _)) =>
     let named := args.length - 1
     if named ≤ j then
-      some (.tuple (args.take k ++ List.replicate (j - named) Pattern.wild ++ args.drop (k + 1)))
+      some (.tuple (args.take k ++ List.replicate (j - named) (Pattern.wild false) ++ args.drop (k + 1)))
     else none
   | _ => none
 
@@ -1066,7 +1066,7 @@ partial def restClausesOf (all : List Pattern) (total : Nat) : List ClauseId →
     let some (k, id, line, col) := parts
       | return c :: (← restClausesOf all total following)
     let isExact := exact.isSome && rest.isNone
-    let rest := if isExact then .wild else args[k]?.getD .wild
+    let rest := if isExact then .wild false else args[k]?.getD (.wild false)
     let first := args.take k
     let last := if isExact then [] else args.drop (k + 1)
     let count := first.length + last.length
@@ -1083,7 +1083,7 @@ partial def restClausesOf (all : List Pattern) (total : Nat) : List ClauseId →
     -- matched after, through the reference it is, as Rust's patterns of a
     -- slice bind: where it does not match, the clauses after are tried.)
     let simple := fun (p : Pattern) => match p with
-      | .wild | .var _ => true
+      | .wild _ | .var _ => true
       | _ => false
     let elem := fun (p : Pattern) (j : Nat) => if simple p then p else .var (.text s!"%rest{id}:e{j}")
     let firsts ← first.zipIdx.toArray.mapM fun (p, j) => do
@@ -1104,7 +1104,7 @@ partial def restClausesOf (all : List Pattern) (total : Nat) : List ClauseId →
         | _ => .marked (.byRef false) [p]
       let pats := asking.map fun (pj : Pattern × Nat) => byRef pj.1
       let these ← mkC pats body
-      let others ← mkC (asking.map fun _ => Pattern.wild)
+      let others ← mkC (asking.map fun _ => Pattern.wild false)
         #[← mkS (.expr (← mk (.call 0 (← mkName none afterName) #[← mkName none taken])))]
       let cl ← mk (.closure (2 * exactBase + id) #[these, others])
       let given ← asking.toArray.mapM fun (pj : Pattern × Nat) => mkName none s!"%rest{id}:e{pj.2}"
@@ -1120,7 +1120,7 @@ partial def restClausesOf (all : List Pattern) (total : Nat) : List ClauseId →
       let clauses ← if clauses.isEmpty then
           pure #[← mkC [.int 0] #[← mkS (.expr (← mk (.tuple #[])))]]
         else pure clauses
-      mkS (.let_ .wild (← mk (.closure (id + 4 + count + j) clauses)))
+      mkS (.let_ (.wild false) (← mk (.closure (id + 4 + count + j) clauses)))
     let never := s!"%rest{id}:never"
     let unreached ← mkC [.var (.text never)]
       (covered.push (← mkS (.expr (← callPrelude (id + 3) "rest_unreached" #[← mkName none never]))))
@@ -1230,7 +1230,7 @@ partial def textClausesOf (cover : Option (List Pattern)) :
     let unreached := fun (k : Nat) => do
       let never := s!"%text{tok}:never{k}"
       mkC [.var (.text never)] #[← mkS (.expr (← callOf (id k) (some langQual) "rest_unreached" #[← mkName none never]))]
-    let (bare, texts) := (textsOut (fun _ => .wild) p).run #[]
+    let (bare, texts) := (textsOut (fun _ => .wild false) p).run #[]
     if texts.size > 50 then failAt "a pattern has at most 50 texts"
     let (test, thenBody) ← match textOfPattern p with
       | some codes => pure (← opCall 2 "==" #[← mkName none whole, ← gen (Flat.Gen.textValue codes)], body)
@@ -1244,7 +1244,7 @@ partial def textClausesOf (cover : Option (List Pattern)) :
           | first :: more => more.zipIdx.foldlM (fun acc (t, k) => do
               callOf (id (41 + 4 * k)) (some langQual) "and" #[acc, ← mk (.closure (id (42 + 4 * k)) #[← mkC [] #[← mkS (.expr t)]])]) first
         let yes ← mkC [.marked (.byRef false) [tested]] #[← mkS (.expr guard)]
-        let no ← mkC [.wild] #[← mkS (.expr (← langFn "false"))]
+        let no ← mkC [.wild false] #[← mkS (.expr (← langFn "false"))]
         let test ← matchOf 3 (← borrowed 5) [yes, no]
         let bound ← mkC [bare] body
         pure (test, #[← mkS (.expr (← matchOf 6 (← mkName none whole) [bound, ← unreached 8]))])

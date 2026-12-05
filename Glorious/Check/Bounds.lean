@@ -387,6 +387,30 @@ def blanketMeets (key : Syntax.TraitKey) (k : Nat) (t : Ty) (args : List Ty)
   set saved
   pure fits
 
+/-- Whether `small`, a type all known, is `big` or a part of it (both
+zonked). -/
+partial def tyInside (small big : Ty) : Bool :=
+  small.node != 0 && (big.node == small.node || match big with
+    | .con _ args | .tuple args => args.any (tyInside small ·)
+    | .fn ps r _ _ _ => ps.any (tyInside small ·) || tyInside small r
+    | .ref _ t _ => tyInside small t
+    | _ => false)
+
+/-- Of an implementation `i` found for `t`, the type of one asked before on
+the way to it (`through`: each implementation found there, with the type it
+was found for) by the same implementation that is `t` or inside it: its
+conditions ask the trait again of a type at least as large, by itself, and
+so on without end (`impl<T> Tr for T where W<T>: Tr` of `i64` asks it of
+`W<i64>`, then of `W<W<i64>>`). -/
+def recursesAt (through : List (Nat × Ty)) (i : Nat) (t : Ty) : M (Option Ty) := do
+  if !through.any (·.1 == i) then return none
+  let t ← zonk t
+  for (j, t0) in through do
+    if j == i then
+      let t0 ← zonk t0
+      if tyInside t0 t then return some t0
+  pure none
+
 mutual
 
 /-- How a bound is met, where implementations are chosen by fitting types
@@ -395,18 +419,18 @@ implementation found is looked for the same way, with the trait's arguments
 and the type the implementation says. Not proved, as `Traits.solve` is: what
 it finds is checked with the program's Core. -/
 partial def solveFitting (givens : Traits.Givens Syntax.TraitKey) (fuel : Nat) (key : Syntax.TraitKey) (ty : Ty)
-    (args : List Ty) : M (Option Traits.Dict) := do
-  if fuel == 0 || key == Syntax.destroyKey then return ← solveFittingNow givens fuel key ty args
+    (args : List Ty) (through : List (Nat × Ty) := []) : M (Option Traits.Dict) := do
+  if fuel == 0 || key == Syntax.destroyKey then return ← solveFittingNow givens fuel key ty args through
   -- (Found once in a group where the type is all known.)
-  let some spelled ← fitKey ty args | solveFittingNow givens fuel key ty args
+  let some spelled ← fitKey ty args | solveFittingNow givens fuel key ty args through
   let k := ((← get).owner, key, spelled, givens)
   if let some d := (← get).solvedFit[k]? then return d
-  let d ← solveFittingNow givens fuel key ty args
+  let d ← solveFittingNow givens fuel key ty args through
   modify fun s => { s with solvedFit := s.solvedFit.insert k d }
   pure d
 
 partial def solveFittingNow (givens : Traits.Givens Syntax.TraitKey) (fuel : Nat) (key : Syntax.TraitKey) (ty : Ty)
-    (args : List Ty) : M (Option Traits.Dict) := do
+    (args : List Ty) (through : List (Nat × Ty) := []) : M (Option Traits.Dict) := do
   if fuel == 0 then return none
   let ty ← find ty
   if key == Syntax.destroyKey then
@@ -452,18 +476,22 @@ partial def solveFittingNow (givens : Traits.Givens Syntax.TraitKey) (fuel : Nat
       if let some s := saved then set s
       pure ((← blanketAt key ty args).map fun (i, im, at_) => (i, im, at_, [ty]))
   let some (i, im, at_, hargs) := found | return none
+  -- (Conditions that ask the trait again by this implementation, of a
+  -- type that holds this one, end nowhere: none, said by `leavesFitting`.)
+  if (← recursesAt through i ty).isSome then return none
+  let through := (i, ty) :: through
   unless ← fitConditions im at_ hargs (← get).owner none do return none
   let mut subs : List Traits.Dict := []
   for (tr, j) in im.context do
     let some arg := hargs[j]? | return none
-    let some d ← solveFitting givens (fuel - 1) (← subKey tr arg []) arg []
+    let some d ← solveFitting givens (fuel - 1) (← subKey tr arg []) arg [] through
       | return none
     subs := subs ++ [d]
   for (tr, cargs, subject) in im.extra do
     -- (A condition of a type a trait leaves to implementations,
     -- `<H as Touches>::List: Concat<..>`: of what that is here.)
     let (subject, cargs) ← unprojectedCondition (subst at_ [] [] subject) (cargs.map (subst at_ [] []))
-    let some d ← solveFitting givens (fuel - 1) (← subKey tr subject cargs) subject cargs
+    let some d ← solveFitting givens (fuel - 1) (← subKey tr subject cargs) subject cargs through
       | return none
     subs := subs ++ [d]
   let d : Traits.Dict := .impl i subs
@@ -476,14 +504,15 @@ mutual
 
 /-- `leaves`, where implementations are chosen by fitting types. -/
 partial def leavesFitting (pos : Option Syntax.Here) (key : Syntax.TraitKey) (t : Ty) (args : List Ty) (owner : FnName := FnName.none)
-    (via : List (String × Ty) := []) (asking : List ((Syntax.TraitKey × List UInt64) × Ty) := []) : M (List (Syntax.TraitKey × Nat × Ty × List Ty)) := do
+    (via : List (String × Ty) := []) (asking : List ((Syntax.TraitKey × List UInt64) × Ty) := [])
+    (through : List (Nat × Ty) := []) : M (List (Syntax.TraitKey × Nat × Ty × List Ty)) := do
   if key == Syntax.destroyKey then
     -- (A type of nothing still to be found, and no type parameter: how it
     -- is destroyed asks nothing of anyone. What destroys it is found when
     -- the program is written, by its shape.)
     let z ← zonk t
     if (freeTys z).isEmpty && !z.hasRigid then return []
-    return ← leavesFittingNow pos key t args owner via asking
+    return ← leavesFittingNow pos key t args owner via asking through
   -- (Found once in a group where the type is all known; what is refused is
   -- said each time, with where it was asked. The same objects asked again,
   -- as the rest of a list is by each of its entries' implementations, are
@@ -492,7 +521,7 @@ partial def leavesFitting (pos : Option Syntax.Here) (key : Syntax.TraitKey) (t 
   let args' ← args.mapM find
   let at_ := (owner, key, addrOf t', args'.map addrOf)
   if let some (_, _, ls) := (← get).leavesAt[at_]? then return ls
-  let some spelled ← fitKey t args | leavesFittingNow pos key t args owner via asking
+  let some spelled ← fitKey t args | leavesFittingNow pos key t args owner via asking through
   let k := (owner, key, spelled)
   if let some ls := (← get).leavesFit[k]? then
     modify fun s => { s with leavesAt := s.leavesAt.insert at_ (t', args', ls) }
@@ -503,12 +532,13 @@ partial def leavesFitting (pos : Option Syntax.Here) (key : Syntax.TraitKey) (t 
   if asking.any (·.1 == here) then
     let chain ← ((here, t) :: asking).reverse.mapM fun ((k, _), ty) => do pure s!"{k} of {showTy (← zonk ty)}"
     throwThe Syntax.Said (whyAt pos s!"`{key.shown}` of `{showTy (← zonk t)}` asks itself: its implementation's conditions come back to it ({" -> ".intercalate chain})")
-  let ls ← leavesFittingNow pos key t args owner via ((here, t) :: asking)
+  let ls ← leavesFittingNow pos key t args owner via ((here, t) :: asking) through
   modify fun s => { s with leavesFit := s.leavesFit.insert k ls, leavesAt := s.leavesAt.insert at_ (t', args', ls) }
   pure ls
 
 partial def leavesFittingNow (pos : Option Syntax.Here) (key : Syntax.TraitKey) (t : Ty) (args : List Ty) (owner : FnName := FnName.none)
-    (via : List (String × Ty) := []) (asking : List ((Syntax.TraitKey × List UInt64) × Ty) := []) : M (List (Syntax.TraitKey × Nat × Ty × List Ty)) := do
+    (via : List (String × Ty) := []) (asking : List ((Syntax.TraitKey × List UInt64) × Ty) := [])
+    (through : List (Nat × Ty) := []) : M (List (Syntax.TraitKey × Nat × Ty × List Ty)) := do
   let t ← find t
   -- (How a value is destroyed is found by the type's shape alone, as
   -- `solveFitting` finds it: no condition is left of what it finds.)
@@ -552,17 +582,22 @@ partial def leavesFittingNow (pos : Option Syntax.Here) (key : Syntax.TraitKey) 
       if let some s := saved then set s
       if !blanket then pure none
       else pure ((← blanketAt key t args).map fun (i, im, at_) => (i, im, at_, [t]))
-  let some (_, im, at_, hargs) := found | missing
+  let some (i, im, at_, hargs) := found | missing
+  -- (Its conditions ask the trait again by this implementation, of a type
+  -- that holds this one: they end nowhere.)
+  if let some t0 ← recursesAt through i t then
+    throwThe Syntax.Said (whyAt pos s!"`{(← respelled key).shown}` of `{showTy (← zonk t0)}` asks it, by the same implementation, of `{showTy (← zonk t)}`, which holds it: the implementation's conditions ask it of ever larger types, without end")
+  let through := (i, t) :: through
   unless ← fitConditions im at_ hargs owner pos do return ← missing
   askUses im at_ pos
   let mut out : List (Syntax.TraitKey × Nat × Ty × List Ty) := []
   let this := (key.base, t)
   for (tr, j) in im.context do
     let arg := hargs[j]?.getD .unit
-    out := out ++ (← leavesFitting pos (← subKey tr arg []) arg [] owner (this :: via) asking)
+    out := out ++ (← leavesFitting pos (← subKey tr arg []) arg [] owner (this :: via) asking through)
   for (tr, cargs, subject) in im.extra do
     let (subject, cargs) ← unprojectedCondition (subst at_ [] [] subject) (cargs.map (subst at_ [] []))
-    out := out ++ (← leavesFitting pos (← subKey tr subject cargs) subject cargs owner (this :: via) asking)
+    out := out ++ (← leavesFitting pos (← subKey tr subject cargs) subject cargs owner (this :: via) asking through)
   pure out
 
 end
@@ -828,13 +863,13 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
   let mut table : Array (Nat × Elab.SiteKind × Nat × Nat × Nat) := #[]
   for (owner, id, kind, name, tys) in instSites do
     if owner == d.fn then
-      let mut whose : List Ty := []
+      let mut whose : Array Ty := #[]
       for ty in tys do
         let (ty, seen') ← openParams seen (← zonk ty)
         seen := seen'
-        whose := whose ++ [ty]
-      table := table.push (id, kind, name, vector.size, whose.length)
-      vector := vector ++ whose.toArray
+        whose := whose.push ty
+      table := table.push (id, kind, name, vector.size, whose.size)
+      vector := vector ++ whose
   unless table.isEmpty do
     modify fun s =>
       { s with siteTable := (d.fn, table.toList) :: s.siteTable

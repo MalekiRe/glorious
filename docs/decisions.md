@@ -10612,13 +10612,16 @@ in `std::iterator` `rev`, `peekable` (`peek`, `next_if`), `fuse`,
 sync, close by the system's number) that `run_host` answers, and
 `std::fs::File` over it (`open`, `create`, `create_new`, `open_with`,
 `read_some`, `read_to_end`, `read_to_string`, `write_all`, `write_str`,
-`sync_all`, `close`; `Read`, `Write`, `Seek`). The spec makes a file an
-exact-linear owner; a `File` that says `Use<[1, 1]>` cannot be held across
-any effect (each may not come back, and the file would be unused on that
-path), so it is affine and is closed by `close`: one let go stays open
-until the process ends (a `drop` can perform no effect, and closing a
-number the handler may not have given would be wrong). `std::stream` has
-`Seek`/`SeekFrom` and `read_exact`. `std::process::Command` builds a
+`sync_all`, `close`; `Read`, `Write`, `Seek`). A `File` is an exact-linear
+owner, as the spec makes it (`impl Use<[1, 1]> for File`): it is used
+exactly once, by `close` or by what it is given to, and one let go is
+refused. `FileHandle`'s operations are declared `[1, 1]` (§10.1, §10.6:
+each is answered exactly once), so performing one comes back and a `File`
+waits across it; held across an operation that may not come back (one
+that says nothing is `[0, 1]`, "Resumptions are one-shot"), it would be
+lost on that path, which is refused. (It was affine at first, closed by
+`close` but allowed to be let go, open until the process ended.)
+`std::stream` has `Seek`/`SeekFrom` and `read_exact`. `std::process::Command` builds a
 program to run (by value: `Command::new("ls").arg("-l").output()`) over
 `run_process`. `IoError` has `Debug`.
 
@@ -10947,3 +10950,301 @@ the function of `Vec` was not chosen, and the field was read as a value.
 Whether two such nodes met depended on where things were in the texts. It
 is now emptied for each function's body (`checkGroupFn`), and a constant's
 body read inside a function keeps its own (`withBody`).
+
+## Loop variables in registers: captures that say where they are, scopes and loops written in place
+
+sudoku natively ran 1.36G instructions (Rust 0.86G), json 6.65G (Rust
+2.83G). The causes, from the assembly of their hot loops:
+
+- **A given-up closure's captures went to the runtime.** An `if` with no
+  `else` gives its block back unrun (`Err(body)`), and that value is let go:
+  the callable's captures were handed to `glo3_env_release` (behind
+  `glo3_env_count`). The call took their address, so LLVM kept the captures
+  in memory, and with them every cell whose address they held: the loop's
+  variables were loaded and stored each round, and its `i + 1` kept its
+  overflow check. Now where captures are says itself (`Native.closure`):
+  in a slot of a frame they are at a multiple of 16, a slot as any other
+  (`capsSlot`), which LLVM reads from the slot's alignment without
+  following memory; else they are 8 past a multiple of 16 and the word
+  before them says (0 a slot, 1 a fiber's, a resumption's; else how far
+  before them their block of the heap starts). Captures with a field at 16
+  (an `i128`) are laid out for that everywhere (`capsOf`): 8 past a
+  multiple of 16, their fields placed so, in a slot after a word 0. Giving
+  one up (`releaseEnv`, `glo3_drop_callable`) looks at the address; only
+  what is not a slot reaches the runtime (`glo3_give_up`: the word). The
+  runtime's registry of blocks (a hash set under a lock, and the count) is
+  gone: the word says it. (A slot 8 past a multiple of 16 instead, a
+  pointer into a bigger slot, cost vec_sum 0.26G to 0.33G: LLVM's passes
+  shaped its loop otherwise, the sum moved between two registers each
+  round.)
+- **A loop is a function of its own**, a copy of `loop` whose last call of
+  itself is a jump back to its start; its variables are cells of the
+  function it is in, by address. Where LLVM did not write it in place (a
+  copy called from two places), they stayed in memory. A function whose
+  last calls of itself all became jumps and whose lines name it nowhere
+  else (`looped`) is marked `inlinehint`, as a block called once is: it is
+  not recursive for LLVM. (`alwaysinline` gained more on json, 3.94G
+  against 4.08G, and sudoku, 0.88G against 0.94G, but cost sort 0.13%:
+  LLVM wrote its partition loops in place in another order.)
+- **A guarded block (destroying on the way out) was called**, its cleanup
+  a closure over the cells, called on both ways out: written in place
+  where it can be, as a call's would be (`guarded`). Its thunk, called
+  there alone, LLVM writes in place itself; written in place here too, it
+  gained nothing and cost nbody 0.553G to 0.559G (spills in its loop).
+
+In the library, as Rust's is: `String::push_str` copies the bytes at once
+(`vec_append_raw`), not one `push` each; UTF-8 is checked by a loop, not by
+a recursion whose `tail` call was in an `if`'s block (not the function's
+last: see below); `Json::write` writes into a `String` piece by piece, so
+the whole text is not read again for UTF-8 (Rust does not either), and a
+string's unescaped bytes go at once. A number's digits are written into
+the formatter's text (`Formatter::begin`, then `push_whole`), not into a
+`String` of their own copied after (which with `push_str`'s copy cost calc
+0.25%).
+
+Measured (instructions; Rust with overflow checks): sudoku 1.36G to 0.88G
+(Rust 0.86G); json 6.65G to 3.88G (Rust 2.83G); calc 2.28G to 2.13G;
+ledger 3.05G to 2.48G; binary_trees 14.15G as before (Rust 13.37G); no
+benchmark of the 21 above. Not kept: writing each `let mut`'s scope in
+place (`cellCall`) where it can be: sudoku 0.88G to 0.85G and loop 0.85G
+to 0.65G, but nbody 0.55G to 0.62G, raytrace 1.96G to 2.13G, json 3.94G
+to 4.11G; vec_sum, which it once kept at 0.26G, is there without it.
+
+What is left in json, each a cause not changed here:
+
+- `tail` in an `if`'s block is not the function's last call natively: the
+  `if` wraps the block's value in `Ok`, which `else` takes apart. Core's
+  `Tm.simplify` moves the second into the first's clauses for the machines;
+  the native writer does not. Recursions written so (`json_space`,
+  `json_digits`, `json_member`) are calls per step.
+- Matching on an enum's tag is a chain of compares and `cmov`s giving a
+  clause number, then a jump table (Rust: the jump table alone).
+- `mem_alloc` is zeroed, as the machines' is, up to what C's allocator can
+  hold (`malloc_usable_size`, and `memset` on every growth of a `Vec`).
+- `==` of texts compares a byte at a time (Rust: `bcmp`).
+- A `Vec` whose address goes to a call that is not written in place
+  (`string_encode`) is in memory in the loop around it.
+
+## Constants worked out on the program lowered by its types (Stage1Gaps8)
+
+**A constant is worked out once the program is lowered, not before its types
+are found.** `Comptime` ran each `NAME$const` on Core as elaborated, where a
+whole number's operations are an `i64`'s (`Prim.int` of width 0): `const NO:
+u8 = 200 + 100` gave 44, `9223372036854775807u64 + 1` went wrong, `i32`
+wrapped. It now runs in `Compiled.lower` on the program `Lower.lowered` made
+(`Comptime.evaluateLowered`), each operation at its type's width, and the
+value written back is lowered at the constant's signature, the types of its
+parts read from the constant's type down (`literalHints`): a generic
+constructor (`Some(ARR[2])`) or a tuple of one (`(V, V > 10)`) has its type
+from the type it is in, where the types of the value built from nothing had
+been looked for from its parts and the constructor's fields (`None` and
+`Some(3)` of an `Option<u8>` were not found). A program not checked has no
+types and works its constants out as before (`Comptime.evaluate`). The type
+finding (`Hints`) now types each constant's function as written; a constant
+used nowhere has no signature and is not worked out. `Specialize.foldConstants`
+no longer folds a constant's function (its folding is an `i64`'s).
+
+**An address in a value worked out is written as where it points.** A
+`&str` constant held the address its bytes had on the compile's own machine:
+`say(NAME)` read that on the VM and natively (exit 139). An address in one of
+the program's static blocks is now written as the block's address where the
+program runs (`MemOp.staticAt`, plus how far into it); one into memory made
+while the constant was worked out is refused ("holds memory made while it
+was worked out"). A whole number that happens to equal such an address is
+read as one: the Core machine's addresses are numbers from `memBase` (2^40)
+on, so only a constant holding a number in that range that the same
+computation also made a block at is misread.
+
+**A whole number written for a constant of a scalar type is of that type
+where it is used.** `const NO: usize = 18446744073709551615;` is written out
+where it is used (`Modules.resolveItemF`), and the use was a bare number, an
+`i64`: `say(NO)` printed -1. Elaborated, such a use is now the number made
+that scalar (`Prim.cast`), as `18446744073709551615usize` is.
+
+The exchange format's `NAME.elab` (`tools/oracle/Core.lean`) is the program
+as elaborated, its constants' functions as written: the type finding is given
+that now.
+
+## A top-level `let` computed by a function of its own; every constant worked out (Stage1Gaps8, round 2)
+
+**A top-level `let` whose value is computed is the call of a function of its
+own, `NAME$let`.** Its value was copied into each use and checked there; the
+trait lowering rewrites functions' bodies, not those copies, so
+`let H: i64 = G * 2;` was refused ("unknown name `*`"). The parser now
+writes, beside a `let` whose value is not a name, a number, or a
+constructor called with such (which stays written out, a pattern can be a
+name for it), a function that computes it (`letFnName`), placed where the
+`let` is; its value is marked `%global` (`Mark.global`) and the resolver
+makes each use a call of the function. The checker types the function as it
+types a constant's, its result its value's (`constGroup`, `isSettled`), and
+refuses, where the `let` is written and whether it is used or not, one whose
+value cannot be copied (specification 20; it was said only at a use). A
+`let` that needs itself is said at the first `let` of the way round.
+
+**Every constant the program declares is worked out**, used or not, as rustc
+evaluates every constant item of the crate: the program's constants'
+functions are roots of what is elaborated and typed (`Driver`'s
+`ownConsts`, `Hints.typesOf`'s `roots`, typed at the checker's type for
+them). The library's constants are worked out where they are used.
+
+## Library buffers not made zero, texts compared at once, JSON strings read by runs
+
+json natively still ran 4.08G instructions (Rust 2.83G). Three causes, each
+a library operation Rust does in one step:
+
+- **Every block of memory was made zero** (`mem_alloc`, `mem_realloc`), as
+  the machines' memory is, up to what C's allocator says it holds
+  (`malloc_usable_size`, then `memset`), on every growth of every `Vec`.
+  Two operations for a block the program writes before it reads it,
+  `mem_alloc_unset` and `mem_realloc_unset` (`MemOp.allocUnset`,
+  `reallocUnset`): on the machines as `alloc` and `realloc` (zeroed, so the
+  machines and native code agree on every program that reads only what it
+  wrote); natively C's `malloc` and `realloc` as they are
+  (`glo3_alloc`, `glo3_realloc_unset`). A `Vec`'s growth and the sort's
+  scratch memory use them: past `len`, and in the scratch, nothing is read
+  before it is written.
+- **`==` of texts compared a byte at a time.** `mem_differ` (`MemOp.differ`):
+  whether so many bytes at two places differ, natively C's `memcmp`, which
+  LLVM makes `bcmp`; on the machines, the bytes compared. Used where a `u8`
+  is laid out as a byte, as `String::push_str`'s copy is.
+- **A JSON string was read a byte at a time into a `Vec`** whose address
+  went to `string_encode`, so the `Vec` was in memory each round. Now the
+  bytes up to the next quote, escape or control character are found, then
+  copied at once (`json_append`), as serde_json does.
+
+Measured (instructions, against the same compiler without them): json
+4.08G to 3.26G; wordfreq 2.46G to 2.14G (Rust 2.18G); words 0.736G to
+0.686G; calc 2.13G to 2.07G; ledger 4.12G to 3.90G; none of the 21 more.
+
+## `as` of a type parameter is held where the parameter is decided
+
+**`fn make<T>(n: usize) -> T { n as T }` made a callable or a reference from
+bits** at `make<fn() -> i64>(4096usize)`: `Check.forgedCast` lets a type
+parameter through (the library's generic numbers, `int_parse<T>`), and what
+a call made it was not checked. Now (`Check.forgedInstances`, once every
+body is checked) each function's type parameters an `as` makes are found:
+its own `as` of one, or a call that gives one of them to such a parameter
+of the function it calls (`St.bodyInsts`, the callee's type parameters at
+each call), until no call adds one. A call that makes such a parameter
+anything `as` does not make (a number, `bool`, `char`, a raw pointer, or a
+type parameter or a type nothing decided) is refused at the call, naming
+the function and the parameter: "`twice` makes its `U` with `as`, and here
+`U` is `fn() -> i64`". An inherent implementation's type parameters are
+among its functions' (`b.get()` of a `Box2<&i64>`).
+
+A trait's implementation's function is called by what the solver decides,
+not by its name: what its type parameters are at a call is not in
+`bodyInsts`. Its own `as` of one of them (the implementation's or the
+function's own), or a call that gives one to a parameter an `as` makes, is
+refused where it is written. Nothing in the library does either.
+
+## A program's `impl` of a type it does not declare
+
+**`impl<T> Vec<T> { fn second(..) }` in a program was ignored**: `v.second()`
+said "`Vec<_>` has no field `second`". A type's own function was looked for
+in the module that declares the type (`Type::f`, `resolveValue`) and, for a
+dot call, among the functions of modules that declare a type of the name
+(`St.typesOf`); one written elsewhere was in neither, and the checker was
+not told whose it is (`ModuleInfo.owners`). Now each such function of a
+program's module (not the library's) is of the type its implementation's
+name means in that module, or of a whole number's type by its name
+(`St.ownElsewhere`, `St.elsewhereType`, before any item is resolved): found
+by `Type::f` where it can be named, by dot calls, and the checker has its
+owner. Rust refuses an inherent `impl` of another crate's type; Glorious's
+specification does not, and a program has no other way to add a function to
+`Vec` it can call by a dot. A function of a name the type already has of its
+own (its module's, or another program module's) is refused: "`Vec::len`:
+`Vec` has a function `len` of its own already".
+
+## `_` the program writes is told from the compiler's (`Pattern.wild written`)
+
+**`match(3) { 3 => 1, x => x, _ => 0 }` was accepted** (conformance
+`unreachable-wildcard-after-binder`, 6.2): a clause that takes whatever is
+left was said to be never reached only where it names a binder, because the
+compiler writes `_` clauses of its own (the one an `is` fails to, a text
+pattern's, the lengths an array pattern with `..` does not take, a by-
+reference clause's) that may come after clauses taking every case.
+`Pattern.wild` now says whether the program wrote it (`wild (written :
+Bool)`, required): the parser's `_` is `true`, every `_` the compiler makes
+`false` (a `..`'s filled places too), and one carried from what the program
+wrote into another pattern keeps it (except into the length clauses of an
+array pattern with `..`, `asTupleOf`, where it is the compiler's).
+`Check.runPending` reports a written `_` after clauses that take every case
+as it does a named binder.
+
+## A trait obligation that asks itself of ever larger types is refused
+
+**`impl<T> Tr for T where W<T>: Tr` asked of `i64` ran until stopped**
+(conformance `solver-recursive-obligation`, 13.5): meeting `Tr` of `i64` asks
+it of `W<i64>`, which (by the copy of the implementation for `W`) asks it of
+`W<W<i64>>`, and so on; `solveFitting` went 4000 deep, spelling each type,
+and `leavesFitting`, which says why a bound is not met, had no end at all.
+A count cap is no answer (it says nothing of why, and a deep but finite
+program could reach it). Both now carry the implementations found on the
+way to an obligation, each with the type it was found for
+(`Check.recursesAt`): where the implementation found for a type is one
+found before on the way for a type that is this one or inside it, its
+conditions ask the trait again, by the same implementation, of a type at
+least as large, without end. `solveFitting` gives none there, and
+`leavesFitting` refuses it at the place the bound is asked: "`Tr` of
+`W<i64>` asks it, by the same implementation, of `W<W<i64>>`, which holds
+it". This is a recursion found, not a depth. A program that would meet such
+a chain by another, more specific implementation further out (`impl Tr for
+W<W<W<i64>>>` beside one that asks `Tr` of `W<W<T>>` of `W<T>`) is refused
+too; none is known to need it.
+
+## A constant of a constructor called is a pattern
+
+**`const ZERO: Meters = Meters(0);` could not be a pattern** ("unknown
+constructor `ZERO$const` in a pattern"), nor `Some(0)` or `E::A(1)`: a
+constant whose value is written out stays a name for it and can be a
+pattern (`Modules.resolveItemF`'s `writtenOut`), and a constructor counts as
+written out where the resolver notes it as one (`Body.values`). The
+resolver noted a constructor named alone (`resolveName`) or with fields,
+not one called (`f(..)`, which resolves its callee itself), and a
+constructor named by its type (`E::A`) keeps the type as its qualifier,
+which `writtenOut` did not take. Both are taken now.
+
+## `tail` after `defer`: the scopes a `tail` call leaves; constant cycles placed
+
+**A `tail` call after a `defer` ends the `defer`'s scope** (§12.2). It was
+refused ("a `defer` runs after the call returns"). Now, where a block that a
+`defer` guards ends with a `tail` call of its own, the guarded rest computes
+the callee and arguments and gives them back (`Elab.packTail`); the guard
+then runs its cleanup as the rest ends, and the call is made after it, in
+place of the activation. Several `defer`s each do so in turn, the latest
+first, and the cleanup of a value the block lets go runs after them
+(`untraitStmts`/`untraitClause` keep it a cleanup of its own there). A `tail`
+call directly after a `let mut` is still refused: the cell is released after
+the call returns.
+
+**A `tail` call in a callable given to a function leaves that callable, and,
+where the call is the last its activation does, that activation too.** Such
+a `tail` under a `defer` of the program's own (`defer d; if(c) { tail f() }
+else { .. }`) would leave the `defer` behind, its cleanup run after the call
+returns: refused, "it is in a callable given to a function, and a `defer`
+around that call runs after the call returns", however deep the callables
+(`St.deferTail`, `deferHere`, `argsLast`, `tailArg`). Not refused: a `tail` in
+a callable whose call is not the activation's last (it hands on the
+callable's place alone, as before), one in a callable kept as a value, and
+one under the elaborator's own cleanups of values or a variable's cell,
+which the library relies on (`HashMap::insert_all`, `std::fs::make_all`):
+those are passed over as they were. A `defer` of the program's own is told
+from the elaborator's by being placed (the parser places every statement;
+the elaborator's cleanups are not).
+
+**A cycle of constants is said where the first constant on the way round is
+written.** `const A = B; const B = A` was refused without a position; a
+constant's function (`NAME$const`) is now placed where the constant is
+written (`Parser.constItems`), and the refusal reads it as a `let`'s.
+
+## A constructor through its type's arguments
+
+`E<u8>::A(5)`, `E<u8>::B` and `Option<i64>::Some(3)` were refused: the
+types written before `::` were taken only for a function of the type's own.
+A constructor of the type, or a name that stands for one (`let Some = Ok`,
+`let None = Err(())`), named so is now the value it makes said to be of the
+type written, as `let x: E<u8> = A(5)` says it (`Resolve.ownAtCalls`, the
+type's aliases written out: `Option<i64>` is a `Result`). A constructor of
+another type is refused: "`E<i64>::C`: `C` is a constructor of `F`, which
+`E<i64>` is not"; a constructor takes no types of its own after its name.

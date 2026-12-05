@@ -92,6 +92,11 @@ inductive Mark where
   at compile time, by a function of its own (`constFnName`, `NAME$const`),
   whose result is then what every use of the name reads. -/
   | comptime
+  /-- Said of a top-level `let`'s value, `let NAME: T = value;`: computed
+  again where it is used, by a function of its own (`letFnName`,
+  `NAME$let`), unless it is written out (a number, a constructor, a tuple of
+  such), which is then what every use of the name is. -/
+  | global
   /-- A name written through another, `Owner::NAME`, and not called, kept
   with a number of its own: if it turns out to be a value a trait leaves to
   implementations, it is that trait's function called with nothing. -/
@@ -126,6 +131,7 @@ def Mark.shown : Mark → String
   | .record => "%record"
   | .field name => s!"%field:{name}"
   | .comptime => "%comptime"
+  | .global => "%global"
   | .path => "%path"
   | .byRef uniq => if uniq then "%refmut" else "%ref"
   | .rest => "%rest"
@@ -181,7 +187,10 @@ A pattern written with field names, `Point { x, y: p, .. }`, leaves the parser
 as `Point(%record, %field:x(x), %field:y(p), %rest)`; where the program's names
 are resolved, and the declaration known, it becomes `Point(x, p)`. -/
 inductive Pattern where
-  | wild
+  /-- `_`: matches anything, binds nothing. `written`: the program wrote
+  it; one the compiler writes (the clause that fails an `is`, a text
+  pattern's) is not said to be a clause never reached. -/
+  | wild (written : Bool)
   | var (name : Ident)
   | int (n : Int)
   | ctor (name : Ident) (qual : Option String) (args : List Pattern)
@@ -366,7 +375,7 @@ def builtinNames : Array String :=
     "f64_of", "bool_of", "char_of", "i8_bits", "i16_bits", "i32_bits", "isize_bits", "i128_bits",
     "u8_bits", "u16_bits", "u32_bits", "u64_bits", "usize_bits", "u128_bits", "f32_bits",
     "f64_bits", "bool_bits", "char_bits", "int_as", "int_wrapping_add", "int_wrapping_mul", "mem_realloc", "ptr_offset_bytes",
-    "int_as_float", "float_as_int", "float_as_float"]
+    "int_as_float", "float_as_int", "float_as_float", "mem_alloc_unset", "mem_realloc_unset", "mem_differ"]
 
 /-- A type as an entry of the table (`Names.nodes`): its head's number and
 its parts' numbers, what it performs and holds not part of it (as
@@ -1169,6 +1178,13 @@ def selfTypeOf (head : Traits.Head) (args : List TypeExpr) : TypeExpr :=
 /-- The function that works out the constant `name` at compile time (its
 body says it is one, `Body.comptime`). -/
 def constFnName (name : String) : String := name ++ "$const"
+
+/-- The function that computes the top-level `let` `name` where it is used
+(`Mark.global`). -/
+def letFnName (name : String) : String := name ++ "$let"
+
+/-- Is this the function of a top-level `let` (`letFnName`)? -/
+def isLetFn (name : String) : Bool := name.endsWith "$let"
 
 
 

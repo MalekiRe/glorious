@@ -120,6 +120,9 @@ structure Compiled where
   ctorTypes : Array (String × List String) := #[]
   /-- The unit each function the program writes is in (`fnUnitsOf`). -/
   fnUnits : Std.HashMap String String := {}
+  /-- The functions that work out a constant (`Elab.Output.consts`), worked
+  out when the program is lowered (`Compiled.lower`). -/
+  consts : Std.HashMap Nat (Syntax.ConstOf × Bool) := {}
 
 /-- What of a program's modules a unit's check reads besides its own items:
 the coercions that apply in it, the dot calls among its calls the resolver
@@ -793,11 +796,12 @@ def checkFirstPart (std : Bool) : Except String (Nat × Check.St) := do
 def checkedPrelude : Thunk (Except String (Nat × Check.St)) := Thunk.mk fun _ => checkFirstPart false
 def checkedStd : Thunk (Except String (Nat × Check.St)) := Thunk.mk fun _ => checkFirstPart true
 
-/-- Elaborate, and work out the constants at compile time (`Comptime`). -/
+/-- Elaborate. (The constants are worked out once the program is lowered
+by its types, `Compiled.lower`.) -/
 def elaborate (items : List Syntax.Item) (blocks : Option Elab.Blocks)
     (root : String := "main") (kept : Option Elab.ElabJobs := none) (names : Syntax.Names := {}) :
-    Except String Elab.Output := do
-  Comptime.evaluate (← Elab.elabProgram items blocks root kept names)
+    Except String Elab.Output :=
+  Elab.elabProgram items blocks root kept names
 
 /-- The program lowered by its types: what the machines run; taking what an
 earlier compile kept of each function's lowering (`kept`). A checked program
@@ -806,10 +810,16 @@ def Compiled.lower (kept : Option Lower.TypedJobs) (c : Compiled) : Except Strin
   -- (The static blocks gathered first: the same for the program lowered.)
   let c := { c with core := c.core.internStatics }
   -- (A program not checked has no types, and runs on the Core machine as
-  -- it is: what `diagnose` shows going wrong.)
-  let some C := c.types.get | return { c with checked := c.core }
+  -- it is: what `diagnose` shows going wrong. Its constants worked out so,
+  -- its whole numbers `i64`s.)
+  let some C := c.types.get | do
+    let core ← Comptime.evaluate c.core c.consts (Comptime.shown c.ctorNames)
+    return { c with core, checked := core }
   match Trace.timed "lower by types" fun _ => (Lower.lowered C c.core kept).run' {} with
   | .ok (core, copies, typedMade) =>
+    -- (Each constant worked out on the program lowered, its whole numbers
+    -- of their types, and written back as its value.)
+    let core ← Trace.timed "constants" fun _ => Comptime.evaluateLowered C core c.consts (Comptime.shown c.ctorNames)
     pure { c with core, checked := c.core, lowered := true, made := { c.made with typed := typedMade }
                   -- (A copy is numbered after every function of the program,
                   -- its callables' too, which have no names: its name is
@@ -1110,7 +1120,19 @@ def compileSource (src : String) (check : Bool := true)
   -- `main` does not reach is elaborated too, for what the elaborator alone
   -- refuses, and then left out.
   -- (A coercion is reached with the function it is applied in.)
-  let roots := ["main"] ++ cExports.flatMap fun
+  -- (And each constant the program declares, used or not: it is worked
+  -- out, and what goes wrong in it said, as rustc evaluates every constant
+  -- item of the crate.)
+  let ownConsts : List String := match first with
+    | .ok (count, _) =>
+      let own : Std.HashSet String := (written.drop count).foldl (init := {}) fun s item => match item with
+        | Syntax.Item.fn name _ _ _ _ => s.insert name
+        | _ => s
+      all.filterMap fun
+        | Syntax.Item.fn name ps _ _ b => if own.contains name && ps.isEmpty && b.comptime.isSome then some name else none
+        | _ => none
+    | .error _ => []
+  let roots := ["main"] ++ ownConsts ++ cExports.flatMap fun
     | f :: _ :: sig :: entry :: _ => [f, sig] ++ (if entry.isEmpty then [] else [entry])
     | _ => []
   let (all, lowered) ← Trace.timed "lower what main reaches" fun _ => do
@@ -1163,7 +1185,7 @@ def compileSource (src : String) (check : Bool := true)
   let compiled := fun (out : Elab.Output) (types : Option Lower.Types) (hints : Hints.HintsJobs) =>
     ({ core := out.program, ctorNames := out.ctorNames.map shownName, fnNames := out.fnNames
        cExports, cLinks, cHeader
-       ctorTypes := out.ctorTypes.map (fun (t, fs) => (shownName t, fs)), fnUnits
+       ctorTypes := out.ctorTypes.map (fun (t, fs) => (shownName t, fs)), fnUnits, consts := out.consts
        opNames := out.opNames, types := Thunk.pure types, checkKept := Jobs.Table.ofMade checkMade
        firstMade, libraryKept := Jobs.Table.ofMade libraryMade
        made := { texts := Jobs.Table.ofMade textsMade, parsed := Jobs.Table.ofMade parsedMade, items := itemsMade
@@ -1195,7 +1217,7 @@ def compileSource (src : String) (check : Bool := true)
       | _, _ => ({}, {})
     let found : Except String (Lower.Types × Hints.HintsJobs) :=
       Trace.timed "types" fun _ => Hints.typesOf declared out names nodeTys nodeInsts implTypes projTypes
-        (kept := stages.map Stages.hints) (roots := cExports.filterMap (·.head?))
+        (kept := stages.map Stages.hints) (roots := cExports.filterMap (·.head?) ++ ownConsts)
     let hintsMade := match found with
       | .ok (_, made) => made
       | .error _ => {}

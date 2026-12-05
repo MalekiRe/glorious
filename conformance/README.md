@@ -146,7 +146,6 @@ for the compiler; the case still states what the specification requires.
 | case | section | difference |
 |---|---|---|
 | `output-is-an-effect` | §1.3 | decided, not yet implemented (Q5; Δ28) |
-| `unreachable-wildcard-after-binder` | §6.2 | gap: `_` after a binder clause not reported unreachable |
 | `match-custom-drop-no-deconstruct` | §6.3 | Δ24 |
 | `clauses-each-must-consume-constant` | §6.4 | gap: a clause a constant subject cannot select is not checked |
 | `loop-break-lexical-loop` | §11 | Δ23 |
@@ -154,13 +153,9 @@ for the compiler; the case still states what the specification requires.
 | `const-generic-length` | §13.1 | Δ18 |
 | `const-no-io` | §13.1 | Δ5: a constant that writes is refused, without a source position |
 | `trait-dot-call-ambiguous` | §13.2 | gap: of two traits' functions of one name, a dot call takes one instead of refusing (Q1, Δ14) |
-| `solver-recursive-obligation` | §13.5 | gap: a recursive trait obligation runs until stopped |
 | `unsafe-fn-body-needs-scope` | §15.1 | Δ27 |
 | `raw-pointer-deref` | §15.2 | Δ12 |
-| `global-let-uses-global` | §20 | gap: an operator in a top-level `let` initializer |
-| `global-let-duplicable` | §20 | gap: a top-level `let` of a nonduplicable type accepted |
 | `global-let-no-effects` | §20 | decided, not yet implemented (Q5; Δ28) |
-| `global-recursive-init` | §20 | gap: recursive global initialization refused without a source position |
 | `l23-field-move-from-drop` | §21 | Δ24 |
 | `l27-label-brands-invariant` | §21 | gap: two labels of one result type are one type (Δ23: no generative label identity) |
 
@@ -168,7 +163,7 @@ for the compiler; the case still states what the specification requires.
 
 `conformance/run.sh` with the compiler of the batch committed after
 `docs/spec-freeze.md` §5 (`glorious run`, 5 December 2026): 797 cases,
-779 passed, 0 failed, 18 known failures.
+784 passed, 0 failed, 13 known failures.
 
 | chapter | cases | passed | known failures |
 |---|---|---|---|
@@ -177,21 +172,21 @@ for the compiler; the case still states what the specification requires.
 | 03-lexical | 60 | 60 | 0 |
 | 04-types | 51 | 51 | 0 |
 | 05-functions | 76 | 76 | 0 |
-| 06-patterns | 50 | 47 | 3 |
+| 06-patterns | 50 | 48 | 2 |
 | 07-ownership | 50 | 50 | 0 |
 | 08-callables | 36 | 36 | 0 |
 | 09-borrowing | 35 | 35 | 0 |
 | 10-effects | 56 | 56 | 0 |
 | 11-labels | 24 | 22 | 2 |
 | 12-tail | 19 | 19 | 0 |
-| 13-traits | 39 | 35 | 4 |
+| 13-traits | 39 | 36 | 3 |
 | 14-operators | 36 | 36 | 0 |
 | 15-unsafe | 21 | 19 | 2 |
 | 16-ffi | 17 | 17 | 0 |
 | 17-abi | 16 | 16 | 0 |
 | 18-failure | 18 | 18 | 0 |
 | 19-core | 9 | 9 | 0 |
-| 20-grammar | 18 | 14 | 4 |
+| 20-grammar | 18 | 17 | 1 |
 | 21-required | 58 | 56 | 2 |
 | 22-decisions | 16 | 16 | 0 |
 | 23-threads | 21 | 21 | 0 |

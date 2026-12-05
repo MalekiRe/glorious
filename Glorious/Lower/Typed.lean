@@ -68,7 +68,7 @@ def need {α : Type} (o : Option α) (why : String) : L α :=
 `args`' first is to; not if what it reaches into is not bytes. -/
 def laidOp (C : Types) (Γ : Env) (op : MemOp) (args : List Atom) : L MemOp := do
   -- (Those by address are as they are.)
-  if [.alloc, .free, .realloc, .offset, .readBits, .writeBits, .copy, .sizeOf, .alignOf, .deref, .staticAt, .addressOf].contains op then return op
+  if [.alloc, .free, .realloc, .allocUnset, .reallocUnset, .differ, .offset, .readBits, .writeBits, .copy, .sizeOf, .alignOf, .deref, .staticAt, .addressOf].contains op then return op
   let some (.ref σ) := args.head?.bind (aTy Γ) | throw "a memory operation not of a reference"
   -- (What nothing decided may be laid out otherwise where it is decided.)
   if ← undecided C σ then throw "a reference to what nothing decided the type of"
@@ -270,7 +270,7 @@ where
       | .offset, some σ => pure σ
       | .store, _ | .free, _ | .writeBits, _ | .copy, _ => pure .unit
       | .tag, _ | .readBits, _ => pure .int
-      | .alloc, _ | .realloc, _ | .staticAt, _ => pure (.scalar (-64))
+      | .alloc, _ | .realloc, _ | .allocUnset, _ | .reallocUnset, _ | .differ, _ | .staticAt, _ => pure (.scalar (-64))
       | .addressOf, _ => match args with
         | [r, .int tag] => match aTy Γ r with
           | some (.ref σ) => do

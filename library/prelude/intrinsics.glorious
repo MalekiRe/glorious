@@ -70,6 +70,13 @@
 // A block as one of `size` bytes at a multiple of `align`, what fits of it
 // kept, the rest zeroed: its address, where it may now be.
 #[intrinsic] unsafe fn mem_realloc(at: usize, size: usize, align: usize) -> usize;
+// The same, of a block whose bytes are each written before they are read
+// (a buffer the library fills): natively not made zero, as Rust's are not.
+#[intrinsic] unsafe fn mem_alloc_unset(size: usize, align: usize) -> usize;
+#[intrinsic] unsafe fn mem_realloc_unset(at: usize, size: usize, align: usize) -> usize;
+// Whether so many bytes at one place differ from as many at another: 0
+// where they are the same (C's `bcmp`).
+#[intrinsic] unsafe fn mem_differ(a: usize, b: usize, count: usize) -> usize;
 // A raw pointer (`*const T`, `*mut T`) so many bytes on, wrapping. What it
 // reaches is what the pointer it came from reached: natively, a pointer
 // from a pointer, not from a number.

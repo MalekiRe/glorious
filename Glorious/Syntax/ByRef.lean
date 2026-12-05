@@ -43,14 +43,14 @@ variable {m : Type → Type} [Monad m] [MonadExceptOf String m]
 and for each name, the way to the part it names: through tuples by number,
 through constructors by constructor and number. -/
 partial def shapeOf (rn : RefNames m) (way : List PathStep) : Pattern → m (Pattern × List (Ident × List PathStep))
-  | .wild => pure (.wild, [])
+  | .wild w => pure (.wild w, [])
   | .int n => pure (.int n, [])
   | .scalar t n => pure (.scalar t n, [])
   -- (`..` of a tuple: the parts it stands for, found once types are.)
   | p@(.marked .rest [.int _]) => pure (p, [])
   | .var x => do
     -- A constructor or a constant is a test; a new name names this part.
-    if (← rn.kind x) != 0 then pure (.var x, []) else pure (.wild, [(x, way)])
+    if (← rn.kind x) != 0 then pure (.var x, []) else pure (.wild false, [(x, way)])
   | .tuple args => do
     let mut pats : Array Pattern := #[]
     let mut names : List (Ident × List PathStep) := []
@@ -76,7 +76,7 @@ a constructor, that constructor. None if it asks for a number, which has to be
 read to be compared. -/
 partial def shapeTests (rn : RefNames m) (path : List Nat) :
     Pattern → m (Option (List (List Nat × (Option String × Ident))))
-  | .wild | .marked .rest [.int _] => pure (some [])
+  | .wild _ | .marked .rest [.int _] => pure (some [])
   | .int _ | .scalar .. | .marked _ _ | .array .. => pure none
   | .var x => do
     match ← rn.kind x, x with
@@ -152,7 +152,7 @@ def Flat.byReference [MonadStateOf Flat.Body m] (rn : RefNames m) (clauses : Arr
           if byTest then
             let mine := ((← shapeTests rn [] test).getD [])
             tests := tests.push (.tuple (((asked.lookup i).getD []).map fun a =>
-              if mine.any (same a) then Pattern.int 1 else Pattern.wild))
+              if mine.any (same a) then Pattern.int 1 else Pattern.wild false))
           else tests := tests.push test
           for (x, way) in names do
             let id := 900000000 + (← rn.fresh)
@@ -165,11 +165,11 @@ def Flat.byReference [MonadStateOf Flat.Body m] (rn : RefNames m) (clauses : Arr
         | none =>
           -- A clause that takes the reference as it is, or lets it go.
           match p with
-          | .wild => tests := tests.push .wild
+          | .wild w => tests := tests.push (.wild w)
           | .var x =>
             if (← rn.kind x) != 0 then
               throw "where one clause binds a parameter by reference, `&mut Pattern`, every clause does, or takes the reference whole"
-            tests := tests.push .wild
+            tests := tests.push (.wild false)
             binds := binds.push (← pushS (.let_ (.var x) (← push (.name none outer[i]!))))
           | _ =>
             throw "where one clause binds a parameter by reference, `&mut Pattern`, every clause does, or takes the reference whole"
@@ -188,7 +188,7 @@ def Flat.byReference [MonadStateOf Flat.Body m] (rn : RefNames m) (clauses : Arr
         for (p, i) in c.pats.zip (List.range arity) do
           match (if places.contains i then byRef? p else none) with
           | some (_, p) => row := row.push (← shapeOf rn [] p).1
-          | none => row := row.push (if places.contains i then Pattern.wild else p)
+          | none => row := row.push (if places.contains i then Pattern.wild false else p)
         rows := rows.push (← pushC ⟨row.toList, #[]⟩)
       let mut args : Array Flat.ExprId := #[]
       for (x, i) in outer.zip (List.range arity) do
@@ -200,7 +200,7 @@ def Flat.byReference [MonadStateOf Flat.Body m] (rn : RefNames m) (clauses : Arr
     else pure #[]
   if byTest then
     let never ← push (.tailCall 0 (← push (.name none Known.never)) #[])
-    inner := inner.push (← pushC ⟨List.replicate arity Pattern.wild, #[← pushS (.expr never)]⟩)
+    inner := inner.push (← pushC ⟨List.replicate arity (Pattern.wild false), #[← pushS (.expr never)]⟩)
   let mut args : Array Flat.ExprId := #[]
   for (x, i) in outer.zip (List.range arity) do
     if !places.contains i then args := args.push (← push (.name none x))
@@ -263,7 +263,7 @@ partial def throughRefs : Pattern → Pattern
 `liftRefs` put for a `&P`) written `&`: two clauses whose patterns are the
 same so differ only in what they ask of the references inside. -/
 partial def patternShape (refs : List Ident) : Pattern → String
-  | .wild => "_"
+  | .wild _ => "_"
   | .int n => toString n
   | .scalar t n => s!"{n}{t}"
   | .var x =>
@@ -343,7 +343,7 @@ partial def Flat.nestedRefs (rn : RefNames m) (clauses : Array Flat.ClauseId) (w
   -- (The clauses that follow are tried only for what is left: that all of
   -- them together take every case is asked once, of all as written.)
   let after ← if after.isEmpty then pure after
-    else pure (after.push (← pushC ⟨given.map fun _ => Pattern.wild, #[← pushS (.expr (← never ()))]⟩))
+    else pure (after.push (← pushC ⟨given.map fun _ => Pattern.wild false, #[← pushS (.expr (← never ()))]⟩))
   let names := refs.map (·.1)
   -- (Where nothing follows, what is left is nothing: the clauses as written
   -- are asked whether they take every case, not these.)
@@ -353,17 +353,17 @@ partial def Flat.nestedRefs (rn : RefNames m) (clauses : Array Flat.ClauseId) (w
   let mut inner : Array Flat.ClauseId := #[]
   for (found, body) in group do
     inner := inner.push (← pushC ⟨found.map (·.2), body⟩)
-  inner := inner.push (← pushC ⟨names.map fun _ => Pattern.wild, #[← pushS (.expr (← left ()))]⟩)
+  inner := inner.push (← pushC ⟨names.map fun _ => Pattern.wild false, #[← pushS (.expr (← left ()))]⟩)
   let written ← Flat.byReference rn inner
   let innerCall ← push (.call 0 (← push (.closure 0 written)) (← names.toArray.mapM fun x => push (.name none x)))
   let chosen ← pushC ⟨skeleton, #[← pushS (.expr innerCall)]⟩
-  let outer := before ++ #[chosen, ← pushC ⟨given.map fun _ => Pattern.wild, #[← pushS (.expr (← left ()))]⟩]
+  let outer := before ++ #[chosen, ← pushC ⟨given.map fun _ => Pattern.wild false, #[← pushS (.expr (← left ()))]⟩]
   -- Whether the clauses as written take every case: asked of what the
   -- callable is given, each pattern reaching through the references in it.
   let asked ← if within then pure [] else do
     let rows ← clauses.mapM fun c => pushC ⟨(b.clause c).pats.map fun p =>
         match byRef? p with
-        | some _ => Pattern.wild
+        | some _ => Pattern.wild false
         | none => throughRefs p, #[]⟩
     let args ← given.toArray.mapM fun x => push (.name none x)
     let call ← push (.call 0 (← push (.mark .shapes)) (args.push (← push (.closure 0 rows))))

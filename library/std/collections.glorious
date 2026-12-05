@@ -329,14 +329,43 @@ impl<T> Debug for VecDeque<T> where T: Debug {
 // where they are (`lt`), never copied.
 pub struct BinaryHeap<T> { items: Vec<T> }
 
+// The heap's moves are Rust's: the element being placed is held out of the
+// `Vec`, and each it passes is moved into the hole it leaves (one move, not
+// a swap).
+
+// An element held out put where the hole at `i` rises to: up past those
+// above it that are smaller, but not above `top`.
+fn heap_place<T>(a: &mut Vec<T>, top: usize, i: usize, item: T) where T: Ord, T: Use<[1, 1]> {
+    let mut hole = i;
+    while({ hole > top and { lt(vec_at_ref(&*a, (hole - 1) / 2), &item) } }) {
+        let parent = (hole - 1) / 2;
+        unsafe { vec_move_within(a, parent, hole, 1) };
+        hole = parent
+    };
+    unsafe { vec_put_at(a, hole, item) }
+}
 // The element at `i` moved up to where nothing above it is smaller.
-fn heap_rise<T>(a: &mut Vec<T>, i: usize) where T: Ord {
-    let mut at = i;
-    while({ at > 0 and { lt(vec_at_ref(&*a, (at - 1) / 2), vec_at_ref(&*a, at)) } }) {
-        let parent = (at - 1) / 2;
-        std::value::discard(Vec::swap(a, parent, at));
-        at = parent
-    }
+fn heap_rise<T>(a: &mut Vec<T>, i: usize) where T: Ord, T: Use<[1, 1]> {
+    let item = unsafe { vec_take_at(&*a, i) };
+    heap_place(a, 0, i, item)
+}
+// The element at `i` taken out of the way down to the bottom, the greater
+// child moved up into its hole at each step (one comparison a step), then
+// put where it rises to from there: Rust's `sift_down_to_bottom`, for an
+// element that came from the bottom and mostly goes back near it.
+fn heap_sink_to_bottom<T>(a: &mut Vec<T>, i: usize) where T: Ord, T: Use<[1, 1]> {
+    let end = Vec::len(&*a);
+    let item = unsafe { vec_take_at(&*a, i) };
+    let mut hole = i;
+    let mut child = 2 * hole + 1;
+    while({ child + 1 < end }) {
+        if(not(lt(vec_at_ref(&*a, child + 1), vec_at_ref(&*a, child)))) { child = child + 1 } else { () };
+        unsafe { vec_move_within(a, child, hole, 1) };
+        hole = child;
+        child = 2 * hole + 1
+    };
+    if(child + 1 == end) { unsafe { vec_move_within(a, child, hole, 1) }; hole = child } else { () };
+    heap_place(a, i, hole, item)
 }
 // The element at `i` moved down to where nothing below it, of the first
 // `n`, is greater.
@@ -389,12 +418,13 @@ impl<T> BinaryHeap<T> {
     }
     // The greatest, taken out.
     pub fn pop(value: &mut Self) -> Option<T> where T: Ord, T: Use<[1, 1]> {
-        let n = Vec::len(&value.items);
-        if(n == 0) { None } else {
-            std::value::discard(Vec::swap(&mut value.items, 0, n - 1));
-            let top = Vec::pop(&mut value.items);
-            heap_sink(&mut value.items, 0, n - 1);
-            top
+        match(Vec::pop(&mut value.items)) {
+            Some(last) => if(Vec::len(&value.items) == 0) { Some(last) } else {
+                let top = replace(vec_at_mut(&mut value.items, 0), last);
+                heap_sink_to_bottom(&mut value.items, 0);
+                Some(top)
+            },
+            None => None
         }
     }
     // The greatest taken out and the item put in, in one step down; into an

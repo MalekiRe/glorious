@@ -16,12 +16,14 @@ and compare. Run with
   constants not yet worked out), with which functions work out a constant
   (`Elab.Output.consts`) and what the type finding (`Hints.typesOf`) reads
   besides: its environment (`Hints.Env`), of the functions as elaborated,
-  those whose constants `Comptime.evaluate` works out too;
+  the constants' too (worked out once the program is lowered,
+  `Comptime.evaluateLowered`);
   `NAME.elab.err` where that cannot be written;
 * `NAME.typed`, the Core before that, as elaborated (`Compiled.checked`,
   its blocks of bytes gathered: `Program.internStatics`), with the types
   the typed lowering lowers it by (`Lower.lowered`), which make
-  `NAME.pre.core` of it; its `starts` empty, as the types say them;
+  `NAME.pre.core` of it, each constant's function then its value
+  (`Comptime.evaluateLowered`); its `starts` empty, as the types say them;
 * `NAME.gbc`, the bytecode file, as `glorious build` writes it;
 * or `NAME.err`, why the program does not compile.
 
@@ -170,6 +172,7 @@ def intOp : IntOp → String
 def prim : Prim → String
   | .int op w => s!"int {intOp op} {w}"
   | .conv s d => s!"conv {s} {d}"
+  | .floatAs k s d => s!"floatAs {k} {s} {d}"
   | .cast b into => s!"cast {b} {flag into}"
   | .fixed op => s!"fixed {op}"
   | .f64Add => "f64Add" | .f64Sub => "f64Sub" | .f64Mul => "f64Mul" | .f64Div => "f64Div"
@@ -190,6 +193,7 @@ def memOp : MemOp → M String
   | .realloc => pure "realloc" | .readBits => pure "readBits" | .writeBits => pure "writeBits"
   | .copy => pure "copy" | .sizeOf => pure "sizeOf" | .alignOf => pure "alignOf" | .deref => pure "deref"
   | .staticAt => pure "staticAt" | .addressOf => pure "addressOf"
+  | .allocUnset => pure "allocUnset" | .reallocUnset => pure "reallocUnset" | .differ => pure "differ"
   | .loadL l => do pure s!"loadL {← layRef l}"
   | .storeL l => do pure s!"storeL {← layRef l}"
   | .swapL l => do pure s!"swapL {← layRef l}"
@@ -250,8 +254,8 @@ own types (`main`). -/
 
 structure ElabInputs where
   declared : List Syntax.Item
-  /-- What was elaborated, before its constants are worked out
-  (`Comptime.evaluate`), and after. -/
+  /-- What was elaborated: what the type finding is given (the constants
+  are worked out after it, on the program lowered, `Compiled.lower`). -/
   pre : Elab.Output
   out : Elab.Output
   names : Syntax.Names
@@ -365,7 +369,7 @@ def elabInputs (src : String) (files : List (List String × String)) : Except St
     | some st => st.names
     | none => resolved.info.names
   let pre ← Elab.elabProgram all blocks (kept := none) (table := names)
-  let out ← Comptime.evaluate pre
+  let out := pre
   let nodeTys := (blocks.map (·.nodeTys)).getD {}
   let nodeInsts := (blocks.map (·.nodeInsts)).getD {}
   let (implTypes, projTypes) := match lowering, lowered with

@@ -324,10 +324,15 @@ impl<'a> StrRef<'a> {
     fn address(s: Self) -> usize { s.at }
 }
 fn str_char_at(s: &StrRef, i: usize) -> char { char_of((StrRef::byte(*s, i) as i64)) }
-// Two texts are equal where their bytes are.
+// Two texts are equal where their bytes are: compared at once (C's `bcmp`,
+// as Rust's are) where a `u8` is laid out as a byte (as `String::push_str`
+// copies them), else byte by byte.
 impl<'a> Eq for StrRef<'a> {
     fn ==(a: StrRef<'a>, b: StrRef<'a>) -> Bool {
-        match(int_eq(a.len, b.len)) { 0 => false, _ => str_same(&a, &b, 0) }
+        match(int_eq(a.len, b.len)) {
+            0 => false,
+            _ => if(size_of<u8>() == 1) { unsafe { mem_differ(a.at, b.at, a.len) } == 0 } else { str_same(&a, &b, 0) }
+        }
     }
 }
 fn str_same(a: &StrRef, b: &StrRef, i: usize) -> Bool {
