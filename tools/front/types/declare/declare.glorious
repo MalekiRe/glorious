@@ -135,9 +135,7 @@ pub struct Cx {
     pub spread_arms: Bool,
     // Field reads of a value whose type is not known yet, settled once it is
     // (stage 1's `projections`).
-    pub projs: Vec<Proj>,
-    // The function's `const` parameters as values: name (of `names`), type.
-    pub consts: Vec<(usize, usize)>
+    pub projs: Vec<Proj>
 }
 
 // What is asked of a type: that `subject` has `trait_decl` at `args` (a
@@ -177,7 +175,7 @@ pub fn new_cx(p: &Program) -> Cx {
         file: 0, module: 0, locals: HashMap::new(), pends: Vec::new(), peqs: Vec::new(), assumed: Vec::new(), litvars: Vec::new(),
         expr_log: Vec::new(), let_log: Vec::new(), bind_log: Vec::new(), self_ty: NONE, ret_ty: NONE, gx_names: Vec::new(), gx_tys: Vec::new(),
         out_fns: Vec::new(), out_lets: Vec::new(), out_let_texts: Vec::new(), out_spans: Vec::new(), out_texts: Vec::new(), trial_failed: false, effs: Vec::new(), ref_mode: NONE, spread_arms: false,
-        projs: Vec::new(), consts: Vec::new()
+        projs: Vec::new()
     };
     // Each item's module.
     let mut m = 0;
@@ -282,7 +280,7 @@ pub fn read_generics(p: &Program, cx: &mut Cx, file: usize, owner: usize, first:
                     let text = Tree::token_text(t, own[j]);
                     if(tok.kind == TokenKind::Lifetime) { if(name.len() == 0) { name = String::from(text); kind = 1 } else { () } }
                     else { if(tok.kind == TokenKind::Ident and { name.len() == 0 } and { text != "const" }) { name = String::from(text) }
-                    else { if(text == "const") { kind = 3 } else { if(text == "." and { name.len() == 0 } and { kind == 0 }) { kind = 4 } else { () } } } };
+                    else { if(text == "const") { kind = 3 } else { () } } };
                     j = j + 1
                 };
                 // (`e: EffectRow`: a row.)
@@ -298,10 +296,7 @@ pub fn read_generics(p: &Program, cx: &mut Cx, file: usize, owner: usize, first:
                 let ty = if(kind == 1) { life(&mut cx.s) } else { param(&mut cx.s, index) };
                 Vec::push(&mut g.names, id);
                 Vec::push(&mut g.tys, ty);
-                // (`const N: i64`: its type kept where a default is; `..T`, a
-                // pack, kind 4: its arguments one tuple.)
-                let const_ty = if(kind == 3) { match(Tree::child(t, ps[k], Kind::PathType)) { Some(pt) => resolve_type(p, cx, g, pt), None => NONE } } else { NONE };
-                Vec::push(&mut cx.gparams, GParam { name: id, kind: kind, default: const_ty });
+                Vec::push(&mut cx.gparams, GParam { name: id, kind: kind, default: NONE });
                 k = k + 1
             };
             // (Defaults, `R = Self`: read once all are named.)
@@ -660,22 +655,8 @@ fn trait_assoc(cx: &mut Cx, g: &Gx, name: &str, subject: usize) -> usize {
 }
 
 // A declared type at arguments: an alias written out.
-pub fn named_type(p: &Program, cx: &mut Cx, d: usize, given: &Vec<usize>) -> usize {
+pub fn named_type(p: &Program, cx: &mut Cx, d: usize, args: &Vec<usize>) -> usize {
     let ti = type_info(p, cx, d);
-    // (`struct Pack<..T>`: the arguments from the pack's place on, one
-    // tuple, `Pack<A>` a `Pack<(A,)>`.)
-    let mut pack = NONE;
-    let mut k0 = 0;
-    while({ k0 < ti.glen }) { if(cx.gparams[ti.gstart + k0].kind == 4) { pack = k0 } else { () }; k0 = k0 + 1 };
-    let mut args = Vec::new();
-    k0 = 0;
-    while({ k0 < given.len() and { k0 < pack } }) { Vec::push(&mut args, given[k0]); k0 = k0 + 1 };
-    if(pack != NONE and { given.len() > 0 } and { given.len() >= pack }) {
-        let mut rest = Vec::new();
-        while({ k0 < given.len() }) { Vec::push(&mut rest, given[k0]); k0 = k0 + 1 };
-        let packed = tuple(&mut cx.s, &rest);
-        Vec::push(&mut args, packed)
-    } else { () };
     // (Lifetimes not written: each one to be found.)
     let mut full = Vec::new();
     let mut lifetimes = 0;

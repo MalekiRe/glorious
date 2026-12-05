@@ -343,8 +343,7 @@ fn defaults_of(p: &Program, cx: &mut Cx, ii: usize) {
                         k = k + 1
                     };
                     let t0 = subst(&mut cx.s, sig.ty, &args);
-                    let t1 = said_of(cx, t0, ii, 0);
-                    let t = crate::front::types::infer::settle_type(p, cx, im.file, im.module, t1);
+                    let t = said_of(cx, t0, ii, 0);
                     let shown = if(nk == Kind::TraitConst) { String::from("fn() -> ") + show(&cx.s, t, false).as_str() } else { show(&cx.s, t, false) };
                     let name = impl_fn_name(p, cx, ii, p.decls[d].name.as_str());
                     Vec::push(&mut cx.out_fns, (name, shown))

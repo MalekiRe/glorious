@@ -385,20 +385,6 @@ fn meet_assumed(cx: &mut Cx, q: usize) -> Bool {
     }
 }
 
-// A type of a declaration with what traits leave in it found where an
-// implementation says it, outside any body (of `file`).
-pub fn settle_type(p: &Program, cx: &mut Cx, file: usize, module: usize, t: usize) -> usize {
-    cx.file = file;
-    cx.module = module;
-    cx.pends = Vec::new();
-    cx.peqs = Vec::new();
-    cx.assumed = Vec::new();
-    cx.litvars = Vec::new();
-    let x = open(p, cx, t, 0);
-    solve(p, cx, false);
-    x
-}
-
 // Meet what can be met; with `last`, say what cannot.
 pub fn solve(p: &Program, cx: &mut Cx, last: Bool) {
     let mut moved = true;
@@ -900,14 +886,7 @@ fn name_type(p: &Program, cx: &mut Cx, n: usize, explicit: &Vec<usize>) -> usize
     match(meaning(p, cx, n)) {
         Some(Target::Binding(l)) => match(index_of(&cx.locals, &l)) { Some(t) => t, None => let v = fresh(&mut cx.s); HashMap::insert(&mut cx.locals, l, v); v },
         Some(Target::Declared(d)) => decl_type(p, cx, d, explicit, at),
-        None =>
-            // (A `const` parameter of the function, `N` of `const N: i64`.)
-            let text = path_text(tr(p, cx), n);
-            let id = name_id(&mut cx.s, text.as_str());
-            let mut found = NONE;
-            let mut k = 0;
-            while({ k < cx.consts.len() }) { let (c, t) = cx.consts[k]; if(c == id) { found = t } else { () }; k = k + 1 };
-            if(found == NONE) { fresh(&mut cx.s) } else { found }
+        None => fresh(&mut cx.s)
     }
 }
 
@@ -2224,13 +2203,6 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
         Vec::push(&mut args, x);
         Vec::push(&mut cx.gx_names, gp.name);
         Vec::push(&mut cx.gx_tys, x);
-        k = k + 1
-    };
-    cx.consts = Vec::new();
-    k = 0;
-    while({ k < sig.glen }) {
-        let gp = cx.gparams[sig.gstart + k];
-        if(gp.kind == 3 and { gp.default != NONE }) { let t = subst(&mut cx.s, gp.default, &args); Vec::push(&mut cx.consts, (gp.name, t)) } else { () };
         k = k + 1
     };
     cx.self_ty = if(self_ty == NONE) { NONE } else { subst(&mut cx.s, self_ty, &args) };
