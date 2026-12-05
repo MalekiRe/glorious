@@ -133,10 +133,18 @@ fn next_token(src: &[u8], i: usize, prev: Option<Token>) -> Token {
         match(text_end(src, i + 2, true)) { Ok(j) => at(Kind::Bytes, j), Err((j, why)) => bad(j, why) }
     }
     else { if(c == 98 and { byte_at(src, i + 1) == 39 }) {
-        let end = if(byte_at(src, i + 2) == 92) { escape_end(src, i + 3, true) } else { if(i + 2 >= n) { Err("a byte is closed with `'`") } else { Ok(i + 3) } };
-        match(end) {
-            Ok(j) => if(byte_at(src, j) == 39) { at(Kind::Byte, j + 1) } else { bad(j, "a byte is closed with `'`") },
-            Err(why) => bad(i + 2, why)
+        // (`b'é'`: a byte is a character below 128. The bad token has the
+        // whole character, and the `'` after it.)
+        let c2 = byte_at(src, i + 2);
+        if(c2 >= 128) {
+            let k = i + 2 + utf8_width(c2);
+            bad(if(byte_at(src, k) == 39) { k + 1 } else { k }, "a byte is a character below 128, or `\\xNN`")
+        } else {
+            let end = if(c2 == 92) { escape_end(src, i + 3, true) } else { if(i + 2 >= n) { Err("a byte is closed with `'`") } else { Ok(i + 3) } };
+            match(end) {
+                Ok(j) => if(byte_at(src, j) == 39) { at(Kind::Byte, j + 1) } else { bad(j, "a byte is closed with `'`") },
+                Err(why) => bad(i + 2, why)
+            }
         }
     }
     else { if(is_digit(c)) { number(src, i, prev) }
