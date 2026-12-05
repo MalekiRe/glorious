@@ -17,7 +17,7 @@ struct Tables {
 static TABLES: OnceLock<Tables> = OnceLock::new();
 
 struct Io {
-    input: VecDeque<i64>,
+    input: VecDeque<String>,
     out: BufWriter<io::Stdout>,
 }
 
@@ -96,6 +96,46 @@ pub unsafe extern "C" fn glo3_start(
     }
 }
 
+/// The runtime made ready for a call C makes into the program, by the
+/// bridge of an `extern "C" fn` (`Native.bridge`): in a library C linked
+/// (`glorious native --lib`) nothing started it, so its tables, its output
+/// and the handler of a stack run out of are made the first time; and a
+/// thread of C's that has not called in before has its stack noted.
+///
+/// # Safety
+/// The module's own tables, as `glo3_start` is given them.
+#[no_mangle]
+pub unsafe extern "C" fn glo3_enter(names: *const u8, names_len: i64, boxes: *const u8, boxes_len: i64) {
+    if TABLES.get().is_none() {
+        // SAFETY: the module's own tables.
+        let (names, boxes) = unsafe { (bytes(names, names_len), bytes(boxes, boxes_len)) };
+        let mut r = Reader { bytes: names, pos: 0, lays: None };
+        let names = r.list(Reader::string).expect("the program's names");
+        let mut r = Reader { bytes: boxes, pos: 0, lays: None };
+        let boxes = r.list(Reader::laid).expect("the program's boxes");
+        if TABLES.set(Tables { names, boxes }).is_ok() {
+            let mut io = IO.lock().expect("the runtime's output");
+            if io.is_none() {
+                *io = Some(Io { input: VecDeque::new(), out: BufWriter::new(io::stdout()) });
+            }
+            drop(io);
+            on_overflow();
+        }
+    }
+    if THREAD_LOW.with(std::cell::Cell::get) == 0 {
+        note_stack();
+    }
+}
+
+/// An `extern "C" fn` unwound (an operation no handler took, a label): C
+/// cannot be told, and there is nowhere to go on from.
+#[no_mangle]
+pub extern "C" fn glo3_export_unwound() -> ! {
+    glo3_flush();
+    eprintln!("the program went wrong in a function C called");
+    std::process::exit(2)
+}
+
 /// The program went wrong: what it wrote so far written, and it stops.
 #[no_mangle]
 pub extern "C" fn glo3_wrong() -> ! {
@@ -106,12 +146,147 @@ pub extern "C" fn glo3_wrong() -> ! {
     std::process::exit(2)
 }
 
+// ---------------------------------------------------------------- the system
+//
+// What each system the runtime is built for (`glorious native --target`)
+// has under its own names: C's allocator, memory for stacks and for code,
+// and how a stack run out of is told (below).
+
+#[cfg(unix)]
 extern "C" {
     fn malloc(size: usize) -> *mut std::ffi::c_void;
     fn posix_memalign(at: *mut *mut std::ffi::c_void, align: usize, size: usize) -> i32;
     fn free(at: *mut std::ffi::c_void);
     fn realloc(at: *mut std::ffi::c_void, size: usize) -> *mut std::ffi::c_void;
-    fn malloc_usable_size(at: *mut std::ffi::c_void) -> usize;
+    #[cfg_attr(target_vendor = "apple", link_name = "malloc_size")]
+    fn malloc_usable_size(at: *const std::ffi::c_void) -> usize;
+    fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+    fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
+}
+
+/// `mmap`'s flags for memory of the program's own (`MAP_PRIVATE |
+/// MAP_ANONYMOUS`), and for memory not taken until it is touched
+/// (`MAP_NORESERVE`).
+#[cfg(target_os = "linux")]
+const MAP_OWN: i32 = 0x02 | 0x20;
+#[cfg(target_os = "linux")]
+const MAP_NORESERVE: i32 = 0x4000;
+#[cfg(target_vendor = "apple")]
+const MAP_OWN: i32 = 0x02 | 0x1000;
+#[cfg(target_vendor = "apple")]
+const MAP_NORESERVE: i32 = 0x40;
+
+/// A block at a multiple of `align` (more than 16), or none.
+///
+/// # Safety
+/// `align` is a power of two.
+#[cfg(unix)]
+unsafe fn malloc_aligned(size: usize, align: usize) -> *mut u8 {
+    let mut p = std::ptr::null_mut();
+    // SAFETY: `align` is a power of two at least a pointer's size.
+    if unsafe { posix_memalign(&mut p, align, size) } != 0 {
+        return std::ptr::null_mut();
+    }
+    p.cast()
+}
+
+/// Whether a block is one `malloc_aligned` made that C's `realloc` cannot
+/// take: here none, `free` and `realloc` take every block.
+#[cfg(unix)]
+fn aligned_block(_at: *mut u8) -> bool {
+    false
+}
+
+/// How many bytes a live block of `glo3_alloc`'s has.
+///
+/// # Safety
+/// `at` is such a block.
+#[cfg(unix)]
+unsafe fn usable_size(at: *mut u8) -> usize {
+    // SAFETY: as the caller says.
+    unsafe { malloc_usable_size(at.cast()) }
+}
+
+/// A block of `glo3_alloc`'s given back, or none.
+///
+/// # Safety
+/// `at` is null or such a block, given back once.
+#[cfg(unix)]
+unsafe fn free_block(at: *mut u8) {
+    // SAFETY: as the caller says.
+    unsafe { free(at.cast()) }
+}
+
+#[cfg(windows)]
+extern "C" {
+    fn malloc(size: usize) -> *mut std::ffi::c_void;
+    fn free(at: *mut std::ffi::c_void);
+    fn realloc(at: *mut std::ffi::c_void, size: usize) -> *mut std::ffi::c_void;
+    fn _msize(at: *mut std::ffi::c_void) -> usize;
+    fn _aligned_malloc(size: usize, align: usize) -> *mut std::ffi::c_void;
+    fn _aligned_free(at: *mut std::ffi::c_void);
+    fn _aligned_msize(at: *mut std::ffi::c_void, align: usize, offset: usize) -> usize;
+}
+
+/// The blocks at a multiple of more than 16, by address, with that
+/// alignment: Windows' C gives those back with `_aligned_free`, not `free`,
+/// and `realloc` cannot take them. How many there are: with none, none is
+/// looked for.
+#[cfg(windows)]
+static ALIGNED: Mutex<Option<std::collections::HashMap<usize, usize, std::hash::BuildHasherDefault<AddrHasher>>>> =
+    Mutex::new(None);
+#[cfg(windows)]
+static ALIGNED_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(windows)]
+unsafe fn malloc_aligned(size: usize, align: usize) -> *mut u8 {
+    // SAFETY: `align` is a power of two.
+    let p = unsafe { _aligned_malloc(size, align) }.cast::<u8>();
+    if !p.is_null() {
+        ALIGNED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(p as usize, align);
+        ALIGNED_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    p
+}
+
+/// The alignment of a block `malloc_aligned` made, or none.
+#[cfg(windows)]
+fn aligned_of(at: *mut u8) -> Option<usize> {
+    if ALIGNED_COUNT.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        return None;
+    }
+    ALIGNED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&(at as usize)).copied())
+}
+
+#[cfg(windows)]
+fn aligned_block(at: *mut u8) -> bool {
+    aligned_of(at).is_some()
+}
+
+#[cfg(windows)]
+unsafe fn usable_size(at: *mut u8) -> usize {
+    // SAFETY: a live block, of the allocator that made it.
+    unsafe {
+        match aligned_of(at) {
+            Some(align) => _aligned_msize(at.cast(), align, 0),
+            None => _msize(at.cast()),
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe fn free_block(at: *mut u8) {
+    let aligned = ALIGNED_COUNT.load(std::sync::atomic::Ordering::Relaxed) != 0
+        && ALIGNED.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(|m| m.remove(&(at as usize)).is_some());
+    // SAFETY: null or a block given back once, to the allocator that made it.
+    unsafe {
+        if aligned {
+            ALIGNED_COUNT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            _aligned_free(at.cast())
+        } else {
+            free(at.cast())
+        }
+    }
 }
 
 /// The blocks that hold the captures of closures that outlive the frame that
@@ -153,8 +328,7 @@ pub extern "C" fn glo3_env_release(env: *mut u8) -> bool {
     let mine = ENVS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(|s| s.remove(&(env as usize)));
     if mine {
         glo3_env_count.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-        // SAFETY: a block of `glo3_alloc`'s, given up once: it is no longer noted.
-        unsafe { free(env.cast()) };
+        glo3_free(env);
     }
     mine
 }
@@ -170,16 +344,24 @@ pub extern "C" fn glo3_alloc(size: i64, align: i64) -> *mut u8 {
         // at a multiple of 16.
         unsafe { malloc(size) }.cast::<u8>()
     } else {
-        let mut p = std::ptr::null_mut();
         // SAFETY: `align` is a power of two at least a pointer's size.
-        if unsafe { posix_memalign(&mut p, align, size) } != 0 {
-            p = std::ptr::null_mut();
-        }
-        p.cast::<u8>()
+        unsafe { malloc_aligned(size, align) }
     };
     if p.is_null() {
         std::alloc::handle_alloc_error(std::alloc::Layout::from_size_align(size, align).expect("a block"))
     }
+    p
+}
+
+/// A block of `mem_alloc`'s: `glo3_alloc`'s, every byte of it zero, as the
+/// machines' is, up to what C's allocator says it can hold
+/// (`malloc_usable_size`), so that `glo3_realloc` finds past what it was
+/// asked for only zeros.
+#[no_mangle]
+pub extern "C" fn glo3_alloc_zeroed(size: i64, align: i64) -> *mut u8 {
+    let p = glo3_alloc(size, align);
+    // SAFETY: a live block of C's allocator, of so many bytes it can hold.
+    unsafe { std::ptr::write_bytes(p, 0, usable_size(p)) };
     p
 }
 
@@ -252,7 +434,8 @@ pub unsafe extern "C" fn glo3_write(at: *const u8, desc: *const u8) {
     with_io(|io| writeln!(io.out, "{line}").expect("cannot write to standard output"));
 }
 
-/// What `main` gave, shown as the VM shows it.
+/// What `main` gave, shown as the VM shows it: nothing where it gives
+/// nothing, `fn main() { .. }`, as `glorious run` shows it.
 ///
 /// # Safety
 /// As `glo3_write`.
@@ -261,7 +444,7 @@ pub unsafe extern "C" fn glo3_result(at: *const u8, desc: *const u8) {
     // SAFETY: as the caller says.
     let v = unsafe { value_at(at, &lay_of(desc)) };
     let line = show(&tables().names, &v);
-    if !(std::env::var_os("GLORIOUS_RUN").is_some() && line == "()") {
+    if line != "()" {
         with_io(|io| writeln!(io.out, "{line}").expect("cannot write to standard output"));
     }
 }
@@ -272,7 +455,7 @@ pub unsafe extern "C" fn glo3_result(at: *const u8, desc: *const u8) {
 /// `out` has room for two `i64`s.
 #[no_mangle]
 pub unsafe extern "C" fn glo3_read(out: *mut i64) {
-    let (ok, n) = with_io(|io| match io.input.pop_front() {
+    let (ok, n) = with_io(|io| match crate::next_number(&mut io.input) {
         Some(n) => (1, n),
         None => (0, 0),
     });
@@ -299,9 +482,14 @@ pub extern "C" fn glo3_line() {
 
 /// The floating-point operations the code leaves to the runtime, as the
 /// machines work them out (`prim`): 0 to a whole number, 1 of a decimal, 2
-/// digits, 3 their power of ten, 4 rounded.
+/// digits, 3 their power of ten, 4 rounded. Its two operands are at `at`,
+/// and what it gives is put in place of the first. (By address: C's
+/// systems do not agree on how a 128-bit whole number is passed.)
+///
+/// # Safety
+/// `at` has room for two `i128`s.
 #[no_mangle]
-pub extern "C" fn glo3_float(op: i64, a: i128, b: i128) -> i128 {
+pub unsafe extern "C" fn glo3_float(op: i64, at: *mut i128) {
     let p = match op {
         0 => Prim::FToInt,
         1 => Prim::FOfDecimal,
@@ -309,35 +497,50 @@ pub extern "C" fn glo3_float(op: i64, a: i128, b: i128) -> i128 {
         3 => Prim::FExp10,
         _ => Prim::FRound,
     };
+    // SAFETY: as the caller says.
+    let (a, b) = unsafe { (std::ptr::read_unaligned(at), std::ptr::read_unaligned(at.add(1))) };
     match prim(p, &[Value::Int(a), Value::Int(b)]) {
-        Ok(Value::Int(r)) => r,
+        // SAFETY: as the caller says.
+        Ok(Value::Int(r)) => unsafe { std::ptr::write_unaligned(at, r) },
         _ => glo3_wrong(),
     }
 }
 
-/// A block (`glo3_alloc`'s) as one of `size` bytes at a multiple of
-/// `align`, what fits of it kept (`MemOp::Realloc`): C's `realloc`, which
-/// may grow it where it is.
+/// A block of `mem_alloc`'s (`glo3_alloc_zeroed`) as one of `size` bytes at
+/// a multiple of `align`, what fits of it kept and the rest zero, as the
+/// machines' (`MemOp::Realloc`): C's `realloc`, which may grow it where it
+/// is. What it can hold past `size` is made zero too, which a later one
+/// that grows it again keeps.
 #[no_mangle]
 pub extern "C" fn glo3_realloc(at: *mut u8, size: i64, align: i64) -> *mut u8 {
     let size = size.max(1) as usize;
-    if align as usize <= 16 {
+    // SAFETY: `at` is a live block of this runtime's allocator.
+    let old = unsafe { usable_size(at) };
+    let p = if align as usize <= 16 && !aligned_block(at) {
         // SAFETY: `at` is a block C's allocator made, given up here.
         let p = unsafe { realloc(at.cast(), size) }.cast::<u8>();
         if p.is_null() {
             std::alloc::handle_alloc_error(std::alloc::Layout::from_size_align(size, 16).expect("a block"))
         }
-        return p;
-    }
-    let to = glo3_alloc(size as i64, align);
-    // SAFETY: `at` is a live block of at least its usable size; `to` a new
-    // one of `size`; the two do not overlap.
+        p
+    } else {
+        let to = glo3_alloc(size as i64, align);
+        // SAFETY: `at` is a live block of `old` bytes; `to` a new one of
+        // `size`; the two do not overlap.
+        unsafe { std::ptr::copy_nonoverlapping(at, to, old.min(size)) };
+        glo3_free(at);
+        to
+    };
+    // (Past what was kept: zero. Before `old`, past what the block was
+    // asked for, it was zero already.)
+    let kept = old.min(size);
+    // SAFETY: a live block of this runtime's allocator, of so many bytes it
+    // can hold.
     unsafe {
-        let old = malloc_usable_size(at.cast());
-        std::ptr::copy_nonoverlapping(at, to, old.min(size));
+        let room = usable_size(p);
+        std::ptr::write_bytes(p.add(kept), 0, room - kept);
     }
-    glo3_free(at);
-    to
+    p
 }
 
 /// A block given back (`MemOp::Free`, an operation's arguments once its arm
@@ -345,23 +548,28 @@ pub extern "C" fn glo3_realloc(at: *mut u8, size: i64, align: i64) -> *mut u8 {
 #[no_mangle]
 pub extern "C" fn glo3_free(at: *mut u8) {
     // SAFETY: `at` is null or a block `glo3_alloc` made, given back once.
-    unsafe { free(at.cast()) }
+    unsafe { free_block(at) }
 }
 
 // ---------------------------------------------------------------- unwinding
 
 /// What is unwinding (`docs/abi-3.md` §6): the scope or handler it is going
-/// to, and for a handler, the operation raised and its arguments.
+/// to, and for a handler, the operation raised and its arguments. And
+/// whether it leaves a computation an arm run in place did not resume
+/// (`abandon`, the scope of the arm's handler, which it reaches first):
+/// that computation is let go where it is, as a resumption no one resumes
+/// or cancels is, and its cleanups do not run.
 #[derive(Clone, Copy)]
 pub struct Unwinding {
     target: u64,
     op: u64,
     payload: *mut u8,
+    abandon: u64,
 }
 
 thread_local! {
     static UNWINDING: std::cell::Cell<Unwinding> =
-        const { std::cell::Cell::new(Unwinding { target: 0, op: 0, payload: std::ptr::null_mut() }) };
+        const { std::cell::Cell::new(Unwinding { target: 0, op: 0, payload: std::ptr::null_mut(), abandon: 0 }) };
     static SCOPES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
@@ -377,7 +585,49 @@ pub extern "C" fn glo3_scope() -> u64 {
 /// Unwinding to the scope `target`.
 #[no_mangle]
 pub extern "C" fn glo3_unwind_to(target: u64) {
-    UNWINDING.with(|u| u.set(Unwinding { target, op: 0, payload: std::ptr::null_mut() }));
+    UNWINDING.with(|u| u.set(Unwinding { target, op: 0, payload: std::ptr::null_mut(), abandon: 0 }));
+}
+
+/// An arm run in place left without resuming, for what is unwinding: the
+/// computation it interrupted is let go, up to its handler's scope; an
+/// operation it raised goes there first, past the handlers between, which
+/// are not around the arm.
+#[no_mangle]
+pub extern "C" fn glo3_arm_left(scope: u64) {
+    UNWINDING.with(|u| {
+        let mut w = u.get();
+        if w.target == u64::MAX {
+            w.target = scope;
+        }
+        w.abandon = scope;
+        u.set(w);
+    });
+}
+
+/// Unwinding out of the handler run in place of `scope`: what it let go
+/// ends there, and an operation one of its arms raised is raised on from
+/// there (whether it is one).
+#[no_mangle]
+pub extern "C" fn glo3_handler_left(scope: u64) -> bool {
+    UNWINDING.with(|u| {
+        let mut w = u.get();
+        if w.abandon == scope {
+            w.abandon = 0;
+        }
+        let raised = w.target == scope;
+        if raised {
+            w.target = u64::MAX;
+        }
+        u.set(w);
+        raised
+    })
+}
+
+/// Whether a computation is being let go (`glo3_arm_left`): its cleanups
+/// are not run.
+#[no_mangle]
+pub extern "C" fn glo3_abandoning() -> bool {
+    UNWINDING.with(|u| u.get().abandon != 0)
 }
 
 #[no_mangle]
@@ -435,7 +685,7 @@ pub unsafe extern "C" fn glo3_discard(kept: *mut Unwinding) {
 /// mark: each handler frame looks at the operation).
 #[no_mangle]
 pub extern "C" fn glo3_raise(op: u64, payload: *mut u8) {
-    UNWINDING.with(|u| u.set(Unwinding { target: u64::MAX, op, payload }));
+    UNWINDING.with(|u| u.set(Unwinding { target: u64::MAX, op, payload, abandon: 0 }));
 }
 
 // ---------------------------------------------------------------- fibers
@@ -445,7 +695,10 @@ pub extern "C" fn glo3_raise(op: u64, payload: *mut u8) {
 /// its value, 3 it unwound, 2 it performed `op` with `payload`, and waits
 /// to be resumed with the block `resume` holds, none to be cancelled); the
 /// handler's own block (`data`: its thunk, its captures, where its value
-/// goes), and `body`, the code that runs the thunk there.
+/// goes), and `body`, the code that runs the thunk there. And the handlers
+/// run in place (`Direct`) installed on it, the innermost first, where it is
+/// not running (`handlers`), and the operations its own handler serves
+/// (`ops`, `nops` of them).
 #[repr(C)]
 pub struct Fiber {
     magic: u64,
@@ -459,6 +712,149 @@ pub struct Fiber {
     payload: *mut u8,
     resume: *mut u8,
     parent: *mut Fiber,
+    handlers: *mut Direct,
+    ops: *const u64,
+    nops: u64,
+}
+
+/// A handler whose arms each resume once, last (`Native.handled`): installed
+/// in a slot of the frame that handles, it serves an operation by a call of
+/// its arm where the operation is performed, with no fiber. The one
+/// installed before it on the same stack (`prev`), its captures, its scope
+/// (what an operation its arm raises unwinds to first, past the handlers
+/// between), and `n` operations, each with its arm's code.
+#[repr(C)]
+pub struct Direct {
+    prev: *mut Direct,
+    n: u64,
+    caps: *mut u8,
+    scope: u64,
+    arms: [(u64, *const u8); 0],
+}
+
+impl Direct {
+    /// The code of the arm of `op`, where it serves it.
+    ///
+    /// # Safety
+    /// `d` is an installed handler, its `n` arms after it.
+    unsafe fn arm(d: *mut Direct, op: u64) -> *const u8 {
+        // SAFETY: as the caller says.
+        unsafe {
+            let arms = std::ptr::addr_of!((*d).arms).cast::<(u64, *const u8)>();
+            for i in 0..(*d).n as usize {
+                let (o, code) = *arms.add(i);
+                if o == op {
+                    return code;
+                }
+            }
+        }
+        std::ptr::null()
+    }
+}
+
+/// Where the running stack's innermost handler run in place is kept: a
+/// thread-local slot of the module's (`@glo3_handlers`), which the code
+/// reads and writes itself, given by the function the module names first
+/// (`glo3_handlers_from`); else one of the runtime's.
+static HANDLERS_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+thread_local! {
+    static OWN_HANDLERS: std::cell::Cell<*mut Direct> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+    /// The thread's own stack's innermost handler run in place, where a
+    /// fiber runs.
+    static ROOT_HANDLERS: std::cell::Cell<*mut Direct> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+/// The module's slot of the running stack's innermost handler run in place,
+/// by the function that gives it for the calling thread.
+#[no_mangle]
+pub extern "C" fn glo3_handlers_from(at: extern "C" fn() -> *mut *mut Direct) {
+    HANDLERS_AT.store(at as usize, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn handlers() -> *mut *mut Direct {
+    let at = HANDLERS_AT.load(std::sync::atomic::Ordering::Relaxed);
+    if at == 0 {
+        return OWN_HANDLERS.with(|h| h.as_ptr());
+    }
+    // SAFETY: what `glo3_handlers_from` was given.
+    let at: extern "C" fn() -> *mut *mut Direct = unsafe { std::mem::transmute(at) };
+    at()
+}
+
+/// Where the innermost handler run in place of the stack of `f` (none: the
+/// thread's own) is kept while that stack is not running.
+fn kept_handlers(f: *mut Fiber) -> *mut *mut Direct {
+    if f.is_null() {
+        ROOT_HANDLERS.with(|h| h.as_ptr())
+    } else {
+        // SAFETY: a live fiber.
+        unsafe { std::ptr::addr_of_mut!((*f).handlers) }
+    }
+}
+
+/// The nearest handler of `op` is one run in place, on a stack outside the
+/// running one (the code looked on the running one itself): its arm is
+/// called here, as if from that stack. What is running, and what is kept of
+/// that stack, is saved in `save`, the code of the arm put after it; the
+/// handler is given back. None: the nearest is a fiber's handler, or there
+/// is none, and the operation is performed as one (`glo3_perform`).
+///
+/// # Safety
+/// `save` is 5 words.
+#[no_mangle]
+pub unsafe extern "C" fn glo3_far(op: u64, save: *mut usize) -> *mut Direct {
+    let h = handlers();
+    let current = CURRENT.with(std::cell::Cell::get);
+    // SAFETY: the handlers on the running stacks are installed and alive,
+    // and so is each fiber that runs another.
+    unsafe {
+        let mut list = *h;
+        let mut f = current;
+        loop {
+            let mut d = list;
+            while !d.is_null() {
+                let code = Direct::arm(d, op);
+                if !code.is_null() {
+                    let kept = kept_handlers(f);
+                    *save = current as usize;
+                    *save.add(1) = *h as usize;
+                    *save.add(2) = f as usize;
+                    *save.add(3) = *kept as usize;
+                    *save.add(4) = code as usize;
+                    // (The arm runs where the handler was installed: what
+                    // it performs is served outside it, by the stack the
+                    // handler is on.)
+                    CURRENT.with(|c| c.set(f));
+                    *h = (*d).prev;
+                    return d;
+                }
+                d = (*d).prev;
+            }
+            if f.is_null() {
+                return std::ptr::null_mut();
+            }
+            if (*f).nops > 0 && std::slice::from_raw_parts((*f).ops, (*f).nops as usize).contains(&op) {
+                return std::ptr::null_mut();
+            }
+            f = (*f).parent;
+            list = *kept_handlers(f);
+        }
+    }
+}
+
+/// After an arm `glo3_far` found: what was running runs again.
+///
+/// # Safety
+/// `save` is what `glo3_far` saved.
+#[no_mangle]
+pub unsafe extern "C" fn glo3_far_back(save: *const usize) {
+    // SAFETY: as the caller says.
+    unsafe {
+        *kept_handlers(*save.add(2) as *mut Fiber) = *save.add(3) as *mut Direct;
+        *handlers() = *save.add(1) as *mut Direct;
+        CURRENT.with(|c| c.set(*save as *mut Fiber));
+    }
 }
 
 /// What a fiber's first word is: a resumption is told from a closure by it
@@ -473,36 +869,167 @@ const CANCEL_TARGET: u64 = u64::MAX - 1;
 thread_local! {
     static CURRENT: std::cell::Cell<*mut Fiber> = const { std::cell::Cell::new(std::ptr::null_mut()) };
     static STACKS: std::cell::RefCell<Vec<*mut u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Every fiber's stack made by the thread: the running stack is one of
+    /// them, or the thread's own (not always the running fiber's: an arm run
+    /// in place runs as its handler's stack, `glo3_far`).
+    static MADE: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 extern "C" {
-    fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
-    fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
     fn glo3_switch(save: *mut *mut u8, to: *mut u8);
+    fn glo3_fiber_start();
 }
 
 // The switch: the callee-saved registers and the stack pointer saved where
-// `save` says, those of `to` taken up. A new fiber's stack holds the
-// registers it starts with (`r12` the fiber) and `glo3_fiber_start` to
-// return to.
+// `save` says, those of `to` taken up, for each machine and its C
+// (`first_frame` writes what a new fiber starts with). A Mach-O name is C's
+// with `_` before it.
+
+// x86-64, as Linux and macOS call (System V): rbx, rbp, r12-r15. A new
+// fiber starts with `r12` the fiber.
+#[cfg(all(target_arch = "x86_64", unix))]
+macro_rules! switch_sysv64 {
+    ($p:literal) => {
+        std::arch::global_asm!(
+            concat!(".globl ", $p, "glo3_switch"),
+            concat!($p, "glo3_switch:"),
+            "push rbp", "push rbx", "push r12", "push r13", "push r14", "push r15",
+            "mov [rdi], rsp",
+            "mov rsp, rsi",
+            "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp",
+            "ret",
+            concat!(".globl ", $p, "glo3_fiber_start"),
+            concat!($p, "glo3_fiber_start:"),
+            "mov rdi, r12",
+            "call {main}",
+            "ud2",
+            main = sym glo3_fiber_main,
+        );
+    };
+}
+#[cfg(all(target_arch = "x86_64", unix, not(target_vendor = "apple")))]
+switch_sysv64!("");
+#[cfg(all(target_arch = "x86_64", target_vendor = "apple"))]
+switch_sysv64!("_");
+
+// AArch64 (AAPCS64, as Linux and macOS call): x19-x28, fp (x29), lr (x30)
+// and d8-d15, 160 bytes below the stack pointer; `ret` goes on where the
+// switch to it was called. A new fiber starts with `x19` the fiber, and lr
+// `glo3_fiber_start`.
+#[cfg(target_arch = "aarch64")]
+macro_rules! switch_aapcs64 {
+    ($p:literal) => {
+        std::arch::global_asm!(
+            ".p2align 2",
+            concat!(".globl ", $p, "glo3_switch"),
+            concat!($p, "glo3_switch:"),
+            "sub sp, sp, #160",
+            "stp x19, x20, [sp, #0]",
+            "stp x21, x22, [sp, #16]",
+            "stp x23, x24, [sp, #32]",
+            "stp x25, x26, [sp, #48]",
+            "stp x27, x28, [sp, #64]",
+            "stp x29, x30, [sp, #80]",
+            "stp d8, d9, [sp, #96]",
+            "stp d10, d11, [sp, #112]",
+            "stp d12, d13, [sp, #128]",
+            "stp d14, d15, [sp, #144]",
+            "mov x9, sp",
+            "str x9, [x0]",
+            "mov sp, x1",
+            "ldp x19, x20, [sp, #0]",
+            "ldp x21, x22, [sp, #16]",
+            "ldp x23, x24, [sp, #32]",
+            "ldp x25, x26, [sp, #48]",
+            "ldp x27, x28, [sp, #64]",
+            "ldp x29, x30, [sp, #80]",
+            "ldp d8, d9, [sp, #96]",
+            "ldp d10, d11, [sp, #112]",
+            "ldp d12, d13, [sp, #128]",
+            "ldp d14, d15, [sp, #144]",
+            "add sp, sp, #160",
+            "ret",
+            ".p2align 2",
+            concat!(".globl ", $p, "glo3_fiber_start"),
+            concat!($p, "glo3_fiber_start:"),
+            "mov x0, x19",
+            "bl {main}",
+            "brk #0",
+            main = sym glo3_fiber_main,
+        );
+    };
+}
+#[cfg(all(target_arch = "aarch64", not(target_vendor = "apple")))]
+switch_aapcs64!("");
+#[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
+switch_aapcs64!("_");
+
+// x86-64 Windows: rbx, rbp, rdi, rsi, r12-r15 and xmm6-xmm15, and the
+// thread's stack as its information block (gs) says it is (its base,
+// its limit, and where it was reserved), which the system grows a stack by
+// and checks one against (`__chkstk`). A new fiber starts with `r12` the
+// fiber. Then `glo3_called_back` (`glo3_callback`): the five whole numbers
+// C gives a callback (rcx, rdx, r8, r9, then the stack) given to
+// `called_back` after `r10`, its callback.
+#[cfg(all(target_arch = "x86_64", windows))]
 std::arch::global_asm!(
     ".globl glo3_switch",
     "glo3_switch:",
-    "push rbp", "push rbx", "push r12", "push r13", "push r14", "push r15",
-    "mov [rdi], rsp",
-    "mov rsp, rsi",
-    "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp",
+    "push rbp", "push rbx", "push rdi", "push rsi", "push r12", "push r13", "push r14", "push r15",
+    "mov rax, qword ptr gs:[0x08]", "push rax",
+    "mov rax, qword ptr gs:[0x10]", "push rax",
+    "mov rax, qword ptr gs:[0x1478]", "push rax",
+    "sub rsp, 160",
+    "movaps xmmword ptr [rsp], xmm6",
+    "movaps xmmword ptr [rsp + 16], xmm7",
+    "movaps xmmword ptr [rsp + 32], xmm8",
+    "movaps xmmword ptr [rsp + 48], xmm9",
+    "movaps xmmword ptr [rsp + 64], xmm10",
+    "movaps xmmword ptr [rsp + 80], xmm11",
+    "movaps xmmword ptr [rsp + 96], xmm12",
+    "movaps xmmword ptr [rsp + 112], xmm13",
+    "movaps xmmword ptr [rsp + 128], xmm14",
+    "movaps xmmword ptr [rsp + 144], xmm15",
+    "mov qword ptr [rcx], rsp",
+    "mov rsp, rdx",
+    "movaps xmm6, xmmword ptr [rsp]",
+    "movaps xmm7, xmmword ptr [rsp + 16]",
+    "movaps xmm8, xmmword ptr [rsp + 32]",
+    "movaps xmm9, xmmword ptr [rsp + 48]",
+    "movaps xmm10, xmmword ptr [rsp + 64]",
+    "movaps xmm11, xmmword ptr [rsp + 80]",
+    "movaps xmm12, xmmword ptr [rsp + 96]",
+    "movaps xmm13, xmmword ptr [rsp + 112]",
+    "movaps xmm14, xmmword ptr [rsp + 128]",
+    "movaps xmm15, xmmword ptr [rsp + 144]",
+    "add rsp, 160",
+    "pop rax", "mov qword ptr gs:[0x1478], rax",
+    "pop rax", "mov qword ptr gs:[0x10], rax",
+    "pop rax", "mov qword ptr gs:[0x08], rax",
+    "pop r15", "pop r14", "pop r13", "pop r12", "pop rsi", "pop rdi", "pop rbx", "pop rbp",
     "ret",
     ".globl glo3_fiber_start",
     "glo3_fiber_start:",
-    "mov rdi, r12",
-    "call glo3_fiber_main",
+    "mov rcx, r12",
+    "sub rsp, 32",
+    "call {main}",
     "ud2",
+    ".globl glo3_called_back",
+    "glo3_called_back:",
+    "sub rsp, 56",
+    "mov rax, qword ptr [rsp + 96]",
+    "mov qword ptr [rsp + 40], rax",
+    "mov qword ptr [rsp + 32], r9",
+    "mov r9, r8",
+    "mov r8, rdx",
+    "mov rdx, rcx",
+    "mov rcx, r10",
+    "call {called_back}",
+    "add rsp, 56",
+    "ret",
+    main = sym glo3_fiber_main,
+    called_back = sym called_back,
 );
-
-extern "C" {
-    fn glo3_fiber_start();
-}
 
 /// Where a fiber begins: its body, which ends it (`glo3_fiber_finish`).
 #[no_mangle]
@@ -512,20 +1039,116 @@ pub extern "C" fn glo3_fiber_main(f: *mut Fiber) {
     glo3_wrong()
 }
 
-/// A fiber that will run `body` with the handler's block `data`, not
-/// started.
-#[no_mangle]
-pub extern "C" fn glo3_fiber_new(body: extern "C" fn(*mut Fiber), data: *mut u8) -> *mut Fiber {
-    let stack = STACKS.with(|s| s.borrow_mut().pop()).unwrap_or_else(|| {
-        // SAFETY: a new private mapping, the lowest page kept from use.
-        unsafe {
-            let p = mmap(std::ptr::null_mut(), FIBER_STACK, 3, 0x22 | 0x4000, -1, 0);
-            if p as isize == -1 {
-                glo3_wrong()
-            }
-            mprotect(p, 4096, 0);
-            p
+/// A new fiber's stack, `FIBER_STACK` bytes reserved: its lowest page kept
+/// from use, the rest memory once it is touched.
+#[cfg(unix)]
+fn new_stack() -> *mut u8 {
+    // SAFETY: a new private mapping, the lowest page kept from use.
+    unsafe {
+        let p = mmap(std::ptr::null_mut(), FIBER_STACK, 3, MAP_OWN | MAP_NORESERVE, -1, 0);
+        if p as isize == -1 {
+            glo3_wrong()
         }
+        mprotect(p, 4096, 0);
+        p
+    }
+}
+
+/// How much of a fiber's stack on Windows is memory from the start: the
+/// page below it is the stack's guard, which the system moves down, making
+/// memory of each page touched, as far as the base of the reservation (the
+/// fiber's stack as `glo3_switch` gives it to the thread's information
+/// block). Running out, it raises a stack overflow (`overflowed`).
+#[cfg(windows)]
+const STACK_COMMIT: usize = 64 << 10;
+
+#[cfg(windows)]
+fn new_stack() -> *mut u8 {
+    // SAFETY: a new reservation; memory made of its top, and a guard page
+    // below that.
+    unsafe {
+        let p = VirtualAlloc(std::ptr::null_mut(), FIBER_STACK, MEM_RESERVE, PAGE_READWRITE);
+        if p.is_null() {
+            glo3_wrong()
+        }
+        let top = p.add(FIBER_STACK);
+        if VirtualAlloc(top.sub(STACK_COMMIT), STACK_COMMIT, MEM_COMMIT, PAGE_READWRITE).is_null()
+            || VirtualAlloc(top.sub(STACK_COMMIT + 4096), 4096, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD).is_null()
+        {
+            glo3_wrong()
+        }
+        p
+    }
+}
+
+/// What a fiber's first switch to it takes up, written at the top of its
+/// stack: where it then is. It returns to `glo3_fiber_start` with the fiber
+/// in a register, the stack at a multiple of 16, as a call wants it before
+/// it is made.
+///
+/// # Safety
+/// `stack` is a fiber's stack (`new_stack`), not in use.
+#[cfg(all(target_arch = "x86_64", unix))]
+unsafe fn first_frame(stack: *mut u8, f: *mut Fiber) -> *mut u8 {
+    // SAFETY: the top of the stack, written within it.
+    unsafe {
+        let top = stack.add(FIBER_STACK).cast::<u64>();
+        let frame = top.sub(9);
+        *frame.add(6) = glo3_fiber_start as *const () as usize as u64;
+        *frame.add(7) = 0;
+        *frame.add(8) = 0;
+        *frame.add(0) = 0; // r15
+        *frame.add(1) = 0; // r14
+        *frame.add(2) = 0; // r13
+        *frame.add(3) = f as u64; // r12
+        *frame.add(4) = 0; // rbx
+        *frame.add(5) = 0; // rbp
+        frame.cast::<u8>()
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn first_frame(stack: *mut u8, f: *mut Fiber) -> *mut u8 {
+    // SAFETY: the top of the stack, written within it.
+    unsafe {
+        let top = stack.add(FIBER_STACK).cast::<u64>();
+        let frame = top.sub(20);
+        for i in 0..20 {
+            *frame.add(i) = 0;
+        }
+        *frame.add(0) = f as u64; // x19
+        *frame.add(11) = glo3_fiber_start as *const () as usize as u64; // lr
+        frame.cast::<u8>()
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", windows))]
+unsafe fn first_frame(stack: *mut u8, f: *mut Fiber) -> *mut u8 {
+    // SAFETY: the top of the stack, written within it.
+    unsafe {
+        let top = stack.add(FIBER_STACK);
+        let frame = top.cast::<u64>().sub(34);
+        for i in 0..34 {
+            *frame.add(i) = 0;
+        }
+        // (xmm6-xmm15 are the first 20 words.)
+        *frame.add(20) = stack as u64; // where it was reserved
+        *frame.add(21) = top.sub(STACK_COMMIT) as u64; // its limit
+        *frame.add(22) = top as u64; // its base
+        *frame.add(26) = f as u64; // r12
+        *frame.add(31) = glo3_fiber_start as *const () as usize as u64;
+        frame.cast::<u8>()
+    }
+}
+
+/// A fiber that will run `body` with the handler's block `data`, not
+/// started; its handler serves the `nops` operations `ops`.
+#[no_mangle]
+pub extern "C" fn glo3_fiber_new(body: extern "C" fn(*mut Fiber), data: *mut u8, ops: *const u64, nops: u64) -> *mut Fiber {
+    let stack = STACKS.with(|s| s.borrow_mut().pop()).unwrap_or_else(|| {
+        let s = new_stack();
+        MADE.with(|m| m.borrow_mut().push(s as usize));
+        s
     });
     let f = Box::into_raw(Box::new(Fiber {
         magic: FIBER_MAGIC,
@@ -539,25 +1162,12 @@ pub extern "C" fn glo3_fiber_new(body: extern "C" fn(*mut Fiber), data: *mut u8)
         payload: std::ptr::null_mut(),
         resume: std::ptr::null_mut(),
         parent: std::ptr::null_mut(),
+        handlers: std::ptr::null_mut(),
+        ops,
+        nops,
     }));
-    // (Its first switch to it returns to `glo3_fiber_start` with the
-    // registers below: `r12` the fiber. The stack is then at a multiple of
-    // 16, as a call wants it before it is made.)
-    // SAFETY: the top of the new stack, written within it.
-    unsafe {
-        let top = stack.add(FIBER_STACK).cast::<u64>();
-        let frame = top.sub(9);
-        *frame.add(6) = glo3_fiber_start as *const () as usize as u64;
-        *frame.add(7) = 0;
-        *frame.add(8) = 0;
-        *frame.add(0) = 0; // r15
-        *frame.add(1) = 0; // r14
-        *frame.add(2) = 0; // r13
-        *frame.add(3) = f as u64; // r12
-        *frame.add(4) = 0; // rbx
-        *frame.add(5) = 0; // rbp
-        (*f).sp = frame.cast::<u8>();
-    }
+    // SAFETY: a stack of a fiber's, not in use.
+    unsafe { (*f).sp = first_frame(stack, f) };
     f
 }
 
@@ -571,15 +1181,22 @@ pub extern "C" fn glo3_fiber_data(f: *mut Fiber) -> *mut u8 {
 /// Run a fiber, with `resume` the block it is resumed with (none the first
 /// time, or to cancel it), until it gives its value, unwinds or performs:
 /// which (`Fiber::state`).
+/// (The handlers run in place of the stack that runs it are kept, and its
+/// own taken up; given back as it stops.)
 #[no_mangle]
 pub extern "C" fn glo3_fiber_run(f: *mut Fiber, resume: *mut u8) -> u64 {
+    let h = handlers();
     // SAFETY: `f` is a live fiber, not running.
     unsafe {
+        let parent = CURRENT.with(std::cell::Cell::get);
+        *kept_handlers(parent) = *h;
+        *h = (*f).handlers;
         (*f).resume = resume;
-        (*f).parent = CURRENT.with(std::cell::Cell::get);
+        (*f).parent = parent;
         CURRENT.with(|c| c.set(f));
         glo3_switch(&mut (*f).back, (*f).sp);
         CURRENT.with(|c| c.set((*f).parent));
+        *h = *kept_handlers((*f).parent);
         (*f).state
     }
 }
@@ -611,6 +1228,7 @@ pub extern "C" fn glo3_perform(op: u64, payload: *mut u8) -> *mut u8 {
         (*f).state = 2;
         (*f).op = op;
         (*f).payload = payload;
+        (*f).handlers = *handlers();
         glo3_switch(&mut (*f).sp, (*f).back);
         let r = (*f).resume;
         if r.is_null() {
@@ -697,16 +1315,89 @@ pub extern "C" fn glo3_flush() {
 /// `Heap`).
 struct Cells {
     cells: Vec<Option<Box<[u8]>>>,
-    /// How many threads run the program, and how many of them wait.
+    /// How many threads run the program, and the cell each one that waits
+    /// waits for.
     threads: usize,
-    waiting: usize,
+    waiting: Vec<usize>,
 }
 
-static CELLS: Mutex<Cells> = Mutex::new(Cells { cells: Vec::new(), threads: 1, waiting: 0 });
+impl Cells {
+    /// Whether every thread but the caller waits for a cell that is still
+    /// empty: then none can fill one. (One whose cell has been filled is
+    /// about to wake and go on.)
+    fn stuck(&self) -> bool {
+        let stuck = self.waiting.iter().filter(|&&at| self.cells.get(at).is_some_and(Option::is_none)).count();
+        stuck + 1 >= self.threads
+    }
+}
+
+static CELLS: Mutex<Cells> = Mutex::new(Cells { cells: Vec::new(), threads: 1, waiting: Vec::new() });
 static FILLED: std::sync::Condvar = std::sync::Condvar::new();
 
-fn cells() -> std::sync::MutexGuard<'static, Cells> {
-    CELLS.lock().unwrap_or_else(|e| e.into_inner())
+/// ThreadSanitizer's `__tsan_acquire` and `__tsan_release`, where the
+/// program was built with it (`GLORIOUS_SANITIZE=thread`).
+type Annotate = unsafe extern "C" fn(*const u8);
+static TSAN: std::sync::LazyLock<Option<(Annotate, Annotate)>> = std::sync::LazyLock::new(|| {
+    // SAFETY: names ended by a zero; what they find has this type.
+    unsafe {
+        let acquire = dlsym(std::ptr::null_mut(), c"__tsan_acquire".as_ptr().cast());
+        let release = dlsym(std::ptr::null_mut(), c"__tsan_release".as_ptr().cast());
+        (!acquire.is_null() && !release.is_null()).then(|| {
+            (std::mem::transmute::<*mut u8, Annotate>(acquire), std::mem::transmute::<*mut u8, Annotate>(release))
+        })
+    }
+});
+
+/// The sanitizer told that what holds the cells' lock now comes after
+/// whatever let it go before (`acquire`), or the other way (`release`).
+fn order_cells(release: bool) {
+    if let Some((a, r)) = *TSAN {
+        // SAFETY: the sanitizer's own functions, given an address.
+        unsafe { (if release { r } else { a })(std::ptr::from_ref(&CELLS).cast()) };
+    }
+}
+
+/// The cells' lock, held. The sanitizer is told what it orders: this
+/// runtime is not instrumented and Rust's `Mutex` is a futex it does not
+/// see, so without this each value passed through a cell would look raced.
+struct CellsHeld(Option<std::sync::MutexGuard<'static, Cells>>);
+
+fn cells() -> CellsHeld {
+    let held = CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    order_cells(false);
+    CellsHeld(Some(held))
+}
+
+impl CellsHeld {
+    /// Let go until a cell is put or a thread ends; then held again.
+    fn wait(mut self) -> CellsHeld {
+        let held = self.0.take().expect("the cells' lock held");
+        order_cells(true);
+        let held = FILLED.wait(held).unwrap_or_else(|e| e.into_inner());
+        order_cells(false);
+        CellsHeld(Some(held))
+    }
+}
+
+impl Drop for CellsHeld {
+    fn drop(&mut self) {
+        if self.0.is_some() {
+            order_cells(true);
+        }
+    }
+}
+
+impl std::ops::Deref for CellsHeld {
+    type Target = Cells;
+    fn deref(&self) -> &Cells {
+        self.0.as_ref().expect("the cells' lock held")
+    }
+}
+
+impl std::ops::DerefMut for CellsHeld {
+    fn deref_mut(&mut self) -> &mut Cells {
+        self.0.as_mut().expect("the cells' lock held")
+    }
 }
 
 /// Host operation 6: a new cell holding the `size` bytes at `at`; its number.
@@ -742,13 +1433,15 @@ pub unsafe extern "C" fn glo3_heap_take(at: i64, out: *mut u8, size: i64) {
         }
         // (Empty: another thread may fill it, unless every other one waits
         // too.)
-        if c.waiting + 1 >= c.threads {
+        if c.stuck() {
             drop(c);
             glo3_wrong()
         }
-        c.waiting += 1;
-        c = FILLED.wait(c).unwrap_or_else(|e| e.into_inner());
-        c.waiting -= 1;
+        let at = at as usize;
+        c.waiting.push(at);
+        c = c.wait();
+        let me = c.waiting.iter().position(|&w| w == at).expect("counted as waiting");
+        c.waiting.swap_remove(me);
     }
 }
 
@@ -833,16 +1526,20 @@ pub unsafe extern "C" fn glo3_callback(
     code: *const u8,
     env: *const u8,
 ) -> u64 {
-    extern "C" {
-        fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
-    }
     let ctx = Box::into_raw(Box::new(Callback { adapt, code, env, owner: std::thread::current().id() }));
     // (Kept, with what it runs, for as long as the program: C may call it
     // at any time.)
     CALLBACKS.lock().unwrap_or_else(|e| e.into_inner()).push(ctx as usize);
-    // The values C gives move over by one, the first becomes `ctx`, and
-    // `called_back` is jumped to: mov r9, r8; mov r8, rcx; mov rcx, rdx;
-    // mov rdx, rsi; mov rsi, rdi; mov rdi, ctx; mov rax, called_back; jmp rax.
+    // SAFETY: code that calls `called_back` with `ctx`, as C calls it.
+    unsafe { executable(&trampoline(ctx)) as u64 }
+}
+
+/// The code of a callback: the values C gives it moved over by one, the
+/// first becoming `ctx`, and `called_back` jumped to. x86-64 (System V):
+/// mov r9, r8; mov r8, rcx; mov rcx, rdx; mov rdx, rsi; mov rsi, rdi; mov
+/// rdi, ctx; mov rax, called_back; jmp rax.
+#[cfg(all(target_arch = "x86_64", unix))]
+fn trampoline(ctx: *const Callback) -> Vec<u8> {
     let mut code: Vec<u8> = vec![
         0x4D, 0x89, 0xC1, 0x49, 0x89, 0xC8, 0x48, 0x89, 0xD1, 0x48, 0x89, 0xF2, 0x48, 0x89, 0xFE, 0x48, 0xBF,
     ];
@@ -850,23 +1547,182 @@ pub unsafe extern "C" fn glo3_callback(
     code.extend_from_slice(&[0x48, 0xB8]);
     code.extend_from_slice(&(called_back as *const () as u64).to_le_bytes());
     code.extend_from_slice(&[0xFF, 0xE0]);
-    // SAFETY: a page of its own, readable, writable and executable.
+    code
+}
+
+#[cfg(all(target_arch = "x86_64", windows))]
+extern "C" {
+    fn glo3_called_back();
+}
+
+/// x86-64 Windows: one value more than C passes in registers, moved by
+/// `glo3_called_back` (`glo3_switch`'s assembly), which takes `ctx` in
+/// r10: mov r10, ctx; mov rax, glo3_called_back; jmp rax.
+#[cfg(all(target_arch = "x86_64", windows))]
+fn trampoline(ctx: *const Callback) -> Vec<u8> {
+    let mut code: Vec<u8> = vec![0x49, 0xBA];
+    code.extend_from_slice(&(ctx as u64).to_le_bytes());
+    code.extend_from_slice(&[0x48, 0xB8]);
+    code.extend_from_slice(&(glo3_called_back as *const () as u64).to_le_bytes());
+    code.extend_from_slice(&[0xFF, 0xE0]);
+    code
+}
+
+/// AArch64: mov x5, x4; mov x4, x3; mov x3, x2; mov x2, x1; mov x1, x0;
+/// ldr x0, ctx; ldr x16, called_back; br x16; then the two words loaded.
+#[cfg(target_arch = "aarch64")]
+fn trampoline(ctx: *const Callback) -> Vec<u8> {
+    let words: [u32; 8] = [0xAA04_03E5, 0xAA03_03E4, 0xAA02_03E3, 0xAA01_03E2, 0xAA00_03E1, 0x5800_0060, 0x5800_0090, 0xD61F_0200];
+    let mut code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    code.extend_from_slice(&(ctx as u64).to_le_bytes());
+    code.extend_from_slice(&(called_back as *const () as u64).to_le_bytes());
+    code
+}
+
+/// A page of its own holding `code`, which may run and is no longer
+/// written.
+///
+/// # Safety
+/// `code` is machine code for this machine.
+#[cfg(all(unix, not(all(target_vendor = "apple", target_arch = "aarch64"))))]
+unsafe fn executable(code: &[u8]) -> *mut u8 {
+    // SAFETY: a new private page, written, then made executable.
     unsafe {
-        let page = mmap(std::ptr::null_mut(), 4096, 7, 0x22, -1, 0);
+        let page = mmap(std::ptr::null_mut(), 4096, 3, MAP_OWN, -1, 0);
         if page as isize == -1 {
             glo3_wrong()
         }
         std::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len());
-        page as u64
+        if mprotect(page, 4096, 5) != 0 {
+            glo3_wrong()
+        }
+        flush_icache(page, code.len());
+        page
+    }
+}
+
+// macOS on Apple silicon: a page is never writable and executable at once,
+// and code that is not signed runs only from a page mapped for it
+// (`MAP_JIT`), made writable for the thread writing it while it does.
+#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+extern "C" {
+    fn pthread_jit_write_protect_np(enabled: i32);
+    fn sys_icache_invalidate(start: *mut std::ffi::c_void, len: usize);
+}
+
+#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+unsafe fn executable(code: &[u8]) -> *mut u8 {
+    const MAP_JIT: i32 = 0x0800;
+    // SAFETY: a new page mapped for code, written by this thread.
+    unsafe {
+        let page = mmap(std::ptr::null_mut(), 16 << 10, 7, MAP_OWN | MAP_JIT, -1, 0);
+        if page as isize == -1 {
+            glo3_wrong()
+        }
+        pthread_jit_write_protect_np(0);
+        std::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len());
+        pthread_jit_write_protect_np(1);
+        sys_icache_invalidate(page.cast(), code.len());
+        page
+    }
+}
+
+#[cfg(windows)]
+unsafe fn executable(code: &[u8]) -> *mut u8 {
+    // SAFETY: a new page, written, then made executable.
+    unsafe {
+        let page = VirtualAlloc(std::ptr::null_mut(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if page.is_null() {
+            glo3_wrong()
+        }
+        std::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len());
+        let mut old = 0u32;
+        if VirtualProtect(page, 4096, PAGE_EXECUTE_READ, &mut old) == 0 {
+            glo3_wrong()
+        }
+        FlushInstructionCache(-1, page, code.len());
+        page
+    }
+}
+
+/// Code just written, made what the machine runs: on x86-64, nothing to do.
+#[cfg(all(target_arch = "x86_64", unix))]
+fn flush_icache(_at: *mut u8, _n: usize) {}
+
+/// On AArch64, each line of it cleaned from the data cache, then let go of
+/// from the instruction cache (as C's `__clear_cache`).
+#[cfg(all(target_arch = "aarch64", not(target_vendor = "apple")))]
+fn flush_icache(at: *mut u8, n: usize) {
+    use std::arch::asm;
+    let ctr: u64;
+    // SAFETY: reading the cache type register, which user code may.
+    unsafe { asm!("mrs {}, ctr_el0", out(reg) ctr) };
+    let dline = 4usize << ((ctr >> 16) & 15);
+    let iline = 4usize << (ctr & 15);
+    let (start, end) = (at as usize, at as usize + n);
+    // SAFETY: cache maintenance of memory of the program's own.
+    unsafe {
+        let mut a = start & !(dline - 1);
+        while a < end {
+            asm!("dc cvau, {}", in(reg) a);
+            a += dline;
+        }
+        asm!("dsb ish");
+        let mut a = start & !(iline - 1);
+        while a < end {
+            asm!("ic ivau, {}", in(reg) a);
+            a += iline;
+        }
+        asm!("dsb ish", "isb");
     }
 }
 
 // A stack run out of: the page below it touched (a fiber's, `FIBER_STACK`;
 // a thread's, below where its stack is) is told from any other fault, and
 // the program stops as one that went wrong, saying why, what it wrote so
-// far written. (The handler runs on a stack of its own, the thread's
-// `sigaltstack`.)
+// far written. (On Linux and macOS the handler runs on a stack of its own,
+// the thread's `sigaltstack`; on Windows on what the system keeps of the
+// stack that ran out, `SetThreadStackGuarantee`.)
 
+thread_local! {
+    /// The lowest address of the running thread's own stack (not a fiber's).
+    static THREAD_LOW: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether a fault at `at` is the running stack run out of.
+fn stack_exhausted(at: usize) -> bool {
+    let low = THREAD_LOW.with(std::cell::Cell::get);
+    let page = 4096;
+    (low != 0 && at + (1 << 20) >= low && at < low + 16 * page)
+        || MADE.with(|m| m.try_borrow().is_ok_and(|m| m.iter().any(|&base| at >= base && at < base + 16 * page)))
+}
+
+/// The stack ran out: what was written so far written (where the output is
+/// not held now), said, and the program stopped.
+fn stack_exhausted_exit() -> ! {
+    if let Ok(mut io) = IO.try_lock() {
+        if let Some(io) = io.as_mut() {
+            let _ = io.out.flush();
+        }
+    }
+    let msg = b"the program went wrong: its stack is exhausted\n";
+    // SAFETY: a write and an exit, as a signal handler may make them.
+    #[cfg(unix)]
+    unsafe {
+        write(2, msg.as_ptr().cast(), msg.len());
+        _exit(2)
+    }
+    // SAFETY: a write to standard error, and the process ended.
+    #[cfg(windows)]
+    unsafe {
+        let mut n = 0u32;
+        WriteFile(GetStdHandle(-12i32 as u32), msg.as_ptr(), msg.len() as u32, &mut n, std::ptr::null_mut());
+        TerminateProcess(-1, 2);
+        std::process::abort()
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[repr(C)]
 struct SigAction {
     handler: usize,
@@ -875,6 +1731,29 @@ struct SigAction {
     restorer: usize,
 }
 
+#[cfg(target_os = "linux")]
+impl SigAction {
+    fn new(handler: usize, flags: i32) -> Self {
+        SigAction { handler, mask: [0; 16], flags, restorer: 0 }
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+#[repr(C)]
+struct SigAction {
+    handler: usize,
+    mask: u32,
+    flags: i32,
+}
+
+#[cfg(target_vendor = "apple")]
+impl SigAction {
+    fn new(handler: usize, flags: i32) -> Self {
+        SigAction { handler, mask: 0, flags }
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[repr(C)]
 struct AltStack {
     sp: *mut u8,
@@ -882,34 +1761,84 @@ struct AltStack {
     size: usize,
 }
 
+#[cfg(target_vendor = "apple")]
+#[repr(C)]
+struct AltStack {
+    sp: *mut u8,
+    size: usize,
+    flags: i32,
+}
+
+/// The signals, `sigaction`'s flags (`SA_SIGINFO`, `SA_ONSTACK`), and where
+/// `siginfo_t` has the address that faulted.
+#[cfg(unix)]
+const SIGSEGV: i32 = 11;
+#[cfg(target_os = "linux")]
+const SIGBUS: i32 = 7;
+#[cfg(target_os = "linux")]
+const SA_SIGINFO_ONSTACK: i32 = 4 | 0x0800_0000;
+#[cfg(target_os = "linux")]
+const SI_ADDR: usize = 16;
+#[cfg(target_vendor = "apple")]
+const SIGBUS: i32 = 10;
+#[cfg(target_vendor = "apple")]
+const SA_SIGINFO_ONSTACK: i32 = 0x40 | 0x1;
+#[cfg(target_vendor = "apple")]
+const SI_ADDR: usize = 24;
+
+#[cfg(unix)]
 extern "C" {
     fn sigaction(sig: i32, act: *const SigAction, old: *mut SigAction) -> i32;
     fn sigaltstack(ss: *const AltStack, old: *mut AltStack) -> i32;
     fn pthread_self() -> usize;
-    fn pthread_getattr_np(thread: usize, attr: *mut [u64; 8]) -> i32;
-    fn pthread_attr_getstack(attr: *const [u64; 8], addr: *mut *mut u8, size: *mut usize) -> i32;
-    fn pthread_attr_destroy(attr: *mut [u64; 8]) -> i32;
     fn write(fd: i32, buf: *const std::ffi::c_void, n: usize) -> isize;
     fn _exit(code: i32) -> !;
 }
 
-thread_local! {
-    /// The lowest address of the running thread's own stack (not a fiber's).
-    static THREAD_LOW: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn pthread_getattr_np(thread: usize, attr: *mut [u64; 8]) -> i32;
+    fn pthread_attr_getstack(attr: *const [u64; 8], addr: *mut *mut u8, size: *mut usize) -> i32;
+    fn pthread_attr_destroy(attr: *mut [u64; 8]) -> i32;
 }
 
-const SIGBUS: i32 = 7;
-const SIGSEGV: i32 = 11;
+#[cfg(target_vendor = "apple")]
+extern "C" {
+    fn pthread_get_stackaddr_np(thread: usize) -> *mut u8;
+    fn pthread_get_stacksize_np(thread: usize) -> usize;
+}
+
+/// The lowest address of the running thread's stack, where it is known.
+#[cfg(target_os = "linux")]
+fn thread_low() -> Option<usize> {
+    // SAFETY: the C library's calls on this thread, each given what it fills.
+    unsafe {
+        let mut attr = [0u64; 8];
+        if pthread_getattr_np(pthread_self(), &mut attr) != 0 {
+            return None;
+        }
+        let mut addr = std::ptr::null_mut();
+        let mut size = 0;
+        let got = pthread_attr_getstack(&attr, &mut addr, &mut size) == 0;
+        pthread_attr_destroy(&mut attr);
+        got.then_some(addr as usize)
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn thread_low() -> Option<usize> {
+    // SAFETY: the C library's calls on this thread. (`stackaddr` is its top.)
+    unsafe {
+        let t = pthread_self();
+        let top = pthread_get_stackaddr_np(t) as usize;
+        (top != 0).then(|| top - pthread_get_stacksize_np(t))
+    }
+}
 
 /// The handler of the faults a stack run out of makes, for every thread.
+#[cfg(unix)]
 fn on_overflow() {
-    let act = SigAction {
-        handler: overflowed as *const () as usize,
-        mask: [0; 16],
-        // (SA_SIGINFO, SA_ONSTACK.)
-        flags: 4 | 0x0800_0000,
-        restorer: 0,
-    };
+    let act = SigAction::new(overflowed as *const () as usize, SA_SIGINFO_ONSTACK);
     // SAFETY: a handler as the C library's `sigaction` takes it.
     unsafe {
         sigaction(SIGSEGV, &act, std::ptr::null_mut());
@@ -918,20 +1847,15 @@ fn on_overflow() {
 }
 
 /// The running thread's stack noted, and a stack for the handler.
+#[cfg(unix)]
 pub(crate) fn note_stack() {
-    // SAFETY: the C library's calls on this thread, each given what it fills.
+    if let Some(low) = thread_low() {
+        THREAD_LOW.with(|l| l.set(low));
+    }
+    const ALT: usize = 64 << 10;
+    // SAFETY: a new private mapping, given to this thread's handler.
     unsafe {
-        let mut attr = [0u64; 8];
-        if pthread_getattr_np(pthread_self(), &mut attr) == 0 {
-            let mut addr = std::ptr::null_mut();
-            let mut size = 0;
-            if pthread_attr_getstack(&attr, &mut addr, &mut size) == 0 {
-                THREAD_LOW.with(|l| l.set(addr as usize));
-            }
-            pthread_attr_destroy(&mut attr);
-        }
-        const ALT: usize = 64 << 10;
-        let sp = mmap(std::ptr::null_mut(), ALT, 3, 0x22, -1, 0);
+        let sp = mmap(std::ptr::null_mut(), ALT, 3, MAP_OWN, -1, 0);
         if sp as isize != -1 {
             sigaltstack(&AltStack { sp, flags: 0, size: ALT }, std::ptr::null_mut());
         }
@@ -940,37 +1864,82 @@ pub(crate) fn note_stack() {
 
 /// # Safety
 /// Called by the system for SIGSEGV or SIGBUS, with what faulted.
+#[cfg(unix)]
 unsafe extern "C" fn overflowed(sig: i32, info: *const u8, _ctx: *mut u8) {
     // (The address that faulted, `si_addr`.)
     // SAFETY: the system's `siginfo_t` for this fault.
-    let at = unsafe { *(info.add(16) as *const usize) };
-    let fiber = CURRENT.with(std::cell::Cell::get);
-    let low = THREAD_LOW.with(std::cell::Cell::get);
-    let page = 4096;
-    let exhausted = if fiber.is_null() {
-        low != 0 && at + (1 << 20) >= low && at < low + 16 * page
-    } else {
-        // SAFETY: the running fiber, alive.
-        let base = unsafe { (*fiber).stack } as usize;
-        at >= base && at < base + 16 * page
-    };
-    if !exhausted {
+    let at = unsafe { *(info.add(SI_ADDR) as *const usize) };
+    if !stack_exhausted(at) {
         // (Any other fault: as it would have been.)
-        let act = SigAction { handler: 0, mask: [0; 16], flags: 0, restorer: 0 };
+        let act = SigAction::new(0, 0);
         // SAFETY: the default action back; the fault happens again.
         unsafe { sigaction(sig, &act, std::ptr::null_mut()) };
         return;
     }
-    // (What was written so far, where the output is not held now.)
-    if let Ok(mut io) = IO.try_lock() {
-        if let Some(io) = io.as_mut() {
-            let _ = io.out.flush();
-        }
-    }
-    let msg = b"the program went wrong: its stack is exhausted\n";
-    // SAFETY: a write and an exit, as a signal handler may make them.
+    stack_exhausted_exit()
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn VirtualAlloc(at: *mut u8, size: usize, kind: u32, protect: u32) -> *mut u8;
+    fn VirtualProtect(at: *mut u8, size: usize, protect: u32, old: *mut u32) -> i32;
+    fn FlushInstructionCache(process: isize, at: *const u8, size: usize) -> i32;
+    fn AddVectoredExceptionHandler(first: u32, handler: unsafe extern "system" fn(*const *const u8) -> i32) -> *mut u8;
+    fn SetThreadStackGuarantee(size: *mut u32) -> i32;
+    fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+    fn GetStdHandle(which: u32) -> isize;
+    fn WriteFile(file: isize, buf: *const u8, n: u32, written: *mut u32, overlapped: *mut u8) -> i32;
+    fn TerminateProcess(process: isize, code: u32) -> i32;
+}
+
+#[cfg(windows)]
+const MEM_COMMIT: u32 = 0x1000;
+#[cfg(windows)]
+const MEM_RESERVE: u32 = 0x2000;
+#[cfg(windows)]
+const PAGE_READWRITE: u32 = 0x04;
+#[cfg(windows)]
+const PAGE_EXECUTE_READ: u32 = 0x20;
+#[cfg(windows)]
+const PAGE_GUARD: u32 = 0x100;
+
+#[cfg(windows)]
+fn on_overflow() {
+    // SAFETY: a handler as the system takes it, called first.
+    unsafe { AddVectoredExceptionHandler(1, overflowed) };
+}
+
+/// The running thread's stack noted, and room kept on it for the handler.
+#[cfg(windows)]
+pub(crate) fn note_stack() {
+    // SAFETY: the system's calls on this thread, each given what it fills.
     unsafe {
-        write(2, msg.as_ptr().cast(), msg.len());
-        _exit(2)
+        let (mut low, mut high) = (0, 0);
+        GetCurrentThreadStackLimits(&mut low, &mut high);
+        THREAD_LOW.with(|l| l.set(low));
+        let mut keep: u32 = 64 << 10;
+        SetThreadStackGuarantee(&mut keep);
     }
+}
+
+/// A stack overflow (`STATUS_STACK_OVERFLOW`), or an access below a fiber's
+/// stack (`STATUS_ACCESS_VIOLATION`, the address its second parameter):
+/// the program stopped. Any other exception is left to whoever handles it.
+///
+/// # Safety
+/// Called by the system with an `EXCEPTION_POINTERS`, its record first.
+#[cfg(windows)]
+unsafe extern "system" fn overflowed(info: *const *const u8) -> i32 {
+    // SAFETY: the system's record of the exception.
+    let exhausted = unsafe {
+        let rec = *info;
+        let code = *(rec as *const u32);
+        code == 0xC000_00FD || (code == 0xC000_0005 && stack_exhausted(*(rec.add(40) as *const usize)))
+    };
+    if !exhausted {
+        // (EXCEPTION_CONTINUE_SEARCH.)
+        return 0;
+    }
+    stack_exhausted_exit()
 }

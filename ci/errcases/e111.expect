@@ -1,1 +1,1 @@
-error: 1:68: in `main`: calling `get` may read `x` while `p` holds a `&mut` reference to it
+error: 1:71: in `main`: calling `get` may read `x` while `p` holds a `&mut` reference to it

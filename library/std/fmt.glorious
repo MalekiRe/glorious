@@ -3,3 +3,40 @@
 // are the prelude's (`prelude/string.glorious`), named here again.
 
 pub use prelude::{Formatter, FormatError, Display, Debug, format, format_debug, to_string};
+// Whole numbers in a radix and read from text are their types' own
+// (`i64::format_radix`, `"ff".parse()`, `u8::from_str_radix`); why they fail
+// is the prelude's.
+pub use prelude::{RadixError, IntParseError, FloatParseError, FromStr};
+
+// A float with so many digits after its point, the nearest (ties to even),
+// as Rust's `format!("{:.2}", x)`: `inf`, `-inf`, `NaN` as Rust writes them.
+// The digits are exact to 17 significant ones; past them, zeros.
+pub fn fixed(x: f64, places: usize) -> String {
+    let bits = f64_bits(x);
+    let wide = int_and(bits, 9223372036854775807);
+    let negative = bits < 0;
+    if(wide >= 9218868437227405312) {
+        String::from(if(wide > 9218868437227405312) { "NaN" } else { if(negative) { "-inf" } else { "inf" } })
+    } else {
+        let places_i = places as i64;
+        // (`digits` times ten to `exp10` is the number rounded to whole
+        // units of the last place asked for, or to 17 digits.)
+        let lead = if(wide == 0) { 0 } else { f64_exp10(wide, 17) + 16 };
+        let p = lead + 1 + places_i;
+        let (digits, exp10) = if(wide == 0) { (0, 0 - places_i) } else { if(p >= 17) { (f64_digits(wide, 17), f64_exp10(wide, 17)) } else { if(p >= 1) { (f64_digits(wide, p), f64_exp10(wide, p)) } else {
+            // (Below half a unit of the last place, or a tie, is 0 of it.)
+            if(p == 0 and { f64_digits(wide, 17) > 50000000000000000 }) { (1, 0 - places_i) } else { (0, 0 - places_i) }
+        } } };
+        // (The number in units of the last place asked for, as digits.)
+        let mut units = to_string(&digits);
+        let mut z = exp10 + places_i;
+        while({ z > 0 }) { String::push(&mut units, '0'); z = z - 1 };
+        while({ (String::len(&units) as i64) < places_i + 1 }) { String::insert(&mut units, 0, '0').unwrap() };
+        let cut = String::len(&units) - places;
+        let mut out = String::with_capacity(String::len(&units) + 2);
+        if(negative) { String::push(&mut out, '-') } else { () };
+        String::push_str(&mut out, StrRef::slice(String::as_str(&units), 0, cut));
+        if(places > 0) { String::push(&mut out, '.'); String::push_str(&mut out, StrRef::slice(String::as_str(&units), cut, String::len(&units))) } else { () };
+        out
+    }
+}

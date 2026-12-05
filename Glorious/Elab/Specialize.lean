@@ -636,9 +636,32 @@ def scalarBody (names : Syntax.Names) (lits : Std.HashMap (Syntax.FnName × Nat)
           return ← Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none Known.strAt))
             #[at_, ← Flat.pushExpr (.int bytes.length)])
         | .scalar t =>
-          let lit ← Flat.pushExpr (body.expr e)
+          -- (A float written without a suffix, made an `f32`: its bits at
+          -- that width, `%float(f64_of(bits), bits32)`.)
+          if let .call _ f #[_, narrow] := body.expr e then
+            if body.mark? f == some .float then
+              return ← Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none (names.ident s!"{t}_of"))) #[← Flat.pushExpr (body.expr narrow)])
+          -- (128 bits without a sign are held as the same bits with one,
+          -- as a literal written `..u128` is, `Parse.typedInt`.)
+          let lit ← Flat.pushExpr (match body.expr e with
+            | .int v => if t == "u128" && v ≥ 170141183460469231731687303715884105728
+                then .int (v - 340282366920938463463374607431768211456) else .int v
+            | other => other)
           Flat.pushExpr (.call 0 (← Flat.pushExpr (.name none (names.ident s!"{t}_of"))) #[lit]) }
   rw.body body
+
+/-- Each `x as T` the checker found of a float (`casts`: by the identity of
+the `int_as` call, the operation for it, `int_as_float`, `float_as_int` or
+`float_as_float`) written as a call of it: Core's types do not tell a float
+from a whole number of its width, the checker's do (`Check.floatCasts`). -/
+def floatAsBody (names : Syntax.Names) (casts : Std.HashMap Nat String) (body : Flat.Body) : Flat.Body :=
+  let rw : Flat.FRewrite :=
+    { onExpr := fun go b e => match b.expr e with
+        | .call id _ args => (casts[b.idOf e]?).map fun g => do
+            let args ← args.mapM go.ex
+            Flat.pushExprAs (.call id (← Flat.pushExpr (.name none (names.ident g))) args) (b.idOf e)
+        | _ => none }
+  if casts.isEmpty then body else rw.body body
 
 /-- A function's body with each local the checker found to be a place
 (`Blocks.places`) kept in a cell where it is bound: the `let` at its place

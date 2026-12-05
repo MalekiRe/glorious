@@ -1,5 +1,6 @@
 // Putting values in order.
 
+#[prelude]
 pub enum Ordering { Less, Equal, Greater }
 
 // How `a` stands to `b`.

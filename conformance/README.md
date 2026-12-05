@@ -2,13 +2,17 @@
 
 Cases of what a conforming implementation of Glorious must accept and print,
 and must refuse, one file per chapter of the language specification
-(`glorious-language-specification.md`, consolidated draft 1.0). They are
+(`glorious-language-specification.md`, consolidated draft 1.0) as the
+decisions of `docs/spec-freeze.md` §5 ("Decisions taken") amend it. They are
 written from the specification, from the standard library specification
 where a case needs a library name, and from `docs/stability.md` for what is
 implemented and how it differs, not from the compiler's internals or its own
-tests (`tests/*.cases`). A case that stage 1 fails because it differs from the
-specification is written to the specification and listed below as a known
-failure.
+tests (`tests/*.cases`). Where a decision amends the specification, the case
+is written to the decision and says so (`spec-freeze.md §5 Qn`, with the
+difference Δn of `docs/stability.md` it ratifies). A case that stage 1 fails
+because it differs from the specification, or from a decision it does not
+implement yet, is written to the specification or the decision and listed
+below as a known failure.
 
 ## Running
 
@@ -47,7 +51,8 @@ the exact standard output
 
 `NAME` is unique in the suite (lower case, digits, `-`); `§SECTION` is the
 section of the specification the case tests (`§21` for the required cases
-L01-L48, `§22` for the decision register); `SECONDS` overrides `-t`. Lines of
+L01-L48, `§22` for the decision register, `§23.n` for section n of
+`docs/concurrency.md`); `SECONDS` overrides `-t`. Lines of
 `main.glorious` count from the line after the comments. The outcome is one
 of:
 
@@ -77,13 +82,17 @@ Observable output needs a little of the library: `say(x)` writes `x`
 and float types; `bit_and`, `bit_or`, `shl`; `String::from`, `String::len`,
 `String::as_str`, `len` of a string literal, `eq`; `size_of`, `align_of`;
 `std::ffi` (`c_int`, `c_bool`, `c_bool_from_bool`, `bool_from_c_bool`);
-`ptr_from_ref`; and from the C library `abs`, `labs`, `llabs`, `cos`, `sqrt`,
-`fmax`, `malloc`, `free`. Their names are stage 1's where the library
-specification does not settle one (`String::from`, `say`). In stage 1 `say` is
-no effect (stability Δ28); an implementation in which writing output is an
-effect provides `say` to the suite unrestricted. The language spec gives no
-method syntax (§13.2), so no case uses a dot call except the one that checks
-it is refused.
+`ptr_from_ref`; the unsafe memory operations `mem_alloc`, `mem_free`,
+`mem_copy`, `ptr_read`, `ptr_write`, `transmute`; `std::thread` (chapter
+23); and from the C library `abs`, `labs`, `llabs`, `cos`, `sqrt`, `fmax`,
+`malloc`, `free`. Their names are stage 1's where the library specification
+does not settle one (`String::from`, `say`). Writing output is an effect
+(spec-freeze.md §5 Q5): the library's `print` performs it, and the cases
+that test that use `print`; the suite's `say` is provided to every case
+unrestricted, outside rows, so that a case's rows are about what it tests.
+(In stage 1 neither is an effect yet, stability Δ28.) Dot calls are the
+amended §13.2's (spec-freeze.md §5 Q1, Δ14); outside the cases of §13.2 the
+cases call functions by path.
 
 ## Chapters
 
@@ -111,12 +120,19 @@ it is refused.
 | `20-grammar.cases` | 20. Compact grammar and declaration inventory |
 | `21-required.cases` | 21. Required conformance cases L01-L48 |
 | `22-decisions.cases` | 22. Decision register |
+| `23-threads.cases` | Threads and the memory model (`docs/concurrency.md`, spec-freeze.md §5 Q10) |
 
-Chapter 23 (the source register) states no requirement. §17's cross-engine
-requirements (one backing allocation seen by VM and native code, descriptors)
-need two engines in one process; run the suite with `-c "glorious check"` to
-compare stage 1's two machines on every case, and natively through a command
-that builds and runs (`glorious native`).
+The specification's chapter 23 (the source register) states no
+requirement; threads, specified for 1.0 by spec-freeze.md §5 Q10, take its
+number: in `23-threads.cases` a header `§23.n` names section n of
+`docs/concurrency.md`. Its cases are deterministic: joins, counts under a
+`Mutex`, channels between threads of a scope, and deadlocks that stop
+(threads of the system need an engine that runs C: stage 1's Rust VM or
+native code). §17's cross-engine requirements (one backing allocation seen
+by VM and native code, descriptors) need two engines in one process; run
+the suite with `-c "glorious check"` to compare stage 1's two machines on
+every case, and natively through a command that builds and runs (`glorious
+native`).
 
 ## Known failures
 
@@ -124,95 +140,58 @@ Each row is a case stage 1 fails. "Δn" is difference n of
 `docs/stability.md` ("Differences from the specification"). "gap" is a
 difference stability.md does not list, written up in the shared gaps file
 for the compiler; the case still states what the specification requires.
+"Decided, not yet implemented (Qn)" is a case written to a decision of
+`docs/spec-freeze.md` §5 that stage 1 does not carry out yet.
 
 | case | section | difference |
 |---|---|---|
-| `vis-descendant-reads-private` | §2.2 | Δ26 |
-| `vis-descendant-reads-crate-private` | §2.2 | Δ26 |
-| `use-crate-path-from-child` | §2.3 | Δ26 |
-| `use-reexport-cycle-benign` | §2.3 | Δ26 |
-| `inherent-generic-owner-args` | §2.3 | gap: `Type<Args>::member` in an expression |
-| `prelude-type-name-shadowed` | §2.5 | gap: a program type named `Z` (or `B0`, `B1`) breaks the prelude |
-| `utf8-invalid-encoding` | §3.1 | gap: invalid UTF-8 refused without a position |
-| `string-literal-is-str` | §3.3 | Δ1 |
-| `int-u64-max-literal` | §4.1 | gap: integer literals past 64 bits |
-| `int-128-literals` | §4.1 | gap: integer literals past 64 bits |
-| `constant-pattern-struct-const` | §4.3 | gap: a struct `const` in a pattern |
-| `assign-uninitialized-no-drop` | §5.3 | gap: assigning a moved-out local of a type with `Drop` |
-| `move-into-unused-binding-then-use` | §5.3 | gap: use after a move into an unused binding accepted |
-| `index-assign-excluded` | §5.3 | Δ13 |
-| `closure-compact-result-position` | §5.4 | gap: a compact callable's shape from an expected result type |
-| `block-let-evaluated` | §5.4 | gap: a block outside an argument is a callable, not evaluated |
-| `block-let-typed-evaluated` | §5.4 | gap: a block outside an argument is a callable, not evaluated |
-| `block-statement-evaluated` | §5.4 | gap: a block outside an argument is a callable, not evaluated |
-| `else-if-unbraced-refused` | §5.4 | Δ4 |
+| `output-is-an-effect` | §1.3 | decided, not yet implemented (Q5; Δ28) |
 | `unreachable-wildcard-after-binder` | §6.2 | gap: `_` after a binder clause not reported unreachable |
 | `match-custom-drop-no-deconstruct` | §6.3 | Δ24 |
 | `clauses-each-must-consume-constant` | §6.4 | gap: a clause a constant subject cannot select is not checked |
-| `class-affine-restriction` | §7.1 | gap: `impl Use<[0, 1]>` on a structurally duplicable type not enforced |
-| `bound-zero-zero-not-public` | §7.1 | gap: `Use` bounds other than the three classes accepted |
-| `bound-other-interval-not-public` | §7.1 | gap: `Use` bounds other than the three classes accepted |
-| `partial-move-restore` | §7.5 | gap: moving a field out of an owner that is later restored and used whole |
-| `unsafe-fn-bound` | §8.1 | Δ29 |
-| `capture-borrow-conflict` | §8.2 | gap: a place read while a closure holding a unique capture of it is live |
-| `is-observational` | §9.3 | gap: `is` moves a nonduplicable subject (Δ15: `is` built without the spec's binding carriers) |
-| `effect-resumptive-default-exact` | §10.1 | Δ19 |
-| `resume-exact-two` | §10.6 | Δ20 |
-| `resume-exact-two-tail-resume` | §10.6 | Δ20 |
 | `loop-break-lexical-loop` | §11 | Δ23 |
 | `continue-at-label` | §11 | Δ23 |
-| `tail-arguments-before-cleanup` | §12.2 | gap: frame cleanup runs before a `tail` call's arguments are evaluated |
-| `tail-handler-transformation` | §12.3 | gap: `tail` that bypasses a completion transformation accepted |
-| `tail-handler-delimiter` | §12.3 | gap: `tail` under a live handler of its own accepted |
-| `generic-lifetime-not-type` | §13.1 | gap: a lifetime accepted as a parameter's type |
 | `const-generic-length` | §13.1 | Δ18 |
-| `const-no-io` | §13.1 | Δ5 |
-| `trait-overlap-no-specialization` | §13.2 | Δ17 |
-| `trait-no-method-syntax` | §13.2 | Δ14 |
+| `const-no-io` | §13.1 | Δ5: a constant that writes is refused, without a source position |
+| `trait-dot-call-ambiguous` | §13.2 | gap: of two traits' functions of one name, a dot call takes one instead of refusing (Q1, Δ14) |
 | `solver-recursive-obligation` | §13.5 | gap: a recursive trait obligation runs until stopped |
-| `op-conflicting-fixities` | §14 | gap: conflicting fixity declarations accepted |
-| `op-no-hidden-clone` | §14 | Δ16 |
-| `as-float-integer` | §14 | gap: `as` between floats and integers reinterprets bits |
 | `unsafe-fn-body-needs-scope` | §15.1 | Δ27 |
 | `raw-pointer-deref` | §15.2 | Δ12 |
-| `export-function` | §16.1 | Δ30 |
-| `c-types-repr-c-struct` | §16.2 | Δ7 |
-| `is-through-renamed-if` | §19 | Δ16 |
 | `global-let-uses-global` | §20 | gap: an operator in a top-level `let` initializer |
 | `global-let-duplicable` | §20 | gap: a top-level `let` of a nonduplicable type accepted |
-| `global-let-no-effects` | §20 | Δ28 |
-| `global-recursive-init` | §20 | gap: recursive global initialization crashes the compiler |
+| `global-let-no-effects` | §20 | decided, not yet implemented (Q5; Δ28) |
+| `global-recursive-init` | §20 | gap: recursive global initialization refused without a source position |
 | `l23-field-move-from-drop` | §21 | Δ24 |
-| `l32-tail-resume-exact-two` | §21 | Δ20 |
-| `l44-usize-target` | §21 | gap: `<*const T>` in type arguments lexed as the operator `<*` |
+| `l27-label-brands-invariant` | §21 | gap: two labels of one result type are one type (Δ23: no generative label identity) |
 
 ## Results against stage 1
 
-`conformance/run.sh` with the default command (stage 1 `glorious run`,
-binary of 4 December 2026 18:02): 746 cases, 688 passed, 0 failed, 58 known
-failures.
+`conformance/run.sh` with the compiler of the batch committed after
+`docs/spec-freeze.md` §5 (`glorious run`, 5 December 2026): 797 cases,
+779 passed, 0 failed, 18 known failures.
 
 | chapter | cases | passed | known failures |
 |---|---|---|---|
-| 01-authority | 18 | 18 | 0 |
-| 02-modules | 48 | 42 | 6 |
-| 03-lexical | 58 | 56 | 2 |
-| 04-types | 51 | 48 | 3 |
-| 05-functions | 74 | 66 | 8 |
+| 01-authority | 19 | 18 | 1 |
+| 02-modules | 52 | 52 | 0 |
+| 03-lexical | 60 | 60 | 0 |
+| 04-types | 51 | 51 | 0 |
+| 05-functions | 76 | 76 | 0 |
 | 06-patterns | 50 | 47 | 3 |
-| 07-ownership | 48 | 44 | 4 |
-| 08-callables | 33 | 31 | 2 |
-| 09-borrowing | 35 | 34 | 1 |
-| 10-effects | 55 | 52 | 3 |
+| 07-ownership | 50 | 50 | 0 |
+| 08-callables | 36 | 36 | 0 |
+| 09-borrowing | 35 | 35 | 0 |
+| 10-effects | 56 | 56 | 0 |
 | 11-labels | 24 | 22 | 2 |
-| 12-tail | 19 | 16 | 3 |
-| 13-traits | 38 | 32 | 6 |
-| 14-operators | 35 | 32 | 3 |
+| 12-tail | 19 | 19 | 0 |
+| 13-traits | 39 | 35 | 4 |
+| 14-operators | 36 | 36 | 0 |
 | 15-unsafe | 21 | 19 | 2 |
-| 16-ffi | 17 | 15 | 2 |
+| 16-ffi | 17 | 17 | 0 |
 | 17-abi | 16 | 16 | 0 |
 | 18-failure | 18 | 18 | 0 |
-| 19-core | 9 | 8 | 1 |
+| 19-core | 9 | 9 | 0 |
 | 20-grammar | 18 | 14 | 4 |
-| 21-required | 45 | 42 | 3 |
+| 21-required | 58 | 56 | 2 |
 | 22-decisions | 16 | 16 | 0 |
+| 23-threads | 21 | 21 | 0 |

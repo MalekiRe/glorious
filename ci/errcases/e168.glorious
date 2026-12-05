@@ -1,2 +1,2 @@
 effect Ask { ask() }
-fn main() -> i64 { let mut x = 0; let work = { let p = &mut x; ask(); *p = 1; 0 }; handle work() { ask(k) => x = 5; k(()) }; x }
+fn main() -> i64 { let mut x = 0; let work = { => let p = &mut x; ask(); *p = 1; 0 }; handle work() { ask(k) => x = 5; k(()) }; x }

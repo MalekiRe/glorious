@@ -7,29 +7,55 @@
 // is not `pub` as opaque, and none of a type's fields that are not.
 use std::vec::{Vec, ToVec, to_vec};
 
+#[lang(TypeKind, KindWhole, KindFloat, KindFlag, KindChar, KindText, KindStruct, KindEnum)]
 pub enum TypeKind { KindWhole, KindFloat, KindFlag, KindChar, KindText, KindStruct, KindEnum, KindList, KindOpaque }
 pub struct FieldInfo { pub name: &'static str, pub type_name: &'static str, pub public: Bool }
 pub struct VariantInfo { pub name: &'static str, pub fields: Vec<FieldInfo> }
+#[lang(TypeInfo)]
 pub struct TypeInfo { pub name: &'static str, pub kind: TypeKind, pub public: Bool, pub variants: Vec<VariantInfo> }
+#[lang(Described, NoValue, FlagValue, WholeValue, FloatValue, CharValue, TextValue, StructValue, ListValue, OpaqueValue)]
 pub enum Described { NoValue, FlagValue(Bool), WholeValue(i64), FloatValue(f64), CharValue(char), TextValue(String), StructValue(&'static str, Vec<(&'static str, Described)>), ListValue(Vec<Described>), OpaqueValue(&'static str) }
 // (What says a description may see what is not `pub`: made only here, by
 // the unsafe ones, and by the safe ones, which then do not.)
+#[lang(Unchecked)]
 pub struct Unchecked { none: () }
 impl Use<[0, *]> for Unchecked {}
+#[lang(Reflect)]
 pub trait Reflect {
     const INFO: TypeInfo;
     fn describe_as(&Self, Bool, Unchecked) -> Described
     fn set_from(&mut Self, &str, &str, Bool, Unchecked) -> Result<Described, String>
 }
+#[lang(field_info)]
 pub fn field_info(name: &'static str, type_name: &'static str, public: Bool) -> FieldInfo { FieldInfo { name: name, type_name: type_name, public: public } }
 // (Of anything `ToVec`: what the compiler writes for a type is a literal.)
+#[lang(variant_info)]
 pub fn variant_info<A>(name: &'static str, fields: A) -> VariantInfo where A: ToVec<Elem = FieldInfo> { VariantInfo { name: name, fields: to_vec(fields) } }
+#[lang(type_info_of)]
 pub fn type_info_of<A>(name: &'static str, kind: TypeKind, public: Bool, variants: A) -> TypeInfo where A: ToVec<Elem = VariantInfo> { TypeInfo { name: name, kind: kind, public: public, variants: to_vec(variants) } }
 // The fields a struct's description has, in order: what the compiler writes
 // for each, `(name, value)`.
 pub fn fields_of<A>(fields: A) -> Vec<(&'static str, Described)> where A: ToVec<Elem = (&'static str, Described)> { to_vec(fields) }
+#[lang(reflect_describe)]
 pub fn reflect_describe<T>(v: &T, all: Bool, token: Unchecked) -> Described where T: Reflect { <T as Reflect>::describe_as(v, all, token) }
+#[lang(reflect_set)]
 pub fn reflect_set<T>(v: &mut T, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> where T: Reflect { <T as Reflect>::set_from(v, "", text, all, token) }
+// What the compiler writes a type's `Reflect` with, beside those above: a
+// struct's described fields, one added; whether a description is of what
+// is not `pub`; whether a field's name is the one asked; a field refused,
+// and one there is not.
+#[lang(reflect_fields)]
+pub fn reflect_fields() -> Vec<(&'static str, Described)> { Vec::new() }
+#[lang(reflect_field)]
+pub fn reflect_field(fields: &mut Vec<(&'static str, Described)>, name: &'static str, value: Described) { Vec::push(fields, (name, value)) }
+#[lang(reflect_shown)]
+pub fn reflect_shown(all: Bool, public: Bool) -> Bool { if(all) { true } else { public } }
+#[lang(reflect_is)]
+pub fn reflect_is(path: &str, name: &str) -> Bool { path == name }
+#[lang(reflect_refused)]
+pub fn reflect_refused(message: &'static str) -> Result<Described, String> { Err(String::from(message)) }
+#[lang(reflect_no_field)]
+pub fn reflect_no_field(path: &str, ctor: &'static str) -> Result<Described, String> { Err(String::from("no field `") + path + "` in `" + ctor + "`") }
 // (A description without what is not `pub`.)
 pub fn public_fields(fields: Vec<FieldInfo>) -> Vec<FieldInfo> {
     let mut fields = fields;
@@ -93,6 +119,15 @@ impl<T, E> Reflect for Result<T, E> where T: Reflect, E: Reflect {
     }
     fn set_from(v: &mut Result<T, E>, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
         match(v) { Ok(x) => if(path == "0") { reflect_set(x, text, all, token) } else { Err(String::from("no field")) }, Err(x) => if(path == "0") { reflect_set(x, text, all, token) } else { Err(String::from("no field")) } }
+    }
+}
+// A flag, `Bool`, is set from `true` or `false` too (what the implementation
+// for every `Result` cannot make of its parts): this one is the narrower.
+impl Reflect for Result<(), ()> {
+    const INFO: TypeInfo = type_info_of("Result", KindEnum, true, [variant_info("Ok", [field_info("0", "T", true)]), variant_info("Err", [field_info("0", "E", true)])]);
+    fn describe_as(v: &Result<(), ()>, all: Bool, token: Unchecked) -> Described { match(v) { Ok(_) => FlagValue(true), Err(_) => FlagValue(false) } }
+    fn set_from(v: &mut Result<(), ()>, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
+        match(reflect_bool(text)) { Some(b) => *v = b; Ok(FlagValue(b)), None => Err(String::from("not true or false")) }
     }
 }
 impl Reflect for () {

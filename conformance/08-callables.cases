@@ -37,11 +37,22 @@ fn run<F, e: EffectRow>(f: F) -> i64 / {| e} where F: Fn<(), Output = i64, Effec
 fn main() { say(handle run({ => ask() + 1 }) { ask() => 1 }) }
 #### expect
 2
-#### case unsafe-fn-bound §8.1
-#### An `unsafe Fn` bound admits an unsafe callable; invocation needs `unsafe`.
+#### case unsafe-fn-bound-refused §8.1
+#### There is no `unsafe Fn` bound (spec-freeze.md §5 Q1, Δ29): a function is
+#### unsafe to name, not to call once it is a value.
 unsafe fn raw() -> i64 { 5 }
 fn call<F>(f: F) -> i64 where F: unsafe Fn<(), Output = i64> { unsafe { f() } }
 fn main() { say(call(raw)) }
+#### refuse 2
+#### case unsafe-fn-named-is-safe-value §8.1
+#### An unsafe function named in `unsafe` is a value a plain `Fn` bound takes:
+#### whoever named it answered for it (spec-freeze.md §5 Q1, Δ29).
+unsafe fn raw() -> i64 { 5 }
+fn call<F>(f: F) -> i64 where F: Fn<(), Output = i64> { f() }
+fn main() {
+    let f = unsafe { raw };
+    say(call(f))
+}
 #### expect
 5
 #### case fn-bound-refuses-unsafe §8.1
@@ -85,15 +96,42 @@ fn main() {
 }
 #### expect
 5
-#### case capture-borrow-conflict §8.2
-#### A closure holding a unique capture excludes other uses while live.
+#### case capture-mutable-no-loan §8.2
+#### A callable that mentions a mutable variable holds no loan of it
+#### (spec-freeze.md §5 Q3): the variable is read while the callable lives,
+#### and each call is checked against the loans live at it.
 fn main() {
     let mut c = 0;
     let inc = { => c = c + 1 };
     say(c);
-    inc()
+    inc();
+    say(c)
 }
-#### refuse
+#### expect
+0
+1
+#### case capture-call-against-live-loan §8.2
+#### A call of such a callable while a loan of the variable is live is
+#### refused (spec-freeze.md §5 Q3).
+fn main() {
+    let mut c = 0;
+    let inc = { => c = c + 1 };
+    let r = &c;
+    inc();
+    say(*r)
+}
+#### refuse 5
+#### case capture-move-out-while-callable §8.2
+#### A move out of the variable is refused while such a callable can still
+#### run (spec-freeze.md §5 Q3).
+fn main() {
+    let mut v: Vec<i64> = Vec::new();
+    let push = { x => Vec::push(&mut v, x) };
+    let w = v;
+    push(1);
+    say(Vec::len(&w))
+}
+#### refuse 4
 #### case capture-consume-once §8.2
 #### Consuming a nonduplicable capture makes the callable once-only.
 fn take(s: String) {}

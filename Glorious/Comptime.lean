@@ -65,7 +65,15 @@ def runConst (p : Program) (fn : Nat) (fuel : Nat) (display : Value → String) 
     | n + 1, cfg =>
       match stepIO q cfg with
       | .next cfg' => go n cfg'
-      | .halt r => pure r.value
+      -- (What it wrote would be written when the program is compiled, not
+      -- when it runs: refused, as working a constant out performs nothing
+      -- (13.1).)
+      | .halt r =>
+        if r.world.output.isEmpty && r.world.line.isEmpty then pure r.value
+        else
+          let wrote := "; ".intercalate (r.world.output.map display)
+          let shown := if wrote.isEmpty then "" else " (" ++ wrote ++ ")"
+          throw s!"it writes{shown}, and a constant is worked out when the program is compiled, where nothing can be written: call what writes from a function instead"
       | .stuck =>
         let wrote := cfg.world.output.map display
         throw (if wrote.isEmpty then "it went wrong"

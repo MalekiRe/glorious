@@ -1,1 +1,1 @@
-error: 2:13: in `main`: argument 1 of `a::take`: expected `a::W`, found `{integer}`
+error: 1:62: `coerce w`: coercions are declared by the library alone; call `w` where its value is wanted

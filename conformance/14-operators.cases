@@ -163,15 +163,19 @@ fn main() {
 2
 7
 16
-#### case op-no-hidden-clone §14
-#### A comparison consumes nonduplicable operands; no hidden Clone.
+#### case op-compare-borrows-places §14
+#### A comparison operator borrows its place operands, the library's
+#### declared choice, not a hidden `Clone` (spec-freeze.md §5 Q4): both
+#### strings stay usable.
 fn main() {
     let s = String::from("a");
     let t = String::from("a");
     say(s == t);
     say(s)
 }
-#### refuse 5
+#### expect
+true
+a
 #### case op-compare-borrows §14
 #### Nonduplicable values compare through explicit borrows.
 fn main() {
@@ -219,14 +223,31 @@ fn main() {
 #### fault
 0
 #### case as-float-integer §14
-#### `as` between floating and integer types converts the value.
+#### `as` between floating and integer types converts the value; float to
+#### integer rounds toward zero and saturates at the type's bounds, NaN
+#### giving 0 (spec-freeze.md §5 Q13).
 fn main() {
     say(2.0 as i64);
-    say(5 as f64)
+    say(5 as f64);
+    say(2.9 as i64);
+    say(-2.9 as i64);
+    say(1.0e20 as i64);
+    say(-1.0e20 as i64);
+    say(300.0 as u8);
+    say(-1.0 as u8);
+    let z = 0.0;
+    say((z / z) as i32)
 }
 #### expect
 2
 5.0
+2
+-2
+9223372036854775807
+-9223372036854775808
+255
+0
+0
 #### case no-implicit-promotion §14
 #### No implicit numeric promotion.
 fn main() {
@@ -275,3 +296,12 @@ fn main() {
 }
 #### fault
 3
+#### case coerce-in-program-refused §14
+#### Declared coercions are the library's only (spec-freeze.md §5 Q6): a
+#### program's own `coerce` is refused.
+struct Meters(i64);
+fn to_meters(n: i64) -> Meters { Meters(n) }
+coerce to_meters;
+fn show(m: Meters) -> i64 { m.0 }
+fn main() { say(show(5)) }
+#### refuse 3

@@ -238,7 +238,7 @@ fn main() -> i64 { let a = 1; let r = if(2 < 1) { a }; let a = 5; r else { a } }
 #### expect
 5
 #### case
-fn main() -> i64 { let n = 1; let r = if(2 < 1) { n }; let g = { r else { n + 10 } }; g() }
+fn main() -> i64 { let n = 1; let r = if(2 < 1) { n }; let g = { => r else { n + 10 } }; g() }
 #### expect
 11
 #### case
@@ -304,39 +304,18 @@ fn main() -> i64 {
 #### expect
 5
 #### case
-#### A program declares its own the same way. One is applied only where
-#### exactly one fits, in one step, and where its name still means it.
+#### A program does not declare its own (spec-freeze Q6): refused.
 struct Meters(i64)
     coerce meters
     fn meters(n: i64) -> Meters { Meters(n) }
     fn show(m: Meters) -> i64 { match(m) { Meters(n) => n + 1 } }
     fn main() -> i64 { show(5) + show(Meters(1)) }
 #### expect
-8
-#### case
-struct Meters(i64)  struct Feet(i64)
-    coerce meters  fn meters(n: i64) -> Meters { Meters(n) }
-    coerce feet  fn feet(m: Meters) -> Feet { match(m) { Meters(n) => Feet(n * 3) } }
-    fn show(f: Feet) -> i64 { match(f) { Feet(n) => n } }
-    fn main() -> i64 { show(2) }
-#### expect
-error: 5:24: in `main`: argument 1 of `show`: expected `Feet`, found `{integer}`
-#### case
-struct Meters(i64)
-    coerce a  fn a(n: i64) -> Meters { Meters(n) }
-    coerce b  fn b(n: i64) -> Meters { Meters(n + 1) }
-    fn show(m: Meters) -> i64 { match(m) { Meters(n) => n } }
-    fn main() -> i64 { show(5) }
-#### expect
-error: 5:24: in `main`: argument 1 of `show`: expected `Meters`, found `{integer}` (the coercions `a`, `b` all apply here, so none is chosen)
+error: 2:5: `coerce meters`: coercions are declared by the library alone; call `meters` where its value is wanted
 #### case
 fn main() { let option = 5; match(if(1 < 2) { 10 }) { Some(n) => n, None => 0 } }
 #### expect
 error: 1:29: in `main`: a tuple pattern: expected `()`, found `fn(()) -> {integer}`
-#### case
-coerce nope  fn main() { 1 }
-#### expect
-error: `coerce nope`: there is no function `nope`
 #### case
 #### A failed `if` gives back its body, which was not run and still can be.
 fn main() -> i64 { match(if(1 != 1) { 10 }) { Ok(n) => n, Err(body) => body(()) + 1 } }
@@ -542,7 +521,6 @@ fn countdown(n: i64) { match(n) { 0 => (), _ => print(n); tail countdown(n - 1) 
 3
 2
 1
-()
 #### case
 fn main() -> i64 { loop { let x = read() else { break(0) }; print(x * x) } }
 #### input 2 3
@@ -679,7 +657,7 @@ fn main() -> i64 { let mut i = 0; let mut acc = 1; while({ i < 5 }) { acc = acc 
 #### expect
 32
 #### case
-fn main() -> (i64, i64) { let mut n = 0; let bump = { n = n + 1; n }; bump(); bump(); (bump(), n) }
+fn main() -> (i64, i64) { let mut n = 0; let bump = { => n = n + 1; n }; bump(); bump(); (bump(), n) }
 #### expect
 (3, 3)
 #### case
@@ -1105,12 +1083,12 @@ fn main() { let mut f = { x => 0 }; @out { f = { x => @out(x) }; 1 }; f(2); }
 #### expect
 error: 1:37: in `main`: a callable that jumps to `@out` could be called after `@out` has ended: `f`, which outlives the scope, could hold it
 #### case
-fn main() { let got = @out { Some({ @out(None) }) }; match(got) { Some(f) => f(); 0, None => 1 }; }
+fn main() { let got = @out { Some({ => @out(None) }) }; match(got) { Some(f) => f(); 0, None => 1 }; }
 #### expect
 error: 1:13: in `main`: a callable that jumps to `@out` could be called after `@out` has ended: it is the result of the scope
 #### case
 effect Emit<T> { emit(T) }
-  fn work() { @out { emit({ @out(1) }); 2 }; }
+  fn work() { @out { emit({ => @out(1) }); 2 }; }
   fn main() { handle work() { emit(f, k) => f() } }
 #### expect
 error: 2:15: in `work`: a callable that jumps to `@out` could be called after `@out` has ended: it is passed to a handler of `Emit` outside
@@ -1125,7 +1103,7 @@ fn main() { let mut cell = { v => 0 }; @out { let g = { v => @out(v) }; cell = g
 error: 1:40: in `main`: a callable that jumps to `@out` could be called after `@out` has ended: `cell`, which outlives the scope, could hold it
 #### case
 enum Box<T> { Box(T) }
-  fn main() -> i64 { let mut kept = None; @out { kept = Some(Box({ @out(1) })); 0 }; 0 }
+  fn main() -> i64 { let mut kept = None; @out { kept = Some(Box({ => @out(1) })); 0 }; 0 }
 #### expect
 error: 2:43: in `main`: a callable that jumps to `@out` could be called after `@out` has ended: `kept`, which outlives the scope, could hold it
 #### case
@@ -1134,8 +1112,8 @@ struct Callback(run: fn() -> i64)
 #### expect
 error: 2:15: in `main`: a callable that jumps to `@out` could be called after `@out` has ended: it is stored in a declaration's `fn` field; give that declaration a type parameter for the field
 #### case
-fn f(cell: &mut fn() -> i64) -> i64 { *cell = { @f(1) }; 0 }
-  fn main() -> i64 { let mut c = { 0 }; f(&mut c); c() }
+fn f(cell: &mut fn() -> i64) -> i64 { *cell = { => @f(1) }; 0 }
+  fn main() -> i64 { let mut c = { => 0 }; f(&mut c); c() }
 #### expect
 error: in `f`: a callable that jumps to `@f` could be called after `@f` has ended: the caller could hold it through a parameter
 #### case
@@ -1162,7 +1140,6 @@ fn each<T, e: EffectRow>(f: fn(i64) -> T / {| e}, n: i64) -> () / {| e} { if(n >
 3
 2
 1
-()
 #### case
 fn each(f, n) { if(n > 0) { f(n); each(f, n - 1) } }  fn main() { each(print, 3) }
 #### expect
@@ -1176,11 +1153,9 @@ Ok(())
 fn log(x: i64) { if(x > 0) { print(x) }; }  fn main() { log(1) }
 #### expect
 1
-()
 #### case
 fn main() { let f = { x => x + 1; }; f(1) }
 #### expect
-()
 #### case
 #### A mutable variable lasts until the end of its block, and its storage is
 #### released there. A reference to it, or a callable that uses it, may be passed
@@ -1261,12 +1236,12 @@ fn count(n: i64) -> i64 { let mut x = n; if(x == 0) { 0 } else { tail count(x - 
 #### captured it, data it is stored in. A function says, by how it uses its
 #### parameters, whether it can be given such a value.
 effect Ask { ask() -> i64 }
-  fn main() -> i64 { handle ask() + 1 { ask(k) => let f = { k(1) }; f() } }
+  fn main() -> i64 { handle ask() + 1 { ask(k) => let f = { => k(1) }; f() } }
 #### expect
 2
 #### case
 effect Ask { ask() -> i64 }
-  fn main() -> i64 { handle ask() + 1 { ask(k) => let f = { k(1) }; f(); f() } }
+  fn main() -> i64 { handle ask() + 1 { ask(k) => let f = { => k(1) }; f(); f() } }
 #### expect
 error: 2:51: in `main`: `f` is used more than once, but a value that holds a resumption can be used only once
 #### case
@@ -1345,7 +1320,7 @@ effect Ask { ask() -> i64 }
 2
 #### case
 effect Ask { ask() -> i64 }
-  fn main() -> i64 { handle ask() + 1 { ask(k) => let a = { k(1) }; let b = { k(2) }; if(1 < 2) { a() } else { b() } } }
+  fn main() -> i64 { handle ask() + 1 { ask(k) => let a = { => k(1) }; let b = { => k(2) }; if(1 < 2) { a() } else { b() } } }
 #### expect
 2
 #### case
@@ -1386,7 +1361,7 @@ effect Ask { ask() -> i64 }
 error: 3:22: in `main`: `k` is used more than once, but a value that holds a resumption can be used only once
 #### case
 effect Ask { ask() -> i64 }
-  fn main() -> i64 { handle ask() + 1 { ask(k) => let a = { k(1) }; let b = { k(2) }; a() + b() } }
+  fn main() -> i64 { handle ask() + 1 { ask(k) => let a = { => k(1) }; let b = { => k(2) }; a() + b() } }
 #### expect
 error: 2:22: in `main`: `k` is used more than once, but a value that holds a resumption can be used only once
 #### case
@@ -1614,11 +1589,11 @@ fn main() -> i64 { let mut a = 1; let mut b = 2; let p = if(a < b) { &mut a } el
 #### expect
 11
 #### case
-fn main() -> i64 { let mut n = 0; let bump = { n = n + 1; }; let get = { n }; bump(); get(); bump(); get() }
+fn main() -> i64 { let mut n = 0; let bump = { => n = n + 1; }; let get = { => n }; bump(); get(); bump(); get() }
 #### expect
 2
 #### case
-fn main() -> i64 { let mut x = 3; let r = &x; let get = { x }; get() + *r }
+fn main() -> i64 { let mut x = 3; let r = &x; let get = { => x }; get() + *r }
 #### expect
 6
 #### case
@@ -1658,7 +1633,7 @@ fn main() -> i64 { let mut x = 1; let p = &mut x; defer host_write(9); *p = 2; x
 9
 2
 #### case
-fn main() -> i64 { let mut x = 1; let p = &mut x; let f = { *p = *p + 10; }; f(); f(); x }
+fn main() -> i64 { let mut x = 1; let p = &mut x; let f = { => *p = *p + 10; }; f(); f(); x }
 #### expect
 21
 #### case
@@ -1714,14 +1689,14 @@ fn f<T>(p: &mut T, v: T) { *p = v }
 #### expect
 error: 2:37: in `main`: `x` is read while a value this expression is still using holds a `&mut` reference to it
 #### case
-fn main() -> i64 { let mut x = 1; let p = &mut x; let bump = { x = x + 1; }; bump(); *p }
+fn main() -> i64 { let mut x = 1; let p = &mut x; let bump = { => x = x + 1; }; bump(); *p }
 #### expect
-error: 1:78: in `main`: calling `bump` may assign or borrow `x` while `p` holds a `&mut` reference to it
+error: 1:81: in `main`: calling `bump` may assign or borrow `x` while `p` holds a `&mut` reference to it
 #### case
 fn apply<T, U, e: EffectRow>(f: fn() -> T / {| e}, p: &U) -> U / {| e} { f(); *p }
-  fn main() -> i64 { let mut n = 0; let bump = { n = n + 1; }; apply(bump, &mut n) }
+  fn main() -> i64 { let mut n = 0; let bump = { => n = n + 1; }; apply(bump, &mut n) }
 #### expect
-error: 2:64: in `main`: calling `apply` may assign or borrow `n` while a value this expression is still using holds a `&mut` reference to it
+error: 2:67: in `main`: calling `apply` may assign or borrow `n` while a value this expression is still using holds a `&mut` reference to it
 #### case
 fn main() -> i64 { let mut x = 1; let p = &mut x; let q = p; *p = 2; *q = 3; x }
 #### expect
@@ -1736,13 +1711,13 @@ fn id(p: &mut i64) -> &mut i64 { p }
 #### expect
 error: 2:57: in `main`: `x` is assigned while `q` holds a `&mut` reference to it
 #### case
-fn main() -> i64 { let mut x = 1; let r = &x; let set = { x = 2; }; set(); *r }
+fn main() -> i64 { let mut x = 1; let r = &x; let set = { => x = 2; }; set(); *r }
 #### expect
-error: 1:69: in `main`: calling `set` may assign or borrow `x` while `r` holds a reference to it
+error: 1:72: in `main`: calling `set` may assign or borrow `x` while `r` holds a reference to it
 #### case
-fn main() -> i64 { let mut x = 1; let p = &mut x; let get = { x }; let v = get(); *p = v; x }
+fn main() -> i64 { let mut x = 1; let p = &mut x; let get = { => x }; let v = get(); *p = v; x }
 #### expect
-error: 1:68: in `main`: calling `get` may read `x` while `p` holds a `&mut` reference to it
+error: 1:71: in `main`: calling `get` may read `x` while `p` holds a `&mut` reference to it
 #### case
 fn incr(p: &mut i64) { *p = *p + 1 }
   fn main() { let mut x = 1; let r = &x; incr(r); x }
@@ -1865,7 +1840,7 @@ enum Maybe<T> { Nothing, Just(T) }
 trait Show { fn show(Self) -> i64 }
 impl Show for i64 { fn show(x: i64) -> i64 { x } }
 impl<T> Show for Maybe<T> where T: Show { fn show(o: Maybe<T>) -> i64 { match(o) { Just(v) => show(v) + 100, Nothing => 0 } } }
-fn main() -> i64 { show(Just(Just({ 1 }))) }
+fn main() -> i64 { show(Just(Just({ => 1 }))) }
 #### expect
 error: 5:20: in `main`: `fn() -> i32` does not implement `Show`, which `Show` of `Maybe<fn() -> i32>` needs, which `Show` of `Maybe<Maybe<fn() -> i32>>` needs
 #### case
@@ -2019,7 +1994,9 @@ struct File(i64)
 impl Drop for File { fn drop(p: &mut File) { match(replace(p, File(0))) { File(fd) => host_write(fd) } } }
 fn main() -> i64 { let mut f = File(7); let g = f; f = File(8); 0 }
 #### expect
-error: 3:41: in `main`: reading the variable `f` copies its value (`replace` takes it out instead), but a `File` has a `drop`, which would then run once for each
+7
+8
+0
 #### case
 #### At most once.
 struct File(i64)
@@ -2043,7 +2020,9 @@ impl Drop for File { fn drop(p: &mut File) { match(replace(p, File(0))) { File(f
 impl Use<[0, 1]> for File {}
 fn main() -> i64 { let mut f = File(7); let g = f; f = File(8); 0 }
 #### expect
-error: 4:41: in `main`: reading the variable `f` copies its value (`replace` takes it out instead), but a `File` can be used only once
+7
+8
+0
 #### case
 #### At least once: a value that is let go without being used is an error,
 #### wherever it happens. Taking it apart with a pattern is a use.
@@ -2411,13 +2390,11 @@ fn f(x: i64) -> / {Log} { log(x) }
 fn main() { handle f(3) { log(v) => print(v) } }
 #### expect
 3
-()
 #### case
 fn f<T>(x: T) -> { print(x) }
 fn main() { f(3) }
 #### expect
 3
-()
 #### case
 effect Log { log(i64) }
 fn run(g: fn() -> i64 / {}) -> i64 { g() }
@@ -2519,9 +2496,9 @@ fn main() -> i64 { let mut x = 0; handle { let p = &x; ask(); *p }() { ask(k) =>
 error: 2:82: in `main`: `x` is assigned while `k` holds a reference to it
 #### case
 effect Ask { ask() }
-fn main() -> i64 { let mut x = 0; let work = { let p = &mut x; ask(); *p = 1; 0 }; handle work() { ask(k) => x = 5; k(()) }; x }
+fn main() -> i64 { let mut x = 0; let work = { => let p = &mut x; ask(); *p = 1; 0 }; handle work() { ask(k) => x = 5; k(()) }; x }
 #### expect
-error: 2:110: in `main`: `x` is assigned while `k` holds a `&mut` reference to it
+error: 2:113: in `main`: `x` is assigned while `k` holds a `&mut` reference to it
 #### case
 effect Ask { ask() }
 fn bump(p: &mut i64) -> () / {Ask} { ask(); *p = *p + 1 }
@@ -2536,12 +2513,12 @@ fn main() -> i64 { let mut x = 0; let mut y = 0; handle bump(&mut x) { ask(k) =>
 6
 #### case
 effect Give<F> { give(F) }
-fn main() -> i64 { let mut x = 0; handle { let p = &mut x; give({ x = 5; }); *p = 1; 0 }() { give(f, k) => f(); k(()) }; x }
+fn main() -> i64 { let mut x = 0; handle { let p = &mut x; give({ => x = 5; }); *p = 1; 0 }() { give(f, k) => f(); k(()) }; x }
 #### expect
 error: 2:60: in `main`: calling operation `give` may assign or borrow `x` while `p` holds a `&mut` reference to it
 #### case
 effect Give<F> { give(F) }
-fn main() -> i64 { let mut x = 0; handle { give({ x = 5; }); 0 }() { give(f, k) => f(); k(()) }; x }
+fn main() -> i64 { let mut x = 0; handle { give({ => x = 5; }); 0 }() { give(f, k) => f(); k(()) }; x }
 #### expect
 5
 #### case
@@ -3368,7 +3345,7 @@ fn main() -> i64 { a::f() + a::h() }
 mod a { pub mod deep { pub(super) fn g() { 2 } } }
 fn main() { a::deep::g() }
 #### expect
-error: 2:13: in `main`: `g` is private to module `a::deep`: only what is `pub` can be named from outside
+error: 2:13: in `main`: `g` is `pub(super)` in module `a::deep`: only module `a` and the modules written in it can name it
 #### case
 mod shapes { pub struct Sq { pub side: i64 } pub enum Shape { Circle { r: i64 }, Rect { w: i64, h: i64 } } }
 use shapes::{Sq, Shape, Circle, Rect};
@@ -3691,14 +3668,14 @@ impl Use<[1, 1]> for File {}
 fn close(File(fd): File) { host_write(fd) }
 fn main() -> i64 { let f = Some(File(3)); if(f is Some(g)) { close(g); 1 } else { 0 } }
 #### expect
-error: 4:43: in `main`: `_` lets go of a value, but a `File` has to be used
+error: 4:62: in `main`: argument 1 of `close`: expected `File`, found `&File`
 #### case
 struct File(i64)
 impl Use<[1, 1]> for File {}
 fn close(File(fd): File) { host_write(fd) }
 fn main() -> i64 { let f = Some(File(3)); if(f is Some(g)) { 1 } else { 0 } }
 #### expect
-error: 4:43: in `main`: `g` is not used on every path, but a `File` has to be used
+error: 4:20: in `main`: `f` is not used on every path, but a `File` has to be used
 #### case
 effect Ask { ask() -> i64 }
 fn main() -> i64 { handle ask() + 1 { ask(k) => let v = Some(2); if(v is Some(n)) { k(n) } else { k(0) } } }
@@ -3830,9 +3807,9 @@ struct File(i64)
 impl Use<[1, 1]> for File {}
 fn close(File(fd): File) -> i64 { host_write(fd); fd }
 fn pick<'e, E, A, B>(c: Bool, a: A, b: B) -> i64 where E: Environment<'e> + Use<[1, 1]>, A: RunsIn<E, (), Output = i64>, B: RunsIn<E, (A,), Output = i64>, A: Use<[1, 1]> { match(c) { Ok(_) => a(), Err(_) => b(a) } }
-fn main() -> i64 { let f = File(3); let h = { close(f) }; pick(2 < 1, { 1 }, { h() }) }
+fn main() -> i64 { let f = File(3); let h = { => close(f) }; pick(2 < 1, { 1 }, { h() }) }
 #### expect
-error: 5:59: in `main`: `h` has to be used, and one of the blocks given to `pick` holds it but not every one: only one of them runs
+error: 5:62: in `main`: `h` has to be used, and one of the blocks given to `pick` holds it but not every one: only one of them runs
 #### case
 fn bad<A>(a: A) -> i64 where A: RunsIn<E, (), Output = i64> { a() }
 fn main() -> i64 { 0 }
@@ -4716,16 +4693,11 @@ fn main() -> i64 { a::un(a::mk()) }
 #### expect
 error: `mk` is `pub`, but its type, `fn() -> a::S`, has `S` in it, which is private to its module: one who calls `mk` could not write that type (`pub struct` with fields that are not `pub` keeps what is inside private)
 #### case
+#### `coerce` in a program is refused: coercions are the library's.
 mod a { pub struct W(pub i64) pub fn w(n: i64) -> W { W(n) } coerce w; pub fn take(x: W) -> i64 { x.0 } pub fn inside() -> i64 { take(3) } }
 fn main() { a::inside() + a::take(4) }
 #### expect
-error: 2:13: in `main`: argument 1 of `a::take`: expected `a::W`, found `{integer}`
-#### case
-pub mod a { pub struct W(pub i64) pub fn w(n: i64) -> W { W(n) } coerce w; pub fn take(x: W) -> i64 { x.0 } pub fn inside() -> i64 { take(3) } }
-use a::w;
-fn main() -> i64 { a::inside() + a::take(4) }
-#### expect
-7
+error: 1:62: `coerce w`: coercions are declared by the library alone; call `w` where its value is wanted
 #### case
 mod a { infixl 6 +++ = cat pub fn cat(x: i64, y: i64) -> i64 { x * 10 + y } pub fn f() -> i64 { 1 +++ 2 } }
 use a::cat;
@@ -4973,7 +4945,7 @@ Ok(())
 extern "C" { fn f(x: String) -> i64; }
 fn main() { 0 }
 #### expect
-error: 1:38: a foreign function takes and gives whole numbers, floats and addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`), not `String`, found `}`
+error: 1:38: a foreign function takes and gives whole numbers, floats, addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`) and `#[repr(C)]` structs, not `String`, found `}`
 #### case
 #### An array a variable holds is changed where it is; an array of values with
 #### `Drop` is destroyed element by element, the last first.
@@ -5311,7 +5283,7 @@ fn main() -> i64 { let mut n = 1; ok4({ n = n + 1; n }, { n * 10 }) }
 #### expect
 9
 #### case
-fn bad4<'e, E, A, B>(a: A, b: B) -> i64 where E: Environment<'e>, A: RunsIn<&mut E, (), Output = i64>, B: RunsIn<E, (), Output = i64> { let g = { a() }; let x = b(); x + g() }
+fn bad4<'e, E, A, B>(a: A, b: B) -> i64 where E: Environment<'e>, A: RunsIn<&mut E, (), Output = i64>, B: RunsIn<E, (), Output = i64> { let g = { => a() }; let x = b(); x + g() }
 fn main() { let mut n = 1; bad4({ n = n + 1; n }, { n * 10 }) }
 #### expect
 error: in `bad4`: `a` runs in the environment `E` lent to it, and `b` is given `E` and uses it up: on some path `a` is called after `b`
@@ -5387,7 +5359,7 @@ fn main() -> i64 { let mut x = (4, 5); let r = { &x.0 }(); *r }
 #### expect
 4
 #### case
-fn main() -> i64 { let mut x = (4, 5); let mut y = 1; let mut keep = &y; let f = { keep = &x.0; 0 }; f(); *keep }
+fn main() -> i64 { let mut x = (4, 5); let mut y = 1; let mut keep = &y; let f = { => keep = &x.0; 0 }; f(); *keep }
 #### expect
 4
 #### case
@@ -5767,7 +5739,7 @@ fn main() -> i64 { 0 }
 fn f() -> i64 { 1 }
 fn main() { f() }
 #### expect
-error: 2:1: `#[inline]` is not known: `#[non_exhaustive]`, `#[repr(C)]`, `#[repr(transparent)]` and `#[export_name = ".."]` are, found `fn`
+error: 2:1: `#[inline]` is not known: `#[non_exhaustive]`, `#[repr(C)]`, `#[repr(transparent)]`, `#[export_name = ".."]` and `#[link(name = "..")]` are, found `fn`
 #### case
 #![feature(x)]
 fn main() { 1 }
@@ -5922,7 +5894,7 @@ fn main() -> i64 { let mut n = 1; let f = move (n) { n * 10 }; n = 5; f() + n }
 #### expect
 15
 #### case
-fn main() -> i64 { let mut n = 1; let f = { n * 10 }; n = 5; f() + n }
+fn main() -> i64 { let mut n = 1; let f = { => n * 10 }; n = 5; f() + n }
 #### expect
 55
 #### case
@@ -6831,7 +6803,7 @@ fn main() { handle(unsafe {
     ptr_write(p, 64, 3); ptr_write(p + 8usize, 64, 1);
     qsort(p, 2usize, 8usize, c_callback({ (a, b) => ask() }, 2)); 0 }) { ask(k) => k(1), x => x } }
 #### expect
-error: 6:5: in `main`: argument 1 of `c_callback`: expected `fn(usize, usize) -> i64`, found `fn(usize, usize) -> i64 / {Ask}` (effect `Ask` is not handled here)
+error: 6:5: in `main`: argument 1 of `c_callback`: expected `fn(_, _) -> i64`, found `fn(_, _) -> i64 / {Ask}` (effect `Ask` is not handled here)
 #### case
 #### A field read by name in a clause given a value of a declared type.
 struct E { code: i64 }
@@ -6876,8 +6848,8 @@ None
 9
 Some(9)
 3
-[7, 5, 1]
-[9, 8, 4, 3, 2]
+[1, 5, 7]
+[2, 3, 4, 8, 9]
 0
 #### case
 #### `core` and `alloc` are the library's other names for what `std` has.
@@ -7605,7 +7577,7 @@ fn main() -> i64 { f((1, 2)) }
 error: 2:20: in `main`: `f` takes 2 arguments, but is given 1
 #### case
 #### Conformance L06: not run.
-fn main() -> i64 { let c = { say(1); 5 }; let d = { say(2); 6 }; d() }
+fn main() -> i64 { let c = { => say(1); 5 }; let d = { => say(2); 6 }; d() }
 #### expect
 2
 6
@@ -7655,7 +7627,7 @@ fn main() -> i64 { let t = Ticket(4); if(1 < 2) { redeem(t) } else { redeem(t) +
 struct Ticket(i64);
 impl Use<[1, 1]> for Ticket {}
 fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
-fn main() -> i64 { let t = Ticket(4); let a = { redeem(t) }; let b = { redeem(t) }; a() + b() }
+fn main() -> i64 { let t = Ticket(4); let a = { => redeem(t) }; let b = { => redeem(t) }; a() + b() }
 #### expect
 error: 4:20: in `main`: `t` is used more than once, but a `Ticket` can be used only once
 #### case
@@ -7781,7 +7753,7 @@ struct P { x: i64 }
 extern "C" { fn takes(x: P) -> c_int; }
 fn main() -> i64 { 0 }
 #### expect
-error: 2:39: a foreign function takes and gives whole numbers, floats and addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`), not `P`, found `}`
+error: 2:39: a foreign function takes and gives whole numbers, floats, addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`) and `#[repr(C)]` structs, not `P`, found `}`
 #### case
 #### Conformance L48: nan.
 fn main() -> i64 { let z = 0.0; let n = z / z; say(n == n); say(n); say(0.0 - 0.0); say(1.0 / (0.0 - 0.0)); 0 }
@@ -8209,7 +8181,7 @@ fn main() -> i64 { let n = Noisy(1); let f = { eat(n) }; 0 }
 struct Noisy(i64);
 impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
 fn eat(n: Noisy) -> i64 { 5 }
-fn main() -> i64 { let n = Noisy(1); let f = { eat(n) }; f() }
+fn main() -> i64 { let n = Noisy(1); let f = { => eat(n) }; f() }
 #### expect
 1
 5
@@ -8254,7 +8226,7 @@ fn main() -> i64 { let f = later(Noisy(1)); 0 }
 struct Noisy(i64);
 impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
 fn eat(n: Noisy) -> i64 { 5 }
-fn main() -> i64 { let n = Noisy(2); let inner = { eat(n) }; let outer = { inner() + 1 }; 0 }
+fn main() -> i64 { let n = Noisy(2); let inner = { => eat(n) }; let outer = { => inner() + 1 }; 0 }
 #### expect
 2
 0
@@ -8262,7 +8234,7 @@ fn main() -> i64 { let n = Noisy(2); let inner = { eat(n) }; let outer = { inner
 struct Noisy(i64);
 impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
 fn eat(n: Noisy) -> i64 { 5 }
-fn pick(c: Bool) -> i64 { let n = Noisy(8); let f = { eat(n) }; if(c) { f() } else { 0 } }
+fn pick(c: Bool) -> i64 { let n = Noisy(8); let f = { => eat(n) }; if(c) { f() } else { 0 } }
 fn main() -> i64 { say(pick(true)); pick(false) }
 #### expect
 error: 4:45: in `pick`: `f` holds a `Noisy`, which has a `drop` to run, and is not used on every path (a function it is given uses it only if it calls it or hands it on): where it is not used nothing would run the `drop`. Use it on every path, or give it up there with `cancel(f)`, which destroys what it holds
@@ -8270,7 +8242,7 @@ error: 4:45: in `pick`: `f` holds a `Noisy`, which has a `drop` to run, and is n
 struct Noisy(i64);
 impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
 fn eat(n: Noisy) -> i64 { 5 }
-fn pick(c: Bool) -> i64 { let n = Noisy(8); let f = { eat(n) }; if(c) { f() } else { cancel(f); 0 } }
+fn pick(c: Bool) -> i64 { let n = Noisy(8); let f = { => eat(n) }; if(c) { f() } else { cancel(f); 0 } }
 fn main() -> i64 { say(pick(true)); pick(false) }
 #### expect
 8
@@ -8291,7 +8263,7 @@ struct N(i64)
 impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
 fn eat(n: N) -> i64 { 0 }
 fn ignore(f: fn() -> i64) -> i64 { 0 }
-fn main() -> i64 { let a = N(47); let f = { eat(a) }; ignore(f) }
+fn main() -> i64 { let a = N(47); let f = { => eat(a) }; ignore(f) }
 #### expect
 error: 5:35: in `main`: `f` holds a `N`, which has a `drop` to run, and is not used on every path (a function it is given uses it only if it calls it or hands it on): where it is not used nothing would run the `drop`. Use it on every path, or give it up there with `cancel(f)`, which destroys what it holds
 #### case
@@ -8332,7 +8304,7 @@ fn main() -> i64 { hold(N(92)) }
 #### case
 struct N(i64)
 impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
-fn hold<T>(x: T, c: Bool) -> i64 { let f = { let _ = x; 1 }; if(c) { f() } else { cancel(f); 0 } }
+fn hold<T>(x: T, c: Bool) -> i64 { let f = { => let _ = x; 1 }; if(c) { f() } else { cancel(f); 0 } }
 fn main() -> i64 { say(hold(N(93), true)); hold(N(94), false) }
 #### expect
 93
@@ -8345,7 +8317,7 @@ struct Noisy(i64);
 impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
 fn eat(n: Noisy) -> i64 { 5 }
 effect E { e() -> i64 }
-fn work() -> i64 { let n = Noisy(7); let f = { e() + eat(n) }; 1 }
+fn work() -> i64 { let n = Noisy(7); let f = { => e() + eat(n) }; 1 }
 fn main() -> i64 { handle work() { e(k) => k(2) } }
 #### expect
 error: 5:38: in `work`: `f` is let go here, and giving it up destroys what it holds (a `drop` runs, or the cleanups of the computation it suspended); but it performs operations, and it can be given up only where they could be performed, which is not where it is let go. Call it, or give it up before with `cancel(f)`
@@ -8354,7 +8326,7 @@ struct Noisy(i64);
 impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
 fn eat(n: Noisy) -> i64 { 5 }
 effect E { e() -> i64 }
-fn work() -> i64 / {E} { let n = Noisy(7); let f = { e() + eat(n) }; cancel(f); 1 }
+fn work() -> i64 / {E} { let n = Noisy(7); let f = { => e() + eat(n) }; cancel(f); 1 }
 fn main() -> i64 { handle work() { e(k) => k(2) } }
 #### expect
 7
@@ -8584,7 +8556,7 @@ struct Noisy(i64);
 impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
-fn main() -> i64 { let n = Noisy(1); let a = peek(&n); let f = { eat(n) }; f() + a }
+fn main() -> i64 { let n = Noisy(1); let a = peek(&n); let f = { => eat(n) }; f() + a }
 #### expect
 1
 6
@@ -8630,7 +8602,7 @@ struct Noisy(i64);
 impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
-fn main() -> i64 { let n = Noisy(1); let a = peek(&n); let f = { eat(n) }; f() + f() }
+fn main() -> i64 { let n = Noisy(1); let a = peek(&n); let f = { => eat(n) }; f() + f() }
 #### expect
 error: 5:56: in `main`: `f` is used more than once, but a `Noisy` has a `drop`, which would then run once for each
 #### case
@@ -8638,9 +8610,9 @@ struct Noisy(i64);
 impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
 fn eat(n: Noisy) -> i64 { 5 }
 fn peek(n: &Noisy) -> i64 { n.0 }
-fn main() -> i64 { let n = Noisy(1); let f = { eat(n) }; let a = peek(&n); f() + a }
+fn main() -> i64 { let n = Noisy(1); let f = { => eat(n) }; let a = peek(&n); f() + a }
 #### expect
-error: 5:58: in `main`: `n` is borrowed after its value is given away, but a `Noisy` has a `drop`, which would then run once for each
+error: 5:61: in `main`: `n` is borrowed after its value is given away, but a `Noisy` has a `drop`, which would then run once for each
 #### case
 struct Noisy(i64);
 impl Drop for Noisy { fn drop(n: &mut Noisy) { say(n.0) } }
@@ -9608,7 +9580,7 @@ struct File { fd: Ticket, written: i64 }
 fn open() -> File { File { fd: Ticket(3), written: 0 } }
 fn write(f: &mut File, n: i64) { f.written = f.written + n; }
 fn close(f: File) -> i64 { match(f) { File { fd, written } => redeem(fd) * 100 + written } }
-fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let g = { write(&mut f, 1) }; g(); g(); close(f) }
+fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let g = { => write(&mut f, 1) }; g(); g(); close(f) }
 #### expect
 311
 #### case
@@ -9633,7 +9605,7 @@ fn write(f: &mut File, n: i64) { f.written = f.written + n; }
 fn close(f: File) -> i64 { match(f) { File { fd, written } => redeem(fd) * 100 + written } }
 fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let n = close(f); f = open(); n }
 #### expect
-error: 8:76: in `main`: reading the variable `f` copies its value (`replace` takes it out instead), but a `Ticket` can be used only once
+error: 8:20: in `main`: the mutable variable `f` lets go of what it holds when its block ends (a `defer` straight after it can take that out with `replace`), but a `Ticket` has to be used
 #### case
 struct Ticket(i64);
 impl Use<[1, 1]> for Ticket {}
@@ -9686,9 +9658,9 @@ struct File { fd: Ticket, written: i64 }
 fn open() -> File { File { fd: Ticket(3), written: 0 } }
 fn write(f: &mut File, n: i64) { f.written = f.written + n; }
 fn close(f: File) -> i64 { match(f) { File { fd, written } => redeem(fd) * 100 + written } }
-fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let g = { write(&mut f, 1) }; let n = close(f); g(); n }
+fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let g = { => write(&mut f, 1) }; let n = close(f); g(); n }
 #### expect
-error: 8:106: in `main`: `f` is given away while `g`, which uses it, can still be called
+error: 8:109: in `main`: `f` is given away while `g`, which uses it, can still be called
 #### case
 struct Ticket(i64);
 impl Use<[1, 1]> for Ticket {}
@@ -9697,9 +9669,9 @@ struct File { fd: Ticket, written: i64 }
 fn open() -> File { File { fd: Ticket(3), written: 0 } }
 fn write(f: &mut File, n: i64) { f.written = f.written + n; }
 fn close(f: File) -> i64 { match(f) { File { fd, written } => redeem(fd) * 100 + written } }
-fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let slot = Some({ write(&mut f, 1) }); let n = close(f); match(slot) { Some(g) => g(), None => () }; n }
+fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let slot = Some({ => write(&mut f, 1) }); let n = close(f); match(slot) { Some(g) => g(), None => () }; n }
 #### expect
-error: 8:115: in `main`: `f` is given away while `slot`, which uses it, can still be called
+error: 8:118: in `main`: `f` is given away while `slot`, which uses it, can still be called
 #### case
 struct Ticket(i64);
 impl Use<[1, 1]> for Ticket {}
@@ -9722,7 +9694,7 @@ struct File { fd: Ticket, written: i64 }
 fn open() -> File { File { fd: Ticket(3), written: 0 } }
 fn write(f: &mut File, n: i64) { f.written = f.written + n; }
 fn close(f: File) -> i64 { match(f) { File { fd, written } => redeem(fd) * 100 + written } }
-fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let g = { write(&mut f, 1); close(f) }; g() }
+fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let g = { => write(&mut f, 1); close(f) }; g() }
 #### expect
 310
 #### case
@@ -9734,7 +9706,7 @@ struct File { fd: Ticket, written: i64 }
 fn open() -> File { File { fd: Ticket(3), written: 0 } }
 fn write(f: &mut File, n: i64) { f.written = f.written + n; }
 fn close(f: File) -> i64 { match(f) { File { fd, written } => redeem(fd) * 100 + written } }
-fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let g = { write(&mut f, 1); close(f) }; g() + g() }
+fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let g = { => write(&mut f, 1); close(f) }; g() + g() }
 #### expect
 error: 8:76: in `main`: `g` is used more than once, but a value that holds a resumption can be used only once
 #### case
@@ -10348,9 +10320,9 @@ struct File { fd: Ticket, written: i64 }
 fn open() -> File { File { fd: Ticket(3), written: 0 } }
 fn write(f: &mut File, n: i64) { f.written = f.written + n; }
 fn close(f: File) -> i64 { match(f) { File { fd, written } => redeem(fd) * 100 + written } }
-fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let w = { write(&mut f, 1) }; let c = { close(f) }; w(); let n = c(); w(); n }
+fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let w = { => write(&mut f, 1) }; let c = { => close(f) }; w(); let n = c(); w(); n }
 #### expect
-error: 8:106: in `main`: `f` is given away while `w`, which uses it, can still be called
+error: 8:109: in `main`: `f` is given away while `w`, which uses it, can still be called
 #### case
 struct Ticket(i64);
 impl Use<[1, 1]> for Ticket {}
@@ -10359,7 +10331,7 @@ struct File { fd: Ticket, written: i64 }
 fn open() -> File { File { fd: Ticket(3), written: 0 } }
 fn write(f: &mut File, n: i64) { f.written = f.written + n; }
 fn close(f: File) -> i64 { match(f) { File { fd, written } => redeem(fd) * 100 + written } }
-fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let w = { write(&mut f, 1) }; w(); let c = { close(f) }; c() }
+fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let w = { => write(&mut f, 1) }; w(); let c = { => close(f) }; c() }
 #### expect
 310
 #### case
@@ -10370,9 +10342,9 @@ struct File { fd: Ticket, written: i64 }
 fn open() -> File { File { fd: Ticket(3), written: 0 } }
 fn write(f: &mut File, n: i64) { f.written = f.written + n; }
 fn close(f: File) -> i64 { match(f) { File { fd, written } => redeem(fd) * 100 + written } }
-fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let w = { write(&mut f, 1) }; let c = { let n = close(f); w(); n }; c() }
+fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let w = { => write(&mut f, 1) }; let c = { => let n = close(f); w(); n }; c() }
 #### expect
-error: 8:116: in `main`: `f` is given away while `w`, which uses it, can still be called
+error: 8:122: in `main`: `f` is given away while `w`, which uses it, can still be called
 #### case
 #### Each branch may give a borrowed variable's value away; one that does not is refused for what has to be used.
 struct Ticket(i64);
@@ -11221,15 +11193,17 @@ fn main() -> i64 { let mut xs = [1, 2, 3]; swap(&mut xs[0], &mut xs[2]); xs[0] *
 #### expect
 error: 1:44: in `main`: `xs` is borrowed with `&mut` while a value this expression is still using holds a `&mut` reference to it
 #### case
-#### A braced block a clause ends with is a callable; the refusal says so.
+#### A braced block a clause ends with runs there (5.4): it is no
+#### callable where none is wanted.
 fn main() -> i64 { match(Some(2)) { Some(n) => n, None => { say(1); 0 } } }
 #### expect
-error: 1:59: in `main`: the result of a clause: expected `{integer}`, found `fn() -> {integer}`. A block `{ .. }` a clause ends with is a callable; to run its statements there, write them without the braces: `pattern => a; b`
+2
 #### case
 fn size(x: Option<i64>) -> i64 { match(x) { Some(n) => n + 1, None => { say(1); 0 } } }
 fn main() -> i64 { size(None) }
 #### expect
-error: 1:71: in `size`: the result of a clause: expected `i64`, found `fn() -> {integer}`. A block `{ .. }` a clause ends with is a callable; to run its statements there, write them without the braces: `pattern => a; b`
+1
+0
 #### case
 #### `**r` and `&**r`, which the lexer reads as one symbol each.
 fn get(r: &&i64) -> i64 { **r }
@@ -11553,8 +11527,8 @@ fn main() -> usize {
 16
 #### case
 #### A map and a set keyed by `String`: each key hashed and compared where it
-#### is, moved in once and never copied; looked up by a `String` (`get`) or by
-#### a `&str` (`get_by`, no `String` made); a set's values taken out.
+#### is, moved in once and never copied; looked up by a `String` or by a
+#### `&str` (`Query`, no `String` made); a set's values taken out.
 use std::hash::{HashMap, HashSet};
 fn main() -> i64 {
     let mut m: HashMap<String, Vec<i64>> = HashMap::new();
@@ -11580,9 +11554,9 @@ fn by_text() -> i64 {
     let mut m: HashMap<String, i64> = HashMap::new();
     std::value::discard(m.insert(String::from("one"), 1));
     std::value::discard(m.insert(String::from("two"), 2));
-    match(m.get_by(&"two")) { Some(v) => say(*v), None => say(0) };
-    say(m.contains_key_by(&"three"));
-    say_debug(m.remove_by(&"one"));
+    match(m.get(&"two")) { Some(v) => say(*v), None => say(0) };
+    say(m.contains_key(&"three"));
+    say_debug(m.remove(&"one"));
     say(m.len());
     0
 }
@@ -12031,7 +12005,7 @@ fn main() -> i64 { if(Some(3) is Some(n)) { f(&n) } else { 0 } }
 struct P { x: i64, name: String }
 fn main() -> i64 { let a = P { x: 1, name: "a" }; let b = a.clone(); say(b); if a == b { 1 } else { 0 } }
 #### expect
-error: 2:1: `#[derive]` is not known: `#[non_exhaustive]`, `#[repr(C)]`, `#[repr(transparent)]` and `#[export_name = ".."]` are, found `struct`
+error: 2:1: `#[derive]` is not known: `#[non_exhaustive]`, `#[repr(C)]`, `#[repr(transparent)]`, `#[export_name = ".."]` and `#[link(name = "..")]` are, found `struct`
 #### case
 fn main() -> i64 { let x = 3; let name = "ann"; println!("{} is {} years", name, x); println!("{name}: {x:?} {{ok}}"); let s = format!("<{}>", x + 1); println!("{}", s); 0 }
 #### expect
@@ -12692,7 +12666,7 @@ drop n
 #### case
 struct Noisy { id: i64 }
 impl Drop for Noisy { fn drop(p: &mut Noisy) { say(p.id) } }
-fn main() -> i64 { let n = Noisy { id: 4 }; let f = { n.id * 2 }; f() + 1 }
+fn main() -> i64 { let n = Noisy { id: 4 }; let f = { => n.id * 2 }; f() + 1 }
 #### expect
 4
 9
@@ -16498,7 +16472,7 @@ fn make(n: i64, d: i64) -> fn() -> i64 {
     if(d > 0) { make(n, d - 1) } else {
         let a = [n, n, n, n, n, n, n, n];
         let m = a[0] + a[1] + a[2] + a[3] + a[4] + a[5] + a[6] + a[7];
-        let c2 = { m * 2 };
+        let c2 = { => m * 2 };
         wrap({ c2 })
     }
 }
@@ -16557,3 +16531,1754 @@ fn main() -> i64 {
 #### expect
 true
 4950100
+#### case
+#### An implementation for every type meets a bound in a function generic in
+#### the type, of what is written of it: `impl<K: Eq + Hash> Query<K> for K`
+#### makes `get(&k)` of a `K` work where `K: Eq, K: Hash` is said, as Rust's
+#### `Borrow`. A map's lookups take what a key is equal to: the key itself,
+#### a `&str` for a `String` key, a program's own type (the library's
+#### implementation for it, not a copy).
+use std::hash::{HashMap, HashSet, Hash, hash, combine};
+struct P { x: i64, y: i64 }
+impl Use<[0, *]> for P {}
+impl Eq for P { fn ==(a: P, b: P) -> Bool { a.x == b.x and { a.y == b.y } } }
+impl Hash for P { fn hash(p: &P) -> i64 { combine(hash(&p.x), hash(&p.y)) } }
+fn count<K>(m: &HashMap<K, i64>, k: &K) -> i64 where K: Eq, K: Hash {
+    match(m.get(k)) { Some(v) => *v, None => -1 }
+}
+fn has<T>(s: &HashSet<T>, x: &T) -> Bool where T: Eq, T: Hash { s.contains(x) }
+fn main() {
+    let mut m: HashMap<String, i64> = HashMap::new();
+    std::value::discard(m.insert(String::from("x"), 5));
+    say(count(&m, &String::from("x")));
+    say(count(&m, &String::from("y")));
+    say_debug(m.get(&"x"));
+    let mut n: HashMap<i64, i64> = HashMap::new();
+    std::value::discard(n.insert(3, 9));
+    say(count(&n, &3));
+    say_debug(n.get(&3));
+    let mut p: HashMap<P, String> = HashMap::new();
+    std::value::discard(p.insert(P { x: 1, y: 2 }, String::from("a")));
+    say_debug(p.get(&P { x: 1, y: 2 }));
+    say(p.contains_key(&P { x: 2, y: 1 }));
+    say_debug(p.remove(&P { x: 1, y: 2 }));
+    let mut s: HashSet<String> = HashSet::new();
+    say(s.insert(String::from("q")));
+    say(s.contains(&"q"));
+    say(has(&s, &String::from("q")));
+    say(s.remove(&"q"));
+    say(s.len())
+}
+#### expect
+5
+-1
+Some(5)
+9
+Some(9)
+Some("a")
+false
+Some("a")
+true
+true
+true
+true
+0
+#### case
+#### Not where a type may have another implementation of the trait, its own,
+#### which a use at that type would have: then it is written.
+trait Describe { fn describe(&Self) -> i64 }
+trait Num { fn num(&Self) -> i64 }
+impl Num for i64 { fn num(x: &i64) -> i64 { *x } }
+impl<T: Num> Describe for T { fn describe(x: &T) -> i64 { num(x) } }
+impl Describe for i64 { fn describe(x: &i64) -> i64 { 1000 } }
+fn via<T: Num>(t: &T) -> i64 { describe(t) }
+fn main() -> i64 { via(&5) }
+#### expect
+error: in `via`: `T` is not said to have `Describe`: write `T: Describe`
+#### case
+#### The same of a program's own trait at the type's own arguments, `Twice<T>`
+#### for `T`, used generic and at the program's types.
+trait Num { fn num(&Self) -> i64 }
+impl Num for i64 { fn num(x: &i64) -> i64 { *x } }
+trait Twice<T> { fn twice(&Self, &T) -> i64 }
+impl<T> Twice<T> for T where T: Num { fn twice(a: &T, b: &T) -> i64 { num(a) + num(b) } }
+struct N(i64)
+impl Num for N { fn num(n: &N) -> i64 { n.0 * 10 } }
+fn both<T>(a: &T) -> i64 where T: Num { twice(a, a) }
+fn main() -> i64 { both(&3) + both(&N(4)) }
+#### expect
+86
+#### case
+#### A `main` that gives nothing shows nothing, natively and on the Rust VM
+#### too, as `glorious run` shows it.
+fn main() { say(1) }
+#### expect
+1
+#### case
+#### What `mem_alloc` gives is zero, and so is what `mem_realloc` grows a
+#### block by, natively as on the machines; and after it shrinks one and
+#### grows it again.
+fn main() {
+    unsafe {
+        let a = mem_alloc(64, 8); ptr_write(a, 64, 12345); mem_free(a);
+        let b = mem_alloc(64, 8); say(ptr_read<i64>(b, 64)); mem_free(b);
+        let c = mem_alloc(16, 8);
+        ptr_write(c, 64, 7);
+        let d = mem_realloc(c, 4096, 8);
+        say(ptr_read<i64>(d, 64));
+        say(ptr_read<i64>(d + 8, 64));
+        say(ptr_read<i64>(d + 4000, 64));
+        ptr_write(d + 8, 64, 9);
+        let e = mem_realloc(d, 8, 8);
+        let f = mem_realloc(e, 64, 8);
+        say(ptr_read<i64>(f + 8, 64));
+        mem_free(f)
+    }
+}
+#### expect
+0
+7
+0
+0
+0
+#### case
+#### A callable that calls a function of a field of a value outside it that
+#### borrows the field, `s.items.len()`, borrows the value, as Rust's captures
+#### the place: it may be called again (`while`'s condition is), and the
+#### value used after.
+struct S { items: Vec<String>, name: String }
+fn main() -> i64 {
+    let mut v = Vec::new(); v.push(String::from("a"));
+    let s = S { items: v, name: String::from("x") };
+    let mut i = 0;
+    while({ i < s.items.len() }) { i = i + 1 };
+    let f = fn() { say(s.name.len()); say(s.items.is_empty()) };
+    f(); f();
+    say(s.items.len());
+    i as i64
+}
+#### expect
+1
+false
+1
+false
+1
+1
+#### case
+#### A dot call on a field of what a call gives, `Vec::index(v, 0).s.len()`:
+#### what the call gives named first, the field borrowed through it, as Rust
+#### borrows the place.
+struct D { s: String, n: i64 }
+fn mk() -> D { D { s: String::from("abc"), n: 4 } }
+fn first(v: &Vec<D>) -> &D { Vec::index(v, 0) }
+fn main() -> i64 {
+    let mut v = Vec::new(); Vec::push(&mut v, D { s: String::from("ab"), n: 2 });
+    say(Vec::index(&v, 0).s.len());
+    say(first(&v).s.as_str() == "ab");
+    say(mk().s.len());
+    first(&v).n
+}
+#### expect
+2
+true
+3
+2
+#### case
+#### An error in a function written inside another names it as written.
+fn main() -> i64 {
+    fn inner() -> i64 { nope }
+    inner()
+}
+#### expect
+error: 2:25: in `inner`: unknown name `nope`
+#### case
+#### A constant's initializer cannot write: it is worked out when the program
+#### is compiled (13.1).
+fn k() -> i64 { say("side effect"); 5 }
+const N: i64 = k();
+fn main() -> i64 { N + N }
+#### expect
+error: the constant `N` could not be worked out at compile time: it writes (side effect), and a constant is worked out when the program is compiled, where nothing can be written: call what writes from a function instead
+#### case
+#### `as` between whole numbers and floats converts, as Rust's: to the
+#### nearest float; a float without what is after its point, the type's
+#### bound where it does not fit, 0 of a NaN.
+fn main() -> i64 {
+    let x: u64 = 3u64; say(x as f64);
+    let z = 7; say(z as f64);
+    let w = 2.9; say(w as u64);
+    say(-2.9 as i64);
+    say(300.7 as u8);
+    say(-5.0 as u8);
+    let nan = 0.0 / 0.0; say(nan as i32);
+    let inf = 1.0 / 0.0; say(inf as i64); say((-inf) as i64);
+    say(1e40 as u128);
+    say(18446744073709551615u64 as f64);
+    say(16777217 as f32);
+    say((0.1 as f32) as f64);
+    say(3.99f32 as i16);
+    0
+}
+#### expect
+3.0
+7.0
+2
+-2
+255
+0
+0
+9223372036854775807
+-9223372036854775808
+340282366920938463463374607431768211455
+1.8446744073709552e19
+16777216.0
+0.10000000149011612
+3
+0
+#### case
+#### Each whole number type's bounds and bits, as Rust's `i64::MAX`.
+fn main() -> i64 {
+    say(i64::MIN); say(u8::MAX); say(i8::MIN); say(u128::MAX); say(i128::MIN); say(usize::MAX); say(u32::BITS);
+    i64::MAX - 9223372036854775806
+}
+#### expect
+-9223372036854775808
+255
+-128
+340282366920938463463374607431768211455
+-170141183460469231731687303715884105728
+18446744073709551615
+32
+1
+#### case
+#### A dot call sees through the receiver's `Deref`, and through the
+#### coercion of a borrow (`String` as `str`), as Rust's receiver is
+#### dereferenced.
+struct W<T> { value: T }
+impl<T> Deref for W<T> { type Target = T; fn deref(w: &W<T>) -> &T { &w.value } }
+struct P { x: i64 }
+impl P { fn peek(p: &P) -> i64 { p.x } }
+fn main() -> i64 {
+    let w = W { value: P { x: 4 } };
+    say(w.peek());
+    let text = String::from("a b c");
+    let mut owned = String::from("  x  ");
+    say(owned.trim());
+    owned.push_str("y");
+    say(owned.contains("y"));
+    text.split_whitespace().len() as i64
+}
+#### expect
+4
+x
+true
+3
+#### case
+#### A comparison of places of what is not copied borrows them where they
+#### are, as Rust's `PartialEq::eq(&a, &b)`: a field through a reference, an
+#### element, a field of an element.
+struct P { s: String, k: i64 }
+fn main() -> i64 {
+    let a = P { s: String::from("a"), k: 1 };
+    let b = P { s: String::from("b"), k: 1 };
+    let r = &a;
+    say(r.s < b.s);
+    say(a.s == b.s);
+    let v = Vec::from_array([(String::from("b"), 1), (String::from("a"), 2)]);
+    say(v[0].0 == b.s);
+    say(v[1] < v[0]);
+    a.k + b.k
+}
+#### expect
+true
+false
+true
+true
+2
+#### case
+#### A clause's count of uses made of its body with the coercions in it
+#### written out (statements of its own): what it finds of the parts of a
+#### name read is written by the same read nodes in the function's body, not
+#### by those statements' numbers, which are not the function's.
+struct Meters(i64)
+struct IoError { code: i64 }
+fn meters(n: i64) -> Meters { Meters(n) }
+fn show(m: Meters) -> i64 { match(m) { Meters(n) => n } }
+fn check(r: Result<i64, IoError>) -> Result<i64, IoError> {
+    let k = show(meters(5));
+    match(r) { Ok(v) => Ok(v + k), Err(e) => if(e.code == 17) { Ok(k) } else { Err(e) } }
+}
+fn main() -> i64 {
+    say(check(Ok(1)).is_ok());
+    say(check(Err(IoError { code: 17 })).is_ok());
+    match(check(Err(IoError { code: 3 }))) { Ok(_) => 0, Err(e) => e.code }
+}
+#### expect
+true
+true
+3
+#### case
+#### A dot call whose argument borrows a field through what an element read
+#### gives, and whose receiver is a field of the same reference: the receiver
+#### computes nothing, so the element's reference is named first, as Rust's
+#### two-phase borrow of a receiver allows.
+use std::hash::{HashMap};
+struct N { key: i64 }
+struct C { map: HashMap<i64, usize>, nodes: Vec<N>, last: usize }
+fn evict(c: &mut C) { c.map.remove(&c.nodes[c.last].key); }
+fn main() -> i64 {
+    let mut c = C { map: HashMap::new(), nodes: Vec::new(), last: 1 };
+    c.nodes.push(N { key: 1 }); c.nodes.push(N { key: 2 });
+    c.map.insert(1, 0); c.map.insert(2, 1);
+    evict(&mut c);
+    say(c.map.contains_key(&1));
+    c.map.len() as i64
+}
+#### expect
+true
+1
+#### case
+#### What a dot call is made on, made in an operand of a comparison, lives
+#### till the comparison is made, as Rust's temporary does to the end of the
+#### statement.
+fn main() -> i64 {
+    let s = String::from("ab");
+    let t = String::from("ab");
+    let same = s.clone().as_str() == "ab";
+    say(same);
+    if(s.clone().as_str() == t.as_str()) { 1 } else { 0 }
+}
+#### expect
+true
+1
+#### case
+#### A pattern for a value under one for a value that holds a reference
+#### reaches through it, as Rust's default binding mode does: `Some(J::Null)`
+#### of an `Option<&J>`, the names inside binding references.
+enum J { Null, Num(i64), Pair(i64, i64) }
+fn kind(o: Option<&J>) -> i64 {
+    match(o) { Some(J::Null) => 1, Some(J::Num(n)) => 10 + *n, Some(J::Pair(a, b)) => *a * *b, None => 0 }
+}
+fn main() -> i64 {
+    let v = Vec::from_array([J::Null, J::Num(5), J::Pair(3, 4)]);
+    say(kind(v.get(0))); say(kind(v.get(1))); say(kind(v.get(2))); say(kind(v.get(7)));
+    let t = (1, J::Num(2));
+    match((&t.0, &t.1)) { (1, J::Num(k)) => say(*k), _ => say(-1) };
+    0
+}
+#### expect
+1
+15
+12
+0
+2
+0
+#### case
+#### A dot call on a field that holds a shared reference, of a function that
+#### borrows its receiver for reading: given the field's reference.
+struct P<'a> { items: &'a Vec<i64>, name: &'a String }
+fn first<'a>(p: &P<'a>) -> usize { p.items.len() + p.name.len() }
+fn main() -> i64 {
+    let v = Vec::from_array([1, 2]);
+    let n = String::from("abc");
+    first(&P { items: &v, name: &n }) as i64
+}
+#### expect
+5
+#### case
+#### A mutable variable assigned a value built of it by constructors,
+#### `left = E::B(left, ..)`: taken out and put back, in a loop too, and
+#### what it held not let go.
+enum E { N(i64), B(E, E) }
+fn sum(e: &E) -> i64 { match(e) { &E::N(n) => *n, &E::B(l, r) => sum(l) + sum(r) } }
+struct D(i64);
+impl Drop for D { fn drop(d: &mut D) { say(d.0) } }
+enum L { Nil, Cons(D, L) }
+fn main() -> i64 {
+    let mut left = E::N(1);
+    let mut i = 0;
+    while({ i < 5 }) { left = E::B(left, E::N(i)); i = i + 1 };
+    say(sum(&left));
+    let mut l = L::Nil;
+    l = L::Cons(D(1), l);
+    l = L::Cons(D(2), l);
+    0
+}
+#### expect
+11
+1
+2
+0
+#### case
+#[repr(C)]
+struct Flags { on: Bool }
+fn main() -> i64 { 0 }
+#### expect
+error: 2:1: field `on` of `Flags` is a `Bool`: a `#[repr(C)]` struct's fields are whole numbers, floats, addresses (`*const T`, `*mut T`), arrays of them and `#[repr(C)]` structs
+#### case
+#### An unsuffixed literal past `i64` is of the type wanted of it: `u64`,
+#### `i128`, `u128` (spec 3.2/4.1), also as a pattern.
+fn main() {
+    let x: u64 = 9223372036854775808;
+    say(x);
+    let y: u64 = 18446744073709551615;
+    say(y);
+    let z: i128 = -170141183460469231731687303715884105728;
+    say(z);
+    let w: u128 = 340282366920938463463374607431768211455;
+    say(w);
+    say(match(y) { 18446744073709551615 => 1, _ => 0 })
+}
+#### expect
+9223372036854775808
+18446744073709551615
+-170141183460469231731687303715884105728
+340282366920938463463374607431768211455
+1
+#### case
+#### ... and refused where the type it ends up of is `i64`.
+fn main() { let x: i64 = 9223372036854775808; say(x) }
+#### expect
+error: 1:13: in `main`: `9223372036854775808` does not fit in `i64`
+#### case
+#### `<*const` opens a type argument list with an address in it.
+fn main() { say(size_of<*const u8>()); say(size_of<*mut i64>()) }
+#### expect
+8
+8
+#### case
+#### A `;` between a function's signature and its body: only an
+#### `#[intrinsic]` is written without a body.
+fn f(x: i64) -> i64; { x + 1 }
+fn main() -> i64 { f(41) }
+#### expect
+error: 1:20: expected `{`, found `;`
+#### case
+#### A program's type named as one of the prelude's own (`Z`, the
+#### type-level zero): the program's is its own, the prelude's stays.
+struct Z;
+fn main() { let _z = Z; say(1) }
+#### expect
+1
+#### case
+#### A compact callable of one tuple, given where a callable of two
+#### arguments is the result wanted (5.4).
+fn adder() -> fn(i64, i64) -> i64 { { (a, b) => a + b } }
+fn main() { say(adder()(1, 2)) }
+#### expect
+3
+#### case
+#### Top-level values that need themselves are refused.
+let A: i64 = B + 1;
+let B: i64 = A;
+fn main() { say(A) }
+#### expect
+error: the value of `A` needs itself, so it has none: `A` → `B` → `A`
+#### case
+const A: i64 = B;
+const B: i64 = A;
+fn main() { say(A) }
+#### expect
+error: the value of `A` needs itself, so it has none: `A` → `B` → `A`
+#### case
+#### A struct constant written with its fields is a pattern (4.3).
+struct P { x: i64, y: i64 }
+const ORIGIN: P = P { x: 0, y: 0 };
+fn main() { say(match(P { x: 0, y: 0 }) { ORIGIN => 1, _ => 0 }); say(match(P { x: 1, y: 0 }) { ORIGIN => 1, _ => 0 }) }
+#### expect
+1
+0
+#### case
+#### `match` on texts, as Rust's on `&str`: a text written as a pattern,
+#### alone or inside a tuple or a constructor, compared with `==`; where
+#### it is not that text, the clauses after are tried, given the whole
+#### (what is not copied in it was only borrowed for the test).
+enum Cmd { Say(String), Go(i64) }
+fn kind(s: &str) -> i64 { match(s) { "deposit" => 1, "fee" => 2, _ => 0 } }
+fn pair(p: (&str, i64)) -> i64 { match(p) { ("a", n) => n, ("b", 1) => 100, (_, n) => 0 - n } }
+fn opt(o: Option<&str>) -> i64 { match(o) { Some("x") => 1, Some(_) => 2, None => 3 } }
+fn both(a: &str, b: &str) -> i64 { match((a, b)) { ("x", "y") => 1, ("x", _) => 2, (_, "y") => 3, _ => 4 } }
+fn run(c: (&str, Cmd)) -> i64 {
+    match(c) {
+        ("say", Cmd::Say(t)) => t.len() as i64,
+        ("go", Cmd::Go(n)) => n,
+        (_, Cmd::Say(t)) => 0 - (t.len() as i64),
+        (_, Cmd::Go(n)) => 0 - n
+    }
+}
+fn main() -> i64 {
+    let owned = String::from("fee");
+    say(kind("deposit") + kind(owned.as_str()) * 10 + kind("x") * 100);
+    say(pair(("a", 5)) + pair(("b", 1)) + pair(("b", 2)));
+    say(opt(Some("x")) * 100 + opt(Some("y")) * 10 + opt(None));
+    say(both("x", "y") * 1000 + both("x", "z") * 100 + both("w", "y") * 10 + both("w", "z"));
+    say(run(("say", Cmd::Say(String::from("abc")))) + run(("x", Cmd::Say(String::from("ab")))));
+    run(("go", Cmd::Go(4)))
+}
+#### expect
+21
+103
+123
+1234
+1
+4
+#### case
+#### No text pattern covers every text: a `match` of texts ends with a
+#### clause for the others.
+fn f(s: &str) -> i64 { match(s) { "a" => 1, "b" => 2 } }
+fn main() -> i64 { f("a") }
+#### expect
+error containing: a text pattern is of one text, not every one
+#### case
+#### A name a callable takes from where it is written, compared there by
+#### reference, is borrowed by the callable, as by Rust's closure: a
+#### `while`'s body, called again and again, compares a `String` it
+#### does not own.
+fn main() -> i64 {
+    let t = String::from("x");
+    let mut n = 0;
+    while({ n < 2 }) { if(String::from("x") == t) { n = n + 1 } else { n = n + 2 } };
+    let same = fn() { t == t };
+    say(same());
+    say(same());
+    say(t);
+    n
+}
+#### expect
+true
+true
+x
+2
+#### case
+#### What an `if` without `else` gives, let go as a statement's value, is
+#### let go in its body too: `if(a) { .. } else if(b) { .. };` without a
+#### last `else` is unit from either side, as Rust's; an `if` its body
+#### ends with is a statement there, whose body is not given back.
+fn main() -> i64 {
+    let mut x = 0;
+    let mut best = 0;
+    let mut i = 0;
+    while({ i < 10 }) {
+        if(i % 2 == 0) { x = x + 1 } else if(i % 3 == 0) { x = x + 10 };
+        if(i % 3 != 0) {
+            let n = i * 7 % 10;
+            if(n > best) { best = n }
+        };
+        i = i + 1
+    };
+    say(x);
+    best
+}
+#### expect
+25
+9
+#### case
+#### A prefix operator binds tighter than `as`, as Rust's: `-x as u8` is
+#### `(-x) as u8`.
+fn main() -> i64 {
+    let x: i64 = -3;
+    let y = -x as u8;
+    say(y);
+    let f: f64 = 2.5;
+    say(-f as i64);
+    -x as u8 as i64 * 2
+}
+#### expect
+3
+-2
+6
+#### case
+#### A value given to a name that is never read is given away: using the
+#### old name after is refused (it was a double free at run time).
+fn take(s: String) {}
+fn main() { let s = String::from("a"); let t = s; take(s) }
+#### expect
+error: 2:13: in `main`: `s` is used more than once, but a `Vec` has a `drop`, which would then run once for each
+#### case
+#### The same with a type whose `drop` prints, its part read after the move.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn main() { let a = N(1); let b = a; say(a.0) }
+#### expect
+error: 3:13: in `main`: `a` is used more than once, but a `N` has a `drop`, which would then run once for each
+#### case
+#### `impl Use<[0, 1]>` makes a type that is otherwise copied used at most
+#### once: giving it away twice is refused.
+struct T(i64);
+impl Use<[0, 1]> for T {}
+fn take(t: T) {}
+fn main() { let t = T(1); take(t); take(t) }
+#### expect
+error: 4:13: in `main`: `t` is used more than once, but a `T` can be used only once
+#### case
+#### A `Use` bound asks for one of the three classes.
+fn f<T>(t: T) -> T where T: Use<[0, 0]> { t }
+fn main() { say(f(1)) }
+#### expect
+error: 1:39: `T: Use<[0, 0]>` is none of the three classes a type has: any number of uses (`[0, *]`), at most one (`[0, 1]`) or exactly one (`[1, 1]`)
+#### case
+#### A top-level `let` is computed at each use: its value is copied, so it
+#### is of a type that can be.
+let G: String = String::from("a");
+fn main() { say(G.len()) }
+#### expect
+error: 2:13: in `main`: the top-level `let` `G` is computed again at each use, so its value has to be one that can be copied, and a `String` cannot
+#### case
+#### `is` only looks: a variable whose value is not copied is borrowed, its
+#### parts bound by reference, and it is still there after; a copied one is
+#### copied. Each `drop` runs once.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn main() {
+    let s = Some(N(1));
+    if(s is Some(t)) { say(t.0 + 10) } else { () };
+    let o = Some(4);
+    if(o is Some(n)) { say(n + 1) } else { () };
+    match(s) { Some(u) => say(u.0 + 20), None => say(0) };
+    say(7)
+}
+#### expect
+11
+5
+21
+1
+7
+#### case
+#### A variable given away and assigned again after, in a loop too: the
+#### assignment destroys nothing, and each value's `drop` runs once.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn take(n: N) { say(n.0 + 100) }
+fn main() {
+    let mut a = N(1);
+    take(a);
+    a = N(2);
+    let mut i = 3;
+    while({ i < 5 }) { take(a); a = N(i); i = i + 1 };
+    say(0)
+}
+#### expect
+101
+1
+102
+2
+103
+3
+0
+4
+#### case
+#### Not where what runs between may leave without coming back: what the
+#### variable held would be destroyed again.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+effect Fail { fail() -> i64 }
+fn take(n: N) / {Fail} { fail(); say(100) }
+fn main() { handle { let mut a = N(1); take(a); a = N(2); say(0) } { fail() => say(9) } }
+#### expect
+error: 5:49: in `main`: `a` is given away and then assigned again, but the call of `take`, which may perform an operation, between the two may leave without coming back, and what `a` held would then be destroyed again where its block is left: take it out with `replace(&mut a, ..)` instead
+#### case
+#### A callable whose dot call borrows a variable with `&mut` assigns it:
+#### calling it while a reference into the variable is held is refused
+#### (`push` may move what `r` points into).
+fn main() { let mut v = Vec::from_array([1, 2]); let push_it = { => v.push(3) }; let r = &v[0]; push_it(); say(*r) }
+#### expect
+error: 1:97: in `main`: calling `push_it` may assign or borrow `v` while `r` holds a reference to it
+#### case
+#### An arm that resumes once, last, is run where the operation is performed (natively, without a fiber); what it performs is served outside its handler, not by a handler between.
+effect A { a() -> i64 }
+effect B { b() -> i64 }
+fn inner() -> i64 / {A, B} { a() * 1000 + b() }
+fn middle() -> i64 / {A, B} { handle inner() { b() => 100 } }
+fn outer() -> i64 / {B} { handle middle() { a() => b() + 1 } }
+fn main() -> i64 { handle outer() { b() => 7 } }
+#### expect
+8100
+#### case
+#### What such an arm raises goes past the handlers between it and the perform.
+effect A { a() -> i64 }
+effect Fail { fail(i64) -> ! }
+fn inner() -> i64 / {A, Fail} { a() + 1 }
+fn middle() -> i64 / {A, Fail} { handle inner() { fail(e) => e + 100 } }
+fn outer() -> i64 / {Fail} { handle middle() { a() => fail(5) } }
+fn main() -> i64 { handle outer() { fail(e) => e + 1000 } }
+#### expect
+1005
+#### case
+#### Such an arm that leaves without resuming lets the computation go: its cleanups do not run, as for a resumption no one resumes.
+effect A { a(i64) -> i64 }
+fn work(n: i64) -> i64 / {A} { defer say(n); if(n == 0) { a(0) } else { work(n - 1) + 1 } }
+effect Stop { stop(i64) -> ! }
+fn handled() -> i64 / {Stop} { handle work(3) { a(x) => if(x == 0) { stop(42) } else { x } } }
+fn main() -> i64 { handle handled() { stop(v) => v } }
+#### expect
+42
+#### case
+#### A fiber's handler between such an arm's handler and the perform: the perform reaches the arm across the fiber.
+effect A { a() -> i64 }
+effect B { b(i64) -> i64 }
+effect L { l() -> i64 }
+fn inner() -> i64 / {A, B} { a() + b(1) + a() }
+fn middle() -> i64 / {A} { handle inner() { b(x, k) => k(x * 10) } }
+fn outer() -> i64 / {L} { handle middle() { a() => l() } }
+fn main() -> i64 { handle outer() { l() => 3 } }
+#### expect
+16
+#### case
+#### A block a clause takes apart is used again for a value it builds (natively), on every way out: given back, in its last call, unwinding.
+enum Tree { Leaf, Node(Tree, i64, Tree) }
+effect Stop { stop(i64) -> ! }
+fn insert(t: Tree, key: i64) -> Tree {
+    match(t) {
+        Tree::Leaf => Tree::Node(Tree::Leaf, key, Tree::Leaf),
+        Tree::Node(l, v, r) => if(key < v) { Tree::Node(insert(l, key), v, r) } else { Tree::Node(l, v, insert(r, key)) }
+    }
+}
+fn sum(t: &Tree) -> i64 { match(t) { &Tree::Leaf => 0, &Tree::Node(l, v, r) => sum(l) + *v + sum(r) } }
+fn build(t: Tree, i: i64) -> Tree { if(i == 0) { t } else { tail build(insert(t, i * 7 % 101), i - 1) } }
+fn drop_left(t: Tree) -> Tree / {Stop} {
+    match(t) {
+        Tree::Leaf => Tree::Leaf,
+        Tree::Node(l, v, r) => if(v == 13) { stop(v) } else { Tree::Node(Tree::Leaf, v, drop_left(r)) }
+    }
+}
+fn main() -> i64 {
+    let t = build(Tree::Leaf, 100);
+    say(sum(&t));
+    handle sum(&drop_left(t)) { stop(v) => v * 1000 }
+}
+#### expect
+5050
+291
+#### case
+#### Two reads through a `&mut` the function is given, compared:
+#### each element borrowed from it for reading, `&*found`, as Rust's
+#### `found[i]` is, so both are held for the comparison and let go after it.
+struct Found { order: i64 }
+fn sort_found(found: &mut Vec<Found>) {
+    let mut i = 1;
+    while({ i < found.len() }) {
+        let mut j = i;
+        while({ j > 0 and { found[j - 1].order > found[j].order } }) { Vec::swap(found, j - 1, j); j = j - 1 };
+        i = i + 1
+    }
+}
+fn main() -> i64 {
+    let mut v = Vec::from_array([Found { order: 3 }, Found { order: 1 }, Found { order: 2 }]);
+    sort_found(&mut v);
+    say(v[0].order); say(v[1].order);
+    v[2].order
+}
+#### expect
+1
+2
+3
+#### case
+#### What a dot call in a comparison is made on is let go right after the
+#### comparison, in a condition and in a `let`, before what follows runs.
+struct W { s: String }
+impl Drop for W { fn drop(w: &mut W) { say(100) } }
+impl W { fn name(w: &W) -> &str { w.s.as_str() } }
+fn mk() -> W { W { s: String::from("a") } }
+fn main() -> i64 {
+    let s = String::from("ab");
+    let mut n = 0;
+    while({ s.clone().as_str() != "zz" and { n < 2 } }) { n = n + 1 };
+    if(mk().name() == "a") { say(1) } else { say(2) };
+    let same = mk().name() == "b";
+    say(same);
+    n
+}
+#### expect
+100
+1
+100
+false
+2
+#### case
+#### A field moved out of a variable and assigned again, then the variable
+#### used whole: each value's `drop` runs once.
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+struct P { a: N, b: N }
+fn take(n: N) { say(n.0 + 100) }
+fn main() {
+    let mut p = P { a: N(1), b: N(2) };
+    let a = p.a;
+    p.a = N(3);
+    let q = p;
+    take(a);
+    match(q) { P { a: x, b: y } => take(x) }
+}
+#### expect
+101
+1
+103
+3
+2
+#### case
+#### A copied value read in a call and then assigned: no move, nothing asked
+#### of what runs between.
+effect Ask { ask() -> i64 }
+fn show(n: usize) / {Ask} { say(n as i64 + ask()) }
+fn run() / {Ask} { let mut n: usize = 3; show(n); n = 1; say(n) }
+fn main() { handle run() { ask(k) => k(0) } }
+#### expect
+3
+1
+#### case
+#### `Type<Args>::f(..)`: the types written before `::` are matched against
+#### the type the function of `impl<T> Type<T>` is of, and set the
+#### implementation's type parameters; `Type<A>::f<B>(..)` gives the
+#### function's own after them.
+struct B<T> { v: T }
+impl<T> B<T> { fn with<U>(b: B<T>, u: U) -> (T, U) { (b.v, u) } }
+impl<T> B<T> { fn mk() -> usize { size_of<T>() } }
+fn main() {
+    let p = B<i64>::with(B { v: 3 }, 4);
+    say(p.0 + p.1);
+    let q = B<u8>::with<u16>(B { v: 3 }, 4);
+    say(q.0);
+    say(B<u8>::mk());
+    say(B<(i64, i64)>::mk())
+}
+#### expect
+7
+3
+1
+16
+#### case
+#### `Type<Args>::f` where `f` is a function of another instance of the type.
+struct B<T> { v: T }
+impl B<i64> { fn one() -> i64 { 1 } }
+fn main() { say(B<u8>::one()) }
+#### expect
+error: `B<u8>::one`: `one` is a function of `B<i64>`, which `B<u8>` is not
+#### case
+#### A lifetime is not a type.
+fn f<'a>(x: 'a) -> i64 { 1 }
+fn main() { say(1) }
+#### expect
+error: 1:13: `'a` is a lifetime, not a type: it is written in `&'a T` or as a type's argument, `Ref<'a, T>`, found `'a`
+#### case
+#### Conflicting fixities of one operator in one module (specification 14).
+infixl 6 <+>
+infixr 6 <+>
+fn <+>(a: i64, b: i64) -> i64 { a + b }
+fn main() { say(1 <+> 2) }
+#### expect
+error: 2: `infixr 6 <+>` conflicts with `infixl 6 <+>` declared before in this module: an operator has one infix fixity and one prefix fixity
+#### case
+#### A write through a `&UnsafeCell` is read back through another `&` to the
+#### same cell: native code assumes nothing of what an `UnsafeCell` holds.
+fn get(c: &UnsafeCell<i64>) -> i64 { unsafe { ptr_load(ptr_const(unsafe_cell_get(c))) } }
+fn bump(c: &UnsafeCell<i64>, d: &UnsafeCell<i64>) -> i64 { let a = get(c); unsafe { ptr_store(unsafe_cell_get(d), 5) }; a + get(c) }
+fn main() -> i64 { let c = unsafe_cell_new(1); bump(&c, &c) }
+#### expect
+6
+#### case
+#### What a function wrote through its `&mut` before an operation whose arm
+#### gives the resumption up is there after (the function never goes on).
+effect Bump { bump() -> () }
+fn g(r: &mut i64) -> i64 / {Bump} { *r = 5; bump(); *r = 6; 0 }
+fn main() -> i64 {
+    let mut x = 1;
+    let v = handle g(&mut x) { bump(k) => 100 };
+    v + x
+}
+#### expect
+105
+#### case
+#### `VecDeque` is a ring buffer: both ends, places, insert and remove from the
+#### nearer end, rotation, slices, iterators from either end; `Drop` elements
+#### destroyed once each (StdLib2).
+use std::collections::{VecDeque};
+use std::iterator::{rev, collect_vec};
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn main() {
+    let mut q = VecDeque::with_capacity(2);
+    say(q.capacity() >= 2); say(q.is_empty());
+    q.push_back(2); q.push_back(3); q.push_front(1); q.push_front(0);
+    let mut i = 0;
+    while({ i < 6 }) { q.push_back(10 + i); discard(q.pop_front()); i = i + 1 };
+    say_debug(&q); say(q.len());
+    q.reserve(10); say(q.capacity() >= 14);
+    q.insert(1, 99).unwrap(); q.insert(5, 77).unwrap(); say_debug(q.insert(9, 0));
+    say_debug(&q); say_debug(q.remove(1)); say_debug(q.remove(4)); say_debug(q.remove(9));
+    say_debug(q.front()); say_debug(q.back()); say_debug(q.get(2)); say_debug(*VecDeque::index(&q, 1));
+    match(q.front_mut()) { Some(x) => *x = 1, None => () };
+    match(q.back_mut()) { Some(x) => *x = 9, None => () };
+    match(q.get_mut(1)) { Some(x) => *x = 5, None => () };
+    say_debug(&q); say_debug(q.swap(0, 3)); say_debug(q.swap(0, 7)); say_debug(&q);
+    q.rotate_left(1).unwrap(); say_debug(&q); q.rotate_right(3).unwrap(); say_debug(&q);
+    let (a, b) = q.as_slices(); say(a.len() + b.len());
+    say(q.make_contiguous().len());
+    let rest = q.split_off(2).unwrap(); say_debug(&rest); say_debug(&q);
+    q.append(rest); q.extend([20, 21]); q.retain(fn(x) { *x % 2 == 1 }); say_debug(&q);
+    say(q.contains(&21)); say(q.clone() == q);
+    let mut it = q.iter(); say_debug(it.next_back()); say_debug(it.next()); say(it.len());
+    for_each_mut(&mut q);
+    say_debug(collect_vec(rev(q.iter())));
+    q.truncate(2); say_debug(&q); q.clear(); say_debug(q.finish_empty().is_ok());
+    let mut d = VecDeque::from_vec(Vec::from_array([N(1), N(2), N(3)]));
+    d.push_front(N(0));
+    discard(d.pop_back());
+    say(100);
+    let mut e = VecDeque::new(); e.push_back(N(7)); e.push_back(N(8));
+    let mut ei = e.into_iter(); match(ei.next_back()) { Some(n) => say(n.0 + 1000), None => () };
+    say(200);
+    say(VecDeque::into_vec(d).len())
+}
+fn for_each_mut(q: &mut VecDeque<i64>) { let mut m = q.iter_mut(); let mut going = true; while({ going }) { match(m.next()) { Some(x) => *x = *x * 10, None => going = false } } }
+#### expect
+true
+true
+[12, 13, 14, 15]
+4
+true
+Err(0)
+[12, 99, 13, 14, 15, 77]
+Some(99)
+Some(77)
+None
+Some(12)
+Some(15)
+Some(14)
+13
+[1, 5, 14, 9]
+true
+false
+[9, 5, 14, 1]
+[5, 14, 1, 9]
+[14, 1, 9, 5]
+4
+4
+[9, 5]
+[14, 1]
+[1, 9, 5, 21]
+true
+true
+Some(21)
+Some(1)
+2
+[210, 50, 90, 10]
+[10, 90]
+true
+3
+100
+1008
+8
+200
+3
+2
+1
+0
+7
+#### case
+#### `BinaryHeap` compares in place: any `Ord` type, `Drop` ones too;
+#### `into_sorted_vec` ascending, `replace_top`, `append` (StdLib2).
+use std::collections::{BinaryHeap};
+struct P { k: i64, s: String }
+impl Eq for P { fn ==(a: P, b: P) -> Bool { a.k == b.k } fn eq(a: &P, b: &P) -> Bool { a.k == b.k } }
+impl Ord for P { fn <(a: P, b: P) -> Bool { a.k < b.k } fn lt(a: &P, b: &P) -> Bool { a.k < b.k } }
+impl Drop for P { fn drop(p: &mut P) { say(p.k) } }
+fn main() {
+    let mut h = BinaryHeap::with_capacity(4);
+    say(h.capacity() >= 4); say(h.is_empty());
+    h.push(5); h.push(9); h.push(1); h.push(7);
+    say_debug(h.peek()); say_debug(h.pop()); say(h.len());
+    say_debug(h.replace_top(4)); h.reserve(8);
+    let mut other = BinaryHeap::from_vec(Vec::from_array([8, 2]));
+    h.append(other);
+    say(std::iterator::count(&mut h.iter())); say(h.as_slice().len()); say_debug(h.clone().into_vec().len());
+    say_debug(BinaryHeap::into_sorted_vec(h));
+    say_debug(BinaryHeap::into_sorted_vec(BinaryHeap::from_vec(Vec::from_array([3, 8, 2, 9, 4, 1, 1, 7]))));
+    let mut e: BinaryHeap<i64> = BinaryHeap::new(); say_debug(e.replace_top(3)); e.clear(); say(e.len());
+    let mut ps = BinaryHeap::new();
+    ps.push(P { k: 2, s: String::from("b") }); ps.push(P { k: 3, s: String::from("cc") }); ps.push(P { k: 1, s: String::from("a") });
+    match(ps.pop()) { Some(p) => say(p.s.len()), None => () };
+    say(100)
+}
+#### expect
+true
+true
+Some(9)
+Some(9)
+3
+Some(7)
+5
+5
+5
+[1, 2, 4, 5, 8]
+[1, 1, 2, 3, 4, 7, 8, 9]
+None
+0
+2
+3
+100
+1
+2
+#### case
+#### `BTreeMap`: an ordered map changed in place, owning its keys and values:
+#### lookups, removal, ends, `entry`, ranges, double-ended iteration, `&str`
+#### lookup of `String` keys, `retain`, `append` (StdLib2).
+use std::collections::{BTreeMap};
+use std::iterator::{rev, collect_vec};
+struct N(i64);
+impl Drop for N { fn drop(n: &mut N) { say(n.0) } }
+fn main() {
+    let mut m = BTreeMap::new();
+    say(m.is_empty());
+    let mut i: i64 = 0;
+    while({ i < 200 }) { discard(m.insert((i * 37) % 200, i)); i = i + 1 };
+    i = 0;
+    while({ i < 200 }) { if(i % 3 == 0) { discard(m.remove(&i)) } else { () }; i = i + 1 };
+    say(m.len());
+    say_debug(m.get(&10)); say_debug(m.get(&9)); say(m.contains_key(&11)); say_debug(m.get_key_value(&14));
+    match(m.get_mut(&10)) { Some(v) => *v = 0 - 1, None => () }; say_debug(m.get(&10));
+    say_debug(m.first_key_value()); say_debug(m.last_key_value());
+    say_debug(m.pop_first()); say_debug(m.pop_last()); say_debug(m.remove_entry(&2)); say_debug(m.remove(&2));
+    say_debug(collect_vec(m.range(&10, &20))); say_debug(collect_vec(m.range_inclusive(&10, &14))); say_debug(collect_vec(m.range_from(&193)));
+    say_debug(collect_vec(m.range(&20, &10)));
+    let mut it = m.iter(); say_debug(it.next()); say_debug(it.next_back()); say(it.len());
+    say_debug(collect_vec(rev(m.keys())).len()); say_debug(m.values().next());
+    let e = m.entry(5000).or_insert(0); *e = *e + 3;
+    let e2 = m.entry(5000).or_insert(0); *e2 = *e2 + 4;
+    let e3 = m.entry(6000).or_insert_with({ 6 }); *e3 = *e3 + 1;
+    let e4 = m.entry(7000).or_default(); *e4 = *e4 + 9;
+    say(*m.entry(8000).key());
+    say_debug(m.get(&5000)); say_debug(m.get(&6000)); say_debug(m.get(&7000)); say(m.len());
+    let mut words = BTreeMap::new();
+    discard(words.insert(String::from("pear"), 3)); discard(words.insert(String::from("apple"), 1)); discard(words.insert(String::from("fig"), 2));
+    say_debug(&words); say_debug(words.get(&"fig")); say(words.contains_key(&"kiwi")); say_debug(words.remove(&"apple")); say_debug(&words);
+    let mut v = BTreeMap::from([(1, 10), (2, 20), (3, 30), (2, 22)]);
+    let mut vm = v.values_mut(); match(vm.next()) { Some(x) => *x = 11, None => () };
+    v.retain(fn(k, x) { *k != 3 });
+    v.append(BTreeMap::from([(9, 90), (1, 12)]));
+    say_debug(&v); say(v.clone() == v);
+    say_debug(BTreeMap::into_keys(v.clone())); say_debug(BTreeMap::into_entries(v));
+    let mut owned = BTreeMap::new();
+    discard(owned.insert(3, N(30))); discard(owned.insert(1, N(10))); discard(owned.insert(2, N(20)));
+    discard(owned.insert(2, N(21)));
+    discard(owned.remove(&1));
+    say(100);
+    owned.clear(); say(owned.len());
+    let mut o2 = BTreeMap::new(); discard(o2.insert(5, N(50))); discard(o2.insert(4, N(40)));
+    let mut oi = o2.into_iter(); match(oi.next()) { Some((k, n)) => say(k + n.0), None => () };
+    say(200)
+}
+#### expect
+true
+133
+Some(130)
+None
+true
+Some((14, 22))
+Some(-1)
+Some((1, 173))
+Some((199, 27))
+Some((1, 173))
+Some((199, 27))
+Some((2, 146))
+None
+[(10, -1), (11, 103), (13, 49), (14, 22), (16, 168), (17, 141), (19, 87)]
+[(10, -1), (11, 103), (13, 49), (14, 22)]
+[(193, 189), (194, 162), (196, 108), (197, 81)]
+[]
+Some((4, 92))
+Some((197, 81))
+128
+130
+Some(92)
+8000
+Some(7)
+Some(7)
+Some(9)
+133
+{"apple": 1, "fig": 2, "pear": 3}
+Some(2)
+false
+Some(1)
+{"fig": 2, "pear": 3}
+{1: 12, 2: 22, 9: 90}
+true
+[1, 2, 9]
+[(1, 12), (2, 22), (9, 90)]
+20
+10
+100
+21
+30
+0
+44
+40
+200
+50
+#### case
+#### `BTreeSet`: ordered set, set algebra by linear merges, ranges (StdLib2).
+use std::collections::{BTreeSet};
+use std::iterator::{collect_vec};
+fn main() {
+    let mut s = BTreeSet::from([5, 1, 3, 9, 7]);
+    let t = BTreeSet::from([3, 4, 5]);
+    say_debug(&s); say_debug(s.union(&t)); say_debug(s.intersection(&t)); say_debug(s.difference(&t)); say_debug(s.symmetric_difference(&t));
+    say(s.insert(4)); say(s.insert(4)); say(s.remove(&1)); say(s.contains(&4)); say_debug(s.get(&9)); say_debug(s.take(&9));
+    say_debug(s.first()); say_debug(s.last()); say(s.len()); say(s.is_empty());
+    say(BTreeSet::from([3, 4]).is_subset(&t)); say(t.is_superset(&BTreeSet::from([5]))); say(s.is_disjoint(&BTreeSet::from([100])));
+    say_debug(collect_vec(s.iter())); say_debug(collect_vec(s.range(&4, &7)));
+    say_debug(s.pop_first()); say_debug(s.pop_last());
+    s.retain(fn(x) { *x != 5 }); say(s.clone() == s);
+    say_debug(collect_vec(s.clone().into_iter()));
+    say_debug(BTreeSet::into_vec(s));
+    let mut names = BTreeSet::new(); discard(names.insert(String::from("b"))); discard(names.insert(String::from("a")));
+    say(names.contains(&"a")); say_debug(&names); names.clear(); say(names.len())
+}
+#### expect
+{1, 3, 5, 7, 9}
+[1, 3, 4, 5, 7, 9]
+[3, 5]
+[1, 7, 9]
+[1, 4, 7, 9]
+true
+false
+true
+true
+Some(9)
+Some(9)
+Some(3)
+Some(7)
+4
+false
+true
+true
+true
+[3, 4, 5, 7]
+[4, 5]
+Some(3)
+Some(7)
+true
+[4]
+[4]
+true
+{"a", "b"}
+0
+#### case
+#### Text: two-way search, splitting from either end, replacing, trimming,
+#### checked places, char indices, `parse` of integers and floats,
+#### `from_str_radix`/`format_radix`, `String` edits, strict and lossy UTF-8,
+#### `fmt::fixed` (StdLib2).
+fn main() {
+    let t = "hello, world, again";
+    say_debug(t.find("world")); say_debug(t.rfind(", ")); say_debug(t.find_char('o')); say_debug(t.rfind_char('o'));
+    say_debug(t.split_once(", ")); say_debug(t.rsplit_once(", "));
+    say_debug(t.split(", ")); say_debug(t.splitn(2, ", ")); say_debug(t.rsplit(", ")); say_debug(t.rsplitn(2, ", "));
+    say_debug("abc".split("")); say_debug("a,b,".split_terminator(","));
+    say_debug(t.replace("l", "L")); say_debug(t.replacen("l", "", 2)); say_debug("xxabxx".trim_matches("x"));
+    say_debug("  a b\t".trim_ascii()); say_debug(" a  b ".split_ascii_whitespace());
+    say_debug("Hello".eq_ignore_ascii_case("hELLO")); say_debug("Hé".to_ascii_uppercase()); say_debug("Hé".is_ascii());
+    say_debug("héllo".is_char_boundary(2)); say_debug("héllo".get(0, 2)); say_debug("héllo".get(0, 3)); say_debug("héllo".split_at(3)); say_debug("héllo".char_at(1));
+    say_debug("abab".match_indices("ab")); say_debug("abab".matches("b"));
+    say_debug("prefix-rest".strip_prefix("prefix-")); say_debug("x.rs".strip_suffix(".txt"));
+    say_debug("a\r\nb\nc\n".lines());
+    let mut ci = "héy".char_indices(); say_debug(ci.next()); say_debug(ci.next_back()); say_debug(ci.next());
+    let mut cs = "héy".chars(); say_debug(cs.next_back()); say_debug(cs.as_str());
+    let mut bs = "ab".bytes(); say_debug(bs.next()); say_debug(bs.next_back());
+    let a: Result<i64, IntParseError> = "-123".parse(); say_debug(a);
+    let b: Result<u8, IntParseError> = "256".parse(); say_debug(b);
+    let c: Result<i8, IntParseError> = "-128".parse(); say_debug(c);
+    let d: Result<u32, IntParseError> = "-1".parse(); say_debug(d);
+    say_debug(i64::from_str_radix("-ff", 16)); say_debug(u64::from_str_radix("1x", 10)); say_debug(i32::from_str_radix("", 10));
+    say_debug(i64::format_radix(-255, 16)); say_debug(u8::format_radix(5, 2)); say_debug(i64::format_radix(-9223372036854775807 - 1, 10));
+    let f: Result<f64, FloatParseError> = "3.25e2".parse(); say_debug(f);
+    let g: Result<f64, FloatParseError> = "-.5".parse(); say_debug(g);
+    let h: Result<f64, FloatParseError> = "1e".parse(); say_debug(h);
+    let k: Result<f64, FloatParseError> = "-inf".parse(); say_debug(k);
+    let l: Result<f64, FloatParseError> = "0.1x".parse(); say_debug(l);
+    let mut s = String::from("hello");
+    s.insert(0, 'é').unwrap(); s.insert_str(3, "--").unwrap(); say_debug(&s);
+    say_debug(s.remove(0)); say_debug(s.insert(1, 'x')); say_debug(&s);
+    let rest = s.split_off(4).unwrap(); say_debug(&s); say_debug(&rest);
+    let mut u = String::from("abcdef"); say_debug(u.drain(1, 3)); say_debug(&u); u.replace_range(0, 2, "XYZ").unwrap(); say_debug(&u);
+    u.retain(fn(c) { c != 'Y' }); say_debug(&u); u.make_ascii_lowercase(); say_debug(&u);
+    say_debug(String::from_utf8_lossy(&Vec::from_array([104u8, 255u8, 105u8, 226u8, 130u8])));
+    say_debug(std::text::from_utf8(&Vec::from_array([97u8, 237u8, 160u8, 128u8])));
+    say_debug(std::text::from_utf8(&Vec::from_array([97u8, 226u8, 130u8])));
+    say(std::fmt::fixed(3.14159, 2)); say(std::fmt::fixed(-0.004, 2)); say(std::fmt::fixed(2.5, 0)); say(std::fmt::fixed(1234.5, 1)); say(std::fmt::fixed(0.125, 2)); say(std::fmt::fixed(0.0, 3)); say(std::fmt::fixed(99.999, 2))
+}
+#### expect
+Some(7)
+Some(12)
+Some(4)
+Some(8)
+Some(("hello", "world, again"))
+Some(("hello, world", "again"))
+["hello", "world", "again"]
+["hello", "world, again"]
+["again", "world", "hello"]
+["again", "hello, world"]
+["", "a", "b", "c", ""]
+["a", "b"]
+"heLLo, worLd, again"
+"heo, world, again"
+"ab"
+"a b"
+["a", "b"]
+true
+"Hé"
+false
+false
+None
+Some("hé")
+Ok(("hé", "llo"))
+Ok('é')
+[(0, "ab"), (2, "ab")]
+["b", "b"]
+Some("rest")
+None
+["a", "b", "c"]
+Some((0, 'h'))
+Some((3, 'y'))
+Some((1, 'é'))
+Some('y')
+"hé"
+Some(97)
+Some(98)
+Ok(-123)
+Err(IntParseError { offset: 2, kind: Overflow })
+Ok(-128)
+Err(IntParseError { offset: 0, kind: InvalidSign })
+Ok(-255)
+Err(IntParseError { offset: 1, kind: InvalidDigit })
+Err(IntParseError { offset: 0, kind: Empty })
+Ok("-ff")
+Ok("101")
+Ok("-9223372036854775808")
+Ok(325.0)
+Ok(-0.5)
+Err(FloatParseError { offset: 2, kind: InvalidExponent })
+Ok(-inf)
+Err(FloatParseError { offset: 3, kind: TrailingInput })
+"éh--ello"
+Ok('é')
+Ok(())
+"hx--ello"
+"hx--"
+"ello"
+Ok("bc")
+"adef"
+"XYZef"
+"XZef"
+"xzef"
+"h�i�"
+Err(Utf8Error { valid_up_to: 1, error_length: Some(1), kind: Surrogate })
+Err(Utf8Error { valid_up_to: 1, error_length: None, kind: Truncated })
+3.14
+-0.00
+2
+1234.5
+0.12
+0.000
+100.00
+#### case
+#### Iterator adapters: `rev` (`DoubleEndedIterator`), `peekable`, `fuse`,
+#### `filter_map`, `scan`, `take_while`, `skip_while`, `step_by`, `flat_map`,
+#### `inspect`, `collect_vec`; the collections' iterators backwards (StdLib2).
+use std::iterator::{rev, peekable, fuse, inspect, filter_map, scan, take_while, skip_while, step_by, flat_map, collect_vec, Peekable};
+use std::collections::{VecDeque, BTreeMap};
+fn main() {
+    let v = Vec::from_array([1, 2, 3, 4, 5, 6]);
+    say_debug(collect_vec(rev(v.iter())));
+    let mut p = peekable(Vec::from_array([10, 20, 30]).into_iter());
+    say_debug(p.peek()); say_debug(p.next()); say_debug(p.next_if(fn(x) { *x > 25 })); say_debug(p.next_if(fn(x) { *x > 25 }));
+    say_debug(collect_vec(fuse(Vec::from_array([1]).into_iter())));
+    say_debug(collect_vec(filter_map(Vec::from_array([1, 2, 3, 4]).into_iter(), fn(x) { if(x % 2 == 0) { Some(x * 10) } else { None } })));
+    say_debug(collect_vec(scan(Vec::from_array([1, 2, 3, 4]).into_iter(), 0, fn(acc, x) { *acc = *acc + x; if(*acc > 6) { None } else { Some(*acc) } })));
+    say_debug(collect_vec(take_while(Vec::from_array([1, 2, 5, 1]).into_iter(), fn(x) { *x < 3 })));
+    say_debug(collect_vec(skip_while(Vec::from_array([1, 2, 5, 1]).into_iter(), fn(x) { *x < 3 })));
+    say_debug(collect_vec(step_by(Vec::from_array([0, 1, 2, 3, 4, 5, 6]).into_iter(), 3)));
+    say_debug(collect_vec(flat_map(Vec::from_array([1, 2, 3]).into_iter(), fn(n) { Vec::from_array([n, n * 100]).into_iter() })));
+    say_debug(collect_vec(inspect(Vec::from_array([7, 8]).into_iter(), fn(x) { say(*x) })));
+    say_debug(collect_vec(rev("abc".chars())));
+    say_debug(collect_vec(rev(Vec::from_array([1, 2, 3]).into_iter())));
+    let mut q = VecDeque::new(); q.push_back(1); q.push_back(2); q.push_front(0);
+    say_debug(collect_vec(rev(q.iter())));
+    let mut m = BTreeMap::new(); discard(m.insert(2, "b")); discard(m.insert(1, "a")); discard(m.insert(3, "c"));
+    say_debug(collect_vec(rev(m.keys()))); say_debug(collect_vec(rev(m.values()))); say_debug(collect_vec(m.iter()));
+    say_debug(collect_vec(q.into_iter()));
+    say_debug(collect_vec(m.into_iter()))
+}
+#### expect
+[6, 5, 4, 3, 2, 1]
+Some(10)
+Some(10)
+None
+None
+[1]
+[20, 40]
+[1, 3, 6]
+[1, 2]
+[5, 1]
+[0, 3, 6]
+[1, 100, 2, 200, 3, 300]
+7
+8
+[7, 8]
+['c', 'b', 'a']
+[3, 2, 1]
+[2, 1, 0]
+[3, 2, 1]
+["c", "b", "a"]
+[(1, "a"), (2, "b"), (3, "c")]
+[0, 1, 2]
+[(1, "a"), (2, "b"), (3, "c")]
+#### case
+#### `std::fs::File` through the `FileHandle` effect: create, append, read,
+#### seek, close; `Seek` and `read_exact` of a `MemoryCursor`;
+#### `std::process::Command` (StdLib2).
+use std::host::{run_host};
+use std::fs::{File, OpenMode};
+use std::io::{Seek, SeekFrom, MemoryCursor, read_exact, seek};
+use std::process::{Command};
+use std::fs::{remove_file};
+fn main() -> i64 {
+    run_host({
+        let path = "/tmp/glorious-case-stdlib2-file.txt";
+        match(File::create(path)) {
+            Ok(f) => let mut f = f; say(f.write_str("hello\nworld\n").is_ok()); say(f.sync_all().is_ok()); say(File::close(f).is_ok()),
+            Err(e) => say(e.code)
+        };
+        match(File::open_with(path, OpenMode::Append)) { Ok(f) => let mut f = f; say(f.write_all("more\n".as_bytes()).is_ok()); discard(File::close(f)), Err(e) => say(e.code) };
+        match(File::open(path)) {
+            Ok(f) =>
+                let mut f = f;
+                say_debug(String::from_utf8(f.read_some(5).unwrap()));
+                say_debug(seek(&mut f, SeekFrom::Start(6)));
+                let mut s = String::new();
+                say_debug(f.read_to_string(&mut s)); say_debug(&s);
+                say_debug(seek(&mut f, SeekFrom::End(-5)));
+                let mut v = Vec::new(); say_debug(f.read_to_end(&mut v)); say(v.len());
+                discard(File::close(f)),
+            Err(e) => say(e.code)
+        };
+        match(File::create_new(path)) { Ok(f) => discard(File::close(f)); say(0), Err(e) => say(e.code) };
+        match(File::open("/nonexistent/x")) { Ok(f) => discard(File::close(f)), Err(e) => say(e.code) };
+        let mut c = MemoryCursor::new([1u8, 2u8, 3u8, 4u8, 5u8]);
+        say_debug(seek(&mut c, SeekFrom::Current(1))); say_debug(read_exact(&mut c, 3).is_ok()); say_debug(match(read_exact(&mut c, 3)) { Ok(_) => 0, Err(e) => e.filled });
+        say_debug(seek(&mut c, SeekFrom::End(-10)).is_err());
+        let out = Command::new("sh").arg("-c").args(&["echo $0 $1; cat", "a1"]).stdin_bytes(Vec::from_array([105u8, 110u8])).output().unwrap();
+        say(out.success()); say_debug(String::from_utf8(out.stdout.clone()));
+        say_debug(Command::new("sh").args(&["-c", "exit 3"]).status());
+        say(remove_file(String::from(path)).is_ok());
+        0
+    })
+}
+#### expect
+true
+true
+true
+true
+Ok("hello")
+Ok(6)
+Ok(11)
+"world\nmore\n"
+Ok(12)
+Ok(5)
+5
+17
+2
+Ok(1)
+true
+1
+true
+true
+Ok("a1\nin")
+Ok(3)
+true
+0
+#### case
+#### `Default` of every integer type, `Vec`: `or_default` of a map whose
+#### values are `i32`s; `std::value::take` of a `Vec` (StdLib2).
+use std::collections::{BTreeMap};
+use std::value::{default, take};
+fn main() { let mut m = BTreeMap::new(); let mut i = 0; while({ i < 3 }) { let e = m.entry(i % 2).or_default(); *e = *e + i; i = i + 1 }; say_debug(&m); let x: u8 = default(); let mut v = Vec::from_array([1, 2]); let w = take(&mut v); say(x); say(v.len() + w.len()) }
+#### expect
+{0: 2, 1: 1}
+0
+2
+#### case
+#### A name a clause binds with `mut` is destroyed where the clause ends, as
+#### one bound without it is (it was never destroyed: its variable's cleanup
+#### was said at another place than the elaborator looked for it).
+struct D { n: i64, s: String }
+impl Drop for D { fn drop(d: &mut D) { say(d.n) } }
+fn g(t: (i64, D)) -> i64 { match(t) { (1, d) => d.n * 10, (s, mut d) => d.n = d.n + 1; s + d.n } }
+fn k(t: D) -> i64 { match(t) { mut d => d.n = d.n + 3; d.n } }
+fn main() -> i64 { say(g((2, D { n: 7, s: String::from("hello") }))); say(k(D { n: 1, s: String::new() })); 0 }
+#### expect
+8
+10
+4
+4
+0
+#### case
+#### A value a clause binds, read as an argument before another argument
+#### raises an operation out of the clause, is still the clause's: it is
+#### destroyed as the clause is left, as one not yet read is.
+struct D { n: i64 }
+impl Drop for D { fn drop(d: &mut D) { say(d.n) } }
+enum T { Leaf, Node(D, i64, D) }
+effect Stop { stop(i64) -> ! }
+fn mk(a: D, v: i64, b: D) -> i64 { a.n + v + b.n }
+fn s(v: i64) -> i64 / {Stop} { if(v == 13) { stop(v) } else { v } }
+fn f(t: T) -> i64 / {Stop} {
+    match(t) {
+        T::Leaf => 0,
+        T::Node(l, v, r) => mk(l, s(v), r)
+    }
+}
+enum Tree { Leaf, Node(Tree, i64, Tree) }
+fn ins(t: Tree, key: i64) -> Tree / {Stop} {
+    match(t) {
+        Tree::Leaf => Tree::Node(Tree::Leaf, key, Tree::Leaf),
+        Tree::Node(l, v, r) => if(key == v) { stop(v) } else { if(key < v) { Tree::Node(ins(l, key), v, r) } else { Tree::Node(l, v, ins(r, key)) } }
+    }
+}
+fn sum(t: &Tree) -> i64 { match(t) { &Tree::Leaf => 0, &Tree::Node(l, v, r) => sum(l) + *v + sum(r) } }
+fn main() -> i64 {
+    say(handle f(T::Node(D { n: 1 }, 13, D { n: 2 })) { stop(v) => v * 1000 });
+    say(handle f(T::Node(D { n: 3 }, 12, D { n: 4 })) { stop(v) => v * 1000 });
+    let t = handle ins(ins(ins(ins(Tree::Leaf, 50), 30), 70), 60) { stop(v) => Tree::Leaf };
+    handle sum(&ins(t, 60)) { stop(v) => v * 1000 }
+}
+#### expect
+2
+1
+13000
+4
+3
+19
+60000
+#### case
+#### A callable made and never called, whose body runs a loop, does not make
+#### the function perform the loop's `LoopControl`: what it performs is the
+#### row it is in, and its callers need no handler for the loop.
+fn f<e: EffectRow>(k: fn(i64) -> i64 / {| e}) -> i64 / {| e} {
+    let mut i = 0;
+    let c = { => while({ i < 3 }) { i = i + k(1) } };
+    i + 5
+}
+fn main() -> i64 { f({ x => x }) }
+#### expect
+5
+#### case
+#### A label applied in a handler's arm, the label's scope ending the
+#### function; and a handler whose computation performs what the function
+#### says it performs and the handler does not handle.
+effect A { a(i64) -> i64 }
+effect Fail { fail(i64) -> ! }
+fn work(n: i64) -> i64 / {A} { a(n) + 1 }
+fn run() -> i64 { @out { handle work(2) { a(x) => @out(x + 50) } } }
+fn raising() -> i64 / {A, Fail} { handle (a(2) + 1) { fail(e) => e + 100 } }
+fn raised() -> i64 / {Fail} { handle raising() { a(x) => fail(x + 5) } }
+fn main() -> i64 { say(run()); say(handle raised() { fail(e) => e + 1000 }); handle (handle raising() { a(x) => x * 3 }) { fail(e) => e } }
+#### expect
+52
+1007
+7
+#### case
+#### `tail`: the callee and arguments are computed first, then the frame's
+#### cleanup runs (its values destroyed, the latest first), then the call.
+struct N { n: i64 }
+impl Drop for N { fn drop(d: &mut N) { say(d.n) } }
+fn show(x: i64) -> i64 { say(x); x }
+fn g(x: i64, y: i64) -> i64 { say(100); x + y }
+fn f() -> i64 { let a = N { n: 1 }; let b = N { n: 2 }; let k = a.n + 10; tail g(show(k), show(b.n + 20)) }
+fn h(t: (i64, N)) -> i64 { match(t) { (x, _) => tail g(show(x), 0) } }
+fn main() -> i64 { say(f()); h((7, N { n: 8 })) }
+#### expect
+11
+22
+2
+1
+100
+33
+7
+8
+100
+7
+#### case
+#### A `tail` call cannot leave the handler it is under: refused.
+effect Ask { ask() -> i64 }
+fn f(n: i64) -> i64 / {Ask} { if(n == 0) { ask() } else { handle tail f(n - 1) { ask(k) => k(1) } } }
+fn main() -> i64 { handle f(3) { ask() => 9 } }
+#### expect
+error: 2:59: `tail` cannot be used here: the computation a handler runs cannot hand its place on: the handler stays, to serve it and take what it gives
+#### case
+#### Two functions of one name in an implementation: the function is said
+#### declared twice (not anything the compiler writes beside it).
+struct P(i64);
+impl P { fn get(p: P) -> i64 { p.0 } fn get(p: P, q: i64) -> i64 { q } }
+fn main() { say(1) }
+#### expect
+error: function `P::get` is declared twice
+#### case
+#### Spec-freeze Q2 (5.4): a block that is not a call's argument runs where
+#### it is: given to `let`, as a statement, assigned, in a tuple, given a
+#### type, ended with by a clause. `{ => .. }` and `fn() { .. }` make
+#### callables, run only when called.
+fn main() -> i64 {
+    let x = { say(1); 2 };
+    { say(3) };
+    let mut y = 0;
+    y = { say(4); 5 };
+    let t = ({ 6 }, 7);
+    let z: i64 = { let a = 2; a * 4 };
+    let c = { => say(9); 10 };
+    let d = fn() { say(11); 12 };
+    say(13);
+    let w = match(x) { 2 => { say(14); 15 }, _ => 0 };
+    x + y + t.0 + z + c() + d() + w
+}
+#### expect
+1
+3
+4
+13
+14
+9
+11
+58
+#### case
+#### A block where a callable is wanted of it, by a type written or by a
+#### result, is one; and a block given where a type parameter with nothing
+#### asked of it is wanted runs there (5.4).
+fn twice() -> fn() -> i64 { { say(1); 2 } }
+fn id<T>(x: T) -> T { x }
+fn main() -> i64 { let f: fn() -> i64 = { say(3); 4 }; let g = twice(); say(5); f() + g() + id({ say(6); 7 }) }
+#### expect
+5
+3
+1
+6
+13
+#### case
+#### A block bound by `let` is no callable: calling it is refused.
+fn main() -> i64 { let f = { 1 }; f() }
+#### expect
+error: 1:35: in `main`: `f` is called with 0 arguments: expected `fn() -> _`, found `{integer}`
+#### case
+#### `{ => .. }` is a callable of no arguments even where a value is wanted.
+fn take(n: i64) -> i64 { n }
+fn main() -> i64 { take({ => 1 }) }
+#### expect
+error: 2:20: in `main`: argument 1 of `take`: expected `i64`, found `fn() -> {integer}`
+#### case
+#### Spec-freeze Q11 (3.2): a float written without a suffix is an `f32`
+#### where one is wanted of it, rounded once at that width; `f64` where
+#### nothing decides.
+struct P { x: f32 }
+fn half(x: f32) -> f32 { x / 2.0 }
+fn main() {
+    let a: f32 = 0.1;
+    let p = P { x: 1.5 };
+    let mut v: f32 = 0.0;
+    v = 2.5;
+    say(a as f64);
+    say(half(3.0) + p.x + v);
+    let b = 0.1;
+    say(b)
+}
+#### expect
+0.10000000149011612
+5.5
+0.1
+#### case
+#### One too large for `f32` is refused where an `f32` is wanted.
+fn main() { let a: f32 = 1e39; say(a) }
+#### expect
+error: 1:13: in `main`: this number is too large for `f32`
+#### case
+#### An `f64` is not made an `f32` by what it is given to.
+fn main() { let b = 1.5; let a: f32 = b; say(a) }
+#### expect
+error: 1:26: in `main`: the value of a `let` with a type: expected `f32`, found `f64`
+#### case
+#### Spec-freeze Q12 (2.2): `pub(super)` reaches the parent module and
+#### every module written in it; `pub(crate)` the whole program.
+mod a {
+    pub mod b { pub(super) fn g() -> i64 { 2 } pub struct S { pub(super) n: i64 } pub fn s() -> S { S { n: 4 } } }
+    pub mod c { pub fn h() -> i64 { super::b::g() + super::b::s().n } }
+    pub(crate) fn k() -> i64 { 3 }
+}
+fn main() { say(a::c::h() + a::k()) }
+#### expect
+9
+#### case
+#### `pub(super)` does not reach beyond the parent module.
+mod a { pub mod b { pub(super) fn g() -> i64 { 2 } } }
+fn main() -> i64 { a::b::g() }
+#### expect
+error: 2:20: in `main`: `g` is `pub(super)` in module `a::b`: only module `a` and the modules written in it can name it
+#### case
+#### Nor does a `pub(super)` field.
+mod a { pub mod b { pub struct S { pub(super) n: i64 } pub fn s() -> S { S { n: 4 } } } }
+fn main() -> i64 { a::b::s().n }
+#### expect
+error: 2:20: in `main`: this field of `S` is `pub(super)`: only the module that the module declaring `S` is written in, and the modules written in that, can read or borrow it
+#### case
+#### `pub(crate)` reaches every module of the program.
+mod std2 { pub(crate) fn f() -> i64 { 1 } }
+fn main() -> i64 { std2::f() }
+#### expect
+1
+#### case
+#### `else if` as a grammar rule read by type (Q7): a right operand written as
+#### a call with a trailing block is `{ => that call }` where the operator's
+#### function takes a callable there, so the inner condition runs only when
+#### the branch before was not taken. Three arms and four.
+fn noisy(n: i64) -> i64 { say(n); n }
+fn grade(n: i64) -> i64 { if(n > 10) { 3 } else if(noisy(n) > 5) { 2 } else { 1 } }
+fn four(n: i64) -> i64 { if(n == 1) { 10 } else if(noisy(n) == 2) { 20 } else if(noisy(n + 100) == 103) { 30 } else { 40 } }
+fn main() {
+    say(grade(11));
+    say(grade(6));
+    say(grade(2));
+    say(four(1));
+    say(four(2));
+    say(four(3));
+    say(four(4))
+}
+#### expect
+3
+6
+2
+2
+1
+10
+2
+20
+3
+103
+30
+4
+104
+40
+#### case
+#### The same rule with `or`, whose right operand is a callable: lazy; and
+#### with `+`, whose is not: the call runs where it is, as before.
+fn noisy(n: i64) -> i64 { say(n); n }
+fn main() {
+    let o: Option<i64> = None;
+    say(o or match(noisy(7)) { 7 => Some(70), _ => None } else { 0 });
+    say(Some(1) or match(noisy(8)) { _ => Some(80) } else { 0 });
+    say(1 + match(noisy(9)) { n => n })
+}
+#### expect
+7
+70
+1
+9
+10
+#### case
+#### What the compiler writes is bound to the library's declarations by
+#### their marks (`#[lang(key)]`), not by name: a program's own `index` and
+#### `match` change neither `v[i]` nor a `match` on texts; a renamed `if`
+#### still gives an `is`'s names to its block.
+fn index(a: i64, b: i64) -> i64 { 99 }
+fn match(x: i64) -> i64 { 5 }
+fn kind(s: &str) -> i64 { prelude::match(s) { "a" => 1, _ => 2 } }
+fn main() {
+    let v = [1, 2, 3];
+    say(v[1]);
+    say(kind("a"));
+    let when = if;
+    let o = Some(5);
+    say(when(o is Some(n)) { n * 2 } else { 0 })
+}
+#### expect
+2
+1
+10
+#### case
+#### `as` makes numbers, `bool`, `char` and raw pointers, nothing else: a
+#### callable, a reference or a value of a program's type made from bits
+#### alone would be forged (`transmute`, in `unsafe`, is for that).
+fn main() -> i64 { let f = 4096usize as fn() -> i64; f() }
+#### expect
+error: 1:20: in `main`: `as` makes a number, `bool`, `char` or raw pointer, not a `fn() -> i64`: a value of it made from bits alone would be forged (that is `transmute`'s, in `unsafe`)
+#### case
+struct Fd(i32);
+fn main() -> i64 { let d = 5 as Fd; 0 }
+#### expect
+error: 2:20: in `main`: `as` makes a number, `bool`, `char` or raw pointer, not a `Fd`: a value of it made from bits alone would be forged (that is `transmute`'s, in `unsafe`)
+#### case
+#### Two callables of a type written `fn(..)` given to a function, called one
+#### after the other: the second is let go if the first does not come back,
+#### as on any path that does not use it; nothing is asked of the caller.
+fn seq(f: fn() -> i64, g: fn() -> i64) -> i64 { f() + g() }
+fn main() -> i64 { seq({ 1 }, { 2 }) }
+#### expect
+3
+#### case
+#### A `tail` call in a block handed to a function, inside what a handler
+#### runs, cannot leave the handler either: refused.
+effect Ask { ask() -> i64 }
+fn f(n: i64) -> i64 / {Ask} { if(n == 0) { ask() } else { handle (if(n > 1) { tail f(n - 1) } else { ask() }) { ask(k) => k(1) } } }
+fn main() -> i64 { handle f(3) { ask() => 9 } }
+#### expect
+error: 2:79: `tail` cannot be used here: the computation a handler runs cannot hand its place on: the handler stays, to serve it and take what it gives
+#### case
+#### A mutable variable read as a dot call's receiver (`prev.as_str()`) and
+#### then assigned again: the receiver borrowed as the function takes it,
+#### not taken as a move that the assignment fills again.
+fn is_decl(w: &str) -> Bool { w == "fn" }
+fn main() -> i64 {
+    let words = Vec::from_array(["use", "fn", "x"]);
+    let mut prev = String::new();
+    let mut n = 0;
+    let mut i: usize = 0;
+    while({ i < words.len() }) {
+        let word = words[i];
+        if(word == "use") { prev = String::from(word) } else {
+            let declared = is_decl(prev.as_str());
+            if(declared) { n = n + 1 } else { () };
+            prev = String::from(word)
+        };
+        i = i + 1
+    };
+    n
+}
+#### expect
+1
+#### case
+#### What was found of a dot call's receiver is by its node, in its own
+#### function's body: a receiver of another function of the group at the
+#### same node (`p.name.as_str()` in `a_one`) says nothing of
+#### `p.modules.len()` in `c_three`.
+mod model {
+    pub struct M { pub parent: usize }
+    pub struct P { pub modules: Vec<M>, pub name: String }
+}
+use model::{M, P};
+fn b_two(p: &mut P, n: usize) -> usize {
+    let s = p.name.as_str();
+    let r = if(n > 0) { c_three(p, n - 1) } else { 0 };
+    s.len() + r
+}
+fn c_three(p: &mut P, n: usize) -> usize {
+    let mut k = 0;
+    let mut c = 0;
+    while({ k < p.modules.len() }) { c = c + p.modules[k].parent; k = k + 1 };
+    if(n > 0) { a_one(p, n - 1) + c } else { c }
+}
+fn a_one(p: &mut P, n: usize) -> usize {
+    let pad0 = 0;
+    let pad1 = 1;
+    let pad2 = 2;
+    let t = p.name.as_str();
+    let r = if(n > 0) { b_two(p, n - 1) } else { 0 };
+    t.len() + r
+}
+fn main() -> i64 { let mut p = P { modules: Vec::new(), name: String::from("ab") }; p.modules.push(M { parent: 2 }); a_one(&mut p, 3) as i64 }
+#### expect
+8

@@ -1,1 +1,146 @@
-pub use std::host::{Console, IoError, print, println, eprintln, read_line};
+// The console as Rust's `std::io` has it: standard input read a line at a
+// time through a buffer, standard output and error as writers (`Write`,
+// with `flush`), and the streams of `std::stream`. All of it performs
+// `Console`.
+
+pub use std::host::{Console, IoError, ErrorKind, print, println, eprintln, read_line};
+pub use std::stream::{Read, Write, Seek, SeekFrom, Stdout, Stderr, BufferReader, BufferWriter, MemoryCursor, WriteAllError, ReadExactError, read, write, flush, seek, write_all, write_str, read_to_end, read_exact, copy_stream};
+use std::host::{read_stdin};
+use std::vec::{Vec};
+
+// Standard output and error. Nothing written to them is kept back: each
+// write is the system's at once, and `flush` has nothing left to do. A
+// `BufferWriter` around one keeps writes until there are enough.
+pub fn stdout() -> Stdout { Stdout }
+pub fn stderr() -> Stderr { Stderr }
+
+// Standard input, read a piece at a time: what is read and not yet asked
+// for is kept in this value, so a program reads through one `Stdin`.
+pub struct Stdin { held: Vec<u8>, at: usize }
+
+pub fn stdin() -> Stdin { Stdin { held: Vec::new(), at: 0 } }
+
+// The bytes from one place up to another, copied.
+fn piece(bytes: &Vec<u8>, from: usize, upto: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = from;
+    while({ i < upto }) { Vec::push(&mut out, *Vec::index(bytes, i)); i = i + 1 };
+    out
+}
+fn newline_in(bytes: &Vec<u8>, from: usize) -> Option<usize> {
+    if(from >= Vec::len(bytes)) { None } else { if(int(*Vec::index(bytes, from)) == 10) { Some(from) } else { tail newline_in(bytes, from + 1) } }
+}
+fn text_of(bytes: Vec<u8>) -> Result<String, IoError> {
+    match(String::from_utf8(bytes)) { Ok(text) => Ok(text), Err(_) => Err(IoError { code: 84 }) }
+}
+
+impl Stdin {
+    // The next line's bytes with its end, or what is left at the end of
+    // the input (none, there).
+    fn line_bytes(value: &mut Self) -> Result<Vec<u8>, IoError> / {Console} {
+        // (Where the search for the line's end goes on from.)
+        let mut from = value.at;
+        let mut got = None;
+        while({ got.is_none() }) {
+            match(newline_in(&value.held, from)) {
+                Some(nl) =>
+                    let out = piece(&value.held, value.at, nl + 1);
+                    value.at = nl + 1;
+                    got = Some(Ok(out)),
+                None =>
+                    // (What was asked for already is let go first.)
+                    value.held = piece(&value.held, value.at, Vec::len(&value.held));
+                    value.at = 0;
+                    from = Vec::len(&value.held);
+                    match(read_stdin(8192)) {
+                        Err(e) => got = Some(Err(e)),
+                        Ok(more) =>
+                            if(Vec::len(&more) == 0) { got = Some(Ok(replace(&mut value.held, Vec::new()))) }
+                            else { Vec::extend_from_slice(&mut value.held, &more) }
+                    }
+            }
+        };
+        match(got) { Some(r) => r, None => Ok(Vec::new()) }
+    }
+    // The next line, its end (`\n`) with it, put after what `line` has:
+    // how many bytes that was; none at the end of the input. Not UTF-8 is
+    // `InvalidData`.
+    pub fn read_line(value: &mut Self, line: &mut String) -> Result<usize, IoError> / {Console} {
+        match(Stdin::line_bytes(value)) {
+            Err(e) => Err(e),
+            Ok(bytes) =>
+                let n = Vec::len(&bytes);
+                match(text_of(bytes)) { Ok(text) => String::push_string(line, &text); Ok(n), Err(e) => Err(e) }
+        }
+    }
+    // Everything left, as text.
+    pub fn read_to_string(value: &mut Self) -> Result<String, IoError> / {Console} {
+        match(Stdin::read_to_end(value)) { Ok(bytes) => text_of(bytes), Err(e) => Err(e) }
+    }
+    pub fn read_to_end(value: &mut Self) -> Result<Vec<u8>, IoError> / {Console} {
+        let mut out = piece(&value.held, value.at, Vec::len(&value.held));
+        value.held = Vec::new();
+        value.at = 0;
+        let mut failed = None;
+        let mut ended = false;
+        while({ not(ended) and { failed.is_none() } }) {
+            match(read_stdin(65536)) {
+                Err(e) => failed = Some(e),
+                Ok(more) => if(Vec::len(&more) == 0) { ended = true } else { Vec::extend_from_slice(&mut out, &more) }
+            }
+        };
+        match(failed) { Some(e) => Err(e), None => Ok(out) }
+    }
+    // The lines that are left, one at a time.
+    pub fn lines(value: Self) -> Lines { Lines { input: value } }
+}
+
+impl Read for Stdin {
+    type Effects = {Console};
+    fn read(from: &mut Stdin, most: usize) -> Result<Vec<u8>, IoError> / {Console} {
+        let n = Vec::len(&from.held);
+        if(from.at < n) {
+            let upto = if(from.at + most > n) { n } else { from.at + most };
+            let out = piece(&from.held, from.at, upto);
+            from.at = upto;
+            Ok(out)
+        } else { read_stdin(most) }
+    }
+}
+
+// Standard input's lines.
+pub struct Lines { input: Stdin }
+
+impl Lines {
+    // The next line without its end (`\n`, or `\r\n`); nothing at the end
+    // of the input.
+    pub fn next(value: &mut Self) -> Option<Result<String, IoError>> / {Console} {
+        match(Stdin::line_bytes(&mut value.input)) {
+            Err(e) => Some(Err(e)),
+            Ok(bytes) =>
+                let mut line = bytes;
+                if(Vec::len(&line) == 0) { None } else {
+                    if(int(*Vec::index(&line, Vec::len(&line) - 1)) == 10) {
+                        discard(Vec::pop(&mut line));
+                        if(Vec::len(&line) > 0 and { int(*Vec::index(&line, Vec::len(&line) - 1)) == 13 }) { discard(Vec::pop(&mut line)) } else { () }
+                    } else { () };
+                    Some(text_of(line))
+                }
+        }
+    }
+    // Every line that is left, or the first error.
+    pub fn collect(value: Self) -> Result<Vec<String>, IoError> / {Console} {
+        let mut lines = value;
+        let mut out = Vec::new();
+        let mut failed = None;
+        let mut ended = false;
+        while({ not(ended) and { failed.is_none() } }) {
+            match(Lines::next(&mut lines)) {
+                None => ended = true,
+                Some(Ok(line)) => Vec::push(&mut out, line),
+                Some(Err(e)) => failed = Some(e)
+            }
+        };
+        match(failed) { Some(e) => Err(e), None => Ok(out) }
+    }
+}

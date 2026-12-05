@@ -6,9 +6,9 @@ Content-Length: 765
 
 {"jsonrpc":"2.0","id":2,"result":[{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious","range":{"start":{"line":9,"character":7},"end":{"line":9,"character":12}}}]}Content-Length: 182
 
-{"jsonrpc":"2.0","id":3,"result":[{"uri":"file:///tmp/glorious-lsp-test/library/prelude/vec.glorious","range":{"start":{"line":49,"character":11},"end":{"line":49,"character":14}}}]}Content-Length: 184
+{"jsonrpc":"2.0","id":3,"result":[{"uri":"file:///tmp/glorious-lsp-test/library/prelude/vec.glorious","range":{"start":{"line":61,"character":11},"end":{"line":61,"character":14}}}]}Content-Length: 184
 
-{"jsonrpc":"2.0","id":4,"result":[{"uri":"file:///tmp/glorious-lsp-test/library/prelude/vec.glorious","range":{"start":{"line":461,"character":11},"end":{"line":461,"character":14}}}]}Content-Length: 174
+{"jsonrpc":"2.0","id":4,"result":[{"uri":"file:///tmp/glorious-lsp-test/library/prelude/vec.glorious","range":{"start":{"line":644,"character":11},"end":{"line":644,"character":14}}}]}Content-Length: 174
 
 {"jsonrpc":"2.0","id":5,"result":[{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious","range":{"start":{"line":3,"character":17},"end":{"line":3,"character":23}}}]}Content-Length: 162
 

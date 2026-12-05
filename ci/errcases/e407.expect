@@ -1,1 +1,1 @@
-error: 2:39: a foreign function takes and gives whole numbers, floats and addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`), not `P`, found `}`
+error: 2:39: a foreign function takes and gives whole numbers, floats, addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`) and `#[repr(C)]` structs, not `P`, found `}`

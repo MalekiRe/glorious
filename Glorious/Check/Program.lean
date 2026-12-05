@@ -307,7 +307,7 @@ def beyondSignature (name : String) (sig body : Scheme) : String :=
     else if body.stays.length > sig.stays.length then
       "its body calls a callable it is given while it holds what has to be used: write `F: Returns` of its type parameter"
     else "what it gives back borrows or holds what its signature does not say: write its lifetimes"
-  s!"in `{name}`: {what}"
+  s!"in `{Syntax.shownFnName name}`: {what}"
 
 /-- A type with its variables and captures numbered (to see where two differ). -/
 partial def showTyCaps : Ty → String
@@ -587,6 +587,36 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     | .alias name b e => (st0.fn? name).map (·, (b.fvExpr [] e).filterMap gl)
     | .pub _ (.alias name b e) => (st0.fn? name).map (·, (b.fvExpr [] e).filterMap gl)
     | _ => none)
+  -- (A top-level `let` or `const` whose value needs itself, by way of
+  -- others or of the functions its value calls, `NAME$let` among them, has
+  -- no value (spec §20): refused, with the way round, before it is written
+  -- out where it is used, which would not end.)
+  let bodyOf : Std.HashMap FnName Flat.Body := decls.foldl (fun m d => m.insert d.fn d.body) {}
+  let cycle : Option (List FnName) := Id.run do
+    -- (What each names, found once.)
+    let mut named : Std.HashMap FnName (List FnName) := aliasOf
+    for (a, _) in aliasOf.toList do
+      let mut stack : List (FnName × List FnName) := [(a, [a])]
+      let mut seen : Std.HashSet FnName := {}
+      repeat
+        let (x, path) :: rest := stack | break
+        stack := rest
+        let next ← match named.get? x, bodyOf.get? x with
+          | some ns, _ => pure ns
+          | none, some b =>
+            let ns := (b.fvClauses b.roots).filterMap gl
+            named := named.insert x ns
+            pure ns
+          | none, none => pure []
+        for y in next do
+          if y == a then return some (path ++ [a])
+          if (aliasOf.contains y || bodyOf.contains y) && !seen.contains y then
+            seen := seen.insert y
+            stack := (y, path ++ [y]) :: stack
+    pure none
+  if let some way := cycle then
+    let shown := (way.filter aliasOf.contains).map fun f => s!"`{Syntax.lastSegment f.name}`"
+    throw s!"the value of {shown.headD ""} needs itself, so it has none: {" → ".intercalate shown}"
   let nameSet : Std.HashSet FnName := names.foldl (·.insert ·) {}
   -- (And the functions a dot call in it may turn out to be of, the types'
   -- own of the name: one is checked before what may call it.)
@@ -605,7 +635,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
   let named := fun (name : FnName) => ((mentionedBoth.get? name).map (·.1)).getD []
   let mentions := fun (name : FnName) => ((mentionedBoth.get? name).map (·.2)).getD []
   let coercing ← items.filterMapM fun
-    | .coerce name => do
+    | .coerce name _ => do
       match st0.fn? name with
       | some f => if nameSet.contains f then pure (some f) else throw s!"`coerce {name}`: there is no function `{name}`"
       | none => throw s!"`coerce {name}`: there is no function `{name}`"
@@ -787,21 +817,19 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
     let calleePlaces : Array (List Nat) := (groups.zipIdx.map fun (g, j) =>
       (g.flatMap fun d => (deps d.fn).filterMap fun n => placeOf[n]?).eraseDups.filter (· != j)).toArray
     -- The functions of the copies of an implementation for every type
-    -- (`impl<T> Requires for T`, one for each type the unit declares) that
-    -- name none of the unit's functions, where no coercion is: checked
-    -- before the others, so that what was found of them is kept where only
-    -- a function's body changed.
+    -- (`impl<T> Requires for T`, one for each type the unit declares), where
+    -- no coercion is: checked only where something uses them, so that what
+    -- was found of them is kept where only a function's body changed. (Also
+    -- those that name the unit's own functions, `put_one` in a copy of
+    -- `impl<T, S> Put<S> for T` written where `put_one` is: one for a type
+    -- nothing puts is no more checked than one written in a later unit.)
     let blanket := fun (im : ImplDecl) => im.blanket.isSome
     -- (And those the compiler writes that nothing may ask, `Reflect`.)
     let packed := fun (im : ImplDecl) => im.askedOnly
-    let mut copies : Array (FnName × FnDecl × Bool) := #[]
+    let mut copies : Array (FnName × FnDecl) := #[]
     for im in ((← get).impls.toList.drop before).filter (fun im => blanket im || packed im) do
-      for d in ← implFnDecls im do copies := copies.push (im.dictFn, d, packed im)
-    let namesAny := fun (d : FnDecl) =>
-      (((d.body.fvClauses d.body.roots).filterMap gl).flatMap fun x => x :: aliasOf.getD x []).any nameSet.contains
-    let earlyCopies : Array (FnName × FnDecl) := if coercing.isEmpty then
-        (copies.filter (fun (_, d, isPack) => isPack || !namesAny d)).map fun (f, d, _) => (f, d)
-      else #[]
+      for d in ← implFnDecls im do copies := copies.push (im.dictFn, d)
+    let earlyCopies : Array (FnName × FnDecl) := if coercing.isEmpty then copies else #[]
     let early := earlyCopies.toList.map (·.2)
     -- (Checked only where something uses them, at the end of this unit or
     -- of a later one: most are of types no bound asks them of. What a kept
@@ -930,7 +958,7 @@ def checkItems (fitems : List Syntax.Item) (seed : UInt64 := 0) (kept : Kept := 
             | some a, some b =>
               unless schemeWithin (withoutLabelResults d b) (withoutLabelResults d a) do
                 beyond := beyond.push (beyondSignature d.name a b)
-            | _, _ => beyond := beyond.push s!"in `{d.name}`: its signature says too little to check its callers with: write it whole"
+            | _, _ => beyond := beyond.push s!"in `{Syntax.shownFnName d.name}`: its signature says too little to check its callers with: write it whole"
       unless beyond.isEmpty do throw (sortedErrors (declErrors ++ beyond.toList) constOf)
       if firstRefused.isSome then
         -- What each refused group said, from its one check; one that calls
@@ -1080,6 +1108,61 @@ partial def implAssocs (im : ImplDecl) : List (String × Syntax.TypeExpr) :=
     | .rigid _ => none
   im.assocs.filterMap fun (x, t) => (write ((im.gatParams.lookup x).getD []) t).map (x.name, ·)
 
+/-- Of each `x as T` in a body (an `int_as` call) where `x` or `T` is a float
+and the other a scalar, by the call's identity: the machine's operation
+that converts as Rust's `as` does (`Elab.floatAsBody`), by the types the
+checker found of the call and of `x` (`tys`, `St.bodyTys`). -/
+def floatCasts (b : Flat.Body) (tys : Array (Nat × Ty)) : M (Std.HashMap Nat String) := do
+  let isAs := fun (f : Flat.ExprId) => ((b.name? f).map (·.2)).any (·.is Known.intAs)
+  if !b.exprs.any (fun n => match n with | .call _ f #[_] => isAs f | _ => false) then return {}
+  let tyOf : Std.HashMap Nat Ty := tys.foldl (fun m (n, t) => m.insert n t) {}
+  -- (Some float, some whole number or another scalar, none otherwise.)
+  let kind := fun (n : Nat) => (do
+    let some t := tyOf[n]? | return none
+    match ← zonk t with
+    | .con h [] => pure (some (h.name == "f64" || h.name == "f32"))
+    | _ => pure none : M (Option Bool))
+  let mut out : Std.HashMap Nat String := {}
+  for i in [0:b.exprs.size] do
+    if let .call _ f #[x] := b.exprs[i]! then
+      if isAs f then
+        match ← kind (b.idOf x), ← kind (b.idOf i) with
+        | some false, some true => out := out.insert (b.idOf i) "int_as_float"
+        | some true, some false => out := out.insert (b.idOf i) "float_as_int"
+        | some true, some true => out := out.insert (b.idOf i) "float_as_float"
+        | _, _ => pure ()
+  pure out
+/-- Of each `x as T` in a body (an `int_as` call), the first whose `T` is
+not a number, `bool`, `char` or raw pointer (or a type parameter, which the
+library's own numbers are): what `as` would forge, a callable, a reference,
+a value of a type with something its functions keep true, from bits alone.
+That is `transmute`'s, and `unsafe`; `as` makes none, as Rust's does not. -/
+def forgedCast (b : Flat.Body) (tys : Array (Nat × Ty)) : M (Option (String × Option Syntax.Here)) := do
+  let isAs := fun (f : Flat.ExprId) => ((b.name? f).map (·.2)).any (·.is Known.intAs)
+  if !b.exprs.any (fun n => match n with | .call _ f #[_] => isAs f | _ => false) then return none
+  let tyOf : Std.HashMap Nat Ty := tys.foldl (fun m (n, t) => m.insert n t) {}
+  let plain := ["i8", "i16", "i32", "i64", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128",
+    "f32", "f64", "bool", "char", "Bool", "Ptr", "PtrMut"]
+  for i in [0:b.exprs.size] do
+    if let .call _ f #[_] := b.exprs[i]! then
+      if isAs f then
+        let some t := tyOf[b.idOf i]? | continue
+        let t ← zonk t
+        let ok := match t with
+          | .con h _ => plain.contains (bareName h.name)
+          | .var _ | .rigid _ => true
+          | _ => false
+        unless ok do
+          -- (Where: the innermost statement with a place that has it.)
+          let node := b.exprs[i]!
+          let mut at_ : Option (Nat × Nat) := none
+          for s in [0:b.stmts.size] do
+            if let .located l c inner := b.stmts[s]! then
+              if b.anyStmt (· == node) inner && at_.all (fun (l0, c0) => l0 < l || (l0 == l && c0 < c)) then at_ := some (l, c)
+          return some (showTy t, at_.map fun (l, c) => ⟨l, c⟩)
+  pure none
+
+
 /-- What the checker tells the elaborator, once every item is checked. -/
 def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (show M Elab.Blocks from do
     -- One who calls a `pub` function has to be able to write its type.
@@ -1198,6 +1281,15 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
         packs := Elab.firstOf s.packs.toList
         derefs := .ofList s.derefReads.toList }
     let taking : Std.HashSet Nat := .ofList s.given.toList
+    -- (And each `x as T` of a float written as the operation that converts
+    -- it, `Elab.floatAsBody`.)
+    let mut casts : Std.HashMap Nat (Std.HashMap Nat String) := {}
+    for (i, b) in s.decidedFns.toList do
+      if let some f := s.fnI? (.glob i) then
+        let c ← floatCasts b ((s.bodyTys[f]?).getD #[])
+        if let some (t, at_) ← forgedCast b ((s.bodyTys[f]?).getD #[]) then
+          throwThe Syntax.Said { msg := s!"`as` makes a number, `bool`, `char` or raw pointer, not a `{t}`: a value of it made from bits alone would be forged (that is `transmute`'s, in `unsafe`)", at_, inFn := some f.name }
+        if !c.isEmpty then casts := casts.insert i c
     let bodies := s.decidedFns.fold (fun m i b =>
       let f := s.fnI? (.glob i)
       let n := (f.map (·.name)).getD ""
@@ -1205,6 +1297,9 @@ def finish : M Elab.Blocks := fun st => Trace.timed "check: finish" fun _ => (sh
       let b := { b with idTop := max b.idTop Syntax.Flat.elabIdBase }
       let b := match f with
         | some f => if owners.contains f then Elab.scalarBody s.modules.names lits f b else b
+        | none => b
+      let b := match casts[i]? with
+        | some c => Elab.floatAsBody s.modules.names c b
         | none => b
       let b := if cs.isEmpty then b else Elab.coerceFn cs n b
       match f with

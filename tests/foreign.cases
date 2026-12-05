@@ -411,3 +411,427 @@ true
 true
 [1, 1, 1, 7, 7, 7, 7, 7]
 0
+#### case
+#### `std::net`: addresses written and read; a TCP echo on localhost between two
+#### threads of the system's, each with its own host; a UDP datagram to a
+#### socket's own address; a listener let go closes its socket.
+use std::host::{run_host};
+use std::net::{TcpListener, TcpStream, UdpSocket, SocketAddr, IpAddr, Ipv4Addr, Ipv6Addr, Shutdown};
+use std::stream::{read_to_end, write_all};
+use std::time::{Duration};
+use std::thread::{spawn_os, join_os};
+use std::error::{ErrorKind};
+// The client, on a thread of its own with the host of its own: what came back.
+fn client(port: u16) -> String {
+    run_host({
+        match(TcpStream::connect(String::as_str(&(String::from("127.0.0.1:") + to_string(&int(port)).as_str())))) {
+            Err(e) => String::from("not connected"),
+            Ok(stream) =>
+                let mut s = stream;
+                discard(TcpStream::set_read_timeout(&s, Some(Duration::from_secs(10u64))));
+                discard(TcpStream::write_all(&mut s, "hello over TCP".as_bytes()));
+                discard(TcpStream::shutdown(&s, Shutdown::Write));
+                match(TcpStream::read_to_string(&mut s)) { Ok(text) => text, Err(_) => String::from("nothing came back") }
+        }
+    })
+}
+fn main() -> i64 { run_host({
+    // Addresses written and read.
+    say(SocketAddr::to_string(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080u16)));
+    say(match(SocketAddr::parse("[2001:db8::7]:443")) { Ok(a) => SocketAddr::to_string(a), Err(_) => String::from("bad") });
+    say(Ipv6Addr::to_string(Ipv6Addr::new(0u16, 0u16, 0u16, 0u16, 0u16, 65535u16, 49320u16, 10753u16)));
+    say(SocketAddr::parse("256.0.0.1:80").is_err());
+    match(TcpListener::bind("127.0.0.1:0")) {
+        Err(e) => say(e.code); 1,
+        Ok(listener) =>
+            let port = match(TcpListener::local_addr(&listener)) { Ok(a) => SocketAddr::port(a), Err(_) => 0u16 };
+            let t = spawn_os(fn() -> String { client(port) });
+            // The server: everything the client sent, sent back.
+            match(TcpListener::accept(&listener)) {
+                Err(e) => say(e.code),
+                Ok((conn, peer)) =>
+                    let mut conn = conn;
+                    say(IpAddr::is_loopback(SocketAddr::ip(peer)));
+                    match(read_to_end(&mut conn, 1000)) {
+                        Ok(bytes) => say(Vec::len(&bytes)); discard(write_all(&mut conn, bytes)),
+                        Err(e) => say(e.code)
+                    }
+            };
+            say(join_os(t));
+            // A datagram sent to a socket's own address.
+            match(UdpSocket::bind("127.0.0.1:0")) {
+                Err(e) => say(e.code),
+                Ok(u) =>
+                    let me = UdpSocket::local_addr(&u).unwrap();
+                    say(UdpSocket::send_to(&u, "a datagram".as_bytes(), me).unwrap());
+                    match(UdpSocket::recv_from(&u, 100)) { Ok((b, from)) => say(String::from_utf8(b).unwrap()); say(from == me), Err(e) => say(e.code) }
+            };
+            // No one listening at the port the listener had, once it is let go.
+            let gone = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+            discard(listener);
+            let refused = TcpStream::connect_addr(gone);
+            say(match(refused) { Ok(_) => "connected", Err(e) => match(e.kind()) { ErrorKind::ConnectionRefused => "refused", _ => "other" } });
+            0
+    }
+}) }
+#### expect
+127.0.0.1:8080
+[2001:db8::7]:443
+::ffff:192.168.42.1
+true
+true
+14
+hello over TCP
+10
+a datagram
+true
+refused
+0
+#### case
+#### `std::time` with Rust's names (amounts, the clocks, `sleep`), `std::env`
+#### (variables set, listed and taken away, the directory changed and back), and
+#### `std::io`'s writers with `flush`.
+use std::host::{run_host};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH, sleep};
+use std::env::{var, vars, set_var, remove_var, current_dir, set_current_dir, home_dir, temp_dir, args, VarError};
+use std::io::{stdout, stderr, write_str, flush, BufferWriter};
+fn main() -> i64 { run_host({
+    // Amounts of time, with Rust's names.
+    let d = Duration::new(1u64, 2500000000u32);
+    say(Duration::as_secs(d)); say(Duration::subsec_millis(d)); say(Duration::as_millis(d));
+    say(Duration::as_secs_f64(Duration::from_millis(1500u64)));
+    say(Duration::checked_sub(Duration::from_secs(1u64), Duration::from_secs(2u64)).is_none());
+    say(Duration::saturating_sub(Duration::from_secs(1u64), Duration::from_secs(2u64)) == Duration::ZERO);
+    say(Duration::as_micros(Duration::try_from_secs_f64(0.25).unwrap()));
+    // The clocks, and waiting.
+    let start = Instant::now();
+    sleep(Duration::from_millis(20u64));
+    let waited = Instant::elapsed(start);
+    say(Duration::as_millis(waited) >= 20u128 and { Duration::as_secs(waited) < 10u64 });
+    let since = SystemTime::duration_since(SystemTime::now(), UNIX_EPOCH).unwrap();
+    say(Duration::as_secs(since) > 1700000000u64);
+    say(SystemTime::duration_since(UNIX_EPOCH, SystemTime::now()).is_err());
+    // The environment, read and changed.
+    say(set_var("GLORIOUS_STDLIB_CASE", "set").is_ok());
+    say(var("GLORIOUS_STDLIB_CASE").unwrap());
+    let all = vars();
+    let mut seen = false;
+    let mut i = 0;
+    while({ i < Vec::len(&all) }) { match(Vec::index(&all, i)) { (k, v) => if(k.as_str() == "GLORIOUS_STDLIB_CASE") { seen = v.as_str() == "set" } else { () } }; i = i + 1 };
+    say(seen);
+    say(remove_var("GLORIOUS_STDLIB_CASE").is_ok());
+    say(match(var("GLORIOUS_STDLIB_CASE")) { Err(VarError::NotPresent) => "not present", _ => "present" });
+    say(set_var("A=B", "x").is_err());
+    let before = current_dir().unwrap();
+    say(set_current_dir("/").is_ok());
+    say(current_dir().unwrap());
+    say(set_current_dir(before.as_str()).is_ok());
+    say(current_dir().unwrap() == before);
+    say(set_current_dir("/no/such/dir").is_err());
+    say(home_dir().is_some());
+    say(temp_dir().len() > 0);
+    say(Vec::len(&args().unwrap()) > 0);
+    // Standard output as a writer, and kept back until flushed.
+    let mut out = stdout();
+    discard(write_str(&mut out, "straight out\n"));
+    say(flush(&mut out).is_ok());
+    let mut kept = BufferWriter::new(stdout(), 100);
+    discard(write_str(&mut kept, "kept, "));
+    discard(write_str(&mut kept, "then flushed\n"));
+    say(flush(&mut kept).is_ok());
+    let mut err = stderr();
+    say(flush(&mut err).is_ok());
+    0
+}) }
+#### expect
+3
+500
+3500
+1.5
+true
+true
+250000
+true
+true
+true
+true
+set
+true
+true
+not present
+true
+true
+/
+true
+true
+true
+true
+true
+true
+straight out
+true
+kept, then flushed
+true
+true
+0
+#### case
+#### `std::fs`: what a file is, how long and when it was changed; appended to,
+#### copied, renamed; directories made with those above them, read through, and
+#### taken away with all in them.
+use std::host::{run_host};
+use std::fs::{metadata, symlink_metadata, exists, rename, copy, append_text, write_text, read_to_string, create_dir_all, remove_dir_all, read_dir, read_dir_recursive, DirEntry, Metadata, FileType, Permissions};
+use std::time::{SystemTime, Duration};
+use std::error::{ErrorKind};
+fn main() -> i64 { run_host({
+    let d = "/tmp/glorious-stdlib-fs";
+    discard(remove_dir_all(d));
+    say(create_dir_all("/tmp/glorious-stdlib-fs/a/b").is_ok());
+    say(create_dir_all("/tmp/glorious-stdlib-fs/a/b").is_ok());
+    say(write_text("/tmp/glorious-stdlib-fs/a/one.txt", "hello").is_ok());
+    say(append_text("/tmp/glorious-stdlib-fs/a/one.txt", ", world").is_ok());
+    say(read_to_string("/tmp/glorious-stdlib-fs/a/one.txt").unwrap());
+    // What a file is, how long, when it was changed.
+    let m = metadata("/tmp/glorious-stdlib-fs/a/one.txt").unwrap();
+    say(Metadata::len(m)); say(Metadata::is_file(m)); say(Metadata::is_dir(m));
+    say(Permissions::readonly(Metadata::permissions(m)));
+    let age = SystemTime::duration_since(SystemTime::now(), Metadata::modified(m).unwrap()).unwrap();
+    say(Duration::as_secs(age) < 600u64);
+    say(Metadata::is_dir(symlink_metadata("/tmp/glorious-stdlib-fs/a").unwrap()));
+    say(match(metadata("/tmp/glorious-stdlib-fs/none")) { Ok(_) => "there", Err(e) => match(e.kind()) { ErrorKind::NotFound => "not found", _ => "other" } });
+    // Copied, renamed.
+    say(copy("/tmp/glorious-stdlib-fs/a/one.txt", "/tmp/glorious-stdlib-fs/a/b/two.txt").unwrap());
+    say(rename("/tmp/glorious-stdlib-fs/a/b/two.txt", "/tmp/glorious-stdlib-fs/three.txt").is_ok());
+    say(exists("/tmp/glorious-stdlib-fs/a/b/two.txt").unwrap());
+    say(read_to_string("/tmp/glorious-stdlib-fs/three.txt").unwrap());
+    // A directory read, and read through.
+    say(Vec::len(&read_dir(d).unwrap()));
+    match(read_dir_recursive(d)) {
+        Ok(all) =>
+            let mut i = 0;
+            while({ i < Vec::len(&all) }) {
+                let e = Vec::index(&all, i);
+                say(DirEntry::path(e) + (if(FileType::is_dir(DirEntry::file_type(e))) { "/" } else { "" }));
+                i = i + 1
+            },
+        Err(e) => say(e.code)
+    };
+    say(remove_dir_all(d).is_ok());
+    say(exists(d).unwrap());
+    0
+}) }
+#### expect
+true
+true
+true
+true
+hello, world
+12
+true
+false
+false
+true
+true
+not found
+12
+true
+false
+hello, world
+2
+/tmp/glorious-stdlib-fs/a/
+/tmp/glorious-stdlib-fs/a/b/
+/tmp/glorious-stdlib-fs/a/one.txt
+/tmp/glorious-stdlib-fs/three.txt
+true
+false
+0
+#### case
+#### A thread of the system's joined by the one holding what it waits
+#### for (a `Mutex`): every thread waits for another, and the program
+#### stops, as any deadlock of cells does (`join_os` takes the thread's
+#### result from its cell), rather than hanging in `pthread_join`.
+use std::thread::{spawn_os, join_os, Mutex, lock, share};
+fn main() -> i64 {
+    say(1);
+    let m = Mutex::new(0);
+    let mm = share(&m);
+    lock(&m, { v => let t = spawn_os(fn() -> i64 { let c = mm; lock(&c, { w => *w }) }); join_os(t) })
+}
+#### expect
+1
+#### case
+#### A value a thread of the system's leaves in memory and another reads:
+#### the Rust VM holds what is not laid out in bytes (each node of a list
+#### of a type that holds itself) where every machine reads it, so the
+#### reader gets the list the thread made, not one of its own.
+use std::thread::{spawn_os, join_os, Mutex, lock, share};
+use std::vec::{Vec};
+enum L { Nil, Cons(i64, L) }
+fn sum(l: &L) -> i64 { match(l) { L::Nil => 0, L::Cons(x, r) => *x + sum(r) } }
+fn main() -> i64 {
+    let m = Mutex::new(Vec::new());
+    let mm = share(&m);
+    let mut mine: Vec<L> = Vec::new();
+    mine.push(L::Cons(100, L::Nil));
+    let t = spawn_os(fn() -> i64 { let c = mm; lock(&c, { v => v.push(L::Cons(1, L::Cons(2, L::Nil))) }); 0 });
+    discard(join_os(t));
+    let got = lock(&m, { v => v.pop() });
+    say(match(got) { Some(l) => sum(&l), None => -1 });
+    sum(Vec::index(&mine, 0))
+}
+#### expect
+3
+100
+#### case
+#### Many threads of the system's moving owned values (strings) through
+#### shared cells at once: each is pushed, popped and moved on whole.
+use std::thread::{spawn_os, join_os, AtomicInt, fetch_add, load, Mutex, lock, share};
+use std::vec::{Vec};
+fn give(r: &Mutex<Vec<String>>, x: String) -> i64 { lock(r, { w => w.push(x) }); 1 }
+fn worker(q: Mutex<Vec<String>>, r: Mutex<Vec<String>>, n: AtomicInt) -> i64 {
+    let mut i = 0;
+    let mut moved = 0;
+    while({ i < 100 }) {
+        let s = String::from("v");
+        lock(&q, { v => v.push(s) });
+        let got = lock(&q, { v => v.pop() });
+        moved = moved + match(got) { Some(x) => give(&r, x), None => 0 };
+        discard(fetch_add(&n, 1));
+        i = i + 1
+    };
+    moved
+}
+fn main() -> i64 {
+    let q = Mutex::new(Vec::new());
+    let r = Mutex::new(Vec::new());
+    let n = AtomicInt::new(0);
+    let mut ts = Vec::new();
+    let mut k = 0;
+    while({ k < 8 }) {
+        let qq = share(&q); let rr = share(&r); let nn = share(&n);
+        ts.push(spawn_os(fn() -> i64 { let a = qq; let b = rr; let c = nn; worker(a, b, c) }));
+        k = k + 1
+    };
+    let mut total = 0;
+    while({ ts.len() > 0 }) { total = total + join_os(ts.remove(0).unwrap()) };
+    say(total);
+    say(load(&n));
+    say(lock(&r, { w => w.len() }));
+    lock(&r, { w => let mut all = String::new(); let mut i = 0; while({ i < w.len() }) { all.push_str(Vec::index(w, i).as_str()); i = i + 1 }; say(all.len() == 800 and { all.as_str().starts_with("vvvv") }); 0 })
+}
+#### expect
+800
+800
+800
+true
+0
+#### case
+#### `#[repr(C)]` structs given to C and taken from it by value, where the x86-64 System V convention puts them: `div` gives two `int`s in one register, `ldiv` two `long`s in two, `cabs` takes and `conj` gives a `double complex`, laid out as a struct of two doubles, in two float registers.
+#[repr(C)]
+struct DivT { quot: c_int, rem: c_int }
+#[repr(C)]
+struct LDivT { quot: c_long, rem: c_long }
+#[repr(C)]
+struct Complex { re: f64, im: f64 }
+extern "C" {
+    fn div(n: c_int, d: c_int) -> DivT;
+    fn ldiv(n: c_long, d: c_long) -> LDivT;
+    fn cabs(z: Complex) -> f64;
+    fn conj(z: Complex) -> Complex;
+}
+fn main() -> i64 {
+    unsafe {
+        let q = div(17i32, 5i32);
+        say(q.quot); say(q.rem);
+        let l = ldiv(0i64 - 100000000000, 7i64);
+        say(l.quot); say(l.rem);
+        say(cabs(Complex { re: 3.0, im: 4.0 }));
+        let c = conj(Complex { re: 1.5, im: 2.5 });
+        say(c.re); say(c.im);
+        say(DivT::c_shape());
+    };
+    0
+}
+#### expect
+3
+2
+-14285714285
+-5
+5.0
+1.5
+-2.5
+68455235592
+0
+#### case
+#### `qsort` over `#[repr(C)]` structs with a comparator written in the language: an `extern "C" fn`, given to C by `c_callback` (natively its bridge, which takes C's pointers as its signature says; on the Rust VM its entry, given C's whole numbers).
+#[repr(C)]
+struct Pair { key: c_int, weight: f64 }
+extern "C" fn by_key(a: *const Pair, b: *const Pair) -> c_int {
+    let x: Pair = unsafe { ptr_load(a) };
+    let y: Pair = unsafe { ptr_load(b) };
+    if(x.key < y.key) { 0i32 - 1i32 } else { if(x.key > y.key) { 1i32 } else { 0i32 } }
+}
+extern "C" { fn qsort(base: *mut Pair, n: usize, size: usize, compare: usize); }
+unsafe fn put(at: usize, keys: &[i32; 5], weights: &[f64; 5], i: usize) {
+    if(i < 5usize) { repr_store(at + i * size_of<Pair>(), Pair { key: keys[i], weight: weights[i] }); put(at, keys, weights, i + 1usize) } else { () }
+}
+unsafe fn show(at: usize, i: usize) {
+    if(i < 5usize) { let e: Pair = repr_load(at + i * size_of<Pair>()); say(e.key); say(e.weight); show(at, i + 1usize) } else { () }
+}
+fn main() -> i64 {
+    unsafe {
+        let p: *mut Pair = alloc_of(5usize);
+        put(ptr_mut_address(p), &[4i32, 1i32, 3i32, 5i32, 2i32], &[0.4, 0.1, 0.3, 0.5, 0.2], 0usize);
+        qsort(p, 5usize, size_of<Pair>(), c_callback(by_key, 2));
+        show(ptr_mut_address(p), 0usize);
+        free_of(p);
+    };
+    0
+}
+#### expect
+1
+0.1
+2
+0.2
+3
+0.3
+4
+0.4
+5
+0.5
+0
+#### case
+#### `#[repr(C)]` structs by pointer: `nanosleep` with a `timespec`, `gettimeofday` with a `timeval`; `#[link(name = "m")]` links C's library of mathematics.
+#[repr(C)]
+struct Timespec { sec: c_long, nsec: c_long }
+#[repr(C)]
+struct Timeval { sec: c_long, usec: c_long }
+#[link(name = "m")]
+extern "C" {
+    fn nanosleep(req: *const Timespec, rem: *mut Timespec) -> c_int;
+    fn gettimeofday(tv: *mut Timeval, tz: usize) -> c_int;
+    fn hypot(x: f64, y: f64) -> f64;
+}
+fn main() -> i64 {
+    unsafe {
+        let t: *mut Timeval = alloc_of(1usize);
+        say(gettimeofday(t, 0usize));
+        let before: Timeval = ptr_load(ptr_const(t));
+        let req: *mut Timespec = alloc_of(1usize);
+        ptr_store(req, Timespec { sec: 0i64, nsec: 20000000i64 });
+        say(nanosleep(ptr_const(req), ptr_mut_at(0usize)));
+        gettimeofday(t, 0usize);
+        let after: Timeval = ptr_load(ptr_const(t));
+        say(after.sec * 1000000 + after.usec - (before.sec * 1000000 + before.usec) >= 20000);
+        say(before.sec > 1600000000);
+        say(hypot(3.0, 4.0));
+        free_of(t); free_of(req);
+    };
+    0
+}
+#### expect
+0
+0
+true
+true
+5.0
+0

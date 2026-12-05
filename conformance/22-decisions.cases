@@ -89,7 +89,8 @@ fn main() { say(handle (handle g() { a() => 1 }) { b() => 2 }) }
 #### expect
 3
 #### case d27-optional-one-shot §22
-#### D27: an optional one-shot resumption may be resumed or not.
+#### D27, as spec-freeze.md §5 Q1 (Δ20) rewrites it: resumptions are
+#### one-shot, and an optional one may be resumed or not.
 effect Maybe { [0, 1] maybe() -> i64 }
 fn main() {
     say(handle maybe() + 1 { maybe(k) => k(1) });
@@ -129,7 +130,8 @@ impl Add for V { type Output = V; fn +(a: V, b: V) -> V { V(a.0 + b.0) } }
 fn main() { let v = V(1) * V(2); say(v.0) }
 #### refuse 3
 #### case d37-no-unbraced-while-thunk §22
-#### D37: no implicit thunk conversion for `while`.
+#### D37: no implicit thunk conversion for `while`. (Its `else if` half is
+#### rewritten by spec-freeze.md §5 Q7: `05-functions.cases` `else-if-unbraced`.)
 fn main() {
     let mut i = 0;
     while(i < 3) { i = i + 1 };

@@ -215,4 +215,168 @@ def Flat.byReference [MonadStateOf Flat.Body m] (rn : RefNames m) (clauses : Arr
   let run ← pushS (.expr (← push (.call 0 callable args)))
   pure #[← pushC ⟨outer.map Pattern.var, shapes ++ #[run]⟩]
 
+section
+variable [MonadStateOf Flat.Body m]
+
+mutual
+
+/-- A pattern with each `&P` that is inside it, and not the whole of it,
+replaced by a new local of the body: the pattern, and each local with the
+pattern it stands for. -/
+partial def liftRefs (top : Bool) : Pattern → m (Pattern × List (Ident × Pattern))
+  | .tuple ps => do
+    let (ps, refs) ← liftRefsAll ps
+    pure (.tuple ps, refs)
+  | .marked (.byRef uniq) args => do
+    if top then return (.marked (.byRef uniq) args, [])
+    let x ← modifyGetThe Flat.Body (·.newLocal "%ref")
+    return (.var x, [(x, .marked (.byRef uniq) args)])
+  | .ctor name qual args => do
+    let (args, refs) ← liftRefsAll args
+    pure (.ctor name qual args, refs)
+  | .array args rest => do
+    let (args, refs) ← liftRefsAll args
+    pure (.array args rest, refs)
+  | p => pure (p, [])
+
+partial def liftRefsAll (ps : List Pattern) : m (List Pattern × List (Ident × Pattern)) := do
+  let mut out : Array Pattern := #[]
+  let mut refs : List (Ident × Pattern) := []
+  for p in ps do
+    let (p, more) ← liftRefs false p
+    out := out.push p
+    refs := refs ++ more
+  pure (out.toList, refs)
+
+end
+
+/-- A pattern with each `&P` in it written `P`: what the clauses ask, for
+seeing that they take every case. -/
+partial def throughRefs : Pattern → Pattern
+  | .tuple ps => .tuple (ps.map throughRefs)
+  | .marked (.byRef _) [p] => throughRefs p
+  | .ctor name qual args => .ctor name qual (args.map throughRefs)
+  | .array args rest => .array (args.map throughRefs) rest
+  | p => p
+
+/-- A pattern as it is apart from the names it binds, each of `refs` (what
+`liftRefs` put for a `&P`) written `&`: two clauses whose patterns are the
+same so differ only in what they ask of the references inside. -/
+partial def patternShape (refs : List Ident) : Pattern → String
+  | .wild => "_"
+  | .int n => toString n
+  | .scalar t n => s!"{n}{t}"
+  | .var x =>
+    if refs.contains x then "&" else
+    match x with
+    | .text x => s!"({x})"
+    | .loc i => s!"({i})"
+    | .glob i => s!"(#{i})"
+  | .tuple ps => "(" ++ ",".intercalate (ps.map (patternShape refs)) ++ ")"
+  | .ctor name qual args =>
+    s!"{qual.getD ""}::{repr name}(" ++ ",".intercalate (args.map (patternShape refs)) ++ ")"
+  | .marked m args => s!"{m.shown}(" ++ ",".intercalate (args.map (patternShape refs)) ++ ")"
+  | .array args rest => s!"[{(rest.map (·.1)).getD args.length}](" ++ ",".intercalate (args.map (patternShape refs)) ++ ")"
+
+/-- Clauses in which a pattern for a value has `&P` inside it, `Some(&Leaf(n))
+=> ..`, where the value holds a reference: the reference is bound first, and
+what it points to is then asked of it by clauses of its own (those bind by
+reference, `byReference`). Where none of those is for what it points to, the
+clauses that follow are tried, with the value the callable was given: so
+that value is one that can be looked at again. Clauses without such a
+pattern are as they are. For the resolver, what a program writes; for the
+checker, a pattern of a value that it finds meets a reference inside what is
+matched, Rust's default binding mode (`Check.checkArgsIn`). -/
+partial def Flat.nestedRefs (rn : RefNames m) (clauses : Array Flat.ClauseId) (within : Bool := false) :
+    m (Array Flat.ClauseId) := do
+  let push := fun (n : Flat.FExpr) => (modifyGet fun (b : Flat.Body) => b.add n : m Flat.ExprId)
+  let pushS := fun (n : Flat.FStmt) => (modifyGet fun (b : Flat.Body) => (b.stmts.size, { b with stmts := b.stmts.push n }) : m Flat.StmtId)
+  let pushC := fun (n : Flat.FClause) => (modifyGet fun (b : Flat.Body) => (b.clauses.size, { b with clauses := b.clauses.push n }) : m Flat.ClauseId)
+  let b ← getThe Flat.Body
+  let arity := (clauses[0]?.map fun c => (b.clause c).pats.length).getD 0
+  -- The clauses up to the first with a reference inside a pattern.
+  let mut before : Array Flat.ClauseId := #[]
+  let mut rest := clauses.toList
+  let mut first : Option (List Pattern × List (Ident × Pattern) × Array Flat.StmtId) := none
+  while first.isNone && !rest.isEmpty do
+    match rest with
+    | c :: more =>
+      let ⟨pats, body⟩ := b.clause c
+      let mut skeleton : Array Pattern := #[]
+      let mut refs : List (Ident × Pattern) := []
+      for p in pats do
+        let (p, found) ← liftRefs true p
+        skeleton := skeleton.push p
+        refs := refs ++ found
+      rest := more
+      if refs.isEmpty then before := before.push c
+      else first := some (skeleton.toList, refs, body)
+    | [] => pure ()
+  let some (skeleton, refs, body) := first | return clauses
+  -- The clauses after it that ask the same of the value, and differ only
+  -- in what they ask of the references.
+  let shape := skeleton.map (patternShape (refs.map (·.1)))
+  let mut group : Array (List (Ident × Pattern) × Array Flat.StmtId) := #[(refs, body)]
+  let mut going := true
+  while going do
+    match rest with
+    | c :: more =>
+      let ⟨pats, body⟩ := b.clause c
+      let mut theirs : Array Pattern := #[]
+      let mut found : List (Ident × Pattern) := []
+      for p in pats do
+        let (p, f) ← liftRefs true p
+        theirs := theirs.push p
+        found := found ++ f
+      if !found.isEmpty && theirs.toList.map (patternShape (found.map (·.1))) == shape && found.length == refs.length then
+        group := group.push (found, body)
+        rest := more
+      else going := false
+    | [] => going := false
+  -- What is tried where none of them is for what the references point to:
+  -- the clauses that follow, given the value again.
+  let given ← (List.range arity).mapM fun _ => (modifyGetThe Flat.Body (·.newLocal "%again") : m Ident)
+  for x in given do modifyThe Flat.Body (·.noteMade x .again)
+  let later ← modifyGetThe Flat.Body (·.newLocal "%later")
+  let after ← Flat.nestedRefs rn rest.toArray true
+  let never := fun (_ : Unit) => (do push (.tailCall 0 (← push (.name none Known.never)) #[]) : m Flat.ExprId)
+  -- (The clauses that follow are tried only for what is left: that all of
+  -- them together take every case is asked once, of all as written.)
+  let after ← if after.isEmpty then pure after
+    else pure (after.push (← pushC ⟨given.map fun _ => Pattern.wild, #[← pushS (.expr (← never ()))]⟩))
+  let names := refs.map (·.1)
+  -- (Where nothing follows, what is left is nothing: the clauses as written
+  -- are asked whether they take every case, not these.)
+  let left := fun (_ : Unit) => (do
+    if after.isEmpty then never ()
+    else push (.call 0 (← push (.name none later)) (← given.toArray.mapM fun x => push (.name none x))) : m Flat.ExprId)
+  let mut inner : Array Flat.ClauseId := #[]
+  for (found, body) in group do
+    inner := inner.push (← pushC ⟨found.map (·.2), body⟩)
+  inner := inner.push (← pushC ⟨names.map fun _ => Pattern.wild, #[← pushS (.expr (← left ()))]⟩)
+  let written ← Flat.byReference rn inner
+  let innerCall ← push (.call 0 (← push (.closure 0 written)) (← names.toArray.mapM fun x => push (.name none x)))
+  let chosen ← pushC ⟨skeleton, #[← pushS (.expr innerCall)]⟩
+  let outer := before ++ #[chosen, ← pushC ⟨given.map fun _ => Pattern.wild, #[← pushS (.expr (← left ()))]⟩]
+  -- Whether the clauses as written take every case: asked of what the
+  -- callable is given, each pattern reaching through the references in it.
+  let asked ← if within then pure [] else do
+    let rows ← clauses.mapM fun c => pushC ⟨(b.clause c).pats.map fun p =>
+        match byRef? p with
+        | some _ => Pattern.wild
+        | none => throughRefs p, #[]⟩
+    let args ← given.toArray.mapM fun x => push (.name none x)
+    let call ← push (.call 0 (← push (.mark .shapes)) (args.push (← push (.closure 0 rows))))
+    pure [← pushS (.expr call)]
+  -- (Asked after the clauses are gone through: what the value is, and so
+  -- where it holds references, is known from them by then.)
+  let run ← push (.call 0 (← push (.closure 0 outer)) (← given.toArray.mapM fun x => push (.name none x)))
+  let result ← modifyGetThe Flat.Body (·.newLocal "%result")
+  let lets ← if after.isEmpty then pure [] else pure [← pushS (.let_ (.var later) (← push (.closure 0 after)))]
+  let tail ← if asked.isEmpty then pure [← pushS (.expr run)]
+    else pure ([← pushS (.let_ (.var result) run)] ++ asked ++ [← pushS (.expr (← push (.name none result)))])
+  pure #[← pushC ⟨given.map Pattern.var, (lets ++ tail).toArray⟩]
+
+end
+
 end Glorious.Syntax

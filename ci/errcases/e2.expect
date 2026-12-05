@@ -1,1 +1,1 @@
-error: 5:24: in `main`: argument 1 of `show`: expected `Feet`, found `{integer}`
+error: 2:5: `coerce meters`: coercions are declared by the library alone; call `meters` where its value is wanted

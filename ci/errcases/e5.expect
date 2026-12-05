@@ -1,1 +1,1 @@
-error: `coerce nope`: there is no function `nope`
+error: 1:1: `coerce nope`: coercions are declared by the library alone; call `nope` where its value is wanted

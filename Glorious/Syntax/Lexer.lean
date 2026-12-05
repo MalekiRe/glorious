@@ -153,6 +153,13 @@ private partial def skipComment (cs : Array Char) (i line col depth : Nat) :
   | '\n', _ => skipComment cs (i + 1) (line + 1) 1 depth
   | _, _ => skipComment cs (i + 1) line (col + 1) depth
 
+/-- Whether `const` or `mut` is written from `i` (after spaces): what `*`
+begins an address type with (`*const T`, `*mut T`). -/
+private def addressWordAt (cs : Array Char) (i : Nat) : Bool :=
+  let w := spanWhile cs (fun ch => ch == ' ' || ch == '\t') i
+  let word := slice cs w (spanWhile cs isIdentRest w)
+  word == "const" || word == "mut"
+
 private partial def lexLoop (cs : Array Char) (i line col : Nat) (acc : Array Token) :
     Except String (Array Token) :=
   if i ≥ cs.size then pure (acc.push ⟨.eof, line, col⟩) else
@@ -249,8 +256,11 @@ private partial def lexLoop (cs : Array Char) (i line col : Nat) (acc : Array To
       -- one operator.
       if j > i + 1 && ((cs.extract i j).all (· == '>') || (cs.extract i j).all (· == '<')) then
         lexLoop cs (i + 1) line (col + 1) (acc.push ⟨.op (opText c), line, col⟩)
-      -- `<&` opens a type argument list with a reference in it.
-      else if j > i + 1 && c == '<' && charAt cs (i + 1) == '&' then
+      -- `<&` opens a type argument list with a reference in it; `<*` before
+      -- `const` or `mut` (spaces between allowed), one with an address in
+      -- it (`size_of<*const u8>()`): no operator goes on to a keyword.
+      else if j > i + 1 && c == '<' && (charAt cs (i + 1) == '&' ||
+          (j == i + 2 && charAt cs (i + 1) == '*' && addressWordAt cs j)) then
         lexLoop cs (i + 1) line (col + 1) (acc.push ⟨.op "<", line, col⟩)
       -- `*<T as Tr>::f(..)`, `&<..>`, `!<..>`, `-<..>`: a prefix operator
       -- on a qualified path.

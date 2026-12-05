@@ -132,10 +132,21 @@ use number_text::{push_whole, push_unsigned, push_float};
 // An address, with what is said to be there: `*const T` and `*mut T`. To
 // have one says nothing of what is at the address; reading and writing
 // there is unsafe, and the library's to give.
+#[lang(Ptr)]
 struct Ptr<T>(usize)
+#[lang(PtrMut)]
 struct PtrMut<T>(usize)
 
+#[lang(ptr_at)]
 fn ptr_at<T>(address: usize) -> *const T { Ptr(address) }
+// A value that may be changed while a `&` reference to what holds it is
+// live, through the pointer `unsafe_cell_get` gives (Rust's `UnsafeCell`).
+// Native code is told that nothing a `&` reference reaches changes while it
+// is live, unless it is in one of these (`docs/unsafe.md`): a type that
+// changes what it holds through `&self` holds it in one.
+struct UnsafeCell<T> { value: [T; 1] }
+fn unsafe_cell_new<T>(value: T) -> UnsafeCell<T> { UnsafeCell { value: [value] } }
+fn unsafe_cell_get<T>(cell: &UnsafeCell<T>) -> *mut T { unsafe { fixed_ptr(&cell.value) } }
 // How many bytes a value of what a pointer is to takes, and at what
 // alignment: as the type is laid out, which the program's types say.
 // (Of a `*mut T`: what its `T` is, the program's types say, where an
@@ -145,7 +156,9 @@ fn ptr_at<T>(address: usize) -> *const T { Ptr(address) }
 // change them through.
 // (Two words each, as Rust's: what they borrow is their type's `'a`, held by
 // no field. A `SliceMut` is used at most once, as a `&mut` is: never two.)
+#[lang(SliceRef)]
 struct SliceRef<'a, T> { at: *mut T, len: usize }
+#[lang(SliceMut)]
 struct SliceMut<'a, T> { at: *mut T, len: usize }
 impl<'a, T> Use<[0, 1]> for SliceMut<'a, T> {}
 // So many `T`s from where a pointer points, borrowed for as long as the
@@ -295,9 +308,11 @@ impl<'a, T> Len for SliceMut<'a, T> { fn len(s: SliceMut<'a, T>) -> usize { s.le
 // as long as `'a`.
 // (Two words, as Rust's: what it borrows is its type's `'a`, held by no
 // field.)
+#[lang(StrRef)]
 struct StrRef<'a> { at: usize, len: usize }
 // So many bytes of text at an address, borrowed for as long as the caller
 // says: the caller's to get right.
+#[lang(str_at)]
 unsafe fn str_at<'a>(at: usize, len: usize) -> &'a str { StrRef { at: at, len: len } }
 impl<'a> StrRef<'a> {
     // How many bytes.
@@ -337,12 +352,15 @@ unsafe fn ptr_mut_ref<'a, T>(p: *mut T) -> &'a mut T { ptr_mut_ref_at(p, ptr_mut
 // Where a `[T; N]`'s elements are, one after another, in memory.
 #[intrinsic] unsafe fn fixed_ptr<T, N>(a: &[T; N]) -> *mut T;
 #[intrinsic] fn fixed_len_at<T, N>(a: &[T; N]) -> usize;
+#[lang(ptr_mut_at)]
 fn ptr_mut_at<T>(address: usize) -> *mut T { PtrMut(address) }
 // A pointer of the same type as `base`, at another address: of what it is
 // made, its type is the base's (where one made of an address alone is of
 // whatever is asked of it).
 fn ptr_mut_beside<T>(base: *mut T, address: usize) -> *mut T { let mut p = base; p.0 = address; p }
+#[lang(ptr_address)]
 fn ptr_address<T>(p: *const T) -> usize { p.0 }
+#[lang(ptr_mut_address)]
 fn ptr_mut_address<T>(p: *mut T) -> usize { p.0 }
 fn ptr_const<T>(p: *mut T) -> *const T { Ptr(p.0) }
 // The address so many `T`s on.
@@ -364,19 +382,24 @@ unsafe fn copy_of<T>(to: *mut T, from: *const T, count: usize) {
 
 // `a[i]` is `index(a, i)`, and `a[i] = v` makes `a` be `index_set(a, i, v)`.
 // A place that is not there has no meaning: the program stops.
+#[lang(Index)]
 trait Index {
     type Elem;
-    fn index(Self, usize) -> Elem
-    fn index_set(Self, usize, Elem) -> Self
+    #[lang(index)] fn index(Self, usize) -> Elem
+    #[lang(index_set)] fn index_set(Self, usize, Elem) -> Self
 }
 trait Len { fn len(Self) -> usize }
 
 // Whole numbers as types, for how long a `[T; N]` is: the bits from the
 // lowest, `B1<B0<B1<Z>>>` for five. What number a type stands for is its
 // `VALUE`.
+#[lang(Z)]
 struct Z
+#[lang(B0)]
 struct B0<N>
+#[lang(B1)]
 struct B1<N>
+#[lang(Known)]
 trait Known { const VALUE: i64; }
 impl Known for Z { const VALUE: i64 = 0; }
 impl<N> Known for B0<N> where N: Known { const VALUE: i64 = int_mul(2, N::VALUE); }
@@ -391,6 +414,7 @@ impl<N> Known for B1<N> where N: Known { const VALUE: i64 = int_add(int_mul(2, N
 #[intrinsic] unsafe fn heap_take<T>(cell: i64, of: [T; 0]) -> T;
 #[intrinsic] unsafe fn heap_put<T>(cell: i64, value: T, of: [T; 0]) where T: Use<[1, 1]>;
 // `[T; N]`: an array of exactly `N` elements.
+#[lang(Fixed)]
 struct Fixed<T, N>(T)
 // (Built by the machines, one constructor of `N` fields for each `N`, the
 // length in its type: the field written here only says what it holds.)
@@ -403,6 +427,7 @@ impl<T, N> Len for Fixed<T, N> where N: Known { fn len(a: Fixed<T, N>) -> usize 
 // `N` of one value: `[x; N]`.
 fn fixed_repeat<T, N>(x: T) -> Fixed<T, N> where N: Known, T: Use<[0, *]> { fixed_fill(x, N::VALUE) }
 // `[x; 4]`: four of `x`.
+#[lang(fixed_repeat_of)]
 fn fixed_repeat_of<N, T>(x: T) -> Fixed<T, N> where N: Known, T: Use<[0, *]> { fixed_fill(x, N::VALUE) }
 // `[]` of a length its type says, `[T; 0]`.
 fn no_elements<T>() -> [T; 0] { fixed_make() }
@@ -411,20 +436,24 @@ fn no_elements<T>() -> [T; 0] { fixed_make() }
 // array) has so many elements, or exactly so many, and what is left without
 // its first or its last. Of a `&[T]` an element is a `&T`, and the rest a
 // `&[T]`, as Rust binds them.
+#[lang(ArrayRest, RestFits, RestShort)]
 enum ArrayRest<A> { RestFits(A), RestShort(A) }
 trait RestOf {
     type Part;
     fn rest_len(&Self) -> usize
-    fn rest_first(Self) -> (Part, Self)
-    fn rest_last(Self) -> (Self, Part)
+    #[lang(rest_first)] fn rest_first(Self) -> (Part, Self)
+    #[lang(rest_last)] fn rest_last(Self) -> (Self, Part)
 }
+#[lang(rest_fits)]
 fn rest_fits<A>(a: A, n: usize) -> ArrayRest<A> where A: RestOf {
     match(int_lt(<A as RestOf>::rest_len(&a), n)) { 0 => RestFits(a), _ => RestShort(a) }
 }
+#[lang(rest_exact)]
 fn rest_exact<A>(a: A, n: usize) -> ArrayRest<A> where A: RestOf {
     match(int_eq(<A as RestOf>::rest_len(&a), n)) { 1 => RestFits(a), _ => RestShort(a) }
 }
 // Where none comes: the clauses were shown to cover every shorter one.
+#[lang(rest_unreached)]
 fn rest_unreached<A, R>(a: A) -> R where A: Use<[1, 1]>, R: Use<[1, 1]> { match(int_div(1, 0)) { _ => tail rest_unreached(a) } }
 impl<'a, T> RestOf for SliceRef<'a, T> {
     type Part = &'a T;
@@ -465,11 +494,11 @@ fn element<A, T>(a: &A, i: usize) -> Option<&T> where A: Indexed<Element = T> {
 // through. `&a[i]` and `a[i] = v` are of these.
 trait Indexed {
     type Element;
-    fn element_at(&Self, usize) -> &Element
+    #[lang(element_at)] fn element_at(&Self, usize) -> &Element
     fn size_at(&Self) -> usize
 }
 trait IndexedMut: Indexed {
-    fn place_at(usize, &mut Self) -> &mut Self::Element
+    #[lang(place_at)] fn place_at(usize, &mut Self) -> &mut Self::Element
 }
 impl<T, N> Indexed for Fixed<T, N> where N: Known {
     type Element = T;
@@ -545,8 +574,10 @@ trait Clone { fn clone(value: &Self) -> Self }
 // What a value stands for where a field is read of it that it does not show:
 // the field is of what `deref` gives, and of what `deref_mut` gives where it
 // is written or borrowed `&mut` (a `Mut<T>` as its `T`).
-trait Deref { type Target; fn deref(value: &Self) -> &Target }
-trait DerefMut { type Target; fn deref_mut(value: &mut Self) -> &mut Target }
+#[lang(Deref)]
+trait Deref { type Target; #[lang(deref)] fn deref(value: &Self) -> &Target }
+#[lang(DerefMut)]
+trait DerefMut { type Target; #[lang(deref_mut)] fn deref_mut(value: &mut Self) -> &mut Target }
 impl Clone for char { fn clone(v: &char) -> char { *v } }
 impl Clone for f64 { fn clone(v: &f64) -> f64 { *v } }
 impl Clone for f32 { fn clone(v: &f32) -> f32 { *v } }
@@ -582,7 +613,7 @@ fn some_or_leave<T, R, L, e: EffectRow>(value: Result<T, ()>, target: L, fallbac
 // (Written character by character as it is: nothing that can stop the
 // program is called on the way.)
 fn abort<T>(message: &str) -> T {
-    let mut it = Chars { text: message, at: 0 };
+    let mut it = Chars { text: message, at: 0, end: message.len() };
     let mut more = true;
     while({ more }) { match(it.next()) { Some(c) => host_put(int(c)), None => more = false } };
     host_line();

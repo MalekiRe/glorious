@@ -2,11 +2,14 @@
 // lists them (3).
 
 // One of two.
+#[prelude]
 pub enum Either<A, B> { Left(A), Right(B) }
 
 // What was refused, given back with why.
+#[prelude]
 pub struct Rejected<T, E> { pub value: T, pub error: E }
 
+#[prelude]
 pub fn identity<T>(value: T) -> T where T: Use<[1, 1]> { value }
 
 // A value let go: its `drop` runs, if it has one (the prelude's).
@@ -18,6 +21,21 @@ pub trait Default {
 }
 
 impl Default for i64 { fn default() -> i64 { 0 } }
+impl Default for i8 { fn default() -> i8 { 0i8 } }
+impl Default for i16 { fn default() -> i16 { 0i16 } }
+impl Default for i32 { fn default() -> i32 { 0i32 } }
+impl Default for i128 { fn default() -> i128 { 0i128 } }
+impl Default for isize { fn default() -> isize { 0isize } }
+impl Default for u8 { fn default() -> u8 { 0u8 } }
+impl Default for u16 { fn default() -> u16 { 0u16 } }
+impl Default for u32 { fn default() -> u32 { 0u32 } }
+impl Default for u64 { fn default() -> u64 { 0u64 } }
+impl Default for u128 { fn default() -> u128 { 0u128 } }
+impl Default for usize { fn default() -> usize { 0usize } }
+impl Default for f64 { fn default() -> f64 { 0.0 } }
+impl Default for char { fn default() -> char { '\u{0}' } }
+impl Default for () { fn default() -> () { () } }
+impl<T> Default for std::vec::Vec<T> { fn default() -> std::vec::Vec<T> { std::vec::Vec::new() } }
 impl Default for String { fn default() -> String { String::new() } }
 // (`Bool` is an `Option<()>`: its start is `false`.)
 impl<A> Default for Option<A> { fn default() -> Option<A> { None } }
@@ -28,8 +46,11 @@ pub fn take<T: Default>(target: &mut T) -> T { replace(target, default()) }
 // A step that cannot go on, with why; and one that says something and goes
 // on (the library specification's §6.1). `catch_fail` runs a body and gives
 // `Ok` of what it gives, or `Err` of what it failed with.
+#[prelude]
 pub effect Fail<E> { fail(E) -> ! }
+#[prelude]
 pub effect Report<D> { report(D) }
+#[prelude]
 pub fn catch_fail<T, U, e: EffectRow>(body: fn() -> T / {Fail<U> | e}) -> Result<T, U> / {| e} {
     handle body() {
         r => Ok(r),

@@ -185,6 +185,12 @@ fn rhs(out: &mut Vec<u8>, r: &Rhs) {
                     int(out, *src);
                     int(out, *dst);
                 }
+                Prim::FloatAs(kind, src, dst) => {
+                    out.push(49);
+                    nat(out, *kind);
+                    int(out, *src);
+                    int(out, *dst);
+                }
                 p => out.push(match p {
                     Prim::FAdd => 8,
                     Prim::FSub => 9,

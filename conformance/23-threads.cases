@@ -1,0 +1,274 @@
+#### case thread-scope-join §23.3
+#### A thread of a scope gives its result to `join`; the scope gives `f`'s.
+use std::thread::{scope, Scope, Threads, join};
+fn main() {
+    let r = scope(fn(s: &Scope) -> i64 / {Threads} {
+        let h = s.spawn(fn() -> i64 / {Threads} { 4 });
+        join(h) + 1
+    });
+    say(r)
+}
+#### expect
+5
+#### case thread-scope-order §23.3
+#### Threads of a scope run one at a time, each until it waits; a spawned
+#### thread starts only when its spawner waits, and the first to wait whose
+#### condition holds goes on first.
+use std::thread::{scope, Scope, Threads, join, yield_now};
+fn main() {
+    scope(fn(s: &Scope) / {Threads} {
+        let a = s.spawn(fn() / {Threads} { say(1); yield_now(); say(3) });
+        let b = s.spawn(fn() / {Threads} { say(2); yield_now(); say(4) });
+        say(0);
+        join(a);
+        join(b);
+        say(5)
+    })
+}
+#### expect
+0
+1
+2
+3
+4
+5
+#### case thread-scope-move-owned §23.3
+#### `spawn` calls `f` once: it may give away an owned value moved into it.
+use std::thread::{scope, Scope, Threads, join};
+fn main() {
+    let s = String::from("owned");
+    let r = scope(fn(sc: &Scope) -> String / {Threads} {
+        let h = sc.spawn(fn() -> String / {Threads} { s });
+        join(h)
+    });
+    say(r)
+}
+#### expect
+owned
+#### case thread-scope-borrow-refused §23.3
+#### A thread made by `spawn` borrows nothing (`F: 'static`).
+use std::thread::{scope, Scope, Threads, join};
+fn main() {
+    let x = 5;
+    let r = &x;
+    say(scope(fn(sc: &Scope) -> i64 / {Threads} {
+        let h = sc.spawn(fn() -> i64 / {Threads} { *r });
+        join(h)
+    }))
+}
+#### refuse
+#### case thread-scope-joined-borrows §23.3
+#### `spawn_joined` waits for its thread, which may therefore borrow.
+use std::thread::{scope, Scope, Threads};
+fn main() {
+    let v = [1, 2, 3];
+    say(scope(fn(sc: &Scope) -> i64 / {Threads} {
+        sc.spawn_joined(fn() -> i64 / {Threads} { v[0] + v[2] })
+    }))
+}
+#### expect
+4
+#### case thread-spawn-unchecked-needs-unsafe §23.3
+#### `spawn_unchecked`, whose thread may borrow without a check, is unsafe.
+use std::thread::{scope, Scope, Threads, spawn_unchecked};
+fn main() {
+    say(scope(fn(sc: &Scope) -> i64 / {Threads} {
+        let c = spawn_unchecked(sc, fn() -> i64 / {Threads} { 1 });
+        c
+    }))
+}
+#### refuse 4
+#### case thread-os-result-owned §23.4
+#### Threads of the system give their results, owned ones too, to `join_os`.
+use std::thread::{spawn_os, join_os};
+fn main() {
+    let t = spawn_os(fn() -> String { String::from("made") });
+    let a = spawn_os(fn() -> i64 { 6 * 7 });
+    say(join_os(a));
+    say(join_os(t))
+}
+#### expect
+42
+made
+#### case thread-os-borrow-refused §23.4
+#### A thread of the system borrows nothing of its spawner's (`F: 'static`).
+use std::thread::{spawn_os, join_os};
+fn main() {
+    let x = 5;
+    let r = &x;
+    let t = spawn_os(fn() -> i64 { *r + 1 });
+    say(join_os(t))
+}
+#### refuse 5
+#### case thread-os-owned-capture-refused §23.5
+#### An owned value that is not duplicable is not captured by a thread of
+#### the system, whose `f` may be called more than once.
+use std::thread::{spawn_os, join_os};
+fn main() {
+    let s = String::from("hi");
+    let t = spawn_os(fn() -> String { s });
+    say(join_os(t))
+}
+#### refuse 4
+#### case thread-os-mutex-counter §23.6
+#### Four threads of the system add under one `Mutex` and to one `AtomicInt`:
+#### every operation is seen once, whatever the order.
+use std::thread::{spawn_os, join_os, Mutex, lock, share, AtomicInt, fetch_add, load};
+use std::vec::{Vec};
+fn main() {
+    let m = Mutex::new(0);
+    let n = AtomicInt::new(0);
+    let mut ts = Vec::new();
+    let mut k = 0;
+    while({ k < 4 }) {
+        let mm = share(&m);
+        let nn = share(&n);
+        Vec::push(&mut ts, spawn_os(fn() -> i64 { let c = mm; let a = nn; let mut i = 0; while({ i < 1000 }) { lock(&c, fn(v: &mut i64) { *v = *v + 1 }); discard(fetch_add(&a, 2)); i = i + 1 }; 1 }));
+        k = k + 1
+    };
+    let mut done = 0;
+    while({ Vec::len(&ts) > 0 }) { done = done + match(Vec::pop(&mut ts)) { Some(t) => join_os(t), None => 0 } };
+    say(done);
+    say(lock(&m, fn(v: &mut i64) -> i64 { *v }));
+    say(load(&n))
+}
+#### expect
+4
+4000
+8000
+#### case thread-os-mutex-value-visible §23.6
+#### A value a thread moved into a `Mutex`, with what it owns, is seen whole
+#### by the thread that takes it after the join.
+use std::thread::{spawn_os, join_os, Mutex, lock, share};
+use std::vec::{Vec};
+fn main() {
+    let m: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mm = share(&m);
+    let t = spawn_os(fn() -> i64 { let c = mm; lock(&c, fn(v: &mut Vec<String>) { Vec::push(v, String::from("from the thread")) }); 0 });
+    discard(join_os(t));
+    say(lock(&m, fn(v: &mut Vec<String>) -> usize { Vec::len(v) }));
+    lock(&m, fn(v: &mut Vec<String>) { match(Vec::pop(v)) { Some(s) => say(s), None => () } })
+}
+#### expect
+1
+from the thread
+#### case thread-shared-read §23.6
+#### `with_shared` reads a `Shared` value from any thread.
+use std::thread::{spawn_os, join_os, Shared, with_shared, share};
+fn main() {
+    let s = Shared::new(String::from("read"));
+    let ss = share(&s);
+    let t = spawn_os(fn() -> usize { let c = ss; with_shared(&c, fn(v: &String) -> usize { String::len(v) }) });
+    say(join_os(t));
+    say(with_shared(&s, fn(v: &String) -> usize { String::len(v) }))
+}
+#### expect
+4
+4
+#### case thread-atomic-operations §23.6
+#### `compare_exchange`, `fetch_add`, `store` and `load` of an `AtomicInt`.
+use std::thread::{AtomicInt, compare_exchange, load, store, fetch_add};
+fn main() {
+    let a = AtomicInt::new(1);
+    say(compare_exchange(&a, 1, 5));
+    say(compare_exchange(&a, 1, 9));
+    say(fetch_add(&a, 2));
+    store(&a, 0 - 1);
+    say(load(&a))
+}
+#### expect
+1
+5
+5
+-1
+#### case thread-scope-channel §23.6
+#### A channel gives values in the order they were sent; `recv` waits for one.
+use std::thread::{scope, Scope, Threads, join, channel, send, recv};
+fn main() {
+    let (tx, rx) = channel<i64>();
+    scope(fn(sc: &Scope) / {Threads} {
+        let a = sc.spawn(fn() / {Threads} { let t = tx; send(&t, 1); send(&t, 2); send(&t, 3) });
+        let mut sum = 0;
+        let mut i = 0;
+        while({ i < 3 }) { sum = sum * 10 + match(recv(&rx)) { Some(n) => n, None => 0 }; i = i + 1 };
+        join(a);
+        say(sum)
+    })
+}
+#### expect
+123
+#### case thread-raw-memory-unsafe §23.7
+#### The only places two threads can reach outside cells are raw memory,
+#### which safe code cannot write.
+fn main() {
+    let a = unsafe { mem_alloc(8usize, 8usize) };
+    ptr_write(a, 64, 1);
+    say(1)
+}
+#### refuse 3
+#### case thread-os-no-effects §23.8
+#### A thread of the system performs nothing: a handler of its spawner does
+#### not serve it.
+use std::thread::{spawn_os, join_os};
+effect Ask { ask() -> i64 }
+fn main() {
+    say(handle join_os(spawn_os(fn() -> i64 { ask() })) { ask() => 1 })
+}
+#### refuse 4
+#### case thread-os-resumption-refused §23.8
+#### A resumption cannot be given to another thread.
+use std::thread::{spawn_os, join_os};
+effect Ask { ask() -> i64 }
+fn main() {
+    say(handle ask() + 1 { ask(k) => let t = spawn_os(fn() -> i64 { k(1) }); join_os(t) })
+}
+#### refuse 4
+#### case thread-os-fault-stops §23.9
+#### A fault in a thread of the system stops the whole program.
+use std::thread::{spawn_os, join_os};
+fn main() {
+    say(1);
+    let t = spawn_os(fn() -> i64 { let x: u8 = 255; let y = x + 1u8; 0 });
+    say(join_os(t))
+}
+#### fault
+1
+#### case thread-scope-deadlock §23.9
+#### Every thread of a scope waiting and none able to go on is a stop, not
+#### a hang.
+use std::thread::{scope, Scope, Threads, channel, recv};
+fn main() {
+    say(1);
+    scope(fn(s: &Scope) / {Threads} {
+        let (tx, rx) = channel<i64>();
+        let got = recv(&rx);
+        say(2)
+    })
+}
+#### fault
+1
+#### case thread-os-deadlock-join §23.9 60
+#### A thread holding a `Mutex` joins a thread that waits for it: every
+#### thread waits, and the program stops rather than hangs (allowed 60
+#### seconds: a hang is a failure).
+use std::thread::{spawn_os, join_os, Mutex, lock, share};
+fn main() {
+    say(1);
+    let m = Mutex::new(0);
+    let mm = share(&m);
+    say(lock(&m, { v => let t = spawn_os(fn() -> i64 { let c = mm; lock(&c, { w => *w }) }); join_os(t) }))
+}
+#### fault
+1
+#### case thread-mutex-relock §23.9
+#### Locking a `Mutex` inside its own `lock` on one thread is a deadlock:
+#### a stop.
+use std::thread::{Mutex, lock, share};
+fn main() {
+    say(1);
+    let m = Mutex::new(0);
+    let mm = share(&m);
+    say(lock(&m, { v => lock(&mm, { w => *w }) }))
+}
+#### fault
+1

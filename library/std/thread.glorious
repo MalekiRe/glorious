@@ -194,9 +194,14 @@ extern "C" {
     fn malloc(n: usize) -> usize;
     fn free(p: usize);
 }
+// (`cell` is empty until the thread puts what it gave there: joining takes
+// from it before `pthread_join`, so that a thread joining one that waits
+// for it waits for a cell, and the runtime stops a program whose every
+// thread waits, as it does any deadlock of cells.)
 pub struct OsThread<T> { id: usize, cell: Held<Option<T>> }
 pub fn spawn_os<T, F>(f: F) -> OsThread<T> where F: Fn<(), Output = T>, F: 'static {
     let cell = new_cell<Option<T>>(None);
+    discard(take_cell(cell));
     unsafe {
         let entry = c_callback(fn(arg: usize) -> i64 { let r = f(); put_cell(cell, Some(r)); 0 }, 1);
         let place = malloc(8usize);
@@ -209,8 +214,9 @@ pub fn spawn_os<T, F>(f: F) -> OsThread<T> where F: Fn<(), Output = T>, F: 'stat
 }
 // Wait for a thread of the system's to be done, and what it gave.
 pub fn join_os<T>(t: OsThread<T>) -> T {
+    let given = take_cell(t.cell);
     unsafe { discard(pthread_join(t.id, 0usize)) };
-    match(take_cell(t.cell)) { Some(r) => r, None => abort("the thread gave nothing") }
+    match(given) { Some(r) => r, None => abort("the thread gave nothing") }
 }
 
 // Another holder of something threads share.

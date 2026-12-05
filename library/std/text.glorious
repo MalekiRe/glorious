@@ -20,13 +20,52 @@ pub fn join<A, S>(parts: A, between: &str) -> String where A: Indexed<Element = 
 }
 pub fn concat<A, S>(parts: A) -> String where A: Indexed<Element = S>, S: Display { join(parts, "") }
 
-// Why bytes are not text.
-pub enum Utf8Error { Invalid }
+// Why bytes are not text (library spec 12): how many from the start are,
+// how many bytes of the first that is not are taken as one bad sequence
+// (`None` where the bytes end before it does), and what is wrong with it.
+pub enum Utf8ErrorKind { InvalidLead, InvalidContinuation, Overlong, Surrogate, OutOfRange, Truncated }
+pub struct Utf8Error { pub valid_up_to: usize, pub error_length: Option<usize>, pub kind: Utf8ErrorKind }
+impl Debug for Utf8Error {
+    fn fmt(e: &Utf8Error, out: &mut Formatter) {
+        Formatter::write_str(out, "Utf8Error { valid_up_to: ");
+        Debug::fmt(&e.valid_up_to, out);
+        Formatter::write_str(out, ", error_length: ");
+        Debug::fmt(&e.error_length, out);
+        Formatter::write_str(out, ", kind: ");
+        Formatter::write_str(out, match(&e.kind) {
+            &Utf8ErrorKind::InvalidLead => "InvalidLead", &Utf8ErrorKind::InvalidContinuation => "InvalidContinuation",
+            &Utf8ErrorKind::Overlong => "Overlong", &Utf8ErrorKind::Surrogate => "Surrogate",
+            &Utf8ErrorKind::OutOfRange => "OutOfRange", &Utf8ErrorKind::Truncated => "Truncated"
+        });
+        Formatter::write_str(out, " }")
+    }
+}
 
 // Bytes as borrowed text, if they are UTF-8: Rust's `std::str::from_utf8`.
 pub fn from_utf8<'a>(bytes: &'a [u8]) -> Result<&'a str, Utf8Error> {
-    match(str_from_utf8(bytes)) { Some(text) => Ok(text), None => Err(Utf8Error::Invalid) }
+    let (bad, width, why) = utf8_bad_from(bytes, 0);
+    if(bad == bytes.len()) { Ok(unsafe { str_at(ptr_mut_address(bytes.as_ptr()), bad) }) } else {
+        Err(Utf8Error {
+            valid_up_to: bad,
+            error_length: if(width == 0) { None } else { Some(width) },
+            kind: match(why) { 1 => Utf8ErrorKind::InvalidLead, 2 => Utf8ErrorKind::InvalidContinuation, 3 => Utf8ErrorKind::Overlong, 4 => Utf8ErrorKind::Surrogate, 5 => Utf8ErrorKind::OutOfRange, _ => Utf8ErrorKind::Truncated }
+        })
+    }
 }
+// How many bytes from the start are UTF-8.
+pub fn utf8_valid_prefix(bytes: &[u8]) -> usize { utf8_bad_from(bytes, 0).0 }
+// Equal, letters' case aside (of ASCII letters), as bytes.
+pub fn ascii_eq_ignore_case(left: &[u8], right: &[u8]) -> Bool {
+    if(left.len() != right.len()) { false } else {
+        let mut i = 0;
+        while({ i < left.len() and { str_ascii_lower(*element_at(&left, i)) == str_ascii_lower(*element_at(&right, i)) } }) { i = i + 1 };
+        i == left.len()
+    }
+}
+
+// What reads text as numbers (`"12".parse()`, `i64::from_str_radix`), and
+// why it fails; the prelude's.
+pub use prelude::{FromStr, IntParseError, IntParseErrorKind, FloatParseError, FloatParseErrorKind, RadixError, StringRangeError, CharIndices, Bytes};
 
 // A text put to a width, in characters, with a character before it, or
 // after it.

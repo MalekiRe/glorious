@@ -21,8 +21,15 @@
 #[intrinsic] fn int_xor<T>(a: T, b: T) -> T;
 #[intrinsic] fn int_shl<T>(a: T, n: T) -> T;
 #[intrinsic] fn int_shr<T>(a: T, n: T) -> T;
-// `x as U`: a number of one type as one of another, if it fits.
+// `x as U`: a number of one type as one of another, if it fits. Where either
+// is a float, as Rust's `as`: a whole number as the nearest float; a float as
+// a whole number without what is after its point, the type's bound where it
+// does not fit, 0 of a NaN; a float as the other (`x as U` is written so
+// where the checker finds it of a float).
 #[intrinsic] fn int_as<T, U>(a: T) -> U;
+#[intrinsic] fn int_as_float<T, U>(a: T) -> U;
+#[intrinsic] fn float_as_int<T, U>(a: T) -> U;
+#[intrinsic] fn float_as_float<T, U>(a: T) -> U;
 // Floats, by their bits; the second argument of those of one is not read.
 #[intrinsic] fn f64_add(a: i64, b: i64) -> i64;
 #[intrinsic] fn f64_sub(a: i64, b: i64) -> i64;

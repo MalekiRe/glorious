@@ -140,3 +140,11 @@ fn main() { say(1) }
 mod m { pub effect Ask { ask() -> i64 } }
 fn main() { say(handle ask() { m::Ask::ask() => 1 }) }
 #### refuse 2
+#### case output-is-an-effect §1.3
+#### Writing output is an effect (spec-freeze.md §5 Q5): the library's
+#### `print` performs the console effect `main`'s host handles, so a callable
+#### that prints is not one whose row is empty. (The suite's `say` is
+#### provided outside rows; README.)
+fn run(f: fn() -> i64) -> i64 { f() }
+fn main() { say(run({ => print(7); 1 })) }
+#### refuse 2

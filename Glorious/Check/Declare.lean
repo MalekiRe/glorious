@@ -608,6 +608,8 @@ def readImpl (params : List TypeParam) (tr : Syntax.TraitKey) (head : Traits.Hea
     -- reference's, with what it is to.)
     | .fn _ => pure args.length
     | .ref _ => pure 1
+    -- (One for every type, `impl<T: Show> Print for T`: for `T`.)
+    | .blanket => pure 1
     | .named n => if n == "i64" || Syntax.isScalar n then pure 0 else match (((← get).head? n).bind ((← get).types[·]?)) with
       | some d => pure d.arity
       | none => throw s!"{what}: unknown type `{head}`"
@@ -806,9 +808,10 @@ def addImpl (im : ImplDecl) (arity : Nat) : M Unit := do
       throw s!"{what}: `{head}` already has an implementation of `{base}`, under this name or another of its names; a type has one"
 
   -- Chosen by fitting types: where an implementation has a condition
-  -- kept apart, or shares its trait and type with another.
+  -- kept apart, or shares its trait and type with another; and where one
+  -- is for every type, which is fitted where no other is (`blanketAt`).
   let shared := !(← implsOfHead tr.head head).isEmpty
-  if !extra.isEmpty || shared || (match head with | .fn _ | .ref _ => true | _ => false) then
+  if !extra.isEmpty || shared || (match head with | .fn _ | .ref _ | .blanket => true | _ => false) then
     modify fun s => { s with patterned := true }
   -- Two implementations of a trait for one type: no type is both's
   -- (`From<i64>`, `From<String>`), or one asks more of the type than the
@@ -857,13 +860,6 @@ def declareTraits (items : List Item)
     (each : List (Syntax.ImplOf Item) → (Syntax.ImplOf Item → M (Array (Syntax.ImplOf Item × ImplDecl × Nat))) →
       M (Array (Syntax.ImplOf Item × ImplDecl × Nat)) :=
       fun xs f => xs.foldlM (fun acc x => do pure (acc ++ (← f x))) #[]) : M Unit := do
-  for item in items do
-    if let .attr .blanketImpl (tr :: asked) := item then
-      -- (A trait no one declares, asked: none's; the implementation is
-      -- refused for it where it is read.)
-      modify fun s => match s.head? tr with
-        | some h => { s with blanketTraits := (h, asked.filterMap s.head?) :: s.blanketTraits }
-        | none => s
   -- `Drop` is the compiler's: its function is run on what a variable holds
   -- when the variable's block ends.
   let dropSelf ← match ← freshTy with
@@ -991,7 +987,7 @@ def declare (items : List Item) (each : List Item → (Item → M Unit) → M Un
         { s with types := s.types.insert head ⟨kinds.length, [name], kinds, []⟩ }
     | .alias name b e => modify fun s =>
       { s with aliases := s.aliases.insert (s.headOf name) (b, e), runAliases := s.runAliases.insert (s.headOf name).id (b, e) }
-    | .coerce name => modify fun s => match s.fn? name with
+    | .coerce name _ => modify fun s => match s.fn? name with
       | some f => { s with coercing := s.coercing ++ [f] }
       | none => s
     -- (One the program left out names nothing: not in the table.)

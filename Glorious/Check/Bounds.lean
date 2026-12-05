@@ -308,6 +308,85 @@ def destroyShape (givens : Traits.Givens Syntax.TraitKey) : Traits.STy → Trait
   | .var k => if givens.contains (Syntax.destroyKey, k) then .var k else .con .reference []
   | .con n args => .con n (args.map (destroyShape givens))
 
+/-- A trait's implementation for every type as itself, `impl<T: Eq + Hash>
+Query<T> for T` (`Head.blanket`, `Syntax.expandBlankets`), with its place:
+where it is the trait's one, its one type parameter that `T`, and no
+condition kept apart (`ImplDecl.extra`): what it asks is asked of `T`. -/
+def blanketOf (trait : TyHead) : M (Option (Nat × ImplDecl)) := do
+  let s ← get
+  let #[i] := s.implsByHead.getD (trait, .blanket) #[] | return none
+  let some im := s.impls[i]? | return none
+  pure (if im.pvars.length == 1 && im.extra.isEmpty then some (i, im) else none)
+
+/-- Is the implementation for every type the one any type the function is
+generic in turns out to be has? So where none of the trait's other
+implementations fits a type and arguments it fits (each for some types
+written of its own, not one of the copies written out of it for each type,
+`ImplDecl.blanket`, which is it at that type): as Rust's coherence has it.
+(Each other one's conditions are not asked, as Rust does not.) -/
+def blanketAlone (im : ImplDecl) : M Bool := do
+  for other in ← implsOfBase im.trait.head do
+    if other.head == .blanket || other.blanket.isSome then continue
+    let saved ← get
+    let overlaps ← try
+        let t ← freshTy
+        let mine ← implAt im [t]
+        let hargs ← other.params.mapM fun _ => freshTy
+        let theirs ← implAt other hargs
+        for (j, want) in other.fixed do
+          if let some got := hargs[j]? then unify (← fixedAt theirs want) got
+        -- (The type it is for, where it is made with a name or is a tuple:
+        -- else only the trait's arguments are compared, which says more
+        -- overlap than there is.)
+        match other.head with
+        | .named _ => unify t (.con (← headOfImpl other.head) hargs)
+        | .tuple _ => unify t (.tuple hargs)
+        | _ => pure ()
+        for (a, b) in im.targs.zip other.targs do
+          unify (← fixedAt mine a) (← fixedAt theirs b)
+        pure true
+      catch _ => pure false
+    set saved
+    if overlaps then return false
+  pure true
+
+/-- The implementation for every type fitted to a use of it at a type and
+the trait's arguments (`fitHead`), where it is the one: of a type the
+function is generic in (`rigid`), where it is the one any such type has
+(`blanketAlone`); of another, where nothing in it or the arguments is left
+to decide, which the type's head has no implementation of the trait to fit
+(asked after that). Nothing is decided where it does not fit. -/
+def blanketAt (key : Syntax.TraitKey) (ty : Ty) (args : List Ty) : M (Option (Nat × ImplDecl × List (Nat × Ty))) := do
+  let some (i, im) ← blanketOf key.head | return none
+  match ← find ty with
+  | .rigid (.param ..) => unless ← blanketAlone im do return none
+  | .var _ | .rigid _ => return none
+  | t =>
+    if !(freeTys (← zonk t)).isEmpty then return none
+    for a in args do
+      if !(freeTys (← zonk a)).isEmpty then return none
+  let saved ← get
+  match ← fitHead im [ty] args with
+  | some at_ => pure (some (i, im, at_))
+  | none => set saved; pure none
+
+/-- Whether the trait's implementation for every type meets a need of it
+of a type parameter (`k` its number) by what is written of the parameter
+(`written`, each trait with the number of its type): each trait it asks of
+`T`, but how one is destroyed, which every type parameter is given; and
+whether it is the one any type has and fits (`blanketAt`). Nothing is
+decided by asking. -/
+def blanketMeets (key : Syntax.TraitKey) (k : Nat) (t : Ty) (args : List Ty)
+    (written : List (Syntax.TraitKey × Nat × Ty)) : M Bool := do
+  let some (_, im) ← blanketOf key.head | return false
+  let had := fun (c : TyHead) => c == .builtin Syntax.destroyTrait
+    || written.any fun w => w.1.trait == c.id && w.2.1 == k
+  unless im.context.all (had ·.1) do return false
+  let saved ← get
+  let fits := (← blanketAt key t args).isSome
+  set saved
+  pure fits
+
 mutual
 
 /-- How a bound is met, where implementations are chosen by fitting types
@@ -341,18 +420,38 @@ partial def solveFittingNow (givens : Traits.Givens Syntax.TraitKey) (fuel : Nat
     return d
   for k in ← projectedCondition key ty do
     if let some g := Traits.findGiven key k givens then return some (.given g)
-  if let some k ← keyOf ty then return (Traits.findGiven key k givens).map .given
-  -- (What the function is given of a type made from its type parameters.)
-  for k in ← conditionKeys key ty do
+  -- (Of a type the function is generic in, what it is given; else, by the
+  -- trait's implementation for every type, where that is the one any type
+  -- has, of what it is given of the type: `blanketAt`.)
+  let generic ← keyOf ty
+  if let some k := generic then
     if let some g := Traits.findGiven key k givens then return some (.given g)
-  -- (A function that performs something is not one an implementation for
-  -- functions is for: what is written of `Self` there performs nothing.)
-  if let .fn _ _ effs tail _ := ty then
-    try unifyRow ⟨effs, tail⟩ ⟨[], none⟩ catch _ => return none
-  let some (h, hargs) ← headFor key.head ty | return none
-  let some (i, _) := (← get).kimpls.find key h hargs.length | return none
-  let some im := (← get).impls[i]? | return none
-  let some at_ ← fitHead im hargs args | return none
+  else
+    -- (What the function is given of a type made from its type parameters.)
+    for k in ← conditionKeys key ty do
+      if let some g := Traits.findGiven key k givens then return some (.given g)
+    -- (A function that performs something is not one an implementation for
+    -- functions is for: what is written of `Self` there performs nothing.)
+    if let .fn _ _ effs tail _ := ty then
+      try unifyRow ⟨effs, tail⟩ ⟨[], none⟩ catch _ => return none
+  -- (The type's own, else the trait's implementation for every type: of a
+  -- type whose head has none that fits. The state is kept to go back to
+  -- only where there is one, so that it is not copied for every bound.)
+  let blanket := (← blanketOf key.head).isSome
+  let saved ← if blanket && generic.isNone then some <$> get else pure none
+  let own : Option (Nat × ImplDecl × List (Nat × Ty) × List Ty) ← if generic.isSome then pure none else do
+    let some (h, hargs) ← headFor key.head ty | pure none
+    let some (i, _) := (← get).kimpls.find key h hargs.length | pure none
+    let some im := (← get).impls[i]? | pure none
+    let some at_ ← fitHead im hargs args | pure none
+    pure (some (i, im, at_, hargs))
+  let found ← match own with
+    | some f => pure (some f)
+    | none =>
+      if !blanket then pure none else do
+      if let some s := saved then set s
+      pure ((← blanketAt key ty args).map fun (i, im, at_) => (i, im, at_, [ty]))
+  let some (i, im, at_, hargs) := found | return none
   unless ← fitConditions im at_ hargs (← get).owner none do return none
   let mut subs : List Traits.Dict := []
   for (tr, j) in im.context do
@@ -437,10 +536,23 @@ partial def leavesFittingNow (pos : Option Syntax.Here) (key : Syntax.TraitKey) 
   if let .fn _ _ effs tail _ := t then
     try unifyRow ⟨effs, tail⟩ ⟨[], none⟩
     catch _ => throwThe Syntax.Said (whyAt pos s!"`{showTy (← zonk t)}` performs effects, and `{key.shown}` is implemented for functions that perform none")
-  let some (h, hargs) ← headFor key.head t | missing
-  let some (i, _) := (← get).kimpls.find key h hargs.length | missing
-  let some im := (← get).impls[i]? | missing
-  let some at_ ← fitHead im hargs args | missing
+  -- (The type's own, else the trait's implementation for every type: of a
+  -- type whose head has none that fits, `solveFittingNow`.)
+  let blanket := (← blanketOf key.head).isSome
+  let saved ← if blanket then some <$> get else pure none
+  let own : Option (Nat × ImplDecl × List (Nat × Ty) × List Ty) ← do
+    let some (h, hargs) ← headFor key.head t | pure none
+    let some (i, _) := (← get).kimpls.find key h hargs.length | pure none
+    let some im := (← get).impls[i]? | pure none
+    let some at_ ← fitHead im hargs args | pure none
+    pure (some (i, im, at_, hargs))
+  let found ← match own with
+    | some f => pure (some f)
+    | none =>
+      if let some s := saved then set s
+      if !blanket then pure none
+      else pure ((← blanketAt key t args).map fun (i, im, at_) => (i, im, at_, [t]))
+  let some (_, im, at_, hargs) := found | missing
   unless ← fitConditions im at_ hargs owner pos do return ← missing
   askUses im at_ pos
   let mut out : List (Syntax.TraitKey × Nat × Ty × List Ty) := []
@@ -826,6 +938,7 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
       else
         let mut written : List (Syntax.TraitKey × Nat × Ty) := []
         let mut fittedKeys : Array (Syntax.TraitKey × Nat) := #[]
+        let mut blanketKeys : Array (Syntax.TraitKey × Nat) := #[]
         for (b, at_) in ordinary.zipIdx do
           -- (Said of a type made of the parameters, the type.)
           let ofType := (← get).writtenSubjects.findSome? fun (f, n, t) =>
@@ -846,7 +959,6 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
             for tr in key :: (← supersOf plain) do
               unless written.any (fun w => w.1 == tr && w.2.1 == k) do
                 written := written ++ [(tr, k, t)]
-        let blankets := (← get).blanketTraits
         for (tr, k, t) in inferred do
           let named := match t with
             | .rigid r => some r.shown
@@ -855,11 +967,12 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
           if let some n := named then
             -- (How a type parameter is destroyed is never written.)
             unless tr == Syntax.destroyKey || written.any (fun w => w.1 == tr && w.2.1 == k) do
-              -- (A trait every type has that has what is written of this
-              -- one is had by it too: met where the function is used.)
-              let had := fun (c : TyHead) => written.any fun w => w.1.trait == c.id && w.2.1 == k
-              if blankets.any (fun (b, asked) => b.id == tr.trait && asked.all had) then
-                written := written ++ [(tr, k, t)]
+              -- (A trait whose implementation for every type asks of a type
+              -- what is written of this one, and is the one any type has:
+              -- met by it here, of what the function is given, as Rust's
+              -- `impl<T: Eq + Hash> Query<T> for T` is, `blanketAt`.)
+              let args := ((keyed.find? (·.1 == tr)).map (·.2.2)).getD []
+              if ← blanketMeets tr k t args written then blanketKeys := blanketKeys.push (tr, k)
               else
               -- A need of the trait at arguments nothing has decided yet is
               -- the written one's, where they fit (`T: Unlinks<?>` with
@@ -881,7 +994,7 @@ def settleScheme (decls : List FnDecl) (defs : List (FnName × Ty))
               else
                 throwThe Syntax.Said ({ msg := s!"`{bareName n}` is not said to have `{tr}`: write `{bareName n}: {tr}`", inFn := some d.name } : Syntax.Said)
         pure (written ++ inferred.filter fun (tr, k, _) =>
-          !written.any (fun w => w.1 == tr && w.2.1 == k) && !fittedKeys.contains (tr, k))
+          !written.any (fun w => w.1 == tr && w.2.1 == k) && !fittedKeys.contains (tr, k) && !blanketKeys.contains (tr, k))
   -- As the function's type has them: a trait with arguments is asked of
   -- the type together with them, so that each use says them anew.
   let mut bounds : List (String × Ty) := []
@@ -960,9 +1073,11 @@ def settleIntLits : M Unit := do
       throwThe Syntax.Said ((whyAt pos why).ofFn owner.name)
     match t with
     | .con name [] =>
-      -- (Of `i64`, what the parser read fits already: one written with
-      -- another type, `5u128`, is made it from the number it reads.)
-      if name == .builtin "i64" then pure ()
+      -- (Of `i64`, the number as the parser read it, which fits 128 bits:
+      -- it has to fit 64. One of another type, `5u128`, is made it from
+      -- the number it reads.)
+      if name == .builtin "i64" then
+        unless Glorious.fits n 64 do fail s!"`{n}` does not fit in `i64`"
       else match Syntax.scalars.lookup name.name with
         | some (some width) =>
           unless Glorious.fits n width do fail s!"`{n}` does not fit in `{name.name}`"
@@ -1284,11 +1399,36 @@ def settleBounds (decls : List FnDecl) (defs : List (FnName × Ty)) : M Unit := 
     let held ← assocTails
     let given ← paramTails
     let mut rest : Array (Row × Row × Syntax.Said) := #[]
+    -- (The rests of rows nothing but these inclusions decides: not a
+    -- parameter's, not in a type of the group's functions, no callee's
+    -- rest, and where any of them is performed only one row parameter of
+    -- the function is, `e: EffectRow`: not a row a trait leaves to an
+    -- implementation, which a callable handed to another function may be
+    -- performed under.)
+    let mut flat : List (Row × Row) := []
+    for (callee, amb, _) in (← get).rowIncl do
+      flat := flat ++ [(← flattenRow callee, ← flattenRow amb)]
+    let mut typed : List Nat := []
+    for (_, t) in (← get).group do typed := typed ++ freeRows (← zonk t)
+    let lone := fun (ρ e : Nat) => (given.lookup e).isSome && !held.contains ρ && !typed.contains ρ &&
+      flat.all fun (c, a) => c.tail != some ρ && (a.tail != some ρ || c.tail == some e)
     for (callee, amb, what) in (← get).rowIncl do
       let c ← flattenRow callee
       if c.tail.any held.contains then
         let cap ← freshCap
         let a ← flattenRow amb
+        -- (Its rest that of where it is performed: nothing more to ask,
+        -- its named effects passed on already.)
+        if a.tail == c.tail then continue
+        -- (Where it is performed has a rest that only this decides: a
+        -- callable's that is made and never called, `let c = { while({ ..
+        -- }) { k() } }`. That rest is then what is performed there, and no
+        -- more: nothing is asked of the function's row, and so of its
+        -- callers, for what such a callable alone handles.)
+        if let (some ρa, some e) := (a.tail, c.tail) then
+          if lone ρa e then
+            modify fun s => { s with rows := s.rows.set! ρa (some ⟨[], some e⟩) }
+            continue
         -- Where it is performed has to be able to have it: a row written
         -- without it, or as another parameter's alone, cannot.
         -- (A row written closed is kept to where the function is used: it

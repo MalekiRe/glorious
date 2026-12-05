@@ -56,6 +56,12 @@ inductive Mark where
   so (`Check.copiedReads`): no use of the name, as Rust's copy of a `Copy`
   field is not. -/
   | copied
+  /-- `x = C(.., %refilled(x), ..)`: what the mutable variable `x` holds
+  taken out where what is assigned to it is built of it by constructors, and
+  put back by the assignment, written by the checker (`Check.markRefills`):
+  nothing of it is given away or let go, as Rust's move of `x` that the
+  assignment makes whole again is not. -/
+  | refilled
   /-- The statement a block written `unsafe { .. }` begins with: what follows
   it in the block may name what is unsafe. -/
   | unsafe_
@@ -99,9 +105,19 @@ inductive Mark where
   /-- `let name` in a pattern: `name` is a new name there, not the constant
   or constructor of that name. -/
   | letBind
+  /-- A floating point number written without a suffix,
+  `%float(f64_of(bits), bits32)`: an `f64`, or an `f32` where one is wanted
+  of it, its bits at that width the second (none where it is too large for
+  one) (3.2). -/
+  | float
   /-- `mut name` in a pattern: what it binds is a variable, as `let mut`
   makes one (`unmutItems`). -/
   | mutBind
+  /-- An infix operator's right operand written as a call with a trailing
+  block, `x else if(c) { .. }`, left by the parser as `%lazy({ call })`:
+  where names are resolved it is that callable if the operator's function
+  declares a callable at that parameter, and else the call itself. -/
+  | lazy
   deriving Inhabited, Hashable, BEq, Repr
 
 /-- How a mark is shown: `%as`. -/
@@ -123,13 +139,16 @@ def Mark.shown : Mark → String
   | .is_ => "%is"
   | .ctorIs => "%ctor_is"
   | .ascribe => "%as"
+  | .float => "%float"
   | .move => "%move"
   | .copied => "%copied"
+  | .refilled => "%refilled"
   | .unsafe_ => "%unsafe"
   | .observed => "%observed"
   | .focus => "%focus"
   | .destroyed => "%destroyed"
   | .inst => "%inst"
+  | .lazy => "%lazy"
 
 /-- A name in a body. As the parser writes it, its text. Once names are
 resolved, a local is its binding's number in its body (`Flat.Body.locals`
@@ -346,7 +365,8 @@ def builtinNames : Array String :=
     "isize_of", "i128_of", "u8_of", "u16_of", "u32_of", "u64_of", "usize_of", "u128_of", "f32_of",
     "f64_of", "bool_of", "char_of", "i8_bits", "i16_bits", "i32_bits", "isize_bits", "i128_bits",
     "u8_bits", "u16_bits", "u32_bits", "u64_bits", "usize_bits", "u128_bits", "f32_bits",
-    "f64_bits", "bool_bits", "char_bits", "int_as", "int_wrapping_add", "int_wrapping_mul", "mem_realloc", "ptr_offset_bytes"]
+    "f64_bits", "bool_bits", "char_bits", "int_as", "int_wrapping_add", "int_wrapping_mul", "mem_realloc", "ptr_offset_bytes",
+    "int_as_float", "float_as_int", "float_as_float"]
 
 /-- A type as an entry of the table (`Names.nodes`): its head's number and
 its parts' numbers, what it performs and holds not part of it (as
@@ -460,6 +480,7 @@ def strAt : Ident := known "str_at"
 def fixedAt : Ident := known "fixed_at"
 def fixedLen : Ident := known "fixed_len"
 def intAdd : Ident := known "int_add"
+def intAs : Ident := known "int_as"
 def intSub : Ident := known "int_sub"
 def intMul : Ident := known "int_mul"
 def eq : Ident := known "eq"
@@ -667,13 +688,22 @@ structure Said where
 
 instance : Coe String Said := ⟨fun msg => { msg }⟩
 
+/-- A function's name as the program writes it: a function written inside
+another, `inner%1000007` (`%` and the number that tells it apart from
+others of its name), as `inner`, in each segment of a path. -/
+def shownFnName (name : String) : String :=
+  "::".intercalate ((name.splitOn "::").map fun seg =>
+    match seg.splitOn "%" with
+    | [written, n] => if !written.isEmpty && !n.isEmpty && n.all Char.isDigit then written else seg
+    | _ => seg)
+
 /-- As it is said: where, of which function, and what. -/
 def Said.render (s : Said) : String :=
   let at_ := match s.at_ with
     | some h => s!"{h.line}:{h.col}: "
     | none => ""
   let fn := match s.inFn with
-    | some f => s!"in {(s.inConst.map (·.said)).getD s!"`{f}`"}: "
+    | some f => s!"in {(s.inConst.map (·.said)).getD s!"`{shownFnName f}`"}: "
     | none => ""
   at_ ++ fn ++ s.msg
 
@@ -732,13 +762,42 @@ def isScalar (name : String) : Bool :=
   | 'i' | 'u' | 'f' | 'c' => (scalars.lookup name).isSome
   | _ => false
 
+/-- How far a `pub` item or field can be named (2.2): `pub`, anywhere;
+`pub(crate)`, in the whole of what it is written in, the program or the
+library; `pub(super)`, in the module its module is written in and in every
+module written in that one. -/
+inductive PubScope where
+  | all
+  | crate
+  | super
+  deriving BEq, Hashable, Inhabited, Repr
+
+/-- Is the module at `p` the library's (its prelude, `std`, `core`,
+`alloc`), and not the program's: what `pub(crate)` tells apart. -/
+def libraryPath (p : List String) : Bool :=
+  ["%prelude", "std", "core", "alloc"].any (p.head? == some ·)
+
+/-- Does what the module at `home` declares `pub` as `scope` says reach the
+module at `viewer`? -/
+def PubScope.reaches : PubScope → List String → List String → Bool
+  | .all, _, _ => true
+  | .crate, home, viewer => libraryPath home == libraryPath viewer
+  | .super, home, viewer => !home.isEmpty && home.dropLast.isPrefixOf viewer
+
+/-- May the module whose key is `here` (`"::"` between its names) read a
+field of a constructor of the module whose key is `home`, the field `pub` as
+`scope` says (none: not `pub`)? -/
+def fieldSeen (scope : Option PubScope) (home here : String) : Bool :=
+  let path := fun (k : String) => if k.isEmpty then [] else k.splitOn "::"
+  here == home || scope.any (·.reaches (path home) (path here))
+
 /-- What the checker is told of a program's modules, which it otherwise does
 not see: the module each function is written in, and for each constructor with
-fields its module and which fields are `pub`. A field that is not can be read
-or borrowed only in the constructor's module. -/
+fields its module and how far each field is `pub`. A field that is not can be
+read or borrowed only in the constructor's module (`fieldSeen`). -/
 structure ModuleInfo where
   homes : List (String × String) := []
-  fieldVis : List (String × String × List Bool) := []
+  fieldVis : List (String × String × List (Option PubScope)) := []
   /-- The two constructors of the prelude's text, the end and a character
   before the rest, by the names they have in the whole program: for showing a
   text as text. -/
@@ -776,6 +835,9 @@ structure ModuleInfo where
   typeHomes : List (String × String) := []
   /-- The table of the compile's names (`Names`). -/
   names : Names := {}
+  /-- Each function a comparison operator stands for with the one that
+  compares by reference, where the library declares it (`compareBy`). -/
+  compares : List (String × String) := []
   deriving Hashable
 
 /-- The type whose own function `f` is, by its name in the whole program. -/
@@ -785,10 +847,10 @@ def ModuleInfo.ownerOf (m : ModuleInfo) (f : String) : Option String := m.owners
 program can write these names. -/
 def textEndName : String := "%end"
 
-/-- The comparisons, each with the function of `Eq` or `Ord` that compares
-what two references are to, as it does. -/
-def compareOps : List (String × String) :=
-  [("==", "eq"), ("!=", "ne"), ("<", "lt"), (">", "gt"), ("<=", "le"), (">=", "ge")]
+/-- The function that compares what two references are to where the
+library declares the comparison `f` so (`Attr.byRef`), each by its name in
+the whole program. -/
+def ModuleInfo.compareBy (m : ModuleInfo) (f : String) : Option String := m.compares.lookup f
 
 /-- The name of a trait's function where another trait of its module has a
 function of the same name: the trait's and its own (`Debug::fmt`). -/
@@ -799,9 +861,18 @@ reference, `&[T]` (`Modules.resolveType` makes it the prelude's
 `SliceRef`). -/
 def sliceMark : String := "%slice"
 
-/-- The trait of the prelude a type that stands for a whole number has: the
+/-- What the compiler writes to name a declaration of the library by the
+key the library marks it with, `#[lang(key)]` (`Attr.lang`): `%lang::key`,
+the declaration so marked whatever it is named and whatever is in scope. No
+program can write it. -/
+def langQual : String := "%lang"
+
+/-- `%lang::key` as one path. -/
+def langPath (key : String) : String := s!"{langQual}::{key}"
+
+/-- The trait of the library a type that stands for a whole number has: the
 number is its `VALUE`. -/
-def knownTrait : String := "%prelude::Known"
+def knownTrait : String := langPath "Known"
 
 /-- A type parameter of an implementation that says the implementation is
 the one a type nothing decides is taken to have: `#[fallback] impl ..`. -/
@@ -834,6 +905,33 @@ def cTypes : List (String × String) :=
    ("c_int", "i32"), ("c_uint", "u32"), ("c_long", "i64"), ("c_ulong", "u64"),
    ("c_longlong", "i64"), ("c_ulonglong", "u64"), ("c_size_t", "usize"), ("c_ssize_t", "isize"),
    ("c_float", "f32"), ("c_double", "f64")]
+
+/-! C's shapes and kinds (`#[repr(C)]`, `extern "C"`): how a value goes
+to C and comes back by the x86-64 System V convention. -/
+
+/-- A type's shape as C lays it out, one number: its size, its alignment,
+and which of its first sixteen bytes hold whole numbers and addresses
+(`ints`) and which floats (`floats`), a bit each. What the library's
+`c_shape_then` makes of a struct's fields and `T::c_shape()` gives. -/
+def cShape (size align ints floats : Nat) : Nat :=
+  size + align * 2 ^ 20 + ints % 2 ^ 16 * 2 ^ 28 + floats % 2 ^ 16 * 2 ^ 44
+def cShapeSize (s : Nat) : Nat := s % 2 ^ 20
+def cShapeAlign (s : Nat) : Nat := s / 2 ^ 20 % 2 ^ 8
+def cShapeInts (s : Nat) : Nat := s / 2 ^ 28 % 2 ^ 16
+def cShapeFloats (s : Nat) : Nat := s / 2 ^ 44 % 2 ^ 16
+/-- The shape of a scalar of `n` bytes, a float or not. -/
+def cScalarShape (n : Nat) (float : Bool) : Nat :=
+  let bytes := 2 ^ (min n 16) - 1
+  if float then cShape n n 0 bytes else cShape n n bytes 0
+
+/-- What a C function gives or takes, besides a whole number's width (so
+many bits, with a sign if positive), a double (1000) and a float (1001): a
+struct by value, its shape given beside (`cStructKind`, as what a foreign
+call gives); an address (`cPointerKind`, in a C signature); and a shape
+itself, every one of which is at least `cShapeLeast`. -/
+def cStructKind : Int := 2000
+def cPointerKind : Int := 2002
+def cShapeLeast : Nat := 2 ^ 20
 
 /-- What a name `let name` binds is written as, told from a constant of its
 spelling (`Pattern.marked .letBind`). -/
@@ -1058,12 +1156,14 @@ has, of its types. -/
 def spreadParams : String := "%Spread"
 
 /-- The type an implementation is for, from the name it is made with and its
-arguments: see `Ty.head` in the checker for the names. -/
+arguments: see `Ty.head` in the checker for the names. Of one for every
+type, `impl<T: Show> Print for T`, its one argument `T`. -/
 def selfTypeOf (head : Traits.Head) (args : List TypeExpr) : TypeExpr :=
   match head with
   | .tuple _ => .tuple args
   | .fn _ => .fn args.dropLast (args.getLast?.getD (.tuple []))
   | .ref uniq => .ref uniq (args.headD (.tuple [])) none
+  | .blanket => args.headD (.tuple [])
   | h => .name h.spell args
 
 /-- The function that works out the constant `name` at compile time (its
@@ -1142,6 +1242,11 @@ def neverParam : String := "%never"
 /-- What the parser wraps the functions of `impl Type { .. }` in, on their way
 to the module the implementation is written in. -/
 def inherentMark : String := "%inherent"
+
+/-- `Type<A>::f(..)`: the type written before `::`, the first of the types
+a call is written with (`%ownAt(Type<A>)`, `Mark.inst`), until the front
+end finds which of `f`'s type parameters it sets (`Flat.ownAtCalls`). -/
+def ownAtMark : String := "%ownAt"
 
 /-- Is this name a lifetime's, `'a`, as it is written? The parser's: what
 it reads it as is said after (`TypeParam.kind`, `TypeExpr.lifetime`,
@@ -1239,8 +1344,8 @@ def Fixities.function (fix : Fixities) (op : String) (asPrefix : Bool) : String 
 /-- A whole number as a type, for the length of a `[T; N]`: its bits from the
 lowest, `B1<B0<B1<Z>>>` for five. Each number is one type. -/
 partial def numberType : Nat → TypeExpr
-  | 0 => .name "%prelude::Z" []
-  | n => .name (if n % 2 == 0 then "%prelude::B0" else "%prelude::B1") [numberType (n / 2)]
+  | 0 => .name "%lang::Z" []
+  | n => .name (if n % 2 == 0 then "%lang::B0" else "%lang::B1") [numberType (n / 2)]
 
 /-- What a bound is, as the parser reads it: a trait asked of a type
 parameter, or one of the language's own (`Fn<..>`, `RunsIn<..>`, `Use<..>`,
@@ -1380,12 +1485,14 @@ structure FClause where
 (`Mark.held`, of the call numbered `call`); what a field is borrowed
 through (`Mark.through`); a value clauses that bind by reference are given
 (`ByRef`), or are given again after one reached through a reference in it
-and was not for what it found. -/
+and was not for what it found; an operand of a comparison, named for it
+(`Flat.receiverExpr`). -/
 inductive MadeAs where
   | receiver (call : Nat)
   | through
   | given
   | again
+  | compared
   deriving Inhabited, Hashable, BEq, Repr
 
 /-- A declaration's body: its nodes, each kind in an array of its own, and
@@ -1429,6 +1536,10 @@ structure Body where
   identity), the locals it has the names that `is` binds as, where it is
   given what the `is` found (`Check.checkArg`). -/
   packed : Array (Nat × List (String × Ident)) := #[]
+  /-- Of a function of `impl<..> Type<..> { .. }`, the type it is a
+  function of, at its type parameters: what `Type<A>::f(..)` matches the
+  type written against (`Flat.ownAtCalls`). -/
+  ownSelf : Option TypeExpr := none
   deriving Hashable, BEq
 
 /-- What the local `x` the front end made is for, where that is read. -/
@@ -1579,10 +1690,6 @@ inductive Attr where
   | negativeImpl
   /-- A trait's `unsafe fn`. The trait and the function. -/
   | unsafeMethod
-  /-- What a function generic in `T` may take a trait of `T` to be met by
-  (`Resolve`): the trait, and the traits of `T` its implementation for
-  every type asks. -/
-  | blanketImpl
   /-- `#![no_std]` or `#![no_implicit_prelude]`: the text is read without
   the library's names. -/
   | bare
@@ -1590,6 +1697,30 @@ inductive Attr where
   constant of `impl Type { .. }`, a constructor named with its type. The
   name it has, the type, and its own name. -/
   | own
+  /-- `extern "C" fn` written in the language: a function C can call. The
+  function, the symbol C knows it by (`#[export_name]`, else its name), the
+  function that gives its C signature (`cSignatureOf`), the function C's
+  whole numbers are given to on the Rust VM (`""` where there is none,
+  `cEntryOf`), and `"pub"` where it is (exported, in `glorious headers`). -/
+  | cExport
+  /-- `#[repr(C)]` on a struct: its name, for `glorious headers`. -/
+  | reprC
+  /-- `#[link(name = "m")]` on an `extern` block: the library, linked with
+  `-lm` natively. -/
+  | link
+  /-- `#[lang(key, ..)]` on a library declaration: the key the compiler
+  knows it by (`langQual`), whatever it is named. The key and the name it is
+  declared with; of a trait's function, the trait's name after; of an
+  `enum`, each of its constructors' keys and names after, in order. -/
+  | lang
+  /-- `#[prelude]` on a library declaration: what every module of a program
+  has, after what it declares and brings and the prelude. Its name, and an
+  `enum`'s constructors' or an effect's operations' after. -/
+  | prelude
+  /-- `infix 4 == ref eq`: a comparison an operand of which is not copied
+  is the function after `ref` of the two operands borrowed. The function
+  the operator stands for and that one, as written. -/
+  | byRef
   deriving Inhabited, Hashable, BEq, Repr
 
 /-- What a type parameter is where a use does not write it, `struct S<T,
@@ -1620,8 +1751,9 @@ inductive Item where
   /-- A fixity declaration; already collected before parsing. -/
   | fixity
   /-- `coerce name`: the function `name` is applied without being written, where
-  a value of its parameter's type is found and one of its result's type expected. -/
-  | coerce (name : String)
+  a value of its parameter's type is found and one of its result's type
+  expected. Where it is written, for what is said of it. -/
+  | coerce (name : String) (at_ : Option Here)
   /-- `trait Name { fn method(A, B) -> R; ... }`: functions a type may have.
   `Self` in a method's types is the type that has them. -/
   | trait (name : String) (methods : List MethodDecl)
@@ -1633,8 +1765,9 @@ inductive Item where
   type is to be used; no upper bound is `infinity`. -/
   | use (head : String) (lower : Nat) (upper : Option Nat)
   /-- The names of a constructor's fields, if it was declared with names, and
-  for each field whether it is `pub`. Written out beside the declaration. -/
-  | fieldNames (ctor : String) (names : List String) (pubs : List Bool)
+  for each field how far it is `pub` (none: not). Written out beside the
+  declaration. -/
+  | fieldNames (ctor : String) (names : List String) (pubs : List (Option PubScope))
   /-- `type Name<T> = Type;`: another way to write a type, not a new one. -/
   | typeAlias (name : String) (params : List TypeParam) (body : TypeExpr)
   /-- What a declared type's parameters are where a use does not write
@@ -1656,9 +1789,9 @@ inductive Item where
   /-- What is written of the type parameters of the function `fn`, beside
   the function. -/
   | bounds (fn : String) (bounds : List Bound)
-  /-- `pub item`: the item can be named from outside its module; with
-  `pub(super)`, only from the module its module is written in. -/
-  | pub (parent : Bool) (item : Item)
+  /-- `pub item`, `pub(crate) item`, `pub(super) item`: the item can be named
+  from outside its module, as far as `scope` says. -/
+  | pub (scope : PubScope) (item : Item)
   /-- A function that can be named only where `unsafe` is written. -/
   | unsafeFn (name : String)
   /-- `mod name { items }`, or `mod name;` for a module in a file of its own. -/

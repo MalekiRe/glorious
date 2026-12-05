@@ -537,7 +537,7 @@ def rhsTy (env : Env) (binds : Binds) (Γ : Array (Option Ty)) (said : Option Ty
     | .int _ _, args => (args.findSome? fun a => match a with
         | .var i => Γ[i]?.join
         | .int _ => none).orElse fun _ => some .int
-    | .conv _ _, _ => said.bind (tyOf env.decls binds)
+    | .conv _ _, _ | .floatAs .., _ => said.bind (tyOf env.decls binds)
     | .fixed 0, [a, .int n] => do pure (.data fixedName [← atomTy Γ a, .data (lenBase + n.toNat) []])
     | .fixed 2, a :: _ => do fixedElem (← atomTy Γ a)
     | .fixed 3, a :: _ => atomTy Γ a
@@ -803,15 +803,29 @@ partial def useOf (env : Env) (depth : Nat) (f c : Nat) (w : W) (at_ : Tm) : W :
     | .handle _ _ _ t _ | .handleTail _ _ _ t => [(t, some [])]
     | .label t _ | .labelTail t =>
       -- (Given the label, whose result is the scope's: as the checker says
-      -- it, else as the scope's body gives it, `labelRet`.)
+      -- it, else as the scope's body gives it, `labelRet`; a scope that
+      -- ends the clause gives what the clause gives, which its body may
+      -- not say alone: one ending in a handler, whose result is the
+      -- clause's too.)
       [(t, do
         let σ ← ((env.said[(f, c, w.Γ.size)]?).bind (tyOf env.decls w.binds)).orElse fun _ =>
-          match t with
+          (match t with
           | .var i => do
             let (g, caps) ← w.pend[i]?
             labelRet env depth g w.binds caps
-          | _ => none
+          | _ => none).orElse fun _ => match at_ with
+            | .labelTail _ => w.ret
+            | _ => none
         pure [.fn [σ] .never [] false none])]
+    -- (A function given to C, `c_callback`, that nothing else said the
+    -- type of: an `extern "C" fn`'s entry, `Elab`: what it is given as it
+    -- says.)
+    | .host 5 (t :: _) _ => [(t, do
+        let .var i := t | none
+        let (g, _) ← w.pend[i]?
+        let (tps, annots, _) ← env.decls.fns[g]?
+        guard tps.isEmpty
+        annots.mapM fun a => a.bind (tyOf env.decls []))]
     | _ => []
   for (a, params) in uses do
     let some (i, (g, caps)) := callee a | continue
@@ -1252,7 +1266,7 @@ def typesOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (node
     (nodeInsts : Std.HashMap Syntax.FnName (Std.HashMap Nat (List (InstKey × Option TypeExpr))) := {})
     (implTypes : Std.HashMap Syntax.FnName (List (String × TypeExpr)) := {})
     (projTypes : Std.HashMap Syntax.FnName (List ((Nat × String) × TypeExpr)) := {})
-    (kept : Option HintsJobs := none) :
+    (kept : Option HintsJobs := none) (roots : List String := []) :
     Except String (Types × HintsJobs) := do
   let env ← Trace.timed "types: env" fun _ => envOf items out names nodeTys nodeInsts implTypes projTypes
   let p := out.program
@@ -1286,7 +1300,16 @@ def typesOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (node
       sum env.decls.effectOps)
   let reads : Array (Jobs.Id × UInt64) := #[(⟨Jobs.Stage.hintsWith, 0⟩, declared)]
   let mut jobs : HintsJobs := {}
-  let mut todo : List (Nat × FnSig) := w.uses.toList
+  -- (And each function C calls, `extern "C" fn`, at what it says it takes
+  -- and gives: `main` need not reach it.)
+  let rootUses : List (Nat × FnSig) := roots.filterMap fun n => do
+    let g ← env.names.idxOf? s!"`{n}`"
+    let (tps, annots, ret) ← env.decls.fns[g]?
+    guard tps.isEmpty
+    let params ← annots.mapM fun a => a.bind (tyOf env.decls [])
+    let r ← tyOf env.decls [] (ret.getD (.tuple []))
+    pure (g, { caps := [], params, ret := r, eff := [] })
+  let mut todo : List (Nat × FnSig) := w.uses.toList ++ rootUses
   let mut made : Std.HashMap (Nat × List Ty) Binds := w.made.foldl (fun m (k, b) => m.insert k b) {}
   let mut called : Std.HashMap (Nat × List Ty) Binds := w.called.foldl (fun m (k, b) => m.insert k b) {}
   let mut emitted : Std.HashMap Nat (List FnSig) := {}
@@ -1344,7 +1367,16 @@ def typesOf (items : List Item) (out : Elab.Output) (names : Syntax.Names) (node
   let rows := sigs.toList.flatMap fun e => e.sig.eff ++ e.hints.flatMap (·.flatMap hintOps)
   let (datas, ops) ← Trace.timed "types: decls" fun _ => declsFor env.decls types (rows ++ mainHints.flatMap hintOps)
   let pointers := ["PtrMut", "Ptr"].filterMap fun n => env.decls.typeIds[n]?
-  pure (Types.withIndex { sigs, datas, pointers, ops, mainHints }, jobs)
+  let interiors := ["UnsafeCell"].filterMap fun n => env.decls.typeIds[n]?
+  let slices := [("SliceMut", true), ("SliceRef", false)].filterMap fun (n, u) => (env.decls.typeIds[n]?).map (·, u)
+  -- (Of each function, each parameter written as a reference, `&mut` or
+  -- `&`: what native code may assume of it, `Lower.paramAttr`.)
+  let refParams := env.decls.fns.fold (fun m f (_, annots, _) =>
+    let rs := annots.map fun a => match a with
+      | some (.ref uniq _ _) => some uniq
+      | _ => none
+    if rs.any (·.isSome) then m.insert f rs else m) {}
+  pure (Types.withIndex { sigs, datas, pointers, interiors, slices, refParams, ops, mainHints }, jobs)
 where
   hintTypes : Hint → List Ty
     | .ty t => [t]

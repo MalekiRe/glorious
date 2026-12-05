@@ -62,6 +62,7 @@ def prim : Prim → Bytes
   | .fixed op => 46 :: nat op
   | .int op w => 47 :: intOp op :: int w
   | .conv src dst => 48 :: int src ++ int dst
+  | .floatAs kind src dst => 49 :: nat kind ++ int src ++ int dst
 
 def rhs : Rhs → Bytes
   | .atom a => 0 :: atom a

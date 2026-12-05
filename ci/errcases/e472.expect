@@ -1,1 +1,1 @@
-error: 8:116: in `main`: `f` is given away while `w`, which uses it, can still be called
+error: 8:122: in `main`: `f` is given away while `w`, which uses it, can still be called

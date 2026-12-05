@@ -284,7 +284,9 @@ fn main() {
 }
 #### refuse 4
 #### case is-observational §9.3
-#### `is` is observational: a nonduplicable subject is borrowed, not moved.
+#### `is` is observational: a nonduplicable subject is borrowed, not moved
+#### (§9.3's observable rule, which spec-freeze.md §5 Q1, Δ15 keeps while
+#### making §9.4's carriers an implementation's choice).
 fn main() {
     let s = Some(String::from("ab"));
     if(s is Some(t)) { say(String::len(t)) } else { () };

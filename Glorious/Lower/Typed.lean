@@ -193,6 +193,7 @@ partial def lowerTm (C : Types) (ε : Row) : Env → Tm → List Hint → LT Tm
           | .int _ => none).map intWidth |>.getD 64
         pure (.prim (.int op w) args)
       | .prim (.conv _ _) [a], _ => pure (.prim (.conv (((aTy Γ a).map intWidth).getD 64) (intWidth σ)) [a])
+      | .prim (.floatAs k _ _) [a], _ => pure (.prim (.floatAs k (((aTy Γ a).map intWidth).getD 64) (intWidth σ)) [a])
       -- (Made with what `a` was made with: its type says so.)
       | _, _ => pure rhs
     pure (.let_ rhs (← lowerTm C ε (Γ.push σ) body hs))
@@ -317,7 +318,12 @@ def lowerClauses (C : Types) (e : SigEntry) (cs : List Clause) : LT (List Clause
     -- (Each local's layout, for what lays the frame out.)
     let lays ← (← get).locals.mapM fun t => (layOf C t : L Laid)
     let plain ← (← get).locals.mapM fun t => do pure !(← (reachesM C t : L Bool))
-    pure { c with body, lays, plain }
+    -- (What each named reference points to, for the debugger.)
+    let targets ← c.spots.names.filterMapM fun (i, _) => do
+      match (← get).locals[i]? with
+      | some (.ref σ) => pure (some (i, ← (layOf C σ : L Laid)))
+      | _ => pure none
+    pure { c with body, lays, plain, spots := { c.spots with targets } }
 
 /-- Which function each of a function's signatures is lowered as: itself, or a
 copy of it (`ids`, by function and by the place of the signature in
@@ -412,7 +418,10 @@ def lowered (C : Types) (p : Program) (kept : Option TypedJobs := none) : L (Pro
             -- (Kept as it was, the same object: written again, it points
             -- into what was read.)
             made := made.push (key, k)
-            pure (k.out.clauses.map (fun c => { c with body := c.body.mapStatics fun h => staticAt.getD h h }),
+            -- (Where it is written, as written now: what is kept is kept by
+            -- what it computes, `Core.Spots`.)
+            pure (k.out.clauses.zipWith (fun c f => { c with body := c.body.mapStatics fun h => staticAt.getD h h,
+                                                             spots := { f.spots with targets := c.spots.targets } }) F.clauses,
               k.out.asks.map (·.mapFn fun s => bySid.getD s.toUInt64 s), k.out.boxes)
           | none => do
             let (cs, st) ← tryCatch ((lowerClauses C e F.clauses).run {}) fun err => throw s!"{err} (in function {fn}, {(p.names[fn]?).getD "?"})"
@@ -476,19 +485,23 @@ def lowered (C : Types) (p : Program) (kept : Option TypedJobs := none) : L (Pro
     | some i => ((all[fn]?).bind (·[i]?)).getD ((p.fns[fn]?).map (·.clauses) |>.getD [])
     | none => (p.fns[fn]?).map (·.clauses) |>.getD []
   -- (And the layouts of the signature each is at.)
-  let mut sigOf : Std.HashMap Nat FnSig := {}
+  let mut sigOf : Std.HashMap Nat (Nat × FnSig) := {}
   for (es, fn) in sigs.toList.zipIdx do
     for (e, i) in es.zipIdx do
       let id := T.at fn i
-      unless sigOf.contains id do sigOf := sigOf.insert id e.sig
+      unless sigOf.contains id do sigOf := sigOf.insert id (fn, e.sig)
   let laysOf := fun (id : Nat) => do
     match sigOf[id]? with
-    | some s =>
+    | some (fn, s) =>
       let params := (← s.params.mapM (layOf C)).toArray
       let caps := (← s.caps.mapM (layOf C)).toArray
       let ret ← layOf C s.ret
       let retPlain := !(← reachesM C s.ret)
-      pure (some ({ params, caps, ret, retPlain } : FnLays))
+      let written := match C.refParams[fn]? with
+        | some ws => if ws.length == s.params.length then ws else []
+        | none => []
+      let attrs := (s.params.zipIdx.map fun (t, j) => paramAttr C (written[j]?).join t).toArray
+      pure (some ({ params, caps, ret, retPlain, attrs } : FnLays))
     | none => pure none
   let fns := (p.fns.toList.zipIdx.map fun (F, fn) => { F with clauses := lowerOf fn fn })
     ++ (copies.zipIdx.map fun (fn, k) => ({ clauses := lowerOf (p.fns.size + k) fn } : Fn))

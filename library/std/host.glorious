@@ -1,15 +1,20 @@
 // What a program asks of the machine it runs on: the console, files, the
-// environment, clocks, chance. Each is an effect, so that a program's type
-// says what it may ask for and whoever runs it decides what it gets.
-// `run_host` answers them all with the operating system, through C: it is
-// the one place here that is unsafe, and it has no meaning on the proved
-// machines.
+// environment, clocks, chance, the network. Each is an effect, so that a
+// program's type says what it may ask for and whoever runs it decides what
+// it gets. `run_host` answers them all with the operating system, through
+// C: it is the one place here that is unsafe (with `std::net`'s `run_net`,
+// which it calls), and it has no meaning on the proved machines.
 
 use std::c::{malloc, free, c_string, text_at, write_bytes, read_byte};
 use std::vec::{Vec};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::net::{run_net};
 
 // Why the operating system refused: its number for the reason.
-pub struct IoError { pub code: i64 }
+pub use std::error::{IoError, ErrorKind};
+// The clocks, and waiting.
+pub use std::time::{Clock, now, monotonic, Sleep, sleep};
+pub use std::net::{Net};
 
 pub effect Console {
     write_stdout(bytes: Vec<u8>) -> Result<usize, IoError>
@@ -40,6 +45,10 @@ pub effect FileChange {
 // How a program run to its end ended: its exit code (128 and the signal's
 // number where a signal ended it), and what it wrote.
 pub struct Finished { pub code: i32, pub stdout: Vec<u8>, pub stderr: Vec<u8> }
+impl Finished {
+    // Whether it ended with 0.
+    pub fn success(f: &Self) -> Bool { f.code == 0i32 }
+}
 pub effect Process {
     run_process(program: String, args: Vec<String>, input: Vec<u8>) -> Result<Finished, IoError>
     exit(code: i32) -> !
@@ -51,12 +60,95 @@ pub effect ProcessEnvironment {
 pub effect ProcessArgs {
     args() -> Result<Vec<String>, IoError>
 }
-pub effect Clock {
-    now() -> i64
-    monotonic() -> i64
+
+// What a path names, as `file_metadata` tells it.
+pub enum FileType { File, Dir, Symlink, Other }
+impl Use<[0, *]> for FileType {}
+impl FileType {
+    pub fn is_file(value: Self) -> Bool { match(value) { FileType::File => true, _ => false } }
+    pub fn is_dir(value: Self) -> Bool { match(value) { FileType::Dir => true, _ => false } }
+    pub fn is_symlink(value: Self) -> Bool { match(value) { FileType::Symlink => true, _ => false } }
+}
+// Who may read, write and run a file: its mode's low twelve bits.
+pub struct Permissions { mode: u32 }
+impl Use<[0, *]> for Permissions {}
+impl Permissions {
+    pub fn from_mode(mode: u32) -> Self { Self { mode: int_and(mode, 4095u32) } }
+    pub fn mode(value: Self) -> u32 { value.mode }
+    // Whether no one may write it.
+    pub fn readonly(value: Self) -> Bool { int_and(value.mode, 146u32) == 0u32 }
+}
+// What `stat` says of a path. Times are nanoseconds since 1970 began.
+pub struct Metadata { file_type: FileType, len: u64, mode: u32, modified: i64, accessed: i64, changed: i64 }
+impl Use<[0, *]> for Metadata {}
+fn moment(nanos: i64) -> Result<SystemTime, IoError> {
+    match(Duration::from_nanos(nanos)) {
+        Ok(since) => match(SystemTime::checked_add(UNIX_EPOCH, since)) { Some(t) => Ok(t), None => Err(IoError { code: 75 }) },
+        // (Before 1970: not a `SystemTime`.)
+        Err(_) => Err(IoError { code: 75 })
+    }
+}
+impl Metadata {
+    // (For whoever answers `FileMetadata`.)
+    pub fn new(file_type: FileType, len: u64, mode: u32, modified: i64, accessed: i64, changed: i64) -> Self {
+        Self { file_type: file_type, len: len, mode: mode, modified: modified, accessed: accessed, changed: changed }
+    }
+    pub fn file_type(value: Self) -> FileType { value.file_type }
+    pub fn is_file(value: Self) -> Bool { FileType::is_file(value.file_type) }
+    pub fn is_dir(value: Self) -> Bool { FileType::is_dir(value.file_type) }
+    pub fn is_symlink(value: Self) -> Bool { FileType::is_symlink(value.file_type) }
+    // How many bytes it has.
+    pub fn len(value: Self) -> u64 { value.len }
+    pub fn permissions(value: Self) -> Permissions { Permissions::from_mode(value.mode) }
+    // When what it holds was last changed, last read, and when what is
+    // said of it was last changed (Unix's `ctime`).
+    pub fn modified(value: Self) -> Result<SystemTime, IoError> { moment(value.modified) }
+    pub fn accessed(value: Self) -> Result<SystemTime, IoError> { moment(value.accessed) }
+    pub fn changed(value: Self) -> Result<SystemTime, IoError> { moment(value.changed) }
+}
+// What a path names, looked at closely: what it is, how long, who may do
+// what with it, when it was last changed. `follow` says whether a symbolic
+// link is followed to what it names or is looked at itself.
+pub effect FileMetadata {
+    file_metadata(path: String, follow: Bool) -> Result<Metadata, IoError>
+}
+// Bytes written after what a file has, the file made if it is not there.
+pub effect FileAppend {
+    append_file(path: String, bytes: Vec<u8>) -> Result<(), IoError>
+}
+// A file or directory given another name, which may be in another
+// directory; what had that name is replaced.
+pub effect FileRename {
+    rename_path(from: String, to: String) -> Result<(), IoError>
+}
+// Every variable of the environment, as `NAME=value` has them, and the
+// user's home directory (`HOME`, or else the user's entry in the system's
+// list of users).
+pub effect ProcessEnvironmentList {
+    env_vars() -> Result<Vec<(String, String)>, IoError>
+    home_dir() -> Option<String>
+}
+// The environment changed, for this process and those it starts.
+pub effect ProcessEnvironmentChange {
+    set_env(name: String, value: String) -> Result<(), IoError>
+    remove_env(name: String) -> Result<(), IoError>
+    change_current_dir(path: String) -> Result<(), IoError>
 }
 pub effect Entropy {
     random_bytes(n: usize) -> Result<Vec<u8>, IoError>
+}
+// Files kept open and read, written and moved about in, by the number
+// the system gave them (`std::fs::File` holds it): opened in a way
+// (`OpenMode`'s number: `std::fs::OpenMode`), up to so many bytes read,
+// bytes written, the place moved to (from the start, 0; from where it is,
+// 1; from the end, 2), what was written made to last, closed.
+pub effect FileHandle {
+    file_open(path: String, mode: i32) -> Result<i32, IoError>
+    file_read(fd: i32, most: usize) -> Result<Vec<u8>, IoError>
+    file_write(fd: i32, bytes: Vec<u8>) -> Result<usize, IoError>
+    file_seek(fd: i32, offset: i64, whence: i32) -> Result<u64, IoError>
+    file_sync(fd: i32) -> Result<(), IoError>
+    file_close(fd: i32) -> Result<(), IoError>
 }
 
 extern "C" {
@@ -84,6 +176,16 @@ extern "C" {
     fn dup2(from: i32, to: i32) -> i32;
     fn memfd_create(name: usize, flags: u32) -> i32;
     fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
+    fn stat(path: usize, buf: usize) -> i32;
+    fn lstat(path: usize, buf: usize) -> i32;
+    fn nanosleep(asked: usize, left: usize) -> i32;
+    fn setenv(name: usize, value: usize, replace: i32) -> i32;
+    fn unsetenv(name: usize) -> i32;
+    fn chdir(path: usize) -> i32;
+    fn dlsym(handle: usize, name: usize) -> usize;
+    fn getuid() -> u32;
+    fn getpwuid(uid: u32) -> usize;
+    fn fsync(fd: i32) -> i32;
 }
 
 unsafe fn refused() -> IoError { IoError { code: ptr_read(__errno_location(), 32) } }
@@ -322,9 +424,150 @@ unsafe fn chance(n: usize) -> Result<Vec<u8>, IoError> {
     got
 }
 
+// What `stat` (or, not following a link, `lstat`) says, as glibc lays out
+// a `struct stat` on x86-64 Linux: the mode 24 bytes in, the size 48, the
+// times (seconds and nanoseconds) of reading 72, writing 88, changing 104.
+unsafe fn status_of(path: &str, follow: Bool) -> Result<Metadata, IoError> {
+    let p = c_string(path);
+    let buf = malloc(144usize);
+    let r = if(follow) { stat(p, buf) } else { lstat(p, buf) };
+    let got = if(r < 0i32) { Err(refused()) } else {
+        let mode = ptr_read<i64>(buf + 24usize, -32);
+        let kind = match(int_and(mode, 61440)) { 32768 => FileType::File, 16384 => FileType::Dir, 40960 => FileType::Symlink, _ => FileType::Other };
+        Ok(Metadata::new(kind, to(ptr_read<i64>(buf + 48usize, 64)), to(mode), nanos_at(buf + 88usize), nanos_at(buf + 72usize), nanos_at(buf + 104usize)))
+    };
+    free(buf);
+    free(p);
+    got
+}
+unsafe fn nanos_at(at: usize) -> i64 { ptr_read<i64>(at, 64) * 1000000000 + ptr_read<i64>(at + 8usize, 64) }
+
+// Written after what the file has (`O_WRONLY | O_CREAT | O_APPEND`).
+unsafe fn append_path(path: &str, bytes: Vec<u8>) -> Result<(), IoError> {
+    let p = c_string(path);
+    let fd = open(p, 1089i32, 420i32);
+    free(p);
+    if(fd < 0i32) { Err(refused()) } else {
+        let done = write_all(fd, bytes);
+        close(fd);
+        match(done) { Ok(_) => Ok(()), Err(e) => Err(e) }
+    }
+}
+
+unsafe fn renamed(from: &str, to_: &str) -> Result<(), IoError> {
+    let f = c_string(from);
+    let t = c_string(to_);
+    let r = rename(f, t);
+    let got = if(r < 0i32) { Err(refused()) } else { Ok(()) };
+    free(f);
+    free(t);
+    got
+}
+
+// The environment as C keeps it (`environ`, found by its name): texts
+// `NAME=value` one after another, and then nothing.
+unsafe fn variables() -> Result<Vec<(String, String)>, IoError> {
+    let name = c_string("environ");
+    let place = dlsym(0usize, name);
+    free(name);
+    let mut out = Vec::new();
+    if(place == 0usize) { Ok(out) } else {
+        let at = ptr_read<usize>(place, -64);
+        let mut i = 0usize;
+        let mut entry = if(at == 0usize) { 0usize } else { ptr_read<usize>(at, -64) };
+        while({ entry != 0usize }) {
+            match(text_at(entry)) {
+                Some(owned) =>
+                    let text = String::as_str(&owned);
+                    match(text.find("=")) {
+                        Some(eq) => Vec::push(&mut out, (String::from(text.slice(0, eq)), String::from(text.slice(eq + 1, text.len())))),
+                        None => ()
+                    },
+                // (One that is not UTF-8 is left out.)
+                None => ()
+            };
+            i = i + 1usize;
+            entry = ptr_read<usize>(at + i * 8usize, -64)
+        };
+        Ok(out)
+    }
+}
+
+// `HOME` where it is set and not empty; else the home of the user this
+// process runs as (`getpwuid`: a `struct passwd` has it 32 bytes in).
+unsafe fn home() -> Option<String> {
+    match(look_up("HOME")) {
+        Ok(Some(h)) => if(h.len() > 0) { Some(h) } else { home_of_user() },
+        _ => home_of_user()
+    }
+}
+unsafe fn home_of_user() -> Option<String> {
+    let entry = getpwuid(getuid());
+    if(entry == 0usize) { None } else {
+        let dir = ptr_read<usize>(entry + 32usize, -64);
+        if(dir == 0usize) { None } else { text_at(dir) }
+    }
+}
+
+// (`setenv` refuses a name that is empty or has `=` in it: `InvalidInput`.)
+unsafe fn set_variable(name: &str, value: Option<&str>) -> Result<(), IoError> {
+    let n = c_string(name);
+    let r = match(value) {
+        Some(v) => let t = c_string(v); let r = setenv(n, t, 1i32); free(t); r,
+        None => unsetenv(n)
+    };
+    let got = if(r < 0i32) { Err(refused()) } else { Ok(()) };
+    free(n);
+    got
+}
+
+unsafe fn change_dir(path: &str) -> Result<(), IoError> {
+    let p = c_string(path);
+    let r = chdir(p);
+    let got = if(r < 0i32) { Err(refused()) } else { Ok(()) };
+    free(p);
+    got
+}
+
+// A file opened: for reading (0); for writing, made or emptied (1); for
+// both, not made (2); for writing at its end, made if not there (3); for
+// writing, made, refused if it is there (4). Readable by all and writable
+// by its owner where it is made.
+unsafe fn opened(path: &str, mode: i32) -> Result<i32, IoError> {
+    let flags = match(mode) { 0i32 => 0i32, 1i32 => 577i32, 2i32 => 2i32, 3i32 => 1089i32, _ => 193i32 };
+    let p = c_string(path);
+    let fd = open(p, flags, 420i32);
+    free(p);
+    if(fd < 0i32) { Err(refused()) } else { Ok(fd) }
+}
+unsafe fn sought(fd: i32, offset: i64, whence: i32) -> Result<u64, IoError> {
+    let at = lseek(fd, offset, whence);
+    if(at < 0) { Err(refused()) } else { Ok(at as u64) }
+}
+unsafe fn answered(r: i32) -> Result<(), IoError> { if(r < 0i32) { Err(refused()) } else { Ok(()) } }
+
+// So long asleep: woken by a signal, asleep again for what is left.
+unsafe fn asleep(d: Duration) {
+    let asked = malloc(16usize);
+    let left = malloc(16usize);
+    ptr_write(asked, 64, Duration::as_secs(d) as i64);
+    ptr_write(asked + 8usize, 64, int(Duration::subsec_nanos(d)));
+    asleep_for(asked, left);
+    free(asked);
+    free(left)
+}
+unsafe fn asleep_for(asked: usize, left: usize) {
+    if(nanosleep(asked, left) < 0i32 and { ptr_read<i64>(__errno_location(), 32) == 4 }) {
+        ptr_write(asked, 64, ptr_read<i64>(left, 64));
+        ptr_write(asked + 8usize, 64, ptr_read<i64>(left + 8usize, 64));
+        tail asleep_for(asked, left)
+    } else { () }
+}
+
 // Run a computation with the operating system answering what it asks for.
-pub fn run_host<T, e: EffectRow>(main: fn() -> T / {Console, FileRead, FileWrite, FileList, FileChange, Process, Diagnostic, ProcessEnvironment, ProcessArgs, Clock, Entropy | e}) -> T / {| e} where T: Use<[1, 1]> {
-    handle(main()) {
+pub fn run_host<T, e: EffectRow>(main: fn() -> T / {Console, FileRead, FileWrite, FileList, FileChange, Process, Diagnostic, ProcessEnvironment, ProcessArgs, Clock, Entropy, FileMetadata, FileAppend, FileRename, ProcessEnvironmentList, ProcessEnvironmentChange, Sleep, Net, FileHandle | e}) -> T / {| e} where T: Use<[1, 1]> {
+    // (The network is `std::net`'s to answer.)
+    handle(run_net(main)) {
         write_stdout(bytes, k) => k(unsafe { write_all(1i32, bytes) }),
         write_stderr(bytes, k) => k(unsafe { write_all(2i32, bytes) }),
         read_stdin(most, k) => k(unsafe { read_some(0i32, most) }),
@@ -349,6 +592,21 @@ pub fn run_host<T, e: EffectRow>(main: fn() -> T / {Console, FileRead, FileWrite
         now(k) => k(unsafe { clock(0i32) }),
         monotonic(k) => k(unsafe { clock(1i32) }),
         random_bytes(n, k) => k(unsafe { chance(n) }),
+        file_metadata(path, follow, k) => k(unsafe { status_of(String::as_str(&path), follow) }),
+        append_file(path, bytes, k) => k(unsafe { append_path(String::as_str(&path), bytes) }),
+        rename_path(from, to_, k) => k(unsafe { renamed(String::as_str(&from), String::as_str(&to_)) }),
+        env_vars(k) => k(unsafe { variables() }),
+        home_dir(k) => k(unsafe { home() }),
+        set_env(name, value, k) => k(unsafe { set_variable(String::as_str(&name), Some(String::as_str(&value))) }),
+        remove_env(name, k) => k(unsafe { set_variable(String::as_str(&name), None) }),
+        change_current_dir(path, k) => k(unsafe { change_dir(String::as_str(&path)) }),
+        sleep(d, k) => k(unsafe { asleep(d) }),
+        file_open(path, mode, k) => k(unsafe { opened(String::as_str(&path), mode) }),
+        file_read(fd, most, k) => k(unsafe { read_some(fd, most) }),
+        file_write(fd, bytes, k) => k(unsafe { write_all(fd, bytes) }),
+        file_seek(fd, offset, whence, k) => k(unsafe { sought(fd, offset, whence) }),
+        file_sync(fd, k) => k(unsafe { answered(fsync(fd)) }),
+        file_close(fd, k) => k(unsafe { answered(close(fd)) }),
         x => x
     }
 }

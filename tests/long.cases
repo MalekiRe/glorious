@@ -67,3 +67,82 @@ b98cb0ff3623be03326b373de6b9095218513e64f1ee2edd2525c7ad1e5cffd2
 015094013f57a5277b59d8475c0501042c0b642e531b0a1c8f58d2163229e969
 ee78d92070de3df1c57c37002abf0a6b1a6589acdeef4d8ffac7cf3d9e8f2836
 0
+#### case
+#### Sorting is stable at every length and shape: equal keys keep their
+#### order whether the elements come at random (quicksorted), in order,
+#### strictly the other way (a run turned round), in runs (merged) or the
+#### other way with equal pairs; and each element is there once.
+struct P { key: i64, at: i64 }
+fn made(n: i64, shape: i64) -> Vec<P> {
+    let mut v = Vec::new();
+    let mut i = 0;
+    while({ i < n }) {
+        let key = if(shape == 0) { (i * 7919 + 13) % 17 } else { if(shape == 1) { i / 3 } else { if(shape == 2) { n - i } else { if(shape == 3) { i % 41 } else { n - i / 2 } } } };
+        v.push(P { key: key, at: i });
+        i = i + 1
+    };
+    v
+}
+fn wrong(v: &Vec<P>, n: i64) -> i64 {
+    let mut bad = if(v.len() == (n as usize)) { 0 } else { 1000 };
+    let mut seen: Vec<i64> = Vec::new();
+    let mut i = 0;
+    while({ i < n }) { seen.push(0); i = i + 1 };
+    let mut j: usize = 0;
+    while({ j < v.len() }) {
+        let x = v[j].at as usize;
+        seen[x] = seen[x] + 1;
+        if(j > 0 and { v[j].key < v[j - 1].key or { v[j].key == v[j - 1].key and { v[j].at < v[j - 1].at } } }) { bad = bad + 1 } else { () };
+        j = j + 1
+    };
+    let mut m: usize = 0;
+    while({ m < seen.len() }) { if(seen[m] != 1) { bad = bad + 1 } else { () }; m = m + 1 };
+    bad
+}
+fn main() -> i64 {
+    let mut bad = 0;
+    let mut shape = 0;
+    while({ shape < 5 }) {
+        let mut n = 0;
+        while({ n <= 300 }) { let mut v = made(n, shape); v.sort_by(fn(a, b) { a.key < b.key }); bad = bad + wrong(&v, n); n = n + 23 };
+        shape = shape + 1
+    };
+    bad
+}
+#### expect
+0
+#### case
+#### An order that does not come back (an effect handled outside the sort)
+#### leaves every element in the `Vec` once, wherever the sort was: while
+#### the order is asked, only the scratch memory is written.
+effect Stop { stop() -> ! }
+fn sorting(v: &mut Vec<Vec<i64>>, after: i64) -> i64 / {Stop} {
+    let mut asked = 0;
+    v.sort_by(fn(a, b) { asked = asked + 1; if(asked == after) { stop() } else { a[0] < b[0] } });
+    0
+}
+fn main() -> i64 {
+    let n = 100;
+    let mut stopped = 0;
+    let mut bad = 0;
+    let mut after = 1;
+    while({ after < 800 }) {
+        let mut v: Vec<Vec<i64>> = Vec::new();
+        let mut i = 0;
+        while({ i < n }) { let mut w = Vec::new(); w.push((i * 37 + after) % n); v.push(w); i = i + 1 };
+        stopped = stopped + handle (sorting(&mut v, after)) { stop() => 1 };
+        let mut seen: Vec<i64> = Vec::new();
+        let mut k = 0;
+        while({ k < n }) { seen.push(0); k = k + 1 };
+        let mut j: usize = 0;
+        while({ j < v.len() }) { let x = v[j][0] as usize; seen[x] = seen[x] + 1; j = j + 1 };
+        let mut m: usize = 0;
+        while({ m < seen.len() }) { if(seen[m] != 1) { bad = bad + 1 } else { () }; m = m + 1 };
+        after = after + 13
+    };
+    say(stopped);
+    bad
+}
+#### expect
+56
+0

@@ -39,10 +39,21 @@ fn main() {
 effect Fail { [0, 1] fail(i64) -> ! }
 fn main() { say(1) }
 #### refuse
-#### case effect-resumptive-default-exact §10.1
-#### A resumptive operation defaults to `[1,1]`: its resumption must be used.
+#### case effect-resumptive-default-at-most-once §10.1
+#### An operation with no quantity is `[0, 1]` (spec-freeze.md §5 Q1, Δ19):
+#### its arm may resume it once or not at all.
 effect Ask { ask() -> i64 }
-fn main() { say(handle (ask() + 1) { ask(k) => 0 }) }
+fn main() {
+    say(handle (ask() + 1) { ask(k) => 0 });
+    say(handle (ask() + 1) { ask(k) => k(4) })
+}
+#### expect
+0
+5
+#### case effect-resumptive-default-not-twice §10.1
+#### ... and not twice (spec-freeze.md §5 Q1, Δ19, Δ20).
+effect Ask { ask() -> i64 }
+fn main() { say(handle (ask() + 1) { ask(k) => k(1) + k(2) }) }
 #### refuse 2
 #### case effect-function-named-like-op §10.1
 #### A function named like an operation does not perform the effect.
@@ -270,17 +281,17 @@ effect Ask { [1, 1] ask() -> i64 }
 fn main() { say(handle ask() * 3 { ask(k) => k(4) }) }
 #### expect
 12
-#### case resume-exact-two §10.6
-#### An exact finite `[2,2]` resumption is invoked twice.
+#### case resume-exact-two-refused §10.6
+#### Resumptions are one-shot (spec-freeze.md §5 Q1, Δ20): an operation is
+#### `[0, 1]` or `[1, 1]`, and `[2, 2]` is refused.
 effect Choose { [2, 2] choose() -> i64 }
 fn main() { say(handle choose() * 10 { choose(k) => k(1) + k(2) }) }
-#### expect
-30
-#### case resume-exact-two-tail-resume §10.6
-#### The tail-resume abbreviation rejects an exact-two obligation.
-effect Choose { [2, 2] choose() -> i64 }
-fn main() { say(handle (choose() + 1) { choose() => 5 }) }
-#### refuse 2
+#### refuse
+#### case resume-at-most-two-refused §10.6
+#### ... as is any interval past one (spec-freeze.md §5 Q1, Δ20).
+effect Choose { [0, 2] choose() -> i64 }
+fn main() { say(handle (choose() + 1) { choose(k) => 5 }) }
+#### refuse
 #### case resume-surface-intervals §10.6
 #### `[0,*]` is not a surface contract.
 effect Many { [0, *] many() -> i64 }

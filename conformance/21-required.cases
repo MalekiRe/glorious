@@ -187,6 +187,22 @@ impl Use<[1, 1]> for Ticket {}
 fn redeem(t: Ticket) -> i64 { match(t) { Ticket(n) => n } }
 fn main() { let t = Ticket(4); let a = { => redeem(t) }; let b = { => redeem(t) }; say(a() + b()) }
 #### refuse 4
+#### case l16-consumed-environment-reused §21
+#### L16: a callback whose environment is consumed by one call cannot be
+#### called again.
+fn main() {
+    let s = String::from("ab");
+    let f = { => s };
+    let a = f();
+    let b = f();
+    say(a)
+}
+#### refuse
+#### case l16-once-callback-called-twice §21
+#### L16: ... nor called in sequence by a function that says it calls it once.
+fn twice<F>(f: F) -> i64 where F: Fn<(), Output = i64>, F: Use<[1, 1]> { f() + f() }
+fn main() { say(1) }
+#### refuse
 #### case l17-err-post-state §21
 #### L17: a callback that ran and returned Err keeps its post-state.
 fn attempt(f: fn() -> Result<i64, i64>) -> Result<i64, i64> { f() }
@@ -257,6 +273,30 @@ struct Holder { s: String }
 impl Drop for Holder { fn drop(h: &mut Holder) { say(0) } }
 fn main() { let h = Holder { s: String::from("x") }; let s = h.s; say(s) }
 #### refuse 3
+#### case l24-hole-across-capture §21
+#### L24: a unique reference's referent cannot be left moved out (a hole)
+#### across a continuation capture.
+effect Pause { pause() -> () }
+fn f(r: &mut String) / {Pause} { let s = *r; pause(); *r = s }
+fn main() { let mut t = String::from("x"); handle f(&mut t) { pause() => () }; say(t) }
+#### refuse 2
+#### case l24-hole-across-break §21
+#### L24: ... nor across a `break` out of a loop with cleanup.
+fn main() {
+    let mut t = String::from("x");
+    let r = &mut t;
+    loop { let s = *r; break(()) };
+    say(t)
+}
+#### refuse 4
+#### case l24-replace-keeps-place-whole §21
+#### L24: what may cross a capture is a referent replaced whole.
+effect Pause { pause() -> () }
+fn f(r: &mut String) / {Pause} { let s = replace(r, String::from("filled")); pause(); say(r); *r = s }
+fn main() { let mut t = String::from("x"); handle f(&mut t) { pause(k) => k(()) }; say(t) }
+#### expect
+filled
+x
 #### case l25-nll-returned-carrier §21
 #### L25: NLL ends loans at the last use of a returned carrier.
 fn first<'a>(p: &'a (i64, i64)) -> &'a i64 { &p.0 }
@@ -275,6 +315,30 @@ fn main() {
 fn apply(f: for<'a> fn(&'a i64) -> i64) -> i64 { let x = 3; f(&x) }
 fn main() { let mut keep: Option<&i64> = None; say(apply({ r => keep = Some(r); 1 })) }
 #### refuse 2
+#### case l27-labels-distinct §21
+#### L27: two labels of one result type are distinct destinations.
+fn main() {
+    let r = @a: i64 { let inner = @b: i64 { break_at(1, @a); 0 }; inner + 10 };
+    say(r)
+}
+#### expect
+1
+#### case l27-label-brands-invariant §21
+#### L27: label brands are invariant despite structurally equal footprints:
+#### one type parameter cannot stand for two labels.
+fn pick<L>(x: L, y: L, first: Bool) -> L where L: Label<i64> { if(first) { x } else { y } }
+fn main() {
+    say(@a: i64 { @b: i64 { let l = pick(@a, @b, true); l(1); 0 } + 10 })
+}
+#### refuse 3
+#### case l27-label-cannot-escape §21
+#### L27: a label's brand does not outlive its scope.
+fn main() {
+    let mut keep = None;
+    say(@a: i64 { keep = Some(@a); 0 });
+    say(match(keep) { Some(l) => l(1), None => 2 })
+}
+#### refuse 3
 #### case l28-is-once-and-scopes §21
 #### L28: `is` evaluates once and scopes its binders.
 fn source() -> Option<i64> { say(0); Some(5) }
@@ -307,11 +371,14 @@ effect Ask { ask(i64) -> i64 }
 fn main() { say(handle (handle ask(1) + ask(2) { ask(2) => 20 }) { ask(n) => n * 100 }) }
 #### expect
 120
-#### case l32-tail-resume-exact-two §21
-#### L32: the tail-resume abbreviation rejects exact-two obligations.
-effect Twice { [2, 2] both() -> i64 }
+#### case l32-tail-resume-one-shot §21
+#### L32, as spec-freeze.md §5 Q1 (Δ20) rewrites it: resumptions are one-shot,
+#### so there is no exact-two obligation; the tail-resume abbreviation of a
+#### `[1, 1]` operation resumes it once.
+effect Twice { [1, 1] both() -> i64 }
 fn main() { say(handle (both() + 1) { both() => 5 }) }
-#### refuse 2
+#### expect
+6
 #### case l33-cancel-linear §21
 #### L33: optional cancellation cannot abandon a linear capture.
 struct T(i64);
@@ -364,6 +431,56 @@ fn main() { say(spin(5000000)) }
 extern "C" { fn abs(x: c_int) -> c_int; }
 fn main() { let c = unsafe { { => abs(-3) } }; say(c()) }
 #### refuse 2
+#### case l40-raw-memory-contracts §21
+#### L40: raw allocation, address arithmetic, raw copies and partial
+#### initialization obey their contracts.
+fn main() {
+    unsafe {
+        let a = mem_alloc(16usize, 8usize);
+        ptr_write(a, 64, 7);
+        ptr_write(a + 8usize, 64, 35);
+        let b = mem_alloc(16usize, 8usize);
+        mem_copy(b, a, 16usize);
+        mem_free(a);
+        say(ptr_read<i64>(b, 64) + ptr_read<i64>(b + 8usize, 64));
+        ptr_write(b + 8usize, 32, -1);
+        say(ptr_read<i64>(b + 8usize, 32));
+        mem_free(b)
+    }
+}
+#### expect
+42
+-1
+#### case l40-raw-memory-needs-unsafe §21
+#### L40: raw memory operations are unsafe.
+fn main() {
+    let a = mem_alloc(8usize, 8usize);
+    say(1)
+}
+#### refuse 2
+#### case l41-no-forged-callable §21
+#### L41: no number forges a callable.
+fn main() {
+    let f = 4096usize as fn() -> i64;
+    say(f())
+}
+#### refuse 2
+#### case l41-no-forged-reinterpretation §21
+#### L41: no value is seen as of another type outside `unsafe`.
+fn main() {
+    let x: i64 = transmute(5usize);
+    say(x)
+}
+#### refuse 2
+#### case l41-no-forged-cell §21
+#### L41: no number forges a handle to what threads share
+#### (`docs/concurrency.md` §2).
+use std::thread::{Mutex, lock};
+fn main() {
+    let m: Mutex<i64> = Mutex { cell: 3 };
+    say(lock(&m, fn(v: &mut i64) -> i64 { *v }))
+}
+#### refuse 3
 #### case l42-c-abi-non-c-layout §21
 #### L42: the C ABI rejects non-C layouts.
 struct P { x: i64 }

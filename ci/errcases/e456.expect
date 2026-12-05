@@ -1,1 +1,1 @@
-error: 8:76: in `main`: reading the variable `f` copies its value (`replace` takes it out instead), but a `Ticket` can be used only once
+error: 8:20: in `main`: the mutable variable `f` lets go of what it holds when its block ends (a `defer` straight after it can take that out with `replace`), but a `Ticket` has to be used

@@ -209,7 +209,10 @@ private partial def parseItem : P Item := do
             else mine ++ params.map paramOf
           let own := s!"{tr}::{name}"
           let f := Item.fn own ps (annots.map (·.map (TypeExpr.withSelf self)))
-            (ret.map (TypeExpr.withSelf self)) ((Flat.selfRewrite tr none).body body)
+            (ret.map (TypeExpr.withSelf self))
+            -- (With the type it is a function of, at its type parameters:
+            -- what `Type<A>::f(..)` matches the type written against.)
+            { (Flat.selfRewrite tr none).body body with ownSelf := some self }
           items := items.push (match vis with
             | some parent => .pub parent f
             | none => f)
@@ -279,7 +282,7 @@ private partial def parseItem : P Item := do
               equal := equal.push (name, ← parseType)
             else
               -- `R: Get<T>`: the trait at an argument.
-              cargs := cargs.push (← parseType)
+              cargs := cargs.push (← parseTypeArg)
             if !(← acceptPunct ",") then break
           expectOp ">"
         context := context.push { subject := p, subjectTy, trait := .at asked 0 cargs.toList, equal := equal.toList }
@@ -431,6 +434,7 @@ private partial def parseItem : P Item := do
       | other => other
     pure (.impl { params := params.map paramOf, trait := (.at tr 0 (trArgs.toList.map (substTypeExpr callable))), head := head, args := args, context := context.toList, methods := written, uses := uses.toList, fixed := fixed.toList })
   | .ident "coerce" =>
+    let at_ ← peekTok
     advance
     let name ← match ← peek with
       | .ident s => do
@@ -441,14 +445,25 @@ private partial def parseItem : P Item := do
         pure s
       | _ => failAt "expected the name of a function"
     let _ ← acceptPunct ";"
-    pure (.coerce name)
+    pure (.coerce name (some ⟨at_.line, at_.col⟩))
   | .ident kind =>
     if fixityKinds.contains kind then
       advance
       advance
+      let name ← match ← peek with
+        | .ident s | .op s => pure s
+        | _ => pure ""
       advance
+      let mut fn := name
       if ← acceptPunct "=" then
-        let _ ← expectPath
+        fn ← expectPath
+      -- `infix 4 == ref eq`: an operand not copied, the operands borrowed
+      -- and compared by the function after `ref` (`Attr.byRef`).
+      if (← peek) == .ident "ref" then
+        advance
+        let by_ ← expectPath
+        let _ ← acceptPunct ";"
+        return .attr .byRef [fn, by_]
       let _ ← acceptPunct ";"
       pure .fixity
     else failAt "expected a declaration"
@@ -482,14 +497,14 @@ private partial def parseUseTree (before : List String) : P (List Item) := do
 
 /-- The fields of a struct or of an enum's constructor: none, `(A, B)`, or
 `{ a: A, b: B }`. Each may be `pub`. Gives the types, the names if they were
-written with names, and which are `pub`. -/
-private partial def parseFieldDecls : P (List TypeExpr × List String × List Bool) := do
+written with names, and how far each is `pub`. -/
+private partial def parseFieldDecls : P (List TypeExpr × List String × List (Option PubScope)) := do
   if ← acceptPunct "(" then
     let mut types : Array TypeExpr := #[]
-    let mut pubs : Array Bool := #[]
+    let mut pubs : Array (Option PubScope) := #[]
     repeat
       if (← peek) == .punct ")" then break
-      pubs := pubs.push (← acceptPub).isSome
+      pubs := pubs.push (← acceptPub)
       match ← peek, ← peek 1 with
       | .ident _, .punct ":" =>
         advance
@@ -502,10 +517,10 @@ private partial def parseFieldDecls : P (List TypeExpr × List String × List Bo
   else if ← acceptPunct "{" then
     let mut types : Array TypeExpr := #[]
     let mut names : Array String := #[]
-    let mut pubs : Array Bool := #[]
+    let mut pubs : Array (Option PubScope) := #[]
     repeat
       if (← peek) == .punct "}" then break
-      pubs := pubs.push (← acceptPub).isSome
+      pubs := pubs.push (← acceptPub)
       let field ← expectIdent
       if names.contains field then failAt s!"field `{field}` is declared twice"
       names := names.push field
@@ -539,6 +554,7 @@ private partial def parseTrait : P (List Item) := do
   let mut unsafeMethods : Array String := #[]
   let mut defaults : Array Item := #[]
   let mut assocs : Array String := #[]
+  let mut langs : Array Item := #[]
   repeat
     if (← peek) == .punct "}" then break
     if (← peek) == .ident "type" then
@@ -571,6 +587,17 @@ private partial def parseTrait : P (List Item) := do
         defaults := defaults.push (Item.fn c [] [] none (← valueFn))
       let _ ← acceptPunct ";"
       continue
+    -- `#[lang(key)] fn ..`: the trait's function the compiler knows by
+    -- `key` (`Attr.lang`).
+    let mut langKey : Option String := none
+    if (← peek) == .punct "#" then
+      advance
+      expectPunct "["
+      unless (← expectIdent) == "lang" do failAt "a trait's function is marked only `#[lang(key)]`"
+      expectPunct "("
+      langKey := some (← expectIdent)
+      expectPunct ")"
+      expectPunct "]"
     -- `unsafe fn`: one that can be called only where `unsafe` is written.
     let isUnsafe ← if (← peek) == .ident "unsafe" then do advance; pure true else pure false
     match ← peek with
@@ -614,6 +641,7 @@ private partial def parseTrait : P (List Item) := do
         if !(← acceptPunct ",") then break
     methods := methods.push { name := m, params := types.toList, ret, generics := generics own, uses := uses.toList }
     if isUnsafe then unsafeMethods := unsafeMethods.push m
+    if let some k := langKey then langs := langs.push (.attr .lang [k, m, name])
     if (← peek) == .punct "{" then
       -- A body: what an implementation gets if it does not write its own.
       let pats ← names.toList.mapM fun
@@ -628,7 +656,70 @@ private partial def parseTrait : P (List Item) := do
   let info : List Item :=
     if supers.isEmpty && defaults.isEmpty && params.isEmpty && assocs.isEmpty then []
     else [.traitInfo name supers.toList defaults.toList params assocs.toList pdefaults]
-  pure (.trait name methods.toList :: info ++ unsafeMethods.toList.map fun m => .attr .unsafeMethod [name, m])
+  pure (.trait name methods.toList :: info ++ unsafeMethods.toList.map (fun m => .attr .unsafeMethod [name, m]) ++ langs.toList)
+
+/-- The whole number an array's length written as a type stands for
+(`numberType`). -/
+private partial def lengthOf : TypeExpr → Option Nat
+  | .name "%lang::Z" [] => some 0
+  | .name "%lang::B0" [t] => (lengthOf t).map (2 * ·)
+  | .name "%lang::B1" [t] => (lengthOf t).map (2 * · + 1)
+  | _ => none
+
+/-- How a `#[repr(C)]` struct's name is told among the records a text is
+read with (`collectRecords`): a struct of any text of the program's, by its
+last name. -/
+def reprMark (name : String) : String := s!"%reprC:{name}"
+
+/-- How C takes and gives a value of a type (`extern "C"`): a whole
+number's width (with a sign if positive), a double (1000), a float (1001),
+an address (`cPointerKind`); or a struct by value, by its name (`.inr`),
+where it is a `#[repr(C)]` struct (`reprs`, `reprMark`). None for what C
+has no value of. -/
+private def cKindOf (reprs : List String) : Nat → TypeExpr → Option (Int ⊕ String)
+  | _, .name "i64" [] => some (.inl 64)
+  | _, .name "f64" [] => some (.inl 1000)
+  | _, .name "f32" [] => some (.inl 1001)
+  | _, .name "%lang::Ptr" [_] => some (.inl cPointerKind)
+  | _, .name "%lang::PtrMut" [_] => some (.inl cPointerKind)
+  | fuel, .name t [] =>
+    match scalars.lookup t, cTypes.lookup (lastSegment t), fuel with
+    | some (some w), _, _ => some (.inl w)
+    | _, some as, fuel + 1 => cKindOf reprs fuel (.name as [])
+    -- (Glorious's `Bool` is not C's: `std::c::c_bool` is.)
+    | none, none, _ => if reprs.contains (reprMark (lastSegment t)) then some (.inr t) else none
+    | _, _, _ => none
+  | _, _ => none
+
+/-- A type with C's names for its types (`cTypes`) the types they are: as
+an `extern` block's are, so are a `#[repr(C)]` struct's and an `extern "C"
+fn`'s, without being imported. -/
+private partial def cNamed : TypeExpr → TypeExpr
+  | .name t args => match cTypes.lookup t, args with
+    | some s, [] => .name s []
+    | _, _ => .name t (args.map cNamed)
+  | t => t
+
+/-- The shape (`cShape`) of a field of a `#[repr(C)]` struct, as what works
+it out: a scalar's written out, a struct's its own `T::c_shape()`. -/
+private partial def cShapeExpr (reprs : List String) (fuel : Nat) : TypeExpr → Option Flat.Gen.Expr
+  | .name "%lang::Fixed" [t, n] => do
+    let e ← cShapeExpr reprs fuel t
+    let k ← lengthOf n
+    pure (.call 0 (.name (some langQual) (.text "c_shape_array")) [e, .int k])
+  | .name "char" [] => some (.int (cScalarShape 4 false))
+  -- (`std::c::c_bool`: C's `bool`, a byte.)
+  | .name t [] => if lastSegment t == "c_bool" then some (.int (cScalarShape 1 false)) else scalarShape fuel (.name t [])
+  | t => scalarShape fuel t
+where
+  scalarShape (fuel : Nat) (t : TypeExpr) : Option Flat.Gen.Expr := match cKindOf reprs fuel t with
+    | some (.inl k) =>
+      if k == 1000 then some (.int (cScalarShape 8 true))
+      else if k == 1001 then some (.int (cScalarShape 4 true))
+      else if k == cPointerKind then some (.int (cScalarShape 8 false))
+      else some (.int (cScalarShape (k.natAbs / 8) false))
+    | some (.inr name) => some (.call 0 (.name none (.text s!"{name}::c_shape")) [])
+    | none => none
 
 /-- What is written before a declaration in `#[..]`, and the declaration:
 `next` reads the declaration. A function of its own, as the one below is,
@@ -642,11 +733,20 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
   expectPunct "["
   let name ← expectIdent
   let mut arg : String := ""
+  let mut more : Array String := #[]
   if ← acceptPunct "(" then
     arg ← expectIdent
-    -- (`#[derive(Clone, Debug)]`: refused below, by its name.)
+    -- (`#[link(name = "m")]`: what is said of the name, with it.)
+    if ← acceptPunct "=" then
+      match ← peek with
+      | .str codes =>
+        advance
+        arg := s!"{arg}={String.ofList (codes.map Char.ofNat)}"
+      | _ => failAt "expected a text: `#[link(name = \"m\")]`"
+    -- (`#[derive(Clone, Debug)]`: refused below, by its name;
+    -- `#[lang(Result, Ok, Err)]`: the keys of an `enum`'s constructors.)
     while ← acceptPunct "," do
-      let _ ← expectIdent
+      more := more.push (← expectIdent)
     expectPunct ")"
   else if ← acceptPunct "=" then
     match ← peek with
@@ -671,14 +771,58 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
     return items.map fun
       | .impl whole@{ params := ps, .. } => .impl { whole with params := (ps ++ [{ name := fallbackMark }]) }
       | item => item
+  -- `#[lang(key)]`: the declaration the compiler knows by `key`, whatever
+  -- it is named (`Attr.lang`); of an `enum`, its constructors' keys after.
+  if name == "lang" then
+    if arg.isEmpty then failAt "`#[lang(key)]` says the key"
+    let items ← next
+    let marks := items.filterMap fun item =>
+      match (match item with | .pub _ i => i | i => i) with
+      | .fn n .. | .alias n .. | .struct n .. | .trait n _ | .typeAlias n .. | .effect n .. =>
+        some (Item.attr .lang [arg, n])
+      | .enum n _ ctors =>
+        some (Item.attr .lang ([arg, n] ++ (more.toList.zip (ctors.map (·.1))).flatMap fun (k, c) => [k, c]))
+      | _ => none
+    if marks.isEmpty then failAt "`#[lang(key)]` is written before a declaration"
+    return items ++ marks
+  -- `#[prelude]` on a library declaration: every module of a program has
+  -- it, after what the module declares and brings and the prelude; an
+  -- `enum` with its constructors, an effect with its operations.
+  if name == "prelude" then
+    let items ← next
+    return items ++ items.filterMap fun item =>
+      match (match item with | .pub _ i => i | i => i) with
+      | .fn n .. | .alias n .. | .struct n .. | .trait n _ | .typeAlias n .. => some (Item.attr .prelude [n])
+      | .enum n _ ctors => some (Item.attr .prelude (n :: ctors.map (·.1)))
+      | .effect n _ ops => some (Item.attr .prelude (n :: ops.map (·.name)))
+      | _ => none
   let known := match name, arg with
     | "non_exhaustive", "" => true
     | "repr", "C" => true
     | "repr", "transparent" => true
     | "export_name", a => a != ""
+    | "link", a => a.startsWith "name=" && a.length > 5
     | _, _ => false
   unless known do
-    failAt s!"`#[{name}]` is not known: `#[non_exhaustive]`, `#[repr(C)]`, `#[repr(transparent)]` and `#[export_name = \"..\"]` are"
+    failAt s!"`#[{name}]` is not known: `#[non_exhaustive]`, `#[repr(C)]`, `#[repr(transparent)]`, `#[export_name = \"..\"]` and `#[link(name = \"..\")]` are"
+  -- `#[link(name = "m")]` before an `extern` block: the library its
+  -- functions are in, linked with the program (`-lm`).
+  if name == "link" then
+    let a ← peek
+    let b ← peek 1
+    unless a == .ident "extern" || ((a == .ident "pub" || a == .ident "unsafe") && b == .ident "extern") do
+      failAt "`#[link(name = \"..\")]` is written before an `extern` block"
+    let items ← next
+    return items ++ [.attr .link [(arg.drop 5).toString]]
+  -- `#[export_name = "name"]` before an `extern "C" fn`: the symbol C knows
+  -- it by.
+  if name == "export_name" then
+    let items ← next
+    unless items.any (· matches .attr .cExport _) do
+      failAt "`#[export_name = \"..\"]` is written before an `extern \"C\" fn` with a body"
+    return items.map fun
+      | .attr .cExport (f :: _ :: rest) => .attr .cExport (f :: arg :: rest)
+      | item => item
   -- (The calls written for it are numbered from where it is, as a
   -- literal's are, apart from the numbers of what is written: a generic
   -- one is given how to destroy what it is generic in.)
@@ -687,7 +831,15 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
   let numbered := fun (offset : Nat) =>
     if opened < 100000 then base + opened + 700000 + offset
     else 900000000000000000 + (base / 1000000) * 10000000000 + opened * 100 + offset
-  let items ← next
+  -- (C's names for its types are, in a `#[repr(C)]` struct's fields as in
+  -- an `extern` block, the types they are, without being imported.)
+  let itemAt ← peekTok
+  let items := (← next).map fun item =>
+    if name == "repr" && arg == "C" then match item with
+      | .struct n [] fields => .struct n [] (fields.map cNamed)
+      | .pub p (.struct n [] fields) => .pub p (.struct n [] (fields.map cNamed))
+      | item => item
+    else item
   let subject := items.findSome? fun item =>
     let item := match item with
       | .pub _ i => i
@@ -712,7 +864,7 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
       let names := (plain.findSome? fun
         | .fieldNames owner names _ => if owner == n && !names.isEmpty then some names else none
         | _ => none)
-      let call1 := fun (f : String) (id : Nat) (x : Flat.Gen.Expr) => Flat.Gen.Expr.call id (.name none (.text f)) [x]
+      let call1 := fun (f : String) (id : Nat) (x : Flat.Gen.Expr) => Flat.Gen.Expr.call id (.name (some langQual) (.text f)) [x]
       -- How a field lies in memory: its bytes, how a value of it is made
       -- the bits there, how the bits are made a value of it, and how they
       -- are read (so many bits, without a sign if below zero).
@@ -721,9 +873,9 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
         | .name "i64" [] => some (8, fun _ x => x, fun _ x => x, 64)
         | .name "f64" [] => some (8, call1 "f64_bits", call1 "f64_of", 64)
         | .name "f32" [] => some (4, call1 "f32_bits", call1 "f32_of", -32)
-        | .name "%prelude::Ptr" [_] =>
+        | .name "%lang::Ptr" [_] =>
           some (8, fun _ x => .proj x 0, call1 "Ptr", -64)
-        | .name "%prelude::PtrMut" [_] =>
+        | .name "%lang::PtrMut" [_] =>
           some (8, fun _ x => .proj x 0, call1 "PtrMut", -64)
         | .name t [] =>
           match scalars.lookup t, cTypes.lookup (lastSegment t), fuel with
@@ -749,17 +901,17 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
         -- (The calls of field `k`'s write numbered from `8 * k`, of its read
         -- from `8 * k + 4`.)
         let place := fun (off first : Nat) =>
-          .call (numbered first) (.name none (.text "int_add")) [.name none (.text "%at"), call1 "usize_of" (numbered (first + 1)) (.int off)]
+          .call (numbered first) (.name (some langQual) (.text "int_add")) [.name none (.text "%at"), call1 "usize_of" (numbered (first + 1)) (.int off)]
         let vars := (List.range fields.length).map fun i => s!"%f{i}"
         let taken : Pattern := match names with
           | some ns =>
             .ctor (.text n) none (.marked .record [] :: (ns.zip vars).map fun (f, v) => .marked (.field f) [.var (.text v)])
           | none => .ctor (.text n) none (vars.map (Pattern.var ∘ .text))
         let writes : List Flat.Gen.Stmt := ((places.toList.zip vars).zipIdx).map fun (((off, into, _, _, bytes), v), k) =>
-          .expr (.call (numbered (8 * k + 2)) (.name none (.text "ptr_write"))
+          .expr (.call (numbered (8 * k + 2)) (.name (some langQual) (.text "ptr_write"))
             [place off (8 * k), .int (8 * bytes), into (numbered (8 * k + 3)) (.name none (.text v))])
         let reads : List Flat.Gen.Expr := (places.toList.zipIdx).map fun ((off, _, back, how, _), k) =>
-          back (numbered (8 * k + 7)) (.call (numbered (8 * k + 6)) (.name none (.text "ptr_read")) [place off (8 * k + 4), .int how])
+          back (numbered (8 * k + 7)) (.call (numbered (8 * k + 6)) (.name (some langQual) (.text "ptr_read")) [place off (8 * k + 4), .int how])
         let built : Flat.Gen.Expr := match names with
           | some ns =>
             .call 0 (.name none (.text n))
@@ -774,16 +926,113 @@ private partial def parseAttributed (next : P (List Item)) : P (List Item) := do
           .unsafeFn s!"{n}::c_write",
           Item.fnOf s!"{n}::c_read" [some usize] (some self) [.mk [.var (.text "%at")] [.expr built]],
           .unsafeFn s!"{n}::c_read"]
+      -- Its shape as C lays it out (`T::c_shape()`, worked out at compile
+      -- time): what a foreign call is told of it where it is passed by
+      -- value.
+      -- (Else the first field that is not, by its name and type, where the
+      -- struct is.)
+      let reprs := (← read).records
+      let some shapes := fields.mapM (cShapeExpr reprs 4)
+        | let bad := (fields.zipIdx.find? fun (t, _) => (cShapeExpr reprs 4 t).isNone).getD (.hole, 0)
+          let field := match names with
+            | some ns => s!"`{ns.getD bad.2 (toString bad.2)}`"
+            | none => s!"{bad.2}"
+          throw s!"{itemAt.line}:{itemAt.col}: field {field} of `{n}` is a `{bad.1.spell}`: a `#[repr(C)]` struct's fields are whole numbers, floats, addresses (`*const T`, `*mut T`), arrays of them and `#[repr(C)]` structs"
+      let start := Flat.Gen.Expr.int (cShape 0 1 0 0)
+      let fold := shapes.foldl (fun acc s => Flat.Gen.Expr.call 0 (.name (some langQual) (.text "c_shape_then")) [acc, s]) start
+      let shapeFn := s!"{n}::c_shape"
+      let shape : Item := .fn shapeFn [] [] (some (.name "i64" []))
+        { Flat.ofClauses [.mk [] [.expr (.call 0 (.name (some langQual) (.text "c_shape_end")) [fold])]] with comptime := some (.named shapeFn) }
+      made := made ++ [shape, .attr .own [shapeFn, n, "c_shape"], .attr .reprC [n]]
+    -- (What it has of its own is as visible as it is.)
+    let parent := items.findSome? fun
+      | .pub p (.struct ..) => some p
+      | _ => none
+    if let some p := parent then
+      made := made.map fun
+        | item@(.fn ..) => .pub p item
+        | item => item
   match subject with
   | some _ => pure (items ++ made)
   | none => failAt s!"`#[{name}]` is written before a type or a function"
 
-/-- `extern "C" { .. }`: the functions it declares. -/
-private partial def parseExtern : P (List Item) := do
+/-- `extern "C" fn name(..) -> R { .. }`, read by `next` after `extern "C"`:
+a function written in the language that C can call, by its name or its
+`#[export_name]`. Beside it, what its C signature is (`name$c_signature`,
+worked out at compile time: what C gives it and what it gives, each as
+`cKindOf` says it, a struct by its shape, then 0) and, where C gives it
+whole numbers and addresses alone, the function the Rust VM gives them to
+(`name$c_entry`). -/
+private partial def parseExternFn (next : P (List Item)) : P (List Item) := do
+  -- (Its calls numbered from where it is, apart from the numbers of what is
+  -- written, as an attribute's are: those of a generic function are given
+  -- how to destroy what it is generic in.)
+  let base := (← read).base
+  let opened ← get
+  let numbered := fun (offset : Nat) =>
+    if opened < 100000 then base + opened + 400000 + offset
+    else 800000000000000000 + (base / 1000000) * 10000000000 + opened * 100 + offset
+  let items := (← next).map fun (item : Item) => match item with
+    | .fn g tps annots ret b => Item.fn g tps (annots.map fun (a : Option TypeExpr) => a.map cNamed) (ret.map cNamed) b
+    | item => item
+  let found := items.findSome? fun
+    | .fn g tps annots ret _ => some (g, tps, annots, ret)
+    | _ => none
+  let some (g, tps, annots, ret) := found
+    | failAt "expected a function after `extern \"C\"`"
+  unless tps.isEmpty do failAt s!"`{g}`: an `extern \"C\" fn` is not generic"
+  let nm := fun (s : String) => Flat.Gen.Expr.name none (.text s)
+  let said := "an `extern \"C\" fn` takes and gives whole numbers, floats, addresses (`*const T`, `*mut T`) and `#[repr(C)]` structs"
+  let reprs := (← read).records
+  let kindOf : TypeExpr → Option (Int ⊕ String) := fun t => match t with
+    | .tuple [] => some (.inl 0)
+    | t => cKindOf reprs 4 t
+  let some params := annots.mapM id | failAt s!"{said}: `{g}`'s parameters are written with their types"
+  let some kinds := params.mapM kindOf | failAt s!"{said}: `{g}` takes another"
+  let retT := ret.getD (.tuple [])
+  let some retKind := kindOf retT | failAt s!"{said}: `{g}` gives another"
+  let kindExpr : (Int ⊕ String) → Flat.Gen.Expr := fun
+    | .inl k => .int k
+    | .inr t => .call 0 (nm s!"{t}::c_shape") []
+  let sigName := s!"{g}$c_signature"
+  let signature : Item := .fn sigName [] [] none
+    { Flat.ofClauses [.mk [] [.expr (.tuple ((retKind :: kinds).map kindExpr ++ [Flat.Gen.Expr.int 0]))]] with comptime := some (.named sigName) }
+  -- (On the Rust VM, C's whole numbers and addresses given to the function
+  -- as its types have them.)
+  let plain : (Int ⊕ String) → Bool := fun
+    | .inl k => k != 1000 && k != 1001
+    | .inr _ => false
+  let entryName := s!"{g}$c_entry"
+  let usize := TypeExpr.name "usize" []
+  let entry : List Item :=
+    if (retKind :: kinds).all plain then
+      let given : List (TypeExpr × Flat.Gen.Expr) := (params.zipIdx).map fun ((t : TypeExpr), (i : Nat)) => match t with
+        | .name "%lang::Ptr" [_] => (usize, Flat.Gen.Expr.call (numbered (2 * i)) (.name (some langQual) (.text "ptr_at")) [nm s!"%a{i}"])
+        | .name "%lang::PtrMut" [_] => (usize, .call (numbered (2 * i)) (.name (some langQual) (.text "ptr_mut_at")) [nm s!"%a{i}"])
+        | t => (t, nm s!"%a{i}")
+      let called := Flat.Gen.Expr.call (numbered (2 * params.length)) (nm g) (given.map (·.2))
+      let (gives, body) : TypeExpr × Flat.Gen.Expr := match retT with
+        | .name "%lang::Ptr" [_] => (usize, Flat.Gen.Expr.call (numbered (2 * params.length + 1)) (.name (some langQual) (.text "ptr_address")) [called])
+        | .name "%lang::PtrMut" [_] => (usize, .call (numbered (2 * params.length + 1)) (.name (some langQual) (.text "ptr_mut_address")) [called])
+        | t => (t, called)
+      let pats := (List.range params.length).map fun i => Pattern.var (.text s!"%a{i}")
+      [Item.fnOf entryName (given.map fun (t, _) => some t) (some gives) [.mk pats [.expr body]], Item.unsafeFn entryName]
+    else []
+  -- (Where C gives or takes a float or a struct by value, the Rust VM has no
+  -- way to give it what C passes: `c_callback` of it says so there, by
+  -- this mark, `Elab`; natively its bridge is given.)
+  let native : List Item := if entry.isEmpty then [Item.fnOf s!"{g}$c_native" [] (some (.tuple [])) [.mk [] [.expr (.tuple [])]]] else []
+  pure (items ++ [signature] ++ entry ++ native
+    ++ [Item.attr .cExport [g, g, sigName, if entry.isEmpty then "" else entryName, ""]])
+
+/-- `extern "C" { .. }`: the functions it declares; `extern "C" fn` with a
+body, read by `next`: `parseExternFn`. -/
+private partial def parseExtern (next : P (List Item)) : P (List Item) := do
   -- `extern "C" { fn name(a: usize) -> i32; }`: functions that are not
   -- written in the language, each called by its name as C has it.
   advance
   if let .str _ := ← peek then advance
+  if (← peek) == .ident "fn" then return ← parseExternFn next
   expectPunct "{"
   let mut items : Array Item := #[]
   repeat
@@ -809,48 +1058,69 @@ private partial def parseExtern : P (List Item) := do
     -- what C gives is made a value of it, what C gives (so many bits; 1000
     -- a double, 1001 a float), and where C takes it (0 with the whole
     -- numbers and addresses, 1 as a double, 2 as a float).
-    let call1 := fun (f : String) (x : Flat.Gen.Expr) => Flat.Gen.Expr.call 0 (.name none (.text f)) [x]
+    let call1 := fun (f : String) (x : Flat.Gen.Expr) => Flat.Gen.Expr.call 0 (.name (some langQual) (.text f)) [x]
     let rec kind (site : Nat) (fuel : Nat) : TypeExpr →
         P (TypeExpr × (Flat.Gen.Expr → Flat.Gen.Expr) × (Flat.Gen.Expr → Flat.Gen.Expr) × Int × Nat) := fun t =>
       match t with
       | .name "i64" [] => pure (t, id, id, 64, 0)
       | .name "f64" [] => pure (t, call1 "f64_bits", call1 "f64_of", 1000, 1)
       | .name "f32" [] => pure (t, call1 "f32_bits", call1 "f32_of", 1001, 2)
-      | .name "%prelude::Ptr" [_] =>
-        pure (t, fun x => .call site (.name none (.text "ptr_address")) [x],
-          fun r => .call site (.name none (.text "ptr_at")) [r], 64, 0)
-      | .name "%prelude::PtrMut" [_] =>
-        pure (t, fun x => .call site (.name none (.text "ptr_mut_address")) [x],
-          fun r => .call site (.name none (.text "ptr_mut_at")) [r], 64, 0)
+      | .name "%lang::Ptr" [_] =>
+        pure (t, fun x => .call site (.name (some langQual) (.text "ptr_address")) [x],
+          fun r => .call site (.name (some langQual) (.text "ptr_at")) [r], 64, 0)
+      | .name "%lang::PtrMut" [_] =>
+        pure (t, fun x => .call site (.name (some langQual) (.text "ptr_mut_address")) [x],
+          fun r => .call site (.name (some langQual) (.text "ptr_mut_at")) [r], 64, 0)
       | .name name [] =>
         match scalars.lookup name, cTypes.lookup (lastSegment name), fuel with
         -- (A whole number is given as it is, of its type.)
         | some (some w), _, _ => pure (t, id, id, w, 0)
         -- C's own names for its types are the types they are here.
         | _, some as, fuel + 1 => kind site fuel (.name as [])
-        | _, _, _ => failAt s!"a foreign function takes and gives whole numbers, floats and addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`), not `{name}`"
-      | _ => failAt "a foreign function takes and gives whole numbers, floats and addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`)"
+        | _, _, _ => failAt s!"a foreign function takes and gives whole numbers, floats, addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`) and `#[repr(C)]` structs, not `{name}`"
+      | _ => failAt "a foreign function takes and gives whole numbers, floats, addresses (`i64`, a type such as `i32`, `usize` or `f64`, `*const T`, `*mut T`) and `#[repr(C)]` structs"
+    -- A `#[repr(C)]` struct is given to C by value from memory of its own,
+    -- where it is written as C lays it out (`c_given`), with its shape
+    -- (`T::c_shape()`): where C keeps it is the foreign call's to work out
+    -- (`3`). One C gives is written by C to memory (`c_room`), given to the
+    -- call before what C takes, and read from it (`c_taken`).
+    let reprs := (← read).records
+    let nm := fun (s : String) => Flat.Gen.Expr.name none (.text s)
     let mut args : Array Flat.Gen.Expr := #[]
     let mut declared : Array TypeExpr := #[]
     let mut classes : Nat := 0
     let mut place : Nat := 1
+    let mut pre : Array Flat.Gen.Stmt := #[]
+    let mut post : Array Flat.Gen.Stmt := #[]
     for ((pid, p), i) in params.zipIdx do
-      let (ty, into, _, _, cls) ← kind pid 4 p
-      declared := declared.push ty
-      args := args.push (into (Flat.Gen.Expr.name none (.text s!"%a{i}")))
-      classes := classes + cls * place
-      place := place * 3
-    let (retTy, back, bits) ← match ret with
-      | .tuple [] => pure (TypeExpr.tuple [], (id : Flat.Gen.Expr → Flat.Gen.Expr), (0 : Int))
-      | t => do
-        let (ty, _, back, bits, _) ← kind retId 4 t
-        pure (ty, back, bits)
+      if let some (.inr t) := cKindOf reprs 4 p then
+        declared := declared.push p
+        pre := pre.push (.let_ (.var (.text s!"%s{i}")) (.call 0 (nm s!"{t}::c_shape") []))
+        pre := pre.push (.let_ (.var (.text s!"%p{i}")) (.call pid (.name (some langQual) (.text "c_given")) [nm s!"%s{i}", nm s!"%a{i}"]))
+        post := post.push (.expr (.call 0 (.name (some langQual) (.text "mem_free")) [nm s!"%p{i}"]))
+        args := args ++ #[nm s!"%s{i}", nm s!"%p{i}"]
+        classes := classes + 3 * place
+      else
+        let (ty, into, _, _, cls) ← kind pid 4 p
+        declared := declared.push ty
+        args := args.push (into (nm s!"%a{i}"))
+        classes := classes + cls * place
+      place := place * 4
     let symbol := name.toUTF8.toList.map fun b => Flat.Gen.Expr.int b.toNat
-    let call := Flat.Gen.Expr.call 0 (.name none (.text foreignCall))
-      (symbol ++ [.int 0, .int bits, .int classes] ++ args.toList)
-    let body : List Flat.Gen.Stmt := match ret with
-      | .tuple [] => [.expr call, .expr (.tuple [])]
-      | _ => [.expr (back call)]
+    let foreign := fun (bits : Int) (first : List Flat.Gen.Expr) =>
+      Flat.Gen.Expr.call 0 (nm foreignCall) (symbol ++ [.int 0, .int bits, .int classes] ++ first ++ args.toList)
+    let (retTy, body) ← match ret, cKindOf reprs 4 ret with
+      | .tuple [], _ =>
+        pure (TypeExpr.tuple [], pre.toList ++ [.expr (foreign 0 [])] ++ post.toList ++ [.expr (.tuple [])])
+      | _, some (.inr t) =>
+        let room : List Flat.Gen.Stmt := [.let_ (.var (.text "%rs")) (.call 0 (nm s!"{t}::c_shape") []),
+          .let_ (.var (.text "%rp")) (.call 0 (.name (some langQual) (.text "c_room")) [nm "%rs"])]
+        pure (ret, pre.toList ++ room ++ [.expr (foreign cStructKind [nm "%rs", nm "%rp"])] ++ post.toList
+          ++ [.expr (.call retId (.name (some langQual) (.text "c_taken")) [nm "%rp"])])
+      | t, _ => do
+        let (ty, _, back, bits, _) ← kind retId 4 t
+        if post.isEmpty then pure (ty, pre.toList ++ [.expr (back (foreign bits []))])
+        else pure (ty, pre.toList ++ [.let_ (.var (.text "%r")) (back (foreign bits []))] ++ post.toList ++ [.expr (nm "%r")])
     let pats := (List.range params.length).map fun i => Pattern.var (.text s!"%a{i}")
     items := items.push (Item.fnOf name (declared.toList.map some) (some retTy) [.mk pats body])
     items := items.push (.unsafeFn name)
@@ -882,11 +1152,13 @@ private partial def parseItemGroup : P (List Item) := do
   | .punct "#" =>
     parseAttributed parseItemGroup
   | .ident "pub" =>
-    let parent := (← acceptPub).getD false
+    let parent := (← acceptPub).getD .all
     -- `pub extern "C" { .. }`: each of its functions is `pub`.
     if (← peek) == .ident "extern" then
+      -- (`pub extern "C" fn`: exported, C's to link against.)
       return (← parseItemGroup).map fun
         | .fn name ps annots ret clauses => .pub parent (.fn name ps annots ret clauses)
+        | .attr .cExport [f, sym, sig, entry, _] => .attr .cExport [f, sym, sig, entry, "pub"]
         | item => item
     -- `pub use a::{b, c}` is `pub` for each; with a declaration, for it and
     -- not for what is written out beside it.
@@ -936,7 +1208,7 @@ private partial def parseItemGroup : P (List Item) := do
       pure (items ++ [.attr .unsafeImpl [tr.base, head.spell]])
     | _ => failAt "`unsafe` is written before `fn`, `trait` or `impl`, or before a block"
   | .ident "extern" =>
-    parseExtern
+    parseExtern parseItemGroup
   | .ident "struct" =>
     advance
     let name ← expectIdent
@@ -968,7 +1240,7 @@ private partial def parseItemGroup : P (List Item) := do
       -- A constructor's fields are as visible as the type.
       -- (Kept for one without names too: how many fields it has is what
       -- `..` in a pattern stands for the rest of.)
-      named := named.push (.fieldNames c names (fields.map fun _ => true))
+      named := named.push (.fieldNames c names (fields.map fun _ => some .all))
       if !(← acceptPunct ",") then break
     expectPunct "}"
     pure (.enum name params ctors.toList :: named.toList
@@ -1089,6 +1361,12 @@ private def collectRecords (toks : Array Token) : List String := Id.run do
     match tok i, tok (i + 1) with
     | .ident "struct", .ident name =>
       if tok (pastWhere (pastGenerics (i + 2))) == .punct "{" then out := name :: out
+      -- (`#[repr(C)]` before it, `pub` between: one C may be given by
+      -- value, `reprMark`.)
+      let k := if i ≥ 1 && tok (i - 1) == .ident "pub" then i - 1 else i
+      if k ≥ 7 && tok (k - 7) == .punct "#" && tok (k - 6) == .punct "[" && tok (k - 5) == .ident "repr"
+          && tok (k - 4) == .punct "(" && tok (k - 3) == .ident "C" && tok (k - 2) == .punct ")" && tok (k - 1) == .punct "]" then
+        out := reprMark name :: out
     | .ident "enum", .ident _ =>
       -- Each constructor at the top of the enum's braces that has braces.
       let mut j := pastWhere (pastGenerics (i + 2))
@@ -1107,25 +1385,42 @@ private def collectRecords (toks : Array Token) : List String := Id.run do
     | _, _ => pure ()
   out
 
-/-- Collect the fixity declarations of a token stream. -/
+/-- Collect the fixity declarations of a token stream. With `refuseConflicts`
+(the tokens of one module, from no fixities), two declarations of one
+operator's infix fixity, or of its prefix one, that say different things
+are refused (specification 14: conflicting explicit fixities are errors). -/
 private def collectFixities (toks : Array Token) (fix : Fixities)
-    (here : Nat → Bool := fun _ => true) : Except String Fixities := do
+    (here : Nat → Bool := fun _ => true) (refuseConflicts : Bool := false) : Except String Fixities := do
   let mut fix := fix
   for i in [0:toks.size] do
     match toks[i]?.map (·.tok), toks[i + 1]?.map (·.tok), toks[i + 2]?.map (·.tok) with
     | some (.ident kind), some (.int prec), some nameTok =>
       if fixityKinds.contains kind && here i then
+        let line := (toks[i]?.getD default).line
         let name ← match nameTok with
           | .ident s => pure s
           | .op s => pure s
-          | _ => throw s!"{(toks[i]?.getD default).line}: a fixity declaration needs an operator name"
+          | _ => throw s!"{line}: a fixity declaration needs an operator name"
         if prec > 255 then
-          throw s!"{(toks[i]?.getD default).line}: a precedence is from 0 to 255, and `{name}` is given {prec}"
+          throw s!"{line}: a precedence is from 0 to 255, and `{name}` is given {prec}"
+        let conflict := fun (before : String) =>
+          s!"{line}: `{kind} {prec} {name}` conflicts with `{before} {name}` declared before in this module: an operator has one infix fixity and one prefix fixity"
         if kind == "prefix" then
+          if refuseConflicts then
+            if let some p := fix.prefixes.lookup name then
+              unless p == prec do throw (conflict s!"prefix {p}")
           fix := { fix with prefixes := (name, prec) :: fix.prefixes }
         else
           let assoc := if kind == "infixl" then Assoc.left
             else if kind == "infixr" then Assoc.right else Assoc.non
+          if refuseConflicts then
+            if let some (p, a) := fix.infixes.lookup name then
+              unless p == prec && a == assoc do
+                let k := match a with
+                  | .left => "infixl"
+                  | .right => "infixr"
+                  | .non => "infix"
+                throw (conflict s!"{k} {p}")
           fix := { fix with infixes := (name, prec, assoc) :: fix.infixes }
         -- `= function`: the function the operator stands for in this place.
         match toks[i + 3]?.map (·.tok), toks[i + 4]?.map (·.tok) with
@@ -1233,7 +1528,7 @@ def textSyntax (base : List String) (src : String) (lexed : Option (Array Token)
   let mut own : List (List String × Fixities) := []
   let mut uses : List (List String × List String × Bool) := []
   for rel in ([] :: mods.toList).eraseDups do
-    own := own ++ [(base ++ rel, ← collectFixities toks {} (fun i => mods[i]? == some rel))]
+    own := own ++ [(base ++ rel, ← collectFixities toks {} (fun i => mods[i]? == some rel) (refuseConflicts := true))]
   for i in [0:toks.size] do
     if tok i == .ident "use" then
       let first := i == 0 || match tok (i - 1) with
@@ -1456,7 +1751,7 @@ where
     let mut added : Array Token := if hasWhere then #[] else #[mk (.ident "where")]
     for (p, k) in packs.zipIdx do
       if hasWhere || k > 0 then added := added.push (mk (.punct ","))
-      added := added ++ #[mk (.ident p), mk (.punct ":"), mk (.ident "Spread")]
+      added := added ++ #[mk (.ident p), mk (.punct ":"), mk (.ident langQual), mk (.punct "::"), mk (.ident "Spread")]
     return toks.extract 0 b ++ added ++ toks.extract b toks.size
   /-- The first list of values spread that `spreadValues` writes otherwise,
   written so; none if none is left. -/
@@ -1616,19 +1911,26 @@ partial def describable (t : TypeExpr) : Bool :=
   | .tuple _ => false
   | _ => false
 
-/-- The text of `impl Reflect for` a declared type, or nothing. -/
+/-- The text of `impl Reflect for` a declared type, or nothing. What it
+names of the library it names by the keys the library marks it with
+(`%lang::key`, `langQual`), whatever the program has in scope; the trait's
+functions it writes are those of the trait so marked. -/
 def reflectText (name : String) (params : List TypeParam) (isPub : Bool)
     (ctors : List (String × List TypeExpr × List String × List Bool)) (enum : Bool) : Option String := Id.run do
+  let lib := fun (key : String) => s!"{langQual}::{key}"
+  let flag := fun (b : Bool) => lib (if b then "true" else "false")
+  -- (`if(c) { a } else { b }`, by the functions the library marks so.)
+  let ifElse := fun (c a b : String) => s!"{lib "else"}({lib "if"}({c}) \{ {a} }, \{ {b} })"
   let tys := (params.filter (·.kind == .type)).map (·.name)
   let head := if params.isEmpty then name else s!"{name}<{", ".intercalate (params.map (·.name))}>"
   let generics := if params.isEmpty then "" else s!"<{", ".intercalate (params.map TypeParam.written)}>"
-  let bounds := if tys.isEmpty then "" else " where " ++ ", ".intercalate (tys.map (· ++ ": std::reflect::Reflect"))
+  let bounds := if tys.isEmpty then "" else " where " ++ ", ".intercalate (tys.map (· ++ s!": {lib "Reflect"}"))
   let fieldInfo := fun (n : String) (t : TypeExpr) (p : Bool) =>
-    s!"std::reflect::field_info({quoted n}, {quoted t.spell}, {if p then "true" else "false"})"
+    s!"{lib "field_info"}({quoted n}, {quoted t.spell}, {flag p})"
   let variants := ctors.map fun (c, fs, ns, ps) =>
-    s!"std::reflect::variant_info({quoted c}, [{", ".intercalate ((fs.zip (ns.zip ps)).map fun (t, n, p) => fieldInfo n t p)}])"
-  let kind := if enum then "std::reflect::KindEnum" else "std::reflect::KindStruct"
-  let info := s!"std::reflect::type_info_of({quoted name}, {kind}, {if isPub then "true" else "false"}, [{", ".intercalate variants}])"
+    s!"{lib "variant_info"}({quoted c}, [{", ".intercalate ((fs.zip (ns.zip ps)).map fun (t, n, p) => fieldInfo n t p)}])"
+  let kind := lib (if enum then "KindEnum" else "KindStruct")
+  let info := s!"{lib "type_info_of"}({quoted name}, {kind}, {flag isPub}, [{", ".intercalate variants}])"
   -- (Each constructor's pattern, its fields bound `f0`, `f1`, ..)
   let pattern := fun (c0 : String) (fs : List TypeExpr) (ns : List String) =>
     -- (An enum's constructor by its type's name: another type of the
@@ -1638,25 +1940,30 @@ def reflectText (name : String) (params : List TypeParam) (isPub : Bool)
     if fs.isEmpty then c
     else if named then s!"{c} \{ {", ".intercalate ((ns.zipIdx).map fun (n, k) => s!"{n}: f{k}")} }"
     else s!"{c}({", ".intercalate ((List.range fs.length).map (s!"f{·}"))})"
+  -- (Whether a field is described or set: it is `pub`, or `all` is asked.)
+  let shown := fun (p : Bool) => if p then flag true else "all"
   let describeArm := fun (c : String) (fs : List TypeExpr) (ns : List String) (ps : List Bool) =>
     let parts := (fs.zip (ns.zip ps)).zipIdx.map fun ((t, n, p), k) =>
-      let value := if t.spell == "Bool" then s!"std::reflect::FlagValue(*f{k})"
-        else if describable t then s!"std::reflect::reflect_describe(f{k}, all, token)" else s!"std::reflect::OpaqueValue({quoted t.spell})"
-      s!"if({if p then "true" else "all"}) \{ std::vec::Vec::push(&mut fields, ({quoted n}, {value})) } else \{ () };"
-    s!"{pattern c fs ns} => let mut fields = std::vec::Vec::new(); {" ".intercalate parts} std::reflect::StructValue({quoted c}, fields)"
+      let value := if describable t then s!"{lib "reflect_describe"}(f{k}, all, token)" else s!"{lib "OpaqueValue"}({quoted t.spell})"
+      ifElse (shown p) s!"{lib "reflect_field"}(&mut fields, {quoted n}, {value})" "()" ++ ";"
+    s!"{pattern c fs ns} => let mut fields = {lib "reflect_fields"}(); {" ".intercalate parts} {lib "StructValue"}({quoted c}, fields)"
   let setArm := fun (c : String) (fs : List TypeExpr) (ns : List String) (ps : List Bool) =>
-    let tries := (fs.zip (ns.zip ps)).zipIdx.map fun ((t, n, p), k) =>
-      let set := if t.spell == "Bool" then s!"match(std::reflect::reflect_bool(text)) \{ Some(b) => *f{k} = b; Ok(std::reflect::FlagValue(b)), None => Err(String::from(\"not true or false\")) }"
-        else if describable t then s!"std::reflect::reflect_set(f{k}, text, all, token)" else s!"Err(String::from({quoted ("`" ++ n ++ "` is not set from text")}))"
-      s!"if(path == {quoted n}) \{ if({if p then "true" else "all"}) \{ {set} } else \{ Err(String::from({quoted ("`" ++ n ++ "` is private: set it with `set_field_unchecked`")})) } } else "
-    let none := s!"Err(String::from(\"no field `\") + path + \"` in `{c}`\")"
-    if tries.isEmpty then s!"{pattern c fs ns} => {none}" else s!"{pattern c fs ns} => {String.join tries}\{ {none} }"
+    let none := s!"{lib "reflect_no_field"}(path, {quoted c})"
+    let chain := ((fs.zip (ns.zip ps)).zipIdx.foldr (init := none) fun ((t, n, p), k) rest =>
+      let set := if describable t then s!"{lib "reflect_set"}(f{k}, text, all, token)"
+        else s!"{lib "reflect_refused"}({quoted ("`" ++ n ++ "` is not set from text")})"
+      let refused := s!"{lib "reflect_refused"}({quoted ("`" ++ n ++ "` is private: set it with `set_field_unchecked`")})"
+      ifElse s!"{lib "reflect_is"}(path, {quoted n})" (ifElse (shown p) set refused) rest)
+    s!"{pattern c fs ns} => {chain}"
   let arms := fun (f : String → List TypeExpr → List String → List Bool → String) =>
     ", ".intercalate (ctors.map fun (c, fs, ns, ps) => f c fs ns ps)
-  some s!"impl{generics} std::reflect::Reflect for {head}{bounds} \{
-    const INFO: std::reflect::TypeInfo = {info};
-    fn describe_as(v: &{head}, all: Bool, token: std::reflect::Unchecked) -> std::reflect::Described \{ if(if(all) \{ true } else \{ {if isPub then "true" else "false"} }) \{ match(v) \{ {arms describeArm} } } else \{ std::reflect::OpaqueValue({quoted name}) } }
-    fn set_from(v: &mut {head}, path: &str, text: &str, all: Bool, token: std::reflect::Unchecked) -> Result<std::reflect::Described, String> \{ match(v) \{ {arms setArm} } }
+  let described := lib "Described"
+  let hidden := s!"{lib "OpaqueValue"}({quoted name})"
+  let describeBody := ifElse s!"{lib "reflect_shown"}(all, {flag isPub})" s!"{lib "match"}(v) \{ {arms describeArm} }" hidden
+  some s!"impl{generics} {lib "Reflect"} for {head}{bounds} \{
+    const INFO: {lib "TypeInfo"} = {info};
+    fn describe_as(v: &{head}, all: {lib "Bool"}, token: {lib "Unchecked"}) -> {described} \{ {describeBody} }
+    fn set_from(v: &mut {head}, path: &str, text: &str, all: {lib "Bool"}, token: {lib "Unchecked"}) -> {lib "Result"}< {described}, {lib "String"}> \{ {lib "match"}(v) \{ {arms setArm} } }
 }
 "
 
@@ -1672,7 +1979,7 @@ def reflectTexts (items : List Item) : List String := Id.run do
       ((items.drop (k + 1)).takeWhile fun
         | .fieldNames c _ _ => !c.startsWith "%"
         | _ => false).filterMap fun
-        | .fieldNames c ns ps => some (c, ns, ps)
+        | .fieldNames c ns ps => some (c, ns, ps.map Option.isSome)
         | _ => none
     let fieldsOf := fun (c : String) (n : Nat) =>
       -- (A constructor's fields without names are named by their places.)
@@ -1707,7 +2014,19 @@ def reflectionsOf (fix : Fixities) (items : List Item) (base : Nat) (records : L
   if reflectionFree.contains path then return []
   let texts := reflectTexts items
   if texts.isEmpty then return []
-  let gtoks ← lex (String.join texts)
+  -- (`%lang`, which no program's text can write, one name: what the text
+  -- names of the library, `%lang::key`.)
+  let lexed ← lex (String.join texts)
+  let mut gtoks : Array Token := #[]
+  let mut i := 0
+  while i < lexed.size do
+    let t := lexed[i]!
+    if t.tok == .op "%" && (lexed[i + 1]?.map (·.tok)) == some (.ident "lang") then
+      gtoks := gtoks.push { t with tok := .ident langQual }
+      i := i + 2
+    else
+      gtoks := gtoks.push t
+      i := i + 1
   let fix := if tables.isEmpty then fix else ((tables.lookup path).getD fix)
   let (gitems, ⟨_, glocal, _⟩) ← parseItems { toks := gtoks, fix, records, base, tables, path, fixed } ⟨0, #[], {}⟩
   pure ((gitems ++ glocal.toList).map fun

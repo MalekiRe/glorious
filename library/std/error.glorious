@@ -9,3 +9,64 @@ pub struct RangeError { pub offset: usize, pub length: usize }
 pub enum ReserveError { CapacityOverflow }
 // More things than a place can number.
 pub struct IndexOverflow;
+
+// Why the operating system refused: its number for the reason (`errno`).
+// A negative number is the name resolver's (`getaddrinfo`'s); 0 is a
+// writer that took nothing.
+pub struct IoError { pub code: i64 }
+impl Use<[0, *]> for IoError {}
+// `IoError { code: 2 }`, the system's number.
+impl Debug for IoError {
+    fn fmt(e: &IoError, out: &mut Formatter) { Formatter::write_str(out, "IoError { code: "); Debug::fmt(&e.code, out); Formatter::write_str(out, " }") }
+}
+
+// What kind of failure that number is, as Rust's `std::io::ErrorKind` has
+// them; those not told apart here are `Other`.
+pub enum ErrorKind {
+    NotFound, PermissionDenied, ConnectionRefused, ConnectionReset, ConnectionAborted,
+    HostUnreachable, NetworkUnreachable, NotConnected, AddrInUse, AddrNotAvailable,
+    BrokenPipe, AlreadyExists, WouldBlock, NotADirectory, IsADirectory, DirectoryNotEmpty,
+    ReadOnlyFilesystem, InvalidInput, InvalidData, InvalidFilename, TimedOut, WriteZero,
+    StorageFull, CrossesDevices, Interrupted, Unsupported, OutOfMemory, UnexpectedEof, Other
+}
+impl Use<[0, *]> for ErrorKind {}
+
+impl IoError {
+    pub fn from_raw_os_error(code: i64) -> Self { Self { code: code } }
+    pub fn raw_os_error(value: &Self) -> i64 { value.code }
+    pub fn kind(value: &Self) -> ErrorKind {
+        match(value.code) {
+            0 => ErrorKind::WriteZero,
+            1 => ErrorKind::PermissionDenied,
+            2 => ErrorKind::NotFound,
+            4 => ErrorKind::Interrupted,
+            11 => ErrorKind::WouldBlock,
+            12 => ErrorKind::OutOfMemory,
+            13 => ErrorKind::PermissionDenied,
+            17 => ErrorKind::AlreadyExists,
+            18 => ErrorKind::CrossesDevices,
+            61 => ErrorKind::UnexpectedEof,
+            20 => ErrorKind::NotADirectory,
+            21 => ErrorKind::IsADirectory,
+            22 => ErrorKind::InvalidInput,
+            28 => ErrorKind::StorageFull,
+            30 => ErrorKind::ReadOnlyFilesystem,
+            32 => ErrorKind::BrokenPipe,
+            36 => ErrorKind::InvalidFilename,
+            38 => ErrorKind::Unsupported,
+            39 => ErrorKind::DirectoryNotEmpty,
+            84 => ErrorKind::InvalidData,
+            95 => ErrorKind::Unsupported,
+            98 => ErrorKind::AddrInUse,
+            99 => ErrorKind::AddrNotAvailable,
+            101 => ErrorKind::NetworkUnreachable,
+            103 => ErrorKind::ConnectionAborted,
+            104 => ErrorKind::ConnectionReset,
+            107 => ErrorKind::NotConnected,
+            110 => ErrorKind::TimedOut,
+            111 => ErrorKind::ConnectionRefused,
+            113 => ErrorKind::HostUnreachable,
+            _ => ErrorKind::Other
+        }
+    }
+}

@@ -208,9 +208,9 @@ Details, and what each operation may do, are in `docs/unsafe.md`.
 | `extern "C" { fn ..; }` and `unsafe extern "C" { }`; calls unsafe | stable | P47; `tests/foreign.cases` | §16.1 |
 | C scalar names `c_int`, `c_long`, `c_double`, ... (x86-64 Linux) | stable | P47; `library/std/c.glorious` | §16.2 |
 | Arguments: whole numbers, `f32`, `f64`, addresses; VM: ≤ 6 integer and ≤ 8 float arguments | unstable | `vm/src/lib.rs` 1212-1297; `Native.lean` 1771- | §16.2 |
-| Structs, `#[repr(C)]` values, C function pointer types as arguments | not implemented | P47 | §16.2 |
+| `#[repr(C)]` structs by value and by pointer (x86-64 System V) | unstable | DEC "C interop: `#[repr(C)]` by value"; `tests/foreign.cases` | §16.2: C function pointer types are `usize` |
 | `c_callback(f, n)`: C may call a callable that performs nothing, ≤ 5 integer arguments, never freed | unstable | `rt3.rs` 777-862; `lib.rs` 1299-1373; DEC "What C is given" | §16.3: needs a registration owner |
-| Exporting functions (`pub extern "C" fn`, `#[export_name]`) | not implemented | P47; DEC "What C is given" | §16.1 |
+| Exporting functions (`pub extern "C" fn`, `#[export_name]`), `glorious native --lib`, `glorious headers` | unstable | DEC "C interop: `#[repr(C)]` by value"; `tests/c/run.sh` | §16.1 |
 | Unwinding into C: the program stops (exit 2) | stable | `rt3.rs` 810-819; DEC "Handlers natively: fibers, threads and C" | §16.4 |
 | Symbol resolution: VM `dlsym` in the process, then `libm.so.6`; native: linked with `-lpthread -ldl -lm` | unstable | `lib.rs` 1254-1267; `Main.lean` 889-894 | §16.1: an explicitly configured import table |
 
@@ -238,11 +238,11 @@ The library spec numbers are its sections.
 | prelude: `Result`, `Option`, `Bool`, control functions, operators and their traits | stable | `library/prelude/core.glorious`, `operators.glorious`, `world.glorious`; library spec §3-§9 |
 | prelude: `Vec`, `String`, `&str`, `&[T]`, `Display`/`Debug`/`Formatter`, `say` | unstable | Rust's shape (DEC "`Vec` and iteration in the prelude", "`String`, `Display`, `Debug` and `Formatter` in the prelude"); library spec §13-§15 name `Str`/`Slice` (**Δ1**). `say`/`print` write without an effect (`world.glorious` 3; `scalars.glorious` 538): **Δ28** spec §1.3 "effects express observable requests" |
 | `std::option`, `result`, `cmp`, `int`, `char`, `value`, `tuple` | stable | small, function-only modules |
-| `std::vec`, `slice`, `iter`, `iterator`, `collections`, `map`, `set`, `hash` | unstable | library spec §14-§19; DEC "`HashMap` as Rust's alone, over `Vec`" |
-| `std::text`, `fmt` | unstable | §13, §21 |
+| `std::vec`, `slice`, `iter`, `iterator`, `collections`, `map`, `set`, `hash` | unstable | library spec §14-§19; DEC "`HashMap` as Rust's alone, over `Vec`"; `VecDeque` (ring buffer), `BinaryHeap`, `BTreeMap`/`BTreeSet` (not in the spec), `DoubleEndedIterator` and the adapters: DEC "The library, round 2"; what the spec asks against what exists: `docs/library-status.md` |
+| `std::text`, `fmt` | unstable | §12, §13, §21; searching, splitting, editing, `FromStr`/`parse`, `from_str_radix`/`format_radix`, strict UTF-8: DEC "The library, round 2". Splitting gives `Vec`s, not the spec's iterators (**Δ1**); float parsing exact to 19 significant digits, `fmt::fixed` to 17 |
 | `std::bytes`, `index`, `error`, `budget`, `parse`, `graph`, `source`, `diagnostic`, `fingerprint` | unstable | library spec §20, §21, §23-§26, §32; DEC "`std::bytes`, `std::index`, `std::error`", "Budgets, cursors, graphs and source maps" |
 | `std::json` | unstable | not in the library spec |
-| `std::host` (+ `std::io`, `fs`, `env`, `process` re-exports) | unstable | effects as library spec §27, types not (`&str` paths, `IoError` its own: DEC "The host is effects") |
+| `std::host` (+ `std::io`, `fs`, `env`, `process` re-exports) | unstable | effects as library spec §27, types not (`&str` paths, `IoError` its own: DEC "The host is effects"); `FileHandle` and `std::fs::File`, `Seek`, `read_exact`, `std::process::Command`: DEC "The library, round 2" (a `File` is affine, closed by `close`, where spec §29.2 makes it linear; no `Child`/`spawn`) |
 | `std::path`, `time`, `random` | unstable | §29 |
 | `std::stream` | unstable | §28 |
 | `std::generator`, `future`, `task` | unstable | §30; all single-threaded (`task.glorious` 1-3) |

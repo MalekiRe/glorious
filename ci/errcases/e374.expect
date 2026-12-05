@@ -1,1 +1,1 @@
-error: 6:5: in `main`: argument 1 of `c_callback`: expected `fn(usize, usize) -> i64`, found `fn(usize, usize) -> i64 / {Ask}` (effect `Ask` is not handled here)
+error: 6:5: in `main`: argument 1 of `c_callback`: expected `fn(_, _) -> i64`, found `fn(_, _) -> i64 / {Ask}` (effect `Ask` is not handled here)

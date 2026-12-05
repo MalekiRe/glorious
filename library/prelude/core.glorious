@@ -1,15 +1,22 @@
 
+#[lang(Result, Ok, Err)]
 enum Result<T, E> { Ok(T), Err(E) }
 
 // Truth is success. `Option<T>` is `Result<T, ()>` and `Bool` is `Option<()>`.
 type Option<T> = Result<T, ()>;
+#[lang(Bool)]
 type Bool = Result<(), ()>;
+#[lang(Some)]
 let Some: fn(_) -> Result<_, ()> = Ok;
+#[lang(None)]
 let None = Err(());
+#[lang(true)]
 let true: Result<(), ()> = Ok(());
+#[lang(false)]
 let false: Result<(), ()> = Err(());
 
 // Matching is applying a pattern callable: its clauses are the arms.
+#[lang(match)]
 fn match<S, R, F, e: EffectRow>(subject: S, arms: F) -> R / {| e}
 where F: Fn<(S,), Output = R, Effects = {| e}>, F: Use<[1, 1]>, S: Use<[1, 1]>, R: Use<[1, 1]>
 { tail arms(subject) }
@@ -20,6 +27,7 @@ where F: Fn<(S,), Output = R, Effects = {| e}>, F: Use<[1, 1]>, S: Use<[1, 1]>, 
 // failure it gives the body back: it was not run, so whatever it captured is
 // still there to be used. The body runs in an environment of its own (`E`),
 // and performs what `if` does.
+#[lang(if)]
 fn if<'e, E, A, X, B, F, e: EffectRow>(condition: Result<A, X>, body: F) -> Result<B, F> / {| e}
 where E: Environment<'e>, F: RunsIn<E, (A,), Output = B, Effects = {| e}>, F: Use<[1, 1]>, A: Use<[1, 1]>, B: Use<[1, 1]>
 {
@@ -34,6 +42,7 @@ where E: Environment<'e>, F: RunsIn<E, (A,), Output = B, Effects = {| e}>, F: Us
 // `if`, that is the body that was not run, given to run in an environment
 // too, so the fallback runs in its place, over what it captured.
 infixr 1 else
+#[lang(else)]
 fn else<'e, E, B, X, G, e: EffectRow>(value: Result<B, X>, fallback: G) -> B / {| e}
 where E: Environment<'e>, G: RunsIn<E, (X,), Output = B, Effects = {| e}>, X: Use<[1, 1]>, B: Use<[1, 1]>
 {
@@ -56,6 +65,7 @@ fn option<T, U>(value: Result<T, U>) -> Option<T> where T: Use<[1, 1]> {
 // The right operands of `and` and `or` are callables, run only when needed.
 // That of `and` is given what the left one found, as the body of an `if` is.
 infixl 3 and
+#[lang(and)]
 fn and<A, X, B, F, e: EffectRow>(left: Result<A, X>, right: F) -> Result<B, X> / {| e}
 where F: Fn<(A,), Output = Result<B, X>, Effects = {| e}>, F: Use<[0, 1]>, A: Use<[1, 1]>, X: Use<[1, 1]>, B: Use<[1, 1]>
 {

@@ -12,6 +12,11 @@ pub trait Iterator {
     type Item;
     fn next(&mut Self) -> Option<Self::Item>;
 }
+// What can also be asked for from its back (Rust's `DoubleEndedIterator`):
+// the two ends meet, and nothing is given twice.
+pub trait DoubleEndedIterator: Iterator {
+    fn next_back(&mut Self) -> Option<Self::Item>;
+}
 
 // What gives all its elements away, one after another, first to last.
 pub trait IntoIterator { type Iter; fn into_iter(Self) -> Iter }
@@ -20,6 +25,13 @@ pub trait IntoIterator { type Iter; fn into_iter(Self) -> Iter }
 impl<'a, T> Iterator for SliceIter<'a, T> {
     type Item = &'a T;
     fn next(it: &mut SliceIter<'a, T>) -> Option<&'a T> { SliceIter::next_ref(it) }
+}
+impl<'a, T> DoubleEndedIterator for SliceIter<'a, T> {
+    fn next_back(it: &mut SliceIter<'a, T>) -> Option<&'a T> {
+        let s = it.rest;
+        let n = s.len;
+        if(n == 0) { None } else { it.rest = unsafe { slice_at(s.at, n - 1) }; Some(unsafe { ptr_ref(ptr_elem(s.at, n - 1)) }) }
+    }
 }
 impl<'a, T> IntoIterator for &'a [T] { type Iter = SliceIter<'a, T>; fn into_iter(s: &'a [T]) -> SliceIter<'a, T> { s.iter() } }
 
@@ -49,50 +61,356 @@ impl<T, N> ToVec for [T; N] where T: Use<[1, 1]> {
 
 pub struct Vec<T> { at: *mut T, cap: usize, len: usize }
 
-// Sorting, bottom up: each run of 16 elements put in order (`vec_sort_runs`:
-// networks of 4 merged from both ends; a shorter last one by moving each
-// back among those before it), then runs twice as long
-// made of each two, until one is all (`vec_merge_passes`): first within
-// each block small enough to stay in the processor's cache while it is
-// merged (`vec_merge_blocks`), then the blocks. Stable: of two equal, the
-// earlier goes first.
-fn vec_sort_runs<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, lo: usize, n: usize, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
-    if(lo < n) {
-        let hi = if(lo + 16 < n) { lo + 16 } else { n };
-        let size = vec_elem_size(&*v);
-        // (A whole run: four of 4 put in order into the scratch memory,
-        // merged back into two of 8, those into the scratch memory as one,
-        // and that back; else by insertion.)
-        if(hi - lo == 16) {
-            let base = v.at;
-            let kept = ptr_mut_beside(v.at, scratch);
-            vec_sort4(ptr_elem(base, lo), ptr_elem(kept, lo), before);
-            vec_sort4(ptr_elem(base, lo + 4), ptr_elem(kept, lo + 4), before);
-            vec_sort4(ptr_elem(base, lo + 8), ptr_elem(kept, lo + 8), before);
-            vec_sort4(ptr_elem(base, lo + 12), ptr_elem(kept, lo + 12), before);
-            vec_merge_both(ptr_elem(kept, lo), ptr_elem(base, lo), 4, before);
-            vec_merge_both(ptr_elem(kept, lo + 8), ptr_elem(base, lo + 8), 4, before);
-            vec_merge_both(ptr_elem(base, lo), ptr_elem(kept, lo), 8, before);
-            unsafe { mem_copy(ptr_mut_address(ptr_elem(base, lo)), ptr_mut_address(ptr_elem(kept, lo)), 16 * size) }
+// Sorting, stably, in the shape of Rust's `slice::sort` (driftsort): runs
+// already in order found and kept (`vec_drift`), merged as powersort merges
+// them; what is between them put in order by a stable quicksort
+// (`vec_quicksort`), which partitions through the scratch memory down to
+// parts of at most `VEC_SMALL`, each sorted by networks, insertion and a
+// merge from both ends (`vec_small_sort`). Of two equal, the earlier goes
+// first. While the order is asked, the elements are all in the `Vec`, each
+// once: every step that asks it writes only the scratch memory, and what it
+// made is copied back after (so an order that is not one, or one that does
+// not come back, loses or doubles none).
+//
+// (32: two halves, each a network of 8 (`vec_sort8`) lengthened by
+// insertion to twice that.)
+const VEC_SMALL: usize = 32;
+
+// Elements moved by their bytes, `count` of them, from one place to another.
+unsafe fn vec_copy_elems<T>(to: *mut T, from: *mut T, count: usize) { mem_copy(ptr_mut_address(to), ptr_mut_address(from), int_wrapping_mul(count, size_of_at(to))) }
+// The place `i` elements before one.
+fn vec_back<T>(p: *mut T, i: usize) -> *mut T { ptr_elem(p, int_wrapping_mul(i, 18446744073709551615usize)) }
+fn vec_one_if(c: Bool) -> usize { match(c) { Ok(_) => 1, Err(_) => 0 } }
+// How many of the 64 bits, from the top, are zero.
+fn vec_leading_zeros(x: usize) -> usize {
+    if(x == 0) { 64 } else {
+        let mut y = x;
+        let mut z: usize = 0;
+        if(y < 4294967296usize) { z = z + 32; y = int_shl(y, 32) } else { () };
+        if(y < 281474976710656usize) { z = z + 16; y = int_shl(y, 16) } else { () };
+        if(y < 72057594037927936usize) { z = z + 8; y = int_shl(y, 8) } else { () };
+        if(y < 1152921504606846976usize) { z = z + 4; y = int_shl(y, 4) } else { () };
+        if(y < 4611686018427387904usize) { z = z + 2; y = int_shl(y, 2) } else { () };
+        if(y < 9223372036854775808usize) { z = z + 1 } else { () };
+        z
+    }
+}
+fn vec_log2(n: usize) -> usize { 63 - vec_leading_zeros(int_or(n, 1)) }
+// About the square root (Rust's `sqrt_approx`).
+fn vec_sqrt(n: usize) -> usize { let shift = (vec_log2(n) + 1) / 2; (int_shl(1, shift) + int_shr(n, shift)) / 2 }
+
+// The `n` at `at` sorted. A run is the length of a stretch from where the
+// last ended, twice over, and 1 if it is in order: those in order are runs
+// found (at least about √n long, so there are at most about √n of them) or,
+// `eager`, made by the small sort; the rest stretches of √n not yet sorted.
+// Each run is kept on a stack with its depth in the merge tree powersort
+// gives (the bits two midpoints, scaled to 2^62, share); one deeper than the
+// next is merged with what came after it first. Two not yet sorted are one
+// longer one; where one of two is sorted, the other is quicksorted and they
+// are merged. (Random elements: one quicksort of all.)
+fn vec_drift<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, eager: Bool, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
+    let scale = (4611686018427387904usize + n - 1) / n;
+    let least = vec_sqrt(n);
+    let mut runs: Vec<usize> = Vec::new();
+    let mut depths: Vec<usize> = Vec::new();
+    let mut scan: usize = 0;
+    let mut prev: usize = 1;
+    let mut going = true;
+    while({ going }) {
+        let next = if(scan < n) { vec_next_run(ptr_elem(at, scan), n - scan, least, eager, s, before) } else { 1 };
+        let depth = if(scan < n) {
+            let x = scan - prev / 2 + scan;
+            let y = scan + scan + next / 2;
+            vec_leading_zeros(int_xor(int_wrapping_mul(scale, x), int_wrapping_mul(scale, y)))
+        } else { 0 };
+        while({ runs.len > 1 and { *vec_at_ref(&depths, depths.len - 1) >= depth } }) {
+            let left = *vec_at_ref(&runs, runs.len - 1);
+            let both = left / 2 + prev / 2;
+            prev = vec_join_runs(ptr_elem(at, scan - both), both, left, prev, s, before);
+            runs.len = runs.len - 1;
+            depths.len = depths.len - 1
+        };
+        Vec::push(&mut runs, prev);
+        Vec::push(&mut depths, depth);
+        if(scan >= n) { going = false } else { scan = scan + next / 2; prev = next }
+    };
+    if(prev % 2 == 0) { vec_quicksort(at, n, s, 2 * vec_log2(n), false, before) } else { () }
+}
+// The run from `at` (`vec_drift`): one found in order (one strictly the
+// other way turned round), else one made, else one left for later.
+fn vec_next_run<T, e: EffectRow>(at: *mut T, len: usize, least: usize, eager: Bool, s: *mut T, before: &fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+    let found = if(len >= least) { vec_find_run(at, len, before) } else { 0 };
+    if(found / 2 >= least) {
+        if(found % 2 == 1) { vec_turn_round(at, found / 2, s) } else { () };
+        found / 2 * 2 + 1
+    } else { if(eager) {
+        let k = if(len < VEC_SMALL) { len } else { VEC_SMALL };
+        vec_small_sort(at, k, s, before);
+        k * 2 + 1
+    } else { if(len < least) { len * 2 } else { least * 2 } } }
+}
+// How long the run from `at` is (`len` is at least 2), in order or strictly
+// the other way, twice over; 1 more if the other way.
+fn vec_find_run<T, e: EffectRow>(at: *mut T, len: usize, before: &fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+    let down = (*before)(unsafe { ptr_ref(ptr_elem(at, 1)) }, unsafe { ptr_ref(at) });
+    let mut k: usize = 2;
+    if(down) { while({ k < len and { (*before)(unsafe { ptr_ref(ptr_elem(at, k)) }, unsafe { ptr_ref(ptr_elem(at, k - 1)) }) } }) { k = k + 1 } }
+    else { while({ k < len and { not((*before)(unsafe { ptr_ref(ptr_elem(at, k)) }, unsafe { ptr_ref(ptr_elem(at, k - 1)) })) } }) { k = k + 1 } };
+    k * 2 + vec_one_if(down)
+}
+fn vec_turn_round<T>(at: *mut T, len: usize, s: *mut T) {
+    let mut i: usize = 0;
+    while({ i < len }) { unsafe { vec_copy_elems(ptr_elem(s, i), ptr_elem(at, len - 1 - i), 1) }; i = i + 1 };
+    unsafe { vec_copy_elems(at, s, len) }
+}
+// Two runs one after the other (`vec_drift`) as one.
+fn vec_join_runs<T, e: EffectRow>(at: *mut T, len: usize, left: usize, right: usize, s: *mut T, before: &fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+    if(left % 2 == 1 or { right % 2 == 1 }) {
+        if(left % 2 == 0) { vec_quicksort(at, left / 2, s, 2 * vec_log2(left / 2), false, before) } else { () };
+        if(right % 2 == 0) { vec_quicksort(ptr_elem(at, left / 2), right / 2, s, 2 * vec_log2(right / 2), false, before) } else { () };
+        vec_merge(unsafe { slice_mut_at(at, len) }, left / 2, unsafe { slice_mut_at(s, len) }, before);
+        len * 2 + 1
+    } else { len * 2 }
+}
+// The sorted `mid` of `v` and its sorted rest merged into the scratch
+// memory `s`, then back. (Each a `&mut [T]`: what is read of one is not
+// written through the other, which native code is told, `noalias`.)
+fn vec_merge<T, e: EffectRow>(v: &mut [T], mid: usize, s: &mut [T], before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
+    let at = v.at;
+    let len = v.len;
+    let sp = s.at;
+    let mut l: usize = 0;
+    let mut r = mid;
+    let mut o: usize = 0;
+    while({ l < mid and { r < len } }) {
+        let c = (*before)(unsafe { ptr_ref(ptr_elem(at, r)) }, unsafe { ptr_ref(ptr_elem(at, l)) });
+        let su = vec_one_if(c);
+        unsafe { vec_copy_elems(ptr_elem(sp, o), match(c) { Ok(_) => ptr_elem(at, r), Err(_) => ptr_elem(at, l) }, 1) };
+        r = int_wrapping_add(r, su);
+        l = int_wrapping_add(l, int_xor(su, 1));
+        o = int_wrapping_add(o, 1)
+    };
+    unsafe { vec_copy_elems(ptr_elem(sp, o), ptr_elem(at, l), mid - l) };
+    unsafe { vec_copy_elems(ptr_elem(sp, o + mid - l), ptr_elem(at, r), len - r) };
+    unsafe { vec_copy_elems(at, sp, len) }
+}
+
+// Partitioned stably by a pivot, those before it first, the rest recursed
+// into, then the first part in turn; a part where none goes before the
+// pivot split instead into those not after it (done: all equal, for an
+// order) and the rest. After `limit` partitions of one part, its parts are
+// sorted by `vec_drift` making its runs (twice the depth halving takes:
+// pivots that keep splitting badly cost n log n at most). A part is in
+// memory first to last or, `turned`, last to first (`vec_partition`); one
+// sorted otherwise is turned round first.
+fn vec_quicksort<T, e: EffectRow>(at: *mut T, len: usize, s: *mut T, limit: usize, turned: Bool, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
+    let mut a = at;
+    let mut n = len;
+    let mut lim = limit;
+    let mut turn = turned;
+    let mut going = true;
+    while({ going }) {
+        if(n <= VEC_SMALL or { lim == 0 }) {
+            if(turn) { vec_turn_round(a, n, s) } else { () };
+            if(n <= VEC_SMALL) { vec_small_sort(a, n, s, before) } else { vec_drift(a, n, s, true, before) };
+            going = false
         } else {
-        // (An `if`, so that its cells are gone before the last call.)
-        if(lo + 1 < hi) {
-            let mut i = lo + 1;
-            while({ i < hi }) {
-                if((*before)(vec_at_ref(&*v, i), vec_at_ref(&*v, i - 1))) {
-                    unsafe { mem_copy(scratch, vec_slot(&*v, i), size) };
-                    let mut j = i;
-                    while({ j > lo and { (*before)(vec_scratch_ref(&*v, scratch), vec_at_ref(&*v, j - 1)) } }) {
-                        unsafe { mem_copy(vec_slot(&*v, j), vec_slot(&*v, j - 1), size) };
-                        j = j - 1
-                    };
-                    unsafe { mem_copy(vec_slot(&*v, j), scratch, size) }
-                } else { () };
-                i = i + 1
-            }
-        } else { () } };
-        tail vec_sort_runs(v, scratch, hi, n, before)
+            lim = lim - 1;
+            let p = vec_pivot(a, 0, n / 8 * 4, n / 8 * 7, n / 8, before);
+            let left = vec_partition(unsafe { slice_mut_at(a, n) }, unsafe { slice_mut_at(s, n) }, p, false, turn, before);
+            if(left == 0) {
+                // (All went to the back: still in their order, turned
+                // round now, the pivot with them.)
+                let same = vec_partition(unsafe { slice_mut_at(a, n) }, unsafe { slice_mut_at(s, n) }, if(turn) { p } else { n - 1 - p }, true, true, before);
+                a = ptr_elem(a, same);
+                n = n - same
+            } else {
+                vec_quicksort(ptr_elem(a, left), n - left, s, lim, true, before);
+                n = left
+            };
+            turn = left == 0
+        }
+    }
+}
+// The median of three places, each the median of three in its eighth of
+// the stretch it stands for, while an eighth has elements (Rust's
+// `median3_rec`).
+fn vec_pivot<T, e: EffectRow>(at: *mut T, x: usize, y: usize, z: usize, m: usize, before: &fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+    if(m >= 8) {
+        let m8 = m / 8;
+        let x2 = vec_pivot(at, x, x + m8 * 4, x + m8 * 7, m8, before);
+        let y2 = vec_pivot(at, y, y + m8 * 4, y + m8 * 7, m8, before);
+        let z2 = vec_pivot(at, z, z + m8 * 4, z + m8 * 7, m8, before);
+        vec_median3(at, x2, y2, z2, before)
+    } else { vec_median3(at, x, y, z, before) }
+}
+fn vec_median3<T, e: EffectRow>(at: *mut T, x: usize, y: usize, z: usize, before: &fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+    let xy = vec_one_if((*before)(unsafe { ptr_ref(ptr_elem(at, x)) }, unsafe { ptr_ref(ptr_elem(at, y)) }));
+    let xz = vec_one_if((*before)(unsafe { ptr_ref(ptr_elem(at, x)) }, unsafe { ptr_ref(ptr_elem(at, z)) }));
+    if(xy == xz) {
+        let yz = vec_one_if((*before)(unsafe { ptr_ref(ptr_elem(at, y)) }, unsafe { ptr_ref(ptr_elem(at, z)) }));
+        if(yz != xy) { z } else { y }
+    } else { x }
+}
+// Those of `v` before the pivot at `p` (`same`: not after it, the pivot
+// with them) to the front of the scratch memory `s` in order, the rest to
+// its back from the end, then all back at once: the first part first to
+// last, the rest turned round (`vec_quicksort`). They are read in their
+// order: from the last place back where they are `turned`. How many went
+// first. (No branch on the order, as Rust's `stable_partition`: the `i`th
+// read goes to the front's next place, or to the back's, `n - 1 - i`
+// places on less those that went to the front, and the count of those
+// moves past it or not. What is written to `s` is not read through `v`,
+// the pivot among it, which native code is told, `noalias`.)
+fn vec_partition<T, e: EffectRow>(v: &mut [T], s: &mut [T], p: usize, same: Bool, turned: Bool, before: &fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+    let at = v.at;
+    let n = v.len;
+    let sp = s.at;
+    let size = size_of_at(at);
+    let pivot = ptr_elem(at, p);
+    let pv = unsafe { ptr_ref(pivot) };
+    let first = if(turned) { ptr_elem(at, n - 1) } else { at };
+    let q = if(turned) { n - 1 - p } else { p };
+    // (`f` bytes went to the front; the back's next place for the `i`th is
+    // `f` bytes on from the `n - 1 - i`th.)
+    let f = vec_part_span(first, turned, sp, ptr_elem(sp, n - 1), 0, q, size, pv, same, before);
+    unsafe { mem_copy(ptr_mut_address(ptr_offset_bytes(vec_pick(same, sp, ptr_elem(sp, n - 1 - q)), f)), ptr_mut_address(pivot), size) };
+    let next = if(turned) { vec_back(first, q + 1) } else { ptr_elem(first, q + 1) };
+    let g = vec_part_span(next, turned, sp, vec_back(ptr_elem(sp, n - 1 - q), 1), int_wrapping_add(f, size * vec_one_if(same)), n - 1 - q, size, pv, same, before);
+    unsafe { vec_copy_elems(at, sp, n) };
+    g / size
+}
+// The `count` elements in their order from `x` (the next after it or,
+// `turned`, before it) partitioned (`vec_partition`), the first to `base`
+// or `back`, `f` bytes on; how many bytes went to the front then. Four at
+// a time while there are four.
+fn vec_part_span<'a, T, e: EffectRow>(x: *mut T, turned: Bool, base: *mut T, back: *mut T, f: usize, count: usize, size: usize, pivot: &'a T, same: Bool, before: &fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+    let fours = count / 4 * 4;
+    let mut m = f;
+    let mut r = back;
+    let mut y = x;
+    let up1 = size;
+    let up2 = int_wrapping_add(up1, size);
+    let up3 = int_wrapping_add(up2, size);
+    let up4 = int_wrapping_add(up3, size);
+    let down1 = int_wrapping_mul(up1, 18446744073709551615usize);
+    let down2 = int_wrapping_mul(up2, 18446744073709551615usize);
+    let down3 = int_wrapping_mul(up3, 18446744073709551615usize);
+    let down4 = int_wrapping_mul(up4, 18446744073709551615usize);
+    // (Counted by `r`: the element's size is not 0, `sort_by`.)
+    let stop = int_wrapping_add(ptr_mut_address(back), int_wrapping_mul(fours, down1));
+    if(not(same)) { if(not(turned)) {
+        while({ ptr_mut_address(r) != stop }) {
+            m = vec_part_less(y, base, r, m, size, pivot, before);
+            m = vec_part_less(ptr_offset_bytes(y, up1), base, ptr_offset_bytes(r, down1), m, size, pivot, before);
+            m = vec_part_less(ptr_offset_bytes(y, up2), base, ptr_offset_bytes(r, down2), m, size, pivot, before);
+            m = vec_part_less(ptr_offset_bytes(y, up3), base, ptr_offset_bytes(r, down3), m, size, pivot, before);
+            y = ptr_offset_bytes(y, up4);
+            r = ptr_offset_bytes(r, down4)
+        }
+    } else {
+        while({ ptr_mut_address(r) != stop }) {
+            m = vec_part_less(y, base, r, m, size, pivot, before);
+            m = vec_part_less(ptr_offset_bytes(y, down1), base, ptr_offset_bytes(r, down1), m, size, pivot, before);
+            m = vec_part_less(ptr_offset_bytes(y, down2), base, ptr_offset_bytes(r, down2), m, size, pivot, before);
+            m = vec_part_less(ptr_offset_bytes(y, down3), base, ptr_offset_bytes(r, down3), m, size, pivot, before);
+            y = ptr_offset_bytes(y, down4);
+            r = ptr_offset_bytes(r, down4)
+        }
+    } } else { if(not(turned)) {
+        while({ ptr_mut_address(r) != stop }) {
+            m = vec_part_same(y, base, r, m, size, pivot, before);
+            m = vec_part_same(ptr_offset_bytes(y, up1), base, ptr_offset_bytes(r, down1), m, size, pivot, before);
+            m = vec_part_same(ptr_offset_bytes(y, up2), base, ptr_offset_bytes(r, down2), m, size, pivot, before);
+            m = vec_part_same(ptr_offset_bytes(y, up3), base, ptr_offset_bytes(r, down3), m, size, pivot, before);
+            y = ptr_offset_bytes(y, up4);
+            r = ptr_offset_bytes(r, down4)
+        }
+    } else {
+        while({ ptr_mut_address(r) != stop }) {
+            m = vec_part_same(y, base, r, m, size, pivot, before);
+            m = vec_part_same(ptr_offset_bytes(y, down1), base, ptr_offset_bytes(r, down1), m, size, pivot, before);
+            m = vec_part_same(ptr_offset_bytes(y, down2), base, ptr_offset_bytes(r, down2), m, size, pivot, before);
+            m = vec_part_same(ptr_offset_bytes(y, down3), base, ptr_offset_bytes(r, down3), m, size, pivot, before);
+            y = ptr_offset_bytes(y, down4);
+            r = ptr_offset_bytes(r, down4)
+        }
+    } };
+    let step = if(turned) { down1 } else { up1 };
+    let mut i = fours;
+    while({ i < count }) {
+        m = if(same) { vec_part_same(y, base, r, m, size, pivot, before) } else { vec_part_less(y, base, r, m, size, pivot, before) };
+        y = ptr_offset_bytes(y, step);
+        r = ptr_offset_bytes(r, down1);
+        i = int_wrapping_add(i, 1)
+    };
+    m
+}
+// One element written to the front's next place (`f` bytes from `base`)
+// or to the back's (`f` bytes from `r`); how many bytes went to the front
+// after it. (One `match` gives both, a select of each: two on the one
+// order are made one branch around the write, which is not predicted.)
+fn vec_part_less<'a, T, e: EffectRow>(x: *mut T, base: *mut T, r: *mut T, f: usize, size: usize, pivot: &'a T, before: &fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+    let (to, g) = match((*before)(unsafe { ptr_ref(x) }, pivot)) { Ok(_) => (base, int_wrapping_add(f, size)), Err(_) => (r, f) };
+    unsafe { mem_copy(ptr_mut_address(ptr_offset_bytes(to, f)), ptr_mut_address(x), size) };
+    g
+}
+fn vec_part_same<'a, T, e: EffectRow>(x: *mut T, base: *mut T, r: *mut T, f: usize, size: usize, pivot: &'a T, before: &fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+    let (to, g) = match((*before)(pivot, unsafe { ptr_ref(x) })) { Ok(_) => (r, f), Err(_) => (base, int_wrapping_add(f, size)) };
+    unsafe { mem_copy(ptr_mut_address(ptr_offset_bytes(to, f)), ptr_mut_address(x), size) };
+    g
+}
+
+// At most `VEC_SMALL` sorted: each half begun by a network of 8 (of 4, of
+// 1) into the scratch memory, lengthened there by insertion, the halves
+// merged from both ends after them, and that back. (The scratch memory
+// must hold twice `n`.)
+fn vec_small_sort<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
+    if(n >= 2) {
+        let half = n / 2;
+        let out = ptr_elem(s, n);
+        let done: usize = if(n >= 16) {
+            vec_sort8(at, s, out, before);
+            vec_sort8(ptr_elem(at, half), ptr_elem(s, half), ptr_elem(out, 8), before);
+            8
+        } else { if(n >= 8) {
+            vec_sort4(at, s, before);
+            vec_sort4(ptr_elem(at, half), ptr_elem(s, half), before);
+            4
+        } else {
+            unsafe { vec_copy_elems(s, at, 1); vec_copy_elems(ptr_elem(s, half), ptr_elem(at, half), 1) };
+            1
+        } };
+        vec_insert_from(at, s, done, half, out, before);
+        vec_insert_from(ptr_elem(at, half), ptr_elem(s, half), done, n - half, out, before);
+        vec_merge_both(unsafe { slice_mut_at(s, n) }, unsafe { slice_mut_at(out, n) }, before);
+        unsafe { vec_copy_elems(at, out, n) }
     } else { () }
+}
+// Eight from `at` put in order at `to`: two networks of 4 at `tmp`, merged.
+fn vec_sort8<T, e: EffectRow>(at: *mut T, to: *mut T, tmp: *mut T, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
+    vec_sort4(at, tmp, before);
+    vec_sort4(ptr_elem(at, 4), ptr_elem(tmp, 4), before);
+    vec_merge_both(unsafe { slice_mut_at(tmp, 8) }, unsafe { slice_mut_at(to, 8) }, before)
+}
+// Those from `from` to `to` at `at` each put after the sorted ones at `s`
+// and moved back among them (`tmp` holding it) while it goes before.
+fn vec_insert_from<T, e: EffectRow>(at: *mut T, s: *mut T, from: usize, to: usize, tmp: *mut T, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
+    let mut i = from;
+    while({ i < to }) {
+        let last = ptr_elem(s, i);
+        unsafe { vec_copy_elems(last, ptr_elem(at, i), 1) };
+        if((*before)(unsafe { ptr_ref(last) }, unsafe { ptr_ref(ptr_elem(s, i - 1)) })) {
+            unsafe { vec_copy_elems(tmp, last, 1); vec_copy_elems(last, ptr_elem(s, i - 1), 1) };
+            let mut j = i - 1;
+            while({ j > 0 and { (*before)(unsafe { ptr_ref(tmp) }, unsafe { ptr_ref(ptr_elem(s, j - 1)) }) } }) {
+                unsafe { vec_copy_elems(ptr_elem(s, j), ptr_elem(s, j - 1), 1) };
+                j = j - 1
+            };
+            unsafe { vec_copy_elems(ptr_elem(s, j), tmp, 1) }
+        } else { () };
+        i = i + 1
+    }
 }
 // Of two places, the first where the order holds, else the second.
 fn vec_pick<T>(c: Bool, x: *mut T, y: *mut T) -> *mut T { match(c) { Ok(_) => x, Err(_) => y } }
@@ -127,192 +445,46 @@ fn vec_sort4<T, e: EffectRow>(at: *mut T, to: *mut T, before: &fn(&T, &T) -> Boo
         mem_copy(ptr_mut_address(ptr_elem(to, 3)), ptr_mut_address(most), size)
     }
 }
-// The two runs of `half` at `from` merged at `to`, from both ends at once,
-// with no branch on the order (Rust's `bidirectional_merge`). Every read is
-// of one of them; where the order is not one (each taken once from each end
-// only where it is), they are put at `to` as they are: moved, never copied
-// twice or lost.
-fn vec_merge_both<T, e: EffectRow>(from: *mut T, to: *mut T, half: usize, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
-    let size = size_of_at(from);
-    let all = half * 2;
+// The halves of the `n` of `src` (at least 2; the first `n / 2`) merged
+// into `dst`, from both ends at once, with no branch on the order (Rust's
+// `bidirectional_merge`). Every read is of one of them; where the order is
+// not one (each taken once from each end only where it is), they are put
+// in `dst` as they are: moved, never copied twice or lost. (Two `&mut [T]`:
+// what is written to one is not read through the other, `noalias`.)
+fn vec_merge_both<T, e: EffectRow>(src: &mut [T], dst: &mut [T], before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
+    let from = src.at;
+    let to = dst.at;
+    let n = src.len;
+    let half = n / 2;
     let mut l: usize = 0;
     let mut r: usize = half;
     let mut lb: usize = half - 1;
-    let mut rb: usize = all - 1;
+    let mut rb: usize = n - 1;
     let mut k: usize = 0;
     while({ k < half }) {
-        let up = not((*before)(unsafe { ptr_ref(ptr_elem(from, r)) }, unsafe { ptr_ref(ptr_elem(from, l)) }));
-        let su: usize = match(up) { Ok(_) => 1, Err(_) => 0 };
-        unsafe { mem_copy(ptr_mut_address(ptr_elem(to, k)), ptr_mut_address(vec_pick(up, ptr_elem(from, l), ptr_elem(from, r))), size) };
-        l = int_wrapping_add(l, su);
-        r = int_wrapping_add(r, int_xor(su, 1));
+        let up = (*before)(unsafe { ptr_ref(ptr_elem(from, r)) }, unsafe { ptr_ref(ptr_elem(from, l)) });
+        let su = vec_one_if(up);
+        unsafe { vec_copy_elems(ptr_elem(to, k), vec_pick(up, ptr_elem(from, r), ptr_elem(from, l)), 1) };
+        r = int_wrapping_add(r, su);
+        l = int_wrapping_add(l, int_xor(su, 1));
         let down = (*before)(unsafe { ptr_ref(ptr_elem(from, rb)) }, unsafe { ptr_ref(ptr_elem(from, lb)) });
-        let sd: usize = match(down) { Ok(_) => 1, Err(_) => 0 };
-        unsafe { mem_copy(ptr_mut_address(ptr_elem(to, all - 1 - k)), ptr_mut_address(vec_pick(down, ptr_elem(from, lb), ptr_elem(from, rb))), size) };
+        let sd = vec_one_if(down);
+        unsafe { vec_copy_elems(vec_back(ptr_elem(to, n - 1), k), vec_pick(down, ptr_elem(from, lb), ptr_elem(from, rb)), 1) };
         lb = int_wrapping_add(lb, int_wrapping_mul(sd, 18446744073709551615usize));
         rb = int_wrapping_add(rb, int_wrapping_mul(int_xor(sd, 1), 18446744073709551615usize));
         k = int_wrapping_add(k, 1)
     };
+    if(n % 2 == 1) {
+        let more = l < int_wrapping_add(lb, 1);
+        let sm = vec_one_if(more);
+        unsafe { vec_copy_elems(ptr_elem(to, half), vec_pick(more, ptr_elem(from, l), ptr_elem(from, r)), 1) };
+        l = int_wrapping_add(l, sm);
+        r = int_wrapping_add(r, int_xor(sm, 1))
+    } else { () };
     if(int_wrapping_add(lb, 1) != l or { int_wrapping_add(rb, 1) != r }) {
-        unsafe { mem_copy(ptr_mut_address(to), ptr_mut_address(from), all * size) }
+        unsafe { vec_copy_elems(to, from, n) }
     } else { () }
 }
-// The runs of `width` from `lo` on merged two by two, up to `end`; then the
-// next pass, from `start`, until one run is all from `start` to `end`.
-// Four merges at once, one step of each in turn: each step waits on its
-// comparison, and they do not wait on each other.
-fn vec_merge_passes<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize, start: usize, lo: usize, end: usize, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
-    if(width >= end - start) { () } else { if(lo + width >= end) { tail vec_merge_passes(v, scratch, width * 2, start, start, end, before) } else {
-        let next = vec_merge_many(v, scratch, width, lo, end, before);
-        tail vec_merge_passes(v, scratch, width, start, next, end, before)
-    } }
-}
-// Each block of `block` elements from `lo` on merged into one run.
-fn vec_merge_blocks<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, block: usize, lo: usize, n: usize, before: &fn(&T, &T) -> Bool / {| e}) / {| e} {
-    if(lo < n) {
-        let end = if(lo + block < n) { lo + block } else { n };
-        vec_merge_passes(v, scratch, 16, lo, lo, end, before);
-        tail vec_merge_blocks(v, scratch, block, end, n, before)
-    } else { () }
-}
-// The most elements, 8 times a power of two and fewer than `n` twice over,
-// that take no more than 128 KiB with the scratch memory for them.
-fn vec_block_of(b: usize, size: usize, n: usize) -> usize {
-    if(b < n and { b * 2 * size <= 131072 }) { tail vec_block_of(b * 2, size, n) } else { b }
-}
-// The merges from `lo` (`vec_merge_passes`), 4 at once; where the next begin.
-fn vec_merge_many<T, e: EffectRow>(v: &mut Vec<T>, scratch: usize, width: usize, lo: usize, n: usize, before: &fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
-    let size = vec_elem_size(&*v);
-    // (Each element reached from where they start, read once, and the
-    // scratch memory's, as pointers; each step's counting wrapping:
-    // none passes `n`.)
-    let base = v.at;
-    let kept = ptr_mut_beside(v.at, scratch);
-    // (Each merge after the first an empty one, from `n` to `n`, where
-    // there is no pair of runs for it.)
-    let lo_a = lo;
-    let mid_a = if(lo_a < n) { lo_a + width } else { n };
-    let hi_a = if(mid_a + width < n) { mid_a + width } else { n };
-    let mut ia = if(lo_a < n and { (*before)(vec_at_ref(&*v, mid_a), vec_at_ref(&*v, mid_a - 1)) }) { lo_a } else { mid_a };
-    unsafe { mem_copy(ptr_mut_address(ptr_elem(kept, ia)), ptr_mut_address(ptr_elem(base, ia)), (mid_a - ia) * size) };
-    let mut ja = mid_a;
-    let mut ka = ia;
-    let lo_b = if(hi_a + width < n) { hi_a } else { n };
-    let mid_b = if(lo_b < n) { lo_b + width } else { n };
-    let hi_b = if(mid_b + width < n) { mid_b + width } else { n };
-    let mut ib = if(lo_b < n and { (*before)(vec_at_ref(&*v, mid_b), vec_at_ref(&*v, mid_b - 1)) }) { lo_b } else { mid_b };
-    unsafe { mem_copy(ptr_mut_address(ptr_elem(kept, ib)), ptr_mut_address(ptr_elem(base, ib)), (mid_b - ib) * size) };
-    let mut jb = mid_b;
-    let mut kb = ib;
-    let lo_c = if(hi_b + width < n) { hi_b } else { n };
-    let mid_c = if(lo_c < n) { lo_c + width } else { n };
-    let hi_c = if(mid_c + width < n) { mid_c + width } else { n };
-    let mut ic = if(lo_c < n and { (*before)(vec_at_ref(&*v, mid_c), vec_at_ref(&*v, mid_c - 1)) }) { lo_c } else { mid_c };
-    unsafe { mem_copy(ptr_mut_address(ptr_elem(kept, ic)), ptr_mut_address(ptr_elem(base, ic)), (mid_c - ic) * size) };
-    let mut jc = mid_c;
-    let mut kc = ic;
-    let lo_d = if(hi_c + width < n) { hi_c } else { n };
-    let mid_d = if(lo_d < n) { lo_d + width } else { n };
-    let hi_d = if(mid_d + width < n) { mid_d + width } else { n };
-    let mut id = if(lo_d < n and { (*before)(vec_at_ref(&*v, mid_d), vec_at_ref(&*v, mid_d - 1)) }) { lo_d } else { mid_d };
-    unsafe { mem_copy(ptr_mut_address(ptr_elem(kept, id)), ptr_mut_address(ptr_elem(base, id)), (mid_d - id) * size) };
-    let mut jd = mid_d;
-    let mut kd = id;
-    // (In runs of as many steps as none of them can run out in, each
-    // run counted, not checked; one step of each in turn, none waiting
-    // on another's comparison.)
-    while({ ia < mid_a and { ja < hi_a } and { ib < mid_b } and { jb < hi_b } and { ic < mid_c } and { jc < hi_c } and { id < mid_d } and { jd < hi_d } }) {
-        let steps = vec_least(vec_least(vec_least(vec_least(mid_a - ia, hi_a - ja), vec_least(mid_b - ib, hi_b - jb)), vec_least(mid_c - ic, hi_c - jc)), vec_least(mid_d - id, hi_d - jd));
-        let mut step = 0;
-        while({ step < steps }) {
-            let left_a = ptr_elem(kept, ia);
-            let right_a = ptr_elem(base, ja);
-            let first_a = (*before)(unsafe { ptr_ref(right_a) }, unsafe { ptr_ref(left_a) });
-            let sa: usize = match(first_a) { Ok(_) => 1, Err(_) => 0 };
-            unsafe { mem_copy(ptr_mut_address(ptr_elem(base, ka)), ptr_mut_address(match(first_a) { Ok(_) => right_a, Err(_) => left_a }), size) };
-            ja = int_wrapping_add(ja, sa);
-            ia = int_wrapping_add(ia, int_xor(sa, 1));
-            ka = int_wrapping_add(ka, 1);
-            let left_b = ptr_elem(kept, ib);
-            let right_b = ptr_elem(base, jb);
-            let first_b = (*before)(unsafe { ptr_ref(right_b) }, unsafe { ptr_ref(left_b) });
-            let sb: usize = match(first_b) { Ok(_) => 1, Err(_) => 0 };
-            unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kb)), ptr_mut_address(match(first_b) { Ok(_) => right_b, Err(_) => left_b }), size) };
-            jb = int_wrapping_add(jb, sb);
-            ib = int_wrapping_add(ib, int_xor(sb, 1));
-            kb = int_wrapping_add(kb, 1);
-            let left_c = ptr_elem(kept, ic);
-            let right_c = ptr_elem(base, jc);
-            let first_c = (*before)(unsafe { ptr_ref(right_c) }, unsafe { ptr_ref(left_c) });
-            let sc: usize = match(first_c) { Ok(_) => 1, Err(_) => 0 };
-            unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kc)), ptr_mut_address(match(first_c) { Ok(_) => right_c, Err(_) => left_c }), size) };
-            jc = int_wrapping_add(jc, sc);
-            ic = int_wrapping_add(ic, int_xor(sc, 1));
-            kc = int_wrapping_add(kc, 1);
-            let left_d = ptr_elem(kept, id);
-            let right_d = ptr_elem(base, jd);
-            let first_d = (*before)(unsafe { ptr_ref(right_d) }, unsafe { ptr_ref(left_d) });
-            let sd: usize = match(first_d) { Ok(_) => 1, Err(_) => 0 };
-            unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kd)), ptr_mut_address(match(first_d) { Ok(_) => right_d, Err(_) => left_d }), size) };
-            jd = int_wrapping_add(jd, sd);
-            id = int_wrapping_add(id, int_xor(sd, 1));
-            kd = int_wrapping_add(kd, 1);
-            step = int_wrapping_add(step, 1)
-        }
-    };
-    // (Then each to its end alone.)
-    while({ ia < mid_a and { ja < hi_a } }) {
-        let left_a = ptr_elem(kept, ia);
-        let right_a = ptr_elem(base, ja);
-        let first_a = (*before)(unsafe { ptr_ref(right_a) }, unsafe { ptr_ref(left_a) });
-        let sa: usize = match(first_a) { Ok(_) => 1, Err(_) => 0 };
-        unsafe { mem_copy(ptr_mut_address(ptr_elem(base, ka)), ptr_mut_address(match(first_a) { Ok(_) => right_a, Err(_) => left_a }), size) };
-        ja = int_wrapping_add(ja, sa);
-        ia = int_wrapping_add(ia, int_xor(sa, 1));
-        ka = int_wrapping_add(ka, 1)
-    };
-    while({ ib < mid_b and { jb < hi_b } }) {
-        let left_b = ptr_elem(kept, ib);
-        let right_b = ptr_elem(base, jb);
-        let first_b = (*before)(unsafe { ptr_ref(right_b) }, unsafe { ptr_ref(left_b) });
-        let sb: usize = match(first_b) { Ok(_) => 1, Err(_) => 0 };
-        unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kb)), ptr_mut_address(match(first_b) { Ok(_) => right_b, Err(_) => left_b }), size) };
-        jb = int_wrapping_add(jb, sb);
-        ib = int_wrapping_add(ib, int_xor(sb, 1));
-        kb = int_wrapping_add(kb, 1)
-    };
-    while({ ic < mid_c and { jc < hi_c } }) {
-        let left_c = ptr_elem(kept, ic);
-        let right_c = ptr_elem(base, jc);
-        let first_c = (*before)(unsafe { ptr_ref(right_c) }, unsafe { ptr_ref(left_c) });
-        let sc: usize = match(first_c) { Ok(_) => 1, Err(_) => 0 };
-        unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kc)), ptr_mut_address(match(first_c) { Ok(_) => right_c, Err(_) => left_c }), size) };
-        jc = int_wrapping_add(jc, sc);
-        ic = int_wrapping_add(ic, int_xor(sc, 1));
-        kc = int_wrapping_add(kc, 1)
-    };
-    while({ id < mid_d and { jd < hi_d } }) {
-        let left_d = ptr_elem(kept, id);
-        let right_d = ptr_elem(base, jd);
-        let first_d = (*before)(unsafe { ptr_ref(right_d) }, unsafe { ptr_ref(left_d) });
-        let sd: usize = match(first_d) { Ok(_) => 1, Err(_) => 0 };
-        unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kd)), ptr_mut_address(match(first_d) { Ok(_) => right_d, Err(_) => left_d }), size) };
-        jd = int_wrapping_add(jd, sd);
-        id = int_wrapping_add(id, int_xor(sd, 1));
-        kd = int_wrapping_add(kd, 1)
-    };
-    // (What is left of each first run goes before its second's rest,
-    // which is in its place already.)
-    unsafe { mem_copy(ptr_mut_address(ptr_elem(base, ka)), ptr_mut_address(ptr_elem(kept, ia)), (mid_a - ia) * size) };
-    unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kb)), ptr_mut_address(ptr_elem(kept, ib)), (mid_b - ib) * size) };
-    unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kc)), ptr_mut_address(ptr_elem(kept, ic)), (mid_c - ic) * size) };
-    unsafe { mem_copy(ptr_mut_address(ptr_elem(base, kd)), ptr_mut_address(ptr_elem(kept, id)), (mid_d - id) * size) };
-    hi_d
-}
-// The smaller of two places.
-fn vec_least(a: usize, b: usize) -> usize { if(a < b) { a } else { b } }
-// An element of `v`'s type in the sort's scratch memory, at `at`.
-fn vec_scratch_ref<'a, T>(v: &'a Vec<T>, at: usize) -> &'a T { unsafe { ptr_ref_at(v.at, at) } }
 // The elements of a `Vec` given away one by one, first to last; those not
 // asked for are destroyed with it, and its memory freed.
 pub struct IntoIter<T> { at: *mut T, cap: usize, len: usize, next: usize }
@@ -324,6 +496,17 @@ impl<T> Iterator for IntoIter<T> {
             let x = unsafe { vec_take_at(&v, it.next) };
             unsafe { vec_forget(v) };
             it.next = it.next + 1;
+            Some(x)
+        } else { None }
+    }
+}
+impl<T> DoubleEndedIterator for IntoIter<T> {
+    fn next_back(it: &mut IntoIter<T>) -> Option<T> {
+        if(it.next < it.len) {
+            it.len = it.len - 1;
+            let v = Vec { at: it.at, cap: 0, len: 0 };
+            let x = unsafe { vec_take_at(&v, it.len) };
+            unsafe { vec_forget(v) };
             Some(x)
         } else { None }
     }
@@ -530,16 +713,18 @@ impl<T> Vec<T> {
     // order `before` gives.
     pub fn sort(value: &mut Self) where T: Ord { Vec::sort_by(value, fn(a, b) { lt(a, b) }) }
     pub fn sort_by<e: EffectRow>(value: &mut Self, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
-        // (Merged a half at a time through memory of the same size, each
-        // element moved as its bytes: stable, n log n.)
+        // (`vec_drift`; scratch memory for all of them and `VEC_SMALL`
+        // more, or twice them where the small sort alone sorts them.)
+        // Elements of size 0 are all alike: nothing to move, as in Rust.
         let n = value.len;
-        if(n > 1) {
-            let scratch = unsafe { mem_alloc(n * vec_elem_size(&*value), align_of_at(value.at)) };
-            let block = vec_block_of(16, vec_elem_size(&*value), n);
-            vec_sort_runs(value, scratch, 0, n, &before);
-            vec_merge_blocks(value, scratch, block, 0, n, &before);
-            vec_merge_passes(value, scratch, block, 0, 0, n, &before);
-            unsafe { mem_free(scratch) }
+        if(n > 1 and { vec_elem_size(&*value) > 0 }) {
+            let at = value.at;
+            let room = if(n <= VEC_SMALL) { n * 2 } else { n + VEC_SMALL };
+            let s = ptr_mut_beside(at, unsafe { mem_alloc(room * vec_elem_size(&*value), align_of_at(at)) });
+            // (Freed on every way out: a comparison that does not come back
+            // leaves the sort here too, every element still in the `Vec`.)
+            defer unsafe { mem_free(ptr_mut_address(s)) };
+            if(n <= VEC_SMALL) { vec_small_sort(at, n, s, &before) } else { vec_drift(at, n, s, false, &before) }
         } else { () }
     }
     // How many it holds room for without growing.

@@ -1,6 +1,7 @@
 
 // An owned text that grows where it is, as Rust's `String`: its bytes, which
 // are UTF-8, in a `Vec` of them. (`std::text` names it again.)
+#[lang(String)]
 struct String { bytes: Vec<u8> }
 
 impl String {
@@ -11,17 +12,16 @@ impl String {
     pub fn from_str(text: &str) -> Self { String::from(text) }
     // Of bytes that are UTF-8; the bytes given back if they are not.
     pub fn from_utf8(bytes: Vec<u8>) -> Result<Self, Vec<u8>> {
-        match(string_utf8_from(&Vec::as_slice(&bytes), 0)) { Ok(_) => Ok(Self { bytes: bytes }), Err(_) => Err(bytes) }
+        let n = Vec::len(&bytes);
+        if(utf8_bad_from(Vec::as_slice(&bytes), 0).0 == n) { Ok(Self { bytes: bytes }) } else { Err(bytes) }
     }
     pub fn into_bytes(value: Self) -> Vec<u8> { match(value) { String { bytes } => bytes } }
     pub fn as_bytes<'a>(value: &'a Self) -> &'a [u8] { Vec::as_slice(&value.bytes) }
     // Its characters, read from its bytes as the `Vec`'s elements.
-    fn chars_typed(value: &Self) -> Chars<'static> { Chars { text: unsafe { str_at(0usize, Vec::len(&value.bytes)) }, at: 0 } }
-    // Another's text put after this one's, byte by byte as the `Vec`'s
-    // elements.
+    fn chars_typed(value: &Self) -> Chars<'static> { Chars { text: unsafe { str_at(0usize, Vec::len(&value.bytes)) }, at: 0, end: Vec::len(&value.bytes) } }
+    // Another's text put after this one's, copied as a block.
     pub fn push_string(value: &mut Self, other: &String) {
-        let mut i = 0;
-        while({ i < Vec::len(&other.bytes) }) { Vec::push(&mut value.bytes, *Vec::index(&other.bytes, i)); i = i + 1 }
+        unsafe { vec_append_raw(&mut value.bytes, ptr_mut_address(Vec::as_mut_ptr(&other.bytes)), Vec::len(&other.bytes)) }
     }
     // How many bytes.
     pub fn len(value: &Self) -> usize { Vec::len(&value.bytes) }
@@ -29,8 +29,16 @@ impl String {
     pub fn capacity(value: &Self) -> usize { Vec::capacity(&value.bytes) }
     // Borrowed text's bytes put after these.
     pub fn push_str(value: &mut Self, text: &str) {
-        let mut i = 0;
-        while({ i < text.len() }) { Vec::push(&mut value.bytes, text.byte(i)); i = i + 1 }
+        // (Copied as a block where a `u8` is laid out as a byte, as on every
+        // machine that lays the program out. Where each value is held in a
+        // place of its own, as where a constant is worked out at compile
+        // time, an element is no byte of the text's: there byte by byte, as
+        // the text reads them.)
+        if(size_of<u8>() == 1) { unsafe { vec_append_raw(&mut value.bytes, text.address(), text.len()) } }
+        else {
+            let mut i = 0;
+            while({ i < text.len() }) { Vec::push(&mut value.bytes, text.byte(i)); i = i + 1 }
+        }
     }
     // A character, as UTF-8, put after these.
     pub fn push(value: &mut Self, c: char) { string_encode(char_bits(c), &mut value.bytes) }
@@ -71,27 +79,47 @@ fn string_encode(code: i64, out: &mut Vec<u8>) {
         }
     }
 }
-// Are the bytes from a place on UTF-8?
-fn string_utf8_from(bytes: &&[u8], i: usize) -> Bool {
+// From byte `from` on: where the first sequence that is not UTF-8 starts,
+// how many bytes of it are taken as one bad one (0 where the text ends
+// before it does), and why: 1 a lead byte that is none, 2 a byte after one
+// that does not go on from it, 3 overlong, 4 a surrogate, 5 past U+10FFFF,
+// 6 cut short. Or the length, if all are UTF-8. (Library spec 12, as
+// Rust's.)
+fn utf8_bad_from(bytes: &[u8], from: usize) -> (usize, usize, i64) {
     let n = bytes.len();
-    if(i >= n) { true } else {
-        let b0 = int(*element_at(bytes, i));
-        let more = if(b0 < 128) { 0 } else { if(b0 < 192) { -1 } else { if(b0 < 224) { 1 } else { if(b0 < 240) { 2 } else { if(b0 < 248) { 3 } else { -1 } } } } };
-        if(more < 0 or { i + (more as usize) >= n }) { false } else {
-            if(string_continued(bytes, i + 1, more)) { tail string_utf8_from(bytes, i + (more as usize) + 1) } else { false }
+    let mut i = from;
+    let mut bad = n;
+    let mut width = 0;
+    let mut kind = 0;
+    while({ i < n and { bad == n } }) {
+        let b0 = int(*element_at(&bytes, i));
+        if(b0 < 128) { i = i + 1 } else {
+            let need = if(b0 >= 194 and { b0 <= 223 }) { 1 } else { if(b0 >= 224 and { b0 <= 239 }) { 2 } else { if(b0 >= 240 and { b0 <= 244 }) { 3 } else { 0 } } };
+            if(need == 0) { bad = i; width = 1; kind = if(b0 < 192) { 1 } else { if(b0 < 194) { 3 } else { 5 } } } else {
+                // (The second byte's range says what is overlong, a
+                // surrogate, past U+10FFFF.)
+                let low = if(b0 == 224) { 160 } else { if(b0 == 240) { 144 } else { 128 } };
+                let high = if(b0 == 237) { 159 } else { if(b0 == 244) { 143 } else { 191 } };
+                let mut k = 1;
+                let mut ok = true;
+                while({ ok and { k <= need } }) {
+                    if(i + k >= n) { ok = false; bad = i; width = 0; kind = 6 } else {
+                        let b = int(*element_at(&bytes, i + k));
+                        if(k == 1 and { b >= 128 and { b <= 191 } and { b < low or { b > high } } }) {
+                            ok = false; bad = i; width = 1; kind = if(b0 == 237) { 4 } else { if(b0 == 244) { 5 } else { 3 } }
+                        } else { if(b < 128 or { b > 191 }) { ok = false; bad = i; width = k; kind = 2 } else { k = k + 1 } }
+                    }
+                };
+                if(ok) { i = i + need + 1 } else { () }
+            }
         }
-    }
-}
-fn string_continued(bytes: &&[u8], i: usize, left: i64) -> Bool {
-    if(left == 0) { true } else {
-        let b = int(*element_at(bytes, i));
-        if(b >= 128 and { b < 192 }) { tail string_continued(bytes, i + 1, left - 1) } else { false }
-    }
+    };
+    (bad, width, kind)
 }
 
 // Bytes as borrowed text, if they are UTF-8 (`std::text::from_utf8`).
 fn str_from_utf8<'a>(bytes: &'a [u8]) -> Option<&'a str> {
-    match(string_utf8_from(&bytes, 0)) { Ok(_) => Some(unsafe { str_at(ptr_mut_address(bytes.as_ptr()), bytes.len()) }), Err(_) => None }
+    if(utf8_bad_from(bytes, 0).0 == bytes.len()) { Some(unsafe { str_at(ptr_mut_address(bytes.as_ptr()), bytes.len()) }) } else { None }
 }
 
 // What is text to borrow: `&str` and `String` (Rust's `AsRef<str>`).
@@ -110,16 +138,9 @@ impl<'a> StrRef<'a> {
     }
     pub fn starts_with(s: Self, start: &str) -> Bool { start.len() <= s.len and { str_same_at(&s, &start, 0) } }
     pub fn ends_with(s: Self, end: &str) -> Bool { end.len() <= s.len and { str_same_at(&s, &end, s.len - end.len()) } }
-    // Where another first is in it.
-    pub fn find(s: Self, part: &str) -> Option<usize> {
-        let mut at = 0;
-        let mut found = None;
-        while({ found.is_none() and { at + part.len() <= s.len } }) {
-            if(str_same_at(&s, &part, at)) { found = Some(at) } else { () };
-            at = at + 1
-        };
-        found
-    }
+    // Where another first is in it (the two-way search: time that grows as
+    // the two lengths added, as Rust's).
+    pub fn find(s: Self, part: &str) -> Option<usize> { str_two_way(&s, &part, false) }
     pub fn contains(s: Self, part: &str) -> Bool { StrRef::find(s, part).is_some() }
     // Without the white space at its ends.
     pub fn trim(s: Self) -> &'a str { let t = StrRef::trim_start(s); StrRef::trim_end(t) }
@@ -134,20 +155,7 @@ impl<'a> StrRef<'a> {
         StrRef::slice(s, 0, n)
     }
     // The parts between each place another is.
-    pub fn split(s: Self, between: &str) -> Vec<&'a str> {
-        let mut out = Vec::new();
-        let mut start = 0;
-        let mut at = 0;
-        while({ at + between.len() <= s.len and { between.len() > 0 } }) {
-            if(str_same_at(&s, &between, at)) {
-                Vec::push(&mut out, StrRef::slice(s, start, at));
-                at = at + between.len();
-                start = at
-            } else { at = at + 1 }
-        };
-        Vec::push(&mut out, StrRef::slice(s, start, s.len));
-        out
-    }
+    pub fn split(s: Self, between: &str) -> Vec<&'a str> { str_pieces(s, &str_matches(s, between, str_no_limit(), false), between.len(), false) }
     // The parts between white space, none of them empty.
     pub fn split_whitespace(s: Self) -> Vec<&'a str> {
         let mut out = Vec::new();
@@ -160,15 +168,22 @@ impl<'a> StrRef<'a> {
         };
         out
     }
-    // Each line, without what ends it.
+    // Each line, without what ends it: `\n` or `\r\n`; no empty last line
+    // for a text that ends with one.
     pub fn lines(s: Self) -> Vec<&'a str> {
         let mut out = StrRef::split(s, "\n");
         let n = Vec::len(&out);
         if(n > 0 and { out[n - 1].is_empty() }) { discard(Vec::pop(&mut out)) } else { () };
+        let mut i = 0;
+        while({ i < Vec::len(&out) }) {
+            let line = out[i];
+            if(line.ends_with("\r")) { out[i] = StrRef::slice(line, 0, line.len() - 1) } else { () };
+            i = i + 1
+        };
         out
     }
     // Its characters, one after another.
-    pub fn chars(s: Self) -> Chars<'a> { Chars { text: s, at: 0 } }
+    pub fn chars(s: Self) -> Chars<'a> { Chars { text: s, at: 0, end: s.len } }
     pub fn to_uppercase(s: Self) -> String { str_mapped(&s, 97, 122, -32) }
     pub fn to_lowercase(s: Self) -> String { str_mapped(&s, 65, 90, 32) }
     pub fn repeat(s: Self, n: usize) -> String {
@@ -215,8 +230,9 @@ fn str_mapped(s: &StrRef, low: i64, high: i64, by: i64) -> String {
     out
 }
 
-// A text's characters, decoded from UTF-8 one at a time.
-struct Chars<'a> { text: &'a str, at: usize }
+// A text's characters, decoded from UTF-8 one at a time, from the front
+// (`at`) and from the back (`end`).
+struct Chars<'a> { text: &'a str, at: usize, end: usize }
 impl<'a> Chars<'a> {
     // The next character of bytes held in a `Vec`, read as its elements.
     fn next_typed(it: &mut Chars<'a>, bytes: &Vec<u8>) -> Option<char> {
@@ -236,7 +252,7 @@ impl<'a> Iterator for Chars<'a> {
     type Item = char;
     fn next(it: &mut Chars<'a>) -> Option<char> {
         let s = it.text;
-        if(it.at >= s.len()) { None } else {
+        if(it.at >= it.end) { None } else {
           let b = s.byte(it.at);
           // (A byte below 128 is a character of its own: the most common.)
           if(b < 128u8) { it.at = it.at + 1; Some(char_of(b as i64)) } else {
@@ -524,4 +540,663 @@ impl<T, N> Debug for Fixed<T, N> where T: Debug, N: Known {
         };
         Formatter::write_str(out, "]")
     }
+}
+
+// Text, further: searching, cutting, editing, reading numbers (library
+// spec 12, 13; Rust's `str` and `String`). Places are of bytes.
+
+// Why a place in a text is not one to cut at: a range that ends before it
+// starts, past the end, inside a character; checked in that order.
+pub enum StringRangeError { Reversed, OutOfBounds, NotCharBoundary }
+impl Use<[0, *]> for StringRangeError {}
+impl Debug for StringRangeError {
+    fn fmt(e: &StringRangeError, out: &mut Formatter) {
+        Formatter::write_str(out, match(*e) { StringRangeError::Reversed => "Reversed", StringRangeError::OutOfBounds => "OutOfBounds", StringRangeError::NotCharBoundary => "NotCharBoundary" })
+    }
+}
+// Does a character start at `i` (or the text end there)?
+fn str_boundary(s: &StrRef, i: usize) -> Bool { i == 0 or { i >= s.len() } or { str_starts_char(s.byte(i)) } }
+fn str_starts_char(b: u8) -> Bool { b < 128u8 or { b >= 192u8 } }
+fn str_range_check(s: &StrRef, from: usize, to: usize) -> Result<(), StringRangeError> {
+    if(from > to) { Err(StringRangeError::Reversed) } else { if(to > s.len()) { Err(StringRangeError::OutOfBounds) } else {
+        if(str_boundary(s, from) and { str_boundary(s, to) }) { Ok(()) } else { Err(StringRangeError::NotCharBoundary) }
+    } }
+}
+// How many bytes the character whose first byte this is takes.
+fn str_char_width(b: u8) -> usize { if(b < 128u8) { 1 } else { if(b < 224u8) { 2 } else { if(b < 240u8) { 3 } else { 4 } } } }
+// The character that starts at `i`, and how many bytes it takes.
+fn str_decode_at(s: &StrRef, i: usize) -> (char, usize) {
+    let b0 = int(s.byte(i));
+    let n = str_char_width(s.byte(i));
+    let mut code = if(n == 1) { b0 } else { if(n == 2) { b0 - 192 } else { if(n == 3) { b0 - 224 } else { b0 - 240 } } };
+    let mut k = 1;
+    while({ k < n }) { code = code * 64 + (int(s.byte(i + k)) - 128); k = k + 1 };
+    (char_of(code), n)
+}
+// Where the character that ends at `end` starts.
+fn str_char_before(s: &StrRef, end: usize) -> usize {
+    let mut i = end - 1;
+    while({ i > 0 and { not(str_starts_char(s.byte(i))) } }) { i = i - 1 };
+    i
+}
+// How many bytes a character's UTF-8 takes, and its byte so far on.
+fn char_utf8_len(code: i64) -> usize { if(code < 128) { 1 } else { if(code < 2048) { 2 } else { if(code < 65536) { 3 } else { 4 } } } }
+fn char_utf8_byte(code: i64, k: usize) -> u8 {
+    let n = char_utf8_len(code);
+    let rest = int_shr(code, 6 * ((n - 1 - k) as i64));
+    if(n == 1) { u8(code) } else { if(k == 0) { u8(if(n == 2) { 192 + rest } else { if(n == 3) { 224 + rest } else { 240 + rest } }) } else { u8(128 + int_and(rest, 63)) } }
+}
+// Is the character there, at `i`?
+fn str_char_here(s: &StrRef, i: usize, code: i64, n: usize) -> Bool {
+    let mut k = 0;
+    let mut same = true;
+    while({ same and { k < n } }) { same = s.byte(i + k) == char_utf8_byte(code, k); k = k + 1 };
+    same
+}
+// Where a character first is, or last where `rev`.
+fn str_find_char(s: &StrRef, c: char, rev: Bool) -> Option<usize> {
+    let code = int(c);
+    let n = char_utf8_len(code);
+    let len = s.len();
+    let first = char_utf8_byte(code, 0);
+    let mut found = None;
+    if(n <= len) {
+        if(rev) {
+            let mut i = len - n + 1;
+            while({ found.is_none() and { i > 0 } }) { i = i - 1; if(s.byte(i) == first and { str_char_here(s, i, code, n) }) { found = Some(i) } else { () } }
+        } else {
+            let mut i = 0;
+            while({ found.is_none() and { i + n <= len } }) { if(s.byte(i) == first and { str_char_here(s, i, code, n) }) { found = Some(i) } else { () }; i = i + 1 }
+        }
+    } else { () };
+    found
+}
+
+// The byte so far from the start, or from the end where `rev`.
+fn str_byte_dir(s: &StrRef, i: i64, rev: Bool) -> u8 { if(rev) { s.byte(s.len() - 1 - (i as usize)) } else { s.byte(i as usize) } }
+// The start, less one, of the greatest suffix of `x` (read from its end
+// where `rev`) by the bytes' order, or by its reverse where `greater`; and
+// its period (Crochemore and Perrin's critical factorization).
+fn str_max_suffix(x: &StrRef, rev: Bool, greater: Bool) -> (i64, i64) {
+    let m = x.len() as i64;
+    let mut ms: i64 = -1;
+    let mut j: i64 = 0;
+    let mut k: i64 = 1;
+    let mut p: i64 = 1;
+    while({ j + k < m }) {
+        let a = str_byte_dir(x, j + k, rev);
+        let b = str_byte_dir(x, ms + k, rev);
+        let before = if(greater) { b < a } else { a < b };
+        if(before) { j = j + k; k = 1; p = j - ms } else {
+            if(a == b) { if(k == p) { j = j + p; k = 1 } else { k = k + 1 } } else { ms = j; j = ms + 1; k = 1; p = 1 }
+        }
+    };
+    (ms, p)
+}
+// Where `x` first is in `y` (last, where `rev`): the two-way search, as
+// Rust's, in time that grows as the two lengths added, with no memory of
+// its own. An empty `x` is at the start (the end, where `rev`).
+fn str_two_way(y: &StrRef, x: &StrRef, rev: Bool) -> Option<usize> {
+    let n = y.len() as i64;
+    let m = x.len() as i64;
+    if(m == 0) { Some(if(rev) { n as usize } else { 0 }) } else { if(m > n) { None } else {
+        let (i1, p1) = str_max_suffix(x, rev, false);
+        let (i2, p2) = str_max_suffix(x, rev, true);
+        let ell = if(i1 > i2) { i1 } else { i2 };
+        let per = if(i1 > i2) { p1 } else { p2 };
+        // (Is the part up to the critical place repeated a period on?)
+        let mut same = per + ell + 1 <= m;
+        let mut t: i64 = 0;
+        while({ same and { t <= ell } }) { same = str_byte_dir(x, t, rev) == str_byte_dir(x, t + per, rev); t = t + 1 };
+        let mut found: i64 = -1;
+        let mut j: i64 = 0;
+        if(same) {
+            // (How much of `x` is known to be there already, less one.)
+            let mut memory: i64 = -1;
+            while({ found < 0 and { j <= n - m } }) {
+                let mut i = (if(ell > memory) { ell } else { memory }) + 1;
+                while({ i < m and { str_byte_dir(x, i, rev) == str_byte_dir(y, i + j, rev) } }) { i = i + 1 };
+                if(i >= m) {
+                    i = ell;
+                    while({ i > memory and { str_byte_dir(x, i, rev) == str_byte_dir(y, i + j, rev) } }) { i = i - 1 };
+                    if(i <= memory) { found = j } else { () };
+                    j = j + per;
+                    discard(replace(&mut memory, m - per - 1))
+                } else { j = j + (i - ell); discard(replace(&mut memory, -1)) }
+            }
+        } else {
+            let far = (if(ell + 1 > m - ell - 1) { ell + 1 } else { m - ell - 1 }) + 1;
+            while({ found < 0 and { j <= n - m } }) {
+                let mut i = ell + 1;
+                while({ i < m and { str_byte_dir(x, i, rev) == str_byte_dir(y, i + j, rev) } }) { i = i + 1 };
+                if(i >= m) {
+                    i = ell;
+                    while({ i >= 0 and { str_byte_dir(x, i, rev) == str_byte_dir(y, i + j, rev) } }) { i = i - 1 };
+                    if(i < 0) { found = j } else { () };
+                    j = j + far
+                } else { j = j + (i - ell) }
+            }
+        };
+        if(found < 0) { None } else { Some(if(rev) { (n - found - m) as usize } else { found as usize }) }
+    } }
+}
+fn str_no_limit() -> usize { 18446744073709551615usize }
+// Where another is in a text, none of them overlapping, at most `limit` of
+// them: from the front, or from the back, the last first, where `rev`. An
+// empty one is at each character's start and at the end.
+fn str_matches(s: &str, part: &str, limit: usize, rev: Bool) -> Vec<usize> {
+    let mut out = Vec::new();
+    let m = part.len();
+    let n = s.len();
+    if(m == 0) {
+        if(rev) {
+            let mut i = n;
+            if(limit > 0) { Vec::push(&mut out, i) } else { () };
+            while({ i > 0 and { Vec::len(&out) < limit } }) { i = str_char_before(&s, i); Vec::push(&mut out, i) }
+        } else {
+            let mut i = 0;
+            if(limit > 0) { Vec::push(&mut out, i) } else { () };
+            while({ i < n and { Vec::len(&out) < limit } }) { i = i + str_char_width(s.byte(i)); Vec::push(&mut out, i) }
+        }
+    } else {
+        let mut going = true;
+        if(rev) {
+            let mut end = n;
+            while({ going and { Vec::len(&out) < limit } }) {
+                match(str_two_way(&StrRef::slice(s, 0, end), &part, true)) { Some(at) => Vec::push(&mut out, at); end = at, None => going = false }
+            }
+        } else {
+            let mut start = 0;
+            while({ going and { Vec::len(&out) < limit } }) {
+                match(str_two_way(&StrRef::slice(s, start, n), &part, false)) { Some(at) => Vec::push(&mut out, start + at); start = start + at + m, None => going = false }
+            }
+        }
+    };
+    out
+}
+// The parts of a text between where another (`m` bytes long) is
+// (`str_matches`): from the front; or from the back, where `rev`.
+fn str_pieces<'a>(s: &'a str, at: &Vec<usize>, m: usize, rev: Bool) -> Vec<&'a str> {
+    let k = Vec::len(at);
+    let mut out = Vec::with_capacity(k + 1);
+    let mut i = 0;
+    if(rev) {
+        let mut end = s.len();
+        while({ i < k }) { let p = *Vec::index(at, i); Vec::push(&mut out, StrRef::slice(s, p + m, end)); end = p; i = i + 1 };
+        Vec::push(&mut out, StrRef::slice(s, 0, end))
+    } else {
+        let mut start = 0;
+        while({ i < k }) { let p = *Vec::index(at, i); Vec::push(&mut out, StrRef::slice(s, start, p)); start = p + m; i = i + 1 };
+        Vec::push(&mut out, StrRef::slice(s, start, s.len()))
+    };
+    out
+}
+// ASCII white space, as Rust's `u8::is_ascii_whitespace`.
+fn str_ascii_space(b: u8) -> Bool { let c = int(b); c == 32 or { c == 9 } or { c == 10 } or { c == 12 } or { c == 13 } }
+// The text with what is at each place another is put in its stead, so many
+// of them, from the front.
+fn str_replaced(s: &str, from: &str, to: &str, limit: usize) -> String {
+    let at = str_matches(s, from, limit, false);
+    let k = Vec::len(&at);
+    let mut out = String::with_capacity(s.len() + k * to.len());
+    let mut start = 0;
+    let mut i = 0;
+    while({ i < k }) {
+        let p = *Vec::index(&at, i);
+        String::push_str(&mut out, StrRef::slice(s, start, p));
+        String::push_str(&mut out, to);
+        start = p + from.len();
+        i = i + 1
+    };
+    String::push_str(&mut out, StrRef::slice(s, start, s.len()));
+    out
+}
+
+impl<'a> StrRef<'a> {
+    // Where another last is in it.
+    pub fn rfind(s: Self, part: &str) -> Option<usize> { str_two_way(&s, &part, true) }
+    // Where a character first is; last.
+    pub fn find_char(s: Self, c: char) -> Option<usize> { str_find_char(&s, c, false) }
+    pub fn rfind_char(s: Self, c: char) -> Option<usize> { str_find_char(&s, c, true) }
+    pub fn contains_char(s: Self, c: char) -> Bool { str_find_char(&s, c, false).is_some() }
+    // What is before and after where another first is; last.
+    pub fn split_once(s: Self, between: &str) -> Option<(&'a str, &'a str)> {
+        match(str_two_way(&s, &between, false)) { Some(at) => Some((StrRef::slice(s, 0, at), StrRef::slice(s, at + between.len(), s.len))), None => None }
+    }
+    pub fn rsplit_once(s: Self, between: &str) -> Option<(&'a str, &'a str)> {
+        match(str_two_way(&s, &between, true)) { Some(at) => Some((StrRef::slice(s, 0, at), StrRef::slice(s, at + between.len(), s.len))), None => None }
+    }
+    // At most `count` parts between where another is, the last what is
+    // left; from the back, the last part first.
+    pub fn splitn(s: Self, count: usize, between: &str) -> Vec<&'a str> {
+        if(count == 0) { Vec::new() } else { str_pieces(s, &str_matches(s, between, count - 1, false), between.len(), false) }
+    }
+    pub fn rsplitn(s: Self, count: usize, between: &str) -> Vec<&'a str> {
+        if(count == 0) { Vec::new() } else { str_pieces(s, &str_matches(s, between, count - 1, true), between.len(), true) }
+    }
+    // The parts between each place another is, the last first.
+    pub fn rsplit(s: Self, between: &str) -> Vec<&'a str> { str_pieces(s, &str_matches(s, between, str_no_limit(), true), between.len(), true) }
+    // The parts each ended by another: no empty last part after the last.
+    pub fn split_terminator(s: Self, between: &str) -> Vec<&'a str> {
+        let mut out = StrRef::split(s, between);
+        let n = Vec::len(&out);
+        if(n > 0 and { out[n - 1].is_empty() }) { discard(Vec::pop(&mut out)) } else { () };
+        out
+    }
+    // Where another is, none overlapping, with the text there; and those
+    // texts.
+    pub fn match_indices(s: Self, part: &str) -> Vec<(usize, &'a str)> {
+        let at = str_matches(s, part, str_no_limit(), false);
+        let mut out = Vec::with_capacity(Vec::len(&at));
+        let mut i = 0;
+        while({ i < Vec::len(&at) }) { let p = *Vec::index(&at, i); Vec::push(&mut out, (p, StrRef::slice(s, p, p + part.len()))); i = i + 1 };
+        out
+    }
+    pub fn matches(s: Self, part: &str) -> Vec<&'a str> {
+        let at = str_matches(s, part, str_no_limit(), false);
+        let mut out = Vec::with_capacity(Vec::len(&at));
+        let mut i = 0;
+        while({ i < Vec::len(&at) }) { let p = *Vec::index(&at, i); Vec::push(&mut out, StrRef::slice(s, p, p + part.len())); i = i + 1 };
+        out
+    }
+    // Another put in the stead of each place one is; of the first `count`.
+    pub fn replace(s: Self, from: &str, to: &str) -> String { str_replaced(s, from, to, str_no_limit()) }
+    pub fn replacen(s: Self, from: &str, to: &str, count: usize) -> String { str_replaced(s, from, to, count) }
+    // Without what it starts (ends) with, if it does.
+    pub fn strip_prefix(s: Self, start: &str) -> Option<&'a str> { if(StrRef::starts_with(s, start)) { Some(StrRef::slice(s, start.len(), s.len)) } else { None } }
+    pub fn strip_suffix(s: Self, end: &str) -> Option<&'a str> { if(StrRef::ends_with(s, end)) { Some(StrRef::slice(s, 0, s.len - end.len())) } else { None } }
+    // Without another at its start, as many times as it is there; at its
+    // end; at both.
+    pub fn trim_start_matches(s: Self, part: &str) -> &'a str {
+        let mut start = 0;
+        if(part.len() > 0) { while({ str_same_at(&s, &part, start) }) { start = start + part.len() } } else { () };
+        StrRef::slice(s, start, s.len)
+    }
+    pub fn trim_end_matches(s: Self, part: &str) -> &'a str {
+        let mut end = s.len;
+        if(part.len() > 0) { while({ end >= part.len() and { str_same_at(&s, &part, end - part.len()) } }) { end = end - part.len() } } else { () };
+        StrRef::slice(s, 0, end)
+    }
+    pub fn trim_matches(s: Self, part: &str) -> &'a str { StrRef::trim_end_matches(StrRef::trim_start_matches(s, part), part) }
+    // Without ASCII white space at its ends (library spec 13).
+    pub fn trim_ascii(s: Self) -> &'a str { StrRef::trim_ascii_end(StrRef::trim_ascii_start(s)) }
+    pub fn trim_ascii_start(s: Self) -> &'a str {
+        let mut i = 0;
+        while({ i < s.len and { str_ascii_space(s.byte(i)) } }) { i = i + 1 };
+        StrRef::slice(s, i, s.len)
+    }
+    pub fn trim_ascii_end(s: Self) -> &'a str {
+        let mut n = s.len;
+        while({ n > 0 and { str_ascii_space(s.byte(n - 1)) } }) { n = n - 1 };
+        StrRef::slice(s, 0, n)
+    }
+    // The parts between ASCII white space, none of them empty.
+    pub fn split_ascii_whitespace(s: Self) -> Vec<&'a str> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while({ i < s.len }) {
+            while({ i < s.len and { str_ascii_space(s.byte(i)) } }) { i = i + 1 };
+            let start = i;
+            while({ i < s.len and { not(str_ascii_space(s.byte(i))) } }) { i = i + 1 };
+            if(i > start) { Vec::push(&mut out, StrRef::slice(s, start, i)) } else { () }
+        };
+        out
+    }
+    // Equal, letters' case aside (of ASCII letters).
+    pub fn eq_ignore_ascii_case(s: Self, other: &str) -> Bool {
+        if(s.len != other.len()) { false } else {
+            let mut i = 0;
+            while({ i < s.len and { str_ascii_lower(s.byte(i)) == str_ascii_lower(other.byte(i)) } }) { i = i + 1 };
+            i == s.len
+        }
+    }
+    pub fn to_ascii_lowercase(s: Self) -> String { str_mapped(&s, 65, 90, 32) }
+    pub fn to_ascii_uppercase(s: Self) -> String { str_mapped(&s, 97, 122, -32) }
+    pub fn is_ascii(s: Self) -> Bool {
+        let mut i = 0;
+        while({ i < s.len and { s.byte(i) < 128u8 } }) { i = i + 1 };
+        i == s.len
+    }
+    // Does a character start at a place (or the text end there)?
+    pub fn is_char_boundary(s: Self, index: usize) -> Bool { index <= s.len and { str_boundary(&s, index) } }
+    // The bytes from `from` up to `to`, if they are a text of their own.
+    pub fn get(s: Self, from: usize, to: usize) -> Option<&'a str> {
+        match(str_range_check(&s, from, to)) { Ok(_) => Some(unsafe { str_at(s.at + from, to - from) }), Err(_) => None }
+    }
+    // What is before a place, and from it on.
+    pub fn split_at(s: Self, index: usize) -> Result<(&'a str, &'a str), StringRangeError> {
+        match(str_range_check(&s, 0, index)) { Ok(_) => Ok((StrRef::slice(s, 0, index), StrRef::slice(s, index, s.len))), Err(e) => Err(e) }
+    }
+    // The character that starts at a place.
+    pub fn char_at(s: Self, index: usize) -> Result<char, StringRangeError> {
+        if(index >= s.len) { Err(StringRangeError::OutOfBounds) } else {
+            if(str_boundary(&s, index)) { Ok(str_decode_at(&s, index).0) } else { Err(StringRangeError::NotCharBoundary) }
+        }
+    }
+    // Its characters, each with where it starts.
+    pub fn char_indices(s: Self) -> CharIndices<'a> { CharIndices { text: s, at: 0, end: s.len } }
+    // Its bytes, one after another.
+    pub fn bytes(s: Self) -> Bytes<'a> { Bytes { text: s, at: 0, end: s.len } }
+    // What it writes, of a type read from text (`FromStr`): `"12".parse()`.
+    pub fn parse<T>(s: Self) -> Result<T, T::Err> where T: FromStr { FromStr::from_str(s) }
+}
+fn str_ascii_lower(b: u8) -> u8 { if(b >= 65u8 and { b <= 90u8 }) { b + 32u8 } else { b } }
+
+// What can also be asked for from the back.
+impl<'a> DoubleEndedIterator for Chars<'a> {
+    fn next_back(it: &mut Chars<'a>) -> Option<char> {
+        if(it.at >= it.end) { None } else {
+            let start = str_char_before(&it.text, it.end);
+            it.end = start;
+            Some(str_decode_at(&it.text, start).0)
+        }
+    }
+}
+impl<'a> Chars<'a> {
+    // What is left of the text.
+    pub fn as_str(it: &Self) -> &'a str { StrRef::slice(it.text, it.at, it.end) }
+}
+// A text's characters with where each starts.
+pub struct CharIndices<'a> { text: &'a str, at: usize, end: usize }
+impl<'a> Iterator for CharIndices<'a> {
+    type Item = (usize, char);
+    fn next(it: &mut CharIndices<'a>) -> Option<(usize, char)> {
+        if(it.at >= it.end) { None } else { let i = it.at; let (c, n) = str_decode_at(&it.text, i); it.at = i + n; Some((i, c)) }
+    }
+}
+impl<'a> DoubleEndedIterator for CharIndices<'a> {
+    fn next_back(it: &mut CharIndices<'a>) -> Option<(usize, char)> {
+        if(it.at >= it.end) { None } else { let start = str_char_before(&it.text, it.end); it.end = start; Some((start, str_decode_at(&it.text, start).0)) }
+    }
+}
+impl<'a> CharIndices<'a> {
+    pub fn as_str(it: &Self) -> &'a str { StrRef::slice(it.text, it.at, it.end) }
+}
+// A text's bytes.
+pub struct Bytes<'a> { text: &'a str, at: usize, end: usize }
+impl<'a> Iterator for Bytes<'a> {
+    type Item = u8;
+    fn next(it: &mut Bytes<'a>) -> Option<u8> { if(it.at >= it.end) { None } else { let i = it.at; it.at = i + 1; Some(it.text.byte(i)) } }
+}
+impl<'a> DoubleEndedIterator for Bytes<'a> {
+    fn next_back(it: &mut Bytes<'a>) -> Option<u8> { if(it.at >= it.end) { None } else { it.end = it.end - 1; Some(it.text.byte(it.end)) } }
+}
+
+impl String {
+    pub fn reserve(value: &mut Self, additional: usize) { Vec::reserve(&mut value.bytes, additional) }
+    // A character put at a place, what was there and after it moving up.
+    pub fn insert(value: &mut Self, index: usize, c: char) -> Result<(), StringRangeError> {
+        let code = int(c);
+        let k = char_utf8_len(code);
+        match(str_range_check(&String::as_str(value), 0, index)) {
+            Ok(_) =>
+                let n = Vec::len(&value.bytes);
+                Vec::reserve(&mut value.bytes, k);
+                unsafe { vec_move_within(&mut value.bytes, index, index + k, n - index); vec_set_len(&mut value.bytes, n + k) };
+                let mut j = 0;
+                while({ j < k }) { value.bytes[index + j] = char_utf8_byte(code, j); j = j + 1 };
+                Ok(()),
+            Err(e) => Err(e)
+        }
+    }
+    // A text put at a place.
+    pub fn insert_str(value: &mut Self, index: usize, text: &str) -> Result<(), StringRangeError> {
+        match(str_range_check(&String::as_str(value), 0, index)) {
+            Ok(_) =>
+                let n = Vec::len(&value.bytes);
+                let k = text.len();
+                Vec::reserve(&mut value.bytes, k);
+                unsafe { vec_move_within(&mut value.bytes, index, index + k, n - index); mem_copy(vec_slot(&value.bytes, index), text.address(), k); vec_set_len(&mut value.bytes, n + k) };
+                Ok(()),
+            Err(e) => Err(e)
+        }
+    }
+    // The character at a place taken out, what was after it moving down.
+    pub fn remove(value: &mut Self, index: usize) -> Result<char, StringRangeError> {
+        match(StrRef::char_at(String::as_str(value), index)) {
+            Ok(c) =>
+                let n = Vec::len(&value.bytes);
+                let k = char_utf8_len(int(c));
+                unsafe { vec_move_within(&mut value.bytes, index + k, index, n - index - k); vec_set_len(&mut value.bytes, n - k) };
+                Ok(c),
+            Err(e) => Err(e)
+        }
+    }
+    // The text from a place on, taken off into a new one.
+    pub fn split_off(value: &mut Self, index: usize) -> Result<String, StringRangeError> {
+        let n = String::len(value);
+        match(str_range_check(&String::as_str(value), index, n)) {
+            Ok(_) => let rest = String::from(StrRef::slice(String::as_str(value), index, n)); Vec::truncate(&mut value.bytes, index); Ok(rest),
+            Err(e) => Err(e)
+        }
+    }
+    // The text from `from` up to `to` taken out, what was after it moving
+    // down.
+    pub fn drain(value: &mut Self, from: usize, to: usize) -> Result<String, StringRangeError> {
+        match(str_range_check(&String::as_str(value), from, to)) {
+            Ok(_) =>
+                let taken = String::from(StrRef::slice(String::as_str(value), from, to));
+                let n = Vec::len(&value.bytes);
+                unsafe { vec_move_within(&mut value.bytes, to, from, n - to); vec_set_len(&mut value.bytes, n - (to - from)) };
+                Ok(taken),
+            Err(e) => Err(e)
+        }
+    }
+    // The text from `from` up to `to` with another put in its stead.
+    pub fn replace_range(value: &mut Self, from: usize, to: usize, text: &str) -> Result<(), StringRangeError> {
+        match(String::drain(value, from, to)) { Ok(gone) => discard(gone); String::insert_str(value, from, text), Err(e) => Err(e) }
+    }
+    // Those characters for which the test holds, kept in order.
+    pub fn retain<e: EffectRow>(value: &mut Self, keep: fn(char) -> Bool / {| e}) / {| e} {
+        let kept = string_kept(&*value, keep);
+        *value = kept
+    }
+    // ASCII letters made lower (upper) case where they are.
+    pub fn make_ascii_lowercase(value: &mut Self) { string_map_bytes(value, 65u8, 90u8, true) }
+    pub fn make_ascii_uppercase(value: &mut Self) { string_map_bytes(value, 97u8, 122u8, false) }
+    // Bytes as text, each part that is not UTF-8 written U+FFFD (Rust's
+    // `from_utf8_lossy`: each greatest part that could begin a character,
+    // one U+FFFD).
+    pub fn from_utf8_lossy(bytes: &[u8]) -> String {
+        let n = bytes.len();
+        let mut out = String::with_capacity(n);
+        let mut i = 0;
+        while({ i < n }) {
+            let (bad, width, _) = utf8_bad_from(bytes, i);
+            unsafe { vec_append_raw(&mut out.bytes, ptr_mut_address(bytes.as_ptr()) + i, bad - i) };
+            if(bad < n) { String::push(&mut out, '\u{FFFD}'); i = bad + (if(width == 0) { n - bad } else { width }) } else { i = n }
+        };
+        out
+    }
+}
+fn string_kept<e: EffectRow>(s: &String, keep: fn(char) -> Bool / {| e}) -> String / {| e} {
+    let mut out = String::with_capacity(String::len(s));
+    let mut it = String::chars(s);
+    let mut going = true;
+    while({ going }) { match(Iterator::next(&mut it)) { Some(c) => if(keep(c)) { String::push(&mut out, c) } else { () }, None => going = false } };
+    out
+}
+fn string_map_bytes(s: &mut String, low: u8, high: u8, up: Bool) {
+    let mut i = 0;
+    while({ i < Vec::len(&s.bytes) }) {
+        let b = s.bytes[i];
+        if(b >= low and { b <= high }) { s.bytes[i] = if(up) { b + 32u8 } else { b - 32u8 } } else { () };
+        i = i + 1
+    }
+}
+
+// What is read from text (Rust's `FromStr`): `"12".parse()`.
+pub trait FromStr { type Err; fn from_str(&str) -> Result<Self, Err> }
+// Why a text is not a whole number of a type: where, and what is wrong
+// there (library spec 32.1).
+pub enum IntParseErrorKind { Empty, InvalidDigit, InvalidSign, Overflow, InvalidRadix }
+pub struct IntParseError { pub offset: usize, pub kind: IntParseErrorKind }
+impl Use<[0, *]> for IntParseErrorKind {}
+impl Use<[0, *]> for IntParseError {}
+impl Debug for IntParseError {
+    fn fmt(e: &IntParseError, out: &mut Formatter) {
+        Formatter::write_str(out, "IntParseError { offset: ");
+        Debug::fmt(&e.offset, out);
+        Formatter::write_str(out, ", kind: ");
+        Formatter::write_str(out, match(e.kind) { IntParseErrorKind::Empty => "Empty", IntParseErrorKind::InvalidDigit => "InvalidDigit", IntParseErrorKind::InvalidSign => "InvalidSign", IntParseErrorKind::Overflow => "Overflow", IntParseErrorKind::InvalidRadix => "InvalidRadix" });
+        Formatter::write_str(out, " }")
+    }
+}
+impl Display for IntParseError {
+    fn fmt(e: &IntParseError, out: &mut Formatter) {
+        Formatter::write_str(out, match(e.kind) {
+            IntParseErrorKind::Empty => "cannot parse integer from empty string",
+            IntParseErrorKind::InvalidDigit => "invalid digit found in string",
+            IntParseErrorKind::InvalidSign => "a sign where the type has none",
+            IntParseErrorKind::Overflow => "number too large or too small to fit in target type",
+            IntParseErrorKind::InvalidRadix => "radix not from 2 to 36"
+        })
+    }
+}
+// A whole number of a type from text: a sign (`-` only of a type that has
+// one), then digits of the radix (2 to 36; letters either case), nothing
+// else. `least` and `most` are the type's bounds. Each digit is checked to
+// keep the number within them before it is taken in.
+fn int_parse<T>(text: &str, radix: u32, least: T, most: T) -> Result<T, IntParseError> where T: Use<[0, *]> {
+    let n = text.len();
+    if(radix < 2u32 or { radix > 36u32 }) { Err(IntParseError { offset: 0, kind: IntParseErrorKind::InvalidRadix }) } else {
+    if(n == 0) { Err(IntParseError { offset: 0, kind: IntParseErrorKind::Empty }) } else {
+        let zero: T = int_sub(least, least);
+        let first = text.byte(0);
+        let negative = first == 45u8;
+        let start = if(negative or { first == 43u8 }) { 1 } else { 0 };
+        if(start == n) { Err(IntParseError { offset: start, kind: IntParseErrorKind::InvalidDigit }) } else {
+        if(negative and { bool(int_eq(least, zero)) }) { Err(IntParseError { offset: 0, kind: IntParseErrorKind::InvalidSign }) } else {
+            let r: T = int_as(radix as i64);
+            let mut acc: T = zero;
+            let mut i = start;
+            let mut failed = 0;
+            let mut at = 0;
+            while({ failed == 0 and { i < n } }) {
+                let c = int(text.byte(i));
+                let d = if(c >= 48 and { c <= 57 }) { c - 48 } else { if(c >= 97 and { c <= 122 }) { c - 87 } else { if(c >= 65 and { c <= 90 }) { c - 55 } else { 99 } } };
+                if(d >= (radix as i64)) { failed = 1; at = i } else {
+                    let dt: T = int_as(d);
+                    if(negative) {
+                        if(bool(int_lt(acc, int_div(int_add(least, dt), r)))) { failed = 2; at = i } else { acc = int_sub(int_mul(acc, r), dt) }
+                    } else {
+                        if(bool(int_lt(int_div(int_sub(most, dt), r), acc))) { failed = 2; at = i } else { acc = int_add(int_mul(acc, r), dt) }
+                    }
+                };
+                i = i + 1
+            };
+            if(failed == 0) { Ok(acc) } else { Err(IntParseError { offset: at, kind: if(failed == 1) { IntParseErrorKind::InvalidDigit } else { IntParseErrorKind::Overflow } }) }
+        } }
+    } }
+}
+// Why a radix is not one: below 2, above 36.
+pub enum RadixError { TooSmall, TooLarge }
+impl Debug for RadixError { fn fmt(e: &RadixError, out: &mut Formatter) { match(e) { &RadixError::TooSmall => Formatter::write_str(out, "TooSmall"), &RadixError::TooLarge => Formatter::write_str(out, "TooLarge") } } }
+// A whole number written in a radix, 2 to 36, with lower-case letters for
+// digits past 9 (library spec 11.2).
+fn int_format_radix<T>(value: T, radix: u32) -> Result<String, RadixError> where T: Use<[0, *]> {
+    if(radix < 2u32) { Err(RadixError::TooSmall) } else { if(radix > 36u32) { Err(RadixError::TooLarge) } else {
+        let zero: T = int_sub(value, value);
+        let r: T = int_as(radix as i64);
+        let negative = bool(int_lt(value, zero));
+        let mut v = value;
+        let mut digits: Vec<u8> = Vec::new();
+        let mut going = true;
+        // (A negative number by its remainders, which are not above zero:
+        // its least value has no positive.)
+        while({ going }) {
+            let rem: i64 = int_as(int_rem(v, r));
+            let d = if(rem < 0) { 0 - rem } else { rem };
+            Vec::push(&mut digits, u8(if(d < 10) { 48 + d } else { 87 + d }));
+            v = int_div(v, r);
+            going = not(bool(int_eq(v, zero)))
+        };
+        let mut out = String::with_capacity(Vec::len(&digits) + 1);
+        if(negative) { String::push_str_byte(&mut out, 45u8) } else { () };
+        let mut i = Vec::len(&digits);
+        while({ i > 0 }) { i = i - 1; String::push_str_byte(&mut out, *Vec::index(&digits, i)) };
+        Ok(out)
+    } }
+}
+
+// Why a text is not a float.
+pub enum FloatParseErrorKind { Empty, InvalidDigit, InvalidExponent, TrailingInput }
+pub struct FloatParseError { pub offset: usize, pub kind: FloatParseErrorKind }
+impl Use<[0, *]> for FloatParseErrorKind {}
+impl Use<[0, *]> for FloatParseError {}
+impl Debug for FloatParseError {
+    fn fmt(e: &FloatParseError, out: &mut Formatter) {
+        Formatter::write_str(out, "FloatParseError { offset: ");
+        Debug::fmt(&e.offset, out);
+        Formatter::write_str(out, ", kind: ");
+        Formatter::write_str(out, match(e.kind) { FloatParseErrorKind::Empty => "Empty", FloatParseErrorKind::InvalidDigit => "InvalidDigit", FloatParseErrorKind::InvalidExponent => "InvalidExponent", FloatParseErrorKind::TrailingInput => "TrailingInput" });
+        Formatter::write_str(out, " }")
+    }
+}
+impl Display for FloatParseError {
+    fn fmt(e: &FloatParseError, out: &mut Formatter) {
+        Formatter::write_str(out, match(e.kind) { FloatParseErrorKind::Empty => "cannot parse float from empty string", _ => "invalid float literal" })
+    }
+}
+// A float from text, as Rust's: a sign, digits with a point among them or
+// not (`1.`, `.5`), an exponent (`e-3`); or `inf`, `infinity`, `nan`, of
+// either case. The nearest float to the first 19 significant digits, the
+// rest counted for the exponent alone.
+fn float_parse(text: &str) -> Result<f64, FloatParseError> {
+    let n = text.len();
+    if(n == 0) { Err(FloatParseError { offset: 0, kind: FloatParseErrorKind::Empty }) } else {
+        let first = text.byte(0);
+        let negative = first == 45u8;
+        let mut i = if(negative or { first == 43u8 }) { 1 } else { 0 };
+        let rest = StrRef::slice(text, i, n);
+        if(rest.eq_ignore_ascii_case("inf") or { rest.eq_ignore_ascii_case("infinity") }) { Ok(if(negative) { f64_of(-4503599627370496) } else { f64_of(9218868437227405312) }) } else {
+        if(rest.eq_ignore_ascii_case("nan")) { Ok(f64_of(9221120237041090560)) } else {
+            let mut digits: i64 = 0;
+            let mut kept = 0;
+            let mut exp10: i64 = 0;
+            let mut seen = false;
+            while({ i < n and { text.byte(i) >= 48u8 } and { text.byte(i) <= 57u8 } }) {
+                let d = int(text.byte(i)) - 48;
+                seen = true;
+                if(kept < 19) { if(digits > 0 or { d > 0 }) { digits = digits * 10 + d; kept = kept + 1 } else { () } } else { exp10 = exp10 + 1 };
+                i = i + 1
+            };
+            if(i < n and { text.byte(i) == 46u8 }) {
+                i = i + 1;
+                while({ i < n and { text.byte(i) >= 48u8 } and { text.byte(i) <= 57u8 } }) {
+                    let d = int(text.byte(i)) - 48;
+                    seen = true;
+                    if(kept < 19) { if(digits > 0 or { d > 0 }) { digits = digits * 10 + d; kept = kept + 1 } else { () }; exp10 = exp10 - 1 } else { () };
+                    i = i + 1
+                }
+            } else { () };
+            if(not(seen)) { Err(FloatParseError { offset: i, kind: FloatParseErrorKind::InvalidDigit }) } else {
+                let mut bad_exponent = false;
+                if(i < n and { text.byte(i) == 101u8 or { text.byte(i) == 69u8 } }) {
+                    i = i + 1;
+                    let minus = i < n and { text.byte(i) == 45u8 };
+                    if(i < n and { text.byte(i) == 45u8 or { text.byte(i) == 43u8 } }) { i = i + 1 } else { () };
+                    let mut e: i64 = 0;
+                    let digits_from = i;
+                    while({ i < n and { text.byte(i) >= 48u8 } and { text.byte(i) <= 57u8 } }) {
+                        // (Held below a bound past which every float is 0
+                        // or infinite.)
+                        if(e < 100000) { e = e * 10 + (int(text.byte(i)) - 48) } else { () };
+                        i = i + 1
+                    };
+                    if(i == digits_from) { bad_exponent = true } else { exp10 = exp10 + (if(minus) { 0 - e } else { e }) }
+                } else { () };
+                if(bad_exponent) { Err(FloatParseError { offset: i, kind: FloatParseErrorKind::InvalidExponent }) } else {
+                if(i < n) { Err(FloatParseError { offset: i, kind: FloatParseErrorKind::TrailingInput }) } else {
+                    let x = if(digits == 0) { f64_of(0) } else { f64_of(f64_of_decimal(digits, exp10)) };
+                    Ok(if(negative) { negate(x) } else { x })
+                } }
+            }
+        } }
+    }
+}
+impl FromStr for f64 { type Err = FloatParseError; fn from_str(text: &str) -> Result<f64, FloatParseError> { float_parse(text) } }
+impl FromStr for f32 {
+    type Err = FloatParseError;
+    fn from_str(text: &str) -> Result<f32, FloatParseError> { match(float_parse(text)) { Ok(x) => Ok(narrow(x)), Err(e) => Err(e) } }
 }

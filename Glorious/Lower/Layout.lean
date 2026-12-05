@@ -146,6 +146,46 @@ def reachesM (C : Types) (t : Ty) : L Bool := do
   modify fun c => { c with reach := c.reach.insert t r }
   pure r
 
+/-- Whether nothing in a value of the type's own bytes may change while a
+`&` to it is live (Rust's `Freeze`): it holds no `UnsafeCell` (`interiors`)
+but behind an address (a reference, a raw pointer, a box, a callable's
+captures). What nothing decided may hold one. `seen` are the declared types
+being looked into. -/
+partial def freezeTy (C : Types) (seen : List (Nat × List Ty)) : Ty → Bool
+  | .int | .scalar _ | .never | .fn .. | .ref _ => true
+  | .tuple fs => fs.all (freezeTy C seen)
+  | .data name args =>
+    if C.interiors.contains name || name == anyName then false
+    else if C.pointers.contains name then true
+    else if name == fixedName then
+      match args with
+      | t :: _ => freezeTy C seen t
+      | [] => false
+    else if seen.contains (name, args) || holdsItself C name args then true
+    else match C.findData name args with
+      | some ctors => ctors.all (·.2.all (freezeTy C ((name, args) :: seen)))
+      | none => false
+
+/-- What native code may assume of a parameter of type `t` (`FnLays.attrs`),
+as Rust's references are marked: the address a `&mut` reference holds, or a
+`&mut [T]`'s, reaches what nothing else reaches while the call lasts
+(`noalias`); a `&` reference's, or a `&[T]`'s, reaches what nothing writes
+while it lasts (`noalias readonly`), unless what it reaches holds an
+`UnsafeCell`. `written` says how the parameter is written in the function's
+declaration where it is a reference (`Types.refParams`): one of a type
+parameter that is a reference is not marked. (`docs/soundness.md`, "What
+native code assumes of references".) -/
+def paramAttr (C : Types) (written : Option Bool) (t : Ty) : String :=
+  match t, written with
+  | .ref _, some true => "noalias"
+  | .ref inner, some false => if freezeTy C [] inner then "noalias readonly" else ""
+  | .data name [_, el], _ =>
+    match C.slices.lookup name with
+    | some true => "noalias"
+    | some false => if freezeTy C [] el then "noalias readonly" else ""
+    | none => ""
+  | _, _ => ""
+
 /-- The boxes the layouts name, and each box those name, with what each
 holds: each once, by key, in the order first named. -/
 partial def boxesOf (ls : List Lay) : L (List (String × Laid)) := do

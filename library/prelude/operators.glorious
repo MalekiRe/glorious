@@ -34,12 +34,15 @@ fn bool(n: i32) -> Bool {
     match(n) { 0 => false, _ => true }
 }
 
-infix 4 <
-infix 4 >
-infix 4 <=
-infix 4 >=
-infix 4 ==
-infix 4 !=
+// A comparison of what is not copied (a `drop` to run, or used once) is
+// of the two operands borrowed, by the function after `ref`, as Rust's
+// `PartialEq::eq` takes `&self`: `a == b` of two `String`s leaves both.
+infix 4 < ref lt
+infix 4 > ref gt
+infix 4 <= ref le
+infix 4 >= ref ge
+infix 4 == ref eq
+infix 4 != ref ne
 // A type says what `==` and `<` are; the rest follow, unless it says them too.
 // `eq` and `lt` compare what two references are to, nothing copied, as
 // Rust's `PartialEq::eq` and `PartialOrd::lt` do: of a value that is
@@ -75,16 +78,25 @@ trait Step { fn step_up(Self) -> Self }
 // of what is spread where the implementations are known (`Elab.Specialize`),
 // that of `B` or, `.._as`, of `L`, the implementation's list (what `..`
 // written in it is: what it spreads is as long as that).
+#[lang(Spread)]
 trait Spread { fn spread_length() -> i64 }
 impl Spread for () { fn spread_length() -> i64 { 0 } }
 impl<H, ..R> Spread for (H, ..R) where R: Spread { fn spread_length() -> i64 { 1 + <R as Spread>::spread_length() } }
+#[lang(spread_split)]
 fn spread_split<A, B>(t: (A, ..B)) -> (A, B) where B: Spread { spread_split(t) }
+#[lang(spread_cons)]
 fn spread_cons<A, B>(first: A, rest: B) -> (A, ..B) where B: Spread { spread_cons(first, rest) }
+#[lang(spread_snoc)]
 fn spread_snoc<B, X>(rest: B, last: X) -> (..B, X) where B: Spread { spread_snoc(rest, last) }
+#[lang(spread_split_as)]
 fn spread_split_as<L, A, B>(t: (A, ..B)) -> (A, B) where L: Spread { spread_split_as<L>(t) }
+#[lang(spread_cons_as)]
 fn spread_cons_as<L, A, B>(first: A, rest: B) -> (A, ..B) where L: Spread { spread_cons_as<L>(first, rest) }
+#[lang(spread_snoc_as)]
 fn spread_snoc_as<L, B, X>(rest: B, last: X) -> (..B, X) where L: Spread { spread_snoc_as<L>(rest, last) }
 // A callable called with a tuple's parts, `f(..t)`.
+#[lang(spread_call)]
 fn spread_call<F, B, O, e: EffectRow>(f: F, args: B) -> O / {| e} where F: Fn<(..B), Output = O, Effects = {| e}>, B: Spread { spread_call(f, args) }
+#[lang(spread_call_as)]
 fn spread_call_as<L, F, B, O, e: EffectRow>(f: F, args: B) -> O / {| e} where F: Fn<(..B), Output = O, Effects = {| e}>, L: Spread { spread_call_as<L>(f, args) }
 

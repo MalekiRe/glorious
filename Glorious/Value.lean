@@ -115,6 +115,14 @@ inductive Prim where
   /-- A whole number of a type `src` bits wide as one of `dst` bits (`x as
   T`): wrong if it does not fit. Widths as `int`'s. -/
   | conv (src dst : Int)
+  /-- `x as T` where `x` or `T` is a float, as Rust's `as`: `kind` 0, a
+  whole number of `src` bits as the float of `dst` bits nearest it; 1, a
+  float of `src` bits as a whole number of `dst` bits, what is after its
+  point dropped, the type's bound nearest where it does not fit, 0 of a NaN;
+  2, a float as one of the other width (nearest; exactly the other way). A
+  float's width is `Syntax.scalarBits`': 64 of `f64`, -32 of `f32`; a whole
+  number's as `int`'s. Widths said by the typed lowering. -/
+  | floatAs (kind : Nat) (src dst : Int)
   /-- Floating point: an integer is the bits of a 64-bit IEEE 754 number, and
   the result of each is the true result rounded to nearest, ties to even. -/
   | f64Add
@@ -322,10 +330,40 @@ def IntOp.eval (w : Int) (op : IntOp) (a b : Int) : Option Value :=
   | .wadd => wrapped w (x + y)
   | .wmul => wrapped w (x * y)
 
+/-- The least and the greatest whole number of a type `w` bits wide. -/
+def bounds (w : Int) : Int × Int :=
+  let w := if w == 0 then 64 else w
+  if w > 0 then (-(2 ^ (w.toNat - 1) : Int), 2 ^ (w.toNat - 1) - 1)
+  else (0, 2 ^ (-w).toNat - 1)
+
+/-- `Prim.floatAs`: the value `a` holds as the type of `dst` bits. -/
+def floatAsEval (kind : Nat) (src dst : Int) (a : Int) : Option Value :=
+  -- (A width not said, 0, is 64. A float of either width as what it stands
+  -- for; held as its bits, an `f32`'s without a sign.)
+  let src := if src == 0 then 64 else src
+  let dst := if dst == 0 then 64 else dst
+  let num := fun (w : Int) (x : Int) => if w == 64 then Ieee.f64 x else Ieee.binary32.decode (Ieee.toBits x % 4294967296)
+  let held := fun (w : Int) (bits : Nat) => if w == 64 then Ieee.ofBits bits else ((bits % 4294967296 : Nat) : Int)
+  match kind with
+  | 0 =>
+    let fmt := if dst == 64 then Ieee.binary64 else Ieee.binary32
+    some (.int (held dst (Ieee.ofInt fmt (decodeW src a))))
+  | 1 =>
+    let (lo, hi) := bounds dst
+    let whole : Int := match num src a with
+      | .nan => 0
+      | .inf neg => if neg then lo else hi
+      | n => let w := (Ieee.toInt n).getD 0; if w < lo then lo else if hi < w then hi else w
+    encodeW dst whole
+  | _ =>
+    if src == dst then some (.int a)
+    else if dst == 64 then checked (Ieee.f64Widen a) else checked (Ieee.f64Narrow a)
+
 def Prim.eval : Prim → List Value → Option Value
   | .cast _ _, [.int a] => some (.int a)
   | .int op w, [.int a, .int b] => op.eval w a b
   | .conv src dst, [.int a] => encodeW dst (decodeW src a)
+  | .floatAs kind src dst, [.int a] => floatAsEval kind src dst a
   | .f64Add, [.int a, .int b] => checked (Ieee.f64Add a b)
   | .f64Sub, [.int a, .int b] => checked (Ieee.f64Sub a b)
   | .f64Mul, [.int a, .int b] => checked (Ieee.f64Mul a b)

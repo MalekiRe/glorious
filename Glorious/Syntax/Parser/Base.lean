@@ -174,17 +174,22 @@ def splitPath (segs : List String) : Option String × String :=
   | [x] => (none, x)
   | x :: before => (some ("::".intercalate before.reverse), x)
 
-/-- A whole number as written, with its sign: it has to fit in 64 bits. -/
+/-- A whole number as written, with its sign: it has to fit in the widest
+type of whole numbers there is (`i128` or `u128`). Whether it fits the type
+it is of is the checker's to say, once that is known (`literalAt`,
+`settleIntLits`): `let x: u64 = 18446744073709551615;`. -/
 def plainInt (neg : Bool) (n : Nat) : P Int := do
   let v : Int := if neg then -(n : Int) else n
-  unless Glorious.fits v 64 do failAt s!"`{v}` does not fit in 64 bits"
+  unless Glorious.fits v 128 || Glorious.fits v (-128) do failAt s!"`{v}` does not fit in 128 bits"
   pure v
 
 /-- A whole number written with a type, `5u8`: it has to fit, and is then a
 value of that type. The type (none of an `i64`) and the number. -/
 def typedInt (neg : Bool) (n : Nat) (suffix : String) : P (Option String × Int) := do
   let v : Int := if neg then -(n : Int) else n
-  if suffix == "i64" then return (none, ← plainInt neg n)
+  if suffix == "i64" then
+    unless Glorious.fits v 64 do failAt s!"`{v}` does not fit in `i64`"
+    return (none, v)
   match scalars.lookup suffix with
   | some (some width) =>
     unless Glorious.fits v width do failAt s!"`{v}` does not fit in `{suffix}`"
@@ -194,6 +199,13 @@ def typedInt (neg : Bool) (n : Nat) (suffix : String) : P (Option String × Int)
     pure (some suffix, held)
   | _ => failAt s!"`{suffix}` is not a type of whole numbers"
 
+/-- The bits of the number `digits × 10^exp10` (negated with `neg`) of the
+format, rounded once to it; none where it is too large to hold. -/
+def floatBitsOf (format : Ieee.Format) (neg : Bool) (digits : Nat) (exp10 : Int) : Option Int :=
+  let d : Int := if neg then -(digits : Int) else digits
+  let bits := if digits == 0 then format.zeroBits neg else Ieee.ofDecimal format d exp10
+  if bits == format.infBits neg then none else some (Ieee.ofBits bits)
+
 /-- A number with a point or an exponent: the nearest number its type holds,
 as its type and its bits. One too large to hold is an
 error. -/
@@ -202,10 +214,8 @@ def floatBits (neg : Bool) (digits : Nat) (exp10 : Int) (suffix : String) :
   let format ← if suffix == "" || suffix == "f64" then pure Ieee.binary64
     else if suffix == "f32" then pure Ieee.binary32
     else failAt s!"`{suffix}` is not a floating point type"
-  let d : Int := if neg then -(digits : Int) else digits
-  let bits := if digits == 0 then format.zeroBits neg else Ieee.ofDecimal format d exp10
-  if bits == format.infBits neg then failAt "this number is too large for its type"
-  pure (if suffix == "f32" then "f32" else "f64", Ieee.ofBits bits)
+  let some bits := floatBitsOf format neg digits exp10 | failAt "this number is too large for its type"
+  pure (if suffix == "f32" then "f32" else "f64", bits)
 
 /-! ## The body being read
 
@@ -257,16 +267,17 @@ def valueOf (value : P ExprId) : P (Flat.Body × ExprId) := do
   let b ← modifyGetThe Flat.Body fun b => (b, outer)
   pure (b, e)
 
-/-- A function of the prelude that the compiler writes a literal or an index
-with, whatever the program has in scope. -/
-def preludeFn (name : String) : P ExprId := mkName (some "%prelude") name
+/-- What the library marks with `key` (`#[lang(key)]`), which the compiler
+writes a literal, an index or a pattern with, whatever the program has in
+scope (`langQual`). -/
+def langFn (key : String) : P ExprId := mkName (some langQual) key
 
 /-- `a[i]`, if this is one: the array and the place. -/
 def indexed? (e : ExprId) : P (Option (Nat × ExprId × ExprId)) := do
   match ← node e with
   | .call id f #[a, i] =>
     match ← node f with
-    | .name (some "%prelude") (.text "index") => pure (some (id, a, i))
+    | .name (some q) (.text "index") => pure (if q == langQual then some (id, a, i) else none)
     | _ => pure none
   | _ => pure none
 
@@ -284,7 +295,15 @@ def scalarLiteral (neg : Bool) : P (Option ExprId) := do
   | .float digits exp10 suffix =>
     let (name, bits) ← floatBits neg digits exp10 suffix
     advance
-    some <$> gen (Flat.Gen.scalarValue name bits)
+    let value ← gen (Flat.Gen.scalarValue name bits)
+    if suffix != "" then return some value
+    -- Without a suffix, an `f32` where one is wanted of it (3.2): its bits
+    -- at that width beside, rounded once from what is written, where it
+    -- is not too large for it, `%float(f64_of(bits), bits32)`.
+    let narrow ← match floatBitsOf Ieee.binary32 neg digits exp10 with
+      | some b => pure #[← mk (.int b)]
+      | none => pure #[]
+    some <$> markOf 0 .float (#[value] ++ narrow)
   | .char code =>
     if neg then failAt "a character has no sign"
     advance
@@ -302,7 +321,7 @@ def scalarLiteral (neg : Bool) : P (Option ExprId) := do
     advance
     let bytes ← codes.mapM fun (c : Nat) => gen (Flat.Gen.scalarValue "u8" (c : Int))
     let made := 850000000000000000 + (base / 1000000) * 100000000000 + at_ * 1000 + 999
-    some <$> mk (.call made (← mkName none "fixed_make") bytes.toArray)
+    some <$> mk (.call made (← mkName (some langQual) "fixed_make") bytes.toArray)
   | _ => pure none
 
 /-- A literal other than a plain whole number as a pattern, if one is
@@ -373,8 +392,8 @@ partial def elementBorrow (uniq : Bool) (e : ExprId) : P (Option ExprId) := do
   -- `a[len(a) - 1]` reads `a` to say where.)
   match base with
   | some b =>
-    if uniq then some <$> mk (.call id (← preludeFn "place_at") #[i, b])
-    else some <$> mk (.call id (← preludeFn "element_at") #[b, i])
+    if uniq then some <$> mk (.call id (← langFn "place_at") #[i, b])
+    else some <$> mk (.call id (← langFn "element_at") #[b, i])
   | none => pure none
 
 /-- What a statement's expression leaves to settle: the references to be
@@ -384,6 +403,14 @@ structure Hoist where
   lets : Array (Ident × ExprId) := #[]
   seen : Bool := false
   bad : Bool := false
+
+/-- Is this a place that computing does nothing for: a variable, or a field
+of one? -/
+partial def placePath (e : ExprId) : P Bool := do
+  match ← node e with
+  | .name none _ => pure true
+  | .fieldOf _ x _ | .proj x _ => placePath x
+  | _ => pure false
 
 /-- Is a borrow through an expression written anywhere in this, outside the
 statements of a block or a callable? -/
@@ -423,8 +450,14 @@ partial def hoistExpr (h : Hoist) (e : ExprId) : P Hoist := do
       let h ← args.foldlM hoistExpr h
       return { h with seen := true }
     -- (A function named through a path, `Vec::push`: naming it computes
-    -- nothing.)
-    let h ← if let .name (some _) _ := ← node f then pure h else hoistExpr h f
+    -- nothing. Nor does the receiver of a dot call that is a place, a
+    -- variable or a field of one, `c.map.remove(&c.nodes[i].key)`: the
+    -- call borrows it, or reads it, when it is made, after its arguments,
+    -- as Rust's two-phase borrow of a receiver is used only then.)
+    let h ← match ← node f with
+      | .name (some _) _ => pure h
+      | .fieldOf _ r _ => if ← placePath r then pure h else hoistExpr h f
+      | _ => hoistExpr h f
     let h ← args.foldlM hoistExpr h
     pure { h with seen := true }
   | .tailCall _ f args =>
@@ -512,6 +545,15 @@ def parseLifetimes : P (List String) :=
 
 mutual
 
+/-- A type's argument: a type, or a lifetime (`Ref<'a, T>`, `f<'a, T>`,
+`Q::Got<'_>`). -/
+partial def parseTypeArg : P TypeExpr := do
+  if let .ident x ← peek then
+    if x.startsWith "'" then
+      advance
+      return .lifetime x
+  parseType
+
 partial def parseType : P TypeExpr := do
   match ← peek with
   | .ident "impl" =>
@@ -531,12 +573,12 @@ partial def parseType : P TypeExpr := do
     advance
     let trait ← expectPath
     -- (`<B as Bundle<S>>::Had`: the trait at its arguments.)
-    let targs ← angledList parseType
+    let targs ← angledList parseTypeArg
     expectOp ">"
     expectPunct "::"
     let name ← expectIdent
     -- (`<R as Item>::Got<'a>`: what it leaves at its own parameters.)
-    let nargs ← angledList parseType
+    let nargs ← angledList parseTypeArg
     pure (.name assocOfMark [self, .name trait targs, .name name nargs])
   | .op "&" =>
     advance
@@ -562,9 +604,11 @@ partial def parseType : P TypeExpr := do
     let ret ← if ← acceptPunct "->" then parseResult else pure (.tuple [])
     pure (.fn params ret)
   | .ident x =>
+    -- (A lifetime is a type's argument, `Ref<'a, T>`, or what a reference
+    -- lasts, `&'a T`: not a type of its own.)
+    if x.startsWith "'" then
+      failAt s!"`{x}` is a lifetime, not a type: it is written in `&{x} T` or as a type's argument, `Ref<{x}, T>`"
     advance
-    -- (A lifetime, where a type's argument is written: `Ref<'a, T>`.)
-    if x.startsWith "'" then return .lifetime x
     if x == "for" && (← isOp "<") then
       -- `for<'a> fn(&'a T) -> R`: a callable for every such lifetime.
       let lifetimes ← parseLifetimes
@@ -572,11 +616,7 @@ partial def parseType : P TypeExpr := do
     let x := "::".intercalate (← parsePathRest x)
     -- (`'_`: a lifetime left to be found, kept in its place: of what a
     -- trait leaves, `Q::Got<'_>`, it says where the lifetime goes.)
-    let args ← angledList do
-      if (← peek) == .ident "'_" then
-        advance
-        pure (.lifetime "'_")
-      else parseType
+    let args ← angledList parseTypeArg
     pure (.name x args)
   | .int n =>
     -- A whole number where a type is written: the type that stands for it.
@@ -621,7 +661,7 @@ partial def parseType : P TypeExpr := do
     if ← acceptPunct ";" then
       let length ← parseType
       expectPunct "]"
-      return .name "%prelude::Fixed" [element, length]
+      return .name "%lang::Fixed" [element, length]
     expectPunct "]"
     pure (.name sliceMark [element])
   | .op "*" =>
@@ -630,10 +670,10 @@ partial def parseType : P TypeExpr := do
     match ← peek with
     | .ident "const" =>
       advance
-      pure (.name "%prelude::Ptr" [← parseType])
+      pure (.name "%lang::Ptr" [← parseType])
     | .ident "mut" =>
       advance
-      pure (.name "%prelude::PtrMut" [← parseType])
+      pure (.name "%lang::PtrMut" [← parseType])
     | _ => failAt "expected `const` or `mut`: `*const T`, `*mut T`"
   | _ => failAt "expected a type"
 
@@ -681,7 +721,7 @@ partial def parseEffects (braced : Bool) : P (List (String × List TypeExpr)) :=
   pure effects.toList
 
 /-- `<A, B>`, if written. -/
-partial def parseTypeArgs : P (List TypeExpr) := angledList parseType
+partial def parseTypeArgs : P (List TypeExpr) := angledList parseTypeArg
 
 /-- What follows `&`: a lifetime, `mut`, and the type. -/
 partial def parseRefRest : P TypeExpr := do
@@ -810,6 +850,14 @@ partial def parseBoundsOf (subject : String) : P (List Bound) := do
       if !(← isOp "<") then failAt "expected `<`: `Use<[1, 1]>`"
       advance
       let quantity ← parseQuantity
+      -- (The language has three classes, specification 7.1; a bound asks
+      -- for one of them.)
+      unless quantity == (0, none) || quantity == (0, some 1) || quantity == (1, some 1) do
+        let at_ ← peekTok
+        let most := match quantity.2 with
+          | some n => toString n
+          | none => "*"
+        throw s!"{at_.line}:{at_.col}: `{subject}: Use<[{quantity.1}, {most}]>` is none of the three classes a type has: any number of uses (`[0, *]`), at most one (`[0, 1]`) or exactly one (`[1, 1]`)"
       if ← isOp ">" then advance else failAt "expected `>`"
       out := out.push { subject, trait := tr, quantity := some quantity, kind := .use }
     else
@@ -826,7 +874,7 @@ partial def parseBoundsOf (subject : String) : P (List Bound) := do
             advance
             advance
             said := said.push (name, ← parseType)
-          | _, _ => args := args.push (← parseType)
+          | _, _ => args := args.push (← parseTypeArg)
           if !(← acceptPunct ",") then break
         if ← isOp ">" then advance else failAt "expected `>`"
       out := out.push { subject, trait := tr, args := args.toList, assoc := said.toList, kind := .ofWritten tr }
@@ -946,9 +994,9 @@ partial def parseWhere : P Wheres := do
     if !(← acceptPunct ",") then break
   pure out
 
-/-- `pub`, if it is next: whether it is `pub(super)`, which lets only the
-module this one is written in see. `pub(crate)` is `pub`: there is one package. -/
-def acceptPub : P (Option Bool) := do
+/-- `pub`, if it is next: how far what follows is seen, `pub(crate)` and
+`pub(super)` less far (`PubScope`). -/
+def acceptPub : P (Option PubScope) := do
   if (← peek) != .ident "pub" then return none
   advance
   if (← peek) == .punct "(" then
@@ -957,8 +1005,8 @@ def acceptPub : P (Option Bool) := do
     unless scope == "crate" || scope == "super" do
       failAt "expected `pub(crate)` or `pub(super)`"
     expectPunct ")"
-    return some (scope == "super")
-  pure (some false)
+    return some (if scope == "super" then .super else .crate)
+  pure (some .all)
 
 /-- Where the numbers of what an exact array pattern among patterns with a
 rest is read with start (`restClausesOf`): past any a token or a reflection
@@ -1024,7 +1072,7 @@ partial def restClausesOf (all : List Pattern) (total : Nat) : List ClauseId →
     let count := first.length + last.length
     let named := fun (j : Nat) => s!"%rest{id}:{j}"
     let callPrelude := fun (id : Nat) (f : String) (args : Array ExprId) => do
-      mk (.call id (← preludeFn f) args)
+      mk (.call id (← langFn f) args)
     -- Without an element named, the pattern is the array.
     if count == 0 && !isExact then return (← mkC [rest] body) :: (← restClausesOf all total following)
     -- (Each statement has a place of its own in the pattern: what it lets
@@ -1061,7 +1109,7 @@ partial def restClausesOf (all : List Pattern) (total : Nat) : List ClauseId →
       let cl ← mk (.closure (2 * exactBase + id) #[these, others])
       let given ← asking.toArray.mapM fun (pj : Pattern × Nat) => mkName none s!"%rest{id}:e{pj.2}"
       pure #[← mkS (.expr (← mk (.call 0 cl given)))]
-    let fits ← mkC [.ctor (.text "RestFits") none [.var (.text (named 0))]]
+    let fits ← mkC [.ctor (.text "RestFits") (some langQual) [.var (.text (named 0))]]
       (firsts ++ lasts ++ #[← located (col + 1 + count) (.let_ rest (← mkName none whole))] ++ matched)
     -- (Of exactly so many, every other length is the clauses' after it.)
     let covered ← if isExact then pure #[] else (List.range count).toArray.mapM fun j => do
@@ -1078,7 +1126,7 @@ partial def restClausesOf (all : List Pattern) (total : Nat) : List ClauseId →
       (covered.push (← mkS (.expr (← callPrelude (id + 3) "rest_unreached" #[← mkName none never]))))
     let back := s!"%rest{id}:back"
     let after ← mk (.closure (id + 2) ((← restClausesOf all total following).toArray.push unreached))
-    let short ← mkC [.ctor (.text "RestShort") none [.var (.text back)]]
+    let short ← mkC [.ctor (.text "RestShort") (some langQual) [.var (.text back)]]
       #[← mkS (.expr (← mk (.call 0 (← mkName none afterName) #[← mkName none back])))]
     let both ← mk (.closure (id + 1) #[fits, short])
     let fitsCall ← callPrelude id (if isExact then "rest_exact" else "rest_fits") #[← mkName none taken, ← mk (.int count)]
@@ -1094,5 +1142,141 @@ def restClauses (clauses : List ClauseId) : P (List ClauseId) := do
     | [p] => some p
     | _ => none
   restClausesOf pats clauses.length clauses
+
+/-- The characters of a text written as a pattern (`textPattern`), if the
+pattern is one. -/
+partial def textOfPattern : Pattern → Option (List Nat)
+  | .ctor (.text n) (some q) [] =>
+    if q == "%prelude::%Text" && n == textEndName then some [] else none
+  | .ctor (.text n) (some q) [.scalar "char" c, rest] =>
+    if q == "%prelude::%Text" && n == textCharName then (textOfPattern rest).map (c.toNat :: ·) else none
+  | _ => none
+
+/-- Whether a pattern has a text in it. -/
+partial def hasTextPattern (p : Pattern) : Bool :=
+  (textOfPattern p).isSome || match p with
+    | .ctor _ _ args | .tuple args | .marked _ args | .array args _ => args.any hasTextPattern
+    | _ => false
+
+/-- A pattern with each text in it taken out, left to right: the `k`-th put
+as `made k`; and the texts. -/
+partial def textsOut (made : Nat → Pattern) (p : Pattern) : StateM (Array (List Nat)) Pattern := do
+  match textOfPattern p with
+  | some codes =>
+    let k := (← get).size
+    modify (·.push codes)
+    pure (made k)
+  | none =>
+    match p with
+    | .ctor c q args => pure (.ctor c q (← args.mapM (textsOut made)))
+    | .tuple args => pure (.tuple (← args.mapM (textsOut made)))
+    | .marked m args => pure (.marked m (← args.mapM (textsOut made)))
+    | .array args r => pure (.array (← args.mapM (textsOut made)) r)
+    | p => pure p
+
+/-- Where the identities of the calls and callables a clause with a text
+pattern is written as start (`textClausesOf`): past any a token, a
+reflection or an exact array pattern has, 256 for each clause's first
+token. -/
+def textBase : Nat := 750000000000000000
+
+/-- Clauses with the first whose pattern has a text in it, `"a" => body` or
+`("a", n) => body`, written out as a clause that takes anything, as Rust's
+`match` on `&str` reads: a text is compared, `==`, with the text written,
+and where it is not that one, the clauses after are tried, given the whole:
+
+    whole => if(whole == "a") { body } else { match(whole) { the clauses after, never => .. } }
+
+and of a text inside a pattern, the pattern is tried first through a
+reference to the whole, its texts named and compared, its names references
+(what is not copied is not taken for the test, and is all there for the
+clauses after where it fails); where it holds, the whole is matched again,
+its texts let be, for what the pattern's names bind, which it does:
+
+    whole => if(match(&whole) { &(t0, n) => *t0 == "a", _ => false }) {
+               match(whole) { (_, n) => body, other => never }
+             } else { match(whole) { .. } }
+
+(Each by `match`, which says of what its clauses are before they are read:
+`n.f` of a field of what `n` binds.) No text is every text: whether the
+clauses cover every value is whether those without a text do (a value with
+texts no pattern has is matched by the same of them as one with the texts
+it has), so their patterns are tried too (`cover`, at the first),
+`match(&whole) { &p => (), .. }`, which the checker refuses if they do not
+cover every value of the type, as `restClausesOf`'s; with that, `never` is
+not reached. The statements written have the places of the pattern's first
+token and the one after it, which no statement has; the whole is borrowed,
+so the first is placed (`Elab.heldFirst`). -/
+partial def textClausesOf (cover : Option (List Pattern)) :
+    List (ClauseId × Nat × Nat × Nat) → P (List ClauseId)
+  | [] => pure []
+  | (c, line, col, tok) :: following => do
+    let ⟨pats, body⟩ := (← getThe Flat.Body).clause c
+    let some p := (match pats with | [p] => some p | _ => none)
+      | return c :: (← textClausesOf cover following)
+    if !hasTextPattern p then return c :: (← textClausesOf cover following)
+    let fix := (← read).fix
+    let id := fun (k : Nat) => textBase + tok * 256 + k
+    let whole := s!"%text{tok}"
+    let located := fun (k : Nat) (s : FStmt) => do mkS (.located line (col + k) (← mkS s))
+    let opCall := fun (k : Nat) (op : String) (args : Array ExprId) => do
+      let (qual, f) := splitPath ((fix.function op false).splitOn "::")
+      callOf (id k) qual f args
+    -- (`match(subject) { clauses }`, by the call `k` and the callable `k + 1`;
+    -- `match`, `if`, `else`, `and` and `false` what the library marks so.)
+    let matchOf := fun (k : Nat) (subject : ExprId) (clauses : List ClauseId) => do
+      callOf (id k) (some langQual) "match" #[subject, ← mk (.closure (id (k + 1)) (← restClauses clauses).toArray)]
+    let borrowed := fun (k : Nat) => do markOf (id k) .borrow #[← mkName none whole]
+    let unreached := fun (k : Nat) => do
+      let never := s!"%text{tok}:never{k}"
+      mkC [.var (.text never)] #[← mkS (.expr (← callOf (id k) (some langQual) "rest_unreached" #[← mkName none never]))]
+    let (bare, texts) := (textsOut (fun _ => .wild) p).run #[]
+    if texts.size > 50 then failAt "a pattern has at most 50 texts"
+    let (test, thenBody) ← match textOfPattern p with
+      | some codes => pure (← opCall 2 "==" #[← mkName none whole, ← gen (Flat.Gen.textValue codes)], body)
+      | none =>
+        let named := fun (k : Nat) => s!"%text{tok}:{k}"
+        let (tested, _) := (textsOut (fun k => .var (.text (named k))) (unmutPat p).1).run #[]
+        let compared ← texts.toList.zipIdx.mapM fun (codes, k) => do
+          opCall (40 + 4 * k) "==" #[← mk (.deref (← mkName none (named k))), ← gen (Flat.Gen.textValue codes)]
+        let guard ← match compared with
+          | [] => failAt "a pattern with a text has a text"
+          | first :: more => more.zipIdx.foldlM (fun acc (t, k) => do
+              callOf (id (41 + 4 * k)) (some langQual) "and" #[acc, ← mk (.closure (id (42 + 4 * k)) #[← mkC [] #[← mkS (.expr t)]])]) first
+        let yes ← mkC [.marked (.byRef false) [tested]] #[← mkS (.expr guard)]
+        let no ← mkC [.wild] #[← mkS (.expr (← langFn "false"))]
+        let test ← matchOf 3 (← borrowed 5) [yes, no]
+        let bound ← mkC [bare] body
+        pure (test, #[← mkS (.expr (← matchOf 6 (← mkName none whole) [bound, ← unreached 8]))])
+    let thenFn ← mk (.closure (id 9) #[← mkC [] thenBody])
+    let rest ← textClausesOf none following
+    let otherwise ← matchOf 10 (← mkName none whole) (rest ++ [← unreached 12])
+    let elseFn ← mk (.closure (id 13) #[← mkC [] #[← mkS (.expr otherwise)]])
+    let chosen ← callOf (id 1) (some langQual) "else" #[← callOf (id 0) (some langQual) "if" #[test, thenFn], elseFn]
+    let mut stmts := #[]
+    if let some all := cover then
+      let unit ← all.mapM fun q => do mkC [.marked (.byRef false) [(unmutPat q).1]] #[← mkS (.expr (← mk (.tuple #[])))]
+      stmts := stmts.push (← located 0 (.expr (← matchOf 14 (← borrowed 16) unit)))
+    stmts := stmts.push (← located 1 (.expr chosen))
+    pure [← mkC [.var (.text whole)] stmts]
+
+/-- Clauses read, each with where its first token is and that token's
+identity, written out: those with a text pattern (`textClausesOf`), and
+those with an array pattern with a rest (`restClauses`). `texts`: whether
+a text pattern can be among them (a callable's clauses, not a handler's
+arms). -/
+def textClauses (texts : Bool) (clauses : List (ClauseId × Nat × Nat × Nat)) : P (List ClauseId) := do
+  let b ← getThe Flat.Body
+  let pats := clauses.filterMap fun (c, _) => match (b.clause c).pats with
+    | [p] => some p
+    | _ => none
+  if !pats.any hasTextPattern then return ← restClauses (clauses.map (·.1))
+  unless texts do failAt "a handler's arm has no text pattern: compare in the arm"
+  let cover := pats.filter (!hasTextPattern ·)
+  if cover.isEmpty then
+    failAt "a text pattern is of one text, not every one: end with a clause for the others, `_ => ..`"
+  if cover.any fun p => match p with | .array _ (some _) => true | _ => false then
+    failAt "a text pattern and an array pattern with `..` are not among one `match`'s clauses: match the array in a clause of its own"
+  restClauses (← textClausesOf (some cover) clauses)
 
 end Glorious.Syntax.Parse

@@ -148,13 +148,18 @@ where
   fieldOfCtor (name : String) (args : List Ty) : M (Option Ty) := do
     match (((← get).head? name).bind ((← get).ctors[·]?)) with
     | some sig =>
-      -- A field that is not `pub` is its module's to read and to borrow.
+      -- A field that is not `pub` is its module's to read and to borrow;
+      -- one `pub(crate)` or `pub(super)`, of the modules that reaches.
       let s ← get
       if let some (home, pubs) := s.modules.fieldVis.lookup name then
-        if pubs[idx]? == some false then
+        if let some scope := pubs[idx]? then
           if let some here := s.modules.homes.lookup s.owner.name then
-            unless here == home do
-              throw s!"this field of `{Syntax.lastSegment name}` is not `pub`: only the module that declares `{Syntax.lastSegment name}` can read or borrow it"
+            unless Syntax.fieldSeen scope home here do
+              let shown := Syntax.lastSegment name
+              throw (match scope with
+                | some .super => s!"this field of `{shown}` is `pub(super)`: only the module that the module declaring `{shown}` is written in, and the modules written in that, can read or borrow it"
+                | some _ => s!"this field of `{shown}` is `pub(crate)`: only what is written where `{shown}` is, the program or the library, can read or borrow it"
+                | none => s!"this field of `{shown}` is not `pub`: only the module that declares `{shown}` can read or borrow it")
       match (sig.fieldsAt args)[idx]? with
       | some t => pure (some t)
       | none => throwThe Syntax.Said { msg := s!"`{name}` has no field {idx}", kinds := [.noField] }
@@ -945,14 +950,32 @@ def runPending : M Unit := do
         | ws => if ws.isEmpty || !ws.any telling then ""
           else s!": not `{", ".intercalate ws}`"
       throwThe Syntax.Said (whyAt p.pos s!"{p.what} not cover every case{case_}")
+    -- A name a clause binds where a constructor of the type of what it is
+    -- given is named so takes every case, not that constructor's: refused,
+    -- as Rust refuses it (`bindings_with_variant_name`).
+    let b := (← get).body
+    for row in p.rows do
+      for (pat, t) in row.zip p.tys do
+        if let .var x := pat then
+          let shown := b.shown x
+          if let .con n _ ← find t then
+            if let some decl := (← get).types[n]? then
+              if let some c := decl.ctors.find? (Syntax.lastSegment · == shown) then
+                let ty := Syntax.lastSegment n.name
+                throwThe Syntax.Said (whyAt p.pos s!"`{shown}` here is a name the clause binds, which takes every case: it is not `{ty}`'s constructor `{Syntax.lastSegment c}`, which is not in scope. Write `{ty}::{shown}`, or bring the constructors in with `use`")
     -- A clause that tests for something the clauses before it have already
     -- taken every case of is never reached (6.2). One that takes whatever
-    -- is left is not said to be: the compiler writes such clauses itself.
+    -- is left is not said to be where the compiler wrote it (`_`, or a name
+    -- of its own); where the program names what it binds, it is.
+    let written := fun (pat : Pattern) => match pat with
+      | .var x => let n := b.shown x; !n.startsWith "%" && !n.startsWith "_"
+      | _ => false
     for i in [1:rows.length] do
       let tests := (rows.getD i []).any fun
         | .any => false
         | _ => true
-      if tests then
+      let named := ((p.rows.getD i []).any written)
+      if tests || named then
         if (← uncovered p.tys (rows.take i)).isNone then
           throwThe Syntax.Said (whyAt p.pos s!"clause {i + 1} is never reached: the clauses before it take every case")
 

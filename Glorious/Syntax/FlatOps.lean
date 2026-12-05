@@ -192,6 +192,9 @@ partial def nameUseExpr (b : Body) (noDefers : Bool) (x : Ident) (e : ExprId) : 
   -- most often say, `Check.receiverByType`.)
   | .call _ m #[r] =>
     if b.mark? m == some .receiver && b.bare? r == some x then { shared := true }
+    -- (`x = C(.., %refilled(x), ..)`: what `x` holds put back where it is
+    -- taken out, nothing of it given away, `Mark.refilled`.)
+    else if b.mark? m == some .refilled && b.bare? r == some x then {}
     else b.foldDirect (fun u e => u.or (b.nameUseExpr noDefers x e)) {} e
   -- (`x[i]`, or `x.f[i]`: the element read where it is, through a borrow
   -- of `x`.)
@@ -274,6 +277,12 @@ partial def borrowAfterValue (b : Body) (x : Ident) (seen : Bool) (e : ExprId) :
   match b.expr e with
   | .name none y => (seen || y == x, false)
   | .ref _ y | .refField _ _ y _ _ => (seen, seen && y == x)
+  -- (What `x` holds taken out and put back, `Mark.refilled`: a look at it.)
+  | .call _ m #[r] =>
+    if b.mark? m == some .refilled && b.bare? r == some x then (seen, seen)
+    else b.foldDirect (fun (seen, bad) e =>
+      let (seen', bad') := b.borrowAfterValue x seen e
+      (seen', bad || bad')) (seen, false) e
   | .proj e _ | .fieldOf _ e _ => if b.placeRoot e == some x then (seen, seen) else b.borrowAfterValue x seen e
   | .closure _ cs =>
     -- (Within each clause in the order it is written, from what was seen
@@ -742,11 +751,12 @@ partial def Body.partReadsS (b : Body) (x : Ident) : List StmtId → List ExprId
 
 end
 
-/-- Each read of a part of `x` in `stmts` written `%copied(x.f)`
-(`Check.copiedReads`): the read itself made a node of its own. -/
-def copiedReads (x : Ident) (stmts : List StmtId) (b : Body) : Body := Id.run do
+/-- Each of `reads` (reads of a part of a name, `Body.partReadsS`) written
+`%copied(x.f)` (`Check.copiedReads`): the read itself made a node of its
+own. -/
+def copiedReads (reads : List ExprId) (b : Body) : Body := Id.run do
   let mut b := b
-  for e in b.partReadsS x stmts do
+  for e in reads do
     let (read, b1) := b.add (b.expr e)
     let (mark, b2) := b1.add (.mark .copied)
     b := { b2 with exprs := b2.exprs.set! e (.call 0 mark #[read]) }
@@ -866,7 +876,14 @@ partial def nameBorrowsStmt (s : StmtId) : Build (List StmtId) := do
   match (← get).stmt s with
   | .let_ pat e =>
     let (e', before) ← named e
-    if (← get).borrowsNamed before e' then pure (before.toList ++ [← pushStmt (.let_ pat e')])
+    -- (And of a comparison's operand, named for it, `receiverExpr`: those
+    -- of the statement the comparison is in, as Rust's are, kept till the
+    -- comparison is made, `s.clone().as_str() == t`.)
+    let b ← get
+    let operand := match pat with
+      | .var x => b.madeAs? x == some .compared
+      | _ => false
+    if operand || b.borrowsNamed before e' then pure (before.toList ++ [← pushStmt (.let_ pat e')])
     else pure [← pushStmt (.let_ pat (← ended e' before))]
   | .letMut x e =>
     let (e', before) ← named e
@@ -1012,15 +1029,17 @@ def heldStmts (held : List Ident) (body : List StmtId) : Build (List StmtId) := 
 
 /-- Each name a pattern binds with `mut` a variable of the same name where
 what the pattern is of starts: `Some(mut n) => n = n + 1` as `Some(n) => let
-mut n = n; n = n + 1`; in a `let`, after it. -/
+mut n = n; n = n + 1`; in a `let`, after it. In a clause each is at the
+place of the clause's first statement (`heldStmts`), the place what destroys
+the variable is known by to both the checker and the elaborator. -/
 def unmutRewrite : FRewrite where
   onClause go b c :=
     let cl := b.clause c
     let parts := cl.pats.map unmutPat
     let names := parts.flatMap (·.2)
     if names.isEmpty then none else some do
-      let lets ← names.mapM fun x => do pushStmt (.letMut x (← pushExpr (.name none x)))
       let rest ← go.stmts cl.body.toList
+      let lets ← heldStmts names rest
       pushClause ⟨parts.map (·.1), (lets ++ rest).toArray⟩
   onStmts go b ss :=
     match ss with
@@ -1104,12 +1123,12 @@ fields from one, an element read where it is, or a value made where it is
 called on, given a name for the statement (`Mark.held`). (A field of an
 element, and what an operation gives, borrowed here as `f` is declared to
 take it, `taken`.) And `a[i]`, read where it is (`elementRead`). -/
-partial def receiverExpr (e : ExprId) : Build ExprId := do
+partial def receiverExpr (compared : List String) (e : ExprId) : Build ExprId := do
   let b ← get
   match b.expr e with
   | .call id f args =>
-    let f ← receiverExpr f
-    let args ← args.mapM (receiverExpr)
+    let f ← receiverExpr compared f
+    let args ← args.mapM (receiverExpr compared)
     let b ← get
     let plain := fun (_ : Unit) => pushExpr (.call id f args)
     match b.expr f, args.toList with
@@ -1127,12 +1146,13 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
       | some e => pure e
       | none => plain ()
     | .name q name, args0 =>
-      -- (A comparison: each operand that is no name nor a whole number
-      -- named first, so that the checker, which compares by reference what
-      -- is not copied, knows what it compares before it reads the
-      -- comparison, `Check.compareByType`.)
+      -- (A comparison the library declares by reference, `compared`: each
+      -- operand that is no name nor a whole number nor a place named first,
+      -- so that the checker, which compares by reference what is not
+      -- copied, knows what it compares before it reads the comparison,
+      -- `Check.compareByType`.)
       if let [l, r] := args0 then
-        if (name.text?.bind (compareOps.lookup ·)).isSome then
+        if (name.text?.any compared.contains) then
           -- (A name, or a literal: a whole number, or one of a type made of
           -- whole numbers, `'c'`, `"text"`, `5u8`.)
           let named := fun (a : ExprId) => match b.expr a with
@@ -1142,15 +1162,33 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
               | .int _ => true
               | _ => false
             | _ => false
-          if named l && named r then return ← plain ()
+          -- (A place, borrowed where it is if it is compared by reference: a
+          -- path of fields from a name, from what a name points to or from
+          -- an element read where it is; what a name points to; an element.)
+          let element := fun (e : ExprId) => match b.expr e with
+            | .call _ g _ => ((b.name? g).map (·.2)).any (·.is Known.elementAt)
+            | _ => false
+          let pointed := fun (e : ExprId) => match b.expr e with
+            | .deref r => (b.bare? r).isSome || element r
+            | _ => false
+          let rec placed (e : ExprId) (fuel : Nat) : Bool :=
+            match fuel, b.expr e with
+            | fuel + 1, .fieldOf fid inner _ =>
+              fid != 0 && ((match b.expr inner with
+                | .name none x => !b.isValueName x
+                | _ => false) || element inner || pointed inner || placed inner fuel)
+            | _, _ => pointed e
+          let kept := fun (a : ExprId) => named a || placed a 64
+          if kept l && kept r then return ← plain ()
           -- (In a block of its own where the comparison is: computed where
           -- it is, and let go once compared.)
           let mut lets : Array StmtId := #[]
           let mut operands : Array ExprId := #[]
           for (a, k) in [(l, 0), (r, 1)] do
-            if named a then operands := operands.push a
+            if kept a then operands := operands.push a
             else
               let x ← modifyGet (·.newLocal s!"%compared{id}_{k}")
+              modify (·.noteMade x .compared)
               lets := lets.push (← pushStmt (.let_ (.var x) a))
               operands := operands.push (← pushExpr (.name none x))
           let compared ← pushStmt (.expr (← pushExpr (.call id f operands)))
@@ -1190,10 +1228,11 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
           | _ => false
         if made then
           return ← mark (← pushExpr (.call (if k == 0 then id else id + 500000 * k) (← pushExpr (.mark .held)) #[receiver]))
-        -- (A field of an element, `v[0].i.to_string()`: the element's
-        -- reference named first, `Mark.held`, the field read through it,
-        -- and the checker to say how the call takes it; for writing, it
-        -- names the element's place, `Check.elementPlaceFor`.)
+        -- (A field of an element, `v[0].i.to_string()`, or of what a call
+        -- gives, `Vec::index(v, 0).s.as_str()`: the element's reference, or
+        -- what the call gives, named first, `Mark.held`, the field read
+        -- through it, and the checker to say how the call takes it; for
+        -- writing, it names the element's place, `Check.elementPlaceFor`.)
         let rec ofElement (e : ExprId) (fuel : Nat) : Build (Option ExprId) := do
           match fuel, b.expr e with
           | 0, _ => pure none
@@ -1202,7 +1241,7 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
               | .deref r => r
               | _ => inner
             let atElement : Bool := match b.expr r with
-              | .call _ g _ => ((b.name? g).map (·.2)).any (·.is Known.elementAt)
+              | .call _ g _ => ((b.name? g).map (·.2)).any (·.is Known.elementAt) || (b.mark? g).isNone
               | _ => false
             let inner' ← if atElement then
                 some <$> pushExpr (.call (id + 600000 + k) (← pushExpr (.mark .held)) #[r])
@@ -1222,7 +1261,7 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
   -- (`a[i].f`: the field read through the element's reference, the rest of
   -- the element not copied.)
   | .fieldOf fid inner field => do
-    let inner' ← receiverExpr inner
+    let inner' ← receiverExpr compared inner
     let b ← get
     match b.expr inner' with
     | .deref r =>
@@ -1234,37 +1273,37 @@ partial def receiverExpr (e : ExprId) : Build ExprId := do
       | _ => if inner' == inner then pure e else pushExpr (.fieldOf fid inner' field)
     | _ => if inner' == inner then pure e else pushExpr (.fieldOf fid inner' field)
   | n => do
-    let n' ← n.mapIds (receiverExpr) (receiverClause)
-      fun body => do pure (← receiverStmts body.toList).toArray
+    let n' ← n.mapIds (receiverExpr compared) (receiverClause compared)
+      fun body => do pure (← receiverStmts compared body.toList).toArray
     if n' == n then pure e else pushExpr n'
 
-partial def receiverClause (c : ClauseId) : Build ClauseId := do
+partial def receiverClause (compared : List String) (c : ClauseId) : Build ClauseId := do
   let ⟨pats, body⟩ := (← get).clause c
-  pushClause ⟨pats, (← receiverStmts body.toList).toArray⟩
+  pushClause ⟨pats, (← receiverStmts compared body.toList).toArray⟩
 
-partial def receiverStmts : List StmtId → Build (List StmtId)
+partial def receiverStmts (compared : List String) : List StmtId → Build (List StmtId)
   | [] => pure []
   | s :: rest => do
     let rec here (s : StmtId) (fuel : Nat) : Build StmtId := do
       let b ← get
       match fuel, b.stmt s with
       | 0, _ => pure s
-      | _, .let_ pat value => pushStmt (.let_ pat (← receiverExpr value))
-      | _, .letMut x value => pushStmt (.letMut x (← receiverExpr value))
-      | _, .expr e => pushStmt (.expr (← receiverExpr e))
-      | _, .defer e => pushStmt (.defer (← receiverExpr e))
+      | _, .let_ pat value => pushStmt (.let_ pat (← receiverExpr compared value))
+      | _, .letMut x value => pushStmt (.letMut x (← receiverExpr compared value))
+      | _, .expr e => pushStmt (.expr (← receiverExpr compared e))
+      | _, .defer e => pushStmt (.defer (← receiverExpr compared e))
       | _, .assign target value =>
         -- (`a[i] = v` is written where it is: what is below it is looked at.)
         let t ← match b.expr target with
           | .call id f #[a, i] =>
             if ((b.name? f).map (·.2)).any (·.is Known.index) then do
-              pushExpr (.call id f #[← receiverExpr a, ← receiverExpr i])
-            else receiverExpr target
-          | _ => receiverExpr target
-        let v ← receiverExpr value
+              pushExpr (.call id f #[← receiverExpr compared a, ← receiverExpr compared i])
+            else receiverExpr compared target
+          | _ => receiverExpr compared target
+        let v ← receiverExpr compared value
         pushStmt (.assign t v)
       | fuel + 1, .located line col inner => pushStmt (.located line col (← here inner fuel))
-    pure ((← here s 64) :: (← receiverStmts rest))
+    pure ((← here s 64) :: (← receiverStmts compared rest))
 
 end
 
@@ -1272,7 +1311,7 @@ end
 dot call's receiver marked for the checker and `a[i]` read where it is
 (`receiverClause`), and what is then borrowed named first
 (`nameBorrowsClause`). -/
-def desugarClause (c : ClauseId) : Build ClauseId := do nameBorrowsClause (← receiverClause c)
+def desugarClause (compared : List String) (c : ClauseId) : Build ClauseId := do nameBorrowsClause (← receiverClause compared c)
 
 end Glorious.Syntax.Flat
 

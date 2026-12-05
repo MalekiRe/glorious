@@ -119,6 +119,9 @@ enum Prim {
     Int(IntOp, i128),
     /// A whole number of one width as one of another, if it fits.
     Conv(i128, i128),
+    /// `x as T` where either is a float, as Rust's `as` (`Glorious.Prim.floatAs`):
+    /// of a whole number, of a float, or a float as the other float; widths.
+    FloatAs(u64, i128, i128),
     FAdd,
     FSub,
     FMul,
@@ -418,6 +421,11 @@ impl Reader<'_> {
             48 => {
                 let src = self.int()?;
                 Ok(Prim::Conv(src, self.int()?))
+            }
+            49 => {
+                let kind = self.nat()?;
+                let src = self.int()?;
+                Ok(Prim::FloatAs(kind, src, self.int()?))
             }
             // (A bundle's: as the intrinsics of `[T; N]` below.)
             40 => Ok(Prim::FixedGet),
@@ -1109,10 +1117,25 @@ fn wrong<T>() -> Step<T> {
 // The foreign boundary. Nothing here is checked: an address is whatever the
 // program says it is, and a foreign function is whatever the name finds.
 
+#[cfg(unix)]
 extern "C" {
     fn dlsym(handle: *mut u8, symbol: *const u8) -> *mut u8;
     fn dlopen(name: *const u8, flags: i32) -> *mut u8;
+}
+
+extern "C" {
     fn fflush(stream: *mut u8) -> i32;
+}
+
+// (Windows has neither: there the VM finds no foreign function. The
+// runtime, `rt3`, built for Windows, holds the VM, and does not call them.)
+#[cfg(windows)]
+unsafe fn dlsym(_handle: *mut u8, _symbol: *const u8) -> *mut u8 {
+    std::ptr::null_mut()
+}
+#[cfg(windows)]
+unsafe fn dlopen(_name: *const u8, _flags: i32) -> *mut u8 {
+    std::ptr::null_mut()
 }
 
 /// The low `width` bits of what C gave: with a sign if `width` is positive,
@@ -1155,6 +1178,39 @@ const MEM_BASE: usize = 1 << 40;
 
 /// What marks a reference written in memory as one that is held (`Glorious.heldRefBit`).
 const HELD_REF: u64 = 1 << 63;
+
+/// A value written in memory where the program is not laid out (`Lay::is_held`:
+/// a box, a callable, a reference into a held value): kept for the rest of
+/// the run, its address the id written. Every machine of the program reads
+/// the same one: what one thread writes in memory and passes through a cell
+/// another reads (a table of each machine's own gave the reader whatever its
+/// own table had under the id).
+fn hold(v: Value) -> u64 {
+    Box::into_raw(Box::new(v)) as u64
+}
+
+/// Where `hold` kept what it gave `id` for. An id is read from memory: one
+/// no `hold` gave (memory a program wrote itself, under `unsafe`) is a fault
+/// of the program the VM may not catch.
+fn held_at(id: u64) -> Step<*mut Value> {
+    if id == 0 || !id.is_multiple_of(std::mem::align_of::<Value>() as u64) {
+        return wrong();
+    }
+    Ok(id as *mut Value)
+}
+
+/// What `hold` kept under `id`.
+fn held<'a>(id: u64) -> Step<&'a Value> {
+    // SAFETY: `id` is what `hold` gave, never let go of; the memory it was
+    // read from is one machine's at a time (`docs/concurrency.md` §6).
+    held_at(id).map(|p| unsafe { &*p })
+}
+
+/// What `hold` kept under `id`, to change.
+fn held_mut<'a>(id: u64) -> Step<&'a mut Value> {
+    // SAFETY: as in `held`.
+    held_at(id).map(|p| unsafe { &mut *p })
+}
 
 /// The blocks of memory the program made and has not freed, each with the
 /// layout it was made with: every machine of the program shares them.
@@ -1207,8 +1263,50 @@ fn write_at(at: usize, bytes: usize, v: u128) {
     unsafe { std::ptr::copy_nonoverlapping(v.to_le_bytes().as_ptr(), at as *mut u8, n) };
 }
 
+/// Where C keeps a struct of a shape (`Syntax.cShape`) by the x86-64 System
+/// V convention: in memory (`None`: more than sixteen bytes), or one register
+/// for each eightbyte of it, `true` where that is a float one.
+fn c_pieces(shape: i128) -> Option<Vec<bool>> {
+    let s = shape as u64;
+    let size = (s & 0xF_FFFF) as usize;
+    let (ints, floats) = ((s >> 28) & 0xFFFF, (s >> 44) & 0xFFFF);
+    if size == 0 || size > 16 {
+        return None;
+    }
+    Some((0..size.div_ceil(8)).map(|j| (ints >> (8 * j)) & 0xFF == 0 && (floats >> (8 * j)) & 0xFF != 0).collect())
+}
+
+/// The eightbytes from `at`, so many.
+fn eightbytes(at: usize, n: usize) -> Vec<u64> {
+    // SAFETY: none. The program said this address holds so many bytes.
+    (0..n).map(|j| unsafe { std::ptr::read_unaligned((at + 8 * j) as *const u64) }).collect()
+}
+
+/// What a struct C gives in two registers is read as, by its kinds.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TwoInts(u64, u64);
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TwoFloats(f64, f64);
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct IntFloat(u64, f64);
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FloatInt(f64, u64);
+
+/// How many eightbytes may go on the stack: what is given past the
+/// registers, and structs in memory.
+const STACKED: usize = 16;
+
 /// Call the C function whose name the first values spell, up to a zero; then
-/// how many bits it gives, and what it is given: up to six whole numbers.
+/// how many bits it gives (`Syntax.cStructKind`: a struct, whose shape and
+/// address come first), and in base four where it takes each value: 0 a
+/// whole number or an address, 1 a double, 2 a float, 3 a struct by value,
+/// two values: its shape and the address of its bytes. Six whole numbers and
+/// eight floats go in registers, the rest and structs in memory on the
+/// stack, as the x86-64 System V convention says.
 fn foreign_call(vs: &[Value]) -> Option<Value> {
     let ints: Vec<i128> = vs
         .iter()
@@ -1221,33 +1319,82 @@ fn foreign_call(vs: &[Value]) -> Option<Value> {
     let mut name: Vec<u8> = ints[..end].iter().map(|n| *n as u8).collect();
     name.push(0);
     let width = *ints.get(end + 1)?;
-    // Where C takes each value: digit `i` in base three is 0 for a whole
-    // number or an address, 1 for a double, 2 for a float.
     let mut classes = *ints.get(end + 2)?;
+    let mut rest = &ints[end + 3..];
     let mut whole = [0usize; 6];
     let mut real = [0f64; 8];
+    let mut stack: Vec<u64> = Vec::new();
     let (mut wholes, mut reals) = (0, 0);
-    for n in &ints[end + 3..] {
-        let class = classes % 3;
-        classes /= 3;
-        if class == 0 {
-            if wholes == 6 {
-                eprintln!("a foreign function is given at most six whole numbers and addresses");
-                return None;
+    // (A struct C gives: its shape and where it goes; one in memory is
+    // written there by C, which is told where first.)
+    let mut given: Option<(Option<Vec<bool>>, usize)> = None;
+    if width == 2000 {
+        let (shape, at) = (*rest.first()?, *rest.get(1)? as usize);
+        rest = &rest[2..];
+        let pieces = c_pieces(shape);
+        if pieces.is_none() {
+            whole[0] = at;
+            wholes = 1;
+        }
+        given = Some((pieces, at));
+    }
+    let mut i = 0;
+    while i < rest.len() {
+        let n = rest[i];
+        let class = classes % 4;
+        classes /= 4;
+        i += 1;
+        match class {
+            0 => {
+                if wholes < 6 {
+                    whole[wholes] = n as usize;
+                    wholes += 1;
+                } else {
+                    stack.push(n as u64);
+                }
             }
-            whole[wholes] = *n as usize;
-            wholes += 1;
-        } else {
-            if reals == 8 {
-                eprintln!("a foreign function is given at most eight floats");
-                return None;
+            3 => {
+                let at = *rest.get(i)? as usize;
+                i += 1;
+                let size = (n as u64 & 0xF_FFFF) as usize;
+                match c_pieces(n) {
+                    Some(pieces)
+                        if wholes + pieces.iter().filter(|f| !**f).count() <= 6
+                            && reals + pieces.iter().filter(|f| **f).count() <= 8 =>
+                    {
+                        for (f, v) in pieces.iter().zip(eightbytes(at, pieces.len())) {
+                            if *f {
+                                real[reals] = f64::from_bits(v);
+                                reals += 1;
+                            } else {
+                                whole[wholes] = v as usize;
+                                wholes += 1;
+                            }
+                        }
+                    }
+                    _ => stack.extend(eightbytes(at, size.div_ceil(8))),
+                }
             }
-            // A float is the low half of the place a double would be in.
-            let bits = if class == 1 { *n as u64 } else { u64::from(*n as u32) };
-            real[reals] = f64::from_bits(bits);
-            reals += 1;
+            _ => {
+                // A float is the low half of the place a double would be in.
+                let bits = if class == 1 { n as u64 } else { u64::from(n as u32) };
+                if reals < 8 {
+                    real[reals] = f64::from_bits(bits);
+                    reals += 1;
+                } else {
+                    stack.push(bits);
+                }
+            }
         }
     }
+    if stack.len() > STACKED {
+        eprintln!("a foreign function is given at most {STACKED} eightbytes past its registers on the Rust VM");
+        return None;
+    }
+    // (Nothing on the stack: called as it was before structs went to C, a
+    // variadic function's floats found where it looks for them.)
+    let stacked = !stack.is_empty();
+    stack.resize(STACKED, 0);
     // SAFETY: none beyond the name being found. The program said what the
     // function takes. Every place C could look for a value is given one:
     // a function reads only those it takes.
@@ -1265,24 +1412,62 @@ fn foreign_call(vs: &[Value]) -> Option<Value> {
             eprintln!("no foreign function `{}`", String::from_utf8_lossy(&name[..end]));
             return None;
         }
-        type Given = (usize, usize, usize, usize, usize, usize, f64, f64, f64, f64, f64, f64, f64, f64);
-        let g: Given = (
-            whole[0], whole[1], whole[2], whole[3], whole[4], whole[5], real[0], real[1], real[2],
-            real[3], real[4], real[5], real[6], real[7],
-        );
+        let s = &stack;
         macro_rules! call {
             ($ret:ty) => {{
+                if !stacked {
+                    type G = extern "C" fn(usize, usize, usize, usize, usize, usize, f64, f64, f64, f64, f64, f64, f64, f64) -> $ret;
+                    std::mem::transmute::<*mut u8, G>(f)(
+                        whole[0], whole[1], whole[2], whole[3], whole[4], whole[5], real[0], real[1], real[2],
+                        real[3], real[4], real[5], real[6], real[7],
+                    )
+                } else {
                 type F = extern "C" fn(
                     usize, usize, usize, usize, usize, usize, f64, f64, f64, f64, f64, f64, f64, f64,
+                    u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64,
                 ) -> $ret;
                 std::mem::transmute::<*mut u8, F>(f)(
-                    g.0, g.1, g.2, g.3, g.4, g.5, g.6, g.7, g.8, g.9, g.10, g.11, g.12, g.13,
+                    whole[0], whole[1], whole[2], whole[3], whole[4], whole[5], real[0], real[1], real[2],
+                    real[3], real[4], real[5], real[6], real[7], s[0], s[1], s[2], s[3], s[4], s[5], s[6],
+                    s[7], s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15],
                 )
+                }
             }};
         }
-        match width {
-            1000 => u128::from(call!(f64).to_bits()),
-            1001 => u128::from(call!(f32).to_bits()),
+        match (&given, width) {
+            (Some((Some(pieces), at)), _) => {
+                // (Each eightbyte from its register to its place.)
+                let got: [u64; 2] = match pieces.as_slice() {
+                    [false] => [call!(u64), 0],
+                    [true] => [call!(f64).to_bits(), 0],
+                    [false, false] => {
+                        let r = call!(TwoInts);
+                        [r.0, r.1]
+                    }
+                    [true, true] => {
+                        let r = call!(TwoFloats);
+                        [r.0.to_bits(), r.1.to_bits()]
+                    }
+                    [false, true] => {
+                        let r = call!(IntFloat);
+                        [r.0, r.1.to_bits()]
+                    }
+                    _ => {
+                        let r = call!(FloatInt);
+                        [r.0.to_bits(), r.1]
+                    }
+                };
+                for (j, v) in got.iter().take(pieces.len()).enumerate() {
+                    std::ptr::write_unaligned((at + 8 * j) as *mut u64, *v);
+                }
+                0
+            }
+            (Some((None, _)), _) => {
+                call!(usize);
+                0
+            }
+            (None, 1000) => u128::from(call!(f64).to_bits()),
+            (None, 1001) => u128::from(call!(f32).to_bits()),
             _ => call!(usize) as u128,
         }
     };
@@ -1290,7 +1475,7 @@ fn foreign_call(vs: &[Value]) -> Option<Value> {
     // SAFETY: a null stream is every stream.
     unsafe { fflush(std::ptr::null_mut()) };
     Some(match width {
-        0 => unit(),
+        0 | 2000 => unit(),
         1000 | 1001 => Value::Int(raw as i128),
         _ => Value::Int(sized(raw, width)),
     })
@@ -1298,8 +1483,11 @@ fn foreign_call(vs: &[Value]) -> Option<Value> {
 
 /// What C calls when it calls a callable of the program's: the callable, and
 /// how many values it takes.
+#[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64")), allow(dead_code))]
 struct Callback {
     vm: *mut Vm,
+    /// What a machine of another thread that calls it shares with `vm`.
+    kin: Kin,
     callee: Value,
     arity: usize,
     /// The thread of the machine that made it: called from another, it runs
@@ -1310,6 +1498,7 @@ struct Callback {
 /// # Safety
 /// Called by the code `callback` writes, while the machine `ctx` names is in
 /// a foreign call.
+#[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64")), allow(dead_code))]
 unsafe extern "C" fn called_back(ctx: *const Callback, a: usize, b: usize, c: usize, d: usize, e: usize) -> u64 {
     let cb = &*ctx;
     let args = [a, b, c, d, e][..cb.arity].iter().map(|x| Value::Int(*x as i128)).collect();
@@ -1317,17 +1506,21 @@ unsafe extern "C" fn called_back(ctx: *const Callback, a: usize, b: usize, c: us
         // (A machine for this thread, sharing the program's cells; it is
         // counted while it runs, so that one waiting for a cell it fills
         // waits for it.)
-        let mut own = sibling(&*cb.vm);
+        let mut own = sibling(&cb.kin);
         let result = own.call_back(cb.callee.clone(), args);
         let _ = own.out.flush();
+        let Some(result) = result else {
+            // (Said as native code says it, `rt3::glo3_wrong`; for `glorious
+            // run`, by the compiler.)
+            if std::env::var_os("GLORIOUS_RUN").is_none() {
+                eprintln!("the program went wrong");
+            }
+            std::process::exit(2);
+        };
         own.heap.ended();
         return match result {
-            Some(Value::Int(n)) => n as u64,
-            Some(_) => 0,
-            None => {
-                eprintln!("the program went wrong in a thread C started");
-                std::process::exit(2);
-            }
+            Value::Int(n) => n as u64,
+            _ => 0,
         };
     }
     let vm = &mut *cb.vm;
@@ -1346,11 +1539,18 @@ unsafe extern "C" fn called_back(ctx: *const Callback, a: usize, b: usize, c: us
 /// The address of code that C can call with up to five whole numbers, which
 /// runs the callable with them and gives back the whole number it gives.
 /// Neither the code nor the callable is ever let go of.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+fn callback(_vm: &mut Vm, _callee: Value, _arity: usize) -> Step<usize> {
+    // (The code written is x86-64 Linux's: elsewhere the VM makes none.)
+    wrong()
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn callback(vm: &mut Vm, callee: Value, arity: usize) -> Step<usize> {
     extern "C" {
         fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
     }
-    let ctx = Box::into_raw(Box::new(Callback { vm, callee, arity, owner: std::thread::current().id() }));
+    let ctx = Box::into_raw(Box::new(Callback { kin: kin(vm), vm, callee, arity, owner: std::thread::current().id() }));
     // The values C gives move over by one, the first becomes `ctx`, and
     // `called_back` is jumped to: mov r9, r8; mov r8, rcx; mov rcx, rdx;
     // mov rdx, rsi; mov rsi, rdi; mov rdi, ctx; mov rax, called_back; jmp rax.
@@ -1383,14 +1583,24 @@ pub struct Heap {
 }
 struct HeapCells {
     cells: Vec<Option<Value>>,
-    /// How many machines run, and how many of them wait for a cell.
+    /// How many machines run, and the cell each one that waits waits for.
     machines: usize,
-    waiting: usize,
+    waiting: Vec<usize>,
+}
+
+impl HeapCells {
+    /// Whether every machine but the caller waits for a cell that is still
+    /// empty: then none can fill one. (One whose cell has been filled is
+    /// about to wake and go on.)
+    fn stuck(&self) -> bool {
+        let stuck = self.waiting.iter().filter(|&&at| self.cells.get(at).is_some_and(Option::is_none)).count();
+        stuck + 1 >= self.machines
+    }
 }
 
 impl Heap {
     fn new() -> Heap {
-        Heap { cells: Mutex::new(HeapCells { cells: Vec::new(), machines: 1, waiting: 0 }), filled: Condvar::new() }
+        Heap { cells: Mutex::new(HeapCells { cells: Vec::new(), machines: 1, waiting: Vec::new() }), filled: Condvar::new() }
     }
     fn lock(&self) -> std::sync::MutexGuard<'_, HeapCells> {
         self.cells.lock().unwrap_or_else(|e| e.into_inner())
@@ -1415,12 +1625,13 @@ impl Heap {
             }
             // (Empty: another machine may fill it, unless every other
             // machine waits too.)
-            if h.waiting + 1 >= h.machines {
+            if h.stuck() {
                 return wrong();
             }
-            h.waiting += 1;
+            h.waiting.push(at);
             h = self.filled.wait(h).unwrap_or_else(|e| e.into_inner());
-            h.waiting -= 1;
+            let me = h.waiting.iter().position(|&w| w == at).ok_or(Stop::Wrong)?;
+            h.waiting.swap_remove(me);
         }
     }
     fn put(&self, at: usize, v: Value) -> Step<()> {
@@ -1457,12 +1668,9 @@ pub struct Vm {
     labels: u64,
     /// Memory: a cell is live with a value, or has been freed.
     cells: Vec<Option<Value>>,
-    /// The values in memory that are not bytes yet (`Lay::Held`), by id.
-    held: HashMap<u64, Value>,
-    held_next: u64,
-    input: VecDeque<i64>,
+    input: VecDeque<String>,
     out: BufWriter<io::Stdout>,
-    names: Vec<String>,
+    names: Rc<Vec<String>>,
     /// Lists of values no longer in use, emptied, to be used again.
     pool: Vec<Vec<Value>>,
     /// For each function whose closures say how they are destroyed, the
@@ -1549,6 +1757,10 @@ impl Vm {
                     Prim::Cast => args.into_iter().next().ok_or(Stop::Wrong),
                     Prim::Conv(src, dst) => match args.as_slice() {
                         [Value::Int(a)] => conv(*a, *src, *dst).map(Value::Int).ok_or(Stop::Wrong),
+                        _ => wrong(),
+                    },
+                    Prim::FloatAs(kind, src, dst) => match args.as_slice() {
+                        [Value::Int(a)] => Ok(Value::Int(float_as(*kind, *src, *dst, *a))),
                         _ => wrong(),
                     },
                     _ => prim(*p, &args),
@@ -1710,18 +1922,8 @@ impl Vm {
             (Lay::Addr, Value::Int(a)) => write_at(at, 8, a as u128),
             // (A reference into a value the machine holds is held, its id
             // written with the top bit set.)
-            (Lay::Addr, v) => {
-                let id = self.held_next;
-                self.held_next += 1;
-                self.held.insert(id, v);
-                write_at(at, 8, (HELD_REF | id) as u128);
-            }
-            (l, v) if l.is_held() => {
-                let id = self.held_next;
-                self.held_next += 1;
-                self.held.insert(id, v);
-                write_at(at, 8, id as u128);
-            }
+            (Lay::Addr, v) => write_at(at, 8, u128::from(HELD_REF | hold(v))),
+            (l, v) if l.is_held() => write_at(at, 8, u128::from(hold(v))),
             (Lay::Nothing, _) => {}
             _ => return wrong(),
         }
@@ -1743,12 +1945,12 @@ impl Vm {
             Lay::Addr => {
                 let a = read_at(at, 8) as u64;
                 if a & HELD_REF != 0 {
-                    self.held.get(&(a & !HELD_REF)).cloned().ok_or(Stop::Wrong)?
+                    held(a & !HELD_REF)?.clone()
                 } else {
                     Value::Ref(a as usize, None)
                 }
             }
-            Lay::Held | Lay::Boxed(_) | Lay::Callable => self.held.get(&(read_at(at, 8) as u64)).cloned().ok_or(Stop::Wrong)?,
+            Lay::Held | Lay::Boxed(_) | Lay::Callable => held(read_at(at, 8) as u64)?.clone(),
             Lay::Nothing => return wrong(),
         })
     }
@@ -1865,18 +2067,18 @@ impl Vm {
             // A reference into a value the machine holds: the address of its
             // id, and a path into it.
             (MemOp::LoadL(_), [Value::Ref(a, p)]) if !steps(p).is_empty() => {
-                let v = self.held.get(&(read_at(*a, 8) as u64)).ok_or(Stop::Wrong)?;
+                let v = held(read_at(*a, 8) as u64)?;
                 Ok(part(v, steps(p))?.clone())
             }
             (MemOp::StoreL(_) | MemOp::SwapL(_), [Value::Ref(a, p), _]) if !steps(p).is_empty() => {
                 let (addr, p) = (*a, p.clone());
                 let new = args.pop().ok_or(Stop::Wrong)?;
-                let v = self.held.get_mut(&(read_at(addr, 8) as u64)).ok_or(Stop::Wrong)?;
+                let v = held_mut(read_at(addr, 8) as u64)?;
                 let old = std::mem::replace(part_mut(v, steps(&p))?, new);
                 Ok(if storing { unit() } else { old })
             }
             (MemOp::TagL(_), [Value::Ref(a, p), path @ ..]) if !steps(p).is_empty() => {
-                let v = self.held.get(&(read_at(*a, 8) as u64)).ok_or(Stop::Wrong)?;
+                let v = held(read_at(*a, 8) as u64)?;
                 Ok(tag_at(part(v, steps(p))?, path))
             }
             (MemOp::FocusL(l), [Value::Ref(a, p), rest @ ..])
@@ -1908,7 +2110,7 @@ impl Vm {
             (MemOp::TagL(l), [Value::Ref(a, _), path @ ..]) => {
                 let (at, l2, rest) = self.lay_path(*a, &l, path)?;
                 if l2.is_held() {
-                    let v = self.held.get(&(read_at(at, 8) as u64)).ok_or(Stop::Wrong)?;
+                    let v = held(read_at(at, 8) as u64)?;
                     return Ok(tag_at(v, rest));
                 }
                 Ok(Value::Int(match l2 {
@@ -2283,7 +2485,7 @@ impl Vm {
                         writeln!(self.out, "{line}").expect("cannot write to standard output");
                         unit()
                     }
-                    (1, []) => match self.input.pop_front() {
+                    (1, []) => match next_number(&mut self.input) {
                         Some(n) => data(0, vec![Value::Int(1), Value::Int(i128::from(n))]),
                         None => data(0, vec![Value::Int(0), Value::Int(0)]),
                     },
@@ -2295,6 +2497,16 @@ impl Vm {
                     }
                     // An address C can call, which runs a callable of so
                     // many whole numbers that gives one.
+                    // (Of an `extern "C" fn` that takes or gives a float or
+                    // a struct by value: its bridge is built natively alone,
+                    // and C cannot be given one here, `Elab`.)
+                    (5, [_, Value::Int(99)]) => {
+                        let _ = self.out.flush();
+                        eprintln!(
+                            "an `extern \"C\" fn` that takes or gives a float or a struct by value is given to C natively alone: build the program with `glorious native`"
+                        );
+                        return Err(Stop::Wrong);
+                    }
                     (5, [callee, Value::Int(arity)]) if (0..=5).contains(arity) => {
                         Value::Int(callback(self, callee.clone(), *arity as usize)? as i128)
                     }
@@ -2438,6 +2650,52 @@ fn conv(a: i128, src: i128, dst: i128) -> Option<i128> {
     }
 }
 
+/// `x as T` where either is a float, as Rust's `as` converts
+/// (`Glorious.Prim.floatAs`): `kind` 0, a whole number of `src` bits as the
+/// nearest float of `dst` bits; 1, a float as a whole number, what is after
+/// its point dropped, saturating at the type's bounds, 0 of a NaN; 2, a
+/// float as the other. A float's width is 64 of `f64`, -32 of `f32`, held
+/// as its bits (an `f32`'s without a sign); a width not said, 0, is 64.
+fn float_as(kind: u64, src: i128, dst: i128, a: i128) -> i128 {
+    let (src, dst) = (if src == 0 { 64 } else { src }, if dst == 0 { 64 } else { dst });
+    let of_float = |w: i128, x: i128| if w == 64 { float(x) } else { f64::from(f32::from_bits(x as u32)) };
+    match kind {
+        0 => {
+            if dst == 64 {
+                bits(if src == -128 { (a as u128) as f64 } else { a as f64 })
+            } else {
+                let f = if src == -128 { (a as u128) as f32 } else { a as f32 };
+                i128::from(f.to_bits())
+            }
+        }
+        1 => {
+            let x = of_float(src, a);
+            match dst {
+                8 => i128::from(x as i8),
+                16 => i128::from(x as i16),
+                32 => i128::from(x as i32),
+                128 => x as i128,
+                -8 => i128::from(x as u8),
+                -16 => i128::from(x as u16),
+                -32 => i128::from(x as u32),
+                -64 => i128::from(x as u64),
+                -128 => (x as u128) as i128,
+                _ => i128::from(x as i64),
+            }
+        }
+        _ => {
+            if src == dst {
+                a
+            } else if dst == 64 {
+                bits(f64::from(f32::from_bits(a as u32)))
+            } else {
+                let narrow = float(a) as f32;
+                if narrow.is_nan() { 0x7FC0_0000 } else { i128::from(narrow.to_bits()) }
+            }
+        }
+    }
+}
+
 /// A whole number kept to the bits of a type `w` bits wide (64 where `w`
 /// is 0), read back with a sign where the type has one.
 fn wrap_to(r: i128, w: i128) -> i128 {
@@ -2573,7 +2831,7 @@ fn prim(p: Prim, args: &[Value]) -> Step<Value> {
             _ => None,
         },
         // Of two integers these have no meaning.
-        Prim::FixedGet | Prim::FixedSet | Prim::Cast | Prim::Conv(..) | Prim::FixedOf | Prim::FixedLen => None,
+        Prim::FixedGet | Prim::FixedSet | Prim::Cast | Prim::Conv(..) | Prim::FloatAs(..) | Prim::FixedOf | Prim::FixedLen => None,
     };
     result.map(Value::Int).ok_or(Stop::Wrong)
 }
@@ -2750,7 +3008,7 @@ impl Vm {
     }
 }
 
-fn machine(program: Program, input: VecDeque<i64>) -> Vm {
+fn machine(program: Program, input: VecDeque<String>) -> Vm {
     let functions = program.codes.len();
     Vm {
         codes: Rc::new(program.codes),
@@ -2762,13 +3020,11 @@ fn machine(program: Program, input: VecDeque<i64>) -> Vm {
         conts: Vec::new(),
         labels: 0,
         cells: Vec::new(),
-        held: HashMap::new(),
-        held_next: 0,
         input,
         out: BufWriter::new(io::stdout()),
         shared_names: Rc::new(program.fn_names),
         line: String::new(),
-        names: program.names,
+        names: Rc::new(program.names),
         pool: Vec::new(),
         drops: Rc::new(program.drops),
         static_at: Rc::new(program.static_at),
@@ -2776,43 +3032,76 @@ fn machine(program: Program, input: VecDeque<i64>) -> Vm {
     }
 }
 
-/// Another machine of the same program, for a thread of the system's: the
-/// same code and shared cells, nothing else of the first's.
-fn sibling(vm: &Vm) -> Vm {
-    Vm {
+/// What every machine of a program has of the first's: the code, the names
+/// and the cells, shared. Taken by the machine that makes a callback
+/// (`callback`), for the machines of the threads C starts that call it: they
+/// read nothing of a machine that may be running.
+struct Kin {
+    codes: Rc<Vec<Vec<Instr>>>,
+    functions: usize,
+    names: Rc<Vec<String>>,
+    drops: Rc<HashMap<usize, usize>>,
+    static_at: Rc<Vec<usize>>,
+    heap: Rc<Heap>,
+    shared_names: Rc<Vec<String>>,
+}
+
+// (What crosses from one thread to another is held to it by the compiler:
+// values through cells and callbacks, and what the machines share.)
+const _: () = {
+    const fn crosses<T: Send + Sync>() {}
+    crosses::<Value>();
+    crosses::<Kin>();
+};
+
+fn kin(vm: &Vm) -> Kin {
+    Kin {
         codes: Rc::clone(&vm.codes),
         functions: vm.functions,
-        code: vm.code,
+        names: Rc::clone(&vm.names),
+        drops: Rc::clone(&vm.drops),
+        static_at: Rc::clone(&vm.static_at),
+        heap: Rc::clone(&vm.heap),
+        shared_names: Rc::clone(&vm.shared_names),
+    }
+}
+
+/// Another machine of the same program, for a thread of the system's: the
+/// same code and shared cells, nothing else of the first's.
+fn sibling(kin: &Kin) -> Vm {
+    Vm {
+        codes: Rc::clone(&kin.codes),
+        functions: kin.functions,
+        // (Set by the call it is made for.)
+        code: 0,
         pc: 0,
         locals: Vec::new(),
         frames: Vec::new(),
         conts: Vec::new(),
         labels: 0,
         cells: Vec::new(),
-        held: HashMap::new(),
-        held_next: 0,
         input: VecDeque::new(),
         out: BufWriter::new(io::stdout()),
-        names: vm.names.clone(),
+        names: Rc::clone(&kin.names),
         pool: Vec::new(),
-        drops: Rc::clone(&vm.drops),
-        static_at: Rc::clone(&vm.static_at),
-        heap: Rc::clone(&vm.heap),
-        shared_names: Rc::clone(&vm.shared_names),
+        drops: Rc::clone(&kin.drops),
+        static_at: Rc::clone(&kin.static_at),
+        heap: Rc::clone(&kin.heap),
+        shared_names: Rc::clone(&kin.shared_names),
         line: String::new(),
     }
 }
 
 /// Run to the end and say how it ended, as the process's exit code.
 fn finish(vm: &mut Vm) -> u8 {
-    // Run for `glorious run` (`GLORIOUS_RUN`): a `main` that gives nothing
-    // shows nothing, and what went wrong is said by the compiler, which
-    // finds where.
+    // A `main` that gives nothing shows nothing, as natively. Run for
+    // `glorious run` (`GLORIOUS_RUN`): what went wrong is said by the
+    // compiler, which finds where.
     let for_run = std::env::var_os("GLORIOUS_RUN").is_some();
     match vm.run() {
         Stop::Halt(v) => {
             let line = show(&vm.names, &v);
-            if !(for_run && line == "()") {
+            if line != "()" {
                 writeln!(vm.out, "{line}").expect("cannot write to standard output");
             }
             vm.out.flush().expect("cannot write to standard output");
@@ -2828,15 +3117,24 @@ fn finish(vm: &mut Vm) -> u8 {
     }
 }
 
-fn inputs(rest: &[String]) -> Result<VecDeque<i64>, String> {
-    let mut input = VecDeque::new();
-    for a in rest {
-        match a.parse::<i64>() {
-            Ok(n) => input.push_back(n),
-            Err(_) => return Err(format!("input `{a}` is not a 64-bit integer")),
+/// What follows the program on its command line: read as numbers one at a
+/// time, where it asks for one (host operation 1), so that a program that
+/// does not may be given anything (its arguments, `std::host::args`).
+fn inputs(rest: &[String]) -> Result<VecDeque<String>, String> {
+    Ok(rest.iter().cloned().collect())
+}
+
+/// The next number of the input, or none at its end; one that is not a
+/// number stops the program, as a command line it cannot read does.
+pub(crate) fn next_number(input: &mut VecDeque<String>) -> Option<i64> {
+    let a = input.pop_front()?;
+    match a.parse::<i64>() {
+        Ok(n) => Some(n),
+        Err(_) => {
+            eprintln!("input `{a}` is not a 64-bit integer");
+            std::process::exit(64)
         }
     }
-    Ok(input)
 }
 
 /// What marks a program put at the end of this executable, before its length.
@@ -2884,7 +3182,6 @@ fn read_ahead(bytes: &[u8]) -> Decoded<Program> {
 /// Write an executable that is this one with a program at its end: run, it
 /// runs the program.
 fn bundle(program: &[u8], out: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let mut exe = std::fs::read(std::env::current_exe()?)?;
     if let Some((_, own)) = bundled() {
         exe.truncate(own as usize);
@@ -2893,7 +3190,12 @@ fn bundle(program: &[u8], out: &str) -> std::io::Result<()> {
     exe.extend_from_slice(BUNDLE);
     exe.extend_from_slice(&(program.len() as u64).to_le_bytes());
     std::fs::write(out, exe)?;
-    std::fs::set_permissions(out, std::fs::Permissions::from_mode(0o755))
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(out, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
 }
 
 pub fn cli_main() -> ExitCode {

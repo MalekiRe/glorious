@@ -17,7 +17,6 @@ job_part JobOut7 outPart7 putPart7 clearPart7 restorePart7 [
   traits : MapLO TyHead String,
   methods : MapO TyHead MethodSig,
   kimpls : Array (Traits.Impl Syntax.TraitKey),
-  blanketTraits : ListO (TyHead × List TyHead),
   instSites : Array (FnName × Nat × Elab.SiteKind × Nat × List Ty),
   siteTable : ListO (FnName × List (Nat × Elab.SiteKind × Nat × Nat × Nat)),
   siteTypes : ListO (FnName × List (Option Syntax.TypeExpr))]

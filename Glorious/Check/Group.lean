@@ -100,6 +100,8 @@ def implWanted (d : FnDecl) (rigid : List (String × Ty)) : M (Option (Ty × Syn
             modify fun s => { s with ranked := (cap, given.map (·, "'_")) :: s.ranked }
           pure (Ty.fn parts.dropLast (parts.getLast?.getD .unit) [] none cap)
         | .ref uniq => do pure (Ty.ref (if uniq then Ty.uniq else Ty.shared) (parts.headD .unit) (← freshCap))
+        -- (One for every type: its type parameter itself.)
+        | .blanket => pure (parts.headD .unit)
         | h => pure (Ty.con (← headOfImpl h) parts)
       -- (`Self` written in its body is that type; so is `T` in a copy of
       -- an implementation for every type, `impl<T: Show> .. for T`.)
@@ -216,6 +218,7 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
   let mut defs := defs
   let mut reused := reused
   modify fun s => { s with pos := none, owner := d.fn, later := [], temps := [], anon := [], implConds := [], assocMemo := {}, nodeTys := #[], callInsts := #[],
+                           refillMoves := [], refillAssigns := [],
                            copyParams := d.bounds.filterMap fun b =>
                              if b.kind == .use && (b.quantity.any fun (_, hi) => hi.isNone) then some b.subject else none }
   -- The function's own type parameters stand for themselves while it is
@@ -549,7 +552,10 @@ def checkGroupFn (decls : List FnDecl) (signature : Bool) (group : List (FnName 
     return (defs, reused)
   let t ← if signature then signatureTy rigid annots ret
     else (fun s => Glorious.Trace.said "infer" fun _ => (timedM "group: infer" (do
-        modify fun s => { s with body := d.body }
+        -- (What was found of receivers is by node, and each function of the
+        -- group has a body of its own, numbered from 0: none of another's,
+        -- `St.altFound`.)
+        modify fun s => { s with body := d.body, altFound := {} }
         let t ← inferCallable [] annots ret (some d.name) d.body.roots s!"the clauses of `{d.name}` do"
         countUsesNow
         -- (The type of each expression, by node, the function's own

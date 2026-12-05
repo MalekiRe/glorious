@@ -1,1 +1,1 @@
-error: 2:13: in `main`: `g` is private to module `a::deep`: only what is `pub` can be named from outside
+error: 2:13: in `main`: `g` is `pub(super)` in module `a::deep`: only module `a` and the modules written in it can name it

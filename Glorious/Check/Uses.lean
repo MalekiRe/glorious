@@ -470,6 +470,13 @@ partial def trackedIn : AVal → Nat
   | .data _ args => (args.map trackedIn).sum
   | _ => 0
 
+/-- A value with the binding itself, in its parts, given away: what is
+left is nothing the count follows. -/
+partial def untracked : AVal → AVal
+  | .tracked => .unknown
+  | .data tag args => .data tag (args.map untracked)
+  | v => v
+
 /-- The name under which a callable keeps which functions were being followed
 where it was made. -/
 def activeMark : String := "%active"
@@ -874,13 +881,16 @@ partial def runCallee (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident �
   | .label l =>
     -- Applying a label leaves for its scope.
     if ctx.lower then handedOn fun n => [(.gone l, n)] else general
-  -- A value written with its type is the value: nothing is called.
-  | .mark .ascribe | .mark .inst | .mark .move =>
+  -- A value written with its type is the value: nothing is called. (And
+  -- the subject of an `is` not yet read, `%is(subject)`, as given.)
+  | .mark .ascribe | .mark .inst | .mark .move | .mark .is_ =>
     match args with
     | value :: _ => runExpr ctx depth b env value
     | [] => pure [(.unknown, 0)]
-  -- (A part copied takes nothing out of what it is read of.)
-  | .mark .copied => pure [(.unknown, 0)]
+  -- (A part copied takes nothing out of what it is read of; nor does what a
+  -- variable holds taken out and put back, `Mark.refilled`; a float written,
+  -- `Mark.float`, is a number.)
+  | .mark .copied | .mark .refilled | .mark .float => pure [(.unknown, 0)]
   -- (Asking what a reference points to was built by only looks.)
   | .mark .ctorIs | .mark .shapes => if ctx.lower then handedOn fun n => [(.unknown, n)] else general
   | .name _ (.loc _) => general
@@ -962,13 +972,16 @@ partial def runStmts (ctx : ACtx) (depth : Nat) (b : Body) (env : List (Ident ×
             | _, .probe => failure
             | _, _ => pure ()
           let (_, binds) := fit ctx pat v
+          -- (Where being given away is a use: the names the pattern binds
+          -- own what they are given, and destroy it, as a parameter does;
+          -- each is counted as its own binding. So each time the value
+          -- holds the binding is a use, whatever the pattern does with it:
+          -- `let t = x` gives `x` to `t`, `let _ = x` lets it go, as `x;`
+          -- does.)
+          let binds := if ctx.handed then binds.map fun (y, w) => (y, untracked w) else binds
           let bound := binds.map (·.1)
           let others := ((binders ctx pat).filter (!bound.contains ·)).map (·, AVal.unknown)
-          let taken := takenApart ctx pat v
-          -- (`let _ = x` lets `x` go, as `x;` does.)
-          let taken := match pat with
-            | .wild => if ctx.handed then taken + trackedIn v else taken
-            | _ => taken
+          let taken := if ctx.handed then trackedIn v else takenApart ctx pat v
           let found ← runStmts ctx depth b (binds ++ others ++ env) rest
           for (v', n') in found do
             out := (v', n + n' + taken) :: out
@@ -1201,10 +1214,17 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
     let (seen', bad') := code.borrowAfterValueStmt x seen s
     (seen', bad || bad')) (false, false)).2
   let copiedParts := copiedParts && !readAfter
-  -- (Written so where they are, of the body counted and of the function's.)
-  let code := if copiedParts then Flat.copiedReads x body code else code
-  if copiedParts then
-    modify fun st => { st with body := Flat.copiedReads x body st.body }
+  -- (Written so where they are, of the body counted and of the function's:
+  -- the same nodes. The body counted is the function's, or one made of it
+  -- by a rewrite, `countUsesNow`, whose statements are its own, numbered
+  -- past the function's; but a rewrite keeps each node it does not change
+  -- where it is, and none changes a read of a part of a name (the reads of
+  -- a variable that gives its value away are gone from its body counted,
+  -- `lessPartsStmts`), so each read found in it is the function's too.)
+  let reads := if copiedParts then code.partReadsS x body else []
+  let code := Flat.copiedReads reads code
+  unless reads.isEmpty do
+    modify fun st => { st with body := Flat.copiedReads reads st.body }
   -- A value with a `drop` to run, of which only parts that can be used
   -- any number of times are read: reading them takes nothing out of it.
   -- It stays whole, and is destroyed when its block is left, as a name
@@ -1284,8 +1304,9 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
           modify fun st => { st with seen := {} }
           let dropped := (← tyHasDrop [] ft).isSome
           modify fun st => { st with seen := {} }
-          -- (A box, as a value with a `drop`: whoever is given it owns it.)
-          let dropped := dropped || (← selfHolding [] ft).isSome
+          -- (A box, as a value with a `drop`: whoever is given it owns it;
+          -- and a value of a type said to be used at most once.)
+          let dropped := dropped || (← selfHolding [] ft).isSome || (← onceBy [] ft).isSome
           let twice : Bool := match ← pathUses (if dropped then { ctx with handed := true } else ctx)
               (names.filter (· != x)) x ob only with
             | some n => decide (n ≥ 2)
@@ -1315,10 +1336,13 @@ def checkUsesOf (code : Flat.Body) (pos : Option Syntax.Here) (body : List Flat.
       let t ← zonk t
       modify fun st => { st with seen := {} }
       -- (A value with a `drop` to run is used where it is given away,
-      -- whatever takes it does: giving it away twice would run it twice.)
+      -- whatever takes it does: giving it away twice would run it twice.
+      -- And a value of a type said to be used at most once, `impl
+      -- Use<[0, 1]>`, is used where it is given away: it is whoever takes
+      -- it that has it.)
       let dropped := (← tyHasDrop [] t).isSome
       modify fun st => { st with seen := {} }
-      let dropped := dropped || (← selfHolding [] t).isSome
+      let dropped := dropped || (← selfHolding [] t).isSome || (← onceBy [] t).isSome
       let settled := (freeTys t).isEmpty && (freeCaps t).isEmpty && !hasParam t
         && !(← tyOwnsOnce [] t) && !dropped
       unless settled do
@@ -1649,11 +1673,19 @@ def runLowerChecks (fnTy : Ty) : M Unit := do
         | none => pure true : M Bool)
       unused ← counted ctx
       -- Used on every path if the callables the function was given come
-      -- back: then that is asked of whoever gives them.
+      -- back: then that is asked of whoever gives them. (Only of a value
+      -- that has to be used: one that may be let go, a callable of a type
+      -- written `fn(..)`, is let go where a callable does not come back, as
+      -- on a path that does not use it, `f() + g()`.)
       if unused && !conditional.isEmpty then
         unless ← counted { ctx with sure := conditional.foldl (fun set c => set.insert c.1) sure } do
-          unused := false
-          relied := true
+          modify fun st => { st with seen := {} }
+          let written ← match ← find t with
+            | .fn .. => pure (← tyMustUse roots [] t).isNone
+            | _ => pure false
+          unless written do
+            unused := false
+            relied := true
     if unused then
       modify fun st => { st with pos := pos }
       mustDrop t s!"`{b.shown x}` is not used on every path"

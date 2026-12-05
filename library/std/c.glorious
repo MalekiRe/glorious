@@ -116,7 +116,9 @@ impl Allocation {
     pub fn release(value: Self) { match(value) { Allocation { at, layout } => unsafe { free(at) } } }
 }
 
-// C's own truth value: a byte that is nothing or one. Not `Bool`.
+// C's own truth value: a byte that is nothing or one. Not `Bool`. Laid out
+// as C's `bool`, so a `#[repr(C)]` struct may hold one and C be given one.
+#[repr(C)]
 pub struct c_bool(u8);
 pub fn c_bool_from_bool(value: Bool) -> c_bool { c_bool(if(value) { 1u8 } else { 0u8 }) }
 pub fn bool_from_c_bool(value: c_bool) -> Bool { value.0 != 0u8 }

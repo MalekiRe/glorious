@@ -314,10 +314,10 @@ def Gen.Expr.copy (src : Body) (e : ExprId) : Gen.Expr := copyExpr src e
 
 instance : Inhabited Item := ⟨.fixity⟩
 
-/-- The value of a scalar type made of an integer, `5u8`: the prelude's
+/-- The value of a scalar type made of an integer, `5u8`: the intrinsic
 `u8_of(5)` (`scalarMakers`). -/
 def Gen.scalarValue (type : String) (n : Int) : Gen.Expr :=
-  .call 0 (.name (some "%prelude") (.text (type ++ "_of"))) [.int n]
+  .call 0 (.name (some langQual) (.text (type ++ "_of"))) [.int n]
 
 /-- A text written out, `"abc"`, as the parser writes it before it is
 anything: its characters, one after another, as the constructors of a type

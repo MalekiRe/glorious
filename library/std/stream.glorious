@@ -6,6 +6,7 @@
 
 use std::host::{IoError, Console, write_stdout, write_stderr, read_stdin};
 use std::vec::{Vec};
+use std::net::{TcpStream, Net};
 
 pub trait Read {
     type Effects: EffectRow;
@@ -18,6 +19,17 @@ pub trait Write {
     // How many of the bytes were taken, from the first of them.
     fn write(&mut Self, Vec<u8>) -> Result<usize, IoError> / { | Self::Effects };
     fn flush(&mut Self) -> Result<(), IoError> / { | Self::Effects };
+}
+
+// Where a stream is to be read or written next: so many bytes from its
+// start, from its end, from where it is.
+pub enum SeekFrom { Start(u64), End(i64), Current(i64) }
+impl Use<[0, *]> for SeekFrom {}
+// What can be read or written at another place: where it now is, from the
+// start.
+pub trait Seek {
+    type Effects: EffectRow;
+    fn seek(&mut Self, SeekFrom) -> Result<u64, IoError> / { | Self::Effects };
 }
 
 // The bytes from one place up to another, copied.
@@ -58,6 +70,17 @@ impl Read for MemoryCursor {
         let upto = if(from + most > n) { n } else { from + most };
         cursor.at = upto;
         Ok(piece(&cursor.bytes, from, upto))
+    }
+}
+
+// (Reading goes on from the place moved to; writing is at the end.)
+impl Seek for MemoryCursor {
+    type Effects = {};
+    fn seek(cursor: &mut MemoryCursor, to: SeekFrom) -> Result<u64, IoError> {
+        let n = Vec::len(&cursor.bytes) as i64;
+        let at = match(to) { SeekFrom::Start(k) => k as i64, SeekFrom::End(k) => n + k, SeekFrom::Current(k) => (cursor.at as i64) + k };
+        // (Before the start is `InvalidInput`, as the system says.)
+        if(at < 0) { Err(IoError { code: 22 }) } else { cursor.at = at as usize; Ok(at as u64) }
     }
 }
 
@@ -141,6 +164,23 @@ fn read_more<R: Read>(reader: &mut R, out: Vec<u8>, limit: usize)
 pub fn read_to_end<R: Read>(reader: &mut R, limit: usize)
     -> Result<Vec<u8>, IoError> / { | <R as Read>::Effects } where R: Use<[1, 1]> {
     read_more(reader, Vec::new(), limit)
+}
+
+// How many bytes `read_exact` had when the stream ended or failed (an
+// end before so many is `UnexpectedEof`, 0 as the system's number).
+pub struct ReadExactError { pub filled: usize, pub error: IoError }
+// Exactly so many bytes, or how many there were.
+pub fn read_exact<R: Read>(reader: &mut R, count: usize)
+    -> Result<Vec<u8>, ReadExactError> / { | <R as Read>::Effects } where R: Use<[1, 1]> {
+    let mut out = Vec::with_capacity(count);
+    let mut failed = None;
+    while({ failed.is_none() and { Vec::len(&out) < count } }) {
+        match(read(reader, count - Vec::len(&out))) {
+            Ok(got) => if(Vec::len(&got) == 0) { failed = Some(IoError { code: 0 }) } else { append_from(&mut out, &got) },
+            Err(e) => failed = Some(e)
+        }
+    };
+    match(failed) { Some(e) => Err(ReadExactError { filled: Vec::len(&out), error: e }), None => Ok(out) }
 }
 
 // Where copying stopped: more may have been read than was written.
@@ -274,4 +314,15 @@ impl<R> Read for BufferReader<R> where R: Read {
             }
         }
     }
+}
+
+// A TCP connection is a stream of bytes both ways.
+impl Read for TcpStream {
+    type Effects = {Net};
+    fn read(s: &mut TcpStream, most: usize) -> Result<Vec<u8>, IoError> / {Net} { TcpStream::read(s, most) }
+}
+impl Write for TcpStream {
+    type Effects = {Net};
+    fn write(s: &mut TcpStream, bytes: Vec<u8>) -> Result<usize, IoError> / {Net} { TcpStream::write(s, Vec::as_slice(&bytes)) }
+    fn flush(s: &mut TcpStream) -> Result<(), IoError> / {Net} { Ok(()) }
 }

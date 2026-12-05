@@ -1,1 +1,1 @@
-fn main() -> i64 { let mut x = 1; let p = &mut x; let get = { x }; let v = get(); *p = v; x }
+fn main() -> i64 { let mut x = 1; let p = &mut x; let get = { => x }; let v = get(); *p = v; x }

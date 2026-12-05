@@ -589,28 +589,59 @@ def derefAssignNode (id : Nat) (borrow : Option Bool) (b : Flat.Body) : Option F
   pure { b with stmts := b.stmts.set! s (.expr blk) }
 
 /-- The comparison `call`, `a == b`, written where it is by reference:
-`eq(&a, &b)` (the function of `Syntax.compareOps`), as Rust's operators
-compare; a name that holds a reference given as it is (`refs`); an
-operand that is no name kept in a variable of its own first, `{ let mut
-a' = f(); eq(&a', &b) }`. As the checker reads it on and the elaborator
-reads on (`Check.compareByType`). -/
-def compareNode (names : Syntax.Names) (call : Nat) (refs : List Bool) (b : Flat.Body) : Option Flat.Body := do
+`eq(&a, &b)` (the function the library declares, `ModuleInfo.compareBy`), as Rust's operators
+compare; a name that holds a reference given as it is (`refs`); a place
+borrowed where it is: a path of fields `&x.f` (through the reference `x`
+holds where `refs` says, or `&(*x).f`), one of an element through the
+element's reference kept in a variable of its own, `{ let r =
+element_at(&v, i); eq(&(*r).f, ..) }`, and what a reference points to as
+the reference; an operand that is no name kept in a variable of its own
+first, `{ let mut a' = f(); eq(&a', &b) }`. As the checker reads it on and
+the elaborator reads on (`Check.compareByType`). -/
+def compareNode (names : Syntax.Names) (compares : List (String × String)) (call : Nat) (refs : List Bool) (b : Flat.Body) : Option Flat.Body := do
   let e ← (List.range b.exprs.size).reverse.find? fun i => match b.exprs[i]! with
     | .call i _ _ => i == call
     | _ => false
   let (f, l, r) ← match b.exprs[e]! with
     | .call _ f #[l, r] => some (f, l, r)
     | _ => none
-  let fn ← (b.name? f).bind fun (_, op) => (names.global? op).bind (Syntax.compareOps.lookup ·)
+  let fn ← (b.name? f).bind fun (_, op) => (names.global? op).bind (compares.lookup ·)
   let named := fun (a : Flat.ExprId) => (b.bare? a).filter fun x => !b.isValueName x
-  -- (An operand that is no name is kept in a variable of its own for the
-  -- comparison, in the order written, and borrowed.)
+  -- (A path of fields from a name (with whether it is through what the
+  -- name points to, where that is written), or from a reference, an
+  -- element read where it is; its outermost field's identity.)
+  let rec fields (a : Flat.ExprId) (fuel : Nat) : Option (Sum (Ident × Option Bool) Flat.ExprId × List Syntax.PathStep × Nat) :=
+    match fuel, b.expr a with
+    | fuel + 1, .fieldOf fid inner field =>
+      let root : Option (Sum (Ident × Option Bool) Flat.ExprId) := match b.expr inner with
+        | .name none x => some (.inl (x, none))
+        | .deref r => match b.bare? r with
+          | some x => some (.inl (x, some true))
+          | none => some (.inr r)
+        | .call .. => some (.inr inner)
+        | _ => none
+      match root with
+      | some root => some (root, [.field field], fid)
+      | none => (fields inner fuel).map fun (root, path, _) => (root, path ++ [.field field], fid)
+    | _, _ => none
+  -- (Each operand borrowed, with the statement that keeps what it is
+  -- borrowed through, if any.)
   let operand := fun (b : Flat.Body) (a : Flat.ExprId) (k : Nat) =>
-    match named a with
-    | some x =>
+    match named a, fields a 64, b.expr a with
+    | some x, _, _ =>
       let (r, b) := b.add (if refs.getD k false then .name none x else .ref false x)
       (r, none, b)
-    | none =>
+    | none, some (.inl (x, star), path, fid), _ =>
+      let (r, b) := b.add (.refField fid false x path (star.getD (refs.getD k false)))
+      (r, none, b)
+    | none, some (.inr via, path, fid), _ =>
+      let (held, b) := b.newLocal s!"%compared{call}_{k}"
+      let s := b.stmts.size
+      let b := { b with stmts := b.stmts.push (.let_ (.var held) via) }
+      let (r, b) := b.add (.refField fid false held path true)
+      (r, some s, b)
+    | none, none, .deref via => (via, none, b)
+    | none, none, _ =>
       let (held, b) := b.newLocal s!"%compared{call}_{k}"
       let s := b.stmts.size
       let b := { b with stmts := b.stmts.push (.letMut held a) }
@@ -695,8 +726,10 @@ def prims : List (String × Prim × Nat) :=
    ("int_and", .int .and 0, 2), ("int_or", .int .or 0, 2), ("int_xor", .int .xor 0, 2),
    ("int_shl", .int .shl 0, 2), ("int_shr", .int .shr 0, 2), ("int_below", .int .below 0, 2),
    ("int_wrapping_add", .int .wadd 0, 2), ("int_wrapping_mul", .int .wmul 0, 2),
-   -- (`x as T`: both widths said by the typed lowering.)
+   -- (`x as T`: both widths said by the typed lowering. Where either is a
+   -- float, one of the three the checker writes in its place, `floatAsBody`.)
    ("int_as", .conv 0 0, 1),
+   ("int_as_float", .floatAs 0 0 0, 1), ("float_as_int", .floatAs 1 0 0, 1), ("float_as_float", .floatAs 2 0 0, 1),
    ("f64_add", .f64Add, 2), ("f64_sub", .f64Sub, 2), ("f64_mul", .f64Mul, 2),
    ("f64_div", .f64Div, 2), ("f64_lt", .f64Lt, 2), ("f64_eq", .f64Eq, 2),
    ("f64_of_int", .f64OfInt, 2), ("f64_to_int", .f64ToInt, 2),
@@ -807,6 +840,12 @@ structure Builder where
   literals : List (Nat × Nat × List Atom) := []
   /-- Those of them no name has referred to yet. -/
   unused : List Nat := []
+  /-- Where each binding form appended was elaborated (`St.at_`), in order;
+  and where the form that ends the computation was. -/
+  spots : Array (Nat × Nat) := #[]
+  doneAt : Nat × Nat := (0, 0)
+  /-- The locals the source names (`Core.Spots.names`). -/
+  names : Array (Nat × String × Bool) := #[]
 
 structure St where
   fns : Array Core.Fn
@@ -826,8 +865,17 @@ structure St where
   /-- Why a `tail` call is not allowed at this point, if it is not: something
   still has to happen in this activation after the call returns. -/
   noTail : Option String
+  /-- Why a `tail` call is not allowed anywhere inside, a callable written
+  here too: the computation a handler runs, which a block handed to a
+  function (`if(c) { tail f() } else { .. }`) runs inside as well. Unlike
+  `noTail`, not cleared where a callable starts. -/
+  heldTail : Option String := none
   /-- Where the statement being elaborated starts. -/
   pos : Nat × Nat := (0, 0)
+  /-- Where the statement being elaborated starts, as the debugger is told
+  (`Core.Spots`): `pos`, but back where a callable is written once its body
+  is elaborated. -/
+  at_ : Nat × Nat := (0, 0)
   /-- Each function whose closures say how they are destroyed, with the
   function that destroys what one captured. -/
   drops : List (Nat × Nat) := []
@@ -842,13 +890,17 @@ structure St where
 /-- What elaborating a top-level function made (its job, `Jobs`): its
 clauses, the functions it made after them (its closures) with their
 descriptions, what it added to the drops, where the last statement it read
-started, and the nodes of each function it made (`St.fnNodes`), by number. -/
+started, the nodes of its own clauses, and those of each closure it made
+(`St.fnNodes`), by number. Its own are kept without its number: the place
+it has among the program's functions is not what its job reads, and may
+be another in the compile that takes the job. -/
 structure ElabOut where
   clauses : List Core.Clause
   fns : Array Core.Fn
   names : Array String
   drops : List (Nat × Nat)
   pos : Nat × Nat
+  ownNodes : String × List (Array (Nat × Nat))
   nodes : List (Nat × String × List (Array (Nat × Nat)))
   deriving Inhabited
 
@@ -885,7 +937,7 @@ def emit (op : Core.Tm → Core.Tm) : M Atom := do
   match s.b.done with
   | some _ => pure (.int 0)
   | none =>
-    set { s with b := { s.b with ops := s.b.ops.push op, depth := s.b.depth + 1 } }
+    set { s with b := { s.b with ops := s.b.ops.push op, depth := s.b.depth + 1, spots := s.b.spots.push s.at_ } }
     pure (.var s.b.depth)
 
 /-- End the computation with a form that does not return; later code is unreachable. -/
@@ -893,7 +945,16 @@ def terminate (t : Core.Tm) : M Unit :=
   modify fun s =>
     match s.b.done with
     | some _ => s
-    | none => { s with b := { s.b with done := some t } }
+    | none => { s with b := { s.b with done := some t, doneAt := s.at_ } }
+
+/-- The local `a` is named `x` in the source (`Core.Spots.names`); `cell`:
+it is the cell of the mutable variable `x`. (Not a name the front end
+made, `%…`.) -/
+def nameLocal (a : Atom) (x : Ident) (cell : Bool := false) : M Unit := do
+  if let .var i := a then
+    let name ← shown x
+    unless name.isEmpty || name.startsWith "%" do
+      modify fun s => { s with b := { s.b with names := s.b.names.push (i, name, cell) } }
 
 def finish (result : Atom) : M Core.Tm := do
   let s ← get
@@ -907,6 +968,15 @@ def withBuilder {α : Type} (depth : Nat) (k : M α) : M α := do
       b := { ops := #[], depth := depth, done := none } }
   let r ← k
   modify fun s => { s with b := outer }
+  pure r
+
+/-- Run `k` with `tail` calls forbidden in it and in every callable written
+in it (`heldTail`), then restore the setting. -/
+def withHeldTail {α : Type} (why : String) (k : M α) : M α := do
+  let outer := (← get).heldTail
+  modify fun s => { s with heldTail := outer.orElse fun _ => some why }
+  let r ← k
+  modify fun s => { s with heldTail := outer }
   pure r
 
 /-- Run `k` with `tail` calls allowed or forbidden, then restore the setting. -/

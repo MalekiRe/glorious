@@ -156,6 +156,7 @@ def texts : List (List String × String) :=
    -- are in what is compiled of every program that names the library.)
    (["std", "fingerprint"], include_str "../library/std/fingerprint.glorious"),
    (["std", "diagnostic"], include_str "../library/std/diagnostic.glorious"),
-   (["alloc", "fingerprint"], include_str "../library/alloc/fingerprint.glorious")]
+   (["alloc", "fingerprint"], include_str "../library/alloc/fingerprint.glorious"),
+   (["std", "net"], include_str "../library/std/net.glorious")]
 
 end Glorious.Std

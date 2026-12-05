@@ -759,8 +759,8 @@ structure St where
   /-- A dot call's receiver's own function, as found by reading the
   receiver on a copy (`dotAltFor`), by the receiver's node: found once in
   a body. Each link of a chain of calls read the chain below it so, and
-  each of those its own: twice as many reads for each link. Empty between
-  groups. -/
+  each of those its own: twice as many reads for each link. Empty for each
+  function's body: nodes are numbered in a body, so another's are not these. -/
   altFound : Std.HashMap Nat (Option String) := {}
   /-- Where such variables are, as the count of uses knows a binding: one of
   them may hold a value with `Drop` that some paths use and others do not,
@@ -1079,6 +1079,14 @@ structure St where
   /-- Each callable that uses an open variable's value, as the move it is
   if the variable gives its value away. -/
   cellHeld : Array (Nat × Use) := #[]
+  /-- The reads of a mutable variable whose value is given away there and
+  that the variable is assigned again after, nothing between looking at it
+  (`markMovedRefills`): by the identity of the name read. -/
+  refillMoves : List Nat := []
+  /-- The assignments that fill such a variable again, by the identity of
+  their target: the statements from the one with the read up to the
+  assignment, what runs while the variable holds nothing. -/
+  refillAssigns : List (Nat × List Flat.StmtId) := []
   /-- The values the expression being checked has computed and not yet used,
   each with how many borrows had been made when it was computed. -/
   temps : List (Ty × Nat) := []
@@ -1179,11 +1187,6 @@ structure St where
   implementation meets a bound is found by fitting types, here, and not by
   `Traits.solve`. -/
   patterned : Bool := false
-  /-- The traits with an implementation for every type, each with the
-  traits it asks of the type (`Syntax.Flat.expandBlankets`): a function whose
-  type parameter is said to have those has this one too, met where the
-  function is used, by the implementation for the type it is used at. -/
-  blanketTraits : List (TyHead × List TyHead) := []
   /-- The same of its `sites`. -/
   lastSites : List Ty := []
   /-- Where the function being checked performs or handles an operation of
@@ -1210,6 +1213,10 @@ structure St where
   conditionsAt : Std.HashMap (Syntax.TraitKey × Syntax.TypeExpr) (List Nat) := {}
   /-- Where the statement being checked starts. -/
   at_ : Nat × Nat := (0, 0)
+  /-- In a block an expression makes, before any statement in it written
+  with a place: what a `let` there lets go is found with no place, as the
+  elaborator finds it (`Elab.untraitStmts`). -/
+  noPlace : Bool := false
   /-- Variables whose value is destroyed if its type turns out to have `Drop`:
   the place, the type, and where to report a failure. -/
   dropCands : Array (Elab.DropSite × Ty × Option Syntax.Here) := #[]
@@ -1353,13 +1360,15 @@ def flatIn (e : Flat.Gen.Expr) : M Flat.ExprId := build e.run
 /-- `act` checked with another body (a constant's), the one being checked
 after as it was. -/
 def withBody {α : Type} (b : Flat.Body) (act : M α) : M α := do
-  let before := (← get).body
-  modify fun s => { s with body := b }
+  -- (And what was found of receivers, which is by the body's nodes,
+  -- `St.altFound`.)
+  let (before, found) := ((← get).body, (← get).altFound)
+  modify fun s => { s with body := b, altFound := {} }
   tryKeep (do
       let r ← act
-      modify fun s => { s with body := before }
+      modify fun s => { s with body := before, altFound := found }
       pure r) fun e => do
-    modify fun s => { s with body := before }
+    modify fun s => { s with body := before, altFound := found }
     throwThe Syntax.Said e
 
 /-- The head the table names `x`, if it names one. -/
@@ -1927,10 +1936,11 @@ end
 /-! ## Printing -/
 
 /-- A function's own type parameter is stored with a mark and its owner; show
-only the name as written. -/
+only the name as written. (And a name the compiler gave a program's
+declaration of its own, `Z%0`, as written: `Syntax.shownFnName`.) -/
 def bareName (n : String) : String :=
   let base := (n.splitOn "@").headD n
-  if base.startsWith "'" then (base.drop 1).toString else base
+  if base.startsWith "'" then (base.drop 1).toString else Syntax.shownFnName base
 
 /-- The whole number a type of the prelude stands for, if it is one of those:
 `B1<B0<B1<Z>>>` is five. -/

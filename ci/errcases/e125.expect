@@ -1,1 +1,0 @@
-error: 3:41: in `main`: reading the variable `f` copies its value (`replace` takes it out instead), but a `File` has a `drop`, which would then run once for each

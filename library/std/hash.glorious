@@ -45,19 +45,20 @@ impl<'a> Hash for StrRef<'a> {
     }
 }
 impl Hash for String { fn hash(text: &String) -> i64 { hash(&String::as_str(text)) } }
-// What a map's keys may be looked up by without one being made (`get_by`):
-// a `&str` for a `String` key. Equal to the keys it is equal to, with the
-// hash they have. (`get` takes a key itself.)
+// What a map's keys may be looked up by (`get`, `contains_key`, `remove`),
+// as Rust's `Borrow`: a key itself, and a `&str` for a `String` key, no
+// `String` made to look it up. Equal to the keys it is equal to, with the
+// hash they have.
 pub trait Query<K> { fn query_hash(&Self) -> i64; fn query_eq(&Self, &K) -> Bool }
+// (A key looked up as itself: of every key, also in a function generic in
+// it that says `K: Eq, K: Hash`.)
+impl<K> Query<K> for K where K: Eq, K: Hash {
+    fn query_hash(q: &K) -> i64 { hash(q) }
+    fn query_eq(q: &K, k: &K) -> Bool { eq(q, k) }
+}
 impl<'a> Query<String> for StrRef<'a> {
     fn query_hash(q: &StrRef<'a>) -> i64 { hash(q) }
     fn query_eq(q: &StrRef<'a>, k: &String) -> Bool { *q == String::as_str(k) }
-}
-// (A key looked up as itself.)
-struct KeyItself<'b, K>(&'b K)
-impl<'b, K> Query<K> for KeyItself<'b, K> where K: Eq, K: Hash {
-    fn query_hash(q: &KeyItself<'b, K>) -> i64 { hash(q.0) }
-    fn query_eq(q: &KeyItself<'b, K>, k: &K) -> Bool { eq(q.0, k) }
 }
 impl<A, B> Hash for (A, B) where A: Hash, B: Hash {
     fn hash(p: &(A, B)) -> i64 { combine(hash(&p.0), hash(&p.1)) }
@@ -162,22 +163,16 @@ impl<K, V> HashMap<K, V> {
         let h = query_hash(key);
         HashMap::find(value, key, tag_of(h), home(h, HashMap::slots(value)))
     }
-    pub fn contains_key(value: &Self, key: &K) -> Bool where K: Eq, K: Hash { HashMap::contains_key_by(value, &KeyItself(key)) }
-    pub fn get<'a>(value: &'a Self, key: &K) -> Option<&'a V> where K: Eq, K: Hash { HashMap::get_by(value, &KeyItself(key)) }
-    pub fn get_mut<'a>(value: &'a mut Self, key: &K) -> Option<&'a mut V> where K: Eq, K: Hash { HashMap::get_mut_by(value, &KeyItself(key)) }
-    pub fn remove(value: &mut Self, key: &K) -> Option<V> where K: Eq, K: Hash, K: Use<[0, 1]>, V: Use<[1, 1]> { HashMap::remove_by(value, &KeyItself(key)) }
-    // The same, by what a key is equal to without being one (`Query`): a
-    // `&str` for a `String` key, no `String` made to look it up.
-    pub fn contains_key_by<Q>(value: &Self, key: &Q) -> Bool where Q: Query<K> {
+    pub fn contains_key<Q>(value: &Self, key: &Q) -> Bool where Q: Query<K> {
         match(HashMap::place_of(value, key)) { Ok(_) => true, Err(_) => false }
     }
-    pub fn get_by<'a, Q>(value: &'a Self, key: &Q) -> Option<&'a V> where Q: Query<K> {
+    pub fn get<'a, Q>(value: &'a Self, key: &Q) -> Option<&'a V> where Q: Query<K> {
         match(HashMap::place_of(value, key)) {
             Ok(i) => Some(&vec_at_ref(&value.pairs, i).1),
             Err(_) => None
         }
     }
-    pub fn get_mut_by<'a, Q>(value: &'a mut Self, key: &Q) -> Option<&'a mut V> where Q: Query<K> {
+    pub fn get_mut<'a, Q>(value: &'a mut Self, key: &Q) -> Option<&'a mut V> where Q: Query<K> {
         match(HashMap::place_of(&*value, key)) {
             Ok(i) => Some(&mut vec_at_mut(&mut value.pairs, i).1),
             Err(_) => None
@@ -185,7 +180,7 @@ impl<K, V> HashMap<K, V> {
     }
     // What the key stood for before, if anything.
     pub fn insert(value: &mut Self, key: K, item: V) -> Option<V> where K: Eq, K: Hash, K: Use<[0, 1]>, V: Use<[1, 1]> {
-        match(HashMap::place_of(&*value, &KeyItself(&key))) {
+        match(HashMap::place_of(&*value, &key)) {
             // (The key given is let go: the one there stays.)
             Ok(i) => discard(key); Some(replace(&mut vec_at_mut(&mut value.pairs, i).1, item)),
             Err(_) => std::value::discard(HashMap::insert_new(value, key, item)); None
@@ -193,7 +188,7 @@ impl<K, V> HashMap<K, V> {
     }
     // What the key stood for, taken out; each key after it that would be
     // found sooner in its slot moved back into it.
-    pub fn remove_by<Q>(value: &mut Self, key: &Q) -> Option<V> where Q: Query<K>, K: Hash, K: Use<[0, 1]>, V: Use<[1, 1]> {
+    pub fn remove<Q>(value: &mut Self, key: &Q) -> Option<V> where Q: Query<K>, K: Hash, K: Use<[0, 1]>, V: Use<[1, 1]> {
         match(HashMap::place_of(&*value, key)) {
             Ok(i) =>
                 let taken = unsafe { vec_take_at(&value.pairs, i) };
@@ -230,7 +225,7 @@ impl<K, V> HashMap<K, V> {
     // The place of a key: what it stands for, or where it would.
     pub fn entry<'a>(value: &'a mut Self, key: K) -> Entry<'a, K, V> where K: Eq, K: Hash, K: Use<[0, 1]>, V: Use<[1, 1]> {
         // (Looked up once; the key given let go where one is there.)
-        match(HashMap::place_of(&*value, &KeyItself(&key))) {
+        match(HashMap::place_of(&*value, &key)) {
             Ok(i) => discard(key); Occupied(&mut vec_at_mut(&mut value.pairs, i).1),
             Err(_) => Vacant(value, key)
         }
@@ -356,14 +351,13 @@ impl<T> HashSet<T> {
     pub fn new() -> Self where T: Use<[1, 1]> { HashSet(HashMap::new()) }
     pub fn len(value: &Self) -> usize { HashMap::len(&value.0) }
     pub fn is_empty(value: &Self) -> Bool { HashMap::len(&value.0) == 0 }
-    pub fn contains(value: &Self, item: &T) -> Bool where T: Eq, T: Hash { HashMap::contains_key(&value.0, item) }
-    pub fn contains_by<Q>(value: &Self, item: &Q) -> Bool where Q: Query<T> { HashMap::contains_key_by(&value.0, item) }
+    pub fn contains<Q>(value: &Self, item: &Q) -> Bool where Q: Query<T> { HashMap::contains_key(&value.0, item) }
     // Whether it was not there before.
     pub fn insert(value: &mut Self, item: T) -> Bool where T: Eq, T: Hash, T: Use<[0, 1]> {
         match(HashMap::insert(&mut value.0, item, ())) { Some(_) => false, None => true }
     }
     // Whether it was there.
-    pub fn remove(value: &mut Self, item: &T) -> Bool where T: Eq, T: Hash, T: Use<[0, 1]> {
+    pub fn remove<Q>(value: &mut Self, item: &Q) -> Bool where Q: Query<T>, T: Hash, T: Use<[0, 1]> {
         match(HashMap::remove(&mut value.0, item)) { Some(_) => true, None => false }
     }
     pub fn clear(value: &mut Self) where T: Use<[1, 1]> { HashMap::clear(&mut value.0) }

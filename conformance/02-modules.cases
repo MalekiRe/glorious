@@ -110,24 +110,35 @@ mod m {
 fn main() { say(m::get(&m::make(9))) }
 #### expect
 9
-#### case vis-descendant-reads-private §2.2
-#### A module's descendants have access to its private items.
+#### case vis-descendant-private-refused §2.2
+#### A module is a unit (spec-freeze.md §5 Q1, Δ26): its descendants see
+#### only what it makes `pub`, not its private items.
 mod m {
     fn secret() -> i64 { 5 }
     pub mod child { pub fn reveal() -> i64 { super::secret() } }
 }
 fn main() { say(m::child::reveal()) }
+#### refuse 3
+#### case vis-descendant-reads-pub §2.2
+#### A descendant names what its ancestor makes `pub` (spec-freeze.md §5 Q1,
+#### Δ26).
+mod m {
+    pub fn secret() -> i64 { 5 }
+    pub mod child { pub fn reveal() -> i64 { super::secret() } }
+}
+fn main() { say(m::child::reveal()) }
 #### expect
 5
-#### case vis-descendant-reads-crate-private §2.2
-#### A private item at the root is visible to every module of the package.
+#### case vis-root-private-refused §2.2
+#### A private item of the root module is private to it, not to the program
+#### (spec-freeze.md §5 Q1, Δ26).
 fn top() -> i64 { 9 }
 mod a { pub mod b { pub fn f() -> i64 { crate::top() } } }
 fn main() { say(a::b::f()) }
-#### expect
-9
+#### refuse 2
 #### case vis-pub-crate-accepted §2.2
-#### `pub(crate)` and `pub(super)` are visibility forms.
+#### `pub(crate)` and `pub(super)` are visibility forms, defined for modules
+#### as units (spec-freeze.md §5 Q12): `pub(super)` is visible to the parent.
 mod m {
     pub(crate) fn a() -> i64 { 1 }
     pub mod n { pub(super) fn b() -> i64 { 2 } }
@@ -137,11 +148,30 @@ fn main() { say(m::a() + m::c()) }
 #### expect
 3
 #### case vis-pub-super-outside-parent §2.2
-#### `pub(super)` is not visible beyond the parent module.
+#### `pub(super)` is not visible beyond the parent module (spec-freeze.md §5
+#### Q12).
 mod m {
     pub mod n { pub(super) fn b() -> i64 { 2 } }
 }
 fn main() { say(m::n::b()) }
+#### refuse 4
+#### case vis-pub-super-sibling §2.2
+#### `pub(super)` reaches the parent module and the modules written in it
+#### (spec-freeze.md §5 Q12).
+mod m {
+    pub mod n { pub(super) fn b() -> i64 { 2 } }
+    pub mod o { pub fn c() -> i64 { super::n::b() } }
+}
+fn main() { say(m::o::c()) }
+#### expect
+2
+#### case vis-pub-super-not-beside-parent §2.2
+#### ... and not a module beside the parent (spec-freeze.md §5 Q12).
+pub mod m {
+    pub mod n { pub(super) fn b() -> i64 { 2 } }
+}
+mod k { pub fn c() -> i64 { crate::m::n::b() } }
+fn main() { say(k::c()) }
 #### refuse 4
 #### case use-explicit-alias-group §2.3
 #### Explicit names, aliases and groups.
@@ -184,12 +214,19 @@ mod a {
 fn main() { say(a::b::g()) }
 #### expect
 11
-#### case use-crate-path-from-child §2.3
-#### A `crate` path from a module the root itself uses: a benign cycle of
-#### modules naming each other.
+#### case use-module-cycle-refused §2.3
+#### Which module uses which has no cycle (spec-freeze.md §5 Q1, Δ26): a
+#### child naming the root that uses it is refused.
 pub fn top() -> i64 { 100 }
 mod a { pub fn f() -> i64 { crate::top() + 1 } }
 fn main() { say(a::f()) }
+#### refuse
+#### case use-crate-path-acyclic §2.3
+#### A `crate` path to a module beside it: no cycle (spec-freeze.md §5 Q1,
+#### Δ26).
+pub mod low { pub fn base() -> i64 { 100 } }
+mod high { pub fn f() -> i64 { crate::low::base() + 1 } }
+fn main() { say(high::f()) }
 #### expect
 101
 #### case use-crate-path-import §2.3
@@ -265,13 +302,13 @@ mod a { pub fn f() -> i64 { 1 } }
 use a::g;
 fn main() { say(1) }
 #### refuse
-#### case use-reexport-cycle-benign §2.3
-#### Benign re-export cycles are legal.
+#### case use-reexport-cycle-refused §2.3
+#### Re-exports that form a cycle of modules are refused (spec-freeze.md §5
+#### Q1, Δ26).
 pub mod a { pub use crate::b::g; pub fn f() -> i64 { 1 } }
 pub mod b { pub use crate::a::f; pub fn g() -> i64 { 2 } }
 fn main() { say(a::g() + b::f()) }
-#### expect
-3
+#### refuse
 #### case no-overload-same-name §2.3
 #### Two functions with one name do not form an overload set.
 fn f(x: i64) -> i64 { x }

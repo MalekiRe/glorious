@@ -1,30 +1,91 @@
-// Time as amounts and moments, as the library specification has them (29.3).
-// The machine's clock is `Clock`, the host's effect: nanoseconds as numbers.
-// What is here does nothing to the machine: a test answers `Clock` itself
-// and builds moments with `Instant::at`.
+// Time as amounts and moments, as the library specification has them (29.3),
+// with Rust's names. The machine's clocks are `Clock`, an effect: nanoseconds
+// as numbers; waiting is `Sleep`. `std::host::run_host` answers both with the
+// operating system; a test may answer them itself, and builds moments with
+// `Instant::at`.
 
-pub use std::host::Clock;
 use std::cmp::{Ordering};
+
+pub effect Clock {
+    // Nanoseconds since 1970 began (UTC), by the calendar's clock, which can
+    // be set back.
+    now() -> i64
+    // Nanoseconds on a clock that only goes forward, from some moment of its
+    // own.
+    monotonic() -> i64
+}
+
+pub effect Sleep {
+    // Nothing done for so long, at least.
+    sleep(duration: Duration)
+}
 
 pub enum TimeError { Overflow, BeforeOrigin, DifferentClock, Unsupported }
 
 // So many seconds and, less than a second, so many nanoseconds.
 pub struct Duration { seconds: u64, nanos: u32 }
+impl Use<[0, *]> for Duration {}
 
 fn wide(n: u64) -> u128 { to(n) }
 
+const NANOS_PER_SEC: u128 = 1000000000u128;
+
 impl Duration {
+    pub const ZERO: Duration = Duration { seconds: 0u64, nanos: 0u32 };
+    pub const MAX: Duration = Duration { seconds: 18446744073709551615u64, nanos: 999999999u32 };
     pub fn zero() -> Self { Self { seconds: 0u64, nanos: 0u32 } }
     // A second or more of nanoseconds is refused: it is not carried over.
     pub fn from_parts(seconds: u64, nanos: u32) -> Result<Self, TimeError> {
         if(nanos < 1000000000u32) { Ok(Self { seconds: seconds, nanos: nanos }) } else { Err(TimeError::Overflow) }
     }
+    // Rust's `Duration::new`: a second or more of nanoseconds is carried
+    // into the seconds; more seconds than a `u64` holds stops the program.
+    pub fn new(seconds: u64, nanos: u32) -> Self {
+        match(Duration::from_total(wide(seconds) * NANOS_PER_SEC + to(nanos))) {
+            Some(d) => d,
+            None => abort("overflow in Duration::new")
+        }
+    }
+    pub fn from_secs(seconds: u64) -> Self { Self { seconds: seconds, nanos: 0u32 } }
+    pub fn from_millis(millis: u64) -> Self { Duration::of_total(wide(millis) * 1000000u128) }
+    pub fn from_micros(micros: u64) -> Self { Duration::of_total(wide(micros) * 1000u128) }
+    // (A negative number of nanoseconds is refused: a `Duration` is not
+    // negative.)
     pub fn from_nanos(nanos: i64) -> Result<Self, TimeError> {
         if(nanos < 0) { Err(TimeError::BeforeOrigin) }
         else { Ok(Self { seconds: to(nanos / 1000000000), nanos: to(nanos % 1000000000) }) }
     }
+    // So many seconds as a float, to the nearest nanosecond; a negative
+    // one, or one not a number, is refused, and so is one of 2^63 seconds
+    // or more.
+    pub fn try_from_secs_f64(seconds: f64) -> Result<Self, TimeError> {
+        if(not(seconds >= 0.0)) { Err(TimeError::BeforeOrigin) } else {
+            if(seconds >= 9223372036854775807.0) { Err(TimeError::Overflow) } else {
+                let whole = floor(seconds);
+                let s: u64 = to(int(whole));
+                let n = int(round((seconds - whole) * 1000000000.0));
+                if(n >= 1000000000) { Ok(Duration::new(s, 1000000000u32)) } else { Ok(Self { seconds: s, nanos: to(n) }) }
+            }
+        }
+    }
+    // Every nanosecond of it.
+    fn total(value: Self) -> u128 { wide(value.seconds) * NANOS_PER_SEC + to(value.nanos) }
+    fn from_total(n: u128) -> Option<Self> {
+        let seconds = n / NANOS_PER_SEC;
+        if(seconds > 18446744073709551615u128) { None } else { Some(Self { seconds: to(seconds), nanos: to(n % NANOS_PER_SEC) }) }
+    }
+    // (Of a number that is known to fit.)
+    fn of_total(n: u128) -> Self { Self { seconds: to(n / NANOS_PER_SEC), nanos: to(n % NANOS_PER_SEC) } }
     pub fn seconds(value: Self) -> u64 { value.seconds }
+    pub fn as_secs(value: Self) -> u64 { value.seconds }
+    pub fn as_millis(value: Self) -> u128 { Duration::total(value) / 1000000u128 }
+    pub fn as_micros(value: Self) -> u128 { Duration::total(value) / 1000u128 }
+    pub fn as_nanos(value: Self) -> u128 { Duration::total(value) }
+    pub fn as_secs_f64(value: Self) -> f64 { f64(int(value.seconds)) + f64(int(value.nanos)) / 1000000000.0 }
     pub fn subsec_nanos(value: Self) -> u32 { value.nanos }
+    pub fn subsec_micros(value: Self) -> u32 { value.nanos / 1000u32 }
+    pub fn subsec_millis(value: Self) -> u32 { value.nanos / 1000000u32 }
+    pub fn is_zero(value: Self) -> Bool { value.seconds == 0u64 and { value.nanos == 0u32 } }
     pub fn checked_add(left: Self, right: Self) -> Option<Self> {
         let nanos = int(left.nanos) + int(right.nanos);
         let carry = if(nanos >= 1000000000) { 1 } else { 0 };
@@ -41,6 +102,16 @@ impl Duration {
         if(wide(left.seconds) < need) { None }
         else { Some(Self { seconds: to(wide(left.seconds) - need), nanos: to(nanos) }) }
     }
+    pub fn checked_mul(value: Self, times: u32) -> Option<Self> { Duration::from_total(Duration::total(value) * to(times)) }
+    pub fn checked_div(value: Self, by: u32) -> Option<Self> {
+        if(by == 0u32) { None } else { Some(Duration::of_total(Duration::total(value) / to(by))) }
+    }
+    pub fn saturating_add(left: Self, right: Self) -> Self {
+        match(Duration::checked_add(left, right)) { Some(d) => d, None => Duration::MAX }
+    }
+    pub fn saturating_sub(left: Self, right: Self) -> Self {
+        match(Duration::checked_sub(left, right)) { Some(d) => d, None => Duration::ZERO }
+    }
     pub fn compare(left: Self, right: Self) -> Ordering {
         if(left.seconds < right.seconds) { Ordering::Less } else {
             if(right.seconds < left.seconds) { Ordering::Greater } else {
@@ -52,17 +123,34 @@ impl Duration {
     }
 }
 
+impl Eq for Duration { fn ==(a: Duration, b: Duration) -> Bool { a.seconds == b.seconds and { a.nanos == b.nanos } } }
+
 // A moment on one clock: so long after that clock began. Moments on
 // different clocks are not compared or taken from one another.
 pub struct Instant { clock: u32, since: Duration }
+impl Use<[0, *]> for Instant {}
 
 impl Instant {
     // For whoever answers `Clock`: the moment so long after clock `clock` began.
     pub fn at(clock: u32, since: Duration) -> Self { Self { clock: clock, since: since } }
+    // Now, by the clock that only goes forward. (A clock that says it is
+    // before it began stops the program.)
+    pub fn now() -> Self / {Clock} {
+        match(monotonic_now()) { Ok(at) => at, Err(_) => abort("the monotonic clock is before its origin") }
+    }
+    // How long ago this was, by the clock that only goes forward: none, if
+    // it is later than now.
+    pub fn elapsed(value: Self) -> Duration / {Clock} { Instant::saturating_duration_since(Instant::now(), value) }
     pub fn checked_add(value: Self, duration: Duration) -> Result<Self, TimeError> {
         match(Duration::checked_add(value.since, duration)) {
             Some(since) => Ok(Self { clock: value.clock, since: since }),
             None => Err(TimeError::Overflow)
+        }
+    }
+    pub fn checked_sub(value: Self, duration: Duration) -> Result<Self, TimeError> {
+        match(Duration::checked_sub(value.since, duration)) {
+            Some(since) => Ok(Self { clock: value.clock, since: since }),
+            None => Err(TimeError::BeforeOrigin)
         }
     }
     pub fn duration_since(value: Self, earlier: Self) -> Result<Duration, TimeError> {
@@ -73,6 +161,13 @@ impl Instant {
             }
         }
     }
+    pub fn checked_duration_since(value: Self, earlier: Self) -> Option<Duration> {
+        match(Instant::duration_since(value, earlier)) { Ok(d) => Some(d), Err(_) => None }
+    }
+    // None where `earlier` is later, or on another clock.
+    pub fn saturating_duration_since(value: Self, earlier: Self) -> Duration {
+        match(Instant::duration_since(value, earlier)) { Ok(d) => d, Err(_) => Duration::ZERO }
+    }
     pub fn compare(left: Self, right: Self) -> Result<Ordering, TimeError> {
         if(left.clock != right.clock) { Err(TimeError::DifferentClock) }
         else { Ok(Duration::compare(left.since, right.since)) }
@@ -80,12 +175,41 @@ impl Instant {
 }
 
 // A moment by the calendar's clock, which can be set back: so long after
-// its origin.
+// its origin, 1970 began (UTC).
 pub struct SystemTime { since: Duration }
+impl Use<[0, *]> for SystemTime {}
+
+pub const UNIX_EPOCH: SystemTime = SystemTime { since: Duration { seconds: 0u64, nanos: 0u32 } };
+
+// How much later than a moment another was, where it was later.
+pub struct SystemTimeError { by: Duration }
+impl Use<[0, *]> for SystemTimeError {}
+impl SystemTimeError {
+    pub fn duration(value: Self) -> Duration { value.by }
+}
 
 impl SystemTime {
+    pub const UNIX_EPOCH: SystemTime = SystemTime { since: Duration { seconds: 0u64, nanos: 0u32 } };
     pub fn from_origin(since: Duration) -> Self { Self { since: since } }
     pub fn since_origin(value: Self) -> Duration { value.since }
+    // Now, by the calendar's clock. (One set before 1970 stops the program.)
+    pub fn now() -> Self / {Clock} {
+        match(system_now()) { Ok(at) => at, Err(_) => abort("the system clock is before 1970") }
+    }
+    pub fn duration_since(value: Self, earlier: Self) -> Result<Duration, SystemTimeError> {
+        match(Duration::checked_sub(value.since, earlier.since)) {
+            Some(d) => Ok(d),
+            None => Err(SystemTimeError { by: Duration::saturating_sub(earlier.since, value.since) })
+        }
+    }
+    // How long ago this was, by the calendar's clock.
+    pub fn elapsed(value: Self) -> Result<Duration, SystemTimeError> / {Clock} { SystemTime::duration_since(SystemTime::now(), value) }
+    pub fn checked_add(value: Self, duration: Duration) -> Option<Self> {
+        match(Duration::checked_add(value.since, duration)) { Some(since) => Some(Self { since: since }), None => None }
+    }
+    pub fn checked_sub(value: Self, duration: Duration) -> Option<Self> {
+        match(Duration::checked_sub(value.since, duration)) { Some(since) => Some(Self { since: since }), None => None }
+    }
 }
 
 // Now, by the machine's clock that only goes forward (clock 0) and by its

@@ -98,6 +98,16 @@ structure Types where
   /-- The raw pointer types' numbers (the prelude's `PtrMut` and `Ptr`),
   whose address is laid out as a pointer (`Lay.pointer`). -/
   pointers : List Nat := []
+  /-- The interior-mutability marker's number (the prelude's `UnsafeCell`):
+  what holds one in its own bytes may change while a `&` to it is live. -/
+  interiors : List Nat := []
+  /-- The slice types' numbers, each with whether it is `&mut [T]`
+  (`SliceMut`) rather than `&[T]` (`SliceRef`). -/
+  slices : List (Nat × Bool) := []
+  /-- Of each function declared with a parameter written as a reference,
+  each parameter's: `&mut` (true), `&` (false), or none where it is not
+  written as one. -/
+  refParams : Std.HashMap Nat (List (Option Bool)) := {}
   ops : List OpInst
   mainHints : List Hint
   /-- Where in `sigs` each function's signatures are (`Types.withIndex`). -/

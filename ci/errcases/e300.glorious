@@ -1,2 +1,2 @@
-fn bad4<'e, E, A, B>(a: A, b: B) -> i64 where E: Environment<'e>, A: RunsIn<&mut E, (), Output = i64>, B: RunsIn<E, (), Output = i64> { let g = { a() }; let x = b(); x + g() }
+fn bad4<'e, E, A, B>(a: A, b: B) -> i64 where E: Environment<'e>, A: RunsIn<&mut E, (), Output = i64>, B: RunsIn<E, (), Output = i64> { let g = { => a() }; let x = b(); x + g() }
 fn main() { let mut n = 1; bad4({ n = n + 1; n }, { n * 10 }) }

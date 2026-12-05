@@ -1,10 +1,11 @@
 // What is iterated, and what iterates: `Iterator` and `IntoIterator` are the
 // prelude's (`prelude/vec.glorious`), named here again.
-pub use prelude::{Iterator, IntoIterator, next, into_iter};
+pub use prelude::{Iterator, IntoIterator, DoubleEndedIterator, next, into_iter, next_back};
 
 
 // From one value up to, not including, another (the library
 // specification's §3); of whole numbers, what is iterated.
+#[prelude]
 pub struct Range<T> { pub start: T, pub end: T }
 pub fn range<T>(from: T, to: T) -> Range<T> { Range { start: from, end: to } }
 impl<T> Iterator for Range<T> where T: Ord, T: Step, T: Use<[0, *]> {
@@ -275,4 +276,166 @@ fn greatest_after<T: Ord, I: Iterator<Item = T>>(it: &mut I, best: T) -> T where
         Some(x) => if(best < x) { tail greatest_after(it, x) } else { tail greatest_after(it, best) },
         None => best
     }
+}
+
+// The values from the back first (`DoubleEndedIterator`'s).
+pub struct Rev<I> { inner: I }
+impl<I> Iterator for Rev<I> where I: DoubleEndedIterator {
+    type Item = I::Item;
+    fn next(it: &mut Rev<I>) -> Option<I::Item> { next_back(&mut it.inner) }
+}
+impl<I> DoubleEndedIterator for Rev<I> where I: DoubleEndedIterator {
+    fn next_back(it: &mut Rev<I>) -> Option<I::Item> { next(&mut it.inner) }
+}
+pub fn rev<I: DoubleEndedIterator>(it: I) -> Rev<I> where I: Use<[1, 1]> { Rev { inner: it } }
+impl<I> Rev<I> { pub fn into_inner(it: Self) -> I { match(it) { Rev { inner } => inner } } }
+
+// Values that can be looked at before they are taken: one is held once
+// looked at.
+pub struct Peekable<I, A> { inner: I, held: Option<A>, looked: Bool }
+impl<I, A> Iterator for Peekable<I, A> where I: Iterator<Item = A> {
+    type Item = A;
+    fn next(it: &mut Peekable<I, A>) -> Option<A> {
+        if(it.looked) { it.looked = false; std::option::take(&mut it.held) } else { next(&mut it.inner) }
+    }
+}
+impl<I, A> Peekable<I, A> {
+    // The next value, by reference, left to be taken.
+    pub fn peek<'a>(it: &'a mut Self) -> Option<&'a A> where I: Iterator<Item = A> {
+        if(it.looked) { () } else { it.held = next(&mut it.inner); it.looked = true };
+        match(&it.held) { &Some(x) => Some(x), &None => None }
+    }
+    // The next value, taken only if a test passes.
+    pub fn next_if<e: EffectRow>(it: &mut Self, wanted: for<'a> fn(&'a A) -> Bool / {| e}) -> Option<A> / {| e} where I: Iterator<Item = A> {
+        let pass = match(Peekable::peek(it)) { Some(x) => wanted(x), None => false };
+        if(pass) { next(it) } else { None }
+    }
+    pub fn into_parts(it: Self) -> (I, Option<A>) { match(it) { Peekable { inner, held, looked } => (inner, held) } }
+}
+pub fn peekable<I: Iterator>(it: I) -> Peekable<I, I::Item> where I: Use<[1, 1]> { Peekable { inner: it, held: None, looked: false } }
+
+// None for ever once there has been one.
+pub struct Fuse<I> { inner: I, done: Bool }
+impl<I> Iterator for Fuse<I> where I: Iterator {
+    type Item = I::Item;
+    fn next(it: &mut Fuse<I>) -> Option<I::Item> {
+        if(it.done) { None } else { match(next(&mut it.inner)) { Some(x) => Some(x), None => it.done = true; None } }
+    }
+}
+pub fn fuse<I: Iterator>(it: I) -> Fuse<I> where I: Use<[1, 1]> { Fuse { inner: it, done: false } }
+impl<I> Fuse<I> { pub fn into_inner(it: Self) -> I { match(it) { Fuse { inner, done } => inner } } }
+
+// Each value shown to a function as it goes by.
+pub struct Inspect<I, A> { inner: I, f: for<'a> fn(&'a A) -> () }
+impl<I, A> Iterator for Inspect<I, A> where I: Iterator<Item = A> {
+    type Item = A;
+    fn next(it: &mut Inspect<I, A>) -> Option<A> { match(next(&mut it.inner)) { Some(x) => (it.f)(&x); Some(x), None => None } }
+}
+pub fn inspect<I: Iterator>(it: I, f: for<'a> fn(&'a I::Item) -> ()) -> Inspect<I, I::Item> where I: Use<[1, 1]> { Inspect { inner: it, f: f } }
+
+// What a function makes of each value, where it makes anything.
+pub struct FilterMap<I, A, B> { inner: I, f: fn(A) -> Option<B> }
+impl<I, A, B> Iterator for FilterMap<I, A, B> where I: Iterator<Item = A> {
+    type Item = B;
+    fn next(it: &mut FilterMap<I, A, B>) -> Option<B> {
+        let mut found = None;
+        let mut going = true;
+        while({ going }) { match(next(&mut it.inner)) { Some(x) => match((it.f)(x)) { Some(y) => found = Some(y); going = false, None => () }, None => going = false } };
+        found
+    }
+}
+pub fn filter_map<I: Iterator, B>(it: I, f: fn(I::Item) -> Option<B>) -> FilterMap<I, I::Item, B> where I: Use<[1, 1]> { FilterMap { inner: it, f: f } }
+
+// What a function makes of each value and a state it keeps, until it makes
+// nothing.
+pub struct Scan<I, A, S, B> { inner: I, state: S, f: for<'s> fn(&'s mut S, A) -> Option<B>, done: Bool }
+impl<I, A, S, B> Iterator for Scan<I, A, S, B> where I: Iterator<Item = A> {
+    type Item = B;
+    fn next(it: &mut Scan<I, A, S, B>) -> Option<B> {
+        if(it.done) { None } else {
+            match(next(&mut it.inner)) {
+                Some(x) => match((it.f)(&mut it.state, x)) { Some(y) => Some(y), None => it.done = true; None },
+                None => it.done = true; None
+            }
+        }
+    }
+}
+pub fn scan<I: Iterator, S, B>(it: I, state: S, f: for<'s> fn(&'s mut S, I::Item) -> Option<B>) -> Scan<I, I::Item, S, B> where I: Use<[1, 1]> { Scan { inner: it, state: state, f: f, done: false } }
+
+// The values while a test passes; the one it fails let go, and none after.
+pub struct TakeWhile<I, A> { inner: I, keep: for<'a> fn(&'a A) -> Bool, done: Bool }
+impl<I, A> Iterator for TakeWhile<I, A> where I: Iterator<Item = A> {
+    type Item = A;
+    fn next(it: &mut TakeWhile<I, A>) -> Option<A> {
+        if(it.done) { None } else {
+            match(next(&mut it.inner)) {
+                Some(x) => if((it.keep)(&x)) { Some(x) } else { discard(x); it.done = true; None },
+                None => it.done = true; None
+            }
+        }
+    }
+}
+pub fn take_while<I: Iterator>(it: I, keep: for<'a> fn(&'a I::Item) -> Bool) -> TakeWhile<I, I::Item> where I: Use<[1, 1]> { TakeWhile { inner: it, keep: keep, done: false } }
+
+// The values from the first a test fails on; those before let go.
+pub struct SkipWhile<I, A> { inner: I, skip: for<'a> fn(&'a A) -> Bool, started: Bool }
+impl<I, A> Iterator for SkipWhile<I, A> where I: Iterator<Item = A> {
+    type Item = A;
+    fn next(it: &mut SkipWhile<I, A>) -> Option<A> {
+        if(it.started) { next(&mut it.inner) } else {
+            let mut found = None;
+            let mut going = true;
+            while({ going }) { match(next(&mut it.inner)) { Some(x) => if((it.skip)(&x)) { discard(x) } else { found = Some(x); going = false }, None => going = false } };
+            it.started = true;
+            found
+        }
+    }
+}
+pub fn skip_while<I: Iterator>(it: I, skip: for<'a> fn(&'a I::Item) -> Bool) -> SkipWhile<I, I::Item> where I: Use<[1, 1]> { SkipWhile { inner: it, skip: skip, started: false } }
+
+// The first value, then every `step`-th after it; those between let go.
+pub struct StepBy<I> { inner: I, step: usize, first: Bool }
+impl<I> Iterator for StepBy<I> where I: Iterator {
+    type Item = I::Item;
+    fn next(it: &mut StepBy<I>) -> Option<I::Item> {
+        if(it.first) { it.first = false; next(&mut it.inner) } else {
+            let mut k = 1;
+            let mut gone = false;
+            while({ k < it.step and { not gone } }) { match(next(&mut it.inner)) { Some(x) => discard(x), None => gone = true }; k = k + 1 };
+            if(gone) { None } else { next(&mut it.inner) }
+        }
+    }
+}
+// (A step of 0 stops the program, as Rust's.)
+pub fn step_by<I: Iterator>(it: I, step: usize) -> StepBy<I> {
+    if(step == 0) { abort("`step_by` of 0") } else { StepBy { inner: it, step: step, first: true } }
+}
+
+// The values of the iterators a function makes of each value, one after
+// another.
+pub struct FlatMap<I, A, J> { inner: I, f: fn(A) -> J, current: Option<J> }
+impl<I, A, J> Iterator for FlatMap<I, A, J> where I: Iterator<Item = A>, J: Iterator {
+    type Item = J::Item;
+    fn next(it: &mut FlatMap<I, A, J>) -> Option<J::Item> {
+        let mut found = None;
+        let mut going = true;
+        while({ going }) {
+            let got = match(&mut it.current) { &mut Some(j) => next(j), &mut None => None };
+            match(got) {
+                Some(y) => found = Some(y); going = false,
+                None => match(next(&mut it.inner)) { Some(x) => it.current = Some((it.f)(x)), None => going = false }
+            }
+        };
+        found
+    }
+}
+pub fn flat_map<I: Iterator, J: Iterator>(it: I, f: fn(I::Item) -> J) -> FlatMap<I, I::Item, J> where I: Use<[1, 1]> { FlatMap { inner: it, f: f, current: None } }
+
+// Every value left, in a `Vec`, in order (library spec 18.4).
+pub fn collect_vec<I: Iterator>(it: I) -> std::vec::Vec<I::Item> {
+    let mut source = it;
+    let mut out = std::vec::Vec::new();
+    let mut going = true;
+    while({ going }) { match(next(&mut source)) { Some(x) => std::vec::Vec::push(&mut out, x), None => going = false } };
+    out
 }

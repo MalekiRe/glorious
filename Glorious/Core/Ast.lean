@@ -31,6 +31,30 @@ inductive Pat where
   | ctor (tag : Nat) (args : List Pat)
   deriving Hashable, BEq
 
+/-- Where a clause is written in the source, for the debugger
+(`glorious native -g`, `Native.Debug`): nothing the program computes, so
+two clauses that differ only in it are alike (and hash alike: what is kept
+of a compile is kept by what the clause computes, and given where it is
+written again, `Lower.lowered`). -/
+structure Spots where
+  /-- The top-level function whose body the clause is of. -/
+  owner : String := ""
+  /-- Where each local is made, by its number (line and column of the
+  statement it is made in; 0 where none is said): the arguments, the
+  captures and what the patterns bind where the clause is written, then
+  each binding form's; and one more, its last form's. -/
+  at_ : Array (Nat × Nat) := #[]
+  /-- The locals the source names, each with its name, and whether it is
+  the cell of a mutable variable (`let mut`) rather than a value. -/
+  names : Array (Nat × String × Bool) := #[]
+  /-- Of each local that is a reference, the layout of what it points to
+  (the typed lowering's). -/
+  targets : Array (Nat × Laid) := #[]
+  deriving Inhabited
+
+instance : Hashable Spots := ⟨fun _ => 0⟩
+instance : BEq Spots := ⟨fun _ _ => true⟩
+
 mutual
 
 /-- A Core computation. Each binding form appends its result to the environment. -/
@@ -122,6 +146,8 @@ structure Clause where
   /-- Of each local, whether its type reaches no callable: through no field,
   reference or box can a value of it hold one (`Lower.reachesCallable`). -/
   plain : Array Bool := #[]
+  /-- Where it is written in the source (`Spots`). -/
+  spots : Spots := {}
   deriving Hashable, BEq
 
 end
@@ -134,6 +160,9 @@ structure FnLays where
   ret : Laid
   /-- Whether what it gives reaches no callable (`Clause.plain`). -/
   retPlain : Bool := false
+  /-- What native code may assume of each parameter's address, by its type
+  (`Lower.paramAttr`): LLVM's attributes on it, or "" (none). -/
+  attrs : Array String := #[]
   deriving Inhabited
 
 /-- A callable: ordered clauses, the first matching one runs. -/

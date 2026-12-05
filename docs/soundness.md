@@ -269,6 +269,56 @@ types (`Check/Scopes.lean`, "Coverage of pattern clauses").
 
 **Cases.** `the clauses of this callable do not cover every case: not _`.
 
+## What native code assumes of references
+
+Native code tells LLVM what F6 gives (`Lower.paramAttr`, `FnLays.attrs`),
+as rustc does: a parameter declared `&mut T`, and the address of a
+`&mut [T]`, is `noalias`; one declared `&T`, and the address of a `&[T]`, is
+`noalias readonly` unless `T` holds an `UnsafeCell` in its own bytes
+(`freezeTy`). A parameter whose type is a type parameter that happens to be
+a reference is not marked. LLVM's `noalias` holds for the call: memory
+reached through the parameter and written while the call lasts is reached
+through nothing else meanwhile; `readonly`, that the call writes nothing
+through it.
+
+**Why a checked program keeps it.** A reference a call is given is a
+borrow the caller holds across the whole call, last calls of the callee
+(`tail`, a loop's next round, `selfCall`) included, since the caller's
+lifetime for it covers the call expression. While a `&mut` borrow lasts,
+the variable is used only through it, and what is reached through it is
+reached through nothing else; while a `&` borrow lasts nothing assigns the
+variable or borrows it with `&mut` (F6). What else could run during the
+call and touch that memory:
+
+- **A callable the callee is given or captured** (a closure that mentions
+  the variable): calling it uses the variable, and that is what a live
+  borrow forbids (F6: "calling `f` may assign or borrow `x` while ..." is
+  refused at the call that would hand both over).
+- **A handler's arm**, run when the callee performs an operation, on its
+  fiber or in place: the resumption holds the borrows of the computation
+  it interrupted, so the arm cannot use what they exclude while the
+  computation can still go on (F6). Where the arm gives the resumption up,
+  the callee never runs again: no later read of it can see a write, and its
+  writes before the operation are where they were, as LLVM keeps memory a
+  caller can see at any call that may not come back (such a call is not
+  `willreturn`, and unwinding is a return of the call).
+- **Another thread**: threads share only cells, taken whole (F6's note on
+  threads); a reference is not sent to another (`'static`).
+- **Native code itself**: it writes through a reference only where the
+  program does (`storeL`, `swapL`); a value taken apart through a `&` is
+  read, its blocks reused only when owned.
+
+Unsafe code is held to the same rule (`docs/unsafe.md` §4.4): two live
+overlapping `&mut`, or a write through memory a live `&` reaches other than
+inside an `UnsafeCell`, is undefined behaviour, as in Rust. Functions
+written in place by the native writer lose what their parameters say (it
+has no scopes to put on what they reach), so one whose parameters say
+something is called instead, unless it is no larger than the call
+(`smallFn`): LLVM, writing it in place, keeps it as alias scopes.
+
+**Cases.** The refusals of F6; the run-time cases of `UnsafeCell`
+(a write through a `&UnsafeCell` read back through another `&` to it).
+
 ## Where the argument has been wrong
 
 Each of these was found by a program the checker accepted and an engine ran

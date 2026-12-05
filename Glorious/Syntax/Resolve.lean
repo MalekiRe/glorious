@@ -164,6 +164,78 @@ def FrontJobs.take (m : FrontJobs) (key own read : UInt64) (make : Unit → List
   let (v, k) := m.kept.run key own #[(⟨Jobs.Stage.frontReads, 0⟩, read)] make
   (v, if m.keep then { m with made := m.made.push (key, k) } else m)
 
+/-- What the type written before `::` of `Type<A>::f(..)`, `written`, makes
+the type parameters `params` of the type `f` is a function of, `pattern`,
+added to `σ`: none where the two cannot be one type. (A lifetime is
+neither written nor matched: a use need not write it.) -/
+partial def matchOwnAt (params : List String) (σ : Std.HashMap String TypeExpr) (pattern written : TypeExpr) :
+    Option (Std.HashMap String TypeExpr) :=
+  let all := fun (σ : Std.HashMap String TypeExpr) (ps ws : List TypeExpr) =>
+    (ps.zip ws).foldlM (fun σ (p, w) => matchOwnAt params σ p w) σ
+  let typesOf := fun (ts : List TypeExpr) => ts.filter fun | .lifetime _ => false | _ => true
+  match pattern, written with
+  | _, .hole => some σ
+  | .name x [], w =>
+    if params.contains x then
+      match σ[x]? with
+      | none | some .hole => some (σ.insert x w)
+      | some t => if t == w then some σ else none
+    else match w with
+      | .name y bs => if x == y && (typesOf bs).isEmpty then some σ else none
+      | _ => none
+  | .name x as, .name y bs => if x == y then all σ (typesOf as) (typesOf bs) else none
+  | .tuple as, .tuple bs => if as.length == bs.length then all σ as bs else none
+  | .fn ps r, .fn qs s => if ps.length == qs.length then all σ (ps ++ [r]) (qs ++ [s]) else none
+  | .ref u t _, .ref v s _ => if u == v then matchOwnAt params σ t s else none
+  | p, w => if p == w then some σ else none
+
+/-- Each `Type<A>::f(..)` of a body (`ownAtMark`) written as what it is
+(each alias written out): of a function of the type's own (one of
+`selves`, which says the type each is a function of at its type
+parameters, `Body.ownSelf`), the call with its types written for those
+parameters, the type's matched against the type written, and the types
+written after `f`, `Type<A>::f<B>(..)`, for its own ones, in order. -/
+def ownAtCalls (selves : Std.HashMap String (List TypeParam × TypeExpr)) (b : Body) : Except String Body := do
+  if !b.anyAscription then return b
+  let mut b := b
+  for i in [0:b.exprs.size] do
+    let .call _ f #[value, tyAt] := b.expr i | continue
+    unless b.mark? f == some .inst do continue
+    let .tuple (.name m [written] :: own) := b.typeAt tyAt | continue
+    unless m == ownAtMark do continue
+    let callee := match b.expr value with
+      | .call _ g _ => g
+      | _ => value
+    -- (Its name as the resolver left it: the whole name, or a type's
+    -- function by the type and its own name, `B` and `with`, the checker's
+    -- to find.)
+    let .name qual (.text name) := b.expr callee
+      | throw s!"`{written.spell}::..` names no function or constructor of the type"
+    let names := name :: (qual.map (s!"{·}::{name}")).toList
+    let member := lastSegment name
+    match names.findSome? fun n => selves[n]? with
+    | some (ps, self) =>
+      let named := (ps.filter (·.kind matches .type | .row)).map (·.name)
+      let some σ := matchOwnAt named {} self written
+        | throw s!"`{written.spell}::{member}`: `{member}` is a function of `{self.spell}`, which `{written.spell}` is not"
+      let mut rest := own
+      let mut tys : Array TypeExpr := #[]
+      for p in named do
+        match σ[p]? with
+        | some t => tys := tys.push t
+        | none =>
+          match rest with
+          | t :: more =>
+            tys := tys.push t
+            rest := more
+          | [] => tys := tys.push .hole
+      unless rest.isEmpty do
+        throw s!"`{written.spell}::{member}` is given {own.length} type{if own.length == 1 then "" else "s"} of its own, and has {own.length - rest.length}"
+      b := { b with exprs := b.exprs.set! tyAt (.type (.tuple tys.toList)) }
+    | none =>
+      throw s!"`{written.spell}::{member}`: the types written before `::` are a type's, for a function of its own (`impl {written.spell} \{ fn {member} .. }`)"
+  pure b
+
 /-- A program without its type aliases: each use is what the alias stands for. -/
 partial def expandAliases (items : List Item) (memo : FrontJobs := {}) : Except String (List Item × FrontJobs) := do
   let aliases := items.filterMap fun
@@ -183,11 +255,17 @@ partial def expandAliases (items : List Item) (memo : FrontJobs := {}) : Except 
   let defaultsList := items.filterMap fun
     | (.typeDefaults type ds variadic) => some (type, ds, variadic)
     | _ => none
-  if aliases.isEmpty && defaultsList.isEmpty then return (items, memo)
   let defaults : Defaults := defaultsList.foldl (fun m (x, ds, v) => m.insert x (ds, v)) {}
   let byName : Std.HashMap String (List TypeParam × TypeExpr) :=
     aliases.foldl (fun m (name, ps, body) => if m.contains name then m else m.insert name (ps, body)) {}
   let ty := expandTypeExpr byName defaults []
+  -- (Each function of a type's own, with the type it is a function of:
+  -- `ownAtCalls`.)
+  let selves : Std.HashMap String (List TypeParam × TypeExpr) ← items.foldlM (init := {}) fun m item => match item with
+    | .fn name ps _ _ b => match b.ownSelf with
+      | some t => do pure (m.insert name (ps, ← ty t))
+      | none => pure m
+    | _ => pure m
   -- An argument of an implementation's type that is not one of its type
   -- parameters is a type: `impl T for Option<i64>`. It is fixed, as an
   -- argument another name of the type fixes is.
@@ -216,7 +294,7 @@ partial def expandAliases (items : List Item) (memo : FrontJobs := {}) : Except 
         pure { op with payload := ← op.payload.mapM ty, result := ← op.result.mapM ty }
       pure ((.effect name ps ops))
     | .fn name ps annots ret b => do
-      pure (.fn name ps (← annots.mapM fun a => a.mapM ty) (← ret.mapM ty) (← mapTypes ty b))
+      pure (.fn name ps (← annots.mapM fun a => a.mapM ty) (← ret.mapM ty) (← ownAtCalls selves (← mapTypes ty b)))
     | (.trait name methods) => do
       pure ((.trait name (← methods.mapM fun md => do
         pure { md with params := ← md.params.mapM ty, ret := ← md.ret.mapM ty })))
@@ -265,13 +343,14 @@ partial def expandAliases (items : List Item) (memo : FrontJobs := {}) : Except 
     -- Option<Int> = Ok;`.
     | .alias name b value => do
       let (b, value) ← mapTypesOf ty b value
-      pure (.alias name b value)
+      pure (.alias name (← ownAtCalls selves b) value)
     | i => pure i
   let rest := items.filter fun
     | (.typeAlias _ _ _) | (.typeDefaults ..) => false
     | _ => true
   -- (Each item made from it, the aliases and the types declared.)
   let ctx := mixHash (hash "aliases") (mixHash (hash (aliases, defaultsList)) (unorderedHash (declared.fold (init := ({} : Std.HashMap String Unit)) fun m n => m.insert n ())))
+  let ctx := mixHash ctx (unorderedHash selves)
   let mut out : Array Item := #[]
   let mut memo := memo
   for i in rest do
@@ -304,7 +383,7 @@ def writeNils (items : List Item) (memo : FrontJobs := {}) : List Item × FrontJ
   let rec flatAll : List Item → List Item
     | [] => []
     | .module _ (some body) :: rest => flatAll body ++ flatAll rest
-    | .pub _ inner :: rest => flatAll [inner] ++ flatAll rest
+    | .pub _ inner :: rest => flatAll (inner :: rest)
     | item :: rest => item :: flatAll rest
   let all := flatAll items
   unless all.any (fun | (.trait n _) => n == nilTrait | _ => false) do return (items, memo)
@@ -402,12 +481,32 @@ trait for all its arguments: that one is the type's. A type with one for some
 of its arguments (`impl Print for Option<i64>`) has both, and the one that
 asks more of the type is the one for those (as for any two). In each copy
 `T` is the type it is for, and its calls are told apart from the other
-copies'. The copies come after everything else. -/
+copies'. Each copy comes at the end of the units where its implementation
+and its type are both declared (so the library's are among the library's).
+
+The implementation itself is kept too, for the type `T` (`Head.blanket`):
+what meets the trait of a type nothing here writes out a copy for (a type
+the function is generic in, or one declared where the implementation is
+not seen), as Rust's does. Not where the trait has another implementation
+for every type, one said not to be for some type, or one whose functions
+name the type they are for (`self_name()`): which copy that is depends on
+the type. -/
 def expandBlankets (items : List Item) : List Item := Id.run do
-  let blankets := items.filterMap fun
-    | .impl whole@{ params := ps, trait := tr, head := head, args := [t], context := ctx, methods := ms, .. } => if head == .blanket then some (ps, tr, t, ctx, ms, whole) else none
+  -- (The region of units each item is in: how many units' marks come
+  -- before it.)
+  let regioned : List (Item × Nat) := (items.foldl (fun (acc : Array (Item × Nat) × Nat) item =>
+      let r := match item with
+        | .unit _ => acc.2 + 1
+        | _ => acc.2
+      (acc.1.push (item, r), r)) (#[], 0)).1.toList
+  let found := regioned.filterMap fun
+    | (.impl whole@{ params := ps, trait := tr, head := head, args := [t], context := ctx, methods := ms, .. }, r) =>
+      if head == .blanket then some ((ps, tr, t, ctx, ms, whole), r) else none
     | _ => none
+  let blankets := found.map (·.1)
   if blankets.isEmpty then return items
+  -- (Each one's region, and its place among them as written.)
+  let placed := found.zipIdx.map fun ((_, r), k) => (r, k)
   let rest := items.filter fun
     | .impl { head := head, .. } => head != .blanket
     | _ => true
@@ -431,17 +530,22 @@ def expandBlankets (items : List Item) : List Item := Id.run do
   let denied := rest.filterMap fun
     | .attr .negativeImpl [tr, head] => some (tr, head)
     | _ => none
-  -- (What a function generic in `T` may take a trait of `T` to be met by.)
-  let mut out : Array Item := (blankets.map fun (_, tr, t, ctx, _, _) =>
-    Item.attr .blanketImpl
-      (tr.base :: ctx.filterMap fun (c : Cond) => if c.subject == t then some c.trait.base else none)).toArray
-  let mut copies := 0
+  -- (Each copy with the region it goes at the end of.)
+  let mut out : Array (Nat × Item) := #[]
+  -- (How many copies each has given, by its place as written.)
+  let mut copies : Array Nat := Array.replicate blankets.length 0
+  -- (The region each type is declared in.)
+  let typeRegion : Std.HashMap String Nat := regioned.foldl (init := {}) fun m (item, r) =>
+    match item with
+    | (.struct n _ _) | .pub _ ((.struct n _ _)) | (.enum n _ _) | .pub _ ((.enum n _ _)) => m.insert n r
+    | _ => m
   -- (How many traits of its type each asks: tried first.)
   let askedOf := fun (b : Nat) => match blankets[b]? with
     | some (_, _, t, ctx, _, _) => (ctx.filter fun (c : Cond) => c.subject == t).length
     | none => 0
   let order := (List.range blankets.length).mergeSort fun a b => askedOf a ≥ askedOf b
   let blankets := order.filterMap fun b => blankets[b]?
+  let placed := order.filterMap fun b => placed[b]?
   -- (A copy may give what another asks: as many rounds as there are.)
   for _ in List.range (blankets.length + 1) do
     let mut more := false
@@ -472,8 +576,13 @@ def expandBlankets (items : List Item) : List Item := Id.run do
         let ctx' := ctx.zipIdx.map fun (c, k) =>
           let c := c.mapTypes (substTypeExpr [(t, self)])
           if c.subject == t then { c with subject := s!"%subject{k}", subjectTy := some self } else c
-        copies := copies + 1
-        let shift := 100000000000000 * copies
+        -- (Numbered by the one it is a copy of, as written, and how many
+        -- that one gave before it: the same in a program as where the
+        -- library is checked alone, whatever the program's own add.)
+        let (region, ordinal) := placed[b]!
+        let n := copies[ordinal]!
+        copies := copies.set! ordinal (n + 1)
+        let shift := 100000000000000 * (ordinal * 1000 + n + 1)
         -- (`self_name()` in it: this type's name.)
         let named : FRewrite := { onExpr := fun _ b e => match b.expr e with
           | .call _ f #[] =>
@@ -488,13 +597,43 @@ def expandBlankets (items : List Item) : List Item := Id.run do
             .fn m fps (annots.map (·.map (substTypeExpr [(t, self)]))) (ret.map (substTypeExpr [(t, self)]))
               (named.body ((shiftRewrite shift).body b))
           | item => item
-        out := out.push (.impl { whole with params := (fresh ++ ps.filter (·.name != t)), trait := (tr.mapWritten (substTypeExpr [(t, self)])), head := h, args := fresh.map (·.name), context := ctx', methods := ms', blanket := some t })
+        -- (At the end of the later of its region and its type's: where
+        -- both are declared.)
+        let typeAt := match h with
+          | .named name => typeRegion.getD name 0
+          | _ => 0
+        out := out.push (max region typeAt, .impl { whole with params := (fresh ++ ps.filter (·.name != t)), trait := (tr.mapWritten (substTypeExpr [(t, self)])), head := h, args := fresh.map (·.name), context := ctx', methods := ms', blanket := some t })
         known := known.insert (tr.base, h, mine)
         has := has.insert (tr.base, h)
         byBlanket := byBlanket.insert (tr.base, h, mine) (givers ++ [b])
         more := true
     unless more do break
-  pure (rest ++ out.toList)
+  -- (The implementations themselves, each the trait's one for every type:
+  -- where it is written, so that what is checked after it in its unit, a
+  -- module's own functions, has it. The copies need their types: each at
+  -- the end of the region of units where its implementation and its type
+  -- both are, after what is there. So the library's are among the
+  -- library's units, the same, item for item, in a program as where the
+  -- library is checked alone, `Driver.checkFirstPart`: what a program has
+  -- after them is its own.)
+  let usesSelfName := fun (ms : List Item) => ms.any fun
+    | .fn _ _ _ _ b => (List.range b.exprs.size).any fun i => match b.expr i with
+      | .call _ f #[] => b.bare? f == some (.text selfNameFn)
+      | _ => false
+    | _ => false
+  let keep : Item → Bool := fun
+    | .impl { head := .blanket, trait := tr, methods := ms, .. } =>
+      (blankets.filter fun (_, tr', _) => tr'.base == tr.base).length == 1
+        && !denied.any (·.1 == tr.base) && !usesSelfName ms
+    | _ => true
+  let mut result : Array Item := #[]
+  let mut region := 0
+  for (item, r) in regioned do
+    if r != region then
+      result := result ++ (out.filter (·.1 == region)).map (·.2)
+      region := r
+    if keep item then result := result.push item
+  pure (result ++ (out.filter (·.1 ≥ region)).map (·.2)).toList
 
 /-- A trait's type parameters that a use does not write, written out as the
 trait says (`trait Add<R = Self>`): of a function's bounds, `T: Add` is
@@ -516,6 +655,7 @@ def traitArgDefaults (items : List Item) : List Item := Id.run do
   let selfOf := fun (head : Traits.Head) (ps : List TypeParam) (args : List String) =>
     match head with
     | .tuple _ => TypeExpr.tuple (args.map (argOf ps))
+    | .blanket => (args.head?.map (argOf ps)).getD (.tuple [])
     | _ => TypeExpr.name head.spell (args.map (argOf ps))
   let rec go : Item → Item
     | .bounds f bs => .bounds f (bs.map fun b => { b with args := fill b.trait (.name b.subject []) b.args })

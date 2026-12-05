@@ -75,6 +75,13 @@ structure Stages where
   next goes on from it, so that what is kept means what it did. -/
   names : Syntax.Names := {}
 
+/-- What C is told of a program (`glorious headers`, `cHeaderOf`): its
+`#[repr(C)]` structs (name, fields' types, fields' names) and its `pub
+extern "C" fn`s (symbol, what each takes, what it gives). -/
+structure CHeader where
+  structs : List (String × List Syntax.TypeExpr × List String) := []
+  fns : List (String × List Syntax.TypeExpr × Syntax.TypeExpr) := []
+
 structure Compiled where
   /-- What the machines run: `checked` lowered by its types (`Lower.lowered`),
   where it can be; otherwise `checked` itself. -/
@@ -86,6 +93,13 @@ structure Compiled where
   ctorNames : Array String
   fnNames : Array String
   opNames : Array String
+  /-- Each `extern "C" fn` written in the program (`Attr.cExport`): its
+  function, symbol, signature's function, VM entry and whether it is `pub`. -/
+  cExports : List (List String) := []
+  /-- The libraries its `extern` blocks are in (`#[link(name = ..)]`). -/
+  cLinks : List String := []
+  /-- What C is told of it (`glorious headers`). -/
+  cHeader : CHeader := {}
   /-- The types of `checked`'s functions (`Hints`): what the typed lowering
   works from. -/
   types : Thunk (Option Lower.Types) := Thunk.pure none
@@ -101,6 +115,11 @@ structure Compiled where
   /-- Each stage's results, where `stages` was given: for the next compile of
   the program. -/
   made : Stages := {}
+  /-- Of each constructor, by its tag: its type's name and its fields'
+  (`Elab.Output.ctorTypes`). -/
+  ctorTypes : Array (String × List String) := #[]
+  /-- The unit each function the program writes is in (`fnUnitsOf`). -/
+  fnUnits : Std.HashMap String String := {}
 
 /-- What of a program's modules a unit's check reads besides its own items:
 the coercions that apply in it, the dot calls among its calls the resolver
@@ -145,7 +164,7 @@ partial def namesInItem (acc : List String) : Syntax.Item → List String
   | .impl { methods := methods, .. } => methods.foldl namesInItem acc
   | .traitInfo _ _ defaults _ _ _ => defaults.foldl namesInItem acc
   | .alias _ b _ => namesInBody acc b
-  | (.coerce name) => name :: acc
+  | (.coerce name _) => name :: acc
   | .pub _ item => namesInItem acc item
   | .module _ (some body) => body.foldl namesInItem acc
   | _ => acc
@@ -206,6 +225,32 @@ def hasText (text pat : String) : Bool := Id.run do
           break
       if ok then return true
   return false
+/-- What the library marks `#[prelude]` (`Attr.prelude`), each name with
+its module's last name: read off the library's texts, as what a text
+mentions is (an `enum`'s constructors and an effect's operations with it),
+so that what is read is known before any text is parsed. -/
+def libraryPreludeNames : List (String × String) := Id.run do
+  let ident := fun (s : String) => (s.trimAscii.toString.takeWhile fun c => c.isAlphanum || c == '_').toString
+  let mut out : Array (String × String) := #[]
+  for (path, text) in Std.texts do
+    let some m := (if path.length == 2 then path.getLast? else none) | continue
+    let lines := text.splitOn "\n"
+    for (line, k) in lines.zipIdx do
+      unless line.trimAscii.toString == "#[prelude]" do continue
+      let decl := (lines[k + 1]?.getD "").trimAscii.toString
+      let decl := if decl.startsWith "pub " then (decl.drop 4).toString else decl
+      let kind := ident decl
+      let rest := (decl.drop kind.length).toString
+      let name := ident rest
+      out := out.push (name, m)
+      -- (An `enum`'s constructors, an effect's operations, between braces.)
+      if kind == "enum" || kind == "effect" then
+        let inner := ((rest.splitOn "{").getD 1 "").splitOn "}" |>.headD ""
+        for part in inner.splitOn (if kind == "enum" then "," else ";") do
+          let n := ident part
+          unless n.isEmpty do out := out.push (n, m)
+  pure out.toList
+
 
 /-- The modules of the names of the library's prelude a text writes
 (`Syntax.Modules.libraryPrelude`) as names of their own, and neither
@@ -248,7 +293,7 @@ def preludeModules (text : String) : List String := Id.run do
           prev := word
       if b == 59 then inUse := false
       if b != 32 && b != 10 then before := b
-  pure ((Syntax.Modules.libraryPrelude.filter fun (name, _) =>
+  pure ((libraryPreludeNames.filter fun (name, _) =>
     mentioned.contains name && !own.contains name).map (·.2)).eraseDups
 
 def mentionsPrelude (text : String) : Bool := !(preludeModules text).isEmpty
@@ -515,13 +560,20 @@ def parseProgram (src : String) (files : List (List String × String)) (check : 
   -- where it was, written alike: `itemsKept`.)
   let (items, _, itemsMade) ← Trace.timed "parse: the program's text" fun _ => Syntax.parseKept fix src (base := 1000000) (records := records) (tables := tables)
     (fixed := fixed) (lexed := tokensOf []) (reflect := reflect) (kept := itemsKept)
+  -- (A library C calls, `glorious native --lib`, that writes no `main`: one
+  -- that does nothing, so it is a program; its `extern "C" fn`s are what
+  -- C reaches.)
+  let items := if items.any (fun | .attr .cExport _ => true | _ => false)
+      && !items.any (fun | .fn "main" .. | .pub _ (.fn "main" ..) => true | _ => false) then
+      items ++ [Syntax.Item.fnOf "main" [] (some (.tuple [])) [.mk [] [.expr (.tuple [])]]]
+    else items
   let declares := items.any fun
     | .module "std" _ | .pub _ (.module "std" _) => true
     | _ => false
   -- (`core` and `alloc` are the library's too: its other names for the same.)
   let items := if std && !declares then
       items ++ (["std", "core", "alloc"].filter fun r => library.any (·.1 == [r])).map fun r =>
-        Syntax.Item.pub false (.module r none)
+        Syntax.Item.pub .all (.module r none)
     else items
   -- (A module's items as an earlier compile parsed them from the same, where
   -- one did, `parsedKept`; and each module's items, for the next.)
@@ -684,6 +736,31 @@ def withoutUnitMarksFlat (items : List Syntax.Item) : List Syntax.Item :=
     | .unit _ => false
     | _ => true
 
+/-- Of each function written in a unit (a module, the program's own `""`;
+none in the prelude, which has no mark), the unit's key: by its name as the
+elaborator has it (`Elab.Output`'s top-level functions), an
+implementation's by `Syntax.implFnName`. What the debugger is told a
+function's file is (`Native.Debug`). -/
+def fnUnitsOf (items : List Syntax.Item) : Std.HashMap String String := Id.run do
+  let mut unit : Option String := none
+  let mut out : Std.HashMap String String := {}
+  let mut todo := items
+  while true do
+    match todo with
+    | [] => break
+    | item :: rest =>
+      todo := rest
+      match item, unit with
+      | .unit k, _ => unit := some k
+      | .pub _ i, _ => todo := i :: todo
+      | .module _ (some body), _ => todo := body ++ todo
+      | .fn n _ _ _ _, some k => out := out.insert n k
+      | .impl im, some k =>
+        for d in im.methods do
+          if let .fn m _ _ _ _ := d then out := out.insert (Syntax.implFnName im.trait.spelled im.head m) k
+      | _, _ => pure ()
+  pure out
+
 /-- The prelude, with the standard library if `std`, checked: how many items
 it is, and what the checker knows after it. A program that declares no name
 the prelude has is checked from there, against what the prelude declares. -/
@@ -741,6 +818,109 @@ def Compiled.lower (kept : Option Lower.TypedJobs) (c : Compiled) : Except Strin
                     ++ (copies.map fun fn => (c.fnNames[fn]?).getD "").toArray }
   | .error e => throw s!"the program is not lowered by its types ({e}); this is a compiler defect"
 
+/-- The items, those in `pub` and in modules among them. -/
+partial def flatItems (items : List Syntax.Item) : List Syntax.Item :=
+  items.flatMap fun
+    | .pub _ i => flatItems [i]
+    | .module _ (some is) => flatItems is
+    | i => [i]
+
+/-- The `extern "C" fn`s of the items (`Attr.cExport`), and the libraries
+named by `#[link]`, each once. -/
+def cAttrs (items : List Syntax.Item) : List (List String) × List String :=
+  (flatItems items).foldl (fun (es, ls) item => match item with
+    | .attr .cExport ns => (es ++ [ns], ls)
+    | .attr .link [l] => (es, if ls.contains l then ls else ls ++ [l])
+    | _ => (es, ls)) ([], [])
+
+/-- What C is told of the program (`glorious headers`): each `#[repr(C)]`
+struct, by its name, with its fields' types and names; each `pub extern "C"
+fn`, by its symbol, with what it takes and gives. -/
+def cHeaderOf (items : List Syntax.Item) (exports : List (List String)) : CHeader :=
+  let flat := flatItems items
+  let reprs := flat.filterMap fun | .attr .reprC [n] => some n | _ => none
+  let structs := flat.filterMap fun
+    | .struct n [] fields =>
+      if reprs.contains n then
+        let names := (flat.findSome? fun
+          | .fieldNames owner ns _ => if owner == n && !ns.isEmpty then some ns else none
+          | _ => none).getD ((List.range fields.length).map (s!"_{·}"))
+        some (n, fields, names)
+      else none
+    | _ => none
+  let fns := exports.filterMap fun
+    | [f, sym, _, _, "pub"] => flat.findSome? fun
+      | .fn g _ annots ret _ => if g == f then some (sym, annots.map (·.getD (.tuple [])), ret.getD (.tuple [])) else none
+      | _ => none
+    | _ => none
+  { structs, fns }
+
+/-- A type as C writes it: of a field or parameter named `name` (an
+array's length goes after the name). -/
+partial def cTypeOf (t : Syntax.TypeExpr) (name : String) : String :=
+  let named := fun (c : String) => if name.isEmpty then c else s!"{c} {name}"
+  -- (The prelude's types by their last names, as they are resolved.)
+  let rec len : Syntax.TypeExpr → Nat
+    | .name b [t] => if Syntax.lastSegment b == "B0" then 2 * len t else if Syntax.lastSegment b == "B1" then 2 * len t + 1 else 0
+    | _ => 0
+  match t with
+  | .tuple [] => named "void"
+  | .name t [p] =>
+    match Syntax.lastSegment t with
+    | "Ptr" => cTypeOf p "" ++ (if name.isEmpty then " const*" else s!" const* {name}")
+    | "PtrMut" => cTypeOf p "" ++ (if name.isEmpty then "*" else s!"* {name}")
+    | _ => named "void"
+  | .name t [e, n] =>
+    if Syntax.lastSegment t == "Fixed" then cTypeOf e s!"{name}[{len n}]" else named "void"
+  | .name t _ =>
+    let last := Syntax.lastSegment t
+    let c := match last with
+      | "i8" => "int8_t" | "i16" => "int16_t" | "i32" => "int32_t" | "i64" => "int64_t"
+      | "u8" => "uint8_t" | "u16" => "uint16_t" | "u32" => "uint32_t" | "u64" => "uint64_t"
+      | "isize" => "intptr_t" | "usize" => "size_t" | "i128" => "__int128" | "u128" => "unsigned __int128"
+      | "f32" => "float" | "f64" => "double" | "char" => "uint32_t"
+      | "c_char" => "char" | "c_schar" => "signed char" | "c_uchar" => "unsigned char"
+      | "c_short" => "short" | "c_ushort" => "unsigned short" | "c_int" => "int" | "c_uint" => "unsigned int"
+      | "c_long" => "long" | "c_ulong" => "unsigned long" | "c_longlong" => "long long"
+      | "c_ulonglong" => "unsigned long long" | "c_size_t" => "size_t" | "c_ssize_t" => "ptrdiff_t"
+      | "c_float" => "float" | "c_double" => "double" | "c_bool" => "bool"
+      | s => s!"struct {s}"
+    named c
+  | _ => named "void"
+
+/-- The header: the structs, each after those it holds, then the functions. -/
+def CHeader.render (h : CHeader) (guard : String) : String := Id.run do
+  let shown := fun (n : String) => Syntax.lastSegment n
+  -- (The structs a type holds by value.)
+  let rec held : Syntax.TypeExpr → List String
+    | .name f [e, _] => if shown f == "Fixed" then held e else []
+    | .name t [] => if h.structs.any (·.1 == t) && shown t != "c_bool" then [t] else []
+    | _ => []
+  let mut done : List String := []
+  let mut out : Array String := #[s!"#ifndef {guard}", s!"#define {guard}", "",
+    "/* What a Glorious program gives C: written by `glorious headers`. */", "",
+    "#include <stdbool.h>", "#include <stddef.h>", "#include <stdint.h>", ""]
+  -- (`std::c::c_bool` is C's `bool`.)
+  let structs := h.structs.filter fun (n, _, _) => shown n != "c_bool"
+  for (n, _, _) in structs do
+    out := out.push s!"typedef struct {shown n} {shown n};"
+  out := out.push ""
+  let mut left := structs
+  for _ in [0:h.structs.length + 1] do
+    let (ready, wait) := left.partition fun (_, fields, _) => (fields.flatMap held).all (done.contains ·)
+    for (n, fields, names) in ready do
+      out := out.push s!"struct {shown n} \{"
+      for (t, f) in fields.zip names do
+        out := out.push s!"    {cTypeOf t f};"
+      out := out ++ #["};", ""]
+      done := done ++ [n]
+    left := wait
+  for (sym, ps, r) in h.fns do
+    let params := if ps.isEmpty then "void" else ", ".intercalate (ps.zipIdx.map fun (t, i) => cTypeOf t s!"a{i}")
+    out := out.push s!"{cTypeOf r sym}({params});"
+  out := out ++ #["", s!"#endif"]
+  "\n".intercalate out.toList ++ "\n"
+
 /-- Parse, check and elaborate a program together with the prelude, find its
 Core's types and lower it by them. With `check := false` the check is
 skipped, so that programs which go wrong can still be run, and it is not
@@ -772,6 +952,8 @@ def compileSource (src : String) (check : Bool := true)
   let (firstItems, unitItems) := unitsOfFlat resolved.items resolved.info.unitUses
   let resolved := { resolved with items :=
     firstItems ++ unitItems.flatMap (fun (k, is) => Syntax.Item.unit k :: is) }
+  -- (Which unit each function is written in, for the debugger.)
+  let fnUnits := fnUnitsOf resolved.items
   -- How a constructor is named where a value is shown: without its module,
   -- and the two of the prelude's text under names that mark them.
   let shownName := fun (name : String) =>
@@ -860,6 +1042,10 @@ def compileSource (src : String) (check : Bool := true)
   -- (And what the prelude and library checked first count, without marks.)
   let first := first.map fun (count, st) => ((withoutUnitMarksFlat (all.take count)).length, st)
   let all := withoutUnitMarksFlat all
+  -- (What C is to see of the program: its `extern "C" fn`s, and the
+  -- libraries its `extern` blocks are in.)
+  let (cExports, cLinks) := cAttrs all
+  let cHeader := cHeaderOf all cExports
   -- (Each unit's items as the items now are: read again after the checker
   -- asked for something to be written otherwise, each has as many items.)
   let cut := fun (rest : List Syntax.Item) =>
@@ -924,7 +1110,9 @@ def compileSource (src : String) (check : Bool := true)
   -- `main` does not reach is elaborated too, for what the elaborator alone
   -- refuses, and then left out.
   -- (A coercion is reached with the function it is applied in.)
-  let roots := ["main"]
+  let roots := ["main"] ++ cExports.flatMap fun
+    | f :: _ :: sig :: entry :: _ => [f, sig] ++ (if entry.isEmpty then [] else [entry])
+    | _ => []
   let (all, lowered) ← Trace.timed "lower what main reaches" fun _ => do
     match lowering with
     | some L =>
@@ -974,6 +1162,8 @@ def compileSource (src : String) (check : Bool := true)
   -- (What a compile gives, from what was elaborated, with Core's types.)
   let compiled := fun (out : Elab.Output) (types : Option Lower.Types) (hints : Hints.HintsJobs) =>
     ({ core := out.program, ctorNames := out.ctorNames.map shownName, fnNames := out.fnNames
+       cExports, cLinks, cHeader
+       ctorTypes := out.ctorTypes.map (fun (t, fs) => (shownName t, fs)), fnUnits
        opNames := out.opNames, types := Thunk.pure types, checkKept := Jobs.Table.ofMade checkMade
        firstMade, libraryKept := Jobs.Table.ofMade libraryMade
        made := { texts := Jobs.Table.ofMade textsMade, parsed := Jobs.Table.ofMade parsedMade, items := itemsMade
@@ -1005,7 +1195,7 @@ def compileSource (src : String) (check : Bool := true)
       | _, _ => ({}, {})
     let found : Except String (Lower.Types × Hints.HintsJobs) :=
       Trace.timed "types" fun _ => Hints.typesOf declared out names nodeTys nodeInsts implTypes projTypes
-        (kept := stages.map Stages.hints)
+        (kept := stages.map Stages.hints) (roots := cExports.filterMap (·.head?))
     let hintsMade := match found with
       | .ok (_, made) => made
       | .error _ => {}
@@ -1072,9 +1262,11 @@ def showValue (names : Array String) (v : Value) : String :=
   | some codes => textString codes
   | none => showInner names v
 
-/-- Everything the program wrote, one value per line, then its result. -/
+/-- Everything the program wrote, one value per line, then its result: a
+result of `()` shows nothing, as on the Rust VM and natively. -/
 def showResult (names : Array String) (r : Result) : String :=
-  "\n".intercalate (r.world.output.map (showValue names) ++ [showValue names r.value])
+  let result := showValue names r.value
+  "\n".intercalate (r.world.output.map (showValue names) ++ (if result == "()" then [] else [result]))
 
 def showOutcome {σ : Type} (names : Array String) : Step σ Result → String
   | .halt r => showResult names r

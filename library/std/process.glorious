@@ -1,1 +1,26 @@
-pub use std::host::{Process, Finished, run_process, exit};
+pub use std::host::{Process, Finished, IoError, run_process, exit};
+use std::vec::{Vec};
+
+// A program to run, built a piece at a time as Rust's `std::process::Command`
+// is (each step gives the command back): its arguments, what it reads on
+// its standard input. It is run to its end (`output`, `status`): what it
+// wrote is kept, through files in memory, so nothing waits on a pipe.
+pub struct Command { program: String, args: Vec<String>, input: Vec<u8> }
+impl Command {
+    pub fn new(program: &str) -> Self { Self { program: String::from(program), args: Vec::new(), input: Vec::new() } }
+    pub fn arg(c: Self, a: &str) -> Self { let mut c = c; Vec::push(&mut c.args, String::from(a)); c }
+    pub fn args<'a>(c: Self, more: &[&'a str]) -> Self {
+        let mut c = c;
+        let mut i = 0;
+        while({ i < more.len() }) { Vec::push(&mut c.args, String::from(*element_at(&more, i))); i = i + 1 };
+        c
+    }
+    // What it reads on its standard input.
+    pub fn stdin_bytes(c: Self, input: Vec<u8>) -> Self { let mut c = c; c.input = input; c }
+    pub fn get_program<'a>(c: &'a Self) -> &'a str { String::as_str(&c.program) }
+    pub fn get_args<'a>(c: &'a Self) -> &'a [String] { Vec::as_slice(&c.args) }
+    // Run to its end: how it ended and what it wrote.
+    pub fn output(c: Self) -> Result<Finished, IoError> / {Process} { match(c) { Command { program, args, input } => run_process(program, args, input) } }
+    // Run to its end: its exit code.
+    pub fn status(c: Self) -> Result<i32, IoError> / {Process} { match(Command::output(c)) { Ok(f) => Ok(f.code), Err(e) => Err(e) } }
+}

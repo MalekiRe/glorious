@@ -24,11 +24,25 @@ public import Glorious.Native
 * `glorious exe FILE OUT` writes an executable of the program's own with no
   other tool: the VM with the program at its end, loaded ahead of time (it
   is interpreted). Needs the VM built.
-* `glorious native FILE OUT` builds it as a program of its own: its lowered
-  Core as LLVM IR (`Glorious/Native.lean`, `docs/abi-3.md`), compiled by clang
-  and linked with the runtime (`vm/src/rt3.rs`), with wild where it is
-  installed; `OUT.ll` is the IR. Needs `clang`, and the VM built (`cargo
-  build --release` in `vm`).
+* `glorious native [-g] FILE OUT [--target TRIPLE]` builds it as a program of
+  its own: its lowered Core as LLVM IR (`Glorious/Native.lean`,
+  `docs/abi-3.md`), compiled by clang and linked with the runtime
+  (`vm/src/rt3.rs`), with wild where it is installed; `OUT.ll` is the IR.
+  Needs `clang`, and the VM built (`cargo build --release` in `vm`). For
+  another machine (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
+  `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`):
+  the object `OUT.o` (`OUT.obj` for Windows), the runtime built for it
+  (`cargo build --release --lib --target TRIPLE`, which it runs where that
+  is not built), and linked where a linker for it is found; else it says
+  what command links them.
+  With `--lib`, `OUT` is a static library for C to link against (with
+  `-lpthread -ldl -lm`): the runtime and the program's `extern "C" fn`s,
+  which C calls, and no `main` (the program need not write one).
+* `glorious headers FILE OUT.h` writes a C header declaring the program's
+  `#[repr(C)]` structs and its `pub extern "C" fn`s.
+  With `-g`, with debug information (`Native.Debug`): a debugger breaks on
+  a line of the program, names its functions and lines in a backtrace, and
+  shows its locals; built without optimizing, as C's `-g` is.
 * `glorious cases DIR` writes every test program, with its bytecode where it
   compiles, for what runs them from outside.
 * `glorious selftest [VM]` runs the test programs on the Core machine and the
@@ -195,6 +209,45 @@ def parseExpectation (src : String) : Option (List Int × String) := Id.run do
       expect := expect.push (line.drop 3).toString
   if found then some (input, "\n".intercalate expect.toList) else none
 
+/-- Where the bytes `bs` stop being UTF-8: the place of the first byte that
+begins no character, or begins one its bytes do not finish (one too long,
+a surrogate's, past U+10FFFF); none where they are UTF-8 throughout. -/
+def notUtf8At (bs : ByteArray) : Option Nat := Id.run do
+  let mut i := 0
+  while i < bs.size do
+    let b := bs[i]!.toNat
+    -- (How many bytes follow, and the least and most the second may be.)
+    let (more, lo, hi) :=
+      if b < 0x80 then (0, 0x80, 0xBF)
+      else if 0xC2 ≤ b && b ≤ 0xDF then (1, 0x80, 0xBF)
+      else if b == 0xE0 then (2, 0xA0, 0xBF)
+      else if b == 0xED then (2, 0x80, 0x9F)
+      else if 0xE1 ≤ b && b ≤ 0xEF then (2, 0x80, 0xBF)
+      else if b == 0xF0 then (3, 0x90, 0xBF)
+      else if 0xF1 ≤ b && b ≤ 0xF3 then (3, 0x80, 0xBF)
+      else if b == 0xF4 then (3, 0x80, 0x8F)
+      else (4, 0, 0)
+    if more == 4 || (more > 0 && i + more ≥ bs.size) then return some i
+    for k in [1:more + 1] do
+      let c := bs[i + k]!.toNat
+      if (k == 1 && (c < lo || c > hi)) || (k > 1 && (c < 0x80 || c > 0xBF)) then return some i
+    i := i + more + 1
+  pure none
+
+/-- A program's text, from `file`; where it is not UTF-8, refused at the
+line and column of the first byte that is not (columns counted in
+characters, as the lexer counts them). -/
+def readSource (file : System.FilePath) : IO String := do
+  let bs ← IO.FS.readBinFile file
+  match String.fromUTF8? bs with
+  | some text => pure text
+  | none =>
+    let at_ := (notUtf8At bs).getD bs.size
+    let before := (String.fromUTF8? (bs.extract 0 at_)).getD ""
+    let lines := before.splitOn "\n"
+    let col := ((lines.getLast?.getD "").length) + 1
+    throw (IO.userError s!"{file}: {lines.length}:{col}: the text is not UTF-8 here: the byte 0x{String.ofList (Nat.toDigits 16 bs[at_]!.toNat)} begins no character, or one its bytes do not finish")
+
 /-- The texts of the modules of the program at `path` that are files of their
 own, each with its path as a module. The module `child` of a module whose
 modules are in the directory `D` is the file `D/child/child.glorious`, and its
@@ -212,10 +265,10 @@ partial def moduleFiles (path : System.FilePath) : IO (List (List String × Stri
       let dir := whole.foldl (fun (dir : System.FilePath) (seg : String) => dir / seg) root
       let file := dir / s!"{name}.glorious"
       if ← file.pathExists then
-        let text ← IO.FS.readFile file
+        let text ← readSource file
         out := out ++ [(whole, text)] ++ (← load whole text)
     pure out
-  load [] (← IO.FS.readFile path)
+  load [] (← readSource path)
 
 instance : Nonempty Syntax.Fixities := ⟨{}⟩
 
@@ -297,7 +350,7 @@ def compileFile (path : String) (reachOnly : Bool := false) : IO (Except String 
       lower := ← loadJobs fresh dir "lower", elaborated := ← loadJobs fresh dir "elab"
       typed := ← loadJobs fresh dir "typed", hints := ← loadJobs fresh dir "hints"
       names := ← keptIn fresh (dir / "names") "names" ({} : Syntax.Names) }
-  let text ← IO.FS.readFile path
+  let text ← readSource path
   let files ← moduleFiles path
   let result ← Trace.timedIO "compile" (IO.lazyPure fun _ =>
     compileSource text true files (few := true) libraryKept firsts preludeKept (reachOnly := reachOnly)
@@ -371,7 +424,7 @@ directory, if it was made from the same texts by the same compiler, and
 otherwise compiled and kept (`GLORIOUS_FRESH` set: compiled whatever is kept). -/
 def buildFile (path : String) : IO (Except String Target.Built) := do
   let dir ← Target.dirOf path
-  let key ← Trace.timedIO "key of the texts" do Target.keyOf (← IO.FS.readFile path) (← moduleFiles path)
+  let key ← Trace.timedIO "key of the texts" do Target.keyOf (← readSource path) (← moduleFiles path)
   if (← IO.getEnv "GLORIOUS_FRESH").isNone then
     if let some b ← Trace.timedIO "read the program" (Target.read dir key) then return .ok b
   match ← Trace.timedIO "compile file" (compileFile path) with
@@ -472,7 +525,7 @@ def buildByServer (path : String) : IO (Option (Except String Target.Built)) := 
     match bytes with
     | [0] => do
       let built ← Target.read (← Target.dirOf whole.toString)
-        (← Target.keyOf (← IO.FS.readFile whole) (← moduleFiles whole))
+        (← Target.keyOf (← readSource whole) (← moduleFiles whole))
       pure (built.map Except.ok)
     | 1 :: rest => pure (some (.error ((String.fromUTF8? (bytesOf rest)).getD "the server's error is unreadable")))
     | _ => pure none
@@ -498,7 +551,7 @@ def exampleCases (dir : System.FilePath) :
   let mut out : Array (Case × List (List String × String)) := #[]
   for entry in entries do
     if entry.fileName.endsWith ".glorious" then
-      let src ← IO.FS.readFile entry.path
+      let src ← readSource entry.path
       if let some (input, expect) := parseExpectation src then
         out := out.push ({ src, input, expect }, ← moduleFiles entry.path)
   pure out.toList
@@ -510,10 +563,11 @@ def expectMatches (expect got : String) : Bool :=
     got.startsWith "error: " && (got.splitOn (expect.drop "error containing: ".length).toString).length > 1
   else got == expect
 
-/-- Run every test program and every example on the Lean machines, and on the
-Rust VM if its path is given. Each is compiled once; the programs are gone
-through side by side, and what failed is said in the order they are in. Then
-how many compile, are typed and are lowered. -/
+/-- Run every test program and every example on the Rust VM if its path is
+given, and on the Lean machines too where `GLORIOUS_LEAN` is set. Each is
+compiled once; the programs are gone through side by side, and what failed is
+said in the order they are in. Then how many compile, are typed and are
+lowered. -/
 def selftest (vm : Option String) : IO UInt32 := do
   let tmp : System.FilePath := (← IO.getEnv "TMPDIR").getD "/tmp"
   let stamp ← IO.monoMsNow
@@ -591,7 +645,11 @@ def selftest (vm : Option String) : IO UInt32 := do
         IO.eprintln s!"slow on the Lean machines: part {part + 1} of {n} ({slow.length - skipped.length} of {slow.length} run on them)"
         pure (Std.HashSet.ofList skipped)
     | none => pure {}
-  let onLean := fun (i : Nat) (c : Case) => i < quick.length && !leanSkipped.contains (hash c.src)
+  -- (The Lean machines run the programs only where `GLORIOUS_LEAN` is set:
+  -- without it each program is compiled, what the compiler refuses held to
+  -- what it should be, and what it gives held on the Rust VM alone.)
+  let leanOn := (← IO.getEnv "GLORIOUS_LEAN").isSome
+  let onLean := fun (i : Nat) (c : Case) => leanOn && i < quick.length && !leanSkipped.contains (hash c.src)
   let run := fun (((c, files), i) : (Case × List (List String × String)) × Nat) =>
     -- (An example is compiled as the command compiles a file.)
     outcome (onLean i c) c files (cases.length ≤ i && i < quick.length)
@@ -658,7 +716,8 @@ def selftest (vm : Option String) : IO UInt32 := do
       let out ← IO.FS.readFile (dir / s!"{k}.out")
       let code := (← IO.FS.readFile (dir / s!"{k}.rc")).trimAscii.toString
       let got := if plain && code != "0" then "went wrong\n" else out
-      if got != c.expect ++ "\n" then
+      -- (A program that writes nothing and gives `()` shows nothing at all.)
+      if got != (if c.expect.isEmpty then "" else c.expect ++ "\n") then
         let err ← IO.FS.readFile (dir / s!"{k}.err")
         failures := failures.push (at_, s!"rust vm: expected\n{c.expect}\ngot\n{got}\n{err}for\n{c.src}\n")
     IO.FS.removeDirAll dir
@@ -673,7 +732,11 @@ def selftest (vm : Option String) : IO UInt32 := do
   for (_, said) in failures.qsort (fun a b => a.1 < b.1) do
     IO.eprintln said
   let ran := all.length + (if vm.isSome then foreignCases.length else 0)
-  let machines := if vm.isSome then "Core, Lean bytecode and Rust VM" else "Core and Lean bytecode"
+  let machines := match leanOn, vm.isSome with
+    | true, true => "Core, Lean bytecode and Rust VM"
+    | true, false => "Core and Lean bytecode"
+    | false, true => "the Rust VM"
+    | false, false => "no machine (compiled only)"
   let machines := if leanSkipped.isEmpty then machines else s!"{machines} ({leanSkipped.size} slow ones on the Rust VM alone)"
   IO.println s!"{ran} programs ({examples.length} examples) on {machines}, and {Checks.all.length} checks: {failures.size} failures"
   let count := fun (f : Outcome → Bool) => (found.filter f).size
@@ -694,7 +757,7 @@ def selftest (vm : Option String) : IO UInt32 := do
 (name, type parameters, parameters, result, effects, asks), and each trait's
 functions as declared; with `library`, the prelude's and library's too. -/
 def signatures (path : String) (library : Bool) : IO UInt32 := do
-  match compileSource (← IO.FS.readFile path) true (← moduleFiles path) (lenient := true) with
+  match compileSource (← readSource path) true (← moduleFiles path) (lenient := true) with
     | .ok c =>
       let st := (c.checkKept.toList.flatMap fun (_, vs) => vs.toList.map (·.out)).foldl (fun (best : Option Check.St) s =>
         match best with
@@ -758,7 +821,7 @@ partial def watch (path : String) (input : List Int) : IO UInt32 := do
   let mut last : List String := []
   repeat
     let texts ← try
-        let src ← IO.FS.readFile path
+        let src ← readSource path
         let files ← moduleFiles path
         pure (some (src, files))
       catch _ => pure none
@@ -800,8 +863,222 @@ of its own by how Glorious is written. Written back in place, its loop's
 variables are the frame's again, which LLVM keeps in registers. -/
 def onceThreshold : Nat := 20000
 
+/-- `--target TRIPLE` taken out of a command's arguments: the last one
+given, and the rest. -/
+def takeTarget : List String → Option String × List String
+  | "--target" :: t :: rest => let (t', r) := takeTarget rest; (some (t'.getD t), r)
+  | a :: rest => let (t, r) := takeTarget rest; (t, a :: r)
+  | [] => (none, [])
+
+/-- Where the runtime built for `t` is: beside the VM's own build
+(`vmDir`), where cargo builds for a target. -/
+def runtimeLib (t : Native.Target) : IO System.FilePath := do
+  let dir := ((← vmDir).parent.getD ".") / t.triple / "release"
+  pure (dir / (if t.os == "windows" then "glorious_vm.lib" else "libglorious_vm.a"))
+
+/-- Whether a command is on the path. -/
+def onPath (cmd : String) : IO Bool := do
+  try
+    let w ← IO.Process.output { cmd := "sh", args := #["-c", s!"command -v {cmd}"] }
+    pure (w.exitCode == 0 && !w.stdout.trimAscii.isEmpty)
+  catch _ => pure false
+
+/-- What links the object `obj` and the runtime `lib` into the program `out`
+for `t`, with the system's libraries the runtime needs (as `rustc --print
+native-static-libs` says), and whether that can be run here: a cross
+compiler's `gcc` for Linux; clang, on a Mac or with the SDK `SDKROOT`
+names (with lld), for macOS; `lld-link` with the libraries MSVC's
+environment names (`LIB`) for Windows. -/
+def linkCommand (t : Native.Target) (obj lib out : String) (links : Array String := #[]) : IO (String × Array String × Bool) := do
+  match t.os with
+  | "windows" =>
+    -- (A program for Windows is named `.exe`.)
+    let exe := if out.endsWith ".exe" then out else out ++ ".exe"
+    let args := #["/nologo", s!"/out:{exe}", "/subsystem:console", obj, lib] ++ links.map (fun l => (l.drop 2).toString ++ ".lib") ++ #["kernel32.lib", "ntdll.lib",
+      "userenv.lib", "ws2_32.lib", "dbghelp.lib", "synchronization.lib", "/defaultlib:msvcrt"]
+    pure ("lld-link", args, (← onPath "lld-link") && (← IO.getEnv "LIB").isSome)
+  | "macos" =>
+    let sdk ← IO.getEnv "SDKROOT"
+    let sys := match sdk with
+      | some s => if System.Platform.isOSX then #[] else #["-isysroot", s, "-fuse-ld=lld"]
+      | none => #[]
+    pure ("clang", #[s!"--target={t.llvmTriple}"] ++ sys ++ #[obj, lib, "-o", out] ++ links ++ #["-lSystem", "-lc", "-lm"],
+      System.Platform.isOSX || sdk.isSome)
+  | _ =>
+    let gcc := s!"{(t.triple.splitOn "-").headD ""}-linux-gnu-gcc"
+    pure (gcc, #[obj, lib, "-o", out] ++ links ++ #["-lpthread", "-ldl", "-lm"], ← onPath gcc)
+
+/-- `glorious native` for another machine than this one: the IR at
+`out.ll` compiled for `t`, the runtime built for it where it is not, and
+the two linked where a linker for `t` is found; else what links them said. -/
+def nativeCross (t : Native.Target) (out : String) (tuning : Array String) (links : Array String := #[]) : IO UInt32 := do
+  let lib ← runtimeLib t
+  unless ← lib.pathExists do
+    let vm := (((← vmDir).parent).bind (·.parent)).getD "."
+    IO.eprintln s!"building the runtime for {t.triple} (cargo build --release --lib --target {t.triple}, in {vm})"
+    let b ← IO.Process.output { cmd := "cargo", args := #["build", "--release", "--lib", "--target", t.triple], cwd := vm }
+    if b.exitCode != 0 then
+      IO.eprintln s!"cargo: {b.stderr}"
+      return 1
+  let obj := out ++ (if t.os == "windows" then ".obj" else ".o")
+  let cc ← IO.Process.output
+    { cmd := "clang", args := #[s!"--target={t.llvmTriple}", "-c"] ++ tuning ++ #[out ++ ".ll", "-o", obj] }
+  if cc.exitCode != 0 then
+    IO.eprintln s!"clang: {cc.stderr}"
+    return 1
+  let (cmd, args, found) ← linkCommand t obj lib.toString out links
+  if found then
+    let ld ← IO.Process.output { cmd, args }
+    if ld.exitCode != 0 then
+      IO.eprintln s!"{cmd}: {ld.stderr}{ld.stdout}"
+      return 1
+    return 0
+  IO.println s!"{obj}: the program for {t.triple}; {lib}: its runtime. No linker for {t.triple} here: on a machine with one, link them with"
+  IO.println s!"  {" ".intercalate (cmd :: args.toList)}"
+  pure 0
+
+/-- What the debugger is told of the program at `path` (`Native.Debug`):
+the file each function is written in, by the unit it is in
+(`Compiled.fnUnits`): the program's own file, a module's file (an inline
+module, the file it is written in), none of the prelude's or the
+library's. -/
+def debugOf (c : Compiled) (path : String) : IO Native.Debug := do
+  let main ← IO.FS.realPath path
+  let root := main.parent.getD "."
+  let files := (← moduleFiles path).map (·.1)
+  let fileOf := fun (owner : String) =>
+    match c.fnUnits[Native.Debug.bare owner]? with
+    | none => none
+    | some k =>
+      let unit := if k.isEmpty then [] else k.splitOn "::"
+      if unit.head?.any (fun r => r == "std" || r == "core" || r == "alloc" || r.startsWith "%") then none
+      else
+        -- (The longest of the modules it is in that is a file of its own,
+        -- as `moduleFiles` finds it.)
+        match (List.range unit.length).reverse.find? (fun n => files.contains (unit.take (n + 1))) with
+        | some n =>
+          let whole := unit.take (n + 1)
+          some ((whole.foldl (fun (dir : System.FilePath) (seg : String) => dir / seg) root) / s!"{whole.getLast!}.glorious").toString
+        | none => some main.toString
+  pure { main := main.toString, fileOf, fnNames := c.fnNames, ctorNames := c.ctorNames, ctorTypes := c.ctorTypes }
+
+/-- The `extern "C" fn`s of a compiled program as the native writer takes
+them (`Native.module`): each's function, symbol, signature's function, VM
+entry and whether it is `pub`, by the functions' numbers. -/
+def nativeExports (c : Compiled) : Except String (List (Nat × String × Nat × Option Nat × Bool)) :=
+  c.cExports.mapM fun
+    | [f, sym, sig, entry, pub] => do
+      -- (A function's name as the compile shows it, `Elab`: in backquotes.)
+      let ix := fun (n : String) => match c.fnNames.idxOf? s!"`{n}`" with
+        | some i => pure i
+        | none => throw s!"the `extern \"C\" fn` `{Syntax.lastSegment f}` is not built"
+      let e ← if entry.isEmpty then pure none else some <$> ix entry
+      pure (← ix f, sym, ← ix sig, e, pub == "pub")
+    | _ => throw "an `extern \"C\" fn` said wrong; this is a compiler defect"
+
+/-- `glorious native`: the program at `path` as a program of its own,
+`out`, for `target` (none: this machine), its LLVM IR `out.ll`; with
+`debug`, with debug information, not optimized (`-g`). With `library`, a
+static library C links against instead (`ar`): the program's `extern "C"
+fn`s and the runtime, no `main`. -/
+def native (path out : String) (target : Option Native.Target) (debug : Bool := false) (library : Bool := false) : IO UInt32 := do
+  match ← compileFile path with
+  | .error e =>
+    IO.eprintln (errorLines s!"{path}: " e)
+    pure 1
+  | .ok c =>
+    let dbg ← if debug then some <$> debugOf c path else pure none
+    let ir ← match nativeExports c >>= fun exports => Native.module c.core c.ctorNames target dbg exports library with
+      | .ok ir => pure ir
+      | .error e =>
+        IO.eprintln s!"{path}: {e}"
+        return 1
+    let sanitizer ← IO.getEnv "GLORIOUS_SANITIZE"
+    -- (ThreadSanitizer and AddressSanitizer look only at the functions
+    -- marked for them, which clang marks compiling C but not in IR it is
+    -- given: under one, every function the module defines is, the mark
+    -- before what is attached.)
+    let mark := match sanitizer with
+      | some "thread" => some "sanitize_thread"
+      | some "address" => some "sanitize_address"
+      | _ => none
+    let ir := match mark with
+      | none => ir
+      | some m => "\n".intercalate ((ir.splitOn "\n").map fun l =>
+        if !(l.startsWith "define " && l.endsWith " {") then l else
+        match l.splitOn " !dbg " with
+        | [front, back] => s!"{front} {m} !dbg {back}"
+        | _ => s!"{l.dropEnd 2} {m} \{")
+    IO.FS.writeFile (out ++ ".ll") ir
+    -- (LLVM's inliner told to take bigger functions than C's usual: each
+    -- block of a Glorious program is a function of its own, and a loop's
+    -- body is one only writing it in place makes plain.)
+    let tuning := if debug then #["-O0", "-g", "-Wno-override-module"] else
+      #["-O2", "-mllvm", s!"-inline-threshold={inlineThreshold}", "-mllvm",
+        s!"-inlinehint-threshold={onceThreshold}", "-Wno-override-module"]
+    -- (The libraries its `extern` blocks are in, `#[link(name = "m")]`.)
+    let links := (c.cLinks.map (s!"-l{·}")).toArray
+    if library then
+      -- (The program's object put in a copy of the runtime's archive.)
+      let lib ← match target with
+        | some t => if t.triple != System.Platform.target then runtimeLib t else pure ((← vmDir) / "libglorious_vm.a")
+        | none => pure ((← vmDir) / "libglorious_vm.a")
+      let obj := out ++ ".o"
+      let cc ← IO.Process.output
+        { cmd := "clang", args := (target.map fun t => #[s!"--target={t.llvmTriple}"]).getD #[] ++ #["-c", "-fPIC"] ++ tuning ++ #[out ++ ".ll", "-o", obj] }
+      if cc.exitCode != 0 then
+        IO.eprintln s!"clang: {cc.stderr}"
+        return 1
+      IO.FS.writeBinFile out (← IO.FS.readBinFile lib)
+      let ar ← IO.Process.output { cmd := (if ← onPath "llvm-ar" then "llvm-ar" else "ar"), args := #["rs", out, obj] }
+      if ar.exitCode != 0 then
+        IO.eprintln s!"ar: {ar.stderr}"
+        return 1
+      IO.FS.removeFile obj
+      unless links.isEmpty do
+        IO.println s!"{out}: link it with {" ".intercalate links.toList} -lpthread -ldl -lm"
+      return 0
+    if let some t := target then
+      if t.triple != System.Platform.target then
+        return ← nativeCross t out tuning links
+    let dir ← vmDir
+    -- Linked with wild where it is installed (much faster than the
+    -- system's linker), else with clang's own.
+    let wild ← try
+        let w ← IO.Process.output { cmd := "sh", args := #["-c", "command -v wild"] }
+        pure (if w.exitCode == 0 && !w.stdout.trimAscii.isEmpty then
+          #[s!"--ld-path={w.stdout.trimAscii}"] else #[])
+      catch _ => pure #[]
+    -- (`GLORIOUS_SANITIZE=address`: with clang's AddressSanitizer, for
+    -- `vm/check-memory.sh`; `thread`: ThreadSanitizer.)
+    let sanitize := match sanitizer with
+      | some k => #[s!"-fsanitize={k}", "-g"]
+      | none => #[]
+    let cc ← IO.Process.output
+      { cmd := "clang",
+        args := tuning ++ sanitize
+          ++ (if sanitize.isEmpty then wild else #[]) ++ #[out ++ ".ll",
+          (dir / "libglorious_vm.a").toString, "-o", out] ++ links ++ #["-lpthread", "-ldl", "-lm"] }
+    if cc.exitCode != 0 then
+      IO.eprintln s!"clang: {cc.stderr}"
+      return 1
+    pure 0
+
+/-- `glorious headers`: a C header for the program at `path`, `out`: its
+`#[repr(C)]` structs and its `pub extern "C" fn`s (`CHeader.render`). -/
+def headers (path out : String) : IO UInt32 := do
+  match ← compileFile path with
+  | .error e =>
+    IO.eprintln (errorLines s!"{path}: " e)
+    pure 1
+  | .ok c =>
+    let stem := ((System.FilePath.mk out).fileName.getD "glorious").toUpper.map fun ch => if ch.isAlphanum then ch else '_'
+    IO.FS.writeFile out (c.cHeader.render s!"GLORIOUS_{stem}")
+    pure 0
+
 def main (args : List String) : IO UInt32 := do
-  let code ← Trace.timedIO "glorious" (command args)
+  -- (What could not be read, as any refusal: said, and ended with 1.)
+  let code ← try Trace.timedIO "glorious" (command args) catch e => do IO.eprintln e; pure 1
   -- (What a compile keeps is written while the program it made runs.)
   Trace.timedIO "wait for what is kept" waitKept
   Trace.report
@@ -816,7 +1093,7 @@ where
   -- (How many cleanups the Core machine installed, started, and left in a
   -- resumption never taken, running the program: `Core.cleanup_accounting`.)
   | ["cleanups", path] => do
-    match cleanups (← IO.FS.readFile path) with
+    match cleanups (← readSource path) with
     | some (installed, started, held) =>
       IO.println s!"{installed} installed, {started} started, {held} left in resumptions never taken"
       pure 0
@@ -835,11 +1112,11 @@ where
     | .error e => IO.eprintln e; pure 1
   | ["core", path] => do
     -- (A program's Core, as compiled with the checks.)
-    match compileSource (← IO.FS.readFile path) with
+    match compileSource (← readSource path) with
     | .ok c => IO.println (Core.showCore c.fnNames c.core); pure 0
     | .error e => IO.eprintln e; pure 1
   | ["diagnose", path] => do
-    let src ← IO.FS.readFile path
+    let src ← readSource path
     -- (`GLORIOUS_CORE`: its Core, as compiled without the checks.)
     if (← IO.getEnv "GLORIOUS_CORE").isSome then
       if let .ok c := compileSource src (check := false) then IO.eprintln (Core.showCore c.fnNames c.core)
@@ -859,46 +1136,27 @@ where
     | .error e =>
       IO.eprintln (errorLines s!"{path}: " e)
       pure 1
-  | ["native", path, out] =>
+  | "native" :: rest =>
     -- A program of its own: its lowered Core made LLVM IR (`Native`),
-    -- compiled and linked with the runtime (`vmDir`).
-    match ← compileFile path with
-    | .ok c => do
-      let ir ← match Native.module c.core c.ctorNames with
-        | .ok ir => pure ir
-        | .error e =>
-          IO.eprintln s!"{path}: {e}"
-          return 1
-      IO.FS.writeFile (out ++ ".ll") ir
-      let dir ← vmDir
-      -- Linked with wild where it is installed (much faster than the
-      -- system's linker), else with clang's own.
-      let wild ← try
-          let w ← IO.Process.output { cmd := "sh", args := #["-c", "command -v wild"] }
-          pure (if w.exitCode == 0 && !w.stdout.trimAscii.isEmpty then
-            #[s!"--ld-path={w.stdout.trimAscii}"] else #[])
-        catch _ => pure #[]
-      -- (LLVM's inliner told to take bigger functions than C's usual: each
-      -- block of a Glorious program is a function of its own, and a loop's
-      -- body is one only writing it in place makes plain.)
-      -- (`GLORIOUS_SANITIZE=address`: with clang's AddressSanitizer, for
-      -- `vm/check-memory.sh`.)
-      let sanitize := match ← IO.getEnv "GLORIOUS_SANITIZE" with
-        | some k => #[s!"-fsanitize={k}", "-g"]
-        | none => #[]
-      let cc ← IO.Process.output
-        { cmd := "clang",
-          args := #["-O2", "-mllvm", s!"-inline-threshold={inlineThreshold}", "-mllvm", s!"-inlinehint-threshold={onceThreshold}",
-            "-Wno-override-module"] ++ sanitize
-            ++ (if sanitize.isEmpty then wild else #[]) ++ #[out ++ ".ll",
-            (dir / "libglorious_vm.a").toString, "-o", out, "-lpthread", "-ldl", "-lm"] }
-      if cc.exitCode != 0 then
-        IO.eprintln s!"clang: {cc.stderr}"
-        return 1
-      pure 0
-    | .error e =>
-      IO.eprintln (errorLines s!"{path}: " e)
-      pure 1
+    -- compiled and linked with the runtime (`vmDir`); for another machine
+    -- with `--target TRIPLE`; with debug information with `-g`.
+    -- `--lib`: a static library C links against.
+    let debug := rest.contains "-g"
+    let library := rest.contains "--lib"
+    match takeTarget (rest.filter fun a => a != "-g" && a != "--lib") with
+    | (none, [path, out]) => native path out none debug library
+    | (some t, [path, out]) =>
+      match Native.Target.find? t with
+      | some tg => native path out (some tg) debug library
+      | none =>
+        IO.eprintln s!"no target {t}: one of {", ".intercalate (Native.targets.toList.map (·.triple))}"
+        pure 64
+    | _ =>
+      IO.eprintln usage
+      pure 64
+  -- A C header of what the program gives C: its `#[repr(C)]` structs and
+  -- `pub extern "C" fn`s.
+  | ["headers", path, out] => headers path out
   | ["exe", path, out] =>
     -- An executable of the program's own with no other tool: the VM with
     -- the program at its end, loaded by it.

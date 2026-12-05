@@ -129,27 +129,36 @@ what unsafe code must keep true or have its program miscompiled.
    `T` a reference points at lies inside one live allocation** (a frame
    slot, a heap block, a static, C's memory).
 3. **A raw pointer moved on (`ptr_offset_bytes`, `ptr_elem`) is a plain
-   `getelementptr i8`, wrapping** (`Native.lean` 1727-1733;
+   `getelementptr i8`, wrapping** (`Native.lean` `memOp` `.offset`;
    `intrinsics.glorious` 66-69): it keeps the provenance of the pointer it
-   came from (`docs/decisions.md` "Raw pointers are pointers natively"). A
-   pointer made from a number (`ptr_at(n)`, `ptr_mut_at(n)`, `PtrMut(n)`) is
-   an `inttoptr` (`Native.lean` 192-202) and has whatever provenance LLVM
-   gives an `inttoptr`. **Derive pointers from pointers**, not from
-   addresses: an address made by arithmetic on `usize` loses what LLVM knows
-   of the object.
-4. **No aliasing facts are given for program functions.** Parameters,
-   references and results of Glorious functions carry no `noalias`,
-   `nonnull`, `dereferenceable`, `readonly` or TBAA metadata; the only
-   `noalias` in a module is on the allocator's results (`Native.lean`
-   3290-3297; the `.ll` of a probe has two, both allocator declarations). It
-   was measured and left out (`docs/decisions.md` "Bounds checks and
-   `noalias`: measured, neither pays now": "Neither is done until a program
-   is found where it would pay"). **The rule is nonetheless Rust's**: while
-   a `&mut T` made from a raw pointer is live, nothing else reads or writes
-   that `T`; while a `&T` is live, nothing writes it. The checker and the
-   library rely on it (`docs/soundness.md` F6; `Vec`, slices and the cells
-   of `std::thread` are built on it), and `noalias` is the recorded
-   candidate optimisation that would make a breach a miscompile.
+   came from (`docs/decisions.md` "Raw pointers are pointers natively"). An
+   address `mem_alloc`, `mem_realloc` or a static gives is written to its
+   `usize`
+   as the pointer it is and read back as one by `mem_free`, `mem_copy`,
+   `ptr_read`, `ptr_write` (`storeAddr`, `addrOf`). A pointer made from a
+   number that arithmetic made (`ptr_mut_at(a + n)`, `PtrMut(n)`) is an
+   `inttoptr` and has whatever provenance LLVM gives an `inttoptr`.
+   **Derive pointers from pointers**, not from addresses: an address made
+   by arithmetic on `usize` loses what LLVM knows of the object.
+4. **References are Rust's: `noalias`.** A parameter declared `&mut T`, and
+   the address of a `&mut [T]` parameter, is `noalias`; one declared `&T`,
+   and the address of a `&[T]`, is `noalias readonly`, unless `T` holds an
+   `UnsafeCell` in its own bytes (`Lower.paramAttr`; `docs/soundness.md`
+   "What native code assumes of references"). Nothing else is said (no
+   `nonnull`, `dereferenceable`, TBAA). So, as in Rust, **it is undefined
+   behaviour for unsafe code to make two `&mut` that overlap and are live
+   together, or a `&mut` and a `&` that do, or to write memory a live `&`
+   reaches** (through a raw pointer made from it, or any other way) **unless
+   the memory is inside an `UnsafeCell`**: a function given such references
+   is compiled as if nothing else touched them while it runs. A raw pointer
+   made from a reference reaches only what the reference does. A type whose
+   functions taking `&Self` change bytes of the value itself keeps those in
+   an `UnsafeCell<T>` (the prelude's: `unsafe_cell_new`, and
+   `unsafe_cell_get(&c)`, a `*mut T` to what it holds). None of the
+   library's do today: `std::thread`'s cells, `Mutex`, `Shared` and the
+   rest hold a cell's number, and what they change is the cell's, reached
+   through no reference; `Vec` and `String` change their elements through
+   the pointer they hold, which a `&Vec` does not reach.
 5. **`mem_alloc` memory is uninitialized natively.** `glo3_alloc` is
    declared `noalias` with `allockind("alloc,uninitialized,aligned")` and
    `"alloc-family"="glo3"` (`Native.lean` 3297) and is C's `malloc`
@@ -313,7 +322,12 @@ before each call (`Native.lean` 1811; `lib.rs` 1289-1291).
 **May:** pass scalars and addresses of memory that stays live and is not
 used by Glorious code while C uses it; pass a `c_callback` address.
 
-**May not:** pass a struct, a `Bool` as C's `bool` (§3: `true` is 0), a
+A `#[repr(C)]` struct goes by value where the x86-64 System V convention
+puts it, and by pointer as `*const T`/`*mut T` (`docs/decisions.md` "C
+interop: `#[repr(C)]` by value"); an `extern "C" fn` written in the
+language is what C calls, natively through a bridge with its C signature.
+
+**May not:** pass a struct that is not `#[repr(C)]`, a `Bool` as C's `bool` (§3: `true` is 0), a
 `&str` as a C string (no terminating zero: use `std::c::c_string`), a
 reference that C keeps past the call; free C's memory with `mem_free`;
 `longjmp` or unwind through Glorious frames ("what C does with `longjmp` or
@@ -360,8 +374,6 @@ address (not by value) has gone.
   contract? (`local://gaps.md`)
 - Whether `transmute` should be refused between types of different sizes,
   as Rust's is; today natively it writes past the destination.
-- Whether a `noalias` on `&mut` parameters is to be emitted: the rule in
-  §4.4 is written so that it may.
 - What provenance an address that went through C or through `usize`
   arithmetic has: LLVM's `inttoptr` rules decide today.
 - `Lay.held`, the layout of what no type decided (`Layout.lean` 43-45, 91),

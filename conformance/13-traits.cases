@@ -207,13 +207,19 @@ impl T for i64 { fn f() -> i64 { 1 } }
 impl T for i64 { fn f() -> i64 { 2 } }
 fn main() { say(<i64 as T>::f()) }
 #### refuse
-#### case trait-overlap-no-specialization §13.2
-#### Overlapping impl heads conflict; the more specific one is not chosen.
+#### case trait-overlap-concrete-overrides §13.2
+#### Overlap is admitted: a concrete implementation overrides a blanket one
+#### (spec-freeze.md §5 Q8); other types keep the blanket one.
 trait T { fn f() -> i64; }
 impl<X> T for X { fn f() -> i64 { 1 } }
 impl T for i64 { fn f() -> i64 { 2 } }
-fn main() { say(<i64 as T>::f()) }
-#### refuse
+fn main() {
+    say(<i64 as T>::f());
+    say(<char as T>::f())
+}
+#### expect
+2
+1
 #### case trait-blanket-impl §13.2
 #### A blanket impl over a bound.
 trait Named { fn name() -> i64; }
@@ -246,8 +252,9 @@ fn main() {
     say(1)
 }
 #### refuse 3
-#### case trait-no-method-syntax §13.2
-#### No dot-call method syntax in version 1.
+#### case trait-method-dot-call §13.2
+#### Dot calls, with the receiver adjusted as Rust's (here borrowed for a
+#### `&Self` parameter) (spec-freeze.md §5 Q1, Δ14).
 trait Shape { fn area(s: &Self) -> i64; }
 struct Sq(i64);
 impl Shape for Sq { fn area(s: &Sq) -> i64 { s.0 * s.0 } }
@@ -255,7 +262,21 @@ fn main() {
     let q = Sq(3);
     say(q.area())
 }
-#### refuse 6
+#### expect
+9
+#### case trait-dot-call-ambiguous §13.2
+#### Two traits' functions of one name for the receiver's type: the dot call
+#### is ambiguous, an error (spec-freeze.md §5 Q1, Δ14).
+trait A { fn name(s: &Self) -> i64; }
+trait B { fn name(s: &Self) -> i64; }
+struct S;
+impl A for S { fn name(s: &S) -> i64 { 1 } }
+impl B for S { fn name(s: &S) -> i64 { 2 } }
+fn main() {
+    let s = S;
+    say(s.name())
+}
+#### refuse 8
 #### case trait-no-free-overload §13.2
 #### A trait function and a free function of one name do not overload.
 trait T { fn f(s: &Self) -> i64; }

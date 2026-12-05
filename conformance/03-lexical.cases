@@ -278,6 +278,24 @@ fn main() {
 }
 #### expect
 3.375
+#### case float-literal-width-expected §3.2
+#### An unsuffixed float literal takes its width from the type expected of
+#### it (spec-freeze.md §5 Q11).
+fn main() {
+    let a: f32 = 1.5;
+    say(a * 2.25f32)
+}
+#### expect
+3.375
+#### case float-expected-f32 §3.2
+#### An unsuffixed float literal takes the width the type expected of it
+#### selects, rounded once at that width (spec-freeze.md §5 Q11).
+fn main() {
+    let a: f32 = 0.1;
+    say(a as f64)
+}
+#### expect
+0.10000000149011612
 #### case float-default-f64 §3.2
 #### An unsuffixed float literal defaults to `f64`.
 fn main() {
@@ -414,13 +432,13 @@ fn main() {
 #### expect
 {x}
 #### case string-literal-is-str §3.3
-#### A string literal is the library's literal view, `Str<'static>`.
+#### A string literal is a `&'static str` (spec-freeze.md §5 Q1, Δ1).
 fn main() {
-    let s: Str<'static> = "abc";
-    say(1)
+    let s: &'static str = "abc";
+    say(len(s))
 }
 #### expect
-1
+3
 #### case unit-type-and-value §3.4
 #### `()` is both the unit type and the unit value.
 fn nothing() -> () { () }

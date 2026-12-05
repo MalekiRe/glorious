@@ -8,6 +8,17 @@ namespace Glorious.Syntax.Parse
 
 open Flat (ExprId StmtId ClauseId FExpr FStmt FClause)
 
+/-- A block where no callable can be wanted (a `let` without a type, an
+assignment, a statement, a tuple's part, `defer`): run where it is, as the
+call of it with nothing (5.4). `{ => .. }`, `fn() { .. }` and a block of
+clauses are callables, and stay so; a block given as an argument, ended
+with as a result or given a type is the checker's to decide. -/
+def runHere (e : ExprId) : P ExprId := do
+  match ← node e with
+  | .closure id #[c] =>
+    if id != 0 && ((← getThe Flat.Body).clause c).pats.isEmpty then mk (.call 0 e #[]) else pure e
+  | _ => pure e
+
 mutual
 
 partial def parsePatternRest : P Pattern := do
@@ -155,21 +166,25 @@ partial def parseArgs : P (List ExprId) := do
 /-- `x as T`, after an operand: the intrinsic `int_as` of `x`, of the type
 written; checked (a value that does not fit `T` is wrong, as overflow is).
 It binds tighter than any operator between two operands and looser than
-one before an operand, as Rust's does: `*x as i128`. -/
+one before an operand, as Rust's does: `*x as i128`, `-x as u8` is
+`(-x) as u8`. -/
 partial def withAs (e : ExprId) : P ExprId := do
   let mut e := e
   while (← peek) == .ident "as" do
     let id := (← read).base + (← get) + 1
     advance
     let ty ← parseType
-    e ← markOf 0 .ascribe #[← mk (.call id (← mkName none "int_as") #[e]), ← mk (.type ty)]
+    e ← markOf 0 .ascribe #[← mk (.call id (← mkName (some langQual) "int_as") #[e]), ← mk (.type ty)]
   pure e
 
 /-- Binary operators by precedence climbing. With `noBlock`, a `{` after a call
-is not taken as a trailing block. -/
+is not taken as a trailing block. With `noAs`, the operator before the
+operand is a prefix one: an `as` straight after the first operand is not
+the operand's but the prefix operation's (`withAs` after it). -/
 partial def parseBinary (minPrec : Nat) (noBlock : Bool)
-    (before : Option (Nat × Assoc) := none) : P ExprId := do
-  let mut lhs ← withAs (← parseUnary noBlock)
+    (before : Option (Nat × Assoc) := none) (noAs : Bool := false) : P ExprId := do
+  let first ← parseUnary noBlock
+  let mut lhs ← if noAs then pure first else withAs first
   -- The operator this operand follows, at its precedence.
   let mut last := before
   repeat
@@ -192,13 +207,29 @@ partial def parseBinary (minPrec : Nat) (noBlock : Bool)
       let next := match assoc with
         | .right => prec
         | _ => prec + 1
-      -- `else if(c) { .. } else { .. }`: the `if` after `else` is its
-      -- fallback, a block run in its place, as `else { if(c) .. }` is.
-      let elseIf := name == "else" && (← peek) == .ident "if"
-      -- (The block is known by the place of `else`, which nothing else is.)
+      -- `x else if(c) { .. }`, `x or f(y) { .. }`: a right operand written
+      -- as a call with a trailing block is left as `%lazy({ call })`, which
+      -- is that callable where the operator's function takes a callable
+      -- there and else the call (`Mark.lazy`, decided where names are).
+      -- (The block is known by the place of the operator, which nothing
+      -- else is; its statement is placed where the call is, a place of its
+      -- own.)
       let blockId := id - 1
+      let at_ ← peekTok
       let rhs ← parseBinary next noBlock (some (prec, assoc))
-      let rhs ← if elseIf then mk (.closure blockId #[← mkC [] #[← mkS (.expr rhs)]]) else pure rhs
+      let prev := ((← read).toks[(← get) - 1]?).map (·.tok)
+      let mut trailing := false
+      if let (.ident _, .call _ _ args) := (at_.tok, ← node rhs) then
+        if let some a := args.back? then
+          -- (A block, or one read so already: `a else if(b) { .. } else if(c) { .. }`.)
+          let block ← match ← node a with
+            | .closure .. => pure true
+            | .call _ m _ => pure ((← node m) matches .mark .lazy)
+            | _ => pure false
+          trailing := block && prev == some (.punct "}")
+      let rhs ← if trailing then
+          markOf 0 .lazy #[← mk (.closure blockId #[← mkC [] #[← mkS (.located at_.line at_.col (← mkS (.expr rhs)))]])]
+        else pure rhs
       let (qual, f) := splitPath (((← read).fix.function name false).splitOn "::")
       lhs ← callOf id qual f #[lhs, rhs]
     | none =>
@@ -244,7 +275,7 @@ partial def parseUnary (noBlock : Bool) : P ExprId := do
     | some prec =>
       let id := (← read).base + (← get) + 1
       advance
-      let operand ← parseBinary prec noBlock
+      let operand ← parseBinary prec noBlock none true
       let (qual, f) := splitPath ((fix.function s true).splitOn "::")
       callOf id qual f #[operand]
     | none =>
@@ -323,26 +354,69 @@ partial def parsePostfix (noBlock : Bool) : P ExprId := do
       -- It is that, and not a comparison, if what follows reads as types
       -- closed by `>` with `(` straight after.
       -- (`value.f<A>(args)` too.)
-      let isName := match ← node e with
-        | .name _ _ => true
-        | .fieldOf _ _ _ => true
-        | _ => false
+      -- `Type<A, B>::f(args)`: the types are the type's, of which `f` is a
+      -- function (`impl<T> Type<T> { fn f .. }`) or a constructor, if
+      -- `::` and a name follow the `>` of a name that is no field.
+      let (isName, path) := match ← node e with
+        | .name q (.text x) => (true, some (match q with
+          | some q => s!"{q}::{x}"
+          | none => x))
+        | .name _ _ => (true, none)
+        | .fieldOf _ _ _ => (true, none)
+        | _ => (false, none)
       if !isName then break
       let saved ← get
-      let attempt : P (Option (List TypeExpr)) :=
+      -- (The types, and whether `::` follows rather than `(`.)
+      let attempt : P (Option (List TypeExpr × Bool)) :=
         try
           advance
-          let tys ← listUntil (isOp ">") parseType
+          let tys ← listUntil (isOp ">") parseTypeArg
           if !(← isOp ">") then pure none
           else
             advance
-            if (← peek) != .punct "(" then pure none else pure (some tys)
+            if (← peek) == .punct "(" then pure (some (tys, false))
+            else if path.isSome && (← peek) == .punct "::" then
+              match ← peek 1 with
+              | .ident _ => pure (some (tys, true))
+              | _ => pure none
+            else pure none
         catch _ => pure none
-      match ← attempt with
-      | none =>
+      match ← attempt, path with
+      | none, _ =>
         set saved
         break
-      | some tys =>
+      | some (tys, true), some path =>
+        advance
+        let member ← expectIdent
+        let self := TypeExpr.name path tys
+        let f ← mkName (some path) member
+        -- (And the function's own, `Type<A>::f<B>(..)`.)
+        let saved ← get
+        let own : P (Option (List TypeExpr)) :=
+          try
+            if !(← isOp "<") then return some []
+            advance
+            let tys ← listUntil (isOp ">") parseTypeArg
+            if !(← isOp ">") then pure none
+            else
+              advance
+              if (← peek) != .punct "(" then pure none else pure (some tys)
+          catch _ => pure none
+        let own ← match ← own with
+          | some own => pure own
+          | none => do
+            set saved
+            pure []
+        let value ← if (← peek) == .punct "(" then do
+            let id := (← read).base + (← get) + 1
+            advance
+            let mut args ← parseArgs
+            while !noBlock && (← peek) == .punct "{" do
+              args := args ++ [← parseBraces]
+            mk (.call id f args.toArray)
+          else pure f
+        e ← markOf 0 .inst #[value, ← mk (.type (TypeExpr.tuple (.name ownAtMark [self] :: own)))]
+      | some (tys, _), _ =>
         let id := (← read).base + (← get) + 1
         advance
         let mut args ← parseArgs
@@ -388,7 +462,7 @@ partial def parsePostfix (noBlock : Bool) : P ExprId := do
       advance
       let place ← parseBinary 0 false
       expectPunct "]"
-      e ← mk (.call id (← preludeFn "index") #[e, place])
+      e ← mk (.call id (← langFn "index") #[e, place])
     | .punct "." =>
       match ← peek 1 with
       | .int n =>
@@ -449,7 +523,7 @@ partial def parsePrimary (noBlock : Bool) : P ExprId := do
     -- `[T; 2]` and `[]` a `[T; 0]`, as in Rust: its elements, as one
     -- value, built where it is.
     let made := fun (elements : Array ExprId) => do
-      mk (.call (numbered opened 800000) (← mkName none "fixed_make") elements)
+      mk (.call (numbered opened 800000) (← mkName (some langQual) "fixed_make") elements)
     if ← acceptPunct "]" then return ← made #[]
     let first ← parseBinary 0 false
     if ← acceptPunct ";" then
@@ -461,7 +535,7 @@ partial def parsePrimary (noBlock : Bool) : P ExprId := do
         | .int n => if n ≥ 0 then pure (numberType n.toNat) else failAt "an array's length is not below zero"
         | .name none (.text x) => pure (TypeExpr.name x [])
         | _ => failAt "`[x; n]` is an array of so many, `n` a number or a length a type parameter stands for (`const N: i64`): a list of a length found as the program runs is a `Vec`, made with `push`"
-      return ← markOf 0 .inst #[← mk (.call (numbered opened 900000) (← preludeFn "fixed_repeat_of") #[first]),
+      return ← markOf 0 .inst #[← mk (.call (numbered opened 900000) (← langFn "fixed_repeat_of") #[first]),
         ← mk (.type (TypeExpr.tuple [length]))]
     let mut elements : Array ExprId := #[first]
     while ← acceptPunct "," do
@@ -524,7 +598,13 @@ partial def parsePrimary (noBlock : Bool) : P ExprId := do
       if listed && (← peek) == .punct ")" && (← peek 1) == .punct "{" then
         advance
         let id := (← read).base + (← get) + 1
+        -- (A callable, `{ .. }` as `{ => .. }`: a block run there would hold
+        -- nothing.)
         let block ← parseBraces
+        let block ← match ← node block with
+          | .closure _ #[c] =>
+            if ((← getThe Flat.Body).clause c).pats.isEmpty then mk (.closure 0 #[c]) else pure block
+          | _ => pure block
         let f ← mk (.closure 0 #[← mkC (names.toList.map (Pattern.var ∘ .text)) #[← mkS (.expr block)]])
         return ← mk (.call id f (← names.mapM (mkName none)))
       set saved
@@ -538,7 +618,7 @@ partial def parsePrimary (noBlock : Bool) : P ExprId := do
     unless (← peek) == .punct "{" do
       failAt "`handle` is a word of the language, `handle computation { arms }`: nothing else can be named `handle`"
     expectPunct "{"
-    let arms ← parseClauses
+    let arms ← parseClauses false
     expectPunct "}"
     mk (.handle subject arms.toArray)
   | .ident "const" =>
@@ -629,7 +709,7 @@ partial def parsePrimary (noBlock : Bool) : P ExprId := do
     let args ← parseArgs
     match args with
     | [e] =>
-      if ← closedAfterComma then mk (.tuple #[e])
+      if ← closedAfterComma then mk (.tuple #[← runHere e])
       -- `(s.f)(..)`: the field, a callable, called; not the function of the
       -- name of what `s` is. (A block of its own, which a dot call is not.)
       else if (← peek) == .punct "(" then
@@ -637,7 +717,7 @@ partial def parsePrimary (noBlock : Bool) : P ExprId := do
         | .fieldOf .. => mk (.labelScope (.text "%paren") #[← mkS (.expr e)])
         | _ => pure e
       else pure e
-    | _ => mk (.tuple args.toArray)
+    | _ => mk (.tuple (← args.toArray.mapM runHere))
   | .punct "{" => parseBraces
   | .op "|" => failAt "a callable is written `{ x => body }`, or `fn(x) { body }`; `|x| body` is not read"
   | .op "||" => failAt "a callable is written `{ => body }`, or `fn() { body }`; `|| body` is not read"
@@ -651,15 +731,26 @@ partial def parseBraces : P ExprId := do
   if scanClauseForm ctx.toks (← get) 0 then
     let clauses ← parseClauses
     expectPunct "}"
+    -- `{ => body }`: a callable of no arguments wherever it is, as
+    -- `fn() { body }` is (5.4), never a block run where it is: the identity
+    -- that tells a block from it is not given.
+    match clauses with
+    | [c] => if ((← getThe Flat.Body).clause c).pats.isEmpty then return ← mk (.closure 0 #[c])
+    | _ => pure ()
     mk (.closure id clauses.toArray)
   else
     let body ← parseStmts
     expectPunct "}"
     mk (.closure id #[← mkC [] body])
 
-/-- Clauses separated by commas, up to but not including the closing `}`. -/
-partial def parseClauses : P (List ClauseId) := do
-  restClauses (← listUntil (atPunct "}") parseClause)
+/-- Clauses separated by commas, up to but not including the closing `}`.
+`texts`: whether a text pattern can be among them (`textClauses`). -/
+partial def parseClauses (texts : Bool := true) : P (List ClauseId) := do
+  let clauses ← listUntil (atPunct "}") do
+    let at_ ← peekTok
+    let tok := (← read).base + (← get)
+    pure (← parseClause, at_.line, at_.col, tok)
+  textClauses texts clauses
 
 /-- One clause: a pattern for the argument, or none for a callable taking no
 arguments. Several patterns, `{ a, b, c => .. }`, are one tuple taken apart,
@@ -753,7 +844,7 @@ partial def parseStmts : P (Array StmtId) := do
       let value ← parseBinary 0 false
       let value ← match typed with
         | some ty => markOf 0 .ascribe #[value, ← mk (.type ty)]
-        | none => pure value
+        | none => runHere value
       expectPunct ";"
       if let some name := mutName then
         out := out ++ (← settle (.letMut (.text name) value))
@@ -774,7 +865,7 @@ partial def parseStmts : P (Array StmtId) := do
           let id := if here < 100000 then ctx.base + here + 900000 else 0
           let (pat, value) ← match pat with
             | .array args none =>
-              pure (Pattern.tuple args, ← mk (.call id (← preludeFn "elements") #[value]))
+              pure (Pattern.tuple args, ← mk (.call id (← langFn "elements") #[value]))
             | _ => pure (pat, value)
           out := out ++ (← settle (.let_ pat value))
     else if t == .ident "defer" then
@@ -782,10 +873,9 @@ partial def parseStmts : P (Array StmtId) := do
       let e ← parseBinary 0 false
       -- `defer { .. }`: the block is what is run on the way out, not a
       -- callable to be made then and let go.
-      let block ← match ← node e with
-        | .closure _ #[c] => pure ((← getThe Flat.Body).clause c).pats.isEmpty
-        | _ => pure false
-      let e ← if block then mk (.call 0 e #[]) else pure e
+      let e' ← runHere e
+      let block := e' != e
+      let e := e'
       if block then
         let _ ← acceptPunct ";"
       else expectPunct ";"
@@ -794,7 +884,7 @@ partial def parseStmts : P (Array StmtId) := do
       let e ← parseBinary 0 false
       if ← acceptPunct "=" then
         let id := (← read).base + (← get) + 1
-        let mut value ← parseBinary 0 false
+        let mut value ← runHere (← parseBinary 0 false)
         -- `x.0 = v` and `(*p).0 = v` assign through a borrow of the field.
         -- `a[i] = v` makes `a` the array with `v` at that place: `a =
         -- index_set(a, i, v)`, and so on outwards for `a[i][j] = v`.
@@ -807,7 +897,7 @@ partial def parseStmts : P (Array StmtId) := do
           for _ in [0:16] do
             let some (at_, inner, place) ← indexed? e | break
             -- Known by the identity of the `[`, moved clear of every token's.
-            value ← mk (.call (at_ + 500000) (← preludeFn "index_set") #[← copy inner, place, value])
+            value ← mk (.call (at_ + 500000) (← langFn "index_set") #[← copy inner, place, value])
             e := inner
         -- (A field of an array's element, `a[i].f = v`, is written through
         -- a borrow of the element.)
@@ -822,12 +912,14 @@ partial def parseStmts : P (Array StmtId) := do
         -- An assignment may end a block; its value is unit.
         if !(← acceptPunct ";") then break
       else
-        out := out ++ (← settle (.expr e))
         if ← acceptPunct ";" then
+          out := out ++ (← settle (.expr (← runHere e)))
           let t' ← peek
           if t' == .punct "}" || t' == .punct "," then
             out := out.push (← unit ())
-        else break
+        else
+          out := out ++ (← settle (.expr e))
+          break
   -- The functions written in this block are named, in it and in each
   -- other, by the names they have as functions of the module.
   if local_.isEmpty then return out
@@ -904,7 +996,9 @@ partial def parseFn : P (Item × List Bound) := do
     -- (`#[intrinsic] fn int_add(a: i64, b: i64) -> i64;`: a machine
     -- operation, its type written here. It stands for itself: a call of it
     -- is the operation.)
-    let body ← if (← read).intrinsic && (← acceptPunct ";") then
+    -- (Only an intrinsic's: `;` is not looked for unless it is one.)
+    let declaredOnly ← if (← read).intrinsic then acceptPunct ";" else pure false
+    let body ← if declaredOnly then
         bodyOf do
           let args ← pats.mapM fun
             | .var x => mk (.name none x)

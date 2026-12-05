@@ -49,7 +49,18 @@ private def wholeNumber (t : String) (width : Int) : String :=
   let neg := if width > 0 then s!"impl Neg for {t} \{ fn negate(a: {t}) -> {t} {test s!"int_sub(0{t}, a)"} }\n" else ""
   -- (Written as text through the widest type of its sign.)
   let shown := if width == -128 then "write_unsigned(out, *x)" else "write_whole(out, *x as i128)"
+  -- (Its least and greatest values and its bits, as Rust's `i8::MIN`.)
+  let bits := width.natAbs
+  let (least, most) : Int × Int := if width > 0 then (-(2 ^ (bits - 1) : Int), 2 ^ (bits - 1) - 1) else (0, 2 ^ bits - 1)
   s!"
+impl {t} \{
+    pub const MIN: {t} = {least}{t};
+    pub const MAX: {t} = {most}{t};
+    pub const BITS: u32 = {bits}u32;
+    pub fn from_str_radix(text: &str, radix: u32) -> Result<{t}, IntParseError> \{ int_parse(text, radix, {least}{t}, {most}{t}) }
+    pub fn format_radix(value: {t}, radix: u32) -> Result<String, RadixError> \{ int_format_radix(value, radix) }
+}
+impl FromStr for {t} \{ type Err = IntParseError; fn from_str(text: &str) -> Result<{t}, IntParseError> \{ int_parse(text, 10u32, {least}{t}, {most}{t}) } }
 impl Add for {t} \{ type Output = {t}; fn +(a: {t}, b: {t}) -> {t} {op "int_add"} }
 impl Sub for {t} \{ fn -(a: {t}, b: {t}) -> {t} {op "int_sub"} }
 impl Mul for {t} \{ fn *(a: {t}, b: {t}) -> {t} {op "int_mul"} }
@@ -114,7 +125,7 @@ private def fixedElements : String :=
 "
   "
 // A `[T; N]` as a tuple of its elements: `let [a, b, c] = xs`.
-trait Elements { type Each; fn elements(Self) -> Each }
+trait Elements { type Each; #[lang(elements)] fn elements(Self) -> Each }
 " ++ String.join ((List.range 9).map one)
 
 

@@ -224,34 +224,126 @@ def inArm {α : Type} (arm : Nat × Nat) (run : M α) : M α := do
   tryKeep (do let r ← run; modify fun s => { s with armPath := outer }; pure r)
     fun e => do modify fun s => { s with armPath := outer }; throwThe Syntax.Said e
 
-/-- Whether a comparison of `args` is of what is not copied, or of what is
-not known yet, by what its operands are before it is read (names, whose
-types are known, or literals, which are copied): compared by reference,
-written where it is (`Elab.compareNode`), as Rust's operators always
-compare. (One not known yet may be found copied later: by reference it
-compares the same.) -/
-def compareByType (scope : Scope) (args : Array Flat.ExprId) : M Bool := do
-  let b := (← get).body
-  let mut found : Option Ty := none
-  for a in args do
-    match b.expr a with
-    | .name none x =>
-      match scope.lookup x with
-      | none => return false
-      | some (.val t _) | some (.cell t _) =>
-        match found with
-        | none => found := some t
-        | some f => if !(freeTys (← zonk f)).isEmpty then found := some t
-      | _ => pure ()
-    -- (A literal is of a type that is copied; a constant, `true`, a value
-    -- made anew wherever it is named.)
-    | _ => return false
-  let some t := found | return true
+/-- Whether values of `t` are compared by reference (`compareByType`): `t`
+not known yet, or not copied. -/
+def comparedByRef (t : Ty) : M Bool := do
   let t ← zonk t
   if !(freeTys t).isEmpty then return true
   modify fun s => { s with seen := {} }
   if (← tyHasDrop [] t).isSome then return true
   tyOwnsOnce [] t
+
+/-- Whether a comparison of `args` is of what is not copied, or of what is
+not known yet, by what its operands are before it is read (names, whose
+types are known; literals, which are copied; places, whose types `known`
+finds without reading them for the program): compared by reference,
+written where it is (`Elab.compareNode`), as Rust's operators always
+compare. (One not known yet may be found copied later: by reference it
+compares the same.) -/
+def compareByType (scope : Scope) (args : Array Flat.ExprId) (known : Flat.ExprId → M (Option Ty)) : M Bool := do
+  let b := (← get).body
+  let mut found : Option Ty := none
+  for a in args do
+    let t ← match b.expr a with
+      | .name none x =>
+        match scope.lookup x with
+        | none => return false
+        | some (.val t _) | some (.cell t _) => pure (some t)
+        | _ => pure none
+      -- (A place: a field, what a reference points to, an element.)
+      | .fieldOf .. | .deref _ => known a
+      -- (A literal is of a type that is copied; a constant, `true`, a value
+      -- made anew wherever it is named.)
+      | _ => return false
+    if let some t := t then
+      match found with
+      | none => found := some t
+      | some f => if !(freeTys (← zonk f)).isEmpty then found := some t
+  let some t := found | return true
+  comparedByRef t
+
+/-- The body as what a callable written of `clauses` takes from `scope` is
+read of it (`inferCallable`): a name of `scope` compared there by reference,
+as the comparison will be written where it is read (`compareByType`,
+`Elab.compareNode`), borrowed. That is a name of a type known and not
+copied, compared with names (a local of the callable's, or one of `scope`'s)
+or places, where `compareByType` reads the comparison by type. Before, the
+name's use was read as one of its value: the callable took the value, and a
+callable a `while` calls again and again could not. -/
+partial def comparedBorrowed (scope : Scope) (clauses : Array Flat.ClauseId) : M Flat.Body := do
+  let b := (← get).body
+  let s ← get
+  let free := b.fvClauses clauses
+  let rec comparisons (fuel : Nat) (e : Flat.ExprId) : List (Flat.ExprId × Flat.ExprId) :=
+    match fuel with
+    | 0 => []
+    | fuel + 1 =>
+      let here := match b.expr e with
+        | .call _ f #[l, r] =>
+          if ((b.name? f).bind fun (_, op) => (s.global? op).bind (s.modules.compareBy ·)).isSome then [(l, r)] else []
+        | _ => []
+      here ++ (b.children e).flatMap (comparisons fuel)
+  let found := clauses.toList.flatMap fun c =>
+    (b.clause c).body.toList.flatMap fun st => (b.stmtExprs st).toList.flatMap (comparisons 256)
+  -- (An operand `compareByType` reads by type: a place, a local of the
+  -- callable's, or a name of `scope`. Else a literal or a constant, which
+  -- makes the comparison one by value.)
+  let byType := fun (a : Flat.ExprId) => match b.expr a with
+    | .name none y => (scope.lookup y).isSome || !free.contains y
+    | .fieldOf .. | .deref _ => true
+    | _ => false
+  let mut out := b
+  for (l, r) in found do
+    unless byType l && byType r do continue
+    for a in [l, r] do
+      let some x := b.bare? a | continue
+      let some t := (match scope.lookup x with
+        | some (.val t _) | some (.cell t _) => some t
+        | _ => none) | continue
+      let t ← zonk t
+      if t matches .ref .. then continue
+      if !(freeTys t).isEmpty then continue
+      if ← comparedByRef t then out := { out with exprs := out.exprs.set! a (.ref false x) }
+  pure out
+
+/-- The body with what the conditional `e` gives let go, where its value is
+let go (a statement's): a body of it that ends with a conditional gives
+unit, the conditional it ends with made a statement whose value is let go
+there. A conditional is `if(c) { .. }`, whose value is what its body gives
+(or the body, not run), and `a else { .. }`, whose value is what `a` or the
+fallback gives. So what `if(c) { if(d) { x = 1 } };` gives is not the inner
+`if`'s value, which holds its body: that body, a callable made in the
+outer body's frame, is not given back out of it and needs no place outside
+the frame (`Native.escapes`). And `if(a) { .. } else if(b) { .. };` without
+a last `else` gives unit from either side, as Rust's does. -/
+partial def discarded (b : Flat.Body) (e : Flat.ExprId) : Flat.Body :=
+  let conditional := fun (b : Flat.Body) (e : Flat.ExprId) => match b.expr e with
+    | .call _ f #[_, _] => ((b.name? f).map (·.2)).any fun g => g.is Known.if_ || g.is Known.else_
+    | _ => false
+  -- (Each clause of a callable written there that ends with a
+  -- conditional: ended with unit. Only one placed, `located`: what a
+  -- statement lets go is known by its place, `Elab.DropSite`.)
+  let tails := fun (b : Flat.Body) (block : Flat.ExprId) => match b.expr block with
+    | .closure _ cs => cs.foldl (fun b c =>
+        let ⟨pats, body⟩ := b.clause c
+        match body.back?.map fun s => (b.stmt s, b.stmt (b.unlocated s)) with
+        | some (.located .., .expr last) =>
+          if !conditional b last then b else
+          let b := discarded b last
+          let (u, b) := b.add (.tuple #[])
+          let s := b.stmts.size
+          { b with stmts := b.stmts.push (.expr u), clauses := b.clauses.set! c ⟨pats, body.push s⟩ }
+        | _ => b) b
+    | _ => b
+  match b.expr e with
+  | .call _ f #[l, r] =>
+    match (b.name? f).map (·.2) with
+    | some g =>
+      if g.is Known.if_ then tails b r
+      else if g.is Known.else_ then discarded (tails b r) l
+      else b
+    | none => b
+  | _ => b
 
 /-- The call `call` written where it is of `f`, given `args`: what the
 checker chose of it, for the elaborator (a type's own function, an argument
@@ -346,6 +438,458 @@ def receiverHere (scope : Scope) (call : Nat) (node : Option Nat) (fn : Option S
   modify fun s => { s with body := b' }
   pure true
 
+/-- Do these clauses each take one tuple of as many parts as `wanted`, a
+callable of two or more arguments, takes: so that each tuple is the
+arguments (5.4)? -/
+def tupledFor (clauses : Array Flat.ClauseId) (wanted : Ty) : M Bool := do
+  let .fn ps _ _ _ _ ← find wanted | return false
+  let b := (← get).body
+  pure (ps.length ≥ 2 && !clauses.isEmpty && clauses.all fun c => match (b.clause c).pats with
+    | [.tuple parts] => parts.length == ps.length
+    | _ => false)
+
+/-- The whole number a scalar's value is written as, `u64_of(..)` of
+`18446744073709551615u64`, is that value: of the scalar's range, which the
+parser checked (`Parse.typedInt`), not one of an `i64` to settle
+(`settleIntLits`). Of a call of `f` with `args`. -/
+def heldLiterals (f : String) (args : Array Flat.ExprId) : M Unit := do
+  unless Syntax.scalarMakers.contains f do return
+  let b := (← get).body
+  let held := args.toList.filterMap fun a => match b.expr a with
+    | .int _ => some (b.idOf a)
+    | _ => none
+  unless held.isEmpty do
+    modify fun s => { s with intLits := s.intLits.filter fun (o, e, _) => !(o == s.owner && e.any held.contains) }
+
+/-- A pattern matched against `t` with `&` written before each part of it
+that asks something of a value where that part of `t` is a reference, as
+Rust's default binding mode reaches through one: `Some(J::Null)` of an
+`Option<&J>` is `Some(&J::Null)`, and names inside it bind references. None
+where no part does. (Not the whole, `top`: what a callable is given that is
+a reference is read so where its clauses are, `checkArgsIn`; nor inside a
+part so written.) -/
+partial def refsInside (p : Pattern) (t : Ty) (top : Bool := true) : M (Option Pattern) := do
+  let t ← find t
+  let asks ← match p with
+    | .ctor n _ _ => do pure !(← shown n).startsWith "%"
+    | .tuple _ | .int _ => pure true
+    | .var xn =>
+      let x := ((← get).global? xn).getD ""
+      pure ((← resolveCtor x none).isSome || (((← get).head? x).bind ((← get).aliases[·]?)).isSome)
+    | _ => pure false
+  if asks && !top then
+    if let .ref how _ _ := t then
+      return some (.marked (.byRef ((← find how) matches .con (.uniqH _) [])) [p])
+  let parts := fun (ps : List Pattern) (ts : List Ty) => (do
+    if ps.length != ts.length then return none
+    let mut out : Array Pattern := #[]
+    let mut any := false
+    for (q, u) in ps.zip ts do
+      match ← refsInside q u false with
+      | some q' => any := true; out := out.push q'
+      | none => out := out.push q
+    pure (if any then some out.toList else none) : M (Option (List Pattern)))
+  match p, t with
+  | .tuple ps, .tuple ts => pure ((← parts ps ts).map .tuple)
+  | .ctor xn q ps, .con n args =>
+    let x := ((← get).global? xn).getD ""
+    let some (_, sig) ← (try resolveCtor x q catch _ => pure none) | return none
+    let .con owner _ := sig.result | return none
+    if owner.name != n.name then return none
+    pure ((← parts ps (sig.fieldsAt args)).map (.ctor xn q ·))
+  | _, _ => pure none
+
+/-- The mutable variable an assignment's target writes whole, `x` or
+`*(&mut x)`: the latter is what a field of a variable split into one
+variable per field is assigned by, `p.a = ..`. -/
+def wholeTarget (b : Flat.Body) (t : Flat.ExprId) : Option Ident :=
+  match b.expr t with
+  | .name none x => some x
+  | .deref r => match b.expr r with
+    | .ref true x => some x
+    | _ => none
+  | _ => none
+
+/-- Where `e` names the mutable variable `x`: none where it names it other
+than by one read of its value made when `e` is computed (not in a callable,
+a handler's arm or a block, nor borrowed, nor a part of it read); else that
+read, if there is one, with whether it is marked already
+(`markMovedRefills`). -/
+partial def soleNowRead (b : Flat.Body) (x : Ident) (e : Flat.ExprId) :
+    Option (Option (Flat.ExprId × Bool)) :=
+  let parts := fun (_ : Unit) => (b.direct e).foldl (fun acc a =>
+    match acc, soleNowRead b x a with
+    | some none, r => r
+    | some (some r), some none => some (some r)
+    | _, _ => none) (some none)
+  match b.expr e with
+  | .name none y => if y == x then some (some (e, false)) else some none
+  | .fieldOf .. | .proj .. => if b.placeRoot e == some x then none else parts ()
+  | .ref _ y | .refField _ _ y _ _ => if y == x then none else parts ()
+  | .call _ m #[r] =>
+    if b.mark? m == some .refilled && b.bare? r == some x then some (some (r, true))
+    -- (A dot call's receiver, `x.as_str()`: borrowed or given as the
+    -- function takes it, which is not known yet, `receiverByName`: no read
+    -- of the value to take as a move.)
+    else if b.mark? m == some .receiver && (b.fvExpr [] r).contains x then none
+    else parts ()
+  | .closure .. | .handle .. | .labelScope .. => if (b.fvExpr [] e).contains x then none else some none
+  | _ => parts ()
+
+/-- A statement's sole read of `x` made when it runs (`soleNowRead`). -/
+partial def stmtNowRead (b : Flat.Body) (x : Ident) (s : Flat.StmtId) :
+    Option (Option (Flat.ExprId × Bool)) :=
+  match b.stmt s with
+  | .located _ _ s => stmtNowRead b x s
+  | .expr e | .let_ _ e | .letMut _ e => soleNowRead b x e
+  | .assign t v => if (b.fvExpr [] t).contains x then none else soleNowRead b x v
+  | .defer e => if (b.fvExpr [] e).contains x then none else some none
+
+mutual
+
+/-- Of `stmts`, and of the blocks and callables in them, up to where `x` is
+bound again: each read of the mutable variable `x` whose value is given
+away there, and that a later statement of the same block assigns again
+(`wholeTarget`, with a value that does not name `x`), nothing between
+naming `x`. Each with whether it is marked already, the assignment's
+target, and the statements from the read's up to the assignment. -/
+partial def movedRefills (b : Flat.Body) (x : Ident) (stmts : List Flat.StmtId) :
+    List (Flat.ExprId × Bool × Flat.ExprId × List Flat.StmtId) :=
+  let upTo := (stmts.takeWhile (!b.bindsAgain x ·)).toArray
+  let found := (List.range upTo.size).filterMap fun j =>
+    match b.stmt (b.unlocated upTo[j]!) with
+    | .assign t v =>
+      if wholeTarget b t != some x || (b.fvExpr [] v).contains x then none
+      else
+        -- The nearest statement before that names `x`: the one that reads it.
+        let before := ((List.range j).reverse.map fun i => (i, stmtNowRead b x upTo[i]!)).find?
+          fun (_, r) => !(r matches some none)
+        match before with
+        | some (i, some (some (r, marked))) => some (r, marked, t, (upTo.extract i j).toList)
+        | _ => none
+    | _ => none
+  found ++ upTo.toList.flatMap fun s => (b.stmtExprs s).toList.flatMap (movedRefillsIn b x)
+
+partial def movedRefillsIn (b : Flat.Body) (x : Ident) (e : Flat.ExprId) :
+    List (Flat.ExprId × Bool × Flat.ExprId × List Flat.StmtId) :=
+  let inClauses := fun (cs : Array Flat.ClauseId) => cs.toList.flatMap fun c =>
+    let ⟨pats, body⟩ := b.clause c
+    if (pats.flatMap Syntax.patternNames).contains x then [] else movedRefills b x body.toList
+  match b.expr e with
+  | .closure _ cs => inClauses cs
+  | .handle subject cs => movedRefillsIn b x subject ++ inClauses cs
+  | .labelScope _ body => movedRefills b x body.toList
+  | _ => (b.direct e).toList.flatMap (movedRefillsIn b x)
+
+end
+
+/-- Each read of the mutable variable `x` in `stmts` whose value is given
+away there and that a later statement of its block fills again, nothing
+between naming `x` (`movedRefills`), as Rust's move out of a place that an
+assignment makes whole again: the read written `%refilled(x)`, a move of
+what is there that leaves nothing to destroy, and the assignment destroys
+nothing (`St.refillMoves`, `St.refillAssigns`). That nothing between can
+leave the block, which would destroy what was there again, is asked where
+the assignment is read (`leavesIn`). A field of a variable split into one
+variable per field, `let a = p.a; p.a = ..`, is such a variable. -/
+def markMovedRefills (x : Ident) (stmts : List Flat.StmtId) : M Unit := do
+  for (r, marked, target, between) in movedRefills (← get).body x stmts do
+    let n ← if marked then pure r else
+      modifyGet fun s =>
+        let (n, b1) := s.body.add (s.body.expr r)
+        let (m, b2) := b1.add (.mark .refilled)
+        (n, { s with body := { b2 with exprs := b2.exprs.set! r (.call 0 m #[n]) } })
+    modify fun s => { s with refillMoves := s.body.idOf n :: s.refillMoves,
+                             refillAssigns := (s.body.idOf target, between) :: s.refillAssigns }
+
+/-- The place an assignment's target is, as written. -/
+def targetShown (b : Flat.Body) (t : Flat.ExprId) : M String := do
+  match wholeTarget b t with
+  | some x => shown x
+  | none => pure "the place"
+
+mutual
+
+/-- What of `e` may not come back, by the types found of it: a call of what
+may perform an operation or jump to a label, a jump, a handler, a callable
+that can jump. None if all of it comes back, or stops the program, which
+runs no cleanup. -/
+partial def leavesIn (e : Flat.ExprId) : M (Option String) := do
+  let b := (← get).body
+  let typeOf := fun (e : Flat.ExprId) => (do
+    let id := b.idOf e
+    match (← get).nodeTys.findRev? (·.1 == id) with
+    | some (_, t) => pure (some (← zonk t))
+    | none => pure none : M (Option Ty))
+  match b.expr e with
+  | .handle .. => pure (some "a handler")
+  | .tailCall .. => pure (some "a `tail` call")
+  | .label _ => pure none
+  | .closure .. =>
+    -- (Made, not run: what runs it is a call, whose type says what it
+    -- does with it; but a callable that can jump is not followed there.)
+    match ← typeOf e with
+    | some t => pure (if ← tyJumps t then some "a callable that can jump to a label" else none)
+    | none => pure (some "a callable")
+  | .labelScope _ body => body.toList.findSomeM? leavesInStmt
+  | .call _ f args =>
+    let callee : M (Option String) := do
+      match b.expr f with
+      | .mark _ => pure none
+      | .label _ => pure (some "a jump to a label")
+      | _ =>
+        let ctor ← match b.name? f with
+          | some (_, n) => match (← get).global? n with
+            | some c => pure (← resolveCtor c none).isSome
+            | none => pure false
+          | none => pure false
+        if ctor then return none
+        -- (The machine's own operations come back, or stop the program.)
+        let ids := (← get).modules.names.ids
+        let prim := match b.name? f with
+          | some (_, .glob i) => quietIds.contains i
+          | some (_, .text n) => (ids[n]?).any quietIds.contains
+          | _ => false
+        if prim then return none
+        let names := (← get).modules.names
+        let what := match b.name? f with
+          | some (_, n) => s!"the call of `{Syntax.lastSegment (b.shown n names)}`"
+          | none => "a call"
+        match ← typeOf f with
+        | some t@(.fn _ _ effs tail _) =>
+          let row ← flattenRow ⟨effs, tail⟩
+          if !row.effs.isEmpty || row.tail.isSome then return some s!"{what}, which may perform an operation,"
+          if ← tyJumps t then return some s!"{what}, which may jump to a label,"
+          pure none
+        | _ => pure (some what)
+    match ← callee with
+    | some why => pure (some why)
+    | none => (f :: args.toList).findSomeM? leavesIn
+  | _ => (b.direct e).toList.findSomeM? leavesIn
+
+partial def leavesInStmt (s : Flat.StmtId) : M (Option String) := do
+  (((← get).body.stmtExprs s).toList).findSomeM? leavesIn
+
+end
+
+/-- Is a value of this type copied where it is read: a whole number's, or
+one of known type with nothing to destroy and not used only once, or of the
+function's type parameters said `Use<[_, *]>`? -/
+def readCopies (t : Ty) : M Bool := do
+  let t ← zonk t
+  unless (freeTys t).isEmpty || (← intLitVar t) do return false
+  let s ← get
+  unless (paramNames t).all (fun | .param p _ => s.copyParams.contains p | _ => false) do return false
+  modify fun s => { s with seen := {} }
+  if ← tyOwnsOnce [] t then return false
+  modify fun s => { s with seen := {} }
+  pure (← tyHasDrop [] t).isNone
+
+/-- An assignment of `value` to `target` that fills a place whose value was
+given away (`markMovedRefills`): what runs while the place holds nothing
+comes back, or what it held would be destroyed again where its block is
+left. A value that is copied where it is read was not given away: nothing
+is asked. -/
+def refillComesBack (target value : Flat.ExprId) (t : Ty) : M Unit := do
+  let b := (← get).body
+  let some between := (← get).refillAssigns.lookup (b.idOf target) | return
+  if ← readCopies t then return
+  let why ← match ← between.findSomeM? leavesInStmt with
+    | some why => pure (some why)
+    | none => leavesIn value
+  if let some why := why then
+    let x ← targetShown b target
+    throw s!"`{x}` is given away and then assigned again, but {why} between the two may leave without coming back, and what `{x}` held would then be destroyed again where its block is left: take it out with `replace(&mut {x}, ..)` instead"
+
+/-- The names a clause's patterns are read by where what is matched is a
+reference (`Flat.byReference`, `Flat.nestedRefs`): what each name is, as
+the checker has it. -/
+def refNamesM : Syntax.RefNames (StateT Flat.Body (StateT Nat M)) :=
+  { kind := fun (x : Ident) => do
+      let s ← getThe St
+      let some x := s.global? x | return 0
+      if (((s.head? x).bind (s.ctors[·]?))).isSome then return 1
+      if (((s.head? x).bind (s.aliases[·]?))).isSome then return 2
+      return 0
+    ctor := fun n qual args => do
+      let name := ((← getThe St).global? n).getD ""
+      match ← (resolveCtor name qual : M _) with
+      | some (global, _) => pure (global, args)
+      | none => pure (name, args)
+    ctorTest := fun n qual => do
+      let s ← getThe St
+      let name := (s.global? n).getD ""
+      pure ((← (resolveCtor name qual : M _)).map fun (global, _) => (none, s.ident global))
+    fresh := modifyGetThe Nat fun n => (n, n + 1) }
+
+/-- `subject is Pattern`, the call `test` of the clauses `f` that the
+resolver makes of it, given `%is(subject)` at `a`: written as what it is,
+where it is. A test only looks (specification 9.3): a variable whose value
+is not copied is borrowed, and the pattern matches what it points to, its
+names binding references to its parts (`&Pattern`, `Flat.byReference`);
+anything else is given as it is, a copy of it or a value nothing else has. -/
+def observedTest (scope : Scope) (test f a subject : Flat.ExprId) : M Unit := do
+  let b := (← get).body
+  let borrowed ← match b.bare? subject with
+    | some x => match scope.lookup x with
+      | some (.val t _) | some (.cell t _) => do
+        let t ← zonk t
+        modify fun s => { s with seen := {} }
+        if ← tyOwnsOnce [] t then pure (some x)
+        else
+          modify fun s => { s with seen := {} }
+          pure (if (← tyHasDrop [] t).isSome then some x else none)
+      | _ => pure none
+    | none => pure none
+  let some x := borrowed
+    | modify fun s => { s with body := { s.body with exprs := s.body.exprs.set! a (b.expr subject) } }
+  let .closure cid clauseIds := b.expr f
+    | throw "`is` is not a test of clauses; this is a compiler defect"
+  -- (Each clause written anew, its first pattern, where it asks something
+  -- of a value, `&Pattern`; written out as the resolver writes out what a
+  -- program writes so.)
+  let mut body := b
+  let start := body.exprs.size
+  let mut wrapped : Array Flat.ClauseId := #[]
+  for c in clauseIds do
+    let (c', body') := (Flat.copyClause body c).run body
+    body := body'
+    wrapped := wrapped.push c'
+    let ⟨pats, stmts⟩ := body.clause c'
+    if let p :: ps := pats then
+      let value ← match p with
+        | .ctor n _ _ => do pure !(← shown n).startsWith "%"
+        | .tuple _ => pure true
+        | .var xn => do
+          let y := ((← get).global? xn).getD ""
+          pure ((← resolveCtor y none).isSome || (((← get).head? y).bind ((← get).aliases[·]?)).isSome)
+        | _ => pure false
+      if value then
+        body := { body with clauses := body.clauses.set! c' ⟨.marked (.byRef false) [p] :: ps, stmts⟩ }
+  let (ids, written) ← ((Syntax.Flat.byReference refNamesM wrapped).run body).run' (500000000000000000 + test * 10000)
+  -- (The nodes made known in a space of the test's own, as `refPatsNode`'s
+  -- are of a callable's.)
+  let space := (1 <<< 62) + test * 1000000
+  let nodeIds := (List.range' start (written.exprs.size - start)).foldl (fun ids k => ids.set! k (space + (k - start))) written.ids
+  modify fun s => { s with body := { written with
+    exprs := (written.exprs.set! f (.closure cid ids)).set! a (.ref false x), ids := nodeIds } }
+
+/-- A top-level `let`, `x`, of the value `e` of `b`, is computed again where
+it is used: so its value is one that can be copied (specification 20), as
+what a name of it is used as is. Asked of its value alone, read by `infer`,
+at whatever types its use does not decide (`None`'s `Err(())` holds no
+`T`). A constant's value is worked out once (`Mark.comptime`). -/
+def copiedLet (x : String) (b : Flat.Body) (e : Flat.ExprId)
+    (infer : Flat.Body → Flat.ExprId → M Ty) : M Unit := do
+  if let .call _ f #[_] := b.expr e then
+    if b.isMark f .comptime then return
+  let saved ← get
+  let (fresh, fe) := Flat.ofExpr (.copy b e)
+  let once ← tryCatchThe Syntax.Said (do
+      let t ← zonk (← infer fresh fe)
+      modify fun s => { s with seen := {} }
+      if ← tyOwnsOnce [] t then return some t
+      modify fun s => { s with seen := {} }
+      if (← tyMustUse (← mustInfo) [] t).isSome then return some t
+      pure none) fun _ => pure none
+  set saved
+  if let some t := once then
+    throw s!"the top-level `let` `{x}` is computed again at each use, so its value has to be one that can be copied, and a `{showTy t}` cannot"
+
+mutual
+
+/-- The values assigned to `x` in `stmts`, and in the blocks and callables
+in them, up to where `x` is bound again (`markRefills`). -/
+partial def refillSites (b : Flat.Body) (x : Ident) : List Flat.StmtId → List Flat.ExprId
+  | [] => []
+  | s :: rest =>
+    let here := match b.stmt (b.unlocated s) with
+      | .assign t v => (if b.bare? t == some x then [v] else []) ++ refillSitesIn b x t ++ refillSitesIn b x v
+      | .let_ _ e | .letMut _ e | .expr e | .defer e => refillSitesIn b x e
+      | .located .. => []
+    here ++ if b.bindsAgain x s then [] else refillSites b x rest
+
+partial def refillSitesIn (b : Flat.Body) (x : Ident) (e : Flat.ExprId) : List Flat.ExprId :=
+  let inClauses := fun (cs : Array Flat.ClauseId) => cs.toList.flatMap fun c =>
+    let ⟨pats, body⟩ := b.clause c
+    if (pats.flatMap Syntax.patternNames).contains x then [] else refillSites b x body.toList
+  match b.expr e with
+  | .closure _ cs => inClauses cs
+  | .handle subject cs => refillSitesIn b x subject ++ inClauses cs
+  | .labelScope _ body => refillSites b x body.toList
+  | _ => (b.direct e).toList.flatMap (refillSitesIn b x)
+
+end
+
+/-- Of a value built only by constructors and tuples of names and whole
+numbers: where it names `x`. None where it is not built so. -/
+partial def builtOf (b : Flat.Body) (x : Ident) (e : Flat.ExprId) : M (Option (List Flat.ExprId)) := do
+  let parts := fun (es : Array Flat.ExprId) => (do
+    let mut out : List Flat.ExprId := []
+    for a in es do
+      let some found ← builtOf b x a | return none
+      out := out ++ found
+    pure (some out) : M (Option (List Flat.ExprId)))
+  match b.expr e with
+  | .name q y => pure (some (if q.isNone && y == x then [e] else []))
+  | .int _ => pure (some [])
+  | .tuple es => parts es
+  | .call _ f args =>
+    let some (_, n) := b.name? f | return none
+    let some c := (← get).global? n | return none
+    if (← resolveCtor c none).isNone then return none
+    parts args
+  | _ => pure none
+
+/-- Each assignment to the mutable variable `x` in `stmts` whose value is
+built of what `x` holds, by constructors and tuples alone, `x` named once
+among names and whole numbers, `left = Binary(op, left, right)`: that read
+written `%refilled(x)` (`Mark.refilled`). What the variable holds is taken
+out there and put back by the assignment, and nothing is given away or let
+go, as Rust's move of a variable that the assignment makes whole again is
+not; nothing can leave the statement between the two, since building a
+value runs nothing else. -/
+partial def markRefills (x : Ident) (stmts : List Flat.StmtId) : M Unit := do
+  let b := (← get).body
+  for v in refillSites b x stmts do
+    if let some [leaf] ← builtOf b x v then
+      modify fun s =>
+        let (n, b1) := s.body.add (.name none x)
+        let (m, b2) := b1.add (.mark .refilled)
+        { s with body := { b2 with exprs := b2.exprs.set! leaf (.call 0 m #[n]) } }
+
+/-- Does the value `e` hold `%refilled(x)` (`markRefills`)? -/
+partial def refillsIn (b : Flat.Body) (x : Ident) (e : Flat.ExprId) : Bool :=
+  match b.expr e with
+  | .call _ m #[r] => if b.mark? m == some .refilled then b.bare? r == some x else (b.direct e).any (refillsIn b x)
+  | _ => (b.direct e).any (refillsIn b x)
+
+/-- A float written without a suffix (`Mark.float`) where an `f32` is
+wanted of it: made one there (3.2), as `literalAt` makes a whole number of
+the type wanted. Some none where it is; some reason where it is too large
+for one; none where `e` is no such float or no `f32` is wanted, and it is
+the `f64` it is written as. -/
+def floatAt (expected : Ty) (e : Flat.ExprId) : M (Option (Option String)) := do
+  let b := (← get).body
+  let .call _ f args := b.expr e | return none
+  unless b.mark? f == some .float do return none
+  let .con name [] ← find expected | return none
+  unless name == .builtin "f32" do return none
+  if args.size < 2 then return some (some "this number is too large for `f32`")
+  modify fun s => { s with scalarLits := (s.owner, s.body.idOf e, .scalar "f32") :: s.scalarLits }
+  pure (some none)
+
+/-- A block, `{ .. }` (`Body.plainBlock`), where what is wanted of it,
+`wanted`, is no callable, or nothing is: run where it is, its value what its
+statements give (5.4), so said to the elaborator. The call of it to read;
+none where `e` is no such block or a callable is wanted. -/
+def runsHere (e : Flat.ExprId) (wanted : Option Ty) : M (Option Flat.ExprId) := do
+  let some (id, _) := (← get).body.plainBlock e | return none
+  if let some w := wanted then
+    if let .fn .. ← find w then return none
+  modify fun s => { s with packs := s.packs.push (id, [.text Syntax.nowMark]), runNow := s.runNow.insert id }
+  some <$> pushE (.call 0 e #[])
+
 mutual
 
 /-- A value of a type with a `'static` lifetime in it, `&'static str`, read:
@@ -416,6 +960,13 @@ partial def inferExprAt (scope : Scope) (amb : Row) (e0 : Flat.ExprId) : M Ty :=
   | .label _ | .tuple _ => inferExprNamed scope amb n
   | .refField .. | .fieldOf .. | .proj .. => inferExprField scope amb e0 n
   | .call id f args =>
+    -- (`subject is Pattern`: `observedTest`.)
+    if let #[a] := args then
+      let b := (← get).body
+      if let .call _ m #[subject] := b.expr a then
+        if b.mark? m == some .is_ then
+          observedTest scope id f a subject
+          return ← inferExprAt scope amb e0
     -- (`if(c) { a } else { b }`, `else(if(c, a), b)`: `a` and `b` are two
     -- arms of which one runs, `St.armPath`.)
     if let #[i, other] := args then
@@ -426,22 +977,30 @@ partial def inferExprAt (scope : Scope) (amb : Row) (e0 : Flat.ExprId) : M Ty :=
             modify fun s => { s with altArms := (s.altArms.insert (s.owner.name, a) (id, 0)).insert (s.owner.name, o) (id, 1) }
     -- (A comparison of what is not copied, or of what is not known yet:
     -- by reference, `eq(&a, &b)`, written where it is before it is read,
-    -- as Rust's operators compare. Its operands are names or literals, the
-    -- rest named first by the front end, so what it compares is known.)
+    -- as Rust's operators compare. Its operands are names, literals or
+    -- places, the rest named first by the front end, so what it compares
+    -- is known: a place's type on a copy of what is known, as a dot call's
+    -- receiver's is, `dotAltReading`.)
     let s ← get
-    if args.size == 2 && ((s.body.name? f).bind fun (_, op) => (s.global? op).bind (compareOps.lookup ·)).isSome then
-      if ← compareByType scope args then
+    if args.size == 2 && ((s.body.name? f).bind fun (_, op) => (s.global? op).bind (s.modules.compareBy ·)).isSome then
+      let known := fun (a : Flat.ExprId) => (do
+        let saved ← get
+        let t ← tryCatchThe Syntax.Said (some <$> inferExpr scope amb a) fun _ => pure none
+        let t ← t.mapM zonk
+        set saved
+        pure t : M (Option Ty))
+      if ← compareByType scope args known then
         let b := (← get).body
         -- (A name that holds a reference is given as it is: `&T` compares
-        -- as `T`.)
+        -- as `T`; a field of one is borrowed through it.)
         let refs ← args.toList.mapM fun a => do
-          match (b.bare? a).bind (fun x => scope.lookup x) with
+          match ((b.bare? a).orElse fun _ => (fieldOfName b a).map (·.1)).bind (fun x => scope.lookup x) with
           | some (.val t _) | some (.cell t _) =>
             match ← find t with
             | .ref .. => pure true
             | _ => pure false
           | _ => pure false
-        if let some b' := Elab.compareNode (← get).modules.names id refs b then
+        if let some b' := Elab.compareNode (← get).modules.names (← get).modules.compares id refs b then
           modify fun s => { s with body := b' }
           return ← inferExprAt scope amb e0
       return ← inferExprCall scope amb n
@@ -452,7 +1011,15 @@ partial def inferExprAt (scope : Scope) (amb : Row) (e0 : Flat.ExprId) : M Ty :=
   | .labelScope l body => do
     let t ← freshTy
     let brand ← freshBrand
+    -- (Its statements have no place of their own till one is written
+    -- with one, as the elaborator finds them, `Elab.untraitStmts`: what a
+    -- `let` in it lets go, a value the front end named in a comparison
+    -- or for a dot call, is found there by that, `St.noPlace`, and let go
+    -- where the block ends.)
+    let outer := (← get).noPlace
+    modify fun s => { s with noPlace := true }
     let found ← inferStmts ((l, .label t brand) :: scope) amb body.toList
+    modify fun s => { s with noPlace := outer }
     let ls ← shown l
     unifyAt s!"the result of the scope `{ls}`" t found
     checkEscape brand (jumpsAfter ls) (("it is the result of the scope", t) :: scopeRoots (← get).body scope) amb
@@ -536,6 +1103,7 @@ partial def inferExprNamed (scope : Scope) (amb : Row) (n : Flat.FExpr) : M Ty :
       -- what is found of a use is said by its nodes, and a constant is used
       -- at other types in other places.)
       let (cb, ce) := Flat.ofExpr (.copy b e)
+      copiedLet xs b e fun fresh fe => withBody fresh (inferExpr [] amb fe)
       withBody cb (inferExpr [] amb ce)
   | .label l =>
     match scope.lookup l with
@@ -945,6 +1513,8 @@ partial def inferPlace (scope : Scope) (amb : Row) (e : Flat.ExprId) : M Ty := d
 partial def checkArg (scope : Scope) (amb : Row) (what : String) (p : Ty) (a : Flat.ExprId)
     (site : Option Elab.Site) : M (Option Syntax.Said) := do
   let b := (← get).body
+  -- A float written without a suffix where an `f32` is wanted is one.
+  if let some fits ← floatAt p a then return fits.map fun e => (s!"{what}: {e}" : Syntax.Said)
   -- A whole number written where a type of whole numbers is wanted is of it.
   if let .int n := b.expr a then
     -- (Wanted where a trait asked of a decided type takes that type where a
@@ -971,18 +1541,10 @@ partial def checkArg (scope : Scope) (amb : Row) (what : String) (p : Ty) (a : F
     let _ ← argDecidedAt v
   -- A text written where `&str` is wanted is one.
   if ← textAt p a then return none
-  -- A block where what is wanted is known and is no callable: it is run
-  -- there, and is its value (5.4).
-  if let some (id, _) := b.plainBlock a then
-    let wanted ← find p
-    let callable := match wanted with
-      | .fn _ _ _ _ _ => true
-      | .var _ => true
-      | _ => false
-    unless callable do
-      let t ← inferExpr scope amb (← pushE (.call 0 a #[]))
-      modify fun s => { s with packs := s.packs.push (id, [.text Syntax.nowMark]), runNow := s.runNow.insert id }
-      return ← fitAt scope amb what site p t
+  -- A block where what is wanted is no callable: it is run there, and is
+  -- its value (5.4).
+  if let some call ← runsHere a (some p) then
+    return ← fitAt scope amb what site p (← inferExpr scope amb call)
   match b.plainBlock a, ← find p with
   | some (id, body), .fn [input] _ _ _ _ =>
     -- A callable taking one argument is expected, and a block is written
@@ -1126,6 +1688,9 @@ partial def dotAltFor (scope : Scope) (amb : Row) (call : Nat) (a : Flat.ExprId)
 /-- What `dotAltFor` finds, read anew. -/
 partial def dotAltReading (scope : Scope) (amb : Row) (alts : List String) (a : Flat.ExprId) : M (Option String) := do
     let saved ← get
+    let named := match saved.body.expr a with
+      | .ref _ x | .name none x => some x
+      | _ => none
     -- (What the receiver itself is found to need read again, a dot call in
     -- it of a type's own function, is passed on first.)
     -- (Its type as it is, not as borrowed for the function in scope.)
@@ -1164,9 +1729,41 @@ partial def dotAltReading (scope : Scope) (amb : Row) (alts : List String) (a : 
     let s ← get
     if let some own := alts.find? (s.modules.ownerOf · == some h) then return some own
     -- (Or a function of another trait, where the type has that trait.)
-    alts.findM? fun alt => do match ((s.head? alt).bind (s.methods[·]?)) with
+    if let some alt ← alts.findM? (fun alt => do match ((s.head? alt).bind (s.methods[·]?)) with
       | some sig => pure (s.kimpls.has (← plainKey sig.trait.name) (.named h))
-      | none => pure false
+      | none => pure false) then return some alt
+    -- (Or, of a name, one of the type it derefs to, as Rust's receiver is
+    -- dereferenced: what `deref` gives of it, of a type that implements
+    -- `Deref`, or what a coercion the program declares makes of a borrow
+    -- of it, `&str` of a `String` (`derefReceiverByType`).)
+    let some x := named | return none
+    let some t := (match scope.lookup x with
+      | some (.val t _) | some (.cell t _) => some t
+      | _ => none) | return none
+    let saved ← get
+    let inner ← match ← find t with
+      | .ref _ i _ => pure i
+      | t => pure t
+    let mut heads : List String := []
+    if let some deref := s.head? "Deref" then
+      if let some own := s.head? h then
+        unless (← implsOfHead deref own.implHead).isEmpty do
+          let given ← pushE (match ← find t with
+            | .ref .. => .name none x
+            | _ => .ref false x)
+          let derefs ← pushE (.call 0 (← pushE (.name none Known.deref)) #[given])
+          if let some ty ← tryCatchThe Syntax.Said (some <$> inferExpr scope amb derefs) (fun _ => pure none) then
+            if let some g ← headName 8 ty then heads := heads ++ [g]
+          set saved
+    for f in s.coercing do
+      if let some scheme := s.fns[f]? then
+        try
+          if let .fn [p] r _ _ _ ← find (← instantiate scheme (some f.name)) then
+            unify p (.ref .shared inner (← freshCap))
+            if let some g ← headName 8 r then heads := heads ++ [g]
+        catch _ => pure ()
+        set saved
+    pure (heads.findSome? fun g => alts.find? (s.modules.ownerOf · == some g))
 
 /-- How two functions take their first argument: `0` whole, `1` by a shared
 reference, `2` by a `&mut` one (none where it is no function known so). -/
@@ -1328,14 +1925,29 @@ partial def elementBase (scope : Scope) (f : Flat.ExprId) (args : Array Flat.Exp
     | "place_at" => pure 1
     | _ => return
   let some base := args[at_]? | return
-  let holdsRef := fun (x : Ident) => (do
+  let held := fun (x : Ident) => (do
     match scope.lookup x with
-    | some (.val t _) | some (.cell t _) => do pure (match ← find t with | .ref .. => true | _ => false)
-    | _ => pure false : M Bool)
+    | some (.val t _) | some (.cell t _) => do
+      match ← find t with
+      | .ref how _ _ => pure (some ((← find how) matches .con (.uniqH _) []))
+      | _ => pure none
+    | _ => pure none : M (Option Bool))
+  let holdsRef := fun (x : Ident) => (do pure (← held x).isSome : M Bool)
   match b.expr base with
   | .ref _ x =>
-    if ← holdsRef x then
-      modify fun s => { s with body := { s.body with exprs := s.body.exprs.set! base (.name none x) } }
+    match ← held x with
+    -- (Read through a `&mut` the name holds: borrowed from it for reading,
+    -- `&*x`, as Rust's `x[i]` is, so that two reads of it can be held at
+    -- once, `x[0].f == x[1].f`; the reference itself is lent only for
+    -- writing.)
+    | some true =>
+      if at_ == 0 then
+        modify fun s =>
+          let (n, b1) := s.body.add (.name none x)
+          { s with body := { b1 with exprs := b1.exprs.set! base (.reborrow false n) } }
+      else modify fun s => { s with body := { s.body with exprs := s.body.exprs.set! base (.name none x) } }
+    | some false => modify fun s => { s with body := { s.body with exprs := s.body.exprs.set! base (.name none x) } }
+    | none => pure ()
   | .refField fid uniq x path false =>
     if ← holdsRef x then
       modify fun s => { s with body := { s.body with exprs := s.body.exprs.set! base (.refField fid uniq x path true) } }
@@ -1353,15 +1965,39 @@ partial def fieldRoot (b : Flat.Body) (e : Flat.ExprId) : Option (Ident × List 
     | _, _ => none
   (go e 64).filter (·.2.2 != 0)
 
+/-- Does the field at the end of `path` of what `x` holds (of what it
+points to where `star`) hold a shared reference? A function that borrows
+its receiver for reading is then given the field as it is: Rust's receiver
+is the field's reference, `p.items.len()` of `items: &Vec<T>`, not a
+reference to it. -/
+partial def fieldHoldsShared (scope : Scope) (x : Ident) (path : List Syntax.PathStep) (star : Bool) : M Bool := do
+  let some t := (match scope.lookup x with
+    | some (.val t _) | some (.cell t _) => some t
+    | _ => none) | return false
+  let mut t := t
+  if star then
+    let .ref _ inner _ ← find t | return false
+    t := inner
+  for step in path do
+    let some name := step.field? | return false
+    let some idx ← (try fieldIndex t name catch _ => pure none) | return false
+    let some ft ← (try fieldType t idx catch _ => pure none) | return false
+    t := ft
+  match ← find t with
+  | .ref how _ _ => pure ((← find how) matches .con (.sharedH _) [])
+  | _ => pure false
+
 /-- The receiver at `a`, `%receiver(x.f)`, of a dot call of `fx`: borrowed
 where it is as `fx` takes it (`&x.f`, through the reference `x` holds
-where `star`), read as it is otherwise. -/
-partial def writeFieldReceiver (a : Flat.ExprId) (fx : String) (star : Bool) : M Unit := do
+where `star`), read as it is otherwise, or where `fx` borrows it for
+reading and the field holds a shared reference (`fieldHoldsShared`). -/
+partial def writeFieldReceiver (scope : Scope) (a : Flat.ExprId) (fx : String) (star : Bool) : M Unit := do
   let b := (← get).body
   let .call _ _ #[r] := b.expr a | return
   let some (x, path, fid) := fieldRoot b r | return
   let given : Flat.FExpr ← match (← receiverKinds fx fx).1 with
     | some 0 | none => pure (b.expr r)
+    | some 1 => do pure (if ← fieldHoldsShared scope x path star then b.expr r else .refField fid false x path star)
     | some k => pure (.refField fid (k == 2) x path star)
   modify fun s => { s with body := { s.body with exprs := s.body.exprs.set! a given } }
 
@@ -1389,7 +2025,7 @@ partial def receiverByName (scope : Scope) (f : Flat.ExprId) (args : Array Flat.
         | .ref .. => pure true
         | _ => pure false
       | _ => pure false
-    writeFieldReceiver a fx star
+    writeFieldReceiver scope a fx star
   let held ← match scope.lookup x with
     | some (.val t _) | some (.cell t _) => do pure (some (← find t))
     | _ => pure none
@@ -1425,6 +2061,48 @@ partial def receiverByType (scope : Scope) (p : Ty) (a : Flat.ExprId) : M Unit :
     | _, _ => pure (some (.name none x))
   if let some n := given then
     modify fun s => { s with body := { s.body with exprs := s.body.exprs.set! a n } }
+
+/-- A dot call's receiver, a name (given as it is or borrowed, at `a`) of
+a type that is not the one the function takes it as (`p`, or what `p`
+refers to), as Rust's receiver is dereferenced: of a type that implements
+`Deref`, what `deref` gives of it, `deref(&x)` (`deref(x)` where `x` holds
+a reference; read through where `p` is no reference); else, where `p` is
+what a coercion the program declares makes of a borrow of it, borrowed,
+`&x` of a `String` where a `&str` is wanted (`coerce string_as_str`, as
+Rust's `String` derefs to `str`). Written where it is, before it is read
+(`call`: the dot call's). -/
+partial def derefReceiverByType (scope : Scope) (amb : Row) (p : Ty) (a : Flat.ExprId) (call : Nat) : M Unit := do
+  let b := (← get).body
+  let (x, borrowed) ← match b.expr a with
+    | .name none x => pure (x, false)
+    | .ref _ x => pure (x, true)
+    | _ => return
+  let some t := (match scope.lookup x with
+    | some (.val t _) | some (.cell t _) => some t
+    | _ => none) | return
+  let (held, inner) ← match ← find t with
+    | .ref _ i _ => pure (true, ← find i)
+    | t => pure (false, t)
+  let .con h _ := inner | return
+  let (pRef, want) ← match ← find p with
+    | .ref _ i _ => pure (true, ← find i)
+    | q => pure (false, q)
+  let .con g _ := want | return
+  if g == h then return
+  if let some deref := (← get).head? "Deref" then
+    unless (← implsOfHead deref h.implHead).isEmpty do
+      let given ← pushE (if held then .name none x else .ref false x)
+      let derefs ← pushE (.call (900000000000 + call) (← pushE (.name none Known.deref)) #[given])
+      let made := (← get).body.expr derefs
+      let node : Flat.FExpr := if pRef then made else .deref derefs
+      modify fun s => { s with body := { s.body with exprs := s.body.exprs.set! a node } }
+      return
+  if held || borrowed || pRef then return
+  let saved ← get
+  let fits ← coerceTo amb p (.ref .shared inner (← freshCap))
+  set saved
+  if fits.length == 1 then
+    modify fun s => { s with body := { s.body with exprs := s.body.exprs.set! a (.ref false x) } }
 
 /-- Check arguments in the given order. Gives the first that does not fit. -/
 partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : List Ty)
@@ -1467,9 +2145,15 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
             if (← resolveCtor x none).isSome || (((← get).head? x).bind ((← get).aliases[·]?)).isSome then
               valuePats := valuePats ++ [k]
           | _ => pure ()
+        -- (A constant, a constructor's other name too, is a test of a
+        -- value read, as the resolver has it.)
+        -- (Written out as the resolver writes them out, `Flat.byReference`.)
+        let rn := refNamesM
+        let mut topDone := false
         if !valuePats.isEmpty then
           if let .fn (first :: _) _ _ _ _ ← find p then
             if let .ref how _ _ ← find first then
+              topDone := true
               let uniq := match ← find how with
                 | .con (.uniqH _) [] => true
                 | _ => false
@@ -1490,32 +2174,44 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
                 if let p :: ps := c.pats then
                   if valuePats.contains k then
                     body := { body with clauses := body.clauses.set! cid' ⟨.marked (.byRef uniq) [p] :: ps, c.body⟩ }
-              -- (A constant, a constructor's other name too, is a test of a
-              -- value read, as the resolver has it.)
-              -- (Written out as the resolver writes them out, `Flat.byReference`.)
-              let kindOf := fun (x : Ident) => (do
-                let s ← getThe St
-                let some x := s.global? x | return 0
-                if (((s.head? x).bind (s.ctors[·]?))).isSome then return 1
-                if (((s.head? x).bind (s.aliases[·]?))).isSome then return 2
-                return 0 : StateT Flat.Body (StateT Nat M) Nat)
-              let rn : Syntax.RefNames (StateT Flat.Body (StateT Nat M)) :=
-                { kind := kindOf
-                  ctor := fun n qual args => do
-                    let name := ((← getThe St).global? n).getD ""
-                    match ← (resolveCtor name qual : M _) with
-                    | some (global, _) => pure (global, args)
-                    | none => pure (name, args)
-                  ctorTest := fun n qual => do
-                    let s ← getThe St
-                    let name := (s.global? n).getD ""
-                    pure ((← (resolveCtor name qual : M _)).map fun (global, _) => (none, s.ident global))
-                  fresh := modifyGetThe Nat fun n => (n, n + 1) }
               let (ids, written) ← ((Syntax.Flat.byReference rn wrapped).run body).run' (500000000000000000 + id * 10000)
               -- (Written so where it is, before it is read, `refPatsNode`.)
               match Elab.refPatsNode id start ids written with
               | some b' => modify fun s => { s with body := b' }
               | none => throw s!"argument {i + 1} of {what}: what is matched is a reference: a pattern of what it points to is written `{shown}Pattern`, and binds references (`{shown}Some(x) => *x`)"
+        -- A part of a pattern for a value that meets a reference inside
+        -- what is matched, `Some(J::Null)` of an `Option<&J>`: written
+        -- `&Pattern` there, binding references, as Rust's default binding
+        -- mode reaches through it, and written out as the resolver writes
+        -- out what a program writes so (`Flat.nestedRefs`).
+        if !topDone then
+          if let .fn params _ _ _ _ ← find p then
+            let mut marked : Array (Option (List Pattern)) := #[]
+            for c in clauses do
+              if c.pats.length != params.length then
+                marked := marked.push none
+                continue
+              let mut out : Array Pattern := #[]
+              let mut any := false
+              for (q, t) in c.pats.zip params do
+                match ← refsInside q t with
+                | some q' => any := true; out := out.push q'
+                | none => out := out.push q
+              marked := marked.push (if any then some out.toList else none)
+            if marked.any Option.isSome then
+              let mut body := (← get).body
+              let start := body.exprs.size
+              let mut wrapped : Array Flat.ClauseId := #[]
+              for (cid, k) in clauseIds.toList.zipIdx do
+                let (cid', body') := (Flat.copyClause body cid).run body
+                body := body'
+                wrapped := wrapped.push cid'
+                if let some (some pats) := marked[k]? then
+                  body := { body with clauses := body.clauses.set! cid' ⟨pats, (body.clause cid').body⟩ }
+              let (ids, written) ← ((Syntax.Flat.nestedRefs rn wrapped).run body).run' (500000000000000000 + id * 10000)
+              match Elab.refPatsNode id start ids written with
+              | some b' => modify fun s => { s with body := b' }
+              | none => throw s!"argument {i + 1} of {what}: a part of what is matched is a reference: a pattern of what it points to is written `&Pattern`"
       -- (A value made where a dot call is made on it, named and borrowed for
       -- the call (`Flat.receiverExpr`), that is a reference already: the
       -- reference is given.)
@@ -1579,25 +2275,13 @@ partial def checkArgsIn (scope : Scope) (amb : Row) (what : String) (params : Li
               match ← find t, ← find how with
               | .ref .., _ | .var _, _ | _, .con (.uniqH _) [] => pure ()
               | _, _ => modify fun s => { s with body := { s.body with exprs := s.body.exprs.set! a (.ref false x) } }
+      -- (A dot call's receiver of a type the function does not take: what
+      -- it derefs to, as Rust's receiver is dereferenced.)
+      if i == 0 && call != 0 && (dotAltsOf (← get).modules call).isSome then
+        derefReceiverByType scope amb p a call
       let checked ← checkArg scope amb s!"argument {i + 1} of {what}" p a site
       if let some e := checked then
-        -- (Clauses one of which ends with a braced block, which is a callable
-        -- there: likely meant to be run.)
         let b := (← get).body
-        let blocky := match b.expr a with
-          | .closure _ clauses => clauses.any fun c =>
-            match (b.clause c).body.back? with
-            | some s =>
-              let inner := match b.stmt s with
-                | .located _ _ i => i
-                | _ => s
-              match b.stmt inner with
-              | .expr e => (b.plainBlock e).isSome
-              | _ => false
-            | none => false
-          | _ => false
-        if blocky && (e.expectedHead == .thunk || e.foundHead == .thunk) then
-          return some (i, e.map (· ++ ". A block `{ .. }` a clause ends with is a callable; to run its statements there, write them without the braces: `pattern => a; b`"))
         -- (`a + if(c) { x } else { y }` is `(a + if(c) { x }) else { y }`:
         -- `else` binds loosest of all.)
         if let .call _ f _ := b.expr a then
@@ -1758,14 +2442,15 @@ partial def inferCallBuiltin (scope : Scope) (amb : Row) (args : Array Flat.Expr
       freshTy
     else
       -- The callable is given to C for as long as the program runs. What
-      -- it takes and gives is C's to get right: whole numbers and
-      -- addresses, as `usize`.
+      -- it takes and gives is C's to get right, as a foreign function's
+      -- is: whole numbers and addresses (and, of an `extern "C" fn`, what
+      -- its signature says, natively).
       -- An effect cannot pass C, so the callable performs none.
       let arity ← match args.toList.map b.expr with
         | [_, .int n] => pure n.toNat
         | _ => throw s!"`{x}` is given a callable and how many whole numbers C gives it, written out: `{x}(f, 2)`"
       unless arity ≤ 5 do throw s!"`{x}`: C gives a callable at most five whole numbers"
-      let given := Ty.func (List.replicate arity (.con (.builtin "usize") [])) .int ⟨[], none⟩ (← freshCap)
+      let given := Ty.func (← (List.range arity).mapM fun _ => freshTy) (← freshTy) ⟨[], none⟩ (← freshCap)
       checkArgs scope amb s!"`{x}`" [given, .int] args call
       pure (.con (.builtin "usize") [])
   | _ => throw "a call's callee was taken for one of another kind; this is a compiler defect"
@@ -1890,6 +2575,7 @@ partial def inferCallFn (scope : Scope) (amb : Row) (args : Array Flat.ExprId) (
       | some sch => if inGroup then [] else handedOver sch
       | none => []
     let r ← applyTy scope amb s!"`{x}`" t args call handed
+    heldLiterals x args
     -- One of them is certainly called, and the rest let go: what has to be
     -- used must then be held by every one, and nothing but a block may
     -- hold such a thing.
@@ -2048,9 +2734,28 @@ Type = value`: its type; none where it is not one (`inferCall`). -/
 partial def inferMarkedCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args : Array Flat.ExprId) :
     M (Option Ty) := do
   let b := (← get).body
+  -- (A float written without a suffix, where nothing made it an `f32`: the
+  -- `f64` it is written as, `floatAt`.)
+  if let (some .float, some value) := (b.mark? f, args[0]?) then
+    return some (← inferExpr scope amb value)
   -- (A dot call's receiver the front end left as it is: what it is.)
   if let (some .receiver, #[r]) := (b.mark? f, args) then
     return some (← inferExpr scope amb r)
+  -- (The subject of an `is` read where it is not the test's own argument,
+  -- `observedTest`: given as it is.)
+  if let (some .is_, #[s]) := (b.mark? f, args) then
+    return some (← inferExpr scope amb s)
+  -- (What a mutable variable holds taken out where what is assigned to it
+  -- is built of it, and put back by the assignment, `markRefills`: read
+  -- where it is, neither a copy nor a move of it. Or given away, and the
+  -- variable filled again after, `markMovedRefills`: a move, which no
+  -- borrow of it may be in the way of.)
+  if let (some .refilled, #[r]) := (b.mark? f, args) then
+    let moved := (← get).refillMoves.contains (b.idOf r)
+    let some x := b.bare? r | throw "`%refilled` of what is not a name; this is a compiler defect"
+    let some (.cell t brand) := scope.lookup x | throw "`%refilled` of what is not a mutable variable; this is a compiler defect"
+    use scope (.var brand x (if moved then .move else .read))
+    return some t
   -- `let x: Type = value`: the value is made that type.
   if let (some .move, #[operand]) := (b.mark? f, args) then
     -- `move x`: the value of `x`. That `x` is not used after is looked at
@@ -2087,6 +2792,10 @@ partial def inferMarkedCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args 
         | some none => return some expected
         | some (some why) => throw why
         | none => pure ()
+      match ← floatAt expected value with
+      | some none => return some expected
+      | some (some why) => throw why
+      | none => pure ()
       -- A callable written with its parameters' types: its clauses are
       -- read knowing them, so a field read through a parameter that is a
       -- reference is found.
@@ -2095,10 +2804,16 @@ partial def inferMarkedCall (scope : Scope) (amb : Row) (f : Flat.ExprId) (args 
           let arity := match clauses[0]? with
             | some c => (b.clause c).pats.length
             | none => 0
-          if arity == ps.length && arity != 0 then
+          if ← tupledFor clauses expected then
+            -- (Its clauses each one tuple of the arguments, 5.4.)
+            match ← checkArg scope amb "the value of a `let` with a type" expected value none with
+            | none => return some expected
+            | some e => throwThe Syntax.Said e
+          else if arity == ps.length && arity != 0 then
             inferCallable scope (ps.map some) none none clauses "the clauses of this callable do" id
           else inferExpr scope amb value
-        | _, _ => inferExpr scope amb value
+        -- (A block where no callable is wanted is run there, 5.4.)
+        | _, _ => do inferExpr scope amb ((← runsHere value (some expected)).getD value)
       match ← fitAt scope amb "the value of a `let` with a type" none expected found with
       | none => return some expected
       | some e => throwThe Syntax.Said e
@@ -2157,7 +2872,10 @@ partial def borrowFieldReceiver (scope : Scope) (amb : Row) (args : Array Flat.E
   unless ← pointee do
     unless (← get).assocUses.isEmpty do settleAssocsAll
     unless ← pointee do return none
-  let given ← flatIn (.refField fid (k == 2) v path true)
+  -- (Of a field that holds a shared reference, read for reading: the field
+  -- as it is, `fieldHoldsShared`.)
+  let given ← if k == 1 && (← fieldHoldsShared scope v path true) then pure a
+    else flatIn (.refField fid (k == 2) v path true)
   chosenCall scope amb call alt (#[given] ++ args.extract 1 args.size)
 
 /-- A dot call taken as the function of the value's type: its type; none
@@ -2484,13 +3202,9 @@ partial def inferLetStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId)
     pure result
   | none => do
   let (at_, pos) := ((← get).at_, (← get).pos)
-  -- (Where it is destroyed. An operand of a comparison the front end
-  -- named, in a block of its own in an expression: known by its name
-  -- alone, which has the call's, as the elaborator finds it, which reads
-  -- such a block from no statement.)
-  let dropAt := match pat with
-    | .var x => if (b.shown x).startsWith "%compared" then (0, 0) else at_
-    | _ => at_
+  -- (Where what it binds is let go, as the elaborator finds it: no place
+  -- in a block an expression makes, `St.noPlace`.)
+  let dropAt := if (← get).noPlace then (0, 0) else at_
   if let .var x := pat then elementPlaceFor x value rest
   let b := (← get).body
   let t ← withLater (b.fvStmts (Elab.patVars pat) rest) (inferRoot scope amb value)
@@ -2590,6 +3304,8 @@ partial def inferLetMutStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId
   -- (Its dot calls the function of its type's own borrows it for are not
   -- uses that give it away, `dotBorrows`.)
   writeDotBorrows x (← dotBorrows b x t rest)
+  markRefills x rest
+  markMovedRefills x rest
   let b := (← get).body
   let whole ← wholeReceiver b x t rest
   -- A variable owns what it holds. One that gives it away owns it where it
@@ -2680,11 +3396,15 @@ partial def inferAssignStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId
       | .name none x =>
         match scope.lookup x with
         | some (.cell t brand) => do
-          -- What the variable held is destroyed.
-          modify fun s =>
-            { s with dropCands :=
-                s.dropCands.push (⟨s.owner, s.at_.1, s.at_.2, .name x, true⟩, t, s.pos) }
-          mustDrop t s!"assigning to `{← shown x}` lets go of what it holds (`replace` takes it out instead)"
+          -- What the variable held is destroyed; unless the value is built
+          -- of it, `%refilled(x)`, and holds it now (`markRefills`); or what
+          -- it held was given away before, and it holds nothing
+          -- (`markMovedRefills`).
+          unless refillsIn b x value || ((← get).refillAssigns.lookup (b.idOf target)).isSome do
+            modify fun s =>
+              { s with dropCands :=
+                  s.dropCands.push (⟨s.owner, s.at_.1, s.at_.2, .name x, true⟩, t, s.pos) }
+            mustDrop t s!"assigning to `{← shown x}` lets go of what it holds (`replace` takes it out instead)"
           pure (t, UseKind.var brand x .write)
         | some _ => throw s!"`{← shown x}` is not a mutable variable: write `let mut {← shown x}` where it is bound to change it"
         | none => throw s!"unknown name `{← shown x}`"
@@ -2693,20 +3413,24 @@ partial def inferAssignStmt (scope : Scope) (amb : Row) (rest : List Flat.StmtId
         let cap ← freshCap
         unifyAt "`*` assigns through a reference" (.ref .uniq inner cap)
           (← inferPlace scope amb e)
-        mustDrop inner "assigning through a reference lets go of what was there"
-        -- What was there is destroyed.
-        modify fun s =>
-          { s with dropCands :=
-              s.dropCands.push (⟨s.owner, s.at_.1, s.at_.2, .deref, true⟩, inner, s.pos) }
+        -- What was there is destroyed; unless it was given away before
+        -- and this fills it again (`markMovedRefills`).
+        unless ((← get).refillAssigns.lookup (b.idOf target)).isSome do
+          mustDrop inner "assigning through a reference lets go of what was there"
+          modify fun s =>
+            { s with dropCands :=
+                s.dropCands.push (⟨s.owner, s.at_.1, s.at_.2, .deref, true⟩, inner, s.pos) }
         pure (inner, UseKind.through cap (placeName b e) true)
       | _ => throw "only a mutable variable or `*reference` can be assigned"
     let whole ← match b.expr value with
       | .int n => literalAt expected n value
-      | _ => pure none
+      | _ => floatAt expected value
     match whole with
     | some none => pure ()
     | some (some why) => throw s!"the assigned value: {why}"
     | none => unifyAt "the assigned value" expected (← inferRoot scope amb value)
+    -- (Filling again a place whose value was given away: `refillComesBack`.)
+    refillComesBack target value expected
     use scope written
   inferStmts scope amb rest want
 
@@ -2735,7 +3459,7 @@ partial def inferStmts (scope : Scope) (amb : Row) (stmts : List Flat.StmtId)
   let b := (← get).body
   match b.stmt s0 with
   | .located line col s => do
-    modify fun st => { st with pos := some ⟨line, col⟩, at_ := (line, col) }
+    modify fun st => { st with pos := some ⟨line, col⟩, at_ := (line, col), noPlace := false }
     -- What `move x` hands on is not there for the statements after.
     for x in b.movedStmt s do
       if (b.fvStmts [] rest).contains x then
@@ -2763,6 +3487,13 @@ partial def inferStmts (scope : Scope) (amb : Row) (stmts : List Flat.StmtId)
         if let .con n [] ← find expected then
           if Syntax.isScalar n.name then
             modify fun s => { s with wantResult := some (id, expected) }
+      -- A float written without a suffix a body ends with, where an `f32`
+      -- is wanted of the body.
+      if let some (expected, _) := want then
+        match ← floatAt expected e with
+        | some none => return expected
+        | some (some why) => throwThe Syntax.Said { msg := s!"the result of a clause: {why}", result := true }
+        | none => pure ()
       -- A text a body ends with, where `&str` is wanted of the body.
       if let some (expected, _) := want then
         if ← textAt expected e then return expected
@@ -2784,19 +3515,26 @@ partial def inferStmts (scope : Scope) (amb : Row) (stmts : List Flat.StmtId)
             let t ← inferExpr scope amb e
             return ← onError (finish t true) (· ++ ". `if(c) { a }` without `else` gives `Ok(a)` or `Err(..)`: write `else { b }` for the value where the condition fails")
         | _ => pure ()
-      -- (A block a clause ends with is a callable, `{ .. }` as anywhere: one
-      -- wanted to be run there is written without its braces.)
-      if let (some _, some (expected, _)) := (b.plainBlock e, want) then
-        -- (A whole number's type not decided yet is no callable either.)
-        let open_ ← match ← find expected with
-          | .fn _ _ _ _ _ => pure true
-          | .var _ => do pure !(← intLitVar expected)
-          | _ => pure false
-        if !open_ then
-          let t ← inferExpr scope amb e
-          return ← onError (finish t true) (· ++ ". A block `{ .. }` a clause ends with is a callable; to run its statements there, write them without the braces: `pattern => a; b`")
+      -- (A block a clause ends with is run there, unless a callable is
+      -- wanted of the clause, 5.4.)
+      if let some call ← runsHere e (want.map (·.1)) then
+        return ← finish (← inferExpr scope amb call) true
+      -- A callable it ends with whose clauses each take one tuple, where a
+      -- callable of that many arguments is wanted: the tuple is the
+      -- arguments, as of a callable given as an argument (5.4, `checkArg`).
+      if let (.closure _ clauses, some (expected, site)) := (b.expr e, want) then
+        if ← tupledFor clauses expected then
+          let before := (← get).givingBack
+          modify fun s => { s with givingBack := true }
+          let fitted ← checkArg scope amb "the result of a clause" expected e site
+          modify fun s => { s with givingBack := before }
+          match fitted with
+          | none => return expected
+          | some err => throwThe Syntax.Said { err with result := true }
       finish (← inferRoot scope amb e) true
     else do
+      -- (What a conditional gives, let go: its bodies' conditionals' too.)
+      modify fun s => { s with body := discarded s.body e }
       let t ← withLater (b.fvStmts [] rest) (inferRoot scope amb e)
       mustDrop t "the value of a statement is let go"
       -- If it is one to destroy, that happens here. (Not a callable's that
@@ -2998,6 +3736,41 @@ partial def placedParams (binds : Scope) (body : List Flat.StmtId) : M Unit := d
           modify fun s =>
             { s with dropCands := s.dropCands.push (⟨s.owner, l, c, .name x, false⟩, tx, s.pos) }
 
+/-- Each dot call in a callable's clauses whose receiver is a path of
+fields from `x`, a value outside it, `s.items.len()`, of a function of the
+field's type that borrows it (`dotAltFor`, `receiverKinds`): the field
+borrowed where it is, `&s.items`, before what the callable captures is
+decided (`inferCallable`). So the callable holds a borrow of the value, as
+Rust's captures the place, not the value, which it could then use once
+only. (One that takes it whole, or by `&mut`, is left as it is.) -/
+partial def fieldReceiversBorrowed (scope : Scope) (clauses : Array Flat.ClauseId) (x : Ident) : M Unit := do
+  let b := (← get).body
+  let s ← get
+  let rec calls (fuel : Nat) (e : Flat.ExprId) : List (Flat.ExprId × Nat × String) :=
+    match fuel with
+    | 0 => []
+    | fuel + 1 =>
+      let here := match b.expr e with
+        | .call id f args =>
+          match (b.bare? f).bind s.global?, args[0]?.map fun a => (a, b.expr a) with
+          | some name, some (a, .call _ m #[r]) =>
+            if b.mark? m == some .receiver && (fieldRoot b r).any (·.1 == x) then [(a, id, name)] else []
+          | _, _ => []
+        | _ => []
+      here ++ (b.children e).flatMap (calls fuel)
+  let found := clauses.toList.flatMap fun c =>
+    (b.clause c).body.toList.flatMap fun st => (b.stmtExprs st).toList.flatMap (calls 256)
+  for (a, call, name) in found do
+    let .call _ _ #[r] := (← get).body.expr a | continue
+    let some (_, path, fid) := fieldRoot (← get).body r | continue
+    -- (The function of the field's type the call is of, where the resolver
+    -- could not tell; else the one it found.)
+    let chosen ← if (dotAltsOf (← get).modules call).isNone then pure (some name)
+      else dotAltFor scope (← freshRow) call r
+    let some f := chosen | continue
+    if (← receiverKinds f f).1 == some 1 then
+      modify fun s => { s with body := { s.body with exprs := s.body.exprs.set! a (.refField fid false x path false) } }
+
 /-- The type of a callable given by clauses. Parameter and result annotations
 are checked if present; the clauses must cover every argument. -/
 partial def inferCallable (scope : Scope) (annots : List (Option Ty)) (ret : Option Ty)
@@ -3024,11 +3797,13 @@ partial def inferCallable (scope : Scope) (annots : List (Option Ty)) (ret : Opt
   -- time from here on: what is still to be used here must not be able to
   -- look at the variable.
   let free := (b.fvClauses clauses).eraseDups
+  -- (A name compared by reference is borrowed, `comparedBorrowed`.)
+  let compared ← comparedBorrowed scope clauses
   for x in free do
     if let some (.cell _ brand) := scope.lookup x then
       let open_ := (← get).openCells.contains brand
       if (← get).movedCells.contains brand || open_ then
-        let u := b.nameUseClauses x clauses
+        let u := compared.nameUseClauses x clauses
         if u.valued || u.valuedInside then
           let held : Use := ⟨(← get).owner, (← get).pos, .var brand x .move [], scope, (← get).later, (← get).temps, (← get).dropLive, (← get).body.locals⟩
           if open_ then modify fun s => { s with cellHeld := s.cellHeld.push (brand, held) }
@@ -3038,7 +3813,12 @@ partial def inferCallable (scope : Scope) (annots : List (Option Ty)) (ret : Opt
   -- What the callable captures from the scope it is written in.
   let cap ← freshCap
   -- (A value it only borrows, `&x` of one not a reference: as a place.)
-  let seen := b
+  -- (A dot call of a field of a value it does not hold a reference to, of a
+  -- function that borrows it: borrowed where it is, first.)
+  for x in free do
+    if let some (.val tx _) := scope.lookup x then
+      unless (← find tx) matches .ref .. do fieldReceiversBorrowed scope clauses x
+  let seen ← comparedBorrowed scope clauses
   let borrowsOnly := fun (x : Ident) => clauses.all fun c =>
     let u := seen.nameUseClause false x c
     !u.valued && !u.valuedInside && !u.looked
@@ -3123,6 +3903,14 @@ partial def inferCallable (scope : Scope) (annots : List (Option Ty)) (ret : Opt
     let roots := ("it is returned from the function", result) ::
       params.map fun p => ("the caller could hold it through a parameter", p)
     checkEscape brand (jumpsAfter ("@" ++ name)) roots row
+  -- (A dot call's receiver its clauses were found to borrow with `&mut`
+  -- as they were read, `receiverByType`: the callable assigns or borrows
+  -- that variable, as one that writes `&mut x` does.)
+  let after := (← get).body
+  for x in (b.fvClauses clauses).eraseDups do
+    if let some (.cell _ brand) := scope.lookup x then
+      if clauses.any (assignsClause after x) && !clauses.any (assignsClause b x) then
+        captures cap (.touch brand true)
   -- The borrows made while it runs: a computation suspended inside it holds
   -- them.
   for id in [loansBefore:(← get).loans.size] do
@@ -3174,8 +3962,9 @@ partial def inferHandle (scope : Scope) (amb : Row) (whole subject : Flat.ExprId
   let subjectTy ← inferExpr scope ⟨insts ++ ambFlat.effs, ambFlat.tail⟩ subject
   -- (What runs it, a callable of nothing that performs what is handled and
   -- what the code around may: the elaborator's thunk of it,
-  -- `Flat.thunkNode`.)
-  modify fun s => { s with nodeTys := s.nodeTys.push (Syntax.Flat.thunkNode (s.body.idOf subject), .fn [] subjectTy (insts ++ ambFlat.effs) none 0) }
+  -- `Flat.thunkNode`. What the code around may is not all known yet: its
+  -- row's rest is kept, decided with it.)
+  modify fun s => { s with nodeTys := s.nodeTys.push (Syntax.Flat.thunkNode (s.body.idOf subject), .fn [] subjectTy (insts ++ ambFlat.effs) ambFlat.tail 0) }
   -- The borrows the handled computation makes. While it is suspended in an
   -- arm, its resumption holds them: the arm must not use what they exclude.
   let suspendedLoans := List.range' loansBefore ((← get).loans.size - loansBefore)

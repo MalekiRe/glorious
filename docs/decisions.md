@@ -9622,3 +9622,1328 @@ of `next`, one of whose functions calls a `get`) with `vec_must_be_at`,
 which then used `abort` at its own `T`. Now a dot call's candidates only
 order the groups (`components` of the groups by every edge, a cycle made
 only through dot calls in the order the calls by name give).
+
+## An implementation for every type meets a bound in generic code; `Query` as Rust's `Borrow`
+
+`impl<K> Query<K> for K where K: Eq, K: Hash` could not be used in a
+function generic in `K` that says `K: Eq, K: Hash`: the need went to the
+function's callers (`St.blanketTraits`), which its signature does not say,
+so it was refused (`schemeWithin`). It is now met inside the function, as
+Rust meets it. Besides the copies for each type (`Syntax.expandBlankets`),
+the implementation itself is kept, where it is written, as one for the head
+`Traits.Head.blanket` (for `T` itself; `Self` there is `T`), its conditions
+those it asks of `T`. A need of the trait of a type parameter the function
+is not given it of is met by it (`blanketAt`, `blanketMeets`), with what the
+function is given of the parameter (`Eq`, `Hash`); so is a need of a type
+that has no implementation of the trait that fits, all of it known, which is
+how a program's own key type gets the library's (copies are written out
+only for the types the implementation's unit sees, and come last).
+`blanketTraits` and the `blanketImpl` mark are gone.
+
+Why it is sound: of a type parameter, only where no other implementation of
+the trait (not one of the copies, which are it at their type) fits a type
+and arguments it fits (`blanketAlone`, as Rust's coherence, conditions not
+asked). Then any type the parameter is at would be met by it or by its copy,
+the same functions at that type, so what a generic use runs is what a use at
+the type runs. Where a type has its own (`impl Describe for i64` beside
+`impl<T: Num> Describe for T`), a use generic in it is refused as before and
+the bound is to be written, so that each caller's type chooses. Only where
+the trait has that one implementation for every type, with one type
+parameter and no condition kept apart, none said not to be for some type,
+and none naming its type (`self_name()`). Of a type not yet decided it is
+not used: that would decide the type.
+
+`HashMap::get`, `get_mut`, `contains_key`, `remove` and `HashSet::contains`,
+`remove` take `&Q` with `Q: Query<K>`: `m.get(&"x")` of a `HashMap<String,
+V>` makes no `String`. `get_by`, `contains_key_by`, `get_mut_by`,
+`remove_by`, `contains_by` and `KeyItself` are gone.
+
+## Gaps fixed: what `main` gives natively, zeroed blocks natively, a field's dot call in a callable
+
+**A `main` that gives `()` shows nothing everywhere.** `glorious run` hid
+it; the Rust VM and native programs showed `()` unless run by `glorious run`
+(`GLORIOUS_RUN`), so a native program printed `()` at its end. Now the
+runtime never shows `()` (`rt3.rs` `glo3_result`, `lib.rs` `finish`); the
+native and VM outputs `check-native.sh` compares stay alike. Sound: only what
+is shown changes, and the same way on each machine.
+
+**`mem_alloc` is zero natively, as on the machines.** Native code called
+`glo3_alloc` (C's `malloc`) and told LLVM its bytes were uninitialized, so a
+read of a fresh block was undefined. `mem_alloc` now calls
+`glo3_alloc_zeroed`, which zeroes every byte the block can hold
+(`malloc_usable_size`), declared `allockind("alloc,zeroed,aligned")`; the
+runtime's own blocks keep the plain one. `glo3_realloc` (only `mem_realloc`
+calls it) zeroes all past what it kept, up to what the block can hold, so a
+block that shrinks and grows again holds zeros past its old size, as the
+VM's copy into a fresh zeroed block does; it is declared to LLVM as a plain
+function, since C's `realloc` would say the grown bytes are undefined.
+Sound: what the program reads of a block it did not write is zero on every
+machine, as `intrinsics.glorious` says.
+
+**`s.items.len()` in a callable borrows `s`.** A callable that read a field of
+a value outside it took the whole value (`NameUse.looked`), so one called
+again (`while`'s condition, a callable called twice) was refused where the
+value had a `drop`; `Vec::len(&s.items)` was not. Before what a callable
+captures is decided (`inferCallable`), each dot call in it whose receiver is
+a path of fields from such a value, of a function (the field type's own,
+`dotAltFor`, or the one the resolver found) that takes its receiver by `&`,
+has the field borrowed where it is, `&s.items` (`fieldReceiversBorrowed`),
+as the call would have it once read. Sound: the call reads the field through
+a shared borrow either way; the callable now holds that borrow of the value
+(and the borrow checker holds the value to it), not the value, as Rust's
+closure captures the place. A call that takes the field whole or by `&mut`
+is left as before.
+
+## Gaps fixed: a field of a call's result as a receiver; nested functions' names; constants that write
+
+**`Vec::index(v, 0).s.as_str()`.** A dot call's receiver that is a field of
+what a call gives was read as a value (`String`), so a function that borrows
+it was refused, and reading a field through the reference copied it. The
+front end now names what the call gives first (`Mark.held`), as it did only
+for an element read (`v[0].s.len()`, `receiverExpr`), and the field is read
+through that name, so the checker borrows it where it is as the function
+takes it. Sound: the same rewriting the element read had; what the call
+gives lives for the statement, as Rust's temporary does.
+
+**A function written inside another is named as written** in what is said
+of it (`Syntax.shownFnName`): `inner`, not `inner%1000007`. Only messages
+change.
+
+**A constant's initializer cannot write (13.1).** What it wrote was run at
+compile time and lost on every machine; now a constant whose working out
+writes anything is refused, saying what it wrote (`Comptime.runConst`).
+Sound: a program that was accepted and wrote nothing behaves the same.
+
+## Debug information in native builds (`glorious native -g`)
+
+`glorious native -g FILE OUT` writes DWARF (CodeView on Windows) as LLVM's
+metadata, and builds with `-O0 -g`, as C's `-g` builds: a debugger breaks
+on a line of the program (`break lists.glorious:55`) or on a function
+(`break sort`), shows a backtrace with the program's function names and
+lines, and prints the locals the source names, of their types. Without
+`-g` nothing of it is written: the IR is byte for byte what it was.
+
+**Where things are written reaches the native writer on Core's clauses.**
+A clause has `spots` (`Core.Spots`): the top-level function it is written
+in, the line and column of the statement each of its locals is made in
+(by the local's number, as `lays` is, and one more for its last form), the
+locals the source names (`let`, a parameter, what a pattern binds, a
+capture; whether it is a `let mut` cell), and, from the typed lowering,
+what each named reference points to. The elaborator records them as it
+appends binding forms (`St.at_`: the statement's place, back where a
+callable is written once its body is elaborated); the typed lowering keeps
+the numbering, so they stay true. `Spots` hashes and compares alike for
+every clause: where a clause is written is not what it computes, so what a
+compile keeps of the typed lowering is kept across an edit that only moves
+lines, and is given the clauses' spots as written now. The elaborator also
+says each constructor's type and field names (`Output.ctorTypes`), and the
+driver which unit each function is written in (`Compiled.fnUnits`), which
+`Main.debugOf` makes a file: the program's, a module's file (an inline
+module, the file it is in), none for the prelude and the library.
+
+**What the debugger is told** (`Native.Debug`): a subprogram per function
+written in a file of the program (a closure named after the function it
+is in, `sort::{closure}`, `main::{the scope of total}`); the prelude's and
+the library's functions have none, and where one is written in place its
+code is said to be the call's, so it is stepped over. Each instruction is
+at its statement's line (the entry's copies of the arguments at none, so
+that a breakpoint on a function is after them). A function written in
+place of its call (`inlineAt`) is a lexical block where it is of the same
+top-level function (an `if`'s or `match`'s arm, a block), else its own
+subprogram written in place (`inlinedAt`): the backtrace shows it as a
+frame. A named local is a variable of its slot (`llvm.dbg.declare`); a
+name declared again in a scope opens a block, so the later one is shown.
+Types come from layouts, said to be Rust's (`DW_LANG_Rust`), which the
+debugger prints as such: a struct by its field names (`Point {x: 1, y:
+2}`), a tuple struct and a variant by position (`Pair (7, 8)`), an enum a
+variant part on its tag byte (`Rect(Point {..}, Point {..})`), a reference
+or a box a pointer to what it points to, a `let mut` variable as its value.
+
+What it does not do: `next` over a statement that begins a scope the
+elaborator makes a callable of (a `let mut`, a borrowed `let`) runs the
+rest of the block, which is in that callable: `step` goes into it. A
+debug build of nbody takes 22 s against 0.32 s optimized; the other
+benchmarks run, unchanged in what they print.
+
+## Threads of the system's: what the VM shares, and deadlock through a join
+
+Two defects of `spawn_os` (`docs/concurrency.md` §7), both fixed.
+
+**The Rust VM: values were already counted atomically; what was not sound
+was elsewhere.** `lib.rs` has had `use std::sync::Arc as Rc` since
+`spawn_os` came (the decision above), so moving a value through a cell
+was not a race on its count. Two things were:
+
+- A machine for a thread C starts was made by `sibling(&*cb.vm)`: reading
+  the first machine (its `code`, through a `&Vm` beside the running
+  machine's `&mut`) while that machine ran. ThreadSanitizer on the VM
+  (`RUSTFLAGS=-Zsanitizer=thread cargo +nightly build -Zbuild-std`)
+  reported it on every program that starts a thread. Now the callback
+  carries what machines share (`Kin`: code, names, cells, taken when the
+  callback is made), and the compiler holds `Value` and `Kin` to
+  `Send + Sync` (a `const` assertion), so a type that is not shareable
+  cannot be added to either unnoticed.
+- What is not laid out in bytes in memory (a box, a callable, a reference
+  into one: `Lay::is_held`) was kept in a table of each machine's own,
+  under numbers each counted from 0, and the number written in memory. A
+  list one thread left in a `Mutex` read, on another machine, as whatever
+  that machine had under the number: a wrong answer, not a stop
+  (`tests/foreign.cases`, "A value a thread of the system's leaves in
+  memory": `3` where the VM gave `100`). Now such a value is boxed and kept
+  for the run (`hold`), its address the id: one store every machine reads,
+  ordered as the memory the id is in is. The table never let go of
+  anything either, so nothing more is kept; a garbage id written by unsafe
+  code is a fault the VM may not catch (zero and misaligned ones go wrong).
+
+Deep copies at the crossing were not taken: a value crosses inside cells
+and memory, at no one point a copy could be made.
+
+Measured on `/tmp/so/{fib,loop,sort}.gbc` (`perf stat`, user instructions
+and cycles; the machine shared, so cycles move by a few per cent run to
+run): before and after this change, fib 76.60 G instructions both, cycles
+35.65 G both; loop 514.1 G both, cycles 261.6 G → 257.0 G; sort 664.4 G →
+661.0 G, cycles 416.6 G → 413.8 G. The cost of `Arc` itself, against the
+same VM built with `std::rc::Rc`: fib 34.94 G cycles with `Rc`, 35.65 G
+with `Arc` (2 %); loop 271.2 G with `Rc`, 257.0 G with `Arc` (noise);
+sort 407.5 G with `Rc`, 413.8 G with `Arc` (1.5 %). Kept: a VM whose
+values cannot cross threads would need the copies above.
+
+**Deadlock through `join_os` is a stop.** The runtimes stop a take from
+an empty cell when every other counted thread waits on a cell, but a
+thread in `pthread_join` counted as running, so a thread holding a `Mutex`
+and joining one that wanted it hung. `join_os` now takes the thread's
+result from its cell first (the cell is emptied when the thread is made),
+and calls `pthread_join` only once the result is there: a joining thread
+waits on a cell, and the existing detection sees the deadlock, on the VM
+and natively alike, in the library alone. Blocking in C (a program's own
+`pthread_join`) is still not seen; that is unsafe code.
+
+That made the detection's own race show: a waiting thread whose cell had
+been filled, notified but not yet awake, still counted as waiting, so a
+take by the last running thread could stop a program that was not stuck
+(8 threads moving strings through two `Mutex`es: about one run in four
+natively). Each runtime now keeps the cell each waiting thread waits for,
+and counts as stuck only those whose cell is still empty
+(`Cells::stuck`, `HeapCells::stuck`); every take, put and thread's end
+wakes the waiters, which look again.
+
+**ThreadSanitizer natively.** `GLORIOUS_SANITIZE=thread` passed
+`-fsanitize=thread` already, but clang instruments only functions marked
+`sanitize_thread`, and IR given to it is not marked: nothing of the
+program was looked at. `glorious native` marks every function it defines
+under it. The runtime is not instrumented and its `Mutex` is a futex, so
+the cells' lock tells the sanitizer what it orders (`__tsan_acquire`,
+`__tsan_release`, found by `dlsym`: nothing in a program built without
+it). Many threads moving strings through cells: no report; T9's
+unsynchronised `ptr_write`s: reported. (`address` has the same gap and is
+left as it is: `vm/check-memory.sh` sees only what its interceptors see.)
+
+## `as` of floats, integer bounds, dot calls through `Deref`, comparisons of places
+
+- **`x as T` where `x` or `T` is a float converts, as Rust's `as`**: a
+  whole number to the nearest float; a float to a whole number without
+  what is after its point, the type's bound where it does not fit, 0 of a
+  NaN; `f32` and `f64` to each other. Core's types do not tell a float
+  from a whole number of its width (`f64` and `isize` are both 64 bits), so
+  the checker, once types are settled, writes each `int_as` call whose
+  operand or result is a float as one of three operations
+  (`Check.floatCasts`, `Elab.floatAsBody`): `int_as_float`, `float_as_int`,
+  `float_as_float`, one machine operation (`Prim.floatAs`, bytecode 49)
+  whose widths the typed lowering says. Before, the bits were copied
+  (`3u64 as f64` was `1.5e-323`). Natively through `sitofp`/`uitofp`, and
+  `fptosi`/`fptoui` with the bounds and NaN chosen by `select`. Not
+  changed: `as` between whole numbers stays checked (a value that does not
+  fit is wrong), and `-x as T` is `-(x as T)` (Rust: `(-x) as T`).
+- **`i64::MIN`, `MAX` and `BITS` of every whole number type**, written by
+  the prelude as each type's own constants (`impl u8 { const MAX .. }`); a
+  path whose head is a type no module declares (`i64` and the scalars)
+  finds them by their name in scope (`Modules.resolveValue`).
+- **A dot call sees through the receiver's type**, as Rust's receiver is
+  dereferenced (`derefReceiverByType`, and `dotAltReading` for which
+  function of the name is meant): of a type that implements `Deref`, what
+  `deref` gives of it (`w.peek()` of a `W<P>` is `P::peek(deref(&w))`,
+  read through where the function takes the value); else a borrow of the
+  receiver where a coercion the program declares makes it what the
+  function takes. `String` derefs to `str` so: `&str` is a value
+  (`StrRef`), there is no `str` a `Deref` could give a reference to, and
+  `coerce string_as_str` is Rust's deref coercion of `&String`:
+  `text.split_whitespace()`, `owned.contains("y")`.
+- **A comparison borrows a place it compares where it is not copied**:
+  a field through a reference (`a.0 < b.0` of `&(String, i64)`), an
+  element (`v[1] < v[0]`), a field of an element, what a reference points
+  to. The front end leaves such operands as they are (it named them first
+  by value, which copied); the checker finds a place's type on a copy of
+  what is known, as a dot call's receiver's is, and compares what is not
+  copied by `eq`, `lt` and the rest of the borrowed places
+  (`Elab.compareNode`). Copied values are still compared by value.
+- Not done: `match` on text literal patterns (a front-end rewrite of a
+  clause with a text into a test with `==` and the later clauses as a
+  callable met the elaborator's cells: a name a generated pattern binds was
+  borrowed and not made a variable); `String::from("x") == t` in a `while`
+  is still refused ("`while` may use what it is given more than once");
+  the `if` without `else` that allocates its body's captures (its value,
+  `Err(body)`, is the value of the block it ends, which the escape analysis
+  takes to outlive that block's frame).
+
+## The use checker's index out of bounds: a rewritten clause's statements read against the function's body
+
+**Cause.** The count of uses of a binding is made once the function is read
+(`countUsesNow`), of the function's body, or of a body made of it: for a
+variable that gives its value away, its statements with the reads of its
+parts left out (`lessPartsStmts`); for a callable's clause where the checker
+applied coercions anywhere before, the clause with them written out
+(`coerceClause`). Such a rewrite pushes the statements it changes anew, past
+the function's own. Where every part of the name read is copied
+(`checkUsesOf`, `copiedParts`), the reads were written `%copied(x.f)` both in
+the body counted and in the function's body by the same statement numbers
+(`copiedReads x body st.body`): numbers of the rewritten body, read against
+the function's, which has no such statements (`index out of bounds` in
+`Body.unlocated`, and the default statement read instead). Whether any
+coercion had been applied before the function was checked depends on which
+functions a job checks before it, so on where things are in the library's
+texts, and a warm cache checks nothing.
+
+**Fix.** The reads are found once, in the body counted, as expression nodes,
+and those nodes are written `%copied` in both bodies (`Flat.copiedReads`
+takes the reads). Right, not only quiet: a rewrite (`FRewrite`) keeps every
+node it does not change at its place and only pushes new ones, and neither
+rewrite changes a read of a part of a name (the coercions wrap calls and
+results; `lessPartsStmts` replaces the reads, so none is found in what it
+counts, and nothing is written for them, as the count did not see them). So
+each read found is the same node in the function's body, the one the count
+saw.
+
+## Gaps fixed: a receiver place before a field borrowed through an element; a temporary in a comparison; nested patterns through references; a field that holds a reference as a receiver; a variable rebuilt of itself
+
+**`c.map.remove(&c.nodes[i].key)`.** A field borrowed through what an
+expression points to has its reference named before the statement
+(`Parser.hoistStmt`), which is refused where something that does something
+comes before it. The receiver of a dot call that is a place, a variable or a
+field path of one (`placePath`), is no longer such a thing: the call borrows
+it, or reads it, when it is made, after its arguments, as Rust's two-phase
+borrow of a receiver is used only then; the reference named first is held
+across the call, so a conflict with the receiver's borrow is refused as
+before. (A receiver taken by value and copied is read after the element's
+reference is computed, where Rust reads it before: different only where
+computing that reference writes the receiver's place without keeping a
+borrow of it.)
+
+**`if(s.clone().as_str() == t.as_str())`.** An operand of a comparison that
+is not a name is named first (`receiverExpr`, `MadeAs.compared`); what a dot
+call in it is made on was named for that `let` alone and let go where it
+ended, while the operand borrows it. Those values now live in the
+comparison's own block, till the comparison is made (`nameBorrowsStmt`), as
+Rust keeps a temporary to the end of its statement. A program's own `let x
+= s.clone().as_str()` is still refused, as Rust refuses it.
+
+**`Some(J::Null)` of an `Option<&J>`.** Where a callable's parameter type is
+known (`checkArgsIn`), each part of a clause's pattern that asks something
+of a value (a constructor, a tuple, a constant, a whole number) and meets a
+reference inside the type is written `&Pattern` (`refsInside`), and the
+clauses are written out as the resolver writes a program's nested `&P`,
+which is now one function for both (`Flat.nestedRefs`, from the resolver's
+`nestedRefsF`, its names locals of the body): Rust's default binding mode,
+the names inside binding references. The whole of what is matched is read
+so as before.
+
+**`p.items.len()` of `items: &'a Vec<i64>`.** A dot call's receiver that is
+a field path of a function that borrows it for reading was borrowed,
+`&p.items`, a `&&Vec`. Where the field holds a shared reference
+(`fieldHoldsShared`), the field is given as it is, the reference copied, as
+Rust's receiver is (`writeFieldReceiver`, `borrowFieldReceiver`).
+
+**`left = E::B(left, E::N(1))` in a loop.** A mutable variable whose value
+is given away is never looked at again, and one that is not has each read
+copied, so reading a non-copied variable to build what it is assigned was
+refused. An assignment to a mutable variable whose value is built of what it
+holds by constructors and tuples alone, the variable named once among names
+and whole numbers, has that read written `%refilled(x)` (`markRefills`,
+`Mark.refilled`), before the statements after the variable are read: what it
+holds is taken out there and put back by the assignment, so the read is
+neither a copy nor a move (the count of uses and `givenAway` see nothing
+given away; a borrow of the variable is still refused by the assignment),
+and the assignment lets nothing go (no drop site). Sound because nothing can
+leave the statement between the two: building a value with constructors runs
+no code that could jump, perform or stop, so the variable is never seen
+empty. A variable moved out and assigned again later (`take(a); a = ..`) is
+still refused.
+
+## C interop: `#[repr(C)]` by value, `extern "C" fn`, libraries and headers
+
+What C is given grows from whole numbers, floats and addresses to C's own
+records, C-callable functions written in the language, named libraries,
+and a header.
+
+- **A `#[repr(C)]` struct is laid out as C lays it out.** The layout every
+  type has (`Lower/Layout.lean`: fields in order, each at its alignment,
+  the whole a multiple of the largest) is x86-64 C's for a struct of whole
+  numbers, floats, addresses, arrays of them and such structs, so nothing
+  in the layouts changes; what the attribute adds is the struct's *shape*,
+  `T::c_shape()` (`Syntax.cShape`: size, alignment, and which of the first
+  sixteen bytes hold whole numbers and which floats, one number), worked
+  out at compile time from its fields (`c_shape_then` in
+  `library/prelude/layouts.glorious`). Its fields must be such types: a
+  `Bool`, a tuple, a reference or an enum is refused (`std::c::c_bool` is
+  C's `bool`). C's type names (`c_int`, ..) are the types they are in its
+  fields, as in an `extern` block.
+- **By value, where the System V convention puts it.** An `extern "C" {
+  fn f(s: S) -> R; }` with a struct writes it to memory of its own
+  (`c_given`) and gives the foreign call its shape and address (kind `3` of
+  the base-four kinds); the native writer and the Rust VM classify it from
+  the shape: sixteen bytes or fewer in one register per eightbyte (a float
+  register where the eightbyte holds floats only) while enough are left,
+  else in memory on the stack (`byval`). A struct given back is written by
+  the call to memory the wrapper made (`c_room`, `cStructKind`): from
+  `rax`/`rdx`/`xmm0`/`xmm1`, or by C itself through a hidden pointer
+  (`sret`) past sixteen bytes. By pointer a struct is `*const T`/`*mut T`
+  to memory where it is (`alloc_of`, `ptr_store`, `ptr_load`), which
+  needed nothing new.
+- **`extern "C" fn name(..) -> R { .. }`** is a function written in the
+  language that C can call, by its name or `#[export_name = ".."]`; `pub`
+  ones are exported. Natively each has a bridge (`Native.bridge`): a
+  function with the C signature (`name$c_signature`, worked out at compile
+  time) that writes what C gives into slots of the function's own layouts,
+  calls it, and gives back what it gives as C takes it; one that unwinds
+  stops the program ("the program went wrong in a function C called"), as
+  a callback does. `c_callback(name, n)` of one gives the bridge's address
+  natively, so C may pass and take structs by value and floats; on the
+  Rust VM it gives C's whole numbers to `name$c_entry`, which hands them to
+  `name` as its pointers and integers: there, a callback takes and gives
+  whole numbers and addresses only, and `c_callback` of one that takes or
+  gives a float or a struct by value stops the program, saying it is given
+  to C natively alone (`name$c_native` marks it). `c_callback`'s callable may now take and give any types; C
+  has to get them right.
+- **`#[link(name = "m")]`** on an `extern` block links `-lm` natively (and
+  passes it on a cross build). The Rust VM still looks in the process and
+  then C's library of mathematics.
+- **A program C links against**: `glorious native --lib FILE OUT.a` is the
+  runtime's archive with the program's object added, no `main` of its own
+  (a program that writes none and has an `extern "C" fn` is given one that
+  does nothing; its `extern "C" fn`s are the roots); each bridge makes
+  the runtime ready the first time C calls in (`glo3_enter`).
+  `glorious headers FILE OUT.h` declares the `#[repr(C)]` structs (each
+  after those it holds) and the `pub extern "C" fn`s in C.
+  `tests/c/run.sh` builds `tests/c/lib.glorious` so, compiles
+  `tests/c/main.c` with `cc` against the header, and compares what it
+  prints.
+- **Not done**: other targets' conventions (aarch64, Windows: the shapes
+  are x86-64 System V's); `long double`, `__int128` and over-aligned
+  structs by value; a `c_bool` parameter of an `extern "C"` function; C
+  function-pointer types (an address is `usize`); `T::c_shape()` of a `#[repr(C)]` struct of a library module other
+  than `std::c::c_bool` when only the modules a program needs are read.
+
+## A result of `()` shows nothing on the Lean machines too
+
+The Rust VM and native programs stopped showing a `main`'s `()` (as Rust
+shows nothing), but the Lean machines still showed it, so the selftest
+held the Rust VM to the old text. Now `showResult` leaves out a result of
+`()` as well, and every machine shows the same: what the program wrote, then
+its result unless it is `()`. The seven expectations that ended in `()` (six
+cases, `examples/tasks.glorious`) no longer do; a program that writes
+nothing and gives `()` shows nothing at all, and the Rust VM's comparison
+takes an empty expectation as no output.
+
+## Front-end gaps (FrontGaps)
+
+- **Integer literals past `i64`.** An unsuffixed literal is bounded by the
+  widest whole-number type (128 bits) in the parser (`Parse.plainInt`); whether
+  it fits the type it is of is the checker's (`literalAt`, and `settleIntLits`,
+  which now checks `i64` too). The number a scalar maker is given,
+  `u64_of(18446744073709551615)` of a suffixed literal, is the scalar's value
+  and is not settled as an `i64` (`Check.heldLiterals`); a `u128` past
+  `i128` is held as the same bits with a sign where the checker makes it
+  (`Elab.scalarBody`), as a suffixed one was.
+- **`<*const`.** The lexer splits `<` off a run that is exactly `<*` before
+  `const` or `mut` (spaces between allowed): no operator goes on to a keyword.
+  Mirror in `tools/front/lex`: in `operator`, `one` is also true where
+  `j == i + 2`, `c` is `<`, the next byte is `*`, and the word after it
+  (after spaces/tabs) is `const` or `mut`.
+- **`;` before a body.** `parseFn` looked for `;` before `{` whether or not the
+  function was `#[intrinsic]` (Lean lifts `←` out of `&&`). Now only an
+  intrinsic's `;` is taken; elsewhere `expected `{``. Mirror in
+  `tools/front/syntax`: a function's `;` instead of a body only under
+  `#[intrinsic]`.
+- **`#[repr(C)]` refusal** names the first field C has no value of and its
+  type, at the struct (`field `on` of `Flags` is a `Bool`: ..`).
+- **Invalid UTF-8.** A program's texts are read as bytes (`readSource`); one
+  that is not UTF-8 is refused at the line and column of the first byte that
+  begins no character. What the driver cannot read is said and ends with 1,
+  not as an uncaught exception.
+- **Names the compiler itself knows** (`builtinNames`: `Z`, `B0`, `swap`,
+  `index`, ..). A program's first module that declares one no longer renames
+  the prelude's (which the compiler names by number): the program's is a name
+  of its own, `Z%0`, shown as written (`shownFnName`, `Check.bareName`).
+  Other names collide as before (the prelude's becomes `prelude::name`).
+- **A compact callable of one tuple** where a callable of n ≥ 2 arguments is
+  wanted as a clause's result or a typed `let`'s value takes the tuple as the
+  arguments, as an argument did (`Check.tupledFor`).
+- **Top-level values that need themselves** (`let`/`const`, through each
+  other or the functions their values name) are refused with the way round
+  (`Check.Program`), instead of overflowing the stack or not ending.
+- **A struct constant written with its fields** is written out (the resolver
+  notes the record's constructor as a value name), so it is a pattern.
+
+## `match` on texts, comparisons in callables, what an `if` lets go, `-x as T`
+
+- **A text is a pattern, as Rust's `&str` is** (`match(s) { "a" => .., _
+  => .. }`, `match(s.as_str())`, and inside tuples and constructors,
+  `("a", n) =>`, `Some("x") =>`). The parser writes a callable's clauses
+  out where one has a text (`Parse.textClausesOf`): from the first such,
+  one clause that takes the whole value, tests it and, where the test
+  fails, gives the whole to a `match` of the clauses after it. A text alone
+  is compared, `whole == "a"`; a pattern with texts in it is tried through a
+  reference to the whole, its texts named and compared (`match(&whole) {
+  &(t0, n) => *t0 == "a", _ => false }`), and where that holds the whole is
+  matched again with the texts let be, for what the pattern's names bind.
+  So nothing is taken from the whole for the test: what is not copied in it
+  (a `String` beside the text) is all there for the clauses after. Whether
+  the clauses cover every value is whether those without a text do (no text
+  is every text: a value whose texts no pattern names is matched by the
+  same of them as one with the texts it has), so their patterns are tried,
+  through a reference, where the first text clause is, and the checker
+  refuses them if they do not cover the type; the clauses after a failed
+  test end with one that is never reached (`rest_unreached`), as an array
+  pattern's do. A `match` of texts alone is refused when read ("a text
+  pattern is of one text, not every one"), as Rust's is. Not among a
+  handler's arms; not with an array pattern with `..` in the same `match`.
+  Round 1's attempt failed building Core because the name of the whole, a
+  clause's, was borrowed in a clause whose first statement had no place: a
+  name a clause binds is made a variable where the clause's first statement
+  is placed (`Elab.heldFirst`), and only there; the statements written now
+  have the places of the pattern's first tokens.
+- **A name a callable takes from where it is written, compared there by
+  reference, is borrowed** (`Check.comparedBorrowed`): what a callable
+  takes of each name is read of its clauses before they are checked
+  (`inferCallable`), and a comparison is made one by reference only as it is
+  checked (`compareNode`), so `t == u` in a `while`'s body took `t`, and a
+  body called again and again could not. A comparison an operand of which is
+  a name of the scope, of a type known and not copied, whose other operand
+  is a name or a place (as `compareByType` reads it), is now read as the
+  borrow it will be. `String::from("x") == t` in a `while`, as Rust. So a
+  callable given back out of the name's scope that compares it is refused
+  (it borrows what the scope lets go), as Rust's closure without `move` is;
+  before, it took the value, and could be called once only.
+- **What an `if` without `else` gives, let go, lets go of what its body
+  gives** (`Check.discarded`): where a statement's value is that of `if(c) {
+  .. }` or of `a else { .. }`, a body of it whose last statement is another
+  such conditional ends with unit, that conditional a statement whose value
+  is let go there. `if(c) { .. }` gives `Err(body)` where `c` fails, so
+  before, `if(a) { if(b) { x = 1 } };` gave out of the outer body the inner
+  body, a callable made in the outer body's frame, which then had its
+  captures on the heap (`glo3_env_alloc`) on every run. And
+  `if(a) { .. } else if(b) { .. };` without a last `else` was refused (the
+  fallback gave the inner `if`'s `Result`, the first body unit); it is unit
+  from either side now, as Rust's. Only a placed statement is so changed
+  (what a statement lets go is known by its place, `Elab.DropSite`): the
+  block `else if` writes has its statement placed where the `if` is. The
+  program of the gap (20 000 000 times round a `while` whose body ends so),
+  natively: 20 000 environments made for 30 000 rounds before, none after;
+  ~800 ms before, ~320 ms after.
+- **A prefix operator binds tighter than `as`**: `-x as T` is `(-x) as T`,
+  as Rust's. The grammar: the operand of a prefix operator is read by
+  precedence climbing from the operator's precedence, as before, except
+  that an `as` right after its first operand is not that operand's
+  (`parseBinary`'s `noAs`) but applies to the prefix operation once it is
+  made (the `withAs` after the unary expression); an `as` after a later
+  operand of an infix operator inside the prefix operand stays that
+  operand's, as `as` binds tighter than every infix operator. `-3 as u8`, a
+  literal, was already `(-3) as u8`.
+
+## Soundness gaps: a move into a name, `Use` classes, `is`, top-level `let`, moving and assigning again
+
+- **A value given to a name is given away.** The count of uses along paths
+  (`Check/Uses.lean`, `runStmts`) followed `let t = x` as another name of
+  `x`, so a value with a `drop` given to a `t` nothing read was not counted
+  as used, and `let t = s; take(s)` ran `drop` twice (a memory fault on the
+  VM). Where giving away is a use (`ACtx.handed`: a value with a `drop`, a
+  box, or one used at most once), each time the value a pattern takes holds
+  the binding is a use, and the names it binds own what they take: each is
+  counted as its own binding.
+- **A type said `Use<[0, 1]>` is used where it is given away.** Such a type
+  made of copied fields was counted as a resumption is, by what the callee
+  does with it, so `take(t); take(t)` of a `take` that ignores it was
+  accepted. Its giving away now counts as `drop`'s does (`onceBy`). A `Use`
+  bound asks for one of the three classes (specification 7.1): `[0, 0]`,
+  `[1, *]` and the like are refused where they are written.
+- **A top-level `let` is of a type that can be copied** (specification 20):
+  it is computed again where each use is, so a value with a `drop` or one
+  used once would be made anew at each, and was laid out wrong on the VM.
+  Asked of its value alone (`copiedLet`), so `None`'s `Err(())` is not
+  asked of the `T` its use is at; a `const` is worked out once and is not
+  asked.
+- **`is` only looks** (specification 9.3). The resolver gives the test its
+  subject marked, `%is(subject)`; the checker (`observedTest`) borrows a
+  variable whose value is not copied and writes the pattern `&Pattern`
+  (`Flat.byReference`), so its names bind references and the variable is
+  still whole after; anything else is given as it is. A test whose names
+  were used as values of such a type (`close(g)`) is now refused as a
+  reference given where a value is wanted, as Rust's `if let Some(g) = &f`.
+- **A variable moved out and assigned again** (`markMovedRefills`): a read
+  of a mutable variable whose next mention is an assignment of it in the
+  same block (the read made where its statement runs, not in a callable or
+  a block), as Rust's move that the assignment makes whole again. The read
+  is `%refilled(x)` and a move (no borrow of the variable may be live, no
+  callable that uses it may still run, `checkLoans`), and the assignment
+  destroys nothing. Between the two the variable holds nothing, so what
+  runs there must come back (`leavesIn`): no operation (a handler that does
+  not resume would run the variable's cleanup on what was given away), no
+  jump, no handler, no callable whose effects are not known to be none;
+  otherwise it is refused, saying to use `replace`. A loop body that gives
+  the variable away and fills it again is the same. (A field moved out and
+  assigned again, `let a = p.a; p.a = ..`, is matched the same way, but the
+  field's assignment is not yet recognised as one, so it is still refused.)
+- **A callable that borrows a variable with `&mut` through a dot call
+  assigns it.** Whether a dot call's receiver is borrowed is decided as the
+  callable's clauses are read, after what it captures was said; a callable
+  `{ => v.push(3) }` was taken to only read `v`, so calling it while `&v[0]`
+  was held was accepted (a reference into a buffer `push` may move). The
+  receivers found borrowed with `&mut` are written into what it touches
+  once its clauses are read.
+- **Not changed: a callable that mentions a mutable variable does not
+  borrow it** (above, and `docs/soundness.md` F6), which departs from
+  specification 8.2's unique capture of a stored closure: reading the
+  variable while such a callable lives reads its current value, and no
+  reference can see a change it should not (calls are checked against live
+  borrows, a move out is refused while a callable that uses the variable
+  can run, `spawn` needs `'static`). Cases pin it (`(bump(), n)`, `bump`
+  and `get` together).
+
+## Handlers whose arms resume once, last, run in place natively
+
+`bench/effects.glorious` natively ran ~46x Rust's instructions: every
+operation was a fiber switch there and back, a block of the heap for its
+arguments and one for what it was resumed with, and a call of the arm
+through a resumption. Most arms resume once, at their end (`op(x) => v`,
+and `op(x, k) => .. k(v)` with `k` read nowhere else).
+
+**Decision: natively, a handler of resumptive operations whose every arm
+resumes once, last, on every way it gives a value (`Native.resumedLast`),
+installs no fiber.** Each such arm is made a function of its own whose last
+call `k(v)` gives `v` (`Native.directArms`). The handler puts a record (the
+one before it, its captures, its scope, and each operation's arm, by
+operation) in a slot of its frame and makes it the innermost of the
+stack's (`@glo3_handlers`, a thread-local of the module's, which the runtime
+is given: `glo3_handlers_from`); it takes it off as its thunk returns or
+unwinds. A perform calls the arm of the nearest handler of it, where it is
+performed:
+
+- **Found on the running stack** (`@glo3_near`, in the code), the arm is
+  called with the handlers before the record as the innermost; **on a stack
+  a fiber runs from** (`glo3_far`: each fiber keeps its stack's handlers
+  while it does not run, `Fiber::handlers`, and says what its own handler
+  serves, `Fiber::ops`), the arm runs as that stack (the runtime's running
+  fiber is that one while it runs, `glo3_far_back`). Where the nearest is a
+  fiber's handler, or none, the operation is performed as before. So what
+  an arm performs is served outside its handler, as on the machines.
+- **Known where it is written**: a perform in the thunk of such a handler
+  written in the same function calls the arm directly (`St.statics`); and
+  a copy of a function that may perform its operations, made there
+  (`handlerSpec`, `handlerBase` in what a copy knows), looks at its entry
+  whether the innermost handler is one with those arms (else it is the copy
+  that does not know), and calls them directly too. Such a copy is not
+  written in place where those arms are not known so (`inlinable`): it is
+  called, and looks. (Written in place in `loop`'s copy, which knows
+  nothing of the handler, the state loop's body had lost what it knew and
+  looked each operation up: 74 instructions a step, 25 since.) An arm that
+  performs nothing and calls nothing that may (`quietFns`) is called
+  without taking the handlers off.
+- **An arm that leaves without resuming** (an exit, an operation it raised,
+  its stack cancelled) lets the computation go, as a resumption no one
+  resumes or cancels is (`docs/soundness.md`): unwinding is marked so up
+  to the handler's scope (`glo3_arm_left`, `Unwinding::abandon`), and a
+  cleanup it passes is not run (`glo3_abandoning`). An operation the arm
+  raised goes to the handler's scope first and is raised on from there
+  (`glo3_handler_left`), past the handlers between, as on the machines.
+- A stack run out of is told by every fiber stack the thread made, not by
+  the running fiber's (an arm may run as another stack's).
+
+Measured (instructions, `perf stat`): effects 10.72G to 1.29G (Rust 0.23G);
+then 0.74G with blocks used again (below). The suite's 158 programs that use `handle` (and run) and the
+examples give the VM's output natively.
+
+## A block a clause takes apart is used again for what it builds
+
+Natively a value of a type that holds itself is a block of the heap, and a
+clause that takes one apart frees it (`freeTaken`). `insert` into a tree
+takes a node apart and builds one at each level: a `free` and a `malloc`
+each, 0.84G of effects' instructions.
+
+**Decision: in a function being written, a block a clause takes apart is
+kept in a slot of the frame, not freed; building a value of a box of the
+same size and alignment (any constructor, any type) takes it from there
+where it is still there on that way, and makes a new one where not
+(`build`).** What is left in the slots is freed, and they are emptied,
+before each way out of the activation (a return, a call in its last place,
+unwinding) and each way back to its start (`freeReused`). The clause owns
+what it takes apart (as `freeTaken` already took): its bindings are copied
+out first, and nothing else reaches the block. Each slot is null at the
+entry, so LLVM drops the frees where nothing was kept. Functions written
+aside (a fiber's body, a driver) free at once, as before.
+
+Measured: effects' trees 0.84G to 0.29G of instructions, effects 1.29G to
+0.74G; binary_trees 14.37G to 14.15G. Checked natively against the VM: the
+suite's programs with an `enum` (70 that run), and 30 of them with
+AddressSanitizer (no error, no leak).
+
+## The library's copies of an implementation for every type, among the library's units
+
+**Cause.** `Syntax.expandBlankets` wrote every copy of an implementation for
+every type (`impl<K> Query<K> for K`, one per type) after all the items. The
+library is checked once (`Driver.checkFirstPart`) as the first `count`
+items of every program, which must be them item for item; with the
+library's own implementation for every type, its copies came after the
+program's mark and items, so a program's first `count` items were not the
+library's, and the copies past `count` were declared again on top of the
+library's check: "`Query<()>` is implemented twice for `(tuple0)`", more of
+them the more items the program has.
+
+**Fix.** Each copy goes at the end of the region of units where its
+implementation and its type are both declared (`expandBlankets`, by the
+units' marks), so the library's copies are among the library's units, the
+same in a program as when the library is checked alone; a program's own come
+in its own units. Each copy is numbered by the implementation it is a copy
+of, as written, and how many it gave before (not by a count across all of
+them), so a program's own implementations for every type do not renumber
+the library's.
+
+## A comparison's temporaries let go where it is made; reads through a `&mut` held together
+
+**Leak.** A statement in a block an expression makes (a comparison's,
+`%block`) has no place of its own to the elaborator (`untraitStmts` starts
+such a block at `(0, 0)`), but the checker said where what a `let` in it
+lets go is by the enclosing statement's place, so the elaborator never found
+it: what a dot call in a comparison inside an `if` was made on
+(`s.clone().as_str() == t`) was never let go. The checker now reads such a
+block from no place too (`inferExpr`, `.labelScope`), and the name-based
+exception for `%compared` is gone: the value is let go where the
+comparison's block ends, right after the comparison.
+
+**`found[j - 1].order > found[j].order` of a `found: &mut Vec<_>`.** An
+element read through a name that holds a reference was given the reference
+itself (`elementBase`); a `&mut` used so is lent, and a comparison that
+keeps the first element's reference while it reads the second
+(`compareNode`) was refused. An element read for reading through a `&mut`
+the name holds now borrows from it for reading, `element_at(&*found, i)`, as
+Rust's `found[i]` is: two such reads can be held at once, and nothing is
+held past the comparison. Writing (`place_at`) is as before.
+
+## A field moved out and assigned again; the `Use` bound refusal
+
+- **A field moved out of a variable and assigned again** (`let a = p.a;
+  p.a = ..; let q = p;`), as Rust's move out of a field that the assignment
+  makes whole again. A variable of a type without a `drop` whose fields are
+  written is one variable per field (`p.a`), and `p.a = v` is written
+  `*(&mut p.a) = v`; so the move then assign again of a whole variable
+  (`markMovedRefills`, above) takes that target as an assignment of `p.a`
+  (`wholeTarget`) and is the same rule. The code written for a field path
+  (`p.a` read as a part of `p`) that nothing reached is gone. The machine's
+  own operations between the two come back (`leavesIn`): a text written,
+  `String::from("z")`, builds its characters with them.
+- **A `Use` bound outside the three classes is refused naming it**:
+  "`T: Use<[0, 0]>` is none of the three classes a type has: ..".
+- **A copied value read and then assigned is no move.** The rule's question
+  of what runs between asks nothing of a variable whose value is copied
+  where it is read (`readCopies`: a whole number, a type with nothing to
+  destroy and not used only once, a type parameter said `Use<[_, *]>`):
+  `f(n); n = left` of a `usize` in a sort was refused.
+
+## Front-end gaps, second round (FrontGaps2)
+
+- **The build cache's stale "types of the program's Core are not found".**
+  Reproduced with two programs at one path and one cache: `fn main() {
+  say(1) }`, then `fn main() { say('a' == 'b') }` ("function 47 (`u8`):
+  hint 0 not found"). The Core was the same as a fresh compile's; what
+  differed was what finding its types read of the checker's node types:
+  `Elab.Output.fnNodes` said function 47 was `Mul::*@usize`. **Cause:** an
+  elaborated function's job (`ElabOut`) kept the nodes of its own clauses
+  under the number the function had in the compile that made the job, and
+  a compile that took the job put them back under that number; the job
+  reads where the counts stood (`elabAt`) and the places of the functions
+  it names (`fnPlace`), but not its own place, which moves when another
+  program at the path reaches its functions in another order. **Fix:** its
+  own nodes are kept apart, without a number (`ElabOut.ownNodes`), and put
+  at the function's place in the compile that takes the job; its closures'
+  are numbered from where the count stood, which the job reads. Script:
+  `scratch-FrontGaps2/samepath2.py` (each program of chapters 03, 05, 04,
+  06, 13 at one path with one cache, compared with a compile of it in a
+  cache of its own; a compile with `GLORIOUS_FRESH` in the same cache, as
+  the first script made, saves over what the path kept, so it never held
+  more than one program's jobs): 15 of 269 differed before, 1 after
+  (`while-callable-condition`, the checker's "its signature says too
+  little", not yet found). `replay.py` reduces a sequence.
+- **`Type<Args>::f(..)`.** Grammar: after a name (a path, not a field),
+  `<` types `>` followed by `::` and a name is a type with its arguments
+  and a member, then optionally `<` types `>` the member's own, then the
+  call's arguments; it leaves the parser as `%inst(call, (%ownAt(Type<A>),
+  own..))`. Each function of `impl<..> Type<..> { .. }` carries in its body
+the type it is a function of, at its type parameters (`Body.ownSelf`,
+resolved with the function's types). (First written as a type alias beside
+each function, `Type::f%Self`: an alias is a name of the module, so two
+functions of one name were said as an alias declared twice.) Where aliases are written out
+  (`Flat.expandAliases`, `ownAtCalls`), the type written is matched against
+  that type, which sets the implementation's parameters; the function's own
+  are the types written after it, in order; the rest are left to be found
+  (`_`). One of another instance (`B<u8>::one` of `impl B<i64>`) is
+  refused there. Not done: a constructor (`E<u8>::A(5)`), where the
+  rewrite is not reached and the checker says "unknown type `%ownAt`".
+  Mirror in `tools/front/syntax`: the same continuation after a name's `<`
+  types `>`.
+- **A lifetime is not a type** (specification 13.1): `parseType` refuses a
+  lifetime; a type's argument (`parseTypeArg`: a path's, `<T as Tr<'a>>`,
+  a bound's, `f<'a, T>(..)`, `R: Get<'a>`) may be one. Mirror: the same
+  split in `tools/front/syntax`'s type parser.
+- **Conflicting fixities** (specification 14): two declarations in one
+  module of an operator's infix fixity (or its prefix one) that differ are
+  refused where the module's fixities are collected (`textSyntax`,
+  `collectFixities` with `refuseConflicts`); the same said twice is
+  accepted. Mirror: the same check where `tools/front` collects fixities.
+
+## Sorting in the shape of Rust's driftsort; the order asked only while the `Vec` is whole
+
+`bench/sort` natively was 293.2 million instructions (`perf stat`, user),
+Rust's (`-C opt-level=3 -C overflow-checks=on`) 242.3. Counted per
+instruction (callgrind, the binary alone): the four-at-once merge loop was
+14 instructions per element per pass (two loads, a compare, `setl`/`cmov`,
+the store, two index updates, plus register rotation and destination
+bases reloaded from the stack), 16 passes from runs of 16; the runs 38
+million more. Rust does not merge random elements: its stable quicksort's
+partition is 8.75 per element per level, and its levels are as many.
+
+`Vec::sort_by` is now Rust's shape (`library/prelude/vec.glorious`):
+
+- **Runs** (`vec_drift`): a run found in order (strictly the other way:
+  turned round) is kept if at least about √n long (Rust's `sqrt_approx`;
+  for every n, where Rust below 4096 takes `min(n/2, 64)`, a tuned size);
+  between them stretches of √n are left unsorted, two unsorted ones are
+  one, and where one of two is sorted the other is quicksorted and they
+  are merged; a run is merged with the next once powersort's depth says
+  so. Random elements: one quicksort of all.
+- **Quicksort** (`vec_quicksort`): pivot the median of three, each the
+  median of three in its eighth, while an eighth has an element (Rust's
+  `median3_rec`, whose 64 is that); after 2·log2 n partitions of a part
+  it is sorted by runs made by the small sort and merged. Where nothing
+  goes before the pivot, the part is split into those not after it (done)
+  and the rest. Rust's left ancestor pivot is not kept (it would be a
+  bitwise copy of an element; without it such a part costs one partition
+  more).
+- **Small sort** (`vec_small_sort`, at most 32: two halves, each a network
+  of 8 lengthened by insertion to twice that): Rust's
+  `small_sort_general`.
+- **Partition without a branch and with no select**: each element is
+  written both to the front's next place and to the back's, and the
+  front's count moved past it or not; a place written for the other side
+  is written again by the next element, or is the last of both and holds
+  the last. 7 instructions an element and 4 for each four (Rust: one
+  store through a `cmov`ed base, 8.75).
+- **No reversing copy back**: the back of the scratch memory holds its
+  part last to first; it is copied back as it is, with the front, in one
+  `memmove`, and the next partition of that part reads it from its end
+  (`turned`). A part reaching the small sort turned is turned round once
+  (3.8 million instructions; Rust's reversing copy is 20.3 million).
+- **Every element in the `Vec`, once, whenever the order is asked**: the
+  partition, the networks, the insertion and the merges write only the
+  scratch memory, and what they made is copied back after (Rust keeps
+  that with drop guards). A comparison that does not come back (an effect
+  handled outside the sort) used to leave elements copied twice and
+  others lost, a double free natively; a case now stops a sort at every
+  13th comparison. Elements of size 0 are not sorted at all, as in Rust.
+- The scratch memory: n + 32 elements (2n where n ≤ 32: the small sort
+  alone).
+
+Measured (`perf stat`, instructions / branches / misses, millions): before
+293.2 / 19.5 / 0.18; now 225.8 / 16.2 / 0.81; Rust 242.3 / 15.7 / 0.87.
+Callgrind, ours then Rust's: partition loops 127.7 / 144.3, copying back
+(`memmove`) / Rust's reversing loop 20.3, small-sort merges 11.3 / 13.6,
+networks of 8 12.1 / 13.6, pivots 5.2 / 5.7, turning parts round 3.8 / 0,
+the rest (insertion, partition ends, calls) 38.7 / 26.4. The other
+benchmarks: the same counts. Cycles are not below Rust's (about 90 million
+to 82, on a machine under load): `llvm-mca` (znver3) puts the partition
+loop at 8 cycles per four elements, Rust's at 6: eight stores, and the
+pivot read again for each element (LLVM cannot tell the scratch memory's
+writes from the `Vec`; Rust's slices say so), and `mem_alloc` zeroes the
+scratch memory (`glo3_alloc_zeroed`: a `memset` of 8 MB, about a million
+cycles).
+
+On the VM the partition is written with addresses and byte offsets (each
+`ptr_elem` is a multiplication there, an addressing mode natively): a
+sort of 100,000 there 54.4 billion host instructions with the old sort,
+51.3 now.
+
+Tried and not kept: one store through a select of the front's place or of
+the offset (`f + (c ? 0 : d)`): LLVM folds it to a select on the
+loop-carried place and x86's cmov conversion makes it a branch (8.6
+million misses, three times the cycles); one loop for both directions
+with the stride a value (7 instructions more per four, no displacement
+addressing); the place kept as a byte offset from base pointers (254
+million).
+
+## References are `noalias`; slices passed as two words; the partition as Rust's
+
+Rust's sort took fewer cycles than ours with more instructions: our
+partition loop read the pivot again for every element, since LLVM could not
+tell the scratch memory's writes from the `Vec`'s elements (Glorious told it
+nothing of references, "Bounds checks and `noalias`").
+
+- **What native code is told** (`Lower.paramAttr`, `FnLays.attrs`; the
+  argument in `docs/soundness.md`, "What native code assumes of
+  references"): a parameter declared `&mut T`, and the address of a
+  `&mut [T]`, is `noalias`; one declared `&T`, and the address of a `&[T]`,
+  `noalias readonly`, unless `T` holds an `UnsafeCell` in its own bytes.
+  Whether a reference is `&mut` is read from the declaration
+  (`Types.refParams`); a type parameter that is a reference is not marked.
+  The marker is the prelude's `UnsafeCell<T>` (`unsafe_cell_new`,
+  `unsafe_cell_get`), found as `PtrMut` is, by its declaration. No library
+  type needs it: what changes behind a `&` today (the cells of
+  `std::thread`, a `Vec`'s elements) is reached through a number or a
+  pointer the value holds, not through the reference.
+- **Slices as two words.** A value of an address and a whole number (a
+  `&[T]`, a `&mut [T]`) is passed and given by value, each word an LLVM
+  argument (`pairTy`, `paramDecl`, `spreadArg`), so the address can carry
+  the attribute.
+- **Written in place, said nothing.** The native writer's own writing in
+  place loses parameter attributes; a function whose parameters say
+  something is not written in place for being given a block (`smallFn`),
+  but called: LLVM writes it in place keeping alias scopes.
+- **Addresses as pointers.** An address `mem_alloc`, `mem_realloc` or a
+  static gives is written to its `usize` as a `ptr`, and the memory
+  operations read their address operands as one (`storeAddr`, `addrOf`):
+  LLVM still knows where it points. Passing a `*mut T` by value as a `ptr`
+  (not the address of a slot) was tried: nbody went from 553 to 591 million
+  instructions (its loop vectorized otherwise), and it is not done.
+- **The partition** (`vec_partition`, `vec_part_span`) takes the part and
+  the scratch memory as `&mut [T]`, and writes each element once, to the
+  front's next place or the back's, chosen by one `match` (Rust's
+  `stable_partition`): with the pivot known not to change, LLVM keeps it in
+  a register and the choice is a `cmov`. The two-stores form with pointers
+  (LLVM's strength reduction then shares one induction between the source
+  and the back's place and adds two instructions an element: 260 million)
+  and the old form of addresses as numbers (233 million, the pivot read
+  again: no gain in cycles) were measured and not kept. Two `match`es on
+  the one order are threaded by LLVM into one branch around the write
+  (8.6 million misses), hence one.
+- The merges (`vec_merge`, `vec_merge_both`) take their source and
+  destination as `&mut [T]` too.
+
+Measured (`perf stat`, user, millions, min of 15 interleaved runs pinned
+to one core, `taskset -c 5`): sort 225.7 → 242.2 instructions (Rust's
+242.3), cycles 127.7 → 98.7 (Rust's 102.4); on another core 123.8 → 113.2
+(Rust's 103.8). The partition loop is Rust's shape: per element a load, the
+compare, `setl`, `cmov` of the back's or the front's base, the store and
+the count's `lea` (8, as Rust's); per four, one induction more than Rust's
+(the source pointer kept twice by LLVM's strength reduction: 37
+instructions against 36). The old loop was 7 an element with the pivot read
+from memory each time and two stores. The other benchmarks: the same
+instructions within 0.5% (hashmap 68.3 → 66.1, strings 98.0 → 97.6, words
+732.9 → 735.9), cycles within the noise of a loaded machine.
+
+## The library, round 2: collections, text, iteration, files (StdLib2)
+
+What the library specification asks of the library against what there is
+is `docs/library-status.md`, a row a type or family, before and after.
+What was added, and why it is so:
+
+**Collections** (`std::collections`), each changed where it is, as Rust's:
+
+- `VecDeque<T>` is a ring of slots in memory of its own (`at`, `cap`,
+  `head`, `len`), as Rust's: either end is put to and taken from in
+  constant time counted over many, an element is reached by its place in
+  constant time, `insert`/`remove` move the nearer side. It was two `Vec`s,
+  one turned round when the other ran out, which taking from alternate ends
+  made quadratic. Elements are moved as their bytes; a `VecDeque` of
+  `Drop` elements destroys each once (front to back). `from_vec` keeps the
+  `Vec`'s memory.
+- `BinaryHeap<T>` compares in place (`lt` on references) and moves with
+  `Vec::swap`: any `Ord` type, `Drop` ones too, where it copied elements.
+  `into_sorted_vec` is ascending, as the spec and Rust say (it was greatest
+  first; the case that pinned that is changed).
+- `BTreeMap<K, V>` and `BTreeSet<T>`, Rust's ordered map and set, owning
+  their keys and values (the spec names none; `std::map` is persistent and
+  copies). A balanced (AVL) tree whose nodes are in one `Vec`, joined by
+  places: no node is a value that holds itself, so nothing in it is used
+  once only, and the nodes are together in memory. A node taken out has the
+  last node moved to its place (`swap_remove`) and what led to the last,
+  found from the root by its key, now leading there: the `Vec` has no
+  holes, and a place stays a node's until something is taken out (which
+  `entry` uses to give the value it put in). Every step is O(log n);
+  iteration keeps a stack of places; `range` finds where it starts and the
+  first node past its end and stops there. Keys are looked up by `&Q` with
+  `Q: OrdQuery<K>`, as the hash map's `Query`: a key itself, or a `&str`
+  for a `String` key. Set algebra merges the two in order, linear.
+  Named `BTreeMap` for Rust's programs; it is not a B-tree.
+
+**Text** (prelude `string.glorious`):
+
+- `find` is the two-way search (Crochemore and Perrin), as Rust's: linear in
+  the two lengths, no memory. It was the naive quadratic one; `split`,
+  `replace`, `contains` go through it. Reverse search (`rfind`,
+  `rsplit*`) is the same read from the end.
+- New, with Rust's names: `rfind`, `find_char`, `rfind_char`, `split_once`,
+  `rsplit_once`, `splitn`, `rsplit`, `rsplitn`, `split_terminator`,
+  `matches`, `match_indices`, `replace`, `replacen`, `strip_prefix`,
+  `strip_suffix`, `trim_*matches`, `trim_ascii*`, `split_ascii_whitespace`,
+  `eq_ignore_ascii_case`, `to_ascii_*`, `is_ascii`, `is_char_boundary`,
+  `get`, `split_at`, `char_at`, `char_indices`, `bytes`; and for `String`
+  `insert`, `insert_str`, `remove`, `split_off`, `drain`, `replace_range`,
+  `retain`, `make_ascii_*`, `reserve`, `from_utf8_lossy`. The splitting
+  ones give `Vec`s, as `split` already did (programs index them). An empty
+  separator splits before each character and at the end, as Rust's;
+  `lines` takes `\r\n` as a line's end. Places that are not a character's
+  start, past the end, or reversed are `StringRangeError` (spec 10), where
+  the spec says so, and a failed edit leaves the text as it was.
+- UTF-8 is checked as the spec and Rust check it: overlong forms,
+  surrogates and what is past U+10FFFF are not text (they were taken).
+  `std::text::Utf8Error` says how far the text is good, how long the bad
+  part is (`None` where the bytes end inside a character), and why.
+- Reading numbers: `FromStr` and `str::parse`, `T::from_str_radix` and
+  `T::format_radix` for every integer type (written in `Prelude.lean`'s
+  integer template), each digit checked against the type's bounds before it
+  is taken (`IntParseError { offset, kind }`); floats read to the nearest
+  float of the first 19 significant digits (`FloatParseError`).
+  `std::fmt::fixed(x, places)` is Rust's `{:.N}`, its digits Rust's own
+  rounding to 17 significant digits.
+
+**Iteration**: `DoubleEndedIterator` in the prelude (slices, `Vec`'s
+`IntoIter`, `Chars`, `CharIndices`, `Bytes`, the collections' iterators);
+in `std::iterator` `rev`, `peekable` (`peek`, `next_if`), `fuse`,
+`inspect`, `filter_map`, `scan`, `take_while`, `skip_while`, `step_by`,
+`flat_map`, `collect_vec`.
+
+**Files and processes**: an effect `FileHandle` (open, read, write, seek,
+sync, close by the system's number) that `run_host` answers, and
+`std::fs::File` over it (`open`, `create`, `create_new`, `open_with`,
+`read_some`, `read_to_end`, `read_to_string`, `write_all`, `write_str`,
+`sync_all`, `close`; `Read`, `Write`, `Seek`). The spec makes a file an
+exact-linear owner; a `File` that says `Use<[1, 1]>` cannot be held across
+any effect (each may not come back, and the file would be unused on that
+path), so it is affine and is closed by `close`: one let go stays open
+until the process ends (a `drop` can perform no effect, and closing a
+number the handler may not have given would be wrong). `std::stream` has
+`Seek`/`SeekFrom` and `read_exact`. `std::process::Command` builds a
+program to run (by value: `Command::new("ls").arg("-l").output()`) over
+`run_process`. `IoError` has `Debug`.
+
+## Clause names under `mut`, values lost to a raise, effects of a callable never called, labels and handlers in Hints, `tail`'s order and handlers
+
+**A name a clause binds with `mut` was never destroyed.** `(s, mut d) => ..`
+is `(s, d) => let mut d = d; ..` (`unmutRewrite`); that `let mut` had no
+place of its own, so the checker said its cleanup at the place of the
+statement around the clause and the elaborator, which starts a clause at
+`(0, 0)`, looked for it elsewhere. The `let mut`s are now at the place of
+the clause's first statement (`heldStmts`, as a placed parameter's are),
+which both read.
+
+**A value read as an argument before another argument leaves.** In
+`Node(l, v, ins(r, key))`, where `ins` may raise an operation out of the
+clause, `l` is read first. The checker counts that path as one where `l` is
+not used, and gives it a flag (`flagPlace`); but the flag was set where `l`
+was read (`markMoves`), so the clause's cleanup took it as given away and
+nothing destroyed it (a leak natively; `drop` never run on both machines).
+Where such a read has a part after it that runs something, the parts that
+run something are now computed first, each into a local, and the flag is
+set just before the call or tuple is made: on the way out the value is
+still the clause's and is destroyed. Names, numbers, labels and callable
+literals stay in place (a name of a variable, which a part may assign, is
+computed in order with the others).
+
+**A callable made and never called made its function perform what it
+handles.** `let c = { while({ .. }) { k() } }`, `k` of the function's row
+`e`, leaves "`e` is performed where `{LoopControl | ρ}` is" for the end of
+the function, `ρ` the never-called callable's row, decided by nothing; that
+was kept in the function's type and made equal at each use, so callers were
+asked for `LoopControl`. Such a rest (`Bounds`, where those inclusions are
+read) is now made the callee's row: `ρ = e`, which is what the callable
+performs. (SortGap's `match(x) { Ok(_) => { while(..) {..} }, .. };` is this:
+under stage 1's reading of a block, the clauses there are callables that are
+never called; see gaps.md on §5.4.)
+
+**A label applied in a handler's arm** (`@out { handle work(2) { a(x) =>
+@out(x + 50) } }`): the scope's callable waited for the label's type, which
+neither the checker said (no local is made for a scope that ends the
+clause) nor its body (a handler that ends the scope gives what the clause
+does). The type of a scope that ends the clause is now the clause's result
+(`Hints`, `.labelTail`).
+
+**`handle (a(2) + 1) { fail(e) => .. }` in a function `/ {A, Fail}`** was not
+lowered: the checker said the handled computation performs the handled
+effects and what the code around performs as known at that point, with the
+rest of the row cut off; a function's own row is only joined with what it
+declares after its body, so `A` was missing. The rest is now kept, decided
+with the function's row.
+
+**`tail`'s order.** A value a block lets go before a `tail` call was
+destroyed where it was bound, before the statements after it and before the
+call's arguments. Its cleanup now goes after the block's other statements
+and, where the last is the `tail` call, after the callee and arguments are
+computed (each part that runs something held in a local first), just
+before the transfer (§12.2), the latest value first (`beforeTail`). A
+`tail` call inside a clause the block's last statement passes to another
+function (`if(c) { tail f() } else { .. }`) still has the cleanup before
+that statement.
+
+**`tail` under its own handler** (`handle tail f(n - 1) { .. }`) was a call
+of the handled computation's thunk, which stays under the handler: accepted,
+and run as an ordinary call. It is now refused (§12.3) with "the
+computation a handler runs cannot hand its place on".
+
+## Spec-freeze decisions Q2, Q6, Q11, Q12
+
+From `docs/spec-freeze.md` §5 (decisions of 4 December 2026).
+
+**Q2: a block runs where it is unless a callable is wanted of it** (5.4).
+`{ .. }` written where it is not a call's argument — a `let` without a type,
+an assignment's value, a statement followed by `;`, a part of a tuple, `defer`
+— is read as the block called where it is (`Parse.runHere`). Where a type is
+said of it (`let x: T = { .. }`), where a clause or a body ends with it, and
+where it is a call's argument, the checker decides by the type wanted
+(`Check.runsHere`): a callable type keeps it a callable; anything else, a type
+parameter with nothing asked of it and a type not known yet included, runs it.
+`{ => .. }` and `fn() { .. }` are callables of no arguments wherever they are:
+`{ => .. }` is read as `fn() { .. }` is, so it is no longer given an argument
+it does not name. `move (a) { .. }` stays the callable it makes. The library's
+control functions are unchanged: their blocks are arguments whose parameters
+are `Fn`/`RunsIn`, so callables. The refusal that said a block a clause ends
+with is a callable is gone: such a block now runs. Programs that bound
+`let f = { .. }` to call later, or gave `Some({ .. })`, `emit({ .. })` a
+callable, now write `{ => .. }` (48 cases rewritten).
+
+**Q6: declared coercions are the library's.** `coerce f` in a module of the
+program is refused (`coerce f`: coercions are declared by the library alone);
+the library's six (`option`, `string_as_str`, `fixed_slice`,
+`fixed_slice_mut`, `vec_slice`, `vec_slice_mut`) stay. Which module is the
+library's is said once (`Syntax.libraryPath`: the prelude, `std`, `core`,
+`alloc`).
+
+**Q11: a float literal's width from the type wanted of it** (3.2). A float
+written without a suffix leaves the parser as `%float(f64_of(bits64),
+bits32)` (`Mark.float`), both rounded once from the decimal; where an `f32`
+is wanted of it — an argument, a typed `let`, an assignment, a clause's
+result — the checker makes it the `f32` (`Check.floatAt`, said to the
+elaborator as a literal's scalar, `scalarBody`), and refuses one too large
+for `f32`; elsewhere it is the `f64`. Limits: the width is taken where the
+literal is checked, as for a text; a literal whose type is decided only
+later (`let b = 1.5; let a: f32 = b`, `2.0 * x` of an `x: f32`) is an `f64`,
+not an unknown settled afterwards as a whole number's is.
+
+**Q12: `pub(crate)` and `pub(super)` for modules as units** (2.2).
+`pub(super)` on an item or a field reaches the module its module is written
+in and every module written in that; `pub(crate)` reaches every module of
+what it is written in, the program or the library (`PubScope.reaches`). Before,
+`pub(crate)` was `pub` and `pub(super)` reached only the parent itself; a
+field's restricted `pub` was `pub`. Constructors with fields not seen are
+sealed as before; a field read by name or number is refused where its scope
+does not reach.
+
+## A copy of an implementation for every type is checked where it is used, in any unit
+
+**Cause.** Since each copy of an implementation for every type is written
+where its implementation and its type are (`expandBlankets`), the copies of
+a program module's own (`impl<T, S> Put<S> for T` in covey's `ecs`) are in
+that module's unit. A unit checks a copy only where something uses it,
+unless the copy names one of the unit's own functions; those were checked
+with the unit's implementations, used or not. Written last, in the
+program's unit, the copies of `ecs`'s implementations named none of that
+unit's functions and were checked only where used; in `ecs`'s unit,
+`Put<S>`'s copy for `fn()` names `put_one` and was checked, though nothing
+puts a callable, and refused (`fn() -> %b0` does not implement
+`EvictOne<S>`).
+
+**Fix.** Every copy is checked only where something uses it, whatever it
+names (`checkItems`, where no coercion is, as before): what it names of
+its unit is declared by then, at the end of the unit or in a later one. A
+copy nothing uses is not run, and is not checked, wherever it is written.
+
+## Text put after a `String` byte by byte where a byte is not laid out as one
+
+`String::push_str` copies the text's bytes into the `String`'s `Vec<u8>` as
+a block (`vec_append_raw`), which takes a `u8` element to be a byte of the
+text. On the machine that works a constant out at compile time
+(`Comptime.runConst`, `Core` semantics, nothing laid out) each value is held
+in a place of 8 bytes, so the copy read past the text and the run stopped
+before it wrote: a constant whose working out writes text (`say("side
+effect")`) was refused as "it went wrong", not as one that writes. Where
+`size_of<u8>()` is not 1, the bytes are now put one by one as the text reads
+them, as they were before the block copy; everywhere a program is laid out
+it is 1, and the block copy is as it was.
+
+## What the compiler knows of the library: keys the library marks, not names (Q4, Q7)
+
+Decided (spec-freeze §5, Q4, Q7): stage 1 knows no library name but its
+intrinsics; what it needs of the library is bound by declaration. Before
+the change, every reference by spelling (base of this change):
+
+| where | name | what for |
+|---|---|---|
+| `Syntax/Ast.lean` 336-342 (`builtinNames`), 453-486 (`Known`) | `if`, `else`, `index`, `element_at`, `place_at`, `deref`, `deref_mut`, `str_at`, `PtrMut`, `Z`, `B0`, `B1`, `Fixed`, `eq`..`ge`, `spread_*` | the prelude's declarations of those spellings took the fixed numbers the checker, elaborator and front end compare with (`Check/Expr` 321, 342, 944, 2279, 3488; `FlatOps` 204, 267, 353, 1166, 1296; `Elab/Base` 521, 541, 580; `Check/Expr` 1729, 2070) |
+| `Syntax/Modules.lean` 232-241 (`declared`) | every `builtinNames` entry | a prelude declaration of such a spelling was the compiler's; a program's renamed `name%0` |
+| `Syntax/Modules.lean` 115-120 (`libraryPrelude`), `Driver.lean` 270 | `identity`, `Either`, `Left`, `Right`, `Rejected`, `Ordering`, `Less`, `Equal`, `Greater`, `Range`, `Fail`, `fail`, `Report`, `report`, `catch_fail` | the library's prelude (§3 of the library spec) |
+| `Syntax/Modules.lean` 1103 | `%prelude::Result`, `Ok`, `Err` | what `x is P` gives |
+| `Syntax/Modules.lean` 710-719 | `StrRef`, `SliceRef`, `SliceMut` (in the program's scope) | `&str`, `&[T]`, `&mut [T]` |
+| `Syntax/Modules.lean` 1148 | — | a local callee skipped the `is` names (`is-through-renamed-if`) |
+| `Syntax/Parser/Base.lean` 267 (`preludeFn`), 274; `Parser/Expr.lean` 397, 470, 788, 821; `Parser/Base.lean` 381-382, 1066-1107, 1206, 1221 | `index`, `index_set`, `element_at`, `place_at`, `fixed_repeat_of`, `elements`, `rest_first`, `rest_last`, `rest_fits`, `rest_exact`, `rest_unreached`, `false` (`%prelude::` by spelling); `RestFits`, `RestShort` (in the program's scope) | `a[i]`, `a[i] = v`, array literals, `let [a, b] = xs`, array patterns with `..` |
+| `Syntax/Parser/Base.lean` 1202, 1219, 1229 | `match`, `and`, `if`, `else` (in the program's scope) | a `match` on texts |
+| `Syntax/Parser/Expr.lean` 166; `Parser/Base.lean` 311, `Parser/Expr.lean` 468 | `int_as`, `fixed_make` (in the program's scope) | `as`, array literals |
+| `Syntax/Parser/Expr.lean` 199-207 | `else` | `else if` (Δ4) |
+| `Syntax/Ast.lean` 808 (`compareOps`); `Check/Expr` 283, 954; `Elab/Base` 608; `FlatOps` 1152 | `==`..`>=` → `eq`..`ge` | comparisons of what is not copied, by reference |
+| `Syntax/Ast.lean` 822 (`knownTrait`), 1289-1290 (`numberType`); `Parser.lean` 636-678, 821-824, 955-961, 1013-1016; `Parser/Base.lean` 643-655 | `%prelude::Known`, `Z`, `B0`, `B1`, `Fixed`, `Ptr`, `PtrMut` | lengths as types, `[T; N]`, `*const T`, `*mut T` |
+| `Syntax/Parser.lean` 681, 819-868, 927-930, 1011-1064 | `c_shape_array`, `c_shape_then`, `c_shape_end`, `ptr_at`, `ptr_mut_at`, `ptr_address`, `ptr_mut_address`, `c_given`, `c_room`, `c_taken`, `mem_free`, `int_add`, `ptr_read`, `ptr_write`, `usize_of`, `f64_bits`/`f64_of`/`f32_*`, `Ptr`, `PtrMut` (in the program's scope) | `#[repr(C)]` and `extern "C"` |
+| `Syntax/Parser.lean` 1682 | `Spread` (in the program's scope) | a `..T` parameter's bound |
+| `Syntax/Parser.lean` 1850-1881 | `std::reflect::*`, `std::vec::Vec::new`/`push`, `String::from`, `if`, `else`, `match`, `Some`, `None`, `Ok`, `Err`, `true`, `false`, `Bool`, `Result`, `String`, `+`, `==`; a field typed `Bool` by its spelling | each type's `Reflect` |
+| `Syntax/Flat.lean` 320 | `%prelude::<t>_of` | scalar literals |
+| `Check/Expr` 116, 1723, 2067 (`Deref`), 2715 (`Index`, `index`), 2280, 3493, `Check/Scopes` 108-111, `Check/Written` 107 (`Result`, `Ok`, `Bool`), 1366, `Check/Borrows` 1122, 899 (`SliceMut`, `StrRef`), `Check/Declare` 1128-1137, `Check/Expr` 2382-2409, `Check/Scopes` 1119, `Check/Program` 1212, `Hints` 180-347, `Driver` 838-870 (`Fixed`, `Z`, `B0`, `B1`, `Ptr`, `PtrMut`), `Syntax/Resolve` 310 (`NilRepresented`), `Elab/Base` 1310 (`Spread`), `Check/Scopes` 687, 845 (`Add`..`Neg`, `Bits`, `Output`) | — | the checker's and the elaborator's rules of those types and traits, by their names in the whole program |
+
+**Binding by declaration.** `#[lang(key)]` on a library declaration
+(`Attr.lang`; of a trait's function `#[lang(key)] fn ..` in the trait; of an
+`enum`, `#[lang(Result, Ok, Err)]` with its constructors' keys after) makes
+it the key in the whole program, whatever it is named (`Modules.declared`,
+`langMarks`); an intrinsic, `#[intrinsic]`, is bound by its name (§1.2's
+intrinsics, the one exception the decision makes). What the compiler writes
+names the library by `%lang::key` (`Syntax.langQual`, `langFn`,
+`Modules.langEntry`), the marked declaration whatever is in scope; another
+declaration of a key's spelling, the prelude's or the first module's, is a
+name of its own (`prelude::x`, `x%0`), as a builtin's was. Only the library
+may mark (a program's module that does is refused), a key marks one
+declaration in a space, and a key no declaration has is said where the
+compiler writes it. So every row above but the last is now `%lang::key`:
+the generated calls, constructors, patterns and types of the parser, the
+front end's `is` (`%lang::Ok`/`Err`), `&str` and slices
+(`%lang::StrRef`/`SliceRef`/`SliceMut`), the `..T` bound, the reflection's
+text (written with `%lang::..` throughout, the `%lang` token made in
+`reflectionsOf`; a flag is set through the library's own `impl Reflect for
+Result<(), ()>`, the narrower one, Q8, not by a field's spelling `Bool`),
+and the library prelude (`#[prelude]` on the declarations, `Attr.prelude`,
+read by `Modules.libraryPrelude` and, before parsing,
+`Driver.libraryPreludeNames`). The last row's rules key on a name in the
+whole program, which is now the key the library's mark gives: `Result`,
+`Fixed`, `Deref`, `index` are the marked declarations, not spellings, and a
+program's own `Result` is `Result%0`.
+
+**Comparisons by reference are the library's.** `infix 4 == ref eq` (and
+`!=`, `<`, `>`, `<=`, `>=` with `ne`, `lt`, `gt`, `le`, `ge`, in
+`library/prelude/operators.glorious`): an operator whose operand is not
+copied is the function after `ref` of the operands borrowed (`Attr.byRef`,
+resolved where it is declared into `ModuleInfo.compares`); `compareOps` is
+gone, and the front end, the checker and the elaborator ask
+`ModuleInfo.compareBy`. No program changes; it is the behaviour before.
+
+**`is` through a renamed `if`.** A call whose callee is a local is
+resolved as any other: a block after an argument that carries what an `is`
+found has those names (`let when = if; when(o is Some(n)) { n * 2 }`).
+Conformance `is-through-renamed-if` passes; removed from the known
+failures.
+
+**`else if` (Q7, as refined: by type, never by name).** Where an infix
+operator's right operand is written as a call with a trailing block (`x
+else if(c) { .. }`, `x or f(y) { .. }`, and a chain of them), the parser
+leaves `%lazy({ that call })` (`Mark.lazy`); where names are resolved it is
+the callable `{ => that call }` if the operator's function declares a
+callable at that parameter (a `fn(..)` type, or a type parameter it asks
+`Fn`, `RunsIn` or a label of: `Modules.takesCallable`), else the call
+itself, eager as before (`x + match(y) { .. }`). `else` and `or` take
+callables, so `if(a) { x } else if(b) { y } else { z }` is `if(a) { x }
+else { => if(b) { y } else { z } }`, `b` evaluated only where `a` failed.
+The parser's test of the spelling `else` is gone. Conformance
+`else-if-unbraced-refused` (which asks for the refusal) is rewritten to the
+decided behaviour by the conformance update (ConformanceUpdate), not here.
+
+**What remains spelled, and why.**
+- `builtinNames` and `Known`: the keys (the compiler's vocabulary: one
+  number for each, as before), bound to declarations by marks; the
+  intrinsics' and the compiler's own (`cancel`, `transmute`, `swap`,
+  `replace`, `overwrite`, `read_out`, `fixed_*`, `foreign_call`,
+  `c_callback`, `%never`, `Drop`/`drop`/`%Destroy`, which the checker
+  declares itself).
+- The language's own bounds and their parts (`Fn`, `RunsIn`, `Use`,
+  `Environment`, `Label`, `Returns`, `EffectRow`, `Output`, `Effects`,
+  `After`: `BoundKind.ofWritten`, `Parser` 138-312, `Check/Group`), compiler
+  sealed (spec §7-§8); `str` and the scalars, the language's types.
+- C's names for its types (`Ast.cTypes`, `Parser.cNamed`, `Driver` 844-878
+  headers, `c_bool`): the C boundary's vocabulary (§16), read without
+  `use` in `#[repr(C)]` and `extern` blocks.
+- The trait functions a generated `impl Reflect` writes (`INFO`,
+  `describe_as`, `set_from`): an implementation names its trait's
+  functions; the trait is `%lang::Reflect`.
+- `Driver.mentionsReflection` (`std::reflect` in a text) and
+  `Parser.reflectionFree` (the modules `std::reflect` is written over):
+  which modules are read and given reflections, a cost of compiling and a
+  cycle of modules, not a meaning (the implementations are asked only).
+- The diagnostics for other languages' syntax (`Parser/Expr` 743-758:
+  `if x`, `if let`, `match x`, `return x`), which only word a refusal.
+- `Std.lean`, `Prelude.lean`: the library's own text, written there for
+  each scalar type and length.
+- The text pattern's `==` (`Parser/Base` `textClausesOf`): the operator as
+  the module has it, as `whole == "a"` written there would be.
+
+Cases: three in `tests/cases.cases` (a three- and four-arm `else if` chain
+with the inner conditions' side effects; `or` lazy and `+` eager with a
+trailing-block call; a program's own `index` and `match` and a renamed `if`).
+
+## `as` forges nothing; callables of a written `fn` type let go; `tail` in a block under a handler
+
+**`4096usize as fn() -> i64` was accepted in safe code.** `x as T` is the
+intrinsic `int_as<T, U>`, of any two types. Once a body's types are known,
+each `as` whose target is not a whole number, a float, `bool`, `char`,
+`Bool` or a raw pointer (`Ptr`, `PtrMut`), or a type parameter (the
+library's own generic numbers), is refused (`Check.forgedCast`): a callable,
+a reference or a value of a program's type made from bits alone would be
+forged; `transmute`, in `unsafe`, is for that. A type parameter is let
+through: the library writes `int_as` of its numbers' parameters, and what a
+program instantiates one with is not checked here.
+
+**`fn seq(f: fn() -> i64, g: fn() -> i64) -> i64 { f() + g() }` was refused**
+("a value that has to be used is held while a callable the function was
+given is called"). `g` is unused on the path where `f` does not come back,
+and that was taken as asking every caller that `f` comes back, which a
+written `fn` type cannot say. A callable of a written `fn(..)` type that
+nothing says has to be used is now let go there as on any path that does not
+use it (as `fn one(f: fn() -> i64, n: i64) { if(n == 0) { 0 } else { f() } }`
+already was); a value that has to be used still asks it.
+
+**A `tail` call in a block handed to a function inside a handled
+computation** (`handle (if(c) { tail f() } else { .. }) { .. }`) was accepted:
+a callable's body clears what forbids `tail`. What the handler runs now
+forbids it in every callable written inside it too (`heldTail`). Not done
+for `defer`: the elaborator's own cleanups are `defer`s, and the library ends
+clauses under them with `tail` (`HashMap::insert_all`, `std::fs::make_all`).
+
+## Only what a `let` lets go is found with no place in an expression's block
+
+**Cause of `covey/joins4`'s "hint not found" in `Drop::drop@Vec`.** To find
+what a `let` in a block an expression makes lets go where the elaborator
+looks (no place, `(0, 0)`, `Elab.untraitStmts`), the checker read such a
+block with its statement place (`St.at_`) at `(0, 0)` (Stage1Gaps-4). That
+place says more than what is let go: the locals found to be places, which
+the elaborator makes variables (`Elab.letMutRewriteF`, by `line:col`, an
+unplaced `let` at `0:0`), and where clauses and patterns are said to be.
+Those are found by the enclosing statement's place as the rest of the
+compiler has it; moving them changed how a local in such a block is
+elaborated (no drop was added: none is found at `(0, 0)` in that program),
+and `Vec`'s `drop` at one element type was left with a place the typed
+lowering had no type for.
+
+**Fix.** The statement place is as before; a flag (`St.noPlace`, set in an
+expression's block, cleared by a statement written with a place) says
+only where what a `let` binds is let go (`inferLetStmt`), as the exception
+for `%compared` once did for comparisons alone. What a dot call in a
+comparison's operand is made on is still let go right after the comparison.
+
+## A receiver read through a `&mut` before it is assigned again is no move; what is found of receivers is per body
+
+**`let declared = is_decl(prev.as_str()); ..; prev = String::from(word)`.**
+SoundGaps' move-then-assign (`markMovedRefills`) took the nearest read of
+the mutable variable before an assignment that fills it again as a move
+of its value (`soleNowRead`), a dot call's receiver `%receiver(prev)`
+too: it was written `%refilled(prev)`, given by value, and `as_str`, which
+borrows it, was refused. A receiver is borrowed or given as the function
+takes it, which is not known yet then (`receiverByName`): it is no read of
+the value to take as a move.
+
+**`while({ k < p.modules.len() })` of a `p: &mut Program` (tools'
+`scope_of`).** What `dotAltFor` found of a dot call's receiver is kept by
+the receiver's node (`St.altFound`), and was emptied for each group of
+functions; but each function of a group has a body of its own, its nodes
+numbered from 0, so a receiver of an earlier function of the group at the
+same node (`p.name.as_str()`, `String::as_str`) answered for `p.modules`,
+the function of `Vec` was not chosen, and the field was read as a value.
+Whether two such nodes met depended on where things were in the texts. It
+is now emptied for each function's body (`checkGroupFn`), and a constant's
+body read inside a function keeps its own (`withBody`).

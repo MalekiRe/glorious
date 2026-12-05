@@ -5,4 +5,4 @@ struct File { fd: Ticket, written: i64 }
 fn open() -> File { File { fd: Ticket(3), written: 0 } }
 fn write(f: &mut File, n: i64) { f.written = f.written + n; }
 fn close(f: File) -> i64 { match(f) { File { fd, written } => redeem(fd) * 100 + written } }
-fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let w = { write(&mut f, 1) }; let c = { let n = close(f); w(); n }; c() }
+fn main() -> i64 { let mut f = open(); write(&mut f, 4); write(&mut f, 5); let w = { => write(&mut f, 1) }; let c = { => let n = close(f); w(); n }; c() }
