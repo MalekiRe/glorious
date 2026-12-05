@@ -1,0 +1,1132 @@
+// What the program declares, as types (`Glorious/Check/Declare.lean`): each
+// type's parameters and constructors, each alias written out, each
+// function's signature (its type parameters `T_PARAM`, what it asks of them,
+// its type), each trait's and each implementation's; and types as written
+// read (`resolveType`), a name by what `front::names` found it means, or by
+// the scope of the module it is written in (the library's and the prelude's
+// texts, whose bodies names does not resolve).
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::front::lex::{Kind as TokenKind};
+use crate::front::syntax::{Kind, Tree, is_type, is_expr, is_pattern};
+use crate::front::names::{Program, Target, refers_at, NO};
+use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_OP, K_FIELD, K_BLOCK_FN};
+use crate::front::names::model::{ftree, S_TYPE, S_TRAIT, S_VALUE, S_EFFECT};
+use crate::front::names::scope::{lookup_in, path_text, is_inherent};
+use crate::front::types::model::{Store, new_store, NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_PARAM, T_ASSOC, T_RIGID};
+use crate::front::types::model::{fresh, con, con0, tuple, reference, life, rigid, param, callable, effect, assoc, head_id, name_id, find, subst, show, index_of};
+
+// A type parameter of a declaration: its name (of `names`), and whether it
+// is a type (0), a lifetime (1), a row of effects (2), a constant (3).
+pub struct GParam { pub name: usize, pub kind: i64, pub default: usize }
+impl Use<[0, *]> for GParam {}
+
+// What a signature asks: that `subject` has `trait` at the arguments
+// `args` (a tuple), with what it leaves said (`eqs`, a run of `Cx::eqs`);
+// a callable's (`Fn`, `RunsIn`, `Label`) is the subject's type itself.
+pub struct BoundI { pub subject: usize, pub trait_decl: usize, pub args: usize, pub eq_start: usize, pub eq_len: usize, pub callable: Bool }
+impl Use<[0, *]> for BoundI {}
+
+// A declaration's signature: its type, its type parameters (a run of
+// `gparams`) and bounds (of `bounds`). `ok` false where it could not be read.
+pub struct Sig { pub ty: usize, pub gstart: usize, pub glen: usize, pub bstart: usize, pub blen: usize, pub ok: Bool, pub self_ty: usize }
+impl Use<[0, *]> for Sig {}
+
+// A constructor: its type, its fields (a tuple of their types) and what it
+// makes, of its type's parameters; its fields' names (of `Cx::fnames`).
+pub struct Ctor { pub ty_decl: usize, pub fields: usize, pub result: usize, pub nstart: usize, pub nlen: usize, pub named: Bool }
+impl Use<[0, *]> for Ctor {}
+
+// A type: its parameters; an alias, what it is.
+pub struct TypeI { pub gstart: usize, pub glen: usize, pub alias: usize, pub head: usize }
+impl Use<[0, *]> for TypeI {}
+
+// A trait: its parameters after `Self` (with their defaults), the types it
+// leaves to implementations (of `Cx::anames`), its supertraits.
+pub struct TraitI { pub decl: usize, pub gstart: usize, pub glen: usize, pub astart: usize, pub alen: usize }
+impl Use<[0, *]> for TraitI {}
+
+// An implementation: its trait (`NONE`: a type's own), its parameters, the
+// type it is for and the trait's arguments (a tuple), of those; what it says
+// the types its trait leaves are (`eqs`), its conditions (`bounds`), and
+// where it is written.
+pub struct ImplI {
+    pub trait_decl: usize, pub gstart: usize, pub glen: usize, pub self_ty: usize, pub args: usize,
+    pub eq_start: usize, pub eq_len: usize, pub bstart: usize, pub blen: usize,
+    pub file: usize, pub node: usize, pub module: usize, pub nth: usize
+}
+impl Use<[0, *]> for ImplI {}
+
+// An error about types: where (file, the bytes), the statement's place
+// (`stmt`, a byte, `NONE` for none), the function it is in, what is wrong.
+pub struct TErr { pub file: usize, pub at: usize, pub stmt: usize, pub within: String, pub message: String }
+
+pub struct Cx {
+    pub s: Store,
+    pub gparams: Vec<GParam>,
+    pub bounds: Vec<BoundI>,
+    pub eqs: Vec<(usize, usize)>,
+    pub sigs: Vec<Sig>,
+    pub sig_of: HashMap<usize, usize>,
+    pub ctors: Vec<Ctor>,
+    pub ctor_of: HashMap<usize, usize>,
+    pub fnames: Vec<usize>,
+    pub types: Vec<TypeI>,
+    pub type_of: HashMap<usize, usize>,
+    pub traits: Vec<TraitI>,
+    pub trait_of: HashMap<usize, usize>,
+    pub anames: Vec<usize>,
+    pub impls: Vec<ImplI>,
+    // The functions of implementations, `impl` index and node.
+    pub impl_fns: Vec<(usize, usize)>,
+    pub impl_sig: HashMap<usize, usize>,
+    // A type's own functions, by `TYPE#name` (`TYPE` the type's decl).
+    pub inherent: HashMap<String, usize>,
+    // The module of each item by `file#node`.
+    pub item_module: HashMap<String, usize>,
+    pub errors: Vec<TErr>,
+    // Where an error goes: the file, the statement's byte, the function.
+    pub err_file: usize,
+    pub err_stmt: usize,
+    pub err_within: String,
+    // The functions the prelude says convert (`coerce f`).
+    pub coercions: Vec<usize>,
+    // The implementations of each trait, by its declaration.
+    pub impls_of: HashMap<usize, Vec<usize>>,
+    // ---- while a body is read (`infer`).
+    pub file: usize,
+    pub module: usize,
+    // The type of each local by its number (`front::names`' `Local`).
+    pub locals: HashMap<usize, usize>,
+    // What is asked of types (`Pend`), and what each asked leaves, said.
+    pub pends: Vec<Pend>,
+    pub peqs: Vec<(usize, usize, usize)>,
+    // What the function says of its own type parameters.
+    pub assumed: Vec<BoundI>,
+    // The unknowns of literals made.
+    pub litvars: Vec<usize>,
+    // Each expression read: file, node, type; each `let`: file, statement,
+    // pattern, type.
+    pub expr_log: Vec<(usize, usize, usize)>,
+    pub let_log: Vec<(usize, usize, usize, usize)>,
+    pub bind_log: Vec<(usize, usize, usize, usize)>,
+    // `Self` where it is one, and the result the function gives.
+    pub self_ty: usize,
+    pub ret_ty: usize,
+    // The function's type parameters in scope (by name), as rigid types.
+    pub gx_names: Vec<usize>,
+    pub gx_tys: Vec<usize>,
+    // What is found: each function's type, each `let`'s names, and each
+    // expression's and binding's type, shown.
+    pub out_fns: Vec<(String, String)>,
+    pub out_lets: Vec<(usize, usize)>,
+    pub out_let_texts: Vec<String>,
+    pub out_spans: Vec<(usize, usize, usize)>,
+    pub out_texts: Vec<String>,
+    // Whether meeting what is asked made two types one that are not.
+    pub trial_failed: Bool,
+    // The effects performed in the callable being read, since its start.
+    pub effs: Vec<usize>,
+    // Names bound through a reference are references (0 `&`, 1 `&mut`;
+    // `NONE` not).
+    pub ref_mode: usize,
+    // Whether clauses of one tuple pattern take its parts as parameters.
+    pub spread_arms: Bool
+}
+
+// What is asked of a type: that `subject` has `trait_decl` at `args` (a
+// tuple); where (file, byte) and whether it is met.
+pub struct Pend { pub trait_decl: usize, pub subject: usize, pub args: usize, pub file: usize, pub at: usize, pub stmt: usize, pub done: Bool }
+impl Use<[0, *]> for Pend {}
+
+// Where a type is read: the module and file it is written in, the type
+// parameters in scope (by name, the type each stands for), `Self`, the trait
+// whose types a bare name may be (`trait_decl`), and whether `_` is an
+// unknown (in a body) or no type (in a declaration).
+pub struct Gx { pub module: usize, pub file: usize, pub names: Vec<usize>, pub tys: Vec<usize>, pub self_ty: usize, pub trait_decl: usize, pub holes: Bool, pub bstart: usize }
+
+pub fn new_gx(module: usize, file: usize) -> Gx {
+    Gx { module: module, file: file, names: Vec::new(), tys: Vec::new(), self_ty: NONE, trait_decl: NONE, holes: false, bstart: NONE }
+}
+pub fn copy_gx(g: &Gx) -> Gx {
+    let mut names = Vec::new();
+    let mut tys = Vec::new();
+    let mut k = 0;
+    while({ k < g.names.len() }) { Vec::push(&mut names, g.names[k]); Vec::push(&mut tys, g.tys[k]); k = k + 1 };
+    Gx { module: g.module, file: g.file, names: names, tys: tys, self_ty: g.self_ty, trait_decl: g.trait_decl, holes: g.holes, bstart: g.bstart }
+}
+
+pub fn new_cx(p: &Program) -> Cx {
+    let mut cx = Cx {
+        s: new_store(), gparams: Vec::new(), bounds: Vec::new(), eqs: Vec::new(), sigs: Vec::new(), sig_of: HashMap::new(),
+        ctors: Vec::new(), ctor_of: HashMap::new(), fnames: Vec::new(), types: Vec::new(), type_of: HashMap::new(),
+        traits: Vec::new(), trait_of: HashMap::new(), anames: Vec::new(), impls: Vec::new(), impl_fns: Vec::new(),
+        impl_sig: HashMap::new(), inherent: HashMap::new(), item_module: HashMap::new(), errors: Vec::new(),
+        err_file: NONE, err_stmt: NONE, err_within: String::new(), coercions: Vec::new(), impls_of: HashMap::new(),
+        file: 0, module: 0, locals: HashMap::new(), pends: Vec::new(), peqs: Vec::new(), assumed: Vec::new(), litvars: Vec::new(),
+        expr_log: Vec::new(), let_log: Vec::new(), bind_log: Vec::new(), self_ty: NONE, ret_ty: NONE, gx_names: Vec::new(), gx_tys: Vec::new(),
+        out_fns: Vec::new(), out_lets: Vec::new(), out_let_texts: Vec::new(), out_spans: Vec::new(), out_texts: Vec::new(), trial_failed: false, effs: Vec::new(), ref_mode: NONE, spread_arms: false
+    };
+    // Each item's module.
+    let mut m = 0;
+    while({ m < p.modules.len() }) {
+        let mut i = 0;
+        while({ i < p.modules[m].items.len() }) {
+            let it = p.modules[m].items[i];
+            let n = Tree::inner_item(ftree(p, it.file), it.node);
+            HashMap::insert(&mut cx.item_module, key2(it.file, n), m);
+            i = i + 1
+        };
+        m = m + 1
+    };
+    cx
+}
+
+pub fn key2(a: usize, b: usize) -> String { a.to_string() + "#" + b.to_string().as_str() }
+
+pub fn module_of_item(cx: &Cx, file: usize, node: usize) -> usize {
+    match(HashMap::get(&cx.item_module, &key2(file, node))) { Some(m) => *m, None => 0 }
+}
+
+// An error, the first said of a place kept.
+pub fn fail(cx: &mut Cx, file: usize, at: usize, msg: String) {
+    let within = clone(&cx.err_within);
+    let stmt = cx.err_stmt;
+    Vec::push(&mut cx.errors, TErr { file: file, at: at, stmt: stmt, within: within, message: msg })
+}
+
+// ---------------------------------------------------------------- names
+
+// The last name token of a node's own tokens.
+pub fn last_name_token(t: &Tree, n: usize) -> usize {
+    let own = Tree::own_tokens(t, n);
+    let mut k = 0;
+    let mut found = NONE;
+    while({ k < own.len() }) {
+        let tok = t.tokens[own[k]];
+        if(tok.kind == TokenKind::Ident) { found = own[k] } else { () };
+        k = k + 1
+    };
+    found
+}
+
+// What a path written at node `n` of `file` names, in a space: what names
+// found, else what the module's scope has under its last name, else the
+// declaration of its whole name.
+pub fn path_decl(p: &Program, cx: &Cx, file: usize, module: usize, n: usize, space: i64) -> usize {
+    let t = ftree(p, file);
+    let tok = last_name_token(t, n);
+    let mut found = NONE;
+    if(tok != NONE) {
+        let at = t.tokens[tok].start;
+        match(refers_at(p, file, at)) {
+            Some(Target::Declared(d)) => found = d,
+            _ => ()
+        }
+    } else { () };
+    if(found == NONE) {
+        let text = path_text(t, n);
+        if(text.as_str().contains("::")) {
+            let key = clone(&text) + "#" + space.to_string().as_str();
+            match(HashMap::get(&p.by_global, &key)) {
+                Some(d) => found = *d,
+                None =>
+                    let last = Tree::token_text(t, tok);
+                    let d = lookup_in(p, module, space, last);
+                    if(d != NO) { found = d } else { () }
+            }
+        } else {
+            let d = lookup_in(p, module, space, text.as_str());
+            if(d != NO) { found = d } else { () }
+        }
+    } else { () };
+    found
+}
+
+// A name in a space as module `module` writes it.
+pub fn lookup(p: &Program, module: usize, space: i64, name: &str) -> usize {
+    let d = lookup_in(p, module, space, name);
+    if(d == NO) { NONE } else { d }
+}
+
+// ---------------------------------------------------------------- types as written
+
+// The type parameters a node declares (`Generics`), from `kind`'s point on
+// as `T_PARAM`s numbered from `first`, into `g`.
+pub fn read_generics(p: &Program, cx: &mut Cx, file: usize, owner: usize, first: usize, g: &mut Gx) -> (usize, usize) {
+    let t = ftree(p, file);
+    let start = cx.gparams.len();
+    match(Tree::child(t, owner, Kind::Generics)) {
+        Some(gs) =>
+            let ps = Tree::children_of(t, gs, Kind::GenericParam);
+            let mut k = 0;
+            while({ k < ps.len() }) {
+                let own = Tree::own_tokens(t, ps[k]);
+                let mut name = String::new();
+                let mut kind = 0;
+                let mut j = 0;
+                while({ j < own.len() }) {
+                    let tok = t.tokens[own[j]];
+                    let text = Tree::token_text(t, own[j]);
+                    if(tok.kind == TokenKind::Lifetime) { if(name.len() == 0) { name = String::from(text); kind = 1 } else { () } }
+                    else { if(tok.kind == TokenKind::Ident and { name.len() == 0 } and { text != "const" }) { name = String::from(text) }
+                    else { if(text == "const") { kind = 3 } else { () } } };
+                    j = j + 1
+                };
+                // (`e: EffectRow`: a row.)
+                match(Tree::child(t, ps[k], Kind::Bounds)) {
+                    Some(b) => if(Tree::text_of(t, b) == "EffectRow") { kind = 2 } else { () },
+                    None => match(Tree::child(t, ps[k], Kind::PathType)) {
+                        Some(pt) => if(kind == 0 and { Tree::text_of(t, pt) == "EffectRow" } and { Tree::own_token(t, ps[k], "=").is_none() }) { kind = 2 } else { () },
+                        None => ()
+                    }
+                };
+                let id = name_id(&mut cx.s, name.as_str());
+                let index = first + k;
+                let ty = if(kind == 1) { life(&mut cx.s) } else { param(&mut cx.s, index) };
+                Vec::push(&mut g.names, id);
+                Vec::push(&mut g.tys, ty);
+                Vec::push(&mut cx.gparams, GParam { name: id, kind: kind, default: NONE });
+                k = k + 1
+            };
+            // (Defaults, `R = Self`: read once all are named.)
+            k = 0;
+            while({ k < ps.len() }) {
+                if(Tree::own_token(t, ps[k], "=").is_some()) {
+                    let kids = Tree::children(t, ps[k]);
+                    let mut j = 0;
+                    while({ j < kids.len() }) {
+                        if(is_type(Tree::kind(t, kids[j]))) { let d = resolve_type(p, cx, g, kids[j]); cx.gparams[start + k].default = d } else { () };
+                        j = j + 1
+                    }
+                } else { () };
+                k = k + 1
+            },
+        None => ()
+    };
+    (start, cx.gparams.len() - start)
+}
+
+// The node of the first type among a node's children, `NONE` if none.
+pub fn type_child(t: &Tree, n: usize) -> usize {
+    let kids = Tree::children(t, n);
+    let mut k = 0;
+    let mut found = NONE;
+    while({ found == NONE and { k < kids.len() } }) { if(is_type(Tree::kind(t, kids[k]))) { found = kids[k] } else { () }; k = k + 1 };
+    found
+}
+pub fn type_children(t: &Tree, n: usize) -> Vec<usize> {
+    let kids = Tree::children(t, n);
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < kids.len() }) { if(is_type(Tree::kind(t, kids[k]))) { Vec::push(&mut out, kids[k]) } else { () }; k = k + 1 };
+    out
+}
+
+fn scope_name(g: &Gx, id: usize) -> usize {
+    let mut k = g.names.len();
+    let mut found = NONE;
+    while({ found == NONE and { k > 0 } }) { k = k - 1; if(g.names[k] == id) { found = g.tys[k] } else { () } };
+    found
+}
+
+// A whole number as the prelude's type of it, `B1<B0<B1<Z>>>` of 5.
+pub fn number_type(cx: &mut Cx, n: i64) -> usize {
+    if(n <= 0) { con0(&mut cx.s, "Z") } else {
+        let inner = number_type(cx, n / 2);
+        let h = head_id(&mut cx.s, if(n % 2 == 0) { "B0" } else { "B1" }, NONE);
+        let mut v = Vec::new();
+        Vec::push(&mut v, inner);
+        con(&mut cx.s, h, &v)
+    }
+}
+
+fn parse_int(s: &str) -> i64 {
+    let b = s.as_bytes();
+    let mut n = 0;
+    let mut i = 0;
+    while({ i < b.len() }) { let c = int(b[i]); if(c >= 48 and { c <= 57 }) { n = n * 10 + (c - 48) } else { () }; i = i + 1 };
+    n
+}
+
+// The head of a declared type, a scalar, or what the compiler has.
+pub fn decl_head(p: &Program, cx: &mut Cx, d: usize) -> usize { head_id(&mut cx.s, p.decls[d].global.as_str(), d) }
+
+// The type written at node `n`.
+pub fn resolve_type(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
+    let file = g.file;
+    let k = Tree::kind(ftree(p, file), n);
+    if(k == Kind::PathType) { resolve_path_type(p, cx, g, n) }
+    else { if(k == Kind::TupleType) {
+        let parts = type_children(ftree(p, file), n);
+        let mut v = Vec::new();
+        let mut i = 0;
+        while({ i < parts.len() }) { let x = resolve_type(p, cx, g, parts[i]); Vec::push(&mut v, x); i = i + 1 };
+        tuple(&mut cx.s, &v)
+    } else { if(k == Kind::RefType) {
+        let t = ftree(p, file);
+        let uniq = Tree::own_token(t, n, "mut").is_some();
+        let inner = type_child(t, n);
+        let ik = if(inner == NONE) { Kind::Error } else { Tree::kind(t, inner) };
+        if(ik == Kind::PathType and { Tree::text_of(t, inner) == "str" } and { not(uniq) }) {
+            let h = head_id(&mut cx.s, "StrRef", NONE);
+            let mut v = Vec::new();
+            let l = life(&mut cx.s);
+            Vec::push(&mut v, l);
+            con(&mut cx.s, h, &v)
+        } else { if(ik == Kind::SliceType) {
+            let el = type_child(t, inner);
+            let e = if(el == NONE) { fresh(&mut cx.s) } else { resolve_type(p, cx, g, el) };
+            let h = head_id(&mut cx.s, if(uniq) { "SliceMut" } else { "SliceRef" }, NONE);
+            let mut v = Vec::new();
+            let l = life(&mut cx.s);
+            Vec::push(&mut v, l);
+            Vec::push(&mut v, e);
+            con(&mut cx.s, h, &v)
+        } else {
+            let x = if(inner == NONE) { fresh(&mut cx.s) } else { resolve_type(p, cx, g, inner) };
+            // (`&&T`: one token, two references.)
+            if(Tree::own_token(t, n, "&&").is_some()) { let r = reference(&mut cx.s, uniq, x); reference(&mut cx.s, false, r) } else { reference(&mut cx.s, uniq, x) }
+        } }
+    } else { if(k == Kind::ArrayType) {
+        let parts = type_children(ftree(p, file), n);
+        let e = if(parts.len() > 0) { resolve_type(p, cx, g, parts[0]) } else { fresh(&mut cx.s) };
+        let l = if(parts.len() > 1) { resolve_type(p, cx, g, parts[1]) } else { fresh(&mut cx.s) };
+        let h = head_id(&mut cx.s, "Fixed", NONE);
+        let mut v = Vec::new();
+        Vec::push(&mut v, e);
+        Vec::push(&mut v, l);
+        con(&mut cx.s, h, &v)
+    } else { if(k == Kind::NumberType) {
+        let x = parse_int(Tree::text_of(ftree(p, file), n));
+        number_type(cx, x)
+    } else { if(k == Kind::PtrType) {
+        let t = ftree(p, file);
+        let uniq = Tree::own_token(t, n, "mut").is_some();
+        let inner = type_child(t, n);
+        let x = if(inner == NONE) { fresh(&mut cx.s) } else { resolve_type(p, cx, g, inner) };
+        let h = head_id(&mut cx.s, if(uniq) { "PtrMut" } else { "Ptr" }, NONE);
+        let mut v = Vec::new();
+        Vec::push(&mut v, x);
+        con(&mut cx.s, h, &v)
+    } else { if(k == Kind::FnType) { resolve_fn_type(p, cx, g, n) }
+    else { if(k == Kind::NeverType) { con0(&mut cx.s, "Never") }
+    else { if(k == Kind::HoleType) {
+        if(not(g.holes)) {
+            let at = Tree::span(ftree(p, file), n);
+            let (s0, _) = at;
+            fail(cx, file, s0, String::from("`_` in a declaration: a declaration writes each type, as a function's signature does; nothing that uses it decides it"))
+        } else { () };
+        fresh(&mut cx.s)
+    } else { if(k == Kind::LifetimeType) { life(&mut cx.s) }
+    else { if(k == Kind::QualifiedType) {
+        // `<T as Trait>::Name`.
+        let t = ftree(p, file);
+        let parts = type_children(t, n);
+        if(parts.len() >= 2) {
+            let subject = resolve_type(p, cx, g, parts[0]);
+            let tr = path_decl(p, cx, file, g.module, parts[1], S_TRAIT);
+            let targs = type_args(p, cx, g, parts[1]);
+            let name_tok = last_name_token(t, n);
+            let name = if(name_tok == NONE) { "" } else { Tree::token_text(t, name_tok) };
+            assoc(&mut cx.s, tr, name, subject, &targs)
+        } else { fresh(&mut cx.s) }
+    } else { if(k == Kind::ForType) {
+        let inner = type_child(ftree(p, file), n);
+        if(inner == NONE) { fresh(&mut cx.s) } else { resolve_type(p, cx, g, inner) }
+    } else { fresh(&mut cx.s) } } } } } } } } } } } }
+}
+
+// The types written among a path's arguments, `<A, B>` (lifetimes too).
+pub fn type_args(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> Vec<usize> {
+    let t = ftree(p, g.file);
+    let mut out = Vec::new();
+    match(Tree::child(t, n, Kind::TypeArgs)) {
+        Some(ta) =>
+            let kids = Tree::children(t, ta);
+            let mut k = 0;
+            while({ k < kids.len() }) {
+                if(is_type(Tree::kind(t, kids[k]))) { let x = resolve_type(p, cx, g, kids[k]); Vec::push(&mut out, x) } else { () };
+                k = k + 1
+            },
+        None => ()
+    };
+    out
+}
+
+fn resolve_fn_type(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
+    let t = ftree(p, g.file);
+    let mut params = Vec::new();
+    match(Tree::child(t, n, Kind::Params)) {
+        Some(ps) =>
+            let each = Tree::children_of(t, ps, Kind::Param);
+            let mut k = 0;
+            while({ k < each.len() }) {
+                let ty = type_child(ftree(p, g.file), each[k]);
+                let x = if(ty == NONE) { fresh(&mut cx.s) } else { resolve_type(p, cx, g, ty) };
+                Vec::push(&mut params, x);
+                k = k + 1
+            },
+        None => ()
+    };
+    let (ret, effs) = result_of(p, cx, g, n);
+    callable(&mut cx.s, &params, ret, &effs, NONE)
+}
+
+// What a function's or callable's `-> R / {E}` says: `()` where nothing is
+// written, and the effects named.
+pub fn result_of(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> (usize, Vec<usize>) {
+    let t = ftree(p, g.file);
+    let mut effs = Vec::new();
+    match(Tree::child(t, n, Kind::RetType)) {
+        Some(r) =>
+            let ty = type_child(t, r);
+            let ret = if(ty == NONE) { cx.s.unit } else { resolve_type(p, cx, g, ty) };
+            match(Tree::child(ftree(p, g.file), r, Kind::EffectRow)) {
+                Some(row) => read_effects(p, cx, g, row, &mut effs),
+                None => ()
+            };
+            (ret, effs),
+        None => (cx.s.unit, effs)
+    }
+}
+
+// The effects a row names (not what stands for the rest of it).
+pub fn read_effects(p: &Program, cx: &mut Cx, g: &Gx, row: usize, out: &mut Vec<usize>) {
+    let t = ftree(p, g.file);
+    let kids = Tree::children(t, row);
+    // (After `|`: the rest.)
+    let bar = Tree::own_token(t, row, "|");
+    let bar_at = match(bar) { Some(b) => b, None => NONE };
+    let mut k = 0;
+    while({ k < kids.len() }) {
+        let c = kids[k];
+        let tt = ftree(p, g.file);
+        let before = bar_at == NONE or { tt.nodes[c].start < bar_at };
+        if(before and { Tree::kind(ftree(p, g.file), c) == Kind::PathType }) {
+            let d = path_decl(p, cx, g.file, g.module, c, S_EFFECT);
+            if(d != NONE) {
+                let args = type_args(p, cx, g, c);
+                let h = decl_head(p, cx, d);
+                let e = effect(&mut cx.s, h, &args);
+                Vec::push(out, e)
+            } else { () }
+        } else { () };
+        k = k + 1
+    }
+}
+
+fn resolve_path_type(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
+    let file = g.file;
+    let text = path_text(ftree(p, file), n);
+    let args = type_args(p, cx, g, n);
+    // A type parameter, `Self`, a scalar.
+    let id = name_id(&mut cx.s, text.as_str());
+    let own = scope_name(g, id);
+    if(own != NONE and { args.len() == 0 }) { own }
+    else { if(text.as_str() == "Self" and { g.self_ty != NONE }) { g.self_ty }
+    else { if(text.as_str() == "i64" or { text.as_str() == "i8" } or { text.as_str() == "i16" } or { text.as_str() == "i32" } or { text.as_str() == "i128" }
+        or { text.as_str() == "isize" } or { text.as_str() == "u8" } or { text.as_str() == "u16" } or { text.as_str() == "u32" } or { text.as_str() == "u64" }
+        or { text.as_str() == "u128" } or { text.as_str() == "usize" } or { text.as_str() == "f32" } or { text.as_str() == "f64" } or { text.as_str() == "char" }) {
+        con0(&mut cx.s, text.as_str())
+    } else {
+        // `T::Name`, `Self::Name`: what a trait leaves to the type.
+        let segs = split_path(text.as_str());
+        if(segs.len() == 2 and { (segs[0].as_str() == "Self") or { scope_name(g, name_id(&mut cx.s, segs[0].as_str())) != NONE } }) {
+            let subject = if(segs[0].as_str() == "Self") { g.self_ty } else { scope_name(g, name_id(&mut cx.s, segs[0].as_str())) };
+            let none: Vec<usize> = Vec::new();
+            let subject2 = if(subject == NONE) { fresh(&mut cx.s) } else { subject };
+            let (btr, bargs) = bound_leaving(p, cx, g, subject2, segs[1].as_str());
+            // (In a trait, its own: at its parameters.)
+            if(g.trait_decl != NONE and { segs[0].as_str() == "Self" }) { trait_assoc(cx, g, segs[1].as_str(), subject2) }
+            else { if(btr != NONE) { let ba = crate::front::types::model::parts(&cx.s, bargs); assoc(&mut cx.s, btr, segs[1].as_str(), subject2, &ba) } else { assoc(&mut cx.s, NONE, segs[1].as_str(), subject2, &none) } }
+        } else {
+            // (A bare name in a trait: what it leaves, `Output`.)
+            let mine = if(g.trait_decl != NONE and { segs.len() == 1 }) { trait_has_assoc(cx, g.trait_decl, segs[0].as_str()) } else { false };
+            if(mine) { let st = g.self_ty; trait_assoc(cx, g, segs[0].as_str(), st) } else {
+                let d = path_decl(p, cx, file, g.module, n, S_TYPE);
+                if(d == NONE) {
+                    let (s0, _) = Tree::span(ftree(p, file), n);
+                    fail(cx, file, s0, String::from("unknown type `") + text.as_str() + "`");
+                    fresh(&mut cx.s)
+                } else { named_type(p, cx, d, &args) }
+            }
+        }
+    } } }
+}
+
+// Of what is asked of `subject` in the signature being read (bounds from
+// `g.bstart` on), the trait that leaves `name`, and its arguments.
+fn bound_leaving(p: &Program, cx: &mut Cx, g: &Gx, subject: usize, name: &str) -> (usize, usize) {
+    let mut found = (NONE, NONE);
+    if(g.bstart != NONE) {
+        let id = name_id(&mut cx.s, name);
+        let mut k = g.bstart;
+        while({ k < cx.bounds.len() }) {
+            let b = cx.bounds[k];
+            if(not(b.callable) and { b.trait_decl != NONE } and { find(&cx.s, b.subject) == find(&cx.s, subject) }) {
+                let ti = trait_info(p, cx, b.trait_decl);
+                let mut j = 0;
+                while({ j < ti.alen }) { if(cx.anames[ti.astart + j] == id) { found = (b.trait_decl, b.args) } else { () }; j = j + 1 }
+            } else { () };
+            k = k + 1
+        }
+    } else { () };
+    found
+}
+
+fn split_path(x: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let b = x.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while({ i < b.len() }) {
+        if(int(b[i]) == 58 and { i + 1 < b.len() } and { int(b[i + 1]) == 58 }) { Vec::push(&mut out, String::from(x.slice(start, i))); i = i + 2; start = i }
+        else { i = i + 1 }
+    };
+    Vec::push(&mut out, String::from(x.slice(start, b.len())));
+    out
+}
+
+fn trait_has_assoc(cx: &Cx, tr: usize, name: &str) -> Bool {
+    match(index_of(&cx.trait_of, &tr)) {
+        Some(i) =>
+            let ti = cx.traits[i];
+            let mut k = 0;
+            let mut found = false;
+            while({ k < ti.alen }) { if(cx.s.names[cx.anames[ti.astart + k]].as_str() == name) { found = true } else { () }; k = k + 1 };
+            found,
+        None => false
+    }
+}
+
+// What the trait being read leaves as `name`, of `subject` at its own
+// parameters.
+fn trait_assoc(cx: &mut Cx, g: &Gx, name: &str, subject: usize) -> usize {
+    let mut args = Vec::new();
+    match(HashMap::get(&cx.trait_of, &g.trait_decl)) {
+        Some(i) =>
+            let ti = cx.traits[*i];
+            let mut k = 0;
+            while({ k < ti.glen }) { Vec::push(&mut args, param(&mut cx.s, k + 1)); k = k + 1 },
+        None => ()
+    };
+    let tr = g.trait_decl;
+    assoc(&mut cx.s, tr, name, subject, &args)
+}
+
+// A declared type at arguments: an alias written out.
+pub fn named_type(p: &Program, cx: &mut Cx, d: usize, args: &Vec<usize>) -> usize {
+    let ti = type_info(p, cx, d);
+    // (Lifetimes not written: each one to be found.)
+    let mut full = Vec::new();
+    let mut lifetimes = 0;
+    let mut k = 0;
+    while({ k < ti.glen }) { if(cx.gparams[ti.gstart + k].kind == 1) { lifetimes = lifetimes + 1 } else { () }; k = k + 1 };
+    if(args.len() + lifetimes == ti.glen and { lifetimes > 0 }) {
+        let mut j = 0;
+        k = 0;
+        while({ k < ti.glen }) {
+            if(cx.gparams[ti.gstart + k].kind == 1) { let l = life(&mut cx.s); Vec::push(&mut full, l) }
+            else { Vec::push(&mut full, args[j]); j = j + 1 };
+            k = k + 1
+        }
+    } else {
+        k = 0;
+        while({ k < args.len() }) { Vec::push(&mut full, args[k]); k = k + 1 };
+        // (Defaults, and those not written: each one to be found.)
+        while({ full.len() < ti.glen }) {
+            let gp = cx.gparams[ti.gstart + full.len()];
+            let x = if(gp.kind == 1) { life(&mut cx.s) } else { if(gp.default != NONE) { subst(&mut cx.s, gp.default, &full) } else { fresh(&mut cx.s) } };
+            Vec::push(&mut full, x)
+        }
+    };
+    if(ti.alias != NONE) { subst(&mut cx.s, ti.alias, &full) } else { con(&mut cx.s, ti.head, &full) }
+}
+
+// ---------------------------------------------------------------- declarations
+
+// A type's parameters, and an alias's meaning.
+pub fn type_info(p: &Program, cx: &mut Cx, d: usize) -> TypeI {
+    match(index_of(&cx.type_of, &d)) {
+        Some(i) => cx.types[i],
+        None =>
+            let file = p.decls[d].file;
+            let node = p.decls[d].node;
+            let head = decl_head(p, cx, d);
+            if(file == NO) {
+                let none = TypeI { gstart: 0, glen: 0, alias: NONE, head: head };
+                Vec::push(&mut cx.types, none);
+                let ti0 = cx.types.len() - 1;
+                HashMap::insert(&mut cx.type_of, d, ti0);
+                none
+            } else {
+                let mut g = new_gx(p.decls[d].home, file);
+                let (gs, gl) = read_generics(p, cx, file, node, 0, &mut g);
+                let mut ti = TypeI { gstart: gs, glen: gl, alias: NONE, head: head };
+                Vec::push(&mut cx.types, ti);
+                let index = cx.types.len() - 1;
+                HashMap::insert(&mut cx.type_of, d, index);
+                if(Tree::kind(ftree(p, file), node) == Kind::TypeAlias) {
+                    let body = type_child(ftree(p, file), node);
+                    if(body != NONE) {
+                        let a = resolve_type(p, cx, &g, body);
+                        cx.types[index].alias = a;
+                        ti.alias = a
+                    } else { () }
+                } else { () };
+                ti
+            }
+    }
+}
+
+// A constructor: its fields and the type it makes.
+pub fn ctor_info(p: &Program, cx: &mut Cx, c: usize) -> Ctor {
+    match(index_of(&cx.ctor_of, &c)) {
+        Some(i) => cx.ctors[i],
+        None =>
+            let td = p.decls[c].owner;
+            let ti = type_info(p, cx, td);
+            let file = p.decls[c].file;
+            let node = p.decls[c].node;
+            let mut g = new_gx(p.decls[c].home, file);
+            let mut args = Vec::new();
+            let mut k = 0;
+            while({ k < ti.glen }) {
+                let gp = cx.gparams[ti.gstart + k];
+                let x = if(gp.kind == 1) { life(&mut cx.s) } else { param(&mut cx.s, k) };
+                Vec::push(&mut g.names, gp.name);
+                Vec::push(&mut g.tys, x);
+                Vec::push(&mut args, x);
+                k = k + 1
+            };
+            let result = con(&mut cx.s, ti.head, &args);
+            g.self_ty = result;
+            let mut fields = Vec::new();
+            let nstart = cx.fnames.len();
+            let mut named = false;
+            if(file != NO) {
+                let t = ftree(p, file);
+                let holder = match(Tree::child(t, node, Kind::RecordFields)) { Some(r) => Some(r), None => Tree::child(t, node, Kind::TupleFields) };
+                match(holder) {
+                    Some(h) =>
+                        named = Tree::kind(ftree(p, file), h) == Kind::RecordFields;
+                        let fs = Tree::children_of(ftree(p, file), h, Kind::Field);
+                        let mut j = 0;
+                        while({ j < fs.len() }) {
+                            let ty = type_child(ftree(p, file), fs[j]);
+                            let x = if(ty == NONE) { fresh(&mut cx.s) } else { resolve_type(p, cx, &g, ty) };
+                            Vec::push(&mut fields, x);
+                            let nm = name_id(&mut cx.s, Tree::name_text(ftree(p, file), fs[j]));
+                            Vec::push(&mut cx.fnames, nm);
+                            j = j + 1
+                        },
+                    None => ()
+                }
+            } else { () };
+            let ft = tuple(&mut cx.s, &fields);
+            let nlen = cx.fnames.len() - nstart;
+            let ci = Ctor { ty_decl: td, fields: ft, result: result, nstart: nstart, nlen: nlen, named: named };
+            Vec::push(&mut cx.ctors, ci);
+            let ci0 = cx.ctors.len() - 1;
+            HashMap::insert(&mut cx.ctor_of, c, ci0);
+            ci
+    }
+}
+
+// A trait: its parameters, what it leaves.
+pub fn trait_info(p: &Program, cx: &mut Cx, d: usize) -> TraitI {
+    match(index_of(&cx.trait_of, &d)) {
+        Some(i) => cx.traits[i],
+        None =>
+            let file = p.decls[d].file;
+            let node = p.decls[d].node;
+            let astart = cx.anames.len();
+            if(file != NO) {
+                let kids = Tree::children_of(ftree(p, file), node, Kind::TraitType);
+                let mut k = 0;
+                while({ k < kids.len() }) { let nm = name_id(&mut cx.s, Tree::name_text(ftree(p, file), kids[k])); Vec::push(&mut cx.anames, nm); k = k + 1 }
+            } else { () };
+            let alen = cx.anames.len() - astart;
+            let mut ti = TraitI { decl: d, gstart: cx.gparams.len(), glen: 0, astart: astart, alen: alen };
+            Vec::push(&mut cx.traits, ti);
+            let index = cx.traits.len() - 1;
+            HashMap::insert(&mut cx.trait_of, d, index);
+            if(file != NO) {
+                let mut g = new_gx(p.decls[d].home, file);
+                let self_ty = param(&mut cx.s, 0);
+                g.self_ty = self_ty;
+                g.trait_decl = d;
+                let (gs, gl) = read_generics(p, cx, file, node, 1, &mut g);
+                cx.traits[index].gstart = gs;
+                cx.traits[index].glen = gl;
+                ti.gstart = gs;
+                ti.glen = gl
+            } else { () };
+            ti
+    }
+}
+
+// The signature of a function written at `node` of `file`, with the scope
+// `g0` around it (an implementation's or a trait's parameters, `Self`),
+// those parameters `outer` (the function's first).
+pub fn read_sig(p: &Program, cx: &mut Cx, file: usize, node: usize, g0: &Gx, outer: &Vec<GParam>) -> usize {
+    let mut g = copy_gx(g0);
+    let gstart = cx.gparams.len();
+    let mut k = 0;
+    while({ k < outer.len() }) { Vec::push(&mut cx.gparams, outer[k]); k = k + 1 };
+    let (_, gl) = read_generics(p, cx, file, node, outer.len(), &mut g);
+    let bstart = cx.bounds.len();
+    // Bounds written with the type parameters.
+    match(Tree::child(ftree(p, file), node, Kind::Generics)) {
+        Some(gsn) =>
+            let ps = Tree::children_of(ftree(p, file), gsn, Kind::GenericParam);
+            k = 0;
+            while({ k < ps.len() }) {
+                match(Tree::child(ftree(p, file), ps[k], Kind::Bounds)) {
+                    Some(b) => let subject = g.tys[g.tys.len() - ps.len() + k]; read_bounds(p, cx, &g, subject, b),
+                    None => ()
+                };
+                k = k + 1
+            },
+        None => ()
+    };
+    g.bstart = bstart;
+    match(Tree::child(ftree(p, file), node, Kind::Where)) {
+        Some(w) => read_where(p, cx, &g, w),
+        None => ()
+    };
+    let blen = cx.bounds.len() - bstart;
+    g.bstart = bstart;
+    // A type parameter said to be a callable, `F: Fn<(A,), Output = R>`, is
+    // that callable's type where the signature writes it (as stage 1 has it).
+    k = bstart;
+    while({ k < cx.bounds.len() }) {
+        let b = cx.bounds[k];
+        if(b.callable and { cx.s.nodes[b.subject].k == T_PARAM }) {
+            let mut j = 0;
+            while({ j < g.tys.len() }) { if(g.tys[j] == b.subject) { g.tys[j] = b.args } else { () }; j = j + 1 }
+        } else { () };
+        k = k + 1
+    };
+    let mut params = Vec::new();
+    let ps = Tree::fn_params(ftree(p, file), node);
+    k = 0;
+    while({ k < ps.len() }) {
+        let ty = type_child(ftree(p, file), ps[k]);
+        let x = if(ty == NONE) { fresh(&mut cx.s) } else { resolve_type(p, cx, &g, ty) };
+        Vec::push(&mut params, x);
+        k = k + 1
+    };
+    let (ret, effs) = result_of(p, cx, &g, node);
+    let ty = callable(&mut cx.s, &params, ret, &effs, NONE);
+    Vec::push(&mut cx.sigs, Sig { ty: ty, gstart: gstart, glen: outer.len() + gl, bstart: bstart, blen: blen, ok: true, self_ty: g0.self_ty });
+    cx.sigs.len() - 1
+}
+
+// The parameters of a run of `gparams`, copied.
+pub fn gparams_of(cx: &Cx, start: usize, len: usize) -> Vec<GParam> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < len }) { Vec::push(&mut out, cx.gparams[start + k]); k = k + 1 };
+    out
+}
+
+pub fn read_where(p: &Program, cx: &mut Cx, g: &Gx, w: usize) {
+    let preds = Tree::children_of(ftree(p, g.file), w, Kind::WherePred);
+    let mut k = 0;
+    while({ k < preds.len() }) {
+        let st = type_child(ftree(p, g.file), preds[k]);
+        let bs = Tree::children_of(ftree(p, g.file), preds[k], Kind::Bounds);
+        // (A name written alone, `T: Tr`, is the predicate's own: no type
+        // node of its own.)
+        if(bs.len() > 0) {
+            let subject = if(st != NONE) { resolve_type(p, cx, g, st) } else { resolve_path_type(p, cx, g, preds[k]) };
+            read_bounds(p, cx, g, subject, bs[0])
+        } else { () };
+        k = k + 1
+    }
+}
+
+// The bounds `A + B<..>` asked of `subject`.
+pub fn read_bounds(p: &Program, cx: &mut Cx, g: &Gx, subject: usize, b: usize) {
+    let each = Tree::children_of(ftree(p, g.file), b, Kind::Bound);
+    let mut k = 0;
+    while({ k < each.len() }) { read_bound(p, cx, g, subject, each[k]); k = k + 1 }
+}
+
+fn read_bound(p: &Program, cx: &mut Cx, g: &Gx, subject: usize, b: usize) {
+    let t = ftree(p, g.file);
+    let name = path_text(t, b);
+    let callable_bound = name.as_str() == "Fn" or { name.as_str() == "FnMut" } or { name.as_str() == "FnOnce" } or { name.as_str() == "RunsIn" } or { name.as_str() == "Label" };
+    if(name.as_str() == "Use" or { name.as_str() == "Environment" } or { name.as_str() == "Sized" } or { name.as_str() == "Copy" }) { () } else {
+        let tr = if(callable_bound) { NONE } else { path_decl(p, cx, g.file, g.module, b, S_TRAIT) };
+        let mut args = Vec::new();
+        let eq_start = cx.eqs.len();
+        let mut pack = NONE;
+        let mut output = NONE;
+        match(Tree::child(ftree(p, g.file), b, Kind::TypeArgs)) {
+            Some(ta) =>
+                let kids = Tree::children(ftree(p, g.file), ta);
+                let mut j = 0;
+                while({ j < kids.len() }) {
+                    let c = kids[j];
+                    let ck = Tree::kind(ftree(p, g.file), c);
+                    if(ck == Kind::Pack) {
+                        let ts = type_children(ftree(p, g.file), c);
+                        let mut v = Vec::new();
+                        let mut i = 0;
+                        while({ i < ts.len() }) { let x = resolve_type(p, cx, g, ts[i]); Vec::push(&mut v, x); i = i + 1 };
+                        pack = tuple(&mut cx.s, &v)
+                    } else { if(ck == Kind::AssocArg) {
+                        let an = Tree::name_text(ftree(p, g.file), c);
+                        let an2 = if(an.len() == 0) { let tok = last_name_token(ftree(p, g.file), c); if(tok == NONE) { "" } else { Tree::token_text(ftree(p, g.file), tok) } } else { an };
+                        let aname = String::from(an2);
+                        let ty = type_child(ftree(p, g.file), c);
+                        if(ty != NONE) {
+                            let x = resolve_type(p, cx, g, ty);
+                            if(aname.as_str() == "Output") { output = x } else { () };
+                            let id = name_id(&mut cx.s, aname.as_str());
+                            Vec::push(&mut cx.eqs, (id, x))
+                        } else { () }
+                    } else { if(is_type(ck)) { let x = resolve_type(p, cx, g, c); Vec::push(&mut args, x) } else { () } } };
+                    j = j + 1
+                },
+            None => ()
+        };
+        if(callable_bound) {
+            // The subject is a callable of the pack's types, to `Output`.
+            let ps = if(pack == NONE) { if(name.as_str() == "Label" and { args.len() > 0 }) { let mut v = Vec::new(); Vec::push(&mut v, args[0]); tuple(&mut cx.s, &v) } else { cx.s.unit } } else { pack };
+            let ret = if(output == NONE) { if(name.as_str() == "Label") { con0(&mut cx.s, "Never") } else { fresh(&mut cx.s) } } else { output };
+            let none: Vec<usize> = Vec::new();
+            let params = crate::front::types::model::parts(&cx.s, ps);
+            let f = callable(&mut cx.s, &params, ret, &none, NONE);
+            Vec::push(&mut cx.bounds, BoundI { subject: subject, trait_decl: NONE, args: f, eq_start: eq_start, eq_len: 0, callable: true })
+        } else { if(tr != NONE) {
+            let a = tuple(&mut cx.s, &args);
+            let eq_len = cx.eqs.len() - eq_start;
+            Vec::push(&mut cx.bounds, BoundI { subject: subject, trait_decl: tr, args: a, eq_start: eq_start, eq_len: eq_len, callable: false })
+        } else { () } }
+    }
+}
+
+// A function's signature by its declaration (a function, a type's own, one
+// written in a block, an extern one).
+pub fn fn_sig(p: &Program, cx: &mut Cx, d: usize) -> Sig {
+    match(index_of(&cx.sig_of, &d)) {
+        Some(i) => cx.sigs[i],
+        None =>
+            let file = p.decls[d].file;
+            let node = p.decls[d].node;
+            let module = p.decls[d].home;
+            if(file == NO) {
+                let none: Vec<usize> = Vec::new();
+                let r = fresh(&mut cx.s);
+                let ty = callable(&mut cx.s, &none, r, &none, NONE);
+                Vec::push(&mut cx.sigs, Sig { ty: ty, gstart: 0, glen: 0, bstart: 0, blen: 0, ok: false, self_ty: NONE });
+                let si0 = cx.sigs.len() - 1;
+                HashMap::insert(&mut cx.sig_of, d, si0);
+                cx.sigs[cx.sigs.len() - 1]
+            } else {
+                let mut g = new_gx(module, file);
+                let mut outer = Vec::new();
+                // (A type's own: its implementation's parameters, `Self`.)
+                if(p.decls[d].own_type.len() > 0) {
+                    match(Tree::parent(ftree(p, file), node)) {
+                        Some(im) => if(Tree::kind(ftree(p, file), im) == Kind::Impl) { outer = impl_scope(p, cx, file, im, &mut g) } else { () },
+                        None => ()
+                    }
+                } else { () };
+                let i = read_sig(p, cx, file, node, &g, &outer);
+                HashMap::insert(&mut cx.sig_of, d, i);
+                cx.sigs[i]
+            }
+    }
+}
+
+// The scope of an implementation: its parameters (numbered from 0, put in
+// `gparams` just before what the function then reads) and `Self`; how many.
+pub fn impl_scope(p: &Program, cx: &mut Cx, file: usize, im: usize, g: &mut Gx) -> Vec<GParam> {
+    let (gs, gl) = read_generics(p, cx, file, im, 0, g);
+    let outer = gparams_of(cx, gs, gl);
+    let tys = type_children(ftree(p, file), im);
+    let inherent = is_inherent(ftree(p, file), im);
+    let self_node = if(inherent) { if(tys.len() > 0) { tys[0] } else { NONE } } else { if(tys.len() > 1) { tys[1] } else { NONE } };
+    if(self_node != NONE) { let st = resolve_type(p, cx, g, self_node); g.self_ty = st } else { () };
+    outer
+}
+
+// A trait's function: `Self`, the trait's parameters, its own.
+pub fn method_sig(p: &Program, cx: &mut Cx, d: usize) -> Sig {
+    match(index_of(&cx.sig_of, &d)) {
+        Some(i) => cx.sigs[i],
+        None =>
+            let tr = p.decls[d].owner;
+            let ti = trait_info(p, cx, tr);
+            let file = p.decls[d].file;
+            let node = p.decls[d].node;
+            let mut g = new_gx(p.decls[d].home, file);
+            let self_ty = param(&mut cx.s, 0);
+            g.self_ty = self_ty;
+            g.trait_decl = tr;
+            let mut outer = Vec::new();
+            Vec::push(&mut outer, GParam { name: name_id(&mut cx.s, "Self"), kind: 0, default: NONE });
+            let mut k = 0;
+            while({ k < ti.glen }) {
+                let gp = cx.gparams[ti.gstart + k];
+                Vec::push(&mut g.names, gp.name);
+                let x = param(&mut cx.s, k + 1);
+                Vec::push(&mut g.tys, x);
+                Vec::push(&mut outer, gp);
+                k = k + 1
+            };
+            let i = if(Tree::kind(ftree(p, file), node) == Kind::TraitConst) {
+                let ty = type_child(ftree(p, file), node);
+                let x = if(ty == NONE) { fresh(&mut cx.s) } else { resolve_type(p, cx, &g, ty) };
+                let (gs1, bs1) = (cx.gparams.len(), cx.bounds.len());
+                Vec::push(&mut cx.sigs, Sig { ty: x, gstart: gs1, glen: 0, bstart: bs1, blen: 0, ok: true, self_ty: NONE });
+                cx.sigs.len() - 1
+            } else { read_sig(p, cx, file, node, &g, &outer) };
+            HashMap::insert(&mut cx.sig_of, d, i);
+            cx.sigs[i]
+    }
+}
+
+// Every implementation of the program and the library, and the type's own
+// functions by their types.
+pub fn collect_impls(p: &Program, cx: &mut Cx) {
+    let mut m = 0;
+    while({ m < p.modules.len() }) {
+        let mut i = 0;
+        while({ i < p.modules[m].items.len() }) {
+            let it = p.modules[m].items[i];
+            let n = Tree::inner_item(ftree(p, it.file), it.node);
+            if(Tree::kind(ftree(p, it.file), n) == Kind::Impl) { read_impl(p, cx, it.file, n, m) } else { () };
+            if(Tree::kind(ftree(p, it.file), n) == Kind::Coerce) {
+                let tok = Tree::name(ftree(p, it.file), n);
+                match(tok) {
+                    Some(tk) => let d = lookup(p, m, S_VALUE, Tree::token_text(ftree(p, it.file), tk)); if(d != NONE) { Vec::push(&mut cx.coercions, d) } else { () },
+                    None => ()
+                }
+            } else { () };
+            i = i + 1
+        };
+        m = m + 1
+    }
+}
+
+fn read_impl(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize) {
+    let t = ftree(p, file);
+    let negative = Tree::own_token(t, n, "!").is_some();
+    let inherent = is_inherent(t, n);
+    let tys = type_children(t, n);
+    if(negative or { Tree::child(t, n, Kind::Quantity).is_some() }) { () } else {
+        let mut g = new_gx(module, file);
+        let (gs, gl) = read_generics(p, cx, file, n, 0, &mut g);
+        let self_node = if(inherent) { if(tys.len() > 0) { tys[0] } else { NONE } } else { if(tys.len() > 1) { tys[1] } else { NONE } };
+        let self_ty = if(self_node == NONE) { fresh(&mut cx.s) } else { resolve_type(p, cx, &g, self_node) };
+        g.self_ty = self_ty;
+        if(inherent) {
+            // A type's own functions, by the type's declaration.
+            let x = find(&cx.s, self_ty);
+            let hd = if(cx.s.nodes[x].k == T_CON) { cx.s.heads[cx.s.nodes[x].h].decl } else { NONE };
+            let head_name = if(cx.s.nodes[x].k == T_CON) { clone(&cx.s.heads[cx.s.nodes[x].h].name) } else { String::new() };
+            let fs = Tree::children(ftree(p, file), n);
+            let mut k = 0;
+            while({ k < fs.len() }) {
+                let fk = Tree::kind(ftree(p, file), fs[k]);
+                if(fk == Kind::Fn or { fk == Kind::ImplConst }) {
+                    let own = String::from(Tree::name_text(ftree(p, file), fs[k]));
+                    // (Its declaration: the one at this node.)
+                    let d = decl_at(p, file, fs[k]);
+                    if(d != NONE) {
+                        let key = (if(hd != NONE) { hd.to_string() } else { clone(&head_name) }) + "#" + own.as_str();
+                        HashMap::insert(&mut cx.inherent, key, d);
+                        ()
+                    } else { () }
+                } else { () };
+                k = k + 1
+            }
+        } else {
+            let tr = if(tys.len() > 0) { path_decl(p, cx, file, module, tys[0], S_TRAIT) } else { NONE };
+            let written = if(tys.len() > 0) { path_text(ftree(p, file), tys[0]) } else { String::new() };
+            if(written.as_str() != "Use" and { tys.len() > 0 }) {
+                let targs = type_args(p, cx, &g, tys[0]);
+                // (A trait's parameters not written: their defaults. One the
+                // compiler has, `Drop`: no declaration.)
+                let ti = if(tr != NONE) { trait_info(p, cx, tr) } else { TraitI { decl: NONE, gstart: 0, glen: 0, astart: 0, alen: 0 } };
+                let mut full = Vec::new();
+                let mut k = 0;
+                while({ k < targs.len() }) { Vec::push(&mut full, targs[k]); k = k + 1 };
+                while({ full.len() < ti.glen }) {
+                    let gp = cx.gparams[ti.gstart + full.len()];
+                    let mut with_self = Vec::new();
+                    Vec::push(&mut with_self, self_ty);
+                    let mut j = 0;
+                    while({ j < full.len() }) { Vec::push(&mut with_self, full[j]); j = j + 1 };
+                    let x = if(gp.default != NONE) { subst(&mut cx.s, gp.default, &with_self) } else { fresh(&mut cx.s) };
+                    Vec::push(&mut full, x)
+                };
+                let args = tuple(&mut cx.s, &full);
+                let bstart = cx.bounds.len();
+                match(Tree::child(ftree(p, file), n, Kind::Where)) { Some(w) => read_where(p, cx, &g, w), None => () };
+                let blen = cx.bounds.len() - bstart;
+                let eq_start = cx.eqs.len();
+                let its = Tree::children_of(ftree(p, file), n, Kind::ImplType);
+                k = 0;
+                while({ k < its.len() }) {
+                    let nm = name_id(&mut cx.s, Tree::name_text(ftree(p, file), its[k]));
+                    let ty = type_child(ftree(p, file), its[k]);
+                    if(ty != NONE) { let x = resolve_type(p, cx, &g, ty); Vec::push(&mut cx.eqs, (nm, x)) } else { () };
+                    k = k + 1
+                };
+                // (The how-manyth implementation of the trait written alike.)
+                let nth = 0;
+                let eq_len = cx.eqs.len() - eq_start;
+                Vec::push(&mut cx.impls, ImplI { trait_decl: tr, gstart: gs, glen: gl, self_ty: self_ty, args: args,
+                    eq_start: eq_start, eq_len: eq_len, bstart: bstart, blen: blen, file: file, node: n, module: module, nth: nth });
+                let index = cx.impls.len() - 1;
+                if(tr != NONE) { match(HashMap::get_mut(&mut cx.impls_of, &tr)) {
+                    Some(v) => Vec::push(v, index),
+                    None => let mut v = Vec::new(); Vec::push(&mut v, index); HashMap::insert(&mut cx.impls_of, tr, v); ()
+                } } else { () };
+                let fs = Tree::children_of(ftree(p, file), n, Kind::Fn);
+                k = 0;
+                while({ k < fs.len() }) { Vec::push(&mut cx.impl_fns, (index, fs[k])); k = k + 1 }
+            } else { () }
+        }
+    }
+}
+
+// The declaration whose node is `n` in `file`.
+pub fn decl_at(p: &Program, file: usize, n: usize) -> usize {
+    let t = ftree(p, file);
+    match(Tree::name(t, n)) {
+        Some(tok) =>
+            match(refers_at(p, file, t.tokens[tok].start)) { Some(Target::Declared(d)) => d, _ => decl_by_node(p, file, n) },
+        None => NONE
+    }
+}
+fn decl_by_node(p: &Program, file: usize, n: usize) -> usize {
+    let mut k = 0;
+    let mut found = NONE;
+    while({ found == NONE and { k < p.decls.len() } }) { if(p.decls[k].file == file and { p.decls[k].node == n } and { p.decls[k].kind != K_FIELD }) { found = k } else { () }; k = k + 1 };
+    found
+}
+
+// The signature of the `j`th function of implementations (`impl_fns`):
+// the implementation's parameters, then its own; `Self` the type.
+pub fn impl_fn_sig(p: &Program, cx: &mut Cx, j: usize) -> Sig {
+    match(index_of(&cx.impl_sig, &j)) {
+        Some(i) => cx.sigs[i],
+        None =>
+            let (ii, node) = cx.impl_fns[j];
+            let im = cx.impls[ii];
+            let mut g = new_gx(im.module, im.file);
+            let outer = impl_scope(p, cx, im.file, im.node, &mut g);
+            let i = read_sig(p, cx, im.file, node, &g, &outer);
+            HashMap::insert(&mut cx.impl_sig, j, i);
+            cx.sigs[i]
+    }
+}

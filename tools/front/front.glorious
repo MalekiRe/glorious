@@ -4,3 +4,4 @@ pub mod lex;
 pub mod doc;
 pub mod syntax;
 pub mod names;
+pub mod types;

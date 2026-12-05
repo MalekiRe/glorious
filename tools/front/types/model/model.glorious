@@ -1,0 +1,491 @@
+// Types as the checker of stage 1 has them (`Glorious/Check/Types.lean`,
+// `Ty`), kept flat: each type is a node of one array, named by its place
+// there, and the types inside it a run of `kids`. So a type is a number,
+// copied freely, and a type is made by pushing its node.
+//
+// A node is an unknown (`T_VAR`, what it stands for in `binds`), a named
+// type with its arguments (`T_CON`, its head one of `heads`), a tuple, a
+// callable (`T_FN`: its parameters, its result, the effects it performs and
+// the row variable of the rest), a reference (`T_REF`, `&` or `&mut`), a
+// type parameter of the function being checked (`T_RIGID`, by name), a
+// lifetime where a type's argument is (`T_LIFE`), a type parameter of a
+// declaration, to be made something at each use (`T_PARAM`), and a type a
+// trait leaves to its implementation (`T_ASSOC`: the trait, the name, the
+// type it is asked of and the trait's arguments).
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+
+pub const T_VAR: i64 = 0;
+pub const T_CON: i64 = 1;
+pub const T_TUPLE: i64 = 2;
+pub const T_FN: i64 = 3;
+pub const T_REF: i64 = 4;
+pub const T_RIGID: i64 = 5;
+pub const T_LIFE: i64 = 6;
+pub const T_PARAM: i64 = 7;
+pub const T_ASSOC: i64 = 8;
+// An effect of a callable's row: its head and its arguments.
+pub const T_EFF: i64 = 9;
+
+pub const NONE: usize = 1000000000000;
+
+// `h`: the head, the variable, the parameter or rigid's number, whether a
+// reference is `&mut` (1); `a..a+n` its parts in `kids`; of a callable, `n`
+// parameters then the result then `m` effects, and `tail` the row variable
+// (`NONE`: no more than those); of an associated type, `m` the trait.
+pub struct TNode { pub k: i64, pub h: usize, pub a: usize, pub n: usize, pub m: usize, pub row: usize }
+impl Use<[0, *]> for TNode {}
+
+// A head: how it is shown (the name stage 1 has, `a::b::T`), the
+// declaration it is (`NONE` for a scalar or one the compiler has), and for
+// a declared type the number of its parameters.
+pub struct Head { pub name: String, pub decl: usize }
+
+// What a literal's unknown is: a whole number, a floating point one.
+pub const L_NONE: i64 = 0;
+pub const L_INT: i64 = 1;
+pub const L_FLOAT: i64 = 2;
+
+pub struct Store {
+    pub nodes: Vec<TNode>,
+    pub kids: Vec<usize>,
+    // Of each variable: what it stands for, and whether it is a literal's.
+    pub binds: Vec<usize>,
+    pub lits: Vec<i64>,
+    pub heads: Vec<Head>,
+    pub head_of: HashMap<String, usize>,
+    // The names of rigid types and of parameters and associated types.
+    pub names: Vec<String>,
+    pub name_of: HashMap<String, usize>,
+    // The types made once: `()`, and the scalars by name.
+    pub unit: usize
+}
+
+pub fn new_store() -> Store {
+    let mut s = Store { nodes: Vec::new(), kids: Vec::new(), binds: Vec::new(), lits: Vec::new(), heads: Vec::new(),
+                        head_of: HashMap::new(), names: Vec::new(), name_of: HashMap::new(), unit: 0 };
+    let none: Vec<usize> = Vec::new();
+    s.unit = tuple(&mut s, &none);
+    s
+}
+
+pub fn node(s: &Store, t: usize) -> TNode { s.nodes[t] }
+pub fn kid(s: &Store, t: usize, i: usize) -> usize { let n = s.nodes[t]; s.kids[n.a + i] }
+
+pub fn push_node(s: &mut Store, k: i64, h: usize, parts: &Vec<usize>, n: usize, m: usize, row: usize) -> usize {
+    let a = s.kids.len();
+    let mut i = 0;
+    while({ i < parts.len() }) { Vec::push(&mut s.kids, parts[i]); i = i + 1 };
+    Vec::push(&mut s.nodes, TNode { k: k, h: h, a: a, n: n, m: m, row: row });
+    s.nodes.len() - 1
+}
+
+// A name's number among `names`.
+pub fn name_id(s: &mut Store, x: &str) -> usize {
+    let key = String::from(x);
+    match(index_named(&s.name_of, &key)) {
+        Some(i) => i,
+        None =>
+            Vec::push(&mut s.names, clone(&key));
+            let i = s.names.len() - 1;
+            HashMap::insert(&mut s.name_of, key, i);
+            i
+    }
+}
+
+// The head of a name, made the first time.
+pub fn head_id(s: &mut Store, x: &str, decl: usize) -> usize {
+    let key = String::from(x);
+    match(index_named(&s.head_of, &key)) {
+        Some(i) =>
+            let i2 = i;
+            // (Made before its declaration was met: it now has it.)
+            if(decl != NONE and { s.heads[i2].decl == NONE }) { s.heads[i2].decl = decl } else { () };
+            i2,
+        None =>
+            Vec::push(&mut s.heads, Head { name: clone(&key), decl: decl });
+            let i = s.heads.len() - 1;
+            HashMap::insert(&mut s.head_of, key, i);
+            i
+    }
+}
+pub fn head_name(s: &Store, h: usize) -> &String { &s.heads[h].name }
+
+pub fn fresh(s: &mut Store) -> usize { fresh_lit(s, L_NONE) }
+pub fn fresh_lit(s: &mut Store, lit: i64) -> usize {
+    let v = s.binds.len();
+    Vec::push(&mut s.binds, NONE);
+    Vec::push(&mut s.lits, lit);
+    let none: Vec<usize> = Vec::new();
+    push_node(s, T_VAR, v, &none, 0, 0, NONE)
+}
+pub fn con(s: &mut Store, h: usize, args: &Vec<usize>) -> usize { push_node(s, T_CON, h, args, args.len(), 0, NONE) }
+pub fn con0(s: &mut Store, name: &str) -> usize { let h = head_id(s, name, NONE); let none: Vec<usize> = Vec::new(); con(s, h, &none) }
+pub fn tuple(s: &mut Store, args: &Vec<usize>) -> usize { push_node(s, T_TUPLE, 0, args, args.len(), 0, NONE) }
+pub fn reference(s: &mut Store, uniq: Bool, t: usize) -> usize {
+    let mut v = Vec::new();
+    Vec::push(&mut v, t);
+    push_node(s, T_REF, if(uniq) { 1 } else { 0 }, &v, 1, 0, NONE)
+}
+pub fn life(s: &mut Store) -> usize { let none: Vec<usize> = Vec::new(); push_node(s, T_LIFE, 0, &none, 0, 0, NONE) }
+pub fn rigid(s: &mut Store, name: &str) -> usize { let i = name_id(s, name); let none: Vec<usize> = Vec::new(); push_node(s, T_RIGID, i, &none, 0, 0, NONE) }
+pub fn param(s: &mut Store, i: usize) -> usize { let none: Vec<usize> = Vec::new(); push_node(s, T_PARAM, i, &none, 0, 0, NONE) }
+// A callable: its parameters, result, effects (`T_EFF` nodes) and tail.
+pub fn callable(s: &mut Store, params: &Vec<usize>, ret: usize, effs: &Vec<usize>, row: usize) -> usize {
+    let mut parts = Vec::new();
+    let mut i = 0;
+    while({ i < params.len() }) { Vec::push(&mut parts, params[i]); i = i + 1 };
+    Vec::push(&mut parts, ret);
+    i = 0;
+    while({ i < effs.len() }) { Vec::push(&mut parts, effs[i]); i = i + 1 };
+    push_node(s, T_FN, 0, &parts, params.len(), effs.len(), row)
+}
+pub fn effect(s: &mut Store, h: usize, args: &Vec<usize>) -> usize { push_node(s, T_EFF, h, args, args.len(), 0, NONE) }
+// What `trait` leaves as `name` to the implementation for `subject` at the
+// trait's arguments `args`.
+pub fn assoc(s: &mut Store, trait_decl: usize, name: &str, subject: usize, args: &Vec<usize>) -> usize {
+    let i = name_id(s, name);
+    let mut parts = Vec::new();
+    Vec::push(&mut parts, subject);
+    let mut k = 0;
+    while({ k < args.len() }) { Vec::push(&mut parts, args[k]); k = k + 1 };
+    push_node(s, T_ASSOC, i, &parts, parts.len(), trait_decl, NONE)
+}
+
+pub fn fn_params(s: &Store, t: usize) -> Vec<usize> {
+    let n = s.nodes[t];
+    let mut out = Vec::new();
+    let mut i = 0;
+    while({ i < n.n }) { Vec::push(&mut out, s.kids[n.a + i]); i = i + 1 };
+    out
+}
+pub fn fn_ret(s: &Store, t: usize) -> usize { let n = s.nodes[t]; s.kids[n.a + n.n] }
+pub fn fn_effs(s: &Store, t: usize) -> Vec<usize> {
+    let n = s.nodes[t];
+    let mut out = Vec::new();
+    let mut i = 0;
+    while({ i < n.m }) { Vec::push(&mut out, s.kids[n.a + n.n + 1 + i]); i = i + 1 };
+    out
+}
+pub fn parts(s: &Store, t: usize) -> Vec<usize> {
+    let n = s.nodes[t];
+    let mut out = Vec::new();
+    let mut i = 0;
+    let count = if(n.k == T_FN) { n.n + 1 + n.m } else { n.n };
+    while({ i < count }) { Vec::push(&mut out, s.kids[n.a + i]); i = i + 1 };
+    out
+}
+
+// What a variable stands for, followed to the end.
+pub fn find(s: &Store, t: usize) -> usize {
+    let mut x = t;
+    let mut going = true;
+    while({ going }) {
+        let n = s.nodes[x];
+        if(n.k == T_VAR and { s.binds[n.h] != NONE }) { x = s.binds[n.h] } else { going = false }
+    };
+    x
+}
+
+pub fn is_var(s: &Store, t: usize) -> Bool { s.nodes[find(s, t)].k == T_VAR }
+pub fn lit_of(s: &Store, t: usize) -> i64 { let x = find(s, t); if(s.nodes[x].k == T_VAR) { s.lits[s.nodes[x].h] } else { L_NONE } }
+
+// The head of a named type, `NONE` for another.
+pub fn head_of(s: &Store, t: usize) -> usize { let n = s.nodes[find(s, t)]; if(n.k == T_CON) { n.h } else { NONE } }
+
+// Is it a scalar of whole numbers, of floating point.
+pub fn whole_name(x: &str) -> Bool {
+    x == "i64" or { x == "i8" } or { x == "i16" } or { x == "i32" } or { x == "i128" } or { x == "isize" }
+        or { x == "u8" } or { x == "u16" } or { x == "u32" } or { x == "u64" } or { x == "u128" } or { x == "usize" }
+}
+pub fn float_name(x: &str) -> Bool { x == "f64" or { x == "f32" } }
+pub fn scalar_name(x: &str) -> Bool { whole_name(x) or { float_name(x) } or { x == "char" } }
+
+// ---------------------------------------------------------------- showing
+
+// A head's name as stage 1 shows it (`bareName`): before an `@`, without
+// a lifetime's `'`.
+fn bare(x: &str) -> String {
+    let mut out = String::new();
+    let b = x.as_bytes();
+    let mut i = 0;
+    let mut stop = false;
+    while({ not(stop) and { i < b.len() } }) {
+        if(int(b[i]) == 64) { stop = true } else { i = i + 1 }
+    };
+    let s = x.slice(0, i);
+    if(s.starts_with("'")) { out.push_str(s.slice(1, s.len())) } else { out.push_str(s) };
+    out
+}
+
+// The whole number a type of the prelude's numbers stands for, -1 if none.
+fn number_of(s: &Store, t: usize) -> i64 {
+    let x = find(s, t);
+    let n = s.nodes[x];
+    if(n.k != T_CON) { -1 } else {
+        let name = s.heads[n.h].name.as_str();
+        if(name == "Z" and { n.n == 0 }) { 0 }
+        else { if(name == "B0" and { n.n == 1 }) { let r = number_of(s, s.kids[n.a]); if(r < 0) { -1 } else { 2 * r } }
+        else { if(name == "B1" and { n.n == 1 }) { let r = number_of(s, s.kids[n.a]); if(r < 0) { -1 } else { 2 * r + 1 } }
+        else { -1 } } }
+    }
+}
+
+// A type as stage 1 shows it (`showTy`); with `lits`, an unknown whole
+// number `{integer}` (`zonkShown`), else `_`.
+pub fn show(s: &Store, t: usize, lits: Bool) -> String {
+    let mut out = String::new();
+    show_into(s, t, lits, &mut out);
+    out
+}
+
+fn show_list(s: &Store, n: TNode, from: usize, count: usize, lits: Bool, out: &mut String) {
+    let mut i = 0;
+    while({ i < count }) {
+        if(i > 0) { out.push_str(", ") } else { () };
+        show_into(s, s.kids[n.a + from + i], lits, out);
+        i = i + 1
+    }
+}
+
+pub fn show_into(s: &Store, t: usize, lits: Bool, out: &mut String) {
+    let x = find(s, t);
+    let n = s.nodes[x];
+    if(n.k == T_VAR) {
+        let l = s.lits[n.h];
+        if(lits and { l == L_INT }) { out.push_str("{integer}") } else { if(lits and { l == L_FLOAT }) { out.push_str("{float}") } else { out.push_str("_") } }
+    } else { if(n.k == T_RIGID or { n.k == T_PARAM }) {
+        if(n.k == T_RIGID) { out.push_str(s.names[n.h].as_str()) } else { out.push_str("_") }
+    } else { if(n.k == T_CON) {
+        let name = bare(s.heads[n.h].name.as_str());
+        let num = number_of(s, x);
+        if(num >= 0) { out.push_str(num.to_string().as_str()) }
+        else { if(n.n == 0) { if(name.as_str() == "Never") { out.push_str("!") } else { out.push_str(name.as_str()) } }
+        else { if(name.as_str() == "Fixed" and { n.n == 2 }) {
+            out.push_str("["); show_into(s, s.kids[n.a], lits, out); out.push_str("; "); show_into(s, s.kids[n.a + 1], lits, out); out.push_str("]")
+        } else { if(name.as_str() == "StrRef" and { n.n == 1 }) { out.push_str("&str") }
+        else { if(name.as_str() == "SliceRef" and { n.n == 2 }) { out.push_str("&["); show_into(s, s.kids[n.a + 1], lits, out); out.push_str("]") }
+        else { if(name.as_str() == "SliceMut" and { n.n == 2 }) { out.push_str("&mut ["); show_into(s, s.kids[n.a + 1], lits, out); out.push_str("]") }
+        else {
+            out.push_str(name.as_str());
+            out.push_str("<");
+            show_list(s, n, 0, n.n, lits, out);
+            out.push_str(">")
+        } } } } } }
+    } else { if(n.k == T_TUPLE) {
+        out.push_str("(");
+        show_list(s, n, 0, n.n, lits, out);
+        if(n.n == 1) { out.push_str(",") } else { () };
+        out.push_str(")")
+    } else { if(n.k == T_FN) {
+        out.push_str("fn(");
+        show_list(s, n, 0, n.n, lits, out);
+        out.push_str(") -> ");
+        show_into(s, s.kids[n.a + n.n], lits, out);
+        if(n.m > 0) {
+            out.push_str(" / {");
+            let mut i = 0;
+            while({ i < n.m }) {
+                if(i > 0) { out.push_str(", ") } else { () };
+                let e = s.nodes[s.kids[n.a + n.n + 1 + i]];
+                out.push_str(s.heads[e.h].name.as_str());
+                if(e.n > 0) { out.push_str("<"); show_list(s, e, 0, e.n, lits, out); out.push_str(">") } else { () };
+                i = i + 1
+            };
+            out.push_str("}")
+        } else { () }
+    } else { if(n.k == T_REF) {
+        if(n.h == 1) { out.push_str("&mut ") } else { out.push_str("&") };
+        show_into(s, s.kids[n.a], lits, out)
+    } else { if(n.k == T_LIFE) { out.push_str("'_") }
+    else { if(n.k == T_ASSOC) {
+        // (Not known until an implementation is: stage 1's unknown.)
+        out.push_str("_")
+    } else { out.push_str("?") } } } } } } } }
+}
+
+// ---------------------------------------------------------------- unifying
+
+// Does `v` occur in `t`.
+pub fn occurs(s: &Store, v: usize, t: usize) -> Bool {
+    let x = find(s, t);
+    let n = s.nodes[x];
+    if(n.k == T_VAR) { n.h == v } else {
+        let count = if(n.k == T_FN) { n.n + 1 + n.m } else { n.n };
+        let mut i = 0;
+        let mut found = false;
+        while({ not(found) and { i < count } }) { if(occurs(s, v, s.kids[n.a + i])) { found = true } else { () }; i = i + 1 };
+        found
+    }
+}
+
+// Make `v` stand for `t`, if a literal's unknown can be that.
+fn bind(s: &mut Store, v: usize, t: usize) -> Bool {
+    if(occurs(s, v, t)) { false } else {
+        let x = find(s, t);
+        let n = s.nodes[x];
+        let lit = s.lits[v];
+        let fits = if(lit == L_NONE) { true } else {
+            if(n.k == T_VAR) {
+                let other = s.lits[n.h];
+                if(other == L_NONE or { other == lit }) { s.lits[n.h] = lit; true } else { false }
+            } else { if(n.k == T_CON and { n.n == 0 }) {
+                let name = s.heads[n.h].name.as_str();
+                if(lit == L_INT) { whole_name(name) } else { float_name(name) }
+            } else { false } }
+        };
+        if(fits) { s.binds[v] = x; true } else { false }
+    }
+}
+
+// Make two types one: false where they cannot be (what was made one before
+// the parts that differ stays so, as stage 1's).
+pub fn unify(s: &mut Store, a: usize, b: usize) -> Bool {
+    let x = find(s, a);
+    let y = find(s, b);
+    if(x == y) { true } else {
+        let n = s.nodes[x];
+        let m = s.nodes[y];
+        // (`!`, what does not come back, is any type.)
+        if(n.k == T_CON and { n.n == 0 } and { s.heads[n.h].name.as_str() == "Never" }) { true }
+        else { if(m.k == T_CON and { m.n == 0 } and { s.heads[m.h].name.as_str() == "Never" }) { true }
+        else { if(n.k == T_VAR and { m.k == T_VAR }) { if(n.h == m.h) { true } else { bind(s, n.h, y) } }
+        else { if(n.k == T_VAR) { bind(s, n.h, y) }
+        else { if(m.k == T_VAR) { bind(s, m.h, x) }
+        else { if(n.k != m.k) { false }
+        else { if(n.k == T_RIGID or { n.k == T_PARAM }) { n.h == m.h }
+        else { if(n.k == T_LIFE) { true }
+        else { if(n.k == T_CON or { n.k == T_EFF }) { n.h == m.h and { n.n == m.n } and { unify_run(s, n.a, m.a, n.n) } }
+        else { if(n.k == T_TUPLE) { n.n == m.n and { unify_run(s, n.a, m.a, n.n) } }
+        else { if(n.k == T_REF) { n.h == m.h and { let (p, q) = (s.kids[n.a], s.kids[m.a]); unify(s, p, q) } }
+        else { if(n.k == T_FN) {
+            // (What they perform is not checked here.)
+            n.n == m.n and { unify_run(s, n.a, m.a, n.n + 1) }
+        } else { if(n.k == T_ASSOC) { n.h == m.h and { n.m == m.m } and { n.n == m.n } and { unify_run(s, n.a, m.a, n.n) } }
+        else { false } } } } } } } } } } } } }
+    }
+}
+
+fn unify_run(s: &mut Store, a: usize, b: usize, count: usize) -> Bool {
+    let mut i = 0;
+    let mut ok = true;
+    while({ ok and { i < count } }) { let (p, q) = (s.kids[a + i], s.kids[b + i]); ok = unify(s, p, q); i = i + 1 };
+    ok
+}
+
+// Could the two be made one, nothing of them made anything: an unknown is
+// anything (but a literal's is a number), the rest as `unify`.
+pub fn could(s: &Store, a: usize, b: usize) -> Bool {
+    let x = find(s, a);
+    let y = find(s, b);
+    if(x == y) { true } else {
+        let n = s.nodes[x];
+        let m = s.nodes[y];
+        if(n.k == T_VAR) { lit_fits(s, s.lits[n.h], m) }
+        else { if(m.k == T_VAR) { lit_fits(s, s.lits[m.h], n) }
+        else { if(n.k == T_PARAM or { m.k == T_PARAM } or { n.k == T_ASSOC } or { m.k == T_ASSOC }) { true }
+        else { if(n.k != m.k) { false }
+        else { if(n.k == T_RIGID or { n.k == T_PARAM }) { n.h == m.h }
+        else { if(n.k == T_LIFE) { true }
+        else { if(n.k == T_CON or { n.k == T_EFF }) { n.h == m.h and { n.n == m.n } and { could_run(s, n.a, m.a, n.n) } }
+        else { if(n.k == T_TUPLE) { n.n == m.n and { could_run(s, n.a, m.a, n.n) } }
+        else { if(n.k == T_REF) { n.h == m.h and { could(s, s.kids[n.a], s.kids[m.a]) } }
+        else { if(n.k == T_FN) { n.n == m.n and { could_run(s, n.a, m.a, n.n + 1) } }
+        else { true } } } } } } } } } }
+    }
+}
+fn lit_fits(s: &Store, lit: i64, m: TNode) -> Bool {
+    if(lit == L_NONE or { m.k == T_VAR }) { true } else {
+        if(m.k == T_CON and { m.n == 0 }) {
+            let name = s.heads[m.h].name.as_str();
+            if(lit == L_INT) { whole_name(name) } else { float_name(name) }
+        } else { false }
+    }
+}
+fn could_run(s: &Store, a: usize, b: usize, count: usize) -> Bool {
+    let mut i = 0;
+    let mut ok = true;
+    while({ ok and { i < count } }) { ok = could(s, s.kids[a + i], s.kids[b + i]); i = i + 1 };
+    ok
+}
+
+// ---------------------------------------------------------------- copies
+
+// A declared type with each of its parameters (`T_PARAM` i) made `args[i]`;
+// each associated type in it made what `assoc_at` makes of it.
+pub fn subst(s: &mut Store, t: usize, args: &Vec<usize>) -> usize {
+    let x = find(s, t);
+    let n = s.nodes[x];
+    if(n.k == T_PARAM) { if(n.h < args.len()) { args[n.h] } else { x } }
+    else { if(n.k == T_VAR or { n.k == T_RIGID } or { n.k == T_LIFE } or { (n.k != T_FN) and { n.n == 0 } }) { x }
+    else {
+        let count = if(n.k == T_FN) { n.n + 1 + n.m } else { n.n };
+        let mut out = Vec::new();
+        let mut same = true;
+        let mut i = 0;
+        while({ i < count }) {
+            let c = s.kids[n.a + i];
+            let d = subst(s, c, args);
+            if(d != c) { same = false } else { () };
+            Vec::push(&mut out, d);
+            i = i + 1
+        };
+        if(same) { x } else { push_node(s, n.k, n.h, &out, n.n, n.m, n.row) }
+    } }
+}
+
+// A type with each rigid named in `names` made the type beside it.
+pub fn subst_rigid(s: &mut Store, t: usize, names: &Vec<usize>, args: &Vec<usize>) -> usize {
+    let x = find(s, t);
+    let n = s.nodes[x];
+    if(n.k == T_RIGID) {
+        let mut k = 0;
+        let mut out = x;
+        while({ k < names.len() }) { if(names[k] == n.h) { out = args[k]; k = names.len() } else { k = k + 1 } };
+        out
+    }
+    else { if(n.k == T_VAR or { n.k == T_PARAM } or { n.k == T_LIFE } or { (n.k != T_FN) and { n.n == 0 } }) { x }
+    else {
+        let count = if(n.k == T_FN) { n.n + 1 + n.m } else { n.n };
+        let mut out = Vec::new();
+        let mut same = true;
+        let mut i = 0;
+        while({ i < count }) {
+            let c = s.kids[n.a + i];
+            let d = subst_rigid(s, c, names, args);
+            if(d != c) { same = false } else { () };
+            Vec::push(&mut out, d);
+            i = i + 1
+        };
+        if(same) { x } else { push_node(s, n.k, n.h, &out, n.n, n.m, n.row) }
+    } }
+}
+
+// Does a type have an unknown or an associated type in it.
+pub fn has_var(s: &Store, t: usize) -> Bool {
+    let x = find(s, t);
+    let n = s.nodes[x];
+    if(n.k == T_VAR or { n.k == T_ASSOC }) { true } else {
+        let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
+        let mut i = 0;
+        let mut found = false;
+        while({ not(found) and { i < count } }) { if(has_var(s, s.kids[n.a + i])) { found = true } else { () }; i = i + 1 };
+        found
+    }
+}
+
+// The unknowns of literals in a type.
+pub fn lit_vars(s: &Store, t: usize, out: &mut Vec<usize>) {
+    let x = find(s, t);
+    let n = s.nodes[x];
+    if(n.k == T_VAR) { if(s.lits[n.h] != L_NONE) { Vec::push(out, x) } else { () } } else {
+        let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
+        let mut i = 0;
+        while({ i < count }) { lit_vars(s, s.kids[n.a + i], out); i = i + 1 }
+    }
+}
+
+// What a map has under a key, copied: no borrow of the map held after.
+pub fn index_of(m: &HashMap<usize, usize>, k: &usize) -> Option<usize> { match(HashMap::get(m, k)) { Some(i) => Some(*i), None => None } }
+pub fn index_named(m: &HashMap<String, usize>, k: &String) -> Option<usize> { match(HashMap::get(m, k)) { Some(i) => Some(*i), None => None } }
