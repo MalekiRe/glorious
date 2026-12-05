@@ -13,3 +13,4 @@
 # tests/cases.cases 16165: `mem_alloc`, `mem_free`, then `ptr_read` of the
 # freed block, in `unsafe`.
 case:d71544e63b7c0d04 native a read after a free in `unsafe`: the interpreter stops the program, natively it is undefined (whatever the freed memory holds)
+case:d71544e63b7c0d04 memory the same read after a free in `unsafe`: AddressSanitizer reports it where the freed block is not reused first
