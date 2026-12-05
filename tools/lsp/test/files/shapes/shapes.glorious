@@ -1,0 +1,15 @@
+// Shapes and their areas.
+use std::vec::{Vec};
+
+pub enum Shape { Square(i64), Rect(i64, i64) }
+
+pub fn area(s: &Shape) -> i64 {
+    match(s) { Shape::Square(a) => *a * *a, Shape::Rect(w, h) => *w * *h }
+}
+
+pub fn total(v: &Vec<Shape>) -> i64 {
+    let mut sum = 0;
+    let mut i = 0;
+    while({ i < v.len() }) { sum = sum + area(&v[i]); i = i + 1 };
+    sum
+}

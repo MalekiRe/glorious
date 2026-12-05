@@ -1,0 +1,714 @@
+// What names mean, across the whole program a document is part of
+// (`front::names`): going to a definition, finding the references, renaming
+// (and whether a name can be), highlighting in a document the names of
+// what the name under the cursor means, and the program's declarations by
+// the start of their names.
+//
+// The program of a document is that of its first module: the document
+// itself, unless it is the file of a module (`D/a/a.glorious`) that a file
+// beside its directory says is one (`mod a;`), and so on up. Its files are
+// read as the compiler reads them, those that are open as the client has
+// them; the library is `GLORIOUS_LIBRARY`, else the `library` beside the
+// first module or above it, else the one above the compiler. Each program
+// is resolved once for each text of the open documents: the first request
+// after a change resolves it again.
+//
+// What is the library's is not renamed, nor a module (its file would be),
+// nor a trait's function (its implementations are not named by it), nor a
+// field or a type's own function where a name of its text is written
+// after a dot (what that means is left to types, not resolved).
+
+use std::vec::{Vec};
+use std::json::{Json};
+use std::host::{read_file, read_text, list_dir, file_kind, FileKind, FileRead, FileList};
+use crate::front::syntax::{Kind, Tree};
+use crate::front::names::{Program, Target, Declared, Binding, refers_at, uses_of, file_of, key_of, resolve, read_program, NO};
+use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_MODULE, K_FIELD, H_DECLARED, H_MEMBER};
+use crate::text::{line_starts, position};
+use crate::source::{Doc, byte_at, token_at, token_under, is_name, is_keyword, owners, parents, range};
+use crate::highlight::{written};
+use crate::rpc::{member};
+
+// A program resolved: the path of its first module, the URI of each of its
+// files (that of the open document where one is open; none for a text the
+// compiler writes itself), and where the lines of each of its own files
+// start.
+struct Resolved { root: String, program: Program, uris: Vec<String>, starts: Vec<Vec<usize>> }
+
+// A document's path, and the first module of its program.
+struct RootOf { path: String, root: String }
+
+fn root_at(n: &Names, j: usize) -> &String { &n.roots[j].root }
+
+// The programs resolved since the open documents last changed, the first
+// module found for each document's path, and where the library is when it
+// is neither named nor above the first module.
+pub struct Names { resolved: Vec<Resolved>, roots: Vec<RootOf>, library: String, compiler_library: String }
+
+pub fn names(library: String, compiler_library: String) -> Names {
+    Names { resolved: Vec::new(), roots: Vec::new(), library: library, compiler_library: compiler_library }
+}
+
+// The open documents changed: every program is to be resolved again.
+pub fn forget(n: &mut Names) {
+    n.resolved = Vec::new();
+    n.roots = Vec::new()
+}
+
+// What a request is answered with: a result, or an error's code and why.
+pub enum Answer { Done(Json), Refused(i64, String) }
+
+// The protocol's code for a request that could not be done.
+fn request_failed() -> i64 { 0 - 32803 }
+
+fn dir_of(path: &str) -> &str {
+    let b = path.as_bytes();
+    let mut k = b.len();
+    let mut found = None;
+    while({ found.is_none() and { k > 0 } }) { k = k - 1; if(int(b[k]) == 47) { found = Some(k) } else { () } };
+    match(found) { Some(at) => path.slice(0, at), None => "" }
+}
+
+fn base_of(path: &str) -> &str {
+    let d = dir_of(path).len();
+    if(d == 0 and { not(path.starts_with("/")) }) { path } else { path.slice(d + 1, path.len()) }
+}
+
+fn joined(dir: &str, rest: &str) -> String { String::from(dir) + "/" + rest }
+
+// The library above a directory (its own `library`, or one of a directory
+// above), if any.
+fn library_above(dir: &str) -> Option<String> / {FileList} {
+    let mut d = String::from(dir);
+    let mut found = None;
+    let mut going = true;
+    while({ going and { found.is_none() } }) {
+        let candidate = joined(d.as_str(), "library");
+        match(file_kind(joined(candidate.as_str(), "prelude/core.glorious"))) { Ok(FileKind::File) => found = Some(candidate), _ => () };
+        if(d.len() == 0) { going = false } else { d = String::from(dir_of(d.as_str())) }
+    };
+    found
+}
+
+// The library above where the compiler is (`compiler`, a path, or a name
+// looked for on `PATH`, the value of `path`).
+pub fn library_of_compiler(compiler: &str, path: &str) -> String / {FileList} {
+    let mut at = String::new();
+    if(compiler.contains("/")) { at = String::from(compiler) } else {
+        let b = path.as_bytes();
+        let mut start = 0;
+        let mut i = 0;
+        while({ at.len() == 0 and { i <= b.len() } }) {
+            if(i == b.len() or { int(b[i]) == 58 }) {
+                if(i > start) {
+                    let candidate = joined(path.slice(start, i), compiler);
+                    match(file_kind(clone(&candidate))) { Ok(FileKind::File) => at = candidate, _ => () }
+                } else { () };
+                start = i + 1
+            } else { () };
+            i = i + 1
+        }
+    };
+    if(at.len() == 0) { String::new() } else { match(library_above(dir_of(at.as_str()))) { Some(l) => l, None => String::new() } }
+}
+
+// An open document's text, by its path.
+fn open_text<'a>(docs: &'a Vec<Doc>, path: &str) -> Option<&'a str> {
+    let mut k = 0;
+    let mut found = None;
+    while({ found.is_none() and { k < docs.len() } }) {
+        let d = &docs[k];
+        if(d.path.as_str() == path) { found = Some(crate::source::text(&d.src)) } else { () };
+        k = k + 1
+    };
+    found
+}
+
+fn uri_of_open(docs: &Vec<Doc>, path: &str) -> Option<String> {
+    let mut k = 0;
+    let mut found = None;
+    while({ found.is_none() and { k < docs.len() } }) {
+        let d = &docs[k];
+        if(d.path.as_str() == path) { found = Some(clone(&d.uri)) } else { () };
+        k = k + 1
+    };
+    found
+}
+
+// A path's `file:` URI, what is not plainly a part of a path escaped.
+fn file_uri(path: &str) -> String {
+    let digits = "0123456789ABCDEF";
+    let b = path.as_bytes();
+    let mut out = String::from("file://");
+    let mut i = 0;
+    while({ i < b.len() }) {
+        let c = int(b[i]);
+        let plain = (c >= 48 and { c <= 57 }) or { c >= 65 and { c <= 90 } } or { c >= 97 and { c <= 122 } }
+            or { c == 45 } or { c == 46 } or { c == 95 } or { c == 126 } or { c == 47 };
+        if(plain) { out.push_str(path.slice(i, i + 1)) } else {
+            out.push_str("%");
+            out.push_str(digits.slice((c / 16) as usize, (c / 16 + 1) as usize));
+            out.push_str(digits.slice((c % 16) as usize, (c % 16 + 1) as usize))
+        };
+        i = i + 1
+    };
+    out
+}
+
+// The text of a file of the program, as it is read: the open document's,
+// else the file's.
+fn text_at_path(docs: &Vec<Doc>, path: &str) -> Option<String> / {FileRead} {
+    match(open_text(docs, path)) {
+        Some(t) => Some(String::from(t)),
+        None => match(read_text(path)) { Ok(t) => Some(t), Err(_) => None }
+    }
+}
+
+// The file beside the directory of the module `name` that says it is a
+// module of its own (`mod name;`): an open document first, then the
+// directory's files in the order of their names.
+fn parent_file(docs: &Vec<Doc>, dir: &str, name: &str, skip: &str) -> Option<String> / {FileRead, FileList} {
+    let mut candidates: Vec<String> = Vec::new();
+    let mut k = 0;
+    while({ k < docs.len() }) {
+        let p = docs[k].path.as_str();
+        if(dir_of(p) == dir) { Vec::push(&mut candidates, String::from(p)) } else { () };
+        k = k + 1
+    };
+    let mut listed = match(list_dir(String::from(if(dir.len() == 0) { "/" } else { dir }))) { Ok(names) => names, Err(_) => Vec::new() };
+    Vec::sort(&mut listed);
+    k = 0;
+    while({ k < listed.len() }) { Vec::push(&mut candidates, joined(dir, listed[k].as_str())); k = k + 1 };
+    let said = String::from("mod ") + name + ";";
+    let mut found = None;
+    k = 0;
+    while({ found.is_none() and { k < candidates.len() } }) {
+        let c = candidates[k].as_str();
+        if(c != skip and { c.ends_with(".glorious") } and { not(base_of(c).starts_with(".")) }) {
+            match(text_at_path(docs, c)) { Some(t) => if(t.as_str().contains(said.as_str())) { found = Some(String::from(c)) } else { () }, None => () }
+        } else { () };
+        k = k + 1
+    };
+    found
+}
+
+// The first module of the program a file is part of, as far as the files
+// say: the file itself unless it is a module's (`D/a/a.glorious`) that a
+// file in `D` names, and so on up.
+fn first_module(docs: &Vec<Doc>, path: &str) -> String / {FileRead, FileList} {
+    let mut at = String::from(path);
+    let mut going = true;
+    let mut fuel = 32;
+    while({ going and { fuel > 0 } }) {
+        fuel = fuel - 1;
+        let dir = String::from(dir_of(at.as_str()));
+        let name = String::from(base_of(dir.as_str()));
+        let file_name = clone(&name) + ".glorious";
+        if(name.len() == 0 or { base_of(at.as_str()) != file_name.as_str() }) { going = false } else {
+            match(parent_file(docs, dir_of(dir.as_str()), name.as_str(), at.as_str())) {
+                Some(f) => at = f,
+                None => going = false
+            }
+        }
+    };
+    at
+}
+
+// The files of the program whose first module is `root`, those open read as
+// the client has them.
+fn read_files(docs: &Vec<Doc>, root: &str, library: &str) -> Vec<crate::front::names::File> / {FileRead} {
+    handle(read_program(root, library)) {
+        read_file(path, k) =>
+            let got = match(open_text(docs, path.as_str())) { Some(t) => Ok(t.as_bytes().to_vec()), None => read_file(path) };
+            k(got),
+        x => x
+    }
+}
+
+// The program whose first module is `root`, resolved (once).
+fn program_at(n: &mut Names, docs: &Vec<Doc>, root: &str) -> usize / {FileRead, FileList} {
+    let mut k = 0;
+    let mut found = None;
+    while({ found.is_none() and { k < n.resolved.len() } }) { if(n.resolved[k].root.as_str() == root) { found = Some(k) } else { () }; k = k + 1 };
+    match(found) {
+        Some(k) => k,
+        None =>
+            let library = if(n.library.len() > 0) { clone(&n.library) } else {
+                match(library_above(dir_of(root))) { Some(l) => l, None => clone(&n.compiler_library) }
+            };
+            let program = resolve(read_files(docs, root, library.as_str()));
+            let (uris, starts) = places(docs, &program);
+            Vec::push(&mut n.resolved, Resolved { root: String::from(root), program: program, uris: uris, starts: starts });
+            n.resolved.len() - 1
+    }
+}
+
+// The URI of each file of a program, and where the lines of each of its
+// own start.
+fn places(docs: &Vec<Doc>, p: &Program) -> (Vec<String>, Vec<Vec<usize>>) {
+    let mut uris = Vec::new();
+    let mut starts: Vec<Vec<usize>> = Vec::new();
+    let mut f = 0;
+    while({ f < p.files.len() }) {
+        let file = &p.files[f];
+        let path = file.path.as_str();
+        Vec::push(&mut uris, match(uri_of_open(docs, path)) { Some(u) => u, None => if(path.starts_with("<")) { String::new() } else { file_uri(path) } });
+        Vec::push(&mut starts, if(file.library) { Vec::new() } else { line_starts(file.tree.text.as_bytes()) });
+        f = f + 1
+    };
+    (uris, starts)
+}
+
+fn program(n: &Names, i: usize) -> &Program { &n.resolved[i].program }
+
+fn is_own(p: &Program, f: usize) -> Bool { f < p.files.len() and { not(p.files[f].library) } }
+
+// The program a document is part of, and the document's file in it.
+fn program_of(n: &mut Names, docs: &Vec<Doc>, k: usize) -> (usize, usize) / {FileRead, FileList} {
+    let path = clone(&docs[k].path);
+    let mut j = 0;
+    let mut root = None;
+    while({ root.is_none() and { j < n.roots.len() } }) {
+        if(n.roots[j].path.as_str() == path.as_str()) { root = Some(clone(root_at(n, j))) } else { () };
+        j = j + 1
+    };
+    match(root) {
+        Some(r) =>
+            let i = program_at(n, docs, r.as_str());
+            let f = file_of(program(n, i), path.as_str());
+            (i, match(f) { Some(f) => f, None => 0 }),
+        None =>
+            let first = first_module(docs, path.as_str());
+            let mut i = program_at(n, docs, first.as_str());
+            let mut f = file_of(program(n, i), path.as_str());
+            let own = match(f) { Some(x) => is_own(program(n, i), x), None => false };
+            let mut chosen = first;
+            if(not(own)) {
+                i = program_at(n, docs, path.as_str());
+                f = Some(0);
+                chosen = clone(&path)
+            } else { () };
+            Vec::push(&mut n.roots, RootOf { path: path, root: chosen });
+            (i, match(f) { Some(x) => x, None => 0 })
+    }
+}
+
+fn uri_at(r: &Resolved, f: usize) -> &String { &r.uris[f] }
+
+// A place of the program, as the protocol has it: none for a text the
+// compiler writes itself.
+fn location(r: &Resolved, f: usize, start: usize, end: usize) -> Option<Json> {
+    let uri = uri_at(r, f);
+    if(uri.len() == 0) { None } else {
+        Some(Json::Object(Vec::from_array([member("uri", Json::from_str(uri.as_str())), member("range", range_in(r, f, start, end))])))
+    }
+}
+
+fn range_in(r: &Resolved, f: usize, start: usize, end: usize) -> Json {
+    let text = r.program.files[f].tree.text.as_bytes();
+    let known = &r.starts[f];
+    if(known.len() > 0) { range_by(text, known, start, end) } else {
+        let starts = line_starts(text);
+        range_by(text, &starts, start, end)
+    }
+}
+
+fn range_by(text: &[u8], starts: &Vec<usize>, start: usize, end: usize) -> Json {
+    let pos = fn(at: usize) {
+        let (line, ch) = position(text, starts, at);
+        Json::Object(Vec::from_array([member("line", Json::from_i64(line as i64)), member("character", Json::from_i64(ch as i64))]))
+    };
+    Json::Object(Vec::from_array([member("start", pos(start)), member("end", pos(end))]))
+}
+
+// What the name under the cursor means, and where that name is written.
+struct Under { target: Option<Target>, start: usize, end: usize }
+
+fn under(r: &Resolved, docs: &Vec<Doc>, k: usize, f: usize, params: &Json) -> Option<Under> {
+    match(Json::get(params, "position")) {
+        None => None,
+        Some(position) =>
+            let src = &docs[k].src;
+            let t = &src.tree;
+            match(token_under(t, byte_at(src, position))) {
+                None => None,
+                Some(i) =>
+                    if(not(is_name(t, i))) { None } else {
+                        let tok = t.tokens[i];
+                        let target = match(refers_at(&r.program, f, tok.start)) { Some(x) => Some(x), None => declared_at(&r.program, f, tok.start, tok.end) };
+                        Some(Under { target: target, start: tok.start, end: tok.end })
+                    }
+            }
+    }
+}
+
+// The declaration whose name is written at `start..end` of `f` where the
+// names keep no name written there (a module's `mod name;`).
+fn declared_at(p: &Program, f: usize, start: usize, end: usize) -> Option<Target> {
+    let mut found = None;
+    let mut k = 0;
+    while({ found.is_none() and { k < p.decls.len() } }) {
+        let x = &p.decls[k];
+        if(x.file == f and { x.start == start } and { x.end == end }) { found = Some(Declared(k)) } else { () };
+        k = k + 1
+    };
+    found
+}
+
+// The declarations a declaration's name declares: those whose names are
+// written at the same place (a struct and its constructor).
+fn group(p: &Program, d: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let file = p.decls[d].file;
+    if(file == NO) { Vec::push(&mut out, d) } else {
+        let (s, e) = (p.decls[d].start, p.decls[d].end);
+        let mut k = 0;
+        while({ k < p.decls.len() }) {
+            let x = &p.decls[k];
+            if(x.file == file and { x.start == s } and { x.end == e }) { Vec::push(&mut out, k) } else { () };
+            k = k + 1
+        }
+    };
+    out
+}
+
+// A place a name is written, and how (`H_DECLARED` where it is declared
+// or bound).
+struct Place { file: usize, start: usize, end: usize, how: i64 }
+impl Use<[0, *]> for Place {}
+
+// Every place a name is written that names what `t` means (a
+// declaration's, any of its group's), by place, once each: the place each
+// declaration's name is written among them, as written in `refs` or not
+// (a module's `mod name;`).
+fn uses(p: &Program, t: Target) -> Vec<Place> {
+    let mut found: Vec<Place> = Vec::new();
+    let add = fn(out: &mut Vec<Place>, list: Vec<usize>) {
+        let mut j = 0;
+        while({ j < list.len() }) { let x = p.refs[list[j]]; Vec::push(out, Place { file: x.file, start: x.start, end: x.end, how: x.how }); j = j + 1 }
+    };
+    match(t) {
+        Binding(l) => add(&mut found, uses_of(p, Binding(l))),
+        Declared(d) =>
+            let g = group(p, d);
+            let mut k = 0;
+            while({ k < g.len() }) { add(&mut found, uses_of(p, Declared(g[k]))); k = k + 1 };
+            k = 0;
+            while({ k < g.len() }) {
+                let x = &p.decls[g[k]];
+                // (Not a root of the library's: its name is written nowhere.)
+                if(x.file != NO and { x.start < x.end }) { Vec::push(&mut found, Place { file: x.file, start: x.start, end: x.end, how: H_DECLARED }) } else { () };
+                k = k + 1
+            }
+    };
+    Vec::sort_by(&mut found, fn(a, b) { a.file < b.file or { a.file == b.file and { a.start < b.start or { a.start == b.start and { a.how < b.how } } } } });
+    let mut out: Vec<Place> = Vec::new();
+    let mut k = 0;
+    while({ k < found.len() }) {
+        let x = found[k];
+        let again = out.len() > 0 and { let q = out[out.len() - 1]; q.file == x.file and { q.start == x.start } };
+        if(not(again)) { Vec::push(&mut out, x) } else { () };
+        k = k + 1
+    };
+    out
+}
+
+fn get_bool(v: Option<&Json>) -> Bool { match(v) { Some(x) => match(Json::as_bool(x)) { Some(b) => b, None => false }, None => false } }
+
+// `textDocument/definition`: where what the name means is declared or
+// bound; none where it means nothing the names say.
+fn definition(r: &Resolved, u: &Under) -> Json {
+    let p = &r.program;
+    let mut out = Vec::new();
+    match(u.target) {
+        None => (),
+        Some(Binding(l)) =>
+            let b = &p.locals[l];
+            match(location(r, b.file, b.start, b.end)) { Some(x) => Vec::push(&mut out, x), None => () },
+        Some(Declared(d)) =>
+            let g = group(p, d);
+            let mut k = 0;
+            // (The group's names are at one place: the first that has one.)
+            while({ out.len() == 0 and { k < g.len() } }) {
+                let x = &p.decls[g[k]];
+                if(x.file != NO) { match(location(r, x.file, x.start, x.end)) { Some(l) => Vec::push(&mut out, l), None => () } } else { () };
+                k = k + 1
+            }
+    };
+    if(out.len() == 0) { Json::Null } else { Json::Array(out) }
+}
+
+// `textDocument/references`: every place that names it, its declaration
+// among them if asked.
+fn references(r: &Resolved, u: &Under, params: &Json) -> Json {
+    match(u.target) {
+        None => Json::Null,
+        Some(t) =>
+            let with_declaration = match(Json::get(params, "context")) { Some(c) => get_bool(Json::get(c, "includeDeclaration")), None => false };
+            let p = &r.program;
+            let found = uses(p, t);
+            let mut out = Vec::new();
+            let mut k = 0;
+            while({ k < found.len() }) {
+                let x = found[k];
+                if(with_declaration or { x.how != H_DECLARED }) {
+                    match(location(r, x.file, x.start, x.end)) { Some(l) => Vec::push(&mut out, l), None => () }
+                } else { () };
+                k = k + 1
+            };
+            Json::Array(out)
+    }
+}
+
+// `textDocument/documentHighlight`: in this document, the names of what
+// the name means; each a write where it is declared, bound or assigned.
+fn highlights(r: &Resolved, docs: &Vec<Doc>, k: usize, f: usize, u: &Under) -> Option<Json> {
+    match(u.target) {
+        None => None,
+        Some(target) =>
+            let p = &r.program;
+            let src = &docs[k].src;
+            let t = &src.tree;
+            let owner = owners(t);
+            let up = parents(t);
+            let found = uses(p, target);
+            let mut out = Vec::new();
+            let mut j = 0;
+            while({ j < found.len() }) {
+                let x = found[j];
+                if(x.file == f) {
+                    let write = x.how == H_DECLARED or { match(token_at(t, x.start)) { Some(i) => written(t, &up, owner[i], i), None => false } };
+                    Vec::push(&mut out, Json::Object(Vec::from_array([member("range", range(src, x.start, x.end)), member("kind", Json::from_i64(if(write) { 3 } else { 2 }))])))
+                } else { () };
+                j = j + 1
+            };
+            Some(Json::Array(out))
+    }
+}
+
+fn text_of_ref(p: &Program, f: usize, s: usize, e: usize) -> &str { p.files[f].tree.text.as_str().slice(s, e) }
+
+// Why what a name means is not renamed, if it is not.
+fn refusal(p: &Program, t: Target) -> Option<String> {
+    match(t) {
+        Binding(_) => None,
+        Declared(d) =>
+            let g = group(p, d);
+            let mut why = None;
+            let mut k = 0;
+            while({ why.is_none() and { k < g.len() } }) {
+                let x = &p.decls[g[k]];
+                let name = String::from("`") + x.global.as_str() + "`";
+                if(x.file == NO or { p.files[x.file].library }) { why = Some(name + " is the library's: it is not renamed") }
+                else { if(x.kind == K_MODULE) { why = Some(name + " is a module: renaming it would rename its file, which is not done") }
+                else { if(x.kind == K_METHOD) { why = Some(name + " is a trait's function: its implementations are not named by it, and would not be renamed") }
+                else { if(x.kind == K_FIELD or { x.own_type.len() > 0 }) {
+                    let old = text_of_ref(p, x.file, x.start, x.end);
+                    if(written_after_dot(p, old)) {
+                        why = Some(name + ": `." + old + "` is written in the program, and what that means is left to types: it is not renamed")
+                    } else { () }
+                } else { () } } } };
+                k = k + 1
+            };
+            why
+    }
+}
+
+// Is a name of this text written after a dot (or as a member a type
+// decides) in the program's own files.
+fn written_after_dot(p: &Program, word: &str) -> Bool {
+    let mut found = false;
+    let mut k = 0;
+    while({ not(found) and { k < p.refs.len() } }) {
+        let x = p.refs[k];
+        if(x.how == H_MEMBER and { is_own(p, x.file) } and { text_of_ref(p, x.file, x.start, x.end) == word }) { found = true } else { () };
+        k = k + 1
+    };
+    found
+}
+
+// The text a name is written with where it is declared or bound.
+fn own_text(p: &Program, t: Target) -> String {
+    match(t) {
+        Binding(l) => let b = &p.locals[l]; String::from(text_of_ref(p, b.file, b.start, b.end)),
+        Declared(d) => let x = &p.decls[d]; if(x.file == NO) { clone(&x.name) } else { String::from(text_of_ref(p, x.file, x.start, x.end)) }
+    }
+}
+
+fn is_identifier(word: &str) -> Bool {
+    let b = word.as_bytes();
+    let mut ok = b.len() > 0 and { not(is_keyword(word)) };
+    let mut i = 0;
+    while({ ok and { i < b.len() } }) {
+        let c = int(b[i]);
+        let letter = (c >= 65 and { c <= 90 }) or { c >= 97 and { c <= 122 } } or { c == 95 };
+        ok = letter or { i > 0 and { c >= 48 and { c <= 57 } } };
+        i = i + 1
+    };
+    ok
+}
+
+// `textDocument/prepareRename`: the name under the cursor and its text, if
+// what it means can be renamed.
+fn prepare_rename(r: &Resolved, docs: &Vec<Doc>, k: usize, u: &Under) -> Answer {
+    match(u.target) {
+        None => Answer::Done(Json::Null),
+        Some(t) => match(refusal(&r.program, t)) {
+            Some(why) => Answer::Refused(request_failed(), why),
+            None =>
+                let src = &docs[k].src;
+                Answer::Done(Json::Object(Vec::from_array([
+                    member("range", range(src, u.start, u.end)),
+                    member("placeholder", Json::from_str(crate::source::text(src).slice(u.start, u.end)))
+                ])))
+        }
+    }
+}
+
+// `textDocument/rename`: each name of what it means written with its text,
+// in each of the program's files, written anew.
+fn rename(r: &Resolved, u: &Under, params: &Json) -> Answer {
+    let new_name = match(Json::get(params, "newName")) { Some(v) => Json::as_str(v), None => None };
+    match(u.target) {
+        None => Answer::Refused(request_failed(), String::from("no name here that means something to rename")),
+        Some(t) =>
+            if(new_name.is_none()) { Answer::Refused(crate::rpc::invalid_params(), String::from("rename with no newName")) }
+            else { let new_name = match(new_name) { Some(n) => n, None => "" };
+            if(not(is_identifier(new_name))) { Answer::Refused(crate::rpc::invalid_params(), String::from("`") + new_name + "` is not a name") }
+            else { match(refusal(&r.program, t)) {
+                Some(why) => Answer::Refused(request_failed(), why),
+                None =>
+                    let p = &r.program;
+                    let old = own_text(p, t);
+                    let found = uses(p, t);
+                    // (Each file's edits, the files in the order of their
+                    // first.)
+                    let mut files: Vec<usize> = Vec::new();
+                    let mut edits: Vec<Vec<Json>> = Vec::new();
+                    let mut k = 0;
+                    while({ k < found.len() }) {
+                        let x = found[k];
+                        if(text_of_ref(p, x.file, x.start, x.end) == old.as_str() and { uri_at(r, x.file).len() > 0 }) {
+                            let edit = Json::Object(Vec::from_array([member("range", range_in(r, x.file, x.start, x.end)), member("newText", Json::from_str(new_name))]));
+                            let mut at = files.len();
+                            let mut j = 0;
+                            while({ j < files.len() }) { if(files[j] == x.file) { at = j } else { () }; j = j + 1 };
+                            if(at == files.len()) { Vec::push(&mut files, x.file); Vec::push(&mut edits, Vec::new()) } else { () };
+                            Vec::push(&mut edits[at], edit)
+                        } else { () };
+                        k = k + 1
+                    };
+                    let mut changes = Vec::new();
+                    let mut edits = edits;
+                    Vec::reverse(&mut edits);
+                    k = 0;
+                    while({ k < files.len() }) {
+                        let e = match(Vec::pop(&mut edits)) { Some(e) => e, None => Vec::new() };
+                        Vec::push(&mut changes, (clone(uri_at(r, files[k])), Json::Array(e)));
+                        k = k + 1
+                    };
+                    Answer::Done(Json::Object(Vec::from_array([member("changes", Json::Object(changes))])))
+            } } }
+    }
+}
+
+// The protocol's kind of symbol for a declaration.
+fn symbol_kind(p: &Program, d: usize) -> i64 {
+    let x = &p.decls[d];
+    let k = x.kind;
+    if(k == K_TYPE) { if(Tree::kind(&p.files[x.file].tree, x.node) == Kind::Enum) { 10 } else { 23 } }
+    else { if(k == K_CTOR) { 22 } else { if(k == K_CONST) { 14 } else { if(k == K_METHOD) { 6 }
+    else { if(k == K_EFFECT or { k == K_TRAIT }) { 11 } else { if(k == K_MODULE) { 2 } else { if(k == K_FIELD) { 8 }
+    else { if(k == K_FN and { x.own_type.len() > 0 }) { 6 } else { 12 } } } } } } } }
+}
+
+fn last_segment(name: &str) -> &str {
+    let b = name.as_bytes();
+    let mut k = b.len();
+    let mut at = 0;
+    let mut going = true;
+    while({ going and { k > 1 } }) {
+        k = k - 1;
+        if(int(b[k]) == 58 and { int(b[k - 1]) == 58 }) { at = k + 1; going = false } else { () }
+    };
+    name.slice(at, b.len())
+}
+
+// The declarations of the programs of the open documents whose names (or
+// last names, `f` of `Type::f`) start with the query, each once.
+fn workspace_symbols(n: &mut Names, docs: &Vec<Doc>, query: &str) -> Json / {FileRead, FileList} {
+    let mut out = Vec::new();
+    let mut seen_uri: Vec<String> = Vec::new();
+    let mut seen_at: Vec<usize> = Vec::new();
+    let mut k = 0;
+    while({ k < docs.len() }) {
+        let (i, _) = program_of(n, docs, k);
+        let r = &n.resolved[i];
+        let p = &r.program;
+        let mut d = 0;
+        while({ d < p.decls.len() }) {
+            let x = &p.decls[d];
+            if(x.file != NO and { is_own(p, x.file) } and { uri_at(r, x.file).len() > 0 }
+                and { x.name.as_str().starts_with(query) or { last_segment(x.name.as_str()).starts_with(query) } }) {
+                let uri = uri_at(r, x.file).as_str();
+                let mut again = false;
+                let mut j = 0;
+                while({ not(again) and { j < seen_at.len() } }) {
+                    if(seen_at[j] == x.start and { seen_uri[j].as_str() == uri }) { again = true } else { () };
+                    j = j + 1
+                };
+                if(not(again)) {
+                    Vec::push(&mut seen_uri, String::from(uri));
+                    Vec::push(&mut seen_at, x.start);
+                    let mut members = Vec::from_array([
+                        member("name", Json::from_str(x.name.as_str())),
+                        member("kind", Json::from_i64(symbol_kind(p, d))),
+                        member("location", Json::Object(Vec::from_array([member("uri", Json::from_str(uri)), member("range", range_in(r, x.file, x.start, x.end))])))
+                    ]);
+                    let home = &p.modules[x.home].path;
+                    if(home.len() > 0) { Vec::push(&mut members, member("containerName", Json::Text(key_of(home)))) } else { () };
+                    Vec::push(&mut out, Json::Object(members))
+                } else { () }
+            } else { () };
+            d = d + 1
+        };
+        k = k + 1
+    };
+    Json::Array(out)
+}
+
+pub fn is_navigation(method: &str) -> Bool {
+    method == "textDocument/definition" or { method == "textDocument/references" } or { method == "textDocument/rename" }
+        or { method == "textDocument/prepareRename" } or { method == "textDocument/documentHighlight" } or { method == "workspace/symbol" }
+}
+
+// A request about names, about the open document `k` (unused for
+// `workspace/symbol`).
+pub fn navigate(n: &mut Names, docs: &Vec<Doc>, k: usize, method: &str, params: &Json) -> Answer / {FileRead, FileList} {
+    if(method == "workspace/symbol") {
+        let query = match(Json::get(params, "query")) { Some(q) => match(Json::as_str(q)) { Some(s) => String::from(s), None => String::new() }, None => String::new() };
+        Answer::Done(workspace_symbols(n, docs, query.as_str()))
+    } else {
+        let (i, f) = program_of(n, docs, k);
+        let r = &n.resolved[i];
+        match(under(r, docs, k, f, params)) {
+            None =>
+                if(method == "textDocument/documentHighlight") { Answer::Done(crate::highlight::highlights(&docs[k].src, position_of(params))) }
+                else { if(method == "textDocument/rename") { Answer::Refused(request_failed(), String::from("no name here to rename")) }
+                else { Answer::Done(Json::Null) } },
+            Some(u) =>
+                if(method == "textDocument/definition") { Answer::Done(definition(r, &u)) }
+                else { if(method == "textDocument/references") { Answer::Done(references(r, &u, params)) }
+                else { if(method == "textDocument/documentHighlight") {
+                    match(highlights(r, docs, k, f, &u)) {
+                        Some(h) => Answer::Done(h),
+                        None => Answer::Done(crate::highlight::highlights(&docs[k].src, position_of(params)))
+                    }
+                }
+                else { if(method == "textDocument/prepareRename") { prepare_rename(r, docs, k, &u) }
+                else { rename(r, &u, params) } } } }
+        }
+    }
+}
+
+fn position_of(params: &Json) -> &Json { match(Json::get(params, "position")) { Some(p) => p, None => params } }

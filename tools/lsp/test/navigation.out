@@ -1,0 +1,64 @@
+Content-Length: 765
+
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","comment","string","number","operator","variable","function","type","namespace","typeParameter","parameter","enumMember","property","method","decorator"],"tokenModifiers":[]},"full":true,"range":false},"documentSymbolProvider":true,"foldingRangeProvider":true,"selectionRangeProvider":true,"documentHighlightProvider":true,"documentFormattingProvider":true,"documentRangeFormattingProvider":true,"definitionProvider":true,"referencesProvider":true,"renameProvider":{"prepareProvider":true},"workspaceSymbolProvider":true},"serverInfo":{"name":"glorious-lsp","version":"0.1.0"}}}Content-Length: 151
+
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious","version":1,"diagnostics":[]}}Content-Length: 173
+
+{"jsonrpc":"2.0","id":2,"result":[{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious","range":{"start":{"line":9,"character":7},"end":{"line":9,"character":12}}}]}Content-Length: 182
+
+{"jsonrpc":"2.0","id":3,"result":[{"uri":"file:///tmp/glorious-lsp-test/library/prelude/vec.glorious","range":{"start":{"line":49,"character":11},"end":{"line":49,"character":14}}}]}Content-Length: 184
+
+{"jsonrpc":"2.0","id":4,"result":[{"uri":"file:///tmp/glorious-lsp-test/library/prelude/vec.glorious","range":{"start":{"line":461,"character":11},"end":{"line":461,"character":14}}}]}Content-Length: 174
+
+{"jsonrpc":"2.0","id":5,"result":[{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious","range":{"start":{"line":3,"character":17},"end":{"line":3,"character":23}}}]}Content-Length: 162
+
+{"jsonrpc":"2.0","id":6,"result":[{"uri":"file:///tmp/glorious-lsp-test/nav.glorious","range":{"start":{"line":9,"character":8},"end":{"line":9,"character":9}}}]}Content-Length: 38
+
+{"jsonrpc":"2.0","id":7,"result":null}Content-Length: 293
+
+{"jsonrpc":"2.0","id":8,"result":[{"uri":"file:///tmp/glorious-lsp-test/nav.glorious","range":{"start":{"line":9,"character":8},"end":{"line":9,"character":9}}},{"uri":"file:///tmp/glorious-lsp-test/nav.glorious","range":{"start":{"line":10,"character":12},"end":{"line":10,"character":13}}}]}Content-Length: 164
+
+{"jsonrpc":"2.0","id":9,"result":[{"uri":"file:///tmp/glorious-lsp-test/nav.glorious","range":{"start":{"line":11,"character":4},"end":{"line":11,"character":5}}}]}Content-Length: 294
+
+{"jsonrpc":"2.0","id":10,"result":[{"uri":"file:///tmp/glorious-lsp-test/nav.glorious","range":{"start":{"line":10,"character":8},"end":{"line":10,"character":9}}},{"uri":"file:///tmp/glorious-lsp-test/nav.glorious","range":{"start":{"line":11,"character":4},"end":{"line":11,"character":5}}}]}Content-Length: 210
+
+{"jsonrpc":"2.0","id":11,"result":[{"range":{"start":{"line":10,"character":8},"end":{"line":10,"character":9}},"kind":3},{"range":{"start":{"line":11,"character":4},"end":{"line":11,"character":5}},"kind":2}]}Content-Length: 386
+
+{"jsonrpc":"2.0","id":12,"result":[{"range":{"start":{"line":4,"character":13},"end":{"line":4,"character":18}},"kind":2},{"range":{"start":{"line":7,"character":19},"end":{"line":7,"character":24}},"kind":2},{"range":{"start":{"line":8,"character":22},"end":{"line":8,"character":27}},"kind":2},{"range":{"start":{"line":10,"character":22},"end":{"line":10,"character":27}},"kind":2}]}Content-Length: 317
+
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":26}},"severity":3,"source":"glorious","message":"the program has no `main` function"}]}}Content-Length: 575
+
+{"jsonrpc":"2.0","id":13,"result":[{"uri":"file:///tmp/glorious-lsp-test/nav.glorious","range":{"start":{"line":4,"character":20},"end":{"line":4,"character":24}}},{"uri":"file:///tmp/glorious-lsp-test/nav.glorious","range":{"start":{"line":10,"character":16},"end":{"line":10,"character":20}}},{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious","range":{"start":{"line":5,"character":7},"end":{"line":5,"character":11}}},{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious","range":{"start":{"line":12,"character":41},"end":{"line":12,"character":45}}}]}Content-Length: 174
+
+{"jsonrpc":"2.0","id":14,"result":[{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious","range":{"start":{"line":5,"character":7},"end":{"line":5,"character":11}}}]}Content-Length: 132
+
+{"jsonrpc":"2.0","id":15,"result":{"range":{"start":{"line":5,"character":7},"end":{"line":5,"character":11}},"placeholder":"area"}}Content-Length: 535
+
+{"jsonrpc":"2.0","id":16,"result":{"changes":{"file:///tmp/glorious-lsp-test/nav.glorious":[{"range":{"start":{"line":4,"character":20},"end":{"line":4,"character":24}},"newText":"size"},{"range":{"start":{"line":10,"character":16},"end":{"line":10,"character":20}},"newText":"size"}],"file:///tmp/glorious-lsp-test/shapes/shapes.glorious":[{"range":{"start":{"line":5,"character":7},"end":{"line":5,"character":11}},"newText":"size"},{"range":{"start":{"line":12,"character":41},"end":{"line":12,"character":45}},"newText":"size"}]}}}Content-Length: 1026
+
+{"jsonrpc":"2.0","id":17,"result":{"changes":{"file:///tmp/glorious-lsp-test/nav.glorious":[{"range":{"start":{"line":4,"character":13},"end":{"line":4,"character":18}},"newText":"Figure"},{"range":{"start":{"line":7,"character":19},"end":{"line":7,"character":24}},"newText":"Figure"},{"range":{"start":{"line":8,"character":22},"end":{"line":8,"character":27}},"newText":"Figure"},{"range":{"start":{"line":10,"character":22},"end":{"line":10,"character":27}},"newText":"Figure"}],"file:///tmp/glorious-lsp-test/shapes/shapes.glorious":[{"range":{"start":{"line":3,"character":9},"end":{"line":3,"character":14}},"newText":"Figure"},{"range":{"start":{"line":5,"character":16},"end":{"line":5,"character":21}},"newText":"Figure"},{"range":{"start":{"line":6,"character":15},"end":{"line":6,"character":20}},"newText":"Figure"},{"range":{"start":{"line":6,"character":44},"end":{"line":6,"character":49}},"newText":"Figure"},{"range":{"start":{"line":9,"character":21},"end":{"line":9,"character":26}},"newText":"Figure"}]}}}Content-Length: 487
+
+{"jsonrpc":"2.0","id":18,"result":{"changes":{"file:///tmp/glorious-lsp-test/shapes/shapes.glorious":[{"range":{"start":{"line":10,"character":12},"end":{"line":10,"character":15}},"newText":"all"},{"range":{"start":{"line":12,"character":29},"end":{"line":12,"character":32}},"newText":"all"},{"range":{"start":{"line":12,"character":35},"end":{"line":12,"character":38}},"newText":"all"},{"range":{"start":{"line":13,"character":4},"end":{"line":13,"character":7}},"newText":"all"}]}}}Content-Length: 103
+
+{"jsonrpc":"2.0","id":19,"error":{"code":-32803,"message":"`Vec` is the library's: it is not renamed"}}Content-Length: 103
+
+{"jsonrpc":"2.0","id":20,"error":{"code":-32803,"message":"`Vec` is the library's: it is not renamed"}}Content-Length: 84
+
+{"jsonrpc":"2.0","id":21,"error":{"code":-32602,"message":"rename with no newName"}}Content-Length: 80
+
+{"jsonrpc":"2.0","id":22,"error":{"code":-32602,"message":"`fn` is not a name"}}Content-Length: 136
+
+{"jsonrpc":"2.0","id":23,"error":{"code":-32803,"message":"`shapes` is a module: renaming it would rename its file, which is not done"}}Content-Length: 292
+
+{"jsonrpc":"2.0","id":24,"result":[{"uri":"file:///tmp/glorious-lsp-test/nav.glorious","range":{"start":{"line":1,"character":4},"end":{"line":1,"character":10}}},{"uri":"file:///tmp/glorious-lsp-test/nav.glorious","range":{"start":{"line":4,"character":4},"end":{"line":4,"character":10}}}]}Content-Length: 125
+
+{"jsonrpc":"2.0","id":25,"result":[{"range":{"start":{"line":12,"character":18},"end":{"line":12,"character":21}},"kind":2}]}Content-Length: 39
+
+{"jsonrpc":"2.0","id":26,"result":null}Content-Length: 440
+
+{"jsonrpc":"2.0","id":27,"result":[{"name":"Shape","kind":10,"location":{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious","range":{"start":{"line":3,"character":9},"end":{"line":3,"character":14}}},"containerName":"shapes"},{"name":"Square","kind":22,"location":{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious","range":{"start":{"line":3,"character":17},"end":{"line":3,"character":23}}},"containerName":"shapes"}]}Content-Length: 237
+
+{"jsonrpc":"2.0","id":28,"result":[{"name":"total","kind":12,"location":{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious","range":{"start":{"line":9,"character":7},"end":{"line":9,"character":12}}},"containerName":"shapes"}]}Content-Length: 39
+
+{"jsonrpc":"2.0","id":99,"result":null}
+-- exit 0

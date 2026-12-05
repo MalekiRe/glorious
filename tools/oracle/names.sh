@@ -8,7 +8,8 @@
 #   first. The compiler says the first error of the program whole; where it
 #   is about names (a name not found, private, ambiguous, declared twice, a
 #   module not found or in a circle, a `use` that brings nothing, fields
-#   named wrong), the tools' first error must be the same line, place
+#   named wrong, a name written after a type, an effect or a trait it is
+#   not of), the tools' first error must be the same line, place
 #   (`line:col:`, the statement's), function (`in `f`:`) and message. Where
 #   the compiler accepts the program, the tools must say nothing. Where it
 #   refuses it for something else (types, borrows), what the tools say
@@ -20,16 +21,59 @@
 #
 # A function written in a block is named by the compiler with a number of
 # the parser's (`inner%1000007`): compared as `inner%?`.
+#
+# The oracle is the compiler's library linked with `Names.lean` as a program
+# of its own, from the objects its last build left (`.lake/build/ir`), as
+# `tools/oracle/core.sh` links its own; where it cannot be linked so, `lean
+# --run` it is (some fifty times slower). The files go in groups of 32, at
+# most `JOBS` (4) groups at a time, on each side. With `NAMECHECK` naming a
+# `namecheck` already built, it is not built again.
 set -e
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out=${OUT:-$(mktemp -d)}
-"$root/.lake/build/bin/glorious" native "$root/tools/namecheck.glorious" "$out/namecheck" > /dev/null
-rm -f "$out/namecheck.ll"
-for f in "$@"; do timeout 60 "$out/namecheck" --library "$root/library" --oracle "$f" || echo "error the tools took too long"; done > "$out/tools.txt"
-(cd "$root" && lake env lean --run tools/oracle/Names.lean "$@") > "$out/stage1.txt" 2>&1
+jobs=${JOBS:-4}
+mkdir -p "$out"
+rm -rf "$out/groups"
+mkdir "$out/groups"
+# (The system's compiler and linker: those of Lean's toolchain do not link
+# the runtime of native programs.)
+PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/\.elan/toolchains/' | paste -sd: -)
+namecheck=${NAMECHECK:-$out/namecheck}
+if [ -z "$NAMECHECK" ]; then
+  "$root/.lake/build/bin/glorious" native "$root/tools/namecheck.glorious" "$out/namecheck" > /dev/null
+  rm -f "$out/namecheck.ll"
+fi
+oracle="$out/names-oracle"
+(
+  cd "$root"
+  toolchain=$(lake env printenv LEAN_SYSROOT 2>/dev/null || true)
+  [ -n "$toolchain" ] || toolchain=$(dirname "$(dirname "$(elan which lean)")")
+  leanc="$toolchain/bin/leanc"
+  lake env lean -c "$out/Names.c" tools/oracle/Names.lean
+  "$leanc" -c -O2 "$out/Names.c" -o "$out/Names.o"
+  "$leanc" -c -O2 -DLEAN_EXPORTING .lake/build/ir/Glorious.c -o "$out/Glorious.o"
+  # (The objects of the modules there are now: of one since removed, an
+  # object may be left.)
+  objs=$(find .lake/build/ir/Glorious -name '*.c.o.export' | while read -r f; do
+    m=${f#.lake/build/ir/}; m=${m%.c.o.export}; [ -f "$m.lean" ] && echo "$f"; done)
+  # shellcheck disable=SC2086
+  "$leanc" "$out/Names.o" "$out/Glorious.o" $objs -o "$oracle"
+) > "$out/oracle-build.log" 2>&1 || oracle=""
+# (By their whole paths: the oracle runs where the compiler's library is.)
+for f in "$@"; do case $f in /*) echo "$f" ;; *) echo "$PWD/$f" ;; esac; done | split -l 32 -a 4 - "$out/groups/"
+export root namecheck oracle
+ls "$out"/groups/* | xargs -P "$jobs" -n 1 sh -c '
+  for f in $(cat "$0"); do
+    timeout 60 "$namecheck" --library "$root/library" --oracle "$f" || printf "== %s\nerror the tools took too long\n" "$f"
+  done > "$0.tools"
+  if [ -n "$oracle" ]; then (cd "$root" && "$oracle" $(cat "$0")) > "$0.stage1" 2>&1
+  else (cd "$root" && lake env lean --run tools/oracle/Names.lean $(cat "$0")) > "$0.stage1" 2>&1; fi'
+cat "$out"/groups/*.tools > "$out/tools.txt"
+cat "$out"/groups/*.stage1 > "$out/stage1.txt"
+rm -f "$out/differences.txt" "$out/uses.txt" "$out/unchecked.txt"
 awk -v out="$out" '
 function names(line) {
-    return line ~ /unknown name|unknown type|unknown effect|unknown trait|unknown constructor|is private to|cannot name module|is two things here|is a function of more than one trait|is a constructor of more than one type|has no `|there is no module|is declared twice|is the name of two constructors|has no file|is written twice|a module cannot be named|a module does not use itself|modules use each other in a circle|has private fields|the prelude is not brought in|has no field|of `[^`]*` is missing|is written once|is not a constructor|have no names|`super`: the first module|an implementation is written in the module|how often a type is used is said|alone is no type/
+    return line ~ /unknown name|unknown type|unknown effect|unknown trait|unknown constructor|is private to|cannot name module|is two things here|is a function of more than one trait|is a constructor of more than one type|has no `|there is no module|is declared twice|is the name of two constructors|has no file|is written twice|a module cannot be named|a module does not use itself|modules use each other in a circle|has private fields|the prelude is not brought in|has no field|of `[^`]*` is missing|is written once|is not a constructor|is not a function of|is not an operation of|has no operation|there is no function|and more than that are written|have no names|`super`: the first module|an implementation is written in the module|how often a type is used is said|alone is no type/
 }
 function norm(s) { gsub(/%[0-9]+/, "%?", s); return s }
 FNR == 1 { side++ }

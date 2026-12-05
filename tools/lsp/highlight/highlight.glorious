@@ -1,9 +1,10 @@
-// Document highlights, syntactic: the name under the cursor and every
-// name of the same text in the function it is in (the whole file outside
-// a function), with no resolution of names: a field, a `let` that shadows,
-// a name of another item that is written the same are highlighted too.
-// Each one a declaration binds or an assignment writes is a write, the
-// others reads.
+// Document highlights, syntactic, for a name the names of the program say
+// nothing of (a method or a field, left to types; one not found): resolved
+// ones are `navigate`'s. The name under the cursor and every name of the
+// same text in the function it is in (the whole file outside a function),
+// with no resolution of names: a field, a `let` that shadows, a name of
+// another item that is written the same are highlighted too. Each one a
+// declaration binds or an assignment writes is a write, the others reads.
 
 use std::vec::{Vec};
 use std::json::{Json};
@@ -18,7 +19,7 @@ fn is_capital(word: &str) -> Bool { word.len() > 0 and { int(word.byte(0)) >= 65
 
 // Whether the token `i`, in the node `n`, is written: bound by a pattern,
 // named by a declaration, or the place of an assignment.
-fn written(t: &Tree, up: &Vec<usize>, n: usize, i: usize) -> Bool {
+pub fn written(t: &Tree, up: &Vec<usize>, n: usize, i: usize) -> Bool {
     let k = Tree::kind(t, n);
     let p = up[n];
     (is_pattern(k) and { not(is_capital(Tree::token_text(t, i))) })

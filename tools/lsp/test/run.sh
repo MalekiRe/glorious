@@ -3,7 +3,8 @@
 # client sends them; made from `NAME.jsonl` by `frame.sh`) piped into the
 # native server, what it writes and its exit code compared with `NAME.out`.
 # The documents of the sessions are in `/tmp/glorious-lsp-test`, made from
-# `files/` first.
+# `files/` first, with the library linked beside them (so that the places
+# of its declarations are the same wherever the repository is).
 #
 #   sh tools/lsp/test/run.sh            build the server, run every session
 #   sh tools/lsp/test/run.sh NAME...    only these
@@ -34,6 +35,7 @@ docs=/tmp/glorious-lsp-test
 rm -rf "$docs"
 mkdir -p "$docs"
 cp -R "$here/files/." "$docs/"
+ln -s "$root/library" "$docs/library"
 
 if [ $# -eq 0 ]; then
     set --

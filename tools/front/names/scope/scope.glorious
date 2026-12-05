@@ -20,18 +20,20 @@ use crate::front::names::load::{library_prelude};
 pub struct Seg { pub text: String, pub start: usize, pub end: usize }
 
 // Where a name is resolved, for what is said of it: the file, the
-// statement it is in (a byte, `NO` for none), the function it is in as the
-// resolver says it (`within`, `in `f`: `, by the name it is written with)
-// and as the checker says it (`checked`, by its name in the program), and
-// the declaration of the function whose check would find what is wrong
-// (`NO` for none).
-pub struct At { pub file: usize, pub stmt: usize, pub within: String, pub checked: String, pub body: usize }
+// statement it is in (a byte, `NO` for none, of `stmt_file`: where a body
+// names a module first, what that module's `use`s cannot bring is said at
+// the body's statement), the function it is in as the resolver says it
+// (`within`, `in `f`: `, by the name it is written with) and as the
+// checker says it (`checked`, by its name in the program), and the
+// declaration of the function whose check would find what is wrong (`NO`
+// for none).
+pub struct At { pub file: usize, pub stmt: usize, pub stmt_file: usize, pub within: String, pub checked: String, pub body: usize }
 
-pub fn no_at(file: usize) -> At { At { file: file, stmt: NO, within: String::new(), checked: String::new(), body: NO } }
+pub fn no_at(file: usize) -> At { At { file: file, stmt: NO, stmt_file: file, within: String::new(), checked: String::new(), body: NO } }
 
 pub fn error(p: &mut Program, at: &At, start: usize, end: usize, message: String, phase: i64) {
     let within = if(phase == P_CHECK or { phase == P_ELAB }) { clone(&at.checked) } else { clone(&at.within) };
-    Vec::push(&mut p.errors, NameError { file: at.file, start: start, end: end, stmt: at.stmt, within: within, message: message, phase: phase, body: at.body })
+    Vec::push(&mut p.errors, NameError { file: at.file, start: start, end: end, stmt: at.stmt, stmt_file: at.stmt_file, within: within, message: message, phase: phase, body: at.body })
 }
 
 pub fn note_ref(p: &mut Program, file: usize, start: usize, end: usize, what: i64, index: usize, how: i64) {
@@ -642,7 +644,11 @@ fn push_bound(p: &mut Program, m: usize, name: String, decl: usize, shown: i64, 
 
 // Everything module `m` can write (`Modules.scopeOf`): settled once. False
 // where it cannot be, being settled already (a circle, said).
-pub fn scope_of(p: &mut Program, m: usize) -> Bool {
+pub fn scope_of(p: &mut Program, m: usize) -> Bool { let at = super_at(p.modules[m].file); scope_asked(p, m, &at) }
+
+// The same, asked where `asker` says: what its `use`s cannot bring is said
+// there, as the compiler settles a module's scope where it is first named.
+pub fn scope_asked(p: &mut Program, m: usize, asker: &At) -> Bool {
     if(p.modules[m].state == 2) { true } else {
         if(p.modules[m].state == 1) {
             let mut chain = String::new();
@@ -690,7 +696,7 @@ pub fn scope_of(p: &mut Program, m: usize) -> Bool {
                     let shown = vis_of(ftree(p, it.file), n);
                     let imports = use_paths(ftree(p, it.file), n);
                     let mut j = 0;
-                    while({ j < imports.len() }) { import(p, m, it.file, &imports[j], shown); j = j + 1 }
+                    while({ j < imports.len() }) { import(p, m, it.file, &imports[j], shown, asker); j = j + 1 }
                 } else { () };
                 i = i + 1
             };
@@ -813,9 +819,10 @@ fn segs_texts(segs: &Vec<Seg>, n: usize) -> Vec<String> {
 }
 
 // What a `use` brings into module `m` (`Modules.imported`): put in its
-// scope, as `shown` says, each name noted.
-fn import(p: &mut Program, m: usize, file: usize, im: &Import, shown: i64) {
-    let at = super_at(file);
+// scope, as `shown` says, each name noted; what it cannot bring said where
+// `asker` says.
+fn import(p: &mut Program, m: usize, file: usize, im: &Import, shown: i64, asker: &At) {
+    let at = At { file: file, stmt: asker.stmt, stmt_file: asker.stmt_file, within: clone(&asker.within), checked: clone(&asker.checked), body: asker.body };
     let n = im.segs.len();
     if(n == 0) { () } else {
         let written = written_of(&im.segs);
@@ -826,7 +833,7 @@ fn import(p: &mut Program, m: usize, file: usize, im: &Import, shown: i64) {
                 Some(q) =>
                     if(q == m) { error(p, &at, s0, e0, String::from("`use ") + written.as_str() + "::*`: a module does not use itself", P_RESOLVE) } else {
                         note_edge(p, m, q);
-                        if(scope_of(p, q)) {
+                        if(scope_asked(p, q, &at)) {
                             let qpath = copy_path(mpath(p, q));
                             let mpath = copy_path(mpath(p, m));
                             let count = p.modules[q].scope.len();
@@ -982,7 +989,7 @@ fn op_of(p: &Program, e: usize, name: &str) -> usize {
 // has a meaning `viewer` may not name and none it may.
 pub fn exported(p: &mut Program, viewer: usize, q: usize, name: &str, at: &At, start: usize, end: usize) -> Vec<usize> {
     let mut out = Vec::new();
-    if(scope_of(p, q)) {
+    if(scope_asked(p, q, at)) {
         let found = bounds_named(p, q, name);
         let qpath = copy_path(mpath(p, q));
         let vpath = copy_path(mpath(p, viewer));
@@ -1061,7 +1068,7 @@ pub fn module_at(p: &mut Program, viewer: usize, segs: &Vec<Seg>, n: usize, buil
                         Some(c) => enter(p, viewer, c, at, segs[k].start, segs[k].end); cur = c,
                         None =>
                             // A module another names again with `pub use`.
-                            let ok = cur == viewer or { scope_of(p, cur) };
+                            let ok = cur == viewer or { scope_asked(p, cur, at) };
                             let next = if(ok) { reexported_module(p, cur, viewer, seg.as_str()) } else { NO };
                             if(next == NO) { lost = true } else { cur = next }
                     };
@@ -1152,19 +1159,22 @@ pub fn prelude_not_in(p: &mut Program, here: usize, space: i64, name: &str, at: 
 pub const R_FOUND: i64 = 0;
 // Not found: left as written, which the checker says or finds itself.
 pub const R_NONE: i64 = 1;
-// Of a type, effect or trait found, a name it does not have by names: left
-// to types (`Type::method`).
+// Of a type, effect or trait found, a name its module does not have: left
+// as written, for the checker to find by its name in the whole program, or
+// to the types (`Type::method`).
 pub const R_MEMBER: i64 = 2;
 // What is wrong was said.
 pub const R_ERROR: i64 = 3;
 
-pub struct Meaning { pub decls: Vec<usize>, pub how: i64 }
+// `qual`: of `Owner::name` not a function of the owner's own, the owner,
+// which the checker reads the name with (`Borrows.resolveName`).
+pub struct Meaning { pub decls: Vec<usize>, pub how: i64, pub qual: usize }
 
 fn meaning(n: usize) -> Meaning {
     let mut decls = Vec::new();
     let mut k = 0;
     while({ k < n }) { Vec::push(&mut decls, NO); k = k + 1 };
-    Meaning { decls: decls, how: R_NONE }
+    Meaning { decls: decls, how: R_NONE, qual: NO }
 }
 
 // A value's path, `name` or `q::name`, written in module `here`.
@@ -1293,6 +1303,7 @@ pub fn resolve_value(p: &mut Program, here: usize, segs: &Vec<Seg>, at: &At) -> 
                         // module has a function of the name, the one named
                         // after this trait.)
                         let member = member_of(p, ohome, owner, last.as_str(), name.as_str());
+                        out.qual = owner;
                         if(member != NO) {
                             check_sealed(p, here, name.as_str(), member, at, ns, ne);
                             out.decls[n - 1] = member;

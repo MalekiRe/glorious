@@ -160,7 +160,7 @@ pub const P_CHECK: i64 = 3;
 pub const P_ELAB: i64 = 4;
 
 // An error about names: the name's place, the place of the statement it is
-// in (`stmt`, a byte of the file, `NO` where the compiler says none), the
+// in (`stmt`, a byte of `stmt_file`, `NO` where the compiler says none), the
 // function it is in as the compiler says it (`in `f`: `, or nothing),
 // what is wrong, and when it is found. `body` is the declaration of the
 // function whose check finds it (`NO` for none): an error the checker finds
@@ -171,6 +171,7 @@ pub struct NameError {
     pub start: usize,
     pub end: usize,
     pub stmt: usize,
+    pub stmt_file: usize,
     pub within: String,
     pub message: String,
     pub phase: i64,
@@ -280,7 +281,7 @@ pub fn place_of(p: &Program, file: usize, at: usize) -> (usize, usize) {
 pub fn render(p: &Program, e: &NameError) -> String {
     let mut out = String::new();
     if(e.stmt != NO) {
-        let (line, col) = place_of(p, e.file, e.stmt);
+        let (line, col) = place_of(p, e.stmt_file, e.stmt);
         out.push_str(line.to_string().as_str());
         out.push_str(":");
         out.push_str(col.to_string().as_str());

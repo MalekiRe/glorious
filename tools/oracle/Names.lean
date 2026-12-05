@@ -5,8 +5,14 @@ open Glorious Glorious.Syntax
 `tools/oracle/names.sh` to compare with `tools/namecheck.glorious --oracle`:
 
 * `ok`, or `refused` and the first error the compiler says of the program
-  whole (`line:col: in `f`: message` where it says those), from a compile
-  as `glorious run` does it;
+  (`line:col: in `f`: message` where it says those): what a compile as
+  `glorious run` does it says, as far as its names are concerned. Only
+  what finds names is done (`checkNames`): the program parsed, its names
+  resolved (`Modules.resolve`), checked (the checker finds what a name
+  left as written is, and the fields a field names, as it infers types:
+  its errors are of both) and what it declares collected (`Elab.collect`,
+  which says what is declared twice); not elaborated nor lowered, so a
+  program refused there only is `ok` here;
 * where the names of the program could be resolved (`Modules.resolve`),
   for each module of the program's own (not the prelude's, nor the
   library's), each declaration the module's items name, one a line,
@@ -18,7 +24,9 @@ open Glorious Glorious.Syntax
   counts. The path a `use` writes is not a use: the resolver keeps nothing of
   it.
 
-Run with `lake env lean --run tools/oracle/Names.lean FILES`. -/
+`tools/oracle/names.sh` links it with the compiler's library as a program
+of its own; `lake env lean --run tools/oracle/Names.lean FILES` runs it
+interpreted, some fifty times slower. -/
 
 /-- The texts of the modules of the program at `path` that are files of
 their own, as `glorious` finds them (`Main.moduleFiles`). -/
@@ -151,6 +159,81 @@ def lastSegment' (g : String) : String := (g.splitOn "::").getLastD g
 def library (key : String) : Bool :=
   ["std", "core", "alloc"].any fun r => key == r || key.startsWith (r ++ "::")
 
+/-- What `compileSource` says of a program whose names `Modules.resolve`
+resolved (`resolved`), as far as names are found: as it does it, as far
+as its check, then what the program declares collected as the elaborator
+does it. -/
+def checkNames (src : String) (files : List (List String × String)) (resolved : Modules.Resolved) :
+    Except String Unit := do
+  checkUnsafeImpls resolved.items
+  let (firstItems, unitItems) := unitsOfFlat resolved.items resolved.info.unitUses
+  let resolved := { resolved with items :=
+    firstItems ++ unitItems.flatMap (fun (k, is) => Syntax.Item.unit k :: is) }
+  let front : Syntax.Flat.FrontJobs := { kept := {}, keep := false }
+  let (all, front) ← Syntax.Flat.expandAliases resolved.items front
+  let (all, _) := Syntax.Flat.fillDefaults all front
+  let withStd := usesStd src files && !hasText src "#![no_std]"
+    && (neededStd (src :: files.map (·.2))).isNone
+    && !((src :: files.map (·.2)).any mentionsReflection)
+  let first : Except String (Nat × Check.St) := if withStd then checkedStd.get else checkedPrelude.get
+  let all := match first with
+    | .ok (count, _) => all.take count ++ withoutUnreached resolved.info (all.drop count)
+    | .error _ => all
+  let all := match first with
+    | .ok (count, _) => all.take count ++ Elab.splitFieldItems all (all.drop count)
+    | .error _ => Elab.splitFieldItems all all
+  let all := all.map Syntax.Item.compact
+  let seed := mixHash (hash withStd) (hash true)
+  let unitList := match first with
+    | .ok (count, _) => (unitsOfFlat (all.drop count) resolved.info.unitUses).2
+    | .error _ => []
+  let units := unitList.map (·.2)
+  let library := unitList.length - 1
+  let infoKeys := unitList.zipIdx.map fun ((k, is), i) =>
+    (unitInfoKey resolved.info ((unitList.take i).map (·.1)) k is, hash k)
+  let names :=
+    let tableOf := fun (st : Check.St) => { st.modules.names with nodes := st.tyIds.map }
+    let fromFirst := match first with
+      | .ok (_, st) => tableOf st
+      | .error _ => {}
+    let own := (unitList.getLast?.map (·.1)).getD ""
+    let libraryItems := (all.foldl (fun (acc : Array Syntax.Item × Bool) item => match item with
+      | .unit k => (acc.1.push item, k == own)
+      | _ => if acc.2 then acc else (acc.1.push item, acc.2)) (#[], false)).1.toList
+    namesOf all resolved.info (namesOf libraryItems resolved.info fromFirst.rebase)
+  let resolved := { resolved with info := { resolved.info with names } }
+  let all := all.map (Syntax.Flat.Item.numbered names)
+  let first := first.map fun (count, st) => ((withoutUnitMarksFlat (all.take count)).length, st)
+  let all := withoutUnitMarksFlat all
+  let cut := fun (rest : List Syntax.Item) =>
+    if (units.map List.length).sum == rest.length then
+      ((units.foldl (fun (acc : List (List Syntax.Item) × List Syntax.Item) (u : List Syntax.Item) =>
+        (acc.1 ++ [acc.2.take u.length], acc.2.drop u.length)) ([], rest)).1).zip infoKeys
+    else [(rest, hash resolved.info, hash "program")]
+  let checked := match resolved.info.shadowed, first with
+    | false, .ok (count, first) =>
+      Check.checkUnitsKept first (cut (all.drop count)) resolved.info (mixHash seed (hash count)) {}
+        (library := if (units.map List.length).sum == (all.drop count).length then library else 0)
+        (groupsKept := none)
+    | true, .ok (count, _) =>
+      Check.checkUnitsKept {} ((all.take count, hash resolved.info.text, hash "prelude") :: cut (all.drop count))
+        resolved.info (mixHash seed 77) {} (own := false)
+    | _, _ => ((Check.checkProgram all resolved.info).map (·, [], [], #[])).mapError (fun e => ({ msg := e } : Syntax.Said))
+  match checked with
+  | .ok (blocks, _) =>
+    -- (Traits and implementations are lowered into functions first, named
+    -- after both: what they declare is not declared twice with the rest.)
+    let all := (Syntax.Item.withoutIntrinsics all).filter fun
+      | .trait .. | .impl _ => false
+      | _ => true
+    discard <| Elab.collectDeclared blocks.names all
+  | .error e =>
+    let consts : Std.HashMap String Syntax.ConstOf := all.foldl (fun m item =>
+      (Syntax.Item.bodies item).foldl (fun m (n, b) => match b.comptime with
+        | some c => m.insert n c
+        | none => m) m) {}
+    throw (e.withConsts (consts[·]?)).render
+
 def main (args : List String) : IO Unit := do
   for path in args do
     IO.println s!"== {path}"
@@ -162,12 +245,12 @@ def main (args : List String) : IO Unit := do
       -- not read, which `tools/oracle/parse.sh` compares.)
       if (e.splitOn "has no file").length > 1 then IO.println s!"error {e}" else IO.println "error syntax"
     | .ok (prelude, items, _, _, _) =>
-      match compileSource src true files (few := true) with
-      | .ok _ => IO.println "ok"
-      | .error e => for line in e.splitOn "\n" do IO.println s!"error {line}"
       match Modules.resolve prelude items with
-      | .error _ => pure ()
+      | .error e => for line in e.splitOn "\n" do IO.println s!"error {line}"
       | .ok r =>
+        match checkNames src files r with
+        | .ok _ => IO.println "ok"
+        | .error e => for line in e.splitOn "\n" do IO.println s!"error {line}"
         let declared : Std.HashSet String := r.items.foldl (fun s i => (declares i).foldl (·.insert ·) s) {}
         -- (Each module's items, after the mark with its key.)
         let mut unit : Option String := none

@@ -13,6 +13,11 @@ use crate::rpc::{member};
 
 pub struct Source { pub tree: Tree, pub starts: Vec<usize> }
 
+// An open document: its URI, its path (the URI's where it is a file's, else
+// the URI), its source, the version the client gave it, and how many
+// diagnostics of it were published last.
+pub struct Doc { pub uri: String, pub path: String, pub src: Source, pub version: i64, pub shown: usize }
+
 pub fn source(text: String) -> Source {
     let starts = line_starts(text.as_bytes());
     Source { tree: parse(text), starts: starts }

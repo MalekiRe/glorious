@@ -1,0 +1,46 @@
+# Names across a program of two files (`nav.glorious` and its module
+# `shapes/shapes.glorious`, on disk; the library linked beside them):
+# definitions into the module's file (not open), into the library and the
+# prelude, of a constructor, of a local after its name, of a keyword
+# (none); references of two locals of one name, one shadowing the other
+# (not mixed up), with and without the declaration; resolved highlights;
+# the module's file opened (its program found from it); references across
+# the two files; renames across both files (a function; a type, in the
+# paths of its constructors too), of a local; refused: `Vec` (the
+# library's), no new name, a keyword as the new name, a module (at its
+# `mod`); a method (`len`, left to types): nothing to rename; references
+# of a module, its `mod` among them; a highlight of what names leave to
+# types (syntactic); the workspace's symbols by prefix.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious","languageId":"glorious","version":1,"text":"// A program of two files: this one and its module `shapes`.\nmod shapes;\n\nuse std::vec::{Vec};\nuse shapes::{Shape, area, total};\n\nfn main() -> i64 {\n    let mut v: Vec<Shape> = Vec::new();\n    Vec::push(&mut v, Shape::Square(3));\n    let n = total(&v);\n    let n = n + area(&Shape::Rect(2, 5));\n    n - 19\n}\n"}}}
+{"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":9,"character":12}}}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":3,"character":15}}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":7,"character":33}}}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":8,"character":29}}}
+{"jsonrpc":"2.0","id":6,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":10,"character":13}}}
+{"jsonrpc":"2.0","id":7,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":7,"character":4}}}
+{"jsonrpc":"2.0","id":8,"method":"textDocument/references","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":9,"character":8},"context":{"includeDeclaration":true}}}
+{"jsonrpc":"2.0","id":9,"method":"textDocument/references","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":11,"character":4},"context":{"includeDeclaration":false}}}
+{"jsonrpc":"2.0","id":10,"method":"textDocument/references","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":11,"character":4},"context":{"includeDeclaration":true}}}
+{"jsonrpc":"2.0","id":11,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":11,"character":4}}}
+{"jsonrpc":"2.0","id":12,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":10,"character":22}}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious","languageId":"glorious","version":1,"text":"// Shapes and their areas.\nuse std::vec::{Vec};\n\npub enum Shape { Square(i64), Rect(i64, i64) }\n\npub fn area(s: &Shape) -> i64 {\n    match(s) { Shape::Square(a) => *a * *a, Shape::Rect(w, h) => *w * *h }\n}\n\npub fn total(v: &Vec<Shape>) -> i64 {\n    let mut sum = 0;\n    let mut i = 0;\n    while({ i < v.len() }) { sum = sum + area(&v[i]); i = i + 1 };\n    sum\n}\n"}}}
+{"jsonrpc":"2.0","id":13,"method":"textDocument/references","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious"},"position":{"line":5,"character":7},"context":{"includeDeclaration":true}}}
+{"jsonrpc":"2.0","id":14,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious"},"position":{"line":12,"character":41}}}
+{"jsonrpc":"2.0","id":15,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious"},"position":{"line":5,"character":7}}}
+{"jsonrpc":"2.0","id":16,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious"},"position":{"line":5,"character":7},"newName":"size"}}
+{"jsonrpc":"2.0","id":17,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":4,"character":13},"newName":"Figure"}}
+{"jsonrpc":"2.0","id":18,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious"},"position":{"line":10,"character":12},"newName":"all"}}
+{"jsonrpc":"2.0","id":19,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":7,"character":15}}}
+{"jsonrpc":"2.0","id":20,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":7,"character":15},"newName":"List"}}
+{"jsonrpc":"2.0","id":21,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":8,"character":9}}}
+{"jsonrpc":"2.0","id":22,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious"},"position":{"line":10,"character":12},"newName":"fn"}}
+{"jsonrpc":"2.0","id":23,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":1,"character":4}}}
+{"jsonrpc":"2.0","id":24,"method":"textDocument/references","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious"},"position":{"line":4,"character":4},"context":{"includeDeclaration":true}}}
+{"jsonrpc":"2.0","id":25,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious"},"position":{"line":12,"character":18}}}
+{"jsonrpc":"2.0","id":26,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious"},"position":{"line":12,"character":18}}}
+{"jsonrpc":"2.0","id":27,"method":"workspace/symbol","params":{"query":"S"}}
+{"jsonrpc":"2.0","id":28,"method":"workspace/symbol","params":{"query":"t"}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

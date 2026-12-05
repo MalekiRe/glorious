@@ -140,7 +140,7 @@ pub fn said(p: &Program) -> Vec<String> {
             let mut k = 0;
             while({ k < chosen.len() }) {
                 let e = &p.errors[chosen[k]];
-                let (line, col) = if(e.stmt == NO) { (0, 0) } else { place_of(p, e.file, e.stmt) };
+                let (line, col) = if(e.stmt == NO) { (0, 0) } else { place_of(p, e.stmt_file, e.stmt) };
                 Vec::push(&mut keys, (line, col, chosen[k]));
                 k = k + 1
             };
