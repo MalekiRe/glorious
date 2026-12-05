@@ -151,6 +151,26 @@ pub effect FileHandle {
     [1, 1] file_sync(fd: i32) -> Result<(), IoError>
     [1, 1] file_close(fd: i32) -> Result<(), IoError>
 }
+// Programs started and left running beside this one (`std::process::Child`
+// holds what they give back): started, found on `PATH` where the name has
+// no `/`, each of its standard input, output and error this process's own
+// (0), a pipe to or from here (1) or nothing (2), two bits each in `modes`
+// from the input's: its process number and the ends of the pipes kept
+// here (-1 where there is none), read and written through `FileHandle`; an
+// error where it could not start (its program not found, ..). Waited for
+// (where `block` is not, `None` if it is still running): its exit code,
+// 128 and the signal's number where a signal ended it. Ended by `SIGKILL`
+// (`child_kill`) or asked to end by `SIGTERM` (`child_terminate`).
+// Everything read from two of the pipes as it comes, at once (neither
+// waits on the other's filling), each closed at its end. Each is answered
+// exactly once: a `Child` waits across them.
+pub effect ChildProcess {
+    [1, 1] child_spawn(program: String, args: Vec<String>, modes: i32) -> Result<(i32, i32, i32, i32), IoError>
+    [1, 1] child_wait(pid: i32, block: Bool) -> Result<Option<i32>, IoError>
+    [1, 1] child_kill(pid: i32) -> Result<(), IoError>
+    [1, 1] child_terminate(pid: i32) -> Result<(), IoError>
+    [1, 1] child_collect(out: i32, err: i32) -> Result<(Vec<u8>, Vec<u8>), IoError>
+}
 
 extern "C" {
     fn open(path: usize, flags: i32, mode: i32) -> i32;
@@ -187,6 +207,11 @@ extern "C" {
     fn getuid() -> u32;
     fn getpwuid(uid: u32) -> usize;
     fn fsync(fd: i32) -> i32;
+    fn fcntl(fd: i32, cmd: i32, arg: i64) -> i32;
+    fn pipe2(fds: usize, flags: i32) -> i32;
+    fn kill(pid: i32, signal: i32) -> i32;
+    fn poll(fds: usize, n: u64, timeout: i32) -> i32;
+    fn signal(number: i32, handler: usize) -> usize;
 }
 
 use prelude::console_io::{refused, write_all, read_some};
@@ -341,7 +366,7 @@ unsafe fn run_to_end(program: &str, args: &Vec<String>, input: Vec<u8>) -> Resul
         let got = if(pid < 0i32) { Err(refused()) } else {
             let status = malloc(8usize);
             let waited = waitpid(pid, status, 0i32);
-            let s = ptr_read<i32>(status, 32) as i64;
+            let s = ptr_read<i64>(status, 32);
             free(status);
             if(waited < 0i32) { Err(refused()) } else {
                 let code = if(int_and(s, 127) == 0) { int_and(int_shr(s, 8), 255) } else { 128 + int_and(s, 127) };
@@ -524,6 +549,162 @@ unsafe fn sought(fd: i32, offset: i64, whence: i32) -> Result<u64, IoError> {
 }
 unsafe fn answered(r: i32) -> Result<(), IoError> { if(r < 0i32) { Err(refused()) } else { Ok(()) } }
 
+// A child's stream: the end it is given (-1: this process's own, which it
+// has already) and the end kept here (-1: none), of a mode of
+// `ChildProcess`'s; the input's ends the other way round. Each is closed
+// by an `exec` (`O_CLOEXEC`), so that only the one put in its place stays
+// open in the child, and no other child holds a pipe open.
+unsafe fn child_ends(mode: i64, input: Bool, two: usize) -> Result<(i32, i32), IoError> {
+    if(mode == 1) {
+        if(pipe2(two, 524288i32) < 0i32) { Err(refused()) } else {
+            let r = ptr_read<i64>(two, 32) as i32;
+            let w = ptr_read<i64>(two + 4usize, 32) as i32;
+            if(input) { Ok((r, w)) } else { Ok((w, r)) }
+        }
+    } else {
+        if(mode == 2) {
+            let p = c_string("/dev/null");
+            let fd = open(p, 524290i32, 0i32);
+            if(fd < 0i32) { let e = refused(); free(p); Err(e) } else { free(p); Ok((fd, 0i32 - 1i32)) }
+        } else { Ok((0i32 - 1i32, 0i32 - 1i32)) }
+    }
+}
+unsafe fn close_if(fd: i32) { if(fd >= 0i32) { discard(close(fd)) } else { () } }
+unsafe fn close_ends(e: (i32, i32)) { close_if(e.0); close_if(e.1) }
+unsafe fn dup_to(fd: i32, target: i32) {
+    if(fd >= 0i32) {
+        if(fd == target) { discard(fcntl(fd, 2i32, 0)) } else { discard(dup2(fd, target)) }
+    } else { () }
+}
+unsafe fn read_errno_pipe(fd: i32, at: usize) -> i64 {
+    let mut got = 0usize;
+    let mut going = true;
+    while({ going and { got < 4usize } }) {
+        let k = int(read(fd, at + got, 4usize - got));
+        if(k > 0) { got = got + (k as usize) }
+        else { if(k < 0 and { ptr_read<i64>(__errno_location(), 32) == 4 }) { () } else { going = false } }
+    };
+    got as i64
+}
+unsafe fn wait_once(pid: i32, status: usize, options: i32) -> i32 {
+    let w = waitpid(pid, status, options);
+    if(w < 0i32 and { ptr_read<i64>(__errno_location(), 32) == 4 }) { tail wait_once(pid, status, options) } else { w }
+}
+// A program started with its streams as `modes` says (`ChildProcess`).
+unsafe fn spawned(program: &str, args: &Vec<String>, modes: i32) -> Result<(i32, i32, i32, i32), IoError> {
+    let m = modes as i64;
+    let two = malloc(8usize);
+    let got = match(child_ends(int_and(m, 3), true, two)) {
+        Err(e) => Err(e),
+        Ok(i) => match(child_ends(int_and(int_shr(m, 2), 3), false, two)) {
+            Err(e) => close_ends(i); Err(e),
+            Ok(o) => match(child_ends(int_and(int_shr(m, 4), 3), false, two)) {
+                Err(e) => close_ends(i); close_ends(o); Err(e),
+                Ok(r) => child_started(program, args, i, o, r, two)
+            }
+        }
+    };
+    free(two);
+    got
+}
+// (A write to a pipe whose reader is gone is an error here, `EPIPE`, not
+// the end of this process, as in Rust; the child has `SIGPIPE` as it was.
+// Where `exec` fails, the child writes why on a pipe of its own, which an
+// `exec` that does not fail closes.)
+unsafe fn child_started(program: &str, args: &Vec<String>, i: (i32, i32), o: (i32, i32), r: (i32, i32), two: usize) -> Result<(i32, i32, i32, i32), IoError> {
+    if(pipe2(two, 524288i32) < 0i32) { let e = refused(); close_ends(i); close_ends(o); close_ends(r); Err(e) } else {
+        let er = ptr_read<i64>(two, 32) as i32;
+        let ew = ptr_read<i64>(two + 4usize, 32) as i32;
+        discard(signal(13i32, 1usize));
+        let n = Vec::len(args);
+        let argv = malloc((n + 2) * 8);
+        let file = c_string(program);
+        ptr_write(argv, 64, file as i64);
+        let mut j = 0;
+        while({ j < n }) { ptr_write(argv + (j + 1) * 8, 64, c_string(String::as_str(Vec::index(args, j))) as i64); j = j + 1 };
+        ptr_write(argv + (n + 1) * 8, 64, 0);
+        let pid = fork();
+        if(pid == 0i32) {
+            dup_to(i.0, 0i32);
+            dup_to(o.0, 1i32);
+            dup_to(r.0, 2i32);
+            discard(signal(13i32, 0usize));
+            execvp(file, argv);
+            write(ew, __errno_location(), 4usize);
+            _exit(127i32)
+        } else { () };
+        let forked = if(pid < 0i32) { Some(refused()) } else { None };
+        j = 0;
+        while({ j <= n }) { free(ptr_read<usize>(argv + j * 8, -64)); j = j + 1 };
+        free(argv);
+        close_if(i.0); close_if(o.0); close_if(r.0); close(ew);
+        let k = if(pid < 0i32) { 0 } else { read_errno_pipe(er, two) };
+        close(er);
+        match(forked) {
+            Some(e) => close_if(i.1); close_if(o.1); close_if(r.1); Err(e),
+            None =>
+                if(k == 4) {
+                    let code = ptr_read<i64>(two, 32);
+                    discard(wait_once(pid, two, 0i32));
+                    close_if(i.1); close_if(o.1); close_if(r.1);
+                    Err(IoError { code: code })
+                } else { Ok((pid, i.1, o.1, r.1)) }
+        }
+    }
+}
+// A child waited for (`ChildProcess`).
+unsafe fn waited(pid: i32, block: Bool) -> Result<Option<i32>, IoError> {
+    let status = malloc(8usize);
+    let w = wait_once(pid, status, if(block) { 0i32 } else { 1i32 });
+    let got = if(w < 0i32) { Err(refused()) } else {
+        if(w == 0i32) { Ok(None) } else {
+            let s = ptr_read<i64>(status, 32);
+            Ok(Some((if(int_and(s, 127) == 0) { int_and(int_shr(s, 8), 255) } else { 128 + int_and(s, 127) }) as i32))
+        }
+    };
+    free(status);
+    got
+}
+// Everything two pipes give (either may be -1, none), read as it comes:
+// `poll` says which has something, or has ended. Each closed at its end.
+unsafe fn collected(out: i32, err: i32) -> Result<(Vec<u8>, Vec<u8>), IoError> {
+    // (Two `struct pollfd`s: the number, what is asked (`POLLIN`) and what
+    // came, 4, 2 and 2 bytes.)
+    let fds = malloc(16usize);
+    let buf = malloc(65536usize);
+    ptr_write(fds, 32, out as i64); ptr_write(fds + 4usize, 32, 1);
+    ptr_write(fds + 8usize, 32, err as i64); ptr_write(fds + 12usize, 32, 1);
+    let mut a = Vec::new();
+    let mut b = Vec::new();
+    let mut failed = None;
+    while({ failed.is_none() and { ptr_read<i64>(fds, 32) >= 0 or { ptr_read<i64>(fds + 8usize, 32) >= 0 } } }) {
+        if(poll(fds, 2u64, 0i32 - 1i32) < 0i32) {
+            // (Woken by a signal: asked again.)
+            let e = refused();
+            if(e.code != 4) { failed = Some(e) } else { () }
+        } else {
+            let mut j = 0usize;
+            while({ j < 2usize }) {
+                let at = fds + j * 8usize;
+                let fd = ptr_read<i64>(at, 32) as i32;
+                if(fd >= 0i32 and { ptr_read<i64>(at + 6usize, 16) != 0 }) {
+                    let k = int(read(fd, buf, 65536usize));
+                    if(k > 0) { if(j == 0usize) { bytes_at(&mut a, buf, k as usize) } else { bytes_at(&mut b, buf, k as usize) } } else {
+                        if(k < 0) { let e = refused(); if(e.code != 4) { failed = Some(e) } else { () } } else { () };
+                        if(k == 0 or { failed.is_some() }) { close(fd); ptr_write(at, 32, 0 - 1) } else { () }
+                    }
+                } else { () };
+                j = j + 1usize
+            }
+        }
+    };
+    close_if(ptr_read<i64>(fds, 32) as i32);
+    close_if(ptr_read<i64>(fds + 8usize, 32) as i32);
+    free(fds);
+    free(buf);
+    match(failed) { Some(e) => Err(e), None => Ok((a, b)) }
+}
+
 // So long asleep: woken by a signal, asleep again for what is left.
 unsafe fn asleep(d: Duration) {
     let asked = malloc(16usize);
@@ -543,7 +724,7 @@ unsafe fn asleep_for(asked: usize, left: usize) {
 }
 
 // Run a computation with the operating system answering what it asks for.
-pub fn run_host<T, e: EffectRow>(main: fn() -> T / {FileRead, FileWrite, FileList, FileChange, Process, Diagnostic, ProcessEnvironment, ProcessArgs, Clock, Entropy, FileMetadata, FileAppend, FileRename, ProcessEnvironmentList, ProcessEnvironmentChange, Sleep, Net, FileHandle | e}) -> T / {| e} where T: Use<[1, 1]> {
+pub fn run_host<T, e: EffectRow>(main: fn() -> T / {FileRead, FileWrite, FileList, FileChange, Process, Diagnostic, ProcessEnvironment, ProcessArgs, Clock, Entropy, FileMetadata, FileAppend, FileRename, ProcessEnvironmentList, ProcessEnvironmentChange, Sleep, Net, FileHandle, ChildProcess | e}) -> T / {| e} where T: Use<[1, 1]> {
     // (The network is `std::net`'s to answer.)
     handle(run_net(main)) {
         read_file(path, k) => k(unsafe { read_path(String::as_str(&path)) }),
@@ -582,6 +763,11 @@ pub fn run_host<T, e: EffectRow>(main: fn() -> T / {FileRead, FileWrite, FileLis
         file_seek(fd, offset, whence, k) => k(unsafe { sought(fd, offset, whence) }),
         file_sync(fd, k) => k(unsafe { answered(fsync(fd)) }),
         file_close(fd, k) => k(unsafe { answered(close(fd)) }),
+        child_spawn(program, args, modes, k) => k(unsafe { spawned(String::as_str(&program), &args, modes) }),
+        child_wait(pid, block, k) => k(unsafe { waited(pid, block) }),
+        child_kill(pid, k) => k(unsafe { answered(kill(pid, 9i32)) }),
+        child_terminate(pid, k) => k(unsafe { answered(kill(pid, 15i32)) }),
+        child_collect(out, err, k) => k(unsafe { collected(out, err) }),
         x => x
     }
 }

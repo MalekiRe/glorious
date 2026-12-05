@@ -158,8 +158,8 @@ iterator), the row says so; those are listed in `docs/stability.md`.
 | `std::fs` | whole-file `read`, `write`, `append`, `metadata`, `read_dir`, `create_dir*`, `remove_*`, `rename`, `copy` | present | present | |
 | `std::fs` | `File` handle: `open`, `create`, `create_new`, `open_with(OpenMode)`, read, write, `seek`, `sync_all`, `close` | missing | present | effect `FileHandle`; a `File` is linear (must be closed), as spec 29.2 |
 | `std::process` | run to its end (`run_process`), `exit` | present | present | |
-| `std::process` | `Command` (`arg`, `args`, `output`, `status`) | missing | present | built by value; runs to its end |
-| `std::process` | `Child`: `spawn`, `wait`, `terminate` | missing | missing | |
+| `std::process` | `Command` (`arg`, `args`, `stdin`/`stdout`/`stderr`, `output`, `status`, `spawn`) | missing | present | built by value; runs to its end or spawns a `Child` |
+| `std::process` | `Child`: `spawn`, `wait`, `terminate` | missing | present | effect `ChildProcess` (`[1, 1]`, answered by `run_host`), `Stdio` (`Inherit`/`Piped`/`Null`); linear `Child` (`id`, `take_stdin`/`stdout`/`stderr`, `kill`, `terminate`, `try_wait`, `wait`, `wait_with_output`) and linear `ChildStdin`/`ChildStdout`/`ChildStderr` (`Read`/`Write`, `close`), as spec 29.2 |
 | `std::time` | `Duration`, `Instant`, `SystemTime`, `Clock`, `sleep` | present | present | |
 | `std::random` | `Entropy`, `RandomSource`, `SeededRng`, `random_u64`, `random_below` | present | present | |
 
