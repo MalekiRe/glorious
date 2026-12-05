@@ -127,8 +127,10 @@ def constName : Syntax.ConstOf → String
 
 /-- Run function `fn` of the program, given `()` `arity` times, for at most
 `fuel` steps: the value and the memory blocks live when it ended, or what
-went wrong, with what it wrote (`display`). -/
-def runConst (p : Program) (fn : Nat) (fuel : Nat) (display : Value → String) (arity : Nat := 0) :
+went wrong, with what it wrote (`display`). When `baseMem` is provided, it is
+reused instead of rebuilding `Memory.withStatics p.statics` on every constant. -/
+def runConst (p : Program) (fn : Nat) (fuel : Nat) (display : Value → String) (arity : Nat := 0)
+    (baseMem : Option Memory := none) :
     Except String (Value × Std.HashMap Nat Nat) := do
   -- (Given `()` for each place a copy at known types keeps.)
   let units := (List.range arity).map fun _ => Rhs.construct 0 []
@@ -153,7 +155,10 @@ def runConst (p : Program) (fn : Nat) (fuel : Nat) (display : Value → String) 
         let wrote := cfg.world.output.map display
         throw (if wrote.isEmpty then "it went wrong"
           else s!"it went wrong, having written: {"; ".intercalate wrote}")
-  go fuel (initIO q [])
+  let st0 : State := match baseMem with
+    | some mem => ⟨q.main, [], [], { conts := [], labels := 0, cells := #[], mem }⟩
+    | none => init q
+  go fuel ⟨st0, { input := [], output := [], names := q.names }⟩
 
 /-- The characters of a text, the prelude's `StrChar`s ending in `StrEnd`. -/
 partial def textOf (names : Array String) : Value → Option (List Nat)
@@ -189,6 +194,9 @@ known types keeps takes only `_` or a name there (given `()`). -/
 def workOut (p : Program) (consts : Std.HashMap Nat (Syntax.ConstOf × Bool)) (display : Value → String)
     (put : Nat → Nat → List Made → Atom → Except String (List Clause)) (fuel : Nat := 1000000) :
     Except String Program := do
+  if consts.isEmpty then return p
+  let baseMem := Memory.withStatics p.statics
+  let baseStatics := (baseMem.statics.toList.zip p.statics).toArray.map fun (at_, bytes) => (at_, bytes.length)
   let mut fns := p.fns
   for (i, (const, copy)) in consts.toList.mergeSort (fun a b => a.1 ≤ b.1) do
     let name := constName const
@@ -199,10 +207,10 @@ def workOut (p : Program) (consts : Std.HashMap Nat (Syntax.ConstOf × Bool)) (d
       | _ => false
     unless arity == 0 || (copy && plain) do continue
     let q := { p with fns }
-    let (v, blocks) ← match runConst q i fuel display arity with
+    let (v, blocks) ← match runConst q i fuel display arity (some baseMem) with
       | .ok r => pure r
       | .error e => throw s!"{name} could not be worked out at compile time: {e}"
-    let (steps, a, _) ← match reify (Places.ofProgram q blocks) v arity with
+    let (steps, a, _) ← match reify { statics := baseStatics, blocks } v arity with
       | .ok r => pure r
       | .error what => throw s!"{name} gives a value that holds {what}, which is there only while a program runs: it cannot be worked out at compile time"
     fns := fns.set! i { clauses := ← put i arity steps a }

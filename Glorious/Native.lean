@@ -803,17 +803,22 @@ on the stack, whose arm for it is the function `k` (`handled`): the copy
 looks, and where it is so (`function`), its performs of it call the arm. -/
 def handlerBase : Nat := 2 * refBase
 
-/-- The copy of `fn` for code known at some of its locals, numbered:
-`fn` itself where none is, or where they nest too deep to be worth it. -/
-def internKey (fn : Nat) (spec : List (Nat × Nat)) : E Nat := do
+/-- Normalize and depth-cap a specialization spec without interning a copy. -/
+def capSpec (spec : List (Nat × Nat)) : E (List (Nat × Nat) × Nat) := do
   let spec := (spec.toArray.qsort (fun a b => a.1 < b.1)).toList
   let st ← get
   let depth : Nat := spec.foldl (fun d (j, k) => if j ≥ handlerBase then d else max d ((st.keyDepth[k % refBase]?).getD 0 + 1)) 0
-  let spec := if depth > 3 then [] else spec
+  pure (if depth > 3 then ([], 0) else (spec, if spec.isEmpty then 0 else depth))
+
+/-- The copy of `fn` for code known at some of its locals, numbered:
+`fn` itself where none is, or where they nest too deep to be worth it. -/
+def internKey (fn : Nat) (spec : List (Nat × Nat)) : E Nat := do
+  let (spec, depth) ← capSpec spec
+  let st ← get
   if let some k := st.keyIx[(fn, spec)]? then return k
   let k := st.keys.size
   modify fun st => { st with keys := st.keys.push (fn, spec), keyIx := st.keyIx.insert (fn, spec) k,
-                             keyDepth := st.keyDepth.push (if spec.isEmpty then 0 else depth) }
+                             keyDepth := st.keyDepth.push depth }
   pure k
 
 /-- The code of a copy (`St.keys`). -/
@@ -2403,6 +2408,22 @@ def handlerSpecFor (P : Prog) (fn : Nat) (spec : List (Nat × Nat)) : E (List (N
     ((keys[k % refBase]?).map fun (_, s) => s.filter (·.1 ≥ handlerBase)) == some all
   pure (if knows then all else [])
 
+/-- The normalized specialization spec of calling `f` with `args`, without
+interning a copy in `St.keys`. -/
+def calledSpec (P : Prog) (F : Frame) (f : Atom) (args : List Atom) : E (List (Nat × Nat)) := do
+  let .var c := f | return []
+  let some (fn, _) := F.known[c]? | return []
+  let keys := (← get).keys
+  let own := match F.keyOf[c]? with
+    | some k => ((keys[k]?).map (·.2)).getD []
+    | none => []
+  match knownSpec F 0 args with
+  | [] => pure own
+  | argSpec =>
+    let spec := own ++ argSpec
+    let hs ← if own.any (·.1 ≥ handlerBase) then pure [] else handlerSpecFor P fn spec
+    pure (← capSpec (spec ++ hs)).1
+
 /-- Of a known function given closures of known code: the copy that knows
 them too, and what it is a copy of. -/
 def calledKey (P : Prog) (F : Frame) (f : Atom) (args : List Atom) : E (Option Nat) := do
@@ -3707,11 +3728,11 @@ partial def tm (P : Prog) (F : Frame) (n : Nat) (ret : Laid) (out : String) (t :
       if ← settleCall (gives P F f ret) raw slot ret then emit s!"br label %{join}"
     | none => do
       match ← inlinable F f args with
-      | some (g, k, env) =>
+      | some (g, spec, env) =>
         if ((P.sigs[g]?).join.map (·.ret)) == some ret then
           -- (Written in place, in this one's: what it gives is what this
           -- gives, and what it calls last is in this activation's place.)
-          inlineBody F g k env args ret out none (consume := cons)
+          inlineBody F g spec env args ret out none (consume := cons)
           return
       | none => pure ()
       if ← selfCall F f args cons then return
@@ -4062,8 +4083,8 @@ where
   intoSlot (body : String → Laid → E Bool) (p : String) (l : Laid) : E Bool := body p l
   /-- The known function a call of `f` with `args` runs, where it is
   small enough to write in place of the call and is not being written
-  already: it, the copy of it, and its captures. -/
-  inlinable (F : Frame) (f : Atom) (args : List Atom) : E (Option (Nat × Nat × String)) := do
+  already: it, its specialization spec, and its captures. -/
+  inlinable (F : Frame) (f : Atom) (args : List Atom) : E (Option (Nat × List (Nat × Nat) × String)) := do
     let .var c := f | return none
     let some (g, env) := F.known[c]? | return none
     let keys := (← get).keys
@@ -4079,23 +4100,21 @@ where
       match a with
       | .var v => if (← F.lay v) != l then return none
       | .int _ => if (scalarTy l.lay).isNone then return none
-    let k ← match ← calledKey P F f args with
-      | some k => pure k
-      | none => internKey g []
+    let spec ← calledSpec P F f args
     -- (A copy that knows the innermost handler's arms, written where they
     -- are not known so: called, its entry looks.)
-    let hs := ((((← get).keys[k]?).map (·.2)).getD []).filter (·.1 ≥ handlerBase)
+    let hs := spec.filter (·.1 ≥ handlerBase)
     unless hs.isEmpty do
       if (← handlerSpec P g true) != hs then return none
-    pure (some (g, k, env))
+    pure (some (g, spec, env))
   /-- A call written in place, where it can be (`inlinable`): its raw
   result, as the call's would be. -/
   inlined (F : Frame) (f : Atom) (args : List Atom) (l : Laid) (p : String) (retLike : Bool := false)
       (consume : Option String := none) : E (Option String) := do
-    let some (g, k, env) ← inlinable F f args | return none
+    let some (g, spec, env) ← inlinable F f args | return none
     let some s := (P.sigs[g]?).join | return none
     let _ := l
-    some <$> joined s.ret p fun slot leave => inlineBody F g k env args s.ret slot leave retLike consume
+    some <$> joined s.ret p fun slot leave => inlineBody F g spec env args s.ret slot leave retLike consume
   /-- Whether giving up what `f` calls may do anything: not a known
   function whose closures giving up does nothing (`Release.needs`). -/
   mayNeed (F : Frame) (f : Atom) : E Bool := do
@@ -4134,9 +4153,9 @@ where
       emit s!"{r2} = insertvalue {retTy r} {r1}, {ty} {v}, 1"
       pure r2
     | none => pure st
-  /-- The clauses of `g` (the copy `k`, its captures at `env`) given
+  /-- The clauses of `g` (with specialization `spec`, its captures at `env`) given
   `args`, written here: what it gives as `ret` into `out`, or to `leave`. -/
-  inlineBody (F : Frame) (g k : Nat) (env : String) (args : List Atom) (ret : Laid) (out : String)
+  inlineBody (F : Frame) (g : Nat) (spec : List (Nat × Nat)) (env : String) (args : List Atom) (ret : Laid) (out : String)
       (leave : Option (String × String)) (retLike : Bool := false) (consume : Option String := none) : E Unit := do
     let some s := (P.sigs[g]?).join | throw s!"no signature of {g}"
     -- (Its arguments where they are; a number in a slot of its own.)
@@ -4175,7 +4194,7 @@ where
       releaseIf c s!"call i1 @glo3_env_release(ptr {env})"
       modify fun st => { st with stackEnvs := st.stackEnvs.insert e }
       env := e
-    inlineAt g k env params known keyOf ret out leave retLike consumed
+    inlineAt g spec env params known keyOf ret out leave retLike consumed
   /-- A function written beside the one being written (`define`), by
   `body`, which gives its lines. -/
   aside (body : E (Array String)) : E Unit := do
@@ -4424,13 +4443,13 @@ where
   placed (F : Frame) (tailOut : Option String) (p : String) (g : Nat) (caps : List Atom) (env : String)
       (slots : Array String) (l : Laid) : E Bool := do
     let some s := (P.sigs[g]?).join | throw s!"no signature of {g}"
-    let k ← internKey g (knownSpec F s.params.size caps)
+    let spec := (← capSpec (knownSpec F s.params.size caps)).1
     match tailOut with
     | some out =>
-      inlineAt g k env slots {} {} l out F.leave
+      inlineAt g spec env slots {} {} l out F.leave
       pure false
     | none =>
-      let raw ← joined s.ret p fun slot leave => inlineAt g k env slots {} {} s.ret slot leave
+      let raw ← joined s.ret p fun slot leave => inlineAt g spec env slots {} {} s.ret slot leave
       settleCall s.ret raw p l
   /-- Whether the arm or completion `g` can be written in place: small, and
   in the activation's last place giving what it gives. -/
@@ -4448,9 +4467,11 @@ where
     let .var c := f | return none
     let some (fn, env) := F.known[c]? | return none
     if !capSlots.isEmpty && env == "null" then return none
-    let code ← keyName (← match ← calledKey P F f args with
-      | some k => pure k
-      | none => internKey fn [])
+    let spec ← calledSpec P F f args
+    let code ← if spec.isEmpty then pure s!"@f{fn}" else
+      match (← get).keyIx[(fn, spec)]? with
+      | some k => pure s!"@c{k}"
+      | none => return none
     if code != name || args.length != slots.size then return none
     for (a, l) in args.zip lays.toList do
       match a with
@@ -4544,11 +4565,10 @@ where
   blockKey (k : Nat) : E Bool := do
     let k := if k ≥ refBase then k - refBase else k
     pure (((← get).keys[k]?).any (P.once.contains ·.1))
-  /-- Whether the copy `k` of `g` is written for this place only: `g` a
+  /-- Whether the copy with `spec` of `g` is written for this place only: `g` a
   block, or given one (`knownSpec`, a block named here). -/
-  writtenOnce (g k : Nat) : E Bool := do
+  writtenOnce (g : Nat) (spec : List (Nat × Nat)) : E Bool := do
     if P.once.contains g then return true
-    let spec := (((← get).keys[k]?).map (·.2)).getD []
     spec.anyM fun (j, kk) => if j ≥ handlerBase then pure false else blockKey kk
   /-- Whether `g`, given the known closures `spec`, is written in place: not
   a loop, not on its way to no end, and either small (no larger than a
@@ -4577,9 +4597,9 @@ where
       -- (One term, a call handed on, is no larger than the call of it.)
       pure (fnSize G ≤ 1 || (only && st.shared == 0 && !told) || (P.once.contains g && namesThrough P root g 4))
     | none => pure false
-  /-- The clauses of `g` (the copy `k`, its captures at `env`), its
+  /-- The clauses of `g` (with specialization `spec`, its captures at `env`), its
   arguments in slots `params`, written here (`inlineBody`). -/
-  inlineAt (g k : Nat) (env : String) (params : Array String) (known0 : Std.HashMap Nat (Nat × String))
+  inlineAt (g : Nat) (spec : List (Nat × Nat)) (env : String) (params : Array String) (known0 : Std.HashMap Nat (Nat × String))
       (keyOf0 : Std.HashMap Nat Nat) (ret : Laid) (out : String) (leave : Option (String × String))
       (retLike : Bool := false) (consumed : String := "false") : E Unit := do
     let some s := (P.sigs[g]?).join | throw s!"no signature of {g}"
@@ -4587,7 +4607,7 @@ where
     let np := s.params.size
     let nc := s.caps.size
     let wasShared := (← get).shared
-    let only ← writtenOnce g k
+    let only ← writtenOnce g spec
     modify fun st => { st with inlining := g :: st.inlining, shared := wasShared + (if only then 0 else 1) }
     let mut shared := params
     let (fields, _, _) := capsOf s.caps
@@ -4596,7 +4616,6 @@ where
     -- (What it knows of the closures it is given or captured.)
     let mut known := known0
     let mut keyOf := keyOf0
-    let spec := (((← get).keys[k]?).map (·.2)).getD []
     let mut refKeyOf : Std.HashMap Nat Nat := {}
     for (j, kk) in spec do
       if kk ≥ refBase then refKeyOf := refKeyOf.insert j (kk - refBase)
@@ -4718,10 +4737,8 @@ where
             let raw ← if ← smallFn g then do
                 let dummy ← entrySlot ⟨.callable, 16, 8⟩ "nolabel"
                 if P.rel.on then emit s!"store \{ptr, ptr} zeroinitializer, ptr {dummy}, align 8"
-                let k ← match ← calledKey P F thunk [] with
-                  | some k => pure k
-                  | none => internKey g []
-                joined s.ret p fun slot leave => inlineAt g k env #[dummy] {} {} s.ret slot leave
+                let spec ← calledSpec P F thunk []
+                joined s.ret p fun slot leave => inlineAt g spec env #[dummy] {} {} s.ret slot leave
               else
                 callWith P F thunk [⟨.callable, 16, 8⟩] (fun _ => pure ["{ptr, ptr} zeroinitializer"]) l p false true
             return ← settleCall r raw p l
@@ -5067,6 +5084,270 @@ def destRets (ty : String) (lines : Array String) : Array String := Id.run do
     else out := out.push line
   pure out
 
+/-- Private helper for `stripDeadClosureStores`: whether `ty` is a single
+scalar LLVM type (at most 16 bytes, no aggregate `{ptr, ptr}`). -/
+def isScalarIrTy (ty : String) : Bool :=
+  ty == "ptr" || ty == "i1" || ty == "i8" || ty == "i16" || ty == "i32" || ty == "i64" || ty == "i128" || ty == "double" || ty == "float"
+
+/-- Helper: parse `f<n>` or `c<k>` (with optional `.k` suffix). -/
+def parseFnOrCopy (name : String) : Option (Sum Nat Nat) :=
+  let base := if name.endsWith ".k" then (name.dropEnd 2).toString else name
+  if base.startsWith "f" then ((base.drop 1).toString.toNat?).map Sum.inl
+  else if base.startsWith "c" then ((base.drop 1).toString.toNat?).map Sum.inr
+  else none
+
+/-- Helper: SSA `%name` tokens appearing in an LLVM IR line. -/
+def ssaTokens (line : String) : Array String := Id.run do
+  let mut out : Array String := #[]
+  match line.splitOn "%" with
+  | _ :: rest@(_ :: _) =>
+    for piece in rest do
+      let n := (piece.takeWhile fun c => c.isAlphanum || c == '_' || c == '.').toString
+      unless n.isEmpty do out := out.push ("%" ++ n)
+  | _ => pure ()
+  out
+
+inductive SlotUse where
+  | gep (dst base : String) (off : Nat)
+  | memcpy (dst src : String) (sz : Nat)
+  | storePtr (val dst : String)
+  | load (res : String) (isPtr : Bool) (src : String)
+  | other (vars : Array String)
+
+/-- Remove dead `store ptr @fN / @cK, ptr %slot, align 8` writes into local
+stack slots whose code-pointer word is provably never read and never escapes
+the function. Without this, inlined closures leave dead function-pointer stores
+that keep intermediate single-use blocks and specialized copies alive. -/
+def stripDeadClosureStores (lines : Array String) : Array String := Id.run do
+  let mut pts : Std.HashMap String (Array (String × Nat)) := {}
+  let mut fnStores : Array (Nat × String × Nat) := #[]
+  let mut uses : Array SlotUse := #[]
+  for (l, idx) in lines.zipIdx do
+    let s := (l.dropWhile (· == ' ')).toString
+    if s.isEmpty || s.startsWith ";" || s.endsWith ":" || s.startsWith "define " || s == "}" then
+      continue
+    -- Alloca: `%v = alloca ...`
+    if s.startsWith "%" && (s.splitOn " = alloca ").length > 1 then
+      let v := (s.takeWhile (· != ' ')).toString
+      pts := pts.insert v #[(v, 0)]
+      continue
+    -- Constant GEP: `%dst = getelementptr inbounds i8, ptr %base, i64 OFF`
+    if s.startsWith "%" then
+      match s.splitOn " = getelementptr inbounds i8, ptr " with
+      | [dst, rest] =>
+        match rest.splitOn ", i64 " with
+        | [base, offStr] =>
+          if base.startsWith "%" then
+            if let some off := offStr.toNat? then
+              if let some bs := pts[base]? then
+                pts := pts.insert dst (bs.map fun (a, o) => (a, o + off))
+              else
+                uses := uses.push (.gep dst base off)
+              continue
+        | _ => pure ()
+      | _ => pure ()
+    -- Closure code-pointer store: `store ptr @fN / @cK, ptr %slot, align 8`
+    if s.startsWith "store ptr @" && s.endsWith ", align 8" then
+      let inner := ((s.drop 10).toString.dropEnd 9).toString
+      match inner.splitOn ", ptr " with
+      | [fnRef, slot] =>
+        if fnRef.startsWith "@" && slot.startsWith "%" && (parseFnOrCopy (fnRef.drop 1).toString).isSome then
+          if let some bs := pts[slot]? then
+            if bs.size == 1 then
+              let (a, o) := bs[0]!
+              fnStores := fnStores.push (idx, a, o)
+              continue
+      | _ => pure ()
+    -- Memcpy: `call void @llvm.memcpy.p0.p0.i64(ptr align A %dst, ptr align B %src, i64 SZ, i1 false)`
+    if s.startsWith "call void @llvm.memcpy.p0.p0.i64(" && s.endsWith ", i1 false)" then
+      let inner := ((s.drop 33).toString.dropEnd 11).toString
+      match inner.splitOn ", " with
+      | [p1, p2, p3] =>
+        let dst := (p1.splitOn " ").getLastD ""
+        let src := (p2.splitOn " ").getLastD ""
+        if dst.startsWith "%" && src.startsWith "%" && p3.startsWith "i64 " then
+          if let some sz := (p3.drop 4).toString.toNat? then
+            uses := uses.push (.memcpy dst src sz)
+            continue
+      | _ => pure ()
+    -- Scalar store: `store TY VAL, ptr DST, align N`
+    if s.startsWith "store " then
+      match s.splitOn ", ptr " with
+      | [lhs, rhs] =>
+        match lhs.splitOn " " with
+        | ["store", ty, val] =>
+          if isScalarIrTy ty then
+            let dst := (rhs.takeWhile (· != ',')).toString
+            if ty == "ptr" && val.startsWith "%" then
+              uses := uses.push (.storePtr val dst)
+            continue
+        | _ => pure ()
+      | _ => pure ()
+    -- Scalar load: `%res = load TY, ptr %src, align N`
+    if s.startsWith "%" then
+      match s.splitOn " = load " with
+      | [res, rest] =>
+        match rest.splitOn ", ptr " with
+        | [ty, rhs] =>
+          if isScalarIrTy ty then
+            let src := (rhs.takeWhile (· != ',')).toString
+            uses := uses.push (.load res (ty == "ptr") src)
+            continue
+        | _ => pure ()
+      | _ => pure ()
+    uses := uses.push (.other (ssaTokens s))
+  if fnStores.isEmpty then return lines
+  -- Fixpoint 1: propagate points-to through GEPs, pointer stores into slots, memcpys, and pointer loads.
+  let addLoc := fun (arr : Array (String × Nat)) (loc : String × Nat) =>
+    if arr.contains loc then (arr, false) else (arr.push loc, true)
+  let mut ptrInSlot : Std.HashMap (String × Nat) (Array (String × Nat)) := {}
+  let mut changed := true
+  while changed do
+    changed := false
+    for u in uses do
+      match u with
+      | .gep dst base off =>
+        if let some bs := pts[base]? then
+          let mut cur := pts.getD dst #[]
+          let mut grew := false
+          for (a, o) in bs do
+            let (cur', c) := addLoc cur (a, o + off)
+            cur := cur'; grew := grew || c
+          if grew then pts := pts.insert dst cur; changed := true
+      | .storePtr val dst =>
+        if let (some vs, some ds) := (pts[val]?, pts[dst]?) then
+          for dp in ds do
+            let mut cur := ptrInSlot.getD dp #[]
+            let mut grew := false
+            for vp in vs do
+              let (cur', c) := addLoc cur vp
+              cur := cur'; grew := grew || c
+            if grew then ptrInSlot := ptrInSlot.insert dp cur; changed := true
+      | .memcpy dst src sz =>
+        if sz % 8 == 0 then
+          if let (some ds, some ss) := (pts[dst]?, pts[src]?) then
+            for (da, do_) in ds do
+              for (sa, so) in ss do
+                if do_ % 8 == 0 && so % 8 == 0 then
+                  let mut k := 0
+                  while k < sz do
+                    if let some vs := ptrInSlot[(sa, so + k)]? then
+                      let dp := (da, do_ + k)
+                      let mut cur := ptrInSlot.getD dp #[]
+                      let mut grew := false
+                      for vp in vs do
+                        let (cur', c) := addLoc cur vp
+                        cur := cur'; grew := grew || c
+                      if grew then ptrInSlot := ptrInSlot.insert dp cur; changed := true
+                    k := k + 8
+      | .load res true src =>
+        if let some ss := pts[src]? then
+          let mut cur := pts.getD res #[]
+          let mut grew := false
+          for sp in ss do
+            if let some vs := ptrInSlot[sp]? then
+              for vp in vs do
+                let (cur', c) := addLoc cur vp
+                cur := cur'; grew := grew || c
+          if grew then pts := pts.insert res cur; changed := true
+      | _ => pure ()
+  -- Pass 2: compute escaped allocas and observed 8-byte words.
+  let mut escaped : Std.HashSet String := {}
+  let mut obs : Std.HashSet (String × Nat) := {}
+  let mut copyRev : Std.HashMap (String × Nat) (Array (String × Nat)) := {}
+  let mut ptrEscRev : Std.HashMap (String × Nat) (Array String) := {}
+  let mut locsByAlloca : Std.HashMap String (Array (String × Nat)) := {}
+  let regLoc := fun (m : Std.HashMap String (Array (String × Nat))) (loc : String × Nat) =>
+    let cur := m.getD loc.1 #[]
+    if cur.contains loc then m else m.insert loc.1 (cur.push loc)
+  for (_, a, o) in fnStores do locsByAlloca := regLoc locsByAlloca (a, o)
+  for u in uses do
+    match u with
+    | .other vars =>
+      for v in vars do
+        if let some ps := pts[v]? then
+          for (va, _) in ps do escaped := escaped.insert va
+    | .memcpy dst src sz =>
+      if let some ss := pts[src]? then
+        match pts[dst]? with
+        | some ds =>
+          if sz % 8 == 0 then
+            for (da, do_) in ds do
+              for (sa, so) in ss do
+                if do_ % 8 == 0 && so % 8 == 0 then
+                  let mut k := 0
+                  while k < sz do
+                    let dl := (da, do_ + k)
+                    let sl := (sa, so + k)
+                    locsByAlloca := regLoc (regLoc locsByAlloca dl) sl
+                    copyRev := copyRev.insert dl ((copyRev.getD dl #[]).push sl)
+                    k := k + 8
+                else
+                  escaped := escaped.insert sa
+          else
+            for (sa, _) in ss do escaped := escaped.insert sa
+        | none =>
+          for (sa, so) in ss do
+            let startW := (so / 8) * 8
+            let endW := so + sz
+            let mut w := startW
+            while w < endW do
+              obs := obs.insert (sa, w)
+              if let some vs := ptrInSlot[(sa, w)]? then
+                for (va, _) in vs do escaped := escaped.insert va
+              w := w + 8
+    | .storePtr val dst =>
+      if let some vs := pts[val]? then
+        match pts[dst]? with
+        | some ds =>
+          for dp in ds do
+            locsByAlloca := regLoc locsByAlloca dp
+            let mut cur := ptrEscRev.getD dp #[]
+            for (va, _) in vs do
+              unless cur.contains va do cur := cur.push va
+            ptrEscRev := ptrEscRev.insert dp cur
+        | none =>
+          for (va, _) in vs do escaped := escaped.insert va
+    | .load _ _ src =>
+      if let some ss := pts[src]? then
+        for (sa, so) in ss do
+          obs := obs.insert (sa, (so / 8) * 8)
+          if so % 8 != 0 then obs := obs.insert (sa, ((so + 7) / 8) * 8)
+    | .gep _ _ _ => pure ()
+  -- Propagate escapes and observations backwards through copies and pointer slots.
+  let mut workObs : Array (String × Nat) := obs.toArray
+  let mut workEsc : Array String := escaped.toArray
+  let mut doneEsc : Std.HashSet String := {}
+  while !workObs.isEmpty || !workEsc.isEmpty do
+    while !workEsc.isEmpty do
+      let ea := workEsc.back!
+      workEsc := workEsc.pop
+      if doneEsc.contains ea then continue
+      doneEsc := doneEsc.insert ea
+      for loc in locsByAlloca.getD ea #[] do
+        unless obs.contains loc do
+          obs := obs.insert loc
+          workObs := workObs.push loc
+        for va in ptrEscRev.getD loc #[] do
+          unless escaped.contains va do
+            escaped := escaped.insert va
+            workEsc := workEsc.push va
+    if let some cur := workObs.back? then
+      workObs := workObs.pop
+      for prev in copyRev.getD cur #[] do
+        unless obs.contains prev do
+          obs := obs.insert prev
+          workObs := workObs.push prev
+  let mut dead : Std.HashSet Nat := {}
+  for (idx, a, o) in fnStores do
+    unless escaped.contains a || obs.contains (a, o) do
+      dead := dead.insert idx
+  if dead.isEmpty then return lines
+  let mut out := Array.mkEmpty (lines.size - dead.size)
+  for (l, idx) in lines.zipIdx do
+    unless dead.contains idx do out := out.push l
+  out
+
 /-- One function lowered at its signature (`noDps`: with no call of itself
 written through a destination, `St.dps`). -/
 partial def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String := s!"@f{fi}")
@@ -5253,6 +5534,7 @@ partial def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String 
   let lines := freeReused (st.reuse.map (·.2.2.1)) st.lines
   let lines := if st.dps then destRets (retTy s.ret) lines else lines
   let body := lines.take 1 ++ st.entry ++ lines.drop 1
+  let body := if P.debug.isNone then stripDeadClosureStores body else body
   -- (A loop, whose every last call of itself is a jump back to its start
   -- (`selfCall`), so that no line names it: hinted for LLVM to write in
   -- place wherever it is called, as a block called once is (`inlinehint`).
@@ -5260,7 +5542,7 @@ partial def function (P : Prog) (fi : Nat) (F : Fn) (s : FnLays) (name : String 
   -- address; in place, LLVM keeps them in registers. Called, they are read
   -- and written in memory each round. (Not `alwaysinline`: forced, LLVM
   -- wrote sort's partition loops in place otherwise, 0.13% more.)
-  let head := if st.looped && !P.cold.contains fi && !P.once.contains fi && !lines.any (fun l => names name l || names main l) then
+  let head := if st.looped && !P.cold.contains fi && !P.once.contains fi && !body.any (fun l => names name l || names main l) then
       -- (After its parameters, the first `)`: none is in a type of one.)
       match head.splitOn ")" with
       | ps :: rest => ps ++ ") inlinehint" ++ ")".intercalate rest
@@ -5857,6 +6139,26 @@ def liveOnly (fns rest : Array String) : Array String := Id.run do
   for j in [at_:fns.size] do out := out.push fns[j]!
   out
 
+/-- References to `@name` on one non-comment LLVM IR line: each `(name, isAddrTaken)`
+where `isAddrTaken` is false only when `@name(` is the direct callee of a `call`. -/
+def lineAtRefs (line : String) : Array (String × Bool) := Id.run do
+  if line.startsWith ";" || line.startsWith "define " || line.startsWith "declare " then return #[]
+  let parts := line.splitOn "@"
+  if parts.length ≤ 1 then return #[]
+  let mut out : Array (String × Bool) := #[]
+  let arr := parts.toArray
+  for i in [1:arr.size] do
+    let prev := arr[i - 1]!
+    let piece := arr[i]!
+    let name := (piece.takeWhile fun c => c.isAlphanum || c == '_' || c == '.' || c == '$' || c == '-').toString
+    if name.isEmpty then continue
+    let after := (piece.drop name.length).toString
+    let isDirectCall := after.startsWith "(" && match prev.splitOn "call " with
+      | _ :: rest@(_ :: _) => !(rest.getLastD "").any (· == '(')
+      | _ => false
+    out := out.push (name, !isDirectCall)
+  out
+
 /-- The module of a lowered program: every function with a signature that
 `main` reaches, and an entry that runs `main` and shows what it gives. For
 `target`, it says so (its triple and data layout); with none, it is for
@@ -5891,9 +6193,8 @@ def module (p : Core.Program) (ctorNames : Array String) (target : Option Target
   let entry ← if library then pure none else match p.main with
     | .let_ (.closure f []) (.tail (.var 0) []) => pure (some ((mainUnder p top).getD f))
     | _ => throw "not built natively yet: a `main` that is not a call of its function"
-  -- (Only the functions `main` and C reach are written: LLVM would drop the
-  -- rest, after reading them. And the arms of what runs `main`, which a
-  -- perform calls, `P.top`.)
+  -- (Only the functions `main` and C reach are analyzed; and the arms of what
+  -- runs `main`, which a perform calls, `P.top`.)
   let reach : Std.HashSet Nat := (entry.toList ++ exports.map (·.1) ++ top.fold (fun l _ g => g :: l) []).foldl (fun s f => s.union (reachedFns p f)) {}
   let reach := direct.fold (fun s arm g => if s.contains arm then s.insert g else s) reach
   -- (What may outlive the frame of each clause written, kept; and how the
@@ -5909,38 +6210,131 @@ def module (p : Core.Program) (ctorNames : Array String) (target : Option Target
     Bytecode.Encode.nat l.size ++ Bytecode.Encode.nat l.align ++ Bytecode.Encode.lay P.boxIx l.lay) p.boxes.toList
   let namesLen := names.length
   let boxesLen := boxes.length
-  let go : E (Array String) := do
+  let go : E (Array String × Array String) := do
     -- (The compile unit, of the program's file.)
     if let some D := debug then
       let f ← Debug.file D.main
       let cu ← Debug.distinct s!"!DICompileUnit(language: DW_LANG_Rust, file: !{f}, producer: \"glorious\", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)"
       modify fun st => { st with cu }
     let mut out : Array String := #[]
-    for (F, fi) in p.fns.toList.zipIdx do
-      unless reach.contains fi do continue
-      if let some s := (p.sigs[fi]?).join then
-        let body ← try function P fi F s
-          catch e => throw s!"{e} (in `{(p.names[fi]?).getD s!"function {fi}"}`)"
-        out := out ++ #[s!"; @f{fi}: {(p.names[fi]?).getD ""}"] ++ body ++ #[""]
-    -- (The copies asked for, and those they ask for in turn.)
-    let mut k := 0
-    while k < (← get).keys.size do
-      if let some (fi, spec@(_ :: _)) := (← get).keys[k]? then
-        if let (some F, some s) := (p.fns[fi]?, (p.sigs[fi]?).join) then
-          out := out ++ #[s!"; @c{k}: a copy of @f{fi}"] ++ (← function P fi F s s!"@c{k}" spec) ++ #[""]
-      k := k + 1
+    let mut tailOut : Array String := #[]
+    let mut todoFns : Array Nat := #[]
+    let mut emittedFns : Std.HashSet Nat := {}
+    let mut todoCopies : Array Nat := #[]
+    let mut emittedCopies : Std.HashSet Nat := {}
+    let mut addrTaken : Std.HashSet String := {}
+    let mut usesRelease : Bool := false
+    let mut usesDrop : Bool := false
+    let mut extraPos : Nat := 0
+    -- Seed with C bridges and `@glo3_entry`, then emit only functions/copies
+    -- actually referenced by surviving IR (demand-driven worklist).
+    for (g, sym, sig, _, pub) in exports do
+      let some kinds := (p.fns[sig]?).bind literalInts
+        | throw s!"the C signature of `{sym}` is not worked out"
+      tailOut := tailOut ++ (← bridge P g sym kinds pub namesLen boxesLen)
+    if let some entry := entry then
+      let some s := (p.sigs[entry]?).join | throw "main has no signature"
+      modify fun st => { st with lines := #[], fresh := 0 }
+      label "entry"
+      emit s!"%v = call ptr @glo3_alloc(i64 {max s.ret.size 1}, i64 {max s.ret.align 1})"
+      emit "store ptr %v, ptr @glo3_main_result, align 8"
+      let raw ← callCode P (some entry) s!"@f{entry}" "null" [] (fun _ => pure []) s.ret "%v" false false
+      let st ← statusOf s.ret raw
+      emit s!"br i1 {st}, label %unwind, label %given"
+      label "unwind"
+      wrong
+      label "given"
+      if let some v ← valueOf s.ret raw then storeGiven "%v" s.ret v
+      let d ← descOf P.boxIx s.ret.lay
+      emit s!"call void @glo3_result(ptr %v, ptr {d})"
+      emit "ret void"
+      tailOut := tailOut ++ #["define void @glo3_entry() {"] ++ (← get).lines ++ #["}", ""]
+    let scanInto := fun (ls : Array String) (todoF : Array Nat) (emF : Std.HashSet Nat)
+        (todoC : Array Nat) (emC : Std.HashSet Nat) (atSet : Std.HashSet String)
+        (uRel uDrop : Bool) => Id.run do
+      let mut todoF := todoF; let mut emF := emF
+      let mut todoC := todoC; let mut emC := emC
+      let mut atSet := atSet; let mut uRel := uRel; let mut uDrop := uDrop
+      for l in ls do
+        for (nm, isAddr) in lineAtRefs l do
+          if nm == "glo3_release" then uRel := true
+          else if nm == "glo3_drop_callable" then uDrop := true
+          else
+            match parseFnOrCopy nm with
+            | some (.inl fi) =>
+              if isAddr then atSet := atSet.insert s!"f{fi}"
+              unless emF.contains fi do
+                emF := emF.insert fi
+                todoF := todoF.push fi
+            | some (.inr ck) =>
+              if isAddr then atSet := atSet.insert s!"c{ck}"
+              unless emC.contains ck do
+                emC := emC.insert ck
+                todoC := todoC.push ck
+            | none => pure ()
+      (todoF, emF, todoC, emC, atSet, uRel, uDrop)
+    let (tf, ef, tc, ec, atSet, ur, ud) := scanInto tailOut todoFns emittedFns todoCopies emittedCopies addrTaken usesRelease usesDrop
+    todoFns := tf; emittedFns := ef; todoCopies := tc; emittedCopies := ec; addrTaken := atSet; usesRelease := ur; usesDrop := ud
+    let ex0 := (← get).extra
+    if extraPos < ex0.size then
+      let (tf, ef, tc, ec, atSet, ur, ud) := scanInto (ex0.extract extraPos ex0.size) todoFns emittedFns todoCopies emittedCopies addrTaken usesRelease usesDrop
+      todoFns := tf; emittedFns := ef; todoCopies := tc; emittedCopies := ec; addrTaken := atSet; usesRelease := ur; usesDrop := ud
+      extraPos := ex0.size
+    let mut fixDone := false
+    while !fixDone do
+      while !todoFns.isEmpty || !todoCopies.isEmpty do
+        if let some fi := todoFns.back? then
+          todoFns := todoFns.pop
+          if let (some F, some s) := (p.fns[fi]?, (p.sigs[fi]?).join) then
+            let body ← try function P fi F s
+              catch e => throw s!"{e} (in `{(p.names[fi]?).getD s!"function {fi}"}`)"
+            out := out ++ #[s!"; @f{fi}: {(p.names[fi]?).getD ""}"] ++ body ++ #[""]
+            let (tf, ef, tc, ec, atSet, ur, ud) := scanInto body todoFns emittedFns todoCopies emittedCopies addrTaken usesRelease usesDrop
+            todoFns := tf; emittedFns := ef; todoCopies := tc; emittedCopies := ec; addrTaken := atSet; usesRelease := ur; usesDrop := ud
+        else if let some k := todoCopies.back? then
+          todoCopies := todoCopies.pop
+          if let some (fi, spec@(_ :: _)) := (← get).keys[k]? then
+            if let (some F, some s) := (p.fns[fi]?, (p.sigs[fi]?).join) then
+              let body ← function P fi F s s!"@c{k}" spec
+              out := out ++ #[s!"; @c{k}: a copy of @f{fi}"] ++ body ++ #[""]
+              let (tf, ef, tc, ec, atSet, ur, ud) := scanInto body todoFns emittedFns todoCopies emittedCopies addrTaken usesRelease usesDrop
+              todoFns := tf; emittedFns := ef; todoCopies := tc; emittedCopies := ec; addrTaken := atSet; usesRelease := ur; usesDrop := ud
+        let ex := (← get).extra
+        if extraPos < ex.size then
+          let (tf, ef, tc, ec, atSet, ur, ud) := scanInto (ex.extract extraPos ex.size) todoFns emittedFns todoCopies emittedCopies addrTaken usesRelease usesDrop
+          todoFns := tf; emittedFns := ef; todoCopies := tc; emittedCopies := ec; addrTaken := atSet; usesRelease := ur; usesDrop := ud
+          extraPos := ex.size
+      -- Enqueue drop functions for any address-taken callable with a drop.
+      let mut added := false
+      if usesDrop && !P.drops.isEmpty then
+        let keys := (← get).keys
+        for nm in addrTaken do
+          let fi? := match parseFnOrCopy nm with
+            | some (.inl fi) => some fi
+            | some (.inr ck) => (keys[ck]?).map (·.1)
+            | none => none
+          if let some fi := fi? then
+            if let some d := P.drops.lookup fi then
+              unless emittedFns.contains d do
+                emittedFns := emittedFns.insert d
+                todoFns := todoFns.push d
+                added := true
+      if !added then fixDone := true
+    let mut relGlobals : Array String := #[]
     -- (A callable given up where it is not known: by its code, its
     -- function's drop given what it captured; else, a resumption, its
-    -- fiber's cleanups run. Each copy of a function is its function.)
-    unless P.drops.isEmpty do
+    -- fiber's cleanups run. Only closures whose code pointer actually escaped.)
+    if usesDrop && !P.drops.isEmpty then
+      if P.rel.on then usesRelease := true
       modify fun st => { st with lines := #[], fresh := 0, entry := #[], stackEnvs := {} }
       label "entry"
       let mut codes : List (String × Nat) := []
       for (fn, _) in P.drops do
-        if reach.contains fn then codes := codes ++ [(s!"@f{fn}", fn)]
+        if addrTaken.contains s!"f{fn}" then codes := codes ++ [(s!"@f{fn}", fn)]
       let keys := (← get).keys
       for ((fi, spec), ck) in keys.toList.zipIdx do
-        if !spec.isEmpty && (P.drops.lookup fi).isSome then codes := codes ++ [(s!"@c{ck}", fi)]
+        if !spec.isEmpty && (P.drops.lookup fi).isSome && addrTaken.contains s!"c{ck}" then
+          codes := codes ++ [(s!"@c{ck}", fi)]
       for ((name, fn), i) in codes.zipIdx do
         let c ← fresh
         emit s!"{c} = icmp eq ptr %code, {name}"
@@ -5971,8 +6365,6 @@ def module (p : Core.Program) (ctorNames : Array String) (target : Option Target
       emit "br i1 %inframe, label %released, label %given"
       label "given"
       if P.rel.on then
-        -- (A resumption's, its fiber, as the word before them says; else
-        -- the callables its closure has of its own given up with them.)
         emit "%wp = getelementptr inbounds i8, ptr %env, i64 -8"
         emit "%w = load i64, ptr %wp, align 8"
         emit "%fib = icmp eq i64 %w, 1"
@@ -5991,38 +6383,84 @@ def module (p : Core.Program) (ctorNames : Array String) (target : Option Target
       let st ← get
       out := out ++ #["define internal fastcc i1 @glo3_drop_callable(ptr %code, ptr %env) {"] ++ st.lines.take 1 ++ st.entry ++ st.lines.drop 1 ++ #["}", ""]
     -- (A callable given up uncalled, `releaseSlot`: by its code, the
-    -- callables its closure has of its own given up in turn
-    -- (`Release.owned`); then its captures' block freed, where they are
-    -- one. Each copy of a function is its function.)
-    if P.rel.on then
-      modify fun st => { st with lines := #[], fresh := 0, entry := #[], stackEnvs := {} }
-      label "entry"
+    -- callables its closure has of its own given up in turn (`Release.owned`),
+    -- driven by a compact constant table instead of a huge linear branch chain.)
+    if P.rel.on && usesRelease then
       let mut byFn : Std.HashMap Nat (List Nat) := {}
       for (fn, j) in P.rel.owned do
         if reach.contains fn then byFn := byFn.insert fn ((byFn.getD fn []) ++ [j])
-      let mut codes : List (String × Nat) := byFn.toList.map fun (fn, _) => (s!"@f{fn}", fn)
+      let mut codes : Array (String × Nat) := #[]
+      for (fn, _) in byFn do
+        if addrTaken.contains s!"f{fn}" then codes := codes.push (s!"@f{fn}", fn)
       for ((fi, spec), ck) in (← get).keys.toList.zipIdx do
-        if !spec.isEmpty && byFn.contains fi then codes := codes ++ [(s!"@c{ck}", fi)]
-      for ((name, fn), i) in codes.zipIdx do
-        let c ← fresh
-        emit s!"{c} = icmp eq ptr %code, {name}"
-        emit s!"br i1 {c}, label %own{i}, label %next{i}"
-        label s!"own{i}"
+        if !spec.isEmpty && byFn.contains fi && addrTaken.contains s!"c{ck}" then
+          codes := codes.push (s!"@c{ck}", fi)
+      let mut allOffs : Array Nat := #[]
+      let mut tabEntries : Array String := #[]
+      for (name, fn) in codes do
         let (cf, _, _) := capsOf (((P.sigs[fn]?).join.map (·.caps)).getD #[])
-        for j in (byFn.getD fn []).mergeSort (· ≤ ·) do
-          if let some (off, _) := cf[j]? then
-            let q ← at_ "%env" off
-            let kc ← fresh
-            emit s!"{kc} = load ptr, ptr {q}, align 8"
-            let ke ← loadEnv q
-            emit s!"call fastcc void @glo3_release(ptr {kc}, ptr {ke})"
-        emit "call i1 @glo3_env_release(ptr %env)"
-        emit "ret void"
-        label s!"next{i}"
-      emit "call i1 @glo3_env_release(ptr %env)"
-      emit "ret void"
-      let st ← get
-      out := out ++ #["define internal fastcc void @glo3_release(ptr %code, ptr %env) {"] ++ st.lines.take 1 ++ st.entry ++ st.lines.drop 1 ++ #["}", ""]
+        let offs := ((byFn.getD fn []).mergeSort (· ≤ ·)).filterMap fun j => (cf[j]?).map (·.1)
+        unless offs.isEmpty do
+          let startIdx := allOffs.size
+          for o in offs do allOffs := allOffs.push o
+          tabEntries := tabEntries.push s!"\{ptr, i32, i32} \{ptr {name}, i32 {startIdx}, i32 {offs.length}}"
+      if tabEntries.isEmpty then
+        out := out ++ #[
+          "define internal fastcc void @glo3_release(ptr %code, ptr %env) {",
+          "entry:",
+          "  call i1 @glo3_env_release(ptr %env)",
+          "  ret void",
+          "}", ""]
+      else
+        let offsStr := ", ".intercalate (allOffs.toList.map fun o => s!"i32 {o}")
+        let tabStr := ", ".intercalate tabEntries.toList
+        relGlobals := #[
+          s!"@glo3_rel_offs = private constant [{allOffs.size} x i32] [{offsStr}]",
+          s!"@glo3_rel_tab = private constant [{tabEntries.size} x \{ptr, i32, i32}] [{tabStr}]"]
+        out := out ++ #[
+          "define internal fastcc void @glo3_release(ptr %code, ptr %env) {",
+          "entry:",
+          "  br label %scan",
+          "scan:",
+          "  %i = phi i64 [0, %entry], [%i1, %next]",
+          s!"  %more = icmp ult i64 %i, {tabEntries.size}",
+          "  br i1 %more, label %chk, label %done",
+          "chk:",
+          "  %ep = getelementptr inbounds {ptr, i32, i32}, ptr @glo3_rel_tab, i64 %i",
+          "  %fn = load ptr, ptr %ep, align 8",
+          "  %hit = icmp eq ptr %code, %fn",
+          "  br i1 %hit, label %found, label %next",
+          "next:",
+          "  %i1 = add nuw i64 %i, 1",
+          "  br label %scan",
+          "found:",
+          "  %sp = getelementptr inbounds {ptr, i32, i32}, ptr %ep, i64 0, i32 1",
+          "  %s32 = load i32, ptr %sp, align 4",
+          "  %s = zext i32 %s32 to i64",
+          "  %cp = getelementptr inbounds {ptr, i32, i32}, ptr %ep, i64 0, i32 2",
+          "  %c32 = load i32, ptr %cp, align 4",
+          "  %c = zext i32 %c32 to i64",
+          "  %end = add nuw i64 %s, %c",
+          "  br label %loop",
+          "loop:",
+          "  %j = phi i64 [%s, %found], [%j1, %body]",
+          "  %lmore = icmp ult i64 %j, %end",
+          "  br i1 %lmore, label %body, label %done",
+          "body:",
+          "  %op = getelementptr inbounds i32, ptr @glo3_rel_offs, i64 %j",
+          "  %o32 = load i32, ptr %op, align 4",
+          "  %o = zext i32 %o32 to i64",
+          "  %q = getelementptr inbounds i8, ptr %env, i64 %o",
+          "  %kc = load ptr, ptr %q, align 8",
+          "  %qp = getelementptr inbounds i8, ptr %q, i64 8",
+          "  %ke = load ptr, ptr %qp, align 8",
+          "  call fastcc void @glo3_release(ptr %kc, ptr %ke)",
+          "  %j1 = add nuw i64 %j, 1",
+          "  br label %loop",
+          "done:",
+          "  call i1 @glo3_env_release(ptr %env)",
+          "  ret void",
+          "}", ""]
     -- (How C calls a callable of so many whole numbers that gives one,
     -- `glo3_callback`: told where it unwound.)
     for n in List.range 6 do
@@ -6031,10 +6469,6 @@ def module (p : Core.Program) (ctorNames : Array String) (target : Option Target
         s!"  %r = call fastcc \{i1, i64} %code({", ".intercalate ("ptr %env" :: ps)})",
         "  %u = extractvalue {i1, i64} %r, 0", "  %b = zext i1 %u to i8", "  store i8 %b, ptr %unwound, align 1",
         "  %v = extractvalue {i1, i64} %r, 1", "  ret i64 %v", "}", ""]
-    -- (Character `i` of the name of the function code is of, each copy its
-    -- function's; -1 past its end, and for code of no function named. Only
-    -- where the program asks a callable's name, host operation 9: the
-    -- table names every function, which keeps each in the module.)
     -- (Read from before the code, where every callable's code has its
     -- name, `namePrefix`; -1 past its end, and of no code.)
     out := out ++ (if !P.asksNames then #["define internal i64 @glo3_fn_name_at(ptr %code, i64 %i) {", "entry:", "  ret i64 -1", "}"] else #[
@@ -6058,41 +6492,16 @@ def module (p : Core.Program) (ctorNames : Array String) (target : Option Target
       "  ret i64 -1",
       "}"])
     out := out.push ""
-    -- (C's way into each `extern "C" fn`.)
-    for (g, sym, sig, _, pub) in exports do
-      let some kinds := (p.fns[sig]?).bind literalInts
-        | throw s!"the C signature of `{sym}` is not worked out"
-      out := out ++ (← bridge P g sym kinds pub namesLen boxesLen)
-    let some entry := entry | pure (out ++ (← get).extra)
-    -- The entry: the program's function called, what it gives shown.
-    let some s := (p.sigs[entry]?).join | throw "main has no signature"
-    modify fun st => { st with lines := #[], fresh := 0 }
-    label "entry"
-    -- (What `main` gives is kept till the program ends, what it holds
-    -- with it, `@glo3_main_result`: nothing is destroyed after `main`.)
-    emit s!"%v = call ptr @glo3_alloc(i64 {max s.ret.size 1}, i64 {max s.ret.align 1})"
-    emit "store ptr %v, ptr @glo3_main_result, align 8"
-    let raw ← callCode P (some entry) s!"@f{entry}" "null" [] (fun _ => pure []) s.ret "%v" false false
-    -- (Unwinding out of `main`: what no handler or label took.)
-    let st ← statusOf s.ret raw
-    emit s!"br i1 {st}, label %unwind, label %given"
-    label "unwind"
-    wrong
-    label "given"
-    if let some v ← valueOf s.ret raw then storeGiven "%v" s.ret v
-    let d ← descOf P.boxIx s.ret.lay
-    emit s!"call void @glo3_result(ptr %v, ptr {d})"
-    emit "ret void"
-    out := out ++ #["define void @glo3_entry() {"] ++ (← get).lines ++ #["}", ""]
-    pure (out ++ (← get).extra)
-  let (fns, st) ← go.run {}
+    pure (relGlobals, out ++ tailOut ++ (← get).extra)
+  let ((relGlobals, fns), st) ← go.run {}
   let globals := #[
     s!"@glo3_scratch = private global [{scratchSize} x i8] zeroinitializer, align 16",
     "@glo3_main_result = global ptr null, align 8",
     s!"@names = private constant [{names.length} x i8] {bytesLit names}",
     s!"@boxes = private constant [{boxes.length} x i8] {bytesLit boxes}"]
     ++ st.descs.zipIdx.map (fun (d, i) => s!"@desc{i} = private constant [{d.length} x i8] {bytesLit d}")
-    ++ p.statics.toArray.zipIdx.map fun (bs, i) => s!"@static{i} = private global [{max bs.length 1} x i8] {bytesLit (if bs.isEmpty then [0] else bs)}"
+    ++ p.statics.toArray.zipIdx.map (fun (bs, i) => s!"@static{i} = private global [{max bs.length 1} x i8] {bytesLit (if bs.isEmpty then [0] else bs)}")
+    ++ relGlobals
   let decls := #[
     "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
     "declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)",
@@ -6227,5 +6636,242 @@ def module (p : Core.Program) (ctorNames : Array String) (target : Option Target
         ++ #[s!"!{n} = {version}", s!"!{n + 1} = !\{i32 2, !\"Debug Info Version\", i32 3}"]
   let rest := header ++ globals ++ decls ++ cdecls ++ main
   pure ("\n".intercalate (header ++ globals ++ #[""] ++ decls ++ cdecls ++ #[""] ++ liveOnly fns rest ++ main ++ dbg).toList ++ "\n")
+
+/-- Turn a `define ... @name(params) ... {` header into a matching `declare`. -/
+def declareOf (hdr : String) : String := Id.run do
+  let parts := hdr.splitOn "("
+  let some pref := parts[0]? | return ""
+  let rest := "(".intercalate parts.tail!
+  let params := (rest.takeWhile (· != ')')).toString
+  -- Strip ` %ident` parameter names without breaking aggregate types like `{ptr, ptr}`.
+  let cs := params.toList.toArray
+  let mut out : Array Char := Array.mkEmpty cs.size
+  let mut i := 0
+  while i < cs.size do
+    if cs[i]! == ' ' && i + 1 < cs.size && cs[i + 1]! == '%' then
+      i := i + 2
+      while i < cs.size && (cs[i]!.isAlphanum || cs[i]! == '_' || cs[i]! == '.') do
+        i := i + 1
+    else
+      out := out.push cs[i]!
+      i := i + 1
+  let cleanParams := String.ofList out.toList
+  let declPref := if pref.startsWith "define internal " then "declare hidden " ++ (pref.drop 16).toString
+    else if pref.startsWith "define " then "declare " ++ (pref.drop 7).toString
+    else pref
+  s!"{declPref}({cleanParams})"
+
+/-- Extract the LLVM type at the start of a global's RHS (e.g. `[65536 x i8]`, `i64`, `ptr`). -/
+def globalTypeOf (rhs : String) : String :=
+  if rhs.startsWith "[" then
+    (rhs.takeWhile (· != ']')).toString ++ "]"
+  else
+    (rhs.takeWhile (· != ' ')).toString
+
+/-- Split a large LLVM IR module into up to `maxParts` balanced compilation units
+so `clang` can optimize and emit object files in parallel. Single-caller chains
+stay together in the same unit so local blocks and closures still inline fully.
+Small modules (below ~150k function IR lines, where per-unit `clang` overhead
+would outweigh parallelism) are returned unsplit as `#[ir]`. -/
+def splitModule (ir : String) (maxParts : Nat) : Array String := Id.run do
+  if maxParts ≤ 1 then return #[ir]
+  let lines := (ir.splitOn "\n").toArray
+  -- Parse top-level definitions and globals.
+  -- Each fn entry: (name, header, startIdx, endIdx, isAlwaysInline, isInternal, pinned0)
+  let mut fns : Array (String × String × Nat × Nat × Bool × Bool × Bool) := #[]
+  let mut headerDecls : Array String := #[]
+  let mut mutGlobals : Array (String × String) := #[]
+  let mut constGlobals : Array (String × String) := #[]
+  let mut i := 0
+  while i < lines.size do
+    let l := lines[i]!
+    if l.startsWith "define " then
+      let mut j := i + 1
+      while j < lines.size && lines[j]! != "}" do j := j + 1
+      let name := match (l.splitOn "@")[1]? with
+        | some p => (p.takeWhile (· != '(')).toString
+        | none => ""
+      let isAI := (l.splitOn " alwaysinline").length > 1
+      let isInt := l.startsWith "define internal "
+      let pinned0 := !isInt || name == "glo3_release" || name == "glo3_drop_callable"
+        || name == "glo3_handlers_at" || name == "glo3_fn_name_at"
+      fns := fns.push (name, l, i, j, isAI, isInt, pinned0)
+      i := j + 1
+    else
+      if l.startsWith "target " || l.startsWith "declare " then
+        headerDecls := headerDecls.push l
+      else if l.startsWith "@glo3_main_result = " then
+        mutGlobals := mutGlobals.push (l, "@glo3_main_result = external global ptr")
+      else if l.startsWith "@" then
+        match l.splitOn " = private global " with
+        | [nm, rest] =>
+          mutGlobals := mutGlobals.push (s!"{nm} = hidden global {rest}", s!"{nm} = external hidden global {globalTypeOf rest}")
+        | _ =>
+          match l.splitOn " = internal thread_local(localexec) global " with
+          | [nm, rest] =>
+            mutGlobals := mutGlobals.push (s!"{nm} = hidden thread_local(localexec) global {rest}", s!"{nm} = external hidden thread_local(localexec) global {globalTypeOf rest}")
+          | _ =>
+            match l.splitOn " = private constant " with
+            | [nm, _] =>
+              constGlobals := constGlobals.push ((nm.drop 1).toString, l)
+            | _ => headerDecls := headerDecls.push l
+      i := i + 1
+  -- Separate alwaysinline helpers from partitioned functions.
+  let mut alwaysFns : Array Nat := #[]
+  let mut partFns : Array Nat := #[]
+  let mut totalFnLines := 0
+  for (info, idx) in fns.zipIdx do
+    let (_, _, a, b, isAI, _, _) := info
+    if isAI then alwaysFns := alwaysFns.push idx
+    else
+      partFns := partFns.push idx
+      totalFnLines := totalFnLines + (b - a + 1)
+  let k := min maxParts (totalFnLines / 150000)
+  if k ≤ 1 then return #[ir]
+  let n := partFns.size
+  let mut fnMap : Std.HashMap String Nat := {}
+  for (fIdx, pIdx) in partFns.zipIdx do
+    fnMap := fnMap.insert fns[fIdx]!.1 pIdx
+  let mut constMap : Std.HashMap String Nat := {}
+  for ((gName, _), gIdx) in constGlobals.zipIdx do
+    constMap := constMap.insert gName gIdx
+  -- Collect per-function references to other partitioned functions and constant globals.
+  let mut allRef : Array (Array Nat) := Array.replicate n #[]
+  let mut fnConstRef : Array (Array Nat) := Array.replicate n #[]
+  let mut callbyCount : Array Nat := Array.replicate n 0
+  let mut soleCaller : Array Nat := Array.replicate n 0
+  let mut fnSizes : Array Nat := Array.replicate n 0
+  let mut pinned : Array Bool := Array.replicate n false
+  for (fIdx, pIdx) in partFns.zipIdx do
+    let (_, _, a, b, _, _, pin0) := fns[fIdx]!
+    fnSizes := fnSizes.set! pIdx (b - a + 1)
+    pinned := pinned.set! pIdx pin0
+    let mut seenF : Std.HashSet Nat := {}
+    let mut seenG : Std.HashSet Nat := {}
+    let mut refsF : Array Nat := #[]
+    let mut refsG : Array Nat := #[]
+    for li in [a + 1 : b] do
+      let line := lines[li]!
+      for r in irRefs line do
+        if let some q := fnMap[r]? then
+          if q != pIdx && !seenF.contains q then
+            seenF := seenF.insert q
+            refsF := refsF.push q
+            let c := callbyCount[q]!
+            callbyCount := callbyCount.set! q (c + 1)
+            if c == 0 then soleCaller := soleCaller.set! q pIdx
+        else if let some g := constMap[r]? then
+          unless seenG.contains g do
+            seenG := seenG.insert g
+            refsG := refsG.push g
+    allRef := allRef.set! pIdx refsF
+    fnConstRef := fnConstRef.set! pIdx refsG
+  -- Alwaysinline helper references to partitioned functions / const globals.
+  let mut aiFnRefs : Array Nat := #[]
+  let mut aiConstRefs : Array Nat := #[]
+  for fIdx in alwaysFns do
+    let (_, _, a, b, _, _, _) := fns[fIdx]!
+    for li in [a + 1 : b] do
+      for r in irRefs lines[li]! do
+        if let some q := fnMap[r]? then
+          unless aiFnRefs.contains q do aiFnRefs := aiFnRefs.push q
+        else if let some g := constMap[r]? then
+          unless aiConstRefs.contains g do aiConstRefs := aiConstRefs.push g
+  -- Constant global references to partitioned functions (e.g. `@glo3_rel_tab`).
+  let mut constFnRefs : Array (Array Nat) := Array.replicate constGlobals.size #[]
+  for ((_, gl), gIdx) in constGlobals.zipIdx do
+    let mut seenF : Std.HashSet Nat := {}
+    let mut rs : Array Nat := #[]
+    for r in irRefs gl do
+      if let some q := fnMap[r]? then
+        unless seenF.contains q do
+          seenF := seenF.insert q
+          rs := rs.push q
+    constFnRefs := constFnRefs.set! gIdx rs
+  -- Group single-caller chains so single-use helpers remain in the same unit as their caller.
+  let mut owner : Array Nat := Array.range n
+  for pIdx in List.range n do
+    let mut cur := pIdx
+    let mut path : Array Nat := #[]
+    while !pinned[cur]! && callbyCount[cur]! == 1 && !path.contains cur do
+      path := path.push cur
+      cur := soleCaller[cur]!
+    owner := owner.set! pIdx cur
+  let mut groups : Std.HashMap Nat (Array Nat × Nat × Bool) := {}
+  for pIdx in List.range n do
+    let g := owner[pIdx]!
+    let (ms, sz, pin) := groups.getD g (#[], 0, false)
+    groups := groups.insert g (ms.push pIdx, sz + fnSizes[pIdx]!, pin || pinned[pIdx]!)
+  -- LPT scheduling into `k` balanced parts (pinned0 groups in part 0).
+  let mut partOf : Array Nat := Array.replicate n 0
+  let mut loads : Array Nat := Array.replicate k 0
+  let mut freeGroups : Array (Array Nat × Nat) := #[]
+  for (_, (ms, sz, pin)) in groups do
+    if pin then
+      for m in ms do partOf := partOf.set! m 0
+      loads := loads.set! 0 (loads[0]! + sz)
+    else
+      freeGroups := freeGroups.push (ms, sz)
+  let sortedGroups := freeGroups.qsort fun a b => a.2 > b.2
+  for (ms, sz) in sortedGroups do
+    let mut best := 0
+    for p in [1:k] do
+      if loads[p]! < loads[best]! then best := p
+    loads := loads.set! best (loads[best]! + sz)
+    for m in ms do partOf := partOf.set! m best
+  -- Determine which constant globals each part needs, and which functions cross part boundaries.
+  let mut partConsts : Array (Std.HashSet Nat) := Array.replicate k {}
+  for m in List.range k do
+    let mut s : Std.HashSet Nat := {}
+    for g in aiConstRefs do s := s.insert g
+    partConsts := partConsts.set! m s
+  for pIdx in List.range n do
+    let m := partOf[pIdx]!
+    let mut s := partConsts[m]!
+    for g in fnConstRef[pIdx]! do s := s.insert g
+    partConsts := partConsts.set! m s
+  let mut ext : Array Bool := Array.replicate n false
+  for pIdx in List.range n do
+    let m := partOf[pIdx]!
+    for q in allRef[pIdx]! do
+      if partOf[q]! != m then ext := ext.set! q true
+  for q in aiFnRefs do ext := ext.set! q true
+  for m in List.range k do
+    for g in partConsts[m]! do
+      for q in constFnRefs[g]! do
+        if partOf[q]! != m then ext := ext.set! q true
+  -- Assemble each part's IR.
+  let mut partFnsByPart : Array (Array Nat) := Array.replicate k #[]
+  for pIdx in List.range n do
+    let m := partOf[pIdx]!
+    partFnsByPart := partFnsByPart.set! m (partFnsByPart[m]!.push pIdx)
+  let mut result : Array String := Array.mkEmpty k
+  for m in List.range k do
+    let mut out : Array String := headerDecls
+    for (p0, pExt) in mutGlobals do
+      out := out.push (if m == 0 then p0 else pExt)
+    for ((_, gl), gIdx) in constGlobals.zipIdx do
+      if partConsts[m]!.contains gIdx then out := out.push gl
+    for fIdx in alwaysFns do
+      let (_, _, a, b, _, _, _) := fns[fIdx]!
+      for li in [a : b + 1] do out := out.push lines[li]!
+    let mut needDecl : Std.HashSet Nat := {}
+    for q in aiFnRefs do
+      if partOf[q]! != m then needDecl := needDecl.insert q
+    for g in partConsts[m]! do
+      for q in constFnRefs[g]! do
+        if partOf[q]! != m then needDecl := needDecl.insert q
+    for pIdx in partFnsByPart[m]! do
+      for q in allRef[pIdx]! do
+        if partOf[q]! != m then needDecl := needDecl.insert q
+      let (_, hdr, a, b, _, isInt, _) := fns[partFns[pIdx]!]!
+      let h := if ext[pIdx]! && isInt then "define hidden " ++ (hdr.drop 16).toString else hdr
+      out := out.push h
+      for li in [a + 1 : b + 1] do out := out.push lines[li]!
+    for q in needDecl do
+      let (_, hdr, _, _, _, _, _) := fns[partFns[q]!]!
+      out := out.push (declareOf hdr)
+    result := result.push ("\n".intercalate out.toList ++ "\n")
+  result
 
 end Glorious.Native

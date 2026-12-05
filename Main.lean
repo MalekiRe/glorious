@@ -178,11 +178,13 @@ def warm : IO Unit := do
   for t in [ok checkedPrelude, ok checkedStd] do
     let _ ← IO.wait t
 
-/-- How many programs are compiled at a time: `GLORIOUS_JOBS`, or as many
+/-- How many programs are compiled at a time: `GLORIOUS_JOBS`, else `JOBS`, or as many
 as the machine has cores. -/
 def compileJobs : IO Nat := do
   let cores := (System.Platform.Internal.getHardwareConcurrency ()).toNat
-  pure (max 1 (((← IO.getEnv "GLORIOUS_JOBS").bind String.toNat?).getD cores))
+  let gj := (← IO.getEnv "GLORIOUS_JOBS").bind String.toNat?
+  let j := (← IO.getEnv "JOBS").bind String.toNat?
+  pure (max 1 ((gj.orElse fun _ => j).getD cores))
 
 /-- `f` of each of a list, `compileJobs` at a time, in the list's order:
 each of that many threads takes the next not yet taken when it is done with
@@ -1144,7 +1146,51 @@ def nativeBuild (ir out : String) (target : Option Native.Target) (debug library
     let sanitize := match sanitizer with
       | some k => #[s!"-fsanitize={k}", "-g"]
       | none => #[]
-    let cc ← IO.Process.output
+    -- Split large modules into balanced compilation units (~150k-300k IR lines
+    -- each) and compile them in parallel with clang (`jobs` at a time), caching
+    -- per-unit objects by content hash.
+    let jobs ← compileJobs
+    let maxParts := max (jobs * 2) 32
+    let parts := if debug || jobs ≤ 1 then #[ir] else Trace.timed "native: split" fun _ => Native.splitModule ir maxParts
+    if parts.size > 1 then
+      let objDir := (← Target.cacheDir) / "build" / "obj"
+      IO.FS.createDirAll objDir
+      let flagKey := " ".intercalate (tuning ++ sanitize).toList
+      let outTag := toString (hash out)
+      let results ← Trace.timedIO "native: clang" <| sideBySideIO parts.zipIdx fun (part, idx) => do
+        let h1 := hash (flagKey ++ "\n" ++ part)
+        let h2 := hash (part.length, hash (part.drop (part.length / 2)).toString)
+        let objPath := objDir / s!"{h1}-{h2}.o"
+        if ← objPath.pathExists then
+          return Except.ok objPath.toString
+        let partLL := s!"{out}.p{idx}.ll"
+        let tmpObj := s!"{objPath}.tmp.{outTag}.{idx}"
+        IO.FS.writeFile partLL part
+        let cc ← IO.Process.output
+          { cmd := "clang", args := #["-c"] ++ tuning ++ sanitize ++ #[partLL, "-o", tmpObj] }
+        try IO.FS.removeFile partLL catch _ => pure ()
+        if cc.exitCode != 0 then
+          try IO.FS.removeFile tmpObj catch _ => pure ()
+          return Except.error cc.stderr
+        try IO.FS.rename tmpObj objPath catch _ =>
+          try IO.FS.removeFile tmpObj catch _ => pure ()
+        pure (Except.ok objPath.toString)
+      let mut objs : Array String := Array.mkEmpty parts.size
+      for r in results do
+        match r with
+        | .ok p => objs := objs.push p
+        | .error e =>
+          IO.eprintln s!"clang: {e}"
+          return 1
+      let ld ← Trace.timedIO "native: link" <| IO.Process.output
+        { cmd := "clang",
+          args := sanitize ++ wild ++ objs ++
+            #[(dir / "libglorious_vm.a").toString, "-o", out] ++ links ++ #["-lpthread", "-ldl", "-lm"] }
+      if ld.exitCode != 0 then
+        IO.eprintln s!"clang: {ld.stderr}"
+        return 1
+      return 0
+    let cc ← Trace.timedIO "native: clang" <| IO.Process.output
       { cmd := "clang",
         args := tuning ++ sanitize
           ++ wild ++ #[out ++ ".ll",
@@ -1170,7 +1216,7 @@ def native (path out : String) (target : Option Native.Target) (debug : Bool := 
     pure 1
   | .ok c =>
     let dbg ← if debug then some <$> debugOf c path else pure none
-    match nativeIR c target dbg library with
+    match Trace.timed "native: ir" fun _ => nativeIR c target dbg library with
     | .ok ir => nativeBuild ir out target debug library
     | .error e =>
       IO.eprintln s!"{path}: {e}"
