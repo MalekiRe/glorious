@@ -1,0 +1,9 @@
+# Selection ranges: in `count` after characters of two UTF-16 units each
+# (the name, the expression, the statement, the block, the function, the
+# file); in white space; in a comment; in a method's name; at the end.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/features.glorious","languageId":"glorious","version":1,"text":"// Points and shapes,\n// and what they come to.\nuse std::vec::{Vec};\nuse std::host::{\n    run_host,\n    println\n};\n\nstruct Point { pub x: i64, y: i64 }\nstruct Pair(i64, i64);\n\nenum Shape { Dot, Line(i64), Box { w: i64, h: i64 } }\n\ntrait Area {\n    fn area(s: &Self) -> i64;\n}\n\nimpl Area for Shape {\n    fn area(s: &Shape) -> i64 {\n        match(s) {\n            Shape::Dot => 0,\n            Shape::Line(n) => *n * 2,\n            Shape::Box { w, h } => *w * *h\n        }\n    }\n}\n\nmod geometry {\n    pub const ORIGIN: i64 = 0;\n    pub fn double(v: i64) -> i64 { v * 2 }\n}\n\n/* A block comment\n   over two lines. */\nfn sum(count: i64, p: &Point) -> i64 {\n    let t = \"😀😀\"; let mut n = count + p.x;\n    n = n + geometry::double(count);\n    if(n > 0 and { count > 1 }) { n } else { p.y }\n}\n\nfn main() -> i64 {\n    let p = Point { x: 1, y: 2 };\n    let v: Vec<i64> = Vec::new();\n    sum(3, &p) + Area::area(&Shape::Line(4)) + geometry::ORIGIN\n}\n"}}}
+{"jsonrpc":"2.0","id":2,"method":"textDocument/selectionRange","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/features.glorious"},"positions":[{"line":35,"character":34},{"line":35,"character":0},{"line":32,"character":6},{"line":18,"character":11},{"line":45,"character":0}]}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

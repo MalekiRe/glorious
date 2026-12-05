@@ -1,75 +1,32 @@
-// Document symbols from the lexer's tokens alone: each item (`fn`,
-// `struct`, `enum`, `trait`, `effect`, `mod`, `impl`, `const`, `type`)
-// from its keyword to the end of its body, the `}` that closes its first
-// `{` (not an effect row's, after `/`) or its `;`; the items in a `mod`, an
-// `impl` or a `trait` its children, and so an enum's variants, a struct's
-// fields, an effect's operations. What is in a function's body is not
-// looked at.
+// Document symbols from the syntax tree, nested as the items are: an
+// implementation's functions, types and constants in it, a trait's too,
+// an enum's constructors, a struct's fields, an effect's operations, a
+// module's items. Each symbol's range is its item's, attributes and `pub`
+// with it; its selection range its name (an implementation's: `impl`).
+// The functions of an `extern` block are among the items around it; what
+// is in a function's body is not looked at. An item that has no name yet
+// (being written) is left out.
 
 use std::vec::{Vec};
 use std::json::{Json};
-use crate::front::lex::{Kind, Token, lex, is_trivia};
-use crate::text::{line_starts};
-use crate::diag::{range_json};
+use crate::front::syntax::{Kind, Tree};
+use crate::source::{Source, range};
 use crate::rpc::{member};
 
 // The protocol's numbers for kinds of symbols.
-fn kind_number(word: &str, in_impl: Bool) -> i64 {
-    if(word == "fn") { if(in_impl) { 6 } else { 12 } }
-    else { if(word == "struct") { 23 } else { if(word == "enum") { 10 } else { if(word == "trait") { 11 }
-    else { if(word == "effect") { 11 } else { if(word == "mod") { 2 } else { if(word == "impl") { 5 }
-    else { if(word == "const") { 14 } else { if(word == "type") { 26 } else { 0 } } } } } } } } }
-}
-
-// A source, its tokens not trivia, and where its lines start.
-struct Src<'a> { text: &'a str, words: Vec<Token>, starts: Vec<usize> }
-
-fn is(s: &Src, k: usize, p: &str) -> Bool {
-    k < Vec::len(&s.words) and { let t = *Vec::index(&s.words, k); s.text.slice(t.start, t.end) == p }
-}
-fn is_ident(s: &Src, k: usize) -> Bool { k < Vec::len(&s.words) and { Vec::index(&s.words, k).kind == Kind::Ident } }
-
-// The word that closes the bracket opened at `k`, or the last.
-fn close_of(s: &Src, k: usize, to: usize) -> usize {
-    let mut depth = 0;
-    let mut i = k;
-    let mut found: Option<usize> = None;
-    while({ found.is_none() and { i < to } }) {
-        if(is(s, i, "{") or { is(s, i, "(") } or { is(s, i, "[") }) { depth = depth + 1 }
-        else { if(is(s, i, "}") or { is(s, i, ")") } or { is(s, i, "]") }) { depth = depth - 1; if(depth == 0) { found = Some(i) } else { () } } else { () } };
-        i = i + 1
-    };
-    match(found) { Some(j) => j, None => if(to > 0) { to - 1 } else { 0 } }
-}
-
-// Where an item from `k` ends, and its body's `{` if it has one. (A `const`
-// or `type` at its `;`, `{` in its value or not.)
-fn item_end(s: &Src, k: usize, to: usize, to_semicolon: Bool) -> (usize, Option<usize>) {
-    let mut i = k + 1;
-    let mut out: Option<(usize, Option<usize>)> = None;
-    while({ out.is_none() and { i < to } }) {
-        if(is(s, i, ";")) { out = Some((i, None)) }
-        else { if(is(s, i, "(") or { is(s, i, "[") } or { is(s, i, "{") and { to_semicolon or { is(s, i - 1, "/") } } }) { i = close_of(s, i, to) + 1 }
-        else { if(is(s, i, "{")) { out = Some((close_of(s, i, to), Some(i))) }
-        else { if(is(s, i, "}")) { out = Some((i - 1, None)) } else { i = i + 1 } } } }
-    };
-    match(out) { Some(r) => r, None => (if(to > 0) { to - 1 } else { 0 }, None) }
-}
-
-fn symbol(s: &Src, name: String, kind: i64, from: usize, to: usize, name_at: usize, children: Vec<Json>) -> Json {
-    let a = *Vec::index(&s.words, from);
-    let b = *Vec::index(&s.words, to);
-    let n = *Vec::index(&s.words, name_at);
-    let text: &str = s.text;
-    let src = text.as_bytes();
-    Json::Object(Vec::from_array([
-        member("name", Json::Text(name)),
-        member("kind", Json::from_i64(kind)),
-        member("range", range_json(src, &s.starts, a.start, b.end)),
-        member("selectionRange", range_json(src, &s.starts, n.start, n.end)),
-        member("children", Json::Array(children))
-    ]))
-}
+const MODULE: i64 = 2;
+const CLASS: i64 = 5;
+const METHOD: i64 = 6;
+const FIELD: i64 = 8;
+const ENUM: i64 = 10;
+const INTERFACE: i64 = 11;
+const FUNCTION: i64 = 12;
+const VARIABLE: i64 = 13;
+const CONSTANT: i64 = 14;
+const ENUM_MEMBER: i64 = 22;
+const STRUCT: i64 = 23;
+const OPERATOR: i64 = 25;
+const TYPE_PARAMETER: i64 = 26;
 
 // A text with each run of white space one space.
 fn squeezed(text: &str) -> String {
@@ -88,77 +45,138 @@ fn squeezed(text: &str) -> String {
     out
 }
 
-// The members of an enum's, a struct's or an effect's body `from..to`: a
-// name after `{`, `,` (or `pub`) and before `:` for a field (8), a variant
-// (22), an operation, before `(` in an effect (12).
-fn members(s: &Src, from: usize, to: usize, word: &str) -> Vec<Json> {
+// A symbol: `outer` the node its range is of (the item with its
+// attributes), its name the token `name`.
+fn symbol(s: &Source, name: String, kind: i64, outer: usize, name_at: usize, children: Vec<Json>) -> Json {
+    let t = &s.tree;
+    let (from, to) = Tree::span(t, outer);
+    let tok = t.tokens[name_at];
+    Json::Object(Vec::from_array([
+        member("name", Json::Text(name)),
+        member("kind", Json::from_i64(kind)),
+        member("range", range(s, from, to)),
+        member("selectionRange", range(s, tok.start, tok.end)),
+        member("children", Json::Array(children))
+    ]))
+}
+
+// The symbol of a declaration with a name, none where it has none.
+fn named(s: &Source, kind: i64, outer: usize, n: usize, children: Vec<Json>) -> Option<Json> {
+    match(Tree::name(&s.tree, n)) {
+        Some(i) => Some(symbol(s, String::from(Tree::token_text(&s.tree, i)), kind, outer, i, children)),
+        None => None
+    }
+}
+
+// The fields of a struct's or a constructor's: a tuple's named by their
+// places, `0`, `1`.
+fn fields(s: &Source, n: usize) -> Vec<Json> {
+    let t = &s.tree;
     let mut out = Vec::new();
-    let mut i = from + 1;
-    while({ i < to }) {
-        if(is(s, i, "(") or { is(s, i, "[") } or { is(s, i, "{") }) { i = close_of(s, i, to) + 1 } else {
-            let starts_one = is(s, i - 1, "{") or { is(s, i - 1, ",") } or { is(s, i - 1, "pub") } or { word == "effect" and { i > from + 1 } };
-            let take = is_ident(s, i) and { starts_one } and { not(is(s, i, "pub")) } and {
-                if(word == "struct") { is(s, i + 1, ":") } else { if(word == "effect") { is(s, i + 1, "(") } else { true } }
-            };
-            if(take) {
-                let t = *Vec::index(&s.words, i);
-                let kind = if(word == "struct") { 8 } else { if(word == "effect") { 12 } else { 22 } };
-                Vec::push(&mut out, symbol(s, String::from(s.text.slice(t.start, t.end)), kind, i, i, i, Vec::new()))
-            } else { () };
-            i = i + 1
-        }
+    let named_ones = Tree::child(t, n, Kind::RecordFields);
+    let tuple = Tree::child(t, n, Kind::TupleFields);
+    let list = match(named_ones) { Some(r) => Some(r), None => tuple };
+    match(list) {
+        None => (),
+        Some(l) =>
+            let fs = Tree::children_of(t, l, Kind::Field);
+            let mut k = 0;
+            while({ k < fs.len() }) {
+                let f = fs[k];
+                if(named_ones.is_some()) {
+                    match(named(s, FIELD, f, f, Vec::new())) { Some(j) => Vec::push(&mut out, j), None => () }
+                } else {
+                    // (Named by its place, its range and its selection its
+                    // type's.)
+                    let (from, to) = Tree::span(t, f);
+                    if(to > from) {
+                        Vec::push(&mut out, Json::Object(Vec::from_array([
+                            member("name", Json::Text(k.to_string())),
+                            member("kind", Json::from_i64(FIELD)),
+                            member("range", range(s, from, to)),
+                            member("selectionRange", range(s, from, to)),
+                            member("children", Json::Array(Vec::new()))
+                        ])))
+                    } else { () }
+                };
+                k = k + 1
+            }
     };
     out
 }
 
-// The items among the words `from..to`.
-fn items(s: &Src, from: usize, to: usize, in_impl: Bool) -> Vec<Json> {
-    let mut out = Vec::new();
-    let mut k = from;
-    while({ k < to }) {
-        let t = *Vec::index(&s.words, k);
-        let word = s.text.slice(t.start, t.end);
-        let kind = if(t.kind == Kind::Ident) { kind_number(word, in_impl) } else { 0 };
-        let named = word == "impl" or { is_ident(s, k + 1) };
-        if(kind > 0 and { named }) {
-            let (end, body) = item_end(s, k, to, word == "const" or { word == "type" });
-            let first = if(k > from and { is(s, k - 1, "pub") }) { k - 1 } else { k };
-            let (name, name_at) = if(word == "impl") {
-                let head_end = match(body) { Some(b) => b, None => end };
-                let last = if(head_end > k + 1) { head_end - 1 } else { k };
-                let from_at = *Vec::index(&s.words, k);
-                let to_at = *Vec::index(&s.words, last);
-                (squeezed(s.text.slice(from_at.start, to_at.end)), k)
-            } else {
-                let n = *Vec::index(&s.words, k + 1);
-                (String::from(s.text.slice(n.start, n.end)), k + 1)
-            };
-            let children = match(body) {
-                Some(b) =>
-                    if(word == "mod" or { word == "impl" } or { word == "trait" }) { items(s, b + 1, end, word != "mod") }
-                    else { if(word == "enum" or { word == "struct" } or { word == "effect" }) { members(s, b, end, word) } else { Vec::new() } },
-                None => Vec::new()
-            };
-            Vec::push(&mut out, symbol(s, name, kind, first, end, name_at, children));
-            k = end + 1
-        } else {
-            // (Past what is in brackets that is not an item's.)
-            if(is(s, k, "{") or { is(s, k, "(") } or { is(s, k, "[") }) { k = close_of(s, k, to) + 1 } else { k = k + 1 }
-        }
-    };
-    out
+// The symbols of the items right inside `n` (the file, a module, an
+// implementation, a trait, an `extern` block); `in_type` in an
+// implementation or a trait, where functions are methods.
+fn items(s: &Source, n: usize, in_type: Bool, out: &mut Vec<Json>) {
+    let t = &s.tree;
+    let all = Tree::children(t, n);
+    let mut k = 0;
+    while({ k < all.len() }) {
+        let outer = all[k];
+        let item = Tree::inner_item(t, outer);
+        match(item_symbol(s, outer, item, in_type, out)) { Some(j) => Vec::push(out, j), None => () };
+        k = k + 1
+    }
 }
 
-pub fn document_symbols(text: &str) -> Json {
-    let tokens = lex(text);
-    let mut words = Vec::new();
-    let mut i = 0;
-    while({ i < Vec::len(&tokens) }) {
-        let t = *Vec::index(&tokens, i);
-        if(not(is_trivia(t.kind))) { Vec::push(&mut words, t) } else { () };
-        i = i + 1
-    };
-    let n = Vec::len(&words);
-    let s = Src { text: text, words: words, starts: line_starts(text.as_bytes()) };
-    Json::Array(items(&s, 0, n, false))
+fn item_symbol(s: &Source, outer: usize, n: usize, in_type: Bool, out: &mut Vec<Json>) -> Option<Json> {
+    let t = &s.tree;
+    let k = Tree::kind(t, n);
+    if(k == Kind::Fn or { k == Kind::TraitFn }) { named(s, if(in_type) { METHOD } else { FUNCTION }, outer, n, Vec::new()) }
+    else { if(k == Kind::ExternFn) { named(s, FUNCTION, outer, n, Vec::new()) }
+    else { if(k == Kind::Struct) { named(s, STRUCT, outer, n, fields(s, n)) }
+    else { if(k == Kind::Enum) {
+        let vs = Tree::children_of(t, n, Kind::Variant);
+        let mut children = Vec::new();
+        let mut j = 0;
+        while({ j < vs.len() }) {
+            match(named(s, ENUM_MEMBER, vs[j], vs[j], fields(s, vs[j]))) { Some(c) => Vec::push(&mut children, c), None => () };
+            j = j + 1
+        };
+        named(s, ENUM, outer, n, children)
+    }
+    else { if(k == Kind::Effect) {
+        let ops = Tree::children_of(t, n, Kind::EffectOp);
+        let mut children = Vec::new();
+        let mut j = 0;
+        while({ j < ops.len() }) {
+            match(named(s, FUNCTION, ops[j], ops[j], Vec::new())) { Some(c) => Vec::push(&mut children, c), None => () };
+            j = j + 1
+        };
+        named(s, INTERFACE, outer, n, children)
+    }
+    else { if(k == Kind::Trait) {
+        let mut children = Vec::new();
+        items(s, n, true, &mut children);
+        named(s, INTERFACE, outer, n, children)
+    }
+    else { if(k == Kind::Mod) {
+        let mut children = Vec::new();
+        items(s, n, false, &mut children);
+        named(s, MODULE, outer, n, children)
+    }
+    else { if(k == Kind::Impl) {
+        let mut children = Vec::new();
+        items(s, n, true, &mut children);
+        // (Named by what is written before its body: `impl Trait for T`.)
+        let (_, to) = Tree::span(t, n);
+        let head_end = match(Tree::own_token(t, n, "{")) { Some(b) => t.tokens[b].start, None => to };
+        let first = match(Tree::own_token(t, n, "impl")) { Some(i) => i, None => t.nodes[n].start };
+        let head_from = t.tokens[first].start;
+        let head = if(head_end > head_from) { squeezed(t.text.as_str().slice(head_from, head_end)) } else { String::from("impl") };
+        Some(symbol(s, head, CLASS, outer, first, children))
+    }
+    else { if(k == Kind::TypeAlias or { k == Kind::TraitType } or { k == Kind::ImplType }) { named(s, TYPE_PARAMETER, outer, n, Vec::new()) }
+    else { if(k == Kind::Const or { k == Kind::TraitConst } or { k == Kind::ImplConst }) { named(s, CONSTANT, outer, n, Vec::new()) }
+    else { if(k == Kind::Let) { named(s, VARIABLE, outer, n, Vec::new()) }
+    else { if(k == Kind::Fixity) { named(s, OPERATOR, outer, n, Vec::new()) }
+    else { if(k == Kind::Extern) { items(s, n, false, out); None }
+    else { None } } } } } } } } } } } } }
+}
+
+pub fn document_symbols(s: &Source) -> Json {
+    let mut out = Vec::new();
+    items(s, 0, false, &mut out);
+    Json::Array(out)
 }

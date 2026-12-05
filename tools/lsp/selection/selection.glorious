@@ -1,0 +1,62 @@
+// Selection ranges from the syntax tree: at each position, the token there
+// (not white space), then each node it is in, from the innermost out, to
+// the whole file; a range the same as the one inside it left out.
+
+use std::vec::{Vec};
+use std::json::{Json};
+use crate::front::lex::{Kind as TokenKind};
+use crate::front::syntax::{Tree};
+use crate::source::{Source, range, byte_at, owners, parents, token_under};
+use crate::rpc::{member};
+
+// A range added, if it has the last in it and is more.
+fn add(out: &mut Vec<(usize, usize)>, from: usize, to: usize) {
+    let n = out.len();
+    let more = if(n == 0) { true } else {
+        let (a, b) = out[n - 1];
+        from <= a and { to >= b } and { from < a or { to > b } }
+    };
+    if(more) { Vec::push(out, (from, to)) } else { () }
+}
+
+// The ranges around a byte, the innermost first.
+fn around(s: &Source, owner: &Vec<usize>, up: &Vec<usize>, at: usize) -> Vec<(usize, usize)> {
+    let t = &s.tree;
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    match(token_under(t, at)) {
+        None => (),
+        Some(i) =>
+            let tok = t.tokens[i];
+            if(tok.kind != TokenKind::Space) { add(&mut out, tok.start, tok.end) } else { add(&mut out, at, at) };
+            let mut n = owner[i];
+            let mut going = true;
+            while({ going }) {
+                let (from, to) = Tree::span(t, n);
+                add(&mut out, from, to);
+                if(n == 0) { going = false } else { n = up[n] }
+            }
+    };
+    add(&mut out, 0, t.text.len());
+    out
+}
+
+// The ranges from the `j`th out, each the parent of the one before.
+fn chain(s: &Source, spans: &Vec<(usize, usize)>, j: usize) -> Json {
+    let (from, to) = spans[j];
+    let mut members = Vec::from_array([member("range", range(s, from, to))]);
+    if(j + 1 < spans.len()) { Vec::push(&mut members, member("parent", chain(s, spans, j + 1))) } else { () };
+    Json::Object(members)
+}
+
+pub fn selection_ranges(s: &Source, positions: &Vec<Json>) -> Json {
+    let owner = owners(&s.tree);
+    let up = parents(&s.tree);
+    let mut out = Vec::with_capacity(positions.len());
+    let mut k = 0;
+    while({ k < positions.len() }) {
+        let spans = around(s, &owner, &up, byte_at(s, &positions[k]));
+        Vec::push(&mut out, chain(s, &spans, 0));
+        k = k + 1
+    };
+    Json::Array(out)
+}

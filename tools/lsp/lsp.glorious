@@ -1,27 +1,37 @@
 // The language server of Glorious: the language server protocol over
-// standard input and output. Documents are kept whole (full text sync); on
-// each opened or changed one stage 1 is run (`GLORIOUS` names it, else
-// `glorious` on `PATH`) on the document's text, written beside it so that
-// its modules are found, and what it refuses is published as diagnostics.
-// Semantic tokens come from the lexer of `front`, and document symbols from
-// its tokens too.
+// standard input and output. Documents are kept whole (full text sync),
+// each with its syntax tree (`front::syntax`), made again on each change.
+// On each opened or changed document the tree's syntax errors are
+// published at once, all of them (the parser goes on past each); then
+// stage 1 is run (`GLORIOUS` names it, else `glorious` on `PATH`) on the
+// document's text, written beside it so that its modules are found, and
+// what it refuses is published in their place (`diag`). Semantic tokens,
+// document symbols, folding ranges, selection ranges and document
+// highlights come from the tree alone. Positions are in UTF-16 code units,
+// as the protocol has them by default.
 
 pub mod front;
 pub mod text;
 pub mod rpc;
+pub mod source;
 pub mod diag;
 pub mod tokens;
 pub mod symbols;
+pub mod folding;
+pub mod selection;
+pub mod highlight;
 
 use std::vec::{Vec};
 use std::json::{Json};
 use std::host::{run_host, Console, FileWrite, FileChange, Process, ProcessEnvironment, Entropy,
     write_text, remove_file, run_process, env, random_bytes, exit};
 use rpc::{Incoming, reader, read_message, respond, respond_error, notify, member, copy};
-use diag::{Found, parse_output, diagnostics};
+use diag::{Found, parse_output};
+use source::{Source};
 
-// An open document: its URI, its text, the version the client gave it.
-struct Doc { uri: String, text: String, version: i64 }
+// An open document: its URI, its source, the version the client gave it,
+// and how many diagnostics of it were published last.
+struct Doc { uri: String, src: Source, version: i64, shown: usize }
 
 struct Server {
     docs: Vec<Doc>,
@@ -59,7 +69,10 @@ fn capabilities() -> Json {
         member("positionEncoding", Json::from_str("utf-16")),
         member("textDocumentSync", sync),
         member("semanticTokensProvider", semantic),
-        member("documentSymbolProvider", Json::Bool(true))
+        member("documentSymbolProvider", Json::Bool(true)),
+        member("foldingRangeProvider", Json::Bool(true)),
+        member("selectionRangeProvider", Json::Bool(true)),
+        member("documentHighlightProvider", Json::Bool(true))
     ]))
 }
 
@@ -131,12 +144,24 @@ fn publish_diagnostics(uri: &str, version: Option<i64>, diags: Json) / {Console}
     notify("textDocument/publishDiagnostics", object(params))
 }
 
-// The document's diagnostics, published.
-fn check(s: &Server, k: usize) / {Console, FileWrite, FileChange, Process} {
+fn publish_said(s: &mut Server, k: usize, said: &Vec<diag::Said>) / {Console} {
+    let d = Vec::index_mut(&mut s.docs, k);
+    publish_diagnostics(d.uri.as_str(), Some(d.version), diag::to_json(&d.src, said));
+    d.shown = said.len()
+}
+
+// The document's diagnostics, published: the tree's at once (unless none
+// are, nor were), then stage 1's in their place.
+fn check(s: &mut Server, k: usize) / {Console, FileWrite, FileChange, Process} {
+    let syntax = diag::syntax(&Vec::index(&s.docs, k).src);
+    if(syntax.len() > 0 or { Vec::index(&s.docs, k).shown > 0 }) { publish_said(s, k, &syntax) } else { () };
     let d = Vec::index(&s.docs, k);
-    match(compile(s, d.uri.as_str(), d.text.as_str())) {
+    let ran = compile(&*s, d.uri.as_str(), source::text(&d.src));
+    match(ran) {
         Err(why) => log(why.as_str()),
-        Ok(found) => publish_diagnostics(d.uri.as_str(), Some(d.version), diagnostics(d.text.as_str(), &found))
+        Ok(found) =>
+            let said = diag::merged(diag::compiled(&Vec::index(&s.docs, k).src, &found), syntax);
+            publish_said(s, k, &said)
     }
 }
 
@@ -162,14 +187,33 @@ enum Reply { Nothing, Answer(Json), Fail(i64, String) }
 
 fn fail(code: i64, why: &str) -> Reply { Reply::Fail(code, String::from(why)) }
 
-// A request about an open document: its symbols, or its semantic tokens.
-fn about_document(s: &Server, params: Option<&Json>, symbols: Bool) -> Reply {
+// A request about an open document, answered from its tree.
+fn about_document(s: &Server, method: &str, params: Option<&Json>) -> Reply {
     match(requested(s, params)) {
         Ok(k) =>
-            let d = Vec::index(&s.docs, k);
-            Reply::Answer(if(symbols) { symbols::document_symbols(d.text.as_str()) } else { tokens::semantic_tokens(d.text.as_str()) }),
+            let src = &Vec::index(&s.docs, k).src;
+            if(method == "textDocument/semanticTokens/full") { Reply::Answer(tokens::semantic_tokens(src)) }
+            else { if(method == "textDocument/documentSymbol") { Reply::Answer(symbols::document_symbols(src)) }
+            else { if(method == "textDocument/foldingRange") { Reply::Answer(folding::folding_ranges(src)) }
+            else { if(method == "textDocument/selectionRange") {
+                match(match(params) { Some(p) => match(Json::get(p, "positions")) { Some(ps) => Json::as_array(ps), None => None }, None => None }) {
+                    Some(positions) => Reply::Answer(selection::selection_ranges(src, positions)),
+                    None => fail(rpc::invalid_params(), "selectionRange with no positions")
+                }
+            }
+            else {
+                match(match(params) { Some(p) => Json::get(p, "position"), None => None }) {
+                    Some(position) => Reply::Answer(highlight::highlights(src, position)),
+                    None => fail(rpc::invalid_params(), "documentHighlight with no position")
+                }
+            } } } },
         Err(why) => Reply::Fail(rpc::invalid_params(), why)
     }
+}
+
+fn is_about_document(method: &str) -> Bool {
+    method == "textDocument/semanticTokens/full" or { method == "textDocument/documentSymbol" } or { method == "textDocument/foldingRange" }
+        or { method == "textDocument/selectionRange" } or { method == "textDocument/documentHighlight" }
 }
 
 fn did_open(s: &mut Server, p: &Json) -> Reply / {Console, FileWrite, FileChange, Process} {
@@ -178,10 +222,10 @@ fn did_open(s: &mut Server, p: &Json) -> Reply / {Console, FileWrite, FileChange
             let text = match(get_str(get2(p, "textDocument", "text"))) { Some(t) => String::from(t), None => String::new() };
             let version = get_int(get2(p, "textDocument", "version"));
             let k = match(find(&s.docs, uri)) {
-                Some(k) => let d = Vec::index_mut(&mut s.docs, k); d.text = text; d.version = version; k,
-                None => Vec::push(&mut s.docs, Doc { uri: String::from(uri), text: text, version: version }); Vec::len(&s.docs) - 1
+                Some(k) => let d = Vec::index_mut(&mut s.docs, k); d.src = source::source(text); d.version = version; k,
+                None => Vec::push(&mut s.docs, Doc { uri: String::from(uri), src: source::source(text), version: version, shown: 0 }); Vec::len(&s.docs) - 1
             };
-            check(&*s, k);
+            check(s, k);
             Reply::Nothing,
         None => fail(rpc::invalid_params(), "didOpen with no textDocument.uri")
     }
@@ -201,9 +245,9 @@ fn did_change(s: &mut Server, p: &Json) -> Reply / {Console, FileWrite, FileChan
                     Some(t) =>
                         let version = get_int(get2(p, "textDocument", "version"));
                         let d = Vec::index_mut(&mut s.docs, k);
-                        d.text = String::from(t);
+                        d.src = source::source(String::from(t));
                         d.version = version;
-                        check(&*s, k);
+                        check(s, k);
                         Reply::Nothing
                 }
         }
@@ -235,9 +279,8 @@ fn dispatch(s: &mut Server, method: &str, params: Option<&Json>) -> Reply / {Con
         }
     }
     else { if(method == "textDocument/didClose") { did_close(s, params) }
-    else { if(method == "textDocument/semanticTokens/full") { about_document(&*s, params, false) }
-    else { if(method == "textDocument/documentSymbol") { about_document(&*s, params, true) }
-    else { Reply::Fail(rpc::method_not_found(), String::from("method not found: ") + method) } } } } } } } } } }
+    else { if(is_about_document(method)) { about_document(&*s, method, params) }
+    else { Reply::Fail(rpc::method_not_found(), String::from("method not found: ") + method) } } } } } } } } }
 }
 
 fn on_message(s: &mut Server, body: &str) / {Console, FileWrite, FileChange, Process} {

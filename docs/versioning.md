@@ -14,7 +14,7 @@ differences from the specification (**Δn**).
 
 | what | where | version | checked |
 |---|---|---|---|
-| The toolchain | `lakefile.lean` (`package glorious`, `version := v!"0.1.0"`), `vm/Cargo.toml` (`0.1.0`), the language server's `serverInfo` (`tools/lsp/lsp.glorious` 67, `"0.1.0"`); a release's `VERSION` and `glorious --version` (`release/package.sh`, from the tag) | 0.1.0, three copies | nowhere: nothing reads them |
+| The toolchain | `lakefile.lean` (`package glorious`, `version := v!"0.1.0"`), `vm/Cargo.toml` (`0.1.0`), the language server's `serverInfo` (`tools/lsp/lsp.glorious`, `initialize_result`, `"0.1.0"`); a release's `VERSION` and `glorious --version` (`release/package.sh`, from the tag) | 0.1.0, three copies | nowhere: nothing reads them |
 | The language | `glorious-language-specification.md`, "consolidated draft 1.0"; "version 1" throughout (no `perform`, no method syntax, no specialization, ...) | draft 1.0 | nothing in a program or a manifest names it; `Glorious.toml`'s `[package]` keys are `name`, `version`, `entry`, `description`, `authors`, `license` (`tools/build/manifest/manifest.glorious` 57) |
 | The library | `library/`, read into the compiler (`include_str`, `Glorious/Prelude.lean`, `Glorious/Std.lean`) | the compiler's | it is the compiler's own: there is no other to mix with it |
 | Bytecode | `Glorious/Bytecode/Encode.lean` `file`: the bytes `GLBC`, then one byte, the format | 12 | `vm/src/lib.rs` `decode`: not `GLBC`, "not a Glorious bytecode file"; another byte, "unsupported bytecode version N". Formats 6, 9, 10 and 12 are recorded in `docs/decisions.md` ("Bytecode format 9: layouts in a table", "Bytecode format 12") |

@@ -1,0 +1,17 @@
+Content-Length: 107
+
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}Content-Length: 52
+
+{"jsonrpc":"2.0","method":"initialized","params":{}}Content-Length: 279
+
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/syntax.glorious","languageId":"glorious","version":1,"text":"fn main() -> i64 {\n    let x = ;\n    let y = 1 +;\n    x\n}\n\nfn g( -> i64 { 1 }\nstruct S { a: }\n"}}}Content-Length: 280
+
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/syntax.glorious","version":2},"contentChanges":[{"text":"fn main() -> i64 {\n    let x = 1;\n    let y = 1 +;\n    x\n}\n\nfn g() -> i64 { 1 }\nstruct S { a: }\n"}]}}Content-Length: 296
+
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/syntax.glorious","version":3},"contentChanges":[{"text":"fn main() -> i64 {\n    let x = 1;\n    let y = 1 + 2;\n    x + y + g()\n}\n\nfn g() -> i64 { 1 }\nstruct S { a: i64 }\n"}]}}Content-Length: 209
+
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"untitled:Untitled-2","languageId":"glorious","version":1,"text":"fn main() -> i64 {\n    let 😀 = 1;\n    0\n}\nfn f( {\n"}}}Content-Length: 45
+
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}Content-Length: 33
+
+{"jsonrpc":"2.0","method":"exit"}

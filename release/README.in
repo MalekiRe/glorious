@@ -21,7 +21,8 @@ What is here
                        `glorious-build new NAME`, `build`, `run`, `check`,
                        `clean`; `glorious-build` alone says more
   bin/glorious-lsp     the language server, over standard input and output:
-                       diagnostics, semantic tokens, document symbols
+                       diagnostics, semantic tokens, document symbols,
+                       folding and selection ranges, highlights
   lib/glorious/        the programs bin/ runs, and libglorious_vm.a, the
                        runtime every native program is linked with
   examples/            programs to try: `bin/glorious run examples/lists.glorious`

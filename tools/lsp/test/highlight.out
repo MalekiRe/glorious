@@ -1,0 +1,16 @@
+Content-Length: 567
+
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","comment","string","number","operator","variable","function","type","namespace","typeParameter","parameter","enumMember","property","method","decorator"],"tokenModifiers":[]},"full":true,"range":false},"documentSymbolProvider":true,"foldingRangeProvider":true,"selectionRangeProvider":true,"documentHighlightProvider":true},"serverInfo":{"name":"glorious-lsp","version":"0.1.0"}}}Content-Length: 156
+
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/features.glorious","version":1,"diagnostics":[]}}Content-Length: 390
+
+{"jsonrpc":"2.0","id":2,"result":[{"range":{"start":{"line":34,"character":7},"end":{"line":34,"character":12}},"kind":3},{"range":{"start":{"line":35,"character":32},"end":{"line":35,"character":37}},"kind":2},{"range":{"start":{"line":36,"character":29},"end":{"line":36,"character":34}},"kind":2},{"range":{"start":{"line":37,"character":19},"end":{"line":37,"character":24}},"kind":2}]}Content-Length: 474
+
+{"jsonrpc":"2.0","id":3,"result":[{"range":{"start":{"line":35,"character":28},"end":{"line":35,"character":29}},"kind":3},{"range":{"start":{"line":36,"character":4},"end":{"line":36,"character":5}},"kind":3},{"range":{"start":{"line":36,"character":8},"end":{"line":36,"character":9}},"kind":2},{"range":{"start":{"line":37,"character":7},"end":{"line":37,"character":8}},"kind":2},{"range":{"start":{"line":37,"character":34},"end":{"line":37,"character":35}},"kind":2}]}Content-Length: 299
+
+{"jsonrpc":"2.0","id":4,"result":[{"range":{"start":{"line":8,"character":7},"end":{"line":8,"character":12}},"kind":3},{"range":{"start":{"line":34,"character":23},"end":{"line":34,"character":28}},"kind":2},{"range":{"start":{"line":41,"character":12},"end":{"line":41,"character":17}},"kind":2}]}Content-Length: 36
+
+{"jsonrpc":"2.0","id":5,"result":[]}Content-Length: 39
+
+{"jsonrpc":"2.0","id":99,"result":null}
+-- exit 0

@@ -1,13 +1,19 @@
-// Diagnostics from what stage 1 writes when it refuses a program: one line
-// for each thing wrong, `FILE: LINE:COL: message` (line and column counted
-// in characters from 1), or `FILE: message` where it has no place. Each
-// made a diagnostic of the protocol, its range in UTF-16 positions: from
-// the place to the end of the token there.
+// Diagnostics of two kinds. The syntax tree's (`front::syntax`): every
+// error its parser found, which it goes on past, made at once. And stage
+// 1's, from what it writes when it refuses a program: one line for each
+// thing wrong, `FILE: LINE:COL: message` (line and column counted in
+// characters from 1), or `FILE: message` where it has no place, each from
+// the place to the end of the token there. Stage 1's replace the tree's
+// when they come, but for the errors of the tree after the first, which
+// stage 1 (stopping at its first) does not reach: those are kept where
+// stage 1 says the same first one. Each made a diagnostic of the protocol,
+// its range in UTF-16 positions.
 
 use std::vec::{Vec};
 use std::json::{Json};
-use crate::front::lex::{Kind, Token, lex, is_trivia};
-use crate::text::{line_starts, position, byte_at, char_width, line_end};
+use crate::front::lex::{Kind, Token, is_trivia};
+use crate::text::{byte_at, char_width, line_end};
+use crate::source::{Source, range, whole_chars};
 use crate::rpc::{member};
 
 // One thing wrong: where (line and column from 1; 0 where it says no
@@ -120,14 +126,6 @@ fn module_named(message: &str, modules: &Vec<(String, Token)>) -> Option<Token> 
     }
 }
 
-fn pos_json(p: (usize, usize)) -> Json {
-    Json::Object(Vec::from_array([member("line", Json::from_i64(p.0 as i64)), member("character", Json::from_i64(p.1 as i64))]))
-}
-
-pub fn range_json(src: &[u8], starts: &Vec<usize>, from: usize, to: usize) -> Json {
-    Json::Object(Vec::from_array([member("start", pos_json(position(src, starts, from))), member("end", pos_json(position(src, starts, to)))]))
-}
-
 // The token a byte is in.
 fn token_at(tokens: &Vec<Token>, at: usize) -> Option<Token> {
     let mut lo = 0;
@@ -138,6 +136,17 @@ fn token_at(tokens: &Vec<Token>, at: usize) -> Option<Token> {
         if(t.end <= at) { lo = mid + 1 } else { if(t.start > at) { hi = mid } else { lo = mid; hi = mid } }
     };
     if(lo < Vec::len(tokens) and { Vec::index(tokens, lo).start <= at } and { at < Vec::index(tokens, lo).end }) { Some(*Vec::index(tokens, lo)) } else { None }
+}
+
+// Where what is said at a byte ends: at the end of the token there; one
+// character of white space, none of a line's end.
+fn said_end(s: &Source, at: usize) -> usize {
+    let src = crate::source::text(s).as_bytes();
+    let le = line_end(src, &s.starts, crate::text::line_of(&s.starts, at));
+    match(token_at(&s.tree.tokens, at)) {
+        Some(t) => if(t.kind != Kind::Space) { t.end } else { if(at < le) { at + char_width(src, at) } else { at } },
+        None => at
+    }
 }
 
 // A message with the names the compiler gives nested functions,
@@ -161,18 +170,38 @@ fn shown(message: &str) -> String {
     out
 }
 
-// The diagnostics of the protocol for what the compiler wrote of a source.
+// A diagnostic: its bytes, its severity (the protocol's: 1 an error, 3
+// information), what it says, and whether it is at the place of the
+// source it is about (not at a `mod` for its file's, nor at the start for
+// what has no place).
+pub struct Said { pub from: usize, pub to: usize, pub severity: i64, pub message: String, pub placed: Bool }
+
+// The syntax tree's errors.
+pub fn syntax(s: &Source) -> Vec<Said> {
+    let diags = &s.tree.diags;
+    let mut out = Vec::with_capacity(diags.len());
+    let mut i = 0;
+    while({ i < diags.len() }) {
+        let d = Vec::index(diags, i);
+        // (Where something is missing, the token there.)
+        let to = if(d.end > d.start) { d.end } else { said_end(s, d.start) };
+        Vec::push(&mut out, Said { from: d.start, to: to, severity: 1, message: whole_chars(d.message.as_str()), placed: true });
+        i = i + 1
+    };
+    out
+}
+
+// What stage 1 wrote of a source.
 // (That it has no `main`: what a module's file has, information.)
-pub fn diagnostics(text: &str, found: &Vec<Found>) -> Json {
+pub fn compiled(s: &Source, found: &Vec<Found>) -> Vec<Said> {
+    let text = crate::source::text(s);
     let src = text.as_bytes();
-    let starts = line_starts(src);
-    let tokens = lex(text);
-    let modules = file_modules(text, &tokens);
+    let modules = file_modules(text, &s.tree.tokens);
     let mut out = Vec::new();
     let mut i = 0;
     while({ i < Vec::len(found) }) {
         let f = Vec::index(found, i);
-        let (from, to, message) = match(module_named(f.message.as_str(), &modules)) {
+        let (from, to, message, placed) = match(module_named(f.message.as_str(), &modules)) {
             // (Wrong in a module of its own file: said at its `mod`, with
             // the place in that file.)
             Some(m) =>
@@ -183,28 +212,61 @@ pub fn diagnostics(text: &str, found: &Vec<Found>) -> Json {
                     said.push_str(f.message.as_str());
                     said
                 };
-                (m.start, m.end, said),
+                (m.start, m.end, said, false),
             None =>
                 if(f.line > 0) {
-                    let at = byte_at(src, &starts, f.line, f.col);
-                    // (To the end of the token there; one character of white
-                    // space, none of a line's end.)
-                    let le = line_end(src, &starts, crate::text::line_of(&starts, at));
-                    let end = match(token_at(&tokens, at)) {
-                        Some(t) => if(t.kind != Kind::Space) { t.end } else { if(at < le) { at + char_width(src, at) } else { at } },
-                        None => at
-                    };
-                    (at, end, f.message.clone())
+                    let at = byte_at(src, &s.starts, f.line, f.col);
+                    (at, said_end(s, at), f.message.clone(), true)
                 } else {
-                    (0, line_end(src, &starts, 0), f.message.clone())
+                    (0, line_end(src, &s.starts, 0), f.message.clone(), false)
                 }
         };
         let severity = if(f.line == 0 and { message.as_str() == "the program has no `main` function" }) { 3 } else { 1 };
+        Vec::push(&mut out, Said { from: from, to: to, severity: severity, message: shown(message.as_str()), placed: placed });
+        i = i + 1
+    };
+    out
+}
+
+// Whether one of the first `n` diagnostics is at the place `at`.
+fn said_at(said: &Vec<Said>, n: usize, at: usize) -> Bool {
+    let mut found = false;
+    let mut i = 0;
+    while({ not(found) and { i < n } }) { let d = Vec::index(said, i); found = d.placed and { d.from == at }; i = i + 1 };
+    found
+}
+
+// Stage 1's diagnostics in place of the tree's: and where stage 1 says the
+// tree's first error, the tree's others at places it says nothing of.
+pub fn merged(compiled: Vec<Said>, syntax: Vec<Said>) -> Vec<Said> {
+    let mut out = compiled;
+    let n = out.len();
+    if(syntax.len() > 0 and { said_at(&out, n, Vec::index(&syntax, 0).from) }) {
+        // (Taken from the last: the first, stage 1's too, left.)
+        let mut rest = syntax;
+        Vec::reverse(&mut rest);
+        Vec::pop(&mut rest);
+        while({ rest.len() > 0 }) {
+            match(Vec::pop(&mut rest)) {
+                Some(d) => if(not(said_at(&out, n, d.from))) { Vec::push(&mut out, d) } else { () },
+                None => ()
+            }
+        }
+    } else { () };
+    out
+}
+
+// The protocol's diagnostics.
+pub fn to_json(s: &Source, said: &Vec<Said>) -> Json {
+    let mut out = Vec::with_capacity(said.len());
+    let mut i = 0;
+    while({ i < said.len() }) {
+        let d = Vec::index(said, i);
         Vec::push(&mut out, Json::Object(Vec::from_array([
-            member("range", range_json(src, &starts, from, to)),
-            member("severity", Json::from_i64(severity)),
+            member("range", range(s, d.from, d.to)),
+            member("severity", Json::from_i64(d.severity)),
             member("source", Json::from_str("glorious")),
-            member("message", Json::Text(shown(message.as_str())))
+            member("message", Json::from_str(d.message.as_str()))
         ])));
         i = i + 1
     };

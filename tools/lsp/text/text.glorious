@@ -58,6 +58,26 @@ pub fn line_end(src: &[u8], starts: &Vec<usize>, line: usize) -> usize {
     end
 }
 
+// The byte at a line and a UTF-16 column, both from 0, as the protocol
+// gives them: the line's end where the line is shorter, the text's end
+// where the text is; a column inside a character (between the two units
+// of one of four bytes) at that character's start.
+pub fn byte_of(src: &[u8], starts: &Vec<usize>, line: i64, character: i64) -> usize {
+    if(line < 0) { 0 } else { if((line as usize) >= Vec::len(starts)) { src.len() } else {
+        let l = line as usize;
+        let end = line_end(src, starts, l);
+        let mut i = *Vec::index(starts, l);
+        let mut left = character;
+        let mut going = true;
+        while({ going and { i < end } }) {
+            let w = char_width(src, i);
+            let units = if(w == 4) { 2 } else { 1 };
+            if(left >= units) { left = left - units; i = i + w } else { going = false }
+        };
+        i
+    } }
+}
+
 // The byte at a line and a column counted in characters, both from 1: the
 // line's end where the line is shorter, the text's where the text is.
 pub fn byte_at(src: &[u8], starts: &Vec<usize>, line: i64, col: i64) -> usize {

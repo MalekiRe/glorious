@@ -1,0 +1,10 @@
+Content-Length: 567
+
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","comment","string","number","operator","variable","function","type","namespace","typeParameter","parameter","enumMember","property","method","decorator"],"tokenModifiers":[]},"full":true,"range":false},"documentSymbolProvider":true,"foldingRangeProvider":true,"selectionRangeProvider":true,"documentHighlightProvider":true},"serverInfo":{"name":"glorious-lsp","version":"0.1.0"}}}Content-Length: 156
+
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/features.glorious","version":1,"diagnostics":[]}}Content-Length: 427
+
+{"jsonrpc":"2.0","id":2,"result":[{"startLine":0,"endLine":1,"kind":"comment"},{"startLine":2,"endLine":6,"kind":"imports"},{"startLine":3,"endLine":5,"kind":"imports"},{"startLine":13,"endLine":14},{"startLine":17,"endLine":24},{"startLine":18,"endLine":23},{"startLine":19,"endLine":22},{"startLine":27,"endLine":29},{"startLine":32,"endLine":33,"kind":"comment"},{"startLine":34,"endLine":37},{"startLine":40,"endLine":43}]}Content-Length: 39
+
+{"jsonrpc":"2.0","id":99,"result":null}
+-- exit 0

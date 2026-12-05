@@ -1,0 +1,13 @@
+# Document highlights (syntactic, same text in the enclosing function):
+# `count` after characters of two UTF-16 units each (a parameter: written
+# where declared); the cursor right after `n` (written by `let` and by an
+# assignment); `Point` outside a function (the whole file); a keyword: none.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/features.glorious","languageId":"glorious","version":1,"text":"// Points and shapes,\n// and what they come to.\nuse std::vec::{Vec};\nuse std::host::{\n    run_host,\n    println\n};\n\nstruct Point { pub x: i64, y: i64 }\nstruct Pair(i64, i64);\n\nenum Shape { Dot, Line(i64), Box { w: i64, h: i64 } }\n\ntrait Area {\n    fn area(s: &Self) -> i64;\n}\n\nimpl Area for Shape {\n    fn area(s: &Shape) -> i64 {\n        match(s) {\n            Shape::Dot => 0,\n            Shape::Line(n) => *n * 2,\n            Shape::Box { w, h } => *w * *h\n        }\n    }\n}\n\nmod geometry {\n    pub const ORIGIN: i64 = 0;\n    pub fn double(v: i64) -> i64 { v * 2 }\n}\n\n/* A block comment\n   over two lines. */\nfn sum(count: i64, p: &Point) -> i64 {\n    let t = \"😀😀\"; let mut n = count + p.x;\n    n = n + geometry::double(count);\n    if(n > 0 and { count > 1 }) { n } else { p.y }\n}\n\nfn main() -> i64 {\n    let p = Point { x: 1, y: 2 };\n    let v: Vec<i64> = Vec::new();\n    sum(3, &p) + Area::area(&Shape::Line(4)) + geometry::ORIGIN\n}\n"}}}
+{"jsonrpc":"2.0","id":2,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/features.glorious"},"position":{"line":35,"character":32}}}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/features.glorious"},"position":{"line":36,"character":5}}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/features.glorious"},"position":{"line":8,"character":9}}}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/features.glorious"},"position":{"line":41,"character":4}}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

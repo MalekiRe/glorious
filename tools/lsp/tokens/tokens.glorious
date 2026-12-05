@@ -1,31 +1,50 @@
-// Semantic tokens (the protocol's, full) from the lexer's tokens: each a
-// type of `legend()`, a word one of the language's own a keyword, a name
-// before `(` or after `fn` a function, one with a capital first a type.
+// Semantic tokens (the protocol's, full): each token a type of `legend()`.
+// A comment, a text, a number, an operator by its kind; a keyword by its
+// word; a name by where it is in the syntax tree: the name a declaration
+// gives (a function, a method, a type, a constructor, a field, a module,
+// a type parameter), a pattern's (a parameter, a variable, a constructor
+// matched), a path's segments (modules and types before the last, which is
+// what the path names: in a call a function or a constructor), a field or
+// a method after `.`, a word used as an operator (`and`). In a function's
+// body a name one of its parameters is named is that parameter (this is
+// syntactic: a `let` of the same name is not seen). Where the tree says
+// nothing, a name by the tokens around it: before `(` a function, with a
+// capital first a type, before `::` a module.
 // Each written as the protocol has it: five numbers, the line and the start
 // from the last one's, its length, its type, no modifiers; one that goes
 // over lines once for each line.
 
 use std::vec::{Vec};
 use std::json::{Json};
-use crate::front::lex::{Kind, Token, lex, is_trivia};
-use crate::text::{line_starts, position, line_end};
+use crate::front::lex::{Kind as TokenKind, Token, is_trivia};
+use crate::front::syntax::{Kind, Tree, is_pattern};
+use crate::text::{position, line_end};
+use crate::source::{Source, owners, parents, is_keyword, is_named_fn};
+
+const KEYWORD: i64 = 0;
+const COMMENT: i64 = 1;
+const STRING: i64 = 2;
+const NUMBER: i64 = 3;
+const OPERATOR: i64 = 4;
+const VARIABLE: i64 = 5;
+const FUNCTION: i64 = 6;
+const TYPE: i64 = 7;
+const NAMESPACE: i64 = 8;
+const TYPE_PARAMETER: i64 = 9;
+const PARAMETER: i64 = 10;
+const ENUM_MEMBER: i64 = 11;
+const PROPERTY: i64 = 12;
+const METHOD: i64 = 13;
+const DECORATOR: i64 = 14;
+const NONE: i64 = 0 - 1;
 
 pub fn legend() -> Json {
-    let names = ["keyword", "comment", "string", "number", "operator", "variable", "function", "type", "namespace", "typeParameter"];
+    let names = ["keyword", "comment", "string", "number", "operator", "variable", "function", "type", "namespace", "typeParameter",
+        "parameter", "enumMember", "property", "method", "decorator"];
     let mut out = Vec::new();
     let mut i = 0;
-    while({ i < 10 }) { Vec::push(&mut out, Json::from_str(names[i])); i = i + 1 };
+    while({ i < 15 }) { Vec::push(&mut out, Json::from_str(names[i])); i = i + 1 };
     Json::Array(out)
-}
-
-fn is_keyword(word: &str) -> Bool {
-    let words = ["fn", "let", "mut", "if", "else", "while", "match", "handle", "effect", "struct", "enum", "impl", "trait",
-        "mod", "pub", "use", "const", "type", "where", "for", "in", "as", "unsafe", "extern", "return", "tail", "true",
-        "false", "self", "Self", "super", "crate", "dyn", "static", "coerce", "infixl", "infixr", "prefix", "loop", "break", "continue"];
-    let mut found = false;
-    let mut i = 0;
-    while({ not(found) and { i < 41 } }) { found = words[i] == word; i = i + 1 };
-    found
 }
 
 fn is_primitive(word: &str) -> Bool {
@@ -36,66 +55,244 @@ fn is_primitive(word: &str) -> Bool {
     found
 }
 
-// The type of each token, -1 for none.
-fn kind_of(text: &str, tokens: &Vec<Token>, i: usize, prev: Option<Token>, next: Option<Token>) -> i64 {
-    let t = *Vec::index(tokens, i);
+fn is_capital(word: &str) -> Bool { word.len() > 0 and { int(word.byte(0)) >= 65 } and { int(word.byte(0)) <= 90 } }
+
+// `MAX`, `NO_LIMIT`: a constant's name, not a constructor's.
+fn is_shouted(word: &str) -> Bool {
+    let mut all = word.len() > 1;
+    let mut i = 0;
+    while({ all and { i < word.len() } }) {
+        let b = int(word.byte(i));
+        all = (b >= 65 and { b <= 90 }) or { b >= 48 and { b <= 57 } } or { b == 95 };
+        i = i + 1
+    };
+    all
+}
+
+// The type of a token by its kind and the tokens around it, NONE for none.
+fn by_tokens(text: &str, t: Token, prev: Option<Token>, next: Option<Token>) -> i64 {
     match(t.kind) {
-        Kind::Comment => 1,
-        Kind::Text => 2, Kind::Char => 2, Kind::Bytes => 2,
-        Kind::Int => 3, Kind::Float => 3, Kind::Byte => 3,
-        Kind::Op => 4,
-        Kind::Lifetime => 9,
-        Kind::Ident =>
+        TokenKind::Comment => COMMENT,
+        TokenKind::Text => STRING, TokenKind::Char => STRING, TokenKind::Bytes => STRING,
+        TokenKind::Int => NUMBER, TokenKind::Float => NUMBER, TokenKind::Byte => NUMBER,
+        TokenKind::Op => OPERATOR,
+        TokenKind::Lifetime => TYPE_PARAMETER,
+        TokenKind::Ident =>
             let word = text.slice(t.start, t.end);
             let after = fn(p: &str) { match(next) { Some(n) => text.slice(n.start, n.end) == p, None => false } };
-            if(is_keyword(word)) { 0 }
-            else { if(is_primitive(word) or { int(text.byte(t.start)) >= 65 and { int(text.byte(t.start)) <= 90 } }) { 7 }
-            else { if(after("(") or { match(prev) { Some(p) => text.slice(p.start, p.end) == "fn", None => false } }) { 6 }
-            else { if(after("::")) { 8 } else { 5 } } } },
-        _ => 0 - 1
+            if(is_keyword(word)) { KEYWORD }
+            else { if(is_primitive(word) or { is_capital(word) }) { TYPE }
+            else { if(after("(") or { match(prev) { Some(p) => text.slice(p.start, p.end) == "fn", None => false } }) { FUNCTION }
+            else { if(after("::")) { NAMESPACE } else { VARIABLE } } } },
+        _ => NONE
     }
 }
 
+// The names of a path written in a node, `a::B::c` (its own words, in
+// order), and which of them the token `i` is.
+fn segment(t: &Tree, n: usize, i: usize) -> (Vec<usize>, usize) {
+    let own = Tree::own_tokens(t, n);
+    let mut segs = Vec::new();
+    let mut at = 0;
+    let mut k = 0;
+    while({ k < own.len() }) {
+        if(t.tokens[own[k]].kind == TokenKind::Ident) {
+            if(own[k] == i) { at = segs.len() } else { () };
+            Vec::push(&mut segs, own[k])
+        } else { () };
+        k = k + 1
+    };
+    (segs, at)
+}
+
+// A segment of a path before its last: a type's name or a module's.
+fn leading(word: &str) -> i64 { if(is_capital(word)) { TYPE } else { NAMESPACE } }
+
+// Whether a pattern is a parameter's: inside patterns only, up to a `Param`.
+fn in_param(t: &Tree, up: &Vec<usize>, n: usize) -> Bool {
+    let mut p = n;
+    while({ p > 0 and { is_pattern(Tree::kind(t, p)) } }) { p = up[p] };
+    Tree::kind(t, p) == Kind::Param
+}
+
+// Whether a node is what a call calls.
+fn is_callee(t: &Tree, up: &Vec<usize>, n: usize) -> Bool {
+    let p = up[n];
+    n > 0 and { Tree::kind(t, p) == Kind::CallExpr } and { p + 1 == n }
+}
+
+// Whether a declaration is in an implementation or a trait.
+fn in_type(t: &Tree, up: &Vec<usize>, n: usize) -> Bool {
+    let mut p = up[n];
+    while({ p > 0 and { Tree::kind(t, p) == Kind::Attr } }) { p = up[p] };
+    Tree::kind(t, p) == Kind::Impl or { Tree::kind(t, p) == Kind::Trait }
+}
+
+// The type of the name `i` by where it is in the tree, NONE where that
+// says nothing.
+fn by_tree(t: &Tree, up: &Vec<usize>, n: usize, i: usize) -> i64 {
+    let k = Tree::kind(t, n);
+    let word = Tree::token_text(t, i);
+    let is_name = match(Tree::name(t, n)) { Some(m) => m == i, None => false };
+    if(is_named_fn(k) or { k == Kind::EffectOp } or { k == Kind::Coerce }) {
+        if(not(is_name)) { NONE } else { if(k == Kind::TraitFn or { k == Kind::Fn and { in_type(t, up, n) } }) { METHOD } else { FUNCTION } }
+    }
+    else { if(k == Kind::Struct or { k == Kind::Enum } or { k == Kind::Trait } or { k == Kind::Effect } or { k == Kind::TypeAlias }
+        or { k == Kind::TraitType } or { k == Kind::ImplType }) { if(is_name) { TYPE } else { NONE } }
+    else { if(k == Kind::Variant) { if(is_name) { ENUM_MEMBER } else { NONE } }
+    else { if(k == Kind::Field) { if(is_name) { PROPERTY } else { NONE } }
+    else { if(k == Kind::Mod) { if(is_name) { NAMESPACE } else { NONE } }
+    else { if(k == Kind::Const or { k == Kind::TraitConst } or { k == Kind::ImplConst } or { k == Kind::Let }) { if(is_name) { VARIABLE } else { NONE } }
+    else { if(k == Kind::GenericParam) { if(is_name) { TYPE_PARAMETER } else { NONE } }
+    else { if(k == Kind::NamePat or { k == Kind::MutPat } or { k == Kind::LetPat }) {
+        let (segs, at) = segment(t, n, i);
+        if(at + 1 < segs.len()) { leading(word) }
+        else { if(segs.len() == 1 or { k != Kind::NamePat }) {
+            // (A name bound, or a constructor or a constant matched.)
+            if(not(is_capital(word))) { if(in_param(t, up, n)) { PARAMETER } else { VARIABLE } }
+            else { if(is_shouted(word)) { VARIABLE } else { ENUM_MEMBER } }
+        } else { if(is_shouted(word)) { VARIABLE } else { ENUM_MEMBER } } }
+    }
+    else { if(k == Kind::CtorPat) {
+        let (segs, at) = segment(t, n, i);
+        if(at + 1 < segs.len()) { leading(word) } else { ENUM_MEMBER }
+    }
+    else { if(k == Kind::RecordPat or { k == Kind::NameExpr and { is_record_path(t, up, n) } }) { record_path(t, n, i) }
+    // (A field named, or one written alone: what it binds or reads.)
+    else { if(k == Kind::RecordField) { if(Tree::own_token(t, n, ":").is_some()) { PROPERTY } else { VARIABLE } }
+    else { if(k == Kind::FieldExpr) { if(is_callee(t, up, n)) { METHOD } else { PROPERTY } }
+    else { if(k == Kind::NameExpr) {
+        let (segs, at) = segment(t, n, i);
+        if(at + 1 < segs.len()) { leading(word) }
+        else { if(is_callee(t, up, n)) { if(is_capital(word)) { ENUM_MEMBER } else { FUNCTION } }
+        else { if(is_capital(word)) { if(is_shouted(word)) { VARIABLE } else { ENUM_MEMBER } } else { VARIABLE } } }
+    }
+    else { if(k == Kind::PathType or { k == Kind::Bound }) {
+        let (segs, at) = segment(t, n, i);
+        if(at + 1 < segs.len()) { leading(word) } else { TYPE }
+    }
+    else { if(k == Kind::AssocArg) { TYPE }
+    else { if(k == Kind::UseTree) {
+        // (A module or a type before `::`; at the end, what is used.)
+        let own = Tree::own_tokens(t, n);
+        let mut k2 = 0;
+        while({ k2 < own.len() and { own[k2] != i } }) { k2 = k2 + 1 };
+        if(k2 + 1 < own.len() and { Tree::token_text(t, own[k2 + 1]) == "::" }) { leading(word) }
+        else { if(is_capital(word)) { TYPE } else { FUNCTION } }
+    }
+    else { if(k == Kind::BinaryExpr or { k == Kind::PrefixExpr } or { k == Kind::Fixity }) { OPERATOR }
+    else { if(k == Kind::Attr) { DECORATOR }
+    else { NONE } } } } } } } } } } } } } } } } } }
+}
+
+// Whether a name is the path of a record built, `a::Point { .. }`.
+fn is_record_path(t: &Tree, up: &Vec<usize>, n: usize) -> Bool {
+    let p = up[n];
+    n > 0 and { Tree::kind(t, p) == Kind::RecordExpr } and { p + 1 == n }
+}
+
+// A segment of the path of a record built or matched: the last a struct's
+// name, or a constructor's after a type's (`Shape::Box`).
+fn record_path(t: &Tree, n: usize, i: usize) -> i64 {
+    let word = Tree::token_text(t, i);
+    let (segs, at) = segment(t, n, i);
+    if(at + 1 < segs.len()) { leading(word) }
+    else { if(at > 0 and { is_capital(Tree::token_text(t, segs[at - 1])) }) { ENUM_MEMBER } else { TYPE } }
+}
+
+// In each function's body, the names its parameters are named: its
+// parameters.
+fn parameters(t: &Tree, owner: &Vec<usize>, types: &mut Vec<i64>) {
+    let mut f = 0;
+    while({ f < t.nodes.len() }) {
+        let k = Tree::kind(t, f);
+        if(k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::FnExpr }) {
+            match((Tree::child(t, f, Kind::Params), Tree::fn_body(t, f))) {
+                (Some(ps), Some(body)) =>
+                    let mut names = Vec::new();
+                    let mut i = t.nodes[ps].start;
+                    while({ i < t.nodes[ps].end }) { if(types[i] == PARAMETER) { Vec::push(&mut names, i) } else { () }; i = i + 1 };
+                    if(names.len() > 0) {
+                        let mut j = t.nodes[body].start;
+                        while({ j < t.nodes[body].end }) {
+                            if(types[j] == VARIABLE and { Tree::kind(t, owner[j]) == Kind::NameExpr } and { Tree::own_tokens(t, owner[j]).len() == 1 }) {
+                                let word = Tree::token_text(t, j);
+                                let mut m = 0;
+                                while({ m < names.len() }) { if(Tree::token_text(t, names[m]) == word) { types[j] = PARAMETER } else { () }; m = m + 1 }
+                            } else { () };
+                            j = j + 1
+                        }
+                    } else { () },
+                _ => ()
+            }
+        } else { () };
+        f = f + 1
+    }
+}
+
+// The type of each token.
+fn types_of(t: &Tree) -> Vec<i64> {
+    let text = t.text.as_str();
+    let owner = owners(t);
+    let up = parents(t);
+    let count = t.tokens.len();
+    let mut types = Vec::with_capacity(count);
+    let mut prev: Option<Token> = None;
+    let mut i = 0;
+    while({ i < count }) {
+        let tok = t.tokens[i];
+        let kind = if(tok.kind == TokenKind::Space) { NONE } else {
+            // (The next token that is not trivia.)
+            let mut j = i + 1;
+            while({ j < count and { is_trivia(t.tokens[j].kind) } }) { j = j + 1 };
+            let next = if(j < count) { Some(t.tokens[j]) } else { None };
+            let base = by_tokens(text, tok, prev, next);
+            if(base == VARIABLE or { base == FUNCTION } or { base == TYPE } or { base == NAMESPACE }) {
+                let refined = by_tree(t, &up, owner[i], i);
+                if(refined == NONE) { base } else { refined }
+            } else { base }
+        };
+        Vec::push(&mut types, kind);
+        if(not(is_trivia(tok.kind))) { prev = Some(tok) } else { () };
+        i = i + 1
+    };
+    parameters(t, &owner, &mut types);
+    types
+}
+
 // The protocol's `data` for a source.
-pub fn semantic_tokens(text: &str) -> Json {
-    let src = text.as_bytes();
-    let starts = line_starts(src);
-    let tokens = lex(text);
+pub fn semantic_tokens(s: &Source) -> Json {
+    let t = &s.tree;
+    let src = t.text.as_str().as_bytes();
+    let starts = &s.starts;
+    let types = types_of(t);
     let mut data = Vec::new();
     let mut last_line = 0;
     let mut last_col = 0;
-    let mut prev: Option<Token> = None;
     let mut i = 0;
-    while({ i < Vec::len(&tokens) }) {
-        let t = *Vec::index(&tokens, i);
-        if(t.kind == Kind::Space) { () } else {
-            // (The next token that is not trivia.)
-            let mut j = i + 1;
-            while({ j < Vec::len(&tokens) and { is_trivia(Vec::index(&tokens, j).kind) } }) { j = j + 1 };
-            let next = if(j < Vec::len(&tokens)) { Some(*Vec::index(&tokens, j)) } else { None };
-            let kind = kind_of(text, &tokens, i, prev, next);
-            if(kind >= 0) {
-                // (A piece for each line it is on.)
-                let mut from = t.start;
-                while({ from < t.end }) {
-                    let (line, col) = position(src, &starts, from);
-                    let le = line_end(src, &starts, line);
-                    let to = if(t.end < le) { t.end } else { le };
-                    let (_, end_col) = position(src, &starts, to);
-                    if(end_col > col) {
-                        Vec::push(&mut data, Json::from_i64((line - last_line) as i64));
-                        Vec::push(&mut data, Json::from_i64(if(line == last_line) { (col - last_col) as i64 } else { col as i64 }));
-                        Vec::push(&mut data, Json::from_i64((end_col - col) as i64));
-                        Vec::push(&mut data, Json::from_i64(kind));
-                        Vec::push(&mut data, Json::from_i64(0));
-                        last_line = line;
-                        last_col = col
-                    } else { () };
-                    from = if(line + 1 < Vec::len(&starts)) { *Vec::index(&starts, line + 1) } else { t.end }
-                }
-            } else { () };
-            if(not(is_trivia(t.kind))) { prev = Some(t) } else { () }
-        };
+    while({ i < t.tokens.len() }) {
+        let tok = t.tokens[i];
+        let kind = types[i];
+        if(kind >= 0) {
+            // (A piece for each line it is on.)
+            let mut from = tok.start;
+            while({ from < tok.end }) {
+                let (line, col) = position(src, starts, from);
+                let le = line_end(src, starts, line);
+                let to = if(tok.end < le) { tok.end } else { le };
+                let (_, end_col) = position(src, starts, to);
+                if(end_col > col) {
+                    Vec::push(&mut data, Json::from_i64((line - last_line) as i64));
+                    Vec::push(&mut data, Json::from_i64(if(line == last_line) { (col - last_col) as i64 } else { col as i64 }));
+                    Vec::push(&mut data, Json::from_i64((end_col - col) as i64));
+                    Vec::push(&mut data, Json::from_i64(kind));
+                    Vec::push(&mut data, Json::from_i64(0));
+                    last_line = line;
+                    last_col = col
+                } else { () };
+                from = if(line + 1 < starts.len()) { starts[line + 1] } else { tok.end }
+            }
+        } else { () };
         i = i + 1
     };
     Json::Object(Vec::from_array([(String::from("data"), Json::Array(data))]))

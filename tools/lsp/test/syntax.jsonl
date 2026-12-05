@@ -1,0 +1,13 @@
+# Syntax diagnostics from the tree, all of them, published at once; then
+# stage 1's, which stop at the first: where that is the tree's first, the
+# tree's others kept with it. Edited: fewer errors; then fixed: the tree's
+# cleared at once, then stage 1's none. A document where the first error
+# is the lexer's, after characters of two UTF-16 units each.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/syntax.glorious","languageId":"glorious","version":1,"text":"fn main() -> i64 {\n    let x = ;\n    let y = 1 +;\n    x\n}\n\nfn g( -> i64 { 1 }\nstruct S { a: }\n"}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/syntax.glorious","version":2},"contentChanges":[{"text":"fn main() -> i64 {\n    let x = 1;\n    let y = 1 +;\n    x\n}\n\nfn g() -> i64 { 1 }\nstruct S { a: }\n"}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/syntax.glorious","version":3},"contentChanges":[{"text":"fn main() -> i64 {\n    let x = 1;\n    let y = 1 + 2;\n    x + y + g()\n}\n\nfn g() -> i64 { 1 }\nstruct S { a: i64 }\n"}]}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"untitled:Untitled-2","languageId":"glorious","version":1,"text":"fn main() -> i64 {\n    let 😀 = 1;\n    0\n}\nfn f( {\n"}}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

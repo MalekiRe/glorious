@@ -1,0 +1,137 @@
+// Folding ranges from the syntax tree, by lines: each item over lines, and
+// each block, list in brackets and clause over lines (to the line before
+// its closing bracket where that starts a line, so that it stays seen);
+// runs of `use` items and `use` groups in braces (imports); comments over
+// lines and runs of line comments each alone on its line (comments).
+// Where two start on a line, the larger is kept: the client folds a line
+// one way.
+
+use std::vec::{Vec};
+use std::json::{Json};
+use crate::front::lex::{Kind as TokenKind};
+use crate::front::syntax::{Kind, Tree};
+use crate::source::{Source, line};
+use crate::rpc::{member};
+
+const PLAIN: i64 = 0;
+const COMMENT: i64 = 1;
+const IMPORTS: i64 = 2;
+
+// Lines `from..=to` folded, of a kind.
+struct Fold { from: usize, to: usize, kind: i64 }
+impl Use<[0, *]> for Fold {}
+
+fn folds(k: Kind) -> Bool {
+    k == Kind::Fn or { k == Kind::Struct } or { k == Kind::Enum } or { k == Kind::Trait } or { k == Kind::Impl } or { k == Kind::Effect }
+        or { k == Kind::Mod } or { k == Kind::Extern } or { k == Kind::TypeAlias } or { k == Kind::Const } or { k == Kind::Let }
+        or { k == Kind::TraitFn } or { k == Kind::Variant } or { k == Kind::RecordFields } or { k == Kind::TupleFields }
+        or { k == Kind::Block } or { k == Kind::ArmBlock } or { k == Kind::Arm } or { k == Kind::Params } or { k == Kind::ArgList }
+        or { k == Kind::ArrayExpr } or { k == Kind::TupleExpr } or { k == Kind::RecordExpr } or { k == Kind::RecordPat }
+        or { k == Kind::TuplePat } or { k == Kind::Where } or { k == Kind::LetStmt } or { k == Kind::UnsafeBlock } or { k == Kind::LabelScope }
+}
+
+// Whether only spaces are before a byte on its line.
+fn starts_line(s: &Source, at: usize) -> Bool {
+    let src = s.tree.text.as_str().as_bytes();
+    let mut i = s.starts[line(s, at)];
+    while({ i < at and { int(src[i]) == 32 or { int(src[i]) == 9 } } }) { i = i + 1 };
+    i == at
+}
+
+fn closing(word: &str) -> Bool { word == "}" or { word == ")" } or { word == "]" } }
+
+fn push(out: &mut Vec<Fold>, from: usize, to: usize, kind: i64) {
+    if(to > from) { Vec::push(out, Fold { from: from, to: to, kind: kind }) } else { () }
+}
+
+// The nodes'.
+fn nodes(s: &Source, out: &mut Vec<Fold>) {
+    let t = &s.tree;
+    let mut n = 1;
+    while({ n < t.nodes.len() }) {
+        let node = t.nodes[n];
+        let k = node.kind;
+        let group = k == Kind::UseTree and { Tree::own_token(t, n, "{").is_some() };
+        if(node.end > node.start and { folds(k) or { group } }) {
+            let first = t.tokens[node.start];
+            let last = t.tokens[node.end - 1];
+            let to = line(s, last.start);
+            let shown = closing(Tree::token_text(t, node.end - 1)) and { starts_line(s, last.start) } and { to > 0 };
+            push(out, line(s, first.start), if(shown) { to - 1 } else { to }, if(group) { IMPORTS } else { PLAIN })
+        } else { () };
+        n = n + 1
+    }
+}
+
+// The runs of `use` items among the items of the file and of each module.
+fn uses(s: &Source, out: &mut Vec<Fold>) {
+    let t = &s.tree;
+    let mut n = 0;
+    while({ n < t.nodes.len() }) {
+        if(n == 0 or { Tree::kind(t, n) == Kind::Mod }) {
+            let items = Tree::children(t, n);
+            let mut k = 0;
+            while({ k < items.len() }) {
+                let mut j = k;
+                while({ j < items.len() and { Tree::kind(t, Tree::inner_item(t, items[j])) == Kind::Use } }) { j = j + 1 };
+                if(j > k + 1) {
+                    let (from, _) = Tree::span(t, items[k]);
+                    let (_, to) = Tree::span(t, items[j - 1]);
+                    push(out, line(s, from), line(s, to - 1), IMPORTS);
+                    k = j
+                } else { k = k + 1 }
+            }
+        } else { () };
+        n = n + 1
+    }
+}
+
+// The comments'.
+fn comments(s: &Source, out: &mut Vec<Fold>) {
+    let t = &s.tree;
+    // (The run of line comments going on: its first line and its last.)
+    let mut run: Option<(usize, usize)> = None;
+    let mut i = 0;
+    while({ i < t.tokens.len() }) {
+        let tok = t.tokens[i];
+        if(tok.kind == TokenKind::Comment) {
+            let at = line(s, tok.start);
+            if(Tree::token_text(t, i).starts_with("//") and { starts_line(s, tok.start) }) {
+                run = match(run) {
+                    Some((a, b)) => if(at == b + 1) { Some((a, at)) } else { push(out, a, b, COMMENT); Some((at, at)) },
+                    None => Some((at, at))
+                }
+            } else {
+                match(run) { Some((a, b)) => push(out, a, b, COMMENT), None => () };
+                run = None;
+                push(out, at, line(s, tok.end - 1), COMMENT)
+            }
+        } else { if(tok.kind != TokenKind::Space) {
+            match(run) { Some((a, b)) => push(out, a, b, COMMENT), None => () };
+            run = None
+        } else { () } };
+        i = i + 1
+    };
+    match(run) { Some((a, b)) => push(out, a, b, COMMENT), None => () }
+}
+
+pub fn folding_ranges(s: &Source) -> Json {
+    let mut all = Vec::new();
+    nodes(s, &mut all);
+    uses(s, &mut all);
+    comments(s, &mut all);
+    Vec::sort_by(&mut all, fn(a, b) { a.from < b.from or { a.from == b.from and { a.to > b.to } } });
+    let mut out = Vec::new();
+    let mut i = 0;
+    while({ i < all.len() }) {
+        let f = all[i];
+        if(i == 0 or { all[i - 1].from != f.from }) {
+            let mut members = Vec::from_array([member("startLine", Json::from_i64(f.from as i64)), member("endLine", Json::from_i64(f.to as i64))]);
+            if(f.kind == COMMENT) { Vec::push(&mut members, member("kind", Json::from_str("comment"))) }
+            else { if(f.kind == IMPORTS) { Vec::push(&mut members, member("kind", Json::from_str("imports"))) } else { () } };
+            Vec::push(&mut out, Json::Object(members))
+        } else { () };
+        i = i + 1
+    };
+    Json::Array(out)
+}
