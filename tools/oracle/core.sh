@@ -9,8 +9,15 @@
 # the second and says whether what they make is the first, or the first
 # line that differs; and from the Core as elaborated, with its types
 # (`NAME.typed`), runs the whole chain, its typed lowering, its passes and
-# its bytecode, against each of those. A program the compiler refuses is
-# counted, not compared. With `WRITE=1` stage 2's files are kept beside (`NAME.s2.gbc`).
+# its bytecode, against each of those; and from the Core as the elaborator
+# gives it, its constants not yet worked out and its types not found, with
+# what the checker found (`NAME.elab`), its constants worked out
+# (`stage2::comptime`) and its types found (`stage2::hints`), the two
+# against `NAME.typed`, and then the same chain. A program the compiler
+# refuses is counted, not compared;
+# one whose compile the oracle could not repeat to its types
+# (`NAME.elab.err`) is counted too. With `WRITE=1` stage 2's files are
+# kept beside (`NAME.s2.gbc`, `NAME.s2.typed`).
 #
 # The oracle is the compiler's library linked with `Core.lean` as a program
 # of its own, from the objects its last build left (`.lake/build/ir`): run
@@ -60,9 +67,11 @@ for d in "$out"/core/*/; do
     (cd "$root" && xargs -P "$jobs" -n 16 sh -c 'lake env lean --run tools/oracle/Core.lean "$@" "'"$d"'"' _ < "$d/files")
   fi
 done
-"$out/corecheck" --typed --passes ${WRITE:+--write} "$out"/core/*/ | sed '$d' > "$out/check.txt"
-refused=$(find "$out/core" -name '*.err' | wc -l)
-echo "$# programs; $refused refused by the compiler; bytecode: $(tail -n 1 "$out/check.txt");" \
+"$out/corecheck" --elab --typed --passes ${WRITE:+--write} "$out"/core/*/ | sed '$d' > "$out/check.txt"
+refused=$(find "$out/core" -name '*.err' ! -name '*.elab.err' | wc -l)
+unrepeated=$(find "$out/core" -name '*.elab.err' | wc -l)
+echo "$# programs; $refused refused by the compiler; $unrepeated not repeated to the types; bytecode: $(tail -n 1 "$out/check.txt");" \
   "passes: $(tail -n 2 "$out/check.txt" | head -n 1); whole chain: $(tail -n 3 "$out/check.txt" | head -n 1);" \
+  "from the elaborated Core: $(tail -n 4 "$out/check.txt" | head -n 1);" \
   "differences (in $out):"
 grep -v ' same$' "$out/check.txt" || true

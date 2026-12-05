@@ -11,6 +11,13 @@ and compare. Run with
 * `NAME.core`, the Core after its passes (`Core.Program.forMachines`): what
   `compile` lays out as code;
 * `NAME.pre.core`, the Core before them, as `compile` is given it;
+* `NAME.elab`, the Core before that, as elaborated (`Elab.elabProgram`'s
+  `program`, its blocks of bytes written where they are used, its
+  constants not yet worked out), with which functions work out a constant
+  (`Elab.Output.consts`) and what the type finding (`Hints.typesOf`) reads
+  besides: its environment (`Hints.Env`), of the functions as elaborated,
+  those whose constants `Comptime.evaluate` works out too;
+  `NAME.elab.err` where that cannot be written;
 * `NAME.typed`, the Core before that, as elaborated (`Compiled.checked`,
   its blocks of bytes gathered: `Program.internStatics`), with the types
   the typed lowering lowers it by (`Lower.lowered`), which make
@@ -231,6 +238,141 @@ partial def clause (c : Core.Clause) : M Unit := do
   put s!"{← laids c.lays} {nums (c.plain.toList.map fun b => if b then 1 else 0)}"
 end
 
+
+/-! ## What the type finding is given
+
+`compileSource` with nothing kept (`stages`, `firsts`, `checkKept` empty, as
+`compileFile` with `GLORIOUS_FRESH`), as far as what `Hints.typesOf` is
+given: the declared items, what was elaborated, the table of names, and
+what the checker found of each node. Written out from `Driver.lean`, which
+keeps them to itself; `typesOf` of them is checked against the compile's
+own types (`main`). -/
+
+structure ElabInputs where
+  declared : List Syntax.Item
+  /-- What was elaborated, before its constants are worked out
+  (`Comptime.evaluate`), and after. -/
+  pre : Elab.Output
+  out : Elab.Output
+  names : Syntax.Names
+  nodeTys : Std.HashMap Syntax.FnName (Std.HashMap Nat Syntax.TypeExpr)
+  nodeInsts : Std.HashMap Syntax.FnName (Std.HashMap Nat (List (Syntax.InstKey × Option Syntax.TypeExpr)))
+  implTypes : Std.HashMap Syntax.FnName (List (String × Syntax.TypeExpr))
+  projTypes : Std.HashMap Syntax.FnName (List ((Nat × String) × Syntax.TypeExpr))
+  ctorNames : Array String
+
+def elabInputs (src : String) (files : List (List String × String)) : Except String ElabInputs := do
+  let check := true
+  let few := false
+  let lexed ← ((([], src) :: files)).mapM fun (path, text) => do pure (path, ← Syntax.lex text)
+  let (prelude, items, _, _, _) ← parseProgram src files check few lexed {} none {} none
+  let front : Syntax.Flat.FrontJobs := { kept := {}, keep := false }
+  let resolved ← Syntax.Modules.resolve prelude items none
+  checkUnsafeImpls resolved.items
+  let (firstItems, unitItems) := unitsOfFlat resolved.items resolved.info.unitUses
+  let resolved := { resolved with items :=
+    firstItems ++ unitItems.flatMap (fun (k, is) => Syntax.Item.unit k :: is) }
+  let shownName := fun (name : String) =>
+    match resolved.info.text with
+    | some (textEnd, textChar) =>
+      if name == textEnd then Syntax.textEndName
+      else if name == textChar then Syntax.textCharName
+      else Syntax.lastSegment name
+    | none => Syntax.lastSegment name
+  let (all, front) ← Syntax.Flat.expandAliases resolved.items front
+  let (all, _) := Syntax.Flat.fillDefaults all front
+  let withStd := usesStd src files && !hasText src "#![no_std]"
+    && !(few && (neededStd (src :: files.map (·.2))).isSome)
+    && !((src :: files.map (·.2)).any mentionsReflection)
+  let first : Except String (Nat × Check.St) := if withStd then checkedStd.get else checkedPrelude.get
+  let all := match first with
+    | .ok (count, _) => if few && check then all.take count ++ withoutUnreached resolved.info (all.drop count) else all
+    | .error _ => all
+  let all := match first with
+    | .ok (count, _) => all.take count ++ Elab.splitFieldItems all (all.drop count)
+    | .error _ => Elab.splitFieldItems all all
+  let all := all.map Syntax.Item.compact
+  let seed := mixHash (hash withStd) (hash few)
+  let unitList := match first with
+    | .ok (count, _) => (unitsOfFlat (all.drop count) resolved.info.unitUses).2
+    | .error _ => []
+  let units := unitList.map (fun (u : String × List Syntax.Item) => u.2)
+  let library := unitList.length - 1
+  let infoKeys := unitList.zipIdx.map fun ((k, is), i) =>
+    (unitInfoKey resolved.info ((unitList.take i).map (·.1)) k is, hash k)
+  let names :=
+    let tableOf := fun (st : Check.St) => { st.modules.names with nodes := st.tyIds.map }
+    let fromFirst := match first with
+      | .ok (_, st) => tableOf st
+      | .error _ => {}
+    let own := (unitList.getLast?.map (·.1)).getD ""
+    let libraryItems := (all.foldl (fun (acc : Array Syntax.Item × Bool) item => match item with
+      | .unit k => (acc.1.push item, k == own)
+      | _ => if acc.2 then acc else (acc.1.push item, acc.2)) (#[], false)).1.toList
+    let fromLibrary := namesOf libraryItems resolved.info fromFirst.rebase
+    namesOf all resolved.info fromLibrary
+  let resolved := { resolved with info := { resolved.info with names } }
+  let all := all.map (Syntax.Flat.Item.numbered names)
+  let first := first.map fun (count, st) => ((withoutUnitMarksFlat (all.take count)).length, st)
+  let all := withoutUnitMarksFlat all
+  let cut := fun (rest : List Syntax.Item) =>
+    if (units.map List.length).sum == rest.length then
+      ((units.foldl (fun (acc : List (List Syntax.Item) × List Syntax.Item) (u : List Syntax.Item) =>
+        (acc.1 ++ [acc.2.take u.length], acc.2.drop u.length)) ([], rest)).1).zip infoKeys
+    else [(rest, hash resolved.info, hash "program")]
+  let checkOnce := fun (all : List Syntax.Item) =>
+    match check, resolved.info.shadowed, first with
+    | true, false, .ok (count, first) =>
+      Check.checkUnitsKept { first with lenient := false, reachOnly := false } (cut (all.drop count)) resolved.info (mixHash seed (hash count)) {}
+        (library := if (units.map List.length).sum == (all.drop count).length then library else 0)
+        (groupsKept := none)
+    | true, true, .ok (count, _) =>
+      Check.checkUnitsKept {} ((all.take count, hash resolved.info.text, hash "prelude") :: cut (all.drop count))
+        resolved.info (mixHash seed 77) {} (own := false)
+    | _, _, _ => ((Check.checkProgram all resolved.info).map (·, [], [], #[])).mapError (fun e => ({ msg := e } : Syntax.Said))
+  let checked := checkOnce all
+  let all := match checked with
+    | .ok (blocks, _) => Elab.decidedProgram blocks all
+    | .error _ => all
+  let blocks ← match checked with
+    | .ok (blocks, _, _, _) => pure (some blocks)
+    | .error e =>
+      let consts : Std.HashMap String Syntax.ConstOf := all.foldl (fun m item =>
+        (Syntax.Item.bodies item).foldl (fun m (n, b) => match b.comptime with
+          | some c => m.insert n c
+          | none => m) m) {}
+      throw (e.withConsts (consts[·]?)).render
+  let all := Syntax.Item.withoutIntrinsics all
+  let written := Elab.declaredOf all
+  let all := Elab.eraseLifetimes all
+  let lowering ← match blocks with
+    | some b => do pure (some (← Elab.lowering b written all))
+    | none => pure none
+  let blocks := match lowering with
+    | some L => some L.blocks
+    | none => blocks
+  let roots := ["main"]
+  let (all, lowered) ← do
+    match lowering with
+    | some L =>
+      let st ← L.reach { L.start with kept := {} } (roots.filterMap L.names.fn?)
+      let items := L.items st
+      pure (Elab.reachable st.names roots items, some st)
+    | none => pure (Elab.reachable resolved.info.names roots all, none)
+  let declared := Elab.withDeclared written (Elab.declaredOf all)
+    ++ written.filter fun | .impl _ => true | _ => false
+  let names := match lowered with
+    | some st => st.names
+    | none => resolved.info.names
+  let pre ← Elab.elabProgram all blocks (kept := none) (table := names)
+  let out ← Comptime.evaluate pre
+  let nodeTys := (blocks.map (·.nodeTys)).getD {}
+  let nodeInsts := (blocks.map (·.nodeInsts)).getD {}
+  let (implTypes, projTypes) := match lowering, lowered with
+    | some L, some st => (st.implTypes L.blocks.traits, st.projTypes L.blocks.traits)
+    | _, _ => ({}, {})
+  pure { declared, pre, out, names, nodeTys, nodeInsts, implTypes, projTypes, ctorNames := out.ctorNames.map shownName }
+
 /-- A program in the exchange format. -/
 def program (ctors : Array String) (starts : List Nat) (p : Core.Program) : String := Id.run do
   let body : M Unit := do
@@ -355,6 +497,188 @@ def typesText : Option Lower.Types → String
     let ((), w) := body.run {}
     "\n".intercalate (#["types", s!"tys {w.tys.size}"] ++ w.tys ++ w.out).toList ++ "\n"
 
+
+/-! The environment the type finding reads (`Hints.Env`, as `Hints.envOf`
+makes it), written after the elaborated Core in `NAME.elab`: each written
+type (`TypeExpr`) once in a table, its own before it, named by its place
+(`EREF`); each map by its keys in order.
+
+    env
+    tes N TE...
+    packs TEXTS                 the names that are packs of what an `is`
+                                found (`Names.packOf?`)
+    typeNames TEXTS
+    typeParams N TPS...         each declared type's parameters
+    ctors N (TAG OWNER EREFS)...
+    tagsOf N (OWNER NUMS)...
+    ops N (ID TPS EREFS OPT)...
+    effectOps N (TEXT NUMS)...
+    fns N (FN TPS N OPT... OPT)...      parameters' and result's types written
+    assocs N (TEXT TEXT M (TEXTS EREF)...)...
+    said N (F C I EREF)...
+    names TEXTS                 each function's name (`Output.fnNames`)
+    selfTy N (F EREF)...
+    implSelf N (F EREF)...
+    implTypes N (F M (TEXT EREF)...)...
+    phantoms N (F TEXTS)...
+    projTypes N (F M (J TEXT EREF)...)...
+    insts N (F C I M (KEY OPT)...)...
+    settled NUMS
+
+where
+
+    TE   = `name` TEXT EREFS | `life` TEXT | `tuple` EREFS | `fn` EREFS EREF
+         | `performs` EREF EFFS | `ref` BOOL EREF (`-` | TEXT) | `never` | `hole`
+         | `param` TEXT | `general` N | `proj` J TEXT EREFS | `asked` I
+         | `performsOpen` EREF EFFS | `rigid` TEXT TEXT
+         | `condition` TEXT TEXT N EREFS EREF | `paramAssoc` TEXT TEXT EREFS
+    EFFS = N (TEXT EREFS)...
+    TPS  = N (TEXT KIND TEXTS)...   KIND `type`, `life`, `row`, `undeclared`
+    OPT  = `-` | EREF
+    KEY  = `param` TEXT | `self` | `method` TEXT -/
+
+structure EW where
+  out : Array String := #[]
+  tes : Array String := #[]
+  at_ : Std.HashMap Syntax.TypeExpr Nat := {}
+
+abbrev EM := StateM EW
+
+def eput (s : String) : EM Unit := modify fun w => { w with out := w.out.push s }
+
+def texts (ts : List String) : String := " ".intercalate (toString ts.length :: ts.map text)
+
+mutual
+partial def teRef (t : Syntax.TypeExpr) : EM Nat := do
+  if let some i := (← get).at_[t]? then return i
+  let s ← match t with
+    | .name x args => pure s!"name {text x} {← teRefs args}"
+    | .lifetime x => pure s!"life {text x}"
+    | .tuple args => pure s!"tuple {← teRefs args}"
+    | .fn ps r => pure s!"fn {← teRefs ps} {← teRef r}"
+    | .performs r effs => pure s!"performs {← teRef r} {← effsText effs}"
+    | .ref u t l => pure s!"ref {flag u} {← teRef t} {match l with | some x => text x | none => "-"}"
+    | .never => pure "never"
+    | .hole => pure "hole"
+    | .param x => pure s!"param {text x}"
+    | .general n => pure s!"general {n}"
+    | .proj j x args => pure s!"proj {j} {text x} {← teRefs args}"
+    | .asked i => pure s!"asked {i}"
+    | .performsOpen r effs => pure s!"performsOpen {← teRef r} {← effsText effs}"
+    | .rigid x o => pure s!"rigid {text x} {text o}"
+    | .condition o b n args ty => pure s!"condition {text o} {text b} {n} {← teRefs args} {← teRef ty}"
+    | .paramAssoc p x args => pure s!"paramAssoc {text p} {text x} {← teRefs args}"
+  modify fun w => { w with tes := w.tes.push s, at_ := w.at_.insert t w.tes.size }
+  pure ((← get).tes.size - 1)
+
+partial def teRefs (ts : List Syntax.TypeExpr) : EM String := do
+  let mut parts := #[toString ts.length]
+  for t in ts do parts := parts.push (toString (← teRef t))
+  pure (" ".intercalate parts.toList)
+
+partial def effsText (effs : List (String × List Syntax.TypeExpr)) : EM String := do
+  let mut parts := #[toString effs.length]
+  for (e, args) in effs do parts := parts.push s!"{text e} {← teRefs args}"
+  pure (" ".intercalate parts.toList)
+end
+
+def teOpt : Option Syntax.TypeExpr → EM String
+  | none => pure "-"
+  | some t => do pure (toString (← teRef t))
+
+def kindText : Syntax.ParamKind → String
+  | .type => "type" | .life => "life" | .row => "row" | .undeclared => "undeclared"
+
+def tps (ps : List Syntax.TypeParam) : String :=
+  " ".intercalate (toString ps.length :: ps.map fun p => s!"{text p.name} {kindText p.kind} {texts p.outlives}")
+
+def sortedBy {α β : Type} [Ord α] (xs : List (α × β)) : List (α × β) :=
+  (xs.toArray.qsort fun a b => compare a.1 b.1 == .lt).toList
+
+/-- The constants section of `NAME.elab`: each function that works out a
+constant, in order, and whether it is a copy made for the implementations
+it is given.
+
+    consts N (FN BOOL)... -/
+def constsText (consts : Std.HashMap Nat (Syntax.ConstOf × Bool)) : String :=
+  let cs := (consts.toList.toArray.qsort fun a b => a.1 < b.1).toList
+  "\n".intercalate (s!"consts {cs.length}" :: cs.map fun (f, (_, copy)) => s!"{f} {flag copy}") ++ "\n"
+
+/-- The environment section of `NAME.elab`. -/
+def envText (env : Hints.Env) (names : Syntax.Names) : String :=
+  let d := env.decls
+  let packs := (names.ids.toList.filterMap fun (x, i) => ((names.infos[i]?).bind (·.pack)).map fun _ => x).toArray.qsort (· < ·)
+  let body : EM Unit := do
+    eput s!"packs {texts packs.toList}"
+    eput s!"typeNames {texts d.typeNames.toList}"
+    eput s!"typeParams {d.typeParams.size}"
+    for ps in d.typeParams do eput (tps ps)
+    let ctors := sortedBy d.ctors.toList
+    eput s!"ctors {ctors.length}"
+    for (tag, (owner, fs)) in ctors do eput s!"{tag} {owner} {← teRefs fs}"
+    let tagsOf := sortedBy d.tagsOf.toList
+    eput s!"tagsOf {tagsOf.length}"
+    for (o, ts) in tagsOf do eput s!"{o} {nums ts}"
+    let ops := sortedBy d.ops.toList
+    eput s!"ops {ops.length}"
+    for (id, (ps, payload, res)) in ops do eput s!"{id} {tps ps} {← teRefs payload} {← teOpt res}"
+    let effectOps := sortedBy d.effectOps.toList
+    eput s!"effectOps {effectOps.length}"
+    for (e, ids) in effectOps do eput s!"{text e} {nums ids}"
+    let fns := sortedBy d.fns.toList
+    eput s!"fns {fns.length}"
+    for (f, (ps, annots, ret)) in fns do
+      let mut parts := #[toString f, tps ps, toString annots.length]
+      for a in annots do parts := parts.push (← teOpt a)
+      parts := parts.push (← teOpt ret)
+      eput (" ".intercalate parts.toList)
+    let assocs := (d.assocs.toList.toArray.qsort fun a b => a.1.1 < b.1.1 || (a.1.1 == b.1.1 && a.1.2 < b.1.2)).toList
+    eput s!"assocs {assocs.length}"
+    for ((a, n), vs) in assocs do
+      let mut parts := #[text a, text n, toString vs.length]
+      for (args, body) in vs do parts := parts.push s!"{texts args} {← teRef body}"
+      eput (" ".intercalate parts.toList)
+    let lt3 := fun (a b : Nat × Nat × Nat) => a.1 < b.1 || (a.1 == b.1 && (a.2.1 < b.2.1 || (a.2.1 == b.2.1 && a.2.2 < b.2.2)))
+    let said := (env.said.toList.toArray.qsort fun a b => lt3 a.1 b.1).toList
+    eput s!"said {said.length}"
+    for ((f, c, i), te) in said do eput s!"{f} {c} {i} {← teRef te}"
+    eput s!"names {texts env.names.toList}"
+    let selfTy := sortedBy env.selfTy.toList
+    eput s!"selfTy {selfTy.length}"
+    for (f, te) in selfTy do eput s!"{f} {← teRef te}"
+    let implSelf := sortedBy env.implSelf.toList
+    eput s!"implSelf {implSelf.length}"
+    for (f, te) in implSelf do eput s!"{f} {← teRef te}"
+    let implTypes := sortedBy env.implTypes.toList
+    eput s!"implTypes {implTypes.length}"
+    for (f, ts) in implTypes do
+      let mut parts := #[toString f, toString ts.length]
+      for (x, te) in ts do parts := parts.push s!"{text x} {← teRef te}"
+      eput (" ".intercalate parts.toList)
+    let phantoms := sortedBy env.phantoms.toList
+    eput s!"phantoms {phantoms.length}"
+    for (f, xs) in phantoms do eput s!"{f} {texts xs}"
+    let projTypes := sortedBy env.projTypes.toList
+    eput s!"projTypes {projTypes.length}"
+    for (f, ts) in projTypes do
+      let mut parts := #[toString f, toString ts.length]
+      for ((j, x), te) in ts do parts := parts.push s!"{j} {text x} {← teRef te}"
+      eput (" ".intercalate parts.toList)
+    let insts := (env.insts.toList.toArray.qsort fun a b => lt3 a.1 b.1).toList
+    eput s!"insts {insts.length}"
+    for ((f, c, i), ks) in insts do
+      let mut parts := #[s!"{f} {c} {i}", toString ks.length]
+      for (k, te) in ks do
+        let kt := match k with
+          | .param x => s!"param {text x}"
+          | .self => "self"
+          | .method x => s!"method {text x}"
+        parts := parts.push s!"{kt} {← teOpt te}"
+      eput (" ".intercalate parts.toList)
+    eput s!"settled {nums (env.settled.toList.toArray.qsort (· < ·)).toList}"
+  let ((), w) := body.run {}
+  "\n".intercalate (#["env", s!"tes {w.tes.size}"] ++ w.tes ++ w.out).toList ++ "\n"
+
 def main (args : List String) : IO Unit := do
   let some outDir := args.getLast? | throw (IO.userError "usage: Core.lean FILES... OUT_DIR")
   IO.FS.createDirAll outDir
@@ -368,6 +692,24 @@ def main (args : List String) : IO Unit := do
     | .ok c =>
       let starts := startLocals c
       IO.FS.writeFile (out.toString ++ ".typed") (program c.ctorNames [] c.checked ++ typesText c.types.get)
+      -- (What the type finding is given, and its types of that checked
+      -- against the compile's own: where they differ, the inputs written
+      -- out here are not the compile's, said in `NAME.elab.err`.)
+      match elabInputs src files with
+      | .error e => IO.FS.writeFile (out.toString ++ ".elab.err") s!"the inputs of the type finding: {e}\n"
+      | .ok i =>
+        -- (The environment of the functions as elaborated: of a constant's
+        -- function whose body is its value now, what the checker found
+        -- too, which stage 2 leaves out as it works the constants out.)
+        match Hints.envOf i.declared { i.out with fnNodes := i.pre.fnNodes } i.names i.nodeTys i.nodeInsts i.implTypes i.projTypes,
+            Hints.typesOf i.declared i.out i.names i.nodeTys i.nodeInsts i.implTypes i.projTypes with
+        | .ok env, .ok (types, _) =>
+          if typesText (some types) != typesText c.types.get then
+            IO.FS.writeFile (out.toString ++ ".elab.err") "the type finding of the inputs written out is not the compile's\n"
+          else
+            IO.FS.writeFile (out.toString ++ ".elab")
+              (program i.ctorNames [] i.pre.program ++ constsText i.pre.consts ++ envText env i.names)
+        | .error e, _ | _, .error e => IO.FS.writeFile (out.toString ++ ".elab.err") s!"the type finding: {e}\n"
       IO.FS.writeFile (out.toString ++ ".pre.core") (program c.ctorNames starts c.core)
       IO.FS.writeFile (out.toString ++ ".core") (program c.ctorNames starts c.core.forMachines)
       let bytes := Bytecode.Encode.file c.ctorNames.toList (compile c.core)

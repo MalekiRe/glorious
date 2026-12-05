@@ -172,7 +172,7 @@ pub fn same_row(t: &Types, a: Span, b: Span) -> Bool {
 // ---------------------------------------------------------------- finding
 
 // `Types.withIndex`.
-fn index(t: &mut Types) {
+pub fn index(t: &mut Types) {
     let mut n = 0;
     let mut k = 0;
     while({ k < t.sigs.len() }) { if(t.sigs[k].fun + 1 > n) { n = t.sigs[k].fun + 1 } else { () }; k = k + 1 };
@@ -369,7 +369,7 @@ fn list_repr(t: &Types, l: Span, s: &mut String) {
 
 // ---------------------------------------------------------------- reading
 
-fn new_types() -> Types {
+pub fn new_types() -> Types {
     Types { tys: Vec::new(), lists: Vec::new(), rows: Vec::new(), made: HashMap::new(), sigs: Vec::new(), hints: Vec::new(),
             clause_hints: Vec::new(), datas: Vec::new(), ctors: Vec::new(), pointers: Vec::new(), ops: Vec::new(), main_hints: empty(),
             by_fn_runs: Vec::new(), by_fn: Vec::new(), data_at: HashMap::new(), op_at: HashMap::new() }
@@ -521,4 +521,132 @@ pub fn read_types(r: &mut Reader) -> Option<Types> {
         index(&mut t);
         Some(t)
     }
+}
+
+// ---------------------------------------------------------------- writing
+
+// The types section as the oracle writes it (`typesText`): each type given
+// its place in the text's table where it is first named, its own types
+// before it.
+struct TyWriter { lines: Vec<String>, tys: Vec<String>, at: HashMap<usize, usize> }
+
+fn add_n(s: &mut String, x: usize) { s.push_str(" "); s.push_str(x.to_string().as_str()) }
+
+fn ty_ref(w: &mut TyWriter, t: &Types, ty: usize) -> usize {
+    match(HashMap::get(&w.at, &ty)) {
+        Some(i) => *i,
+        None =>
+            let s = match(t.tys[ty]) {
+                Ty::Int => String::from("int"),
+                Ty::Scalar(b) => String::from("scalar ") + b.to_string().as_str(),
+                Ty::Tuple(fs) => String::from("tuple") + ty_refs(w, t, fs).as_str(),
+                Ty::Data(n, args) => String::from("data ") + n.to_string().as_str() + ty_refs(w, t, args).as_str(),
+                Ty::Fn(ps, r, eff, once, has, env) =>
+                    let mut s = String::from("fn");
+                    s.push_str(ty_refs(w, t, ps).as_str());
+                    let rr = ty_ref(w, t, r);
+                    add_n(&mut s, rr);
+                    s.push_str(row_text(w, t, eff).as_str());
+                    s.push_str(if(once) { " 1" } else { " 0" });
+                    if(has) { s.push_str(ty_refs(w, t, env).as_str()) } else { s.push_str(" -") };
+                    s,
+                Ty::Ref(x) => let rx = ty_ref(w, t, x); String::from("ref ") + rx.to_string().as_str(),
+                Ty::Never => String::from("never")
+            };
+            Vec::push(&mut w.tys, s);
+            let i = w.tys.len() - 1;
+            HashMap::insert(&mut w.at, ty, i);
+            i
+    }
+}
+
+// ` N ref...`.
+fn ty_refs(w: &mut TyWriter, t: &Types, s: Span) -> String {
+    let mut out = String::new();
+    add_n(&mut out, s.len);
+    let mut k = 0;
+    while({ k < s.len }) { let x = ty_ref(w, t, t.lists[s.start + k]); add_n(&mut out, x); k = k + 1 };
+    out
+}
+
+fn row_text(w: &mut TyWriter, t: &Types, s: Span) -> String {
+    let mut out = String::new();
+    add_n(&mut out, s.len);
+    let mut k = 0;
+    while({ k < s.len }) { let (op, ts) = t.rows[s.start + k]; add_n(&mut out, op); out.push_str(ty_refs(w, t, ts).as_str()); k = k + 1 };
+    out
+}
+
+fn hint_text(w: &mut TyWriter, t: &Types, h: Hint) -> String {
+    match(h) {
+        Hint::Ty(x) => let r = ty_ref(w, t, x); String::from("ty ") + r.to_string().as_str(),
+        Hint::Handler(x, row) => let r = ty_ref(w, t, x); String::from("handler ") + r.to_string().as_str() + row_text(w, t, row).as_str(),
+        Hint::Inst(x, ts) => let r = ty_ref(w, t, x); String::from("inst ") + r.to_string().as_str() + ty_refs(w, t, ts).as_str()
+    }
+}
+
+fn hints_lines(w: &mut TyWriter, t: &Types, s: Span) {
+    Vec::push(&mut w.lines, s.len.to_string());
+    let mut k = 0;
+    while({ k < s.len }) { let l = hint_text(w, t, t.hints[s.start + k]); Vec::push(&mut w.lines, l); k = k + 1 }
+}
+
+// The types section of `NAME.typed`, of these types.
+pub fn write_types(t: &Types) -> String {
+    let mut w = TyWriter { lines: Vec::new(), tys: Vec::new(), at: HashMap::new() };
+    Vec::push(&mut w.lines, String::from("sigs ") + t.sigs.len().to_string().as_str());
+    let mut k = 0;
+    while({ k < t.sigs.len() }) {
+        let e = t.sigs[k];
+        let mut s = String::from("entry");
+        add_n(&mut s, e.fun);
+        s.push_str(ty_refs(&mut w, t, e.caps).as_str());
+        s.push_str(ty_refs(&mut w, t, e.params).as_str());
+        let r = ty_ref(&mut w, t, e.ret);
+        add_n(&mut s, r);
+        s.push_str(row_text(&mut w, t, e.eff).as_str());
+        s.push_str(ty_refs(&mut w, t, e.targs).as_str());
+        add_n(&mut s, e.hints.len);
+        Vec::push(&mut w.lines, s);
+        let mut i = 0;
+        while({ i < e.hints.len }) { hints_lines(&mut w, t, t.clause_hints[e.hints.start + i]); i = i + 1 };
+        k = k + 1
+    };
+    Vec::push(&mut w.lines, String::from("datas ") + t.datas.len().to_string().as_str());
+    k = 0;
+    while({ k < t.datas.len() }) {
+        let d = t.datas[k];
+        let mut s = d.name.to_string();
+        s.push_str(ty_refs(&mut w, t, d.args).as_str());
+        add_n(&mut s, d.ctors.len);
+        let mut i = 0;
+        while({ i < d.ctors.len }) { let (tag, fs) = t.ctors[d.ctors.start + i]; add_n(&mut s, tag); s.push_str(ty_refs(&mut w, t, fs).as_str()); i = i + 1 };
+        Vec::push(&mut w.lines, s);
+        k = k + 1
+    };
+    let mut ps = String::from("pointers");
+    add_n(&mut ps, t.pointers.len());
+    k = 0;
+    while({ k < t.pointers.len() }) { add_n(&mut ps, t.pointers[k]); k = k + 1 };
+    Vec::push(&mut w.lines, ps);
+    Vec::push(&mut w.lines, String::from("ops ") + t.ops.len().to_string().as_str());
+    k = 0;
+    while({ k < t.ops.len() }) {
+        let o = t.ops[k];
+        let mut s = o.op.to_string();
+        s.push_str(ty_refs(&mut w, t, o.args).as_str());
+        s.push_str(ty_refs(&mut w, t, o.payload).as_str());
+        if(o.result == NO) { s.push_str(" -") } else { let r = ty_ref(&mut w, t, o.result); add_n(&mut s, r) };
+        Vec::push(&mut w.lines, s);
+        k = k + 1
+    };
+    Vec::push(&mut w.lines, String::from("mainHints"));
+    hints_lines(&mut w, t, t.main_hints);
+    let mut out = String::from("types\ntys ");
+    out.push_str(w.tys.len().to_string().as_str()); out.push_str("\n");
+    k = 0;
+    while({ k < w.tys.len() }) { out.push_str(w.tys[k].as_str()); out.push_str("\n"); k = k + 1 };
+    k = 0;
+    while({ k < w.lines.len() }) { out.push_str(w.lines[k].as_str()); out.push_str("\n"); k = k + 1 };
+    out
 }

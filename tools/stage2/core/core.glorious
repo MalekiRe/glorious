@@ -20,6 +20,7 @@ pub mod blocks;
 pub mod ieee;
 
 use std::vec::{Vec};
+use std::hash::{HashMap};
 
 // A run of `len` items of one of the program's arrays, from `start`.
 pub struct Span { pub start: usize, pub len: usize }
@@ -196,4 +197,101 @@ pub fn binds_of(p: &Program, c: Clause) -> usize {
     let mut k = 0;
     while({ k < c.pats.len }) { n = n + bind_count(p, p.nums[c.pats.start + k]); k = k + 1 };
     n
+}
+
+// Each static operation that has its bytes written out made one of a
+// block of the program's, the same bytes one block
+// (`Program.internStatics`): in order, each function's clauses, then `main`.
+pub fn intern_statics(p: &mut Program) {
+    let mut keys: HashMap<String, usize> = HashMap::new();
+    let mut k = 0;
+    while({ k < p.statics.len() }) {
+        let st = p.statics[k];
+        let key = statics_key(p, st);
+        if(HashMap::contains_key(&keys, &key)) { () } else { HashMap::insert(&mut keys, key, k); () };
+        k = k + 1
+    };
+    let mut f = 0;
+    while({ f < p.fns.len() }) {
+        let cs = p.fns[f];
+        let mut ids: Vec<usize> = Vec::new();
+        let mut i = 0;
+        while({ i < cs.len }) {
+            let c = p.clauses[p.nums[cs.start + i]];
+            let b = intern_tm(p, &mut keys, c.body);
+            Vec::push(&mut p.clauses, Clause { pats: c.pats, body: b, lays: c.lays, plain: c.plain });
+            Vec::push(&mut ids, p.clauses.len() - 1);
+            i = i + 1
+        };
+        let start = p.nums.len();
+        i = 0;
+        while({ i < ids.len() }) { Vec::push(&mut p.nums, ids[i]); i = i + 1 };
+        Vec::replace(&mut p.fns, f, Span { start: start, len: ids.len() });
+        f = f + 1
+    };
+    let m = p.main;
+    let m2 = intern_tm(p, &mut keys, m);
+    p.main = m2
+}
+
+fn statics_key(p: &Program, s: Span) -> String {
+    let mut k = String::new();
+    let mut i = 0;
+    while({ i < s.len }) { k.push_str(p.nums[s.start + i].to_string().as_str()); k.push_str(","); i = i + 1 };
+    k
+}
+
+fn intern_clauses(p: &mut Program, keys: &mut HashMap<String, usize>, cs: Span) -> Span {
+    let mut ids: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while({ i < cs.len }) {
+        let c = p.clauses[p.nums[cs.start + i]];
+        let b = intern_tm(p, keys, c.body);
+        Vec::push(&mut p.clauses, Clause { pats: c.pats, body: b, lays: c.lays, plain: c.plain });
+        Vec::push(&mut ids, p.clauses.len() - 1);
+        i = i + 1
+    };
+    let start = p.nums.len();
+    i = 0;
+    while({ i < ids.len() }) { Vec::push(&mut p.nums, ids[i]); i = i + 1 };
+    Span { start: start, len: ids.len() }
+}
+
+fn intern_tm(p: &mut Program, keys: &mut HashMap<String, usize>, t: usize) -> usize {
+    let made = match(p.tms[t]) {
+        Tm::Mem(MemOp::StaticAt, args, b) =>
+            // (The bytes: what of them are numbers.)
+            let start = p.nums.len();
+            let mut i = 0;
+            while({ i < args.len }) {
+                match(p.atoms[args.start + i]) { Atom::Int(x) => Vec::push(&mut p.nums, if(x < 0i128) { 0 } else { x as usize }), _ => () };
+                i = i + 1
+            };
+            let s = Span { start: start, len: p.nums.len() - start };
+            let key = statics_key(p, s);
+            let at = match(HashMap::get(keys, &key)) {
+                Some(j) => *j,
+                None => Vec::push(&mut p.statics, s); let j = p.statics.len() - 1; HashMap::insert(keys, key, j); j
+            };
+            let b2 = intern_tm(p, keys, b);
+            Vec::push(&mut p.atoms, Atom::Int(at as i128));
+            Tm::Mem(MemOp::StaticAt, Span { start: p.atoms.len() - 1, len: 1 }, b2),
+        Tm::Let(r, b) => let b2 = intern_tm(p, keys, b); Tm::Let(r, b2),
+        Tm::Call(f, a, b) => let b2 = intern_tm(p, keys, b); Tm::Call(f, a, b2),
+        Tm::Handle(r, o, c, th, b) => let b2 = intern_tm(p, keys, b); Tm::Handle(r, o, c, th, b2),
+        Tm::Perform(o, a, b) => let b2 = intern_tm(p, keys, b); Tm::Perform(o, a, b2),
+        Tm::Label(th, b) => let b2 = intern_tm(p, keys, b); Tm::Label(th, b2),
+        Tm::Guard(c, th, b) => let b2 = intern_tm(p, keys, b); Tm::Guard(c, th, b2),
+        Tm::Cancel(k, b) => let b2 = intern_tm(p, keys, b); Tm::Cancel(k, b2),
+        Tm::Cell(i, th, b) => let b2 = intern_tm(p, keys, b); Tm::Cell(i, th, b2),
+        Tm::CellL(l, i, th, b) => let b2 = intern_tm(p, keys, b); Tm::CellL(l, i, th, b2),
+        Tm::Lend(u, r, th, pre, post, b) => let b2 = intern_tm(p, keys, b); Tm::Lend(u, r, th, pre, post, b2),
+        Tm::Mem(o, a, b) => let b2 = intern_tm(p, keys, b); Tm::Mem(o, a, b2),
+        Tm::Host(id, a, b) => let b2 = intern_tm(p, keys, b); Tm::Host(id, a, b2),
+        Tm::Case(a, cs, b) => let c2 = intern_clauses(p, keys, cs); let b2 = intern_tm(p, keys, b); Tm::Case(a, c2, b2),
+        Tm::CaseTail(a, cs) => let c2 = intern_clauses(p, keys, cs); Tm::CaseTail(a, c2),
+        Tm::Repeat(r, o, c, b) => let b2 = intern_tm(p, keys, b); Tm::Repeat(r, o, c, b2),
+        x => x
+    };
+    push_tm(p, made)
 }

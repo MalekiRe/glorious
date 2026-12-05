@@ -1,0 +1,5 @@
+// The type finding of stage 2 (`Glorious/Hints.lean`): from the elaborated
+// Core and what the checker found (`env`), Core's types, what the typed
+// lowering lowers it by (`find`, `lower::types`).
+pub mod env;
+pub mod find;

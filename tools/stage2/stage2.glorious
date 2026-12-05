@@ -1,8 +1,12 @@
 // The back end of the compiler of stage 2: Core, the kernel language the
-// front end elaborates a program to (`core`), its lowering by its types
-// (`lower`), and its bytecode (`bytecode`), each as the compiler of stage 1
-// has it (`Glorious/Core`, `Glorious/Lower`, `Glorious/Bytecode`,
+// front end elaborates a program to (`core`), its constants worked out at
+// compile time (`comptime`), the finding of its types (`hints`), its
+// lowering by them (`lower`), and its bytecode (`bytecode`), each as the
+// compiler of stage 1 has it (`Glorious/Core`, `Glorious/Comptime.lean`,
+// `Glorious/Hints.lean`, `Glorious/Lower`, `Glorious/Bytecode`,
 // `Glorious/Compile.lean`).
 pub mod core;
 pub mod bytecode;
 pub mod lower;
+pub mod hints;
+pub mod comptime;
