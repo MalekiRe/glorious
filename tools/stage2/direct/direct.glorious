@@ -18,12 +18,13 @@ use crate::front::names::{
     K_FN, K_BLOCK_FN, K_TYPE, K_CTOR, K_EFFECT, K_OP, K_METHOD, K_TRAIT, K_CONST, NO as NAMES_NO
 };
 use crate::front::names::model::{ftree};
+use crate::front::names::scope::{path_text};
 use crate::front::types::{Cx, check_library_item};
 use crate::front::types::model::{
-    find, kid, parts, fn_params, fn_ret, fn_row, callable, push_node, subst, show,
+    find, kid, parts, fn_params, fn_ret, fn_row, callable, reference, push_node, subst, show,
     T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_RIGID, T_LIFE, T_PARAM, T_EFF, T_ROW, T_ASSOC, NONE
 };
-use crate::front::types::declare::{fn_sig, impl_fn_sig, method_sig, ctor_info, type_info, trait_info, lookup, last_name_token};
+use crate::front::types::declare::{fn_sig, impl_fn_sig, method_sig, ctor_info, type_info, trait_info, lookup, last_name_token, type_children};
 use crate::front::types::infer::{lang_fn, const_type};
 use crate::stage2::core::{
     Span, empty, Atom, IntOp, Prim, Rhs, MemOp, Pat, Tm, Clause, Program, new_program
@@ -275,7 +276,9 @@ struct LowerEnv {
     lib_files_resolved: HashMap<usize, Bool>,
     lib_items_checked: HashMap<String, Bool>,
     pending_refs: Vec<(usize, usize, usize)>,
-    cur_match_scrut: usize
+    cur_match_scrut: usize,
+    drop_impl_fns: Vec<usize>,
+    in_drop_fn: Bool
 }
 
 // Per-function lexical environment (explicitly scoped per function/clause!).
@@ -4275,6 +4278,109 @@ fn local_is_borrowed_node(p: &Source, file: usize, t: &Tree, n: usize, lid: usiz
     }
 }
 
+fn collect_drop_impl_fns(p: &Source, cx: &Cx) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    let mut j = 0;
+    while({ j < cx.impl_fns.len() }) {
+        let (ii, fnode) = cx.impl_fns[j];
+        let im = cx.impls[ii];
+        if(im.trait_decl == NONE and { im.node != NONE } and { Tree::name_text(ftree(p, im.file), fnode) == "drop" }) {
+            let t = ftree(p, im.file);
+            let tys = type_children(t, im.node);
+            if(tys.len() > 0 and { path_text(t, tys[0]).as_str() == "Drop" }) {
+                Vec::push(&mut out, j)
+            } else { () }
+        } else { () };
+        j = j + 1
+    };
+    out
+}
+
+fn resolve_drop_fn(p: &Source, cx: &mut Cx, le: &mut LowerEnv, st: usize) -> Option<(usize, usize)> / {CoreEmit, LowerErr} {
+    if(le.in_drop_fn or { st == NONE }) { None } else {
+        let x = resolve_deep(cx, le, st, 0);
+        if(x == NONE or { cx.s.nodes[x].k != T_CON }) { None } else {
+            let mut found = NONE;
+            let mut k = 0;
+            while({ found == NONE and { k < le.drop_impl_fns.len() } }) {
+                let j = le.drop_impl_fns[k];
+                let (ii, _) = cx.impl_fns[j];
+                let im = cx.impls[ii];
+                if(self_matches(cx, im.self_ty, x)) { found = j } else { () };
+                k = k + 1
+            };
+            if(found == NONE) { None } else {
+                let mut ps: Vec<usize> = Vec::new();
+                Vec::push(&mut ps, reference(&mut cx.s, true, x));
+                let no_e: Vec<usize> = Vec::new();
+                let u = cx.s.unit;
+                let call_st = callable(&mut cx.s, &ps, u, &no_e, NONE);
+                Some(ensure_impl_fn_at(p, cx, le, found, x, call_st))
+            }
+        }
+    }
+}
+
+fn local_is_never_moved_node(p: &Source, file: usize, t: &Tree, n: usize, lid: usize, in_place_ok: Bool) -> Bool {
+    let k = Tree::kind(t, n);
+    if(k == Kind::NameExpr) {
+        let tok = last_name_token(t, n);
+        if(tok != NONE) {
+            match(refers_at(p, file, t.tokens[tok].start)) {
+                Some(Target::Binding(l)) => if(l == lid) { in_place_ok } else { true },
+                _ => true
+            }
+        } else { true }
+    } else if(k == Kind::BorrowExpr) {
+        let es = expr_kids(t, n);
+        if(es.len() > 0) { local_is_never_moved_node(p, file, t, es[0], lid, true) } else { true }
+    } else if(k == Kind::ParenExpr) {
+        let es = expr_kids(t, n);
+        if(es.len() > 0) { local_is_never_moved_node(p, file, t, es[0], lid, in_place_ok) } else { true }
+    } else if(k == Kind::FieldExpr) {
+        let es = expr_kids(t, n);
+        if(es.len() > 0) { local_is_never_moved_node(p, file, t, es[0], lid, in_place_ok) } else { true }
+    } else if(k == Kind::IndexExpr) {
+        let es = expr_kids(t, n);
+        let ok0 = if(es.len() > 0) { local_is_never_moved_node(p, file, t, es[0], lid, true) } else { true };
+        let ok1 = if(es.len() > 1) { local_is_never_moved_node(p, file, t, es[1], lid, false) } else { true };
+        ok0 and { ok1 }
+    } else if(k == Kind::AssignStmt) {
+        let es = expr_kids(t, n);
+        let ok0 = if(es.len() > 0) { local_is_never_moved_node(p, file, t, es[0], lid, true) } else { true };
+        let ok1 = if(es.len() > 1) { local_is_never_moved_node(p, file, t, es[1], lid, false) } else { true };
+        ok0 and { ok1 }
+    } else if(k == Kind::CallExpr) {
+        let kids = Tree::children(t, n);
+        let mut ok = true;
+        let mut i = 0;
+        while({ ok and { i < kids.len() } }) {
+            ok = local_is_never_moved_node(p, file, t, kids[i], lid, false);
+            i = i + 1
+        };
+        ok
+    } else {
+        let kids = Tree::children(t, n);
+        let mut ok = true;
+        let mut i = 0;
+        while({ ok and { i < kids.len() } }) {
+            ok = local_is_never_moved_node(p, file, t, kids[i], lid, false);
+            i = i + 1
+        };
+        ok
+    }
+}
+
+fn local_is_never_moved_stmts(p: &Source, file: usize, t: &Tree, stmts: &Vec<usize>, start: usize, lid: usize) -> Bool {
+    let mut ok = true;
+    let mut i = start;
+    while({ ok and { i < stmts.len() } }) {
+        ok = local_is_never_moved_node(p, file, t, stmts[i], lid, false);
+        i = i + 1
+    };
+    ok
+}
+
 fn local_is_borrowed_stmts(p: &Source, file: usize, t: &Tree, stmts: &Vec<usize>, start: usize, lid: usize, ty_is_ref: Bool) -> Bool {
     let mut found = false;
     let mut i = start;
@@ -4477,26 +4583,31 @@ fn lower_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
                 let (va, vty) = lower_expr(p, cx, le, fc, anf, es[0]);
                 let vst = node_store_ty(le, fc.file, es[0]);
                 let vty_is_ref = ref_depth(cx, le, vst) > 0;
-                let need_cell = if(is_mut) { true }
-                    else if(pk == Kind::NamePat) {
-                        let tok = last_name_token(t, ps[0]);
-                        if(tok != NONE) {
-                            match(local_at(p, fc.file, t.tokens[tok].start)) {
-                                Some(lid) => local_is_borrowed_stmts(p, fc.file, t, stmts, i + 1, lid, vty_is_ref),
-                                None => false
-                            }
-                        } else { false }
-                    } else { false };
-                if(need_cell) {
-                    // `let mut x = v; rest` or borrowed `let x = v; rest` -> `Tm::Cell(v, fn(cell_ref) => rest)`
-                    let name_pat = if(pk == Kind::MutPat) {
+                let simple_lid = if(is_mut or { pk == Kind::NamePat }) {
+                    let npat = if(pk == Kind::MutPat) {
                         let sub = pat_kids(t, ps[0]);
                         if(sub.len() > 0) { sub[0] } else { ps[0] }
                     } else { ps[0] };
-                    let tok = last_name_token(t, name_pat);
-                    let lid = if(tok != NONE) {
-                        match(local_at(p, fc.file, t.tokens[tok].start)) { Some(l) => l, None => abort_lower(String::from("let mut without local")) }
-                    } else { abort_lower(String::from("let mut without name")) };
+                    let ntok = last_name_token(t, npat);
+                    if(ntok != NONE) { local_at(p, fc.file, t.tokens[ntok].start) } else { None }
+                } else { None };
+                let drop_opt = match(simple_lid) {
+                    Some(lid) =>
+                        if(not(vty_is_ref) and { local_is_never_moved_stmts(p, fc.file, t, stmts, i + 1, lid) }) {
+                            resolve_drop_fn(p, cx, le, vst)
+                        } else { None },
+                    None => None
+                };
+                let need_cell = if(is_mut or { drop_opt.is_some() }) { true }
+                    else if(pk == Kind::NamePat) {
+                        match(simple_lid) {
+                            Some(lid) => local_is_borrowed_stmts(p, fc.file, t, stmts, i + 1, lid, vty_is_ref),
+                            None => false
+                        }
+                    } else { false };
+                if(need_cell) {
+                    // `let mut x = v; rest` or borrowed/dropped `let x = v; rest` -> `Tm::Cell(v, fn(cell_ref) => rest)`
+                    let lid = match(simple_lid) { Some(l) => l, None => abort_lower(String::from("let cell without local")) };
                     let (cap_atoms, cap_tys, base_binds) = capture_env(fc);
                     let mut inner_binds = shift_binds(&base_binds, 1);
                     let nc = cap_atoms.len();
@@ -4508,7 +4619,48 @@ fn lower_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
                     let oc = open_clause(plist);
                     let mut fci = FnCtx { file: fc.file, binds: inner_binds, eff: copy_row(&fc.eff), next_id: fc.next_id };
                     let mut ai = open_anf(2 + nc);
-                    let (res_v, res_ty) = lower_stmts(p, cx, le, &mut fci, &mut ai, stmts, i + 1);
+                    let (res_v, res_ty) = match(drop_opt) {
+                        Some((drop_fid, drop_fty)) =>
+                            // Cleanup closure: captures cell_ptr (`Atom::Var(1 + nc)`), calls `Drop::drop(cell_ptr)`.
+                            let cl_id = fci.next_id; fci.next_id = cl_id + 1;
+                            let mut cl_ofn = open_fn(String::from("%drop_cl_") + cl_id.to_string().as_str());
+                            let cl_oc = open_clause(Vec::new());
+                            let mut cl_anf = open_anf(1);
+                            let dclo = anf_closure(&mut cl_anf, drop_fid, Vec::new(), drop_fty);
+                            let mut dargs = Vec::new(); Vec::push(&mut dargs, Atom::Var(0));
+                            let u_ty = le.unit_ty;
+                            let _ = anf_call(&mut cl_anf, dclo, dargs, false, u_ty);
+                            let (u_a, _) = lower_unit(le, &mut cl_anf);
+                            let cl_bi = anf_ret(replace(&mut cl_anf, open_anf(0)), u_a);
+                            let (cl_cid, cl_hs) = close_clause(cl_oc, cl_bi);
+                            push_fn_clause(&mut cl_ofn, cl_cid, cl_hs);
+                            let mut cl_ctys = Vec::new(); Vec::push(&mut cl_ctys, ref_ty);
+                            let cl_fn_id = close_fn(cl_ofn, cl_ctys, Vec::new(), u_ty, Vec::new());
+                            let cl_eff_s = emit_row(Vec::new());
+                            let cl_fty = emit_ty(Ty::Fn(empty(), u_ty, cl_eff_s, false, false, empty()));
+                            let mut cl_caps = Vec::new(); Vec::push(&mut cl_caps, Atom::Var(1 + nc));
+                            let cl_clo = anf_closure(&mut ai, cl_fn_id, cl_caps, cl_fty);
+                            // Body closure: captures all `fci` bindings (including `lid`), runs `stmts[i + 1..]`.
+                            let (bd_caps, bd_ctys, bd_binds) = capture_env(&fci);
+                            let bd_nc = bd_caps.len();
+                            let bd_id = fci.next_id; fci.next_id = bd_id + 1;
+                            let mut bd_ofn = open_fn(String::from("%drop_bd_") + bd_id.to_string().as_str());
+                            let bd_oc = open_clause(Vec::new());
+                            let mut fci_bd = FnCtx { file: fci.file, binds: bd_binds, eff: copy_row(&fci.eff), next_id: fci.next_id };
+                            let mut bd_anf = open_anf(bd_nc);
+                            let (b_v, b_ty) = lower_stmts(p, cx, le, &mut fci_bd, &mut bd_anf, stmts, i + 1);
+                            let bd_bi = anf_ret(replace(&mut bd_anf, open_anf(0)), b_v);
+                            fci.next_id = fci_bd.next_id;
+                            let (bd_cid, bd_hs) = close_clause(bd_oc, bd_bi);
+                            push_fn_clause(&mut bd_ofn, bd_cid, bd_hs);
+                            let bd_fn_id = close_fn(bd_ofn, bd_ctys, Vec::new(), b_ty, copy_row(&fci.eff));
+                            let bd_eff_s = emit_row(copy_row(&fci.eff));
+                            let bd_fty = emit_ty(Ty::Fn(empty(), b_ty, bd_eff_s, false, false, empty()));
+                            let bd_clo = anf_closure(&mut ai, bd_fn_id, bd_caps, bd_fty);
+                            let g_out = anf_push(&mut ai, Step::SGuard(cl_clo, bd_clo));
+                            (g_out, b_ty),
+                        None => lower_stmts(p, cx, le, &mut fci, &mut ai, stmts, i + 1)
+                    };
                     let bi = anf_ret(ai, res_v);
                     fc.next_id = fci.next_id;
                     let (cid, hs) = close_clause(oc, bi);
@@ -4815,7 +4967,9 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
             strref_decl: NONE, strref_ty: 0, strref_tag: 0,
             ptr_mut_tag: 0,
             lib_files_resolved: HashMap::new(), lib_items_checked: HashMap::new(),
-            pending_refs: Vec::new(), cur_match_scrut: NONE
+            pending_refs: Vec::new(), cur_match_scrut: NONE,
+            drop_impl_fns: collect_drop_impl_fns(p, cx),
+            in_drop_fn: false
         };
         record_ctor_name(0, String::from("()"));
         // Index expression & pattern-binding types from `cx.all_expr_tys` / `cx.all_bind_tys`.
@@ -4934,7 +5088,9 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
         // Demand-driven worklist of reachable specialized functions.
         while({ le.todo.len() > 0 }) {
             match(Vec::pop(&mut le.todo)) {
-                Some(item) => lower_top_fn(p, cx, &mut le, item),
+                Some(item) =>
+                    le.in_drop_fn = item.impl_fn_idx != NONE and { lid_in_vec(&le.drop_impl_fns, item.impl_fn_idx) };
+                    lower_top_fn(p, cx, &mut le, item),
                 None => ()
             }
         };
