@@ -1,0 +1,1217 @@
+// What stage 1's checker tells its elaborator of traits (`Elab.TraitInfo`):
+// of each function, what it is given (its bounds in the order of
+// `Check.Scheme.bounds`: those written, each followed by the traits it
+// needs in turn, then how each type parameter is destroyed; of an
+// implementation's function, the implementation's conditions); and of each
+// call, the implementations it is given (`Elab.DictE`), with, of a call of
+// a trait's function, the implementation's function. Implementations are
+// named as stage 1 names them: `impl Tr for H` (`Syntax.implDictName`),
+// `Tr::f@H` (`implFnName`).
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::front::syntax::{Kind, Tree};
+use crate::front::names::{Program, K_METHOD, K_CTOR, K_TYPE, NO};
+use crate::front::names::model::{ftree, S_TRAIT};
+use crate::front::names::scope::{path_text};
+use crate::front::types::model::{find, kid, subst, tuple, show, NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_RIGID, T_PARAM, T_LIFE, T_ASSOC};
+use crate::front::types::declare::{Cx, Sig, Dict, DESTROY, type_info, ctor_info, path_decl, type_children, fn_sig, impl_fn_sig};
+use crate::front::names::{K_FN, K_BLOCK_FN};
+
+pub fn dict_copy(d: &Dict) -> Dict {
+    match(d) {
+        Dict::Param(k) => Dict::Param(*k),
+        Dict::Impl(name, subs) =>
+            let mut out = Vec::new();
+            let mut i = 0;
+            while({ i < subs.len() }) { Vec::push(&mut out, dict_copy(&subs[i])); i = i + 1 };
+            Dict::Impl(clone(name), out)
+    }
+}
+
+// As stage 1's oracle shows one: `#k`, `impl Tr for H[..]`.
+pub fn dict_text(d: &Dict) -> String {
+    match(d) {
+        Dict::Param(k) => String::from("#") + k.to_string().as_str(),
+        Dict::Impl(name, subs) =>
+            let mut out = clone(name);
+            if(subs.len() > 0) {
+                out.push_str("[");
+                let mut i = 0;
+                while({ i < subs.len() }) { if(i > 0) { out.push_str(", ") } else { () }; out.push_str(dict_text(&subs[i]).as_str()); i = i + 1 };
+                out.push_str("]")
+            } else { () };
+            out
+    }
+}
+
+// ---------------------------------------------------------------- traits
+
+// What a trait needs of a type that has it, its supertraits and theirs, the
+// nearest first (`supersAll`).
+pub fn supers_of(p: &Program, cx: &Cx, tr: usize) -> Vec<usize> {
+    let mut seen: Vec<usize> = Vec::new();
+    let mut todo: Vec<usize> = Vec::new();
+    Vec::push(&mut todo, tr);
+    let mut k = 0;
+    while({ k < todo.len() and { k < 64 } }) {
+        let t = todo[k];
+        let file = p.decls[t].file;
+        if(file != NO) {
+            let tree = ftree(p, file);
+            let ps = Tree::children_of(tree, p.decls[t].node, Kind::PathType);
+            let mut j = 0;
+            while({ j < ps.len() }) {
+                let s = path_decl(p, cx, file, p.decls[t].home, ps[j], S_TRAIT);
+                if(s != NONE and { s != tr } and { not(seen.contains(&s)) }) { Vec::push(&mut seen, s); Vec::push(&mut todo, s) } else { () };
+                j = j + 1
+            }
+        } else { () };
+        k = k + 1
+    };
+    seen
+}
+
+// The functions of a trait (and its constants), in order: the `i` of `#k.i`.
+pub fn trait_fns(p: &Program, tr: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut d = 0;
+    while({ d < p.decls.len() }) { if(p.decls[d].kind == K_METHOD and { p.decls[d].owner == tr }) { Vec::push(&mut out, d) } else { () }; d = d + 1 };
+    out
+}
+
+// A trait's name as a key spells it.
+pub fn trait_spelled(p: &Program, tr: usize) -> String {
+    if(tr == DESTROY) { String::from("%Destroy") } else { clone(&p.decls[tr].global) }
+}
+
+// ---------------------------------------------------------------- what a function is given
+
+fn has_need(cx: &Cx, out: &Vec<(usize, usize, usize)>, tr: usize, subject: usize, args: usize) -> Bool {
+    let mut k = 0;
+    let mut found = false;
+    while({ k < out.len() }) { let (t, s, a) = out[k]; if(t == tr and { crate::front::types::model::same(&cx.s, s, subject) } and { crate::front::types::model::same(&cx.s, a, args) }) { found = true } else { () }; k = k + 1 };
+    found
+}
+
+fn plain_args(cx: &Cx, a: usize) -> Bool { let x = find(&cx.s, a); cx.s.nodes[x].k == T_TUPLE and { cx.s.nodes[x].n == 0 } }
+
+// Of a function declared alone or a type's own (`sig`; not `main`, nor a
+// coercion): the bounds written, each with its supertraits, then how each
+// type parameter is destroyed, in the order they are declared.
+pub fn fn_needs(p: &Program, cx: &mut Cx, sig: Sig, outer: usize, destroys: Bool) -> Vec<(usize, usize, usize)> {
+    let mut out: Vec<(usize, usize, usize)> = Vec::new();
+    let mut k = 0;
+    while({ k < sig.blen }) {
+        let b = cx.bounds[sig.bstart + k];
+        if(not(b.callable) and { b.trait_decl != NONE }) {
+            if(not(has_need(cx, &out, b.trait_decl, b.subject, b.args))) { Vec::push(&mut out, (b.trait_decl, b.subject, b.args)) } else { () };
+            if(plain_args(cx, b.args)) {
+                let ss = supers_of(p, cx, b.trait_decl);
+                let mut j = 0;
+                while({ j < ss.len() }) {
+                    let u = cx.s.unit;
+                    if(not(has_need(cx, &out, ss[j], b.subject, u))) { Vec::push(&mut out, (ss[j], b.subject, u)) } else { () };
+                    j = j + 1
+                }
+            } else { () }
+        } else { () };
+        k = k + 1
+    };
+    if(destroys) {
+        // (The function's own type parameters, then those of the
+        // implementation it is of: `typeParamNames` of its parameters.)
+        let order = destroy_order(cx, sig, outer);
+        k = 0;
+        while({ k < order.len() }) {
+            let i = order[k];
+            let x = crate::front::types::model::param(&mut cx.s, i);
+            let u = cx.s.unit;
+            if(not(has_need(cx, &out, DESTROY, x, u))) { Vec::push(&mut out, (DESTROY, x, u)) } else { () };
+            k = k + 1
+        };
+        // (And each associated type the signature mentions, `<I as Iterator>::Item`,
+        // not equated to a type parameter by a bound.)
+        let mut assocs = Vec::new();
+        met_assocs(cx, sig, sig.ty, &mut assocs, 0);
+        k = 0;
+        while({ k < assocs.len() }) {
+            let a = assocs[k];
+            let u = cx.s.unit;
+            if(not(assoc_is_equated(cx, sig, a)) and { not(has_need(cx, &out, DESTROY, a, u)) }) { Vec::push(&mut out, (DESTROY, a, u)) } else { () };
+            k = k + 1
+        }
+    } else { () };
+    out
+}
+
+// Is the associated type `a` equated by one of `sig`'s bounds (`I: Iterator<Item = T>`)?
+fn assoc_is_equated(cx: &Cx, sig: Sig, a: usize) -> Bool {
+    let ax = find(&cx.s, a);
+    let an = cx.s.nodes[ax];
+    if(an.k != T_ASSOC or { an.n == 0 }) { false } else {
+        let subj = find(&cx.s, kid(&cx.s, ax, 0));
+        let mut found = false;
+        let mut k = 0;
+        while({ not(found) and { k < sig.blen } }) {
+            let b = cx.bounds[sig.bstart + k];
+            if(not(b.callable) and { crate::front::types::model::same(&cx.s, b.subject, subj) } and { an.m == NONE or { an.m == b.trait_decl } }) {
+                let mut j = 0;
+                while({ j < b.eq_len }) {
+                    let (en, _) = cx.eqs[b.eq_start + j];
+                    if(en == an.h) { found = true } else { () };
+                    j = j + 1
+                }
+            } else { () };
+            k = k + 1
+        };
+        found
+    }
+}
+
+fn has_assoc(cx: &Cx, list: &Vec<usize>, a: usize) -> Bool {
+    let mut k = 0;
+    let mut found = false;
+    while({ not(found) and { k < list.len() } }) { if(crate::front::types::model::same(&cx.s, list[k], a)) { found = true } else { () }; k = k + 1 };
+    found
+}
+
+fn met_assocs(cx: &Cx, sig: Sig, t: usize, out: &mut Vec<usize>, depth: usize) {
+    let x = find(&cx.s, t);
+    let n = cx.s.nodes[x];
+    if(depth > 32) { () }
+    else { if(n.k == T_PARAM) {
+        let f = callable_of_param(cx, sig, n.h);
+        if(f != NONE) { met_assocs(cx, sig, f, out, depth + 1) } else { () }
+    } else { if(n.k == T_ASSOC) {
+        if(not(has_assoc(cx, out, x))) { Vec::push(out, x) } else { () };
+        let mut k = 0;
+        while({ k < n.n }) { met_assocs(cx, sig, kid(&cx.s, x, k), out, depth + 1); k = k + 1 }
+    } else { if(n.k == T_CON or { n.k == T_TUPLE } or { n.k == T_REF }) {
+        let count = if(n.k == T_REF) { 1 } else { n.n };
+        let mut k = 0;
+        while({ k < count }) { met_assocs(cx, sig, kid(&cx.s, x, k), out, depth + 1); k = k + 1 }
+    } else { if(n.k == T_FN) {
+        let mut k = 0;
+        while({ k <= n.n }) { met_assocs(cx, sig, kid(&cx.s, x, k), out, depth + 1); k = k + 1 }
+    } else { () } } } } }
+}
+
+// The type parameters of a signature stage 1 asks how each is destroyed,
+// in the order they are declared: each type parameter not sealed as a
+// callable or environment.
+fn destroy_order(cx: &Cx, sig: Sig, outer: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while({ i < sig.glen }) {
+        // (Those of an implementation, the first `outer`, after.)
+        let k = if(i + outer < sig.glen) { i + outer } else { i + outer - sig.glen };
+        if(cx.gparams[sig.gstart + k].kind == 0 and { not(is_sealed_param(cx, sig, k)) }) { Vec::push(&mut out, k) } else { () };
+        i = i + 1
+    };
+    out
+}
+
+// How many of a type's own function's type parameters are its
+// implementation's (`impl<T> B<T>`'s `T`), before its own.
+pub fn impl_param_count(p: &Program, d: usize) -> usize {
+    let t = ftree(p, p.decls[d].file);
+    match(Tree::parent(t, p.decls[d].node)) {
+        Some(im) => if(Tree::kind(t, im) == Kind::Impl) {
+            match(Tree::child(t, im, Kind::Generics)) { Some(g) => Tree::children_of(t, g, Kind::GenericParam).len(), None => 0 }
+        } else { 0 },
+        None => 0
+    }
+}
+
+// The bound that says the type parameter `h` is a callable: its type
+// (`NONE` none).
+fn callable_of_param(cx: &Cx, sig: Sig, h: usize) -> usize {
+    let mut out = NONE;
+    let mut b = 0;
+    while({ b < sig.blen }) {
+        let bd = cx.bounds[sig.bstart + b];
+        let x = find(&cx.s, bd.subject);
+        if(bd.callable and { bd.args != NONE } and { cx.s.nodes[x].k == T_PARAM } and { cx.s.nodes[x].h == h }) { out = bd.args } else { () };
+        b = b + 1
+    };
+    out
+}
+
+// Is the type parameter `h` sealed as a callable (`Fn`/`RunsIn`/`Label`)
+// or an `Environment`?
+fn is_sealed_param(cx: &Cx, sig: Sig, h: usize) -> Bool {
+    let mut out = false;
+    let mut b = 0;
+    while({ b < sig.blen }) {
+        let bd = cx.bounds[sig.bstart + b];
+        let x = find(&cx.s, bd.subject);
+        if(bd.callable and { cx.s.nodes[x].k == T_PARAM } and { cx.s.nodes[x].h == h }) { out = true } else { () };
+        b = b + 1
+    };
+    out
+}
+
+// Is `x` a callable of a spread pack, `fn(..P) -> R` (head `%Fn`).
+fn is_spread_fn(cx: &Cx, x: usize) -> Bool {
+    let n = cx.s.nodes[x];
+    n.k == T_FN and { n.n == 1 } and {
+        let h = crate::front::types::model::head_of(&cx.s, kid(&cx.s, x, 0));
+        h != NONE and { cx.s.heads[h].name.as_str() == "%Spread" }
+    }
+}
+
+// How many argument positions an implementation's head has.
+fn head_arity(cx: &Cx, x: usize) -> usize {
+    let n = cx.s.nodes[x];
+    if(n.k == T_CON or { n.k == T_TUPLE }) { n.n }
+    else { if(n.k == T_REF or { n.k == T_PARAM }) { 1 }
+    else { if(n.k == T_FN) { if(is_spread_fn(cx, x)) { 2 } else { n.n + 1 } }
+    else { 0 } } }
+}
+
+// The `pos`th argument node of an implementation's head `x`.
+fn head_arg_node(cx: &Cx, x: usize, pos: usize) -> usize {
+    let n = cx.s.nodes[x];
+    if(n.k == T_PARAM) { x }
+    else { if(n.k == T_FN and { is_spread_fn(cx, x) }) {
+        if(pos == 0) { kid(&cx.s, find(&cx.s, kid(&cx.s, x, 0)), 0) } else { kid(&cx.s, x, 1) }
+    } else { kid(&cx.s, x, pos) } }
+}
+
+// The `pos`th argument of a concrete type `concrete` matching `pat_self`.
+fn concrete_head_arg(cx: &mut Cx, pat_self: usize, concrete: usize, pos: usize) -> usize {
+    let px = find(&cx.s, pat_self);
+    let pn = cx.s.nodes[px];
+    let x = find(&cx.s, concrete);
+    let cn = cx.s.nodes[x];
+    if(pn.k == T_PARAM) { x }
+    else { if(pn.k == T_FN and { is_spread_fn(cx, px) }) {
+        if(pos == 0) {
+            if(cn.k == T_FN and { is_spread_fn(cx, x) }) { kid(&cx.s, find(&cx.s, kid(&cx.s, x, 0)), 0) }
+            else { if(cn.k == T_FN) { let ps = crate::front::types::model::fn_params(&cx.s, x); tuple(&mut cx.s, &ps) } else { cx.s.unit } }
+        } else {
+            if(cn.k == T_FN) { crate::front::types::model::fn_ret(&cx.s, x) } else { cx.s.unit }
+        }
+    } else { kid(&cx.s, x, pos) } }
+}
+
+// The type parameter index at each head position `0..arity-1` (`NONE` if fixed,
+// repeated — `(T, T)` has second `%fixed1` — or a lifetime).
+fn head_params(cx: &Cx, ii: usize) -> Vec<usize> {
+    let x = find(&cx.s, cx.impls[ii].self_ty);
+    let count = head_arity(cx, x);
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < count }) {
+        let a = find(&cx.s, head_arg_node(cx, x, k));
+        let an = cx.s.nodes[a];
+        if(an.k == T_PARAM and { not(out.contains(&an.h)) }) { Vec::push(&mut out, an.h) } else { Vec::push(&mut out, NONE) };
+        k = k + 1
+    };
+    out
+}
+
+// Does head position `pos` of impl `ii` hold a lifetime or row (no `%Destroy`).
+fn head_pos_ignored(cx: &Cx, ii: usize, pos: usize) -> Bool {
+    let im = cx.impls[ii];
+    let x = find(&cx.s, im.self_ty);
+    let a = find(&cx.s, head_arg_node(cx, x, pos));
+    let an = cx.s.nodes[a];
+    an.k == T_LIFE or { an.k == T_PARAM and { an.h < im.glen } and { let pk = cx.gparams[im.gstart + an.h].kind; pk == 1 or { pk == 2 } } }
+}
+
+// Is impl `ii`'s `h`th parameter said to be a callable (`F: Fn<..>`).
+fn is_callable_impl_param(cx: &Cx, ii: usize, h: usize) -> Bool {
+    let im = cx.impls[ii];
+    let mut found = false;
+    let mut b = 0;
+    while({ b < im.blen }) {
+        let bd = cx.bounds[im.bstart + b];
+        let sx = find(&cx.s, bd.subject);
+        if(bd.callable and { cx.s.nodes[sx].k == T_PARAM } and { cx.s.nodes[sx].h == h }) { found = true } else { () };
+        b = b + 1
+    };
+    found
+}
+
+fn find_head_pos(heads: &Vec<usize>, h: usize) -> usize {
+    let mut k = 0;
+    let mut found = NONE;
+    while({ found == NONE and { k < heads.len() } }) { if(heads[k] == h) { found = k } else { () }; k = k + 1 };
+    found
+}
+
+// What an implementation asks of its head's argument positions (`ImplDecl.context`):
+// each condition written of a direct head parameter (with supertraits), then how
+// each non-lifetime/non-row head position (including fixed arguments) is destroyed;
+// each a trait and the head argument position `0..arity-1`.
+pub fn impl_ctx(p: &Program, cx: &Cx, ii: usize) -> Vec<(usize, usize)> {
+    let im = cx.impls[ii];
+    let heads = head_params(cx, ii);
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut k = 0;
+    while({ k < im.blen }) {
+        let b = cx.bounds[im.bstart + k];
+        let sx = find(&cx.s, b.subject);
+        if(not(b.callable) and { b.trait_decl != NONE } and { cx.s.nodes[sx].k == T_PARAM } and { plain_args(cx, b.args) }) {
+            let pos = find_head_pos(&heads, cx.s.nodes[sx].h);
+            if(pos != NONE) {
+                if(not(out.contains(&(b.trait_decl, pos)))) { Vec::push(&mut out, (b.trait_decl, pos)) } else { () };
+                let ss = supers_of(p, cx, b.trait_decl);
+                let mut i = 0;
+                while({ i < ss.len() }) { if(not(out.contains(&(ss[i], pos)))) { Vec::push(&mut out, (ss[i], pos)) } else { () }; i = i + 1 }
+            } else { () }
+        } else { () };
+        k = k + 1
+    };
+    k = 0;
+    while({ k < heads.len() }) {
+        if(not(head_pos_ignored(cx, ii, k)) and { not(out.contains(&(DESTROY, k))) }) { Vec::push(&mut out, (DESTROY, k)) } else { () };
+        k = k + 1
+    };
+    out
+}
+
+// Conditions kept apart on an implementation (`ImplDecl.extra`): bounds with
+// trait arguments or on non-head types, then `%Destroy` for each non-head type
+// parameter of the impl (except for fixed-arity callable heads `(fnN)`).
+pub fn impl_extra(cx: &mut Cx, ii: usize) -> Vec<(usize, usize, usize)> {
+    let im = cx.impls[ii];
+    let heads = head_params(cx, ii);
+    let mut out: Vec<(usize, usize, usize)> = Vec::new();
+    let mut k = 0;
+    while({ k < im.blen }) {
+        let b = cx.bounds[im.bstart + k];
+        let sx = find(&cx.s, b.subject);
+        let kept = cx.s.nodes[sx].k == T_PARAM and { find_head_pos(&heads, cx.s.nodes[sx].h) != NONE } and { plain_args(cx, b.args) };
+        if(not(b.callable) and { b.trait_decl != NONE } and { not(kept) }) { Vec::push(&mut out, (b.trait_decl, b.subject, b.args)) } else { () };
+        k = k + 1
+    };
+    let sx0 = find(&cx.s, im.self_ty);
+    let fixed_fn = cx.s.nodes[sx0].k == T_FN and { not(is_spread_fn(cx, sx0)) };
+    if(not(fixed_fn)) {
+        k = 0;
+        while({ k < im.glen }) {
+            if(cx.gparams[im.gstart + k].kind == 0 and { not(is_callable_impl_param(cx, ii, k)) } and { find_head_pos(&heads, k) == NONE }) {
+                let x = crate::front::types::model::param(&mut cx.s, k);
+                let u = cx.s.unit;
+                if(not(has_need(cx, &out, DESTROY, x, u))) { Vec::push(&mut out, (DESTROY, x, u)) } else { () }
+            } else { () };
+            k = k + 1
+        }
+    } else { () };
+    out
+}
+
+// What the functions of implementation `ii` are given: its `context` (with
+// `%fixedN` for fixed head positions), then its `extra`.
+pub fn impl_needs(p: &Program, cx: &mut Cx, ii: usize, sig: Sig) -> Vec<(usize, usize, usize)> {
+    let ctx = impl_ctx(p, cx, ii);
+    let heads = head_params(cx, ii);
+    let mut out: Vec<(usize, usize, usize)> = Vec::new();
+    let mut k = 0;
+    while({ k < ctx.len() }) {
+        let (t, pos) = ctx[k];
+        let h = if(pos < heads.len()) { heads[pos] } else { NONE };
+        let x = if(h != NONE) { crate::front::types::model::param(&mut cx.s, h) } else {
+            let fname = String::from("%fixed") + pos.to_string().as_str();
+            crate::front::types::model::rigid(&mut cx.s, fname.as_str())
+        };
+        let u = cx.s.unit;
+        Vec::push(&mut out, (t, x, u));
+        k = k + 1
+    };
+    let extra = impl_extra(cx, ii);
+    k = 0;
+    while({ k < extra.len() }) { Vec::push(&mut out, extra[k]); k = k + 1 };
+    // (Any bounds/destroys of the method's own type parameters beyond the impl's.)
+    let im = cx.impls[ii];
+    if(sig.glen > im.glen) {
+        k = im.glen;
+        while({ k < sig.glen }) {
+            if(cx.gparams[sig.gstart + k].kind == 0 and { not(is_sealed_param(cx, sig, k)) }) {
+                let x = crate::front::types::model::param(&mut cx.s, k);
+                let u = cx.s.unit;
+                if(not(has_need(cx, &out, DESTROY, x, u))) { Vec::push(&mut out, (DESTROY, x, u)) } else { () }
+            } else { () };
+            k = k + 1
+        }
+    } else { () };
+    out
+}
+
+// ---------------------------------------------------------------- shown
+
+// The order of a signature's type parameters and un-equated associated types
+// as stage 1's scheme has them (`tvars`): `(false, h)` for `T_PARAM(h)`,
+// `(true, node)` for `T_ASSOC`.
+pub fn param_order(cx: &Cx, sig: Sig, is_impl: Bool) -> Vec<(Bool, usize)> {
+    let mut out = Vec::new();
+    met_in(cx, sig, sig.ty, &mut out, 0);
+    if(not(is_impl)) {
+        let mut k = 0;
+        while({ k < sig.glen }) {
+            let pk = cx.gparams[sig.gstart + k].kind;
+            if((pk == 0 or { pk == 2 }) and { not(is_sealed_param(cx, sig, k)) } and { order_param_at(&out, k) == NONE }) { Vec::push(&mut out, (false, k)) } else { () };
+            k = k + 1
+        }
+    } else { () };
+    out
+}
+
+fn order_param_at(order: &Vec<(Bool, usize)>, h: usize) -> usize {
+    let mut k = 0;
+    let mut at = NONE;
+    while({ at == NONE and { k < order.len() } }) { let (is_a, v) = order[k]; if(not(is_a) and { v == h }) { at = k } else { () }; k = k + 1 };
+    at
+}
+
+fn order_assoc_at(cx: &Cx, order: &Vec<(Bool, usize)>, a: usize) -> usize {
+    let mut k = 0;
+    let mut at = NONE;
+    while({ at == NONE and { k < order.len() } }) { let (is_a, v) = order[k]; if(is_a and { crate::front::types::model::same(&cx.s, v, a) }) { at = k } else { () }; k = k + 1 };
+    at
+}
+
+// `met`, a type parameter said to be a callable read as that callable.
+fn met_in(cx: &Cx, sig: Sig, t: usize, out: &mut Vec<(Bool, usize)>, depth: usize) {
+    let x = find(&cx.s, t);
+    let n = cx.s.nodes[x];
+    if(depth > 32) { () }
+    else { if(n.k == T_PARAM) {
+        let f = callable_of_param(cx, sig, n.h);
+        if(f != NONE) { met_in(cx, sig, f, out, depth + 1) } else { if(order_param_at(out, n.h) == NONE) { Vec::push(out, (false, n.h)) } else { () } }
+    } else { if(n.k == T_ASSOC) {
+        if(not(assoc_is_equated(cx, sig, x)) and { order_assoc_at(cx, out, x) == NONE }) { Vec::push(out, (true, x)) } else { () };
+        let mut k = 0;
+        while({ k < n.n }) { met_in(cx, sig, kid(&cx.s, x, k), out, depth + 1); k = k + 1 }
+    } else { if(n.k == T_CON or { n.k == T_TUPLE } or { n.k == T_REF }) {
+        let count = if(n.k == T_REF) { 1 } else { n.n };
+        let mut k = 0;
+        while({ k < count }) { met_in(cx, sig, kid(&cx.s, x, k), out, depth + 1); k = k + 1 }
+    } else { if(n.k == T_FN) {
+        let mut k = 0;
+        while({ k <= n.n }) { met_in(cx, sig, kid(&cx.s, x, k), out, depth + 1); k = k + 1 }
+    } else { () } } } } }
+}
+
+fn met(cx: &Cx, t: usize, out: &mut Vec<usize>) {
+    let x = find(&cx.s, t);
+    let n = cx.s.nodes[x];
+    if(n.k == T_PARAM) { if(not(out.contains(&n.h))) { Vec::push(out, n.h) } else { () } }
+    else { if(n.k == T_CON or { n.k == T_TUPLE } or { n.k == T_REF } or { n.k == T_ASSOC }) {
+        let count = if(n.k == T_REF) { 1 } else { n.n };
+        let mut k = 0;
+        while({ k < count }) { met(cx, kid(&cx.s, x, k), out); k = k + 1 }
+    } else { if(n.k == T_FN) {
+        let mut k = 0;
+        while({ k <= n.n }) { met(cx, kid(&cx.s, x, k), out); k = k + 1 }
+    } else { () } } }
+}
+
+// A bound as stage 1's oracle shows it: the trait, and the type (with the
+// trait's arguments, a tuple), each type parameter `$k` by `order` (or its
+// declared name if not in `order`).
+pub fn need_text(p: &Program, cx: &Cx, sig: Sig, tr: usize, subject: usize, args: usize, order: &Vec<(Bool, usize)>) -> String {
+    let mut out = trait_spelled(p, tr);
+    out.push_str(" ");
+    if(plain_args(cx, args)) { out.push_str(param_text(cx, sig, subject, order).as_str()) } else {
+        let ax = find(&cx.s, args);
+        out.push_str("(");
+        out.push_str(param_text(cx, sig, subject, order).as_str());
+        let mut k = 0;
+        while({ k < cx.s.nodes[ax].n }) { out.push_str(", "); out.push_str(param_text(cx, sig, kid(&cx.s, ax, k), order).as_str()); k = k + 1 };
+        out.push_str(")")
+    };
+    out
+}
+
+fn param_text(cx: &Cx, sig: Sig, t: usize, order: &Vec<(Bool, usize)>) -> String {
+    let x = find(&cx.s, t);
+    let n = cx.s.nodes[x];
+    if(n.k == T_PARAM) {
+        let at = order_param_at(order, n.h);
+        if(at != NONE) { String::from("$") + at.to_string().as_str() }
+        else { if(n.h < sig.glen) { clone(&cx.s.names[cx.gparams[sig.gstart + n.h].name]) }
+        else { String::from("$") + n.h.to_string().as_str() } }
+    } else { if(n.k == T_ASSOC) {
+        let at = order_assoc_at(cx, order, x);
+        if(at != NONE) { String::from("$") + at.to_string().as_str() } else { show(&cx.s, x, false) }
+    } else { if(n.k == T_TUPLE) {
+        let mut out = String::from("(");
+        let mut k = 0;
+        while({ k < n.n }) { if(k > 0) { out.push_str(", ") } else { () }; out.push_str(param_text(cx, sig, kid(&cx.s, x, k), order).as_str()); k = k + 1 };
+        if(n.n == 1) { out.push_str(",") } else { () };
+        out.push_str(")");
+        out
+    } else { if(n.k == T_CON and { n.n > 0 }) {
+        let mut out = String::new();
+        out.push_str(last_segment(cx.s.heads[n.h].name.as_str()).as_str());
+        out.push_str("<");
+        let mut k = 0;
+        while({ k < n.n }) { if(k > 0) { out.push_str(", ") } else { () }; out.push_str(param_text(cx, sig, kid(&cx.s, x, k), order).as_str()); k = k + 1 };
+        out.push_str(">");
+        out
+    } else { show(&cx.s, x, false) } } } }
+}
+
+fn last_segment(x: &str) -> String {
+    let b = x.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while({ i + 1 < b.len() }) { if(int(b[i]) == 58 and { int(b[i + 1]) == 58 }) { start = i + 2 } else { () }; i = i + 1 };
+    String::from(x.slice(start, b.len()))
+}
+
+// ---------------------------------------------------------------- implementations found
+
+// Does `t` fit the pattern `pat` (an implementation's type, its type
+// parameters `T_PARAM`), each parameter's type put in `binds`.
+fn fits(cx: &Cx, pat: usize, t: usize, binds: &mut Vec<usize>) -> Bool {
+    let a = find(&cx.s, pat);
+    let b = find(&cx.s, t);
+    let na = cx.s.nodes[a];
+    let nb = cx.s.nodes[b];
+    if(na.k == T_PARAM) {
+        if(na.h < binds.len()) {
+            if(binds[na.h] == NONE) { binds[na.h] = b; true } else { crate::front::types::model::same(&cx.s, binds[na.h], b) }
+        } else { true }
+    } else { if(na.k == T_LIFE or { nb.k == T_LIFE }) { true }
+    else { if(nb.k == T_VAR) { false }
+    else { if(na.k != nb.k) { false }
+    else { if(na.k == T_CON) {
+        na.h == nb.h and { na.n == nb.n } and { let mut ok = true; let mut k = 0; while({ ok and { k < na.n } }) { ok = fits(cx, kid(&cx.s, a, k), kid(&cx.s, b, k), binds); k = k + 1 }; ok }
+    } else { if(na.k == T_TUPLE) {
+        na.n == nb.n and { let mut ok = true; let mut k = 0; while({ ok and { k < na.n } }) { ok = fits(cx, kid(&cx.s, a, k), kid(&cx.s, b, k), binds); k = k + 1 }; ok }
+    } else { if(na.k == T_REF) {
+        (na.h == nb.h or { na.h == 2 } or { nb.h == 2 }) and { fits(cx, kid(&cx.s, a, 0), kid(&cx.s, b, 0), binds) }
+    } else { if(na.k == T_FN) {
+        if(is_spread_fn(cx, a)) {
+            fits(cx, crate::front::types::model::fn_ret(&cx.s, a), crate::front::types::model::fn_ret(&cx.s, b), binds)
+        } else {
+            na.n == nb.n and { let mut ok = true; let mut k = 0; while({ ok and { k <= na.n } }) { ok = fits(cx, kid(&cx.s, a, k), kid(&cx.s, b, k), binds); k = k + 1 }; ok }
+        }
+    }
+    else { crate::front::types::model::same(&cx.s, a, b) } } } } } } } }
+}
+
+// How much of an implementation's type is not its parameters: the more
+// the nearer it is to a type (`impl Tr for Result<T, ()>` before `for T`).
+fn written_size(cx: &Cx, t: usize) -> usize {
+    let x = find(&cx.s, t);
+    let n = cx.s.nodes[x];
+    if(n.k == T_PARAM) { 0 }
+    else { if(n.k == T_FN) {
+        if(is_spread_fn(cx, x)) { 1 + written_size(cx, crate::front::types::model::fn_ret(&cx.s, x)) }
+        else { let mut s = 2; let mut k = 0; while({ k <= n.n }) { s = s + written_size(cx, kid(&cx.s, x, k)); k = k + 1 }; s }
+    } else {
+        let count = if(n.k == T_CON or { n.k == T_TUPLE }) { n.n } else { if(n.k == T_REF) { 1 } else { 0 } };
+        let mut s = 1;
+        let mut k = 0;
+        while({ k < count }) { s = s + written_size(cx, kid(&cx.s, x, k)); k = k + 1 };
+        s
+    } }
+}
+
+// The implementation of `tr` for `t` at `args`, with its parameters' types:
+// `NONE` where none fits.
+pub fn impl_for(cx: &Cx, tr: usize, t: usize, args: usize) -> (usize, Vec<usize>) {
+    let all = match(HashMap::get(&cx.impls_of, &tr)) { Some(v) => clone(v), None => Vec::new() };
+    let mut best = NONE;
+    let mut best_binds = Vec::new();
+    let mut best_size = 0;
+    let mut k = 0;
+    while({ k < all.len() }) {
+        let im = cx.impls[all[k]];
+        let mut binds = Vec::new();
+        let mut j = 0;
+        while({ j < im.glen }) { Vec::push(&mut binds, NONE); j = j + 1 };
+        if(fits(cx, im.self_ty, t, &mut binds) and { args == NONE or { args_fit(cx, im.args, args, &mut binds) } }) {
+            let size = written_size(cx, im.self_ty) + written_size(cx, im.args);
+            if(best == NONE or { size > best_size }) { best = all[k]; best_binds = binds; best_size = size } else { () }
+        } else { () };
+        k = k + 1
+    };
+    (best, best_binds)
+}
+
+// The trait's arguments of an implementation against those asked: an
+// unknown asked fits anything.
+fn args_fit(cx: &Cx, pat: usize, t: usize, binds: &mut Vec<usize>) -> Bool {
+    let a = find(&cx.s, pat);
+    let b = find(&cx.s, t);
+    if(cx.s.nodes[a].k == T_TUPLE and { cx.s.nodes[b].k == T_TUPLE } and { cx.s.nodes[a].n == cx.s.nodes[b].n }) {
+        let mut ok = true;
+        let mut k = 0;
+        while({ ok and { k < cx.s.nodes[a].n } }) {
+            let y = find(&cx.s, kid(&cx.s, b, k));
+            if(cx.s.nodes[y].k != T_VAR) { ok = fits(cx, kid(&cx.s, a, k), y, binds) } else { () };
+            k = k + 1
+        };
+        ok
+    } else { true }
+}
+
+// The implementation named as stage 1 names its trait at its arguments,
+// `Trait#N<A>` (the `N`th written alike for the head), and the head.
+pub fn impl_key(p: &Program, cx: &Cx, ii: usize) -> String {
+    let im = cx.impls[ii];
+    let mut out = if(im.trait_decl != NONE) { clone(&p.decls[im.trait_decl].global) } else {
+        let t = ftree(p, im.file);
+        let tys = type_children(t, im.node);
+        if(tys.len() > 0) { path_text(t, tys[0]) } else { String::new() }
+    };
+    let args = trait_args_spelled(p, cx, ii);
+    let head = head_spelled(cx, ii);
+    if(im.trait_decl != NONE) {
+        let mut nth = 0;
+        let mut j = 0;
+        while({ j < ii }) {
+            let o = cx.impls[j];
+            if(o.trait_decl == im.trait_decl and { o.node != NONE }) {
+                let h2 = head_spelled(cx, j);
+                let a2 = trait_args_spelled(p, cx, j);
+                if(h2.as_str() == head.as_str() and { a2.as_str() == args.as_str() }) { nth = nth + 1 } else { () }
+            } else { () };
+            j = j + 1
+        };
+        if(nth > 0) { out.push_str("#"); out.push_str(nth.to_string().as_str()) } else { () }
+    } else { () };
+    out.push_str(args.as_str());
+    out
+}
+
+// An implementation's function as stage 1 names it, `Trait#N<A>::f@Head`
+// (`Syntax.implFnName` of its trait's key spelled): the trait's function by
+// its name in the whole program.
+pub fn impl_fn_name(p: &Program, cx: &Cx, ii: usize, fname: &str) -> String {
+    let im = cx.impls[ii];
+    let mut out = impl_key(p, cx, ii);
+    out.push_str("::");
+    out.push_str(method_global(p, im.trait_decl, fname).as_str());
+    out.push_str("@");
+    out.push_str(head_spelled(cx, ii).as_str());
+    out
+}
+
+// A trait's function by its name in the whole program (`Trait::f` where two
+// traits of its module have an `f`).
+fn method_global(p: &Program, tr: usize, fname: &str) -> String {
+    let mut out = String::from(fname);
+    if(tr != NONE) {
+        let mut d = 0;
+        while({ d < p.decls.len() }) {
+            let decl = &p.decls[d];
+            if(decl.kind == K_METHOD and { decl.owner == tr } and { decl.name.as_str() == fname }) { out = clone(&decl.global) } else { () };
+            d = d + 1
+        }
+    } else { () };
+    out
+}
+
+// The head an implementation is for, as stage 1 spells it (`Head.spell`).
+pub fn head_spelled(cx: &Cx, ii: usize) -> String { type_head(cx, cx.impls[ii].self_ty, false) }
+
+// The head of a type, as stage 1 spells it; where it is destroyed, a
+// reference's `(reference)` and a callable's `(callable)`.
+fn type_head(cx: &Cx, t: usize, destroyed: Bool) -> String {
+    let mut out = String::new();
+    let x = find(&cx.s, t);
+    let n = cx.s.nodes[x];
+    if(n.k == T_CON) { out.push_str(cx.s.heads[n.h].name.as_str()) }
+    else { if(n.k == T_TUPLE) { out.push_str("(tuple"); out.push_str(n.n.to_string().as_str()); out.push_str(")") }
+    else { if(n.k == T_REF) { if(destroyed) { out.push_str("(reference)") } else { if(n.h == 1) { out.push_str("(&mut)") } else { out.push_str("(&)") } } }
+    else { if(n.k == T_FN) {
+        if(destroyed) { out.push_str("(callable)") } else {
+            // (`fn(..P) -> R`: of every number of arguments.)
+            let ps = crate::front::types::model::fn_params(&cx.s, x);
+            let spread = ps.len() == 1 and { let h = crate::front::types::model::head_of(&cx.s, ps[0]); h != NONE and { cx.s.heads[h].name.as_str() == "%Spread" } };
+            if(spread) { out.push_str("%Fn") } else { out.push_str("(fn"); out.push_str(n.n.to_string().as_str()); out.push_str(")") }
+        }
+    }
+    else { out.push_str("(any)") } } } };
+    out
+}
+
+// The arguments an implementation's trait is at, `<A, B>`, as stage 1
+// spells them (`TypeExpr.spell`): those written, then the trait's defaults
+// of those not (`traitArgDefaults`, `impl Add for i64` is for `Add<i64>`,
+// `Self` its type); nothing where there are none.
+fn trait_args_spelled(p: &Program, cx: &Cx, ii: usize) -> String {
+    let im = cx.impls[ii];
+    if(im.trait_decl == NONE) { String::new() } else {
+        let mut args: Vec<String> = Vec::new();
+        let none: Vec<(String, String)> = Vec::new();
+        // (One the compiler makes, of a scalar: no arguments written.)
+        let tys = if(im.node == NONE) { Vec::new() } else { type_children(ftree(p, im.file), im.node) };
+        if(tys.len() > 0) {
+            let t = ftree(p, im.file);
+            match(Tree::child(t, tys[0], Kind::TypeArgs)) {
+                Some(ta) =>
+                    let kids = type_children(t, ta);
+                    let mut k = 0;
+                    while({ k < kids.len() }) { Vec::push(&mut args, spell_type(t, kids[k], &none)); k = k + 1 },
+                None => ()
+            }
+        } else { () };
+        // (The trait's defaults of the rest.)
+        let tf = p.decls[im.trait_decl].file;
+        if(tf != NO) {
+            let tt = ftree(p, tf);
+            match(Tree::child(tt, p.decls[im.trait_decl].node, Kind::Generics)) {
+                Some(tp) =>
+                    let ps = Tree::children_of(tt, tp, Kind::GenericParam);
+                    let mut subs: Vec<(String, String)> = Vec::new();
+                    Vec::push(&mut subs, (String::from("Self"), self_spelled(p, cx, ii)));
+                    let mut k = 0;
+                    while({ k < ps.len() }) {
+                        if(k >= args.len()) {
+                            let d = default_type(tt, ps[k]);
+                            if(d != NONE and { k == args.len() }) { let x = spell_type(tt, d, &subs); Vec::push(&mut args, x) } else { () }
+                        } else { () };
+                        if(k < args.len()) { Vec::push(&mut subs, (gparam_name(tt, ps[k]), clone(&args[k]))) } else { () };
+                        k = k + 1
+                    },
+                None => ()
+            }
+        } else { () };
+        let mut out = String::new();
+        if(args.len() > 0) {
+            out.push_str("<");
+            let mut k = 0;
+            while({ k < args.len() }) { if(k > 0) { out.push_str(", ") } else { () }; out.push_str(args[k].as_str()); k = k + 1 };
+            out.push_str(">")
+        } else { () };
+        out
+    }
+}
+
+// A type parameter's name.
+fn gparam_name(t: &Tree, gp: usize) -> String {
+    let own = Tree::own_tokens(t, gp);
+    let mut out = String::new();
+    let mut j = 0;
+    while({ j < own.len() }) { let x = Tree::token_text(t, own[j]); if(out.len() == 0 and { x != "const" } and { x != "." }) { out = String::from(x) } else { () }; j = j + 1 };
+    out
+}
+
+// A type parameter's default, `R = Self`: its type's node (`NONE` none).
+fn default_type(t: &Tree, tp: usize) -> usize {
+    if(Tree::own_token(t, tp, "=").is_none()) { NONE } else {
+        let kids = Tree::children(t, tp);
+        let mut out = NONE;
+        let mut j = 0;
+        while({ j < kids.len() }) { if(crate::front::syntax::is_type(Tree::kind(t, kids[j]))) { out = kids[j] } else { () }; j = j + 1 };
+        out
+    }
+}
+
+// The type an implementation is for as stage 1 writes it for its trait's
+// `Self` (`selfTypeOf`): its head by its name in the whole program, at
+// the arguments written.
+fn self_spelled(p: &Program, cx: &Cx, ii: usize) -> String {
+    let im = cx.impls[ii];
+    let none: Vec<(String, String)> = Vec::new();
+    let x0 = find(&cx.s, im.self_ty);
+    if(im.node == NONE) { if(cx.s.nodes[x0].k == T_CON and { cx.s.nodes[x0].n == 0 }) { clone(&cx.s.heads[cx.s.nodes[x0].h].name) } else { String::new() } } else {
+    let t = ftree(p, im.file);
+    let tys = type_children(t, im.node);
+    if(tys.len() < 2) { String::new() } else {
+        let n = tys[1];
+        let x = find(&cx.s, im.self_ty);
+        if(Tree::kind(t, n) == Kind::PathType and { cx.s.nodes[x].k == T_CON }) {
+            let mut out = clone(&cx.s.heads[cx.s.nodes[x].h].name);
+            match(Tree::child(t, n, Kind::TypeArgs)) {
+                Some(ta) =>
+                    let kids = type_children(t, ta);
+                    out.push_str("<");
+                    let mut i = 0;
+                    while({ i < kids.len() }) { if(i > 0) { out.push_str(", ") } else { () }; out.push_str(spell_type(t, kids[i], &none).as_str()); i = i + 1 };
+                    out.push_str(">"),
+                None => ()
+            };
+            out
+        } else { spell_type(t, n, &none) }
+    } }
+}
+
+// A type as written, as stage 1 spells it: `&'a str` its `StrRef<'a>`; a
+// name of `subs` (one segment, no arguments) what it stands for.
+fn spell_type(t: &Tree, n: usize, subs: &Vec<(String, String)>) -> String {
+    let k = Tree::kind(t, n);
+    let parts = type_children(t, n);
+    let mut out = String::new();
+    if(k == Kind::PathType) {
+        let name = path_text(t, n);
+        let ta = Tree::child(t, n, Kind::TypeArgs);
+        let mut sub = NONE;
+        if(ta.is_none()) { let mut i = 0; while({ i < subs.len() }) { if(subs[i].0.as_str() == name.as_str()) { sub = i } else { () }; i = i + 1 } } else { () };
+        if(sub != NONE) { out.push_str(subs[sub].1.as_str()) } else {
+            out.push_str(name.as_str());
+            match(ta) {
+                Some(ta) =>
+                    let kids = type_children(t, ta);
+                    out.push_str("<");
+                    let mut i = 0;
+                    while({ i < kids.len() }) { if(i > 0) { out.push_str(", ") } else { () }; out.push_str(spell_type(t, kids[i], subs).as_str()); i = i + 1 };
+                    out.push_str(">"),
+                None => ()
+            }
+        }
+    } else { if(k == Kind::RefType and { parts.len() > 0 }) {
+        let uniq = Tree::own_token(t, n, "mut").is_some();
+        let own = Tree::own_tokens(t, n);
+        let mut life = String::from("'%elided");
+        let mut i = 0;
+        while({ i < own.len() }) { if(Tree::token_text(t, own[i]).starts_with("'")) { life = String::from(Tree::token_text(t, own[i])) } else { () }; i = i + 1 };
+        let inner = parts[parts.len() - 1];
+        let ik = Tree::kind(t, inner);
+        if(not(uniq) and { ik == Kind::PathType } and { Tree::text_of(t, inner) == "str" }) { out.push_str("StrRef<"); out.push_str(life.as_str()); out.push_str(">") }
+        else { if(ik == Kind::SliceType) {
+            let el = type_children(t, inner);
+            out.push_str(if(uniq) { "SliceMut<" } else { "SliceRef<" }); out.push_str(life.as_str()); out.push_str(", ");
+            if(el.len() > 0) { out.push_str(spell_type(t, el[0], subs).as_str()) } else { () };
+            out.push_str(">")
+        } else { out.push_str(if(uniq) { "&mut " } else { "&" }); out.push_str(spell_type(t, inner, subs).as_str()) } }
+    } else { if(k == Kind::TupleType) {
+        out.push_str("(");
+        let mut i = 0;
+        while({ i < parts.len() }) { if(i > 0) { out.push_str(", ") } else { () }; out.push_str(spell_type(t, parts[i], subs).as_str()); i = i + 1 };
+        out.push_str(")")
+    } else { out.push_str(without_spaces(Tree::text_of(t, n)).as_str()) } } };
+    out
+}
+
+fn without_spaces(x: &str) -> String {
+    let mut out = String::new();
+    let b = x.as_bytes();
+    let mut i = 0;
+    let mut start = 0;
+    while({ i < b.len() }) {
+        if(int(b[i]) == 32 and { i > 0 } and { int(b[i - 1]) == 44 }) { out.push_str(x.slice(start, i)); start = i + 1 } else {
+            if(int(b[i]) == 32) { out.push_str(x.slice(start, i)); start = i + 1 } else { () }
+        };
+        i = i + 1
+    };
+    out.push_str(x.slice(start, b.len()));
+    // (`, ` as stage 1 spells a list.)
+    let mut fixed = String::new();
+    let c = out.as_bytes();
+    i = 0;
+    while({ i < c.len() }) { fixed.push_str(out.as_str().slice(i, i + 1)); if(int(c[i]) == 44) { fixed.push_str(" ") } else { () }; i = i + 1 };
+    fixed
+}
+
+// ---------------------------------------------------------------- dictionaries
+
+// Has a trait no function (nor constant): each implementation the one
+// value, `%marker`.
+fn methodless(p: &Program, tr: usize) -> Bool { trait_fns(p, tr).len() == 0 }
+
+// The `k` of what the function is given (`Cx::givens`) that `tr` of `t`
+// is: `NONE` where none.
+// The `k` of what the function is given (`Cx::givens`) that `tr` of `t`
+// (at trait arguments `args`, `NONE` any) is: `NONE` where none.
+fn given_at(cx: &Cx, tr: usize, t: usize, args: usize) -> usize {
+    let mut k = 0;
+    let mut found = NONE;
+    let check_args = args != NONE and { not(plain_args(cx, args)) };
+    while({ found == NONE and { k < cx.givens.len() } }) {
+        let (gt, gs, ga) = cx.givens[k];
+        if(gt == tr and { crate::front::types::model::same(&cx.s, gs, t) }) {
+            let args_ok = if(not(check_args) or { plain_args(cx, ga) }) { true } else { crate::front::types::model::same(&cx.s, ga, args) };
+            if(args_ok) { found = k } else { () }
+        } else { () };
+        k = k + 1
+    };
+    found
+}
+
+// How a value of type `t` is destroyed: with `allow_var` false, waits (`None`)
+// while any part of `t` is still an undecided type variable (`T_VAR`); with
+// `allow_var` true, an undecided part or an un-given generic is `(reference)`.
+fn destroy_dict_opt(p: &Program, cx: &mut Cx, t: usize, depth: usize, allow_var: Bool) -> Option<Dict> {
+    let x = find(&cx.s, t);
+    let n = cx.s.nodes[x];
+    let reference = Dict::Impl(String::from("impl %Destroy for (reference)"), Vec::new());
+    if(depth > 64) { Some(reference) }
+    else { if(n.k == T_RIGID or { n.k == T_PARAM } or { n.k == T_ASSOC }) {
+        let g = given_at(cx, DESTROY, x, NONE);
+        if(g == NONE) { Some(reference) } else { Some(Dict::Param(g)) }
+    }
+    else { if(n.k == T_VAR) { if(allow_var) { Some(reference) } else { None } }
+    else { if(n.k == T_REF) { Some(reference) }
+    else { if(n.k == T_FN) { Some(Dict::Impl(String::from("impl %Destroy for (callable)"), Vec::new())) }
+    else { if(n.k == T_TUPLE) {
+        let mut subs = Vec::new();
+        let mut ok = true;
+        let mut k = 0;
+        while({ ok and { k < n.n } }) {
+            let a = kid(&cx.s, x, k);
+            match(destroy_dict_opt(p, cx, a, depth + 1, allow_var)) { Some(d) => Vec::push(&mut subs, d), None => ok = false };
+            k = k + 1
+        };
+        if(ok) { Some(Dict::Impl(String::from("impl %Destroy for (tuple") + n.n.to_string().as_str() + ")", subs)) } else { None }
+    }
+    else { if(n.k == T_CON) {
+        let name = String::from("impl %Destroy for ") + cx.s.heads[n.h].name.as_str();
+        let d = cx.s.heads[n.h].decl;
+        let mut subs = Vec::new();
+        let mut ok = true;
+        if(d != NONE and { d < p.decls.len() } and { p.decls[d].kind == K_TYPE }) {
+            let keys = destroy_keys(p, cx, d);
+            let mut k = 0;
+            while({ ok and { k < keys.len() } }) {
+                let (tr, j) = keys[k];
+                if(j < n.n) {
+                    let a = kid(&cx.s, x, j);
+                    if(tr == DESTROY) {
+                        match(destroy_dict_opt(p, cx, a, depth + 1, allow_var)) { Some(dd) => Vec::push(&mut subs, dd), None => ok = false }
+                    } else {
+                        match(dict_of(p, cx, tr, a, NONE, depth + 1, allow_var)) {
+                            Some(dd) => Vec::push(&mut subs, dd),
+                            None => if(allow_var) { Vec::push(&mut subs, Dict::Impl(String::from("?"), Vec::new())) } else { ok = false }
+                        }
+                    }
+                } else { () };
+                k = k + 1
+            }
+        } else { () };
+        if(ok) { Some(Dict::Impl(name, subs)) } else { None }
+    }
+    else { Some(reference) } } } } } } }
+}
+
+fn destroy_dict(p: &Program, cx: &mut Cx, t: usize, depth: usize) -> Dict {
+    match(destroy_dict_opt(p, cx, t, depth, true)) {
+        Some(d) => d,
+        None => Dict::Impl(String::from("impl %Destroy for (reference)"), Vec::new())
+    }
+}
+
+// What destroying a declared type's values asks of its arguments: how each
+// type parameter a field holds is destroyed, then what its `Drop` asks
+// (`Declare`'s implementation of `%Destroy` for each type).
+fn destroy_keys(p: &Program, cx: &mut Cx, d: usize) -> Vec<(usize, usize)> {
+    let ti = type_info(p, cx, d);
+    let mut ctors = Vec::new();
+    let mut c = 0;
+    while({ c < p.decls.len() }) { if(p.decls[c].kind == K_CTOR and { p.decls[c].owner == d }) { Vec::push(&mut ctors, c) } else { () }; c = c + 1 };
+    let mut held = Vec::new();
+    let mut k = 0;
+    while({ k < ctors.len() }) { let ci = ctor_info(p, cx, ctors[k]); met(cx, ci.fields, &mut held); k = k + 1 };
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    k = 0;
+    while({ k < ti.glen }) {
+        if(cx.gparams[ti.gstart + k].kind == 0 and { ctors.len() == 0 or { held.contains(&k) } }) { Vec::push(&mut out, (DESTROY, k)) } else { () };
+        k = k + 1
+    };
+    // (Its `Drop`'s conditions.)
+    let mut i = 0;
+    while({ i < cx.impls.len() }) {
+        let im = cx.impls[i];
+        if(im.trait_decl == NONE and { im.node != NONE }) {
+            let t = ftree(p, im.file);
+            let tys = type_children(t, im.node);
+            let x = find(&cx.s, im.self_ty);
+            if(tys.len() > 0 and { path_text(t, tys[0]).as_str() == "Drop" } and { cx.s.nodes[x].k == T_CON } and { cx.s.heads[cx.s.nodes[x].h].decl == d }) {
+                let ctx = impl_ctx(p, cx, i);
+                let mut j = 0;
+                while({ j < ctx.len() }) {
+                    let (tr, at) = ctx[j];
+                    if(not(out.contains(&(tr, at)))) { Vec::push(&mut out, (tr, at)) } else { () };
+                    j = j + 1
+                }
+            } else { () }
+        } else { () };
+        i = i + 1
+    };
+    out
+}
+
+// The dictionary of `tr` of `t` (at the trait's arguments `args`, a tuple;
+// `NONE`: any) in the function being checked: `None` while a type it needs
+// is not decided. (`%Destroy` settles as stage 1's `destroyShape` does:
+// an undecided variable is `(reference)` in the first round.)
+pub fn dict_of(p: &Program, cx: &mut Cx, tr: usize, t: usize, args: usize, depth: usize, last: Bool) -> Option<Dict> {
+    if(tr == DESTROY) { Some(destroy_dict(p, cx, t, depth)) } else {
+        let x = find(&cx.s, t);
+        let n = cx.s.nodes[x];
+        let g = given_at(cx, tr, x, args);
+        if(g != NONE) { Some(Dict::Param(g)) }
+        else { if(methodless(p, tr)) { Some(Dict::Impl(String::from("%marker"), Vec::new())) }
+        else { if(n.k == T_VAR or { depth > 64 }) { None } else {
+            let (ii, binds) = impl_for(cx, tr, x, args);
+            if(ii == NONE) { None } else {
+                let im = cx.impls[ii];
+                let name = String::from("impl ") + impl_key(p, cx, ii).as_str() + " for " + head_spelled(cx, ii).as_str();
+                let ctx = impl_ctx(p, cx, ii);
+                let mut subs = Vec::new();
+                let mut ok = true;
+                let mut k = 0;
+                while({ ok and { k < ctx.len() } }) {
+                    let (ct, pos) = ctx[k];
+                    let a = concrete_head_arg(cx, im.self_ty, x, pos);
+                    match(dict_of(p, cx, ct, a, NONE, depth + 1, last)) { Some(dd) => Vec::push(&mut subs, dd), None => ok = false };
+                    k = k + 1
+                };
+                if(ok) {
+                    let extra = impl_extra(cx, ii);
+                    if(extra.len() > 0) {
+                        let mut sub_binds = Vec::new();
+                        let mut j = 0;
+                        while({ j < im.glen }) {
+                            let bv = if(j < binds.len() and { binds[j] != NONE }) { binds[j] } else { crate::front::types::model::fresh(&mut cx.s) };
+                            Vec::push(&mut sub_binds, bv);
+                            j = j + 1
+                        };
+                        k = 0;
+                        while({ ok and { k < extra.len() } }) {
+                            let (et, esubj, eargs) = extra[k];
+                            let s1 = subst(&mut cx.s, esubj, &sub_binds);
+                            let a1 = subst(&mut cx.s, eargs, &sub_binds);
+                            match(dict_of(p, cx, et, s1, a1, depth + 1, last)) { Some(dd) => Vec::push(&mut subs, dd), None => ok = false };
+                            k = k + 1
+                        }
+                    } else { () }
+                } else { () };
+                if(ok) { Some(Dict::Impl(name, subs)) } else { None }
+            }
+        } } }
+    }
+}
+
+// The implementation a dictionary is, by its name: `NONE` for another.
+pub fn impl_of_dict(p: &Program, cx: &Cx, tr: usize, d: &Dict) -> usize {
+    match(d) {
+        Dict::Impl(name, _) =>
+            let all = match(HashMap::get(&cx.impls_of, &tr)) { Some(v) => clone(v), None => Vec::new() };
+            let mut found = NONE;
+            let mut k = 0;
+            while({ k < all.len() }) {
+                let s = String::from("impl ") + impl_key(p, cx, all[k]).as_str() + " for " + head_spelled(cx, all[k]).as_str();
+                if(found == NONE and { s.as_str() == name.as_str() }) { found = all[k] } else { () };
+                k = k + 1
+            };
+            found,
+        Dict::Param(_) => NONE
+    }
+}
+
+// ---------------------------------------------------------------- for the elaborator
+
+// What a function is given, as the elaborator is: its name as stage 1 names
+// it, its declaration (`NONE` of an implementation's), the `j` of
+// `Cx::impl_fns` of an implementation's (`NONE` else), and each dictionary
+// parameter in stage 1's order (`Check.Scheme.bounds`): the trait as a key
+// spells it (`%Destroy` how a value is destroyed) and the number of the type
+// parameter it is of among the signature's as declared (an implementation's
+// first, lifetimes counted; `NONE` of a type made of them).
+pub struct FnBounds { pub name: String, pub decl: usize, pub impl_fn: usize, pub params: Vec<(String, usize)> }
+
+// Of every function with a body, the program's and the library's, what it
+// is given (`FnBounds`), by its signature: what stage 1 asks of its callers.
+pub fn all_bounds(p: &Program, cx: &mut Cx) -> Vec<FnBounds> {
+    let mut out = Vec::new();
+    let mut d = 0;
+    while({ d < p.decls.len() }) {
+        let f = p.decls[d].file;
+        let kind = p.decls[d].kind;
+        if((kind == K_FN or { kind == K_BLOCK_FN }) and { f != NO } and { Tree::kind(ftree(p, f), p.decls[d].node) == Kind::Fn }) {
+            let sig = fn_sig(p, cx, d);
+            let plain = p.decls[d].global.as_str() == "main" or { cx.coercions.contains(&d) };
+            let outer = if(p.decls[d].own_type.len() > 0) { impl_param_count(p, d) } else { 0 };
+            let needs = fn_needs(p, cx, sig, outer, not(plain));
+            let params = needs_listed(p, cx, &needs);
+            let name = clone(&p.decls[d].global);
+            Vec::push(&mut out, FnBounds { name: name, decl: d, impl_fn: NONE, params: params })
+        } else { () };
+        d = d + 1
+    };
+    let mut j = 0;
+    while({ j < cx.impl_fns.len() }) {
+        let (ii, node) = cx.impl_fns[j];
+        let im = cx.impls[ii];
+        let sig = impl_fn_sig(p, cx, j);
+        let needs = impl_needs(p, cx, ii, sig);
+        let params = needs_listed(p, cx, &needs);
+        let name = impl_fn_name(p, cx, ii, Tree::name_text(ftree(p, im.file), node));
+        Vec::push(&mut out, FnBounds { name: name, decl: NONE, impl_fn: j, params: params });
+        j = j + 1
+    };
+    out
+}
+
+// Each need as the elaborator is given it: the trait, the type parameter.
+fn needs_listed(p: &Program, cx: &Cx, needs: &Vec<(usize, usize, usize)>) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while({ k < needs.len() }) {
+        let (t0, s0, _) = needs[k];
+        let sx = find(&cx.s, s0);
+        let idx = if(cx.s.nodes[sx].k == T_PARAM) { cx.s.nodes[sx].h } else { NONE };
+        Vec::push(&mut out, (trait_spelled(p, t0), idx));
+        k = k + 1
+    };
+    out
+}
+
+// Does a value of type `t` have a `Drop` (itself or in one of its fields
+// or type arguments), used by comparison-by-reference (`Check.compareByType`).
+pub fn type_has_drop(p: &Program, cx: &mut Cx, t: usize, depth: usize) -> Bool {
+    let x = find(&cx.s, t);
+    let n = cx.s.nodes[x];
+    if(depth > 16) { false }
+    else { if(n.k == T_TUPLE) {
+        let mut found = false;
+        let mut k = 0;
+        while({ not(found) and { k < n.n } }) {
+            let ak = kid(&cx.s, x, k);
+            if(type_has_drop(p, cx, ak, depth + 1)) { found = true } else { () };
+            k = k + 1
+        };
+        found
+    } else { if(n.k == T_CON) {
+        let d = cx.s.heads[n.h].decl;
+        let mut found = false;
+        if(d != NONE and { d < p.decls.len() } and { p.decls[d].kind == K_TYPE }) {
+            let mut i = 0;
+            while({ not(found) and { i < cx.impls.len() } }) {
+                let im = cx.impls[i];
+                if(im.trait_decl == NONE and { im.node != NONE }) {
+                    let tf = ftree(p, im.file);
+                    let tys = type_children(tf, im.node);
+                    let sx = find(&cx.s, im.self_ty);
+                    if(tys.len() > 0 and { path_text(tf, tys[0]).as_str() == "Drop" } and { cx.s.nodes[sx].k == T_CON } and { cx.s.heads[cx.s.nodes[sx].h].decl == d }) { found = true } else { () }
+                } else { () };
+                i = i + 1
+            };
+            if(not(found)) {
+                let mut args = Vec::new();
+                let mut k = 0;
+                while({ k < n.n }) { Vec::push(&mut args, kid(&cx.s, x, k)); k = k + 1 };
+                let mut c = 0;
+                while({ not(found) and { c < p.decls.len() } }) {
+                    if(p.decls[c].kind == K_CTOR and { p.decls[c].owner == d }) {
+                        let ci = ctor_info(p, cx, c);
+                        let fty = subst(&mut cx.s, ci.fields, &args);
+                        if(type_has_drop(p, cx, fty, depth + 1)) { found = true } else { () }
+                    } else { () };
+                    c = c + 1
+                }
+            } else { () }
+        } else { () };
+        found
+    } else { false } } }
+}
+
+// How a value of type `t` (a type of the body of the `k`th function checked,
+// `Cx::fn_bounds`) is destroyed there: `Dict::Param` what the function is
+// given, else the implementation (`impl %Destroy for H[..]`).
+pub fn destroy_dict_in(p: &Program, cx: &mut Cx, k: usize, t: usize) -> Dict {
+    let saved = replace(&mut cx.givens, clone(&cx.fn_givens[k]));
+    let d = destroy_dict(p, cx, t, 0);
+    cx.givens = saved;
+    d
+}

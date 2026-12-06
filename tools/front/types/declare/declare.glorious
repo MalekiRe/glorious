@@ -137,11 +137,36 @@ pub struct Cx {
     pub ref_mode: usize,
     // Whether clauses of one tuple pattern take its parts as parameters.
     pub spread_arms: Bool,
+    // An operator's right operand to be read as a callable (`Mark.lazy`):
+    // its node, `NONE` none; read by the next `apply`.
+    pub lazy: usize,
+    // The `a[i]` written to (`place_at`), `NONE` none; each `#[lang(key)]`
+    // trait's function found, by its key.
+    pub index_write: usize,
+    pub langs: Vec<(String, usize)>,
     // Field reads of a value whose type is not known yet, settled once it is
     // (stage 1's `projections`).
     pub projs: Vec<Proj>,
     // The function's `const` parameters as values: name (of `names`), type.
-    pub consts: Vec<(usize, usize)>
+    pub consts: Vec<(usize, usize)>,
+    // ---- what the elaborator is given (`dicts`). Of the function being
+    // checked, what it is given (`own`, by its type parameters, set before
+    // it is; `givens`, at its own types); each trait asked at a call, a type
+    // and the trait's arguments, and its dictionary once decided; the calls
+    // of it, the last made (`NONE` none).
+    pub own: Vec<(usize, usize, usize)>,
+    pub givens: Vec<(usize, usize, usize)>,
+    pub needs: Vec<(usize, usize, usize)>,
+    pub need_dicts: Vec<Option<Dict>>,
+    pub asks: Vec<Ask>,
+    pub last_ask: usize,
+    // Found: each call's (`Site`); of each function, what it is given by
+    // its name (each trait and the number of the type parameter it is of,
+    // `NONE` for a type made of them), and as the oracle shows it.
+    pub sites: Vec<Site>,
+    pub fn_bounds: Vec<(String, Vec<(String, usize)>)>,
+    pub fn_givens: Vec<Vec<(usize, usize, usize)>>,
+    pub out_bounds: Vec<String>
 }
 
 // What is asked of a type: that `subject` has `trait_decl` at `args` (a
@@ -153,6 +178,28 @@ impl Use<[0, *]> for Pend {}
 // `NONE` for a name), what it gives `result`; where; whether settled.
 pub struct Proj { pub subject: usize, pub name: usize, pub index: usize, pub result: usize, pub at: usize, pub stmt: usize, pub done: Bool }
 impl Use<[0, *]> for Proj {}
+
+// How a value is destroyed, stage 1's `%Destroy`: a trait no program
+// declares.
+pub const DESTROY: usize = 999999999999;
+
+// A dictionary: the `k`th of what the function it is in is given, or an
+// implementation (`impl Tr for H`) with those its conditions are met by.
+pub enum Dict { Param(usize), Impl(String, Vec<Dict>) }
+
+// A call of the program's (its file and node, a `CallExpr`, `BinaryExpr`,
+// `PrefixExpr`, `IndexExpr` or qualified name; `at` the byte of the token
+// stage 1 knows it by), the function called as stage 1 names it (of a
+// trait's function, the implementation's, `Add<i64>::+@i64`, or `#k.i` the
+// `i`th function of the `k`th given), and the implementations it is given.
+pub struct Site { pub file: usize, pub node: usize, pub at: usize, pub callee: String, pub dicts: Vec<Dict> }
+
+// What is asked at a call while its body is read: of `start..start+len` of
+// `Cx::needs`, each a trait (`DESTROY`), a type and the trait's arguments
+// (a tuple); of a trait's function (`method`, its declaration; `NONE`
+// else) the first is its trait. The callee's declaration.
+pub struct Ask { pub file: usize, pub node: usize, pub at: usize, pub start: usize, pub len: usize, pub method: usize, pub callee: usize }
+impl Use<[0, *]> for Ask {}
 
 // Where a type is read: the module and file it is written in, the type
 // parameters in scope (by name, the type each stands for), `Self`, the trait
@@ -180,8 +227,10 @@ pub fn new_cx(p: &Program) -> Cx {
         err_file: NONE, err_stmt: NONE, err_within: String::new(), coercions: Vec::new(), impls_of: HashMap::new(),
         file: 0, module: 0, locals: HashMap::new(), pends: Vec::new(), peqs: Vec::new(), assumed: Vec::new(), litvars: Vec::new(), open_lits: Vec::new(),
         expr_log: Vec::new(), let_log: Vec::new(), bind_log: Vec::new(), self_ty: NONE, ret_ty: NONE, gx_names: Vec::new(), gx_tys: Vec::new(),
-        out_fns: Vec::new(), out_rows: Vec::new(), out_lets: Vec::new(), out_let_texts: Vec::new(), out_spans: Vec::new(), out_texts: Vec::new(), trial_failed: false, effs: Vec::new(), ref_mode: NONE, spread_arms: false,
-        projs: Vec::new(), consts: Vec::new()
+        out_fns: Vec::new(), out_rows: Vec::new(), out_lets: Vec::new(), out_let_texts: Vec::new(), out_spans: Vec::new(), out_texts: Vec::new(), trial_failed: false, effs: Vec::new(), ref_mode: NONE, spread_arms: false, lazy: NONE, index_write: NONE, langs: Vec::new(),
+        projs: Vec::new(), consts: Vec::new(),
+        own: Vec::new(), givens: Vec::new(), needs: Vec::new(), need_dicts: Vec::new(), asks: Vec::new(), last_ask: NONE,
+        sites: Vec::new(), fn_bounds: Vec::new(), fn_givens: Vec::new(), out_bounds: Vec::new()
     };
     // Each item's module.
     let mut m = 0;
@@ -290,11 +339,13 @@ pub fn read_generics(p: &Program, cx: &mut Cx, file: usize, owner: usize, first:
                     j = j + 1
                 };
                 // (`e: EffectRow`: a row.)
-                match(Tree::child(t, ps[k], Kind::Bounds)) {
-                    Some(b) => if(Tree::text_of(t, b) == "EffectRow") { kind = 2 } else { () },
-                    None => match(Tree::child(t, ps[k], Kind::PathType)) {
-                        Some(pt) => if(kind == 0 and { Tree::text_of(t, pt) == "EffectRow" } and { Tree::own_token(t, ps[k], "=").is_none() }) { kind = 2 } else { () },
-                        None => ()
+                if(Tree::own_token(t, ps[k], "EffectRow").is_some()) { kind = 2 } else {
+                    match(Tree::child(t, ps[k], Kind::Bounds)) {
+                        Some(b) => if(Tree::text_of(t, b) == "EffectRow") { kind = 2 } else { () },
+                        None => match(Tree::child(t, ps[k], Kind::PathType)) {
+                            Some(pt) => if(kind == 0 and { Tree::text_of(t, pt) == "EffectRow" } and { Tree::own_token(t, ps[k], "=").is_none() }) { kind = 2 } else { () },
+                            None => ()
+                        }
                     }
                 };
                 let id = name_id(&mut cx.s, name.as_str());
@@ -850,17 +901,47 @@ pub fn trait_info(p: &Program, cx: &mut Cx, d: usize) -> TraitI {
     }
 }
 
+// Bounds written with a node's generic parameters (`<T: A + B>`), each
+// parameter's type at `g.tys[offset + k]`.
+fn read_param_bounds(p: &Program, cx: &mut Cx, file: usize, node: usize, g: &Gx, offset: usize) {
+    match(Tree::child(ftree(p, file), node, Kind::Generics)) {
+        Some(gsn) =>
+            let ps = Tree::children_of(ftree(p, file), gsn, Kind::GenericParam);
+            let mut k = 0;
+            while({ k < ps.len() }) {
+                match(Tree::child(ftree(p, file), ps[k], Kind::Bounds)) {
+                    Some(b) => if(offset + k < g.tys.len()) { let subject = g.tys[offset + k]; read_bounds(p, cx, g, subject, b) } else { () },
+                    None => ()
+                };
+                k = k + 1
+            },
+        None => ()
+    }
+}
+
 // The signature of a function written at `node` of `file`, with the scope
 // `g0` around it (an implementation's or a trait's parameters, `Self`),
 // those parameters `outer` (the function's first).
 pub fn read_sig(p: &Program, cx: &mut Cx, file: usize, node: usize, g0: &Gx, outer: &Vec<GParam>) -> usize {
+    read_sig_in(p, cx, file, node, NONE, g0, outer)
+}
+
+fn read_sig_in(p: &Program, cx: &mut Cx, file: usize, node: usize, impl_node: usize, g0: &Gx, outer: &Vec<GParam>) -> usize {
     let mut g = copy_gx(g0);
     let gstart = cx.gparams.len();
     let mut k = 0;
     while({ k < outer.len() }) { Vec::push(&mut cx.gparams, outer[k]); k = k + 1 };
     let (_, gl) = read_generics(p, cx, file, node, outer.len(), &mut g);
     let bstart = cx.bounds.len();
-    // Bounds written with the type parameters.
+    // Bounds written on an inherent implementation around the function.
+    if(impl_node != NONE) {
+        read_param_bounds(p, cx, file, impl_node, &g, 0);
+        match(Tree::child(ftree(p, file), impl_node, Kind::Where)) {
+            Some(w) => read_where(p, cx, &g, w),
+            None => ()
+        }
+    } else { () };
+    // Bounds written with the function's type parameters.
     match(Tree::child(ftree(p, file), node, Kind::Generics)) {
         Some(gsn) =>
             let ps = Tree::children_of(ftree(p, file), gsn, Kind::GenericParam);
@@ -886,7 +967,7 @@ pub fn read_sig(p: &Program, cx: &mut Cx, file: usize, node: usize, g0: &Gx, out
     k = bstart;
     while({ k < cx.bounds.len() }) {
         let b = cx.bounds[k];
-        if(b.callable and { cx.s.nodes[b.subject].k == T_PARAM }) {
+        if(b.callable and { b.args != NONE } and { cx.s.nodes[b.subject].k == T_PARAM }) {
             let mut j = 0;
             while({ j < g.tys.len() }) { if(g.tys[j] == b.subject) { g.tys[j] = b.args } else { () }; j = j + 1 }
         } else { () };
@@ -947,8 +1028,11 @@ fn read_bound(p: &Program, cx: &mut Cx, g: &Gx, subject: usize, b: usize) {
     let name = if(ranked) { String::from(written.as_str().slice(3, written.len())) } else { written };
     let callable_bound = name.as_str() == "Fn" or { name.as_str() == "FnMut" } or { name.as_str() == "FnOnce" } or { name.as_str() == "RunsIn" } or { name.as_str() == "Label" };
     // (The language's own bounds, as stage 1's parser reads them
-    // (`BoundKind.ofWritten`): no trait of the program's.)
-    if(name.as_str() == "Use" or { name.as_str() == "Environment" } or { name.as_str() == "Sized" } or { name.as_str() == "Copy" } or { name.as_str() == "Returns" }) { () } else {
+    // (`BoundKind.ofWritten`): no trait of the program's. `Environment`
+    // seals its type parameter so it is not destroyed.)
+    if(name.as_str() == "Environment") {
+        Vec::push(&mut cx.bounds, BoundI { subject: subject, trait_decl: NONE, args: NONE, eq_start: 0, eq_len: 0, callable: true })
+    } else { if(name.as_str() == "Use" or { name.as_str() == "Sized" } or { name.as_str() == "Copy" } or { name.as_str() == "Returns" }) { () } else {
         let tr = if(callable_bound) { NONE } else { path_decl(p, cx, g.file, g.module, b, S_TRAIT) };
         let mut args = Vec::new();
         let eq_start = cx.eqs.len();
@@ -1000,7 +1084,7 @@ fn read_bound(p: &Program, cx: &mut Cx, g: &Gx, subject: usize, b: usize) {
             let eq_len = cx.eqs.len() - eq_start;
             Vec::push(&mut cx.bounds, BoundI { subject: subject, trait_decl: tr, args: a, eq_start: eq_start, eq_len: eq_len, callable: false })
         } else { () } }
-    }
+    } }
 }
 
 // A function's signature by its declaration (a function, a type's own, one
@@ -1023,14 +1107,15 @@ pub fn fn_sig(p: &Program, cx: &mut Cx, d: usize) -> Sig {
             } else {
                 let mut g = new_gx(module, file);
                 let mut outer = Vec::new();
-                // (A type's own: its implementation's parameters, `Self`.)
+                let mut impl_node = NONE;
+                // (A type's own: its implementation's parameters, `Self`, and bounds.)
                 if(p.decls[d].own_type.len() > 0) {
                     match(Tree::parent(ftree(p, file), node)) {
-                        Some(im) => if(Tree::kind(ftree(p, file), im) == Kind::Impl) { outer = impl_scope(p, cx, file, im, &mut g) } else { () },
+                        Some(im) => if(Tree::kind(ftree(p, file), im) == Kind::Impl) { outer = impl_scope(p, cx, file, im, &mut g); impl_node = im } else { () },
                         None => ()
                     }
                 } else { () };
-                let i = read_sig(p, cx, file, node, &g, &outer);
+                let i = read_sig_in(p, cx, file, node, impl_node, &g, &outer);
                 HashMap::insert(&mut cx.sig_of, d, i);
                 cx.sigs[i]
             }
@@ -1336,7 +1421,7 @@ fn read_impl(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize) {
         let mut g = new_gx(module, file);
         let (gs, gl) = read_generics(p, cx, file, n, 0, &mut g);
         let self_node = if(inherent) { if(tys.len() > 0) { tys[0] } else { NONE } } else { if(tys.len() > 1) { tys[1] } else { NONE } };
-        let self_ty = if(self_node == NONE) { fresh(&mut cx.s) } else { resolve_type(p, cx, &g, self_node) };
+        let mut self_ty = if(self_node == NONE) { fresh(&mut cx.s) } else { resolve_type(p, cx, &g, self_node) };
         g.self_ty = self_ty;
         if(inherent) {
             // A type's own functions, by the type's declaration.
@@ -1363,12 +1448,43 @@ fn read_impl(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize) {
             let tr = if(tys.len() > 0) { path_decl(p, cx, file, module, tys[0], S_TRAIT) } else { NONE };
             let written = if(tys.len() > 0) { path_text(ftree(p, file), tys[0]) } else { String::new() };
             if(written.as_str() != "Use" and { tys.len() > 0 }) {
+                let bstart = cx.bounds.len();
+                read_param_bounds(p, cx, file, n, &g, 0);
+                match(Tree::child(ftree(p, file), n, Kind::Where)) { Some(w) => read_where(p, cx, &g, w), None => () };
+                let blen = cx.bounds.len() - bstart;
+                // A type parameter said to be a callable (`impl<F: Fn<..>> Tr for F`)
+                // stands for that callable's type in the head, trait args, and assoc types.
+                let mut any_callable = false;
+                let mut k = 0;
+                while({ k < blen }) {
+                    let bd = cx.bounds[bstart + k];
+                    if(bd.callable and { bd.args != NONE } and { cx.s.nodes[bd.subject].k == T_PARAM }) {
+                        let mut j = 0;
+                        while({ j < g.tys.len() }) { if(g.tys[j] == bd.subject) { g.tys[j] = bd.args; any_callable = true } else { () }; j = j + 1 }
+                    } else { () };
+                    k = k + 1
+                };
+                if(any_callable) {
+                    self_ty = subst(&mut cx.s, self_ty, &g.tys);
+                    g.self_ty = self_ty;
+                    k = 0;
+                    while({ k < blen }) {
+                        let bd = cx.bounds[bstart + k];
+                        if(not(bd.callable)) {
+                            let s2 = subst(&mut cx.s, bd.subject, &g.tys);
+                            let a2 = subst(&mut cx.s, bd.args, &g.tys);
+                            cx.bounds[bstart + k].subject = s2;
+                            cx.bounds[bstart + k].args = a2
+                        } else { () };
+                        k = k + 1
+                    }
+                } else { () };
                 let targs = type_args(p, cx, &g, tys[0]);
                 // (A trait's parameters not written: their defaults. One the
                 // compiler has, `Drop`: no declaration.)
                 let ti = if(tr != NONE) { trait_info(p, cx, tr) } else { TraitI { decl: NONE, gstart: 0, glen: 0, astart: 0, alen: 0 } };
                 let mut full = Vec::new();
-                let mut k = 0;
+                k = 0;
                 while({ k < targs.len() }) { Vec::push(&mut full, targs[k]); k = k + 1 };
                 while({ full.len() < ti.glen }) {
                     let gp = cx.gparams[ti.gstart + full.len()];
@@ -1380,9 +1496,6 @@ fn read_impl(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize) {
                     Vec::push(&mut full, x)
                 };
                 let args = tuple(&mut cx.s, &full);
-                let bstart = cx.bounds.len();
-                match(Tree::child(ftree(p, file), n, Kind::Where)) { Some(w) => read_where(p, cx, &g, w), None => () };
-                let blen = cx.bounds.len() - bstart;
                 let eq_start = cx.eqs.len();
                 let its = Tree::children_of(ftree(p, file), n, Kind::ImplType);
                 k = 0;
@@ -1436,6 +1549,17 @@ pub fn impl_fn_sig(p: &Program, cx: &mut Cx, j: usize) -> Sig {
             let im = cx.impls[ii];
             let mut g = new_gx(im.module, im.file);
             let outer = impl_scope(p, cx, im.file, im.node, &mut g);
+            g.self_ty = im.self_ty;
+            let mut b = 0;
+            while({ b < im.blen }) {
+                let bd = cx.bounds[im.bstart + b];
+                if(bd.callable and { bd.args != NONE } and { cx.s.nodes[bd.subject].k == T_PARAM }) {
+                    let h = cx.s.nodes[bd.subject].h;
+                    let mut k = 0;
+                    while({ k < g.tys.len() }) { if(cx.s.nodes[g.tys[k]].k == T_PARAM and { cx.s.nodes[g.tys[k]].h == h }) { g.tys[k] = bd.args } else { () }; k = k + 1 }
+                } else { () };
+                b = b + 1
+            };
             let i = read_sig(p, cx, im.file, node, &g, &outer);
             HashMap::insert(&mut cx.impl_sig, j, i);
             cx.sigs[i]

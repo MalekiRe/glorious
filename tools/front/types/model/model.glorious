@@ -425,10 +425,38 @@ pub fn unify(s: &mut Store, a: usize, b: usize) -> Bool {
         else { if(n.k == T_TUPLE) { n.n == m.n and { unify_run(s, n.a, m.a, n.n) } }
         else { if(n.k == T_REF) { ref_kinds(s, x, y) and { let (p, q) = (s.kids[n.a], s.kids[m.a]); unify(s, p, q) } }
         else { if(n.k == T_FN) {
-            n.n == m.n and { unify_run(s, n.a, m.a, n.n + 1) } and {
-                let (e1, e2) = (fn_effs(s, x), fn_effs(s, y));
-                unify_row(s, &e1, n.row, &e2, m.row)
-            }
+            let sp_x = is_spread_fn(s, x);
+            let sp_y = is_spread_fn(s, y);
+            if(sp_x and { not(sp_y) }) {
+                let k0 = s.kids[n.a];
+                let sp = find(s, k0);
+                let pack = kid(s, sp, 0);
+                let ps = fn_params(s, y);
+                let pt = tuple(s, &ps);
+                let r1 = fn_ret(s, x);
+                let r2 = fn_ret(s, y);
+                unify(s, pack, pt) and { unify(s, r1, r2) } and {
+                    let (e1, e2) = (fn_effs(s, x), fn_effs(s, y));
+                    unify_row(s, &e1, n.row, &e2, m.row)
+                }
+            } else { if(sp_y and { not(sp_x) }) {
+                let k0 = s.kids[m.a];
+                let sp = find(s, k0);
+                let pack = kid(s, sp, 0);
+                let ps = fn_params(s, x);
+                let pt = tuple(s, &ps);
+                let r1 = fn_ret(s, x);
+                let r2 = fn_ret(s, y);
+                unify(s, pack, pt) and { unify(s, r1, r2) } and {
+                    let (e1, e2) = (fn_effs(s, x), fn_effs(s, y));
+                    unify_row(s, &e1, n.row, &e2, m.row)
+                }
+            } else {
+                n.n == m.n and { unify_run(s, n.a, m.a, n.n + 1) } and {
+                    let (e1, e2) = (fn_effs(s, x), fn_effs(s, y));
+                    unify_row(s, &e1, n.row, &e2, m.row)
+                }
+            } }
         } else { if(n.k == T_ASSOC) { n.h == m.h and { n.m == m.m } and { n.n == m.n } and { unify_run(s, n.a, m.a, n.n) } }
         else { false } } } } } } } } } } } } } } }
     }
@@ -514,9 +542,21 @@ pub fn apart(s: &Store, a: usize, b: usize) -> Bool {
     else { if(n.k != m.k) { true }
     else { if(n.k == T_REF) { apart(s, s.kids[n.a], s.kids[m.a]) }
     else { if(n.k == T_CON or { n.k == T_TUPLE } or { n.k == T_FN }) {
-        let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
-        n.h != m.h or { n.n != m.n } or { let mut any = false; let mut i = 0; while({ not(any) and { i < count } }) { any = apart(s, s.kids[n.a + i], s.kids[m.a + i]); i = i + 1 }; any }
+        if(n.k == T_FN and { is_spread_fn(s, x) or { is_spread_fn(s, y) } }) { apart(s, fn_ret(s, x), fn_ret(s, y)) } else {
+            let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
+            n.h != m.h or { n.n != m.n } or { let mut any = false; let mut i = 0; while({ not(any) and { i < count } }) { any = apart(s, s.kids[n.a + i], s.kids[m.a + i]); i = i + 1 }; any }
+        }
     } else { false } } } } } }
+}
+
+// Is `t` a variadic callable `fn(%Spread<P>) -> R` (stage 1's `%Fn` head).
+pub fn is_spread_fn(s: &Store, t: usize) -> Bool {
+    let x = find(s, t);
+    let n = s.nodes[x];
+    n.k == T_FN and { n.n == 1 } and {
+        let h = head_of(s, s.kids[n.a]);
+        h != NONE and { s.heads[h].name.as_str() == "%Spread" }
+    }
 }
 
 // Are two effects of one head written the same.
@@ -661,7 +701,10 @@ pub fn could(s: &Store, a: usize, b: usize) -> Bool {
         else { if(n.k == T_CON or { n.k == T_EFF }) { n.h == m.h and { n.n == m.n } and { could_run(s, n.a, m.a, n.n) } }
         else { if(n.k == T_TUPLE) { n.n == m.n and { could_run(s, n.a, m.a, n.n) } }
         else { if(n.k == T_REF) { (n.h == m.h or { n.h == 2 } or { m.h == 2 }) and { could(s, s.kids[n.a], s.kids[m.a]) } }
-        else { if(n.k == T_FN) { n.n == m.n and { could_run(s, n.a, m.a, n.n + 1) } }
+        else { if(n.k == T_FN) {
+            if(is_spread_fn(s, x) or { is_spread_fn(s, y) }) { could(s, fn_ret(s, x), fn_ret(s, y)) }
+            else { n.n == m.n and { could_run(s, n.a, m.a, n.n + 1) } }
+        }
         else { true } } } } } } } } } } } }
     }
 }

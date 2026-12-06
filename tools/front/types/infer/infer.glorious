@@ -22,6 +22,8 @@ use crate::front::types::model::{fresh, fresh_lit, con, con0, tuple, reference, 
 use crate::front::types::model::{occurs, index_of, unify, could, kid, fn_params, fn_ret, parts, is_var, lit_of, head_of, whole_name, float_name, has_var, lit_vars};
 use crate::front::types::declare::{Cx, Gx, Sig, BoundI, Pend, Proj, GParam, new_gx, fail, path_decl, lookup, last_name_token, resolve_type, type_child, type_children};
 use crate::front::types::declare::{fn_sig, method_sig, ctor_info, type_info, trait_info, impl_fn_sig, decl_head, named_type, number_type, result_of, read_where};
+use crate::front::types::declare::{Ask, Site, Dict, DESTROY};
+use crate::front::types::dicts::{impl_param_count, fn_needs, dict_of, dict_copy, dict_text, impl_of_dict, impl_fn_name, trait_fns, param_order, need_text};
 
 fn tr<'a>(p: &'a Program, cx: &Cx) -> &'a Tree { ftree(p, cx.file) }
 fn kind_at(p: &Program, cx: &Cx, n: usize) -> Kind { Tree::kind(ftree(p, cx.file), n) }
@@ -215,6 +217,12 @@ fn trait_leaving(p: &Program, cx: &mut Cx, name: usize) -> usize {
 // A signature at fresh unknowns (or the types written for its type
 // parameters, `explicit`), what it asks kept.
 pub fn instantiate(p: &Program, cx: &mut Cx, sig: Sig, explicit: &Vec<usize>, at: usize) -> usize {
+    let args = inst_args(cx, sig, explicit);
+    instantiate_at(p, cx, sig, &args, at)
+}
+
+// The types a signature is used at: those written, else fresh.
+fn inst_args(cx: &mut Cx, sig: Sig, explicit: &Vec<usize>) -> Vec<usize> {
     let mut args = Vec::new();
     let mut e = 0;
     let mut k = 0;
@@ -226,7 +234,49 @@ pub fn instantiate(p: &Program, cx: &mut Cx, sig: Sig, explicit: &Vec<usize>, at
         Vec::push(&mut args, x);
         k = k + 1
     };
-    instantiate_at(p, cx, sig, &args, at)
+    args
+}
+
+// What a call of the function `d` at `args` is to be given (`fn_needs`),
+// kept to be decided (`settle_needs`): of `main`, and of a coercion, no
+// more than what is written.
+fn ask_fn(p: &Program, cx: &mut Cx, d: usize, sig: Sig, args: &Vec<usize>, at: usize) {
+    let plain = p.decls[d].global.as_str() == "main" or { cx.coercions.contains(&d) };
+    let outer = if(p.decls[d].own_type.len() > 0 and { p.decls[d].file != NO }) { impl_param_count(p, d) } else { 0 };
+    let own = fn_needs(p, cx, sig, outer, not(plain));
+    let start = cx.needs.len();
+    let mut k = 0;
+    while({ k < own.len() }) {
+        let (tr, s0, a0) = own[k];
+        let s10 = subst(&mut cx.s, s0, args);
+        let s1 = open(p, cx, s10, at);
+        let a10 = subst(&mut cx.s, a0, args);
+        let a1 = open(p, cx, a10, at);
+        Vec::push(&mut cx.needs, (tr, s1, a1));
+        Vec::push(&mut cx.need_dicts, None);
+        k = k + 1
+    };
+    let f = cx.file;
+    Vec::push(&mut cx.asks, Ask { file: f, node: NONE, at: NONE, start: start, len: own.len(), method: NONE, callee: d });
+    cx.last_ask = cx.asks.len() - 1
+}
+
+// A call of a trait's function `d`: given the implementation of the trait
+// for `subject` at `targs`.
+fn ask_method(cx: &mut Cx, d: usize, tr0: usize, subject: usize, targs: usize) {
+    let start = cx.needs.len();
+    Vec::push(&mut cx.needs, (tr0, subject, targs));
+    Vec::push(&mut cx.need_dicts, None);
+    let f = cx.file;
+    Vec::push(&mut cx.asks, Ask { file: f, node: NONE, at: NONE, start: start, len: 1, method: d, callee: d });
+    cx.last_ask = cx.asks.len() - 1
+}
+
+// The call made by the last asked (`ask_fn`, `ask_method`) of the call at
+// `node`, known by the token at byte `at`.
+fn ask_at(cx: &mut Cx, mark: usize, node: usize, at: usize) {
+    let a = cx.last_ask;
+    if(a != NONE and { a >= mark } and { a < cx.asks.len() } and { cx.asks[a].node == NONE }) { cx.asks[a].node = node; cx.asks[a].at = at } else { () }
 }
 
 // The same at the types given for its parameters.
@@ -236,23 +286,25 @@ pub fn instantiate_at(p: &Program, cx: &mut Cx, sig: Sig, args: &Vec<usize>, at:
     let mut k = 0;
     while({ k < sig.blen }) {
         let b = cx.bounds[sig.bstart + k];
-        let subject = subst(&mut cx.s, b.subject, args);
-        let a0 = subst(&mut cx.s, b.args, args);
-        if(b.callable) {
-            let a = open(p, cx, a0, at);
-            let sx = find(&cx.s, subject);
-            // (A callable asked of a type parameter: as it is.)
-            if(cx.s.nodes[sx].k != T_RIGID) { unify(&mut cx.s, subject, a); () } else { () }
-        } else {
-            let a = open(p, cx, a0, at);
-            let q = add_pend(cx, b.trait_decl, subject, a, at);
-            let mut j = 0;
-            while({ j < b.eq_len }) {
-                let (en, et) = cx.eqs[b.eq_start + j];
-                let t1 = subst(&mut cx.s, et, args);
-                let t2 = open(p, cx, t1, at);
-                Vec::push(&mut cx.peqs, (q, en, t2));
-                j = j + 1
+        if(b.callable and { b.args == NONE }) { () } else {
+            let subject = subst(&mut cx.s, b.subject, args);
+            let a0 = subst(&mut cx.s, b.args, args);
+            if(b.callable) {
+                let a = open(p, cx, a0, at);
+                let sx = find(&cx.s, subject);
+                // (A callable asked of a type parameter: as it is.)
+                if(cx.s.nodes[sx].k != T_RIGID) { unify(&mut cx.s, subject, a); () } else { () }
+            } else {
+                let a = open(p, cx, a0, at);
+                let q = add_pend(cx, b.trait_decl, subject, a, at);
+                let mut j = 0;
+                while({ j < b.eq_len }) {
+                    let (en, et) = cx.eqs[b.eq_start + j];
+                    let t1 = subst(&mut cx.s, et, args);
+                    let t2 = open(p, cx, t1, at);
+                    Vec::push(&mut cx.peqs, (q, en, t2));
+                    j = j + 1
+                }
             }
         };
         k = k + 1
@@ -917,7 +969,13 @@ fn name_type(p: &Program, cx: &mut Cx, n: usize, explicit: &Vec<usize>) -> usize
 
 fn decl_type(p: &Program, cx: &mut Cx, d: usize, explicit: &Vec<usize>, at: usize) -> usize {
     let k = p.decls[d].kind;
-    if(k == K_FN or { k == K_BLOCK_FN }) { let sig = fn_sig(p, cx, d); instantiate(p, cx, sig, explicit, at) }
+    if(k == K_FN or { k == K_BLOCK_FN }) {
+        let sig = fn_sig(p, cx, d);
+        let args = inst_args(cx, sig, explicit);
+        let t = instantiate_at(p, cx, sig, &args, at);
+        ask_fn(p, cx, d, sig, &args, at);
+        t
+    }
     else { if(k == K_CTOR) { ctor_value(p, cx, d) }
     else { if(k == K_CONST) {
         let file = p.decls[d].file;
@@ -953,6 +1011,7 @@ fn method_type(p: &Program, cx: &mut Cx, d: usize, explicit: &Vec<usize>, at: us
     while({ k <= ti.glen and { k < args.len() } }) { Vec::push(&mut targs, args[k]); k = k + 1 };
     let ta = tuple(&mut cx.s, &targs);
     add_pend(cx, tr0, args[0], ta, at);
+    ask_method(cx, d, tr0, args[0], ta);
     t
 }
 
@@ -982,6 +1041,66 @@ fn check(p: &Program, cx: &mut Cx, n: usize, want: usize, what: &str) -> usize {
         } else { () }
     } else { () };
     t
+}
+
+// An operator's right operand read as a callable of no parameters of its
+// own (`%lazy({ call })`): checked as `check` does.
+fn check_lazy(p: &Program, cx: &mut Cx, n: usize, want: usize, what: &str) {
+    let mark = cx.effs.len();
+    let w = if(want == NONE) { NONE } else { find(&cx.s, want) };
+    let wfn = w != NONE and { cx.s.nodes[w].k == T_FN };
+    let ret = if(wfn) { fn_ret(&cx.s, w) } else { fresh(&mut cx.s) };
+    let params = if(wfn) { fn_params(&cx.s, w) } else { Vec::new() };
+    let r = infer(p, cx, n, ret);
+    let at = start_of(p, cx, n);
+    fit(cx, at, "the result of a clause", ret, r);
+    let effs = effects_since(cx, mark);
+    let rest = fresh(&mut cx.s);
+    let t = callable(&mut cx.s, &params, ret, &effs, rest);
+    if(want != NONE and { not(unify(&mut cx.s, want, t)) }) { mismatch(cx, at, what, want, t) } else { () }
+}
+
+// Is an operator's right operand one stage 1's parser leaves to be a
+// callable or a call (`Mark.lazy`): begun with a name, ended with a `}`,
+// a call whose last argument is a block, or itself such an operation.
+fn lazy_operand(p: &Program, cx: &Cx, n: usize) -> Bool {
+    let t = tr(p, cx);
+    let text = Tree::text_of(t, n).as_bytes();
+    let k = Tree::kind(t, n);
+    text.len() > 1 and { let c = int(text[0]); (c >= 97 and { c <= 122 }) or { c >= 65 and { c <= 90 } } or { c == 95 } } and { int(text[text.len() - 1]) == 125 }
+        and { (k == Kind::CallExpr or { k == Kind::BinaryExpr }) and {
+            let args = if(k == Kind::CallExpr) { call_args(p, cx, n) } else { expr_children(p, cx, n) };
+            args.len() > 0 and {
+                let last = args[args.len() - 1];
+                let lk = Tree::kind(t, last);
+                lk == Kind::Block or { lk == Kind::ArmBlock } or { lk == Kind::FnExpr } or { lazy_operand(p, cx, last) }
+            }
+        } }
+}
+
+// Does the function `d` take a callable as its `k`th argument, as written:
+// a callable's type, or a type parameter said to be one (`takesCallable`).
+fn takes_callable(p: &Program, cx: &mut Cx, d: usize, k: usize) -> Bool {
+    let kd = p.decls[d].kind;
+    if(kd != K_FN) { false } else {
+        let sig = fn_sig(p, cx, d);
+        let ps = fn_params(&cx.s, sig.ty);
+        if(k >= ps.len()) { false } else {
+            let x = find(&cx.s, ps[k]);
+            let n = cx.s.nodes[x];
+            if(n.k == T_FN) { true } else { if(n.k != T_PARAM) { false } else {
+                let mut found = false;
+                let mut b = 0;
+                while({ b < sig.blen }) {
+                    let bd = cx.bounds[sig.bstart + b];
+                    let bs = find(&cx.s, bd.subject);
+                    if(bd.callable and { bd.args != NONE } and { cx.s.nodes[bs].k == T_PARAM } and { cx.s.nodes[bs].h == n.h }) { found = true } else { () };
+                    b = b + 1
+                };
+                found
+            } }
+        }
+    }
 }
 
 // A block, arms or a callable written where `want` is wanted.
@@ -1147,7 +1266,12 @@ fn infer_at(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
     else { if(k == Kind::IndexExpr) {
         let es = expr_children(p, cx, n);
         if(es.len() < 2) { fresh(&mut cx.s) } else {
+            // (`a[i][j] = v` or `&mut a[i][j]`: `a[i]`'s place written too.)
+            let write = cx.index_write == n;
+            let saved_iw = cx.index_write;
+            cx.index_write = if(write and { kind_at(p, cx, es[0]) == Kind::IndexExpr }) { es[0] } else { NONE };
             let t = infer(p, cx, es[0], NONE);
+            cx.index_write = saved_iw;
             let base = strip_refs(cx, t);
             let b = find(&cx.s, base);
             let bn = cx.s.nodes[b];
@@ -1159,6 +1283,7 @@ fn infer_at(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
             } else { fresh(&mut cx.s) };
             let u = con0(&mut cx.s, "usize");
             check(p, cx, es[1], u, "an index");
+            index_site(p, cx, n, es[0], t, write);
             el
         }
     }
@@ -1170,7 +1295,10 @@ fn infer_at(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
         let d = lookup(p, cx.module, S_VALUE, name);
         if(d == NONE or { es.len() == 0 }) { if(es.len() > 0) { infer(p, cx, es[0], want) } else { fresh(&mut cx.s) } } else {
             let at = start_of(p, cx, n);
+            let mark = cx.asks.len();
             let f = decl_type(p, cx, d, &Vec::new(), at);
+            let own = Tree::own_tokens(tr(p, cx), n);
+            if(own.len() > 0) { let t0 = tr(p, cx); let ot = t0.tokens[own[0]].start; ask_at(cx, mark, n, ot) } else { () };
             let shown_name = String::from("`") + name + "`";
             apply(p, cx, f, &es, NONE, shown_name.as_str(), at, want)
         }
@@ -1182,7 +1310,10 @@ fn infer_at(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
         let double = Tree::own_token(t0, n, "&&").is_some();
         let w = if(want == NONE) { NONE } else { find(&cx.s, want) };
         let inner_want = if(w != NONE and { cx.s.nodes[w].k == T_REF }) { kid(&cx.s, w, 0) } else { NONE };
+        let saved_iw = cx.index_write;
+        if(uniq and { es.len() > 0 }) { cx.index_write = write_index_target(p, cx, es[0]) } else { () };
         let inner0 = if(es.len() > 0) { infer(p, cx, es[0], inner_want) } else { fresh(&mut cx.s) };
+        cx.index_write = saved_iw;
         // (`&*e`, `&mut *e`: of what `e` points to.)
         let through = Tree::own_token(t0, n, "&*").is_some() or { Tree::own_token(t0, n, "*").is_some() };
         let inner = if(through) { deref_once(p, cx, inner0) } else { inner0 };
@@ -1200,10 +1331,31 @@ fn infer_at(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
         out
     }
     else { if(k == Kind::AsExpr) {
+        // (`x as T`: the intrinsic `int_as(x)` of the type written, a call
+        // known by the `as`.)
         let es = expr_children(p, cx, n);
-        if(es.len() > 0) { infer(p, cx, es[0], NONE); () } else { () };
+        let xt = if(es.len() > 0) { infer(p, cx, es[0], NONE) } else { NONE };
         let ty = type_child(tr(p, cx), n);
-        if(ty == NONE) { fresh(&mut cx.s) } else { body_type(p, cx, ty) }
+        let out = if(ty == NONE) { fresh(&mut cx.s) } else { body_type(p, cx, ty) };
+        let d = intrinsic_decl(p, cx, "int_as");
+        let own = Tree::own_tokens(tr(p, cx), n);
+        if(d != NONE and { xt != NONE } and { own.len() > 0 }) {
+            let mark = cx.asks.len();
+            let at = start_of(p, cx, n);
+            let f = decl_type(p, cx, d, &Vec::new(), at);
+            let t0 = tr(p, cx);
+            let ot = t0.tokens[own[0]].start;
+            ask_at(cx, mark, n, ot);
+            let fx = find(&cx.s, f);
+            if(cx.s.nodes[fx].k == T_FN) {
+                let ps = fn_params(&cx.s, fx);
+                if(ps.len() == 1) { unify(&mut cx.s, ps[0], xt); () } else { () };
+                let r = fn_ret(&cx.s, fx);
+                unify(&mut cx.s, r, out);
+                ()
+            } else { () }
+        } else { () };
+        out
     }
     else { if(k == Kind::IsExpr) {
         let es = expr_children(p, cx, n);
@@ -1235,7 +1387,8 @@ fn infer_at(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
         match(Tree::child(tr(p, cx), n, Kind::Block)) { Some(b) => callable_of(p, cx, b, want), None => fresh(&mut cx.s) }
     }
     else { if(k == Kind::QualifiedExpr) { qualified(p, cx, n) }
-    else { fresh(&mut cx.s) } } } } } } } } } } } } } } } } } } } } } }
+    else { if(k == Kind::TypePathExpr) { type_path(p, cx, n) }
+    else { fresh(&mut cx.s) } } } } } } } } } } } } } } } } } } } } } } }
 }
 
 // `handle e { op(x, k) => .., v => .. }`: each arm of an operation given
@@ -1443,13 +1596,21 @@ fn qualified(p: &Program, cx: &mut Cx, n: usize) -> usize {
         };
         let ta = tuple(&mut cx.s, &targs);
         add_pend(cx, tr0, args[0], ta, at);
+        ask_method(cx, d, tr0, args[0], ta);
         // (Called: `<T as Tr>::f(x)` has its arguments.)
         match(Tree::child(tr(p, cx), n, Kind::ArgList)) {
             Some(al) =>
+                let (a0, _) = Tree::span(tr(p, cx), al);
+                let mark = cx.asks.len() - 1;
+                ask_at(cx, mark, n, a0);
                 let es = expr_children(p, cx, al);
                 let what = String::from("`") + p.decls[d].name.as_str() + "`";
                 apply(p, cx, t, &es, NONE, what.as_str(), at, NONE),
-            None => t
+            None =>
+                // (Not called, `<T as Known>::VALUE`: known by its name.)
+                let tok = last_name_token(tr(p, cx), n);
+                if(tok != NONE) { let t0 = tr(p, cx); let a0 = t0.tokens[tok].start; let mark = cx.asks.len() - 1; ask_at(cx, mark, n, a0) } else { () };
+                t
         }
     }
 }
@@ -1551,6 +1712,193 @@ fn explicit_args(p: &Program, cx: &mut Cx, n: usize) -> Vec<usize> {
     out
 }
 
+// `Type<A>::f`, `Type<A>::f<B>`: the type's own function `f` whose
+// implementation's type the type written is, its parameters set by it and
+// the function's own by those written after it.
+fn type_path(p: &Program, cx: &mut Cx, n: usize) -> usize {
+    let t = tr(p, cx);
+    let kids = Tree::children(t, n);
+    let at = start_of(p, cx, n);
+    let fname = match(Tree::own_token(t, n, "::")) {
+        Some(c) => let own = Tree::own_tokens(t, n); let mut f = String::new(); let mut j = 0; while({ j < own.len() }) { if(own[j] == c + 1) { f = String::from(Tree::token_text(t, own[j])) } else { () }; j = j + 1 }; f,
+        None => String::new()
+    };
+    let mut tas = Vec::new();
+    let mut j = 0;
+    while({ j < kids.len() }) { if(Tree::kind(t, kids[j]) == Kind::TypeArgs) { Vec::push(&mut tas, kids[j]) } else { () }; j = j + 1 };
+    let head = if(kids.len() > 0) { kids[0] } else { NONE };
+    let (cf, cm) = (cx.file, cx.module);
+    let mut td = if(head == NONE) { NONE } else { path_decl(p, cx, cf, cm, head, S_TYPE) };
+    if(td != NONE and { p.decls[td].kind == K_CTOR }) { td = p.decls[td].owner } else { () };
+    if(td != NONE and { p.decls[td].kind != K_TYPE }) { td = NONE } else { () };
+    if(td == NONE or { fname.len() == 0 }) { fresh(&mut cx.s) } else {
+        let mut targs = Vec::new();
+        if(tas.len() > 0) { let ks = type_children(tr(p, cx), tas[0]); let mut k = 0; while({ k < ks.len() }) { let x = body_type(p, cx, ks[k]); Vec::push(&mut targs, x); k = k + 1 } } else { () };
+        let written = named_type(p, cx, td, &targs);
+        let mut own = Vec::new();
+        if(tas.len() > 1) { let ks = type_children(tr(p, cx), tas[1]); let mut k = 0; while({ k < ks.len() }) { let x = body_type(p, cx, ks[k]); Vec::push(&mut own, x); k = k + 1 } } else { () };
+        // (Each function of the name of an implementation of the type.)
+        let mut found = NONE;
+        let mut first = NONE;
+        let mut d = 0;
+        while({ found == NONE and { d < p.decls.len() } }) {
+            if(p.decls[d].kind == K_FN and { p.decls[d].own_type.len() > 0 } and { p.decls[d].own_name.as_str() == fname.as_str() }) {
+                let sig = fn_sig(p, cx, d);
+                let st = if(sig.self_ty == NONE) { NONE } else { find(&cx.s, sig.self_ty) };
+                if(st != NONE and { cx.s.nodes[st].k == T_CON } and { cx.s.heads[cx.s.nodes[st].h].decl == td }) {
+                    if(first == NONE) { first = d } else { () };
+                    // (The implementation's parameters fresh, the function's
+                    // own those written.)
+                    let outer = impl_param_count(p, d);
+                    let mut args = Vec::new();
+                    let mut e = 0;
+                    let mut k = 0;
+                    while({ k < sig.glen }) {
+                        let gp = cx.gparams[sig.gstart + k];
+                        let x = if(gp.kind == 1) { life(&mut cx.s) } else { if(k >= outer and { gp.kind == 0 } and { e < own.len() }) { e = e + 1; own[e - 1] } else { fresh(&mut cx.s) } };
+                        Vec::push(&mut args, x);
+                        k = k + 1
+                    };
+                    let self_at = subst(&mut cx.s, sig.self_ty, &args);
+                    if(could(&cx.s, self_at, written)) {
+                        unify(&mut cx.s, self_at, written);
+                        found = instantiate_at(p, cx, sig, &args, at);
+                        ask_fn(p, cx, d, sig, &args, at)
+                    } else { () }
+                } else { () }
+            } else { () };
+            d = d + 1
+        };
+        if(found != NONE) { found } else {
+            let shown_written = shown(cx, written);
+            let msg = if(first == NONE) { String::from("unknown name `") + fname.as_str() + "`" } else {
+                let sig = fn_sig(p, cx, first);
+                String::from("`") + shown_written.as_str() + "::" + fname.as_str() + "`: `" + fname.as_str() + "` is a function of `" + show(&cx.s, sig.self_ty, false).as_str() + "`, which `" + shown_written.as_str() + "` is not"
+            };
+            let fl = cx.file;
+            fail(cx, fl, at, msg);
+            fresh(&mut cx.s)
+        }
+    }
+}
+
+// The `IndexExpr` reached through fields or parentheses of a written target
+// (`a[i] = v`, `a[i].f = v`, `&mut a[i]`, `&mut (*r)[i]`), or `NONE`.
+fn write_index_target(p: &Program, cx: &Cx, n: usize) -> usize {
+    let k = kind_at(p, cx, n);
+    if(k == Kind::IndexExpr) { n }
+    else { if(k == Kind::FieldExpr or { k == Kind::ParenExpr }) {
+        let e = first_expr(p, cx, n);
+        if(e == NONE) { NONE } else { write_index_target(p, cx, e) }
+    } else { NONE } }
+}
+
+// `a[i]` as stage 1 has it: written (`place_at`), read where it is as a place
+// (`*element_at(&a, i)`), or of a non-place value (`Index::index(a, i)`);
+// known by the `[`.
+fn index_site(p: &Program, cx: &mut Cx, n: usize, base: usize, t: usize, write: Bool) {
+    let is_place = write or { index_place(p, cx, base) };
+    let key = if(write) { "place_at" } else { if(is_place) { "element_at" } else { "index" } };
+    let d = lang_method(p, cx, key);
+    let own = Tree::own_tokens(tr(p, cx), n);
+    if(d != NONE and { own.len() > 0 }) {
+        let x = find(&cx.s, t);
+        let subject = if(is_place and { cx.s.nodes[x].k == T_REF }) { kid(&cx.s, x, 0) } else { x };
+        let tr0 = p.decls[d].owner;
+        let u = cx.s.unit;
+        let mark = cx.asks.len();
+        ask_method(cx, d, tr0, subject, u);
+        let t0 = tr(p, cx);
+        let at = t0.tokens[own[0]].start;
+        ask_at(cx, mark, n, at)
+    } else { () }
+}
+
+// Is `a` of `a[i]` a place an element is read where it is: a name not of a
+// constructor or constant, a path of named fields from one, or an element
+// read so (`elementRead`'s `chain`).
+fn index_place(p: &Program, cx: &Cx, a: usize) -> Bool {
+    let k = kind_at(p, cx, a);
+    if(k == Kind::NameExpr) { plain_name(p, cx, a) }
+    else { if(k == Kind::ParenExpr) { let e = first_expr(p, cx, a); e != NONE and { index_place(p, cx, e) } }
+    else { if(k == Kind::IndexExpr) { let es = expr_children(p, cx, a); es.len() > 0 and { index_place(p, cx, es[0]) } }
+    else { if(k == Kind::FieldExpr) { not(numbered_field(p, cx, a)) and { field_chain(p, cx, first_expr(p, cx, a)) } }
+    else { false } } } }
+}
+
+fn field_chain(p: &Program, cx: &Cx, e: usize) -> Bool {
+    if(e == NONE) { false } else {
+        let k = kind_at(p, cx, e);
+        if(k == Kind::NameExpr) { not(Tree::text_of(tr(p, cx), e).contains("::")) }
+        else { if(k == Kind::FieldExpr) { field_chain(p, cx, first_expr(p, cx, e)) }
+        else { if(k == Kind::IndexExpr) { index_place(p, cx, e) }
+        else { false } } }
+    }
+}
+
+// A name of one segment that is no constructor nor constant.
+fn plain_name(p: &Program, cx: &Cx, n: usize) -> Bool {
+    if(Tree::text_of(tr(p, cx), n).contains("::")) { false } else {
+        match(meaning(p, cx, n)) {
+            Some(Target::Declared(d)) => p.decls[d].kind != K_CTOR and { p.decls[d].kind != K_CONST },
+            _ => true
+        }
+    }
+}
+
+// `x.0`: a field by its number.
+fn numbered_field(p: &Program, cx: &Cx, n: usize) -> Bool {
+    let t = tr(p, cx);
+    let own = Tree::own_tokens(t, n);
+    let mut out = false;
+    let mut j = 0;
+    while({ j < own.len() }) { let x = Tree::token_text(t, own[j]).as_bytes(); if(x.len() > 0 and { int(x[0]) >= 48 } and { int(x[0]) <= 57 }) { out = true } else { () }; j = j + 1 };
+    out
+}
+
+// The library's intrinsic function `name` (`#[intrinsic]`), as stage 1's
+// parser names it (`langQual`).
+fn intrinsic_decl(p: &Program, cx: &mut Cx, name: &str) -> usize {
+    let key = String::from("%") + name;
+    let mut found = NONE;
+    let mut k = 0;
+    while({ k < cx.langs.len() }) { let e = &cx.langs[k]; if(e.0.as_str() == key.as_str()) { found = e.1 } else { () }; k = k + 1 };
+    if(found != NONE) { found } else {
+        let mut d = 0;
+        while({ found == NONE and { d < p.decls.len() } }) {
+            let f = p.decls[d].file;
+            if(p.decls[d].kind == K_FN and { f != NO } and { p.files[f].library } and { p.decls[d].name.as_str() == name }) { found = d } else { () };
+            d = d + 1
+        };
+        Vec::push(&mut cx.langs, (key, found));
+        found
+    }
+}
+
+// The trait's function the compiler knows by `key` (`#[lang(key)]`).
+fn lang_method(p: &Program, cx: &mut Cx, key: &str) -> usize {
+    let mut found = NONE;
+    let mut k = 0;
+    while({ k < cx.langs.len() }) { let e = &cx.langs[k]; if(e.0.as_str() == key) { found = e.1 } else { () }; k = k + 1 };
+    if(found != NONE) { found } else {
+        let mut d = 0;
+        while({ found == NONE and { d < p.decls.len() } }) {
+            if(p.decls[d].kind == K_METHOD and { p.decls[d].file != NO }) {
+                let t = ftree(p, p.decls[d].file);
+                let own = Tree::own_tokens(t, p.decls[d].node);
+                let mut j = 0;
+                while({ j + 2 < own.len() }) {
+                    if(Tree::token_text(t, own[j]) == "lang" and { Tree::token_text(t, own[j + 2]) == key }) { found = d } else { () };
+                    j = j + 1
+                }
+            } else { () };
+            d = d + 1
+        };
+        Vec::push(&mut cx.langs, (String::from(key), found));
+        found
+    }
+}
+
 // `a OP b`: the operator's function applied to both.
 fn infer_binary(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
     let es = expr_children(p, cx, n);
@@ -1563,24 +1911,66 @@ fn infer_binary(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
         let d = match(refers_at(p, cx.file, at)) { Some(Target::Declared(d)) => d, _ => lookup(p, cx.module, S_VALUE, op.as_str()) };
         if(d == NONE) { infer(p, cx, es[0], NONE); infer(p, cx, es[1], NONE); fresh(&mut cx.s) } else {
             let sat0 = start_of(p, cx, n);
+            let mark = cx.asks.len();
             let f = decl_type(p, cx, d, &Vec::new(), sat0);
+            ask_at(cx, mark, n, at);
             let shown_name = String::from("`") + op.as_str() + "`";
             let sat = start_of(p, cx, n);
-            apply(p, cx, f, &es, NONE, shown_name.as_str(), sat, want)
+            // (A right operand written as a call with a trailing block, where
+            // the operator's function takes a callable there: that callable.)
+            if(lazy_operand(p, cx, es[1]) and { takes_callable(p, cx, d, 1) }) { cx.lazy = es[1] } else { () };
+            let out = apply(p, cx, f, &es, NONE, shown_name.as_str(), sat, want);
+            let ref_name = cmp_ref_name(op.as_str());
+            if(ref_name.len() > 0) { adjust_cmp_ask(p, cx, mark, ref_name) } else { () };
+            out
         }
     }
+}
+
+// The by-reference comparison method for `infix 4 OP ref NAME`.
+fn cmp_ref_name(op: &str) -> &str {
+    if(op == "==") { "eq" }
+    else { if(op == "!=") { "ne" }
+    else { if(op == "<") { "lt" }
+    else { if(op == ">") { "gt" }
+    else { if(op == "<=") { "le" }
+    else { if(op == ">=") { "ge" }
+    else { "" } } } } } }
+}
+
+// Comparison of `&T` or a type with `Drop` uses the by-reference trait
+// function (`Check.compareByType`): `eq`/`ne`/`lt`/`gt`/`le`/`ge`.
+fn adjust_cmp_ask(p: &Program, cx: &mut Cx, mark: usize, ref_name: &str) {
+    if(mark < cx.asks.len() and { cx.asks[mark].method != NONE } and { cx.asks[mark].len > 0 }) {
+        let ask = cx.asks[mark];
+        let (tr0, subj, ta) = cx.needs[ask.start];
+        let sx = find(&cx.s, subj);
+        let ref_d = lookup(p, cx.module, S_VALUE, ref_name);
+        if(ref_d != NONE and { p.decls[ref_d].kind == K_METHOD } and { p.decls[ref_d].owner == tr0 }) {
+            if(cx.s.nodes[sx].k == T_REF) {
+                cx.asks[mark].method = ref_d;
+                cx.asks[mark].callee = ref_d;
+                cx.needs[ask.start] = (tr0, kid(&cx.s, sx, 0), ta)
+            } else { if(crate::front::types::dicts::type_has_drop(p, cx, sx, 0)) {
+                cx.asks[mark].method = ref_d;
+                cx.asks[mark].callee = ref_d
+            } else { () } }
+        } else { () }
+    } else { () }
 }
 
 // A callable of type `f` applied to the arguments `args` (with `first`, a
 // receiver's type, before them where it is not `NONE`).
 fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, what: &str, at: usize, want: usize) -> usize {
+    let lazy = cx.lazy;
+    cx.lazy = NONE;
     let mut fx = find(&cx.s, f);
     // (A callable a type parameter is said to be.)
     if(cx.s.nodes[fx].k == T_RIGID) {
         let mut k = 0;
         while({ k < cx.assumed.len() }) {
             let b = cx.assumed[k];
-            if(b.callable and { same_ty(cx, b.subject, fx) }) { fx = find(&cx.s, b.args) } else { () };
+            if(b.callable and { b.args != NONE } and { same_ty(cx, b.subject, fx) }) { fx = find(&cx.s, b.args) } else { () };
             k = k + 1
         }
     } else { () };
@@ -1642,7 +2032,7 @@ fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, wh
                     run_projs(p, cx);
                     ()
                 } else { () };
-                check(p, cx, args[i], ps[i + off], label.as_str());
+                if(args[i] == lazy) { check_lazy(p, cx, args[i], ps[i + off], label.as_str()) } else { check(p, cx, args[i], ps[i + off], label.as_str()); () };
                 i = i + 1
             };
             perform(cx, fx);
@@ -1685,7 +2075,9 @@ fn infer_call(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
         let callee = kids[0];
         let args = call_args(p, cx, n);
         let at = start_of(p, cx, n);
-        if(Tree::kind(t, callee) == Kind::FieldExpr) { infer_dot_call(p, cx, callee, &args, at, want) } else {
+        // (Known by the token after the callee: `(`, or a block's `{`.)
+        let tok_at = if(kids.len() > 1) { let (a0, _) = Tree::span(t, kids[1]); a0 } else { NONE };
+        if(Tree::kind(t, callee) == Kind::FieldExpr) { infer_dot_call(p, cx, callee, &args, at, want, n, tok_at) } else {
             // (The types written for its type parameters, `f<T>(..)`.)
             let mut explicit = explicit_args(p, cx, callee);
             match(Tree::child(t, n, Kind::TypeArgs)) {
@@ -1696,8 +2088,10 @@ fn infer_call(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
                 None => ()
             };
             let ck = Tree::kind(tr(p, cx), callee);
-            let f = if(ck == Kind::NameExpr) { let x = name_type(p, cx, callee, &explicit); log(cx, callee, x); x }
-                else { if(ck == Kind::Block or { ck == Kind::ArmBlock }) { let x = callable_of(p, cx, callee, NONE); log(cx, callee, x); x } else { infer(p, cx, callee, NONE) } };
+            let mark = cx.asks.len();
+            let f = if(ck == Kind::NameExpr) { let x = name_type(p, cx, callee, &explicit); log(cx, callee, x); ask_at(cx, mark, n, tok_at); x }
+                else { if(ck == Kind::TypePathExpr) { let x = type_path(p, cx, callee); log(cx, callee, x); ask_at(cx, mark, n, tok_at); x }
+                else { if(ck == Kind::Block or { ck == Kind::ArmBlock }) { let x = callable_of(p, cx, callee, NONE); log(cx, callee, x); x } else { infer(p, cx, callee, NONE) } } };
             let what = callee_shown(p, cx, callee);
             apply(p, cx, f, &args, NONE, what.as_str(), at, want)
         }
@@ -1715,7 +2109,7 @@ fn callee_shown(p: &Program, cx: &Cx, n: usize) -> String {
 
 // `x.f(args)`: the type's own `f`, else the `f` the module can name, given
 // `x` first, borrowed or read through a reference as it takes it.
-fn infer_dot_call(p: &Program, cx: &mut Cx, callee: usize, args: &Vec<usize>, at: usize, want: usize) -> usize {
+fn infer_dot_call(p: &Program, cx: &mut Cx, callee: usize, args: &Vec<usize>, at: usize, want: usize, call: usize, tok_at: usize) -> usize {
     let t = tr(p, cx);
     let subject = first_expr(p, cx, callee);
     let tok = last_name_token(t, callee);
@@ -1736,7 +2130,9 @@ fn infer_dot_call(p: &Program, cx: &mut Cx, callee: usize, args: &Vec<usize>, at
             while({ i < args.len() }) { infer(p, cx, args[i], NONE); i = i + 1 };
             fresh(&mut cx.s)
         } else {
+            let mark = cx.asks.len();
             let f = decl_type(p, cx, d, &Vec::new(), at);
+            ask_at(cx, mark, call, tok_at);
             let fx = find(&cx.s, f);
             let shown_name = String::from("`") + name.as_str() + "`";
             if(cx.s.nodes[fx].k == T_FN and { cx.s.nodes[fx].n > 0 }) {
@@ -1948,7 +2344,14 @@ fn infer_stmts(p: &Program, cx: &mut Cx, stmts: &Vec<usize>, want: usize) -> usi
         }
         else { if(sk == Kind::AssignStmt) {
             let es = expr_children(p, cx, s);
-            if(es.len() >= 2) { let target = infer(p, cx, es[0], NONE); check(p, cx, es[1], target, "the value assigned"); () } else { () };
+            if(es.len() >= 2) {
+                let saved_iw = cx.index_write;
+                cx.index_write = write_index_target(p, cx, es[0]);
+                let target = infer(p, cx, es[0], NONE);
+                cx.index_write = saved_iw;
+                check(p, cx, es[1], target, "the value assigned");
+                ()
+            } else { () };
             result = cx.s.unit
         }
         else { if(sk == Kind::DeferStmt) {
@@ -2357,14 +2760,27 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
         k = k + 1
     };
     cx.self_ty = if(self_ty == NONE) { NONE } else { subst(&mut cx.s, self_ty, &args) };
+    // (What it is given, at its own types.)
+    cx.givens = Vec::new();
+    k = 0;
+    while({ k < cx.own.len() }) {
+        let (t0, s0, a0) = cx.own[k];
+        let s1 = subst(&mut cx.s, s0, &args);
+        let a1 = subst(&mut cx.s, a0, &args);
+        Vec::push(&mut cx.givens, (t0, s1, a1));
+        k = k + 1
+    };
+    let ask_mark = cx.asks.len();
     let ty = subst(&mut cx.s, sig.ty, &args);
     k = 0;
     while({ k < sig.blen + given_len }) {
         // (Its own bounds, then its implementation's conditions.)
         let b = if(k < sig.blen) { cx.bounds[sig.bstart + k] } else { cx.bounds[given_start + k - sig.blen] };
-        let subject = subst(&mut cx.s, b.subject, &args);
-        let a = subst(&mut cx.s, b.args, &args);
-        Vec::push(&mut cx.assumed, BoundI { subject: subject, trait_decl: b.trait_decl, args: a, eq_start: b.eq_start, eq_len: b.eq_len, callable: b.callable });
+        if(b.callable and { b.args == NONE }) { () } else {
+            let subject = subst(&mut cx.s, b.subject, &args);
+            let a = subst(&mut cx.s, b.args, &args);
+            Vec::push(&mut cx.assumed, BoundI { subject: subject, trait_decl: b.trait_decl, args: a, eq_start: b.eq_start, eq_len: b.eq_len, callable: b.callable })
+        };
         k = k + 1
     };
     // (What the function says a trait leaves is what it is.)
@@ -2414,6 +2830,7 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
     while({ going and { fuel > 0 } }) {
         fuel = fuel - 1;
         solve(p, cx, false);
+        settle_needs(p, cx, ask_mark, false);
         let mut moved = run_projs(p, cx);
         let stuck = not(moved);
         let mut q = 0;
@@ -2423,6 +2840,8 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
     };
     default_lits(cx);
     solve(p, cx, true);
+    settle_needs(p, cx, ask_mark, true);
+    make_sites(p, cx, ask_mark);
     // What it performs, against what it says it does (stage 1's `unifyRow`
     // of its row with the one written): where that says no more than its
     // effects, each it performs one of them. (A function of an
@@ -2456,6 +2875,7 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
     let reported = not(name.as_str().starts_with("%"));
     let sig_shown = show(&cx.s, sig.ty, false);
     if(reported) { note_fn(p, cx, clone(&name), fx, sig_shown) } else { () };
+    note_bounds(p, cx, clone(&name), sig, reported, not(own_row));
     k = 0;
     while({ k < cx.let_log.len() }) {
         let (f, s, pat, t) = cx.let_log[k];
@@ -2493,6 +2913,86 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
         Vec::push(&mut cx.out_texts, text);
         k = k + 1
     }
+}
+
+// Each trait asked at a call of the function from `mark` on not decided
+// yet, decided where it can be (stage 1's rounds of `settleBounds`: what
+// is not decided when it is asked is not looked at again); with `last`,
+// each.
+fn settle_needs(p: &Program, cx: &mut Cx, mark: usize, last: Bool) {
+    let mut a = mark;
+    while({ a < cx.asks.len() }) {
+        let ask = cx.asks[a];
+        let mut k = 0;
+        while({ k < ask.len }) {
+            let i = ask.start + k;
+            if(cx.need_dicts[i].is_none()) {
+                let (tr0, t, ta) = cx.needs[i];
+                match(dict_of(p, cx, tr0, t, ta, 0, last)) {
+                    Some(d) => cx.need_dicts[i] = Some(d),
+                    None => if(last) { cx.need_dicts[i] = Some(Dict::Impl(String::from("?"), Vec::new())) } else { () }
+                }
+            } else { () };
+            k = k + 1
+        };
+        a = a + 1
+    }
+}
+
+// Each call of the function from `mark` on, as the elaborator is given it.
+fn make_sites(p: &Program, cx: &mut Cx, mark: usize) {
+    let mut a = mark;
+    while({ a < cx.asks.len() }) {
+        let ask = cx.asks[a];
+        if(ask.node != NONE) {
+            let mut dicts = Vec::new();
+            let mut k = 0;
+            while({ k < ask.len }) {
+                match(&cx.need_dicts[ask.start + k]) { Some(d) => Vec::push(&mut dicts, dict_copy(d)), None => Vec::push(&mut dicts, Dict::Impl(String::from("?"), Vec::new())) };
+                k = k + 1
+            };
+            let callee = if(ask.method == NONE) { clone(&p.decls[ask.callee].global) } else {
+                let tr0 = p.decls[ask.method].owner;
+                if(dicts.len() == 0) { String::from("?") } else {
+                    match(&dicts[0]) {
+                        Dict::Param(g) =>
+                            let fs = trait_fns(p, tr0);
+                            let mut i = 0;
+                            let mut at = 0;
+                            while({ i < fs.len() }) { if(fs[i] == ask.method) { at = i } else { () }; i = i + 1 };
+                            String::from("#") + g.to_string().as_str() + "." + at.to_string().as_str(),
+                        Dict::Impl(_, _) =>
+                            let ii = impl_of_dict(p, cx, tr0, &dicts[0]);
+                            if(ii == NONE) { String::from("?") } else { impl_fn_name(p, cx, ii, p.decls[ask.method].name.as_str()) }
+                    }
+                }
+            };
+            Vec::push(&mut cx.sites, Site { file: ask.file, node: ask.node, at: ask.at, callee: callee, dicts: dicts })
+        } else { () };
+        a = a + 1
+    }
+}
+
+// What a function checked is given (`Cx::own`), kept by its name; and, of
+// one reported, as the oracle shows it (`bounds NAME: ..`).
+fn note_bounds(p: &Program, cx: &mut Cx, name: String, sig: Sig, reported: Bool, is_impl: Bool) {
+    let order = param_order(cx, sig, is_impl);
+    let mut text = String::from("bounds ") + name.as_str() + ": ";
+    let mut list = Vec::new();
+    let mut k = 0;
+    while({ k < cx.own.len() }) {
+        let (t0, s0, a0) = cx.own[k];
+        if(k > 0) { text.push_str("; ") } else { () };
+        text.push_str(need_text(p, cx, sig, t0, s0, a0, &order).as_str());
+        let sx = find(&cx.s, s0);
+        let idx = if(cx.s.nodes[sx].k == T_PARAM) { cx.s.nodes[sx].h } else { NONE };
+        Vec::push(&mut list, (crate::front::types::dicts::trait_spelled(p, t0), idx));
+        k = k + 1
+    };
+    if(reported and { cx.own.len() > 0 }) { Vec::push(&mut cx.out_bounds, text) } else { () };
+    Vec::push(&mut cx.fn_bounds, (name, list));
+    let g = clone(&cx.givens);
+    Vec::push(&mut cx.fn_givens, g)
 }
 
 // The names a `let`'s pattern binds, with the types of the parts of the

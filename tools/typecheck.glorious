@@ -9,12 +9,15 @@
 // writes the compiler's (`tools/oracle/types.sh` compares them): the
 // functions of the program's own, `fn NAME: TYPE` sorted by name, then
 // `row NAME: {..}`, what each performs as its signature is written; each
-// `let` of the first file, `let LINE:COL NAME: TYPE` in order of place,
-// then `ok` or the first error.
+// `let` of the first file, `let LINE:COL NAME: TYPE` in order of place;
+// what each function is given, `bounds NAME: ..`; of each call of the first
+// file, `dicts LINE:COL: ..` the implementations it is given and, of a
+// trait's function, `method LINE:COL: F` the implementation's; then `ok`
+// or the first error.
 mod front;
 
 use front::names::{Program, said as names_said, NO};
-use front::types::{Cx, load, check, said, type_at};
+use front::types::{Cx, load, check, said, type_at, dict_text};
 use front::syntax::{line_col};
 use std::host::{run_host, print, read_text, args, env};
 use std::vec::{Vec};
@@ -65,6 +68,29 @@ fn report(p: &Program, cx: &Cx, out: &mut String) {
     while({ k < lets.len() }) {
         let (_, line) = clone(&lets[k]);
         if(k == 0 or { let (_, before) = clone(&lets[k - 1]); before.as_str() != line.as_str() }) { out.push_str(line.as_str()); out.push_str("\n") } else { () };
+        k = k + 1
+    };
+    // What the elaborator is given: each function's bounds; of each call of
+    // the first file, the implementations it is given and the trait's
+    // function's (`dicts`, `method`, by the place of its token).
+    k = 0;
+    while({ k < cx.out_bounds.len() }) { out.push_str(cx.out_bounds[k].as_str()); out.push_str("\n"); k = k + 1 };
+    k = 0;
+    while({ k < cx.sites.len() }) {
+        let site = &cx.sites[k];
+        if(site.file == 0 and { site.at < p.files[0].tree.text.len() }) {
+            let (line, col) = line_col(p.files[0].tree.text.as_str(), site.at);
+            let place = line.to_string() + ":" + col.to_string().as_str();
+            if(site.dicts.len() > 0) {
+                out.push_str("dicts "); out.push_str(place.as_str()); out.push_str(": ");
+                let mut j = 0;
+                while({ j < site.dicts.len() }) { if(j > 0) { out.push_str(", ") } else { () }; out.push_str(dict_text(&site.dicts[j]).as_str()); j = j + 1 };
+                out.push_str("\n")
+            } else { () };
+            if(site.callee.as_str().contains("@") or { site.callee.as_str().starts_with("#") } or { site.callee.as_str() == "?" }) {
+                out.push_str("method "); out.push_str(place.as_str()); out.push_str(": "); out.push_str(site.callee.as_str()); out.push_str("\n")
+            } else { () }
+        } else { () };
         k = k + 1
     }
 }
