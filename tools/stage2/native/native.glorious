@@ -25,7 +25,7 @@ use crate::stage2::native::analysis::{Escapes, build_callers, escaping, escaping
 use crate::stage2::native::analysis::{quiet_fns, no_unwind_fns, diverging_fns_with, direct_arms, tm_uses, fn_size, named_in, self_named, literal_ints, same_laid, copy_nums};
 use crate::stage2::native::analysis::{Release, empty_release, resumptions_of, label_thunks_of, not_owned_of, release_of, consumed_of, consume_plan, TopServed, top_served, main_under};
 use crate::stage2::native::runtime::{declarations, decl_name};
-use crate::stage2::native::shards::{push_all, ir_refs, line_at_refs, live_only, split_module_shards};
+use crate::stage2::native::shards::{push_all, join_lines as join, ir_refs, line_at_refs, live_only, split_module_shards};
 
 // ---------------------------------------------------------------- the writer's state
 
@@ -176,26 +176,13 @@ fn label(s: &mut St, l: &str) { Vec::push(&mut s.lines, String::from(l) + ":") }
 
 fn fresh(s: &mut St, pre: &str) -> String { let n = s.fresh; s.fresh = n + 1; String::from("%") + pre + ns(n).as_str() }
 fn fresh_t(s: &mut St) -> String { fresh(s, "t") }
+fn bind_f(s: &mut St, pre: &str, rhs: String) -> String { let x = fresh(s, pre); emit(s, clone(&x) + " = " + rhs.as_str()); x }
+fn bind_t(s: &mut St, rhs: String) -> String { bind_f(s, "t", rhs) }
 fn fresh_label(s: &mut St, pre: &str) -> String { let n = s.fresh; s.fresh = n + 1; String::from(pre) + ns(n).as_str() }
 
 fn push_entry(s: &mut St, x: String) { Vec::push(&mut s.entry, x) }
 
 fn copy_strs(v: &Vec<String>) -> Vec<String> { let mut o = Vec::new(); let mut k = 0; while({ k < v.len() }) { Vec::push(&mut o, clone(&v[k])); k = k + 1 }; o }
-
-fn join(v: &Vec<String>, sep: &str) -> String {
-    let mut total = 0;
-    let sep_len = sep.len();
-    let mut k = 0;
-    while({ k < v.len() }) {
-        if(k > 0) { total = total + sep_len } else { () };
-        total = total + v[k].len();
-        k = k + 1
-    };
-    let mut o = String::with_capacity(total);
-    k = 0;
-    while({ k < v.len() }) { if(k > 0) { o.push_str(sep) } else { () }; o.push_str(v[k].as_str()); k = k + 1 };
-    o
-}
 
 // ---------------------------------------------------------------- layouts as LLVM sees them
 
@@ -275,10 +262,8 @@ fn spread_arg(s: &mut St, p: &Program, l: Laid, a: String) -> String {
         let pre = pair_ty() + " ";
         if(not(a.as_str().starts_with(pre.as_str()))) { fail(s, String::from("an address and a whole number passed as `") + a.as_str() + "`"); a } else {
             let v = String::from(a.as_str().slice(pre.len(), a.len()));
-            let x = fresh_t(s);
-            emit(s, clone(&x) + " = extractvalue " + pair_ty().as_str() + " " + v.as_str() + ", 0");
-            let y = fresh_t(s);
-            emit(s, clone(&y) + " = extractvalue " + pair_ty().as_str() + " " + v.as_str() + ", 1");
+            let x = bind_t(s, String::from("extractvalue ") + pair_ty().as_str() + " " + v.as_str() + ", 0");
+            let y = bind_t(s, String::from("extractvalue ") + pair_ty().as_str() + " " + v.as_str() + ", 1");
             String::from("ptr ") + x.as_str() + ", i64 " + y.as_str()
         }
     }
@@ -343,9 +328,7 @@ fn desc_of(s: &mut St, p: &Program, g: &Prog, l: usize) -> String {
 // The address `off` bytes into `base` (`at_`).
 fn at(s: &mut St, base: &str, off: usize) -> String {
     if(off == 0) { String::from(base) } else {
-        let q = fresh_t(s);
-        emit(s, clone(&q) + " = getelementptr inbounds i8, ptr " + base + ", i64 " + ns(off).as_str());
-        q
+        bind_t(s, String::from("getelementptr inbounds i8, ptr ") + base + ", i64 " + ns(off).as_str())
     }
 }
 
@@ -364,16 +347,13 @@ fn conv(s: &mut St, v: String, bits: usize, signed: Bool, want: &str) -> String 
 // A whole number of layout `l` read from `q`, as `want` (`loadInt`).
 fn load_int(s: &mut St, p: &Program, q: &str, l: usize, want: &str) -> String {
     if(is_pointer(p, l)) {
-        let a = fresh_t(s);
-        emit(s, clone(&a) + " = load ptr, ptr " + q + ", align 8");
-        let raw = fresh_t(s);
-        emit(s, clone(&raw) + " = ptrtoint ptr " + a.as_str() + " to i64");
+        let a = bind_t(s, String::from("load ptr, ptr ") + q + ", align 8");
+        let raw = bind_t(s, String::from("ptrtoint ptr ") + a.as_str() + " to i64");
         conv(s, raw, 64, false, want)
     } else {
         match(lay_int(p, l)) {
             Some((n, sg)) =>
-                let raw = fresh_t(s);
-                emit(s, clone(&raw) + " = load i" + ns(8 * n).as_str() + ", ptr " + q + ", align " + ns(n).as_str());
+                let raw = bind_t(s, String::from("load i") + ns(8 * n).as_str() + ", ptr " + q + ", align " + ns(n).as_str());
                 conv(s, raw, 8 * n, sg, want),
             None => fail(s, String::from("a whole number read as another layout")); String::from("0")
         }
@@ -386,12 +366,9 @@ fn store_int(s: &mut St, p: &Program, q: &str, l: usize, v: &str, ty: &str) {
     if(is_pointer(p, l)) {
         let w = width_of(ty);
         let x = if(w == 64) { String::from(v) } else {
-            let r = fresh_t(s);
-            emit(s, clone(&r) + " = " + (if(w < 64) { "zext" } else { "trunc" }) + " " + ty + " " + v + " to i64");
-            r
+            bind_t(s, String::from(if(w < 64) { "zext" } else { "trunc" }) + " " + ty + " " + v + " to i64")
         };
-        let a = fresh_t(s);
-        emit(s, clone(&a) + " = inttoptr i64 " + x.as_str() + " to ptr");
+        let a = bind_t(s, String::from("inttoptr i64 ") + x.as_str() + " to ptr");
         emit(s, String::from("store ptr ") + a.as_str() + ", ptr " + q + ", align 8")
     } else {
         match(lay_int(p, l)) {
@@ -630,8 +607,7 @@ fn null_ctor(p: &Program, l: usize) -> usize {
 // `z`th of which it holds as null: of two, the other where it is not
 // null, without reading the block (`boxTag`).
 fn box_tag(s: &mut St, q: &str, cs: Span, z: usize) -> String {
-    let c = fresh_t(s);
-    emit(s, clone(&c) + " = icmp eq ptr " + q + ", null");
+    let c = bind_t(s, String::from("icmp eq ptr ") + q + ", null");
     let b = fresh_t(s);
     if(cs.len == 2) {
         emit(s, clone(&b) + " = select i1 " + c.as_str() + ", i8 " + ns(z).as_str() + ", i8 " + ns(1 - z).as_str());
@@ -738,16 +714,13 @@ fn follow(s: &mut St, p: &Program, q: String, l: usize, steps: &Vec<(usize, usiz
                                 let (_, fs) = p.lay_ctors[cs.start + k];
                                 if(i < fs.len) {
                                     let (o, _) = p.lay_fields[fs.start + i];
-                                    let c = fresh_t(s);
-                                    emit(s, clone(&c) + " = icmp eq i8 " + tag.as_str() + ", " + ns(k).as_str());
-                                    let sel = fresh_t(s);
-                                    emit(s, clone(&sel) + " = select i1 " + c.as_str() + ", i64 " + ns(o).as_str() + ", i64 " + offv.as_str());
+                                    let c = bind_t(s, String::from("icmp eq i8 ") + tag.as_str() + ", " + ns(k).as_str());
+                                    let sel = bind_t(s, String::from("select i1 ") + c.as_str() + ", i64 " + ns(o).as_str() + ", i64 " + offv.as_str());
                                     offv = sel
                                 } else { () };
                                 k = k + 1
                             };
-                            let a = fresh_t(s);
-                            emit(s, clone(&a) + " = getelementptr inbounds i8, ptr " + q.as_str() + ", i64 " + offv.as_str());
+                            let a = bind_t(s, String::from("getelementptr inbounds i8, ptr ") + q.as_str() + ", i64 " + offv.as_str());
                             follow(s, p, a, fl, steps, from + 1)
                         } }
                     }
@@ -803,8 +776,7 @@ fn follow_apart(s: &mut St, p: &Program, q: String, l: usize, cs: Span, steps: &
             k = k + 1
         };
         label(s, done.as_str());
-        let r = fresh_t(s);
-        emit(s, clone(&r) + " = load ptr, ptr " + slot.as_str() + ", align 8");
+        let r = bind_t(s, String::from("load ptr, ptr ") + slot.as_str() + ", align 8");
         (r, fin)
     }
 }
@@ -875,10 +847,8 @@ fn build(s: &mut St, p: &Program, f: &Frame, q: &str, l: usize, tag: usize, args
                 let ea = rb.0;
                 let eb = rb.1;
                 Vec::replace(&mut s.reuse, best, (ea, eb, clone(&slot), uses + 1));
-                let b0 = fresh_t(s);
-                emit(s, clone(&b0) + " = load ptr, ptr " + slot.as_str() + ", align 8");
-                let some_ = fresh_t(s);
-                emit(s, clone(&some_) + " = icmp ne ptr " + b0.as_str() + ", null");
+                let b0 = bind_t(s, String::from("load ptr, ptr ") + slot.as_str() + ", align 8");
+                let some_ = bind_t(s, String::from("icmp ne ptr ") + b0.as_str() + ", null");
                 let take = fresh_label(s, "reuse");
                 let new = fresh_label(s, "new");
                 let joinl = fresh_label(s, "block");
@@ -887,17 +857,12 @@ fn build(s: &mut St, p: &Program, f: &Frame, q: &str, l: usize, tag: usize, args
                 emit(s, String::from("store ptr null, ptr ") + slot.as_str() + ", align 8");
                 emit(s, String::from("br label %") + joinl.as_str());
                 label(s, new.as_str());
-                let b1 = fresh_t(s);
-                emit(s, clone(&b1) + " = call ptr @glo3_alloc(i64 " + ns(size).as_str() + ", i64 " + ns(inner.align).as_str() + ")");
+                let b1 = bind_t(s, String::from("call ptr @glo3_alloc(i64 ") + ns(size).as_str() + ", i64 " + ns(inner.align).as_str() + ")");
                 emit(s, String::from("br label %") + joinl.as_str());
                 label(s, joinl.as_str());
-                let b = fresh_t(s);
-                emit(s, clone(&b) + " = phi ptr [" + b0.as_str() + ", %" + take.as_str() + "], [" + b1.as_str() + ", %" + new.as_str() + "]");
-                b
+                bind_t(s, String::from("phi ptr [") + b0.as_str() + ", %" + take.as_str() + "], [" + b1.as_str() + ", %" + new.as_str() + "]")
             } else {
-                let b = fresh_t(s);
-                emit(s, clone(&b) + " = call ptr @glo3_alloc(i64 " + ns(size).as_str() + ", i64 " + ns(inner.align).as_str() + ")");
-                b
+                bind_t(s, String::from("call ptr @glo3_alloc(i64 ") + ns(size).as_str() + ", i64 " + ns(inner.align).as_str() + ")")
             };
             build(s, p, f, b.as_str(), inner.lay, tag, args);
             emit(s, String::from("store ptr ") + b.as_str() + ", ptr " + q + ", align 8") },
@@ -930,14 +895,10 @@ fn build_fields(s: &mut St, p: &Program, f: &Frame, q: &str, fs: Span, args: &Ve
 
 // `a op b` with LLVM's overflow check (`checkedOp`).
 fn checked_op(s: &mut St, op: &str, ty: &str, a: &str, b: &str) -> String {
-    let r = fresh_t(s);
-    emit(s, clone(&r) + " = call {" + ty + ", i1} @llvm." + op + ".with.overflow." + ty + "(" + ty + " " + a + ", " + ty + " " + b + ")");
-    let v = fresh_t(s);
-    emit(s, clone(&v) + " = extractvalue {" + ty + ", i1} " + r.as_str() + ", 0");
-    let o = fresh_t(s);
-    emit(s, clone(&o) + " = extractvalue {" + ty + ", i1} " + r.as_str() + ", 1");
-    let ok = fresh_t(s);
-    emit(s, clone(&ok) + " = xor i1 " + o.as_str() + ", true");
+    let r = bind_t(s, String::from("call {") + ty + ", i1} @llvm." + op + ".with.overflow." + ty + "(" + ty + " " + a + ", " + ty + " " + b + ")");
+    let v = bind_t(s, String::from("extractvalue {") + ty + ", i1} " + r.as_str() + ", 0");
+    let o = bind_t(s, String::from("extractvalue {") + ty + ", i1} " + r.as_str() + ", 1");
+    let ok = bind_t(s, String::from("xor i1 ") + o.as_str() + ", true");
     check(s, ok.as_str());
     v
 }
@@ -950,9 +911,7 @@ fn of_f64(s: &mut St, v: &str) -> String { let r = fresh_t(s); emit(s, clone(&r)
 fn width_ty(w: i128) -> String { String::from("i") + (if(w == 0i128) { String::from("64") } else { is(if(w < 0i128) { 0i128 - w } else { w }) }).as_str() }
 
 fn cmp_op(s: &mut St, pred: &str, ty: &str, x: &str, y: &str) -> String {
-    let c = fresh_t(s);
-    emit(s, clone(&c) + " = icmp " + pred + " " + ty + " " + x + ", " + y);
-    c
+    bind_t(s, String::from("icmp ") + pred + " " + ty + " " + x + ", " + y)
 }
 
 fn two(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, ty: &str) -> (String, String) {
@@ -1000,10 +959,8 @@ fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: &Vec<Atom>) -> (Strin
                     let n = if(w == 0i128) { 64i128 } else { if(w < 0i128) { 0i128 - w } else { w } };
                     let c = cmp_op(s, "ult", t, b.as_str(), is(n).as_str());
                     check(s, c.as_str());
-                    let r = fresh_t(s);
-                    emit(s, clone(&r) + " = shl " + t + " " + a.as_str() + ", " + b.as_str());
-                    let back = fresh_t(s);
-                    emit(s, clone(&back) + " = " + (if(signed) { "ashr" } else { "lshr" }) + " " + t + " " + r.as_str() + ", " + b.as_str());
+                    let r = bind_t(s, String::from("shl ") + t + " " + a.as_str() + ", " + b.as_str());
+                    let back = bind_t(s, String::from(if(signed) { "ashr" } else { "lshr" }) + " " + t + " " + r.as_str() + ", " + b.as_str());
                     let c2 = cmp_op(s, "eq", t, back.as_str(), a.as_str());
                     check(s, c2.as_str());
                     (r, clone(&ty)),
@@ -1011,13 +968,10 @@ fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: &Vec<Atom>) -> (Strin
                     let n = if(w == 0i128) { 64i128 } else { if(w < 0i128) { 0i128 - w } else { w } };
                     if(signed) { let c = cmp_op(s, "sge", t, b.as_str(), "0"); check(s, c.as_str()) } else { () };
                     let big = cmp_op(s, "uge", t, b.as_str(), is(n).as_str());
-                    let sh = fresh_t(s);
-                    emit(s, clone(&sh) + " = select i1 " + big.as_str() + ", " + t + " " + is(n - 1i128).as_str() + ", " + t + " " + b.as_str());
-                    let r0 = fresh_t(s);
-                    emit(s, clone(&r0) + " = " + (if(signed) { "ashr" } else { "lshr" }) + " " + t + " " + a.as_str() + ", " + sh.as_str());
+                    let sh = bind_t(s, String::from("select i1 ") + big.as_str() + ", " + t + " " + is(n - 1i128).as_str() + ", " + t + " " + b.as_str());
+                    let r0 = bind_t(s, String::from(if(signed) { "ashr" } else { "lshr" }) + " " + t + " " + a.as_str() + ", " + sh.as_str());
                     if(signed) { (r0, clone(&ty)) } else {
-                        let r = fresh_t(s);
-                        emit(s, clone(&r) + " = select i1 " + big.as_str() + ", " + t + " 0, " + t + " " + r0.as_str());
+                        let r = bind_t(s, String::from("select i1 ") + big.as_str() + ", " + t + " 0, " + t + " " + r0.as_str());
                         (r, clone(&ty))
                     },
                 IntOp::Wadd => let r = fresh_t(s); emit(s, clone(&r) + " = add " + t + " " + a.as_str() + ", " + b.as_str()); (r, clone(&ty)),
@@ -1042,20 +996,17 @@ fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: &Vec<Atom>) -> (Strin
                 let mut tests: Vec<String> = Vec::new();
                 if(ss and { not(ds) or { sw > dw } }) {
                     let lo_lit = if(not(ds)) { String::from("0") } else { String::from("-") + pow2s(dw - 1).to_string().as_str() };
-                    let c = fresh_t(s);
-                    emit(s, clone(&c) + " = icmp " + (if(ss) { "sge" } else { "uge" }) + " " + sty.as_str() + " " + x.as_str() + ", " + lo_lit.as_str());
+                    let c = bind_t(s, String::from("icmp ") + (if(ss) { "sge" } else { "uge" }) + " " + sty.as_str() + " " + x.as_str() + ", " + lo_lit.as_str());
                     Vec::push(&mut tests, c)
                 } else { () };
                 if(db < sb) {
                     let hi_lit = (pow2s(db) - 1u128).to_string();
-                    let c = fresh_t(s);
-                    emit(s, clone(&c) + " = icmp " + (if(ss) { "sle" } else { "ule" }) + " " + sty.as_str() + " " + x.as_str() + ", " + hi_lit.as_str());
+                    let c = bind_t(s, String::from("icmp ") + (if(ss) { "sle" } else { "ule" }) + " " + sty.as_str() + " " + x.as_str() + ", " + hi_lit.as_str());
                     Vec::push(&mut tests, c)
                 } else { () };
                 if(tests.len() == 1) { check(s, tests[0].as_str()) }
                 else { if(tests.len() == 2) {
-                    let c = fresh_t(s);
-                    emit(s, clone(&c) + " = and i1 " + tests[0].as_str() + ", " + tests[1].as_str());
+                    let c = bind_t(s, String::from("and i1 ") + tests[0].as_str() + ", " + tests[1].as_str());
                     check(s, c.as_str())
                 } else { () } };
                 let res = if(dw == sw) { x } else {
@@ -1073,21 +1024,18 @@ fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: &Vec<Atom>) -> (Strin
                 let dst = if(dst0 == 0i128) { 64i128 } else { dst0 };
                 if(kind == 0) {
                     let x = int_atom(s, p, f, a, width_ty(src).as_str());
-                    let fl = fresh_t(s);
-                    emit(s, clone(&fl) + " = " + (if(src >= 0i128) { "sitofp" } else { "uitofp" }) + " " + width_ty(src).as_str() + " " + x.as_str() + " to " + fty(dst));
+                    let fl = bind_t(s, String::from(if(src >= 0i128) { "sitofp" } else { "uitofp" }) + " " + width_ty(src).as_str() + " " + x.as_str() + " to " + fty(dst));
                     held_float(s, dst, fl)
                 } else { if(kind == 1) {
                     let fl = float_of(s, p, f, a, src);
                     let d = if(src == 64i128) { fl } else { let d = fresh_t(s); emit(s, clone(&d) + " = fpext float " + fl.as_str() + " to double"); d };
                     let ty = width_ty(dst);
-                    let r = fresh_t(s);
-                    emit(s, clone(&r) + " = call " + ty.as_str() + " @llvm." + (if(dst >= 0i128) { "fptosi" } else { "fptoui" }) + ".sat." + ty.as_str() + ".f64(double " + d.as_str() + ")");
+                    let r = bind_t(s, String::from("call ") + ty.as_str() + " @llvm." + (if(dst >= 0i128) { "fptosi" } else { "fptoui" }) + ".sat." + ty.as_str() + ".f64(double " + d.as_str() + ")");
                     (r, ty)
                 } else {
                     if(src == dst) { let x = int_atom(s, p, f, a, width_ty(src).as_str()); (x, width_ty(src)) } else {
                         let fl = float_of(s, p, f, a, src);
-                        let gg = fresh_t(s);
-                        emit(s, clone(&gg) + " = " + (if(dst == 64i128) { "fpext float" } else { "fptrunc double" }) + " " + fl.as_str() + " to " + fty(dst));
+                        let gg = bind_t(s, String::from(if(dst == 64i128) { "fpext float" } else { "fptrunc double" }) + " " + fl.as_str() + " to " + fty(dst));
                         held_float(s, dst, gg)
                     }
                 } }
@@ -1103,33 +1051,25 @@ fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: &Vec<Atom>) -> (Strin
         Prim::F64Eq => f64_cmp(s, p, f, args, "oeq"),
         Prim::F64OfInt =>
             let (a, _) = two(s, p, f, args, "i128");
-            let r = fresh_t(s);
-            emit(s, clone(&r) + " = sitofp i128 " + a.as_str() + " to double");
+            let r = bind_t(s, String::from("sitofp i128 ") + a.as_str() + " to double");
             (of_f64(s, r.as_str()), String::from("i64")),
         Prim::F64Sqrt =>
             let (a, _) = two(s, p, f, args, "i64");
             let fa = to_f64(s, a.as_str());
-            let r = fresh_t(s);
-            emit(s, clone(&r) + " = call double @llvm.sqrt.f64(double " + fa.as_str() + ")");
+            let r = bind_t(s, String::from("call double @llvm.sqrt.f64(double ") + fa.as_str() + ")");
             (of_f64(s, r.as_str()), String::from("i64")),
         Prim::F64Widen =>
             let (a, _) = two(s, p, f, args, "i64");
-            let t = fresh_t(s);
-            emit(s, clone(&t) + " = trunc i64 " + a.as_str() + " to i32");
-            let fl = fresh_t(s);
-            emit(s, clone(&fl) + " = bitcast i32 " + t.as_str() + " to float");
-            let d = fresh_t(s);
-            emit(s, clone(&d) + " = fpext float " + fl.as_str() + " to double");
+            let t = bind_t(s, String::from("trunc i64 ") + a.as_str() + " to i32");
+            let fl = bind_t(s, String::from("bitcast i32 ") + t.as_str() + " to float");
+            let d = bind_t(s, String::from("fpext float ") + fl.as_str() + " to double");
             (of_f64(s, d.as_str()), String::from("i64")),
         Prim::F64Narrow =>
             let (a, _) = two(s, p, f, args, "i64");
             let fa = to_f64(s, a.as_str());
-            let fl = fresh_t(s);
-            emit(s, clone(&fl) + " = fptrunc double " + fa.as_str() + " to float");
-            let i = fresh_t(s);
-            emit(s, clone(&i) + " = bitcast float " + fl.as_str() + " to i32");
-            let r = fresh_t(s);
-            emit(s, clone(&r) + " = zext i32 " + i.as_str() + " to i64");
+            let fl = bind_t(s, String::from("fptrunc double ") + fa.as_str() + " to float");
+            let i = bind_t(s, String::from("bitcast float ") + fl.as_str() + " to i32");
+            let r = bind_t(s, String::from("zext i32 ") + i.as_str() + " to i64");
             (r, String::from("i64")),
         Prim::F64ToInt => f64_rt(s, p, f, args, 0),
         Prim::F64OfDecimal => f64_rt(s, p, f, args, 1),
@@ -1144,14 +1084,11 @@ fn fty(w: i128) -> &'static str { if(w == 64i128) { "double" } else { "float" } 
 
 fn float_of(s: &mut St, p: &Program, f: &Frame, a: Atom, w: i128) -> String {
     let x = int_atom(s, p, f, a, width_ty(w).as_str());
-    let fl = fresh_t(s);
-    emit(s, clone(&fl) + " = bitcast " + width_ty(w).as_str() + " " + x.as_str() + " to " + fty(w));
-    fl
+    bind_t(s, String::from("bitcast ") + width_ty(w).as_str() + " " + x.as_str() + " to " + fty(w))
 }
 
 fn held_float(s: &mut St, w: i128, fl: String) -> (String, String) {
-    let r = fresh_t(s);
-    emit(s, clone(&r) + " = bitcast " + fty(w) + " " + fl.as_str() + " to " + width_ty(w).as_str());
+    let r = bind_t(s, String::from("bitcast ") + fty(w) + " " + fl.as_str() + " to " + width_ty(w).as_str());
     (r, width_ty(w))
 }
 
@@ -1168,9 +1105,7 @@ fn fcmp_d(s: &mut St, pred: &str, d: &str, c: &str) -> String {
 }
 
 fn select_ty(s: &mut St, c: &str, ty: &str, v: &str, x: &str) -> String {
-    let r = fresh_t(s);
-    emit(s, clone(&r) + " = select i1 " + c + ", " + ty + " " + v + ", " + ty + " " + x);
-    r
+    bind_t(s, String::from("select i1 ") + c + ", " + ty + " " + v + ", " + ty + " " + x)
 }
 
 fn div_rem(s: &mut St, t: &str, signed: Bool, div: Bool, a: String, b: String) -> (String, String) {
@@ -1178,33 +1113,23 @@ fn div_rem(s: &mut St, t: &str, signed: Bool, div: Bool, a: String, b: String) -
     check(s, c.as_str());
     if(signed) {
         let m1 = cmp_op(s, "eq", t, b.as_str(), "-1");
-        let safe = fresh_t(s);
-        emit(s, clone(&safe) + " = select i1 " + m1.as_str() + ", " + t + " 1, " + t + " " + b.as_str());
-        let q = fresh_t(s);
-        emit(s, clone(&q) + " = " + (if(div) { "sdiv" } else { "srem" }) + " " + t + " " + a.as_str() + ", " + safe.as_str());
+        let safe = bind_t(s, String::from("select i1 ") + m1.as_str() + ", " + t + " 1, " + t + " " + b.as_str());
+        let q = bind_t(s, String::from(if(div) { "sdiv" } else { "srem" }) + " " + t + " " + a.as_str() + ", " + safe.as_str());
         if(div) {
-            let o = fresh_t(s);
-            emit(s, clone(&o) + " = call {" + t + ", i1} @llvm.ssub.with.overflow." + t + "(" + t + " 0, " + t + " " + a.as_str() + ")");
-            let neg = fresh_t(s);
-            emit(s, clone(&neg) + " = extractvalue {" + t + ", i1} " + o.as_str() + ", 0");
-            let over = fresh_t(s);
-            emit(s, clone(&over) + " = extractvalue {" + t + ", i1} " + o.as_str() + ", 1");
-            let bad = fresh_t(s);
-            emit(s, clone(&bad) + " = and i1 " + m1.as_str() + ", " + over.as_str());
-            let fine = fresh_t(s);
-            emit(s, clone(&fine) + " = xor i1 " + bad.as_str() + ", true");
+            let o = bind_t(s, String::from("call {") + t + ", i1} @llvm.ssub.with.overflow." + t + "(" + t + " 0, " + t + " " + a.as_str() + ")");
+            let neg = bind_t(s, String::from("extractvalue {") + t + ", i1} " + o.as_str() + ", 0");
+            let over = bind_t(s, String::from("extractvalue {") + t + ", i1} " + o.as_str() + ", 1");
+            let bad = bind_t(s, String::from("and i1 ") + m1.as_str() + ", " + over.as_str());
+            let fine = bind_t(s, String::from("xor i1 ") + bad.as_str() + ", true");
             check(s, fine.as_str());
-            let r = fresh_t(s);
-            emit(s, clone(&r) + " = select i1 " + m1.as_str() + ", " + t + " " + neg.as_str() + ", " + t + " " + q.as_str());
+            let r = bind_t(s, String::from("select i1 ") + m1.as_str() + ", " + t + " " + neg.as_str() + ", " + t + " " + q.as_str());
             (r, String::from(t))
         } else {
-            let r = fresh_t(s);
-            emit(s, clone(&r) + " = select i1 " + m1.as_str() + ", " + t + " 0, " + t + " " + q.as_str());
+            let r = bind_t(s, String::from("select i1 ") + m1.as_str() + ", " + t + " 0, " + t + " " + q.as_str());
             (r, String::from(t))
         }
     } else {
-        let r = fresh_t(s);
-        emit(s, clone(&r) + " = " + (if(div) { "udiv" } else { "urem" }) + " " + t + " " + a.as_str() + ", " + b.as_str());
+        let r = bind_t(s, String::from(if(div) { "udiv" } else { "urem" }) + " " + t + " " + a.as_str() + ", " + b.as_str());
         (r, String::from(t))
     }
 }
@@ -1213,8 +1138,7 @@ fn f64_bin(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, op: &str) -> (S
     let (a, b) = two(s, p, f, args, "i64");
     let fa = to_f64(s, a.as_str());
     let fb = to_f64(s, b.as_str());
-    let r = fresh_t(s);
-    emit(s, clone(&r) + " = " + op + " double " + fa.as_str() + ", " + fb.as_str());
+    let r = bind_t(s, String::from(op) + " double " + fa.as_str() + ", " + fb.as_str());
     (of_f64(s, r.as_str()), String::from("i64"))
 }
 
@@ -1222,8 +1146,7 @@ fn f64_cmp(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, pred: &str) -> 
     let (a, b) = two(s, p, f, args, "i64");
     let fa = to_f64(s, a.as_str());
     let fb = to_f64(s, b.as_str());
-    let c = fresh_t(s);
-    emit(s, clone(&c) + " = fcmp " + pred + " double " + fa.as_str() + ", " + fb.as_str());
+    let c = bind_t(s, String::from("fcmp ") + pred + " double " + fa.as_str() + ", " + fb.as_str());
     (bool_of(s, c.as_str(), "i64"), String::from("i64"))
 }
 
@@ -1232,12 +1155,10 @@ fn f64_rt(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, code: usize) -> 
     let sl = fresh(s, "fl");
     push_entry(s, String::from("  ") + sl.as_str() + " = alloca [2 x i128], align 16");
     emit(s, String::from("store i128 ") + a.as_str() + ", ptr " + sl.as_str() + ", align 16");
-    let s1 = fresh_t(s);
-    emit(s, clone(&s1) + " = getelementptr inbounds i8, ptr " + sl.as_str() + ", i64 16");
+    let s1 = bind_t(s, String::from("getelementptr inbounds i8, ptr ") + sl.as_str() + ", i64 16");
     emit(s, String::from("store i128 ") + b.as_str() + ", ptr " + s1.as_str() + ", align 16");
     emit(s, String::from("call void @glo3_float(i64 ") + ns(code).as_str() + ", ptr " + sl.as_str() + ")");
-    let r = fresh_t(s);
-    emit(s, clone(&r) + " = load i128, ptr " + sl.as_str() + ", align 16");
+    let r = bind_t(s, String::from("load i128, ptr ") + sl.as_str() + ", align 16");
     (r, String::from("i128"))
 }
 
@@ -1262,15 +1183,13 @@ fn test_ctor(s: &mut St, p: &Program, f: &Frame, v: usize, path: &Vec<(usize, us
                 while({ found == NO and { k < cs.len } }) { let (t, _) = p.lay_ctors[cs.start + k]; if(t == tag) { found = k } else { () }; k = k + 1 };
                 if(found != NO) {
                     if(found == z or { cs.len == 2 }) {
-                        let c = fresh_t(s);
-                        emit(s, clone(&c) + " = icmp " + (if(found == z) { "eq" } else { "ne" }) + " ptr " + q.as_str() + ", null");
+                        let c = bind_t(s, String::from("icmp ") + (if(found == z) { "eq" } else { "ne" }) + " ptr " + q.as_str() + ", null");
                         let ok = fresh_label(s, "is");
                         emit(s, String::from("br i1 ") + c.as_str() + ", label %" + ok.as_str() + ", label %" + fl);
                         label(s, ok.as_str());
                         done = true
                     } else {
-                        let c = fresh_t(s);
-                        emit(s, clone(&c) + " = icmp ne ptr " + q.as_str() + ", null");
+                        let c = bind_t(s, String::from("icmp ne ptr ") + q.as_str() + ", null");
                         let block = fresh_label(s, "block");
                         emit(s, String::from("br i1 ") + c.as_str() + ", label %" + block.as_str() + ", label %" + fl);
                         label(s, block.as_str())
@@ -1289,8 +1208,7 @@ fn test_ctor(s: &mut St, p: &Program, f: &Frame, v: usize, path: &Vec<(usize, us
             while({ found == NO and { k < cs.len } }) { let (t, _) = p.lay_ctors[cs.start + k]; if(t == tag) { found = k } else { () }; k = k + 1 };
             if(found != NO) {
                 let b = load_tag(s, q.as_str(), cs.len);
-                let c = fresh_t(s);
-                emit(s, clone(&c) + " = icmp eq i8 " + b.as_str() + ", " + ns(found).as_str());
+                let c = bind_t(s, String::from("icmp eq i8 ") + b.as_str() + ", " + ns(found).as_str());
                 let ok = fresh_label(s, "is");
                 emit(s, String::from("br i1 ") + c.as_str() + ", label %" + ok.as_str() + ", label %" + fl);
                 label(s, ok.as_str())
@@ -1305,8 +1223,7 @@ fn test_int(s: &mut St, p: &Program, f: &Frame, v: usize, path: &Vec<(usize, usi
     let (q, l) = follow(s, p, sl, lv.lay, path, 0);
     let ty = val_ty(p, l);
     let x = load_int(s, p, q.as_str(), l, ty.as_str());
-    let c = fresh_t(s);
-    emit(s, clone(&c) + " = icmp eq " + ty.as_str() + " " + x.as_str() + ", " + is(n).as_str());
+    let c = bind_t(s, String::from("icmp eq ") + ty.as_str() + " " + x.as_str() + ", " + is(n).as_str());
     let ok = fresh_label(s, "is");
     emit(s, String::from("br i1 ") + c.as_str() + ", label %" + ok.as_str() + ", label %" + fl);
     label(s, ok.as_str())
@@ -1464,8 +1381,7 @@ fn arg(s: &mut St, p: &Program, f: &Frame, l: Laid, a: Atom) -> String {
                 if(narrow) {
                     let q = f_slot(s, f, i);
                     let v = load_int(s, p, q.as_str(), sl.lay, "i128");
-                    let r = fresh_t(s);
-                    emit(s, clone(&r) + " = trunc i128 " + v.as_str() + " to " + st.as_str());
+                    let r = bind_t(s, String::from("trunc i128 ") + v.as_str() + " to " + st.as_str());
                     clone(&st) + " " + r.as_str()
                 } else {
                     let r = fresh_t(s);
@@ -1500,11 +1416,9 @@ fn callee(s: &mut St, f: &Frame, a: Atom) -> (usize, String, String) {
                     if(k != NO) { let nm = key_name(s, k); (fun, nm, env) } else { (fun, String::from("@f") + ns(fun).as_str(), env) },
                 None =>
                     let sl = f_slot(s, f, i);
-                    let code = fresh_t(s);
-                    emit(s, clone(&code) + " = load ptr, ptr " + sl.as_str() + ", align 8");
+                    let code = bind_t(s, String::from("load ptr, ptr ") + sl.as_str() + ", align 8");
                     let ep = at(s, sl.as_str(), 8);
-                    let env = fresh_t(s);
-                    emit(s, clone(&env) + " = load ptr, ptr " + ep.as_str() + ", align 8");
+                    let env = bind_t(s, String::from("load ptr, ptr ") + ep.as_str() + ", align 8");
                     (NO, code, env)
             },
         Atom::Int(_) => fail(s, String::from("a number called")); (NO, String::from("null"), String::from("null"))
@@ -1587,9 +1501,7 @@ fn call_code(s: &mut St, p: &Program, ps: &Vec<Laid>, r: Laid, code: &str, env: 
     };
     if(sret(p, r)) { Vec::push(&mut all, String::from("ptr ") + out) } else { () };
     let kw = if(tl and { not(from_frame) }) { "tail call" } else { "call" };
-    let raw = fresh_t(s);
-    emit(s, clone(&raw) + " = " + kw + " fastcc " + ret_ty(p, r).as_str() + " " + code + "(" + join(&all, ", ").as_str() + ")");
-    raw
+    bind_t(s, String::from(kw) + " fastcc " + ret_ty(p, r).as_str() + " " + code + "(" + join(&all, ", ").as_str() + ")")
 }
 
 // Arguments as the callee takes them, each by its parameter's layout.
@@ -1610,18 +1522,14 @@ fn call_with_args(s: &mut St, p: &Program, f: &Frame, fa: Atom, lays: &Vec<Laid>
 // Whether a call's raw result says it is unwinding (`statusOf`).
 fn status_of(s: &mut St, p: &Program, r: Laid, res: &str) -> String {
     if(scalar_ty(p, r.lay).is_empty()) { String::from(res) } else {
-        let x = fresh_t(s);
-        emit(s, clone(&x) + " = extractvalue " + ret_ty(p, r).as_str() + " " + res + ", 0");
-        x
+        bind_t(s, String::from("extractvalue ") + ret_ty(p, r).as_str() + " " + res + ", 0")
     }
 }
 
 // The value of a call's raw result (`valueOf`); "" none.
 fn value_of(s: &mut St, p: &Program, r: Laid, res: &str) -> String {
     if(scalar_ty(p, r.lay).is_empty()) { String::new() } else {
-        let v = fresh_t(s);
-        emit(s, clone(&v) + " = extractvalue " + ret_ty(p, r).as_str() + " " + res + ", 1");
-        v
+        bind_t(s, String::from("extractvalue ") + ret_ty(p, r).as_str() + " " + res + ", 1")
     }
 }
 
@@ -1671,8 +1579,7 @@ fn consume_env(s: &mut St, env: &str, c: &str) -> String {
     let e = fresh(s, "givenup");
     if(c == "true") { emit(s, clone(&e) + " = getelementptr i8, ptr " + env + ", i64 1") }
     else {
-        let g = fresh_t(s);
-        emit(s, clone(&g) + " = getelementptr i8, ptr " + env + ", i64 1");
+        let g = bind_t(s, String::from("getelementptr i8, ptr ") + env + ", i64 1");
         emit(s, clone(&e) + " = select i1 " + c + ", ptr " + g.as_str() + ", ptr " + env)
     };
     e
@@ -1699,24 +1606,18 @@ fn release_if(s: &mut St, c: &str, line: String) {
 
 fn on_heap(s: &mut St, c: &str, env: &str) -> String {
     if(c == "false") { String::from("false") } else {
-        let a = fresh_t(s);
-        emit(s, clone(&a) + " = ptrtoint ptr " + env + " to i64");
-        let b = fresh_t(s);
-        emit(s, clone(&b) + " = and i64 " + a.as_str() + ", 8");
-        let h = fresh_t(s);
-        emit(s, clone(&h) + " = icmp ne i64 " + b.as_str() + ", 0");
+        let a = bind_t(s, String::from("ptrtoint ptr ") + env + " to i64");
+        let b = bind_t(s, String::from("and i64 ") + a.as_str() + ", 8");
+        let h = bind_t(s, String::from("icmp ne i64 ") + b.as_str() + ", 0");
         if(c == "true") { h } else {
-            let both = fresh_t(s);
-            emit(s, clone(&both) + " = and i1 " + c + ", " + h.as_str());
-            both
+            bind_t(s, String::from("and i1 ") + c + ", " + h.as_str())
         }
     }
 }
 
 fn release_slot(s: &mut St, sl: &str, c: &str) {
     if(c == "false") { () } else {
-        let code = fresh_t(s);
-        emit(s, clone(&code) + " = load ptr, ptr " + sl + ", align 8");
+        let code = bind_t(s, String::from("load ptr, ptr ") + sl + ", align 8");
         let env = load_env(s, sl);
         let cond = on_heap(s, c, env.as_str());
         release_if(s, cond.as_str(), String::from("call fastcc void @glo3_release(ptr ") + code.as_str() + ", ptr " + env.as_str() + ")")
@@ -1825,14 +1726,10 @@ fn elems_of(s: &mut St, p: &Program, g: &Prog, l: usize, size: usize) -> (usize,
 // The address of element `i` of the array at `base` (`elemAt`).
 fn elem_at(s: &mut St, p: &Program, f: &Frame, base: &str, n: usize, stride: usize, i: Atom) -> String {
     let j = int_atom(s, p, f, i, "i64");
-    let c = fresh_t(s);
-    emit(s, clone(&c) + " = icmp ult i64 " + j.as_str() + ", " + ns(n).as_str());
+    let c = bind_t(s, String::from("icmp ult i64 ") + j.as_str() + ", " + ns(n).as_str());
     check(s, c.as_str());
-    let off = fresh_t(s);
-    emit(s, clone(&off) + " = mul i64 " + j.as_str() + ", " + ns(stride).as_str());
-    let q = fresh_t(s);
-    emit(s, clone(&q) + " = getelementptr inbounds i8, ptr " + base + ", i64 " + off.as_str());
-    q
+    let off = bind_t(s, String::from("mul i64 ") + j.as_str() + ", " + ns(stride).as_str());
+    bind_t(s, String::from("getelementptr inbounds i8, ptr ") + base + ", i64 " + off.as_str())
 }
 
 // Array primitive `k` (`fixedOp`), its result in slot `q` of layout `l`.
@@ -1855,14 +1752,11 @@ fn fixed_op(s: &mut St, p: &Program, g: &Prog, f: &Frame, k: usize, args: &Vec<A
             label(s, top.as_str());
             let next = fresh_t(s);
             emit(s, clone(&i) + " = phi i64 [0, %" + pre.as_str() + "], [" + next.as_str() + ", %" + body.as_str() + "]");
-            let c = fresh_t(s);
-            emit(s, clone(&c) + " = icmp ult i64 " + i.as_str() + ", " + ns(n).as_str());
+            let c = bind_t(s, String::from("icmp ult i64 ") + i.as_str() + ", " + ns(n).as_str());
             emit(s, String::from("br i1 ") + c.as_str() + ", label %" + body.as_str() + ", label %" + done.as_str());
             label(s, body.as_str());
-            let off = fresh_t(s);
-            emit(s, clone(&off) + " = mul i64 " + i.as_str() + ", " + ns(stride).as_str());
-            let a = fresh_t(s);
-            emit(s, clone(&a) + " = getelementptr inbounds i8, ptr " + q + ", i64 " + off.as_str());
+            let off = bind_t(s, String::from("mul i64 ") + i.as_str() + ", " + ns(stride).as_str());
+            let a = bind_t(s, String::from("getelementptr inbounds i8, ptr ") + q + ", i64 " + off.as_str());
             put_field(s, p, f, a.as_str(), el, x);
             emit(s, clone(&next) + " = add i64 " + i.as_str() + ", 1");
             emit(s, String::from("br label %") + top.as_str());
@@ -1915,9 +1809,7 @@ fn addr_of(s: &mut St, p: &Program, f: &Frame, a: Atom) -> String {
         q
     } else {
         let v = int_atom(s, p, f, a, "i64");
-        let q = fresh_t(s);
-        emit(s, clone(&q) + " = inttoptr i64 " + v.as_str() + " to ptr");
-        q
+        bind_t(s, String::from("inttoptr i64 ") + v.as_str() + " to ptr")
     }
 }
 
@@ -1961,20 +1853,15 @@ fn of_byte(s: &mut St, p: &Program, cs: Span, b: &str) -> String {
     let mut k = 0;
     while({ consecutive and { k < cs.len } }) { let (tag, _) = p.lay_ctors[cs.start + k]; if(tag != first + k) { consecutive = false } else { () }; k = k + 1 };
     if(consecutive) {
-        let w = fresh_t(s);
-        emit(s, clone(&w) + " = zext i8 " + b + " to i64");
-        let v = fresh_t(s);
-        emit(s, clone(&v) + " = add nuw nsw i64 " + w.as_str() + ", " + ns(first).as_str());
-        v
+        let w = bind_t(s, String::from("zext i8 ") + b + " to i64");
+        bind_t(s, String::from("add nuw nsw i64 ") + w.as_str() + ", " + ns(first).as_str())
     } else {
         let mut v = String::from("-1");
         k = 0;
         while({ k < cs.len }) {
             let (tag, _) = p.lay_ctors[cs.start + k];
-            let c = fresh_t(s);
-            emit(s, clone(&c) + " = icmp eq i8 " + b + ", " + ns(k).as_str());
-            let x = fresh_t(s);
-            emit(s, clone(&x) + " = select i1 " + c.as_str() + ", i64 " + ns(tag).as_str() + ", i64 " + v.as_str());
+            let c = bind_t(s, String::from("icmp eq i8 ") + b + ", " + ns(k).as_str());
+            let x = bind_t(s, String::from("select i1 ") + c.as_str() + ", i64 " + ns(tag).as_str() + ", i64 " + v.as_str());
             v = x;
             k = k + 1
         };
@@ -1995,8 +1882,7 @@ fn tag_at(s: &mut St, p: &Program, q: String, l: usize, steps: &Vec<(usize, usiz
                     // nowhere.)
                     let slot = fresh(s, "tag");
                     push_entry(s, String::from("  ") + slot.as_str() + " = alloca [8 x i8], align 8");
-                    let c = fresh_t(s);
-                    emit(s, clone(&c) + " = icmp eq ptr " + u.as_str() + ", null");
+                    let c = bind_t(s, String::from("icmp eq ptr ") + u.as_str() + ", null");
                     let nul = fresh_label(s, "null");
                     let blk = fresh_label(s, "block");
                     let done = fresh_label(s, "tagged");
@@ -2009,9 +1895,7 @@ fn tag_at(s: &mut St, p: &Program, q: String, l: usize, steps: &Vec<(usize, usiz
                     emit(s, String::from("store i64 ") + v0.as_str() + ", ptr " + slot.as_str() + ", align 8");
                     emit(s, String::from("br label %") + done.as_str());
                     label(s, done.as_str());
-                    let v = fresh_t(s);
-                    emit(s, clone(&v) + " = load i64, ptr " + slot.as_str() + ", align 8");
-                    v
+                    bind_t(s, String::from("load i64, ptr ") + slot.as_str() + ", align 8")
                 },
             Lay::Fields(_, fs) =>
                 if(i < fs.len) { let (off, fl) = p.lay_fields[fs.start + i]; let a = at(s, q.as_str(), off); tag_at(s, p, a, fl, steps, from + 1) }
@@ -2056,9 +1940,7 @@ fn tag_at(s: &mut St, p: &Program, q: String, l: usize, steps: &Vec<(usize, usiz
                         k = k + 1
                     };
                     label(s, done.as_str());
-                    let v = fresh_t(s);
-                    emit(s, clone(&v) + " = load i64, ptr " + slot.as_str() + ", align 8");
-                    v
+                    bind_t(s, String::from("load i64, ptr ") + slot.as_str() + ", align 8")
                 },
             _ => fail(s, String::from("a field of what is not data")); String::from("-1")
         }
@@ -2122,20 +2004,16 @@ fn atomic_rmw_name(i: usize) -> &'static str {
 fn atomic_emit_one(s: &mut St, p: &Program, k: usize, ty: &str, align: usize, q: &str, l: Laid,
                    ptr_s: &str, e_s: &str, x_s: &str, rmw_i: usize, o1: usize, o2: usize) {
     if(k == 0) {
-        let v = fresh_t(s);
-        emit(s, clone(&v) + " = load atomic " + ty + ", ptr " + ptr_s + " " + ord_name(0, o1) + ", align " + ns(align).as_str());
+        let v = bind_t(s, String::from("load atomic ") + ty + ", ptr " + ptr_s + " " + ord_name(0, o1) + ", align " + ns(align).as_str());
         atomic_put(s, p, q, l.lay, v.as_str(), ty)
     } else { if(k == 1) {
         emit(s, String::from("store atomic ") + ty + " " + x_s + ", ptr " + ptr_s + " " + ord_name(1, o1) + ", align " + ns(align).as_str())
     } else { if(k == 2) {
-        let r = fresh_t(s);
-        emit(s, clone(&r) + " = atomicrmw " + atomic_rmw_name(rmw_i) + " ptr " + ptr_s + ", " + ty + " " + x_s + " " + ord_name(2, o1) + ", align " + ns(align).as_str());
+        let r = bind_t(s, String::from("atomicrmw ") + atomic_rmw_name(rmw_i) + " ptr " + ptr_s + ", " + ty + " " + x_s + " " + ord_name(2, o1) + ", align " + ns(align).as_str());
         atomic_put(s, p, q, l.lay, r.as_str(), ty)
     } else { if(k == 3) {
-        let r = fresh_t(s);
-        emit(s, clone(&r) + " = cmpxchg ptr " + ptr_s + ", " + ty + " " + e_s + ", " + ty + " " + x_s + " " + ord_name(3, o1) + " " + ord_name(7, o2) + ", align " + ns(align).as_str());
-        let v = fresh_t(s);
-        emit(s, clone(&v) + " = extractvalue {" + ty + ", i1} " + r.as_str() + ", 0");
+        let r = bind_t(s, String::from("cmpxchg ptr ") + ptr_s + ", " + ty + " " + e_s + ", " + ty + " " + x_s + " " + ord_name(3, o1) + " " + ord_name(7, o2) + ", align " + ns(align).as_str());
+        let v = bind_t(s, String::from("extractvalue {") + ty + ", i1} " + r.as_str() + ", 0");
         atomic_put(s, p, q, l.lay, v.as_str(), ty)
     } else {
         if(o1 == 0) { () } else { emit(s, String::from("fence ") + ord_name(4, o1)) }
@@ -2191,8 +2069,7 @@ fn atomic_op(s: &mut St, p: &Program, f: &Frame, k: usize, al: usize, args: &Vec
         let pq = ptr_atom(s, f, args[1]);
         let (rty, x) = if(ty.as_str() == "ptr") {
             let pv = ptr_atom(s, f, args[2]);
-            let r = fresh_t(s);
-            emit(s, clone(&r) + " = ptrtoint ptr " + pv.as_str() + " to i64");
+            let r = bind_t(s, String::from("ptrtoint ptr ") + pv.as_str() + " to i64");
             (String::from("i64"), r)
         } else { let v = atomic_val(s, p, f, args[2], ty.as_str()); (clone(&ty), v) };
         match(args[0]) {
@@ -2331,13 +2208,10 @@ fn mem_op(s: &mut St, p: &Program, f: &Frame, op: MemOp, args: &Vec<Atom>, q: &s
                     (Lay::Fields(_, fs), Atom::Var(_)) =>
                         let stride = if(fs.len >= 2) { let (o0, _) = p.lay_fields[fs.start]; let (o1, _) = p.lay_fields[fs.start + 1]; o1 - o0 } else { l.size };
                         let j = int_atom(s, p, f, i, "i64");
-                        let c = fresh_t(s);
-                        emit(s, clone(&c) + " = icmp ult i64 " + j.as_str() + ", " + ns(fs.len).as_str());
+                        let c = bind_t(s, String::from("icmp ult i64 ") + j.as_str() + ", " + ns(fs.len).as_str());
                         check(s, c.as_str());
-                        let off = fresh_t(s);
-                        emit(s, clone(&off) + " = mul i64 " + j.as_str() + ", " + ns(stride).as_str());
-                        let x = fresh_t(s);
-                        emit(s, clone(&x) + " = getelementptr inbounds i8, ptr " + base.as_str() + ", i64 " + off.as_str());
+                        let off = bind_t(s, String::from("mul i64 ") + j.as_str() + ", " + ns(stride).as_str());
+                        let x = bind_t(s, String::from("getelementptr inbounds i8, ptr ") + base.as_str() + ", i64 " + off.as_str());
                         x,
                     (Lay::Tagged(cs), Atom::Int(j)) =>
                         if(n == 3) {
@@ -2387,10 +2261,8 @@ fn mem_op(s: &mut St, p: &Program, f: &Frame, op: MemOp, args: &Vec<Atom>, q: &s
                 let b = addr_of(s, p, f, args[1]);
                 let x = int_atom(s, p, f, args[2], "i64");
                 emit(s, clone(&r) + " = call i32 @memcmp(ptr " + a.as_str() + ", ptr " + b.as_str() + ", i64 " + x.as_str() + ")");
-                let d = fresh_t(s);
-                emit(s, clone(&d) + " = icmp ne i32 " + r.as_str() + ", 0");
-                let z = fresh_t(s);
-                emit(s, clone(&z) + " = zext i1 " + d.as_str() + " to i64");
+                let d = bind_t(s, String::from("icmp ne i32 ") + r.as_str() + ", 0");
+                let z = bind_t(s, String::from("zext i1 ") + d.as_str() + " to i64");
                 store_int(s, p, q, l.lay, z.as_str(), "i64")
             } else { mem_unsupported(s, op) },
         MemOp::Free => if(n == 1) { let a = addr_of(s, p, f, args[0]); emit(s, String::from("call void @glo3_free(ptr ") + a.as_str() + ")") } else { mem_unsupported(s, op) },
@@ -2418,10 +2290,8 @@ fn mem_op(s: &mut St, p: &Program, f: &Frame, op: MemOp, args: &Vec<Atom>, q: &s
                 (true, Atom::Int(w)) =>
                     let a = addr_of(s, p, f, args[0]);
                     let bits = if(w < 0i128) { 0i128 - w } else { w };
-                    let v = fresh_t(s);
-                    emit(s, clone(&v) + " = load i" + is(bits).as_str() + ", ptr " + a.as_str() + ", align 1");
-                    let x = fresh_t(s);
-                    emit(s, clone(&x) + " = " + (if(w > 0i128) { "sext" } else { "zext" }) + " i" + is(bits).as_str() + " " + v.as_str() + " to i128");
+                    let v = bind_t(s, String::from("load i") + is(bits).as_str() + ", ptr " + a.as_str() + ", align 1");
+                    let x = bind_t(s, String::from(if(w > 0i128) { "sext" } else { "zext" }) + " i" + is(bits).as_str() + " " + v.as_str() + " to i128");
                     store_int(s, p, q, l.lay, x.as_str(), "i128"),
                 _ => mem_unsupported(s, op)
             },
@@ -2431,8 +2301,7 @@ fn mem_op(s: &mut St, p: &Program, f: &Frame, op: MemOp, args: &Vec<Atom>, q: &s
                     let a = addr_of(s, p, f, args[0]);
                     let bits = if(w < 0i128) { 0i128 - w } else { w };
                     let x = int_atom(s, p, f, args[2], "i128");
-                    let t = fresh_t(s);
-                    emit(s, clone(&t) + " = trunc i128 " + x.as_str() + " to i" + is(bits).as_str());
+                    let t = bind_t(s, String::from("trunc i128 ") + x.as_str() + " to i" + is(bits).as_str());
                     emit(s, String::from("store i") + is(bits).as_str() + " " + t.as_str() + ", ptr " + a.as_str() + ", align 1"),
                 _ => mem_unsupported(s, op)
             },
@@ -2637,14 +2506,11 @@ fn foreign_call(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, q: &str, l
                 floats = floats + 1
             } else {
                 let w = int_atom(s, p, f, a, "i64");
-                let t32 = fresh_t(s);
-                emit(s, clone(&t32) + " = trunc i64 " + w.as_str() + " to i32");
-                let fl = fresh_t(s);
-                emit(s, clone(&fl) + " = bitcast i32 " + t32.as_str() + " to float");
+                let t32 = bind_t(s, String::from("trunc i64 ") + w.as_str() + " to i32");
+                let fl = bind_t(s, String::from("bitcast i32 ") + t32.as_str() + " to float");
                 floats = floats + 1;
                 if(extra) {
-                    let d = fresh_t(s);
-                    emit(s, clone(&d) + " = fpext float " + fl.as_str() + " to double");
+                    let d = bind_t(s, String::from("fpext float ") + fl.as_str() + " to double");
                     Vec::push(&mut tys, String::from("double"));
                     Vec::push(&mut vals, String::from("double ") + d.as_str())
                 } else { Vec::push(&mut tys, String::from("float")); Vec::push(&mut vals, String::from("float ") + fl.as_str()) }
@@ -2671,8 +2537,7 @@ fn foreign_call(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, q: &str, l
             let all = join(&vals, ", ");
             if(rt.as_str() == "void") { emit(s, String::from("call ") + callee_s.as_str() + "(" + all.as_str() + ")") }
             else { if(ret_sh != NO) {
-                let r = fresh_t(s);
-                emit(s, clone(&r) + " = call " + callee_s.as_str() + "(" + all.as_str() + ")");
+                let r = bind_t(s, String::from("call ") + callee_s.as_str() + "(" + all.as_str() + ")");
                 let ps = match(c_pieces(ret_sh)) { Some(x) => x, None => Vec::new() };
                 let mut j = 0;
                 while({ j < ps.len() }) {
@@ -2682,23 +2547,16 @@ fn foreign_call(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, q: &str, l
                     j = j + 1
                 }
             } else {
-                let r = fresh_t(s);
-                emit(s, clone(&r) + " = call " + callee_s.as_str() + "(" + all.as_str() + ")");
+                let r = bind_t(s, String::from("call ") + callee_s.as_str() + "(" + all.as_str() + ")");
                 let v = if(rt.as_str() == "double") { of_f64(s, r.as_str()) }
                     else { if(rt.as_str() == "float") {
-                        let i2 = fresh_t(s);
-                        emit(s, clone(&i2) + " = bitcast float " + r.as_str() + " to i32");
-                        let z2 = fresh_t(s);
-                        emit(s, clone(&z2) + " = zext i32 " + i2.as_str() + " to i64");
-                        z2
+                        let i2 = bind_t(s, String::from("bitcast float ") + r.as_str() + " to i32");
+                        bind_t(s, String::from("zext i32 ") + i2.as_str() + " to i64")
                     } else {
                         let bits = if(width < 0i128) { 0i128 - width } else { width };
                         if(bits >= 64i128 or { bits == 0i128 }) { clone(&r) } else {
-                            let t = fresh_t(s);
-                            emit(s, clone(&t) + " = trunc i64 " + r.as_str() + " to i" + is(bits).as_str());
-                            let x = fresh_t(s);
-                            emit(s, clone(&x) + " = " + (if(width > 0i128) { "sext" } else { "zext" }) + " i" + is(bits).as_str() + " " + t.as_str() + " to i64");
-                            x
+                            let t = bind_t(s, String::from("trunc i64 ") + r.as_str() + " to i" + is(bits).as_str());
+                            bind_t(s, String::from(if(width > 0i128) { "sext" } else { "zext" }) + " i" + is(bits).as_str() + " " + t.as_str() + " to i64")
                         }
                     } };
                 match(p.lays[l.lay]) { Lay::Int(_, _) => store_int(s, p, q, l.lay, v.as_str(), "i64"), _ => () }
@@ -2718,8 +2576,7 @@ fn once_callable(s: &mut St, g: &Prog, f: &Frame, fa: Atom) -> (String, String) 
     match(fa) {
         Atom::Var(v) =>
             let sl = f_slot(s, f, v);
-            let code = fresh_t(s);
-            emit(s, clone(&code) + " = load ptr, ptr " + sl.as_str() + ", align 8");
+            let code = bind_t(s, String::from("load ptr, ptr ") + sl.as_str() + ", align 8");
             let env0 = load_env(s, sl.as_str());
             let env = if(g.rel.on) { consume_env(s, env0.as_str(), "true") } else { env0 };
             (code, env),
@@ -2741,12 +2598,10 @@ fn thread_host(s: &mut St, p: &Program, g: &Prog, f: &Frame, id: usize, args: &V
         emit(s, clone(&r) + " = call i64 @glo3_thread_join(i64 " + h.as_str() + ")");
         store_int(s, p, q, l.lay, r.as_str(), "i64"); true
     } else { if(id == 37 and { n == 0 }) {
-        let r = fresh_t(s);
-        emit(s, clone(&r) + " = call i64 @glo3_available_parallelism()");
+        let r = bind_t(s, String::from("call i64 @glo3_available_parallelism()"));
         store_int(s, p, q, l.lay, r.as_str(), "i64"); true
     } else { if(id == 38 and { n == 0 }) {
-        let r = fresh_t(s);
-        emit(s, clone(&r) + " = call i64 @glo3_thread_id()");
+        let r = bind_t(s, String::from("call i64 @glo3_thread_id()"));
         store_int(s, p, q, l.lay, r.as_str(), "i64"); true
     } else { if(id == 39 and { n == 0 }) {
         emit(s, String::from("call void @glo3_yield_now()")); true
@@ -2769,34 +2624,26 @@ fn release_env(s: &mut St, env: &str, fibers: Bool, code: &str) {
     let given = fresh_label(s, "given");
     let done = fresh_label(s, "released");
     // (At a multiple of 16, none among them: a slot of a frame.)
-    let a = fresh_t(s);
-    emit(s, clone(&a) + " = ptrtoint ptr " + env + " to i64");
-    let b = fresh_t(s);
-    emit(s, clone(&b) + " = and i64 " + a.as_str() + ", 8");
-    let in_frame = fresh_t(s);
-    emit(s, clone(&in_frame) + " = icmp eq i64 " + b.as_str() + ", 0");
+    let a = bind_t(s, String::from("ptrtoint ptr ") + env + " to i64");
+    let b = bind_t(s, String::from("and i64 ") + a.as_str() + ", 8");
+    let in_frame = bind_t(s, String::from("icmp eq i64 ") + b.as_str() + ", 0");
     emit(s, String::from("br i1 ") + in_frame.as_str() + ", label %" + done.as_str() + ", label %" + given.as_str());
     label(s, given.as_str());
     if(code.is_empty()) {
         if(fibers) {
-            let u = fresh_t(s);
-            emit(s, clone(&u) + " = call i1 @glo3_give_up(ptr " + env + ")");
+            let u = bind_t(s, String::from("call i1 @glo3_give_up(ptr ") + env + ")");
             unwind_if(s, u.as_str())
         } else { emit(s, String::from("call i1 @glo3_env_release(ptr ") + env + ")") }
     } else {
         if(fibers) {
-            let wp = fresh_t(s);
-            emit(s, clone(&wp) + " = getelementptr inbounds i8, ptr " + env + ", i64 -8");
-            let w = fresh_t(s);
-            emit(s, clone(&w) + " = load i64, ptr " + wp.as_str() + ", align 8");
-            let fib = fresh_t(s);
-            emit(s, clone(&fib) + " = icmp eq i64 " + w.as_str() + ", 1");
+            let wp = bind_t(s, String::from("getelementptr inbounds i8, ptr ") + env + ", i64 -8");
+            let w = bind_t(s, String::from("load i64, ptr ") + wp.as_str() + ", align 8");
+            let fib = bind_t(s, String::from("icmp eq i64 ") + w.as_str() + ", 1");
             let resumed = fresh_label(s, "fiber");
             let other = fresh_label(s, "block");
             emit(s, String::from("br i1 ") + fib.as_str() + ", label %" + resumed.as_str() + ", label %" + other.as_str());
             label(s, resumed.as_str());
-            let u = fresh_t(s);
-            emit(s, clone(&u) + " = call i1 @glo3_cancel_callable(ptr " + env + ")");
+            let u = bind_t(s, String::from("call i1 @glo3_cancel_callable(ptr ") + env + ")");
             unwind_if(s, u.as_str());
             emit(s, String::from("br label %") + done.as_str());
             label(s, other.as_str())
@@ -2852,8 +2699,7 @@ fn closure(s: &mut St, p: &Program, g: &Prog, f: &Frame, n: usize, fun: usize, c
         let ls = match(sig_of(p, fun)) { Some(sg) => laids_vec(p, sg.caps), None => arg_lays(s, p, g, f, caps) };
         let (fields, size, align) = caps_of(&ls);
         let env = if(has(&f.outlive, n)) {
-            let e = fresh(s, "env");
-            emit(s, clone(&e) + " = call ptr @glo3_env_alloc(i64 " + ns(if(size > 1) { size } else { 1 }).as_str() + ", i64 " + ns(align).as_str() + ")");
+            let e = bind_f(s, "env", String::from("call ptr @glo3_env_alloc(i64 ") + ns(if(size > 1) { size } else { 1 }).as_str() + ", i64 " + ns(align).as_str() + ")");
             HashMap::insert(&mut s.heap_envs, clone(&e), true);
             e
         } else {
@@ -2880,10 +2726,8 @@ fn give_back(s: &mut St, p: &Program, f: &Frame, ret: Laid, out: &str, a: Atom) 
             Atom::Int(k) => if(ty.as_str() == "ptr") { String::from("inttoptr (i64 ") + is(k).as_str() + " to ptr)" } else { is(k) },
             Atom::Var(i) => let r = fresh_t(s); let sl = f_slot(s, f, i); emit(s, clone(&r) + " = load " + ty.as_str() + ", ptr " + sl.as_str() + ", align " + ns(align_of(ty.as_str())).as_str()); r
         };
-        let r1 = fresh_t(s);
-        emit(s, clone(&r1) + " = insertvalue " + ret_ty(p, ret).as_str() + " poison, i1 false, 0");
-        let r2 = fresh_t(s);
-        emit(s, clone(&r2) + " = insertvalue " + ret_ty(p, ret).as_str() + " " + r1.as_str() + ", " + ty.as_str() + " " + v.as_str() + ", 1");
+        let r1 = bind_t(s, String::from("insertvalue ") + ret_ty(p, ret).as_str() + " poison, i1 false, 0");
+        let r2 = bind_t(s, String::from("insertvalue ") + ret_ty(p, ret).as_str() + " " + r1.as_str() + ", " + ty.as_str() + " " + v.as_str() + ", 1");
         emit(s, String::from("ret ") + ret_ty(p, ret).as_str() + " " + r2.as_str())
     } else {
         if(sret(p, ret)) {
@@ -2921,8 +2765,7 @@ fn define(s: &mut St, lines: &Vec<String>) {
 
 // The handler run in place whose record is at `r` uninstalled (`uninstall`).
 fn uninstall(s: &mut St, r: &str) {
-    let prev = fresh_t(s);
-    emit(s, clone(&prev) + " = load ptr, ptr " + r + ", align 8");
+    let prev = bind_t(s, String::from("load ptr, ptr ") + r + ", align 8");
     emit(s, String::from("store ptr ") + prev.as_str() + ", ptr @glo3_handlers, align 8")
 }
 
@@ -3352,22 +3195,18 @@ fn host(s: &mut St, p: &Program, g: &Prog, f: &Frame, id: usize, av: &Vec<Atom>,
         let ar = match(av[1]) { Atom::Int(k) => k, _ => 0i128 };
         let sym = match(known_of(f, fv)) { Some((gf, _)) => match(HashMap::get(&g.bridges, &gf)) { Some(x) => clone(x), None => String::new() }, None => String::new() };
         if(not(sym.is_empty())) {
-            let a = fresh_t(s);
-            emit(s, clone(&a) + " = ptrtoint ptr @\"" + sym.as_str() + "\" to i64");
+            let a = bind_t(s, String::from("ptrtoint ptr @\"") + sym.as_str() + "\" to i64");
             store_int(s, p, q, l.lay, a.as_str(), "i64")
         } else {
             let sl = f_slot(s, f, fv);
-            let code = fresh_t(s);
-            emit(s, clone(&code) + " = load ptr, ptr " + sl.as_str() + ", align 8");
+            let code = bind_t(s, String::from("load ptr, ptr ") + sl.as_str() + ", align 8");
             let env = load_env(s, sl.as_str());
-            let a = fresh_t(s);
-            emit(s, clone(&a) + " = call i64 @glo3_callback(ptr @glo3_adapt" + is(ar).as_str() + ", ptr " + code.as_str() + ", ptr " + env.as_str() + ")");
+            let a = bind_t(s, String::from("call i64 @glo3_callback(ptr @glo3_adapt") + is(ar).as_str() + ", ptr " + code.as_str() + ", ptr " + env.as_str() + ")");
             store_int(s, p, q, l.lay, a.as_str(), "i64")
         }
     } else { if(id == 6 and { n == 2 }) {
         let (x, size) = held_at(s, p, g, f, av[0]);
-        let c = fresh_t(s);
-        emit(s, clone(&c) + " = call i64 @glo3_heap_new(ptr " + x.as_str() + ", i64 " + ns(size).as_str() + ")");
+        let c = bind_t(s, String::from("call i64 @glo3_heap_new(ptr ") + x.as_str() + ", i64 " + ns(size).as_str() + ")");
         store_int(s, p, q, l.lay, c.as_str(), "i64")
     } else { if(id == 7 and { n == 2 }) {
         let x = int_atom(s, p, f, av[0], "i64");
@@ -3385,8 +3224,7 @@ fn host(s: &mut St, p: &Program, g: &Prog, f: &Frame, id: usize, av: &Vec<Atom>,
                     let (o0, cl) = p.lay_fields[fs.start];
                     let (o1, _) = p.lay_fields[fs.start + 1];
                     let sl = f_slot(s, f, fv);
-                    let code = fresh_t(s);
-                    emit(s, clone(&code) + " = load ptr, ptr " + sl.as_str() + ", align 8");
+                    let code = bind_t(s, String::from("load ptr, ptr ") + sl.as_str() + ", align 8");
                     let c = fresh_t(s);
                     let x = int_atom(s, p, f, av[1], "i64");
                     emit(s, clone(&c) + " = call i64 @glo3_fn_name_at(ptr " + code.as_str() + ", i64 " + x.as_str() + ")");
@@ -3466,9 +3304,7 @@ fn payload(s: &mut St, p: &Program, g: &Prog, f: &Frame, av: &Vec<Atom>) -> Stri
     let ls = arg_lays(s, p, g, f, av);
     let (fields, size, align) = tuple_of(&ls);
     let pay = if(size == 0) { String::from("null") } else {
-        let x = fresh_t(s);
-        emit(s, clone(&x) + " = call ptr @glo3_alloc(i64 " + ns(size).as_str() + ", i64 " + ns(align).as_str() + ")");
-        x
+        bind_t(s, String::from("call ptr @glo3_alloc(i64 ") + ns(size).as_str() + ", i64 " + ns(align).as_str() + ")")
     };
     let mut i = 0;
     while({ i < fields.len() and { i < av.len() } }) {
@@ -3530,8 +3366,7 @@ fn perform(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: usize, av: &Vec<Ato
         let nu = has(&g.no_unwind, arm);
         let quiet = nu or { has(&g.quiet, arm) };
         let top = if(quiet) { String::new() } else {
-            let top = fresh(s, "top");
-            emit(s, clone(&top) + " = load ptr, ptr @glo3_handlers, align 8");
+            let top = bind_f(s, "top", String::from("load ptr, ptr @glo3_handlers, align 8"));
             uninstall(s, r.as_str());
             top
         };
@@ -3562,16 +3397,11 @@ fn perform(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: usize, av: &Vec<Ato
         match(HashMap::get(&g.direct_takes, &op)) {
             Some(tk) =>
                 let takes = *tk;
-                let top = fresh(s, "top");
-                emit(s, clone(&top) + " = load ptr, ptr @glo3_handlers, align 8");
-                let fd = fresh_t(s);
-                emit(s, clone(&fd) + " = call fastcc {ptr, ptr} @glo3_near(ptr " + top.as_str() + ", i64 " + ns(op).as_str() + ")");
-                let rec1 = fresh_t(s);
-                emit(s, clone(&rec1) + " = extractvalue {ptr, ptr} " + fd.as_str() + ", 0");
-                let code1 = fresh_t(s);
-                emit(s, clone(&code1) + " = extractvalue {ptr, ptr} " + fd.as_str() + ", 1");
-                let here = fresh_t(s);
-                emit(s, clone(&here) + " = icmp ne ptr " + rec1.as_str() + ", null");
+                let top = bind_f(s, "top", String::from("load ptr, ptr @glo3_handlers, align 8"));
+                let fd = bind_t(s, String::from("call fastcc {ptr, ptr} @glo3_near(ptr ") + top.as_str() + ", i64 " + ns(op).as_str() + ")");
+                let rec1 = bind_t(s, String::from("extractvalue {ptr, ptr} ") + fd.as_str() + ", 0");
+                let code1 = bind_t(s, String::from("extractvalue {ptr, ptr} ") + fd.as_str() + ", 1");
+                let here = bind_t(s, String::from("icmp ne ptr ") + rec1.as_str() + ", null");
                 let near = fresh_label(s, "near");
                 let far = fresh_label(s, "far");
                 let far_hit = fresh_label(s, "farhit");
@@ -3583,10 +3413,8 @@ fn perform(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: usize, av: &Vec<Ato
                 emit(s, String::from("br label %") + arm_l.as_str());
                 label(s, far.as_str());
                 let save = entry_slot(s, nothing_laid(g, 40, 8), "far");
-                let rec2 = fresh_t(s);
-                emit(s, clone(&rec2) + " = call ptr @glo3_far(i64 " + ns(op).as_str() + ", ptr " + save.as_str() + ")");
-                let there = fresh_t(s);
-                emit(s, clone(&there) + " = icmp ne ptr " + rec2.as_str() + ", null");
+                let rec2 = bind_t(s, String::from("call ptr @glo3_far(i64 ") + ns(op).as_str() + ", ptr " + save.as_str() + ")");
+                let there = bind_t(s, String::from("icmp ne ptr ") + rec2.as_str() + ", null");
                 emit(s, String::from("br i1 ") + there.as_str() + ", label %" + far_hit.as_str() + ", label %" + fiber.as_str());
                 label(s, far_hit.as_str());
                 let code2 = fresh_t(s);
@@ -3594,12 +3422,9 @@ fn perform(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: usize, av: &Vec<Ato
                 emit(s, clone(&code2) + " = load ptr, ptr " + a32.as_str() + ", align 8");
                 emit(s, String::from("br label %") + arm_l.as_str());
                 label(s, arm_l.as_str());
-                let rec_ = fresh(s, "handler");
-                emit(s, clone(&rec_) + " = phi ptr [" + rec1.as_str() + ", %" + near.as_str() + "], [" + rec2.as_str() + ", %" + far_hit.as_str() + "]");
-                let code = fresh_t(s);
-                emit(s, clone(&code) + " = phi ptr [" + code1.as_str() + ", %" + near.as_str() + "], [" + code2.as_str() + ", %" + far_hit.as_str() + "]");
-                let is_far = fresh_t(s);
-                emit(s, clone(&is_far) + " = phi i1 [false, %" + near.as_str() + "], [true, %" + far_hit.as_str() + "]");
+                let rec_ = bind_f(s, "handler", String::from("phi ptr [") + rec1.as_str() + ", %" + near.as_str() + "], [" + rec2.as_str() + ", %" + far_hit.as_str() + "]");
+                let code = bind_t(s, String::from("phi ptr [") + code1.as_str() + ", %" + near.as_str() + "], [" + code2.as_str() + ", %" + far_hit.as_str() + "]");
+                let is_far = bind_t(s, String::from("phi i1 [false, %") + near.as_str() + "], [true, %" + far_hit.as_str() + "]");
                 let caps = fresh_t(s);
                 let a16 = at(s, rec_.as_str(), 16);
                 emit(s, clone(&caps) + " = load ptr, ptr " + a16.as_str() + ", align 8");
@@ -3651,10 +3476,8 @@ fn perform(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: usize, av: &Vec<Ato
             if(fl.size > 0) { let a = at(s, pay.as_str(), off); put(s, p, f, a.as_str(), fl, av[i]) } else { () };
             i = i + 1
         };
-        let r = fresh_t(s);
-        emit(s, clone(&r) + " = call ptr @glo3_suspend(i64 " + ns(op).as_str() + ", ptr " + pay.as_str() + ")");
-        let gone = fresh_t(s);
-        emit(s, clone(&gone) + " = icmp eq ptr " + r.as_str() + ", null");
+        let r = bind_t(s, String::from("call ptr @glo3_suspend(i64 ") + ns(op).as_str() + ", ptr " + pay.as_str() + ")");
+        let gone = bind_t(s, String::from("icmp eq ptr ") + r.as_str() + ", null");
         unwind_if(s, gone.as_str());
         copy_bytes(s, q, r.as_str(), l.size, l.align);
         emit(s, String::from("br label %") + next.as_str());
@@ -3685,8 +3508,7 @@ fn cancel(s: &mut St, p: &Program, g: &Prog, f: &Frame, k: Atom) {
                             let qa = at(s, env.as_str(), off);
                             let ty = scalar_ty(p, pl.lay);
                             if(not(ty.is_empty())) {
-                                let x = fresh_t(s);
-                                emit(s, clone(&x) + " = load " + ty.as_str() + ", ptr " + qa.as_str() + ", align " + ns(align_of(ty.as_str())).as_str());
+                                let x = bind_t(s, String::from("load ") + ty.as_str() + ", ptr " + qa.as_str() + ", align " + ns(align_of(ty.as_str())).as_str());
                                 Vec::push(&mut args, clone(&ty) + " " + x.as_str())
                             } else { Vec::push(&mut args, String::from("ptr ") + qa.as_str()) };
                             i = i + 1
@@ -3718,16 +3540,13 @@ fn cancel(s: &mut St, p: &Program, g: &Prog, f: &Frame, k: Atom) {
                     if(simple and { fibers or { g.rel.on } }) {
                         let sl = f_slot(s, f, c);
                         let code = if(g.rel.on) {
-                            let cc = fresh_t(s);
-                            emit(s, clone(&cc) + " = load ptr, ptr " + sl.as_str() + ", align 8");
-                            cc
+                            bind_t(s, String::from("load ptr, ptr ") + sl.as_str() + ", align 8")
                         } else { String::new() };
                         let env = load_env(s, sl.as_str());
                         release_env(s, env.as_str(), fibers, code.as_str())
                     } else { if(not(simple)) {
                         let sl = f_slot(s, f, c);
-                        let code = fresh_t(s);
-                        emit(s, clone(&code) + " = load ptr, ptr " + sl.as_str() + ", align 8");
+                        let code = bind_t(s, String::from("load ptr, ptr ") + sl.as_str() + ", align 8");
                         let u = fresh_t(s);
                         let env = load_env(s, sl.as_str());
                         emit(s, clone(&u) + " = call fastcc i1 @glo3_drop_callable(ptr " + code.as_str() + ", ptr " + env.as_str() + ")");
@@ -3896,17 +3715,12 @@ fn joined_end(s: &mut St, p: &Program, r: Laid, j: OpenJoined) -> String {
     label(s, unw.as_str());
     emit(s, String::from("br label %") + join.as_str());
     label(s, join.as_str());
-    let st = fresh(s, "st");
-    emit(s, clone(&st) + " = phi i1 [false, %" + ok.as_str() + "], [true, %" + unw.as_str() + "]");
+    let st = bind_f(s, "st", String::from("phi i1 [false, %") + ok.as_str() + "], [true, %" + unw.as_str() + "]");
     let ty = scalar_ty(p, r.lay);
     if(ty.is_empty()) { st } else {
-        let v = fresh_t(s);
-        emit(s, clone(&v) + " = load " + ty.as_str() + ", ptr " + slot.as_str() + ", align " + ns(align_of(ty.as_str())).as_str());
-        let r1 = fresh_t(s);
-        emit(s, clone(&r1) + " = insertvalue " + ret_ty(p, r).as_str() + " poison, i1 " + st.as_str() + ", 0");
-        let r2 = fresh_t(s);
-        emit(s, clone(&r2) + " = insertvalue " + ret_ty(p, r).as_str() + " " + r1.as_str() + ", " + ty.as_str() + " " + v.as_str() + ", 1");
-        r2
+        let v = bind_t(s, String::from("load ") + ty.as_str() + ", ptr " + slot.as_str() + ", align " + ns(align_of(ty.as_str())).as_str());
+        let r1 = bind_t(s, String::from("insertvalue ") + ret_ty(p, r).as_str() + " poison, i1 " + st.as_str() + ", 0");
+        bind_t(s, String::from("insertvalue ") + ret_ty(p, r).as_str() + " " + r1.as_str() + ", " + ty.as_str() + " " + v.as_str() + ", 1")
     }
 }
 
@@ -4106,12 +3920,9 @@ fn tail_scoped(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, sc: Scope, ret:
         if(scope_body(s, p, g, f, sc, q.as_str(), ret)) {
             let ty = scalar_ty(p, ret.lay);
             if(not(ty.is_empty())) {
-                let v = fresh_t(s);
-                emit(s, clone(&v) + " = load " + ty.as_str() + ", ptr " + q.as_str() + ", align " + ns(align_of(ty.as_str())).as_str());
-                let r1 = fresh_t(s);
-                emit(s, clone(&r1) + " = insertvalue " + ret_ty(p, ret).as_str() + " poison, i1 false, 0");
-                let r2 = fresh_t(s);
-                emit(s, clone(&r2) + " = insertvalue " + ret_ty(p, ret).as_str() + " " + r1.as_str() + ", " + ty.as_str() + " " + v.as_str() + ", 1");
+                let v = bind_t(s, String::from("load ") + ty.as_str() + ", ptr " + q.as_str() + ", align " + ns(align_of(ty.as_str())).as_str());
+                let r1 = bind_t(s, String::from("insertvalue ") + ret_ty(p, ret).as_str() + " poison, i1 false, 0");
+                let r2 = bind_t(s, String::from("insertvalue ") + ret_ty(p, ret).as_str() + " " + r1.as_str() + ", " + ty.as_str() + " " + v.as_str() + ", 1");
                 emit(s, String::from("ret ") + ret_ty(p, ret).as_str() + " " + r2.as_str())
             } else {
                 if(sret(p, ret)) { copy_bytes(s, out, q.as_str(), ret.size, ret.align) } else { () };
@@ -4225,10 +4036,8 @@ fn label_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, thunk: Atom, q: &st
         };
         settle_call(s, p, r, raw.as_str(), q, l)
     } else {
-        let before = fresh(s, "scopes");
-        emit(s, clone(&before) + " = load i64, ptr @glo3_scopes, align 8");
-        let id = fresh(s, "scope");
-        emit(s, clone(&id) + " = add i64 " + before.as_str() + ", 1");
+        let before = bind_f(s, "scopes", String::from("load i64, ptr @glo3_scopes, align 8"));
+        let id = bind_f(s, "scope", String::from("add i64 ") + before.as_str() + ", 1");
         emit(s, String::from("store i64 ") + id.as_str() + ", ptr @glo3_scopes, align 8");
         let rec_ = entry_slot(s, nothing_laid(g, 16, if(g.rel.on) { 16 } else { 8 }), "label");
         emit(s, String::from("store i64 ") + id.as_str() + ", ptr " + rec_.as_str() + ", align 8");
@@ -4259,8 +4068,7 @@ fn label_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, thunk: Atom, q: &st
         let l8 = at(s, lab.as_str(), 8);
         emit(s, String::from("store ptr ") + rec_.as_str() + ", ptr " + l8.as_str() + ", align 8");
         let r = gives_of(p, f, thunk, l);
-        let lv = fresh(s, "label");
-        emit(s, clone(&lv) + " = load {ptr, ptr}, ptr " + lab.as_str() + ", align 8");
+        let lv = bind_f(s, "label", String::from("load {ptr, ptr}, ptr ") + lab.as_str() + ", align 8");
         let mut lays: Vec<Laid> = Vec::new();
         Vec::push(&mut lays, callable_laid(g));
         let mut args: Vec<String> = Vec::new();
@@ -4273,10 +4081,8 @@ fn label_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, thunk: Atom, q: &st
         let done = fresh_label(s, "scoped");
         emit(s, String::from("br i1 ") + st.as_str() + ", label %" + other.as_str() + ", label %" + normal.as_str());
         label(s, other.as_str());
-        let tg = fresh_t(s);
-        emit(s, clone(&tg) + " = call i64 @glo3_target()");
-        let c = fresh_t(s);
-        emit(s, clone(&c) + " = icmp eq i64 " + tg.as_str() + ", " + id.as_str());
+        let tg = bind_t(s, String::from("call i64 @glo3_target()"));
+        let c = bind_t(s, String::from("icmp eq i64 ") + tg.as_str() + ", " + id.as_str());
         let to = clone(&s.unwind_to);
         emit(s, String::from("br i1 ") + c.as_str() + ", label %" + mine.as_str() + ", label %" + to.as_str());
         label(s, mine.as_str());
@@ -4307,15 +4113,13 @@ fn guarded(s: &mut St, p: &Program, g: &Prog, f: &Frame, cleanup: Atom, thunk: A
     emit(s, String::from("br i1 ") + st.as_str() + ", label %" + leaving.as_str() + ", label %" + normal.as_str());
     label(s, leaving.as_str());
     if(HashMap::len(&g.direct) > 0) {
-        let ab = fresh_t(s);
-        emit(s, clone(&ab) + " = call i1 @glo3_abandoning()");
+        let ab = bind_t(s, String::from("call i1 @glo3_abandoning()"));
         let clean = fresh_label(s, "cleanup");
         let to = clone(&s.unwind_to);
         emit(s, String::from("br i1 ") + ab.as_str() + ", label %" + to.as_str() + ", label %" + clean.as_str());
         label(s, clean.as_str())
     } else { () };
-    let kept = fresh_t(s);
-    emit(s, clone(&kept) + " = call ptr @glo3_save()");
+    let kept = bind_t(s, String::from("call ptr @glo3_save()"));
     let u = unit_laid(g);
     let unit = entry_slot(s, u, "tmp");
     let craw0 = inlined(s, p, g, f, cleanup, &none, u, unit.as_str(), false, "");
@@ -4508,10 +4312,8 @@ fn cons_call(s: &mut St, p: &Program, g: &Prog, f: &Frame, n: usize, fa: Atom, a
                         };
                         let q = f_slot(s, f, built);
                         build(s, p, f, q.as_str(), bl.lay, tag, &cv);
-                        let b = fresh_t(s);
-                        emit(s, clone(&b) + " = load ptr, ptr " + q.as_str() + ", align 8");
-                        let d = fresh_t(s);
-                        emit(s, clone(&d) + " = load ptr, ptr %dps.dst, align 8");
+                        let b = bind_t(s, String::from("load ptr, ptr ") + q.as_str() + ", align 8");
+                        let d = bind_t(s, String::from("load ptr, ptr %dps.dst, align 8"));
                         emit(s, String::from("store ptr ") + b.as_str() + ", ptr " + d.as_str() + ", align 8");
                         let fo = at(s, b.as_str(), off);
                         emit(s, String::from("store ptr ") + fo.as_str() + ", ptr %dps.dst, align 8");
@@ -4586,8 +4388,7 @@ fn loaded_args(s: &mut St, p: &Program, ps: &Vec<Laid>, pf: &Vec<(usize, Laid)>,
         let q = at(s, blk, off);
         let ty = scalar_ty(p, pl.lay);
         if(not(ty.is_empty())) {
-            let x = fresh_t(s);
-            emit(s, clone(&x) + " = load " + ty.as_str() + ", ptr " + q.as_str() + ", align " + ns(align_of(ty.as_str())).as_str());
+            let x = bind_t(s, String::from("load ") + ty.as_str() + ", ptr " + q.as_str() + ", align " + ns(align_of(ty.as_str())).as_str());
             Vec::push(&mut o, clone(&ty) + " " + x.as_str())
         } else { Vec::push(&mut o, String::from("ptr ") + q.as_str()) };
         k = k + 1
@@ -4643,18 +4444,15 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
         let mut rec_id = String::new();
         if(resumptive.len() > 0 and { not(unasked) }) {
             let r = entry_slot(s, nothing_laid(g, 32 + 16 * resumptive.len(), 8), "handler");
-            let top = fresh(s, "top");
-            emit(s, clone(&top) + " = load ptr, ptr @glo3_handlers, align 8");
+            let top = bind_f(s, "top", String::from("load ptr, ptr @glo3_handlers, align 8"));
             emit(s, String::from("store ptr ") + top.as_str() + ", ptr " + r.as_str() + ", align 8");
             let a8 = at(s, r.as_str(), 8);
             emit(s, String::from("store i64 ") + ns(resumptive.len()).as_str() + ", ptr " + a8.as_str() + ", align 8");
             let a16 = at(s, r.as_str(), 16);
             emit(s, String::from("store ptr ") + env.as_str() + ", ptr " + a16.as_str() + ", align 8");
             if(not(all_nu)) {
-                let before = fresh(s, "scopes");
-                emit(s, clone(&before) + " = load i64, ptr @glo3_scopes, align 8");
-                let id = fresh(s, "scope");
-                emit(s, clone(&id) + " = add i64 " + before.as_str() + ", 1");
+                let before = bind_f(s, "scopes", String::from("load i64, ptr @glo3_scopes, align 8"));
+                let id = bind_f(s, "scope", String::from("add i64 ") + before.as_str() + ", 1");
                 emit(s, String::from("store i64 ") + id.as_str() + ", ptr @glo3_scopes, align 8");
                 let a24 = at(s, r.as_str(), 24);
                 emit(s, String::from("store i64 ") + id.as_str() + ", ptr " + a24.as_str() + ", align 8");
@@ -4746,8 +4544,7 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
         emit(s, String::from("br i1 ") + st.as_str() + ", label %" + leaving.as_str() + ", label %" + normal.as_str());
         label(s, leaving.as_str());
         if(not(rec_id.is_empty())) {
-            let past = fresh_t(s);
-            emit(s, clone(&past) + " = call i1 @glo3_handler_left(i64 " + rec_id.as_str() + ")");
+            let past = bind_t(s, String::from("call i1 @glo3_handler_left(i64 ") + rec_id.as_str() + ")");
             let here = fresh_label(s, "unwound");
             let to = clone(&s.unwind_to);
             emit(s, String::from("br i1 ") + past.as_str() + ", label %" + to.as_str() + ", label %" + here.as_str());
@@ -4757,16 +4554,13 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
             let to = clone(&s.unwind_to);
             emit(s, String::from("br label %") + to.as_str())
         } else {
-        let tg = fresh_t(s);
-        emit(s, clone(&tg) + " = call i64 @glo3_target()");
-        let c = fresh_t(s);
-        emit(s, clone(&c) + " = icmp eq i64 " + tg.as_str() + ", -1");
+        let tg = bind_t(s, String::from("call i64 @glo3_target()"));
+        let c = bind_t(s, String::from("icmp eq i64 ") + tg.as_str() + ", -1");
         let raised = fresh_label(s, "operation");
         let to = clone(&s.unwind_to);
         emit(s, String::from("br i1 ") + c.as_str() + ", label %" + raised.as_str() + ", label %" + to.as_str());
         label(s, raised.as_str());
-        let op = fresh_t(s);
-        emit(s, clone(&op) + " = call i64 @glo3_op()");
+        let op = bind_t(s, String::from("call i64 @glo3_op()"));
         let mine = fresh_label(s, "mine");
         let mut sw = String::from("switch i64 ") + op.as_str() + ", label %" + to.as_str() + " [";
         k = 0;
@@ -4774,8 +4568,7 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
         sw.push_str("]");
         emit(s, sw);
         label(s, mine.as_str());
-        let dyn_pay = fresh_t(s);
-        emit(s, clone(&dyn_pay) + " = call ptr @glo3_payload()");
+        let dyn_pay = bind_t(s, String::from("call ptr @glo3_payload()"));
         emit(s, String::from("call void @glo3_clear()"));
         let mut dyns: Vec<String> = Vec::new();
         k = 0;
@@ -4867,8 +4660,7 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
                     let pl = cps[0];
                     let ty = scalar_ty(p, pl.lay);
                     if(not(ty.is_empty())) {
-                        let x2 = fresh_t(s);
-                        emit(s, clone(&x2) + " = load " + ty.as_str() + ", ptr " + v2.as_str() + ", align " + ns(align_of(ty.as_str())).as_str());
+                        let x2 = bind_t(s, String::from("load ") + ty.as_str() + ", ptr " + v2.as_str() + ", align " + ns(align_of(ty.as_str())).as_str());
                         Vec::push(&mut args, clone(&ty) + " " + x2.as_str())
                     } else { Vec::push(&mut args, String::from("ptr ") + v2.as_str()) }
                 } else { () };
@@ -4960,8 +4752,7 @@ fn call_from(s: &mut St, p: &Program, gf: usize, caps: &str, blk: &str, extra: V
         let q = at(s, blk, off);
         let ty = scalar_ty(p, pl.lay);
         if(not(ty.is_empty())) {
-            let x = fresh_t(s);
-            emit(s, clone(&x) + " = load " + ty.as_str() + ", ptr " + q.as_str() + ", align " + ns(align_of(ty.as_str())).as_str());
+            let x = bind_t(s, String::from("load ") + ty.as_str() + ", ptr " + q.as_str() + ", align " + ns(align_of(ty.as_str())).as_str());
             Vec::push(&mut given, clone(&ty) + " " + x.as_str())
         } else {
             let c = entry_slot(s, pl, "arg");
@@ -4993,8 +4784,7 @@ fn fiber_handled(s: &mut St, p: &Program, g: &Prog, f: &Frame, hret: usize, ops:
     // the fiber, once the handler is done with it.)
     let base = if(calign > 16) { calign } else { 16 };
     let caps_from = align_up(24 + (if(given.size > 1) { given.size } else { 1 }), base) + caps_at(calign);
-    let data = fresh(s, "data");
-    emit(s, clone(&data) + " = call ptr @glo3_alloc(i64 " + ns(caps_from + size).as_str() + ", i64 " + ns(base).as_str() + ")");
+    let data = bind_f(s, "data", String::from("call ptr @glo3_alloc(i64 ") + ns(caps_from + size).as_str() + ", i64 " + ns(base).as_str() + ")");
     let env = if(caps.len() == 0) { String::from("null") } else {
         let e = at(s, data.as_str(), caps_from);
         let mut k = 0;
@@ -5019,8 +4809,7 @@ fn fiber_handled(s: &mut St, p: &Program, g: &Prog, f: &Frame, hret: usize, ops:
     let d = fresh(s, "data");
     let f40 = at(s, "%f", 40);
     emit(s, clone(&d) + " = load ptr, ptr " + f40.as_str() + ", align 8");
-    let c = fresh_t(s);
-    emit(s, clone(&c) + " = load ptr, ptr " + d.as_str() + ", align 8");
+    let c = bind_t(s, String::from("load ptr, ptr ") + d.as_str() + ", align 8");
     let e = fresh_t(s);
     let e8 = at(s, d.as_str(), 8);
     emit(s, clone(&e) + " = load ptr, ptr " + e8.as_str() + ", align 8");
@@ -5050,10 +4839,8 @@ fn fiber_handled(s: &mut St, p: &Program, g: &Prog, f: &Frame, hret: usize, ops:
                 let ty = scalar_ty(p, vl.lay);
                 if(not(ty.is_empty())) { emit(s, String::from("store ") + ty.as_str() + " %a0, ptr " + blk.as_str() + ", align " + ns(align_of(ty.as_str())).as_str()) }
                 else { copy_bytes(s, blk.as_str(), "%a0", vl.size, vl.align) };
-                let st = fresh_t(s);
-                emit(s, clone(&st) + " = call i64 @glo3_run(ptr %env, ptr " + blk.as_str() + ")");
-                let raw = fresh_t(s);
-                emit(s, clone(&raw) + " = call fastcc " + rt.as_str() + " " + drive.as_str() + "(ptr %env, i64 " + st.as_str() + post + ")");
+                let st = bind_t(s, String::from("call i64 @glo3_run(ptr %env, ptr ") + blk.as_str() + ")");
+                let raw = bind_t(s, String::from("call fastcc ") + rt.as_str() + " " + drive.as_str() + "(ptr %env, i64 " + st.as_str() + post + ")");
                 emit(s, String::from("ret ") + rt.as_str() + " " + raw.as_str());
                 let renv = if(g.rel.on) { "%envt" } else { "%env" };
                 aside_end(s, String::from("define internal fastcc ") + rt.as_str() + " @resume" + id.as_str() + "_" + ns(o).as_str() + "(ptr " + renv + ", " + param_decl(p, vl, "%a0", "").as_str() + post + ")" + name_prefix_if(g).as_str() + " {", sv),
@@ -5087,17 +4874,14 @@ fn fiber_handled(s: &mut St, p: &Program, g: &Prog, f: &Frame, hret: usize, ops:
     emit(s, String::from("call void @glo3_fiber_free(ptr %f)"));
     emit(s, String::from("ret ") + rt.as_str() + " " + raw.as_str());
     label(s, "unwound");
-    let tg = fresh_t(s);
-    emit(s, clone(&tg) + " = call i64 @glo3_target()");
-    let is_op = fresh_t(s);
-    emit(s, clone(&is_op) + " = icmp eq i64 " + tg.as_str() + ", -1");
+    let tg = bind_t(s, String::from("call i64 @glo3_target()"));
+    let is_op = bind_t(s, String::from("icmp eq i64 ") + tg.as_str() + ", -1");
     emit(s, String::from("br i1 ") + is_op.as_str() + ", label %raised, label %on");
     label(s, "on");
     emit(s, String::from("call void @glo3_fiber_free(ptr %f)"));
     emit(s, clone(&unw));
     label(s, "raised");
-    let op = fresh_t(s);
-    emit(s, clone(&op) + " = call i64 @glo3_op()");
+    let op = bind_t(s, String::from("call i64 @glo3_op()"));
     let mut sw = String::from("switch i64 ") + op.as_str() + ", label %on [";
     let mut first = true;
     k = 0;
@@ -5113,8 +4897,7 @@ fn fiber_handled(s: &mut St, p: &Program, g: &Prog, f: &Frame, hret: usize, ops:
         let (o, arm) = ops[k];
         if(not(resumed_at(g, o))) {
             label(s, (String::from("terminal") + ns(o).as_str()).as_str());
-            let pay = fresh_t(s);
-            emit(s, clone(&pay) + " = call ptr @glo3_payload()");
+            let pay = bind_t(s, String::from("call ptr @glo3_payload()"));
             emit(s, String::from("call void @glo3_clear()"));
             let raw = call_from(s, p, arm, cp.as_str(), pay.as_str(), Vec::new(), l, "%out");
             emit(s, String::from("call void @glo3_free(ptr ") + pay.as_str() + ")");
@@ -5148,10 +4931,8 @@ fn fiber_handled(s: &mut St, p: &Program, g: &Prog, f: &Frame, hret: usize, ops:
             let takes = match(sig_of(p, arm)) { Some(sg) => sg.params.len, None => 0 };
             let ar = match(HashMap::get(&g.effects.arity, &o)) { Some(x) => *x, None => 0 };
             if(takes > ar) {
-                let k1 = fresh_t(s);
-                emit(s, clone(&k1) + " = insertvalue {ptr, ptr} poison, ptr @resume" + id.as_str() + "_" + ns(o).as_str() + ", 0");
-                let k2 = fresh_t(s);
-                emit(s, clone(&k2) + " = insertvalue {ptr, ptr} " + k1.as_str() + ", ptr %f, 1");
+                let k1 = bind_t(s, String::from("insertvalue {ptr, ptr} poison, ptr @resume") + id.as_str() + "_" + ns(o).as_str() + ", 0");
+                let k2 = bind_t(s, String::from("insertvalue {ptr, ptr} ") + k1.as_str() + ", ptr %f, 1");
                 let mut ex: Vec<String> = Vec::new();
                 Vec::push(&mut ex, String::from("{ptr, ptr} ") + k2.as_str());
                 // (The arguments read from the performer's block before the
@@ -5163,8 +4944,7 @@ fn fiber_handled(s: &mut St, p: &Program, g: &Prog, f: &Frame, hret: usize, ops:
                 let (_, psize, palign) = tuple_of(&ps);
                 let kept = entry_slot(s, nothing_laid(g, if(psize > 1) { psize } else { 1 }, if(palign > 1) { palign } else { 1 }), "args");
                 copy_bytes(s, kept.as_str(), pay.as_str(), psize, 1);
-                let u = fresh_t(s);
-                emit(s, clone(&u) + " = call i1 @glo3_cancel_callable(ptr %f)");
+                let u = bind_t(s, String::from("call i1 @glo3_cancel_callable(ptr %f)"));
                 let gave = fresh_label(s, "cancelled");
                 emit(s, String::from("br i1 ") + u.as_str() + ", label %on, label %" + gave.as_str());
                 label(s, gave.as_str());
@@ -5175,21 +4955,16 @@ fn fiber_handled(s: &mut St, p: &Program, g: &Prog, f: &Frame, hret: usize, ops:
         k = k + 1
     };
     label(s, "forward");
-    let r = fresh_t(s);
-    emit(s, clone(&r) + " = call ptr @glo3_suspend(i64 " + pop.as_str() + ", ptr " + pay.as_str() + ")");
-    let gone = fresh_t(s);
-    emit(s, clone(&gone) + " = icmp eq ptr " + r.as_str() + ", null");
+    let r = bind_t(s, String::from("call ptr @glo3_suspend(i64 ") + pop.as_str() + ", ptr " + pay.as_str() + ")");
+    let gone = bind_t(s, String::from("icmp eq ptr ") + r.as_str() + ", null");
     emit(s, String::from("br i1 ") + gone.as_str() + ", label %cancelled, label %resumed");
     label(s, "cancelled");
-    let u = fresh_t(s);
-    emit(s, clone(&u) + " = call i1 @glo3_cancel_callable(ptr %f)");
+    let u = bind_t(s, String::from("call i1 @glo3_cancel_callable(ptr %f)"));
     emit(s, String::from("call void @glo3_unwind_cancel()"));
     emit(s, clone(&unw));
     label(s, "resumed");
-    let st2 = fresh_t(s);
-    emit(s, clone(&st2) + " = call i64 @glo3_run(ptr %f, ptr " + r.as_str() + ")");
-    let raw = fresh_t(s);
-    emit(s, clone(&raw) + " = tail call fastcc " + rt.as_str() + " " + drive.as_str() + "(ptr %f, i64 " + st2.as_str() + post + ")");
+    let st2 = bind_t(s, String::from("call i64 @glo3_run(ptr %f, ptr ") + r.as_str() + ")");
+    let raw = bind_t(s, String::from("tail call fastcc ") + rt.as_str() + " " + drive.as_str() + "(ptr %f, i64 " + st2.as_str() + post + ")");
     emit(s, String::from("ret ") + rt.as_str() + " " + raw.as_str());
     aside_end(s, String::from("define internal fastcc ") + rt.as_str() + " " + drive.as_str() + "(ptr %f, i64 %st" + post + ") {", sv);
     // Here: the fiber made, run, and driven.
@@ -5200,10 +4975,8 @@ fn fiber_handled(s: &mut St, p: &Program, g: &Prog, f: &Frame, hret: usize, ops:
     let mut tl: Vec<String> = Vec::new();
     Vec::push(&mut tl, clone(&table) + " = private constant [" + ns(served.len()).as_str() + " x i64] [" + join(&served, ", ").as_str() + "]");
     define(s, &tl);
-    let fb = fresh(s, "fiber");
-    emit(s, clone(&fb) + " = call ptr @glo3_fiber_new(ptr " + body.as_str() + ", ptr " + data.as_str() + ", ptr " + table.as_str() + ", i64 " + ns(served.len()).as_str() + ")");
-    let st = fresh_t(s);
-    emit(s, clone(&st) + " = call i64 @glo3_run(ptr " + fb.as_str() + ", ptr null)");
+    let fb = bind_f(s, "fiber", String::from("call ptr @glo3_fiber_new(ptr ") + body.as_str() + ", ptr " + data.as_str() + ", ptr " + table.as_str() + ", i64 " + ns(served.len()).as_str() + ")");
+    let st = bind_t(s, String::from("call i64 @glo3_run(ptr ") + fb.as_str() + ", ptr null)");
     let dest = if(tail_out) { String::from(out) } else { String::from(q) };
     let raw = fresh_t(s);
     let out_arg = if(sret(p, l)) { String::from(", ptr ") + dest.as_str() } else { String::new() };
@@ -5967,10 +5740,8 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, nam
         let pk = intern_key(s, fi, &plain_spec);
         let plain = key_name(s, pk);
         let elsewhere = fresh_label(s, "elsewhere");
-        let htop = fresh(s, "htop");
-        emit(s, clone(&htop) + " = load ptr, ptr @glo3_handlers, align 8");
-        let some_ = fresh_t(s);
-        emit(s, clone(&some_) + " = icmp ne ptr " + htop.as_str() + ", null");
+        let htop = bind_f(s, "htop", String::from("load ptr, ptr @glo3_handlers, align 8"));
+        let some_ = bind_t(s, String::from("icmp ne ptr ") + htop.as_str() + ", null");
         let look = fresh_label(s, "look");
         emit(s, String::from("br i1 ") + some_.as_str() + ", label %" + look.as_str() + ", label %" + elsewhere.as_str());
         label(s, look.as_str());
@@ -5991,10 +5762,8 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, nam
             let hc = fresh_t(s);
             let ac = at(s, htop.as_str(), 40 + 16 * i);
             emit(s, clone(&hc) + " = load ptr, ptr " + ac.as_str() + ", align 8");
-            let a = fresh_t(s);
-            emit(s, clone(&a) + " = icmp eq i64 " + ho.as_str() + ", " + ns(o).as_str());
-            let b = fresh_t(s);
-            emit(s, clone(&b) + " = icmp eq ptr " + hc.as_str() + ", @f" + ns(gg).as_str());
+            let a = bind_t(s, String::from("icmp eq i64 ") + ho.as_str() + ", " + ns(o).as_str());
+            let b = bind_t(s, String::from("icmp eq ptr ") + hc.as_str() + ", @f" + ns(gg).as_str());
             ok = fresh_t(s);
             emit(s, clone(&ok) + " = and i1 " + a.as_str() + ", " + b.as_str());
             i = i + 1
@@ -6002,12 +5771,10 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, nam
         let there = fresh_label(s, "known");
         emit(s, String::from("br i1 ") + ok.as_str() + ", label %" + there.as_str() + ", label %" + elsewhere.as_str());
         label(s, elsewhere.as_str());
-        let raw = fresh_t(s);
-        emit(s, clone(&raw) + " = musttail call fastcc " + rt.as_str() + " " + plain.as_str() + "(" + join(&given, ", ").as_str() + ")");
+        let raw = bind_t(s, String::from("musttail call fastcc ") + rt.as_str() + " " + plain.as_str() + "(" + join(&given, ", ").as_str() + ")");
         emit(s, String::from("ret ") + rt.as_str() + " " + raw.as_str());
         label(s, there.as_str());
-        let raw2 = fresh_t(s);
-        emit(s, clone(&raw2) + " = musttail call fastcc " + rt.as_str() + " " + main.as_str() + "(" + join(&given, ", ").as_str() + ")");
+        let raw2 = bind_t(s, String::from("musttail call fastcc ") + rt.as_str() + " " + main.as_str() + "(" + join(&given, ", ").as_str() + ")");
         emit(s, String::from("ret ") + rt.as_str() + " " + raw2.as_str());
         Vec::push(&mut wrapper, clone(&head_of) + name + params_of.as_str() + tail_of.as_str());
         let wl = replace(&mut s.lines, Vec::new());
@@ -6017,8 +5784,7 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, nam
         label(s, "entry");
         j = 0;
         while({ j < np }) { join_param(s, p, params[j], (String::from("%a") + ns(j).as_str()).as_str()); j = j + 1 };
-        let htop2 = fresh(s, "htop");
-        emit(s, clone(&htop2) + " = load ptr, ptr @glo3_handlers, align 8");
+        let htop2 = bind_f(s, "htop", String::from("load ptr, ptr @glo3_handlers, align 8"));
         let henv = fresh(s, "henv");
         let h16 = at(s, htop2.as_str(), 16);
         emit(s, clone(&henv) + " = load ptr, ptr " + h16.as_str() + ", align 8");
@@ -6300,8 +6066,7 @@ fn bridge(s: &mut St, p: &Program, g: &Prog, gf: usize, sym: &str, kinds: &Vec<i
                 while({ i < ks.len() }) {
                     let k = ks[i];
                     let pl = pls[i];
-                    let slot = fresh(s, "arg");
-                    emit(s, clone(&slot) + " = alloca [" + ns(align_up(if(pl.size > 16) { pl.size } else { 16 }, 8)).as_str() + " x i8], align " + ns(if(pl.align > 8) { pl.align } else { 8 }).as_str());
+                    let slot = bind_f(s, "arg", String::from("alloca [") + ns(align_up(if(pl.size > 16) { pl.size } else { 16 }, 8)).as_str() + " x i8], align " + ns(if(pl.align > 8) { pl.align } else { 8 }).as_str());
                     let an = String::from("%a") + ns(i).as_str();
                     if(C_SHAPE_LEAST <= k) {
                         let sh = k as usize;
@@ -6336,14 +6101,12 @@ fn bridge(s: &mut St, p: &Program, g: &Prog, gf: usize, sym: &str, kinds: &Vec<i
                     };
                     let ty = scalar_ty(p, pl.lay);
                     if(not(ty.is_empty())) {
-                        let v = fresh_t(s);
-                        emit(s, clone(&v) + " = load " + ty.as_str() + ", ptr " + slot.as_str() + ", align " + ns(align_of(ty.as_str())).as_str());
+                        let v = bind_t(s, String::from("load ") + ty.as_str() + ", ptr " + slot.as_str() + ", align " + ns(align_of(ty.as_str())).as_str());
                         Vec::push(&mut gargs, clone(&ty) + " " + v.as_str())
                     } else { Vec::push(&mut gargs, String::from("ptr ") + slot.as_str()) };
                     i = i + 1
                 };
-                let rs = fresh(s, "given");
-                emit(s, clone(&rs) + " = alloca [" + ns(align_up(if(sg.ret.size > 16) { sg.ret.size } else { 16 }, 8)).as_str() + " x i8], align " + ns(if(sg.ret.align > 8) { sg.ret.align } else { 8 }).as_str());
+                let rs = bind_f(s, "given", String::from("alloca [") + ns(align_up(if(sg.ret.size > 16) { sg.ret.size } else { 16 }, 8)).as_str() + " x i8], align " + ns(if(sg.ret.align > 8) { sg.ret.align } else { 8 }).as_str());
                 let raw = call_code(s, p, &pls, sg.ret, (String::from("@f") + ns(gf).as_str()).as_str(), "null", gargs, rs.as_str(), false, false);
                 let st = status_of(s, p, sg.ret, raw.as_str());
                 let ok = fresh_label(s, "given");
@@ -6370,8 +6133,7 @@ fn bridge(s: &mut St, p: &Program, g: &Prog, gf: usize, sym: &str, kinds: &Vec<i
                                 let a = at(s, rs.as_str(), 8 * j);
                                 emit(s, clone(&v) + " = load " + piece_ty(fl) + ", ptr " + a.as_str() + ", align 8");
                                 if(ps.len() == 1) { agg = v } else {
-                                    let x = fresh_t(s);
-                                    emit(s, clone(&x) + " = insertvalue " + ty.as_str() + " " + agg.as_str() + ", " + piece_ty(fl) + " " + v.as_str() + ", " + ns(j).as_str());
+                                    let x = bind_t(s, String::from("insertvalue ") + ty.as_str() + " " + agg.as_str() + ", " + piece_ty(fl) + " " + v.as_str() + ", " + ns(j).as_str());
                                     agg = x
                                 };
                                 j = j + 1
@@ -6382,8 +6144,7 @@ fn bridge(s: &mut St, p: &Program, g: &Prog, gf: usize, sym: &str, kinds: &Vec<i
                 } else {
                     if(ret_k == 0i128) { emit(s, String::from("ret void")); String::from("void") } else {
                         let (ty, attr) = c_scalar(ret_k, false);
-                        let v = fresh_t(s);
-                        emit(s, clone(&v) + " = load " + ty.as_str() + ", ptr " + rs.as_str() + ", align 8");
+                        let v = bind_t(s, String::from("load ") + ty.as_str() + ", ptr " + rs.as_str() + ", align 8");
                         emit(s, String::from("ret ") + ty.as_str() + " " + v.as_str());
                         attr + ty.as_str()
                     }
@@ -6732,8 +6493,7 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, reach: &HashMap<usize, Bool>, 
             let ci = &codes[i];
             let name = clone(&ci.0);
             let fun = ci.1;
-            let c = fresh_t(s);
-            emit(s, clone(&c) + " = icmp eq ptr %code, " + name.as_str());
+            let c = bind_t(s, String::from("icmp eq ptr %code, ") + name.as_str());
             emit(s, String::from("br i1 ") + c.as_str() + ", label %drop" + ns(i).as_str() + ", label %next" + ns(i).as_str());
             label(s, (String::from("drop") + ns(i).as_str()).as_str());
             let d = drop_of(p, fun);
