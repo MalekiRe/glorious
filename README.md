@@ -35,11 +35,12 @@ fn transfer(db: &mut Db, amount: u64) -> Result<(), DbErr> {
 }
 ```
 
-In Glorious, leave `Use<[0, *]>` and `Drop` off `TxToken` and it becomes linear (`Use<[1, 1]>`). Forgetting to consume it isn't a lint — **it's a compile error**:
+In Glorious, mark `TxToken` as linear with `impl Use<[1, 1]> for TxToken {}`. Forgetting to consume it isn't a lint — **it's a compile error**:
 
 ```rust
 // Glorious
 struct TxToken { id: usize }
+impl Use<[1, 1]> for TxToken {}
 
 fn commit(tx: TxToken) -> Result<(), DbErr> / {Db} { ... }
 fn rollback(tx: TxToken) / {Db} { ... }

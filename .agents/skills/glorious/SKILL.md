@@ -80,8 +80,9 @@ Usage multiplicities are enforced statically by the compiler:
 
 Use linear tokens whenever forgetting a finishing step is a bug (transactions, barriers, open writers, state transitions, channel slots):
 ```glorious
-struct OpenNode { mark: usize }        // no `Use<[0, *]>`, no `Drop` => linear [1, 1]
-fn finish(p: &mut Parser, tok: OpenNode, k: Kind) { ... }  // compiler forces every path to finish!
+struct OpenNode { mark: usize }
+impl Use<[1, 1]> for OpenNode {}        // explicit linear [1, 1]: compiler forces every path to finish!
+fn finish(p: &mut Parser, tok: OpenNode, k: Kind) { ... }
 // Generic functions accepting linear values MUST bound `T: Use<[1, 1]>`:
 fn pass<T>(x: T) -> T where T: Use<[1, 1]> { x }
 ```
