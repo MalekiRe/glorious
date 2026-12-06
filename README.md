@@ -234,13 +234,13 @@ Using this exact streaming `IrPart` DSL inside our own LLVM backend deleted **1,
 
 ---
 
-## 6. Built-In, Privacy-Respecting Reflection — Without `#[derive(Reflect)]`
+## 6. Built-In, Privacy-Respecting Reflection — Taking Rust's `type_info` All the Way
 
-In Rust, reflection doesn't exist in the language. If you want to inspect fields, build an editor/inspector, or serialize a struct, you pull in proc-macro crates, sprinkle `#[derive(Debug, Reflect, Serialize)]` across every single type, and still lose reflection the moment a third-party type forgot the attribute.
+In Rust, compile-time reflection (`type_info`) is still an incomplete nightly experiment — so in practice you're stuck pulling in proc-macro crates, sprinkling `#[derive(Debug, Reflect, Serialize)]` across every type, and losing reflection the moment a third-party type forgot the attribute.
 
-In Glorious, the compiler synthesizes `Reflect` automatically for **every declared struct and enum** (`std::reflect`):
-- Safe `type_info<T>()`, `describe(&v)`, and range-checked `set_field(&mut v, "value", "200")` work out of the box and **respect visibility** — private types and private fields stay opaque so invariants can't be broken by safe code.
-- Devtools and live inspectors can opt into `unsafe { describe_unchecked(&v) }` and `unsafe { set_field_unchecked(...) }` to inspect or edit private fields directly, without a single `#[derive(Debug)]` or `#[derive(Reflect)]` anywhere in the codebase.
+Glorious takes the `type_info` style all the way and makes it a first-class, built-in feature (`std::reflect`) synthesized automatically for **every declared struct and enum**:
+- Safe `type_info<T>()`, `describe(&v)`, and range-checked `set_field(&mut v, "value", "200")` work out of the box with **zero derives** and **respect visibility** — private types and private fields stay opaque so invariants can't be broken by safe code.
+- Devtools and live inspectors can opt into `unsafe { type_info_unchecked<T>() }`, `unsafe { describe_unchecked(&v) }`, and `unsafe { set_field_unchecked(...) }` to inspect or edit private fields directly, without a single `#[derive(Debug)]` or `#[derive(Reflect)]` anywhere in the codebase.
 
 ---
 
