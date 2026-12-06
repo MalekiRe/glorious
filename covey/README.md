@@ -18,6 +18,7 @@ Covey (`covey/ecs/ecs.glorious`) is a statically typed Entity Component System w
 | **Tuple / arity limits** | Hardcoded macro ceilings (e.g. `all_tuples!` up to 15–16 items) | Arbitrary arity via variadic `Tuple` / `nest` / `Apply` (no arity-capped proc macros) |
 | **DAG schedule validation** | Runtime cycle / missing-node errors | Compile-time checks for duplicate node names (`ANodeNameIsGivenOnceInAGraph`), missing dependencies (`ANodeRunsAfterNodesOfItsGraph`), and static graph construction via `ready(...)` |
 | **Multi-frame async tasks & remote bridges** | External async pools (`AsyncComputeTaskPool`) returning via channels/commands; no static access envelope | Built-in cooperative tasks (`bridge`, `until`, `waits`) retaining task-local state across frames, plus remote thread bridges checked at compile time against sync-point access envelopes (`ABridgeTouchesOnlyWhatItsSyncPointsEnvelopeHolds`) |
+| **Reflection & live field editing** | Requires `#[derive(Reflect)]` proc macros and manual `app.register_type::<T>()` | Built-in compiler-synthesized `std::reflect::Reflect` for every struct/enum (zero derives); privacy-respecting by default with `unsafe` unchecked inspection for devtools (`covey/described.glorious`) |
 | **Debugging, introspection, & live tooling** | External crates (`bevy_inspector_egui`, BRP) | Built-in `explain` (`SystemInfo`), `why_not` (exact query mismatch reason per entity), single-system `Stepper`, world snapshot/rewind/forking, change history, and a live MCP JSON-RPC server (`covey/mcp/`) |
 
 ---

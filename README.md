@@ -234,7 +234,17 @@ Using this exact streaming `IrPart` DSL inside our own LLVM backend deleted **1,
 
 ---
 
-## 6. Proved Sound in Lean 4 — Not "Formalization Coming Soon"
+## 6. Built-In, Privacy-Respecting Reflection — Without `#[derive(Reflect)]`
+
+In Rust, reflection doesn't exist in the language. If you want to inspect fields, build an editor/inspector, or serialize a struct, you pull in proc-macro crates, sprinkle `#[derive(Debug, Reflect, Serialize)]` across every single type, and still lose reflection the moment a third-party type forgot the attribute.
+
+In Glorious, the compiler synthesizes `Reflect` automatically for **every declared struct and enum** (`std::reflect`):
+- Safe `type_info<T>()`, `describe(&v)`, and range-checked `set_field(&mut v, "value", "200")` work out of the box and **respect visibility** — private types and private fields stay opaque so invariants can't be broken by safe code.
+- Devtools and live inspectors can opt into `unsafe { describe_unchecked(&v) }` and `unsafe { set_field_unchecked(...) }` to inspect or edit private fields directly, without a single `#[derive(Debug)]` or `#[derive(Reflect)]` anywhere in the codebase.
+
+---
+
+## 7. Proved Sound in Lean 4 — Not "Formalization Coming Soon"
 
 Rust shipped 1.0 in 2015 and is still working out Stacked/Tree Borrows and MiniRust a decade later.
 
@@ -247,7 +257,7 @@ Glorious ships with a machine-checked **Lean 4 formalization** in [`Glorious/For
 
 ---
 
-## 7. Small Enough to Hold in Your Head, Fast Enough to Flow
+## 8. Small Enough to Hold in Your Head, Fast Enough to Flow
 
 `rustc` is over 600,000 lines of code. Glorious dogfoods every feature above so its entire self-hosted native compiler stays tiny and fast:
 
