@@ -4,7 +4,11 @@
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::front::lex::{Kind as TokenKind};
-use crate::front::syntax::{Kind, Tree, is_expr, is_pattern};
+use crate::front::syntax::{Kind, Tree, is_expr};
+use crate::front::hir::{
+    Hir, HExpr, HStmt, HPat, HSpan, HNONE, HEMPTY, ensure_body,
+    borrow_mut, borrow_double, borrow_stars, BLK_PLAIN, BLK_MOVE, CLO_FN
+};
 use crate::front::names::{Program, Target, refers_at, NO};
 use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_TRAIT, K_OP, K_BLOCK_FN};
 use crate::front::names::model::{ftree, S_TYPE, S_VALUE};
@@ -26,8 +30,9 @@ fn impl_param_count(p: &Program, d: usize) -> usize {
 }
 
 fn tr<'a>(p: &'a Program, cx: &Cx) -> &'a Tree { ftree(p, cx.file) }
-fn kind_at(p: &Program, cx: &Cx, n: usize) -> Kind { Tree::kind(ftree(p, cx.file), n) }
-fn start_of(p: &Program, cx: &Cx, n: usize) -> usize { let (s, _) = Tree::span(ftree(p, cx.file), n); s }
+fn start_of(p: &Program, cx: &Cx, cst: usize) -> usize { let (s, _) = Tree::span(ftree(p, cx.file), cst); s }
+fn ex_start(p: &Program, cx: &Cx, e: usize) -> usize { start_of(p, cx, cx.hir.ex_cst[e]) }
+fn pt_start(p: &Program, cx: &Cx, q: usize) -> usize { start_of(p, cx, cx.hir.pt_cst[q]) }
 fn con1(cx: &mut Cx, name: &str, a: usize) -> usize { let h = head_id(&mut cx.s, name, NONE); let v = Vec::from_array([a]); con(&mut cx.s, h, &v) }
 fn con2(cx: &mut Cx, name: &str, a: usize, b: usize) -> usize { let h = head_id(&mut cx.s, name, NONE); let v = Vec::from_array([a, b]); con(&mut cx.s, h, &v) }
 fn cons_ty(cx: &mut Cx, h: usize, r: usize) -> usize { let ch = cx.s.cons; let v = Vec::from_array([h, r]); con(&mut cx.s, ch, &v) }
@@ -618,12 +623,6 @@ fn could_meet(cx: &Cx, q: usize) -> Bool {
 
 // ---------------------------------------------------------------- names
 
-fn meaning(p: &Program, cx: &Cx, n: usize) -> Option<Target> {
-    let t = tr(p, cx);
-    let tok = last_name_token(t, n);
-    if(tok == NONE) { None } else { refers_at(p, cx.file, t.tokens[tok].start) }
-}
-
 pub fn const_type(p: &Program, cx: &mut Cx, d: usize) -> usize {
     let file = p.decls[d].file;
     let node = p.decls[d].node;
@@ -791,18 +790,18 @@ fn builtin_known_type(cx: &mut Cx, name: &str, explicit: &Vec<usize>) -> usize {
     } else { fresh(&mut cx.s) }
 }
 
-fn name_type(p: &Program, cx: &mut Cx, n: usize, explicit: &Vec<usize>) -> usize {
-    let at = start_of(p, cx, n);
-    match(meaning(p, cx, n)) {
-        Some(Target::Binding(l)) => match(index_of(&cx.locals, &l)) { Some(t) => t, None => let v = fresh(&mut cx.s); HashMap::insert(&mut cx.locals, l, v); v },
-        Some(Target::Declared(d)) => decl_type(p, cx, d, explicit, at),
-        None =>
-            let text = path_text(tr(p, cx), n);
-            let id = name_id(&mut cx.s, text.as_str());
-            let mut found = NONE;
-            for_n(cx.consts.len()) { k => let (c, t) = cx.consts[k]; when(c == id) { found = t } };
-            if(found != NONE) { found } else { builtin_known_type(cx, text.as_str(), explicit) }
+fn unresolved_name_type(p: &Program, cx: &mut Cx, tok: usize, explicit: &Vec<usize>) -> usize {
+    if(tok == HNONE) { fresh(&mut cx.s) } else {
+        let txt = String::from(Tree::token_text(tr(p, cx), tok));
+        let id = name_id(&mut cx.s, txt.as_str());
+        let mut found = NONE;
+        for_n(cx.consts.len()) { k => let (c, t) = cx.consts[k]; when(c == id) { found = t } };
+        if(found != NONE) { found } else { builtin_known_type(cx, txt.as_str(), explicit) }
     }
+}
+
+fn local_lookup(cx: &mut Cx, l: usize) -> usize {
+    match(index_of(&cx.locals, &l)) { Some(t) => t, None => let v = fresh(&mut cx.s); HashMap::insert(&mut cx.locals, l, v); v }
 }
 
 fn decl_type(p: &Program, cx: &mut Cx, d: usize, explicit: &Vec<usize>, at: usize) -> usize {
@@ -842,37 +841,38 @@ fn method_type(p: &Program, cx: &mut Cx, d: usize, explicit: &Vec<usize>, at: us
     t
 }
 
-// ---------------------------------------------------------------- expressions
+// ---------------------------------------------------------------- expressions (HIR)
 
-fn log(cx: &mut Cx, n: usize, t: usize) { let f = cx.file; Vec::push(&mut cx.expr_log, (f, n, t)) }
-
-pub fn infer(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
-    let t = infer_at(p, cx, n, want);
-    log(cx, n, t);
+fn infer(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
+    let t = infer_at(p, cx, e, want);
+    cx.hir.ex_ty[e] = t;
     t
 }
 
-fn check(p: &Program, cx: &mut Cx, n: usize, want: usize, what: &str) -> usize {
-    let k = kind_at(p, cx, n);
-    let t = if(k == Kind::Block or { k == Kind::ArmBlock } or { k == Kind::FnExpr }) { arg_callable(p, cx, n, want) } else { infer(p, cx, n, want) };
+fn is_callable_expr(cx: &Cx, e: usize) -> Bool {
+    match(cx.hir.ex[e]) { HExpr::Block(_, _, bk) => bk == BLK_PLAIN, HExpr::Closure(_, _, _) => true, _ => false }
+}
+
+fn check(p: &Program, cx: &mut Cx, e: usize, want: usize, what: &str) -> usize {
+    let t = if(is_callable_expr(cx, e)) { arg_callable(p, cx, e, want) } else { infer(p, cx, e, want) };
     when(want != NONE) {
         cx.s.unhandled = NONE;
         when(not(unify(&mut cx.s, want, t))) {
             let u = cx.s.unhandled;
-            when(not(coerce(p, cx, want, t))) { let at = start_of(p, cx, n); cx.s.unhandled = u; mismatch(cx, at, what, want, t) }
+            when(not(coerce(p, cx, want, t))) { let at = ex_start(p, cx, e); cx.s.unhandled = u; mismatch(cx, at, what, want, t) }
         }
     };
     t
 }
 
-fn check_lazy(p: &Program, cx: &mut Cx, n: usize, want: usize, what: &str) {
+fn check_lazy(p: &Program, cx: &mut Cx, e: usize, want: usize, what: &str) {
     let mark = cx.effs.len();
     let w = if(want == NONE) { NONE } else { find(&cx.s, want) };
     let wfn = w != NONE and { cx.s.nodes[w].k == T_FN };
     let ret = if(wfn) { fn_ret(&cx.s, w) } else { fresh(&mut cx.s) };
     let params = if(wfn) { fn_params(&cx.s, w) } else { Vec::new() };
-    let r = infer(p, cx, n, ret);
-    let at = start_of(p, cx, n);
+    let r = infer(p, cx, e, ret);
+    let at = ex_start(p, cx, e);
     fit(cx, at, "the result of a clause", ret, r);
     let effs = effects_since(cx, mark);
     let rest = fresh(&mut cx.s);
@@ -880,20 +880,21 @@ fn check_lazy(p: &Program, cx: &mut Cx, n: usize, want: usize, what: &str) {
     when(want != NONE and { not(unify(&mut cx.s, want, t)) }) { mismatch(cx, at, what, want, t) }
 }
 
-fn lazy_operand(p: &Program, cx: &Cx, n: usize) -> Bool {
-    let t = tr(p, cx);
-    let text = Tree::text_of(t, n).as_bytes();
-    let k = Tree::kind(t, n);
+fn lazy_operand(p: &Program, cx: &Cx, e: usize) -> Bool {
+    let text = Tree::text_of(tr(p, cx), cx.hir.ex_cst[e]).as_bytes();
     text.len() > 1 and { let c = int(text[0]); (c >= 97 and { c <= 122 }) or { c >= 65 and { c <= 90 } } or { c == 95 } }
-        and { int(text[text.len() - 1]) == 125 }
-        and { (k == Kind::CallExpr or { k == Kind::BinaryExpr }) and {
-            let args = if(k == Kind::CallExpr) { call_args(p, cx, n) } else { expr_children(p, cx, n) };
-            args.len() > 0 and {
-                let last = args[args.len() - 1];
-                let lk = Tree::kind(t, last);
-                lk == Kind::Block or { lk == Kind::ArmBlock } or { lk == Kind::FnExpr } or { lazy_operand(p, cx, last) }
-            }
-        } }
+        and { int(text[text.len() - 1]) == 125 } and {
+        match(cx.hir.ex[e]) {
+            HExpr::Call(_, args, _) => args.len > 0 and { lazy_tail(p, cx, cx.hir.ids[args.start + args.len - 1]) },
+            HExpr::DotCall(_, _, _, args, _) => args.len > 0 and { lazy_tail(p, cx, cx.hir.ids[args.start + args.len - 1]) },
+            HExpr::Binary(_, _, _, rhs) => lazy_tail(p, cx, rhs),
+            _ => false
+        }
+    }
+}
+
+fn lazy_tail(p: &Program, cx: &Cx, last: usize) -> Bool {
+    if(is_callable_expr(cx, last)) { true } else { lazy_operand(p, cx, last) }
 }
 
 fn takes_callable(p: &Program, cx: &mut Cx, d: usize, k: usize) -> Bool {
@@ -915,11 +916,13 @@ fn takes_callable(p: &Program, cx: &mut Cx, d: usize, k: usize) -> Bool {
     }
 }
 
-fn arg_callable(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
-    let k = kind_at(p, cx, n);
+fn arg_callable(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
     let wk = if(want == NONE) { T_VAR } else { cx.s.nodes[find(&cx.s, want)].k };
-    let t = if(k == Kind::Block and { wk != T_FN } and { wk != T_VAR }) { infer_block(p, cx, n, want) } else { callable_of(p, cx, n, want) };
-    log(cx, n, t);
+    let t = match(cx.hir.ex[e]) {
+        HExpr::Block(stmts, _, bk) => if(bk != BLK_PLAIN or { wk != T_FN and { wk != T_VAR } }) { infer_stmts(p, cx, stmts, want) } else { callable_of(p, cx, e, want) },
+        _ => callable_of(p, cx, e, want)
+    };
+    cx.hir.ex_ty[e] = t;
     t
 }
 
@@ -950,40 +953,37 @@ fn coerce(p: &Program, cx: &mut Cx, want: usize, t: usize) -> Bool {
     }
 }
 
-fn int_literal(p: &Program, cx: &Cx, n: usize) -> Bool {
-    let t = tr(p, cx);
-    kind_at(p, cx, n) == Kind::Literal and {
-        let own = Tree::own_tokens(t, n);
-        any_of(own.len()) { k => t.tokens[own[k]].kind == TokenKind::Int and { scalar_suffix(Tree::token_text(t, own[k])).len() == 0 } }
+fn int_literal(p: &Program, cx: &Cx, e: usize) -> Bool {
+    match(cx.hir.ex[e]) {
+        HExpr::Lit(tok, _) =>
+            let t = tr(p, cx);
+            tok != HNONE and { t.tokens[tok].kind == TokenKind::Int } and { scalar_suffix(Tree::token_text(t, tok)).len() == 0 },
+        _ => false
     }
 }
 
-fn literal_type(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
-    let t = tr(p, cx);
-    let own = Tree::own_tokens(t, n);
-    let mut kind = TokenKind::Bad;
-    let mut text = String::new();
-    for_n(own.len()) { k =>
-        let tok = t.tokens[own[k]];
-        when(tok.kind != TokenKind::Op) { kind = tok.kind; text = String::from(Tree::token_text(t, own[k])) }
-    };
-    if(kind == TokenKind::Int or { kind == TokenKind::Float }) {
-        let suffix = scalar_suffix(text.as_str());
-        if(suffix.len() > 0) { con0(&mut cx.s, suffix.as_str()) } else {
-            let v = fresh_lit(&mut cx.s, if(kind == TokenKind::Float) { LitKind::Float } else { LitKind::Int });
-            Vec::push(&mut cx.litvars, v);
-            when(want != NONE) {
-                let w = find(&cx.s, want);
-                let wn = cx.s.nodes[w];
-                when(wn.k == T_CON and { wn.n == 0 }) { unify(&mut cx.s, v, w); () }
-            };
-            v
-        }
-    } else if(kind == TokenKind::Char) { con0(&mut cx.s, "char") }
-    else if(kind == TokenKind::Byte) { con0(&mut cx.s, "u8") }
-    else if(kind == TokenKind::Text) { let l = life(&mut cx.s); con1(cx, "StrRef", l) }
-    else if(kind == TokenKind::Bytes) { let l = life(&mut cx.s); let u = con0(&mut cx.s, "u8"); con2(cx, "SliceRef", l, u) }
-    else { fresh(&mut cx.s) }
+fn literal_tok_type(p: &Program, cx: &mut Cx, tok: usize, want: usize) -> usize {
+    if(tok == HNONE) { fresh(&mut cx.s) } else {
+        let t = tr(p, cx);
+        let kind = t.tokens[tok].kind;
+        if(kind == TokenKind::Int or { kind == TokenKind::Float }) {
+            let suffix = scalar_suffix(Tree::token_text(t, tok));
+            if(suffix.len() > 0) { con0(&mut cx.s, suffix.as_str()) } else {
+                let v = fresh_lit(&mut cx.s, if(kind == TokenKind::Float) { LitKind::Float } else { LitKind::Int });
+                Vec::push(&mut cx.litvars, v);
+                when(want != NONE) {
+                    let w = find(&cx.s, want);
+                    let wn = cx.s.nodes[w];
+                    when(wn.k == T_CON and { wn.n == 0 }) { unify(&mut cx.s, v, w); () }
+                };
+                v
+            }
+        } else if(kind == TokenKind::Char) { con0(&mut cx.s, "char") }
+        else if(kind == TokenKind::Byte) { con0(&mut cx.s, "u8") }
+        else if(kind == TokenKind::Text) { let l = life(&mut cx.s); con1(cx, "StrRef", l) }
+        else if(kind == TokenKind::Bytes) { let l = life(&mut cx.s); let u = con0(&mut cx.s, "u8"); con2(cx, "SliceRef", l, u) }
+        else { fresh(&mut cx.s) }
+    }
 }
 
 fn scalar_suffix(x: &str) -> String {
@@ -995,47 +995,64 @@ fn scalar_suffix(x: &str) -> String {
     }
 }
 
-fn infer_at(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
-    let k = kind_at(p, cx, n);
-    if(k == Kind::Literal) { literal_type(p, cx, n, want) }
-    else if(k == Kind::NameExpr) { let explicit = explicit_args(p, cx, n); name_type(p, cx, n, &explicit) }
-    else if(k == Kind::ParenExpr or { k == Kind::SpreadExpr }) { let c = first_expr(p, cx, n); if(c == NONE) { cx.s.unit } else { infer(p, cx, c, want) } }
-    else if(k == Kind::TupleExpr) {
-        let es = expr_children(p, cx, n);
-        let w = if(want == NONE) { NONE } else { find(&cx.s, want) };
-        let wparts = if(w != NONE and { cx.s.nodes[w].k == T_TUPLE } and { cx.s.nodes[w].n == es.len() }) { parts(&cx.s, w) } else { Vec::new() };
-        let mut v = Vec::with_capacity(es.len());
-        let mut spread = NONE;
-        for_n(es.len()) { i =>
-            when(kind_at(p, cx, es[i]) == Kind::SpreadExpr) { spread = i };
-            let x = infer(p, cx, es[i], if(wparts.len() > 0 and { spread == NONE }) { wparts[i] } else { NONE });
-            Vec::push(&mut v, x)
-        };
-        if(spread != NONE and { spread + 1 == es.len() }) {
-            let mut acc = v[spread];
-            let mut i = spread;
-            while({ i > 0 }) { i = i - 1; acc = cons_ty(cx, v[i], acc) };
-            acc
-        } else if(spread != NONE) { fresh(&mut cx.s) }
-        else { tuple(&mut cx.s, &v) }
-    } else if(k == Kind::ArrayExpr) {
-        let es = expr_children(p, cx, n);
-        let el = fresh(&mut cx.s);
-        for_n(es.len()) { i => check(p, cx, es[i], el, "an element of an array"); () };
-        fixed(cx, el, es.len() as i64)
-    } else if(k == Kind::RepeatExpr) {
-        let es = expr_children(p, cx, n);
-        let el = if(es.len() > 0) { infer(p, cx, es[0], NONE) } else { fresh(&mut cx.s) };
-        let count = if(es.len() > 1) { literal_count(p, cx, es[1]) } else { -1 };
-        when(es.len() > 1) { let u = con0(&mut cx.s, "usize"); infer(p, cx, es[1], u); () };
-        if(count >= 0) { fixed(cx, el, count) } else { let l = fresh(&mut cx.s); con2(cx, "Fixed", el, l) }
-    } else if(k == Kind::CallExpr) { infer_call(p, cx, n, want) }
-    else if(k == Kind::FieldExpr) { infer_field(p, cx, n) }
-    else if(k == Kind::IndexExpr) {
-        let es = expr_children(p, cx, n);
-        if(es.len() < 2) { fresh(&mut cx.s) } else {
-            let iw_target = if(cx.index_write == n and { kind_at(p, cx, es[0]) == Kind::IndexExpr }) { es[0] } else { NONE };
-            let t = with_index_write(cx, iw_target) { cx => infer(p, cx, es[0], NONE) };
+fn explicit_from_ta(p: &Program, cx: &mut Cx, ta: usize, out: &mut Vec<usize>) {
+    when(ta != HNONE) {
+        let kids = type_children(tr(p, cx), ta);
+        for_n(kids.len()) { k => let x = body_type(p, cx, kids[k]); Vec::push(out, x) }
+    }
+}
+
+fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
+    let cst = cx.hir.ex_cst[e];
+    match(cx.hir.ex[e]) {
+        HExpr::Lit(tok, _) => literal_tok_type(p, cx, tok, want),
+        HExpr::Local(l) => local_lookup(cx, l),
+        HExpr::Decl(d, _, ta) =>
+            let mut explicit = Vec::new();
+            explicit_from_ta(p, cx, ta, &mut explicit);
+            decl_type(p, cx, d, &explicit, start_of(p, cx, cst)),
+        HExpr::Unresolved(tok, ta) =>
+            let mut explicit = Vec::new();
+            explicit_from_ta(p, cx, ta, &mut explicit);
+            unresolved_name_type(p, cx, tok, &explicit),
+        HExpr::Spread(inner) => infer(p, cx, inner, want),
+        HExpr::Tuple(elems) =>
+            let w = if(want == NONE) { NONE } else { find(&cx.s, want) };
+            let wparts = if(w != NONE and { cx.s.nodes[w].k == T_TUPLE } and { cx.s.nodes[w].n == elems.len }) { parts(&cx.s, w) } else { Vec::new() };
+            let mut v = Vec::with_capacity(elems.len);
+            let mut spread = NONE;
+            for_n(elems.len) { i =>
+                let ei = cx.hir.ids[elems.start + i];
+                when(match(cx.hir.ex[ei]) { HExpr::Spread(_) => true, _ => false }) { spread = i };
+                let x = infer(p, cx, ei, if(wparts.len() > 0 and { spread == NONE }) { wparts[i] } else { NONE });
+                Vec::push(&mut v, x)
+            };
+            if(spread != NONE and { spread + 1 == elems.len }) {
+                let mut acc = v[spread];
+                let mut i = spread;
+                while({ i > 0 }) { i = i - 1; acc = cons_ty(cx, v[i], acc) };
+                acc
+            } else if(spread != NONE) { fresh(&mut cx.s) }
+            else { tuple(&mut cx.s, &v) },
+        HExpr::Array(elems) =>
+            let el = fresh(&mut cx.s);
+            for_n(elems.len) { i => check(p, cx, cx.hir.ids[elems.start + i], el, "an element of an array"); () };
+            fixed(cx, el, elems.len as i64),
+        HExpr::Repeat(val_e, cnt_e) =>
+            let el = if(val_e != HNONE) { infer(p, cx, val_e, NONE) } else { fresh(&mut cx.s) };
+            let count = if(cnt_e != HNONE) { literal_count(p, cx, cnt_e) } else { -1 };
+            when(cnt_e != HNONE) { let u = con0(&mut cx.s, "usize"); infer(p, cx, cnt_e, u); () };
+            if(count >= 0) { fixed(cx, el, count) } else { let l = fresh(&mut cx.s); con2(cx, "Fixed", el, l) },
+        HExpr::Call(callee, args, call_ta) => infer_call(p, cx, callee, args, call_ta, start_of(p, cx, cst), want),
+        HExpr::DotCall(recv, mtok, _, args, _) => infer_dot_call(p, cx, recv, mtok, args, start_of(p, cx, cst), want),
+        HExpr::Field(base, ntok, tidx) =>
+            let st = infer(p, cx, base, NONE);
+            let field = if(ntok != HNONE) { String::from(Tree::token_text(tr(p, cx), ntok)) }
+                else if(tidx != HNONE) { tidx.to_string() } else { String::new() };
+            field_of(p, cx, st, field.as_str(), start_of(p, cx, cst)),
+        HExpr::Index(base, idx) =>
+            let iw_target = if(cx.index_write == e and { match(cx.hir.ex[base]) { HExpr::Index(_, _) => true, _ => false } }) { base } else { NONE };
+            let t = with_index_write(cx, iw_target) { cx => infer(p, cx, base, NONE) };
             let b = find(&cx.s, strip_refs(cx, t));
             let bn = cx.s.nodes[b];
             let el = if(bn.k == T_CON) {
@@ -1045,102 +1062,85 @@ fn infer_at(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
                 else { fresh(&mut cx.s) }
             } else { fresh(&mut cx.s) };
             let u = con0(&mut cx.s, "usize");
-            check(p, cx, es[1], u, "an index");
-            el
-        }
-    } else if(k == Kind::BinaryExpr) { infer_binary(p, cx, n, want) }
-    else if(k == Kind::PrefixExpr) {
-        let es = expr_children(p, cx, n);
-        let op = op_text(p, cx, n);
-        let name = if(op.as_str() == "-") { "negate" } else { op.as_str() };
-        let d = lookup(p, cx.module, S_VALUE, name);
-        if(d == NONE or { es.len() == 0 }) { if(es.len() > 0) { infer(p, cx, es[0], want) } else { fresh(&mut cx.s) } } else {
-            let at = start_of(p, cx, n);
-            let f = decl_type(p, cx, d, &Vec::new(), at);
-            let shown_name = String::from("`") + name + "`";
-            apply(p, cx, f, &es, NONE, shown_name.as_str(), at, want)
-        }
-    } else if(k == Kind::BorrowExpr) {
-        let es = expr_children(p, cx, n);
-        let t0 = tr(p, cx);
-        let uniq = Tree::own_token(t0, n, "mut").is_some();
-        let double = Tree::own_token(t0, n, "&&").is_some();
-        let w = if(want == NONE) { NONE } else { find(&cx.s, want) };
-        let inner_want = if(w != NONE and { cx.s.nodes[w].k == T_REF }) { kid(&cx.s, w, 0) } else { NONE };
-        let iw_target = if(uniq and { es.len() > 0 }) { write_index_target(p, cx, es[0]) } else { cx.index_write };
-        let inner0 = with_index_write(cx, iw_target) { cx => if(es.len() > 0) { infer(p, cx, es[0], inner_want) } else { fresh(&mut cx.s) } };
-        let through = Tree::own_token(t0, n, "&*").is_some() or { Tree::own_token(t0, n, "*").is_some() };
-        let inner = if(through) { deref_once(cx, inner0) } else { inner0 };
-        let r = reference(&mut cx.s, uniq, inner);
-        if(double) { reference(&mut cx.s, false, r) } else { r }
-    } else if(k == Kind::DerefExpr) {
-        let es = expr_children(p, cx, n);
-        let mut out = if(es.len() > 0) { infer(p, cx, es[0], NONE) } else { fresh(&mut cx.s) };
-        let stars = Tree::text_of(tr(p, cx), n).len() - (if(es.len() > 0) { Tree::text_of(tr(p, cx), es[0]).len() } else { 0 });
-        for_n(stars) { _ => out = deref_once(cx, out) };
-        out
-    } else if(k == Kind::AsExpr) {
-        let es = expr_children(p, cx, n);
-        let xt = if(es.len() > 0) { infer(p, cx, es[0], NONE) } else { NONE };
-        let ty = type_child(tr(p, cx), n);
-        let out = if(ty == NONE) { fresh(&mut cx.s) } else { body_type(p, cx, ty) };
-        let d = intrinsic_decl(p, cx, "int_as");
-        when(d != NONE and { xt != NONE } and { Tree::own_tokens(tr(p, cx), n).len() > 0 }) {
-            let f = decl_type(p, cx, d, &Vec::new(), start_of(p, cx, n));
-            let fx = find(&cx.s, f);
-            when(cx.s.nodes[fx].k == T_FN) {
-                let ps = fn_params(&cx.s, fx);
-                when(ps.len() == 1) { unify(&mut cx.s, ps[0], xt); () };
-                let r = fn_ret(&cx.s, fx);
-                unify(&mut cx.s, r, out);
-                ()
-            }
-        };
-        out
-    } else if(k == Kind::IsExpr) {
-        let es = expr_children(p, cx, n);
-        let t = if(es.len() > 0) { infer(p, cx, es[0], NONE) } else { fresh(&mut cx.s) };
-        let pat = pattern_child(p, cx, n);
-        when(pat != NONE) { bind_pat(p, cx, pat, t) };
-        let a = fresh(&mut cx.s);
-        let u = cx.s.unit;
-        con2(cx, "Result", a, u)
-    } else if(k == Kind::Block or { k == Kind::ConstBlock } or { k == Kind::UnsafeBlock } or { k == Kind::LabelScope }) {
-        match(Tree::child(tr(p, cx), n, Kind::Block)) { Some(b) => infer(p, cx, b, want), None => infer_block(p, cx, n, want) }
-    } else if(k == Kind::ArmBlock or { k == Kind::FnExpr }) { callable_of(p, cx, n, want) }
-    else if(k == Kind::RecordExpr) { infer_record(p, cx, n) }
-    else if(k == Kind::TailExpr or { k == Kind::MoveExpr } or { k == Kind::LabelExpr }) {
-        let c = first_expr(p, cx, n);
-        if(c == NONE) { fresh(&mut cx.s) } else { infer(p, cx, c, want) }
-    } else if(k == Kind::HandleExpr) { infer_handle(p, cx, n) }
-    else if(k == Kind::MoveBlock) {
-        match(Tree::child(tr(p, cx), n, Kind::Block)) { Some(b) => callable_of(p, cx, b, want), None => fresh(&mut cx.s) }
-    } else if(k == Kind::QualifiedExpr) { qualified(p, cx, n) }
-    else if(k == Kind::TypePathExpr) { type_path(p, cx, n) }
-    else { fresh(&mut cx.s) }
+            check(p, cx, idx, u, "an index");
+            el,
+        HExpr::Binary(op_tok, op_decl, lhs, rhs) => infer_binary(p, cx, op_tok, op_decl, lhs, rhs, start_of(p, cx, cst), want),
+        HExpr::Unary(op_tok, op_decl, inner) =>
+            if(op_decl == HNONE) { infer(p, cx, inner, want) } else {
+                let op = if(op_tok != HNONE) { Tree::token_text(tr(p, cx), op_tok) } else { "" };
+                let name = if(op == "-") { "negate" } else { op };
+                let at = start_of(p, cx, cst);
+                let f = decl_type(p, cx, op_decl, &Vec::new(), at);
+                let shown_name = String::from("`") + name + "`";
+                let args = Vec::from_array([inner]);
+                apply(p, cx, f, &args, NONE, shown_name.as_str(), at, want)
+            },
+        HExpr::Borrow(inner, flags) =>
+            let uniq = borrow_mut(flags);
+            let double = borrow_double(flags);
+            let stars = borrow_stars(flags);
+            let w = if(want == NONE) { NONE } else { find(&cx.s, want) };
+            let inner_want = if(w != NONE and { cx.s.nodes[w].k == T_REF }) { kid(&cx.s, w, 0) } else { NONE };
+            let iw_target = if(uniq) { write_index_target(cx, inner) } else { cx.index_write };
+            let mut iv = with_index_write(cx, iw_target) { cx => infer(p, cx, inner, inner_want) };
+            for_n(stars) { _ => iv = deref_once(cx, iv) };
+            let r = reference(&mut cx.s, uniq, iv);
+            if(double) { reference(&mut cx.s, false, r) } else { r },
+        HExpr::Deref(inner, stars) =>
+            let mut out = infer(p, cx, inner, NONE);
+            for_n(stars) { _ => out = deref_once(cx, out) };
+            out,
+        HExpr::As(inner, ty) =>
+            let xt = if(inner != HNONE) { infer(p, cx, inner, NONE) } else { NONE };
+            let out = if(ty == HNONE) { fresh(&mut cx.s) } else { body_type(p, cx, ty) };
+            let d = intrinsic_decl(p, cx, "int_as");
+            when(d != NONE and { xt != NONE }) {
+                let f = decl_type(p, cx, d, &Vec::new(), start_of(p, cx, cst));
+                let fx = find(&cx.s, f);
+                when(cx.s.nodes[fx].k == T_FN) {
+                    let ps = fn_params(&cx.s, fx);
+                    when(ps.len() == 1) { unify(&mut cx.s, ps[0], xt); () };
+                    let r = fn_ret(&cx.s, fx);
+                    unify(&mut cx.s, r, out); ()
+                }
+            };
+            out,
+        HExpr::Is(scrut, pat) =>
+            let t = infer(p, cx, scrut, NONE);
+            bind_pat(p, cx, pat, t);
+            let a = fresh(&mut cx.s);
+            let u = cx.s.unit;
+            con2(cx, "Result", a, u),
+        HExpr::Block(stmts, _, bkind) =>
+            if(bkind == BLK_MOVE) { block_callable(p, cx, stmts, cst, want) }
+            else { infer_stmts(p, cx, stmts, want) },
+        HExpr::Closure(_, _, _) => callable_of(p, cx, e, want),
+        HExpr::Record(head_decl, _, fields, spread) => infer_record(p, cx, head_decl, fields, spread),
+        HExpr::Tail(inner) => infer(p, cx, inner, want),
+        HExpr::Move(inner) => infer(p, cx, inner, want),
+        HExpr::Label(_, _) => fresh(&mut cx.s),
+        HExpr::Handle(subj, clauses) => infer_handle(p, cx, subj, clauses),
+        HExpr::Qualified(sty, tty, d, args, _) => infer_qualified(p, cx, sty, tty, d, args, start_of(p, cx, cst)),
+        HExpr::TypePath(head, ntok, ta0, ta1) => infer_type_path(p, cx, head, ntok, ta0, ta1, start_of(p, cx, cst))
+    }
 }
 
-fn infer_handle(p: &Program, cx: &mut Cx, n: usize) -> usize {
-    let c = first_expr(p, cx, n);
-    let holder = Tree::child(tr(p, cx), n, Kind::ArmBlock) else { n };
-    let arms = Tree::children_of(tr(p, cx), holder, Kind::Arm);
+fn infer_handle(p: &Program, cx: &mut Cx, subj: usize, clauses: HSpan) -> usize {
     let mut handled: Vec<usize> = Vec::new();
     let mut inst_args: Vec<Vec<usize>> = Vec::new();
     let mut insts: Vec<usize> = Vec::new();
-    for_n(arms.len()) { j =>
-        let d = arm_op(p, cx, arms[j]);
+    for_n(clauses.len) { j =>
+        let d = arm_op(p, cx, cx.hir.ids[clauses.start + j]);
         when(d != NONE and { not(handled.contains(&p.decls[d].owner)) }) {
             let e = p.decls[d].owner;
             let args = effect_args(p, cx, e);
             let h = decl_head(p, cx, e);
             let inst = crate::front::types::model::effect(&mut cx.s, h, &args);
-            Vec::push(&mut handled, e);
-            Vec::push(&mut inst_args, args);
-            Vec::push(&mut insts, inst)
+            Vec::push(&mut handled, e); Vec::push(&mut inst_args, args); Vec::push(&mut insts, inst)
         }
     };
     let mark = cx.effs.len();
-    let st = if(c != NONE) { infer(p, cx, c, NONE) } else { fresh(&mut cx.s) };
+    let st = infer(p, cx, subj, NONE);
     let performed = effects_since(cx, mark);
     let none_taken = Vec::filled(insts.len(), false);
     let mut which = Vec::with_capacity(performed.len());
@@ -1151,17 +1151,19 @@ fn infer_handle(p: &Program, cx: &mut Cx, n: usize) -> usize {
     };
     let r = fresh(&mut cx.s);
     let mut completions = 0;
-    for_n(arms.len()) { j =>
-        when(arm_op(p, cx, arms[j]) == NONE) { completion_arm(p, cx, arms[j], st, r); completions = completions + 1 }
+    for_n(clauses.len) { j =>
+        let ci = cx.hir.ids[clauses.start + j];
+        when(arm_op(p, cx, ci) == NONE) { completion_arm(p, cx, ci, st, r); completions = completions + 1 }
     };
     when(completions == 0) { unify(&mut cx.s, r, st); () };
     let mut covered: Vec<usize> = Vec::new();
-    for_n(arms.len()) { j =>
-        let d = arm_op(p, cx, arms[j]);
+    for_n(clauses.len) { j =>
+        let ci = cx.hir.ids[clauses.start + j];
+        let d = arm_op(p, cx, ci);
         when(d != NONE) {
             let at = find_idx(handled.len()) { k => handled[k] == p.decls[d].owner } else { 0 };
             let args = clone(&inst_args[at]);
-            when(op_arm(p, cx, arms[j], d, r, &args)) { Vec::push(&mut covered, d) }
+            when(op_arm(p, cx, ci, d, r, &args)) { Vec::push(&mut covered, d) }
         }
     };
     for_n(performed.len()) { j =>
@@ -1183,80 +1185,77 @@ fn all_ops_covered(p: &Program, e: usize, covered: &Vec<usize>) -> Bool {
     all_of(p.decls.len()) { d => not(p.decls[d].kind == K_OP and { p.decls[d].owner == e } and { not(covered.contains(&d)) }) }
 }
 
-fn irrefutable(p: &Program, cx: &Cx, n: usize) -> Bool {
-    let k = kind_at(p, cx, n);
-    if(k == Kind::WildPat) { true }
-    else if(k == Kind::NamePat or { k == Kind::MutPat }) {
-        let inner = pattern_child(p, cx, n);
-        if(inner != NONE) { irrefutable(p, cx, inner) } else { match(meaning(p, cx, n)) { Some(Target::Declared(_)) => false, _ => true } }
-    } else if(k == Kind::TuplePat) {
-        let ps = pattern_children(p, cx, n);
-        all_of(ps.len()) { i => irrefutable(p, cx, ps[i]) }
-    } else { false }
+fn irrefutable(cx: &Cx, q: usize) -> Bool {
+    match(cx.hir.pt[q]) {
+        HPat::Wild => true,
+        HPat::Bind(_, _, _) => true,
+        HPat::Tuple(subs, _) => all_of(subs.len) { i => irrefutable(cx, cx.hir.ids[subs.start + i]) },
+        _ => false
+    }
 }
 
-fn arm_op(p: &Program, cx: &Cx, arm: usize) -> usize {
-    let ps = pats_of(p, cx, arm);
-    let first = if(ps.len() > 0) { ps[0] } else { NONE };
-    let d = if(first != NONE and { kind_at(p, cx, first) == Kind::CtorPat }) { match(meaning(p, cx, first)) { Some(Target::Declared(d)) => d, _ => NONE } } else { NONE };
-    if(d != NONE and { p.decls[d].kind == K_OP }) { d } else { NONE }
+fn arm_op(p: &Program, cx: &Cx, ci: usize) -> usize {
+    let pats = cx.hir.cl[ci].pats;
+    if(pats.len == 0) { NONE } else {
+        match(cx.hir.pt[cx.hir.ids[pats.start]]) {
+            HPat::Ctor(d, _, _, _) => if(d != HNONE and { p.decls[d].kind == K_OP }) { d } else { NONE },
+            _ => NONE
+        }
+    }
 }
 
-fn completion_arm(p: &Program, cx: &mut Cx, arm: usize, st: usize, r: usize) {
-    let ps = pats_of(p, cx, arm);
-    when(ps.len() > 0) { bind_pat(p, cx, ps[0], st) };
-    let stmts = arm_stmts(p, cx, arm);
-    let t = infer_stmts(p, cx, &stmts, r);
-    fit(cx, start_of(p, cx, arm), "the result of a completion clause", r, t)
+fn completion_arm(p: &Program, cx: &mut Cx, ci: usize, st: usize, r: usize) {
+    let cl = cx.hir.cl[ci];
+    when(cl.pats.len > 0) { bind_pat(p, cx, cx.hir.ids[cl.pats.start], st) };
+    let t = infer_stmts(p, cx, cl.stmts, r);
+    fit(cx, start_of(p, cx, cl.cst), "the result of a completion clause", r, t)
 }
 
-fn op_arm(p: &Program, cx: &mut Cx, arm: usize, d: usize, r: usize, eargs: &Vec<usize>) -> Bool {
-    let ps = pats_of(p, cx, arm);
+fn op_arm(p: &Program, cx: &mut Cx, ci: usize, d: usize, r: usize, eargs: &Vec<usize>) -> Bool {
+    let cl = cx.hir.cl[ci];
     let ot = op_type_at(p, cx, d, eargs);
     let oparams = fn_params(&cx.s, ot);
     let oret = fn_ret(&cx.s, ot);
     let on = cx.s.nodes[find(&cx.s, oret)];
     let returns = not(on.k == T_CON and { on.n == 0 } and { cx.s.heads[on.h].name.as_str() == "Never" });
-    let subs = pattern_children(p, cx, ps[0]);
-    let lim = if(subs.len() < oparams.len()) { subs.len() } else { oparams.len() };
-    let every = all_of(lim) { i => irrefutable(p, cx, subs[i]) };
-    for_n(subs.len()) { i =>
-        if(i < oparams.len()) { bind_pat(p, cx, subs[i], oparams[i]) } else {
+    let subs = match(cx.hir.pt[cx.hir.ids[cl.pats.start]]) { HPat::Ctor(_, _, s, _) => s, _ => HEMPTY };
+    let lim = if(subs.len < oparams.len()) { subs.len } else { oparams.len() };
+    let every = all_of(lim) { i => irrefutable(cx, cx.hir.ids[subs.start + i]) };
+    for_n(subs.len) { i =>
+        let sp = cx.hir.ids[subs.start + i];
+        if(i < oparams.len()) { bind_pat(p, cx, sp, oparams[i]) } else {
             let one = Vec::from_array([oret]);
             let none: Vec<usize> = Vec::new();
             let rest = fresh(&mut cx.s);
             let k = callable(&mut cx.s, &one, r, &none, rest);
-            bind_pat(p, cx, subs[i], k)
+            bind_pat(p, cx, sp, k)
         }
     };
-    let stmts = arm_stmts(p, cx, arm);
-    let at = start_of(p, cx, arm);
+    let at = start_of(p, cx, cl.cst);
     let x = clone(&p.decls[d].global);
-    if(returns and { subs.len() == oparams.len() }) {
-        let t = infer_stmts(p, cx, &stmts, oret);
+    if(returns and { subs.len == oparams.len() }) {
+        let t = infer_stmts(p, cx, cl.stmts, oret);
         let what = String::from("the value the arm for `") + x.as_str() + "` resumes with";
         fit(cx, at, what.as_str(), oret, t)
     } else {
-        let t = infer_stmts(p, cx, &stmts, r);
+        let t = infer_stmts(p, cx, cl.stmts, r);
         let what = String::from("the result of the arm for `") + x.as_str() + "`";
         fit(cx, at, what.as_str(), r, t)
     };
     every
 }
 
-fn qualified(p: &Program, cx: &mut Cx, n: usize) -> usize {
-    let tys = type_children(tr(p, cx), n);
-    let d = match(meaning(p, cx, n)) { Some(Target::Declared(d)) => d, _ => NONE };
-    if(d == NONE or { p.decls[d].kind != K_METHOD }) { fresh(&mut cx.s) } else {
+fn infer_qualified(p: &Program, cx: &mut Cx, sty: usize, tty: usize, d: usize, args_sp: HSpan, at: usize) -> usize {
+    if(d == HNONE or { p.decls[d].kind != K_METHOD }) { fresh(&mut cx.s) } else {
         let sig = method_sig(p, cx, d);
         let args = fresh_params(cx, sig.gstart, sig.glen);
-        when(tys.len() > 0) { let st = body_type(p, cx, tys[0]); unify(&mut cx.s, args[0], st); () };
-        let at = start_of(p, cx, n);
+        when(sty != HNONE) { let st = body_type(p, cx, sty); unify(&mut cx.s, args[0], st); () };
         let t = instantiate_at(p, cx, sig, &args, at);
         let tr0 = p.decls[d].owner;
         let ti = trait_info(p, cx, tr0);
         let mut targs = Vec::new();
-        let written = if(tys.len() > 1) { explicit_args(p, cx, tys[1]) } else { Vec::new() };
+        let mut written = Vec::new();
+        when(tty != HNONE) { when(Tree::child(tr(p, cx), tty, Kind::TypeArgs)) { ta => explicit_from_ta(p, cx, ta, &mut written) } };
         let lim = if(ti.glen + 1 < args.len()) { ti.glen + 1 } else { args.len() };
         for_range(1, lim) { k =>
             when(k - 1 < written.len()) { unify(&mut cx.s, args[k], written[k - 1]); () };
@@ -1264,13 +1263,12 @@ fn qualified(p: &Program, cx: &mut Cx, n: usize) -> usize {
         };
         let ta = tuple(&mut cx.s, &targs);
         add_pend(cx, tr0, args[0], ta, at);
-        match(Tree::child(tr(p, cx), n, Kind::ArgList)) {
-            Some(al) =>
-                let es = expr_children(p, cx, al);
-                let what = String::from("`") + p.decls[d].name.as_str() + "`";
-                apply(p, cx, t, &es, NONE, what.as_str(), at, NONE),
-            None => t
-        }
+        if(args_sp.len > 0) {
+            let mut es = Vec::with_capacity(args_sp.len);
+            for_n(args_sp.len) { i => Vec::push(&mut es, cx.hir.ids[args_sp.start + i]) };
+            let what = String::from("`") + p.decls[d].name.as_str() + "`";
+            apply(p, cx, t, &es, NONE, what.as_str(), at, NONE)
+        } else { t }
     }
 }
 
@@ -1289,13 +1287,17 @@ fn fixed(cx: &mut Cx, el: usize, count: i64) -> usize {
     con2(cx, "Fixed", el, len)
 }
 
-fn literal_count(p: &Program, cx: &Cx, n: usize) -> i64 {
-    if(kind_at(p, cx, n) != Kind::Literal) { -1 } else {
-        let b = Tree::text_of(tr(p, cx), n).as_bytes();
-        let mut v = 0;
-        let mut ok = b.len() > 0;
-        for_n(b.len()) { i => let c = int(b[i]); if(c >= 48 and { c <= 57 }) { v = v * 10 + (c - 48) } else if(c != 95) { ok = false } else { () } };
-        if(ok) { v } else { -1 }
+fn literal_count(p: &Program, cx: &Cx, e: usize) -> i64 {
+    match(cx.hir.ex[e]) {
+        HExpr::Lit(tok, neg) =>
+            if(tok == HNONE or { neg }) { -1 } else {
+                let b = Tree::token_text(tr(p, cx), tok).as_bytes();
+                let mut v = 0;
+                let mut ok = b.len() > 0;
+                for_n(b.len()) { i => let c = int(b[i]); if(c >= 48 and { c <= 57 }) { v = v * 10 + (c - 48) } else if(c != 95) { ok = false } else { () } };
+                if(ok) { v } else { -1 }
+            },
+        _ => -1
     }
 }
 
@@ -1312,64 +1314,17 @@ fn strip_refs(cx: &Cx, t: usize) -> usize {
     x
 }
 
-fn expr_children(p: &Program, cx: &Cx, n: usize) -> Vec<usize> {
-    let t = tr(p, cx);
-    let kids = Tree::children(t, n);
-    let mut out = Vec::new();
-    for_n(kids.len()) { k => when(is_expr(Tree::kind(t, kids[k]))) { Vec::push(&mut out, kids[k]) } };
-    out
-}
-fn first_expr(p: &Program, cx: &Cx, n: usize) -> usize {
-    let t = tr(p, cx);
-    let kids = Tree::children(t, n);
-    match(find_idx(kids.len()) { k => is_expr(Tree::kind(t, kids[k])) }) { Some(k) => kids[k], None => NONE }
-}
-fn pattern_child(p: &Program, cx: &Cx, n: usize) -> usize {
-    let t = tr(p, cx);
-    let kids = Tree::children(t, n);
-    match(find_idx(kids.len()) { k => is_pattern(Tree::kind(t, kids[k])) }) { Some(k) => kids[k], None => NONE }
-}
-
-fn op_text(p: &Program, cx: &Cx, n: usize) -> String {
-    let t = tr(p, cx);
-    let own = Tree::own_tokens(t, n);
-    match(find_idx(own.len()) { k => let x = Tree::token_text(t, own[k]); x != "(" and { x != ")" } }) {
-        Some(k) => String::from(Tree::token_text(t, own[k])),
-        None => String::new()
-    }
-}
-
-fn explicit_args(p: &Program, cx: &mut Cx, n: usize) -> Vec<usize> {
-    let mut out = Vec::new();
-    when(Tree::child(tr(p, cx), n, Kind::TypeArgs)) { ta =>
-        let kids = type_children(tr(p, cx), ta);
-        for_n(kids.len()) { k => let x = body_type(p, cx, kids[k]); Vec::push(&mut out, x) }
-    };
-    out
-}
-
-fn type_path(p: &Program, cx: &mut Cx, n: usize) -> usize {
-    let t = tr(p, cx);
-    let kids = Tree::children(t, n);
-    let at = start_of(p, cx, n);
-    let fname = match(Tree::own_token(t, n, "::")) {
-        Some(c) =>
-            let own = Tree::own_tokens(t, n);
-            match(find_idx(own.len()) { j => own[j] == c + 1 }) { Some(j) => String::from(Tree::token_text(t, own[j])), None => String::new() },
-        None => String::new()
-    };
-    let mut tas = Vec::new();
-    for_n(kids.len()) { j => when(Tree::kind(t, kids[j]) == Kind::TypeArgs) { Vec::push(&mut tas, kids[j]) } };
-    let head = if(kids.len() > 0) { kids[0] } else { NONE };
-    let mut td = if(head == NONE) { NONE } else { path_decl(p, cx, cx.file, cx.module, head, S_TYPE) };
+fn infer_type_path(p: &Program, cx: &mut Cx, head: usize, ntok: usize, ta0: usize, ta1: usize, at: usize) -> usize {
+    let fname = if(ntok != HNONE) { String::from(Tree::token_text(tr(p, cx), ntok)) } else { String::new() };
+    let mut td = if(head == HNONE) { NONE } else { path_decl(p, cx, cx.file, cx.module, head, S_TYPE) };
     when(td != NONE and { p.decls[td].kind == K_CTOR }) { td = p.decls[td].owner };
     when(td != NONE and { p.decls[td].kind != K_TYPE }) { td = NONE };
     if(td == NONE or { fname.len() == 0 }) { fresh(&mut cx.s) } else {
         let mut targs = Vec::new();
-        when(tas.len() > 0) { let ks = type_children(tr(p, cx), tas[0]); for_n(ks.len()) { k => let x = body_type(p, cx, ks[k]); Vec::push(&mut targs, x) } };
+        explicit_from_ta(p, cx, ta0, &mut targs);
         let written = named_type(p, cx, td, &targs);
         let mut own = Vec::new();
-        when(tas.len() > 1) { let ks = type_children(tr(p, cx), tas[1]); for_n(ks.len()) { k => let x = body_type(p, cx, ks[k]); Vec::push(&mut own, x) } };
+        explicit_from_ta(p, cx, ta1, &mut own);
         let mut found = NONE;
         let mut first = NONE;
         let mut d = 0;
@@ -1412,13 +1367,12 @@ fn type_path(p: &Program, cx: &mut Cx, n: usize) -> usize {
     }
 }
 
-fn write_index_target(p: &Program, cx: &Cx, n: usize) -> usize {
-    let k = kind_at(p, cx, n);
-    if(k == Kind::IndexExpr) { n }
-    else if(k == Kind::FieldExpr or { k == Kind::ParenExpr }) {
-        let e = first_expr(p, cx, n);
-        if(e == NONE) { NONE } else { write_index_target(p, cx, e) }
-    } else { NONE }
+fn write_index_target(cx: &Cx, e: usize) -> usize {
+    match(cx.hir.ex[e]) {
+        HExpr::Index(_, _) => e,
+        HExpr::Field(base, _, _) => write_index_target(cx, base),
+        _ => NONE
+    }
 }
 
 fn cached_lang(cx: &Cx, tag: &str) -> usize {
@@ -1467,21 +1421,14 @@ pub fn lang_fn(p: &Program, cx: &mut Cx, key: &str) -> usize {
     }
 }
 
-fn infer_binary(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
-    let es = expr_children(p, cx, n);
-    let t0 = tr(p, cx);
-    let own = Tree::own_tokens(t0, n);
-    if(own.len() == 0 or { es.len() < 2 }) { fresh(&mut cx.s) } else {
-        let op_tok = own[0];
-        let op = String::from(Tree::token_text(t0, op_tok));
-        let d = match(refers_at(p, cx.file, t0.tokens[op_tok].start)) { Some(Target::Declared(d)) => d, _ => lookup(p, cx.module, S_VALUE, op.as_str()) };
-        if(d == NONE) { infer(p, cx, es[0], NONE); infer(p, cx, es[1], NONE); fresh(&mut cx.s) } else {
-            let sat = start_of(p, cx, n);
-            let f = decl_type(p, cx, d, &Vec::new(), sat);
-            let shown_name = String::from("`") + op.as_str() + "`";
-            when(lazy_operand(p, cx, es[1]) and { takes_callable(p, cx, d, 1) }) { cx.lazy = es[1] };
-            apply(p, cx, f, &es, NONE, shown_name.as_str(), sat, want)
-        }
+fn infer_binary(p: &Program, cx: &mut Cx, op_tok: usize, d: usize, lhs: usize, rhs: usize, at: usize, want: usize) -> usize {
+    if(d == HNONE) { infer(p, cx, lhs, NONE); infer(p, cx, rhs, NONE); fresh(&mut cx.s) } else {
+        let op = if(op_tok != HNONE) { String::from(Tree::token_text(tr(p, cx), op_tok)) } else { String::new() };
+        let f = decl_type(p, cx, d, &Vec::new(), at);
+        let shown_name = String::from("`") + op.as_str() + "`";
+        when(lazy_operand(p, cx, rhs) and { takes_callable(p, cx, d, 1) }) { cx.lazy = rhs };
+        let es = Vec::from_array([lhs, rhs]);
+        apply(p, cx, f, &es, NONE, shown_name.as_str(), at, want)
     }
 }
 
@@ -1528,16 +1475,13 @@ fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, wh
                 let px = find(&cx.s, ps[i + off]);
                 when(cx.s.nodes[px].k == T_VAR and { int_literal(p, cx, args[i]) }) {
                     let v = cx.s.nodes[px].h;
-                    any_of(cx.pends.len()) { q => self_defaults(p, cx, q, true, v) };
-                    ()
+                    any_of(cx.pends.len()) { q => self_defaults(p, cx, q, true, v) }; ()
                 };
                 decide_arg(p, cx, ps[i + off]);
-                let ak = kind_at(p, cx, args[i]);
+                let is_clo = is_callable_expr(cx, args[i]);
                 let pf = find(&cx.s, ps[i + off]);
-                when((ak == Kind::FnExpr or { ak == Kind::ArmBlock } or { ak == Kind::Block }) and { cx.s.nodes[pf].k == T_FN } and { has_var(&cx.s, pf) }) {
-                    solve(p, cx, false);
-                    run_projs(p, cx);
-                    ()
+                when(is_clo and { cx.s.nodes[pf].k == T_FN } and { has_var(&cx.s, pf) }) {
+                    solve(p, cx, false); run_projs(p, cx); ()
                 };
                 if(args[i] == lazy) { check_lazy(p, cx, args[i], ps[i + off], label.as_str()) } else { check(p, cx, args[i], ps[i + off], label.as_str()); () }
             };
@@ -1552,61 +1496,50 @@ fn perform(cx: &mut Cx, fx: usize) {
     for_n(es.len()) { i => Vec::push(&mut cx.effs, es[i]) }
 }
 
-fn call_args(p: &Program, cx: &Cx, n: usize) -> Vec<usize> {
-    let t = tr(p, cx);
-    let kids = Tree::children(t, n);
-    let mut out = Vec::new();
-    for_range(1, kids.len()) { k =>
-        let c = kids[k];
-        let ck = Tree::kind(t, c);
-        if(ck == Kind::ArgList) {
-            let as_ = Tree::children(t, c);
-            for_n(as_.len()) { j => when(is_expr(Tree::kind(t, as_[j]))) { Vec::push(&mut out, as_[j]) } }
-        } else if(is_expr(ck)) { Vec::push(&mut out, c) }
-        else { () }
+fn infer_call(p: &Program, cx: &mut Cx, callee: usize, args_sp: HSpan, call_ta: usize, at: usize, want: usize) -> usize {
+    let mut args = Vec::with_capacity(args_sp.len);
+    for_n(args_sp.len) { i => Vec::push(&mut args, cx.hir.ids[args_sp.start + i]) };
+    let mut explicit = Vec::new();
+    let c_cst = cx.hir.ex_cst[callee];
+    let c_at = start_of(p, cx, c_cst);
+    let (f, what) = match(cx.hir.ex[callee]) {
+        HExpr::Decl(d, tok, ta) =>
+            explicit_from_ta(p, cx, ta, &mut explicit);
+            explicit_from_ta(p, cx, call_ta, &mut explicit);
+            let x = decl_type(p, cx, d, &explicit, c_at);
+            cx.hir.ex_ty[callee] = x;
+            let w = if(tok != HNONE) { String::from("`") + Tree::token_text(tr(p, cx), tok) + "`" } else { String::from("this callable") };
+            (x, w),
+        HExpr::Local(l) =>
+            let x = local_lookup(cx, l);
+            cx.hir.ex_ty[callee] = x;
+            let w = if(l < p.locals.len()) { String::from("`") + p.locals[l].name.as_str() + "`" } else { String::from("this callable") };
+            (x, w),
+        HExpr::Unresolved(tok, ta) =>
+            explicit_from_ta(p, cx, ta, &mut explicit);
+            explicit_from_ta(p, cx, call_ta, &mut explicit);
+            let x = unresolved_name_type(p, cx, tok, &explicit);
+            cx.hir.ex_ty[callee] = x;
+            let w = if(tok != HNONE) { String::from("`") + Tree::token_text(tr(p, cx), tok) + "`" } else { String::from("this callable") };
+            (x, w),
+        HExpr::Block(_, _, bk) =>
+            if(bk == BLK_PLAIN) { let x = callable_of(p, cx, callee, NONE); cx.hir.ex_ty[callee] = x; (x, String::from("this callable")) }
+            else { (infer(p, cx, callee, NONE), String::from("this callable")) },
+        HExpr::Closure(_, _, _) =>
+            let x = callable_of(p, cx, callee, NONE);
+            cx.hir.ex_ty[callee] = x;
+            (x, String::from("this callable")),
+        _ => (infer(p, cx, callee, NONE), String::from("this callable"))
     };
-    out
+    apply(p, cx, f, &args, NONE, what.as_str(), at, want)
 }
 
-fn infer_call(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
-    let t = tr(p, cx);
-    let kids = Tree::children(t, n);
-    if(kids.len() == 0) { fresh(&mut cx.s) } else {
-        let callee = kids[0];
-        let args = call_args(p, cx, n);
-        let at = start_of(p, cx, n);
-        if(Tree::kind(t, callee) == Kind::FieldExpr) { infer_dot_call(p, cx, callee, &args, at, want) } else {
-            let mut explicit = explicit_args(p, cx, callee);
-            when(Tree::child(t, n, Kind::TypeArgs)) { ta =>
-                let tys = type_children(tr(p, cx), ta);
-                for_n(tys.len()) { k => let x = body_type(p, cx, tys[k]); Vec::push(&mut explicit, x) }
-            };
-            let ck = Tree::kind(tr(p, cx), callee);
-            let f = if(ck == Kind::NameExpr) { let x = name_type(p, cx, callee, &explicit); log(cx, callee, x); x }
-                else if(ck == Kind::TypePathExpr) { let x = type_path(p, cx, callee); log(cx, callee, x); x }
-                else if(ck == Kind::Block or { ck == Kind::ArmBlock }) { let x = callable_of(p, cx, callee, NONE); log(cx, callee, x); x }
-                else { infer(p, cx, callee, NONE) };
-            let what = callee_shown(p, cx, callee);
-            apply(p, cx, f, &args, NONE, what.as_str(), at, want)
-        }
-    }
-}
-
-fn callee_shown(p: &Program, cx: &Cx, n: usize) -> String {
-    let t = tr(p, cx);
-    if(Tree::kind(t, n) == Kind::NameExpr) {
-        let tok = last_name_token(t, n);
-        if(tok == NONE) { String::from("this callable") } else { String::from("`") + Tree::token_text(t, tok) + "`" }
-    } else { String::from("this callable") }
-}
-
-fn infer_dot_call(p: &Program, cx: &mut Cx, callee: usize, args: &Vec<usize>, at: usize, want: usize) -> usize {
-    let t = tr(p, cx);
-    let subject = first_expr(p, cx, callee);
-    let tok = last_name_token(t, callee);
-    if(subject == NONE or { tok == NONE }) { fresh(&mut cx.s) } else {
-        let name = String::from(Tree::token_text(t, tok));
-        let st = infer(p, cx, subject, NONE);
+fn infer_dot_call(p: &Program, cx: &mut Cx, recv: usize, mtok: usize, args_sp: HSpan, at: usize, want: usize) -> usize {
+    if(mtok == HNONE) { fresh(&mut cx.s) } else {
+        let mut args = Vec::with_capacity(args_sp.len);
+        for_n(args_sp.len) { i => Vec::push(&mut args, cx.hir.ids[args_sp.start + i]) };
+        let name = String::from(Tree::token_text(tr(p, cx), mtok));
+        let st = infer(p, cx, recv, NONE);
         let bn = cx.s.nodes[strip_refs(cx, st)];
         let mut d = NONE;
         when(bn.k == T_CON) {
@@ -1625,16 +1558,16 @@ fn infer_dot_call(p: &Program, cx: &mut Cx, callee: usize, args: &Vec<usize>, at
                 let p0 = find(&cx.s, kid(&cx.s, fx, 0));
                 let sx = find(&cx.s, st);
                 let (pk, sk) = (cx.s.nodes[p0].k, cx.s.nodes[sx].k);
-                let recv = if(pk == T_REF) {
+                let recv_t = if(pk == T_REF) {
                     let uniq = cx.s.nodes[p0].h == 1;
                     let inner = if(sk == T_REF) { kid(&cx.s, sx, 0) } else { sx };
                     reference(&mut cx.s, uniq, inner)
                 } else if(sk == T_REF and { pk != T_VAR or { p.decls[d].kind == K_METHOD and { not(ref_impls(cx, p.decls[d].owner)) } } }) {
                     strip_refs(cx, sx)
                 } else { sx };
-                when(not(unify(&mut cx.s, p0, recv))) { mismatch(cx, at, (String::from("the value a dot call is made on, of ") + shown_name.as_str()).as_str(), p0, recv) };
-                apply(p, cx, fx, args, recv, shown_name.as_str(), at, want)
-            } else { apply(p, cx, fx, args, st, shown_name.as_str(), at, want) }
+                when(not(unify(&mut cx.s, p0, recv_t))) { mismatch(cx, at, (String::from("the value a dot call is made on, of ") + shown_name.as_str()).as_str(), p0, recv_t) };
+                apply(p, cx, fx, &args, recv_t, shown_name.as_str(), at, want)
+            } else { apply(p, cx, fx, &args, st, shown_name.as_str(), at, want) }
         }
     }
 }
@@ -1642,18 +1575,6 @@ fn infer_dot_call(p: &Program, cx: &mut Cx, callee: usize, args: &Vec<usize>, at
 fn ref_impls(cx: &Cx, tr0: usize) -> Bool {
     let all = impls_of(cx, tr0);
     any_of(all.len()) { k => cx.s.nodes[find(&cx.s, cx.impls[all[k]].self_ty)].k == T_REF }
-}
-
-fn infer_field(p: &Program, cx: &mut Cx, n: usize) -> usize {
-    let t = tr(p, cx);
-    let subject = first_expr(p, cx, n);
-    let own = Tree::own_tokens(t, n);
-    let mut field = String::new();
-    for_n(own.len()) { k => let x = Tree::token_text(t, own[k]); when(x != ".") { field = String::from(x) } };
-    if(subject == NONE) { fresh(&mut cx.s) } else {
-        let st = infer(p, cx, subject, NONE);
-        field_of(p, cx, st, field.as_str(), start_of(p, cx, n))
-    }
 }
 
 fn field_of(p: &Program, cx: &mut Cx, st: usize, field: &str, at: usize) -> usize {
@@ -1705,8 +1626,7 @@ fn run_projs(p: &Program, cx: &mut Cx) -> Bool {
             let field = if(pr.index != NONE) { pr.index.to_string() } else { clone(&cx.s.names[pr.name]) };
             with_err_stmt(cx, pr.stmt) { cx =>
                 let t = field_of(p, cx, pr.subject, field.as_str(), pr.at);
-                unify(&mut cx.s, pr.result, t);
-                ()
+                unify(&mut cx.s, pr.result, t); ()
             };
             moved = true
         };
@@ -1725,110 +1645,71 @@ fn literal_index(x: &str) -> i64 {
     }
 }
 
-fn record_field_info(p: &Program, cx: &mut Cx, ci: Ctor, fields: &Vec<usize>, f: usize) -> (String, usize) {
-    let t = tr(p, cx);
-    let ntok = Tree::name(t, f) else { last_name_token(t, f) };
-    let fname = if(ntok == NONE) { String::new() } else { String::from(Tree::token_text(t, ntok)) };
+fn record_field_ty(p: &Program, cx: &mut Cx, ci: Ctor, fields: &Vec<usize>, ntok: usize) -> (String, usize) {
+    let fname = if(ntok != HNONE) { String::from(Tree::token_text(tr(p, cx), ntok)) } else { String::new() };
     let id = name_id(&mut cx.s, fname.as_str());
     let mut ft = NONE;
     for_n(ci.nlen) { j => when(cx.fnames[ci.nstart + j] == id and { j < fields.len() }) { ft = fields[j] } };
     (fname, ft)
 }
 
-fn infer_record(p: &Program, cx: &mut Cx, n: usize) -> usize {
-    let kids = Tree::children(tr(p, cx), n);
-    let head = if(kids.len() > 0) { kids[0] } else { NONE };
-    let d = if(head == NONE) { NONE } else { match(meaning(p, cx, head)) { Some(Target::Declared(d)) => d, _ => NONE } };
-    let c = if(d == NONE) { NONE } else if(p.decls[d].kind == K_TYPE) { struct_ctor(p, d) } else { ctor_of_decl(p, cx, d) };
+fn infer_record(p: &Program, cx: &mut Cx, d: usize, fsp: HSpan, spread: usize) -> usize {
+    let c = if(d == HNONE) { NONE } else if(p.decls[d].kind == K_TYPE) { struct_ctor(p, d) } else { ctor_of_decl(p, cx, d) };
     if(c == NONE) {
-        for_range(1, kids.len()) { k => let e = first_expr(p, cx, kids[k]); when(e != NONE) { infer(p, cx, e, NONE); () } };
+        for_n(fsp.len) { i => infer(p, cx, cx.hir.rf[fsp.start + i].val, NONE); () };
+        when(spread != HNONE) { infer(p, cx, spread, NONE); () };
         fresh(&mut cx.s)
     } else {
         let ci = ctor_info(p, cx, c);
         let (fields, result) = ctor_fields(p, cx, c);
-        for_range(1, kids.len()) { k =>
-            let f = kids[k];
-            let fk = Tree::kind(tr(p, cx), f);
-            if(fk == Kind::RecordField) {
-                let (fname, ft) = record_field_info(p, cx, ci, &fields, f);
-                let e = first_expr(p, cx, f);
-                if(e != NONE) { check(p, cx, e, ft, (String::from("field `") + fname.as_str() + "`").as_str()); () }
-                else if(ft != NONE) {
-                    match(meaning(p, cx, f)) {
-                        Some(Target::Binding(l)) => when(index_of(&cx.locals, &l)) { lt2 => unify(&mut cx.s, ft, lt2); () },
-                        _ => ()
-                    }
-                } else { () }
-            } else if(fk == Kind::SpreadExpr) {
-                let e = first_expr(p, cx, f);
-                when(e != NONE) { check(p, cx, e, result, "what the rest of the fields are taken from"); () }
-            } else { () }
+        for_n(fsp.len) { i =>
+            let rf = cx.hir.rf[fsp.start + i];
+            let (fname, ft) = record_field_ty(p, cx, ci, &fields, rf.name_tok);
+            check(p, cx, rf.val, ft, (String::from("field `") + fname.as_str() + "`").as_str()); ()
         };
+        when(spread != HNONE) { check(p, cx, spread, result, "what the rest of the fields are taken from"); () };
         result
     }
 }
 
 // ---------------------------------------------------------------- blocks and callables
 
-pub fn infer_block(p: &Program, cx: &mut Cx, b: usize, want: usize) -> usize {
-    let t = tr(p, cx);
-    let kids = Tree::children(t, b);
-    let mut stmts = Vec::new();
-    for_n(kids.len()) { k =>
-        let sk = Tree::kind(t, kids[k]);
-        when(sk == Kind::LetStmt or { sk == Kind::ExprStmt } or { sk == Kind::AssignStmt } or { sk == Kind::DeferStmt } or { sk == Kind::Fn }) { Vec::push(&mut stmts, kids[k]) }
-    };
-    infer_stmts(p, cx, &stmts, want)
-}
-
-fn infer_stmts(p: &Program, cx: &mut Cx, stmts: &Vec<usize>, want: usize) -> usize {
+fn infer_stmts(p: &Program, cx: &mut Cx, stmts: HSpan, want: usize) -> usize {
     let cur = cx.err_stmt;
     with_err_stmt(cx, cur) { cx =>
         let mut result = cx.s.unit;
-        for_n(stmts.len()) { k =>
-            let s = stmts[k];
-            let last = k + 1 == stmts.len();
-            let sk = kind_at(p, cx, s);
-            cx.err_stmt = start_of(p, cx, s);
-            if(sk == Kind::LetStmt) { infer_let(p, cx, s); result = cx.s.unit }
-            else if(sk == Kind::ExprStmt) {
-                let e = first_expr(p, cx, s);
-                let semi = Tree::own_token(tr(p, cx), s, ";").is_some();
-                if(e == NONE) { result = cx.s.unit }
-                else if(last and { not(semi) }) {
-                    let ek = kind_at(p, cx, e);
-                    let wk = if(want == NONE) { T_VAR } else { cx.s.nodes[find(&cx.s, want)].k };
-                    result = if((ek == Kind::Block or { ek == Kind::ArmBlock }) and { wk == T_FN }) { let c = callable_of(p, cx, e, want); log(cx, e, c); c } else { infer(p, cx, e, want) }
-                } else { infer(p, cx, e, NONE); result = cx.s.unit }
-            } else if(sk == Kind::AssignStmt) {
-                let es = expr_children(p, cx, s);
-                when(es.len() >= 2) {
-                    let iw_target = write_index_target(p, cx, es[0]);
-                    let target = with_index_write(cx, iw_target) { cx => infer(p, cx, es[0], NONE) };
-                    check(p, cx, es[1], target, "the value assigned");
-                    ()
-                };
-                result = cx.s.unit
-            } else if(sk == Kind::DeferStmt) {
-                let e = first_expr(p, cx, s);
-                when(e != NONE) { infer(p, cx, e, NONE); () };
-                result = cx.s.unit
-            } else { result = cx.s.unit }
+        for_n(stmts.len) { k =>
+            let sid = cx.hir.ids[stmts.start + k];
+            let last = k + 1 == stmts.len;
+            cx.err_stmt = start_of(p, cx, cx.hir.st_cst[sid]);
+            match(cx.hir.st[sid]) {
+                HStmt::Let(pat, ty, val, _) =>
+                    let declared = if(ty == HNONE) { NONE } else { body_type(p, cx, ty) };
+                    let vt = if(val == HNONE) { if(declared == NONE) { fresh(&mut cx.s) } else { declared } }
+                        else if(declared == NONE) { infer(p, cx, val, NONE) }
+                        else { check(p, cx, val, declared, "the value of a `let` with a type") };
+                    bind_pat(p, cx, pat, if(declared == NONE) { vt } else { declared });
+                    result = cx.s.unit,
+                HStmt::Expr(e, semi) =>
+                    if(last and { not(semi) }) {
+                        let is_clo = is_callable_expr(cx, e);
+                        let wk = if(want == NONE) { T_VAR } else { cx.s.nodes[find(&cx.s, want)].k };
+                        result = if(is_clo and { wk == T_FN }) {
+                            let c = callable_of(p, cx, e, want);
+                            cx.hir.ex_ty[e] = c; c
+                        } else { infer(p, cx, e, want) }
+                    } else { infer(p, cx, e, NONE); result = cx.s.unit },
+                HStmt::Assign(lhs, rhs, _, _) =>
+                    let iw_target = write_index_target(cx, lhs);
+                    let target = with_index_write(cx, iw_target) { cx => infer(p, cx, lhs, NONE) };
+                    check(p, cx, rhs, target, "the value assigned");
+                    result = cx.s.unit,
+                HStmt::Defer(e) => infer(p, cx, e, NONE); result = cx.s.unit,
+                HStmt::ItemFn(_) => result = cx.s.unit
+            }
         };
         result
     }
-}
-
-fn infer_let(p: &Program, cx: &mut Cx, s: usize) {
-    let pat = pattern_child(p, cx, s);
-    let ty = type_child(tr(p, cx), s);
-    let value = first_expr(p, cx, s);
-    let declared = if(ty == NONE) { NONE } else { body_type(p, cx, ty) };
-    let vt = if(value == NONE) { if(declared == NONE) { fresh(&mut cx.s) } else { declared } }
-        else if(declared == NONE) { infer(p, cx, value, NONE) }
-        else { check(p, cx, value, declared, "the value of a `let` with a type") };
-    let bt = if(declared == NONE) { vt } else { declared };
-    when(pat != NONE) { bind_pat(p, cx, pat, bt) }
 }
 
 fn effects_since(cx: &mut Cx, mark: usize) -> Vec<usize> {
@@ -1845,206 +1726,173 @@ fn effects_since(cx: &mut Cx, mark: usize) -> Vec<usize> {
     out
 }
 
-fn callable_of(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
+fn block_callable(p: &Program, cx: &mut Cx, stmts: HSpan, cst: usize, want: usize) -> usize {
     let mark = cx.effs.len();
-    let k = kind_at(p, cx, n);
     let w = if(want == NONE) { NONE } else { find(&cx.s, want) };
     let wfn = w != NONE and { cx.s.nodes[w].k == T_FN };
     let ret = if(wfn) { fn_ret(&cx.s, w) } else { fresh(&mut cx.s) };
-    if(k == Kind::Block) {
-        let params = if(wfn) { fn_params(&cx.s, w) } else { Vec::new() };
-        let r = infer_block(p, cx, n, ret);
-        fit(cx, start_of(p, cx, n), "the result of a clause", ret, r);
-        let effs = effects_since(cx, mark);
-        let rest = fresh(&mut cx.s);
-        callable(&mut cx.s, &params, ret, &effs, rest)
-    } else if(k == Kind::ArmBlock) { arms_callable(p, cx, n, w, wfn, ret, mark) }
-    else if(k == Kind::FnExpr) { fn_callable(p, cx, n, w, wfn, ret, mark) }
-    else { infer(p, cx, n, want) }
+    let params = if(wfn) { fn_params(&cx.s, w) } else { Vec::new() };
+    let r = infer_stmts(p, cx, stmts, ret);
+    fit(cx, start_of(p, cx, cst), "the result of a clause", ret, r);
+    let effs = effects_since(cx, mark);
+    let rest = fresh(&mut cx.s);
+    callable(&mut cx.s, &params, ret, &effs, rest)
 }
 
-fn arms_callable(p: &Program, cx: &mut Cx, n: usize, w: usize, wfn: Bool, ret: usize, mark: usize) -> usize {
-    let arms = Tree::children_of(tr(p, cx), n, Kind::Arm);
+fn callable_of(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
+    match(cx.hir.ex[e]) {
+        HExpr::Block(stmts, _, _) => block_callable(p, cx, stmts, cx.hir.ex_cst[e], want),
+        HExpr::Closure(clauses, ckind, rty_cst) =>
+            let mark = cx.effs.len();
+            let w = if(want == NONE) { NONE } else { find(&cx.s, want) };
+            let wfn = w != NONE and { cx.s.nodes[w].k == T_FN };
+            let ret = if(wfn) { fn_ret(&cx.s, w) } else { fresh(&mut cx.s) };
+            if(ckind == CLO_FN and { clauses.len > 0 }) {
+                fn_callable(p, cx, cx.hir.ids[clauses.start], rty_cst, w, wfn, ret, mark)
+            } else { arms_callable(p, cx, clauses, w, wfn, ret, mark) },
+        _ => infer(p, cx, e, want)
+    }
+}
+
+fn arm_pats_span(cx: &Cx, ci: usize, spread: Bool) -> HSpan {
+    let ps = cx.hir.cl[ci].pats;
+    if(spread and { ps.len == 1 }) {
+        match(cx.hir.pt[cx.hir.ids[ps.start]]) { HPat::Tuple(subs, _) => subs, _ => ps }
+    } else { ps }
+}
+
+fn arms_callable(p: &Program, cx: &mut Cx, clauses: HSpan, w: usize, wfn: Bool, ret: usize, mark: usize) -> usize {
     let wps = if(wfn) { fn_params(&cx.s, w) } else { Vec::new() };
     let spread = wfn and { wps.len() != 1 };
-    cx.spread_arms = spread;
-    let arity = if(arms.len() > 0) { arm_pats(p, cx, arms[0]).len() } else { 0 };
+    let arity = if(clauses.len > 0) { arm_pats_span(cx, cx.hir.ids[clauses.start], spread).len } else { 0 };
     let mut params = Vec::with_capacity(arity);
     for_n(arity) { i => Vec::push(&mut params, if(i < wps.len() and { wps.len() == arity }) { wps[i] } else { fresh(&mut cx.s) }) };
-    for_n(arms.len()) { j =>
-        cx.spread_arms = spread;
-        let ps = arm_pats(p, cx, arms[j]);
-        let lim = if(ps.len() < params.len()) { ps.len() } else { params.len() };
-        for_n(lim) { i => bind_pat(p, cx, ps[i], params[i]) };
-        let stmts = arm_stmts(p, cx, arms[j]);
-        let r = infer_stmts(p, cx, &stmts, ret);
-        fit(cx, start_of(p, cx, arms[j]), "the result of a clause", ret, r)
+    for_n(clauses.len) { j =>
+        let ci = cx.hir.ids[clauses.start + j];
+        let ps = arm_pats_span(cx, ci, spread);
+        let lim = if(ps.len < params.len()) { ps.len } else { params.len() };
+        for_n(lim) { i => bind_pat(p, cx, cx.hir.ids[ps.start + i], params[i]) };
+        let cl = cx.hir.cl[ci];
+        let r = infer_stmts(p, cx, cl.stmts, ret);
+        fit(cx, start_of(p, cx, cl.cst), "the result of a clause", ret, r)
     };
     let effs = effects_since(cx, mark);
     let rest = fresh(&mut cx.s);
     callable(&mut cx.s, &params, ret, &effs, rest)
 }
 
-fn fn_callable(p: &Program, cx: &mut Cx, n: usize, w: usize, wfn: Bool, ret: usize, mark: usize) -> usize {
-    let ps = Tree::fn_params(tr(p, cx), n);
+fn fn_callable(p: &Program, cx: &mut Cx, ci: usize, rty_cst: usize, w: usize, wfn: Bool, ret: usize, mark: usize) -> usize {
+    let cl = cx.hir.cl[ci];
     let wps = if(wfn) { fn_params(&cx.s, w) } else { Vec::new() };
-    let mut params = Vec::with_capacity(ps.len());
-    for_n(ps.len()) { i =>
-        let ty = type_child(tr(p, cx), ps[i]);
-        let pt = if(ty != NONE) { body_type(p, cx, ty) } else if(i < wps.len() and { wps.len() == ps.len() }) { wps[i] } else { fresh(&mut cx.s) };
-        when(i < wps.len() and { wps.len() == ps.len() }) { unify(&mut cx.s, wps[i], pt); () };
-        let pat = pattern_child(p, cx, ps[i]);
-        when(pat != NONE) { bind_pat(p, cx, pat, pt) };
+    let mut params = Vec::with_capacity(cl.pats.len);
+    for_n(cl.pats.len) { i =>
+        let ty = if(i < cl.param_tys.len) { cx.hir.ids[cl.param_tys.start + i] } else { HNONE };
+        let pt = if(ty != HNONE) { body_type(p, cx, ty) } else if(i < wps.len() and { wps.len() == cl.pats.len }) { wps[i] } else { fresh(&mut cx.s) };
+        when(i < wps.len() and { wps.len() == cl.pats.len }) { unify(&mut cx.s, wps[i], pt); () };
+        bind_pat(p, cx, cx.hir.ids[cl.pats.start + i], pt);
         Vec::push(&mut params, pt)
     };
-    let rt = match(Tree::child(tr(p, cx), n, Kind::RetType)) { Some(r) => let x = type_child(tr(p, cx), r); if(x == NONE) { cx.s.unit } else { body_type(p, cx, x) }, None => NONE };
-    let ret2 = if(rt != NONE) { unify(&mut cx.s, ret, rt); rt } else { ret };
-    when(Tree::child(tr(p, cx), n, Kind::Block)) { b =>
-        let r = infer_block(p, cx, b, ret2);
-        fit(cx, start_of(p, cx, b), "the result of a clause", ret2, r)
-    };
+    let ret2 = if(rty_cst != HNONE) { let rt = body_type(p, cx, rty_cst); unify(&mut cx.s, ret, rt); rt } else { ret };
+    let r = infer_stmts(p, cx, cl.stmts, ret2);
+    fit(cx, start_of(p, cx, cl.cst), "the result of a clause", ret2, r);
     let effs = effects_since(cx, mark);
     let rest = fresh(&mut cx.s);
     callable(&mut cx.s, &params, ret2, &effs, rest)
 }
 
-fn arm_pats(p: &Program, cx: &Cx, arm: usize) -> Vec<usize> {
-    let ps = pats_of(p, cx, arm);
-    if(cx.spread_arms and { ps.len() == 1 } and { kind_at(p, cx, ps[0]) == Kind::TuplePat }) { pattern_children(p, cx, ps[0]) } else { ps }
-}
-
-fn pats_of(p: &Program, cx: &Cx, arm: usize) -> Vec<usize> {
-    let t = tr(p, cx);
-    let kids = Tree::children(t, arm);
-    let arrow = Tree::own_token(t, arm, "=>") else { NONE };
-    let mut out = Vec::new();
-    for_n(kids.len()) { k =>
-        when(is_pattern(Tree::kind(t, kids[k])) and { arrow == NONE or { t.nodes[kids[k]].start < arrow } }) { Vec::push(&mut out, kids[k]) }
-    };
-    out
-}
-fn arm_stmts(p: &Program, cx: &Cx, arm: usize) -> Vec<usize> {
-    let t = tr(p, cx);
-    let kids = Tree::children(t, arm);
-    let mut out = Vec::new();
-    for_n(kids.len()) { k =>
-        let sk = Tree::kind(t, kids[k]);
-        when(sk == Kind::LetStmt or { sk == Kind::ExprStmt } or { sk == Kind::AssignStmt } or { sk == Kind::DeferStmt }) { Vec::push(&mut out, kids[k]) }
-    };
-    out
-}
-
 // ---------------------------------------------------------------- patterns
 
-pub fn bind_pat(p: &Program, cx: &mut Cx, n: usize, t: usize) {
-    let k = kind_at(p, cx, n);
+fn bind_pat(p: &Program, cx: &mut Cx, q: usize, t: usize) {
     let x = find(&cx.s, t);
-    if(cx.s.nodes[x].k == T_REF and { k == Kind::CtorPat or { k == Kind::RecordPat } or { k == Kind::TuplePat } or { k == Kind::ArrayPat } }) {
+    let auto_deref = match(cx.hir.pt[q]) { HPat::Ctor(_, _, _, _) => true, HPat::Record(_, _, _, _) => true, HPat::Tuple(_, _) => true, HPat::Array(_, _) => true, _ => false };
+    if(cx.s.nodes[x].k == T_REF and { auto_deref }) {
         let next_rm = if(cx.ref_mode == NONE) { cx.s.nodes[x].h } else { cx.ref_mode };
         let inner = kid(&cx.s, x, 0);
-        with_ref_mode(cx, next_rm) { cx => bind_pat_at(p, cx, n, inner) }
-    } else { bind_pat_at(p, cx, n, t) }
+        with_ref_mode(cx, next_rm) { cx => bind_pat_at(p, cx, q, inner) }
+    } else { bind_pat_at(p, cx, q, t) }
 }
 
-fn bind_pat_at(p: &Program, cx: &mut Cx, n: usize, t: usize) {
-    let k = kind_at(p, cx, n);
-    let at = start_of(p, cx, n);
-    if(k == Kind::NamePat or { k == Kind::MutPat }) {
-        let inner = pattern_child(p, cx, n);
-        if(inner != NONE) { bind_pat(p, cx, inner, t) } else {
-            match(meaning(p, cx, n)) {
-                Some(Target::Binding(l)) =>
-                    let t = if(cx.ref_mode == NONE) { t } else { let u = cx.ref_mode == 1; reference(&mut cx.s, u, t) };
-                    when(index_of(&cx.locals, &l)) { o => unify(&mut cx.s, o, t); () };
-                    HashMap::insert(&mut cx.locals, l, t);
-                    let f = cx.file;
-                    let tok = last_name_token(tr(p, cx), n);
-                    when(tok != NONE) { let tk = tr(p, cx).tokens[tok]; Vec::push(&mut cx.bind_log, (f, tk.start, tk.end, t)) },
-                Some(Target::Declared(d)) =>
-                    let c = ctor_of_decl(p, cx, d);
-                    if(c != NONE) {
-                        let (_, result) = ctor_fields(p, cx, c);
-                        let st = through_ref(cx, t);
-                        fit(cx, at, (String::from("the pattern `") + Tree::text_of(tr(p, cx), n) + "`").as_str(), result, st)
-                    } else if(p.decls[d].kind == K_CONST) {
-                        let ct = const_type(p, cx, d);
-                        let st = through_ref(cx, t);
-                        fit(cx, at, "a pattern", ct, st)
-                    } else { () },
-                None => ()
-            }
-        }
-    } else if(k == Kind::TuplePat) {
-        let ps = pattern_children(p, cx, n);
-        if(ps.len() == 1 and { Tree::own_token(tr(p, cx), n, ",").is_none() }) { bind_pat(p, cx, ps[0], t) }
-        else { bind_tuple(p, cx, &ps, t, at) }
-    } else if(k == Kind::CtorPat or { k == Kind::RecordPat }) {
-        let d = match(meaning(p, cx, n)) { Some(Target::Declared(d)) => d, _ => NONE };
-        let c = if(d == NONE) { NONE } else if(p.decls[d].kind == K_TYPE) { struct_ctor(p, d) } else { ctor_of_decl(p, cx, d) };
-        if(c == NONE) {
-            let ps = pattern_children(p, cx, n);
-            for_n(ps.len()) { i => let v = fresh(&mut cx.s); bind_pat(p, cx, ps[i], v) }
-        } else {
-            let (fields, result) = ctor_fields(p, cx, c);
-            when(p.decls[d].kind == K_CONST) {
-                let cx2 = find(&cx.s, const_type(p, cx, d));
-                when(cx.s.nodes[cx2].k == T_FN) { let r = fn_ret(&cx.s, cx2); unify(&mut cx.s, r, result); () }
-            };
-            let st = through_ref(cx, t);
-            fit(cx, at, (String::from("the pattern `") + p.decls[c].name.as_str() + "(..)`").as_str(), result, st);
-            if(k == Kind::CtorPat) {
-                let ps = pattern_children(p, cx, n);
-                let rest = rest_at(p, cx, &ps);
-                for_n(ps.len()) { i =>
-                    when(i != rest) { let ft = if(i < fields.len()) { fields[i] } else { fresh(&mut cx.s) }; bind_pat(p, cx, ps[i], ft) }
+fn bind_pat_at(p: &Program, cx: &mut Cx, q: usize, t: usize) {
+    let cst = cx.hir.pt_cst[q];
+    let at = start_of(p, cx, cst);
+    match(cx.hir.pt[q]) {
+        HPat::Wild => (),
+        HPat::Bind(l, _, tok) =>
+            let t2 = if(cx.ref_mode == NONE) { t } else { reference(&mut cx.s, cx.ref_mode == 1, t) };
+            when(index_of(&cx.locals, &l)) { o => unify(&mut cx.s, o, t2); () };
+            HashMap::insert(&mut cx.locals, l, t2);
+            let f = cx.file;
+            when(tok != HNONE) { let tk = tr(p, cx).tokens[tok]; Vec::push(&mut cx.bind_log, (f, tk.start, tk.end, t2)) },
+        HPat::Const(d, _) =>
+            when(d != HNONE) {
+                let c = ctor_of_decl(p, cx, d);
+                if(c != NONE) {
+                    let (_, result) = ctor_fields(p, cx, c);
+                    fit(cx, at, (String::from("the pattern `") + Tree::text_of(tr(p, cx), cst) + "`").as_str(), result, through_ref(cx, t))
+                } else when(p.decls[d].kind == K_CONST) {
+                    let ct = const_type(p, cx, d);
+                    fit(cx, at, "a pattern", ct, through_ref(cx, t))
                 }
+            },
+        HPat::Tuple(subs, rest) => bind_tuple(p, cx, subs, rest, t, at),
+        HPat::Ctor(d, _, subs, rest) =>
+            let c = if(d == HNONE) { NONE } else if(p.decls[d].kind == K_TYPE) { struct_ctor(p, d) } else { ctor_of_decl(p, cx, d) };
+            if(c == NONE) {
+                for_n(subs.len) { i => let v = fresh(&mut cx.s); bind_pat(p, cx, cx.hir.ids[subs.start + i], v) }
             } else {
-                let ci = ctor_info(p, cx, c);
-                let rfs = Tree::children_of(tr(p, cx), n, Kind::RecordField);
-                for_n(rfs.len()) { i =>
-                    let f = rfs[i];
-                    let (_, ft) = record_field_info(p, cx, ci, &fields, f);
-                    let ft2 = if(ft == NONE) { fresh(&mut cx.s) } else { ft };
-                    let sub = pattern_child(p, cx, f);
-                    if(sub != NONE) { bind_pat(p, cx, sub, ft2) } else {
-                        let ft3 = if(cx.ref_mode == NONE) { ft2 } else { let u = cx.ref_mode == 1; reference(&mut cx.s, u, ft2) };
-                        match(meaning(p, cx, f)) { Some(Target::Binding(l)) => HashMap::insert(&mut cx.locals, l, ft3); (), _ => () }
-                    }
+                let (fields, result) = ctor_fields(p, cx, c);
+                when(p.decls[d].kind == K_CONST) {
+                    let cx2 = find(&cx.s, const_type(p, cx, d));
+                    when(cx.s.nodes[cx2].k == T_FN) { let r = fn_ret(&cx.s, cx2); unify(&mut cx.s, r, result); () }
+                };
+                fit(cx, at, (String::from("the pattern `") + p.decls[c].name.as_str() + "(..)`").as_str(), result, through_ref(cx, t));
+                for_n(subs.len) { i =>
+                    when(i != rest) { let ft = if(i < fields.len()) { fields[i] } else { fresh(&mut cx.s) }; bind_pat(p, cx, cx.hir.ids[subs.start + i], ft) }
                 }
-            }
-        }
-    } else if(k == Kind::LitPat) {
-        let lit = first_expr(p, cx, n);
-        let lt = if(lit == NONE) { literal_type(p, cx, n, t) } else { infer(p, cx, lit, t) };
-        let st = through_ref(cx, t);
-        fit(cx, at, "a pattern", lt, st)
-    } else if(k == Kind::RefPat) {
-        let inner = pattern_child(p, cx, n);
-        let x = find(&cx.s, t);
-        let uniq = Tree::own_token(tr(p, cx), n, "mut").is_some();
-        let it = if(cx.s.nodes[x].k == T_REF) { kid(&cx.s, x, 0) } else {
-            let v = fresh(&mut cx.s);
-            let r = reference(&mut cx.s, uniq, v);
-            fit(cx, at, "a pattern", r, t);
-            v
-        };
-        with_ref_mode(cx, if(uniq) { 1 } else { 0 }) { cx => when(inner != NONE) { bind_pat(p, cx, inner, it) } }
-    } else if(k == Kind::ArrayPat) {
-        let ps = pattern_children(p, cx, n);
-        let el = fresh(&mut cx.s);
-        let x = through_ref(cx, t);
-        when(rest_at(p, cx, &ps) == NONE) { let ft = fixed(cx, el, ps.len() as i64); fit(cx, at, "a pattern", ft, x) };
-        for_n(ps.len()) { i => when(kind_at(p, cx, ps[i]) != Kind::RestPat) { bind_pat(p, cx, ps[i], el) } }
-    } else { () }
+            },
+        HPat::Record(d, _, fsp, _) =>
+            let c = if(d == HNONE) { NONE } else if(p.decls[d].kind == K_TYPE) { struct_ctor(p, d) } else { ctor_of_decl(p, cx, d) };
+            if(c == NONE) {
+                for_n(fsp.len) { i => let v = fresh(&mut cx.s); bind_pat(p, cx, cx.hir.rf[fsp.start + i].val, v) }
+            } else {
+                let (fields, result) = ctor_fields(p, cx, c);
+                let ci = ctor_info(p, cx, c);
+                fit(cx, at, (String::from("the pattern `") + p.decls[c].name.as_str() + "(..)`").as_str(), result, through_ref(cx, t));
+                for_n(fsp.len) { i =>
+                    let rf = cx.hir.rf[fsp.start + i];
+                    let (_, ft) = record_field_ty(p, cx, ci, &fields, rf.name_tok);
+                    bind_pat(p, cx, rf.val, if(ft == NONE) { fresh(&mut cx.s) } else { ft })
+                }
+            },
+        HPat::Lit(tok, _, expr_e) =>
+            let lt = if(expr_e == HNONE) { literal_tok_type(p, cx, tok, t) } else { infer(p, cx, expr_e, t) };
+            fit(cx, at, "a pattern", lt, through_ref(cx, t)),
+        HPat::Ref(inner, uniq) =>
+            let x = find(&cx.s, t);
+            let it = if(cx.s.nodes[x].k == T_REF) { kid(&cx.s, x, 0) } else {
+                let v = fresh(&mut cx.s);
+                let r = reference(&mut cx.s, uniq, v);
+                fit(cx, at, "a pattern", r, t);
+                v
+            };
+            with_ref_mode(cx, if(uniq) { 1 } else { 0 }) { cx => bind_pat(p, cx, inner, it) },
+        HPat::Array(subs, rest) =>
+            let el = fresh(&mut cx.s);
+            let x = through_ref(cx, t);
+            when(rest == HNONE) { let ft = fixed(cx, el, subs.len as i64); fit(cx, at, "a pattern", ft, x) };
+            for_n(subs.len) { i => when(i != rest) { bind_pat(p, cx, cx.hir.ids[subs.start + i], el) } },
+        HPat::Rest(inner, _, _) => when(inner != HNONE) { bind_pat(p, cx, inner, t) }
+    }
 }
 
-fn bind_tuple(p: &Program, cx: &mut Cx, ps: &Vec<usize>, t: usize, at: usize) {
+fn bind_tuple(p: &Program, cx: &mut Cx, subs: HSpan, rest: usize, t: usize, at: usize) {
     let x = through_ref(cx, t);
     let xn = cx.s.nodes[find(&cx.s, x)];
-    let rest = rest_at(p, cx, ps);
-    let count = ps.len();
-    let spread = if(rest == NONE) { NONE } else { pattern_child(p, cx, ps[rest]) };
-    if(spread != NONE and { rest + 1 == count }) {
+    let count = subs.len;
+    let spread = if(rest == HNONE) { HNONE } else {
+        match(cx.hir.pt[cx.hir.ids[subs.start + rest]]) { HPat::Rest(inner, _, _) => inner, _ => HNONE }
+    };
+    if(spread != HNONE and { rest + 1 == count }) {
         let mut cur = x;
         for_n(rest) { i =>
             let c = find(&cx.s, cur);
@@ -2057,42 +1905,29 @@ fn bind_tuple(p: &Program, cx: &mut Cx, ps: &Vec<usize>, t: usize, at: usize) {
                     fit(cx, at, "a tuple pattern", whole, c);
                     (h0, r0)
                 };
-            bind_pat(p, cx, ps[i], h);
+            bind_pat(p, cx, cx.hir.ids[subs.start + i], h);
             cur = r
         };
         bind_pat(p, cx, spread, cur)
-    } else if(rest != NONE and { xn.k == T_TUPLE }) {
+    } else if(rest != HNONE and { xn.k == T_TUPLE }) {
         let xs = parts(&cx.s, find(&cx.s, x));
         let after = count - rest - 1;
         let pre = if(rest < xs.len()) { rest } else { xs.len() };
-        for_n(pre) { i => bind_pat(p, cx, ps[i], xs[i]) };
+        for_n(pre) { i => bind_pat(p, cx, cx.hir.ids[subs.start + i], xs[i]) };
         let post = if(after < xs.len()) { after } else { xs.len() };
-        for_n(post) { i => bind_pat(p, cx, ps[rest + 1 + i], xs[xs.len() - after + i]) }
+        for_n(post) { i => bind_pat(p, cx, cx.hir.ids[subs.start + rest + 1 + i], xs[xs.len() - after + i]) }
     } else {
         let mut ts = Vec::with_capacity(count);
         for_n(count) { _ => let v = fresh(&mut cx.s); Vec::push(&mut ts, v) };
         let tt = tuple(&mut cx.s, &ts);
         fit(cx, at, "a tuple pattern", tt, x);
-        for_n(count) { i => bind_pat(p, cx, ps[i], ts[i]) }
+        for_n(count) { i => bind_pat(p, cx, cx.hir.ids[subs.start + i], ts[i]) }
     }
 }
 
 fn through_ref(cx: &Cx, t: usize) -> usize {
     let x = find(&cx.s, t);
     if(cx.s.nodes[x].k == T_REF) { find(&cx.s, kid(&cx.s, x, 0)) } else { x }
-}
-
-fn pattern_children(p: &Program, cx: &Cx, n: usize) -> Vec<usize> {
-    let t = tr(p, cx);
-    let kids = Tree::children(t, n);
-    let mut out = Vec::new();
-    for_n(kids.len()) { k => when(is_pattern(Tree::kind(t, kids[k]))) { Vec::push(&mut out, kids[k]) } };
-    out
-}
-fn rest_at(p: &Program, cx: &Cx, ps: &Vec<usize>) -> usize {
-    let mut found = NONE;
-    for_n(ps.len()) { k => when(kind_at(p, cx, ps[k]) == Kind::RestPat) { found = k } };
-    found
 }
 
 // ---------------------------------------------------------------- functions
@@ -2105,7 +1940,6 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
     cx.peqs = Vec::new();
     cx.assumed = Vec::new();
     cx.litvars = Vec::new();
-    cx.expr_log = Vec::new();
     cx.bind_log = Vec::new();
     cx.effs = Vec::new();
     cx.ref_mode = NONE;
@@ -2147,16 +1981,18 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
     let fx = find(&cx.s, open(p, cx, ty, 0));
     let params = fn_params(&cx.s, fx);
     cx.ret_ty = fn_ret(&cx.s, fx);
-    let ps = Tree::fn_params(ftree(p, file), node);
-    let lim = if(ps.len() < params.len()) { ps.len() } else { params.len() };
-    for_n(lim) { k => let pat = pattern_child(p, cx, ps[k]); when(pat != NONE) { bind_pat(p, cx, pat, params[k]) } };
+    let bi = ensure_body(p, &mut cx.hir, file, module, NONE, node, false);
+    let root_cl = cx.hir.cl[cx.hir.bodies[bi].root];
+    let lim = if(root_cl.pats.len < params.len()) { root_cl.pats.len } else { params.len() };
+    for_n(lim) { k => bind_pat(p, cx, cx.hir.ids[root_cl.pats.start + k], params[k]) };
     when(Tree::fn_body(ftree(p, file), node)) { b =>
         cx.err_stmt = start_of(p, cx, b);
         let want = cx.ret_ty;
-        let r = infer_block(p, cx, b, want);
+        let r = infer_stmts(p, cx, root_cl.stmts, want);
         let at = start_of(p, cx, b);
-        let stmts = Tree::statements(ftree(p, file), b);
-        when(stmts.len() > 0) { cx.err_stmt = start_of(p, cx, stmts[stmts.len() - 1]) };
+        when(root_cl.stmts.len > 0) {
+            cx.err_stmt = start_of(p, cx, cx.hir.st_cst[cx.hir.ids[root_cl.stmts.start + root_cl.stmts.len - 1]])
+        };
         fit(cx, at, "the result of a clause", want, r)
     };
     cx.open_lits = Vec::new();
@@ -2211,13 +2047,15 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
         }
     };
     if(cx.record_hover) {
-        for_n(cx.expr_log.len()) { k =>
-            let (f, n, t) = cx.expr_log[k];
-            Vec::push(&mut cx.all_expr_tys, (f, n, t));
-            let text = show(&cx.s, t, false);
-            let (a, b) = Tree::span(ftree(p, f), n);
-            Vec::push(&mut cx.out_spans, (f, a, b));
-            Vec::push(&mut cx.out_texts, text)
+        let b_rec = cx.hir.bodies[bi];
+        for_range(b_rec.ex_start, b_rec.ex_end) { e =>
+            let t = cx.hir.ex_ty[e];
+            when(t != NONE) {
+                let text = show(&cx.s, t, false);
+                let (a, b) = Tree::span(ftree(p, file), cx.hir.ex_cst[e]);
+                Vec::push(&mut cx.out_spans, (file, a, b));
+                Vec::push(&mut cx.out_texts, text)
+            }
         };
         for_n(cx.bind_log.len()) { k =>
             let (f, a, b, t) = cx.bind_log[k];
@@ -2227,13 +2065,11 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
             Vec::push(&mut cx.out_texts, text)
         }
     } else {
-        for_n(cx.expr_log.len()) { k => Vec::push(&mut cx.all_expr_tys, cx.expr_log[k]) };
         for_n(cx.bind_log.len()) { k => let (f, a, _, t) = cx.bind_log[k]; Vec::push(&mut cx.all_bind_tys, (f, a, t)) };
         let fkey = file * 10000000 + node;
         let idx = cx.saved_locals.len();
         HashMap::insert(&mut cx.fn_saved, fkey, idx);
         Vec::push(&mut cx.saved_locals, replace(&mut cx.locals, HashMap::new()));
-        Vec::push(&mut cx.saved_log, replace(&mut cx.expr_log, Vec::new()));
         Vec::push(&mut cx.saved_lits, replace(&mut cx.open_lits, Vec::new()));
         Vec::push(&mut cx.saved_quiet, cx.effs.len() == 0)
     }

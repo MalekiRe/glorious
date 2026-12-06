@@ -13,6 +13,7 @@ use crate::front::names::{Program, Target, refers_at, NO};
 use crate::front::names::{K_CTOR, K_TYPE, K_EFFECT, K_TRAIT, K_FIELD};
 use crate::front::names::model::{ftree, S_TYPE, S_TRAIT, S_VALUE, S_EFFECT};
 use crate::front::names::scope::{lookup_in, path_text, is_inherent};
+use crate::front::hir::{Hir, new_hir};
 use crate::front::types::model::{Store, new_store, NONE, T_CON, T_TUPLE, T_PARAM, T_LIFE};
 use crate::front::types::model::{fresh, con, con0, tuple, reference, life, rigid, param, callable, effect, assoc, head_id, name_id, find, subst, parts as ty_parts, scalar_name, index_of};
 
@@ -77,14 +78,11 @@ pub struct Cx {
     pub assumed: Vec<BoundI>,
     pub litvars: Vec<usize>,
     pub open_lits: Vec<usize>,
-    pub expr_log: Vec<(usize, usize, usize)>,
-    pub all_expr_tys: Vec<(usize, usize, usize)>,
     pub all_bind_tys: Vec<(usize, usize, usize)>,
     pub all_call_targs: Vec<(usize, usize, Vec<usize>)>,
     pub record_hover: Bool,
     pub fn_saved: HashMap<usize, usize>,
     pub saved_locals: Vec<HashMap<usize, usize>>,
-    pub saved_log: Vec<Vec<(usize, usize, usize)>>,
     pub saved_lits: Vec<Vec<usize>>,
     pub saved_quiet: Vec<Bool>,
     pub bind_log: Vec<(usize, usize, usize, usize)>,
@@ -103,7 +101,8 @@ pub struct Cx {
     pub langs: Vec<(String, usize)>,
     pub projs: Vec<Proj>,
     pub consts: Vec<(usize, usize)>,
-    pub main_effs: Vec<usize>
+    pub main_effs: Vec<usize>,
+    pub hir: Hir
 }
 
 pub struct Pend { pub trait_decl: usize, pub subject: usize, pub args: usize, pub file: usize, pub at: usize, pub stmt: usize, pub done: Bool }
@@ -129,11 +128,11 @@ pub fn new_cx(p: &Program) -> Cx {
         impl_sig: HashMap::new(), inherent: HashMap::new(), errors: Vec::new(),
         err_file: NONE, err_stmt: NONE, err_within: String::new(), coercions: Vec::new(), impls_of: HashMap::new(),
         file: 0, module: 0, locals: HashMap::new(), pends: Vec::new(), peqs: Vec::new(), assumed: Vec::new(), litvars: Vec::new(), open_lits: Vec::new(),
-        expr_log: Vec::new(), all_expr_tys: Vec::new(), all_bind_tys: Vec::new(), all_call_targs: Vec::new(), record_hover: true,
-        fn_saved: HashMap::new(), saved_locals: Vec::new(), saved_log: Vec::new(), saved_lits: Vec::new(), saved_quiet: Vec::new(),
+        all_bind_tys: Vec::new(), all_call_targs: Vec::new(), record_hover: true,
+        fn_saved: HashMap::new(), saved_locals: Vec::new(), saved_lits: Vec::new(), saved_quiet: Vec::new(),
         bind_log: Vec::new(), self_ty: NONE, ret_ty: NONE, gx_names: Vec::new(), gx_tys: Vec::new(),
         out_spans: Vec::new(), out_texts: Vec::new(), trial_failed: false, effs: Vec::new(), ref_mode: NONE, spread_arms: false, lazy: NONE, index_write: NONE, langs: Vec::new(),
-        projs: Vec::new(), consts: Vec::new(), main_effs: Vec::new()
+        projs: Vec::new(), consts: Vec::new(), main_effs: Vec::new(), hir: new_hir()
     }
 }
 
