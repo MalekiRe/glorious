@@ -616,26 +616,18 @@ fn abort<T>(message: &str) -> T {
     fixed_get(no_elements(), 0)
 }
 fn unreachable<T>(message: &str) -> T where T: Use<[1, 1]> { abort(message) }
-// What an `Option` or a `Result` has, asked of it as a value's own: `o.map(f)`.
-// (An `Option<T>` is a `Result<T, ()>`, so each is both's.)
+// What an `Option` or a `Result` has beyond the built-in `if`, `else`, `and`,
+// `or`, `not`, and `option` coercion: borrowing predicates, reference views,
+// and aborting unwraps. (An `Option<T>` is a `Result<T, ()>`, so each is both's.)
 impl<T, E> Result<T, E> {
     fn is_some(value: &Self) -> Bool { match(value) { &Ok(_) => true, &Err(_) => false } }
     fn is_none(value: &Self) -> Bool { match(value) { &Ok(_) => false, &Err(_) => true } }
     fn is_ok(value: &Self) -> Bool { match(value) { &Ok(_) => true, &Err(_) => false } }
     fn is_err(value: &Self) -> Bool { match(value) { &Ok(_) => false, &Err(_) => true } }
+    fn as_ref<'a>(value: &'a Self) -> Result<&'a T, &'a E> where T: Use<[1, 1]>, E: Use<[1, 1]> { match(value) { &Ok(x) => Ok(x), &Err(e) => Err(e) } }
+    fn as_mut<'a>(value: &'a mut Self) -> Result<&'a mut T, &'a mut E> where T: Use<[1, 1]>, E: Use<[1, 1]> { match(value) { &mut Ok(x) => Ok(x), &mut Err(e) => Err(e) } }
     fn unwrap(value: Self) -> T where T: Use<[1, 1]> { match(value) { Ok(x) => x, Err(_) => abort("unwrap of nothing") } }
     fn expect(value: Self, message: &str) -> T where T: Use<[1, 1]> { match(value) { Ok(x) => x, Err(_) => abort(message) } }
-    fn unwrap_or(value: Self, other: T) -> T { match(value) { Ok(x) => discard(other); x, Err(_) => other } }
-    fn unwrap_or_else<e: EffectRow>(value: Self, other: fn(E) -> T / {| e}) -> T / {| e} where T: Use<[1, 1]>, E: Use<[1, 1]> { match(value) { Ok(x) => x, Err(e) => other(e) } }
-    fn map<V, e: EffectRow>(value: Self, f: fn(T) -> V / {| e}) -> Result<V, E> / {| e} where V: Use<[1, 1]>, T: Use<[1, 1]> { match(value) { Ok(x) => Ok(f(x)), Err(e) => Err(e) } }
-    fn map_err<V, e: EffectRow>(value: Self, f: fn(E) -> V / {| e}) -> Result<T, V> / {| e} where V: Use<[1, 1]>, E: Use<[1, 1]> { match(value) { Ok(x) => Ok(x), Err(e) => Err(f(e)) } }
-    fn and_then<V, e: EffectRow>(value: Self, f: fn(T) -> Result<V, E> / {| e}) -> Result<V, E> / {| e} where V: Use<[1, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]> { match(value) { Ok(x) => f(x), Err(e) => Err(e) } }
-    fn or_else<V, e: EffectRow>(value: Self, f: fn(E) -> Result<T, V> / {| e}) -> Result<T, V> / {| e} where V: Use<[1, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]> { match(value) { Ok(x) => Ok(x), Err(e) => f(e) } }
-    fn ok_or<D>(value: Self, error: D) -> Result<T, D> where T: Use<[1, 1]> { match(value) { Ok(x) => discard(error); Ok(x), Err(_) => Err(error) } }
-    fn ok(value: Self) -> Option<T> where T: Use<[1, 1]> { match(value) { Ok(x) => Some(x), Err(_) => None } }
-    fn filter<e: EffectRow>(value: Self, keep: for<'a> fn(&'a T) -> Bool / {| e}) -> Result<T, ()> / {| e} {
-        match(value) { Ok(x) => if(keep(&x)) { Ok(x) } else { discard(x); Err(()) }, Err(_) => Err(()) }
-    }
 }
 fn assert(condition: Result<(), ()>) { match(condition) { Ok(_) => (), Err(_) => abort("assertion failed") } }
 fn assert_message(condition: Result<(), ()>, message: &str) { match(condition) { Ok(_) => (), Err(_) => abort(message) } }

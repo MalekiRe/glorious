@@ -4756,9 +4756,8 @@ error: the operator `<>` is brought in with one fixity where it already has anot
 #### case
 #### The standard library, `std`, written in the language: a program that
 #### names it has it.
-use std::result::{map, map_err, and_then, ok, err, is_err};
 fn half(n: i64) -> Result<i64, &'static str> { if(n % 2 == 0) { Ok(n / 2) } else { Err("odd") } }
-fn main() -> Bool { say_debug(map(half(4), { x => x + 1 })); say_debug(map_err(half(3), { e => e.len() })); say_debug(and_then(half(8), half)); say_debug(ok(half(3))); say_debug(err(half(3))); is_err(half(1)) }
+fn main() -> Bool { say_debug(half(4) and { x => Ok(x + 1) }); say_debug(half(3) or { e => Err(e.len()) }); say_debug(half(8) and half); say_debug(option(half(3))); say_debug(option(not(half(3)))); half(1).is_err() }
 #### expect
 Ok(3)
 Err(3)
@@ -4892,7 +4891,7 @@ Some(1024)
 7
 #### case
 use std::option;
-fn main() -> i64 { say_debug(option::map(Some(2), { x => x + 1 })); say(option::unwrap_or(None, 7)); say_debug(option::zip(Some(1), Some('a'))); say_debug(option::and_then(Some(3), { x => if(x > 2) { Some(x * 2) } else { None } })); say(option::is_none(option::filter(Some(4), { x => x > 5 }))); option::fold(Some(5), 1, fn(a, b) { a + b }) }
+fn main() -> i64 { say_debug(option(if(Some(2)) { x => x + 1 })); let n: Option<i64> = None; say(n else { 7 }); say_debug(option::zip(Some(1), Some('a'))); say_debug(Some(3) and { x => if(x > 2) { Some(x * 2) } else { None } }); say((Some(4) and { x => if(x > 5) { Some(x) } else { None } }).is_none()); if(Some(5)) { x => 1 + x } else { 1 } }
 #### expect
 Some(3)
 7
@@ -5734,10 +5733,10 @@ fn main() -> i64 { 1 }
 1
 #### case
 #![no_std]
-use std::option::unwrap_or;
+use std::option::take;
 fn main() { 1 }
 #### expect
-error: `use std::option::unwrap_or`: there is no module `std::option`
+error: `use std::option::take`: there is no module `std::option`
 #### case
 #### Attributes: the ones the language has, and no other.
 #[non_exhaustive]
@@ -6871,11 +6870,11 @@ Some(9)
 0
 #### case
 #### `core` and `alloc` are the library's other names for what `std` has.
-use core::option::{is_some, unwrap_or};
+use core::option::{zip, take};
 use alloc::vec::{sort, reverse};
 use alloc::collections::{VecDeque};
 use alloc::collections::map;
-fn main() -> i64 { let mut q = VecDeque::new(); VecDeque::push_back(&mut q, 3); say_debug(sort([3, 1, 2])); say(unwrap_or(VecDeque::pop_front(&mut q), 0)); let m = map::insert(map::new(), 1, 2); say(map::len(&m)); 0 }
+fn main() -> i64 { let mut q = VecDeque::new(); VecDeque::push_back(&mut q, 3); say_debug(sort([3, 1, 2])); say(VecDeque::pop_front(&mut q) else { 0 }); let m = map::insert(map::new(), 1, 2); say(map::len(&m)); 0 }
 #### expect
 [1, 2, 3]
 3
@@ -11795,22 +11794,21 @@ fn main() -> i64 { discard(parse(9)); discard(parse(3)); 0 }
 #### expect
 0
 #### case
-#### What the library's functions are given and do not keep is destroyed:
-#### `unwrap_or`, `ok_or` and `zip` let go of what they do not give back.
-use std::option::{unwrap_or, ok_or, zip};
-use std::result::{};
+#### What the library's functions and operators do not keep is destroyed:
+#### `else`, `or` and `zip` let go of what they do not give back.
+use std::option::zip;
 fn s(t: &str) -> String { String::from(t) }
 fn main() -> usize {
-    let a = unwrap_or(Some(s("kept")), s("dropped"));
-    let b = match(ok_or(Some(s("ok")), s("dropped"))) { Ok(t) => t.len(), Err(t) => t.len() };
+    let a = Some(s("kept")) else { s("dropped") };
+    let b = match(Some(s("ok")) or { Err(s("dropped")) }) { Ok(t) => t.len(), Err(t) => t.len() };
     let none1: Option<String> = None;
     let none2: Option<String> = None;
     let c = match(zip(Some(s("x")), none1)) { Some(_) => 1, None => 0 };
     let d = match(zip(none2, Some(s("y")))) { Some(_) => 1, None => 0 };
     let r: Result<String, String> = Ok(s("r"));
-    let e = std::result::unwrap_or(r, s("dropped")).len();
+    let e = (r else { s("dropped") }).len();
     let r2: Result<String, String> = Err(s("error"));
-    let f = std::result::unwrap_or(r2, s("other")).len();
+    let f = (r2 else { s("other") }).len();
     say(a.len() + b + c + d + e + f);
     0
 }
@@ -11818,22 +11816,22 @@ fn main() -> usize {
 12
 0
 #### case
-#### The prelude's too, each value once: `Result::unwrap_or`'s other value,
-#### `ok_or`'s error, what `filter` does not keep, and the parts of tuples
-#### compared after the first that tells them apart.
+#### The prelude's operators too: `else` and `or` do not evaluate their unused
+#### fallbacks, `and` lets go of rejected values, and tuple comparisons drop
+#### parts after the first that tells them apart.
 struct D(i64)
 impl Drop for D { fn drop(d: &mut D) { std::host::console(fn() { say(d.0) }) } }
 impl Eq for D { fn ==(a: D, b: D) -> Bool { eq(&a, &b) } fn eq(a: &D, b: &D) -> Bool { a.0 == b.0 } }
 impl Ord for D { fn <(a: D, b: D) -> Bool { lt(&a, &b) } fn lt(a: &D, b: &D) -> Bool { a.0 < b.0 } }
 fn main() -> i64 {
     let r: Option<D> = Some(D(1));
-    let x = r.unwrap_or(D(2));
+    let x = r else { D(2) };
     say(100);
     let e: Option<D> = Some(D(3));
-    let y = e.ok_or(D(4));
+    let y = e or { Err(D(4)) };
     say(101);
     let f: Option<D> = Some(D(5));
-    let z = f.filter({ d => d.0 > 10 });
+    let z = f and { d => if(d.0 > 10) { Some(d) } else { discard(d); None } };
     say(102);
     say((1, D(6)) == (2, D(7)));
     say((1, D(8), D(9)) == (1, D(10), D(11)));
@@ -11841,9 +11839,7 @@ fn main() -> i64 {
     0
 }
 #### expect
-2
 100
-4
 101
 5
 102
@@ -11883,7 +11879,7 @@ fn main() -> i64 {
     match(Json::parse("{\"id\": 42, \"method\": \"initialize\"}")) {
         Ok(v) =>
             match(Json::get(&v, "id")) { Some(id) => say_debug(Json::as_i64(id)), None => say("no id") };
-            match(Json::get(&v, "method")) { Some(m) => say_debug(Json::as_str(m).map(fn(s) { s.len() })), None => say("no method") },
+            match(Json::get(&v, "method")) { Some(m) => say_debug(option(if(Json::as_str(m)) { s => s.len() })), None => say("no method") },
         Err(_) => say("bad")
     };
     0
@@ -11944,7 +11940,7 @@ fn main() -> i64 {
     };
     say(m.len());
     match(m.get(&String::from("k3"))) { Some(v) => say(v.len()), None => say(0) };
-    say_debug(m.remove(&String::from("k0")).map(fn(v) { v.len() }));
+    say_debug(option(if(m.remove(&String::from("k0"))) { v => v.len() }));
     say(m.contains_key(&String::from("k0")));
     let mut s = HashSet::new();
     say(s.insert(String::from("a")));
@@ -12284,13 +12280,13 @@ fn main() -> i64 { f(&Some(4)) }
 #### expect
 1
 #### case
-#### An `Option`'s and a `Result`'s functions as their own: `a.map(f)`;
-#### `half(4).is_ok()` borrows the value made where it is called on.
-fn main() -> i64 { let a = Some(3); let b = a.map({ x => x + 1 }).unwrap_or(0); let c: Option<i64> = None; b + c.unwrap_or(10) }
+#### An `Option`'s and a `Result`'s methods and built-in operators (`if`, `else`,
+#### `and`, `or`, `not`): `half(4).is_ok()` borrows the value made where it is called on.
+fn main() -> i64 { let a = Some(3); let b = if(a) { x => x + 1 } else { 0 }; let c: Option<i64> = None; b + (c else { 10 }) }
 #### expect
 14
 #### case
-fn main() -> i64 { let a = Some(3); say(a.is_some()); say_debug(a.map({ x => x * 2 })); let n: Option<i64> = None; say(n.is_none()); say_debug(a.and_then({ x => if(x > 2) { Some(x) } else { None } })); say_debug(n.ok_or("none")); a.unwrap() + a.expect("there") }
+fn main() -> i64 { let a = Some(3); say(a.is_some()); say_debug(option(if(a) { x => x * 2 })); let n: Option<i64> = None; say(n.is_none()); say_debug(a and { x => if(x > 2) { Some(x) } else { None } }); say_debug(n or { Err("none") }); a.unwrap() + a.expect("there") }
 #### expect
 true
 Some(6)
@@ -12300,20 +12296,20 @@ Err("none")
 6
 #### case
 fn half(x: i64) -> Result<i64, &'static str> { if(x % 2 == 0) { Ok(x / 2) } else { Err("odd") } }
-fn main() -> i64 { say_debug(half(3).map_err({ e => String::from(e) + "!" })); say(half(4).is_ok()); half(8).unwrap_or(0) }
+fn main() -> i64 { say_debug(half(3) or { e => Err(String::from(e) + "!") }); say(half(4).is_ok()); half(8) else { 0 } }
 #### expect
 Err("odd!")
 true
 4
 #### case
-fn main() -> i64 { let a = Some(3); say_debug(a.filter({ x => *x > 5 })); say_debug(a.filter({ x => *x > 1 })); 0 }
+fn main() -> i64 { let a = Some(3); say_debug(a and { x => if(x > 5) { Some(x) } else { None } }); say_debug(a and { x => if(x > 1) { Some(x) } else { None } }); 0 }
 #### expect
 None
 Some(3)
 0
 #### case
 #### A text's functions, brought in, called with a dot.
-fn main() -> usize { let s = "  Hello "; say(s.trim().to_uppercase()); say("42".parse_int().unwrap_or(0) + 1); say("abc".starts_with("ab")); len("a b c".split_whitespace()) }
+fn main() -> usize { let s = "  Hello "; say(s.trim().to_uppercase()); say(("42".parse_int() else { 0 }) + 1); say("abc".starts_with("ab")); len("a b c".split_whitespace()) }
 #### expect
 HELLO
 43
@@ -12364,7 +12360,7 @@ fn main() -> i64 { let mut v = Vec::new(); v.push(1); v.push(2); v.push(3); let 
 60
 #### case
 use std::iterator::{map, sum};
-fn main() -> i64 { let mut v = Vec::new(); v.push(4); let a = Some(3).map({ x => x + 1 }).unwrap_or(0); let n: i64 = v.iter().map({ x => *x }).sum(); a + n }
+fn main() -> i64 { let mut v = Vec::new(); v.push(4); let a = if(Some(3)) { x => x + 1 } else { 0 }; let n: i64 = v.iter().map({ x => *x }).sum(); a + n }
 #### expect
 8
 #### case
@@ -12962,7 +12958,7 @@ const TEXT: (usize, Bool, usize) = {
     s.push_str("héllo");
     s.push(',');
     s.push_str(" wörld");
-    (s.len(), s.as_str() == "héllo, wörld", s.as_str().find("wö").unwrap_or(99))
+    (s.len(), s.as_str() == "héllo, wörld", s.as_str().find("wö") else { 99 })
 };
 const BYTES: u32 = { let mut v: Vec<u8> = Vec::new(); v.push(7u8); v.push(200u8); v.push(1u8); v[0] as u32 * 1000u32 + v[1] as u32 + v[2] as u32 };
 const STRUCTS: u32 = {
