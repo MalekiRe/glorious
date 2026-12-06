@@ -10,7 +10,7 @@ use crate::stage2::core::{empty};
 use crate::stage2::lower::types::{Types, Ty, Hint, SigEntry, NO, ANY_NAME, FIXED_NAME, LEN_BASE};
 use crate::stage2::lower::types::{list_vec, unit_ty, int_ty, ref_ty, scalar_ty, tuple_ty, data_ty};
 use crate::stage2::lower::types::{sig_of_fn, find_data, find_op, ctor_fields_of, place_ty, fixed_elem};
-use crate::stage2::lower::layout::{Cache, new_cache, lay_of, holds, reaches, boxes_of};
+use crate::stage2::lower::layout::{Cache, new_cache, lay_of, holds, reaches, freeze_ty, boxes_of};
 
 struct Lw { env: Vec<usize>, locals: Vec<usize>, error: String }
 
@@ -562,7 +562,29 @@ pub fn lowered(p: &mut Program, t: &mut Types) -> String {
             let caps = laids_of(p, t, &mut c, &cv);
             let ret = lay_of(p, t, &mut c, e.ret);
             let rp = not(reaches(t, &mut c, e.ret));
-            Vec::push(&mut sigs, Sig { known: true, params: params, caps: caps, ret: ret, ret_plain: rp, attrs: empty() })
+            let attrs = if(e.param_refs.len == 0) { empty() } else {
+                let start = p.texts.len();
+                let mut i = 0;
+                while({ i < pv.len() }) {
+                    let pr = if(i < e.param_refs.len) { t.lists[e.param_refs.start + i] } else { 2 };
+                    let a = match(t.tys[pv[i]]) {
+                        Ty::Ref(inner) =>
+                            let base = if(pr == 1) { String::from("noalias") }
+                                else if(pr == 0 and { freeze_ty(t, &mut c, inner) }) { String::from("noalias readonly") }
+                                else { String::new() };
+                            let sz = if(undecided(t, &mut c, inner)) { 0 } else { lay_of(p, t, &mut c, inner).size };
+                            if(sz > 0) {
+                                let d = String::from("dereferenceable(") + sz.to_string().as_str() + ")";
+                                if(base.is_empty()) { d } else { base + " " + d.as_str() }
+                            } else { base },
+                        _ => String::new()
+                    };
+                    Vec::push(&mut p.texts, a);
+                    i = i + 1
+                };
+                Span { start: start, len: pv.len() }
+            };
+            Vec::push(&mut sigs, Sig { known: true, params: params, caps: caps, ret: ret, ret_plain: rp, attrs: attrs })
         };
         k = k + 1
     };

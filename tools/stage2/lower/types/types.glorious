@@ -39,8 +39,9 @@ pub enum Hint { Ty(usize), Handler(usize) }
 impl Use<[0, *]> for Hint {}
 
 // A function at its monomorphic signature (`SigEntry`): its hints, a run of
-// `clause_hints`, each a run of `hints`.
-pub struct SigEntry { pub fun: usize, pub caps: Span, pub params: Span, pub ret: usize, pub eff: Span, pub hints: Span }
+// `clause_hints`, each a run of `hints`; `param_refs` a run of `lists`
+// recording written reference params (0 `&`, 1 `&mut`, 2 other).
+pub struct SigEntry { pub fun: usize, pub caps: Span, pub params: Span, pub ret: usize, pub eff: Span, pub hints: Span, pub param_refs: Span }
 impl Use<[0, *]> for SigEntry {}
 
 // A declared type at its arguments, its constructors a run of `ctors`, each
@@ -64,6 +65,8 @@ pub struct Types {
     pub datas: Vec<Data>,
     pub ctors: Vec<(usize, Span)>,
     pub ops: Vec<OpInst>,
+    pub unsafe_cell: usize,
+    pub ptr_types: Vec<usize>,
     pub main_hints: Span,
     by_fn: Vec<usize>,
     data_at: HashMap<usize, usize>,
@@ -295,6 +298,6 @@ pub fn fixed_elem(t: &Types, ty: usize) -> Option<usize> {
 
 pub fn new_types() -> Types {
     Types { tys: Vec::new(), lists: Vec::new(), rows: Vec::new(), made: HashMap::new(), sigs: Vec::new(), hints: Vec::new(),
-            clause_hints: Vec::new(), datas: Vec::new(), ctors: Vec::new(), ops: Vec::new(), main_hints: empty(),
+            clause_hints: Vec::new(), datas: Vec::new(), ctors: Vec::new(), ops: Vec::new(), unsafe_cell: NO, ptr_types: Vec::new(), main_hints: empty(),
             by_fn: Vec::new(), data_at: HashMap::new(), op_at: HashMap::new() }
 }

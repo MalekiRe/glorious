@@ -59,6 +59,7 @@ effect CoreEmit {
     [1, 1] emit_ctors(xs: Vec<(usize, Span)>) -> Span
     [1, 1] emit_op(o: OpInst) -> ()
     [1, 1] emit_static(bytes: Vec<u8>) -> usize
+    [1, 1] set_special_tys(uc: usize, ptrs: Vec<usize>) -> ()
     [1, 1] record_ctor_name(tag: usize, name: String) -> ()
     [1, 1] fn_ty_is_never(fty: usize) -> Bool
 }
@@ -238,7 +239,7 @@ fn finish_clause(ofn: &mut OpenFn, oc: OpenClause, body_hs: (usize, Span)) / {Co
     push_fn_clause(ofn, cid, hs)
 }
 
-fn close_fn(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize, eff: Vec<(usize, Span)>) -> usize / {CoreEmit} {
+fn close_fn_refs(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize, eff: Vec<(usize, Span)>, param_refs: Span) -> usize / {CoreEmit} {
     let OpenFn { id, clauses, chints } = ofn;
     let cs = emit_nums(clauses);
     finish_fn_slot(id, cs);
@@ -246,8 +247,12 @@ fn close_fn(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize, eff: 
     let params_s = emit_ty_list(params);
     let eff_s = emit_row(eff);
     let hs = emit_chint_list(chints);
-    emit_sig(SigEntry { fun: id, caps: caps_s, params: params_s, ret: ret, eff: eff_s, hints: hs });
+    emit_sig(SigEntry { fun: id, caps: caps_s, params: params_s, ret: ret, eff: eff_s, hints: hs, param_refs: param_refs });
     id
+}
+
+fn close_fn(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize, eff: Vec<(usize, Span)>) -> usize / {CoreEmit} {
+    close_fn_refs(ofn, caps, params, ret, eff, empty())
 }
 
 fn close_fn_ty(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize, eff: Vec<(usize, Span)>) -> (usize, usize) / {CoreEmit} {
@@ -258,7 +263,7 @@ fn close_fn_ty(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize, ef
     let params_s = emit_ty_list(params);
     let eff_s = emit_row(eff);
     let hs = emit_chint_list(chints);
-    emit_sig(SigEntry { fun: id, caps: caps_s, params: params_s, ret: ret, eff: eff_s, hints: hs });
+    emit_sig(SigEntry { fun: id, caps: caps_s, params: params_s, ret: ret, eff: eff_s, hints: hs, param_refs: empty() });
     let fp_s = if(params_s.len == 0) { empty() } else { params_s };
     let ef_s = if(eff_s.len == 0) { empty() } else { eff_s };
     let fty = emit_ty(Ty::Fn(fp_s, ret, ef_s, false, false, empty()));
@@ -4571,7 +4576,22 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
         }
     };
     finish_clause(&mut ofn, oc, body_tm);
-    let _ = close_fn(ofn, Vec::new(), param_tys, rty, eff);
+    let param_refs = if(Tree::kind(t, node) == Kind::ExternFn) { empty() } else {
+        let decl_ps = fn_params(&cx.s, find(&cx.s, sig.ty));
+        let mut refs: Vec<usize> = Vec::with_capacity(param_tys.len());
+        let mut any_ref = false;
+        let mut ri = 0;
+        while({ ri < param_tys.len() }) {
+            let rk = if(ri < decl_ps.len()) {
+                let dn = cx.s.nodes[find(&cx.s, decl_ps[ri])];
+                if(dn.k == T_REF) { any_ref = true; if(dn.h == 1) { 1 } else { 0 } } else { 2 }
+            } else { 2 };
+            Vec::push(&mut refs, rk);
+            ri = ri + 1
+        };
+        if(any_ref) { emit_ty_list(refs) } else { empty() }
+    };
+    let _ = close_fn_refs(ofn, Vec::new(), param_tys, rty, eff, param_refs);
     ()
     };
     le.cur_rigids = prev_rigids;
@@ -4638,6 +4658,8 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
         // Index constructors by owning type decl, and find Result, StrRef, PtrMut, and main.
         let mut main_decl = NONE;
         let mut ptr_mut_decl = NONE;
+        let mut ptr_decl = NONE;
+        let mut uc_decl = NONE;
         let mut d = 0;
         while({ d < p.decls.len() }) {
             if(p.decls[d].kind == K_CTOR and { p.decls[d].owner != NAMES_NO }) {
@@ -4653,13 +4675,20 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
             if(p.decls[d].kind == K_TYPE and { p.decls[d].name.as_str() == "Result" }) { le.bool_decl = d } else { () };
             if(p.decls[d].kind == K_TYPE and { p.decls[d].name.as_str() == "StrRef" }) { le.strref_decl = d } else { () };
             if(p.decls[d].kind == K_TYPE and { p.decls[d].name.as_str() == "PtrMut" }) { ptr_mut_decl = d } else { () };
+            if(p.decls[d].kind == K_TYPE and { p.decls[d].name.as_str() == "Ptr" }) { ptr_decl = d } else { () };
+            if(p.decls[d].kind == K_TYPE and { p.decls[d].name.as_str() == "UnsafeCell" }) { uc_decl = d } else { () };
             if(p.decls[d].kind == K_FN and { p.decls[d].global.as_str() == "main" }) { main_decl = d } else { () };
             d = d + 1
         };
+        let mut ptr_ids: Vec<usize> = Vec::new();
         if(ptr_mut_decl != NONE) {
+            Vec::push(&mut ptr_ids, type_id_of(&mut le, ptr_mut_decl));
             let pmcs = ctors_of_type(&le, ptr_mut_decl);
             if(pmcs.len() > 0) { le.ptr_mut_tag = ctor_tag_of(p, &mut le, pmcs[0]) } else { () }
         } else { () };
+        if(ptr_decl != NONE) { Vec::push(&mut ptr_ids, type_id_of(&mut le, ptr_decl)) } else { () };
+        let uc_id = if(uc_decl != NONE) { type_id_of(&mut le, uc_decl) } else { NO };
+        set_special_tys(uc_id, ptr_ids);
         let bd = le.bool_decl;
         if(bd != NONE) {
             let tid = type_id_of(&mut le, bd);
@@ -4833,6 +4862,9 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
                     HashMap::insert(&mut static_keys, key, j);
                     j
             },
+        set_special_tys(uc, ptrs) =>
+            types.unsafe_cell = uc;
+            types.ptr_types = ptrs; (),
         record_ctor_name(tag, name) =>
             while({ ctors.len() <= tag }) { Vec::push(&mut ctors, String::new()) };
             Vec::replace(&mut ctors, tag, name); (),

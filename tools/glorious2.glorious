@@ -195,7 +195,8 @@ fn run_native(prog: &mut stage2::core::Program, ctors: &Vec<String>, links: &Vec
             Vec::push(&mut cc, clone(&opt_flag));
             Vec::push(&mut cc, String::from("-flto=thin"));
             Vec::push(&mut cc, String::from("-fuse-ld=lld"));
-            Vec::push(&mut cc, String::from("-Wl,--thinlto-jobs=") + jobs.to_string().as_str())
+            Vec::push(&mut cc, String::from("-Wl,--thinlto-jobs=") + jobs.to_string().as_str());
+            Vec::push(&mut cc, String::from("-Wl,--thinlto-cache-dir=") + cache_root.as_str() + "/thinlto")
         } else { () };
         let mut oi = 0;
         while({ oi < obj_files.len() }) { Vec::push(&mut cc, clone(&obj_files[oi])); oi = oi + 1 };

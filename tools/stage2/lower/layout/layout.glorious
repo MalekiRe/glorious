@@ -305,6 +305,41 @@ pub fn reaches(t: &Types, c: &mut Cache, ty: usize) -> Bool {
     }
 }
 
+// Whether nothing in a value's own bytes may change while a `&` to it is live
+// (Rust's `Freeze`): contains no `UnsafeCell` except behind a pointer/ref/box.
+fn freeze_go(t: &Types, c: &mut Cache, seen: &mut Vec<usize>, ty: usize) -> Bool {
+    match(t.tys[ty]) {
+        Ty::Tuple(fs) => let mut k = 0; let mut all = true; while({ all and { k < fs.len } }) { all = freeze_go(t, c, seen, t.lists[fs.start + k]); k = k + 1 }; all,
+        Ty::Data(name, args) =>
+            if(name == t.unsafe_cell or { name == ANY_NAME }) { false }
+            else if(contains(&t.ptr_types, name)) { true }
+            else if(name == FIXED_NAME) { if(args.len > 0) { freeze_go(t, c, seen, t.lists[args.start]) } else { false } }
+            else if(contains(seen, ty) or { holds(t, c, ty) }) { true }
+            else { match(find_data(t, ty)) {
+                Some(cs) =>
+                    let depth = seen.len();
+                    Vec::push(seen, ty);
+                    let mut all = true;
+                    let mut k = 0;
+                    while({ all and { k < cs.len } }) {
+                        let (_, fs) = t.ctors[cs.start + k];
+                        let mut i = 0;
+                        while({ all and { i < fs.len } }) { all = freeze_go(t, c, seen, t.lists[fs.start + i]); i = i + 1 };
+                        k = k + 1
+                    };
+                    Vec::truncate(seen, depth);
+                    all,
+                None => false
+            } },
+        _ => true
+    }
+}
+
+pub fn freeze_ty(t: &Types, c: &mut Cache, ty: usize) -> Bool {
+    let mut seen: Vec<usize> = Vec::new();
+    freeze_go(t, c, &mut seen, ty)
+}
+
 // ---------------------------------------------------------------- boxes
 
 // The boxes a layout names, outermost first (`Lay.boxes`), onto `out`, each
