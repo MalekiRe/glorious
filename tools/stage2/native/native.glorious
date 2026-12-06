@@ -64,7 +64,8 @@ struct FnSt {
     stack_envs: HashMap<String, Bool>, heap_envs: HashMap<String, Bool>, consumed_slot: Bool,
     deferred_stores: HashMap<String, Vec<(usize, String, String)>>, slot_deps: HashMap<String, Vec<String>>,
     had_deferred: Bool, had_tail_call: Bool,
-    reuse: Vec<(usize, usize, String, usize)>, reusing: Bool, reuse_gone: HashMap<usize, Bool>
+    reuse: Vec<(usize, usize, String, usize)>, reusing: Bool, reuse_gone: HashMap<usize, Bool>,
+    local_labels: Vec<(String, String, Laid)>, cap_labels: HashMap<String, Vec<(usize, usize)>>
 }
 
 fn new_fn_st() -> FnSt {
@@ -73,7 +74,8 @@ fn new_fn_st() -> FnSt {
            self_cap_slots: Vec::new(), self_cap_fields: Vec::new(),
            looped: false, statics: Vec::new(), stack_envs: HashMap::new(), heap_envs: HashMap::new(), consumed_slot: false,
            deferred_stores: HashMap::new(), slot_deps: HashMap::new(), had_deferred: false, had_tail_call: false,
-           reuse: Vec::new(), reusing: false, reuse_gone: HashMap::new() }
+           reuse: Vec::new(), reusing: false, reuse_gone: HashMap::new(),
+           local_labels: Vec::new(), cap_labels: HashMap::new() }
 }
 
 // The function being written (`f`), and what the module needs besides (`St`).
@@ -571,6 +573,28 @@ fn spec_locals(n: usize, spec: &Vec<(usize, usize)>) -> Vec<usize> {
 
 const REF_BASE: usize = 1000000000;
 const HANDLER_BASE: usize = 2000000000;
+const LABEL_BASE: usize = 500000000000;
+
+fn is_local_label(f: &Frame, v: usize) -> Bool {
+    match(known_of(f, v)) { Some((kf, _)) => kf >= LABEL_BASE, None => false }
+}
+
+fn local_label_jump(s: &mut St, p: &Program, f: &Frame, fa: Atom, av: &Vec<Atom>) -> Bool {
+    match(fa) {
+        Atom::Var(c) => match(known_of(f, c)) {
+            Some((kf, _)) =>
+                if(kf >= LABEL_BASE) {
+                    let entry = &s.f.local_labels[kf - LABEL_BASE];
+                    let (slot, join, lret) = (clone(&entry.0), clone(&entry.1), entry.2);
+                    when(av.len() > 0 and { not(is_nothing(p, lret)) }) { put(s, p, f, slot.as_str(), lret, av[0]) };
+                    emit_br(s, join.as_str());
+                    true
+                } else { false },
+            None => false
+        },
+        _ => false
+    }
+}
 
 fn insert_sorted_pair(v: &mut Vec<(usize, usize)>, e: (usize, usize)) {
     let mut at_ = v.len();
@@ -2415,12 +2439,21 @@ fn tm(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, n0: usize, ret: Laid, ou
                         defer_code_store(s, q.as_str(), q.as_str(), nm.as_str());
                         store_ptr_at(s, env.as_str(), q.as_str(), 8);
                         when(env.as_str() != "null" and { not(has(&f.outlive, n)) }) { link_slot_dep(s, q.as_str(), env.as_str()) };
+                        when(env.as_str() != "null") {
+                            for_n(cv.len()) { j =>
+                                match(cv[j]) {
+                                    Atom::Var(v) => when(known_of(f, v)) { kn => when(kn.0 >= LABEL_BASE) { HashMap::push_at(&mut s.f.cap_labels, clone(&env), (j, kn.0)) } },
+                                    _ => ()
+                                }
+                            }
+                        };
                         HashMap::insert(&mut f.known, n, (fun, env));
                         HashMap::insert(&mut f.key_of, n, k); ()
                 };
                 n = n + 1; t = body,
             Tm::Call(fa, a, body) =>
                 let av = atoms_of(p, a);
+                if(local_label_jump(s, p, f, fa, &av)) { going = false } else {
                 let cons = consume_str(f, n);
                 let try_cons = cons.is_empty() or { not(may_need(g, f, fa)) };
                 if(try_cons and { cons_call(s, p, g, f, n, fa, &av, body) }) { going = false } else {
@@ -2440,10 +2473,11 @@ fn tm(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, n0: usize, ret: Laid, ou
                         }
                     };
                     if(settle_call(s, p, gives_of(p, f, fa, l), raw.as_str(), q.as_str(), l)) { n = n + 1; t = body } else { going = false }
-                },
+                } },
             Tm::Tail(fa, a) =>
                 going = false;
                 let av = atoms_of(p, a);
+                if(local_label_jump(s, p, f, fa, &av)) { () } else {
                 let cons = consume_str(f, n);
                 if(f.leave_on) {
                     let (slot, join, rl) = (clone(&f.leave_slot), clone(&f.leave_join), f.ret_like);
@@ -2472,7 +2506,7 @@ fn tm(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, n0: usize, ret: Laid, ou
                         let rt = ret_ty(p, ret);
                         ir_ret(s, rt.as_str(), raw.as_str())
                     }
-                },
+                } },
             Tm::Lend(_, r, th, pre, post, body) =>
                 let (q, l) = (f_slot_raw(s, f, n), f_lay(s, p, f, n));
                 let mut all = atoms_of(p, pre);
@@ -2843,11 +2877,16 @@ fn inlinable(s: &mut St, p: &Program, g: &Prog, f: &Frame, fa: Atom, av: &Vec<At
     match(fa) {
         Atom::Var(c) => match(known_of(f, c)) {
             Some((gf, env)) =>
+                if(gf >= LABEL_BASE) { None } else {
                 let kc = key_of(f, c);
                 let mut spec = if(kc != NO) { key_spec(s, kc) } else { Vec::new() };
                 let ks = known_spec(f, 0, av);
                 for_n(ks.len()) { z => Vec::push(&mut spec, ks[z]) };
-                if(not(small_fn(s, p, g, gf, &spec))) { None } else {
+                let force_lbl = (env.as_str() != "null" and { HashMap::contains_key(&s.f.cap_labels, &env) }) or {
+                    any_of(av.len()) { i => match(av[i]) { Atom::Var(v) => is_local_label(f, v), _ => false } }
+                };
+                let ok_sz = small_fn(s, p, g, gf, &spec) or { force_lbl and { gf < p.fns.len() } and { not(bhas(&g.cyclic, gf)) } and { not(contains_n(&s.inlining, gf)) } and { s.inlining.len() <= 30 } };
+                if(not(ok_sz)) { None } else {
                     match(sig_of(p, gf)) {
                         None => None,
                         Some(sg) =>
@@ -2861,7 +2900,7 @@ fn inlinable(s: &mut St, p: &Program, g: &Prog, f: &Frame, fa: Atom, av: &Vec<At
                                 }
                             }
                     }
-                },
+                } },
             None => None
         },
         _ => None
@@ -3054,7 +3093,18 @@ fn inline_at_body(s: &mut St, p: &Program, g: &Prog, gf: usize, sg: Sig, spec: &
     bind_spec_known(s, spec, &shared, &mut known, &mut kof, &mut rkof, true);
     let pre = fresh_label(s, "in");
     let pre_c = ir_fmt((&pre, "c"));
-    let ks = spec_locals(args, spec);
+    let mut ks = spec_locals(args, spec);
+    when(env != "null") {
+        let ek = String::from(env);
+        when(HashMap::get(&s.f.cap_labels, &ek)) { cls =>
+            let np = sg.params.len;
+            for_n(cls.len()) { z =>
+                let (cj, kf) = cls[z];
+                HashMap::insert(&mut known, np + cj, (kf, String::from("null")));
+                Vec::push(&mut ks, np + cj)
+            }
+        }
+    };
     emit_clauses(s, p, g, gf, sg, &shared, &known, &kof, &rkof, &ks, pre_c.as_str(), true, false, consumed.as_str(), leave_on, leave_join.as_str(), leave_slot.as_str(), ret_like, ret, out)
 }
 
@@ -3141,8 +3191,130 @@ fn alloc_scope_id(s: &mut St) -> String {
     id
 }
 
+fn atom_is_var(a: Atom, v: usize) -> Bool { match(a) { Atom::Var(x) => x == v, _ => false } }
+
+fn span_has_var(p: &Program, sp: Span, v: usize) -> Bool { any_of(sp.len) { k => atom_is_var(p.atoms[sp.start + k], v) } }
+
+// Whether `var_idx` inside `gf` only ever jumps directly or via non-cyclic
+// inlined calls/closures (never crossing a Guard/Handle cleanup or escaping).
+fn local_label_only(p: &Program, g: &Prog, gf: usize, var_idx: usize, depth: usize) -> Bool {
+    if(depth == 0 or { gf >= p.fns.len() } or { bhas(&g.cyclic, gf) } or { bhas(&g.cold, gf) }) { false }
+    else {
+        match(sig_of(p, gf)) {
+            None => false,
+            Some(sg) =>
+                let cs = p.fns[gf];
+                let (np, nc) = (sg.params.len, sg.caps.len);
+                cs.len > 0 and { all_of(cs.len) { ci =>
+                    let cl = clause_at(p, cs, ci);
+                    let pat_ok = var_idx >= cl.pats.len or { match(p.pats[p.nums[cl.pats.start + var_idx]]) { Pat::Wild => true, _ => false } };
+                    if(not(pat_ok)) { false } else {
+                        let mut ok = true;
+                        let mut clos: HashMap<usize, usize> = HashMap::new();
+                        let mut lbl_clos: HashMap<usize, (usize, usize)> = HashMap::new();
+                        let mut n = np + nc + binds_count(p, cl);
+                        let mut t = cl.body;
+                        let mut going = true;
+                        while({ going and { ok } }) {
+                            match(p.tms[t]) {
+                                Tm::Ret(a) => ok = not(atom_is_var(a, var_idx)) and { match(a) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } }; going = false,
+                                Tm::Raise(_, a) => ok = not(span_has_var(p, a, var_idx)) and { all_of(a.len) { k => match(p.atoms[a.start + k]) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } } }; going = false,
+                                Tm::Let(r, b) =>
+                                    match(r) {
+                                        Rhs::Closure(h, caps) =>
+                                            HashMap::insert(&mut clos, n, h);
+                                            let mut hit = NO;
+                                            for_n(caps.len) { k =>
+                                                match(p.atoms[caps.start + k]) {
+                                                    Atom::Var(x) =>
+                                                        if(x == var_idx) { if(hit == NO) { hit = k } else { ok = false } }
+                                                        else when(HashMap::contains_key(&lbl_clos, &x)) { ok = false },
+                                                    _ => ()
+                                                }
+                                            };
+                                            when(ok and { hit != NO }) {
+                                                let h_var = arity(p, h) + hit;
+                                                if(local_label_only(p, g, h, h_var, depth - 1)) { HashMap::insert(&mut lbl_clos, n, (h, h_var)); () } else { ok = false }
+                                            },
+                                        Rhs::Atom(a) => ok = not(atom_is_var(a, var_idx)) and { match(a) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } },
+                                        Rhs::Construct(_, a) => ok = not(span_has_var(p, a, var_idx)) and { all_of(a.len) { k => match(p.atoms[a.start + k]) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } } },
+                                        Rhs::Place(v, _) => ok = v != var_idx and { not(HashMap::contains_key(&lbl_clos, &v)) },
+                                        Rhs::Prim(_, a) => ok = not(span_has_var(p, a, var_idx))
+                                    };
+                                    n = n + 1; t = b,
+                                Tm::Call(fa, a, b) =>
+                                    let direct = atom_is_var(fa, var_idx);
+                                    let is_lbl_c = match(fa) { Atom::Var(x) => HashMap::contains_key(&lbl_clos, &x), _ => false };
+                                    if(not(direct) and { not(is_lbl_c) }) {
+                                        for_n(a.len) { j =>
+                                            match(p.atoms[a.start + j]) {
+                                                Atom::Var(x) =>
+                                                    if(x == var_idx) {
+                                                        match(fa) {
+                                                            Atom::Var(fv) => match(HashMap::get(&clos, &fv)) {
+                                                                Some(h) => when(not(local_label_only(p, g, *h, j, depth - 1))) { ok = false },
+                                                                None => ok = false
+                                                            },
+                                                            _ => ok = false
+                                                        }
+                                                    } else when(HashMap::contains_key(&lbl_clos, &x)) { ok = false },
+                                                _ => ()
+                                            }
+                                        }
+                                    } else {
+                                        when(span_has_var(p, a, var_idx) or { any_of(a.len) { j => match(p.atoms[a.start + j]) { Atom::Var(x) => HashMap::contains_key(&lbl_clos, &x), _ => false } } }) { ok = false }
+                                    };
+                                    n = n + 1; t = b,
+                                Tm::Tail(fa, a) =>
+                                    let direct = atom_is_var(fa, var_idx);
+                                    let is_lbl_c = match(fa) { Atom::Var(x) => HashMap::contains_key(&lbl_clos, &x), _ => false };
+                                    if(not(direct) and { not(is_lbl_c) }) {
+                                        for_n(a.len) { j =>
+                                            match(p.atoms[a.start + j]) {
+                                                Atom::Var(x) =>
+                                                    if(x == var_idx) {
+                                                        match(fa) {
+                                                            Atom::Var(fv) => match(HashMap::get(&clos, &fv)) {
+                                                                Some(h) => when(not(local_label_only(p, g, *h, j, depth - 1))) { ok = false },
+                                                                None => ok = false
+                                                            },
+                                                            _ => ok = false
+                                                        }
+                                                    } else when(HashMap::contains_key(&lbl_clos, &x)) { ok = false },
+                                                _ => ()
+                                            }
+                                        }
+                                    } else {
+                                        when(span_has_var(p, a, var_idx) or { any_of(a.len) { j => match(p.atoms[a.start + j]) { Atom::Var(x) => HashMap::contains_key(&lbl_clos, &x), _ => false } } }) { ok = false }
+                                    };
+                                    going = false,
+                                Tm::Host(_, a, b) => ok = not(span_has_var(p, a, var_idx)) and { all_of(a.len) { k => match(p.atoms[a.start + k]) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } } }; n = n + 1; t = b,
+                                Tm::Mem(_, a, b) => ok = not(span_has_var(p, a, var_idx)) and { all_of(a.len) { k => match(p.atoms[a.start + k]) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } } }; n = n + 1; t = b,
+                                Tm::Perform(_, a, b) => ok = not(span_has_var(p, a, var_idx)) and { all_of(a.len) { k => match(p.atoms[a.start + k]) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } } }; n = n + 1; t = b,
+                                Tm::Label(th, b) => ok = not(atom_is_var(th, var_idx)) and { match(th) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } }; n = n + 1; t = b,
+                                Tm::LabelTail(th) => ok = not(atom_is_var(th, var_idx)) and { match(th) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } }; going = false,
+                                Tm::Guard(c1, th, b) => ok = not(atom_is_var(c1, var_idx)) and { not(atom_is_var(th, var_idx)) } and { match(c1) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } } and { match(th) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } }; n = n + 1; t = b,
+                                Tm::GuardTail(c1, th) => ok = not(atom_is_var(c1, var_idx)) and { not(atom_is_var(th, var_idx)) } and { match(c1) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } } and { match(th) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } }; going = false,
+                                Tm::Handle(_, _, caps, th, b) => ok = not(atom_is_var(th, var_idx)) and { not(span_has_var(p, caps, var_idx)) } and { match(th) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } } and { all_of(caps.len) { k => match(p.atoms[caps.start + k]) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } } }; n = n + 1; t = b,
+                                Tm::HandleTail(_, _, caps, th) => ok = not(atom_is_var(th, var_idx)) and { not(span_has_var(p, caps, var_idx)) } and { match(th) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } } and { all_of(caps.len) { k => match(p.atoms[caps.start + k]) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } } }; going = false,
+                                Tm::Cancel(x, b) => ok = not(atom_is_var(x, var_idx)) and { match(x) { Atom::Var(v) => not(HashMap::contains_key(&lbl_clos, &v)), _ => true } }; n = n + 1; t = b,
+                                Tm::Cell(i, th, b) => ok = not(atom_is_var(i, var_idx)) and { not(atom_is_var(th, var_idx)) } and { match(th) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } }; n = n + 1; t = b,
+                                Tm::CellL(_, i, th, b) => ok = not(atom_is_var(i, var_idx)) and { not(atom_is_var(th, var_idx)) } and { match(th) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } }; n = n + 1; t = b,
+                                Tm::CellTail(i, th) => ok = not(atom_is_var(i, var_idx)) and { not(atom_is_var(th, var_idx)) } and { match(th) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } }; going = false,
+                                Tm::CellTailL(_, i, th) => ok = not(atom_is_var(i, var_idx)) and { not(atom_is_var(th, var_idx)) } and { match(th) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } }; going = false,
+                                Tm::Lend(_, r, th, pre, post, b) => ok = not(atom_is_var(r, var_idx)) and { not(atom_is_var(th, var_idx)) } and { not(span_has_var(p, pre, var_idx)) } and { not(span_has_var(p, post, var_idx)) } and { match(th) { Atom::Var(x) => not(HashMap::contains_key(&lbl_clos, &x)), _ => true } }; n = n + 1; t = b
+                            }
+                        };
+                        ok
+                    }
+                } }
+        }
+    }
+}
+
 fn label_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, thunk: Atom, q: &str, l: Laid) -> Bool {
     let mut plain = NO;
+    let mut local_gf = NO;
     let mut penv = String::new();
     match(thunk) {
         Atom::Var(c) => when(known_of(f, c)) { kn =>
@@ -3154,7 +3326,11 @@ fn label_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, thunk: Atom, q: &st
                     let first_bind = cl.pats.len > 0 and { match(p.pats[p.nums[cl.pats.start]]) { Pat::Bind => true, _ => false } };
                     not(first_bind or { tm_uses(p, 0, cl.body) })
                 };
-                when(unused) { plain = gf; penv = env }
+                if(unused) { plain = gf }
+                else if(not(contains_n(&s.inlining, gf)) and { s.inlining.len() <= 20 } and { local_label_only(p, g, gf, 0, 5) }) {
+                    local_gf = gf
+                } else { () };
+                when(plain != NO or { local_gf != NO }) { penv = env }
             }
         },
         _ => ()
@@ -3176,6 +3352,23 @@ fn label_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, thunk: Atom, q: &st
         } else {
             let lays = vec1(callable_laid(g));
             call_with_args(s, p, f, thunk, &lays, vec1(String::from("{ptr, ptr} zeroinitializer")), l, q, false, true)
+        };
+        settle_call(s, p, r, raw.as_str(), q, l)
+    } else if(local_gf != NO) {
+        let gf = local_gf;
+        let sg = match(sig_of(p, gf)) { Some(x) => x, None => Sig { known: false, params: empty(), caps: empty(), ret: l, ret_plain: false, attrs: empty() } };
+        let r = gives_of(p, f, thunk, l);
+        let dummy = entry_slot(s, callable_laid(g), "loclbl");
+        when(g.rel.on) { ir(s, ("store {ptr, ptr} zeroinitializer, ptr ", &dummy, ", align 8")) };
+        let noargs: Vec<Atom> = Vec::new();
+        let spec = called_spec(s, g, f, thunk, &noargs);
+        let ps = vec1(dummy);
+        let raw = with_joined(s, p, sg.ret, q) { s, slot, ok =>
+            let lid = s.f.local_labels.len();
+            Vec::push(&mut s.f.local_labels, (clone(&slot), clone(&ok), sg.ret));
+            let mut kn0: HashMap<usize, (usize, String)> = HashMap::new();
+            HashMap::insert(&mut kn0, 0, (LABEL_BASE + lid, String::from("null")));
+            inline_at(s, p, g, gf, &spec, penv.as_str(), &ps, kn0, HashMap::new(), 1, sg.ret, slot.as_str(), true, ok, clone(&slot), false, String::from("false"))
         };
         settle_call(s, p, r, raw.as_str(), q, l)
     } else {
