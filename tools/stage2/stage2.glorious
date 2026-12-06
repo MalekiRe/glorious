@@ -14,3 +14,4 @@ pub mod hints;
 pub mod comptime;
 pub mod native;
 pub mod elab;
+pub mod direct;

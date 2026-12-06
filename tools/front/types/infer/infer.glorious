@@ -2959,6 +2959,7 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
     k = 0;
     while({ k < cx.expr_log.len() }) {
         let (f, n, t) = cx.expr_log[k];
+        Vec::push(&mut cx.all_expr_tys, (f, n, t));
         let text = show(&cx.s, t, false);
         let (a, b) = Tree::span(ftree(p, f), n);
         Vec::push(&mut cx.out_spans, (f, a, b));
