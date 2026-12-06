@@ -23,7 +23,7 @@ use crate::front::types::model::{
     find, kid, parts, fn_params, fn_ret, fn_row, subst,
     T_CON, T_TUPLE, T_FN, T_REF, T_RIGID, T_LIFE, T_PARAM, T_EFF, T_ROW, NONE
 };
-use crate::front::types::declare::{fn_sig, ctor_info, type_info, lookup, last_name_token};
+use crate::front::types::declare::{fn_sig, impl_fn_sig, method_sig, ctor_info, type_info, lookup, last_name_token};
 use crate::stage2::core::{
     Span, empty, Atom, IntOp, Prim, Rhs, MemOp, Pat, Tm, Clause, Program, new_program
 };
@@ -214,13 +214,16 @@ fn close_fn(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize, eff: 
 
 // ---------------------------------------------------------------- compiler state & lookup
 
-// A specialized top-level function waiting in the demand-driven worklist.
+// A specialized function (top-level `decl` OR `impl_fn_idx` in `cx.impl_fns`)
+// waiting in the demand-driven worklist.
 struct WorkItem {
     decl: usize,
+    impl_fn_idx: usize,
     spec_id: usize,
     fn_ty_store: usize,
     rigids: Vec<(usize, usize)>,
-    params: Vec<usize>
+    params: Vec<usize>,
+    self_ty_store: usize
 }
 
 // Per-program metadata (decl -> Core IDs & concrete Lower::Types IDs).
@@ -236,16 +239,18 @@ struct LowerEnv {
     next_op_id: usize,
     // Emitted Data / OpInst dedup
     datas_done: HashMap<usize, Bool>,
-    ops_done: HashMap<usize, Bool>,
-    // Specialized top-level fn key ("decl#core_fty") -> (Core fn id, Core fn ty)
+    ops_done: HashMap<String, Bool>,
+    // Specialized fn key ("d:decl#fty" or "i:j#fty") -> (Core fn id, Core fn ty)
     fn_specs: HashMap<String, (usize, usize)>,
-    // Worklist of specialized top-level functions still to lower
+    // Worklist of specialized functions still to lower
     todo: Vec<WorkItem>,
     // Active type substitution for the function currently being lowered
     cur_rigids: Vec<(usize, usize)>,
     cur_params: Vec<usize>,
-    // Expression type index: (file, node) -> Cx store ty
+    cur_self_ty: usize,
+    // Expression & pattern-binding type indices: (file, node/byte) -> Cx store ty
     expr_tys: HashMap<usize, usize>,
+    bind_tys: HashMap<usize, usize>,
     // Type decl -> ordered list of constructor decls
     ctors_of: HashMap<usize, Vec<usize>>,
     // Intrinsic scalar / lang type IDs
@@ -413,41 +418,66 @@ fn ensure_data(p: &Source, cx: &mut Cx, le: &mut LowerEnv, decl: usize, store_ta
     }
 }
 
-fn ensure_op(p: &Source, cx: &mut Cx, le: &mut LowerEnv, op_decl: usize) -> usize / {CoreEmit, LowerErr} {
+fn ensure_op_at(p: &Source, cx: &mut Cx, le: &mut LowerEnv, op_decl: usize, eff_targs_store: &Vec<usize>) -> (usize, Span) / {CoreEmit, LowerErr} {
     let oid = op_id_of(le, op_decl);
-    if(HashMap::contains_key(&le.ops_done, &oid)) { oid } else {
-        HashMap::insert(&mut le.ops_done, oid, true);
+    let mut core_targs: Vec<usize> = Vec::new();
+    let mut resolved_et: Vec<usize> = Vec::new();
+    let mut ti = 0;
+    while({ ti < eff_targs_store.len() }) {
+        let rt = resolve_store_ty(cx, le, eff_targs_store[ti]);
+        Vec::push(&mut resolved_et, rt);
+        if(rt != NONE and { cx.s.nodes[rt].k == T_LIFE }) { () }
+        else { Vec::push(&mut core_targs, lower_ty(p, cx, le, rt)) };
+        ti = ti + 1
+    };
+    let mut okey = oid.to_string();
+    ti = 0;
+    while({ ti < core_targs.len() }) { okey.push_str("#"); okey.push_str(core_targs[ti].to_string().as_str()); ti = ti + 1 };
+    let args_s = emit_ty_list(core_targs);
+    if(HashMap::contains_key(&le.ops_done, &okey)) { (oid, args_s) } else {
+        HashMap::insert(&mut le.ops_done, okey, true);
         let sig = fn_sig(p, cx, op_decl);
-        let ps = fn_params(&cx.s, sig.ty);
+        let op_ty = if(resolved_et.len() > 0) { subst(&mut cx.s, sig.ty, &resolved_et) } else { sig.ty };
+        let ps = fn_params(&cx.s, op_ty);
         let mut pts: Vec<usize> = Vec::new();
         let mut i = 0;
         while({ i < ps.len() }) { Vec::push(&mut pts, lower_ty(p, cx, le, ps[i])); i = i + 1 };
         let pl = emit_ty_list(pts);
-        let r0 = find(&cx.s, fn_ret(&cx.s, sig.ty));
-        let is_nev = cx.s.nodes[r0].k == T_CON and { is_never_name(cx.s.heads[cx.s.nodes[r0].h].name.as_str()) };
+        let r_raw = fn_ret(&cx.s, op_ty);
+        let r0 = resolve_store_ty(cx, le, r_raw);
+        let is_nev = r0 != NONE and { cx.s.nodes[r0].k == T_CON } and { is_never_name(cx.s.heads[cx.s.nodes[r0].h].name.as_str()) };
         let res = if(is_nev) { NO } else { lower_ty(p, cx, le, r0) };
-        emit_op(OpInst { op: oid, args: empty(), payload: pl, result: res });
-        oid
+        emit_op(OpInst { op: oid, args: args_s, payload: pl, result: res });
+        (oid, args_s)
     }
+}
+
+fn ensure_op(p: &Source, cx: &mut Cx, le: &mut LowerEnv, op_decl: usize) -> usize / {CoreEmit, LowerErr} {
+    let none: Vec<usize> = Vec::new();
+    let (oid, _) = ensure_op_at(p, cx, le, op_decl, &none);
+    oid
 }
 
 fn lower_row(p: &Source, cx: &mut Cx, le: &mut LowerEnv, effs: &Vec<usize>) -> Vec<(usize, Span)> / {CoreEmit, LowerErr} {
     let mut out: Vec<(usize, Span)> = Vec::new();
     let mut i = 0;
     while({ i < effs.len() }) {
-        let ex = find(&cx.s, effs[i]);
-        let en = cx.s.nodes[ex];
-        if(en.k == T_EFF or { en.k == T_CON }) {
-            let ed = cx.s.heads[en.h].decl;
-            if(ed != NONE and { p.decls[ed].kind == K_EFFECT }) {
-                let mut d = 0;
-                while({ d < p.decls.len() }) {
-                    if(p.decls[d].kind == K_OP and { p.decls[d].owner == ed }) {
-                        let oid = ensure_op(p, cx, le, d);
-                        Vec::push(&mut out, (oid, empty()))
-                    } else { () };
-                    d = d + 1
-                }
+        let ex = resolve_store_ty(cx, le, effs[i]);
+        if(ex != NONE) {
+            let en = cx.s.nodes[ex];
+            if(en.k == T_EFF or { en.k == T_CON }) {
+                let ed = cx.s.heads[en.h].decl;
+                let etargs = parts(&cx.s, ex);
+                if(ed != NONE and { p.decls[ed].kind == K_EFFECT }) {
+                    let mut d = 0;
+                    while({ d < p.decls.len() }) {
+                        if(p.decls[d].kind == K_OP and { p.decls[d].owner == ed }) {
+                            let (oid, as_) = ensure_op_at(p, cx, le, d, &etargs);
+                            Vec::push(&mut out, (oid, as_))
+                        } else { () };
+                        d = d + 1
+                    }
+                } else { () }
             } else { () }
         } else { () };
         i = i + 1
@@ -602,7 +632,7 @@ fn ensure_fn_at(p: &Source, cx: &mut Cx, le: &mut LowerEnv, decl: usize, call_ty
     let sig = fn_sig(p, cx, decl);
     let concrete_store = if(call_ty_store != NONE) { resolve_store_ty(cx, le, call_ty_store) } else { sig.ty };
     let fty = lower_ty(p, cx, le, concrete_store);
-    let key = decl.to_string() + "#" + fty.to_string().as_str();
+    let key = String::from("d:") + decl.to_string().as_str() + "#" + fty.to_string().as_str();
     match(HashMap::get(&le.fn_specs, &key)) {
         Some(pair) => *pair,
         None =>
@@ -624,13 +654,117 @@ fn ensure_fn_at(p: &Source, cx: &mut Cx, le: &mut LowerEnv, decl: usize, call_ty
             let dref = &p.decls[decl];
             let id = reserve_fn(clone(&dref.global));
             HashMap::insert(&mut le.fn_specs, key, (id, fty));
-            Vec::push(&mut le.todo, WorkItem { decl: decl, spec_id: id, fn_ty_store: concrete_store, rigids: rigids, params: resolved_targs });
+            Vec::push(&mut le.todo, WorkItem { decl: decl, impl_fn_idx: NONE, spec_id: id, fn_ty_store: concrete_store, rigids: rigids, params: resolved_targs, self_ty_store: NONE });
+            (id, fty)
+    }
+}
+
+fn ensure_impl_fn_at(p: &Source, cx: &mut Cx, le: &mut LowerEnv, impl_fn_idx: usize, self_store_ty: usize, call_ty_store: usize) -> (usize, usize) / {CoreEmit, LowerErr} {
+    let (ii, fnode) = cx.impl_fns[impl_fn_idx];
+    let im = cx.impls[ii];
+    let sig = impl_fn_sig(p, cx, impl_fn_idx);
+    let mut targs: Vec<usize> = Vec::new();
+    match_targs(cx, im.self_ty, self_store_ty, &mut targs, 0);
+    if(call_ty_store != NONE) { match_targs(cx, sig.ty, call_ty_store, &mut targs, 0) } else { () };
+    let mut resolved_targs: Vec<usize> = Vec::new();
+    let mut ti = 0;
+    while({ ti < targs.len() }) { Vec::push(&mut resolved_targs, resolve_store_ty(cx, le, targs[ti])); ti = ti + 1 };
+    let inst_ty = if(call_ty_store != NONE and { cx.s.nodes[find(&cx.s, call_ty_store)].k == T_FN }) {
+        resolve_store_ty(cx, le, call_ty_store)
+    } else if(resolved_targs.len() > 0) {
+        subst(&mut cx.s, sig.ty, &resolved_targs)
+    } else { sig.ty };
+    let fty = lower_ty(p, cx, le, inst_ty);
+    let key = String::from("i:") + impl_fn_idx.to_string().as_str() + "#" + fty.to_string().as_str();
+    match(HashMap::get(&le.fn_specs, &key)) {
+        Some(pair) => *pair,
+        None =>
+            let mut rigids: Vec<(usize, usize)> = Vec::new();
+            let mut gi = 0;
+            while({ gi < sig.glen }) {
+                let gp = cx.gparams[sig.gstart + gi];
+                let rt = if(gi < resolved_targs.len()) { resolved_targs[gi] } else { NONE };
+                if(rt != NONE) { Vec::push(&mut rigids, (gp.name, rt)) } else { () };
+                gi = gi + 1
+            };
+            let fname = String::from(Tree::name_text(ftree(p, im.file), fnode));
+            let id = reserve_fn(String::from("%impl_") + impl_fn_idx.to_string().as_str() + "_" + fname.as_str());
+            HashMap::insert(&mut le.fn_specs, key, (id, fty));
+            Vec::push(&mut le.todo, WorkItem { decl: NONE, impl_fn_idx: impl_fn_idx, spec_id: id, fn_ty_store: inst_ty, rigids: rigids, params: resolved_targs, self_ty_store: self_store_ty });
             (id, fty)
     }
 }
 
 fn ensure_fn(p: &Source, cx: &mut Cx, le: &mut LowerEnv, decl: usize) -> (usize, usize) / {CoreEmit, LowerErr} {
     ensure_fn_at(p, cx, le, decl, NONE)
+}
+
+fn strip_refs_store(cx: &Cx, le: &LowerEnv, t0: usize) -> usize {
+    let mut x = resolve_store_ty(cx, le, t0);
+    while({ x != NONE and { cx.s.nodes[x].k == T_REF } }) {
+        x = resolve_store_ty(cx, le, kid(&cx.s, x, 0))
+    };
+    x
+}
+
+fn self_matches(cx: &Cx, pat: usize, concrete: usize) -> Bool {
+    if(pat == NONE or { concrete == NONE }) { false } else {
+        let px = find(&cx.s, pat);
+        let ax = find(&cx.s, concrete);
+        let pn = cx.s.nodes[px];
+        let an = cx.s.nodes[ax];
+        if(pn.k == T_PARAM) { true }
+        else if(pn.k == T_CON and { an.k == T_CON }) {
+            let ph = &cx.s.heads[pn.h];
+            let ah = &cx.s.heads[an.h];
+            (ph.decl != NONE and { ph.decl == ah.decl }) or { ph.name.as_str() == ah.name.as_str() }
+        } else if(pn.k == T_TUPLE and { an.k == T_TUPLE }) { pn.n == an.n }
+        else if(pn.k == T_REF and { an.k == T_REF }) { self_matches(cx, kid(&cx.s, px, 0), kid(&cx.s, ax, 0)) }
+        else { false }
+    }
+}
+
+// Resolve a dot-method / trait-method / inherent-method statically to a monomorphized Core fn.
+// Returns `Some((fn_id, core_fty, wants_ref_first_param))`.
+fn resolve_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty: usize, mname: &str, trait_hint: usize, call_ty_store: usize) -> Option<(usize, usize, Bool)> / {CoreEmit, LowerErr} {
+    let base = strip_refs_store(cx, le, recv_store_ty);
+    if(base == NONE) { None } else {
+        let bn = cx.s.nodes[base];
+        // 1. Inherent method lookup when no specific trait was requested.
+        let inh_decl = if(trait_hint == NONE and { bn.k == T_CON }) {
+            let hd = cx.s.heads[bn.h].decl;
+            let hnm = clone(&cx.s.heads[bn.h].name);
+            let k1 = if(hd != NONE) { hd.to_string() + "#" + mname } else { hnm + "#" + mname };
+            match(HashMap::get(&cx.inherent, &k1)) { Some(d) => *d, None => NONE }
+        } else { NONE };
+        if(inh_decl != NONE) {
+            let sig = fn_sig(p, cx, inh_decl);
+            let ps0 = fn_params(&cx.s, sig.ty);
+            let wants_ref = ps0.len() > 0 and { cx.s.nodes[find(&cx.s, ps0[0])].k == T_REF };
+            let (fid, fty) = ensure_fn_at(p, cx, le, inh_decl, call_ty_store);
+            Some((fid, fty, wants_ref))
+        } else {
+            // 2. Trait impl lookup (preferring `trait_hint` if known, else scanning all impls).
+            let mut found_j = NONE;
+            let mut j = 0;
+            while({ found_j == NONE and { j < cx.impl_fns.len() } }) {
+                let (ii, fnode) = cx.impl_fns[j];
+                let im = cx.impls[ii];
+                let tr_ok = trait_hint == NONE or { im.trait_decl == trait_hint };
+                if(tr_ok and { Tree::name_text(ftree(p, im.file), fnode) == mname } and { self_matches(cx, im.self_ty, base) }) {
+                    found_j = j
+                } else { () };
+                j = j + 1
+            };
+            if(found_j != NONE) {
+                let sig = impl_fn_sig(p, cx, found_j);
+                let ps0 = fn_params(&cx.s, sig.ty);
+                let wants_ref = ps0.len() > 0 and { cx.s.nodes[find(&cx.s, ps0[0])].k == T_REF };
+                let (fid, fty) = ensure_impl_fn_at(p, cx, le, found_j, base, call_ty_store);
+                Some((fid, fty, wants_ref))
+            } else { None }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- AST helpers
@@ -670,6 +804,16 @@ fn node_ty(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, n: usize) ->
 fn node_store_ty(le: &LowerEnv, file: usize, n: usize) -> usize {
     let k = expr_key(file, n);
     match(HashMap::get(&le.expr_tys, &k)) { Some(t) => *t, None => NONE }
+}
+
+fn bind_store_ty(le: &LowerEnv, file: usize, byte_start: usize) -> usize {
+    let k = expr_key(file, byte_start);
+    match(HashMap::get(&le.bind_tys, &k)) { Some(t) => *t, None => NONE }
+}
+
+fn bind_ty_at(p: &Source, cx: &mut Cx, le: &mut LowerEnv, file: usize, byte_start: usize, fallback: usize) -> usize / {CoreEmit, LowerErr} {
+    let st = bind_store_ty(le, file, byte_start);
+    if(st != NONE) { lower_ty(p, cx, le, st) } else { fallback }
 }
 
 fn bind_lookup(fc: &FnCtx, local_id: usize) -> Option<Binding> {
@@ -999,8 +1143,8 @@ fn lower_borrow(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
         let es = expr_kids(t, target);
         if(es.len() == 0) { abort_lower(String::from("borrow empty field")) } else {
             let base_st = node_store_ty(le, fc.file, es[0]);
-            let x0 = find(&cx.s, base_st);
-            let (ba, _) = if(cx.s.nodes[x0].k == T_REF) { lower_expr(p, cx, le, fc, anf, es[0]) }
+            let x0 = resolve_store_ty(cx, le, base_st);
+            let (ba, _) = if(x0 != NONE and { cx.s.nodes[x0].k == T_REF }) { lower_expr(p, cx, le, fc, anf, es[0]) }
                 else { lower_borrow(p, cx, le, fc, anf, es[0], uniq) };
             let tok = last_name_token(t, target);
             let idx = if(tok == NONE) {
@@ -1035,8 +1179,8 @@ fn lower_record(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
     let t = ftree(p, fc.file);
     let rty_s = node_store_ty(le, fc.file, n);
     let rty = lower_ty(p, cx, le, rty_s);
-    let x0 = find(&cx.s, rty_s);
-    if(cx.s.nodes[x0].k != T_CON) { abort_lower(String::from("record of non-struct")) } else {
+    let x0 = resolve_store_ty(cx, le, rty_s);
+    if(x0 == NONE or { cx.s.nodes[x0].k != T_CON }) { abort_lower(String::from("record of non-struct")) } else {
         let decl = cx.s.heads[cx.s.nodes[x0].h].decl;
         let cdecls = ctors_of_type(le, decl);
         if(cdecls.len() == 0) { abort_lower(String::from("record struct has no constructor")) } else {
@@ -1193,6 +1337,183 @@ fn collect_call_args(t: &Tree, n: usize) -> Vec<usize> {
     out
 }
 
+enum CallTarget {
+    CFn(Atom, usize),
+    CCtor(usize),
+    COp(usize),
+    CSwap,
+    CIntPrim(IntOp),
+    CBoolFromInt,
+    CMem(MemOp),
+    CHost(usize)
+}
+impl Use<[0, *]> for CallTarget {}
+
+fn is_direct_place(p: &Source, cx: &Cx, le: &LowerEnv, fc: &FnCtx, t: &Tree, n: usize) -> Bool {
+    let k = Tree::kind(t, n);
+    if(k == Kind::DerefExpr) { true }
+    else if(k == Kind::NameExpr) {
+        let tok = last_name_token(t, n);
+        if(tok != NONE) {
+            match(refers_at(p, fc.file, t.tokens[tok].start)) {
+                Some(Target::Binding(lid)) =>
+                    match(bind_lookup(fc, lid)) { Some(b) => b.is_cell, None => false },
+                _ => false
+            }
+        } else { false }
+    } else if(k == Kind::FieldExpr) {
+        let es = expr_kids(t, n);
+        if(es.len() == 0) { false } else {
+            let bst = resolve_store_ty(cx, le, node_store_ty(le, fc.file, es[0]));
+            (bst != NONE and { cx.s.nodes[bst].k == T_REF }) or { is_direct_place(p, cx, le, fc, t, es[0]) }
+        }
+    } else { false }
+}
+
+fn emit_call_target(le: &LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, target: CallTarget, vals: Vec<Atom>, rty: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    match(target) {
+        CallTarget::CFn(fa, _) =>
+            let a = anf_call(anf, fa, vals, false, rty);
+            (a, rty),
+        CallTarget::CCtor(tag) =>
+            let as_ = emit_atoms(vals);
+            let a = anf_let(anf, Rhs::Construct(tag, as_), rty);
+            (a, rty),
+        CallTarget::COp(oid) =>
+            let as_ = emit_atoms(vals);
+            let a = anf_push(anf, Step::SPerform(oid, as_));
+            (a, rty),
+        CallTarget::CSwap =>
+            let a = anf_mem(anf, MemOp::Swap, vals);
+            (a, rty),
+        CallTarget::CIntPrim(iop) =>
+            let as_ = emit_atoms(vals);
+            let a = anf_let(anf, Rhs::Prim(Prim::Int(iop, 64i128), as_), rty);
+            (a, rty),
+        CallTarget::CBoolFromInt =>
+            if(vals.len() > 0) {
+                let b = lower_i64_to_bool(le, fc, anf, vals[0]);
+                (b, le.bool_ty)
+            } else { lower_bool(le, anf, false) },
+        CallTarget::CMem(mop) =>
+            let a = anf_mem(anf, mop, vals);
+            (a, rty),
+        CallTarget::CHost(hid) =>
+            let a = anf_host(anf, hid, vals, rty);
+            (a, rty)
+    }
+}
+
+// Lower call arguments left-to-right, automatically opening a `Tm::Cell` scope
+// around the remainder of the call whenever an argument is a temporary `&expr`
+// borrow or an auto-ref dot-method receiver!
+fn lower_call_args_rec(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf,
+    target: CallTarget, args: &Vec<usize>, idx: usize,
+    mut acc: Vec<Atom>, mut acc_tys: Vec<usize>,
+    auto_ref_first: Bool, rty: usize
+) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    if(idx >= args.len()) {
+        let vals = replace(&mut acc, Vec::new());
+        emit_call_target(le, fc, anf, target, vals, rty)
+    } else {
+        let t = ftree(p, fc.file);
+        let arg_n = args[idx];
+        let ak = Tree::kind(t, arg_n);
+        let raw_asty = node_store_ty(le, fc.file, arg_n);
+        let asty = resolve_store_ty(cx, le, raw_asty);
+        let already_ref = asty != NONE and { cx.s.nodes[asty].k == T_REF };
+        let need_temp_borrow = if(ak == Kind::BorrowExpr) {
+            let bes = expr_kids(t, arg_n);
+            if(bes.len() > 0 and { not(is_direct_place(p, cx, le, fc, t, bes[0])) }) { Some(bes[0]) } else { None }
+        } else if(idx == 0 and { auto_ref_first } and { not(already_ref) }) {
+            if(is_direct_place(p, cx, le, fc, t, arg_n)) { None } else { Some(arg_n) }
+        } else { None };
+        match(need_temp_borrow) {
+            Some(inner_n) =>
+                let (va, vty) = lower_expr(p, cx, le, fc, anf, inner_n);
+                let ref_ty = emit_ty(Ty::Ref(vty));
+                let (mut cap_atoms, mut cap_tys, base_binds) = capture_env(fc);
+                let fc_nc = cap_atoms.len();
+                // Also capture already-evaluated `acc` atoms and callee closure `fa` (if any).
+                let mut inner_acc: Vec<Atom> = Vec::new();
+                let mut ai = 0;
+                while({ ai < acc.len() }) {
+                    let slot = 1 + cap_atoms.len();
+                    Vec::push(&mut cap_atoms, acc[ai]);
+                    Vec::push(&mut cap_tys, acc_tys[ai]);
+                    Vec::push(&mut inner_acc, Atom::Var(slot));
+                    ai = ai + 1
+                };
+                let inner_target = match(target) {
+                    CallTarget::CFn(fa, fty) =>
+                        let fslot = 1 + cap_atoms.len();
+                        Vec::push(&mut cap_atoms, fa);
+                        Vec::push(&mut cap_tys, fty);
+                        CallTarget::CFn(Atom::Var(fslot), fty),
+                    other => other
+                };
+                // Slot 0 of the cell closure is the borrowed `&vty` reference!
+                Vec::push(&mut inner_acc, Atom::Var(0));
+                Vec::push(&mut acc_tys, ref_ty);
+                let total_nc = cap_atoms.len();
+                let _ = fc_nc;
+                let fid = fc.next_id; fc.next_id = fid + 1;
+                let mut ofn = open_fn(String::from("%tcell_") + fid.to_string().as_str());
+                let mut plist = Vec::new(); Vec::push(&mut plist, emit_pat(Pat::Wild));
+                let oc = open_clause(plist);
+                let mut fci = FnCtx { file: fc.file, binds: shift_binds(&base_binds, 1), eff: copy_row(&fc.eff), next_id: fc.next_id };
+                let mut ci_anf = open_anf(1 + total_nc);
+                let next_acc = replace(&mut inner_acc, Vec::new());
+                let next_tys = replace(&mut acc_tys, Vec::new());
+                let (res_v, res_ty) = lower_call_args_rec(p, cx, le, &mut fci, &mut ci_anf, inner_target, args, idx + 1, next_acc, next_tys, false, rty);
+                let bi = anf_ret(replace(&mut ci_anf, open_anf(0)), res_v);
+                fc.next_id = fci.next_id;
+                let (cid, hs) = close_clause(oc, bi);
+                push_fn_clause(&mut ofn, cid, hs);
+                let mut cparams = Vec::new(); Vec::push(&mut cparams, ref_ty);
+                let fn_id = close_fn(ofn, replace(&mut cap_tys, Vec::new()), cparams, res_ty, copy_row(&fc.eff));
+                let mut cparams2 = Vec::new(); Vec::push(&mut cparams2, ref_ty);
+                let cp_s = emit_ty_list(cparams2);
+                let ceff_s = emit_row(copy_row(&fc.eff));
+                let cfty = emit_ty(Ty::Fn(cp_s, res_ty, ceff_s, false, false, empty()));
+                let clo = anf_closure(anf, fn_id, replace(&mut cap_atoms, Vec::new()), cfty);
+                let out = anf_push(anf, Step::SCell(va, clo));
+                (out, res_ty),
+            None =>
+                let (va, vty) = if(idx == 0 and { auto_ref_first } and { not(already_ref) }) {
+                    lower_borrow(p, cx, le, fc, anf, arg_n, false)
+                } else {
+                    lower_expr(p, cx, le, fc, anf, arg_n)
+                };
+                Vec::push(&mut acc, va);
+                Vec::push(&mut acc_tys, vty);
+                let next_acc = replace(&mut acc, Vec::new());
+                let next_tys = replace(&mut acc_tys, Vec::new());
+                lower_call_args_rec(p, cx, le, fc, anf, target, args, idx + 1, next_acc, next_tys, false, rty)
+        }
+    }
+}
+
+fn intrinsic_int_op(name: &str) -> Option<IntOp> {
+    if(name == "int_add") { Some(IntOp::Add) } else if(name == "int_sub") { Some(IntOp::Sub) }
+    else if(name == "int_mul") { Some(IntOp::Mul) } else if(name == "int_div") { Some(IntOp::Div) }
+    else if(name == "int_rem") { Some(IntOp::Rem) } else if(name == "int_lt") { Some(IntOp::Lt) }
+    else if(name == "int_eq") { Some(IntOp::Eq) } else if(name == "int_and") { Some(IntOp::And) }
+    else if(name == "int_or") { Some(IntOp::Or) } else if(name == "int_xor") { Some(IntOp::Xor) }
+    else if(name == "int_shl") { Some(IntOp::Shl) } else if(name == "int_shr") { Some(IntOp::Shr) }
+    else if(name == "int_below") { Some(IntOp::Below) } else if(name == "int_wadd") { Some(IntOp::Wadd) }
+    else if(name == "int_wmul") { Some(IntOp::Wmul) } else { None }
+}
+
+fn intrinsic_mem_op(name: &str) -> Option<MemOp> {
+    if(name == "ptr_alloc") { Some(MemOp::Alloc) } else if(name == "ptr_free") { Some(MemOp::Free) }
+    else if(name == "ptr_offset") { Some(MemOp::Offset) } else if(name == "ptr_realloc") { Some(MemOp::Realloc) }
+    else if(name == "ptr_read") { Some(MemOp::Load) } else if(name == "ptr_write") { Some(MemOp::Store) }
+    else if(name == "ptr_copy") { Some(MemOp::Copy) } else if(name == "size_of") { Some(MemOp::SizeOf) }
+    else if(name == "align_of") { Some(MemOp::AlignOf) } else { None }
+}
+
 fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, n: usize, _is_tail: Bool) -> (Atom, usize) / {CoreEmit, LowerErr} {
     let t = ftree(p, fc.file);
     let kids = Tree::children(t, n);
@@ -1201,7 +1522,7 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
         let args = collect_call_args(t, n);
         let rty = node_ty(p, cx, le, fc.file, n);
         let ck = Tree::kind(t, callee);
-        let tok = if(ck == Kind::NameExpr or { ck == Kind::QualifiedExpr }) { last_name_token(t, callee) } else { NONE };
+        let tok = if(ck == Kind::NameExpr or { ck == Kind::QualifiedExpr } or { ck == Kind::TypePathExpr }) { last_name_token(t, callee) } else { NONE };
         let cname = if(tok != NONE) { Tree::token_text(t, tok) } else { "" };
         if(cname == "if" and { args.len() == 3 }) {
             lower_if(p, cx, le, fc, anf, args[0], args[1], args[2], rty)
@@ -1219,56 +1540,85 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
         } else if(cname == "not" and { args.len() == 1 }) {
             let (ba, _) = lower_expr(p, cx, le, fc, anf, args[0]);
             lower_not_val(le, fc, anf, ba)
+        } else if(ck == Kind::FieldExpr) {
+            // Dot-method call: `recv.method(args...)` -> static monomorphic method dispatch!
+            let fes = expr_kids(t, callee);
+            let mtok = last_name_token(t, callee);
+            if(fes.len() == 0 or { mtok == NONE }) { abort_lower(String::from("malformed dot-method call")) } else {
+                let recv_n = fes[0];
+                let mname = Tree::token_text(t, mtok);
+                let recv_st = node_store_ty(le, fc.file, recv_n);
+                let call_st = node_store_ty(le, fc.file, callee);
+                match(resolve_method_call(p, cx, le, recv_st, mname, NONE, call_st)) {
+                    Some((fid, fty, wants_ref)) =>
+                        let fa = anf_closure(anf, fid, Vec::new(), fty);
+                        let mut full_args: Vec<usize> = Vec::new();
+                        Vec::push(&mut full_args, recv_n);
+                        let mut ai = 0;
+                        while({ ai < args.len() }) { Vec::push(&mut full_args, args[ai]); ai = ai + 1 };
+                        lower_call_args_rec(p, cx, le, fc, anf, CallTarget::CFn(fa, fty), &full_args, 0, Vec::new(), Vec::new(), wants_ref, rty),
+                    None => abort_lower(String::from("direct: unresolved method ") + mname)
+                }
+            }
         } else {
-            let special = if(tok != NONE) {
-                match(refers_at(p, fc.file, t.tokens[tok].start)) {
-                    Some(Target::Declared(d)) =>
-                        let dk = p.decls[d].kind;
-                        if(dk == K_CTOR) {
-                            let tag = ctor_tag_of(p, le, d);
-                            let mut vals = Vec::new();
-                            let mut i = 0;
-                            while({ i < args.len() }) { let (va, _) = lower_expr(p, cx, le, fc, anf, args[i]); Vec::push(&mut vals, va); i = i + 1 };
-                            let as_ = emit_atoms(vals);
-                            let a = anf_let(anf, Rhs::Construct(tag, as_), rty);
-                            Some((a, rty))
-                        } else if(p.decls[d].name.as_str() == "Some" and { args.len() == 1 }) {
-                            let (va, _) = lower_expr(p, cx, le, fc, anf, args[0]);
-                            let mut vals = Vec::new(); Vec::push(&mut vals, va);
-                            let as_ = emit_atoms(vals);
-                            let a = anf_let(anf, Rhs::Construct(le.true_tag, as_), rty);
-                            Some((a, rty))
-                        } else if(dk == K_OP) {
-                            let oid = ensure_op(p, cx, le, d);
-                            let mut vals = Vec::new();
-                            let mut i = 0;
-                            while({ i < args.len() }) { let (va, _) = lower_expr(p, cx, le, fc, anf, args[i]); Vec::push(&mut vals, va); i = i + 1 };
-                            let as_ = emit_atoms(vals);
-                            let a = anf_push(anf, Step::SPerform(oid, as_));
-                            Some((a, rty))
-                        } else if(p.decls[d].global.as_str() == "host_write") {
-                            let mut vals = Vec::new();
-                            let mut i = 0;
-                            while({ i < args.len() }) { let (va, _) = lower_expr(p, cx, le, fc, anf, args[i]); Vec::push(&mut vals, va); i = i + 1 };
-                            let a = anf_host(anf, 0, vals, le.unit_ty);
-                            Some((a, le.unit_ty))
-                        } else { None },
-                    _ => None
+            let special: Option<(CallTarget, Bool)> = if(tok != NONE) {
+                if(cname == "replace" and { args.len() == 2 }) { Some((CallTarget::CSwap, false)) }
+                else if(cname == "bool" and { args.len() == 1 }) { Some((CallTarget::CBoolFromInt, false)) }
+                else if(cname == "host_put" or { cname == "host_write" }) { Some((CallTarget::CHost(0), false)) }
+                else if(cname == "host_get") { Some((CallTarget::CHost(1), false)) }
+                else if(cname == "host_call") { Some((CallTarget::CHost(2), false)) }
+                else {
+                    match(intrinsic_int_op(cname)) {
+                        Some(iop) => Some((CallTarget::CIntPrim(iop), false)),
+                        None => match(intrinsic_mem_op(cname)) {
+                            Some(mop) => Some((CallTarget::CMem(mop), false)),
+                            None =>
+                                match(refers_at(p, fc.file, t.tokens[tok].start)) {
+                                    Some(Target::Declared(d)) =>
+                                        let dk = p.decls[d].kind;
+                                        if(dk == K_CTOR) {
+                                            let tag = ctor_tag_of(p, le, d);
+                                            Some((CallTarget::CCtor(tag), false))
+                                        } else if(p.decls[d].name.as_str() == "Some" and { args.len() == 1 }) {
+                                            Some((CallTarget::CCtor(le.true_tag), false))
+                                        } else if(dk == K_OP) {
+                                            // Match op signature against concrete arg store types for generic effects!
+                                            let op_sig = fn_sig(p, cx, d);
+                                            let ops_ps = fn_params(&cx.s, op_sig.ty);
+                                            let mut etargs: Vec<usize> = Vec::new();
+                                            let mut ai = 0;
+                                            while({ ai < ops_ps.len() and { ai < args.len() } }) {
+                                                let ast = node_store_ty(le, fc.file, args[ai]);
+                                                match_targs(cx, ops_ps[ai], ast, &mut etargs, 0);
+                                                ai = ai + 1
+                                            };
+                                            let call_res_st = node_store_ty(le, fc.file, n);
+                                            let op_ret_st = fn_ret(&cx.s, op_sig.ty);
+                                            if(call_res_st != NONE) { match_targs(cx, op_ret_st, call_res_st, &mut etargs, 0) } else { () };
+                                            let (oid, _) = ensure_op_at(p, cx, le, d, &etargs);
+                                            Some((CallTarget::COp(oid), false))
+                                        } else if(dk == K_METHOD and { args.len() > 0 }) {
+                                            let tr = p.decls[d].owner;
+                                            let recv_st = node_store_ty(le, fc.file, args[0]);
+                                            let call_st = node_store_ty(le, fc.file, callee);
+                                            match(resolve_method_call(p, cx, le, recv_st, cname, tr, call_st)) {
+                                                Some((fid, fty, _)) =>
+                                                    let fa = anf_closure(anf, fid, Vec::new(), fty);
+                                                    Some((CallTarget::CFn(fa, fty), false)),
+                                                None => None
+                                            }
+                                        } else { None },
+                                    _ => None
+                                }
+                        }
+                    }
                 }
             } else { None };
             match(special) {
-                Some(res) => res,
+                Some((tgt, auto_r)) => lower_call_args_rec(p, cx, le, fc, anf, tgt, &args, 0, Vec::new(), Vec::new(), auto_r, rty),
                 None =>
-                    let (fa, _) = lower_expr(p, cx, le, fc, anf, callee);
-                    let mut vals = Vec::new();
-                    let mut i = 0;
-                    while({ i < args.len() }) {
-                        let (va, _) = lower_expr(p, cx, le, fc, anf, args[i]);
-                        Vec::push(&mut vals, va);
-                        i = i + 1
-                    };
-                    let a = anf_call(anf, fa, vals, false, rty);
-                    (a, rty)
+                    let (fa, fty) = lower_expr(p, cx, le, fc, anf, callee);
+                    lower_call_args_rec(p, cx, le, fc, anf, CallTarget::CFn(fa, fty), &args, 0, Vec::new(), Vec::new(), false, rty)
             }
         }
     }
@@ -1560,9 +1910,10 @@ fn lower_pat(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, n: usiz
             let txt = Tree::token_text(t, tok);
             match(local_at(p, fc.file, start)) {
                 Some(lid) =>
+                    let bty = bind_ty_at(p, cx, le, fc.file, start, ty);
                     let slot = *depth;
                     *depth = slot + 1;
-                    Vec::push(&mut fc.binds, Binding { local_id: lid, slot: slot, ty: ty, is_cell: false });
+                    Vec::push(&mut fc.binds, Binding { local_id: lid, slot: slot, ty: bty, is_cell: false });
                     emit_pat(Pat::Bind),
                 None =>
                     match(refers_at(p, fc.file, start)) {
@@ -1637,41 +1988,179 @@ fn lower_pat(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, n: usiz
     }
 }
 
-fn lower_match(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, scrut_n: usize, arms_n: usize, rty: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
-    let (sa, sty) = lower_expr(p, cx, le, fc, anf, scrut_n);
-    let (cap_atoms, cap_tys, inner_binds) = capture_env(fc);
+fn ref_arm_tag(p: &Source, le: &mut LowerEnv, t: &Tree, file: usize, pat_n: usize) -> Option<(usize, Vec<usize>)> / {CoreEmit, LowerErr} {
+    let inner = if(Tree::kind(t, pat_n) == Kind::RefPat) {
+        let sub = pat_kids(t, pat_n);
+        if(sub.len() > 0) { sub[0] } else { pat_n }
+    } else { pat_n };
+    let k = Tree::kind(t, inner);
+    if(k == Kind::WildPat) { None }
+    else if(k == Kind::NamePat) {
+        let tok = last_name_token(t, inner);
+        if(tok == NONE) { None } else {
+            let start = t.tokens[tok].start;
+            let txt = Tree::token_text(t, tok);
+            match(refers_at(p, file, start)) {
+                Some(Target::Declared(d)) =>
+                    if(p.decls[d].kind == K_CTOR) { Some((ctor_tag_of(p, le, d), Vec::new())) }
+                    else if(p.decls[d].name.as_str() == "true") { Some((le.true_tag, Vec::new())) }
+                    else if(p.decls[d].name.as_str() == "false" or { p.decls[d].name.as_str() == "None" }) { Some((le.false_tag, Vec::new())) }
+                    else { None },
+                _ =>
+                    if(txt == "true") { Some((le.true_tag, Vec::new())) }
+                    else if(txt == "false" or { txt == "None" }) { Some((le.false_tag, Vec::new())) }
+                    else { None }
+            }
+        }
+    } else if(k == Kind::CtorPat) {
+        let tok = last_name_token(t, inner);
+        if(tok == NONE) { None } else {
+            match(refers_at(p, file, t.tokens[tok].start)) {
+                Some(Target::Declared(d)) =>
+                    let tag = if(p.decls[d].kind != K_CTOR and { p.decls[d].name.as_str() == "Some" }) { le.true_tag }
+                        else { ctor_tag_of(p, le, d) };
+                    Some((tag, pat_kids(t, inner))),
+                _ => None
+            }
+        }
+    } else { None }
+}
+
+fn lower_ref_match(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, sa: Atom, sty: usize, arms_n: usize, rty: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    // Match through `&T` / `&mut T`: `MemOp::Tag(ref)` + `Pat::Int(ctor_tag)` + `MemOp::Focus(ref, field_idx, ctor_tag)`!
+    let mut targs_a = Vec::new(); Vec::push(&mut targs_a, sa);
+    let tag_a = anf_mem(anf, MemOp::Tag, targs_a);
+    let (mut cap_atoms, mut cap_tys, base_binds) = capture_env(fc);
+    // Append the scrutinee reference `sa` as the last capture (slot `1 + base_nc`).
+    let ref_cap_slot = 1 + cap_atoms.len();
+    Vec::push(&mut cap_atoms, sa);
+    Vec::push(&mut cap_tys, sty);
     let nc = cap_atoms.len();
-    let fid = fc.next_id;
-    fc.next_id = fid + 1;
-    let mut ofn = open_fn(String::from("%match_") + fid.to_string().as_str());
+    let fid = fc.next_id; fc.next_id = fid + 1;
+    let mut ofn = open_fn(String::from("%rmatch_") + fid.to_string().as_str());
     let t = ftree(p, fc.file);
     let arms = Tree::children_of(t, arms_n, Kind::Arm);
     let mut i = 0;
     while({ i < arms.len() }) {
         let arm = arms[i];
         let ps = pat_kids(t, arm);
-        let mut fci = FnCtx { file: fc.file, binds: shift_binds(&inner_binds, 1), eff: copy_row(&fc.eff), next_id: fc.next_id };
-        let mut d = 1 + nc;
-        let pid = if(ps.len() > 0) { lower_pat(p, cx, le, &mut fci, ps[0], sty, &mut d) } else { emit_pat(Pat::Wild) };
+        let mut fci = FnCtx { file: fc.file, binds: shift_binds(&base_binds, 1), eff: copy_row(&fc.eff), next_id: fc.next_id };
+        let mut ai = open_anf(1 + nc);
+        let pid = if(ps.len() > 0) {
+            match(ref_arm_tag(p, le, t, fc.file, ps[0])) {
+                Some((ctag, sub_ps)) =>
+                    let mut fi = 0;
+                    while({ fi < sub_ps.len() }) {
+                        let sp = sub_ps[fi];
+                        let sk = Tree::kind(t, sp);
+                        if(sk == Kind::NamePat) {
+                            let tok = last_name_token(t, sp);
+                            if(tok != NONE) {
+                                let start = t.tokens[tok].start;
+                                match(local_at(p, fc.file, start)) {
+                                    Some(lid) =>
+                                        let mut fargs = Vec::new();
+                                        Vec::push(&mut fargs, Atom::Var(ref_cap_slot));
+                                        Vec::push(&mut fargs, Atom::Int(fi as i128));
+                                        Vec::push(&mut fargs, Atom::Int(ctag as i128));
+                                        let fa = anf_mem(&mut ai, MemOp::Focus, fargs);
+                                        let def_ty = le.int_ty;
+                                        let fty = bind_ty_at(p, cx, le, fc.file, start, def_ty);
+                                        match(fa) {
+                                            Atom::Var(slot) => Vec::push(&mut fci.binds, Binding { local_id: lid, slot: slot, ty: fty, is_cell: false }),
+                                            _ => ()
+                                        },
+                                    None => ()
+                                }
+                            } else { () }
+                        } else { () };
+                        fi = fi + 1
+                    };
+                    emit_pat(Pat::Int(ctag as i128)),
+                None =>
+                    // Wildcard or plain binding of the reference itself
+                    let p0 = ps[0];
+                    if(Tree::kind(t, p0) == Kind::NamePat) {
+                        let tok = last_name_token(t, p0);
+                        if(tok != NONE) {
+                            match(local_at(p, fc.file, t.tokens[tok].start)) {
+                                Some(lid) => Vec::push(&mut fci.binds, Binding { local_id: lid, slot: ref_cap_slot, ty: sty, is_cell: false }),
+                                None => ()
+                            }
+                        } else { () }
+                    } else { () };
+                    emit_pat(Pat::Wild)
+            }
+        } else { emit_pat(Pat::Wild) };
         let mut plist = Vec::new(); Vec::push(&mut plist, pid);
         let oc = open_clause(plist);
-        let ai = open_anf(d);
-        let bi = lower_block_tail(p, cx, le, &mut fci, ai, arm);
+        let bi = lower_block_tail(p, cx, le, &mut fci, replace(&mut ai, open_anf(0)), arm);
         fc.next_id = fci.next_id;
         let (cid, hs) = close_clause(oc, bi);
         push_fn_clause(&mut ofn, cid, hs);
         i = i + 1
     };
-    let mut fparams = Vec::new(); Vec::push(&mut fparams, sty);
+    let mut fparams = Vec::new(); Vec::push(&mut fparams, le.int_ty);
     let fn_id = close_fn(ofn, cap_tys, fparams, rty, copy_row(&fc.eff));
-    let mut fparams2 = Vec::new(); Vec::push(&mut fparams2, sty);
+    let mut fparams2 = Vec::new(); Vec::push(&mut fparams2, le.int_ty);
     let fp_s = emit_ty_list(fparams2);
     let eff_s = emit_row(copy_row(&fc.eff));
     let fty = emit_ty(Ty::Fn(fp_s, rty, eff_s, false, false, empty()));
     let clo = anf_closure(anf, fn_id, cap_atoms, fty);
-    let mut cargs = Vec::new(); Vec::push(&mut cargs, sa);
+    let mut cargs = Vec::new(); Vec::push(&mut cargs, tag_a);
     let res = anf_call(anf, clo, cargs, false, rty);
     (res, rty)
+}
+
+fn lower_match(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, scrut_n: usize, arms_n: usize, rty: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    let raw_sst = node_store_ty(le, fc.file, scrut_n);
+    let sst = resolve_store_ty(cx, le, raw_sst);
+    let (sa, sty) = lower_expr(p, cx, le, fc, anf, scrut_n);
+    let t = ftree(p, fc.file);
+    let arms = Tree::children_of(t, arms_n, Kind::Arm);
+    let is_ref_scrut = sst != NONE and { cx.s.nodes[sst].k == T_REF };
+    let mut has_ref_pat = false;
+    let mut ri = 0;
+    while({ ri < arms.len() }) {
+        let ps = pat_kids(t, arms[ri]);
+        if(ps.len() > 0 and { Tree::kind(t, ps[0]) == Kind::RefPat }) { has_ref_pat = true } else { () };
+        ri = ri + 1
+    };
+    if(is_ref_scrut and { has_ref_pat }) {
+        lower_ref_match(p, cx, le, fc, anf, sa, sty, arms_n, rty)
+    } else {
+        let (cap_atoms, cap_tys, inner_binds) = capture_env(fc);
+        let nc = cap_atoms.len();
+        let fid = fc.next_id;
+        fc.next_id = fid + 1;
+        let mut ofn = open_fn(String::from("%match_") + fid.to_string().as_str());
+        let mut i = 0;
+        while({ i < arms.len() }) {
+            let arm = arms[i];
+            let ps = pat_kids(t, arm);
+            let mut fci = FnCtx { file: fc.file, binds: shift_binds(&inner_binds, 1), eff: copy_row(&fc.eff), next_id: fc.next_id };
+            let mut d = 1 + nc;
+            let pid = if(ps.len() > 0) { lower_pat(p, cx, le, &mut fci, ps[0], sty, &mut d) } else { emit_pat(Pat::Wild) };
+            let mut plist = Vec::new(); Vec::push(&mut plist, pid);
+            let oc = open_clause(plist);
+            let ai = open_anf(d);
+            let bi = lower_block_tail(p, cx, le, &mut fci, ai, arm);
+            fc.next_id = fci.next_id;
+            let (cid, hs) = close_clause(oc, bi);
+            push_fn_clause(&mut ofn, cid, hs);
+            i = i + 1
+        };
+        let mut fparams = Vec::new(); Vec::push(&mut fparams, sty);
+        let fn_id = close_fn(ofn, cap_tys, fparams, rty, copy_row(&fc.eff));
+        let mut fparams2 = Vec::new(); Vec::push(&mut fparams2, sty);
+        let fp_s = emit_ty_list(fparams2);
+        let eff_s = emit_row(copy_row(&fc.eff));
+        let fty = emit_ty(Ty::Fn(fp_s, rty, eff_s, false, false, empty()));
+        let clo = anf_closure(anf, fn_id, cap_atoms, fty);
+        let mut cargs = Vec::new(); Vec::push(&mut cargs, sa);
+        let res = anf_call(anf, clo, cargs, false, rty);
+        (res, rty)
+    }
 }
 
 fn lower_while(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, cond_n: usize, body_n: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
@@ -1766,14 +2255,47 @@ fn lower_handle(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
                         _ => abort_lower(String::from("unresolved op in handle"))
                     }
                 } else { abort_lower(String::from("op arm without token")) };
-                let oid = ensure_op(p, cx, le, op_decl);
-                Vec::push(&mut handled_ops, (oid, empty()));
                 let op_sig = fn_sig(p, cx, op_decl);
-                let ops_ps = fn_params(&cx.s, op_sig.ty);
-                let op_res0 = find(&cx.s, fn_ret(&cx.s, op_sig.ty));
-                let is_nev = cx.s.nodes[op_res0].k == T_CON and { is_never_name(cx.s.heads[cx.s.nodes[op_res0].h].name.as_str()) };
-                let op_res = if(is_nev) { NO } else { lower_ty(p, cx, le, op_res0) };
+                let ops_ps0 = fn_params(&cx.s, op_sig.ty);
                 let sub_ps = pat_kids(t, ps[0]);
+                // Recover concrete effect type args (e.g. `Search<List<i64>>`) from arm bindings!
+                let mut eff_targs: Vec<usize> = Vec::new();
+                let mut ej = 0;
+                while({ ej < ops_ps0.len() and { ej < sub_ps.len() } }) {
+                    let btok = last_name_token(t, sub_ps[ej]);
+                    if(btok != NONE) {
+                        let bst = bind_store_ty(le, fc.file, t.tokens[btok].start);
+                        if(bst != NONE) { match_targs(cx, ops_ps0[ej], bst, &mut eff_targs, 0) } else { () }
+                    } else { () };
+                    ej = ej + 1
+                };
+                if(sub_ps.len() > ops_ps0.len()) {
+                    let ktok = last_name_token(t, sub_ps[ops_ps0.len()]);
+                    if(ktok != NONE) {
+                        let kst = bind_store_ty(le, fc.file, t.tokens[ktok].start);
+                        if(kst != NONE) {
+                            let kx = find(&cx.s, kst);
+                            if(cx.s.nodes[kx].k == T_FN) {
+                                let kps = fn_params(&cx.s, kx);
+                                if(kps.len() > 0) {
+                                    let op_ret_st = fn_ret(&cx.s, op_sig.ty);
+                                    match_targs(cx, op_ret_st, kps[0], &mut eff_targs, 0)
+                                } else { () }
+                            } else { () }
+                        } else { () }
+                    } else { () }
+                } else { () };
+                let mut resolved_et: Vec<usize> = Vec::new();
+                ej = 0;
+                while({ ej < eff_targs.len() }) { Vec::push(&mut resolved_et, resolve_store_ty(cx, le, eff_targs[ej])); ej = ej + 1 };
+                let (oid, oargs_s) = ensure_op_at(p, cx, le, op_decl, &resolved_et);
+                Vec::push(&mut handled_ops, (oid, oargs_s));
+                let op_inst_ty = if(resolved_et.len() > 0) { subst(&mut cx.s, op_sig.ty, &resolved_et) } else { op_sig.ty };
+                let ops_ps = fn_params(&cx.s, op_inst_ty);
+                let op_ret0 = fn_ret(&cx.s, op_inst_ty);
+                let op_res0 = resolve_store_ty(cx, le, op_ret0);
+                let is_nev = op_res0 != NONE and { cx.s.nodes[op_res0].k == T_CON } and { is_never_name(cx.s.heads[cx.s.nodes[op_res0].h].name.as_str()) };
+                let op_res = if(is_nev) { NO } else { lower_ty(p, cx, le, op_res0) };
                 let arm_p = ops_ps.len() + (if(op_res != NO) { 1 } else { 0 });
                 let mut fci = FnCtx { file: fc.file, binds: shift_binds(&inner_binds, arm_p), eff: copy_row(&fc.eff), next_id: fc.next_id };
                 let mut d = arm_p + nc;
@@ -2131,13 +2653,25 @@ fn lower_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
 // ---------------------------------------------------------------- top-level functions & entry point
 
 fn lower_top_fn(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem) / {CoreEmit, LowerErr} {
-    let WorkItem { decl, spec_id, fn_ty_store, rigids, params } = item;
+    let WorkItem { decl, impl_fn_idx, spec_id, fn_ty_store, rigids, params, self_ty_store } = item;
     let prev_rigids = replace(&mut le.cur_rigids, rigids);
     let prev_params = replace(&mut le.cur_params, params);
-    let file = p.decls[decl].file;
-    let node = p.decls[decl].node;
+    let prev_self = le.cur_self_ty;
+    le.cur_self_ty = self_ty_store;
+    let (file, node, sig, fn_label) = if(impl_fn_idx != NONE) {
+        let (ii, fnode) = cx.impl_fns[impl_fn_idx];
+        let im = cx.impls[ii];
+        let s = impl_fn_sig(p, cx, impl_fn_idx);
+        let nm = String::from(Tree::name_text(ftree(p, im.file), fnode));
+        (im.file, fnode, s, nm)
+    } else {
+        let f = p.decls[decl].file;
+        let nd = p.decls[decl].node;
+        let s = fn_sig(p, cx, decl);
+        let dref = &p.decls[decl];
+        (f, nd, s, clone(&dref.global))
+    };
     let t = ftree(p, file);
-    let sig = fn_sig(p, cx, decl);
     let fty_s = if(fn_ty_store != NONE and { cx.s.nodes[find(&cx.s, fn_ty_store)].k == T_FN }) {
         find(&cx.s, fn_ty_store)
     } else { find(&cx.s, sig.ty) };
@@ -2178,13 +2712,14 @@ fn lower_top_fn(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem) / {C
     let anf = open_anf(d);
     let body_tm = match(Tree::fn_body(t, node)) {
         Some(bn) => lower_block_tail(p, cx, le, &mut fc, anf, bn),
-        None => abort_lower(String::from("fn without body: ") + p.decls[decl].global.as_str())
+        None => abort_lower(String::from("fn without body: ") + fn_label.as_str())
     };
     let (cid, hs) = close_clause(oc, body_tm);
     push_fn_clause(&mut ofn, cid, hs);
     let _ = close_fn(ofn, Vec::new(), param_tys, rty, eff);
     le.cur_rigids = prev_rigids;
     le.cur_params = prev_params;
+    le.cur_self_ty = prev_self;
     ()
 }
 
@@ -2209,8 +2744,8 @@ pub fn lower_direct(p: &Source, cx: &mut Cx) -> DirectOut {
             datas_done: HashMap::new(), ops_done: HashMap::new(),
             fn_specs: HashMap::new(),
             todo: Vec::new(),
-            cur_rigids: Vec::new(), cur_params: Vec::new(),
-            expr_tys: HashMap::new(),
+            cur_rigids: Vec::new(), cur_params: Vec::new(), cur_self_ty: NONE,
+            expr_tys: HashMap::new(), bind_tys: HashMap::new(),
             ctors_of: HashMap::new(),
             unit_ty: emit_ty(Ty::Tuple(empty())),
             int_ty: emit_ty(Ty::Int),
@@ -2218,11 +2753,17 @@ pub fn lower_direct(p: &Source, cx: &mut Cx) -> DirectOut {
             strref_decl: NONE, strref_ty: 0, strref_tag: 0
         };
         record_ctor_name(0, String::from("()"));
-        // Index expression types from `cx.all_expr_tys` (preserved across every function!).
+        // Index expression & pattern-binding types from `cx.all_expr_tys` / `cx.all_bind_tys`.
         let mut i = 0;
         while({ i < cx.all_expr_tys.len() }) {
             let (f, nd, ty) = cx.all_expr_tys[i];
             HashMap::insert(&mut le.expr_tys, expr_key(f, nd), ty);
+            i = i + 1
+        };
+        i = 0;
+        while({ i < cx.all_bind_tys.len() }) {
+            let (f, byte_at, ty) = cx.all_bind_tys[i];
+            HashMap::insert(&mut le.bind_tys, expr_key(f, byte_at), ty);
             i = i + 1
         };
         // Index constructors by owning type decl, and find Result, StrRef, and main.
