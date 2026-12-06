@@ -11,6 +11,166 @@ fn is_ir_ref_char(c: i64) -> Bool {
         or { c == 95 } or { c == 46 } or { c == 36 } or { c == 45 }
 }
 
+fn find_byte_from(b: &[u8], from: usize, ch: i64) -> usize {
+    let mut i = from;
+    while({ i < b.len() and { int(b[i]) != ch } }) { i = i + 1 };
+    if(i < b.len()) { i } else { NO }
+}
+
+fn parse_nat_slice(b: &[u8], start: usize, end: usize) -> usize {
+    if(start >= end) { NO } else {
+        let mut v = 0;
+        let mut i = start;
+        let mut ok = true;
+        while({ ok and { i < end } }) {
+            let c = int(b[i]);
+            if(c >= 48 and { c <= 57 }) { v = v * 10 + ((c - 48) as usize) } else { ok = false };
+            i = i + 1
+        };
+        if(ok) { v } else { NO }
+    }
+}
+
+fn vec_set_no(v: &mut Vec<usize>, ix: usize, val: usize) {
+    while({ v.len() <= ix }) { Vec::push(v, NO) };
+    Vec::replace(v, ix, val); ()
+}
+
+fn vec_get_no(v: &Vec<usize>, ix: usize) -> usize {
+    if(ix < v.len()) { v[ix] } else { NO }
+}
+
+fn is_dot_k(b: &[u8], start: usize, end: usize) -> Bool {
+    end >= start + 3 and { int(b[end - 2]) == 46 } and { int(b[end - 1]) == 107 }
+}
+
+fn has_prefix_bytes(b: &[u8], start: usize, end: usize, pat: &[u8]) -> Bool {
+    if(end - start < pat.len()) { false } else {
+        let mut ok = true;
+        let mut i = 0;
+        while({ ok and { i < pat.len() } }) { ok = b[start + i] == pat[i]; i = i + 1 };
+        ok
+    }
+}
+
+// Dense numeric index for `@fN` / `@fN.k` / `@cK` / `@cK.k` function symbols,
+// with a tiny HashMap fallback for named runtime/export symbols.
+struct SymTable {
+    f: Vec<usize>,
+    fk: Vec<usize>,
+    c: Vec<usize>,
+    ck: Vec<usize>,
+    other: HashMap<String, usize>
+}
+
+fn new_sym_table() -> SymTable {
+    SymTable { f: Vec::new(), fk: Vec::new(), c: Vec::new(), ck: Vec::new(), other: HashMap::new() }
+}
+
+fn sym_insert(t: &mut SymTable, name: &str, val: usize) {
+    let b = name.as_bytes();
+    let len = b.len();
+    if(len >= 2 and { int(b[0]) == 102 or { int(b[0]) == 99 } }) {
+        let is_c = int(b[0]) == 99;
+        let dk = is_dot_k(b, 1, len);
+        let n_end = if(dk) { len - 2 } else { len };
+        let id = parse_nat_slice(b, 1, n_end);
+        if(id != NO) {
+            if(is_c) {
+                if(dk) { vec_set_no(&mut t.ck, id, val) } else { vec_set_no(&mut t.c, id, val) }
+            } else {
+                if(dk) { vec_set_no(&mut t.fk, id, val) } else { vec_set_no(&mut t.f, id, val) }
+            }
+        } else { HashMap::insert(&mut t.other, String::from(name), val); () }
+    } else { HashMap::insert(&mut t.other, String::from(name), val); () }
+}
+
+fn sym_lookup(t: &SymTable, line: &str, b: &[u8], start: usize, end: usize) -> usize {
+    let len = end - start;
+    if(len == 0) { NO } else {
+        let c0 = int(b[start]);
+        if(c0 == 102 or { c0 == 99 }) {
+            let dk = is_dot_k(b, start + 1, end);
+            let n_end = if(dk) { end - 2 } else { end };
+            let id = parse_nat_slice(b, start + 1, n_end);
+            if(id != NO) {
+                if(c0 == 99) { if(dk) { vec_get_no(&t.ck, id) } else { vec_get_no(&t.c, id) } }
+                else { if(dk) { vec_get_no(&t.fk, id) } else { vec_get_no(&t.f, id) } }
+            } else if(HashMap::len(&t.other) == 0) { NO } else {
+                let key = String::from(line.slice(start, end));
+                match(HashMap::get(&t.other, &key)) { Some(ix) => *ix, None => NO }
+            }
+        } else if(c0 == 108 and { has_prefix_bytes(b, start, end, "llvm.".as_bytes()) }) {
+            NO
+        } else if(c0 == 100 and { has_prefix_bytes(b, start, end, "desc".as_bytes()) }) {
+            NO
+        } else if(c0 == 115 and { has_prefix_bytes(b, start, end, "static".as_bytes()) }) {
+            NO
+        } else if(HashMap::len(&t.other) == 0) {
+            NO
+        } else {
+            let key = String::from(line.slice(start, end));
+            match(HashMap::get(&t.other, &key)) { Some(ix) => *ix, None => NO }
+        }
+    }
+}
+
+// Dense numeric index for `@descN` and `@staticN` globals + small named fallback.
+struct GlobalTable {
+    desc: Vec<usize>,
+    stat: Vec<usize>,
+    other: HashMap<String, usize>
+}
+
+fn new_global_table() -> GlobalTable {
+    GlobalTable { desc: Vec::new(), stat: Vec::new(), other: HashMap::new() }
+}
+
+fn global_insert(t: &mut GlobalTable, name: &str, val: usize) {
+    let b = name.as_bytes();
+    let len = b.len();
+    if(len > 4 and { has_prefix_bytes(b, 0, len, "desc".as_bytes()) }) {
+        let id = parse_nat_slice(b, 4, len);
+        if(id != NO) { vec_set_no(&mut t.desc, id, val) }
+        else { HashMap::insert(&mut t.other, String::from(name), val); () }
+    } else if(len > 6 and { has_prefix_bytes(b, 0, len, "static".as_bytes()) }) {
+        let id = parse_nat_slice(b, 6, len);
+        if(id != NO) { vec_set_no(&mut t.stat, id, val) }
+        else { HashMap::insert(&mut t.other, String::from(name), val); () }
+    } else { HashMap::insert(&mut t.other, String::from(name), val); () }
+}
+
+fn global_lookup(t: &GlobalTable, line: &str, b: &[u8], start: usize, end: usize) -> usize {
+    let len = end - start;
+    if(len == 0) { NO } else {
+        let c0 = int(b[start]);
+        if(c0 == 100 and { len > 4 } and { has_prefix_bytes(b, start, end, "desc".as_bytes()) }) {
+            let id = parse_nat_slice(b, start + 4, end);
+            if(id != NO) { vec_get_no(&t.desc, id) } else { NO }
+        } else if(c0 == 115 and { len > 6 } and { has_prefix_bytes(b, start, end, "static".as_bytes()) }) {
+            let id = parse_nat_slice(b, start + 6, end);
+            if(id != NO) { vec_get_no(&t.stat, id) } else { NO }
+        } else if(c0 == 108 and { has_prefix_bytes(b, start, end, "llvm.".as_bytes()) }) {
+            NO
+        } else if(HashMap::len(&t.other) == 0) {
+            NO
+        } else {
+            let key = String::from(line.slice(start, end));
+            match(HashMap::get(&t.other, &key)) { Some(ix) => *ix, None => NO }
+        }
+    }
+}
+
+fn define_sym_name(l: &str) -> String {
+    let b = l.as_bytes();
+    let ap = find_byte_from(b, 0, 64);
+    if(ap == NO) { String::new() } else {
+        let ep = find_byte_from(b, ap + 1, 40);
+        let end = if(ep == NO) { b.len() } else { ep };
+        String::from(l.slice(ap + 1, end))
+    }
+}
+
 pub fn push_all(o: &mut Vec<String>, v: &Vec<String>) {
     let mut k = 0;
     while({ k < v.len() }) { Vec::push(o, clone(&v[k])); k = k + 1 }
@@ -95,7 +255,7 @@ pub fn line_at_refs(line: &str) -> Vec<(String, Bool)> {
     }
 }
 
-fn scan_live_refs(line: &str, index: &HashMap<String, usize>, live: &mut Vec<Bool>, todo: &mut Vec<usize>) {
+fn scan_live_refs(line: &str, index: &SymTable, live: &mut Vec<Bool>, todo: &mut Vec<usize>) {
     if(line.starts_with(";")) { () } else {
         let b = line.as_bytes();
         let mut i = 0;
@@ -105,11 +265,8 @@ fn scan_live_refs(line: &str, index: &HashMap<String, usize>, live: &mut Vec<Boo
                 let mut j = start;
                 while({ j < b.len() and { is_ir_ref_char(int(b[j])) } }) { j = j + 1 };
                 if(j > start) {
-                    let key = String::from(line.slice(start, j));
-                    match(HashMap::get(index, &key)) {
-                        Some(ix) => if(not(live[*ix])) { Vec::replace(live, *ix, true); Vec::push(todo, *ix) } else { () },
-                        None => ()
-                    }
+                    let ix = sym_lookup(index, line, b, start, j);
+                    if(ix != NO and { not(live[ix]) }) { Vec::replace(live, ix, true); Vec::push(todo, ix) } else { () }
                 } else { () };
                 i = j
             } else { i = i + 1 }
@@ -129,14 +286,8 @@ pub fn live_only(mut fns: Vec<String>, rest: &Vec<String>) -> Vec<String> {
         if(l.starts_with("define ")) {
             let mut j = i;
             while({ j < fns.len() and { fns[j].as_str() != "}" } }) { j = j + 1 };
-            let name = match(l.find("@")) {
-                Some(ap) =>
-                    let sub = l.slice(ap + 1, l.len());
-                    let ep = match(sub.find("(")) { Some(p) => p, None => sub.len() };
-                    String::from(sub.slice(0, ep)),
-                None => String::new()
-            };
-            let is_int = l.find(" internal ").is_some() or { l.find(" private ").is_some() };
+            let name = define_sym_name(l);
+            let is_int = l.starts_with("define internal ") or { l.starts_with("define private ") };
             let kept = not(is_int) or { name.is_empty() } or { name.as_str().starts_with("\"") };
             let first = if(i > 0 and { fns[i - 1].as_str().starts_with("; @") }) { i - 1 } else { i };
             Vec::push(&mut blocks, LiveBlock { name: name, first: first, last: j, kept: kept });
@@ -147,13 +298,13 @@ pub fn live_only(mut fns: Vec<String>, rest: &Vec<String>) -> Vec<String> {
             i = i + 1
         }
     };
-    let mut index: HashMap<String, usize> = HashMap::new();
+    let mut index = new_sym_table();
     let mut live: Vec<Bool> = Vec::with_capacity(blocks.len());
     let mut todo: Vec<usize> = Vec::new();
     let mut k = 0;
     while({ k < blocks.len() }) {
         let b = &blocks[k];
-        HashMap::insert(&mut index, clone(&b.name), k);
+        sym_insert(&mut index, b.name.as_str(), k);
         Vec::push(&mut live, b.kept);
         if(b.kept) { Vec::push(&mut todo, k) } else { () };
         k = k + 1
@@ -226,26 +377,25 @@ fn ext_global_decl(gname: &str) -> String {
 }
 
 fn fn_decl_of(ext_hdr: &str) -> String {
-    match(ext_hdr.find("(")) {
-        Some(op) =>
-            let b = ext_hdr.as_bytes();
-            let mut depth = 0;
-            let mut i = op;
-            let mut close_at = b.len();
-            while({ i < b.len() and { close_at == b.len() } }) {
-                let c = int(b[i]);
-                if(c == 40) { depth = depth + 1 }
-                else if(c == 41) { depth = depth - 1; if(depth == 0) { close_at = i } else { () } }
-                else { () };
-                i = i + 1
-            };
-            if(close_at < b.len()) { String::from("declare ") + ext_hdr.slice(7, close_at + 1) } else { String::new() },
-        None => String::new()
+    let b = ext_hdr.as_bytes();
+    let op = find_byte_from(b, 0, 40);
+    if(op == NO) { String::new() } else {
+        let mut depth = 0;
+        let mut i = op;
+        let mut close_at = b.len();
+        while({ i < b.len() and { close_at == b.len() } }) {
+            let c = int(b[i]);
+            if(c == 40) { depth = depth + 1 }
+            else if(c == 41) { depth = depth - 1; if(depth == 0) { close_at = i } else { () } }
+            else { () };
+            i = i + 1
+        };
+        if(close_at < b.len()) { String::from("declare ") + ext_hdr.slice(7, close_at + 1) } else { String::new() }
     }
 }
 
 fn is_alwaysinline_hdr(l: &str) -> Bool {
-    l.find(" alwaysinline ").is_some() or { l.ends_with(" alwaysinline {") }
+    l.ends_with(" alwaysinline {") or { l.find(" alwaysinline ").is_some() }
 }
 
 fn is_pinned_shard0(name: &str) -> Bool {
@@ -254,7 +404,7 @@ fn is_pinned_shard0(name: &str) -> Bool {
         or { name.starts_with("glo3_adapt") } or { name == "main" }
 }
 
-fn has_fn_ref_line(line: &str, fn_idx: &HashMap<String, usize>) -> Bool {
+fn has_fn_ref_line(line: &str, fn_idx: &SymTable) -> Bool {
     if(line.starts_with(";")) { false } else {
         let b = line.as_bytes();
         let mut hit = false;
@@ -264,10 +414,7 @@ fn has_fn_ref_line(line: &str, fn_idx: &HashMap<String, usize>) -> Bool {
                 let start = i + 1;
                 let mut j = start;
                 while({ j < b.len() and { is_ir_ref_char(int(b[j])) } }) { j = j + 1 };
-                if(j > start) {
-                    let key = String::from(line.slice(start, j));
-                    hit = HashMap::contains_key(fn_idx, &key)
-                } else { () };
+                if(j > start) { hit = sym_lookup(fn_idx, line, b, start, j) != NO } else { () };
                 i = j
             } else { i = i + 1 }
         };
@@ -277,7 +424,7 @@ fn has_fn_ref_line(line: &str, fn_idx: &HashMap<String, usize>) -> Bool {
 
 fn mark_refs_lines(
     lines: &Vec<String>, first: usize, last_incl: usize,
-    fn_idx: &HashMap<String, usize>, g_idx: &HashMap<String, usize>,
+    fn_idx: &SymTable, g_idx: &GlobalTable,
     need_fn: &mut Vec<Bool>, need_g: &mut Vec<Bool>
 ) {
     let mut j = first;
@@ -292,13 +439,12 @@ fn mark_refs_lines(
                     let mut e = start;
                     while({ e < b.len() and { is_ir_ref_char(int(b[e])) } }) { e = e + 1 };
                     if(e > start) {
-                        let key = String::from(line.slice(start, e));
-                        match(HashMap::get(fn_idx, &key)) {
-                            Some(ix) => if(not(need_fn[*ix])) { Vec::replace(need_fn, *ix, true); () } else { () },
-                            None => match(HashMap::get(g_idx, &key)) {
-                                Some(gx) => if(not(need_g[*gx])) { Vec::replace(need_g, *gx, true); () } else { () },
-                                None => ()
-                            }
+                        let ix = sym_lookup(fn_idx, line, b, start, e);
+                        if(ix != NO) {
+                            if(not(need_fn[ix])) { Vec::replace(need_fn, ix, true); () } else { () }
+                        } else {
+                            let gx = global_lookup(g_idx, line, b, start, e);
+                            if(gx != NO and { not(need_g[gx]) }) { Vec::replace(need_g, gx, true); () } else { () }
                         }
                     } else { () };
                     i = e
@@ -367,13 +513,7 @@ pub fn split_module_shards(
             if(is_alwaysinline_hdr(l)) {
                 Vec::push(&mut always_blocks, (i, j))
             } else {
-                let name = match(l.find("@")) {
-                    Some(ap) =>
-                        let sub = l.slice(ap + 1, l.len());
-                        let ep = match(sub.find("(")) { Some(p) => p, None => sub.len() };
-                        String::from(sub.slice(0, ep)),
-                    None => String::new()
-                };
+                let name = define_sym_name(l);
                 let ext_hdr = ext_define_hdr(l);
                 let decl = fn_decl_of(ext_hdr.as_str());
                 Vec::push(&mut fn_blocks, ShardBlock { name: name, first: i, last: j, ext_hdr: ext_hdr, decl: decl, pure_leaf: false, shard: 0 })
@@ -399,10 +539,10 @@ pub fn split_module_shards(
         Vec::push(&mut one, join_lines(&t, "\n") + "\n");
         one
     } else {
-        let mut fn_idx: HashMap<String, usize> = HashMap::new();
+        let mut fn_idx = new_sym_table();
         let mut k = 0;
         while({ k < fn_blocks.len() }) {
-            HashMap::insert(&mut fn_idx, clone(&fn_blocks[k].name), k);
+            sym_insert(&mut fn_idx, fn_blocks[k].name.as_str(), k);
             k = k + 1
         };
         k = 0;
@@ -454,12 +594,13 @@ pub fn split_module_shards(
             k = k + 1
         };
         let mut all_gnames: Vec<String> = Vec::new();
-        let mut g_idx: HashMap<String, usize> = HashMap::new();
+        let mut g_idx = new_global_table();
         k = 0;
         while({ k < globals.len() }) {
             let gn = global_sym_name(globals[k].as_str());
-            if(not(gn.is_empty()) and { not(HashMap::contains_key(&g_idx, &gn)) }) {
-                HashMap::insert(&mut g_idx, clone(&gn), all_gnames.len());
+            let gb = gn.as_bytes();
+            if(gb.len() > 0 and { global_lookup(&g_idx, gn.as_str(), gb, 0, gb.len()) == NO }) {
+                global_insert(&mut g_idx, gn.as_str(), all_gnames.len());
                 Vec::push(&mut all_gnames, gn)
             } else { () };
             k = k + 1
@@ -467,8 +608,9 @@ pub fn split_module_shards(
         k = 0;
         while({ k < ext_globals.len() }) {
             let gn = global_sym_name(ext_globals[k].as_str());
-            if(not(gn.is_empty()) and { not(HashMap::contains_key(&g_idx, &gn)) }) {
-                HashMap::insert(&mut g_idx, clone(&gn), all_gnames.len());
+            let gb = gn.as_bytes();
+            if(gb.len() > 0 and { global_lookup(&g_idx, gn.as_str(), gb, 0, gb.len()) == NO }) {
+                global_insert(&mut g_idx, gn.as_str(), all_gnames.len());
                 Vec::push(&mut all_gnames, gn)
             } else { () };
             k = k + 1

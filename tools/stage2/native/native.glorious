@@ -5279,6 +5279,13 @@ fn made_rollback(s: &mut St, m: MadeTxn) {
 // A function's lines, given through a destination (`St::dps`): each way it
 // gives a value (`ret`, of LLVM's type `ty`, not unwinding) writes it where
 // the destination is, and gives the root (`destRets`).
+fn find_byte_in(s: &str, ch: i64) -> usize {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while({ i < b.len() and { int(b[i]) != ch } }) { i = i + 1 };
+    if(i < b.len()) { i } else { NO }
+}
+
 fn dest_rets(ty: &str, lines: &Vec<String>) -> Vec<String> {
     let pre = String::from("  ret ") + ty + " %";
     let mut out: Vec<String> = Vec::new();
@@ -5288,7 +5295,8 @@ fn dest_rets(ty: &str, lines: &Vec<String>) -> Vec<String> {
         let line = lines[k].as_str();
         if(line.starts_with(pre.as_str())) {
             let rest = line.slice(pre.len(), line.len());
-            let raw = String::from("%") + (match(rest.find(",")) { Some(i) => rest.slice(0, i), None => rest });
+            let ci = find_byte_in(rest, 44);
+            let raw = String::from("%") + (if(ci != NO) { rest.slice(0, ci) } else { rest });
             let x = ns(n);
             Vec::push(&mut out, String::from("  %dps.v") + x.as_str() + " = extractvalue " + ty + " " + raw.as_str() + ", 1");
             Vec::push(&mut out, String::from("  %dps.d") + x.as_str() + " = load ptr, ptr %dps.dst, align 8");
@@ -5470,147 +5478,130 @@ fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
         if(s.is_empty() or { s.starts_with(";") } or { s.ends_with(":") } or { s.starts_with("define ") } or { s == "}" }) { () }
         else {
             let mut handled = false;
-            // Alloca: `%v = alloca ...`
-            if(s.starts_with("%") and { s.find(" = alloca ").is_some() }) {
-                let sp = match(s.find(" ")) { Some(p) => p, None => s.len() };
-                let v = String::from(s.slice(0, sp));
-                let mut one: Vec<(String, usize)> = Vec::new();
-                Vec::push(&mut one, (clone(&v), 0));
-                HashMap::insert(&mut pts, v, one);
-                handled = true
-            } else { () };
-            // Constant GEP: `%dst = getelementptr inbounds i8, ptr %base, i64 OFF`
-            if(not(handled) and { s.starts_with("%") }) {
-                match(s.find(" = getelementptr inbounds i8, ptr ")) {
-                    Some(gp) =>
-                        let dst = s.slice(0, gp);
-                        let rest = s.slice(gp + 34, s.len());
-                        match(rest.find(", i64 ")) {
-                            Some(ip) =>
-                                let base = rest.slice(0, ip);
-                                let off_str = rest.slice(ip + 6, rest.len());
-                                if(base.starts_with("%") and { off_str.find(", i64 ").is_none() }) {
-                                    match(parse_nat_exact(off_str)) {
-                                        Some(off) =>
-                                            let bk = String::from(base);
-                                            let mapped = match(HashMap::get(&pts, &bk)) {
-                                                Some(bs) =>
-                                                    let mut o: Vec<(String, usize)> = Vec::new();
-                                                    let mut k = 0;
-                                                    while({ k < bs.len() }) { let e = &bs[k]; Vec::push(&mut o, (clone(&e.0), e.1 + off)); k = k + 1 };
-                                                    Some(o),
-                                                None => None
-                                            };
-                                            match(mapped) {
-                                                Some(o) => HashMap::insert(&mut pts, String::from(dst), o); (),
-                                                None => Vec::push(&mut uses, SlotUse::Gep(String::from(dst), bk, off))
-                                            };
-                                            handled = true,
-                                        None => ()
-                                    }
-                                } else { () },
-                            None => ()
-                        },
-                    None => ()
-                }
+            // Fast `%dst = <op>` dispatch (avoids Two-Way `str::find` on every `%` line).
+            if(s.starts_with("%")) {
+                let sp = find_byte_in(s, 32);
+                if(sp != NO and { s.slice(sp, s.len()).starts_with(" = ") }) {
+                    let dst = s.slice(0, sp);
+                    let rhs0 = s.slice(sp + 3, s.len());
+                    if(rhs0.starts_with("alloca ")) {
+                        let v = String::from(dst);
+                        let mut one: Vec<(String, usize)> = Vec::new();
+                        Vec::push(&mut one, (clone(&v), 0));
+                        HashMap::insert(&mut pts, v, one);
+                        handled = true
+                    } else if(rhs0.starts_with("getelementptr inbounds i8, ptr ")) {
+                        let rest = rhs0.slice(31, rhs0.len());
+                        let cp = find_byte_in(rest, 44);
+                        if(cp != NO and { rest.slice(cp, rest.len()).starts_with(", i64 ") }) {
+                            let base = rest.slice(0, cp);
+                            let off_str = rest.slice(cp + 6, rest.len());
+                            if(base.starts_with("%") and { find_byte_in(off_str, 44) == NO }) {
+                                match(parse_nat_exact(off_str)) {
+                                    Some(off) =>
+                                        let bk = String::from(base);
+                                        let mapped = match(HashMap::get(&pts, &bk)) {
+                                            Some(bs) =>
+                                                let mut o: Vec<(String, usize)> = Vec::new();
+                                                let mut k = 0;
+                                                while({ k < bs.len() }) { let e = &bs[k]; Vec::push(&mut o, (clone(&e.0), e.1 + off)); k = k + 1 };
+                                                Some(o),
+                                            None => None
+                                        };
+                                        match(mapped) {
+                                            Some(o) => HashMap::insert(&mut pts, String::from(dst), o); (),
+                                            None => Vec::push(&mut uses, SlotUse::Gep(String::from(dst), bk, off))
+                                        };
+                                        handled = true,
+                                    None => ()
+                                }
+                            } else { () }
+                        } else { () }
+                    } else if(rhs0.starts_with("load ")) {
+                        let rest = rhs0.slice(5, rhs0.len());
+                        let cp = find_byte_in(rest, 44);
+                        if(cp != NO and { rest.slice(cp, rest.len()).starts_with(", ptr ") }) {
+                            let ty = rest.slice(0, cp);
+                            let rhs = rest.slice(cp + 6, rest.len());
+                            if(is_scalar_ir_ty(ty) and { rhs.find(", ptr ").is_none() }) {
+                                let c2 = find_byte_in(rhs, 44);
+                                let src = if(c2 != NO) { rhs.slice(0, c2) } else { rhs };
+                                Vec::push(&mut uses, SlotUse::Load(String::from(dst), ty == "ptr", String::from(src)));
+                                handled = true
+                            } else { () }
+                        } else { () }
+                    } else { () }
+                } else { () }
             } else { () };
             // Closure code-pointer store: `store ptr @fN / @cK, ptr %slot, align 8`
             if(not(handled) and { s.starts_with("store ptr @") } and { s.ends_with(", align 8") }) {
                 let inner = s.slice(10, s.len() - 9);
-                match(inner.find(", ptr ")) {
-                    Some(cp) =>
-                        let fn_ref = inner.slice(0, cp);
-                        let slot = inner.slice(cp + 6, inner.len());
-                        if(slot.find(", ptr ").is_none() and { fn_ref.starts_with("@") } and { slot.starts_with("%") }) {
-                            let is_fn_ref = match(parse_fn_or_copy(fn_ref.slice(1, fn_ref.len()))) { SymbolRef::Other => false, _ => true };
-                            if(is_fn_ref) {
-                                let sk = String::from(slot);
-                                match(HashMap::get(&pts, &sk)) {
-                                    Some(bs) =>
-                                        if(bs.len() == 1) {
-                                            let e = &bs[0];
-                                            Vec::push(&mut fn_stores, (idx, clone(&e.0), e.1));
-                                            handled = true
-                                        } else { () },
-                                    None => ()
-                                }
-                            } else { () }
-                        } else { () },
-                    None => ()
-                }
-            } else { () };
-            // Memcpy: `call void @llvm.memcpy.p0.p0.i64(ptr align A %dst, ptr align B %src, i64 SZ, i1 false)`
-            if(not(handled) and { s.starts_with("call void @llvm.memcpy.p0.p0.i64(") } and { s.ends_with(", i1 false)") }) {
-                let inner = s.slice(33, s.len() - 11);
-                match(inner.find(", ")) {
-                    Some(c1) =>
-                        let p1 = inner.slice(0, c1);
-                        let r1 = inner.slice(c1 + 2, inner.len());
-                        match(r1.find(", ")) {
-                            Some(c2) =>
-                                let p2 = r1.slice(0, c2);
-                                let p3 = r1.slice(c2 + 2, r1.len());
-                                if(p3.find(", ").is_none() and { p3.starts_with("i64 ") }) {
-                                    let dst = last_space_word(p1);
-                                    let src = last_space_word(p2);
-                                    if(dst.starts_with("%") and { src.starts_with("%") }) {
-                                        match(parse_nat_exact(p3.slice(4, p3.len()))) {
-                                            Some(sz) => Vec::push(&mut uses, SlotUse::Memcpy(String::from(dst), String::from(src), sz)); handled = true,
-                                            None => ()
-                                        }
-                                    } else { () }
-                                } else { () },
-                            None => ()
-                        },
-                    None => ()
-                }
-            } else { () };
-            // Scalar store: `store TY VAL, ptr DST, align N`
-            if(not(handled) and { s.starts_with("store ") }) {
-                match(s.find(", ptr ")) {
-                    Some(cp) =>
-                        let lhs = s.slice(0, cp);
-                        let rhs = s.slice(cp + 6, s.len());
-                        if(rhs.find(", ptr ").is_none()) {
-                            let rest = lhs.slice(6, lhs.len());
-                            match(rest.find(" ")) {
-                                Some(sp) =>
-                                    let ty = rest.slice(0, sp);
-                                    let val = rest.slice(sp + 1, rest.len());
-                                    if(val.find(" ").is_none() and { is_scalar_ir_ty(ty) }) {
-                                        let dp = match(rhs.find(",")) { Some(c) => c, None => rhs.len() };
-                                        let dst = rhs.slice(0, dp);
-                                        if(ty == "ptr" and { val.starts_with("%") }) {
-                                            Vec::push(&mut uses, SlotUse::StorePtr(String::from(val), String::from(dst)))
-                                        } else { () };
+                let cp = find_byte_in(inner, 44);
+                if(cp != NO and { inner.slice(cp, inner.len()).starts_with(", ptr ") }) {
+                    let fn_ref = inner.slice(0, cp);
+                    let slot = inner.slice(cp + 6, inner.len());
+                    if(find_byte_in(slot, 44) == NO and { fn_ref.starts_with("@") } and { slot.starts_with("%") }) {
+                        let is_fn_ref = match(parse_fn_or_copy(fn_ref.slice(1, fn_ref.len()))) { SymbolRef::Other => false, _ => true };
+                        if(is_fn_ref) {
+                            let sk = String::from(slot);
+                            match(HashMap::get(&pts, &sk)) {
+                                Some(bs) =>
+                                    if(bs.len() == 1) {
+                                        let e = &bs[0];
+                                        Vec::push(&mut fn_stores, (idx, clone(&e.0), e.1));
                                         handled = true
                                     } else { () },
                                 None => ()
                             }
-                        } else { () },
-                    None => ()
-                }
+                        } else { () }
+                    } else { () }
+                } else { () }
             } else { () };
-            // Scalar load: `%res = load TY, ptr %src, align N`
-            if(not(handled) and { s.starts_with("%") }) {
-                match(s.find(" = load ")) {
-                    Some(lp) =>
-                        let res = s.slice(0, lp);
-                        let rest = s.slice(lp + 8, s.len());
-                        match(rest.find(", ptr ")) {
-                            Some(cp) =>
-                                let ty = rest.slice(0, cp);
-                                let rhs = rest.slice(cp + 6, rest.len());
-                                if(rhs.find(", ptr ").is_none() and { is_scalar_ir_ty(ty) }) {
-                                    let sp = match(rhs.find(",")) { Some(c) => c, None => rhs.len() };
-                                    let src = rhs.slice(0, sp);
-                                    Vec::push(&mut uses, SlotUse::Load(String::from(res), ty == "ptr", String::from(src)));
-                                    handled = true
-                                } else { () },
-                            None => ()
-                        },
-                    None => ()
-                }
+            // Memcpy: `call void @llvm.memcpy.p0.p0.i64(ptr align A %dst, ptr align B %src, i64 SZ, i1 false)`
+            if(not(handled) and { s.starts_with("call void @llvm.memcpy.p0.p0.i64(") } and { s.ends_with(", i1 false)") }) {
+                let inner = s.slice(33, s.len() - 11);
+                let c1 = find_byte_in(inner, 44);
+                if(c1 != NO and { c1 + 2 <= inner.len() } and { int(inner.as_bytes()[c1 + 1]) == 32 }) {
+                    let p1 = inner.slice(0, c1);
+                    let r1 = inner.slice(c1 + 2, inner.len());
+                    let c2 = find_byte_in(r1, 44);
+                    if(c2 != NO and { c2 + 2 <= r1.len() } and { int(r1.as_bytes()[c2 + 1]) == 32 }) {
+                        let p2 = r1.slice(0, c2);
+                        let p3 = r1.slice(c2 + 2, r1.len());
+                        if(find_byte_in(p3, 44) == NO and { p3.starts_with("i64 ") }) {
+                            let dst = last_space_word(p1);
+                            let src = last_space_word(p2);
+                            if(dst.starts_with("%") and { src.starts_with("%") }) {
+                                match(parse_nat_exact(p3.slice(4, p3.len()))) {
+                                    Some(sz) => Vec::push(&mut uses, SlotUse::Memcpy(String::from(dst), String::from(src), sz)); handled = true,
+                                    None => ()
+                                }
+                            } else { () }
+                        } else { () }
+                    } else { () }
+                } else { () }
+            } else { () };
+            // Scalar store: `store TY VAL, ptr DST, align N`
+            if(not(handled) and { s.starts_with("store ") }) {
+                let cp = find_byte_in(s, 44);
+                if(cp != NO and { s.slice(cp, s.len()).starts_with(", ptr ") }) {
+                    let lhs = s.slice(0, cp);
+                    let rhs = s.slice(cp + 6, s.len());
+                    let rest = lhs.slice(6, lhs.len());
+                    let sp = find_byte_in(rest, 32);
+                    if(sp != NO and { rhs.find(", ptr ").is_none() }) {
+                        let ty = rest.slice(0, sp);
+                        let val = rest.slice(sp + 1, rest.len());
+                        if(find_byte_in(val, 32) == NO and { is_scalar_ir_ty(ty) }) {
+                            let dp = find_byte_in(rhs, 44);
+                            let dst = if(dp != NO) { rhs.slice(0, dp) } else { rhs };
+                            if(ty == "ptr" and { val.starts_with("%") }) {
+                                Vec::push(&mut uses, SlotUse::StorePtr(String::from(val), String::from(dst)))
+                            } else { () };
+                            handled = true
+                        } else { () }
+                    } else { () }
+                } else { () }
             } else { () };
             if(not(handled)) { Vec::push(&mut uses, SlotUse::Other(ssa_tokens(s))) } else { () }
         };
@@ -6209,21 +6200,20 @@ fn function_lines(s: &mut St, g: &Prog, fi: usize, name: &str, main: &str, head0
 }
 
 fn params_end(s: &str) -> usize {
-    match(s.find("(")) {
-        Some(op) =>
-            let b = s.as_bytes();
-            let mut depth = 0;
-            let mut i = op;
-            let mut found = NO;
-            while({ i < b.len() and { found == NO } }) {
-                let c = int(b[i]);
-                if(c == 40) { depth = depth + 1 }
-                else if(c == 41) { depth = depth - 1; if(depth == 0) { found = i + 1 } else { () } }
-                else { () };
-                i = i + 1
-            };
-            found,
-        None => NO
+    let op = find_byte_in(s, 40);
+    if(op == NO) { NO } else {
+        let b = s.as_bytes();
+        let mut depth = 0;
+        let mut i = op;
+        let mut found = NO;
+        while({ i < b.len() and { found == NO } }) {
+            let c = int(b[i]);
+            if(c == 40) { depth = depth + 1 }
+            else if(c == 41) { depth = depth - 1; if(depth == 0) { found = i + 1 } else { () } }
+            else { () };
+            i = i + 1
+        };
+        found
     }
 }
 
