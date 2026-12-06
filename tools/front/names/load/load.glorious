@@ -498,10 +498,10 @@ pub fn read_program(path: &str, library: &str) -> Vec<File> / {std::host::FileRe
     // (`Prelude.source`), with what it writes.
     let mut prelude = Vec::new();
     Vec::push(&mut prelude, String::from("%prelude"));
-    let parts = ["intrinsics", "", "core", "operators", "scalars", "", "world", "vec", "string", "", "layouts"];
+    let parts = ["intrinsics", "", "core", "operators", "scalars", "integers", "floats", "", "world", "vec", "slices", "string", "console", "", "layouts"];
     let mut written = 0;
     k = 0;
-    while({ k < 11 }) {
+    while({ k < 15 }) {
         if(parts[k] == "") {
             let text = if(written == 0) { written_casts() } else if(written == 1) { written_wholes() } else { written_elements() };
             written = written + 1;

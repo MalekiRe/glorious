@@ -2890,7 +2890,9 @@ fn trait_member(p: &mut P) {
         expect_ident(p);
         generics_plain(p);
         if(accept_p(p, ":")) { expect_path(p); () } else { () };
-        if(accept_p(p, "=")) { parse_type(p); () } else { () };
+        if(accept_p(p, "=")) {
+            if(is_p(p, 0, "{")) { let rm = start(p); bump(p); effects(p, true); finish(p, rm, Kind::EffectRow) } else { parse_type(p); () }
+        } else { () };
         accept_p(p, ";");
         finish(p, m, Kind::TraitType)
     } else if(is_w(p, 0, "const")) {

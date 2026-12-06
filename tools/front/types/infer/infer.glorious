@@ -1899,6 +1899,42 @@ fn lang_method(p: &Program, cx: &mut Cx, key: &str) -> usize {
     }
 }
 
+// The function the compiler knows by `key` (`#[lang(key)]`).
+fn lang_fn(p: &Program, cx: &mut Cx, key: &str) -> usize {
+    let tag = String::from("fn:") + key;
+    let mut found = NONE;
+    let mut k = 0;
+    while({ k < cx.langs.len() }) { let e = &cx.langs[k]; if(e.0.as_str() == tag.as_str()) { found = e.1 } else { () }; k = k + 1 };
+    if(found != NONE) { found } else {
+        let mut d = 0;
+        while({ found == NONE and { d < p.decls.len() } }) {
+            if(p.decls[d].kind == K_FN and { p.decls[d].file != NO }) {
+                let t = ftree(p, p.decls[d].file);
+                let mut cur = p.decls[d].node;
+                let mut up = true;
+                while({ up and { found == NONE } }) {
+                    match(Tree::parent(t, cur)) {
+                        Some(par) =>
+                            if(Tree::kind(t, par) == Kind::Attr) {
+                                let own = Tree::own_tokens(t, par);
+                                let mut j = 0;
+                                while({ j + 2 < own.len() }) {
+                                    if(Tree::token_text(t, own[j]) == "lang" and { Tree::token_text(t, own[j + 2]) == key }) { found = d } else { () };
+                                    j = j + 1
+                                };
+                                cur = par
+                            } else { up = false },
+                        None => up = false
+                    }
+                }
+            } else { () };
+            d = d + 1
+        };
+        Vec::push(&mut cx.langs, (tag, found));
+        found
+    }
+}
+
 // `a OP b`: the operator's function applied to both.
 fn infer_binary(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
     let es = expr_children(p, cx, n);
@@ -2847,8 +2883,22 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
     // effects, each it performs one of them. (A function of an
     // implementation performs what its trait's says: not looked at here.)
     if(own_row) {
-        let (said_effs, said_tail) = crate::front::types::model::fn_row(&cx.s, fx);
+        let (mut said_effs, said_tail) = crate::front::types::model::fn_row(&cx.s, fx);
         if(said_tail == NONE) {
+            if(name.as_str() == "main") {
+                let rm = lang_fn(p, cx, "run_main");
+                if(rm != NONE) {
+                    let sig_rm = crate::front::types::declare::fn_sig(p, cx, rm);
+                    let empty_a: Vec<usize> = Vec::new();
+                    let rm_ty = instantiate(p, cx, sig_rm, &empty_a, NONE);
+                    let rm_ps = crate::front::types::model::fn_params(&cx.s, rm_ty);
+                    if(rm_ps.len() > 0) {
+                        let (host_effs, _) = crate::front::types::model::fn_row(&cx.s, rm_ps[0]);
+                        let mut hi = 0;
+                        while({ hi < host_effs.len() }) { Vec::push(&mut said_effs, host_effs[hi]); hi = hi + 1 }
+                    } else { () }
+                } else { () }
+            } else { () };
             let said = crate::front::types::model::collapse(&cx.s, &said_effs);
             let done = crate::front::types::model::collapse(&cx.s, &cx.effs);
             let mut taken = Vec::new();
