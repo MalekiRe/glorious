@@ -1086,7 +1086,12 @@ fn read_bound(p: &Program, cx: &mut Cx, g: &Gx, subject: usize, b: usize) {
         };
         if(callable_bound) {
             // The subject is a callable of the pack's types, to `Output`.
-            let ps = if(pack == NONE) { if(name.as_str() == "Label" and { args.len() > 0 }) { let mut v = Vec::new(); Vec::push(&mut v, args[0]); tuple(&mut cx.s, &v) } else { cx.s.unit } } else { pack };
+            let ps = if(pack != NONE) { pack }
+                else if(args.len() > 0) {
+                    let a0 = find(&cx.s, args[0]);
+                    if(cx.s.nodes[a0].k == T_TUPLE) { a0 }
+                    else { let mut v = Vec::new(); Vec::push(&mut v, args[0]); tuple(&mut cx.s, &v) }
+                } else { cx.s.unit };
             let ret = if(output == NONE) { if(name.as_str() == "Label") { con0(&mut cx.s, "Never") } else { fresh(&mut cx.s) } } else { output };
             let params = crate::front::types::model::parts(&cx.s, ps);
             let f = callable(&mut cx.s, &params, ret, &beffs, btail);

@@ -15,13 +15,14 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
-use crate::front::syntax::{Tree, Kind};
-use crate::front::names::{Program};
+use crate::front::lex::{Kind as TokenKind};
+use crate::front::syntax::{Tree, Kind, is_type};
+use crate::front::names::{Program, NO as NAMES_NO};
 use crate::front::names::model::{ftree};
 use crate::front::types::model::{NONE, T_CON, T_TUPLE, T_FN, T_REF, T_LIFE, find, parts};
-use crate::front::types::declare::{Cx, last_name_token};
+use crate::front::types::declare::{Cx, last_name_token, type_child};
 use crate::front::uses::body::{Body, binders, local_name};
-use crate::front::uses::body::{X_LOCAL, X_CALL, X_TAIL, X_TUPLE, X_PROJ, X_CLOSURE, X_HANDLE, X_SCOPE, X_REF, X_REFP, X_DEREF, X_REBORROW, X_FIELD, X_PLACE, X_MARK, M_INDEX};
+use crate::front::uses::body::{X_LOCAL, X_GLOBAL, X_CALL, X_TAIL, X_TUPLE, X_PROJ, X_CLOSURE, X_HANDLE, X_SCOPE, X_REF, X_REFP, X_DEREF, X_REBORROW, X_FIELD, X_PLACE, X_MARK, M_INDEX};
 use crate::front::uses::body::{S_LET, S_LETMUT, S_EXPR, S_ASSIGN, S_DEFER, P_VAR};
 
 // What is done to a variable.
@@ -153,6 +154,59 @@ fn use_through(p: &Program, b: &Body, bx: &mut Bx, r: usize, write: Bool, field:
     }
 }
 
+fn has_own_lifetime(t: &Tree, n: usize) -> Bool {
+    let own = Tree::own_tokens(t, n);
+    let mut i = 0;
+    let mut found = false;
+    while({ not(found) and { i < own.len() } }) {
+        if(t.tokens[own[i]].kind == TokenKind::Lifetime) { found = true } else { () };
+        i = i + 1
+    };
+    found
+}
+
+// Check `(has_explicit_lifetime, has_elided_ref)` anywhere inside a return type subtree.
+fn scan_ret_lifetimes(t: &Tree, n: usize) -> (Bool, Bool) {
+    let mut has_life = has_own_lifetime(t, n);
+    let mut has_elided = Tree::kind(t, n) == Kind::RefType and { not(has_life) };
+    let kids = Tree::children(t, n);
+    let mut i = 0;
+    while({ i < kids.len() }) {
+        let (hl, he) = scan_ret_lifetimes(t, kids[i]);
+        if(hl) { has_life = true } else { () };
+        if(he) { has_elided = true } else { () };
+        i = i + 1
+    };
+    (has_life, has_elided)
+}
+
+// Can a newly created outer borrow for argument `arg_idx` of `d` escape into `d`'s return value?
+// If `d`'s return type only names explicit lifetimes (no elided `&`) and param `arg_idx` is an
+// unannotated `&T`/`&mut T` (e.g. `fn peek(p: &Parser<'a>) -> Option<Token<'a>>`), the outer
+// borrow of `p` cannot escape into the return value (only inner loans of `p` can).
+fn outer_borrow_escapes(p: &Program, d: usize, arg_idx: usize) -> Bool {
+    if(d == NONE or { d >= p.decls.len() } or { p.decls[d].file == NAMES_NO }) { true } else {
+        let t = ftree(p, p.decls[d].file);
+        let fn_n = p.decls[d].node;
+        let ret_ty = match(Tree::child(t, fn_n, Kind::RetType)) { Some(r) => type_child(t, r), None => NONE };
+        if(ret_ty == NONE or { not(is_type(Tree::kind(t, ret_ty))) }) { true } else {
+            let (has_life, has_elided) = scan_ret_lifetimes(t, ret_ty);
+            if(not(has_life) or { has_elided }) { true } else {
+                match(Tree::child(t, fn_n, Kind::Params)) {
+                    Some(ps) =>
+                        let each = Tree::children_of(t, ps, Kind::Param);
+                        if(arg_idx < each.len()) {
+                            let pty = type_child(t, each[arg_idx]);
+                            if(pty != NONE and { Tree::kind(t, pty) == Kind::RefType } and { not(has_own_lifetime(t, pty)) }) { false }
+                            else { true }
+                        } else { true },
+                    None => true
+                }
+            }
+        }
+    }
+}
+
 fn new_loan(bx: &mut Bx, cell: usize, parent: usize, uniq: Bool, field: usize) -> usize {
     Vec::push(&mut bx.loans, Loan { cell: cell, parent: parent, uniq: uniq, field: field });
     bx.loans.len() - 1
@@ -247,9 +301,11 @@ fn expr(p: &Program, cx: &Cx, b: &Body, bx: &mut Bx, e: usize, later: &Vec<usize
                 ci = ci + 1
             }
         } else {
+            let callee_decl = if(b.ex[n.a].k == X_GLOBAL) { b.ex[n.a].a } else { NONE };
             let mut i = 0;
             while({ i < n.c }) {
                 let arg_e = b.list[n.b + i];
+                let loans_before = bx.loans.len();
                 let a = if(b.ex[arg_e].k == X_CLOSURE) {
                     // (A closure/block argument's body runs when called, not
                     // while prior call arguments' temporary borrows are still
@@ -260,7 +316,15 @@ fn expr(p: &Program, cx: &Cx, b: &Body, bx: &mut Bx, e: usize, later: &Vec<usize
                     r
                 } else { expr(p, cx, b, bx, arg_e, later) };
                 add_all(&mut bx.temps, &a);
-                add_all(&mut all, &a);
+                if(outer_borrow_escapes(p, callee_decl, i)) {
+                    add_all(&mut all, &a)
+                } else {
+                    let mut ai = 0;
+                    while({ ai < a.len() }) {
+                        if(a[ai] < loans_before and { not(all.contains(&a[ai])) }) { Vec::push(&mut all, a[ai]) } else { () };
+                        ai = ai + 1
+                    }
+                };
                 i = i + 1
             }
         };

@@ -370,7 +370,8 @@ fn apply_impl(p: &Program, cx: &mut Cx, i: usize, q: usize) {
     };
     cx.pends[q].done = true;
     let pq = cx.pends[q];
-    let st = subst(&mut cx.s, im.self_ty, &args);
+    let st0 = subst(&mut cx.s, im.self_ty, &args);
+    let st = open(p, cx, st0, pq.at);
     if(not(unify(&mut cx.s, st, pq.subject))) { cx.trial_failed = true } else { () };
     let a0 = subst(&mut cx.s, im.args, &args);
     let a = open(p, cx, a0, pq.at);
@@ -405,6 +406,14 @@ fn apply_impl(p: &Program, cx: &mut Cx, i: usize, q: usize) {
                 Vec::push(&mut cx.peqs, (nq, en, t2));
                 j = j + 1
             }
+        } else if(b.args != NONE) {
+            let subject = subst(&mut cx.s, b.subject, &args);
+            let ba = subst(&mut cx.s, b.args, &args);
+            let ba2 = open(p, cx, ba, pq.at);
+            let sx = find(&cx.s, subject);
+            if(cx.s.nodes[sx].k != T_RIGID) {
+                if(not(unify(&mut cx.s, subject, ba2))) { cx.trial_failed = true } else { () }
+            } else { () }
         } else { () };
         k = k + 1
     }

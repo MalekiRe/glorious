@@ -20,7 +20,7 @@ use crate::front::names::{
 use crate::front::names::model::{ftree};
 use crate::front::types::{Cx, check_library_item};
 use crate::front::types::model::{
-    find, kid, parts, fn_params, fn_ret, fn_row, callable, push_node, subst,
+    find, kid, parts, fn_params, fn_ret, fn_row, callable, push_node, subst, show,
     T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_RIGID, T_LIFE, T_PARAM, T_EFF, T_ROW, T_ASSOC, NONE
 };
 use crate::front::types::declare::{fn_sig, impl_fn_sig, method_sig, ctor_info, type_info, trait_info, lookup, last_name_token};
@@ -28,6 +28,7 @@ use crate::front::types::infer::{lang_fn, const_type};
 use crate::stage2::core::{
     Span, empty, Atom, IntOp, Prim, Rhs, MemOp, Pat, Tm, Clause, Program, new_program
 };
+use crate::stage2::core::ieee::{f64_of_decimal, f64_narrow};
 use crate::stage2::lower::types::{
     Types, Ty, Hint, SigEntry, Data, OpInst, new_types, intern, list_of, index as index_types,
     NO, FIXED_NAME, LEN_BASE, FIXED_BASE
@@ -723,9 +724,17 @@ fn lower_ty(p: &Source, cx: &mut Cx, le: &mut LowerEnv, t: usize) -> usize / {Co
 }
 
 fn lookup_impl_assoc(cx: &mut Cx, trait_decl: usize, assoc_name: usize, concrete_subj: usize) -> usize {
-    if(concrete_subj == NONE) { NONE } else {
+    lookup_impl_assoc_d(cx, trait_decl, assoc_name, concrete_subj, 0)
+}
+
+fn lookup_impl_assoc_d(cx: &mut Cx, trait_decl: usize, assoc_name: usize, concrete_subj: usize, depth: usize) -> usize {
+    if(concrete_subj == NONE or { depth > 16 }) { NONE } else {
         let mut sx = find(&cx.s, concrete_subj);
         while({ sx != NONE and { cx.s.nodes[sx].k == T_REF } }) { sx = find(&cx.s, kid(&cx.s, sx, 0)) };
+        // `F: Fn<Args, Output = B>` — callable's return type is `Output`!
+        if(cx.s.nodes[sx].k == T_FN and { assoc_name < cx.s.names.len() } and { cx.s.names[assoc_name].as_str() == "Output" }) {
+            fn_ret(&cx.s, sx)
+        } else {
         let mut found_i = NONE;
         let mut found_bl = NONE;
         let mut i = 0;
@@ -753,6 +762,24 @@ fn lookup_impl_assoc(cx: &mut Cx, trait_decl: usize, assoc_name: usize, concrete
             let im = cx.impls[pick];
             let mut itargs: Vec<usize> = Vec::new();
             match_targs(cx, im.self_ty, sx, &mut itargs, 0);
+            // Resolve type params constrained by `where` bounds on the impl (e.g. `F: Fn<..., Output = B>`).
+            if(im.blen > 0) {
+                let mut bi = 0;
+                while({ bi < im.blen }) {
+                    let b = cx.bounds[im.bstart + bi];
+                    if(b.eq_len > 0) {
+                        let csubj = if(itargs.len() > 0) { subst(&mut cx.s, b.subject, &itargs) } else { b.subject };
+                        let mut ei = 0;
+                        while({ ei < b.eq_len }) {
+                            let (anm, eq_rhs) = cx.eqs[b.eq_start + ei];
+                            let found = lookup_impl_assoc_d(cx, b.trait_decl, anm, csubj, depth + 1);
+                            if(found != NONE) { match_targs(cx, eq_rhs, found, &mut itargs, 0) } else { () };
+                            ei = ei + 1
+                        }
+                    } else { () };
+                    bi = bi + 1
+                }
+            } else { () };
             let mut rhs = NONE;
             let mut e = 0;
             while({ rhs == NONE and { e < im.eq_len } }) {
@@ -763,6 +790,7 @@ fn lookup_impl_assoc(cx: &mut Cx, trait_decl: usize, assoc_name: usize, concrete
             if(rhs == NONE) { NONE }
             else if(itargs.len() > 0) { subst(&mut cx.s, rhs, &itargs) }
             else { rhs }
+        }
         }
     }
 }
@@ -1341,6 +1369,58 @@ fn parse_int_lit(s: &str) -> i128 {
     u128_to_i128_bits(u)
 }
 
+fn parse_float_lit(s: &str, neg0: Bool, is_f32: Bool) -> i128 {
+    let b = s.as_bytes();
+    let mut neg = neg0;
+    let mut i = 0;
+    if(b.len() > 0 and { int(b[0]) == 45 }) { neg = not(neg); i = 1 } else { () };
+    let end = if(s.ends_with("f32") or { s.ends_with("f64") }) { b.len() - 3 } else { b.len() };
+    let mut digits = 0i128;
+    let mut sig = 0;
+    let mut in_frac = false;
+    let mut frac_digits = 0i128;
+    let mut extra_exp = 0i128;
+    while({ i < end and { int(b[i]) != 101 } and { int(b[i]) != 69 } }) {
+        let c = int(b[i]);
+        if(c >= 48 and { c <= 57 }) {
+            if(sig < 35) {
+                let d = (c - 48) as i128;
+                if(digits != 0i128 or { d != 0i128 }) {
+                    digits = digits * 10i128 + d;
+                    sig = sig + 1
+                } else { () };
+                if(in_frac) { frac_digits = frac_digits + 1i128 } else { () }
+            } else {
+                if(not(in_frac)) { extra_exp = extra_exp + 1i128 } else { () }
+            }
+        } else if(c == 46) { in_frac = true }
+        else { () };
+        i = i + 1
+    };
+    let mut exp_val = 0i128;
+    if(i < end and { int(b[i]) == 101 or { int(b[i]) == 69 } }) {
+        i = i + 1;
+        let mut exp_neg = false;
+        if(i < end and { int(b[i]) == 45 }) { exp_neg = true; i = i + 1 }
+        else if(i < end and { int(b[i]) == 43 }) { i = i + 1 }
+        else { () };
+        while({ i < end }) {
+            let c = int(b[i]);
+            if(c >= 48 and { c <= 57 }) { exp_val = exp_val * 10i128 + ((c - 48) as i128) } else { () };
+            i = i + 1
+        };
+        if(exp_neg) { exp_val = 0i128 - exp_val } else { () }
+    } else { () };
+    let exp10 = exp_val + extra_exp - frac_digits;
+    let mut bits = f64_of_decimal(digits, exp10);
+    if(is_f32) {
+        bits = f64_narrow(bits);
+        if(neg) { int_xor(bits as i64, 2147483648i64) as i128 } else { bits }
+    } else {
+        if(neg) { int_xor(bits as i64, -9223372036854775808i64) as i128 } else { bits }
+    }
+}
+
 fn hex_val(c: i64) -> i64 {
     if(c >= 48 and { c <= 57 }) { c - 48 }
     else if(c >= 97 and { c <= 102 }) { c - 87 }
@@ -1642,6 +1722,19 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                 let cas = emit_atoms(cargs);
                 let a = anf_let(anf, Rhs::Prim(Prim::Cast(bits, true), cas), ty);
                 (a, ty)
+            } else if(tk == TokenKind::Float) {
+                let st = node_store_ty(le, fc.file, n);
+                let ty = node_ty(p, cx, le, fc.file, n);
+                let is_f32 = match(scalar_bits_of_store(cx, le, st)) {
+                    Some((bits, true)) => bits == -32i128,
+                    _ => txt.ends_with("f32")
+                };
+                let v = parse_float_lit(txt, neg, is_f32);
+                let bits = if(is_f32) { -32i128 } else { 64i128 };
+                let mut cargs = Vec::new(); Vec::push(&mut cargs, Atom::Int(v));
+                let cas = emit_atoms(cargs);
+                let a = anf_let(anf, Rhs::Prim(Prim::Cast(bits, true), cas), ty);
+                (a, ty)
             } else { abort_lower(String::from("unsupported literal: ") + txt) }
         }
     } else if(k == Kind::TypePathExpr) {
@@ -1864,19 +1957,50 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
         let own = Tree::own_tokens(t, n);
         if(es.len() == 0 or { own.len() == 0 }) { abort_lower(String::from("empty unary")) } else {
             let op = Tree::token_text(t, own[0]);
-            let (ea, ety) = lower_expr(p, cx, le, fc, anf, es[0]);
             if(op == "-") {
-                match((ea, ety == le.int_ty)) {
-                    (Atom::Int(v), true) => (Atom::Int(0i128 - v), ety),
-                    _ =>
-                        let mut args = Vec::new();
-                        Vec::push(&mut args, Atom::Int(0i128));
-                        Vec::push(&mut args, ea);
-                        let as_ = emit_atoms(args);
-                        let a = anf_let(anf, Rhs::Prim(Prim::Int(IntOp::Sub, 0i128), as_), ety);
-                        (a, ety)
+                let est = node_store_ty(le, fc.file, es[0]);
+                let esc = scalar_bits_of_store(cx, le, est);
+                let use_int = match(esc) { Some((_, is_fl)) => not(is_fl), None => false };
+                if(not(use_int)) {
+                    let res_st = node_store_ty(le, fc.file, n);
+                    let mut fps: Vec<usize> = Vec::new();
+                    Vec::push(&mut fps, resolve_store_ty(cx, le, est));
+                    let res_resolved = resolve_store_ty(cx, le, res_st);
+                    let no_e: Vec<usize> = Vec::new();
+                    let cst = callable(&mut cx.s, &fps, res_resolved, &no_e, NONE);
+                    let rty = node_ty(p, cx, le, fc.file, n);
+                    let u_res = match(resolve_method_call(p, cx, le, est, "neg", NONE, cst)) {
+                        Some(r) => Some(r),
+                        None => resolve_method_call(p, cx, le, est, "-", NONE, cst)
+                    };
+                    match(u_res) {
+                        Some((fid, fty, want_refs)) =>
+                            let fa = anf_closure(anf, fid, Vec::new(), fty);
+                            let mut uargs: Vec<usize> = Vec::new();
+                            Vec::push(&mut uargs, es[0]);
+                            lower_call_args_rec(p, cx, le, fc, anf, CallTarget::CFn(fa, fty), &uargs, 0, Vec::new(), Vec::new(), want_refs, rty),
+                        None =>
+                            let (ea, ety) = lower_expr(p, cx, le, fc, anf, es[0]);
+                            let mut args = Vec::new(); Vec::push(&mut args, Atom::Int(0i128)); Vec::push(&mut args, ea);
+                            let as_ = emit_atoms(args);
+                            let a = anf_let(anf, Rhs::Prim(Prim::Int(IntOp::Sub, 0i128), as_), ety);
+                            (a, ety)
+                    }
+                } else {
+                    let (ea, ety) = lower_expr(p, cx, le, fc, anf, es[0]);
+                    match((ea, ety == le.int_ty)) {
+                        (Atom::Int(v), true) => (Atom::Int(0i128 - v), ety),
+                        _ =>
+                            let mut args = Vec::new();
+                            Vec::push(&mut args, Atom::Int(0i128));
+                            Vec::push(&mut args, ea);
+                            let as_ = emit_atoms(args);
+                            let a = anf_let(anf, Rhs::Prim(Prim::Int(IntOp::Sub, 0i128), as_), ety);
+                            (a, ety)
+                    }
                 }
             } else if(op == "not") {
+                let (ea, _) = lower_expr(p, cx, le, fc, anf, es[0]);
                 lower_not_val(le, fc, anf, ea)
             } else { abort_lower(String::from("unsupported unary op ") + op) }
         }
@@ -2637,6 +2761,7 @@ fn intrinsic_prim(name: &str) -> Option<Prim> {
     else if(name == "u16_of") { Some(Prim::Cast(-16i128, true)) } else if(name == "u32_of") { Some(Prim::Cast(-32i128, true)) }
     else if(name == "u64_of" or { name == "usize_of" }) { Some(Prim::Cast(-64i128, true)) } else if(name == "u128_of") { Some(Prim::Cast(-128i128, true)) }
     else if(name == "f32_of") { Some(Prim::Cast(-32i128, true)) } else if(name == "f64_of") { Some(Prim::Cast(64i128, true)) }
+    else if(name == "f32_of") { Some(Prim::Cast(-32i128, true)) } else if(name == "f64_of") { Some(Prim::Cast(64i128, true)) }
     else if(name == "char_of") { Some(Prim::Cast(-32i128, true)) }
     else if(name == "f64_bits") { Some(Prim::Cast(64i128, false)) } else if(name == "f32_bits") { Some(Prim::Cast(-32i128, false)) }
     else if(name == "char_bits") { Some(Prim::Cast(-32i128, false)) }
@@ -2849,7 +2974,11 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                                                     Some((fid, fty, _)) =>
                                                         let fa = anf_closure(anf, fid, Vec::new(), fty);
                                                         Some((CallTarget::CFn(fa, fty), NONE)),
-                                                    None => None
+                                                    None =>
+                                                        let rdeep = resolve_deep(cx, le, recv_st, 0);
+                                                        let rshow = if(rdeep != NONE) { show(&cx.s, rdeep, true) } else { String::from("NONE") };
+                                                        abort_at(p, fc.file, t.tokens[tok].start, String::from("direct: unresolved trait method ") + cname + " for " + rshow.as_str());
+                                                        None
                                                 }
                                             } else { None },
                                         _ => None
