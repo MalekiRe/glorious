@@ -1,0 +1,1374 @@
+// Building `hints`' `Env` and `consts` directly from what the front end
+// found (`front::names`, `front::types`), the flat tables (`stage2::elab::flat`)
+// and the elaborated Core program (`stage2::core`), mirroring stage 1's
+// `Hints.declsOf` and `Hints.envOf` (`Glorious/Hints.lean`) so `glorious2`
+// does not need `--env-from-oracle`.
+//
+// Hook points for future merges:
+// - `Stage2Types5` (`front::types::dicts`, `Cx::sites`, `Cx::fn_givens`):
+//   populates `impl_types` and `proj_types` for specialized copies of generic
+//   impls / trait projections.
+// - `stage2::elab` (`Elaborated::fn_nodes`): once `elab_program` records the
+//   AST node id for each Core local, `said` and `insts` can be filled directly
+//   from `cx.expr_log` / call instantiations in addition to the Core expected-
+//   type synthesis below.
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::front::names::{Program as Source, NO as NAMES_NO, K_FN, K_CTOR, K_OP, K_TYPE, K_EFFECT, K_METHOD, K_BLOCK_FN};
+use crate::front::names::model::{ftree};
+use crate::front::syntax::{Kind, Tree};
+use crate::front::types::{Cx, NONE, impl_fn_name};
+use crate::front::types::model::{find, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_RIGID, T_LIFE, T_PARAM, T_ASSOC, T_EFF, T_ROW};
+use crate::front::types::declare::{new_gx, read_generics, resolve_type, type_child, type_info, ctor_info, fn_sig, impl_fn_sig, method_sig, Sig};
+use crate::stage2::core::{Program as CoreProgram, Span, Atom, Prim, Rhs, Pat, Tm, empty};
+use crate::stage2::elab::flat::{Flat, lookup, NO as FLAT_NO};
+use crate::stage2::hints::env::{Env, Te, TypeParam, OpDecl, FnDecl, NO, K_TYPE as PK_TYPE, K_LIFE as PK_LIFE, K_ROW as PK_ROW};
+use crate::stage2::hints::env::{new_env, str_id, te_intern, te_list, te_vec, same_te_list, assoc_key, key3};
+
+// ---------------------------------------------------------------- Store -> Te
+
+fn param_kind(k: i64) -> i64 {
+    if(k == 1) { PK_LIFE } else { if(k == 2) { PK_ROW } else { PK_TYPE } }
+}
+
+fn push_tparams(cx: &Cx, e: &mut Env, gstart: usize, glen: usize) -> Span {
+    let start = e.tparams.len();
+    let mut k = 0;
+    while({ k < glen }) {
+        let gp = cx.gparams[gstart + k];
+        let nm = str_id(e, cx.s.names[gp.name].as_str());
+        Vec::push(&mut e.tparams, TypeParam { name: nm, kind: param_kind(gp.kind), outlives: empty() });
+        k = k + 1
+    };
+    Span { start: start, len: glen }
+}
+
+fn gparam_names(cx: &Cx, e: &mut Env, gstart: usize, glen: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    let mut k = 0;
+    while({ k < glen }) {
+        let gp = cx.gparams[gstart + k];
+        Vec::push(&mut out, str_id(e, cx.s.names[gp.name].as_str()));
+        k = k + 1
+    };
+    out
+}
+
+fn push_str_list(e: &mut Env, ids: &Vec<usize>) -> Span {
+    let start = e.str_lists.len();
+    let mut k = 0;
+    while({ k < ids.len() }) { Vec::push(&mut e.str_lists, ids[k]); k = k + 1 };
+    Span { start: start, len: ids.len() }
+}
+
+fn push_num_list(e: &mut Env, ids: &Vec<usize>) -> Span {
+    let start = e.nums.len();
+    let mut k = 0;
+    while({ k < ids.len() }) { Vec::push(&mut e.nums, ids[k]); k = k + 1 };
+    Span { start: start, len: ids.len() }
+}
+
+fn callable_map_of(cx: &Cx, sig: Sig) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while({ i < sig.blen }) {
+        let b = cx.bounds[sig.bstart + i];
+        if(b.callable and { b.subject != NONE } and { b.args != NONE }) {
+            let s = find(&cx.s, b.subject);
+            if(cx.s.nodes[s].k == T_PARAM) { Vec::push(&mut out, (cx.s.nodes[s].h, b.args)) } else { () }
+        } else { () };
+        i = i + 1
+    };
+    out
+}
+
+fn lookup_callable(cs: &Vec<(usize, usize)>, pk: usize) -> usize {
+    let mut found = NONE;
+    let mut i = 0;
+    while({ found == NONE and { i < cs.len() } }) {
+        let (k, ty) = cs[i];
+        if(k == pk) { found = ty } else { () };
+        i = i + 1
+    };
+    found
+}
+
+fn collect_row_effs(cx: &Cx, e: &mut Env, row0: usize, pnames: &Vec<usize>, as_param: Bool, callables: &Vec<(usize, usize)>, out: &mut Vec<(usize, Span)>, depth: usize) -> Bool {
+    let mut r = row0;
+    let mut open = false;
+    let mut fuel = 32;
+    while({ r != NONE and { fuel > 0 } }) {
+        fuel = fuel - 1;
+        let x = find(&cx.s, r);
+        let n = cx.s.nodes[x];
+        if(n.k == T_ROW) {
+            let mut i = 0;
+            while({ i < n.n }) {
+                let ef = find(&cx.s, cx.s.kids[n.a + i]);
+                let en = cx.s.nodes[ef];
+                if(en.k == T_EFF) {
+                    let ename = str_id(e, cx.s.heads[en.h].name.as_str());
+                    let mut ea: Vec<usize> = Vec::new();
+                    let mut j = 0;
+                    while({ j < en.n }) { Vec::push(&mut ea, store_to_te(cx, e, cx.s.kids[en.a + j], pnames, as_param, callables, depth + 1)); j = j + 1 };
+                    let esp = te_list(e, &ea);
+                    Vec::push(out, (ename, esp))
+                } else { () };
+                i = i + 1
+            };
+            r = n.row
+        } else {
+            open = true;
+            r = NONE
+        }
+    };
+    open
+}
+
+fn store_to_te(cx: &Cx, e: &mut Env, t: usize, pnames: &Vec<usize>, as_param: Bool, callables: &Vec<(usize, usize)>, depth: usize) -> usize {
+    if(t == NONE or { depth > 60 }) { te_intern(e, Te::Hole) } else {
+        let x = find(&cx.s, t);
+        let n = cx.s.nodes[x];
+        if(n.k == T_CON) {
+            let name = clone(&cx.s.heads[n.h].name);
+            if(name.as_str() == "Never") { te_intern(e, Te::Never) } else {
+                let mut args: Vec<usize> = Vec::new();
+                let mut i = 0;
+                while({ i < n.n }) {
+                    Vec::push(&mut args, store_to_te(cx, e, cx.s.kids[n.a + i], pnames, as_param, callables, depth + 1));
+                    i = i + 1
+                };
+                let sp = te_list(e, &args);
+                let nid = str_id(e, name.as_str());
+                te_intern(e, Te::Name(nid, sp))
+            }
+        } else if(n.k == T_TUPLE) {
+            let mut parts: Vec<usize> = Vec::new();
+            let mut i = 0;
+            while({ i < n.n }) {
+                Vec::push(&mut parts, store_to_te(cx, e, cx.s.kids[n.a + i], pnames, as_param, callables, depth + 1));
+                i = i + 1
+            };
+            let sp = te_list(e, &parts);
+            te_intern(e, Te::Tuple(sp))
+        } else if(n.k == T_REF) {
+            let uniq = n.h == 1;
+            let inner = if(n.n > 0) { store_to_te(cx, e, cx.s.kids[n.a], pnames, as_param, callables, depth + 1) } else { te_intern(e, Te::Hole) };
+            te_intern(e, Te::Ref(uniq, inner, NO))
+        } else if(n.k == T_LIFE) {
+            let l = str_id(e, "'_");
+            te_intern(e, Te::Life(l))
+        } else if(n.k == T_PARAM) {
+            let cf = lookup_callable(callables, n.h);
+            if(cf != NONE) { store_to_te(cx, e, cf, pnames, as_param, callables, depth + 1) } else {
+                let pname = if(n.h < pnames.len()) { pnames[n.h] } else { str_id(e, (String::from("%P") + n.h.to_string().as_str()).as_str()) };
+                if(as_param) { te_intern(e, Te::Param(pname)) } else { te_intern(e, Te::Name(pname, empty())) }
+            }
+        } else if(n.k == T_RIGID) {
+            let pname = str_id(e, cx.s.names[n.h].as_str());
+            if(as_param) { te_intern(e, Te::Param(pname)) } else { te_intern(e, Te::Name(pname, empty())) }
+        } else if(n.k == T_FN) {
+            let mut pv: Vec<usize> = Vec::new();
+            let mut i = 0;
+            while({ i < n.n }) {
+                Vec::push(&mut pv, store_to_te(cx, e, cx.s.kids[n.a + i], pnames, as_param, callables, depth + 1));
+                i = i + 1
+            };
+            let ps = te_list(e, &pv);
+            let ret0 = store_to_te(cx, e, cx.s.kids[n.a + n.n], pnames, as_param, callables, depth + 1);
+            let mut each_eff: Vec<(usize, Span)> = Vec::new();
+            i = 0;
+            while({ i < n.m }) {
+                let ef = find(&cx.s, cx.s.kids[n.a + n.n + 1 + i]);
+                let en = cx.s.nodes[ef];
+                if(en.k == T_EFF) {
+                    let ename = str_id(e, cx.s.heads[en.h].name.as_str());
+                    let mut ea: Vec<usize> = Vec::new();
+                    let mut j = 0;
+                    while({ j < en.n }) { Vec::push(&mut ea, store_to_te(cx, e, cx.s.kids[en.a + j], pnames, as_param, callables, depth + 1)); j = j + 1 };
+                    let esp = te_list(e, &ea);
+                    Vec::push(&mut each_eff, (ename, esp))
+                } else { () };
+                i = i + 1
+            };
+            let open = collect_row_effs(cx, e, n.row, pnames, as_param, callables, &mut each_eff, depth);
+            let estart = e.te_effs.len();
+            i = 0;
+            while({ i < each_eff.len() }) { Vec::push(&mut e.te_effs, each_eff[i]); i = i + 1 };
+            let esp = Span { start: estart, len: each_eff.len() };
+            let ret = if(open) { te_intern(e, Te::PerformsOpen(ret0, esp)) } else { te_intern(e, Te::Performs(ret0, esp)) };
+            te_intern(e, Te::Fn(ps, ret))
+        } else if(n.k == T_ASSOC) {
+            let aname = str_id(e, cx.s.names[n.h].as_str());
+            let subj = if(n.n > 0) { find(&cx.s, cx.s.kids[n.a]) } else { NONE };
+            let mut extra: Vec<usize> = Vec::new();
+            let mut i = 1;
+            while({ i < n.n }) {
+                Vec::push(&mut extra, store_to_te(cx, e, cx.s.kids[n.a + i], pnames, as_param, callables, depth + 1));
+                i = i + 1
+            };
+            let ex_sp = te_list(e, &extra);
+            if(subj != NONE and { cx.s.nodes[subj].k == T_PARAM or { cx.s.nodes[subj].k == T_RIGID } }) {
+                let sn = cx.s.nodes[subj];
+                let pname = if(sn.k == T_PARAM) {
+                    if(sn.h < pnames.len()) { pnames[sn.h] } else { str_id(e, "Self") }
+                } else { str_id(e, cx.s.names[sn.h].as_str()) };
+                te_intern(e, Te::ParamAssoc(pname, aname, ex_sp))
+            } else {
+                let st = store_to_te(cx, e, subj, pnames, as_param, callables, depth + 1);
+                let hole = te_intern(e, Te::Hole);
+                let an_te = te_intern(e, Te::Name(aname, empty()));
+                let mut three: Vec<usize> = Vec::new();
+                Vec::push(&mut three, st); Vec::push(&mut three, hole); Vec::push(&mut three, an_te);
+                let sp = te_list(e, &three);
+                let ao = str_id(e, "%assocOf");
+                te_intern(e, Te::Name(ao, sp))
+            }
+        } else if(n.k == T_VAR) {
+            te_intern(e, Te::General(n.h))
+        } else {
+            te_intern(e, Te::Hole)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Te helpers
+
+fn te_params_in(e: &Env, t: usize, out: &mut Vec<usize>) {
+    match(e.tes[t]) {
+        Te::Param(p) => if(not(out.contains(&p))) { Vec::push(out, p) } else { () },
+        Te::Name(_, a) => te_list_params_in(e, a, out),
+        Te::Tuple(a) => te_list_params_in(e, a, out),
+        Te::Fn(ps, r) => te_list_params_in(e, ps, out); te_params_in(e, r, out),
+        Te::Performs(r, f) => te_params_in(e, r, out); te_effs_params_in(e, f, out),
+        Te::PerformsOpen(r, f) => te_params_in(e, r, out); te_effs_params_in(e, f, out),
+        Te::Ref(_, x, _) => te_params_in(e, x, out),
+        Te::Proj(_, _, a) => te_list_params_in(e, a, out),
+        Te::Condition(_, _, _, a, x) => te_list_params_in(e, a, out); te_params_in(e, x, out),
+        Te::ParamAssoc(p, _, a) => if(not(out.contains(&p))) { Vec::push(out, p) } else { () }; te_list_params_in(e, a, out),
+        _ => ()
+    }
+}
+
+fn te_list_params_in(e: &Env, s: Span, out: &mut Vec<usize>) {
+    let mut k = 0;
+    while({ k < s.len }) { te_params_in(e, e.te_lists[s.start + k], out); k = k + 1 }
+}
+
+fn te_effs_params_in(e: &Env, f: Span, out: &mut Vec<usize>) {
+    let mut k = 0;
+    while({ k < f.len }) { let (_, a) = e.te_effs[f.start + k]; te_list_params_in(e, a, out); k = k + 1 }
+}
+
+fn te_has_rigid(e: &Env, t: usize) -> Bool {
+    match(e.tes[t]) {
+        Te::Param(_) => true,
+        Te::Rigid(_, _) => true,
+        Te::Name(_, a) => te_list_has_rigid(e, a),
+        Te::Tuple(a) => te_list_has_rigid(e, a),
+        Te::Fn(ps, r) => te_list_has_rigid(e, ps) or { te_has_rigid(e, r) },
+        Te::Performs(r, f) => te_has_rigid(e, r) or { te_effs_has_rigid(e, f) },
+        Te::PerformsOpen(r, f) => te_has_rigid(e, r) or { te_effs_has_rigid(e, f) },
+        Te::Ref(_, x, _) => te_has_rigid(e, x),
+        Te::Proj(_, _, a) => te_list_has_rigid(e, a),
+        Te::Condition(_, _, _, a, x) => te_list_has_rigid(e, a) or { te_has_rigid(e, x) },
+        Te::ParamAssoc(_, _, _) => true,
+        _ => false
+    }
+}
+
+fn te_list_has_rigid(e: &Env, s: Span) -> Bool {
+    let mut found = false;
+    let mut k = 0;
+    while({ not(found) and { k < s.len } }) { found = te_has_rigid(e, e.te_lists[s.start + k]); k = k + 1 };
+    found
+}
+
+fn te_effs_has_rigid(e: &Env, f: Span) -> Bool {
+    let mut found = false;
+    let mut k = 0;
+    while({ not(found) and { k < f.len } }) { let (_, a) = e.te_effs[f.start + k]; found = te_list_has_rigid(e, a); k = k + 1 };
+    found
+}
+
+fn unwrap_performs(e: &Env, t: usize) -> usize {
+    if(t == NO) { NO } else {
+        match(e.tes[t]) { Te::Performs(r, _) => r, Te::PerformsOpen(r, _) => r, _ => t }
+    }
+}
+
+// The base name of a function before any copy suffix `⟨..⟩'`.
+fn base_name(s: &str) -> String {
+    let bs = s.as_bytes();
+    let mut cut = bs.len();
+    let mut k = 0;
+    while({ k + 2 < bs.len() and { cut == bs.len() } }) {
+        // UTF-8 of `⟨` is 0xE2 0x9F 0xA8 (226, 159, 168).
+        if(int(bs[k]) == 226 and { int(bs[k + 1]) == 159 } and { int(bs[k + 2]) == 168 }) { cut = k } else { () };
+        k = k + 1
+    };
+    String::from(s.slice(0, cut))
+}
+
+// ---------------------------------------------------------------- declarations
+
+fn add_types(p: &Source, cx: &mut Cx, e: &mut Env) -> HashMap<usize, usize> {
+    let mut decl_to_tid: HashMap<usize, usize> = HashMap::new();
+    let mut d = 0;
+    while({ d < p.decls.len() }) {
+        let f = p.decls[d].file;
+        if(p.decls[d].kind == K_TYPE and { f != NAMES_NO }) {
+            let nk = Tree::kind(ftree(p, f), p.decls[d].node);
+            if(nk == Kind::Enum or { nk == Kind::Struct }) {
+                let ti = type_info(p, cx, d);
+                let nm = str_id(e, p.decls[d].global.as_str());
+                match(HashMap::get(&e.type_ids, &nm)) {
+                    Some(existing) => HashMap::insert(&mut decl_to_tid, d, *existing); (),
+                    None =>
+                        let tid = e.type_names.len();
+                        Vec::push(&mut e.type_names, nm);
+                        HashMap::insert(&mut e.type_ids, nm, tid);
+                        let tps = push_tparams(cx, e, ti.gstart, ti.glen);
+                        Vec::push(&mut e.type_params, tps);
+                        HashMap::insert(&mut decl_to_tid, d, tid);
+                        ()
+                }
+            } else { () }
+        } else { () };
+        d = d + 1
+    };
+    decl_to_tid
+}
+
+fn add_ctors(p: &Source, cx: &mut Cx, g: &Flat, e: &mut Env, decl_to_tid: &HashMap<usize, usize>) {
+    let mut by_owner: HashMap<usize, Vec<usize>> = HashMap::new();
+    let none_c: Vec<(usize, usize)> = Vec::new();
+    let mut d = 0;
+    while({ d < p.decls.len() }) {
+        if(p.decls[d].kind == K_CTOR) {
+            let gx = lookup(&g.names, p.decls[d].global.as_str());
+            if(gx != FLAT_NO) {
+                match(HashMap::get(&g.ctors, &gx)) {
+                    Some(cinfo) =>
+                        let tag = (*cinfo).tag;
+                        let owner_d = p.decls[d].owner;
+                        let tid = match(HashMap::get(decl_to_tid, &owner_d)) {
+                            Some(t) => *t,
+                            None => NO
+                        };
+                        if(tid != NO) {
+                            let ci = ctor_info(p, cx, d);
+                            let ti = type_info(p, cx, owner_d);
+                            let pnames = gparam_names(cx, e, ti.gstart, ti.glen);
+                            let fx = find(&cx.s, ci.fields);
+                            let fn_nd = cx.s.nodes[fx];
+                            let mut ftes: Vec<usize> = Vec::new();
+                            if(fn_nd.k == T_TUPLE) {
+                                let mut i = 0;
+                                while({ i < fn_nd.n }) {
+                                    let fk = cx.s.kids[fn_nd.a + i];
+                                    Vec::push(&mut ftes, store_to_te(cx, e, fk, &pnames, false, &none_c, 0));
+                                    i = i + 1
+                                }
+                            } else { () };
+                            let fsp = te_list(e, &ftes);
+                            HashMap::insert(&mut e.ctors, tag, (tid, fsp));
+                            let mut v = match(HashMap::remove(&mut by_owner, &tid)) { Some(old) => old, None => Vec::new() };
+                            Vec::push(&mut v, tag);
+                            HashMap::insert(&mut by_owner, tid, v);
+                            ()
+                        } else { () },
+                    None => ()
+                }
+            } else { () }
+        } else { () };
+        d = d + 1
+    };
+    let mut k = 0;
+    while({ k < e.type_names.len() }) {
+        match(HashMap::get(&by_owner, &k)) {
+            Some(v) =>
+                if(v.len() > 0) {
+                    let sp = push_num_list(e, v);
+                    HashMap::insert(&mut e.tags_of, k, sp);
+                    ()
+                } else { () },
+            None => ()
+        };
+        k = k + 1
+    }
+}
+
+fn add_ops(p: &Source, cx: &mut Cx, g: &Flat, e: &mut Env) -> HashMap<usize, (usize, usize)> {
+    let mut eff_ops: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut eff_order: Vec<usize> = Vec::new();
+    let mut op_eff: HashMap<usize, (usize, usize)> = HashMap::new();
+    let none_c: Vec<(usize, usize)> = Vec::new();
+    let mut d = 0;
+    while({ d < p.decls.len() }) {
+        if(p.decls[d].kind == K_OP and { p.decls[d].file != NAMES_NO }) {
+            let gx = lookup(&g.names, p.decls[d].global.as_str());
+            if(gx != FLAT_NO) {
+                match(HashMap::get(&g.ops, &gx)) {
+                    Some(oinfo) =>
+                        let op_id = (*oinfo).id;
+                        let terminal = (*oinfo).terminal;
+                        let ef = p.decls[d].owner;
+                        let ef_file = if(ef != NONE and { ef != NAMES_NO }) { p.decls[ef].file } else { NAMES_NO };
+                        let mut gx_sc = new_gx(p.decls[d].home, p.decls[d].file);
+                        let (egs, egl) = if(ef_file != NAMES_NO) { read_generics(p, cx, ef_file, p.decls[ef].node, 0, &mut gx_sc) } else { (0, 0) };
+                        let tps = push_tparams(cx, e, egs, egl);
+                        let pnames = gparam_names(cx, e, egs, egl);
+                        let file = p.decls[d].file;
+                        let node = p.decls[d].node;
+                        let mut payload_tes: Vec<usize> = Vec::new();
+                        let mut res_te = NO;
+                        let kids = Tree::children(ftree(p, file), node);
+                        let mut k = 0;
+                        while({ k < kids.len() }) {
+                            let kk = Tree::kind(ftree(p, file), kids[k]);
+                            if(kk == Kind::Params) {
+                                let ps = Tree::children_of(ftree(p, file), kids[k], Kind::Param);
+                                let mut j = 0;
+                                while({ j < ps.len() }) {
+                                    let ty = type_child(ftree(p, file), ps[j]);
+                                    let t0 = if(ty == NONE) { cx.s.unit } else { resolve_type(p, cx, &gx_sc, ty) };
+                                    Vec::push(&mut payload_tes, store_to_te(cx, e, t0, &pnames, false, &none_c, 0));
+                                    j = j + 1
+                                }
+                            } else if(kk == Kind::RetType and { not(terminal) }) {
+                                let ty = type_child(ftree(p, file), kids[k]);
+                                let t0 = if(ty == NONE) { cx.s.unit } else { resolve_type(p, cx, &gx_sc, ty) };
+                                res_te = store_to_te(cx, e, t0, &pnames, false, &none_c, 0)
+                            } else { () };
+                            k = k + 1
+                        };
+                        if(not(terminal) and { res_te == NO }) { res_te = te_intern(e, Te::Tuple(empty())) } else { () };
+                        let pay_sp = te_list(e, &payload_tes);
+                        HashMap::insert(&mut e.ops, op_id, OpDecl { params: tps, payload: pay_sp, result: res_te });
+                        if(ef != NONE and { ef != NAMES_NO } and { p.decls[ef].kind == K_EFFECT }) {
+                            let en = str_id(e, p.decls[ef].global.as_str());
+                            HashMap::insert(&mut op_eff, op_id, (en, egl));
+                            let mut v = match(HashMap::remove(&mut eff_ops, &en)) {
+                                Some(old) => old,
+                                None => Vec::push(&mut eff_order, en); Vec::new()
+                            };
+                            Vec::push(&mut v, op_id);
+                            HashMap::insert(&mut eff_ops, en, v);
+                            ()
+                        } else { () },
+                    None => ()
+                }
+            } else { () }
+        } else { () };
+        d = d + 1
+    };
+    let mut i = 0;
+    while({ i < eff_order.len() }) {
+        let en = eff_order[i];
+        match(HashMap::get(&eff_ops, &en)) {
+            Some(ids) => let sp = push_num_list(e, ids); HashMap::insert(&mut e.effect_ops, en, sp); (),
+            None => ()
+        };
+        i = i + 1
+    };
+    op_eff
+}
+
+fn add_assocs(cx: &Cx, e: &mut Env) {
+    let mut grouped: HashMap<String, Vec<(Span, usize)>> = HashMap::new();
+    let mut keys: Vec<String> = Vec::new();
+    let none_c: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while({ i < cx.impls.len() }) {
+        let im = cx.impls[i];
+        if(im.eq_len > 0 and { im.self_ty != NONE }) {
+            let sx = find(&cx.s, im.self_ty);
+            let sn = cx.s.nodes[sx];
+            if(sn.k == T_CON) {
+                let pnames = gparam_names(cx, e, im.gstart, im.glen);
+                let mut arg_ids: Vec<usize> = Vec::new();
+                let mut ok = true;
+                let mut k = 0;
+                while({ ok and { k < sn.n } }) {
+                    let ax = find(&cx.s, cx.s.kids[sn.a + k]);
+                    let an = cx.s.nodes[ax];
+                    if(an.k == T_PARAM and { an.h < pnames.len() }) { Vec::push(&mut arg_ids, pnames[an.h]) }
+                    else if(an.k == T_LIFE) { Vec::push(&mut arg_ids, str_id(e, "'_")) }
+                    else { ok = false };
+                    k = k + 1
+                };
+                if(ok) {
+                    let tname = str_id(e, cx.s.heads[sn.h].name.as_str());
+                    let asp = push_str_list(e, &arg_ids);
+                    let mut j = 0;
+                    while({ j < im.eq_len }) {
+                        let (aname_id, body_ty) = cx.eqs[im.eq_start + j];
+                        let a = str_id(e, cx.s.names[aname_id].as_str());
+                        let body_te = store_to_te(cx, e, body_ty, &pnames, false, &none_c, 0);
+                        let ak = assoc_key(a, tname);
+                        let mut v = match(HashMap::remove(&mut grouped, &ak)) {
+                            Some(old) => old,
+                            None => Vec::push(&mut keys, clone(&ak)); Vec::new()
+                        };
+                        Vec::push(&mut v, (asp, body_te));
+                        HashMap::insert(&mut grouped, ak, v);
+                        j = j + 1
+                    }
+                } else { () }
+            } else { () }
+        } else { () };
+        i = i + 1
+    };
+    i = 0;
+    while({ i < keys.len() }) {
+        let ak = clone(&keys[i]);
+        match(HashMap::get(&grouped, &ak)) {
+            Some(v) =>
+                let start = e.assoc_list.len();
+                let mut j = 0;
+                while({ j < v.len() }) { Vec::push(&mut e.assoc_list, v[j]); j = j + 1 };
+                HashMap::insert(&mut e.assocs, ak, Span { start: start, len: v.len() });
+                (),
+            None => ()
+        };
+        i = i + 1
+    }
+}
+
+// ---------------------------------------------------------------- functions
+
+// Source declaration of a top-level function: kind 0 = K_FN, 1 = impl_fn, 2 = K_METHOD default.
+struct FSrc { kind: i64, decl: usize, j: usize }
+impl Use<[0, *]> for FSrc {}
+
+fn build_fn_map(p: &Source, cx: &Cx) -> HashMap<String, FSrc> {
+    let mut out: HashMap<String, FSrc> = HashMap::new();
+    let mut d = 0;
+    while({ d < p.decls.len() }) {
+        let f = p.decls[d].file;
+        let kd = p.decls[d].kind;
+        if(f != NAMES_NO) {
+            if(kd == K_FN or { kd == K_BLOCK_FN }) {
+                let gnm = clone(&p.decls[d].global);
+                HashMap::insert(&mut out, gnm, FSrc { kind: 0, decl: d, j: NONE });
+                ()
+            } else if(kd == K_METHOD) {
+                let tr = p.decls[d].owner;
+                let nm = String::from("%default:") + p.decls[tr].global.as_str() + "::" + p.decls[d].name.as_str();
+                HashMap::insert(&mut out, nm, FSrc { kind: 2, decl: d, j: NONE });
+                ()
+            } else { () }
+        } else { () };
+        d = d + 1
+    };
+    let mut j = 0;
+    while({ j < cx.impl_fns.len() }) {
+        let (ii, node) = cx.impl_fns[j];
+        let im = cx.impls[ii];
+        let nm = impl_fn_name(p, cx, ii, Tree::name_text(ftree(p, im.file), node));
+        HashMap::insert(&mut out, nm, FSrc { kind: 1, decl: NONE, j: j });
+        j = j + 1
+    };
+    out
+}
+
+fn add_fn_entry(p: &Source, cx: &mut Cx, e: &mut Env, f: usize, src: FSrc) {
+    let sig = if(src.kind == 0) { fn_sig(p, cx, src.decl) }
+        else if(src.kind == 1) { impl_fn_sig(p, cx, src.j) }
+        else { method_sig(p, cx, src.decl) };
+    let tps = push_tparams(cx, e, sig.gstart, sig.glen);
+    let pnames = gparam_names(cx, e, sig.gstart, sig.glen);
+    let callables = callable_map_of(cx, sig);
+    let self_te = store_to_te(cx, e, sig.ty, &pnames, true, &callables, 0);
+    HashMap::insert(&mut e.self_ty, f, self_te);
+    // `FnDecl` (`annots`, `ret`): from `sig.ty` with type params as `Te::Name`.
+    let fx = find(&cx.s, sig.ty);
+    let fn_nd = cx.s.nodes[fx];
+    let mut annots: Vec<usize> = Vec::new();
+    let mut ret_te = NO;
+    let none_c: Vec<(usize, usize)> = Vec::new();
+    if(fn_nd.k == T_FN) {
+        let mut i = 0;
+        while({ i < fn_nd.n }) {
+            let pk = cx.s.kids[fn_nd.a + i];
+            let pt = find(&cx.s, pk);
+            let ate = if(cx.s.nodes[pt].k == T_VAR) { NO } else { store_to_te(cx, e, pt, &pnames, false, &none_c, 0) };
+            Vec::push(&mut annots, ate);
+            i = i + 1
+        };
+        let rk = cx.s.kids[fn_nd.a + fn_nd.n];
+        let rt = find(&cx.s, rk);
+        if(cx.s.nodes[rt].k != T_VAR) { ret_te = store_to_te(cx, e, rt, &pnames, false, &none_c, 0) } else { () }
+    } else { () };
+    let astart = e.te_opts.len();
+    let mut i = 0;
+    while({ i < annots.len() }) { Vec::push(&mut e.te_opts, annots[i]); i = i + 1 };
+    HashMap::insert(&mut e.fns, f, FnDecl { tparams: tps, annots: Span { start: astart, len: annots.len() }, ret: ret_te });
+    Vec::push(&mut e.fn_keys, f);
+    // `impl_self` for impl functions.
+    if(src.kind == 1) {
+        let (ii, _) = cx.impl_fns[src.j];
+        let im = cx.impls[ii];
+        if(im.self_ty != NONE) {
+            let im_pnames = gparam_names(cx, e, im.gstart, im.glen);
+            let iste = store_to_te(cx, e, im.self_ty, &im_pnames, true, &none_c, 0);
+            HashMap::insert(&mut e.impl_self, f, iste);
+            ()
+        } else { () }
+    } else { () };
+    // `phantoms`: non-lifetime type params of `fns[f]` not appearing in `self_ty[f]`.
+    let mut shown: Vec<usize> = Vec::new();
+    te_params_in(e, self_te, &mut shown);
+    let mut ph: Vec<usize> = Vec::new();
+    i = 0;
+    while({ i < tps.len }) {
+        let tp = e.tparams[tps.start + i];
+        if(tp.kind != PK_LIFE and { not(shown.contains(&tp.name)) }) { Vec::push(&mut ph, tp.name) } else { () };
+        i = i + 1
+    };
+    if(ph.len() > 0) {
+        let psp = push_str_list(e, &ph);
+        HashMap::insert(&mut e.phantoms, f, psp);
+        ()
+    } else { () }
+}
+
+// ---------------------------------------------------------------- Core-walk `said` synthesis
+
+fn pat_binds_count(p: &CoreProgram, q: usize) -> usize {
+    match(p.pats[q]) {
+        Pat::Bind => 1,
+        Pat::Ctor(_, ps) =>
+            let mut n = 0;
+            let mut k = 0;
+            while({ k < ps.len }) { n = n + pat_binds_count(p, p.nums[ps.start + k]); k = k + 1 };
+            n,
+        _ => 0
+    }
+}
+
+fn clause_start_local(p: &CoreProgram, cl_idx: usize, caps_n: usize) -> usize {
+    let cl = p.clauses[cl_idx];
+    let mut b = 0;
+    let mut k = 0;
+    while({ k < cl.pats.len }) { b = b + pat_binds_count(p, p.nums[cl.pats.start + k]); k = k + 1 };
+    cl.pats.len + caps_n + b
+}
+
+// Collect capture counts for every closure/handler function in `core_p`.
+fn collect_caps(core_p: &CoreProgram) -> Vec<usize> {
+    let nf = core_p.fns.len();
+    let mut caps: Vec<usize> = Vec::new();
+    let mut f = 0;
+    while({ f < nf }) { Vec::push(&mut caps, 0); f = f + 1 };
+    let mut t = 0;
+    while({ t < core_p.tms.len() }) {
+        match(core_p.tms[t]) {
+            Tm::Let(Rhs::Closure(g, cs), _) => if(g < nf) { let _ = Vec::replace(&mut caps, g, cs.len); () } else { () },
+            Tm::Handle(ret, ops, cs, _, _) =>
+                if(ret < nf) { let _ = Vec::replace(&mut caps, ret, cs.len); () } else { () };
+                let mut k = 0;
+                while({ k < ops.len }) { let (_, opf) = core_p.pairs[ops.start + k]; if(opf < nf) { let _ = Vec::replace(&mut caps, opf, cs.len); () } else { () }; k = k + 1 },
+            Tm::HandleTail(ret, ops, cs, _) =>
+                if(ret < nf) { let _ = Vec::replace(&mut caps, ret, cs.len); () } else { () };
+                let mut k = 0;
+                while({ k < ops.len }) { let (_, opf) = core_p.pairs[ops.start + k]; if(opf < nf) { let _ = Vec::replace(&mut caps, opf, cs.len); () } else { () }; k = k + 1 },
+            Tm::Repeat(ret, ops, cs, _) =>
+                if(ret < nf) { let _ = Vec::replace(&mut caps, ret, cs.len); () } else { () };
+                let mut k = 0;
+                while({ k < ops.len }) { let (_, opf) = core_p.pairs[ops.start + k]; if(opf < nf) { let _ = Vec::replace(&mut caps, opf, cs.len); () } else { () }; k = k + 1 },
+            _ => ()
+        };
+        t = t + 1
+    };
+    caps
+}
+
+fn add_eff_item(e: &Env, list: &mut Vec<(usize, Span)>, en: usize, a: Span) -> Bool {
+    let mut has = false;
+    let mut k = 0;
+    while({ not(has) and { k < list.len() } }) {
+        let (e2, a2) = list[k];
+        if(e2 == en and { same_te_list(e, a, a2) }) { has = true } else { () };
+        k = k + 1
+    };
+    if(has) { false } else { Vec::push(list, (en, a)); true }
+}
+
+fn add_eff_span(e: &Env, dst: &mut Vec<(usize, Span)>, fsp: Span, allow_rigid: Bool) -> Bool {
+    let mut grew = false;
+    let mut k = 0;
+    while({ k < fsp.len }) {
+        let (en, a) = e.te_effs[fsp.start + k];
+        if(allow_rigid or { not(te_list_has_rigid(e, a)) }) {
+            if(add_eff_item(e, dst, en, a)) { grew = true } else { () }
+        } else { () };
+        k = k + 1
+    };
+    grew
+}
+
+fn merge_fn_effs(e: &Env, fn_effs: &mut HashMap<usize, Vec<(usize, Span)>>, dst_f: usize, src_f: usize, allow_rigid: Bool) -> Bool {
+    let src_copy: Vec<(usize, Span)> = match(HashMap::get(fn_effs, &src_f)) {
+        Some(v) =>
+            let mut c = Vec::new();
+            let mut k = 0;
+            while({ k < v.len() }) { Vec::push(&mut c, v[k]); k = k + 1 };
+            c,
+        None => Vec::new()
+    };
+    if(src_copy.len() == 0) { false } else {
+        let mut dst = match(HashMap::remove(fn_effs, &dst_f)) { Some(v) => v, None => Vec::new() };
+        let mut grew = false;
+        let mut k = 0;
+        while({ k < src_copy.len() }) {
+            let (en, a) = src_copy[k];
+            if(allow_rigid or { not(te_list_has_rigid(e, a)) }) {
+                if(add_eff_item(e, &mut dst, en, a)) { grew = true } else { () }
+            } else { () };
+            k = k + 1
+        };
+        HashMap::insert(fn_effs, dst_f, dst);
+        grew
+    }
+}
+
+fn is_combinator(core_p: &CoreProgram, g: usize) -> Bool {
+    if(g >= core_p.names.len()) { false } else {
+        let s = core_p.names[g].as_str();
+        s == "match" or { s == "if" } or { s == "else" } or { s == "and" } or { s == "or" }
+    }
+}
+
+fn is_zero_arg_fn(core_p: &CoreProgram, g: usize) -> Bool {
+    if(g >= core_p.fns.len()) { false } else {
+        let fc = core_p.fns[g];
+        let mut ok = fc.len > 0;
+        let mut k = 0;
+        while({ ok and { k < fc.len } }) {
+            if(core_p.clauses[core_p.nums[fc.start + k]].pats.len != 0) { ok = false } else { () };
+            k = k + 1
+        };
+        ok
+    }
+}
+
+fn add_op_eff(core_p: &CoreProgram, e: &mut Env, op_eff: &HashMap<usize, (usize, usize)>, fn_effs: &mut HashMap<usize, Vec<(usize, Span)>>, f: usize, op: usize, args: Span, unit_vars: &HashMap<usize, Bool>, var_ty: &HashMap<usize, usize>, unit_te: usize, i64_te: usize) -> Bool {
+    match(HashMap::get(op_eff, &op)) {
+        Some(oe) =>
+            let (en, nparams) = *oe;
+            let mut ok = false;
+            let mut asp = empty();
+            if(nparams == 0) { ok = true }
+            else if(nparams == 1 and { args.len == 1 }) {
+                let t0 = match(core_p.atoms[args.start]) {
+                    Atom::Int(_) => i64_te,
+                    Atom::Var(v) =>
+                        if(HashMap::contains_key(unit_vars, &v)) { unit_te }
+                        else { match(HashMap::get(var_ty, &v)) { Some(t) => if(not(te_has_rigid(e, *t))) { *t } else { NO }, None => NO } }
+                };
+                if(t0 != NO) {
+                    let mut one: Vec<usize> = Vec::new();
+                    Vec::push(&mut one, t0);
+                    asp = te_list(e, &one);
+                    ok = true
+                } else { () }
+            } else { () };
+            if(ok) {
+                let mut dst = match(HashMap::remove(fn_effs, &f)) { Some(v) => v, None => Vec::new() };
+                let grew = add_eff_item(e, &mut dst, en, asp);
+                HashMap::insert(fn_effs, f, dst);
+                grew
+            } else { false },
+        None => false
+    }
+}
+
+// Synthesize `Env::said` entries for monomorphic top-level closures, effectful
+// 0-arg closures/thunks (e.g. `handle` subjects and `while`/`loop` bodies),
+// generic constructors (`Result::Ok`/`Err`, `Option::Some`/`None`, `true`/`false`),
+// `Prim::Conv` (`as`), and non-tail `Tm::Handle`.
+fn set_ret(exp_ret: &mut Vec<usize>, f: usize, r: usize, never_te: usize) -> Bool {
+    let cur = exp_ret[f];
+    if(r != NO and { cur == NO or { cur == never_te and { r != never_te } } }) {
+        let _ = Vec::replace(exp_ret, f, r); true
+    } else { false }
+}
+
+fn owner_of(owners: &Vec<usize>, f: usize) -> usize { if(f < owners.len()) { owners[f] } else { f } }
+
+fn synthesize_said(core_p: &CoreProgram, e: &mut Env, op_eff: &HashMap<usize, (usize, usize)>, owners: &Vec<usize>) {
+    let nf = core_p.fns.len();
+    let caps = collect_caps(core_p);
+    let unit_te = te_intern(e, Te::Tuple(empty()));
+    let never_te = te_intern(e, Te::Never);
+    let i64_nm = str_id(e, "i64");
+    let i64_te = te_intern(e, Te::Name(i64_nm, empty()));
+    let mut exp_ret: Vec<usize> = Vec::new();
+    let mut fn_effs: HashMap<usize, Vec<(usize, Span)>> = HashMap::new();
+    let mut cap_tys: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut f = 0;
+    while({ f < nf }) {
+        let mut r = NO;
+        match(HashMap::get(&e.self_ty, &f)) {
+            Some(st) => match(e.tes[*st]) {
+                Te::Fn(_, rt) =>
+                    r = unwrap_performs(e, rt);
+                    match(e.tes[rt]) {
+                        Te::Performs(_, fsp) =>
+                            let mut v: Vec<(usize, Span)> = Vec::new();
+                            let _ = add_eff_span(e, &mut v, fsp, true);
+                            if(v.len() > 0) { HashMap::insert(&mut fn_effs, f, v); () } else { () },
+                        Te::PerformsOpen(_, fsp) =>
+                            let mut v: Vec<(usize, Span)> = Vec::new();
+                            let _ = add_eff_span(e, &mut v, fsp, true);
+                            if(v.len() > 0) { HashMap::insert(&mut fn_effs, f, v); () } else { () },
+                        _ => ()
+                    },
+                _ => ()
+            },
+            None => ()
+        };
+        Vec::push(&mut exp_ret, r);
+        f = f + 1
+    };
+    // Propagate expected return types, captured param types, and effects across closures.
+    let mut round = 0;
+    let mut changed = true;
+    while({ changed and { round < 16 } }) {
+        changed = false;
+        round = round + 1;
+        f = 0;
+        while({ f < nf }) {
+            let er = exp_ret[f];
+            let fc = core_p.fns[f];
+            let mut ci = 0;
+            while({ ci < fc.len }) {
+                let cl_idx = core_p.nums[fc.start + ci];
+                let cl_pats_len = core_p.clauses[cl_idx].pats.len;
+                let mut here = clause_start_local(core_p, cl_idx, caps[f]);
+                let mut clo_of: HashMap<usize, usize> = HashMap::new();
+                let mut unit_vars: HashMap<usize, Bool> = HashMap::new();
+                let mut var_ty: HashMap<usize, usize> = HashMap::new();
+                // Seed parameter types from `self_ty[f]` and capture types from `cap_tys[f]`.
+                match(HashMap::get(&e.self_ty, &f)) {
+                    Some(st) => match(e.tes[*st]) {
+                        Te::Fn(ps, _) =>
+                            let pv = te_vec(e, ps);
+                            let mut k = 0;
+                            while({ k < pv.len() }) { HashMap::insert(&mut var_ty, k, pv[k]); k = k + 1 },
+                        _ => ()
+                    },
+                    None => ()
+                };
+                match(HashMap::get(&cap_tys, &f)) {
+                    Some(ct) =>
+                        let mut k = 0;
+                        while({ k < ct.len() }) { if(ct[k] != NO) { HashMap::insert(&mut var_ty, cl_pats_len + k, ct[k]); () } else { () }; k = k + 1 },
+                    None => ()
+                };
+                let mut tm = core_p.clauses[cl_idx].body;
+                let mut going = true;
+                while({ going }) {
+                    match(core_p.tms[tm]) {
+                        Tm::Let(rhs, next) =>
+                            match(rhs) {
+                                Rhs::Closure(g, cs) =>
+                                    HashMap::insert(&mut clo_of, here, g);
+                                    match(HashMap::get(&e.self_ty, &g)) { Some(st) => HashMap::insert(&mut var_ty, here, *st); (), None => () };
+                                    if(cs.len > 0 and { not(HashMap::contains_key(&cap_tys, &g)) }) {
+                                        let mut cv: Vec<usize> = Vec::new();
+                                        let mut any = false;
+                                        let mut k = 0;
+                                        while({ k < cs.len }) {
+                                            let ct0 = match(core_p.atoms[cs.start + k]) {
+                                                Atom::Var(vi) => match(HashMap::get(&var_ty, &vi)) { Some(t) => *t, None => NO },
+                                                _ => NO
+                                            };
+                                            if(ct0 != NO) { any = true } else { () };
+                                            Vec::push(&mut cv, ct0);
+                                            k = k + 1
+                                        };
+                                        if(any) { HashMap::insert(&mut cap_tys, g, cv); changed = true } else { () }
+                                    } else { () },
+                                Rhs::Construct(tag, args) =>
+                                    if(tag == 0 and { args.len == 0 }) { HashMap::insert(&mut unit_vars, here, true); HashMap::insert(&mut var_ty, here, unit_te); () } else { () },
+                                _ => ()
+                            };
+                            here = here + 1; tm = next,
+                        Tm::Call(h, args, next) =>
+                            let ret_is_here = match(core_p.tms[next]) { Tm::Ret(Atom::Var(rv)) => rv == here, _ => false };
+                            match(h) {
+                                Atom::Var(hi) =>
+                                    // Propagate return & effects if `hi` has a known `Te::Fn` type (e.g. captured param `body` in `while`/`loop`).
+                                    let hi_is_local = not(HashMap::contains_key(&clo_of, &hi));
+                                    match(HashMap::get(&var_ty, &hi)) {
+                                        Some(ht) => match(e.tes[*ht]) {
+                                            Te::Fn(_, rt) =>
+                                                let rti = unwrap_performs(e, rt);
+                                                HashMap::insert(&mut var_ty, here, rti);
+                                                if(ret_is_here and { rti != NO } and { hi_is_local or { not(te_has_rigid(e, rti)) } }) {
+                                                    if(set_ret(&mut exp_ret, f, rti, never_te)) { changed = true } else { () }
+                                                } else { () };
+                                                match(e.tes[rt]) {
+                                                    Te::Performs(_, fsp) =>
+                                                        let mut dst = match(HashMap::remove(&mut fn_effs, &f)) { Some(v) => v, None => Vec::new() };
+                                                        if(add_eff_span(e, &mut dst, fsp, hi_is_local)) { changed = true } else { () };
+                                                        HashMap::insert(&mut fn_effs, f, dst); (),
+                                                    Te::PerformsOpen(_, fsp) =>
+                                                        let mut dst = match(HashMap::remove(&mut fn_effs, &f)) { Some(v) => v, None => Vec::new() };
+                                                        if(add_eff_span(e, &mut dst, fsp, hi_is_local)) { changed = true } else { () };
+                                                        HashMap::insert(&mut fn_effs, f, dst); (),
+                                                    _ => ()
+                                                },
+                                            _ => ()
+                                        },
+                                        None => ()
+                                    };
+                                    match(HashMap::get(&clo_of, &hi)) {
+                                        Some(g) =>
+                                            let g2 = *g;
+                                            let same_ow = owner_of(owners, g2) == owner_of(owners, f);
+                                            if(merge_fn_effs(e, &mut fn_effs, f, g2, same_ow)) { changed = true } else { () };
+                                            if(ret_is_here and { exp_ret[g2] != NO } and { same_ow or { not(te_has_rigid(e, exp_ret[g2])) } }) {
+                                                let rv = exp_ret[g2];
+                                                if(set_ret(&mut exp_ret, f, rv, never_te)) { changed = true } else { () }
+                                            } else { () };
+                                            if(is_combinator(core_p, g2)) {
+                                                let mut k = 0;
+                                                while({ k < args.len }) {
+                                                    match(core_p.atoms[args.start + k]) {
+                                                        Atom::Var(ai) => match(HashMap::get(&clo_of, &ai)) {
+                                                            Some(ag) =>
+                                                                let ag2 = *ag;
+                                                                let a_same = owner_of(owners, ag2) == owner_of(owners, f);
+                                                                if(merge_fn_effs(e, &mut fn_effs, f, ag2, a_same)) { changed = true } else { () };
+                                                                if(ret_is_here and { exp_ret[ag2] != NO } and { a_same or { not(te_has_rigid(e, exp_ret[ag2])) } }) {
+                                                                    let rv = exp_ret[ag2];
+                                                                    if(set_ret(&mut exp_ret, f, rv, never_te)) { changed = true } else { () }
+                                                                } else { () },
+                                                            None => ()
+                                                        },
+                                                        _ => ()
+                                                    };
+                                                    k = k + 1
+                                                }
+                                            } else { () };
+                                            let is_match = g2 < core_p.names.len() and { core_p.names[g2].as_str() == "match" };
+                                            if(is_match and { ret_is_here } and { er != NO } and { args.len == 2 }) {
+                                                match(core_p.atoms[args.start + 1]) {
+                                                    Atom::Var(ai) => match(HashMap::get(&clo_of, &ai)) {
+                                                        Some(ag) => if(exp_ret[*ag] == NO) { let _ = Vec::replace(&mut exp_ret, *ag, er); changed = true } else { () },
+                                                        None => ()
+                                                    },
+                                                    _ => ()
+                                                }
+                                            } else { () };
+                                            match(HashMap::get(&e.self_ty, &g2)) {
+                                                Some(st) => match(e.tes[*st]) {
+                                                    Te::Fn(ps, _) =>
+                                                        let pv = te_vec(e, ps);
+                                                        let mut k = 0;
+                                                        while({ k < pv.len() and { k < args.len } }) {
+                                                            match((core_p.atoms[args.start + k], e.tes[pv[k]])) {
+                                                                (Atom::Var(ai), Te::Fn(_, pr)) =>
+                                                                    let pr2 = unwrap_performs(e, pr);
+                                                                    if(not(te_has_rigid(e, pr2))) {
+                                                                        match(HashMap::get(&clo_of, &ai)) {
+                                                                            Some(ag) => if(exp_ret[*ag] == NO) { let _ = Vec::replace(&mut exp_ret, *ag, pr2); changed = true } else { () },
+                                                                            None => ()
+                                                                        }
+                                                                    } else { () },
+                                                                _ => ()
+                                                            };
+                                                            k = k + 1
+                                                        },
+                                                    _ => ()
+                                                },
+                                                None => ()
+                                            },
+                                        None => ()
+                                    },
+                                _ => ()
+                            };
+                            here = here + 1; tm = next,
+                        Tm::Tail(h, args) =>
+                            going = false;
+                            match(h) {
+                                Atom::Var(hi) =>
+                                    let hi_is_local = not(HashMap::contains_key(&clo_of, &hi));
+                                    match(HashMap::get(&var_ty, &hi)) {
+                                        Some(ht) => match(e.tes[*ht]) {
+                                            Te::Fn(_, rt) =>
+                                                let rti = unwrap_performs(e, rt);
+                                                if(rti != NO and { hi_is_local or { not(te_has_rigid(e, rti)) } }) {
+                                                    if(set_ret(&mut exp_ret, f, rti, never_te)) { changed = true } else { () }
+                                                } else { () };
+                                                match(e.tes[rt]) {
+                                                    Te::Performs(_, fsp) =>
+                                                        let mut dst = match(HashMap::remove(&mut fn_effs, &f)) { Some(v) => v, None => Vec::new() };
+                                                        if(add_eff_span(e, &mut dst, fsp, hi_is_local)) { changed = true } else { () };
+                                                        HashMap::insert(&mut fn_effs, f, dst); (),
+                                                    Te::PerformsOpen(_, fsp) =>
+                                                        let mut dst = match(HashMap::remove(&mut fn_effs, &f)) { Some(v) => v, None => Vec::new() };
+                                                        if(add_eff_span(e, &mut dst, fsp, hi_is_local)) { changed = true } else { () };
+                                                        HashMap::insert(&mut fn_effs, f, dst); (),
+                                                    _ => ()
+                                                },
+                                            _ => ()
+                                        },
+                                        None => ()
+                                    };
+                                    match(HashMap::get(&clo_of, &hi)) {
+                                        Some(g) =>
+                                            let g2 = *g;
+                                            let same_ow = owner_of(owners, g2) == owner_of(owners, f);
+                                            if(merge_fn_effs(e, &mut fn_effs, f, g2, same_ow)) { changed = true } else { () };
+                                            if(er != NO and { set_ret(&mut exp_ret, g2, er, never_te) }) { changed = true } else { () };
+                                            if(exp_ret[g2] != NO and { same_ow or { not(te_has_rigid(e, exp_ret[g2])) } }) {
+                                                let rv = exp_ret[g2];
+                                                if(set_ret(&mut exp_ret, f, rv, never_te)) { changed = true } else { () }
+                                            } else { () };
+                                            if(is_combinator(core_p, g2)) {
+                                                let mut k = 0;
+                                                while({ k < args.len }) {
+                                                    match(core_p.atoms[args.start + k]) {
+                                                        Atom::Var(ai) => match(HashMap::get(&clo_of, &ai)) {
+                                                            Some(ag) =>
+                                                                let ag2 = *ag;
+                                                                let a_same = owner_of(owners, ag2) == owner_of(owners, f);
+                                                                if(merge_fn_effs(e, &mut fn_effs, f, ag2, a_same)) { changed = true } else { () };
+                                                                if(exp_ret[ag2] != NO and { a_same or { not(te_has_rigid(e, exp_ret[ag2])) } }) {
+                                                                    let rv = exp_ret[ag2];
+                                                                    if(set_ret(&mut exp_ret, f, rv, never_te)) { changed = true } else { () }
+                                                                } else { () },
+                                                            None => ()
+                                                        },
+                                                        _ => ()
+                                                    };
+                                                    k = k + 1
+                                                }
+                                            } else { () };
+                                            let is_match = g2 < core_p.names.len() and { core_p.names[g2].as_str() == "match" };
+                                            if(is_match and { er != NO } and { args.len == 2 }) {
+                                                match(core_p.atoms[args.start + 1]) {
+                                                    Atom::Var(ai) => match(HashMap::get(&clo_of, &ai)) {
+                                                        Some(ag) => if(exp_ret[*ag] == NO) { let _ = Vec::replace(&mut exp_ret, *ag, er); changed = true } else { () },
+                                                        None => ()
+                                                    },
+                                                    _ => ()
+                                                }
+                                            } else { () },
+                                        None => ()
+                                    },
+                                _ => ()
+                            },
+                        Tm::Ret(a) =>
+                            going = false;
+                            let rt0 = match(a) {
+                                Atom::Int(_) => i64_te,
+                                Atom::Var(v) =>
+                                    if(HashMap::contains_key(&unit_vars, &v)) { unit_te }
+                                    else { match(HashMap::get(&var_ty, &v)) { Some(t) => if(not(te_has_rigid(e, *t))) { *t } else { NO }, None => NO } }
+                            };
+                            if(set_ret(&mut exp_ret, f, rt0, never_te)) { changed = true } else { () },
+                        Tm::Raise(op, args) =>
+                            going = false;
+                            if(exp_ret[f] == NO) { let _ = Vec::replace(&mut exp_ret, f, never_te); changed = true } else { () };
+                            if(add_op_eff(core_p, e, op_eff, &mut fn_effs, f, op, args, &unit_vars, &var_ty, unit_te, i64_te)) { changed = true } else { () },
+                        Tm::Perform(op, args, next) =>
+                            if(add_op_eff(core_p, e, op_eff, &mut fn_effs, f, op, args, &unit_vars, &var_ty, unit_te, i64_te)) { changed = true } else { () };
+                            here = here + 1; tm = next,
+                        Tm::LabelTail(th) =>
+                            going = false;
+                            if(er != NO) { match(th) { Atom::Var(ti) => match(HashMap::get(&clo_of, &ti)) { Some(g) => if(exp_ret[*g] == NO) { let _ = Vec::replace(&mut exp_ret, *g, er); changed = true } else { () }, None => () }, _ => () } } else { () },
+                        Tm::GuardTail(_, th) =>
+                            going = false;
+                            if(er != NO) { match(th) { Atom::Var(ti) => match(HashMap::get(&clo_of, &ti)) { Some(g) => if(exp_ret[*g] == NO) { let _ = Vec::replace(&mut exp_ret, *g, er); changed = true } else { () }, None => () }, _ => () } } else { () },
+                        Tm::CellTail(_, th) =>
+                            going = false;
+                            if(er != NO) { match(th) { Atom::Var(ti) => match(HashMap::get(&clo_of, &ti)) { Some(g) => if(exp_ret[*g] == NO) { let _ = Vec::replace(&mut exp_ret, *g, er); changed = true } else { () }, None => () }, _ => () } } else { () },
+                        Tm::CellTailL(_, _, th) =>
+                            going = false;
+                            if(er != NO) { match(th) { Atom::Var(ti) => match(HashMap::get(&clo_of, &ti)) { Some(g) => if(exp_ret[*g] == NO) { let _ = Vec::replace(&mut exp_ret, *g, er); changed = true } else { () }, None => () }, _ => () } } else { () },
+                        Tm::HandleTail(ret_fn, ops, _, _) =>
+                            going = false;
+                            if(er != NO) {
+                                if(ret_fn < nf and { exp_ret[ret_fn] == NO }) { let _ = Vec::replace(&mut exp_ret, ret_fn, er); changed = true } else { () };
+                                let mut k = 0;
+                                while({ k < ops.len }) { let (_, opf) = core_p.pairs[ops.start + k]; if(opf < nf and { exp_ret[opf] == NO }) { let _ = Vec::replace(&mut exp_ret, opf, er); changed = true } else { () }; k = k + 1 }
+                            } else { () },
+                        Tm::Handle(_, _, _, _, next) => here = here + 1; tm = next,
+                        Tm::Label(_, next) => here = here + 1; tm = next,
+                        Tm::Guard(_, _, next) => here = here + 1; tm = next,
+                        Tm::Cell(_, _, next) => here = here + 1; tm = next,
+                        Tm::CellL(_, _, _, next) => here = here + 1; tm = next,
+                        Tm::Lend(_, _, _, _, _, next) => here = here + 1; tm = next,
+                        Tm::Cancel(_, next) => here = here + 1; tm = next,
+                        Tm::Mem(_, _, next) => here = here + 1; tm = next,
+                        Tm::Host(_, _, next) => here = here + 1; tm = next,
+                        _ => going = false
+                    }
+                };
+                ci = ci + 1
+            };
+            f = f + 1
+        }
+    };
+    // Prepare common `Result<(), ()>` (`Bool`) Te for unit `Ok(())` / `Err(())` literals.
+    let mut two_u: Vec<usize> = Vec::new(); Vec::push(&mut two_u, unit_te); Vec::push(&mut two_u, unit_te);
+    let two_u_sp = te_list(e, &two_u);
+    let res_name = str_id(e, "Result");
+    let bool_te = te_intern(e, Te::Name(res_name, two_u_sp));
+    // Now walk each clause and populate `e.said` where needed.
+    f = 0;
+    while({ f < nf }) {
+        let er = exp_ret[f];
+        let fc = core_p.fns[f];
+        let mut ci = 0;
+        while({ ci < fc.len }) {
+            let cl_idx = core_p.nums[fc.start + ci];
+            let mut here = clause_start_local(core_p, cl_idx, caps[f]);
+            let mut clo_of: HashMap<usize, usize> = HashMap::new();
+            let mut unit_vars: HashMap<usize, Bool> = HashMap::new();
+            // Collect (local, kind, info) along the clause, plus uses in calls/ret.
+            let mut need_clo: Vec<(usize, usize)> = Vec::new();
+            let mut need_ctor: Vec<(usize, usize, Bool)> = Vec::new();
+            let mut need_conv: Vec<usize> = Vec::new();
+            let mut need_handle: Vec<(usize, usize)> = Vec::new();
+            let mut use_te: HashMap<usize, usize> = HashMap::new();
+            let mut tm = core_p.clauses[cl_idx].body;
+            let mut going = true;
+            while({ going }) {
+                match(core_p.tms[tm]) {
+                    Tm::Let(rhs, next) =>
+                        match(rhs) {
+                            Rhs::Closure(g, _) =>
+                                HashMap::insert(&mut clo_of, here, g);
+                                Vec::push(&mut need_clo, (here, g)),
+                            Rhs::Construct(tag, args) =>
+                                if(tag == 0 and { args.len == 0 }) { HashMap::insert(&mut unit_vars, here, true); () }
+                                else if(tag > 0) {
+                                    match(HashMap::get(&e.ctors, &tag)) {
+                                        Some(cf) =>
+                                            let (tid, _) = *cf;
+                                            let tp = if(tid < e.type_params.len()) { e.type_params[tid] } else { empty() };
+                                            if(tp.len > 0) {
+                                                let is_unit_arg = args.len == 1 and { match(core_p.atoms[args.start]) { Atom::Var(v) => HashMap::contains_key(&unit_vars, &v), _ => false } };
+                                                Vec::push(&mut need_ctor, (here, tid, is_unit_arg))
+                                            } else { () },
+                                        None => ()
+                                    }
+                                } else { () },
+                            Rhs::Prim(Prim::Conv(_, _), _) => Vec::push(&mut need_conv, here),
+                            _ => ()
+                        };
+                        here = here + 1; tm = next,
+                    Tm::Call(h, args, next) =>
+                        note_call_arg_uses(core_p, e, &clo_of, h, args, &mut use_te);
+                        here = here + 1; tm = next,
+                    Tm::Tail(h, args) =>
+                        note_call_arg_uses(core_p, e, &clo_of, h, args, &mut use_te);
+                        going = false,
+                    Tm::Ret(a) =>
+                        match(a) { Atom::Var(v) => if(er != NO) { HashMap::insert(&mut use_te, v, er); () } else { () }, _ => () };
+                        going = false,
+                    Tm::Handle(ret_fn, _, _, _, next) =>
+                        Vec::push(&mut need_handle, (here, ret_fn));
+                        here = here + 1; tm = next,
+                    Tm::Perform(_, _, next) => here = here + 1; tm = next,
+                    Tm::Label(_, next) => here = here + 1; tm = next,
+                    Tm::Guard(_, _, next) => here = here + 1; tm = next,
+                    Tm::Cell(_, _, next) => here = here + 1; tm = next,
+                    Tm::CellL(_, _, _, next) => here = here + 1; tm = next,
+                    Tm::Lend(_, _, _, _, _, next) => here = here + 1; tm = next,
+                    Tm::Cancel(_, next) => here = here + 1; tm = next,
+                    Tm::Mem(_, _, next) => here = here + 1; tm = next,
+                    Tm::Host(_, _, next) => here = here + 1; tm = next,
+                    _ => going = false
+                }
+            };
+            // Emit `said` for monomorphic top-level closures and effectful 0-arg closures.
+            let mut k = 0;
+            while({ k < need_clo.len() }) {
+                let (loc, g) = need_clo[k];
+                let mut chosen = NO;
+                match(HashMap::get(&e.self_ty, &g)) {
+                    Some(st) => if(not(te_has_rigid(e, *st))) { chosen = *st } else { () },
+                    None => ()
+                };
+                let same_ow = owner_of(owners, g) == owner_of(owners, f);
+                if(chosen == NO and { is_zero_arg_fn(core_p, g) } and { exp_ret[g] != NO } and { same_ow or { not(te_has_rigid(e, exp_ret[g])) } }) {
+                    let effs_v: Vec<(usize, Span)> = match(HashMap::get(&fn_effs, &g)) {
+                        Some(v) =>
+                            let mut c = Vec::new();
+                            let mut j = 0;
+                            while({ j < v.len() }) { Vec::push(&mut c, v[j]); j = j + 1 };
+                            c,
+                        None => Vec::new()
+                    };
+                    if(effs_v.len() > 0) {
+                        let estart = e.te_effs.len();
+                        let mut j = 0;
+                        while({ j < effs_v.len() }) { Vec::push(&mut e.te_effs, effs_v[j]); j = j + 1 };
+                        let esp = Span { start: estart, len: effs_v.len() };
+                        let r_te = te_intern(e, Te::PerformsOpen(exp_ret[g], esp));
+                        chosen = te_intern(e, Te::Fn(empty(), r_te))
+                    } else { () }
+                } else { () };
+                if(chosen != NO) { HashMap::insert(&mut e.said, key3(f, ci, loc), chosen); () } else { () };
+                k = k + 1
+            };
+            // Emit `said` for generic constructors.
+            k = 0;
+            while({ k < need_ctor.len() }) {
+                let (loc, tid, is_unit_arg) = need_ctor[k];
+                let owner_nm = e.type_names[tid];
+                let mut chosen = NO;
+                match(HashMap::get(&use_te, &loc)) {
+                    Some(ut) =>
+                        match(e.tes[*ut]) { Te::Name(nm, _) => if(nm == owner_nm) { chosen = *ut } else { () }, _ => () },
+                    None => ()
+                };
+                if(chosen == NO and { owner_nm == res_name } and { is_unit_arg }) { chosen = bool_te } else { () };
+                if(chosen != NO) { HashMap::insert(&mut e.said, key3(f, ci, loc), chosen); () } else { () };
+                k = k + 1
+            };
+            // Emit `said` for `Prim::Conv`.
+            k = 0;
+            while({ k < need_conv.len() }) {
+                let loc = need_conv[k];
+                match(HashMap::get(&use_te, &loc)) {
+                    Some(ut) => HashMap::insert(&mut e.said, key3(f, ci, loc), *ut); (),
+                    None => ()
+                };
+                k = k + 1
+            };
+            // Emit `said` for non-tail `Tm::Handle`.
+            k = 0;
+            while({ k < need_handle.len() }) {
+                let (loc, ret_fn) = need_handle[k];
+                let mut chosen = match(HashMap::get(&use_te, &loc)) { Some(ut) => *ut, None => NO };
+                if(chosen == NO and { ret_fn < exp_ret.len() }) { chosen = exp_ret[ret_fn] } else { () };
+                if(chosen != NO) { HashMap::insert(&mut e.said, key3(f, ci, loc), chosen); () } else { () };
+                k = k + 1
+            };
+            ci = ci + 1
+        };
+        f = f + 1
+    }
+}
+
+fn note_call_arg_uses(core_p: &CoreProgram, e: &Env, clo_of: &HashMap<usize, usize>, h: Atom, args: Span, use_te: &mut HashMap<usize, usize>) {
+    match(h) {
+        Atom::Var(hi) =>
+            match(HashMap::get(clo_of, &hi)) {
+                Some(g) =>
+                    match(HashMap::get(&e.self_ty, g)) {
+                        Some(st) => match(e.tes[*st]) {
+                            Te::Fn(ps, _) =>
+                                let pv = te_vec(e, ps);
+                                let mut k = 0;
+                                while({ k < pv.len() and { k < args.len } }) {
+                                    match(core_p.atoms[args.start + k]) {
+                                        Atom::Var(ai) =>
+                                            if(not(te_has_rigid(e, pv[k])) and { not(HashMap::contains_key(use_te, &ai)) }) {
+                                                HashMap::insert(use_te, ai, pv[k]); ()
+                                            } else { () },
+                                        _ => ()
+                                    };
+                                    k = k + 1
+                                },
+                            _ => ()
+                        },
+                        None => ()
+                    },
+                None => ()
+            },
+        _ => ()
+    }
+}
+
+// ---------------------------------------------------------------- entry point
+
+// Build `hints`' `Env` and the constant-evaluation table (`consts`) directly
+// from the front end (`p`, `cx`), flat tables (`g`), and elaborated Core
+// program (`core_p`, `owners`).
+pub fn env_from_front(p: &Source, cx: &mut Cx, g: &Flat, core_p: &CoreProgram, owners: &Vec<usize>) -> (Env, Vec<(usize, Bool)>) {
+    let mut e = new_env();
+    // 1. Declared types, constructors, operations, associated types (`Hints.declsOf`).
+    let decl_to_tid = add_types(p, cx, &mut e);
+    add_ctors(p, cx, g, &mut e, &decl_to_tid);
+    let op_eff = add_ops(p, cx, g, &mut e);
+    add_assocs(cx, &mut e);
+    // 2. Top-level functions: `fns`, `fn_keys`, `self_ty`, `impl_self`, `phantoms`.
+    let fn_map = build_fn_map(p, cx);
+    let mut consts: Vec<(usize, Bool)> = Vec::new();
+    let mut root_ids: Vec<usize> = Vec::new();
+    let mut f = 0;
+    while({ f < core_p.names.len() }) {
+        let nm = clone(&core_p.names[f]);
+        let base = base_name(nm.as_str());
+        let src_opt = match(HashMap::get(&fn_map, &nm)) {
+            Some(s) => Some(*s),
+            None => match(HashMap::get(&fn_map, &base)) { Some(s) => Some(*s), None => None }
+        };
+        match(src_opt) {
+            Some(src) => add_fn_entry(p, cx, &mut e, f, src),
+            None => ()
+        };
+        if(nm.ends_with("$const")) {
+            let is_copy = nm.as_str() != base.as_str();
+            Vec::push(&mut consts, (f, is_copy));
+            Vec::push(&mut root_ids, str_id(&mut e, nm.as_str()))
+        } else { () };
+        f = f + 1
+    };
+    // 3. `names` (`\`NAME\`` for top-level functions, `in \`OWNER\`` for closures).
+    f = 0;
+    while({ f < core_p.fns.len() }) {
+        let label = if(f < core_p.names.len()) {
+            String::from("`") + core_p.names[f].as_str() + "`"
+        } else {
+            let ow = if(f < owners.len() and { owners[f] < core_p.names.len() }) { core_p.names[owners[f]].as_str() } else { "?" };
+            String::from("in `") + ow + "`"
+        };
+        let id = str_id(&mut e, label.as_str());
+        Vec::push(&mut e.names, id);
+        f = f + 1
+    };
+    // 4. `settled` (`Hints.envOf`): functions whose owner has no non-lifetime
+    // type parameters, is not a copy, is not an impl function, and whose
+    // `self_ty` names no rigid/type parameters.
+    f = 0;
+    while({ f < core_p.fns.len() }) {
+        let ow = if(f < owners.len()) { owners[f] } else { f };
+        let own_name = if(ow < core_p.names.len()) { core_p.names[ow].as_str() } else { "" };
+        let base = base_name(own_name);
+        let is_copy = own_name != base.as_str();
+        let has_own_tp = match(HashMap::get(&e.fns, &ow)) {
+            Some(fd) =>
+                let tp = (*fd).tparams;
+                let mut any = false;
+                let mut k = 0;
+                while({ not(any) and { k < tp.len } }) { if(e.tparams[tp.start + k].kind != PK_LIFE) { any = true } else { () }; k = k + 1 };
+                any,
+            None => false
+        };
+        let is_impl = HashMap::contains_key(&e.impl_self, &ow);
+        if(not(has_own_tp) and { not(is_copy) } and { not(is_impl) }) {
+            match(HashMap::get(&e.self_ty, &ow)) {
+                Some(st) => if(not(te_has_rigid(&e, *st))) { HashMap::insert(&mut e.settled, f, true); () } else { () },
+                None => ()
+            }
+        } else { () };
+        f = f + 1
+    };
+    // 5. `roots`.
+    e.roots = push_str_list(&mut e, &root_ids);
+    // 6. Synthesize `said` from Core expected types and effects.
+    synthesize_said(core_p, &mut e, &op_eff, owners);
+    (e, consts)
+}

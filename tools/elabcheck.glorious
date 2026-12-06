@@ -33,7 +33,7 @@ use stage2::core::exchange::{read_from, reader, expect, nat, text, Reader};
 use stage2::core::exchange::{Exchanged};
 use stage2::elab::{elab_program, fn_text, shown_of, Shown, Elaborated};
 use stage2::elab::flat::{read, show, Flat, new_flat};
-use stage2::elab::front::{lower_program};
+use stage2::elab::front::{lower_program, resolve_library};
 use front::types::{load, check as check_types};
 
 const TRANCHES: usize = 6;
@@ -213,9 +213,10 @@ fn check_front(dir: &str, name: &str, src: &str, library: &str, show_diff: Bool,
     let (ok, g1, x, k1) = stage1(dir, name);
     if(not(ok)) { c.refused = c.refused + 1 } else {
         let path = String::from(src) + "/" + name + ".glorious";
-        let p = load(path.as_str(), library);
-        let cx = check_types(&p);
-        let mut lowered = lower_program(&p, &cx);
+        let mut p = load(path.as_str(), library);
+        let mut cx = check_types(&p);
+        resolve_library(&mut p);
+        let mut lowered = lower_program(&p, &mut cx);
         let mut g = replace(&mut lowered.flat, new_flat());
         let mut shown: Vec<String> = Vec::new();
         if(show_diff) {
