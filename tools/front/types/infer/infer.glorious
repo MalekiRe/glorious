@@ -3087,8 +3087,8 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
     // What is found, shown. (Of a function the compiler names, `%default:..`,
     // not its signature nor its `let`s: stage 1 reports none.)
     let reported = not(name.as_str().starts_with("%"));
-    note_bounds(p, cx, clone(&name), sig, reported, not(own_row));
     if(cx.record_hover) {
+        note_bounds(p, cx, clone(&name), sig, reported, not(own_row));
         let sig_shown = show(&cx.s, sig.ty, false);
         if(reported) { note_fn(p, cx, clone(&name), fx, sig_shown) } else { () };
         k = 0;
