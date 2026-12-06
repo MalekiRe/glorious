@@ -21,8 +21,8 @@ use std::hash::{HashMap};
 use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, empty};
 use crate::stage2::core::blocks::{named_at, cyclic_fns};
 use crate::stage2::native::analysis::{NO, key2, has, put_in, sig_of, arity, drop_of, clause_at, Bound, clause_binds, binds_count, aliases_of};
-use crate::stage2::native::analysis::{Escapes, escaping, escaping_params, written_params, Effects, effects_of, reached_fns, performed_by};
-use crate::stage2::native::analysis::{quiet_fns, no_unwind_fns, diverging_fns, direct_arms, tm_uses, fn_size, named_in, self_named, literal_ints, same_laid, copy_nums};
+use crate::stage2::native::analysis::{Escapes, build_callers, escaping, escaping_params_with, written_params_with, Effects, effects_of, reached_fns, performed_by};
+use crate::stage2::native::analysis::{quiet_fns, no_unwind_fns, diverging_fns_with, direct_arms, tm_uses, fn_size, named_in, self_named, literal_ints, same_laid, copy_nums};
 use crate::stage2::native::analysis::{Release, empty_release, resumptions_of, label_thunks_of, not_owned_of, release_of, consumed_of, consume_plan, TopServed, top_served, main_under};
 use crate::stage2::native::runtime::{declarations, decl_name};
 use crate::stage2::native::shards::{push_all, ir_refs, line_at_refs, live_only, split_module_shards};
@@ -6498,8 +6498,9 @@ pub fn module_shards(p: &mut Program, ctor_names: &Vec<String>, exports: &Vec<Ex
     let mut bx: HashMap<String, usize> = HashMap::new();
     let mut k = 0;
     while({ k < p.boxes.len() }) { HashMap::insert(&mut bx, box_key(p, p.boxes[k].0), k); k = k + 1 };
-    let esc = escaping_params(p);
-    let written = written_params(p);
+    let callers = build_callers(p);
+    let esc = escaping_params_with(p, &callers);
+    let written = written_params_with(p, &callers);
     let na = named_at(p);
     let mut once: HashMap<usize, Bool> = HashMap::new();
     k = 0;
@@ -6551,7 +6552,7 @@ pub fn module_shards(p: &mut Program, ctor_names: &Vec<String>, exports: &Vec<Ex
         let quiet = quiet_fns(p, &roots);
         let no_unwind = no_unwind_fns(p, &roots);
         let performs = performed_by(p, &take_ops);
-        let g = Prog { esc: esc, written: written, asks_names: asks_names, cold: diverging_fns(p), effects: effects, direct: replace(&mut dr.direct, HashMap::new()), direct_set: direct_set, direct_takes: replace(&mut dr.takes, HashMap::new()),
+        let g = Prog { esc: esc, written: written, asks_names: asks_names, cold: diverging_fns_with(p, &callers), effects: effects, direct: replace(&mut dr.direct, HashMap::new()), direct_set: direct_set, direct_takes: replace(&mut dr.takes, HashMap::new()),
                        arms: replace(&mut dr.order, Vec::new()),
                        quiet: quiet, no_unwind: no_unwind, performs: performs, top: replace(&mut top_s.map, HashMap::new()), once: once, loops: self_named(p), cyclic: cyclic_fns(p),
                        rel: rel, label_thunks: labels, outlives: outlives, box_ix: bx, bridges: bridges,
