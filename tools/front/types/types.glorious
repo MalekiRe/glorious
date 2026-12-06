@@ -1,13 +1,5 @@
-// The types of a program, as the checker of stage 1 finds them
-// (`Glorious/Check`), on `front::names`: the types (`model`), what the
-// program and its library declare (`declare`: types, constructors,
-// signatures, traits and implementations), and each function's body
-// inferred by unification, what it asks of types met by implementations
-// (`infer`). What callables perform is carried in their types, not
-// checked; borrows and uses are not looked at.
-//
-// Queried by place: the type of the expression or binding at a byte
-// (`type_at`).
+// Front-end type checking: model (`model`), declarations (`declare`), and body
+// inference (`infer`), with prelude/stdlib synthesized impls and `type_at`.
 
 pub mod model;
 pub mod declare;
@@ -32,70 +24,38 @@ pub fn impl_fn_name(p: &Program, cx: &Cx, ii: usize, fname: &str) -> String {
     else { head + "::" + fname }
 }
 
-// A program read and its names resolved (`front::names::load`), with the
-// prelude as the checker has it: each type of whole numbers' operations,
-// and an array taken apart (`Glorious/Prelude.lean`), which name
-// resolution has only the names of; and the library's texts with what the
-// compiler writes into them (`Glorious/Std.lean`): `std::tuple`'s of each
-// length, `std::reflect`'s of each whole number's scalar.
 pub fn load(path: &str, library: &str) -> Program / {std::host::FileRead} {
     let mut files = read_program(path, library);
     let mut written = 0;
     for_n(files.len()) { k =>
         if(files[k].path.as_str() == "<the prelude, as the compiler writes it>") {
-            if(written == 1) { replace_text(&mut files, k, whole_numbers()) }
-            else if(written == 2) { replace_text(&mut files, k, fixed_elements()) }
-            else { () };
+            if(written == 1) { files[k].tree = crate::front::syntax::parse(whole_numbers()) }
+            else when(written == 2) { files[k].tree = crate::front::syntax::parse(fixed_elements()) };
             written = written + 1
         } else if(files[k].library and { files[k].path.as_str().ends_with("std/tuple.glorious") }) {
             let text = clone(&files[k].tree.text) + tuple_text().as_str();
-            replace_text(&mut files, k, text)
-        } else if(files[k].library and { files[k].path.as_str().ends_with("std/reflect.glorious") }) {
+            files[k].tree = crate::front::syntax::parse(text)
+        } else when(files[k].library and { files[k].path.as_str().ends_with("std/reflect.glorious") }) {
             let text = clone(&files[k].tree.text) + reflect_scalars().as_str();
-            replace_text(&mut files, k, text)
-        } else { () }
-    };
-    // Optional newer prelude modules (`library/prelude/{console,slices,integers,floats}.glorious`)
-    // not yet in `front::names::read_program`, included when present on disk.
-    let extras = ["console", "slices", "integers", "floats"];
-    for_n(4) { e =>
-        let suffix = String::from("prelude/") + extras[e] + ".glorious";
-        when(not(any_of(files.len()) { i => files[i].path.as_str().ends_with(suffix.as_str()) })) {
-            let full = String::from(library) + "/" + suffix.as_str();
-            when(std::host::read_text(full.as_str())) { text =>
-                let mut pmod = Vec::new();
-                Vec::push(&mut pmod, String::from("%prelude"));
-                let tree = crate::front::syntax::parse(text);
-                Vec::push(&mut files, File { path: full, module: pmod, tree: tree, library: true, only: Vec::new(), few: false })
-            }
+            files[k].tree = crate::front::syntax::parse(text)
         }
     };
     resolve(files)
 }
 
-fn replace_text(files: &mut Vec<File>, k: usize, text: String) {
-    files[k].tree = crate::front::syntax::parse(text)
-}
-
-// A list in brackets as a tuple is written: `()`, `(A,)`, `(A, B)`.
-fn tuple_of(xs: &Vec<String>) -> String {
-    let mut out = String::from("(");
+fn joined(xs: &Vec<String>) -> String {
+    let mut out = String::new();
     for_n(xs.len()) { i => when(i > 0) { out.push_str(", ") }; out.push_str(xs[i].as_str()) };
-    when(xs.len() == 1) { out.push_str(",") };
-    out.push_str(")");
     out
 }
-// The same nested, `(A, (B, ()))`.
+fn tuple_of(xs: &Vec<String>) -> String {
+    String::from("(") + joined(xs).as_str() + (if(xs.len() == 1) { ",)" } else { ")" })
+}
 fn nested_of(xs: &Vec<String>) -> String {
     let mut out = String::new();
     for_n(xs.len()) { i => out.push_str("("); out.push_str(xs[i].as_str()); out.push_str(", ") };
     out.push_str("()");
     for_n(xs.len()) { _ => out.push_str(")") };
-    out
-}
-fn joined(xs: &Vec<String>) -> String {
-    let mut out = String::new();
-    for_n(xs.len()) { i => when(i > 0) { out.push_str(", ") }; out.push_str(xs[i].as_str()) };
     out
 }
 fn with_one(xs: &Vec<String>, x: &str, first: Bool) -> Vec<String> {
@@ -106,127 +66,101 @@ fn with_one(xs: &Vec<String>, x: &str, first: Bool) -> Vec<String> {
     out
 }
 
-// What `std::tuple` has of each length up to sixteen (`Std.tupleText`):
-// the implementations' signatures, their bodies not the checker's.
 fn tuple_text() -> String {
     let names = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P"];
-    let mut out = String::from("\n// What the compiler writes into `std::tuple` (`Glorious/Std.lean`).\n");
+    let mut out = String::from("\n// Synthesized `std::tuple` impls.\n");
     for_n(17) { n =>
         let mut ps: Vec<String> = Vec::new();
         for_n(n) { i => Vec::push(&mut ps, String::from(names[i])) };
-        let generics = if(n == 0) { String::new() } else { String::from("<") + joined(&ps).as_str() + ">" };
-        let t = tuple_of(&ps);
-        let nest = nested_of(&ps);
-        let with_r = with_one(&ps, "R", false);
-        let with_tx = with_one(&ps, "TX", false);
-        let pushed = tuple_of(&with_tx);
-        let prepended = tuple_of(&with_one(&ps, "TX", true));
-        let mut with_f = with_one(&ps, "TO", false);
-        Vec::push(&mut with_f, String::from("TF"));
-        out.push_str("impl"); out.push_str(generics.as_str()); out.push_str(" Tuple for "); out.push_str(t.as_str());
-        out.push_str(" { type Nested = "); out.push_str(nest.as_str()); out.push_str("; fn nest(t: "); out.push_str(t.as_str()); out.push_str(") -> "); out.push_str(nest.as_str());
-        out.push_str(" { () } fn flat(n: "); out.push_str(nest.as_str()); out.push_str(") -> "); out.push_str(t.as_str()); out.push_str(" { () } }\n");
-        out.push_str("impl<"); out.push_str(joined(&with_r).as_str()); out.push_str("> Callable for fn("); out.push_str(joined(&ps).as_str()); out.push_str(") -> R { type Args = "); out.push_str(nest.as_str());
-        out.push_str("; type Output = R; fn call_with(f: &fn("); out.push_str(joined(&ps).as_str()); out.push_str(") -> R, args: "); out.push_str(nest.as_str()); out.push_str(") -> R { () } }\n");
-        out.push_str("impl<"); out.push_str(joined(&with_tx).as_str()); out.push_str("> Push<TX> for "); out.push_str(t.as_str()); out.push_str(" { type Out = "); out.push_str(pushed.as_str());
-        out.push_str("; fn push(t: "); out.push_str(t.as_str()); out.push_str(", x: TX) -> "); out.push_str(pushed.as_str()); out.push_str(" { () } }\n");
-        out.push_str("impl<"); out.push_str(joined(&with_tx).as_str()); out.push_str("> Prepend<TX> for "); out.push_str(t.as_str()); out.push_str(" { type Out = "); out.push_str(prepended.as_str());
-        out.push_str("; fn prepend(x: TX, t: "); out.push_str(t.as_str()); out.push_str(") -> "); out.push_str(prepended.as_str()); out.push_str(" { () } }\n");
+        let gen = if(n == 0) { String::new() } else { String::from("<") + joined(&ps).as_str() + ">" };
+        let (t, nest, jp) = (tuple_of(&ps), nested_of(&ps), joined(&ps));
+        let (wr, wtx) = (joined(&with_one(&ps, "R", false)), joined(&with_one(&ps, "TX", false)));
+        let (pushed, prepended) = (tuple_of(&with_one(&ps, "TX", false)), tuple_of(&with_one(&ps, "TX", true)));
+        let mut wf_v = with_one(&ps, "TO", false);
+        Vec::push(&mut wf_v, String::from("TF"));
+        let wf = joined(&wf_v);
+        out.push_str((String::from("impl") + gen.as_str() + " Tuple for " + t.as_str() + " { type Nested = " + nest.as_str() + "; fn nest(t: " + t.as_str() + ") -> " + nest.as_str() + " { () } fn flat(n: " + nest.as_str() + ") -> " + t.as_str() + " { () } }\n").as_str());
+        out.push_str((String::from("impl<") + wr.as_str() + "> Callable for fn(" + jp.as_str() + ") -> R { type Args = " + nest.as_str() + "; type Output = R; fn call_with(f: &fn(" + jp.as_str() + ") -> R, args: " + nest.as_str() + ") -> R { () } }\n").as_str());
+        out.push_str((String::from("impl<") + wtx.as_str() + "> Push<TX> for " + t.as_str() + " { type Out = " + pushed.as_str() + "; fn push(t: " + t.as_str() + ", x: TX) -> " + pushed.as_str() + " { () } }\n").as_str());
+        out.push_str((String::from("impl<") + wtx.as_str() + "> Prepend<TX> for " + t.as_str() + " { type Out = " + prepended.as_str() + "; fn prepend(x: TX, t: " + t.as_str() + ") -> " + prepended.as_str() + " { () } }\n").as_str());
         when(n > 0) {
             let mut rest = Vec::new();
             for_range(1, n) { i => Vec::push(&mut rest, String::from(names[i])) };
             let rt = tuple_of(&rest);
-            out.push_str("impl"); out.push_str(generics.as_str()); out.push_str(" SplitFirst for "); out.push_str(t.as_str()); out.push_str(" { type First = A; type Rest = "); out.push_str(rt.as_str());
-            out.push_str("; fn split_first(t: "); out.push_str(t.as_str()); out.push_str(") -> (A, "); out.push_str(rt.as_str()); out.push_str(") { () } }\n")
+            out.push_str((String::from("impl") + gen.as_str() + " SplitFirst for " + t.as_str() + " { type First = A; type Rest = " + rt.as_str() + "; fn split_first(t: " + t.as_str() + ") -> (A, " + rt.as_str() + ") { () } }\n").as_str())
         };
-        out.push_str("impl<"); out.push_str(joined(&with_f).as_str()); out.push_str("> Apply<TF, TO> for "); out.push_str(t.as_str()); out.push_str(" where TF: Fn<"); out.push_str(t.as_str());
-        out.push_str(", Output = TO> { fn apply_parts(f: &TF, t: "); out.push_str(t.as_str()); out.push_str(") -> TO { () } }\n");
-        out.push_str("impl<"); out.push_str(joined(&with_f).as_str()); out.push_str("> ApplyWaiting<TF, TO> for "); out.push_str(t.as_str()); out.push_str(" where TF: Fn<"); out.push_str(t.as_str());
-        out.push_str(", Output = TO, Effects = {std::thread::Threads}> { fn apply_parts_waiting(f: &TF, t: "); out.push_str(t.as_str()); out.push_str(") -> TO / {std::thread::Threads} { () } }\n")
+        out.push_str((String::from("impl<") + wf.as_str() + "> Apply<TF, TO> for " + t.as_str() + " where TF: Fn<" + t.as_str() + ", Output = TO> { fn apply_parts(f: &TF, t: " + t.as_str() + ") -> TO { () } }\n").as_str());
+        out.push_str((String::from("impl<") + wf.as_str() + "> ApplyWaiting<TF, TO> for " + t.as_str() + " where TF: Fn<" + t.as_str() + ", Output = TO, Effects = {std::thread::Threads}> { fn apply_parts_waiting(f: &TF, t: " + t.as_str() + ") -> TO / {std::thread::Threads} { () } }\n").as_str())
     };
     out
 }
 
-// `std::reflect`'s `Reflect` of each whole number's scalar but `i64`
-// (`Std.reflectScalars`).
 fn reflect_scalars() -> String {
     let names = ["i8", "i16", "i32", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128"];
-    let mut out = String::from("\n// What the compiler writes into `std::reflect` (`Glorious/Std.lean`).\n");
+    let mut out = String::from("\n// Synthesized `std::reflect` scalar impls.\n");
     for_n(11) { k =>
         let t = names[k];
-        out.push_str("impl Reflect for "); out.push_str(t);
-        out.push_str(" { const INFO: TypeInfo = TypeInfo { name: \""); out.push_str(t); out.push_str("\", kind: KindWhole, public: true, variants: Vec::new() };");
-        out.push_str(" fn describe_as(v: &"); out.push_str(t); out.push_str(", all: Bool, token: Unchecked) -> Described { WholeValue(*v as i64) }");
-        out.push_str(" fn set_from(v: &mut "); out.push_str(t); out.push_str(", path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> { () } }\n")
+        out.push_str((String::from("impl Reflect for ") + t + " { const INFO: TypeInfo = TypeInfo { name: \"" + t + "\", kind: KindWhole, public: true, variants: Vec::new() }; fn describe_as(v: &" + t + ", all: Bool, token: Unchecked) -> Described { WholeValue(*v as i64) } fn set_from(v: &mut " + t + ", path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> { () } }\n").as_str())
     };
     out
 }
 
-// What a type of whole numbers has (`Prelude.wholeNumber`).
 fn whole_numbers() -> String {
     let names = ["i64", "i8", "i16", "i32", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128"];
-    let mut out = String::from("// What the compiler writes into the prelude (`Glorious/Prelude.lean`).\n");
+    let mut out = String::from("// Synthesized prelude integer impls.\n");
     for_n(12) { k =>
         let t = names[k];
-        out.push_str("impl Add for "); out.push_str(t); out.push_str(" { type Output = "); out.push_str(t); out.push_str("; fn +(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { int_add(a, b) } }\n");
-        out.push_str("impl Sub for "); out.push_str(t); out.push_str(" { fn -(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { int_sub(a, b) } }\n");
-        out.push_str("impl Mul for "); out.push_str(t); out.push_str(" { fn *(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { int_mul(a, b) } }\n");
-        out.push_str("impl Div for "); out.push_str(t); out.push_str(" { fn /(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { int_div(a, b) } }\n");
-        out.push_str("impl Rem for "); out.push_str(t); out.push_str(" { fn %(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { int_rem(a, b) } }\n");
-        when(k < 6) { out.push_str("impl Neg for "); out.push_str(t); out.push_str(" { fn negate(a: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { int_sub(0"); out.push_str(t); out.push_str(", a) } }\n") };
-        out.push_str("impl Eq for "); out.push_str(t); out.push_str(" { fn ==(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> Bool { bool(int_eq(a, b)) } }\n");
-        out.push_str("impl Ord for "); out.push_str(t); out.push_str(" { fn <(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> Bool { bool(int_lt(a, b)) } }\n");
-        out.push_str("impl Bits for "); out.push_str(t); out.push_str(" {\n");
-        out.push_str("    fn bit_and(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { int_and(a, b) }\n");
-        out.push_str("    fn bit_or(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { int_or(a, b) }\n");
-        out.push_str("    fn bit_xor(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { int_xor(a, b) }\n");
-        out.push_str("    fn shl(a: "); out.push_str(t); out.push_str(", n: i64) -> "); out.push_str(t); out.push_str(" { int_shl(a, n as "); out.push_str(t); out.push_str(") }\n");
-        out.push_str("    fn shr(a: "); out.push_str(t); out.push_str(", n: i64) -> "); out.push_str(t); out.push_str(" { int_shr(a, n as "); out.push_str(t); out.push_str(") }\n}\n");
-        out.push_str("impl Step for "); out.push_str(t); out.push_str(" { fn step_up(a: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { int_add(a, 1"); out.push_str(t); out.push_str(") } }\n");
-        out.push_str("impl ToInt for "); out.push_str(t); out.push_str(" { fn int(x: "); out.push_str(t); out.push_str(") -> i64 { x as i64 } }\n");
-        out.push_str("impl Whole for "); out.push_str(t); out.push_str(" {\n    fn whole(x: "); out.push_str(t); out.push_str(") -> i128 { x as i128 }\n    fn of_whole(n: i128) -> "); out.push_str(t); out.push_str(" { n as "); out.push_str(t); out.push_str(" }\n}\n");
+        let bin = fn(tr: &str, op: &str, intr: &str, extra: &str) {
+            String::from("impl ") + tr + " for " + t + " { " + extra + "fn " + op + "(a: " + t + ", b: " + t + ") -> " + t + " { " + intr + "(a, b) } }\n"
+        };
+        out.push_str(bin("Add", "+", "int_add", (String::from("type Output = ") + t + "; ").as_str()).as_str());
+        out.push_str(bin("Sub", "-", "int_sub", "").as_str());
+        out.push_str(bin("Mul", "*", "int_mul", "").as_str());
+        out.push_str(bin("Div", "/", "int_div", "").as_str());
+        out.push_str(bin("Rem", "%", "int_rem", "").as_str());
+        when(k < 6) { out.push_str((String::from("impl Neg for ") + t + " { fn negate(a: " + t + ") -> " + t + " { int_sub(0" + t + ", a) } }\n").as_str()) };
+        out.push_str((String::from("impl Eq for ") + t + " { fn ==(a: " + t + ", b: " + t + ") -> Bool { bool(int_eq(a, b)) } }\n").as_str());
+        out.push_str((String::from("impl Ord for ") + t + " { fn <(a: " + t + ", b: " + t + ") -> Bool { bool(int_lt(a, b)) } }\n").as_str());
+        out.push_str((String::from("impl Bits for ") + t + " {\n    fn bit_and(a: " + t + ", b: " + t + ") -> " + t + " { int_and(a, b) }\n    fn bit_or(a: " + t + ", b: " + t + ") -> " + t + " { int_or(a, b) }\n    fn bit_xor(a: " + t + ", b: " + t + ") -> " + t + " { int_xor(a, b) }\n    fn shl(a: " + t + ", n: i64) -> " + t + " { int_shl(a, n as " + t + ") }\n    fn shr(a: " + t + ", n: i64) -> " + t + " { int_shr(a, n as " + t + ") }\n}\n").as_str());
+        out.push_str((String::from("impl Step for ") + t + " { fn step_up(a: " + t + ") -> " + t + " { int_add(a, 1" + t + ") } }\n").as_str());
+        out.push_str((String::from("impl ToInt for ") + t + " { fn int(x: " + t + ") -> i64 { x as i64 } }\n").as_str());
+        out.push_str((String::from("impl Whole for ") + t + " {\n    fn whole(x: " + t + ") -> i128 { x as i128 }\n    fn of_whole(n: i128) -> " + t + " { n as " + t + " }\n}\n").as_str());
         let shown = if(t == "u128") { String::from("write_unsigned(out, *x)") }
             else if(t == "u64" or { t == "usize" }) { String::from("let v = *x; if(v <= 9223372036854775807") + t + ") { write_small(out, v as i64) } else { write_whole(out, v as i128) }" }
             else if(t == "i128") { String::from("write_whole(out, *x as i128)") }
             else { String::from("write_small(out, *x as i64)") };
-        out.push_str("impl Display for "); out.push_str(t); out.push_str(" { fn fmt(x: &"); out.push_str(t); out.push_str(", out: &mut Formatter) { "); out.push_str(shown.as_str()); out.push_str(" } }\n");
-        out.push_str("impl Debug for "); out.push_str(t); out.push_str(" { fn fmt(x: &"); out.push_str(t); out.push_str(", out: &mut Formatter) { "); out.push_str(shown.as_str()); out.push_str(" } }\n");
-        out.push_str("impl Clone for "); out.push_str(t); out.push_str(" { fn clone(v: &"); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { *v } }\n");
-        when(t != "i64") { out.push_str("fn "); out.push_str(t); out.push_str("(n: i64) -> "); out.push_str(t); out.push_str(" { n as "); out.push_str(t); out.push_str(" }\n") }
+        out.push_str((String::from("impl Display for ") + t + " { fn fmt(x: &" + t + ", out: &mut Formatter) { " + shown.as_str() + " } }\n").as_str());
+        out.push_str((String::from("impl Debug for ") + t + " { fn fmt(x: &" + t + ", out: &mut Formatter) { " + shown.as_str() + " } }\n").as_str());
+        out.push_str((String::from("impl Clone for ") + t + " { fn clone(v: &" + t + ") -> " + t + " { *v } }\n").as_str());
+        when(t != "i64") { out.push_str((String::from("fn ") + t + "(n: i64) -> " + t + " { n as " + t + " }\n").as_str()) }
     };
     out
 }
 
-// A `[T; N]` taken apart, of each length up to eight (`Prelude.fixedElements`).
 fn fixed_elements() -> String {
-    let mut out = String::from("// What the compiler writes into the prelude (`Glorious/Prelude.lean`).\ntrait Elements { type Each; fn elements(Self) -> Each }\n");
+    let mut out = String::from("// Synthesized prelude `Elements` impls.\ntrait Elements { type Each; fn elements(Self) -> Each }\n");
     for_n(9) { n =>
-        let mut tup = String::from("(");
-        for_n(n) { i => when(i > 0) { tup.push_str(", ") }; tup.push_str("T") };
-        when(n == 1) { tup.push_str(",") };
-        tup.push_str(")");
-        out.push_str("impl<T> Elements for [T; "); out.push_str(n.to_string().as_str()); out.push_str("] { type Each = "); out.push_str(tup.as_str());
-        out.push_str("; fn elements(a: [T; "); out.push_str(n.to_string().as_str()); out.push_str("]) -> "); out.push_str(tup.as_str()); out.push_str(" { elements(a) } }\n")
+        let mut ts = Vec::new();
+        for_n(n) { _ => Vec::push(&mut ts, String::from("T")) };
+        let tup = tuple_of(&ts);
+        let ns = n.to_string();
+        out.push_str((String::from("impl<T> Elements for [T; ") + ns.as_str() + "] { type Each = " + tup.as_str() + "; fn elements(a: [T; " + ns.as_str() + "]) -> " + tup.as_str() + " { elements(a) } }\n").as_str())
     };
     out
 }
 
 fn check_default_method(p: &Program, cx: &mut Cx, decl: usize) {
-    let f = p.decls[decl].file;
-    let node = p.decls[decl].node;
-    let tr = p.decls[decl].owner;
+    let (f, node, tr) = (p.decls[decl].file, p.decls[decl].node, p.decls[decl].owner);
     let ti = trait_info(p, cx, tr);
     let sig = method_sig(p, cx, decl);
     let mut targs = Vec::new();
-    for_n(ti.glen) { k => let x = param(&mut cx.s, k + 1); Vec::push(&mut targs, x) };
+    for_n(ti.glen) { k => Vec::push(&mut targs, param(&mut cx.s, k + 1)) };
     let a = tuple(&mut cx.s, &targs);
     let subject = param(&mut cx.s, 0);
-    let es = cx.eqs.len();
-    let given = cx.bounds.len();
+    let (es, given) = (cx.eqs.len(), cx.bounds.len());
     Vec::push(&mut cx.bounds, BoundI { subject: subject, trait_decl: tr, args: a, eq_start: es, eq_len: 0, callable: false });
     let name = String::from("%default:") + p.decls[tr].global.as_str() + "::" + p.decls[decl].name.as_str();
-    let st = sig.self_ty;
-    check_fn(p, cx, f, p.decls[decl].home, node, name, sig, st, given, 1, true)
+    check_fn(p, cx, f, p.decls[decl].home, node, name, sig, sig.self_ty, given, 1, true)
 }
 
 fn check_impl_fn(p: &Program, cx: &mut Cx, j: usize) {
@@ -239,22 +173,15 @@ fn check_impl_fn(p: &Program, cx: &mut Cx, j: usize) {
     }
 }
 
-// The types of a program whose names are resolved: each of its own
-// functions' bodies checked.
 pub fn check(p: &Program) -> Cx { check_inner(p, true) }
-
-// Compiler-fast type check: skips building LSP hover strings and retains per-fn
-// typecheck snapshots for `front::uses::check_uses_with` (zero duplicate work).
 pub fn check_fast(p: &Program) -> Cx { check_inner(p, false) }
 
 fn check_inner(p: &Program, record_hover: Bool) -> Cx {
     let mut cx = new_cx(p);
     cx.record_hover = record_hover;
     collect_impls(p, &mut cx);
-    // Functions of the program's own files (including inherent and block fns).
     for_n(p.decls.len()) { d =>
-        let f = p.decls[d].file;
-        let kind = p.decls[d].kind;
+        let (f, kind) = (p.decls[d].file, p.decls[d].kind);
         when((kind == K_FN or { kind == K_BLOCK_FN }) and { f != NO } and { not(p.files[f].library) }
             and { Tree::kind(ftree(p, f), p.decls[d].node) == Kind::Fn }
             and { Tree::fn_body(ftree(p, f), p.decls[d].node).is_some() }) {
@@ -263,15 +190,12 @@ fn check_inner(p: &Program, record_hover: Bool) -> Cx {
             check_fn(p, &mut cx, f, p.decls[d].home, p.decls[d].node, name, sig, sig.self_ty, 0, 0, true)
         }
     };
-    // Trait methods with a default body, checked once generic in `Self`.
     for_n(p.decls.len()) { d =>
         let f = p.decls[d].file;
-        when(p.decls[d].kind == K_METHOD and { f != NO } and { not(p.files[f].library) }
-            and { Tree::fn_body(ftree(p, f), p.decls[d].node).is_some() }) {
+        when(p.decls[d].kind == K_METHOD and { f != NO } and { not(p.files[f].library) } and { Tree::fn_body(ftree(p, f), p.decls[d].node).is_some() }) {
             check_default_method(p, &mut cx, d)
         }
     };
-    // Functions of implementations written in the program's files.
     for_n(cx.impl_fns.len()) { j =>
         let (ii, _) = cx.impl_fns[j];
         when(not(p.files[cx.impls[ii].file].library)) { check_impl_fn(p, &mut cx, j) }
@@ -279,44 +203,31 @@ fn check_inner(p: &Program, record_hover: Bool) -> Cx {
     cx
 }
 
-// Lazily typecheck one library function / default trait method / impl function
-// on demand for `stage2::direct` so `cx.all_expr_tys` and `cx.all_bind_tys`
-// are populated without paying to typecheck unused stdlib bodies.
 pub fn check_library_item(p: &Program, cx: &mut Cx, decl: usize, impl_fn_idx: usize) {
-    let err_len = cx.errors.len();
-    let prev_hover = cx.record_hover;
+    let (err_len, prev_hover) = (cx.errors.len(), cx.record_hover);
     cx.record_hover = false;
-    if(impl_fn_idx != NONE) {
-        check_impl_fn(p, cx, impl_fn_idx)
-    } else if(decl != NONE) {
-        let f = p.decls[decl].file;
-        let kind = p.decls[decl].kind;
-        let node = p.decls[decl].node;
+    if(impl_fn_idx != NONE) { check_impl_fn(p, cx, impl_fn_idx) }
+    else when(decl != NONE) {
+        let (f, kind, node) = (p.decls[decl].file, p.decls[decl].kind, p.decls[decl].node);
         when(f != NO and { Tree::fn_body(ftree(p, f), node).is_some() }) {
             if(kind == K_METHOD) { check_default_method(p, cx, decl) }
-            else if((kind == K_FN or { kind == K_BLOCK_FN }) and { Tree::kind(ftree(p, f), node) == Kind::Fn }) {
+            else when((kind == K_FN or { kind == K_BLOCK_FN }) and { Tree::kind(ftree(p, f), node) == Kind::Fn }) {
                 let sig = fn_sig(p, cx, decl);
-                let name = clone(&p.decls[decl].global);
-                check_fn(p, cx, f, p.decls[decl].home, node, name, sig, sig.self_ty, 0, 0, true)
-            } else { () }
+                check_fn(p, cx, f, p.decls[decl].home, node, clone(&p.decls[decl].global), sig, sig.self_ty, 0, 0, true)
+            }
         }
-    } else { () };
+    };
     Vec::truncate(&mut cx.errors, err_len);
     cx.record_hover = prev_hover
 }
 
-// A module's path as a name of the whole program begins with it, `m::`;
-// nothing of the first module's.
 pub fn module_prefix(p: &Program, m: usize) -> String {
     let path = &p.modules[m].path;
     if(path.len() == 0) { String::new() } else { crate::front::names::model::key_of(path) + "::" }
 }
 
-// The type of the expression or binding at byte `at` of `file`: the
-// innermost that has it.
 pub fn type_at(cx: &Cx, file: usize, at: usize) -> Option<String> {
-    let mut best = NONE;
-    let mut width = NONE;
+    let (mut best, mut width) = (NONE, NONE);
     for_n(cx.out_spans.len()) { k =>
         let (f, a, b) = cx.out_spans[k];
         when(f == file and { a <= at } and { at < b } and { b - a <= width }) { best = k; width = b - a }
@@ -324,20 +235,16 @@ pub fn type_at(cx: &Cx, file: usize, at: usize) -> Option<String> {
     if(best == NONE) { None } else { Some(clone(&cx.out_texts[best])) }
 }
 
-// What is wrong with the types, a line each, as stage 1 says it:
-// `line:col: in `f`: message`.
 pub fn said(p: &Program, cx: &Cx) -> Vec<String> {
     let mut out = Vec::new();
     for_n(cx.errors.len()) { k =>
         let e = &cx.errors[k];
         let mut line = String::new();
         when(e.stmt != NONE and { e.file != NONE }) {
-            let tf = ftree(p, e.file);
-            let (l, c) = line_col(tf.text.as_str(), e.stmt);
+            let (l, c) = line_col(ftree(p, e.file).text.as_str(), e.stmt);
             line.push_str(l.to_string().as_str()); line.push_str(":"); line.push_str(c.to_string().as_str()); line.push_str(": ")
         };
-        line.push_str(e.within.as_str());
-        line.push_str(e.message.as_str());
+        line.push_str(e.within.as_str()); line.push_str(e.message.as_str());
         Vec::push(&mut out, line)
     };
     out
