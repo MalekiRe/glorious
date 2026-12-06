@@ -215,11 +215,6 @@ fn bump_ops(p: &Program, m: &mut Vec<usize>, r: usize, ops: Span) {
     while({ k < ops.len }) { let (_, a) = p.pairs[ops.start + k]; bump_count(m, a); k = k + 1 }
 }
 
-fn named_clauses(p: &Program, m: &mut Vec<usize>, cs: Span) {
-    let mut k = 0;
-    while({ k < cs.len }) { named_go(p, m, clause_at(p, cs, k).body); k = k + 1 }
-}
-
 pub fn named_go(p: &Program, m: &mut Vec<usize>, t: usize) {
     let mut cur = t;
     while({ cur != NO }) {
@@ -227,9 +222,6 @@ pub fn named_go(p: &Program, m: &mut Vec<usize>, t: usize) {
             Tm::Let(Rhs::Closure(f, _), b) => bump_count(m, f); cur = b,
             Tm::Handle(r, ops, _, _, b) => bump_ops(p, m, r, ops); cur = b,
             Tm::HandleTail(r, ops, _, _) => bump_ops(p, m, r, ops); cur = NO,
-            Tm::Case(_, cs, b) => named_clauses(p, m, cs); cur = b,
-            Tm::CaseTail(_, cs) => named_clauses(p, m, cs); cur = NO,
-            Tm::Repeat(r, ops, _, b) => bump_ops(p, m, r, ops); cur = b,
             _ => cur = tm_next(p, cur)
         }
     }
@@ -241,7 +233,12 @@ pub fn named_at(p: &Program) -> Vec<usize> {
     let mut k = 0;
     while({ k < nf }) { Vec::push(&mut m, 0); k = k + 1 };
     k = 0;
-    while({ k < nf }) { named_clauses(p, &mut m, p.fns[k]); k = k + 1 };
+    while({ k < nf }) {
+        let cs = p.fns[k];
+        let mut ci = 0;
+        while({ ci < cs.len }) { named_go(p, &mut m, clause_at(p, cs, ci).body); ci = ci + 1 };
+        k = k + 1
+    };
     named_go(p, &mut m, p.main);
     m
 }
@@ -338,15 +335,6 @@ fn collect_term_fns(p: &Program, t: usize, out: &mut Vec<usize>) {
             Tm::Let(Rhs::Closure(f, _), b) => Vec::push(out, f); cur = b,
             Tm::Handle(r, ops, _, _, b) => push_ops_fns(p, r, ops, out); cur = b,
             Tm::HandleTail(r, ops, _, _) => push_ops_fns(p, r, ops, out); cur = NO,
-            Tm::Case(_, cs, b) =>
-                let mut k = 0;
-                while({ k < cs.len }) { collect_term_fns(p, clause_at(p, cs, k).body, out); k = k + 1 };
-                cur = b,
-            Tm::CaseTail(_, cs) =>
-                let mut k = 0;
-                while({ k < cs.len }) { collect_term_fns(p, clause_at(p, cs, k).body, out); k = k + 1 };
-                cur = NO,
-            Tm::Repeat(r, ops, _, b) => push_ops_fns(p, r, ops, out); cur = b,
             _ => cur = tm_next(p, cur)
         }
     }
@@ -688,10 +676,7 @@ fn esc_go(e: &Escapes, p: &Program, c: &Ec, mh: &Vec<Bool>, a: &mut Acc, n0: usi
                 let po = atoms_vec(p, post);
                 let mut k = 0;
                 while({ k < po.len() }) { Vec::push(&mut all, po[k]); k = k + 1 };
-                given(e, p, c, mh, a, n, th, &all); n = n + 1; t = b,
-            Tm::Case(args, _, _) => out_vars(p, a, args); going = false,
-            Tm::CaseTail(args, _) => out_vars(p, a, args); going = false,
-            Tm::Repeat(_, _, args, _) => out_vars(p, a, args); going = false
+                given(e, p, c, mh, a, n, th, &all); n = n + 1; t = b
         }
     }
 }
@@ -1131,10 +1116,7 @@ pub fn written_params_with(p: &Program, callers: &Vec<Vec<usize>>) -> HashMap<u1
                             Tm::CellL(_, i, _, b) => match(i) { Atom::Var(x) => mark_bool(&mut ws, x), _ => () }; n = n + 1; t = b,
                             Tm::CellTail(i, _) => match(i) { Atom::Var(x) => mark_bool(&mut ws, x), _ => () }; going = false,
                             Tm::CellTailL(_, i, _) => match(i) { Atom::Var(x) => mark_bool(&mut ws, x), _ => () }; going = false,
-                            Tm::Lend(_, r, th, pre, post, b) => w_given_lend(p, &w, &known, &mut ws, th, pre, r, post); n = n + 1; t = b,
-                            Tm::Case(args, _, _) => ws_vars_vec(p, &mut ws, args); going = false,
-                            Tm::CaseTail(args, _) => ws_vars_vec(p, &mut ws, args); going = false,
-                            Tm::Repeat(_, _, args, _) => ws_vars_vec(p, &mut ws, args); going = false
+                            Tm::Lend(_, r, th, pre, post, b) => w_given_lend(p, &w, &known, &mut ws, th, pre, r, post); n = n + 1; t = b
                         }
                     };
                     // (What an alias of a local is written through, it is.)
@@ -1583,16 +1565,12 @@ pub fn tm_uses(p: &Program, j: usize, t: usize) -> Bool {
         Tm::CellTailL(_, cl, th) => at_is(cl, j) or { at_is(th, j) },
         Tm::Lend(_, r, th, pre, post, b) => at_is(r, j) or { at_is(th, j) } or { span_uses(p, j, pre) } or { span_uses(p, j, post) } or { tm_uses(p, j, b) },
         Tm::Mem(_, a, b) => span_uses(p, j, a) or { tm_uses(p, j, b) },
-        Tm::Host(_, a, b) => span_uses(p, j, a) or { tm_uses(p, j, b) },
-        Tm::Case(a, cs, b) => span_uses(p, j, a) or { clauses_use(p, j, cs) } or { tm_uses(p, j, b) },
-        Tm::CaseTail(a, cs) => span_uses(p, j, a) or { clauses_use(p, j, cs) },
-        Tm::Repeat(_, _, cs, b) => span_uses(p, j, cs) or { tm_uses(p, j, b) }
+        Tm::Host(_, a, b) => span_uses(p, j, a) or { tm_uses(p, j, b) }
     }
 }
 
 fn at_is(a: Atom, j: usize) -> Bool { match(a) { Atom::Var(i) => i == j, _ => false } }
 fn span_uses(p: &Program, j: usize, s: Span) -> Bool { let mut k = 0; let mut f = false; while({ not(f) and { k < s.len } }) { f = at_is(p.atoms[s.start + k], j); k = k + 1 }; f }
-fn clauses_use(p: &Program, j: usize, cs: Span) -> Bool { let mut k = 0; let mut f = false; while({ not(f) and { k < cs.len } }) { f = tm_uses(p, j, clause_at(p, cs, k).body); k = k + 1 }; f }
 fn rhs_uses(p: &Program, j: usize, r: Rhs) -> Bool {
     match(r) { Rhs::Atom(a) => at_is(a, j), Rhs::Prim(_, a) => span_uses(p, j, a), Rhs::Construct(_, a) => span_uses(p, j, a), Rhs::Closure(_, a) => span_uses(p, j, a), Rhs::Place(v, _) => v == j }
 }
@@ -1992,10 +1970,7 @@ fn uses_in(p: &Program, n0: usize, t0: usize) -> (Vec<(usize, UseOf)>, HashMap<u
                 push_other_atom(&mut occ, i); push_other_atom(&mut occ, th);
                 put_in(&mut made, n); Vec::push(&mut made_list, n); n = n + 1; t = b,
             Tm::CellTail(i, th) => push_other_atom(&mut occ, i); push_other_atom(&mut occ, th); going = false,
-            Tm::CellTailL(_, i, th) => push_other_atom(&mut occ, i); push_other_atom(&mut occ, th); going = false,
-            Tm::Case(as_, _, _) => push_other_span(p, &mut occ, as_); going = false,
-            Tm::CaseTail(as_, _) => push_other_span(p, &mut occ, as_); going = false,
-            Tm::Repeat(_, _, as_, _) => push_other_span(p, &mut occ, as_); going = false
+            Tm::CellTailL(_, i, th) => push_other_atom(&mut occ, i); push_other_atom(&mut occ, th); going = false
         }
     };
     (occ, made, made_list)
@@ -2074,8 +2049,6 @@ fn handler_fns(p: &Program, acc: &mut HashMap<usize, Bool>, t0: usize) {
         match(p.tms[t]) {
             Tm::Handle(r, ops, _, _, b) => put_in(acc, r); let mut k = 0; while({ k < ops.len }) { put_in(acc, p.pairs[ops.start + k].1); k = k + 1 }; t = b,
             Tm::HandleTail(r, ops, _, _) => put_in(acc, r); let mut k = 0; while({ k < ops.len }) { put_in(acc, p.pairs[ops.start + k].1); k = k + 1 }; t = NO,
-            Tm::Repeat(r, ops, _, _) => put_in(acc, r); let mut k = 0; while({ k < ops.len }) { put_in(acc, p.pairs[ops.start + k].1); k = k + 1 }; t = NO,
-            Tm::Case(_, _, b) => t = b,
             _ => t = tm_next(p, t)
         }
     }
@@ -2412,14 +2385,6 @@ fn collect_handlers(p: &Program, t: usize, fi: usize, out: &mut Vec<(usize, Span
     match(p.tms[t]) {
         Tm::Handle(_, ops, cs, _, b) => Vec::push(out, (fi, ops, cs)); collect_handlers(p, b, fi, out),
         Tm::HandleTail(_, ops, cs, _) => Vec::push(out, (fi, ops, cs)),
-        Tm::Repeat(_, ops, cs, b) => Vec::push(out, (fi, ops, cs)); collect_handlers(p, b, fi, out),
-        Tm::Case(_, cls, b) =>
-            let mut k = 0;
-            while({ k < cls.len }) { collect_handlers(p, clause_at(p, cls, k).body, fi, out); k = k + 1 };
-            collect_handlers(p, b, fi, out),
-        Tm::CaseTail(_, cls) =>
-            let mut k = 0;
-            while({ k < cls.len }) { collect_handlers(p, clause_at(p, cls, k).body, fi, out); k = k + 1 },
         Tm::Let(_, b) => collect_handlers(p, b, fi, out),
         Tm::Call(_, _, b) => collect_handlers(p, b, fi, out),
         Tm::Host(_, _, b) => collect_handlers(p, b, fi, out),

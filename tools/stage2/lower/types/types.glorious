@@ -34,15 +34,13 @@ pub enum Ty {
 }
 impl Use<[0, *]> for Ty {}
 
-// What the lowering is told (`Hint`): a type; what a handler yields and
-// the operations it serves; a closure's type and the type arguments of its
-// function's signature.
-pub enum Hint { Ty(usize), Handler(usize, Span), Inst(usize, Span) }
+// What the lowering is told (`Hint`): a type, or what a handler yields.
+pub enum Hint { Ty(usize), Handler(usize) }
 impl Use<[0, *]> for Hint {}
 
-// A function at a signature (`SigEntry`, `FnSig`): its hints, a run of
+// A function at its monomorphic signature (`SigEntry`): its hints, a run of
 // `clause_hints`, each a run of `hints`.
-pub struct SigEntry { pub fun: usize, pub caps: Span, pub params: Span, pub ret: usize, pub eff: Span, pub targs: Span, pub hints: Span }
+pub struct SigEntry { pub fun: usize, pub caps: Span, pub params: Span, pub ret: usize, pub eff: Span, pub hints: Span }
 impl Use<[0, *]> for SigEntry {}
 
 // A declared type at its arguments, its constructors a run of `ctors`, each
@@ -65,21 +63,8 @@ pub struct Types {
     pub clause_hints: Vec<Span>,
     pub datas: Vec<Data>,
     pub ctors: Vec<(usize, Span)>,
-    pub pointers: Vec<usize>,
-    // (The interior-mutability marker's number; the slice types' numbers,
-    // each with whether it is `&mut [T]`; of each function declared with a
-    // parameter written as a reference, in order of the functions, each
-    // parameter's: 1 `&mut`, 0 `&`, -1 not one, a run of `ref_lists`.)
-    pub interiors: Vec<usize>,
-    pub slices: Vec<(usize, Bool)>,
-    pub ref_params: Vec<(usize, Span)>,
-    pub ref_lists: Vec<i64>,
     pub ops: Vec<OpInst>,
     pub main_hints: Span,
-    // (`Types.withIndex`: each function's signatures, places of `sigs`, a
-    // run of `by_fn`; each declared type's first `Data` by its type's
-    // place; each operation's first by its key.)
-    by_fn_runs: Vec<Span>,
     by_fn: Vec<usize>,
     data_at: HashMap<usize, usize>,
     op_at: HashMap<String, usize>
@@ -162,41 +147,20 @@ pub fn same_list(t: &Types, a: Span, b: Span) -> Bool {
     }
 }
 
-pub fn same_row(t: &Types, a: Span, b: Span) -> Bool {
-    if(a.len != b.len) { false } else {
-        let mut k = 0;
-        let mut all = true;
-        while({ all and { k < a.len } }) {
-            let (o, x) = t.rows[a.start + k];
-            let (o2, y) = t.rows[b.start + k];
-            all = o == o2 and { same_list(t, x, y) };
-            k = k + 1
-        };
-        all
-    }
-}
-
 // ---------------------------------------------------------------- finding
 
-// `Types.withIndex`.
 pub fn index(t: &mut Types) {
     let mut n = 0;
     let mut k = 0;
     while({ k < t.sigs.len() }) { if(t.sigs[k].fun + 1 > n) { n = t.sigs[k].fun + 1 } else { () }; k = k + 1 };
-    // (Each function's signatures in order, by counting first.)
-    let mut counts: Vec<usize> = Vec::new();
     k = 0;
-    while({ k < n }) { Vec::push(&mut counts, 0); k = k + 1 };
+    while({ k < n }) { Vec::push(&mut t.by_fn, NO); k = k + 1 };
     k = 0;
-    while({ k < t.sigs.len() }) { let f = t.sigs[k].fun; let c = counts[f]; Vec::replace(&mut counts, f, c + 1); k = k + 1 };
-    let mut start = 0;
-    let mut fill: Vec<usize> = Vec::new();
-    k = 0;
-    while({ k < n }) { Vec::push(&mut t.by_fn_runs, Span { start: start, len: counts[k] }); Vec::push(&mut fill, start); start = start + counts[k]; k = k + 1 };
-    k = 0;
-    while({ k < t.sigs.len() }) { Vec::push(&mut t.by_fn, 0); k = k + 1 };
-    k = 0;
-    while({ k < t.sigs.len() }) { let f = t.sigs[k].fun; let at = fill[f]; Vec::replace(&mut t.by_fn, at, k); Vec::replace(&mut fill, f, at + 1); k = k + 1 };
+    while({ k < t.sigs.len() }) {
+        let f = t.sigs[k].fun;
+        if(t.by_fn[f] == NO) { Vec::replace(&mut t.by_fn, f, k); () } else { () };
+        k = k + 1
+    };
     k = 0;
     while({ k < t.datas.len() }) {
         let d = t.datas[k];
@@ -215,12 +179,10 @@ pub fn index(t: &mut Types) {
 
 fn op_key(t: &Types, op: usize, args: Span) -> String { op.to_string() + ":" + ids_key(t, args).as_str() }
 
-// The places in `sigs` of a function's signatures (`Types.sigsOf`).
-pub fn sigs_of(t: &Types, f: usize) -> Span {
-    if(f < t.by_fn_runs.len()) { t.by_fn_runs[f] } else { empty() }
+// The place in `sigs` of function `f`'s signature (`NO` if none).
+pub fn sig_of_fn(t: &Types, f: usize) -> usize {
+    if(f < t.by_fn.len()) { t.by_fn[f] } else { NO }
 }
-pub fn sig_at(t: &Types, s: Span, i: usize) -> SigEntry { t.sigs[t.by_fn[s.start + i]] }
-pub fn sig_place(t: &Types, s: Span, i: usize) -> usize { t.by_fn[s.start + i] }
 
 // A declared type's constructors at its arguments (`findData`), by the
 // place of its type `.data name args`: a run of `ctors`, or none.
@@ -331,54 +293,8 @@ pub fn fixed_elem(t: &Types, ty: usize) -> Option<usize> {
     }
 }
 
-// ---------------------------------------------------------------- text
-
-// A type as stage 1's `repr` writes it (`Repr Ty`, all on one line): what
-// names a box (`Lower.layOf`). `arg`: where it is an argument, in brackets.
-pub fn repr(t: &Types, ty: usize, arg: Bool) -> String { let mut out = String::new(); repr_into(t, ty, arg, &mut out); out }
-
-fn repr_into(t: &Types, ty: usize, arg: Bool, s: &mut String) {
-    if(arg) { s.push_str("(") } else { () };
-    s.push_str("Glorious.Lower.Ty.");
-    match(t.tys[ty]) {
-        Ty::Int => s.push_str("int"),
-        Ty::Scalar(b) => s.push_str("scalar "); s.push_str(int_repr(b, true).as_str()),
-        Ty::Tuple(fs) => s.push_str("tuple "); list_repr(t, fs, s),
-        Ty::Data(n, args) => s.push_str("data "); s.push_str(n.to_string().as_str()); s.push_str(" "); list_repr(t, args, s),
-        Ty::Fn(ps, r, eff, once, has, env) =>
-            s.push_str("fn "); list_repr(t, ps, s);
-            s.push_str(" "); repr_into(t, r, true, s);
-            s.push_str(" [");
-            let mut k = 0;
-            while({ k < eff.len }) {
-                if(k > 0) { s.push_str(", ") } else { () };
-                let (op, ts) = t.rows[eff.start + k];
-                s.push_str("("); s.push_str(op.to_string().as_str()); s.push_str(", "); list_repr(t, ts, s); s.push_str(")");
-                k = k + 1
-            };
-            s.push_str("] ");
-            s.push_str(if(once) { "true" } else { "false" });
-            if(has) { s.push_str(" (some "); list_repr(t, env, s); s.push_str(")") } else { s.push_str(" none") },
-        Ty::Ref(x) => s.push_str("ref "); repr_into(t, x, true, s),
-        Ty::Never => s.push_str("never")
-    };
-    if(arg) { s.push_str(")") } else { () }
-}
-
-fn int_repr(b: i128, arg: Bool) -> String { if(b < 0i128 and { arg }) { String::from("(") + b.to_string().as_str() + ")" } else { b.to_string() } }
-
-fn list_repr(t: &Types, l: Span, s: &mut String) {
-    s.push_str("[");
-    let mut k = 0;
-    while({ k < l.len }) { if(k > 0) { s.push_str(", ") } else { () }; repr_into(t, t.lists[l.start + k], false, s); k = k + 1 };
-    s.push_str("]")
-}
-
-// ---------------------------------------------------------------- reading
-
 pub fn new_types() -> Types {
     Types { tys: Vec::new(), lists: Vec::new(), rows: Vec::new(), made: HashMap::new(), sigs: Vec::new(), hints: Vec::new(),
-            clause_hints: Vec::new(), datas: Vec::new(), ctors: Vec::new(), pointers: Vec::new(),
-            interiors: Vec::new(), slices: Vec::new(), ref_params: Vec::new(), ref_lists: Vec::new(), ops: Vec::new(), main_hints: empty(),
-            by_fn_runs: Vec::new(), by_fn: Vec::new(), data_at: HashMap::new(), op_at: HashMap::new() }
+            clause_hints: Vec::new(), datas: Vec::new(), ctors: Vec::new(), ops: Vec::new(), main_hints: empty(),
+            by_fn: Vec::new(), data_at: HashMap::new(), op_at: HashMap::new() }
 }

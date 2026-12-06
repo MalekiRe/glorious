@@ -15,7 +15,7 @@ use std::host::{run_host, print, eprintln, write_file, file_kind, args, env, run
 use front::names::{Program as Source, said as names_said};
 use front::types::{load, check_fast as check_types, said as types_said};
 use front::uses::{check_uses_with, said as uses_said};
-use stage2::core::{new_program, intern_statics};
+use stage2::core::{new_program};
 use stage2::core::exchange::{write as write_core};
 use stage2::direct::{lower_direct};
 use stage2::lower::types::{new_types};
@@ -297,9 +297,8 @@ fn main() {
             let mut prog = replace(&mut d.program, new_program());
             let mut tys = replace(&mut d.types, new_types());
             let ctors = replace(&mut d.ctors, Vec::new());
-            intern_statics(&mut prog);
-            let l = lowered(&mut prog, &mut tys);
-            if(not(l.error.is_empty())) { fail(3i32, (String::from("glorious2: lowered: ") + l.error.as_str()).as_str()) } else { () };
+            let l_err = lowered(&mut prog, &mut tys);
+            if(not(l_err.is_empty())) { fail(3i32, (String::from("glorious2: lowered: ") + l_err.as_str()).as_str()) } else { () };
             let t2 = monotonic();
             let command = cmd.as_str();
             if(command == "core") {

@@ -39,15 +39,8 @@ pub struct Fact { pub file: usize, pub at: usize, pub text: String }
 // functions were checked in.
 pub struct UErr { pub file: usize, pub stmt: usize, pub within: String, pub message: String, pub order: usize }
 
-// Where a value is destroyed (stage 1's `Elab.DropSite`, of `St.dropSites`):
-// the byte of the statement of the function's own file it is said at
-// (`NONE` for none); what is destroyed (`kind`); the local whose value it
-// is (`NONE` for none), with `field` the field's name of a `let mut` kept
-// as one variable per field (`x.f`, `Elab.splitFieldsRewrite`), and `index`
-// the part's number (`D_PART`); `assign`: what assigning there lets go of;
-// the type of what is destroyed, as stage 1 shows it.
-// Explicit drop-site kind replacing integer-coded `D_NAME..D_CAPTURE` constants.
-pub enum DropKind { Name, Let, Part, Given, Stmt, Deref, Taken, Wild, LetWild, Capture }
+// Explicit drop-site kind for `record_facts` (`usecheck`).
+pub enum DropKind { Name, Let, Part, Given, Stmt, Deref }
 impl Use<[0, *]> for DropKind {}
 
 // Explicit type-property query replacing magic `1|2|3|4` tags in `walk_ty`/`first_of`.
@@ -65,13 +58,6 @@ fn leave_visit(visiting: &mut Vec<usize>, tok: VisitGuard) {
     let VisitGuard { tag: _ } = tok;
     Vec::pop(visiting); ()
 }
-
-pub struct DropSite { pub at: usize, pub kind: DropKind, pub local: usize, pub field: String, pub index: usize, pub assign: Bool, pub ty: String }
-
-// The drop sites of one of the program's own functions: its name as stage
-// 1 names it, its file, its declaration (`NONE` for an implementation's)
-// and syntax node, in the order found.
-pub struct FnDrops { pub name: String, pub file: usize, pub decl: usize, pub node: usize, pub sites: Vec<DropSite> }
 
 pub struct Ux {
     pub facts: Vec<Fact>,
@@ -99,9 +85,6 @@ pub struct Ux {
     // And what it lets go of that nothing would destroy: said last (stage
     // 1's `checkUnrun`).
     pub unrun: Vec<UErr>,
-    // Of each of the program's own functions checked, where it destroys
-    // values; in the order checked.
-    pub drop_sites: Vec<FnDrops>,
     pub record_facts: Bool
 }
 
@@ -110,7 +93,7 @@ pub struct Ux {
 fn new_ux(p: &Program, cx: &mut Cx) -> Ux {
     let mut ux = Ux { facts: Vec::new(), errors: Vec::new(), spans: Vec::new(), notes: Vec::new(), drops: Vec::new(), any_number: Vec::new(),
                       once: Vec::new(), must: Vec::new(), ctors: HashMap::new(), ops: Ops { back: Vec::new() }, exact: Vec::new(), order: 0,
-                      late: Vec::new(), unrun: Vec::new(), drop_sites: Vec::new(), record_facts: true };
+                      late: Vec::new(), unrun: Vec::new(), record_facts: true };
     let mut d = 0;
     while({ d < p.decls.len() }) {
         let k = p.decls[d].kind;
@@ -389,17 +372,9 @@ fn note(ux: &mut Ux, file: usize, at: usize, text: String) {
     if(ux.record_facts) { Vec::push(&mut ux.facts, Fact { file: file, at: at, text: text }) } else { () }
 }
 
-// A drop site of the function being read (the last of `ux.drop_sites`), and
-// its fact.
-fn drop_at(p: &Program, cx: &Cx, ux: &mut Ux, b: &Body, at: usize, kind: DropKind, x: usize, field: &str, index: usize, assign: Bool, ty: usize) {
-    let emits_fact = match(kind) {
-        DropKind::Taken => false,
-        DropKind::Wild => false,
-        DropKind::LetWild => false,
-        DropKind::Capture => false,
-        _ => true
-    };
-    if(ux.record_facts and { emits_fact }) {
+// Emit a drop fact for `usecheck` when `ux.record_facts` is enabled.
+fn drop_at(p: &Program, ux: &mut Ux, b: &Body, at: usize, kind: DropKind, x: usize, field: &str, index: usize, assign: Bool) {
+    if(ux.record_facts) {
         let shown = if(x == NONE) { String::from("_") } else { if(field.len() > 0) { local_name(p, b, x) + "." + field } else { local_name(p, b, x) } };
         let what = if(assign) { String::from("assign _") } else {
             match(kind) {
@@ -408,14 +383,11 @@ fn drop_at(p: &Program, cx: &Cx, ux: &mut Ux, b: &Body, at: usize, kind: DropKin
                 DropKind::Part => String::from("part.") + index.to_string().as_str() + " " + shown.as_str(),
                 DropKind::Given => String::from("given ") + shown.as_str(),
                 DropKind::Stmt => String::from("stmt _"),
-                _ => String::from("deref _")
+                DropKind::Deref => String::from("deref _")
             }
         };
         note(ux, b.file, at, String::from("drop ") + place_text(p, b.file, at).as_str() + " " + what.as_str())
-    } else { () };
-    let ts = if(ty == NONE) { String::new() } else { show(&cx.s, ty, true) };
-    let n = ux.drop_sites.len();
-    if(n > 0) { Vec::push(&mut ux.drop_sites[n - 1].sites, DropSite { at: at, kind: kind, local: x, field: String::from(field), index: index, assign: assign, ty: ts }) } else { () }
+    } else { () }
 }
 
 fn place_text(p: &Program, file: usize, at: usize) -> String {
@@ -1211,19 +1183,14 @@ fn copied_plain(p: &Program, cx: &mut Cx, ux: &Ux, t: usize) -> Bool {
 }
 
 // Walk a pattern `q` against its type `pt` to record `D_WILD` / `D_LET_WILD`
-// drop sites and refuse wildcards that let go of a must-use value.
-fn check_wild_pat(p: &Program, cx: &mut Cx, ux: &mut Ux, b: &Body, q: usize, pt0: usize, wk: &mut usize, is_let: Bool, at: usize, stmt: usize, name: &str) {
+// Refuse wildcards (and skipped `..` fields) that let go of a must-use value.
+fn check_wild_pat(p: &Program, cx: &mut Cx, ux: &mut Ux, b: &Body, q: usize, pt0: usize, stmt: usize, name: &str) {
     let x = b.px[q];
     let pt = if(pt0 != NONE and { x.k != P_WILD } and { x.k != P_VAR } and { x.k != P_REF } and { is_ref(cx, pt0) }) {
         kid(&cx.s, find(&cx.s, pt0), 0)
     } else { pt0 };
     if(x.k == P_WILD) {
-        let idx = *wk;
-        *wk = idx + 1;
         if(pt != NONE) {
-            if(at != NONE and { drop_site(p, cx, ux, pt) }) {
-                drop_at(p, cx, ux, b, at, if(is_let) { DropKind::LetWild } else { DropKind::Wild }, NONE, "", idx, false, pt)
-            } else { () };
             let m = first_of(p, cx, ux, pt, TyProp::Must);
             if(m.len() > 0) {
                 refuse_late(ux, b.file, stmt, name, String::from("`_` lets go of a value, but a `") + m.as_str() + "` has to be used")
@@ -1231,7 +1198,7 @@ fn check_wild_pat(p: &Program, cx: &mut Cx, ux: &mut Ux, b: &Body, q: usize, pt0
         } else { () }
     } else { if(x.k == P_REF) {
         let inner = if(pt != NONE and { is_ref(cx, pt) }) { kid(&cx.s, find(&cx.s, pt), 0) } else { pt };
-        check_wild_pat(p, cx, ux, b, x.a, inner, wk, is_let, at, stmt, name)
+        check_wild_pat(p, cx, ux, b, x.a, inner, stmt, name)
     } else { if(x.k == P_TUPLE) {
         let t = ftree(p, b.file);
         let ps = if(pt != NONE and { cx.s.nodes[find(&cx.s, pt)].k == T_TUPLE }) { parts(&cx.s, find(&cx.s, pt)) } else { Vec::new() };
@@ -1251,18 +1218,13 @@ fn check_wild_pat(p: &Program, cx: &mut Cx, ux: &mut Ux, b: &Body, q: usize, pt0
         let mut i = 0;
         while({ i < before }) {
             let sub_t = if(i < ps.len()) { ps[i] } else { NONE };
-            check_wild_pat(p, cx, ux, b, b.list[x.b + i], sub_t, wk, is_let, at, stmt, name);
+            check_wild_pat(p, cx, ux, b, b.list[x.b + i], sub_t, stmt, name);
             i = i + 1
         };
         if(before < x.c or { ps.len() > x.c }) {
             let skip_end = if(ps.len() >= after) { ps.len() - after } else { before };
             let mut s = before;
             while({ s < skip_end }) {
-                let idx = *wk;
-                *wk = idx + 1;
-                if(at != NONE and { drop_site(p, cx, ux, ps[s]) }) {
-                    drop_at(p, cx, ux, b, at, if(is_let) { DropKind::LetWild } else { DropKind::Wild }, NONE, "", idx, false, ps[s])
-                } else { () };
                 let m = first_of(p, cx, ux, ps[s], TyProp::Must);
                 if(m.len() > 0) {
                     refuse_late(ux, b.file, stmt, name, String::from("`_` lets go of a value, but a `") + m.as_str() + "` has to be used")
@@ -1274,7 +1236,7 @@ fn check_wild_pat(p: &Program, cx: &mut Cx, ux: &mut Ux, b: &Body, q: usize, pt0
         while({ i < after }) {
             let pi = if(ps.len() >= after) { ps.len() - after + i } else { before + i };
             let sub_t = if(pi < ps.len()) { ps[pi] } else { NONE };
-            check_wild_pat(p, cx, ux, b, b.list[x.b + before + i], sub_t, wk, is_let, at, stmt, name);
+            check_wild_pat(p, cx, ux, b, b.list[x.b + before + i], sub_t, stmt, name);
             i = i + 1
         }
     } else { if(x.k == P_CTOR and { x.a != NONE } and { p.decls[x.a].kind == K_CTOR }) {
@@ -1301,7 +1263,7 @@ fn check_wild_pat(p: &Program, cx: &mut Cx, ux: &mut Ux, b: &Body, q: usize, pt0
                 } else { () };
                 if(fi != NONE) { Vec::push(&mut matched, fi) } else { () };
                 let sub_t = if(fi != NONE and { fi < fts.len() }) { fts[fi] } else { NONE };
-                check_wild_pat(p, cx, ux, b, b.list[x.b + i], sub_t, wk, is_let, at, stmt, name);
+                check_wild_pat(p, cx, ux, b, b.list[x.b + i], sub_t, stmt, name);
                 i = i + 1
             };
             let has_rest = Tree::child(t, x.node, Kind::RestPat).is_some();
@@ -1309,11 +1271,6 @@ fn check_wild_pat(p: &Program, cx: &mut Cx, ux: &mut Ux, b: &Body, q: usize, pt0
                 let mut j = 0;
                 while({ j < fts.len() }) {
                     if(not(matched.contains(&j))) {
-                        let idx = *wk;
-                        *wk = idx + 1;
-                        if(at != NONE and { drop_site(p, cx, ux, fts[j]) }) {
-                            drop_at(p, cx, ux, b, at, if(is_let) { DropKind::LetWild } else { DropKind::Wild }, NONE, "", idx, false, fts[j])
-                        } else { () };
                         let m = first_of(p, cx, ux, fts[j], TyProp::Must);
                         if(m.len() > 0) {
                             refuse_late(ux, b.file, stmt, name, String::from("`_` lets go of a value, but a `") + m.as_str() + "` has to be used")
@@ -1340,18 +1297,13 @@ fn check_wild_pat(p: &Program, cx: &mut Cx, ux: &mut Ux, b: &Body, q: usize, pt0
             let mut i = 0;
             while({ i < before }) {
                 let sub_t = if(i < fts.len()) { fts[i] } else { NONE };
-                check_wild_pat(p, cx, ux, b, b.list[x.b + i], sub_t, wk, is_let, at, stmt, name);
+                check_wild_pat(p, cx, ux, b, b.list[x.b + i], sub_t, stmt, name);
                 i = i + 1
             };
             if(has_rest and { fts.len() > x.c }) {
                 let skip_end = if(fts.len() >= after) { fts.len() - after } else { before };
                 let mut s = before;
                 while({ s < skip_end }) {
-                    let idx = *wk;
-                    *wk = idx + 1;
-                    if(at != NONE and { drop_site(p, cx, ux, fts[s]) }) {
-                        drop_at(p, cx, ux, b, at, if(is_let) { DropKind::LetWild } else { DropKind::Wild }, NONE, "", idx, false, fts[s])
-                    } else { () };
                     let m = first_of(p, cx, ux, fts[s], TyProp::Must);
                     if(m.len() > 0) {
                         refuse_late(ux, b.file, stmt, name, String::from("`_` lets go of a value, but a `") + m.as_str() + "` has to be used")
@@ -1363,7 +1315,7 @@ fn check_wild_pat(p: &Program, cx: &mut Cx, ux: &mut Ux, b: &Body, q: usize, pt0
             while({ i < after }) {
                 let fi = if(fts.len() >= after) { fts.len() - after + i } else { before + i };
                 let sub_t = if(fi < fts.len()) { fts[fi] } else { NONE };
-                check_wild_pat(p, cx, ux, b, b.list[x.b + before + i], sub_t, wk, is_let, at, stmt, name);
+                check_wild_pat(p, cx, ux, b, b.list[x.b + before + i], sub_t, stmt, name);
                 i = i + 1
             }
         }
@@ -1377,7 +1329,6 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
     let b = &lib.bodies[bi];
     let file = b.file;
     let t = ftree(p, file);
-    Vec::push(&mut ux.drop_sites, FnDrops { name: String::from(name), file: file, decl: b.decl, node: b.node, sites: Vec::new() });
     // (The type of each expression read, by its node.)
     let mut tys: HashMap<usize, usize> = HashMap::new();
     let mut k = 0;
@@ -1411,24 +1362,23 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
     // (What each `let` binds to a callable written: its local, the
     // callable's expression.)
     let mut made: HashMap<usize, usize> = HashMap::new();
-    // (The locals borrowed, as a place, where the body reaches.)
-    // (Not what an element is read of, `x[i]`, read through a borrow.)
-    let mut indexed = Vec::new();
-    k = 0;
-    while({ k < b.ex.len() }) {
-        let e = b.ex[k];
-        if(e.k == X_CALL and { e.c > 0 } and { b.ex[e.a].k == X_MARK } and { b.ex[e.a].a == M_INDEX }) { Vec::push(&mut indexed, b.list[e.b]) } else { () };
-        k = k + 1
-    };
     let mut borrowed = Vec::new();
-    k = 0;
-    while({ k < b.ex.len() }) {
-        let e = b.ex[k];
-        if(live[k] and { e.k == X_REF or { e.k == X_PLACE and { not(indexed.contains(&k)) } } } and { not(borrowed.contains(&e.a)) }) { Vec::push(&mut borrowed, e.a) } else { () };
-        k = k + 1
-    };
-    // The bindings: of `let`s, and of clauses. What a clause binds that
-    // its statements do not use is let go where they start.
+    if(ux.record_facts) {
+        let mut indexed = Vec::new();
+        k = 0;
+        while({ k < b.ex.len() }) {
+            let e = b.ex[k];
+            if(e.k == X_CALL and { e.c > 0 } and { b.ex[e.a].k == X_MARK } and { b.ex[e.a].a == M_INDEX }) { Vec::push(&mut indexed, b.list[e.b]) } else { () };
+            k = k + 1
+        };
+        k = 0;
+        while({ k < b.ex.len() }) {
+            let e = b.ex[k];
+            if(live[k] and { e.k == X_REF or { e.k == X_PLACE and { not(indexed.contains(&k)) } } } and { not(borrowed.contains(&e.a)) }) { Vec::push(&mut borrowed, e.a) } else { () };
+            k = k + 1
+        }
+    } else { () };
+    // The bindings: of `let`s, and of clauses.
     let mut binds: Vec<Binding> = Vec::new();
     let mut c = 0;
     while({ c < b.cl.len() }) {
@@ -1437,22 +1387,21 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
         let mut j = 0;
         while({ j < cl.pn }) { binders(b, b.list[cl.pa + j], &mut xs); j = j + 1 };
         let at = if(c == b.root or { at_of[c] == NONE }) { NONE } else { let (s0, _) = Tree::span(t, at_of[c]); s0 };
-        let first = if(cl.sn > 0) { let (s0, _) = Tree::span(t, b.st[b.list[cl.sa]].node); s0 } else { NONE };
+        let first = if(ux.record_facts and { cl.sn > 0 }) { let (s0, _) = Tree::span(t, b.st[b.list[cl.sa]].node); s0 } else { NONE };
         j = 0;
         while({ j < Vec::len(&xs) }) {
             let x = xs[j];
             Vec::push(&mut binds, Binding { x: x, stmt: at, start: cl.sa, len: cl.sn, is_let: false, mutable: false, kept: false, plain: true });
-            let shown = local_name(p, b, x);
-            let xt = local_ty(cx, x);
-            // (Not of a name its statements mention, nor of a resumption;
-            // but of one they only borrow, kept in a variable there, stage
-            // 1's `placedParams`.)
-            let only_borrowed = borrowed.contains(&x) and { not(is_ref(cx, xt)) } and {
-                let u = name_use(b, x, cl.sa, cl.sn, 0);
-                not(u[3] or { u[4] } or { u[5] })
-            };
-            if(first != NONE and { not(shown.as_str().starts_with("%")) } and { not(res.contains(&x)) } and { not(mentioned(b, x, cl.sa, cl.sn)) or { only_borrowed } } and { drop_site(p, cx, ux, xt) }) {
-                drop_at(p, cx, ux, b, first, DropKind::Name, x, "", 0, false, xt)
+            if(ux.record_facts and { first != NONE }) {
+                let shown = local_name(p, b, x);
+                let xt = local_ty(cx, x);
+                let only_borrowed = borrowed.contains(&x) and { not(is_ref(cx, xt)) } and {
+                    let u = name_use(b, x, cl.sa, cl.sn, 0);
+                    not(u[3] or { u[4] } or { u[5] })
+                };
+                if(not(shown.as_str().starts_with("%")) and { not(res.contains(&x)) } and { not(mentioned(b, x, cl.sa, cl.sn)) or { only_borrowed } } and { drop_site(p, cx, ux, xt) }) {
+                    drop_at(p, ux, b, first, DropKind::Name, x, "", 0, false)
+                } else { () }
             } else { () };
             j = j + 1
         };
@@ -1512,19 +1461,15 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
             let at = if(ux.record_facts) { place_text(p, file, s0) } else { String::new() };
             let is_let = Tree::kind(t, st.node) == Kind::LetStmt;
             let parted = st.k == S_LETMUT and { HashMap::get(&split, &st.a).is_some() };
-            if(is_let and { parted }) {
-                // (Each field's variable that nothing reads is let go where
-                // its block ends. One that nothing mentions holds a literal
-                // nothing decides: its own variable's, stage 1 reads it so.)
+            if(ux.record_facts and { is_let } and { parted }) {
                 let (names, values) = match(HashMap::get(&split, &st.a)) { Some(v) => clone(v), None => (Vec::new(), Vec::new()) };
-                let shown = local_name(p, b, st.a);
                 let mut q = 0;
                 while({ q < names.len() }) {
                     let vnode = b.ex[values[q]].node;
                     let ft = match(index_of(&tys, &vnode)) { Some(x) => x, None => NONE };
                     let open_lit = has_lit(b, values[q]) and { not(field_mentioned(p, b, st.a, names[q].as_str())) };
                     if(not(field_read(p, b, st.a, names[q].as_str(), sa + i + 1, sn - i - 1)) and { drop_site(p, cx, ux, ft) or { open_lit } }) {
-                        drop_at(p, cx, ux, b, s0, DropKind::Name, st.a, names[q].as_str(), 0, false, ft)
+                        drop_at(p, ux, b, s0, DropKind::Name, st.a, names[q].as_str(), 0, false)
                     } else { () };
                     q = q + 1
                 }
@@ -1537,58 +1482,47 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
                 let mut j = 0;
                 while({ j < Vec::len(&xs) }) {
                     let x = xs[j];
-                    // (A variable whose value is not given away keeps it:
-                    // it lets go of it where its block ends.)
                     let kept = st.k == S_LETMUT and { not(given_away(p, b, x, sa + i + 1, sn - i - 1)) };
                     Vec::push(&mut binds, Binding { x: x, stmt: s0, start: sa + i + 1, len: sn - i - 1, is_let: true, mutable: st.k == S_LETMUT, kept: kept, plain: plain });
                     let shown = local_name(p, b, x);
                     if(not(shown.as_str().starts_with("%"))) {
-                        let n = uses_stmts(b, &ux.ops, x, sa + i + 1, sn - i - 1);
+                        let xt = local_ty(cx, x);
+                        if(st.k == S_LETMUT and { kept }) {
+                            let must = first_of(p, cx, ux, xt, TyProp::Must);
+                            let finalised = i + 1 < sn and { b.st[b.list[sa + i + 1]].k == S_DEFER };
+                            if(must.len() > 0 and { not(finalised) }) {
+                                refuse_late(ux, file, s0, name, String::from("the mutable variable `") + shown.as_str() + "` lets go of what it holds when its block ends (a `defer` straight after it can take that out with `replace`), but a `" + must.as_str() + "` has to be used")
+                            } else { () }
+                        } else { () };
                         if(ux.record_facts) {
+                            let n = uses_stmts(b, &ux.ops, x, sa + i + 1, sn - i - 1);
                             note(ux, file, s0, String::from("uses ") + at.as_str() + " " + shown.as_str() + ": " + n.to_string().as_str());
                             if(n >= 2) {
                                 let most = path_uses(lib, ax, bi, x, sa + i + 1, sn - i - 1, false);
                                 let m = match(most) { Some(m) => m.to_string(), None => String::from("?") };
                                 note(ux, file, s0, String::from("most ") + at.as_str() + " " + shown.as_str() + ": " + m.as_str())
-                            } else { () }
-                        } else { () };
-                        if(st.k == S_LET) { HashMap::insert(&mut let_of, x, s0); () } else { () };
-                        let xt = local_ty(cx, x);
-                        // What nothing then mentions is let go where the
-                        // block ends; and what is only borrowed, kept in a
-                        // variable (stage 1's `placedLets`). A variable lets go
-                        // of what it holds then, unless it gives it away:
-                        // then where no path does, with a flag (`given`).
-                        // (Of a type only a literal leaves open, only where
-                        // nothing uses it: when stage 1 decides the literal is
-                        // not followed here, `Cx.open_lits`.)
-                        let firm = { let mut v = Vec::new(); destroys_any(p, cx, ux, xt, &mut v) } or { has_param(cx, xt, 0) };
-                        if(st.k == S_LETMUT) {
-                            if(kept) {
-                                if(drop_site(p, cx, ux, xt) and { n == 0 or { firm } }) { drop_at(p, cx, ux, b, s0, DropKind::Name, x, "", 0, false, xt) } else { () };
-                                let must = first_of(p, cx, ux, xt, TyProp::Must);
-                                let finalised = i + 1 < sn and { b.st[b.list[sa + i + 1]].k == S_DEFER };
-                                if(must.len() > 0 and { not(finalised) }) {
-                                    refuse_late(ux, file, s0, name, String::from("the mutable variable `") + shown.as_str() + "` lets go of what it holds when its block ends (a `defer` straight after it can take that out with `replace`), but a `" + must.as_str() + "` has to be used")
-                                } else { () }
+                            } else { () };
+                            if(st.k == S_LET) { HashMap::insert(&mut let_of, x, s0); () } else { () };
+                            let firm = { let mut v = Vec::new(); destroys_any(p, cx, ux, xt, &mut v) } or { has_param(cx, xt, 0) };
+                            if(st.k == S_LETMUT) {
+                                if(kept) {
+                                    if(drop_site(p, cx, ux, xt) and { n == 0 or { firm } }) { drop_at(p, ux, b, s0, DropKind::Name, x, "", 0, false) } else { () }
+                                } else {
+                                    let inside = kept_by_callable(b, x, sa + i + 1, sn - i - 1);
+                                    let somewhere_not = firm and { not(inside) } and { not(used_first(lib, ax, bi, x, sa + i + 1, sn - i - 1)) } and { match(path_uses_handed(lib, ax, bi, x, sa + i + 1, sn - i - 1, true)) { Some(m) => m == 0, None => true } };
+                                    if(somewhere_not and { drop_site(p, cx, ux, xt) }) { drop_at(p, ux, b, s0, DropKind::Given, x, "", 0, false) } else { () }
+                                }
                             } else {
-                                // (Not of one a callable takes: the callable has it.)
-                                let inside = kept_by_callable(b, x, sa + i + 1, sn - i - 1);
-                                let somewhere_not = firm and { not(inside) } and { not(used_first(lib, ax, bi, x, sa + i + 1, sn - i - 1)) } and { match(path_uses_handed(lib, ax, bi, x, sa + i + 1, sn - i - 1, true)) { Some(m) => m == 0, None => true } };
-                                if(somewhere_not and { drop_site(p, cx, ux, xt) }) { drop_at(p, cx, ux, b, s0, DropKind::Given, x, "", 0, false, xt) } else { () }
-                            }
-                        } else {
-                            let only_borrowed = mentioned(b, x, sa + i + 1, sn - i - 1) and { borrowed.contains(&x) } and { not(is_ref(cx, xt)) } and {
-                                let u = name_use(b, x, sa + i + 1, sn - i - 1, 0);
-                                not(u[3] or { u[4] } or { u[5] })
+                                let only_borrowed = mentioned(b, x, sa + i + 1, sn - i - 1) and { borrowed.contains(&x) } and { not(is_ref(cx, xt)) } and {
+                                    let u = name_use(b, x, sa + i + 1, sn - i - 1, 0);
+                                    not(u[3] or { u[4] } or { u[5] })
+                                };
+                                let unmentioned = not(mentioned(b, x, sa + i + 1, sn - i - 1));
+                                if((unmentioned or { only_borrowed }) and { drop_site(p, cx, ux, xt) }) {
+                                    let kind = if(plain or { only_borrowed }) { DropKind::Name } else { DropKind::Let };
+                                    drop_at(p, ux, b, s0, kind, x, "", 0, false)
+                                } else { () }
                             };
-                            let unmentioned = not(mentioned(b, x, sa + i + 1, sn - i - 1));
-                            if((unmentioned or { only_borrowed }) and { drop_site(p, cx, ux, xt) }) {
-                                let kind = if(plain or { only_borrowed }) { DropKind::Name } else { DropKind::Let };
-                                drop_at(p, cx, ux, b, s0, kind, x, "", 0, false, xt)
-                            } else { () }
-                        };
-                        if(ux.record_facts) {
                             let mut text = shown + ": used " + (if(n == 0) { "nowhere" } else { if(n == 1) { "once" } else { "more than once" } });
                             if(n > 0 and { not(needs_destroying(p, cx, ux, xt)) }) { text.push_str(", copied") } else { () };
                             if(x < p.locals.len()) {
@@ -1602,37 +1536,29 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
                     j = j + 1
                 }
             } else { () };
-            // (`let _ = e`: a statement's value let go; compound `let` patterns:
-            // wildcards let go of their parts.)
             if(is_let and { st.k == S_LET }) {
                 let vnode = b.ex[st.b].node;
                 let et = match(index_of(&tys, &vnode)) { Some(x) => x, None => NONE };
                 if(b.px[st.a].k == P_WILD) {
-                    if(stmt_site(p, cx, ux, et)) { drop_at(p, cx, ux, b, s0, DropKind::Stmt, NONE, "", 0, false, et) } else { () };
+                    if(ux.record_facts and { stmt_site(p, cx, ux, et) }) { drop_at(p, ux, b, s0, DropKind::Stmt, NONE, "", 0, false) } else { () };
                     if(et != NONE) {
                         let m = first_of(p, cx, ux, et, TyProp::Must);
                         if(m.len() > 0) { refuse_late(ux, file, s0, name, String::from("`_` lets go of a value, but a `") + m.as_str() + "` has to be used") } else { () }
                     } else { () }
                 } else { if(b.px[st.a].k != P_VAR) {
-                    let mut wk = 0;
-                    check_wild_pat(p, cx, ux, b, st.a, et, &mut wk, true, s0, s0, name)
+                    check_wild_pat(p, cx, ux, b, st.a, et, s0, name)
                 } else { () } }
             } else { () };
             if(st.k == S_ASSIGN) {
                 let target = b.ex[st.a];
                 let tt = match(index_of(&tys, &target.node)) { Some(x) => x, None => if(target.k == X_PLACE) { local_ty(cx, target.a) } else { NONE } };
-                // (Not where the value is built of what the variable holds,
-                // which it takes out and puts back, `x = C(x, 1)` (stage 1's
-                // `markRefills`); nor where that was given away before and
-                // the variable holds nothing (`markMovedRefills`). A field
-                // or an element written lets go of what was there.)
                 let refill = target.k == X_PLACE and { refill_count(p, b, target.a, st.b) == 1 };
                 let moved = target.k == X_PLACE and { needs_destroying(p, cx, ux, tt) } and { let u = name_use(b, target.a, sa, i, 0); u[3] or { u[4] } };
                 let indexed = target.k == X_CALL and { b.ex[target.a].k == X_MARK } and { b.ex[target.a].a == M_INDEX };
                 let written = target.k == X_PLACE or { target.k == X_DEREF } or { target.k == X_FIELD } or { target.k == X_PROJ } or { indexed };
                 if(written and { not(refill) } and { not(moved) }) {
-                    if(firm_drop(p, cx, ux, tt)) {
-                        if(target.k == X_PLACE) { drop_at(p, cx, ux, b, s0, DropKind::Name, target.a, "", 0, true, tt) } else { drop_at(p, cx, ux, b, s0, DropKind::Deref, NONE, "", 0, true, tt) }
+                    if(ux.record_facts and { firm_drop(p, cx, ux, tt) }) {
+                        if(target.k == X_PLACE) { drop_at(p, ux, b, s0, DropKind::Name, target.a, "", 0, true) } else { drop_at(p, ux, b, s0, DropKind::Deref, NONE, "", 0, true) }
                     } else { () };
                     let must = first_of(p, cx, ux, tt, TyProp::Must);
                     if(must.len() > 0) {
@@ -1645,8 +1571,8 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
                 let e = b.ex[st.a];
                 let et = match(index_of(&tys, &e.node)) { Some(x) => x, None => NONE };
                 let named_fn = e.k == X_LOCAL and { is_fn(cx, et) };
-                if(not(named_fn) and { stmt_site(p, cx, ux, et) }) {
-                    drop_at(p, cx, ux, b, s0, DropKind::Stmt, NONE, "", 0, false, et)
+                if(ux.record_facts and { not(named_fn) } and { stmt_site(p, cx, ux, et) }) {
+                    drop_at(p, ux, b, s0, DropKind::Stmt, NONE, "", 0, false)
                 } else { () };
                 let must = first_of(p, cx, ux, et, TyProp::Must);
                 if(must.len() > 0 and { not(named_fn) }) {
@@ -1657,24 +1583,25 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
         };
         r = r + 1
     };
-    // A `let`'s name borrowed is a place, kept in a variable.
-    let mut placed = Vec::new();
-    k = 0;
-    while({ k < b.ex.len() }) {
-        let e = b.ex[k];
-        if(live[k] and { e.k == X_REF or { e.k == X_PLACE } }) {
-            match(index_of(&let_of, &e.a)) {
-                Some(s0) =>
-                    if(ux.record_facts and { not(placed.contains(&e.a)) } and { let lt = local_ty(cx, e.a); not(is_ref(cx, lt)) }) {
-                        Vec::push(&mut placed, e.a);
-                        let at = place_text(p, file, s0);
-                        note(ux, file, s0, String::from("place ") + at.as_str() + " " + local_name(p, b, e.a).as_str())
-                    } else { () },
-                None => ()
-            }
-        } else { () };
-        k = k + 1
-    };
+    if(ux.record_facts) {
+        let mut placed = Vec::new();
+        k = 0;
+        while({ k < b.ex.len() }) {
+            let e = b.ex[k];
+            if(live[k] and { e.k == X_REF or { e.k == X_PLACE } }) {
+                match(index_of(&let_of, &e.a)) {
+                    Some(s0) =>
+                        if(not(placed.contains(&e.a)) and { let lt = local_ty(cx, e.a); not(is_ref(cx, lt)) }) {
+                            Vec::push(&mut placed, e.a);
+                            let at = place_text(p, file, s0);
+                            note(ux, file, s0, String::from("place ") + at.as_str() + " " + local_name(p, b, e.a).as_str())
+                        } else { () },
+                    None => ()
+                }
+            } else { () };
+            k = k + 1
+        }
+    } else { () };
     // Each binding: used no more often than its type allows, and as often
     // as it has to be.
     k = 0;
@@ -1693,17 +1620,6 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
             // go where it is bound (stage 1's `checkUsesOf`, `apart`).
             let (reads, whole) = parts_read(p, b, &live, x, field_names(p, cx, ux, xt));
             let fts = field_types(p, cx, ux, xt);
-            // (Each part with something to destroy taken: where it is, the
-            // value given away.)
-            let mut q0 = 0;
-            while({ q0 < Vec::len(&reads) }) {
-                let (idx, e) = reads[q0];
-                if(idx < fts.len() and { drop_site(p, cx, ux, fts[idx]) }) {
-                    let (e0, _) = Tree::span(t, b.ex[e].node);
-                    drop_at(p, cx, ux, b, e0, DropKind::Taken, x, "", idx, false, fts[idx])
-                } else { () };
-                q0 = q0 + 1
-            };
             let apart = reads.len() > 0 and { not(whole) };
             if(apart) {
                 let mut taken = Vec::new();
@@ -1711,21 +1627,17 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
                 while({ q < Vec::len(&reads) }) { let (idx, _) = reads[q]; Vec::push(&mut taken, idx); q = q + 1 };
                 let (_, first_at) = reads[0];
                 let first_stmt = match(index_of(&stmt_at, &first_at)) { Some(s) => s, None => bd.stmt };
-                // (A value with a `drop` of its own whose parts read are
-                // copied stays whole, destroyed where its block ends.)
                 let (_, xr) = chase(cx, xt);
                 let own_drop = cx.s.nodes[xr].k == T_CON and { let hd = cx.s.heads[cx.s.nodes[xr].h].decl; hd != NONE and { ux.drops.contains(&hd) } };
                 let mut plain = true;
                 q = 0;
                 while({ q < Vec::len(&taken) }) { if(taken[q] >= fts.len() or { not(copied_plain(p, cx, ux, fts[taken[q]])) }) { plain = false } else { () }; q = q + 1 };
                 if(own_drop and { plain }) {
-                    if(site != NONE and { drop_site(p, cx, ux, xt) }) {
+                    if(ux.record_facts and { site != NONE } and { drop_site(p, cx, ux, xt) }) {
                         let kind = if(bd.plain) { DropKind::Name } else { DropKind::Let };
-                        drop_at(p, cx, ux, b, site, kind, x, "", 0, false, xt)
+                        drop_at(p, ux, b, site, kind, x, "", 0, false)
                     } else { () }
                 } else {
-                    // (Taken apart, the value's own `drop` is not run: only
-                    // the module that declares its type may, `checkAparts`.)
                     if(own_drop) {
                         let hd = cx.s.heads[cx.s.nodes[xr].h].decl;
                         if(p.decls[hd].home != b.module) {
@@ -1738,9 +1650,9 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
                         if(not(taken.contains(&i))) {
                             let m = first_of(p, cx, ux, fts[i], TyProp::Must);
                             if(m.len() > 0) { refuse_late(ux, file, first_stmt, name, String::from("taking one field of a value lets go of the rest, but a `") + m.as_str() + "` has to be used") } else { () };
-                            if(site != NONE and { drop_site(p, cx, ux, fts[i]) }) {
-                                drop_at(p, cx, ux, b, site, DropKind::Part, x, "", i, false, fts[i])
-                            } else { if(site == NONE) { left_behind(p, cx, ux, file, first_stmt, name, fts[i]) } else { () } }
+                            if(site == NONE) { left_behind(p, cx, ux, file, first_stmt, name, fts[i]) }
+                            else if(ux.record_facts and { drop_site(p, cx, ux, fts[i]) }) { drop_at(p, ux, b, site, DropKind::Part, x, "", i, false) }
+                            else { () }
                         } else { () };
                         i = i + 1
                     }
@@ -1820,19 +1732,15 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
                 let m = first_of(p, cx, ux, xt, TyProp::Must);
                 if(m.len() > 0) { String::from("a `") + m.as_str() + "`" } else { m }
             };
-            // A value with a `drop` to run, or of a type the function is
-            // generic in, used on one path and not on another: kept in a
-            // variable with a flag, which destroys it where it was not used
-            // (stage 1's `flagPlace`): at its `let`, or a parameter's where
-            // its clause's statements start.
-            let free = open_in(cx, xt, true, 0);
-            let dropped = not(free) and { first_of(p, cx, ux, xt, TyProp::HasDrop).len() > 0 };
-            let generic = free and { has_param(cx, xt, 0) } and { not(is_ref(cx, xt)) } and { not(is_fn(cx, xt)) };
-            if(not(bd.mutable) and { must.len() == 0 } and { dropped or { generic } } and { n > 0 } and { bd.len > 0 }
-                and { not(kept_by_callable(b, x, bd.start, bd.len)) }
-                and { not(used_first(lib, ax, bi, x, bd.start, bd.len)) } and { match(path_uses_handed(lib, ax, bi, x, bd.start, bd.len, true)) { Some(m) => m == 0, None => false } }) {
-                let place = if(bd.is_let) { bd.stmt } else { let (s0, _) = Tree::span(t, b.st[b.list[bd.start]].node); s0 };
-                drop_at(p, cx, ux, b, place, DropKind::Given, x, "", 0, false, xt)
+            if(ux.record_facts and { not(bd.mutable) } and { must.len() == 0 } and { n > 0 } and { bd.len > 0 }) {
+                let free = open_in(cx, xt, true, 0);
+                let dropped = not(free) and { first_of(p, cx, ux, xt, TyProp::HasDrop).len() > 0 };
+                let generic = free and { has_param(cx, xt, 0) } and { not(is_ref(cx, xt)) } and { not(is_fn(cx, xt)) };
+                if((dropped or { generic }) and { not(kept_by_callable(b, x, bd.start, bd.len)) }
+                    and { not(used_first(lib, ax, bi, x, bd.start, bd.len)) } and { match(path_uses_handed(lib, ax, bi, x, bd.start, bd.len, true)) { Some(m) => m == 0, None => false } }) {
+                    let place = if(bd.is_let) { bd.stmt } else { let (s0, _) = Tree::span(t, b.st[b.list[bd.start]].node); s0 };
+                    drop_at(p, ux, b, place, DropKind::Given, x, "", 0, false)
+                } else { () }
             } else { () };
             if(must.len() > 0 and { not(bd.kept) }) {
                 let unused = n == 0 or { not(used_first(lib, ax, bi, x, bd.start, bd.len)) and { match(path_uses(lib, ax, bi, x, bd.start, bd.len, true)) { Some(m) => m == 0, None => true } } };
@@ -1842,24 +1750,18 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
         } else { () };
         k = k + 1
     };
-    // Clause wildcard patterns (`D_WILD`, must-use refusal for `_`) and
-    // closure captures (`D_CAPTURE`).
-    let mut cells_cap = Vec::new();
-    k = 0;
-    while({ k < b.st.len() }) { let st = b.st[k]; if(st.k == S_LETMUT and { st.a != NONE }) { Vec::push(&mut cells_cap, st.a) } else { () }; k = k + 1 };
+    // Clause wildcard patterns (must-use refusal for `_`).
     if(b.root != NONE) {
         let cl = b.cl[b.root];
-        let first = if(cl.sn > 0) { let (s0, _) = Tree::span(t, b.st[b.list[cl.sa]].node); s0 } else { NONE };
         let sig = if(impl_idx != NONE) { impl_fn_sig(p, cx, impl_idx) } else { if(b.decl != NONE) { fn_sig(p, cx, b.decl) } else { Sig { ty: NONE, gstart: 0, glen: 0, bstart: 0, blen: 0, ok: false, self_ty: NONE } } };
         if(sig.ok) {
             let fx = find(&cx.s, sig.ty);
             if(cx.s.nodes[fx].k == T_FN) {
                 let ps = fn_params(&cx.s, fx);
-                let mut wk = 0;
                 let mut j = 0;
                 while({ j < cl.pn }) {
                     let pt = if(j < ps.len()) { ps[j] } else { NONE };
-                    check_wild_pat(p, cx, ux, b, b.list[cl.pa + j], pt, &mut wk, false, first, NONE, name);
+                    check_wild_pat(p, cx, ux, b, b.list[cl.pa + j], pt, NONE, name);
                     j = j + 1
                 };
                 // (`main`'s result is let go when the program ends.)
@@ -1879,42 +1781,20 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
     while({ k < b.ex.len() }) {
         let e = b.ex[k];
         if(live[k] and { e.k == X_CLOSURE }) {
-            let (e0, e1) = Tree::span(t, e.node);
             let ct = match(index_of(&tys, &e.node)) { Some(x) => x, None => NONE };
             let ps = if(ct != NONE and { cx.s.nodes[find(&cx.s, ct)].k == T_FN }) { fn_params(&cx.s, find(&cx.s, ct)) } else { Vec::new() };
             let mut ci = 0;
             while({ ci < e.c }) {
                 let cidx = b.list[e.b + ci];
                 let cl = b.cl[cidx];
-                let first = if(cl.sn > 0) { let (s0, _) = Tree::span(t, b.st[b.list[cl.sa]].node); s0 } else { NONE };
                 let stmt = if(at_of[cidx] == NONE) { NONE } else { let (s0, _) = Tree::span(t, at_of[cidx]); s0 };
-                let mut wk = 0;
                 let mut j = 0;
                 while({ j < cl.pn }) {
                     let pt = if(j < ps.len()) { ps[j] } else { NONE };
-                    check_wild_pat(p, cx, ux, b, b.list[cl.pa + j], pt, &mut wk, false, first, stmt, name);
+                    check_wild_pat(p, cx, ux, b, b.list[cl.pa + j], pt, stmt, name);
                     j = j + 1
                 };
                 ci = ci + 1
-            };
-            // (`D_CAPTURE`: outer value locals captured by value by this callable.)
-            let mut ms = Vec::new();
-            mentions(b, k, &mut ms);
-            let mut i = 0;
-            while({ i < Vec::len(&ms) }) {
-                let x = ms[i];
-                let outside = x < p.locals.len() and { not(p.locals[x].file == file and { p.locals[x].start >= e0 } and { p.locals[x].start < e1 }) };
-                if(outside and { not(cells_cap.contains(&x)) }) {
-                    let mut acc = Vec::new();
-                    let mut j = 0;
-                    while({ j < 6 }) { Vec::push(&mut acc, false); j = j + 1 };
-                    use_expr(b, x, k, false, 0, false, &mut acc);
-                    if(acc[3] or { acc[4] } or { acc[5] }) {
-                        let xt = local_ty(cx, x);
-                        if(drop_site(p, cx, ux, xt)) { drop_at(p, cx, ux, b, e0, DropKind::Capture, x, "", 0, false, xt) } else { () }
-                    } else { () }
-                } else { () };
-                i = i + 1
             }
         } else { if(live[k] and { e.k == X_HANDLE }) {
             let snode = b.ex[e.a].node;
@@ -1923,9 +1803,7 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
             while({ ci < e.c }) {
                 let cidx = b.list[e.b + ci];
                 let cl = b.cl[cidx];
-                let first = if(cl.sn > 0) { let (s0, _) = Tree::span(t, b.st[b.list[cl.sa]].node); s0 } else { NONE };
                 let stmt = if(at_of[cidx] == NONE) { NONE } else { let (s0, _) = Tree::span(t, at_of[cidx]); s0 };
-                let mut wk = 0;
                 if(cl.pn == 1) {
                     let pq = b.list[cl.pa];
                     let px = b.px[pq];
@@ -1934,7 +1812,7 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
                             refuse_late(ux, file, stmt, name, String::from("`_` lets go of a value, but a resumption of an operation declared `[1, 1]` has to be used"))
                         } else { () }
                     } else {
-                        check_wild_pat(p, cx, ux, b, pq, st_sub, &mut wk, false, first, stmt, name)
+                        check_wild_pat(p, cx, ux, b, pq, st_sub, stmt, name)
                     }
                 } else { () };
                 ci = ci + 1

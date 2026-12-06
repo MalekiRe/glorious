@@ -208,10 +208,7 @@ fn write_tm(w: &mut Writer, p: &Program, t0: usize) {
                 s.push_str("lend"); add_flag(&mut s, u); add(&mut s, atom_text(r).as_str()); add(&mut s, atom_text(th).as_str());
                 add_atoms(&mut s, p, pre); add_atoms(&mut s, p, post); next = b,
             Tm::Mem(o, a, b) => s.push_str("mem"); add_mem(&mut s, w, p, o); add_atoms(&mut s, p, a); next = b,
-            Tm::Host(id, a, b) => s.push_str("host"); add_num(&mut s, id); add_atoms(&mut s, p, a); next = b,
-            Tm::Case(a, c, b) => s.push_str("case"); add_atoms(&mut s, p, a); add_num(&mut s, c.len); cs = c; next = b,
-            Tm::CaseTail(a, c) => s.push_str("caseTail"); add_atoms(&mut s, p, a); add_num(&mut s, c.len); cs = c,
-            Tm::Repeat(r, o, c, b) => s.push_str("repeat"); add_num(&mut s, r); add_ops(&mut s, p, o); add_atoms(&mut s, p, c); next = b
+            Tm::Host(id, a, b) => s.push_str("host"); add_num(&mut s, id); add_atoms(&mut s, p, a); next = b
         };
         put(w, s);
         write_clauses(w, p, cs);

@@ -170,89 +170,73 @@ fn fit_value(ax: &Ax, want: usize, v: usize) -> i64 {
     } }
 }
 
-// The locals a callable's clauses mention.
-pub fn mentions(b: &Body, e: usize, out: &mut Vec<usize>) { mentions_expr(b, e, out) }
-fn mentions_expr(b: &Body, e: usize, out: &mut Vec<usize>) {
-    let n = b.ex[e];
-    if(n.k == X_LOCAL or { n.k == X_REF } or { n.k == X_PLACE }) { if(not(out.contains(&n.a))) { Vec::push(out, n.a) } else { () } }
-    else { if(n.k == X_CALL or { n.k == X_TAIL }) {
-        mentions_expr(b, n.a, out);
-        let mut i = 0;
-        while({ i < n.c }) { mentions_expr(b, b.list[n.b + i], out); i = i + 1 }
-    }
-    else { if(n.k == X_TUPLE) { let mut i = 0; while({ i < n.c }) { mentions_expr(b, b.list[n.b + i], out); i = i + 1 } }
-    else { if(n.k == X_CLOSURE) { let mut i = 0; while({ i < n.c }) { mentions_clause(b, b.list[n.b + i], out); i = i + 1 } }
-    else { if(n.k == X_HANDLE) { mentions_expr(b, n.a, out); let mut i = 0; while({ i < n.c }) { mentions_clause(b, b.list[n.b + i], out); i = i + 1 } }
-    else { if(n.k == X_SCOPE) { mentions_stmts(b, n.b, n.c, out) }
-    else { if(n.k == X_PROJ or { n.k == X_DEREF } or { n.k == X_REBORROW } or { n.k == X_FIELD } or { n.k == X_REFP }) { mentions_expr(b, n.a, out) }
-    else { () } } } } } } }
+// Zero-cost `[1, 1]` effect unifying `mentions` and `mentions_any_expr`.
+effect VisitLocal {
+    [1, 1] on_local(id: usize) -> Bool
 }
-fn mentions_clause(b: &Body, c: usize, out: &mut Vec<usize>) { let cl = b.cl[c]; mentions_stmts(b, cl.sa, cl.sn, out) }
-fn mentions_stmts(b: &Body, start: usize, len: usize, out: &mut Vec<usize>) {
+
+fn visit_expr_locals(b: &Body, e: usize) -> Bool / {VisitLocal} {
+    let n = b.ex[e];
+    if(n.k == X_LOCAL or { n.k == X_REF } or { n.k == X_PLACE }) { on_local(n.a) }
+    else if(n.k == X_CALL or { n.k == X_TAIL }) {
+        if(visit_expr_locals(b, n.a)) { true } else {
+            let mut stop = false;
+            let mut i = 0;
+            while({ not(stop) and { i < n.c } }) { stop = visit_expr_locals(b, b.list[n.b + i]); i = i + 1 };
+            stop
+        }
+    }
+    else if(n.k == X_TUPLE) {
+        let mut stop = false;
+        let mut i = 0;
+        while({ not(stop) and { i < n.c } }) { stop = visit_expr_locals(b, b.list[n.b + i]); i = i + 1 };
+        stop
+    }
+    else if(n.k == X_CLOSURE) {
+        let mut stop = false;
+        let mut i = 0;
+        while({ not(stop) and { i < n.c } }) { let cl = b.cl[b.list[n.b + i]]; stop = visit_stmts_locals(b, cl.sa, cl.sn); i = i + 1 };
+        stop
+    }
+    else if(n.k == X_HANDLE) {
+        if(visit_expr_locals(b, n.a)) { true } else {
+            let mut stop = false;
+            let mut i = 0;
+            while({ not(stop) and { i < n.c } }) { let cl = b.cl[b.list[n.b + i]]; stop = visit_stmts_locals(b, cl.sa, cl.sn); i = i + 1 };
+            stop
+        }
+    }
+    else if(n.k == X_SCOPE) { visit_stmts_locals(b, n.b, n.c) }
+    else if(n.k == X_PROJ or { n.k == X_DEREF } or { n.k == X_REBORROW } or { n.k == X_FIELD } or { n.k == X_REFP }) { visit_expr_locals(b, n.a) }
+    else { false }
+}
+
+fn visit_stmts_locals(b: &Body, start: usize, len: usize) -> Bool / {VisitLocal} {
+    let mut stop = false;
     let mut i = 0;
-    while({ i < len }) {
+    while({ not(stop) and { i < len } }) {
         let s = b.st[b.list[start + i]];
-        if(s.k == S_LET or { s.k == S_LETMUT }) { mentions_expr(b, s.b, out) }
-        else { if(s.k == S_ASSIGN) { mentions_expr(b, s.a, out); mentions_expr(b, s.b, out) } else { mentions_expr(b, s.a, out) } };
+        if(s.k == S_LET or { s.k == S_LETMUT }) { stop = visit_expr_locals(b, s.b) }
+        else if(s.k == S_ASSIGN) { stop = visit_expr_locals(b, s.a) or { visit_expr_locals(b, s.b) } }
+        else { stop = visit_expr_locals(b, s.a) };
         i = i + 1
+    };
+    stop
+}
+
+// The locals a callable's clauses mention.
+pub fn mentions(b: &Body, e: usize, out: &mut Vec<usize>) {
+    handle { visit_expr_locals(b, e) }() {
+        _ => (),
+        on_local(id) => if(not(out.contains(&id))) { Vec::push(out, id) } else { () }; false
     }
 }
 
 fn mentions_any_expr(b: &Body, e: usize, targets: &Vec<usize>) -> Bool {
-    let n = b.ex[e];
-    if(n.k == X_LOCAL or { n.k == X_REF } or { n.k == X_PLACE }) { targets.contains(&n.a) }
-    else { if(n.k == X_CALL or { n.k == X_TAIL }) {
-        if(mentions_any_expr(b, n.a, targets)) { true } else {
-            let mut found = false;
-            let mut i = 0;
-            while({ not(found) and { i < n.c } }) { found = mentions_any_expr(b, b.list[n.b + i], targets); i = i + 1 };
-            found
-        }
+    handle { visit_expr_locals(b, e) }() {
+        found => found,
+        on_local(id) => targets.contains(&id)
     }
-    else { if(n.k == X_TUPLE) {
-        let mut found = false;
-        let mut i = 0;
-        while({ not(found) and { i < n.c } }) { found = mentions_any_expr(b, b.list[n.b + i], targets); i = i + 1 };
-        found
-    }
-    else { if(n.k == X_CLOSURE) {
-        let mut found = false;
-        let mut i = 0;
-        while({ not(found) and { i < n.c } }) {
-            let cl = b.cl[b.list[n.b + i]];
-            found = mentions_any_stmts(b, cl.sa, cl.sn, targets);
-            i = i + 1
-        };
-        found
-    }
-    else { if(n.k == X_HANDLE) {
-        if(mentions_any_expr(b, n.a, targets)) { true } else {
-            let mut found = false;
-            let mut i = 0;
-            while({ not(found) and { i < n.c } }) {
-                let cl = b.cl[b.list[n.b + i]];
-                found = mentions_any_stmts(b, cl.sa, cl.sn, targets);
-                i = i + 1
-            };
-            found
-        }
-    }
-    else { if(n.k == X_SCOPE) { mentions_any_stmts(b, n.b, n.c, targets) }
-    else { if(n.k == X_PROJ or { n.k == X_DEREF } or { n.k == X_REBORROW } or { n.k == X_FIELD } or { n.k == X_REFP }) { mentions_any_expr(b, n.a, targets) }
-    else { false } } } } } } }
-}
-
-fn mentions_any_stmts(b: &Body, start: usize, len: usize, targets: &Vec<usize>) -> Bool {
-    let mut found = false;
-    let mut i = 0;
-    while({ not(found) and { i < len } }) {
-        let s = b.st[b.list[start + i]];
-        if(s.k == S_LET or { s.k == S_LETMUT }) { found = mentions_any_expr(b, s.b, targets) }
-        else { if(s.k == S_ASSIGN) { found = mentions_any_expr(b, s.a, targets) or { mentions_any_expr(b, s.b, targets) } }
-        else { found = mentions_any_expr(b, s.a, targets) } };
-        i = i + 1
-    };
-    found
 }
 
 // Can a use of the binding come of this value?
