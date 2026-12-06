@@ -6003,11 +6003,11 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, nam
         emit(s, String::from("br i1 ") + ok.as_str() + ", label %" + there.as_str() + ", label %" + elsewhere.as_str());
         label(s, elsewhere.as_str());
         let raw = fresh_t(s);
-        emit(s, clone(&raw) + " = tail call fastcc " + rt.as_str() + " " + plain.as_str() + "(" + join(&given, ", ").as_str() + ")");
+        emit(s, clone(&raw) + " = musttail call fastcc " + rt.as_str() + " " + plain.as_str() + "(" + join(&given, ", ").as_str() + ")");
         emit(s, String::from("ret ") + rt.as_str() + " " + raw.as_str());
         label(s, there.as_str());
         let raw2 = fresh_t(s);
-        emit(s, clone(&raw2) + " = tail call fastcc " + rt.as_str() + " " + main.as_str() + "(" + join(&given, ", ").as_str() + ")");
+        emit(s, clone(&raw2) + " = musttail call fastcc " + rt.as_str() + " " + main.as_str() + "(" + join(&given, ", ").as_str() + ")");
         emit(s, String::from("ret ") + rt.as_str() + " " + raw2.as_str());
         Vec::push(&mut wrapper, clone(&head_of) + name + params_of.as_str() + tail_of.as_str());
         let wl = replace(&mut s.lines, Vec::new());
@@ -6027,21 +6027,35 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, nam
     } else { () };
     if(untag) { untag_env(s) } else { () };
     // The arguments and captures, in slots every clause reads.
+    // Read-only aggregate parameters of non-looping functions reuse `%aN` directly
+    // (zero stack `alloca` and zero entry `@llvm.memcpy`).
     let caps = laids_vec(p, sg.caps);
-    let mut all = copy_laids(&params);
-    j = 0;
-    while({ j < caps.len() }) { Vec::push(&mut all, caps[j]); j = j + 1 };
-    let shared = slots_for(s, "s", &all);
+    let can_alias_ro_agg = not(fi < g.cyclic.len() and { g.cyclic[fi] }) and { not(has(&g.loops, fi)) };
+    let mut shared: Vec<String> = Vec::with_capacity(np + caps.len());
     j = 0;
     while({ j < np }) {
         let l = params[j];
-        let slot = clone(&shared[j]);
         let ty = scalar_ty(p, l.lay);
-        if(not(ty.is_empty())) { emit(s, String::from("store ") + ty.as_str() + " %a" + ns(j).as_str() + ", ptr " + slot.as_str() + ", align " + ns(align_of(ty.as_str())).as_str()) }
-        else { copy_bytes(s, slot.as_str(), (String::from("%a") + ns(j).as_str()).as_str(), l.size, l.align) };
+        if(can_alias_ro_agg and { ty.is_empty() } and { l.size > 0 } and { not(HashMap::contains_key(&g.written, &key2(fi, j))) }) {
+            Vec::push(&mut shared, String::from("%a") + ns(j).as_str())
+        } else {
+            let slot = String::from("%s") + ns(j).as_str();
+            push_entry(s, String::from("  ") + slot.as_str() + " = alloca [" + ns(if(l.size > 1) { l.size } else { 1 }).as_str() + " x i8], align " + ns(if(l.align > 1) { l.align } else { 1 }).as_str());
+            if(not(ty.is_empty())) { emit(s, String::from("store ") + ty.as_str() + " %a" + ns(j).as_str() + ", ptr " + slot.as_str() + ", align " + ns(align_of(ty.as_str())).as_str()) }
+            else { copy_bytes(s, slot.as_str(), (String::from("%a") + ns(j).as_str()).as_str(), l.size, l.align) };
+            Vec::push(&mut shared, slot)
+        };
         j = j + 1
     };
     let (fields, _, _) = caps_of(&caps);
+    j = 0;
+    while({ j < caps.len() }) {
+        let l = caps[j];
+        let slot = String::from("%s") + ns(np + j).as_str();
+        push_entry(s, String::from("  ") + slot.as_str() + " = alloca [" + ns(if(l.size > 1) { l.size } else { 1 }).as_str() + " x i8], align " + ns(if(l.align > 1) { l.align } else { 1 }).as_str());
+        Vec::push(&mut shared, slot);
+        j = j + 1
+    };
     j = 0;
     while({ j < fields.len() }) {
         let (off, l) = fields[j];
