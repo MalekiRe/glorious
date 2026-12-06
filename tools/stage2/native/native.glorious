@@ -5381,22 +5381,36 @@ fn ssa_tokens(line: &str) -> Vec<String> {
     out
 }
 
-struct SlotUse {
-    kind: usize,
-    a: String,
-    b: String,
-    num: usize,
-    flag: Bool,
-    vars: Vec<String>
+enum SlotUse {
+    Gep(String, String, usize),
+    Memcpy(String, String, usize),
+    StorePtr(String, String),
+    Load(String, Bool, String),
+    Other(Vec<String>)
 }
 
-fn su_gep(dst: String, base: String, off: usize) -> SlotUse { SlotUse { kind: 0, a: dst, b: base, num: off, flag: false, vars: Vec::new() } }
-fn su_memcpy(dst: String, src: String, sz: usize) -> SlotUse { SlotUse { kind: 1, a: dst, b: src, num: sz, flag: false, vars: Vec::new() } }
-fn su_store_ptr(val: String, dst: String) -> SlotUse { SlotUse { kind: 2, a: val, b: dst, num: 0, flag: false, vars: Vec::new() } }
-fn su_load(res: String, is_ptr: Bool, src: String) -> SlotUse { SlotUse { kind: 3, a: res, b: src, num: 0, flag: is_ptr, vars: Vec::new() } }
-fn su_other(vars: Vec<String>) -> SlotUse { SlotUse { kind: 4, a: String::new(), b: String::new(), num: 0, flag: false, vars: vars } }
-
 fn loc_key(a: &str, o: usize) -> String { String::from(a) + "@" + ns(o).as_str() }
+
+fn mark_work(set: &mut HashMap<String, Bool>, work: &mut Vec<String>, k: &String) {
+    if(not(HashMap::contains_key(set, k))) { HashMap::insert(set, clone(k), true); Vec::push(work, clone(k)) } else { () }
+}
+
+fn merge_locs(m: &mut HashMap<String, Vec<(String, usize)>>, key: String, src: &Vec<(String, usize)>, off: usize) -> Bool {
+    let mut cur = match(HashMap::remove(m, &key)) { Some(v) => v, None => Vec::new() };
+    let mut grew = false;
+    let mut i = 0;
+    while({ i < src.len() }) {
+        let e = &src[i];
+        if(add_loc_vec(&mut cur, e.0.as_str(), e.1 + off)) { grew = true } else { () };
+        i = i + 1
+    };
+    HashMap::insert(m, key, cur);
+    grew
+}
+
+fn pts_copy(m: &HashMap<String, Vec<(String, usize)>>, k: &String) -> Option<Vec<(String, usize)>> {
+    match(HashMap::get(m, k)) { Some(v) => Some(copy_locs(v)), None => None }
+}
 
 fn add_loc_vec(arr: &mut Vec<(String, usize)>, a: &str, o: usize) -> Bool {
     let mut found = false;
@@ -5438,6 +5452,14 @@ fn last_space_word(s: &str) -> &str {
 }
 
 fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
+    // Fast path: skip alloca/GEP/dataflow parsing entirely if no closure pointer store exists.
+    let mut has_fn_store = false;
+    let mut p0 = 0;
+    while({ not(has_fn_store) and { p0 < lines.len() } }) {
+        if(lines[p0].as_str().find("store ptr @").is_some()) { has_fn_store = true } else { () };
+        p0 = p0 + 1
+    };
+    if(not(has_fn_store)) { HashMap::new() } else {
     let mut pts: HashMap<String, Vec<(String, usize)>> = HashMap::new();
     let mut fn_stores: Vec<(usize, String, usize)> = Vec::new();
     let mut uses: Vec<SlotUse> = Vec::new();
@@ -5480,7 +5502,7 @@ fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
                                             };
                                             match(mapped) {
                                                 Some(o) => HashMap::insert(&mut pts, String::from(dst), o); (),
-                                                None => Vec::push(&mut uses, su_gep(String::from(dst), bk, off))
+                                                None => Vec::push(&mut uses, SlotUse::Gep(String::from(dst), bk, off))
                                             };
                                             handled = true,
                                         None => ()
@@ -5532,7 +5554,7 @@ fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
                                     let src = last_space_word(p2);
                                     if(dst.starts_with("%") and { src.starts_with("%") }) {
                                         match(parse_nat_exact(p3.slice(4, p3.len()))) {
-                                            Some(sz) => Vec::push(&mut uses, su_memcpy(String::from(dst), String::from(src), sz)); handled = true,
+                                            Some(sz) => Vec::push(&mut uses, SlotUse::Memcpy(String::from(dst), String::from(src), sz)); handled = true,
                                             None => ()
                                         }
                                     } else { () }
@@ -5558,7 +5580,7 @@ fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
                                         let dp = match(rhs.find(",")) { Some(c) => c, None => rhs.len() };
                                         let dst = rhs.slice(0, dp);
                                         if(ty == "ptr" and { val.starts_with("%") }) {
-                                            Vec::push(&mut uses, su_store_ptr(String::from(val), String::from(dst)))
+                                            Vec::push(&mut uses, SlotUse::StorePtr(String::from(val), String::from(dst)))
                                         } else { () };
                                         handled = true
                                     } else { () },
@@ -5581,7 +5603,7 @@ fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
                                 if(rhs.find(", ptr ").is_none() and { is_scalar_ir_ty(ty) }) {
                                     let sp = match(rhs.find(",")) { Some(c) => c, None => rhs.len() };
                                     let src = rhs.slice(0, sp);
-                                    Vec::push(&mut uses, su_load(String::from(res), ty == "ptr", String::from(src)));
+                                    Vec::push(&mut uses, SlotUse::Load(String::from(res), ty == "ptr", String::from(src)));
                                     handled = true
                                 } else { () },
                             None => ()
@@ -5589,7 +5611,7 @@ fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
                     None => ()
                 }
             } else { () };
-            if(not(handled)) { Vec::push(&mut uses, su_other(ssa_tokens(s))) } else { () }
+            if(not(handled)) { Vec::push(&mut uses, SlotUse::Other(ssa_tokens(s))) } else { () }
         };
         idx = idx + 1
     };
@@ -5601,121 +5623,77 @@ fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
             changed = false;
             let mut ui = 0;
             while({ ui < uses.len() }) {
-                let u = &uses[ui];
-                if(u.kind == 0) {
-                    let dst = &u.a; let base = &u.b; let off = u.num;
-                    let bs_opt = match(HashMap::get(&pts, base)) { Some(bs) => Some(copy_locs(bs)), None => None };
-                    match(bs_opt) {
-                        Some(bs) =>
-                            let mut cur = match(HashMap::remove(&mut pts, dst)) { Some(v) => v, None => Vec::new() };
-                            let mut grew = false;
-                            let mut k = 0;
-                            while({ k < bs.len() }) {
-                                let e = &bs[k];
-                                if(add_loc_vec(&mut cur, e.0.as_str(), e.1 + off)) { grew = true } else { () };
-                                k = k + 1
-                            };
-                            HashMap::insert(&mut pts, clone(dst), cur);
-                            if(grew) { changed = true } else { () },
-                        None => ()
-                    }
-                } else { if(u.kind == 2) {
-                    let val = &u.a; let dst = &u.b;
-                    let vs_opt = match(HashMap::get(&pts, val)) { Some(v) => Some(copy_locs(v)), None => None };
-                    let ds_opt = match(HashMap::get(&pts, dst)) { Some(v) => Some(copy_locs(v)), None => None };
-                    match((vs_opt, ds_opt)) {
-                        (Some(vs), Some(ds)) =>
-                            let mut di = 0;
-                            while({ di < ds.len() }) {
-                                let dpe = &ds[di];
-                                let dp = loc_key(dpe.0.as_str(), dpe.1);
-                                let mut cur = match(HashMap::remove(&mut ptr_in_slot, &dp)) { Some(v) => v, None => Vec::new() };
-                                let mut grew = false;
-                                let mut vi = 0;
-                                while({ vi < vs.len() }) {
-                                    let vp = &vs[vi];
-                                    if(add_loc_vec(&mut cur, vp.0.as_str(), vp.1)) { grew = true } else { () };
-                                    vi = vi + 1
-                                };
-                                HashMap::insert(&mut ptr_in_slot, dp, cur);
-                                if(grew) { changed = true } else { () };
-                                di = di + 1
-                            },
-                        _ => ()
-                    }
-                } else { if(u.kind == 1) {
-                    let dst = &u.a; let src = &u.b; let sz = u.num;
-                    if(sz % 8 == 0) {
-                        let ds_opt = match(HashMap::get(&pts, dst)) { Some(v) => Some(copy_locs(v)), None => None };
-                        let ss_opt = match(HashMap::get(&pts, src)) { Some(v) => Some(copy_locs(v)), None => None };
-                        match((ds_opt, ss_opt)) {
-                            (Some(ds), Some(ss)) =>
+                match(&uses[ui]) {
+                    SlotUse::Gep(dst, base, off) =>
+                        match(pts_copy(&pts, base)) {
+                            Some(bs) => if(merge_locs(&mut pts, clone(dst), &bs, *off)) { changed = true } else { () },
+                            None => ()
+                        },
+                    SlotUse::StorePtr(val, dst) =>
+                        match((pts_copy(&pts, val), pts_copy(&pts, dst))) {
+                            (Some(vs), Some(ds)) =>
                                 let mut di = 0;
                                 while({ di < ds.len() }) {
-                                    let de = &ds[di];
-                                    let mut si = 0;
-                                    while({ si < ss.len() }) {
-                                        let se = &ss[si];
-                                        let do_ = de.1;
-                                        let so = se.1;
-                                        if(do_ % 8 == 0 and { so % 8 == 0 }) {
-                                            let mut k = 0;
-                                            while({ k < sz }) {
-                                                let sk = loc_key(se.0.as_str(), so + k);
-                                                let vs_opt = match(HashMap::get(&ptr_in_slot, &sk)) { Some(v) => Some(copy_locs(v)), None => None };
-                                                match(vs_opt) {
-                                                    Some(vs) =>
-                                                        let dk = loc_key(de.0.as_str(), do_ + k);
-                                                        let mut cur = match(HashMap::remove(&mut ptr_in_slot, &dk)) { Some(v) => v, None => Vec::new() };
-                                                        let mut grew = false;
-                                                        let mut vi = 0;
-                                                        while({ vi < vs.len() }) {
-                                                            let ve = &vs[vi];
-                                                            if(add_loc_vec(&mut cur, ve.0.as_str(), ve.1)) { grew = true } else { () };
-                                                            vi = vi + 1
-                                                        };
-                                                        HashMap::insert(&mut ptr_in_slot, dk, cur);
-                                                        if(grew) { changed = true } else { () },
-                                                    None => ()
-                                                };
-                                                k = k + 8
-                                            }
-                                        } else { () };
-                                        si = si + 1
-                                    };
+                                    let dp = loc_key(ds[di].0.as_str(), ds[di].1);
+                                    if(merge_locs(&mut ptr_in_slot, dp, &vs, 0)) { changed = true } else { () };
                                     di = di + 1
                                 },
                             _ => ()
-                        }
-                    } else { () }
-                } else { if(u.kind == 3 and { u.flag }) {
-                    let res = &u.a; let src = &u.b;
-                    let ss_opt = match(HashMap::get(&pts, src)) { Some(v) => Some(copy_locs(v)), None => None };
-                    match(ss_opt) {
-                        Some(ss) =>
-                            let mut cur = match(HashMap::remove(&mut pts, res)) { Some(v) => v, None => Vec::new() };
-                            let mut grew = false;
-                            let mut si = 0;
-                            while({ si < ss.len() }) {
-                                let se = &ss[si];
-                                let sp = loc_key(se.0.as_str(), se.1);
-                                match(HashMap::get(&ptr_in_slot, &sp)) {
-                                    Some(vs) =>
-                                        let mut vi = 0;
-                                        while({ vi < vs.len() }) {
-                                            let ve = &vs[vi];
-                                            if(add_loc_vec(&mut cur, ve.0.as_str(), ve.1)) { grew = true } else { () };
-                                            vi = vi + 1
-                                        },
-                                    None => ()
-                                };
-                                si = si + 1
-                            };
-                            HashMap::insert(&mut pts, clone(res), cur);
-                            if(grew) { changed = true } else { () },
-                        None => ()
-                    }
-                } else { () } } } };
+                        },
+                    SlotUse::Memcpy(dst, src, sz) =>
+                        if(*sz % 8 == 0) {
+                            match((pts_copy(&pts, dst), pts_copy(&pts, src))) {
+                                (Some(ds), Some(ss)) =>
+                                    let mut di = 0;
+                                    while({ di < ds.len() }) {
+                                        let de = &ds[di];
+                                        let mut si = 0;
+                                        while({ si < ss.len() }) {
+                                            let se = &ss[si];
+                                            if(de.1 % 8 == 0 and { se.1 % 8 == 0 }) {
+                                                let mut k = 0;
+                                                while({ k < *sz }) {
+                                                    let sk = loc_key(se.0.as_str(), se.1 + k);
+                                                    match(pts_copy(&ptr_in_slot, &sk)) {
+                                                        Some(vs) =>
+                                                            let dk = loc_key(de.0.as_str(), de.1 + k);
+                                                            if(merge_locs(&mut ptr_in_slot, dk, &vs, 0)) { changed = true } else { () },
+                                                        None => ()
+                                                    };
+                                                    k = k + 8
+                                                }
+                                            } else { () };
+                                            si = si + 1
+                                        };
+                                        di = di + 1
+                                    },
+                                _ => ()
+                            }
+                        } else { () },
+                    SlotUse::Load(res, is_ptr, src) =>
+                        if(*is_ptr) {
+                            match(pts_copy(&pts, src)) {
+                                Some(ss) =>
+                                    let mut cur = match(HashMap::remove(&mut pts, res)) { Some(v) => v, None => Vec::new() };
+                                    let mut grew = false;
+                                    let mut si = 0;
+                                    while({ si < ss.len() }) {
+                                        let sp = loc_key(ss[si].0.as_str(), ss[si].1);
+                                        match(HashMap::get(&ptr_in_slot, &sp)) {
+                                            Some(vs) =>
+                                                let mut vi = 0;
+                                                while({ vi < vs.len() }) { if(add_loc_vec(&mut cur, vs[vi].0.as_str(), vs[vi].1)) { grew = true } else { () }; vi = vi + 1 },
+                                            None => ()
+                                        };
+                                        si = si + 1
+                                    };
+                                    HashMap::insert(&mut pts, clone(res), cur);
+                                    if(grew) { changed = true } else { () },
+                                None => ()
+                            }
+                        } else { () },
+                    SlotUse::Other(_) => ()
+                };
                 ui = ui + 1
             }
         };
@@ -5728,164 +5706,117 @@ fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
         let mut ptr_esc_rev: HashMap<String, Vec<String>> = HashMap::new();
         let mut locs_by_alloca: HashMap<String, Vec<(String, usize)>> = HashMap::new();
         let mut fi = 0;
-        while({ fi < fn_stores.len() }) {
-            let e = &fn_stores[fi];
-            reg_loc(&mut locs_by_alloca, e.1.as_str(), e.2);
-            fi = fi + 1
-        };
+        while({ fi < fn_stores.len() }) { reg_loc(&mut locs_by_alloca, fn_stores[fi].1.as_str(), fn_stores[fi].2); fi = fi + 1 };
         let mut ui = 0;
         while({ ui < uses.len() }) {
-            let u = &uses[ui];
-            if(u.kind == 4) {
-                let vars = &u.vars;
-                let mut vi = 0;
-                while({ vi < vars.len() }) {
-                    match(HashMap::get(&pts, &vars[vi])) {
-                        Some(ps) =>
-                            let mut k = 0;
-                            while({ k < ps.len() }) {
-                                let va = &ps[k].0;
-                                if(not(HashMap::contains_key(&escaped, va))) { HashMap::insert(&mut escaped, clone(va), true); Vec::push(&mut work_esc, clone(va)) } else { () };
-                                k = k + 1
-                            },
-                        None => ()
-                    };
-                    vi = vi + 1
-                }
-            } else { if(u.kind == 1) {
-                let dst = &u.a; let src = &u.b; let sz = u.num;
-                let ss_opt = match(HashMap::get(&pts, src)) { Some(v) => Some(copy_locs(v)), None => None };
-                match(ss_opt) {
-                    Some(ss) =>
-                        let ds_opt = match(HashMap::get(&pts, dst)) { Some(v) => Some(copy_locs(v)), None => None };
-                        match(ds_opt) {
-                            Some(ds) =>
-                                if(sz % 8 == 0) {
-                                    let mut di = 0;
-                                    while({ di < ds.len() }) {
-                                        let de = &ds[di];
-                                        let mut si = 0;
-                                        while({ si < ss.len() }) {
-                                            let se = &ss[si];
-                                            let do_ = de.1;
-                                            let so = se.1;
-                                            if(do_ % 8 == 0 and { so % 8 == 0 }) {
-                                                let mut k = 0;
-                                                while({ k < sz }) {
-                                                    reg_loc(&mut locs_by_alloca, de.0.as_str(), do_ + k);
-                                                    reg_loc(&mut locs_by_alloca, se.0.as_str(), so + k);
-                                                    let dk = loc_key(de.0.as_str(), do_ + k);
-                                                    let sk = loc_key(se.0.as_str(), so + k);
-                                                    let mut cv = match(HashMap::remove(&mut copy_rev, &dk)) { Some(v) => v, None => Vec::new() };
-                                                    Vec::push(&mut cv, sk);
-                                                    HashMap::insert(&mut copy_rev, dk, cv);
-                                                    k = k + 8
-                                                }
-                                            } else {
-                                                let sa = &se.0;
-                                                if(not(HashMap::contains_key(&escaped, sa))) { HashMap::insert(&mut escaped, clone(sa), true); Vec::push(&mut work_esc, clone(sa)) } else { () }
+            match(&uses[ui]) {
+                SlotUse::Other(vars) =>
+                    let mut vi = 0;
+                    while({ vi < vars.len() }) {
+                        match(HashMap::get(&pts, &vars[vi])) {
+                            Some(ps) => let mut k = 0; while({ k < ps.len() }) { mark_work(&mut escaped, &mut work_esc, &ps[k].0); k = k + 1 },
+                            None => ()
+                        };
+                        vi = vi + 1
+                    },
+                SlotUse::Memcpy(dst, src, sz) =>
+                    match(pts_copy(&pts, src)) {
+                        Some(ss) =>
+                            match(pts_copy(&pts, dst)) {
+                                Some(ds) =>
+                                    if(*sz % 8 == 0) {
+                                        let mut di = 0;
+                                        while({ di < ds.len() }) {
+                                            let de = &ds[di];
+                                            let mut si = 0;
+                                            while({ si < ss.len() }) {
+                                                let se = &ss[si];
+                                                if(de.1 % 8 == 0 and { se.1 % 8 == 0 }) {
+                                                    let mut k = 0;
+                                                    while({ k < *sz }) {
+                                                        reg_loc(&mut locs_by_alloca, de.0.as_str(), de.1 + k);
+                                                        reg_loc(&mut locs_by_alloca, se.0.as_str(), se.1 + k);
+                                                        let dk = loc_key(de.0.as_str(), de.1 + k);
+                                                        let sk = loc_key(se.0.as_str(), se.1 + k);
+                                                        let mut cv = match(HashMap::remove(&mut copy_rev, &dk)) { Some(v) => v, None => Vec::new() };
+                                                        Vec::push(&mut cv, sk);
+                                                        HashMap::insert(&mut copy_rev, dk, cv);
+                                                        k = k + 8
+                                                    }
+                                                } else { mark_work(&mut escaped, &mut work_esc, &se.0) };
+                                                si = si + 1
                                             };
-                                            si = si + 1
-                                        };
-                                        di = di + 1
-                                    }
-                                } else {
+                                            di = di + 1
+                                        }
+                                    } else {
+                                        let mut si = 0;
+                                        while({ si < ss.len() }) { mark_work(&mut escaped, &mut work_esc, &ss[si].0); si = si + 1 }
+                                    },
+                                None =>
                                     let mut si = 0;
                                     while({ si < ss.len() }) {
                                         let se = &ss[si];
-                                        let sa = &se.0;
-                                        if(not(HashMap::contains_key(&escaped, sa))) { HashMap::insert(&mut escaped, clone(sa), true); Vec::push(&mut work_esc, clone(sa)) } else { () };
+                                        let mut w = (se.1 / 8) * 8;
+                                        let end_w = se.1 + *sz;
+                                        while({ w < end_w }) {
+                                            let wk = loc_key(se.0.as_str(), w);
+                                            mark_work(&mut obs, &mut work_obs, &wk);
+                                            match(HashMap::get(&ptr_in_slot, &wk)) {
+                                                Some(vs) => let mut vi = 0; while({ vi < vs.len() }) { mark_work(&mut escaped, &mut work_esc, &vs[vi].0); vi = vi + 1 },
+                                                None => ()
+                                            };
+                                            w = w + 8
+                                        };
                                         si = si + 1
                                     }
-                                },
-                            None =>
-                                let mut si = 0;
-                                while({ si < ss.len() }) {
-                                    let se = &ss[si];
-                                    let sa = se.0.as_str();
-                                    let so = se.1;
-                                    let start_w = (so / 8) * 8;
-                                    let end_w = so + sz;
-                                    let mut w = start_w;
-                                    while({ w < end_w }) {
-                                        let wk = loc_key(sa, w);
-                                        if(not(HashMap::contains_key(&obs, &wk))) { HashMap::insert(&mut obs, clone(&wk), true); Vec::push(&mut work_obs, clone(&wk)) } else { () };
-                                        match(HashMap::get(&ptr_in_slot, &wk)) {
-                                            Some(vs) =>
-                                                let mut vi = 0;
-                                                while({ vi < vs.len() }) {
-                                                    let ve = &vs[vi];
-                                                    let va = &ve.0;
-                                                    if(not(HashMap::contains_key(&escaped, va))) { HashMap::insert(&mut escaped, clone(va), true); Vec::push(&mut work_esc, clone(va)) } else { () };
-                                                    vi = vi + 1
-                                                },
-                                            None => ()
+                            },
+                        None => ()
+                    },
+                SlotUse::StorePtr(val, dst) =>
+                    match(pts_copy(&pts, val)) {
+                        Some(vs) =>
+                            match(pts_copy(&pts, dst)) {
+                                Some(ds) =>
+                                    let mut di = 0;
+                                    while({ di < ds.len() }) {
+                                        let de = &ds[di];
+                                        reg_loc(&mut locs_by_alloca, de.0.as_str(), de.1);
+                                        let dk = loc_key(de.0.as_str(), de.1);
+                                        let mut cur = match(HashMap::remove(&mut ptr_esc_rev, &dk)) { Some(v) => v, None => Vec::new() };
+                                        let mut vi = 0;
+                                        while({ vi < vs.len() }) {
+                                            let va = vs[vi].0.as_str();
+                                            let mut has_v = false;
+                                            let mut ci = 0;
+                                            while({ not(has_v) and { ci < cur.len() } }) { has_v = cur[ci].as_str() == va; ci = ci + 1 };
+                                            if(not(has_v)) { Vec::push(&mut cur, String::from(va)) } else { () };
+                                            vi = vi + 1
                                         };
-                                        w = w + 8
-                                    };
-                                    si = si + 1
-                                }
-                        },
-                    None => ()
-                }
-            } else { if(u.kind == 2) {
-                let val = &u.a; let dst = &u.b;
-                let vs_opt = match(HashMap::get(&pts, val)) { Some(v) => Some(copy_locs(v)), None => None };
-                match(vs_opt) {
-                    Some(vs) =>
-                        let ds_opt = match(HashMap::get(&pts, dst)) { Some(v) => Some(copy_locs(v)), None => None };
-                        match(ds_opt) {
-                            Some(ds) =>
-                                let mut di = 0;
-                                while({ di < ds.len() }) {
-                                    let de = &ds[di];
-                                    reg_loc(&mut locs_by_alloca, de.0.as_str(), de.1);
-                                    let dk = loc_key(de.0.as_str(), de.1);
-                                    let mut cur = match(HashMap::remove(&mut ptr_esc_rev, &dk)) { Some(v) => v, None => Vec::new() };
-                                    let mut vi = 0;
-                                    while({ vi < vs.len() }) {
-                                        let ve = &vs[vi];
-                                        let va = ve.0.as_str();
-                                        let mut has_v = false;
-                                        let mut ci = 0;
-                                        while({ not(has_v) and { ci < cur.len() } }) { has_v = cur[ci].as_str() == va; ci = ci + 1 };
-                                        if(not(has_v)) { Vec::push(&mut cur, String::from(va)) } else { () };
-                                        vi = vi + 1
-                                    };
-                                    HashMap::insert(&mut ptr_esc_rev, dk, cur);
-                                    di = di + 1
-                                },
-                            None =>
-                                let mut vi = 0;
-                                while({ vi < vs.len() }) {
-                                    let ve = &vs[vi];
-                                    let va = &ve.0;
-                                    if(not(HashMap::contains_key(&escaped, va))) { HashMap::insert(&mut escaped, clone(va), true); Vec::push(&mut work_esc, clone(va)) } else { () };
-                                    vi = vi + 1
-                                }
-                        },
-                    None => ()
-                }
-            } else { if(u.kind == 3) {
-                let src = &u.b;
-                match(HashMap::get(&pts, src)) {
-                    Some(ss) =>
-                        let mut si = 0;
-                        while({ si < ss.len() }) {
-                            let se = &ss[si];
-                            let sa = se.0.as_str();
-                            let so = se.1;
-                            let k1 = loc_key(sa, (so / 8) * 8);
-                            if(not(HashMap::contains_key(&obs, &k1))) { HashMap::insert(&mut obs, clone(&k1), true); Vec::push(&mut work_obs, k1) } else { () };
-                            if(so % 8 != 0) {
-                                let k2 = loc_key(sa, ((so + 7) / 8) * 8);
-                                if(not(HashMap::contains_key(&obs, &k2))) { HashMap::insert(&mut obs, clone(&k2), true); Vec::push(&mut work_obs, k2) } else { () }
-                            } else { () };
-                            si = si + 1
-                        },
-                    None => ()
-                }
-            } else { () } } } };
+                                        HashMap::insert(&mut ptr_esc_rev, dk, cur);
+                                        di = di + 1
+                                    },
+                                None => let mut vi = 0; while({ vi < vs.len() }) { mark_work(&mut escaped, &mut work_esc, &vs[vi].0); vi = vi + 1 }
+                            },
+                        None => ()
+                    },
+                SlotUse::Load(_, _, src) =>
+                    match(HashMap::get(&pts, src)) {
+                        Some(ss) =>
+                            let mut si = 0;
+                            while({ si < ss.len() }) {
+                                let se = &ss[si];
+                                let k1 = loc_key(se.0.as_str(), (se.1 / 8) * 8);
+                                mark_work(&mut obs, &mut work_obs, &k1);
+                                if(se.1 % 8 != 0) {
+                                    let k2 = loc_key(se.0.as_str(), ((se.1 + 7) / 8) * 8);
+                                    mark_work(&mut obs, &mut work_obs, &k2)
+                                } else { () };
+                                si = si + 1
+                            },
+                        None => ()
+                    },
+                SlotUse::Gep(_, _, _) => ()
+            };
             ui = ui + 1
         };
         let mut done_esc: HashMap<String, Bool> = HashMap::new();
@@ -5898,17 +5829,10 @@ fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
                         Some(locs) =>
                             let mut li = 0;
                             while({ li < locs.len() }) {
-                                let le = &locs[li];
-                                let lk = loc_key(le.0.as_str(), le.1);
-                                if(not(HashMap::contains_key(&obs, &lk))) { HashMap::insert(&mut obs, clone(&lk), true); Vec::push(&mut work_obs, clone(&lk)) } else { () };
+                                let lk = loc_key(locs[li].0.as_str(), locs[li].1);
+                                mark_work(&mut obs, &mut work_obs, &lk);
                                 match(HashMap::get(&ptr_esc_rev, &lk)) {
-                                    Some(vas) =>
-                                        let mut vi = 0;
-                                        while({ vi < vas.len() }) {
-                                            let va = &vas[vi];
-                                            if(not(HashMap::contains_key(&escaped, va))) { HashMap::insert(&mut escaped, clone(va), true); Vec::push(&mut work_esc, clone(va)) } else { () };
-                                            vi = vi + 1
-                                        },
+                                    Some(vas) => let mut vi = 0; while({ vi < vas.len() }) { mark_work(&mut escaped, &mut work_esc, &vas[vi]); vi = vi + 1 },
                                     None => ()
                                 };
                                 li = li + 1
@@ -5920,13 +5844,7 @@ fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
             if(work_obs.len() > 0) {
                 let cur = match(Vec::pop(&mut work_obs)) { Some(x) => x, None => String::new() };
                 match(HashMap::get(&copy_rev, &cur)) {
-                    Some(prevs) =>
-                        let mut pi = 0;
-                        while({ pi < prevs.len() }) {
-                            let pr = &prevs[pi];
-                            if(not(HashMap::contains_key(&obs, pr))) { HashMap::insert(&mut obs, clone(pr), true); Vec::push(&mut work_obs, clone(pr)) } else { () };
-                            pi = pi + 1
-                        },
+                    Some(prevs) => let mut pi = 0; while({ pi < prevs.len() }) { mark_work(&mut obs, &mut work_obs, &prevs[pi]); pi = pi + 1 },
                     None => ()
                 }
             } else { () }
@@ -5940,6 +5858,7 @@ fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
             fi = fi + 1
         };
         dead
+    }
     }
 }
 
