@@ -30,13 +30,60 @@ use crate::stage2::native::shards::{push_all, ir_refs, line_at_refs, live_only, 
 // ---------------------------------------------------------------- the writer's state
 
 // A handler whose thunk is being written in this function (`St.statics`):
-// for each operation, its arm's label, the slot of its arguments and their
-// fields; and of one run in place, its record's slot, its captures and the
-// arm run in place of each operation it serves. `none`: a scope an
-// operation may not leave so (a guard).
+// explicit sum type replacing boolean flag soup (`none`, `placed`):
+// - `Barrier`: a guard scope operations may not jump past
+// - `RaiseOnly`: abort-only handler with local jump arms
+// - `Placed`: handler with stack record, captures env, optional raise arms, and direct ops
 struct Arm { op: usize, lbl: String, slot: String, fields: Vec<(usize, Laid)> }
 
-struct Static { none: Bool, arms: Vec<Arm>, placed: Bool, rec: String, env: String, ds: Vec<(usize, usize)> }
+enum HandlerFrame {
+    Barrier,
+    RaiseOnly(Vec<Arm>),
+    Placed(Vec<Arm>, String, String, Vec<(usize, usize)>)
+}
+
+// Explicit DPS emission state replacing paired booleans (`dps`, `no_dps`).
+enum DpsState { Off, Active, Disabled }
+impl Use<[0, *]> for DpsState {}
+
+// Linear typestate tokens (`Use<[1, 1]>`) enforcing bracketed compiler state transitions.
+struct StaticScope { tag: usize }
+impl Use<[1, 1]> for StaticScope {}
+
+struct InliningScope { was_shared: usize }
+impl Use<[1, 1]> for InliningScope {}
+
+struct MadeTxn { keys: usize, descs: usize, extra: usize, cdecls: usize }
+impl Use<[1, 1]> for MadeTxn {}
+
+// Zero-cost tail-resumptive stream for demand-driven LLVM IR definitions.
+effect IrStream {
+    yield_fn_ir(header: String, body: Vec<String>) -> ()
+    yield_tail_ir(lines: Vec<String>) -> ()
+}
+
+fn push_static(s: &mut St, frame: HandlerFrame) -> StaticScope {
+    Vec::push(&mut s.statics, frame);
+    StaticScope { tag: s.statics.len() }
+}
+
+fn pop_static(s: &mut St, tok: StaticScope) {
+    let StaticScope { tag: _ } = tok;
+    Vec::pop(&mut s.statics); ()
+}
+
+fn push_inlining(s: &mut St, gf: usize, only: Bool) -> InliningScope {
+    let was_shared = s.shared;
+    Vec::push(&mut s.inlining, gf);
+    s.shared = was_shared + (if(only) { 0 } else { 1 });
+    InliningScope { was_shared: was_shared }
+}
+
+fn pop_inlining(s: &mut St, tok: InliningScope) {
+    let InliningScope { was_shared } = tok;
+    Vec::pop(&mut s.inlining);
+    s.shared = was_shared
+}
 
 // The function being written, and what the module needs besides (`St`).
 pub struct St {
@@ -52,12 +99,10 @@ pub struct St {
     // (Whether a last call of the function being written went back to its
     // start, `selfCall`: it is a loop.)
     looped: Bool,
-    // (Whether it gives its value through a destination, `%dps.dst`;
-    // whether no call of itself is written so, `noDps`.)
-    dps: Bool,
-    no_dps: Bool,
+    // (Explicit DPS state: Off / Active / Disabled.)
+    dps_state: DpsState,
     // (The innermost last.)
-    statics: Vec<Static>,
+    statics: Vec<HandlerFrame>,
     // (The function being written first, those written in place in it
     // after, the innermost last.)
     inlining: Vec<usize>,
@@ -83,7 +128,7 @@ pub struct St {
 
 fn new_st() -> St {
     St { lines: Vec::new(), fresh: 0, unwind_to: String::from("unwind"), self_name: String::new(), self_slots: Vec::new(), self_lays: empty(),
-         self_cap_slots: Vec::new(), self_cap_fields: Vec::new(), looped: false, dps: false, no_dps: false, statics: Vec::new(), inlining: Vec::new(), shared: 0,
+         self_cap_slots: Vec::new(), self_cap_fields: Vec::new(), looped: false, dps_state: DpsState::Off, statics: Vec::new(), inlining: Vec::new(), shared: 0,
          descs: Vec::new(), desc_ix: HashMap::new(), entry: Vec::new(), stack_envs: HashMap::new(), heap_envs: HashMap::new(), consumed_slot: false, extra: Vec::new(), cdecls: Vec::new(),
          keys: Vec::new(), key_ix: HashMap::new(), key_depth: Vec::new(), reuse: Vec::new(), reusing: false, reuse_gone: HashMap::new(), err: String::new() }
 }
@@ -2888,18 +2933,27 @@ fn handler_spec(s: &St, g: &Prog, fun: usize, always: Bool) -> Vec<(usize, usize
     if(not(always) and { ops.len() == 0 }) { Vec::new() } else {
         let mut k = s.statics.len();
         let mut found = NO;
-        while({ found == NO and { k > 0 } }) { k = k - 1; if(not(s.statics[k].none) and { s.statics[k].placed }) { found = k } else { () } };
+        while({ found == NO and { k > 0 } }) {
+            k = k - 1;
+            match(&s.statics[k]) {
+                HandlerFrame::Placed(_, _, _, _) => found = k,
+                _ => ()
+            }
+        };
         if(found == NO) { Vec::new() } else {
-            let ds = &s.statics[found].ds;
-            let mut any = always;
-            let mut i = 0;
-            while({ not(any) and { i < ds.len() } }) { let (o, _) = ds[i]; let mut z = 0; while({ z < ops.len() }) { if(ops[z] == o) { any = true } else { () }; z = z + 1 }; i = i + 1 };
-            if(any) {
-                let mut out = Vec::new();
-                i = 0;
-                while({ i < ds.len() }) { let (o, gg) = ds[i]; Vec::push(&mut out, (HANDLER_BASE + o, gg)); i = i + 1 };
-                out
-            } else { Vec::new() }
+            match(&s.statics[found]) {
+                HandlerFrame::Placed(_, _, _, ds) =>
+                    let mut any = always;
+                    let mut i = 0;
+                    while({ not(any) and { i < ds.len() } }) { let (o, _) = ds[i]; let mut z = 0; while({ z < ops.len() }) { if(ops[z] == o) { any = true } else { () }; z = z + 1 }; i = i + 1 };
+                    if(any) {
+                        let mut out = Vec::new();
+                        i = 0;
+                        while({ i < ds.len() }) { let (o, gg) = ds[i]; Vec::push(&mut out, (HANDLER_BASE + o, gg)); i = i + 1 };
+                        out
+                    } else { Vec::new() },
+                _ => Vec::new()
+            }
         }
     }
 }
@@ -3358,23 +3412,39 @@ fn raise(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: usize, av: &Vec<Atom>
     let mut stop = false;
     while({ not(stop) and { found == NO } and { k > 0 } }) {
         k = k - 1;
-        if(s.statics[k].none) { stop = true } else {
-            if(s.statics[k].placed) { let r = clone(&s.statics[k].rec); past = r } else { () };
-            let mut i = 0;
-            let sk = &s.statics[k];
-            while({ arm_ix == NO and { i < sk.arms.len() } }) { let ai = &sk.arms[i]; if(ai.op == op) { arm_ix = i } else { () }; i = i + 1 };
-            if(arm_ix != NO) { found = k } else { () }
+        match(&s.statics[k]) {
+            HandlerFrame::Barrier => stop = true,
+            HandlerFrame::RaiseOnly(arms) =>
+                let mut i = 0;
+                while({ arm_ix == NO and { i < arms.len() } }) { let ai = &arms[i]; if(ai.op == op) { arm_ix = i } else { () }; i = i + 1 };
+                if(arm_ix != NO) { found = k } else { () },
+            HandlerFrame::Placed(arms, rec, _, _) =>
+                past = clone(rec);
+                let mut i = 0;
+                while({ arm_ix == NO and { i < arms.len() } }) { let ai = &arms[i]; if(ai.op == op) { arm_ix = i } else { () }; i = i + 1 };
+                if(arm_ix != NO) { found = k } else { () }
         }
     };
     if(found != NO) {
-        let sa = &s.statics[found];
-        let aa = &sa.arms[arm_ix];
-        let lbl = clone(&aa.lbl);
-        let slot = clone(&aa.slot);
+        let mut lbl = String::new();
+        let mut slot = String::new();
         let mut fs: Vec<(usize, Laid)> = Vec::new();
+        match(&s.statics[found]) {
+            HandlerFrame::RaiseOnly(arms) =>
+                let aa = &arms[arm_ix];
+                lbl = clone(&aa.lbl);
+                slot = clone(&aa.slot);
+                let mut i = 0;
+                while({ i < aa.fields.len() }) { Vec::push(&mut fs, aa.fields[i]); i = i + 1 },
+            HandlerFrame::Placed(arms, _, _, _) =>
+                let aa = &arms[arm_ix];
+                lbl = clone(&aa.lbl);
+                slot = clone(&aa.slot);
+                let mut i = 0;
+                while({ i < aa.fields.len() }) { Vec::push(&mut fs, aa.fields[i]); i = i + 1 },
+            HandlerFrame::Barrier => ()
+        };
         let mut i = 0;
-        while({ i < aa.fields.len() }) { Vec::push(&mut fs, aa.fields[i]); i = i + 1 };
-        i = 0;
         while({ i < fs.len() and { i < av.len() } }) {
             let (off, fl) = fs[i];
             if(fl.size > 0) { let a = at(s, slot.as_str(), off); put(s, p, f, a.as_str(), fl, av[i]) } else { () };
@@ -3443,18 +3513,20 @@ fn perform(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: usize, av: &Vec<Ato
     let mut stop = false;
     while({ not(stop) and { found == NO } and { k > 0 } }) {
         k = k - 1;
-        if(s.statics[k].none) { stop = true } else {
-            if(s.statics[k].placed) {
+        match(&s.statics[k]) {
+            HandlerFrame::Barrier => stop = true,
+            HandlerFrame::RaiseOnly(_) => (),
+            HandlerFrame::Placed(_, _, _, ds) =>
                 let mut i = 0;
-                let sk = &s.statics[k];
-                while({ arm == NO and { i < sk.ds.len() } }) { let (o, gg) = sk.ds[i]; if(o == op) { arm = gg } else { () }; i = i + 1 };
+                while({ arm == NO and { i < ds.len() } }) { let (o, gg) = ds[i]; if(o == op) { arm = gg } else { () }; i = i + 1 };
                 if(arm != NO) { found = k } else { () }
-            } else { () }
         }
     };
     if(found != NO) {
-        let r = clone(&s.statics[found].rec);
-        let env = clone(&s.statics[found].env);
+        let (r, env) = match(&s.statics[found]) {
+            HandlerFrame::Placed(_, rec, ev, _) => (clone(rec), clone(ev)),
+            _ => (String::new(), String::new())
+        };
         let nu = has(&g.no_unwind, arm);
         let quiet = nu or { has(&g.quiet, arm) };
         let top = if(quiet) { String::new() } else {
@@ -3801,33 +3873,35 @@ fn inlinable(s: &mut St, p: &Program, g: &Prog, f: &Frame, fa: Atom, av: &Vec<At
     }
 }
 
-// The start of a function written in place (`joined`): the slot its value
-// goes to, and the labels; the computation then written goes on to `ok`.
-struct Joined { slot: String, ok: String, unw: String, join: String, before: String }
+// The start of a function written in place (`joined`): linear `Use<[1, 1]>`
+// typestate token enforcing that `s.unwind_to` is always restored by `joined_end`.
+struct OpenJoined { slot: String, ok: String, unw: String, join: String, before: String }
+impl Use<[1, 1]> for OpenJoined {}
 
-fn joined_begin(s: &mut St, p: &Program, r: Laid, q: &str) -> Joined {
+fn joined_begin(s: &mut St, p: &Program, r: Laid, q: &str) -> OpenJoined {
     let slot = if(sret(p, r)) { String::from(q) } else { entry_slot(s, r, "given") };
     let ok = fresh_label(s, "gave");
     let unw = fresh_label(s, "unwound");
     let join = fresh_label(s, "joined");
     let before = clone(&s.unwind_to);
     s.unwind_to = clone(&unw);
-    Joined { slot: slot, ok: ok, unw: unw, join: join, before: before }
+    OpenJoined { slot: slot, ok: ok, unw: unw, join: join, before: before }
 }
 
-fn joined_end(s: &mut St, p: &Program, r: Laid, j: Joined) -> String {
-    s.unwind_to = clone(&j.before);
-    label(s, j.ok.as_str());
-    emit(s, String::from("br label %") + j.join.as_str());
-    label(s, j.unw.as_str());
-    emit(s, String::from("br label %") + j.join.as_str());
-    label(s, j.join.as_str());
+fn joined_end(s: &mut St, p: &Program, r: Laid, j: OpenJoined) -> String {
+    let OpenJoined { slot, ok, unw, join, before } = j;
+    s.unwind_to = before;
+    label(s, ok.as_str());
+    emit(s, String::from("br label %") + join.as_str());
+    label(s, unw.as_str());
+    emit(s, String::from("br label %") + join.as_str());
+    label(s, join.as_str());
     let st = fresh(s, "st");
-    emit(s, clone(&st) + " = phi i1 [false, %" + j.ok.as_str() + "], [true, %" + j.unw.as_str() + "]");
+    emit(s, clone(&st) + " = phi i1 [false, %" + ok.as_str() + "], [true, %" + unw.as_str() + "]");
     let ty = scalar_ty(p, r.lay);
     if(ty.is_empty()) { st } else {
         let v = fresh_t(s);
-        emit(s, clone(&v) + " = load " + ty.as_str() + ", ptr " + j.slot.as_str() + ", align " + ns(align_of(ty.as_str())).as_str());
+        emit(s, clone(&v) + " = load " + ty.as_str() + ", ptr " + slot.as_str() + ", align " + ns(align_of(ty.as_str())).as_str());
         let r1 = fresh_t(s);
         emit(s, clone(&r1) + " = insertvalue " + ret_ty(p, r).as_str() + " poison, i1 " + st.as_str() + ", 0");
         let r2 = fresh_t(s);
@@ -3910,12 +3984,19 @@ fn inline_at(s: &mut St, p: &Program, g: &Prog, gf: usize, spec: &Vec<(usize, us
         None => fail(s, String::from("no signature of ") + ns(gf).as_str()),
         Some(sg) =>
             if(gf >= p.fns.len()) { fail(s, String::from("no function ") + ns(gf).as_str()) } else {
+                let only = written_once(s, g, gf, spec);
+                let inl_tok = push_inlining(s, gf, only);
+                inline_at_body(s, p, g, gf, sg, spec, env, params, known0, key_of0, args, ret, out, leave_on, leave_join, leave_slot, ret_like, consumed);
+                pop_inlining(s, inl_tok)
+            }
+    }
+}
+
+fn inline_at_body(s: &mut St, p: &Program, g: &Prog, gf: usize, sg: Sig, spec: &Vec<(usize, usize)>, env: &str, params: &Vec<String>,
+                  known0: HashMap<usize, (usize, String)>, key_of0: HashMap<usize, usize>, args: usize, ret: Laid, out: &str,
+                  leave_on: Bool, leave_join: String, leave_slot: String, ret_like: Bool, consumed: String) {
                 let np = sg.params.len;
                 let nc = sg.caps.len;
-                let was_shared = s.shared;
-                let only = written_once(s, g, gf, spec);
-                Vec::push(&mut s.inlining, gf);
-                s.shared = was_shared + (if(only) { 0 } else { 1 });
                 let mut shared = copy_strs(params);
                 let (fields, _, _) = caps_of(&laids_vec(p, sg.caps));
                 let mut i = 0;
@@ -3973,11 +4054,7 @@ fn inline_at(s: &mut St, p: &Program, g: &Prog, gf: usize, spec: &Vec<(usize, us
                     ci = ci + 1
                 };
                 label(s, (String::from(pre_c.as_str()) + ns(cs.len).as_str()).as_str());
-                wrong(s);
-                Vec::pop(&mut s.inlining);
-                s.shared = was_shared
-            }
-    }
+                wrong(s)
 }
 
 // A clause written: its label, optional consumed load, its patterns' tests, what they bind copied
@@ -4216,16 +4293,14 @@ fn label_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, thunk: Atom, q: &st
     }
 }
 
-fn push_none_static(s: &mut St) { Vec::push(&mut s.statics, Static { none: true, arms: Vec::new(), placed: false, rec: String::new(), env: String::new(), ds: Vec::new() }) }
-
 // `thunk`'s value into `q`, then `cleanup` run, however `thunk` is left
 // (`guarded`).
 fn guarded(s: &mut St, p: &Program, g: &Prog, f: &Frame, cleanup: Atom, thunk: Atom, q: &str, l: Laid) -> Bool {
     let r = gives_of(p, f, thunk, l);
-    push_none_static(s);
+    let st_tok = push_static(s, HandlerFrame::Barrier);
     let none: Vec<Atom> = Vec::new();
     let raw = call(s, p, g, f, thunk, &none, l, q, false, "");
-    Vec::pop(&mut s.statics);
+    pop_static(s, st_tok);
     let st = status_of(s, p, r, raw.as_str());
     let leaving = fresh_label(s, "leaving");
     let normal = fresh_label(s, "left");
@@ -4369,7 +4444,8 @@ fn cons_call(s: &mut St, p: &Program, g: &Prog, f: &Frame, n: usize, fa: Atom, a
     match(shape) {
         None => false,
         Some((tag, cargs)) =>
-            let mut ok = (not(f.leave_on) or { f.ret_like }) and { s.reusing } and { not(s.no_dps) };
+            let dps_ok = match(s.dps_state) { DpsState::Disabled => false, _ => true };
+            let mut ok = (not(f.leave_on) or { f.ret_like }) and { s.reusing } and { dps_ok };
             let mut k = 0;
             while({ ok and { k < reads.len() } }) {
                 ok = match(reads[k]) {
@@ -4404,12 +4480,14 @@ fn cons_call(s: &mut St, p: &Program, g: &Prog, f: &Frame, n: usize, fa: Atom, a
                 let nl = f_lay(s, p, f, n);
                 if(off == NO or { nl.lay != bl.lay }) { false } else {
                     if(self_callable(s, p, g, f, fa, av).is_none()) { false } else {
-                        if(not(s.dps)) {
-                            s.dps = true;
-                            push_entry(s, String::from("  %dps.root = alloca ptr, align 8"));
-                            push_entry(s, String::from("  %dps.dst = alloca ptr, align 8"));
-                            push_entry(s, String::from("  store ptr %dps.root, ptr %dps.dst, align 8"))
-                        } else { () };
+                        match(s.dps_state) {
+                            DpsState::Off =>
+                                s.dps_state = DpsState::Active;
+                                push_entry(s, String::from("  %dps.root = alloca ptr, align 8"));
+                                push_entry(s, String::from("  %dps.dst = alloca ptr, align 8"));
+                                push_entry(s, String::from("  store ptr %dps.root, ptr %dps.dst, align 8")),
+                            _ => ()
+                        };
                         k = 0;
                         while({ k < reads.len() }) {
                             let q = f_slot(s, f, n + 1 + k);
@@ -4624,7 +4702,8 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
         let mut ds: Vec<(usize, usize)> = Vec::new();
         k = 0;
         while({ k < resumptive.len() }) { let (o, arm) = resumptive[k]; let d = match(HashMap::get(&g.direct, &arm)) { Some(x) => *x, None => arm }; Vec::push(&mut ds, (o, d)); k = k + 1 };
-        Vec::push(&mut s.statics, Static { none: false, arms: sarms, placed: not(rec_.is_empty()), rec: clone(&rec_), env: clone(&env), ds: ds });
+        let hframe = if(not(rec_.is_empty())) { HandlerFrame::Placed(sarms, clone(&rec_), clone(&env), ds) } else { HandlerFrame::RaiseOnly(sarms) };
+        let st_tok = push_static(s, hframe);
         let none: Vec<Atom> = Vec::new();
         let raw0 = inlined(s, p, g, f, thunk, &none, given, v.as_str(), false, consume);
         let raw = if(not(raw0.is_empty())) { raw0 } else {
@@ -4658,7 +4737,7 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
             } else { () };
             x
         };
-        Vec::pop(&mut s.statics);
+        pop_static(s, st_tok);
         if(not(rec_.is_empty())) { uninstall(s, rec_.as_str()) } else { () };
         let st = status_of(s, p, r, raw.as_str());
         let leaving = fresh_label(s, "raised");
@@ -4805,21 +4884,23 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
 
 // ---------------------------------------------------------------- handlers on fibers
 
-// What a function written aside keeps of the one being written (`aside`).
-struct Saved { lines: Vec<String>, fresh: usize, entry: Vec<String>, statics: Vec<Static>, unwind_to: String, self_name: String,
-               self_slots: Vec<String>, self_lays: Span, self_cap_slots: Vec<String>, self_cap_fields: Vec<(usize, Laid)>,
-               reuse: Vec<(usize, usize, String, usize)>, reuse_gone: HashMap<usize, Bool>, reusing: Bool, looped: Bool,
-               stack_envs: HashMap<String, Bool>, heap_envs: HashMap<String, Bool>, consumed_slot: Bool }
+// Linear `Use<[1, 1]>` typestate token for writing a side function aside:
+// guarantees `aside_end` always restores the outer function's emission state.
+struct OpenAside { lines: Vec<String>, fresh: usize, entry: Vec<String>, statics: Vec<HandlerFrame>, unwind_to: String, self_name: String,
+                   self_slots: Vec<String>, self_lays: Span, self_cap_slots: Vec<String>, self_cap_fields: Vec<(usize, Laid)>,
+                   reuse: Vec<(usize, usize, String, usize)>, reuse_gone: HashMap<usize, Bool>, reusing: Bool, looped: Bool,
+                   stack_envs: HashMap<String, Bool>, heap_envs: HashMap<String, Bool>, consumed_slot: Bool }
+impl Use<[1, 1]> for OpenAside {}
 
-fn aside_begin(s: &mut St) -> Saved {
-    let sv = Saved { lines: replace(&mut s.lines, Vec::new()), fresh: s.fresh, entry: replace(&mut s.entry, Vec::new()),
-                     statics: replace(&mut s.statics, Vec::new()), unwind_to: replace(&mut s.unwind_to, String::from("unwind")),
-                     self_name: replace(&mut s.self_name, String::new()), self_slots: replace(&mut s.self_slots, Vec::new()),
-                     self_lays: s.self_lays, self_cap_slots: replace(&mut s.self_cap_slots, Vec::new()),
-                     self_cap_fields: replace(&mut s.self_cap_fields, Vec::new()), reuse: replace(&mut s.reuse, Vec::new()),
-                     reuse_gone: replace(&mut s.reuse_gone, HashMap::new()), reusing: s.reusing, looped: s.looped,
-                     stack_envs: replace(&mut s.stack_envs, HashMap::new()), heap_envs: replace(&mut s.heap_envs, HashMap::new()),
-                     consumed_slot: s.consumed_slot };
+fn aside_begin(s: &mut St) -> OpenAside {
+    let sv = OpenAside { lines: replace(&mut s.lines, Vec::new()), fresh: s.fresh, entry: replace(&mut s.entry, Vec::new()),
+                         statics: replace(&mut s.statics, Vec::new()), unwind_to: replace(&mut s.unwind_to, String::from("unwind")),
+                         self_name: replace(&mut s.self_name, String::new()), self_slots: replace(&mut s.self_slots, Vec::new()),
+                         self_lays: s.self_lays, self_cap_slots: replace(&mut s.self_cap_slots, Vec::new()),
+                         self_cap_fields: replace(&mut s.self_cap_fields, Vec::new()), reuse: replace(&mut s.reuse, Vec::new()),
+                         reuse_gone: replace(&mut s.reuse_gone, HashMap::new()), reusing: s.reusing, looped: s.looped,
+                         stack_envs: replace(&mut s.stack_envs, HashMap::new()), heap_envs: replace(&mut s.heap_envs, HashMap::new()),
+                         consumed_slot: s.consumed_slot };
     s.fresh = 0;
     s.consumed_slot = false;
     s.reusing = false;
@@ -4829,7 +4910,11 @@ fn aside_begin(s: &mut St) -> Saved {
 
 // The lines of the function written aside (`asideLines`), the writer back
 // to the one it was writing, and they defined.
-fn aside_end(s: &mut St, head: String, sv: Saved) {
+fn aside_end(s: &mut St, head: String, sv: OpenAside) {
+    let OpenAside { lines: sv_lines, fresh: sv_fresh, entry: sv_entry, statics: sv_statics, unwind_to: sv_unwind, self_name: sv_self_name,
+                    self_slots: sv_self_slots, self_lays: sv_self_lays, self_cap_slots: sv_self_cap_slots, self_cap_fields: sv_self_cap_fields,
+                    reuse: sv_reuse, reuse_gone: sv_reuse_gone, reusing: sv_reusing, looped: sv_looped,
+                    stack_envs: sv_stack_envs, heap_envs: sv_heap_envs, consumed_slot: sv_consumed_slot } = sv;
     let mut lines: Vec<String> = Vec::new();
     Vec::push(&mut lines, head);
     let mut k = 0;
@@ -4838,23 +4923,23 @@ fn aside_end(s: &mut St, head: String, sv: Saved) {
     k = 1;
     while({ k < s.lines.len() }) { Vec::push(&mut lines, clone(&s.lines[k])); k = k + 1 };
     Vec::push(&mut lines, String::from("}"));
-    s.lines = sv.lines;
-    s.fresh = sv.fresh;
-    s.entry = sv.entry;
-    s.statics = sv.statics;
-    s.unwind_to = sv.unwind_to;
-    s.self_name = sv.self_name;
-    s.self_slots = sv.self_slots;
-    s.self_lays = sv.self_lays;
-    s.self_cap_slots = sv.self_cap_slots;
-    s.self_cap_fields = sv.self_cap_fields;
-    s.reuse = sv.reuse;
-    s.reuse_gone = sv.reuse_gone;
-    s.reusing = sv.reusing;
-    s.looped = sv.looped;
-    s.stack_envs = sv.stack_envs;
-    s.heap_envs = sv.heap_envs;
-    s.consumed_slot = sv.consumed_slot;
+    s.lines = sv_lines;
+    s.fresh = sv_fresh;
+    s.entry = sv_entry;
+    s.statics = sv_statics;
+    s.unwind_to = sv_unwind;
+    s.self_name = sv_self_name;
+    s.self_slots = sv_self_slots;
+    s.self_lays = sv_self_lays;
+    s.self_cap_slots = sv_self_cap_slots;
+    s.self_cap_fields = sv_self_cap_fields;
+    s.reuse = sv_reuse;
+    s.reuse_gone = sv_reuse_gone;
+    s.reusing = sv_reusing;
+    s.looped = sv_looped;
+    s.stack_envs = sv_stack_envs;
+    s.heap_envs = sv_heap_envs;
+    s.consumed_slot = sv_consumed_slot;
     define(s, &lines)
 }
 
@@ -5172,23 +5257,23 @@ fn slots_for(s: &mut St, pre: &str, ls: &Vec<Laid>) -> Vec<String> {
     o
 }
 
-// What the module has made so far, by how many of each (`function`'s
-// `saved`).
-struct Made { keys: usize, descs: usize, extra: usize, cdecls: usize }
+// Speculative module-emission transaction (`MadeTxn` is linear `Use<[1, 1]>`):
+// must be explicitly committed (`made_commit`) or rolled back (`made_rollback`).
+fn made_begin(s: &St) -> MadeTxn { MadeTxn { keys: s.keys.len(), descs: s.descs.len(), extra: s.extra.len(), cdecls: s.cdecls.len() } }
 
-fn made_now(s: &St) -> Made { Made { keys: s.keys.len(), descs: s.descs.len(), extra: s.extra.len(), cdecls: s.cdecls.len() } }
+fn made_commit(m: MadeTxn) { let MadeTxn { keys: _, descs: _, extra: _, cdecls: _ } = m; () }
 
-// The module as it was when `m` was taken: what was made since forgotten.
-fn made_back(s: &mut St, m: Made) {
-    while({ s.keys.len() > m.keys }) {
+fn made_rollback(s: &mut St, m: MadeTxn) {
+    let MadeTxn { keys, descs, extra, cdecls } = m;
+    while({ s.keys.len() > keys }) {
         match(Vec::pop(&mut s.keys)) { Some(e) => let key = spec_key(e.0, &e.1); HashMap::remove(&mut s.key_ix, &key); (), None => () };
         Vec::pop(&mut s.key_depth); ()
     };
-    while({ s.descs.len() > m.descs }) {
+    while({ s.descs.len() > descs }) {
         match(Vec::pop(&mut s.descs)) { Some(bs) => let key = bytes_key(&bs); HashMap::remove(&mut s.desc_ix, &key); (), None => () }
     };
-    Vec::truncate(&mut s.extra, m.extra);
-    Vec::truncate(&mut s.cdecls, m.cdecls)
+    Vec::truncate(&mut s.extra, extra);
+    Vec::truncate(&mut s.cdecls, cdecls)
 }
 
 // A function's lines, given through a destination (`St::dps`): each way it
@@ -5260,13 +5345,16 @@ fn parse_nat_exact(s: &str) -> Option<usize> {
 }
 
 // Parse `f<n>` (kind 1) or `c<k>` (kind 2), with optional `.k` suffix; (0, 0) otherwise.
-fn parse_fn_or_copy(name: &str) -> (usize, usize) {
+enum SymbolRef { Fn(usize), Copy(usize), Other }
+impl Use<[0, *]> for SymbolRef {}
+
+fn parse_fn_or_copy(name: &str) -> SymbolRef {
     let base = if(name.ends_with(".k")) { name.slice(0, name.len() - 2) } else { name };
     if(base.starts_with("f")) {
-        match(parse_nat_exact(base.slice(1, base.len()))) { Some(n) => (1, n), None => (0, 0) }
+        match(parse_nat_exact(base.slice(1, base.len()))) { Some(n) => SymbolRef::Fn(n), None => SymbolRef::Other }
     } else { if(base.starts_with("c")) {
-        match(parse_nat_exact(base.slice(1, base.len()))) { Some(n) => (2, n), None => (0, 0) }
-    } else { (0, 0) } }
+        match(parse_nat_exact(base.slice(1, base.len()))) { Some(n) => SymbolRef::Copy(n), None => SymbolRef::Other }
+    } else { SymbolRef::Other } }
 }
 
 fn is_ssa_char(c: i64) -> Bool {
@@ -5411,8 +5499,8 @@ fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
                         let fn_ref = inner.slice(0, cp);
                         let slot = inner.slice(cp + 6, inner.len());
                         if(slot.find(", ptr ").is_none() and { fn_ref.starts_with("@") } and { slot.starts_with("%") }) {
-                            let (fk, _) = parse_fn_or_copy(fn_ref.slice(1, fn_ref.len()));
-                            if(fk != 0) {
+                            let is_fn_ref = match(parse_fn_or_copy(fn_ref.slice(1, fn_ref.len()))) { SymbolRef::Other => false, _ => true };
+                            if(is_fn_ref) {
                                 let sk = String::from(slot);
                                 match(HashMap::get(&pts, &sk)) {
                                     Some(bs) =>
@@ -5868,10 +5956,25 @@ fn strip_dead_closure_stores(lines: Vec<String>) -> Vec<String> {
     }
 }
 
+struct FnBodyOut { main: String, head: String, wrapper: Vec<String>, dps: Bool, looped: Bool, rt: String, tail_called: Bool }
+
 // One function lowered at its signature (`function`; `no_dps`: with no
 // call of itself written through a destination, `St::dps`).
 fn function(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, name: &str, spec: &Vec<(usize, usize)>, no_dps: Bool) -> Vec<String> {
-    let saved = made_now(s);
+    let saved = made_begin(s);
+    let FnBodyOut { main, head, wrapper, dps, looped, rt, tail_called } = emit_function_body(s, p, g, fi, sg, name, spec, no_dps);
+    if(tail_called and { s.err.is_empty() }) {
+        s.reuse = Vec::new();
+        s.reusing = false;
+        made_rollback(s, saved);
+        function(s, p, g, fi, sg, name, spec, true)
+    } else {
+        made_commit(saved);
+        function_lines(s, g, fi, name, main.as_str(), head, wrapper, dps, looped, rt.as_str())
+    }
+}
+
+fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, name: &str, spec: &Vec<(usize, usize)>, no_dps: Bool) -> FnBodyOut {
     s.lines = Vec::new();
     s.fresh = 0;
     s.entry = Vec::new();
@@ -5887,8 +5990,7 @@ fn function(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, name: &str, s
     s.reuse_gone = HashMap::new();
     s.reusing = true;
     s.looped = false;
-    s.dps = false;
-    s.no_dps = no_dps;
+    s.dps_state = if(no_dps) { DpsState::Disabled } else { DpsState::Off };
     let np = sg.params.len;
     let nc = sg.caps.len;
     let untag = nc > 0 and { has(&g.rel.tagged, fi) };
@@ -5996,7 +6098,7 @@ fn function(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, name: &str, s
         let h16 = at(s, htop2.as_str(), 16);
         emit(s, clone(&henv) + " = load ptr, ptr " + h16.as_str() + ", align 8");
         s.statics = Vec::new();
-        Vec::push(&mut s.statics, Static { none: false, arms: Vec::new(), placed: true, rec: htop2, env: henv, ds: hs })
+        Vec::push(&mut s.statics, HandlerFrame::Placed(Vec::new(), htop2, henv, hs))
     } else { () };
     if(untag) { untag_env(s) } else { () };
     // The arguments and captures, in slots every clause reads.
@@ -6114,22 +6216,16 @@ fn function(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, name: &str, s
     wrong(s);
     label(s, "unwind");
     emit(s, ret_unwound(p, sg.ret));
-    let dps = s.dps;
+    let dps = match(s.dps_state) { DpsState::Active => true, _ => false };
     let looped = s.looped;
     s.reuse_gone = HashMap::new();
-    s.dps = false;
-    s.no_dps = false;
+    s.dps_state = DpsState::Off;
     // (Given through a destination, where no call is in its last place,
     // which would no longer be; else written again without.)
     let mut tail_called = false;
     j = 0;
     while({ dps and { not(tail_called) } and { j < s.lines.len() } }) { tail_called = s.lines[j].as_str().find(" = tail call ").is_some(); j = j + 1 };
-    if(tail_called and { s.err.is_empty() }) {
-        s.reuse = Vec::new();
-        s.reusing = false;
-        made_back(s, saved);
-        function(s, p, g, fi, sg, name, spec, true)
-    } else { function_lines(s, g, fi, name, main.as_str(), head, wrapper, dps, looped, rt.as_str()) }
+    FnBodyOut { main: main, head: head, wrapper: wrapper, dps: dps, looped: looped, rt: rt, tail_called: tail_called }
 }
 
 // A function's lines once written (`function`'s end): what is left of the
@@ -6389,20 +6485,21 @@ fn scan_into(sc: &mut ScanState, ls: &Vec<String>, from: usize) {
             if(nm == "glo3_release") { sc.uses_release = true }
             else { if(nm == "glo3_drop_callable") { sc.uses_drop = true }
             else {
-                let (kind, id) = parse_fn_or_copy(nm);
-                if(kind == 1) {
-                    if(is_addr) {
-                        let key = String::from("f") + ns(id).as_str();
-                        if(not(HashMap::contains_key(&sc.addr_taken, &key))) { HashMap::insert(&mut sc.addr_taken, clone(&key), true); Vec::push(&mut sc.addr_taken_list, key) } else { () }
-                    } else { () };
-                    if(not(has(&sc.emitted_fns, id))) { put_in(&mut sc.emitted_fns, id); Vec::push(&mut sc.todo_fns, id) } else { () }
-                } else { if(kind == 2) {
-                    if(is_addr) {
-                        let key = String::from("c") + ns(id).as_str();
-                        if(not(HashMap::contains_key(&sc.addr_taken, &key))) { HashMap::insert(&mut sc.addr_taken, clone(&key), true); Vec::push(&mut sc.addr_taken_list, key) } else { () }
-                    } else { () };
-                    if(not(has(&sc.emitted_copies, id))) { put_in(&mut sc.emitted_copies, id); Vec::push(&mut sc.todo_copies, id) } else { () }
-                } else { () } }
+                match(parse_fn_or_copy(nm)) {
+                    SymbolRef::Fn(id) =>
+                        if(is_addr) {
+                            let key = String::from("f") + ns(id).as_str();
+                            if(not(HashMap::contains_key(&sc.addr_taken, &key))) { HashMap::insert(&mut sc.addr_taken, clone(&key), true); Vec::push(&mut sc.addr_taken_list, key) } else { () }
+                        } else { () };
+                        if(not(has(&sc.emitted_fns, id))) { put_in(&mut sc.emitted_fns, id); Vec::push(&mut sc.todo_fns, id) } else { () },
+                    SymbolRef::Copy(id) =>
+                        if(is_addr) {
+                            let key = String::from("c") + ns(id).as_str();
+                            if(not(HashMap::contains_key(&sc.addr_taken, &key))) { HashMap::insert(&mut sc.addr_taken, clone(&key), true); Vec::push(&mut sc.addr_taken_list, key) } else { () }
+                        } else { () };
+                        if(not(has(&sc.emitted_copies, id))) { put_in(&mut sc.emitted_copies, id); Vec::push(&mut sc.todo_copies, id) } else { () },
+                    SymbolRef::Other => ()
+                }
             } };
             r = r + 1
         };
@@ -6514,48 +6611,6 @@ fn module_from(p: &Program, g: &Prog, entry: usize, reach: &HashMap<usize, Bool>
     let s = &mut new_st();
     let mut out: Vec<String> = Vec::new();
     let mut tail_out: Vec<String> = Vec::new();
-    // Seed with C bridges and `@glo3_entry`, then emit only functions/copies
-    // actually referenced by surviving IR (demand-driven worklist).
-    k = 0;
-    while({ k < exports.len() and { s.err.is_empty() } }) {
-        let x = &exports[k];
-        match(literal_ints(p, x.sig)) {
-            Some(kinds) =>
-                let b = bridge(s, p, g, x.fun, x.sym.as_str(), &kinds, x.public, names.len(), boxes.len());
-                push_all(&mut tail_out, &b),
-            None => fail(s, String::from("the C signature of `") + x.sym.as_str() + "` is not worked out")
-        };
-        k = k + 1
-    };
-    if(s.err.is_empty()) {
-        match(sig_of(p, entry)) {
-            None => fail(s, String::from("main has no signature")),
-            Some(sg) =>
-                s.lines = Vec::new();
-                s.fresh = 0;
-                label(s, "entry");
-                emit(s, String::from("%v = call ptr @glo3_alloc(i64 ") + ns(if(sg.ret.size > 1) { sg.ret.size } else { 1 }).as_str() + ", i64 " + ns(if(sg.ret.align > 1) { sg.ret.align } else { 1 }).as_str() + ")");
-                emit(s, String::from("store ptr %v, ptr @glo3_main_result, align 8"));
-                let nol: Vec<Laid> = Vec::new();
-                let (eps, er) = call_params(p, entry, &nol, sg.ret);
-                let raw = call_code(s, p, &eps, er, (String::from("@f") + ns(entry).as_str()).as_str(), "null", Vec::new(), "%v", false, false);
-                let st = status_of(s, p, sg.ret, raw.as_str());
-                emit(s, String::from("br i1 ") + st.as_str() + ", label %unwind, label %given");
-                label(s, "unwind");
-                wrong(s);
-                label(s, "given");
-                let v = value_of(s, p, sg.ret, raw.as_str());
-                if(not(v.is_empty())) { store_given(s, p, "%v", sg.ret, v.as_str()) } else { () };
-                let d = desc_of(s, p, g, sg.ret.lay);
-                emit(s, String::from("call void @glo3_result(ptr %v, ptr ") + d.as_str() + ")");
-                emit(s, String::from("ret void"));
-                Vec::push(&mut tail_out, String::from("define void @glo3_entry() {"));
-                let ls = copy_strs(&s.lines);
-                push_all(&mut tail_out, &ls);
-                Vec::push(&mut tail_out, String::from("}"));
-                Vec::push(&mut tail_out, String::new())
-        }
-    } else { () };
     let mut sc = ScanState {
         todo_fns: Vec::new(), emitted_fns: HashMap::new(),
         todo_copies: Vec::new(), emitted_copies: HashMap::new(),
@@ -6563,64 +6618,118 @@ fn module_from(p: &Program, g: &Prog, entry: usize, reach: &HashMap<usize, Bool>
         uses_release: false, uses_drop: false
     };
     let mut extra_pos = 0;
-    scan_into(&mut sc, &tail_out, 0);
-    if(extra_pos < s.extra.len()) { scan_into(&mut sc, &s.extra, extra_pos); extra_pos = s.extra.len() } else { () };
-    let none_spec: Vec<(usize, usize)> = Vec::new();
-    let mut fix_done = false;
-    while({ not(fix_done) and { s.err.is_empty() } }) {
-        while({ (sc.todo_fns.len() > 0 or { sc.todo_copies.len() > 0 }) and { s.err.is_empty() } }) {
-            if(sc.todo_fns.len() > 0) {
-                let fi = match(Vec::pop(&mut sc.todo_fns)) { Some(x) => x, None => NO };
-                if(fi < p.fns.len()) {
-                    match(sig_of(p, fi)) {
-                        Some(sg) =>
-                            let body = function(s, p, g, fi, sg, (String::from("@f") + ns(fi).as_str()).as_str(), &none_spec, false);
-                            if(not(s.err.is_empty())) { let e = clone(&s.err) + " (in `" + fn_label(p, fi).as_str() + "`)"; s.err = e } else { () };
-                            Vec::push(&mut out, String::from("; @f") + ns(fi).as_str() + ": " + (if(fi < p.names.len()) { clone(&p.names[fi]) } else { String::new() }).as_str());
-                            push_all(&mut out, &body);
-                            Vec::push(&mut out, String::new());
-                            scan_into(&mut sc, &body, 0),
-                        None => ()
-                    }
-                } else { () }
-            } else {
-                let ck = match(Vec::pop(&mut sc.todo_copies)) { Some(x) => x, None => NO };
-                if(ck < s.keys.len()) {
-                    let fi = key_fn(s, ck);
-                    let spec = key_spec(s, ck);
-                    if(spec.len() > 0 and { fi < p.fns.len() }) {
+    handle {
+        // Seed with C bridges and `@glo3_entry`, then emit only functions/copies
+        // actually referenced by surviving IR (demand-driven worklist).
+        k = 0;
+        while({ k < exports.len() and { s.err.is_empty() } }) {
+            let x = &exports[k];
+            match(literal_ints(p, x.sig)) {
+                Some(kinds) =>
+                    let b = bridge(s, p, g, x.fun, x.sym.as_str(), &kinds, x.public, names.len(), boxes.len());
+                    yield_tail_ir(b),
+                None => fail(s, String::from("the C signature of `") + x.sym.as_str() + "` is not worked out")
+            };
+            k = k + 1
+        };
+        if(s.err.is_empty()) {
+            match(sig_of(p, entry)) {
+                None => fail(s, String::from("main has no signature")),
+                Some(sg) =>
+                    s.lines = Vec::new();
+                    s.fresh = 0;
+                    label(s, "entry");
+                    emit(s, String::from("%v = call ptr @glo3_alloc(i64 ") + ns(if(sg.ret.size > 1) { sg.ret.size } else { 1 }).as_str() + ", i64 " + ns(if(sg.ret.align > 1) { sg.ret.align } else { 1 }).as_str() + ")");
+                    emit(s, String::from("store ptr %v, ptr @glo3_main_result, align 8"));
+                    let nol: Vec<Laid> = Vec::new();
+                    let (eps, er) = call_params(p, entry, &nol, sg.ret);
+                    let raw = call_code(s, p, &eps, er, (String::from("@f") + ns(entry).as_str()).as_str(), "null", Vec::new(), "%v", false, false);
+                    let st = status_of(s, p, sg.ret, raw.as_str());
+                    emit(s, String::from("br i1 ") + st.as_str() + ", label %unwind, label %given");
+                    label(s, "unwind");
+                    wrong(s);
+                    label(s, "given");
+                    let v = value_of(s, p, sg.ret, raw.as_str());
+                    if(not(v.is_empty())) { store_given(s, p, "%v", sg.ret, v.as_str()) } else { () };
+                    let d = desc_of(s, p, g, sg.ret.lay);
+                    emit(s, String::from("call void @glo3_result(ptr %v, ptr ") + d.as_str() + ")");
+                    emit(s, String::from("ret void"));
+                    let mut entry_lines: Vec<String> = Vec::new();
+                    Vec::push(&mut entry_lines, String::from("define void @glo3_entry() {"));
+                    let ls = copy_strs(&s.lines);
+                    push_all(&mut entry_lines, &ls);
+                    Vec::push(&mut entry_lines, String::from("}"));
+                    Vec::push(&mut entry_lines, String::new());
+                    yield_tail_ir(entry_lines)
+            }
+        } else { () };
+        if(extra_pos < s.extra.len()) { scan_into(&mut sc, &s.extra, extra_pos); extra_pos = s.extra.len() } else { () };
+        let none_spec: Vec<(usize, usize)> = Vec::new();
+        let mut fix_done = false;
+        while({ not(fix_done) and { s.err.is_empty() } }) {
+            while({ (sc.todo_fns.len() > 0 or { sc.todo_copies.len() > 0 }) and { s.err.is_empty() } }) {
+                if(sc.todo_fns.len() > 0) {
+                    let fi = match(Vec::pop(&mut sc.todo_fns)) { Some(x) => x, None => NO };
+                    if(fi < p.fns.len()) {
                         match(sig_of(p, fi)) {
                             Some(sg) =>
-                                let body = function(s, p, g, fi, sg, (String::from("@c") + ns(ck).as_str()).as_str(), &spec, false);
-                                Vec::push(&mut out, String::from("; @c") + ns(ck).as_str() + ": a copy of @f" + ns(fi).as_str());
-                                push_all(&mut out, &body);
-                                Vec::push(&mut out, String::new());
-                                scan_into(&mut sc, &body, 0),
+                                let body = function(s, p, g, fi, sg, (String::from("@f") + ns(fi).as_str()).as_str(), &none_spec, false);
+                                if(not(s.err.is_empty())) { let e = clone(&s.err) + " (in `" + fn_label(p, fi).as_str() + "`)"; s.err = e } else { () };
+                                let hdr = String::from("; @f") + ns(fi).as_str() + ": " + (if(fi < p.names.len()) { clone(&p.names[fi]) } else { String::new() }).as_str();
+                                yield_fn_ir(hdr, body),
                             None => ()
                         }
                     } else { () }
-                } else { () }
-            };
-            if(extra_pos < s.extra.len()) { scan_into(&mut sc, &s.extra, extra_pos); extra_pos = s.extra.len() } else { () }
-        };
-        let mut added = false;
-        if(sc.uses_drop and { p.drops.len() > 0 }) {
-            let mut ai = 0;
-            while({ ai < sc.addr_taken_list.len() }) {
-                let (kind, id) = parse_fn_or_copy(sc.addr_taken_list[ai].as_str());
-                let fi = if(kind == 1) { id } else { if(kind == 2) { key_fn(s, id) } else { NO } };
-                if(fi != NO) {
-                    let d = drop_of(p, fi);
-                    if(d != NO and { not(has(&sc.emitted_fns, d)) }) {
-                        put_in(&mut sc.emitted_fns, d);
-                        Vec::push(&mut sc.todo_fns, d);
-                        added = true
+                } else {
+                    let ck = match(Vec::pop(&mut sc.todo_copies)) { Some(x) => x, None => NO };
+                    if(ck < s.keys.len()) {
+                        let fi = key_fn(s, ck);
+                        let spec = key_spec(s, ck);
+                        if(spec.len() > 0 and { fi < p.fns.len() }) {
+                            match(sig_of(p, fi)) {
+                                Some(sg) =>
+                                    let body = function(s, p, g, fi, sg, (String::from("@c") + ns(ck).as_str()).as_str(), &spec, false);
+                                    let hdr = String::from("; @c") + ns(ck).as_str() + ": a copy of @f" + ns(fi).as_str();
+                                    yield_fn_ir(hdr, body),
+                                None => ()
+                            }
+                        } else { () }
                     } else { () }
-                } else { () };
-                ai = ai + 1
-            }
-        } else { () };
-        if(not(added)) { fix_done = true } else { () }
+                };
+                if(extra_pos < s.extra.len()) { scan_into(&mut sc, &s.extra, extra_pos); extra_pos = s.extra.len() } else { () }
+            };
+            let mut added = false;
+            if(sc.uses_drop and { p.drops.len() > 0 }) {
+                let mut ai = 0;
+                while({ ai < sc.addr_taken_list.len() }) {
+                    let fi = match(parse_fn_or_copy(sc.addr_taken_list[ai].as_str())) {
+                        SymbolRef::Fn(id) => id,
+                        SymbolRef::Copy(id) => key_fn(s, id),
+                        SymbolRef::Other => NO
+                    };
+                    if(fi != NO) {
+                        let d = drop_of(p, fi);
+                        if(d != NO and { not(has(&sc.emitted_fns, d)) }) {
+                            put_in(&mut sc.emitted_fns, d);
+                            Vec::push(&mut sc.todo_fns, d);
+                            added = true
+                        } else { () }
+                    } else { () };
+                    ai = ai + 1
+                }
+            } else { () };
+            if(not(added)) { fix_done = true } else { () }
+        }
+    }() {
+        () => (),
+        yield_fn_ir(hdr, body) =>
+            Vec::push(&mut out, hdr);
+            push_all(&mut out, &body);
+            Vec::push(&mut out, String::new());
+            scan_into(&mut sc, &body, 0),
+        yield_tail_ir(lines) =>
+            push_all(&mut tail_out, &lines);
+            scan_into(&mut sc, &lines, 0)
     };
     if(not(s.err.is_empty())) { Err(clone(&s.err)) } else { module_rest(s, p, g, reach, &mut sc, &names, &boxes, out, tail_out, n_shards) }
 }
