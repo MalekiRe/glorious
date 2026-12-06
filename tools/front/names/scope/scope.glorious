@@ -40,8 +40,6 @@ pub fn note_ref(p: &mut Program, file: usize, start: usize, end: usize, what: i6
     Vec::push(&mut p.refs, Ref { file: file, start: start, end: end, what: what, index: index, how: how })
 }
 
-pub fn prelude_module() -> usize { 0 }
-
 // The module with this path, if the program has it.
 pub fn unit_of(p: &Program, path: &Vec<String>) -> Option<usize> {
     let mut k = 0;
@@ -808,13 +806,6 @@ fn written_of(segs: &Vec<Seg>) -> String {
     let mut out = String::new();
     let mut k = 0;
     while({ k < segs.len() }) { if(k > 0) { out.push_str("::") } else { () }; out.push_str(segs[k].text.as_str()); k = k + 1 };
-    out
-}
-
-fn segs_texts(segs: &Vec<Seg>, n: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut k = 0;
-    while({ k < n and { k < segs.len() } }) { let s = &segs[k]; Vec::push(&mut out, clone(&s.text)); k = k + 1 };
     out
 }
 

@@ -1038,19 +1038,6 @@ fn two(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, ty: &str) -> (Strin
 
 fn pow2s(n: usize) -> u128 { let mut m = 1u128; let mut k = 0; while({ k < n }) { m = m * 2u128; k = k + 1 }; m }
 
-fn hex_lower(n0: u128) -> String {
-    let digits = "0123456789abcdef";
-    if(n0 == 0u128) { String::from("0") } else {
-        let mut ds: Vec<usize> = Vec::new();
-        let mut n = n0;
-        while({ n > 0u128 }) { Vec::push(&mut ds, (n % 16u128) as usize); n = n / 16u128 };
-        let mut o = String::new();
-        let mut k = ds.len();
-        while({ k > 0 }) { k = k - 1; o.push_str(digits.slice(ds[k], ds[k] + 1)) };
-        o
-    }
-}
-
 // A primitive's value, and what it is held as (`prim`).
 fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: &Vec<Atom>) -> (String, String) {
     match(q) {

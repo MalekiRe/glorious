@@ -10,10 +10,8 @@
 // `lays` however many name it: two layouts are the same where their places
 // are.
 //
-// `exchange` writes a program as Core text (`glorious2 core`); `ieee` encodes
-// IEEE-754 decimals.
+// `exchange` writes a program as Core text (`glorious2 core`).
 pub mod exchange;
-pub mod ieee;
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
@@ -27,14 +25,6 @@ pub fn empty() -> Span { Span { start: 0, len: 0 } }
 // An operand: local `i` of the environment, or a whole number.
 pub enum Atom { Var(usize), Int(i128) }
 impl Use<[0, *]> for Atom {}
-
-pub fn same_atom(a: Atom, b: Atom) -> Bool {
-    match((a, b)) {
-        (Atom::Var(i), Atom::Var(j)) => i == j,
-        (Atom::Int(m), Atom::Int(n)) => m == n,
-        _ => false
-    }
-}
 
 // An operation on whole numbers of one type (`Prim::Int`).
 pub enum IntOp { Add, Sub, Mul, Div, Rem, Lt, Eq, And, Or, Xor, Shl, Shr, Below, Wadd, Wmul }
@@ -184,12 +174,4 @@ pub fn bind_count(p: &Program, q: usize) -> usize {
         Pat::Ctor(_, ps) => let mut n = 0; let mut k = 0; while({ k < ps.len }) { n = n + bind_count(p, p.nums[ps.start + k]); k = k + 1 }; n,
         _ => 0
     }
-}
-
-// How many locals a clause's patterns bind.
-pub fn binds_of(p: &Program, c: Clause) -> usize {
-    let mut n = 0;
-    let mut k = 0;
-    while({ k < c.pats.len }) { n = n + bind_count(p, p.nums[c.pats.start + k]); k = k + 1 };
-    n
 }

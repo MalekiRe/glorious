@@ -27,7 +27,6 @@ use crate::front::types::infer::{lang_fn, const_type};
 use crate::stage2::core::{
     Span, empty, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, Program, new_program
 };
-use crate::stage2::core::ieee::{f64_of_decimal, f64_narrow};
 use crate::stage2::lower::types::{
     Types, Ty, Data, new_types, intern, list_of, add_data, ctor_fields_of,
     NO, FIXED_NAME, LEN_BASE, FIXED_BASE
@@ -1386,29 +1385,25 @@ fn parse_float_lit(s: &str, neg0: Bool, is_f32: Bool) -> i128 {
     let mut i = 0;
     if(b.len() > 0 and { int(b[0]) == 45 }) { neg = not(neg); i = 1 } else { () };
     let end = if(s.ends_with("f32") or { s.ends_with("f64") }) { b.len() - 3 } else { b.len() };
-    let mut digits = 0i128;
-    let mut sig = 0;
+    let mut digits = 0;
     let mut in_frac = false;
-    let mut frac_digits = 0i128;
-    let mut extra_exp = 0i128;
+    let mut frac_digits = 0;
+    let mut extra_exp = 0;
     while({ i < end and { int(b[i]) != 101 } and { int(b[i]) != 69 } }) {
         let c = int(b[i]);
         if(c >= 48 and { c <= 57 }) {
-            if(sig < 35) {
-                let d = (c - 48) as i128;
-                if(digits != 0i128 or { d != 0i128 }) {
-                    digits = digits * 10i128 + d;
-                    sig = sig + 1
-                } else { () };
-                if(in_frac) { frac_digits = frac_digits + 1i128 } else { () }
+            let d = c - 48;
+            if(digits < 922337203685477580) {
+                if(digits != 0 or { d != 0 }) { digits = digits * 10 + d } else { () };
+                if(in_frac) { frac_digits = frac_digits + 1 } else { () }
             } else {
-                if(not(in_frac)) { extra_exp = extra_exp + 1i128 } else { () }
+                if(not(in_frac)) { extra_exp = extra_exp + 1 } else { () }
             }
         } else if(c == 46) { in_frac = true }
         else { () };
         i = i + 1
     };
-    let mut exp_val = 0i128;
+    let mut exp_val = 0;
     if(i < end and { int(b[i]) == 101 or { int(b[i]) == 69 } }) {
         i = i + 1;
         let mut exp_neg = false;
@@ -1417,18 +1412,18 @@ fn parse_float_lit(s: &str, neg0: Bool, is_f32: Bool) -> i128 {
         else { () };
         while({ i < end }) {
             let c = int(b[i]);
-            if(c >= 48 and { c <= 57 }) { exp_val = exp_val * 10i128 + ((c - 48) as i128) } else { () };
+            if(c >= 48 and { c <= 57 } and { exp_val < 100000 }) { exp_val = exp_val * 10 + (c - 48) } else { () };
             i = i + 1
         };
-        if(exp_neg) { exp_val = 0i128 - exp_val } else { () }
+        if(exp_neg) { exp_val = 0 - exp_val } else { () }
     } else { () };
     let exp10 = exp_val + extra_exp - frac_digits;
-    let mut bits = f64_of_decimal(digits, exp10);
+    let mut bits = if(digits == 0) { 0 } else { f64_of_decimal(digits, exp10) };
     if(is_f32) {
-        bits = f64_narrow(bits);
-        if(neg) { int_xor(bits as i64, 2147483648i64) as i128 } else { bits }
+        bits = f64_narrow(bits, 0);
+        if(neg) { int_xor(bits, 2147483648) as i128 } else { bits as i128 }
     } else {
-        if(neg) { int_xor(bits as i64, -9223372036854775808i64) as i128 } else { bits }
+        if(neg) { int_xor(bits, -9223372036854775808) as i128 } else { bits as i128 }
     }
 }
 

@@ -23,15 +23,6 @@ pub fn put_in(s: &mut HashMap<usize, Bool>, k: usize) { HashMap::insert(s, k, tr
 
 fn has2(s: &HashMap<u128, Bool>, a: usize, b: usize) -> Bool { HashMap::contains_key(s, &key2(a, b)) }
 
-fn vars(p: &Program, s: Span) -> Vec<usize> {
-    let mut out = Vec::new();
-    let mut k = 0;
-    while({ k < s.len }) { match(p.atoms[s.start + k]) { Atom::Var(i) => Vec::push(&mut out, i), _ => () }; k = k + 1 };
-    out
-}
-
-fn atom_var(a: Atom) -> usize { match(a) { Atom::Var(i) => i, _ => NO } }
-
 pub fn sig_of(p: &Program, f: usize) -> Option<Sig> { if(f < p.sigs.len() and { p.sigs[f].known }) { Some(p.sigs[f]) } else { None } }
 
 // How many parameters a function takes (`arity`).
@@ -899,11 +890,6 @@ pub fn escaping(e: &Escapes, p: &Program, c: Clause, ret: Laid, ret_plain: Bool,
 
 // What may outlive the call of every function (`escapingParams`), worked
 // out via reverse-caller worklist until nothing more is found.
-pub fn escaping_params(p: &Program) -> Escapes {
-    let callers = build_callers(p);
-    escaping_params_with(p, &callers)
-}
-
 pub fn escaping_params_with(p: &Program, callers: &Vec<Vec<usize>>) -> Escapes {
     let mut e = new_escapes();
     let nf = p.fns.len();
@@ -1049,11 +1035,6 @@ fn ws_vars_vec(p: &Program, ws: &mut Vec<Bool>, s: Span) {
 
 // The parameters, then captures, of each function that may be written
 // through (`writtenParams`), via reverse-caller worklist.
-pub fn written_params(p: &Program) -> HashMap<u128, Bool> {
-    let callers = build_callers(p);
-    written_params_with(p, &callers)
-}
-
 pub fn written_params_with(p: &Program, callers: &Vec<Vec<usize>>) -> HashMap<u128, Bool> {
     let mut w: HashMap<u128, Bool> = HashMap::new();
     let nf = p.fns.len();
@@ -1503,11 +1484,6 @@ fn ends(p: &Program, out: &Vec<Bool>, lays: Span, np: usize, n0: usize, t0: usiz
 }
 
 // The functions that never give back a value (`divergingFns`), via reverse-caller worklist.
-pub fn diverging_fns(p: &Program) -> Vec<Bool> {
-    let callers = build_callers(p);
-    diverging_fns_with(p, &callers)
-}
-
 pub fn diverging_fns_with(p: &Program, callers: &Vec<Vec<usize>>) -> Vec<Bool> {
     let nf = p.fns.len();
     let mut out_vec: Vec<Bool> = Vec::with_capacity(nf);
@@ -1641,10 +1617,6 @@ pub fn resumed_last_at(p: &mut Program, k: usize, depth: usize, t: usize) -> usi
         Tm::Lend(_, _, _, _, _, b) => step_last(p, k, depth, t, b), Tm::Mem(_, _, b) => step_last(p, k, depth, t, b), Tm::Host(_, _, b) => step_last(p, k, depth, t, b),
         _ => NO
     }
-}
-
-pub fn resumed_last(p: &mut Program, k: usize, t: usize) -> usize {
-    resumed_last_at(p, k, NO, t)
 }
 
 fn step_last(p: &mut Program, k: usize, depth: usize, t: usize, b: usize) -> usize {

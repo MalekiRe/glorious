@@ -83,8 +83,6 @@ pub struct Cx {
     pub impl_sig: HashMap<usize, usize>,
     // A type's own functions, by `TYPE#name` (`TYPE` the type's decl).
     pub inherent: HashMap<String, usize>,
-    // The module of each item by `file#node`.
-    pub item_module: HashMap<String, usize>,
     pub errors: Vec<TErr>,
     // Where an error goes: the file, the statement's byte, the function.
     pub err_file: usize,
@@ -189,11 +187,11 @@ pub fn copy_gx(g: &Gx) -> Gx {
 }
 
 pub fn new_cx(p: &Program) -> Cx {
-    let mut cx = Cx {
+    Cx {
         s: new_store(), gparams: Vec::new(), bounds: Vec::new(), eqs: Vec::new(), sigs: Vec::new(), sig_of: HashMap::new(),
         ctors: Vec::new(), ctor_of: HashMap::new(), fnames: Vec::new(), types: Vec::new(), type_of: HashMap::new(),
         traits: Vec::new(), trait_of: HashMap::new(), anames: Vec::new(), impls: Vec::new(), impl_fns: Vec::new(),
-        impl_sig: HashMap::new(), inherent: HashMap::new(), item_module: HashMap::new(), errors: Vec::new(),
+        impl_sig: HashMap::new(), inherent: HashMap::new(), errors: Vec::new(),
         err_file: NONE, err_stmt: NONE, err_within: String::new(), coercions: Vec::new(), impls_of: HashMap::new(),
         file: 0, module: 0, locals: HashMap::new(), pends: Vec::new(), peqs: Vec::new(), assumed: Vec::new(), litvars: Vec::new(), open_lits: Vec::new(),
         expr_log: Vec::new(), all_expr_tys: Vec::new(), all_bind_tys: Vec::new(), all_call_targs: Vec::new(), record_hover: true,
@@ -202,26 +200,7 @@ pub fn new_cx(p: &Program) -> Cx {
         out_fns: Vec::new(), out_rows: Vec::new(), out_lets: Vec::new(), out_let_texts: Vec::new(), out_spans: Vec::new(), out_texts: Vec::new(), trial_failed: false, effs: Vec::new(), ref_mode: NONE, spread_arms: false, lazy: NONE, index_write: NONE, langs: Vec::new(),
         projs: Vec::new(), consts: Vec::new(),
         main_effs: Vec::new()
-    };
-    // Each item's module.
-    let mut m = 0;
-    while({ m < p.modules.len() }) {
-        let mut i = 0;
-        while({ i < p.modules[m].items.len() }) {
-            let it = p.modules[m].items[i];
-            let n = Tree::inner_item(ftree(p, it.file), it.node);
-            HashMap::insert(&mut cx.item_module, key2(it.file, n), m);
-            i = i + 1
-        };
-        m = m + 1
-    };
-    cx
-}
-
-pub fn key2(a: usize, b: usize) -> String { a.to_string() + "#" + b.to_string().as_str() }
-
-pub fn module_of_item(cx: &Cx, file: usize, node: usize) -> usize {
-    match(HashMap::get(&cx.item_module, &key2(file, node))) { Some(m) => *m, None => 0 }
+    }
 }
 
 // An error, the first said of a place kept.
