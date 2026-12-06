@@ -249,7 +249,7 @@ pub fn cyclic_fns(p: &Program) -> Vec<Bool> {
         Vec::clear(&mut named);
         let cs = p.fns[f];
         let mut ci = 0;
-        while({ ci < cs.len }) { collect_term_fns(p, clause_at(p, cs, ci).body, &mut named); ci = ci + 1 };
+        while({ ci < cs.len }) { refs(p, clause_at(p, cs, ci).body, &mut named); ci = ci + 1 };
         let mut k = 0;
         while({ k < named.len() }) {
             let g = named[k];
@@ -319,18 +319,6 @@ pub fn cyclic_fns(p: &Program) -> Vec<Bool> {
 }
 
 // Reverse call graph: `callers[callee]` lists every `fi` whose body mentions `callee`.
-fn collect_term_fns(p: &Program, t: usize, out: &mut Vec<usize>) {
-    let mut cur = t;
-    while({ cur != NO }) {
-        match(p.tms[cur]) {
-            Tm::Let(Rhs::Closure(f, _), b) => Vec::push(out, f); cur = b,
-            Tm::Handle(r, ops, _, _, b) => push_ops_fns(p, r, ops, out); cur = b,
-            Tm::HandleTail(r, ops, _, _) => push_ops_fns(p, r, ops, out); cur = NO,
-            _ => cur = tm_next(p, cur)
-        }
-    }
-}
-
 pub fn build_callers(p: &Program) -> Vec<Vec<usize>> {
     let nf = p.fns.len();
     let mut callers: Vec<Vec<usize>> = Vec::with_capacity(nf);
@@ -343,7 +331,7 @@ pub fn build_callers(p: &Program) -> Vec<Vec<usize>> {
         Vec::clear(&mut tmp);
         let cs = p.fns[fi];
         let mut ci = 0;
-        while({ ci < cs.len }) { collect_term_fns(p, clause_at(p, cs, ci).body, &mut tmp); ci = ci + 1 };
+        while({ ci < cs.len }) { refs(p, clause_at(p, cs, ci).body, &mut tmp); ci = ci + 1 };
         let mut k = 0;
         while({ k < tmp.len() }) {
             let callee = tmp[k];
@@ -1220,19 +1208,18 @@ pub fn reached_fns(p: &Program, entry: usize, seen: &mut Vec<Bool>) {
     } else { () }
 }
 
-// Of each function, the operations of `ops` it may perform (`performedBy`).
-pub fn performed_by(p: &Program, ops: &HashMap<usize, Bool>) -> HashMap<usize, Vec<usize>> {
+// Of each function, the operations of `ops` it may perform (`performedBy`),
+// reusing the precomputed reverse call graph `callers`.
+pub fn performed_by(p: &Program, ops: &HashMap<usize, Bool>, callers: &Vec<Vec<usize>>) -> HashMap<usize, Vec<usize>> {
     if(HashMap::len(ops) == 0) { HashMap::new() } else {
         let mut out: HashMap<usize, Vec<usize>> = HashMap::new();
-        let mut makers: HashMap<usize, Vec<usize>> = HashMap::new();
         let mut order: Vec<usize> = Vec::new();
         let mut fi = 0;
         while({ fi < p.fns.len() }) {
             let cs = p.fns[fi];
             let mut ci = 0;
             while({ ci < cs.len }) {
-                let body = clause_at(p, cs, ci).body;
-                let mut t = body;
+                let mut t = clause_at(p, cs, ci).body;
                 while({ t != NO }) {
                     match(p.tms[t]) {
                         Tm::Perform(o, _, b) =>
@@ -1250,17 +1237,6 @@ pub fn performed_by(p: &Program, ops: &HashMap<usize, Bool>) -> HashMap<usize, V
                         _ => t = tm_next(p, t)
                     }
                 };
-                let mut rs: Vec<usize> = Vec::new();
-                refs(p, body, &mut rs);
-                let mut z = 0;
-                while({ z < rs.len() }) {
-                    let g = rs[z];
-                    match(HashMap::get_mut(&mut makers, &g)) {
-                        Some(v) => match(Vec::insert(v, 0, fi)) { Ok(_) => (), Err(_) => () },
-                        None => let mut v = Vec::new(); Vec::push(&mut v, fi); HashMap::insert(&mut makers, g, v); ()
-                    };
-                    z = z + 1
-                };
                 ci = ci + 1
             };
             fi = fi + 1
@@ -1269,32 +1245,34 @@ pub fn performed_by(p: &Program, ops: &HashMap<usize, Bool>) -> HashMap<usize, V
         while({ todo.len() > 0 }) {
             let g = match(Vec::pop(&mut todo)) { Some(x) => x, None => 0 };
             let gs = match(HashMap::get(&out, &g)) { Some(v) => copy_nums(v), None => Vec::new() };
-            let ms = match(HashMap::get(&makers, &g)) { Some(v) => copy_nums(v), None => Vec::new() };
-            let mut z = 0;
-            while({ z < ms.len() }) {
-                let f = ms[z];
-                let mut grew = false;
-                match(HashMap::get_mut(&mut out, &f)) {
-                    Some(fs) =>
-                        let mut q = 0;
-                        while({ q < gs.len() }) {
-                            let o = gs[q];
-                            if(not(fs.contains(&o))) { Vec::push(fs, o); grew = true } else { () };
-                            q = q + 1
-                        },
-                    None =>
-                        let mut fs = Vec::new();
-                        let mut q = 0;
-                        while({ q < gs.len() }) {
-                            let o = gs[q];
-                            if(not(fs.contains(&o))) { Vec::push(&mut fs, o); grew = true } else { () };
-                            q = q + 1
-                        };
-                        HashMap::insert(&mut out, f, fs); ()
-                };
-                if(grew) { Vec::push(&mut todo, f) } else { () };
-                z = z + 1
-            }
+            if(g < callers.len()) {
+                let ms = &callers[g];
+                let mut z = 0;
+                while({ z < ms.len() }) {
+                    let f = ms[z];
+                    let mut grew = false;
+                    match(HashMap::get_mut(&mut out, &f)) {
+                        Some(fs) =>
+                            let mut q = 0;
+                            while({ q < gs.len() }) {
+                                let o = gs[q];
+                                if(not(fs.contains(&o))) { Vec::push(fs, o); grew = true } else { () };
+                                q = q + 1
+                            },
+                        None =>
+                            let mut fs = Vec::new();
+                            let mut q = 0;
+                            while({ q < gs.len() }) {
+                                let o = gs[q];
+                                if(not(fs.contains(&o))) { Vec::push(&mut fs, o); grew = true } else { () };
+                                q = q + 1
+                            };
+                            HashMap::insert(&mut out, f, fs); ()
+                    };
+                    if(grew) { Vec::push(&mut todo, f) } else { () };
+                    z = z + 1
+                }
+            } else { () }
         };
         out
     }
@@ -1526,30 +1504,14 @@ pub fn diverging_fns_with(p: &Program, callers: &Vec<Vec<usize>>) -> Vec<Bool> {
 
 // ---------------------------------------------------------------- arms run in place
 
-// Whether local `j` is read anywhere in a term (`tmUses`).
-pub fn tm_uses(p: &Program, j: usize, t: usize) -> Bool {
-    match(p.tms[t]) {
-        Tm::Ret(a) => at_is(a, j),
-        Tm::Let(r, b) => rhs_uses(p, j, r) or { tm_uses(p, j, b) },
-        Tm::Call(f, a, b) => at_is(f, j) or { span_uses(p, j, a) } or { tm_uses(p, j, b) },
-        Tm::Perform(_, a, b) => span_uses(p, j, a) or { tm_uses(p, j, b) },
-        Tm::Tail(f, a) => at_is(f, j) or { span_uses(p, j, a) },
-        Tm::Handle(_, _, cs, th, b) => span_uses(p, j, cs) or { at_is(th, j) } or { tm_uses(p, j, b) },
-        Tm::Raise(_, a) => span_uses(p, j, a),
-        Tm::Label(th, b) => at_is(th, j) or { tm_uses(p, j, b) },
-        Tm::Cancel(th, b) => at_is(th, j) or { tm_uses(p, j, b) },
-        Tm::HandleTail(_, _, cs, th) => span_uses(p, j, cs) or { at_is(th, j) },
-        Tm::LabelTail(th) => at_is(th, j),
-        Tm::Guard(cl, th, b) => at_is(cl, j) or { at_is(th, j) } or { tm_uses(p, j, b) },
-        Tm::Cell(cl, th, b) => at_is(cl, j) or { at_is(th, j) } or { tm_uses(p, j, b) },
-        Tm::CellL(_, cl, th, b) => at_is(cl, j) or { at_is(th, j) } or { tm_uses(p, j, b) },
-        Tm::GuardTail(cl, th) => at_is(cl, j) or { at_is(th, j) },
-        Tm::CellTail(cl, th) => at_is(cl, j) or { at_is(th, j) },
-        Tm::CellTailL(_, cl, th) => at_is(cl, j) or { at_is(th, j) },
-        Tm::Lend(_, r, th, pre, post, b) => at_is(r, j) or { at_is(th, j) } or { span_uses(p, j, pre) } or { span_uses(p, j, post) } or { tm_uses(p, j, b) },
-        Tm::Mem(_, a, b) => span_uses(p, j, a) or { tm_uses(p, j, b) },
-        Tm::Host(_, a, b) => span_uses(p, j, a) or { tm_uses(p, j, b) }
-    }
+// Whether local `j` is read anywhere in a term (`tmUses`), iteratively via `head_uses`.
+pub fn tm_uses(p: &Program, j: usize, t0: usize) -> Bool {
+    let mut t = t0;
+    let mut found = false;
+    while({ not(found) and { t != NO } }) {
+        if(head_uses(p, j, t)) { found = true } else { t = tm_next(p, t) }
+    };
+    found
 }
 
 fn at_is(a: Atom, j: usize) -> Bool { match(a) { Atom::Var(i) => i == j, _ => false } }
@@ -1558,22 +1520,29 @@ fn rhs_uses(p: &Program, j: usize, r: Rhs) -> Bool {
     match(r) { Rhs::Atom(a) => at_is(a, j), Rhs::Prim(_, a) => span_uses(p, j, a), Rhs::Construct(_, a) => span_uses(p, j, a), Rhs::Closure(_, a) => span_uses(p, j, a), Rhs::Place(v, _) => v == j }
 }
 
-// Whether the form `t` itself, without what comes after it, reads `j`.
+// Whether the form `t` itself, without its continuation, reads `j`.
 fn head_uses(p: &Program, j: usize, t: usize) -> Bool {
     match(p.tms[t]) {
+        Tm::Ret(a) => at_is(a, j),
         Tm::Let(r, _) => rhs_uses(p, j, r),
         Tm::Call(f, a, _) => at_is(f, j) or { span_uses(p, j, a) },
+        Tm::Tail(f, a) => at_is(f, j) or { span_uses(p, j, a) },
         Tm::Perform(_, a, _) => span_uses(p, j, a),
+        Tm::Raise(_, a) => span_uses(p, j, a),
         Tm::Handle(_, _, cs, th, _) => span_uses(p, j, cs) or { at_is(th, j) },
+        Tm::HandleTail(_, _, cs, th) => span_uses(p, j, cs) or { at_is(th, j) },
         Tm::Label(th, _) => at_is(th, j),
+        Tm::LabelTail(th) => at_is(th, j),
         Tm::Guard(cl, th, _) => at_is(cl, j) or { at_is(th, j) },
+        Tm::GuardTail(cl, th) => at_is(cl, j) or { at_is(th, j) },
         Tm::Cancel(a, _) => at_is(a, j),
         Tm::Cell(cl, th, _) => at_is(cl, j) or { at_is(th, j) },
         Tm::CellL(_, cl, th, _) => at_is(cl, j) or { at_is(th, j) },
+        Tm::CellTail(cl, th) => at_is(cl, j) or { at_is(th, j) },
+        Tm::CellTailL(_, cl, th) => at_is(cl, j) or { at_is(th, j) },
         Tm::Lend(_, r, th, pre, post, _) => at_is(r, j) or { at_is(th, j) } or { span_uses(p, j, pre) } or { span_uses(p, j, post) },
         Tm::Mem(_, a, _) => span_uses(p, j, a),
-        Tm::Host(_, a, _) => span_uses(p, j, a),
-        _ => false
+        Tm::Host(_, a, _) => span_uses(p, j, a)
     }
 }
 
@@ -1753,7 +1722,7 @@ pub fn fn_size(p: &Program, f: usize) -> usize {
 // The functions a term names (`namedAt.go`), as a set (without O(|fns|) zero-array allocation!).
 pub fn named_in(p: &Program, t: usize) -> HashMap<usize, Bool> {
     let mut tmp: Vec<usize> = Vec::new();
-    collect_term_fns(p, t, &mut tmp);
+    refs(p, t, &mut tmp);
     let mut out: HashMap<usize, Bool> = HashMap::new();
     let mut k = 0;
     while({ k < tmp.len() }) { put_in(&mut out, tmp[k]); k = k + 1 };
@@ -1772,7 +1741,7 @@ pub fn self_named(p: &Program) -> Vec<Bool> {
         let mut k = 0;
         while({ not(any) and { k < cs.len } }) {
             Vec::clear(&mut tmp);
-            collect_term_fns(p, clause_at(p, cs, k).body, &mut tmp);
+            refs(p, clause_at(p, cs, k).body, &mut tmp);
             let mut j = 0;
             while({ not(any) and { j < tmp.len() } }) { if(tmp[j] == fi) { any = true } else { () }; j = j + 1 };
             k = k + 1
@@ -2032,16 +2001,18 @@ pub fn label_thunks_of(p: &Program) -> Vec<Bool> {
                 while({ ci < cs.len }) {
                     let c = clause_at(p, cs, ci);
                     let mut n = s.params.len + s.caps.len + binds_count(p, c);
-                    let mut closures: HashMap<usize, usize> = HashMap::new();
+                    let mut closures: Vec<usize> = Vec::new();
                     let mut t = c.body;
                     while({ t != NO }) {
                         match(p.tms[t]) {
-                            Tm::Let(Rhs::Closure(fn_, _), b) => HashMap::insert(&mut closures, n, fn_); n = n + 1; t = b,
-                            Tm::Label(Atom::Var(lv), b) =>
-                                match(HashMap::get(&closures, &lv)) { Some(fn_) => mark_bool(&mut out, *fn_), None => () };
+                            Tm::Let(Rhs::Closure(fn_, _), b) => set_known(&mut closures, n, fn_); n = n + 1; t = b,
+                            Tm::Label(lv, b) =>
+                                let fn_ = get_known(&closures, lv);
+                                if(fn_ != NO) { mark_bool(&mut out, fn_) } else { () };
                                 n = n + 1; t = b,
-                            Tm::LabelTail(Atom::Var(lv)) =>
-                                match(HashMap::get(&closures, &lv)) { Some(fn_) => mark_bool(&mut out, *fn_), None => () };
+                            Tm::LabelTail(lv) =>
+                                let fn_ = get_known(&closures, lv);
+                                if(fn_ != NO) { mark_bool(&mut out, fn_) } else { () };
                                 t = NO,
                             _ => n = n + 1; t = tm_next(p, t)
                         }

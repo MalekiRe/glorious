@@ -290,50 +290,49 @@ fn check_inner(p: &Program, record_hover: Bool) -> Cx {
         } else { () };
         d = d + 1
     };
-    // Each function of an `extern` block, and each constant, as stage 1
-    // keeps them: a function of no body, a function that works the
-    // constant out (`NAME$const`).
-    d = 0;
-    while({ d < p.decls.len() }) {
-        let f = p.decls[d].file;
-        if(f != NO and { not(p.files[f].library) }) {
-            let k = Tree::kind(ftree(p, f), p.decls[d].node);
-            if(p.decls[d].kind == K_FN and { k == Kind::ExternFn }) {
-                let sig = fn_sig(p, &mut cx, d);
-                let text = show(&cx.s, sig.ty, false);
-                let name = clone(&p.decls[d].global);
-                note_fn(p, &mut cx, name, sig.ty, text)
-            } else { if(p.decls[d].kind == K_CONST and { k == Kind::Const }) {
-                let name = clone(&p.decls[d].global) + "$const";
-                noted(&mut cx, name, String::from("fn() -> ()"))
-            } else { () } }
-        } else { () };
-        d = d + 1
-    };
-    const_blocks(p, &mut cx);
-    // The constants of implementations, `Trait::NAME@Head`; and of each
-    // implementation, its trait's functions and constants with a body it
-    // does not write, at its type (`fillDefaults`).
-    let mut i = 0;
-    while({ i < cx.impls.len() }) {
-        let im = cx.impls[i];
-        if(im.node != NONE and { not(p.files[im.file].library) }) {
-            let cs = Tree::children_of(ftree(p, im.file), im.node, Kind::ImplConst);
-            let mut j = 0;
-            while({ j < cs.len() }) {
-                let mut g = crate::front::types::declare::new_gx(im.module, im.file);
-                crate::front::types::declare::impl_scope(p, &mut cx, im.file, im.node, &mut g);
-                let ty = crate::front::types::declare::type_child(ftree(p, im.file), cs[j]);
-                let t = if(ty == NONE) { cx.s.unit } else { crate::front::types::declare::resolve_type(p, &mut cx, &g, ty) };
-                let name = impl_fn_name(p, &cx, i, Tree::name_text(ftree(p, im.file), cs[j]));
-                let text = String::from("fn() -> ") + show(&cx.s, t, false).as_str();
-                noted(&mut cx, name, text);
-                j = j + 1
-            };
-            if(im.trait_decl != NONE) { defaults_of(p, &mut cx, i) } else { () }
-        } else { () };
-        i = i + 1
-    };
+    // Each function of an `extern` block, each constant, `const { .. }` block,
+    // impl constant, and trait default signature — only needed for LSP/oracle
+    // reporting (`record_hover`).
+    if(record_hover) {
+        d = 0;
+        while({ d < p.decls.len() }) {
+            let f = p.decls[d].file;
+            if(f != NO and { not(p.files[f].library) }) {
+                let k = Tree::kind(ftree(p, f), p.decls[d].node);
+                if(p.decls[d].kind == K_FN and { k == Kind::ExternFn }) {
+                    let sig = fn_sig(p, &mut cx, d);
+                    let text = show(&cx.s, sig.ty, false);
+                    let name = clone(&p.decls[d].global);
+                    note_fn(p, &mut cx, name, sig.ty, text)
+                } else { if(p.decls[d].kind == K_CONST and { k == Kind::Const }) {
+                    let name = clone(&p.decls[d].global) + "$const";
+                    noted(&mut cx, name, String::from("fn() -> ()"))
+                } else { () } }
+            } else { () };
+            d = d + 1
+        };
+        const_blocks(p, &mut cx);
+        let mut i = 0;
+        while({ i < cx.impls.len() }) {
+            let im = cx.impls[i];
+            if(im.node != NONE and { not(p.files[im.file].library) }) {
+                let cs = Tree::children_of(ftree(p, im.file), im.node, Kind::ImplConst);
+                let mut j = 0;
+                while({ j < cs.len() }) {
+                    let mut g = crate::front::types::declare::new_gx(im.module, im.file);
+                    crate::front::types::declare::impl_scope(p, &mut cx, im.file, im.node, &mut g);
+                    let ty = crate::front::types::declare::type_child(ftree(p, im.file), cs[j]);
+                    let t = if(ty == NONE) { cx.s.unit } else { crate::front::types::declare::resolve_type(p, &mut cx, &g, ty) };
+                    let name = impl_fn_name(p, &cx, i, Tree::name_text(ftree(p, im.file), cs[j]));
+                    let text = String::from("fn() -> ") + show(&cx.s, t, false).as_str();
+                    noted(&mut cx, name, text);
+                    j = j + 1
+                };
+                if(im.trait_decl != NONE) { defaults_of(p, &mut cx, i) } else { () }
+            } else { () };
+            i = i + 1
+        }
+    } else { () };
     // The functions of implementations written in the program's files.
     let mut j = 0;
     while({ j < cx.impl_fns.len() }) {
@@ -549,18 +548,6 @@ pub fn type_at(cx: &Cx, file: usize, at: usize) -> Option<String> {
         k = k + 1
     };
     if(best == NONE) { None } else { Some(clone(&cx.out_texts[best])) }
-}
-
-// A function's type, by its name as stage 1 names it.
-pub fn signature_of(cx: &Cx, name: &str) -> Option<String> {
-    let mut k = 0;
-    let mut found = None;
-    while({ found.is_none() and { k < cx.out_fns.len() } }) {
-        let (n, t) = clone(&cx.out_fns[k]);
-        if(n.as_str() == name) { found = Some(t) } else { () };
-        k = k + 1
-    };
-    found
 }
 
 // What is wrong with the types, a line each, as stage 1 says it:

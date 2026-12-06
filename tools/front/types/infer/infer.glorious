@@ -2387,8 +2387,7 @@ fn infer_let(p: &Program, cx: &mut Cx, s: usize) {
     };
     let bt = if(declared == NONE) { vt } else { declared };
     if(pat != NONE) { bind_pat(p, cx, pat, bt) } else { () };
-    let f = cx.file;
-    Vec::push(&mut cx.let_log, (f, s, pat, vt))
+    if(cx.record_hover) { let f = cx.file; Vec::push(&mut cx.let_log, (f, s, pat, vt)) } else { () }
 }
 
 // A block, clauses or a callable as a callable, `want` the callable wanted
