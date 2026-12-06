@@ -1106,8 +1106,11 @@ def nativeBuild (ir out : String) (target : Option Native.Target) (debug library
     -- (LLVM's inliner told to take bigger functions than C's usual: each
     -- block of a Glorious program is a function of its own, and a loop's
     -- body is one only writing it in place makes plain.)
-    let tuning := if debug then #["-O0", "-g", "-Wno-override-module"] else
-      #["-O2", "-mllvm", s!"-inline-threshold={inlineThreshold}", "-mllvm",
+    let optEnv ← IO.getEnv "GLORIOUS_OPT"
+    let tuning := if debug then #["-O0", "-g", "-Wno-override-module"]
+      else if optEnv == some "0" then #["-O0", "-Wno-override-module"]
+      else if optEnv == some "1" then #["-O1", "-Wno-override-module"]
+      else #["-O2", "-mllvm", s!"-inline-threshold={inlineThreshold}", "-mllvm",
         s!"-inlinehint-threshold={onceThreshold}", "-Wno-override-module"]
     if library then
       -- (The program's object put in a copy of the runtime's archive.)

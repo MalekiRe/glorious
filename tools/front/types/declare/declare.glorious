@@ -113,6 +113,7 @@ pub struct Cx {
     pub expr_log: Vec<(usize, usize, usize)>,
     pub all_expr_tys: Vec<(usize, usize, usize)>,
     pub all_bind_tys: Vec<(usize, usize, usize)>,
+    pub all_call_targs: Vec<(usize, usize, Vec<usize>)>,
     pub record_hover: Bool,
     pub fn_saved: HashMap<usize, usize>,
     pub saved_locals: Vec<HashMap<usize, usize>>,
@@ -174,7 +175,8 @@ pub struct Cx {
     pub sites: Vec<Site>,
     pub fn_bounds: Vec<(String, Vec<(String, usize)>)>,
     pub fn_givens: Vec<Vec<(usize, usize, usize)>>,
-    pub out_bounds: Vec<String>
+    pub out_bounds: Vec<String>,
+    pub main_effs: Vec<usize>
 }
 
 // What is asked of a type: that `subject` has `trait_decl` at `args` (a
@@ -234,13 +236,13 @@ pub fn new_cx(p: &Program) -> Cx {
         impl_sig: HashMap::new(), inherent: HashMap::new(), item_module: HashMap::new(), errors: Vec::new(),
         err_file: NONE, err_stmt: NONE, err_within: String::new(), coercions: Vec::new(), impls_of: HashMap::new(),
         file: 0, module: 0, locals: HashMap::new(), pends: Vec::new(), peqs: Vec::new(), assumed: Vec::new(), litvars: Vec::new(), open_lits: Vec::new(),
-        expr_log: Vec::new(), all_expr_tys: Vec::new(), all_bind_tys: Vec::new(), record_hover: true,
+        expr_log: Vec::new(), all_expr_tys: Vec::new(), all_bind_tys: Vec::new(), all_call_targs: Vec::new(), record_hover: true,
         fn_saved: HashMap::new(), saved_locals: Vec::new(), saved_log: Vec::new(), saved_lits: Vec::new(), saved_quiet: Vec::new(),
         let_log: Vec::new(), bind_log: Vec::new(), self_ty: NONE, ret_ty: NONE, gx_names: Vec::new(), gx_tys: Vec::new(),
         out_fns: Vec::new(), out_rows: Vec::new(), out_lets: Vec::new(), out_let_texts: Vec::new(), out_spans: Vec::new(), out_texts: Vec::new(), trial_failed: false, effs: Vec::new(), ref_mode: NONE, spread_arms: false, lazy: NONE, index_write: NONE, langs: Vec::new(),
         projs: Vec::new(), consts: Vec::new(),
         own: Vec::new(), givens: Vec::new(), needs: Vec::new(), need_dicts: Vec::new(), asks: Vec::new(), last_ask: NONE,
-        sites: Vec::new(), fn_bounds: Vec::new(), fn_givens: Vec::new(), out_bounds: Vec::new()
+        sites: Vec::new(), fn_bounds: Vec::new(), fn_givens: Vec::new(), out_bounds: Vec::new(), main_effs: Vec::new()
     };
     // Each item's module.
     let mut m = 0;

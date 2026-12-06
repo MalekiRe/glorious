@@ -89,7 +89,7 @@ fn main() {
         };
         if(not(ok) or { cmd.is_empty() } or { path.is_empty() }) { fail(64i32, USAGE) } else {
             let t0 = monotonic();
-            let p = load(path.as_str(), library.as_str());
+            let mut p = load(path.as_str(), library.as_str());
             let ns = names_said(&p);
             if(ns.len() > 0) { fail(1i32, ns[0].as_str()) } else { () };
             let mut cx = check_types(&p);
@@ -99,7 +99,7 @@ fn main() {
             let us = uses_said(&p, &ux);
             if(us.len() > 0) { fail(1i32, us[0].as_str()) } else { () };
             let t1 = monotonic();
-            let mut d = lower_direct(&p, &mut cx);
+            let mut d = lower_direct(&mut p, &mut cx);
             if(not(d.error.is_empty())) { fail(3i32, (String::from("glorious2: ") + d.error.as_str()).as_str()) } else { () };
             let mut prog = replace(&mut d.program, new_program());
             let mut tys = replace(&mut d.types, new_types());

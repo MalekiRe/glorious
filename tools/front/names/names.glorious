@@ -27,7 +27,7 @@ use std::hash::{HashMap};
 use crate::front::syntax::{Kind, Tree};
 use model::{new_program, is_library_path, is_prelude_path, space_of, dglobal, ftree};
 use scope::{gather, declare, scope_of, unit_order, find_cycle, no_at, error};
-use body::{module_items};
+use body::{module_items, file_items_in_module};
 
 // The program whose first module is the file `path`, the library read from
 // the directory `library`, its names resolved.
@@ -66,6 +66,20 @@ pub fn resolve(files: Vec<File>) -> Program {
     // (By file and place, for `refers_at`.)
     Vec::sort_by(&mut p.refs, fn(a, b) { a.file < b.file or { a.file == b.file and { a.start < b.start } } });
     p
+}
+
+// Lazily resolve all item bodies in a single library file on demand (used by
+// `stage2::direct` so unused stdlib/prelude files cost zero upfront work).
+pub fn resolve_library_file(p: &mut Program, file: usize) {
+    let err_len = p.errors.len();
+    let mut m = 0;
+    while({ m < p.modules.len() }) {
+        if(m == 0 or { p.modules[m].file == file }) { file_items_in_module(p, m, file) } else { () };
+        m = m + 1
+    };
+    while({ p.errors.len() > err_len }) { Vec::pop(&mut p.errors); () };
+    Vec::sort_by(&mut p.refs, fn(a, b) { a.file < b.file or { a.file == b.file and { a.start < b.start } } });
+    ()
 }
 
 // Does the first module say `#![no_std]` or `#![no_implicit_prelude]`.

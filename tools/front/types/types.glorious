@@ -191,20 +191,24 @@ fn whole_numbers() -> String {
         out.push_str("impl Mul for "); out.push_str(t); out.push_str(" { fn *(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" "); out.push_str(op("int_mul").as_str()); out.push_str(" }\n");
         out.push_str("impl Div for "); out.push_str(t); out.push_str(" { fn /(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" "); out.push_str(op("int_div").as_str()); out.push_str(" }\n");
         out.push_str("impl Rem for "); out.push_str(t); out.push_str(" { fn %(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" "); out.push_str(op("int_rem").as_str()); out.push_str(" }\n");
-        if(signed) { out.push_str("impl Neg for "); out.push_str(t); out.push_str(" { fn negate(a: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { a } }\n") } else { () };
+        if(signed) { out.push_str("impl Neg for "); out.push_str(t); out.push_str(" { fn negate(a: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { int_sub(0"); out.push_str(t); out.push_str(", a) } }\n") } else { () };
         out.push_str("impl Eq for "); out.push_str(t); out.push_str(" { fn ==(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> Bool { bool(int_eq(a, b)) } }\n");
         out.push_str("impl Ord for "); out.push_str(t); out.push_str(" { fn <(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> Bool { bool(int_lt(a, b)) } }\n");
         out.push_str("impl Bits for "); out.push_str(t); out.push_str(" {\n");
-        out.push_str("    fn bit_and(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { a }\n");
-        out.push_str("    fn bit_or(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { a }\n");
-        out.push_str("    fn bit_xor(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { a }\n");
-        out.push_str("    fn shl(a: "); out.push_str(t); out.push_str(", n: i64) -> "); out.push_str(t); out.push_str(" { a }\n");
-        out.push_str("    fn shr(a: "); out.push_str(t); out.push_str(", n: i64) -> "); out.push_str(t); out.push_str(" { a }\n}\n");
-        out.push_str("impl Step for "); out.push_str(t); out.push_str(" { fn step_up(a: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { a } }\n");
+        out.push_str("    fn bit_and(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { int_and(a, b) }\n");
+        out.push_str("    fn bit_or(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { int_or(a, b) }\n");
+        out.push_str("    fn bit_xor(a: "); out.push_str(t); out.push_str(", b: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { int_xor(a, b) }\n");
+        out.push_str("    fn shl(a: "); out.push_str(t); out.push_str(", n: i64) -> "); out.push_str(t); out.push_str(" { int_shl(a, n as "); out.push_str(t); out.push_str(") }\n");
+        out.push_str("    fn shr(a: "); out.push_str(t); out.push_str(", n: i64) -> "); out.push_str(t); out.push_str(" { int_shr(a, n as "); out.push_str(t); out.push_str(") }\n}\n");
+        out.push_str("impl Step for "); out.push_str(t); out.push_str(" { fn step_up(a: "); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { int_add(a, 1"); out.push_str(t); out.push_str(") } }\n");
         out.push_str("impl ToInt for "); out.push_str(t); out.push_str(" { fn int(x: "); out.push_str(t); out.push_str(") -> i64 { x as i64 } }\n");
         out.push_str("impl Whole for "); out.push_str(t); out.push_str(" {\n    fn whole(x: "); out.push_str(t); out.push_str(") -> i128 { x as i128 }\n    fn of_whole(n: i128) -> "); out.push_str(t); out.push_str(" { n as "); out.push_str(t); out.push_str(" }\n}\n");
-        out.push_str("impl Display for "); out.push_str(t); out.push_str(" { fn fmt(x: &"); out.push_str(t); out.push_str(", out: &mut Formatter) { () } }\n");
-        out.push_str("impl Debug for "); out.push_str(t); out.push_str(" { fn fmt(x: &"); out.push_str(t); out.push_str(", out: &mut Formatter) { () } }\n");
+        let shown = if(t == "u128") { String::from("write_unsigned(out, *x)") }
+            else if(t == "u64" or { t == "usize" }) { String::from("let v = *x; if(v <= 9223372036854775807") + t + ") { write_small(out, v as i64) } else { write_whole(out, v as i128) }" }
+            else if(t == "i128") { String::from("write_whole(out, *x as i128)") }
+            else { String::from("write_small(out, *x as i64)") };
+        out.push_str("impl Display for "); out.push_str(t); out.push_str(" { fn fmt(x: &"); out.push_str(t); out.push_str(", out: &mut Formatter) { "); out.push_str(shown.as_str()); out.push_str(" } }\n");
+        out.push_str("impl Debug for "); out.push_str(t); out.push_str(" { fn fmt(x: &"); out.push_str(t); out.push_str(", out: &mut Formatter) { "); out.push_str(shown.as_str()); out.push_str(" } }\n");
         out.push_str("impl Clone for "); out.push_str(t); out.push_str(" { fn clone(v: &"); out.push_str(t); out.push_str(") -> "); out.push_str(t); out.push_str(" { *v } }\n");
         if(t != "i64") { out.push_str("fn "); out.push_str(t); out.push_str("(n: i64) -> "); out.push_str(t); out.push_str(" { n as "); out.push_str(t); out.push_str(" }\n") } else { () };
         k = k + 1
@@ -346,6 +350,59 @@ fn check_inner(p: &Program, record_hover: Bool) -> Cx {
         j = j + 1
     };
     cx
+}
+
+// Lazily typecheck one library function / default trait method / impl function
+// on demand for `stage2::direct` so `cx.all_expr_tys` and `cx.all_bind_tys`
+// are populated without paying to typecheck unused stdlib bodies.
+pub fn check_library_item(p: &Program, cx: &mut Cx, decl: usize, impl_fn_idx: usize) {
+    let err_len = cx.errors.len();
+    let prev_hover = cx.record_hover;
+    cx.record_hover = false;
+    if(impl_fn_idx != NONE) {
+        let (ii, node) = cx.impl_fns[impl_fn_idx];
+        let im = cx.impls[ii];
+        if(Tree::fn_body(ftree(p, im.file), node).is_some()) {
+            let sig = impl_fn_sig(p, cx, impl_fn_idx);
+            let name = impl_fn_name(p, cx, ii, Tree::name_text(ftree(p, im.file), node));
+            cx.own = impl_needs(p, cx, ii, sig);
+            check_fn(p, cx, im.file, im.module, node, name, sig, sig.self_ty, im.bstart, im.blen, false)
+        } else { () }
+    } else if(decl != NONE) {
+        let f = p.decls[decl].file;
+        let kind = p.decls[decl].kind;
+        let node = p.decls[decl].node;
+        if(f != NO and { Tree::fn_body(ftree(p, f), node).is_some() }) {
+            if(kind == K_METHOD) {
+                let tr = p.decls[decl].owner;
+                let ti = trait_info(p, cx, tr);
+                let sig = method_sig(p, cx, decl);
+                let mut targs = Vec::new();
+                let mut k = 0;
+                while({ k < ti.glen }) { let x = param(&mut cx.s, k + 1); Vec::push(&mut targs, x); k = k + 1 };
+                let a = tuple(&mut cx.s, &targs);
+                let subject = param(&mut cx.s, 0);
+                let es = cx.eqs.len();
+                let given = cx.bounds.len();
+                Vec::push(&mut cx.bounds, BoundI { subject: subject, trait_decl: tr, args: a, eq_start: es, eq_len: 0, callable: false });
+                let name = String::from("%default:") + p.decls[tr].global.as_str() + "::" + p.decls[decl].name.as_str();
+                let st = sig.self_ty;
+                cx.own = Vec::new();
+                Vec::push(&mut cx.own, (tr, subject, a));
+                check_fn(p, cx, f, p.decls[decl].home, node, name, sig, st, given, 1, true)
+            } else if((kind == K_FN or { kind == K_BLOCK_FN }) and { Tree::kind(ftree(p, f), node) == Kind::Fn }) {
+                let sig = fn_sig(p, cx, decl);
+                let name = clone(&p.decls[decl].global);
+                let module = p.decls[decl].home;
+                let outer = if(p.decls[decl].own_type.len() > 0) { crate::front::types::dicts::impl_param_count(p, decl) } else { 0 };
+                cx.own = fn_needs(p, cx, sig, outer, true);
+                check_fn(p, cx, f, module, node, name, sig, sig.self_ty, 0, 0, true)
+            } else { () }
+        } else { () }
+    } else { () };
+    while({ cx.errors.len() > err_len }) { Vec::pop(&mut cx.errors); () };
+    cx.record_hover = prev_hover;
+    ()
 }
 
 // A function found that performs nothing: its type shown, and `{}`.

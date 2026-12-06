@@ -1082,7 +1082,7 @@ fn record_expr(p: &mut Program, cx: &mut Cx, n: usize) {
     let mut gave: Vec<Seg> = Vec::new();
     let mut j = 0;
     while({ j < parts.len() }) {
-        let c = parts[j];
+        let c = Tree::inner_item(ftree(p, cx.file), parts[j]);
         let ck = kind_of(p, cx, c);
         if(j == 0 and { ck == Kind::NameExpr }) {
             let segs = segs_of(ftree(p, cx.file), c);
@@ -1356,6 +1356,22 @@ pub fn module_items(p: &mut Program, m: usize) {
     }
 }
 
+// Resolve only the items of module `m` that live in `file` (needed for
+// prelude files, which all share module 0).
+pub fn file_items_in_module(p: &mut Program, m: usize, file: usize) {
+    let count = p.modules[m].items.len();
+    let mut i = 0;
+    while({ i < count }) {
+        let it = item_at(p, m, i);
+        if(it.file == file) {
+            let mut cx = new_cx(m, it.file);
+            let n = Tree::inner_item(ftree(p, it.file), it.node);
+            item(p, &mut cx, n)
+        } else { () };
+        i = i + 1
+    }
+}
+
 fn item(p: &mut Program, cx: &mut Cx, n: usize) {
     let k = kind_of(p, cx, n);
     let m = cx.module;
@@ -1431,7 +1447,7 @@ fn extern_types(p: &mut Program, cx: &mut Cx, n: usize) {
     let parts = kids(p, cx, n);
     let mut j = 0;
     while({ j < parts.len() }) {
-        let c = parts[j];
+        let c = Tree::inner_item(ftree(p, cx.file), parts[j]);
         let ck = kind_of(p, cx, c);
         let segs = if(ck == Kind::PathType) { segs_of(ftree(p, cx.file), c) } else { Vec::new() };
         if(segs.len() > 0 and { c_type(segs[segs.len() - 1].text.as_str()) }) { () }
@@ -1452,7 +1468,7 @@ fn declared_types(p: &mut Program, cx: &mut Cx, n: usize, decl: Bool) {
     let parts = kids(p, cx, n);
     let mut j = 0;
     while({ j < parts.len() }) {
-        let c = parts[j];
+        let c = Tree::inner_item(ftree(p, cx.file), parts[j]);
         let ck = kind_of(p, cx, c);
         if(ck == Kind::Variant or { ck == Kind::TupleFields } or { ck == Kind::RecordFields } or { ck == Kind::Field } or { ck == Kind::EffectOp }
             or { ck == Kind::Params } or { ck == Kind::Param } or { ck == Kind::RetType }) { declared_types(p, cx, c, decl) }
@@ -1487,7 +1503,7 @@ fn trait_item(p: &mut Program, cx: &mut Cx, n: usize) {
     };
     j = 0;
     while({ j < parts.len() }) {
-        let c = parts[j];
+        let c = Tree::inner_item(ftree(p, cx.file), parts[j]);
         let ck = kind_of(p, cx, c);
         if(ck == Kind::PathType) { path_type(p, cx, c, S_TRAIT, false) }
         else if(ck == Kind::Bounds) { bounds(p, cx, c, "Self") }
@@ -1605,7 +1621,7 @@ fn impl_item(p: &mut Program, cx: &mut Cx, n: usize) {
     let head = if(head_decl != NO) { clone(dglobal(p, head_decl)) } else { head_spelled(p, cx, n) };
     j = 0;
     while({ j < parts.len() }) {
-        let c = parts[j];
+        let c = Tree::inner_item(ftree(p, cx.file), parts[j]);
         let ck = kind_of(p, cx, c);
         if(ck == Kind::Fn) {
             let mname = String::from(Tree::name_text(ftree(p, cx.file), c));

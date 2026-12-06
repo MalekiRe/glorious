@@ -195,6 +195,21 @@ fn tok_place(p: &P, k: usize) -> usize { if(k < p.sig.len()) { p.sig[k] } else {
 fn here(p: &P) -> usize { tok_place(p, p.at) }
 // Whether the token before the next is `,`.
 fn after_comma(p: &P) -> Bool { p.at >= 1 and { sig_is_p(p, p.at - 1, ",") } }
+fn starts_upper(s: &str) -> Bool {
+    let b = s.as_bytes();
+    b.len() > 0 and { int(b[0]) >= 65 } and { int(b[0]) <= 90 }
+}
+fn looks_like_record_pat(p: &P, i: usize) -> Bool {
+    record_at(p, i) or { starts_upper(sig_text(p, i)) }
+}
+fn looks_like_record_expr(p: &P) -> Bool {
+    last_is_record(p) or {
+        starts_upper(sig_text(p, p.last_name)) and {
+            (cl(p, 1) == IDENT and { is_p(p, 2, ":") or { is_p(p, 2, ",") } })
+            or { is_p(p, 1, "}") }
+        }
+    }
+}
 fn record_at(p: &P, i: usize) -> Bool { is_record(p, sig_text(p, i)) }
 fn last_is_record(p: &P) -> Bool { is_record(p, sig_text(p, p.last_name)) }
 fn to_here(p: &P, from: usize) -> String { sig_span_text(p, from, p.at) }
@@ -1497,7 +1512,7 @@ fn pattern_rest(p: &mut P) -> Bool {
             bump(p);
             pattern_list(p);
             finish(p, m, Kind::CtorPat)
-        } else if(is_p(p, 0, "{") and { record_at(p, last) }) {
+        } else if(is_p(p, 0, "{") and { looks_like_record_pat(p, last) }) {
             bump(p);
             let mut going = true;
             while({ going }) {
@@ -1807,7 +1822,7 @@ fn parse_postfix(p: &mut P, no_block: Bool) -> i64 {
             shape = S_CALL
         }
         else if(is_p(p, 0, "{")) {
-            if((shape == S_NAME or { shape == S_QNAME }) and { last_is_record(p) }) {
+            if((shape == S_NAME or { shape == S_QNAME }) and { looks_like_record_expr(p) }) {
                 bump(p);
                 let mut more = true;
                 while({ more }) {

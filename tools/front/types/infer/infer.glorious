@@ -972,6 +972,10 @@ fn decl_type(p: &Program, cx: &mut Cx, d: usize, explicit: &Vec<usize>, at: usiz
     if(k == K_FN or { k == K_BLOCK_FN }) {
         let sig = fn_sig(p, cx, d);
         let args = inst_args(cx, sig, explicit);
+        if(args.len() > 0) {
+            let f = cx.file;
+            Vec::push(&mut cx.all_call_targs, (f, at, clone(&args)))
+        } else { () };
         let t = instantiate_at(p, cx, sig, &args, at);
         ask_fn(p, cx, d, sig, &args, at);
         t
@@ -1772,6 +1776,10 @@ fn type_path(p: &Program, cx: &mut Cx, n: usize) -> usize {
                     let self_at = subst(&mut cx.s, sig.self_ty, &args);
                     if(could(&cx.s, self_at, written)) {
                         unify(&mut cx.s, self_at, written);
+                        if(args.len() > 0) {
+                            let f = cx.file;
+                            Vec::push(&mut cx.all_call_targs, (f, at, clone(&args)))
+                        } else { () };
                         found = instantiate_at(p, cx, sig, &args, at);
                         ask_fn(p, cx, d, sig, &args, at)
                     } else { () }
@@ -1910,7 +1918,7 @@ fn lang_method(p: &Program, cx: &mut Cx, key: &str) -> usize {
 }
 
 // The function the compiler knows by `key` (`#[lang(key)]`).
-fn lang_fn(p: &Program, cx: &mut Cx, key: &str) -> usize {
+pub fn lang_fn(p: &Program, cx: &mut Cx, key: &str) -> usize {
     let tag = String::from("fn:") + key;
     let mut found = NONE;
     let mut k = 0;
@@ -2911,6 +2919,11 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
             } else { () };
             let said = crate::front::types::model::collapse(&cx.s, &said_effs);
             let done = crate::front::types::model::collapse(&cx.s, &cx.effs);
+            if(name.as_str() == "main") {
+                cx.main_effs = Vec::new();
+                let mut mi = 0;
+                while({ mi < done.len() }) { Vec::push(&mut cx.main_effs, done[mi]); mi = mi + 1 }
+            } else { () };
             let mut taken = Vec::new();
             k = 0;
             while({ k < said.len() }) { Vec::push(&mut taken, false); k = k + 1 };
