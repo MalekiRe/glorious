@@ -1,0 +1,537 @@
+// LLVM IR symbol reference scanning, dead-code elimination (`live_only`),
+// and contiguous line-balanced sharding (`split_module_shards`) for parallel
+// `clang` compilation and ThinLTO.
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::stage2::native::analysis::{NO};
+
+fn is_ir_ref_char(c: i64) -> Bool {
+    (c >= 48 and { c <= 57 }) or { c >= 65 and { c <= 90 } } or { c >= 97 and { c <= 122 } }
+        or { c == 95 } or { c == 46 } or { c == 36 } or { c == 45 }
+}
+
+pub fn push_all(o: &mut Vec<String>, v: &Vec<String>) {
+    let mut k = 0;
+    while({ k < v.len() }) { Vec::push(o, clone(&v[k])); k = k + 1 }
+}
+
+pub fn join_lines(v: &Vec<String>, sep: &str) -> String {
+    let mut total = 0;
+    let sep_len = sep.len();
+    let mut k = 0;
+    while({ k < v.len() }) {
+        if(k > 0) { total = total + sep_len } else { () };
+        total = total + v[k].len();
+        k = k + 1
+    };
+    let mut o = String::with_capacity(total);
+    k = 0;
+    while({ k < v.len() }) { if(k > 0) { o.push_str(sep) } else { () }; o.push_str(v[k].as_str()); k = k + 1 };
+    o
+}
+
+// The names a line of IR refers to by `@` (`irRefs`).
+pub fn ir_refs(line: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if(line.starts_with(";")) { out } else {
+        let b = line.as_bytes();
+        let mut i = 0;
+        while({ i < b.len() }) {
+            if(int(b[i]) == 64) {
+                let start = i + 1;
+                let mut j = start;
+                while({ j < b.len() and { is_ir_ref_char(int(b[j])) } }) { j = j + 1 };
+                if(j > start) { Vec::push(&mut out, String::from(line.slice(start, j))) } else { () };
+                i = j
+            } else { i = i + 1 }
+        };
+        out
+    }
+}
+
+// References to `@name` on one non-comment LLVM IR line: each `(name, isAddrTaken)`
+// (`lineAtRefs`).
+pub fn line_at_refs(line: &str) -> Vec<(String, Bool)> {
+    let mut out: Vec<(String, Bool)> = Vec::new();
+    if(line.starts_with(";") or { line.starts_with("define ") } or { line.starts_with("declare ") }) { out } else {
+        let b = line.as_bytes();
+        let mut prev_start = 0;
+        let mut i = 0;
+        while({ i < b.len() }) {
+            if(int(b[i]) == 64) {
+                let prev = line.slice(prev_start, i);
+                let start = i + 1;
+                let mut j = start;
+                while({ j < b.len() and { is_ir_ref_char(int(b[j])) } }) { j = j + 1 };
+                if(j > start) {
+                    let name = line.slice(start, j);
+                    let after_lp = j < b.len() and { int(b[j]) == 40 };
+                    let mut is_direct = false;
+                    if(after_lp) {
+                        let pb = prev.as_bytes();
+                        let mut last_call = NO;
+                        let mut p = 0;
+                        while({ p + 5 <= pb.len() }) {
+                            if(int(pb[p]) == 99 and { int(pb[p + 1]) == 97 } and { int(pb[p + 2]) == 108 } and { int(pb[p + 3]) == 108 } and { int(pb[p + 4]) == 32 }) {
+                                last_call = p + 5
+                            } else { () };
+                            p = p + 1
+                        };
+                        if(last_call != NO) {
+                            let mut has_lp = false;
+                            p = last_call;
+                            while({ not(has_lp) and { p < pb.len() } }) { if(int(pb[p]) == 40) { has_lp = true } else { () }; p = p + 1 };
+                            is_direct = not(has_lp)
+                        } else { () }
+                    } else { () };
+                    Vec::push(&mut out, (String::from(name), not(is_direct)))
+                } else { () };
+                prev_start = i + 1;
+                i = i + 1
+            } else { i = i + 1 }
+        };
+        out
+    }
+}
+
+struct LiveBlock { name: String, first: usize, last: usize, kept: Bool }
+
+// Drop unreferenced internal/private functions (`liveOnly`).
+pub fn live_only(fns: &Vec<String>, rest: &Vec<String>) -> Vec<String> {
+    let mut blocks: Vec<LiveBlock> = Vec::new();
+    let mut outside: Vec<String> = Vec::new();
+    let mut i = 0;
+    while({ i < fns.len() }) {
+        let l = fns[i].as_str();
+        if(l.starts_with("define ")) {
+            let mut j = i;
+            while({ j < fns.len() and { fns[j].as_str() != "}" } }) { j = j + 1 };
+            let name = match(l.find("@")) {
+                Some(ap) =>
+                    let sub = l.slice(ap + 1, l.len());
+                    let ep = match(sub.find("(")) { Some(p) => p, None => sub.len() };
+                    String::from(sub.slice(0, ep)),
+                None => String::new()
+            };
+            let is_int = l.find(" internal ").is_some() or { l.find(" private ").is_some() };
+            let kept = not(is_int) or { name.is_empty() } or { name.as_str().starts_with("\"") };
+            let first = if(i > 0 and { fns[i - 1].as_str().starts_with("; @") }) { i - 1 } else { i };
+            Vec::push(&mut blocks, LiveBlock { name: name, first: first, last: j, kept: kept });
+            i = j + 1
+        } else {
+            let is_hdr_comment = i + 1 < fns.len() and { l.starts_with("; @") } and { fns[i + 1].as_str().starts_with("define ") };
+            if(not(is_hdr_comment)) { Vec::push(&mut outside, clone(&fns[i])) } else { () };
+            i = i + 1
+        }
+    };
+    let mut index: HashMap<String, usize> = HashMap::new();
+    let mut live: Vec<Bool> = Vec::new();
+    let mut todo: Vec<usize> = Vec::new();
+    let mut k = 0;
+    while({ k < blocks.len() }) {
+        let b = &blocks[k];
+        HashMap::insert(&mut index, clone(&b.name), k);
+        Vec::push(&mut live, b.kept);
+        if(b.kept) { Vec::push(&mut todo, k) } else { () };
+        k = k + 1
+    };
+    k = 0;
+    while({ k < rest.len() }) {
+        let rs = ir_refs(rest[k].as_str());
+        let mut r = 0;
+        while({ r < rs.len() }) {
+            match(HashMap::get(&index, &rs[r])) {
+                Some(ix) => if(not(live[*ix])) { Vec::replace(&mut live, *ix, true); Vec::push(&mut todo, *ix) } else { () },
+                None => ()
+            };
+            r = r + 1
+        };
+        k = k + 1
+    };
+    k = 0;
+    while({ k < outside.len() }) {
+        let rs = ir_refs(outside[k].as_str());
+        let mut r = 0;
+        while({ r < rs.len() }) {
+            match(HashMap::get(&index, &rs[r])) {
+                Some(ix) => if(not(live[*ix])) { Vec::replace(&mut live, *ix, true); Vec::push(&mut todo, *ix) } else { () },
+                None => ()
+            };
+            r = r + 1
+        };
+        k = k + 1
+    };
+    while({ todo.len() > 0 }) {
+        let bk = match(Vec::pop(&mut todo)) { Some(x) => x, None => 0 };
+        let first = blocks[bk].first;
+        let last = blocks[bk].last;
+        let mut j = first;
+        while({ j < last }) {
+            let rs = ir_refs(fns[j].as_str());
+            let mut r = 0;
+            while({ r < rs.len() }) {
+                match(HashMap::get(&index, &rs[r])) {
+                    Some(ix) => if(not(live[*ix])) { Vec::replace(&mut live, *ix, true); Vec::push(&mut todo, *ix) } else { () },
+                    None => ()
+                };
+                r = r + 1
+            };
+            j = j + 1
+        }
+    };
+    let mut all_live = true;
+    k = 0;
+    while({ all_live and { k < live.len() } }) { all_live = live[k]; k = k + 1 };
+    if(all_live) {
+        let mut copy: Vec<String> = Vec::with_capacity(fns.len());
+        push_all(&mut copy, fns);
+        copy
+    } else {
+        let mut out: Vec<String> = Vec::new();
+        let mut at_ = 0;
+        k = 0;
+        while({ k < blocks.len() }) {
+            let first = blocks[k].first;
+            let last = blocks[k].last;
+            let mut j = at_;
+            while({ j < first }) { Vec::push(&mut out, clone(&fns[j])); j = j + 1 };
+            if(live[k]) {
+                j = first;
+                while({ j <= last and { j < fns.len() } }) { Vec::push(&mut out, clone(&fns[j])); j = j + 1 }
+            } else { () };
+            at_ = last + 1;
+            k = k + 1
+        };
+        let mut j = at_;
+        while({ j < fns.len() }) { Vec::push(&mut out, clone(&fns[j])); j = j + 1 };
+        out
+    }
+}
+
+fn ext_define_hdr(l: &str) -> String {
+    if(l.starts_with("define internal ")) { String::from("define ") + l.slice(16, l.len()) }
+    else if(l.starts_with("define private ")) { String::from("define ") + l.slice(15, l.len()) }
+    else { String::from(l) }
+}
+
+fn ext_global_def(l: &str) -> String {
+    match(l.find(" = private ")) {
+        Some(p) => String::from(l.slice(0, p)) + " = " + l.slice(p + 11, l.len()),
+        None => match(l.find(" = internal ")) {
+            Some(p) => String::from(l.slice(0, p)) + " = " + l.slice(p + 12, l.len()),
+            None => String::from(l)
+        }
+    }
+}
+
+fn global_sym_name(l: &str) -> String {
+    if(l.starts_with("@")) {
+        let ep = match(l.find(" =")) { Some(p) => p, None => match(l.find(" ")) { Some(p) => p, None => l.len() } };
+        String::from(l.slice(1, ep))
+    } else { String::new() }
+}
+
+fn ext_global_decl(gname: &str) -> String {
+    if(gname == "glo3_handlers") { String::from("@glo3_handlers = external thread_local(localexec) global [7 x i64], align 8") }
+    else if(gname == "glo3_scopes") { String::from("@glo3_scopes = external thread_local(localexec) global i64, align 8") }
+    else { String::from("@") + gname + " = external global i8" }
+}
+
+fn fn_decl_of(ext_hdr: &str) -> String {
+    match(ext_hdr.find("(")) {
+        Some(op) =>
+            let rest = ext_hdr.slice(op, ext_hdr.len());
+            match(rest.find(")")) {
+                Some(cp) => String::from("declare ") + ext_hdr.slice(7, op + cp + 1),
+                None => String::new()
+            },
+        None => String::new()
+    }
+}
+
+fn is_alwaysinline_hdr(l: &str) -> Bool {
+    l.find(" alwaysinline ").is_some() or { l.ends_with(" alwaysinline {") }
+}
+
+fn is_pinned_shard0(name: &str) -> Bool {
+    name == "glo3_entry" or { name == "glo3_handlers_at" } or { name == "glo3_release" }
+        or { name == "glo3_drop_callable" } or { name == "glo3_fn_name_at" }
+        or { name.starts_with("glo3_adapt") } or { name == "main" }
+}
+
+fn collect_refs_lines(lines: &Vec<String>, first: usize, last_incl: usize, out: &mut HashMap<String, Bool>) {
+    let mut j = first;
+    while({ j <= last_incl and { j < lines.len() } }) {
+        let rs = ir_refs(lines[j].as_str());
+        let mut r = 0;
+        while({ r < rs.len() }) { HashMap::insert(out, clone(&rs[r]), true); r = r + 1 };
+        j = j + 1
+    }
+}
+
+fn shard_decls(decls: &Vec<String>, is_shard0: Bool) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while({ i < decls.len() }) {
+        let l = decls[i].as_str();
+        if(l.starts_with("@glo3_handlers = internal ")) {
+            if(is_shard0) {
+                Vec::push(&mut out, String::from("@glo3_handlers = thread_local(localexec) global [7 x i64] zeroinitializer, align 8"))
+            } else {
+                Vec::push(&mut out, String::from("@glo3_handlers = external thread_local(localexec) global [7 x i64], align 8"))
+            };
+            i = i + 1
+        } else if(l.starts_with("@glo3_scopes = internal ")) {
+            if(is_shard0) {
+                Vec::push(&mut out, String::from("@glo3_scopes = thread_local(localexec) global i64 0, align 8"))
+            } else {
+                Vec::push(&mut out, String::from("@glo3_scopes = external thread_local(localexec) global i64, align 8"))
+            };
+            i = i + 1
+        } else if(l.starts_with("define internal ptr @glo3_handlers_at()")) {
+            if(is_shard0) {
+                Vec::push(&mut out, String::from("define ptr @glo3_handlers_at() {"));
+                i = i + 1
+            } else {
+                while({ i < decls.len() and { decls[i].as_str() != "}" } }) { i = i + 1 };
+                i = i + 1
+            }
+        } else {
+            Vec::push(&mut out, clone(&decls[i]));
+            i = i + 1
+        }
+    };
+    out
+}
+
+struct ShardBlock { name: String, first: usize, last: usize, ext_hdr: String, decl: String, pure_leaf: Bool, shard: usize }
+
+pub fn split_module_shards(
+    globals: &Vec<String>,
+    decls: &Vec<String>,
+    cdecls: &Vec<String>,
+    live_fns: &Vec<String>,
+    main_fn: &Vec<String>,
+    n_shards: usize
+) -> Vec<String> {
+    let mut ext_decls: Vec<String> = Vec::new();
+    let mut ext_globals: Vec<String> = Vec::new();
+    let mut always_blocks: Vec<(usize, usize)> = Vec::new();
+    let mut fn_blocks: Vec<ShardBlock> = Vec::new();
+    let mut i = 0;
+    while({ i < live_fns.len() }) {
+        let l = live_fns[i].as_str();
+        if(l.starts_with("define ")) {
+            let mut j = i;
+            while({ j < live_fns.len() and { live_fns[j].as_str() != "}" } }) { j = j + 1 };
+            if(is_alwaysinline_hdr(l)) {
+                Vec::push(&mut always_blocks, (i, j))
+            } else {
+                let name = match(l.find("@")) {
+                    Some(ap) =>
+                        let sub = l.slice(ap + 1, l.len());
+                        let ep = match(sub.find("(")) { Some(p) => p, None => sub.len() };
+                        String::from(sub.slice(0, ep)),
+                    None => String::new()
+                };
+                let ext_hdr = ext_define_hdr(l);
+                let decl = fn_decl_of(ext_hdr.as_str());
+                Vec::push(&mut fn_blocks, ShardBlock { name: name, first: i, last: j, ext_hdr: ext_hdr, decl: decl, pure_leaf: false, shard: 0 })
+            };
+            i = j + 1
+        } else {
+            if(l.starts_with("declare ")) { Vec::push(&mut ext_decls, clone(&live_fns[i])) }
+            else if(l.starts_with("@")) { Vec::push(&mut ext_globals, clone(&live_fns[i])) }
+            else { () };
+            i = i + 1
+        }
+    };
+    if(fn_blocks.len() < n_shards * 4) {
+        let mut t: Vec<String> = Vec::new();
+        push_all(&mut t, globals);
+        Vec::push(&mut t, String::new());
+        push_all(&mut t, decls);
+        push_all(&mut t, cdecls);
+        Vec::push(&mut t, String::new());
+        push_all(&mut t, live_fns);
+        push_all(&mut t, main_fn);
+        let mut one: Vec<String> = Vec::new();
+        Vec::push(&mut one, join_lines(&t, "\n") + "\n");
+        one
+    } else {
+        let mut fn_idx: HashMap<String, usize> = HashMap::new();
+        let mut k = 0;
+        while({ k < fn_blocks.len() }) {
+            HashMap::insert(&mut fn_idx, clone(&fn_blocks[k].name), k);
+            k = k + 1
+        };
+        k = 0;
+        while({ k < fn_blocks.len() }) {
+            let b_first = fn_blocks[k].first;
+            let b_last = fn_blocks[k].last;
+            let ok_len = b_last >= b_first and { b_last - b_first <= 20 };
+            let ok_hdr = not(is_pinned_shard0(fn_blocks[k].name.as_str())) and { fn_blocks[k].ext_hdr.as_str().find(" prefix ").is_none() };
+            if(ok_len and { ok_hdr }) {
+                let mut leaf = true;
+                let mut j = b_first + 1;
+                while({ leaf and { j <= b_last } and { j < live_fns.len() } }) {
+                    let rs = ir_refs(live_fns[j].as_str());
+                    let mut r = 0;
+                    while({ leaf and { r < rs.len() } }) {
+                        if(HashMap::contains_key(&fn_idx, &rs[r])) { leaf = false } else { () };
+                        r = r + 1
+                    };
+                    j = j + 1
+                };
+                fn_blocks[k].pure_leaf = leaf
+            } else { () };
+            k = k + 1
+        };
+        let mut total_lines = 0;
+        k = 0;
+        while({ k < fn_blocks.len() }) {
+            if(not(is_pinned_shard0(fn_blocks[k].name.as_str()))) {
+                total_lines = total_lines + (fn_blocks[k].last - fn_blocks[k].first + 1)
+            } else { () };
+            k = k + 1
+        };
+        let target_lines = if(total_lines == 0) { 1 } else { (total_lines + n_shards - 1) / n_shards };
+        let mut cur_s = 0;
+        let mut cur_lines = 0;
+        k = 0;
+        while({ k < fn_blocks.len() }) {
+            let sz = fn_blocks[k].last - fn_blocks[k].first + 1;
+            if(is_pinned_shard0(fn_blocks[k].name.as_str())) {
+                fn_blocks[k].shard = 0
+            } else {
+                fn_blocks[k].shard = cur_s;
+                cur_lines = cur_lines + sz;
+                if(cur_lines >= target_lines and { cur_s + 1 < n_shards }) {
+                    cur_s = cur_s + 1;
+                    cur_lines = 0
+                } else { () }
+            };
+            k = k + 1
+        };
+        let mut all_gnames: Vec<String> = Vec::new();
+        let mut gseen: HashMap<String, Bool> = HashMap::new();
+        k = 0;
+        while({ k < globals.len() }) {
+            let gn = global_sym_name(globals[k].as_str());
+            if(not(gn.is_empty()) and { not(HashMap::contains_key(&gseen, &gn)) }) {
+                HashMap::insert(&mut gseen, clone(&gn), true);
+                Vec::push(&mut all_gnames, gn)
+            } else { () };
+            k = k + 1
+        };
+        k = 0;
+        while({ k < ext_globals.len() }) {
+            let gn = global_sym_name(ext_globals[k].as_str());
+            if(not(gn.is_empty()) and { not(HashMap::contains_key(&gseen, &gn)) }) {
+                HashMap::insert(&mut gseen, clone(&gn), true);
+                Vec::push(&mut all_gnames, gn)
+            } else { () };
+            k = k + 1
+        };
+        let decls0 = shard_decls(decls, true);
+        let decls_other = shard_decls(decls, false);
+        let mut shards: Vec<String> = Vec::new();
+        let mut si = 0;
+        while({ si < n_shards }) {
+            let mut owned_count = 0;
+            k = 0;
+            while({ k < fn_blocks.len() }) {
+                if(fn_blocks[k].shard == si) { owned_count = owned_count + 1 } else { () };
+                k = k + 1
+            };
+            if(si > 0 and { owned_count == 0 }) {
+                si = si + 1
+            } else {
+                let mut need: HashMap<String, Bool> = HashMap::new();
+                k = 0;
+                while({ k < always_blocks.len() }) {
+                    let (af, al) = always_blocks[k];
+                    collect_refs_lines(live_fns, af + 1, al, &mut need);
+                    k = k + 1
+                };
+                k = 0;
+                while({ k < fn_blocks.len() }) {
+                    if(fn_blocks[k].shard == si) {
+                        collect_refs_lines(live_fns, fn_blocks[k].first + 1, fn_blocks[k].last, &mut need)
+                    } else { () };
+                    k = k + 1
+                };
+                if(si == 0) {
+                    if(globals.len() > 0) { collect_refs_lines(globals, 0, globals.len() - 1, &mut need) } else { () };
+                    if(ext_globals.len() > 0) { collect_refs_lines(&ext_globals, 0, ext_globals.len() - 1, &mut need) } else { () };
+                    if(main_fn.len() > 0) { collect_refs_lines(main_fn, 0, main_fn.len() - 1, &mut need) } else { () }
+                } else { () };
+                let mut fn_protos: Vec<String> = Vec::new();
+                k = 0;
+                while({ k < fn_blocks.len() }) {
+                    if(fn_blocks[k].shard != si and { HashMap::contains_key(&need, &fn_blocks[k].name) }) {
+                        if(fn_blocks[k].pure_leaf) {
+                            let eh = fn_blocks[k].ext_hdr.as_str();
+                            Vec::push(&mut fn_protos, String::from("define available_externally ") + eh.slice(7, eh.len()));
+                            let mut j = fn_blocks[k].first + 1;
+                            while({ j <= fn_blocks[k].last and { j < live_fns.len() } }) {
+                                Vec::push(&mut fn_protos, clone(&live_fns[j]));
+                                j = j + 1
+                            };
+                            collect_refs_lines(live_fns, fn_blocks[k].first + 1, fn_blocks[k].last, &mut need)
+                        } else if(not(fn_blocks[k].decl.is_empty())) {
+                            Vec::push(&mut fn_protos, clone(&fn_blocks[k].decl))
+                        } else { () }
+                    } else { () };
+                    k = k + 1
+                };
+                let mut out: Vec<String> = Vec::new();
+                if(si == 0) {
+                    k = 0;
+                    while({ k < globals.len() }) { Vec::push(&mut out, ext_global_def(globals[k].as_str())); k = k + 1 };
+                    k = 0;
+                    while({ k < ext_globals.len() }) { Vec::push(&mut out, ext_global_def(ext_globals[k].as_str())); k = k + 1 }
+                } else {
+                    k = 0;
+                    while({ k < all_gnames.len() }) {
+                        if(HashMap::contains_key(&need, &all_gnames[k])) {
+                            Vec::push(&mut out, ext_global_decl(all_gnames[k].as_str()))
+                        } else { () };
+                        k = k + 1
+                    }
+                };
+                Vec::push(&mut out, String::new());
+                if(si == 0) { push_all(&mut out, &decls0) } else { push_all(&mut out, &decls_other) };
+                push_all(&mut out, cdecls);
+                push_all(&mut out, &ext_decls);
+                Vec::push(&mut out, String::new());
+                push_all(&mut out, &fn_protos);
+                Vec::push(&mut out, String::new());
+                k = 0;
+                while({ k < always_blocks.len() }) {
+                    let (af, al) = always_blocks[k];
+                    let mut j = af;
+                    while({ j <= al and { j < live_fns.len() } }) { Vec::push(&mut out, clone(&live_fns[j])); j = j + 1 };
+                    k = k + 1
+                };
+                k = 0;
+                while({ k < fn_blocks.len() }) {
+                    if(fn_blocks[k].shard == si) {
+                        Vec::push(&mut out, clone(&fn_blocks[k].ext_hdr));
+                        let mut j = fn_blocks[k].first + 1;
+                        while({ j <= fn_blocks[k].last and { j < live_fns.len() } }) {
+                            Vec::push(&mut out, clone(&live_fns[j]));
+                            j = j + 1
+                        }
+                    } else { () };
+                    k = k + 1
+                };
+                if(si == 0) { push_all(&mut out, main_fn) } else { () };
+                Vec::push(&mut shards, join_lines(&out, "\n") + "\n");
+                si = si + 1
+            }
+        };
+        shards
+    }
+}

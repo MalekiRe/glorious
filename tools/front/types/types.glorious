@@ -260,9 +260,11 @@ fn check_inner(p: &Program, record_hover: Bool) -> Cx {
             let name = if(kind == K_BLOCK_FN) { module_prefix(p, p.decls[d].home) + p.decls[d].global.as_str() + "0" } else { clone(&p.decls[d].global) };
             let module = p.decls[d].home;
             // (What it is given: of `main`, and of a coercion, what is written.)
-            let plain = p.decls[d].global.as_str() == "main" or { cx.coercions.contains(&d) };
-            let outer = if(p.decls[d].own_type.len() > 0) { crate::front::types::dicts::impl_param_count(p, d) } else { 0 };
-            cx.own = fn_needs(p, &mut cx, sig, outer, not(plain));
+            cx.own = if(cx.record_hover) {
+                let plain = p.decls[d].global.as_str() == "main" or { cx.coercions.contains(&d) };
+                let outer = if(p.decls[d].own_type.len() > 0) { crate::front::types::dicts::impl_param_count(p, d) } else { 0 };
+                fn_needs(p, &mut cx, sig, outer, not(plain))
+            } else { Vec::new() };
             check_fn(p, &mut cx, f, module, p.decls[d].node, name, sig, sig.self_ty, 0, 0, true)
         } else { () };
         d = d + 1
@@ -344,7 +346,7 @@ fn check_inner(p: &Program, record_hover: Bool) -> Cx {
         if(not(p.files[im.file].library) and { Tree::fn_body(ftree(p, im.file), node).is_some() }) {
             let sig = impl_fn_sig(p, &mut cx, j);
             let name = impl_fn_name(p, &cx, ii, Tree::name_text(ftree(p, im.file), node));
-            cx.own = impl_needs(p, &mut cx, ii, sig);
+            cx.own = if(cx.record_hover) { impl_needs(p, &mut cx, ii, sig) } else { Vec::new() };
             check_fn(p, &mut cx, im.file, im.module, node, name, sig, sig.self_ty, im.bstart, im.blen, false)
         } else { () };
         j = j + 1
@@ -365,7 +367,7 @@ pub fn check_library_item(p: &Program, cx: &mut Cx, decl: usize, impl_fn_idx: us
         if(Tree::fn_body(ftree(p, im.file), node).is_some()) {
             let sig = impl_fn_sig(p, cx, impl_fn_idx);
             let name = impl_fn_name(p, cx, ii, Tree::name_text(ftree(p, im.file), node));
-            cx.own = impl_needs(p, cx, ii, sig);
+            cx.own = Vec::new();
             check_fn(p, cx, im.file, im.module, node, name, sig, sig.self_ty, im.bstart, im.blen, false)
         } else { () }
     } else if(decl != NONE) {
@@ -394,8 +396,7 @@ pub fn check_library_item(p: &Program, cx: &mut Cx, decl: usize, impl_fn_idx: us
                 let sig = fn_sig(p, cx, decl);
                 let name = clone(&p.decls[decl].global);
                 let module = p.decls[decl].home;
-                let outer = if(p.decls[decl].own_type.len() > 0) { crate::front::types::dicts::impl_param_count(p, decl) } else { 0 };
-                cx.own = fn_needs(p, cx, sig, outer, true);
+                cx.own = Vec::new();
                 check_fn(p, cx, f, module, node, name, sig, sig.self_ty, 0, 0, true)
             } else { () }
         } else { () }

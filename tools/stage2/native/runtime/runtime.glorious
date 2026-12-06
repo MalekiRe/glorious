@@ -1,0 +1,276 @@
+// LLVM IR runtime declarations, fiber switching helpers, and overflow/saturation
+// intrinsic prototypes emitted for every Glorious native module.
+
+use std::vec::{Vec};
+
+// The name a declaration declares: of what is before its `(`, what is
+// after its last `@`.
+pub fn decl_name(d: &String) -> String {
+    let b = d.as_bytes();
+    let mut k = 0;
+    let mut from = 0;
+    while({ k < b.len() and { b[k] != 40u8 } }) { if(b[k] == 64u8) { from = k + 1 } else { () }; k = k + 1 };
+    String::from(d.as_str().slice(from, k))
+}
+
+fn fiber_code() -> Vec<String> {
+    let mut o: Vec<String> = Vec::new();
+    let ls = [
+        "@glo3_handlers = internal thread_local(localexec) global [7 x i64] zeroinitializer, align 8",
+        "declare ptr @llvm.threadlocal.address.p0(ptr)",
+        "define internal ptr @glo3_handlers_at() {",
+        "  %a = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)",
+        "  ret ptr %a",
+        "}",
+        "define internal void @glo3_unwinding(i64 %target, i64 %op, ptr %payload) alwaysinline {",
+        "  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)",
+        "  %at = getelementptr inbounds i8, ptr %t, i64 24",
+        "  store i64 %target, ptr %at, align 8",
+        "  %opAt = getelementptr inbounds i8, ptr %t, i64 32",
+        "  store i64 %op, ptr %opAt, align 8",
+        "  %payAt = getelementptr inbounds i8, ptr %t, i64 40",
+        "  store ptr %payload, ptr %payAt, align 8",
+        "  %abAt = getelementptr inbounds i8, ptr %t, i64 48",
+        "  store i64 0, ptr %abAt, align 8",
+        "  ret void",
+        "}",
+        "define internal void @glo3_unwind_to(i64 %target) alwaysinline {",
+        "  call void @glo3_unwinding(i64 %target, i64 0, ptr null)",
+        "  ret void",
+        "}",
+        "define internal void @glo3_clear() alwaysinline {",
+        "  call void @glo3_unwinding(i64 0, i64 0, ptr null)",
+        "  ret void",
+        "}",
+        "define internal void @glo3_raise(i64 %op, ptr %payload) alwaysinline {",
+        "  call void @glo3_unwinding(i64 -1, i64 %op, ptr %payload)",
+        "  ret void",
+        "}",
+        "define internal i64 @glo3_target() alwaysinline {",
+        "  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)",
+        "  %at = getelementptr inbounds i8, ptr %t, i64 24",
+        "  %v = load i64, ptr %at, align 8",
+        "  ret i64 %v",
+        "}",
+        "define internal i64 @glo3_op() alwaysinline {",
+        "  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)",
+        "  %at = getelementptr inbounds i8, ptr %t, i64 32",
+        "  %v = load i64, ptr %at, align 8",
+        "  ret i64 %v",
+        "}",
+        "define internal ptr @glo3_payload() alwaysinline {",
+        "  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)",
+        "  %at = getelementptr inbounds i8, ptr %t, i64 40",
+        "  %v = load ptr, ptr %at, align 8",
+        "  ret ptr %v",
+        "}",
+        "define internal i1 @glo3_abandoning() alwaysinline {",
+        "  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)",
+        "  %at = getelementptr inbounds i8, ptr %t, i64 48",
+        "  %v = load i64, ptr %at, align 8",
+        "  %r = icmp ne i64 %v, 0",
+        "  ret i1 %r",
+        "}",
+        "define internal void @glo3_swap(ptr %save, ptr %to) alwaysinline {",
+        "  %r = call {ptr, ptr} asm sideeffect \"leaq -128(%rsp), %rsp\\0A\\09pushq %rbx\\0A\\09pushq %rbp\\0A\\09leaq 1f(%rip), %rax\\0A\\09pushq %rax\\0A\\09movq %rsp, (%rdi)\\0A\\09movq %rsi, %rsp\\0A\\09popq %rax\\0A\\09jmpq *%rax\\0A\\091:\\0A\\09popq %rbp\\0A\\09popq %rbx\\0A\\09leaq 128(%rsp), %rsp\", \"={rdi},={rsi},0,1,~{rax},~{rcx},~{rdx},~{r8},~{r9},~{r10},~{r11},~{r12},~{r13},~{r14},~{r15},~{xmm0},~{xmm1},~{xmm2},~{xmm3},~{xmm4},~{xmm5},~{xmm6},~{xmm7},~{xmm8},~{xmm9},~{xmm10},~{xmm11},~{xmm12},~{xmm13},~{xmm14},~{xmm15},~{memory},~{dirflag},~{fpsr},~{flags}\"(ptr %save, ptr %to)",
+        "  ret void",
+        "}",
+        "define internal i64 @glo3_run(ptr %f, ptr %resume) alwaysinline {",
+        "  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)",
+        "  %curAt = getelementptr inbounds i8, ptr %t, i64 8",
+        "  %rootAt = getelementptr inbounds i8, ptr %t, i64 16",
+        "  %parent = load ptr, ptr %curAt, align 8",
+        "  %top = load ptr, ptr %t, align 8",
+        "  %isRoot = icmp eq ptr %parent, null",
+        "  %parentAt = getelementptr i8, ptr %parent, i64 88",
+        "  %kept = select i1 %isRoot, ptr %rootAt, ptr %parentAt",
+        "  store ptr %top, ptr %kept, align 8",
+        "  %handlersAt = getelementptr inbounds i8, ptr %f, i64 88",
+        "  %own = load ptr, ptr %handlersAt, align 8",
+        "  store ptr %own, ptr %t, align 8",
+        "  %resumeAt = getelementptr inbounds i8, ptr %f, i64 72",
+        "  store ptr %resume, ptr %resumeAt, align 8",
+        "  %parentOf = getelementptr inbounds i8, ptr %f, i64 80",
+        "  store ptr %parent, ptr %parentOf, align 8",
+        "  store ptr %f, ptr %curAt, align 8",
+        "  %spAt = getelementptr inbounds i8, ptr %f, i64 8",
+        "  %sp = load ptr, ptr %spAt, align 8",
+        "  %backAt = getelementptr inbounds i8, ptr %f, i64 16",
+        "  call void @glo3_swap(ptr %backAt, ptr %sp)",
+        "  %t2 = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)",
+        "  %curAt2 = getelementptr inbounds i8, ptr %t2, i64 8",
+        "  %rootAt2 = getelementptr inbounds i8, ptr %t2, i64 16",
+        "  %back = load ptr, ptr %parentOf, align 8",
+        "  store ptr %back, ptr %curAt2, align 8",
+        "  %isRoot2 = icmp eq ptr %back, null",
+        "  %backAt2 = getelementptr i8, ptr %back, i64 88",
+        "  %kept2 = select i1 %isRoot2, ptr %rootAt2, ptr %backAt2",
+        "  %was = load ptr, ptr %kept2, align 8",
+        "  store ptr %was, ptr %t2, align 8",
+        "  %stateAt = getelementptr inbounds i8, ptr %f, i64 48",
+        "  %state = load i64, ptr %stateAt, align 8",
+        "  ret i64 %state",
+        "}",
+        "define internal ptr @glo3_suspend(i64 %op, ptr %pay) alwaysinline {",
+        "entry:",
+        "  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)",
+        "  %curAt = getelementptr inbounds i8, ptr %t, i64 8",
+        "  %f = load ptr, ptr %curAt, align 8",
+        "  %none = icmp eq ptr %f, null",
+        "  br i1 %none, label %wrong, label %go",
+        "wrong:",
+        "  call void @glo3_wrong()",
+        "  unreachable",
+        "go:",
+        "  %stateAt = getelementptr inbounds i8, ptr %f, i64 48",
+        "  store i64 2, ptr %stateAt, align 8",
+        "  %opAt = getelementptr inbounds i8, ptr %f, i64 56",
+        "  store i64 %op, ptr %opAt, align 8",
+        "  %payAt = getelementptr inbounds i8, ptr %f, i64 64",
+        "  store ptr %pay, ptr %payAt, align 8",
+        "  %top = load ptr, ptr %t, align 8",
+        "  %handlersAt = getelementptr inbounds i8, ptr %f, i64 88",
+        "  store ptr %top, ptr %handlersAt, align 8",
+        "  %spAt = getelementptr inbounds i8, ptr %f, i64 8",
+        "  %backAt = getelementptr inbounds i8, ptr %f, i64 16",
+        "  %back = load ptr, ptr %backAt, align 8",
+        "  call void @glo3_swap(ptr %spAt, ptr %back)",
+        "  %resumeAt = getelementptr inbounds i8, ptr %f, i64 72",
+        "  %r = load ptr, ptr %resumeAt, align 8",
+        "  %gone = icmp eq ptr %r, null",
+        "  br i1 %gone, label %cancelled, label %resumed",
+        "cancelled:",
+        "  call void @glo3_unwind_cancel()",
+        "  br label %resumed",
+        "resumed:",
+        "  ret ptr %r",
+        "}"
+    ];
+    let mut k = 0;
+    while({ k < ls.len() }) { Vec::push(&mut o, String::from(ls[k])); k = k + 1 };
+    o
+}
+
+// What the module declares, the same for every program (`module`'s `decls`).
+pub fn declarations() -> Vec<String> {
+    let mut d: Vec<String> = Vec::new();
+    let fixed = [
+        "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
+        "declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)",
+        "declare void @glo3_free(ptr allocptr nocapture) allockind(\"free\") \"alloc-family\"=\"glo3\"",
+        "declare noalias ptr @glo3_realloc(ptr, i64, i64)",
+        "declare void @glo3_flush()",
+        "declare i32 @fflush(ptr)",
+        "declare double @llvm.sqrt.f64(double)",
+        "declare void @glo3_wrong() noreturn cold",
+        "declare noalias ptr @glo3_alloc(i64, i64 allocalign) allockind(\"alloc,uninitialized,aligned\") allocsize(0) \"alloc-family\"=\"glo3\"",
+        "declare noalias ptr @glo3_alloc_zeroed(i64, i64 allocalign) allockind(\"alloc,zeroed,aligned\") allocsize(0) \"alloc-family\"=\"glo3\"",
+        "declare void @glo3_float(i64, ptr)",
+        "declare void @glo3_write(ptr, ptr)",
+        "declare void @glo3_read(ptr)",
+        "declare void @glo3_char(i64)",
+        "declare void @glo3_line()",
+        "declare void @glo3_result(ptr, ptr)",
+        "@glo3_scopes = internal thread_local(localexec) global i64 0, align 8",
+        "declare ptr @glo3_save()",
+        "declare void @glo3_restore(ptr)",
+        "declare void @glo3_discard(ptr)",
+        "declare ptr @glo3_fiber_new(ptr, ptr, ptr, i64)",
+        "declare i64 @glo3_callback(ptr, ptr, ptr)",
+        "declare i64 @glo3_heap_new(ptr, i64)",
+        "declare void @glo3_heap_take(i64, ptr, i64)",
+        "declare void @glo3_heap_put(i64, ptr, i64)",
+        "declare void @glo3_heap_coming()",
+        "declare i64 @glo3_futex_wait(ptr, i32, i64)",
+        "declare i64 @glo3_futex_wake(ptr, i64)",
+        "declare i64 @glo3_thread_spawn(ptr, ptr, ptr, i64)",
+        "declare i64 @glo3_thread_join(i64)",
+        "declare i64 @glo3_available_parallelism()",
+        "declare i64 @glo3_thread_id()",
+        "declare void @glo3_yield_now()",
+        "declare void @glo3_par_join(ptr, ptr, ptr, ptr, ptr)",
+        "declare void @glo3_par_spawn(ptr, ptr, ptr, ptr)",
+        "declare void @glo3_par_wait(ptr)",
+        "declare void @glo3_fiber_finish(ptr, i1 zeroext) noreturn",
+        "declare void @glo3_fiber_free(ptr)",
+        "declare i1 @glo3_cancel_callable(ptr)",
+        "declare ptr @glo3_env_alloc(i64, i64)",
+        "declare i1 @glo3_env_release(ptr)",
+        "declare i1 @glo3_give_up(ptr)",
+        "declare noalias ptr @glo3_realloc_unset(ptr, i64, i64)",
+        "declare i32 @memcmp(ptr nocapture, ptr nocapture, i64) nounwind willreturn memory(argmem: read)",
+        "declare void @glo3_unwind_cancel()",
+        "declare void @glo3_handlers_from(ptr)",
+        "define internal fastcc {ptr, ptr} @glo3_near(ptr %top, i64 %op) alwaysinline {",
+        "entry:",
+        "  br label %handler",
+        "handler:",
+        "  %h = phi ptr [%top, %entry], [%prev, %next]",
+        "  %none = icmp eq ptr %h, null",
+        "  br i1 %none, label %missed, label %arms",
+        "arms:",
+        "  %nat = getelementptr inbounds i8, ptr %h, i64 8",
+        "  %n = load i64, ptr %nat, align 8",
+        "  br label %arm",
+        "arm:",
+        "  %i = phi i64 [0, %arms], [%i1, %other]",
+        "  %more = icmp ult i64 %i, %n",
+        "  br i1 %more, label %look, label %next",
+        "look:",
+        "  %off = shl i64 %i, 4",
+        "  %at0 = getelementptr inbounds i8, ptr %h, i64 32",
+        "  %at = getelementptr inbounds i8, ptr %at0, i64 %off",
+        "  %o = load i64, ptr %at, align 8",
+        "  %hit = icmp eq i64 %o, %op",
+        "  br i1 %hit, label %found, label %other",
+        "other:",
+        "  %i1 = add i64 %i, 1",
+        "  br label %arm",
+        "next:",
+        "  %prev = load ptr, ptr %h, align 8",
+        "  br label %handler",
+        "found:",
+        "  %codeat = getelementptr inbounds i8, ptr %at, i64 8",
+        "  %code = load ptr, ptr %codeat, align 8",
+        "  %r0 = insertvalue {ptr, ptr} poison, ptr %h, 0",
+        "  %r1 = insertvalue {ptr, ptr} %r0, ptr %code, 1",
+        "  ret {ptr, ptr} %r1",
+        "missed:",
+        "  ret {ptr, ptr} zeroinitializer",
+        "}",
+        "declare ptr @glo3_far(i64, ptr)",
+        "declare void @glo3_far_back(ptr)",
+        "declare void @glo3_arm_left(i64)",
+        "declare zeroext i1 @glo3_handler_left(i64)",
+        "declare i32 @glo3_start(ptr, i64, ptr, i64, ptr, i32, ptr)",
+        "declare void @glo3_enter(ptr, i64, ptr, i64)",
+        "declare void @glo3_export_unwound() noreturn cold"
+    ];
+    let mut k = 0;
+    while({ k < fixed.len() }) { Vec::push(&mut d, String::from(fixed[k])); k = k + 1 };
+    let ops = ["sadd", "ssub", "smul", "uadd", "usub", "umul"];
+    let tys = ["i8", "i16", "i32", "i64", "i128"];
+    let mut i = 0;
+    while({ i < ops.len() }) {
+        let mut j = 0;
+        while({ j < tys.len() }) {
+            Vec::push(&mut d, String::from("declare {") + tys[j] + ", i1} @llvm." + ops[i] + ".with.overflow." + tys[j] + "(" + tys[j] + ", " + tys[j] + ")");
+            j = j + 1
+        };
+        i = i + 1
+    };
+    let sops = ["fptosi", "fptoui"];
+    i = 0;
+    while({ i < sops.len() }) {
+        let mut j = 0;
+        while({ j < tys.len() }) {
+            Vec::push(&mut d, String::from("declare ") + tys[j] + " @llvm." + sops[i] + ".sat." + tys[j] + ".f64(double)");
+            j = j + 1
+        };
+        i = i + 1
+    };
+    let fc = fiber_code();
+    k = 0;
+    while({ k < fc.len() }) { Vec::push(&mut d, clone(&fc[k])); k = k + 1 };
+    d
+}
