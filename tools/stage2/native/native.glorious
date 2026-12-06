@@ -5870,13 +5870,18 @@ fn function(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, name: &str, s
     Vec::push(&mut given, String::from(env_arg));
     let mut j = 0;
     while({ j < np }) {
-        let attr = if(j < sg.attrs.len) { clone(&p.texts[sg.attrs.start + j]) } else { String::new() };
+        let base_attr = if(j < sg.attrs.len) { clone(&p.texts[sg.attrs.start + j]) } else { String::new() };
+        let attr = if(not(base_attr.is_empty())) { base_attr }
+            else if(not(HashMap::contains_key(&g.written, &key2(fi, j)))
+                and { scalar_ty(p, params[j].lay).as_str() != pair_ty().as_str() }
+                and { arg_ty(p, params[j]).as_str() == "ptr" }) { String::from("readonly") }
+            else { String::new() };
         let nm = String::from("%a") + ns(j).as_str();
         Vec::push(&mut ps, param_decl(p, params[j], nm.as_str(), attr.as_str()));
         Vec::push(&mut given, param_decl(p, params[j], nm.as_str(), ""));
         j = j + 1
     };
-    if(sret(p, sg.ret)) { Vec::push(&mut ps, String::from("ptr %out")); Vec::push(&mut given, String::from("ptr %out")) } else { () };
+    if(sret(p, sg.ret)) { Vec::push(&mut ps, String::from("ptr noalias %out")); Vec::push(&mut given, String::from("ptr %out")) } else { () };
     let named = if(g.asks_names) { let n = if(fi < p.names.len()) { clone(&p.names[fi]) } else { String::new() }; name_prefix(n.as_str()) } else { String::new() };
     let rt = ret_ty(p, sg.ret);
     let tail_of = String::from(if(has(&g.cold, fi)) { " cold noinline" } else { if(has(&g.once, fi)) { " inlinehint" } else { "" } }) + named.as_str() + " {";

@@ -241,6 +241,7 @@ fn inst_args(cx: &mut Cx, sig: Sig, explicit: &Vec<usize>) -> Vec<usize> {
 // kept to be decided (`settle_needs`): of `main`, and of a coercion, no
 // more than what is written.
 fn ask_fn(p: &Program, cx: &mut Cx, d: usize, sig: Sig, args: &Vec<usize>, at: usize) {
+    if(not(cx.record_hover)) { () } else {
     let plain = p.decls[d].global.as_str() == "main" or { cx.coercions.contains(&d) };
     let outer = if(p.decls[d].own_type.len() > 0 and { p.decls[d].file != NO }) { impl_param_count(p, d) } else { 0 };
     let own = fn_needs(p, cx, sig, outer, not(plain));
@@ -259,17 +260,20 @@ fn ask_fn(p: &Program, cx: &mut Cx, d: usize, sig: Sig, args: &Vec<usize>, at: u
     let f = cx.file;
     Vec::push(&mut cx.asks, Ask { file: f, node: NONE, at: NONE, start: start, len: own.len(), method: NONE, callee: d });
     cx.last_ask = cx.asks.len() - 1
+    }
 }
 
 // A call of a trait's function `d`: given the implementation of the trait
 // for `subject` at `targs`.
 fn ask_method(cx: &mut Cx, d: usize, tr0: usize, subject: usize, targs: usize) {
+    if(not(cx.record_hover)) { () } else {
     let start = cx.needs.len();
     Vec::push(&mut cx.needs, (tr0, subject, targs));
     Vec::push(&mut cx.need_dicts, None);
     let f = cx.file;
     Vec::push(&mut cx.asks, Ask { file: f, node: NONE, at: NONE, start: start, len: 1, method: d, callee: d });
     cx.last_ask = cx.asks.len() - 1
+    }
 }
 
 // The call made by the last asked (`ask_fn`, `ask_method`) of the call at
@@ -2939,7 +2943,7 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
     while({ going and { fuel > 0 } }) {
         fuel = fuel - 1;
         solve(p, cx, false);
-        settle_needs(p, cx, ask_mark, false);
+        if(cx.record_hover) { settle_needs(p, cx, ask_mark, false) } else { () };
         let mut moved = run_projs(p, cx);
         let stuck = not(moved);
         let mut q = 0;
@@ -2949,8 +2953,10 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
     };
     default_lits(cx);
     solve(p, cx, true);
-    settle_needs(p, cx, ask_mark, true);
-    make_sites(p, cx, ask_mark);
+    if(cx.record_hover) {
+        settle_needs(p, cx, ask_mark, true);
+        make_sites(p, cx, ask_mark)
+    } else { () };
     // What it performs, against what it says it does (stage 1's `unifyRow`
     // of its row with the one written): where that says no more than its
     // effects, each it performs one of them. (A function of an

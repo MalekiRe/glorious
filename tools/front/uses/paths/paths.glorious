@@ -186,6 +186,63 @@ fn mentions_stmts(b: &Body, start: usize, len: usize, out: &mut Vec<usize>) {
     }
 }
 
+fn mentions_any_expr(b: &Body, e: usize, targets: &Vec<usize>) -> Bool {
+    let n = b.ex[e];
+    if(n.k == X_LOCAL or { n.k == X_REF } or { n.k == X_PLACE }) { targets.contains(&n.a) }
+    else { if(n.k == X_CALL or { n.k == X_TAIL }) {
+        if(mentions_any_expr(b, n.a, targets)) { true } else {
+            let mut found = false;
+            let mut i = 0;
+            while({ not(found) and { i < n.c } }) { found = mentions_any_expr(b, b.list[n.b + i], targets); i = i + 1 };
+            found
+        }
+    }
+    else { if(n.k == X_TUPLE) {
+        let mut found = false;
+        let mut i = 0;
+        while({ not(found) and { i < n.c } }) { found = mentions_any_expr(b, b.list[n.b + i], targets); i = i + 1 };
+        found
+    }
+    else { if(n.k == X_CLOSURE) {
+        let mut found = false;
+        let mut i = 0;
+        while({ not(found) and { i < n.c } }) {
+            let cl = b.cl[b.list[n.b + i]];
+            found = mentions_any_stmts(b, cl.sa, cl.sn, targets);
+            i = i + 1
+        };
+        found
+    }
+    else { if(n.k == X_HANDLE) {
+        if(mentions_any_expr(b, n.a, targets)) { true } else {
+            let mut found = false;
+            let mut i = 0;
+            while({ not(found) and { i < n.c } }) {
+                let cl = b.cl[b.list[n.b + i]];
+                found = mentions_any_stmts(b, cl.sa, cl.sn, targets);
+                i = i + 1
+            };
+            found
+        }
+    }
+    else { if(n.k == X_SCOPE) { mentions_any_stmts(b, n.b, n.c, targets) }
+    else { if(n.k == X_PROJ or { n.k == X_DEREF } or { n.k == X_REBORROW } or { n.k == X_FIELD } or { n.k == X_REFP }) { mentions_any_expr(b, n.a, targets) }
+    else { false } } } } } } }
+}
+
+fn mentions_any_stmts(b: &Body, start: usize, len: usize, targets: &Vec<usize>) -> Bool {
+    let mut found = false;
+    let mut i = 0;
+    while({ not(found) and { i < len } }) {
+        let s = b.st[b.list[start + i]];
+        if(s.k == S_LET or { s.k == S_LETMUT }) { found = mentions_any_expr(b, s.b, targets) }
+        else { if(s.k == S_ASSIGN) { found = mentions_any_expr(b, s.a, targets) or { mentions_any_expr(b, s.b, targets) } }
+        else { found = mentions_any_expr(b, s.a, targets) } };
+        i = i + 1
+    };
+    found
+}
+
 // Can a use of the binding come of this value?
 fn holds_tracked(lib: &Lib, ax: &Ax, v: usize, depth: usize) -> Bool {
     let x = ax.vals[v];
@@ -197,16 +254,20 @@ fn holds_tracked(lib: &Lib, ax: &Ax, v: usize, depth: usize) -> Bool {
         while({ not(any) and { i < x.n } }) { any = holds_tracked(lib, ax, ax.vl[x.a + i], depth + 1); i = i + 1 };
         any
     } else { if(x.k == A_CLO) {
-        let mut ms = Vec::new();
-        mentions_expr(&lib.bodies[x.body], x.e, &mut ms);
-        let mut any = false;
-        let mut i = 0;
-        while({ not(any) and { i < Vec::len(&ms) } }) {
-            let w = lookup_env(ax, x.env, ms[i]);
-            if(w != NONE) { any = holds_tracked(lib, ax, w, depth + 1) } else { () };
-            i = i + 1
+        // Fast path: check tiny closure env first — if no bound local holds a tracked value, skip AST walk!
+        let mut seen: Vec<usize> = Vec::new();
+        let mut tracked_keys: Vec<usize> = Vec::new();
+        let mut c = x.env;
+        while({ c != NONE }) {
+            let cell = ax.cells[c];
+            if(not(seen.contains(&cell.key))) {
+                Vec::push(&mut seen, cell.key);
+                if(holds_tracked(lib, ax, cell.val, depth + 1)) { Vec::push(&mut tracked_keys, cell.key) } else { () }
+            } else { () };
+            c = cell.next
         };
-        any
+        if(tracked_keys.len() == 0) { false }
+        else { mentions_any_expr(&lib.bodies[x.body], x.e, &tracked_keys) }
     } else { false } } } }
 }
 
