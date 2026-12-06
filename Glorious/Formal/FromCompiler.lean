@@ -49,58 +49,64 @@ private structure Builder where
   /-- Non-fatal notes about unmodeled features encountered while synthesizing `Ctx`. -/
   notes : List String := []
 
-/-- Scan a Core term for closures passed directly as `Tm.label` / `Tm.labelTail` thunks
-    or `Tm.cell` / `Tm.cellTail` thunks so we know which function parameter indices are
-    `FTy.label` vs `FTy.ref true`. -/
+/-- Scan a Core term for closures passed directly as `Tm.label` / `Tm.labelTail` thunks,
+    `Tm.cell` / `Tm.cellTail` thunks, or `Tm.cellL` / `Tm.cellTailL` thunks so we know which
+    function parameter indices are `FTy.label`, `FTy.ref true`, or `FTy.refL true`. -/
 private partial def collectScopeThunks (tm : Tm)
     (envClo : Array (Option Nat))
-    (labFns : Std.HashSet Nat) (cellFns : Std.HashSet Nat) :
-    Std.HashSet Nat × Std.HashSet Nat :=
+    (labFns : Std.HashSet Nat) (cellFns : Std.HashSet Nat)
+    (laidCellFns : Std.HashMap Nat Lay) :
+    Std.HashSet Nat × Std.HashSet Nat × Std.HashMap Nat Lay :=
   let lookupFn : Atom → Option Nat
     | .var i => (envClo[i]?).join
     | .int _ => none
   match tm with
   | .ret _ | .tail _ _ | .raise _ _ | .guardTail _ _ | .handleTail _ _ _ _ =>
-    (labFns, cellFns)
+    (labFns, cellFns, laidCellFns)
   | .let_ (.closure fn _) body =>
-    collectScopeThunks body (envClo.push (some fn)) labFns cellFns
+    collectScopeThunks body (envClo.push (some fn)) labFns cellFns laidCellFns
   | .let_ _ body =>
-    collectScopeThunks body (envClo.push none) labFns cellFns
+    collectScopeThunks body (envClo.push none) labFns cellFns laidCellFns
   | .call _ _ body | .handle _ _ _ _ body | .perform _ _ body | .guard _ _ body
-  | .cancel _ body | .lend _ _ _ _ _ body | .mem _ _ body | .host _ _ body
-  | .cellL _ _ _ body =>
-    collectScopeThunks body (envClo.push none) labFns cellFns
+  | .cancel _ body | .lend _ _ _ _ _ body | .mem _ _ body | .host _ _ body =>
+    collectScopeThunks body (envClo.push none) labFns cellFns laidCellFns
   | .label thunk body =>
     let labFns := match lookupFn thunk with | some fn => labFns.insert fn | none => labFns
-    collectScopeThunks body (envClo.push none) labFns cellFns
+    collectScopeThunks body (envClo.push none) labFns cellFns laidCellFns
   | .labelTail thunk =>
     let labFns := match lookupFn thunk with | some fn => labFns.insert fn | none => labFns
-    (labFns, cellFns)
+    (labFns, cellFns, laidCellFns)
   | .cell _ thunk body =>
     let cellFns := match lookupFn thunk with | some fn => cellFns.insert fn | none => cellFns
-    collectScopeThunks body (envClo.push none) labFns cellFns
+    collectScopeThunks body (envClo.push none) labFns cellFns laidCellFns
   | .cellTail _ thunk =>
     let cellFns := match lookupFn thunk with | some fn => cellFns.insert fn | none => cellFns
-    (labFns, cellFns)
-  | .cellTailL _ _ _ => (labFns, cellFns)
+    (labFns, cellFns, laidCellFns)
+  | .cellL l _ thunk body =>
+    let laidCellFns := match lookupFn thunk with | some fn => laidCellFns.insert fn l.lay | none => laidCellFns
+    collectScopeThunks body (envClo.push none) labFns cellFns laidCellFns
+  | .cellTailL l _ thunk =>
+    let laidCellFns := match lookupFn thunk with | some fn => laidCellFns.insert fn l.lay | none => laidCellFns
+    (labFns, cellFns, laidCellFns)
   | .case _ clauses body =>
-    let (l, c) := clauses.foldl (fun (l, c) cl =>
+    let (l, c, lc) := clauses.foldl (fun (l, c, lc) cl =>
       let binds := cl.pats.foldl (fun n p => n + countPatBinds p) 0
-      collectScopeThunks cl.body (envClo ++ Array.replicate binds none) l c) (labFns, cellFns)
-    collectScopeThunks body (envClo.push none) l c
+      collectScopeThunks cl.body (envClo ++ Array.replicate binds none) l c lc) (labFns, cellFns, laidCellFns)
+    collectScopeThunks body (envClo.push none) l c lc
   | .caseTail _ clauses =>
-    clauses.foldl (fun (l, c) cl =>
+    clauses.foldl (fun (l, c, lc) cl =>
       let binds := cl.pats.foldl (fun n p => n + countPatBinds p) 0
-      collectScopeThunks cl.body (envClo ++ Array.replicate binds none) l c) (labFns, cellFns)
+      collectScopeThunks cl.body (envClo ++ Array.replicate binds none) l c lc) (labFns, cellFns, laidCellFns)
   | .repeat _ _ _ body =>
-    collectScopeThunks body envClo labFns cellFns
+    collectScopeThunks body envClo labFns cellFns laidCellFns
 
-private def scanProgramScopeThunks (p : Core.Program) : Std.HashSet Nat × Std.HashSet Nat :=
-  let (l, c) := collectScopeThunks p.main #[] {} {}
-  p.fns.foldl (fun (l, c) F =>
-    F.clauses.foldl (fun (l, c) cl =>
+private def scanProgramScopeThunks (p : Core.Program) :
+    Std.HashSet Nat × Std.HashSet Nat × Std.HashMap Nat Lay :=
+  let (l, c, lc) := collectScopeThunks p.main #[] {} {} {}
+  p.fns.foldl (fun (l, c, lc) F =>
+    F.clauses.foldl (fun (l, c, lc) cl =>
       let binds := cl.pats.foldl (fun n pat => n + countPatBinds pat) 0
-      collectScopeThunks cl.body (Array.replicate (binds + 16) none) l c) (l, c)) (l, c)
+      collectScopeThunks cl.body (Array.replicate (binds + 16) none) l c lc) (l, c, lc)) (l, c, lc)
 
 /-- Convert a `Lower.Ty` to a `Formal.FTy`, registering any referenced nominal data
     types or non-empty tuple types into `Builder.data`. -/
@@ -167,7 +173,7 @@ private partial def convTy (C : Lower.Types) (b : Builder) (refUniq : Option Boo
 /-- Synthesize a `Formal.Ctx` from `prog : Core.Program` and `C : Lower.Types`. -/
 def buildCtx (prog : Core.Program) (C0 : Lower.Types) : Ctx × List String :=
   let C := C0.withIndex
-  let (labFns, cellFns) := scanProgramScopeThunks prog
+  let (labFns, cellFns, laidCellFns) := scanProgramScopeThunks prog
   let b0 : Builder := {}
   -- 1. Build `ops` array indexed by op ID (from `C.ops`).
   let maxOp := C.ops.foldl (fun m o => max m (o.op + 1)) 0
@@ -196,7 +202,8 @@ def buildCtx (prog : Core.Program) (C0 : Lower.Types) : Ctx × List String :=
       let refFlags := (C.refParams[fnIdx]?).getD []
       let isLabThunk := labFns.contains fnIdx
       let isCellThunk := cellFns.contains fnIdx
-      -- Assign each parameter its type (with label/cell/ref overrides).
+      let laidCellLay := laidCellFns[fnIdx]?
+      -- Assign each parameter its type (with label/cell/laid-cell/ref overrides).
       -- Use parameter-index region `Rgn.var pi` so monomorphic pass-through calls
       -- (e.g. a cell thunk passing `&mut T` to a callee's `&mut T` param 0) unify cleanly,
       -- while distinct parameters of the same function stay distinct regions.
@@ -210,6 +217,19 @@ def buildCtx (prog : Core.Program) (C0 : Lower.Types) : Ctx × List String :=
           | _ =>
             let (t', b) := convTy C b none rg pt
             (acc ++ [.label rg t'], b)
+        else if let some lay := laidCellLay then
+          if pi == 0 then
+            match pt with
+            | .ref inner =>
+              let (innerTy, b) := convTy C b none rg inner
+              (acc ++ [.refL true rg lay innerTy], b)
+            | _ =>
+              let (t', b) := convTy C b (some true) rg pt
+              (acc ++ [t'], b)
+          else
+            let uOpt := (refFlags[pi]?).join
+            let (t', b) := convTy C b uOpt rg pt
+            (acc ++ [t'], b)
         else if isCellThunk && pi == 0 then
           let (t', b) := convTy C b (some true) rg pt
           (acc ++ [t'], b)

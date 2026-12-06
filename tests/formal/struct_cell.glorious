@@ -1,0 +1,12 @@
+struct Pair { x: i64, y: i64 }
+
+fn bump_pair(p: &mut Pair) -> i64 {
+    p.x = p.x + 2;
+    p.y = p.y + 30;
+    p.x + p.y
+}
+
+fn main() -> i64 {
+    let mut p = Pair { x: 10, y: 0 };
+    bump_pair(&mut p)
+}

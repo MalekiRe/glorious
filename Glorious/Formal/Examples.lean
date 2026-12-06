@@ -334,4 +334,164 @@ theorem askHandlerProg_41_halts :
     Machine.run (Core.step (askHandlerProg 41)) 7 (Core.init (askHandlerProg 41)) = .halt (.int 42) :=
   rfl
 
+/-! ## Example 5: Byte-Laid Mutable Cell (`bumpCellLProg`, `Tm.cellL` + `loadL` + `storeL`) -/
+
+/-- 64-bit signed integer byte layout (`Laid`). -/
+def i64Laid : Laid := { lay := .int 8 true, size := 8, align := 8 }
+
+/-- Context for `bumpCellLProg`:
+    - `fn 0` (`bumpL`): `(&mut[var 0, i64] Int) -> Int` with `FTy.refL true (.var 0) (.int 8 true) .int`. -/
+def bumpCellLCtx : Ctx :=
+  { data := #[]
+    ops := #[]
+    fns := #[{ params := [.refL true (.var 0) (.int 8 true) .int], caps := [], ret := .int, eff := [],
+               use := .dup, threadSafe := true }]
+    mainRet := .int
+    mainEff := [] }
+
+/-- Hand-constructed Core AST program allocating a byte-laid cell via `Tm.cellL`, loading its
+    64-bit signed integer via `MemOp.loadL`, incrementing by 1, storing via `MemOp.storeL`,
+    reloading via `MemOp.loadL`, and returning the updated value. -/
+def bumpCellLProg (initVal : Int) : Core.Program :=
+  let bumpFn : Core.Fn :=
+    { clauses :=
+        [{ pats := [.wild]
+           body :=
+             .mem (.loadL (.int 8 true)) [.var 0]
+               (.let_ (.prim (.int .add 64) [.var 1, .int 1])
+                 (.mem (.storeL (.int 8 true)) [.var 0, .var 2]
+                   (.mem (.loadL (.int 8 true)) [.var 0]
+                     (.ret (.var 4))))) }] }
+  { fns := #[bumpFn]
+    main :=
+      .let_ (.closure 0 [])
+        (.cellL i64Laid (.int initVal) (.var 0) (.ret (.var 1))) }
+
+/-- Full sequential validation (Layers 1 + 2A + 2B) of `bumpCellLProg`:
+    verifies typing + byte layout validity (`checkLaid`), quantitative ownership, and cell region non-escape! -/
+theorem bumpCellLProg_regions (initVal : Int) :
+    checkRegionsProgram bumpCellLCtx 4 (bumpCellLProg initVal) = true := by
+  have hchk : checkProgram bumpCellLCtx (bumpCellLProg initVal) = true := by
+    simp [bumpCellLCtx, bumpCellLProg, i64Laid, checkProgram, checkCtx, checkFn, checkFnClauses,
+      checkTm, checkDrops, checkPats, checkPat, coversBool, rowIrrefutable, isIrrefutable,
+      checkLaid, checkLay, laySpan, LayEq.eqb, inferRhs, inferAtoms, inferAtom, inferSafeMem,
+      primSig, Ctx.fn?, Row.leBool]
+  have hos : checkOneShotCtx bumpCellLCtx 4 = true := rfl
+  rw [checkRegionsProgram, checkUseProgram, hchk, hos]
+  simp [bumpCellLCtx, bumpCellLProg, i64Laid, checkUseFnClauses, checkRegionsFnClauses,
+    checkUseTm, checkRegionsTm, checkVarMaxUses, checkBindMinUse, checkBindMinUses,
+    checkPatNoLinearDrop, checkPats, checkPat,
+    maxUsesTm, varCountMem, varCountRhs, varCountAtoms, varCountAtom, patBinds,
+    envHasRgnExcept, effHasRgn, FTy.hasRgn, LayEq.eqb, inferRhs, inferAtoms, inferAtom,
+    inferSafeMem, primSig, Ctx.fn?, Ctx.useOf, UseClass.mayCopy, UseClass.mayDrop,
+    UseClass.mustUse, range2_all, range3_all, range4_all, range5_all]
+
+/-- Concrete functional extraction & halting proof via `extractLaid_init_sound` on `bumpCellLProg 10`:
+    executes `Tm.cellL` + `loadL` + `add 64` + `storeL` + `loadL` + `Store.release`, halting with `.int 11`! -/
+theorem bumpCellLProg_10_extract :
+    ∃ k : Nat, Machine.run (Core.step (bumpCellLProg 10)) k (Core.init (bumpCellLProg 10)) = .halt (.int 11) := by
+  have hext : (extractLaid (bumpCellLProg 10) 10 [] (Core.init (bumpCellLProg 10)).store.mem
+      (Core.init (bumpCellLProg 10)).store.held (bumpCellLProg 10).main).map Prod.fst = some (.int 11) := by
+    simp [extractLaid, isLaidMemOp, Core.init, bumpCellLProg, i64Laid,
+      Rhs.eval, evalAtoms, Atom.eval, evalScope, invoke, selectClause,
+      Pat.matchVals, Pat.matchVal, Memory.alloc, Memory.write, Memory.read, Memory.free,
+      Memory.withStatics, MemOp.evalLaid, Lay.write, Lay.read, bitsOf, ofBits, memBase,
+      Prim.eval, IntOp.eval, encodeW, decodeW, fits, List.range, List.range.loop,
+      Std.HashMap.getElem_insert]
+  cases h : extractLaid (bumpCellLProg 10) 10 [] (Core.init (bumpCellLProg 10)).store.mem
+      (Core.init (bumpCellLProg 10)).store.held (bumpCellLProg 10).main with
+  | none => simp [h] at hext
+  | some res =>
+    rcases res with ⟨v, mem', held'⟩
+    simp only [h, Option.map_some, Option.some.injEq] at hext
+    subst hext
+    exact extractLaid_init_sound h
+
+/-! ## Example 6: Byte-Laid Struct Cell with Field Focusing (`pairCellTailLProg`, `Tm.cellTailL` + `focusL` + `swapL` + `tagL`) -/
+
+/-- Byte layout for a two-`i64` struct `Pair { x: i64, y: i64 }` (constructor tag `1`, offsets `0` and `8`). -/
+def pairLay : Lay := .fields 1 [(0, .int 8 true), (8, .int 8 true)]
+
+/-- `Laid` descriptor for `Pair` (`16` bytes, `8`-byte aligned). -/
+def pairLaid : Laid := { lay := pairLay, size := 16, align := 8 }
+
+/-- Context for `pairCellTailLProg`:
+    - `data 0`: `Pair { MkPair(Int, Int) [tag 1] }`
+    - `fn 0` (`pairWork`): `(&mut[var 0, pairLay] Pair) -> Int` -/
+def pairCellTailLCtx : Ctx :=
+  { data := #[{ ctors := [⟨1, [.int, .int]⟩], useCap := .dup }]
+    ops := #[]
+    fns := #[{ params := [.refL true (.var 0) pairLay (.data 0)], caps := [], ret := .int, eff := [],
+               use := .dup, threadSafe := true }]
+    mainRet := .int
+    mainEff := [] }
+
+/-- Hand-constructed Core AST program allocating a byte-laid `Pair(10, 20)` via `Tm.cellTailL`,
+    checking its tag via `MemOp.tagL`, focusing field 0 (`x`) and swapping it with `22` via `MemOp.swapL`,
+    focusing field 1 (`y`) and loading `20` via `MemOp.loadL`, reloading field 0 (`22`) via `MemOp.loadL`,
+    and returning `x + y = 42`! -/
+def pairCellTailLProg : Core.Program :=
+  let pairFn : Core.Fn :=
+    { clauses :=
+        [{ pats := [.wild]
+           body :=
+             .mem (.tagL pairLay) [.var 0]
+               (.mem (.focusL pairLay) [.var 0, .int 0]
+                 (.mem (.swapL (.int 8 true)) [.var 2, .int 22]
+                   (.mem (.focusL pairLay) [.var 0, .int 1]
+                     (.mem (.loadL (.int 8 true)) [.var 4]
+                       (.mem (.loadL (.int 8 true)) [.var 2]
+                         (.let_ (.prim (.int .add 64) [.var 5, .var 6])
+                           (.ret (.var 7)))))))) }] }
+  { fns := #[pairFn]
+    main :=
+      .let_ (.construct 1 [.int 10, .int 20])
+        (.let_ (.closure 0 [])
+          (.cellTailL pairLaid (.var 0) (.var 1))) }
+
+/-- Full sequential validation (Layers 1 + 2A + 2B) of `pairCellTailLProg`:
+    verifies `Tm.cellTailL`, `focusL`, `swapL`, `loadL`, `tagL`, byte layout disjointness,
+    quantitative ownership, and cell region non-escape! -/
+theorem pairCellTailLProg_regions :
+    checkRegionsProgram pairCellTailLCtx 4 pairCellTailLProg = true := by
+  have hchk : checkProgram pairCellTailLCtx pairCellTailLProg = true := by
+    simp [pairCellTailLCtx, pairCellTailLProg, pairLaid, pairLay, checkProgram, checkCtx,
+      checkFn, checkFnClauses, checkTm, checkDrops, checkPats, checkPat, coversBool,
+      rowIrrefutable, isIrrefutable, checkLaid, checkLay, checkLayFields, fieldsDisjoint,
+      fieldDisjointFrom, rangesDisjoint, laySpan, laySpanFields, LayEq.eqb, LayEq.eqbFields,
+      inferRhs, inferAtoms, inferAtom, inferSafeMem, primSig, Ctx.fn?, Ctx.data?,
+      Ctx.ctorByTag, Ctx.ctorByTag.go, Row.leBool]
+  have hos : checkOneShotCtx pairCellTailLCtx 4 = true := rfl
+  rw [checkRegionsProgram, checkUseProgram, hchk, hos]
+  simp [pairCellTailLCtx, pairCellTailLProg, pairLaid, pairLay,
+    checkUseFnClauses, checkRegionsFnClauses, checkUseTm, checkRegionsTm,
+    checkVarMaxUses, checkBindMinUse, checkBindMinUses, checkPatNoLinearDrop,
+    checkPats, checkPat, maxUsesTm, varCountMem, varCountRhs, varCountAtoms, varCountAtom,
+    patBinds, envHasRgnExcept, effHasRgn, FTy.hasRgn, LayEq.eqb, LayEq.eqbFields,
+    inferRhs, inferAtoms, inferAtom, inferSafeMem, primSig, Ctx.fn?, Ctx.data?,
+    Ctx.ctorByTag, Ctx.ctorByTag.go, Ctx.useOf, UseClass.mayCopy,
+    UseClass.mustUse, UseClass.meet, UseClass.meetAll, List.range_succ]
+
+/-- Concrete functional extraction & halting proof via `extractLaid_init_sound` on `pairCellTailLProg`:
+    executes `Tm.cellTailL` + `tagL` + `focusL` + `swapL` + `focusL` + `loadL` + `loadL` + `add 64` + `Store.release`,
+    halting with `.int 42`! -/
+theorem pairCellTailLProg_extract :
+    ∃ k : Nat, Machine.run (Core.step pairCellTailLProg) k (Core.init pairCellTailLProg) = .halt (.int 42) := by
+  have hext : (extractLaid pairCellTailLProg 15 [] (Core.init pairCellTailLProg).store.mem
+      (Core.init pairCellTailLProg).store.held pairCellTailLProg.main).map Prod.fst = some (.int 42) := by
+    simp [extractLaid, isLaidMemOp, Core.init, pairCellTailLProg, pairLaid, pairLay,
+      Rhs.eval, evalAtoms, Atom.eval, evalScope, invoke, selectClause,
+      Pat.matchVals, Pat.matchVal, Memory.alloc, Memory.write, Memory.read, Memory.free,
+      Memory.withStatics, MemOp.evalLaid, Lay.write, Lay.writeAll, Lay.read, Lay.path,
+      Lay.tagAt, Lay.isHeld, bitsOf, ofBits, memBase, Prim.eval, IntOp.eval,
+      encodeW, decodeW, fits, List.range, List.range.loop, Std.HashMap.getElem_insert]
+  cases h : extractLaid pairCellTailLProg 15 [] (Core.init pairCellTailLProg).store.mem
+      (Core.init pairCellTailLProg).store.held pairCellTailLProg.main with
+  | none => simp [h] at hext
+  | some res =>
+    rcases res with ⟨v, mem', held'⟩
+    simp only [h, Option.map_some, Option.some.injEq] at hext
+    subst hext
+    exact extractLaid_init_sound h
+
 end Glorious.Formal

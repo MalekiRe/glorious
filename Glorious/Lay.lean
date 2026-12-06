@@ -45,7 +45,7 @@ inductive Lay where
   | held
   /-- Nothing: a type with no values. -/
   | nothing
-  deriving Inhabited, BEq, Hashable
+  deriving Inhabited, BEq, Hashable, Repr
 
 /-- A layout written out, for saying what went wrong. -/
 partial def Lay.show : Lay → String
@@ -78,7 +78,7 @@ structure Laid where
   lay : Lay
   size : Nat
   align : Nat
-  deriving Inhabited, BEq, Hashable
+  deriving Inhabited, BEq, Hashable, Repr
 
 /-- Where the next field goes after `size` bytes, at alignment `align`. -/
 def alignUp (size align : Nat) : Nat := (size + align - 1) / max align 1 * max align 1
@@ -101,19 +101,48 @@ def heldRefBit : Nat := 9223372036854775808
 
 namespace Lay
 
+private theorem sizeOf_lt_of_lookup {α β : Type} [BEq α] [SizeOf α] [SizeOf β] :
+    ∀ {xs : List (α × β)} {k : α} {v : β},
+      xs.lookup k = some v → sizeOf v < sizeOf xs
+  | [], _, _, h => by simp [List.lookup] at h
+  | (k', v') :: rest, k, v, h => by
+    simp only [List.lookup] at h
+    split at h
+    · simp only [Option.some.injEq] at h; subst h; simp_wf; omega
+    · have := sizeOf_lt_of_lookup h; simp_wf; omega
+
+private theorem sizeOf_snd_lt_of_getElem? {α β : Type} [SizeOf α] [SizeOf β] :
+    ∀ {xs : List (α × β)} {i : Nat} {k : α} {v : β},
+      xs[i]? = some (k, v) → sizeOf v < sizeOf xs
+  | [], _, _, _, h => by simp at h
+  | (_, v') :: _, 0, _, v, h => by
+    simp only [List.getElem?_cons_zero, Option.some.injEq, Prod.mk.injEq] at h
+    rcases h with ⟨_, rfl⟩
+    simp_wf; omega
+  | _ :: rest, i + 1, k, v, h => by
+    simp only [List.getElem?_cons_succ] at h
+    have := sizeOf_snd_lt_of_getElem? h
+    simp_wf; omega
+
+mutual
+
 /-- The value written at `addr` in `mem`, with what is held for it; none if
 a byte is in no live block, or the value is not of the layout. -/
-partial def write (mem : Memory) (held : Held) (addr : Nat) : Lay → Value → Option (Memory × Held)
-  | .pointer, v => write mem held addr (.int 8 false) v
+def write (mem : Memory) (held : Held) (addr : Nat) (l : Lay) (val : Value) : Option (Memory × Held) :=
+  match l, val with
+  | .pointer, .int v => do pure (← mem.write addr 8 (bitsOf v 8), held)
+  | .pointer, .ref a _ [] => do pure (← mem.write addr 8 a, held)
   | .int n _, .int v => do pure (← mem.write addr n (bitsOf v n), held)
   -- (A reference seen as a whole number, `transmute`: its address.)
   | .int n _, .ref a _ [] => do pure (← mem.write addr n a, held)
   | .fields _ fs, .data _ vs => writeAll mem held addr fs vs
-  | .tagged cs, .data tag vs => do
-    let fs ← cs.lookup tag
-    let i := (cs.map (·.1)).idxOf tag
-    let mem ← mem.write addr 1 i
-    writeAll mem held addr fs vs
+  | .tagged cs, .data tag vs =>
+    match _h : cs.lookup tag with
+    | none => none
+    | some fs => do
+      let i := (cs.map (·.1)).idxOf tag
+      let mem ← mem.write addr 1 i
+      writeAll mem held addr fs vs
   | .addr, .ref a _ [] => do pure (← mem.write addr 8 a, held)
   -- (An address made a reference, `transmute`: the address.)
   | .addr, .int a => do pure (← mem.write addr 8 a.toNat, held)
@@ -127,32 +156,68 @@ partial def write (mem : Memory) (held : Held) (addr : Nat) : Lay → Value → 
     pure (mem, { values := held.values.insert held.next v, next := held.next + 1 })
   | .nothing, _ => some (mem, held)
   | _, _ => none
-where
-  writeAll (mem : Memory) (held : Held) (addr : Nat) : List (Nat × Lay) → List Value → Option (Memory × Held)
-    | [], [] => some (mem, held)
-    | (at_, l) :: fs, v :: vs => do
-      let (mem, held) ← write mem held (addr + at_) l v
-      writeAll mem held addr fs vs
-    | _, _ => none
+termination_by sizeOf l
+decreasing_by
+  · simp_wf; omega
+  · have hlt := sizeOf_lt_of_lookup _h; simp_wf; omega
+
+def writeAll (mem : Memory) (held : Held) (addr : Nat) (fs : List (Nat × Lay)) (vs : List Value) :
+    Option (Memory × Held) :=
+  match fs, vs with
+  | [], [] => some (mem, held)
+  | (at_, l) :: fs, v :: vs => do
+    let (mem, held) ← write mem held (addr + at_) l v
+    writeAll mem held addr fs vs
+  | _, _ => none
+termination_by sizeOf fs
+decreasing_by
+  · simp_wf; omega
+  · simp_wf; omega
+
+end
+
+mutual
 
 /-- The value at `addr`; none if a byte is in no live block or holds what no
 value of the layout is. `ctors` is what a constructor is told by: for a
 reference, the borrow it is given. -/
-partial def read (mem : Memory) (held : Held) (addr : Nat) : Lay → Option Value
-  | .pointer => read mem held addr (.int 8 false)
+def read (mem : Memory) (held : Held) (addr : Nat) (l : Lay) : Option Value :=
+  match l with
+  | .pointer => do
+    let raw ← mem.read addr 8
+    pure (.int (ofBits raw (-(8 * 8 : Nat))))
   | .int n signed => do
     let raw ← mem.read addr n
     pure (.int (ofBits raw (if signed then (8 * n : Nat) else -(8 * n : Nat))))
-  | .fields tag fs => do pure (.data tag (← fs.mapM fun (at_, l) => read mem held (addr + at_) l))
+  | .fields tag fs => do pure (.data tag (← readAll mem held addr fs))
   | .tagged cs => do
     let i ← mem.read addr 1
-    let (tag, fs) ← cs[i]?
-    pure (.data tag (← fs.mapM fun (at_, l) => read mem held (addr + at_) l))
+    match _h : cs[i]? with
+    | none => none
+    | some (tag, fs) => pure (.data tag (← readAll mem held addr fs))
   | .addr => do
     let a ← mem.read addr 8
     if heldRefBit ≤ a then held.values[a - heldRefBit]? else pure (.ref a 0 [])
   | .boxed _ | .callable | .held => do held.values[← mem.read addr 8]?
   | .nothing => none
+termination_by sizeOf l
+decreasing_by
+  · simp_wf; omega
+  · have hlt := sizeOf_snd_lt_of_getElem? _h; simp_wf; omega
+
+def readAll (mem : Memory) (held : Held) (addr : Nat) (fs : List (Nat × Lay)) : Option (List Value) :=
+  match fs with
+  | [] => some []
+  | (at_, l) :: fs => do
+    let v ← read mem held (addr + at_) l
+    let vs ← readAll mem held addr fs
+    pure (v :: vs)
+termination_by sizeOf fs
+decreasing_by
+  · simp_wf; omega
+  · simp_wf; omega
+
+end
 
 end Lay
 

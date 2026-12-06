@@ -12,7 +12,7 @@ This file defines:
    - `HasPat`, `Covers` (pattern exhaustiveness, F10)
    - `HasTm` (covering all safe Core forms including `case`, `caseTail`, `repeat`,
      `handle`, `handleTail`, `raise`, `perform`, `label`, `labelTail`,
-     `guard`, `guardTail`, `cancel`, `cell`, `cellTail`, `lend`, and safe `mem`)
+     `guard`, `guardTail`, `cancel`, `cell`, `cellTail`, `cellL`, `cellTailL`, `lend`, and safe `mem`)
    - `HasClause`, `HasFn`, `ProgramOk`
 3. Runtime invariants over `Glorious.Core.State` (`StoreTy`, `HasVal`, `StackOk`, `StoreOk`, `StateOk`)
    with monotonicity under `StoreTy.Extends`.
@@ -114,25 +114,28 @@ structure StoreTy where
   conts : Nat → Option (FTy × FTy × Row × UseClass)
   labels : Nat → Option FTy
   cells : Nat → Option FTy
+  laid : Nat → Option (Laid × FTy)
 
 namespace StoreTy
 
-def empty : StoreTy := ⟨fun _ => none, fun _ => none, fun _ => none⟩
+def empty : StoreTy := ⟨fun _ => none, fun _ => none, fun _ => none, fun _ => none⟩
 
 /-- `S'` extends `S` if every existing assignment in `S` is preserved in `S'`. -/
 structure Extends (S S' : StoreTy) : Prop where
   conts : ∀ id sig, S.conts id = some sig → S'.conts id = some sig
   labels : ∀ id t, S.labels id = some t → S'.labels id = some t
   cells : ∀ a t, S.cells a = some t → S'.cells a = some t
+  laid : ∀ a lt, S.laid a = some lt → S'.laid a = some lt
 
 theorem Extends.refl (S : StoreTy) : Extends S S :=
-  ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h⟩
+  ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h⟩
 
 theorem Extends.trans {S1 S2 S3 : StoreTy} (h1 : Extends S1 S2) (h2 : Extends S2 S3) :
     Extends S1 S3 :=
   ⟨fun id sig h => h2.conts id sig (h1.conts id sig h),
    fun id t h => h2.labels id t (h1.labels id t h),
-   fun a t h => h2.cells a t (h1.cells a t h)⟩
+   fun a t h => h2.cells a t (h1.cells a t h),
+   fun a lt h => h2.laid a lt (h1.laid a lt h)⟩
 
 def addCont (S : StoreTy) (id : Nat) (sig : FTy × FTy × Row × UseClass) : StoreTy :=
   { S with conts := fun k => if k = id then some sig else S.conts k }
@@ -143,9 +146,12 @@ def addLabel (S : StoreTy) (id : Nat) (t : FTy) : StoreTy :=
 def addCell (S : StoreTy) (a : Nat) (t : FTy) : StoreTy :=
   { S with cells := fun k => if k = a then some t else S.cells k }
 
+def addLaid (S : StoreTy) (a : Nat) (l : Laid) (t : FTy) : StoreTy :=
+  { S with laid := fun k => if k = a then some (l, t) else S.laid k }
+
 theorem extends_addCont {S : StoreTy} {id : Nat} {sig : FTy × FTy × Row × UseClass}
     (hfresh : S.conts id = none) : Extends S (S.addCont id sig) := by
-  refine ⟨?_, fun _ _ h => h, fun _ _ h => h⟩
+  refine ⟨?_, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h⟩
   intro k sig' hk
   simp only [addCont]
   split
@@ -154,7 +160,7 @@ theorem extends_addCont {S : StoreTy} {id : Nat} {sig : FTy × FTy × Row × Use
 
 theorem extends_addLabel {S : StoreTy} {id : Nat} {t : FTy}
     (hfresh : S.labels id = none) : Extends S (S.addLabel id t) := by
-  refine ⟨fun _ _ h => h, ?_, fun _ _ h => h⟩
+  refine ⟨fun _ _ h => h, ?_, fun _ _ h => h, fun _ _ h => h⟩
   intro k t' hk
   simp only [addLabel]
   split
@@ -163,14 +169,191 @@ theorem extends_addLabel {S : StoreTy} {id : Nat} {t : FTy}
 
 theorem extends_addCell {S : StoreTy} {a : Nat} {t : FTy}
     (hfresh : S.cells a = none) : Extends S (S.addCell a t) := by
-  refine ⟨fun _ _ h => h, fun _ _ h => h, ?_⟩
+  refine ⟨fun _ _ h => h, fun _ _ h => h, ?_, fun _ _ h => h⟩
   intro k t' hk
   simp only [addCell]
   split
   · next heq => subst heq; rw [hfresh] at hk; cases hk
   · exact hk
 
+theorem extends_addLaid {S : StoreTy} {a : Nat} {l : Laid} {t : FTy}
+    (hfresh : S.laid a = none) : Extends S (S.addLaid a l t) := by
+  refine ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, ?_⟩
+  intro k lt hk
+  simp only [addLaid]
+  split
+  · next heq => subst heq; rw [hfresh] at hk; cases hk
+  · exact hk
+
 end StoreTy
+
+/-! ## Pure-byte memory layouts (`checkLay`, `followLay`, `MemValOk`, `MemWellFormed`) -/
+
+mutual
+/-- Minimum byte span accessed by a pure-byte layout. -/
+def laySpan : Lay → Nat
+  | .int n _ => n
+  | .fields _ fs => laySpanFields fs
+  | .tagged cs => laySpanTagged cs
+  | _ => 0
+
+def laySpanFields : List (Nat × Lay) → Nat
+  | [] => 0
+  | (at_, l) :: rest => max (at_ + laySpan l) (laySpanFields rest)
+
+def laySpanTagged : List (Nat × List (Nat × Lay)) → Nat
+  | [] => 1
+  | (_, fs) :: rest => max (max 1 (laySpanFields fs)) (laySpanTagged rest)
+end
+
+mutual
+/-- Whether a layout is purely byte-represented (contains no `.held`, `.boxed`, `.callable`, `.addr`, `.pointer`, or `.nothing`). -/
+def layNoHeld : Lay → Bool
+  | .int _ _ => true
+  | .fields _ fs => layNoHeldFields fs
+  | .tagged cs => layNoHeldTagged cs
+  | _ => false
+
+def layNoHeldFields : List (Nat × Lay) → Bool
+  | [] => true
+  | (_, l) :: rest => layNoHeld l && layNoHeldFields rest
+
+def layNoHeldTagged : List (Nat × List (Nat × Lay)) → Bool
+  | [] => true
+  | (_, fs) :: rest => layNoHeldFields fs && layNoHeldTagged rest
+end
+
+/-- Whether two byte intervals `[o1, o1 + s1)` and `[o2, o2 + s2)` are disjoint. -/
+def rangesDisjoint (o1 s1 o2 s2 : Nat) : Bool :=
+  s1 == 0 || s2 == 0 || decide (o1 + s1 ≤ o2) || decide (o2 + s2 ≤ o1)
+
+/-- Whether `[o1, o1 + s1)` is disjoint from every field in `fs`. -/
+def fieldDisjointFrom (o1 s1 : Nat) : List (Nat × Lay) → Bool
+  | [] => true
+  | (o2, l2) :: rest => rangesDisjoint o1 s1 o2 (laySpan l2) && fieldDisjointFrom o1 s1 rest
+
+/-- Whether all fields in `fs` occupy pairwise disjoint byte ranges. -/
+def fieldsDisjoint : List (Nat × Lay) → Bool
+  | [] => true
+  | (o1, l1) :: rest => fieldDisjointFrom o1 (laySpan l1) rest && fieldsDisjoint rest
+
+/-- Whether every non-empty field in `fs` starts at offset `≥ 1` (disjoint from the tag byte at `0`). -/
+def fieldsPastTag : List (Nat × Lay) → Bool
+  | [] => true
+  | (o, l) :: rest => (laySpan l == 0 || decide (1 ≤ o)) && fieldsPastTag rest
+
+/-- Decidable check that a list of constructor tags has no duplicates. -/
+def tagsNodup : List Nat → Bool
+  | [] => true
+  | t :: ts => !ts.contains t && tagsNodup ts
+
+mutual
+/-- Decidable check that a pure-byte layout `l` faithfully represents type `t` in `ctx`. -/
+def checkLay (ctx : Ctx) : Lay → FTy → Bool
+  | .int _ _, .int => true
+  | .fields tag fs, .unit => tag == 0 && fs.isEmpty
+  | .fields tag fs, .data id =>
+    match ctx.data? id with
+    | some d =>
+      match d.ctors with
+      | [c] => c.tag == tag && fieldsDisjoint fs && checkLayFields ctx fs c.fields
+      | _ => false
+    | none => false
+  | .tagged cs, .data id =>
+    match ctx.data? id with
+    | some d =>
+      decide (cs.length ≤ 256) &&
+      tagsNodup (cs.map (·.1)) &&
+      d.ctors.all (fun c => (cs.lookup c.tag).isSome) &&
+      checkLayTagged ctx id cs
+    | none => false
+  | _, _ => false
+
+def checkLayFields (ctx : Ctx) : List (Nat × Lay) → List FTy → Bool
+  | [], [] => true
+  | (_, l) :: fs, t :: ts => checkLay ctx l t && checkLayFields ctx fs ts
+  | _, _ => false
+
+def checkLayTagged (ctx : Ctx) (id : Nat) : List (Nat × List (Nat × Lay)) → Bool
+  | [] => true
+  | (tag, fs) :: rest =>
+    (match ctx.ctorByTag tag with
+     | some (id', fieldTys) =>
+       id' == id && fieldsPastTag fs && fieldsDisjoint fs && checkLayFields ctx fs fieldTys
+     | none => false) &&
+    checkLayTagged ctx id rest
+end
+
+/-- Decidable check that `l : Laid` faithfully lays out type `t` and allocates enough bytes for `laySpan l.lay`. -/
+def checkLaid (ctx : Ctx) (l : Laid) (t : FTy) : Bool :=
+  checkLay ctx l.lay t && decide (laySpan l.lay ≤ l.size)
+
+/-- Follow a static field path into a single-constructor laid-out data type,
+    accumulating the byte offset from the base address. -/
+def followLay (ctx : Ctx) : Lay → FTy → List Nat → Option (Nat × Lay × FTy)
+  | l, t, [] => some (0, l, t)
+  | .fields tag fs, .data id, i :: path =>
+    match ctx.data? id with
+    | some d =>
+      match d.ctors with
+      | [c] =>
+        if c.tag == tag then
+          match fs[i]?, c.fields[i]? with
+          | some (at_, fl), some ft =>
+            (followLay ctx fl ft path).map fun (off, l', t') => (at_ + off, l', t')
+          | _, _ => none
+        else none
+      | _ => none
+    | none => none
+  | _, _, _ :: _ => none
+
+/-- Every byte in `[addr, addr + n)` is live in `mem.bytes`. -/
+def bytesLive (mem : Memory) (addr n : Nat) : Prop :=
+  ∀ i, i < n → mem.bytes.contains (addr + i) = true
+
+mutual
+/-- `mem` at `addr` holds a well-typed byte-laid value of layout `lay` and type `t`. -/
+inductive MemValOk (ctx : Ctx) (mem : Memory) : Nat → Lay → FTy → Prop where
+  | int {addr n : Nat} {signed : Bool} :
+      bytesLive mem addr n →
+      MemValOk ctx mem addr (.int n signed) .int
+  | unit {addr : Nat} :
+      MemValOk ctx mem addr (.fields 0 []) .unit
+  | fields {addr tag id : Nat} {fs : List (Nat × Lay)} {d : DataDecl} {c : CtorDecl} :
+      ctx.data? id = some d →
+      d.ctors = [c] →
+      c.tag = tag →
+      MemValOkFields ctx mem addr fs c.fields →
+      MemValOk ctx mem addr (.fields tag fs) (.data id)
+  | tagged {addr id idx tag : Nat} {cs : List (Nat × List (Nat × Lay))}
+      {fs : List (Nat × Lay)} {fieldTys : List FTy} :
+      bytesLive mem addr 1 →
+      mem.read addr 1 = some idx →
+      cs[idx]? = some (tag, fs) →
+      ctx.ctorByTag tag = some (id, fieldTys) →
+      MemValOkFields ctx mem addr fs fieldTys →
+      MemValOk ctx mem addr (.tagged cs) (.data id)
+
+inductive MemValOkFields (ctx : Ctx) (mem : Memory) : Nat → List (Nat × Lay) → List FTy → Prop where
+  | nil {addr : Nat} : MemValOkFields ctx mem addr [] []
+  | cons {addr at_ : Nat} {l : Lay} {fs : List (Nat × Lay)} {t : FTy} {ts : List FTy} :
+      MemValOk ctx mem (addr + at_) l t →
+      MemValOkFields ctx mem addr fs ts →
+      MemValOkFields ctx mem addr ((at_, l) :: fs) (t :: ts)
+end
+
+/-- Structural well-formedness of byte-addressed `Memory`:
+    all live blocks lie in `[memBase, next)`, have pairwise disjoint reserved intervals
+    `[a, a + max sz 1)`, and `bytes` is the exact disjoint union of all live block intervals `[a, a + sz)`. -/
+structure MemWellFormed (m : Memory) : Prop where
+  nextGeBase : memBase ≤ m.next
+  blockBounds : ∀ a sz, m.blocks[a]? = some sz → memBase ≤ a ∧ a + max sz 1 ≤ m.next
+  blocksDisjoint : ∀ a1 sz1 a2 sz2,
+    m.blocks[a1]? = some sz1 → m.blocks[a2]? = some sz2 → a1 ≠ a2 →
+    a1 + max sz1 1 ≤ a2 ∨ a2 + max sz2 1 ≤ a1
+  blockBytesLive : ∀ a sz, m.blocks[a]? = some sz → bytesLive m a sz
+  bytesInBlocks : ∀ b, m.bytes.contains b = true →
+    ∃ a sz, m.blocks[a]? = some sz ∧ a ≤ b ∧ b < a + sz
 
 /-! ## Field paths in static types -/
 
@@ -347,6 +530,30 @@ inductive HasSafeMem (ctx : Ctx) (Γ : TEnv) : MemOp → List Atom → FTy → P
       d.ctors = [c] →
       c.fields[i]? = some ft →
       HasSafeMem ctx Γ .focus [a, .int i] (.ref uniq r ft)
+  | loadL {a : Atom} {uniq : Bool} {r : Rgn} {lay : Lay} {t : FTy} :
+      HasAtom Γ a (.refL uniq r lay t) →
+      HasSafeMem ctx Γ (.loadL lay) [a] t
+  | storeL {a v : Atom} {r : Rgn} {lay : Lay} {t : FTy} :
+      HasAtom Γ a (.refL true r lay t) →
+      HasAtom Γ v t →
+      HasSafeMem ctx Γ (.storeL lay) [a, v] .unit
+  | swapL {a v : Atom} {r : Rgn} {lay : Lay} {t : FTy} :
+      HasAtom Γ a (.refL true r lay t) →
+      HasAtom Γ v t →
+      HasSafeMem ctx Γ (.swapL lay) [a, v] t
+  | tagL {a : Atom} {path : List Atom} {uniq : Bool} {r : Rgn} {lay : Lay} {t : FTy} :
+      HasAtom Γ a (.refL uniq r lay t) →
+      HasAtoms Γ path (List.replicate path.length .int) →
+      HasSafeMem ctx Γ (.tagL lay) (a :: path) .int
+  | focusLSingle {a : Atom} {uniq : Bool} {r : Rgn} {tag id : Nat} {fs : List (Nat × Lay)}
+      {d : DataDecl} {c : CtorDecl} {i at_ : Nat} {fl : Lay} {ft : FTy} :
+      HasAtom Γ a (.refL uniq r (.fields tag fs) (.data id)) →
+      ctx.data? id = some d →
+      d.ctors = [c] →
+      c.tag = tag →
+      fs[i]? = some (at_, fl) →
+      c.fields[i]? = some ft →
+      HasSafeMem ctx Γ (.focusL (.fields tag fs)) [a, .int i] (.refL uniq r fl ft)
 
 /-- Safe host I/O operations (`Glorious.Host.call` ops `0`, `1`, `21`, `22`):
     - `0` (`write value`): 1 arg of any typed `FTy`, returns `.unit`.
@@ -509,6 +716,21 @@ inductive HasTm (ctx : Ctx) : TEnv → Tm → FTy → Row → Prop where
       HasAtom Γ thunk (.fn [.ref true rg tInit] ret teff u ts) →
       Row.le teff eff →
       HasTm ctx Γ (.cellTail init thunk) ret eff
+  | cellL {Γ : TEnv} {l : Laid} {init thunk : Atom} {body : Tm}
+      {rg : Rgn} {tInit tRet ret : FTy} {teff eff : Row} {u : UseClass} {ts : Bool} :
+      checkLaid ctx l tInit = true →
+      HasAtom Γ init tInit →
+      HasAtom Γ thunk (.fn [.refL true rg l.lay tInit] tRet teff u ts) →
+      Row.le teff eff →
+      HasTm ctx (Γ ++ [tRet]) body ret eff →
+      HasTm ctx Γ (.cellL l init thunk body) ret eff
+  | cellTailL {Γ : TEnv} {l : Laid} {init thunk : Atom}
+      {rg : Rgn} {tInit ret : FTy} {teff eff : Row} {u : UseClass} {ts : Bool} :
+      checkLaid ctx l tInit = true →
+      HasAtom Γ init tInit →
+      HasAtom Γ thunk (.fn [.refL true rg l.lay tInit] ret teff u ts) →
+      Row.le teff eff →
+      HasTm ctx Γ (.cellTailL l init thunk) ret eff
   | lend {Γ : TEnv} {uniq : Bool} {r thunk : Atom} {pre post : List Atom} {body : Tm}
       {rg rg' : Rgn} {origUniq : Bool} {inner tRet ret : FTy}
       {preTys postTys : List FTy} {teff eff : Row} {u : UseClass} {ts : Bool} :
@@ -635,6 +857,12 @@ inductive HasVal (ctx : Ctx) (S : StoreTy) : Value → FTy → Prop where
       partTy ctx cellTy path = some t →
       (∀ s ∈ path, s.tag = none) →
       HasVal ctx S (.ref a b path) (.ref uniq rg t)
+  | refL {base off b : Nat} {l : Laid} {cellTy t : FTy} {lay : Lay} {fpath : List Nat}
+      {uniq : Bool} {rg : Rgn} :
+      S.laid base = some (l, cellTy) →
+      checkLaid ctx l cellTy = true →
+      followLay ctx l.lay cellTy fpath = some (off, lay, t) →
+      HasVal ctx S (.ref (base + off) b []) (.refL uniq rg lay t)
 
 inductive HasVals (ctx : Ctx) (S : StoreTy) : List Value → List FTy → Prop where
   | nil : HasVals ctx S [] []
@@ -654,6 +882,7 @@ theorem HasVal.mono {ctx : Ctx} {S S' : StoreTy} (hext : S.Extends S') :
   | _, _, .cont hc => .cont (hext.conts _ _ hc)
   | _, _, .label hl => .label (hext.labels _ _ hl)
   | _, _, .ref hcell hpart hnone => .ref (hext.cells _ _ hcell) hpart hnone
+  | _, _, .refL hlaid hcl hfol => .refL (hext.laid _ _ hlaid) hcl hfol
 
 theorem HasVals.mono {ctx : Ctx} {S S' : StoreTy} (hext : S.Extends S') :
     ∀ {vs : List Value} {ts : List FTy}, HasVals ctx S vs ts → HasVals ctx S' vs ts
@@ -781,6 +1010,11 @@ inductive StackOk (ctx : Ctx) (S : StoreTy) :
       S.cells a = some cellTy →
       StackOk ctx S stack inTy eff outTy outEff →
       StackOk ctx S (.cell a :: stack) inTy eff outTy outEff
+  | cellL {a : Nat} {l : Laid} {cellTy : FTy} {stack : List Frame}
+      {inTy outTy : FTy} {eff outEff : Row} :
+      S.laid a = some (l, cellTy) →
+      StackOk ctx S stack inTy eff outTy outEff →
+      StackOk ctx S (.cell a :: stack) inTy eff outTy outEff
   | lend {uniq : Bool} {a b : Nat} {cellTy : FTy} {stack : List Frame}
       {inTy outTy : FTy} {eff outEff : Row} :
       S.cells a = some cellTy →
@@ -821,6 +1055,7 @@ theorem StackOk.mono {ctx : Ctx} {S S' : StoreTy} (hext : S.Extends S') :
   | _, _, _, _, _, .guard hfn hcaps hps heff hst =>
       .guard hfn (hcaps.mono hext) hps heff (hst.mono hext)
   | _, _, _, _, _, .cell hc hst => .cell (hext.cells _ _ hc) (hst.mono hext)
+  | _, _, _, _, _, .cellL hl hst => .cellL (hext.laid _ _ hl) (hst.mono hext)
   | _, _, _, _, _, .lend hc hst => .lend (hext.cells _ _ hc) (hst.mono hext)
   | _, _, _, _, _, .yield hv hst => .yield (hv.mono hext) (hst.mono hext)
   | _, _, _, _, _, .exit hle hstack hsplit hno htar hafter hbelow =>
@@ -843,6 +1078,7 @@ theorem StackOk.weakenEff {ctx : Ctx} {S : StoreTy} :
   | _, _, _, _, _, _, hle, .label hl hst => .label hl (hst.weakenEff hle)
   | _, _, _, _, _, _, hle, .guard hfn hc hp he hst => .guard hfn hc hp he (hst.weakenEff hle)
   | _, _, _, _, _, _, hle, .cell hc hst => .cell hc (hst.weakenEff hle)
+  | _, _, _, _, _, _, hle, .cellL hl hst => .cellL hl (hst.weakenEff hle)
   | _, _, _, _, _, _, hle, .lend hc hst => .lend hc (hst.weakenEff hle)
   | _, _, _, _, _, _, hle, .yield hv hst => .yield hv (hst.weakenEff hle)
   | _, _, _, _, _, _, hle, .exit h hstack hsplit hno htar hafter hbelow =>
@@ -869,6 +1105,8 @@ theorem StackOk.append {ctx : Ctx} {S : StoreTy} :
       .guard hfn hc hp he (hseg.append hst)
   | _, _, _, _, _, _, _, _, .cell hc hseg, hst =>
       .cell hc (hseg.append hst)
+  | _, _, _, _, _, _, _, _, .cellL hl hseg, hst =>
+      .cellL hl (hseg.append hst)
   | _, _, _, _, _, _, _, _, .lend hc hseg, hst =>
       .lend hc (hseg.append hst)
   | _, _, _, _, _, _, _, _, .yield hv hseg, hst =>
@@ -891,6 +1129,20 @@ structure StoreOk (ctx : Ctx) (S : StoreTy) (store : Store Frame) : Prop where
   cellsBound : store.cells.size < memBase
   heldEmpty : ∀ (id : Nat), store.held.values[id]? = none
   memAboveBase : ∀ a, a < memBase → store.mem.bytes.contains a = false
+  memWf : MemWellFormed store.mem
+  laidFresh : ∀ a, a < memBase ∨ store.mem.next ≤ a → S.laid a = none
+  laidMeta : ∀ a l t, S.laid a = some (l, t) →
+    checkLaid ctx l t = true ∧ memBase ≤ a ∧ a + max l.size 1 ≤ store.mem.next ∧
+    (∀ sz, store.mem.blocks[a]? = some sz → sz = l.size)
+  laidDisjoint : ∀ a1 l1 t1 a2 l2 t2,
+    S.laid a1 = some (l1, t1) → S.laid a2 = some (l2, t2) → a1 ≠ a2 →
+    a1 + max l1.size 1 ≤ a2 ∨ a2 + max l2.size 1 ≤ a1
+  laidDisjointBlocks : ∀ a1 l1 t1 a2 sz2,
+    S.laid a1 = some (l1, t1) → store.mem.blocks[a2]? = some sz2 → a1 ≠ a2 →
+    a1 + max l1.size 1 ≤ a2 ∨ a2 + max sz2 1 ≤ a1
+  laidOk : ∀ a l t, S.laid a = some (l, t) →
+    store.mem.blocks[a]? = some l.size →
+    MemValOk ctx store.mem a l.lay t
   cellsOk : ∀ a v,
     store.cells[a]? = some (some v) →
     ∃ t, S.cells a = some t ∧ HasVal ctx S v t

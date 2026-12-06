@@ -122,6 +122,44 @@ def inferSafeMem (ctx : Ctx) (Γ : TEnv) : MemOp → List Atom → Option FTy
         | none => none
       | _ => none
     else none
+  | .loadL lay, [a] =>
+    match inferAtom Γ a with
+    | some (.refL _ _ lay' t) => if LayEq.eqb lay lay' then some t else none
+    | _ => none
+  | .storeL lay, [a, v] =>
+    match inferAtom Γ a, inferAtom Γ v with
+    | some (.refL true _ lay' t), some tv =>
+      if LayEq.eqb lay lay' && tv == t then some .unit else none
+    | _, _ => none
+  | .swapL lay, [a, v] =>
+    match inferAtom Γ a, inferAtom Γ v with
+    | some (.refL true _ lay' t), some tv =>
+      if LayEq.eqb lay lay' && tv == t then some t else none
+    | _, _ => none
+  | .tagL lay, a :: path =>
+    match inferAtom Γ a, inferAtoms Γ path with
+    | some (.refL _ _ lay' _), some pts =>
+      if LayEq.eqb lay lay' && pts == List.replicate path.length .int then some .int else none
+    | _, _ => none
+  | .focusL (.fields tag fs), [a, .int i] =>
+    if 0 ≤ i then
+      match inferAtom Γ a with
+      | some (.refL uniq r (.fields tag' fs') (.data id)) =>
+        if tag == tag' && LayEq.eqbFields fs fs' then
+          match ctx.data? id with
+          | some d =>
+            match d.ctors with
+            | [c] =>
+              if c.tag == tag then
+                match fs[i.toNat]?, c.fields[i.toNat]? with
+                | some (_, fl), some ft => some (.refL uniq r fl ft)
+                | _, _ => none
+              else none
+            | _ => none
+          | none => none
+        else none
+      | _ => none
+    else none
   | _, _ => none
 
 /-- Infer the result type of a safe host I/O operation (`Glorious.Host.call` ops `0`, `1`, `21`, `22`). -/
@@ -196,6 +234,14 @@ def guessTmRet (ctx : Ctx) (Γ : TEnv) (tm : Tm) : Option FTy :=
     | some (.fn [_] tRet _ _ _) => guessTmRet ctx (Γ ++ [tRet]) body
     | _ => none
   | .cellTail _ thunk =>
+    match inferAtom Γ thunk with
+    | some (.fn [_] tRet _ _ _) => some tRet
+    | _ => none
+  | .cellL _ _ thunk body =>
+    match inferAtom Γ thunk with
+    | some (.fn [_] tRet _ _ _) => guessTmRet ctx (Γ ++ [tRet]) body
+    | _ => none
+  | .cellTailL _ _ thunk =>
     match inferAtom Γ thunk with
     | some (.fn [_] tRet _ _ _) => some tRet
     | _ => none
@@ -375,7 +421,18 @@ def checkTm (ctx : Ctx) (Γ : TEnv) (tm : Tm) (ret : FTy) (eff : Row) : Bool :=
     match inferSafeHost ctx Γ id args with
     | some t => checkTm ctx (Γ ++ [t]) body ret eff
     | none => false
-  | .cellL .. | .cellTailL .. => false
+  | .cellL l init thunk body =>
+    match inferAtom Γ init, inferAtom Γ thunk with
+    | some tInit, some (.fn [.refL true _ lay' tInit'] tRet teff _ _) =>
+      checkLaid ctx l tInit && LayEq.eqb l.lay lay' && tInit == tInit' &&
+      Row.leBool teff eff && checkTm ctx (Γ ++ [tRet]) body ret eff
+    | _, _ => false
+  | .cellTailL l init thunk =>
+    match inferAtom Γ init, inferAtom Γ thunk with
+    | some tInit, some (.fn [.refL true _ lay' tInit'] tRet teff _ _) =>
+      checkLaid ctx l tInit && LayEq.eqb l.lay lay' && tInit == tInit' &&
+      tRet == ret && Row.leBool teff eff
+    | _, _ => false
 termination_by sizeOf tm
 
 /-- Check all clauses of an inline `Tm.case` / `Tm.caseTail`. -/
@@ -627,7 +684,7 @@ theorem checkPat_sound {ctx : Ctx} :
           simp only [beq_iff_eq] at heq; subst heq
           exact .ctor h1 (checkPats_sound h)
         · cases h
-    | int | fn _ _ _ _ _ | ref _ _ _ | label _ _ | never =>
+    | int | fn _ _ _ _ _ | ref _ _ _ | refL _ _ _ _ | label _ _ | never =>
       simp [checkPat] at h
 
 theorem checkPats_sound {ctx : Ctx} :
@@ -761,9 +818,159 @@ theorem inferSafeMem_sound {ctx : Ctx} {Γ : TEnv} {op : MemOp} {args : List Ato
         | none => simp only [h1] at h; cases h
       · cases h
     | [] | [_] | [_, .var _] | _ :: _ :: _ :: _ => simp [inferSafeMem] at h
+  | loadL lay =>
+    match args with
+    | [a] =>
+      simp only [inferSafeMem] at h
+      cases h1 : inferAtom Γ a with
+      | none => simp [h1] at h
+      | some ty =>
+        cases ty with
+        | refL u r lay' inner =>
+          simp only [h1] at h
+          split at h
+          · next heq =>
+            have hlay := (LayEq.eqb_iff _ _).mp heq; subst hlay
+            simp only [Option.some.injEq] at h; subst h
+            exact .loadL (inferAtom_sound h1)
+          · cases h
+        | _ => simp [h1] at h
+    | [] | _ :: _ :: _ => simp [inferSafeMem] at h
+  | storeL lay =>
+    match args with
+    | [a, v] =>
+      simp only [inferSafeMem] at h
+      cases h1 : inferAtom Γ a with
+      | none => simp [h1] at h
+      | some ty =>
+        cases ty with
+        | refL u r lay' inner =>
+          cases u with
+          | false => simp [h1] at h
+          | true =>
+            cases h2 : inferAtom Γ v with
+            | none => simp [h1, h2] at h
+            | some tv =>
+              simp only [h1, h2] at h
+              split at h
+              · next hc =>
+                simp only [Bool.and_eq_true, beq_iff_eq] at hc
+                have hlay := (LayEq.eqb_iff _ _).mp hc.1; subst hlay
+                rcases hc with ⟨_, rfl⟩
+                simp only [Option.some.injEq] at h; subst h
+                exact .storeL (inferAtom_sound h1) (inferAtom_sound h2)
+              · cases h
+        | _ => simp [h1] at h
+    | [] | [_] | _ :: _ :: _ :: _ => simp [inferSafeMem] at h
+  | swapL lay =>
+    match args with
+    | [a, v] =>
+      simp only [inferSafeMem] at h
+      cases h1 : inferAtom Γ a with
+      | none => simp [h1] at h
+      | some ty =>
+        cases ty with
+        | refL u r lay' inner =>
+          cases u with
+          | false => simp [h1] at h
+          | true =>
+            cases h2 : inferAtom Γ v with
+            | none => simp [h1, h2] at h
+            | some tv =>
+              simp only [h1, h2] at h
+              split at h
+              · next hc =>
+                simp only [Bool.and_eq_true, beq_iff_eq] at hc
+                have hlay := (LayEq.eqb_iff _ _).mp hc.1; subst hlay
+                rcases hc with ⟨_, rfl⟩
+                simp only [Option.some.injEq] at h; subst h
+                exact .swapL (inferAtom_sound h1) (inferAtom_sound h2)
+              · cases h
+        | _ => simp [h1] at h
+    | [] | [_] | _ :: _ :: _ :: _ => simp [inferSafeMem] at h
+  | tagL lay =>
+    match args with
+    | [] => simp [inferSafeMem] at h
+    | a :: path =>
+      simp only [inferSafeMem] at h
+      cases h1 : inferAtom Γ a with
+      | none => simp [h1] at h
+      | some ty =>
+        cases ty with
+        | refL u r lay' inner =>
+          cases h2 : inferAtoms Γ path with
+          | none => simp [h1, h2] at h
+          | some pts =>
+            simp only [h1, h2] at h
+            split at h
+            · next hc =>
+              simp only [Bool.and_eq_true, beq_iff_eq] at hc
+              have hlay := (LayEq.eqb_iff _ _).mp hc.1; subst hlay
+              rcases hc with ⟨_, rfl⟩
+              simp only [Option.some.injEq] at h; subst h
+              exact .tagL (inferAtom_sound h1) (inferAtoms_sound h2)
+            · cases h
+        | _ => simp [h1] at h
+  | focusL lay =>
+    cases lay with
+    | fields tag fs =>
+      match args with
+      | [a, .int i] =>
+        simp only [inferSafeMem] at h
+        split at h
+        · next hnn =>
+          cases h1 : inferAtom Γ a with
+          | none => simp [h1] at h
+          | some ty =>
+            cases ty with
+            | refL u r lay' inner =>
+              cases lay' with
+              | fields tag' fs' =>
+                cases inner with
+                | data id =>
+                  simp only [h1] at h
+                  split at h
+                  · next hEq =>
+                    simp only [Bool.and_eq_true, beq_iff_eq] at hEq
+                    rcases hEq with ⟨rfl, hfsEq⟩
+                    have hfsEq' := (LayEq.eqbFields_iff _ _).mp hfsEq; subst hfsEq'
+                    cases hd : ctx.data? id with
+                    | none => simp [hd] at h
+                    | some d =>
+                      simp only [hd] at h
+                      cases hcs : d.ctors with
+                      | nil => simp [hcs] at h
+                      | cons c rest =>
+                        cases rest with
+                        | cons _ _ => simp [hcs] at h
+                        | nil =>
+                          simp only [hcs] at h
+                          split at h
+                          · next hctag =>
+                            simp only [beq_iff_eq] at hctag
+                            cases hfsi : fs[i.toNat]? with
+                            | none => simp [hfsi] at h
+                            | some flp =>
+                              rcases flp with ⟨at_, fl⟩
+                              cases hfi : c.fields[i.toNat]? with
+                              | none => simp [hfsi, hfi] at h
+                              | some ft =>
+                                simp only [hfsi, hfi, Option.some.injEq] at h; subst h
+                                have hiEq : (i.toNat : Int) = i := Int.toNat_of_nonneg hnn
+                                rw [← hiEq]
+                                exact .focusLSingle (inferAtom_sound h1) hd hcs hctag hfsi hfi
+                          · cases h
+                  · cases h
+                | _ => simp [h1] at h
+              | _ => simp [h1] at h
+            | _ => simp [h1] at h
+        · cases h
+      | [] | [_] | [_, .var _] | _ :: _ :: _ :: _ => simp [inferSafeMem] at h
+    | int _ _ | tagged _ | addr | pointer | boxed _ | callable | held | nothing =>
+      simp [inferSafeMem] at h
   | alloc | free | offset | realloc | readBits | writeBits | copy
   | allocUnset | reallocUnset | differ | sizeOf | alignOf | deref
-  | staticAt | addressOf | loadL _ | storeL _ | swapL _ | tagL _ | focusL _ | atomic _ | atomicL _ _ =>
+  | staticAt | addressOf | atomic _ | atomicL _ _ =>
     simp [inferSafeMem] at h
 
 theorem inferSafeHost_sound {ctx : Ctx} {Γ : TEnv} {id : Nat} {args : List Atom} {t : FTy}
@@ -793,7 +1000,7 @@ theorem inferSafeHost_sound {ctx : Ctx} {Γ : TEnv} {id : Nat} {args : List Atom
         simp only [h1, Option.some.injEq] at h
         subst h
         exact .writeChar (inferAtom_sound h1)
-      | unit | data _ | fn _ _ _ _ _ | ref _ _ _ | label _ _ | never =>
+      | unit | data _ | fn _ _ _ _ _ | ref _ _ _ | refL _ _ _ _ | label _ _ | never =>
         simp only [h1] at h; cases h
   · simp only [Option.some.injEq] at h
     subst h
@@ -868,7 +1075,7 @@ theorem checkTm_sound {ctx : Ctx} {Γ : TEnv} {tm : Tm} {ret : FTy} {eff : Row}
             exact .callLabel (inferAtom_sound hf) (inferAtom_sound h.1) (checkTm_sound h.2)
           | cons _ _ => cases h
         | nil => cases h
-      | int | unit | data _ | ref _ _ _ | never => cases h
+      | int | unit | data _ | ref _ _ _ | refL _ _ _ _ | never => cases h
   | .tail f args =>
     simp only [checkTm] at h
     cases hf : inferAtom Γ f with
@@ -889,7 +1096,7 @@ theorem checkTm_sound {ctx : Ctx} {Γ : TEnv} {tm : Tm} {ret : FTy} {eff : Row}
             exact .tailLabel (inferAtom_sound hf) (inferAtom_sound h)
           | cons _ _ => cases h
         | nil => cases h
-      | int | unit | data _ | ref _ _ _ | never => cases h
+      | int | unit | data _ | ref _ _ _ | refL _ _ _ _ | never => cases h
   | .handle retFn ops caps thunk body =>
     simp only [checkTm] at h
     cases h1 : inferAtoms Γ caps with
@@ -968,7 +1175,7 @@ theorem checkTm_sound {ctx : Ctx} {Γ : TEnv} {tm : Tm} {ret : FTy} {eff : Row}
           simp only [Bool.and_eq_true, beq_iff_eq] at h
           rcases h with ⟨⟨rfl, hle⟩, hbody⟩
           exact .label (inferAtom_sound ht) ((Row.leBool_iff _ _).mp hle) (checkTm_sound hbody)
-        | [] | _ :: _ :: _ | [.int] | [.unit] | [.data _] | [.fn ..] | [.ref ..] | [.never] =>
+        | [] | _ :: _ :: _ | [.int] | [.unit] | [.data _] | [.fn ..] | [.ref ..] | [.refL ..] | [.never] =>
           simp only at h; cases h
       | _ => cases h
   | .labelTail thunk =>
@@ -984,7 +1191,7 @@ theorem checkTm_sound {ctx : Ctx} {Γ : TEnv} {tm : Tm} {ret : FTy} {eff : Row}
           simp only [Bool.and_eq_true, beq_iff_eq] at h
           rcases h with ⟨⟨rfl, rfl⟩, hle⟩
           exact .labelTail (inferAtom_sound ht) ((Row.leBool_iff _ _).mp hle)
-        | [] | _ :: _ :: _ | [.int] | [.unit] | [.data _] | [.fn ..] | [.ref ..] | [.never] =>
+        | [] | _ :: _ :: _ | [.int] | [.unit] | [.data _] | [.fn ..] | [.ref ..] | [.refL ..] | [.never] =>
           simp only at h; cases h
       | _ => cases h
   | .guard cleanup thunk body =>
@@ -1066,7 +1273,7 @@ theorem checkTm_sound {ctx : Ctx} {Γ : TEnv} {tm : Tm} {ret : FTy} {eff : Row}
             rcases h with ⟨⟨rfl, hle⟩, hbody⟩
             exact .cell (inferAtom_sound hi) (inferAtom_sound ht)
               ((Row.leBool_iff _ _).mp hle) (checkTm_sound hbody)
-          | [] | _ :: _ :: _ | [.ref false _ _] | [.int] | [.unit] | [.data _] | [.fn ..] | [.label ..] | [.never] =>
+          | [] | _ :: _ :: _ | [.ref false _ _] | [.int] | [.unit] | [.data _] | [.fn ..] | [.refL ..] | [.label ..] | [.never] =>
             simp only [hi, ht] at h; cases h
         | _ => simp only [hi, ht] at h; cases h
   | .cellTail init thunk =>
@@ -1084,7 +1291,7 @@ theorem checkTm_sound {ctx : Ctx} {Γ : TEnv} {tm : Tm} {ret : FTy} {eff : Row}
             simp only [hi, ht, Bool.and_eq_true, beq_iff_eq] at h
             rcases h with ⟨⟨rfl, rfl⟩, hle⟩
             exact .cellTail (inferAtom_sound hi) (inferAtom_sound ht) ((Row.leBool_iff _ _).mp hle)
-          | [] | _ :: _ :: _ | [.ref false _ _] | [.int] | [.unit] | [.data _] | [.fn ..] | [.label ..] | [.never] =>
+          | [] | _ :: _ :: _ | [.ref false _ _] | [.int] | [.unit] | [.data _] | [.fn ..] | [.refL ..] | [.label ..] | [.never] =>
             simp only [hi, ht] at h; cases h
         | _ => simp only [hi, ht] at h; cases h
   | .lend uniq r thunk pre post body =>
@@ -1180,8 +1387,45 @@ theorem checkTm_sound {ctx : Ctx} {Γ : TEnv} {tm : Tm} {ret : FTy} {eff : Row}
     cases hh : inferSafeHost ctx Γ id args with
     | none => simp only [hh] at h; cases h
     | some t => simp only [hh] at h; exact .host (inferSafeHost_sound hh) (checkTm_sound h)
-  | .cellL .. | .cellTailL .. =>
-    simp [checkTm] at h
+  | .cellL l init thunk body =>
+    simp only [checkTm] at h
+    cases hi : inferAtom Γ init with
+    | none => simp only [hi] at h; cases h
+    | some tInit =>
+      cases ht : inferAtom Γ thunk with
+      | none => simp only [hi, ht] at h; cases h
+      | some tty =>
+        cases tty with
+        | fn ps tRet teff u ts =>
+          match ps with
+          | [.refL true rg lay' tInit'] =>
+            simp only [hi, ht, Bool.and_eq_true, beq_iff_eq] at h
+            rcases h with ⟨⟨⟨⟨hcl, hlay⟩, rfl⟩, hle⟩, hbody⟩
+            have hlayEq := (LayEq.eqb_iff _ _).mp hlay; subst hlayEq
+            exact .cellL hcl (inferAtom_sound hi) (inferAtom_sound ht)
+              ((Row.leBool_iff _ _).mp hle) (checkTm_sound hbody)
+          | [] | _ :: _ :: _ | [.refL false _ _ _] | [.int] | [.unit] | [.data _] | [.fn ..] | [.ref ..] | [.label ..] | [.never] =>
+            simp only [hi, ht] at h; cases h
+        | _ => simp only [hi, ht] at h; cases h
+  | .cellTailL l init thunk =>
+    simp only [checkTm] at h
+    cases hi : inferAtom Γ init with
+    | none => simp only [hi] at h; cases h
+    | some tInit =>
+      cases ht : inferAtom Γ thunk with
+      | none => simp only [hi, ht] at h; cases h
+      | some tty =>
+        cases tty with
+        | fn ps tRet teff u ts =>
+          match ps with
+          | [.refL true rg lay' tInit'] =>
+            simp only [hi, ht, Bool.and_eq_true, beq_iff_eq] at h
+            rcases h with ⟨⟨⟨⟨hcl, hlay⟩, rfl⟩, rfl⟩, hle⟩
+            have hlayEq := (LayEq.eqb_iff _ _).mp hlay; subst hlayEq
+            exact .cellTailL hcl (inferAtom_sound hi) (inferAtom_sound ht) ((Row.leBool_iff _ _).mp hle)
+          | [] | _ :: _ :: _ | [.refL false _ _ _] | [.int] | [.unit] | [.data _] | [.fn ..] | [.ref ..] | [.label ..] | [.never] =>
+            simp only [hi, ht] at h; cases h
+        | _ => simp only [hi, ht] at h; cases h
 termination_by sizeOf tm
 
 theorem checkCaseClauses_sound {ctx : Ctx} {Γ : TEnv} {argTys : List FTy}

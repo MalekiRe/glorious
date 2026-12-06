@@ -296,7 +296,8 @@ def MemOp.evalBytes (m : Memory) : MemOp → List Value → Option (Value × Mem
 /-- The layout a path of field numbers leads to from `addr`, and its address:
 through a value of several constructors by the one its tag says. At what the
 machine holds, the rest of the path is in the value it holds. -/
-partial def Lay.path (m : Memory) (addr : Nat) : Lay → List Value → Option (Nat × Lay × List Value)
+def Lay.path (m : Memory) (addr : Nat) (l : Lay) (path : List Value) : Option (Nat × Lay × List Value) :=
+  match l, path with
   | .boxed k, rest => some (addr, .boxed k, rest)
   | .callable, rest => some (addr, .callable, rest)
   | .held, rest => some (addr, .held, rest)
@@ -311,6 +312,7 @@ partial def Lay.path (m : Memory) (addr : Nat) : Lay → List Value → Option (
     if i < 0 then none
     Lay.path m (addr + at_) l rest
   | _, _ => none
+termination_by path.length
 
 /-- Which constructor built what is laid out so at `addr`. -/
 def Lay.tagAt (m : Memory) (addr : Nat) : Lay → Option Nat

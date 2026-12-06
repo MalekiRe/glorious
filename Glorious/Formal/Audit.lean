@@ -774,4 +774,181 @@ theorem leakfix4_is_clause_handled_accepted :
 /-- info: 'Glorious.Formal.Audit.leakfix4_is_clause_handled_accepted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms leakfix4_is_clause_handled_accepted
 
+/-! ## Part 4: Byte-Laid `Tm.cellL` / `Tm.cellTailL` Axiom Audit & Non-Vacuity Witnesses -/
+
+/-- info: 'Glorious.Formal.lay_read_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms lay_read_ok
+
+/-- info: 'Glorious.Formal.lay_write_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms lay_write_ok
+
+/-- info: 'Glorious.Formal.followLay_write_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms followLay_write_preserves
+
+/-- info: 'Glorious.Formal.StoreOk.allocLaid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms StoreOk.allocLaid
+
+/-- info: 'Glorious.Formal.StoreOk.releaseLaid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms StoreOk.releaseLaid
+
+/-- info: 'Glorious.Formal.extractLaid_deliver' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms extractLaid_deliver
+
+/-- info: 'Glorious.Formal.extractLaid_init_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms extractLaid_init_sound
+
+/-- info: 'Glorious.Formal.bumpCellLProg_regions' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms bumpCellLProg_regions
+
+/-- info: 'Glorious.Formal.bumpCellLProg_10_extract' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms bumpCellLProg_10_extract
+
+/-- info: 'Glorious.Formal.pairCellTailLProg_regions' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms pairCellTailLProg_regions
+
+/-- info: 'Glorious.Formal.pairCellTailLProg_extract' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms pairCellTailLProg_extract
+
+/-- **Non-vacuity 9 (`Tm.cellL` + `loadL` + `storeL` end-to-end witness):**
+    `bumpCellLProg 10` passes `checkProgram = true ∧ checkUseProgram = true ∧ checkRegionsProgram = true`,
+    steps from `Core.init` into `Tm.cellL`, genuinely steps `Tm.cellL` itself (allocating the
+    byte-laid cell and entering `bumpFn` with `FullSeqStateOk`, `LabelsLiveFull`, `CellsLiveFull`,
+    `BorrowRespected`, and `ContUnique` preserved), and runs to `.halt (.int 11)`! -/
+theorem non_vacuous_cellL_full_seq :
+    checkProgram bumpCellLCtx (bumpCellLProg 10) = true ∧
+    checkUseProgram bumpCellLCtx 4 (bumpCellLProg 10) = true ∧
+    checkRegionsProgram bumpCellLCtx 4 (bumpCellLProg 10) = true ∧
+    (∃ s1 s2 S1 S2,
+      Core.step (bumpCellLProg 10) (Core.init (bumpCellLProg 10)) = .next s1 ∧
+      s1.tm = .cellL i64Laid (.int 10) (.var 0) (.ret (.var 1)) ∧
+      Core.step (bumpCellLProg 10) s1 = .next s2 ∧
+      StoreTy.empty.Extends S1 ∧ S1.Extends S2 ∧
+      FullSeqStateOk bumpCellLCtx 4 S2 s2 ∧
+      ContUnique s2 ∧ LabelsLiveFull s2 ∧ CellsLiveFull s2 ∧ BorrowRespected bumpCellLCtx S2 s2) ∧
+    (∃ k : Nat, Machine.run (Core.step (bumpCellLProg 10)) k (Core.init (bumpCellLProg 10)) = .halt (.int 11)) := by
+  have hrgn := bumpCellLProg_regions 10
+  have huse : checkUseProgram bumpCellLCtx 4 (bumpCellLProg 10) = true := by
+    simp only [checkRegionsProgram, Bool.and_eq_true] at hrgn; exact hrgn.1.1.1
+  have hchk : checkProgram bumpCellLCtx (bumpCellLProg 10) = true := by
+    simp only [checkUseProgram, Bool.and_eq_true] at huse; exact huse.1.1.1
+  have hs0 := fullSeqStateOk_init hrgn
+  have hnf0 : ¬ OnlyPrimFault (Core.init (bumpCellLProg 10)) := by
+    rintro ⟨_, _, _, _, htm, _, _⟩
+    simp [Core.init, bumpCellLProg] at htm
+  let s1 : Core.State :=
+    { tm := .cellL i64Laid (.int 10) (.var 0) (.ret (.var 1))
+      env := [.clo 0 []]
+      stack := []
+      store := (Core.init (bumpCellLProg 10)).store }
+  have hstep1 : Core.step (bumpCellLProg 10) (Core.init (bumpCellLProg 10)) = .next s1 := by
+    simp [s1, Core.step, Core.init, bumpCellLProg, Rhs.eval, evalAtoms]
+  obtain ⟨S1, hext1, hs1⟩ :=
+    fullSeqStateOk_preserved hrgn rfl hs0 (by simp [Core.init, memBase]) hnf0 hstep1
+  have hnf1 : ¬ OnlyPrimFault s1 := by
+    rintro ⟨_, _, _, _, htm, _, _⟩
+    simp [s1] at htm
+  have hstep1_res := step_preserves_fullSeqStateOk hrgn rfl hs1 (by simp [s1, Core.init, memBase])
+  rcases hstep1_res with hprim | hres
+  · exact absurd hprim hnf1
+  · cases hstep2 : Core.step (bumpCellLProg 10) s1 with
+    | stuck => rw [hstep2] at hres; exact False.elim hres
+    | halt v =>
+      -- `Tm.cellL` invokes `bumpFn` (which starts with `Tm.mem (.loadL ...)`), so it takes `.next`, never `.halt`!
+      exfalso
+      simp only [Core.step, s1, Atom.eval] at hstep2
+      cases hall : (Core.init (bumpCellLProg 10)).store.allocLaid i64Laid (.int 10) with
+      | none => rw [hall] at hstep2; simp at hstep2
+      | some res =>
+        rcases res with ⟨a, st'⟩
+        rw [hall] at hstep2
+        simp [evalScope, Atom.eval, apply, callFn, invoke, bumpCellLProg, selectClause,
+          Pat.matchVals, Pat.matchVal] at hstep2
+    | next s2 =>
+      rw [hstep2] at hres
+      obtain ⟨S2, hext2, hs2⟩ := hres
+      exact ⟨hchk, huse, hrgn,
+        ⟨s1, s2, S1, S2, hstep1, rfl, hstep2, hext1, hext2, hs2,
+          hs2.contUnique, hs2.labelsLiveFull, hs2.cellsLiveFull, hs2.borrowRespected⟩,
+        bumpCellLProg_10_extract⟩
+
+/-- **Non-vacuity 10 (`Tm.cellTailL` + `focusL` + `swapL` + `loadL` + `tagL` end-to-end witness):**
+    `pairCellTailLProg` passes `checkProgram = true ∧ checkUseProgram = true ∧ checkRegionsProgram = true`,
+    steps from `Core.init` into `Tm.cellTailL`, genuinely steps `Tm.cellTailL` itself (allocating the
+    16-byte `Pair` struct and entering `pairFn` with `FullSeqStateOk`, `LabelsLiveFull`, `CellsLiveFull`,
+    `BorrowRespected`, and `ContUnique` preserved), and runs to `.halt (.int 42)`! -/
+theorem non_vacuous_cellTailL_full_seq :
+    checkProgram pairCellTailLCtx pairCellTailLProg = true ∧
+    checkUseProgram pairCellTailLCtx 4 pairCellTailLProg = true ∧
+    checkRegionsProgram pairCellTailLCtx 4 pairCellTailLProg = true ∧
+    (∃ s1 s2 s3 S1 S2 S3,
+      Core.step pairCellTailLProg (Core.init pairCellTailLProg) = .next s1 ∧
+      Core.step pairCellTailLProg s1 = .next s2 ∧
+      s2.tm = .cellTailL pairLaid (.var 0) (.var 1) ∧
+      Core.step pairCellTailLProg s2 = .next s3 ∧
+      StoreTy.empty.Extends S1 ∧ S1.Extends S2 ∧ S2.Extends S3 ∧
+      FullSeqStateOk pairCellTailLCtx 4 S3 s3 ∧
+      ContUnique s3 ∧ LabelsLiveFull s3 ∧ CellsLiveFull s3 ∧ BorrowRespected pairCellTailLCtx S3 s3) ∧
+    (∃ k : Nat, Machine.run (Core.step pairCellTailLProg) k (Core.init pairCellTailLProg) = .halt (.int 42)) := by
+  have hrgn := pairCellTailLProg_regions
+  have huse : checkUseProgram pairCellTailLCtx 4 pairCellTailLProg = true := by
+    simp only [checkRegionsProgram, Bool.and_eq_true] at hrgn; exact hrgn.1.1.1
+  have hchk : checkProgram pairCellTailLCtx pairCellTailLProg = true := by
+    simp only [checkUseProgram, Bool.and_eq_true] at huse; exact huse.1.1.1
+  have hs0 := fullSeqStateOk_init hrgn
+  have hnf0 : ¬ OnlyPrimFault (Core.init pairCellTailLProg) := by
+    rintro ⟨_, _, _, _, htm, _, _⟩
+    simp [Core.init, pairCellTailLProg] at htm
+  let s1 : Core.State :=
+    { tm := .let_ (.closure 0 []) (.cellTailL pairLaid (.var 0) (.var 1))
+      env := [.data 1 [.int 10, .int 20]]
+      stack := []
+      store := (Core.init pairCellTailLProg).store }
+  have hstep1 : Core.step pairCellTailLProg (Core.init pairCellTailLProg) = .next s1 := by
+    simp [s1, Core.step, Core.init, pairCellTailLProg, Rhs.eval, evalAtoms, Atom.eval]
+  obtain ⟨S1, hext1, hs1⟩ :=
+    fullSeqStateOk_preserved hrgn rfl hs0 (by simp [Core.init, memBase]) hnf0 hstep1
+  have hnf1 : ¬ OnlyPrimFault s1 := by
+    rintro ⟨_, _, _, _, htm, _, _⟩
+    simp [s1] at htm
+  let s2 : Core.State :=
+    { tm := .cellTailL pairLaid (.var 0) (.var 1)
+      env := [.data 1 [.int 10, .int 20], .clo 0 []]
+      stack := []
+      store := (Core.init pairCellTailLProg).store }
+  have hstep2 : Core.step pairCellTailLProg s1 = .next s2 := by
+    simp [s1, s2, Core.step, Rhs.eval, evalAtoms]
+  obtain ⟨S2, hext2, hs2⟩ :=
+    fullSeqStateOk_preserved hrgn rfl hs1 (by simp [s1, Core.init, memBase]) hnf1 hstep2
+  have hnf2 : ¬ OnlyPrimFault s2 := by
+    rintro ⟨_, _, _, _, htm, _, _⟩
+    simp [s2] at htm
+  have hstep2_res := step_preserves_fullSeqStateOk hrgn rfl hs2 (by simp [s2, Core.init, memBase])
+  rcases hstep2_res with hprim | hres
+  · exact absurd hprim hnf2
+  · cases hstep3 : Core.step pairCellTailLProg s2 with
+    | stuck => rw [hstep3] at hres; exact False.elim hres
+    | halt v =>
+      exfalso
+      simp only [Core.step, s2, Atom.eval, List.getElem?_cons_zero] at hstep3
+      cases hall : (Core.init pairCellTailLProg).store.allocLaid pairLaid (.data 1 [.int 10, .int 20]) with
+      | none => rw [hall] at hstep3; simp at hstep3
+      | some res =>
+        rcases res with ⟨a, st'⟩
+        rw [hall] at hstep3
+        simp [evalScope, Atom.eval, apply, callFn, invoke, pairCellTailLProg, selectClause,
+          Pat.matchVals, Pat.matchVal] at hstep3
+    | next s3 =>
+      rw [hstep3] at hres
+      obtain ⟨S3, hext3, hs3⟩ := hres
+      exact ⟨hchk, huse, hrgn,
+        ⟨s1, s2, s3, S1, S2, S3, hstep1, hstep2, rfl, hstep3, hext1, hext2, hext3, hs3,
+          hs3.contUnique, hs3.labelsLiveFull, hs3.cellsLiveFull, hs3.borrowRespected⟩,
+        pairCellTailLProg_extract⟩
+
+/-- info: 'Glorious.Formal.Audit.non_vacuous_cellL_full_seq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms non_vacuous_cellL_full_seq
+
+/-- info: 'Glorious.Formal.Audit.non_vacuous_cellTailL_full_seq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms non_vacuous_cellTailL_full_seq
+
 end Glorious.Formal.Audit

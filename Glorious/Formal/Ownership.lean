@@ -232,6 +232,11 @@ def varCountMem (i : Nat) : MemOp → List Atom → Nat
   | .swap, [_, v] => varCountAtom i v
   | .tag, [_] => 0
   | .focus, [_, _] => 0
+  | .loadL _, [_] => 0
+  | .storeL _, [_, v] => varCountAtom i v
+  | .swapL _, [_, v] => varCountAtom i v
+  | .tagL _, [_] => 0
+  | .focusL _, [_, _] => 0
   | _, args => varCountAtoms i args
 
 mutual
@@ -262,7 +267,8 @@ def maxUsesTm (i : Nat) (tm : Tm) : Nat :=
   | .case args clauses body => varCountAtoms i args + maxUsesClauses i clauses + maxUsesTm i body
   | .caseTail args clauses => varCountAtoms i args + maxUsesClauses i clauses
   | .repeat _ _ caps body => 2 * (varCountAtoms i caps + maxUsesTm i body)
-  | .cellL _ _ _ _ | .cellTailL _ _ _ => 2
+  | .cellL _ init thunk body => varCountAtom i init + varCountAtom i thunk + maxUsesTm i body
+  | .cellTailL _ init thunk => varCountAtom i init + varCountAtom i thunk
 termination_by sizeOf tm
 
 /-- Maximum usage of variable `i` across all clauses of a `case`. -/
@@ -310,7 +316,9 @@ def minUsesTm (i : Nat) (tm : Tm) : Nat :=
   | .host _ args body => varCountAtoms i args + minUsesTm i body
   | .case args clauses body => varCountAtoms i args + minUsesClauses i clauses + minUsesTm i body
   | .caseTail args clauses => varCountAtoms i args + minUsesClauses i clauses
-  | .repeat _ _ _ _ | .cellL _ _ _ _ | .cellTailL _ _ _ => 0
+  | .repeat _ _ _ _ => 0
+  | .cellL _ init thunk body => varCountAtom i init + varCountAtom i thunk + minUsesTm i body
+  | .cellTailL _ init thunk => varCountAtom i init + varCountAtom i thunk
 termination_by sizeOf tm
 
 /-- Minimum usage of variable `i` across all clauses of a `case`. -/
@@ -774,6 +782,9 @@ theorem StoreTy.oneShotConts_addLabel {S : StoreTy} {id : Nat} {t : FTy}
 theorem StoreTy.oneShotConts_addCell {S : StoreTy} {a : Nat} {t : FTy}
     (hS : S.OneShotConts) : (S.addCell a t).OneShotConts := hS
 
+theorem StoreTy.oneShotConts_addLaid {S : StoreTy} {a : Nat} {l : Laid} {t : FTy}
+    (hS : S.OneShotConts) : (S.addLaid a l t).OneShotConts := hS
+
 mutual
 
 /-- A runtime value of any `UseClass.dup` type contains zero one-shot continuations! -/
@@ -785,6 +796,7 @@ theorem HasVal.occVal_zero_of_dup {ctx : Ctx} {S : StoreTy} {fuel : Nat}
   | _, _, .unit, _, _ => rfl
   | _, _, .label _, _, _ => rfl
   | _, _, .ref _ _ _, _, _ => rfl
+  | _, _, .refL _ _ _, _, _ => rfl
   | _, _, .cont hcont, hdup, _ => by
     simp only [Ctx.useOf] at hdup
     have hm := hS _ _ _ _ _ hcont
@@ -808,6 +820,110 @@ theorem HasVals.occVals_zero_of_dup {ctx : Ctx} {S : StoreTy} {fuel : Nat}
     simp only [occVals]
     rw [hv.occVal_zero_of_dup hctx huse hS (hall _ (List.Mem.head _)) cid,
         hvs.occVals_zero_of_dup hctx huse hS (fun t ht => hall t (List.Mem.tail _ ht)) cid]
+
+end
+
+mutual
+
+/-- Any value inhabiting a pure-byte `checkLay`-valid layout contains zero continuations
+    (its leaves are integers, unit, and recursive data constructors over pure-byte fields). -/
+theorem checkLay_occVal_zero {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok) :
+    ∀ {l : Lay} {v : Value} {t : FTy},
+      checkLay ctx l t = true → HasVal ctx S v t → ∀ cid, occVal cid v = 0
+  | .int _ _, _, t, hchk, hv, _ => by
+    cases t with
+    | int => cases hv with | int _ => rfl
+    | _ => simp [checkLay] at hchk
+  | .fields tag fs, _, t, hchk, hv, cid => by
+    cases t with
+    | unit =>
+      cases hv with | unit => rfl
+    | data id =>
+      simp only [checkLay] at hchk
+      cases hd : ctx.data? id with
+      | none => simp [hd] at hchk
+      | some d =>
+        simp only [hd] at hchk
+        cases hct : d.ctors with
+        | nil => simp [hct] at hchk
+        | cons c rest =>
+          cases rest with
+          | cons _ _ => simp [hct] at hchk
+          | nil =>
+            rcases c with ⟨ctag, fts⟩
+            simp only [hct, Bool.and_eq_true, beq_iff_eq] at hchk
+            rcases hchk with ⟨⟨rfl, _⟩, hcf⟩
+            cases hv with
+            | data hctor hvs =>
+              obtain ⟨d', hd', hmem⟩ := hctx.ctorByTag_sound _ _ _ hctor
+              rw [hd] at hd'; cases hd'
+              rw [hct, List.mem_singleton] at hmem
+              cases hmem
+              simpa [occVal] using checkLayFields_occVals_zero hctx hcf hvs cid
+    | _ => simp [checkLay] at hchk
+  | .tagged cs, _, t, hchk, hv, cid => by
+    cases t with
+    | data id =>
+      simp only [checkLay] at hchk
+      cases hd : ctx.data? id with
+      | none => simp [hd] at hchk
+      | some d =>
+        simp only [hd, Bool.and_eq_true] at hchk
+        rcases hchk with ⟨⟨⟨_, _⟩, hall⟩, hct⟩
+        cases hv with
+        | data hctor hvs =>
+          rename_i tag vs fts
+          obtain ⟨d', hd', hmem⟩ := hctx.ctorByTag_sound _ _ _ hctor
+          rw [hd] at hd'; cases hd'
+          have his : (cs.lookup tag).isSome = true := List.all_eq_true.mp hall ⟨tag, fts⟩ hmem
+          cases hlk : cs.lookup tag with
+          | none => rw [hlk] at his; simp at his
+          | some fs =>
+            exact checkLayTagged_occVals_zero hctx hct hlk hctor hvs cid
+    | _ => simp [checkLay] at hchk
+  | .addr, _, _, hchk, _, _ | .pointer, _, _, hchk, _, _ | .held, _, _, hchk, _, _ => by
+    simp [checkLay] at hchk
+termination_by l _ _ _ _ _ => sizeOf l
+
+theorem checkLayFields_occVals_zero {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok) :
+    ∀ {fs : List (Nat × Lay)} {vs : List Value} {ts : List FTy},
+      checkLayFields ctx fs ts = true → HasVals ctx S vs ts → ∀ cid, occVals cid vs = 0
+  | [], [], [], _, _, _ => rfl
+  | (_, l) :: fs, v :: vs, t :: ts, hchk, .cons hv hvs, cid => by
+    simp only [checkLayFields, Bool.and_eq_true] at hchk
+    simp only [occVals]
+    rw [checkLay_occVal_zero hctx hchk.1 hv cid, checkLayFields_occVals_zero hctx hchk.2 hvs cid]
+  | [], _ :: _, _, hchk, .cons _ _, _ => by simp [checkLayFields] at hchk
+  | _ :: _, [], _, hchk, .nil, _ => by simp [checkLayFields] at hchk
+termination_by fs _ _ _ _ _ => sizeOf fs
+
+theorem checkLayTagged_occVals_zero {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok) :
+    ∀ {id : Nat} {cs : List (Nat × List (Nat × Lay))}
+      {tag : Nat} {fs : List (Nat × Lay)} {vs : List Value} {fts : List FTy},
+      checkLayTagged ctx id cs = true →
+      cs.lookup tag = some fs →
+      ctx.ctorByTag tag = some (id, fts) →
+      HasVals ctx S vs fts →
+      ∀ cid, occVal cid (.data tag vs) = 0
+  | _, [], _, _, _, _, _, hlk, _, _, _ => by simp [List.lookup] at hlk
+  | id, (ctag, cfs) :: cs, tag, fs, vs, fts, hchk, hlk, hctor, hvs, cid => by
+    simp only [checkLayTagged, Bool.and_eq_true] at hchk
+    rcases hchk with ⟨hhead, hrest⟩
+    simp only [List.lookup] at hlk
+    cases heq : (tag == ctag) with
+    | true =>
+      rw [heq] at hlk
+      simp only [Option.some.injEq] at hlk
+      subst hlk
+      have htagEq : tag = ctag := beq_iff_eq.mp heq
+      subst htagEq
+      rw [hctor] at hhead
+      simp only [Bool.and_eq_true] at hhead
+      simpa [occVal] using checkLayFields_occVals_zero hctx hhead.2 hvs cid
+    | false =>
+      rw [heq] at hlk
+      exact checkLayTagged_occVals_zero hctx hrest hlk hctor hvs cid
+termination_by _ cs _ _ _ _ _ _ _ _ _ => sizeOf cs
 
 end
 
@@ -976,13 +1092,17 @@ def checkUseTm (ctx : Ctx) (fuel : Nat) (Γ : TEnv) (tm : Tm) : Bool :=
     checkVarMaxUses ctx fuel Γ tm &&
     match inferSafeMem ctx Γ op args with
     | some t =>
-      -- `load` copies out of a cell: only allowed for `mayCopy = true` (`dup`) types!
-      -- `store` overwrites a cell: only allowed for `mayDrop = true` (non-`linear`) types!
+      -- `load` / `loadL` copies out of a cell: only allowed for `mayCopy = true` (`dup`) types!
+      -- `store` / `storeL` overwrites a cell: only allowed for `mayDrop = true` (non-`linear`) types!
       let opOk := match op, args with
-        | .load, _ => (ctx.useOf fuel t).mayCopy
+        | .load, _ | .loadL _, _ => (ctx.useOf fuel t).mayCopy
         | .store, [a, _] =>
           match inferAtom Γ a with
           | some (.ref true _ inner) => (ctx.useOf fuel inner).mayDrop
+          | _ => false
+        | .storeL _, [a, _] =>
+          match inferAtom Γ a with
+          | some (.refL true _ _ inner) => (ctx.useOf fuel inner).mayDrop
           | _ => false
         | _, _ => true
       opOk && checkBindMinUse ctx fuel Γ.length t body && checkUseTm ctx fuel (Γ ++ [t]) body
@@ -1016,7 +1136,13 @@ def checkUseTm (ctx : Ctx) (fuel : Nat) (Γ : TEnv) (tm : Tm) : Bool :=
       checkBindMinUse ctx fuel Γ.length t body &&
       checkUseTm ctx fuel (Γ ++ [t]) body
     | none => false
-  | .cellL _ _ _ _ | .cellTailL _ _ _ => false
+  | .cellL _ _ thunk body =>
+    checkVarMaxUses ctx fuel Γ tm &&
+    match inferAtom Γ thunk with
+    | some (.fn [.refL true _ _ _] tRet _ _ _) =>
+      checkBindMinUse ctx fuel Γ.length tRet body && checkUseTm ctx fuel (Γ ++ [tRet]) body
+    | _ => false
+  | .cellTailL _ _ _ => checkVarMaxUses ctx fuel Γ tm
 termination_by sizeOf tm
 
 def checkUseCaseClauses (ctx : Ctx) (fuel : Nat) (Γ : TEnv) (argTys : List FTy)
@@ -1446,14 +1572,13 @@ theorem StackUseOk.append {ctx : Ctx} {fuel : Nat} {S : StoreTy} :
 theorem checkUseTm_varUses {ctx : Ctx} {fuel : Nat} {Γ : TEnv} {tm : Tm}
     (h : checkUseTm ctx fuel Γ tm = true) : checkVarMaxUses ctx fuel Γ tm = true := by
   cases tm with
-  | ret _ | tail _ _ | raise _ _ | labelTail _ | guardTail _ _ | cellTail _ _ =>
+  | ret _ | tail _ _ | raise _ _ | labelTail _ | guardTail _ _ | cellTail _ _ | cellTailL _ _ _ =>
     simpa [checkUseTm] using h
   | let_ _ _ | call _ _ _ | handle _ _ _ _ _ | handleTail _ _ _ _ | perform _ _ _ | label _ _
-  | guard _ _ _ | cancel _ _ | cell _ _ _ | lend _ _ _ _ _ _ | mem _ _ _ | host _ _ _
+  | guard _ _ _ | cancel _ _ | cell _ _ _ | cellL _ _ _ _ | lend _ _ _ _ _ _ | mem _ _ _ | host _ _ _
   | case _ _ _ | caseTail _ _ | «repeat» _ _ _ _ =>
     simp only [checkUseTm, Bool.and_eq_true] at h
     exact h.1
-  | cellL _ _ _ _ | cellTailL _ _ _ => simp [checkUseTm] at h
 
 /-! ## LeakFix4 & CancelOnDrop Static Guarantees -/
 
@@ -1963,6 +2088,11 @@ inductive StackOkU (ctx : Ctx) (fuel : Nat) (S : StoreTy) :
       S.cells a = some cellTy →
       StackOkU ctx fuel S stack inTy inEff outTy outEff →
       StackOkU ctx fuel S (.cell a :: stack) inTy inEff outTy outEff
+  | cellL {a : Nat} {l : Laid} {cellTy : FTy} {stack : List Frame}
+      {inTy outTy : FTy} {inEff outEff : Row} :
+      S.laid a = some (l, cellTy) →
+      StackOkU ctx fuel S stack inTy inEff outTy outEff →
+      StackOkU ctx fuel S (.cell a :: stack) inTy inEff outTy outEff
   | lend {uniq : Bool} {a b : Nat} {cellTy : FTy} {stack : List Frame}
       {inTy outTy : FTy} {inEff outEff : Row} :
       S.cells a = some cellTy →
@@ -2004,6 +2134,7 @@ theorem StackOkU.toStackOk {ctx : Ctx} {fuel : Nat} {S : StoreTy} :
   | _, _, _, _, _, .label hl hst => .label hl hst.toStackOk
   | _, _, _, _, _, .guard hfn hc hp he hst => .guard hfn hc hp he hst.toStackOk
   | _, _, _, _, _, .cell hc hst => .cell hc hst.toStackOk
+  | _, _, _, _, _, .cellL hl hst => .cellL hl hst.toStackOk
   | _, _, _, _, _, .lend hc hst => .lend hc hst.toStackOk
   | _, _, _, _, _, .yield hv hst => .yield hv hst.toStackOk
   | _, _, _, _, _, .exit hle hst hsp hno htar hafter hbelow =>
@@ -2025,6 +2156,7 @@ theorem StackOkU.weakenEff {ctx : Ctx} {fuel : Nat} {S : StoreTy} :
   | _, _, _, _, _, _, hle, .label hl hst => .label hl (hst.weakenEff hle)
   | _, _, _, _, _, _, hle, .guard hfn hc hp he hst => .guard hfn hc hp he (hst.weakenEff hle)
   | _, _, _, _, _, _, hle, .cell hc hst => .cell hc (hst.weakenEff hle)
+  | _, _, _, _, _, _, hle, .cellL hl hst => .cellL hl (hst.weakenEff hle)
   | _, _, _, _, _, _, hle, .lend hc hst => .lend hc (hst.weakenEff hle)
   | _, _, _, _, _, _, hle, .yield hv hst => .yield hv (hst.weakenEff hle)
   | _, _, _, _, _, _, hle, .exit h hst hsp hno htar hafter hbelow =>
@@ -2044,6 +2176,7 @@ theorem StackOkU.mono {ctx : Ctx} {fuel : Nat} {S S' : StoreTy} (hext : S.Extend
   | _, _, _, _, _, .label hl hst => .label (hext.labels _ _ hl) (hst.mono hext)
   | _, _, _, _, _, .guard hfn hc hp he hst => .guard hfn (hc.mono hext) hp he (hst.mono hext)
   | _, _, _, _, _, .cell hc hst => .cell (hext.cells _ _ hc) (hst.mono hext)
+  | _, _, _, _, _, .cellL hl hst => .cellL (hext.laid _ _ hl) (hst.mono hext)
   | _, _, _, _, _, .lend hc hst => .lend (hext.cells _ _ hc) (hst.mono hext)
   | _, _, _, _, _, .yield hv hst => .yield (hv.mono hext) (hst.mono hext)
   | _, _, _, _, _, .exit hle hst hsp hno htar hafter hbelow =>
@@ -2067,6 +2200,8 @@ theorem StackOkU.append {ctx : Ctx} {fuel : Nat} {S : StoreTy} :
       .guard hfn hc hp he (hseg.append hst)
   | _, _, _, _, _, _, _, _, .cell hc hseg, hst =>
       .cell hc (hseg.append hst)
+  | _, _, _, _, _, _, _, _, .cellL hl hseg, hst =>
+      .cellL hl (hseg.append hst)
   | _, _, _, _, _, _, _, _, .lend hc hseg, hst =>
       .lend hc (hseg.append hst)
   | _, _, _, _, _, _, _, _, .yield hv hseg, hst =>
@@ -2170,6 +2305,37 @@ theorem StoreOkU.releaseCell {ctx : Ctx} {fuel : Nat} {S : StoreTy} {store : Sto
     cases store; simp only [Store.release]; split <;> (try split) <;> rfl
   refine ⟨h.base.release hcell, h.oneShot, ?_⟩
   rw [hconts]; exact h.contsOkU
+
+theorem StoreOkU.releaseLaid {ctx : Ctx} {fuel : Nat} {S : StoreTy} {store : Store Frame}
+    {a : Nat} {l : Laid} {t : FTy}
+    (h : StoreOkU ctx fuel S store) (hlaid : S.laid a = some (l, t)) :
+    StoreOkU ctx fuel S (store.release a) := by
+  have hconts : (store.release a).conts = store.conts := by
+    cases store; simp only [Store.release]; split <;> (try split) <;> rfl
+  refine ⟨h.base.releaseLaid hlaid, h.oneShot, ?_⟩
+  rw [hconts]; exact h.contsOkU
+
+theorem StoreOkU.allocLaid {ctx : Ctx} {fuel : Nat} {S : StoreTy} {store : Store Frame}
+    {l : Laid} {v : Value} {t : FTy}
+    (hctx : ctx.Ok) (h : StoreOkU ctx fuel S store)
+    (hcl : checkLaid ctx l t = true) (hv : HasVal ctx S v t) :
+    ∃ a store',
+      store.allocLaid l v = some (a, store') ∧
+      memBase ≤ a ∧
+      S.laid a = none ∧
+      store'.conts = store.conts ∧
+      store'.labels = store.labels ∧
+      store'.cells = store.cells ∧
+      S.Extends (S.addLaid a l t) ∧
+      StoreOkU ctx fuel (S.addLaid a l t) store' := by
+  obtain ⟨a, store', hall, hge, hfresh, _, _, _, _, hconts, hlabels, hcells, hext, hbase⟩ :=
+    h.base.allocLaid hctx hcl hv
+  refine ⟨a, store', hall, hge, hfresh, hconts, hlabels, hcells, hext,
+    hbase, StoreTy.oneShotConts_addLaid h.oneShot, ?_⟩
+  rw [hconts]
+  intro id seg hget
+  obtain ⟨a0, r, se, e, u, hcid, hseg⟩ := h.contsOkU id seg hget
+  exact ⟨a0, r, se, e, u, hext.conts _ _ hcid, hseg.mono hext⟩
 
 theorem StoreOkU.allocCell {ctx : Ctx} {fuel : Nat} {S : StoreTy} {store : Store Frame}
     {v : Value} {t : FTy}
@@ -2441,6 +2607,20 @@ theorem deliver_leave_use_ok {ctx : Ctx} {fuel : Nat} {S : StoreTy} {p : Core.Pr
             have hrel := occCells_release_le cid store a
             have ho := hocc cid
             rw [hconts]; simp only [liveStackOcc, liveFrameOcc] at ho; omega)
+      | cellL hlaid hrest =>
+        rename_i a _ _ rest
+        simp only [deliver]
+        have hconts : (store.release a).conts = store.conts := by
+          cases store; simp only [Store.release]; split <;> (try split) <;> rfl
+        have hlabels : (store.release a).labels = store.labels := by
+          cases store; simp only [Store.release]; split <;> (try split) <;> rfl
+        exact (ih _ (by simp at hlen; omega)).1 hv hrest (hstore.releaseLaid hlaid)
+          (by rw [hconts, hlabels]; exact hids.pop)
+          (by rw [hconts]; exact hbud)
+          (fun cid => by
+            have hrel := occCells_release_le cid store a
+            have ho := hocc cid
+            rw [hconts]; simp only [liveStackOcc, liveFrameOcc] at ho; omega)
       | lend _ hrest =>
         simp only [deliver]
         exact (ih _ (by simp at hlen; omega)).1 hv hrest hstore hids.pop hbud (fun cid => by
@@ -2524,6 +2704,7 @@ theorem deliver_leave_use_ok {ctx : Ctx} {fuel : Nat} {S : StoreTy} {p : Core.Pr
               | tail _ h => exact ih0 f h ht
             | guard _ _ _ _ _ ih0 => intro f hf ht; cases hf with | head => cases ht | tail _ h => exact ih0 f h ht
             | cell _ _ ih0 => intro f hf ht; cases hf with | head => cases ht | tail _ h => exact ih0 f h ht
+            | cellL _ _ ih0 => intro f hf ht; cases hf with | head => cases ht | tail _ h => exact ih0 f h ht
             | lend _ _ ih0 => intro f hf ht; cases hf with | head => cases ht | tail _ h => exact ih0 f h ht
             | yield _ _ ih0 => intro f hf ht; cases hf with | head => cases ht | tail _ h => exact ih0 f h ht
             | exit _ _ _ _ _ _ _ ih0 _ =>
@@ -2555,6 +2736,19 @@ theorem deliver_leave_use_ok {ctx : Ctx} {fuel : Nat} {S : StoreTy} {p : Core.Pr
           cases store; simp only [Store.release]; split <;> (try split) <;> rfl
         exact (ih _ (by simp only [List.length_cons] at hlen; omega)).2 rfl hrest hnoRest htar hafter hbelow
           (hstore.releaseCell hcell) (by rw [hconts, hlabels]; exact hids.pop)
+          (by rw [hconts]; exact hbud)
+          (fun cid => by
+            have hrel := occCells_release_le cid store a
+            have ho := hocc cid
+            rw [hconts]; simp only [liveStackOcc, liveFrameOcc] at ho; omega)
+      | cellL hlaid hrest =>
+        rename_i a _ _
+        have hconts : (store.release a).conts = store.conts := by
+          cases store; simp only [Store.release]; split <;> (try split) <;> rfl
+        have hlabels : (store.release a).labels = store.labels := by
+          cases store; simp only [Store.release]; split <;> (try split) <;> rfl
+        exact (ih _ (by simp only [List.length_cons] at hlen; omega)).2 rfl hrest hnoRest htar hafter hbelow
+          (hstore.releaseLaid hlaid) (by rw [hconts, hlabels]; exact hids.pop)
           (by rw [hconts]; exact hbud)
           (fun cid => by
             have hrel := occCells_release_le cid store a
@@ -2643,6 +2837,15 @@ theorem findHandler_use_spec {ctx : Ctx} {fuel : Nat} {S : StoreTy} {op : Nat} :
     refine ⟨⟨.cell a :: d.above, d.id, d.handler, d.arm, d.below⟩, fr, hIn, hOut, hEff, midEff,
       by simp [findHandler, handles, Frame.asHandler, hfind], by simp [hsp], hfid, htar, ?_,
       hh, hrow, hzc, harm, .cell hc hab, hbe⟩
+    intro f hf; cases hf with | head => rfl | tail _ h => exact hno f h
+  | cellL hl hrest ih =>
+    rename_i a _ _ rest _ _ _ _
+    have hnd' : (stackIds rest).Nodup := by simpa [stackIds, List.filterMap, frameId] using hnodup
+    obtain ⟨d, fr, hIn, hOut, hEff, midEff, hfind, hsp, hfid, htar, hno, hh, hrow, hzc, harm, hab, hbe⟩ :=
+      ih hnd' hop hnotOut
+    refine ⟨⟨.cell a :: d.above, d.id, d.handler, d.arm, d.below⟩, fr, hIn, hOut, hEff, midEff,
+      by simp [findHandler, handles, Frame.asHandler, hfind], by simp [hsp], hfid, htar, ?_,
+      hh, hrow, hzc, harm, .cellL hl hab, hbe⟩
     intro f hf; cases hf with | head => rfl | tail _ h => exact hno f h
   | lend hc hrest ih =>
     rename_i uniq a b _ rest _ _ _ _
@@ -2750,6 +2953,17 @@ theorem findLabel_use_spec {ctx : Ctx} {fuel : Nat} {S : StoreTy} {id : Nat} :
       exact ⟨t, e, hl, by simp [hsp],
         fun f hm => by cases hm with | head => rfl | tail _ h => exact hno f h, hbe⟩
   | cell _ _ ih =>
+    simp [findLabel, Frame.asLabel] at hfind
+    cases hf : findLabel Frame.asLabel id _ with
+    | none => rw [hf] at hfind; simp at hfind
+    | some ab =>
+      rcases ab with ⟨a, b⟩
+      rw [hf] at hfind; simp at hfind
+      rcases hfind with ⟨rfl, rfl⟩
+      obtain ⟨t, e, hl, hsp, hno, hbe⟩ := ih hf
+      exact ⟨t, e, hl, by simp [hsp],
+        fun f hm => by cases hm with | head => rfl | tail _ h => exact hno f h, hbe⟩
+  | cellL _ _ ih =>
     simp [findLabel, Frame.asLabel] at hfind
     cases hf : findLabel Frame.asLabel id _ with
     | none => rw [hf] at hfind; simp at hfind
@@ -2874,6 +3088,18 @@ theorem apply_fnVal_use_ok {ctx : Ctx} {fuel : Nat} {S : StoreTy} {p : Core.Prog
                 occVals, Nat.add_zero] at ho ⊢
               omega)
 
+/-- Helper: laid-out `Store.memOp` operations never modify `store.cells`. -/
+private theorem memOp_laid_cells {store store' : Store Frame} {op : MemOp} {vs : List Value} {r : Value}
+    (hop : (∃ l, op = .loadL l) ∨ (∃ l, op = .storeL l) ∨ (∃ l, op = .swapL l) ∨
+      (∃ l, op = .tagL l) ∨ (∃ l, op = .focusL l))
+    (hm : store.memOp op vs = some (r, store')) : store'.cells = store.cells := by
+  cases store with | mk conts labels cells mem held =>
+  rcases hop with ⟨l, rfl⟩ | ⟨l, rfl⟩ | ⟨l, rfl⟩ | ⟨l, rfl⟩ | ⟨l, rfl⟩ <;>
+  · unfold Store.memOp at hm; dsimp only at hm
+    simp only [Bool.false_eq_true, ↓reduceIte, Option.map_eq_some_iff, Prod.mk.injEq] at hm
+    rcases hm with ⟨⟨_, _, _⟩, _, _, rfl⟩
+    rfl
+
 /-- Unified continuation-occurrence bound for safe memory operations under `checkUseTm`. -/
 theorem safeMemOp_occ {ctx : Ctx} {fuel : Nat} {S : StoreTy}
     (hctx : ctx.Ok) (huse : ctx.OneShotUseOk fuel) (hS : S.OneShotConts)
@@ -2884,7 +3110,9 @@ theorem safeMemOp_occ {ctx : Ctx} {fuel : Nat} {S : StoreTy}
     (hload : op = .load → (ctx.useOf fuel t).mayCopy = true)
     (hmem : HasSafeMem ctx Γ op args t)
     (heval : evalAtoms env args = some vs) :
-    (∃ a b p rest, vs = .ref a b p :: rest ∧ store.cells[a]? = some none) ∨
+    (∃ a b p rest, vs = .ref a b p :: rest ∧
+      (store.cells[a]? = some none ∨
+        (memBase ≤ a ∧ store.memOp op (.ref a b p :: rest) = none))) ∨
     ∃ r store', store.memOp op vs = some (r, store') ∧
       HasVal ctx S r t ∧ StoreOk ctx S store' ∧
       store'.conts = store.conts ∧ store'.labels = store.labels ∧
@@ -2910,7 +3138,7 @@ theorem safeMemOp_occ {ctx : Ctx} {fuel : Nat} {S : StoreTy}
       | none => exact absurd (Array.getElem?_eq_none_iff.mp hget) (Nat.not_le.mpr halt)
       | some ov =>
         cases ov with
-        | none => exact Or.inl ⟨a, b, path, [], rfl, hget⟩
+        | none => exact Or.inl ⟨a, b, path, [], rfl, Or.inl hget⟩
         | some cv =>
           obtain ⟨ct', hct', hcv⟩ := hstore.cellsOk a cv hget
           rw [hcell] at hct'; cases hct'
@@ -2936,7 +3164,7 @@ theorem safeMemOp_occ {ctx : Ctx} {fuel : Nat} {S : StoreTy}
       | none => exact absurd (Array.getElem?_eq_none_iff.mp hget) (Nat.not_le.mpr halt)
       | some ov =>
         cases ov with
-        | none => exact Or.inl ⟨a, b, path, [v2], rfl, hget⟩
+        | none => exact Or.inl ⟨a, b, path, [v2], rfl, Or.inl hget⟩
         | some cv =>
           obtain ⟨ct', hct', hcv⟩ := hstore.cellsOk a cv hget
           rw [hcell] at hct'; cases hct'
@@ -2947,7 +3175,10 @@ theorem safeMemOp_occ {ctx : Ctx} {fuel : Nat} {S : StoreTy}
             unfold Store.memOp; dsimp only
             simp only [decide_eq_true halt, ↓reduceIte, MemOp.eval, hget, hput, Option.map_some]
           rcases hokAll with ⟨a', b', p', rest', hvsEq, hdead⟩ | ⟨r, store', hm', hrt, hstore', hconts, hlabels, _⟩
-          · cases hvsEq; rw [hget] at hdead; cases hdead
+          · cases hvsEq
+            rcases hdead with hdead | ⟨hge, _⟩
+            · rw [hget] at hdead; cases hdead
+            · have := hstore.cellsBound; omega
           · rw [hmOp] at hm'; simp only [Option.some.injEq, Prod.mk.injEq] at hm'
             rcases hm' with ⟨rfl, rfl⟩
             right
@@ -2977,7 +3208,7 @@ theorem safeMemOp_occ {ctx : Ctx} {fuel : Nat} {S : StoreTy}
       | none => exact absurd (Array.getElem?_eq_none_iff.mp hget) (Nat.not_le.mpr halt)
       | some ov =>
         cases ov with
-        | none => exact Or.inl ⟨a, b, path, [v2], rfl, hget⟩
+        | none => exact Or.inl ⟨a, b, path, [v2], rfl, Or.inl hget⟩
         | some cv =>
           obtain ⟨ct', hct', hcv⟩ := hstore.cellsOk a cv hget
           rw [hcell] at hct'; cases hct'
@@ -2989,7 +3220,10 @@ theorem safeMemOp_occ {ctx : Ctx} {fuel : Nat} {S : StoreTy}
             unfold Store.memOp; dsimp only
             simp only [decide_eq_true halt, ↓reduceIte, MemOp.eval, hget, hp, hput]
           rcases hokAll with ⟨a', b', p', rest', hvsEq, hdead⟩ | ⟨r, store', hm', hrt, hstore', hconts, hlabels, _⟩
-          · cases hvsEq; rw [hget] at hdead; cases hdead
+          · cases hvsEq
+            rcases hdead with hdead | ⟨hge, _⟩
+            · rw [hget] at hdead; cases hdead
+            · have := hstore.cellsBound; omega
           · rw [hmOp] at hm'; simp only [Option.some.injEq, Prod.mk.injEq] at hm'
             rcases hm' with ⟨rfl, rfl⟩
             right
@@ -3017,7 +3251,7 @@ theorem safeMemOp_occ {ctx : Ctx} {fuel : Nat} {S : StoreTy}
       | none => exact absurd (Array.getElem?_eq_none_iff.mp hget) (Nat.not_le.mpr halt)
       | some ov =>
         cases ov with
-        | none => exact Or.inl ⟨a, b, path, [], rfl, hget⟩
+        | none => exact Or.inl ⟨a, b, path, [], rfl, Or.inl hget⟩
         | some cv =>
           obtain ⟨ct', hct', hcv⟩ := hstore.cellsOk a cv hget
           rw [hcell] at hct'; cases hct'
@@ -3048,6 +3282,61 @@ theorem safeMemOp_occ {ctx : Ctx} {fuel : Nat} {S : StoreTy}
         right
         exact ⟨.ref a b (path ++ [⟨none, i⟩]), store, hmOp, hrt, hstore', hconts, hlabels,
           fun cid => by simp [occVal]⟩
+  | loadL ha =>
+    rcases hokAll with hdead | ⟨r, store', hmOp, hrt, hstore', hconts, hlabels, _⟩
+    · exact Or.inl hdead
+    · have hcells := memOp_laid_cells (Or.inl ⟨_, rfl⟩) hmOp
+      obtain ⟨v1, hv1, hv1t⟩ := atom_eval_ok henv ha
+      cases hv1t with
+      | refL _ hcl hfol =>
+        have hcl' := hcl
+        simp only [checkLaid, Bool.and_eq_true] at hcl'
+        have ⟨hlayChk, _⟩ := followLay_checkLay hcl'.1 hfol
+        right
+        refine ⟨r, store', hmOp, hrt, hstore', hconts, hlabels, fun cid => ?_⟩
+        rw [hcells, checkLay_occVal_zero hctx hlayChk hrt cid]
+        omega
+  | storeL _ _ =>
+    rcases hokAll with hdead | ⟨r, store', hmOp, hrt, hstore', hconts, hlabels, _⟩
+    · exact Or.inl hdead
+    · have hcells := memOp_laid_cells (Or.inr (Or.inl ⟨_, rfl⟩)) hmOp
+      cases hrt with
+      | unit =>
+        right
+        refine ⟨.unit, store', hmOp, .unit, hstore', hconts, hlabels, fun cid => ?_⟩
+        rw [hcells]; simp only [Value.unit, occVal, occVals]; omega
+  | swapL ha _ =>
+    rcases hokAll with hdead | ⟨r, store', hmOp, hrt, hstore', hconts, hlabels, _⟩
+    · exact Or.inl hdead
+    · have hcells := memOp_laid_cells (Or.inr (Or.inr (Or.inl ⟨_, rfl⟩))) hmOp
+      obtain ⟨v1, hv1, hv1t⟩ := atom_eval_ok henv ha
+      cases hv1t with
+      | refL _ hcl hfol =>
+        have hcl' := hcl
+        simp only [checkLaid, Bool.and_eq_true] at hcl'
+        have ⟨hlayChk, _⟩ := followLay_checkLay hcl'.1 hfol
+        right
+        refine ⟨r, store', hmOp, hrt, hstore', hconts, hlabels, fun cid => ?_⟩
+        rw [hcells, checkLay_occVal_zero hctx hlayChk hrt cid]
+        omega
+  | tagL _ =>
+    rcases hokAll with hdead | ⟨r, store', hmOp, hrt, hstore', hconts, hlabels, _⟩
+    · exact Or.inl hdead
+    · have hcells := memOp_laid_cells (Or.inr (Or.inr (Or.inr (Or.inl ⟨_, rfl⟩)))) hmOp
+      cases hrt with
+      | int n =>
+        right
+        refine ⟨.int n, store', hmOp, .int n, hstore', hconts, hlabels, fun cid => ?_⟩
+        rw [hcells]; simp only [occVal]; omega
+  | focusLSingle _ _ _ _ _ =>
+    rcases hokAll with hdead | ⟨r, store', hmOp, hrt, hstore', hconts, hlabels, _⟩
+    · exact Or.inl hdead
+    · have hcells := memOp_laid_cells (Or.inr (Or.inr (Or.inr (Or.inr ⟨_, rfl⟩)))) hmOp
+      cases hrt with
+      | refL hlaid hcl hfol =>
+        right
+        refine ⟨_, store', hmOp, .refL hlaid hcl hfol, hstore', hconts, hlabels, fun cid => ?_⟩
+        rw [hcells]; simp only [occVal]; omega
 
 /-- Helper: `checkTm` + `checkUseTm` on `Tm.case` / `Tm.caseTail` selected clause. -/
 theorem selectClause_case_use {ctx : Ctx} {fuel : Nat} {S : StoreTy}
@@ -3277,7 +3566,7 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
                     rw [hmaxEq, hadd2, hadd1]; omega)
                 right; simp only [Core.step, apply, evalCall, evalAtoms, hfv, hv, hfl']
                 exact stepUseOk_of_match (StoreTy.Extends.refl S) hlv
-      | int | unit | data _ | ref _ _ _ | never => cases hchk
+      | int | unit | data _ | ref _ _ _ | refL _ _ _ _ | never => cases hchk
   | .tail f args =>
     simp only [checkTm] at hchk
     cases hf : inferAtom Γ f with
@@ -3350,7 +3639,7 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
                     rw [hmaxEq, hadd]; omega)
                 right; simp only [Core.step, apply, evalCall, evalAtoms, hfv, hv, hfl]
                 exact stepUseOk_of_match (StoreTy.Extends.refl S) hlv
-      | int | unit | data _ | ref _ _ _ | never => cases hchk
+      | int | unit | data _ | ref _ _ _ | refL _ _ _ _ | never => cases hchk
   | .handle retFn ops caps thunk body =>
     simp only [checkTm] at hchk
     simp only [checkUseTm, Bool.and_eq_true] at huse
@@ -3602,7 +3891,7 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
             · exact False.elim (contUnique_no_contUsed hcu rfl htv hnone)
             · right; simp only [Core.step, apply, evalScope, htv, htake]
               exact stepUseOk_of_match hext hdel
-        | [] | _ :: _ :: _ | [.int] | [.unit] | [.data _] | [.fn ..] | [.ref ..] | [.never] =>
+        | [] | _ :: _ :: _ | [.int] | [.unit] | [.data _] | [.fn ..] | [.ref ..] | [.refL ..] | [.never] =>
           simp only at hchk; cases hchk
       | _ => cases hchk
   | .labelTail thunk =>
@@ -3639,7 +3928,7 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
             · exact False.elim (contUnique_no_contUsed hcu rfl htv hnone)
             · right; simp only [Core.step, apply, evalScope, htv, htake]
               exact stepUseOk_of_match hext hdel
-        | [] | _ :: _ :: _ | [.int] | [.unit] | [.data _] | [.fn ..] | [.ref ..] | [.never] =>
+        | [] | _ :: _ :: _ | [.int] | [.unit] | [.data _] | [.fn ..] | [.ref ..] | [.refL ..] | [.never] =>
           simp only at hchk; cases hchk
       | _ => cases hchk
   | .guard cl thunk body =>
@@ -3893,7 +4182,7 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
                 exact False.elim (contUnique_no_contUsed hcu rfl htv hnone)
               · right; simp only [Core.step, apply, evalScope, hiv, htv, htake]
                 exact stepUseOk_of_match hext hdel
-          | [] | _ :: _ :: _ | [.ref false _ _] | [.int] | [.unit] | [.data _] | [.fn ..] | [.label ..] | [.never] =>
+          | [] | _ :: _ :: _ | [.ref false _ _] | [.refL ..] | [.int] | [.unit] | [.data _] | [.fn ..] | [.label ..] | [.never] =>
             simp only [hi, ht] at hchk; cases hchk
         | _ => simp only [hi, ht] at hchk; cases hchk
   | .cellTail init thunk =>
@@ -3943,7 +4232,7 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
                 exact False.elim (contUnique_no_contUsed hcu rfl htv hnone)
               · right; simp only [Core.step, apply, evalScope, hiv, htv, htake]
                 exact stepUseOk_of_match hext hdel
-          | [] | _ :: _ :: _ | [.ref false _ _] | [.int] | [.unit] | [.data _] | [.fn ..] | [.label ..] | [.never] =>
+          | [] | _ :: _ :: _ | [.ref false _ _] | [.refL ..] | [.int] | [.unit] | [.data _] | [.fn ..] | [.label ..] | [.never] =>
             simp only [hi, ht] at hchk; cases hchk
         | _ => simp only [hi, ht] at hchk; cases hchk
   | .lend uniq r thunk pre post body =>
@@ -4030,7 +4319,7 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
                               | nil =>
                                 cases hpvst; cases hqvst
                                 exact Or.inr ⟨_, rfl, rfl, rfl⟩
-                          | int _ | unit | data _ _ | label _ | ref _ _ _ => cases heq
+                          | int _ | unit | data _ _ | label _ | ref _ _ _ | refL _ _ _ => cases heq
                         exact hgen htvt (by rw [← hpsEq])
                       rcases htvCases with ⟨fn, fnCaps, rfl⟩ | ⟨cid, rfl, rfl, rfl⟩
                       · dsimp only [newRef] at htv' hallArgs
@@ -4235,7 +4524,108 @@ theorem step_preserves_stateUseOk {ctx : Ctx} {fuel : Nat} {p : Core.Program} {S
                   simp only [liveStackOcc, liveFrameOcc]
                   omega) }⟩
   | .host _ _ _ => exact Or.inl (.host rfl)
-  | .cellL _ _ _ _ | .cellTailL _ _ _ => simp [checkTm] at hchk
+  | .cellL l init thunk body =>
+    simp only [checkTm] at hchk
+    simp only [checkUseTm, Bool.and_eq_true] at huse
+    cases hi : inferAtom Γ init with
+    | none => simp only [hi] at hchk; cases hchk
+    | some tInit =>
+      cases ht : inferAtom Γ thunk with
+      | none => simp only [hi, ht] at hchk; cases hchk
+      | some tty =>
+        cases tty with
+        | fn ps tRet teff u ts =>
+          match ps with
+          | [.refL true rg lay tInit'] =>
+            simp only [hi, ht, Bool.and_eq_true, beq_iff_eq] at hchk huse
+            rcases hchk with ⟨⟨⟨⟨hcl, hlayEq⟩, rfl⟩, hle⟩, hbodyChk⟩
+            have hlay := (LayEq.eqb_iff _ _).mp hlayEq; subst hlay
+            obtain ⟨iv, hiv, hivt⟩ := atom_eval_ok henv (inferAtom_sound hi)
+            obtain ⟨tv, htv, htvt⟩ := atom_eval_ok henv (inferAtom_sound ht)
+            obtain ⟨a, store', halloc, _, _, hcontsEq, hlabelsEq, hcellsEq, hext, hstore'⟩ :=
+              hstore.allocLaid hp.prog.ctxOk hcl hivt
+            have hrefVal : HasVal ctx (S.addLaid a l tInit) (.ref a 0 []) (.refL true rg l.lay tInit) := by
+              simpa [Nat.add_zero] using
+                (HasVal.refL (base := a) (off := 0) (fpath := []) (l := l) (cellTy := tInit)
+                  (lay := l.lay) (t := tInit) (by simp [StoreTy.addLaid]) hcl (by simp [followLay]))
+            have hst' := StackOkU.cellL (a := a) (l := l) (cellTy := tInit) (by simp [StoreTy.addLaid])
+              (.call ((Row.leBool_iff _ _).mp hle) (henv.mono hext) hbodyChk huse.2.2 (hstack.mono hext))
+            have happ := apply_fnVal_use_ok hp (htvt.mono hext) (.cons hrefVal .nil) hst' hstore'
+              (by rw [hcontsEq, hlabelsEq]; exact (hids.pushNonId rfl).pushNonId rfl)
+              (by rw [hcontsEq]; exact hbud0)
+              (fun cid => by
+                have h2 := occVal_evalAtom_le cid htv
+                have hadd1 := sumWeighted_add cid env (fun i => varCountAtom i init) (fun i => varCountAtom i thunk)
+                have hadd2 := sumWeighted_add cid env (fun i => varCountAtom i init + varCountAtom i thunk) (fun i => maxUsesTm i body)
+                have hmaxEq : (fun i => maxUsesTm i (.cellL l init thunk body)) =
+                    (fun i => varCountAtom i init + varCountAtom i thunk + maxUsesTm i body) := by
+                  funext i; simp [maxUsesTm]
+                rw [hcontsEq, hcellsEq]
+                unfold liveStateOcc liveEnvOcc; dsimp only
+                simp only [occVals, occVal, Nat.add_zero, liveStackOcc, liveFrameOcc, liveEnvOcc]
+                rw [hmaxEq, hadd2, hadd1]; omega)
+            rcases htvt.fn_singleton_cases with ⟨fn, fnCaps, rfl⟩ | ⟨cid, rfl⟩
+            · right; simp only [Core.step, apply, evalScope, hiv, htv, halloc]
+              exact stepUseOk_of_match hext (by simpa using happ)
+            · dsimp only at happ
+              rcases happ with hnone | ⟨seg, conts', htake, hdel⟩
+              · rw [hcontsEq] at hnone
+                exact False.elim (contUnique_no_contUsed hcu rfl htv hnone)
+              · right; simp only [Core.step, apply, evalScope, hiv, htv, halloc, htake]
+                exact stepUseOk_of_match hext hdel
+          | [] | _ :: _ :: _ | [.refL false _ _ _] | [.ref ..] | [.int] | [.unit] | [.data _] | [.fn ..] | [.label ..] | [.never] =>
+            simp only [hi, ht] at hchk; cases hchk
+        | _ => simp only [hi, ht] at hchk; cases hchk
+  | .cellTailL l init thunk =>
+    simp only [checkTm] at hchk
+    cases hi : inferAtom Γ init with
+    | none => simp only [hi] at hchk; cases hchk
+    | some tInit =>
+      cases ht : inferAtom Γ thunk with
+      | none => simp only [hi, ht] at hchk; cases hchk
+      | some tty =>
+        cases tty with
+        | fn ps tRet teff u ts =>
+          match ps with
+          | [.refL true rg lay tInit'] =>
+            simp only [hi, ht, Bool.and_eq_true, beq_iff_eq] at hchk
+            rcases hchk with ⟨⟨⟨⟨hcl, hlayEq⟩, rfl⟩, rfl⟩, hle⟩
+            have hlay := (LayEq.eqb_iff _ _).mp hlayEq; subst hlay
+            obtain ⟨iv, hiv, hivt⟩ := atom_eval_ok henv (inferAtom_sound hi)
+            obtain ⟨tv, htv, htvt⟩ := atom_eval_ok henv (inferAtom_sound ht)
+            obtain ⟨a, store', halloc, _, _, hcontsEq, hlabelsEq, hcellsEq, hext, hstore'⟩ :=
+              hstore.allocLaid hp.prog.ctxOk hcl hivt
+            have hrefVal : HasVal ctx (S.addLaid a l tInit) (.ref a 0 []) (.refL true rg l.lay tInit) := by
+              simpa [Nat.add_zero] using
+                (HasVal.refL (base := a) (off := 0) (fpath := []) (l := l) (cellTy := tInit)
+                  (lay := l.lay) (t := tInit) (by simp [StoreTy.addLaid]) hcl (by simp [followLay]))
+            have hst' := StackOkU.cellL (a := a) (l := l) (cellTy := tInit) (by simp [StoreTy.addLaid])
+              ((hstack.mono hext).weakenEff ((Row.leBool_iff _ _).mp hle))
+            have happ := apply_fnVal_use_ok hp (htvt.mono hext) (.cons hrefVal .nil) hst' hstore'
+              (by rw [hcontsEq, hlabelsEq]; exact hids.pushNonId rfl)
+              (by rw [hcontsEq]; exact hbud0)
+              (fun cid => by
+                have h2 := occVal_evalAtom_le cid htv
+                have hadd := sumWeighted_add cid env (fun i => varCountAtom i init) (fun i => varCountAtom i thunk)
+                have hmaxEq : (fun i => maxUsesTm i (.cellTailL l init thunk)) =
+                    (fun i => varCountAtom i init + varCountAtom i thunk) := by
+                  funext i; simp [maxUsesTm]
+                rw [hcontsEq, hcellsEq]
+                unfold liveStateOcc liveEnvOcc; dsimp only
+                simp only [occVals, occVal, Nat.add_zero, liveStackOcc, liveFrameOcc]
+                rw [hmaxEq, hadd]; omega)
+            rcases htvt.fn_singleton_cases with ⟨fn, fnCaps, rfl⟩ | ⟨cid, rfl⟩
+            · right; simp only [Core.step, apply, evalScope, hiv, htv, halloc]
+              exact stepUseOk_of_match hext (by simpa using happ)
+            · dsimp only at happ
+              rcases happ with hnone | ⟨seg, conts', htake, hdel⟩
+              · rw [hcontsEq] at hnone
+                exact False.elim (contUnique_no_contUsed hcu rfl htv hnone)
+              · right; simp only [Core.step, apply, evalScope, hiv, htv, halloc, htake]
+                exact stepUseOk_of_match hext hdel
+          | [] | _ :: _ :: _ | [.refL false _ _ _] | [.ref ..] | [.int] | [.unit] | [.data _] | [.fn ..] | [.label ..] | [.never] =>
+            simp only [hi, ht] at hchk; cases hchk
+        | _ => simp only [hi, ht] at hchk; cases hchk
 
 /-- **Single-Step `ContUnique` Preservation (`contUnique_preserved`, F3 & F8):**
     Every non-faulting step of a `ProgramUseOk` program preserves `StateUseOk` (and hence `ContUnique`). -/

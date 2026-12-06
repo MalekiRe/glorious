@@ -1,6 +1,6 @@
 module
 
-public import Glorious.Formal.Typing
+public import Glorious.Formal.Layout
 
 /-!
 # Layer 1 Soundness: Type, Effect, Coverage, and Cleanup Safety (F1, F2, F9, F10)
@@ -30,7 +30,8 @@ open Glorious Core
 /-- The atom in `tm` that `Core.step` evaluates as a continuation callee/target in the next step. -/
 def activeContCallee : Tm → Option Atom
   | .call f _ _ | .tail f _ | .label f _ | .labelTail f
-  | .cancel f _ | .cell _ f _ | .cellTail _ f | .lend _ _ f _ _ _ => some f
+  | .cancel f _ | .cell _ f _ | .cellTail _ f
+  | .cellL _ _ f _ | .cellTailL _ _ f | .lend _ _ f _ _ _ => some f
   | _ => none
 
 /-- The atom in `tm` that `Core.step` evaluates as a label jump target in the next step. -/
@@ -64,11 +65,12 @@ inductive Fault (p : Core.Program) (s : Core.State) : Prop where
       f.eval s.env = some (.label id) →
       findLabel Frame.asLabel id s.stack = none →
       Fault p s
-  /-- Accessing a released memory cell (`cells[a]? = some none`; ruled out in Layer 2). -/
+  /-- Accessing a released memory cell (`cells[a]? = some none` or freed laid-out block; ruled out in Layer 2). -/
   | deadCell {op : MemOp} {args : List Atom} {body : Tm} {a b : Nat} {path : List PathStep} {rest : List Value} :
       s.tm = .mem op args body →
       evalAtoms s.env args = some (.ref a b path :: rest) →
-      s.store.cells[a]? = some none →
+      (s.store.cells[a]? = some none ∨
+        (memBase ≤ a ∧ s.store.memOp op (.ref a b path :: rest) = none)) →
       Fault p s
   /-- Pure `Core.step` encountered a host I/O call (handled cleanly by `Core.stepIO`; excluded from `FaultIO`). -/
   | host {id : Nat} {args : List Atom} {body : Tm} :
@@ -101,11 +103,12 @@ inductive FaultIO (p : Core.Program) (s : Core.State) : Prop where
       f.eval s.env = some (.label id) →
       findLabel Frame.asLabel id s.stack = none →
       FaultIO p s
-  /-- Accessing a released memory cell (`cells[a]? = some none`; ruled out in Layer 2). -/
+  /-- Accessing a released memory cell (`cells[a]? = some none` or freed laid-out block; ruled out in Layer 2). -/
   | deadCell {op : MemOp} {args : List Atom} {body : Tm} {a b : Nat} {path : List PathStep} {rest : List Value} :
       s.tm = .mem op args body →
       evalAtoms s.env args = some (.ref a b path :: rest) →
-      s.store.cells[a]? = some none →
+      (s.store.cells[a]? = some none ∨
+        (memBase ≤ a ∧ s.store.memOp op (.ref a b path :: rest) = none)) →
       FaultIO p s
 
 theorem FaultIO.toFault {p : Core.Program} {s : Core.State} (hf : FaultIO p s) : Fault p s := by
@@ -343,7 +346,7 @@ theorem follow_ok {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok) :
             obtain ⟨fv, hfv, hfvt⟩ := hvs.getElem? hfield
             obtain ⟨w, hw, hwt⟩ := follow_ok hctx hfvt h
             exact ⟨w, by simp [Value.follow, hfv, hw], hwt⟩
-    | int _ | unit | clo _ _ | cont _ | label _ | ref _ _ =>
+    | int _ | unit | clo _ _ | cont _ | label _ | ref _ _ _ | refL _ _ _ =>
       simp [followTy] at h
 
 theorem place_eval_ok {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok)
@@ -423,7 +426,7 @@ theorem part_ok {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok) :
                 obtain ⟨fv', hfv', hfvt⟩ := hvs.getElem? hft
                 rw [hfv'] at hfv; cases hfv
                 exact part_ok hctx hfvt hpt hp
-    | int _ | unit | clo _ _ | cont _ | label _ | ref _ _ =>
+    | int _ | unit | clo _ _ | cont _ | label _ | ref _ _ _ | refL _ _ _ =>
       simp [Value.part] at hp
 
 theorem HasVals.set {ctx : Ctx} {S : StoreTy} :
@@ -514,7 +517,7 @@ theorem putPart_ok {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok) :
                   rw [hfv'] at hfv; cases hfv
                   have hfnew := putPart_ok hctx hfvt hpt hw hput
                   exact .data hctor (hvs.set hft hfnew)
-    | int _ | unit | clo _ _ | cont _ | label _ | ref _ _ =>
+    | int _ | unit | clo _ _ | cont _ | label _ | ref _ _ _ | refL _ _ _ =>
       simp [Value.putPart] at hp
 
 theorem partTy_append {ctx : Ctx} :
@@ -557,7 +560,7 @@ theorem partTy_append {ctx : Ctx} :
             | some ft =>
               simp only [hf, Option.bind_some] at h1 ⊢
               exact partTy_append h1 h2
-    | int | unit | fn _ _ _ _ _ | ref _ _ _ | label _ _ | never =>
+    | int | unit | fn _ _ _ _ _ | ref _ _ _ | refL _ _ _ _ | label _ _ | never =>
       simp [partTy] at h1
 
 theorem encodeW_is_int {w r : Int} {v : Value} (h : encodeW w r = some v) : ∃ n, v = .int n := by
@@ -834,7 +837,7 @@ theorem covers_selectClause {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok)
                         obtain ⟨ws, hws⟩ := rowIrrefutable_match hctx hirr hsub hfields
                         exact ⟨c, hc, ws, by simp [hcp, Pat.matchVals, Pat.matchVal, hws]⟩
                   | wild | bind | int _ => rw [hcp] at hcmatch; simp at hcmatch
-        | int | unit | fn _ _ _ _ _ | ref _ _ _ | label _ _ => simp at hcov
+        | int | unit | fn _ _ _ _ _ | ref _ _ _ | refL _ _ _ _ | label _ _ => simp at hcov
 
 theorem selectClause_typed_fn {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok) {sig : FnSig} :
     ∀ {clauses : List Clause} {vs : List Value} {body : Tm} {ws : List Value},
@@ -928,6 +931,7 @@ theorem StoreOk.mono {ctx : Ctx} {S S' : StoreTy} {store : Store Frame}
     (hcFresh : ∀ id, store.conts.length ≤ id → S'.conts id = none)
     (hlFresh : ∀ id, store.labels ≤ id → S'.labels id = none)
     (hcellFresh : ∀ a, store.cells.size ≤ a → S'.cells a = none)
+    (hlaidEq : S'.laid = S.laid)
     (h : StoreOk ctx S store) : StoreOk ctx S' store :=
   { contsFresh := hcFresh
     contsOk := fun id seg hseg => by
@@ -938,6 +942,12 @@ theorem StoreOk.mono {ctx : Ctx} {S S' : StoreTy} {store : Store Frame}
     cellsBound := h.cellsBound
     heldEmpty := h.heldEmpty
     memAboveBase := h.memAboveBase
+    memWf := h.memWf
+    laidFresh := by rw [hlaidEq]; exact h.laidFresh
+    laidMeta := by rw [hlaidEq]; exact h.laidMeta
+    laidDisjoint := by rw [hlaidEq]; exact h.laidDisjoint
+    laidDisjointBlocks := by rw [hlaidEq]; exact h.laidDisjointBlocks
+    laidOk := by rw [hlaidEq]; exact h.laidOk
     cellsOk := fun a v hv => by
       obtain ⟨t, ht, hvt⟩ := h.cellsOk a v hv
       exact ⟨t, hext.cells _ _ ht, hvt.mono hext⟩ }
@@ -952,6 +962,12 @@ theorem StoreOk.bumpLabel {ctx : Ctx} {S : StoreTy} {store : Store Frame}
     cellsBound := h.cellsBound
     heldEmpty := h.heldEmpty
     memAboveBase := h.memAboveBase
+    memWf := h.memWf
+    laidFresh := h.laidFresh
+    laidMeta := h.laidMeta
+    laidDisjoint := h.laidDisjoint
+    laidDisjointBlocks := h.laidDisjointBlocks
+    laidOk := h.laidOk
     cellsOk := h.cellsOk }
 
 theorem StoreOk.addLabelStore {ctx : Ctx} {S : StoreTy} {store : Store Frame} {t : FTy}
@@ -961,7 +977,7 @@ theorem StoreOk.addLabelStore {ctx : Ctx} {S : StoreTy} {store : Store Frame} {t
   have hfresh := h.labelsFresh store.labels (Nat.le_refl _)
   have hext := StoreTy.extends_addLabel (t := t) hfresh
   refine ⟨hext, ?_⟩
-  refine StoreOk.mono hext h.contsFresh ?_ h.cellsFresh h.bumpLabel
+  refine StoreOk.mono hext h.contsFresh ?_ h.cellsFresh rfl h.bumpLabel
   intro id hid
   dsimp at hid
   simp only [StoreTy.addLabel]
@@ -991,6 +1007,12 @@ theorem StoreOk.allocCell {ctx : Ctx} {S : StoreTy} {store : Store Frame} {v : V
       cellsBound := by simpa [Store.alloc] using hbound
       heldEmpty := h.heldEmpty
       memAboveBase := h.memAboveBase
+      memWf := h.memWf
+      laidFresh := h.laidFresh
+      laidMeta := h.laidMeta
+      laidDisjoint := h.laidDisjoint
+      laidDisjointBlocks := h.laidDisjointBlocks
+      laidOk := h.laidOk
       cellsOk := fun a w hw => by
         simp only [Store.alloc, Array.getElem?_push] at hw
         split at hw
@@ -999,6 +1021,149 @@ theorem StoreOk.allocCell {ctx : Ctx} {S : StoreTy} {store : Store Frame} {v : V
           subst hw; subst heq
           exact ⟨t, by simp [StoreTy.addCell], hv.mono hext⟩
         · obtain ⟨t', ht', hwt⟩ := h.cellsOk a w hw
+          exact ⟨t', hext.cells _ _ ht', hwt.mono hext⟩ }
+
+theorem StoreOk.allocLaid {ctx : Ctx} {S : StoreTy} {store : Store Frame} {l : Laid} {v : Value} {t : FTy}
+    (hctx : ctx.Ok) (h : StoreOk ctx S store) (hcl : checkLaid ctx l t = true) (hv : HasVal ctx S v t) :
+    ∃ a store',
+      store.allocLaid l v = some (a, store') ∧
+      memBase ≤ a ∧
+      S.laid a = none ∧
+      store.mem.next ≤ a ∧
+      store'.mem.next = a + max l.size 1 ∧
+      store'.mem.blocks[a]? = some l.size ∧
+      (∀ a0, a0 ≠ a → store'.mem.blocks[a0]? = store.mem.blocks[a0]?) ∧
+      store'.conts = store.conts ∧
+      store'.labels = store.labels ∧
+      store'.cells = store.cells ∧
+      StoreTy.Extends S (S.addLaid a l t) ∧
+      StoreOk ctx (S.addLaid a l t) store' := by
+  cases store with | mk conts labels cells mem held =>
+  have hcl' := hcl
+  simp only [checkLaid, Bool.and_eq_true, decide_eq_true_eq] at hcl'
+  rcases hcl' with ⟨hchk, hspanLe⟩
+  have hall := Memory.alloc_wellFormed (size := l.size) (align := l.align) h.memWf
+  cases ha : mem.alloc l.size l.align with
+  | mk a mem1 =>
+    rw [ha] at hall
+    rcases hall with ⟨hwf1, hgeNext, hnext1, hblkSelf1, hblkNe1, hbytesPres1, hlive1⟩
+    have hgeBase : memBase ≤ a := Nat.le_trans h.memWf.nextGeBase hgeNext
+    have hfresh : S.laid a = none := h.laidFresh a (Or.inr hgeNext)
+    have hext := StoreTy.extends_addLaid (l := l) (t := t) hfresh
+    have hliveSpan : bytesLive mem1 a (laySpan l.lay) :=
+      bytesLive_sub hlive1 (Nat.le_refl a) (by omega)
+    obtain ⟨mem2, hw2, hblk2, hnext2, _, hcont2, hpres2, hmv2⟩ :=
+      lay_write_ok hctx l.lay held hchk hliveSpan hv
+    have hwf2 : MemWellFormed mem2 := by
+      refine ⟨by rw [hnext2]; exact hwf1.nextGeBase,
+        fun a0 sz0 h0 => by rw [hblk2] at h0; rw [hnext2]; exact hwf1.blockBounds a0 sz0 h0,
+        fun a1 s1 a2 s2 h1 h2 hne => by
+          rw [hblk2] at h1 h2; exact hwf1.blocksDisjoint a1 s1 a2 s2 h1 h2 hne,
+        fun a0 sz0 h0 => by
+          rw [hblk2] at h0
+          exact bytesLive_of_contains_eq (hwf1.blockBytesLive a0 sz0 h0) hcont2,
+        fun b hb => by
+          rw [hcont2] at hb
+          obtain ⟨a0, sz0, h0, hlo, hhi⟩ := hwf1.bytesInBlocks b hb
+          exact ⟨a0, sz0, by rwa [hblk2], hlo, hhi⟩⟩
+    let store' : Store Frame := ⟨conts, labels, cells, mem2, held⟩
+    have hallocEq : Store.allocLaid ⟨conts, labels, cells, mem, held⟩ l v = some (a, store') := by
+      simp [Store.allocLaid, ha, hw2, store']
+    have hblkSelf2 : mem2.blocks[a]? = some l.size := by rw [hblk2]; exact hblkSelf1
+    have hblkNe2 : ∀ a0, a0 ≠ a → mem2.blocks[a0]? = mem.blocks[a0]? := fun a0 hne => by
+      rw [hblk2]; exact hblkNe1 a0 hne
+    refine ⟨a, store', hallocEq, hgeBase, hfresh, hgeNext, by rw [hnext2]; exact hnext1,
+      hblkSelf2, hblkNe2, rfl, rfl, rfl, hext, ?_⟩
+    refine
+      { contsFresh := h.contsFresh
+        contsOk := fun id seg hseg => by
+          obtain ⟨ar, r, se, e, u, hs, hst⟩ := h.contsOk id seg hseg
+          exact ⟨ar, r, se, e, u, hext.conts _ _ hs, hst.mono hext⟩
+        labelsFresh := h.labelsFresh
+        cellsFresh := h.cellsFresh
+        cellsBound := h.cellsBound
+        heldEmpty := h.heldEmpty
+        memAboveBase := hwf2.aboveBase
+        memWf := hwf2
+        laidFresh := fun a0 ha0 => by
+          simp only [StoreTy.addLaid]
+          split
+          · next heq => subst heq; rw [hnext2, hnext1] at ha0; omega
+          · next hne =>
+            apply h.laidFresh a0
+            rcases ha0 with hlt | hge
+            · exact Or.inl hlt
+            · rw [hnext2, hnext1] at hge; exact Or.inr (by omega)
+        laidMeta := fun a0 l0 t0 h0 => by
+          simp only [StoreTy.addLaid] at h0
+          split at h0
+          · next heq =>
+            subst heq
+            simp only [Option.some.injEq, Prod.mk.injEq] at h0
+            rcases h0 with ⟨rfl, rfl⟩
+            refine ⟨hcl, hgeBase, by rw [hnext2, hnext1]; exact Nat.le_refl _, fun sz hsz => ?_⟩
+            rw [hblkSelf2] at hsz; cases hsz; rfl
+          · next hne =>
+            have ⟨hcl0, hge0, hle0, hsz0⟩ := h.laidMeta a0 l0 t0 h0
+            refine ⟨hcl0, hge0, by rw [hnext2, hnext1]; omega, fun sz hsz => ?_⟩
+            rw [hblkNe2 a0 hne] at hsz
+            exact hsz0 sz hsz
+        laidDisjoint := fun a1 l1 t1 a2 l2 t2 h1 h2 hne => by
+          simp only [StoreTy.addLaid] at h1 h2
+          by_cases ha1 : a1 = a
+          · subst ha1
+            simp only [↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h1
+            rcases h1 with ⟨rfl, rfl⟩
+            have hne2 : a2 ≠ a1 := Ne.symm hne
+            simp only [hne2, ↓reduceIte] at h2
+            have ⟨_, _, hle2, _⟩ := h.laidMeta a2 l2 t2 h2
+            exact Or.inr (by omega)
+          · simp only [ha1, ↓reduceIte] at h1
+            by_cases ha2 : a2 = a
+            · subst ha2
+              simp only [↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h2
+              rcases h2 with ⟨rfl, rfl⟩
+              have ⟨_, _, hle1, _⟩ := h.laidMeta a1 l1 t1 h1
+              exact Or.inl (by omega)
+            · simp only [ha2, ↓reduceIte] at h2
+              exact h.laidDisjoint a1 l1 t1 a2 l2 t2 h1 h2 hne
+        laidDisjointBlocks := fun a1 l1 t1 a2 sz2 h1 h2 hne => by
+          simp only [StoreTy.addLaid] at h1
+          by_cases ha1 : a1 = a
+          · subst ha1
+            simp only [↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h1
+            rcases h1 with ⟨rfl, rfl⟩
+            rw [hblkNe2 a2 (Ne.symm hne)] at h2
+            have ⟨_, hle2⟩ := h.memWf.blockBounds a2 sz2 h2
+            exact Or.inr (by omega)
+          · simp only [ha1, ↓reduceIte] at h1
+            by_cases ha2 : a2 = a
+            · subst ha2
+              rw [hblkSelf2] at h2; cases h2
+              have ⟨_, _, hle1, _⟩ := h.laidMeta a1 l1 t1 h1
+              exact Or.inl (by omega)
+            · rw [hblkNe2 a2 ha2] at h2
+              exact h.laidDisjointBlocks a1 l1 t1 a2 sz2 h1 h2 hne
+        laidOk := fun a0 l0 t0 h0 hblk0 => by
+          simp only [StoreTy.addLaid] at h0
+          split at h0
+          · next heq =>
+            subst heq
+            simp only [Option.some.injEq, Prod.mk.injEq] at h0
+            rcases h0 with ⟨rfl, rfl⟩
+            exact hmv2
+          · next hne =>
+            rw [hblkNe2 a0 hne] at hblk0
+            have ⟨hcl0, _, hle0, _⟩ := h.laidMeta a0 l0 t0 h0
+            have hle0' : a0 + max l0.size 1 ≤ mem.next := hle0
+            simp only [checkLaid, Bool.and_eq_true, decide_eq_true_eq] at hcl0
+            have hmv0 := h.laidOk a0 l0 t0 h0 hblk0
+            apply hmv0.frame
+            intro i hi
+            have hlt : a0 + i < mem.next := by omega
+            rw [hpres2 (a0 + i) (Or.inl (by omega)), hbytesPres1 (a0 + i) hlt]
+        cellsOk := fun k w hw => by
+          obtain ⟨t', ht', hwt⟩ := h.cellsOk k w hw
           exact ⟨t', hext.cells _ _ ht', hwt.mono hext⟩ }
 
 theorem StoreOk.release {ctx : Ctx} {S : StoreTy} {store : Store Frame} {a : Nat} {t : FTy}
@@ -1024,6 +1189,12 @@ theorem StoreOk.release {ctx : Ctx} {S : StoreTy} {store : Store Frame} {a : Nat
       cellsBound := by simpa using h.cellsBound
       heldEmpty := h.heldEmpty
       memAboveBase := h.memAboveBase
+      memWf := h.memWf
+      laidFresh := h.laidFresh
+      laidMeta := h.laidMeta
+      laidDisjoint := h.laidDisjoint
+      laidDisjointBlocks := h.laidDisjointBlocks
+      laidOk := h.laidOk
       cellsOk := fun k v hk => ?_ }
   by_cases hka : k = a
   · subst hka
@@ -1032,6 +1203,75 @@ theorem StoreOk.release {ctx : Ctx} {S : StoreTy} {store : Store Frame} {a : Nat
     have hk' : store.cells[k]? = some (some v) := by
       simpa [hak] using hk
     exact h.cellsOk k v hk'
+
+theorem StoreOk.releaseLaid {ctx : Ctx} {S : StoreTy} {store : Store Frame} {a : Nat} {l : Laid} {t : FTy}
+    (h : StoreOk ctx S store) (hlaid : S.laid a = some (l, t)) :
+    StoreOk ctx S (store.release a) := by
+  have ⟨_, hgeBase, _, hszEq⟩ := h.laidMeta a l t hlaid
+  cases store with | mk conts labels cells mem held =>
+  dsimp only at hgeBase hszEq h
+  simp only [Store.release, hgeBase, ↓reduceIte]
+  cases hcont : mem.blocks.contains a with
+  | false => exact h
+  | true =>
+    have hm : a ∈ mem.blocks := Std.HashMap.mem_iff_contains.mpr hcont
+    have hblk : mem.blocks[a]? = some (mem.blocks[a]) := Std.HashMap.getElem?_eq_some_getElem hm
+    have hszA : mem.blocks[a] = l.size := hszEq _ hblk
+    rw [hszA] at hblk
+    obtain ⟨mem', hfree, hwf', hnext', hblkSelf', hblkNe', hpres', _⟩ :=
+      Memory.free_wellFormed h.memWf hblk
+    simp only [hfree, Option.getD_some, ↓reduceIte]
+    refine
+      { contsFresh := h.contsFresh
+        contsOk := h.contsOk
+        labelsFresh := h.labelsFresh
+        cellsFresh := h.cellsFresh
+        cellsBound := h.cellsBound
+        heldEmpty := h.heldEmpty
+        memAboveBase := hwf'.aboveBase
+        memWf := hwf'
+        laidFresh := fun x hx => h.laidFresh x (by
+          rcases hx with hlt | hge
+          · exact Or.inl hlt
+          · exact Or.inr (by rw [← hnext']; exact hge))
+        laidMeta := fun a0 l0 t0 h0 => by
+          have ⟨hcl0, hge0, hle0, hsz0⟩ := h.laidMeta a0 l0 t0 h0
+          refine ⟨hcl0, hge0, by rw [hnext']; exact hle0, fun sz hsz => ?_⟩
+          by_cases heq : a0 = a
+          · subst heq
+            have hsz' : mem'.blocks[a0]? = some sz := hsz
+            rw [hblkSelf'] at hsz'; cases hsz'
+          · have hsz' : mem'.blocks[a0]? = some sz := hsz
+            rw [hblkNe' a0 heq] at hsz'; exact hsz0 sz hsz'
+        laidDisjoint := h.laidDisjoint
+        laidDisjointBlocks := fun a1 l1 t1 a2 sz2 h1 h2 hne => by
+          have h2' : mem'.blocks[a2]? = some sz2 := h2
+          by_cases ha2 : a2 = a
+          · subst ha2; rw [hblkSelf'] at h2'; cases h2'
+          · rw [hblkNe' a2 ha2] at h2'
+            exact h.laidDisjointBlocks a1 l1 t1 a2 sz2 h1 h2' hne
+        laidOk := fun a0 l0 t0 h0 hblk0 => by
+          have hblk0' : mem'.blocks[a0]? = some l0.size := hblk0
+          by_cases heq : a0 = a
+          · subst heq; rw [hblkSelf'] at hblk0'; cases hblk0'
+          · rw [hblkNe' a0 heq] at hblk0'
+            have ⟨hcl0, _, _, _⟩ := h.laidMeta a0 l0 t0 h0
+            simp only [checkLaid, Bool.and_eq_true, decide_eq_true_eq] at hcl0
+            have hdisj := h.laidDisjoint a0 l0 t0 a l t h0 hlaid heq
+            have hmv0 := h.laidOk a0 l0 t0 h0 hblk0'
+            apply hmv0.frame
+            intro i hi
+            apply hpres' (a0 + i)
+            rcases hdisj with h1 | h2 <;> omega
+        cellsOk := h.cellsOk }
+
+theorem StoreOk.releaseAny {ctx : Ctx} {S : StoreTy} {store : Store Frame} {a : Nat}
+    (h : StoreOk ctx S store)
+    (hcell : (∃ t, S.cells a = some t) ∨ (∃ l t, S.laid a = some (l, t))) :
+    StoreOk ctx S (store.release a) := by
+  rcases hcell with ⟨t, hc⟩ | ⟨l, t, hl⟩
+  · exact h.release hc
+  · exact h.releaseLaid hl
 
 theorem takeCont_ok {α : Type} :
     ∀ {cs : List (Option α)} {id : Nat} {seg : α} {cs' : List (Option α)},
@@ -1084,6 +1324,12 @@ theorem StoreOk.takeContStore {ctx : Ctx} {S : StoreTy} {store : Store Frame}
       cellsBound := h.cellsBound
       heldEmpty := h.heldEmpty
       memAboveBase := h.memAboveBase
+      memWf := h.memWf
+      laidFresh := h.laidFresh
+      laidMeta := h.laidMeta
+      laidDisjoint := h.laidDisjoint
+      laidDisjointBlocks := h.laidDisjointBlocks
+      laidOk := h.laidOk
       cellsOk := h.cellsOk }
 
 theorem StoreOk.pushCont {ctx : Ctx} {S : StoreTy} {store : Store Frame}
@@ -1125,6 +1371,12 @@ theorem StoreOk.pushCont {ctx : Ctx} {S : StoreTy} {store : Store Frame}
       cellsBound := h.cellsBound
       heldEmpty := h.heldEmpty
       memAboveBase := h.memAboveBase
+      memWf := h.memWf
+      laidFresh := h.laidFresh
+      laidMeta := h.laidMeta
+      laidDisjoint := h.laidDisjoint
+      laidDisjointBlocks := h.laidDisjointBlocks
+      laidOk := h.laidOk
       cellsOk := fun a v hv => by
         obtain ⟨t, ht, hvt⟩ := h.cellsOk a v hv
         exact ⟨t, ht, hvt.mono hext⟩ }
@@ -1251,6 +1503,16 @@ theorem findHandler_spec {ctx : Ctx} {S : StoreTy} {op : Nat} :
       by simp [findHandler, handles, Frame.asHandler, hfind],
       by simp [hsplit], hfid, htar, ?_, hh, hrow, harm,
       .cell hc habove, hbelow⟩
+    intro f hf; cases hf with | head => rfl | tail _ hf' => exact hno f hf'
+  | cellL hl hrest ih =>
+    rename_i a _ _ stack' _ _ _ _
+    have hnd' : (stackIds stack').Nodup := by simpa [stackIds, List.filterMap, frameId] using hnodup
+    obtain ⟨d, fr, hIn, hOut, hEff, midEff, hfind, hsplit, hfid, htar, hno, hh, hrow, harm, habove, hbelow⟩ :=
+      ih hnd' hop hnotOut
+    refine ⟨⟨.cell a :: d.above, d.id, d.handler, d.arm, d.below⟩, fr, hIn, hOut, hEff, midEff,
+      by simp [findHandler, handles, Frame.asHandler, hfind],
+      by simp [hsplit], hfid, htar, ?_, hh, hrow, harm,
+      .cellL hl habove, hbelow⟩
     intro f hf; cases hf with | head => rfl | tail _ hf' => exact hno f hf'
   | lend hc hrest ih =>
     rename_i uniq a b _ stack' _ _ _ _
@@ -1379,6 +1641,17 @@ theorem findLabel_spec {ctx : Ctx} {S : StoreTy} {id : Nat} :
       obtain ⟨eff, hsp, hno, hbel⟩ := ih hf
       refine ⟨eff, by simp [hsp], ?_, hbel⟩
       intro f hm; cases hm with | head => rfl | tail _ hm' => exact hno f hm'
+  | cellL _ hrest ih =>
+    simp [findLabel, Frame.asLabel] at hfind
+    cases hf : findLabel Frame.asLabel id _ with
+    | none => rw [hf] at hfind; simp at hfind
+    | some res =>
+      rcases res with ⟨ab, bel⟩
+      rw [hf] at hfind; simp at hfind
+      rcases hfind with ⟨rfl, rfl⟩
+      obtain ⟨eff, hsp, hno, hbel⟩ := ih hf
+      refine ⟨eff, by simp [hsp], ?_, hbel⟩
+      intro f hm; cases hm with | head => rfl | tail _ hm' => exact hno f hm'
   | lend _ hrest ih =>
     simp [findLabel, Frame.asLabel] at hfind
     cases hf : findLabel Frame.asLabel id _ with
@@ -1442,7 +1715,7 @@ theorem StackOk.popInfo {ctx : Ctx} {S : StoreTy}
     (∃ rIn rEff, StackOk ctx S rest rIn rEff outTy outEff) ∧
     (∀ fn caps, fr = .guard fn caps →
       ∃ sig, ctx.fn? fn = some sig ∧ HasVals ctx S caps sig.caps ∧ sig.params = [] ∧ sig.eff = []) ∧
-    (∀ a, fr = .cell a → ∃ t, S.cells a = some t) := by
+    (∀ a, fr = .cell a → (∃ t, S.cells a = some t) ∨ (∃ l t, S.laid a = some (l, t))) := by
   cases h with
   | call _ _ _ hst => exact ⟨⟨_, _, hst⟩, (fun _ _ h => by cases h), (fun _ h => by cases h)⟩
   | handler _ _ hst => exact ⟨⟨_, _, hst⟩, (fun _ _ h => by cases h), (fun _ h => by cases h)⟩
@@ -1450,7 +1723,9 @@ theorem StackOk.popInfo {ctx : Ctx} {S : StoreTy}
   | guard hfn hc hp he hst =>
     exact ⟨⟨_, _, hst⟩, (fun _ _ heq => by cases heq; exact ⟨_, hfn, hc, hp, he⟩), (fun _ h => by cases h)⟩
   | cell hc hst =>
-    exact ⟨⟨_, _, hst⟩, (fun _ _ h => by cases h), (fun _ heq => by cases heq; exact ⟨_, hc⟩)⟩
+    exact ⟨⟨_, _, hst⟩, (fun _ _ h => by cases h), (fun _ heq => by cases heq; exact Or.inl ⟨_, hc⟩)⟩
+  | cellL hl hst =>
+    exact ⟨⟨_, _, hst⟩, (fun _ _ h => by cases h), (fun _ heq => by cases heq; exact Or.inr ⟨_, _, hl⟩)⟩
   | lend _ hst => exact ⟨⟨_, _, hst⟩, (fun _ _ h => by cases h), (fun _ h => by cases h)⟩
   | yield _ hst => exact ⟨⟨_, _, hst⟩, (fun _ _ h => by cases h), (fun _ h => by cases h)⟩
   | exit _ hst _ _ _ _ _ => exact ⟨⟨_, _, hst⟩, (fun _ _ h => by cases h), (fun _ h => by cases h)⟩
@@ -1514,10 +1789,10 @@ theorem deliver_leave_ok {ctx : Ctx} {p : Core.Program} {S : StoreTy} (hp : Prog
         obtain ⟨s', hs', hok⟩ := callFn_ok hp hfn hcaps hnil hexitStack hstore (hids.pop.pushNonId rfl)
         simpa [SafeStep, hs'] using hok
       | cell a =>
-        obtain ⟨t, hcell⟩ := hcellInfo a rfl
+        have hcell := hcellInfo a rfl
         have ⟨hrc, hrl⟩ := Store.release_conts_labels (store := store) (a := a)
         exact ih below fr target after rIn targetTy rEff targetEff (store.release a)
-          hrestOk hrestNo htar hafter hbelow (hstore.release hcell) (by rw [hrc, hrl]; exact hids.pop) hdelBelow
+          hrestOk hrestNo htar hafter hbelow (hstore.releaseAny hcell) (by rw [hrc, hrl]; exact hids.pop) hdelBelow
       | call _ _ | handler _ _ | label _ | lend _ _ _ | yield _ | exit _ _ | loop _ _ _ _ =>
         exact ih below fr target after rIn targetTy rEff targetEff store
           hrestOk hrestNo htar hafter hbelow hstore hids.pop hdelBelow
@@ -1570,6 +1845,11 @@ theorem deliver_leave_ok {ctx : Ctx} {p : Core.Program} {S : StoreTy} (hp : Prog
       simp only [deliver]
       have ⟨hrc, hrl⟩ := Store.release_conts_labels (store := store) (a := a)
       exact ih _ (by simp at hlen; omega) hv hrest (hstore.release hc) (by rw [hrc, hrl]; exact hids.pop)
+    | cellL hl hrest =>
+      rename_i a _ _ _
+      simp only [deliver]
+      have ⟨hrc, hrl⟩ := Store.release_conts_labels (store := store) (a := a)
+      exact ih _ (by simp at hlen; omega) hv hrest (hstore.releaseLaid hl) (by rw [hrc, hrl]; exact hids.pop)
     | lend _ hrest =>
       simp only [deliver]
       exact ih _ (by simp at hlen; omega) hv hrest hstore hids.pop
@@ -1625,9 +1905,9 @@ theorem leave_ok {ctx : Ctx} {p : Core.Program} {S : StoreTy} (hp : ProgramOk ct
       obtain ⟨s', hs', hok⟩ := callFn_ok hp hfn hcaps hnil hexitStack hstore (hids.pop.pushNonId rfl)
       simpa [SafeStep, hs'] using hok
     | cell a =>
-      obtain ⟨t, hcell⟩ := hcellInfo a rfl
+      have hcell := hcellInfo a rfl
       have ⟨hrc, hrl⟩ := Store.release_conts_labels (store := store) (a := a)
-      exact ih hrestOk hrestNo (hstore.release hcell) (by rw [hrc, hrl]; exact hids.pop)
+      exact ih hrestOk hrestNo (hstore.releaseAny hcell) (by rw [hrc, hrl]; exact hids.pop)
     | call _ _ | handler _ _ | label _ | lend _ _ _ | yield _ | exit _ _ | loop _ _ _ _ =>
       exact ih hrestOk hrestNo hstore hids.pop
 
@@ -1811,7 +2091,7 @@ theorem part_total {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok) :
             obtain ⟨fv, hfv, hfvt⟩ := hvs.getElem? hft
             obtain ⟨w, hw, hwt⟩ := part_total hctx hfvt hpt hrest
             exact ⟨w, by simp [Value.part, PathStep.fits, hstag, hfv, hw], hwt⟩
-    | int _ | unit | clo _ _ | cont _ | label _ | ref _ _ _ =>
+    | int _ | unit | clo _ _ | cont _ | label _ | ref _ _ _ | refL _ _ _ =>
       simp [partTy] at hpt
 
 /-- Updating along a single-constructor projection path always succeeds on typed values. -/
@@ -1850,12 +2130,172 @@ theorem putPart_total {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok) :
             exact ⟨.data tag (vs.set s.field fv'),
               by simp [Value.putPart, PathStep.fits, hstag, hfv, hfv'],
               .data hctor (hvs.set hft hfv't)⟩
-    | int _ | unit | clo _ _ | cont _ | label _ | ref _ _ _ =>
+    | int _ | unit | clo _ _ | cont _ | label _ | ref _ _ _ | refL _ _ _ =>
       simp [partTy] at hpt
 
-/-- Helper: `Store.memOp` on safe memory ops (`load`, `store`, `swap`, `tag`, `focus`)
-    either accesses a freed cell (`cells[a]? = some none`) or succeeds cleanly in `cells`
-    without ever falling through to `evalLaid`, preserving `StoreOk` and `HasVal`. -/
+private theorem memValOk_of_laySpan_zero {ctx : Ctx} {mem : Memory} :
+    ∀ {addr : Nat} {l : Lay} {t : FTy},
+      checkLay ctx l t = true → laySpan l = 0 → MemValOk ctx mem addr l t := by
+  intro addr l
+  match l with
+  | .int n signed =>
+    intro t hchk h0
+    cases t with
+    | int =>
+      simp only [laySpan] at h0; subst h0
+      exact .int (fun i hi => by omega)
+    | unit | data _ | fn _ _ _ _ _ | ref _ _ _ | refL _ _ _ _ | label _ _ | never =>
+      simp [checkLay] at hchk
+  | .fields tag fs =>
+    intro t hchk h0
+    cases t with
+    | unit =>
+      simp only [checkLay, Bool.and_eq_true, beq_iff_eq, List.isEmpty_iff] at hchk
+      rcases hchk with ⟨rfl, rfl⟩; exact .unit
+    | data id =>
+      simp only [checkLay] at hchk
+      cases hd : ctx.data? id with
+      | none => simp [hd] at hchk
+      | some d =>
+        simp only [hd] at hchk
+        cases hcs : d.ctors with
+        | nil => simp [hcs] at hchk
+        | cons c rest =>
+          cases rest with
+          | cons _ _ => simp [hcs] at hchk
+          | nil =>
+            simp only [hcs, Bool.and_eq_true, beq_iff_eq] at hchk
+            rcases hchk with ⟨⟨hctag, _⟩, hfsChk⟩
+            simp only [laySpan] at h0
+            have hmvFs : ∀ (fs0 : List (Nat × Lay)) (ts0 : List FTy),
+                sizeOf fs0 ≤ sizeOf fs →
+                checkLayFields ctx fs0 ts0 = true → laySpanFields fs0 = 0 →
+                MemValOkFields ctx mem addr fs0 ts0 := by
+              intro fs0
+              induction fs0 with
+              | nil =>
+                intro ts0 _ hfc _
+                cases ts0 with
+                | nil => exact .nil
+                | cons _ _ => simp [checkLayFields] at hfc
+              | cons p rest0 ih =>
+                rcases p with ⟨at_, fl⟩
+                intro ts0 hsz hfc hsp0
+                cases ts0 with
+                | nil => simp [checkLayFields] at hfc
+                | cons ft ts' =>
+                  simp only [checkLayFields, Bool.and_eq_true] at hfc
+                  simp only [laySpanFields] at hsp0
+                  have hfl0 : laySpan fl = 0 := by omega
+                  have hrest0 : laySpanFields rest0 = 0 := by omega
+                  have _hlt : sizeOf fl < sizeOf (Lay.fields tag fs) := by
+                    simp at hsz ⊢; omega
+                  exact .cons (memValOk_of_laySpan_zero hfc.1 hfl0)
+                    (ih ts' (by simp at hsz ⊢; omega) hfc.2 hrest0)
+            exact .fields hd hcs hctag (hmvFs fs c.fields (Nat.le_refl _) hfsChk h0)
+    | int | fn _ _ _ _ _ | ref _ _ _ | refL _ _ _ _ | label _ _ | never =>
+      simp [checkLay] at hchk
+  | .tagged cs =>
+    intro t _ h0
+    have h1 := laySpanTagged_ge_one cs
+    simp only [laySpan] at h0
+    omega
+  | .addr | .pointer | .boxed _ | .callable | .held | .nothing =>
+    intro t hchk _; simp [checkLay] at hchk
+termination_by _ l => sizeOf l
+decreasing_by exact _hlt
+
+theorem StoreOk.laid_dead_bytes_blocks {ctx : Ctx} {S : StoreTy} {store : Store Frame}
+    {base off : Nat} {l : Laid} {cellTy : FTy}
+    (hstore : StoreOk ctx S store)
+    (hlaid : S.laid base = some (l, cellTy))
+    (hnone : store.mem.blocks[base]? = none)
+    (hoff : off < max l.size 1) :
+    memBase ≤ base + off ∧
+    store.mem.bytes.contains (base + off) = false ∧
+    store.mem.blocks.contains (base + off) = false := by
+  have ⟨_, hgeBase, _, _⟩ := hstore.laidMeta base l cellTy hlaid
+  refine ⟨by omega, ?_, ?_⟩
+  · cases hc : store.mem.bytes.contains (base + off) with
+    | false => rfl
+    | true =>
+      obtain ⟨a2, sz2, hblk2, hlo, hhi⟩ := hstore.memWf.bytesInBlocks (base + off) hc
+      have hne : base ≠ a2 := by intro heq; subst heq; rw [hnone] at hblk2; cases hblk2
+      have hdisj := hstore.laidDisjointBlocks base l cellTy a2 sz2 hlaid hblk2 hne
+      rcases hdisj with h1 | h2 <;> omega
+  · cases hc : store.mem.blocks.contains (base + off) with
+    | false => rfl
+    | true =>
+      have hm : base + off ∈ store.mem.blocks := Std.HashMap.mem_iff_contains.mpr hc
+      have hblk2 : store.mem.blocks[base + off]? = some (store.mem.blocks[base + off]) :=
+        Std.HashMap.getElem?_eq_some_getElem hm
+      have hne : base ≠ base + off := by
+        intro heq
+        have h0 : off = 0 := by omega
+        subst h0; simp [hnone] at hblk2
+      have hdisj := hstore.laidDisjointBlocks base l cellTy (base + off) _ hlaid hblk2 hne
+      rcases hdisj with h1 | h2 <;> omega
+
+theorem StoreOk.updateLaidMem {ctx : Ctx} {S : StoreTy} {store : Store Frame}
+    {base off : Nat} {l : Laid} {cellTy t : FTy} {lay : Lay} {fpath : List Nat}
+    {mem' : Memory}
+    (hstore : StoreOk ctx S store)
+    (hlaid : S.laid base = some (l, cellTy))
+    (hfol : followLay ctx l.lay cellTy fpath = some (off, lay, t))
+    (hblkEq : mem'.blocks = store.mem.blocks)
+    (hnextEq : mem'.next = store.mem.next)
+    (hcontEq : ∀ b, mem'.bytes.contains b = store.mem.bytes.contains b)
+    (hpres : ∀ b, (b < base + off ∨ base + off + laySpan lay ≤ b) → mem'.bytes[b]? = store.mem.bytes[b]?)
+    (hmvNew : MemValOk ctx mem' (base + off) lay t) :
+    StoreOk ctx S { store with mem := mem' } := by
+  have ⟨hcl, _, _, _⟩ := hstore.laidMeta base l cellTy hlaid
+  simp only [checkLaid, Bool.and_eq_true, decide_eq_true_eq] at hcl
+  have ⟨_, hsubSpan⟩ := followLay_checkLay hcl.1 hfol
+  have hwf' : MemWellFormed mem' :=
+    ⟨by rw [hnextEq]; exact hstore.memWf.nextGeBase,
+     fun a sz h => by rw [hblkEq] at h; rw [hnextEq]; exact hstore.memWf.blockBounds a sz h,
+     fun a1 s1 a2 s2 h1 h2 hne => by
+       rw [hblkEq] at h1 h2; exact hstore.memWf.blocksDisjoint a1 s1 a2 s2 h1 h2 hne,
+     fun a sz h => by
+       rw [hblkEq] at h; exact bytesLive_of_contains_eq (hstore.memWf.blockBytesLive a sz h) hcontEq,
+     fun b hb => by
+       rw [hcontEq] at hb
+       obtain ⟨a, sz, hblk, hlo, hhi⟩ := hstore.memWf.bytesInBlocks b hb
+       exact ⟨a, sz, by rwa [hblkEq], hlo, hhi⟩⟩
+  refine
+    { contsFresh := hstore.contsFresh
+      contsOk := hstore.contsOk
+      labelsFresh := hstore.labelsFresh
+      cellsFresh := hstore.cellsFresh
+      cellsBound := hstore.cellsBound
+      heldEmpty := hstore.heldEmpty
+      memAboveBase := hwf'.aboveBase
+      memWf := hwf'
+      laidFresh := by rw [hnextEq]; exact hstore.laidFresh
+      laidMeta := fun a0 l0 t0 h0 => by
+        have ⟨hc0, hg0, hl0, hs0⟩ := hstore.laidMeta a0 l0 t0 h0
+        exact ⟨hc0, hg0, by rw [hnextEq]; exact hl0, fun sz hsz => hs0 sz (by rwa [← hblkEq])⟩
+      laidDisjoint := hstore.laidDisjoint
+      laidDisjointBlocks := fun a1 l1 t1 a2 sz2 h1 h2 hne =>
+        hstore.laidDisjointBlocks a1 l1 t1 a2 sz2 h1 (by rwa [← hblkEq]) hne
+      laidOk := fun a0 l0 t0 h0 hblk0 => by
+        rw [hblkEq] at hblk0
+        by_cases heq : a0 = base
+        · subst heq
+          rw [hlaid] at h0; cases h0
+          exact followLay_write_preserves hcl.1 (hstore.laidOk a0 l cellTy hlaid hblk0) hfol hpres hmvNew
+        · have ⟨hcl0, _, _, _⟩ := hstore.laidMeta a0 l0 t0 h0
+          simp only [checkLaid, Bool.and_eq_true, decide_eq_true_eq] at hcl0
+          have hdisj := hstore.laidDisjoint a0 l0 t0 base l cellTy h0 hlaid heq
+          apply (hstore.laidOk a0 l0 t0 h0 hblk0).frame
+          intro i hi
+          apply hpres (a0 + i)
+          rcases hdisj with h1 | h2 <;> omega
+      cellsOk := hstore.cellsOk }
+
+/-- Helper: `Store.memOp` on safe memory ops (`load`, `store`, `swap`, `tag`, `focus`,
+    and laid-out `loadL`, `storeL`, `swapL`, `tagL`, `focusL`)
+    either accesses a freed cell or succeeds cleanly, preserving `StoreOk` and `HasVal`. -/
 theorem safeMemOp_ok {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok)
     {store : Store Frame} {op : MemOp} {vs : List Value} {env : Env} {Γ : TEnv}
     {args : List Atom} {t : FTy}
@@ -1863,7 +2303,9 @@ theorem safeMemOp_ok {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok)
     (henv : HasVals ctx S env Γ)
     (hmem : HasSafeMem ctx Γ op args t)
     (heval : evalAtoms env args = some vs) :
-    (∃ a b p rest, vs = .ref a b p :: rest ∧ store.cells[a]? = some none) ∨
+    (∃ a b p rest, vs = .ref a b p :: rest ∧
+      (store.cells[a]? = some none ∨
+        (memBase ≤ a ∧ store.memOp op (.ref a b p :: rest) = none))) ∨
     ∃ r store', store.memOp op vs = some (r, store') ∧
       HasVal ctx S r t ∧ StoreOk ctx S store' ∧
       store'.conts = store.conts ∧ store'.labels = store.labels ∧
@@ -1886,7 +2328,7 @@ theorem safeMemOp_ok {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok)
       | none => exact absurd (Array.getElem?_eq_none_iff.mp hget) (Nat.not_le.mpr halt)
       | some ov =>
         cases ov with
-        | none => exact Or.inl ⟨a, b, p, [], rfl, hget⟩
+        | none => exact Or.inl ⟨a, b, p, [], rfl, Or.inl hget⟩
         | some cv =>
           obtain ⟨ct', hct', hcv⟩ := hstore.cellsOk a cv hget
           rw [hcell] at hct'; cases hct'
@@ -1908,7 +2350,7 @@ theorem safeMemOp_ok {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok)
       | none => exact absurd (Array.getElem?_eq_none_iff.mp hget) (Nat.not_le.mpr halt)
       | some ov =>
         cases ov with
-        | none => exact Or.inl ⟨a, b, p, [v2], rfl, hget⟩
+        | none => exact Or.inl ⟨a, b, p, [v2], rfl, Or.inl hget⟩
         | some cv =>
           obtain ⟨ct', hct', hcv⟩ := hstore.cellsOk a cv hget
           rw [hcell] at hct'; cases hct'
@@ -1926,6 +2368,12 @@ theorem safeMemOp_ok {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok)
                 cellsBound := by simpa using hstore.cellsBound
                 heldEmpty := hstore.heldEmpty
                 memAboveBase := hstore.memAboveBase
+                memWf := hstore.memWf
+                laidFresh := hstore.laidFresh
+                laidMeta := hstore.laidMeta
+                laidDisjoint := hstore.laidDisjoint
+                laidDisjointBlocks := hstore.laidDisjointBlocks
+                laidOk := hstore.laidOk
                 cellsOk := fun k w hk => by
                   by_cases hka : k = a
                   · subst hka
@@ -1946,7 +2394,7 @@ theorem safeMemOp_ok {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok)
       | none => exact absurd (Array.getElem?_eq_none_iff.mp hget) (Nat.not_le.mpr halt)
       | some ov =>
         cases ov with
-        | none => exact Or.inl ⟨a, b, p, [v2], rfl, hget⟩
+        | none => exact Or.inl ⟨a, b, p, [v2], rfl, Or.inl hget⟩
         | some cv =>
           obtain ⟨ct', hct', hcv⟩ := hstore.cellsOk a cv hget
           rw [hcell] at hct'; cases hct'
@@ -1965,6 +2413,12 @@ theorem safeMemOp_ok {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok)
                 cellsBound := by simpa using hstore.cellsBound
                 heldEmpty := hstore.heldEmpty
                 memAboveBase := hstore.memAboveBase
+                memWf := hstore.memWf
+                laidFresh := hstore.laidFresh
+                laidMeta := hstore.laidMeta
+                laidDisjoint := hstore.laidDisjoint
+                laidDisjointBlocks := hstore.laidDisjointBlocks
+                laidOk := hstore.laidOk
                 cellsOk := fun k w hk => by
                   by_cases hka : k = a
                   · subst hka
@@ -1984,7 +2438,7 @@ theorem safeMemOp_ok {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok)
       | none => exact absurd (Array.getElem?_eq_none_iff.mp hget) (Nat.not_le.mpr halt)
       | some ov =>
         cases ov with
-        | none => exact Or.inl ⟨a, b, p, [], rfl, hget⟩
+        | none => exact Or.inl ⟨a, b, p, [], rfl, Or.inl hget⟩
         | some cv =>
           obtain ⟨ct', hct', hcv⟩ := hstore.cellsOk a cv hget
           rw [hcell] at hct'; cases hct'
@@ -2015,32 +2469,193 @@ theorem safeMemOp_ok {ctx : Ctx} {S : StoreTy} (hctx : ctx.Ok)
       cases store with | mk conts labels cells mem held =>
       unfold Store.memOp; dsimp only
       simp only [↓reduceIte, MemOp.eval, Int.natCast_nonneg, Int.toNat_natCast]
+  | loadL ha =>
+    rename_i _ _ _ lay
+    obtain ⟨v, hv, hvt⟩ := atom_eval_ok henv ha
+    simp only [evalAtoms, hv, Option.some.injEq] at heval; subst heval
+    cases hvt with
+    | refL hlaid hcl hfol =>
+      rename_i base off b l cellTy fpath
+      have hcl' := hcl
+      simp only [checkLaid, Bool.and_eq_true, decide_eq_true_eq] at hcl'
+      have ⟨hlayChk, hspanLe⟩ := followLay_checkLay hcl'.1 hfol
+      have ⟨_, _, _, hszEq⟩ := hstore.laidMeta base l cellTy hlaid
+      cases hblk : store.mem.blocks[base]? with
+      | none =>
+        cases hhb : layHasBytes lay with
+        | false =>
+          have hmv : MemValOk ctx store.mem (base + off) lay t :=
+            memValOk_of_layHasBytes_false hlayChk hhb
+          obtain ⟨w, hw, hwt⟩ := lay_read_ok (S := S) hctx store.held hlayChk hmv
+          right
+          refine ⟨w, store, ?_, hwt, hstore, rfl, rfl, rfl⟩
+          cases store; unfold Store.memOp; dsimp only; simp [MemOp.evalLaid, hw]
+        | true =>
+          have hpos := layHasBytes_span_pos lay hhb
+          have hgeBase : memBase ≤ base + off := (hstore.laid_dead_bytes_blocks hlaid hblk (by omega)).1
+          have hdead : ∀ k, base + off ≤ k → k < base + off + laySpan lay →
+              store.mem.bytes.contains k = false := fun k hlo hhi => by
+            have hk := (hstore.laid_dead_bytes_blocks (off := k - base) hlaid hblk (by omega)).2.1
+            have heq : base + (k - base) = k := by omega
+            rwa [heq] at hk
+          have hrNone := lay_read_none_of_bytesDead lay store.held hlayChk hhb hdead
+          exact Or.inl ⟨base + off, b, [], [], rfl, Or.inr ⟨hgeBase, by
+            cases store; unfold Store.memOp; dsimp only; simp [MemOp.evalLaid, hrNone]⟩⟩
+      | some sz =>
+        have hsz : sz = l.size := hszEq sz hblk
+        subst hsz
+        have hmv := followLay_memValOk (hstore.laidOk base l cellTy hlaid hblk) hfol
+        obtain ⟨w, hw, hwt⟩ := lay_read_ok (S := S) hctx store.held hlayChk hmv
+        right
+        refine ⟨w, store, ?_, hwt, hstore, rfl, rfl, rfl⟩
+        cases store; unfold Store.memOp; dsimp only; simp [MemOp.evalLaid, hw]
+  | storeL ha hvArg =>
+    rename_i _ _ _ lay tInner
+    obtain ⟨v1, hv1, hv1t⟩ := atom_eval_ok henv ha
+    obtain ⟨v2, hv2, hv2t⟩ := atom_eval_ok henv hvArg
+    simp only [evalAtoms, hv1, hv2, Option.some.injEq] at heval; subst heval
+    cases hv1t with
+    | refL hlaid hcl hfol =>
+      rename_i base off b l cellTy fpath
+      have hcl' := hcl
+      simp only [checkLaid, Bool.and_eq_true, decide_eq_true_eq] at hcl'
+      have ⟨hlayChk, hspanLe⟩ := followLay_checkLay hcl'.1 hfol
+      have ⟨_, _, _, hszEq⟩ := hstore.laidMeta base l cellTy hlaid
+      cases hblk : store.mem.blocks[base]? with
+      | none =>
+        cases hhb : layHasBytes lay with
+        | false =>
+          have hw := lay_write_of_layHasBytes_false hctx lay (mem := store.mem) store.held (addr := base + off) hlayChk hv2t hhb
+          right
+          refine ⟨.unit, store, ?_, .unit, hstore, rfl, rfl, rfl⟩
+          cases store; unfold Store.memOp; dsimp only; simp [MemOp.evalLaid, hw]
+        | true =>
+          have hpos := layHasBytes_span_pos lay hhb
+          have hgeBase : memBase ≤ base + off := (hstore.laid_dead_bytes_blocks hlaid hblk (by omega)).1
+          have hdead : ∀ k, base + off ≤ k → k < base + off + laySpan lay →
+              store.mem.bytes.contains k = false := fun k hlo hhi => by
+            have hk := (hstore.laid_dead_bytes_blocks (off := k - base) hlaid hblk (by omega)).2.1
+            have heq : base + (k - base) = k := by omega
+            rwa [heq] at hk
+          have hwNone := lay_write_none_of_bytesDead hctx lay store.held hlayChk hv2t hhb hdead
+          exact Or.inl ⟨base + off, b, [], [v2], rfl, Or.inr ⟨hgeBase, by
+            cases store; unfold Store.memOp; dsimp only; simp [MemOp.evalLaid, hwNone]⟩⟩
+      | some sz =>
+        have hsz : sz = l.size := hszEq sz hblk
+        subst hsz
+        have hlive : bytesLive store.mem (base + off) (laySpan lay) :=
+          bytesLive_sub (hstore.memWf.blockBytesLive base l.size hblk) (by omega) (by omega)
+        obtain ⟨mem', hw, hblkEq, hnextEq, _, hcontEq, hpres, hmvNew⟩ :=
+          lay_write_ok hctx lay store.held hlayChk hlive hv2t
+        right
+        refine ⟨.unit, { store with mem := mem' }, ?_, .unit,
+          hstore.updateLaidMem hlaid hfol hblkEq hnextEq hcontEq hpres hmvNew, rfl, rfl, rfl⟩
+        cases store; unfold Store.memOp; dsimp only; simp [MemOp.evalLaid, hw]
+  | swapL ha hvArg =>
+    rename_i _ _ _ lay
+    obtain ⟨v1, hv1, hv1t⟩ := atom_eval_ok henv ha
+    obtain ⟨v2, hv2, hv2t⟩ := atom_eval_ok henv hvArg
+    simp only [evalAtoms, hv1, hv2, Option.some.injEq] at heval; subst heval
+    cases hv1t with
+    | refL hlaid hcl hfol =>
+      rename_i base off b l cellTy fpath
+      have hcl' := hcl
+      simp only [checkLaid, Bool.and_eq_true, decide_eq_true_eq] at hcl'
+      have ⟨hlayChk, hspanLe⟩ := followLay_checkLay hcl'.1 hfol
+      have ⟨_, _, _, hszEq⟩ := hstore.laidMeta base l cellTy hlaid
+      cases hblk : store.mem.blocks[base]? with
+      | none =>
+        cases hhb : layHasBytes lay with
+        | false =>
+          have hmv := memValOk_of_layHasBytes_false (mem := store.mem) (addr := base + off) hlayChk hhb
+          obtain ⟨old, hread, hold⟩ := lay_read_ok (S := S) hctx store.held hlayChk hmv
+          have hw := lay_write_of_layHasBytes_false hctx lay (mem := store.mem) store.held (addr := base + off) hlayChk hv2t hhb
+          right
+          refine ⟨old, store, ?_, hold, hstore, rfl, rfl, rfl⟩
+          cases store; unfold Store.memOp; dsimp only; simp [MemOp.evalLaid, hread, hw]
+        | true =>
+          have hpos := layHasBytes_span_pos lay hhb
+          have hgeBase : memBase ≤ base + off := (hstore.laid_dead_bytes_blocks hlaid hblk (by omega)).1
+          have hdead : ∀ k, base + off ≤ k → k < base + off + laySpan lay →
+              store.mem.bytes.contains k = false := fun k hlo hhi => by
+            have hk := (hstore.laid_dead_bytes_blocks (off := k - base) hlaid hblk (by omega)).2.1
+            have heq : base + (k - base) = k := by omega
+            rwa [heq] at hk
+          have hrNone := lay_read_none_of_bytesDead lay store.held hlayChk hhb hdead
+          exact Or.inl ⟨base + off, b, [], [v2], rfl, Or.inr ⟨hgeBase, by
+            cases store; unfold Store.memOp; dsimp only; simp [MemOp.evalLaid, hrNone]⟩⟩
+      | some sz =>
+        have hsz : sz = l.size := hszEq sz hblk
+        subst hsz
+        have hmv := followLay_memValOk (hstore.laidOk base l cellTy hlaid hblk) hfol
+        obtain ⟨old, hread, hold⟩ := lay_read_ok (S := S) hctx store.held hlayChk hmv
+        have hlive : bytesLive store.mem (base + off) (laySpan lay) :=
+          bytesLive_sub (hstore.memWf.blockBytesLive base l.size hblk) (by omega) (by omega)
+        obtain ⟨mem', hw, hblkEq, hnextEq, _, hcontEq, hpres, hmvNew⟩ :=
+          lay_write_ok hctx lay store.held hlayChk hlive hv2t
+        right
+        refine ⟨old, { store with mem := mem' }, ?_, hold,
+          hstore.updateLaidMem hlaid hfol hblkEq hnextEq hcontEq hpres hmvNew, rfl, rfl, rfl⟩
+        cases store; unfold Store.memOp; dsimp only; simp [MemOp.evalLaid, hread, hw]
+  | tagL ha hpath =>
+    rename_i _ pathAtoms _ _ lay _
+    obtain ⟨v, hv, hvt⟩ := atom_eval_ok henv ha
+    obtain ⟨pvs, hpvs, _⟩ := atoms_eval_ok henv hpath
+    simp only [evalAtoms, hv, hpvs, Option.some.injEq] at heval; subst heval
+    cases hvt with
+    | refL hlaid hcl hfol =>
+      rename_i base off b l cellTy fpath
+      have hcl' := hcl
+      simp only [checkLaid, Bool.and_eq_true, decide_eq_true_eq] at hcl'
+      have ⟨hlayChk, _⟩ := followLay_checkLay hcl'.1 hfol
+      have hnh : layNoHeld lay = true := checkLay_noHeld hlayChk
+      right
+      cases hp : Lay.path store.mem (base + off) lay pvs with
+      | none =>
+        refine ⟨.int (-1), store, ?_, .int _, hstore, rfl, rfl, rfl⟩
+        cases store; unfold Store.memOp; dsimp only; simp [MemOp.evalLaid, hp]
+      | some res =>
+        rcases res with ⟨a', l', rest⟩
+        have hnotHeld : l'.isHeld = false := layNoHeld_not_isHeld (lay_path_noHeld hnh hp)
+        refine ⟨.int ((l'.tagAt store.mem a').map Int.ofNat |>.getD (-1)), store, ?_, .int _, hstore, rfl, rfl, rfl⟩
+        cases store; unfold Store.memOp; dsimp only; simp [MemOp.evalLaid, hp, hnotHeld]
+  | focusLSingle ha hd hctors htag hfsi hfi =>
+    rename_i _ _ _ tag id fs d c i at_ fl ft
+    obtain ⟨v, hv, hvt⟩ := atom_eval_ok henv ha
+    simp only [evalAtoms, hv] at heval
+    simp only [Atom.eval, Option.some.injEq] at heval; subst heval
+    cases hvt with
+    | refL hlaid hcl hfol =>
+      rename_i base off b l cellTy fpath
+      right
+      have hstep : followLay ctx (.fields tag fs) (.data id) [i] = some (at_, fl, ft) := by
+        simp [followLay, hd, hctors, htag, hfsi, hfi]
+      have hfol' := followLay_append hfol hstep
+      refine ⟨.ref (base + (off + at_)) b [], store, ?_, .refL hlaid hcl hfol', hstore, rfl, rfl, rfl⟩
+      cases store; unfold Store.memOp; dsimp only; simp [MemOp.evalLaid, hfsi, Nat.add_assoc]
 
 theorem HasSafeMem.eval_args {ctx : Ctx} {S : StoreTy} {env : Env} {Γ : TEnv}
     {op : MemOp} {args : List Atom} {t : FTy}
     (henv : HasVals ctx S env Γ) (hmem : HasSafeMem ctx Γ op args t) :
     ∃ vs, evalAtoms env args = some vs := by
   cases hmem with
-  | load ha =>
+  | load ha | loadL ha =>
     obtain ⟨v, hv, _⟩ := atom_eval_ok henv ha
     exact ⟨[v], by simp [evalAtoms, hv]⟩
-  | store ha hvArg =>
-    obtain ⟨v1, hv1, _⟩ := atom_eval_ok henv ha
-    obtain ⟨v2, hv2, _⟩ := atom_eval_ok henv hvArg
-    exact ⟨[v1, v2], by simp [evalAtoms, hv1, hv2]⟩
-  | swap ha hvArg =>
+  | store ha hvArg | swap ha hvArg | storeL ha hvArg | swapL ha hvArg =>
     obtain ⟨v1, hv1, _⟩ := atom_eval_ok henv ha
     obtain ⟨v2, hv2, _⟩ := atom_eval_ok henv hvArg
     exact ⟨[v1, v2], by simp [evalAtoms, hv1, hv2]⟩
   | tag ha =>
     obtain ⟨v, hv, _⟩ := atom_eval_ok henv ha
     exact ⟨[v], by simp [evalAtoms, hv]⟩
-  | focusSingle ha hd hctors hfield =>
-    rename_i i _
+  | tagL ha hpath =>
     obtain ⟨v, hv, _⟩ := atom_eval_ok henv ha
-    refine ⟨[v, .int (i : Int)], ?_⟩
-    simp only [evalAtoms, hv]
-    simp [Atom.eval]
+    obtain ⟨pvs, hpvs, _⟩ := atoms_eval_ok henv hpath
+    exact ⟨v :: pvs, by simp [evalAtoms, hv, hpvs]⟩
+  | focusSingle ha _ _ _ | focusLSingle ha _ _ _ _ _ =>
+    obtain ⟨v, hv, _⟩ := atom_eval_ok henv ha
+    exact ⟨_, by simp only [evalAtoms, hv]; simp [Atom.eval]; rfl⟩
 
 theorem MemOp.eval_cells_size {cells cells1 : Cells} {op : MemOp} {vs : List Value} {r0 : Value}
     (he : op.eval cells vs = some (r0, cells1)) :
@@ -2186,7 +2801,7 @@ theorem HasVal.fn_nil_is_clo {ctx : Ctx} {S : StoreTy} {v : Value} {r : FTy} {e 
       rcases heq with ⟨h1, h2, h3, _, _⟩
       exact ⟨_, _, _, rfl, hfn, hcaps, h1, h2, h3⟩
     | cont _ => cases heq
-    | int _ | unit | data _ _ | label _ | ref _ _ _ => cases heq
+    | int _ | unit | data _ _ | label _ | ref _ _ _ | refL _ _ _ => cases heq
   exact hgen h rfl
 
 theorem HasVal.fn_singleton_cases {ctx : Ctx} {S : StoreTy} {v : Value} {a r : FTy} {e : Row} {u : UseClass} {ts : Bool}
@@ -2198,7 +2813,7 @@ theorem HasVal.fn_singleton_cases {ctx : Ctx} {S : StoreTy} {v : Value} {a r : F
     cases hv with
     | clo _ _ => exact Or.inl ⟨_, _, rfl⟩
     | cont _ => exact Or.inr ⟨_, rfl⟩
-    | int _ | unit | data _ _ | label _ | ref _ _ _ => cases heq
+    | int _ | unit | data _ _ | label _ | ref _ _ _ | refL _ _ _ => cases heq
   exact hgen h rfl
 
 /-- Cell count grows by at most 1 per step of `Core.step`. -/
@@ -2585,6 +3200,46 @@ theorem step_safe {ctx : Ctx} {p : Core.Program} {S : StoreTy} {s : Core.State}
       · rcases happ with hnone | hok
         · left; exact .contUsed cid rfl htv hnone
         · exact SafeStep.toStepSafe (by simp [Core.step, evalScope, hiv, htv]) hext hok
+    | cellL hcl hinit hthunk hle hbody =>
+      rename_i l _ _ _ rg tInit _ _ _ _
+      obtain ⟨iv, hiv, hivt⟩ := atom_eval_ok henv hinit
+      obtain ⟨tv, htv, htvt⟩ := atom_eval_ok henv hthunk
+      obtain ⟨a, store', halloc, _, _, _, _, _, _, hconts, hlabels, _, hext, hstore'⟩ :=
+        hstore.allocLaid hp.ctxOk hcl hivt
+      have hrefVal : HasVal ctx (S.addLaid a l tInit) (.ref a 0 []) (.refL true rg l.lay tInit) := by
+        simpa using (HasVal.refL (base := a) (off := 0) (b := 0) (l := l) (cellTy := tInit)
+          (lay := l.lay) (t := tInit) (fpath := []) (uniq := true) (rg := rg)
+          (by simp [StoreTy.addLaid]) hcl rfl)
+      have hst' := StackOk.cellL (a := a) (l := l) (cellTy := tInit) (by simp [StoreTy.addLaid])
+        (.call hle (henv.mono hext) hbody (hstack.mono hext))
+      have happ := apply_fnVal_ok hp (htvt.mono hext) (.cons hrefVal .nil) hst' hstore'
+        (by rw [hconts, hlabels]; exact (hids.pushNonId rfl).pushNonId rfl)
+      rcases htvt.fn_singleton_cases with ⟨fn, caps, rfl⟩ | ⟨cid, rfl⟩
+      · exact SafeStep.toStepSafe (by simp [Core.step, evalScope, hiv, halloc, htv]) hext happ
+      · rcases happ with hnone | hok
+        · rw [hconts] at hnone
+          left; exact .contUsed cid rfl htv hnone
+        · exact SafeStep.toStepSafe (by simp [Core.step, evalScope, hiv, halloc, htv]) hext hok
+    | cellTailL hcl hinit hthunk hle =>
+      rename_i l _ _ rg tInit _ _ _
+      obtain ⟨iv, hiv, hivt⟩ := atom_eval_ok henv hinit
+      obtain ⟨tv, htv, htvt⟩ := atom_eval_ok henv hthunk
+      obtain ⟨a, store', halloc, _, _, _, _, _, _, hconts, hlabels, _, hext, hstore'⟩ :=
+        hstore.allocLaid hp.ctxOk hcl hivt
+      have hrefVal : HasVal ctx (S.addLaid a l tInit) (.ref a 0 []) (.refL true rg l.lay tInit) := by
+        simpa using (HasVal.refL (base := a) (off := 0) (b := 0) (l := l) (cellTy := tInit)
+          (lay := l.lay) (t := tInit) (fpath := []) (uniq := true) (rg := rg)
+          (by simp [StoreTy.addLaid]) hcl rfl)
+      have hst' := StackOk.cellL (a := a) (l := l) (cellTy := tInit) (by simp [StoreTy.addLaid])
+        ((hstack.mono hext).weakenEff hle)
+      have happ := apply_fnVal_ok hp (htvt.mono hext) (.cons hrefVal .nil) hst' hstore'
+        (by rw [hconts, hlabels]; exact hids.pushNonId rfl)
+      rcases htvt.fn_singleton_cases with ⟨fn, caps, rfl⟩ | ⟨cid, rfl⟩
+      · exact SafeStep.toStepSafe (by simp [Core.step, evalScope, hiv, halloc, htv]) hext happ
+      · rcases happ with hnone | hok
+        · rw [hconts] at hnone
+          left; exact .contUsed cid rfl htv hnone
+        · exact SafeStep.toStepSafe (by simp [Core.step, evalScope, hiv, halloc, htv]) hext hok
     | lend href _ hpre hpost hthunk hle hbody =>
       rename_i uniq' _ _ pre' post' _ _ rg' _ inner' tRet' preTys' postTys' teff' u' ts' _
       obtain ⟨rv, hrv, hrvt⟩ := atom_eval_ok henv href
@@ -2625,7 +3280,7 @@ theorem step_safe {ctx : Ctx} {p : Core.Program} {S : StoreTy} {s : Core.State}
                 | nil =>
                   cases hpvst; cases hqvst
                   exact Or.inr ⟨_, rfl, rfl, rfl⟩
-            | int _ | unit | data _ _ | label _ | ref _ _ _ => cases heq
+            | int _ | unit | data _ _ | label _ | ref _ _ _ | refL _ _ _ => cases heq
           exact hgen htvt rfl
         rcases htvCases with ⟨fn, caps, rfl⟩ | ⟨cid, rfl, rfl, rfl⟩
         · dsimp only [newRef] at htv' hallArgs
@@ -3035,6 +3690,12 @@ theorem init_ok {ctx : Ctx} {p : Core.Program} (hp : ProgramOk ctx p) :
       cellsBound := by simp [Core.init, memBase]
       heldEmpty := fun _ => by simp [Core.init]
       memAboveBase := Memory.withStatics_aboveBase p.statics
+      memWf := Memory.withStatics_wellFormed p.statics
+      laidFresh := fun _ _ => rfl
+      laidMeta := fun _ _ _ h => by simp [StoreTy.empty] at h
+      laidDisjoint := fun _ _ _ _ _ _ h => by simp [StoreTy.empty] at h
+      laidDisjointBlocks := fun _ _ _ _ _ h => by simp [StoreTy.empty] at h
+      laidOk := fun _ _ _ h => by simp [StoreTy.empty] at h
       cellsOk := fun _ _ h => by simp [Core.init] at h }
 
 /-- Multi-step Layer-1 Type Safety:

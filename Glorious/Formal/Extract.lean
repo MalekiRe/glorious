@@ -1075,4 +1075,432 @@ theorem mutCell_seq_sound {p : Core.Program} {fuel fn1 fn2 addr : Nat}
   rw [hk]
   exact machine_run_trans_next hmid htail
 
+/-! ## Byte-Laid Memory Evaluator (`extractLaid`, `Tm.cellL`, `Tm.cellTailL`, laid-out `MemOp`) -/
+
+/-- Helper: laid-out `MemOp` evaluation on `store` depends only on `store.mem` and `store.held`. -/
+private theorem store_memOp_laid_eq {store : Store Frame} {op : MemOp} {vs : List Value}
+    {r : Value} {mem' : Memory} {held' : Held}
+    (hop : (∃ l, op = .loadL l) ∨ (∃ l, op = .storeL l) ∨ (∃ l, op = .swapL l) ∨
+      (∃ l, op = .tagL l) ∨ (∃ l, op = .focusL l))
+    (hvs : ∀ a rest, vs ≠ .int a :: rest)
+    (heval : MemOp.evalLaid store.mem store.held op vs = some (r, mem', held')) :
+    store.memOp op vs = some (r, { store with mem := mem', held := held' }) := by
+  cases store with | mk conts labels cells mem held =>
+  rcases hop with ⟨l, rfl⟩ | ⟨l, rfl⟩ | ⟨l, rfl⟩ | ⟨l, rfl⟩ | ⟨l, rfl⟩ <;>
+  · unfold Store.memOp; dsimp only
+    cases vs with
+    | nil => simp [heval]
+    | cons v0 rest =>
+      cases v0 with
+      | int a => exact absurd rfl (hvs a rest)
+      | _ => simp [heval]
+
+/-- Helper: `Store.release a` for `memBase ≤ a` updates only `store.mem`. -/
+private theorem store_release_laid_eq {store : Store Frame} {a : Nat} (hge : memBase ≤ a) :
+    store.release a =
+      { store with mem := if store.mem.blocks.contains a then (store.mem.free a).getD {} else store.mem } := by
+  cases store with | mk conts labels cells mem held =>
+  simp only [Store.release, hge, ↓reduceIte]
+  split <;> rfl
+
+/-- Helper: `Store.allocLaid` depends only on `store.mem` and `store.held`. -/
+private theorem store_allocLaid_eq {store : Store Frame} {l : Laid} {v : Value}
+    {a : Nat} {mem1 mem2 : Memory} {held2 : Held}
+    (halloc : store.mem.alloc l.size l.align = (a, mem1))
+    (hwrite : l.lay.write mem1 store.held a v = some (mem2, held2)) :
+    store.allocLaid l v = some (a, { store with mem := mem2, held := held2 }) := by
+  cases store with | mk conts labels cells mem held =>
+  simp [Store.allocLaid, halloc, hwrite]
+
+/-- Predicate for the 5 laid-out memory operations handled by `extractLaid`. -/
+def isLaidMemOp : MemOp → Bool
+  | .loadL _ | .storeL _ | .swapL _ | .tagL _ | .focusL _ => true
+  | _ => false
+
+/-- Fuel-bounded functional evaluator supporting byte-laid stack cells (`Tm.cellL`, `Tm.cellTailL`)
+    and laid-out memory operations (`loadL`, `storeL`, `swapL`, `tagL`, `focusL`), threading
+    `(mem, held)` directly. -/
+def extractLaid (p : Core.Program) :
+    Nat → Env → Memory → Held → Tm → Option (Value × Memory × Held)
+  | 0, _, _, _, _ => none
+  | fuel + 1, env, mem, held, tm =>
+    match tm with
+    | .ret a => (a.eval env).map (·, mem, held)
+    | .let_ rhs body =>
+      match rhs.eval env with
+      | some v => extractLaid p fuel (env ++ [v]) mem held body
+      | none => none
+    | .call f args body =>
+      match evalCall env f args with
+      | some (.fn fn caps vs) =>
+        match invoke p fn caps vs with
+        | some (fb, ρ) =>
+          match extractLaid p fuel ρ mem held fb with
+          | some (v1, mem1, held1) => extractLaid p fuel (env ++ [v1]) mem1 held1 body
+          | none => none
+        | none => none
+      | _ => none
+    | .tail f args =>
+      match evalCall env f args with
+      | some (.fn fn caps vs) =>
+        match invoke p fn caps vs with
+        | some (fb, ρ) => extractLaid p fuel ρ mem held fb
+        | none => none
+      | _ => none
+    | .case args clauses body =>
+      match evalAtoms env args with
+      | some vs =>
+        match selectClause clauses vs with
+        | some (cb, bs) =>
+          match extractLaid p fuel (env ++ bs) mem held cb with
+          | some (v1, mem1, held1) => extractLaid p fuel (env ++ [v1]) mem1 held1 body
+          | none => none
+        | none => none
+      | none => none
+    | .caseTail args clauses =>
+      match evalAtoms env args with
+      | some vs =>
+        match selectClause clauses vs with
+        | some (cb, bs) => extractLaid p fuel (env ++ bs) mem held cb
+        | none => none
+      | none => none
+    | .mem op args body =>
+      if isLaidMemOp op then
+        match evalAtoms env args with
+        | some vs =>
+          match vs with
+          | .int _ :: _ => none
+          | _ =>
+            match MemOp.evalLaid mem held op vs with
+            | some (r, mem1, held1) => extractLaid p fuel (env ++ [r]) mem1 held1 body
+            | none => none
+        | none => none
+      else none
+    | .cellL l init thunk body =>
+      match init.eval env with
+      | some v0 =>
+        let (a, mem1) := mem.alloc l.size l.align
+        if memBase ≤ a then
+          match l.lay.write mem1 held a v0 with
+          | some (mem2, held2) =>
+            match evalScope env thunk (.ref a 0 []) with
+            | some (.fn fn caps vs) =>
+              match invoke p fn caps vs with
+              | some (tb, ρ) =>
+                match extractLaid p fuel ρ mem2 held2 tb with
+                | some (vRet, mem3, held3) =>
+                  let mem4 := if mem3.blocks.contains a then (mem3.free a).getD {} else mem3
+                  extractLaid p fuel (env ++ [vRet]) mem4 held3 body
+                | none => none
+              | none => none
+            | _ => none
+          | none => none
+        else none
+      | none => none
+    | .cellTailL l init thunk =>
+      match init.eval env with
+      | some v0 =>
+        let (a, mem1) := mem.alloc l.size l.align
+        if memBase ≤ a then
+          match l.lay.write mem1 held a v0 with
+          | some (mem2, held2) =>
+            match evalScope env thunk (.ref a 0 []) with
+            | some (.fn fn caps vs) =>
+              match invoke p fn caps vs with
+              | some (tb, ρ) =>
+                match extractLaid p fuel ρ mem2 held2 tb with
+                | some (vRet, mem3, held3) =>
+                  let mem4 := if mem3.blocks.contains a then (mem3.free a).getD {} else mem3
+                  some (vRet, mem4, held3)
+                | none => none
+              | none => none
+            | _ => none
+          | none => none
+        else none
+      | none => none
+    | _ => none
+
+/-- Stack-polymorphic soundness of `extractLaid` against `Core.step` / `Machine.run`:
+    whenever `extractLaid` succeeds with `(v, mem', held')`, the CEK machine delivers `v` to
+    `stack` in some `k` steps with `{ store with mem := mem', held := held' }`. -/
+theorem extractLaid_deliver (p : Core.Program) :
+    ∀ (fuel : Nat) (env : Env) (mem : Memory) (held : Held) (tm : Tm)
+      (v : Value) (mem' : Memory) (held' : Held) (stack : List Frame) (store : Store Frame),
+      extractLaid p fuel env mem held tm = some (v, mem', held') →
+      store.mem = mem → store.held = held →
+      ∃ k : Nat,
+        Machine.run (Core.step p) k ⟨tm, env, stack, store⟩ =
+          deliver p v stack { store with mem := mem', held := held' }
+  | 0, _, _, _, _, _, _, _, _, _, h, _, _ => by simp [extractLaid] at h
+  | fuel + 1, env, mem, held, tm, v, mem', held', stack, store, h, hmem, hheld => by
+    cases tm with
+    | ret a =>
+      simp only [extractLaid] at h
+      cases ha : a.eval env with
+      | none => simp [ha] at h
+      | some va =>
+        simp only [ha, Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
+        rcases h with ⟨rfl, rfl, rfl⟩
+        refine ⟨1, ?_⟩
+        rw [machine_run_one]
+        cases store; subst hmem; subst hheld
+        simp [Core.step, ha]
+    | let_ rhs body =>
+      simp only [extractLaid] at h
+      cases hr : rhs.eval env with
+      | none => simp [hr] at h
+      | some vr =>
+        simp only [hr] at h
+        obtain ⟨k, hrun⟩ := extractLaid_deliver p fuel (env ++ [vr]) mem held body v mem' held' stack store h hmem hheld
+        exact ⟨k + 1, machine_run_one_next (by simp [Core.step, hr]) hrun⟩
+    | call f args body =>
+      simp only [extractLaid] at h
+      cases hcall : evalCall env f args with
+      | none => simp [hcall] at h
+      | some c =>
+        cases c with
+        | fn fn caps vs =>
+          simp only [hcall] at h
+          cases hinv : invoke p fn caps vs with
+          | none => simp [hinv] at h
+          | some res =>
+            rcases res with ⟨fb, ρ⟩
+            simp only [hinv] at h
+            cases h1 : extractLaid p fuel ρ mem held fb with
+            | none => simp [h1] at h
+            | some res1 =>
+              rcases res1 with ⟨v1, mem1, held1⟩
+              simp only [h1] at h
+              obtain ⟨k1, hrun1⟩ :=
+                extractLaid_deliver p fuel ρ mem held fb v1 mem1 held1 (.call env body :: stack) store h1 hmem hheld
+              obtain ⟨k2, hrun2⟩ :=
+                extractLaid_deliver p fuel (env ++ [v1]) mem1 held1 body v mem' held' stack
+                  { store with mem := mem1, held := held1 } h rfl rfl
+              have hstep0 : Core.step p ⟨.call f args body, env, stack, store⟩ =
+                  .next ⟨fb, ρ, .call env body :: stack, store⟩ := by
+                simp [Core.step, hcall, apply, callFn, hinv]
+              have hd : deliver p v1 (.call env body :: stack) { store with mem := mem1, held := held1 } =
+                  .next ⟨body, env ++ [v1], stack, { store with mem := mem1, held := held1 }⟩ := rfl
+              exact ⟨1 + k1 + k2, by
+                rw [show 1 + k1 + k2 = (k1 + 1) + k2 by omega]
+                exact machine_run_trans_next (machine_run_one_next hstep0 (hrun1.trans hd)) hrun2⟩
+        | cont _ _ | label _ _ => simp [hcall] at h
+    | tail f args =>
+      simp only [extractLaid] at h
+      cases hcall : evalCall env f args with
+      | none => simp [hcall] at h
+      | some c =>
+        cases c with
+        | fn fn caps vs =>
+          simp only [hcall] at h
+          cases hinv : invoke p fn caps vs with
+          | none => simp [hinv] at h
+          | some res =>
+            rcases res with ⟨fb, ρ⟩
+            simp only [hinv] at h
+            obtain ⟨k, hrun⟩ := extractLaid_deliver p fuel ρ mem held fb v mem' held' stack store h hmem hheld
+            have hstep0 : Core.step p ⟨.tail f args, env, stack, store⟩ = .next ⟨fb, ρ, stack, store⟩ := by
+              simp [Core.step, hcall, apply, callFn, hinv]
+            exact ⟨k + 1, machine_run_one_next hstep0 hrun⟩
+        | cont _ _ | label _ _ => simp [hcall] at h
+    | case args clauses body =>
+      simp only [extractLaid] at h
+      cases ha : evalAtoms env args with
+      | none => simp [ha] at h
+      | some vs =>
+        simp only [ha] at h
+        cases hsel : selectClause clauses vs with
+        | none => simp [hsel] at h
+        | some res =>
+          rcases res with ⟨cb, bs⟩
+          simp only [hsel] at h
+          cases h1 : extractLaid p fuel (env ++ bs) mem held cb with
+          | none => simp [h1] at h
+          | some res1 =>
+            rcases res1 with ⟨v1, mem1, held1⟩
+            simp only [h1] at h
+            obtain ⟨k1, hrun1⟩ :=
+              extractLaid_deliver p fuel (env ++ bs) mem held cb v1 mem1 held1 (.call env body :: stack) store h1 hmem hheld
+            obtain ⟨k2, hrun2⟩ :=
+              extractLaid_deliver p fuel (env ++ [v1]) mem1 held1 body v mem' held' stack
+                { store with mem := mem1, held := held1 } h rfl rfl
+            have hstep0 : Core.step p ⟨.case args clauses body, env, stack, store⟩ =
+                .next ⟨cb, env ++ bs, .call env body :: stack, store⟩ := by
+              simp [Core.step, ha, hsel]
+            have hd : deliver p v1 (.call env body :: stack) { store with mem := mem1, held := held1 } =
+                .next ⟨body, env ++ [v1], stack, { store with mem := mem1, held := held1 }⟩ := rfl
+            exact ⟨1 + k1 + k2, by
+              rw [show 1 + k1 + k2 = (k1 + 1) + k2 by omega]
+              exact machine_run_trans_next (machine_run_one_next hstep0 (hrun1.trans hd)) hrun2⟩
+    | caseTail args clauses =>
+      simp only [extractLaid] at h
+      cases ha : evalAtoms env args with
+      | none => simp [ha] at h
+      | some vs =>
+        simp only [ha] at h
+        cases hsel : selectClause clauses vs with
+        | none => simp [hsel] at h
+        | some res =>
+          rcases res with ⟨cb, bs⟩
+          simp only [hsel] at h
+          obtain ⟨k, hrun⟩ := extractLaid_deliver p fuel (env ++ bs) mem held cb v mem' held' stack store h hmem hheld
+          have hstep0 : Core.step p ⟨.caseTail args clauses, env, stack, store⟩ =
+              .next ⟨cb, env ++ bs, stack, store⟩ := by
+            simp [Core.step, ha, hsel]
+          exact ⟨k + 1, machine_run_one_next hstep0 hrun⟩
+    | mem op args body =>
+      simp only [extractLaid] at h
+      cases his : isLaidMemOp op with
+      | false => simp [his] at h
+      | true =>
+        simp only [his, ↓reduceIte] at h
+        have hopCases : (∃ l, op = .loadL l) ∨ (∃ l, op = .storeL l) ∨ (∃ l, op = .swapL l) ∨
+            (∃ l, op = .tagL l) ∨ (∃ l, op = .focusL l) := by
+          cases op <;> simp [isLaidMemOp] at his
+          · exact Or.inl ⟨_, rfl⟩
+          · exact Or.inr (Or.inl ⟨_, rfl⟩)
+          · exact Or.inr (Or.inr (Or.inl ⟨_, rfl⟩))
+          · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨_, rfl⟩)))
+          · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨_, rfl⟩)))
+        cases ha : evalAtoms env args with
+        | none => simp [ha] at h
+        | some vs =>
+          simp only [ha] at h
+          have hnotInt : ∀ a rest, vs ≠ .int a :: rest := by
+            intro a rest heq; rw [heq] at h; simp at h
+          split at h
+          · cases h
+          · cases hev : MemOp.evalLaid mem held op vs with
+            | none => simp [hev] at h
+            | some res =>
+              rcases res with ⟨r, mem1, held1⟩
+              simp only [hev] at h
+              have hmOp := store_memOp_laid_eq hopCases hnotInt (by rw [hmem, hheld]; exact hev)
+              obtain ⟨k, hrun⟩ :=
+                extractLaid_deliver p fuel (env ++ [r]) mem1 held1 body v mem' held' stack
+                  { store with mem := mem1, held := held1 } h rfl rfl
+              exact ⟨k + 1, machine_run_one_next (by simp [Core.step, ha, hmOp]) hrun⟩
+    | cellL l init thunk body =>
+      simp only [extractLaid] at h
+      cases hi : init.eval env with
+      | none => simp [hi] at h
+      | some v0 =>
+        simp only [hi] at h
+        cases halloc : mem.alloc l.size l.align with
+        | mk a mem1 =>
+          simp only [halloc] at h
+          split at h
+          · next hge =>
+            cases hw : l.lay.write mem1 held a v0 with
+            | none => simp [hw] at h
+            | some resW =>
+              rcases resW with ⟨mem2, held2⟩
+              simp only [hw] at h
+              cases hs : evalScope env thunk (.ref a 0 []) with
+              | none => simp [hs] at h
+              | some c =>
+                cases c with
+                | fn fn caps vs =>
+                  simp only [hs] at h
+                  cases hinv : invoke p fn caps vs with
+                  | none => simp [hinv] at h
+                  | some resI =>
+                    rcases resI with ⟨tb, ρ⟩
+                    simp only [hinv] at h
+                    cases h1 : extractLaid p fuel ρ mem2 held2 tb with
+                    | none => simp [h1] at h
+                    | some res1 =>
+                      rcases res1 with ⟨vRet, mem3, held3⟩
+                      simp only [h1] at h
+                      let store2 : Store Frame := { store with mem := mem2, held := held2 }
+                      let store3 : Store Frame := { store with mem := mem3, held := held3 }
+                      let mem4 := if mem3.blocks.contains a then (mem3.free a).getD {} else mem3
+                      let store4 : Store Frame := { store with mem := mem4, held := held3 }
+                      obtain ⟨k1, hrun1⟩ :=
+                        extractLaid_deliver p fuel ρ mem2 held2 tb vRet mem3 held3
+                          (.cell a :: .call env body :: stack) store2 h1 rfl rfl
+                      obtain ⟨k2, hrun2⟩ :=
+                        extractLaid_deliver p fuel (env ++ [vRet]) mem4 held3 body v mem' held' stack
+                          store4 h rfl rfl
+                      have hallStore : store.allocLaid l v0 = some (a, store2) :=
+                        store_allocLaid_eq (by rw [hmem]; exact halloc) (by rw [hheld]; exact hw)
+                      have hstep0 : Core.step p ⟨.cellL l init thunk body, env, stack, store⟩ =
+                          .next ⟨tb, ρ, .cell a :: .call env body :: stack, store2⟩ := by
+                        simp [Core.step, hi, hallStore, hs, apply, callFn, hinv]
+                      have hrelEq : store3.release a = store4 := store_release_laid_eq hge
+                      have hd : deliver p vRet (.cell a :: .call env body :: stack) store3 =
+                          .next ⟨body, env ++ [vRet], stack, store4⟩ := by
+                        simp [deliver, hrelEq]
+                      exact ⟨1 + k1 + k2, by
+                        rw [show 1 + k1 + k2 = (k1 + 1) + k2 by omega]
+                        exact machine_run_trans_next (machine_run_one_next hstep0 (hrun1.trans hd)) hrun2⟩
+                | cont _ _ | label _ _ => simp [hs] at h
+          · cases h
+    | cellTailL l init thunk =>
+      simp only [extractLaid] at h
+      cases hi : init.eval env with
+      | none => simp [hi] at h
+      | some v0 =>
+        simp only [hi] at h
+        cases halloc : mem.alloc l.size l.align with
+        | mk a mem1 =>
+          simp only [halloc] at h
+          split at h
+          · next hge =>
+            cases hw : l.lay.write mem1 held a v0 with
+            | none => simp [hw] at h
+            | some resW =>
+              rcases resW with ⟨mem2, held2⟩
+              simp only [hw] at h
+              cases hs : evalScope env thunk (.ref a 0 []) with
+              | none => simp [hs] at h
+              | some c =>
+                cases c with
+                | fn fn caps vs =>
+                  simp only [hs] at h
+                  cases hinv : invoke p fn caps vs with
+                  | none => simp [hinv] at h
+                  | some resI =>
+                    rcases resI with ⟨tb, ρ⟩
+                    simp only [hinv] at h
+                    cases h1 : extractLaid p fuel ρ mem2 held2 tb with
+                    | none => simp [h1] at h
+                    | some res1 =>
+                      rcases res1 with ⟨vRet, mem3, held3⟩
+                      simp only [h1, Option.some.injEq, Prod.mk.injEq] at h
+                      rcases h with ⟨rfl, rfl, rfl⟩
+                      let store2 : Store Frame := { store with mem := mem2, held := held2 }
+                      let store3 : Store Frame := { store with mem := mem3, held := held3 }
+                      obtain ⟨k1, hrun1⟩ :=
+                        extractLaid_deliver p fuel ρ mem2 held2 tb vRet mem3 held3
+                          (.cell a :: stack) store2 h1 rfl rfl
+                      have hallStore : store.allocLaid l v0 = some (a, store2) :=
+                        store_allocLaid_eq (by rw [hmem]; exact halloc) (by rw [hheld]; exact hw)
+                      have hstep0 : Core.step p ⟨.cellTailL l init thunk, env, stack, store⟩ =
+                          .next ⟨tb, ρ, .cell a :: stack, store2⟩ := by
+                        simp [Core.step, hi, hallStore, hs, apply, callFn, hinv]
+                      have hrelEq : store3.release a =
+                          { store with mem := if mem3.blocks.contains a then (mem3.free a).getD {} else mem3,
+                                       held := held3 } := store_release_laid_eq hge
+                      have hd : deliver p vRet (.cell a :: stack) store3 =
+                          deliver p vRet stack { store with
+                            mem := if mem3.blocks.contains a then (mem3.free a).getD {} else mem3,
+                            held := held3 } := by
+                        simp [deliver, hrelEq]
+                      exact ⟨k1 + 1, machine_run_one_next hstep0 (hrun1.trans hd)⟩
+                | cont _ _ | label _ _ => simp [hs] at h
+          · cases h
+    | _ => simp [extractLaid] at h
+
+/-- Whole-program corollary for `Core.init p`: if `extractLaid` succeeds from `Core.init p`'s
+    initial memory and held table, then `Core.init p` halts with `.halt v`. -/
+theorem extractLaid_init_sound {p : Core.Program} {fuel : Nat} {v : Value}
+    {mem' : Memory} {held' : Held}
+    (hext : extractLaid p fuel [] (Core.init p).store.mem (Core.init p).store.held p.main =
+      some (v, mem', held')) :
+    ∃ k : Nat, Machine.run (Core.step p) k (Core.init p) = .halt v := by
+  obtain ⟨k, hrun⟩ := extractLaid_deliver p fuel [] (Core.init p).store.mem (Core.init p).store.held
+    p.main v mem' held' [] (Core.init p).store hext rfl rfl
+  exact ⟨k, hrun⟩
+
 end Glorious.Formal

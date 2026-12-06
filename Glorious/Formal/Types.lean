@@ -223,6 +223,86 @@ theorem le_union_right (r1 r2 : Row) : le r2 (union r1 r2) :=
 
 end Row
 
+/-! ## Structural equality for `Lay` -/
+
+namespace LayEq
+
+mutual
+/-- Structural equality test for `Lay` (nested through `List`). -/
+def eqb : Lay → Lay → Bool
+  | .int n1 s1, .int n2 s2 => n1 == n2 && s1 == s2
+  | .fields t1 fs1, .fields t2 fs2 => t1 == t2 && eqbFields fs1 fs2
+  | .tagged cs1, .tagged cs2 => eqbTagged cs1 cs2
+  | .addr, .addr => true
+  | .pointer, .pointer => true
+  | .boxed k1, .boxed k2 => k1 == k2
+  | .callable, .callable => true
+  | .held, .held => true
+  | .nothing, .nothing => true
+  | _, _ => false
+
+def eqbFields : List (Nat × Lay) → List (Nat × Lay) → Bool
+  | [], [] => true
+  | (o1, l1) :: r1, (o2, l2) :: r2 => o1 == o2 && eqb l1 l2 && eqbFields r1 r2
+  | _, _ => false
+
+def eqbTagged : List (Nat × List (Nat × Lay)) → List (Nat × List (Nat × Lay)) → Bool
+  | [], [] => true
+  | (t1, fs1) :: r1, (t2, fs2) :: r2 => t1 == t2 && eqbFields fs1 fs2 && eqbTagged r1 r2
+  | _, _ => false
+end
+
+mutual
+theorem eqb_iff : ∀ (a b : Lay), eqb a b = true ↔ a = b
+  | .int n1 s1, .int n2 s2 => by simp [eqb]
+  | .fields t1 fs1, .fields t2 fs2 => by simp [eqb, eqbFields_iff fs1 fs2]
+  | .tagged cs1, .tagged cs2 => by simp [eqb, eqbTagged_iff cs1 cs2]
+  | .addr, .addr => by simp [eqb]
+  | .pointer, .pointer => by simp [eqb]
+  | .boxed k1, .boxed k2 => by simp [eqb]
+  | .callable, .callable => by simp [eqb]
+  | .held, .held => by simp [eqb]
+  | .nothing, .nothing => by simp [eqb]
+  | .int .., .fields .. | .int .., .tagged .. | .int .., .addr | .int .., .pointer
+  | .int .., .boxed .. | .int .., .callable | .int .., .held | .int .., .nothing
+  | .fields .., .int .. | .fields .., .tagged .. | .fields .., .addr | .fields .., .pointer
+  | .fields .., .boxed .. | .fields .., .callable | .fields .., .held | .fields .., .nothing
+  | .tagged .., .int .. | .tagged .., .fields .. | .tagged .., .addr | .tagged .., .pointer
+  | .tagged .., .boxed .. | .tagged .., .callable | .tagged .., .held | .tagged .., .nothing
+  | .addr, .int .. | .addr, .fields .. | .addr, .tagged .. | .addr, .pointer
+  | .addr, .boxed .. | .addr, .callable | .addr, .held | .addr, .nothing
+  | .pointer, .int .. | .pointer, .fields .. | .pointer, .tagged .. | .pointer, .addr
+  | .pointer, .boxed .. | .pointer, .callable | .pointer, .held | .pointer, .nothing
+  | .boxed .., .int .. | .boxed .., .fields .. | .boxed .., .tagged .. | .boxed .., .addr
+  | .boxed .., .pointer | .boxed .., .callable | .boxed .., .held | .boxed .., .nothing
+  | .callable, .int .. | .callable, .fields .. | .callable, .tagged .. | .callable, .addr
+  | .callable, .pointer | .callable, .boxed .. | .callable, .held | .callable, .nothing
+  | .held, .int .. | .held, .fields .. | .held, .tagged .. | .held, .addr
+  | .held, .pointer | .held, .boxed .. | .held, .callable | .held, .nothing
+  | .nothing, .int .. | .nothing, .fields .. | .nothing, .tagged .. | .nothing, .addr
+  | .nothing, .pointer | .nothing, .boxed .. | .nothing, .callable | .nothing, .held => by
+    simp [eqb]
+
+theorem eqbFields_iff : ∀ (as bs : List (Nat × Lay)), eqbFields as bs = true ↔ as = bs
+  | [], [] => by simp [eqbFields]
+  | (o1, l1) :: r1, (o2, l2) :: r2 => by
+    simp [eqbFields, eqb_iff l1 l2, eqbFields_iff r1 r2, and_assoc]
+  | [], _ :: _ | _ :: _, [] => by simp [eqbFields]
+
+theorem eqbTagged_iff :
+    ∀ (as bs : List (Nat × List (Nat × Lay))), eqbTagged as bs = true ↔ as = bs
+  | [], [] => by simp [eqbTagged]
+  | (t1, fs1) :: r1, (t2, fs2) :: r2 => by
+    simp [eqbTagged, eqbFields_iff fs1 fs2, eqbTagged_iff r1 r2, and_assoc]
+  | [], _ :: _ | _ :: _, [] => by simp [eqbTagged]
+end
+
+end LayEq
+
+instance : DecidableEq Lay := fun a b =>
+  if h : LayEq.eqb a b = true then isTrue ((LayEq.eqb_iff a b).mp h)
+  else isFalse (fun heq => h ((LayEq.eqb_iff a b).mpr heq))
+
 /-! ## Formal Core types -/
 
 /-- Types for explicit typed Core validation. -/
@@ -237,9 +317,12 @@ inductive FTy where
       use class (`dup` for normal closures, `affine`/`linear` for one-shot resumptions or linear captures),
       and whether its captures are `ThreadSafe` (`false` for resumptions). -/
   | fn (params : List FTy) (ret : FTy) (eff : Row) (use : UseClass) (ts : Bool)
-  /-- A reference to a memory cell (`uniq = true` for `&mut`, `uniq = false` for `&`),
+  /-- A reference to an unlaid memory cell (`Tm.cell`, `uniq = true` for `&mut`, `uniq = false` for `&`),
       branded with region `r`. -/
   | ref (uniq : Bool) (r : Rgn) (inner : FTy)
+  /-- A reference to a byte-laid memory cell (`Tm.cellL`, `uniq = true` for `&mut`, `uniq = false` for `&`),
+      branded with region `r` and carrying its static memory layout `lay`. -/
+  | refL (uniq : Bool) (r : Rgn) (lay : Lay) (inner : FTy)
   /-- A lexical label carrying payload type `payload`, branded with scope region `r`. -/
   | label (r : Rgn) (payload : FTy)
   /-- Uninhabited bottom type `!`. -/
@@ -256,6 +339,7 @@ def eqb : FTy → FTy → Bool
   | .fn ps1 r1 e1 u1 ts1, .fn ps2 r2 e2 u2 ts2 =>
     eqbList ps1 ps2 && eqb r1 r2 && e1 == e2 && u1 == u2 && ts1 == ts2
   | .ref u1 r1 t1, .ref u2 r2 t2 => u1 == u2 && r1 == r2 && eqb t1 t2
+  | .refL u1 r1 l1 t1, .refL u2 r2 l2 t2 => u1 == u2 && r1 == r2 && LayEq.eqb l1 l2 && eqb t1 t2
   | .label r1 t1, .label r2 t2 => r1 == r2 && eqb t1 t2
   | .never, .never => true
   | _, _ => false
@@ -274,16 +358,19 @@ theorem eqb_iff : ∀ (a b : FTy), eqb a b = true ↔ a = b
     simp [eqb, eqbList_iff ps1 ps2, eqb_iff r1 r2, and_assoc]
   | .ref u1 r1 t1, .ref u2 r2 t2 => by
     simp [eqb, eqb_iff t1 t2, and_assoc]
+  | .refL u1 r1 l1 t1, .refL u2 r2 l2 t2 => by
+    simp [eqb, LayEq.eqb_iff l1 l2, eqb_iff t1 t2, and_assoc]
   | .label r1 t1, .label r2 t2 => by
     simp [eqb, eqb_iff t1 t2]
   | .never, .never => by simp [eqb]
-  | .int, .unit | .int, .data _ | .int, .fn .. | .int, .ref .. | .int, .label .. | .int, .never
-  | .unit, .int | .unit, .data _ | .unit, .fn .. | .unit, .ref .. | .unit, .label .. | .unit, .never
-  | .data _, .int | .data _, .unit | .data _, .fn .. | .data _, .ref .. | .data _, .label .. | .data _, .never
-  | .fn .., .int | .fn .., .unit | .fn .., .data _ | .fn .., .ref .. | .fn .., .label .. | .fn .., .never
-  | .ref .., .int | .ref .., .unit | .ref .., .data _ | .ref .., .fn .. | .ref .., .label .. | .ref .., .never
-  | .label .., .int | .label .., .unit | .label .., .data _ | .label .., .fn .. | .label .., .ref .. | .label .., .never
-  | .never, .int | .never, .unit | .never, .data _ | .never, .fn .. | .never, .ref .. | .never, .label .. => by
+  | .int, .unit | .int, .data _ | .int, .fn .. | .int, .ref .. | .int, .refL .. | .int, .label .. | .int, .never
+  | .unit, .int | .unit, .data _ | .unit, .fn .. | .unit, .ref .. | .unit, .refL .. | .unit, .label .. | .unit, .never
+  | .data _, .int | .data _, .unit | .data _, .fn .. | .data _, .ref .. | .data _, .refL .. | .data _, .label .. | .data _, .never
+  | .fn .., .int | .fn .., .unit | .fn .., .data _ | .fn .., .ref .. | .fn .., .refL .. | .fn .., .label .. | .fn .., .never
+  | .ref .., .int | .ref .., .unit | .ref .., .data _ | .ref .., .fn .. | .ref .., .refL .. | .ref .., .label .. | .ref .., .never
+  | .refL .., .int | .refL .., .unit | .refL .., .data _ | .refL .., .fn .. | .refL .., .ref .. | .refL .., .label .. | .refL .., .never
+  | .label .., .int | .label .., .unit | .label .., .data _ | .label .., .fn .. | .label .., .ref .. | .label .., .refL .. | .label .., .never
+  | .never, .int | .never, .unit | .never, .data _ | .never, .fn .. | .never, .ref .. | .never, .refL .. | .never, .label .. => by
     simp [eqb]
 
 theorem eqbList_iff : ∀ (as bs : List FTy), eqb.eqbList as bs = true ↔ as = bs
@@ -311,6 +398,7 @@ def substRgn (t : FTy) (k : Nat) (r' : Rgn) : FTy :=
   | .fn params ret eff use ts =>
     .fn (params.map (substRgn · k r')) (ret.substRgn k r') eff use ts
   | .ref uniq r inner => .ref uniq (r.subst k r') (inner.substRgn k r')
+  | .refL uniq r lay inner => .refL uniq (r.subst k r') lay (inner.substRgn k r')
   | .label r payload => .label (r.subst k r') (payload.substRgn k r')
   | .never => .never
 
@@ -321,6 +409,7 @@ def hasRgn (target : Rgn) : FTy → Bool
   | .fn params ret _ _ _ =>
     listHasRgn target params || hasRgn target ret
   | .ref _ r inner => r == target || hasRgn target inner
+  | .refL _ r _ inner => r == target || hasRgn target inner
   | .label r payload => r == target || hasRgn target payload
 
 /-- Does a region appear anywhere in a list of types? -/
@@ -341,6 +430,10 @@ theorem substRgn_eq_of_not_hasRgn {k : Nat} {r' : Rgn} :
     simp only [substRgn, FTy.fn.injEq, and_true]
     exact ⟨substRgn_list_eq_of_not_hasRgn params h.1, substRgn_eq_of_not_hasRgn ret h.2⟩
   | .ref uniq r inner, h => by
+    simp only [hasRgn, Bool.or_eq_false_iff] at h
+    have hne : r ≠ .var k := by intro heq; subst heq; simp at h
+    simp [substRgn, Rgn.subst_id_of_ne hne, substRgn_eq_of_not_hasRgn inner h.2]
+  | .refL uniq r lay inner, h => by
     simp only [hasRgn, Bool.or_eq_false_iff] at h
     have hne : r ≠ .var k := by intro heq; subst heq; simp at h
     simp [substRgn, Rgn.subst_id_of_ne hne, substRgn_eq_of_not_hasRgn inner h.2]
@@ -436,6 +529,8 @@ def useOf (ctx : Ctx) : Nat → FTy → UseClass
   | _, .label _ _ => .dup
   | _, .ref false _ _ => .dup
   | _, .ref true _ _ => .affine
+  | _, .refL false _ _ _ => .dup
+  | _, .refL true _ _ _ => .affine
   | _, .fn _ _ _ u _ => u
   | 0, .data _ => .affine
   | fuel + 1, .data id =>
@@ -448,7 +543,7 @@ def useOf (ctx : Ctx) : Nat → FTy → UseClass
 /-- Structural `Freeze` predicate (`Glorious/Lower/Layout.lean`'s `freezeTy`):
     true iff the type contains no `UnsafeCell`. -/
 def freezeOf (ctx : Ctx) : Nat → FTy → Bool
-  | _, .int | _, .unit | _, .never | _, .label _ _ | _, .ref _ _ _ | _, .fn _ _ _ _ _ => true
+  | _, .int | _, .unit | _, .never | _, .label _ _ | _, .ref _ _ _ | _, .refL _ _ _ _ | _, .fn _ _ _ _ _ => true
   | 0, .data _ => false
   | fuel + 1, .data id =>
     match ctx.data? id with
@@ -469,6 +564,7 @@ def threadSafeOf (ctx : Ctx) : Nat → FTy → Bool
   | _, .label _ _ => false
   | _, .fn _ _ _ _ ts => ts
   | fuel, .ref _ _ inner => threadSafeOf ctx fuel inner
+  | fuel, .refL _ _ _ inner => threadSafeOf ctx fuel inner
   | 0, .data _ => false
   | fuel + 1, .data id =>
     match ctx.data? id with
@@ -488,6 +584,10 @@ def tyThreadSafe (ctx : Ctx) (t : FTy) : Bool := ctx.threadSafeOf ctx.fuel t
 /-- Key safety lemma: every non-`isNotThreadSafe` `Freeze` data type with `ThreadSafe` fields is `ThreadSafe`. -/
 theorem threadSafe_ref_iff (ctx : Ctx) (u : Bool) (r : Rgn) (t : FTy) :
     ctx.tyThreadSafe (.ref u r t) = ctx.tyThreadSafe t := by
+  simp [tyThreadSafe, fuel, threadSafeOf]
+
+theorem threadSafe_refL_iff (ctx : Ctx) (u : Bool) (r : Rgn) (l : Lay) (t : FTy) :
+    ctx.tyThreadSafe (.refL u r l t) = ctx.tyThreadSafe t := by
   simp [tyThreadSafe, fuel, threadSafeOf]
 
 theorem label_not_threadSafe (ctx : Ctx) (r : Rgn) (t : FTy) :
