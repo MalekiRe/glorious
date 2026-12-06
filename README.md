@@ -271,6 +271,16 @@ Glorious ships with a machine-checked **Lean 4 formalization** in [`Glorious/For
 
 ---
 
+## Built with Glorious: Covey ECS
+
+In [`covey/`](covey/), we also built **Covey** — a statically typed Entity Component System where the entire application (component columns, resources, typed relations, queries, parallel groups, and async task envelopes) is a single static type.
+
+Unregistered components or resources, query aliasing, parallel write/read conflicts, immutable writes, conflicting `OneOf` bundles, invalid relation joins, and out-of-envelope remote bridges are all **compile errors** (verified by 28 compile-fail tests) rather than runtime panics — with zero `TypeId` hash lookups, arbitrary tuple arity, built-in `OneToMany`/`OneToOne`/`ManyToMany` relation joins, time-travel debugging, and a live MCP server.
+
+See [covey/README.md](covey/README.md) for a factual comparison with Bevy ECS.
+
+---
+
 ## Quick Start
 
 ```bash
