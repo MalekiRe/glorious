@@ -1,17 +1,10 @@
-// Core's types, as the typed lowering reads them (`Glorious/Lower/Types.lean`):
-// each function at each signature it is used at, with the hints of each of
-// its clauses, and the declared types and operations those use; read from
-// the types section of the text the oracle writes (`NAME.typed`,
-// `tools/oracle/Core.lean`).
-//
-// A type is one place of `Types::tys`: each made once (`intern`), so two
-// types are the same where their places are. Its own types are places too:
-// lists of them runs of `lists`, an effect row a run of `rows` (each an
-// operation and a run of `lists`, its effect's type arguments).
+// Core's types for layout computation during `stage2::direct` lowering.
+// Each type is interned once in `Types::tys`; declared data constructors
+// are indexed in `data_at` immediately on `add_data`.
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
-use crate::stage2::core::{Span, empty};
+use crate::stage2::core::{Span};
 
 pub const NO: usize = 1000000000000;
 
@@ -21,75 +14,38 @@ pub const FIXED_NAME: usize = 4611686018427387906;
 pub const LEN_BASE: usize = 4611686018427387907;
 pub const FIXED_BASE: usize = 6917529027641081856;
 
-// A type of Core (`Ty`): `Fn` its parameters, result, row, whether it may
-// be called once, and whether it says its environment, and that.
+// A Core type (`Fn` stores params + return type for specialization keys).
 pub enum Ty {
     Int,
     Scalar(i128),
     Tuple(Span),
     Data(usize, Span),
-    Fn(Span, usize, Span, Bool, Bool, Span),
+    Fn(Span, usize),
     Ref(usize),
     Never
 }
 impl Use<[0, *]> for Ty {}
-
-// What the lowering is told (`Hint`): a type, or what a handler yields.
-pub enum Hint { Ty(usize), Handler(usize) }
-impl Use<[0, *]> for Hint {}
-
-// A function at its monomorphic signature (`SigEntry`): its hints, a run of
-// `clause_hints`, each a run of `hints`; `param_refs` a run of `lists`
-// recording written reference params (0 `&`, 1 `&mut`, 2 other).
-pub struct SigEntry { pub fun: usize, pub caps: Span, pub params: Span, pub ret: usize, pub eff: Span, pub hints: Span, pub param_refs: Span }
-impl Use<[0, *]> for SigEntry {}
 
 // A declared type at its arguments, its constructors a run of `ctors`, each
 // a tag and its fields (`DataInst`).
 pub struct Data { pub name: usize, pub args: Span, pub ctors: Span }
 impl Use<[0, *]> for Data {}
 
-// An operation at its effect's arguments (`OpInst`); `result` `NO` where
-// it is not resumed.
-pub struct OpInst { pub op: usize, pub args: Span, pub payload: Span, pub result: usize }
-impl Use<[0, *]> for OpInst {}
-
 pub struct Types {
     pub tys: Vec<Ty>,
     pub lists: Vec<usize>,
-    pub rows: Vec<(usize, Span)>,
     made: HashMap<String, usize>,
-    pub sigs: Vec<SigEntry>,
-    pub hints: Vec<Hint>,
-    pub clause_hints: Vec<Span>,
     pub datas: Vec<Data>,
     pub ctors: Vec<(usize, Span)>,
-    pub ops: Vec<OpInst>,
     pub unsafe_cell: usize,
     pub ptr_types: Vec<usize>,
-    pub main_hints: Span,
-    by_fn: Vec<usize>,
-    data_at: HashMap<usize, usize>,
-    op_at: HashMap<String, usize>
+    data_at: HashMap<usize, usize>
 }
-
-// ---------------------------------------------------------------- making
 
 fn ids_key(t: &Types, s: Span) -> String {
     let mut k = String::new();
     let mut i = 0;
     while({ i < s.len }) { k.push_str(t.lists[s.start + i].to_string().as_str()); k.push_str(","); i = i + 1 };
-    k
-}
-
-fn row_key(t: &Types, s: Span) -> String {
-    let mut k = String::new();
-    let mut i = 0;
-    while({ i < s.len }) {
-        let (op, ts) = t.rows[s.start + i];
-        k.push_str(op.to_string().as_str()); k.push_str("("); k.push_str(ids_key(t, ts).as_str()); k.push_str(")");
-        i = i + 1
-    };
     k
 }
 
@@ -99,18 +55,12 @@ fn key_of(t: &Types, ty: Ty) -> String {
         Ty::Scalar(b) => String::from("s") + b.to_string().as_str(),
         Ty::Tuple(s) => String::from("t") + ids_key(t, s).as_str(),
         Ty::Data(n, s) => String::from("d") + n.to_string().as_str() + ":" + ids_key(t, s).as_str(),
-        Ty::Fn(ps, r, eff, once, has, env) =>
-            let mut k = String::from("f");
-            k.push_str(ids_key(t, ps).as_str()); k.push_str("|"); k.push_str(r.to_string().as_str()); k.push_str("|");
-            k.push_str(row_key(t, eff).as_str()); k.push_str(if(once) { "|1" } else { "|0" });
-            if(has) { k.push_str("|e"); k.push_str(ids_key(t, env).as_str()) } else { k.push_str("|-") };
-            k,
+        Ty::Fn(ps, r) => String::from("f") + ids_key(t, ps).as_str() + "|" + r.to_string().as_str(),
         Ty::Ref(x) => String::from("r") + x.to_string().as_str(),
         Ty::Never => String::from("n")
     }
 }
 
-// The type's place, made where it is not there yet.
 pub fn intern(t: &mut Types, ty: Ty) -> usize {
     let k = key_of(t, ty);
     match(HashMap::get(&t.made, &k)) {
@@ -133,74 +83,18 @@ pub fn list_vec(t: &Types, s: Span) -> Vec<usize> {
     out
 }
 
-pub fn int_ty(t: &mut Types) -> usize { intern(t, Ty::Int) }
-pub fn unit_ty(t: &mut Types) -> usize { intern(t, Ty::Tuple(empty())) }
-pub fn ref_ty(t: &mut Types, x: usize) -> usize { intern(t, Ty::Ref(x)) }
-pub fn scalar_ty(t: &mut Types, b: i128) -> usize { intern(t, Ty::Scalar(b)) }
-pub fn tuple_ty(t: &mut Types, ids: &Vec<usize>) -> usize { let s = list_of(t, ids); intern(t, Ty::Tuple(s)) }
-pub fn data_ty(t: &mut Types, name: usize, ids: &Vec<usize>) -> usize { let s = list_of(t, ids); intern(t, Ty::Data(name, s)) }
-
-// Whether two runs of types are the same.
-pub fn same_list(t: &Types, a: Span, b: Span) -> Bool {
-    if(a.len != b.len) { false } else {
-        let mut k = 0;
-        let mut all = true;
-        while({ all and { k < a.len } }) { all = t.lists[a.start + k] == t.lists[b.start + k]; k = k + 1 };
-        all
-    }
+pub fn add_data(t: &mut Types, d: Data) {
+    let k = t.datas.len();
+    Vec::push(&mut t.datas, d);
+    let id = intern(t, Ty::Data(d.name, d.args));
+    if(HashMap::contains_key(&t.data_at, &id)) { () } else { HashMap::insert(&mut t.data_at, id, k); () }
 }
 
-// ---------------------------------------------------------------- finding
-
-pub fn index(t: &mut Types) {
-    let mut n = 0;
-    let mut k = 0;
-    while({ k < t.sigs.len() }) { if(t.sigs[k].fun + 1 > n) { n = t.sigs[k].fun + 1 } else { () }; k = k + 1 };
-    k = 0;
-    while({ k < n }) { Vec::push(&mut t.by_fn, NO); k = k + 1 };
-    k = 0;
-    while({ k < t.sigs.len() }) {
-        let f = t.sigs[k].fun;
-        if(t.by_fn[f] == NO) { Vec::replace(&mut t.by_fn, f, k); () } else { () };
-        k = k + 1
-    };
-    k = 0;
-    while({ k < t.datas.len() }) {
-        let d = t.datas[k];
-        let id = intern(t, Ty::Data(d.name, d.args));
-        if(HashMap::contains_key(&t.data_at, &id)) { () } else { HashMap::insert(&mut t.data_at, id, k); () };
-        k = k + 1
-    };
-    k = 0;
-    while({ k < t.ops.len() }) {
-        let o = t.ops[k];
-        let key = op_key(t, o.op, o.args);
-        if(HashMap::contains_key(&t.op_at, &key)) { () } else { HashMap::insert(&mut t.op_at, key, k); () };
-        k = k + 1
-    }
-}
-
-fn op_key(t: &Types, op: usize, args: Span) -> String { op.to_string() + ":" + ids_key(t, args).as_str() }
-
-// The place in `sigs` of function `f`'s signature (`NO` if none).
-pub fn sig_of_fn(t: &Types, f: usize) -> usize {
-    if(f < t.by_fn.len()) { t.by_fn[f] } else { NO }
-}
-
-// A declared type's constructors at its arguments (`findData`), by the
-// place of its type `.data name args`: a run of `ctors`, or none.
 pub fn find_data(t: &Types, data: usize) -> Option<Span> {
     match(HashMap::get(&t.data_at, &data)) { Some(k) => Some(t.datas[*k].ctors), None => None }
 }
 
-// An operation's payload and result at its effect's arguments (`findOp`).
-pub fn find_op(t: &Types, op: usize, args: Span) -> Option<OpInst> {
-    match(HashMap::get(&t.op_at, &op_key(t, op, args))) { Some(k) => Some(t.ops[*k]), None => None }
-}
-
-// The fields of the `[T; N]` constructor `tag` builds, if it is that of
-// these arguments (`fixedFields`): the element type, so many times.
-fn fixed_fields(t: &mut Types, tag: usize, args: Span) -> Option<Vec<usize>> {
+fn fixed_fields(t: &Types, tag: usize, args: Span) -> Option<Vec<usize>> {
     if(args.len != 2) { None } else {
         match(t.tys[t.lists[args.start + 1]]) {
             Ty::Data(len, ls) =>
@@ -216,12 +110,14 @@ fn fixed_fields(t: &mut Types, tag: usize, args: Span) -> Option<Vec<usize>> {
     }
 }
 
-// The fields of constructor `tag` of the declared type `data` (`fields`).
-fn fields(t: &mut Types, tag: usize, data: usize) -> Option<Vec<usize>> {
-    match(t.tys[data]) {
+pub fn ctor_fields_of(t: &Types, tag: usize, ty: usize) -> Option<Vec<usize>> {
+    match(t.tys[ty]) {
+        Ty::Tuple(fs) => if(tag == 0) { Some(list_vec(t, fs)) } else { None },
         Ty::Data(name, args) =>
-            if(name == FIXED_NAME) { fixed_fields(t, tag, args) } else {
-                match(find_data(t, data)) {
+            if(tag == 0) { None }
+            else if(name == FIXED_NAME) { fixed_fields(t, tag, args) }
+            else {
+                match(find_data(t, ty)) {
                     Some(cs) =>
                         let mut k = 0;
                         let mut found = None;
@@ -234,70 +130,7 @@ fn fields(t: &mut Types, tag: usize, data: usize) -> Option<Vec<usize>> {
     }
 }
 
-// The field types of constructor `tag` at a type (`ctorFieldsOf`).
-pub fn ctor_fields_of(t: &mut Types, tag: usize, ty: usize) -> Option<Vec<usize>> {
-    match(t.tys[ty]) {
-        Ty::Tuple(fs) => if(tag == 0) { Some(list_vec(t, fs)) } else { None },
-        Ty::Data(_, _) => if(tag == 0) { None } else { fields(t, tag, ty) },
-        _ => None
-    }
-}
-
-// The fields read from a value of a type without testing its constructor
-// (`fieldsOf`).
-fn fields_of(t: &mut Types, ty: usize) -> Option<Vec<usize>> {
-    match(t.tys[ty]) {
-        Ty::Tuple(fs) => Some(list_vec(t, fs)),
-        Ty::Data(name, args) =>
-            if(name == FIXED_NAME) {
-                if(args.len == 2) {
-                    match(t.tys[t.lists[args.start + 1]]) {
-                        Ty::Data(len, ls) => if(ls.len == 0) { fixed_fields(t, FIXED_BASE + (if(len >= LEN_BASE) { len - LEN_BASE } else { 0 }), args) } else { None },
-                        _ => None
-                    }
-                } else { None }
-            } else {
-                match(find_data(t, ty)) {
-                    Some(cs) =>
-                        if(cs.len == 0) { None } else {
-                            let (_, first) = t.ctors[cs.start];
-                            let mut all = true;
-                            let mut k = 1;
-                            while({ k < cs.len }) { let (_, fs) = t.ctors[cs.start + k]; if(not(same_list(t, fs, first))) { all = false } else { () }; k = k + 1 };
-                            if(all) { Some(list_vec(t, first)) } else { None }
-                        },
-                    None => None
-                }
-            },
-        _ => None
-    }
-}
-
-// The type of the place a path of fields reaches (`placeTy`).
-pub fn place_ty(t: &mut Types, ty: usize, path: &Vec<usize>) -> Option<usize> {
-    let mut at = ty;
-    let mut k = 0;
-    let mut ok = true;
-    while({ ok and { k < path.len() } }) {
-        match(fields_of(t, at)) {
-            Some(fs) => if(path[k] < fs.len()) { at = fs[path[k]] } else { ok = false },
-            None => ok = false
-        };
-        k = k + 1
-    };
-    if(ok) { Some(at) } else { None }
-}
-
-// The type of a `[T; N]`'s elements (`fixedElem`).
-pub fn fixed_elem(t: &Types, ty: usize) -> Option<usize> {
-    match(t.tys[ty]) {
-        Ty::Data(name, args) => if(name == FIXED_NAME and { args.len == 2 }) { Some(t.lists[args.start]) } else { None },
-        _ => None
-    }
-}
-
 pub fn new_types() -> Types {
-    Types { tys: Vec::new(), lists: Vec::new(), rows: Vec::new(), made: HashMap::new(), sigs: Vec::new(), hints: Vec::new(),
-            clause_hints: Vec::new(), datas: Vec::new(), ctors: Vec::new(), ops: Vec::new(), unsafe_cell: NO, ptr_types: Vec::new(), main_hints: empty(),
-            by_fn: Vec::new(), data_at: HashMap::new(), op_at: HashMap::new() }
+    Types { tys: Vec::new(), lists: Vec::new(), made: HashMap::new(), datas: Vec::new(), ctors: Vec::new(),
+            unsafe_cell: NO, ptr_types: Vec::new(), data_at: HashMap::new() }
 }

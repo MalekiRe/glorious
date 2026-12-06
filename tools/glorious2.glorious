@@ -1,7 +1,6 @@
 // Stage 2 Glorious compiler (`glorious2`):
 //   front (lex → syntax → names → types → uses)
-//     → stage2::direct::lower_direct (effect CoreEmit + LowerErr + typestate)
-//     → stage2::lower::typed::lowered
+//     → stage2::direct::lower_direct (Core IR + layouts, single pass)
 //     → stage2::native + clang (`native`)
 //
 // Usage: `glorious2 core|native FILE.glorious [-o OUT] [--library DIR] [--stats]`
@@ -18,8 +17,6 @@ use front::uses::{check_uses_with, said as uses_said};
 use stage2::core::{new_program};
 use stage2::core::exchange::{write as write_core};
 use stage2::direct::{lower_direct};
-use stage2::lower::types::{new_types};
-use stage2::lower::typed::{lowered};
 use stage2::native::{module_shards};
 
 const USAGE: &str = "usage: glorious2 core|native FILE.glorious [-o OUT] [--library DIR] [--stats]";
@@ -295,10 +292,7 @@ fn main() {
             let mut d = lower_direct(&mut p, &mut cx);
             if(not(d.error.is_empty())) { fail(3i32, (String::from("glorious2: ") + d.error.as_str()).as_str()) } else { () };
             let mut prog = replace(&mut d.program, new_program());
-            let mut tys = replace(&mut d.types, new_types());
             let ctors = replace(&mut d.ctors, Vec::new());
-            let l_err = lowered(&mut prog, &mut tys);
-            if(not(l_err.is_empty())) { fail(3i32, (String::from("glorious2: lowered: ") + l_err.as_str()).as_str()) } else { () };
             let t2 = monotonic();
             let command = cmd.as_str();
             if(command == "core") {
