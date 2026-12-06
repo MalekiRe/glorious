@@ -24,7 +24,13 @@ use crate::stage2::native::analysis::{Escapes, build_callers, escaping, escaping
 use crate::stage2::native::analysis::{quiet_fns, no_unwind_fns, diverging_fns_with, direct_arms, tm_uses, fn_size, named_in, self_named, literal_ints, same_laid, copy_nums};
 use crate::stage2::native::analysis::{Release, empty_release, resumptions_of, label_thunks_of, not_owned_of, release_of, consumed_of, consume_plan, TopServed, top_served, main_under};
 use crate::stage2::native::runtime::{declarations, decl_name};
-use crate::stage2::native::shards::{push_all, join_lines as join, ir_refs, line_at_refs, live_only, split_module_shards};
+use crate::stage2::native::shards::{push_all, join_lines as join, ir_refs, live_only, split_module_shards};
+
+fn bhas(v: &Vec<Bool>, i: usize) -> Bool { i < v.len() and { v[i] } }
+fn bset(v: &mut Vec<Bool>, i: usize) {
+    while({ v.len() <= i }) { Vec::push(v, false) };
+    v[i] = true
+}
 
 // ---------------------------------------------------------------- the writer's state
 
@@ -139,21 +145,21 @@ struct Prog {
     esc: Escapes,
     written: HashMap<u128, Bool>,
     asks_names: Bool,
-    cold: HashMap<usize, Bool>,
+    cold: Vec<Bool>,
     effects: Effects,
     direct: HashMap<usize, usize>,
-    direct_set: HashMap<usize, Bool>,
+    direct_set: Vec<Bool>,
     direct_takes: HashMap<usize, Span>,
     arms: Vec<usize>,
-    quiet: HashMap<usize, Bool>,
-    no_unwind: HashMap<usize, Bool>,
+    quiet: Vec<Bool>,
+    no_unwind: Vec<Bool>,
     performs: HashMap<usize, Vec<usize>>,
     top: HashMap<usize, usize>,
-    once: HashMap<usize, Bool>,
-    loops: HashMap<usize, Bool>,
+    once: Vec<Bool>,
+    loops: Vec<Bool>,
     cyclic: Vec<Bool>,
     rel: Release,
-    label_thunks: HashMap<usize, Bool>,
+    label_thunks: Vec<Bool>,
     outlives: HashMap<u128, Vec<usize>>,
     box_ix: HashMap<String, usize>,
     bridges: HashMap<usize, String>,
@@ -3333,7 +3339,7 @@ fn perform(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: usize, av: &Vec<Ato
             let (ps, rr) = call_params(p, gg, &none, l);
             let args = args_and_none(s, p, f, &ps, av);
             let raw = call_code(s, p, &ps, rr, (String::from("@f") + ns(gg).as_str()).as_str(), "null", args, q, false, true);
-            if(has(&g.no_unwind, gg)) {
+            if(bhas(&g.no_unwind, gg)) {
                 if(is_nothing(p, r) or { is_nothing(p, l) }) { emit(s, String::from("unreachable")); false } else {
                     let v = value_of(s, p, r, raw.as_str());
                     if(not(v.is_empty())) { store_given(s, p, q, l, v.as_str()) } else { () };
@@ -3362,8 +3368,8 @@ fn perform(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: usize, av: &Vec<Ato
             HandlerFrame::Placed(_, rec, ev, _) => (clone(rec), clone(ev)),
             _ => (String::new(), String::new())
         };
-        let nu = has(&g.no_unwind, arm);
-        let quiet = nu or { has(&g.quiet, arm) };
+        let nu = bhas(&g.no_unwind, arm);
+        let quiet = nu or { bhas(&g.quiet, arm) };
         let top = if(quiet) { String::new() } else {
             let top = bind_f(s, "top", String::from("load ptr, ptr @glo3_handlers, align 8"));
             uninstall(s, r.as_str());
@@ -3584,12 +3590,12 @@ fn outlive_for(g: &Prog, p: &Program, fi: usize, ci: usize, c: Clause, ret: Laid
 // Whether a copy's known closure is of a block (`blockKey`).
 fn block_key(s: &St, g: &Prog, k0: usize) -> Bool {
     let k = if(k0 >= REF_BASE) { k0 - REF_BASE } else { k0 };
-    k < s.keys.len() and { let e = &s.keys[k]; has(&g.once, e.0) }
+    k < s.keys.len() and { let e = &s.keys[k]; bhas(&g.once, e.0) }
 }
 
 // Whether the copy with `spec` of `gf` is written for this place only (`writtenOnce`).
 fn written_once(s: &St, g: &Prog, gf: usize, spec: &Vec<(usize, usize)>) -> Bool {
-    if(has(&g.once, gf)) { true } else {
+    if(bhas(&g.once, gf)) { true } else {
         let mut any = false;
         let mut i = 0;
         while({ not(any) and { i < spec.len() } }) { let (j, kk) = spec[i]; if(j < HANDLER_BASE) { any = block_key(s, g, kk) } else { () }; i = i + 1 };
@@ -3609,7 +3615,7 @@ fn names_through(p: &Program, g: &Prog, root: usize, gf: usize, d: usize) -> Boo
             if(has(&named, root)) { any = true } else {
                 let hs = HashMap::into_keys(named);
                 let mut i = 0;
-                while({ not(any) and { i < hs.len() } }) { if(has(&g.once, hs[i]) and { names_through(p, g, root, hs[i], d - 1) }) { any = true } else { () }; i = i + 1 }
+                while({ not(any) and { i < hs.len() } }) { if(bhas(&g.once, hs[i]) and { names_through(p, g, root, hs[i], d - 1) }) { any = true } else { () }; i = i + 1 }
             };
             k = k + 1
         };
@@ -3622,19 +3628,19 @@ fn contains_n(v: &Vec<usize>, x: usize) -> Bool { let mut k = 0; let mut f = fal
 // Whether `gf`, given the known closures `spec`, is written in place
 // (`smallFn`).
 fn small_fn(s: &St, p: &Program, g: &Prog, gf: usize, spec: &Vec<(usize, usize)>) -> Bool {
-    let cyc = gf < g.cyclic.len() and { g.cyclic[gf] };
-    if((contains_n(&s.inlining, gf) and { cyc }) or { s.inlining.len() > 30 } or { has(&g.cold, gf) } or { has(&g.loops, gf) }) { false }
+    let cyc = bhas(&g.cyclic, gf);
+    if((contains_n(&s.inlining, gf) and { cyc }) or { s.inlining.len() > 30 } or { bhas(&g.cold, gf) } or { bhas(&g.loops, gf) }) { false }
     else { if(gf >= p.fns.len()) { false } else {
         let mut given_block = false;
         let mut i = 0;
         while({ not(given_block) and { i < spec.len() } }) { let (j, kk) = spec[i]; if(j < HANDLER_BASE) { given_block = block_key(s, g, kk) } else { () }; i = i + 1 };
-        let only = has(&g.once, gf) or { given_block };
+        let only = bhas(&g.once, gf) or { given_block };
         let told = match(sig_of(p, gf)) {
             Some(sg) => let mut t = false; let mut z = 0; while({ z < sg.attrs.len }) { let tx = &p.texts[sg.attrs.start + z]; if(not(tx.is_empty())) { t = true } else { () }; z = z + 1 }; t,
             None => false
         };
         let root = if(s.inlining.len() > 0) { s.inlining[0] } else { gf };
-        fn_size(p, gf) <= 1 or { only and { s.shared == 0 } and { not(told) } } or { has(&g.once, gf) and { names_through(p, g, root, gf, 4) } }
+        fn_size(p, gf) <= 1 or { only and { s.shared == 0 } and { not(told) } } or { bhas(&g.once, gf) and { names_through(p, g, root, gf, 4) } }
     } }
 }
 
@@ -4436,7 +4442,7 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
         while({ all_nu and { k < resumptive.len() } }) {
             let arm = resumptive[k].1;
             let d = match(HashMap::get(&g.direct, &arm)) { Some(x) => *x, None => arm };
-            all_nu = has(&g.no_unwind, d);
+            all_nu = bhas(&g.no_unwind, d);
             k = k + 1
         };
         let mut rec_ = String::new();
@@ -5176,15 +5182,25 @@ fn mark_work(set: &mut HashMap<String, Bool>, work: &mut Vec<String>, k: &String
 }
 
 fn merge_locs(m: &mut HashMap<String, Vec<(String, usize)>>, key: String, src: &Vec<(String, usize)>, off: usize) -> Bool {
-    let mut cur = match(HashMap::remove(m, &key)) { Some(v) => v, None => Vec::new() };
     let mut grew = false;
-    let mut i = 0;
-    while({ i < src.len() }) {
-        let e = &src[i];
-        if(add_loc_vec(&mut cur, e.0.as_str(), e.1 + off)) { grew = true } else { () };
-        i = i + 1
+    match(HashMap::get_mut(m, &key)) {
+        Some(cur) =>
+            let mut i = 0;
+            while({ i < src.len() }) {
+                let e = &src[i];
+                if(add_loc_vec(cur, e.0.as_str(), e.1 + off)) { grew = true } else { () };
+                i = i + 1
+            },
+        None =>
+            let mut cur: Vec<(String, usize)> = Vec::new();
+            let mut i = 0;
+            while({ i < src.len() }) {
+                let e = &src[i];
+                if(add_loc_vec(&mut cur, e.0.as_str(), e.1 + off)) { grew = true } else { () };
+                i = i + 1
+            };
+            HashMap::insert(m, key, cur); ()
     };
-    HashMap::insert(m, key, cur);
     grew
 }
 
@@ -5212,9 +5228,10 @@ fn copy_locs(v: &Vec<(String, usize)>) -> Vec<(String, usize)> {
 
 fn reg_loc(m: &mut HashMap<String, Vec<(String, usize)>>, a: &str, o: usize) {
     let k = String::from(a);
-    let mut cur = match(HashMap::remove(m, &k)) { Some(v) => v, None => Vec::new() };
-    add_loc_vec(&mut cur, a, o);
-    HashMap::insert(m, k, cur); ()
+    match(HashMap::get_mut(m, &k)) {
+        Some(cur) => add_loc_vec(cur, a, o); (),
+        None => let mut cur: Vec<(String, usize)> = Vec::new(); add_loc_vec(&mut cur, a, o); HashMap::insert(m, k, cur); ()
+    }
 }
 
 fn trim_leading_spaces(l: &str) -> &str {
@@ -5438,20 +5455,35 @@ fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
                         if(*is_ptr) {
                             match(pts_copy(&pts, src)) {
                                 Some(ss) =>
-                                    let mut cur = match(HashMap::remove(&mut pts, res)) { Some(v) => v, None => Vec::new() };
                                     let mut grew = false;
-                                    let mut si = 0;
-                                    while({ si < ss.len() }) {
-                                        let sp = loc_key(ss[si].0.as_str(), ss[si].1);
-                                        match(HashMap::get(&ptr_in_slot, &sp)) {
-                                            Some(vs) =>
-                                                let mut vi = 0;
-                                                while({ vi < vs.len() }) { if(add_loc_vec(&mut cur, vs[vi].0.as_str(), vs[vi].1)) { grew = true } else { () }; vi = vi + 1 },
-                                            None => ()
-                                        };
-                                        si = si + 1
+                                    match(HashMap::get_mut(&mut pts, res)) {
+                                        Some(cur) =>
+                                            let mut si = 0;
+                                            while({ si < ss.len() }) {
+                                                let sp = loc_key(ss[si].0.as_str(), ss[si].1);
+                                                match(HashMap::get(&ptr_in_slot, &sp)) {
+                                                    Some(vs) =>
+                                                        let mut vi = 0;
+                                                        while({ vi < vs.len() }) { if(add_loc_vec(cur, vs[vi].0.as_str(), vs[vi].1)) { grew = true } else { () }; vi = vi + 1 },
+                                                    None => ()
+                                                };
+                                                si = si + 1
+                                            },
+                                        None =>
+                                            let mut cur: Vec<(String, usize)> = Vec::new();
+                                            let mut si = 0;
+                                            while({ si < ss.len() }) {
+                                                let sp = loc_key(ss[si].0.as_str(), ss[si].1);
+                                                match(HashMap::get(&ptr_in_slot, &sp)) {
+                                                    Some(vs) =>
+                                                        let mut vi = 0;
+                                                        while({ vi < vs.len() }) { if(add_loc_vec(&mut cur, vs[vi].0.as_str(), vs[vi].1)) { grew = true } else { () }; vi = vi + 1 },
+                                                    None => ()
+                                                };
+                                                si = si + 1
+                                            };
+                                            HashMap::insert(&mut pts, clone(res), cur); ()
                                     };
-                                    HashMap::insert(&mut pts, clone(res), cur);
                                     if(grew) { changed = true } else { () },
                                 None => ()
                             }
@@ -5502,9 +5534,10 @@ fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
                                                         reg_loc(&mut locs_by_alloca, se.0.as_str(), se.1 + k);
                                                         let dk = loc_key(de.0.as_str(), de.1 + k);
                                                         let sk = loc_key(se.0.as_str(), se.1 + k);
-                                                        let mut cv = match(HashMap::remove(&mut copy_rev, &dk)) { Some(v) => v, None => Vec::new() };
-                                                        Vec::push(&mut cv, sk);
-                                                        HashMap::insert(&mut copy_rev, dk, cv);
+                                                        match(HashMap::get_mut(&mut copy_rev, &dk)) {
+                                                            Some(cv) => Vec::push(cv, sk),
+                                                            None => let mut cv = Vec::new(); Vec::push(&mut cv, sk); HashMap::insert(&mut copy_rev, dk, cv); ()
+                                                        };
                                                         k = k + 8
                                                     }
                                                 } else { mark_work(&mut escaped, &mut work_esc, &se.0) };
@@ -5546,17 +5579,30 @@ fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
                                         let de = &ds[di];
                                         reg_loc(&mut locs_by_alloca, de.0.as_str(), de.1);
                                         let dk = loc_key(de.0.as_str(), de.1);
-                                        let mut cur = match(HashMap::remove(&mut ptr_esc_rev, &dk)) { Some(v) => v, None => Vec::new() };
-                                        let mut vi = 0;
-                                        while({ vi < vs.len() }) {
-                                            let va = vs[vi].0.as_str();
-                                            let mut has_v = false;
-                                            let mut ci = 0;
-                                            while({ not(has_v) and { ci < cur.len() } }) { has_v = cur[ci].as_str() == va; ci = ci + 1 };
-                                            if(not(has_v)) { Vec::push(&mut cur, String::from(va)) } else { () };
-                                            vi = vi + 1
+                                        match(HashMap::get_mut(&mut ptr_esc_rev, &dk)) {
+                                            Some(cur) =>
+                                                let mut vi = 0;
+                                                while({ vi < vs.len() }) {
+                                                    let va = vs[vi].0.as_str();
+                                                    let mut has_v = false;
+                                                    let mut ci = 0;
+                                                    while({ not(has_v) and { ci < cur.len() } }) { has_v = cur[ci].as_str() == va; ci = ci + 1 };
+                                                    if(not(has_v)) { Vec::push(cur, String::from(va)) } else { () };
+                                                    vi = vi + 1
+                                                },
+                                            None =>
+                                                let mut cur: Vec<String> = Vec::new();
+                                                let mut vi = 0;
+                                                while({ vi < vs.len() }) {
+                                                    let va = vs[vi].0.as_str();
+                                                    let mut has_v = false;
+                                                    let mut ci = 0;
+                                                    while({ not(has_v) and { ci < cur.len() } }) { has_v = cur[ci].as_str() == va; ci = ci + 1 };
+                                                    if(not(has_v)) { Vec::push(&mut cur, String::from(va)) } else { () };
+                                                    vi = vi + 1
+                                                };
+                                                HashMap::insert(&mut ptr_esc_rev, dk, cur); ()
                                         };
-                                        HashMap::insert(&mut ptr_esc_rev, dk, cur);
                                         di = di + 1
                                     },
                                 None => let mut vi = 0; while({ vi < vs.len() }) { mark_work(&mut escaped, &mut work_esc, &vs[vi].0); vi = vi + 1 }
@@ -5626,13 +5672,13 @@ fn find_dead_closure_stores(lines: &Vec<String>) -> HashMap<usize, Bool> {
     }
 }
 
-fn strip_dead_closure_stores(lines: Vec<String>) -> Vec<String> {
+fn strip_dead_closure_stores(mut lines: Vec<String>) -> Vec<String> {
     let dead = find_dead_closure_stores(&lines);
     if(HashMap::len(&dead) == 0) { lines } else {
-        let mut out: Vec<String> = Vec::new();
+        let mut out: Vec<String> = Vec::with_capacity(lines.len());
         let mut i = 0;
         while({ i < lines.len() }) {
-            if(not(has(&dead, i))) { Vec::push(&mut out, clone(&lines[i])) } else { () };
+            if(not(has(&dead, i))) { Vec::push(&mut out, replace(&mut lines[i], String::new())) } else { () };
             i = i + 1
         };
         out
@@ -5713,7 +5759,7 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, nam
     } else { () };
     let named = if(g.asks_names) { let n = if(fi < p.names.len()) { clone(&p.names[fi]) } else { String::new() }; name_prefix(n.as_str()) } else { String::new() };
     let rt = ret_ty(p, sg.ret);
-    let tail_of = String::from(if(has(&g.cold, fi)) { " cold noinline" } else { if(has(&g.once, fi) or { has(&g.direct_set, fi) }) { " inlinehint" } else { "" } }) + named.as_str() + " {";
+    let tail_of = String::from(if(bhas(&g.cold, fi)) { " cold noinline" } else { if(bhas(&g.once, fi) or { bhas(&g.direct_set, fi) }) { " inlinehint" } else { "" } }) + named.as_str() + " {";
     let head_of = String::from("define internal fastcc ") + rt.as_str() + " ";
     let params_of = String::from("(") + join(&ps, ", ").as_str() + ")";
     // (A copy that knows the arms of the innermost handler where it is
@@ -5795,7 +5841,7 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, nam
     // Read-only aggregate parameters of non-looping functions reuse `%aN` directly
     // (zero stack `alloca` and zero entry `@llvm.memcpy`).
     let caps = laids_vec(p, sg.caps);
-    let can_alias_ro_agg = not(fi < g.cyclic.len() and { g.cyclic[fi] }) and { not(has(&g.loops, fi)) };
+    let can_alias_ro_agg = not(bhas(&g.cyclic, fi)) and { not(bhas(&g.loops, fi)) };
     let mut shared: Vec<String> = Vec::with_capacity(np + caps.len());
     j = 0;
     while({ j < np }) {
@@ -5959,7 +6005,7 @@ fn function_lines(s: &mut St, g: &Prog, fi: usize, name: &str, main: &str, head0
     // (A loop, whose every last call of itself is a jump back to its start
     // (`self_call`), so that no line names it: hinted for LLVM to write in
     // place wherever it is called, as a block called once is.)
-    let maybe_hint = looped and { not(has(&g.cold, fi)) } and { not(has(&g.once, fi)) } and { not(has(&g.direct_set, fi)) };
+    let maybe_hint = looped and { not(bhas(&g.cold, fi)) } and { not(bhas(&g.once, fi)) } and { not(bhas(&g.direct_set, fi)) };
     let mut named_here = false;
     if(maybe_hint) {
         j = 0;
@@ -6191,11 +6237,11 @@ fn fn_label(p: &Program, fi: usize) -> String { if(fi < p.names.len()) { clone(&
 
 struct ScanState {
     todo_fns: Vec<usize>,
-    emitted_fns: HashMap<usize, Bool>,
+    emitted_fns: Vec<Bool>,
     todo_copies: Vec<usize>,
-    emitted_copies: HashMap<usize, Bool>,
-    addr_taken_fns: HashMap<usize, Bool>,
-    addr_taken_copies: HashMap<usize, Bool>,
+    emitted_copies: Vec<Bool>,
+    addr_taken_fns: Vec<Bool>,
+    addr_taken_copies: Vec<Bool>,
     addr_taken_list: Vec<(Bool, usize)>,
     uses_release: Bool,
     uses_drop: Bool
@@ -6204,33 +6250,76 @@ struct ScanState {
 fn scan_into(sc: &mut ScanState, ls: &Vec<String>, from: usize) {
     let mut i = from;
     while({ i < ls.len() }) {
-        let refs = line_at_refs(ls[i].as_str());
-        let mut r = 0;
-        while({ r < refs.len() }) {
-            let re = &refs[r];
-            let nm = re.0.as_str();
-            let is_addr = re.1;
-            if(nm == "glo3_release") { sc.uses_release = true }
-            else { if(nm == "glo3_drop_callable") { sc.uses_drop = true }
-            else {
-                match(parse_fn_or_copy(nm)) {
-                    SymbolRef::Fn(id) =>
-                        if(is_addr and { not(has(&sc.addr_taken_fns, id)) }) {
-                            put_in(&mut sc.addr_taken_fns, id);
-                            Vec::push(&mut sc.addr_taken_list, (false, id))
-                        } else { () };
-                        if(not(has(&sc.emitted_fns, id))) { put_in(&mut sc.emitted_fns, id); Vec::push(&mut sc.todo_fns, id) } else { () },
-                    SymbolRef::Copy(id) =>
-                        if(is_addr and { not(has(&sc.addr_taken_copies, id)) }) {
-                            put_in(&mut sc.addr_taken_copies, id);
-                            Vec::push(&mut sc.addr_taken_list, (true, id))
-                        } else { () };
-                        if(not(has(&sc.emitted_copies, id))) { put_in(&mut sc.emitted_copies, id); Vec::push(&mut sc.todo_copies, id) } else { () },
-                    SymbolRef::Other => ()
-                }
-            } };
-            r = r + 1
-        };
+        let line = ls[i].as_str();
+        if(not(line.starts_with(";")) and { not(line.starts_with("define ")) } and { not(line.starts_with("declare ")) }) {
+            let b = line.as_bytes();
+            let mut prev_start = 0;
+            let mut pos = 0;
+            while({ pos < b.len() }) {
+                if(int(b[pos]) == 64) {
+                    let start = pos + 1;
+                    let mut j = start;
+                    while({ j < b.len() and { is_ir_ref_char(int(b[j])) } }) { j = j + 1 };
+                    if(j > start) {
+                        let c0 = int(b[start]);
+                        if(c0 == 102 or { c0 == 99 }) {
+                            // Fast-path `@f<N>[.k]` or `@c<N>[.k]` with zero String allocations.
+                            let end = if(j >= start + 3 and { int(b[j - 2]) == 46 } and { int(b[j - 1]) == 107 }) { j - 2 } else { j };
+                            if(end > start + 1) {
+                                let mut ok = true;
+                                let mut id = 0;
+                                let mut p = start + 1;
+                                while({ ok and { p < end } }) {
+                                    let ch = int(b[p]);
+                                    if(ch >= 48 and { ch <= 57 }) { id = id * 10 + ((ch - 48) as usize) } else { ok = false };
+                                    p = p + 1
+                                };
+                                if(ok) {
+                                    let after_lp = j < b.len() and { int(b[j]) == 40 };
+                                    let mut is_direct = false;
+                                    if(after_lp) {
+                                        let mut last_call = NO;
+                                        let mut cp = prev_start;
+                                        while({ cp + 5 <= pos }) {
+                                            if(int(b[cp]) == 99 and { int(b[cp + 1]) == 97 } and { int(b[cp + 2]) == 108 } and { int(b[cp + 3]) == 108 } and { int(b[cp + 4]) == 32 }) {
+                                                last_call = cp + 5
+                                            } else { () };
+                                            cp = cp + 1
+                                        };
+                                        if(last_call != NO) {
+                                            let mut has_lp = false;
+                                            cp = last_call;
+                                            while({ not(has_lp) and { cp < pos } }) { if(int(b[cp]) == 40) { has_lp = true } else { () }; cp = cp + 1 };
+                                            is_direct = not(has_lp)
+                                        } else { () }
+                                    } else { () };
+                                    if(c0 == 102) {
+                                        if(not(is_direct) and { not(bhas(&sc.addr_taken_fns, id)) }) {
+                                            bset(&mut sc.addr_taken_fns, id);
+                                            Vec::push(&mut sc.addr_taken_list, (false, id))
+                                        } else { () };
+                                        if(not(bhas(&sc.emitted_fns, id))) { bset(&mut sc.emitted_fns, id); Vec::push(&mut sc.todo_fns, id) } else { () }
+                                    } else {
+                                        if(not(is_direct) and { not(bhas(&sc.addr_taken_copies, id)) }) {
+                                            bset(&mut sc.addr_taken_copies, id);
+                                            Vec::push(&mut sc.addr_taken_list, (true, id))
+                                        } else { () };
+                                        if(not(bhas(&sc.emitted_copies, id))) { bset(&mut sc.emitted_copies, id); Vec::push(&mut sc.todo_copies, id) } else { () }
+                                    }
+                                } else { () }
+                            } else { () }
+                        } else if(c0 == 103) {
+                            let nm = line.slice(start, j);
+                            if(nm == "glo3_release") { sc.uses_release = true }
+                            else if(nm == "glo3_drop_callable") { sc.uses_drop = true }
+                            else { () }
+                        } else { () }
+                    } else { () };
+                    prev_start = pos + 1;
+                    pos = j
+                } else { pos = pos + 1 }
+            }
+        } else { () };
         i = i + 1
     }
 }
@@ -6262,9 +6351,9 @@ pub fn module_shards(p: &mut Program, ctor_names: &Vec<String>, exports: &Vec<Ex
     let esc = escaping_params_with(p, &callers);
     let written = written_params_with(p, &callers);
     let na = named_at(p);
-    let mut once: HashMap<usize, Bool> = HashMap::new();
+    let mut once: Vec<Bool> = Vec::with_capacity(na.len());
     k = 0;
-    while({ k < na.len() }) { if(na[k] == 1) { put_in(&mut once, k) } else { () }; k = k + 1 };
+    while({ k < na.len() }) { Vec::push(&mut once, na[k] == 1); k = k + 1 };
     let mut asks_names = asks(p, 9, p.main);
     k = 0;
     while({ not(asks_names) and { k < p.fns.len() } }) {
@@ -6290,7 +6379,9 @@ pub fn module_shards(p: &mut Program, ctor_names: &Vec<String>, exports: &Vec<Ex
     };
     if(entry0 == NO) { Err(String::from("not built natively yet: a `main` that is not a call of its function")) } else {
         let entry = match(main_under(p, &top_s.map)) { Some(m) => m, None => entry0 };
-        let mut reach: HashMap<usize, Bool> = HashMap::new();
+        let mut reach: Vec<Bool> = Vec::with_capacity(p.fns.len());
+        k = 0;
+        while({ k < p.fns.len() }) { Vec::push(&mut reach, false); k = k + 1 };
         reached_fns(p, entry, &mut reach);
         k = 0;
         while({ k < exports.len() }) { let x = &exports[k]; reached_fns(p, x.fun, &mut reach); k = k + 1 };
@@ -6300,12 +6391,14 @@ pub fn module_shards(p: &mut Program, ctor_names: &Vec<String>, exports: &Vec<Ex
             k = k + 1
         };
         k = 0;
-        while({ k < dr.order.len() }) { if(has(&reach, dr.order[k])) { match(HashMap::get(&dr.direct, &dr.order[k])) { Some(x) => put_in(&mut reach, *x), None => () } } else { () }; k = k + 1 };
+        while({ k < dr.order.len() }) { if(bhas(&reach, dr.order[k])) { match(HashMap::get(&dr.direct, &dr.order[k])) { Some(x) => bset(&mut reach, *x), None => () } } else { () }; k = k + 1 };
         let (rel, outlives) = release_of(p, &esc, &effects, &labels, &reach);
         let mut roots: Vec<usize> = Vec::new();
-        let mut direct_set: HashMap<usize, Bool> = HashMap::new();
+        let mut direct_set: Vec<Bool> = Vec::with_capacity(p.fns.len());
         k = 0;
-        while({ k < dr.order.len() }) { match(HashMap::get(&dr.direct, &dr.order[k])) { Some(x) => Vec::push(&mut roots, *x); put_in(&mut direct_set, *x), None => () }; k = k + 1 };
+        while({ k < p.fns.len() }) { Vec::push(&mut direct_set, false); k = k + 1 };
+        k = 0;
+        while({ k < dr.order.len() }) { match(HashMap::get(&dr.direct, &dr.order[k])) { Some(x) => Vec::push(&mut roots, *x); bset(&mut direct_set, *x), None => () }; k = k + 1 };
         let mut take_ops: HashMap<usize, Bool> = HashMap::new();
         k = 0;
         while({ k < dr.ops.len() }) { if(not(HashMap::contains_key(&top_s.map, &dr.ops[k]))) { put_in(&mut take_ops, dr.ops[k]) } else { () }; k = k + 1 };
@@ -6321,7 +6414,7 @@ pub fn module_shards(p: &mut Program, ctor_names: &Vec<String>, exports: &Vec<Ex
     }
 }
 
-fn module_from(p: &Program, g: &Prog, entry: usize, reach: &HashMap<usize, Bool>, ctor_names: &Vec<String>, exports: &Vec<Export>, n_shards: usize) -> Result<Vec<String>, String> {
+fn module_from(p: &Program, g: &Prog, entry: usize, reach: &Vec<Bool>, ctor_names: &Vec<String>, exports: &Vec<Export>, n_shards: usize) -> Result<Vec<String>, String> {
     let mut k = 0;
     let mut names: Vec<usize> = Vec::new();
     enc_nat(&mut names, ctor_names.len() as u128);
@@ -6341,9 +6434,9 @@ fn module_from(p: &Program, g: &Prog, entry: usize, reach: &HashMap<usize, Bool>
     let mut out: Vec<String> = Vec::new();
     let mut tail_out: Vec<String> = Vec::new();
     let mut sc = ScanState {
-        todo_fns: Vec::new(), emitted_fns: HashMap::new(),
-        todo_copies: Vec::new(), emitted_copies: HashMap::new(),
-        addr_taken_fns: HashMap::new(), addr_taken_copies: HashMap::new(), addr_taken_list: Vec::new(),
+        todo_fns: Vec::new(), emitted_fns: Vec::with_capacity(p.fns.len()),
+        todo_copies: Vec::new(), emitted_copies: Vec::new(),
+        addr_taken_fns: Vec::with_capacity(p.fns.len()), addr_taken_copies: Vec::new(), addr_taken_list: Vec::new(),
         uses_release: false, uses_drop: false
     };
     let mut extra_pos = 0;
@@ -6435,8 +6528,8 @@ fn module_from(p: &Program, g: &Prog, entry: usize, reach: &HashMap<usize, Bool>
                     let fi = if(is_copy) { key_fn(s, id) } else { id };
                     if(fi != NO) {
                         let d = drop_of(p, fi);
-                        if(d != NO and { not(has(&sc.emitted_fns, d)) }) {
-                            put_in(&mut sc.emitted_fns, d);
+                        if(d != NO and { not(bhas(&sc.emitted_fns, d)) }) {
+                            bset(&mut sc.emitted_fns, d);
                             Vec::push(&mut sc.todo_fns, d);
                             added = true
                         } else { () }
@@ -6460,7 +6553,7 @@ fn module_from(p: &Program, g: &Prog, entry: usize, reach: &HashMap<usize, Bool>
     if(not(s.err.is_empty())) { Err(clone(&s.err)) } else { module_rest(s, p, g, reach, &mut sc, &names, &boxes, out, tail_out, n_shards) }
 }
 
-fn module_rest(s: &mut St, p: &Program, g: &Prog, reach: &HashMap<usize, Bool>, sc: &mut ScanState, names: &Vec<usize>, boxes: &Vec<usize>, out0: Vec<String>, tail_out: Vec<String>, n_shards: usize) -> Result<Vec<String>, String> {
+fn module_rest(s: &mut St, p: &Program, g: &Prog, reach: &Vec<Bool>, sc: &mut ScanState, names: &Vec<usize>, boxes: &Vec<usize>, out0: Vec<String>, tail_out: Vec<String>, n_shards: usize) -> Result<Vec<String>, String> {
     let mut out = out0;
     let mut rel_globals: Vec<String> = Vec::new();
     let mut k = 0;
@@ -6476,13 +6569,13 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, reach: &HashMap<usize, Bool>, 
         k = 0;
         while({ k < p.drops.len() }) {
             let (fun, _) = p.drops[k];
-            if(has(&sc.addr_taken_fns, fun)) { Vec::push(&mut codes, (String::from("@f") + ns(fun).as_str(), fun)) } else { () };
+            if(bhas(&sc.addr_taken_fns, fun)) { Vec::push(&mut codes, (String::from("@f") + ns(fun).as_str(), fun)) } else { () };
             k = k + 1
         };
         k = 0;
         while({ k < s.keys.len() }) {
             let fi = key_fn(s, k);
-            if(key_spec(s, k).len() > 0 and { drop_of(p, fi) != NO } and { has(&sc.addr_taken_copies, k) }) {
+            if(key_spec(s, k).len() > 0 and { drop_of(p, fi) != NO } and { bhas(&sc.addr_taken_copies, k) }) {
                 Vec::push(&mut codes, (String::from("@c") + ns(k).as_str(), fi))
             } else { () };
             k = k + 1
@@ -6549,12 +6642,15 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, reach: &HashMap<usize, Bool>, 
         k = 0;
         while({ k < g.rel.owned_list.len() }) {
             let (fun, j) = g.rel.owned_list[k];
-            if(has(reach, fun)) {
-                let had = HashMap::contains_key(&by_fn, &fun);
-                let mut v = match(HashMap::remove(&mut by_fn, &fun)) { Some(x) => x, None => Vec::new() };
-                Vec::push(&mut v, j);
-                HashMap::insert(&mut by_fn, fun, v);
-                if(not(had)) { Vec::push(&mut by_fn_keys, fun) } else { () }
+            if(bhas(reach, fun)) {
+                match(HashMap::get_mut(&mut by_fn, &fun)) {
+                    Some(v) => Vec::push(v, j),
+                    None =>
+                        Vec::push(&mut by_fn_keys, fun);
+                        let mut v = Vec::new();
+                        Vec::push(&mut v, j);
+                        HashMap::insert(&mut by_fn, fun, v); ()
+                }
             } else { () };
             k = k + 1
         };
@@ -6562,13 +6658,13 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, reach: &HashMap<usize, Bool>, 
         k = 0;
         while({ k < by_fn_keys.len() }) {
             let fun = by_fn_keys[k];
-            if(has(&sc.addr_taken_fns, fun)) { Vec::push(&mut codes, (String::from("@f") + ns(fun).as_str(), fun)) } else { () };
+            if(bhas(&sc.addr_taken_fns, fun)) { Vec::push(&mut codes, (String::from("@f") + ns(fun).as_str(), fun)) } else { () };
             k = k + 1
         };
         k = 0;
         while({ k < s.keys.len() }) {
             let fi = key_fn(s, k);
-            if(key_spec(s, k).len() > 0 and { HashMap::contains_key(&by_fn, &fi) } and { has(&sc.addr_taken_copies, k) }) {
+            if(key_spec(s, k).len() > 0 and { HashMap::contains_key(&by_fn, &fi) } and { bhas(&sc.addr_taken_copies, k) }) {
                 Vec::push(&mut codes, (String::from("@c") + ns(k).as_str(), fi))
             } else { () };
             k = k + 1
@@ -6754,12 +6850,7 @@ fn module_text(s: &mut St, p: &Program, names: &Vec<usize>, boxes: &Vec<usize>, 
     Vec::push(&mut main_fn, String::from("  %r = call i32 @glo3_start(ptr @names, i64 ") + ns(names.len()).as_str() + ", ptr @boxes, i64 " + ns(boxes.len()).as_str() + ", ptr @glo3_entry, i32 %argc, ptr %argv)");
     Vec::push(&mut main_fn, String::from("  ret i32 %r"));
     Vec::push(&mut main_fn, String::from("}"));
-    let mut rest: Vec<String> = Vec::new();
-    push_all(&mut rest, &globals);
-    push_all(&mut rest, &decls);
-    push_all(&mut rest, &cdecls);
-    push_all(&mut rest, &main_fn);
-    let live_fns = live_only(fns_out, &rest);
+    let live_fns = live_only(fns_out, &globals, &decls, &cdecls, &main_fn);
     if(not(s.err.is_empty())) {
         Err(clone(&s.err))
     } else if(n_shards <= 1) {

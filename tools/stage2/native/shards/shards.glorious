@@ -210,51 +210,6 @@ pub fn ir_refs(line: &str) -> Vec<String> {
     }
 }
 
-// References to `@name` on one non-comment LLVM IR line: each `(name, isAddrTaken)`
-// (`lineAtRefs`).
-pub fn line_at_refs(line: &str) -> Vec<(String, Bool)> {
-    let mut out: Vec<(String, Bool)> = Vec::new();
-    if(line.starts_with(";") or { line.starts_with("define ") } or { line.starts_with("declare ") }) { out } else {
-        let b = line.as_bytes();
-        let mut prev_start = 0;
-        let mut i = 0;
-        while({ i < b.len() }) {
-            if(int(b[i]) == 64) {
-                let start = i + 1;
-                let mut j = start;
-                while({ j < b.len() and { is_ir_ref_char(int(b[j])) } }) { j = j + 1 };
-                if(j > start) {
-                    let name = line.slice(start, j);
-                    let after_lp = j < b.len() and { int(b[j]) == 40 };
-                    let mut is_direct = false;
-                    if(after_lp) {
-                        let prev = line.slice(prev_start, i);
-                        let pb = prev.as_bytes();
-                        let mut last_call = NO;
-                        let mut p = 0;
-                        while({ p + 5 <= pb.len() }) {
-                            if(int(pb[p]) == 99 and { int(pb[p + 1]) == 97 } and { int(pb[p + 2]) == 108 } and { int(pb[p + 3]) == 108 } and { int(pb[p + 4]) == 32 }) {
-                                last_call = p + 5
-                            } else { () };
-                            p = p + 1
-                        };
-                        if(last_call != NO) {
-                            let mut has_lp = false;
-                            p = last_call;
-                            while({ not(has_lp) and { p < pb.len() } }) { if(int(pb[p]) == 40) { has_lp = true } else { () }; p = p + 1 };
-                            is_direct = not(has_lp)
-                        } else { () }
-                    } else { () };
-                    Vec::push(&mut out, (String::from(name), not(is_direct)))
-                } else { () };
-                prev_start = i + 1;
-                i = j
-            } else { i = i + 1 }
-        };
-        out
-    }
-}
-
 fn scan_live_refs(line: &str, index: &SymTable, live: &mut Vec<Bool>, todo: &mut Vec<usize>) {
     if(line.starts_with(";")) { () } else {
         let b = line.as_bytes();
@@ -276,8 +231,9 @@ fn scan_live_refs(line: &str, index: &SymTable, live: &mut Vec<Bool>, todo: &mut
 
 struct LiveBlock { name: String, first: usize, last: usize, kept: Bool }
 
-// Drop unreferenced internal/private functions (`liveOnly`).
-pub fn live_only(mut fns: Vec<String>, rest: &Vec<String>) -> Vec<String> {
+// Drop unreferenced internal/private functions (`liveOnly`), scanning root
+// sections by reference without cloning them.
+pub fn live_only(mut fns: Vec<String>, globals: &Vec<String>, decls: &Vec<String>, cdecls: &Vec<String>, main_fn: &Vec<String>) -> Vec<String> {
     let mut blocks: Vec<LiveBlock> = Vec::new();
     let mut outside_idx: Vec<usize> = Vec::new();
     let mut i = 0;
@@ -310,7 +266,13 @@ pub fn live_only(mut fns: Vec<String>, rest: &Vec<String>) -> Vec<String> {
         k = k + 1
     };
     k = 0;
-    while({ k < rest.len() }) { scan_live_refs(rest[k].as_str(), &index, &mut live, &mut todo); k = k + 1 };
+    while({ k < globals.len() }) { scan_live_refs(globals[k].as_str(), &index, &mut live, &mut todo); k = k + 1 };
+    k = 0;
+    while({ k < decls.len() }) { scan_live_refs(decls[k].as_str(), &index, &mut live, &mut todo); k = k + 1 };
+    k = 0;
+    while({ k < cdecls.len() }) { scan_live_refs(cdecls[k].as_str(), &index, &mut live, &mut todo); k = k + 1 };
+    k = 0;
+    while({ k < main_fn.len() }) { scan_live_refs(main_fn[k].as_str(), &index, &mut live, &mut todo); k = k + 1 };
     k = 0;
     while({ k < outside_idx.len() }) { scan_live_refs(fns[outside_idx[k]].as_str(), &index, &mut live, &mut todo); k = k + 1 };
     while({ todo.len() > 0 }) {

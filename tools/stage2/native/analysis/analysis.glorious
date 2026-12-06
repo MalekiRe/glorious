@@ -851,9 +851,10 @@ fn given_if(held: &Vec<(usize, usize)>, held_if: &Vec<(usize, usize, Returns)>, 
         let (cv, i, r) = held_if[k];
         let had = match(HashMap::get(&m, &i)) { Some(v) => has_returns(v, r), None => false };
         if(has(&sure, cv) and { not(has(&sure, i)) } and { not(had) }) {
-            let mut v = match(HashMap::remove(&mut m, &i)) { Some(v) => v, None => Vec::new() };
-            Vec::push(&mut v, r);
-            HashMap::insert(&mut m, i, v);
+            match(HashMap::get_mut(&mut m, &i)) {
+                Some(v) => Vec::push(v, r),
+                None => let mut v = Vec::new(); Vec::push(&mut v, r); HashMap::insert(&mut m, i, v); ()
+            };
             Vec::push(&mut todo, (i, r))
         } else { () };
         k = k + 1
@@ -867,9 +868,10 @@ fn given_if(held: &Vec<(usize, usize)>, held_if: &Vec<(usize, usize, Returns)>, 
                     let x = is[i];
                     let had = match(HashMap::get(&m, &x)) { Some(v) => has_returns(v, r), None => false };
                     if(not(has(&sure, x) or { had })) {
-                        let mut v = match(HashMap::remove(&mut m, &x)) { Some(v) => v, None => Vec::new() };
-                        Vec::push(&mut v, r);
-                        HashMap::insert(&mut m, x, v);
+                        match(HashMap::get_mut(&mut m, &x)) {
+                            Some(v) => Vec::push(v, r),
+                            None => let mut v = Vec::new(); Vec::push(&mut v, r); HashMap::insert(&mut m, x, v); ()
+                        };
                         Vec::push(&mut todo, (x, r))
                     } else { () };
                     i = i + 1
@@ -1214,24 +1216,27 @@ pub fn refs(p: &Program, t0: usize, out: &mut Vec<usize>) {
     }
 }
 
-// The functions `entry` reaches (`reachedFns`), onto `seen`.
-pub fn reached_fns(p: &Program, entry: usize, seen: &mut HashMap<usize, Bool>) {
-    put_in(seen, entry);
-    let mut todo: Vec<usize> = Vec::new();
-    Vec::push(&mut todo, entry);
-    while({ todo.len() > 0 }) {
-        let f = match(Vec::pop(&mut todo)) { Some(x) => x, None => 0 };
+// The functions `entry` reaches (`reachedFns`), onto dense `seen`.
+pub fn reached_fns(p: &Program, entry: usize, seen: &mut Vec<Bool>) {
+    if(not(get_bool(seen, entry))) {
+        mark_bool(seen, entry);
+        let mut todo: Vec<usize> = Vec::new();
+        Vec::push(&mut todo, entry);
         let mut next: Vec<usize> = Vec::new();
-        let d = drop_of(p, f);
-        if(d != NO) { Vec::push(&mut next, d) } else { () };
-        if(f < p.fns.len()) {
-            let cs = p.fns[f];
+        while({ todo.len() > 0 }) {
+            let f = match(Vec::pop(&mut todo)) { Some(x) => x, None => 0 };
+            Vec::clear(&mut next);
+            let d = drop_of(p, f);
+            if(d != NO) { Vec::push(&mut next, d) } else { () };
+            if(f < p.fns.len()) {
+                let cs = p.fns[f];
+                let mut k = 0;
+                while({ k < cs.len }) { refs(p, clause_at(p, cs, k).body, &mut next); k = k + 1 }
+            } else { () };
             let mut k = 0;
-            while({ k < cs.len }) { refs(p, clause_at(p, cs, k).body, &mut next); k = k + 1 }
-        } else { () };
-        let mut k = 0;
-        while({ k < next.len() }) { let g = next[k]; if(not(has(seen, g))) { put_in(seen, g); Vec::push(&mut todo, g) } else { () }; k = k + 1 }
-    }
+            while({ k < next.len() }) { let g = next[k]; if(not(get_bool(seen, g))) { mark_bool(seen, g); Vec::push(&mut todo, g) } else { () }; k = k + 1 }
+        }
+    } else { () }
 }
 
 // Of each function, the operations of `ops` it may perform (`performedBy`).
@@ -1251,10 +1256,14 @@ pub fn performed_by(p: &Program, ops: &HashMap<usize, Bool>) -> HashMap<usize, V
                     match(p.tms[t]) {
                         Tm::Perform(o, _, b) =>
                             if(has(ops, o)) {
-                                let mut v = match(HashMap::remove(&mut out, &fi)) { Some(v) => v, None => Vec::new() };
-                                if(v.len() == 0) { Vec::push(&mut order, fi) } else { () };
-                                if(not(v.contains(&o))) { match(Vec::insert(&mut v, 0, o)) { Ok(_) => (), Err(_) => () } } else { () };
-                                HashMap::insert(&mut out, fi, v); ()
+                                match(HashMap::get_mut(&mut out, &fi)) {
+                                    Some(v) => if(not(v.contains(&o))) { match(Vec::insert(v, 0, o)) { Ok(_) => (), Err(_) => () } } else { () },
+                                    None =>
+                                        Vec::push(&mut order, fi);
+                                        let mut v = Vec::new();
+                                        Vec::push(&mut v, o);
+                                        HashMap::insert(&mut out, fi, v); ()
+                                }
                             } else { () };
                             t = b,
                         _ => t = tm_next(p, t)
@@ -1265,9 +1274,10 @@ pub fn performed_by(p: &Program, ops: &HashMap<usize, Bool>) -> HashMap<usize, V
                 let mut z = 0;
                 while({ z < rs.len() }) {
                     let g = rs[z];
-                    let mut v = match(HashMap::remove(&mut makers, &g)) { Some(v) => v, None => Vec::new() };
-                    match(Vec::insert(&mut v, 0, fi)) { Ok(_) => (), Err(_) => () };
-                    HashMap::insert(&mut makers, g, v);
+                    match(HashMap::get_mut(&mut makers, &g)) {
+                        Some(v) => match(Vec::insert(v, 0, fi)) { Ok(_) => (), Err(_) => () },
+                        None => let mut v = Vec::new(); Vec::push(&mut v, fi); HashMap::insert(&mut makers, g, v); ()
+                    };
                     z = z + 1
                 };
                 ci = ci + 1
@@ -1282,18 +1292,25 @@ pub fn performed_by(p: &Program, ops: &HashMap<usize, Bool>) -> HashMap<usize, V
             let mut z = 0;
             while({ z < ms.len() }) {
                 let f = ms[z];
-                let mut fs = match(HashMap::remove(&mut out, &f)) { Some(v) => v, None => Vec::new() };
                 let mut grew = false;
-                let mut q = 0;
-                while({ q < gs.len() }) {
-                    let o = gs[q];
-                    let mut there = false;
-                    let mut y = 0;
-                    while({ y < fs.len() }) { if(fs[y] == o) { there = true } else { () }; y = y + 1 };
-                    if(not(there)) { Vec::push(&mut fs, o); grew = true } else { () };
-                    q = q + 1
+                match(HashMap::get_mut(&mut out, &f)) {
+                    Some(fs) =>
+                        let mut q = 0;
+                        while({ q < gs.len() }) {
+                            let o = gs[q];
+                            if(not(fs.contains(&o))) { Vec::push(fs, o); grew = true } else { () };
+                            q = q + 1
+                        },
+                    None =>
+                        let mut fs = Vec::new();
+                        let mut q = 0;
+                        while({ q < gs.len() }) {
+                            let o = gs[q];
+                            if(not(fs.contains(&o))) { Vec::push(&mut fs, o); grew = true } else { () };
+                            q = q + 1
+                        };
+                        HashMap::insert(&mut out, f, fs); ()
                 };
-                HashMap::insert(&mut out, f, fs);
                 if(grew) { Vec::push(&mut todo, f) } else { () };
                 z = z + 1
             }
@@ -1341,7 +1358,7 @@ fn effect_free_ok(p: &Program, q: &Vec<Bool>, n0: usize, t0: usize, allow_raise:
 
 // Shared fixed-point analysis for `quiet_fns` (`allow_raise = true`) and
 // `no_unwind_fns` (`allow_raise = false`).
-fn effect_free_fns(p: &Program, roots: &Vec<usize>, allow_raise: Bool) -> HashMap<usize, Bool> {
+fn effect_free_fns(p: &Program, roots: &Vec<usize>, allow_raise: Bool) -> Vec<Bool> {
     let nf = p.fns.len();
     let mut seen: Vec<Bool> = Vec::with_capacity(nf);
     let mut q_vec: Vec<Bool> = Vec::with_capacity(nf);
@@ -1402,18 +1419,11 @@ fn effect_free_fns(p: &Program, roots: &Vec<usize>, allow_raise: Bool) -> HashMa
             k = k + 1
         }
     };
-    let mut q: HashMap<usize, Bool> = HashMap::new();
-    k = 0;
-    while({ k < order.len() }) {
-        let fi = order[k];
-        if(get_bool(&q_vec, fi)) { put_in(&mut q, fi) } else { () };
-        k = k + 1
-    };
-    q
+    q_vec
 }
 
-pub fn quiet_fns(p: &Program, roots: &Vec<usize>) -> HashMap<usize, Bool> { effect_free_fns(p, roots, true) }
-pub fn no_unwind_fns(p: &Program, roots: &Vec<usize>) -> HashMap<usize, Bool> { effect_free_fns(p, roots, false) }
+pub fn quiet_fns(p: &Program, roots: &Vec<usize>) -> Vec<Bool> { effect_free_fns(p, roots, true) }
+pub fn no_unwind_fns(p: &Program, roots: &Vec<usize>) -> Vec<Bool> { effect_free_fns(p, roots, false) }
 
 // ---------------------------------------------------------------- never back
 
@@ -1493,12 +1503,12 @@ fn ends(p: &Program, out: &Vec<Bool>, lays: Span, np: usize, n0: usize, t0: usiz
 }
 
 // The functions that never give back a value (`divergingFns`), via reverse-caller worklist.
-pub fn diverging_fns(p: &Program) -> HashMap<usize, Bool> {
+pub fn diverging_fns(p: &Program) -> Vec<Bool> {
     let callers = build_callers(p);
     diverging_fns_with(p, &callers)
 }
 
-pub fn diverging_fns_with(p: &Program, callers: &Vec<Vec<usize>>) -> HashMap<usize, Bool> {
+pub fn diverging_fns_with(p: &Program, callers: &Vec<Vec<usize>>) -> Vec<Bool> {
     let nf = p.fns.len();
     let mut out_vec: Vec<Bool> = Vec::with_capacity(nf);
     let mut queue: Vec<usize> = Vec::with_capacity(nf);
@@ -1535,10 +1545,7 @@ pub fn diverging_fns_with(p: &Program, callers: &Vec<Vec<usize>>) -> HashMap<usi
             }
         } else { () }
     };
-    let mut out: HashMap<usize, Bool> = HashMap::new();
-    fi0 = 0;
-    while({ fi0 < nf }) { if(out_vec[fi0]) { put_in(&mut out, fi0) } else { () }; fi0 = fi0 + 1 };
-    out
+    out_vec
 }
 
 // ---------------------------------------------------------------- arms run in place
@@ -1782,11 +1789,12 @@ pub fn named_in(p: &Program, t: usize) -> HashMap<usize, Bool> {
 }
 
 // The functions that make a closure of themselves (`selfNamed`).
-pub fn self_named(p: &Program) -> HashMap<usize, Bool> {
-    let mut out: HashMap<usize, Bool> = HashMap::new();
+pub fn self_named(p: &Program) -> Vec<Bool> {
+    let nf = p.fns.len();
+    let mut out: Vec<Bool> = Vec::with_capacity(nf);
     let mut tmp: Vec<usize> = Vec::new();
     let mut fi = 0;
-    while({ fi < p.fns.len() }) {
+    while({ fi < nf }) {
         let cs = p.fns[fi];
         let mut any = false;
         let mut k = 0;
@@ -1797,7 +1805,7 @@ pub fn self_named(p: &Program) -> HashMap<usize, Bool> {
             while({ not(any) and { j < tmp.len() } }) { if(tmp[j] == fi) { any = true } else { () }; j = j + 1 };
             k = k + 1
         };
-        if(any) { put_in(&mut out, fi) } else { () };
+        Vec::push(&mut out, any);
         fi = fi + 1
     };
     out
@@ -2002,9 +2010,10 @@ fn uses_by_var(occ: &Vec<(usize, UseOf)>) -> HashMap<usize, Vec<UseOf>> {
     let mut k = 0;
     while({ k < occ.len() }) {
         let (v, u) = occ[k];
-        let mut us = match(HashMap::remove(&mut m, &v)) { Some(x) => x, None => Vec::new() };
-        Vec::push(&mut us, u);
-        HashMap::insert(&mut m, v, us);
+        match(HashMap::get_mut(&mut m, &v)) {
+            Some(us) => Vec::push(us, u),
+            None => let mut us = Vec::new(); Vec::push(&mut us, u); HashMap::insert(&mut m, v, us); ()
+        };
         k = k + 1
     };
     m
@@ -2060,10 +2069,13 @@ pub fn resumptions_of(eff: &Effects, fi: usize, np: usize) -> HashMap<usize, Boo
     s
 }
 
-pub fn label_thunks_of(p: &Program) -> HashMap<usize, Bool> {
-    let mut out: HashMap<usize, Bool> = HashMap::new();
+pub fn label_thunks_of(p: &Program) -> Vec<Bool> {
+    let nf = p.fns.len();
+    let mut out: Vec<Bool> = Vec::with_capacity(nf);
+    let mut z = 0;
+    while({ z < nf }) { Vec::push(&mut out, false); z = z + 1 };
     let mut fi = 0;
-    while({ fi < p.fns.len() }) {
+    while({ fi < nf }) {
         match(sig_of(p, fi)) {
             Some(s) =>
                 let cs = p.fns[fi];
@@ -2077,10 +2089,10 @@ pub fn label_thunks_of(p: &Program) -> HashMap<usize, Bool> {
                         match(p.tms[t]) {
                             Tm::Let(Rhs::Closure(fn_, _), b) => HashMap::insert(&mut closures, n, fn_); n = n + 1; t = b,
                             Tm::Label(Atom::Var(lv), b) =>
-                                match(HashMap::get(&closures, &lv)) { Some(fn_) => put_in(&mut out, *fn_), None => () };
+                                match(HashMap::get(&closures, &lv)) { Some(fn_) => mark_bool(&mut out, *fn_), None => () };
                                 n = n + 1; t = b,
                             Tm::LabelTail(Atom::Var(lv)) =>
-                                match(HashMap::get(&closures, &lv)) { Some(fn_) => put_in(&mut out, *fn_), None => () };
+                                match(HashMap::get(&closures, &lv)) { Some(fn_) => mark_bool(&mut out, *fn_), None => () };
                                 t = NO,
                             _ => n = n + 1; t = tm_next(p, t)
                         }
@@ -2094,8 +2106,8 @@ pub fn label_thunks_of(p: &Program) -> HashMap<usize, Bool> {
     out
 }
 
-pub fn not_owned_of(labels: &HashMap<usize, Bool>, fi: usize, mut resumptions: HashMap<usize, Bool>) -> HashMap<usize, Bool> {
-    if(has(labels, fi)) { put_in(&mut resumptions, 0) } else { () };
+pub fn not_owned_of(labels: &Vec<Bool>, fi: usize, mut resumptions: HashMap<usize, Bool>) -> HashMap<usize, Bool> {
+    if(get_bool(labels, fi)) { put_in(&mut resumptions, 0) } else { () };
     resumptions
 }
 
@@ -2128,8 +2140,8 @@ fn used_once(once: &HashMap<u128, Bool>, cu: &ClauseUses, v: usize) -> Bool {
     }
 }
 
-pub fn release_of(p: &Program, esc: &Escapes, eff: &Effects, labels: &HashMap<usize, Bool>,
-                  reach: &HashMap<usize, Bool>) -> (Release, HashMap<u128, Vec<usize>>) {
+pub fn release_of(p: &Program, esc: &Escapes, eff: &Effects, labels: &Vec<Bool>,
+                  reach: &Vec<Bool>) -> (Release, HashMap<u128, Vec<usize>>) {
     let mut outlives: HashMap<u128, Vec<usize>> = HashMap::new();
     let mut cls: Vec<ClauseUses> = Vec::new();
     let mut by_fn: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -2138,7 +2150,7 @@ pub fn release_of(p: &Program, esc: &Escapes, eff: &Effects, labels: &HashMap<us
     let mut handlers: HashMap<usize, Bool> = HashMap::new();
     let mut fi = 0;
     while({ fi < p.fns.len() }) {
-        if(has(reach, fi)) {
+        if(get_bool(reach, fi)) {
             match(sig_of(p, fi)) {
                 Some(s) =>
                     let np = s.params.len;
@@ -2165,9 +2177,10 @@ pub fn release_of(p: &Program, esc: &Escapes, eff: &Effects, labels: &HashMap<us
                         HashMap::insert(&mut outlives, key2(fi, ci), HashMap::into_keys(out));
                         handler_fns(p, &mut handlers, c.body);
                         let idx = cls.len();
-                        let mut ixs = match(HashMap::remove(&mut by_fn, &fi)) { Some(x) => x, None => Vec::new() };
-                        Vec::push(&mut ixs, idx);
-                        HashMap::insert(&mut by_fn, fi, ixs);
+                        match(HashMap::get_mut(&mut by_fn, &fi)) {
+                            Some(ixs) => Vec::push(ixs, idx),
+                            None => let mut ixs = Vec::new(); Vec::push(&mut ixs, idx); HashMap::insert(&mut by_fn, fi, ixs); ()
+                        };
                         let uses = uses_by_var(&occ);
                         let no = not_owned_of(labels, fi, resumptions_of(eff, fi, np));
                         Vec::push(&mut cls, ClauseUses {
