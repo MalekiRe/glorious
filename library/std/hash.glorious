@@ -199,6 +199,18 @@ impl<K, V> HashMap<K, V> {
             Err(_) => None
         }
     }
+    pub fn get_or<Q>(value: &Self, key: &Q, fallback: V) -> V where Q: Query<K>, V: Use<[0, *]> {
+        match(HashMap::place_of(value, key)) {
+            Ok(i) => vec_at_ref(&value.pairs, i).1,
+            Err(_) => fallback
+        }
+    }
+    pub fn push_at<Item>(value: &mut HashMap<K, Vec<Item>>, key: K, item: Item) where K: Eq, K: Hash, K: Use<[0, 1]>, Item: Use<[1, 1]> {
+        match(HashMap::get_mut(value, &key)) {
+            Some(v) => discard(key); Vec::push(v, item),
+            None => let mut v = Vec::new(); Vec::push(&mut v, item); HashMap::insert(value, key, v); ()
+        }
+    }
     pub fn get_mut<'a, Q>(value: &'a mut Self, key: &Q) -> Option<&'a mut V> where Q: Query<K> {
         match(HashMap::place_of(&*value, key)) {
             Ok(i) => Some(&mut vec_at_mut(&mut value.pairs, i).1),

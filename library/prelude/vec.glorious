@@ -648,6 +648,11 @@ impl<T> Clone for Vec<T> where T: Clone, T: Use<[1, 1]> {
 impl<T> Vec<T> {
     pub fn new() -> Self { Self { at: ptr_mut_at(0usize), cap: 0, len: 0 } }
     pub fn with_capacity(capacity: usize) -> Self { let mut v = Vec::new(); vec_reserve_total(&mut v, capacity); v }
+    pub fn filled(length: usize, fill: T) -> Self where T: Use<[0, *]> {
+        let mut v = Vec::with_capacity(length);
+        Vec::resize(&mut v, length, fill);
+        v
+    }
     // Of the elements of an array, a `[T; N]` or a `Vec`, given away.
     pub fn from_array<A>(items: A) -> Self where A: ToVec<Elem = T>, A: Use<[1, 1]> { to_vec(items) }
     pub fn len(value: &Self) -> usize { value.len }

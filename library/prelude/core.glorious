@@ -97,3 +97,14 @@ fn not<A, X>(value: Result<A, X>) -> Result<X, A> where A: Use<[1, 1]>, X: Use<[
     }
 }
 
+// Run `body` when `condition` succeeds (a `Bool`, `Option`, or `Result`),
+// handing it what succeeded, and give `()` either way.
+fn when<A, X, F, e: EffectRow>(condition: Result<A, X>, body: F) -> () / {| e}
+where F: Fn<(A,), Output = (), Effects = {| e}>, F: Use<[0, 1]>, A: Use<[1, 1]>, X: Use<[0, 1]>
+{
+    match(condition) {
+        Ok(found) => body(found),
+        Err(other) => discard(other)
+    }
+}
+

@@ -454,6 +454,7 @@ fn load_tag(s: &mut St, q: &str, n: usize) -> String {
 
 // Where the clause being written has each local and their layouts (`Frame`).
 struct Frame {
+    fi: usize,
     slots: Vec<String>,
     lays: Span,
     known: HashMap<usize, (usize, String)>,
@@ -3172,7 +3173,22 @@ fn tm(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, n0: usize, ret: Laid, ou
                     };
                     if(not(done)) {
                         if(self_call(s, p, g, f, fa, &av, cons.as_str())) { () } else {
-                            let raw = call(s, p, g, f, fa, &av, ret, out, true, cons.as_str());
+                            let (tfun, _, _) = callee(s, f, fa);
+                            let mut keep_frame = false;
+                            if(not(bhas(&g.cyclic, f.fi)) and { tfun != NO } and { not(bhas(&g.cyclic, tfun)) }) {
+                                let mut k = 0;
+                                while({ not(keep_frame) and { k < av.len() } }) {
+                                    match(av[k]) {
+                                        Atom::Var(v) =>
+                                            if(v >= f.base) {
+                                                match(known_of(f, v)) { Some((_, e)) => if(e.as_str() != "null") { keep_frame = true } else { () }, None => () }
+                                            } else { () },
+                                        _ => ()
+                                    };
+                                    k = k + 1
+                                }
+                            } else { () };
+                            let raw = call(s, p, g, f, fa, &av, ret, out, not(keep_frame), cons.as_str());
                             emit(s, String::from("ret ") + ret_ty(p, ret).as_str() + " " + raw.as_str())
                         }
                     } else { () }
@@ -3679,7 +3695,7 @@ fn outlive_for(g: &Prog, p: &Program, fi: usize, ci: usize, c: Clause, ret: Laid
             let mut i = 0;
             while({ i < ks.len() }) { put_in(&mut o, ks[i]); i = i + 1 };
             o,
-        None => escaping(&g.esc, p, c, ret, ret_plain, np, nc)
+        None => escaping(&g.esc, p, &g.cyclic, fi, c, ret, ret_plain, np, nc)
     }
 }
 
@@ -3952,7 +3968,7 @@ fn inline_at_body(s: &mut St, p: &Program, g: &Prog, gf: usize, sg: Sig, spec: &
                     let (plan, idle) = consume_plan(p, &g.rel, gf, c, np, nc, &no, clone(&consumed));
                     Vec::push(&mut unused_all, idle);
                     let bs_len = binds_count(p, c);
-                    Vec::push(&mut frames, Frame { slots: slots, lays: c.lays, known: copy_known(&known, &ks), ref_key_of: copy_map(&rkof, &ks), key_of: copy_map(&kof, &ks),
+                    Vec::push(&mut frames, Frame { fi: gf, slots: slots, lays: c.lays, known: copy_known(&known, &ks), ref_key_of: copy_map(&rkof, &ks), key_of: copy_map(&kof, &ks),
                                                    outlive: outlive, resumptions: res, consts: HashMap::new(), leave_on: leave_on,
                                                    leave_join: clone(&leave_join), leave_slot: clone(&leave_slot), ret_like: ret_like, base: np + nc + bs_len, consume: plan });
                     ci = ci + 1
@@ -5467,7 +5483,7 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, nam
         Vec::push(&mut unused_all, idle);
         let outlive = outlive_for(g, p, fi, ci, c, sg.ret, sg.ret_plain, np, nc);
         let bs_len = binds_count(p, c);
-        Vec::push(&mut frames, Frame { slots: slots, lays: c.lays, known: copy_known(&known, &ks), ref_key_of: copy_map(&rkof, &ks), key_of: copy_map(&kof, &ks),
+        Vec::push(&mut frames, Frame { fi: fi, slots: slots, lays: c.lays, known: copy_known(&known, &ks), ref_key_of: copy_map(&rkof, &ks), key_of: copy_map(&kof, &ks),
                                        outlive: outlive, resumptions: res, consts: HashMap::new(), leave_on: false,
                                        leave_join: String::new(), leave_slot: String::new(), ret_like: false, base: np + nc + bs_len, consume: plan });
         ci = ci + 1
@@ -5708,7 +5724,8 @@ pub fn module_shards(p: &mut Program, ctor_names: &Vec<String>, n_shards: usize)
     let mut k = 0;
     while({ k < p.boxes.len() }) { HashMap::insert(&mut bx, box_key(p, p.boxes[k].0), k); k = k + 1 };
     let callers = build_callers(p);
-    let esc = escaping_params_with(p, &callers);
+    let cyclic = cyclic_fns(p);
+    let esc = escaping_params_with(p, &callers, &cyclic);
     let written = written_params_with(p, &callers);
     let na = named_at(p);
     let mut once: Vec<Bool> = Vec::with_capacity(na.len());
@@ -5742,7 +5759,6 @@ pub fn module_shards(p: &mut Program, ctor_names: &Vec<String>, n_shards: usize)
         };
         k = 0;
         while({ k < dr.order.len() }) { if(bhas(&reach, dr.order[k])) { match(HashMap::get(&dr.direct, &dr.order[k])) { Some(x) => bset(&mut reach, *x), None => () } } else { () }; k = k + 1 };
-        let cyclic = cyclic_fns(p);
         let (rel, outlives) = release_of(p, &esc, &effects, &labels, &reach, &cyclic);
         let mut roots: Vec<usize> = Vec::new();
         let mut direct_set: Vec<Bool> = Vec::with_capacity(p.fns.len());

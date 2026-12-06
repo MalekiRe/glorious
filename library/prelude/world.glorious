@@ -66,3 +66,49 @@ where C: Fn<(), Output = Result<A, X>, Effects = {LoopControl<()> | e}>,
         }
     }
 }
+
+// Run `body(i)` for each `i` from `start` up to `end` (exclusive).
+fn for_range<F, e: EffectRow>(start: usize, end: usize, body: F) -> () / {| e}
+where F: Fn<(usize,), Output = (), Effects = {| e}>
+{
+    let mut i = start;
+    while({ i < end }) { body(i); i = i + 1 }
+}
+
+// Run `body(i)` for each `i` in `0..count`.
+fn for_n<F, e: EffectRow>(count: usize, body: F) -> () / {| e}
+where F: Fn<(usize,), Output = (), Effects = {| e}>
+{
+    for_range(0, count, body)
+}
+
+// The first `i` in `0..count` for which `pred(i)` holds, if any.
+fn find_idx<F, e: EffectRow>(count: usize, pred: F) -> Option<usize> / {| e}
+where F: Fn<(usize,), Output = Bool, Effects = {| e}>
+{
+    let mut i = 0;
+    let mut found: Option<usize> = None;
+    while({ found.is_none() and { i < count } }) {
+        if(pred(i)) { found = Some(i) } else { i = i + 1 }
+    };
+    found
+}
+
+// Whether `pred(i)` holds for any `i` in `0..count`.
+fn any_of<F, e: EffectRow>(count: usize, pred: F) -> Bool / {| e}
+where F: Fn<(usize,), Output = Bool, Effects = {| e}>
+{
+    find_idx(count, pred).is_some()
+}
+
+// Whether `pred(i)` holds for every `i` in `0..count`.
+fn all_of<F, e: EffectRow>(count: usize, pred: F) -> Bool / {| e}
+where F: Fn<(usize,), Output = Bool, Effects = {| e}>
+{
+    let mut i = 0;
+    let mut ok = true;
+    while({ ok and { i < count } }) {
+        if(pred(i)) { i = i + 1 } else { ok = false }
+    };
+    ok
+}
