@@ -4,8 +4,12 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
-use crate::front::lex::{Kind as TokenKind, is_trivia};
+use crate::front::lex::{Kind as TokenKind};
 use crate::front::syntax::{Kind, Tree, is_expr, is_pattern, is_type};
+pub use crate::front::syntax::{
+    each_own_tok, each_kid, own_last_ident, own_first_ident, own_has_text, own_token_after,
+    first_expr_kid, first_pat_kid, first_type_kid, first_kind_kid
+};
 use crate::front::names::{Program, Target, refers_at, NO, K_CTOR, K_CONST};
 use crate::front::names::model::{ftree, S_VALUE};
 use crate::front::names::scope::{lookup_in};
@@ -150,67 +154,13 @@ pub fn pat_binders(h: &Hir, q: usize, out: &mut Vec<usize>) {
     }
 }
 
-// ---------------------------------------------------------------- zero-alloc CST scanners
-
-pub fn each_own_tok<F, e: EffectRow>(t: &Tree, n: usize, f: F) / {| e}
-where F: Fn<(usize,), Output = (), Effects = {| e}>
-{
-    let node = t.nodes[n];
-    let last = n + node.size;
-    let mut c = n + 1;
-    let mut i = node.start;
-    while({ i < node.end }) {
-        while({ c <= last and { t.nodes[c].end <= i } and { t.nodes[c].start <= i } }) { c = c + 1 + t.nodes[c].size };
-        if(c <= last and { t.nodes[c].start <= i } and { i < t.nodes[c].end }) { i = t.nodes[c].end; c = c + 1 + t.nodes[c].size }
-        else { when(not(is_trivia(t.tokens[i].kind))) { f(i) }; i = i + 1 }
-    }
-}
-
-pub fn each_kid<F, e: EffectRow>(t: &Tree, n: usize, f: F) / {| e}
-where F: Fn<(usize,), Output = (), Effects = {| e}>
-{
-    let last = n + t.nodes[n].size;
-    let mut c = n + 1;
-    while({ c <= last }) { f(c); c = c + 1 + t.nodes[c].size }
-}
-
-pub fn own_last_ident(t: &Tree, n: usize) -> usize {
-    let mut found = HNONE;
-    each_own_tok(t, n) { i => when(t.tokens[i].kind == TokenKind::Ident) { found = i } };
-    found
-}
-
-pub fn own_first_ident(t: &Tree, n: usize) -> usize {
-    let mut found = HNONE;
-    each_own_tok(t, n) { i => when(found == HNONE and { t.tokens[i].kind == TokenKind::Ident }) { found = i } };
-    found
-}
-
-pub fn own_has_text(t: &Tree, n: usize, s: &str) -> Bool {
-    let mut hit = false;
-    each_own_tok(t, n) { i => when(not(hit) and { Tree::token_text(t, i) == s }) { hit = true } };
-    hit
-}
-
-pub fn own_token_after(t: &Tree, n: usize, marker: &str) -> usize {
-    let mut seen = false;
-    let mut found = HNONE;
-    each_own_tok(t, n) { i =>
-        if(seen and { found == HNONE }) { found = i } else when(Tree::token_text(t, i) == marker) { seen = true }
-    };
-    found
-}
+// ---------------------------------------------------------------- local helpers
 
 fn own_op_tok(t: &Tree, n: usize) -> usize {
     let mut tok = HNONE;
     each_own_tok(t, n) { i => when(tok == HNONE) { let tx = Tree::token_text(t, i); when(tx != "(" and { tx != ")" }) { tok = i } } };
     tok
 }
-
-pub fn first_expr_kid(t: &Tree, n: usize) -> usize { let mut r = HNONE; each_kid(t, n) { c => when(r == HNONE and { is_expr(t.nodes[c].kind) }) { r = c } }; r }
-pub fn first_pat_kid(t: &Tree, n: usize) -> usize { let mut r = HNONE; each_kid(t, n) { c => when(r == HNONE and { is_pattern(t.nodes[c].kind) }) { r = c } }; r }
-pub fn first_type_kid(t: &Tree, n: usize) -> usize { let mut r = HNONE; each_kid(t, n) { c => when(r == HNONE and { is_type(t.nodes[c].kind) }) { r = c } }; r }
-pub fn first_kind_kid(t: &Tree, n: usize, k: Kind) -> usize { let mut r = HNONE; each_kid(t, n) { c => when(r == HNONE and { t.nodes[c].kind == k }) { r = c } }; r }
 
 fn parse_uint(s: &str) -> usize {
     let b = s.as_bytes();
