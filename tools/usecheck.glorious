@@ -1,51 +1,16 @@
-// The uses and borrows of each program named (`front::uses`): of each
-// `let`'s names how often the rest of its block uses each, the `let`s
-// borrowed, where values with a `drop` are let go; then what is wrong
-// (`error ..`, the first first), or `ok`. With `--at LINE:COL` after a
-// file, what is found of the binding at that place of it instead.
+// The uses and borrows checker CLI (`front::uses`): reports what is wrong
+// (`error ..`, the first first), or `ok`.
 //
-// `usecheck [--library DIR] [--oracle] FILES`: the library's directory is
+// `usecheck [--library DIR] [--all-errors] FILES`: the library's directory is
 // `DIR`, else `GLORIOUS_LIBRARY`, else the `library` beside the first file
-// or a directory above it. With `--oracle`, as `tools/oracle/Uses.lean`
-// writes the compiler's (`tools/oracle/uses.sh` compares them): `== FILE`,
-// the facts of the first file in order of place, then of text, then `ok`
-// or the first error.
+// or a directory above it.
 mod front;
 
 use front::names::{Program, said as names_said, NO};
 use front::types::{Cx, load, check, said as types_said};
-use front::uses::{Ux, check_uses, said as uses_said, uses_at};
-use front::syntax::{line_col};
+use front::uses::{Ux, check_uses, said as uses_said};
 use std::host::{run_host, print, read_text, args, env};
 use std::vec::{Vec};
-
-fn report(p: &Program, ux: &Ux, out: &mut String) {
-    // (The first file's, by place, then text.)
-    let mut lines: Vec<(usize, String)> = Vec::new();
-    let mut k = 0;
-    while({ k < ux.facts.len() }) {
-        let f = &ux.facts[k];
-        if(f.file == 0) { Vec::push(&mut lines, (f.at, clone(&f.text))) } else { () };
-        k = k + 1
-    };
-    let mut i = 1;
-    while({ i < lines.len() }) {
-        let mut j = i;
-        while({ j > 0 and { let (x, s) = clone(&lines[j - 1]); let (y, t) = clone(&lines[j]); x > y or { x == y and { s.as_str() > t.as_str() } } } }) {
-            let a = clone(&lines[j - 1]);
-            lines[j - 1] = clone(&lines[j]);
-            lines[j] = a;
-            j = j - 1
-        };
-        i = i + 1
-    };
-    k = 0;
-    while({ k < lines.len() }) {
-        let (_, line) = clone(&lines[k]);
-        if(k == 0 or { let (_, before) = clone(&lines[k - 1]); before.as_str() != line.as_str() }) { out.push_str(line.as_str()); out.push_str("\n") } else { () };
-        k = k + 1
-    }
-}
 
 // The first error: of names, else of types (by place), else of uses (in
 // the order the functions were checked).
@@ -91,30 +56,6 @@ fn library_for(file: &str) -> String / {std::host::FileRead} {
     found
 }
 
-fn byte_of(text: &str, line: usize, col: usize) -> usize {
-    let b = text.as_bytes();
-    let mut l = 1;
-    let mut i = 0;
-    while({ l < line and { i < b.len() } }) { if(int(b[i]) == 10) { l = l + 1 } else { () }; i = i + 1 };
-    i + col - 1
-}
-
-fn colon_at(s: &str) -> usize {
-    let b = s.as_bytes();
-    let mut i = 0;
-    let mut found = 0;
-    while({ i < b.len() }) { if(int(b[i]) == 58 and { found == 0 }) { found = i } else { () }; i = i + 1 };
-    found
-}
-
-fn number(s: &str) -> usize {
-    let b = s.as_bytes();
-    let mut n = 0;
-    let mut i = 0;
-    while({ i < b.len() }) { let c = int(b[i]); if(c >= 48 and { c <= 57 }) { n = n * 10 + ((c - 48) as usize) } else { () }; i = i + 1 };
-    n
-}
-
 fn main() -> i64 {
     run_host({
         match(args()) {
@@ -141,21 +82,10 @@ fn main() -> i64 {
                         } else {
                             let cx = check(&p);
                             let ux = check_uses(&p);
-                            if(k + 2 < a.len() and { a[k + 1].as_str() == "--at" }) {
-                                let place = a[k + 2].as_str();
-                                let colon = colon_at(place);
-                                let line = number(place.slice(0, colon));
-                                let col = number(place.slice(colon + 1, place.len()));
-                                let at = byte_of(p.files[0].tree.text.as_str(), line, col);
-                                match(uses_at(&ux, 0, at)) { Some(t) => out.push_str(t.as_str()); out.push_str("\n"), None => out.push_str("nothing\n") };
-                                k = k + 2
-                            } else {
-                                if(as_oracle) { out.push_str("== "); out.push_str(a[k].as_str()); out.push_str("\n") } else { () };
-                                report(&p, &ux, &mut out);
-                                match(first_error(&p, &cx, &ux)) {
-                                    Some(e) => out.push_str("error "); out.push_str(e.as_str()); out.push_str("\n"),
-                                    None => out.push_str("ok\n")
-                                }
+                            if(as_oracle) { out.push_str("== "); out.push_str(a[k].as_str()); out.push_str("\n") } else { () };
+                            match(first_error(&p, &cx, &ux)) {
+                                Some(e) => out.push_str("error "); out.push_str(e.as_str()); out.push_str("\n"),
+                                None => out.push_str("ok\n")
                             }
                         };
                         print(out.as_str())
