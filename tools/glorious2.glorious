@@ -133,7 +133,11 @@ fn main() {
                 let vm_dir = match(env(String::from("GLORIOUS_VM_DIR"))) { Ok(Some(v)) => v, _ => String::from("vm/target/release") };
                 let rt = vm_dir + "/libglorious_vm.a";
                 let mut cc: Vec<String> = Vec::new();
-                Vec::push(&mut cc, String::from("-O2"));
+                let opt_flag = match(env(String::from("GLORIOUS_OPT"))) {
+                    Ok(Some(v)) => if(v.as_str() == "0") { String::from("-O0") } else if(v.as_str() == "1") { String::from("-O1") } else { String::from("-O2") },
+                    _ => String::from("-O2")
+                };
+                Vec::push(&mut cc, opt_flag);
                 Vec::push(&mut cc, String::from("-Wno-override-module"));
                 Vec::push(&mut cc, ll);
                 Vec::push(&mut cc, rt);

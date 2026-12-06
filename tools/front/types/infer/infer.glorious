@@ -18,7 +18,7 @@ use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_T
 use crate::front::names::model::{ftree, S_TYPE, S_TRAIT, S_VALUE, S_EFFECT};
 use crate::front::names::scope::{path_text};
 use crate::front::types::model::{NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_PARAM, T_ASSOC, T_RIGID, T_LIFE, L_NONE, L_INT, L_FLOAT};
-use crate::front::types::model::{fresh, fresh_lit, con, con0, tuple, reference, life, rigid, callable, assoc, head_id, name_id, find, subst, subst_rigid, show};
+use crate::front::types::model::{fresh, fresh_lit, con, con0, tuple, reference, reference_any, life, rigid, callable, assoc, head_id, name_id, find, subst, subst_rigid, show};
 use crate::front::types::model::{occurs, index_of, unify, could, kid, fn_params, fn_ret, parts, is_var, lit_of, head_of, whole_name, float_name, has_var, lit_vars};
 use crate::front::types::declare::{Cx, Gx, Sig, BoundI, Pend, Proj, GParam, new_gx, fail, path_decl, lookup, last_name_token, resolve_type, type_child, type_children};
 use crate::front::types::declare::{fn_sig, method_sig, ctor_info, type_info, trait_info, impl_fn_sig, decl_head, named_type, number_type, result_of, read_where};
@@ -794,7 +794,7 @@ fn meaning(p: &Program, cx: &Cx, n: usize) -> Option<Target> {
 }
 
 // A constant's type, at fresh unknowns.
-fn const_type(p: &Program, cx: &mut Cx, d: usize) -> usize {
+pub fn const_type(p: &Program, cx: &mut Cx, d: usize) -> usize {
     let file = p.decls[d].file;
     let node = p.decls[d].node;
     if(file == NO) { fresh(&mut cx.s) } else {
@@ -950,6 +950,52 @@ fn op_type_at(p: &Program, cx: &mut Cx, d: usize, explicit: &Vec<usize>) -> usiz
     subst(&mut cx.s, f, &args)
 }
 
+// Polymorphic types for the machine's built-in value operations (`checker_known`).
+fn builtin_known_type(cx: &mut Cx, name: &str, explicit: &Vec<usize>) -> usize {
+    let empty: Vec<usize> = Vec::new();
+    if(name == "replace") {
+        let t = if(explicit.len() > 0) { explicit[0] } else { fresh(&mut cx.s) };
+        let mut ps: Vec<usize> = Vec::new();
+        Vec::push(&mut ps, reference(&mut cx.s, true, t));
+        Vec::push(&mut ps, t);
+        callable(&mut cx.s, &ps, t, &empty, NONE)
+    } else if(name == "swap") {
+        let t = if(explicit.len() > 0) { explicit[0] } else { fresh(&mut cx.s) };
+        let mut ps: Vec<usize> = Vec::new();
+        Vec::push(&mut ps, reference(&mut cx.s, true, t));
+        Vec::push(&mut ps, reference(&mut cx.s, true, t));
+        let u = cx.s.unit;
+        callable(&mut cx.s, &ps, u, &empty, NONE)
+    } else if(name == "overwrite") {
+        let t = if(explicit.len() > 0) { explicit[0] } else { fresh(&mut cx.s) };
+        let mut ps: Vec<usize> = Vec::new();
+        Vec::push(&mut ps, reference(&mut cx.s, true, t));
+        Vec::push(&mut ps, t);
+        let u = cx.s.unit;
+        callable(&mut cx.s, &ps, u, &empty, NONE)
+    } else if(name == "read_out") {
+        let t = if(explicit.len() > 0) { explicit[0] } else { fresh(&mut cx.s) };
+        let mut ps: Vec<usize> = Vec::new();
+        Vec::push(&mut ps, reference_any(&mut cx.s, t));
+        callable(&mut cx.s, &ps, t, &empty, NONE)
+    } else if(name == "transmute") {
+        let a = if(explicit.len() > 0) { explicit[0] } else { fresh(&mut cx.s) };
+        let b = if(explicit.len() > 1) { explicit[1] } else { fresh(&mut cx.s) };
+        let mut ps: Vec<usize> = Vec::new();
+        Vec::push(&mut ps, a);
+        callable(&mut cx.s, &ps, b, &empty, NONE)
+    } else if(name == "cancel") {
+        let a = fresh(&mut cx.s);
+        let mut ps: Vec<usize> = Vec::new();
+        Vec::push(&mut ps, a);
+        let row = fresh(&mut cx.s);
+        let u = cx.s.unit;
+        callable(&mut cx.s, &ps, u, &empty, row)
+    } else {
+        fresh(&mut cx.s)
+    }
+}
+
 // What a name written in a body is, as a value.
 fn name_type(p: &Program, cx: &mut Cx, n: usize, explicit: &Vec<usize>) -> usize {
     let at = start_of(p, cx, n);
@@ -963,7 +1009,7 @@ fn name_type(p: &Program, cx: &mut Cx, n: usize, explicit: &Vec<usize>) -> usize
             let mut found = NONE;
             let mut k = 0;
             while({ k < cx.consts.len() }) { let (c, t) = cx.consts[k]; if(c == id) { found = t } else { () }; k = k + 1 };
-            if(found == NONE) { fresh(&mut cx.s) } else { found }
+            if(found != NONE) { found } else { builtin_known_type(cx, text.as_str(), explicit) }
     }
 }
 

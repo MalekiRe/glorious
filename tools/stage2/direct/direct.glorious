@@ -24,7 +24,7 @@ use crate::front::types::model::{
     T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_RIGID, T_LIFE, T_PARAM, T_EFF, T_ROW, T_ASSOC, NONE
 };
 use crate::front::types::declare::{fn_sig, impl_fn_sig, method_sig, ctor_info, type_info, trait_info, lookup, last_name_token};
-use crate::front::types::infer::{lang_fn};
+use crate::front::types::infer::{lang_fn, const_type};
 use crate::stage2::core::{
     Span, empty, Atom, IntOp, Prim, Rhs, MemOp, Pat, Tm, Clause, Program, new_program
 };
@@ -57,6 +57,7 @@ effect CoreEmit {
     [1, 1] emit_ctors(xs: Vec<(usize, Span)>) -> Span
     [1, 1] emit_op(o: OpInst) -> ()
     [1, 1] record_ctor_name(tag: usize, name: String) -> ()
+    [1, 1] fn_ty_is_never(fty: usize) -> Bool
 }
 
 // Aborting diagnostic effect: any lowering site unwinds cleanly to the top-level
@@ -582,6 +583,63 @@ fn lower_row_tail(p: &Source, cx: &mut Cx, le: &mut LowerEnv, effs: &Vec<usize>,
 }
 
 // Convert a concrete `front::types` Store type directly to a `Lower::Types` id.
+fn type_nat_val(cx: &Cx, le: &LowerEnv, st: usize, depth: usize) -> Option<i128> {
+    if(st == NONE or { depth > 64 }) { None } else {
+        let x = resolve_store_ty(cx, le, st);
+        if(x == NONE) { None } else {
+            let n = cx.s.nodes[x];
+            if(n.k == T_CON) {
+                let nm = cx.s.heads[n.h].name.as_str();
+                if(nm == "Z") { Some(0i128) }
+                else if(nm == "B0" and { n.n > 0 }) {
+                    match(type_nat_val(cx, le, cx.s.kids[n.a], depth + 1)) { Some(v) => Some(v * 2i128), None => None }
+                } else if(nm == "B1" and { n.n > 0 }) {
+                    match(type_nat_val(cx, le, cx.s.kids[n.a], depth + 1)) { Some(v) => Some(v * 2i128 + 1i128), None => None }
+                } else {
+                    let b = nm.as_bytes();
+                    if(b.len() > 0 and { int(b[0]) >= 48 } and { int(b[0]) <= 57 }) { Some(parse_int_lit(nm)) } else { None }
+                }
+            } else { None }
+        }
+    }
+}
+
+fn known_value_in_env(cx: &Cx, le: &LowerEnv, t: &Tree, n: usize) -> Option<i128> {
+    let own = Tree::own_tokens(t, n);
+    if(own.len() > 0 and { Tree::token_text(t, own[0]) == "Z" }) { Some(0i128) }
+    else {
+        let from_self = if(le.cur_self_ty != NONE) {
+            match(type_nat_val(cx, le, le.cur_self_ty, 0)) {
+                Some(v) => Some(v),
+                None =>
+                    let sx = resolve_store_ty(cx, le, le.cur_self_ty);
+                    if(sx != NONE and { cx.s.nodes[sx].k == T_CON } and { cx.s.nodes[sx].n > 1 }) {
+                        type_nat_val(cx, le, cx.s.kids[cx.s.nodes[sx].a + 1], 0)
+                    } else { None }
+            }
+        } else { None };
+        match(from_self) {
+            Some(v) => Some(v),
+            None =>
+                let mut found: Option<i128> = None;
+                let mut i = 0;
+                while({ found.is_none() and { i < le.cur_params.len() } }) {
+                    found = type_nat_val(cx, le, le.cur_params[i], 0);
+                    i = i + 1
+                };
+                if(found.is_some()) { found } else {
+                    let mut j = 0;
+                    while({ found.is_none() and { j < le.cur_rigids.len() } }) {
+                        let (_, rt) = le.cur_rigids[j];
+                        found = type_nat_val(cx, le, rt, 0);
+                        j = j + 1
+                    };
+                    found
+                }
+        }
+    }
+}
+
 fn lower_ty(p: &Source, cx: &mut Cx, le: &mut LowerEnv, t: usize) -> usize / {CoreEmit, LowerErr} {
     if(t == NONE) { le.unit_ty } else {
         let x = resolve_store_ty(cx, le, t);
@@ -620,10 +678,7 @@ fn lower_ty(p: &Source, cx: &mut Cx, le: &mut LowerEnv, t: usize) -> usize / {Co
                 let ps0 = parts(&cx.s, x);
                 let el_ty = if(ps0.len() > 0) { lower_ty(p, cx, le, ps0[0]) } else { le.unit_ty };
                 let n_val = if(ps0.len() > 1) {
-                    let ln = resolve_store_ty(cx, le, ps0[1]);
-                    if(ln != NONE and { cx.s.nodes[ln].k == T_CON }) {
-                        parse_int_lit(cx.s.heads[cx.s.nodes[ln].h].name.as_str()) as usize
-                    } else { 0 }
+                    match(type_nat_val(cx, le, ps0[1], 0)) { Some(v) => v as usize, None => 0 }
                 } else { 0 };
                 let len_ty = emit_ty(Ty::Data(LEN_BASE + n_val, empty()));
                 let mut fargs: Vec<usize> = Vec::new();
@@ -1253,30 +1308,61 @@ fn bind_lookup(fc: &FnCtx, local_id: usize) -> Option<Binding> {
     found
 }
 
+fn u128_to_i128_bits(v: u128) -> i128 {
+    let half = 170141183460469231731687303715884105728u128;
+    if(v < half) { v as i128 }
+    else { ((v - half) as i128 - 170141183460469231731687303715884105727i128) - 1i128 }
+}
+
 fn parse_int_lit(s: &str) -> i128 {
     let b = s.as_bytes();
     let mut neg = false;
     let mut i = 0;
     if(b.len() > 0 and { int(b[0]) == 45 }) { neg = true; i = 1 } else { () };
-    let mut base = 10i128;
+    let mut base = 10u128;
     if(i + 1 < b.len() and { int(b[i]) == 48 }) {
         let nxt = int(b[i + 1]);
-        if(nxt == 120 or { nxt == 88 }) { base = 16i128; i = i + 2 }
-        else if(nxt == 98 or { nxt == 66 }) { base = 2i128; i = i + 2 }
+        if(nxt == 120 or { nxt == 88 }) { base = 16u128; i = i + 2 }
+        else if(nxt == 98 or { nxt == 66 }) { base = 2u128; i = i + 2 }
         else { () }
     } else { () };
-    let mut v = 0i128;
+    let mut v = 0u128;
     let mut going = true;
     while({ going and { i < b.len() } }) {
         let c = int(b[i]);
-        if(c >= 48 and { c <= 57 }) { v = v * base + ((c - 48) as i128) }
-        else if(base == 16i128 and { c >= 97 } and { c <= 102 }) { v = v * base + ((c - 87) as i128) }
-        else if(base == 16i128 and { c >= 65 } and { c <= 70 }) { v = v * base + ((c - 55) as i128) }
+        if(c >= 48 and { c <= 57 }) { v = int_wrapping_add(int_wrapping_mul(v, base), (c - 48) as u128) }
+        else if(base == 16u128 and { c >= 97 } and { c <= 102 }) { v = int_wrapping_add(int_wrapping_mul(v, base), (c - 87) as u128) }
+        else if(base == 16u128 and { c >= 65 } and { c <= 70 }) { v = int_wrapping_add(int_wrapping_mul(v, base), (c - 55) as u128) }
         else if(c == 95) { () }
         else { going = false };
         i = i + 1
     };
-    if(neg) { 0i128 - v } else { v }
+    let u = if(neg) { int_wrapping_add(int_xor(v, 340282366920938463463374607431768211455u128), 1u128) } else { v };
+    u128_to_i128_bits(u)
+}
+
+fn hex_val(c: i64) -> i64 {
+    if(c >= 48 and { c <= 57 }) { c - 48 }
+    else if(c >= 97 and { c <= 102 }) { c - 87 }
+    else if(c >= 65 and { c <= 70 }) { c - 55 }
+    else { -1 }
+}
+
+fn push_utf8_cp(out: &mut Vec<u8>, cp: i64) {
+    if(cp < 128) { Vec::push(out, cp as u8) }
+    else if(cp < 2048) {
+        Vec::push(out, (192 + (cp / 64)) as u8);
+        Vec::push(out, (128 + (cp % 64)) as u8)
+    } else if(cp < 65536) {
+        Vec::push(out, (224 + (cp / 4096)) as u8);
+        Vec::push(out, (128 + ((cp / 64) % 64)) as u8);
+        Vec::push(out, (128 + (cp % 64)) as u8)
+    } else {
+        Vec::push(out, (240 + (cp / 262144)) as u8);
+        Vec::push(out, (128 + ((cp / 4096) % 64)) as u8);
+        Vec::push(out, (128 + ((cp / 64) % 64)) as u8);
+        Vec::push(out, (128 + (cp % 64)) as u8)
+    }
 }
 
 fn parse_char_lit(raw: &str) -> i128 {
@@ -1288,8 +1374,29 @@ fn parse_char_lit(raw: &str) -> i128 {
     else if(int(b[i]) == 92 and { i + 1 < b.len() }) {
         let n = int(b[i + 1]);
         if(n == 110) { 10i128 } else if(n == 114) { 13i128 } else if(n == 116) { 9i128 }
-        else if(n == 48) { 0i128 } else { n as i128 }
-    } else { int(b[i]) as i128 }
+        else if(n == 48) { 0i128 }
+        else if(n == 120 and { i + 3 < b.len() }) {
+            let h1 = hex_val(int(b[i + 2]));
+            let h2 = hex_val(int(b[i + 3]));
+            if(h1 >= 0 and { h2 >= 0 }) { (h1 * 16 + h2) as i128 } else { 0i128 }
+        } else if(n == 117 and { i + 2 < b.len() } and { int(b[i + 2]) == 123 }) {
+            let mut k = i + 3;
+            let mut cp = 0i128;
+            while({ k < b.len() and { int(b[k]) != 125 } }) {
+                let hv = hex_val(int(b[k]));
+                if(hv >= 0) { cp = cp * 16i128 + (hv as i128) } else { () };
+                k = k + 1
+            };
+            cp
+        } else { n as i128 }
+    } else {
+        let c0 = int(b[i]);
+        if(c0 < 128) { c0 as i128 }
+        else if(c0 < 224 and { i + 1 < b.len() }) { (((c0 - 192) * 64) + (int(b[i + 1]) - 128)) as i128 }
+        else if(c0 < 240 and { i + 2 < b.len() }) { (((c0 - 224) * 4096) + ((int(b[i + 1]) - 128) * 64) + (int(b[i + 2]) - 128)) as i128 }
+        else if(i + 3 < b.len()) { (((c0 - 240) * 262144) + ((int(b[i + 1]) - 128) * 4096) + ((int(b[i + 2]) - 128) * 64) + (int(b[i + 3]) - 128)) as i128 }
+        else { c0 as i128 }
+    }
 }
 
 fn field_index(p: &Source, cx: &mut Cx, le: &LowerEnv, struct_ty: usize, fname: &str) -> usize / {LowerErr} {
@@ -1326,24 +1433,49 @@ fn lower_int_op(op: &str) -> Option<IntOp> {
 fn unescape_str(raw: &str) -> Vec<u8> {
     let b = raw.as_bytes();
     let mut out: Vec<u8> = Vec::new();
-    let mut i = if(b.len() >= 2 and { int(b[0]) == 34 }) { 1 } else { 0 };
-    let end = if(b.len() >= 2 and { int(b[b.len() - 1]) == 34 }) { b.len() - 1 } else { b.len() };
-    while({ i < end }) {
-        let c = int(b[i]);
-        if(c == 92 and { i + 1 < end }) {
-            let n = int(b[i + 1]);
-            if(n == 110) { Vec::push(&mut out, 10u8) }
-            else if(n == 114) { Vec::push(&mut out, 13u8) }
-            else if(n == 116) { Vec::push(&mut out, 9u8) }
-            else if(n == 48) { Vec::push(&mut out, 0u8) }
-            else { Vec::push(&mut out, b[i + 1]) };
-            i = i + 2
-        } else {
-            Vec::push(&mut out, b[i]);
-            i = i + 1
-        }
-    };
-    out
+    if(b.len() >= 3 and { int(b[0]) == 114 }) {
+        // Raw string `r"..."` or `r#"..."#`
+        let mut hashes = 0;
+        let mut i = 1;
+        while({ i < b.len() and { int(b[i]) == 35 } }) { hashes = hashes + 1; i = i + 1 };
+        if(i < b.len() and { int(b[i]) == 34 }) { i = i + 1 } else { () };
+        let end = if(b.len() >= i + 1 + hashes) { b.len() - 1 - hashes } else { b.len() };
+        while({ i < end }) { Vec::push(&mut out, b[i]); i = i + 1 };
+        out
+    } else {
+        let mut i = if(b.len() >= 2 and { int(b[0]) == 34 }) { 1 } else { 0 };
+        let end = if(b.len() >= 2 and { int(b[b.len() - 1]) == 34 }) { b.len() - 1 } else { b.len() };
+        while({ i < end }) {
+            let c = int(b[i]);
+            if(c == 92 and { i + 1 < end }) {
+                let n = int(b[i + 1]);
+                if(n == 110) { Vec::push(&mut out, 10u8); i = i + 2 }
+                else if(n == 114) { Vec::push(&mut out, 13u8); i = i + 2 }
+                else if(n == 116) { Vec::push(&mut out, 9u8); i = i + 2 }
+                else if(n == 48) { Vec::push(&mut out, 0u8); i = i + 2 }
+                else if(n == 120 and { i + 3 < end }) {
+                    let h1 = hex_val(int(b[i + 2]));
+                    let h2 = hex_val(int(b[i + 3]));
+                    if(h1 >= 0 and { h2 >= 0 }) { Vec::push(&mut out, (h1 * 16 + h2) as u8); i = i + 4 }
+                    else { Vec::push(&mut out, b[i + 1]); i = i + 2 }
+                } else if(n == 117 and { i + 2 < end } and { int(b[i + 2]) == 123 }) {
+                    let mut k = i + 3;
+                    let mut cp = 0;
+                    while({ k < end and { int(b[k]) != 125 } }) {
+                        let hv = hex_val(int(b[k]));
+                        if(hv >= 0) { cp = cp * 16 + hv } else { () };
+                        k = k + 1
+                    };
+                    push_utf8_cp(&mut out, cp);
+                    i = if(k < end) { k + 1 } else { end }
+                } else { Vec::push(&mut out, b[i + 1]); i = i + 2 }
+            } else {
+                Vec::push(&mut out, b[i]);
+                i = i + 1
+            }
+        };
+        out
+    }
 }
 
 fn lower_str_lit(le: &LowerEnv, anf: &mut OpenAnf, raw: &str) -> (Atom, usize) / {CoreEmit} {
@@ -1380,19 +1512,19 @@ fn scalar_bits_of_store(cx: &Cx, le: &LowerEnv, st: usize) -> Option<(i128, Bool
     }
 }
 
-fn ensure_const_fn(p: &Source, cx: &mut Cx, le: &mut LowerEnv, cdecl: usize) -> (usize, usize) / {CoreEmit, LowerErr} {
+fn ensure_const_fn(p: &Source, cx: &mut Cx, le: &mut LowerEnv, cdecl: usize) -> (usize, usize, usize) / {CoreEmit, LowerErr} {
+    let cty_s = const_type(p, cx, cdecl);
+    let rty = lower_ty(p, cx, le, cty_s);
     let key = String::from("c:") + cdecl.to_string().as_str();
     match(HashMap::get(&le.fn_specs, &key)) {
-        Some(pair) => *pair,
+        Some(pair) => let (id, fty) = *pair; (id, fty, rty),
         None =>
-            let sig = fn_sig(p, cx, cdecl);
-            let rty = lower_ty(p, cx, le, sig.ty);
             let fty = emit_ty(Ty::Fn(empty(), rty, empty(), false, false, empty()));
             let dref = &p.decls[cdecl];
             let id = reserve_fn(String::from("%const_") + clone(&dref.global).as_str());
             HashMap::insert(&mut le.fn_specs, key, (id, fty));
-            Vec::push(&mut le.todo, WorkItem { decl: cdecl, impl_fn_idx: NONE, spec_id: id, fn_ty_store: sig.ty, rigids: Vec::new(), params: Vec::new(), self_ty_store: NONE });
-            (id, fty)
+            Vec::push(&mut le.todo, WorkItem { decl: cdecl, impl_fn_idx: NONE, spec_id: id, fn_ty_store: cty_s, rigids: Vec::new(), params: Vec::new(), self_ty_store: NONE });
+            (id, fty, rty)
     }
 }
 
@@ -1514,11 +1646,40 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
         }
     } else if(k == Kind::TypePathExpr) {
         let csty = node_store_ty(le, fc.file, n);
-        match(resolve_type_path(p, cx, le, fc, n, csty)) {
-            Some((fid, fty)) =>
-                let a = anf_closure(anf, fid, Vec::new(), fty);
-                (a, fty),
-            None => abort_lower(String::from("direct: unresolved type path expr"))
+        let mtok = last_name_token(t, n);
+        let mtxt = if(mtok != NONE) { Tree::token_text(t, mtok) } else { "" };
+        if(mtxt == "VALUE") {
+            match(known_value_in_env(cx, le, t, n)) {
+                Some(v) => (Atom::Int(v), le.int_ty),
+                None => abort_at(p, fc.file, if(mtok != NONE) { t.tokens[mtok].start } else { 0 }, String::from("direct: unresolved Known::VALUE"))
+            }
+        } else {
+            match(resolve_type_path(p, cx, le, fc, n, csty)) {
+                Some((fid, fty)) =>
+                    let a = anf_closure(anf, fid, Vec::new(), fty);
+                    (a, fty),
+                None =>
+                    let kids = Tree::children(t, n);
+                    let htxt = if(kids.len() > 0) {
+                        let htok = last_name_token(t, kids[0]);
+                        if(htok != NONE) { Tree::token_text(t, htok) } else { "" }
+                    } else { "" };
+                    let want_g = String::from(htxt) + "::" + mtxt;
+                    let mut found_c = NONE;
+                    let mut ci = 0;
+                    while({ found_c == NONE and { ci < p.decls.len() } }) {
+                        if(p.decls[ci].kind == K_CONST and { p.decls[ci].name.as_str() == mtxt } and { p.decls[ci].own_type.as_str() == htxt or { p.decls[ci].global.as_str() == want_g.as_str() } }) {
+                            found_c = ci
+                        } else { () };
+                        ci = ci + 1
+                    };
+                    if(found_c != NONE) {
+                        let (cid, cfty, rty) = ensure_const_fn(p, cx, le, found_c);
+                        let clo = anf_closure(anf, cid, Vec::new(), cfty);
+                        let a = anf_call(anf, clo, Vec::new(), false, rty);
+                        (a, rty)
+                    } else { abort_at(p, fc.file, if(mtok != NONE) { t.tokens[mtok].start } else { 0 }, String::from("direct: unresolved type path expr ") + want_g.as_str()) }
+            }
         }
     } else if(k == Kind::NameExpr or { k == Kind::QualifiedExpr }) {
         let tok = last_name_token(t, n);
@@ -1564,11 +1725,15 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                         let a = anf_let(anf, Rhs::Construct(le.false_tag, as_), ty);
                         (a, ty)
                     } else if(dk == K_CONST) {
-                        let (cid, cfty) = ensure_const_fn(p, cx, le, d);
-                        let rty = node_ty(p, cx, le, fc.file, n);
+                        let (cid, cfty, rty) = ensure_const_fn(p, cx, le, d);
                         let clo = anf_closure(anf, cid, Vec::new(), cfty);
                         let a = anf_call(anf, clo, Vec::new(), false, rty);
                         (a, rty)
+                    } else if(dk == K_METHOD and { p.decls[d].constant } and { dnm == "VALUE" }) {
+                        match(known_value_in_env(cx, le, t, n)) {
+                            Some(v) => (Atom::Int(v), le.int_ty),
+                            None => abort_at(p, fc.file, start, String::from("direct: unresolved Known::VALUE"))
+                        }
                     } else { abort_at(p, fc.file, start, String::from("unsupported decl ref ") + txt) },
                 None =>
                     if(txt == "true") { lower_bool(le, anf, true) }
@@ -1922,42 +2087,166 @@ fn lower_borrow_temp(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx,
 
 fn lower_record(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, n: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
     let t = ftree(p, fc.file);
+    let (n_start, _) = Tree::span(t, n);
     let rty_s = node_store_ty(le, fc.file, n);
-    let rty = lower_ty(p, cx, le, rty_s);
     let x0 = resolve_store_ty(cx, le, rty_s);
-    if(x0 == NONE or { cx.s.nodes[x0].k != T_CON }) { abort_lower(String::from("record of non-struct")) } else {
+    // Resolve constructor decl from AST head first (handles `Self { .. }`, enum record variants `E::V { .. }`, and `const` records!).
+    let head_opt = match(Tree::child(t, n, Kind::NameExpr)) {
+        Some(h) => Some(h),
+        None => Tree::child(t, n, Kind::QualifiedExpr)
+    };
+    let head_tok = match(head_opt) {
+        Some(h) => last_name_token(t, h),
+        None =>
+            let own = Tree::own_tokens(t, n);
+            let mut ht = NONE;
+            let mut oi = 0;
+            while({ oi < own.len() }) {
+                if(t.tokens[own[oi]].kind == TokenKind::Ident) { ht = own[oi] } else { () };
+                oi = oi + 1
+            };
+            ht
+    };
+    let mut cd = NONE;
+    if(head_tok != NONE) {
+        let htxt = Tree::token_text(t, head_tok);
+        if(htxt == "Self" and { le.cur_self_ty != NONE }) {
+            let cur_st = le.cur_self_ty;
+            let sx = resolve_store_ty(cx, le, cur_st);
+            if(sx != NONE and { cx.s.nodes[sx].k == T_CON }) {
+                let cdecls = ctors_of_type(le, cx.s.heads[cx.s.nodes[sx].h].decl);
+                if(cdecls.len() > 0) { cd = cdecls[0] } else { () }
+            } else { () }
+        } else {
+            match(refers_at(p, fc.file, t.tokens[head_tok].start)) {
+                Some(Target::Declared(d)) =>
+                    if(p.decls[d].kind == K_CTOR) { cd = d }
+                    else if(p.decls[d].kind == K_TYPE) {
+                        let cdecls = ctors_of_type(le, d);
+                        if(cdecls.len() > 0) { cd = cdecls[0] } else { () }
+                    } else { () },
+                _ => ()
+            }
+        }
+    } else { () };
+    if(cd == NONE and { x0 != NONE } and { cx.s.nodes[x0].k == T_CON }) {
         let decl = cx.s.heads[cx.s.nodes[x0].h].decl;
         let cdecls = ctors_of_type(le, decl);
-        if(cdecls.len() == 0) { abort_lower(String::from("record struct has no constructor")) } else {
-            let cd = cdecls[0];
-            let tag = ctor_tag_of(p, le, cd);
-            let fnames = &p.decls[cd].fields;
-            let mut vals: Vec<Atom> = Vec::new();
-            let mut k = 0;
-            while({ k < fnames.len() }) { Vec::push(&mut vals, Atom::Int(0i128)); k = k + 1 };
-            let kids = Tree::children(t, n);
-            k = 0;
-            while({ k < kids.len() }) {
-                if(Tree::kind(t, kids[k]) == Kind::RecordField) {
-                    let own = Tree::own_tokens(t, kids[k]);
-                    let es = expr_kids(t, kids[k]);
-                    if(own.len() > 0 and { es.len() > 0 }) {
-                        let fnm = Tree::token_text(t, own[0]);
-                        let (va, _) = lower_expr(p, cx, le, fc, anf, es[0]);
-                        let mut fi = 0;
-                        while({ fi < fnames.len() }) {
-                            if(fnames[fi].as_str() == fnm) { Vec::replace(&mut vals, fi, va); () } else { () };
-                            fi = fi + 1
+        if(cdecls.len() > 0) { cd = cdecls[0] } else { () }
+    } else { () };
+    if(cd == NONE) {
+        abort_at(p, fc.file, n_start, String::from("record of non-struct"))
+    } else {
+        let rty = if(rty_s != NONE) {
+            lower_ty(p, cx, le, rty_s)
+        } else {
+            let owner = if(p.decls[cd].owner != NAMES_NO) { p.decls[cd].owner } else { cd };
+            let tid = type_id_of(le, owner);
+            let dt = emit_ty(Ty::Data(tid, empty()));
+            let no_st: Vec<usize> = Vec::new();
+            ensure_data(p, cx, le, owner, &no_st, empty(), dt);
+            dt
+        };
+        let tag = ctor_tag_of(p, le, cd);
+        let fnames = &p.decls[cd].fields;
+        let mut vals: Vec<Atom> = Vec::new();
+        let mut k = 0;
+        while({ k < fnames.len() }) { Vec::push(&mut vals, Atom::Int(0i128)); k = k + 1 };
+        let kids = Tree::children(t, n);
+        k = 0;
+        while({ k < kids.len() }) {
+            if(Tree::kind(t, kids[k]) == Kind::RecordField) {
+                let own = Tree::own_tokens(t, kids[k]);
+                let es = expr_kids(t, kids[k]);
+                if(own.len() > 0) {
+                    let fnm = Tree::token_text(t, own[0]);
+                    let va = if(es.len() > 0) {
+                        let (v0, _) = lower_expr(p, cx, le, fc, anf, es[0]);
+                        v0
+                    } else {
+                        // Field shorthand `S { x, y }`
+                        match(refers_at(p, fc.file, t.tokens[own[0]].start)) {
+                            Some(Target::Binding(lid)) =>
+                                match(bind_lookup(fc, lid)) {
+                                    Some(b) =>
+                                        if(b.is_cell) {
+                                            let mut la = Vec::new(); Vec::push(&mut la, Atom::Var(b.slot));
+                                            anf_mem(anf, MemOp::Load, la)
+                                        } else { Atom::Var(b.slot) },
+                                    None => abort_at(p, fc.file, t.tokens[own[0]].start, String::from("record shorthand unbound local ") + fnm)
+                                },
+                            Some(Target::Declared(d)) =>
+                                if(p.decls[d].kind == K_CONST) {
+                                    let (cid, cfty, crty) = ensure_const_fn(p, cx, le, d);
+                                    let clo = anf_closure(anf, cid, Vec::new(), cfty);
+                                    anf_call(anf, clo, Vec::new(), false, crty)
+                                } else { abort_at(p, fc.file, t.tokens[own[0]].start, String::from("record shorthand unsupported decl ") + fnm) },
+                            None => abort_at(p, fc.file, t.tokens[own[0]].start, String::from("record shorthand unresolved ") + fnm)
                         }
-                    } else { () }
-                } else { () };
-                k = k + 1
-            };
-            let as_ = emit_atoms(vals);
-            let a = anf_let(anf, Rhs::Construct(tag, as_), rty);
-            (a, rty)
-        }
+                    };
+                    let mut fi = 0;
+                    while({ fi < fnames.len() }) {
+                        if(fnames[fi].as_str() == fnm) { Vec::replace(&mut vals, fi, va); () } else { () };
+                        fi = fi + 1
+                    }
+                } else { () }
+            } else { () };
+            k = k + 1
+        };
+        let as_ = emit_atoms(vals);
+        let a = anf_let(anf, Rhs::Construct(tag, as_), rty);
+        (a, rty)
     }
+}
+
+fn lower_result_else(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, lhs_n: usize, rhs_n: usize, rty: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    let t = ftree(p, fc.file);
+    let (va, vty) = lower_expr(p, cx, le, fc, anf, lhs_n);
+    let (cap_atoms, cap_tys, inner_binds) = capture_env(fc);
+    let nc = cap_atoms.len();
+    let fid = fc.next_id; fc.next_id = fid + 1;
+    let mut ofn = open_fn(String::from("%else_") + fid.to_string().as_str());
+    // Clause 0: `Ok(v) => v`
+    let mut ok_sub = Vec::new(); Vec::push(&mut ok_sub, emit_pat(Pat::Bind));
+    let ok_s = emit_nums(ok_sub);
+    let mut p0s = Vec::new(); Vec::push(&mut p0s, emit_pat(Pat::Ctor(le.true_tag, ok_s)));
+    let oc0 = open_clause(p0s);
+    let b0 = anf_ret(open_anf(2 + nc), Atom::Var(1 + nc));
+    let (c0, h0) = close_clause(oc0, b0);
+    push_fn_clause(&mut ofn, c0, h0);
+    // Clause 1: `Err(e) => fallback`
+    let mut err_sub = Vec::new(); Vec::push(&mut err_sub, emit_pat(Pat::Bind));
+    let err_s = emit_nums(err_sub);
+    let mut p1s = Vec::new(); Vec::push(&mut p1s, emit_pat(Pat::Ctor(le.false_tag, err_s)));
+    let oc1 = open_clause(p1s);
+    let mut fc1 = FnCtx { file: fc.file, binds: shift_binds(&inner_binds, 1), eff: copy_row(&fc.eff), next_id: fc.next_id };
+    let rk = Tree::kind(t, rhs_n);
+    let b1 = if(rk == Kind::Block) {
+        lower_block_tail(p, cx, le, &mut fc1, open_anf(2 + nc), rhs_n)
+    } else {
+        let mut a1 = open_anf(2 + nc);
+        let (fa, fty) = lower_expr(p, cx, le, &mut fc1, &mut a1, rhs_n);
+        let raw_rst = node_store_ty(le, fc.file, rhs_n);
+        let rst = resolve_store_ty(cx, le, raw_rst);
+        let wants_arg = rst == NONE or { cx.s.nodes[rst].k != T_FN } or { cx.s.nodes[rst].n > 0 };
+        let mut cargs = Vec::new();
+        if(wants_arg) { Vec::push(&mut cargs, Atom::Var(1 + nc)) } else { () };
+        let res = anf_call(&mut a1, fa, cargs, fn_ty_is_never(fty), rty);
+        anf_ret(replace(&mut a1, open_anf(0)), res)
+    };
+    fc.next_id = fc1.next_id;
+    let (c1, h1) = close_clause(oc1, b1);
+    push_fn_clause(&mut ofn, c1, h1);
+    let mut fps = Vec::new(); Vec::push(&mut fps, vty);
+    let fn_id = close_fn(ofn, cap_tys, fps, rty, copy_row(&fc.eff));
+    let mut fps2 = Vec::new(); Vec::push(&mut fps2, vty);
+    let fp_s = emit_ty_list(fps2);
+    let eff_s = emit_row(copy_row(&fc.eff));
+    let fty = emit_ty(Ty::Fn(fp_s, rty, eff_s, false, false, empty()));
+    let clo = anf_closure(anf, fn_id, cap_atoms, fty);
+    let mut margs = Vec::new(); Vec::push(&mut margs, va);
+    let res = anf_call(anf, clo, margs, fn_ty_is_never(fty), rty);
+    (res, rty)
 }
 
 fn lower_binary(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, n: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
@@ -1968,18 +2257,21 @@ fn lower_binary(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
         let op = Tree::token_text(t, own[0]);
         let rty = node_ty(p, cx, le, fc.file, n);
         if(op == "else") {
-            // `if(cond) { then } else { else_ }` parses as `BinaryExpr(CallExpr(if, [cond, then]), "else", else_)`
-            if(Tree::kind(t, es[0]) == Kind::CallExpr) {
+            // `if(cond) { then } else { else_ }` fast path, else general `Result<B, X> else fallback`.
+            let is_if_else = if(Tree::kind(t, es[0]) == Kind::CallExpr) {
                 let lkids = Tree::children(t, es[0]);
                 let largs = collect_call_args(t, es[0]);
-                let is_if = lkids.len() > 0 and {
+                lkids.len() > 0 and { largs.len() == 2 } and {
                     let ltok = last_name_token(t, lkids[0]);
                     ltok != NONE and { Tree::token_text(t, ltok) == "if" }
-                };
-                if(is_if and { largs.len() == 2 }) {
-                    lower_if(p, cx, le, fc, anf, largs[0], largs[1], es[1], rty)
-                } else { abort_lower(String::from("direct: malformed `else` left operand")) }
-            } else { abort_lower(String::from("direct: `else` without `if`")) }
+                }
+            } else { false };
+            if(is_if_else) {
+                let largs = collect_call_args(t, es[0]);
+                lower_if(p, cx, le, fc, anf, largs[0], largs[1], es[1], rty)
+            } else {
+                lower_result_else(p, cx, le, fc, anf, es[0], es[1], rty)
+            }
         } else if(op == "and") {
             let bty = le.bool_ty;
             if(Tree::kind(t, es[0]) == Kind::IsExpr) {
@@ -2126,6 +2418,8 @@ enum CallTarget {
     CBoolFromInt,
     CMem(MemOp),
     CMemPtrTag(MemOp),
+    CMemFixedAt,
+    CTransmute,
     CHost(usize)
 }
 impl Use<[0, *]> for CallTarget {}
@@ -2153,8 +2447,8 @@ fn is_direct_place(p: &Source, cx: &Cx, le: &LowerEnv, fc: &FnCtx, t: &Tree, n: 
 
 fn emit_call_target(le: &LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, target: CallTarget, mut vals: Vec<Atom>, val_tys: &Vec<usize>, rty: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
     match(target) {
-        CallTarget::CFn(fa, _) =>
-            let a = anf_call(anf, fa, replace(&mut vals, Vec::new()), false, rty);
+        CallTarget::CFn(fa, fty) =>
+            let a = anf_call(anf, fa, replace(&mut vals, Vec::new()), fn_ty_is_never(fty), rty);
             (a, rty),
         CallTarget::CCtor(tag) =>
             let as_ = emit_atoms(replace(&mut vals, Vec::new()));
@@ -2188,6 +2482,16 @@ fn emit_call_target(le: &LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, target: Ca
             Vec::push(&mut vals, Atom::Int(le.ptr_mut_tag as i128));
             let a = anf_mem(anf, mop, replace(&mut vals, Vec::new()));
             (a, rty),
+        CallTarget::CMemFixedAt =>
+            Vec::push(&mut vals, Atom::Int(-1i128));
+            let a = anf_mem(anf, MemOp::Focus, replace(&mut vals, Vec::new()));
+            (a, rty),
+        CallTarget::CTransmute =>
+            if(rty == le.unit_ty) { lower_unit(le, anf) }
+            else if(vals.len() > 0) {
+                let a = anf_let(anf, Rhs::Atom(vals[0]), rty);
+                (a, rty)
+            } else { lower_unit(le, anf) },
         CallTarget::CHost(hid) =>
             let a = anf_host(anf, hid, replace(&mut vals, Vec::new()), rty);
             (a, rty)
@@ -2394,6 +2698,22 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
         } else if(cname == "not" and { args.len() == 1 }) {
             let (ba, _) = lower_expr(p, cx, le, fc, anf, args[0]);
             lower_not_val(le, fc, anf, ba)
+        } else if(cname == "fixed_len_at" and { args.len() == 1 }) {
+            let arg_st = node_store_ty(le, fc.file, args[0]);
+            let arg_deep = resolve_deep(cx, le, arg_st, 0);
+            let base_st = strip_refs_store(cx, le, arg_deep);
+            let n_opt = if(base_st != NONE and { cx.s.nodes[base_st].k == T_CON } and { cx.s.nodes[base_st].n > 1 }) {
+                let n_st = cx.s.kids[cx.s.nodes[base_st].a + 1];
+                type_nat_val(cx, le, n_st, 0)
+            } else { None };
+            match(n_opt) {
+                Some(nv) =>
+                    let mut cargs = Vec::new(); Vec::push(&mut cargs, Atom::Int(nv));
+                    let cas = emit_atoms(cargs);
+                    let a = anf_let(anf, Rhs::Prim(Prim::Cast(-64i128, true), cas), rty);
+                    (a, rty),
+                None => lower_call_args_rec(p, cx, le, fc, anf, CallTarget::CPrim(Prim::Fixed(4)), &args, 0, Vec::new(), Vec::new(), NONE, rty)
+            }
         } else if(ck == Kind::FieldExpr) {
             // Dot-method call: `recv.method(args...)` -> static monomorphic method dispatch!
             let fes = expr_kids(t, callee);
@@ -2450,10 +2770,23 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                 None => abort_at(p, fc.file, if(tok != NONE) { t.tokens[tok].start } else { 0 }, String::from("direct: unresolved type path call ") + cname)
             }
         } else {
-            let special: Option<(CallTarget, usize)> = if(tok != NONE) {
+            let is_defined_fn = if(tok != NONE) {
+                match(refers_at(p, fc.file, t.tokens[tok].start)) {
+                    Some(Target::Binding(_)) => true,
+                    Some(Target::Declared(d)) =>
+                        (p.decls[d].kind == K_FN or { p.decls[d].kind == K_BLOCK_FN })
+                        and { p.decls[d].file != NAMES_NO }
+                        and { Tree::kind(ftree(p, p.decls[d].file), p.decls[d].node) != Kind::ExternFn }
+                        and { Tree::fn_body(ftree(p, p.decls[d].file), p.decls[d].node).is_some() },
+                    _ => false
+                }
+            } else { false };
+            let special: Option<(CallTarget, usize)> = if(tok != NONE and { not(is_defined_fn) }) {
                 if(cname == "replace" and { args.len() == 2 }) { Some((CallTarget::CSwap, NONE)) }
                 else if(cname == "overwrite" and { args.len() == 2 }) { Some((CallTarget::CMem(MemOp::Store), NONE)) }
                 else if(cname == "read_out" and { args.len() == 1 }) { Some((CallTarget::CMem(MemOp::Load), NONE)) }
+                else if(cname == "fixed_at" and { args.len() == 2 }) { Some((CallTarget::CMemFixedAt, NONE)) }
+                else if(cname == "transmute" and { args.len() == 1 }) { Some((CallTarget::CTransmute, NONE)) }
                 else if(cname == "fixed_make") { Some((CallTarget::CCtor(FIXED_BASE + args.len()), NONE)) }
                 else if(cname == "bool" and { args.len() == 1 }) { Some((CallTarget::CBoolFromInt, NONE)) }
                 else {
@@ -2596,7 +2929,7 @@ fn lower_is_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf
         let fty = emit_ty(Ty::Fn(fp_s, rty, eff_s, false, false, empty()));
         let clo = anf_closure(anf, fn_id, cap_atoms, fty);
         let mut cargs = Vec::new(); Vec::push(&mut cargs, sa);
-        let res = anf_call(anf, clo, cargs, false, rty);
+        let res = anf_call(anf, clo, cargs, fn_ty_is_never(fty), rty);
         (res, rty)
     }
 }
@@ -2683,7 +3016,7 @@ fn lower_if(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mu
     let fty = emit_ty(Ty::Fn(fp_s, rty, eff_s, false, false, empty()));
     let clo = anf_closure(anf, fn_id, cap_atoms, fty);
     let mut cargs = Vec::new(); Vec::push(&mut cargs, ca);
-    let res = anf_call(anf, clo, cargs, false, rty);
+    let res = anf_call(anf, clo, cargs, fn_ty_is_never(fty), rty);
     (res, rty)
     }
 }
@@ -2954,11 +3287,20 @@ fn lower_pat(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, n: usiz
     } else if(k == Kind::LitPat) {
         let own = Tree::own_tokens(t, n);
         if(own.len() > 0) {
-            let ltok = own[own.len() - 1];
-            let ltk = t.tokens[ltok].kind;
-            let ltxt = Tree::token_text(t, ltok);
-            let v = if(ltk == TokenKind::Char or { ltk == TokenKind::Byte }) { parse_char_lit(ltxt) } else { parse_int_lit(ltxt) };
-            emit_pat(Pat::Int(v))
+            let mut neg = false;
+            let mut ltok = NONE;
+            let mut li = 0;
+            while({ li < own.len() }) {
+                if(Tree::token_text(t, own[li]) == "-") { neg = true } else { ltok = own[li] };
+                li = li + 1
+            };
+            if(ltok != NONE) {
+                let ltk = t.tokens[ltok].kind;
+                let ltxt = Tree::token_text(t, ltok);
+                let v0 = if(ltk == TokenKind::Char or { ltk == TokenKind::Byte }) { parse_char_lit(ltxt) } else { parse_int_lit(ltxt) };
+                let v = if(neg) { 0i128 - v0 } else { v0 };
+                emit_pat(Pat::Int(v))
+            } else { emit_pat(Pat::Wild) }
         } else { emit_pat(Pat::Wild) }
     } else if(k == Kind::RestPat) {
         emit_pat(Pat::Wild)
@@ -3221,7 +3563,7 @@ fn lower_ref_match(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, a
     let fty = emit_ty(Ty::Fn(fp_s, rty, eff_s, false, false, empty()));
     let clo = anf_closure(anf, fn_id, cap_atoms, fty);
     let mut cargs = Vec::new(); Vec::push(&mut cargs, tag_a);
-    let res = anf_call(anf, clo, cargs, false, rty);
+    let res = anf_call(anf, clo, cargs, fn_ty_is_never(fty), rty);
     (res, rty)
 }
 
@@ -3236,7 +3578,15 @@ fn lower_match(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
     let mut ri = 0;
     while({ ri < arms.len() }) {
         let ps = pat_kids(t, arms[ri]);
-        if(ps.len() > 0 and { Tree::kind(t, ps[0]) == Kind::RefPat }) { has_ref_pat = true } else { () };
+        if(ps.len() > 0) {
+            let pk = Tree::kind(t, ps[0]);
+            if(pk == Kind::RefPat or { pk == Kind::CtorPat } or { pk == Kind::RecordPat }) {
+                has_ref_pat = true
+            } else if(pk == Kind::NamePat) {
+                let tok = last_name_token(t, ps[0]);
+                if(tok != NONE and { local_at(p, fc.file, t.tokens[tok].start).is_none() }) { has_ref_pat = true } else { () }
+            } else { () }
+        } else { () };
         ri = ri + 1
     };
     if(is_ref_scrut and { has_ref_pat }) {
@@ -3246,7 +3596,9 @@ fn lower_match(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
         let nc = cap_atoms.len();
         let fid = fc.next_id;
         fc.next_id = fid + 1;
-        let mut ofn = open_fn(String::from("%match_") + fid.to_string().as_str());
+        let (m_at, _) = Tree::span(t, arms_n);
+        let (m_ln, _) = Tree::line_col_at(t, m_at);
+        let mut ofn = open_fn(String::from("%match_") + fid.to_string().as_str() + "@" + m_ln.to_string().as_str());
         let mut i = 0;
         while({ i < arms.len() }) {
             let arm = arms[i];
@@ -3356,7 +3708,7 @@ fn lower_match(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
         let fty = emit_ty(Ty::Fn(fp_s, rty, eff_s, false, false, empty()));
         let clo = anf_closure(anf, fn_id, cap_atoms, fty);
         let mut cargs = Vec::new(); Vec::push(&mut cargs, sa);
-        let res = anf_call(anf, clo, cargs, false, rty);
+        let res = anf_call(anf, clo, cargs, fn_ty_is_never(fty), rty);
         (res, rty)
     }
 }
@@ -4084,7 +4436,7 @@ fn lower_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
                     let lfty = emit_ty(Ty::Fn(lp_s, res_ty, leff_s, false, false, empty()));
                     let clo = anf_closure(anf, fn_id, cap_atoms, lfty);
                     let mut cargs = Vec::new(); Vec::push(&mut cargs, va);
-                    let out = anf_call(anf, clo, cargs, false, res_ty);
+                    let out = anf_call(anf, clo, cargs, fn_ty_is_never(lfty), res_ty);
                     early = Some((out, res_ty))
                 }
                 }
@@ -4183,7 +4535,18 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
         let oc = open_clause(Vec::new());
         let mut anf = open_anf(0);
         let es = expr_kids(ftree(p, f), nd);
-        let (v, _) = if(es.len() > 0) { lower_expr(p, cx, le, &mut fc, &mut anf, es[0]) } else { lower_unit(le, &mut anf) };
+        let (v0, vty0) = if(es.len() > 0) { lower_expr(p, cx, le, &mut fc, &mut anf, es[0]) } else { lower_unit(le, &mut anf) };
+        let v = if(vty0 != rty) {
+            match(scalar_bits_of_store(cx, le, fn_ty_store)) {
+                Some((bits, is_fl)) =>
+                    if(not(is_fl)) {
+                        let mut cargs = Vec::new(); Vec::push(&mut cargs, v0);
+                        let cas = emit_atoms(cargs);
+                        anf_let(&mut anf, Rhs::Prim(Prim::Cast(bits, true), cas), rty)
+                    } else { v0 },
+                None => v0
+            }
+        } else { v0 };
         let body_tm = anf_ret(replace(&mut anf, open_anf(0)), v);
         let (cid, hs) = close_clause(oc, body_tm);
         push_fn_clause(&mut ofn, cid, hs);
@@ -4521,7 +4884,14 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
         emit_op(o) => Vec::push(&mut types.ops, o); (),
         record_ctor_name(tag, name) =>
             while({ ctors.len() <= tag }) { Vec::push(&mut ctors, String::new()) };
-            Vec::replace(&mut ctors, tag, name); ()
+            Vec::replace(&mut ctors, tag, name); (),
+        fn_ty_is_never(fty) =>
+            if(fty < types.tys.len()) {
+                match(types.tys[fty]) {
+                    Ty::Fn(_, r, _, _, _, _) => if(r < types.tys.len()) { match(types.tys[r]) { Ty::Never => true, _ => false } } else { false },
+                    _ => false
+                }
+            } else { false }
     };
     DirectOut {
         program: replace(&mut prog, new_program()),
