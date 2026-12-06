@@ -11,7 +11,6 @@
 mod ecs;
 
 use ecs::{App, World, Entity, With};
-use core::option::is_none;
 
 struct Position(i64)
 struct Velocity(i64)
@@ -21,7 +20,7 @@ fn flag(b: Bool) / Console { if(b) { say(1) } else { say(0) } }
 
 fn main() -> i64 {
     let mut world = App::new().register<Position>().register<Velocity>().register<Tag>().build().into_world();
-    flag(is_none(world.query<(&Position,)>().single()));
+    flag(world.query<(&Position,)>().single().is_none());
     let a = world.spawn_bundle(());
     discard(world.insert(a, Position(1)));
     discard(world.insert(a, Velocity(2)));
@@ -29,8 +28,8 @@ fn main() -> i64 {
     say(match(world.query<(&Position,)>().single()) { Some((p,)) => p.0, None => 0 });
     let b = world.spawn_bundle(());
     discard(world.insert(b, Position(10)));
-    flag(is_none(world.query<(&Position,)>().single()));
-    flag(is_none(world.query_filtered<(&Position,), (With<Tag>,)>().single()));
+    flag(world.query<(&Position,)>().single().is_none());
+    flag(world.query_filtered<(&Position,), (With<Tag>,)>().single().is_none());
     discard(world.insert(a, Tag));
     say(match(world.query_filtered<(&Position, &Velocity), (With<Tag>,)>().single()) { Some((p, v)) => if(p.0 + v.0 == 6) { 0 } else { 1 }, None => 1 });
     0

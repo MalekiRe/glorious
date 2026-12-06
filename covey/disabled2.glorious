@@ -29,8 +29,6 @@
 // 0
 mod ecs;
 
-use core::option::{is_some, is_none};
-
 use ecs::{App, World, Entity, Commands, Query, Disabled, HiddenBy, ChildOf, With, MayHave};
 
 struct Update
@@ -78,7 +76,7 @@ fn main() -> i64 {
     world.enable_subtree<ChildOf>(root);
     // What was hidden on its own stays hidden.
     let shown = world.query<(&Hp,)>().count();
-    say(shown + (if(is_some(world.get<Disabled>(closed))) { 1 } else { 0 }));
+    say(shown + (if(world.get<Disabled>(closed).is_some()) { 1 } else { 0 }));
     say("--");
 
     let mut app = App::new().register<Hp>().register<Disabled>().register<HiddenBy>().relation<ChildOf>().insert_resource(Seen(0))

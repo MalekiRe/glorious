@@ -20,7 +20,6 @@
 mod ecs;
 
 use ecs::{App, World, Entity, Query, Single, Has, Without, Changed, parallel};
-use core::option::is_none;
 
 use std::vec::{Vec};
 
@@ -53,14 +52,14 @@ fn touch_stunned(q: &mut Query<(&mut Stunned,), ()>) { q.for_each() { (s,) => di
 fn through_query<S>(world: &mut World<S>, es: Vec<Entity>) / Console where S: ecs::Get<Position>, S: ecs::Get<Velocity>, S: ecs::Hidden<(&mut Position, &Velocity), ()> {
     let mut query = world.query<(&mut Position, &Velocity)>();
     flag(match(query.get_mut(es[0])) { Some((mut p, v)) => p.0 = p.0 + v.0; true, None => false });
-    flag(is_none(query.get_mut(es[1])) == false);
-    flag(is_none(query.get_mut(es[2])) == false);
-    flag(is_none(query.get_mut(es[3])) == false)
+    flag(query.get_mut(es[1]).is_some());
+    flag(query.get_mut(es[2]).is_some());
+    flag(query.get_mut(es[3]).is_some())
 }
 fn untagged<S>(world: &mut World<S>, moving: Entity, tagged: Entity) / Console where S: ecs::Get<Position>, S: ecs::Get<Tag>, S: ecs::Hidden<(&Position,), (Without<Tag>,)> {
     let mut untagged = world.query_filtered<(&Position,), (Without<Tag>,)>();
     say(match(untagged.get_mut(moving)) { Some((p,)) => p.0, None => 0 });
-    flag(is_none(untagged.get_mut(tagged)) == false)
+    flag(untagged.get_mut(tagged).is_some())
 }
 
 fn main() -> i64 {

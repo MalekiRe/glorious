@@ -41,8 +41,6 @@
 // 0
 mod ecs;
 
-use core::option::{is_some, is_none};
-
 use ecs::{App, World, Entity, Query, Single, Local, With, Without, Plugin, Sparse, exclusive, exclusive_with, chain};
 
 mod first { pub struct Event(pub i64) }
@@ -133,10 +131,10 @@ fn main() -> i64 {
     app.emit(&Update);
     say(match(app.world.get<Wide>(a)) { Some(w) => w.0, None => 0 });
     say(match(app.world.get<Wide>(b)) { Some(w) => w.0, None => 0 });
-    say(if(is_some(app.world.get<Tag>(a))) { if(is_some(app.world.get<Tag>(b))) { 1 } else { 0 } } else { 0 });
+    say(if(app.world.get<Tag>(a).is_some() and { app.world.get<Tag>(b).is_some() }) { 1 } else { 0 });
     say(match(app.world.get<Total>(total)) { Some(t) => t.0, None => 0 });
     // A sparse column's membership leaves the others' rows in place.
-    say(if(is_some(app.world.remove<Marker>(b))) { 1 } else { 0 });
+    say(if(app.world.remove<Marker>(b).is_some()) { 1 } else { 0 });
     say(match(app.world.get<Wide>(b)) { Some(w) => w.0, None => 0 });
     say(if(app.world.stores<Marker>().sparse) { 1 } else { 0 });
     say("--");

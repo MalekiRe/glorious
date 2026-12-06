@@ -43,7 +43,6 @@
 // 0
 mod ecs;
 
-use core::option::{is_some, is_none};
 use std::vec::range;
 
 use ecs::{App, World, Entity, Query};
@@ -87,7 +86,7 @@ fn main() -> i64 {
         if(i % 5 == 0) { if(not_b(world.despawn(e))) { ok = false } else { () } } else {
             if(i % 2 == 0) { match(world.remove<Velocity>(e)) { Some(v) => if(v.0 != 1000 + i) { ok = false } else { () }, None => ok = false } };
             discard(world.insert(e, Velocity(2000 + i)));
-            if(i % 3 == 0) { if(is_none(world.remove<Tag>(e))) { ok = false } else { () } } else { discard(world.insert(e, Tag)) };
+            if(i % 3 == 0) { if(world.remove<Tag>(e).is_none()) { ok = false } else { () } } else { discard(world.insert(e, Tag)) };
             match(world.insert(e, Position(10 * i))) { Some(p) => if(p.0 != i) { ok = false } else { () }, None => ok = false }
         };
         i = i + 1
@@ -97,9 +96,9 @@ fn main() -> i64 {
     while({ i < 96 }) {
         let e = entities[i as usize];
         if(world.contains(e) != (i % 5 != 0)) { ok = false };
-        if(i % 5 == 0) { if(is_some(world.get<Position>(e))) { ok = false } else { () } } else {
+        if(i % 5 == 0) { if(world.get<Position>(e).is_some()) { ok = false } else { () } } else {
             match(world.get<Position>(e)) { Some(p) => if(p.0 != 2000 + 11 * i) { ok = false } else { () }, None => ok = false };
-            if(is_some(world.get<Tag>(e)) != (i % 3 != 0)) { ok = false } else { () }
+            if(world.get<Tag>(e).is_some() != (i % 3 != 0)) { ok = false } else { () }
         };
         i = i + 1
     };
@@ -115,12 +114,12 @@ fn main() -> i64 {
     discard(second.insert(b, 20));
     flag(a != b);
     flag(second.contains(a));
-    flag(is_none(second.get<i64>(a)));
-    flag(is_none(second.remove<i64>(a)));
+    flag(second.get<i64>(a).is_none());
+    flag(second.remove<i64>(a).is_none());
     flag(second.despawn(a));
     flag(first.despawn(a));
     flag(first.despawn(a));
-    flag(is_some(first.get<i64>(a)));
+    flag(first.get<i64>(a).is_some());
     let fresh = first.spawn_bundle(());
     flag(if(fresh.index == a.index) { fresh.generation != a.generation } else { true });
     discard(first.insert(fresh, 50));

@@ -34,7 +34,7 @@
 // the program runs, each of those calls is a call of a known function.
 
 use std::tuple::{Tuple, nest, Push, Prepend, SplitFirst, Apply};
-use core::option::{as_ref, as_mut, is_none, is_some};
+use core::option::{as_ref, as_mut};
 use core::value::{Default, default, discard};
 use core::iter::{into_iter, next};
 use std::ptr::{Ptr, PtrMut, ptr, ptr_mut, as_const, dangling, dangling_mut};
@@ -1372,7 +1372,7 @@ impl<S> World<S> {
         let mut i = 0;
         while({ i < len_at(&all) }) {
             let e = all[i];
-            if(is_some(remove<HiddenBy, S>(world, e))) { discard(remove<Disabled, S>(world, e)) };
+            if(remove<HiddenBy, S>(world, e).is_some()) { discard(remove<Disabled, S>(world, e)) };
             i = i + 1
         }
     }
@@ -1496,7 +1496,7 @@ impl<S> World<S> {
     // The resource at its type's start, if the world does not have one.
     pub fn init_resource<T: Default>(world: &mut Self) where S: Holds<T> {
         let slot = <S as Holds<T>>::slot_mut(&mut world.columns);
-        if(is_none(as_ref(&*slot))) { *slot = Some(default()) };
+        if(slot.is_none()) { *slot = Some(default()) };
     }
 }
 
@@ -2362,7 +2362,7 @@ impl<Q, N, St> Query<Q, N, St> {
         let mut n = 0;
         let mut i = 0;
         while({ i < len_at(&query.entities) }) {
-            if(is_some(<Q as Item>::item_at(&mut query.store, query.entities[i]))) { n = n + 1 };
+            if(<Q as Item>::item_at(&mut query.store, query.entities[i]).is_some()) { n = n + 1 };
             i = i + 1
         };
         n
@@ -2373,7 +2373,7 @@ impl<Q, N, St> Query<Q, N, St> {
         let mut n = 0;
         let mut i = 0;
         while({ i < len_at(&query.entities) }) {
-            if(is_some(<Q as Item>::item_at(&mut query.store, query.entities[i]))) { n = n + 1; found = Some(query.entities[i]) } else { () };
+            if(<Q as Item>::item_at(&mut query.store, query.entities[i]).is_some()) { n = n + 1; found = Some(query.entities[i]) } else { () };
             i = i + 1
         };
         if(n == 1) { found } else { None }
@@ -3085,7 +3085,7 @@ impl<E, S, ..G, F, O, Lc, Q, N, St, Rest> Fetch<E, S, (..G), F, O, Lc> for (Sing
         let mut found = Vec::new();
         let mut i = 0;
         while({ i < len_at(&all) }) {
-            if(is_some(<Q as Item>::item_at(&mut store, all[i]))) { Vec::push(&mut found, all[i]) };
+            if(<Q as Item>::item_at(&mut store, all[i]).is_some()) { Vec::push(&mut found, all[i]) };
             i = i + 1
         };
         if(len_at(&found) == 1) {
@@ -3227,7 +3227,7 @@ impl<E, S, Q, N, St, Rest> Takes<E, S> for (Singling<Q, N, St>, Rest) where Q: I
         let mut found = Vec::new();
         let mut i = 0;
         while({ i < len_at(&all) }) {
-            if(is_some(<Q as Item>::item_at(&mut store, all[i]))) { Vec::push(&mut found, all[i]) };
+            if(<Q as Item>::item_at(&mut store, all[i]).is_some()) { Vec::push(&mut found, all[i]) };
             i = i + 1
         };
         if(len_at(&found) == 1) {
@@ -3634,7 +3634,7 @@ impl<E, S, ..P, L, Ts, F, Lc> System<E, S> for Sys<F, Lc>
     fn step(sys: &mut Sys<F, Lc>, event: &E, world: &mut World<S>, commands: &mut Commands<S>, at: Stepper) -> Stepper {
         if(at.at == at.target) {
             world.since = if(sys.last > world.tick) { 0 } else { sys.last };
-            let ran = is_some(<L as Fetch<E, S, (), F, (), Lc>>::fetch(event, world, commands, &mut sys.locals, (), &sys.f));
+            let ran = <L as Fetch<E, S, (), F, (), Lc>>::fetch(event, world, commands, &mut sys.locals, (), &sys.f).is_some();
             world.since = 0;
             if(ran) { sys.last = world.tick; world.tick = world.tick + 1 };
             Stepper { at: at.at + 1, target: at.target, kind: 1, flag: ran }
@@ -3644,7 +3644,7 @@ impl<E, S, ..P, L, Ts, F, Lc> System<E, S> for Sys<F, Lc>
         // (A world put in the app's place after the system last ran has a
         // clock of its own: all of it is new to the system.)
         world.since = if(sys.last > world.tick) { 0 } else { sys.last };
-        let ran = is_some(<L as Fetch<E, S, (), F, (), Lc>>::fetch(event, world, commands, &mut sys.locals, (), &sys.f));
+        let ran = <L as Fetch<E, S, (), F, (), Lc>>::fetch(event, world, commands, &mut sys.locals, (), &sys.f).is_some();
         world.since = 0;
         // (One that was not run, for want of what it asks, still sees what
         // changed before.)
@@ -4636,7 +4636,7 @@ impl<G, S, L> ClearGroup<G, S, L> for () { fn clear_group(app: &mut App<S, L>, c
 impl<X, R, G, S, L> ClearGroup<G, S, L> for (Resource<X>, R)
     where X: State, <X as State>::Group: Same<G>, S: Holds<X>, L: Links<X, S, L>, L: Dispatch<OnExit<X>, S>, R: ClearGroup<G, S, L> {
     fn clear_group(app: &mut App<S, L>, commands: &mut Commands<S>) {
-        let active = if(<<X as State>::Group as Same<G>>::same()) { is_some(app.world.resource<X>()) } else { false };
+        let active = if(<<X as State>::Group as Same<G>>::same()) { app.world.resource<X>().is_some() } else { false };
         if(active) {
             <L as Links<X, S, L>>::leave_links(app, commands);
             hooks<OnExit<X>, S, L>(app, &OnExit { none: no_elements() }, commands);
@@ -4651,7 +4651,7 @@ impl<X, R, G, N, S, L> ExitGroup<G, N, S, L> for (Resource<X>, R)
     where X: State, <X as State>::Group: Same<G>, S: Holds<X>, S: Holds<N>, L: Links<X, S, L>,
           L: Dispatch<OnExit<X>, S>, L: Dispatch<OnEnter<N>, S>, L: Dispatch<OnTransition<X, N>, S>, R: ExitGroup<G, N, S, L> {
     fn switch_to(app: &mut App<S, L>, commands: &mut Commands<S>, next: N) {
-        let active = if(<<X as State>::Group as Same<G>>::same()) { is_some(app.world.resource<X>()) } else { false };
+        let active = if(<<X as State>::Group as Same<G>>::same()) { app.world.resource<X>().is_some() } else { false };
         if(active) {
             <L as Links<X, S, L>>::leave_links(app, commands);
             hooks<OnExit<X>, S, L>(app, &OnExit { none: no_elements() }, commands);
@@ -4673,7 +4673,7 @@ impl<G, S, L> LeaveGroup<G, S, L> for () { fn leave_group(app: &mut App<S, L>, c
 impl<X, R, G, S, L> LeaveGroup<G, S, L> for (Resource<X>, R)
     where X: State, <X as State>::Group: Same<G>, S: Holds<X>, L: Dispatch<OnExit<X>, S>, R: LeaveGroup<G, S, L> {
     fn leave_group(app: &mut App<S, L>, commands: &mut Commands<S>) {
-        let active = if(<<X as State>::Group as Same<G>>::same()) { is_some(app.world.resource<X>()) } else { false };
+        let active = if(<<X as State>::Group as Same<G>>::same()) { app.world.resource<X>().is_some() } else { false };
         if(active) {
             hooks<OnExit<X>, S, L>(app, &OnExit { none: no_elements() }, commands);
             discard(app.world.remove_resource<X>())
@@ -4750,13 +4750,13 @@ impl<E, Q, R, G, S> Follows<G, S> for (On<E, Q>, R) where R: Follows<G, S> {
 }
 impl<P, Y, R, G, S> Follows<G, S> for (SubOf<P, Y>, R) where Y: State, <Y as State>::Group: Same<G>, S: Holds<P>, R: Follows<G, S> {
     fn parent_active(world: &World<S>) -> Bool {
-        if(<<Y as State>::Group as Same<G>>::same()) { is_some(world.resource<P>()) } else { <R as Follows<G, S>>::parent_active(world) }
+        if(<<Y as State>::Group as Same<G>>::same()) { world.resource<P>().is_some() } else { <R as Follows<G, S>>::parent_active(world) }
     }
     fn has_parent() -> Bool { if(<<Y as State>::Group as Same<G>>::same()) { true } else { <R as Follows<G, S>>::has_parent() } }
 }
 impl<P, C, R, G, S> Follows<G, S> for (ComputedOf<P, C>, R) where C: State, <C as State>::Group: Same<G>, S: Holds<P>, R: Follows<G, S> {
     fn parent_active(world: &World<S>) -> Bool {
-        if(<<C as State>::Group as Same<G>>::same()) { is_some(world.resource<P>()) } else { <R as Follows<G, S>>::parent_active(world) }
+        if(<<C as State>::Group as Same<G>>::same()) { world.resource<P>().is_some() } else { <R as Follows<G, S>>::parent_active(world) }
     }
     fn has_parent() -> Bool { if(<<C as State>::Group as Same<G>>::same()) { true } else { <R as Follows<G, S>>::has_parent() } }
 }
@@ -4851,7 +4851,7 @@ fn flush<S, L>(app: &mut App<S, L>, commands: Commands<S>) / Console where S: Fi
 }
 
 // A condition that holds while `T` is the active state of its group.
-pub fn in_state<T>() -> fn(Option<&T>) -> Bool / {Console} { fn(state: Option<&T>) -> Bool { is_some(state) } }
+pub fn in_state<T>() -> fn(Option<&T>) -> Bool / {Console} { fn(state: Option<&T>) -> Bool { state.is_some() } }
 
 // Tasks, upstream's `task(|world: AsyncWorld<_>| async move { .. })`: a
 // computation the app keeps from one emit to the next, at its place among
@@ -4990,7 +4990,7 @@ pub fn until<L, F, O, S>(world: &mut AsyncWorld<S>, label: L, f: F) -> O / {Cons
     let mut made = None;
     // (Asked again, at a later dispatch: once a dispatch.)
     let mut again = false;
-    while({ is_none(made) }) {
+    while({ made.is_none() }) {
         let (w, c) = reach(Ask { label: <L as Schedule>::NAME, ready: None, inbox: None, back: replace(&mut world.held, None), once: again });
         let mut w = w;
         let mut c = c;

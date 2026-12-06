@@ -31,7 +31,6 @@ mod ecs;
 
 use ecs::{App, World, Entity, Commands, Query, Single, Relation, OneToMany, ManyToMany, Relates, Sources, to};
 use std::vec::sort;
-use core::option::is_none;
 
 use std::vec::{Vec};
 // A `Vec` with one more at its end.
@@ -86,13 +85,13 @@ fn main() -> i64 {
     say_debug(names(&world, world.sources<DockedAt>(kestrel)));
     discard(world.insert(ship, DockedAt { berth: 5 }.to(osprey)));
     say(docked(&world, ship));
-    flag(is_none(world.get<Sources<DockedAt>>(kestrel)) == false);
+    flag(world.get<Sources<DockedAt>>(kestrel).is_some());
     say_debug(names(&world, world.sources<DockedAt>(osprey)));
     discard(world.remove<Relates<DockedAt>>(ship));
-    flag(is_none(world.get<Sources<DockedAt>>(osprey)) == false);
+    flag(world.get<Sources<DockedAt>>(osprey).is_some());
     discard(world.despawn(kestrel));
     discard(world.insert(ship, DockedAt { berth: 1 }.to(kestrel)));
-    flag(is_none(world.get<Relates<DockedAt>>(ship)) == false);
+    flag(world.get<Relates<DockedAt>>(ship).is_some());
     say("--");
 
     let mut app = App::new().register<Name>().register<Station>().relation<DockedAt>().relation<InSquad>()
@@ -106,7 +105,7 @@ fn main() -> i64 {
     let mut i = 0;
     while({ i < len_at(&ships) }) {
         let ship = ships[i];
-        say((if(is_none(app.world.get<Relates<DockedAt>>(ship))) { 0 } else { 1 }).to_string() + " " + (if(is_none(app.world.get<Relates<InSquad>>(ship))) { 0 } else { 1 }).to_string().as_str());
+        say((if(app.world.get<Relates<DockedAt>>(ship).is_none()) { 0 } else { 1 }).to_string() + " " + (if(app.world.get<Relates<InSquad>>(ship).is_none()) { 0 } else { 1 }).to_string().as_str());
         i = i + 1
     };
     say("--");
@@ -127,7 +126,7 @@ fn main() -> i64 {
     say(len_at(&app.world.targets<Likes>(fan)));
     discard(app.world.insert(fan, Likes.to(station)));
     say_debug(names(&app.world, app.world.targets<Likes>(fan)));
-    flag(is_none(app.world.get<Sources<Likes>>(a)) == false);
+    flag(app.world.get<Sources<Likes>>(a).is_some());
     discard(app.world.relate(fan, Likes, a));
     say_debug(names(&app.world, app.world.targets<Likes>(fan)));
     0

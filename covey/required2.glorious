@@ -42,8 +42,6 @@
 // 0
 mod ecs;
 
-use core::option::{is_some, is_none};
-
 use ecs::{App, Entity, Commands, Requires, Plugin, OnAdd, OnInsert};
 use core::value::Default;
 
@@ -108,14 +106,14 @@ fn main() -> i64 {
     discard(world.insert(moving, Bird));
     say(pos_of(world.get<Pos>(moving)));
     say(match(world.remove<Vel>(moving)) { Some(v) => v.0, None => 0 - 1 });
-    flag(is_some(world.get<Bird>(moving)));
+    flag(world.get<Bird>(moving).is_some());
     say("--");
 
     let mut cycle = App::new().register<Left>().register<Right>().build().into_world();
     let l = cycle.spawn_bundle((Left,));
-    flag(is_some(cycle.get<Right>(l)));
+    flag(cycle.get<Right>(l).is_some());
     let r = cycle.spawn_bundle((Right,));
-    flag(is_some(cycle.get<Left>(r)));
+    flag(cycle.get<Left>(r).is_some());
     say("--");
 
     let mut app = App::new().register<Bird>().register<Pos>().register<Vel>().register<Mass>()

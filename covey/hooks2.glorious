@@ -18,8 +18,6 @@ mod ecs;
 
 use std::vec::sort;
 
-use core::option::{is_some, is_none};
-
 use ecs::{App, World, Entity, Commands, Query, OnAdd};
 
 use std::vec::{Vec};
@@ -47,7 +45,7 @@ fn main() -> i64 {
         .add_systems(Update, spawner)
         .build();
     let direct = app.spawn_bundle((Health(1),));
-    flag(is_some(app.world.get<Marker>(direct)));
+    flag(app.world.get<Marker>(direct).is_some());
     app.emit(&Update);
     let mut seen = Vec::new();
     app.world.query<(&Health, &Marker)>().for_each() { h, _ => Vec::push(&mut seen, h.0); };

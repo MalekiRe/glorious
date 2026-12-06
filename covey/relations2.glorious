@@ -55,8 +55,6 @@
 // 0
 mod ecs;
 
-use core::option::{is_some, is_none};
-
 use ecs::{App, World, Entity, Commands, Query, Relation, ChildOf, OneToOne, OneToMany, ManyToMany, Relates, Sources};
 use std::vec::sort;
 
@@ -130,7 +128,7 @@ fn main() -> i64 {
     discard(world.relate(a, Partner, b));
     // `b` had one already: `a` is let go.
     discard(world.relate(c, Partner, b));
-    flag(is_some(world.target<Partner>(a)));
+    flag(world.target<Partner>(a).is_some());
     say(names(&world, world.sources<Partner>(b))[0]);
     // `c` moves to `a`; `b` is left with none.
     discard(world.relate(c, Partner, a));
@@ -139,7 +137,7 @@ fn main() -> i64 {
     say(len_at(&world.sources<Partner>(a)));
     discard(world.relate(a, Partner, b));
     discard(world.despawn(b));
-    flag(if(world.contains(a)) { is_none(world.target<Partner>(a)) } else { false });
+    flag(world.contains(a) and { world.target<Partner>(a).is_none() });
     say("--");
 
     let mut app = App::new().register<Name>().relation<ChildOf>().add_systems(Update, family).build();
