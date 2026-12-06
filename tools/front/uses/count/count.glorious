@@ -1,76 +1,322 @@
-// How often a body uses a binding, counted from its shape as stage 1
-// counts it (`Glorious/Check/Uses.lean`, `usesExpr`): 0, 1, or 2 for more.
+// Semantic HIR view (`ExShape`) and syntactic use counting (`uses_stmts`/`uses_expr`) for `front::uses`.
 
 use std::vec::{Vec};
-use crate::front::uses::body::{Body, binders};
-use crate::front::uses::body::{X_LOCAL, X_CALL, X_TAIL, X_TUPLE, X_PROJ, X_CLOSURE, X_HANDLE, X_SCOPE, X_REFP, X_DEREF, X_REBORROW, X_FIELD, X_PLACE, X_MARK, M_INDEX};
-use crate::front::uses::body::{S_LET, S_LETMUT, S_EXPR, S_ASSIGN, S_DEFER, P_CTOR};
+use std::hash::{HashMap};
+use crate::front::syntax::{Kind, Tree};
+use crate::front::names::{Program, NO, K_CTOR};
+use crate::front::names::model::{ftree};
+use crate::front::hir::{
+    Hir, HExpr, HStmt, HPat, HSpan, HNONE, pat_binders, first_type_kid,
+    borrow_mut, borrow_stars, BLK_PLAIN, BLK_MOVE
+};
+use crate::front::types::model::{NONE};
+
+pub struct UInfo {
+    pub body_of: HashMap<usize, usize>,
+    pub alias_of: HashMap<usize, usize>,
+    pub as_clo: HashMap<usize, Bool>,
+    pub dots: HashMap<usize, (usize, Bool)>,
+    pub cmps: HashMap<usize, (Bool, Bool)>
+}
+
+pub fn new_uinfo() -> UInfo {
+    UInfo { body_of: HashMap::new(), alias_of: HashMap::new(), as_clo: HashMap::new(), dots: HashMap::new(), cmps: HashMap::new() }
+}
+
+pub enum ExShape {
+    Lit, Local(usize), Global(usize), Label(usize), Wrap(usize, Bool),
+    Ref(usize, Bool), Reborrow(usize), Refp(usize, usize),
+    Field(usize, usize, usize), Deref(usize), Index(usize, usize), Tuple(HSpan),
+    Closure(HSpan), CloBlock(HSpan), Scope(HSpan, usize), Handle(usize, HSpan),
+    Call(usize, usize, Bool)
+}
+impl Use<[0, *]> for ExShape {}
+
+pub fn opt_d(d: usize) -> usize { if(d == HNONE) { NONE } else { d } }
+
+pub fn is_clo_block(ui: &UInfo, h: &Hir, e: usize) -> Bool {
+    match(h.ex[e]) { HExpr::Block(_, _, bk) => bk == BLK_MOVE or { HashMap::contains_key(&ui.as_clo, &e) }, _ => false }
+}
+
+fn mark_arg_blk(h: &Hir, m: &mut HashMap<usize, Bool>, x: usize) {
+    when(x != HNONE and { match(h.ex[x]) { HExpr::Block(_, _, bk) => bk == BLK_PLAIN, _ => false } }) { HashMap::insert(m, x, true); () }
+}
+
+pub fn mark_arg_blocks(h: &Hir, ui: &mut UInfo, bi: usize) {
+    let hb = h.bodies[bi];
+    for_range(hb.ex_start, hb.ex_end) { e =>
+        match(h.ex[e]) {
+            HExpr::Call(callee, sp, _) => mark_arg_blk(h, &mut ui.as_clo, callee); for_n(sp.len) { i => mark_arg_blk(h, &mut ui.as_clo, h.ids[sp.start + i]) },
+            HExpr::DotCall(_, _, _, sp, _) => for_n(sp.len) { i => mark_arg_blk(h, &mut ui.as_clo, h.ids[sp.start + i]) },
+            HExpr::Binary(_, _, lhs, rhs) => mark_arg_blk(h, &mut ui.as_clo, lhs); mark_arg_blk(h, &mut ui.as_clo, rhs),
+            HExpr::Qualified(_, _, _, sp, _) => for_n(sp.len) { i => mark_arg_blk(h, &mut ui.as_clo, h.ids[sp.start + i]) },
+            _ => ()
+        }
+    }
+}
+
+pub fn borrows_receiver(p: &Program, d: usize) -> Bool {
+    when(d == NONE or { d == HNONE } or { p.decls[d].file == NO }) { return(false, @borrows_receiver) };
+    let t = ftree(p, p.decls[d].file);
+    let ps = Tree::fn_params(t, p.decls[d].node);
+    ps.len() > 0 and { let ty = first_type_kid(t, ps[0]); ty != HNONE and { Tree::kind(t, ty) == Kind::RefType } }
+}
+
+pub fn dot_info(p: &Program, ui: &UInfo, e: usize, d0: usize) -> (usize, Bool) {
+    match(HashMap::get(&ui.dots, &e)) { Some(v) => *v, None => (d0, borrows_receiver(p, d0)) }
+}
+
+pub fn cmp_info(ui: &UInfo, e: usize) -> (Bool, Bool) {
+    match(HashMap::get(&ui.cmps, &e)) { Some(v) => *v, None => (false, false) }
+}
+
+pub fn is_borrowable_op(h: &Hir, e: usize) -> Bool {
+    match(h.ex[e]) { HExpr::Local(_) => true, HExpr::Field(_, _, _) => true, HExpr::Index(_, _) => true, _ => false }
+}
+
+pub fn let_mut_local(h: &Hir, pat: usize) -> usize {
+    match(h.pt[pat]) {
+        HPat::Bind(l, _, _) => l,
+        HPat::Rest(inner, l, _) => if(inner != HNONE) { let_mut_local(h, inner) } else if(l != HNONE) { l } else { NONE },
+        _ => NONE
+    }
+}
+
+pub fn is_bare_rest(h: &Hir, q: usize) -> Bool {
+    match(h.pt[q]) { HPat::Rest(inner, lid, _) => inner == HNONE and { lid == HNONE }, _ => false }
+}
+
+pub fn pat_subs(h: &Hir, sp: HSpan) -> Vec<usize> {
+    let mut out = Vec::new();
+    for_n(sp.len) { i => let q = h.ids[sp.start + i]; when(not(is_bare_rest(h, q))) { Vec::push(&mut out, q) } };
+    out
+}
+
+pub fn is_pure_builtin(s: &str) -> Bool {
+    s == "int_add" or { s == "int_sub" } or { s == "int_mul" } or { s == "int_div" } or { s == "int_rem" }
+        or { s == "int_lt" } or { s == "int_eq" } or { s == "int_and" } or { s == "int_or" } or { s == "int_xor" }
+        or { s == "int_shl" } or { s == "int_shr" } or { s == "int_below" } or { s == "int_as" }
+        or { s == "int_wrapping_add" } or { s == "int_wrapping_mul" } or { s == "bool" } or { s == "size_of_at" }
+        or { s == "align_of_at" } or { s == "ptr_offset_bytes" } or { s == "ptr_read" } or { s == "ptr_write" }
+        or { s == "ptr_ref_at" } or { s == "ptr_mut_ref_at" } or { s == "mem_alloc" } or { s == "mem_free" }
+        or { s == "mem_copy" } or { s == "mem_realloc" } or { s == "mem_alloc_unset" } or { s == "mem_realloc_unset" }
+        or { s == "mem_differ" } or { s == "fixed_at" } or { s == "fixed_make" } or { s == "fixed_fill" }
+        or { s == "fixed_get" } or { s == "fixed_set" } or { s == "fixed_len" } or { s == "fixed_ptr" }
+        or { s == "f64_add" } or { s == "f64_sub" } or { s == "f64_mul" } or { s == "f64_div" } or { s == "f64_lt" }
+        or { s == "f64_eq" } or { s == "f64_of_int" } or { s == "f64_to_int" } or { s == "f64_narrow" }
+        or { s == "f64_widen" } or { s == "f64_bits" } or { s == "f32_bits" } or { s == "char_bits" }
+        or { s == "replace" } or { s == "swap" } or { s == "overwrite" } or { s == "read_out" } or { s == "transmute" }
+}
+
+pub fn view_ex(p: &Program, h: &Hir, ui: &UInfo, file: usize, e: usize) -> ExShape {
+    match(h.ex[e]) {
+        HExpr::Local(v) => ExShape::Local(v),
+        HExpr::Decl(d, _, _) => ExShape::Global(d),
+        HExpr::Label(lid, _) => if(lid != HNONE) { ExShape::Label(lid) } else { ExShape::Lit },
+        HExpr::Spread(x) => ExShape::Wrap(x, false),
+        HExpr::Tail(x) => ExShape::Wrap(x, false),
+        HExpr::As(x, _) => if(x != HNONE) { ExShape::Wrap(x, true) } else { ExShape::Lit },
+        HExpr::Is(x, _) => ExShape::Wrap(x, true),
+        HExpr::Move(x) => ExShape::Wrap(x, true),
+        HExpr::Borrow(x, fl) =>
+            if(borrow_stars(fl) > 0) { ExShape::Reborrow(x) }
+            else { match(h.ex[x]) {
+                HExpr::Local(v) => ExShape::Ref(v, borrow_mut(fl)),
+                HExpr::Decl(_, _, _) => ExShape::Lit, HExpr::Unresolved(_, _) => ExShape::Lit,
+                HExpr::Deref(di, _) => ExShape::Reborrow(di),
+                _ => ExShape::Refp(x, if(borrow_mut(fl)) { 1 } else { 0 })
+            } },
+        HExpr::Field(b, nt, ti) => ExShape::Field(b, nt, ti),
+        HExpr::Deref(x, _) => ExShape::Deref(x),
+        HExpr::Index(b, i) => ExShape::Index(b, i),
+        HExpr::Tuple(sp) => ExShape::Tuple(sp),
+        HExpr::Closure(cs, _, _) => ExShape::Closure(cs),
+        HExpr::Block(st, lbl, _) => if(is_clo_block(ui, h, e)) { ExShape::CloBlock(st) } else { ExShape::Scope(st, lbl) },
+        HExpr::Handle(s, cs) => ExShape::Handle(s, cs),
+        HExpr::Call(c, _, _) => match(h.ex[c]) {
+            HExpr::Decl(d, _, _) => ExShape::Call(d, c, false),
+            HExpr::Unresolved(tok, _) => ExShape::Call(NONE, c, tok != HNONE and { is_pure_builtin(Tree::token_text(ftree(p, file), tok)) }),
+            _ => ExShape::Call(NONE, c, false)
+        },
+        HExpr::DotCall(_, _, d0, _, _) => let (d, _) = dot_info(p, ui, e, d0); ExShape::Call(opt_d(d), HNONE, false),
+        HExpr::Binary(_, d, _, _) => ExShape::Call(opt_d(d), HNONE, false),
+        HExpr::Unary(_, d, _) => ExShape::Call(opt_d(d), HNONE, false),
+        HExpr::Record(d, _, _, _) => ExShape::Call(opt_d(d), HNONE, false),
+        HExpr::Qualified(_, _, d, sp, _) =>
+            if(sp.len == 0) { if(d == HNONE) { ExShape::Lit } else { ExShape::Global(d) } }
+            else { ExShape::Call(opt_d(d), HNONE, false) },
+        HExpr::Array(_) => ExShape::Call(NONE, HNONE, false),
+        HExpr::Repeat(_, _) => ExShape::Call(NONE, HNONE, false),
+        _ => ExShape::Lit
+    }
+}
+
+pub fn record_ordered(p: &Program, h: &Hir, file: usize, head_decl: usize, fsp: HSpan) -> Vec<usize> {
+    let t = ftree(p, file);
+    let (mut raw, mut fnames) = (Vec::with_capacity(fsp.len), Vec::with_capacity(fsp.len));
+    for_n(fsp.len) { i =>
+        let rf = h.rf[fsp.start + i]; Vec::push(&mut raw, rf.val);
+        Vec::push(&mut fnames, if(rf.name_tok == HNONE) { String::new() } else { String::from(Tree::token_text(t, rf.name_tok)) })
+    };
+    let ctor = if(head_decl == HNONE) { NONE } else if(p.decls[head_decl].kind == K_CTOR) { head_decl }
+        else { find_idx(p.decls.len()) { k => p.decls[k].kind == K_CTOR and { p.decls[k].owner == head_decl } } else { NONE } };
+    let mut ordered = Vec::new();
+    let ok = ctor != NONE and { p.decls[ctor].fields.len() == raw.len() } and {
+        let dfields = &p.decls[ctor].fields;
+        all_of(dfields.len()) { q =>
+            let want = dfields[q].as_str();
+            match(find_idx(fnames.len()) { j => fnames[j].as_str() == want }) { Some(j) => Vec::push(&mut ordered, raw[j]); true, None => false }
+        }
+    };
+    if(ok) { ordered } else { raw }
+}
+
+// Iterate `(arg_expr, borrow_mode)` (`0`=val, `1`=cmp-borrow, `2`=dot-borrow) for any `ExShape::Call`.
+pub fn for_u_args<F, e: EffectRow>(p: &Program, h: &Hir, ui: &UInfo, e: usize, f: F) / {| e}
+where F: Fn<(usize, usize), Output = (), Effects = {| e}>
+{
+    match(h.ex[e]) {
+        HExpr::Call(_, sp, _) => for_n(sp.len) { i => f(h.ids[sp.start + i], 0) },
+        HExpr::DotCall(recv, _, d0, sp, _) =>
+            let (_, br) = dot_info(p, ui, e, d0); f(recv, if(br) { 2 } else { 0 });
+            for_n(sp.len) { i => f(h.ids[sp.start + i], 0) },
+        HExpr::Binary(_, _, lhs, rhs) => let (bl, br) = cmp_info(ui, e); f(lhs, if(bl) { 1 } else { 0 }); f(rhs, if(br) { 1 } else { 0 }),
+        HExpr::Unary(_, _, x) => f(x, 0),
+        HExpr::Record(_, _, fsp, _) => for_n(fsp.len) { i => f(h.rf[fsp.start + i].val, 0) },
+        HExpr::Qualified(_, _, _, sp, _) => for_n(sp.len) { i => f(h.ids[sp.start + i], 0) },
+        HExpr::Array(sp) => for_n(sp.len) { i => f(h.ids[sp.start + i], 0) },
+        HExpr::Repeat(v, c) => when(v != HNONE) { f(v, 0) }; when(c != HNONE) { f(c, 0) },
+        _ => ()
+    }
+}
+
+pub fn collect_u_args(p: &Program, h: &Hir, ui: &UInfo, file: usize, e: usize, order_rec: Bool) -> (Vec<usize>, Vec<usize>) {
+    match(h.ex[e]) {
+        HExpr::Record(head_decl, _, fsp, _) =>
+            if(order_rec) { let a = record_ordered(p, h, file, head_decl, fsp); let b = Vec::filled(a.len(), 0); (a, b) }
+            else { let mut a = Vec::with_capacity(fsp.len); for_n(fsp.len) { i => Vec::push(&mut a, h.rf[fsp.start + i].val) }; (a, Vec::filled(fsp.len, 0)) },
+        _ =>
+            let (mut args, mut brs) = (Vec::new(), Vec::new());
+            for_u_args(p, h, ui, e) { (a, m) => Vec::push(&mut args, a); Vec::push(&mut brs, m) };
+            (args, brs)
+    }
+}
+
+pub fn for_hstmt_ex<F, e: EffectRow>(s: HStmt, f: F) / {| e}
+where F: Fn<(usize,), Output = (), Effects = {| e}>
+{
+    match(s) {
+        HStmt::Let(_, _, init_e, _) => when(init_e != HNONE) { f(init_e) },
+        HStmt::Expr(ex, _) => f(ex), HStmt::Defer(ex) => f(ex),
+        HStmt::Assign(lhs, rhs, _, _) => f(lhs); f(rhs), HStmt::ItemFn(_) => ()
+    }
+}
+
+pub fn for_hex_sub<F, e: EffectRow>(h: &Hir, e: usize, f: F) / {| e}
+where F: Fn<(usize,), Output = (), Effects = {| e}>
+{
+    match(h.ex[e]) {
+        HExpr::Spread(x) => f(x), HExpr::Tail(x) => f(x), HExpr::Move(x) => f(x), HExpr::Is(x, _) => f(x),
+        HExpr::As(x, _) => when(x != HNONE) { f(x) }, HExpr::Unary(_, _, x) => f(x),
+        HExpr::Borrow(x, _) => f(x), HExpr::Deref(x, _) => f(x), HExpr::Field(x, _, _) => f(x),
+        HExpr::Index(b, i) => f(b); f(i), HExpr::Binary(_, _, l, r) => f(l); f(r),
+        HExpr::Tuple(sp) => for_n(sp.len) { i => f(h.ids[sp.start + i]) },
+        HExpr::Array(sp) => for_n(sp.len) { i => f(h.ids[sp.start + i]) },
+        HExpr::Repeat(v, c) => when(v != HNONE) { f(v) }; when(c != HNONE) { f(c) },
+        HExpr::Call(c, sp, _) => f(c); for_n(sp.len) { i => f(h.ids[sp.start + i]) },
+        HExpr::DotCall(r, _, _, sp, _) => f(r); for_n(sp.len) { i => f(h.ids[sp.start + i]) },
+        HExpr::Record(_, _, fsp, _) => for_n(fsp.len) { i => f(h.rf[fsp.start + i].val) },
+        HExpr::Qualified(_, _, _, sp, _) => for_n(sp.len) { i => f(h.ids[sp.start + i]) },
+        HExpr::Handle(s, _) => f(s),
+        _ => ()
+    }
+}
+
+pub fn body_runs(h: &Hir, bi: usize) -> Vec<HSpan> {
+    let hb = h.bodies[bi]; let mut out = Vec::new();
+    for_range(hb.cl_start, hb.cl_end) { c => Vec::push(&mut out, h.cl[c].stmts) };
+    for_range(hb.ex_start, hb.ex_end) { e => match(h.ex[e]) { HExpr::Block(stmts, _, _) => Vec::push(&mut out, stmts), _ => () } };
+    out
+}
+
+// ---------------------------------------------------------------- syntactic use counting (0, 1, or 2+)
 
 pub fn add(a: usize, b: usize) -> usize { if(a + b > 2) { 2 } else { a + b } }
-
 pub struct Ops { pub back: Vec<usize> }
 
-pub fn uses_expr(b: &Body, ops: &Ops, x: usize, e: usize) -> usize {
-    let n = b.ex[e];
-    if(n.k == X_LOCAL) { if(n.a == x) { 1 } else { 0 } }
-    else if(n.k == X_CLOSURE) {
-        let mut most = 0;
-        for_n(n.c) { i => let u = uses_clause(b, ops, x, b.list[n.b + i]); when(u > most) { most = u } };
-        most
-    } else if(n.k == X_HANDLE) {
-        let mut once = 0;
-        let mut many = 0;
-        for_n(n.c) { i =>
-            let c = b.list[n.b + i];
-            let u = uses_clause(b, ops, x, c);
-            if(repeated(b, ops, c)) { when(u > 0) { many = 2 } } else { when(u > once) { once = u } }
-        };
-        add(add(uses_expr(b, ops, x, n.a), once), many)
-    } else if(n.k == X_SCOPE) { uses_stmts(b, ops, x, n.b, n.c) }
-    else if(n.k == X_CALL or { n.k == X_TAIL } or { n.k == X_TUPLE }) {
-        let mut u = if(n.k == X_TUPLE) { 0 } else { uses_expr(b, ops, x, n.a) };
-        for_n(n.c) { i => u = add(u, uses_expr(b, ops, x, b.list[n.b + i])) };
-        u
-    } else if(n.k == X_PROJ or { n.k == X_DEREF } or { n.k == X_REBORROW } or { n.k == X_FIELD }) { uses_expr(b, ops, x, n.a) }
-    else if(n.k == X_REFP) { uses_place(b, ops, x, n.a) }
-    else { 0 }
+pub fn uses_expr(p: &Program, h: &Hir, ui: &UInfo, ops: &Ops, file: usize, x: usize, e: usize) -> usize {
+    match(view_ex(p, h, ui, file, e)) {
+        ExShape::Local(v) => if(v == x) { 1 } else { 0 },
+        ExShape::Wrap(inner, _) => uses_expr(p, h, ui, ops, file, x, inner),
+        ExShape::Reborrow(inner) => uses_expr(p, h, ui, ops, file, x, inner),
+        ExShape::Field(b, _, _) => uses_expr(p, h, ui, ops, file, x, b),
+        ExShape::Deref(inner) => uses_expr(p, h, ui, ops, file, x, inner),
+        ExShape::Refp(target, _) => uses_place(p, h, ui, ops, file, x, target, true),
+        ExShape::Index(b, i) => add(uses_place(p, h, ui, ops, file, x, b, false), uses_expr(p, h, ui, ops, file, x, i)),
+        ExShape::Tuple(sp) => let mut u = 0; for_n(sp.len) { i => u = add(u, uses_expr(p, h, ui, ops, file, x, h.ids[sp.start + i])) }; u,
+        ExShape::Call(_, callee, _) =>
+            let mut u = if(callee != HNONE) { uses_expr(p, h, ui, ops, file, x, callee) } else { 0 };
+            for_u_args(p, h, ui, e) { (a, bm) =>
+                let au = if(bm == 2) { uses_place(p, h, ui, ops, file, x, a, true) }
+                    else if(bm == 1) { match(h.ex[a]) { HExpr::Local(_) => 0, _ => uses_place(p, h, ui, ops, file, x, a, true) } }
+                    else { uses_expr(p, h, ui, ops, file, x, a) };
+                u = add(u, au)
+            };
+            u,
+        ExShape::CloBlock(st) => uses_stmts(p, h, ui, ops, file, x, st.start, st.len),
+        ExShape::Scope(st, _) => uses_stmts(p, h, ui, ops, file, x, st.start, st.len),
+        ExShape::Closure(cs) =>
+            let mut most = 0; for_n(cs.len) { i => let u = uses_clause(p, h, ui, ops, file, x, h.ids[cs.start + i]); when(u > most) { most = u } }; most,
+        ExShape::Handle(subj, cs) =>
+            let (mut once, mut many) = (0, 0);
+            for_n(cs.len) { i =>
+                let c = h.ids[cs.start + i]; let u = uses_clause(p, h, ui, ops, file, x, c);
+                if(repeated(p, h, ops, c)) { when(u > 0) { many = 2 } } else { when(u > once) { once = u } }
+            };
+            add(add(uses_expr(p, h, ui, ops, file, x, subj), once), many),
+        _ => 0
+    }
 }
 
-fn uses_place(b: &Body, ops: &Ops, x: usize, e: usize) -> usize {
-    let n = b.ex[e];
-    if(n.k == X_LOCAL or { n.k == X_PLACE }) { 0 }
-    else if(n.k == X_FIELD or { n.k == X_PROJ } or { n.k == X_DEREF }) { uses_place(b, ops, x, n.a) }
-    else if(n.k == X_CALL and { b.ex[n.a].k == X_MARK } and { b.ex[n.a].a == M_INDEX } and { n.c > 1 }) {
-        add(uses_place(b, ops, x, b.list[n.b]), uses_expr(b, ops, x, b.list[n.b + 1]))
-    } else { uses_expr(b, ops, x, e) }
+fn uses_place(p: &Program, h: &Hir, ui: &UInfo, ops: &Ops, file: usize, x: usize, e: usize, deref_place: Bool) -> usize {
+    match(h.ex[e]) {
+        HExpr::Local(_) => 0, HExpr::Decl(_, _, _) => 0, HExpr::Unresolved(_, _) => 0,
+        HExpr::Field(b, _, _) => uses_place(p, h, ui, ops, file, x, b, deref_place),
+        HExpr::Deref(i, _) => if(deref_place) { uses_place(p, h, ui, ops, file, x, i, true) } else { uses_expr(p, h, ui, ops, file, x, i) },
+        HExpr::Index(b, i) => add(uses_place(p, h, ui, ops, file, x, b, deref_place), uses_expr(p, h, ui, ops, file, x, i)),
+        _ => uses_expr(p, h, ui, ops, file, x, e)
+    }
 }
 
-pub fn repeated(b: &Body, ops: &Ops, c: usize) -> Bool {
-    let cl = b.cl[c];
-    cl.pn == 1 and { let q = b.px[b.list[cl.pa]]; q.k == P_CTOR and { ops.back.contains(&q.a) } }
+pub fn repeated(p: &Program, h: &Hir, ops: &Ops, c: usize) -> Bool {
+    let cl = h.cl[c];
+    cl.pats.len == 1 and { match(h.pt[h.ids[cl.pats.start]]) {
+        HPat::Ctor(d, _, _, _) => d != HNONE and { ops.back.contains(&d) },
+        HPat::Const(d, _) => d != HNONE and { p.decls[d].kind == K_CTOR } and { ops.back.contains(&d) },
+        _ => false
+    } }
 }
 
-pub fn uses_clause(b: &Body, ops: &Ops, x: usize, c: usize) -> usize {
-    let cl = b.cl[c];
-    let mut bound = Vec::new();
-    for_n(cl.pn) { i => binders(b, b.list[cl.pa + i], &mut bound) };
-    if(bound.contains(&x)) { 0 } else { uses_stmts(b, ops, x, cl.sa, cl.sn) }
+pub fn uses_clause(p: &Program, h: &Hir, ui: &UInfo, ops: &Ops, file: usize, x: usize, c: usize) -> usize {
+    let cl = h.cl[c]; let mut bound = Vec::new();
+    for_n(cl.pats.len) { i => pat_binders(h, h.ids[cl.pats.start + i], &mut bound) };
+    if(bound.contains(&x)) { 0 } else { uses_stmts(p, h, ui, ops, file, x, cl.stmts.start, cl.stmts.len) }
 }
 
-pub fn uses_stmts(b: &Body, ops: &Ops, x: usize, start: usize, len: usize) -> usize {
+pub fn uses_stmts(p: &Program, h: &Hir, ui: &UInfo, ops: &Ops, file: usize, x: usize, start: usize, len: usize) -> usize {
     if(len == 0) { 0 } else {
-        let s = b.st[b.list[start]];
-        if(s.k == S_EXPR or { s.k == S_DEFER }) { add(uses_expr(b, ops, x, s.a), uses_stmts(b, ops, x, start + 1, len - 1)) }
-        else if(s.k == S_LET) {
-            let mut bound = Vec::new();
-            binders(b, s.a, &mut bound);
-            add(uses_expr(b, ops, x, s.b), if(bound.contains(&x)) { 0 } else { uses_stmts(b, ops, x, start + 1, len - 1) })
-        } else if(s.k == S_LETMUT) {
-            add(uses_expr(b, ops, x, s.b), if(s.a == x) { 0 } else { uses_stmts(b, ops, x, start + 1, len - 1) })
-        } else if(s.k == S_ASSIGN) {
-            let t = b.ex[s.a];
-            let in_target = if(t.k == X_DEREF) { uses_expr(b, ops, x, t.a) } else { 0 };
-            add(add(in_target, uses_expr(b, ops, x, s.b)), uses_stmts(b, ops, x, start + 1, len - 1))
-        } else { uses_stmts(b, ops, x, start + 1, len - 1) }
+        match(h.st[h.ids[start]]) {
+            HStmt::Expr(ex, _) => add(uses_expr(p, h, ui, ops, file, x, ex), uses_stmts(p, h, ui, ops, file, x, start + 1, len - 1)),
+            HStmt::Defer(ex) => add(uses_expr(p, h, ui, ops, file, x, ex), uses_stmts(p, h, ui, ops, file, x, start + 1, len - 1)),
+            HStmt::Let(pat, _, init_e, is_mut) =>
+                let iv = if(init_e != HNONE) { uses_expr(p, h, ui, ops, file, x, init_e) } else { 0 };
+                let sh = if(is_mut) { let_mut_local(h, pat) == x } else { let mut b = Vec::new(); pat_binders(h, pat, &mut b); b.contains(&x) };
+                add(iv, if(sh) { 0 } else { uses_stmts(p, h, ui, ops, file, x, start + 1, len - 1) }),
+            HStmt::Assign(lhs, rhs, op_tok, _) =>
+                let it = match(h.ex[lhs]) { HExpr::Deref(di, _) => uses_expr(p, h, ui, ops, file, x, di), _ => 0 };
+                let ir = if(op_tok != HNONE) { add(uses_expr(p, h, ui, ops, file, x, lhs), uses_expr(p, h, ui, ops, file, x, rhs)) } else { uses_expr(p, h, ui, ops, file, x, rhs) };
+                add(add(it, ir), uses_stmts(p, h, ui, ops, file, x, start + 1, len - 1)),
+            HStmt::ItemFn(_) => uses_stmts(p, h, ui, ops, file, x, start + 1, len - 1)
+        }
     }
 }
