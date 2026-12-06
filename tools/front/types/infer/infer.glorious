@@ -2933,46 +2933,63 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
     // What is found, shown. (Of a function the compiler names, `%default:..`,
     // not its signature nor its `let`s: stage 1 reports none.)
     let reported = not(name.as_str().starts_with("%"));
-    let sig_shown = show(&cx.s, sig.ty, false);
-    if(reported) { note_fn(p, cx, clone(&name), fx, sig_shown) } else { () };
     note_bounds(p, cx, clone(&name), sig, reported, not(own_row));
-    k = 0;
-    while({ k < cx.let_log.len() }) {
-        let (f, s, pat, t) = cx.let_log[k];
-        if(pat != NONE and { reported }) {
-            let (s0, _) = Tree::span(ftree(p, f), s);
-            let tf = ftree(p, f);
-            let (line, col) = line_col(tf.text.as_str(), s0);
-            let mut names = Vec::new();
-            let_names(p, cx, f, pat, t, &mut names);
-            let mut j = 0;
-            while({ j < names.len() }) {
-                let (nm, ty) = clone(&names[j]);
-                let line_text = String::from("let ") + line.to_string().as_str() + ":" + col.to_string().as_str() + " " + nm.as_str() + ": " + ty.as_str();
-                Vec::push(&mut cx.out_lets, (f, s0));
-                Vec::push(&mut cx.out_let_texts, line_text);
-                j = j + 1
-            }
-        } else { () };
-        k = k + 1
-    };
-    k = 0;
-    while({ k < cx.expr_log.len() }) {
-        let (f, n, t) = cx.expr_log[k];
-        Vec::push(&mut cx.all_expr_tys, (f, n, t));
-        let text = show(&cx.s, t, false);
-        let (a, b) = Tree::span(ftree(p, f), n);
-        Vec::push(&mut cx.out_spans, (f, a, b));
-        Vec::push(&mut cx.out_texts, text);
-        k = k + 1
-    };
-    k = 0;
-    while({ k < cx.bind_log.len() }) {
-        let (f, a, b, t) = cx.bind_log[k];
-        let text = show(&cx.s, t, false);
-        Vec::push(&mut cx.out_spans, (f, a, b));
-        Vec::push(&mut cx.out_texts, text);
-        k = k + 1
+    if(cx.record_hover) {
+        let sig_shown = show(&cx.s, sig.ty, false);
+        if(reported) { note_fn(p, cx, clone(&name), fx, sig_shown) } else { () };
+        k = 0;
+        while({ k < cx.let_log.len() }) {
+            let (f, s, pat, t) = cx.let_log[k];
+            if(pat != NONE and { reported }) {
+                let (s0, _) = Tree::span(ftree(p, f), s);
+                let tf = ftree(p, f);
+                let (line, col) = Tree::line_col_at(tf, s0);
+                let mut names = Vec::new();
+                let_names(p, cx, f, pat, t, &mut names);
+                let mut j = 0;
+                while({ j < names.len() }) {
+                    let (nm, ty) = clone(&names[j]);
+                    let line_text = String::from("let ") + line.to_string().as_str() + ":" + col.to_string().as_str() + " " + nm.as_str() + ": " + ty.as_str();
+                    Vec::push(&mut cx.out_lets, (f, s0));
+                    Vec::push(&mut cx.out_let_texts, line_text);
+                    j = j + 1
+                }
+            } else { () };
+            k = k + 1
+        };
+        k = 0;
+        while({ k < cx.expr_log.len() }) {
+            let (f, n, t) = cx.expr_log[k];
+            Vec::push(&mut cx.all_expr_tys, (f, n, t));
+            let text = show(&cx.s, t, false);
+            let (a, b) = Tree::span(ftree(p, f), n);
+            Vec::push(&mut cx.out_spans, (f, a, b));
+            Vec::push(&mut cx.out_texts, text);
+            k = k + 1
+        };
+        k = 0;
+        while({ k < cx.bind_log.len() }) {
+            let (f, a, b, t) = cx.bind_log[k];
+            let text = show(&cx.s, t, false);
+            Vec::push(&mut cx.out_spans, (f, a, b));
+            Vec::push(&mut cx.out_texts, text);
+            k = k + 1
+        }
+    } else {
+        k = 0;
+        while({ k < cx.expr_log.len() }) {
+            let (f, n, t) = cx.expr_log[k];
+            Vec::push(&mut cx.all_expr_tys, (f, n, t));
+            k = k + 1
+        };
+        let fkey = file * 10000000 + node;
+        let idx = cx.saved_locals.len();
+        HashMap::insert(&mut cx.fn_saved, fkey, idx);
+        Vec::push(&mut cx.saved_locals, replace(&mut cx.locals, HashMap::new()));
+        Vec::push(&mut cx.saved_log, replace(&mut cx.expr_log, Vec::new()));
+        Vec::push(&mut cx.saved_lits, replace(&mut cx.open_lits, Vec::new()));
+        Vec::push(&mut cx.saved_quiet, cx.effs.len() == 0);
+        ()
     }
 }
 

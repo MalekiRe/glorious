@@ -1431,15 +1431,30 @@ pub fn resolve_named(p: &mut Program, here: usize, space: i64, segs: &Vec<Seg>, 
 // A cycle among the modules, if which names which has one
 // (`Modules.findCycle`), said as the compiler says it.
 pub fn find_cycle(p: &Program) -> Option<String> {
+    let mcount = p.modules.len();
+    let mut adj: Vec<Vec<usize>> = Vec::new();
+    let mut mi = 0;
+    while({ mi < mcount }) { Vec::push(&mut adj, Vec::new()); mi = mi + 1 };
     // (The compiler's list has the edge noted last first.)
     let n = p.edges.len();
+    let mut e = n;
+    while({ e > 0 }) {
+        e = e - 1;
+        let (a, b) = p.edges[e];
+        if(a < mcount) { Vec::push(&mut adj[a], b) } else { () }
+    };
+    let mut done: Vec<Bool> = Vec::new();
+    mi = 0;
+    while({ mi < mcount }) { Vec::push(&mut done, false); mi = mi + 1 };
     let mut found: Option<Vec<usize>> = None;
     let mut s = n;
     while({ found.is_none() and { s > 0 } }) {
         s = s - 1;
         let (start, _) = p.edges[s];
-        let mut trail: Vec<usize> = Vec::new();
-        found = walk(p, &mut trail, start, n + 2)
+        if(start < mcount and { not(done[start]) }) {
+            let mut trail: Vec<usize> = Vec::new();
+            found = walk(&adj, &mut done, &mut trail, start, n + 2)
+        } else { () }
     };
     match(found) {
         None => None,
@@ -1456,8 +1471,8 @@ pub fn find_cycle(p: &Program) -> Option<String> {
     }
 }
 
-fn walk(p: &Program, trail: &mut Vec<usize>, at: usize, fuel: usize) -> Option<Vec<usize>> {
-    if(fuel == 0) { None } else {
+fn walk(adj: &Vec<Vec<usize>>, done: &mut Vec<Bool>, trail: &mut Vec<usize>, at: usize, fuel: usize) -> Option<Vec<usize>> {
+    if(fuel == 0 or { at >= adj.len() } or { done[at] }) { None } else {
         let mut seen = NO;
         let mut k = 0;
         while({ k < trail.len() }) { if(trail[k] == at) { seen = k } else { () }; k = k + 1 };
@@ -1472,13 +1487,16 @@ fn walk(p: &Program, trail: &mut Vec<usize>, at: usize, fuel: usize) -> Option<V
         } else {
             Vec::push(trail, at);
             let mut found = None;
-            let mut e = p.edges.len();
-            while({ found.is_none() and { e > 0 } }) {
-                e = e - 1;
-                let (a, b) = p.edges[e];
-                if(a == at) { found = walk(p, trail, b, fuel - 1) } else { () }
+            let row = &adj[at];
+            let nbs = row.len();
+            let mut i = 0;
+            while({ found.is_none() and { i < nbs } }) {
+                let b = row[i];
+                found = walk(adj, done, trail, b, fuel - 1);
+                i = i + 1
             };
             Vec::pop(trail);
+            if(found.is_none()) { done[at] = true } else { () };
             found
         }
     }

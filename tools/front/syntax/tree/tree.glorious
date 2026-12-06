@@ -474,9 +474,21 @@ impl Use<[0, *]> for Node {}
 // something is missing at the end) and what is wrong.
 pub struct Diag { pub start: usize, pub end: usize, pub message: String }
 
-// A source, its tokens, the nodes over them (the first the whole file), and
-// what is wrong with it, in the order found.
-pub struct Tree { pub text: String, pub tokens: Vec<Token>, pub nodes: Vec<Node>, pub diags: Vec<Diag> }
+// A source, its tokens, the nodes over them (the first the whole file),
+// precomputed byte offsets of each line start, and what is wrong with it.
+pub struct Tree { pub text: String, pub tokens: Vec<Token>, pub nodes: Vec<Node>, pub diags: Vec<Diag>, pub lines: Vec<usize> }
+
+pub fn compute_lines(text: &str) -> Vec<usize> {
+    let src = text.as_bytes();
+    let mut out: Vec<usize> = Vec::new();
+    Vec::push(&mut out, 0);
+    let mut i = 0;
+    while({ i < src.len() }) {
+        if(int(src[i]) == 10) { Vec::push(&mut out, i + 1) } else { () };
+        i = i + 1
+    };
+    out
+}
 
 impl Tree {
     // The node of the whole file.
@@ -697,9 +709,26 @@ impl Tree {
             out
         }
     }
+    // O(log L) line and column lookup using `t.lines`.
+    pub fn line_col_at(t: &Tree, at: usize) -> (usize, usize) {
+        let src = t.text.as_bytes();
+        let to = if(at > src.len()) { src.len() } else { at };
+        let mut lo = 0;
+        let mut hi = t.lines.len();
+        while({ lo + 1 < hi }) {
+            let mid = lo + (hi - lo) / 2;
+            if(t.lines[mid] <= to) { lo = mid } else { hi = mid }
+        };
+        let mut col = 1;
+        let mut i = if(lo < t.lines.len()) { t.lines[lo] } else { 0 };
+        while({ i < to }) {
+            let b = int(src[i]);
+            if(b < 128 or { b >= 192 }) { col = col + 1 } else { () };
+            i = i + 1
+        };
+        (lo + 1, col)
+    }
 }
-
-// Is a node of this kind an expression?
 pub fn is_expr(k: Kind) -> Bool {
     let c = kind_code(k);
     c >= kind_code(Kind::Literal) and { c <= kind_code(Kind::SpreadExpr) } or { k == Kind::Block } or { k == Kind::ArmBlock }

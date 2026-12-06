@@ -110,7 +110,8 @@ pub struct Ux {
     pub unrun: Vec<UErr>,
     // Of each of the program's own functions checked, where it destroys
     // values; in the order checked.
-    pub drop_sites: Vec<FnDrops>
+    pub drop_sites: Vec<FnDrops>,
+    pub record_facts: Bool
 }
 
 // ---------------------------------------------------------------- what types say
@@ -118,7 +119,7 @@ pub struct Ux {
 fn new_ux(p: &Program, cx: &mut Cx) -> Ux {
     let mut ux = Ux { facts: Vec::new(), errors: Vec::new(), spans: Vec::new(), notes: Vec::new(), drops: Vec::new(), any_number: Vec::new(),
                       once: Vec::new(), must: Vec::new(), ctors: HashMap::new(), ops: Ops { back: Vec::new() }, exact: Vec::new(), order: 0,
-                      late: Vec::new(), unrun: Vec::new(), drop_sites: Vec::new() };
+                      late: Vec::new(), unrun: Vec::new(), drop_sites: Vec::new(), record_facts: true };
     let mut d = 0;
     while({ d < p.decls.len() }) {
         let k = p.decls[d].kind;
@@ -382,20 +383,22 @@ fn is_fn(cx: &Cx, t: usize) -> Bool { t != NONE and { cx.s.nodes[find(&cx.s, t)]
 
 fn local_ty(cx: &Cx, l: usize) -> usize { match(index_of(&cx.locals, &l)) { Some(t) => t, None => NONE } }
 
-fn note(ux: &mut Ux, file: usize, at: usize, text: String) { Vec::push(&mut ux.facts, Fact { file: file, at: at, text: text }) }
+fn note(ux: &mut Ux, file: usize, at: usize, text: String) {
+    if(ux.record_facts) { Vec::push(&mut ux.facts, Fact { file: file, at: at, text: text }) } else { () }
+}
 
 // A drop site of the function being read (the last of `ux.drop_sites`), and
 // its fact.
 fn drop_at(p: &Program, cx: &Cx, ux: &mut Ux, b: &Body, at: usize, kind: i64, x: usize, field: &str, index: usize, assign: Bool, ty: usize) {
-    let shown = if(x == NONE) { String::from("_") } else { if(field.len() > 0) { local_name(p, b, x) + "." + field } else { local_name(p, b, x) } };
-    let what = if(assign) { String::from("assign _") } else {
-        if(kind == D_NAME) { String::from("name ") + shown.as_str() }
-        else { if(kind == D_LET) { String::from("let ") + shown.as_str() }
-        else { if(kind == D_PART) { String::from("part.") + index.to_string().as_str() + " " + shown.as_str() }
-        else { if(kind == D_GIVEN) { String::from("given ") + shown.as_str() }
-        else { if(kind == D_STMT) { String::from("stmt _") } else { String::from("deref _") } } } } }
-    };
-    if(kind != D_TAKEN and { kind != D_WILD } and { kind != D_LET_WILD } and { kind != D_CAPTURE }) {
+    if(ux.record_facts and { kind != D_TAKEN } and { kind != D_WILD } and { kind != D_LET_WILD } and { kind != D_CAPTURE }) {
+        let shown = if(x == NONE) { String::from("_") } else { if(field.len() > 0) { local_name(p, b, x) + "." + field } else { local_name(p, b, x) } };
+        let what = if(assign) { String::from("assign _") } else {
+            if(kind == D_NAME) { String::from("name ") + shown.as_str() }
+            else { if(kind == D_LET) { String::from("let ") + shown.as_str() }
+            else { if(kind == D_PART) { String::from("part.") + index.to_string().as_str() + " " + shown.as_str() }
+            else { if(kind == D_GIVEN) { String::from("given ") + shown.as_str() }
+            else { if(kind == D_STMT) { String::from("stmt _") } else { String::from("deref _") } } } } }
+        };
         note(ux, b.file, at, String::from("drop ") + place_text(p, b.file, at).as_str() + " " + what.as_str())
     } else { () };
     let ts = if(ty == NONE) { String::new() } else { show(&cx.s, ty, true) };
@@ -404,7 +407,7 @@ fn drop_at(p: &Program, cx: &Cx, ux: &mut Ux, b: &Body, at: usize, kind: i64, x:
 }
 
 fn place_text(p: &Program, file: usize, at: usize) -> String {
-    let (line, col) = line_col(p.files[file].tree.text.as_str(), at);
+    let (line, col) = Tree::line_col_at(&p.files[file].tree, at);
     line.to_string() + ":" + col.to_string().as_str()
 }
 
@@ -1471,7 +1474,7 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
             let s = b.list[sa + i];
             let st = b.st[s];
             let (s0, _) = Tree::span(t, st.node);
-            let at = place_text(p, file, s0);
+            let at = if(ux.record_facts) { place_text(p, file, s0) } else { String::new() };
             let is_let = Tree::kind(t, st.node) == Kind::LetStmt;
             let parted = st.k == S_LETMUT and { HashMap::get(&split, &st.a).is_some() };
             if(is_let and { parted }) {
@@ -1506,11 +1509,13 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
                     let shown = local_name(p, b, x);
                     if(not(shown.as_str().starts_with("%"))) {
                         let n = uses_stmts(b, &ux.ops, x, sa + i + 1, sn - i - 1);
-                        note(ux, file, s0, String::from("uses ") + at.as_str() + " " + shown.as_str() + ": " + n.to_string().as_str());
-                        if(n >= 2) {
-                            let most = path_uses(lib, ax, bi, x, sa + i + 1, sn - i - 1, false);
-                            let m = match(most) { Some(m) => m.to_string(), None => String::from("?") };
-                            note(ux, file, s0, String::from("most ") + at.as_str() + " " + shown.as_str() + ": " + m.as_str())
+                        if(ux.record_facts) {
+                            note(ux, file, s0, String::from("uses ") + at.as_str() + " " + shown.as_str() + ": " + n.to_string().as_str());
+                            if(n >= 2) {
+                                let most = path_uses(lib, ax, bi, x, sa + i + 1, sn - i - 1, false);
+                                let m = match(most) { Some(m) => m.to_string(), None => String::from("?") };
+                                note(ux, file, s0, String::from("most ") + at.as_str() + " " + shown.as_str() + ": " + m.as_str())
+                            } else { () }
                         } else { () };
                         if(st.k == S_LET) { HashMap::insert(&mut let_of, x, s0); () } else { () };
                         let xt = local_ty(cx, x);
@@ -1548,13 +1553,15 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
                                 drop_at(p, cx, ux, b, s0, kind, x, "", 0, false, xt)
                             } else { () }
                         };
-                        let mut text = shown + ": used " + (if(n == 0) { "nowhere" } else { if(n == 1) { "once" } else { "more than once" } });
-                        if(n > 0 and { not(needs_destroying(p, cx, ux, xt)) }) { text.push_str(", copied") } else { () };
-                        if(x < p.locals.len()) {
-                            let lp = &p.locals[x];
-                            let span = (lp.file, lp.start, lp.end);
-                            Vec::push(&mut ux.spans, span);
-                            Vec::push(&mut ux.notes, text)
+                        if(ux.record_facts) {
+                            let mut text = shown + ": used " + (if(n == 0) { "nowhere" } else { if(n == 1) { "once" } else { "more than once" } });
+                            if(n > 0 and { not(needs_destroying(p, cx, ux, xt)) }) { text.push_str(", copied") } else { () };
+                            if(x < p.locals.len()) {
+                                let lp = &p.locals[x];
+                                let span = (lp.file, lp.start, lp.end);
+                                Vec::push(&mut ux.spans, span);
+                                Vec::push(&mut ux.notes, text)
+                            } else { () }
                         } else { () }
                     } else { () };
                     j = j + 1
@@ -1623,7 +1630,7 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
         if(live[k] and { e.k == X_REF or { e.k == X_PLACE } }) {
             match(index_of(&let_of, &e.a)) {
                 Some(s0) =>
-                    if(not(placed.contains(&e.a)) and { let lt = local_ty(cx, e.a); not(is_ref(cx, lt)) }) {
+                    if(ux.record_facts and { not(placed.contains(&e.a)) } and { let lt = local_ty(cx, e.a); not(is_ref(cx, lt)) }) {
                         Vec::push(&mut placed, e.a);
                         let at = place_text(p, file, s0);
                         note(ux, file, s0, String::from("place ") + at.as_str() + " " + local_name(p, b, e.a).as_str())
@@ -2800,7 +2807,18 @@ fn instances(cx: &Cx, pt: usize, at: usize, out: &mut Vec<(usize, usize)>, depth
 pub fn check_uses(p: &Program) -> Ux {
     let mut cx = new_cx(p);
     collect_impls(p, &mut cx);
-    let mut ux = new_ux(p, &mut cx);
+    check_uses_inner(p, &mut cx, true, false)
+}
+
+// Compiler-fast use check: reuses `cx` from `front::types::check_fast`
+// (zero duplicate typechecking) and skips oracle fact/hover string building.
+pub fn check_uses_with(p: &Program, cx: &mut Cx) -> Ux {
+    check_uses_inner(p, cx, false, true)
+}
+
+fn check_uses_inner(p: &Program, cx: &mut Cx, record_facts: Bool, reuse_cx: Bool) -> Ux {
+    let mut ux = new_ux(p, cx);
+    ux.record_facts = record_facts;
     let mut lib = Lib { bodies: Vec::new(), body_of: HashMap::new(), alias_of: HashMap::new() };
     // (The program's own functions, in the order they are checked: the
     // declaration, or of an implementation's, its number among them.)
@@ -2854,26 +2872,46 @@ pub fn check_uses(p: &Program) -> Ux {
     let mut quiet_fns: Vec<Bool> = Vec::new();
     let mut k = 0;
     while({ k < Vec::len(&own_body) }) {
-        let name = if(own_impl[k] == NONE) {
+        let (f_cur, n_cur, name) = if(own_impl[k] == NONE) {
             let d = own_decl[k];
             let f = p.decls[d].file;
             let kind = p.decls[d].kind;
-            let sig = fn_sig(p, &mut cx, d);
             let name = if(kind == K_BLOCK_FN) { module_prefix(p, p.decls[d].home) + p.decls[d].global.as_str() + "0" } else { clone(&p.decls[d].global) };
-            check_fn(p, &mut cx, f, p.decls[d].home, p.decls[d].node, clone(&name), sig, sig.self_ty, 0, 0, true);
-            name
+            (f, p.decls[d].node, name)
         } else {
             let j = own_impl[k];
             let (ii, node) = cx.impl_fns[j];
             let im = cx.impls[ii];
-            let sig = impl_fn_sig(p, &mut cx, j);
-            let name = impl_fn_name(p, &cx, ii, Tree::name_text(ftree(p, im.file), node));
-            check_fn(p, &mut cx, im.file, im.module, node, clone(&name), sig, sig.self_ty, im.bstart, im.blen, false);
-            name
+            let name = impl_fn_name(p, cx, ii, Tree::name_text(ftree(p, im.file), node));
+            (im.file, node, name)
         };
-        resolve_readings(p, &mut cx, &ux, &mut lib.bodies[own_body[k]]);
+        let fkey = f_cur * 10000000 + n_cur;
+        let saved_idx = if(reuse_cx) {
+            match(HashMap::get(&cx.fn_saved, &fkey)) { Some(si) => *si, None => NONE }
+        } else { NONE };
+        let q = if(saved_idx != NONE) {
+            cx.file = f_cur;
+            cx.locals = replace(&mut cx.saved_locals[saved_idx], HashMap::new());
+            cx.expr_log = replace(&mut cx.saved_log[saved_idx], Vec::new());
+            cx.open_lits = replace(&mut cx.saved_lits[saved_idx], Vec::new());
+            cx.saved_quiet[saved_idx]
+        } else {
+            if(own_impl[k] == NONE) {
+                let d = own_decl[k];
+                let sig = fn_sig(p, cx, d);
+                check_fn(p, cx, f_cur, p.decls[d].home, n_cur, clone(&name), sig, sig.self_ty, 0, 0, true)
+            } else {
+                let j = own_impl[k];
+                let (ii, _) = cx.impl_fns[j];
+                let im = cx.impls[ii];
+                let sig = impl_fn_sig(p, cx, j);
+                check_fn(p, cx, im.file, im.module, n_cur, clone(&name), sig, sig.self_ty, im.bstart, im.blen, false)
+            };
+            cx.effs.len() == 0
+        };
+        resolve_readings(p, cx, &ux, &mut lib.bodies[own_body[k]]);
         Vec::push(&mut names, name);
-        Vec::push(&mut quiet_fns, cx.effs.len() == 0);
+        Vec::push(&mut quiet_fns, q);
         Vec::push(&mut saved_locals, replace(&mut cx.locals, HashMap::new()));
         Vec::push(&mut saved_log, replace(&mut cx.expr_log, Vec::new()));
         Vec::push(&mut saved_lits, replace(&mut cx.open_lits, Vec::new()));
@@ -2910,8 +2948,8 @@ pub fn check_uses(p: &Program) -> Ux {
         cx.expr_log = replace(&mut saved_log[k], Vec::new());
         cx.open_lits = replace(&mut saved_lits[k], Vec::new());
         cx.file = lib.bodies[own_body[k]].file;
-        scheme_of(p, &mut cx, &mut ux, &lib, &mut ax, own_body[k], quiet_fns[k], names[k].as_str(), own_impl[k]);
-        analyze_fn(p, &mut cx, &mut ux, &lib, &mut ax, own_body[k], names[k].as_str(), quiet_fns[k], own_impl[k]);
+        scheme_of(p, cx, &mut ux, &lib, &mut ax, own_body[k], quiet_fns[k], names[k].as_str(), own_impl[k]);
+        analyze_fn(p, cx, &mut ux, &lib, &mut ax, own_body[k], names[k].as_str(), quiet_fns[k], own_impl[k]);
         ux.order = ux.order + 1;
         k = k + 1
     };

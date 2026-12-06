@@ -3389,7 +3389,8 @@ pub fn parse_with(text: String, known: &Vec<String>) -> Tree {
     match(p) {
         P { text, toks, sig, cls, at, raw, found, fixes, records, reprs, self_record, intrinsic, written, errors, last_name, blog, prepass,
             texts, array_rest, want_sig, fn_sig, extern_fns, strukt } =>
-            let mut t = Tree { text: text, tokens: toks, nodes: nodes, diags: Vec::new() };
+            let ls = crate::front::syntax::tree::compute_lines(text.as_str());
+            let mut t = Tree { text: text, tokens: toks, nodes: nodes, diags: Vec::new(), lines: ls };
             let mut found = found;
             check_statements(&t, &mut found);
             sort_found(&mut found);

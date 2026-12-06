@@ -9,6 +9,7 @@
 // the compiler writes beside them (`Glorious/Prelude.lean`).
 
 use std::vec::{Vec};
+use std::hash::{HashMap};
 use std::host::{read_text};
 use crate::front::lex::{lex, Token};
 use crate::front::lex::{Kind as TokenKind};
@@ -49,8 +50,8 @@ fn is_decl_word(w: &str) -> Bool {
 pub fn prelude_modules(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
     let n = bytes.len();
-    let mut mentioned: Vec<String> = Vec::new();
-    let mut own: Vec<String> = Vec::new();
+    let mut mentioned: HashMap<String, Bool> = HashMap::new();
+    let mut own: HashMap<String, Bool> = HashMap::new();
     let mut before = 32;
     let mut start = 0;
     let mut in_word = false;
@@ -68,9 +69,11 @@ pub fn prelude_modules(text: &str) -> Vec<String> {
                 let word = text.slice(start, i);
                 if(word == "use") { prev = String::from(word); in_use = true } else {
                     let declared = is_decl_word(prev.as_str());
-                    if(in_use or { after_path } or { declared }) { if(not(has(&own, word))) { Vec::push(&mut own, String::from(word)) } else { () } }
-                    else if(not(has(&mentioned, word))) { Vec::push(&mut mentioned, String::from(word)) } else { () };
-                    prev = String::from(word)
+                    let wkey = String::from(word);
+                    if(in_use or { after_path } or { declared }) {
+                        if(not(HashMap::contains_key(&own, &wkey))) { HashMap::insert(&mut own, clone(&wkey), true); () } else { () }
+                    } else if(not(HashMap::contains_key(&mentioned, &wkey))) { HashMap::insert(&mut mentioned, clone(&wkey), true); () } else { () };
+                    prev = wkey
                 }
             } else { () };
             if(b == 59) { in_use = false } else { () };
@@ -83,7 +86,8 @@ pub fn prelude_modules(text: &str) -> Vec<String> {
     let mut k = 0;
     while({ k < names.len() }) {
         let (name, m) = names[k];
-        if(has(&mentioned, name) and { not(has(&own, name)) } and { not(has(&out, m)) }) { Vec::push(&mut out, String::from(m)) } else { () };
+        let nkey = String::from(name);
+        if(HashMap::contains_key(&mentioned, &nkey) and { not(HashMap::contains_key(&own, &nkey)) } and { not(has(&out, m)) }) { Vec::push(&mut out, String::from(m)) } else { () };
         k = k + 1
     };
     out

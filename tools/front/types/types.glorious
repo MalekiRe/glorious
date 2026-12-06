@@ -233,8 +233,15 @@ fn fixed_elements() -> String {
 
 // The types of a program whose names are resolved: each of its own
 // functions' bodies checked.
-pub fn check(p: &Program) -> Cx {
+pub fn check(p: &Program) -> Cx { check_inner(p, true) }
+
+// Compiler-fast type check: skips building LSP hover strings and retains per-fn
+// typecheck snapshots for `front::uses::check_uses_with` (zero duplicate work).
+pub fn check_fast(p: &Program) -> Cx { check_inner(p, false) }
+
+fn check_inner(p: &Program, record_hover: Bool) -> Cx {
     let mut cx = new_cx(p);
+    cx.record_hover = record_hover;
     collect_impls(p, &mut cx);
     // A function of the program's own files (a type's own too), and one
     // written in a block (`m::name%N`, of its module, the number not the
