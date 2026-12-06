@@ -307,8 +307,8 @@ impl<S, L> Session<S, L> {
     fn emit_frames(session: &mut Self, app: &mut App<S, L>, at: usize, count: i64) / Console where S: Edits<S> {
         let mut k = 0;
         while({ k < count }) {
-            let f = session.emits[at];
-            f(app);
+            let f = &session.emits[at];
+            (*f)(app);
             Session::record(session, &*app);
             session.frame = session.frame + 1;
             k = k + 1
@@ -336,8 +336,8 @@ impl<S, L> Session<S, L> {
             let label = text_of(field(&args, "label"));
             let at = place_of(&session.labels, label.as_str());
             if(at is Some(at)) {
-                let f = session.steps[at];
-                let report = f(app);
+                let f = &session.steps[at];
+                let report = (*f)(app);
                 let what = if(report.finished) { String::from("the pass finished") } else if(report.kind == 1) { String::from("system #") + report.index.to_string().as_str() } else { String::from("condition #") + report.index.to_string().as_str() };
                 Ok(String::from("step ") + report.index.to_string().as_str() + ": " + what.as_str())
             } else { Err(String::from("no label `") + label.as_str() + "`") }
@@ -428,7 +428,7 @@ impl<S, L> Session<S, L> {
                     None => ()
                 };
                 let mut k = 0;
-                while({ k < frames }) { let f = session.emits[at]; f(app); k = k + 1 };
+                while({ k < frames }) { let f = &session.emits[at]; (*f)(app); k = k + 1 };
                 let names = app.world.component_names();
                 let mut lines = Vec::from_array([String::from("after ") + frames.to_string().as_str() + " frame(s) of `" + label.as_str() + "`:"]);
                 let mut i = 0;

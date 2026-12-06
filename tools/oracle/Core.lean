@@ -207,6 +207,8 @@ def memOp : MemOp → M String
   | .swapL l => do pure s!"swapL {← layRef l}"
   | .tagL l => do pure s!"tagL {← layRef l}"
   | .focusL l => do pure s!"focusL {← layRef l}"
+  | .atomic k => pure s!"atomic {k}"
+  | .atomicL k l => do pure s!"atomicL {k} {← layRef l}"
 
 def ops (os : List (Nat × Nat)) : String :=
   " ".intercalate (toString os.length :: os.map fun (o, f) => s!"{o} {f}")

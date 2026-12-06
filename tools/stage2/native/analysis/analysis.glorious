@@ -967,8 +967,8 @@ pub fn reached_fns(p: &Program, entry: usize, seen: &mut HashMap<usize, Bool>) {
 
 // Of each function, the operations of `ops` it may perform (`performedBy`).
 pub fn performed_by(p: &Program, ops: &HashMap<usize, Bool>) -> HashMap<usize, Vec<usize>> {
-    let mut out: HashMap<usize, Vec<usize>> = HashMap::new();
-    if(HashMap::len(ops) == 0) { out } else {
+    if(HashMap::len(ops) == 0) { HashMap::new() } else {
+        let mut out: HashMap<usize, Vec<usize>> = HashMap::new();
         let mut makers: HashMap<usize, Vec<usize>> = HashMap::new();
         let mut order: Vec<usize> = Vec::new();
         let mut fi = 0;
