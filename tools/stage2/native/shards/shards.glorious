@@ -241,11 +241,18 @@ fn ext_global_decl(gname: &str) -> String {
 fn fn_decl_of(ext_hdr: &str) -> String {
     match(ext_hdr.find("(")) {
         Some(op) =>
-            let rest = ext_hdr.slice(op, ext_hdr.len());
-            match(rest.find(")")) {
-                Some(cp) => String::from("declare ") + ext_hdr.slice(7, op + cp + 1),
-                None => String::new()
-            },
+            let b = ext_hdr.as_bytes();
+            let mut depth = 0;
+            let mut i = op;
+            let mut close_at = b.len();
+            while({ i < b.len() and { close_at == b.len() } }) {
+                let c = int(b[i]);
+                if(c == 40) { depth = depth + 1 }
+                else if(c == 41) { depth = depth - 1; if(depth == 0) { close_at = i } else { () } }
+                else { () };
+                i = i + 1
+            };
+            if(close_at < b.len()) { String::from("declare ") + ext_hdr.slice(7, close_at + 1) } else { String::new() },
         None => String::new()
     }
 }

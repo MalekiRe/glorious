@@ -5956,6 +5956,22 @@ fn strip_dead_closure_stores(lines: Vec<String>) -> Vec<String> {
     }
 }
 
+fn fn_param_attr(p: &Program, g: &Prog, fi: usize, sg: Sig, j: usize, l: Laid) -> String {
+    let st_j = scalar_ty(p, l.lay);
+    let is_ptr = arg_ty(p, l).as_str() == "ptr";
+    let is_pair = st_j.as_str() == pair_ty().as_str();
+    let base_attr = if(j < sg.attrs.len) { p.texts[sg.attrs.start + j].as_str() } else { "" };
+    if(not(base_attr.is_empty())) {
+        if(is_ptr and { not(is_pair) }) { String::from(base_attr) + " nonnull" } else { String::from(base_attr) }
+    } else if(is_ptr and { not(is_pair) }) {
+        let ro = not(HashMap::contains_key(&g.written, &key2(fi, j)));
+        if(st_j.is_empty() and { l.size > 0 }) {
+            let deref_s = String::from("nonnull dereferenceable(") + ns(l.size).as_str() + ")";
+            if(ro) { String::from("readonly ") + deref_s.as_str() } else { deref_s }
+        } else if(ro) { String::from("readonly") } else { String::new() }
+    } else { String::new() }
+}
+
 struct FnBodyOut { main: String, head: String, wrapper: Vec<String>, dps: Bool, looped: Bool, rt: String, tail_called: Bool }
 
 // One function lowered at its signature (`function`; `no_dps`: with no
@@ -6002,18 +6018,16 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, nam
     Vec::push(&mut given, String::from(env_arg));
     let mut j = 0;
     while({ j < np }) {
-        let base_attr = if(j < sg.attrs.len) { clone(&p.texts[sg.attrs.start + j]) } else { String::new() };
-        let attr = if(not(base_attr.is_empty())) { base_attr }
-            else if(not(HashMap::contains_key(&g.written, &key2(fi, j)))
-                and { scalar_ty(p, params[j].lay).as_str() != pair_ty().as_str() }
-                and { arg_ty(p, params[j]).as_str() == "ptr" }) { String::from("readonly") }
-            else { String::new() };
+        let attr = fn_param_attr(p, g, fi, sg, j, params[j]);
         let nm = String::from("%a") + ns(j).as_str();
         Vec::push(&mut ps, param_decl(p, params[j], nm.as_str(), attr.as_str()));
         Vec::push(&mut given, param_decl(p, params[j], nm.as_str(), ""));
         j = j + 1
     };
-    if(sret(p, sg.ret)) { Vec::push(&mut ps, String::from("ptr noalias %out")); Vec::push(&mut given, String::from("ptr %out")) } else { () };
+    if(sret(p, sg.ret)) {
+        Vec::push(&mut ps, String::from("ptr noalias nonnull dereferenceable(") + ns(sg.ret.size).as_str() + ") %out");
+        Vec::push(&mut given, String::from("ptr %out"))
+    } else { () };
     let named = if(g.asks_names) { let n = if(fi < p.names.len()) { clone(&p.names[fi]) } else { String::new() }; name_prefix(n.as_str()) } else { String::new() };
     let rt = ret_ty(p, sg.ret);
     let tail_of = String::from(if(has(&g.cold, fi)) { " cold noinline" } else { if(has(&g.once, fi) or { has(&g.direct_set, fi) }) { " inlinehint" } else { "" } }) + named.as_str() + " {";
@@ -6253,9 +6267,8 @@ fn function_lines(s: &mut St, g: &Prog, fi: usize, name: &str, main: &str, head0
     let mut named_here = false;
     j = 0;
     while({ not(named_here) and { j < body.len() } }) { named_here = names(name, body[j].as_str()) or { names(main, body[j].as_str()) }; j = j + 1 };
-    let hint = looped and { not(has(&g.cold, fi)) } and { not(has(&g.once, fi)) } and { not(named_here) };
-    // (After its parameters, the first `)`: none is in a type of one.)
-    let cut = if(hint) { match(head0.as_str().find(")")) { Some(i) => i + 1, None => NO } } else { NO };
+    let hint = looped and { not(has(&g.cold, fi)) } and { not(has(&g.once, fi)) } and { not(has(&g.direct_set, fi)) } and { not(named_here) };
+    let cut = if(hint) { params_end(head0.as_str()) } else { NO };
     let head = if(cut == NO) { head0 } else { String::from(head0.as_str().slice(0, cut)) + " inlinehint" + head0.as_str().slice(cut, head0.len()) };
     let mut o: Vec<String> = Vec::new();
     push_all(&mut o, &wrapper);
@@ -6263,6 +6276,25 @@ fn function_lines(s: &mut St, g: &Prog, fi: usize, name: &str, main: &str, head0
     push_all(&mut o, &body);
     Vec::push(&mut o, String::from("}"));
     o
+}
+
+fn params_end(s: &str) -> usize {
+    match(s.find("(")) {
+        Some(op) =>
+            let b = s.as_bytes();
+            let mut depth = 0;
+            let mut i = op;
+            let mut found = NO;
+            while({ i < b.len() and { found == NO } }) {
+                let c = int(b[i]);
+                if(c == 40) { depth = depth + 1 }
+                else if(c == 41) { depth = depth - 1; if(depth == 0) { found = i + 1 } else { () } }
+                else { () };
+                i = i + 1
+            };
+            found,
+        None => NO
+    }
 }
 
 // LLVM's string of bytes (`bytesLit`).
