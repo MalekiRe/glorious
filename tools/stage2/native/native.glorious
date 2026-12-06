@@ -5742,7 +5742,8 @@ pub fn module_shards(p: &mut Program, ctor_names: &Vec<String>, n_shards: usize)
         };
         k = 0;
         while({ k < dr.order.len() }) { if(bhas(&reach, dr.order[k])) { match(HashMap::get(&dr.direct, &dr.order[k])) { Some(x) => bset(&mut reach, *x), None => () } } else { () }; k = k + 1 };
-        let (rel, outlives) = release_of(p, &esc, &effects, &labels, &reach);
+        let cyclic = cyclic_fns(p);
+        let (rel, outlives) = release_of(p, &esc, &effects, &labels, &reach, &cyclic);
         let mut roots: Vec<usize> = Vec::new();
         let mut direct_set: Vec<Bool> = Vec::with_capacity(p.fns.len());
         k = 0;
@@ -5757,7 +5758,7 @@ pub fn module_shards(p: &mut Program, ctor_names: &Vec<String>, n_shards: usize)
         let performs = performed_by(p, &take_ops, &callers);
         let g = Prog { esc: esc, written: written, asks_names: asks_names, cold: diverging_fns_with(p, &callers), effects: effects, direct: replace(&mut dr.direct, HashMap::new()), direct_set: direct_set, direct_takes: replace(&mut dr.takes, HashMap::new()),
                        arms: replace(&mut dr.order, Vec::new()),
-                       quiet: quiet, no_unwind: no_unwind, performs: performs, top: replace(&mut top_s.map, HashMap::new()), once: once, loops: self_named(p), cyclic: cyclic_fns(p),
+                       quiet: quiet, no_unwind: no_unwind, performs: performs, top: replace(&mut top_s.map, HashMap::new()), once: once, loops: self_named(p), cyclic: cyclic,
                        rel: rel, label_thunks: labels, outlives: outlives, box_ix: bx,
                        int8: int8, unit: unit, nothing: nothing, callable: callable, addr: addr };
         module_from(p, &g, entry, &reach, ctor_names, n_shards)

@@ -2061,7 +2061,7 @@ fn used_once(once: &HashMap<u128, Bool>, cu: &ClauseUses, v: usize) -> Bool {
 }
 
 pub fn release_of(p: &Program, esc: &Escapes, eff: &Effects, labels: &Vec<Bool>,
-                  reach: &Vec<Bool>) -> (Release, HashMap<u128, Vec<usize>>) {
+                  reach: &Vec<Bool>, cyclic: &Vec<Bool>) -> (Release, HashMap<u128, Vec<usize>>) {
     let mut outlives: HashMap<u128, Vec<usize>> = HashMap::new();
     let mut cls: Vec<ClauseUses> = Vec::new();
     let mut by_fn: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -2181,7 +2181,7 @@ pub fn release_of(p: &Program, esc: &Escapes, eff: &Effects, labels: &Vec<Bool>,
         let mut given: HashMap<usize, Bool> = HashMap::new();
         fi = 0;
         while({ fi < p.fns.len() }) {
-            if(has(&tagged, fi) and { not(has(&not_given, fi)) }) { put_in(&mut given, fi) } else { () };
+            if(has(&tagged, fi) and { not(has(&not_given, fi)) } and { not(get_bool(cyclic, fi)) }) { put_in(&mut given, fi) } else { () };
             fi = fi + 1
         };
         let mut owned: HashMap<u128, Bool> = HashMap::new();
@@ -2200,7 +2200,7 @@ pub fn release_of(p: &Program, esc: &Escapes, eff: &Effects, labels: &Vec<Bool>,
                     match(u) {
                         UseOf::Captured(fn_, j) =>
                             if(not(has(&made_fns, fn_))) { put_in(&mut made_fns, fn_); Vec::push(&mut made_list, fn_) } else { () };
-                            let own = owned_in(p, cu.clause, cu.np, cu.nc, &cu.uses, &cu.made, &cu.not_owned, v, true, &owned, cu.fi);
+                            let own = owned_in(p, cu.clause, cu.np, cu.nc, &cu.uses, &cu.made, &cu.not_owned, v, has(&given, cu.fi), &owned, cu.fi);
                             let cnt = match(HashMap::get(&cu.uses, &v)) { Some(us) => us.len(), None => 0 };
                             if(not(own and { cnt == 1 })) { HashMap::insert(&mut bad, key2(fn_, j), true); () } else { () },
                         _ => ()
