@@ -8,26 +8,16 @@ use crate::stage2::core::{Span};
 
 pub const NO: usize = 1000000000000;
 
-// The names of the types no program declares (`Glorious/Value.lean`).
+// Built-in synthetic type names (`Glorious/Value.lean`).
 pub const ANY_NAME: usize = 4611686018427387905;
 pub const FIXED_NAME: usize = 4611686018427387906;
 pub const LEN_BASE: usize = 4611686018427387907;
 pub const FIXED_BASE: usize = 6917529027641081856;
 
 // A Core type (`Fn` stores params + return type for specialization keys).
-pub enum Ty {
-    Int,
-    Scalar(i128),
-    Tuple(Span),
-    Data(usize, Span),
-    Fn(Span, usize),
-    Ref(usize),
-    Never
-}
+pub enum Ty { Int, Scalar(i128), Tuple(Span), Data(usize, Span), Fn(Span, usize), Ref(usize), Never }
 impl Use<[0, *]> for Ty {}
 
-// A declared type at its arguments, its constructors a run of `ctors`, each
-// a tag and its fields (`DataInst`).
 pub struct Data { pub name: usize, pub args: Span, pub ctors: Span }
 impl Use<[0, *]> for Data {}
 
@@ -72,44 +62,28 @@ fn same_ty(t: &Types, a: Ty, b: Ty) -> Bool {
     }
 }
 
+fn push_ty(t: &mut Types, ty: Ty, next: usize) -> usize {
+    Vec::push(&mut t.tys, ty);
+    Vec::push(&mut t.bucket_next, next);
+    t.tys.len() - 1
+}
+
 fn intern_bucket(t: &mut Types, h: i64, ty: Ty) -> usize {
-    let mut cur = match(HashMap::get(&t.buckets, &h)) { Some(c) => *c, None => NO };
+    let head = HashMap::get_or(&t.buckets, &h, NO);
+    let mut cur = head;
     let mut found = NO;
     while({ found == NO and { cur != NO } }) {
         if(same_ty(t, t.tys[cur], ty)) { found = cur } else { cur = t.bucket_next[cur] }
     };
-    if(found != NO) { found } else {
-        let prev = match(HashMap::get(&t.buckets, &h)) { Some(c) => *c, None => NO };
-        Vec::push(&mut t.tys, ty);
-        let i = t.tys.len() - 1;
-        Vec::push(&mut t.bucket_next, prev);
-        HashMap::insert(&mut t.buckets, h, i);
-        i
-    }
+    if(found != NO) { found } else { let i = push_ty(t, ty, head); HashMap::insert(&mut t.buckets, h, i); i }
 }
 
 pub fn intern(t: &mut Types, ty: Ty) -> usize {
     match(ty) {
-        Ty::Int =>
-            if(t.int_ty != NO) { t.int_ty } else {
-                Vec::push(&mut t.tys, ty); Vec::push(&mut t.bucket_next, NO);
-                let i = t.tys.len() - 1; t.int_ty = i; i
-            },
-        Ty::Never =>
-            if(t.never_ty != NO) { t.never_ty } else {
-                Vec::push(&mut t.tys, ty); Vec::push(&mut t.bucket_next, NO);
-                let i = t.tys.len() - 1; t.never_ty = i; i
-            },
-        Ty::Scalar(b) =>
-            match(HashMap::get(&t.scalars, &b)) {
-                Some(i) => *i,
-                None => Vec::push(&mut t.tys, ty); Vec::push(&mut t.bucket_next, NO); let i = t.tys.len() - 1; HashMap::insert(&mut t.scalars, b, i); i
-            },
-        Ty::Ref(x) =>
-            match(HashMap::get(&t.refs, &x)) {
-                Some(i) => *i,
-                None => Vec::push(&mut t.tys, ty); Vec::push(&mut t.bucket_next, NO); let i = t.tys.len() - 1; HashMap::insert(&mut t.refs, x, i); i
-            },
+        Ty::Int => if(t.int_ty != NO) { t.int_ty } else { let i = push_ty(t, ty, NO); t.int_ty = i; i },
+        Ty::Never => if(t.never_ty != NO) { t.never_ty } else { let i = push_ty(t, ty, NO); t.never_ty = i; i },
+        Ty::Scalar(b) => match(HashMap::get(&t.scalars, &b)) { Some(i) => *i, None => let i = push_ty(t, ty, NO); HashMap::insert(&mut t.scalars, b, i); i },
+        Ty::Ref(x) => match(HashMap::get(&t.refs, &x)) { Some(i) => *i, None => let i = push_ty(t, ty, NO); HashMap::insert(&mut t.refs, x, i); i },
         Ty::Tuple(s) => intern_bucket(t, hash_span(t, 1, s), ty),
         Ty::Data(n, s) => intern_bucket(t, hash_span(t, combine(2, n as i64), s), ty),
         Ty::Fn(ps, r) => intern_bucket(t, combine(hash_span(t, 3, ps), r as i64), ty)
@@ -124,7 +98,7 @@ pub fn list_of(t: &mut Types, ids: &Vec<usize>) -> Span {
 }
 
 pub fn list_vec(t: &Types, s: Span) -> Vec<usize> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(s.len);
     let mut k = 0;
     while({ k < s.len }) { Vec::push(&mut out, t.lists[s.start + k]); k = k + 1 };
     out
@@ -134,7 +108,7 @@ pub fn add_data(t: &mut Types, d: Data) {
     let k = t.datas.len();
     Vec::push(&mut t.datas, d);
     let id = intern(t, Ty::Data(d.name, d.args));
-    if(HashMap::contains_key(&t.data_at, &id)) { () } else { HashMap::insert(&mut t.data_at, id, k); () }
+    when(not(HashMap::contains_key(&t.data_at, &id))) { HashMap::insert(&mut t.data_at, id, k); () }
 }
 
 pub fn find_data(t: &Types, data: usize) -> Option<Span> {
@@ -146,11 +120,7 @@ fn fixed_fields(t: &Types, tag: usize, args: Span) -> Option<Vec<usize>> {
         match(t.tys[t.lists[args.start + 1]]) {
             Ty::Data(len, ls) =>
                 if(ls.len == 0 and { LEN_BASE <= len } and { tag == FIXED_BASE + (len - LEN_BASE) }) {
-                    let e = t.lists[args.start];
-                    let mut out = Vec::new();
-                    let mut k = 0;
-                    while({ k < len - LEN_BASE }) { Vec::push(&mut out, e); k = k + 1 };
-                    Some(out)
+                    Some(Vec::filled(len - LEN_BASE, t.lists[args.start]))
                 } else { None },
             _ => None
         }
@@ -165,11 +135,10 @@ pub fn ctor_fields_of(t: &Types, tag: usize, ty: usize) -> Option<Vec<usize>> {
             else if(name == FIXED_NAME) { fixed_fields(t, tag, args) }
             else {
                 match(find_data(t, ty)) {
-                    Some(cs) =>
-                        let mut k = 0;
-                        let mut found = None;
-                        while({ found.is_none() and { k < cs.len } }) { let (g, fs) = t.ctors[cs.start + k]; if(g == tag) { found = Some(list_vec(t, fs)) } else { () }; k = k + 1 };
-                        found,
+                    Some(cs) => match(find_idx(cs.len) { k => t.ctors[cs.start + k].0 == tag }) {
+                        Some(k) => Some(list_vec(t, t.ctors[cs.start + k].1)),
+                        None => None
+                    },
                     None => None
                 }
             },

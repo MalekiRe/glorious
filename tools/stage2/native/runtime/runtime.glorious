@@ -3,19 +3,17 @@
 
 use std::vec::{Vec};
 
-// The name a declaration declares: of what is before its `(`, what is
-// after its last `@`.
+// The name a declaration declares: after the last `@` before `(`.
 pub fn decl_name(d: &String) -> String {
     let b = d.as_bytes();
     let mut k = 0;
     let mut from = 0;
-    while({ k < b.len() and { b[k] != 40u8 } }) { if(b[k] == 64u8) { from = k + 1 } else { () }; k = k + 1 };
+    while({ k < b.len() and { b[k] != 40u8 } }) { when(b[k] == 64u8) { from = k + 1 }; k = k + 1 };
     String::from(d.as_str().slice(from, k))
 }
 
-fn fiber_code() -> Vec<String> {
-    let mut o: Vec<String> = Vec::new();
-    let ls = [
+fn push_fiber_code(o: &mut Vec<String>) {
+    let head = [
         "@glo3_handlers = internal thread_local(localexec) global [7 x i64] zeroinitializer, align 8",
         "declare ptr @llvm.threadlocal.address.p0(ptr)",
         "define internal ptr @glo3_handlers_at() {",
@@ -33,37 +31,32 @@ fn fiber_code() -> Vec<String> {
         "  %abAt = getelementptr inbounds i8, ptr %t, i64 48",
         "  store i64 0, ptr %abAt, align 8",
         "  ret void",
-        "}",
-        "define internal void @glo3_unwind_to(i64 %target) alwaysinline {",
-        "  call void @glo3_unwinding(i64 %target, i64 0, ptr null)",
-        "  ret void",
-        "}",
-        "define internal void @glo3_clear() alwaysinline {",
-        "  call void @glo3_unwinding(i64 0, i64 0, ptr null)",
-        "  ret void",
-        "}",
-        "define internal void @glo3_raise(i64 %op, ptr %payload) alwaysinline {",
-        "  call void @glo3_unwinding(i64 -1, i64 %op, ptr %payload)",
-        "  ret void",
-        "}",
-        "define internal i64 @glo3_target() alwaysinline {",
-        "  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)",
-        "  %at = getelementptr inbounds i8, ptr %t, i64 24",
-        "  %v = load i64, ptr %at, align 8",
-        "  ret i64 %v",
-        "}",
-        "define internal i64 @glo3_op() alwaysinline {",
-        "  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)",
-        "  %at = getelementptr inbounds i8, ptr %t, i64 32",
-        "  %v = load i64, ptr %at, align 8",
-        "  ret i64 %v",
-        "}",
-        "define internal ptr @glo3_payload() alwaysinline {",
-        "  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)",
-        "  %at = getelementptr inbounds i8, ptr %t, i64 40",
-        "  %v = load ptr, ptr %at, align 8",
-        "  ret ptr %v",
-        "}",
+        "}"
+    ];
+    for_n(head.len()) { k => Vec::push(o, String::from(head[k])) };
+    let wraps = [
+        ("glo3_unwind_to(i64 %target)", "i64 %target, i64 0, ptr null"),
+        ("glo3_clear()", "i64 0, i64 0, ptr null"),
+        ("glo3_raise(i64 %op, ptr %payload)", "i64 -1, i64 %op, ptr %payload")
+    ];
+    for_n(wraps.len()) { k =>
+        let (sig, args) = wraps[k];
+        Vec::push(o, String::from("define internal void @") + sig + " alwaysinline {");
+        Vec::push(o, String::from("  call void @glo3_unwinding(") + args + ")");
+        Vec::push(o, String::from("  ret void"));
+        Vec::push(o, String::from("}"))
+    };
+    let getters = [("i64", "glo3_target", "24"), ("i64", "glo3_op", "32"), ("ptr", "glo3_payload", "40")];
+    for_n(getters.len()) { k =>
+        let (ty, nm, off) = getters[k];
+        Vec::push(o, String::from("define internal ") + ty + " @" + nm + "() alwaysinline {");
+        Vec::push(o, String::from("  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)"));
+        Vec::push(o, String::from("  %at = getelementptr inbounds i8, ptr %t, i64 ") + off);
+        Vec::push(o, String::from("  %v = load ") + ty + ", ptr %at, align 8");
+        Vec::push(o, String::from("  ret ") + ty + " %v");
+        Vec::push(o, String::from("}"))
+    };
+    let tail_ir = [
         "define internal i1 @glo3_abandoning() alwaysinline {",
         "  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)",
         "  %at = getelementptr inbounds i8, ptr %t, i64 48",
@@ -146,12 +139,10 @@ fn fiber_code() -> Vec<String> {
         "  ret ptr %r",
         "}"
     ];
-    let mut k = 0;
-    while({ k < ls.len() }) { Vec::push(&mut o, String::from(ls[k])); k = k + 1 };
-    o
+    for_n(tail_ir.len()) { k => Vec::push(o, String::from(tail_ir[k])) }
 }
 
-// What the module declares, the same for every program (`module`'s `decls`).
+// Common runtime declarations emitted for every program (`module`'s `decls`).
 pub fn declarations() -> Vec<String> {
     let mut d: Vec<String> = Vec::new();
     let fixed = [
@@ -246,31 +237,20 @@ pub fn declarations() -> Vec<String> {
         "declare void @glo3_enter(ptr, i64, ptr, i64)",
         "declare void @glo3_export_unwound() noreturn cold"
     ];
-    let mut k = 0;
-    while({ k < fixed.len() }) { Vec::push(&mut d, String::from(fixed[k])); k = k + 1 };
+    for_n(fixed.len()) { k => Vec::push(&mut d, String::from(fixed[k])) };
     let ops = ["sadd", "ssub", "smul", "uadd", "usub", "umul"];
     let tys = ["i8", "i16", "i32", "i64", "i128"];
-    let mut i = 0;
-    while({ i < ops.len() }) {
-        let mut j = 0;
-        while({ j < tys.len() }) {
-            Vec::push(&mut d, String::from("declare {") + tys[j] + ", i1} @llvm." + ops[i] + ".with.overflow." + tys[j] + "(" + tys[j] + ", " + tys[j] + ")");
-            j = j + 1
-        };
-        i = i + 1
+    for_n(ops.len()) { i =>
+        for_n(tys.len()) { j =>
+            Vec::push(&mut d, String::from("declare {") + tys[j] + ", i1} @llvm." + ops[i] + ".with.overflow." + tys[j] + "(" + tys[j] + ", " + tys[j] + ")")
+        }
     };
     let sops = ["fptosi", "fptoui"];
-    i = 0;
-    while({ i < sops.len() }) {
-        let mut j = 0;
-        while({ j < tys.len() }) {
-            Vec::push(&mut d, String::from("declare ") + tys[j] + " @llvm." + sops[i] + ".sat." + tys[j] + ".f64(double)");
-            j = j + 1
-        };
-        i = i + 1
+    for_n(sops.len()) { i =>
+        for_n(tys.len()) { j =>
+            Vec::push(&mut d, String::from("declare ") + tys[j] + " @llvm." + sops[i] + ".sat." + tys[j] + ".f64(double)")
+        }
     };
-    let fc = fiber_code();
-    k = 0;
-    while({ k < fc.len() }) { Vec::push(&mut d, clone(&fc[k])); k = k + 1 };
+    push_fiber_code(&mut d);
     d
 }
