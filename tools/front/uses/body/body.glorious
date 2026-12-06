@@ -49,6 +49,7 @@ pub const M_ASCRIBE: usize = 3;
 // An array written, `[a, b]`, `[x; n]`, and what an index reads, `a[i]`.
 pub const M_ARRAY: usize = 4;
 pub const M_INDEX: usize = 5;
+pub const M_PURE: usize = 6;
 
 // Statements.
 pub const S_LET: i64 = 0;
@@ -230,7 +231,9 @@ fn meaning(p: &Program, b: &Body, n: usize) -> (i64, usize) {
             match(refers_at(p, b.file, t.tokens[tok].start)) {
                 Some(Target::Binding(l)) => (X_LOCAL, l),
                 Some(Target::Declared(d)) => (X_GLOBAL, d),
-                None => (X_LIT, 0)
+                None =>
+                    let tx = Tree::token_text(t, tok);
+                    if(tx == "replace" or { tx == "swap" } or { tx == "overwrite" } or { tx == "read_out" } or { tx == "transmute" }) { (X_MARK, M_PURE) } else { (X_LIT, 0) }
             }
         } else {
             let names = name_tokens(t, n);

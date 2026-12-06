@@ -16,7 +16,7 @@ use crate::front::names::{Program, K_CTOR, K_OP};
 use crate::front::types::model::{NONE};
 use crate::front::uses::body::{Body, Ex, Px, binders};
 use crate::front::uses::body::{X_LIT, X_LOCAL, X_GLOBAL, X_CALL, X_TAIL, X_TUPLE, X_PROJ, X_CLOSURE, X_HANDLE, X_SCOPE, X_LABEL, X_REF, X_REFP, X_DEREF, X_REBORROW, X_FIELD, X_MARK, X_PLACE};
-use crate::front::uses::body::{M_MOVE, M_AS, M_IS, M_ASCRIBE, M_INDEX};
+use crate::front::uses::body::{M_MOVE, M_AS, M_IS, M_ASCRIBE, M_INDEX, M_PURE};
 use crate::front::uses::body::{S_LET, S_LETMUT, S_EXPR, S_ASSIGN, S_DEFER};
 use crate::front::uses::body::{P_WILD, P_VAR, P_CTOR, P_TUPLE, P_CONST};
 
@@ -785,7 +785,7 @@ fn run_callee(lib: &Lib, ax: &mut Ax, depth: usize, bi: usize, env: usize, act: 
             out
         }
     }
-    else { if(ax.lower and { f.k == X_GLOBAL } and { HashMap::get(&ax.quiet, &f.a).is_some() } and { HashMap::get(&lib.body_of, &f.a).is_none() }) {
+    else { if(ax.lower and { (f.k == X_GLOBAL and { HashMap::get(&ax.quiet, &f.a).is_some() } and { HashMap::get(&lib.body_of, &f.a).is_none() }) or { f.k == X_MARK and { f.a == M_PURE } } }) {
         // (What only computes comes back.)
         handed_on(lib, ax, depth, bi, env, act, &args, 0, 0)
     }

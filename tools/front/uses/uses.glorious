@@ -24,7 +24,7 @@ use crate::front::types::model::{NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_RIG
 use crate::front::types::declare::{Cx, Sig, new_cx, collect_impls, fn_sig, method_sig, impl_fn_sig, ctor_info, type_child, type_children, path_decl, decl_at, last_name_token};
 use crate::front::types::infer::{check_fn};
 use crate::front::types::{module_prefix, impl_fn_name};
-use body::{Body, read_body, read_value, set_receiver, set_compare, runs, binders, local_name, X_REF, X_PLACE, X_REFP, X_LOCAL, X_DEREF, X_CLOSURE, X_HANDLE, X_CALL, X_TAIL, X_TUPLE, X_SCOPE, X_PROJ, X_REBORROW, X_FIELD, X_GLOBAL, X_LABEL, X_LIT, X_MARK, M_INDEX};
+use body::{Body, read_body, read_value, set_receiver, set_compare, runs, binders, local_name, X_REF, X_PLACE, X_REFP, X_LOCAL, X_DEREF, X_CLOSURE, X_HANDLE, X_CALL, X_TAIL, X_TUPLE, X_SCOPE, X_PROJ, X_REBORROW, X_FIELD, X_GLOBAL, X_LABEL, X_LIT, X_MARK, M_INDEX, M_PURE};
 use body::{S_LET, S_LETMUT, S_EXPR, S_ASSIGN, S_DEFER, P_VAR, P_CTOR, P_WILD, P_TUPLE, P_REF, P_OTHER};
 use count::{Ops, uses_stmts, uses_expr};
 use paths::{Lib, Ax, path_uses, path_uses_handed, used_first, mentions};
@@ -687,18 +687,31 @@ fn reach_expr(b: &Body, e: usize, seen: &mut Vec<Bool>) {
 fn comes_back(p: &Program, cx: &mut Cx, b: &Body, e: usize, quiet_fn: Bool) -> Bool {
     let n = b.ex[e];
     let f = b.ex[n.a];
-    let ft = if(f.k == X_LOCAL) { local_ty(cx, f.a) }
-        else { if(f.k == X_GLOBAL) {
-            let kind = p.decls[f.a].kind;
-            if(kind == K_FN and { p.decls[f.a].file != NO }) { let s = fn_sig(p, cx, f.a); s.ty }
-            else { if(kind == K_METHOD) { let s = method_sig(p, cx, f.a); s.ty } else { NONE } }
-        } else { NONE } };
-    if(ft == NONE or { not(is_fn(cx, ft)) }) { false } else {
-        let (effs, rest) = fn_row(&cx.s, ft);
+    let pure_builtin = if(f.k == X_GLOBAL and { p.decls[f.a].kind == K_CTOR }) { true }
+        else if(f.k == X_MARK and { f.a == M_PURE }) { true }
+        else if(f.k == X_LIT and { f.node != NONE }) {
+            let nm = Tree::name_text(ftree(p, b.file), f.node);
+            nm == "replace" or { nm == "swap" } or { nm == "overwrite" } or { nm == "read_out" } or { nm == "transmute" }
+        } else { false };
+    if(pure_builtin) {
         let mut jumps = false;
         let mut i = 0;
         while({ not(jumps) and { i < n.c } }) { jumps = has_jump(b, b.list[n.b + i], 0); i = i + 1 };
-        effs.len() == 0 and { rest == NONE or { quiet_fn } } and { not(jumps) }
+        not(jumps)
+    } else {
+        let ft = if(f.k == X_LOCAL) { local_ty(cx, f.a) }
+            else { if(f.k == X_GLOBAL) {
+                let kind = p.decls[f.a].kind;
+                if(kind == K_FN and { p.decls[f.a].file != NO }) { let s = fn_sig(p, cx, f.a); s.ty }
+                else { if(kind == K_METHOD) { let s = method_sig(p, cx, f.a); s.ty } else { NONE } }
+            } else { NONE } };
+        if(ft == NONE or { not(is_fn(cx, ft)) }) { false } else {
+            let (effs, rest) = fn_row(&cx.s, ft);
+            let mut jumps = false;
+            let mut i = 0;
+            while({ not(jumps) and { i < n.c } }) { jumps = has_jump(b, b.list[n.b + i], 0); i = i + 1 };
+            effs.len() == 0 and { rest == NONE or { quiet_fn } } and { not(jumps) }
+        }
     }
 }
 fn has_jump(b: &Body, e: usize, depth: usize) -> Bool {

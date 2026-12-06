@@ -75,6 +75,7 @@ enum Step {
     SLabel(Atom),
     SCancel(Atom),
     SCell(Atom, Atom),
+    SGuard(Atom, Atom),
     SMem(MemOp, Span),
     SHost(usize, Span)
 }
@@ -164,6 +165,7 @@ fn anf_tail(anf: OpenAnf, tail_tm: usize) -> (usize, Span) / {CoreEmit} {
             Step::SLabel(th) => emit_tm(Tm::Label(th, cur)),
             Step::SCancel(k) => emit_tm(Tm::Cancel(k, cur)),
             Step::SCell(init, th) => emit_tm(Tm::Cell(init, th, cur)),
+            Step::SGuard(cl, th) => emit_tm(Tm::Guard(cl, th, cur)),
             Step::SMem(op, args) => emit_tm(Tm::Mem(op, args, cur)),
             Step::SHost(id, args) => emit_tm(Tm::Host(id, args, cur))
         }
@@ -553,6 +555,8 @@ fn match_targs(cx: &Cx, pat_t: usize, arg_t: usize, out: &mut Vec<usize>, depth:
             }
         } else if(pn.k == T_REF and { an.k != T_REF } and { pn.n > 0 }) {
             match_targs(cx, cx.s.kids[pn.a], ax, out, depth + 1)
+        } else if(pn.k != T_REF and { an.k == T_REF } and { an.n > 0 }) {
+            match_targs(cx, px, cx.s.kids[an.a], out, depth + 1)
         } else { () }
     }
 }
@@ -893,9 +897,91 @@ fn abort_at(p: &Source, file: usize, byte: usize, msg: String) -> ! / {LowerErr}
     abort_lower(fpath + ":" + ln.to_string().as_str() + ":" + col.to_string().as_str() + ": " + msg.as_str())
 }
 
+fn ref_depth(cx: &Cx, le: &LowerEnv, st: usize) -> usize {
+    let mut x = resolve_store_ty(cx, le, st);
+    let mut d = 0;
+    let mut fuel = 8;
+    while({ x != NONE and { fuel > 0 } and { cx.s.nodes[x].k == T_REF } }) {
+        fuel = fuel - 1;
+        d = d + 1;
+        x = resolve_store_ty(cx, le, kid(&cx.s, x, 0))
+    };
+    d
+}
+
+fn sig_param0_ref_depth(cx: &Cx, sig_ty: usize) -> usize {
+    let ps0 = fn_params(&cx.s, sig_ty);
+    if(ps0.len() == 0) { 0 } else {
+        let mut x = find(&cx.s, ps0[0]);
+        let mut d = 0;
+        let mut fuel = 8;
+        while({ x != NONE and { fuel > 0 } and { cx.s.nodes[x].k == T_REF } }) {
+            fuel = fuel - 1;
+            d = d + 1;
+            x = find(&cx.s, kid(&cx.s, x, 0))
+        };
+        d
+    }
+}
+
+fn impl_sig_matches(cx: &Cx, le: &LowerEnv, sig_ty: usize, call_ty_store: usize) -> Bool {
+    if(call_ty_store == NONE) { true } else {
+        let ct = find(&cx.s, call_ty_store);
+        if(cx.s.nodes[ct].k != T_FN) { true } else {
+            let ps_s = fn_params(&cx.s, sig_ty);
+            let ps_c = fn_params(&cx.s, ct);
+            if(ps_s.len() != ps_c.len()) { false } else {
+                let mut ok = true;
+                let mut k = 1;
+                while({ ok and { k < ps_s.len() } }) {
+                    let mut sx = find(&cx.s, ps_s[k]);
+                    while({ sx != NONE and { cx.s.nodes[sx].k == T_REF } }) { sx = find(&cx.s, kid(&cx.s, sx, 0)) };
+                    let mut ax = resolve_store_ty(cx, le, ps_c[k]);
+                    while({ ax != NONE and { cx.s.nodes[ax].k == T_REF } }) { ax = resolve_store_ty(cx, le, kid(&cx.s, ax, 0)) };
+                    if(sx != NONE and { ax != NONE }) {
+                        let sk = cx.s.nodes[sx].k;
+                        let ak = cx.s.nodes[ax].k;
+                        if((sk == T_CON or { sk == T_TUPLE }) and { ak == T_CON or { ak == T_TUPLE } }) {
+                            ok = self_matches(cx, sx, ax)
+                        } else { () }
+                    } else { () };
+                    k = k + 1
+                };
+                ok
+            }
+        }
+    }
+}
+
+fn contains_param0(cx: &Cx, st: usize, depth: usize) -> Bool {
+    if(st == NONE or { depth > 16 }) { false } else {
+        let x = find(&cx.s, st);
+        let n = cx.s.nodes[x];
+        if(n.k == T_PARAM and { n.h == 0 }) { true }
+        else if(n.k == T_REF and { n.n > 0 }) { contains_param0(cx, cx.s.kids[n.a], depth + 1) }
+        else if(n.k == T_CON or { n.k == T_TUPLE }) {
+            let mut found = false;
+            let mut i = 0;
+            while({ not(found) and { i < n.n } }) { found = contains_param0(cx, cx.s.kids[n.a + i], depth + 1); i = i + 1 };
+            found
+        } else { false }
+    }
+}
+
+fn method_self_arg_idx(cx: &Cx, sig_ty: usize) -> usize {
+    let ps = fn_params(&cx.s, sig_ty);
+    let mut i = 0;
+    let mut found = NONE;
+    while({ found == NONE and { i < ps.len() } }) {
+        if(contains_param0(cx, ps[i], 0)) { found = i } else { () };
+        i = i + 1
+    };
+    found
+}
+
 // Resolve a dot-method / trait-method / inherent-method / UFCS free-fn statically to a monomorphized Core fn.
-// Returns `Some((fn_id, core_fty, wants_ref_first_param))`.
-fn resolve_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty: usize, mname: &str, trait_hint: usize, call_ty_store: usize) -> Option<(usize, usize, Bool)> / {CoreEmit, LowerErr} {
+// Returns `Some((fn_id, core_fty, want_refs_first_param))`.
+fn resolve_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty: usize, mname: &str, trait_hint: usize, call_ty_store: usize) -> Option<(usize, usize, usize)> / {CoreEmit, LowerErr} {
     let recv_deep = resolve_deep(cx, le, recv_store_ty, 0);
     let base = strip_refs_store(cx, le, recv_deep);
     if(base == NONE) { None } else {
@@ -909,12 +995,55 @@ fn resolve_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty
         } else { NONE };
         if(inh_decl != NONE) {
             let sig = fn_sig(p, cx, inh_decl);
-            let ps0 = fn_params(&cx.s, sig.ty);
-            let wants_ref = ps0.len() > 0 and { cx.s.nodes[find(&cx.s, ps0[0])].k == T_REF };
+            let want_refs = sig_param0_ref_depth(cx, sig.ty);
             let (fid, fty) = ensure_fn_at(p, cx, le, inh_decl, call_ty_store);
-            Some((fid, fty, wants_ref))
+            Some((fid, fty, want_refs))
         } else {
-            // 2. Trait impl lookup (preferring concrete impls over blanket `T_PARAM` impls).
+            // 2. Trait impl lookup (preferring concrete ref-impl if actual_self after peeling trait's `&Self` is still T_REF, then concrete base impl, then blanket `T_PARAM` impl).
+            let mut trait_p0_refs = 0;
+            if(trait_hint != NONE) {
+                let mut td = 0;
+                let mut found_td = NONE;
+                while({ found_td == NONE and { td < p.decls.len() } }) {
+                    if(p.decls[td].kind == K_METHOD and { p.decls[td].owner == trait_hint } and { p.decls[td].name.as_str() == mname }) {
+                        found_td = td
+                    } else { () };
+                    td = td + 1
+                };
+                if(found_td != NONE) {
+                    let ms = method_sig(p, cx, found_td);
+                    trait_p0_refs = sig_param0_ref_depth(cx, ms.ty)
+                } else { () }
+            } else { () };
+            let mut actual_self = recv_deep;
+            let mut peel = trait_p0_refs;
+            while({ peel > 0 and { actual_self != NONE } and { cx.s.nodes[actual_self].k == T_REF } }) {
+                let nxt = kid(&cx.s, actual_self, 0);
+                actual_self = resolve_deep(cx, le, nxt, 0);
+                peel = peel - 1
+            };
+            let mut found_ref = NONE;
+            if(trait_hint != NONE and { actual_self != NONE } and { cx.s.nodes[actual_self].k == T_REF }) {
+                let mut rj = 0;
+                while({ found_ref == NONE and { rj < cx.impl_fns.len() } }) {
+                    let (ii, fnode) = cx.impl_fns[rj];
+                    let im = cx.impls[ii];
+                    let ix = find(&cx.s, im.self_ty);
+                    if(im.trait_decl == trait_hint and { cx.s.nodes[ix].k == T_REF }
+                        and { Tree::name_text(ftree(p, im.file), fnode) == mname }
+                        and { self_matches(cx, im.self_ty, actual_self) }) {
+                        let sig = impl_fn_sig(p, cx, rj);
+                        if(impl_sig_matches(cx, le, sig.ty, call_ty_store)) { found_ref = rj } else { () }
+                    } else { () };
+                    rj = rj + 1
+                }
+            } else { () };
+            if(found_ref != NONE) {
+                let sig = impl_fn_sig(p, cx, found_ref);
+                let want_refs = sig_param0_ref_depth(cx, sig.ty);
+                let (fid, fty) = ensure_impl_fn_at(p, cx, le, found_ref, actual_self, call_ty_store);
+                Some((fid, fty, want_refs))
+            } else {
             let mut found_j = NONE;
             let mut found_blanket = NONE;
             let mut j = 0;
@@ -923,20 +1052,22 @@ fn resolve_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty
                 let im = cx.impls[ii];
                 let tr_ok = trait_hint == NONE or { im.trait_decl == trait_hint };
                 if(tr_ok and { Tree::name_text(ftree(p, im.file), fnode) == mname } and { self_matches(cx, im.self_ty, base) }) {
-                    let ix = find(&cx.s, im.self_ty);
-                    if(cx.s.nodes[ix].k == T_PARAM) {
-                        if(found_blanket == NONE) { found_blanket = j } else { () }
-                    } else { found_j = j }
+                    let sig = impl_fn_sig(p, cx, j);
+                    if(impl_sig_matches(cx, le, sig.ty, call_ty_store)) {
+                        let ix = find(&cx.s, im.self_ty);
+                        if(cx.s.nodes[ix].k == T_PARAM) {
+                            if(found_blanket == NONE) { found_blanket = j } else { () }
+                        } else { found_j = j }
+                    } else { () }
                 } else { () };
                 j = j + 1
             };
             let pick_j = if(found_j != NONE) { found_j } else { found_blanket };
             if(pick_j != NONE) {
                 let sig = impl_fn_sig(p, cx, pick_j);
-                let ps0 = fn_params(&cx.s, sig.ty);
-                let wants_ref = ps0.len() > 0 and { cx.s.nodes[find(&cx.s, ps0[0])].k == T_REF };
+                let want_refs = sig_param0_ref_depth(cx, sig.ty);
                 let (fid, fty) = ensure_impl_fn_at(p, cx, le, pick_j, base, call_ty_store);
-                Some((fid, fty, wants_ref))
+                Some((fid, fty, want_refs))
             } else {
                 // 3. Default trait method fallback (e.g. `Shape::name` on `Rect`).
                 let mut found_md = NONE;
@@ -959,10 +1090,9 @@ fn resolve_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty
                 };
                 if(found_md != NONE) {
                     let sig = method_sig(p, cx, found_md);
-                    let ps0 = fn_params(&cx.s, sig.ty);
-                    let wants_ref = ps0.len() > 0 and { cx.s.nodes[find(&cx.s, ps0[0])].k == T_REF };
+                    let want_refs = sig_param0_ref_depth(cx, sig.ty);
                     let (fid, fty) = ensure_default_method_at(p, cx, le, found_md, base, call_ty_store);
-                    Some((fid, fty, wants_ref))
+                    Some((fid, fty, want_refs))
                 } else {
                     // 4. UFCS free-function fallback (`n.to_string()`, `v.len()`, etc.).
                     let mut found_ufcs = NONE;
@@ -983,12 +1113,12 @@ fn resolve_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty
                     } else { () };
                     if(found_ufcs != NONE) {
                         let sig = fn_sig(p, cx, found_ufcs);
-                        let ps0 = fn_params(&cx.s, sig.ty);
-                        let wants_ref = ps0.len() > 0 and { cx.s.nodes[find(&cx.s, ps0[0])].k == T_REF };
+                        let want_refs = sig_param0_ref_depth(cx, sig.ty);
                         let (fid, fty) = ensure_fn_at(p, cx, le, found_ufcs, call_ty_store);
-                        Some((fid, fty, wants_ref))
+                        Some((fid, fty, want_refs))
                     } else { None }
                 }
+            }
             }
         }
     }
@@ -1623,6 +1753,10 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
         lower_fn_expr(p, cx, le, fc, anf, n)
     } else if(k == Kind::HandleExpr) {
         lower_handle(p, cx, le, fc, anf, n)
+    } else if(k == Kind::IndexExpr) {
+        lower_index_val(p, cx, le, fc, anf, n)
+    } else if(k == Kind::ConstBlock) {
+        lower_block_val(p, cx, le, fc, anf, n)
     } else if(k == Kind::IsExpr) {
         let bty = le.bool_ty;
         lower_is_expr(p, cx, le, fc, anf, n, NONE, NONE, bty)
@@ -1674,6 +1808,28 @@ fn lower_borrow(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
             let fp = anf_mem(anf, MemOp::Focus, fargs);
             (fp, emit_ty(Ty::Ref(fty)))
         }
+    } else if(tk == Kind::IndexExpr) {
+        let es = expr_kids(t, target);
+        if(es.len() < 2) { abort_lower(String::from("borrow empty index")) } else {
+            let base_n = es[0];
+            let idx_n = es[1];
+            let base_st = node_store_ty(le, fc.file, base_n);
+            let have_r = ref_depth(cx, le, base_st);
+            let base_ptr = if(have_r == 0) {
+                let (bp, _) = lower_borrow(p, cx, le, fc, anf, base_n, uniq);
+                bp
+            } else {
+                let (mut bp, _) = lower_expr(p, cx, le, fc, anf, base_n);
+                let mut dl = have_r - 1;
+                while({ dl > 0 }) {
+                    let mut la = Vec::new(); Vec::push(&mut la, bp);
+                    bp = anf_mem(anf, MemOp::Load, la);
+                    dl = dl - 1
+                };
+                bp
+            };
+            lower_index_call(p, cx, le, fc, anf, target, base_ptr, base_st, idx_n, uniq)
+        }
     } else if(tk == Kind::DerefExpr) {
         let es = expr_kids(t, target);
         if(es.len() > 0) { lower_expr(p, cx, le, fc, anf, es[0]) } else { abort_lower(String::from("borrow empty deref")) }
@@ -1683,12 +1839,85 @@ fn lower_borrow(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
     }
 }
 
+fn lower_index_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, target: usize, base_ptr: Atom, base_st: usize, idx_n: usize, uniq: Bool) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    let mname = if(uniq) { "place_at" } else { "element_at" };
+    let idx_st = node_store_ty(le, fc.file, idx_n);
+    let elem_st = node_store_ty(le, fc.file, target);
+    let base_res = resolve_store_ty(cx, le, base_st);
+    let idx_res = resolve_store_ty(cx, le, idx_st);
+    let elem_res = resolve_store_ty(cx, le, elem_st);
+    let elem_ty = lower_ty(p, cx, le, elem_st);
+    let elem_ref_ty = emit_ty(Ty::Ref(elem_ty));
+    let mut fps: Vec<usize> = Vec::new();
+    if(uniq) { Vec::push(&mut fps, idx_res); Vec::push(&mut fps, base_res) }
+    else { Vec::push(&mut fps, base_res); Vec::push(&mut fps, idx_res) };
+    let no_e: Vec<usize> = Vec::new();
+    let call_st = callable(&mut cx.s, &fps, elem_res, &no_e, NONE);
+    match(resolve_method_call(p, cx, le, base_st, mname, NONE, call_st)) {
+        Some((fid, fty, _)) =>
+            let (ia, _) = lower_expr(p, cx, le, fc, anf, idx_n);
+            let fa = anf_closure(anf, fid, Vec::new(), fty);
+            let mut cargs: Vec<Atom> = Vec::new();
+            if(uniq) { Vec::push(&mut cargs, ia); Vec::push(&mut cargs, base_ptr) }
+            else { Vec::push(&mut cargs, base_ptr); Vec::push(&mut cargs, ia) };
+            let ep = anf_call(anf, fa, cargs, false, elem_ref_ty);
+            (ep, elem_ref_ty),
+        None => abort_lower(String::from("direct: unresolved index ") + mname)
+    }
+}
+
+fn lower_index_val(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, n: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    let t = ftree(p, fc.file);
+    let es = expr_kids(t, n);
+    if(es.len() < 2) { abort_lower(String::from("empty index expr")) } else {
+        let base_n = es[0];
+        let idx_n = es[1];
+        let base_st = node_store_ty(le, fc.file, base_n);
+        let elem_ty = node_ty(p, cx, le, fc.file, n);
+        let have_r = ref_depth(cx, le, base_st);
+        if(have_r > 0 or { is_direct_place(p, cx, le, fc, t, base_n) }) {
+            let (ep, _) = lower_borrow(p, cx, le, fc, anf, n, false);
+            let mut la = Vec::new(); Vec::push(&mut la, ep);
+            let v = anf_mem(anf, MemOp::Load, la);
+            (v, elem_ty)
+        } else {
+            // Temporary rvalue base (`foo()[i]`): hold base in a local `Tm::Cell`, index, and load.
+            let (ba, bty) = lower_expr(p, cx, le, fc, anf, base_n);
+            let ref_ty = emit_ty(Ty::Ref(bty));
+            let (cap_atoms, cap_tys, base_binds) = capture_env(fc);
+            let nc = cap_atoms.len();
+            let fid = fc.next_id; fc.next_id = fid + 1;
+            let mut ofn = open_fn(String::from("%icell_") + fid.to_string().as_str());
+            let mut plist = Vec::new(); Vec::push(&mut plist, emit_pat(Pat::Wild));
+            let oc = open_clause(plist);
+            let mut fci = FnCtx { file: fc.file, binds: shift_binds(&base_binds, 1), eff: copy_row(&fc.eff), next_id: fc.next_id };
+            let mut ci_anf = open_anf(1 + nc);
+            let (ep, _) = lower_index_call(p, cx, le, &mut fci, &mut ci_anf, n, Atom::Var(0), base_st, idx_n, false);
+            let mut la = Vec::new(); Vec::push(&mut la, ep);
+            let loaded = anf_mem(&mut ci_anf, MemOp::Load, la);
+            let bi = anf_ret(replace(&mut ci_anf, open_anf(0)), loaded);
+            fc.next_id = fci.next_id;
+            let (cid, hs) = close_clause(oc, bi);
+            push_fn_clause(&mut ofn, cid, hs);
+            let mut cparams = Vec::new(); Vec::push(&mut cparams, ref_ty);
+            let fn_id = close_fn(ofn, cap_tys, cparams, elem_ty, copy_row(&fc.eff));
+            let mut cparams2 = Vec::new(); Vec::push(&mut cparams2, ref_ty);
+            let cp_s = emit_ty_list(cparams2);
+            let ceff_s = emit_row(copy_row(&fc.eff));
+            let cfty = emit_ty(Ty::Fn(cp_s, elem_ty, ceff_s, false, false, empty()));
+            let clo = anf_closure(anf, fn_id, cap_atoms, cfty);
+            let out = anf_push(anf, Step::SCell(ba, clo));
+            (out, elem_ty)
+        }
+    }
+}
+
 fn lower_borrow_temp(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, target: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
-    let (v, vty) = lower_expr(p, cx, le, fc, anf, target);
-    // Single-shot identity cell helper: `cell init (fn(r) => r)` is not valid if r escapes;
-    // for computed receivers used inside one expression, caller uses `lower_with_temp_cell`.
-    let _ = v;
-    abort_lower(String::from("direct: temporary borrow requires enclosing cell scope (v2)"))
+    let t = ftree(p, fc.file);
+    let (s0, _) = Tree::span(t, target);
+    let kname = crate::front::syntax::kind_name(Tree::kind(t, target));
+    let _ = cx; let _ = le; let _ = anf;
+    abort_at(p, fc.file, s0, String::from("direct: temporary borrow requires enclosing cell scope: ") + kname)
 }
 
 fn lower_record(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, n: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
@@ -1780,12 +2009,12 @@ fn lower_binary(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
                 let no_effs: Vec<usize> = Vec::new();
                 let call_st = callable(&mut cx.s, &f_ps, res_resolved, &no_effs, NONE);
                 match(resolve_method_call(p, cx, le, lhs_st, op, trait_hint, call_st)) {
-                    Some((fid, fty, wants_ref)) =>
+                    Some((fid, fty, want_refs)) =>
                         let fa = anf_closure(anf, fid, Vec::new(), fty);
                         let mut bargs: Vec<usize> = Vec::new();
                         Vec::push(&mut bargs, es[0]);
                         Vec::push(&mut bargs, es[1]);
-                        lower_call_args_rec(p, cx, le, fc, anf, CallTarget::CFn(fa, fty), &bargs, 0, Vec::new(), Vec::new(), wants_ref, rty),
+                        lower_call_args_rec(p, cx, le, fc, anf, CallTarget::CFn(fa, fty), &bargs, 0, Vec::new(), Vec::new(), want_refs, rty),
                     None => abort_lower(String::from("direct: unresolved binary operator ") + op)
                 }
             } else {
@@ -1913,7 +2142,7 @@ fn is_direct_place(p: &Source, cx: &Cx, le: &LowerEnv, fc: &FnCtx, t: &Tree, n: 
                 _ => false
             }
         } else { false }
-    } else if(k == Kind::FieldExpr) {
+    } else if(k == Kind::FieldExpr or { k == Kind::IndexExpr }) {
         let es = expr_kids(t, n);
         if(es.len() == 0) { false } else {
             let bst = resolve_store_ty(cx, le, node_store_ty(le, fc.file, es[0]));
@@ -1972,7 +2201,7 @@ fn lower_call_args_rec(
     p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf,
     target: CallTarget, args: &Vec<usize>, idx: usize,
     mut acc: Vec<Atom>, mut acc_tys: Vec<usize>,
-    auto_ref_first: Bool, rty: usize
+    first_want_refs: usize, rty: usize
 ) -> (Atom, usize) / {CoreEmit, LowerErr} {
     if(idx >= args.len()) {
         let vals = replace(&mut acc, Vec::new());
@@ -1983,13 +2212,14 @@ fn lower_call_args_rec(
         let arg_n = args[idx];
         let ak = Tree::kind(t, arg_n);
         let raw_asty = node_store_ty(le, fc.file, arg_n);
-        let asty = resolve_store_ty(cx, le, raw_asty);
-        let already_ref = asty != NONE and { cx.s.nodes[asty].k == T_REF };
+        let have_refs = ref_depth(cx, le, raw_asty);
+        let want_auto_ref = idx == 0 and { first_want_refs != NONE } and { have_refs < first_want_refs };
+        let want_auto_deref = idx == 0 and { first_want_refs != NONE } and { have_refs > first_want_refs };
         let need_temp_borrow = if(ak == Kind::BorrowExpr) {
             let is_reborrow = borrow_stars(t, arg_n) > 0;
             let bes = expr_kids(t, arg_n);
             if(not(is_reborrow) and { bes.len() > 0 } and { not(is_direct_place(p, cx, le, fc, t, bes[0])) }) { Some(bes[0]) } else { None }
-        } else if(idx == 0 and { auto_ref_first } and { not(already_ref) }) {
+        } else if(want_auto_ref) {
             if(is_direct_place(p, cx, le, fc, t, arg_n)) { None } else { Some(arg_n) }
         } else { None };
         match(need_temp_borrow) {
@@ -2029,7 +2259,7 @@ fn lower_call_args_rec(
                 let mut ci_anf = open_anf(1 + total_nc);
                 let next_acc = replace(&mut inner_acc, Vec::new());
                 let next_tys = replace(&mut acc_tys, Vec::new());
-                let (res_v, res_ty) = lower_call_args_rec(p, cx, le, &mut fci, &mut ci_anf, inner_target, args, idx + 1, next_acc, next_tys, false, rty);
+                let (res_v, res_ty) = lower_call_args_rec(p, cx, le, &mut fci, &mut ci_anf, inner_target, args, idx + 1, next_acc, next_tys, NONE, rty);
                 let bi = anf_ret(replace(&mut ci_anf, open_anf(0)), res_v);
                 fc.next_id = fci.next_id;
                 let (cid, hs) = close_clause(oc, bi);
@@ -2044,8 +2274,23 @@ fn lower_call_args_rec(
                 let out = anf_push(anf, Step::SCell(va, clo));
                 (out, res_ty),
             None =>
-                let (va, vty) = if(idx == 0 and { auto_ref_first } and { not(already_ref) }) {
+                let (va, vty) = if(want_auto_ref) {
                     lower_borrow(p, cx, le, fc, anf, arg_n, false)
+                } else if(want_auto_deref) {
+                    let (mut cur_a, _) = lower_expr(p, cx, le, fc, anf, arg_n);
+                    let mut cur_st = resolve_store_ty(cx, le, raw_asty);
+                    let mut rem = have_refs - first_want_refs;
+                    while({ rem > 0 }) {
+                        let mut la = Vec::new(); Vec::push(&mut la, cur_a);
+                        cur_a = anf_mem(anf, MemOp::Load, la);
+                        if(cur_st != NONE and { cx.s.nodes[cur_st].k == T_REF }) {
+                            let nxt = kid(&cx.s, cur_st, 0);
+                            cur_st = resolve_store_ty(cx, le, nxt)
+                        } else { () };
+                        rem = rem - 1
+                    };
+                    let cur_ty = lower_ty(p, cx, le, cur_st);
+                    (cur_a, cur_ty)
                 } else {
                     lower_expr(p, cx, le, fc, anf, arg_n)
                 };
@@ -2053,7 +2298,7 @@ fn lower_call_args_rec(
                 Vec::push(&mut acc_tys, vty);
                 let next_acc = replace(&mut acc, Vec::new());
                 let next_tys = replace(&mut acc_tys, Vec::new());
-                lower_call_args_rec(p, cx, le, fc, anf, target, args, idx + 1, next_acc, next_tys, false, rty)
+                lower_call_args_rec(p, cx, le, fc, anf, target, args, idx + 1, next_acc, next_tys, NONE, rty)
         }
     }
 }
@@ -2173,13 +2418,13 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                     callable(&mut cx.s, &fps, r_res, &no_e, NONE)
                 };
                 match(resolve_method_call(p, cx, le, recv_st, mname, NONE, call_st)) {
-                    Some((fid, fty, wants_ref)) =>
+                    Some((fid, fty, want_refs)) =>
                         let fa = anf_closure(anf, fid, Vec::new(), fty);
                         let mut full_args: Vec<usize> = Vec::new();
                         Vec::push(&mut full_args, recv_n);
                         let mut ai = 0;
                         while({ ai < args.len() }) { Vec::push(&mut full_args, args[ai]); ai = ai + 1 };
-                        lower_call_args_rec(p, cx, le, fc, anf, CallTarget::CFn(fa, fty), &full_args, 0, Vec::new(), Vec::new(), wants_ref, rty),
+                        lower_call_args_rec(p, cx, le, fc, anf, CallTarget::CFn(fa, fty), &full_args, 0, Vec::new(), Vec::new(), want_refs, rty),
                     None => abort_at(p, fc.file, t.tokens[mtok].start, String::from("direct: unresolved method ") + mname)
                 }
             }
@@ -2201,34 +2446,34 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
             match(resolve_type_path(p, cx, le, fc, callee, call_st)) {
                 Some((fid, fty)) =>
                     let fa = anf_closure(anf, fid, Vec::new(), fty);
-                    lower_call_args_rec(p, cx, le, fc, anf, CallTarget::CFn(fa, fty), &args, 0, Vec::new(), Vec::new(), false, rty),
+                    lower_call_args_rec(p, cx, le, fc, anf, CallTarget::CFn(fa, fty), &args, 0, Vec::new(), Vec::new(), NONE, rty),
                 None => abort_at(p, fc.file, if(tok != NONE) { t.tokens[tok].start } else { 0 }, String::from("direct: unresolved type path call ") + cname)
             }
         } else {
-            let special: Option<(CallTarget, Bool)> = if(tok != NONE) {
-                if(cname == "replace" and { args.len() == 2 }) { Some((CallTarget::CSwap, false)) }
-                else if(cname == "overwrite" and { args.len() == 2 }) { Some((CallTarget::CMem(MemOp::Store), false)) }
-                else if(cname == "read_out" and { args.len() == 1 }) { Some((CallTarget::CMem(MemOp::Load), false)) }
-                else if(cname == "fixed_make") { Some((CallTarget::CCtor(FIXED_BASE + args.len()), false)) }
-                else if(cname == "bool" and { args.len() == 1 }) { Some((CallTarget::CBoolFromInt, false)) }
+            let special: Option<(CallTarget, usize)> = if(tok != NONE) {
+                if(cname == "replace" and { args.len() == 2 }) { Some((CallTarget::CSwap, NONE)) }
+                else if(cname == "overwrite" and { args.len() == 2 }) { Some((CallTarget::CMem(MemOp::Store), NONE)) }
+                else if(cname == "read_out" and { args.len() == 1 }) { Some((CallTarget::CMem(MemOp::Load), NONE)) }
+                else if(cname == "fixed_make") { Some((CallTarget::CCtor(FIXED_BASE + args.len()), NONE)) }
+                else if(cname == "bool" and { args.len() == 1 }) { Some((CallTarget::CBoolFromInt, NONE)) }
                 else {
                     match(intrinsic_prim(cname)) {
-                        Some(pr) => Some((CallTarget::CPrim(pr), false)),
+                        Some(pr) => Some((CallTarget::CPrim(pr), NONE)),
                         None => match(intrinsic_mem_op(cname)) {
                             Some((mop, need_ptag)) =>
-                                if(need_ptag) { Some((CallTarget::CMemPtrTag(mop), false)) }
-                                else { Some((CallTarget::CMem(mop), false)) },
+                                if(need_ptag) { Some((CallTarget::CMemPtrTag(mop), NONE)) }
+                                else { Some((CallTarget::CMem(mop), NONE)) },
                             None => match(intrinsic_host_id(cname)) {
-                                Some(hid) => Some((CallTarget::CHost(hid), false)),
+                                Some(hid) => Some((CallTarget::CHost(hid), NONE)),
                                 None =>
                                     match(refers_at(p, fc.file, t.tokens[tok].start)) {
                                         Some(Target::Declared(d)) =>
                                             let dk = p.decls[d].kind;
                                             if(dk == K_CTOR) {
                                                 let tag = ctor_tag_of(p, le, d);
-                                                Some((CallTarget::CCtor(tag), false))
+                                                Some((CallTarget::CCtor(tag), NONE))
                                             } else if(p.decls[d].name.as_str() == "Some" and { args.len() == 1 }) {
-                                                Some((CallTarget::CCtor(le.true_tag), false))
+                                                Some((CallTarget::CCtor(le.true_tag), NONE))
                                             } else if(dk == K_OP) {
                                                 let op_sig = fn_sig(p, cx, d);
                                                 let ops_ps = fn_params(&cx.s, op_sig.ty);
@@ -2245,11 +2490,14 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                                                 let (oid, _) = ensure_op_at(p, cx, le, d, &etargs);
                                                 let r0 = resolve_store_ty(cx, le, op_ret_st);
                                                 let is_nev = r0 != NONE and { cx.s.nodes[r0].k == T_CON } and { is_never_name(cx.s.heads[cx.s.nodes[r0].h].name.as_str()) };
-                                                if(is_nev) { Some((CallTarget::COpRaise(oid), false)) }
-                                                else { Some((CallTarget::COp(oid), false)) }
-                                            } else if(dk == K_METHOD and { args.len() > 0 }) {
+                                                if(is_nev) { Some((CallTarget::COpRaise(oid), NONE)) }
+                                                else { Some((CallTarget::COp(oid), NONE)) }
+                                            } else if(dk == K_METHOD) {
                                                 let tr = p.decls[d].owner;
-                                                let recv_st = node_store_ty(le, fc.file, args[0]);
+                                                let msig = method_sig(p, cx, d);
+                                                let sidx = method_self_arg_idx(cx, msig.ty);
+                                                let recv_st = if(sidx != NONE and { sidx < args.len() }) { node_store_ty(le, fc.file, args[sidx]) }
+                                                    else { node_store_ty(le, fc.file, n) };
                                                 let call_st0 = node_store_ty(le, fc.file, callee);
                                                 let call_st = if(call_st0 != NONE and { cx.s.nodes[find(&cx.s, call_st0)].k == T_FN }) { call_st0 } else {
                                                     let mut fps: Vec<usize> = Vec::new();
@@ -2267,7 +2515,7 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                                                 match(resolve_method_call(p, cx, le, recv_st, cname, tr, call_st)) {
                                                     Some((fid, fty, _)) =>
                                                         let fa = anf_closure(anf, fid, Vec::new(), fty);
-                                                        Some((CallTarget::CFn(fa, fty), false)),
+                                                        Some((CallTarget::CFn(fa, fty), NONE)),
                                                     None => None
                                                 }
                                             } else { None },
@@ -2282,7 +2530,7 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                 Some((tgt, auto_r)) => lower_call_args_rec(p, cx, le, fc, anf, tgt, &args, 0, Vec::new(), Vec::new(), auto_r, rty),
                 None =>
                     let (fa, fty) = lower_expr(p, cx, le, fc, anf, callee);
-                    lower_call_args_rec(p, cx, le, fc, anf, CallTarget::CFn(fa, fty), &args, 0, Vec::new(), Vec::new(), false, rty)
+                    lower_call_args_rec(p, cx, le, fc, anf, CallTarget::CFn(fa, fty), &args, 0, Vec::new(), Vec::new(), NONE, rty)
             }
         }
     }
@@ -2506,7 +2754,7 @@ fn lower_not_val(le: &LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, ba: Atom) -> 
 fn lower_param_pat(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, n: usize, ty: usize, param_slot: usize, depth: &mut usize) -> usize / {CoreEmit, LowerErr} {
     let t = ftree(p, fc.file);
     let k = Tree::kind(t, n);
-    if(k == Kind::NamePat) {
+    if(k == Kind::NamePat or { k == Kind::MutPat }) {
         let tok = last_name_token(t, n);
         if(tok != NONE) {
             match(local_at(p, fc.file, t.tokens[tok].start)) {
@@ -2578,16 +2826,21 @@ fn lower_arm_closure(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx,
         } else { ps0_arm };
         let mut fci = FnCtx { file: fc.file, binds: shift_binds(&inner_binds, np), eff: copy_row(&eff), next_id: fc.next_id };
         let mut d = np + nc;
+        let bind_start = fci.binds.len();
+        let mut mut_lids: Vec<usize> = Vec::new();
         let mut plist: Vec<usize> = Vec::new();
         let mut j = 0;
         while({ j < np }) {
-            let pid = if(j < ps.len()) { lower_param_pat(p, cx, le, &mut fci, ps[j], param_tys[j], j, &mut d) } else { emit_pat(Pat::Wild) };
+            let pid = if(j < ps.len()) {
+                collect_mut_pat_lids(p, fc.file, t, ps[j], &mut mut_lids);
+                lower_param_pat(p, cx, le, &mut fci, ps[j], param_tys[j], j, &mut d)
+            } else { emit_pat(Pat::Wild) };
             Vec::push(&mut plist, pid);
             j = j + 1
         };
         let oc = open_clause(plist);
         let ai = open_anf(d);
-        let bi = lower_block_tail(p, cx, le, &mut fci, ai, arm);
+        let bi = lower_body_with_cells(p, cx, le, &mut fci, ai, arm, bind_start, &mut_lids, rty);
         fc.next_id = fci.next_id;
         let (cid, hs) = close_clause(oc, bi);
         push_fn_clause(&mut ofn, cid, hs);
@@ -2620,6 +2873,8 @@ fn lower_fn_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf
     let param_nodes = Tree::fn_params(t, n);
     let mut param_tys: Vec<usize> = Vec::new();
     let mut param_pats: Vec<usize> = Vec::new();
+    let mut mut_lids: Vec<usize> = Vec::new();
+    let bind_start = fci.binds.len();
     let mut i = 0;
     while({ i < np }) {
         let pty = lower_ty(p, cx, le, ps0[i]);
@@ -2627,6 +2882,7 @@ fn lower_fn_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf
         if(i < param_nodes.len()) {
             let pps = pat_kids(t, param_nodes[i]);
             if(pps.len() > 0) {
+                collect_mut_pat_lids(p, fc.file, t, pps[0], &mut mut_lids);
                 Vec::push(&mut param_pats, lower_param_pat(p, cx, le, &mut fci, pps[0], pty, i, &mut d))
             } else {
                 let own = Tree::own_tokens(t, param_nodes[i]);
@@ -2645,10 +2901,10 @@ fn lower_fn_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf
     let oc = open_clause(param_pats);
     let ai = open_anf(d);
     let bi = match(Tree::fn_body(t, n)) {
-        Some(bn) => lower_block_tail(p, cx, le, &mut fci, ai, bn),
+        Some(bn) => lower_body_with_cells(p, cx, le, &mut fci, ai, bn, bind_start, &mut_lids, rty),
         None =>
             let es = expr_kids(t, n);
-            if(es.len() > 0) { lower_block_tail(p, cx, le, &mut fci, ai, es[es.len() - 1]) }
+            if(es.len() > 0) { lower_body_with_cells(p, cx, le, &mut fci, ai, es[es.len() - 1], bind_start, &mut_lids, rty) }
             else { let mut ai2 = ai; let (u, _) = lower_unit(le, &mut ai2); anf_ret(replace(&mut ai2, open_anf(0)), u) }
     };
     fc.next_id = fci.next_id;
@@ -2781,7 +3037,21 @@ fn lower_pat(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, n: usiz
         }
     } else if(k == Kind::MutPat) {
         let ps = pat_kids(t, n);
-        if(ps.len() > 0) { lower_pat(p, cx, le, fc, ps[0], ty, depth) } else { emit_pat(Pat::Wild) }
+        if(ps.len() > 0) { lower_pat(p, cx, le, fc, ps[0], ty, depth) }
+        else {
+            let tok = last_name_token(t, n);
+            if(tok != NONE) {
+                match(local_at(p, fc.file, t.tokens[tok].start)) {
+                    Some(lid) =>
+                        let slot = *depth;
+                        *depth = slot + 1;
+                        let bty = bind_ty_at(p, cx, le, fc.file, t.tokens[tok].start, ty);
+                        Vec::push(&mut fc.binds, Binding { local_id: lid, slot: slot, ty: bty, is_cell: false });
+                        emit_pat(Pat::Bind),
+                    None => emit_pat(Pat::Wild)
+                }
+            } else { emit_pat(Pat::Wild) }
+        }
     } else if(k == Kind::CtorPat) {
         let tok = last_name_token(t, n);
         let cdecl = if(tok != NONE) {
@@ -2983,10 +3253,15 @@ fn lower_match(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
             let ps = pat_kids(t, arm);
             let mut fci = FnCtx { file: fc.file, binds: shift_binds(&inner_binds, 1), eff: copy_row(&fc.eff), next_id: fc.next_id };
             let mut d = 1 + nc;
+            let bind_start = fci.binds.len();
+            let mut mut_lids: Vec<usize> = Vec::new();
             let pr0 = le.pending_refs.len();
             let prev_scrut = le.cur_match_scrut;
             le.cur_match_scrut = sst;
-            let pid = if(ps.len() > 0) { lower_pat(p, cx, le, &mut fci, ps[0], sty, &mut d) } else { emit_pat(Pat::Wild) };
+            let pid = if(ps.len() > 0) {
+                collect_mut_pat_lids(p, fc.file, t, ps[0], &mut mut_lids);
+                lower_pat(p, cx, le, &mut fci, ps[0], sty, &mut d)
+            } else { emit_pat(Pat::Wild) };
             le.cur_match_scrut = prev_scrut;
             let mut plist = Vec::new(); Vec::push(&mut plist, pid);
             let oc = open_clause(plist);
@@ -3066,7 +3341,7 @@ fn lower_match(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
                 anf_tail(replace(&mut ai, open_anf(0)), emit_tm(Tm::Tail(rclo, rcas)))
             } else {
                 let ai = open_anf(d);
-                lower_block_tail(p, cx, le, &mut fci, ai, arm)
+                lower_body_with_cells(p, cx, le, &mut fci, ai, arm, bind_start, &mut_lids, rty)
             };
             fc.next_id = fci.next_id;
             let (cid, hs) = close_clause(oc, bi);
@@ -3453,6 +3728,218 @@ fn lower_block_tail(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, 
     }
 }
 
+fn root_place_local(p: &Source, file: usize, t: &Tree, n: usize) -> Option<(usize, usize)> {
+    let k = Tree::kind(t, n);
+    if(k == Kind::NameExpr) {
+        let tok = last_name_token(t, n);
+        if(tok != NONE) {
+            match(refers_at(p, file, t.tokens[tok].start)) {
+                Some(Target::Binding(lid)) => Some((lid, 0)),
+                _ => None
+            }
+        } else { None }
+    } else if(k == Kind::FieldExpr or { k == Kind::IndexExpr }) {
+        let es = expr_kids(t, n);
+        if(es.len() > 0) {
+            match(root_place_local(p, file, t, es[0])) {
+                Some((lid, depth)) => Some((lid, depth + 1)),
+                None => None
+            }
+        } else { None }
+    } else { None }
+}
+
+fn local_is_borrowed_node(p: &Source, file: usize, t: &Tree, n: usize, lid: usize, ty_is_ref: Bool) -> Bool {
+    let k = Tree::kind(t, n);
+    let hit = if(k == Kind::BorrowExpr) {
+        let stars = borrow_stars(t, n);
+        let es = expr_kids(t, n);
+        if(stars == 0 and { es.len() > 0 }) {
+            match(root_place_local(p, file, t, es[0])) {
+                Some((l, depth)) => l == lid and { not(ty_is_ref) or { depth == 0 } },
+                None => false
+            }
+        } else { false }
+    } else if(k == Kind::IndexExpr and { not(ty_is_ref) }) {
+        let es = expr_kids(t, n);
+        if(es.len() > 0) {
+            match(root_place_local(p, file, t, es[0])) { Some((l, _)) => l == lid, None => false }
+        } else { false }
+    } else if(k == Kind::CallExpr and { not(ty_is_ref) }) {
+        let es = expr_kids(t, n);
+        if(es.len() > 0 and { Tree::kind(t, es[0]) == Kind::FieldExpr }) {
+            let fes = expr_kids(t, es[0]);
+            if(fes.len() > 0) {
+                match(root_place_local(p, file, t, fes[0])) { Some((l, _)) => l == lid, None => false }
+            } else { false }
+        } else { false }
+    } else if(k == Kind::AssignStmt) {
+        let es = expr_kids(t, n);
+        if(es.len() > 0) {
+            match(root_place_local(p, file, t, es[0])) {
+                Some((l, depth)) => l == lid and { not(ty_is_ref) or { depth == 0 } },
+                None => false
+            }
+        } else { false }
+    } else { false };
+    if(hit) { true } else {
+        let kids = Tree::children(t, n);
+        let mut found = false;
+        let mut i = 0;
+        while({ not(found) and { i < kids.len() } }) {
+            found = local_is_borrowed_node(p, file, t, kids[i], lid, ty_is_ref);
+            i = i + 1
+        };
+        found
+    }
+}
+
+fn local_is_borrowed_stmts(p: &Source, file: usize, t: &Tree, stmts: &Vec<usize>, start: usize, lid: usize, ty_is_ref: Bool) -> Bool {
+    let mut found = false;
+    let mut i = start;
+    while({ not(found) and { i < stmts.len() } }) {
+        found = local_is_borrowed_node(p, file, t, stmts[i], lid, ty_is_ref);
+        i = i + 1
+    };
+    found
+}
+
+fn collect_mut_pat_lids(p: &Source, file: usize, t: &Tree, n: usize, out: &mut Vec<usize>) {
+    let k = Tree::kind(t, n);
+    if(k == Kind::MutPat) {
+        let tok = last_name_token(t, n);
+        if(tok != NONE) {
+            match(local_at(p, file, t.tokens[tok].start)) { Some(lid) => Vec::push(out, lid), None => () }
+        } else { () }
+    } else {
+        let ps = pat_kids(t, n);
+        let mut i = 0;
+        while({ i < ps.len() }) { collect_mut_pat_lids(p, file, t, ps[i], out); i = i + 1 }
+    }
+}
+
+fn lid_in_vec(v: &Vec<usize>, lid: usize) -> Bool {
+    let mut i = 0;
+    let mut found = false;
+    while({ not(found) and { i < v.len() } }) { if(v[i] == lid) { found = true } else { () }; i = i + 1 };
+    found
+}
+
+fn local_is_ref_ty(p: &Source, cx: &Cx, le: &LowerEnv, lid: usize) -> Bool {
+    if(lid >= p.locals.len()) { false } else {
+        let loc = &p.locals[lid];
+        let key = loc.file * 10000000 + loc.start;
+        match(HashMap::get(&le.bind_tys, &key)) {
+            Some(st) => ref_depth(cx, le, *st) > 0,
+            None => false
+        }
+    }
+}
+
+fn lower_body_with_cells(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: OpenAnf, body_n: usize,
+    bind_idx: usize, mut_lids: &Vec<usize>, rty: usize
+) -> (usize, Span) / {CoreEmit, LowerErr} {
+    let t = ftree(p, fc.file);
+    let mut pick = NONE;
+    let mut k = bind_idx;
+    while({ pick == NONE and { k < fc.binds.len() } }) {
+        let b = fc.binds[k];
+        if(not(b.is_cell)) {
+            let is_r = local_is_ref_ty(p, cx, le, b.local_id);
+            if(lid_in_vec(mut_lids, b.local_id) or { local_is_borrowed_node(p, fc.file, t, body_n, b.local_id, is_r) }) {
+                pick = k
+            } else { () }
+        } else { () };
+        k = k + 1
+    };
+    if(pick == NONE) {
+        lower_block_tail(p, cx, le, fc, anf, body_n)
+    } else {
+        let b = fc.binds[pick];
+        let init_atom = Atom::Var(b.slot);
+        let vty = b.ty;
+        let lid = b.local_id;
+        let ref_ty = emit_ty(Ty::Ref(vty));
+        let (cap_atoms, cap_tys, base_binds) = capture_env(fc);
+        let nc = cap_atoms.len();
+        let mut inner_binds = shift_binds(&base_binds, 1);
+        inner_binds[pick] = Binding { local_id: lid, slot: 0, ty: vty, is_cell: true };
+        let fid = fc.next_id; fc.next_id = fid + 1;
+        let mut ofn = open_fn(String::from("%pcell_") + fid.to_string().as_str());
+        let mut plist = Vec::new(); Vec::push(&mut plist, emit_pat(Pat::Wild));
+        let oc = open_clause(plist);
+        let mut fci = FnCtx { file: fc.file, binds: inner_binds, eff: copy_row(&fc.eff), next_id: fc.next_id };
+        let ai = open_anf(1 + nc);
+        let bi = lower_body_with_cells(p, cx, le, &mut fci, ai, body_n, pick + 1, mut_lids, rty);
+        fc.next_id = fci.next_id;
+        let (cid, hs) = close_clause(oc, bi);
+        push_fn_clause(&mut ofn, cid, hs);
+        let mut cparams = Vec::new(); Vec::push(&mut cparams, ref_ty);
+        let fn_id = close_fn(ofn, cap_tys, cparams, rty, copy_row(&fc.eff));
+        let mut cparams2 = Vec::new(); Vec::push(&mut cparams2, ref_ty);
+        let cp_s = emit_ty_list(cparams2);
+        let ceff_s = emit_row(copy_row(&fc.eff));
+        let cfty = emit_ty(Ty::Fn(cp_s, rty, ceff_s, false, false, empty()));
+        let mut anf2 = anf;
+        let clo = anf_closure(&mut anf2, fn_id, cap_atoms, cfty);
+        let out = anf_push(&mut anf2, Step::SCell(init_atom, clo));
+        anf_ret(replace(&mut anf2, open_anf(0)), out)
+    }
+}
+
+fn lower_stmts_with_cells(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf,
+    stmts: &Vec<usize>, idx: usize, bind_idx: usize, mut_lids: &Vec<usize>
+) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    let t = ftree(p, fc.file);
+    let mut pick = NONE;
+    let mut k = bind_idx;
+    while({ pick == NONE and { k < fc.binds.len() } }) {
+        let b = fc.binds[k];
+        if(not(b.is_cell)) {
+            let is_r = local_is_ref_ty(p, cx, le, b.local_id);
+            if(lid_in_vec(mut_lids, b.local_id) or { local_is_borrowed_stmts(p, fc.file, t, stmts, idx, b.local_id, is_r) }) {
+                pick = k
+            } else { () }
+        } else { () };
+        k = k + 1
+    };
+    if(pick == NONE) {
+        lower_stmts(p, cx, le, fc, anf, stmts, idx)
+    } else {
+        let b = fc.binds[pick];
+        let init_atom = Atom::Var(b.slot);
+        let vty = b.ty;
+        let lid = b.local_id;
+        let ref_ty = emit_ty(Ty::Ref(vty));
+        let (cap_atoms, cap_tys, base_binds) = capture_env(fc);
+        let nc = cap_atoms.len();
+        let mut inner_binds = shift_binds(&base_binds, 1);
+        inner_binds[pick] = Binding { local_id: lid, slot: 0, ty: vty, is_cell: true };
+        let fid = fc.next_id; fc.next_id = fid + 1;
+        let mut ofn = open_fn(String::from("%scell_") + fid.to_string().as_str());
+        let mut plist = Vec::new(); Vec::push(&mut plist, emit_pat(Pat::Wild));
+        let oc = open_clause(plist);
+        let mut fci = FnCtx { file: fc.file, binds: inner_binds, eff: copy_row(&fc.eff), next_id: fc.next_id };
+        let mut ai = open_anf(1 + nc);
+        let (res_v, res_ty) = lower_stmts_with_cells(p, cx, le, &mut fci, &mut ai, stmts, idx, pick + 1, mut_lids);
+        let bi = anf_ret(replace(&mut ai, open_anf(0)), res_v);
+        fc.next_id = fci.next_id;
+        let (cid, hs) = close_clause(oc, bi);
+        push_fn_clause(&mut ofn, cid, hs);
+        let mut cparams = Vec::new(); Vec::push(&mut cparams, ref_ty);
+        let fn_id = close_fn(ofn, cap_tys, cparams, res_ty, copy_row(&fc.eff));
+        let mut cparams2 = Vec::new(); Vec::push(&mut cparams2, ref_ty);
+        let cp_s = emit_ty_list(cparams2);
+        let ceff_s = emit_row(copy_row(&fc.eff));
+        let cfty = emit_ty(Ty::Fn(cp_s, res_ty, ceff_s, false, false, empty()));
+        let clo = anf_closure(anf, fn_id, cap_atoms, cfty);
+        let out = anf_push(anf, Step::SCell(init_atom, clo));
+        (out, res_ty)
+    }
+}
+
 fn lower_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, stmts: &Vec<usize>, idx: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
     let t = ftree(p, fc.file);
     let mut i = idx;
@@ -3467,10 +3954,61 @@ fn lower_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
             let ps = pat_kids(t, s);
             let is_mut = Tree::own_token(t, s, "mut").is_some() or { ps.len() > 0 and { Tree::kind(t, ps[0]) == Kind::MutPat } };
             if(es.len() > 0 and { ps.len() > 0 }) {
+                let pk = Tree::kind(t, ps[0]);
+                // Handle `let r = &tmp; rest` where `tmp` is not a direct place -> open `Tm::Cell` around `rest`!
+                let temp_ref_inner = if(not(is_mut) and { pk == Kind::NamePat } and { Tree::kind(t, es[0]) == Kind::BorrowExpr } and { borrow_stars(t, es[0]) == 0 }) {
+                    let bes = expr_kids(t, es[0]);
+                    if(bes.len() > 0 and { not(is_direct_place(p, cx, le, fc, t, bes[0])) }) { Some(bes[0]) } else { None }
+                } else { None };
+                match(temp_ref_inner) {
+                    Some(inner_n) =>
+                        let (va, vty) = lower_expr(p, cx, le, fc, anf, inner_n);
+                        let tok = last_name_token(t, ps[0]);
+                        let lid = if(tok != NONE) {
+                            match(local_at(p, fc.file, t.tokens[tok].start)) { Some(l) => l, None => abort_lower(String::from("let &tmp without local")) }
+                        } else { abort_lower(String::from("let &tmp without name")) };
+                        let (cap_atoms, cap_tys, base_binds) = capture_env(fc);
+                        let mut inner_binds = shift_binds(&base_binds, 1);
+                        let nc = cap_atoms.len();
+                        let ref_ty = emit_ty(Ty::Ref(vty));
+                        Vec::push(&mut inner_binds, Binding { local_id: lid, slot: 0, ty: ref_ty, is_cell: false });
+                        let fid = fc.next_id; fc.next_id = fid + 1;
+                        let mut ofn = open_fn(String::from("%rcell_") + fid.to_string().as_str());
+                        let mut plist = Vec::new(); Vec::push(&mut plist, emit_pat(Pat::Wild));
+                        let oc = open_clause(plist);
+                        let mut fci = FnCtx { file: fc.file, binds: inner_binds, eff: copy_row(&fc.eff), next_id: fc.next_id };
+                        let mut ai = open_anf(1 + nc);
+                        let (res_v, res_ty) = lower_stmts(p, cx, le, &mut fci, &mut ai, stmts, i + 1);
+                        let bi = anf_ret(replace(&mut ai, open_anf(0)), res_v);
+                        fc.next_id = fci.next_id;
+                        let (cid, hs) = close_clause(oc, bi);
+                        push_fn_clause(&mut ofn, cid, hs);
+                        let mut cparams = Vec::new(); Vec::push(&mut cparams, ref_ty);
+                        let fn_id = close_fn(ofn, cap_tys, cparams, res_ty, copy_row(&fc.eff));
+                        let mut cparams2 = Vec::new(); Vec::push(&mut cparams2, ref_ty);
+                        let cp_s = emit_ty_list(cparams2);
+                        let ceff_s = emit_row(copy_row(&fc.eff));
+                        let cfty = emit_ty(Ty::Fn(cp_s, res_ty, ceff_s, false, false, empty()));
+                        let clo = anf_closure(anf, fn_id, cap_atoms, cfty);
+                        let out = anf_push(anf, Step::SCell(va, clo));
+                        early = Some((out, res_ty)),
+                    None =>
                 let (va, vty) = lower_expr(p, cx, le, fc, anf, es[0]);
-                if(is_mut) {
-                    // `let mut x = v; rest` -> `Tm::Cell(v, fn(cell_ref) => rest)`
-                    let name_pat = if(Tree::kind(t, ps[0]) == Kind::MutPat) {
+                let vst = node_store_ty(le, fc.file, es[0]);
+                let vty_is_ref = ref_depth(cx, le, vst) > 0;
+                let need_cell = if(is_mut) { true }
+                    else if(pk == Kind::NamePat) {
+                        let tok = last_name_token(t, ps[0]);
+                        if(tok != NONE) {
+                            match(local_at(p, fc.file, t.tokens[tok].start)) {
+                                Some(lid) => local_is_borrowed_stmts(p, fc.file, t, stmts, i + 1, lid, vty_is_ref),
+                                None => false
+                            }
+                        } else { false }
+                    } else { false };
+                if(need_cell) {
+                    // `let mut x = v; rest` or borrowed `let x = v; rest` -> `Tm::Cell(v, fn(cell_ref) => rest)`
+                    let name_pat = if(pk == Kind::MutPat) {
                         let sub = pat_kids(t, ps[0]);
                         if(sub.len() > 0) { sub[0] } else { ps[0] }
                     } else { ps[0] };
@@ -3503,7 +4041,7 @@ fn lower_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
                     let clo = anf_closure(anf, fn_id, cap_atoms, cfty);
                     let out = anf_push(anf, Step::SCell(va, clo));
                     early = Some((out, res_ty))
-                } else if(Tree::kind(t, ps[0]) == Kind::NamePat) {
+                } else if(pk == Kind::NamePat) {
                     let tok = last_name_token(t, ps[0]);
                     if(tok != NONE) {
                         match(local_at(p, fc.file, t.tokens[tok].start)) {
@@ -3526,12 +4064,15 @@ fn lower_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
                     let mut ofn = open_fn(String::from("%let_") + fid.to_string().as_str());
                     let mut fci = FnCtx { file: fc.file, binds: shift_binds(&base_binds, 1), eff: copy_row(&fc.eff), next_id: fc.next_id };
                     let mut d = 1 + nc;
+                    let b_start = fci.binds.len();
+                    let mut mut_lids: Vec<usize> = Vec::new();
+                    collect_mut_pat_lids(p, fc.file, t, ps[0], &mut mut_lids);
                     let pid = lower_pat(p, cx, le, &mut fci, ps[0], vty, &mut d);
                     let mut plist = Vec::new(); Vec::push(&mut plist, pid);
                     let oc = open_clause(plist);
                     let mut ai = open_anf(d);
-                    let (res_v, res_ty) = lower_stmts(p, cx, le, &mut fci, &mut ai, stmts, i + 1);
-                    let bi = anf_ret(ai, res_v);
+                    let (res_v, res_ty) = lower_stmts_with_cells(p, cx, le, &mut fci, &mut ai, stmts, i + 1, b_start, &mut_lids);
+                    let bi = anf_ret(replace(&mut ai, open_anf(0)), res_v);
                     fc.next_id = fci.next_id;
                     let (cid, hs) = close_clause(oc, bi);
                     push_fn_clause(&mut ofn, cid, hs);
@@ -3546,6 +4087,7 @@ fn lower_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
                     let out = anf_call(anf, clo, cargs, false, res_ty);
                     early = Some((out, res_ty))
                 }
+                }
             } else { () }
         } else if(sk == Kind::AssignStmt) {
             let es = expr_kids(t, s);
@@ -3557,6 +4099,48 @@ fn lower_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
                 Vec::push(&mut sargs, va);
                 let _ = anf_mem(anf, MemOp::Store, sargs);
                 has_last = false
+            } else { () }
+        } else if(sk == Kind::DeferStmt) {
+            let es = expr_kids(t, s);
+            if(es.len() > 0) {
+                let (cap_atoms, cap_tys, base_binds) = capture_env(fc);
+                let nc = cap_atoms.len();
+                let mut cap_atoms2: Vec<Atom> = Vec::new();
+                let mut ca_i = 0;
+                while({ ca_i < cap_atoms.len() }) { Vec::push(&mut cap_atoms2, cap_atoms[ca_i]); ca_i = ca_i + 1 };
+                // Cleanup closure: pure 0-arg returning `()`
+                let cl_id = fc.next_id; fc.next_id = cl_id + 1;
+                let mut cl_ofn = open_fn(String::from("%defer_cl_") + cl_id.to_string().as_str());
+                let cl_oc = open_clause(Vec::new());
+                let mut fci_cl = FnCtx { file: fc.file, binds: shift_binds(&base_binds, 0), eff: Vec::new(), next_id: fc.next_id };
+                let mut cl_anf = open_anf(nc);
+                let _ = lower_expr(p, cx, le, &mut fci_cl, &mut cl_anf, es[0]);
+                let (u_a, u_ty) = lower_unit(le, &mut cl_anf);
+                let cl_bi = anf_ret(replace(&mut cl_anf, open_anf(0)), u_a);
+                fc.next_id = fci_cl.next_id;
+                let (cl_cid, cl_hs) = close_clause(cl_oc, cl_bi);
+                push_fn_clause(&mut cl_ofn, cl_cid, cl_hs);
+                let cl_fn_id = close_fn(cl_ofn, clone(&cap_tys), Vec::new(), u_ty, Vec::new());
+                let cl_eff_s = emit_row(Vec::new());
+                let cl_fty = emit_ty(Ty::Fn(empty(), u_ty, cl_eff_s, false, false, empty()));
+                let cl_clo = anf_closure(anf, cl_fn_id, cap_atoms2, cl_fty);
+                // Body closure: 0-arg running `stmts[i + 1..]` with `fc.eff`
+                let bd_id = fc.next_id; fc.next_id = bd_id + 1;
+                let mut bd_ofn = open_fn(String::from("%defer_bd_") + bd_id.to_string().as_str());
+                let bd_oc = open_clause(Vec::new());
+                let mut fci_bd = FnCtx { file: fc.file, binds: base_binds, eff: copy_row(&fc.eff), next_id: fc.next_id };
+                let mut bd_anf = open_anf(nc);
+                let (res_v, res_ty) = lower_stmts(p, cx, le, &mut fci_bd, &mut bd_anf, stmts, i + 1);
+                let bd_bi = anf_ret(replace(&mut bd_anf, open_anf(0)), res_v);
+                fc.next_id = fci_bd.next_id;
+                let (bd_cid, bd_hs) = close_clause(bd_oc, bd_bi);
+                push_fn_clause(&mut bd_ofn, bd_cid, bd_hs);
+                let bd_fn_id = close_fn(bd_ofn, cap_tys, Vec::new(), res_ty, copy_row(&fc.eff));
+                let bd_eff_s = emit_row(copy_row(&fc.eff));
+                let bd_fty = emit_ty(Ty::Fn(empty(), res_ty, bd_eff_s, false, false, empty()));
+                let bd_clo = anf_closure(anf, bd_fn_id, cap_atoms, bd_fty);
+                let out = anf_push(anf, Step::SGuard(cl_clo, bd_clo));
+                early = Some((out, res_ty))
             } else { () }
         } else if(sk == Kind::ExprStmt) {
             let es = expr_kids(t, s);
@@ -3633,6 +4217,7 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
     let mut param_pats: Vec<usize> = Vec::new();
     let mut d = ps0.len();
     let param_nodes = Tree::fn_params(t, node);
+    let mut mut_lids: Vec<usize> = Vec::new();
     let mut i = 0;
     while({ i < ps0.len() }) {
         let pty = lower_ty(p, cx, le, ps0[i]);
@@ -3640,6 +4225,7 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
         if(i < param_nodes.len()) {
             let pps = pat_kids(t, param_nodes[i]);
             if(pps.len() > 0) {
+                collect_mut_pat_lids(p, file, t, pps[0], &mut mut_lids);
                 Vec::push(&mut param_pats, lower_param_pat(p, cx, le, &mut fc, pps[0], pty, i, &mut d))
             } else {
                 let own = Tree::own_tokens(t, param_nodes[i]);
@@ -3666,7 +4252,7 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
         Vec::push(&mut hargs, Atom::Int(0i128));
         let ret_w = if(rty == le.unit_ty) { 0i128 } else {
             match(scalar_bits_of_store(cx, le, r0)) {
-                Some((b, is_fl)) => if(is_fl) { if(b == 64i128) { 1000i128 } else { 1001i128 } } else { 64i128 },
+                Some((b, is_fl)) => if(is_fl) { if(b == 64i128) { 1000i128 } else { 1001i128 } } else { b },
                 None => 64i128
             }
         };
@@ -3692,7 +4278,7 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
     } else {
         let anf = open_anf(d);
         match(Tree::fn_body(t, node)) {
-            Some(bn) => lower_block_tail(p, cx, le, &mut fc, anf, bn),
+            Some(bn) => lower_body_with_cells(p, cx, le, &mut fc, anf, bn, 0, &mut_lids, rty),
             None => abort_lower(String::from("fn without body: ") + fn_label.as_str())
         }
     };
