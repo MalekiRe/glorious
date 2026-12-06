@@ -601,7 +601,7 @@ fn mark_clauses(b: &Body, e: usize, at: usize, out: &mut Vec<usize>) {
 
 // The resumptions the arms of handlers bind: each with whether its
 // operation is declared `[1, 1]`.
-fn resumptions(b: &Body, ux: &Ux, out: &mut Vec<usize>, exact: &mut Vec<usize>) {
+fn resumptions(p: &Program, cx: &mut Cx, b: &Body, ux: &Ux, out: &mut Vec<usize>, exact: &mut Vec<usize>) {
     let mut e = 0;
     while({ e < b.ex.len() }) {
         let n = b.ex[e];
@@ -612,10 +612,14 @@ fn resumptions(b: &Body, ux: &Ux, out: &mut Vec<usize>, exact: &mut Vec<usize>) 
                 if(cl.pn == 1) {
                     let q = b.px[b.list[cl.pa]];
                     if(q.k == P_CTOR and { q.c > 0 } and { ux.ops.back.contains(&q.a) }) {
-                        let last = b.px[b.list[q.b + q.c - 1]];
-                        if(last.k == P_VAR) {
-                            Vec::push(out, last.a);
-                            if(ux.exact.contains(&q.a)) { Vec::push(exact, last.a) } else { () }
+                        let sig = fn_sig(p, cx, q.a);
+                        let arity = fn_params(&cx.s, sig.ty).len();
+                        if(q.c == arity + 1) {
+                            let last = b.px[b.list[q.b + q.c - 1]];
+                            if(last.k == P_VAR) {
+                                Vec::push(out, last.a);
+                                if(ux.exact.contains(&q.a)) { Vec::push(exact, last.a) } else { () }
+                            } else { () }
                         } else { () }
                     } else { () }
                 } else { () };
@@ -1365,7 +1369,7 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
     clause_places(b, &mut at_of);
     let mut res = Vec::new();
     let mut res_exact = Vec::new();
-    resumptions(b, ux, &mut res, &mut res_exact);
+    resumptions(p, cx, b, ux, &mut res, &mut res_exact);
     // (What each `let` binds to a callable written: its local, the
     // callable's expression.)
     let mut made: HashMap<usize, usize> = HashMap::new();

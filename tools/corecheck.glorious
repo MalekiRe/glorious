@@ -33,11 +33,9 @@ use std::host::{run_host, println, read_file, write_file, list_dir, args};
 use stage2::core::exchange::{read, write, reader, read_from, Exchanged, Reader};
 use stage2::lower::types::{read_types};
 use stage2::lower::typed::{lowered};
-use stage2::lower::types::{write_types, new_types, Types};
-use stage2::hints::env::{read_env};
+use stage2::lower::types::{new_types, Types};
 use stage2::comptime::{evaluate_lowered};
 use stage2::core::exchange::{expect, nat, flag};
-use stage2::hints::find::{types_of};
 use stage2::core::{intern_statics};
 use stage2::core::blocks::{for_machines};
 use stage2::bytecode::compile::{compile};
@@ -224,36 +222,6 @@ fn check_typed(dir: &str, name: &str, keep: Bool) -> i64 / {std::host::Console, 
     }
 }
 
-// One elaborated Core with what the checker found taken through the whole
-// chain: its types found against `NAME.typed`, then as `check_typed`.
-fn check_elab(dir: &str, name: &str, keep: Bool) -> i64 / {std::host::Console, std::host::FileRead, std::host::FileWrite} {
-    let stem = String::from(dir) + "/" + name;
-    match((read_file(clone(&stem) + ".elab"), read_file(clone(&stem) + ".typed"), read_file(clone(&stem) + ".pre.core"), read_file(clone(&stem) + ".core"), read_file(clone(&stem) + ".gbc"))) {
-        (Ok(elab), Ok(typed), Ok(pre), Ok(post), Ok(gbc)) =>
-            let mut r = reader(elab);
-            let mut x = read_from(&mut r);
-            let consts = read_consts(&mut r);
-            let env = read_env(&mut r);
-            if(not(r.error.is_empty())) { println((String::from(name) + " elab unread: " + r.error.as_str()).as_str()); 0 } else {
-                let mut found = types_of(&x.program, env);
-                if(not(found.error.is_empty())) { println((String::from(name) + " elab types not found: " + found.error.as_str()).as_str()); 0 } else {
-                    let mut t = replace(&mut found.types, new_types());
-                    intern_statics(&mut x.program);
-                    let none: Vec<usize> = Vec::new();
-                    let mut text = write(&x.program, &x.ctors, &none);
-                    text.push_str(consts_text(&consts).as_str());
-                    text.push_str(write_types(&t).as_str());
-                    let got = String::into_bytes(text);
-                    if(not(same_text(name, "elab", "the type finding", &typed, &got))) {
-                        if(keep) { write_file(clone(&stem) + ".s2.typed", got); () } else { () };
-                        0
-                    } else { rest(name, "elab", &mut x, &mut t, &consts, &pre, &post, &gbc, if(keep) { stem.as_str() } else { "" }) }
-                }
-            },
-        _ => println((String::from(name) + " elab unreadable").as_str()); 0
-    }
-}
-
 // The `extern "C" fn`s of `NAME.exports`.
 fn read_exports(src: Vec<u8>) -> (Vec<Export>, String) {
     let mut r = reader(src);
@@ -313,10 +281,8 @@ fn main() -> i64 {
                 let mut write_out = false;
                 let mut passes = false;
                 let mut typed = false;
-                let mut elab = false;
                 let mut native = false;
                 let mut native_same = 0;
-                let mut elab_same = 0;
                 let mut typed_same = 0;
                 let mut same = 0;
                 let mut passes_same = 0;
@@ -327,7 +293,6 @@ fn main() -> i64 {
                     if(arg == "--write") { write_out = true }
                     else { if(arg == "--passes") { passes = true }
                     else { if(arg == "--typed") { typed = true }
-                    else { if(arg == "--elab") { elab = true }
                     else { if(arg == "--native") { native = true }
                     else { if(arg.ends_with(".glorious")) { () } else {
                         match(list_dir(String::from(arg))) {
@@ -344,17 +309,15 @@ fn main() -> i64 {
                                         same = same + check(arg, stem, write_out);
                                         if(passes) { passes_same = passes_same + check_passes(arg, stem) } else { () };
                                         if(typed) { typed_same = typed_same + check_typed(arg, stem, write_out) } else { () };
-                                        if(elab) { elab_same = elab_same + check_elab(arg, stem, write_out) } else { () };
                                         if(native) { native_same = native_same + check_native(arg, stem, write_out) } else { () }
                                     } else { () };
                                     i = i + 1
                                 }
                         }
-                    } } } } } };
+                    } } } } };
                     k = k + 1
                 };
                 if(native) { println((native_same.to_string() + " of " + all.to_string().as_str() + " native same").as_str()) } else { () };
-                if(elab) { println((elab_same.to_string() + " of " + all.to_string().as_str() + " elab same").as_str()) } else { () };
                 if(typed) { println((typed_same.to_string() + " of " + all.to_string().as_str() + " typed same").as_str()) } else { () };
                 if(passes) { println((passes_same.to_string() + " of " + all.to_string().as_str() + " passes same").as_str()) } else { () };
                 println((same.to_string() + " of " + all.to_string().as_str() + " same").as_str()),

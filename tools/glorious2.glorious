@@ -1,178 +1,42 @@
-// The compiler of stage 2, end to end, as one program: a program's text
-// read, its names resolved, its types and uses checked (`front`), its
-// functions given to the elaborator as stage 1's is given them
-// (`stage2::elab::front`), elaborated (`stage2::elab`), their types found
-// (`stage2::hints`), lowered by them (`stage2::lower`), their constants
-// worked out (`stage2::comptime`); then the bytecode file the VM runs
-// (`stage2::bytecode`), or a program of its own (`stage2::native`, its
-// LLVM IR compiled by clang and linked with the runtime as `glorious
-// native` links it).
+// Stage 2 Glorious compiler (`glorious2`):
+//   front (lex → syntax → names → types → uses)
+//     → stage2::direct::lower_direct (effect CoreEmit + LowerErr + typestate)
+//     → stage2::lower::typed::lowered
+//     → stage2::core::blocks + stage2::bytecode (`build`)
+//     → stage2::native + clang (`native`)
 //
-//     glorious2 core|build|native FILE.glorious [-o OUT] [--library DIR]
-//               [--flat DIR] [--env-from-oracle] [--oracle DIR] [--stats]
-//
-// `core` writes the Core as the bytecode compiler is given it (the
-// exchange format of `tools/oracle/Core.lean`, its `NAME.pre.core`) to
-// `OUT`, else to standard output; `build` the bytecode file to `OUT`, else
-// `NAME.gbc`; `native` the program to `OUT`, else `NAME`, and its IR to
-// `OUT.ll`. The library is `DIR`, else `GLORIOUS_LIBRARY`, else the
-// `library` beside the file or a directory above it, or above the working
-// directory. The VM's build (its runtime library) is `GLORIOUS_VM_DIR`,
-// else `vm/target/release` beside the library.
-//
-// A program the checker refuses is said as stage 1 says it, `FILE: ..`,
-// and ends with 1. What stage 2 cannot do yet ends with 3, said.
-//
-// What stage 2 does not do yet is taken from what the oracle wrote of the
-// program (`tools/oracle/core.sh`, in `DIR`, its files named as the
-// program is): with `--flat DIR`, each function the front half of the
-// elaborator does not lower is given to the elaborator as stage 1's was
-// (`NAME.flat`), each it lowers as it lowers it; with `--env-from-oracle`,
-// what the finding of the types reads besides the Core (the environment of
-// `NAME.elab`) and which functions work out a constant. The `extern "C"
-// fn`s of a native program are those of `NAME.exports` where the oracle
-// wrote them. With `--stats`, how many functions came from each is said on
-// standard error, and how long each part took.
+// Usage: `glorious2 core|build|native FILE.glorious [-o OUT] [--library DIR] [--stats]`
+
 mod stage2;
 pub mod front;
 
 use std::vec::{Vec};
-use std::hash::{HashMap};
-use std::host::{run_host, print, eprintln, read_file, write_file, args, env, current_dir, run_process, exit, monotonic};
-use front::names::{Program as Source, said as names_said, NO as NAMES_NO};
-use front::types::{Cx, load, check as check_types, said as types_said};
+use std::host::{run_host, print, eprintln, write_file, args, env, run_process, exit, monotonic};
+use front::names::{Program as Source, said as names_said};
+use front::types::{load, check as check_types, said as types_said};
 use front::uses::{check_uses, said as uses_said};
 use stage2::core::{new_program, intern_statics};
-use stage2::core::exchange::{read_from, reader, expect, nat, flag, text, word, write, Reader};
-use stage2::elab::{elab_program};
-use stage2::elab::flat::{Flat, Body, Names, Ident, Mark, FPat, Expr, Stmt, NO, read as read_flat, intern, lookup, clone_body};
-use stage2::elab::front::{lower_program, resolve_library};
-use stage2::hints::env::{read_env};
-use stage2::hints::env::from_front::{env_from_front};
-use stage2::hints::find::{types_of};
+use stage2::core::exchange::{write as write_core};
+use stage2::core::blocks::{for_machines};
+use stage2::direct::{lower_direct};
 use stage2::lower::types::{new_types};
 use stage2::lower::typed::{lowered};
-use stage2::comptime::{evaluate_lowered};
-use stage2::core::blocks::{for_machines};
 use stage2::bytecode::compile::{compile};
-use stage2::bytecode::encode::{file};
+use stage2::bytecode::encode::{file as encode_gbc};
 use stage2::native::{module, Export};
 
-// What the command line asks.
-struct Asked {
-    command: String,
-    path: String,
-    out: String,
-    library: String,
-    oracle: String,
-    flat: Bool,
-    env_oracle: Bool,
-    stats: Bool
-}
+const USAGE: &str = "usage: glorious2 core|build|native FILE.glorious [-o OUT] [--library DIR] [--stats]";
 
-// ---------------------------------------------------------------- paths
-
-fn dir_of(path: &str) -> String {
-    let b = path.as_bytes();
-    let mut k = b.len();
-    let mut found = None;
-    while({ found.is_none() and { k > 0 } }) { k = k - 1; if(int(b[k]) == 47) { found = Some(k) } else { () } };
-    match(found) { Some(at) => String::from(path.slice(0, at)), None => String::from(".") }
-}
-
-// A path's last part without `.glorious`.
-fn stem_of(path: &str) -> String {
-    let b = path.as_bytes();
-    let mut start = b.len();
-    while({ start > 0 and { int(b[start - 1]) != 47 } }) { start = start - 1 };
-    let base = path.slice(start, path.len());
-    if(base.ends_with(".glorious")) { String::from(base.slice(0, base.len() - 9)) } else { String::from(base) }
-}
-
-// The `library` in `dir` or a directory above it; empty where none.
-fn library_above(dir: &str) -> String / {std::host::FileRead} {
-    let mut d = String::from(dir);
-    let mut found = String::new();
-    let mut fuel = 32;
-    while({ found.is_empty() and { fuel > 0 } }) {
-        fuel = fuel - 1;
-        let candidate = clone(&d) + "/library";
-        match(read_file(clone(&candidate) + "/prelude/core.glorious")) { Ok(_) => found = candidate, Err(_) => () };
-        d.push_str("/..")
-    };
-    found
-}
-
-fn library_for(asked: &Asked) -> String / {std::host::FileRead, std::host::ProcessEnvironment} {
-    if(not(asked.library.is_empty())) { clone(&asked.library) } else {
-        match(env(String::from("GLORIOUS_LIBRARY"))) {
-            Ok(Some(l)) => l,
-            _ =>
-                let beside = library_above(dir_of(asked.path.as_str()).as_str());
-                if(not(beside.is_empty())) { beside } else {
-                    match(current_dir()) { Ok(here) => library_above(here.as_str()), Err(_) => String::new() }
-                }
-        }
-    }
-}
-
-fn vm_dir(library: &str) -> String / {std::host::ProcessEnvironment} {
-    match(env(String::from("GLORIOUS_VM_DIR"))) {
-        Ok(Some(d)) => d,
-        _ => dir_of(library) + "/vm/target/release"
-    }
-}
-
-// ---------------------------------------------------------------- saying
-
-// Said on standard error and ended with `code`.
-fn fail(code: i32, what: &str) / {std::host::Console, std::host::Process} {
-    eprintln(what);
+fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} {
+    eprintln(msg);
     exit(code)
 }
 
-// Each line of a refusal after `PATH: `, as stage 1 says one (`errorLines`).
-fn refused(path: &str, e: &str) / {std::host::Console, std::host::Process} {
-    let b = e.as_bytes();
-    let mut out = String::new();
-    let mut start = 0;
-    let mut k = 0;
-    while({ k <= b.len() }) {
-        if(k == b.len() or { int(b[k]) == 10 }) {
-            if(not(out.is_empty())) { out.push_str("\n") } else { () };
-            out.push_str(path); out.push_str(": "); out.push_str(e.slice(start, k));
-            start = k + 1
-        } else { () };
-        k = k + 1
-    };
-    fail(1i32, out.as_str())
+fn stem_of(path: &str) -> String {
+    if(path.ends_with(".glorious")) { String::from(path.slice(0, path.len() - 9)) }
+    else { String::from(path) }
 }
 
-fn ms_since(t0: i64) -> String / {std::host::Clock} { ((monotonic() - t0) / 1000000).to_string() + " ms" }
-
-// ---------------------------------------------------------------- the front end
-
-// What is wrong with the program, as stage 1 says the first of it: of its
-// names, else of its types (by place), else of its uses.
-fn first_error(p: &Source, cx: &Cx) -> Option<String> {
-    let names = names_said(p);
-    if(names.len() > 0) { Some(clone(&names[0])) } else {
-        let errors = types_said(p, cx);
-        let mut best = NAMES_NO;
-        let mut k = 0;
-        while({ k < cx.errors.len() }) {
-            let e = &cx.errors[k];
-            if(best == NAMES_NO) { best = k } else {
-                let b = &cx.errors[best];
-                if(e.stmt < b.stmt and { e.file == b.file }) { best = k } else { () }
-            };
-            k = k + 1
-        };
-        if(best != NAMES_NO) { Some(clone(&errors[best])) } else { None }
-    }
-}
-
-// The libraries the program's own `#[link(name = "..")]`s name, `-lNAME` each.
 fn links_of(p: &Source) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut f = 0;
@@ -202,394 +66,102 @@ fn links_of(p: &Source) -> Vec<String> {
     out
 }
 
-// Whether the program's own files write an `extern "C" fn`.
-fn exports_c(p: &Source) -> Bool {
-    let mut found = false;
-    let mut f = 0;
-    while({ f < p.files.len() }) {
-        let src = &p.files[f];
-        if(not(src.library) and { src.tree.text.as_str().contains("extern \"C\" fn") }) { found = true } else { () };
-        f = f + 1
-    };
-    found
-}
-
-// ---------------------------------------------------------------- stage 1's bodies where stage 2 has none
-
-// A name of one table as the same text in another, a copy's spelling
-// through `alias` (stage 2 spells a copy by its implementations, stage 1's
-// `NAME.flat` by their numbers).
-fn moved(from: &Names, to: &mut Names, alias: &HashMap<String, String>, x: usize) -> usize {
-    if(x == NO) { NO } else {
-        let t = &from.texts[x];
-        match(HashMap::get(alias, t)) { Some(a) => intern(to, a.as_str()), None => intern(to, t.as_str()) }
-    }
-}
-
-fn moved_ident(from: &Names, to: &mut Names, alias: &HashMap<String, String>, x: Ident) -> Ident {
-    match(x) {
-        Ident::Glob(i) => Ident::Glob(moved(from, to, alias, i)),
-        Ident::Text(i) => Ident::Text(moved(from, to, alias, i)),
-        Ident::Loc(i) => Ident::Loc(i)
-    }
-}
-
-fn moved_mark(from: &Names, to: &mut Names, alias: &HashMap<String, String>, m: Mark) -> Mark {
-    match(m) { Mark::Field(i) => Mark::Field(moved(from, to, alias, i)), _ => m }
-}
-
-// A body whose names are of `from`'s table, with them of `to`'s.
-fn moved_body(b0: &Body, from: &Names, to: &mut Names, alias: &HashMap<String, String>) -> Body {
-    let mut b = clone_body(b0);
-    let mut k = 0;
-    while({ k < b.exprs.len() }) {
-        let e = match(b.exprs[k]) {
-            Expr::Name(q, x) => Expr::Name(moved(from, to, alias, q), moved_ident(from, to, alias, x)),
-            Expr::Label(x) => Expr::Label(moved_ident(from, to, alias, x)),
-            Expr::LabelScope(x, s) => Expr::LabelScope(moved_ident(from, to, alias, x), s),
-            Expr::Ref(u, x) => Expr::Ref(u, moved_ident(from, to, alias, x)),
-            Expr::FieldOf(id, e, x) => Expr::FieldOf(id, e, moved_ident(from, to, alias, x)),
-            Expr::MarkE(m) => Expr::MarkE(moved_mark(from, to, alias, m)),
-            Expr::Type(x, c) => Expr::Type(moved(from, to, alias, x), c),
-            other => other
-        };
-        let _ = Vec::replace(&mut b.exprs, k, e);
-        k = k + 1
-    };
-    k = 0;
-    while({ k < b.pats.len() }) {
-        let q = match(b.pats[k]) {
-            FPat::Var(x) => FPat::Var(moved_ident(from, to, alias, x)),
-            FPat::Ctor(x, ql, s) => FPat::Ctor(moved_ident(from, to, alias, x), moved(from, to, alias, ql), s),
-            FPat::Marked(m, s) => FPat::Marked(moved_mark(from, to, alias, m), s),
-            FPat::Scalar(x, n) => FPat::Scalar(moved(from, to, alias, x), n),
-            other => other
-        };
-        let _ = Vec::replace(&mut b.pats, k, q);
-        k = k + 1
-    };
-    k = 0;
-    while({ k < b.stmts.len() }) {
-        let s = match(b.stmts[k]) {
-            Stmt::LetMut(x, e) => Stmt::LetMut(moved_ident(from, to, alias, x), e),
-            other => other
-        };
-        let _ = Vec::replace(&mut b.stmts, k, s);
-        k = k + 1
-    };
-    if(b.has_label) { b.label = moved_ident(from, to, alias, b.label) } else { () };
-    b
-}
-
-fn read_keys(bytes: Vec<u8>) -> Vec<String> {
-    let mut r = reader(bytes);
-    expect(&mut r, "keys");
-    let n = nat(&mut r);
-    let mut out = Vec::new();
-    let mut k = 0;
-    while({ k < n and { r.error.is_empty() } }) { Vec::push(&mut out, text(&mut r)); k = k + 1 };
-    out
-}
-
-// How many of the functions given to the elaborator came from where: of
-// all, and of the program's own.
-struct Share { front: usize, flat: usize, own_front: usize, own_flat: usize }
-
-// Stage 1's program (`g`, its functions' keys `keys`) with each function
-// stage 2's front half lowered (`mine`) given its body.
-fn merged(g: &mut Flat, keys: &Vec<String>, mine: &Flat, own: &Vec<String>) -> Share {
-    let mut alias: HashMap<String, String> = HashMap::new();
-    let mut i = 0;
-    while({ i < g.fns.len() and { i < keys.len() } }) {
-        let name = &g.names.texts[g.fns[i]];
-        if(keys[i].as_str() != name.as_str()) { HashMap::insert(&mut alias, clone(&keys[i]), clone(name)); () } else { () };
-        i = i + 1
-    };
-    let mut share = Share { front: 0, flat: 0, own_front: 0, own_flat: 0 };
-    i = 0;
-    while({ i < g.fns.len() }) {
-        let name = clone(&g.names.texts[g.fns[i]]);
-        let mut x = lookup(&mine.names, name.as_str());
-        if(x == NO and { i < keys.len() }) { x = lookup(&mine.names, keys[i].as_str()) } else { () };
-        let at = if(x == NO) { NO } else { match(HashMap::get(&mine.fn_at, &x)) { Some(j) => *j, None => NO } };
-        let is_own = own.contains(&name) or { i < keys.len() and { own.contains(&keys[i]) } };
-        if(at != NO and { not(mine.stubs[at]) }) {
-            let b = moved_body(&mine.bodies[at], &mine.names, &mut g.names, &alias);
-            let _ = Vec::replace(&mut g.bodies, i, b);
-            share.front = share.front + 1;
-            if(is_own) { share.own_front = share.own_front + 1 } else { () }
-        } else {
-            share.flat = share.flat + 1;
-            if(is_own) { share.own_flat = share.own_flat + 1 } else { () }
-        };
-        i = i + 1
-    };
-    share
-}
-
-// ---------------------------------------------------------------- what the oracle wrote
-
-// Which functions work out a constant (`consts N (FN BOOL)...`).
-fn read_consts(r: &mut Reader) -> Vec<(usize, Bool)> {
-    expect(r, "consts");
-    let n = nat(r);
-    let mut out: Vec<(usize, Bool)> = Vec::new();
-    let mut k = 0;
-    while({ k < n and { r.error.is_empty() } }) { let f = nat(r); let c = flag(r); Vec::push(&mut out, (f, c)); k = k + 1 };
-    out
-}
-
-// The `extern "C" fn`s of `NAME.exports`.
-fn read_exports(src: Vec<u8>) -> (Vec<Export>, String) {
-    let mut r = reader(src);
-    expect(&mut r, "exports");
-    let n = nat(&mut r);
-    let mut out: Vec<Export> = Vec::new();
-    let mut k = 0;
-    while({ k < n and { r.error.is_empty() } }) {
-        let fun = nat(&mut r);
-        let sym = text(&mut r);
-        let sig = nat(&mut r);
-        let e = word(&mut r);
-        let entry = if(e.as_str() == "-") { 18446744073709551615usize } else { match(e.as_str().parse_int()) { Some(x) => x as usize, None => 0 } };
-        let public = flag(&mut r);
-        Vec::push(&mut out, Export { fun: fun, sym: sym, sig: sig, entry: entry, public: public });
-        k = k + 1
-    };
-    (out, clone(&r.error))
-}
-
-// ---------------------------------------------------------------- the chain
-
-// The constructors' names as a program shows them: the tuple's first, then
-// each by its tag, its name's last part.
-fn ctor_names(g: &Flat) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    Vec::push(&mut out, String::from("tuple"));
-    let mut i = 0;
-    while({ i < g.names.texts.len() }) {
-        match(HashMap::get(&g.ctors, &i)) {
-            Some(c) =>
-                let tag = (*c).tag;
-                while({ out.len() <= tag }) { Vec::push(&mut out, String::new()) };
-                let _ = Vec::replace(&mut out, tag, last_segment(g.names.texts[i].as_str())); (),
-            None => ()
-        };
-        i = i + 1
-    };
-    out
-}
-
-fn last_segment(x: &str) -> String {
-    let b = x.as_bytes();
-    let mut start = 0;
-    let mut k = 0;
-    while({ k + 1 < b.len() }) { if(int(b[k]) == 58 and { int(b[k + 1]) == 58 }) { start = k + 2 } else { () }; k = k + 1 };
-    String::from(x.slice(start, x.len()))
-}
-
-fn run(asked: &Asked) / {std::host::Console, std::host::FileRead, std::host::FileWrite, std::host::Process, std::host::ProcessEnvironment, std::host::Clock} {
-    let path = asked.path.as_str();
-    let stem = stem_of(path);
-    let oracle_stem = clone(&asked.oracle) + "/" + stem.as_str();
-    let library = library_for(asked);
-    if(library.is_empty()) { fail(64i32, "glorious2: no library found: name it with --library DIR") } else { () };
-    let t_start = monotonic();
-    // The front end: names, types, uses.
-    let mut p = load(path, library.as_str());
-    let mut cx = check_types(&p);
-    match(first_error(&p, &cx)) { Some(e) => refused(path, e.as_str()), None => () };
-    let ux = check_uses(&p);
-    let us = uses_said(&p, &ux);
-    if(us.len() > 0) { refused(path, us[0].as_str()) } else { () };
-    resolve_library(&mut p);
-    let t_front = monotonic();
-    // The elaborator's input: stage 2's front half, stage 1's where asked.
-    let mut front_half = lower_program(&p, &mut cx);
-    let mut share = Share { front: 0, flat: 0, own_front: 0, own_flat: 0 };
-    let mut g = if(asked.flat) {
-        let flat_path = clone(&oracle_stem) + ".flat";
-        let keys_path = clone(&oracle_stem) + ".elab.keys";
-        match((read_file(clone(&flat_path)), read_file(clone(&keys_path)))) {
-            (Ok(fb), Ok(kb)) =>
-                let mut g1 = read_flat(fb);
-                if(not(g1.error.is_empty())) { fail(3i32, (String::from("glorious2: ") + flat_path.as_str() + " unread: " + g1.error.as_str()).as_str()) } else { () };
-                let keys = read_keys(kb);
-                share = merged(&mut g1, &keys, &front_half.flat, &front_half.own);
-                g1,
-            _ => fail(3i32, (String::from("glorious2: no ") + flat_path.as_str() + " (or .elab.keys) to take stage 1's bodies from").as_str()); unreachable("ended")
-        }
-    } else {
-        let mut missing = String::new();
-        let mut i = 0;
-        while({ i < front_half.flat.fns.len() }) {
-            let name = clone(&front_half.flat.names.texts[front_half.flat.fns[i]]);
-            let is_own = front_half.own.contains(&name);
-            if(front_half.flat.stubs[i]) {
-                missing.push_str("\n  "); missing.push_str(name.as_str());
-                let mut j = 0;
-                while({ j < front_half.refused.len() }) {
-                    let (f, why) = clone(&front_half.refused[j]);
-                    if(f == name) { missing.push_str(": "); missing.push_str(why.as_str()) } else { () };
-                    j = j + 1
-                };
-                share.flat = share.flat + 1;
-                if(is_own) { share.own_flat = share.own_flat + 1 } else { () }
-            } else {
-                share.front = share.front + 1;
-                if(is_own) { share.own_front = share.own_front + 1 } else { () }
-            };
-            i = i + 1
-        };
-        if(not(missing.is_empty())) {
-            fail(3i32, (String::from("glorious2: ") + path + ": stage 2's front half does not lower these functions yet (`--flat DIR` takes stage 1's):" + missing.as_str()).as_str())
-        } else { () };
-        replace(&mut front_half.flat, stage2::elab::flat::new_flat())
-    };
-    let ctors = ctor_names(&g);
-    let t_lowered = monotonic();
-    // Elaborated.
-    let mut e = elab_program(&mut g);
-    if(not(e.error.is_empty())) { fail(3i32, (String::from("glorious2: ") + path + ": the elaborator says " + e.error.as_str()).as_str()) } else { () };
-    let mut program = replace(&mut e.program, new_program());
-    let owners = replace(&mut e.owners, Vec::new());
-    let t_elab = monotonic();
-    // What the finding of the types reads besides.
-    let (env, consts) = if(asked.env_oracle) {
-        let elab_path = clone(&oracle_stem) + ".elab";
-        match(read_file(clone(&elab_path))) {
-            Ok(bytes) =>
-                let mut r = reader(bytes);
-                let _ = read_from(&mut r);
-                let consts = read_consts(&mut r);
-                let env = read_env(&mut r);
-                if(not(r.error.is_empty())) { fail(3i32, (String::from("glorious2: ") + elab_path.as_str() + " unread: " + r.error.as_str()).as_str()) } else { () };
-                (env, consts),
-            Err(_) => fail(3i32, (String::from("glorious2: no ") + elab_path.as_str() + " to take the types' environment from").as_str()); unreachable("ended")
-        }
-    } else {
-        env_from_front(&p, &mut cx, &g, &program, &owners)
-    };
-    // Its types found, the program lowered by them, its constants worked out.
-    let mut found = types_of(&program, env);
-    if(not(found.error.is_empty())) { fail(3i32, (String::from("glorious2: ") + path + ": the types not found: " + found.error.as_str()).as_str()) } else { () };
-    let mut t = replace(&mut found.types, new_types());
-    intern_statics(&mut program);
-    let t_hints = monotonic();
-    let l = lowered(&mut program, &mut t);
-    if(not(l.error.is_empty())) { fail(3i32, (String::from("glorious2: ") + path + ": not lowered: " + l.error.as_str()).as_str()) } else { () };
-    let worked = evaluate_lowered(&mut program, &mut t, &consts);
-    if(not(worked.is_empty())) { fail(3i32, (String::from("glorious2: ") + path + ": constants not worked out: " + worked.as_str()).as_str()) } else { () };
-    let t_lower = monotonic();
-    let command = asked.command.as_str();
-    if(command == "core") {
-        let text = write(&program, &ctors, &l.starts);
-        if(asked.out.is_empty()) { print(text.as_str()) } else {
-            match(write_file(clone(&asked.out), String::into_bytes(text))) { Ok(_) => (), Err(_) => fail(1i32, (String::from("glorious2: cannot write ") + asked.out.as_str()).as_str()) }
-        }
-    } else { if(command == "build") {
-        for_machines(&mut program);
-        let b = compile(&program);
-        let mut enc = file(&ctors, &program, &b, &l.starts);
-        let out = if(asked.out.is_empty()) { clone(&stem) + ".gbc" } else { clone(&asked.out) };
-        match(write_file(clone(&out), replace(&mut enc.bytes, Vec::new()))) { Ok(_) => (), Err(_) => fail(1i32, (String::from("glorious2: cannot write ") + out.as_str()).as_str()) }
-    } else {
-        // (`native`: as `glorious native` builds one for this machine.)
-        let exports = match(read_file(clone(&oracle_stem) + ".exports")) {
-            Ok(bytes) =>
-                if(asked.oracle.is_empty()) { Vec::new() } else {
-                    let (es, err) = read_exports(bytes);
-                    if(not(err.is_empty())) { fail(3i32, (String::from("glorious2: ") + oracle_stem.as_str() + ".exports unread: " + err.as_str()).as_str()) } else { () };
-                    es
-                },
-            Err(_) =>
-                if(exports_c(&p)) { fail(3i32, (String::from("glorious2: ") + path + ": stage 2 does not build `extern \"C\" fn`s yet").as_str()) } else { () };
-                Vec::new()
-        };
-        let ir = match(module(&mut program, &ctors, &exports)) {
-            Ok(ir) => ir,
-            Err(why) => fail(1i32, (String::from(path) + ": " + why.as_str()).as_str()); unreachable("ended")
-        };
-        let out = if(asked.out.is_empty()) { clone(&stem) } else { clone(&asked.out) };
-        let ll = clone(&out) + ".ll";
-        match(write_file(clone(&ll), String::into_bytes(ir))) { Ok(_) => (), Err(_) => fail(1i32, (String::from("glorious2: cannot write ") + ll.as_str()).as_str()) };
-        let mut cc: Vec<String> = Vec::new();
-        Vec::push(&mut cc, String::from("-O2")); Vec::push(&mut cc, String::from("-mllvm")); Vec::push(&mut cc, String::from("-inline-threshold=3000"));
-        Vec::push(&mut cc, String::from("-mllvm")); Vec::push(&mut cc, String::from("-inlinehint-threshold=20000")); Vec::push(&mut cc, String::from("-Wno-override-module"));
-        // (Linked with wild where it is installed, as stage 1 links.)
-        let mut wild_args: Vec<String> = Vec::new();
-        Vec::push(&mut wild_args, String::from("-c")); Vec::push(&mut wild_args, String::from("command -v wild"));
-        match(run_process(String::from("sh"), wild_args, Vec::new())) {
-            Ok(w) =>
-                if(w.code == 0i32) {
-                    let found = match(String::from_utf8(clone(&w.stdout))) { Ok(s) => String::from(s.as_str().trim()), Err(_) => String::new() };
-                    if(not(found.is_empty())) { Vec::push(&mut cc, String::from("--ld-path=") + found.as_str()) } else { () }
-                } else { () },
-            Err(_) => ()
-        };
-        Vec::push(&mut cc, ll);
-        Vec::push(&mut cc, vm_dir(library.as_str()) + "/libglorious_vm.a");
-        Vec::push(&mut cc, String::from("-o")); Vec::push(&mut cc, clone(&out));
-        let links = links_of(&p);
-        let mut k = 0;
-        while({ k < links.len() }) { Vec::push(&mut cc, clone(&links[k])); k = k + 1 };
-        Vec::push(&mut cc, String::from("-lpthread")); Vec::push(&mut cc, String::from("-ldl")); Vec::push(&mut cc, String::from("-lm"));
-        match(run_process(String::from("clang"), cc, Vec::new())) {
-            Ok(done) =>
-                if(done.code != 0i32) {
-                    let said = match(String::from_utf8(clone(&done.stderr))) { Ok(s) => s, Err(_) => String::new() };
-                    fail(1i32, (String::from("clang: ") + said.as_str()).as_str())
-                } else { () },
-            Err(_) => fail(1i32, "glorious2: clang could not be run")
-        }
-    } };
-    if(asked.stats) {
-        let all = share.front + share.flat;
-        let mut s = String::from("glorious2: ") + stem.as_str() + ": " + all.to_string().as_str() + " functions, " + share.front.to_string().as_str() + " from stage 2's front half, "
-            + share.flat.to_string().as_str() + " from " + (if(asked.flat) { "NAME.flat" } else { "nowhere" });
-        s.push_str("; own: "); s.push_str(share.own_front.to_string().as_str()); s.push_str(" of "); s.push_str((share.own_front + share.own_flat).to_string().as_str());
-        s.push_str("; environment from "); s.push_str(if(asked.env_oracle) { "NAME.elab" } else { "stage 2" });
-        eprintln(s.as_str());
-        let t_end = monotonic();
-        let mut ts = String::from("glorious2: ") + stem.as_str() + ": times: front " + ((t_front - t_start) / 1000000).to_string().as_str() + " ms";
-        ts.push_str(", lowering "); ts.push_str(((t_lowered - t_front) / 1000000).to_string().as_str());
-        ts.push_str(" ms, elab "); ts.push_str(((t_elab - t_lowered) / 1000000).to_string().as_str());
-        ts.push_str(" ms, hints "); ts.push_str(((t_hints - t_elab) / 1000000).to_string().as_str());
-        ts.push_str(" ms, lower+comptime "); ts.push_str(((t_lower - t_hints) / 1000000).to_string().as_str());
-        ts.push_str(" ms, "); ts.push_str(command); ts.push_str(" "); ts.push_str(((t_end - t_lower) / 1000000).to_string().as_str());
-        ts.push_str(" ms; all "); ts.push_str(ms_since(t_start).as_str());
-        eprintln(ts.as_str())
-    } else { () }
-}
-
-const USAGE: &str = "usage: glorious2 core|build|native FILE.glorious [-o OUT] [--library DIR] [--flat DIR] [--env-from-oracle] [--oracle DIR] [--stats]";
-
 fn main() {
     run_host({
-        match(args()) {
-            Ok(a) =>
-                let mut asked = Asked { command: String::new(), path: String::new(), out: String::new(), library: String::new(),
-                                        oracle: String::new(), flat: false, env_oracle: false, stats: false };
-                let mut ok = true;
-                let mut k = 1;
-                while({ k < a.len() }) {
-                    let arg = a[k].as_str();
-                    let more = k + 1 < a.len();
-                    if(arg == "-o" and { more }) { k = k + 1; asked.out = clone(&a[k]) }
-                    else if(arg == "--library" and { more }) { k = k + 1; asked.library = clone(&a[k]) }
-                    else if(arg == "--flat" and { more }) { k = k + 1; asked.flat = true; asked.oracle = clone(&a[k]) }
-                    else if(arg == "--oracle" and { more }) { k = k + 1; asked.oracle = clone(&a[k]) }
-                    else if(arg == "--env-from-oracle") { asked.env_oracle = true }
-                    else if(arg == "--stats") { asked.stats = true }
-                    else if(asked.command.is_empty() and { arg == "core" or { arg == "build" } or { arg == "native" } }) { asked.command = String::from(arg) }
-                    else if(asked.path.is_empty() and { not(arg.starts_with("-")) }) { asked.path = String::from(arg) }
-                    else { ok = false };
-                    k = k + 1
+        let a = match(args()) { Ok(v) => v, Err(_) => Vec::new() };
+        let mut cmd = String::new();
+        let mut path = String::new();
+        let mut out = String::new();
+        let mut library = match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::from("library") };
+        let mut stats = false;
+        let mut ok = true;
+        let mut k = 1;
+        while({ k < a.len() }) {
+            let arg = a[k].as_str();
+            let more = k + 1 < a.len();
+            if(arg == "-o" and { more }) { k = k + 1; out = clone(&a[k]) }
+            else if(arg == "--library" and { more }) { k = k + 1; library = clone(&a[k]) }
+            else if(arg == "--stats") { stats = true }
+            else if(cmd.is_empty() and { arg == "core" or { arg == "build" } or { arg == "native" } }) { cmd = String::from(arg) }
+            else if(path.is_empty() and { not(arg.starts_with("-")) }) { path = String::from(arg) }
+            else { ok = false };
+            k = k + 1
+        };
+        if(not(ok) or { cmd.is_empty() } or { path.is_empty() }) { fail(64i32, USAGE) } else {
+            let t0 = monotonic();
+            let p = load(path.as_str(), library.as_str());
+            let ns = names_said(&p);
+            if(ns.len() > 0) { fail(1i32, ns[0].as_str()) } else { () };
+            let mut cx = check_types(&p);
+            let ts = types_said(&p, &cx);
+            if(ts.len() > 0) { fail(1i32, ts[0].as_str()) } else { () };
+            let ux = check_uses(&p);
+            let us = uses_said(&p, &ux);
+            if(us.len() > 0) { fail(1i32, us[0].as_str()) } else { () };
+            let t1 = monotonic();
+            let mut d = lower_direct(&p, &mut cx);
+            if(not(d.error.is_empty())) { fail(3i32, (String::from("glorious2: ") + d.error.as_str()).as_str()) } else { () };
+            let mut prog = replace(&mut d.program, new_program());
+            let mut tys = replace(&mut d.types, new_types());
+            let ctors = replace(&mut d.ctors, Vec::new());
+            intern_statics(&mut prog);
+            let l = lowered(&mut prog, &mut tys);
+            if(not(l.error.is_empty())) { fail(3i32, (String::from("glorious2: lowered: ") + l.error.as_str()).as_str()) } else { () };
+            let t2 = monotonic();
+            let command = cmd.as_str();
+            if(command == "core") {
+                let none: Vec<usize> = Vec::new();
+                let text = write_core(&prog, &ctors, &none);
+                if(out.is_empty()) { print(text.as_str()) }
+                else { match(write_file(replace(&mut out, String::new()), String::into_bytes(text))) { Ok(_) => (), Err(_) => fail(1i32, "glorious2: cannot write core") } }
+            } else if(command == "build") {
+                let target = if(out.is_empty()) { stem_of(path.as_str()) + ".gbc" } else { replace(&mut out, String::new()) };
+                for_machines(&mut prog);
+                let compiled = compile(&prog);
+                let none: Vec<usize> = Vec::new();
+                let mut enc = encode_gbc(&ctors, &prog, &compiled, &none);
+                match(write_file(target, replace(&mut enc.bytes, Vec::new()))) { Ok(_) => (), Err(_) => fail(1i32, "glorious2: cannot write .gbc") }
+            } else {
+                let target = if(out.is_empty()) { stem_of(path.as_str()) } else { replace(&mut out, String::new()) };
+                let exports: Vec<Export> = Vec::new();
+                let ir = match(module(&mut prog, &ctors, &exports)) {
+                    Ok(s) => s,
+                    Err(why) => fail(1i32, why.as_str()); String::new()
                 };
-                if(not(ok) or { asked.command.is_empty() } or { asked.path.is_empty() }) { fail(64i32, USAGE) } else { () };
-                if(asked.env_oracle and { asked.oracle.is_empty() }) { fail(64i32, "glorious2: --env-from-oracle needs the oracle's directory (--oracle DIR or --flat DIR)") } else { () };
-                run(&asked),
-            Err(_) => fail(64i32, USAGE)
+                let ll = clone(&target) + ".ll";
+                match(write_file(clone(&ll), String::into_bytes(ir))) { Ok(_) => (), Err(_) => fail(1i32, "glorious2: cannot write .ll") };
+                let vm_dir = match(env(String::from("GLORIOUS_VM_DIR"))) { Ok(Some(v)) => v, _ => String::from("vm/target/release") };
+                let rt = vm_dir + "/libglorious_vm.a";
+                let mut cc: Vec<String> = Vec::new();
+                Vec::push(&mut cc, String::from("-O2"));
+                Vec::push(&mut cc, String::from("-Wno-override-module"));
+                Vec::push(&mut cc, ll);
+                Vec::push(&mut cc, rt);
+                Vec::push(&mut cc, String::from("-o"));
+                Vec::push(&mut cc, target);
+                let links = links_of(&p);
+                let mut li = 0;
+                while({ li < links.len() }) { Vec::push(&mut cc, clone(&links[li])); li = li + 1 };
+                Vec::push(&mut cc, String::from("-lpthread"));
+                Vec::push(&mut cc, String::from("-ldl"));
+                Vec::push(&mut cc, String::from("-lm"));
+                match(run_process(String::from("clang"), replace(&mut cc, Vec::new()), Vec::new())) {
+                    Ok(r) =>
+                        if(r.code != 0i32) {
+                            let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("clang failed") };
+                            fail(1i32, e.as_str())
+                        } else { () },
+                    Err(_) => fail(1i32, "glorious2: cannot run clang")
+                }
+            };
+            if(stats) {
+                let t3 = monotonic();
+                let s = String::from("glorious2: front ") + ((t1 - t0) / 1000000).to_string().as_str()
+                    + " ms, direct+lower " + ((t2 - t1) / 1000000).to_string().as_str()
+                    + " ms, " + command + " " + ((t3 - t2) / 1000000).to_string().as_str()
+                    + " ms; total " + ((t3 - t0) / 1000000).to_string().as_str() + " ms";
+                eprintln(s.as_str())
+            } else { () }
         }
     })
 }
