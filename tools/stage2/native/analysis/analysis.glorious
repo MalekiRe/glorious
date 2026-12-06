@@ -1268,6 +1268,100 @@ pub fn quiet_fns(p: &Program, roots: &Vec<usize>) -> HashMap<usize, Bool> {
     q
 }
 
+// Whether a term neither performs effects nor unwinds (`noUnwindOk`).
+fn no_unwind_ok(p: &Program, q: &HashMap<usize, Bool>, n0: usize, t0: usize) -> Bool {
+    let mut known: HashMap<usize, usize> = HashMap::new();
+    let mut n = n0;
+    let mut t = t0;
+    let mut result = true;
+    let mut going = true;
+    while({ going }) {
+        match(p.tms[t]) {
+            Tm::Ret(_) => going = false,
+            Tm::Let(Rhs::Closure(f, _), b) => HashMap::insert(&mut known, n, f); n = n + 1; t = b,
+            Tm::Let(_, b) => n = n + 1; t = b, Tm::Host(_, _, b) => n = n + 1; t = b, Tm::Mem(_, _, b) => n = n + 1; t = b,
+            Tm::Call(f, _, b) => if(q_calls(q, &known, f)) { n = n + 1; t = b } else { result = false; going = false },
+            Tm::Tail(f, _) => result = q_calls(q, &known, f); going = false,
+            Tm::LabelTail(f) => result = q_calls(q, &known, f); going = false,
+            Tm::CellTail(_, f) => result = q_calls(q, &known, f); going = false,
+            Tm::CellTailL(_, _, f) => result = q_calls(q, &known, f); going = false,
+            Tm::GuardTail(cl, f) => result = q_calls(q, &known, cl) and { q_calls(q, &known, f) }; going = false,
+            Tm::Label(f, b) => if(q_calls(q, &known, f)) { n = n + 1; t = b } else { result = false; going = false },
+            Tm::Cell(_, f, b) => if(q_calls(q, &known, f)) { n = n + 1; t = b } else { result = false; going = false },
+            Tm::CellL(_, _, f, b) => if(q_calls(q, &known, f)) { n = n + 1; t = b } else { result = false; going = false },
+            Tm::Lend(_, _, f, _, _, b) => if(q_calls(q, &known, f)) { n = n + 1; t = b } else { result = false; going = false },
+            Tm::Guard(cl, f, b) => if(q_calls(q, &known, cl) and { q_calls(q, &known, f) }) { n = n + 1; t = b } else { result = false; going = false },
+            _ => result = false; going = false
+        }
+    };
+    result
+}
+
+// Of `roots` and the closures they make, those that neither perform effects
+// nor unwind (`noUnwindFns`).
+pub fn no_unwind_fns(p: &Program, roots: &Vec<usize>) -> HashMap<usize, Bool> {
+    let mut seen: HashMap<usize, Bool> = HashMap::new();
+    let mut order: Vec<usize> = Vec::new();
+    let mut todo: Vec<usize> = Vec::new();
+    let mut k = roots.len();
+    while({ k > 0 }) { k = k - 1; Vec::push(&mut todo, roots[k]) };
+    while({ todo.len() > 0 }) {
+        let f = match(Vec::pop(&mut todo)) { Some(x) => x, None => 0 };
+        if(has(&seen, f)) { () } else {
+            put_in(&mut seen, f);
+            Vec::push(&mut order, f);
+            if(f < p.fns.len()) {
+                let cs = p.fns[f];
+                let mut ci = 0;
+                while({ ci < cs.len }) {
+                    let mut made: Vec<usize> = Vec::new();
+                    let mut t = clause_at(p, cs, ci).body;
+                    let mut going = true;
+                    while({ going }) {
+                        match(p.tms[t]) {
+                            Tm::Let(Rhs::Closure(g, _), b) => Vec::push(&mut made, g); t = b,
+                            Tm::Let(_, b) => t = b, Tm::Call(_, _, b) => t = b, Tm::Host(_, _, b) => t = b, Tm::Mem(_, _, b) => t = b,
+                            Tm::Label(_, b) => t = b, Tm::Guard(_, _, b) => t = b, Tm::Cell(_, _, b) => t = b, Tm::CellL(_, _, _, b) => t = b,
+                            Tm::Lend(_, _, _, _, _, b) => t = b,
+                            _ => going = false
+                        }
+                    };
+                    let mut z = made.len();
+                    while({ z > 0 }) { z = z - 1; Vec::push(&mut todo, made[z]) };
+                    ci = ci + 1
+                }
+            } else { () }
+        }
+    };
+    let mut q: HashMap<usize, Bool> = HashMap::new();
+    k = 0;
+    while({ k < order.len() }) { put_in(&mut q, order[k]); k = k + 1 };
+    let mut changed = true;
+    while({ changed }) {
+        changed = false;
+        k = 0;
+        while({ k < order.len() }) {
+            let fi = order[k];
+            if(has(&q, fi)) {
+                let fine = if(fi < p.fns.len()) {
+                    match(sig_of(p, fi)) {
+                        Some(s) =>
+                            let cs = p.fns[fi];
+                            let mut all = true;
+                            let mut ci = 0;
+                            while({ all and { ci < cs.len } }) { let c = clause_at(p, cs, ci); all = no_unwind_ok(p, &q, s.params.len + s.caps.len + binds_count(p, c), c.body); ci = ci + 1 };
+                            all,
+                        None => false
+                    }
+                } else { false };
+                if(not(fine)) { HashMap::remove(&mut q, &fi); changed = true } else { () }
+            } else { () };
+            k = k + 1
+        }
+    };
+    q
+}
+
 // ---------------------------------------------------------------- never back
 
 // Whether any atom in `s` is a variable in `set`.
@@ -1454,28 +1548,44 @@ fn with_body(p: &mut Program, t: usize, b: usize) -> usize {
     push_tm(p, made)
 }
 
-// An arm's body whose resumption `k` is resumed once, last, with that last
-// call made a giving back of what it resumes with (`resumedLast`); `NO`
-// where it is not so.
-pub fn resumed_last(p: &mut Program, k: usize, t: usize) -> usize {
+// An arm's body whose resumption `k` is resumed once, last (either via
+// `Tm::Tail(Var(k), [x])` or `Tm::Call(Var(k), [x], Tm::Ret(Var(depth)))`),
+// with that last call made a giving back of what it resumes with
+// (`resumedLast`); `NO` where it is not so.
+pub fn resumed_last_at(p: &mut Program, k: usize, depth: usize, t: usize) -> usize {
     match(p.tms[t]) {
         Tm::Tail(Atom::Var(cv), a) =>
             if(cv == k and { a.len == 1 }) {
                 let x = p.atoms[a.start];
                 if(at_is(x, k)) { NO } else { push_tm(p, Tm::Ret(x)) }
             } else { NO },
+        Tm::Call(Atom::Var(cv), a, b) =>
+            if(cv == k and { a.len == 1 }) {
+                let x = p.atoms[a.start];
+                if(not(at_is(x, k))) {
+                    match(p.tms[b]) {
+                        Tm::Ret(Atom::Var(rv)) => if(rv == depth) { push_tm(p, Tm::Ret(x)) } else { NO },
+                        _ => NO
+                    }
+                } else { NO }
+            } else { step_last(p, k, depth, t, b) },
         Tm::Raise(_, _) => if(tm_uses(p, k, t)) { NO } else { t },
-        Tm::Let(_, b) => step_last(p, k, t, b), Tm::Call(_, _, b) => step_last(p, k, t, b), Tm::Perform(_, _, b) => step_last(p, k, t, b),
-        Tm::Handle(_, _, _, _, b) => step_last(p, k, t, b), Tm::Label(_, b) => step_last(p, k, t, b), Tm::Guard(_, _, b) => step_last(p, k, t, b),
-        Tm::Cancel(_, b) => step_last(p, k, t, b), Tm::Cell(_, _, b) => step_last(p, k, t, b), Tm::CellL(_, _, _, b) => step_last(p, k, t, b),
-        Tm::Lend(_, _, _, _, _, b) => step_last(p, k, t, b), Tm::Mem(_, _, b) => step_last(p, k, t, b), Tm::Host(_, _, b) => step_last(p, k, t, b),
+        Tm::Let(_, b) => step_last(p, k, depth, t, b), Tm::Call(_, _, b) => step_last(p, k, depth, t, b), Tm::Perform(_, _, b) => step_last(p, k, depth, t, b),
+        Tm::Handle(_, _, _, _, b) => step_last(p, k, depth, t, b), Tm::Label(_, b) => step_last(p, k, depth, t, b), Tm::Guard(_, _, b) => step_last(p, k, depth, t, b),
+        Tm::Cancel(_, b) => step_last(p, k, depth, t, b), Tm::Cell(_, _, b) => step_last(p, k, depth, t, b), Tm::CellL(_, _, _, b) => step_last(p, k, depth, t, b),
+        Tm::Lend(_, _, _, _, _, b) => step_last(p, k, depth, t, b), Tm::Mem(_, _, b) => step_last(p, k, depth, t, b), Tm::Host(_, _, b) => step_last(p, k, depth, t, b),
         _ => NO
     }
 }
 
-fn step_last(p: &mut Program, k: usize, t: usize, b: usize) -> usize {
+pub fn resumed_last(p: &mut Program, k: usize, t: usize) -> usize {
+    resumed_last_at(p, k, NO, t)
+}
+
+fn step_last(p: &mut Program, k: usize, depth: usize, t: usize, b: usize) -> usize {
     if(head_uses(p, k, t)) { NO } else {
-        let b2 = resumed_last(p, k, b);
+        let next_d = if(depth == NO) { NO } else { depth + 1 };
+        let b2 = resumed_last_at(p, k, next_d, b);
         if(b2 == NO) { NO } else { with_body(p, t, b2) }
     }
 }
@@ -1551,7 +1661,8 @@ pub fn direct_arms(p: &mut Program, eff: &Effects) -> Direct {
                                     let mut ci = 0;
                                     while({ ok and { ci < cs.len } }) {
                                         let c = clause_at(p, cs, ci);
-                                        let b = resumed_last(p, np - 1, c.body);
+                                        let d0 = s.params.len + s.caps.len + binds_count(p, c);
+                                        let b = resumed_last_at(p, np - 1, d0, c.body);
                                         if(b == NO) { ok = false } else { Vec::push(&mut bodies, b) };
                                         ci = ci + 1
                                     };

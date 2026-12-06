@@ -22,7 +22,7 @@ use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Lai
 use crate::stage2::core::blocks::{named_at, cyclic_fns};
 use crate::stage2::native::analysis::{NO, key2, has, put_in, sig_of, arity, drop_of, clause_at, Bound, clause_binds, binds_count, aliases_of};
 use crate::stage2::native::analysis::{Escapes, escaping, escaping_params, written_params, Effects, effects_of, reached_fns, performed_by};
-use crate::stage2::native::analysis::{quiet_fns, diverging_fns, direct_arms, tm_uses, fn_size, named_in, self_named, literal_ints, same_laid, copy_nums};
+use crate::stage2::native::analysis::{quiet_fns, no_unwind_fns, diverging_fns, direct_arms, tm_uses, fn_size, named_in, self_named, literal_ints, same_laid, copy_nums};
 use crate::stage2::native::analysis::{Release, empty_release, resumptions_of, label_thunks_of, not_owned_of, release_of, consumed_of, consume_plan, TopServed, top_served, main_under};
 use crate::stage2::native::runtime::{declarations, decl_name};
 use crate::stage2::native::shards::{push_all, ir_refs, line_at_refs, live_only, split_module_shards};
@@ -98,9 +98,11 @@ struct Prog {
     cold: HashMap<usize, Bool>,
     effects: Effects,
     direct: HashMap<usize, usize>,
+    direct_set: HashMap<usize, Bool>,
     direct_takes: HashMap<usize, Span>,
     arms: Vec<usize>,
     quiet: HashMap<usize, Bool>,
+    no_unwind: HashMap<usize, Bool>,
     performs: HashMap<usize, Vec<usize>>,
     top: HashMap<usize, usize>,
     once: HashMap<usize, Bool>,
@@ -3426,7 +3428,13 @@ fn perform(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: usize, av: &Vec<Ato
             let (ps, rr) = call_params(p, gg, &none, l);
             let args = args_and_none(s, p, f, &ps, av);
             let raw = call_code(s, p, &ps, rr, (String::from("@f") + ns(gg).as_str()).as_str(), "null", args, q, false, true);
-            settle_call(s, p, r, raw.as_str(), q, l),
+            if(has(&g.no_unwind, gg)) {
+                if(is_nothing(p, r) or { is_nothing(p, l) }) { emit(s, String::from("unreachable")); false } else {
+                    let v = value_of(s, p, r, raw.as_str());
+                    if(not(v.is_empty())) { store_given(s, p, q, l, v.as_str()) } else { () };
+                    true
+                }
+            } else { settle_call(s, p, r, raw.as_str(), q, l) },
         None =>
     // (Performed in the thunk of a handler run in place written here.)
     let mut k = s.statics.len();
@@ -3447,7 +3455,8 @@ fn perform(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: usize, av: &Vec<Ato
     if(found != NO) {
         let r = clone(&s.statics[found].rec);
         let env = clone(&s.statics[found].env);
-        let quiet = has(&g.quiet, arm);
+        let nu = has(&g.no_unwind, arm);
+        let quiet = nu or { has(&g.quiet, arm) };
         let top = if(quiet) { String::new() } else {
             let top = fresh(s, "top");
             emit(s, clone(&top) + " = load ptr, ptr @glo3_handlers, align 8");
@@ -3459,18 +3468,20 @@ fn perform(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: usize, av: &Vec<Ato
         let args = args_and_none(s, p, f, &ps, av);
         let raw = call_code(s, p, &ps, rr, (String::from("@f") + ns(arm).as_str()).as_str(), env.as_str(), args, q, false, true);
         if(not(quiet)) { emit(s, String::from("store ptr ") + top.as_str() + ", ptr @glo3_handlers, align 8") } else { () };
-        let st = status_of(s, p, l, raw.as_str());
-        let unw = fresh_label(s, "armunwound");
-        let gave = fresh_label(s, "armgave");
-        emit(s, String::from("br i1 ") + st.as_str() + ", label %" + unw.as_str() + ", label %" + gave.as_str());
-        label(s, unw.as_str());
-        let scope = fresh_t(s);
-        let a = at(s, r.as_str(), 24);
-        emit(s, clone(&scope) + " = load i64, ptr " + a.as_str() + ", align 8");
-        emit(s, String::from("call void @glo3_arm_left(i64 ") + scope.as_str() + ")");
-        let to = clone(&s.unwind_to);
-        emit(s, String::from("br label %") + to.as_str());
-        label(s, gave.as_str());
+        if(not(nu)) {
+            let st = status_of(s, p, l, raw.as_str());
+            let unw = fresh_label(s, "armunwound");
+            let gave = fresh_label(s, "armgave");
+            emit(s, String::from("br i1 ") + st.as_str() + ", label %" + unw.as_str() + ", label %" + gave.as_str());
+            label(s, unw.as_str());
+            let scope = fresh_t(s);
+            let a = at(s, r.as_str(), 24);
+            emit(s, clone(&scope) + " = load i64, ptr " + a.as_str() + ", align 8");
+            emit(s, String::from("call void @glo3_arm_left(i64 ") + scope.as_str() + ")");
+            let to = clone(&s.unwind_to);
+            emit(s, String::from("br label %") + to.as_str());
+            label(s, gave.as_str())
+        } else { () };
         let v = value_of(s, p, l, raw.as_str());
         if(not(v.is_empty())) { store_given(s, p, q, l, v.as_str()) } else { () };
         true
@@ -4542,6 +4553,14 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
         let mut unasked = true;
         k = 0;
         while({ unasked and { k < resumptive.len() } }) { let rk = resumptive[k].0; unasked = HashMap::contains_key(&g.top, &rk); k = k + 1 };
+        let mut all_nu = true;
+        k = 0;
+        while({ all_nu and { k < resumptive.len() } }) {
+            let arm = resumptive[k].1;
+            let d = match(HashMap::get(&g.direct, &arm)) { Some(x) => *x, None => arm };
+            all_nu = has(&g.no_unwind, d);
+            k = k + 1
+        };
         let mut rec_ = String::new();
         let mut rec_id = String::new();
         if(resumptive.len() > 0 and { not(unasked) }) {
@@ -4553,13 +4572,16 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
             emit(s, String::from("store i64 ") + ns(resumptive.len()).as_str() + ", ptr " + a8.as_str() + ", align 8");
             let a16 = at(s, r.as_str(), 16);
             emit(s, String::from("store ptr ") + env.as_str() + ", ptr " + a16.as_str() + ", align 8");
-            let before = fresh(s, "scopes");
-            emit(s, clone(&before) + " = load i64, ptr @glo3_scopes, align 8");
-            let id = fresh(s, "scope");
-            emit(s, clone(&id) + " = add i64 " + before.as_str() + ", 1");
-            emit(s, String::from("store i64 ") + id.as_str() + ", ptr @glo3_scopes, align 8");
-            let a24 = at(s, r.as_str(), 24);
-            emit(s, String::from("store i64 ") + id.as_str() + ", ptr " + a24.as_str() + ", align 8");
+            if(not(all_nu)) {
+                let before = fresh(s, "scopes");
+                emit(s, clone(&before) + " = load i64, ptr @glo3_scopes, align 8");
+                let id = fresh(s, "scope");
+                emit(s, clone(&id) + " = add i64 " + before.as_str() + ", 1");
+                emit(s, String::from("store i64 ") + id.as_str() + ", ptr @glo3_scopes, align 8");
+                let a24 = at(s, r.as_str(), 24);
+                emit(s, String::from("store i64 ") + id.as_str() + ", ptr " + a24.as_str() + ", align 8");
+                rec_id = id
+            } else { () };
             k = 0;
             while({ k < resumptive.len() }) {
                 let (o, arm) = resumptive[k];
@@ -4571,8 +4593,7 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
                 k = k + 1
             };
             emit(s, String::from("store ptr ") + r.as_str() + ", ptr @glo3_handlers, align 8");
-            rec_ = r;
-            rec_id = id
+            rec_ = r
         } else { () };
         let given = match(sig_of(p, hret)) { Some(sg) => if(sg.params.len > 0) { p.laids[sg.params.start] } else { l }, None => l };
         let v = entry_slot(s, given, "given");
@@ -4645,7 +4666,7 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
         let done = fresh_label(s, "handled");
         emit(s, String::from("br i1 ") + st.as_str() + ", label %" + leaving.as_str() + ", label %" + normal.as_str());
         label(s, leaving.as_str());
-        if(not(rec_.is_empty())) {
+        if(not(rec_id.is_empty())) {
             let past = fresh_t(s);
             emit(s, clone(&past) + " = call i1 @glo3_handler_left(i64 " + rec_id.as_str() + ")");
             let here = fresh_label(s, "unwound");
@@ -4653,6 +4674,10 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
             emit(s, String::from("br i1 ") + past.as_str() + ", label %" + to.as_str() + ", label %" + here.as_str());
             label(s, here.as_str())
         } else { () };
+        if(ops2.len() == 0) {
+            let to = clone(&s.unwind_to);
+            emit(s, String::from("br label %") + to.as_str())
+        } else {
         let tg = fresh_t(s);
         emit(s, clone(&tg) + " = call i64 @glo3_target()");
         let c = fresh_t(s);
@@ -4738,6 +4763,7 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
                 if(finish(s, p, tail_out, sig_ret_or(p, arm, l), raw2.as_str(), q, l)) { emit(s, String::from("br label %") + done.as_str()) } else { () }
             };
             k = k + 1
+        }
         };
         label(s, normal.as_str());
         if(is_nothing(p, r)) { emit(s, String::from("unreachable")); () } else {
@@ -5888,7 +5914,7 @@ fn function(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, name: &str, s
     if(sret(p, sg.ret)) { Vec::push(&mut ps, String::from("ptr noalias %out")); Vec::push(&mut given, String::from("ptr %out")) } else { () };
     let named = if(g.asks_names) { let n = if(fi < p.names.len()) { clone(&p.names[fi]) } else { String::new() }; name_prefix(n.as_str()) } else { String::new() };
     let rt = ret_ty(p, sg.ret);
-    let tail_of = String::from(if(has(&g.cold, fi)) { " cold noinline" } else { if(has(&g.once, fi)) { " inlinehint" } else { "" } }) + named.as_str() + " {";
+    let tail_of = String::from(if(has(&g.cold, fi)) { " cold noinline" } else { if(has(&g.once, fi) or { has(&g.direct_set, fi) }) { " inlinehint" } else { "" } }) + named.as_str() + " {";
     let head_of = String::from("define internal fastcc ") + rt.as_str() + " ";
     let params_of = String::from("(") + join(&ps, ", ").as_str() + ")";
     // (A copy that knows the arms of the innermost handler where it is
@@ -6451,16 +6477,18 @@ pub fn module_shards(p: &mut Program, ctor_names: &Vec<String>, exports: &Vec<Ex
         while({ k < dr.order.len() }) { if(has(&reach, dr.order[k])) { match(HashMap::get(&dr.direct, &dr.order[k])) { Some(x) => put_in(&mut reach, *x), None => () } } else { () }; k = k + 1 };
         let (rel, outlives) = release_of(p, &esc, &effects, &labels, &reach);
         let mut roots: Vec<usize> = Vec::new();
+        let mut direct_set: HashMap<usize, Bool> = HashMap::new();
         k = 0;
-        while({ k < dr.order.len() }) { match(HashMap::get(&dr.direct, &dr.order[k])) { Some(x) => Vec::push(&mut roots, *x), None => () }; k = k + 1 };
+        while({ k < dr.order.len() }) { match(HashMap::get(&dr.direct, &dr.order[k])) { Some(x) => Vec::push(&mut roots, *x); put_in(&mut direct_set, *x), None => () }; k = k + 1 };
         let mut take_ops: HashMap<usize, Bool> = HashMap::new();
         k = 0;
         while({ k < dr.ops.len() }) { if(not(HashMap::contains_key(&top_s.map, &dr.ops[k]))) { put_in(&mut take_ops, dr.ops[k]) } else { () }; k = k + 1 };
         let quiet = quiet_fns(p, &roots);
+        let no_unwind = no_unwind_fns(p, &roots);
         let performs = performed_by(p, &take_ops);
-        let g = Prog { esc: esc, written: written, asks_names: asks_names, cold: diverging_fns(p), effects: effects, direct: replace(&mut dr.direct, HashMap::new()), direct_takes: replace(&mut dr.takes, HashMap::new()),
+        let g = Prog { esc: esc, written: written, asks_names: asks_names, cold: diverging_fns(p), effects: effects, direct: replace(&mut dr.direct, HashMap::new()), direct_set: direct_set, direct_takes: replace(&mut dr.takes, HashMap::new()),
                        arms: replace(&mut dr.order, Vec::new()),
-                       quiet: quiet, performs: performs, top: replace(&mut top_s.map, HashMap::new()), once: once, loops: self_named(p), cyclic: cyclic_fns(p),
+                       quiet: quiet, no_unwind: no_unwind, performs: performs, top: replace(&mut top_s.map, HashMap::new()), once: once, loops: self_named(p), cyclic: cyclic_fns(p),
                        rel: rel, label_thunks: labels, outlives: outlives, box_ix: bx, bridges: bridges,
                        int8: int8, unit: unit, nothing: nothing, callable: callable, addr: addr };
         module_from(p, &g, entry, &reach, ctor_names, exports, n_shards)
