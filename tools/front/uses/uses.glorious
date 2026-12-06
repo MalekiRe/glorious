@@ -973,7 +973,9 @@ fn use_expr(b: &Body, x: usize, e: usize, inside: Bool, mode: i64, in_defer: Boo
         if(b.ex[n.a].k == X_PLACE or { b.ex[n.a].k == X_LOCAL }) { used(acc, if(n.b == 1) { 1 } else { 0 }, mode, in_defer) }
         else { used(acc, 2, mode, in_defer); if(n.b == 1) { used(acc, 1, mode, in_defer) } else { () } }
     }
-    else { if((n.k == X_FIELD or { n.k == X_PROJ }) and { root_of(b, n.a) == x }) { used(acc, 5, mode, in_defer) }
+    else { if((n.k == X_FIELD or { n.k == X_PROJ }) and { root_of(b, n.a) == x }) {
+        if(n.k == X_FIELD and { n.b == 1 }) { used(acc, 2, mode, in_defer) } else { used(acc, 5, mode, in_defer) }
+    }
     else { if(n.k == X_FIELD or { n.k == X_PROJ } or { n.k == X_REFP } or { n.k == X_DEREF } or { n.k == X_REBORROW }) { use_expr(b, x, n.a, inside, mode, in_defer, acc) }
     else { if(n.k == X_CALL or { n.k == X_TAIL } or { n.k == X_TUPLE }) {
         if(n.k != X_TUPLE) { use_expr(b, x, n.a, inside, mode, in_defer, acc) } else { () };
@@ -1343,13 +1345,20 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
         k = k + 1
     };
     let live = reached(b);
-    // (The calls that come back, for the fewest uses along a path.)
+    // (The calls that come back, for the fewest uses along a path; and field
+    // reads of copied types, which do not consume their base.)
     ax.sure = HashMap::new();
+    ax.copy_reads = HashMap::new();
     ax.sure_body = bi;
     k = 0;
     while({ k < b.ex.len() }) {
         let x = b.ex[k];
         if(live[k] and { x.k == X_CALL or { x.k == X_TAIL } } and { comes_back(p, cx, b, k, quiet_fn) }) { HashMap::insert(&mut ax.sure, k, 1); () } else { () };
+        if(live[k] and { (x.k == X_FIELD and { x.b == 0 }) or { x.k == X_PROJ } }) {
+            let xn = x.node;
+            let et = match(index_of(&tys, &xn)) { Some(t0) => t0, None => NONE };
+            if(et != NONE and { copied_plain(p, cx, ux, et) }) { HashMap::insert(&mut ax.copy_reads, k, 1); () } else { () }
+        } else { () };
         k = k + 1
     };
     let mut at_of = Vec::new();
@@ -1690,12 +1699,32 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
                         i = i + 1
                     }
                 }
-            } else { if(reads.len() > 0) {
+            } else { if(reads.len() > 0 and { not(bd.mutable) }) {
                 // Used as a whole too: each part read lets go of the rest,
-                // but where each is copied.
+                // but where each is copied (or an outer nested field of it is
+                // copied, e.g. `x.a.b` where `b` is a scalar).
                 let mut copied = true;
                 let mut q = 0;
-                while({ q < Vec::len(&reads) }) { let (idx, _) = reads[q]; if(idx >= fts.len() or { not(copied_plain(p, cx, ux, fts[idx])) }) { copied = false } else { () }; q = q + 1 };
+                while({ q < Vec::len(&reads) }) {
+                    let (idx, e0) = reads[q];
+                    let mut top = e0;
+                    let mut up = true;
+                    while({ up }) {
+                        let mut next = NONE;
+                        let mut j = 0;
+                        while({ next == NONE and { j < b.ex.len() } }) {
+                            if(live[j] and { (b.ex[j].k == X_FIELD or { b.ex[j].k == X_PROJ }) and { b.ex[j].a == top } }) { next = j } else { () };
+                            j = j + 1
+                        };
+                        if(next != NONE) { top = next } else { up = false }
+                    };
+                    let top_node = b.ex[top].node;
+                    let top_ty = if(top != e0) { match(index_of(&tys, &top_node)) { Some(tt) => tt, None => NONE } } else { NONE };
+                    let ok_copy = (idx < fts.len() and { copied_plain(p, cx, ux, fts[idx]) })
+                        or { top_ty != NONE and { copied_plain(p, cx, ux, top_ty) } };
+                    if(not(ok_copy)) { copied = false } else { () };
+                    q = q + 1
+                };
                 if(not(copied)) {
                     q = 0;
                     while({ q < Vec::len(&reads) }) {
@@ -1876,7 +1905,20 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, lib: &Lib, ax: &mut Ax, bi:
         if(live[k] and { (e.k == X_FIELD and { e.b == 0 }) or { e.k == X_PROJ } }) {
             let sub = b.ex[e.a];
             let st = match(index_of(&tys, &sub.node)) { Some(x) => x, None => NONE };
-            if(sub.k != X_LOCAL and { sub.k != X_DEREF } and { st != NONE } and { not(is_ref(cx, st)) }) {
+            // (A field read of a place — rooted at a local, mutable variable,
+            // deref, or reference — borrows from that place rather than
+            // dropping an unnamed temporary.)
+            let mut cur = e.a;
+            let mut in_place = false;
+            let mut walk = true;
+            while({ walk }) {
+                let cn = b.ex[cur];
+                let ct = match(index_of(&tys, &cn.node)) { Some(x) => x, None => NONE };
+                if(cn.k == X_LOCAL or { cn.k == X_PLACE } or { cn.k == X_DEREF } or { ct != NONE and { is_ref(cx, ct) } }) {
+                    in_place = true; walk = false
+                } else { if(cn.k == X_FIELD or { cn.k == X_PROJ }) { cur = cn.a } else { walk = false } }
+            };
+            if(not(in_place) and { st != NONE } and { not(is_ref(cx, st)) }) {
                 let at = match(index_of(&stmt_at, &k)) { Some(s) => s, None => NONE };
                 let sr = find(&cx.s, st);
                 let mut refused_own = false;
@@ -1975,8 +2017,42 @@ fn resolve_readings(p: &Program, cx: &mut Cx, ux: &Ux, b: &mut Body) {
             let n = cx.s.nodes[x];
             if(n.k == T_CON) {
                 let hd = cx.s.heads[n.h].decl;
-                let key = (if(hd != NONE) { hd.to_string() } else { clone(&cx.s.heads[n.h].name) }) + "#" + Tree::token_text(t, tok);
-                match(HashMap::get(&cx.inherent, &key)) { Some(d) => set_receiver(p, b, k, *d), None => () }
+                let mname = Tree::token_text(t, tok);
+                let key = (if(hd != NONE) { hd.to_string() } else { clone(&cx.s.heads[n.h].name) }) + "#" + mname;
+                match(HashMap::get(&cx.inherent, &key)) {
+                    Some(d) => set_receiver(p, b, k, *d),
+                    None =>
+                        // (Check prelude coercions such as `&String -> &str`,
+                        // `&Vec<T> -> &[T]` for coerced dot-method calls.)
+                        let mut ci = 0;
+                        let mut found_d = NONE;
+                        let mut coerced_ref = false;
+                        while({ found_d == NONE and { ci < cx.coercions.len() } }) {
+                            let cd = cx.coercions[ci];
+                            let csig = crate::front::types::declare::fn_sig(p, cx, cd);
+                            let cps = crate::front::types::model::fn_params(&cx.s, csig.ty);
+                            if(cps.len() == 1) {
+                                let p0 = find(&cx.s, cps[0]);
+                                let is_r = cx.s.nodes[p0].k == T_REF;
+                                let mut pt = p0;
+                                while({ cx.s.nodes[pt].k == T_REF }) { pt = find(&cx.s, kid(&cx.s, pt, 0)) };
+                                if(cx.s.nodes[pt].k == T_CON and { cx.s.heads[cx.s.nodes[pt].h].decl == hd }) {
+                                    let mut rt = find(&cx.s, crate::front::types::model::fn_ret(&cx.s, csig.ty));
+                                    while({ cx.s.nodes[rt].k == T_REF }) { rt = find(&cx.s, kid(&cx.s, rt, 0)) };
+                                    if(cx.s.nodes[rt].k == T_CON) {
+                                        let rhd = cx.s.heads[cx.s.nodes[rt].h].decl;
+                                        let rkey = (if(rhd != NONE) { rhd.to_string() } else { clone(&cx.s.heads[cx.s.nodes[rt].h].name) }) + "#" + mname;
+                                        match(HashMap::get(&cx.inherent, &rkey)) { Some(d) => found_d = *d; coerced_ref = is_r, None => () }
+                                    } else { () }
+                                } else { () }
+                            } else { () };
+                            ci = ci + 1
+                        };
+                        if(found_d != NONE) {
+                            set_receiver(p, b, k, found_d);
+                            if(coerced_ref) { b.list[dot.slot] = dot.borrowed } else { () }
+                        } else { () }
+                }
             } else { () }
         } else { () };
         k = k + 1
@@ -2802,7 +2878,7 @@ pub fn check_uses(p: &Program) -> Ux {
     // (And the functions they call, of the library too, as far as a count
     // may follow them.)
     k = 0;
-    while({ k < lib.bodies.len() and { lib.bodies.len() < 400 } }) {
+    while({ k < lib.bodies.len() }) {
         let mut called = Vec::new();
         let mut e = 0;
         while({ e < lib.bodies[k].ex.len() }) {
@@ -2841,7 +2917,7 @@ pub fn check_uses(p: &Program) -> Ux {
 fn new_ax(p: &Program, ux: &Ux) -> Ax {
     let mut ax = Ax { vals: Vec::new(), vl: Vec::new(), cells: Vec::new(), fuel: 0, failed: false, lower: false, handed: false,
                       back: clone(&ux.ops.back), exact: clone(&ux.exact), ops_all: HashMap::new(), ctors_all: HashMap::new(),
-                      quiet: HashMap::new(), sure: HashMap::new(), sure_body: NONE };
+                      quiet: HashMap::new(), sure: HashMap::new(), copy_reads: HashMap::new(), sure_body: NONE };
     let mut d = 0;
     while({ d < p.decls.len() }) {
         let k = p.decls[d].kind;

@@ -7,7 +7,7 @@
 
 use std::vec::{Vec};
 use crate::front::uses::body::{Body, binders};
-use crate::front::uses::body::{X_LOCAL, X_CALL, X_TAIL, X_TUPLE, X_PROJ, X_CLOSURE, X_HANDLE, X_SCOPE, X_REFP, X_DEREF, X_REBORROW, X_FIELD};
+use crate::front::uses::body::{X_LOCAL, X_CALL, X_TAIL, X_TUPLE, X_PROJ, X_CLOSURE, X_HANDLE, X_SCOPE, X_REFP, X_DEREF, X_REBORROW, X_FIELD, X_PLACE, X_MARK, M_INDEX};
 use crate::front::uses::body::{S_LET, S_LETMUT, S_EXPR, S_ASSIGN, S_DEFER, P_CTOR};
 
 pub fn add(a: usize, b: usize) -> usize { if(a + b > 2) { 2 } else { a + b } }
@@ -50,8 +50,21 @@ pub fn uses_expr(b: &Body, ops: &Ops, x: usize, e: usize) -> usize {
         while({ i < n.c }) { u = add(u, uses_expr(b, ops, x, b.list[n.b + i])); i = i + 1 };
         u
     }
-    else { if(n.k == X_PROJ or { n.k == X_DEREF } or { n.k == X_REBORROW } or { n.k == X_FIELD } or { n.k == X_REFP }) { uses_expr(b, ops, x, n.a) }
-    else { 0 } } } } } } }
+    else { if(n.k == X_PROJ or { n.k == X_DEREF } or { n.k == X_REBORROW } or { n.k == X_FIELD }) { uses_expr(b, ops, x, n.a) }
+    else { if(n.k == X_REFP) { uses_place(b, ops, x, n.a) }
+    else { 0 } } } } } } } }
+}
+
+// Borrowing a place does not use its root, only index subexpressions (or a
+// non-place temporary).
+fn uses_place(b: &Body, ops: &Ops, x: usize, e: usize) -> usize {
+    let n = b.ex[e];
+    if(n.k == X_LOCAL or { n.k == X_PLACE }) { 0 }
+    else { if(n.k == X_FIELD or { n.k == X_PROJ } or { n.k == X_DEREF }) { uses_place(b, ops, x, n.a) }
+    else { if(n.k == X_CALL and { b.ex[n.a].k == X_MARK } and { b.ex[n.a].a == M_INDEX } and { n.c > 1 }) {
+        add(uses_place(b, ops, x, b.list[n.b]), uses_expr(b, ops, x, b.list[n.b + 1]))
+    }
+    else { uses_expr(b, ops, x, e) } } }
 }
 
 // Is this arm one of an operation that comes back: one that may run again.

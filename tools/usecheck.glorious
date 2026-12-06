@@ -122,30 +122,40 @@ fn main() -> i64 {
                 let a = given;
                 let mut library = match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::new() };
                 let mut as_oracle = false;
+                let mut all_errors = false;
                 let mut k = 1;
                 while({ k < a.len() }) {
                     if(a[k].as_str() == "--oracle") { as_oracle = true } else { () };
+                    if(a[k].as_str() == "--all-errors") { all_errors = true } else { () };
                     if(a[k].as_str() == "--library" and { k + 1 < a.len() }) { library = clone(&a[k + 1]); k = k + 1 } else { () };
                     if(a[k].as_str().ends_with(".glorious")) {
                         let lib = if(library.len() > 0) { clone(&library) } else { library_for(a[k].as_str()) };
                         let p = load(a[k].as_str(), lib.as_str());
-                        let cx = check(&p);
-                        let ux = check_uses(&p);
                         let mut out = String::new();
-                        if(k + 2 < a.len() and { a[k + 1].as_str() == "--at" }) {
-                            let place = a[k + 2].as_str();
-                            let colon = colon_at(place);
-                            let line = number(place.slice(0, colon));
-                            let col = number(place.slice(colon + 1, place.len()));
-                            let at = byte_of(p.files[0].tree.text.as_str(), line, col);
-                            match(uses_at(&ux, 0, at)) { Some(t) => out.push_str(t.as_str()); out.push_str("\n"), None => out.push_str("nothing\n") };
-                            k = k + 2
+                        if(all_errors) {
+                            let ux = check_uses(&p);
+                            let us = uses_said(&p, &ux);
+                            let mut ei = 0;
+                            while({ ei < us.len() }) { out.push_str("use_error "); out.push_str(us[ei].as_str()); out.push_str("\n"); ei = ei + 1 };
+                            if(us.len() == 0) { out.push_str("ok\n") } else { () }
                         } else {
-                            if(as_oracle) { out.push_str("== "); out.push_str(a[k].as_str()); out.push_str("\n") } else { () };
-                            report(&p, &ux, &mut out);
-                            match(first_error(&p, &cx, &ux)) {
-                                Some(e) => out.push_str("error "); out.push_str(e.as_str()); out.push_str("\n"),
-                                None => out.push_str("ok\n")
+                            let cx = check(&p);
+                            let ux = check_uses(&p);
+                            if(k + 2 < a.len() and { a[k + 1].as_str() == "--at" }) {
+                                let place = a[k + 2].as_str();
+                                let colon = colon_at(place);
+                                let line = number(place.slice(0, colon));
+                                let col = number(place.slice(colon + 1, place.len()));
+                                let at = byte_of(p.files[0].tree.text.as_str(), line, col);
+                                match(uses_at(&ux, 0, at)) { Some(t) => out.push_str(t.as_str()); out.push_str("\n"), None => out.push_str("nothing\n") };
+                                k = k + 2
+                            } else {
+                                if(as_oracle) { out.push_str("== "); out.push_str(a[k].as_str()); out.push_str("\n") } else { () };
+                                report(&p, &ux, &mut out);
+                                match(first_error(&p, &cx, &ux)) {
+                                    Some(e) => out.push_str("error "); out.push_str(e.as_str()); out.push_str("\n"),
+                                    None => out.push_str("ok\n")
+                                }
                             }
                         };
                         print(out.as_str())
