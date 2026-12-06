@@ -23,14 +23,31 @@ impl Use<[0, *]> for Mark {}
 // What is wrong, and how far the reading had come when it was found.
 struct Found { start: usize, end: usize, message: String, order: usize }
 
-// An operator the file declares: its name, precedence, and how it groups
-// (`LEFT`, `RIGHT`, `NON`), or for one before an operand `PREFIX`.
-struct Fix { name: String, prec: i64, assoc: i64 }
+// Operator associativity / fixity (`Assoc`): explicit sum type replacing integer tags.
+enum Assoc { Left, Right, Non, Prefix }
+impl Use<[0, *]> for Assoc {}
 
-const LEFT: i64 = 0;
-const RIGHT: i64 = 1;
-const NON: i64 = 2;
-const PREFIX: i64 = 3;
+struct Fix { name: String, prec: i64, assoc: Assoc }
+
+// Explicit parser phase replacing `prepass: Bool`.
+enum ParsePhase { Prepass, Parsing }
+impl Use<[0, *]> for ParsePhase {}
+
+// Explicit spread-rewrite role replacing `0`, `W_LET`, `W_VALUE`, `W_PAREN`.
+enum SpreadHow { None, Let, Value, Paren }
+impl Use<[0, *]> for SpreadHow {}
+
+// Linear `Use<[1, 1]>` typestate tokens enforcing bracketed parser state.
+struct IntrinsicScope { prev: Bool }
+impl Use<[1, 1]> for IntrinsicScope {}
+
+struct SelfRecordScope { prev: Bool }
+impl Use<[1, 1]> for SelfRecordScope {}
+
+// Zero-cost tail-resumptive diagnostic stream for post-parse statement checks.
+effect StmtDiag {
+    report_stmt_diag(start: usize, end: usize, order: usize, msg: String) -> ()
+}
 
 // The classes of tokens, as the compiler's lexer has them.
 const EOF: i64 = 0;
@@ -71,15 +88,15 @@ struct P {
     // with the prelude's functions (`spreadValues`).
     // (`W_LET` where a `let`'s pattern is written so, `W_VALUE` where a
     // value is, `W_PAREN` at the bracket written as a call.)
-    written: Vec<i64>,
+    written: Vec<SpreadHow>,
     // The number of errors noted, so that a speculative reading can tell.
     errors: usize,
     // The last name read as an expression, a place in `sig`.
     last_name: usize,
     // The bounds read, in order.
     blog: Vec<BoundRec>,
-    // Before reading: what is found then comes before what reading finds.
-    prepass: Bool,
+    // Current parser phase (`Prepass` errors sort before `Parsing` errors).
+    phase: ParsePhase,
     // The texts read as patterns so far (`textClauses` asks of a clause's),
     // and whether the last array pattern read has a `..`.
     texts: usize,
@@ -103,16 +120,13 @@ fn no_sig() -> FnSig { FnSig { generic: false, params: Vec::new(), result: (0, 0
 struct StructSig { generic: Bool, fields: Vec<(String, usize, usize)> }
 fn no_struct() -> StructSig { StructSig { generic: false, fields: Vec::new() } }
 
-// A bound read: of what (`%projected` of `I::Item`), which (`B_FN`,
-// `B_RUNSIN`, `B_USE`, `B_KNOWN` of `const N: T`, `B_OTHER`), whether
-// `for<..>` is written before it, and whether it says of a callable what is
-// not `Output` or `Effects`.
-struct BoundRec { subject: String, which: i64, ranked: Bool, odd: Bool }
-const B_OTHER: i64 = 0;
-const B_FN: i64 = 1;
-const B_RUNSIN: i64 = 2;
-const B_USE: i64 = 3;
-const B_KNOWN: i64 = 4;
+// A bound read: of what (`%projected` of `I::Item`), which (`BoundKind`),
+// whether `for<..>` is written before it, and whether it says of a callable
+// what is not `Output` or `Effects`.
+enum BoundKind { Other, Fn, RunsIn, Use, Known }
+impl Use<[0, *]> for BoundKind {}
+
+struct BoundRec { subject: String, which: BoundKind, ranked: Bool, odd: Bool }
 
 // What an expression read is, as far as what follows it cares: the
 // compiler reads `f<A>(x)`, `e.0`, `Name { .. }`, `tail` and `[x; n]` by the
@@ -246,7 +260,7 @@ fn note(p: &mut P, start: usize, end: usize, message: String) {
     // (One for a place: what follows from the first is not said again.)
     let count = p.found.len();
     let again = if(count > 0) { p.found[count - 1].start == start } else { false };
-    let order = if(p.prepass) { 0 } else { here(p) };
+    let order = match(p.phase) { ParsePhase::Prepass => 0, ParsePhase::Parsing => here(p) };
     if(again) { () } else { Vec::push(&mut p.found, Found { start: start, end: end, message: message, order: order }) };
     p.errors = p.errors + 1
 }
@@ -330,16 +344,40 @@ fn skip_one(p: &mut P) {
     finish(p, m, Kind::Error)
 }
 
-// A reading that may be taken back: where it was.
-struct Save { at: usize, raw: usize, found: usize, errors: usize, blog: usize }
-impl Use<[0, *]> for Save {}
-fn save(p: &P) -> Save { Save { at: p.at, raw: p.raw.len(), found: p.found.len(), errors: p.errors, blog: p.blog.len() } }
-fn restore(p: &mut P, s: Save) {
-    p.at = s.at;
-    Vec::truncate(&mut p.raw, s.raw);
-    Vec::truncate(&mut p.found, s.found);
-    Vec::truncate(&mut p.blog, s.blog);
-    p.errors = s.errors
+// Linear `Use<[1, 1]>` speculative parse transaction: every speculative parse
+// MUST explicitly call either `txn_commit` or `txn_rollback`.
+struct ParseTxn { at: usize, raw: usize, found: usize, errors: usize, blog: usize }
+impl Use<[1, 1]> for ParseTxn {}
+
+fn txn_begin(p: &P) -> ParseTxn { ParseTxn { at: p.at, raw: p.raw.len(), found: p.found.len(), errors: p.errors, blog: p.blog.len() } }
+fn txn_ok(p: &P, t: &ParseTxn) -> Bool { p.errors == t.errors }
+fn txn_commit(t: ParseTxn) { let ParseTxn { at: _, raw: _, found: _, errors: _, blog: _ } = t; () }
+fn txn_rollback(p: &mut P, t: ParseTxn) {
+    let ParseTxn { at, raw, found, errors, blog } = t;
+    p.at = at;
+    Vec::truncate(&mut p.raw, raw);
+    Vec::truncate(&mut p.found, found);
+    Vec::truncate(&mut p.blog, blog);
+    p.errors = errors
+}
+
+fn enter_intrinsic(p: &mut P) -> IntrinsicScope {
+    let prev = p.intrinsic;
+    p.intrinsic = true;
+    IntrinsicScope { prev: prev }
+}
+fn leave_intrinsic(p: &mut P, tok: IntrinsicScope) {
+    let IntrinsicScope { prev } = tok;
+    p.intrinsic = prev
+}
+
+fn enter_self_record(p: &mut P) -> SelfRecordScope {
+    let prev = p.self_record;
+    SelfRecordScope { prev: prev }
+}
+fn leave_self_record(p: &mut P, tok: SelfRecordScope) {
+    let SelfRecordScope { prev } = tok;
+    p.self_record = prev
 }
 
 // ---------------------------------------------------------------- numbers
@@ -577,7 +615,7 @@ fn collect_fixities(p: &mut P) {
                     fail_plain(p, msg);
                     stop = true
                 } else {
-                    let assoc = if(is_w(p, 0, "prefix")) { PREFIX } else if(is_w(p, 0, "infixl")) { LEFT } else if(is_w(p, 0, "infixr")) { RIGHT } else { NON };
+                    let assoc = if(is_w(p, 0, "prefix")) { Assoc::Prefix } else if(is_w(p, 0, "infixl")) { Assoc::Left } else if(is_w(p, 0, "infixr")) { Assoc::Right } else { Assoc::Non };
                     let name = String::from(tx(p, 2));
                     Vec::push(&mut p.fixes, Fix { name: name, prec: prec, assoc: assoc })
                 }
@@ -590,7 +628,7 @@ fn collect_fixities(p: &mut P) {
 
 // The operator between two operands that the token `k` past the next is,
 // if any: its precedence and how it groups.
-fn infix_of(p: &P, k: usize) -> Option<(i64, i64)> {
+fn infix_of(p: &P, k: usize) -> Option<(i64, Assoc)> {
     let c = cl(p, k);
     if(c != OP and { c != IDENT }) { None } else {
         let s = tx(p, k);
@@ -599,7 +637,8 @@ fn infix_of(p: &P, k: usize) -> Option<(i64, i64)> {
         while({ out.is_none() and { j > 0 } }) {
             j = j - 1;
             let f = &p.fixes[j];
-            if(f.assoc != PREFIX and { f.name.as_str() == s }) { out = Some((f.prec, f.assoc)) } else { () }
+            let is_prefix = match(f.assoc) { Assoc::Prefix => true, _ => false };
+            if(not(is_prefix) and { f.name.as_str() == s }) { out = Some((f.prec, f.assoc)) } else { () }
         };
         if(out.is_some()) { out } else { prelude_infix(s) }
     }
@@ -613,16 +652,17 @@ fn prefix_of(p: &P, k: usize) -> Option<i64> {
         while({ out.is_none() and { j > 0 } }) {
             j = j - 1;
             let f = &p.fixes[j];
-            if(f.assoc == PREFIX and { f.name.as_str() == s }) { out = Some(f.prec) } else { () }
+            let is_prefix = match(f.assoc) { Assoc::Prefix => true, _ => false };
+            if(is_prefix and { f.name.as_str() == s }) { out = Some(f.prec) } else { () }
         };
         if(out.is_some()) { out } else if(s == "-") { Some(9) } else if(s == "not") { Some(8) } else { None }
     }
 }
 // The prelude's (`library/prelude/core.glorious`, `operators.glorious`).
-fn prelude_infix(s: &str) -> Option<(i64, i64)> {
-    if(s == "else") { Some((1, RIGHT)) } else if(s == "or") { Some((2, LEFT)) } else if(s == "and") { Some((3, LEFT)) }
-    else if(s == "==" or { s == "!=" } or { s == "<" } or { s == ">" } or { s == "<=" } or { s == ">=" }) { Some((4, NON)) }
-    else if(s == "+" or { s == "-" }) { Some((6, LEFT)) } else if(s == "*" or { s == "/" } or { s == "%" }) { Some((7, LEFT)) } else { None }
+fn prelude_infix(s: &str) -> Option<(i64, Assoc)> {
+    if(s == "else") { Some((1, Assoc::Right)) } else if(s == "or") { Some((2, Assoc::Left)) } else if(s == "and") { Some((3, Assoc::Left)) }
+    else if(s == "==" or { s == "!=" } or { s == "<" } or { s == ">" } or { s == "<=" } or { s == ">=" }) { Some((4, Assoc::Non)) }
+    else if(s == "+" or { s == "-" }) { Some((6, Assoc::Left)) } else if(s == "*" or { s == "/" } or { s == "%" }) { Some((7, Assoc::Left)) } else { None }
 }
 
 // The constructors the file declares with named fields (`collectRecords`):
@@ -719,12 +759,12 @@ fn check_packs(p: &mut P) {
     let refused = packs_refused(p, &mut written);
     let mut marks = Vec::with_capacity(p.sig.len());
     let mut k = 0;
-    while({ k < p.sig.len() }) { Vec::push(&mut marks, 0); k = k + 1 };
+    while({ k < p.sig.len() }) { Vec::push(&mut marks, SpreadHow::None); k = k + 1 };
     k = 0;
     while({ k < written.len() }) {
         let (at, how, o) = written[k];
         marks[at] = how;
-        if(how == W_VALUE) { marks[o] = W_PAREN } else { () };
+        match(how) { SpreadHow::Value => marks[o] = SpreadHow::Paren, _ => () };
         k = k + 1
     };
     p.written = marks;
@@ -737,7 +777,7 @@ fn check_packs(p: &mut P) {
     }
 }
 // The token of the first implementation refused, and its first list.
-fn packs_refused(p: &P, written: &mut Vec<(usize, i64, usize)>) -> Option<(usize, String)> {
+fn packs_refused(p: &P, written: &mut Vec<(usize, SpreadHow, usize)>) -> Option<(usize, String)> {
     let n = p.sig.len();
     let mut out = None;
     let mut i = 0;
@@ -793,7 +833,7 @@ fn has_name(names: &Vec<String>, s: &str) -> Bool {
 // Whether the implementation `b..e`, its parameters ending at `pend`, uses
 // its lists one by one (`consOnly`), after its values spread are written
 // otherwise (`spreadValues`).
-fn cons_refused(p: &P, b: usize, e: usize, pend: usize, packs: &Vec<String>, written: &mut Vec<(usize, i64, usize)>) -> Bool {
+fn cons_refused(p: &P, b: usize, e: usize, pend: usize, packs: &Vec<String>, written: &mut Vec<(usize, SpreadHow, usize)>) -> Bool {
     // (Not for one whose type is a list alone, `(..R)`.)
     let mut f = pend;
     while({ f < e and { not(bident(p, e, f) and { bt(p, e, f) == "for" }) } }) { f = f + 1 };
@@ -821,8 +861,8 @@ fn cons_refused(p: &P, b: usize, e: usize, pend: usize, packs: &Vec<String>, wri
                     else if(bpunct(p, e, j, ")") or { bpunct(p, e, j, "]") } or { bop(p, e, j, ">") }) { d = d - 1 } else { () };
                     j = j + 1
                 };
-                let (how, o) = if(rewriting and { k >= pend } and { depth_at[k - b] >= 2 }) { spread_written(p, b, e, k, packs) } else { (0, 0) };
-                let gone = how != 0;
+                let (how, o) = if(rewriting and { k >= pend } and { depth_at[k - b] >= 2 }) { spread_written(p, b, e, k, packs) } else { (SpreadHow::None, 0) };
+                let gone = match(how) { SpreadHow::None => false, _ => true };
                 if(gone) { Vec::push(written, (k, how, o)) }
                 else if(j == k + 3) {
                     if(bident(p, e, k + 2) and { has_name(packs, bt(p, e, k + 2)) }) { () } else { refused = true }
@@ -844,13 +884,9 @@ fn cons_refused(p: &P, b: usize, e: usize, pend: usize, packs: &Vec<String>, wri
     refused
 }
 
-const W_LET: i64 = 1;
-const W_VALUE: i64 = 2;
-const W_PAREN: i64 = 3;
-// How values spread are written at the next token: `W_LET`, `W_VALUE`,
-// `W_PAREN`, or 0.
-fn written_at(p: &P) -> i64 { if(p.at < p.written.len()) { p.written[p.at] } else { 0 } }
-fn spread_here(p: &P) -> Bool { let w = written_at(p); w == W_LET or { w == W_VALUE } }
+// How values spread are written at the next token.
+fn written_at(p: &P) -> SpreadHow { if(p.at < p.written.len()) { p.written[p.at] } else { SpreadHow::None } }
+fn spread_here(p: &P) -> Bool { match(written_at(p)) { SpreadHow::Let => true, SpreadHow::Value => true, _ => false } }
 
 fn is_keyword_before(s: &str) -> Bool {
     s == "for" or { s == "as" } or { s == "return" } or { s == "in" } or { s == "else" } or { s == "where" } or { s == "let" } or { s == "mut" }
@@ -859,9 +895,8 @@ fn is_keyword_before(s: &str) -> Bool {
 // Whether the values spread at `k` are written with the prelude's
 // functions (`spreadOne`): `let (p, ..r) = e`, `f(..t)`, `(a, ..e)`,
 // `(..e, a)`.
-// How (`W_LET`, `W_VALUE`, or 0 if not), and the bracket they are in.
-fn spread_written(p: &P, b: usize, e: usize, k: usize, packs: &Vec<String>) -> (i64, usize) {
-    if(bpunct(p, e, k + 2, ")") or { bpunct(p, e, k + 2, ",") } or { bident(p, e, k + 2) and { has_name(packs, bt(p, e, k + 2)) } } or { packs.len() != 1 }) { (0, 0) } else {
+fn spread_written(p: &P, b: usize, e: usize, k: usize, packs: &Vec<String>) -> (SpreadHow, usize) {
+    if(bpunct(p, e, k + 2, ")") or { bpunct(p, e, k + 2, ",") } or { bident(p, e, k + 2) and { has_name(packs, bt(p, e, k + 2)) } } or { packs.len() != 1 }) { (SpreadHow::None, 0) } else {
         // The bracket it is in.
         let mut o = k;
         let mut depth = 0;
@@ -873,7 +908,7 @@ fn spread_written(p: &P, b: usize, e: usize, k: usize, packs: &Vec<String>) -> (
                 if(depth == 0) { found = true } else { depth = depth - 1 }
             } else { () }
         };
-        if(not(found and { bpunct(p, e, o, "(") })) { (0, 0) } else {
+        if(not(found and { bpunct(p, e, o, "(") })) { (SpreadHow::None, 0) } else {
             // Its parts, and where it closes.
             let mut c = o + 1;
             let mut d = 0;
@@ -893,14 +928,14 @@ fn spread_written(p: &P, b: usize, e: usize, k: usize, packs: &Vec<String>) -> (
             let mut q = 0;
             while({ q < count }) { if(bdots(p, b, e, starts[q])) { spreads = spreads + 1; at = q } else { () }; q = q + 1 };
             let mine = spreads == 1 and { starts[at] == k };
-            let yes = fn(ok: Bool, how: i64) { if(ok) { (how, o) } else { (0, 0) } };
+            let yes = fn(ok: Bool, how: SpreadHow) { if(ok) { (how, o) } else { (SpreadHow::None, 0) } };
             if(o > b and { bident(p, e, o - 1) } and { bt(p, e, o - 1) == "let" or { bt(p, e, o - 1) == "mut" } }) {
-                yes(bpunct(p, e, c + 1, "=") and { (count == 1 and { mine }) or { count == 2 and { mine } and { at == 1 } } }, W_LET)
+                yes(bpunct(p, e, c + 1, "=") and { (count == 1 and { mine }) or { count == 2 and { mine } and { at == 1 } } }, SpreadHow::Let)
             } else {
                 let callee = o > b and { (bident(p, e, o - 1) and { not(is_keyword_before(bt(p, e, o - 1))) }) or { bpunct(p, e, o - 1, ")") and { opening_before(p, b, e, o - 1) } } };
-                if(callee) { yes(count == 1 and { mine }, W_VALUE) }
-                else if(o > b and { bpunct(p, e, o - 1, "]") or { bop(p, e, o - 1, ">") } }) { (0, 0) }
-                else { yes(mine and { at == count - 1 or { at == 0 } }, W_VALUE) }
+                if(callee) { yes(count == 1 and { mine }, SpreadHow::Value) }
+                else if(o > b and { bpunct(p, e, o - 1, "]") or { bop(p, e, o - 1, ">") } }) { (SpreadHow::None, 0) }
+                else { yes(mine and { at == count - 1 or { at == 0 } }, SpreadHow::Value) }
             }
         }
     }
@@ -1283,7 +1318,7 @@ fn bounds(p: &mut P, subject: &str) -> i64 {
         let mut name_at = p.at;
         let mut ok = expect_path(p);
         let mut ranked = false;
-        let mut which = B_OTHER;
+        let mut which = BoundKind::Other;
         let mut odd = false;
         if(ok and { p.at == name_at + 1 } and { sig_text(p, name_at) == "for" } and { is_o(p, 0, "<") }) {
             ranked = true;
@@ -1298,15 +1333,15 @@ fn bounds(p: &mut P, subject: &str) -> i64 {
         let word = if(ok and { one }) { sig_text(p, name_at) } else { "" };
         if(ok) {
             if(word == "Fn") {
-                which = B_FN;
+                which = BoundKind::Fn;
                 if(is_o(p, 0, "<")) { let am = start(p); bump(p); pack(p); odd = assoc_args(p); finish(p, am, Kind::TypeArgs) }
                 else { fail(p, "expected `<`: `Fn<(A, B), Output = R>`") }
             } else if(word == "RunsIn") {
-                which = B_RUNSIN;
+                which = BoundKind::RunsIn;
                 if(is_o(p, 0, "<")) { let am = start(p); bump(p); parse_type(p); if(expect_p(p, ",")) { pack(p); odd = assoc_args(p) } else { () }; finish(p, am, Kind::TypeArgs) }
                 else { fail(p, "expected `<`: `RunsIn<E, (A, B), Output = R>`") }
             } else if(word == "Use") {
-                which = B_USE;
+                which = BoundKind::Use;
                 if(is_o(p, 0, "<")) {
                     let am = start(p);
                     bump(p);
@@ -1370,7 +1405,7 @@ fn generics(p: &mut P, impl_packs: Bool) -> GenInfo {
                 bump(p);
                 let name = String::from(tx(p, 0));
                 if(expect_ident(p) and { expect_p(p, ":") }) { parse_type(p); () } else { () };
-                Vec::push(&mut p.blog, BoundRec { subject: name, which: B_KNOWN, ranked: false, odd: false });
+                Vec::push(&mut p.blog, BoundRec { subject: name, which: BoundKind::Known, ranked: false, odd: false });
                 finish(p, gm, Kind::GenericParam);
                 if(not(accept_p(p, ","))) { going = false } else { () }
             }
@@ -1561,7 +1596,7 @@ fn pattern_rest(p: &mut P) -> Bool {
 // A pattern in brackets whose values spread the compiler writes as a call
 // of the prelude's (`spread_cons(a, e)`, `spread_call(f, t)`): no pattern.
 fn paren_written(p: &mut P) {
-    if(written_at(p) == W_PAREN) { fail(p, "values spread in a pattern are written as a call, which is not a pattern") } else { () }
+    match(written_at(p)) { SpreadHow::Paren => fail(p, "values spread in a pattern are written as a call, which is not a pattern"), _ => () }
 }
 
 // Patterns separated by commas up to and including `)`: how many are `..`.
@@ -1637,13 +1672,23 @@ fn with_as(p: &mut P, m: Mark, shape: i64) -> i64 {
 
 // Operators between operands, by precedence climbing; with `no_block`, a
 // `{` after a call is not a block given to it.
-fn parse_binary(p: &mut P, min: i64, no_block: Bool, before: Option<(i64, i64)>) -> i64 {
+fn assoc_eq(a: Assoc, b: Assoc) -> Bool {
+    match((a, b)) {
+        (Assoc::Left, Assoc::Left) => true,
+        (Assoc::Right, Assoc::Right) => true,
+        (Assoc::Non, Assoc::Non) => true,
+        (Assoc::Prefix, Assoc::Prefix) => true,
+        _ => false
+    }
+}
+
+fn parse_binary(p: &mut P, min: i64, no_block: Bool, before: Option<(i64, Assoc)>) -> i64 {
     parse_binary_as(p, min, no_block, before, false)
 }
 // With `no_as`, the operator before the operand is a prefix one: an `as`
 // right after the first operand is not the operand's but the prefix
 // operation's (`-x as u8` is `(-x) as u8`, as in Rust).
-fn parse_binary_as(p: &mut P, min: i64, no_block: Bool, before: Option<(i64, i64)>, no_as: Bool) -> i64 {
+fn parse_binary_as(p: &mut P, min: i64, no_block: Bool, before: Option<(i64, Assoc)>, no_as: Bool) -> i64 {
     let m = start(p);
     let first = parse_unary(p, no_block);
     let mut shape = if(no_as) { first } else { with_as(p, m, first) };
@@ -1656,10 +1701,11 @@ fn parse_binary_as(p: &mut P, min: i64, no_block: Bool, before: Option<(i64, i64
                     match(last) {
                         Some((prec2, assoc2)) =>
                             if(prec2 == prec) {
-                                if(assoc == NON or { assoc2 == NON }) {
+                                let non_assoc = match(assoc) { Assoc::Non => true, _ => match(assoc2) { Assoc::Non => true, _ => false } };
+                                if(non_assoc) {
                                     let msg = String::from("`") + tx(p, 0) + "` does not group with an operator of its own precedence: write brackets";
                                     fail_string(p, msg)
-                                } else if(assoc != assoc2) {
+                                } else if(not(assoc_eq(assoc, assoc2))) {
                                     let msg = String::from("`") + tx(p, 0) + "` and the operator before it have one precedence and group opposite ways: write brackets";
                                     fail_string(p, msg)
                                 } else { () }
@@ -1668,7 +1714,7 @@ fn parse_binary_as(p: &mut P, min: i64, no_block: Bool, before: Option<(i64, i64
                     };
                     last = Some((prec, assoc));
                     bump(p);
-                    let next = if(assoc == RIGHT) { prec } else { prec + 1 };
+                    let next = match(assoc) { Assoc::Right => prec, _ => prec + 1 };
                     parse_binary(p, next, no_block, Some((prec, assoc)));
                     finish(p, m, Kind::BinaryExpr);
                     shape = S_CALL
@@ -1767,6 +1813,56 @@ fn borrow(p: &mut P, m: Mark, no_block: Bool) -> i64 {
 
 fn name_like(shape: i64) -> Bool { shape == S_NAME or { shape == S_QNAME } or { shape == S_FIELD } }
 
+fn try_fn_type_args(p: &mut P) {
+    let s2 = txn_begin(p);
+    let om = start(p);
+    bump(p);
+    list_until(p, closed_gt, type_one);
+    if(txn_ok(p, &s2) and { is_o(p, 0, ">") } and { is_p(p, 1, "(") }) {
+        txn_commit(s2);
+        bump(p);
+        finish(p, om, Kind::TypeArgs)
+    } else { txn_rollback(p, s2) }
+}
+
+enum GenericChoice { Call, TypePath, Rollback }
+impl Use<[0, *]> for GenericChoice {}
+
+fn try_generic_postfix(p: &mut P, m: Mark, path: Bool, no_block: Bool) -> Option<i64> {
+    let s = txn_begin(p);
+    let am = start(p);
+    bump(p);
+    list_until(p, closed_gt, type_one);
+    let closed = txn_ok(p, &s) and { is_o(p, 0, ">") };
+    let choice = if(closed and { is_p(p, 1, "(") }) { GenericChoice::Call }
+        else if(closed and { path } and { is_p(p, 1, "::") } and { cl(p, 2) == IDENT }) { GenericChoice::TypePath }
+        else { GenericChoice::Rollback };
+    match(choice) {
+        GenericChoice::Rollback => txn_rollback(p, s); None,
+        GenericChoice::Call =>
+            txn_commit(s);
+            bump(p);
+            finish(p, am, Kind::TypeArgs);
+            arg_list(p);
+            if(not(no_block)) { trailing_blocks(p) } else { () };
+            finish(p, m, Kind::CallExpr);
+            Some(S_CALL),
+        GenericChoice::TypePath =>
+            txn_commit(s);
+            bump(p);
+            finish(p, am, Kind::TypeArgs);
+            bump(p); bump(p);
+            if(is_o(p, 0, "<")) { try_fn_type_args(p) } else { () };
+            finish(p, m, Kind::TypePathExpr);
+            if(is_p(p, 0, "(")) {
+                arg_list(p);
+                if(not(no_block)) { trailing_blocks(p) } else { () };
+                finish(p, m, Kind::CallExpr)
+            } else { () };
+            Some(S_CALL)
+    }
+}
+
 fn parse_postfix(p: &mut P, no_block: Bool) -> i64 {
     let m = start(p);
     let mut shape = parse_primary(p, no_block);
@@ -1780,39 +1876,10 @@ fn parse_postfix(p: &mut P, no_block: Bool) -> i64 {
             // constructor.
             if(not(name_like(shape))) { going = false } else {
                 let path = shape == S_NAME or { shape == S_QNAME };
-                let s = save(p);
-                let am = start(p);
-                bump(p);
-                list_until(p, closed_gt, type_one);
-                let closed = p.errors == s.errors and { is_o(p, 0, ">") };
-                if(closed and { is_p(p, 1, "(") }) {
-                    bump(p);
-                    finish(p, am, Kind::TypeArgs);
-                    arg_list(p);
-                    if(not(no_block)) { trailing_blocks(p) } else { () };
-                    finish(p, m, Kind::CallExpr);
-                    shape = S_CALL
-                } else if(closed and { path } and { is_p(p, 1, "::") } and { cl(p, 2) == IDENT }) {
-                    bump(p);
-                    finish(p, am, Kind::TypeArgs);
-                    bump(p); bump(p);
-                    // (And the function's own, `Type<A>::f<B>(..)`.)
-                    if(is_o(p, 0, "<")) {
-                        let s2 = save(p);
-                        let om = start(p);
-                        bump(p);
-                        list_until(p, closed_gt, type_one);
-                        if(p.errors == s2.errors and { is_o(p, 0, ">") } and { is_p(p, 1, "(") }) { bump(p); finish(p, om, Kind::TypeArgs) }
-                        else { restore(p, s2) }
-                    } else { () };
-                    finish(p, m, Kind::TypePathExpr);
-                    if(is_p(p, 0, "(")) {
-                        arg_list(p);
-                        if(not(no_block)) { trailing_blocks(p) } else { () };
-                        finish(p, m, Kind::CallExpr)
-                    } else { () };
-                    shape = S_CALL
-                } else { restore(p, s); going = false }
+                match(try_generic_postfix(p, m, path, no_block)) {
+                    Some(sh) => shape = sh,
+                    None => going = false
+                }
             }
         }
         else if(is_p(p, 0, "(")) {
@@ -2364,13 +2431,10 @@ fn parse_fn(p: &mut P, m: Mark) -> i64 {
 // What the compiler makes of a group of items, as far as what is written
 // before them cares: the first item's kind, and whether one is a type or
 // a function (what an attribute is written before).
-const G_NONE: i64 = 0;
-const G_FN: i64 = 1;
-const G_TRAIT: i64 = 2;
-const G_IMPL: i64 = 3;
-const G_OTHER: i64 = 4;
-const G_PUB: i64 = 5;
-struct Group { first: i64, subject: Bool }
+enum GroupKind { None, Fn, Trait, Impl, Other, Pub }
+impl Use<[0, *]> for GroupKind {}
+
+struct Group { first: GroupKind, subject: Bool }
 impl Use<[0, *]> for Group {}
 
 fn items_until_brace(p: &mut P) {
@@ -2408,7 +2472,7 @@ fn item_group_at(p: &mut P, m: Mark) -> Group {
     else if(is_w(p, 0, "pub")) {
         visibility(p);
         let g = item_group_at(p, m);
-        if(g.first == G_NONE) { g } else { Group { first: G_PUB, subject: g.subject } }
+        match(g.first) { GroupKind::None => g, _ => Group { first: GroupKind::Pub, subject: g.subject } }
     }
     else if(is_w(p, 0, "mod")) {
         bump(p);
@@ -2417,19 +2481,20 @@ fn item_group_at(p: &mut P, m: Mark) -> Group {
             if(expect_p(p, "{")) { items_until_brace(p); expect_p(p, "}"); () } else { () }
         };
         finish(p, m, Kind::Mod);
-        Group { first: G_OTHER, subject: false }
+        Group { first: GroupKind::Other, subject: false }
     }
     else if(is_w(p, 0, "use")) {
         bump(p);
         use_tree(p);
         expect_p(p, ";");
         finish(p, m, Kind::Use);
-        Group { first: G_OTHER, subject: false }
+        Group { first: GroupKind::Other, subject: false }
     }
     else if(is_w(p, 0, "unsafe")) {
         bump(p);
         let g = item_group_at(p, m);
-        if(g.first == G_FN or { g.first == G_TRAIT } or { g.first == G_IMPL }) { () }
+        let ok_unsafe = match(g.first) { GroupKind::Fn => true, GroupKind::Trait => true, GroupKind::Impl => true, _ => false };
+        if(ok_unsafe) { () }
         else { fail(p, "`unsafe` is written before `fn`, `trait` or `impl`, or before a block") };
         g
     }
@@ -2446,7 +2511,7 @@ fn item_group_at(p: &mut P, m: Mark) -> Group {
         where_clause(p);
         accept_p(p, ";");
         finish(p, m, Kind::Struct);
-        Group { first: G_OTHER, subject: true }
+        Group { first: GroupKind::Other, subject: true }
     }
     else if(is_w(p, 0, "enum")) {
         bump(p);
@@ -2467,7 +2532,7 @@ fn item_group_at(p: &mut P, m: Mark) -> Group {
             close(p, "}")
         } else { () };
         finish(p, m, Kind::Enum);
-        Group { first: G_OTHER, subject: true }
+        Group { first: GroupKind::Other, subject: true }
     }
     else if(is_w(p, 0, "type")) {
         bump(p);
@@ -2476,9 +2541,9 @@ fn item_group_at(p: &mut P, m: Mark) -> Group {
         if(expect_p(p, "=")) { parse_type(p); () } else { () };
         accept_p(p, ";");
         finish(p, m, Kind::TypeAlias);
-        Group { first: G_OTHER, subject: false }
+        Group { first: GroupKind::Other, subject: false }
     }
-    else if(is_w(p, 0, "fn")) { parse_fn(p, m); Group { first: G_FN, subject: true } }
+    else if(is_w(p, 0, "fn")) { parse_fn(p, m); Group { first: GroupKind::Fn, subject: true } }
     else if(is_w(p, 0, "trait")) { trait_decl(p, m) }
     else { item(p, m) }
 }
@@ -2584,12 +2649,11 @@ fn attributed(p: &mut P, m: Mark) -> Group {
             fail_string(p, msg)
         };
         finish(p, m, Kind::Attr);
-        Group { first: G_OTHER, subject: false }
+        Group { first: GroupKind::Other, subject: false }
     } else if(n == "intrinsic") {
-        let was = p.intrinsic;
-        p.intrinsic = true;
+        let tok = enter_intrinsic(p);
         let g = item_group(p);
-        p.intrinsic = was;
+        leave_intrinsic(p, tok);
         finish(p, m, Kind::Attr);
         g
     } else if(n == "fallback" or { n == "prelude" }) {
@@ -2601,9 +2665,10 @@ fn attributed(p: &mut P, m: Mark) -> Group {
         // `#[lang(key)]`: the declaration the compiler knows by `key`.
         if(arg.len() == 0) { fail(p, "`#[lang(key)]` says the key") } else { () };
         let g = item_group(p);
+        let ext_ok = match(g.first) { GroupKind::None => false, _ => true };
         let declared = match(group_kind(p, r0)) {
             Some(k) => k == Kind::Fn or { k == Kind::Struct } or { k == Kind::Enum } or { k == Kind::Trait } or { k == Kind::TypeAlias }
-                or { k == Kind::Const } or { k == Kind::Let } or { k == Kind::Effect } or { k == Kind::Extern and { g.first != G_NONE } },
+                or { k == Kind::Const } or { k == Kind::Let } or { k == Kind::Effect } or { k == Kind::Extern and { ext_ok } },
             None => false
         };
         if(declared) { () } else { fail(p, "`#[lang(key)]` is written before a declaration") };
@@ -2864,7 +2929,7 @@ fn extern_fns_block(p: &mut P, m: Mark) -> Group {
         ()
     } else { () };
     finish(p, m, Kind::Extern);
-    Group { first: if(any) { G_FN } else { G_NONE }, subject: any }
+    Group { first: if(any) { GroupKind::Fn } else { GroupKind::None }, subject: any }
 }
 
 // `trait Name<..>: Supers { members }`.
@@ -2895,7 +2960,7 @@ fn trait_decl(p: &mut P, m: Mark) -> Group {
         close(p, "}")
     } else { () };
     finish(p, m, Kind::Trait);
-    Group { first: G_TRAIT, subject: false }
+    Group { first: GroupKind::Trait, subject: false }
 }
 
 fn trait_member(p: &mut P) {
@@ -2975,7 +3040,7 @@ fn trait_member(p: &mut P) {
                         bounds(p, subject.as_str());
                         let mut k = log0;
                         let mut all_use = true;
-                        while({ k < p.blog.len() }) { if(p.blog[k].which != B_USE) { all_use = false } else { () }; k = k + 1 };
+                        while({ k < p.blog.len() }) { match(p.blog[k].which) { BoundKind::Use => (), _ => all_use = false }; k = k + 1 };
                         if(all_use) { () } else { fail(p, "a trait's function says here only how often it uses a type parameter of its own: `T: Use<[0, *]>`") }
                     } else { going = false };
                     finish(p, pm2, Kind::WherePred);
@@ -3010,7 +3075,7 @@ fn item(p: &mut P, m: Mark) -> Group {
         // the implementation's to ask.)
         let n = parse_fn(p, m);
         if(n > 0) { fail(p, "what is asked of a type parameter is written on a function of a module, not of an implementation") } else { () };
-        Group { first: G_FN, subject: true }
+        Group { first: GroupKind::Fn, subject: true }
     }
     else if(is_w(p, 0, "let")) {
         bump(p);
@@ -3019,7 +3084,7 @@ fn item(p: &mut P, m: Mark) -> Group {
         if(expect_p(p, "=")) { expr(p); () } else { () };
         expect_p(p, ";");
         finish(p, m, Kind::Let);
-        Group { first: G_OTHER, subject: false }
+        Group { first: GroupKind::Other, subject: false }
     }
     else if(is_w(p, 0, "const")) {
         bump(p);
@@ -3029,7 +3094,7 @@ fn item(p: &mut P, m: Mark) -> Group {
         expect_p(p, ";");
         finish(p, m, Kind::Const);
         // (Its value is worked out by a function of its own.)
-        Group { first: G_OTHER, subject: true }
+        Group { first: GroupKind::Other, subject: true }
     }
     else if(is_w(p, 0, "impl")) { impl_decl(p, m) }
     else if(is_w(p, 0, "coerce")) {
@@ -3037,7 +3102,7 @@ fn item(p: &mut P, m: Mark) -> Group {
         if(cl(p, 0) == IDENT or { cl(p, 0) == OP }) { bump(p) } else { fail(p, "expected the name of a function") };
         accept_p(p, ";");
         finish(p, m, Kind::Coerce);
-        Group { first: G_OTHER, subject: false }
+        Group { first: GroupKind::Other, subject: false }
     }
     else if(cl(p, 0) == IDENT and { is_fixity_word(tx(p, 0)) }) {
         bump(p); bump(p); bump(p);
@@ -3047,12 +3112,12 @@ fn item(p: &mut P, m: Mark) -> Group {
         if(is_w(p, 0, "ref")) { bump(p); expect_path(p); () } else { () };
         accept_p(p, ";");
         finish(p, m, Kind::Fixity);
-        Group { first: G_OTHER, subject: false }
+        Group { first: GroupKind::Other, subject: false }
     }
     else {
         fail(p, "expected a declaration");
         if(p.at > m.at) { finish(p, m, Kind::Error) } else { () };
-        Group { first: G_NONE, subject: false }
+        Group { first: GroupKind::None, subject: false }
     }
 }
 
@@ -3098,7 +3163,7 @@ fn effect_decl(p: &mut P, m: Mark) -> Group {
         close(p, "}")
     } else { () };
     finish(p, m, Kind::Effect);
-    Group { first: G_OTHER, subject: false }
+    Group { first: GroupKind::Other, subject: false }
 }
 fn op_generic(p: &mut P, op: &str, effect: &str) {
     let msg = String::from("the operation `") + op + "` cannot have type parameters of its own: an operation has one type wherever its effect is handled. Give the effect the parameter, `effect " + effect + "<T> { " + op + "(..) }`";
@@ -3121,15 +3186,22 @@ fn all_lifetimes(p: &P, from: usize) -> Bool {
 
 // `impl ..`: of a trait, a type's own, `Use<[a, b]>`, `!Trait`.
 fn impl_decl(p: &mut P, m: Mark) -> Group {
+    let sr_tok = enter_self_record(p);
+    let g = impl_decl_body(p);
+    leave_self_record(p, sr_tok);
+    finish(p, m, Kind::Impl);
+    g
+}
+
+fn impl_decl_body(p: &mut P) -> Group {
     bump(p);
     let log0 = p.blog.len();
-    let was_self = p.self_record;
     let gen_from = p.raw.len();
     let info = if(is_o(p, 0, "<")) { generics(p, true) } else { no_generics() };
     let gen_to = p.raw.len();
     if(info.defaults) { fail(p, "what a parameter is where it is not written, `T = Type`, is said of a declared type's") } else { () };
     let log1 = p.blog.len();
-    let g = if(is_o(p, 0, "!")) {
+    if(is_o(p, 0, "!")) {
         bump(p);
         let tm = start(p);
         expect_path(p);
@@ -3140,7 +3212,7 @@ fn impl_decl(p: &mut P, m: Mark) -> Group {
         finish(p, hm, Kind::PathType);
         generics_plain(p);
         if(expect_p(p, "{")) { expect_p(p, "}"); () } else { () };
-        Group { first: G_OTHER, subject: false }
+        Group { first: GroupKind::Other, subject: false }
     } else {
         let tm = start(p);
         let from = p.at;
@@ -3172,14 +3244,14 @@ fn impl_decl(p: &mut P, m: Mark) -> Group {
             finish(p, hm, Kind::PathType);
             generics_plain(p);
             if(expect_p(p, "{")) { expect_p(p, "}"); () } else { () };
-            Group { first: G_OTHER, subject: false }
+            Group { first: GroupKind::Other, subject: false }
         } else {
             where_clause(p);
             if(is_p(p, 0, "{")) {
                 // A type's own functions and values.
                 if(is_record(p, tr.as_str())) { p.self_record = true } else { () };
                 bump(p);
-                let mut first = G_NONE;
+                let mut first = GroupKind::None;
                 let mut subject = false;
                 let mut going = true;
                 while({ going }) {
@@ -3195,11 +3267,11 @@ fn impl_decl(p: &mut P, m: Mark) -> Group {
                             expect_p(p, ";");
                             finish(p, im, Kind::ImplConst);
                             subject = true;
-                            if(first == G_NONE) { first = if(public) { G_PUB } else { G_OTHER } } else { () }
+                            match(first) { GroupKind::None => first = if(public) { GroupKind::Pub } else { GroupKind::Other }, _ => () }
                         } else if(is_w(p, 0, "fn")) {
                             parse_fn(p, im);
                             subject = true;
-                            if(first == G_NONE) { first = if(public) { G_PUB } else { G_FN } } else { () }
+                            match(first) { GroupKind::None => first = if(public) { GroupKind::Pub } else { GroupKind::Fn }, _ => () }
                         } else {
                             fail(p, "expected `fn` or `const`: an implementation gives functions and values");
                             going = false
@@ -3220,7 +3292,14 @@ fn impl_decl(p: &mut P, m: Mark) -> Group {
                 let mut early_wrong = false;
                 while({ k < log1 }) {
                     let b = &p.blog[k];
-                    if(b.which != B_FN and { b.which != B_RUNSIN } and { b.which != B_KNOWN } and { b.which == B_USE or { b.ranked } }) { early_wrong = true } else { () };
+                    let bad_early = match(b.which) {
+                        BoundKind::Fn => false,
+                        BoundKind::RunsIn => false,
+                        BoundKind::Known => false,
+                        BoundKind::Use => true,
+                        BoundKind::Other => b.ranked
+                    };
+                    if(bad_early) { early_wrong = true } else { () };
                     k = k + 1
                 };
                 if(early_wrong) { fail(p, "what is asked of a parameter of an implementation is written after `where`") } else { () };
@@ -3232,7 +3311,8 @@ fn impl_decl(p: &mut P, m: Mark) -> Group {
                 let mut j = log0;
                 while({ j < p.blog.len() }) {
                     let b = &p.blog[j];
-                    if(wrong.is_none() and { b.which == B_FN or { b.which == B_RUNSIN } } and { j < log1 or { j >= log2 } }) {
+                    let is_callable_b = match(b.which) { BoundKind::Fn => true, BoundKind::RunsIn => true, _ => false };
+                    if(wrong.is_none() and { is_callable_b } and { j < log1 or { j >= log2 } }) {
                         if(Vec::contains(&seen, &b.subject)) { wrong = Some(String::from("`") + b.subject.as_str() + "` is said twice to be a callable") }
                         else if(b.ranked) { wrong = Some(String::from("`") + b.subject.as_str() + "`: an implementation is not for a callable at every lifetime") }
                         else if(b.odd) { wrong = Some(String::from("`") + b.subject.as_str() + "`: only `Output` and `Effects` can be said of a callable here") } else { () };
@@ -3256,13 +3336,10 @@ fn impl_decl(p: &mut P, m: Mark) -> Group {
                     };
                     close(p, "}")
                 } else { () };
-                Group { first: G_IMPL, subject: false }
+                Group { first: GroupKind::Impl, subject: false }
             }
         }
-    };
-    p.self_record = was_self;
-    finish(p, m, Kind::Impl);
-    g
+    }
 }
 
 // What follows `where` in an implementation of a trait: of a type
@@ -3391,7 +3468,7 @@ pub fn parse_with(text: String, known: &Vec<String>) -> Tree {
     collect_records(&mut p);
     let mut k = 0;
     while({ k < known.len() }) { Vec::push(&mut p.records, clone(&known[k])); k = k + 1 };
-    p.prepass = false;
+    p.phase = ParsePhase::Parsing;
     while({ not(at_eof(&p)) }) {
         let before = p.at;
         item_group(&mut p);
@@ -3402,12 +3479,16 @@ pub fn parse_with(text: String, known: &Vec<String>) -> Tree {
     Vec::push(&mut p.raw, Raw { kind: Kind::File, start: 0, end: whole, first: first });
     let nodes = pre_order(&p.raw);
     match(p) {
-        P { text, toks, sig, cls, at, raw, found, fixes, records, reprs, self_record, intrinsic, written, errors, last_name, blog, prepass,
+        P { text, toks, sig, cls, at, raw, found, fixes, records, reprs, self_record, intrinsic, written, errors, last_name, blog, phase,
             texts, array_rest, want_sig, fn_sig, extern_fns, strukt } =>
             let ls = crate::front::syntax::tree::compute_lines(text.as_str());
             let mut t = Tree { text: text, tokens: toks, nodes: nodes, diags: Vec::new(), lines: ls };
             let mut found = found;
-            check_statements(&t, &mut found);
+            handle { check_statements(&t) }() {
+                () => (),
+                report_stmt_diag(start, end, order, msg) =>
+                    Vec::push(&mut found, Found { start: start, end: end, order: order, message: msg })
+            };
             sort_found(&mut found);
             let mut k = 0;
             while({ k < found.len() }) {
@@ -3439,7 +3520,7 @@ fn reader(text: String) -> P {
     P {
         text: text, toks: toks, sig: sig, cls: cls, at: 0, raw: Vec::new(), found: Vec::new(), fixes: Vec::new(),
         records: Vec::new(), reprs: Vec::new(), self_record: false, intrinsic: false, written: Vec::new(), errors: 0, last_name: 0,
-        blog: Vec::new(), prepass: true, texts: 0, array_rest: false, want_sig: false, fn_sig: no_sig(), extern_fns: 0,
+        blog: Vec::new(), phase: ParsePhase::Prepass, texts: 0, array_rest: false, want_sig: false, fn_sig: no_sig(), extern_fns: 0,
         strukt: no_struct()
     }
 }
@@ -3481,7 +3562,7 @@ fn sort_found(found: &mut Vec<Found>) {
 // in, computing the expression there: that is wrong where something the
 // statement computes comes before it (`Parse.hoistStmt`). Each statement
 // is looked at as the compiler computes it, in order.
-fn check_statements(t: &Tree, found: &mut Vec<Found>) {
+fn check_statements(t: &Tree) / {StmtDiag} {
     let mut n = 0;
     while({ n < t.nodes.len() }) {
         let k = t.nodes[n].kind;
@@ -3510,8 +3591,8 @@ fn check_statements(t: &Tree, found: &mut Vec<Found>) {
                 match(Tree::last_child(t, n)) { Some(c) => t.nodes[c].end, None => node.end }
             };
             let tok = t.tokens[node.start];
-            Vec::push(found, Found { start: s, end: tok.end, order: order,
-                message: String::from("a field is borrowed of what an expression points to, after something else in the statement is computed: give the reference a `let` of its own first") })
+            report_stmt_diag(s, tok.end, order,
+                String::from("a field is borrowed of what an expression points to, after something else in the statement is computed: give the reference a `let` of its own first"))
         } else { () };
         n = n + 1
     }
