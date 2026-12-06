@@ -3,7 +3,7 @@
 // are indexed in `data_at` immediately on `add_data`.
 
 use std::vec::{Vec};
-use std::hash::{HashMap};
+use std::hash::{HashMap, combine};
 use crate::stage2::core::{Span};
 
 pub const NO: usize = 1000000000000;
@@ -34,7 +34,12 @@ impl Use<[0, *]> for Data {}
 pub struct Types {
     pub tys: Vec<Ty>,
     pub lists: Vec<usize>,
-    made: HashMap<String, usize>,
+    int_ty: usize,
+    never_ty: usize,
+    scalars: HashMap<i128, usize>,
+    refs: HashMap<usize, usize>,
+    buckets: HashMap<i64, usize>,
+    bucket_next: Vec<usize>,
     pub datas: Vec<Data>,
     pub ctors: Vec<(usize, Span)>,
     pub unsafe_cell: usize,
@@ -42,30 +47,72 @@ pub struct Types {
     data_at: HashMap<usize, usize>
 }
 
-fn ids_key(t: &Types, s: Span) -> String {
-    let mut k = String::new();
+fn hash_span(t: &Types, h0: i64, s: Span) -> i64 {
+    let mut h = combine(h0, s.len as i64);
     let mut i = 0;
-    while({ i < s.len }) { k.push_str(t.lists[s.start + i].to_string().as_str()); k.push_str(","); i = i + 1 };
-    k
+    while({ i < s.len }) { h = combine(h, t.lists[s.start + i] as i64); i = i + 1 };
+    h
 }
 
-fn key_of(t: &Types, ty: Ty) -> String {
-    match(ty) {
-        Ty::Int => String::from("i"),
-        Ty::Scalar(b) => String::from("s") + b.to_string().as_str(),
-        Ty::Tuple(s) => String::from("t") + ids_key(t, s).as_str(),
-        Ty::Data(n, s) => String::from("d") + n.to_string().as_str() + ":" + ids_key(t, s).as_str(),
-        Ty::Fn(ps, r) => String::from("f") + ids_key(t, ps).as_str() + "|" + r.to_string().as_str(),
-        Ty::Ref(x) => String::from("r") + x.to_string().as_str(),
-        Ty::Never => String::from("n")
+fn same_span(t: &Types, a: Span, b: Span) -> Bool {
+    if(a.len != b.len) { false } else {
+        let mut i = 0;
+        let mut ok = true;
+        while({ ok and { i < a.len } }) { ok = t.lists[a.start + i] == t.lists[b.start + i]; i = i + 1 };
+        ok
+    }
+}
+
+fn same_ty(t: &Types, a: Ty, b: Ty) -> Bool {
+    match(a) {
+        Ty::Tuple(sa) => match(b) { Ty::Tuple(sb) => same_span(t, sa, sb), _ => false },
+        Ty::Data(na, sa) => match(b) { Ty::Data(nb, sb) => na == nb and { same_span(t, sa, sb) }, _ => false },
+        Ty::Fn(pa, ra) => match(b) { Ty::Fn(pb, rb) => ra == rb and { same_span(t, pa, pb) }, _ => false },
+        _ => false
+    }
+}
+
+fn intern_bucket(t: &mut Types, h: i64, ty: Ty) -> usize {
+    let mut cur = match(HashMap::get(&t.buckets, &h)) { Some(c) => *c, None => NO };
+    let mut found = NO;
+    while({ found == NO and { cur != NO } }) {
+        if(same_ty(t, t.tys[cur], ty)) { found = cur } else { cur = t.bucket_next[cur] }
+    };
+    if(found != NO) { found } else {
+        let prev = match(HashMap::get(&t.buckets, &h)) { Some(c) => *c, None => NO };
+        Vec::push(&mut t.tys, ty);
+        let i = t.tys.len() - 1;
+        Vec::push(&mut t.bucket_next, prev);
+        HashMap::insert(&mut t.buckets, h, i);
+        i
     }
 }
 
 pub fn intern(t: &mut Types, ty: Ty) -> usize {
-    let k = key_of(t, ty);
-    match(HashMap::get(&t.made, &k)) {
-        Some(i) => *i,
-        None => Vec::push(&mut t.tys, ty); let i = t.tys.len() - 1; HashMap::insert(&mut t.made, k, i); i
+    match(ty) {
+        Ty::Int =>
+            if(t.int_ty != NO) { t.int_ty } else {
+                Vec::push(&mut t.tys, ty); Vec::push(&mut t.bucket_next, NO);
+                let i = t.tys.len() - 1; t.int_ty = i; i
+            },
+        Ty::Never =>
+            if(t.never_ty != NO) { t.never_ty } else {
+                Vec::push(&mut t.tys, ty); Vec::push(&mut t.bucket_next, NO);
+                let i = t.tys.len() - 1; t.never_ty = i; i
+            },
+        Ty::Scalar(b) =>
+            match(HashMap::get(&t.scalars, &b)) {
+                Some(i) => *i,
+                None => Vec::push(&mut t.tys, ty); Vec::push(&mut t.bucket_next, NO); let i = t.tys.len() - 1; HashMap::insert(&mut t.scalars, b, i); i
+            },
+        Ty::Ref(x) =>
+            match(HashMap::get(&t.refs, &x)) {
+                Some(i) => *i,
+                None => Vec::push(&mut t.tys, ty); Vec::push(&mut t.bucket_next, NO); let i = t.tys.len() - 1; HashMap::insert(&mut t.refs, x, i); i
+            },
+        Ty::Tuple(s) => intern_bucket(t, hash_span(t, 1, s), ty),
+        Ty::Data(n, s) => intern_bucket(t, hash_span(t, combine(2, n as i64), s), ty),
+        Ty::Fn(ps, r) => intern_bucket(t, combine(hash_span(t, 3, ps), r as i64), ty)
     }
 }
 
@@ -131,6 +178,7 @@ pub fn ctor_fields_of(t: &Types, tag: usize, ty: usize) -> Option<Vec<usize>> {
 }
 
 pub fn new_types() -> Types {
-    Types { tys: Vec::new(), lists: Vec::new(), made: HashMap::new(), datas: Vec::new(), ctors: Vec::new(),
+    Types { tys: Vec::new(), lists: Vec::new(), int_ty: NO, never_ty: NO, scalars: HashMap::new(), refs: HashMap::new(),
+            buckets: HashMap::new(), bucket_next: Vec::new(), datas: Vec::new(), ctors: Vec::new(),
             unsafe_cell: NO, ptr_types: Vec::new(), data_at: HashMap::new() }
 }

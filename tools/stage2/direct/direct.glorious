@@ -8,7 +8,7 @@
 //     cannot be left unterminated and local types stay 1-to-1 with Core terms.
 
 use std::vec::{Vec};
-use std::hash::{HashMap};
+use std::hash::{HashMap, combine};
 use crate::front::lex::{Kind as TokenKind};
 use crate::front::syntax::{Kind, Tree, is_expr};
 use crate::front::names::{
@@ -291,6 +291,17 @@ struct WorkItem {
 }
 
 // Per-program metadata (decl -> Core IDs & concrete Lower::Types IDs).
+struct FnSpec {
+    tag: usize,
+    id: usize,
+    fty: usize,
+    ta_start: usize,
+    ta_len: usize,
+    spec_id: usize,
+    next: usize
+}
+impl Use<[0, *]> for FnSpec {}
+
 struct LowerEnv {
     // Type decl -> Data name id in `Types`
     type_ids: HashMap<usize, usize>,
@@ -303,8 +314,10 @@ struct LowerEnv {
     next_op_id: usize,
     // Emitted Data dedup
     datas_done: HashMap<usize, Bool>,
-    // Specialized fn key ("d:decl#fty" or "i:j#fty") -> (Core fn id, Core fn ty)
-    fn_specs: HashMap<String, (usize, usize)>,
+    // Specialized fn table: numeric intrusive hash buckets -> (Core fn id, Core fn ty)
+    fn_spec_buckets: HashMap<i64, usize>,
+    fn_specs: Vec<FnSpec>,
+    fn_spec_targs: Vec<usize>,
     // Worklist of specialized functions still to lower
     todo: Vec<WorkItem>,
     // Active type substitution for the function currently being lowered
@@ -330,7 +343,7 @@ struct LowerEnv {
     ptr_mut_tag: usize,
     // Demand-driven library resolution & typechecking caches
     lib_files_resolved: HashMap<usize, Bool>,
-    lib_items_checked: HashMap<String, Bool>,
+    lib_items_checked: HashMap<usize, Bool>,
     pending_refs: Vec<(usize, usize, usize)>,
     cur_match_scrut: usize,
     drop_impl_fns: Vec<usize>,
@@ -840,19 +853,18 @@ fn ensure_fn_with_targs(p: &Source, cx: &mut Cx, le: &mut LowerEnv, decl: usize,
     } else { sig.ty };
     let fty = lower_ty(p, cx, le, inst_ty);
     // Include lowered type args in spec key so `size_of<u8>()` != `size_of<String>()`!
-    let mut key = String::from("d:") + decl.to_string().as_str() + "#" + fty.to_string().as_str();
+    let mut ct_args: Vec<usize> = Vec::new();
     ti = 0;
     while({ ti < resolved_targs.len() }) {
         let rt = resolved_targs[ti];
         if(rt != NONE and { cx.s.nodes[rt].k != T_LIFE }) {
-            let ct = lower_ty(p, cx, le, rt);
-            key.push_str(",");
-            key.push_str(ct.to_string().as_str())
+            Vec::push(&mut ct_args, lower_ty(p, cx, le, rt))
         } else { () };
         ti = ti + 1
     };
-    match(HashMap::get(&le.fn_specs, &key)) {
-        Some(pair) => *pair,
+    let sh = spec_hash(0, decl, fty, &ct_args);
+    match(find_fn_spec(le, sh, 0, decl, fty, &ct_args)) {
+        Some(pair) => pair,
         None =>
             let mut rigids: Vec<(usize, usize)> = Vec::new();
             let mut gi = 0;
@@ -864,10 +876,43 @@ fn ensure_fn_with_targs(p: &Source, cx: &mut Cx, le: &mut LowerEnv, decl: usize,
             };
             let dref = &p.decls[decl];
             let id = reserve_fn(clone(&dref.global));
-            HashMap::insert(&mut le.fn_specs, key, (id, fty));
+            insert_fn_spec(le, sh, 0, decl, fty, &ct_args, id);
             Vec::push(&mut le.todo, WorkItem { decl: decl, impl_fn_idx: NONE, spec_id: id, fn_ty_store: inst_ty, rigids: rigids, params: resolved_targs, self_ty_store: NONE });
             (id, fty)
     }
+}
+
+fn spec_hash(tag: usize, id: usize, fty: usize, targs: &Vec<usize>) -> i64 {
+    let mut h = combine(combine(combine(tag as i64, id as i64), fty as i64), targs.len() as i64);
+    let mut i = 0;
+    while({ i < targs.len() }) { h = combine(h, targs[i] as i64); i = i + 1 };
+    h
+}
+
+fn find_fn_spec(le: &LowerEnv, h: i64, tag: usize, id: usize, fty: usize, targs: &Vec<usize>) -> Option<(usize, usize)> {
+    let mut cur = match(HashMap::get(&le.fn_spec_buckets, &h)) { Some(c) => *c, None => NONE };
+    let mut found: Option<(usize, usize)> = None;
+    while({ found.is_none() and { cur != NONE } }) {
+        let e = le.fn_specs[cur];
+        if(e.tag == tag and { e.id == id } and { e.fty == fty } and { e.ta_len == targs.len() }) {
+            let mut ok = true;
+            let mut i = 0;
+            while({ ok and { i < e.ta_len } }) { ok = le.fn_spec_targs[e.ta_start + i] == targs[i]; i = i + 1 };
+            if(ok) { found = Some((e.spec_id, e.fty)) } else { cur = e.next }
+        } else { cur = e.next }
+    };
+    found
+}
+
+fn insert_fn_spec(le: &mut LowerEnv, h: i64, tag: usize, id: usize, fty: usize, targs: &Vec<usize>, spec_id: usize) {
+    let ta_start = le.fn_spec_targs.len();
+    let mut i = 0;
+    while({ i < targs.len() }) { Vec::push(&mut le.fn_spec_targs, targs[i]); i = i + 1 };
+    let prev = match(HashMap::get(&le.fn_spec_buckets, &h)) { Some(c) => *c, None => NONE };
+    let idx = le.fn_specs.len();
+    Vec::push(&mut le.fn_specs, FnSpec { tag: tag, id: id, fty: fty, ta_start: ta_start, ta_len: targs.len(), spec_id: spec_id, next: prev });
+    HashMap::insert(&mut le.fn_spec_buckets, h, idx);
+    ()
 }
 
 fn ensure_fn_at(p: &Source, cx: &mut Cx, le: &mut LowerEnv, decl: usize, call_ty_store: usize) -> (usize, usize) / {CoreEmit, LowerErr} {
@@ -891,9 +936,10 @@ fn ensure_impl_fn_at(p: &Source, cx: &mut Cx, le: &mut LowerEnv, impl_fn_idx: us
         subst(&mut cx.s, sig.ty, &resolved_targs)
     } else { sig.ty };
     let fty = lower_ty(p, cx, le, inst_ty);
-    let key = String::from("i:") + impl_fn_idx.to_string().as_str() + "#" + fty.to_string().as_str();
-    match(HashMap::get(&le.fn_specs, &key)) {
-        Some(pair) => *pair,
+    let empty_ta: Vec<usize> = Vec::new();
+    let sh = spec_hash(1, impl_fn_idx, fty, &empty_ta);
+    match(find_fn_spec(le, sh, 1, impl_fn_idx, fty, &empty_ta)) {
+        Some(pair) => pair,
         None =>
             let mut rigids: Vec<(usize, usize)> = Vec::new();
             let mut gi = 0;
@@ -905,7 +951,7 @@ fn ensure_impl_fn_at(p: &Source, cx: &mut Cx, le: &mut LowerEnv, impl_fn_idx: us
             };
             let fname = String::from(Tree::name_text(ftree(p, im.file), fnode));
             let id = reserve_fn(String::from("%impl_") + impl_fn_idx.to_string().as_str() + "_" + fname.as_str());
-            HashMap::insert(&mut le.fn_specs, key, (id, fty));
+            insert_fn_spec(le, sh, 1, impl_fn_idx, fty, &empty_ta, id);
             Vec::push(&mut le.todo, WorkItem { decl: NONE, impl_fn_idx: impl_fn_idx, spec_id: id, fn_ty_store: inst_ty, rigids: rigids, params: resolved_targs, self_ty_store: self_res });
             (id, fty)
     }
@@ -1186,9 +1232,10 @@ fn ensure_default_method_at(p: &Source, cx: &mut Cx, le: &mut LowerEnv, mdecl: u
         subst(&mut cx.s, sig.ty, &resolved_targs)
     } else { sig.ty };
     let fty = lower_ty(p, cx, le, inst_ty);
-    let key = String::from("m:") + mdecl.to_string().as_str() + "#" + fty.to_string().as_str();
-    match(HashMap::get(&le.fn_specs, &key)) {
-        Some(pair) => *pair,
+    let empty_ta: Vec<usize> = Vec::new();
+    let sh = spec_hash(2, mdecl, fty, &empty_ta);
+    match(find_fn_spec(le, sh, 2, mdecl, fty, &empty_ta)) {
+        Some(pair) => pair,
         None =>
             let mut rigids: Vec<(usize, usize)> = Vec::new();
             let mut gi = 0;
@@ -1200,7 +1247,7 @@ fn ensure_default_method_at(p: &Source, cx: &mut Cx, le: &mut LowerEnv, mdecl: u
             };
             let dref = &p.decls[mdecl];
             let id = reserve_fn(String::from("%def_") + clone(&dref.global).as_str());
-            HashMap::insert(&mut le.fn_specs, key, (id, fty));
+            insert_fn_spec(le, sh, 2, mdecl, fty, &empty_ta, id);
             Vec::push(&mut le.todo, WorkItem { decl: mdecl, impl_fn_idx: NONE, spec_id: id, fn_ty_store: inst_ty, rigids: rigids, params: resolved_targs, self_ty_store: self_res });
             (id, fty)
     }
@@ -1212,8 +1259,7 @@ fn ensure_library_ready(p: &mut Source, cx: &mut Cx, le: &mut LowerEnv, file: us
             HashMap::insert(&mut le.lib_files_resolved, file, true);
             resolve_library_file(p, file)
         } else { () };
-        let ikey = if(impl_fn_idx != NONE) { String::from("i:") + impl_fn_idx.to_string().as_str() }
-            else { String::from("d:") + decl.to_string().as_str() };
+        let ikey = if(impl_fn_idx != NONE) { impl_fn_idx * 2 + 1 } else { decl * 2 };
         if(not(HashMap::contains_key(&le.lib_items_checked, &ikey))) {
             HashMap::insert(&mut le.lib_items_checked, ikey, true);
             let e0 = cx.all_expr_tys.len();
@@ -1555,14 +1601,15 @@ fn scalar_bits_of_store(cx: &Cx, le: &LowerEnv, st: usize) -> Option<(i128, Bool
 fn ensure_const_fn(p: &Source, cx: &mut Cx, le: &mut LowerEnv, cdecl: usize) -> (usize, usize, usize) / {CoreEmit, LowerErr} {
     let cty_s = const_type(p, cx, cdecl);
     let rty = lower_ty(p, cx, le, cty_s);
-    let key = String::from("c:") + cdecl.to_string().as_str();
-    match(HashMap::get(&le.fn_specs, &key)) {
-        Some(pair) => let (id, fty) = *pair; (id, fty, rty),
+    let fty = emit_ty(Ty::Fn(empty(), rty));
+    let empty_ta: Vec<usize> = Vec::new();
+    let sh = spec_hash(3, cdecl, fty, &empty_ta);
+    match(find_fn_spec(le, sh, 3, cdecl, fty, &empty_ta)) {
+        Some(pair) => let (id, _) = pair; (id, fty, rty),
         None =>
-            let fty = emit_ty(Ty::Fn(empty(), rty));
             let dref = &p.decls[cdecl];
             let id = reserve_fn(String::from("%const_") + clone(&dref.global).as_str());
-            HashMap::insert(&mut le.fn_specs, key, (id, fty));
+            insert_fn_spec(le, sh, 3, cdecl, fty, &empty_ta, id);
             Vec::push(&mut le.todo, WorkItem { decl: cdecl, impl_fn_idx: NONE, spec_id: id, fn_ty_store: cty_s, rigids: Vec::new(), params: Vec::new(), self_ty_store: NONE });
             (id, fty, rty)
     }
@@ -4513,16 +4560,7 @@ fn collect_boxes(p: &mut Program, c: &Cache) {
     let mut k = 0;
     while({ k < p.main_lays.len }) { Vec::push(&mut ls, p.laids[p.main_lays.start + k].lay); k = k + 1 };
     tm_lays(p, p.main, &mut ls);
-    let bx = boxes_of(p, c, &ls);
-    let mut boxes: Vec<(usize, Laid)> = Vec::with_capacity(bx.len());
-    k = 0;
-    while({ k < bx.len() }) {
-        let pr = &bx[k];
-        Vec::push(&mut p.texts, clone(&pr.0));
-        Vec::push(&mut boxes, (p.texts.len() - 1, pr.1));
-        k = k + 1
-    };
-    p.boxes = boxes
+    p.boxes = boxes_of(p, c, &ls)
 }
 
 fn build_sig(p: &mut Program, t: &mut Types, c: &mut Cache, caps: &Vec<usize>, params: &Vec<usize>, ret: usize, param_refs: Span) -> Sig {
@@ -4632,7 +4670,7 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
             ctor_tags: HashMap::new(), next_ctor_tag: 1,
             op_ids: HashMap::new(), next_op_id: 0,
             datas_done: HashMap::new(),
-            fn_specs: HashMap::new(),
+            fn_spec_buckets: HashMap::new(), fn_specs: Vec::new(), fn_spec_targs: Vec::new(),
             todo: Vec::new(),
             cur_rigids: Vec::new(), cur_params: Vec::new(), cur_self_ty: NONE,
             expr_tys: HashMap::new(), bind_tys: HashMap::new(), call_targs: HashMap::new(),

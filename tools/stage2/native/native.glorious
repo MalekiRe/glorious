@@ -17,7 +17,7 @@ pub mod runtime;
 pub mod shards;
 
 use std::vec::{Vec};
-use std::hash::{HashMap};
+use std::hash::{HashMap, combine};
 use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, empty};
 use crate::stage2::native::analysis::{NO, key2, has, put_in, sig_of, arity, drop_of, clause_at, Bound, clause_binds, binds_count, aliases_of, named_at, cyclic_fns};
 use crate::stage2::native::analysis::{Escapes, build_callers, escaping, escaping_params_with, written_params_with, Effects, effects_of, reached_fns, performed_by};
@@ -107,7 +107,8 @@ pub struct St {
     inlining: Vec<usize>,
     shared: usize,
     descs: Vec<Vec<usize>>,
-    desc_ix: HashMap<String, usize>,
+    desc_ix: HashMap<i64, usize>,
+    desc_next: Vec<usize>,
     entry: Vec<String>,
     stack_envs: HashMap<String, Bool>,
     heap_envs: HashMap<String, Bool>,
@@ -119,7 +120,8 @@ pub struct St {
     had_deferred: Bool,
     cdecls: Vec<String>,
     keys: Vec<(usize, Vec<(usize, usize)>)>,
-    key_ix: HashMap<String, usize>,
+    key_ix: HashMap<i64, usize>,
+    key_next: Vec<usize>,
     key_depth: Vec<usize>,
     reuse: Vec<(usize, usize, String, usize)>,
     reusing: Bool,
@@ -132,9 +134,9 @@ pub struct St {
 fn new_st() -> St {
     St { lines: Vec::new(), fresh: 0, unwind_to: String::from("unwind"), self_name: String::new(), self_slots: Vec::new(), self_lays: empty(),
          self_cap_slots: Vec::new(), self_cap_fields: Vec::new(), looped: false, dps_state: DpsState::Off, statics: Vec::new(), inlining: Vec::new(), shared: 0,
-         descs: Vec::new(), desc_ix: HashMap::new(), entry: Vec::new(), stack_envs: HashMap::new(), heap_envs: HashMap::new(), consumed_slot: false,
+         descs: Vec::new(), desc_ix: HashMap::new(), desc_next: Vec::new(), entry: Vec::new(), stack_envs: HashMap::new(), heap_envs: HashMap::new(), consumed_slot: false,
          extra_fns: Vec::new(), extra_globals: Vec::new(), deferred_stores: HashMap::new(), slot_deps: HashMap::new(), had_deferred: false, cdecls: Vec::new(),
-         keys: Vec::new(), key_ix: HashMap::new(), key_depth: Vec::new(), reuse: Vec::new(), reusing: false, reuse_gone: HashMap::new(), err: String::new() }
+         keys: Vec::new(), key_ix: HashMap::new(), key_next: Vec::new(), key_depth: Vec::new(), reuse: Vec::new(), reusing: false, reuse_gone: HashMap::new(), err: String::new() }
 }
 
 // What the module's functions are (`Prog`), with the layouts the writer
@@ -317,20 +319,39 @@ fn enc_fields(p: &Program, g: &Prog, fs: Span, out: &mut Vec<usize>) {
     while({ k < fs.len }) { let (o, x) = p.lay_fields[fs.start + k]; enc_nat(out, o as u128); enc_lay(p, g, x, out); k = k + 1 }
 }
 
-fn bytes_key(bs: &Vec<usize>) -> String { let mut k = String::new(); let mut i = 0; while({ i < bs.len() }) { k.push_str(ns(bs[i]).as_str()); k.push_str(","); i = i + 1 }; k }
+fn bytes_hash(bs: &Vec<usize>) -> i64 {
+    let mut h = bs.len() as i64;
+    let mut i = 0;
+    while({ i < bs.len() }) { h = combine(h, bs[i] as i64); i = i + 1 };
+    h
+}
+
+fn same_usizes(a: &Vec<usize>, b: &Vec<usize>) -> Bool {
+    if(a.len() != b.len()) { false } else {
+        let mut i = 0;
+        let mut ok = true;
+        while({ ok and { i < a.len() } }) { ok = a[i] == b[i]; i = i + 1 };
+        ok
+    }
+}
 
 // The layout's description for the runtime (`descOf`).
 fn desc_of(s: &mut St, p: &Program, g: &Prog, l: usize) -> String {
     let mut bs: Vec<usize> = Vec::new();
     enc_lay(p, g, l, &mut bs);
-    let key = bytes_key(&bs);
-    match(HashMap::get(&s.desc_ix, &key)) {
-        Some(i) => String::from("@desc") + ns(*i).as_str(),
-        None =>
-            let i = s.descs.len();
-            Vec::push(&mut s.descs, bs);
-            HashMap::insert(&mut s.desc_ix, key, i);
-            String::from("@desc") + ns(i).as_str()
+    let h = bytes_hash(&bs);
+    let mut cur = match(HashMap::get(&s.desc_ix, &h)) { Some(c) => *c, None => NO };
+    let mut found = NO;
+    while({ found == NO and { cur != NO } }) {
+        if(same_usizes(&s.descs[cur], &bs)) { found = cur } else { cur = s.desc_next[cur] }
+    };
+    if(found != NO) { String::from("@desc") + ns(found).as_str() } else {
+        let prev = match(HashMap::get(&s.desc_ix, &h)) { Some(c) => *c, None => NO };
+        let i = s.descs.len();
+        Vec::push(&mut s.descs, bs);
+        Vec::push(&mut s.desc_next, prev);
+        HashMap::insert(&mut s.desc_ix, h, i);
+        String::from("@desc") + ns(i).as_str()
     }
 }
 
@@ -572,12 +593,21 @@ fn spec_locals(n: usize, spec: &Vec<(usize, usize)>) -> Vec<usize> {
 const REF_BASE: usize = 1000000000;
 const HANDLER_BASE: usize = 2000000000;
 
-fn spec_key(f: usize, spec: &Vec<(usize, usize)>) -> String {
-    let mut k = ns(f);
-    k.push_str(":");
+fn spec_hash(f: usize, spec: &Vec<(usize, usize)>) -> i64 {
+    let mut h = combine(f as i64, spec.len() as i64);
     let mut i = 0;
-    while({ i < spec.len() }) { let (a, b) = spec[i]; k.push_str(ns(a).as_str()); k.push_str("="); k.push_str(ns(b).as_str()); k.push_str(","); i = i + 1 };
-    k
+    while({ i < spec.len() }) { let (a, b) = spec[i]; h = combine(combine(h, a as i64), b as i64); i = i + 1 };
+    h
+}
+
+fn find_key(s: &St, h: i64, f: usize, spec: &Vec<(usize, usize)>) -> usize {
+    let mut cur = match(HashMap::get(&s.key_ix, &h)) { Some(c) => *c, None => NO };
+    let mut found = NO;
+    while({ found == NO and { cur != NO } }) {
+        let e = &s.keys[cur];
+        if(e.0 == f and { same_pairs(&e.1, spec) }) { found = cur } else { cur = s.key_next[cur] }
+    };
+    found
 }
 
 // Normalize and depth-cap a specialization spec without interning a copy (`capSpec`).
@@ -608,15 +638,16 @@ fn cap_spec(s: &St, spec0: &Vec<(usize, usize)>) -> (Vec<(usize, usize)>, usize)
 // The copy of `f` for code known at some of its locals (`internKey`).
 fn intern_key(s: &mut St, f: usize, spec0: &Vec<(usize, usize)>) -> usize {
     let (spec, depth) = cap_spec(s, spec0);
-    let key = spec_key(f, &spec);
-    match(HashMap::get(&s.key_ix, &key)) {
-        Some(i) => *i,
-        None =>
-            let n = s.keys.len();
-            Vec::push(&mut s.keys, (f, spec));
-            HashMap::insert(&mut s.key_ix, key, n);
-            Vec::push(&mut s.key_depth, depth);
-            n
+    let h = spec_hash(f, &spec);
+    let found = find_key(s, h, f, &spec);
+    if(found != NO) { found } else {
+        let prev = match(HashMap::get(&s.key_ix, &h)) { Some(c) => *c, None => NO };
+        let n = s.keys.len();
+        Vec::push(&mut s.keys, (f, spec));
+        Vec::push(&mut s.key_next, prev);
+        HashMap::insert(&mut s.key_ix, h, n);
+        Vec::push(&mut s.key_depth, depth);
+        n
     }
 }
 
@@ -4229,8 +4260,9 @@ fn self_callable(s: &mut St, p: &Program, g: &Prog, f: &Frame, fa: Atom, av: &Ve
                         if(s.self_cap_slots.len() > 0 and { env.as_str() == "null" }) { None } else {
                             let spec = called_spec(s, g, f, fa, av);
                             let code = if(spec.len() == 0) { String::from("@f") + ns(fun).as_str() } else {
-                                let sk = spec_key(fun, &spec);
-                                match(HashMap::get(&s.key_ix, &sk)) { Some(k) => String::from("@c") + ns(*k).as_str(), None => String::new() }
+                                let sh = spec_hash(fun, &spec);
+                                let k = find_key(s, sh, fun, &spec);
+                                if(k != NO) { String::from("@c") + ns(k).as_str() } else { String::new() }
                             };
                             if(code.is_empty() or { code.as_str() != s.self_name.as_str() } or { av.len() != s.self_slots.len() }) { None } else {
                                 let lays = laids_vec(p, s.self_lays);
@@ -5100,11 +5132,23 @@ fn made_commit(m: MadeTxn) { let MadeTxn { keys: _, descs: _, extra_fns: _, extr
 fn made_rollback(s: &mut St, m: MadeTxn) {
     let MadeTxn { keys, descs, extra_fns, extra_globals, cdecls } = m;
     while({ s.keys.len() > keys }) {
-        match(Vec::pop(&mut s.keys)) { Some(e) => let key = spec_key(e.0, &e.1); HashMap::remove(&mut s.key_ix, &key); (), None => () };
+        let prev = match(Vec::pop(&mut s.key_next)) { Some(p) => p, None => NO };
+        match(Vec::pop(&mut s.keys)) {
+            Some(e) =>
+                let h = spec_hash(e.0, &e.1);
+                if(prev == NO) { HashMap::remove(&mut s.key_ix, &h); () } else { HashMap::insert(&mut s.key_ix, h, prev); () },
+            None => ()
+        };
         Vec::pop(&mut s.key_depth); ()
     };
     while({ s.descs.len() > descs }) {
-        match(Vec::pop(&mut s.descs)) { Some(bs) => let key = bytes_key(&bs); HashMap::remove(&mut s.desc_ix, &key); (), None => () }
+        let prev = match(Vec::pop(&mut s.desc_next)) { Some(p) => p, None => NO };
+        match(Vec::pop(&mut s.descs)) {
+            Some(bs) =>
+                let h = bytes_hash(&bs);
+                if(prev == NO) { HashMap::remove(&mut s.desc_ix, &h); () } else { HashMap::insert(&mut s.desc_ix, h, prev); () },
+            None => ()
+        }
     };
     Vec::truncate(&mut s.extra_fns, extra_fns);
     Vec::truncate(&mut s.extra_globals, extra_globals);

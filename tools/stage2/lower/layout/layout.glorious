@@ -5,7 +5,7 @@
 // place of `lays`.
 
 use std::vec::{Vec};
-use std::hash::{HashMap};
+use std::hash::{HashMap, combine};
 use crate::stage2::core::{Program, Span, Lay, Laid, empty};
 use crate::stage2::lower::types::{Types, Ty, ANY_NAME, FIXED_NAME, LEN_BASE, FIXED_BASE, NO};
 use crate::stage2::lower::types::{find_data, list_vec};
@@ -17,74 +17,122 @@ use crate::stage2::lower::types::{find_data, list_vec};
 pub struct Cache {
     lays: HashMap<usize, Laid>,
     holds: HashMap<usize, Bool>,
-    pub boxes: HashMap<String, Laid>,
+    pub boxes: HashMap<usize, Laid>,
     reach: HashMap<usize, Bool>,
-    made: HashMap<String, usize>
+    made_addr: usize,
+    made_ptr: usize,
+    made_call: usize,
+    made_held: usize,
+    made_nothing: usize,
+    made_ints: HashMap<i64, usize>,
+    made_buckets: HashMap<i64, usize>,
+    made_items: Vec<usize>,
+    made_next: Vec<usize>
 }
 
 pub fn new_cache() -> Cache {
-    Cache { lays: HashMap::new(), holds: HashMap::new(), boxes: HashMap::new(), reach: HashMap::new(), made: HashMap::new() }
+    Cache { lays: HashMap::new(), holds: HashMap::new(), boxes: HashMap::new(), reach: HashMap::new(),
+            made_addr: NO, made_ptr: NO, made_call: NO, made_held: NO, made_nothing: NO,
+            made_ints: HashMap::new(), made_buckets: HashMap::new(), made_items: Vec::new(), made_next: Vec::new() }
 }
 
 // ---------------------------------------------------------------- layouts made
 
-fn fields_key(p: &Program, fs: Span) -> String {
-    let mut k = String::new();
+fn hash_fields(p: &Program, h0: i64, fs: Span) -> i64 {
+    let mut h = combine(h0, fs.len as i64);
     let mut i = 0;
     while({ i < fs.len }) {
         let (o, l) = p.lay_fields[fs.start + i];
-        k.push_str(o.to_string().as_str()); k.push_str(":"); k.push_str(l.to_string().as_str()); k.push_str(",");
+        h = combine(combine(h, o as i64), l as i64);
         i = i + 1
     };
-    k
+    h
 }
 
-fn lay_key(p: &Program, l: Lay) -> String {
-    match(l) {
-        Lay::Int(n, s) => String::from("i") + n.to_string().as_str() + (if(s) { "s" } else { "u" }),
-        Lay::Fields(tag, fs) => String::from("f") + tag.to_string().as_str() + "(" + fields_key(p, fs).as_str() + ")",
-        Lay::Tagged(cs) =>
-            let mut k = String::from("t");
-            let mut i = 0;
-            while({ i < cs.len }) {
-                let (tag, fs) = p.lay_ctors[cs.start + i];
-                k.push_str(tag.to_string().as_str()); k.push_str("("); k.push_str(fields_key(p, fs).as_str()); k.push_str(")");
-                i = i + 1
-            };
-            k,
-        Lay::Addr => String::from("a"),
-        Lay::Pointer => String::from("p"),
-        Lay::Boxed(t) => String::from("b") + p.texts[t].as_str(),
-        Lay::Callable => String::from("c"),
-        Lay::Held => String::from("h"),
-        Lay::Nothing => String::from("n")
+fn same_fields(p: &Program, a: Span, b: Span) -> Bool {
+    if(a.len != b.len) { false } else {
+        let mut i = 0;
+        let mut ok = true;
+        while({ ok and { i < a.len } }) {
+            let (oa, la) = p.lay_fields[a.start + i];
+            let (ob, lb) = p.lay_fields[b.start + i];
+            ok = oa == ob and { la == lb };
+            i = i + 1
+        };
+        ok
+    }
+}
+
+fn same_lay(p: &Program, a: Lay, b: Lay) -> Bool {
+    match(a) {
+        Lay::Fields(ta, fa) => match(b) { Lay::Fields(tb, fb) => ta == tb and { same_fields(p, fa, fb) }, _ => false },
+        Lay::Tagged(ca) => match(b) {
+            Lay::Tagged(cb) =>
+                if(ca.len != cb.len) { false } else {
+                    let mut i = 0;
+                    let mut ok = true;
+                    while({ ok and { i < ca.len } }) {
+                        let (ta, fa) = p.lay_ctors[ca.start + i];
+                        let (tb, fb) = p.lay_ctors[cb.start + i];
+                        ok = ta == tb and { same_fields(p, fa, fb) };
+                        i = i + 1
+                    };
+                    ok
+                },
+            _ => false
+        },
+        _ => false
+    }
+}
+
+fn make_bucket(p: &mut Program, c: &mut Cache, h: i64, l: Lay) -> usize {
+    let mut cur = match(HashMap::get(&c.made_buckets, &h)) { Some(x) => *x, None => NO };
+    let mut found = NO;
+    while({ found == NO and { cur != NO } }) {
+        let idx = c.made_items[cur];
+        if(same_lay(p, p.lays[idx], l)) { found = idx } else { cur = c.made_next[cur] }
+    };
+    if(found != NO) { found } else {
+        let prev = match(HashMap::get(&c.made_buckets, &h)) { Some(x) => *x, None => NO };
+        Vec::push(&mut p.lays, l);
+        let idx = p.lays.len() - 1;
+        let node = c.made_items.len();
+        Vec::push(&mut c.made_items, idx);
+        Vec::push(&mut c.made_next, prev);
+        HashMap::insert(&mut c.made_buckets, h, node);
+        idx
     }
 }
 
 // A layout's place, made where it is not there yet.
 fn make(p: &mut Program, c: &mut Cache, l: Lay) -> usize {
-    let k = lay_key(p, l);
-    match(HashMap::get(&c.made, &k)) {
-        Some(i) => *i,
-        None => Vec::push(&mut p.lays, l); let i = p.lays.len() - 1; HashMap::insert(&mut c.made, k, i); i
+    match(l) {
+        Lay::Addr => if(c.made_addr != NO) { c.made_addr } else { Vec::push(&mut p.lays, l); let i = p.lays.len() - 1; c.made_addr = i; i },
+        Lay::Pointer => if(c.made_ptr != NO) { c.made_ptr } else { Vec::push(&mut p.lays, l); let i = p.lays.len() - 1; c.made_ptr = i; i },
+        Lay::Callable => if(c.made_call != NO) { c.made_call } else { Vec::push(&mut p.lays, l); let i = p.lays.len() - 1; c.made_call = i; i },
+        Lay::Held => if(c.made_held != NO) { c.made_held } else { Vec::push(&mut p.lays, l); let i = p.lays.len() - 1; c.made_held = i; i },
+        Lay::Nothing => if(c.made_nothing != NO) { c.made_nothing } else { Vec::push(&mut p.lays, l); let i = p.lays.len() - 1; c.made_nothing = i; i },
+        Lay::Int(n, s) =>
+            let k = if(s) { n as i64 } else { 0 - (n as i64) - 1 };
+            match(HashMap::get(&c.made_ints, &k)) {
+                Some(i) => *i,
+                None => Vec::push(&mut p.lays, l); let i = p.lays.len() - 1; HashMap::insert(&mut c.made_ints, k, i); i
+            },
+        Lay::Fields(tag, fs) => make_bucket(p, c, hash_fields(p, combine(1, tag as i64), fs), l),
+        Lay::Tagged(cs) =>
+            let mut h = combine(2, cs.len as i64);
+            let mut i = 0;
+            while({ i < cs.len }) {
+                let (tag, fs) = p.lay_ctors[cs.start + i];
+                h = hash_fields(p, combine(h, tag as i64), fs);
+                i = i + 1
+            };
+            make_bucket(p, c, h, l),
+        Lay::Boxed(_) => Vec::push(&mut p.lays, l); p.lays.len() - 1
     }
 }
 
 fn simple(p: &mut Program, c: &mut Cache, l: Lay, size: usize, align: usize) -> Laid { Laid { lay: make(p, c, l), size: size, align: align } }
-
-// A box's layout: its key one of `texts`.
-fn boxed(p: &mut Program, c: &mut Cache, key: &String) -> usize {
-    let k = String::from("b") + key.as_str();
-    match(HashMap::get(&c.made, &k)) {
-        Some(i) => *i,
-        None =>
-            Vec::push(&mut p.texts, clone(key));
-            Vec::push(&mut p.lays, Lay::Boxed(p.texts.len() - 1));
-            let i = p.lays.len() - 1;
-            HashMap::insert(&mut c.made, k, i);
-            i
-    }
-}
 
 // The size rounded up to the alignment (`alignUp`), in natural numbers.
 fn align_up(size: usize, align: usize) -> usize {
@@ -203,11 +251,13 @@ pub fn lay_of(p: &mut Program, t: &mut Types, c: &mut Cache, ty: usize) -> Laid 
                     else { if(holds(t, c, ty)) {
                         // (A box, named before what it holds is laid out:
                         // that names it.)
-                        let key = String::from("box#") + ty.to_string().as_str();
-                        let b = Laid { lay: boxed(p, c, &key), size: 8, align: 8 };
+                        let text_id = p.texts.len();
+                        Vec::push(&mut p.texts, String::from("box#") + ty.to_string().as_str());
+                        Vec::push(&mut p.lays, Lay::Boxed(text_id));
+                        let b = Laid { lay: p.lays.len() - 1, size: 8, align: 8 };
                         HashMap::insert(&mut c.lays, ty, b);
                         let inner = declared(p, t, c, ty);
-                        HashMap::insert(&mut c.boxes, key, inner);
+                        HashMap::insert(&mut c.boxes, text_id, inner);
                         b
                     }
                     else { declared(p, t, c, ty) } } },
@@ -374,10 +424,10 @@ fn any_undecided(t: &Types, c: &mut Cache, s: Span, most: usize) -> Bool {
 // ---------------------------------------------------------------- boxes
 
 // The boxes a layout names, outermost first (`Lay.boxes`), onto `out`, each
-// by its key.
-pub fn lay_boxes(p: &Program, l: usize, out: &mut Vec<String>) {
+// by its `p.texts` index.
+pub fn lay_boxes(p: &Program, l: usize, out: &mut Vec<usize>) {
     match(p.lays[l]) {
-        Lay::Boxed(k) => Vec::push(out, clone(&p.texts[k])),
+        Lay::Boxed(k) => Vec::push(out, k),
         Lay::Fields(_, fs) => let mut i = 0; while({ i < fs.len }) { let (_, x) = p.lay_fields[fs.start + i]; lay_boxes(p, x, out); i = i + 1 },
         Lay::Tagged(cs) =>
             let mut i = 0;
@@ -391,35 +441,35 @@ pub fn lay_boxes(p: &Program, l: usize, out: &mut Vec<String>) {
     }
 }
 
-fn known_key(seen: &Vec<(String, Laid)>, key: &String) -> Bool {
+fn known_key(seen: &Vec<(usize, Laid)>, key: usize) -> Bool {
     let mut i = 0;
     let mut known = false;
-    while({ not(known) and { i < seen.len() } }) { let pr = &seen[i]; known = pr.0.as_str() == key.as_str(); i = i + 1 };
+    while({ not(known) and { i < seen.len() } }) { let (k, _) = seen[i]; known = k == key; i = i + 1 };
     known
 }
 
 // The boxes the layouts name, and each box those name, with what each
 // holds: each once, in the order first named (`boxesOf`).
-pub fn boxes_of(p: &Program, c: &Cache, ls: &Vec<usize>) -> Vec<(String, Laid)> {
-    let mut todo: Vec<String> = Vec::new();
+pub fn boxes_of(p: &Program, c: &Cache, ls: &Vec<usize>) -> Vec<(usize, Laid)> {
+    let mut todo: Vec<usize> = Vec::new();
     // (A stack: what is to be seen next last.)
-    let mut first: Vec<String> = Vec::new();
+    let mut first: Vec<usize> = Vec::new();
     let mut k = 0;
     while({ k < ls.len() }) { lay_boxes(p, ls[k], &mut first); k = k + 1 };
     k = first.len();
-    while({ k > 0 }) { k = k - 1; Vec::push(&mut todo, clone(&first[k])) };
-    let mut seen: Vec<(String, Laid)> = Vec::new();
+    while({ k > 0 }) { k = k - 1; Vec::push(&mut todo, first[k]) };
+    let mut seen: Vec<(usize, Laid)> = Vec::new();
     while({ todo.len() > 0 }) {
-        let key = match(Vec::pop(&mut todo)) { Some(x) => x, None => String::new() };
-        if(known_key(&seen, &key)) { () } else {
+        let key = match(Vec::pop(&mut todo)) { Some(x) => x, None => NO };
+        if(key == NO or { known_key(&seen, key) }) { () } else {
             match(HashMap::get(&c.boxes, &key)) {
                 Some(l) =>
                     let inner = *l;
-                    let mut more: Vec<String> = Vec::new();
+                    let mut more: Vec<usize> = Vec::new();
                     lay_boxes(p, inner.lay, &mut more);
                     Vec::push(&mut seen, (key, inner));
                     let mut j = more.len();
-                    while({ j > 0 }) { j = j - 1; Vec::push(&mut todo, clone(&more[j])) },
+                    while({ j > 0 }) { j = j - 1; Vec::push(&mut todo, more[j]) },
                 None => ()
             }
         }
