@@ -1122,15 +1122,25 @@ fn arg_callable(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
 // Where `want` is wanted and `t` is found: a function the prelude says
 // converts one to the other (`coerce`), if one does.
 fn coerce(p: &Program, cx: &mut Cx, want: usize, t: usize) -> Bool {
-    let mut k = 0;
+    let wx = find(&cx.s, want);
+    let tx = find(&cx.s, t);
     let mut done = false;
+    let t_eff = if(cx.s.nodes[tx].k == T_REF and { cx.s.nodes[tx].h == 1 }) {
+        let inner = kid(&cx.s, tx, 0);
+        if(cx.s.nodes[wx].k == T_REF and { cx.s.nodes[wx].h == 0 }) {
+            let wi = kid(&cx.s, wx, 0);
+            if(could(&cx.s, wi, inner)) { unify(&mut cx.s, wi, inner); done = true } else { () }
+        } else { () };
+        reference(&mut cx.s, false, inner)
+    } else { t };
+    let mut k = 0;
     while({ not(done) and { k < cx.coercions.len() } }) {
         let d = cx.coercions[k];
         let sig = fn_sig(p, cx, d);
         let f = instantiate(p, cx, sig, &Vec::new(), 0);
         let ps = fn_params(&cx.s, f);
-        if(ps.len() == 1 and { could(&cx.s, ps[0], t) } and { could(&cx.s, fn_ret(&cx.s, f), want) }) {
-            unify(&mut cx.s, ps[0], t);
+        if(ps.len() == 1 and { could(&cx.s, ps[0], t_eff) } and { could(&cx.s, fn_ret(&cx.s, f), want) }) {
+            unify(&mut cx.s, ps[0], t_eff);
             let r = fn_ret(&cx.s, f);
             unify(&mut cx.s, r, want);
             done = true
