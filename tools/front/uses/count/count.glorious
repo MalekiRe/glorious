@@ -1,9 +1,5 @@
 // How often a body uses a binding, counted from its shape as stage 1
 // counts it (`Glorious/Check/Uses.lean`, `usesExpr`): 0, 1, or 2 for more.
-// A callable that mentions the binding uses it once (its clauses are
-// alternatives); an arm of a handler for an operation that comes back may
-// run any number of times, so a use there is two; a borrow is no use; a
-// name bound again hides it from there on.
 
 use std::vec::{Vec};
 use crate::front::uses::body::{Body, binders};
@@ -12,96 +8,69 @@ use crate::front::uses::body::{S_LET, S_LETMUT, S_EXPR, S_ASSIGN, S_DEFER, P_CTO
 
 pub fn add(a: usize, b: usize) -> usize { if(a + b > 2) { 2 } else { a + b } }
 
-// Which operations come back to whoever performs them (stage 1's
-// `resumptive`: declared to give a value, not `!`), by declaration.
 pub struct Ops { pub back: Vec<usize> }
 
 pub fn uses_expr(b: &Body, ops: &Ops, x: usize, e: usize) -> usize {
     let n = b.ex[e];
     if(n.k == X_LOCAL) { if(n.a == x) { 1 } else { 0 } }
-    else { if(n.k == X_CLOSURE) {
+    else if(n.k == X_CLOSURE) {
         let mut most = 0;
-        let mut i = 0;
-        while({ i < n.c }) { let u = uses_clause(b, ops, x, b.list[n.b + i]); if(u > most) { most = u } else { () }; i = i + 1 };
+        for_n(n.c) { i => let u = uses_clause(b, ops, x, b.list[n.b + i]); when(u > most) { most = u } };
         most
-    }
-    else { if(n.k == X_HANDLE) {
+    } else if(n.k == X_HANDLE) {
         let mut once = 0;
         let mut many = 0;
-        let mut i = 0;
-        while({ i < n.c }) {
+        for_n(n.c) { i =>
             let c = b.list[n.b + i];
             let u = uses_clause(b, ops, x, c);
-            if(repeated(b, ops, c)) { if(u > 0) { many = 2 } else { () } } else { if(u > once) { once = u } else { () } };
-            i = i + 1
+            if(repeated(b, ops, c)) { when(u > 0) { many = 2 } } else { when(u > once) { once = u } }
         };
         add(add(uses_expr(b, ops, x, n.a), once), many)
-    }
-    else { if(n.k == X_SCOPE) { uses_stmts(b, ops, x, n.b, n.c) }
-    else { if(n.k == X_CALL or { n.k == X_TAIL }) {
-        let mut u = uses_expr(b, ops, x, n.a);
-        let mut i = 0;
-        while({ i < n.c }) { u = add(u, uses_expr(b, ops, x, b.list[n.b + i])); i = i + 1 };
+    } else if(n.k == X_SCOPE) { uses_stmts(b, ops, x, n.b, n.c) }
+    else if(n.k == X_CALL or { n.k == X_TAIL } or { n.k == X_TUPLE }) {
+        let mut u = if(n.k == X_TUPLE) { 0 } else { uses_expr(b, ops, x, n.a) };
+        for_n(n.c) { i => u = add(u, uses_expr(b, ops, x, b.list[n.b + i])) };
         u
-    }
-    else { if(n.k == X_TUPLE) {
-        let mut u = 0;
-        let mut i = 0;
-        while({ i < n.c }) { u = add(u, uses_expr(b, ops, x, b.list[n.b + i])); i = i + 1 };
-        u
-    }
-    else { if(n.k == X_PROJ or { n.k == X_DEREF } or { n.k == X_REBORROW } or { n.k == X_FIELD }) { uses_expr(b, ops, x, n.a) }
-    else { if(n.k == X_REFP) { uses_place(b, ops, x, n.a) }
-    else { 0 } } } } } } } }
+    } else if(n.k == X_PROJ or { n.k == X_DEREF } or { n.k == X_REBORROW } or { n.k == X_FIELD }) { uses_expr(b, ops, x, n.a) }
+    else if(n.k == X_REFP) { uses_place(b, ops, x, n.a) }
+    else { 0 }
 }
 
-// Borrowing a place does not use its root, only index subexpressions (or a
-// non-place temporary).
 fn uses_place(b: &Body, ops: &Ops, x: usize, e: usize) -> usize {
     let n = b.ex[e];
     if(n.k == X_LOCAL or { n.k == X_PLACE }) { 0 }
-    else { if(n.k == X_FIELD or { n.k == X_PROJ } or { n.k == X_DEREF }) { uses_place(b, ops, x, n.a) }
-    else { if(n.k == X_CALL and { b.ex[n.a].k == X_MARK } and { b.ex[n.a].a == M_INDEX } and { n.c > 1 }) {
+    else if(n.k == X_FIELD or { n.k == X_PROJ } or { n.k == X_DEREF }) { uses_place(b, ops, x, n.a) }
+    else if(n.k == X_CALL and { b.ex[n.a].k == X_MARK } and { b.ex[n.a].a == M_INDEX } and { n.c > 1 }) {
         add(uses_place(b, ops, x, b.list[n.b]), uses_expr(b, ops, x, b.list[n.b + 1]))
-    }
-    else { uses_expr(b, ops, x, e) } } }
+    } else { uses_expr(b, ops, x, e) }
 }
 
-// Is this arm one of an operation that comes back: one that may run again.
 pub fn repeated(b: &Body, ops: &Ops, c: usize) -> Bool {
     let cl = b.cl[c];
-    if(cl.pn != 1) { false } else {
-        let q = b.px[b.list[cl.pa]];
-        q.k == P_CTOR and { ops.back.contains(&q.a) }
-    }
+    cl.pn == 1 and { let q = b.px[b.list[cl.pa]]; q.k == P_CTOR and { ops.back.contains(&q.a) } }
 }
 
 pub fn uses_clause(b: &Body, ops: &Ops, x: usize, c: usize) -> usize {
     let cl = b.cl[c];
     let mut bound = Vec::new();
-    let mut i = 0;
-    while({ i < cl.pn }) { binders(b, b.list[cl.pa + i], &mut bound); i = i + 1 };
+    for_n(cl.pn) { i => binders(b, b.list[cl.pa + i], &mut bound) };
     if(bound.contains(&x)) { 0 } else { uses_stmts(b, ops, x, cl.sa, cl.sn) }
 }
 
-// The statements `list[start..start + len]`.
 pub fn uses_stmts(b: &Body, ops: &Ops, x: usize, start: usize, len: usize) -> usize {
     if(len == 0) { 0 } else {
         let s = b.st[b.list[start]];
         if(s.k == S_EXPR or { s.k == S_DEFER }) { add(uses_expr(b, ops, x, s.a), uses_stmts(b, ops, x, start + 1, len - 1)) }
-        else { if(s.k == S_LET) {
+        else if(s.k == S_LET) {
             let mut bound = Vec::new();
             binders(b, s.a, &mut bound);
             add(uses_expr(b, ops, x, s.b), if(bound.contains(&x)) { 0 } else { uses_stmts(b, ops, x, start + 1, len - 1) })
-        }
-        else { if(s.k == S_LETMUT) {
+        } else if(s.k == S_LETMUT) {
             add(uses_expr(b, ops, x, s.b), if(s.a == x) { 0 } else { uses_stmts(b, ops, x, start + 1, len - 1) })
-        }
-        else { if(s.k == S_ASSIGN) {
+        } else if(s.k == S_ASSIGN) {
             let t = b.ex[s.a];
             let in_target = if(t.k == X_DEREF) { uses_expr(b, ops, x, t.a) } else { 0 };
             add(add(in_target, uses_expr(b, ops, x, s.b)), uses_stmts(b, ops, x, start + 1, len - 1))
-        }
-        else { uses_stmts(b, ops, x, start + 1, len - 1) } } } }
+        } else { uses_stmts(b, ops, x, start + 1, len - 1) }
     }
 }

@@ -19,26 +19,17 @@ use crate::front::names::model::{File, copy_path, same_path, is_prefix};
 // The names the library's prelude has, each with its module of `std`
 // (`Modules.libraryPrelude`).
 pub fn library_prelude() -> Vec<(&'static str, &'static str)> {
-    let mut out = Vec::new();
-    Vec::push(&mut out, ("identity", "value")); Vec::push(&mut out, ("Either", "value"));
-    Vec::push(&mut out, ("Left", "value")); Vec::push(&mut out, ("Right", "value"));
-    Vec::push(&mut out, ("Rejected", "value")); Vec::push(&mut out, ("Ordering", "cmp"));
-    Vec::push(&mut out, ("Less", "cmp")); Vec::push(&mut out, ("Equal", "cmp"));
-    Vec::push(&mut out, ("Greater", "cmp")); Vec::push(&mut out, ("Range", "iterator"));
-    Vec::push(&mut out, ("Fail", "value")); Vec::push(&mut out, ("fail", "value"));
-    Vec::push(&mut out, ("Report", "value")); Vec::push(&mut out, ("report", "value"));
-    Vec::push(&mut out, ("catch_fail", "value"));
-    out
+    Vec::from_array([
+        ("identity", "value"), ("Either", "value"), ("Left", "value"), ("Right", "value"),
+        ("Rejected", "value"), ("Ordering", "cmp"), ("Less", "cmp"), ("Equal", "cmp"),
+        ("Greater", "cmp"), ("Range", "iterator"), ("Fail", "value"), ("fail", "value"),
+        ("Report", "value"), ("report", "value"), ("catch_fail", "value")
+    ])
 }
 
 fn word_byte(b: i64) -> Bool { (b >= 48 and { b <= 57 }) or { b >= 65 and { b <= 90 } } or { b >= 97 and { b <= 122 } } or { b == 95 } }
 
-fn has(v: &Vec<String>, s: &str) -> Bool {
-    let mut k = 0;
-    let mut found = false;
-    while({ not(found) and { k < v.len() } }) { if(v[k].as_str() == s) { found = true } else { () }; k = k + 1 };
-    found
-}
+fn has(v: &Vec<String>, s: &str) -> Bool { any_of(v.len()) { k => v[k].as_str() == s } }
 
 fn is_decl_word(w: &str) -> Bool {
     w == "fn" or { w == "enum" } or { w == "struct" } or { w == "type" } or { w == "trait" } or { w == "effect" } or { w == "const" } or { w == "let" }
@@ -58,37 +49,35 @@ pub fn prelude_modules(text: &str) -> Vec<String> {
     let mut after_path = false;
     let mut prev = String::new();
     let mut in_use = false;
-    let mut i = 0;
-    while({ i < n + 1 }) {
+    for_n(n + 1) { i =>
         let b = if(i < n) { int(bytes[i]) } else { 32 };
         if(word_byte(b)) {
-            if(not(in_word)) { in_word = true; start = i; after_path = before == 58 or { before == 46 } } else { () }
+            when(not(in_word)) { in_word = true; start = i; after_path = before == 58 or { before == 46 } }
         } else {
-            if(in_word) {
+            when(in_word) {
                 in_word = false;
                 let word = text.slice(start, i);
                 if(word == "use") { prev = String::from(word); in_use = true } else {
                     let declared = is_decl_word(prev.as_str());
                     let wkey = String::from(word);
                     if(in_use or { after_path } or { declared }) {
-                        if(not(HashMap::contains_key(&own, &wkey))) { HashMap::insert(&mut own, clone(&wkey), true); () } else { () }
+                        when(not(HashMap::contains_key(&own, &wkey))) { HashMap::insert(&mut own, clone(&wkey), true); () }
                     } else if(not(HashMap::contains_key(&mentioned, &wkey))) { HashMap::insert(&mut mentioned, clone(&wkey), true); () } else { () };
                     prev = wkey
                 }
-            } else { () };
-            if(b == 59) { in_use = false } else { () };
-            if(b != 32 and { b != 10 }) { before = b } else { () }
-        };
-        i = i + 1
+            };
+            when(b == 59) { in_use = false };
+            when(b != 32 and { b != 10 }) { before = b }
+        }
     };
     let names = library_prelude();
     let mut out = Vec::new();
-    let mut k = 0;
-    while({ k < names.len() }) {
+    for_n(names.len()) { k =>
         let (name, m) = names[k];
         let nkey = String::from(name);
-        if(HashMap::contains_key(&mentioned, &nkey) and { not(HashMap::contains_key(&own, &nkey)) } and { not(has(&out, m)) }) { Vec::push(&mut out, String::from(m)) } else { () };
-        k = k + 1
+        when(HashMap::contains_key(&mentioned, &nkey) and { not(HashMap::contains_key(&own, &nkey)) } and { not(has(&out, m)) }) {
+            Vec::push(&mut out, String::from(m))
+        }
     };
     out
 }
@@ -107,35 +96,33 @@ pub fn library_names(text: &str) -> (Bool, Vec<Vec<String>>) {
     let mut module: Option<String> = None;
     let mut many = false;
     let mut named: Vec<Vec<String>> = Vec::new();
-    let mut i = 0;
-    while({ i < n + 1 }) {
+    for_n(n + 1) { i =>
         let b = if(i < n) { int(bytes[i]) } else { 32 };
         if(word_byte(b)) {
-            if(word_len == 0) {
+            when(word_len == 0) {
                 word_start = i;
                 module = if(colons == 2) { match(&root) { Some(r) => Some(clone(r)), None => None } } else { None }
-            } else { () };
+            };
             word_len = word_len + 1
         } else {
-            if(word_len > 0) {
+            when(word_len > 0) {
                 let word = text.slice(word_start, word_start + word_len);
                 match(&module) {
-                    Some(r) => let mut path = Vec::new(); Vec::push(&mut path, clone(r)); Vec::push(&mut path, String::from(word)); Vec::push(&mut named, path),
+                    Some(r) => Vec::push(&mut named, Vec::from_array([clone(r), String::from(word)])),
                     None => ()
                 };
                 let is_root = word == "std" or { word == "core" } or { word == "alloc" };
-                if(b == 59 and { last.as_str() == "use" } and { is_root }) { many = true } else { () };
+                when(b == 59 and { last.as_str() == "use" } and { is_root }) { many = true };
                 root = if(is_root) { Some(String::from(word)) } else { None };
                 last = String::from(word);
                 word_len = 0;
                 module = None;
                 colons = 0
-            } else { () };
+            };
             if(b == 58 and { root.is_some() } and { colons < 2 }) { colons = colons + 1 }
             else if(colons == 2 and { b == 123 or { b == 42 } }) { many = true; colons = 0; root = None }
             else { colons = 0; root = None }
-        };
-        i = i + 1
+        }
     };
     (many, named)
 }
@@ -149,8 +136,9 @@ struct LibText { path: Vec<String>, file: String, text: String, mods: Vec<String
 fn token_modules(text: &str) -> Vec<Vec<String>> {
     let all = lex(text);
     let mut toks: Vec<Token> = Vec::new();
-    let mut k = 0;
-    while({ k < all.len() }) { if(all[k].kind != TokenKind::Space and { all[k].kind != TokenKind::Comment }) { Vec::push(&mut toks, all[k]) } else { () }; k = k + 1 };
+    for_n(all.len()) { k =>
+        when(all[k].kind != TokenKind::Space and { all[k].kind != TokenKind::Comment }) { Vec::push(&mut toks, all[k]) }
+    };
     let tx = fn(i: usize) { if(i < toks.len()) { text.slice(toks[i].start, toks[i].end) } else { "" } };
     let ident = fn(i: usize) { i < toks.len() and { toks[i].kind == TokenKind::Ident } };
     let mut out = Vec::new();
@@ -159,33 +147,29 @@ fn token_modules(text: &str) -> Vec<Vec<String>> {
     let mut inside: Vec<String> = Vec::new();
     let mut depths: Vec<usize> = Vec::new();
     let mut depth = 0;
-    let mut i = 0;
-    while({ i < toks.len() }) {
+    for_n(toks.len()) { i =>
         if(tx(i) == "mod" and { ident(i + 1) } and { tx(i + 2) == "{" }) {
             Vec::push(&mut inside, String::from(tx(i + 1)));
             Vec::push(&mut depths, depth + 1)
         } else if(tx(i) == "{") { depth = depth + 1 }
         else if(tx(i) == "}") {
-            if(depths.len() > 0 and { depths[depths.len() - 1] == depth }) { Vec::pop(&mut inside); Vec::pop(&mut depths); () } else { () };
-            if(depth > 0) { depth = depth - 1 } else { () }
+            when(depths.len() > 0 and { depths[depths.len() - 1] == depth }) { Vec::pop(&mut inside); Vec::pop(&mut depths); () };
+            when(depth > 0) { depth = depth - 1 }
         } else if(tx(i) == "mod" and { ident(i + 1) } and { tx(i + 2) == ";" }) {
-            let mut path = Vec::new();
-            let mut j = 0;
-            while({ j < inside.len() }) { Vec::push(&mut path, clone(&inside[j])); j = j + 1 };
+            let mut path = copy_path(&inside);
             Vec::push(&mut path, String::from(tx(i + 1)));
             Vec::push(&mut out, path)
-        } else { () };
-        i = i + 1
+        } else { () }
     };
     out
 }
 
 fn dir_of(path: &str) -> String {
     let b = path.as_bytes();
-    let mut k = b.len();
-    let mut found = None;
-    while({ found.is_none() and { k > 0 } }) { k = k - 1; if(int(b[k]) == 47) { found = Some(k) } else { () } };
-    match(found) { Some(at) => String::from(path.slice(0, at)), None => String::new() }
+    match(find_idx(b.len()) { k => int(b[b.len() - 1 - k]) == 47 }) {
+        Some(k) => String::from(path.slice(0, b.len() - 1 - k)),
+        None => String::new()
+    }
 }
 
 fn joined(dir: &str, rest: &str) -> String {
@@ -197,54 +181,39 @@ fn joined(dir: &str, rest: &str) -> String {
 fn library_texts(library: &str) -> Vec<LibText> / {std::host::FileRead} {
     let mut out: Vec<LibText> = Vec::new();
     let roots = ["std", "core", "alloc"];
-    let mut r = 0;
-    while({ r < 3 }) {
-        let mut path = Vec::new();
-        Vec::push(&mut path, String::from(roots[r]));
+    for_n(3) { r =>
         let mut todo: Vec<Vec<String>> = Vec::new();
-        Vec::push(&mut todo, path);
+        Vec::push(&mut todo, Vec::from_array([String::from(roots[r])]));
         while({ todo.len() > 0 }) {
-            let path = match(Vec::pop(&mut todo)) { Some(p) => p, None => Vec::new() };
+            let path = Vec::pop(&mut todo) else { Vec::new() };
             let mut rel = String::new();
-            let mut k = 0;
-            while({ k < path.len() }) { if(k > 0) { rel.push_str("/") } else { () }; rel.push_str(path[k].as_str()); k = k + 1 };
+            for_n(path.len()) { k => when(k > 0) { rel.push_str("/") }; rel.push_str(path[k].as_str()) };
             rel.push_str(".glorious");
             let file = joined(library, rel.as_str());
-            match(read_text(file.as_str())) {
-                Ok(text) =>
-                    let found = token_modules(text.as_str());
-                    let mut mods = Vec::new();
-                    let mut j = 0;
-                    while({ j < found.len() }) {
-                        if(Vec::len(&found[j]) == 1) {
-                            Vec::push(&mut mods, clone(&found[j][0]));
-                            let mut child = copy_path(&path);
-                            Vec::push(&mut child, clone(&found[j][0]));
-                            Vec::push(&mut todo, child)
-                        } else { () };
-                        j = j + 1
-                    };
-                    Vec::push(&mut out, LibText { path: path, file: file, text: text, mods: mods }),
-                Err(_) => ()
+            when(read_text(file.as_str())) { text =>
+                let found = token_modules(text.as_str());
+                let mut mods = Vec::new();
+                for_n(found.len()) { j =>
+                    when(Vec::len(&found[j]) == 1) {
+                        Vec::push(&mut mods, clone(&found[j][0]));
+                        let mut child = copy_path(&path);
+                        Vec::push(&mut child, clone(&found[j][0]));
+                        Vec::push(&mut todo, child)
+                    }
+                };
+                Vec::push(&mut out, LibText { path: path, file: file, text: text, mods: mods })
             }
-        };
-        r = r + 1
+        }
     };
     out
 }
 
 fn lib_index(libs: &Vec<LibText>, path: &Vec<String>) -> Option<usize> {
-    let mut k = 0;
-    let mut found = None;
-    while({ found.is_none() and { k < libs.len() } }) { if(same_path(&libs[k].path, path)) { found = Some(k) } else { () }; k = k + 1 };
-    found
+    find_idx(libs.len()) { k => same_path(&libs[k].path, path) }
 }
 
 fn has_path(v: &Vec<Vec<String>>, p: &Vec<String>) -> Bool {
-    let mut k = 0;
-    let mut found = false;
-    while({ not(found) and { k < v.len() } }) { if(same_path(&v[k], p)) { found = true } else { () }; k = k + 1 };
-    found
+    any_of(v.len()) { k => same_path(&v[k], p) }
 }
 
 // The library's modules a program needs (`Driver.neededStd`): those its
@@ -253,55 +222,37 @@ fn has_path(v: &Vec<Vec<String>>, p: &Vec<String>) -> Bool {
 // some other way, and all of it is then read.
 fn needed_std(texts: &Vec<String>, libs: &Vec<LibText>) -> Option<Vec<Vec<String>>> {
     let mut many = false;
-    let mut todo: Vec<Vec<String>> = Vec::new();
     let mut prelude: Vec<Vec<String>> = Vec::new();
-    let mut k = 0;
-    while({ k < texts.len() }) {
+    for_n(texts.len()) { k =>
         let ms = prelude_modules(texts[k].as_str());
-        let mut j = 0;
-        while({ j < ms.len() }) {
-            let mut p = Vec::new();
-            Vec::push(&mut p, String::from("std"));
-            Vec::push(&mut p, clone(&ms[j]));
-            if(not(has_path(&prelude, &p))) { Vec::push(&mut prelude, p) } else { () };
-            j = j + 1
-        };
-        k = k + 1
+        for_n(ms.len()) { j =>
+            let p = Vec::from_array([String::from("std"), clone(&ms[j])]);
+            when(not(has_path(&prelude, &p))) { Vec::push(&mut prelude, p) }
+        }
     };
     let mut scanned: Vec<Vec<String>> = Vec::new();
-    k = 0;
-    while({ k < texts.len() }) {
+    for_n(texts.len()) { k =>
         let (m, named) = library_names(texts[k].as_str());
-        if(m) { many = true } else { () };
-        let mut j = 0;
-        while({ j < named.len() }) { Vec::push(&mut scanned, copy_path(&named[j])); j = j + 1 };
-        k = k + 1
+        when(m) { many = true };
+        for_n(named.len()) { j => Vec::push(&mut scanned, copy_path(&named[j])) }
     };
     if(many) { None } else {
         let mut start = Vec::new();
-        k = 0;
-        while({ k < prelude.len() }) { Vec::push(&mut start, copy_path(&prelude[k])); k = k + 1 };
-        k = 0;
-        while({ k < scanned.len() }) { Vec::push(&mut start, copy_path(&scanned[k])); k = k + 1 };
+        for_n(prelude.len()) { k => Vec::push(&mut start, copy_path(&prelude[k])) };
+        for_n(scanned.len()) { k => Vec::push(&mut start, copy_path(&scanned[k])) };
         let first = close(libs, Vec::new(), start);
         // (With the modules inside each, and what those name.)
         let inside = inside_of(libs, &first);
         let mut more = Vec::new();
-        k = 0;
-        while({ k < inside.len() }) { Vec::push(&mut more, copy_path(lib_path(libs, inside[k]))); k = k + 1 };
-        k = 0;
-        while({ k < inside.len() }) {
+        for_n(inside.len()) { k => Vec::push(&mut more, copy_path(lib_path(libs, inside[k]))) };
+        for_n(inside.len()) { k =>
             let (_, named) = library_names(libs[inside[k]].text.as_str());
-            let mut j = 0;
-            while({ j < named.len() }) { Vec::push(&mut more, copy_path(&named[j])); j = j + 1 };
-            k = k + 1
+            for_n(named.len()) { j => Vec::push(&mut more, copy_path(&named[j])) }
         };
         let mut needed = close(libs, first, more);
         let inside = inside_of(libs, &needed);
-        k = 0;
-        while({ k < inside.len() }) {
-            if(not(has_path(&needed, lib_path(libs, inside[k])))) { Vec::push(&mut needed, copy_path(lib_path(libs, inside[k]))) } else { () };
-            k = k + 1
+        for_n(inside.len()) { k =>
+            when(not(has_path(&needed, lib_path(libs, inside[k])))) { Vec::push(&mut needed, copy_path(lib_path(libs, inside[k]))) }
         };
         Some(needed)
     }
@@ -316,15 +267,13 @@ fn close(libs: &Vec<LibText>, have: Vec<Vec<String>>, todo: Vec<Vec<String>>) ->
     let mut fuel = 4096;
     while({ todo.len() > 0 and { fuel > 0 } }) {
         fuel = fuel - 1;
-        let path = match(Vec::pop(&mut todo)) { Some(p) => p, None => Vec::new() };
-        if(has_path(&have, &path)) { () } else {
-            match(lib_index(libs, &path)) {
-                Some(i) =>
-                    let (_, named) = library_names(libs[i].text.as_str());
-                    let mut j = named.len();
-                    while({ j > 0 }) { j = j - 1; Vec::push(&mut todo, copy_path(&named[j])) };
-                    Vec::push(&mut have, path),
-                None => ()
+        let path = Vec::pop(&mut todo) else { Vec::new() };
+        when(not(has_path(&have, &path))) {
+            when(lib_index(libs, &path)) { i =>
+                let (_, named) = library_names(libs[i].text.as_str());
+                let n = named.len();
+                for_n(n) { j => Vec::push(&mut todo, copy_path(&named[n - 1 - j])) };
+                Vec::push(&mut have, path)
             }
         }
     };
@@ -335,16 +284,11 @@ fn close(libs: &Vec<LibText>, have: Vec<Vec<String>>, todo: Vec<Vec<String>>) ->
 // itself).
 fn inside_of(libs: &Vec<LibText>, have: &Vec<Vec<String>>) -> Vec<usize> {
     let mut out = Vec::new();
-    let mut k = 0;
-    while({ k < libs.len() }) {
-        let mut j = 0;
-        let mut found = false;
-        while({ not(found) and { j < have.len() } }) {
-            if(Vec::len(&have[j]) < lib_path(libs, k).len() and { is_prefix(&have[j], lib_path(libs, k)) }) { found = true } else { () };
-            j = j + 1
-        };
-        if(found) { Vec::push(&mut out, k) } else { () };
-        k = k + 1
+    for_n(libs.len()) { k =>
+        let lp = lib_path(libs, k);
+        when(any_of(have.len()) { j => Vec::len(&have[j]) < lp.len() and { is_prefix(&have[j], lp) } }) {
+            Vec::push(&mut out, k)
+        }
     };
     out
 }
@@ -363,31 +307,24 @@ fn file_text(files: &Vec<File>, i: usize) -> &String { &files[i].tree.text }
 // name `std` (anywhere, as the compiler looks), `core::` or `alloc::`, or a
 // name of the library's prelude, and has it no module `std` of its own.
 fn uses_std(texts: &Vec<String>, paths: &Vec<Vec<String>>) -> Bool {
-    let mut named = false;
-    let mut k = 0;
-    while({ k < texts.len() }) {
+    let named = any_of(texts.len()) { k =>
         let t = texts[k].as_str();
-        if(t.contains("std") or { t.contains("core::") } or { t.contains("alloc::") } or { prelude_modules(t).len() > 0 }) { named = true } else { () };
-        k = k + 1
+        t.contains("std") or { t.contains("core::") } or { t.contains("alloc::") } or { prelude_modules(t).len() > 0 }
     };
     let first = texts[0].as_str();
     let own = first.contains("mod std {") or { first.contains("mod std{") };
-    let mut std_file = false;
-    k = 0;
-    while({ k < paths.len() }) { if(Vec::len(&paths[k]) > 0 and { paths[k][0].as_str() == "std" }) { std_file = true } else { () }; k = k + 1 };
+    let std_file = any_of(paths.len()) { k => Vec::len(&paths[k]) > 0 and { paths[k][0].as_str() == "std" } };
     named and { not(own) } and { not(std_file) }
 }
 
 // The scalar types, each with its width if it is a whole number
 // (`Syntax.scalars`).
 fn scalars() -> Vec<(&'static str, Bool)> {
-    let mut out = Vec::new();
-    Vec::push(&mut out, ("i8", true)); Vec::push(&mut out, ("i16", true)); Vec::push(&mut out, ("i32", true));
-    Vec::push(&mut out, ("isize", true)); Vec::push(&mut out, ("i128", true)); Vec::push(&mut out, ("u8", true));
-    Vec::push(&mut out, ("u16", true)); Vec::push(&mut out, ("u32", true)); Vec::push(&mut out, ("u64", true));
-    Vec::push(&mut out, ("usize", true)); Vec::push(&mut out, ("u128", true)); Vec::push(&mut out, ("f32", false));
-    Vec::push(&mut out, ("f64", false)); Vec::push(&mut out, ("char", false));
-    out
+    Vec::from_array([
+        ("i8", true), ("i16", true), ("i32", true), ("isize", true), ("i128", true),
+        ("u8", true), ("u16", true), ("u32", true), ("u64", true), ("usize", true),
+        ("u128", true), ("f32", false), ("f64", false), ("char", false)
+    ])
 }
 
 // What the compiler writes into the prelude beside its texts that declares
@@ -398,21 +335,17 @@ fn scalars() -> Vec<(&'static str, Bool)> {
 fn written_casts() -> String {
     let s = scalars();
     let mut out = String::from("// What the compiler writes into the prelude (`Glorious/Prelude.lean`).\n");
-    let mut k = 0;
-    while({ k < s.len() }) { let (t, _) = s[k]; out.push_str("#[intrinsic] fn "); out.push_str(t); out.push_str("_of(n: i64) -> "); out.push_str(t); out.push_str(";\n"); k = k + 1 };
+    for_n(s.len()) { k => let (t, _) = s[k]; out.push_str("#[intrinsic] fn "); out.push_str(t); out.push_str("_of(n: i64) -> "); out.push_str(t); out.push_str(";\n") };
     let bits = ["f64", "f32", "char"];
-    k = 0;
-    while({ k < 3 }) { out.push_str("#[intrinsic] fn "); out.push_str(bits[k]); out.push_str("_bits(x: "); out.push_str(bits[k]); out.push_str(") -> i64;\n"); k = k + 1 };
+    for_n(3) { k => out.push_str("#[intrinsic] fn "); out.push_str(bits[k]); out.push_str("_bits(x: "); out.push_str(bits[k]); out.push_str(") -> i64;\n") };
     out
 }
 fn written_wholes() -> String {
     let s = scalars();
     let mut out = String::from("// What the compiler writes into the prelude (`Glorious/Prelude.lean`).\n");
-    let mut k = 0;
-    while({ k < s.len() }) {
+    for_n(s.len()) { k =>
         let (t, whole) = s[k];
-        if(whole) { out.push_str("fn "); out.push_str(t); out.push_str("(n: i64) -> "); out.push_str(t); out.push_str(" { n as "); out.push_str(t); out.push_str(" }\n") } else { () };
-        k = k + 1
+        when(whole) { out.push_str("fn "); out.push_str(t); out.push_str("(n: i64) -> "); out.push_str(t); out.push_str(" { n as "); out.push_str(t); out.push_str(" }\n") }
     };
     out
 }
@@ -431,7 +364,7 @@ fn push_file(files: &mut Vec<File>, path: String, module: Vec<String>, text: Str
 // program needs, `only`, where it needs some), then the prelude's.
 pub fn read_program(path: &str, library: &str) -> Vec<File> / {std::host::FileRead} {
     let mut files: Vec<File> = Vec::new();
-    let root = match(read_text(path)) { Ok(t) => t, Err(_) => String::new() };
+    let root = read_text(path) else { String::new() };
     push_file(&mut files, String::from(path), Vec::new(), root, false);
     let dir = dir_of(path);
     // The modules that are files of their own, from each file read.
@@ -439,128 +372,91 @@ pub fn read_program(path: &str, library: &str) -> Vec<File> / {std::host::FileRe
     while({ at < files.len() }) {
         let here = copy_path(file_module(&files, at));
         let found = token_modules(file_text(&files, at).as_str());
-        let mut j = 0;
-        while({ j < found.len() }) {
+        for_n(found.len()) { j =>
             let mut whole = copy_path(&here);
-            let mut k = 0;
-            while({ k < Vec::len(&found[j]) }) { Vec::push(&mut whole, clone(&found[j][k])); k = k + 1 };
+            for_n(Vec::len(&found[j])) { k => Vec::push(&mut whole, clone(&found[j][k])) };
             let mut rel = String::new();
-            k = 0;
-            while({ k < whole.len() }) { rel.push_str(whole[k].as_str()); rel.push_str("/"); k = k + 1 };
+            for_n(whole.len()) { k => rel.push_str(whole[k].as_str()); rel.push_str("/") };
             rel.push_str(whole[whole.len() - 1].as_str());
             rel.push_str(".glorious");
             let file = joined(dir.as_str(), rel.as_str());
-            match(read_text(file.as_str())) {
-                Ok(text) => push_file(&mut files, file, whole, text, false),
-                Err(_) => ()
-            };
-            j = j + 1
+            when(read_text(file.as_str())) { text => push_file(&mut files, file, whole, text, false) }
         };
         at = at + 1
     };
     let mut texts = Vec::new();
     let mut paths = Vec::new();
-    let mut k = 0;
-    while({ k < files.len() }) { Vec::push(&mut texts, clone(file_text(&files, k))); Vec::push(&mut paths, copy_path(file_module(&files, k))); k = k + 1 };
-    if(uses_std(&texts, &paths) and { not(texts[0].as_str().contains("#![no_std]")) }) {
+    for_n(files.len()) { k => Vec::push(&mut texts, clone(file_text(&files, k))); Vec::push(&mut paths, copy_path(file_module(&files, k))) };
+    when(uses_std(&texts, &paths) and { not(texts[0].as_str().contains("#![no_std]")) }) {
         let libs = library_texts(library);
         match(needed_std(&texts, &libs)) {
             None => push_all_libs(&mut files, &libs),
             Some(needed) => push_needed_libs(&mut files, &libs, &needed)
         }
-    } else { () };
+    };
     // Each text read with the constructors with named fields every text of
     // the program and of the library declares, as the compiler reads them
     // (`Driver`'s `records`): `Found { .. }` builds one declared in another
     // module. (Read again only where it names one of another text's.)
     let mut own: Vec<Vec<String>> = Vec::new();
     let mut all: Vec<String> = Vec::new();
-    k = 0;
-    while({ k < files.len() }) {
+    for_n(files.len()) { k =>
         let r = records_in(clone(file_text(&files, k)));
-        let mut j = 0;
-        while({ j < r.len() }) { if(Vec::contains(&all, &r[j])) { () } else { Vec::push(&mut all, clone(&r[j])) }; j = j + 1 };
-        Vec::push(&mut own, r);
-        k = k + 1
+        for_n(r.len()) { j => when(not(Vec::contains(&all, &r[j]))) { Vec::push(&mut all, clone(&r[j])) } };
+        Vec::push(&mut own, r)
     };
-    k = 0;
-    while({ k < files.len() }) {
+    for_n(files.len()) { k =>
         let again = {
             let text = file_text(&files, k);
-            let mut foreign = false;
-            let mut j = 0;
-            while({ not(foreign) and { j < all.len() } }) {
-                foreign = not(Vec::contains(&own[k], &all[j])) and { text.as_str().contains(all[j].as_str()) };
-                j = j + 1
-            };
+            let foreign = any_of(all.len()) { j => not(Vec::contains(&own[k], &all[j])) and { text.as_str().contains(all[j].as_str()) } };
             if(foreign) { Some(parse_with(clone(text), &all)) } else { None }
         };
-        match(again) { Some(tree) => files[k].tree = tree, None => () };
-        k = k + 1
+        when(again) { tree => files[k].tree = tree }
     };
     // The prelude: its texts in the order the compiler joins them
     // (`Prelude.source`), with what it writes.
-    let mut prelude = Vec::new();
-    Vec::push(&mut prelude, String::from("%prelude"));
+    let prelude = Vec::from_array([String::from("%prelude")]);
     let parts = ["intrinsics", "", "core", "operators", "scalars", "integers", "floats", "", "world", "vec", "slices", "string", "console", "", "layouts"];
     let mut written = 0;
-    k = 0;
-    while({ k < 15 }) {
+    for_n(15) { k =>
         if(parts[k] == "") {
             let text = if(written == 0) { written_casts() } else if(written == 1) { written_wholes() } else { written_elements() };
             written = written + 1;
             push_file(&mut files, String::from("<the prelude, as the compiler writes it>"), copy_path(&prelude), text, true)
         } else {
             let file = joined(library, (String::from("prelude/") + parts[k] + ".glorious").as_str());
-            match(read_text(file.as_str())) {
-                Ok(text) => push_file(&mut files, file, copy_path(&prelude), text, true),
-                Err(_) => ()
-            }
-        };
-        k = k + 1
+            when(read_text(file.as_str())) { text => push_file(&mut files, file, copy_path(&prelude), text, true) }
+        }
     };
     files
 }
 
 fn push_all_libs(files: &mut Vec<File>, libs: &Vec<LibText>) {
-    let mut i = 0;
-    while({ i < libs.len() }) {
-        push_lib(files, libs, i, copy_path(lib_path(libs, i)));
-        i = i + 1
-    }
+    for_n(libs.len()) { i => push_lib(files, libs, i, copy_path(lib_path(libs, i))) }
 }
 
 // The library's modules a program needs: each root's file kept to those of
 // its modules (a root says only which of its modules there are), and theirs.
 fn push_needed_libs(files: &mut Vec<File>, libs: &Vec<LibText>, needed: &Vec<Vec<String>>) {
     let roots = ["std", "core", "alloc"];
-    let mut r = 0;
-    while({ r < 3 }) {
+    for_n(3) { r =>
         let mut only = Vec::new();
-        let mut j = 0;
-        while({ j < needed.len() }) {
-            if(Vec::len(&needed[j]) == 2 and { needed[j][0].as_str() == roots[r] }) { Vec::push(&mut only, clone(&needed[j][1])) } else { () };
-            j = j + 1
+        for_n(needed.len()) { j =>
+            when(Vec::len(&needed[j]) == 2 and { needed[j][0].as_str() == roots[r] }) { Vec::push(&mut only, clone(&needed[j][1])) }
         };
-        if(only.len() > 0) {
-            let mut p = Vec::new();
-            Vec::push(&mut p, String::from(roots[r]));
-            match(lib_index(libs, &p)) {
-                Some(i) =>
-                    push_lib(files, libs, i, p);
-                    let last = files.len() - 1;
-                    files[last].only = only;
-                    files[last].few = true,
-                None => ()
+        when(only.len() > 0) {
+            let p = Vec::from_array([String::from(roots[r])]);
+            when(lib_index(libs, &p)) { i =>
+                push_lib(files, libs, i, p);
+                let last = files.len() - 1;
+                files[last].only = only;
+                files[last].few = true
             }
-        } else { () };
-        r = r + 1
+        }
     };
-    let mut i = 0;
-    while({ i < libs.len() }) {
-        if(lib_path(libs, i).len() > 1 and { has_path(needed, lib_path(libs, i)) }) {
+    for_n(libs.len()) { i =>
+        when(lib_path(libs, i).len() > 1 and { has_path(needed, lib_path(libs, i)) }) {
             push_lib(files, libs, i, copy_path(lib_path(libs, i)))
-        } else { () };
-        i = i + 1
+        }
     }
 }

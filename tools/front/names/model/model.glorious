@@ -229,8 +229,7 @@ pub fn new_program() -> Program {
 // The module as one string, `a::b`.
 pub fn key_of(path: &Vec<String>) -> String {
     let mut out = String::new();
-    let mut k = 0;
-    while({ k < path.len() }) { if(k > 0) { out.push_str("::") } else { () }; out.push_str(path[k].as_str()); k = k + 1 };
+    for_n(path.len()) { k => when(k > 0) { out.push_str("::") }; out.push_str(path[k].as_str()) };
     out
 }
 
@@ -242,28 +241,17 @@ pub fn show_path(path: &Vec<String>) -> String {
 }
 
 pub fn same_path(a: &Vec<String>, b: &Vec<String>) -> Bool {
-    if(a.len() != b.len()) { false } else {
-        let mut k = 0;
-        let mut same = true;
-        while({ same and { k < a.len() } }) { if(a[k].as_str() != b[k].as_str()) { same = false } else { () }; k = k + 1 };
-        same
-    }
+    a.len() == b.len() and { all_of(a.len()) { k => a[k].as_str() == b[k].as_str() } }
 }
 
 // Is `a` the start of `b`.
 pub fn is_prefix(a: &Vec<String>, b: &Vec<String>) -> Bool {
-    if(a.len() > b.len()) { false } else {
-        let mut k = 0;
-        let mut same = true;
-        while({ same and { k < a.len() } }) { if(a[k].as_str() != b[k].as_str()) { same = false } else { () }; k = k + 1 };
-        same
-    }
+    a.len() <= b.len() and { all_of(a.len()) { k => a[k].as_str() == b[k].as_str() } }
 }
 
 pub fn copy_path(a: &Vec<String>) -> Vec<String> {
     let mut out = Vec::new();
-    let mut k = 0;
-    while({ k < a.len() }) { Vec::push(&mut out, clone(&a[k])); k = k + 1 };
+    for_n(a.len()) { k => Vec::push(&mut out, clone(&a[k])) };
     out
 }
 
@@ -280,13 +268,13 @@ pub fn place_of(p: &Program, file: usize, at: usize) -> (usize, usize) {
 // An error as the compiler says it: `line:col: in `f`: message`.
 pub fn render(p: &Program, e: &NameError) -> String {
     let mut out = String::new();
-    if(e.stmt != NO) {
+    when(e.stmt != NO) {
         let (line, col) = place_of(p, e.stmt_file, e.stmt);
         out.push_str(line.to_string().as_str());
         out.push_str(":");
         out.push_str(col.to_string().as_str());
         out.push_str(": ")
-    } else { () };
+    };
     out.push_str(e.within.as_str());
     out.push_str(e.message.as_str());
     out
@@ -317,19 +305,14 @@ pub fn refers_at(p: &Program, file: usize, at: usize) -> Option<Target> {
 pub fn uses_of(p: &Program, t: Target) -> Vec<usize> {
     let (what, index) = match(t) { Declared(d) => (W_DECL, d), Binding(l) => (W_LOCAL, l) };
     let mut out = Vec::new();
-    let mut k = 0;
-    while({ k < p.refs.len() }) {
+    for_n(p.refs.len()) { k =>
         let r = p.refs[k];
-        if(r.what == what and { r.index == index }) { Vec::push(&mut out, k) } else { () };
-        k = k + 1
+        when(r.what == what and { r.index == index }) { Vec::push(&mut out, k) }
     };
     out
 }
 
 // The file read from `path`, if it is one of the program's.
 pub fn file_of(p: &Program, path: &str) -> Option<usize> {
-    let mut k = 0;
-    let mut found = None;
-    while({ found.is_none() and { k < p.files.len() } }) { if(p.files[k].path.as_str() == path) { found = Some(k) } else { () }; k = k + 1 };
-    found
+    find_idx(p.files.len()) { k => p.files[k].path.as_str() == path }
 }

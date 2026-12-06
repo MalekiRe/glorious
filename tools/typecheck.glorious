@@ -1,76 +1,16 @@
-// The types of each program named (`front::types`): each function's type
-// and what it performs, and each `let`'s names with their types, then what
-// is wrong (`error ..`, the first first), or `ok`. With `--at LINE:COL`
-// after a file, the type of what is at that place of it instead.
+// Type-check each program named (`front::types`): reports what is wrong
+// (`error ..`, the first first, or `--all-errors`), or `ok`. With `--at LINE:COL`
+// after a file, prints the type of what is at that place of it instead.
 //
-// `typecheck [--library DIR] [--oracle] FILES`: the library's directory is
+// `typecheck [--library DIR] [--all-errors] FILES`: the library's directory is
 // `DIR`, else `GLORIOUS_LIBRARY`, else the `library` beside the first file
-// or a directory above it. With `--oracle`, as `tools/oracle/Types.lean`
-// writes the compiler's (`tools/oracle/types.sh` compares them): the
-// functions of the program's own, `fn NAME: TYPE` sorted by name, then
-// `row NAME: {..}`, what each performs as its signature is written; each
-// `let` of the first file, `let LINE:COL NAME: TYPE` in order of place;
-// what each function is given, `bounds NAME: ..`; of each call of the first
-// file, `dicts LINE:COL: ..` the implementations it is given and, of a
-// trait's function, `method LINE:COL: F` the implementation's; then `ok`
-// or the first error.
+// or a directory above it.
 mod front;
 
 use front::names::{Program, said as names_said, NO};
 use front::types::{Cx, load, check, said, type_at};
-use front::syntax::{line_col};
 use std::host::{run_host, print, read_text, args, env};
 use std::vec::{Vec};
-
-fn report(p: &Program, cx: &Cx, out: &mut String) {
-    let mut fns: Vec<String> = Vec::new();
-    let mut k = 0;
-    while({ k < cx.out_fns.len() }) {
-        let (n, t) = clone(&cx.out_fns[k]);
-        Vec::push(&mut fns, String::from("fn ") + n.as_str() + ": " + t.as_str());
-        k = k + 1
-    };
-    Vec::sort(&mut fns);
-    k = 0;
-    while({ k < fns.len() }) { out.push_str(fns[k].as_str()); out.push_str("\n"); k = k + 1 };
-    let mut rows: Vec<String> = Vec::new();
-    k = 0;
-    while({ k < cx.out_rows.len() }) {
-        let (n, r) = clone(&cx.out_rows[k]);
-        Vec::push(&mut rows, String::from("row ") + n.as_str() + ": " + r.as_str());
-        k = k + 1
-    };
-    Vec::sort(&mut rows);
-    k = 0;
-    while({ k < rows.len() }) { out.push_str(rows[k].as_str()); out.push_str("\n"); k = k + 1 };
-    // (The first file's, by place, then name.)
-    let mut lets: Vec<(usize, String)> = Vec::new();
-    k = 0;
-    while({ k < cx.out_lets.len() }) {
-        let (f, at) = cx.out_lets[k];
-        let line = clone(&cx.out_let_texts[k]);
-        if(f == 0) { Vec::push(&mut lets, (at, line)) } else { () };
-        k = k + 1
-    };
-    // (In order of place, then of text.)
-    let mut i = 1;
-    while({ i < lets.len() }) {
-        let mut j = i;
-        while({ j > 0 and { let (x, s) = clone(&lets[j - 1]); let (y, t) = clone(&lets[j]); x > y or { x == y and { s.as_str() > t.as_str() } } } }) {
-            let a = clone(&lets[j - 1]);
-            lets[j - 1] = clone(&lets[j]);
-            lets[j] = a;
-            j = j - 1
-        };
-        i = i + 1
-    };
-    k = 0;
-    while({ k < lets.len() }) {
-        let (_, line) = clone(&lets[k]);
-        if(k == 0 or { let (_, before) = clone(&lets[k - 1]); before.as_str() != line.as_str() }) { out.push_str(line.as_str()); out.push_str("\n") } else { () };
-        k = k + 1
-    }
-}
 
 // The first error: of names, else of types, by place.
 fn first_error(p: &Program, cx: &Cx) -> Option<String> {
@@ -78,14 +18,13 @@ fn first_error(p: &Program, cx: &Cx) -> Option<String> {
     if(names.len() > 0) { Some(clone(&names[0])) } else {
         let errors = said(p, cx);
         let mut best = NO;
-        let mut k = 0;
-        while({ k < cx.errors.len() }) {
+        for_n(cx.errors.len()) { k =>
             let e = &cx.errors[k];
-            if(best == NO) { best = k } else {
+            if(best == NO) { best = k }
+            else {
                 let b = &cx.errors[best];
-                if(e.stmt < b.stmt and { e.file == b.file }) { best = k } else { () }
-            };
-            k = k + 1
+                when(e.stmt < b.stmt and { e.file == b.file }) { best = k }
+            }
         };
         if(best == NO) { None } else { Some(clone(&errors[best])) }
     }
@@ -95,7 +34,7 @@ fn dir_of(path: &str) -> String {
     let b = path.as_bytes();
     let mut k = b.len();
     let mut found = None;
-    while({ found.is_none() and { k > 0 } }) { k = k - 1; if(int(b[k]) == 47) { found = Some(k) } else { () } };
+    while({ found.is_none() and { k > 0 } }) { k = k - 1; when(int(b[k]) == 47) { found = Some(k) } };
     match(found) { Some(at) => String::from(path.slice(0, at)), None => String::from(".") }
 }
 
@@ -108,7 +47,7 @@ fn library_for(file: &str) -> String / {std::host::FileRead} {
     while({ found.len() == 0 and { fuel > 0 } }) {
         fuel = fuel - 1;
         let candidate = clone(&dir) + "/library";
-        match(read_text((clone(&candidate) + "/prelude/core.glorious").as_str())) { Ok(_) => found = candidate, Err(_) => () };
+        when(read_text((clone(&candidate) + "/prelude/core.glorious").as_str())) { _ => found = candidate };
         dir.push_str("/..")
     };
     found
@@ -119,23 +58,19 @@ fn byte_of(text: &str, line: usize, col: usize) -> usize {
     let b = text.as_bytes();
     let mut l = 1;
     let mut i = 0;
-    while({ l < line and { i < b.len() } }) { if(int(b[i]) == 10) { l = l + 1 } else { () }; i = i + 1 };
+    while({ l < line and { i < b.len() } }) { when(int(b[i]) == 10) { l = l + 1 }; i = i + 1 };
     i + col - 1
 }
 
 fn colon_at(s: &str) -> usize {
     let b = s.as_bytes();
-    let mut i = 0;
-    let mut found = 0;
-    while({ i < b.len() }) { if(int(b[i]) == 58 and { found == 0 }) { found = i } else { () }; i = i + 1 };
-    found
+    find_idx(b.len()) { i => int(b[i]) == 58 } else { 0 }
 }
 
 fn number(s: &str) -> usize {
     let b = s.as_bytes();
     let mut n = 0;
-    let mut i = 0;
-    while({ i < b.len() }) { let c = int(b[i]); if(c >= 48 and { c <= 57 }) { n = n * 10 + ((c - 48) as usize) } else { () }; i = i + 1 };
+    for_n(b.len()) { i => let c = int(b[i]); when(c >= 48 and { c <= 57 }) { n = n * 10 + ((c - 48) as usize) } };
     n
 }
 
@@ -143,32 +78,26 @@ fn main() -> i64 {
     run_host({
         match(args()) {
             Ok(given) =>
-                // (And those `TYPECHECK_FILES` names, `:` between: what
-                // `glorious run`, given numbers alone, can be given.)
                 let mut a = given;
-                match(env(String::from("TYPECHECK_FILES"))) {
-                    Ok(Some(list)) =>
+                when(env(String::from("TYPECHECK_FILES"))) { opt =>
+                    when(opt) { list =>
                         let b = list.as_bytes();
                         let mut start = 0;
-                        let mut i = 0;
-                        while({ i <= b.len() }) {
-                            if(i == b.len() or { int(b[i]) == 58 }) {
-                                if(i > start) { Vec::push(&mut a, String::from(list.as_str().slice(start, i))) } else { () };
+                        for_n(b.len() + 1) { i =>
+                            when(i == b.len() or { int(b[i]) == 58 }) {
+                                when(i > start) { Vec::push(&mut a, String::from(list.as_str().slice(start, i))) };
                                 start = i + 1
-                            } else { () };
-                            i = i + 1
-                        },
-                    _ => ()
+                            }
+                        }
+                    }
                 };
                 let mut library = match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::new() };
-                let mut as_oracle = false;
                 let mut all_errors = false;
                 let mut k = 1;
                 while({ k < a.len() }) {
-                    if(a[k].as_str() == "--oracle") { as_oracle = true } else { () };
-                    if(a[k].as_str() == "--all-errors") { all_errors = true } else { () };
-                    if(a[k].as_str() == "--library" and { k + 1 < a.len() }) { library = clone(&a[k + 1]); k = k + 1 } else { () };
-                    if(a[k].as_str().ends_with(".glorious")) {
+                    when(a[k].as_str() == "--all-errors") { all_errors = true };
+                    when(a[k].as_str() == "--library" and { k + 1 < a.len() }) { library = clone(&a[k + 1]); k = k + 1 };
+                    when(a[k].as_str().ends_with(".glorious")) {
                         let lib = if(library.len() > 0) { clone(&library) } else { library_for(a[k].as_str()) };
                         let p = load(a[k].as_str(), lib.as_str());
                         let cx = check(&p);
@@ -181,26 +110,20 @@ fn main() -> i64 {
                             let at = byte_of(p.files[0].tree.text.as_str(), line, col);
                             match(type_at(&cx, 0, at)) { Some(t) => out.push_str(t.as_str()); out.push_str("\n"), None => out.push_str("nothing\n") };
                             k = k + 2
+                        } else if(all_errors) {
+                            let ns = names_said(&p);
+                            for_n(ns.len()) { ei => out.push_str("name_error "); out.push_str(ns[ei].as_str()); out.push_str("\n") };
+                            let es = said(&p, &cx);
+                            for_n(es.len()) { ei => out.push_str("type_error "); out.push_str(es[ei].as_str()); out.push_str("\n") };
+                            when(ns.len() == 0 and { es.len() == 0 }) { out.push_str("ok\n") }
                         } else {
-                            if(all_errors) {
-                                let ns = names_said(&p);
-                                let mut ei = 0;
-                                while({ ei < ns.len() }) { out.push_str("name_error "); out.push_str(ns[ei].as_str()); out.push_str("\n"); ei = ei + 1 };
-                                let es = said(&p, &cx);
-                                ei = 0;
-                                while({ ei < es.len() }) { out.push_str("type_error "); out.push_str(es[ei].as_str()); out.push_str("\n"); ei = ei + 1 };
-                                if(ns.len() == 0 and { es.len() == 0 }) { out.push_str("ok\n") } else { () }
-                            } else {
-                                if(as_oracle) { out.push_str("== "); out.push_str(a[k].as_str()); out.push_str("\n") } else { () };
-                                report(&p, &cx, &mut out);
-                                match(first_error(&p, &cx)) {
-                                    Some(e) => out.push_str("error "); out.push_str(e.as_str()); out.push_str("\n"),
-                                    None => out.push_str("ok\n")
-                                }
+                            match(first_error(&p, &cx)) {
+                                Some(e) => out.push_str("error "); out.push_str(e.as_str()); out.push_str("\n"),
+                                None => out.push_str("ok\n")
                             }
                         };
                         print(out.as_str())
-                    } else { () };
+                    };
                     k = k + 1
                 },
             Err(_) => print("no arguments\n")
