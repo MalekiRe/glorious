@@ -17,7 +17,7 @@ use crate::front::names::{Program, Target, refers_at, NO};
 use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_OP, K_FIELD, K_BLOCK_FN};
 use crate::front::names::model::{ftree, S_TYPE, S_TRAIT, S_VALUE, S_EFFECT};
 use crate::front::names::scope::{path_text};
-use crate::front::types::model::{NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_PARAM, T_ASSOC, T_RIGID, T_LIFE, L_NONE, L_INT, L_FLOAT};
+use crate::front::types::model::{NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_PARAM, T_ASSOC, T_RIGID, T_LIFE, LitKind};
 use crate::front::types::model::{fresh, fresh_lit, con, con0, tuple, reference, reference_any, life, rigid, callable, assoc, head_id, name_id, find, subst, subst_rigid, show};
 use crate::front::types::model::{occurs, index_of, unify, could, kid, fn_params, fn_ret, parts, is_var, lit_of, head_of, whole_name, float_name, has_var, lit_vars};
 use crate::front::types::declare::{Cx, Gx, Sig, BoundI, Pend, Proj, GParam, new_gx, fail, path_decl, lookup, last_name_token, resolve_type, type_child, type_children};
@@ -28,6 +28,91 @@ use crate::front::types::dicts::{impl_param_count, fn_needs, dict_of, dict_copy,
 fn tr<'a>(p: &'a Program, cx: &Cx) -> &'a Tree { ftree(p, cx.file) }
 fn kind_at(p: &Program, cx: &Cx, n: usize) -> Kind { Tree::kind(ftree(p, cx.file), n) }
 fn start_of(p: &Program, cx: &Cx, n: usize) -> usize { let (s, _) = Tree::span(ftree(p, cx.file), n); s }
+
+// Strict linear `Use<[1, 1]>` typestate tokens enforcing bracketed `Cx` state
+// transitions (error statement anchor, index-write target, pattern ref mode,
+// and speculative unification trial snapshots).
+struct ErrStmtScope { prev: usize }
+impl Use<[1, 1]> for ErrStmtScope {}
+fn push_err_stmt(cx: &mut Cx, stmt: usize) -> ErrStmtScope {
+    let prev = cx.err_stmt;
+    cx.err_stmt = stmt;
+    ErrStmtScope { prev: prev }
+}
+fn pop_err_stmt(cx: &mut Cx, tok: ErrStmtScope) {
+    let ErrStmtScope { prev } = tok;
+    cx.err_stmt = prev
+}
+
+struct IndexWriteScope { prev: usize }
+impl Use<[1, 1]> for IndexWriteScope {}
+fn push_index_write(cx: &mut Cx, target: usize) -> IndexWriteScope {
+    let prev = cx.index_write;
+    cx.index_write = target;
+    IndexWriteScope { prev: prev }
+}
+fn pop_index_write(cx: &mut Cx, tok: IndexWriteScope) {
+    let IndexWriteScope { prev } = tok;
+    cx.index_write = prev
+}
+
+struct RefModeScope { prev: usize }
+impl Use<[1, 1]> for RefModeScope {}
+fn push_ref_mode(cx: &mut Cx, mode: usize) -> RefModeScope {
+    let prev = cx.ref_mode;
+    cx.ref_mode = mode;
+    RefModeScope { prev: prev }
+}
+fn pop_ref_mode(cx: &mut Cx, tok: RefModeScope) {
+    let RefModeScope { prev } = tok;
+    cx.ref_mode = prev
+}
+
+struct TrialTxn { binds: Vec<usize>, lit_kinds: Vec<LitKind>, npends: usize, npeqs: usize, done: Vec<Bool> }
+impl Use<[1, 1]> for TrialTxn {}
+fn trial_begin(cx: &mut Cx) -> TrialTxn {
+    let binds = clone(&cx.s.binds);
+    let lit_kinds = clone(&cx.s.lits);
+    let npends = cx.pends.len();
+    let npeqs = cx.peqs.len();
+    let mut done = Vec::new();
+    let mut j = 0;
+    while({ j < npends }) { Vec::push(&mut done, cx.pends[j].done); j = j + 1 };
+    cx.trial_failed = false;
+    TrialTxn { binds: binds, lit_kinds: lit_kinds, npends: npends, npeqs: npeqs, done: done }
+}
+fn trial_rollback(cx: &mut Cx, txn: TrialTxn) {
+    let TrialTxn { binds, lit_kinds, npends, npeqs, done } = txn;
+    cx.s.binds = binds;
+    cx.s.lits = lit_kinds;
+    Vec::truncate(&mut cx.pends, npends);
+    Vec::truncate(&mut cx.peqs, npeqs);
+    let mut j = 0;
+    while({ j < npends }) { cx.pends[j].done = done[j]; j = j + 1 };
+    cx.trial_failed = false
+}
+
+// Zero-cost tail-resumptive flush effect separating hover/LSP recording from
+// fast compiler type-log collection using one shared traversal.
+effect TypeFlush {
+    flush_expr_ty(f: usize, n: usize, t: usize) -> ()
+    flush_bind_ty(f: usize, a: usize, b: usize, t: usize) -> ()
+}
+
+fn stream_fn_logs(exprs: &Vec<(usize, usize, usize)>, binds: &Vec<(usize, usize, usize, usize)>) / {TypeFlush} {
+    let mut k = 0;
+    while({ k < exprs.len() }) {
+        let (f, n, t) = exprs[k];
+        flush_expr_ty(f, n, t);
+        k = k + 1
+    };
+    k = 0;
+    while({ k < binds.len() }) {
+        let (f, a, b, t) = binds[k];
+        flush_bind_ty(f, a, b, t);
+        k = k + 1
+    }
+}
 
 fn shown(cx: &Cx, t: usize) -> String { show(&cx.s, t, true) }
 
@@ -493,17 +578,17 @@ fn step(p: &Program, cx: &mut Cx, q: usize, last: Bool) -> Bool {
     else { if(sk == T_RIGID) { false }
     else {
         let lit = lit_of(&cx.s, sx);
-        if(sk == T_VAR and { lit == L_NONE }) { false } else {
+        let plain_var = sk == T_VAR and { match(lit) { LitKind::Plain => true, _ => false } };
+        if(plain_var) { false } else {
             let cands = candidates(cx, q);
             if(cands.len() == 1) { apply_impl(p, cx, cands[0], q); true }
             else { if(cands.len() == 0 and { sk != T_VAR } and { last } and { not(has_var(&cx.s, sx)) }) {
                 cx.pends[q].done = true;
                 let pq = cx.pends[q];
                 let msg = String::from("`") + shown(cx, pq.subject).as_str() + "` does not implement `" + trait_shown(p, cx, pq.trait_decl, pq.args).as_str() + "`";
-                let saved = cx.err_stmt;
-                cx.err_stmt = pq.stmt;
+                let tok = push_err_stmt(cx, pq.stmt);
                 fail(cx, pq.file, pq.at, msg);
-                cx.err_stmt = saved;
+                pop_err_stmt(cx, tok);
                 false
             } else { false } }
         }
@@ -526,7 +611,7 @@ fn candidates(cx: &Cx, q: usize) -> Vec<usize> {
         let i = all[k];
         let ok = if(sk == T_VAR) {
             let h = head_of(&cx.s, cx.impls[i].self_ty);
-            h != NONE and { let nm = cx.s.heads[h].name.as_str(); if(lit == L_INT) { whole_name(nm) } else { float_name(nm) } }
+            h != NONE and { let nm = cx.s.heads[h].name.as_str(); match(lit) { LitKind::Int => whole_name(nm), _ => float_name(nm) } }
         } else { true };
         if(ok and { impl_could(cx, i, q) }) { Vec::push(&mut cands, i) } else { () };
         k = k + 1
@@ -621,7 +706,7 @@ fn default_lits(cx: &mut Cx) -> Bool {
         let x = find(&cx.s, v);
         if(cx.s.nodes[x].k == T_VAR) {
             let lit = cx.s.lits[cx.s.nodes[x].h];
-            let t = if(lit == L_FLOAT) { con0(&mut cx.s, "f64") } else { con0(&mut cx.s, "i32") };
+            let t = match(lit) { LitKind::Float => con0(&mut cx.s, "f64"), _ => con0(&mut cx.s, "i32") };
             unify(&mut cx.s, x, t);
             moved = true
         } else { () };
@@ -635,7 +720,7 @@ fn default_lits(cx: &mut Cx) -> Bool {
 // so that `owned + &other` is of the `&str` it takes, converted.
 fn decide_arg(p: &Program, cx: &mut Cx, param: usize) {
     let x = find(&cx.s, param);
-    if(cx.s.nodes[x].k == T_VAR and { cx.s.lits[cx.s.nodes[x].h] == L_NONE }) {
+    if(cx.s.nodes[x].k == T_VAR and { match(cx.s.lits[cx.s.nodes[x].h]) { LitKind::Plain => true, _ => false } }) {
         let v = cx.s.nodes[x].h;
         let mut q = 0;
         while({ q < cx.pends.len() }) {
@@ -681,7 +766,7 @@ fn decide_lits(p: &Program, cx: &mut Cx, default: Bool) -> Bool {
         let (q, _, v) = cx.peqs[k];
         let pq = cx.pends[q];
         let sx = find(&cx.s, pq.subject);
-        if(numeric(p, pq.trait_decl) and { cx.s.nodes[sx].k == T_VAR } and { cx.s.lits[cx.s.nodes[sx].h] == L_INT }) {
+        if(numeric(p, pq.trait_decl) and { cx.s.nodes[sx].k == T_VAR } and { match(cx.s.lits[cx.s.nodes[sx].h]) { LitKind::Int => true, _ => false } }) {
             let a = find(&cx.s, v);
             let an = cx.s.nodes[a];
             if(an.k == T_CON and { an.n == 0 } and { whole_name(cx.s.heads[an.h].name.as_str()) }) { unify(&mut cx.s, sx, a); moved = true } else { () }
@@ -704,7 +789,8 @@ fn decide_lits(p: &Program, cx: &mut Cx, default: Bool) -> Bool {
                 let mut j = 0;
                 while({ j < found.len() }) {
                     let x = found[j];
-                    if(cx.s.lits[cx.s.nodes[x].h] == L_INT and { not(lits.contains(&x)) }) { Vec::push(&mut lits, x) } else { () };
+                    let is_int_lit = match(cx.s.lits[cx.s.nodes[x].h]) { LitKind::Int => true, _ => false };
+                    if(is_int_lit and { not(lits.contains(&x)) }) { Vec::push(&mut lits, x) } else { () };
                     j = j + 1
                 };
                 if(lits.len() > 0) {
@@ -746,16 +832,16 @@ fn decide_lits(p: &Program, cx: &mut Cx, default: Bool) -> Bool {
 // tried, as far as it and what its implementations ask in turn go, then all
 // of it undone (`solveFitting`).
 fn meets(p: &Program, cx: &mut Cx, q: usize, lits: &Vec<usize>, w: usize) -> Bool {
-    let binds = clone(&cx.s.binds);
-    let lit_kinds = clone(&cx.s.lits);
     let npends = cx.pends.len();
-    let npeqs = cx.peqs.len();
-    let mut done = Vec::new();
-    let mut j = 0;
-    while({ j < npends }) { Vec::push(&mut done, cx.pends[j].done); j = j + 1 };
-    cx.trial_failed = false;
+    let txn = trial_begin(cx);
+    let ok = meets_trial(p, cx, q, npends, lits, w);
+    trial_rollback(cx, txn);
+    ok
+}
+
+fn meets_trial(p: &Program, cx: &mut Cx, q: usize, npends: usize, lits: &Vec<usize>, w: usize) -> Bool {
     let mut ok = true;
-    j = 0;
+    let mut j = 0;
     while({ ok and { j < lits.len() } }) { ok = unify(&mut cx.s, lits[j], w); j = j + 1 };
     // (`q`, and what meeting it asks.)
     let mut moved = true;
@@ -770,13 +856,6 @@ fn meets(p: &Program, cx: &mut Cx, q: usize, lits: &Vec<usize>, w: usize) -> Boo
     ok = ok and { not(cx.trial_failed) } and { could_meet(cx, q) };
     j = npends;
     while({ ok and { j < cx.pends.len() } }) { ok = could_meet(cx, j); j = j + 1 };
-    cx.s.binds = binds;
-    cx.s.lits = lit_kinds;
-    Vec::truncate(&mut cx.pends, npends);
-    Vec::truncate(&mut cx.peqs, npeqs);
-    j = 0;
-    while({ j < npends }) { cx.pends[j].done = done[j]; j = j + 1 };
-    cx.trial_failed = false;
     ok
 }
 
@@ -1243,7 +1322,7 @@ fn literal_type(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
     if(kind == TokenKind::Int or { kind == TokenKind::Float }) {
         let suffix = scalar_suffix(text.as_str());
         if(suffix.len() > 0) { con0(&mut cx.s, suffix.as_str()) } else {
-            let v = fresh_lit(&mut cx.s, if(kind == TokenKind::Float) { L_FLOAT } else { L_INT });
+            let v = fresh_lit(&mut cx.s, if(kind == TokenKind::Float) { LitKind::Float } else { LitKind::Int });
             Vec::push(&mut cx.litvars, v);
             if(want != NONE) {
                 let w = find(&cx.s, want);
@@ -1341,10 +1420,10 @@ fn infer_at(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
         if(es.len() < 2) { fresh(&mut cx.s) } else {
             // (`a[i][j] = v` or `&mut a[i][j]`: `a[i]`'s place written too.)
             let write = cx.index_write == n;
-            let saved_iw = cx.index_write;
-            cx.index_write = if(write and { kind_at(p, cx, es[0]) == Kind::IndexExpr }) { es[0] } else { NONE };
+            let iw_target = if(write and { kind_at(p, cx, es[0]) == Kind::IndexExpr }) { es[0] } else { NONE };
+            let iw_tok = push_index_write(cx, iw_target);
             let t = infer(p, cx, es[0], NONE);
-            cx.index_write = saved_iw;
+            pop_index_write(cx, iw_tok);
             let base = strip_refs(cx, t);
             let b = find(&cx.s, base);
             let bn = cx.s.nodes[b];
@@ -1383,10 +1462,10 @@ fn infer_at(p: &Program, cx: &mut Cx, n: usize, want: usize) -> usize {
         let double = Tree::own_token(t0, n, "&&").is_some();
         let w = if(want == NONE) { NONE } else { find(&cx.s, want) };
         let inner_want = if(w != NONE and { cx.s.nodes[w].k == T_REF }) { kid(&cx.s, w, 0) } else { NONE };
-        let saved_iw = cx.index_write;
-        if(uniq and { es.len() > 0 }) { cx.index_write = write_index_target(p, cx, es[0]) } else { () };
+        let iw_target = if(uniq and { es.len() > 0 }) { write_index_target(p, cx, es[0]) } else { cx.index_write };
+        let iw_tok = push_index_write(cx, iw_target);
         let inner0 = if(es.len() > 0) { infer(p, cx, es[0], inner_want) } else { fresh(&mut cx.s) };
-        cx.index_write = saved_iw;
+        pop_index_write(cx, iw_tok);
         // (`&*e`, `&mut *e`: of what `e` points to.)
         let through = Tree::own_token(t0, n, "&*").is_some() or { Tree::own_token(t0, n, "*").is_some() };
         let inner = if(through) { deref_once(p, cx, inner0) } else { inner0 };
@@ -2347,11 +2426,10 @@ fn run_projs(p: &Program, cx: &mut Cx) -> Bool {
         if(not(pr.done) and { cx.s.nodes[b].k != T_VAR }) {
             cx.projs[k].done = true;
             let field = if(pr.index != NONE) { pr.index.to_string() } else { clone(&cx.s.names[pr.name]) };
-            let saved = cx.err_stmt;
-            cx.err_stmt = pr.stmt;
+            let tok = push_err_stmt(cx, pr.stmt);
             let t = field_of(p, cx, pr.subject, field.as_str(), pr.at);
             unify(&mut cx.s, pr.result, t);
-            cx.err_stmt = saved;
+            pop_err_stmt(cx, tok);
             moved = true
         } else { () };
         k = k + 1
@@ -2435,8 +2513,15 @@ pub fn infer_block(p: &Program, cx: &mut Cx, b: usize, want: usize) -> usize {
 }
 
 fn infer_stmts(p: &Program, cx: &mut Cx, stmts: &Vec<usize>, want: usize) -> usize {
+    let cur = cx.err_stmt;
+    let tok = push_err_stmt(cx, cur);
+    let result = infer_stmts_body(p, cx, stmts, want);
+    pop_err_stmt(cx, tok);
+    result
+}
+
+fn infer_stmts_body(p: &Program, cx: &mut Cx, stmts: &Vec<usize>, want: usize) -> usize {
     let mut result = cx.s.unit;
-    let saved = cx.err_stmt;
     let mut k = 0;
     while({ k < stmts.len() }) {
         let s = stmts[k];
@@ -2458,10 +2543,10 @@ fn infer_stmts(p: &Program, cx: &mut Cx, stmts: &Vec<usize>, want: usize) -> usi
         else { if(sk == Kind::AssignStmt) {
             let es = expr_children(p, cx, s);
             if(es.len() >= 2) {
-                let saved_iw = cx.index_write;
-                cx.index_write = write_index_target(p, cx, es[0]);
+                let iw_target = write_index_target(p, cx, es[0]);
+                let iw_tok = push_index_write(cx, iw_target);
                 let target = infer(p, cx, es[0], NONE);
-                cx.index_write = saved_iw;
+                pop_index_write(cx, iw_tok);
                 check(p, cx, es[1], target, "the value assigned");
                 ()
             } else { () };
@@ -2474,7 +2559,6 @@ fn infer_stmts(p: &Program, cx: &mut Cx, stmts: &Vec<usize>, want: usize) -> usi
         } else { result = cx.s.unit } } } };
         k = k + 1
     };
-    cx.err_stmt = saved;
     result
 }
 
@@ -2640,11 +2724,11 @@ pub fn bind_pat(p: &Program, cx: &mut Cx, n: usize, t: usize) {
     if(cx.s.nodes[x].k == T_REF and { k == Kind::CtorPat or { k == Kind::RecordPat } or { k == Kind::TuplePat } or { k == Kind::ArrayPat } }) {
         // (A pattern of what a reference points to: reached through it, its
         // names references, as Rust's.)
-        let saved = cx.ref_mode;
-        if(saved == NONE) { cx.ref_mode = cx.s.nodes[x].h } else { () };
+        let next_rm = if(cx.ref_mode == NONE) { cx.s.nodes[x].h } else { cx.ref_mode };
+        let rm_tok = push_ref_mode(cx, next_rm);
         let inner = kid(&cx.s, x, 0);
         bind_pat_at(p, cx, n, inner);
-        cx.ref_mode = saved
+        pop_ref_mode(cx, rm_tok)
     } else { bind_pat_at(p, cx, n, t) }
 }
 
@@ -2740,10 +2824,9 @@ fn bind_pat_at(p: &Program, cx: &mut Cx, n: usize, t: usize) {
             v
         };
         // (What it binds are references to the parts.)
-        let saved = cx.ref_mode;
-        cx.ref_mode = if(uniq) { 1 } else { 0 };
+        let rm_tok = push_ref_mode(cx, if(uniq) { 1 } else { 0 });
         if(inner != NONE) { bind_pat(p, cx, inner, it) } else { () };
-        cx.ref_mode = saved
+        pop_ref_mode(cx, rm_tok)
     } else { if(k == Kind::ArrayPat) {
         let ps = pattern_children(p, cx, n);
         let el = fresh(&mut cx.s);
@@ -3031,45 +3114,40 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
             } else { () };
             k = k + 1
         };
-        k = 0;
-        while({ k < cx.expr_log.len() }) {
-            let (f, n, t) = cx.expr_log[k];
-            Vec::push(&mut cx.all_expr_tys, (f, n, t));
-            let text = show(&cx.s, t, false);
-            let (a, b) = Tree::span(ftree(p, f), n);
-            Vec::push(&mut cx.out_spans, (f, a, b));
-            Vec::push(&mut cx.out_texts, text);
-            k = k + 1
+        let elog = replace(&mut cx.expr_log, Vec::new());
+        let blog = replace(&mut cx.bind_log, Vec::new());
+        handle { stream_fn_logs(&elog, &blog) }() {
+            () => (),
+            flush_expr_ty(f, n, t) =>
+                Vec::push(&mut cx.all_expr_tys, (f, n, t));
+                let text = show(&cx.s, t, false);
+                let (a, b) = Tree::span(ftree(p, f), n);
+                Vec::push(&mut cx.out_spans, (f, a, b));
+                Vec::push(&mut cx.out_texts, text),
+            flush_bind_ty(f, a, b, t) =>
+                Vec::push(&mut cx.all_bind_tys, (f, a, t));
+                let text = show(&cx.s, t, false);
+                Vec::push(&mut cx.out_spans, (f, a, b));
+                Vec::push(&mut cx.out_texts, text)
         };
-        k = 0;
-        while({ k < cx.bind_log.len() }) {
-            let (f, a, b, t) = cx.bind_log[k];
-            Vec::push(&mut cx.all_bind_tys, (f, a, t));
-            let text = show(&cx.s, t, false);
-            Vec::push(&mut cx.out_spans, (f, a, b));
-            Vec::push(&mut cx.out_texts, text);
-            k = k + 1
-        }
+        cx.expr_log = elog;
+        cx.bind_log = blog
     } else {
-        k = 0;
-        while({ k < cx.expr_log.len() }) {
-            let (f, n, t) = cx.expr_log[k];
-            Vec::push(&mut cx.all_expr_tys, (f, n, t));
-            k = k + 1
-        };
-        k = 0;
-        while({ k < cx.bind_log.len() }) {
-            let (f, a, _, t) = cx.bind_log[k];
-            Vec::push(&mut cx.all_bind_tys, (f, a, t));
-            k = k + 1
+        let elog = replace(&mut cx.expr_log, Vec::new());
+        let blog = replace(&mut cx.bind_log, Vec::new());
+        handle { stream_fn_logs(&elog, &blog) }() {
+            () => (),
+            flush_expr_ty(f, n, t) => Vec::push(&mut cx.all_expr_tys, (f, n, t)),
+            flush_bind_ty(f, a, _, t) => Vec::push(&mut cx.all_bind_tys, (f, a, t))
         };
         let fkey = file * 10000000 + node;
         let idx = cx.saved_locals.len();
         HashMap::insert(&mut cx.fn_saved, fkey, idx);
         Vec::push(&mut cx.saved_locals, replace(&mut cx.locals, HashMap::new()));
-        Vec::push(&mut cx.saved_log, replace(&mut cx.expr_log, Vec::new()));
+        Vec::push(&mut cx.saved_log, elog);
         Vec::push(&mut cx.saved_lits, replace(&mut cx.open_lits, Vec::new()));
         Vec::push(&mut cx.saved_quiet, cx.effs.len() == 0);
+        cx.bind_log = blog;
         ()
     }
 }

@@ -48,17 +48,28 @@ impl Use<[0, *]> for TNode {}
 // a declared type the number of its parameters.
 pub struct Head { pub name: String, pub decl: usize }
 
-// What a literal's unknown is: a whole number, a floating point one.
-pub const L_NONE: i64 = 0;
-pub const L_INT: i64 = 1;
-pub const L_FLOAT: i64 = 2;
+// What a literal's unknown is: none, a whole number, or a floating point one.
+pub enum LitKind { Plain, Int, Float }
+impl Use<[0, *]> for LitKind {}
+impl Clone for LitKind {
+    fn clone(self: &LitKind) -> LitKind { *self }
+}
+
+pub fn lit_kind_eq(a: LitKind, b: LitKind) -> Bool {
+    match((a, b)) {
+        (LitKind::Plain, LitKind::Plain) => true,
+        (LitKind::Int, LitKind::Int) => true,
+        (LitKind::Float, LitKind::Float) => true,
+        _ => false
+    }
+}
 
 pub struct Store {
     pub nodes: Vec<TNode>,
     pub kids: Vec<usize>,
     // Of each variable: what it stands for, and whether it is a literal's.
     pub binds: Vec<usize>,
-    pub lits: Vec<i64>,
+    pub lits: Vec<LitKind>,
     pub heads: Vec<Head>,
     pub head_of: HashMap<String, usize>,
     // The names of rigid types and of parameters and associated types.
@@ -124,8 +135,8 @@ pub fn head_id(s: &mut Store, x: &str, decl: usize) -> usize {
 }
 pub fn head_name(s: &Store, h: usize) -> &String { &s.heads[h].name }
 
-pub fn fresh(s: &mut Store) -> usize { fresh_lit(s, L_NONE) }
-pub fn fresh_lit(s: &mut Store, lit: i64) -> usize {
+pub fn fresh(s: &mut Store) -> usize { fresh_lit(s, LitKind::Plain) }
+pub fn fresh_lit(s: &mut Store, lit: LitKind) -> usize {
     let v = s.binds.len();
     Vec::push(&mut s.binds, NONE);
     Vec::push(&mut s.lits, lit);
@@ -208,7 +219,7 @@ pub fn find(s: &Store, t: usize) -> usize {
 }
 
 pub fn is_var(s: &Store, t: usize) -> Bool { s.nodes[find(s, t)].k == T_VAR }
-pub fn lit_of(s: &Store, t: usize) -> i64 { let x = find(s, t); if(s.nodes[x].k == T_VAR) { s.lits[s.nodes[x].h] } else { L_NONE } }
+pub fn lit_of(s: &Store, t: usize) -> LitKind { let x = find(s, t); if(s.nodes[x].k == T_VAR) { s.lits[s.nodes[x].h] } else { LitKind::Plain } }
 
 // The head of a named type, `NONE` for another.
 pub fn head_of(s: &Store, t: usize) -> usize { let n = s.nodes[find(s, t)]; if(n.k == T_CON) { n.h } else { NONE } }
@@ -272,8 +283,11 @@ pub fn show_into(s: &Store, t: usize, lits: Bool, out: &mut String) {
     let x = find(s, t);
     let n = s.nodes[x];
     if(n.k == T_VAR) {
-        let l = s.lits[n.h];
-        if(lits and { l == L_INT }) { out.push_str("{integer}") } else { if(lits and { l == L_FLOAT }) { out.push_str("{float}") } else { out.push_str("_") } }
+        match(s.lits[n.h]) {
+            LitKind::Int => if(lits) { out.push_str("{integer}") } else { out.push_str("_") },
+            LitKind::Float => if(lits) { out.push_str("{float}") } else { out.push_str("_") },
+            LitKind::Plain => out.push_str("_")
+        }
     } else { if(n.k == T_RIGID or { n.k == T_PARAM }) {
         if(n.k == T_RIGID) { out.push_str(s.names[n.h].as_str()) } else { out.push_str("_") }
     } else { if(is_cons(s, n) and { cons_end(s, x) != NONE }) {
@@ -385,14 +399,17 @@ fn bind(s: &mut Store, v: usize, t: usize) -> Bool {
         let x = find(s, t);
         let n = s.nodes[x];
         let lit = s.lits[v];
-        let fits = if(lit == L_NONE) { true } else {
-            if(n.k == T_VAR) {
-                let other = s.lits[n.h];
-                if(other == L_NONE or { other == lit }) { s.lits[n.h] = lit; true } else { false }
-            } else { if(n.k == T_CON and { n.n == 0 }) {
-                let name = s.heads[n.h].name.as_str();
-                if(lit == L_INT) { whole_name(name) } else { float_name(name) }
-            } else { false } }
+        let fits = match(lit) {
+            LitKind::Plain => true,
+            _ =>
+                if(n.k == T_VAR) {
+                    let other = s.lits[n.h];
+                    let ok_lit = match(other) { LitKind::Plain => true, _ => lit_kind_eq(other, lit) };
+                    if(ok_lit) { s.lits[n.h] = lit; true } else { false }
+                } else { if(n.k == T_CON and { n.n == 0 }) {
+                    let name = s.heads[n.h].name.as_str();
+                    match(lit) { LitKind::Int => whole_name(name), LitKind::Float => float_name(name), LitKind::Plain => true }
+                } else { false } }
         };
         if(fits) { s.binds[v] = x; true } else { false }
     }
@@ -714,19 +731,23 @@ fn could_cons(s: &Store, c: usize, t: usize, i: usize) -> Bool {
     i < tn.n and { could(s, kid(s, c, 0), s.kids[tn.a + i]) } and {
         let r = find(s, kid(s, c, 1));
         let rn = s.nodes[r];
-        if(rn.k == T_VAR) { s.lits[rn.h] == L_NONE }
+        if(rn.k == T_VAR) { match(s.lits[rn.h]) { LitKind::Plain => true, _ => false } }
         else { if(rn.k == T_PARAM or { rn.k == T_ASSOC }) { true }
         else { if(rn.k == T_TUPLE) { rn.n == tn.n - i - 1 and { let mut ok = true; let mut j = 0; while({ ok and { j < rn.n } }) { ok = could(s, s.kids[rn.a + j], s.kids[tn.a + i + 1 + j]); j = j + 1 }; ok } }
         else { if(is_cons(s, rn)) { could_cons(s, r, t, i + 1) }
         else { false } } } }
     }
 }
-fn lit_fits(s: &Store, lit: i64, m: TNode) -> Bool {
-    if(lit == L_NONE or { m.k == T_VAR }) { true } else {
-        if(m.k == T_CON and { m.n == 0 }) {
-            let name = s.heads[m.h].name.as_str();
-            if(lit == L_INT) { whole_name(name) } else { float_name(name) }
-        } else { false }
+fn lit_fits(s: &Store, lit: LitKind, m: TNode) -> Bool {
+    match(lit) {
+        LitKind::Plain => true,
+        _ =>
+            if(m.k == T_VAR) { true } else {
+                if(m.k == T_CON and { m.n == 0 }) {
+                    let name = s.heads[m.h].name.as_str();
+                    match(lit) { LitKind::Int => whole_name(name), LitKind::Float => float_name(name), LitKind::Plain => true }
+                } else { false }
+            }
     }
 }
 fn could_run(s: &Store, a: usize, b: usize, count: usize) -> Bool {
@@ -806,14 +827,34 @@ pub fn has_var(s: &Store, t: usize) -> Bool {
     }
 }
 
-// The unknowns of literals in a type.
-pub fn lit_vars(s: &Store, t: usize, out: &mut Vec<usize>) {
+// Effect-polymorphic traversal of every reachable type node in `t`.
+pub fn walk_ty<F, e: EffectRow>(s: &Store, t: usize, visit: F) / {| e}
+where F: Fn<(usize,), Output = (), Effects = {| e}>, F: Use<[0, *]>
+{
     let x = find(s, t);
     let n = s.nodes[x];
-    if(n.k == T_VAR) { if(s.lits[n.h] != L_NONE) { Vec::push(out, x) } else { () } } else {
-        let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
-        let mut i = 0;
-        while({ i < count }) { lit_vars(s, s.kids[n.a + i], out); i = i + 1 }
+    visit(x);
+    let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
+    let mut i = 0;
+    while({ i < count }) { walk_ty(s, s.kids[n.a + i], visit); i = i + 1 }
+}
+
+// Zero-cost tail-resumptive streaming effect for visiting reachable type nodes.
+pub effect VisitTy {
+    on_ty(x: usize) -> ()
+}
+
+pub fn walk_ty_stream(s: &Store, t: usize) / {VisitTy} {
+    walk_ty(s, t, fn(x: usize) / {VisitTy} { on_ty(x) })
+}
+
+// The unknowns of literals in a type (driven by `walk_ty_stream`).
+pub fn lit_vars(s: &Store, t: usize, out: &mut Vec<usize>) {
+    handle { walk_ty_stream(s, t) }() {
+        () => (),
+        on_ty(x) =>
+            let n = s.nodes[x];
+            if(n.k == T_VAR) { match(s.lits[n.h]) { LitKind::Plain => (), _ => Vec::push(out, x) } } else { () }
     }
 }
 
