@@ -17,7 +17,7 @@ use crate::front::names::{Program, Target, refers_at, NO};
 use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_OP, K_FIELD, K_BLOCK_FN};
 use crate::front::names::model::{ftree, S_TYPE, S_TRAIT, S_VALUE, S_EFFECT};
 use crate::front::names::scope::{path_text};
-use crate::front::types::model::{NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_PARAM, T_ASSOC, T_RIGID, T_LIFE, LitKind};
+use crate::front::types::model::{NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_PARAM, T_ASSOC, T_RIGID, T_LIFE, LitKind, StoreMark, store_mark, store_commit, store_rollback};
 use crate::front::types::model::{fresh, fresh_lit, con, con0, tuple, reference, reference_any, life, rigid, callable, assoc, head_id, name_id, find, subst, subst_rigid, show};
 use crate::front::types::model::{occurs, index_of, unify, could, kid, fn_params, fn_ret, parts, is_var, lit_of, head_of, whole_name, float_name, has_var, lit_vars};
 use crate::front::types::declare::{Cx, Gx, Sig, BoundI, Pend, Proj, GParam, new_gx, fail, path_decl, lookup, last_name_token, resolve_type, type_child, type_children};
@@ -68,23 +68,21 @@ fn pop_ref_mode(cx: &mut Cx, tok: RefModeScope) {
     cx.ref_mode = prev
 }
 
-struct TrialTxn { binds: Vec<usize>, lit_kinds: Vec<LitKind>, npends: usize, npeqs: usize, done: Vec<Bool> }
+struct TrialTxn { mark: StoreMark, npends: usize, npeqs: usize, done: Vec<Bool> }
 impl Use<[1, 1]> for TrialTxn {}
 fn trial_begin(cx: &mut Cx) -> TrialTxn {
-    let binds = clone(&cx.s.binds);
-    let lit_kinds = clone(&cx.s.lits);
+    let mark = store_mark(&mut cx.s);
     let npends = cx.pends.len();
     let npeqs = cx.peqs.len();
     let mut done = Vec::new();
     let mut j = 0;
     while({ j < npends }) { Vec::push(&mut done, cx.pends[j].done); j = j + 1 };
     cx.trial_failed = false;
-    TrialTxn { binds: binds, lit_kinds: lit_kinds, npends: npends, npeqs: npeqs, done: done }
+    TrialTxn { mark: mark, npends: npends, npeqs: npeqs, done: done }
 }
 fn trial_rollback(cx: &mut Cx, txn: TrialTxn) {
-    let TrialTxn { binds, lit_kinds, npends, npeqs, done } = txn;
-    cx.s.binds = binds;
-    cx.s.lits = lit_kinds;
+    let TrialTxn { mark, npends, npeqs, done } = txn;
+    store_rollback(&mut cx.s, mark);
     Vec::truncate(&mut cx.pends, npends);
     Vec::truncate(&mut cx.peqs, npeqs);
     let mut j = 0;
@@ -639,9 +637,8 @@ fn scalar_ty(cx: &Cx, t: usize) -> Bool {
 
 // Unify, or where the two cannot be one leave both as they were.
 fn try_unify(cx: &mut Cx, a: usize, b: usize) -> Bool {
-    let binds = clone(&cx.s.binds);
-    let lits = clone(&cx.s.lits);
-    if(unify(&mut cx.s, a, b)) { true } else { cx.s.binds = binds; cx.s.lits = lits; false }
+    let m = store_mark(&mut cx.s);
+    if(unify(&mut cx.s, a, b)) { store_commit(&mut cx.s, m); true } else { store_rollback(&mut cx.s, m); false }
 }
 
 // Of a trait whose parameters are `Self` where a use does not write them

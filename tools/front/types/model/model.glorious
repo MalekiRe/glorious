@@ -81,12 +81,73 @@ pub struct Store {
     pub cons: usize,
     // The head of the effect two rows last could not be made one at, the
     // one one has and the other cannot (`NONE`: none).
-    pub unhandled: usize
+    pub unhandled: usize,
+    // Undo trail for O(1) speculative unification / trait trials (zero `binds`/`lits` cloning).
+    pub trail_binds: Vec<(usize, usize)>,
+    pub trail_lits: Vec<(usize, LitKind)>,
+    pub trail_depth: usize
+}
+
+// Strict linear transaction token for `Store` trial rollback / commit.
+pub struct StoreMark {
+    nb: usize,
+    nl: usize,
+    tb: usize,
+    tl: usize
+}
+impl Use<[1, 1]> for StoreMark {}
+
+pub fn store_mark(s: &mut Store) -> StoreMark {
+    s.trail_depth = s.trail_depth + 1;
+    StoreMark { nb: s.binds.len(), nl: s.lits.len(), tb: s.trail_binds.len(), tl: s.trail_lits.len() }
+}
+
+pub fn store_commit(s: &mut Store, m: StoreMark) {
+    let StoreMark { nb: _, nl: _, tb: _, tl: _ } = m;
+    if(s.trail_depth > 0) { s.trail_depth = s.trail_depth - 1 } else { () };
+    if(s.trail_depth == 0) {
+        Vec::clear(&mut s.trail_binds);
+        Vec::clear(&mut s.trail_lits)
+    } else { () }
+}
+
+pub fn store_rollback(s: &mut Store, m: StoreMark) {
+    let StoreMark { nb, nl, tb, tl } = m;
+    while({ s.trail_binds.len() > tb }) {
+        match(Vec::pop(&mut s.trail_binds)) {
+            Some((i, old)) => if(i < nb) { s.binds[i] = old } else { () },
+            None => ()
+        }
+    };
+    while({ s.trail_lits.len() > tl }) {
+        match(Vec::pop(&mut s.trail_lits)) {
+            Some((i, old)) => if(i < nl) { s.lits[i] = old } else { () },
+            None => ()
+        }
+    };
+    Vec::truncate(&mut s.binds, nb);
+    Vec::truncate(&mut s.lits, nl);
+    if(s.trail_depth > 0) { s.trail_depth = s.trail_depth - 1 } else { () };
+    if(s.trail_depth == 0) {
+        Vec::clear(&mut s.trail_binds);
+        Vec::clear(&mut s.trail_lits)
+    } else { () }
+}
+
+fn set_bind(s: &mut Store, i: usize, val: usize) {
+    if(s.trail_depth > 0) { Vec::push(&mut s.trail_binds, (i, s.binds[i])) } else { () };
+    s.binds[i] = val
+}
+
+fn set_lit(s: &mut Store, i: usize, val: LitKind) {
+    if(s.trail_depth > 0) { Vec::push(&mut s.trail_lits, (i, s.lits[i])) } else { () };
+    s.lits[i] = val
 }
 
 pub fn new_store() -> Store {
     let mut s = Store { nodes: Vec::new(), kids: Vec::new(), binds: Vec::new(), lits: Vec::new(), heads: Vec::new(),
-                        head_of: HashMap::new(), names: Vec::new(), name_of: HashMap::new(), unit: 0, cons: 0, unhandled: NONE };
+                        head_of: HashMap::new(), names: Vec::new(), name_of: HashMap::new(), unit: 0, cons: 0, unhandled: NONE,
+                        trail_binds: Vec::new(), trail_lits: Vec::new(), trail_depth: 0 };
     let none: Vec<usize> = Vec::new();
     s.unit = tuple(&mut s, &none);
     s.cons = head_id(&mut s, "%Cons", NONE);
@@ -405,13 +466,13 @@ fn bind(s: &mut Store, v: usize, t: usize) -> Bool {
                 if(n.k == T_VAR) {
                     let other = s.lits[n.h];
                     let ok_lit = match(other) { LitKind::Plain => true, _ => lit_kind_eq(other, lit) };
-                    if(ok_lit) { s.lits[n.h] = lit; true } else { false }
+                    if(ok_lit) { set_lit(s, n.h, lit); true } else { false }
                 } else { if(n.k == T_CON and { n.n == 0 }) {
                     let name = s.heads[n.h].name.as_str();
                     match(lit) { LitKind::Int => whole_name(name), LitKind::Float => float_name(name), LitKind::Plain => true }
                 } else { false } }
         };
-        if(fits) { s.binds[v] = x; true } else { false }
+        if(fits) { set_bind(s, v, x); true } else { false }
     }
 }
 
@@ -688,7 +749,7 @@ fn bind_row(s: &mut Store, v: usize, effs: &Vec<usize>, rtail: usize) -> Bool {
     let r = row_node(s, effs, rtail);
     let x = find(s, v);
     let id = s.nodes[x].h;
-    s.binds[id] = r;
+    set_bind(s, id, r);
     true
 }
 

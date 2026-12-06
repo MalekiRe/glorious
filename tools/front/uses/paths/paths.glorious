@@ -33,9 +33,9 @@ pub const ANYWHERE: usize = 3000000000000;
 // and its parts (`a..a+n` of `vl`); of a callable, its body, its
 // expression, its environment and the functions followed where it was
 // made; of a function, its declaration (`tag`); of a path gone, where.
-pub struct AV { pub k: ValKind, pub tag: usize, pub a: usize, pub n: usize, pub body: usize, pub e: usize, pub env: usize, pub act: usize }
+pub struct AV { pub k: ValKind, pub tag: usize, pub a: usize, pub n: usize, pub body: usize, pub e: usize, pub env: usize, pub act: usize, pub has_tracked: Bool }
 impl Use<[0, *]> for AV {}
-pub struct Cell { pub key: usize, pub val: usize, pub next: usize }
+pub struct Cell { pub key: usize, pub val: usize, pub next: usize, pub any_tracked: Bool }
 impl Use<[0, *]> for Cell {}
 
 // The bodies a count can follow, by declaration; and of each `let` of a
@@ -67,14 +67,26 @@ pub struct Ax {
 }
 
 fn mk(ax: &mut Ax, k: ValKind, tag: usize, a: usize, n: usize, body: usize, e: usize, env: usize, act: usize) -> usize {
-    Vec::push(&mut ax.vals, AV { k: k, tag: tag, a: a, n: n, body: body, e: e, env: env, act: act });
+    let ht = match(k) {
+        ValKind::Tracked => true,
+        ValKind::Clo => env != NONE and { ax.cells[env].any_tracked },
+        _ => false
+    };
+    Vec::push(&mut ax.vals, AV { k: k, tag: tag, a: a, n: n, body: body, e: e, env: env, act: act, has_tracked: ht });
     ax.vals.len() - 1
 }
 fn data(ax: &mut Ax, tag: usize, args: &Vec<usize>) -> usize {
     let a = ax.vl.len();
+    let mut ht = false;
     let mut i = 0;
-    while({ i < args.len() }) { Vec::push(&mut ax.vl, args[i]); i = i + 1 };
-    mk(ax, ValKind::Data, tag, a, args.len(), 0, 0, NONE, NONE)
+    while({ i < args.len() }) {
+        let av = args[i];
+        if(ax.vals[av].has_tracked) { ht = true } else { () };
+        Vec::push(&mut ax.vl, av);
+        i = i + 1
+    };
+    Vec::push(&mut ax.vals, AV { k: ValKind::Data, tag: tag, a: a, n: args.len(), body: 0, e: 0, env: NONE, act: NONE, has_tracked: ht });
+    ax.vals.len() - 1
 }
 fn gone(ax: &mut Ax, to: usize) -> usize { mk(ax, ValKind::Gone, to, 0, 0, 0, 0, NONE, NONE) }
 fn is_gone(ax: &Ax, v: usize) -> Bool { match(ax.vals[v].k) { ValKind::Gone => true, _ => false } }
@@ -93,7 +105,9 @@ fn fold(ax: &Ax, ns: &Vec<usize>) -> usize {
 }
 
 fn bind(ax: &mut Ax, env: usize, key: usize, val: usize) -> usize {
-    Vec::push(&mut ax.cells, Cell { key: key, val: val, next: env });
+    let v_has = val < ax.vals.len() and { ax.vals[val].has_tracked };
+    let any_t = v_has or { env != NONE and { ax.cells[env].any_tracked } };
+    Vec::push(&mut ax.cells, Cell { key: key, val: val, next: env, any_tracked: any_t });
     ax.cells.len() - 1
 }
 fn lookup_env(ax: &Ax, env: usize, key: usize) -> usize {
@@ -244,6 +258,7 @@ fn mentions_any_stmts(b: &Body, start: usize, len: usize, targets: &Vec<usize>) 
 // Can a use of the binding come of this value?
 fn holds_tracked(lib: &Lib, ax: &Ax, v: usize, depth: usize) -> Bool {
     let x = ax.vals[v];
+    if(not(x.has_tracked)) { false } else {
     match(x.k) {
         ValKind::Tracked => true,
         ValKind::Data =>
@@ -259,7 +274,7 @@ fn holds_tracked(lib: &Lib, ax: &Ax, v: usize, depth: usize) -> Bool {
                 let mut seen: Vec<usize> = Vec::new();
                 let mut tracked_keys: Vec<usize> = Vec::new();
                 let mut c = x.env;
-                while({ c != NONE }) {
+                while({ c != NONE and { ax.cells[c].any_tracked } }) {
                     let cell = ax.cells[c];
                     if(not(seen.contains(&cell.key))) {
                         Vec::push(&mut seen, cell.key);
@@ -271,6 +286,7 @@ fn holds_tracked(lib: &Lib, ax: &Ax, v: usize, depth: usize) -> Bool {
                 else { mentions_any_expr(&lib.bodies[x.body], x.e, &tracked_keys) }
             },
         _ => false
+    }
     }
 }
 
@@ -1106,8 +1122,8 @@ pub fn path_uses(lib: &Lib, ax: &mut Ax, bi: usize, x: usize, start: usize, len:
     ax.vals = Vec::new();
     ax.vl = Vec::new();
     ax.cells = Vec::new();
-    Vec::push(&mut ax.vals, AV { k: ValKind::Unknown, tag: 0, a: 0, n: 0, body: 0, e: 0, env: NONE, act: NONE });
-    Vec::push(&mut ax.vals, AV { k: ValKind::Tracked, tag: 0, a: 0, n: 0, body: 0, e: 0, env: NONE, act: NONE });
+    Vec::push(&mut ax.vals, AV { k: ValKind::Unknown, tag: 0, a: 0, n: 0, body: 0, e: 0, env: NONE, act: NONE, has_tracked: false });
+    Vec::push(&mut ax.vals, AV { k: ValKind::Tracked, tag: 0, a: 0, n: 0, body: 0, e: 0, env: NONE, act: NONE, has_tracked: true });
     ax.fuel = 200000;
     ax.failed = false;
     ax.lower = lower;
