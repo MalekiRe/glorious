@@ -10,13 +10,9 @@
 // `lays` however many name it: two layouts are the same where their places
 // are.
 //
-// `exchange` reads a program from the text the oracle writes
-// (`tools/oracle/Core.lean`) and writes one so; `blocks` is the passes the
-// machines' Core is made by (`Program.forMachines`), `eval` what they work
-// out of primitives given numbers.
+// `exchange` writes a program as Core text (`glorious2 core`); `ieee` encodes
+// IEEE-754 decimals.
 pub mod exchange;
-pub mod eval;
-pub mod blocks;
 pub mod ieee;
 
 use std::vec::{Vec};

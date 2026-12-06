@@ -2,10 +2,9 @@
 //   front (lex → syntax → names → types → uses)
 //     → stage2::direct::lower_direct (effect CoreEmit + LowerErr + typestate)
 //     → stage2::lower::typed::lowered
-//     → stage2::core::blocks + stage2::bytecode (`build`)
 //     → stage2::native + clang (`native`)
 //
-// Usage: `glorious2 core|build|native FILE.glorious [-o OUT] [--library DIR] [--stats]`
+// Usage: `glorious2 core|native FILE.glorious [-o OUT] [--library DIR] [--stats]`
 
 mod stage2;
 pub mod front;
@@ -18,15 +17,12 @@ use front::types::{load, check_fast as check_types, said as types_said};
 use front::uses::{check_uses_with, said as uses_said};
 use stage2::core::{new_program, intern_statics};
 use stage2::core::exchange::{write as write_core};
-use stage2::core::blocks::{for_machines};
 use stage2::direct::{lower_direct};
 use stage2::lower::types::{new_types};
 use stage2::lower::typed::{lowered};
-use stage2::bytecode::compile::{compile};
-use stage2::bytecode::encode::{file as encode_gbc};
 use stage2::native::{module_shards, Export};
 
-const USAGE: &str = "usage: glorious2 core|build|native FILE.glorious [-o OUT] [--library DIR] [--stats]";
+const USAGE: &str = "usage: glorious2 core|native FILE.glorious [-o OUT] [--library DIR] [--stats]";
 
 fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} {
     eprintln(msg);
@@ -279,7 +275,7 @@ fn main() {
             if(arg == "-o" and { more }) { k = k + 1; out = clone(&a[k]) }
             else if(arg == "--library" and { more }) { k = k + 1; library = clone(&a[k]) }
             else if(arg == "--stats") { stats = true }
-            else if(cmd.is_empty() and { arg == "core" or { arg == "build" } or { arg == "native" } }) { cmd = String::from(arg) }
+            else if(cmd.is_empty() and { arg == "core" or { arg == "native" } }) { cmd = String::from(arg) }
             else if(path.is_empty() and { not(arg.starts_with("-")) }) { path = String::from(arg) }
             else { ok = false };
             k = k + 1
@@ -311,13 +307,6 @@ fn main() {
                 let text = write_core(&prog, &ctors, &none);
                 if(out.is_empty()) { print(text.as_str()) }
                 else { match(write_file(replace(&mut out, String::new()), String::into_bytes(text))) { Ok(_) => (), Err(_) => fail(1i32, "glorious2: cannot write core") } }
-            } else if(command == "build") {
-                let target = if(out.is_empty()) { stem_of(path.as_str()) + ".gbc" } else { replace(&mut out, String::new()) };
-                for_machines(&mut prog);
-                let compiled = compile(&prog);
-                let none: Vec<usize> = Vec::new();
-                let mut enc = encode_gbc(&ctors, &prog, &compiled, &none);
-                match(write_file(target, replace(&mut enc.bytes, Vec::new()))) { Ok(_) => (), Err(_) => fail(1i32, "glorious2: cannot write .gbc") }
             } else {
                 let target = if(out.is_empty()) { stem_of(path.as_str()) } else { replace(&mut out, String::new()) };
                 let links = links_of(&p);

@@ -1,10 +1,7 @@
 // The back end of the compiler of stage 2: Core (`core`), direct effect-native
 // lowering from typed `front` (`direct`), typed layout/monomorph lowering
-// (`lower`), compile-time evaluation (`comptime`), bytecode (`bytecode`), and
-// native LLVM IR (`native`).
+// (`lower`), and native LLVM IR (`native`).
 pub mod core;
 pub mod direct;
-pub mod bytecode;
 pub mod lower;
-pub mod comptime;
 pub mod native;
