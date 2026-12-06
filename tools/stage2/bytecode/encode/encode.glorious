@@ -130,6 +130,7 @@ fn lay_table(c: &Core, b: &Program) -> Table {
                 Instr::Mem(op, _) => match(op) {
                     MemOp::LoadL(l) => note(&mut t, l), MemOp::StoreL(l) => note(&mut t, l), MemOp::SwapL(l) => note(&mut t, l),
                     MemOp::TagL(l) => note(&mut t, l), MemOp::FocusL(l) => note(&mut t, l),
+                    MemOp::AtomicL(_, l) => note(&mut t, l),
                     _ => ()
                 },
                 Instr::CellL(l, _, _) => note(&mut t, l.lay),
@@ -196,7 +197,9 @@ fn mem_op(e: &mut Encoded, t: &Table, op: MemOp) {
         MemOp::StoreL(l) => byte(e, 11); num(e, ix(t, l)),
         MemOp::SwapL(l) => byte(e, 12); num(e, ix(t, l)),
         MemOp::TagL(l) => byte(e, 13); num(e, ix(t, l)),
-        MemOp::FocusL(l) => byte(e, 14); num(e, ix(t, l))
+        MemOp::FocusL(l) => byte(e, 14); num(e, ix(t, l)),
+        MemOp::Atomic(k) => byte(e, 25); num(e, k),
+        MemOp::AtomicL(k, l) => byte(e, 26); num(e, k); num(e, ix(t, l))
     }
 }
 

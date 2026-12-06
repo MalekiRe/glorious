@@ -74,7 +74,8 @@ impl Use<[0, *]> for Rhs {}
 pub enum MemOp {
     Load, Store, Swap, Tag, Focus, Alloc, Free, Offset, Realloc, ReadBits, WriteBits, Copy,
     SizeOf, AlignOf, Deref, StaticAt, AddressOf, AllocUnset, ReallocUnset, Differ,
-    LoadL(usize), StoreL(usize), SwapL(usize), TagL(usize), FocusL(usize)
+    LoadL(usize), StoreL(usize), SwapL(usize), TagL(usize), FocusL(usize),
+    Atomic(usize), AtomicL(usize, usize)
 }
 impl Use<[0, *]> for MemOp {}
 

@@ -1672,7 +1672,8 @@ fn mem_word(o: MemOp) -> &'static str {
         MemOp::Copy => "copy", MemOp::SizeOf => "sizeOf", MemOp::AlignOf => "alignOf", MemOp::Deref => "deref",
         MemOp::StaticAt => "staticAt", MemOp::AddressOf => "addressOf",
         MemOp::AllocUnset => "allocUnset", MemOp::ReallocUnset => "reallocUnset", MemOp::Differ => "differ",
-        MemOp::LoadL(_) => "loadL", MemOp::StoreL(_) => "storeL", MemOp::SwapL(_) => "swapL", MemOp::TagL(_) => "tagL", MemOp::FocusL(_) => "focusL"
+        MemOp::LoadL(_) => "loadL", MemOp::StoreL(_) => "storeL", MemOp::SwapL(_) => "swapL", MemOp::TagL(_) => "tagL", MemOp::FocusL(_) => "focusL",
+        MemOp::Atomic(_) => "atomic", MemOp::AtomicL(_, _) => "atomicL"
     }
 }
 

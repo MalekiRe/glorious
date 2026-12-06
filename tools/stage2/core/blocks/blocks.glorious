@@ -833,7 +833,20 @@ fn mem_code(o: MemOp) -> usize {
         MemOp::SizeOf => 12, MemOp::AlignOf => 13, MemOp::Deref => 14, MemOp::StaticAt => 15, MemOp::AddressOf => 16,
         MemOp::AllocUnset => 17, MemOp::ReallocUnset => 18, MemOp::Differ => 19,
         MemOp::LoadL(l) => 20 + 5 * l, MemOp::StoreL(l) => 21 + 5 * l, MemOp::SwapL(l) => 22 + 5 * l,
-        MemOp::TagL(l) => 23 + 5 * l, MemOp::FocusL(l) => 24 + 5 * l
+        MemOp::TagL(l) => 23 + 5 * l, MemOp::FocusL(l) => 24 + 5 * l,
+        MemOp::Atomic(_) => 0, MemOp::AtomicL(_, _) => 0
+    }
+}
+
+fn same_mem_op(a: MemOp, b: MemOp) -> Bool {
+    match((a, b)) {
+        (MemOp::Atomic(k1), MemOp::Atomic(k2)) => k1 == k2,
+        (MemOp::AtomicL(k1, l1), MemOp::AtomicL(k2, l2)) => k1 == k2 and { l1 == l2 },
+        (MemOp::Atomic(_), _) => false,
+        (_, MemOp::Atomic(_)) => false,
+        (MemOp::AtomicL(_, _), _) => false,
+        (_, MemOp::AtomicL(_, _)) => false,
+        _ => mem_code(a) == mem_code(b)
     }
 }
 
@@ -864,7 +877,7 @@ fn same_tm(p: &Program, a: usize, b: usize) -> Bool {
             (Tm::Lend(u, r, th, pre, post, x), Tm::Lend(u2, r2, th2, pre2, post2, y)) =>
                 u == u2 and { same_atom(r, r2) } and { same_atom(th, th2) } and { same_atoms(p, pre, pre2) }
                     and { same_atoms(p, post, post2) } and { same_tm(p, x, y) },
-            (Tm::Mem(o, s, x), Tm::Mem(o2, s2, y)) => mem_code(o) == mem_code(o2) and { same_atoms(p, s, s2) } and { same_tm(p, x, y) },
+            (Tm::Mem(o, s, x), Tm::Mem(o2, s2, y)) => same_mem_op(o, o2) and { same_atoms(p, s, s2) } and { same_tm(p, x, y) },
             (Tm::Host(i, s, x), Tm::Host(i2, s2, y)) => i == i2 and { same_atoms(p, s, s2) } and { same_tm(p, x, y) },
             (Tm::Case(s, cs, x), Tm::Case(s2, cs2, y)) => same_atoms(p, s, s2) and { same_clauses(p, cs, cs2) } and { same_tm(p, x, y) },
             (Tm::CaseTail(s, cs), Tm::CaseTail(s2, cs2)) => same_atoms(p, s, s2) and { same_clauses(p, cs, cs2) },

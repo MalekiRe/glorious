@@ -248,7 +248,9 @@ fn mem_op(r: &mut Reader) -> MemOp {
     else { if(k == "loadL") { MemOp::LoadL(nat(r)) } else { if(k == "storeL") { MemOp::StoreL(nat(r)) }
     else { if(k == "swapL") { MemOp::SwapL(nat(r)) } else { if(k == "tagL") { MemOp::TagL(nat(r)) }
     else { if(k == "focusL") { MemOp::FocusL(nat(r)) }
-    else { fail(r, "expected a memory operation"); MemOp::Load } } } } } } } } } } } } } } } } } } } } } } } } }
+    else { if(k == "atomic") { MemOp::Atomic(nat(r)) }
+    else { if(k == "atomicL") { let ak = nat(r); MemOp::AtomicL(ak, nat(r)) }
+    else { fail(r, "expected a memory operation"); MemOp::Load } } } } } } } } } } } } } } } } } } } } } } } } } } }
 }
 
 fn pat(r: &mut Reader, p: &mut Program) -> usize {
@@ -530,7 +532,9 @@ fn add_mem(s: &mut String, w: &mut Writer, p: &Program, o: MemOp) {
         MemOp::StoreL(l) => add(s, "storeL"); let r = lay_ref(w, p, l); add_num(s, r),
         MemOp::SwapL(l) => add(s, "swapL"); let r = lay_ref(w, p, l); add_num(s, r),
         MemOp::TagL(l) => add(s, "tagL"); let r = lay_ref(w, p, l); add_num(s, r),
-        MemOp::FocusL(l) => add(s, "focusL"); let r = lay_ref(w, p, l); add_num(s, r)
+        MemOp::FocusL(l) => add(s, "focusL"); let r = lay_ref(w, p, l); add_num(s, r),
+        MemOp::Atomic(k) => add(s, "atomic"); add_num(s, k),
+        MemOp::AtomicL(k, l) => add(s, "atomicL"); add_num(s, k); let r = lay_ref(w, p, l); add_num(s, r)
     }
 }
 
