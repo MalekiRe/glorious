@@ -463,17 +463,13 @@ fn op_id_of(le: &mut LowerEnv, decl: usize) -> usize {
 
 fn emit_bool_pat(tag: usize) -> usize / {CoreEmit} {
     let w = emit_pat(Pat::Wild);
-    let mut sub = Vec::new();
-    Vec::push(&mut sub, w);
-    let sp = emit_nums(sub);
+    let sp = emit_nums(vec1(w));
     emit_pat(Pat::Ctor(tag, sp))
 }
 
 fn lower_bool_val(le: &LowerEnv, anf: &mut OpenAnf, tag: usize) -> (Atom, usize) / {CoreEmit} {
     let (u, _) = lower_unit(le, anf);
-    let mut args = Vec::new();
-    Vec::push(&mut args, u);
-    let as_ = emit_atoms(args);
+    let as_ = emit_atoms(vec1(u));
     let a = anf_let(anf, Rhs::Construct(tag, as_), le.bool_ty);
     (a, le.bool_ty)
 }
@@ -542,12 +538,6 @@ fn ensure_op_at(p: &Source, cx: &mut Cx, le: &mut LowerEnv, op_decl: usize, eff_
         emit_op(OpInst { op: oid, args: args_s, payload: pl, result: res });
         (oid, args_s)
     }
-}
-
-fn ensure_op(p: &Source, cx: &mut Cx, le: &mut LowerEnv, op_decl: usize) -> usize / {CoreEmit, LowerErr} {
-    let none: Vec<usize> = Vec::new();
-    let (oid, _) = ensure_op_at(p, cx, le, op_decl, &none);
-    oid
 }
 
 fn lower_row(p: &Source, cx: &mut Cx, le: &mut LowerEnv, effs: &Vec<usize>) -> Vec<(usize, Span)> / {CoreEmit, LowerErr} {
@@ -761,10 +751,7 @@ fn lower_ty(p: &Source, cx: &mut Cx, le: &mut LowerEnv, t: usize) -> usize / {Co
                     match(type_nat_val(cx, le, ps0[1], 0)) { Some(v) => v as usize, None => 0 }
                 } else { 0 };
                 let len_ty = emit_ty(Ty::Data(LEN_BASE + n_val, empty()));
-                let mut fargs: Vec<usize> = Vec::new();
-                Vec::push(&mut fargs, el_ty);
-                Vec::push(&mut fargs, len_ty);
-                let fargs_s = emit_ty_list(fargs);
+                let fargs_s = emit_ty_list(vec2(el_ty, len_ty));
                 emit_ty(Ty::Data(FIXED_NAME, fargs_s))
             }
             else {
@@ -1290,8 +1277,7 @@ fn ensure_default_method_at(p: &Source, cx: &mut Cx, le: &mut LowerEnv, mdecl: u
     let sig = method_sig(p, cx, mdecl);
     let self_res = resolve_deep(cx, le, self_store_ty, 0);
     let call_res = if(call_ty_store != NONE) { resolve_deep(cx, le, call_ty_store, 0) } else { NONE };
-    let mut targs: Vec<usize> = Vec::new();
-    Vec::push(&mut targs, self_res);
+    let mut targs = vec1(self_res);
     if(call_res != NONE) { match_targs(cx, sig.ty, call_res, &mut targs, 0) } else { () };
     let mut resolved_targs: Vec<usize> = Vec::new();
     let mut ti = 0;
@@ -1780,8 +1766,7 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                 };
                 match(need_cast) {
                     Some(bits) =>
-                        let mut cargs = Vec::new(); Vec::push(&mut cargs, Atom::Int(v));
-                        let cas = emit_atoms(cargs);
+                        let cas = emit_atoms(vec1(Atom::Int(v)));
                         let a = anf_let(anf, Rhs::Prim(Prim::Cast(bits, true), cas), ty);
                         (a, ty),
                     None => (Atom::Int(v), ty)
@@ -1792,8 +1777,7 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                 let v = parse_char_lit(txt);
                 let bits = if(tk == TokenKind::Byte) { -8i128 } else { -32i128 };
                 let ty = node_ty(p, cx, le, fc.file, n);
-                let mut cargs = Vec::new(); Vec::push(&mut cargs, Atom::Int(v));
-                let cas = emit_atoms(cargs);
+                let cas = emit_atoms(vec1(Atom::Int(v)));
                 let a = anf_let(anf, Rhs::Prim(Prim::Cast(bits, true), cas), ty);
                 (a, ty)
             } else if(tk == TokenKind::Float) {
@@ -1805,8 +1789,7 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                 };
                 let v = parse_float_lit(txt, neg, is_f32);
                 let bits = if(is_f32) { -32i128 } else { 64i128 };
-                let mut cargs = Vec::new(); Vec::push(&mut cargs, Atom::Int(v));
-                let cas = emit_atoms(cargs);
+                let cas = emit_atoms(vec1(Atom::Int(v)));
                 let a = anf_let(anf, Rhs::Prim(Prim::Cast(bits, true), cas), ty);
                 (a, ty)
             } else { abort_lower(String::from("unsupported literal: ") + txt) }
@@ -1858,8 +1841,7 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                     match(bind_lookup(fc, lid)) {
                         Some(b) =>
                             if(b.is_cell) {
-                                let mut args = Vec::new();
-                                Vec::push(&mut args, Atom::Var(b.slot));
+                                let mut args = vec1(Atom::Var(b.slot));
                                 let a = anf_mem(anf, MemOp::Load, args);
                                 (a, b.ty)
                             } else { (Atom::Var(b.slot), b.ty) },
@@ -1887,8 +1869,7 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                     } else if(dnm == "None") {
                         let ty = node_ty(p, cx, le, fc.file, n);
                         let (u, _) = lower_unit(le, anf);
-                        let mut args = Vec::new(); Vec::push(&mut args, u);
-                        let as_ = emit_atoms(args);
+                        let as_ = emit_atoms(vec1(u));
                         let a = anf_let(anf, Rhs::Construct(le.false_tag, as_), ty);
                         (a, ty)
                     } else if(dk == K_CONST) {
@@ -1908,8 +1889,7 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                     else if(txt == "None") {
                         let ty = node_ty(p, cx, le, fc.file, n);
                         let (u, _) = lower_unit(le, anf);
-                        let mut args = Vec::new(); Vec::push(&mut args, u);
-                        let as_ = emit_atoms(args);
+                        let as_ = emit_atoms(vec1(u));
                         let a = anf_let(anf, Rhs::Construct(le.false_tag, as_), ty);
                         (a, ty)
                     } else { abort_at(p, fc.file, start, String::from("unresolved name ") + txt) }
@@ -1950,10 +1930,7 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
         if(es.len() >= 2) {
             let (va, _) = lower_expr(p, cx, le, fc, anf, es[0]);
             let (na, _) = lower_expr(p, cx, le, fc, anf, es[1]);
-            let mut fargs: Vec<Atom> = Vec::new();
-            Vec::push(&mut fargs, va);
-            Vec::push(&mut fargs, na);
-            let fas = emit_atoms(fargs);
+            let fas = emit_atoms(vec2(va, na));
             let a = anf_let(anf, Rhs::Prim(Prim::Fixed(0), fas), rty);
             (a, rty)
         } else { lower_unit(le, anf) }
@@ -1972,20 +1949,15 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
             let rty = node_ty(p, cx, le, fc.file, n);
             let x0 = resolve_store_ty(cx, le, base_st);
             if(x0 != NONE and { cx.s.nodes[x0].k == T_REF }) {
-                let mut fargs = Vec::new();
-                Vec::push(&mut fargs, ba);
-                Vec::push(&mut fargs, Atom::Int(idx as i128));
+                let mut fargs = vec2(ba, Atom::Int(idx as i128));
                 let fp = anf_mem(anf, MemOp::Focus, fargs);
-                let mut largs = Vec::new();
-                Vec::push(&mut largs, fp);
+                let mut largs = vec1(fp);
                 let lv = anf_mem(anf, MemOp::Load, largs);
                 (lv, rty)
             } else {
                 match(ba) {
                     Atom::Var(v) =>
-                        let mut path = Vec::new();
-                        Vec::push(&mut path, idx);
-                        let ps = emit_nums(path);
+                        let ps = emit_nums(vec1(idx));
                         let a = anf_let(anf, Rhs::Place(v, ps), rty);
                         (a, rty),
                     _ => abort_lower(String::from("field of non-var"))
@@ -2002,7 +1974,7 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
             // `&*v` (1 star) is a no-op reborrow; `&**r` (2 stars) does 1 `MemOp::Load`, etc.
             let mut k_st = 1;
             while({ k_st < stars }) {
-                let mut largs = Vec::new(); Vec::push(&mut largs, ra);
+                let mut largs = vec1(ra);
                 ra = anf_mem(anf, MemOp::Load, largs);
                 k_st = k_st + 1
             };
@@ -2017,7 +1989,7 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
             let (mut ra, _) = lower_expr(p, cx, le, fc, anf, es[0]);
             let mut k_st = 0;
             while({ k_st < stars }) {
-                let mut args = Vec::new(); Vec::push(&mut args, ra);
+                let mut args = vec1(ra);
                 ra = anf_mem(anf, MemOp::Load, args);
                 k_st = k_st + 1
             };
@@ -2037,8 +2009,7 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                 let use_int = match(esc) { Some((_, is_fl)) => not(is_fl), None => false };
                 if(not(use_int)) {
                     let res_st = node_store_ty(le, fc.file, n);
-                    let mut fps: Vec<usize> = Vec::new();
-                    Vec::push(&mut fps, resolve_store_ty(cx, le, est));
+                    let mut fps = vec1(resolve_store_ty(cx, le, est));
                     let res_resolved = resolve_store_ty(cx, le, res_st);
                     let no_e: Vec<usize> = Vec::new();
                     let cst = callable(&mut cx.s, &fps, res_resolved, &no_e, NONE);
@@ -2050,13 +2021,11 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                     match(u_res) {
                         Some((fid, fty, want_refs)) =>
                             let fa = anf_closure(anf, fid, Vec::new(), fty);
-                            let mut uargs: Vec<usize> = Vec::new();
-                            Vec::push(&mut uargs, es[0]);
+                            let mut uargs = vec1(es[0]);
                             lower_call_args_rec(p, cx, le, fc, anf, CallTarget::CFn(fa, fty), &uargs, 0, Vec::new(), Vec::new(), want_refs, rty),
                         None =>
                             let (ea, ety) = lower_expr(p, cx, le, fc, anf, es[0]);
-                            let mut args = Vec::new(); Vec::push(&mut args, Atom::Int(0i128)); Vec::push(&mut args, ea);
-                            let as_ = emit_atoms(args);
+                            let as_ = emit_atoms(vec2(Atom::Int(0i128), ea));
                             let a = anf_let(anf, Rhs::Prim(Prim::Int(IntOp::Sub, 0i128), as_), ety);
                             (a, ety)
                     }
@@ -2065,10 +2034,7 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                     match((ea, ety == le.int_ty)) {
                         (Atom::Int(v), true) => (Atom::Int(0i128 - v), ety),
                         _ =>
-                            let mut args = Vec::new();
-                            Vec::push(&mut args, Atom::Int(0i128));
-                            Vec::push(&mut args, ea);
-                            let as_ = emit_atoms(args);
+                            let as_ = emit_atoms(vec2(Atom::Int(0i128), ea));
                             let a = anf_let(anf, Rhs::Prim(Prim::Int(IntOp::Sub, 0i128), as_), ety);
                             (a, ety)
                     }
@@ -2091,8 +2057,7 @@ fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                 else if(not(src_fl) and { dst_fl }) { Prim::FloatAs(0, 0i128, 0i128) }
                 else if(src_fl and { not(dst_fl) }) { Prim::FloatAs(1, 0i128, 0i128) }
                 else { Prim::FloatAs(2, 0i128, 0i128) };
-            let mut args = Vec::new(); Vec::push(&mut args, va);
-            let as_ = emit_atoms(args);
+            let as_ = emit_atoms(vec1(va));
             let a = anf_let(anf, Rhs::Prim(prim, as_), rty);
             (a, rty)
         }
@@ -2165,9 +2130,7 @@ fn lower_borrow(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
                 if(own.len() > 0) { parse_int_lit(Tree::token_text(t, own[own.len() - 1])) as usize } else { 0 }
             } else { field_index(p, cx, le, base_st, Tree::token_text(t, tok)) };
             let fty = node_ty(p, cx, le, fc.file, target);
-            let mut fargs = Vec::new();
-            Vec::push(&mut fargs, ba);
-            Vec::push(&mut fargs, Atom::Int(idx as i128));
+            let mut fargs = vec2(ba, Atom::Int(idx as i128));
             let fp = anf_mem(anf, MemOp::Focus, fargs);
             (fp, emit_ty(Ty::Ref(fty)))
         }
@@ -2185,7 +2148,7 @@ fn lower_borrow(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
                 let (mut bp, _) = lower_expr(p, cx, le, fc, anf, base_n);
                 let mut dl = have_r - 1;
                 while({ dl > 0 }) {
-                    let mut la = Vec::new(); Vec::push(&mut la, bp);
+                    let mut la = vec1(bp);
                     bp = anf_mem(anf, MemOp::Load, la);
                     dl = dl - 1
                 };
@@ -2354,7 +2317,7 @@ fn lower_record(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
                                 match(bind_lookup(fc, lid)) {
                                     Some(b) =>
                                         if(b.is_cell) {
-                                            let mut la = Vec::new(); Vec::push(&mut la, Atom::Var(b.slot));
+                                            let mut la = vec1(Atom::Var(b.slot));
                                             anf_mem(anf, MemOp::Load, la)
                                         } else { Atom::Var(b.slot) },
                                     None => abort_at(p, fc.file, t.tokens[own[0]].start, String::from("record shorthand unbound local ") + fnm)
@@ -2460,18 +2423,14 @@ fn lower_binary(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
                 };
                 let rhs_st = node_store_ty(le, fc.file, es[1]);
                 let res_st = node_store_ty(le, fc.file, n);
-                let mut f_ps = Vec::new();
-                Vec::push(&mut f_ps, resolve_store_ty(cx, le, lhs_st));
-                Vec::push(&mut f_ps, resolve_store_ty(cx, le, rhs_st));
+                let mut f_ps = vec2(resolve_store_ty(cx, le, lhs_st), resolve_store_ty(cx, le, rhs_st));
                 let res_resolved = resolve_store_ty(cx, le, res_st);
                 let no_effs: Vec<usize> = Vec::new();
                 let call_st = callable(&mut cx.s, &f_ps, res_resolved, &no_effs, NONE);
                 match(resolve_method_call(p, cx, le, lhs_st, op, trait_hint, call_st)) {
                     Some((fid, fty, want_refs)) =>
                         let fa = anf_closure(anf, fid, Vec::new(), fty);
-                        let mut bargs: Vec<usize> = Vec::new();
-                        Vec::push(&mut bargs, es[0]);
-                        Vec::push(&mut bargs, es[1]);
+                        let mut bargs = vec2(es[0], es[1]);
                         lower_call_args_rec(p, cx, le, fc, anf, CallTarget::CFn(fa, fty), &bargs, 0, Vec::new(), Vec::new(), want_refs, rty),
                     None => abort_lower(String::from("direct: unresolved binary operator ") + op)
                 }
@@ -2480,10 +2439,7 @@ fn lower_binary(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
                 let (ra, _) = lower_expr(p, cx, le, fc, anf, es[1]);
                 match(lower_int_op(op)) {
                     Some(iop) =>
-                        let mut args = Vec::new();
-                        Vec::push(&mut args, la);
-                        Vec::push(&mut args, ra);
-                        let as_ = emit_atoms(args);
+                        let as_ = emit_atoms(vec2(la, ra));
                         let is_cmp = op == "<" or { op == "==" };
                         if(is_cmp) {
                             let ity = le.int_ty;
@@ -2500,9 +2456,7 @@ fn lower_binary(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
                                 else if(op == "<=") { (ra, la, IntOp::Lt, true) }
                                 else if(op == ">=") { (la, ra, IntOp::Lt, true) }
                                 else { (la, ra, IntOp::Eq, true) };
-                            let mut args = Vec::new();
-                            Vec::push(&mut args, a1); Vec::push(&mut args, a2);
-                            let as_ = emit_atoms(args);
+                            let as_ = emit_atoms(vec2(a1, a2));
                             let ity = le.int_ty;
                             let c = anf_let(anf, Rhs::Prim(Prim::Int(iop, 0i128), as_), ity);
                             let b = if(flip) { lower_i64_to_bool_inv(le, fc, anf, c, ity) } else { lower_i64_to_bool(le, fc, anf, c, ity) };
@@ -2722,7 +2676,7 @@ fn lower_call_args_rec(
                     let mut cur_st = resolve_store_ty(cx, le, raw_asty);
                     let mut rem = have_refs - first_want_refs;
                     while({ rem > 0 }) {
-                        let mut la = Vec::new(); Vec::push(&mut la, cur_a);
+                        let mut la = vec1(cur_a);
                         cur_a = anf_mem(anf, MemOp::Load, la);
                         if(cur_st != NONE and { cx.s.nodes[cur_st].k == T_REF }) {
                             let nxt = kid(&cx.s, cur_st, 0);
@@ -2866,8 +2820,7 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
             } else { None };
             match(n_opt) {
                 Some(nv) =>
-                    let mut cargs = Vec::new(); Vec::push(&mut cargs, Atom::Int(nv));
-                    let cas = emit_atoms(cargs);
+                    let cas = emit_atoms(vec1(Atom::Int(nv)));
                     let a = anf_let(anf, Rhs::Prim(Prim::Cast(-64i128, true), cas), rty);
                     (a, rty),
                 None => lower_call_args_rec(p, cx, le, fc, anf, CallTarget::CPrim(Prim::Fixed(4)), &args, 0, Vec::new(), Vec::new(), NONE, rty)
@@ -2884,8 +2837,7 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
                 match(resolve_method_call(p, cx, le, recv_st, mname, NONE, call_st)) {
                     Some((fid, fty, want_refs)) =>
                         let fa = anf_closure(anf, fid, Vec::new(), fty);
-                        let mut full_args: Vec<usize> = Vec::new();
-                        Vec::push(&mut full_args, recv_n);
+                        let mut full_args = vec1(recv_n);
                         let mut ai = 0;
                         while({ ai < args.len() }) { Vec::push(&mut full_args, args[ai]); ai = ai + 1 };
                         lower_call_args_rec(p, cx, le, fc, anf, CallTarget::CFn(fa, fty), &full_args, 0, Vec::new(), Vec::new(), want_refs, rty),
@@ -4082,8 +4034,7 @@ fn resolve_drop_fn(p: &Source, cx: &mut Cx, le: &mut LowerEnv, st: usize) -> Opt
                 k = k + 1
             };
             if(found == NONE) { None } else {
-                let mut ps: Vec<usize> = Vec::new();
-                Vec::push(&mut ps, reference(&mut cx.s, true, x));
+                let mut ps = vec1(reference(&mut cx.s, true, x));
                 let no_e: Vec<usize> = Vec::new();
                 let u = cx.s.unit;
                 let call_st = callable(&mut cx.s, &ps, u, &no_e, NONE);
@@ -4494,8 +4445,7 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
             match(scalar_bits_of_store(cx, le, fn_ty_store)) {
                 Some((bits, is_fl)) =>
                     if(not(is_fl)) {
-                        let mut cargs = Vec::new(); Vec::push(&mut cargs, v0);
-                        let cas = emit_atoms(cargs);
+                        let cas = emit_atoms(vec1(v0));
                         anf_let(&mut anf, Rhs::Prim(Prim::Cast(bits, true), cas), rty)
                     } else { v0 },
                 None => v0
@@ -4667,8 +4617,7 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
                 match(HashMap::get_mut(&mut le.ctors_of, &ow)) {
                     Some(v) => Vec::push(v, d),
                     None =>
-                        let mut v = Vec::new();
-                        Vec::push(&mut v, d);
+                        let mut v = vec1(d);
                         HashMap::insert(&mut le.ctors_of, ow, v); ()
                 }
             } else { () };
@@ -4692,10 +4641,7 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
         let bd = le.bool_decl;
         if(bd != NONE) {
             let tid = type_id_of(&mut le, bd);
-            let mut bargs: Vec<usize> = Vec::new();
-            Vec::push(&mut bargs, le.unit_ty);
-            Vec::push(&mut bargs, le.unit_ty);
-            let bargs_s = emit_ty_list(bargs);
+            let bargs_s = emit_ty_list(vec2(le.unit_ty, le.unit_ty));
             le.bool_ty = emit_ty(Ty::Data(tid, bargs_s));
             let bctors = ctors_of_type(&le, bd);
             let mut cdata: Vec<(usize, Span)> = Vec::new();
@@ -4705,9 +4651,7 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
                 let tag = ctor_tag_of(p, &mut le, cd);
                 if(p.decls[cd].name.as_str() == "Ok") { le.true_tag = tag }
                 else if(p.decls[cd].name.as_str() == "Err") { le.false_tag = tag } else { () };
-                let mut fts: Vec<usize> = Vec::new();
-                Vec::push(&mut fts, le.unit_ty);
-                let fs = emit_ty_list(fts);
+                let fs = emit_ty_list(vec1(le.unit_ty));
                 Vec::push(&mut cdata, (tag, fs));
                 bi = bi + 1
             };
@@ -4725,12 +4669,8 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
                 let stag = ctor_tag_of(p, &mut le, sctors[0]);
                 le.strref_tag = stag;
                 let usize_ty = emit_ty(Ty::Scalar(-64i128));
-                let mut fts: Vec<usize> = Vec::new();
-                Vec::push(&mut fts, usize_ty);
-                Vec::push(&mut fts, usize_ty);
-                let fs = emit_ty_list(fts);
-                let mut scdata: Vec<(usize, Span)> = Vec::new();
-                Vec::push(&mut scdata, (stag, fs));
+                let fs = emit_ty_list(vec2(usize_ty, usize_ty));
+                let mut scdata = vec1((stag, fs));
                 let sty = le.strref_ty;
                 HashMap::insert(&mut le.datas_done, sty, true);
                 let scs = emit_ctors(scdata);
@@ -4748,8 +4688,7 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
             let empty_ps: Vec<usize> = Vec::new();
             let main_call_st = callable(&mut cx.s, &empty_ps, mret, &host_effs, NONE);
             let (mid, mfty) = ensure_fn_at(p, cx, &mut le, main_decl, main_call_st);
-            let mut rm_arg_ps: Vec<usize> = Vec::new();
-            Vec::push(&mut rm_arg_ps, main_call_st);
+            let mut rm_arg_ps = vec1(main_call_st);
             let no_effs: Vec<usize> = Vec::new();
             let rm_call_st = callable(&mut cx.s, &rm_arg_ps, mret, &no_effs, NONE);
             let (rmid, rmfty) = ensure_fn_at(p, cx, &mut le, rm_decl, rm_call_st);
@@ -4779,8 +4718,7 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
                 let mut eanf = open_anf(0);
                 let mclo = anf_closure(&mut eanf, main_id, Vec::new(), main_fty);
                 let rmclo = anf_closure(&mut eanf, rmid, Vec::new(), rmfty);
-                let mut rargs = Vec::new(); Vec::push(&mut rargs, mclo);
-                let ras = emit_atoms(rargs);
+                let ras = emit_atoms(vec1(mclo));
                 let ebody = anf_tail(replace(&mut eanf, open_anf(0)), emit_tm(Tm::Tail(rmclo, ras)));
                 let (ecid, ehs) = close_clause(eoc, ebody);
                 push_fn_clause(&mut eofn, ecid, ehs);

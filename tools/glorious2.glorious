@@ -20,7 +20,7 @@ use stage2::core::exchange::{write as write_core};
 use stage2::direct::{lower_direct};
 use stage2::lower::types::{new_types};
 use stage2::lower::typed::{lowered};
-use stage2::native::{module_shards, Export};
+use stage2::native::{module_shards};
 
 const USAGE: &str = "usage: glorious2 core|native FILE.glorious [-o OUT] [--library DIR] [--stats]";
 
@@ -85,8 +85,7 @@ fn run_native(prog: &mut stage2::core::Program, ctors: &Vec<String>, links: &Vec
         Ok(Some(v)) => parse_pos_usize(v.as_str(), 16),
         _ => 16
     };
-    let exports: Vec<Export> = Vec::new();
-    let mut shards = match(module_shards(prog, ctors, &exports, n_shards)) {
+    let mut shards = match(module_shards(prog, ctors, n_shards)) {
         Ok(v) => v,
         Err(why) => fail(1i32, why.as_str()); Vec::new()
     };

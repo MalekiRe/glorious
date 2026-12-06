@@ -1007,6 +1007,31 @@ fn list_until(p: &mut P, closed: fn(&P) -> Bool, one: fn(&mut P) -> Bool) {
 }
 fn closed_gt(p: &P) -> Bool { is_o(p, 0, ">") }
 fn closed_brace(p: &P) -> Bool { is_p(p, 0, "}") }
+fn braced_until(p: &mut P, step: fn(&mut P)) {
+    if(expect_p(p, "{")) {
+        let mut going = true;
+        while({ going }) {
+            if(is_p(p, 0, "}") or { at_eof(p) }) { going = false } else {
+                let before = p.at;
+                step(p);
+                if(p.at == before) { going = false } else { () }
+            }
+        };
+        close(p, "}")
+    } else { () }
+}
+fn record_field_one(p: &mut P) -> Bool {
+    let fm = start(p);
+    if(expect_ident(p)) { if(accept_p(p, ":")) { expr(p); () } else { () } } else { () };
+    finish(p, fm, Kind::RecordField);
+    true
+}
+fn variant_one(p: &mut P) -> Bool {
+    let vm = start(p);
+    if(expect_ident(p)) { field_decls(p); () } else { () };
+    finish(p, vm, Kind::Variant);
+    true
+}
 
 // `<A, B>`, if written: types, or lifetimes (`Ref<'a, T>`).
 fn type_args(p: &mut P) {
@@ -1891,16 +1916,7 @@ fn parse_postfix(p: &mut P, no_block: Bool) -> i64 {
         else if(is_p(p, 0, "{")) {
             if((shape == S_NAME or { shape == S_QNAME }) and { looks_like_record_expr(p) }) {
                 bump(p);
-                let mut more = true;
-                while({ more }) {
-                    let before = p.at;
-                    if(is_p(p, 0, "}")) { more = false } else {
-                        let fm = start(p);
-                        if(expect_ident(p)) { if(accept_p(p, ":")) { expr(p); () } else { () } } else { () };
-                        finish(p, fm, Kind::RecordField);
-                        if(p.at == before or { not(accept_p(p, ",")) }) { more = false } else { () }
-                    }
-                };
+                list_until(p, closed_brace, record_field_one);
                 close(p, "}");
                 finish(p, m, Kind::RecordExpr);
                 shape = S_CALL
@@ -2519,16 +2535,7 @@ fn item_group_at(p: &mut P, m: Mark) -> Group {
         generics(p, false);
         where_clause(p);
         if(expect_p(p, "{")) {
-            let mut going = true;
-            while({ going }) {
-                if(is_p(p, 0, "}")) { going = false } else {
-                    let before = p.at;
-                    let vm = start(p);
-                    if(expect_ident(p)) { field_decls(p); () } else { () };
-                    finish(p, vm, Kind::Variant);
-                    if(p.at == before or { not(accept_p(p, ",")) }) { going = false } else { () }
-                }
-            };
+            list_until(p, closed_brace, variant_one);
             close(p, "}")
         } else { () };
         finish(p, m, Kind::Enum);
@@ -2948,17 +2955,7 @@ fn trait_decl(p: &mut P, m: Mark) -> Group {
             if(ok and { is_o(p, 0, "+") }) { bump(p) } else { going = false }
         }
     } else { () };
-    if(expect_p(p, "{")) {
-        let mut going = true;
-        while({ going }) {
-            if(is_p(p, 0, "}") or { at_eof(p) }) { going = false } else {
-                let before = p.at;
-                trait_member(p);
-                if(p.at == before) { going = false } else { () }
-            }
-        };
-        close(p, "}")
-    } else { () };
+    braced_until(p, trait_member);
     finish(p, m, Kind::Trait);
     Group { first: GroupKind::Trait, subject: false }
 }
@@ -3219,20 +3216,7 @@ fn impl_decl_body(p: &mut P) -> Group {
         expect_path(p);
         let tr = to_here(p, from);
         let is_use = tr.as_str() == "Use";
-        if(not(is_use) and { is_o(p, 0, "<") }) {
-            let am = start(p);
-            bump(p);
-            let mut going = true;
-            while({ going }) {
-                if(is_o(p, 0, ">")) { going = false } else {
-                    let before = p.at;
-                    if(cl(p, 0) == IDENT and { is_lifetime_text(tx(p, 0)) }) { leaf(p, Kind::LifetimeType) } else { parse_type(p); () };
-                    if(p.at == before or { not(accept_p(p, ",")) }) { going = false } else { () }
-                }
-            };
-            expect_o(p, ">");
-            finish(p, am, Kind::TypeArgs)
-        } else { () };
+        if(not(is_use)) { type_args(p) } else { () };
         finish(p, tm, Kind::PathType);
         if(is_use and { is_o(p, 0, "<") }) {
             bump(p);
@@ -3325,17 +3309,7 @@ fn impl_decl_body(p: &mut P) -> Group {
                     fail(p, "an implementation is for a type made with a name, a tuple, a function or a reference")
                 } else { () };
                 if(is_record(p, head.as_str())) { p.self_record = true } else { () };
-                if(expect_p(p, "{")) {
-                    let mut going = true;
-                    while({ going }) {
-                        if(is_p(p, 0, "}") or { at_eof(p) }) { going = false } else {
-                            let before = p.at;
-                            impl_member(p);
-                            if(p.at == before) { going = false } else { () }
-                        }
-                    };
-                    close(p, "}")
-                } else { () };
+                braced_until(p, impl_member);
                 Group { first: GroupKind::Impl, subject: false }
             }
         }

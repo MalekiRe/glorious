@@ -1811,29 +1811,6 @@ pub fn self_named(p: &Program) -> Vec<Bool> {
     out
 }
 
-// The numbers a function gives that builds a tuple of numbers from nothing
-// (`literalInts`).
-pub fn literal_ints(p: &Program, f: usize) -> Option<Vec<i128>> {
-    if(f >= p.fns.len()) { None } else {
-        let cs = p.fns[f];
-        if(cs.len != 1) { None } else {
-            match(p.tms[clause_at(p, cs, 0).body]) {
-                Tm::Let(Rhs::Construct(_, a), b) =>
-                    match(p.tms[b]) {
-                        Tm::Ret(_) =>
-                            let mut out = Vec::new();
-                            let mut ok = true;
-                            let mut k = 0;
-                            while({ ok and { k < a.len } }) { match(p.atoms[a.start + k]) { Atom::Int(x) => Vec::push(&mut out, x), _ => ok = false }; k = k + 1 };
-                            if(ok) { Some(out) } else { None },
-                        _ => None
-                    },
-                _ => None
-            }
-        }
-    }
-}
-
 // ---------------------------------------------------------------- callables given up (`releaseOf`)
 
 pub struct Release {
