@@ -12,11 +12,9 @@
 pub mod model;
 pub mod declare;
 pub mod infer;
-pub mod dicts;
 
 pub use model::{Store, NONE, show};
-pub use declare::{Cx, TErr, Dict, Site, DESTROY};
-pub use dicts::{impl_fn_name, dict_text, FnBounds, all_bounds, destroy_dict_in};
+pub use declare::{Cx, TErr};
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
@@ -27,7 +25,13 @@ use crate::front::names::model::{ftree};
 use crate::front::types::model::{find, subst, param, tuple, T_CON, T_TUPLE, T_REF, T_FN, T_PARAM, T_VAR, T_RIGID, T_LIFE, T_ASSOC};
 use crate::front::types::declare::{new_cx, collect_impls, fn_sig, impl_fn_sig, method_sig, trait_info, Sig, BoundI};
 use crate::front::types::infer::{check_fn, note_fn};
-use crate::front::types::dicts::{fn_needs, impl_needs};
+
+pub fn impl_fn_name(p: &Program, cx: &Cx, ii: usize, fname: &str) -> String {
+    let im = cx.impls[ii];
+    let tr_name = if(im.trait_decl != NONE) { clone(&p.decls[im.trait_decl].global) } else { String::new() };
+    let head = show(&cx.s, im.self_ty, false);
+    if(tr_name.len() > 0) { tr_name + "::" + fname + "@" + head.as_str() } else { head + "::" + fname }
+}
 
 // A program read and its names resolved (`front::names::load`), with the
 // prelude as the checker has it: each type of whole numbers' operations,
@@ -259,12 +263,6 @@ fn check_inner(p: &Program, record_hover: Bool) -> Cx {
             let sig = fn_sig(p, &mut cx, d);
             let name = if(kind == K_BLOCK_FN) { module_prefix(p, p.decls[d].home) + p.decls[d].global.as_str() + "0" } else { clone(&p.decls[d].global) };
             let module = p.decls[d].home;
-            // (What it is given: of `main`, and of a coercion, what is written.)
-            cx.own = if(cx.record_hover) {
-                let plain = p.decls[d].global.as_str() == "main" or { cx.coercions.contains(&d) };
-                let outer = if(p.decls[d].own_type.len() > 0) { crate::front::types::dicts::impl_param_count(p, d) } else { 0 };
-                fn_needs(p, &mut cx, sig, outer, not(plain))
-            } else { Vec::new() };
             check_fn(p, &mut cx, f, module, p.decls[d].node, name, sig, sig.self_ty, 0, 0, true)
         } else { () };
         d = d + 1
@@ -288,8 +286,6 @@ fn check_inner(p: &Program, record_hover: Bool) -> Cx {
             Vec::push(&mut cx.bounds, BoundI { subject: subject, trait_decl: tr, args: a, eq_start: es, eq_len: 0, callable: false });
             let name = String::from("%default:") + p.decls[tr].global.as_str() + "::" + p.decls[d].name.as_str();
             let st = sig.self_ty;
-            cx.own = Vec::new();
-            Vec::push(&mut cx.own, (tr, subject, a));
             check_fn(p, &mut cx, f, p.decls[d].home, p.decls[d].node, name, sig, st, given, 1, true)
         } else { () };
         d = d + 1
@@ -346,7 +342,6 @@ fn check_inner(p: &Program, record_hover: Bool) -> Cx {
         if(not(p.files[im.file].library) and { Tree::fn_body(ftree(p, im.file), node).is_some() }) {
             let sig = impl_fn_sig(p, &mut cx, j);
             let name = impl_fn_name(p, &cx, ii, Tree::name_text(ftree(p, im.file), node));
-            cx.own = if(cx.record_hover) { impl_needs(p, &mut cx, ii, sig) } else { Vec::new() };
             check_fn(p, &mut cx, im.file, im.module, node, name, sig, sig.self_ty, im.bstart, im.blen, false)
         } else { () };
         j = j + 1
@@ -367,7 +362,6 @@ pub fn check_library_item(p: &Program, cx: &mut Cx, decl: usize, impl_fn_idx: us
         if(Tree::fn_body(ftree(p, im.file), node).is_some()) {
             let sig = impl_fn_sig(p, cx, impl_fn_idx);
             let name = impl_fn_name(p, cx, ii, Tree::name_text(ftree(p, im.file), node));
-            cx.own = Vec::new();
             check_fn(p, cx, im.file, im.module, node, name, sig, sig.self_ty, im.bstart, im.blen, false)
         } else { () }
     } else if(decl != NONE) {
@@ -389,14 +383,11 @@ pub fn check_library_item(p: &Program, cx: &mut Cx, decl: usize, impl_fn_idx: us
                 Vec::push(&mut cx.bounds, BoundI { subject: subject, trait_decl: tr, args: a, eq_start: es, eq_len: 0, callable: false });
                 let name = String::from("%default:") + p.decls[tr].global.as_str() + "::" + p.decls[decl].name.as_str();
                 let st = sig.self_ty;
-                cx.own = Vec::new();
-                Vec::push(&mut cx.own, (tr, subject, a));
                 check_fn(p, cx, f, p.decls[decl].home, node, name, sig, st, given, 1, true)
             } else if((kind == K_FN or { kind == K_BLOCK_FN }) and { Tree::kind(ftree(p, f), node) == Kind::Fn }) {
                 let sig = fn_sig(p, cx, decl);
                 let name = clone(&p.decls[decl].global);
                 let module = p.decls[decl].home;
-                cx.own = Vec::new();
                 check_fn(p, cx, f, module, node, name, sig, sig.self_ty, 0, 0, true)
             } else { () }
         } else { () }

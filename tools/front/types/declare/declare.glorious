@@ -158,24 +158,6 @@ pub struct Cx {
     pub projs: Vec<Proj>,
     // The function's `const` parameters as values: name (of `names`), type.
     pub consts: Vec<(usize, usize)>,
-    // ---- what the elaborator is given (`dicts`). Of the function being
-    // checked, what it is given (`own`, by its type parameters, set before
-    // it is; `givens`, at its own types); each trait asked at a call, a type
-    // and the trait's arguments, and its dictionary once decided; the calls
-    // of it, the last made (`NONE` none).
-    pub own: Vec<(usize, usize, usize)>,
-    pub givens: Vec<(usize, usize, usize)>,
-    pub needs: Vec<(usize, usize, usize)>,
-    pub need_dicts: Vec<Option<Dict>>,
-    pub asks: Vec<Ask>,
-    pub last_ask: usize,
-    // Found: each call's (`Site`); of each function, what it is given by
-    // its name (each trait and the number of the type parameter it is of,
-    // `NONE` for a type made of them), and as the oracle shows it.
-    pub sites: Vec<Site>,
-    pub fn_bounds: Vec<(String, Vec<(String, usize)>)>,
-    pub fn_givens: Vec<Vec<(usize, usize, usize)>>,
-    pub out_bounds: Vec<String>,
     pub main_effs: Vec<usize>
 }
 
@@ -188,28 +170,6 @@ impl Use<[0, *]> for Pend {}
 // `NONE` for a name), what it gives `result`; where; whether settled.
 pub struct Proj { pub subject: usize, pub name: usize, pub index: usize, pub result: usize, pub at: usize, pub stmt: usize, pub done: Bool }
 impl Use<[0, *]> for Proj {}
-
-// How a value is destroyed, stage 1's `%Destroy`: a trait no program
-// declares.
-pub const DESTROY: usize = 999999999999;
-
-// A dictionary: the `k`th of what the function it is in is given, or an
-// implementation (`impl Tr for H`) with those its conditions are met by.
-pub enum Dict { Param(usize), Impl(String, Vec<Dict>) }
-
-// A call of the program's (its file and node, a `CallExpr`, `BinaryExpr`,
-// `PrefixExpr`, `IndexExpr` or qualified name; `at` the byte of the token
-// stage 1 knows it by), the function called as stage 1 names it (of a
-// trait's function, the implementation's, `Add<i64>::+@i64`, or `#k.i` the
-// `i`th function of the `k`th given), and the implementations it is given.
-pub struct Site { pub file: usize, pub node: usize, pub at: usize, pub callee: String, pub dicts: Vec<Dict> }
-
-// What is asked at a call while its body is read: of `start..start+len` of
-// `Cx::needs`, each a trait (`DESTROY`), a type and the trait's arguments
-// (a tuple); of a trait's function (`method`, its declaration; `NONE`
-// else) the first is its trait. The callee's declaration.
-pub struct Ask { pub file: usize, pub node: usize, pub at: usize, pub start: usize, pub len: usize, pub method: usize, pub callee: usize }
-impl Use<[0, *]> for Ask {}
 
 // Where a type is read: the module and file it is written in, the type
 // parameters in scope (by name, the type each stands for), `Self`, the trait
@@ -241,8 +201,7 @@ pub fn new_cx(p: &Program) -> Cx {
         let_log: Vec::new(), bind_log: Vec::new(), self_ty: NONE, ret_ty: NONE, gx_names: Vec::new(), gx_tys: Vec::new(),
         out_fns: Vec::new(), out_rows: Vec::new(), out_lets: Vec::new(), out_let_texts: Vec::new(), out_spans: Vec::new(), out_texts: Vec::new(), trial_failed: false, effs: Vec::new(), ref_mode: NONE, spread_arms: false, lazy: NONE, index_write: NONE, langs: Vec::new(),
         projs: Vec::new(), consts: Vec::new(),
-        own: Vec::new(), givens: Vec::new(), needs: Vec::new(), need_dicts: Vec::new(), asks: Vec::new(), last_ask: NONE,
-        sites: Vec::new(), fn_bounds: Vec::new(), fn_givens: Vec::new(), out_bounds: Vec::new(), main_effs: Vec::new()
+        main_effs: Vec::new()
     };
     // Each item's module.
     let mut m = 0;
