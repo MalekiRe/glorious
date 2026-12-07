@@ -10,7 +10,7 @@ use crate::stage2::core::{Program, Span, Atom, Rhs, Lay, Laid, Pat, Tm, Clause, 
 use crate::stage2::native::analysis::{
     NO, get_bool, mark_bool, sig_of, drop_of, clause_at, clause_binds, binds_count,
     for_clauses, walk_anf, tm_next, tm_uses, head_uses, each_tm_var, at_is,
-    same_laid, fn_size, named_at, cyclic_fns, refs, label_thunks_of, Effects
+    same_laid, fn_size, call_graph, refs, label_thunks_of, Effects
 };
 
 fn push_span<T: Use<[0, *]>>(dst: &mut Vec<T>, src: &Vec<T>) -> Span { let s = dst.len(); for_n(src.len()) { i => Vec::push(dst, src[i]) }; Span { start: s, len: src.len() } }
@@ -567,10 +567,10 @@ fn seed_opt(p: &Program, st: &mut OptState, f: usize) {
 }
 
 pub fn optimize_core(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed) -> Vec<Bool> {
-    let (nf, named) = (p.fns.len(), named_at(p));
+    let (nf, (_, cyclic, named, _)) = (p.fns.len(), call_graph(p, false));
     let was_once = map_n(nf) { i => named[i] == 1 };
     let mut st = OptState {
-        was_once: was_once, cyclic: cyclic_fns(p), labels: label_thunks_of(p),
+        was_once: was_once, cyclic: cyclic, labels: label_thunks_of(p),
         specs: Vec::new(), spec_ix: HashMap::new(), spec_next: Vec::new(),
         spec_depth: Vec::filled(nf, 0), visited: Vec::filled(nf, false), todo: Vec::new()
     };

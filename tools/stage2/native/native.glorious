@@ -10,9 +10,9 @@ pub mod runtime;
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
 use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, empty};
-use crate::stage2::native::analysis::{NO, key2, has, has2, put_in, sig_of, arity, drop_of, clause_at, Bound, clause_binds, binds_count, named_at, cyclic_fns};
-use crate::stage2::native::analysis::{Escapes, build_callers, escaping, escaping_params_with, written_params_with, Effects, effects_of, reached_fns};
-use crate::stage2::native::analysis::{quiet_fns, no_unwind_fns, diverging_fns_with, tm_uses, tm_next, each_tm_var, atoms_of, fn_size, refs, self_named, same_laid};
+use crate::stage2::native::analysis::{NO, key2, has, has2, put_in, sig_of, arity, drop_of, clause_at, Bound, clause_binds, binds_count, call_graph};
+use crate::stage2::native::analysis::{Escapes, escaping, escaping_params_with, written_params_with, Effects, effects_of, reached_fns};
+use crate::stage2::native::analysis::{effect_free_pair, diverging_fns_with, tm_uses, tm_next, each_tm_var, atoms_of, fn_size, refs, same_laid};
 use crate::stage2::native::analysis::{get_bool, mark_bool, vec_set_no, vec_get_no, Release, resumptions_of, label_thunks_of, not_owned_of, release_of, consumed_of, consume_plan};
 use crate::stage2::native::opt::{direct_arms, top_served, main_under, optimize_core};
 use crate::stage2::native::runtime::{declarations, decl_name};
@@ -85,7 +85,7 @@ struct Prog {
     direct: HashMap<usize, usize>, direct_set: Vec<Bool>, direct_takes: HashMap<usize, Span>,
     quiet: Vec<Bool>, no_unwind: Vec<Bool>, top: HashMap<usize, usize>,
     once: Vec<Bool>, loops: Vec<Bool>, cyclic: Vec<Bool>, rel: Release, label_thunks: Vec<Bool>,
-    outlives: HashMap<u128, Vec<usize>>, box_ix: HashMap<String, usize>,
+    outlives: HashMap<u128, Vec<Bool>>, box_ix: HashMap<String, usize>,
     int8: usize, unit: usize, nothing: usize, callable: usize, addr: usize
 }
 
@@ -409,7 +409,7 @@ fn load_tag(s: &mut St, q: &str, n: usize) -> String {
 struct Frame {
     fi: usize, slots: Vec<String>, lays: Span,
     known: HashMap<usize, (usize, String)>,
-    outlive: HashMap<usize, Bool>, resumptions: HashMap<usize, Bool>, consts: HashMap<usize, i128>,
+    outlive: Vec<Bool>, resumptions: HashMap<usize, Bool>, consts: HashMap<usize, i128>,
     leave_on: Bool, leave_join: String, leave_slot: String, ret_like: Bool, base: usize, consume: HashMap<usize, String>
 }
 
@@ -982,7 +982,7 @@ fn consume_env(s: &mut St, env: &str, c: &str) -> String {
     else { let g = ir_bind(s, ("getelementptr i8, ptr ", env, ", i64 1")); ir_bind_f(s, "givenup", ("select i1 ", c, ", ptr ", &g, ", ptr ", env)) }
 }
 fn gives_up(g: &Prog, fun: usize, env: &str, consume: &str) -> Bool {
-    not(consume.is_empty() or { consume == "false" } or { env == "null" }) and { if(fun != NO) { has(&g.rel.needs, fun) } else { g.rel.on } }
+    not(consume.is_empty() or { consume == "false" } or { env == "null" }) and { if(fun != NO) { bhas(&g.rel.needs, fun) } else { g.rel.on } }
 }
 fn release_if(s: &mut St, c: &str, line: String) {
     if(c == "true") { ir(s, &line) } else when(c != "false") { when_ir(s, c, "giveup", "kept") { s => ir(s, &line) } }
@@ -1007,7 +1007,7 @@ fn call(s: &mut St, p: &Program, g: &Prog, f: &Frame, fa: Atom, args: &Vec<Atom>
     let (lays, (fun, code, env0)) = (arg_lays(s, p, g, f, args), callee(s, f, fa));
     let (mut caps_from, mut env_size) = (0, NO);
     match(fa) {
-        Atom::Var(c) => when(known_of(f, c)) { (kf, e) => when(e.as_str() != "null" and { not(has(&f.outlive, c)) }) {
+        Atom::Var(c) => when(known_of(f, c)) { (kf, e) => when(e.as_str() != "null" and { not(bhas(&f.outlive, c)) }) {
             when(sig_of(p, kf)) { sg => let (_, sz, al) = caps_of(&laids_vec(p, sg.caps)); caps_from = caps_at(al); env_size = sz }
         } },
         _ => ()
@@ -1488,7 +1488,7 @@ fn caps_slot(s: &mut St, size: usize, align: usize) -> String {
 fn closure(s: &mut St, p: &Program, g: &Prog, f: &Frame, n: usize, fun: usize, caps: &Vec<Atom>) -> String {
     if(caps.len() == 0) { String::from("null") } else {
         let ls = match(sig_of(p, fun)) { Some(sg) => laids_vec(p, sg.caps), None => arg_lays(s, p, g, f, caps) };
-        let ((fields, size, align), on_stack) = (caps_of(&ls), not(has(&f.outlive, n)));
+        let ((fields, size, align), on_stack) = (caps_of(&ls), not(bhas(&f.outlive, n)));
         let env = if(not(on_stack)) { let e = ir_bind_f(s, "env", ("call ptr @glo3_env_alloc(i64 ", max1(size), ", i64 ", align, ")")); HashMap::insert(&mut s.f.heap_envs, clone(&e), true); e }
             else { let e = caps_slot(s, size, align); HashMap::insert(&mut s.f.stack_envs, clone(&e), true); e };
         for_n(min_u(fields.len(), caps.len())) { k =>
@@ -1639,7 +1639,7 @@ fn tm(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, n0: usize, ret: Laid, ou
                         let cv = atoms_of(p, caps);
                         let (env, nm) = (closure(s, p, g, f, n, fun, &cv), ir_fmt(("@f", fun)));
                         defer_code_store(s, q.as_str(), q.as_str(), nm.as_str()); store_ptr_at(s, env.as_str(), q.as_str(), 8);
-                        when(env.as_str() != "null" and { not(has(&f.outlive, n)) }) { link_slot_dep(s, q.as_str(), env.as_str()) };
+                        when(env.as_str() != "null" and { not(bhas(&f.outlive, n)) }) { link_slot_dep(s, q.as_str(), env.as_str()) };
                         when(env.as_str() != "null") { for_n(cv.len()) { j => match(cv[j]) { Atom::Var(v) => when(known_of(f, v)) { kn => when(kn.0 >= LABEL_BASE) { HashMap::push_at(&mut s.f.cap_labels, clone(&env), (j, kn.0)) } }, _ => () } } };
                         HashMap::insert(&mut f.known, n, (fun, env)); ()
                 };
@@ -1867,11 +1867,11 @@ fn cancel(s: &mut St, p: &Program, g: &Prog, f: &Frame, k: Atom) {
                 materialize_slot(s, env.as_str());
                 let d = drop_of(p, fun);
                 if(d != NO) { let st = call_drop_fn(s, p, g, fun, d, env.as_str()); unwind_if(s, st.as_str()) }
-                else when(env.as_str() != "null" and { has(&g.rel.owning, fun) }) {
+                else when(env.as_str() != "null" and { bhas(&g.rel.owning, fun) }) {
                     let (cf, _, _) = caps_of(&sig_caps(p, fun));
                     for_n(cf.len()) { j => when(HashMap::contains_key(&g.rel.owned, &key2(fun, j))) { let qa = at(s, env.as_str(), cf[j].0); release_slot(s, qa.as_str(), "true") } }
                 };
-                when(env.as_str() != "null" and { not(HashMap::contains_key(&s.f.stack_envs, &env)) } and { has(&g.rel.heap, fun) }) { release_env(s, env.as_str(), false, "") },
+                when(env.as_str() != "null" and { not(HashMap::contains_key(&s.f.stack_envs, &env)) } and { bhas(&g.rel.heap, fun) }) { release_env(s, env.as_str(), false, "") },
             None =>
                 let (fibers, simple) = (HashMap::len(&g.effects.resumed_at) > 0, has(&f.resumptions, c) or { p.drops.len() == 0 });
                 if(simple and { fibers or { g.rel.on } }) {
@@ -1891,11 +1891,11 @@ fn cancel(s: &mut St, p: &Program, g: &Prog, f: &Frame, k: Atom) {
 // ---------------------------------------------------------------- written in place
 
 fn may_need(g: &Prog, f: &Frame, fa: Atom) -> Bool {
-    match(fa) { Atom::Var(c) => match(known_of(f, c)) { Some((fun, _)) => has(&g.rel.needs, fun), None => true }, _ => false }
+    match(fa) { Atom::Var(c) => match(known_of(f, c)) { Some((fun, _)) => bhas(&g.rel.needs, fun), None => true }, _ => false }
 }
-fn outlive_for(g: &Prog, p: &Program, fi: usize, ci: usize, c: Clause, ret: Laid, ret_plain: Bool, np: usize, nc: usize) -> HashMap<usize, Bool> {
+fn outlive_for(g: &Prog, p: &Program, fi: usize, ci: usize, c: Clause, ret: Laid, ret_plain: Bool, np: usize, nc: usize) -> Vec<Bool> {
     match(HashMap::get(&g.outlives, &key2(fi, ci))) {
-        Some(ks) => let mut o: HashMap<usize, Bool> = HashMap::new(); for_n(ks.len()) { i => put_in(&mut o, ks[i]) }; o,
+        Some(ks) => clone(ks),
         None => escaping(&g.esc, p, &g.cyclic, fi, c, ret, ret_plain, np, nc)
     }
 }
@@ -1986,7 +1986,7 @@ fn inline_body(s: &mut St, p: &Program, g: &Prog, f: &Frame, gf: usize, env0: &s
     for_n(av.len()) { i => match(av[i]) { Atom::Var(v) => when(known_of(f, v)) { kn => HashMap::insert(&mut known, i, kn); () }, _ => () } };
     let cons_str = if(consume.is_empty()) { String::from("false") } else { String::from(consume) };
     let (consumed, env_key) = (consumed_of(&g.rel, gf, clone(&cons_str)), String::from(env0));
-    let env = if(has(&g.rel.heap, gf) and { cons_str.as_str() != "false" } and { env0 != "null" } and { not(HashMap::contains_key(&s.f.stack_envs, &env_key)) }) {
+    let env = if(bhas(&g.rel.heap, gf) and { cons_str.as_str() != "false" } and { env0 != "null" } and { not(HashMap::contains_key(&s.f.stack_envs, &env_key)) }) {
         let (_, size, align) = caps_of(&laids_vec(p, sg.caps));
         let e = caps_slot(s, size, align); copy_bytes(s, e.as_str(), env0, size, 8);
         let c = if(HashMap::contains_key(&s.f.heap_envs, &env_key) and { cons_str.as_str() == "true" }) { String::from("true") } else { on_heap(s, cons_str.as_str(), env0) };
@@ -2613,7 +2613,7 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, no_
     s.f = new_fn_st(); s.inlining = vec1(fi); s.shared = 0; s.f.reusing = true;
     s.dps_state = if(no_dps) { DpsState::Disabled } else { DpsState::Off };
     let ((np, nc), params, caps) = ((sg.params.len, sg.caps.len), laids_vec(p, sg.params), laids_vec(p, sg.caps));
-    let untag = nc > 0 and { has(&g.rel.tagged, fi) };
+    let untag = nc > 0 and { bhas(&g.rel.tagged, fi) };
     let mut ps = vec1(String::from(if(untag) { "ptr %envt" } else { "ptr %env" }));
     for_n(np) { j => let (attr, nm) = (fn_param_attr(p, g, fi, sg, j, params[j]), ir_fmt(("%a", j))); Vec::push(&mut ps, param_decl(p, params[j], nm.as_str(), attr.as_str())) };
     when(sret(p, sg.ret)) { ir_push(&mut ps, ("ptr noalias nonnull dereferenceable(", sg.ret.size, ") %out")) };
@@ -2639,11 +2639,11 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, no_
         when(j < fields.len()) { let a = at(s, "%env", fields[j].0); copy_bytes(s, slot.as_str(), a.as_str(), fields[j].1.size, fields[j].1.align) };
         Vec::push(&mut shared, slot)
     };
-    let told = untag and { has(&g.rel.owning, fi) } and { not(has(&g.rel.given, fi)) };
-    when(untag and { has(&g.rel.needs, fi) }) {
+    let told = untag and { bhas(&g.rel.owning, fi) } and { not(bhas(&g.rel.given, fi)) };
+    when(untag and { bhas(&g.rel.needs, fi) }) {
         ir(s, "%consumed0 = icmp ne i64 %envb, 0");
         when(told) { ir_entry(s, "%consumedS = alloca i1, align 1"); s.f.consumed_slot = true; ir(s, "store i1 %consumed0, ptr %consumedS, align 1") };
-        when(has(&g.rel.heap, fi)) { let cond = on_heap(s, "%consumed0", "%env"); release_if(s, cond.as_str(), String::from("call i1 @glo3_env_release(ptr %env)")) }
+        when(bhas(&g.rel.heap, fi)) { let cond = on_heap(s, "%consumed0", "%env"); release_if(s, cond.as_str(), String::from("call i1 @glo3_env_release(ptr %env)")) }
     };
     emit_br(s, "top"); label(s, "top");
     s.f.self_fi = fi; s.f.self_slots = slice_strs(&shared, 0, np); s.f.self_lays = sg.params;
@@ -2833,10 +2833,9 @@ pub fn module_shards_opts(p: &mut Program, ctor_names: &Vec<String>, n_shards: u
     let p: &Program = p;
     let mut bx: HashMap<String, usize> = HashMap::new();
     for_n(p.boxes.len()) { k => HashMap::insert(&mut bx, box_key(p, p.boxes[k].0), k); () };
-    let (callers, cyclic) = (build_callers(p), cyclic_fns(p));
-    let (esc, written, na) = (escaping_params_with(p, &callers, &cyclic), written_params_with(p, &callers), named_at(p));
-    let mut once: Vec<Bool> = Vec::with_capacity(na.len());
-    for_n(na.len()) { k => Vec::push(&mut once, na[k] == 1 or { bhas(&was_once, k) }) };
+    let (callers, cyclic, named, loops) = call_graph(p, true);
+    let (esc, written) = (escaping_params_with(p, &callers, &cyclic), written_params_with(p, &callers));
+    let once = map_n(named.len()) { k => named[k] == 1 or { bhas(&was_once, k) } };
     let asks_names = (has_main and { asks(p, 9, p.main) }) or { any_of(p.fns.len()) { k => let cs = p.fns[k]; any_of(cs.len) { c => asks(p, 9, clause_at(p, cs, c).body) } } };
     let (labels, mut reach) = (label_thunks_of(p), Vec::filled(p.fns.len(), false));
     when(entry != NO) { reached_fns(p, entry, &mut reach) };
@@ -2845,8 +2844,9 @@ pub fn module_shards_opts(p: &mut Program, ctor_names: &Vec<String>, n_shards: u
     for_n(dr.order.len()) { k => when(bhas(&reach, dr.order[k])) { when(HashMap::get(&dr.direct, &dr.order[k])) { x => bset(&mut reach, *x) } } };
     let ((rel, outlives), mut roots, mut direct_set) = (release_of(p, &esc, &effects, &labels, &reach, &cyclic), Vec::new(), Vec::filled(p.fns.len(), false));
     for_n(dr.order.len()) { k => when(HashMap::get(&dr.direct, &dr.order[k])) { x => Vec::push(&mut roots, *x); bset(&mut direct_set, *x) } };
+    let (quiet, no_unwind) = effect_free_pair(p, &roots);
     let g = Prog { esc: esc, written: written, asks_names: asks_names, cold: diverging_fns_with(p, &callers), effects: effects, direct: replace(&mut dr.direct, HashMap::new()), direct_set: direct_set, direct_takes: replace(&mut dr.takes, HashMap::new()),
-                   quiet: quiet_fns(p, &roots), no_unwind: no_unwind_fns(p, &roots), top: replace(&mut top_s.map, HashMap::new()), once: once, loops: self_named(p), cyclic: cyclic,
+                   quiet: quiet, no_unwind: no_unwind, top: replace(&mut top_s.map, HashMap::new()), once: once, loops: loops, cyclic: cyclic,
                    rel: rel, label_thunks: labels, outlives: outlives, box_ix: bx, int8: int8, unit: unit, nothing: nothing, callable: callable, addr: addr };
     module_from(p, &g, entry, &reach, ctor_names, n_shards, has_main, raw_exports)
 }
