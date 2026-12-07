@@ -1,0 +1,8 @@
+[package]
+name = "stage2"
+version = "0.1.0"
+entry = "stage2.glorious"
+description = "Stage 2 Glorious compiler library: Core IR, direct lowering, layouts, and LLVM IR codegen"
+
+[dependencies]
+front = { path = "../front" }

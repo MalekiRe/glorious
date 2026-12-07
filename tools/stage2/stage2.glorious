@@ -1,7 +1,9 @@
-// The back end of the compiler of stage 2: Core (`core`), direct effect-native
-// lowering from typed `front` (`direct`), typed layout/monomorph lowering
-// (`lower`), and native LLVM IR (`native`).
+// The back end and pure compiler library of Stage 2: Core (`core`), direct
+// effect-native lowering from typed `front` (`direct`), typed layout/monomorph
+// lowering (`lower`), native LLVM IR (`native`), and the pure compilation
+// pipeline (`compile`).
 pub mod core;
 pub mod direct;
 pub mod lower;
 pub mod native;
+pub mod compile;

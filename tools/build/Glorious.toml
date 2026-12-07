@@ -1,0 +1,9 @@
+[package]
+name = "build"
+version = "0.1.0"
+entry = "build.glorious"
+description = "glorious-build: Glorious packages, native object cache, and linker driver"
+
+[dependencies]
+front = { path = "../front" }
+stage2 = { path = "../stage2" }

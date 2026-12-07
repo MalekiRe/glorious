@@ -17,7 +17,7 @@
 // around it.
 
 use std::vec::{Vec};
-use crate::front::doc::{Doc, Docs};
+use super::doc::{Doc, Docs};
 use crate::front::lex::{lex, is_trivia};
 use crate::front::syntax::{Tree};
 

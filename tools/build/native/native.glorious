@@ -1,0 +1,237 @@
+// Native build driver (`tools/build/native`): owns shard hashing, object
+// caching, parallel `clang -c`, runtime library discovery (`libglorious_rt.a`),
+// ThinLTO / `lld`, `-Wl,--gc-sections`, and final linking.
+//
+// Depends on the pure compiler library (`stage2::compile`) in-process.
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use std::host::{Console, FileRead, FileWrite, FileList, Process, ProcessEnvironment, Clock,
+    eprintln, write_file, file_kind, env, run_process, monotonic};
+use crate::stage2::compile::{Compiled, compile_core, emit_ir_shards};
+
+fn hex_i64(v: i64) -> String {
+    let digits = "0123456789abcdef".as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(16);
+    let mut sh = 60i64;
+    while({ sh >= 0i64 }) {
+        let nib = int_and(int_shr(v, sh), 15i64) as usize;
+        Vec::push(&mut out, digits[nib]);
+        sh = sh - 4i64
+    };
+    match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from("0000000000000000") }
+}
+
+fn hash_shard(opt: &str, ir: &str) -> String {
+    let mut h1 = 1469598103934665603i64;
+    let mut h2 = 3735928559i64;
+    let ob = opt.as_bytes();
+    for_n(ob.len()) { i =>
+        let b = int(ob[i]);
+        h1 = int_wrapping_mul(int_xor(h1, b), 1099511628211i64);
+        h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64)
+    };
+    h1 = int_wrapping_mul(int_xor(h1, 255i64), 1099511628211i64);
+    h2 = int_wrapping_mul(int_xor(h2, 255i64), 6364136223846793005i64);
+    let ib = ir.as_bytes();
+    for_n(ib.len()) { i =>
+        let b = int(ib[i]);
+        h1 = int_wrapping_mul(int_xor(h1, b), 1099511628211i64);
+        h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64)
+    };
+    hex_i64(h1) + hex_i64(h2).as_str()
+}
+
+fn parse_pos_usize(s: &str, fallback: usize) -> usize {
+    let b = s.as_bytes();
+    if(b.len() == 0) { fallback } else {
+        let mut acc = 0;
+        let mut ok = true;
+        let mut i = 0;
+        while({ ok and { i < b.len() } }) {
+            let c = int(b[i]);
+            if(c >= 48 and { c <= 57 }) { acc = acc * 10 + ((c - 48) as usize) } else { ok = false };
+            i = i + 1
+        };
+        if(ok and { acc > 0 }) { acc } else { fallback }
+    }
+}
+
+pub fn stem_of(path: &str) -> String {
+    if(path.ends_with(".glorious")) { String::from(path.slice(0, path.len() - 9)) }
+    else { String::from(path) }
+}
+
+fn locate_runtime() -> String / {FileList, ProcessEnvironment} {
+    match(env(String::from("GLORIOUS_RT"))) {
+        Ok(Some(v)) => if(not(v.is_empty())) { v } else { String::from("runtime/libglorious_rt.a") },
+        _ => match(file_kind(String::from("runtime/libglorious_rt.a"))) {
+            Ok(_) => String::from("runtime/libglorious_rt.a"),
+            Err(_) =>
+                let vm_dir = match(env(String::from("GLORIOUS_VM_DIR"))) { Ok(Some(v)) => v, _ => String::from("vm/target/release") };
+                vm_dir + "/libglorious_vm.a"
+        }
+    }
+}
+
+// Compile a lowered `Compiled` unit to a native executable at `target`.
+pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Result<(), String>
+    / {Console, FileWrite, FileList, Process, ProcessEnvironment, Clock}
+{
+    let t2 = monotonic();
+    let n_shards = match(env(String::from("GLORIOUS_SHARDS"))) {
+        Ok(Some(v)) => parse_pos_usize(v.as_str(), 16),
+        _ => 16
+    };
+    let mut shards = match(emit_ir_shards(compiled, n_shards, false, false)) {
+        Ok(v) => v,
+        Err(why) => @link_compiled(Err(why))
+    };
+    let t_ir = monotonic();
+    let rt = locate_runtime();
+    let opt_flag = match(env(String::from("GLORIOUS_OPT"))) {
+        Ok(Some(v)) => if(v.as_str() == "0") { String::from("-O0") } else if(v.as_str() == "1") { String::from("-O1") } else { String::from("-O2") },
+        _ => String::from("-O2")
+    };
+    let use_thin_lto = match(env(String::from("GLORIOUS_LTO"))) {
+        Ok(Some(v)) => v.as_str() == "thin" or { v.as_str() == "1" },
+        _ => false
+    };
+    let cache_tag = if(use_thin_lto) { clone(&opt_flag) + "+thinlto" } else { clone(&opt_flag) };
+    let mut cache_hits: usize = 0;
+    let total_shards = shards.len();
+    let links = &compiled.links;
+    if(total_shards <= 1) {
+        let ir = if(total_shards == 1) { replace(&mut shards[0], String::new()) } else { String::new() };
+        let ll = String::from(target) + ".ll";
+        match(write_file(clone(&ll), String::into_bytes(ir))) { Ok(_) => (), Err(_) => @link_compiled(Err(String::from("glorious-build: cannot write .ll"))) };
+        let mut cc: Vec<String> = Vec::new();
+        Vec::push(&mut cc, clone(&opt_flag));
+        Vec::push(&mut cc, String::from("-Wno-override-module"));
+        Vec::push(&mut cc, ll);
+        Vec::push(&mut cc, clone(&rt));
+        Vec::push(&mut cc, String::from("-Wl,--gc-sections"));
+        Vec::push(&mut cc, String::from("-o"));
+        Vec::push(&mut cc, String::from(target));
+        for_n(links.len()) { li => Vec::push(&mut cc, clone(&links[li])) };
+        Vec::push(&mut cc, String::from("-lpthread"));
+        Vec::push(&mut cc, String::from("-ldl"));
+        Vec::push(&mut cc, String::from("-lm"));
+        match(run_process(String::from("clang"), replace(&mut cc, Vec::new()), Vec::new())) {
+            Ok(r) => when(r.code != 0i32) {
+                let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("clang failed") };
+                @link_compiled(Err(e))
+            },
+            Err(_) => @link_compiled(Err(String::from("glorious-build: cannot run clang")))
+        }
+    } else {
+        let cache_root = match(env(String::from("XDG_CACHE_HOME"))) {
+            Ok(Some(v)) => if(v.is_empty()) { String::from("/tmp/glorious2-obj") } else { v + "/glorious2-obj" },
+            _ => String::from("/tmp/glorious2-obj")
+        };
+        let mut mk_args: Vec<String> = Vec::new();
+        Vec::push(&mut mk_args, String::from("-p"));
+        Vec::push(&mut mk_args, clone(&cache_root));
+        let _ = run_process(String::from("mkdir"), mk_args, Vec::new());
+        let jobs = match(env(String::from("GLORIOUS_JOBS"))) {
+            Ok(Some(v)) => parse_pos_usize(v.as_str(), 12),
+            _ => match(env(String::from("JOBS"))) {
+                Ok(Some(v)) => parse_pos_usize(v.as_str(), 12),
+                _ => 12
+            }
+        };
+        let mut obj_files: Vec<String> = Vec::new();
+        let mut miss_seen: HashMap<String, Bool> = HashMap::new();
+        let mut miss_input = String::new();
+        let mut miss_count = 0;
+        for_n(total_shards) { si =>
+            let ir = replace(&mut shards[si], String::new());
+            let h = hash_shard(cache_tag.as_str(), ir.as_str());
+            let obj_path = clone(&cache_root) + "/" + h.as_str() + ".o";
+            let hit = match(file_kind(clone(&obj_path))) { Ok(_) => true, Err(_) => false };
+            if(hit) {
+                cache_hits = cache_hits + 1
+            } else when(not(HashMap::contains_key(&miss_seen, &h))) {
+                HashMap::insert(&mut miss_seen, clone(&h), true);
+                let ll_path = clone(&cache_root) + "/" + h.as_str() + ".ll";
+                match(write_file(ll_path, String::into_bytes(ir))) { Ok(_) => (), Err(_) => @link_compiled(Err(String::from("glorious-build: cannot write shard .ll"))) };
+                miss_input.push_str(h.as_str());
+                miss_input.push_str("\n");
+                miss_count = miss_count + 1
+            };
+            Vec::push(&mut obj_files, obj_path)
+        };
+        when(miss_count > 0) {
+            let lto_c = if(use_thin_lto) { " -flto=thin" } else { "" };
+            let sh_cmd = String::from("h=\"$1\"; d=\"") + cache_root.as_str()
+                + "\"; clang -c " + opt_flag.as_str() + lto_c
+                + " -Wno-override-module \"$d/$h.ll\" -o \"$d/$h.o.tmp.$$\" && mv \"$d/$h.o.tmp.$$\" \"$d/$h.o\" && rm -f \"$d/$h.ll\"";
+            let mut x_args: Vec<String> = Vec::new();
+            Vec::push(&mut x_args, String::from("-P"));
+            Vec::push(&mut x_args, jobs.to_string());
+            Vec::push(&mut x_args, String::from("-n"));
+            Vec::push(&mut x_args, String::from("1"));
+            Vec::push(&mut x_args, String::from("sh"));
+            Vec::push(&mut x_args, String::from("-c"));
+            Vec::push(&mut x_args, sh_cmd);
+            Vec::push(&mut x_args, String::from("_"));
+            match(run_process(String::from("xargs"), x_args, String::into_bytes(miss_input))) {
+                Ok(r) => when(r.code != 0i32) {
+                    let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("parallel clang failed") };
+                    @link_compiled(Err(e))
+                },
+                Err(_) => @link_compiled(Err(String::from("glorious-build: cannot run xargs")))
+            }
+        };
+        let mut cc: Vec<String> = Vec::new();
+        when(use_thin_lto) {
+            Vec::push(&mut cc, clone(&opt_flag));
+            Vec::push(&mut cc, String::from("-flto=thin"));
+            Vec::push(&mut cc, String::from("-fuse-ld=lld"));
+            Vec::push(&mut cc, String::from("-Wl,--thinlto-jobs=") + jobs.to_string().as_str());
+            Vec::push(&mut cc, String::from("-Wl,--thinlto-cache-dir=") + cache_root.as_str() + "/thinlto")
+        };
+        for_n(obj_files.len()) { oi => Vec::push(&mut cc, clone(&obj_files[oi])) };
+        Vec::push(&mut cc, clone(&rt));
+        Vec::push(&mut cc, String::from("-Wl,--gc-sections"));
+        Vec::push(&mut cc, String::from("-o"));
+        Vec::push(&mut cc, String::from(target));
+        for_n(links.len()) { li => Vec::push(&mut cc, clone(&links[li])) };
+        Vec::push(&mut cc, String::from("-lpthread"));
+        Vec::push(&mut cc, String::from("-ldl"));
+        Vec::push(&mut cc, String::from("-lm"));
+        match(run_process(String::from("clang"), replace(&mut cc, Vec::new()), Vec::new())) {
+            Ok(r) => when(r.code != 0i32) {
+                let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("clang link failed") };
+                @link_compiled(Err(e))
+            },
+            Err(_) => @link_compiled(Err(String::from("glorious-build: cannot run clang link")))
+        }
+    };
+    when(stats) {
+        let t_done = monotonic();
+        eprintln(str_cat(("glorious2: native breakdown: ir ", (t_ir - t2) / 1000000, " ms, clang+link ", (t_done - t_ir) / 1000000, " ms (", cache_hits, "/", total_shards, " cached)")).as_str())
+    };
+    Ok(())
+}
+
+// End-to-end in-process compile + native link for a single entry file.
+pub fn build_native(path: &str, library: &str, target: &str, stats: Bool) -> Result<(), (i32, String)>
+    / {Console, FileRead, FileWrite, FileList, Process, ProcessEnvironment, Clock}
+{
+    let mut compiled = match(compile_core(path, library, false)) {
+        Ok(c) => c,
+        Err(e) => @build_native(Err(e))
+    };
+    let t2 = monotonic();
+    match(link_compiled(&mut compiled, target, stats)) {
+        Ok(_) =>
+            when(stats) {
+                let nat_ms = (monotonic() - t2) / 1000000;
+                let tot = compiled.timings.front_ms + compiled.timings.lower_ms + nat_ms;
+                eprintln(str_cat(("glorious2: front ", compiled.timings.front_ms, " ms, direct+lower ", compiled.timings.lower_ms, " ms, native ", nat_ms, " ms; total ", tot, " ms")).as_str())
+            };
+            Ok(()),
+        Err(e) => Err((1i32, e))
+    }
+}

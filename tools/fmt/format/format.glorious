@@ -18,10 +18,11 @@
 // A file with syntax errors is formatted outside its items that have them;
 // those are written as they are, byte for byte.
 
+pub mod doc;
 pub mod emit;
 
 use std::vec::{Vec};
-use crate::front::doc::{Doc, Docs};
+use doc::{Doc, Docs};
 use crate::front::syntax::{Tree, Kind, parse};
 use emit::{Out, Gap, out, gap, split, sep, tok, skip, verbatim, nil, text, line, hard, cat, cat3, cats,
     nest, group, width, is_hard, has_comments, has_newline, has_mark, unmark, NONE, SPACE, LINE,

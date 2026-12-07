@@ -1,0 +1,117 @@
+// Pure compilation pipeline shared by the standalone compiler (`gloriousc`)
+// and the build tool (`tools/build`):
+//   source -> front (lex -> syntax -> names -> types -> uses)
+//          -> stage2::direct (Core IR + layouts)
+//          -> Core exchange text OR LLVM IR shard(s)
+//
+// Strictly pure compilation: no `Process` effect, no `clang`, no object cache,
+// no linker flags.
+
+use std::vec::{Vec};
+use std::host::{FileRead, FileList, Clock, monotonic};
+use crate::front::lex::{Kind as TokenKind};
+use crate::front::syntax::{Kind, Tree, each_own_tok};
+use crate::front::names::{Program as Source, said as names_said};
+use crate::front::types::{load, check_fast as check_types, said as types_said};
+use crate::front::uses::{check_uses_with, said as uses_said};
+use crate::stage2::core::{Program, new_program};
+use crate::stage2::core::exchange::{write as write_core};
+use crate::stage2::direct::{lower_direct_opts};
+use crate::stage2::native::{module_shards_opts};
+
+pub struct Timings {
+    pub front_ms: i64,
+    pub lower_ms: i64
+}
+
+pub struct Compiled {
+    pub program: Program,
+    pub ctors: Vec<String>,
+    pub links: Vec<String>,
+    pub timings: Timings
+}
+
+// Extract link library attributes declared in non-library sources (AST-based so
+// comments and string literals never trigger false positives).
+pub fn links_of(p: &Source) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for_n(p.files.len()) { f =>
+        let src = &p.files[f];
+        when(not(src.library)) {
+            let t = &src.tree;
+            for_n(t.nodes.len()) { n =>
+                when(t.nodes[n].kind == Kind::Attr) {
+                    let (mut is_link, mut saw_name, mut lib) = (false, false, String::new());
+                    each_own_tok(t, n) { i =>
+                        let s = Tree::token_text(t, i);
+                        if(s == "link") { is_link = true }
+                        else if(is_link and { s == "name" }) { saw_name = true }
+                        else when(saw_name and { lib.is_empty() } and { t.tokens[i].kind == TokenKind::Text } and { s.len() >= 2 }) {
+                            lib = String::from("-l") + s.slice(1, s.len() - 1)
+                        }
+                    };
+                    when(not(lib.is_empty()) and { not(out.contains(&lib)) }) { Vec::push(&mut out, lib) }
+                }
+            }
+        }
+    };
+    out
+}
+
+// Front-end check only: lex -> parse -> names -> types -> uses.
+pub fn check_only(path: &str, library: &str) -> Result<i64, String> / {FileRead, FileList, Clock} {
+    let t0 = monotonic();
+    let p = load(path, library);
+    let ns = names_said(&p);
+    if(ns.len() > 0) { Err(clone(&ns[0])) } else {
+        let mut cx = check_types(&p);
+        let ts = types_said(&p, &cx);
+        if(ts.len() > 0) { Err(clone(&ts[0])) } else {
+            let ux = check_uses_with(&p, &mut cx);
+            let us = uses_said(&p, &ux);
+            if(us.len() > 0) { Err(clone(&us[0])) } else { Ok((monotonic() - t0) / 1000000) }
+        }
+    }
+}
+
+// Full front-end + direct Core lowering (no codegen or external processes).
+pub fn compile_core(path: &str, library: &str, lib_mode: Bool) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
+    let t0 = monotonic();
+    let mut p = load(path, library);
+    let ns = names_said(&p);
+    if(ns.len() > 0) { Err((1i32, clone(&ns[0]))) } else {
+        let mut cx = check_types(&p);
+        let ts = types_said(&p, &cx);
+        if(ts.len() > 0) { Err((1i32, clone(&ts[0]))) } else {
+            let ux = check_uses_with(&p, &mut cx);
+            let us = uses_said(&p, &ux);
+            if(us.len() > 0) { Err((1i32, clone(&us[0]))) } else {
+                let t1 = monotonic();
+                let links = links_of(&p);
+                let mut d = lower_direct_opts(&mut p, &mut cx, lib_mode);
+                if(not(d.error.is_empty())) {
+                    Err((3i32, String::from("gloriousc: ") + d.error.as_str()))
+                } else {
+                    let t2 = monotonic();
+                    Ok(Compiled {
+                        program: replace(&mut d.program, new_program()),
+                        ctors: replace(&mut d.ctors, Vec::new()),
+                        links: links,
+                        timings: Timings { front_ms: (t1 - t0) / 1000000, lower_ms: (t2 - t1) / 1000000 }
+                    })
+                }
+            }
+        }
+    }
+}
+
+// Serialize Core IR exchange text.
+pub fn emit_core(c: &Compiled) -> String {
+    let none: Vec<usize> = Vec::new();
+    write_core(&c.program, &c.ctors, &none)
+}
+
+// Lower Core IR into LLVM IR shard(s).
+pub fn emit_ir_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool) -> Result<Vec<String>, String> {
+    module_shards_opts(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt)
+}

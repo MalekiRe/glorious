@@ -1,11 +1,15 @@
-// Checks of the layout engine `front::doc`: a few documents laid out at
+// Checks of the layout engine `fmt::format::doc`: a few documents laid out at
 // widths 20, 40 and 100 (what each should give is written above it), and a
 // document of some 50,000 nodes laid out at 20 and 100 (its size and a check
 // sum of each layout printed; `time` on the native program shows how long
 // it takes).
-mod front;
+mod fmt {
+    pub mod format {
+        pub mod doc;
+    }
+}
 
-use front::doc::{Doc, Docs};
+use fmt::format::doc::{Doc, Docs};
 
 fn call(d: &mut Docs, name: &str, args: Vec<Doc>) -> Doc {
     let n = Docs::text(d, name);
