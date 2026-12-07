@@ -91,7 +91,7 @@ impl Use<[0, 1]> for OpenBlock {}
 
 pub struct SFn {
     pub id: usize, pub core_id: usize, pub name: String,
-    pub export_kind: usize, pub export_sym: String, pub is_pub: Bool,
+    pub export_kind: usize, pub export_sym: String, pub is_pub: Bool, pub inline_hint: usize,
     pub params: Vec<usize>, pub ret_ty: STy, pub ret_tys: Vec<STy>,
     pub val_tys: Vec<STy>, pub insts: Vec<SInst>, pub blocks: Vec<SBlock>,
     pub args: Vec<usize>, pub sw_cases: Vec<(i64, usize)>,
@@ -115,7 +115,7 @@ pub fn new_sprog() -> SProg {
 
 pub fn new_sfn(id: usize, core_id: usize, name: String, ret_ty: STy) -> SFn {
     SFn {
-        id: id, core_id: core_id, name: name, export_kind: SNO, export_sym: String::new(), is_pub: false,
+        id: id, core_id: core_id, name: name, export_kind: SNO, export_sym: String::new(), is_pub: false, inline_hint: 0,
         params: Vec::new(), ret_ty: ret_ty, ret_tys: Vec::new(), val_tys: Vec::new(),
         insts: Vec::new(), blocks: Vec::new(), args: Vec::new(), sw_cases: Vec::new(),
         slots: Vec::new(), frame_bufs: Vec::new(), smem_bytes: 0

@@ -10,7 +10,7 @@ pub mod runtime;
 
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
-use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, EXP_C, empty, tm_next};
+use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, EXP_C, INLINE_DEFAULT, INLINE_ALWAYS, INLINE_NEVER, empty, tm_next};
 use crate::stage2::native::analysis::{NO, BitMap2, bm2_has, sig_of, arity, drop_of, clause_at, Bound, clause_binds, binds_count};
 use crate::stage2::native::analysis::{Escapes, escaping, escaping_params_with, written_params_with, Effects};
 use crate::stage2::native::analysis::{effect_free_pair, direct_abi_fns, diverging_fns_with, tm_uses, each_tm_var, atoms_of, fn_size, refs, same_laid};
@@ -2321,10 +2321,15 @@ fn names_through(p: &Program, g: &Prog, root: usize, gf: usize, d: usize) -> Boo
 fn small_fn(s: &St, p: &Program, g: &Prog, gf: usize) -> Bool {
     let bad = (contains_n(&s.inlining, gf) and { bhas(&g.cyclic, gf) }) or { s.inlining.len() > 30 } or { bhas(&g.cold, gf) } or { bhas(&g.loops, gf) } or { gf >= p.fns.len() };
     if(bad) { false } else {
-        let only = bhas(&g.once, gf);
-        let told = match(sig_of(p, gf)) { Some(sg) => any_of(sg.attrs.len) { z => not(p.texts[sg.attrs.start + z].is_empty()) }, None => false };
-        let root = if(s.inlining.len() > 0) { s.inlining[0] } else { gf };
-        fn_size(p, gf) <= 1 or { only and { s.shared == 0 } and { not(told) } } or { only and { names_through(p, g, root, gf, 4) } }
+        let ih = match(sig_of(p, gf)) { Some(sg) => sg.inline_hint, None => INLINE_DEFAULT };
+        if(ih == INLINE_NEVER) { false }
+        else if(ih == INLINE_ALWAYS and { not(bhas(&g.cyclic, gf)) } and { not(contains_n(&s.inlining, gf)) }) { true }
+        else {
+            let only = bhas(&g.once, gf);
+            let told = match(sig_of(p, gf)) { Some(sg) => any_of(sg.attrs.len) { z => not(p.texts[sg.attrs.start + z].is_empty()) }, None => false };
+            let root = if(s.inlining.len() > 0) { s.inlining[0] } else { gf };
+            fn_size(p, gf) <= 1 or { only and { s.shared == 0 } and { not(told) } } or { only and { names_through(p, g, root, gf, 4) } }
+        }
     }
 }
 fn args_match_lays(s: &mut St, p: &Program, f: &Frame, av: &Vec<Atom>, lays: &Vec<Laid>) -> Bool {
@@ -2620,7 +2625,7 @@ fn label_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, thunk: Atom, q: IrV
     };
     if(plain != NO or { local_gf != NO }) {
         let (is_loc, gf, r) = (local_gf != NO, if(local_gf != NO) { local_gf } else { plain }, gives_of(p, f, thunk, l));
-        let sg = match(sig_of(p, gf)) { Some(x) => x, None => Sig { known: false, params: empty(), caps: empty(), ret: l, ret_plain: false, attrs: empty() } };
+        let sg = match(sig_of(p, gf)) { Some(x) => x, None => Sig { known: false, params: empty(), caps: empty(), ret: l, ret_plain: false, attrs: empty(), inline_hint: INLINE_DEFAULT } };
         if(is_loc or { small_fn(s, p, g, gf) }) {
             let dummy = lazy_slot(s, callable_laid(g));
             when(g.rel.on) { ensure_alloc(s, dummy); let zc = b_null(s, IrTy::Clo); store_ty(s, zc, dummy, 8) };
@@ -3455,7 +3460,11 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, no_
     let has_sret = sret(p, sg.ret);
     when(has_sret) { Vec::push(&mut ps, (IrTy::Ptr, IrParamAttr { bits: int_or(int_or(PA_NOALIAS, PA_NONNULL), PA_NOCAPTURE), deref: sg.ret.size, align: 0, byval: 0, sret: 0 })) };
     s.f.body.n_params = ps.len();
-    let hint = if(bhas(&g.cold, fi)) { 2 } else if(bhas(&g.once, fi) or { bhas(&g.direct_set, fi) }) { 1 } else { 0 };
+    let hint = if(sg.inline_hint == INLINE_NEVER) { if(bhas(&g.cold, fi)) { 2 } else { 4 } }
+        else if(sg.inline_hint == INLINE_ALWAYS and { not(bhas(&g.cyclic, fi)) }) { 3 }
+        else if(bhas(&g.cold, fi)) { 2 }
+        else if(bhas(&g.once, fi) or { bhas(&g.direct_set, fi) }) { 1 }
+        else { 0 };
     let (entry_bb, unwind_bb) = (new_bb(s), new_bb(s));
     s.f.fn_unwind_bb = unwind_bb; s.f.unwind_to = unwind_bb; s.f.unwind_used = false;
     set_bb(s, entry_bb);

@@ -30,7 +30,8 @@ use crate::front::types::declare::{BoundI, fn_sig, impl_fn_sig, method_sig, ctor
 use crate::front::types::infer::{lang_fn, const_type, check_const_val};
 use crate::stage2::core::{
     Span, empty, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, Program, new_program,
-    push_span, tm_next, set_tm_next, EXP_C, EXP_GPU_KERNEL, EXP_SPIRV_COMPUTE, EXP_SPIRV_VERTEX, EXP_SPIRV_FRAGMENT
+    push_span, tm_next, set_tm_next, EXP_C, EXP_GPU_KERNEL, EXP_SPIRV_COMPUTE, EXP_SPIRV_VERTEX, EXP_SPIRV_FRAGMENT,
+    INLINE_DEFAULT, INLINE_ALWAYS, INLINE_NEVER
 };
 use crate::stage2::lower::{
     Types, Ty, Data, new_types, intern, list_of, add_data, ctor_fields_of,
@@ -49,7 +50,7 @@ effect CoreEmit {
     [1, 1] emit_nums(xs: Vec<usize>) -> Span
     [1, 1] emit_pairs(xs: Vec<(usize, usize)>) -> Span
     [1, 1] reserve_fn(name: String) -> usize
-    [1, 1] finish_fn_typed(id: usize, clauses: Vec<(usize, Vec<usize>)>, caps: Vec<usize>, params: Vec<usize>, ret: usize, param_refs: Span) -> ()
+    [1, 1] finish_fn_typed(id: usize, clauses: Vec<(usize, Vec<usize>)>, caps: Vec<usize>, params: Vec<usize>, ret: usize, param_refs: Span, inline_hint: usize) -> ()
     [1, 1] emit_ty(ty: Ty) -> usize
     [1, 1] emit_ty_list(xs: Vec<usize>) -> Span
     [1, 1] emit_data(d: Data) -> ()
@@ -113,7 +114,8 @@ fn anf_load(anf: &mut OpenAnf, ptr: Atom, elem_ty: usize) -> Atom / {CoreEmit} {
 fn anf_read_binding(anf: &mut OpenAnf, b: Binding) -> Atom / {CoreEmit} { if(b.is_cell) { anf_load(anf, Atom::Var(b.slot), b.ty) } else { Atom::Var(b.slot) } }
 fn anf_deref_n(anf: &mut OpenAnf, mut a: Atom, mut ty: usize, n: usize) -> (Atom, usize) / {CoreEmit} { for_n(n) { _ => ty = deref_ty(ty); a = anf_load(anf, a, ty) }; (a, ty) }
 
-fn close_fn_refs(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize, param_refs: Span) -> usize / {CoreEmit} { let OpenFn { id, clauses } = ofn; finish_fn_typed(id, clauses, caps, params, ret, param_refs); id }
+fn close_fn_hint(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize, param_refs: Span, inline_hint: usize) -> usize / {CoreEmit} { let OpenFn { id, clauses } = ofn; finish_fn_typed(id, clauses, caps, params, ret, param_refs, inline_hint); id }
+fn close_fn_refs(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize, param_refs: Span) -> usize / {CoreEmit} { close_fn_hint(ofn, caps, params, ret, param_refs, INLINE_DEFAULT) }
 fn close_fn(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize) -> usize / {CoreEmit} { close_fn_refs(ofn, caps, params, ret, empty()) }
 fn close_fn_ty(ofn: OpenFn, caps: Vec<usize>, params: Vec<usize>, ret: usize) -> (usize, usize) / {CoreEmit} { let ps_s = emit_ty_list(copy_vec(&params)); (close_fn(ofn, caps, params, ret), emit_ty(Ty::Fn(ps_s, ret))) }
 fn close_fn_clo(anf: &mut OpenAnf, ofn: OpenFn, cap_atoms: Vec<Atom>, cap_tys: Vec<usize>, params: Vec<usize>, ret: usize) -> (Atom, usize) / {CoreEmit} { let (fn_id, fty) = close_fn_ty(ofn, cap_tys, params, ret); (anf_closure(anf, fn_id, cap_atoms, fty), fty) }
@@ -1965,7 +1967,8 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
             };
             if(any_ref) { emit_ty_list(refs) } else { empty() }
         };
-        let _ = close_fn_refs(ofn, Vec::new(), param_tys, rty, param_refs); ()
+        let ih = inline_hint_of(t, node);
+        let _ = close_fn_hint(ofn, Vec::new(), param_tys, rty, param_refs, ih); ()
     };
     le.cur_rigids = prev_rigids; le.cur_params = prev_params; le.cur_self_ty = prev_self
 }
@@ -1998,7 +2001,7 @@ fn collect_boxes(p: &mut Program, c: &Cache) {
     for_n(p.main_lays.len) { k => Vec::push(&mut ls, p.laids[p.main_lays.start + k].lay) };
     tm_lays(p, p.main, &mut ls); p.boxes = boxes_of(p, c, &ls)
 }
-fn build_sig(p: &mut Program, t: &mut Types, c: &mut Cache, caps: &Vec<usize>, params: &Vec<usize>, ret: usize, param_refs: Span) -> Sig {
+fn build_sig(p: &mut Program, t: &mut Types, c: &mut Cache, caps: &Vec<usize>, params: &Vec<usize>, ret: usize, param_refs: Span, inline_hint: usize) -> Sig {
     let p_span = laids_of(p, t, c, params); let c_span = laids_of(p, t, c, caps);
     let r_laid = lay_of(p, t, c, ret); let rp = not(reaches(t, c, ret));
     let attrs = if(param_refs.len == 0) { empty() } else {
@@ -2016,7 +2019,7 @@ fn build_sig(p: &mut Program, t: &mut Types, c: &mut Cache, caps: &Vec<usize>, p
         };
         Span { start: start, len: params.len() }
     };
-    Sig { known: true, params: p_span, caps: c_span, ret: r_laid, ret_plain: rp, attrs: attrs }
+    Sig { known: true, params: p_span, caps: c_span, ret: r_laid, ret_plain: rp, attrs: attrs, inline_hint: inline_hint }
 }
 fn first_type_arg(t: &Types, ty: usize) -> usize { if(ty != NO and { ty < t.tys.len() }) { match(t.tys[ty]) { Ty::Data(_, ls) => if(ls.len > 0) { t.lists[ls.start] } else { NO }, _ => NO } } else { NO } }
 fn deref_core_ty(t: &Types, ref_ty: usize, fallback: usize) -> usize { if(ref_ty != NO and { ref_ty < t.tys.len() }) { match(t.tys[ref_ty]) { Ty::Ref(x) => x, _ => fallback } } else { fallback } }
@@ -2067,6 +2070,20 @@ fn gpu_attr_kind(t: &Tree, n: usize) -> usize {
         else when(s == "spirv_fragment") { k = EXP_SPIRV_FRAGMENT }
     };
     k
+}
+fn inline_hint_of(t: &Tree, fn_node: usize) -> usize {
+    let (mut cur, mut hint) = (fn_node, INLINE_DEFAULT);
+    while({ cur < t.parents.len() and { t.parents[cur] != NO } and { t.nodes[t.parents[cur]].kind == Kind::Attr } }) {
+        cur = t.parents[cur];
+        let mut saw_inline = false;
+        each_own_tok(t, cur) { ti =>
+            let s = Tree::token_text(t, ti);
+            if(s == "inline") { saw_inline = true }
+            else if(saw_inline and { s == "always" }) { hint = INLINE_ALWAYS }
+            else when(saw_inline and { s == "never" }) { hint = INLINE_NEVER }
+        }
+    };
+    hint
 }
 fn collect_c_export_names(p: &Source) -> HashMap<usize, (String, usize)> {
     let mut out: HashMap<usize, (String, usize)> = HashMap::new();
@@ -2220,8 +2237,8 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
         emit_atoms(xs) => push_span(&mut prog.atoms, &xs), emit_nums(xs) => push_span(&mut prog.nums, &xs), emit_pairs(xs) => push_span(&mut prog.pairs, &xs),
         reserve_fn(name) =>
             let id = prog.fns.len(); Vec::push(&mut prog.fns, empty()); Vec::push(&mut prog.names, name);
-            Vec::push(&mut prog.sigs, Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 0 }, ret_plain: false, attrs: empty() }); id,
-        finish_fn_typed(id, clauses, caps, params, ret, param_refs) =>
+            Vec::push(&mut prog.sigs, Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 0 }, ret_plain: false, attrs: empty(), inline_hint: INLINE_DEFAULT }); id,
+        finish_fn_typed(id, clauses, caps, params, ret, param_refs, inline_hint) =>
             let cs_start = prog.nums.len();
             for_n(clauses.len()) { ci =>
                 let cpair = &clauses[ci]; let (cid, step_tys) = (cpair.0, &cpair.1); Vec::push(&mut prog.nums, cid);
@@ -2233,7 +2250,7 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
                 Vec::replace(&mut prog.clauses, cid, Clause { pats: cl.pats, body: cl.body, lays: lays, plain: plain }); ()
             };
             Vec::replace(&mut prog.fns, id, Span { start: cs_start, len: clauses.len() });
-            let sg = build_sig(&mut prog, &mut types, &mut cache, &caps, &params, ret, param_refs); Vec::replace(&mut prog.sigs, id, sg); (),
+            let sg = build_sig(&mut prog, &mut types, &mut cache, &caps, &params, ret, param_refs, inline_hint); Vec::replace(&mut prog.sigs, id, sg); (),
         emit_ty(ty) => intern(&mut types, ty), emit_ty_list(xs) => list_of(&mut types, &xs),
         emit_data(d) => add_data(&mut types, d), emit_ctors(xs) => push_span(&mut types.ctors, &xs),
         emit_static(bytes) =>

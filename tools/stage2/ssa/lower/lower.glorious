@@ -992,7 +992,7 @@ pub fn lower_to_ssa_prepared(p: &Program, pm: &PreparedBase, lib_mode: Bool) -> 
         while({ todo.len() > 0 }) {
             when(Vec::pop(&mut todo)) { (core_fn, sid) =>
                 let sg = match(sig_of(p, core_fn)) {
-                    Some(s) => s, None => Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 1 }, ret_plain: false, attrs: empty() }
+                    Some(s) => s, None => Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 1 }, ret_plain: false, attrs: empty(), inline_hint: 0 }
                 };
                 // Preserve `ret_ty` on placeholder so direct self-recursion sees the real return type!
                 let saved_rty = sp.fns[sid].ret_ty;

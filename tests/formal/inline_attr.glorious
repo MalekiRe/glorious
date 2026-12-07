@@ -1,0 +1,38 @@
+// Tests `#[inline(always)]` and `#[inline(never)]` on free functions,
+// multi-clause helpers, and impl methods across LLVM, x86-64, and C99.
+use std::host::{Console, println};
+
+#[inline(always)]
+fn add_fast(a: i64, b: i64) -> i64 { a + b }
+
+#[inline(never)]
+fn cold_mul(a: i64, b: i64) -> i64 { a * b }
+
+#[inline(always)]
+fn pick(cond: Bool, a: i64, b: i64) -> i64 {
+    if(cond) { a } else { b }
+}
+
+trait Calc {
+    fn step(self: &Self, x: i64) -> i64;
+    fn slow(self: &Self, x: i64) -> i64;
+}
+
+struct Scale { k: i64 }
+
+impl Calc for Scale {
+    #[inline(always)]
+    fn step(self: &Scale, x: i64) -> i64 { x + self.k }
+
+    #[inline(never)]
+    fn slow(self: &Scale, x: i64) -> i64 { x * self.k }
+}
+
+fn main() / {Console} {
+    let s = Scale { k: 5i64 };
+    let a = add_fast(10i64, 20i64);
+    let b = cold_mul(3i64, 4i64);
+    let c = pick(a > b, s.step(a), s.slow(b));
+    let d = s.slow(b);
+    println(str_cat((a, " ", b, " ", c, " ", d)).as_str())
+}

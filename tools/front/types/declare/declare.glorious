@@ -571,7 +571,7 @@ fn read_impl(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize) {
                 let index = cx.impls.len();
                 Vec::push(&mut cx.impls, ImplI { trait_decl: tr, gstart: gs, glen: gl, self_ty: self_ty, args: args, eq_start: eq_start, eq_len: cx.eqs.len() - eq_start, bstart: bstart, blen: blen, file: file, node: n, module: module });
                 when(tr != NONE) { HashMap::push_at(&mut cx.impls_of, tr, index) };
-                each_kid(t, n) { c => when(t.nodes[c].kind == Kind::Fn) { Vec::push(&mut cx.impl_fns, (index, c)) } }
+                each_kid(t, n) { c => let ic = Tree::inner_item(t, c); when(t.nodes[ic].kind == Kind::Fn) { Vec::push(&mut cx.impl_fns, (index, ic)) } }
             }
         }
     }

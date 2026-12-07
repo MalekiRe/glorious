@@ -11,7 +11,7 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
-use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, EXP_C, empty, tm_next};
+use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, EXP_C, INLINE_DEFAULT, INLINE_ALWAYS, INLINE_NEVER, empty, tm_next};
 use crate::stage2::native::analysis::{
     NO, sig_of, drop_of, clause_at, clause_binds,
     Escapes, escaping_mh, make_has_drop, escaping_params_with, Effects, atoms_of, same_laid,
@@ -1927,7 +1927,7 @@ fn emit_cell_scope(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, 
         Atom::Var(c) => match(HashMap::get(&fr.known, &c)) {
             Some(kn) =>
                 let (fun, env) = *kn;
-                if(cx.inline_small and { can_inline_small(p, g, fc, fun, 24) }) {
+                if(can_inline_small(p, g, fc, fun, cx.inline_small, 24)) {
                     emit_inline_call_slots(cx, fc, p, g, fr, fun, env, Vec::from_array([rslot]), dst, "")
                 } else { false },
             None => false
@@ -2496,10 +2496,13 @@ fn emit_inline_tail(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg,
     when(fc.inline_stack.len() >= 6 or { fc.f.blocks.len() >= 256 } or { fc.f.insts.len() >= 4096 }) { return(false, @emit_inline_tail) };
     let c = match(fa) { Atom::Var(v) => v, Atom::Int(_) => return(false, @emit_inline_tail) };
     let (fun, env) = match(HashMap::get(&fr.known, &c)) { Some(kn) => *kn, None => return(false, @emit_inline_tail) };
-    when(fun == fc.self_fi or { contains_n(&fc.inline_stack, fun) } or { fun >= p.fns.len() } or { not(fun < g.named.len() and { g.named[fun] == 1 }) }) {
+    let sg = match(sig_of(p, fun)) { Some(x) => x, None => return(false, @emit_inline_tail) };
+    when(sg.inline_hint == INLINE_NEVER) { return(false, @emit_inline_tail) };
+    let forced = sg.inline_hint == INLINE_ALWAYS and { fun < g.cyclic.len() } and { not(g.cyclic[fun]) };
+    let once_ok = fun < g.named.len() and { g.named[fun] == 1 };
+    when(fun == fc.self_fi or { contains_n(&fc.inline_stack, fun) } or { fun >= p.fns.len() } or { not(once_ok or { forced }) }) {
         return(false, @emit_inline_tail)
     };
-    let sg = match(sig_of(p, fun)) { Some(x) => x, None => return(false, @emit_inline_tail) };
     let (np, nc) = (sg.params.len, sg.caps.len);
     when(av.len() != np) { return(false, @emit_inline_tail) };
     let (params, caps) = (laids_vec(p, sg.params), laids_vec(p, sg.caps));
@@ -2526,14 +2529,22 @@ fn emit_inline_tail(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg,
     true
 }
 
-fn can_inline_small(p: &Program, g: &FullProg, fc: &FnCtx, fun: usize, max_tms: usize) -> Bool {
-    when(fc.inline_stack.len() >= 4 or { fc.f.blocks.len() >= 128 } or { fc.f.insts.len() >= 2048 }
-         or { fun == fc.self_fi } or { contains_n(&fc.inline_stack, fun) }
-         or { fun >= p.fns.len() } or { g.cyclic[fun] } or { p.fns[fun].len == 0 } or { p.fns[fun].len > 2 }) { return(false, @can_inline_small) };
+fn can_inline_small(p: &Program, g: &FullProg, fc: &FnCtx, fun: usize, allow_heur: Bool, max_tms: usize) -> Bool {
+    when(fun == fc.self_fi or { contains_n(&fc.inline_stack, fun) } or { fun >= p.fns.len() } or { g.cyclic[fun] } or { p.fns[fun].len == 0 }) {
+        return(false, @can_inline_small)
+    };
+    let ih = match(sig_of(p, fun)) { Some(sg) => sg.inline_hint, None => INLINE_DEFAULT };
+    when(ih == INLINE_NEVER) { return(false, @can_inline_small) };
+    let forced = ih == INLINE_ALWAYS;
+    when(not(forced) and { not(allow_heur) }) { return(false, @can_inline_small) };
+    let (max_depth, max_bb, max_in, max_cl, lim) = if(forced) { (8usize, 512usize, 6144usize, 4usize, 64usize) } else { (4usize, 128usize, 2048usize, 2usize, max_tms) };
+    when(fc.inline_stack.len() >= max_depth or { fc.f.blocks.len() >= max_bb } or { fc.f.insts.len() >= max_in } or { p.fns[fun].len > max_cl }) {
+        return(false, @can_inline_small)
+    };
     let mut cnt = 0usize;
     for_n(p.fns[fun].len) { ci =>
         let mut t = clause_at(p, p.fns[fun], ci).body;
-        while({ t != NO and { cnt <= max_tms } }) {
+        while({ t != NO and { cnt <= lim } }) {
             let bad = match(p.tms[t]) {
                 Tm::Handle(_, _, _, _, _) => true, Tm::HandleTail(_, _, _, _) => true,
                 Tm::Label(_, _) => true, Tm::LabelTail(_) => true,
@@ -2546,7 +2557,7 @@ fn can_inline_small(p: &Program, g: &FullProg, fc: &FnCtx, fun: usize, max_tms: 
             cnt = cnt + 1; t = tm_next(p, t)
         }
     };
-    cnt <= max_tms
+    cnt <= lim
 }
 
 fn emit_inline_call_slots(
@@ -2585,10 +2596,9 @@ fn emit_inline_call_slots(
 }
 
 fn emit_inline_call(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, fa: Atom, av: &Vec<Atom>, out_ptr: usize, cons: &str) -> Bool / {FullErr} {
-    when(not(cx.inline_small)) { return(false, @emit_inline_call) };
     let c = match(fa) { Atom::Var(v) => v, Atom::Int(_) => return(false, @emit_inline_call) };
     let (fun, env) = match(HashMap::get(&fr.known, &c)) { Some(kn) => *kn, None => return(false, @emit_inline_call) };
-    when(not(can_inline_small(p, g, fc, fun, 24))) { return(false, @emit_inline_call) };
+    when(not(can_inline_small(p, g, fc, fun, cx.inline_small, 24))) { return(false, @emit_inline_call) };
     let sg = match(sig_of(p, fun)) { Some(x) => x, None => return(false, @emit_inline_call) };
     let params = laids_vec(p, sg.params);
     when(av.len() != params.len()) { return(false, @emit_inline_call) };
@@ -2736,6 +2746,7 @@ fn emit_clauses(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fi:
 
 fn emit_core_fn_build(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, sid: usize, sg: Sig) -> SFn / {FullErr} {
     let mut sf = new_sfn(sid, fi, str_cat(("f", fi)), STy::I32);
+    sf.inline_hint = sg.inline_hint;
     let bb0 = sfn_block(&mut sf);
     let ep = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, ep);
     let op = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, op);

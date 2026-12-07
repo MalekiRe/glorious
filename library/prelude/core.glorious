@@ -9,6 +9,7 @@ let true: Result<(), ()> = Ok(());
 let false: Result<(), ()> = Err(());
 
 // Matching is applying a pattern callable: its clauses are the arms.
+#[inline(always)]
 fn match<S, R, F, E: EffectRow>(subject: S, arms: F) -> R / E
 where
     F: Fn<(S,), Output = R, Effects = E> + Use<[1, 1]>,
@@ -20,6 +21,7 @@ where
 // `Option` and `Bool`) is expected — driving `if`, `else`, `and`, `or`, `not`, `when`,
 // and `while` through Glorious's general coercion mechanism.
 coerce branch_result
+#[inline(always)]
 fn branch_result<Found, Miss>(
     cond: fn(
         fn(Found) -> Result<Found, Miss>,
@@ -39,6 +41,7 @@ where Found: Use<[1, 1]>, Miss: Use<[1, 1]> {
 // failure it gives the body back: it was not run, so whatever it captured is
 // still there to be used. The body runs in an environment of its own (`Env`),
 // and performs what `if` does.
+#[inline(always)]
 fn if<'e, Env, Found, Miss, Out, Body, E: EffectRow>(
     condition: Result<Found, Miss>,
     body: Body
@@ -60,6 +63,7 @@ where
 // `if`, that is the body that was not run, given to run in an environment
 // too, so the fallback runs in its place, over what it captured.
 infixr 1 else
+#[inline(always)]
 fn else<'e, Env, Out, Miss, Fallback, E: EffectRow>(
     value: Result<Out, Miss>,
     fallback: Fallback
@@ -79,6 +83,7 @@ where
 // Any failure can be forgotten: a `Result` is an `Option` wherever one is
 // expected, and what failed is dropped.
 coerce option
+#[inline(always)]
 fn option<T, U>(value: Result<T, U>) -> Option<T> where T: Use<[1, 1]> {
     match(value) {
         Ok(result) => Ok(result),
@@ -89,6 +94,7 @@ fn option<T, U>(value: Result<T, U>) -> Option<T> where T: Use<[1, 1]> {
 // The right operands of `and` and `or` are callables, run only when needed.
 // That of `and` is given what the left one found, as the body of an `if` is.
 infixl 3 and
+#[inline(always)]
 fn and<Found, Miss, Out, Right, E: EffectRow>(
     left: Result<Found, Miss>,
     right: Right
@@ -110,6 +116,7 @@ where
 // `if(a) { .. } or { if(b) { .. } } else { .. }` is a chain of alternatives
 // over what the first body captured.
 infixl 2 or
+#[inline(always)]
 fn or<'e, Env, Found, Miss, Miss2, Right, E: EffectRow>(
     left: Result<Found, Miss>,
     right: Right
@@ -128,6 +135,7 @@ where
 }
 
 prefix 8 not
+#[inline(always)]
 fn not<Found, Miss>(value: Result<Found, Miss>) -> Result<Miss, Found>
 where Found: Use<[1, 1]>, Miss: Use<[1, 1]> {
     match(value) {
@@ -138,6 +146,7 @@ where Found: Use<[1, 1]>, Miss: Use<[1, 1]> {
 
 // Run `body` when `condition` succeeds (a `Bool`, `Option`, `Result`, or `is`),
 // handing it what succeeded, and give `()` either way.
+#[inline(always)]
 fn when<Found, Miss, Body, E: EffectRow>(
     condition: Result<Found, Miss>,
     body: Body
@@ -153,11 +162,13 @@ where
 }
 
 // `Some(val)` when `cond` holds, `None` otherwise.
+#[inline(always)]
 fn some_if<T>(cond: Bool, val: T) -> Option<T> {
     match(cond) { Ok(_) => Some(val), Err(_) => discard(val); None }
 }
 
 // Pair two options when both are present.
+#[inline(always)]
 fn opt_both<A, B>(a: Option<A>, b: Option<B>) -> Option<(A, B)> {
     match(a) {
         Some(x) => match(b) { Some(y) => Some((x, y)), None => discard(x); None },

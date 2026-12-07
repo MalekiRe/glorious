@@ -6,7 +6,7 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
-use crate::stage2::core::{Program, Span, Atom, Rhs, Lay, Laid, Pat, Tm, Clause, Sig, empty, push_tm, push_span, tm_next, set_tm_next};
+use crate::stage2::core::{Program, Span, Atom, Rhs, Lay, Laid, Pat, Tm, Clause, Sig, INLINE_DEFAULT, INLINE_ALWAYS, INLINE_NEVER, empty, push_tm, push_span, tm_next, set_tm_next};
 use crate::stage2::native::analysis::{
     NO, set_at, get_bool, mark_bool, sig_of, drop_of, clause_at, clause_binds, binds_count,
     for_clauses, walk_anf, tm_uses, head_uses, each_tm_var, at_is,
@@ -59,7 +59,7 @@ pub struct TopServed { pub map: HashMap<usize, usize>, pub ops: Vec<usize> }
 
 pub fn prepare_handlers(p: &mut Program, eff: &Effects) -> (Direct, TopServed) {
     let (sites, n) = (all_handle_sites(p), p.fns.len());
-    while({ p.sigs.len() < n }) { Vec::push(&mut p.sigs, Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 0 }, ret_plain: false, attrs: empty() }) };
+    while({ p.sigs.len() < n }) { Vec::push(&mut p.sigs, Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 0 }, ret_plain: false, attrs: empty(), inline_hint: INLINE_DEFAULT }) };
     while({ p.names.len() < n }) { Vec::push(&mut p.names, String::new()) };
     let (mut direct, mut takes, mut order, mut ops) = (HashMap::new(), HashMap::new(), Vec::new(), Vec::new());
     for_n(sites.len()) { si =>
@@ -90,7 +90,7 @@ pub fn prepare_handlers(p: &mut Program, eff: &Effects) -> (Direct, TopServed) {
                                 Vec::push(&mut p.clauses, Clause { pats: c.pats, body: bodies[ci], lays: c.lays, plain: c.plain });
                                 Vec::push(&mut p.nums, p.clauses.len() - 1)
                             };
-                            push_fn_meta(p, Span { start: start, len: cs.len }, Sig { known: true, params: s.params, caps: s.caps, ret: vl, ret_plain: false, attrs: s.attrs }, arm)
+                            push_fn_meta(p, Span { start: start, len: cs.len }, Sig { known: true, params: s.params, caps: s.caps, ret: vl, ret_plain: false, attrs: s.attrs, inline_hint: s.inline_hint }, arm)
                         }
                     }
                 } }
@@ -163,9 +163,10 @@ fn is_triv_pat(p: &Program, q: usize) -> Bool { match(p.pats[q]) { Pat::Wild => 
 fn can_inline_core(p: &Program, st: &OptState, gf: usize) -> Bool {
     when(gf >= p.fns.len() or { p.fns[gf].len != 1 } or { get_bool(&st.cyclic, gf) } or { get_bool(&st.labels, gf) } or { opt_drop_of(st, gf) != NO }) { return(false, @can_inline_core) };
     let sg = match(sig_of(p, gf)) { Some(s) => s, None => return(false, @can_inline_core) };
+    when(sg.inline_hint == INLINE_NEVER) { return(false, @can_inline_core) };
     when(any_of(sg.attrs.len) { i => not(p.texts[sg.attrs.start + i].is_empty()) }) { return(false, @can_inline_core) };
     let cl = clause_at(p, p.fns[gf], 0);
-    let lim = if(get_bool(&st.was_once, gf)) { 24 } else { 4 };
+    let lim = if(sg.inline_hint == INLINE_ALWAYS) { 48 } else if(get_bool(&st.was_once, gf)) { 24 } else { 4 };
     all_of(cl.pats.len) { i => is_triv_pat(p, p.nums[cl.pats.start + i]) } and { fn_size_le(p, gf, lim) }
 }
 
@@ -249,7 +250,7 @@ fn specialize_fn(p: &mut Program, st: &mut OptState, fun: usize, spec: &Vec<(usi
         let (new_np, (ncaps, cmap, _)) = (nparams.len(), expand_spec_lays(p, sg, sg.caps, spec, np, nparams.len(), false));
         let (new_nc, attr_start) = (ncaps.len(), p.texts.len());
         for_n(nattrs.len()) { i => Vec::push(&mut p.texts, clone(&nattrs[i])) };
-        let new_sig = Sig { known: true, params: push_span(&mut p.laids, &nparams), caps: push_span(&mut p.laids, &ncaps), ret: sg.ret, ret_plain: sg.ret_plain, attrs: Span { start: attr_start, len: nattrs.len() } };
+        let new_sig = Sig { known: true, params: push_span(&mut p.laids, &nparams), caps: push_span(&mut p.laids, &ncaps), ret: sg.ret, ret_plain: sg.ret_plain, attrs: Span { start: attr_start, len: nattrs.len() }, inline_hint: sg.inline_hint };
         let (cs, mut new_cls, mut wild_pat) = (p.fns[fun], Vec::with_capacity(p.fns[fun].len), NO);
         for_n(cs.len) { ci =>
             let cl = clause_at(p, cs, ci);

@@ -130,7 +130,12 @@ impl Use<[0, *]> for Tm {}
 pub struct Clause { pub pats: Span, pub body: usize, pub lays: Span, pub plain: Span }
 impl Use<[0, *]> for Clause {}
 
-pub struct Sig { pub known: Bool, pub params: Span, pub caps: Span, pub ret: Laid, pub ret_plain: Bool, pub attrs: Span }
+// `Sig.inline_hint` tags.
+pub const INLINE_DEFAULT: usize = 0;
+pub const INLINE_ALWAYS: usize = 1;
+pub const INLINE_NEVER: usize = 2;
+
+pub struct Sig { pub known: Bool, pub params: Span, pub caps: Span, pub ret: Laid, pub ret_plain: Bool, pub attrs: Span, pub inline_hint: usize }
 impl Use<[0, *]> for Sig {}
 
 pub struct CExport { pub fn_id: usize, pub sym: String, pub is_pub: Bool, pub ret_kind: i128, pub param_kinds: Vec<i128>, pub export_kind: usize }

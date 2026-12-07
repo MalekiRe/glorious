@@ -1194,14 +1194,19 @@ fn attributed(p: &mut P, m: Mark) -> Group {
     } else {
         let a = arg.as_str();
         let known = (n == "non_exhaustive" and { a == "" }) or { n == "repr" and { a == "C" or { a == "transparent" } } }
-            or { n == "export_name" and { a != "" } } or { n == "link" and { a.starts_with("name=") } and { a.len() > 5 } };
-        when(not(known)) { fail_string(p, str_cat(("`#[", n, "]` is not known: `#[non_exhaustive]`, `#[repr(C)]`, `#[repr(transparent)]`, `#[export_name = \"..\"]` and `#[link(name = \"..\")]` are"))) };
+            or { n == "export_name" and { a != "" } } or { n == "link" and { a.starts_with("name=") } and { a.len() > 5 } }
+            or { n == "inline" and { a == "always" or { a == "never" } } };
+        when(not(known)) { fail_string(p, str_cat(("`#[", n, "]` is not known: `#[non_exhaustive]`, `#[repr(C)]`, `#[repr(transparent)]`, `#[export_name = \"..\"]`, `#[link(name = \"..\")]`, `#[inline(always)]` and `#[inline(never)]` are"))) };
         if(n == "link") {
             when(not(at_w(p, "extern") or { (at_w(p, "pub") or { at_w(p, "unsafe") }) and { is_w(p, 1, "extern") } })) { fail(p, "`#[link(name = \"..\")]` is written before an `extern` block") };
             item_group(p)
         } else if(n == "export_name") {
             let e0 = p.extern_fns; let g = item_group(p);
             when(not(p.extern_fns > e0 and { group_is(p, r0, Kind::Fn) })) { fail(p, "`#[export_name = \"..\"]` is written before an `extern \"C\" fn` with a body") };
+            g
+        } else if(n == "inline") {
+            let g = item_group(p);
+            when(not(group_is(p, r0, Kind::Fn))) { fail(p, "`#[inline(always)]` and `#[inline(never)]` are written before a function") };
             g
         } else {
             let item_at = p.at; let g = item_group(p);
@@ -1446,7 +1451,8 @@ fn impl_param(p: &P, from: usize, to: usize, name: &str) -> Bool {
 }
 fn impl_member(p: &mut P) {
     let m = start(p);
-    if(at_w(p, "fn")) { item(p, m); () }
+    if(at_p(p, "#")) { attributed(p, m); () }
+    else if(at_w(p, "fn")) { item(p, m); () }
     else if(at_w(p, "unsafe")) { bump(p); let ok = at_w(p, "fn"); item(p, m); when(not(ok)) { fail(p, "`unsafe` in an implementation is written before `fn`") } }
     else if(at_w(p, "type")) { parse_type_decl(p, m, Kind::ImplType, false, false, true) }
     else if(at_w(p, "const")) { parse_const_decl(p, m, Kind::ImplConst, false, false) }
