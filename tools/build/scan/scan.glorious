@@ -101,13 +101,12 @@ pub fn scan(text: &str) -> Scan {
         } else { () };
         if(t.ident and { t.text.as_str() == "fn" } and { t.depth == 0 } and { i + 1 < ts.len() } and { ts[i + 1].text.as_str() == "main" }) { has_main = true } else { () };
         if(t.ident and { t.text.as_str() == "mod" } and { i + 2 < ts.len() } and { ts[i + 1].ident }) {
-            let name = ts[i + 1].text.clone();
             let after = ts[i + 2].text.as_str();
             if(after == ";") {
                 let mut path = inside.clone();
-                path.push(name);
+                path.push(ts[i + 1].text.clone());
                 mods.push(ModDecl { path: path, line: t.line })
-            } else if(after == "{") { inside.push(name); inside_depth.push(t.depth) } else { () }
+            } else if(after == "{") { inside.push(ts[i + 1].text.clone()); inside_depth.push(t.depth) } else { () }
         } else { () };
         i = i + 1
     };

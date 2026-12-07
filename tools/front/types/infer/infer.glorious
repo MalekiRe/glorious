@@ -5,7 +5,7 @@ use std::hash::{HashMap};
 use crate::front::lex::{Kind as TokenKind};
 use crate::front::syntax::{Kind, Tree, is_expr, is_type, each_kid, each_own_tok, first_type_kid};
 use crate::front::hir::{
-    Hir, HExpr, HStmt, HPat, HSpan, HNONE, HEMPTY, ensure_body,
+    Hir, HExpr, HStmt, HPat, HSpan, HNONE, HEMPTY, ensure_body, ensure_value_body,
     borrow_mut, borrow_double, borrow_stars, BLK_PLAIN, BLK_MOVE, CLO_FN
 };
 use crate::front::names::{Program, NO};
@@ -1583,12 +1583,42 @@ fn through_ref(cx: &Cx, t: usize) -> usize { let x = find(&cx.s, t); if(cx.s.nod
 
 // ---------------------------------------------------------------- function entry
 
-pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usize, name: String, sig: Sig, self_ty: usize, given_start: usize, given_len: usize, own_row: Bool) {
-    cx.file = file; cx.module = module;
+fn reset_body_cx(cx: &mut Cx, file: usize, module: usize) {
+    cx.file = file; cx.module = module; cx.err_file = file;
     cx.locals = HashMap::new(); cx.pends = Vec::new(); cx.peqs = Vec::new(); cx.assumed = Vec::new();
     cx.litvars = Vec::new(); cx.bind_log = Vec::new(); cx.effs = Vec::new(); cx.ref_mode = NONE;
-    cx.projs = Vec::new(); cx.gx_names = Vec::new(); cx.gx_tys = Vec::new(); cx.consts = Vec::new();
-    cx.err_within = String::from("in `") + name.as_str() + "`: "; cx.err_file = file;
+    cx.projs = Vec::new(); cx.gx_names = Vec::new(); cx.gx_tys = Vec::new(); cx.consts = Vec::new()
+}
+
+fn solve_body_pends(p: &Program, cx: &mut Cx) {
+    cx.open_lits = Vec::new();
+    for_n(cx.litvars.len()) { q => let v = cx.litvars[q]; when(is_var(&cx.s, v)) { Vec::push(&mut cx.open_lits, v) } };
+    let (mut fuel, mut going) = (100, true);
+    while({ going and { fuel > 0 } }) {
+        fuel = fuel - 1; solve(p, cx, false);
+        let mut moved = run_projs(p, cx);
+        when(not(moved)) { for_n(cx.pends.len()) { q => when(not(cx.pends[q].done) and { self_defaults(p, cx, q, false, NONE) }) { moved = true } } };
+        when(not(moved)) { moved = decide_lits(p, cx, true) };
+        going = moved
+    };
+    default_lits(cx); solve(p, cx, true)
+}
+
+pub fn check_const_val(p: &Program, cx: &mut Cx, file: usize, module: usize, decl: usize, node: usize, want: usize) -> usize {
+    let (bi, err_len, prev_hover) = (ensure_value_body(p, &mut cx.hir, file, module, decl, node, false), cx.errors.len(), cx.record_hover);
+    let val_e = cx.hir.bodies[bi].val;
+    when(val_e != HNONE and { cx.hir.ex_ty[val_e] == HNONE }) {
+        reset_body_cx(cx, file, module); cx.record_hover = false; cx.self_ty = NONE; cx.ret_ty = want;
+        let got = infer(p, cx, val_e, want);
+        unify(&mut cx.s, want, got); solve_body_pends(p, cx);
+        Vec::truncate(&mut cx.errors, err_len); cx.record_hover = prev_hover
+    };
+    val_e
+}
+
+pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usize, name: String, sig: Sig, self_ty: usize, given_start: usize, given_len: usize, own_row: Bool) {
+    reset_body_cx(cx, file, module);
+    cx.err_within = String::from("in `") + name.as_str() + "`: ";
     let mut args = Vec::with_capacity(sig.glen);
     for_n(sig.glen) { k =>
         let gp = cx.gparams[sig.gstart + k];
@@ -1626,19 +1656,7 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
         when(root_cl.stmts.len > 0) { cx.err_stmt = start_of(p, cx, cx.hir.st_cst[cx.hir.ids[root_cl.stmts.start + root_cl.stmts.len - 1]]) };
         fit(cx, at, "the result of a clause", want, r)
     };
-    cx.open_lits = Vec::new();
-    for_n(cx.litvars.len()) { q => let v = cx.litvars[q]; when(is_var(&cx.s, v)) { Vec::push(&mut cx.open_lits, v) } };
-    let (mut fuel, mut going) = (100, true);
-    while({ going and { fuel > 0 } }) {
-        fuel = fuel - 1;
-        solve(p, cx, false);
-        let mut moved = run_projs(p, cx);
-        when(not(moved)) { for_n(cx.pends.len()) { q => when(not(cx.pends[q].done) and { self_defaults(p, cx, q, false, NONE) }) { moved = true } } };
-        when(not(moved)) { moved = decide_lits(p, cx, true) };
-        going = moved
-    };
-    default_lits(cx);
-    solve(p, cx, true);
+    solve_body_pends(p, cx);
     when(own_row) {
         let (mut said_effs, said_tail) = fn_row(&cx.s, fx);
         when(said_tail == NONE) {

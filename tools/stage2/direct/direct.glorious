@@ -18,7 +18,7 @@ use crate::front::names::{
 use crate::front::names::model::{ftree, V_PUB};
 use crate::front::names::scope::{path_text};
 use crate::front::hir::{
-    Hir, HExpr, HStmt, HPat, HSpan, HNONE, HEMPTY, ensure_body, ensure_value_body, any_hex_sub,
+    Hir, HExpr, HStmt, HPat, HSpan, HNONE, HEMPTY, ensure_body, any_hex_sub,
     borrow_mut, borrow_stars as hir_borrow_stars, BLK_PLAIN, BLK_LABEL, BLK_MOVE, CLO_ARMS
 };
 use crate::front::types::{Cx, check_library_item};
@@ -27,7 +27,7 @@ use crate::front::types::model::{
     T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_RIGID, T_LIFE, T_PARAM, T_EFF, T_ROW, T_ASSOC, NONE
 };
 use crate::front::types::declare::{fn_sig, impl_fn_sig, method_sig, ctor_info, type_info, trait_info, lookup, last_name_token, type_children, inherent_lookup};
-use crate::front::types::infer::{lang_fn, const_type};
+use crate::front::types::infer::{lang_fn, const_type, check_const_val};
 use crate::stage2::core::{
     Span, empty, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, Program, new_program
 };
@@ -2220,7 +2220,7 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
     le.cur_self_ty = self_ty_store;
     if(impl_fn_idx == NONE and { decl != NONE } and { p.decls[decl].kind == K_CONST }) {
         let (f, rty) = (p.decls[decl].file, lower_ty(p, cx, le, fn_ty_store));
-        let val_e = cx.hir.bodies[ensure_value_body(p, &mut cx.hir, f, p.decls[decl].home, decl, p.decls[decl].node, false)].val;
+        let val_e = check_const_val(p, cx, f, p.decls[decl].home, decl, p.decls[decl].node, fn_ty_store);
         let mut fc = FnCtx { file: f, binds: Vec::new(), next_id: 0 };
         let mut ofn = open_fn_reserved(spec_id);
         with_clause(&mut ofn, Vec::new(), 0) { anf =>

@@ -205,7 +205,7 @@ fn inner_breaks(d: &mut Docs) -> Doc {
     Docs::cats(d, &Vec::from_array([head, c1, c2, semi]))
 }
 
-fn show(d: &Docs, name: &str, x: Doc) {
+fn show(d: &Docs, name: &str, x: Doc) / {std::host::Console} {
     let widths = [20, 40, 100];
     let mut i = 0;
     while({ i < 3 }) {

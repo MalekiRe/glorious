@@ -516,14 +516,14 @@ fn refusal(p: &Program, t: Target) -> Option<String> {
             let mut k = 0;
             while({ why.is_none() and { k < g.len() } }) {
                 let x = &p.decls[g[k]];
-                let name = String::from("`") + x.global.as_str() + "`";
-                if(x.file == NO or { p.files[x.file].library }) { why = Some(name + " is the library's: it is not renamed") }
-                else if(x.kind == K_MODULE) { why = Some(name + " is a module: renaming it would rename its file, which is not done") }
-                else if(x.kind == K_METHOD) { why = Some(name + " is a trait's function: its implementations are not named by it, and would not be renamed") }
+                let gname = x.global.as_str();
+                if(x.file == NO or { p.files[x.file].library }) { why = Some(str_cat(("`", gname, "` is the library's: it is not renamed"))) }
+                else if(x.kind == K_MODULE) { why = Some(str_cat(("`", gname, "` is a module: renaming it would rename its file, which is not done"))) }
+                else if(x.kind == K_METHOD) { why = Some(str_cat(("`", gname, "` is a trait's function: its implementations are not named by it, and would not be renamed"))) }
                 else if(x.kind == K_FIELD or { x.own_type.len() > 0 }) {
                     let old = text_of_ref(p, x.file, x.start, x.end);
                     if(written_after_dot(p, old)) {
-                        why = Some(name + ": `." + old + "` is written in the program, and what that means is left to types: it is not renamed")
+                        why = Some(str_cat(("`", gname, "`: `.", old, "` is written in the program, and what that means is left to types: it is not renamed")))
                     } else { () }
                 } else { () };
                 k = k + 1
@@ -709,11 +709,6 @@ pub fn navigate(n: &mut Names, docs: &Vec<Doc>, k: usize, method: &str, params: 
     } else {
         let (i, f) = program_of(n, docs, k);
         let found = under(&n.resolved[i], docs, k, f, params);
-        // (A name after a dot means what the type before it says.)
-        let member = match(found) { Some(u) => if(u.target.is_none()) { Some(u.start) } else { None }, None => None };
-        if(method == "textDocument/definition" and { member.is_some() }) {
-            Answer::Member(i, f, match(member) { Some(at) => at, None => 0 })
-        } else {
         let r = &n.resolved[i];
         match(found) {
             None =>
@@ -721,7 +716,9 @@ pub fn navigate(n: &mut Names, docs: &Vec<Doc>, k: usize, method: &str, params: 
                 else if(method == "textDocument/rename") { Answer::Refused(request_failed(), String::from("no name here to rename")) }
                 else { Answer::Done(Json::Null) },
             Some(u) =>
-                if(method == "textDocument/definition") { Answer::Done(definition(r, &u)) }
+                // (A name after a dot means what the type before it says.)
+                if(method == "textDocument/definition" and { u.target.is_none() }) { Answer::Member(i, f, u.start) }
+                else if(method == "textDocument/definition") { Answer::Done(definition(r, &u)) }
                 else if(method == "textDocument/references") { Answer::Done(references(r, &u, params)) }
                 else if(method == "textDocument/documentHighlight") {
                     match(highlights(r, docs, k, f, &u)) {
@@ -731,7 +728,6 @@ pub fn navigate(n: &mut Names, docs: &Vec<Doc>, k: usize, method: &str, params: 
                 }
                 else if(method == "textDocument/prepareRename") { prepare_rename(r, docs, k, &u) }
                 else { rename(r, &u, params) }
-        }
         }
     }
 }

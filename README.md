@@ -274,11 +274,13 @@ Glorious ships with a machine-checked **Lean 4 formalization** in [`Glorious/For
    Native binary
 ```
 
-- **Entire self-hosted compiler (LLVM backend included):** **~20,900 lines** (~19,100 SLOC excluding comments and blanks; ~14,800 SLOC excluding the LLVM backend)
+- **Pure self-hosted compiler (`gloriousc`, LLVM backend included):** **< 20,000 lines** (`~19,985` lines across 30 `.glorious` files; **3.3 MiB** ThinLTO ELF binary), structured as a pure compiler library (`stage2::compile`) consumed by both `gloriousc` and `glorious-build` (`tools/build/native`).
+- **Pure-Glorious native runtime (`runtime/libglorious_rt.a`):** **2,277 lines** of Glorious + **147 lines** of `switch.S` (**78 KiB** archive, zero Rust and zero C; hello-world native binaries are **49 KiB**, **43 KiB** stripped).
 - **Self-compile (`tools/glorious2.glorious`):**
-  - Full type-check + Core IR build (`glorious2 core`): **`~1.73s`**
-  - Cached optimized native self-build: **`~5.9s`** (`~18.4s` completely cold)
-- **Self-hosting verification:** three-stage LTO bootstrap produces **bit-for-bit identical Core IR** and passes all **36/36** end-to-end native test suites.
+  - Full front-end + Core IR (`glorious2 core`): **`1.27 s`** (`front` `790 ms`, `direct+lower` `420 ms`)
+  - Warm cached ThinLTO native self-build (16/16 shards): **`4.94 s`**
+  - Cold native self-build (0/16 shards): **`11.92 s`** (`-O2`) / **`13.73 s`** (`GLORIOUS_LTO=1`)
+- **Self-hosting verification:** three-stage ThinLTO bootstrap produces **bit-for-bit identical Core IR** and passes all **36/36** end-to-end native test suites.
 
 ---
 
